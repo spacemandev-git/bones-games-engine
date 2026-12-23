@@ -13,7 +13,9 @@ function parse(name, words) {
     const w = words[i]
     if (w.startsWith('--') && w.length > 2) {
       const [, k, eq] = /^--([^=]+)(?:=([\s\S]*))?$/.exec(w), s = Object.hasOwn(op.args, k) ? op.args[k] : null; if (!s) throw new Refusal(`${name} has no option --${k}`, usage(name, op))
-      if (s.type === 'boolean') { out[k] = eq === undefined || eq === 'true'; continue } const v = eq ?? words[++i]; if (v === undefined) throw new Refusal(`--${k} needs a value`, usage(name, op))
+      if (s.type === 'boolean') { out[k] = eq === undefined || eq === 'true'; continue } let v = eq ?? words[++i]; if (v === undefined) throw new Refusal(`--${k} needs a value`, usage(name, op))
+      // One option, many words: `--text a.json b.json`, also when it is given twice.
+      if (s.many) { while (eq === undefined && i + 1 < words.length && !words[i + 1].startsWith('--')) v += '\n' + words[++i]; out[k] = out[k] === undefined ? v : `${out[k]}\n${v}`; continue }
       if (s.type === 'object') { const m = /^([^=]+)=([\s\S]*)$/.exec(v); if (!m) throw new Refusal(`--${k} needs KEY=VALUE, not "${v}"`); (out[k] ??= {})[m[1]] = m[2] } else out[k] = v
     } else { const [k, s] = pos[Math.min(p, pos.length - 1)] ?? []; if (!k || p >= pos.length && !s.rest) throw new Refusal(`"${w}" is one word too many`, usage(name, op)); out[k] = out[k] === undefined ? w : `${out[k]} ${w}`; p++ }
   }
@@ -26,11 +28,13 @@ export async function main(words) {
   if (!name || name === 'help' || name === '--help' || name === '-h') { console.log(help(rest[0])); return 0 }
   if (name === 'version' || name === '--version') { console.log(VERSION); return 0 }
   if (name === 'mcp') { const { serve } = await import('./mcp.mjs'); return serve(process.stdin, process.stdout) }
-  // Recording episodes is a program of its own, written in Blood: tools/record.
-  if (name === 'record') { const { spawn, spawnSync } = await import('node:child_process'), b = spawnSync('tools/blood', ['build', 'record.main', '-o', 'build/record', '--release'], { cwd: ROOT, encoding: 'utf8' })
+  // Recording episodes, testing with players and playing tasks are programs of their own, written in Blood: tools/record, tools/players, tools/bench and tools/bench_models.
+  const own = { record: 'record.main', players: 'players.main', bench: 'bench_run.main', bench_models: 'bench_models.main' }
+  if (name === 'bench' && rest[0] === 'models') return main(['bench_models', ...rest.slice(1)])
+  if (Object.hasOwn(own, name)) { const { spawn, spawnSync } = await import('node:child_process'), b = spawnSync('tools/blood', ['build', own[name], '-o', `build/${name}`, '--release'], { cwd: ROOT, encoding: 'utf8' })
     if (b.status !== 0) { console.error((b.stdout ?? '') + (b.stderr ?? b.error)); return 1 }
-    // Ctrl-C reaches the recorder by itself; other signals are passed on, or it would go on recording alone.
-    const p = spawn('build/record', rest, { cwd: ROOT, stdio: 'inherit' }); process.on('SIGINT', () => {}); for (const s of ['SIGTERM', 'SIGHUP']) process.on(s, () => p.kill(s))
+    // Ctrl-C reaches the program by itself; other signals are passed on, or it would go on alone.
+    const p = spawn(`build/${name}`, rest, { cwd: ROOT, stdio: 'inherit' }); process.on('SIGINT', () => {}); for (const s of ['SIGTERM', 'SIGHUP']) process.on(s, () => p.kill(s))
     return new Promise(done => { p.on('error', e => { console.error(e.message); done(1) }); p.on('close', code => done(code ?? 1)) }) }
   if (!Object.hasOwn(OPS, name)) { console.error(`there is no command "${name}"\nDo: pick one of ${Object.keys(OPS).join(', ')}, mcp`); return 2 }
   if (rest.includes('--help')) { console.log(help(name)); return 0 }

@@ -1,6 +1,7 @@
 ///   walkers walk DESK-URL KEY PLAYERS SECONDS [first number]    exit status 1 when somebody jumped, was lost or never got in
 ///   walkers stay ..                                             the same, but nobody goes near a border: what the machine alone does to them
 ///   walkers kill ..                                             the same while zones are being killed: whoever was thrown out must be back in at the end
+///   walkers leaps DIARY.. FILE..                                the leaps in what `walk` or `stay` said, against the diaries: whether a zone stood still before each
 ///   walkers audit PLAYERS FOLDER..                              the stores and the diaries (REALM_MOVES=1) of all zones, once they have stopped
 namespace zones_walkers
 
@@ -17,6 +18,9 @@ struct Bot {
     heard: u64 = 0
     stays: bool = false
     home: u8 = 0
+    /// The ticks since we last came over a border, and how many borders that were.
+    settled: u32 = 0
+    borders: u64 = 0
 }
 struct Tally {
     ticks: u64 = 0, sights: u64 = 0
@@ -27,6 +31,8 @@ struct Tally {
     /// Others who were near in one tick and not there in the next.
     blinks: u64 = 0
     notes: Vec<str> = []
+    /// For `leaps`: `leap NANOSECONDS own|other STEPS ..`.
+    leaps: Vec<str> = []
     doors: u64 = 0, losses: u64 = 0, stalls: u64 = 0, away_ms: u64 = 0, away_most: u64 = 0, mute_most: u64 = 0
 }
 const MOST: u64 = 12
@@ -35,6 +41,8 @@ const CAVE: u8 = 5
 /// Every so manieth walker uses doors. Nobody minds how those come and go.
 const DOORS: u32 = 8
 fn ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1000000 }
+/// The time of day, which all processes share.
+fn wall_ms() -> u64 needs { std.sys.Clock } { std.num.max(std.sys.Clock.wall().ns, 0).to_u64() / 1000000 }
 fn say(t: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(std.bytes.of_str("$t\n")) catch { std.sys.IoError { .. } => return } }
 
 fn toward(d: f32) -> u64 { if d > 0.5 { 2 } else if d < -0.5 { 0 } else { 1 } }
@@ -45,7 +53,8 @@ fn Bot.wish(mut b: Bot, mut dice: std.rand.Rng) -> u64 {
     }
     toward(b.goal.x - b.me.x) | toward(b.goal.z - b.me.z) << 2
 }
-fn Bot.step(mut b: Bot, mut t: Tally, mut dice: std.rand.Rng) {
+/// `late`: steps that are due only because this process did not come to it earlier; meanwhile the others have walked on.
+fn Bot.step(mut b: Bot, mut t: Tally, mut dice: std.rand.Rng, now_ns: u64, late: u32) {
     if b.trip.tour.home != b.home {
         // Through a door one comes out somewhere else.
         if b.home == CAVE || b.trip.tour.home == CAVE {
@@ -61,12 +70,17 @@ fn Bot.step(mut b: Bot, mut t: Tally, mut dice: std.rand.Rng) {
     let meant = was
     meant.step(input)
     b.steady += 1
+    b.settled = if b.borders == b.trip.crossings { b.settled + 1 } else { 0 }
+    b.borders = b.trip.crossings
     t.ticks += 1
     // The first ticks after coming in show where we are at all.
     if b.steady < 40 { return }
     let off = (b.me.x - meant.x).abs().max((b.me.z - meant.z).abs())
     t.own = t.own.max(off)
-    if off > 0.05 { t.own_jumps += 1 }
+    if off > 0.05 {
+        t.own_jumps += 1
+        t.leaps.push("leap $now_ns own ${(off / zones_demo.STEP + 0.5).floor().to_u32()} by ${b.trip.uid} at ${b.me.x} ${b.me.z} in zone ${b.trip.tour.home}, ${b.settled} ticks after a border")
+    }
     if off > 3.0 {
         t.far_jumps += 1
         if t.far_jumps < 4 { t.notes.push("walker ${b.trip.uid} was put $off m elsewhere, from ${was.x} ${was.z} to ${b.me.x} ${b.me.z} in zone ${b.trip.tour.home}") }
@@ -87,7 +101,7 @@ fn Bot.step(mut b: Bot, mut t: Tally, mut dice: std.rand.Rng) {
         if k == now.len() || now[k].id != o.id {
             if o.near {
                 t.blinks += 1
-                if t.blinks < 6 { t.notes.push("walker ${b.trip.uid} at ${b.me.x} ${b.me.z} in ${b.trip.tour.home}: ${o.id} vanished at ${o.x} ${o.z}") }
+                if t.blinks < 6 { t.notes.push("walker ${b.trip.uid} at ${b.me.x} ${b.me.z} in ${b.trip.tour.home}, ${b.settled} ticks after a border: ${o.id} vanished at ${o.x} ${o.z}") }
             }
             continue
         }
@@ -95,7 +109,11 @@ fn Bot.step(mut b: Bot, mut t: Tally, mut dice: std.rand.Rng) {
         let went = (now[k].x - o.x).abs().max((now[k].z - o.z).abs())
         t.other = t.other.max(went)
         if went > zones_demo.STEP * 2.0 { t.hops += 1 }
-        if went > zones_demo.STEP * 4.0 { t.jumps += 1 }
+        // Four steps in a tick, for all the ticks since we last looked.
+        if went > zones_demo.STEP * (OTHERS * (1 + late)).to_f32() {
+            t.jumps += 1
+            t.leaps.push("leap $now_ns other ${(went / zones_demo.STEP).ceil().to_u32() - OTHERS * late} of ${o.id} seen by ${b.trip.uid} in zone ${b.trip.tour.home}, ${b.settled} ticks after a border")
+        }
     }
     b.seen = now
 }
@@ -111,8 +129,9 @@ fn walk(args: [str], how: str) -> u8 needs { std.sys.Clock, std.sys.Stdio, rhi.N
     let bots: Vec<Bot> = []
     let begun = ms()
     let t = Tally {}
-    let ends = begun + seconds * 1000
-    while ms() < ends {
+    // All crews of a trial stop at the same time: whoever stops first leaves, and to the others their people would vanish.
+    let ends = if args.len() > 5 { (std.num.parse_u64(args[5]) ?? 0) * 1000 } else { wall_ms() + seconds * 1000 }
+    while wall_ms() < ends {
         let now = ms()
         // A few at a time come in.
         if bots.len() < count && now >= begun + bots.len() * 10 {
@@ -122,6 +141,8 @@ fn walk(args: [str], how: str) -> u8 needs { std.sys.Clock, std.sys.Stdio, rhi.N
             // A jump of three metres is one, and not a very fast walk.
             b.trip.tour.desc.jump = 3000
             b.trip.pump(now)
+            // What came in after the end may tell of those who have left.
+            if wall_ms() >= ends { break }
             let is_in = b.trip.state() == .In
             // From the last answer to the next, whatever the client makes of it.
             if b.trip.stalled() { if b.heard != 0 { t.mute_most = std.num.max(t.mute_most, now - b.heard) } } else { b.heard = now }
@@ -149,8 +170,9 @@ fn walk(args: [str], how: str) -> u8 needs { std.sys.Clock, std.sys.Stdio, rhi.N
                 t.notes.push("walker ${b.trip.uid} at $now: ${now - b.away_since} ms without a zone, ${b.trip.whereabouts()}")
             }
             if is_in { b.told = 0 }
-            for _ in 0..b.trip.steps() {
-                b.step(mut t, mut dice)
+            let due = b.trip.steps()
+            for k in 0..due {
+                b.step(mut t, mut dice, std.sys.Clock.now(), if k == 0 { due - 1 } else { 0 })
                 if b.trip.uid % DOORS == 0 && !b.stays && dice.below(if b.home == CAVE { 150 } else { 1000 }) == 0 { let _ = b.trip.tell(zones_demo.CALL_DOOR, [], true) }
                 if dice.below(40) == 0 && !b.seen.is_empty() {
                     let to = b.seen[dice.below(b.seen.len())].id
@@ -171,17 +193,19 @@ fn walk(args: [str], how: str) -> u8 needs { std.sys.Clock, std.sys.Stdio, rhi.N
     }
     for b in mut bots { b.trip.leave(ms()) }
     for n in t.notes { say(n) }
+    if t.blinks > 5 { say("and ${t.blinks - 5} more vanished for walkers $first to ${first + count - 1}") }
+    for l in t.leaps { say(l) }
     say("$count walkers, $seconds s: $inside in at the end, $crossings borders crossed, ${t.doors} times through a door, ${t.ticks} steps, ${t.sights} looks at others\n  own figure off by at most ${t.own} m, ${t.own_jumps} times more than 5 cm, ${t.far_jumps} times more than 3 m\n  others: at most ${t.other} m in a tick, ${t.hops} times more than 2 steps, ${t.jumps} times more than 4, ${t.blinks} vanished nearby\n  ${t.losses} times without a zone, ${t.away_most} ms at most; ${t.stalls} times no answer for a second, ${t.mute_most} ms at most")
-    // On a busy machine a server leaves out an input that came too late, borders or not, and the figure is put back by one step. Now and then only.
-    let smooth = t.own < zones_demo.STEP * 1.1 && t.own_jumps * 20 <= std.num.max(crossings, 20)
-    if inside == count && (how == "kill" || smooth && t.jumps + t.blinks + t.losses == 0) { 0 } else { 1 }
+    // Whether the leaps are the machine's fault, `leaps` finds out: that needs the diaries of the zones.
+    if inside == count && (how == "kill" || t.blinks + t.losses == 0) { 0 } else { 1 }
 }
 pub fn main() -> u8 {
     provide { std.sys.Host, std.os.Libc, rhi.Net, std.tasks.PoolTasks } {
         let args = std.os.args()
         if args.len() >= 5 && (args[0] == "walk" || args[0] == "stay" || args[0] == "kill") { return walk(args[1..], args[0]) }
         if args.len() >= 3 && args[0] == "audit" { return audit(args[1..]) }
-        say("walkers walk DESK-URL KEY PLAYERS SECONDS [first number] | walkers audit PLAYERS FOLDER..")
+        if args.len() >= 3 && args[0] == "leaps" { return judge(args[1..]) }
+        say("walkers walk DESK-URL KEY PLAYERS SECONDS [first number] [end, in Unix seconds] | walkers audit PLAYERS FOLDER..")
         2
     }
 }

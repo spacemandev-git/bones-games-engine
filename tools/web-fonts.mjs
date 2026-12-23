@@ -1,0 +1,21 @@
+// tools/web-fonts.mjs GAME OUT: puts the font packs a game's texts need into OUT/fonts, with their licence, and their names into OUT/host.js if
+// that is there: `tools/build-web.sh` calls it for a page, `tools/pack.sh` for the folder of a native game.
+// A game that never calls `speak` gets none. BONES_FONTS=all or "arabic thai" adds packs for what players may type; without them
+// letters no text of the game has are drawn with the browser's own fonts. A font of the game's own stays, and its licence, when a pack has the same name.
+import { readdirSync, readFileSync, writeFileSync, mkdirSync, copyFileSync, existsSync, statSync } from 'node:fs'
+const [game, out] = process.argv.slice(2), packs = 'engine/ui/packs'
+const RANGES = { arabic: [[0x600, 0x6ff], [0x750, 0x77f]], hebrew: [[0x591, 0x5f4]], devanagari: [[0x900, 0x963], [0x966, 0x97f]], bengali: [[0x980, 0x9ff]], gurmukhi: [[0xa00, 0xa7f]], gujarati: [[0xa80, 0xaff]], tamil: [[0xb80, 0xbff]], telugu: [[0xc00, 0xc7f]], kannada: [[0xc80, 0xcff]], malayalam: [[0xd00, 0xd7f]], sinhala: [[0xd80, 0xdff]], thai: [[0xe00, 0xe7f]], lao: [[0xe80, 0xeff]], myanmar: [[0x1000, 0x109f]], georgian: [[0x10a0, 0x10ff], [0x1c90, 0x1cbf]], ethiopic: [[0x1200, 0x139f]], khmer: [[0x1780, 0x17ff]], armenian: [[0x530, 0x58f]], latin: [[0x180, 0x24f], [0x250, 0x2ff], [0x300, 0x36f], [0x1e00, 0x1eff]], cyrillic: [[0x460, 0x48f], [0x492, 0x52f]] }
+const files = d => existsSync(d) ? readdirSync(d, { recursive: true }).map(f => `${d}/${f}`).filter(f => statSync(f).isFile()) : []
+const texts = files(`games/${game}`).filter(f => /\.(blood|txt|json|md|scene|strings|csv)$/.test(f) && statSync(f).size < 4e6).map(f => readFileSync(f, 'utf8'))
+const need = new Set((process.env.BONES_FONTS ?? '').split(/[ ,]+/).filter(Boolean))
+if (need.delete('all')) for (const k in RANGES) need.add(k)
+for (const k of need) if (!RANGES[k]) { console.error(`BONES_FONTS: no pack "${k}"; there are ${Object.keys(RANGES).join(', ')}, or all`); process.exit(2) }
+if (texts.some(t => /\.speak\(\)/.test(t))) for (const t of texts) for (const c of t) { const u = c.codePointAt(0); if (u >= 0x180) for (const k in RANGES) if (!need.has(k) && RANGES[k].some(([a, b]) => u >= a && u <= b)) need.add(k) }
+const own = files(`${out}/fonts`).map(f => f.slice(out.length + 7)).filter(f => /\.(ttf|otf)$/.test(f))
+if (need.size) mkdirSync(`${out}/fonts`, { recursive: true })
+const taken = [...need].filter(k => !own.includes(k + '.ttf'))
+for (const k of taken) copyFileSync(`${packs}/${k}.ttf`, `${out}/fonts/${k}.ttf`)
+const theirs = `${out}/fonts/OFL.txt`, text = readFileSync(`${packs}/OFL.txt`)
+if (taken.length) copyFileSync(`${packs}/OFL.txt`, existsSync(theirs) && !readFileSync(theirs).equals(text) ? `${out}/fonts/OFL-packs.txt` : theirs)
+const list = [...new Set([...own, ...[...need].map(k => k + '.ttf')])].sort()
+if (list.length) { if (existsSync(`${out}/host.js`)) writeFileSync(`${out}/host.js`, readFileSync(`${out}/host.js`, 'utf8').replace('const FONTS = []', `const FONTS = ${JSON.stringify(list)}`)); console.log(`fonts, each loaded when a text first needs it: ${list.join(' ')}`) }

@@ -6,11 +6,17 @@ holds some of them, so `tools/pack.sh` puts this file and the licences beside ev
 | Part | Where it is | Licence |
 |---|---|---|
 | Bones Sans, Heavy and Serif: cut-down, renamed Inter, Overpass and STIX | `engine/ui/fonts`, `engine/ui/font_*.blood`, `site/fonts`, and any game that uses `ui` | SIL Open Font License 1.1, full text in `engine/ui/fonts/OFL.txt` |
+| Bones Letters: a few letters each of ten Noto faces, eight of them without outlines, renamed | `engine/letters/samples.blood`; in a game only if it names one of them | SIL Open Font License 1.1, full text in `engine/letters/OFL.txt` |
+| Bones packs: 20 cut-down, renamed faces of Noto Sans, one for each script | `engine/ui/packs`; in a release if the words of the game need them | SIL Open Font License 1.1, full text in `engine/ui/packs/OFL.txt` |
+| Tables made from the Unicode Character Database 18.0, and the plural rules of Unicode's CLDR written as code | `engine/letters/tables.blood`, `engine/lines/tables.blood`, `engine/ui/strings.blood`, and any game that uses them; `games/font_tool/scripts.blood`, never in a game | Unicode License v3, below |
+| Classes of letters for the Universal Shaping Engine, from Microsoft's font-tools | same file | MIT, below |
+| Parts that follow HarfBuzz: the order and pairs of marks, widths of missing spaces, how marks keep to parts of a ligature, details of the syllable machines | `normal`, `lookup`, `place`, `indic`, `universal` and `machines` in `engine/letters`, and any game that uses `letters` | HarfBuzz's own (“Old MIT”), below |
 | “Hash without Sine” by David Hoskins, some of it changed: a line of shader code that makes random numbers | shaders of `gfx`, `city`, `cloth`, `fluid`, `stage` and some games; so in most games | MIT, below |
 | Blood's standard library, runtime and `image` library | linked into every game, native and web, and the stored demos in `site/demo` | MIT, with parts by others, below |
 | wgpu-native 29.0.1.1 and the Rust crates inside it | fetched by `tools/fetch-native.sh`, or built with a patch of ours by `tools/build-wgpu-rays.sh`; linked into native games | MIT or Apache-2.0, and a few others, below |
 | `webgpu.h` | comes with wgpu-native; read when a native game is built, not in this repository | BSD-3-Clause, by the WebGPU-Native developers |
 | SDL 3.4.14 | fetched and built by `tools/fetch-native.sh`, linked into native games | zlib, below |
+| What the numbers in DragonBones files mean (easing, order, weights), in part as the DragonBones runtime understands them; the reader is written anew | `engine/puppet/dragonbones.blood`; only in games that call it | MIT, below |
 | Test vector of Noise_NK_25519_ChaChaPoly_SHA256 from the cacophony library | `engine/net/seal_tests.blood` only; never in a game | public domain (Unlicense) |
 | playwright-core 1.60.0 | development only, from npm; never in a game | Apache-2.0 |
 
@@ -30,11 +36,13 @@ The text below holds for each of these, with the copyright line given here.
 
 - Hash without Sine: Copyright (c) 2014 David Hoskins
 - Blood: Copyright (c) 2026 Anomaly
+- DragonBones: Copyright (c) 2012-2025 The DragonBones team and other contributors
 - Parts of Blood that can be in a game:
   - musl (`fma`, `fmod`): Copyright © 2005-2020 Rich Felker, et al.
   - Żmij (numbers as text): Copyright (c) 2025 Victor Zverovich
   - libdeflate (compression): Copyright 2016 Eric Biggers, Copyright 2024 Google LLC
   - image-rs (pictures): Copyright (c) PistonDevelopers and image-rs contributors
+- Data files of the Universal Shaping Engine (font-tools): Copyright (c) Microsoft Corporation
 - wgpu-native, wgpu, naga, range-alloc: Copyright (c) 2021, 2023, 2025 The gfx-rs developers
 - Crates inside wgpu-native, used under MIT where they offer a choice:
   - allocator-api2, block2, dispatch2, objc2 and its framework crates, glow, gpu-descriptor, half, khronos-egl, once_cell, pin-project-lite, profiling, raw-window-metal, rustc-hash, thiserror: Copyright (c) their authors
@@ -72,6 +80,96 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+```
+
+## HarfBuzz
+
+No file of HarfBuzz is in this repository and none was opened to write `letters`. Its rules are widely known, though, and where the
+published descriptions leave a question open `letters` answers it as HarfBuzz does, in places with the same numbers. So its notice stands here.
+
+```
+Copyright © 2010-2022  Google, Inc.
+Copyright © 2015-2020  Ebrahim Byagowi
+Copyright © 2019,2020  Facebook, Inc.
+Copyright © 2012,2015  Mozilla Foundation
+Copyright © 2011  Codethink Limited
+Copyright © 2008,2010  Nokia Corporation and/or its subsidiary(-ies)
+Copyright © 2009  Keith Stribley
+Copyright © 2011  Martin Hosken and SIL International
+Copyright © 2007  Chris Wilson
+Copyright © 2005,2006,2020,2021,2022,2023  Behdad Esfahbod
+Copyright © 2004,2007,2008,2009,2010,2013,2021,2022,2023  Red Hat, Inc.
+Copyright © 1998-2005  David Turner and Werner Lemberg
+Copyright © 2016  Igalia S.L.
+Copyright © 2022  Matthias Clasen
+Copyright © 2018,2021  Khaled Hosny
+Copyright © 2018,2019,2020  Adobe, Inc
+Copyright © 2013-2015  Alexei Podtelezhnikov
+
+For full copyright notices consult the individual files in the package.
+
+
+Permission is hereby granted, without written agreement and without
+license or royalty fees, to use, copy, modify, and distribute this
+software and its documentation for any purpose, provided that the
+above copyright notice and the following two paragraphs appear in
+all copies of this software.
+
+IN NO EVENT SHALL THE COPYRIGHT HOLDER BE LIABLE TO ANY PARTY FOR
+DIRECT, INDIRECT, SPECIAL, INCIDENTAL, OR CONSEQUENTIAL DAMAGES
+ARISING OUT OF THE USE OF THIS SOFTWARE AND ITS DOCUMENTATION, EVEN
+IF THE COPYRIGHT HOLDER HAS BEEN ADVISED OF THE POSSIBILITY OF SUCH
+DAMAGE.
+
+THE COPYRIGHT HOLDER SPECIFICALLY DISCLAIMS ANY WARRANTIES, INCLUDING,
+BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND
+FITNESS FOR A PARTICULAR PURPOSE.  THE SOFTWARE PROVIDED HEREUNDER IS
+ON AN "AS IS" BASIS, AND THE COPYRIGHT HOLDER HAS NO OBLIGATION TO
+PROVIDE MAINTENANCE, SUPPORT, UPDATES, ENHANCEMENTS, OR MODIFICATIONS.
+```
+
+## Unicode data
+
+```
+UNICODE LICENSE V3
+
+COPYRIGHT AND PERMISSION NOTICE
+
+Copyright © 1991-2026 Unicode, Inc.
+
+NOTICE TO USER: Carefully read the following legal agreement. BY
+DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
+SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
+DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of data files and any associated documentation (the "Data Files") or
+software and any associated documentation (the "Software") to deal in the
+Data Files or Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, and/or sell
+copies of the Data Files or Software, and to permit persons to whom the
+Data Files or Software are furnished to do so, provided that either (a)
+this copyright and permission notice appear with all copies of the Data
+Files or Software, or (b) this copyright and permission notice appear in
+associated Documentation.
+
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
+THIRD PARTY RIGHTS.
+
+IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
+BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
+OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
+FILES OR SOFTWARE.
+
+Except as contained in this notice, the name of a copyright holder shall
+not be used in advertising or otherwise to promote the sale, use or other
+dealings in these Data Files or Software without prior written
+authorization of the copyright holder.
 ```
 
 ## SDL

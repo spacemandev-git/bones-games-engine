@@ -1,0 +1,140 @@
+namespace residents
+
+// The thinker is a program of the server's owner. It reads notes from its stdin and writes answers to its stdout, a line each, in any order. It runs
+// beside the world on a thread of its own, so nothing it does or fails to do can hold up a tick.
+//
+//     let line = Line.new()
+//     defer Line.close(move line)
+//     let desk = line.desk()
+//     scope {
+//         let t = fork { think(Thinker { command, switch: "habits-only" }, desk) }
+//         defer desk.close(move t)
+//         while playing { for n in v.take_asks() { desk.ask(n.1) }  tape.hear(mut v, desk.said()) .. }
+//     }
+
+/// The channels between the world's thread and the thinker's.
+pub linear struct Line { notes: std.sync.Channel<str>, back: std.sync.Channel<str>, quit: std.sync.Atomic<bool> }
+pub fn Line.new() -> Line { Line { notes: std.sync.Channel.new(64), back: std.sync.Channel.new(256), quit: std.sync.Atomic.new(false) } }
+pub fn Line.close(move l: Line) {
+    let Line { notes, back, .. } = move l
+    std.sync.Channel.release(move notes)
+    std.sync.Channel.release(move back)
+}
+pub fn Line.desk(l: Line) -> Desk { Desk { notes: l.notes, back: l.back, quit: l.quit } }
+@derive(Copy) pub struct Desk { notes: view std.sync.Channel<str>, back: view std.sync.Channel<str>, quit: view std.sync.Atomic<bool> }
+/// Hands a note over. When too many wait it is dropped: the village counts it as late.
+pub fn Desk.ask(d: Desk, note: str) { let _ = d.notes.try_send(note.clone()) }
+/// Everything that came since the last call: "on", "off" and answers, for `Tape.hear`. Never waits.
+pub fn Desk.said(d: Desk) -> Vec<str> {
+    let out: Vec<str> = []
+    // A thinker that never stops talking is heard a little at a time.
+    while out.len() < 32 {
+        match d.back.try_recv() {
+            .Ok(s) => out.push(s)
+            .Err(_) => break
+        }
+    }
+    out
+}
+/// Waits up to so many milliseconds for one line: for fast-forward and tests, never in a game that runs live.
+pub fn Desk.wait(d: Desk, ms: u64) -> Option<str> { match d.back.recv_timeout(ms * 1000000) { .Ok(s) => .Some(s), .Err(_) => .None } }
+/// Ends the thinker and waits for its thread. `defer` it right after the `fork`.
+pub fn Desk.close(d: Desk, move thread: std.tasks.Task<(), std.tasks.NoError>) needs { std.tasks.Tasks } {
+    shut(d.notes, d.back, d.quit)
+    let _ = std.tasks.Task.join(move thread)
+}
+fn shut(notes: std.sync.Channel<str>, back: std.sync.Channel<str>, quit: std.sync.Atomic<bool>) {
+    quit.store(true, .Release)
+    notes.close()
+    back.close()
+}
+
+/// Which program thinks. It has all the rights of the program that starts it: use one you trust, as a user of its own if you can, and give it no
+/// tools that a player's words could set off. `switch`: a file; while it exists no program runs and everybody lives by habit, from one second to
+/// the next. `pass`: names of settings it gets from our environment, beside PATH, HOME and LANG; it sees no others, so no secrets of the server.
+pub struct Thinker { pub command: str, pub switch: str = "", pub pass: Vec<str> = [] }
+/// Takes everything out of the environment but the names in $1, then becomes the program $2. Only names stand on a command line, where others could
+/// read them, never values. When it cannot tell what there is, it starts nothing.
+const BARE: str = "set -f; all=$$(awk 'BEGIN { for (n in ENVIRON) print n }') && [ -n \"$$all\" ] || exit 1; drop=; for n in $$all; do case \" $$1 \" in *\" $$n \"*) ;; *) drop=\"$$drop -u $$n\" ;; esac; done; exec env $$drop sh -c \"exec $$2\""
+/// Runs the program until the desk closes. When it ends it is started again, after 1 s, then 2, 4 and so on up to 5 minutes.
+pub fn think(t: Thinker, d: Desk) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Fs } { thinking(t, d.notes, d.back, d.quit) }
+fn thinking(t: Thinker, notes: std.sync.Channel<str>, back: std.sync.Channel<str>, quit: std.sync.Atomic<bool>) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Fs } {
+    let pause: u64 = 1
+    while !quit.load(.Acquire) {
+        if is_off(t.switch) {
+            std.sys.Clock.sleep(std.time.millis(200))
+            continue
+        }
+        let began = std.sys.Clock.now()
+        run(t, notes, back, quit)
+        if quit.load(.Acquire) { return }
+        if is_off(t.switch) {
+            std.sys.Stdio.eprintln("residents: ${t.switch} is there: habits only until it is gone")
+            continue
+        }
+        // One that ran for a while was sound: start it again soon.
+        if std.sys.Clock.now() > began + 300000000000 { pause = 1 }
+        std.sys.Stdio.eprintln("residents: the thinker ended; habits go on. Again in $pause s")
+        for _ in 0..pause * 10 { if !quit.load(.Acquire) { std.sys.Clock.sleep(std.time.millis(100)) } }
+        pause = std.num.min(pause * 2, 300)
+    }
+}
+fn run(t: Thinker, notes: std.sync.Channel<str>, back: std.sync.Channel<str>, quit: std.sync.Atomic<bool>) needs { std.sys.Process, std.sys.Clock, std.sys.Stdio, std.sys.Fs } {
+    let c = std.sys.command("sh")
+    c.args = ["-c", BARE.clone(), "sh", "PATH HOME LANG ${std.text.join(t.pass, " ")}", t.command.clone()]
+    let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true }) catch { std.sys.IoError { .. } => {
+        std.sys.Stdio.eprintln("residents: cannot start ${t.command}")
+        return
+    } }
+    // What was asked of the one before it is old by now.
+    while notes.try_recv() is .Ok(_) {}
+    let _ = back.send("on")
+    exchange(mut child, t.switch, notes, back, quit)
+    child.abort()
+    let _ = back.send("off")
+}
+fn exchange(mut child: std.sys.IoChild, switch: str, notes: std.sync.Channel<str>, back: std.sync.Channel<str>, quit: std.sync.Atomic<bool>) needs { std.sys.Clock, std.sys.Fs } {
+    let rx = std.bytes.Bytes.new()
+    // Notes wait here in pieces, so that a program that does not read them cannot keep this thread.
+    let tx = std.bytes.Bytes.new()
+    // The rest of a line that was too long is thrown away.
+    let skip = false
+    let looked: u64 = 0
+    while !quit.load(.Acquire) {
+        if !switch.is_empty() && std.sys.Clock.now() > looked + 500000000 {
+            looked = std.sys.Clock.now()
+            if is_off(switch) { return }
+        }
+        // A note that lies here for long is late anyway.
+        while tx.len() < 65536 && notes.try_recv() is .Ok(n) {
+            tx.push_str(n)
+            tx.push_byte(10)
+        }
+        if tx.len() > 0 {
+            let n = child.write_some(tx) catch { std.sys.IoError { .. } => return }
+            tx.consume(n)
+        }
+        let before = rx.len()
+        let got = child.read_stdout_within(mut rx, 20000000) catch { std.sys.IoError { kind, .. } => if kind == .TimedOut { continue } else { return } }
+        if got == 0 && rx.len() == before {
+            let over = child.try_wait() catch { std.sys.IoError { .. } => return }
+            if over.is_some() { return }
+        }
+        loop {
+            let end = std.bytes.find_byte(rx, 0, rx.len(), 10)
+            if end == rx.len() { break }
+            if !skip && end > 0 && end <= ANSWER_MOST {
+                let s = std.text.from_utf8_lossy(rx.view_range(0, end))
+                // "on" and "off" are ours to say. A full desk loses what is said.
+                if s != "on" && s != "off" { let _ = back.try_send(s) }
+            }
+            skip = false
+            rx.consume(end + 1)
+        }
+        if rx.len() > ANSWER_MOST {
+            rx.clear()
+            skip = true
+        }
+    }
+}
+fn is_off(switch: str) -> bool needs { std.sys.Fs } { !switch.is_empty() && (std.sys.Fs.exists(switch) ?? false) }

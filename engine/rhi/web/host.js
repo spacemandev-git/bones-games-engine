@@ -20,6 +20,7 @@ const needs = (adapter, mode) => {
   return { requiredFeatures: want, requiredLimits }
 }
 // tools/build-web.sh writes false here for a game that has no build for several threads.
+const FONTS = []
 const THREADS = true
 // How many helper threads to use: none when the page may not share memory. BONES_THREADS=n in the address asks for n threads in all.
 export const helpers = () => { if (!THREADS || !globalThis.crossOriginIsolated || typeof Worker === 'undefined') return 0; const n = +(new URLSearchParams(location.search).get('BONES_THREADS') || NaN)
@@ -64,9 +65,9 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   // nobody waits for it longer than two seconds.
   const speakers = Promise.race([navigator.mediaDevices?.enumerateDevices?.().catch(() => {}), new Promise(r => setTimeout(r, 2000))])
   // Chrome on Linux with an NVIDIA card finds no adapter the first time it is asked, and may start its GPU process anew
-  // between the adapter and the device. Asking again helps.
-  let adapter, D, why; for (let i = 0; i < 10 && !D && !old; i++) { if (i) await new Promise(r => setTimeout(r, 50 * i)); adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }); step('adapter'); if (adapter) D = await adapter.requestDevice(needs(adapter, mode)).catch(e => { why = e }) }
-  if (!D) D = await import('./webgl.js').then(m => m.open(canvas)).catch(e => { console.warn('[bones] no WebGL2 either: ' + (e.message || e)) })
+  // between the adapter and the device. Asking again helps. After two refusals the way without WebGPU is fetched meanwhile.
+  let adapter, D, why; const other = () => import('./webgl.js'); for (let i = 0; i < 10 && !D && !old; i++) { if (i) await new Promise(r => setTimeout(r, 50 * i)); adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }); step('adapter'); if (adapter) D = await adapter.requestDevice(needs(adapter, mode)).catch(e => { why = e }); if (!D && i === 1) other().catch(() => {}) }
+  if (!D) D = await other().then(m => m.open(canvas)).catch(e => { console.warn('[bones] no WebGL2 either: ' + (e.message || e)) })
   if (!D) throw Error('This game needs WebGPU. A current Chrome, Edge or Safari has it.', { cause: why })
   const Q = D.queue; step('device')
   let errs = '', errCount = 0, mem, X, quit = false
@@ -127,7 +128,7 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   // A picture among what waits is shown in its turn, but not when another came a moment ago and one more follows. `state.frames`, by
   // which pages know that there is a picture, leaves out the frames that run ahead of it.
   let pictures = 0, last = 0, ran = false; const hang = () => { let hung = false; due = false; pictures++; late.push(() => { if (hung) return; hung = true; if (--pictures && performance.now() - last < 200) return; coming = true; const put = () => new Promise(r => { if (!quit) { due = true; show(); last = performance.now(); state.frames++ } requestAnimationFrame(r) }); return Q.onSubmittedWorkDone().then(put, () => {}) }) }
-  // A game loads until three frames in a row have made nothing new. Up to 200 of its frames then run ahead of the picture. Only a first
+  // A game loads until three frames in a row were shown and have made nothing new. Up to 200 of its frames then run ahead of the picture. Only a first
   // picture that lacks few pipelines, as a loading screen does, is waited for, until it stands on the screen: the next frame may
   // build the world and hold the page for long.
   let made = false, quiet = 0, ahead = 0, lacking = 0, shown = false, coming = false; const soon = () => !shown && (coming || pictures > 0 && lacking <= 6)
@@ -218,16 +219,39 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   // Escape gives the mouse back and is mostly not told to the page. The game gets it as the key it was, unless the window went away.
   let locked = false, told = -1e9; const recent = () => performance.now() - told < 300
   document.addEventListener('pointerlockchange', () => { const was = locked; locked = document.pointerLockElement === canvas; if (was && !locked && wanted && document.hasFocus() && !recent()) { told = performance.now(); ev(1, 41); ev(2, 41) } })
+  // Gamepads: eight places, with the numbers and rules of native/pads.c. A device that comes back finds the place it had. A browser shows a device only after
+  // a press on it, and none to a page that may not have them: that throws. `gone`: the player is in another window, where the pad belongs to somebody else.
+  const pads = Array.from({ length: 8 }, () => ({ key: '', at: -1, now: null, map: null, calm: 0, stamp: 0 })); let stamps = 0, gone = false
+  const look = () => { let l; try { l = Array.from(navigator.getGamepads?.() ?? []).filter(g => g && g.connected !== false) } catch { l = [] } if (!l.length && !stamps) return
+    for (const s of pads) { s.now = l.find(g => g.index === s.at && g.id === s.key) ?? null; if (!s.now) { s.at = -1; s.map = null } }
+    for (const g of l) { if (pads.some(s => s.now === g)) continue; const free = f => pads.find(s => !s.now && f(s)), s = free(s => s.key === g.id) ?? (pads.some(s => s.now) ? free(s => !s.key) : pads[0]) ?? free(() => true); if (s) Object.assign(s, { key: g.id, at: g.index, now: g, map: null, calm: 0, stamp: ++stamps }) } }
+  const raw = g => [...g.axes, ...g.buttons.map(b => b.value)].slice(0, 96), clamp = (x, a, b) => Math.min(Math.max(x, a), b)
+  const pick = (v, m, k) => { const hat = m[0] >= 1000, x = v[m[0] % 1000]; if (!(m[0] >= 0) || x === undefined) return 0; if (hat) { const d = Math.abs(x - m[2]); return +(x < 1.1 && Math.min(d, 16 / 7 - d) < .4) } const w = m[2] - m[1]; return Math.abs(w) > .01 ? clamp((x - m[1]) / w, k < 4 ? -1 : 0, 1) : 0 }
+  // Chromium moves the triggers too, Safari only the two motors, Firefox has the older call or none. No browser plays longer than five seconds.
+  const shake = (i, strongMagnitude, weakMagnitude, leftTrigger, rightTrigger, ms) => { const g = pads[i]?.now, a = g?.vibrationActuator, [lo, hi, lt, rt] = [strongMagnitude, weakMagnitude, leftTrigger, rightTrigger].map(x => clamp(x || 0, 0, 1)), duration = Math.min(ms, 5000); if (gone && lo + hi + lt + rt > 0) return
+    try { const p = a?.playEffect ? lt + rt > 0 && a.effects?.includes('trigger-rumble') ? a.playEffect('trigger-rumble', { duration, strongMagnitude: lo, weakMagnitude: hi, leftTrigger: lt, rightTrigger: rt }) : a.playEffect('dual-rumble', { duration, strongMagnitude: lo, weakMagnitude: hi }) : g?.hapticActuators?.[0]?.pulse?.(Math.max(lo, hi), duration); p?.catch?.(() => {}) } catch {} }
+  const still = () => { for (let i = 0; i < 8; i++) if (pads[i].now) shake(i, 0, 0, 0, 0, 1) }
+  document.addEventListener('visibilitychange', () => { if (document.hidden) still() }); addEventListener('focus', () => { gone = false })
   const scripted = []; let began = performance.now() // the beat of the screen, from requestAnimationFrame
   const plat = {
     open: (p, n) => { document.title = str(p, n); return 0 },
-    poll: (p, n) => { scripted.length = 0; const k = Math.min(events.length, n / 6 | 0), o = u32(p, n); for (let i = 0; i < k; i++) o.set(events[i], i * 6); events.splice(0, k); return k },
+    poll: (p, n) => { scripted.length = 0; look(); const k = Math.min(events.length, n / 6 | 0), o = u32(p, n); for (let i = 0; i < k; i++) o.set(events[i], i * 6); events.splice(0, k); return k },
     size: (p, n) => u32(p, n).set([W, H]), now_ms: () => performance.now(), frame_ms: () => began,
     present: () => { readTimers(); due = true },
     capture_mouse: on => { wanted = !!on; if (on) grab(); else document.exitPointerLock?.() },
-    gamepad_set: (i, p, n) => { scripted[i] = f32(p, n).slice() },
-    gamepad: (i, p, n) => { if (scripted[i] && n >= 21) { f32(p, 21).set(scripted[i]); return 1 } const g = navigator.getGamepads?.()[i]; if (!g || n < 21) return 0; const b = k => g.buttons[k]?.value || 0; f32(p, 21).set([...[0, 1, 2, 3].map(k => g.axes[k] || 0), b(6), b(7), ...[0, 1, 2, 3, 8, 16, 9, 10, 11, 4, 5, 12, 13, 14, 15].map(b)]); return 1 },
-    rumble: (i, lo, hi, ms) => navigator.getGamepads?.()[i]?.vibrationActuator?.playEffect?.('dual-rumble', { duration: ms, strongMagnitude: lo, weakMagnitude: hi })?.catch(() => {}),
+    gamepad_set: (i, p, n) => { if (i < 8) scripted[i] = f32(p, n).slice() },
+    gamepad: (i, p, n) => { if (scripted[i] && n >= 21) { f32(p, 21).set(scripted[i]); return 1 } const s = pads[i], g = s?.now; if (!g || n < 21) return 0; const o = f32(p, 21); if (gone) { o.fill(0); return 1 }
+      if (s.map) { const v = raw(g); for (let k = 0; k < 21; k++) o[k] = pick(v, s.map.subarray(k * 3), k); return 1 }
+      const b = k => g.buttons[k]?.value || 0; if (g.mapping === 'standard') { o.set([...[0, 1, 2, 3].map(k => g.axes[k] || 0), b(6), b(7), ...[0, 1, 2, 3, 8, 16, 9, 10, 11, 4, 5, 12, 13, 14, 15].map(b)]); return 1 }
+      // Nobody knows it: one stick and four buttons, enough to walk through a menu to the page that asks. An axis counts once it was seen at rest.
+      o.fill(0); for (const k of [0, 1]) { const x = g.axes[k] ?? 9; if (Math.abs(x) < .25) s.calm |= 1 << k; if (s.calm >> k & 1) o[k] = x } for (let k = 0; k < 4; k++) o[6 + k] = b(k); return 1 },
+    // A device's name comes in the forms `Name (Vendor: 045e Product: 028e)` and `045e-028e-Name`, or without numbers. Browsers tell no battery and have no light.
+    pad_info: (i, o, on, p, n) => { const s = pads[i], g = s?.now; if (!g || on < 9) return -1; const m = /Vendor: *([\da-f]{4}) *Product: *([\da-f]{4})/i.exec(g.id) ?? /^([\da-f]{1,4})-([\da-f]{1,4})-/i.exec(g.id), a = g.vibrationActuator, b = new TextEncoder().encode(g.id).subarray(0, n)
+      u32(o, 9).set([0, m ? parseInt(m[1], 16) : 0, m ? parseInt(m[2], 16) : 0, (a || g.hapticActuators?.length ? 1 : 0) | (a?.effects?.includes('trigger-rumble') ? 2 : 0) | (g.pose?.angularVelocity ? 16 : 0) | (g.pose?.linearAcceleration ? 32 : 0) | (g.mapping === 'standard' ? 128 : 0) | (s.map ? 256 : 0), 255, 0, g.axes.length, g.buttons.length, s.stamp]); u8(p, n).set(b); return b.length },
+    pad_raw: (i, p, n) => { const g = pads[i]?.now; if (!g) return 0; const v = raw(g).slice(0, n); f32(p, n).set(v); return v.length | Math.min(g.axes.length, v.length) << 8 },
+    pad_map: (i, p, n) => { if (pads[i]?.now) pads[i].map = n >= 63 ? f32(p, 63).slice() : null },
+    pad_motion: (i, p, n) => { const q = pads[i]?.now?.pose, w = q?.angularVelocity, a = q?.linearAcceleration; if (n < 9 || !w && !a) return 0; const o = f32(p, 9); o.fill(0); if (w) o.set(w); if (a) o.set(a, 3); return (w ? 16 : 0) | (a ? 32 : 0) },
+    pad_rumble: (i, p, n, ms) => { if (n >= 4) shake(i, ...f32(p, 4), ms) }, pad_light: () => {}, rumble: (i, lo, hi, ms) => shake(i, lo, hi, 0, 0, ms),
     audio_open: () => { if (sounding) return 48000; sounding = true; const src = `registerProcessor('bones',class extends AudioWorkletProcessor{constructor(){super();this.q=[];this.o=0;this.port.onmessage=e=>this.q.push(e.data)}process(_,[c]){let n=0;for(;n<c[0].length&&this.q.length;n++){const b=this.q[0];c[0][n]=b[this.o++];(c[1]||c[0])[n]=b[this.o++];if(this.o>=b.length){this.q.shift();this.o=0}}if(n)this.port.postMessage(n);return true}})`
       speakers.then(() => { AC = new AudioContext({ sampleRate: 48000 }); return AC.audioWorklet.addModule(URL.createObjectURL(new Blob([src], { type: 'text/javascript' }))) }).then(() => { node = new AudioWorkletNode(AC, 'bones', { outputChannelCount: [2] }); node.port.onmessage = e => { queued = Math.max(0, queued - e.data) }; node.connect(AC.destination) }); return 48000 },
     // Until the page has had a gesture the queue reports full, so games do not build up a backlog.
@@ -250,6 +274,19 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   // Sockets: only WebSocket exists here. Handles start at 1.
   const socks = [], sock = h => socks[h]
   Object.assign(plat, {
+    // Fonts for `ui`: FONTS names the files in fonts/ (tools/build-web.sh fills it in), so that nothing is asked for in vain.
+    font_open: (p, n) => { const f = str(p, n); if (!FONTS.includes(f)) return 0; const t = { n: -1 }; fetch('fonts/' + f).then(r => r.ok ? r.arrayBuffer() : Promise.reject()).then(b => { t.b = new Uint8Array(b); t.n = t.b.length }).catch(() => t.n = -2); return keep(files, t) },
+    font_size: t => files[t]?.n ?? -2, font_close: t => { files[t] = null }, font_png: () => -1,
+    font_part: (t, at, p, n) => { const b = files[t]?.b?.subarray(at, at + n); if (!b) return 0; u8(p, n).set(b); return b.length },
+    // The page's own fonts, for letters the game has none for: one cluster or word, drawn into a small canvas.
+    font_ink: (p, n, em, thick, f, fn, o, cap) => { const s = str(p, n), c = pen ??= (globalThis.OffscreenCanvas ? new OffscreenCanvas(1, 1) : document.createElement('canvas')).getContext('2d', { willReadFrequently: true }), set = () => { c.font = `${thick ? 700 : 500} ${em}px system-ui, -apple-system, "Segoe UI", "Noto Sans", sans-serif`; c.fillStyle = '#000' }; set()
+      const m = c.measureText(s), l = Math.ceil(m.actualBoundingBoxLeft) + 2, t = Math.ceil(m.actualBoundingBoxAscent) + 2, w = l + Math.ceil(m.actualBoundingBoxRight) + 2, h = t + Math.ceil(m.actualBoundingBoxDescent) + 2; if (!(w > 0 && h > 0) || w > 1000 || h > 400 || w * h * 4 > cap || fn < 6) return -2
+      if (c.canvas.width < w || c.canvas.height < h) { c.canvas.width = Math.max(w, c.canvas.width); c.canvas.height = Math.max(h, c.canvas.height) } set(); c.clearRect(0, 0, w, h); c.fillText(s, l, t); const d = c.getImageData(0, 0, w, h).data; let hue = 0; for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 40 && d[i] + d[i + 1] + d[i + 2] > 24) { hue = 1; break }
+      f32(f, 6).set([w, h, -l, -t, m.width, hue]); u8(o, d.length).set(d); return d.length },
+    // A game draws after the key was pressed, which browsers still take for the player's own doing.
+    clip_set: (p, n) => { const s = str(p, n); navigator.clipboard?.writeText(s).catch(() => {}) }, clip_get: () => -1,
+    typing_at: (x, y, w, h) => { const r = canvas.getBoundingClientRect(); spot = [x * r.width / W, y * r.height / H, w * r.width / W, h * r.height / H]; if (typing && !finger) place() },
+    languages: (p, n) => { const s = (navigator.languages ?? [navigator.language]).join(','); return out(s, p, n) },
     net_udp: () => -1, net_port: () => 0, net_wait: () => {}, net_nearby: () => 0, net_random: (p, n) => { u8(p, n).set(crypto.getRandomValues(new Uint8Array(n >>> 0))) },
     net_ws: (p, n) => { const s = { q: [], state: 0 }; try { s.w = new WebSocket(str(p, n)) } catch { return -1 } s.w.binaryType = 'arraybuffer'; s.w.onopen = () => s.state = 1; s.w.onclose = s.w.onerror = () => s.state = 2; s.w.onmessage = e => { if (typeof e.data !== 'string' && s.q.length < 4096) s.q.push(new Uint8Array(e.data)) }; return keep(socks, s) },
     net_state: h => sock(h)?.state ?? 2, net_close: h => { sock(h)?.w.close(); if (sock(h)) socks[h] = null },
@@ -261,21 +298,28 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   if (finger) ev(13)
   // A phone shows its keyboard only for a text field of the page that takes the focus during a tap: `typing` is one nobody sees. It is made at the first need.
   // Such keyboards name no keys, so what changes in it is what was typed. The spaces are there to be deleted.
-  let typing = null, asked = false; const SPACES = ' '.repeat(40), key = k => { ev(1, k); ev(2, k) }, raise = () => { typing.value = SPACES; typing.blur(); typing.focus() }
+  // With a mouse and real keys the same field has the focus only so that an input method can work in it (Chinese, Japanese, Korean): what it composes goes to the game as events 17 and 18, plain keys as ever.
+  let typing = null, asked = false, spot = [0, 0, 1, 20], pen = null, composing = false; const place = () => { for (const [k, v] of [['left', spot[0]], ['top', spot[1]], ['width', Math.max(spot[2], 1)], ['height', spot[3]]]) typing.style[k] = v + 'px'; typing.style.fontSize = Math.max(spot[3] * .7, 8) + 'px' }
+  const compose = (s, at) => { const c = [...s]; ev(17, c.length, Math.min(at ?? c.length, c.length), 0); for (const x of c) ev(18, x.codePointAt(0)) }, say = s => { for (const c of s.replace(/\r\n?|\n/g, ' ')) ev(14, c.codePointAt(0)) }
+  const SPACES = ' '.repeat(40), key = k => { ev(1, k); ev(2, k) }, raise = () => { typing.value = SPACES; typing.blur(); typing.focus() }
   Object.assign(plat, { keyboard: on => {
-    asked = !!on && finger; if (!asked) return typing && document.activeElement === typing && typing.blur()
+    asked = !!on; if (!asked) return typing && document.activeElement === typing && (typing.blur(), canvas.focus({ preventScroll: true }))
     if (!typing) { typing = document.createElement('input'); for (const a of ['autocomplete', 'autocorrect', 'autocapitalize', 'spellcheck']) typing.setAttribute(a, a === 'spellcheck' ? 'false' : 'off'); typing.setAttribute('aria-label', 'Text'); typing.enterKeyHint = 'done'
       // 16 px, or iOS zooms in. At the height of the tap, so that the browser moves it, and the game's field with it, out from under the keyboard.
       typing.style.cssText = 'position:absolute;left:0;width:100%;height:32px;border:0;padding:0;font-size:16px;opacity:0;pointer-events:none'; canvas.after(typing); let was = SPACES
-      typing.addEventListener('focus', () => { was = typing.value }); typing.addEventListener('blur', () => scrollTo(0, 0))
-      typing.addEventListener('input', () => { wake(); const old = [...was], now = [...typing.value]; let k = 0; while (k < old.length && old[k] === now[k]) k++; for (let i = k; i < old.length; i++) key(42); for (const c of now.slice(k)) ev(14, c.codePointAt(0)); was = typing.value
+      typing.addEventListener('focus', () => { was = typing.value }); typing.addEventListener('blur', () => { scrollTo(0, 0); if (composing) { composing = false; compose('') } })
+      typing.addEventListener('compositionstart', () => { if (!finger) composing = true }); typing.addEventListener('compositionupdate', e => { if (composing) compose(e.data) })
+      typing.addEventListener('compositionend', e => { if (!composing) return; composing = false; compose(''); say(e.data); setTimeout(() => { typing.value = was = SPACES }) })
+      typing.addEventListener('paste', e => { e.preventDefault(); say((e.clipboardData?.getData('text') ?? '').slice(0, 4000)) })
+      typing.addEventListener('input', e => { wake(); if (!finger && (composing || e.isComposing || typing.value === was)) return; const old = [...was], now = [...typing.value]; let k = 0; while (k < old.length && old[k] === now[k]) k++; for (let i = k; i < old.length; i++) key(42); for (const c of now.slice(k)) ev(14, c.codePointAt(0)); was = typing.value
         if (now.length < 8) was = typing.value = SPACES }) }
-    typing.style.top = tapped + 'px'; raise() } })
+    if (finger) { typing.style.top = tapped + 'px'; raise() } else { place(); typing.value = SPACES; typing.focus({ preventScroll: true }) } } })
   let tapped = 0; canvas.addEventListener('click', e => { tapped = Math.max(e.clientY - 16, 0); if (asked && finger) { typing.style.top = tapped + 'px'; raise() } })
-  addEventListener('keydown', e => { if (typing && e.target === typing) { if (e.key === 'Enter') { key(40); typing.blur() } if (e.key === 'Enter' || e.key.length === 1 || e.key === 'Backspace' || e.key === 'Unidentified' || e.isComposing) return wake() } wake(); finger = false; if (e.repeat) return; const k = HID[e.code]; if (k === 41 && wanted) { if (recent()) return; told = performance.now() } if (k) { ev(1, k); if (k >= 40 && k < 83 && !e.metaKey) e.preventDefault() } if (e.key.length === 1 && !e.ctrlKey && !e.metaKey) ev(14, e.key.codePointAt(0)) })
+  // A Mac sends no keyup for a letter while Command is down: such a letter is let go at once.
+  addEventListener('keydown', e => { if (composing || e.isComposing && !finger || e.keyCode === 229 && !finger) return wake(); if (typing && e.target === typing && finger) { if (e.key === 'Enter') { key(40); typing.blur() } if (e.key === 'Enter' || e.key.length === 1 || e.key === 'Backspace' || e.key === 'Unidentified' || e.isComposing) return wake() } wake(); finger = false; if (e.repeat) return; const k = HID[e.code]; if (k === 41 && wanted) { if (recent()) return; told = performance.now() } if (k) { ev(1, k); if (e.metaKey && k < 224) ev(2, k); if (k >= 40 && k < 83 && !e.metaKey) e.preventDefault() } if ([...e.key].length === 1 && (!e.ctrlKey || e.getModifierState?.('AltGraph')) && !e.metaKey) { ev(14, e.key.codePointAt(0)); if (e.target === typing) e.preventDefault() } else if (typing && e.target === typing && (e.ctrlKey || e.metaKey) && 'acxzy'.includes(e.key)) e.preventDefault() })
   // A file dropped on the page reads like one of the game's own, as dropped/NAME.
   addEventListener('dragover', e => e.preventDefault()); addEventListener('drop', e => { e.preventDefault(); for (const f of e.dataTransfer?.files ?? []) if (f.size < 64 << 20) f.arrayBuffer().then(b => { over.set('dropped/' + f.name, new Uint8Array(b)); drops.push('dropped/' + f.name) }) })
-  addEventListener('keyup', e => { if (typing && e.target === typing) return; const k = HID[e.code]; if (k) ev(2, k) }); addEventListener('blur', () => { held = 0; told = performance.now(); ev(10) })
+  addEventListener('keyup', e => { if (typing && e.target === typing && finger) return; const k = HID[e.code]; if (k) ev(2, k) }); addEventListener('blur', () => { held = 0; still(); gone = true; told = performance.now(); ev(10) })
   // Browsers report only the first button down and the last one up as such; the others come as moves with other `buttons`.
   let held = 0; const press = (now, x, y) => { for (const [bit, code] of [[1, 1], [4, 2], [2, 3], [8, 4], [16, 5]]) if ((now ^ held) & bit) ev(now & bit ? 5 : 6, code, x, y); held = now }
   canvas.addEventListener('pointermove', e => { const [x, y] = at(e); if (e.pointerType === 'touch') return ev(12, e.pointerId, x, y); finger = false; ev(3, 0, x, y); ev(4, 0, e.movementX, e.movementY); press(e.buttons, x, y) })
@@ -300,6 +344,6 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   const picture = async () => { if (behind) await calm; const w = W, h = H, row = Math.ceil(w / 64) * 256, b = D.createBuffer({ size: row * h, usage: 9 }), E = D.createCommandEncoder(); E.copyTextureToBuffer({ texture: T[TEX][1].t }, { buffer: b, bytesPerRow: row }, [w, h]); Q.submit([E.finish()])
     await mapped(b); const p = new Uint8Array(b.getMappedRange()), rgba = new Uint8ClampedArray(w * h * 4); for (let y = 0, o = 0; y < h; y++) for (let i = y * row, end = i + w * 4; i < end; i += 4, o += 4) { rgba[o] = p[i + 2]; rgba[o + 1] = p[i + 1]; rgba[o + 2] = p[i]; rgba[o + 3] = 255 } b.destroy(); return { w, h, rgba } }
   const game = X.bones_start(); step('game started'); if (late.length) settle(); const state = { frames: 0, errors: () => errCount, text: () => errs, busy: () => behind, threads: () => 1 + (threads ? X.bones_helpers() : 0), device: D, link, picture }
-  const loop = t0 => { if (quit) return; seen = performance.now(); if (!ran) step('first frame'); if (starting && !behind && quiet > 2) started(true); if (link?.hold || behind && (quiet > 2 || soon() || ahead++ > 200)) return requestAnimationFrame(loop); if (!behind) fit(); began = t0; do { made = false; try { X.bones_frame(game) } catch (e) { quit = true; threads?.end(); stopped('The game stopped: ' + (e.message || e)); throw e } ran = true; if (!behind) state.frames++; if (quiet < 3) quiet = made ? 0 : quiet + 1; if (late.length && due) hang(); if (!behind) { if (fresh) settle(); else show() } } while (!behind && link?.fast && performance.now() - t0 < 14); requestAnimationFrame(loop) }
+  const loop = t0 => { if (quit) return; seen = performance.now(); if (!ran) step('first frame'); if (starting && !behind && quiet > 2) started(true); if (link?.hold || behind && (quiet > 2 || soon() || ahead++ > 200)) return requestAnimationFrame(loop); if (!behind) fit(); began = t0; do { made = false; try { X.bones_frame(game) } catch (e) { quit = true; threads?.end(); stopped('The game stopped: ' + (e.message || e)); throw e } ran = true; if (!behind && due) state.frames++; if (quiet < 3) quiet = made || !due ? 0 : quiet + 1; if (late.length && due) hang(); if (!behind) { if (fresh) settle(); else show() } } while (!behind && link?.fast && performance.now() - t0 < 14); requestAnimationFrame(loop) }
   requestAnimationFrame(loop); return state
 }

@@ -12,9 +12,9 @@ counts ticks for you. For `needs { std.tasks.Tasks }`, `main` provides `std.task
 
 **Moving about:** [a character that walks on hills](#a-character-that-walks-on-hills), [a player that jumps and cannot walk through walls](#a-player-that-jumps-and-cannot-walk-through-walls), [a camera that follows me](#a-camera-that-follows-me), [a car that drives](#a-car-that-drives), [a boat on the sea](#a-boat-on-the-sea).
 
-**Others:** [a guard that notices me](#a-guard-that-notices-me), [enemies that find their way round walls](#enemies-that-find-their-way-round-walls), [somebody to talk to](#somebody-to-talk-to), [two players over the net](#two-players-over-the-net), [a world on a server that a thousand players share](#a-world-on-a-server-that-a-thousand-players-share).
+**Others:** [a guard that notices me](#a-guard-that-notices-me), [enemies that find their way round walls](#enemies-that-find-their-way-round-walls), [somebody to talk to](#somebody-to-talk-to), [two players over the net](#two-players-over-the-net), [a world on a server that a thousand players share](#a-world-on-a-server-that-a-thousand-players-share), [a figure from an FBX file that moves](#a-figure-from-an-fbx-file-that-moves).
 
-**Screen, sound and story:** [a platform game in pixels](#a-platform-game-in-pixels), [a health bar](#a-health-bar), [a pause menu](#a-pause-menu), [save the game](#save-the-game), [music that follows the danger](#music-that-follows-the-danger), [footsteps that fit the ground](#footsteps-that-fit-the-ground), [a cutscene](#a-cutscene), [a hero and a level from your own files](#a-hero-and-a-level-from-your-own-files).
+**Screen, sound and story:** [a platform game in pixels](#a-platform-game-in-pixels), [a 2D figure that walks and changes clothes](#a-2d-figure-that-walks-and-changes-clothes), [a health bar](#a-health-bar), [a pause menu](#a-pause-menu), [save the game](#save-the-game), [music that follows the danger](#music-that-follows-the-danger), [footsteps that fit the ground](#footsteps-that-fit-the-ground), [a cutscene](#a-cutscene), [a line in any script, with a caret that never cuts a letter](#a-line-in-any-script-with-a-caret-that-never-cuts-a-letter), [a menu in several languages, from right to left too](#a-menu-in-several-languages-from-right-to-left-too), [a hero and a level from your own files](#a-hero-and-a-level-from-your-own-files).
 
 ## A door that opens when I come near
 Packages: `geo` `gfx` `math` `rhi`
@@ -529,6 +529,29 @@ impl realm.World for Town {
 ```
 Change `step` and what `put` sends to have more than dots; `mail` gets their words, which go with `s.tell` to those near, never to all. The player's side, once a frame: `v.pump(now)`, `for _ in 0..v.steps() { v.client.drive(mut me, v.uid, keys) }`, `v.flush(now)`, with `v` from `realm.Visit.open`; draw the others where `v.client.sample(id)` says. The server is a package of its own, as `games/realm_demo`. [engine/realm](../engine/realm/README.md) says the rest.
 
+## A figure from an FBX file that moves
+Packages: `anim` `gfx` `gltf` `math` `rhi`
+```blood
+pub struct Figure { pub moves: Vec<anim.Anim>, id: u32, rig: anim.Rig, pose: Vec<anim.Xf>, world: Vec<anim.Xf>, skin: Vec<math.Mat4> }
+/// Once at the start. `name` ends in .fbx, .glb or .gltf; `app.load_now(name)` reads the bytes of a file in the game's assets.
+pub fn Figure.load(name: str, bytes: [u8], mut b: gfx.Batch) -> Figure needs { rhi.Host } fails { gltf.Error, anim.Bad } {
+    let m = gltf.read_any(name, bytes, gltf.Options {})?.model
+    gltf.turn(mut m)    // Files look to +Z, the engine to -Z.
+    let rig = anim.Rig.from_model(m, 0)?
+    let f = Figure { moves: [], id: b.add(m), pose: rig.rest.clone(), world: rig.world.clone(), skin: rig.skinning(rig.rest), rig }
+    for i in 0..m.clips.len() { f.moves.push(anim.Anim.from_clip(m, i, f.rig, anim.Import {})?) }
+    f
+}
+/// Every frame: move `which` of the file at `t` seconds. `place` is where the figure stands.
+pub fn Figure.push(mut f: Figure, which: u64, t: f32, place: math.Mat4, mut b: gfx.Batch) {
+    f.moves[which].sample(t, mut f.pose)
+    anim.to_world(f.rig, f.pose, mut f.world)
+    f.rig.palette(f.world, mut f.skin)
+    b.push_skinned(f.id, place, f.skin)
+}
+```
+Change `which`: `moves[i].name` is what the take is called in the file. A file of moves alone, without a figure, has no skeleton to load here.
+
 ## A platform game in pixels
 Packages: `app` `rhi` `sprite` `ui`
 ```blood
@@ -559,6 +582,37 @@ pub fn Cave.draw(mut c: Cave, mut paint: sprite.Painter, w: u32, h: u32, mut cmd
 }
 ```
 Change the map, a sign for each square of 16 pixels, and `sprite.Feel { jump: 70.0 }` for higher jumps. In a larger map, `c.eye.follow(c.me.x, c.me.y, 5.0, 1.0 / 60.0)` in every tick. Pictures from files, lights and enemies: `games/sprite_demo`. With menus and a goal: `tools/bones new NAME --kind tiles`.
+
+## A 2D figure that walks and changes clothes
+Packages: `puppet` `sprite`
+```blood
+const KEEPER: str = """
+figure keeper
+plan person tall=120 skin=#e9b18a
+hair tail colour=#3a2418
+tunic long colour=#7a3b2e trim=#e0b050
+boots colour=#4a3024
+skin guard
+armour colour=#a9b8cc
+cloak colour=#2c5a6c
+sword
+"""
+pub struct Keeper { pub kind: puppet.Puppet, pub me: puppet.Player }
+/// Once, with the `sheet` of the game's `sprite.Batch`.
+pub fn Keeper.new(mut sheet: sprite.Sheet) -> Keeper fails { puppet.Bad } {
+    let kind = puppet.figure(KEEPER)?
+    if !kind.pack(mut sheet) { fail puppet.Bad { why: "the sheet is full" } }
+    Keeper { me: puppet.Player.new(kind), kind }
+}
+/// Every tick. `move_x` goes from -1 to 1; the feet follow by themselves. `dress` puts the armour on or off.
+pub fn Keeper.tick(mut k: Keeper, move_x: f32, dress: bool) {
+    let _ = k.me.go(k.kind, 0.1)
+    if move_x != 0.0 { k.me.x += move_x * 1.5; k.me.left = move_x < 0.0 }
+    if dress { if k.me.wears(k.kind, "guard") { k.me.take_off(k.kind, "guard") } else { let _ = k.me.wear(k.kind, "guard") } }
+    k.me.tick(k.kind, 1.0 / 60.0)
+}
+```
+Change words and colours of the text; every line under `skin guard` is worn only with it. `tools/bones puppet show FILE` paints a sheet of it, `check` says what does not fit. In every picture, between `begin` and `draw` of the batch: `k.me.draw(k.kind, mut batch)`. A blow while it walks: `k.me.act(k.kind, "attack", ["chest"], 0.08)`. `k.me.point(k.kind, "hand")` is where the hand is. `puppet.recipe("fox")` gives the text of a ready figure (knight, fox, dragon, spider, imp, wolf). A stage with a crowd and a dragon: `games/puppet_demo`.
 
 ## A health bar
 Packages: `logic` `ui`
@@ -679,6 +733,64 @@ pub fn Cutscene.camera(mut c: Cutscene, dt: f32, cast: [seq.Subject], land: geo.
 }
 ```
 Change the shots: a time, then plain film words; wrong words are answered with the nearest right one. `say`, `move` and `sound` blocks go below.
+
+## A line in any script, with a caret that never cuts a letter
+Packages: `letters`
+```blood
+/// Glyphs from left to right in ems, whatever way the script runs. Keep one `letters.Shaper` for the game: known lines cost nothing.
+pub struct Line { glyphs: Vec<letters.Shaped>, width: f32, bytes: u64, rtl: bool }
+pub fn Line.new(mut s: letters.Shaper, face: letters.Face, text: str, script: str, rtl: bool) -> Line {
+    let glyphs: Vec<letters.Shaped> = []
+    s.shape(face, text, 0, text.len(), letters.script(script), rtl, "", mut glyphs)
+    let width = 0.0f32
+    for g in glyphs { width += g.advance }
+    Line { glyphs, width, bytes: text.len(), rtl }
+}
+/// Where the caret stands before the letter at `byte`; at the end of the text for `bytes`.
+pub fn Line.caret(l: Line, byte: u64) -> f32 {
+    let x = 0.0f32
+    for g in l.glyphs { if (g.cluster.to_u64() < byte) != l.rtl { x += g.advance } }
+    x
+}
+/// The place in the text nearest to `x`, for a click: always the start of a letter, or the end.
+pub fn Line.hit(l: Line, x: f32) -> u64 {
+    let best = l.bytes
+    for g in l.glyphs { if (l.caret(g.cluster.to_u64()) - x).abs() < (l.caret(best) - x).abs() { best = g.cluster.to_u64() } }
+    best
+}
+```
+Change `"Arab", true` into `"Deva", false` for Hindi, and give a font that has its letters; multiply by the size of the text for metres or pixels.
+
+## A menu in several languages, from right to left too
+Packages: `app` `rhi` `ui`
+```blood
+const GREETING: str = """
+[en]
+hello = Good evening, {who}!
+fish = {n} fish | {n} fish
+[ar]
+hello = مساء الخير يا {who}!
+fish = لا سمك | سمكة واحدة | سمكتان | {n} سمكات | {n} سمكة | {n} سمكة
+[ja]
+hello = {who}さん、こんばんは！
+fish = 魚{n}匹
+"""
+/// Once, after `Ui.new`: the words, in the language of the player's system or browser.
+pub fn learn(mut u: ui.Ui) needs { rhi.Plat } { match ui.Strings.parse("${ui.WORDS_EN}\n$GREETING") {
+    .Ok(w) => { u.strings = w; let _ = u.strings.choose(app.languages()) }
+    .Err(why) => app.log(why)
+} }
+/// Between `begin` and `finish`. After `finish` call `u.canvas.speak()`, with `kit` `k.speak()` before `k.show()`: it brings the fonts and turns the screen.
+pub fn greet(mut u: ui.Ui, who: str, fish: i64) {
+    u.panel("greet", ui.Area { anchor: .Center, w: .Px(360.0) })
+    u.label(u.strings.fill("hello", [("who", who.clone())]))
+    u.label(u.strings.plural("fish", fish))
+    if u.button("العربية") { let _ = u.strings.use_language("ar") }
+    if u.button("English") { let _ = u.strings.use_language("en") }
+    u.close()
+}
+```
+Change `GREETING` for your own words; `ui.check_languages` in a test names every letter without a font and every text that is too long.
 
 ## A hero and a level from your own files
 Packages: `app` `art` `rhi` `sprite`

@@ -10,10 +10,12 @@ const translator = async url => {
     const [head, ...rest] = t.split('\n'); if (head !== 'ok') { const [, line, why] = /^no (\d+) ([^]*)$/.exec(t); throw Error(`${entry}, line ${line}: ${why}\n${code.split('\n')[line - 1]?.trim().slice(0, 200) ?? ''}`) }
     return { glsl: t.slice(t.indexOf('#version')), binds: rest.slice(0, rest.indexOf('')).map(l => l.split(' ')) } }
 }
+// Fetched as soon as this file is, so that a page which expects to need both has them early.
+const translating = translator(new URL('./wgsl.wasm', import.meta.url)); translating.catch(() => {})
 export async function open(canvas) {
   const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false, powerPreference: 'high-performance', preserveDrawingBuffer: false })
   if (!gl) throw Error('there is no WebGL2'); if (!gl.getExtension('EXT_color_buffer_float') && !gl.getExtension('EXT_color_buffer_half_float')) throw Error('WebGL2 is there but cannot draw into pictures of fractions')
-  const translate = await translator(new URL('./wgsl.wasm', import.meta.url)), G = WebGL2RenderingContext
+  const translate = await translating, G = WebGL2RenderingContext
   const wide = !!gl.getExtension('OES_texture_float_linear'), aniso = gl.getExtension('EXT_texture_filter_anisotropic')
   // Name: how it is kept, what is written to it, bytes a texel, and whether it can be smoothed (s), is only read by texel (t) or is a depth (d).
   const F = { r8unorm: [G.R8, G.RED, G.UNSIGNED_BYTE, 1, 's'], rg8unorm: [G.RG8, G.RG, G.UNSIGNED_BYTE, 2, 's'], rgba8unorm: [G.RGBA8, G.RGBA, G.UNSIGNED_BYTE, 4, 's'], 'rgba8unorm-srgb': [G.SRGB8_ALPHA8, G.RGBA, G.UNSIGNED_BYTE, 4, 's'], bgra8unorm: [G.RGBA8, G.RGBA, G.UNSIGNED_BYTE, 4, 's'], 'bgra8unorm-srgb': [G.SRGB8_ALPHA8, G.RGBA, G.UNSIGNED_BYTE, 4, 's'], rgba8snorm: [G.RGBA8_SNORM, G.RGBA, G.BYTE, 4, 's'],

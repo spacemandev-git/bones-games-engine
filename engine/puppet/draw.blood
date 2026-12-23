@@ -1,0 +1,191 @@
+namespace puppet
+
+/// The corners of a net in the figure: two numbers each. `move_` is what clips add to the holds.
+fn Player.corners(q: Player, a: Piece, move_: [f32], home: Mat, mut out: Vec<f32>) {
+    out.clear()
+    for i in 0..std.num.max(a.from.len(), 1) - 1 {
+        let (x, y) = (0.0f32, 0.0f32)
+        for k in a.from[i].to_u64()..std.num.min(a.from[i + 1].to_u64(), a.holds.len()) {
+            let h = a.holds[k]
+            let m = q.bones[h.bone.to_u64()]
+            let (hx, hy) = if k * 2 + 1 < move_.len() { (h.x + move_[k * 2], h.y + move_[k * 2 + 1]) } else { (h.x, h.y) }
+            x += (m.a * hx + m.c * hy + m.x) * h.weight
+            y += (m.b * hx + m.d * hy + m.y) * h.weight
+        }
+        out.push(home.a * x + home.c * y + home.x)
+        out.push(home.b * x + home.d * y + home.y)
+    }
+}
+/// What the clips add to the holds of a net now; empty when nothing does.
+fn Player.shape(q: Player, p: Puppet, slot: u64, piece: u64, mut out: Vec<f32>) {
+    out.clear()
+    for i in 0..q.layers.len() {
+        let l = q.layers[i]
+        if l.clip < 0 || l.clip.to_u64() >= p.clips.len() || l.weight <= 0.0 { continue }
+        let c = p.clips[l.clip.to_u64()]
+        let w = if i == 0 && q.since < q.fade { smooth(0.0, 1.0, q.since / q.fade) } else { l.weight }
+        for b in c.bends {
+            if b.slot.to_u64() != slot || b.piece.to_u64() != piece || b.rows.len() == 0 { continue }
+            let (k, t) = span(b.times.len(), l.t, c.seconds) { j => b.times[j].0 }
+            let e = b.times[k].1.at(t)
+            let next = std.num.min(k + 1, b.rows.len() - 1)
+            let n = std.num.max(b.rows[k].len(), b.rows[next].len())
+            while out.len() < n { out.push(0.0) }
+            for j in 0..n {
+                let (u, v) = (if j < b.rows[k].len() { b.rows[k][j] } else { 0.0 }, if j < b.rows[next].len() { b.rows[next][j] } else { 0.0 })
+                out[j] = mix(out[j], mix(u, v, e), if l.add { 1.0 } else { w })
+            }
+        }
+    }
+}
+/// Slot `i` from the back, as drawn now.
+fn Player.nth(q: Player, i: u64) -> u64 { if i < q.slots.len() { q.slots[i].to_u64() } else { i } }
+fn times(a: ui.Color, b: ui.Color) -> ui.Color { ui.Color { r: a.r * b.r, g: a.g * b.g, b: a.b * b.b, a: a.a * b.a } }
+/// Puts the figure into the batch, back to front, as one thing in the drawing order. Pack the puppet into the sheet of that batch first.
+pub fn Player.draw(q: Player, p: Puppet, mut b: sprite.Batch) {
+    if p.cells.len() != p.pictures.len() || q.shows.len() != p.slots.len() || q.bones.len() != p.bones.len() { return }
+    let home = q.place()
+    // Off the screen: a figure rarely reaches further than its own size beyond its rest.
+    let far = (p.box.w + p.box.h) * q.scale.abs() * std.f32.max(q.tall, 1.0)
+    let mid = home.at(p.box.cx(), p.box.cy())
+    if !b.view.sees(ui.rect(mid.0 - far, mid.1 - far, far * 2.0, far * 2.0)) { return }
+    let (at, uv, move_): (Vec<f32>, Vec<f32>, Vec<f32>) = ([], [], [])
+    for i in 0..p.slots.len() {
+        let s = q.nth(i)
+        if s >= p.slots.len() { continue }
+        let .Some(k) = q.piece(p, s) else { continue }
+        let a = p.pieces[k]
+        let tint = times(times(q.tints[s], a.tint), q.tint)
+        if tint.a <= 0.002 || p.cells[a.picture] == sprite.DOT { continue }
+        let look = sprite.Sprite { cell: p.cells[a.picture], x: q.x, y: q.y, tint, glow: std.f32.max(p.slots[s].glow, q.glow), flash: q.flash, layer: q.layer, order: q.order, upright: q.upright }
+        let mirror = a.letters && q.left != (q.scale < 0.0)
+        let c = b.sheet.cells[look.cell.to_u64()]
+        if a.bends() {
+            q.shape(p, s, k, mut move_)
+            q.corners(a, move_, home, mut at)
+            uv.clear()
+            for j in 0..a.uv.len() / 2 {
+                let x = if mirror { a.u * 2.0 + a.w - a.uv[j * 2] } else { a.uv[j * 2] }
+                uv.push(c.x + x.clamp(0.0, c.w))
+                uv.push(c.y + a.uv[j * 2 + 1].clamp(0.0, c.h))
+            }
+            b.net(at, uv, a.net, look)
+        } else {
+            let m = home.mul(q.bones[p.slots[s].bone]).mul(a.place)
+            // Letters: the same picture over the same place, but read from the other side.
+            let (rx, ry) = if mirror { (-m.a, -m.b) } else { (m.a, m.b) }
+            if a.u == 0.0 && a.v == 0.0 && a.w == c.w && a.h == c.h { b.lean(m.x, m.y, rx * 0.5, ry * 0.5, m.c * 0.5, m.d * 0.5, look) } else {
+                let e = [(-0.5f32, -0.5f32), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)]
+                at.clear()
+                uv.clear()
+                for o in e {
+                    at.push(m.x + rx * o.0 + m.c * o.1)
+                    at.push(m.y + ry * o.0 + m.d * o.1)
+                    uv.push(c.x + (a.u + (o.0 + 0.5) * a.w).clamp(0.0, c.w))
+                    uv.push(c.y + (a.v + (o.1 + 0.5) * a.h).clamp(0.0, c.h))
+                }
+                b.net(at, uv, [0, 1, 2, 0, 2, 3], look)
+            }
+        }
+    }
+}
+/// What it covers now, in its own units.
+pub fn Player.bounds(q: Player, p: Puppet) -> ui.Rect {
+    let o = (1.0e9f32, 1.0e9f32, -1.0e9f32, -1.0e9f32)
+    let at: Vec<f32> = []
+    for s in 0..p.slots.len() {
+        let .Some(k) = q.piece(p, s) else { continue }
+        let a = p.pieces[k]
+        if a.bends() { q.corners(a, [], Mat {}, mut at) } else {
+            let m = q.bones[p.slots[s].bone].mul(a.place)
+            at.clear()
+            for e in [(-0.5f32, -0.5f32), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)] { let c = m.at(e.0, e.1); at.push(c.0); at.push(c.1) }
+        }
+        for j in 0..at.len() / 2 { o = (std.f32.min(o.0, at[j * 2]), std.f32.min(o.1, at[j * 2 + 1]), std.f32.max(o.2, at[j * 2]), std.f32.max(o.3, at[j * 2 + 1])) }
+    }
+    if o.0 > o.2 { ui.Rect {} } else { ui.rect(o.0, o.1, o.2 - o.0, o.3 - o.1) }
+}
+/// The bones as lines over the picture, on a canvas that is drawn after it.
+pub fn Player.draw_bones(q: Player, p: Puppet, mut c: ui.Canvas, v: sprite.View, line: ui.Color, joint: ui.Color, share: f32) {
+    let home = q.place()
+    // Only bones that carry something now, and those they hang on.
+    let used: Vec<bool> = Vec.filled(p.bones.len(), false)
+    for s in 0..p.slots.len() { if q.piece(p, s) is .Some(k) { if p.pieces[k].bends() { for h in p.pieces[k].holds { used[h.bone.to_u64()] = true } } else { used[p.slots[s].bone] = true } } }
+    for i in 0..used.len() { let k = used.len() - 1 - i; if used[k] && p.bones[k].parent >= 0 { used[p.bones[k].parent.to_u64()] = true } }
+    for i in 0..p.bones.len() {
+        if !used[i] { continue }
+        let m = home.mul(q.bones[i])
+        let a = v.to_screen(m.x, m.y)
+        let e = m.at(p.bones[i].len, 0.0)
+        let b = v.to_screen(e.0, e.1)
+        let k = std.f32.max(v.scale * q.scale.abs(), 0.5)
+        if p.bones[i].len > 0.0 {
+            let (dx, dy) = ((b.0 - a.0) * share, (b.1 - a.1) * share)
+            c.line(a.0, a.1, a.0 + dx, a.1 + dy, std.f32.max(1.1 * k, 1.5), line, line)
+        }
+        c.circle(a.0, a.1, std.f32.max(1.3 * k, 2.5) * share, ui.Paint { fill: joint })
+    }
+}
+/// Paints a figure into a picture without a graphics card, with its own place: for tools, tests and portraits.
+pub fn Player.paint(q: Player, p: Puppet, mut a: sprite.Art, view: Mat) {
+    let home = view.mul(q.place())
+    let (at, move_): (Vec<f32>, Vec<f32>) = ([], [])
+    for i in 0..p.slots.len() {
+        let s = q.nth(i)
+        if s >= p.slots.len() { continue }
+        let .Some(k) = q.piece(p, s) else { continue }
+        let c = p.pieces[k]
+        if c.picture >= p.pictures.len() { continue }
+        let tint = times(times(q.tints[s], c.tint), q.tint)
+        let art = p.pictures[c.picture].art
+        let mirror = c.letters && q.left
+        if c.bends() {
+            q.shape(p, s, k, mut move_)
+            q.corners(c, move_, home, mut at)
+            for t in 0..c.net.len() / 3 {
+                let (e, f, g) = (c.net[t * 3].to_u64() * 2, c.net[t * 3 + 1].to_u64() * 2, c.net[t * 3 + 2].to_u64() * 2)
+                if std.num.max(e, std.num.max(f, g)) + 1 >= std.num.min(at.len(), c.uv.len()) { continue }
+                let u = [if mirror { c.u * 2.0 + c.w - c.uv[z] } else { c.uv[z] } for z in [e, f, g]]
+                fill(mut a, art, [at[e], at[e + 1], at[f], at[f + 1], at[g], at[g + 1]], [u[0], c.uv[e + 1], u[1], c.uv[f + 1], u[2], c.uv[g + 1]], tint)
+            }
+        } else {
+            let m = home.mul(q.bones[p.slots[s].bone]).mul(c.place)
+            let (rx, ry) = if mirror { (-m.a, -m.b) } else { (m.a, m.b) }
+            let v: Vec<f32> = []
+            for o in [(-0.5f32, -0.5f32), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)] { v.push(m.x + rx * o.0 + m.c * o.1); v.push(m.y + ry * o.0 + m.d * o.1) }
+            fill(mut a, art, [v[0], v[1], v[2], v[3], v[4], v[5]], [c.u, c.v, c.u + c.w, c.v, c.u + c.w, c.v + c.h], tint)
+            fill(mut a, art, [v[0], v[1], v[4], v[5], v[6], v[7]], [c.u, c.v, c.u + c.w, c.v + c.h, c.u, c.v + c.h], tint)
+        }
+    }
+}
+/// One triangle of a picture, smoothly enlarged. Edges two triangles share are painted once.
+fn fill(mut a: sprite.Art, from: sprite.Art, at: [f32], uv: [f32], tint: ui.Color) {
+    let (x0, y0, x1, y1, x2, y2) = (at[0], at[1], at[2], at[3], at[4], at[5])
+    let area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0)
+    if !(area.abs() > 1.0e-5) || !area.is_finite() { return }
+    let (l, r) = (std.f32.min(x0, std.f32.min(x1, x2)), std.f32.max(x0, std.f32.max(x1, x2)))
+    let (t, d) = (std.f32.min(y0, std.f32.min(y1, y2)), std.f32.max(y0, std.f32.max(y1, y2)))
+    let (w, h) = (a.w.to_f32(), a.h.to_f32())
+    if r < 0.0 || d < 0.0 || l > w || t > h { return }
+    for j in std.f32.max(t, 0.0).to_i32()..std.f32.min(d + 1.0, h).to_i32() { for i in std.f32.max(l, 0.0).to_i32()..std.f32.min(r + 1.0, w).to_i32() {
+        let (x, y) = (i.to_f32() + 0.5, j.to_f32() + 0.5)
+        let e0 = ((x2 - x1) * (y - y1) - (y2 - y1) * (x - x1)) / area
+        let e1 = ((x0 - x2) * (y - y2) - (y0 - y2) * (x - x2)) / area
+        let e2 = 1.0 - e0 - e1
+        if e0 < 0.0 || e1 < 0.0 || e2 < 0.0 { continue }
+        let c = blur(from, uv[0] * e0 + uv[2] * e1 + uv[4] * e2, uv[1] * e0 + uv[3] * e1 + uv[5] * e2)
+        if c.a > 0.004 { a.blend(i, j, times(c, tint)) }
+    } }
+}
+/// The colour between four pixels, weighted by how much of them is there.
+fn blur(a: sprite.Art, u: f32, v: f32) -> ui.Color {
+    let (x, y) = ((u - 0.5).floor(), (v - 0.5).floor())
+    let (fx, fy) = (u - 0.5 - x, v - 0.5 - y)
+    let o = ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }
+    for k in [(0i32, 0i32, (1.0 - fx) * (1.0 - fy)), (1, 0, fx * (1.0 - fy)), (0, 1, (1.0 - fx) * fy), (1, 1, fx * fy)] {
+        let c = a.get(std.num.clamp(x.to_i32() + k.0, 0, a.w - 1), std.num.clamp(y.to_i32() + k.1, 0, a.h - 1))
+        let w = c.a * k.2
+        o = ui.Color { r: o.r + c.r * w, g: o.g + c.g * w, b: o.b + c.b * w, a: o.a + w }
+    }
+    if o.a > 0.0 { ui.Color { r: o.r / o.a, g: o.g / o.a, b: o.b / o.a, a: o.a } } else { o }
+}

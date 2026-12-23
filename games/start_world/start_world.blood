@@ -17,12 +17,81 @@ const GRIP: f32 = 1.08
 /// Names and words over heads, at most.
 const HEADS: u64 = 16
 
+/// A stone lands: dust rolls out along the ground, clods fly, and the ground shakes.
+const THUMP: str = """
+duration 0.5
+stage day
+layer roll sprites
+  burst 110 over 0.06
+  shape ring 0.9 0.2
+  look smoke
+  offset 0 0.15 0
+  out 2.2..6.5
+  speed 0.2..1.0
+  drag 3.2
+  gravity -0.06
+  life 1.2..2.6
+  size 0.5..1.0
+  grow 0:0.4 0.15:1 1:2.4
+  spin -30..30
+  noise 0.7 0.5
+  wind 0.15
+  color 0:#857a6e 1:#b3a898
+  alpha 0:0 0.04:0.55 0.4:0.27 1:0
+  erode 0:0.2 0.4:0.5 1:1
+  vary 0.1
+  soft 0.4
+layer rise sprites
+  burst 36 over 0.08
+  shape ring 0.7 0.2
+  look smoke
+  offset 0 0.2 0
+  spread 40
+  speed 1.4..3.6
+  drag 2.4
+  life 0.9..1.8
+  size 0.4..0.8
+  grow 0:0.4 0.2:1 1:2.2
+  noise 0.6 0.6
+  wind 0.2
+  color 0:#8d8377 1:#bab0a2
+  alpha 0:0 0.06:0.5 0.5:0.25 1:0
+  erode 0:0.25 1:1
+  soft 0.35
+layer clods sprites
+  burst 90
+  shape ring 0.8 0.15
+  look chip
+  offset 0 0.1 0
+  spread 50
+  speed 2.5..6.5
+  gravity 9.8
+  life 0.8..1.5
+  size 0.015..0.05
+  spin -700..700
+  collide ground bounce 0.25
+  color #4a3a26
+  alpha 0:1 0.85:1 1:0
+layer ground shake
+  life 0.6
+  shake 0.16
+  reach 16
+  alpha 0:1 1:0
+"""
 struct Said { uid: u32, text: str, left: f32 }
+/// Puts a note where no words can take its place, long enough to be read. The same one again only stays longer.
+fn pin(mut notes: Vec<Said>, uid: u32, text: str) {
+    notes.retain { n => n.uid != uid || n.text != text }
+    if notes.len() >= 6 { let _ = notes.remove(0) ?? Said { uid, text: "", left: 0.0 } }
+    notes.push(Said { uid, left: 6.0 + text.len().to_f32() * 0.08, text: text.clone() })
+}
 /// What is typed at the door.
 struct Door { open: bool = false, name: str = "", password: str = "", asked: bool = false }
 pub struct Game {
     k: kit.Kit
     level: kit.Level
+    /// None until the level stands.
+    meadow: Vec<Meadow> = []
     link: Link
     /// How the connection stood in the last frame.
     stood: realm.VisitState = .Calling
@@ -32,14 +101,17 @@ pub struct Game {
     since: f32 = 0.0
     plain: Vec<kit.Actor>
     bodies: Vec<Body> = []
-    /// A rope a metre long, and the ring where one takes hold of it.
+    /// A rope a metre long, and the ring where one takes hold.
     rope: u32
     ring: u32
     /// How far each stone is, 0 to 1, as it is drawn.
     up: [f32; 7] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
     hands: [i32; 7] = [0, 0, 0, 0, 0, 0, 0]
+    /// Seconds since the last pull that raised it: first it tips over by itself. 0 while it lies.
+    upright: [f32; 7] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
     names: Vec<(u32, str)> = []
     said: Vec<Said> = []
+    notes: Vec<Said> = []
     /// The stones we have raised; whether the ring was ever whole while we were here.
     raised: i32 = 0
     whole: bool = false
@@ -56,15 +128,32 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, rhi.Net } {
     let k = kit.Kit.open(kit.KitDesc { title: "Standing Stones", tagline: "Many hands raise a ring", assets: "games/start_world/assets", mouse_look: false, song: .Some(mixer.SongDesc { mood: .Calm, key: 2, seed: 12 }) })
     k.bind("hold", "Take hold", app.KEY_E, kit.PAD_A)
     k.bind("wave", "Wave", app.KEY_Q, kit.PAD_Y)
+    k.bind("talk", "Talk", app.KEY_ENTER, kit.PAD_X)
     k.ready()
-    k.effect("dust", "big puff of brown dust, low and slow")
+    k.add_effect("thump", vfx.parse(THUMP).effect)
     k.effect("sparks", "tall burst of golden sparks that fall slowly")
     let l = kit.Level.open(k, "ring")
     let plain: Vec<kit.Actor> = []
     for i in 0..PLAIN { plain.push(kit.Actor.new(mut k.batch, anim.HumanDesc { detail: 0, face: false, ..anim.HumanDesc.random(i * 7 + 3) })) }
-    let rope = k.batch.add_mesh(geo.box(math.Vec3.new(0.05, 0.05, 1.0)), geo.Material { albedo: math.Vec3.new(0.50, 0.36, 0.19), rough: 0.95 })
+    let rope = k.batch.add_mesh(cord(), geo.Material { albedo: math.Vec3.new(0.42, 0.31, 0.17), rough: 0.95 })
     let ring = k.batch.add_mesh(circle(), geo.Material { albedo: math.Vec3.new(1.0, 0.9, 0.6), emissive: math.Vec3.new(0.5, 0.3, 0.08), rough: 0.9 })
     Game { k, level: l, link: if app.env("REALM_URL") is .Some(_) { Link.online(.Guest { name: "" }) } else { Link.alone() }, plain, rope, ring }
+}
+/// Three strands around each other along z, one metre long, which is drawn as long as needed.
+fn cord() -> geo.Mesh {
+    let m = geo.Mesh { name: "rope" }
+    for i in 0..25u32 { for j in 0..6u32 {
+        let a = j.to_f32() / 6.0 * std.f32.TAU
+        let r = 0.019 + 0.004 * (3.0 * a + i.to_f32() * 1.25).cos()
+        let _ = m.add(math.Vec3.new(a.cos() * r, a.sin() * r, i.to_f32() / 24.0 - 0.5), math.Vec3.Y, 0.0, 0.0)
+        if i > 0 {
+            let (p, q, n) = (i * 6 + j, i * 6 + (j + 1) % 6, i * 6 - 6 + j)
+            m.tri(p, n, q)
+            m.tri(n, i * 6 - 6 + (j + 1) % 6, q)
+        }
+    } }
+    m.smooth_normals()
+    m
 }
 fn circle() -> geo.Mesh {
     let m = geo.Mesh { name: "ring" }
@@ -85,6 +174,7 @@ fn Game.arrive(mut g: Game, move l: Link) needs { rhi.Plat, rhi.Net } {
     g.bodies.clear()
     g.names.clear()
     g.said.clear()
+    g.notes.clear()
     g.whole = false
 }
 fn Game.busy(g: Game) -> bool { g.talking || g.door.open }
@@ -100,6 +190,10 @@ fn Game.step(mut g: Game) needs { std.tasks.Tasks, rhi.Host, rhi.Plat, rhi.Net }
             g.k.hear("grab")
         }
         if g.k.actions.pressed("wave") { g.press |= WAVE }
+        if g.k.actions.pressed("talk") { g.talking = true }
+    } else if g.talking && !g.k.agent.drawing() && g.k.actions.pressed("talk") {
+        // A tool that draws no pictures has no line to write into.
+        g.talking = false
     }
     if g.link.beat(g.k.ticks) {
         g.was = g.me
@@ -137,7 +231,10 @@ fn Game.see(mut g: Game) needs { rhi.Host, rhi.Plat } {
             // Who waves turns to the nearest.
             let other = at
             if now[2] == WAVING { for b in g.bodies { if b.uid != id && (other == at || b.at.distance(at) < other.distance(at)) { other = b.at } } }
-            g.bodies[i].step(at, now[2], now[3], if whole { RING } else if id == g.link.v.uid { 0.0 } else { WARM }, other)
+            // They hold on until the stone has landed.
+            let held = g.bodies[i].does
+            let does = if now[2] == 0 && held > 0 && held < WAVING && g.up[(held - 1).to_u64()] > 0.98 && g.upright[(held - 1).to_u64()] < FALL { held } else { now[2] }
+            g.bodies[i].step(at, does, now[3], if whole { RING } else if id == g.link.v.uid { 0.0 } else { WARM }, other, g.k.ticks.to_f32() * TICK)
         } else if !fresh {
             // One in a tick, so that a crowd that comes at once does not stop the picture.
             g.dress(id, at, now[2], now[3])
@@ -147,22 +244,31 @@ fn Game.see(mut g: Game) needs { rhi.Host, rhi.Plat } {
     g.bodies.retain { b => b.here }
     for s in mut g.said { s.left -= TICK }
     g.said.retain { s => s.left > 0.0 }
+    for n in mut g.notes { n.left -= TICK }
+    g.notes.retain { n => n.left > 0.0 }
 }
 fn Game.stone(mut g: Game, i: u64, up: f32, hands: i32) {
     let at = g.place(foot(i))
-    if up >= 1.0 && g.up[i] < 1.0 && g.k.ticks > 30 {
+    // Who comes later finds it standing.
+    let was = if up >= 1.0 && g.k.ticks <= 30 { LANDED } else { g.upright[i] }
+    g.upright[i] = if up >= 1.0 { was + TICK } else { 0.0 }
+    if was < FALL && g.upright[i] >= FALL {
         g.k.hear_at("up", at)
-        let _ = g.k.burst("dust", at)
-        let _ = g.k.burst("sparks", at.add(math.Vec3.new(0.0, 3.6, 0.0)))
+        let _ = g.k.burst("thump", at)
+        let _ = g.k.burst("sparks", at.add(math.Vec3.new(0.0, 3.1, 0.0)))
     }
     g.up[i] = up
     g.hands[i] = hands
-    let all = g.up.all({ u => u >= 1.0 })
-    if all && !g.whole { g.k.hear("feast") }
+    let all = g.upright.all({ s => s >= FALL })
+    if all && !g.whole {
+        g.k.hear("feast")
+        // Everybody has seen it.
+        for b in mut g.bodies { b.glad = 5.0 }
+    }
     g.whole = g.whole || all
     // One stone after the other.
     if i == 0 { g.feast = if all { g.feast + 1 } else { 0 } }
-    if all && g.feast % 98 == (i + 2) % STONES * 14 + 7 { let _ = g.k.burst("sparks", at.add(math.Vec3.new(0.0, 3.6, 0.0))) }
+    if all && g.feast % 98 == (i + 2) % STONES * 14 + 7 { let _ = g.k.burst("sparks", at.add(math.Vec3.new(0.0, 3.1, 0.0))) }
 }
 /// Takes in what the world has said, and asks for the names of those we do not know yet.
 fn Game.listen(mut g: Game) {
@@ -173,7 +279,7 @@ fn Game.listen(mut g: Game) {
             g.said.retain { s => s.uid != uid }
             g.said.push(Said { uid, left: 4.0 + text.len().to_f32() * 0.06, text })
             g.k.hear("say")
-        }
+        } else if m.call == NOTE { pin(mut g.notes, uid, text) }
     }
     if g.k.app.frame % 24 != 0 { return }
     let ask = std.bytes.Bytes.new()
@@ -206,31 +312,51 @@ fn Game.tell(mut g: Game) {
     g.k.agent.probe("people", g.bodies.len().to_f32())
 }
 
+/// Seconds in which a stone tips over by itself when the pulling is done, how far it still leans then, and when it has long come to rest.
+const FALL: f32 = 0.32
+const TIPS: f32 = 0.24
+const LANDED: f32 = 60.0
+/// How far a stone leans outwards, in radians: `up` is what the pulling has done, 0 to 1, `stood` the seconds since. It falls the last bit,
+/// faster and faster, rocks past its place and back, and is still.
+fn lean(up: f32, stood: f32) -> f32 {
+    if stood <= 0.0 { return TIPS + (1.45 - TIPS) * (1.0 - up * up.sqrt()) }
+    if stood < FALL { return TIPS * (1.0 - stood * stood / (FALL * FALL)) }
+    let t = stood - FALL
+    if t > 1.2 { 0.0 } else { -0.05 * (t * 15.0).sin() * (1.0 - t / 1.2) * (1.0 - t / 1.2) }
+}
+
 /// A stone lies with its top outwards and turns about its foot until it stands.
 fn Game.stones(mut g: Game) {
     let .Some(stone) = g.level.model("stone.txt") else { return }
     for i in 0..STONES {
         let f = foot(i)
         let out = math.Vec3.new(f.x / RING, 0.0, f.z / RING)
-        // Slowly at first, and it comes to stand with a thump.
-        let t = g.up[i] * g.up[i].sqrt()
-        let turn = math.Quat.from_rotation_y(seq.yaw_of(out)).mul(math.Quat.from_rotation_x((t - 1.0) * 1.45))
-        let at = g.place(f).add(math.Vec3.new(0.0, 0.32 - 0.7 * std.f32.smoothstep(0.0, 0.38, t), 0.0))
+        let tilt = lean(g.up[i], g.upright[i])
+        let turn = math.Quat.from_rotation_y(seq.yaw_of(out)).mul(math.Quat.from_rotation_x(-tilt))
+        // Its foot slides into the pit, and on the last bit it stands on an edge.
+        let at = g.place(f).add(math.Vec3.new(0.0, 0.32 - 0.7 * std.f32.smoothstep(1.45, 0.90, tilt) + 0.35 * tilt.abs().min(TIPS), 0.0))
         let size = 0.92 + 0.05 * (i % 4).to_f32()
         g.k.batch.push(stone, math.Mat4.from_scale_rotation_translation(math.Vec3.splat(size), turn, at))
-        if g.up[i] >= 1.0 {
-            g.k.light(gfx.Light { pos: g.place(around(i, RING - 1.3)).add(math.Vec3.new(0.0, 1.4, 0.0)), range: 5.0, color: math.Vec3.new(9.0, 6.0, 2.4), shadow: false })
-            continue
+        if g.upright[i] >= FALL {
+            g.k.light(gfx.Light { pos: g.place(around(i, RING - 1.3)).add(math.Vec3.new(0.0, 1.4, 0.0)), range: 5.0, color: math.Vec3.new(7.0, 4.9, 2.5).scale(((g.upright[i] - FALL) / 0.8).min(1.0)), shadow: false })
         }
-        // From the top of the stone down to the first who can hold it, and through the hands of all; if nobody pulls it lies on the ground.
-        let held = if g.hands[i] > 0 { GRIP } else { 0.06 }
-        let way = [at.add(turn.mul_vec3(math.Vec3.new(0.0, 3.1 * size, 0.0))), g.place(around(i, ROPES + REACH)).add(math.Vec3.new(0.0, held, 0.0)), g.place(around(i, ROPES - REACH)).add(math.Vec3.new(0.0, held * 0.8, 0.0))]
-        for j in 0..2u64 {
-            let (a, b) = (way[j], way[j + 1])
-            g.k.batch.push(g.rope, math.Mat4.from_scale_rotation_translation(math.Vec3.new(1.0, 1.0, a.distance(b)), math.Quat.from_rotation_arc(math.Vec3.Z, b.sub(a).normalize_or_zero()), a.lerp(b, 0.5)))
+        if g.upright[i] >= LANDED { continue }
+        // From the top of the stone down to the first who can hold them, and through the hands of all; when nobody pulls they fall to the ground.
+        let fell = (g.upright[i] - FALL).max(0.0)
+        let held = if g.upright[i] > 0.0 { GRIP * (1.0 - (fell / 0.45) * (fell / 0.45)).max(0.05) } else if g.hands[i] > 0 { GRIP } else { 0.05 }
+        for side in [-APART, 0.0f32, APART] {
+            let (top, near) = (at.add(turn.mul_vec3(math.Vec3.new(0.0, 3.1 * size, 0.0))), g.place(beside_rope(i, ROPES + 1.9, side)).add(math.Vec3.new(0.0, held, 0.0)))
+            // Nobody pulls any more: it hangs down in front of the stone.
+            let low = top.lerp(near, 0.32)
+            low.y -= (low.y - g.place(foot(i)).y - 0.06) * std.f32.smoothstep(0.0, 0.55, fell)
+            let way = [top, low, near, g.place(beside_rope(i, ROPES - 1.9, side)).add(math.Vec3.new(0.0, held * 0.8, 0.0)), g.place(beside_rope(i, ROPES - 2.7, side)).add(math.Vec3.new(0.0, 0.05, 0.0))]
+            for j in 0..4u64 {
+                let (a, b) = (way[j], way[j + 1])
+                g.k.batch.push(g.rope, math.Mat4.from_scale_rotation_translation(math.Vec3.new(1.0, 1.0, a.distance(b)), math.Quat.from_rotation_arc(math.Vec3.Z, b.sub(a).normalize_or_zero()), a.lerp(b, 0.5)))
+            }
         }
-        // Eight hold it: there is no more room.
-        if g.hands[i] < 8 { g.k.batch.push(g.ring, math.Mat4.from_scale_rotation_translation(math.Vec3.new(REACH, 1.0, REACH), math.Quat.IDENTITY, g.place(rope(i)).add(math.Vec3.new(0.0, 0.05, 0.0)))) }
+        // Without room for one more there is no ring to step into.
+        if g.upright[i] <= 0.0 && g.hands[i] < ROOM.to_i32() { g.k.batch.push(g.ring, math.Mat4.from_scale_rotation_translation(math.Vec3.new(REACH, 1.0, REACH), math.Quat.IDENTITY, g.place(rope(i)).add(math.Vec3.new(0.0, 0.05, 0.0)))) }
     }
 }
 pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, rhi.Net, std.tasks.Tasks } {
@@ -243,8 +369,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, rhi.Net, std.tasks.Tasks }
         g.stood = g.link.v.state()
         if g.stood == .In { app.log("world: in, as ${g.link.v.name}") } else if g.stood != .Calling { app.log("world: ${g.link.v.words()}") }
     }
-    let _ = g.level.follow(mut g.k)
-    if g.k.playing() && g.k.app.input.hit(app.KEY_ENTER) && !g.busy() { g.talking = true }
+    if g.level.follow(mut g.k) { g.meadow.push(Meadow.new(g.k, g.level)) }
     while g.k.tick() { g.step() }
     g.listen()
     g.link.flush(now)
@@ -262,7 +387,8 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, rhi.Net, std.tasks.Tasks }
         g.talking = false
         g.door.open = false
     }
-    g.k.show()
+    let feet = [math.Vec4.new(b.at.x, b.at.y + 0.1, b.at.z, 0.32) for b in g.bodies]
+    if g.meadow.is_empty() { g.k.show() } else { g.meadow[0].show(mut g.k, feet) }
 }
 pub fn main() -> u8 {
     let a: Vec<str> = []

@@ -1,0 +1,409 @@
+namespace puppet
+
+/// The number of layer 0's clip while the figure walks by itself.
+const LIVE: i32 = -2
+@derive(Copy, Eq) pub enum Build { Person, Beast, Bug }
+/// A leg of two bones whose end is pulled to the bone `goal` on the ground, and a foot that takes its angle from there.
+@derive(Copy) pub struct Leg {
+    pub up: u64
+    pub goal: u64
+    /// Hip and ankle at rest, in the figure; the ground is y = 0. `far` is how long the two bones are together.
+    pub hip: (f32, f32)
+    pub ankle: (f32, f32)
+    pub long: f32
+    /// Ball and heel of the foot, seen from the ankle, along the ground.
+    pub ball: f32 = 0.0
+    pub heel: f32 = 0.0
+    /// When in a round it touches down, 0 to 1: walking, trotting, running.
+    pub beats: (f32, f32, f32)
+    pub front: bool = false
+}
+@derive(Copy) pub struct Arm { pub up: u64, pub low: u64, pub hand: u64, pub beat: f32 }
+/// How a figure walks: its legs, and which bones go along.
+pub struct Gait {
+    pub build: Build = Build.Person
+    pub legs: Vec<Leg> = []
+    pub arms: Vec<Arm> = []
+    pub hips: u64 = 0
+    pub chest: u64 = 0
+    pub neck: Option<u64> = Option.None
+    pub head: Option<u64> = Option.None
+    pub tail: Vec<u64> = []
+    pub wings: Vec<u64> = []
+    /// Length of its legs: everything is measured by it.
+    pub size: f32 = 50.0
+    /// Speeds of the clips `walk` and `run`, in leg lengths per second.
+    pub walk: f32 = 1.55
+    pub run: f32 = 4.6
+    /// Below 1 it is heavier and slower than its size says. `bounce`, `swing` and `lean` make a walk proud, tired or sneaking.
+    pub tempo: f32 = 1.0
+    pub bounce: f32 = 1.0
+    pub swing: f32 = 1.0
+    pub lean: f32 = 0.0
+    /// The slot that blinks, and which of its pictures is the closed eye.
+    pub eyes: Option<(u64, i32)> = Option.None
+}
+@derive(Copy) struct Foot { x: f32 = 0.0, y: f32 = 0.0, from_x: f32 = 0.0, from_y: f32 = 0.0, down: bool = true, s: f32 = 0.0, lift: f32 = 1.0 }
+/// The state of a walk. Set `slope`, `air`, `fall` and `crouch` before `tick`.
+pub struct Stride {
+    pub phase: f32 = 0.0
+    /// Speed forward in units of the figure per second, a little smoothed.
+    pub speed: f32 = 0.0
+    /// The ground under it: how much it falls per unit to the front. Negative goes up.
+    pub slope: f32 = 0.0
+    /// Is it in the air?
+    pub air: bool = false
+    /// Its speed downwards while in the air, in world units per second; negative while it rises.
+    pub fall: f32 = 0.0
+    /// Seconds it lives, for breath and blinks. Give each figure of a crowd another start.
+    pub age: f32 = 0.0
+    /// Crouches this much, 0 to 1.
+    pub crouch: f32 = 0.0
+    feet: Vec<Foot> = []
+    float: f32 = 0.0
+    press: f32 = 0.0
+    press_v: f32 = 0.0
+    push: f32 = 0.0
+    was: f32 = 0.0
+    was_left: bool = false
+    known: bool = false
+}
+/// Lets the figure walk by itself: from now on its legs follow from how `x` changes between ticks, at any speed, forwards and backwards, and feet on
+/// the ground stay where they are. Only for figures that have a `gait`; others give false. Clips on higher layers lie over it.
+pub fn Player.go(mut q: Player, p: Puppet, fade: f32) -> bool {
+    if p.gait.is_none() { return false }
+    if q.layers[0].clip != LIVE {
+        q.walk.known = false
+        q.start(p, LIVE, fade)
+    }
+    true
+}
+fn wave(phase: f32) -> f32 { (phase * TAU).cos() }
+/// A bump over 0..1, highest at `top`.
+fn bump(s: f32, top: f32) -> f32 {
+    let k = if s < top { s / top } else { (1.0 - s) / (1.0 - top) }
+    let c = k.clamp(0.0, 1.0)
+    c * c * (3.0 - 2.0 * c)
+}
+/// The share of a round that a foot stands, and how far a round goes, for a speed in leg lengths per second.
+fn rhythm(b: Build, v: f32) -> (f32, f32) {
+    match b {
+        .Person => (mix(0.62, 0.34, smooth(1.7, 3.4, v)), 1.24 * std.f32.max(v, 0.25).pow(0.62))
+        .Beast => (mix(mix(0.66, 0.46, smooth(1.4, 2.6, v)), 0.30, smooth(3.4, 5.2, v)), 1.16 * std.f32.max(v, 0.25).pow(0.66))
+        .Bug => (0.6, std.f32.max(0.62 * v.max(0.2).pow(0.5), 0.3))
+    }
+}
+/// The foot's angle in a step: heel first, flat, then over the ball, folded while it swings.
+fn roll(down: bool, k: f32, build: Build, fast: f32, front: bool) -> f32 {
+    let (strike, off, fold) = match build {
+        .Person => (mix(-20.0, -6.0, fast), mix(40.0, 48.0, fast), mix(52.0, 88.0, fast))
+        .Beast => (mix(-4.0, -10.0, fast), mix(26.0, 34.0, fast), if front { mix(62.0, 84.0, fast) } else { mix(44.0, 66.0, fast) })
+        .Bug => (0.0f32, 0.0f32, 0.0f32)
+    }
+    if down { mix(strike, 0.0, smooth(0.0, 0.16, k)) + off * smooth(0.5, 1.0, k) } else { mix(mix(off, fold, smooth(0.0, 0.3, k)), strike, smooth(0.35, 0.92, k)) }
+}
+/// The ankle over a foot that stands on `x`, `y` with the angle `turn`: it rolls over its ball, and over its heel when the toes are up.
+fn Leg.over(l: Leg, x: f32, y: f32, turn: f32) -> (f32, f32) {
+    let about = if turn >= 0.0 { l.ball } else { l.heel }
+    let (s, c) = turn.sin_cos()
+    let (u, v) = (-about, l.ankle.1)
+    (x + about + c * u - s * v, y + s * u + c * v)
+}
+/// One step of the walk itself: writes changes of the bones. `dx` is how far the body went forward, in units of the figure.
+fn Gait.step(g: Gait, mut s: Stride, dx: f32, dt: f32, mut out: Vec<Local>, mut said: Vec<Fired>) {
+    let size = std.f32.max(g.size, 0.01)
+    if s.feet.len() != g.legs.len() {
+        s.feet = [Foot { x: l.ankle.0, y: 0.0 } for l in g.legs]
+        s.speed = if dt > 0.0 { dx / dt } else { 0.0 }
+    }
+    if !(dt > 0.0) { return }
+    s.age += dt
+    let now = (dx / dt).clamp(-30.0 * size, 30.0 * size)
+    let before = s.speed
+    s.speed = mix(s.speed, now, 1.0 - (-14.0 * dt).exp())
+    let v = s.speed.abs() / size / g.tempo
+    let way: f32 = if s.speed < 0.0 { -1.0 } else { 1.0 }
+    let moving = smooth(0.06, 0.7, v)
+    let fast = match g.build { .Person => smooth(1.9, 3.3, v), .Beast => smooth(3.4, 5.2, v), .Bug => 0.0 }
+    let trot = if g.build == .Beast { smooth(1.4, 2.6, v) } else { 0.0 }
+    s.push = mix(s.push, ((s.speed - before) / dt / size).clamp(-12.0, 12.0), 1.0 - (-9.0 * dt).exp())
+    let (duty, round) = rhythm(g.build, v)
+    let round = round * size
+    s.float = mix(s.float, if s.air { 1.0 } else { 0.0 }, 1.0 - (-(if s.air { 16.0f32 } else { 30.0 }) * dt).exp())
+    if s.float < 0.001 { s.float = 0.0 }
+    // Which feet are not where they belong when it stands.
+    let restless = false
+    for i in 0..g.legs.len() { let f = s.feet[i]; if !f.down || (f.x - g.legs[i].ankle.0).abs() > 0.07 * size { restless = true } }
+    let still = v < 0.12
+    let pace = if s.air { 0.0 } else if still { if restless { 1.5 * g.tempo } else { 0.0 } } else { std.f32.max(s.speed.abs() / round, 0.5 * g.tempo * (1.0 - moving)) }
+    let from = s.phase
+    s.phase = (s.phase + pace * dt * way).fract()
+    if s.phase < 0.0 { s.phase += 1.0 }
+    let ph = s.phase
+    // The body first, so the legs know how far they have to reach.
+    let (x, y, tilt, bow) = (0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    // Everything it does while it stands comes round after two breaths.
+    let slow = s.age * TAU / 6.8 * g.tempo.sqrt()
+    let breath = (slow * 2.0).sin()
+    match g.build {
+        .Person => {
+            let walk = 0.034 * wave(2.0 * (ph - 0.05)) * moving * (1.0 - fast)
+            let run = 0.075 * wave(2.0 * (ph - 0.14)) * fast
+            y = size * (g.bounce * (walk + run) + 0.05 * moving + 0.035 * fast + 0.006 * breath * (1.0 - moving))
+            x = size * 0.012 * (slow * 1.0).sin() * (1.0 - moving)
+            tilt = 0.02 * moving + 0.10 * fast + 0.012 * s.push + g.lean * 0.4
+            bow = 0.035 * moving + 0.12 * fast + 0.02 * s.push + 0.03 * wave(2.0 * (ph - 0.16)) * moving + g.lean * 0.6 + 0.012 * breath * (1.0 - moving)
+        }
+        .Beast => {
+            let walk = 0.022 * wave(2.0 * (ph - 0.05)) * moving * (1.0 - trot)
+            let bounce = 0.05 * wave(2.0 * (ph - 0.18)) * trot * (1.0 - fast)
+            let leap = 0.11 * wave(ph - 0.12) * fast
+            y = size * (g.bounce * (walk + bounce + leap) + 0.035 * moving + 0.04 * fast + 0.005 * breath * (1.0 - moving))
+            // A gallop folds and stretches the back.
+            tilt = -0.17 * wave(ph - 0.30) * fast * g.bounce + 0.018 * wave(2.0 * ph) * moving * (1.0 - fast)
+            bow = 0.26 * wave(ph - 0.33) * fast * g.bounce - 0.03 * wave(2.0 * ph - 0.2) * moving * (1.0 - fast)
+        }
+        .Bug => {
+            y = size * (0.03 * wave(2.0 * ph) * moving * g.bounce + 0.012 * breath)
+            tilt = 0.025 * wave(ph) * moving
+            bow = 0.04 * wave(ph - 0.2) * moving + 0.02 * breath * (1.0 - moving)
+        }
+    }
+    // Landing and pushing off squeeze it like a spring.
+    let hard = 210.0 * g.tempo * g.tempo
+    s.press_v += (-hard * s.press - 1.15 * hard.sqrt() * s.press_v) * dt
+    s.press += s.press_v * dt
+    y += size * (s.press + 0.3 * s.crouch) * (1.0 - s.float)
+    bow += (s.press * 1.1 + 0.55 * s.crouch) * (if g.build == .Person { 1.0f32 } else { 0.25 })
+    if g.build == .Beast { tilt += s.slope.atan() * 0.8 }
+    let up = std.f32.max(1.0 - s.crouch, 0.0)
+    let _ = up
+    // In the air: rising it stretches, falling it reaches for the ground.
+    let drop = (s.fall / size / 9.0).clamp(-1.0, 1.0)
+    if s.float > 0.0 && g.build == .Person { bow = mix(bow, 0.10 - 0.12 * drop, s.float) }
+    if s.float > 0.0 && g.build == .Beast { tilt = mix(tilt, 0.30 * drop, s.float); bow = mix(bow, 0.06, s.float) }
+    let h = g.hips
+    out[h] = Local { x: out[h].x + x, y: out[h].y + y, angle: out[h].angle + tilt, ..out[h] }
+    out[g.chest].angle += bow - (if g.build == .Person { 0.0 } else { tilt * 0.3 })
+    out[g.chest].sy *= 1.0 + 0.012 * breath
+    for i in 0..g.legs.len() {
+        let l = g.legs[i]
+        let f = s.feet[i]
+        f.x -= dx
+        let (a, b, c) = l.beats
+        // The shortest way round from beat to beat, so that a change of gait does not make a leg run backwards.
+        let beat = a + turn(b - a) * trot
+        beat = beat + turn(c - beat) * fast
+        let k = (ph - beat).fract()
+        if k < 0.0 { k += 1.0 }
+        if way < 0.0 { k = (duty - k).fract(); if k < 0.0 { k += 1.0 } }
+        // As far to the front as the leg can reach.
+        let drop_ = std.f32.max(-l.hip.1 + l.ankle.1 - y, 0.1 * size)
+        let reach = ((0.985 * l.long) * (0.985 * l.long) - drop_ * drop_).max(0.0).sqrt() + 0.05 * size
+        let half = if still { 0.0 } else { std.f32.min(duty * round * 0.5, reach) }
+        let to = l.ankle.0 + way * half * (if g.build == .Beast && fast > 0.0 { 1.0 + 0.15 * fast } else { 1.0 })
+        let stand = still && !restless || k < duty && !(still && (f.x - l.ankle.0).abs() > 0.07 * size && k < 0.1)
+        // A foot that is dragged further than the leg goes leaves the ground early, and lands not before the next round.
+        let early = !still && stand && (if f.down { (l.ankle.0 - f.x) * way > reach } else { k >= f.lift && !s.air })
+        let stand = stand && !early
+        if s.air {
+            f.down = false
+            f.from_x = f.x
+            f.from_y = f.y
+            f.lift = 1.0
+        } else if stand {
+            if !f.down {
+                f.down = true
+                // The last bit of the way: it lands where it was going to.
+                f.x = if s.float > 0.05 { l.ankle.0 + (f.x - l.ankle.0).clamp(-0.4 * size, 0.4 * size) } else { f.x }
+                if !still { said.push(Fired { name: "step", int: i.to_i32(), number: v }) }
+            }
+            f.y = 0.0
+        } else {
+            if f.down {
+                f.down = false
+                f.from_x = f.x
+                f.from_y = f.y
+                f.lift = std.f32.min(k, duty)
+            }
+        }
+        let u = if f.down { (k / duty).clamp(0.0, 1.0) } else { ((k - f.lift) / std.f32.max(1.0 - f.lift, 0.01)).clamp(0.0, 1.0) }
+        let foot = roll(f.down, u, g.build, std.f32.max(fast, trot * 0.6), l.front) * moving
+        if still && !f.down { foot = 24.0 * bump(u, 0.4) }
+        if !f.down && !s.air {
+            // From where it left to where it will land, leaving and landing with the speed of the ground.
+            let gone = -way * v * g.tempo * size * (if pace > 0.0 { (1.0 - duty) / pace } else { 0.0 }) * 0.75
+            let (a, b) = (u * u * (3.0 - 2.0 * u), u * (1.0 - u) * (1.0 - u) - u * u * (1.0 - u))
+            f.x = mix(f.from_x, to, a) + gone * b
+            let high = match g.build { .Person => mix(0.07, 0.30, fast), .Beast => mix(mix(0.10, 0.20, trot), 0.30, fast), .Bug => 0.20 }
+            f.y = -size * high * bump(u, match g.build { .Bug => 0.5, _ => mix(0.42, 0.36, fast) }) * (if still { 0.7f32 } else { 0.35 + 0.65 * moving })
+        }
+        let angle = rad(foot * way) + (if f.down { 0.0 } else { 0.0 })
+        let ground = f.x * s.slope
+        let at = l.over(f.x - l.ankle.0 + l.ankle.0, f.y + ground, angle)
+        // A leg that is stretched to its end rolls on over the ball instead of leaving the ground.
+        let hip = (l.hip.0 + x, l.hip.1 + y)
+        if f.down && g.build != .Bug { for _ in 0..6u32 {
+            if std.f32.hypot(at.0 - hip.0, at.1 - hip.1) <= 0.992 * l.long || angle > 1.0 || at.0 > hip.0 { break }
+            angle += 0.10
+            at = l.over(f.x, f.y + ground, angle)
+        } }
+        if s.float > 0.0 {
+            // Knees up while it rises, one leg before the other; long legs before the ground comes.
+            let side = if g.build == .Person { if i == 0 { 1.0f32 } else { -1.0 } } else if l.front { 1.0 } else { -1.0 }
+            let tuck = mix(0.30, 0.10, drop * 0.5 + 0.5)
+            let (tx, ty, ta) = match g.build {
+                .Person => (l.ankle.0 + size * (side * mix(0.10, 0.20, drop * 0.5 + 0.5) - 0.10), l.ankle.1 - size * (tuck + 0.10 * side) + y, mix(0.9, 0.25, drop * 0.5 + 0.5))
+                .Beast => (l.ankle.0 + size * side * mix(0.34, 0.12, drop * 0.5 + 0.5), l.ankle.1 - size * mix(0.34, 0.12, drop * 0.5 + 0.5), mix(0.8, 0.1, drop * 0.5 + 0.5) * (if l.front { 0.6f32 } else { 1.0 }))
+                .Bug => (l.ankle.0 * 0.86, l.ankle.1 - size * 0.22, 0.0f32)
+            }
+            at = (mix(at.0, tx, s.float), mix(at.1, ty, s.float))
+            angle = mix(angle, ta, s.float)
+            if s.air { f.x = at.0; f.y = 0.0 }
+        }
+        out[l.goal] = Local { x: out[l.goal].x + at.0 - l.ankle.0, y: out[l.goal].y + at.1 - l.ankle.1, angle: out[l.goal].angle + angle + s.slope.atan() * (1.0 - s.float), ..out[l.goal] }
+        // The hip goes with its leg.
+        if g.build == .Person { out[l.up].x += size * 0.035 * wave(ph - beat - 0.02) * moving * way }
+        s.feet[i] = f
+    }
+    let _ = from
+    let sway = g.swing
+    for a in g.arms {
+        let k = ph + a.beat
+        let walk = mix(rad(4.0), rad(27.0), moving)
+        let side = wave(k - 0.02) * way
+        let swing = mix(walk * (if moving > 0.0 { side } else { 0.0 }), rad(54.0) * side, fast) * sway
+        let base = mix(0.0, rad(10.0), fast)
+        let bend = mix(rad(10.0) + rad(12.0) * moving + rad(13.0) * (0.5 - 0.5 * wave(k - 0.10) * way) * moving, rad(80.0) - rad(24.0) * wave(k - 0.10) * way, fast)
+        let hang = 0.03 * breath * (1.0 - moving)
+        let (u, w) = (swing + base + hang + s.press * 0.8, -bend - s.press * 0.7)
+        if s.float > 0.0 {
+            // Arms go up and out while it falls.
+            let near = if a.beat < 0.25 { 1.0f32 } else { -1.0 }
+            u = mix(u, mix(rad(28.0), rad(-62.0), smooth(-0.6, 0.8, drop)) + near * rad(20.0), s.float)
+            w = mix(w, rad(-46.0), s.float)
+        }
+        // The body leans; the arms hang from it.
+        out[a.up].angle += u - (tilt + bow) * 0.75
+        out[a.low].angle += w
+        // The hand keeps what it carries nearly level.
+        out[a.hand].angle += rad(9.0) * wave(k - 0.2) * moving * sway * way - (u + w) * 0.72
+    }
+    if g.neck is .Some(k) {
+        out[k].angle += match g.build {
+            .Person => -(tilt + bow) * 0.35
+            .Beast => -(tilt + bow) * 0.55 + (0.05 * wave(2.0 * ph - 0.35) * (1.0 - trot) + 0.03 * wave(2.0 * ph - 0.3) * trot) * moving + 0.10 * fast + 0.03 * slow.sin() * (1.0 - moving)
+            .Bug => 0.0
+        }
+    }
+    if g.head is .Some(k) {
+        out[k].angle += match g.build {
+            .Person => -(tilt + bow) * 0.45 + 0.02 * wave(2.0 * ph - 0.45) * moving + 0.02 * (slow + 0.6).sin() * (1.0 - moving) + 0.10 * drop * s.float
+            .Beast => -(tilt + bow) * 0.35 - (0.05 * wave(2.0 * ph - 0.5)) * moving * (1.0 - fast) - 0.06 * fast + 0.04 * (slow + 1.0).sin() * (1.0 - moving)
+            .Bug => 0.05 * wave(ph - 0.3) * moving + 0.04 * (slow * 2.0).sin() * (1.0 - moving)
+        }
+    }
+    for i in 0..g.tail.len() {
+        let j = i.to_f32()
+        let lazy = 0.09 * (slow - j * 0.55).sin() * (1.0 - moving)
+        let beat = (0.05 * wave(2.0 * ph - 0.16 * j) * (1.0 - fast) + 0.13 * wave(ph - 0.12 * j - 0.1) * fast) * moving
+        out[g.tail[i]].angle += (lazy + beat) * sway * std.f32.min(4.0 / g.tail.len().to_f32(), 1.3) - tilt * (if i == 0 { 0.6f32 } else { 0.0 })
+    }
+    for i in 0..g.wings.len() {
+        // Folded wings breathe along, and beat in the air.
+        out[g.wings[i]].angle += 0.03 * breath + 0.05 * wave(2.0 * ph - 0.2) * moving + s.float * 0.7 * (s.age * 11.0 * g.tempo).sin()
+    }
+}
+/// A difference of phases within half a round.
+fn turn(a: f32) -> f32 { a - a.round() }
+/// The landing of a jump: `speed` is how fast it came down, in leg lengths per second.
+fn Stride.land(mut s: Stride, speed: f32) { s.press_v += std.f32.min(speed * 0.42, 5.0) }
+/// Closed every few seconds, sometimes twice.
+fn blinks(age: f32) -> bool {
+    let k = age / 3.7
+    let n = k.floor()
+    let at = 0.35 + 0.5 * sprite.noise(n.to_i32(), 3, 11)
+    let t = (k - n - at) * 3.7
+    t > 0.0 && t < 0.12 || sprite.noise(n.to_i32(), 5, 12) > 0.7 && t > 0.24 && t < 0.34
+}
+fn Player.stride(mut q: Player, p: Puppet, g: Gait, dt: f32) {
+    let k = std.f32.max(q.scale.abs(), 1.0e-6)
+    let way: f32 = if q.left { -1.0 } else { 1.0 }
+    if !q.walk.known {
+        q.walk.known = true
+        q.walk.was = q.x
+        q.walk.was_left = q.left
+        q.walk.feet = []
+    }
+    let dx = (q.x - q.walk.was) / k
+    q.walk.was = q.x
+    if dx.abs() > 60.0 * std.f32.max(dt * 60.0, 1.0) || !dx.is_finite() { dx = 0.0 }
+    if q.left != q.walk.was_left {
+        // Turned round on the spot: the feet stay where they are and step over.
+        q.walk.was_left = q.left
+        for i in 0..std.num.min(q.walk.feet.len(), g.legs.len()) {
+            q.walk.feet[i].x = -q.walk.feet[i].x
+            q.walk.feet[i].from_x = -q.walk.feet[i].from_x
+        }
+        q.walk.speed = -q.walk.speed
+        q.walk.push = 0.0
+    }
+    if !q.walk.air && q.walk.float > 0.5 && q.walk.fall > 0.0 { q.walk.land(q.walk.fall / k / std.f32.max(g.size, 0.01)); q.walk.fall = 0.0 }
+    let s = Stride {}
+    std.mem.swap(mut s, mut q.walk)
+    let fall = s.fall
+    s.fall = fall / k
+    let slope = s.slope
+    g.step(mut s, dx * way, dt, mut q.change, mut q.fired)
+    s.fall = fall
+    s.slope = slope
+    std.mem.swap(mut s, mut q.walk)
+    if g.eyes is .Some(e) { if blinks(q.walk.age) && e.0 < q.shows.len() { q.shows[e.0] = e.1 } }
+}
+/// One round of a walk at a steady speed (leg lengths per second) as a clip, or of standing when `speed` is 0.
+fn Gait.bake(g: Gait, p: Puppet, name: str, speed: f32) -> Clip {
+    let v = speed * g.size * g.tempo
+    let (_, round) = rhythm(g.build, speed)
+    let seconds = if speed > 0.0 { round * g.size / v } else { 3.4 / g.tempo.sqrt() * 2.0 }
+    let n: u64 = if speed > 0.0 { 32 } else { 48 }
+    let dt = seconds / n.to_f32()
+    let s = Stride { age: 0.0 }
+    let rows: Vec<Vec<Local>> = []
+    let c = Clip { name: name.clone(), seconds, way: round * g.size * (if speed > 0.0 { 1.0f32 } else { 0.0 }) }
+    // Two rounds to find the rhythm, and one to write down. Steps are finer than the keys.
+    let fine: u64 = 4
+    for i in 0..n * 3 + 1 {
+        let said: Vec<Fired> = []
+        let row = Vec.filled(p.bones.len(), STILL)
+        for j in 0..fine {
+            for b in 0..row.len() { row[b] = STILL }
+            g.step(mut s, v * dt / fine.to_f32(), dt / fine.to_f32(), mut row, mut said)
+        }
+        if i + 1 > n * 2 {
+            for e in said { if rows.len() > 0 && rows.len() <= n { c.events.push(Event { t: (rows.len() - 1).to_f32() * dt, name: e.name.clone(), int: e.int, number: e.number }) } }
+            rows.push(move row)
+        }
+    }
+    rows[n] = rows[0].clone()
+    c.write(rows, dt)
+    if speed == 0.0 { if g.eyes is .Some(e) { c.shows.push(ShowTrack { slot: e.0.to_u32(), keys: [(0.0, 0), (1.9, e.1), (2.02, 0), (4.6, e.1), (4.72, 0)] }) } }
+    c
+}
+/// Turns rows of changes, one every `dt` seconds, into tracks; what never changes gets none.
+fn Clip.write(mut c: Clip, rows: [Vec<Local>], dt: f32) {
+    if rows.len() == 0 { return }
+    for b in 0..rows[0].len() { for k in 0..6u32 {
+        let still: f32 = if k > 3 { 1.0 } else { 0.0 }
+        let keys: Vec<Key> = []
+        let busy = false
+        for i in 0..rows.len() {
+            let l = rows[i][b]
+            let v = match k { 0 => l.x, 1 => l.y, 2 => l.angle, 3 => l.lean, 4 => l.sx, _ => l.sy }
+            if (v - still).abs() > (if k < 2 { 0.004f32 } else { 0.0004 }) { busy = true }
+            keys.push(Key { t: i.to_f32() * dt, v })
+        }
+        if !busy { continue }
+        let i = b.to_u32()
+        c.tracks.push(Track { what: match k { 0 => Channel.X(i), 1 => Channel.Y(i), 2 => Channel.Angle(i), 3 => Channel.Lean(i), 4 => Channel.SizeX(i), _ => Channel.SizeY(i) }, keys })
+    } }
+}

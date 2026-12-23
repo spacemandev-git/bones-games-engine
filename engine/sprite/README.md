@@ -29,6 +29,7 @@ paint.draw(mut b, sprite.Sky {}, mut cmd)
 - **World**: balls and boxes with stacking, friction and bounce, against square tiles. `knock` is for sounds.
 - **Light**: `Sprite.glow` 0 is lit, 1 keeps its own colours, above 1 blooms. `Sky.haze` shows lit air.
 - **Isometric art**: `Art.solids([sprite.Lump.box(..), sprite.Lump.ball(..)], w, h, foot, false)` paints houses, trees and people from small solids, all in one light. `games/start_tiles` shows it.
+- **Leaning pictures and nets**: `Batch.lean(x, y, ax, ay, bx, by, s)` draws a picture with its two half sides anywhere, `Batch.net(at, uv, triangles, s)` triangles that bend; both are lit, sorted and drawn with the sprites. Figures of bones: `engine/puppet`.
 - **Your own art**, from `.png`, `.aseprite` and Tiled maps: [art](../art/README.md). `Sheet.add_all` takes many pictures at once.
 - **Clips**: `Actor` plays the clips of a `Look`: `play("run")` every tick, `then("idle")` waits for the end, `cues` has the events of this tick (steps, blows), `box` a named rectangle such as the blade.
 - **Frames that stretch**: `sheet.nine(cell, 6.0, 6.0, 6.0, 6.0)` once, `batch.nine(n, rect, sprite.Sprite { layer: 3 })` for signs and boxes of any size.

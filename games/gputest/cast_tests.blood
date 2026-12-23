@@ -1,0 +1,215 @@
+namespace gputest
+
+// What characters are made of has to stand beside what the world does to it: groups, decals, shadows, motion.
+
+/// A box a metre wide whose vertices all hang half on each of two joints. Its alpha is the way hair runs, or how a painter shades.
+fn limb(k: geo.Material, firm: bool, loose: f32) -> geo.Model {
+    let m = geo.box(math.Vec3.new(1.0, 1.4, 0.4))
+    m.firm = firm
+    for i in 0..m.vertex_count() {
+        for j in [0u32, 1, 0, 0] { m.joints.push(j) }
+        for w in [0.5f32, 0.5, 0.0, 0.0] { m.weights.push(w) }
+        let n = math.Vec3.new(m.nrm[i * 3], m.nrm[i * 3 + 1], if m.nrm[i * 3 + 2].abs() < 0.5 { 0.002 } else { m.nrm[i * 3 + 2] })
+        for c in [1.0f32, 1.0, 1.0, if k.strands > 0.0 { gfx.combed(n, math.Vec3.new(0.3, -1.0, 0.0)) } else { 0.9 }] { m.color.push(c) }
+        if loose > 0.0 { m.loose.push(loose) }
+    }
+    geo.Model { meshes: [m], materials: [k] }
+}
+fn tilt(a: f32) -> math.Mat4 { math.Mat4.from_quat(math.Quat.from_axis_angle(math.Vec3.Z, a)) }
+fn must(ok: bool, what: str) {
+    if !ok { dbg(what.clone()) }
+    assert ok
+}
+/// Everything a surface can be made of.
+fn kinds() -> Vec<(str, geo.Material)> {
+    let k = geo.Material { albedo: math.Vec3.new(0.5, 0.4, 0.3), rough: 0.5 }
+    [("plain", k), ("hair", geo.Material { strands: 0.8, ..k }), ("skin", geo.Material { skin: 1.0, ..k }), ("face", geo.Material { skin: 2.0, ..k }), ("eye", geo.Material { skin: -1.0, ..k }),
+     ("paint", geo.Material { paint: geo.Paint.Plain, contour: 2.0, ..k }), ("painted hair", geo.Material { paint: geo.Paint.Hair, contour: 2.0, ..k })]
+}
+/// One of them, in the sun and the given lights.
+fn shown(mut f: gfx.Frame, mut b: gfx.Batch, k: geo.Material, lights: [gfx.Light]) -> Vec<u8> needs { rhi.Host } {
+    b.clear()
+    let id = b.add(limb(k, true, 0.0))
+    b.push_skinned(id, math.Mat4.IDENTITY, [math.Mat4.IDENTITY, tilt(0.2)])
+    let px = shoot(mut f, mut b, gfx.Environment { sun_color: math.Vec3.splat(1.5), sun_dir: math.Vec3.new(0.3, 0.4, 1.0), ..dim() }, lights)
+    b.remove(id)
+    px
+}
+/// For each pixel where that spot of the surface was, and whether it was there.
+fn was(f: gfx.Frame) -> Vec<f32> needs { rhi.Host } {
+    let row: u32 = (SIDE * 16 + 255) / 256 * 256
+    let to = rhi.buffer((row * SIDE).to_u64(), rhi.BUF_COPY_DST | rhi.BUF_COPY_SRC)
+    let c = rhi.Cmd.new()
+    c.copy_to_buffer(f.was_map(), rhi.Region { w: SIDE, h: SIDE }, to, 0, row)
+    assert c.submit()
+    let raw = rhi.read_now(to, 0, (row * SIDE).to_u64())
+    let out: Vec<f32> = []
+    for y in 0..SIDE { for i in 0..SIDE * 4 {
+        let o = (y * row + i * 4).to_u64()
+        out.push(f32.from_bits(raw[o].to_u32() | (raw[o + 1].to_u32() << 8) | (raw[o + 2].to_u32() << 16) | (raw[o + 3].to_u32() << 24)))
+    } }
+    out
+}
+
+test "cast: hair, skin, eyes and paint keep their look in every group, and take its lights and decals" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        let ink = f.decals.picture([paint([255, 0, 0, 255])], 0)
+        let looks: Vec<Vec<u8>> = []
+        for (name, k) in kinds() {
+            let alone = shown(mut f, mut b, geo.Material { groups: 1, ..k }, front())
+            for groups in [2u32, 3, 100, 201, 0xffffff] {
+                must(differ(alone, shown(mut f, mut b, geo.Material { groups, ..k }, front())) == 0, "$name looks different in groups $groups")
+            }
+            for form in [gfx.Form.Lamp, gfx.Form.Disc, gfx.Form.Rect, gfx.Form.Tube] {
+                let l = gfx.Light { pos: math.Vec3.new(0.0, 0.0, 1.6), range: 8.0, color: math.Vec3.new(0.0, 6.0, 0.0), form, size: math.Vec2.new(0.5, 0.5), dir: if form == .Tube { math.Vec3.X } else { math.Vec3.NEG_Z }, shadow: false, groups: 2 }
+                let with = front()
+                with.push(l)
+                must(differ(alone, shown(mut f, mut b, geo.Material { groups: 1, ..k }, with)) == 0, "$name takes light of another group")
+                let (lit, was) = (middle(shown(mut f, mut b, geo.Material { groups: 2, ..k }, with)), middle(alone))
+                must(!(lit.g < was.g + 12 || (lit.r - was.r).abs() > lit.g - was.g), "$name is not lit by its group: ${was.g} ${lit.g}")
+            }
+            let d = f.decals.add(gfx.Decal { on: gfx.ON_ACTORS, at: math.Vec3.new(0.0, 0.0, 0.2), ..on_wall(ink, 0.0, 0.8) })
+            must(differ(alone, shown(mut f, mut b, geo.Material { groups: 1, ..k }, front())) == 0, "$name takes a decal of another group")
+            let (laid, bare) = (middle(shown(mut f, mut b, geo.Material { groups: 2, ..k }, front())), middle(alone))
+            must(!(laid.r * bare.g < bare.r * laid.g * 2), "no decal on $name: ${laid.r} ${laid.g}, bare ${bare.r} ${bare.g}")
+            f.decals.remove(d)
+            for other in looks { must(differ(other, alone) >= 500, "$name looks like one of those before") }
+            looks.push(alone)
+        }
+    }
+}
+
+test "cast: a firm limb turns as one, in the picture and in its shadow" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        let day = gfx.Environment { sun_color: math.Vec3.splat(2.0), sun_dir: math.Vec3.new(0.5, 0.35, 1.0), ..dim() }
+        let wall = b.add_mesh(geo.box(math.Vec3.new(8.0, 8.0, 0.1)), geo.Material { rough: 0.9 })
+        let k = geo.Material { rough: 0.9, albedo: math.Vec3.new(0.7, 0.2, 0.1) }
+        let (firm, soft) = (b.add(limb(k, true, 0.0)), b.add(limb(k, false, 0.0)))
+        let shots: Vec<Vec<u8>> = []
+        for (who, joints) in [(firm, [math.Mat4.IDENTITY, tilt(2.4)]), (firm, [tilt(1.2), tilt(1.2)]), (soft, [math.Mat4.IDENTITY, tilt(2.4)])] {
+            b.clear()
+            b.push(wall, placed_at(0.0, 0.0, -1.0))
+            b.push_skinned(who, math.Mat4.IDENTITY, joints)
+            shots.push(shoot(mut f, mut b, day, []))
+        }
+        assert differ(shots[0], shots[1]) < 150
+        assert differ(shots[2], shots[1]) > 3000
+    }
+}
+
+test "cast: motion follows firm, loose and painted limbs" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        f.motion = true
+        let time = 0.0f64
+        for (k, loose) in [(geo.Material {}, 0.0f32), (geo.Material {}, 0.5f32), (geo.Material { paint: geo.Paint.Plain, contour: 3.0 }, 0.0f32), (geo.Material { paint: geo.Paint.Hair }, 0.5f32)] {
+            let who = b.add(limb(k, true, loose))
+            let turns = [1.0f32, 1.3]
+            for a in turns {
+                b.clear()
+                b.push_skinned(who, math.Mat4.IDENTITY, [math.Mat4.IDENTITY, tilt(a)])
+                time += 1.0 / 60.0
+                b.upload()
+                f.begin(SIDE, SIDE, time, gfx.Camera { eye: math.Vec3.new(0.0, 0.0, 4.0) }, dim(), [])
+                let c = rhi.Cmd.new()
+                f.begin_opaque(mut c)
+                b.draw(mut c)
+                c.end()
+                f.begin_late(mut c)
+                c.end()
+                f.finish(mut c)
+                assert c.submit()
+            }
+            assert rhi.take_error() == ""
+            // Half of each turn; what is loose also shrinks by the cosine of that, as far as it is loose.
+            let (back, by) = (-0.5 * (turns[1] - turns[0]), (1.0 - loose + loose * (turns[0] * 0.5).cos()) / (1.0 - loose + loose * (turns[1] * 0.5).cos()))
+            let (sn, cs) = std.f32.sin_cos(back)
+            let px = was(f)
+            let wide = 2.0 * (0.45f32).tan() * 3.8 / SIDE.to_f32()
+            let (seen, wrong) = (0u32, 0u32)
+            for y in SIDE / 2 - 8..SIDE / 2 + 8 { for x in SIDE / 2 - 8..SIDE / 2 + 8 {
+                let o = ((y * SIDE + x) * 4).to_u64()
+                let (u, v) = ((x.to_f32() + 0.5 - SIDE.to_f32() * 0.5) * wide, (SIDE.to_f32() * 0.5 - y.to_f32() - 0.5) * wide)
+                seen += 1
+                if (px[o] - (u * cs - v * sn) * by).abs() > 0.0005 || (px[o + 1] - (u * sn + v * cs) * by).abs() > 0.0005 || (px[o + 2] - 0.2).abs() > 0.0005 || px[o + 3] != 1.0 { wrong += 1 }
+            } }
+            assert seen == 256 && wrong == 0
+            b.remove(who)
+        }
+    }
+}
+
+test "cast: hair that is cut out moves only where it is drawn" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        f.motion = true
+        let holes = geo.Image { w: 64, h: 64, pixels: [if i % 4 == 3 { 70u8 } else { 255u8 } for i in 0..64 * 64 * 4u64] }
+        let m = limb(geo.Material { strands: 0.8, alpha: geo.Alpha.Mask, albedo_tex: 0 }, true, 0.0)
+        m.textures.push(holes)
+        let who = b.add(m)
+        let wall = b.add_mesh(geo.box(math.Vec3.new(8.0, 8.0, 0.1)), geo.Material {})
+        for i in 0..2u32 {
+            b.clear()
+            b.push(wall, placed_at(0.0, 0.0, -1.0))
+            b.push_skinned(who, math.Mat4.IDENTITY, [math.Mat4.IDENTITY, math.Mat4.IDENTITY])
+            let _ = taken(mut f, mut b, i, facing(0.0))
+        }
+        assert (was(f)[((SIDE / 2 * SIDE + SIDE / 2) * 4 + 2).to_u64()] + 0.95).abs() < 0.001
+    }
+}
+
+test "cast: a decal rides on a firm limb" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        let ink = f.decals.picture([paint([255, 0, 0, 255])], 0)
+        let id = f.decals.add(gfx.Decal { on: gfx.ON_ACTORS, at: math.Vec3.new(0.25, 0.4, 0.2), ..on_wall(ink, 0.0, 0.3) })
+        for (name, k) in kinds() {
+            let who = b.add(limb(geo.Material { groups: 2, ..k }, true, 0.0))
+            for a in [0.0f32, 0.9, 2.2] {
+                b.clear()
+                b.push_skinned(who, math.Mat4.IDENTITY, [math.Mat4.IDENTITY, tilt(a)])
+                f.decals.carry(id, tilt(a * 0.5))
+                let px = shoot(mut f, mut b, dim(), front())
+                let at = math.Quat.from_axis_angle(math.Vec3.Z, a * 0.5).mul_vec3(math.Vec3.new(0.25, 0.4, 0.2))
+                let wide = 2.0 * (0.45f32).tan() * 3.8 / SIDE.to_f32()
+                let c = pixel(px, (at.x / wide + 48.0).to_u32(), (48.0 - at.y / wide).to_u32())
+                must(c.r > c.g * 2 && !red(pixel(px, SIDE / 2, SIDE / 2 + 6)), "the decal left $name at $a: ${c.r} ${c.g}")
+            }
+            b.remove(who)
+        }
+    }
+}
+
+test "cast: people stay as they are when the batch gets another prelude" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        let day = gfx.Environment { sun_color: math.Vec3.splat(1.5), sun_dir: math.Vec3.new(0.3, 0.4, 1.0), ..dim() }
+        // Everybody in one row, so that solid, cut-out and painted parts with and without life are drawn in turn.
+        let all: Vec<u32> = []
+        for (_, k) in kinds() { all.push(b.add(limb(k, true, 0.0))) }
+        all.push(b.add(limb(geo.Material { strands: 0.8, alpha: geo.Alpha.Mask }, true, 0.0)))
+        for i in 0..all.len() { b.push_skinned(all[i], math.Mat4.from_translation(math.Vec3.new(i.to_f32() * 0.5 - 1.75, 0.0, i.to_f32() * -0.1)), [math.Mat4.IDENTITY, tilt(0.2)]) }
+        let before = shoot(mut f, mut b, day, front())
+        b.extend("", .None)
+        assert differ(before, shoot(mut f, mut b, day, front())) == 0
+        let layout = rhi.layout([rhi.Slot.uniform(0, rhi.FRAGMENT)])
+        b.extend("${gfx.PRELUDE}\n@group(3) @binding(0) var<uniform> mine: vec4f;\n", .Some(gfx.BatchGroup { layout, group: rhi.group(layout, [rhi.Bind.buffer(0, rhi.buffer(16, rhi.BUF_UNIFORM))]) }))
+        assert differ(before, shoot(mut f, mut b, day, front())) == 0
+        b.free()
+        assert rhi.take_error() == ""
+    }
+}

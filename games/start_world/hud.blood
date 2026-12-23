@@ -12,9 +12,14 @@ fn Game.hud(mut g: Game) needs { rhi.Plat, rhi.Net } {
     if g.link.alone { g.k.ui.scene_text("On your own", 16.0) } else {
         if g.link.v.uid != 0 { g.k.ui.scene_text("${g.bodies.len()} here", 16.0) }
         // While somebody types, Enter must not press this.
-        if !g.talking && g.k.ui.button_as(if g.known() { g.link.v.name } else { "Log in" }, ui.Button { icon: .User }) { g.door.open = !g.door.open }
+        if !g.talking && g.k.ui.button_as("${if g.known() { g.link.v.name } else { "Log in" }}${if g.k.ui.pad { "  ${ui.pad_sign(g.k.ui.family, ui.PAD_BACK)}" } else { "" }}##door", ui.Button { icon: .User }) { g.door.open = !g.door.open }
     }
     g.k.ui.close()
+    if !g.notes.is_empty() {
+        g.k.ui.panel("notes", ui.Area { anchor: .Top, dy: 84.0, w: .Px(330.0), pad: 14.0, gap: 8.0 })
+        for n in g.notes { g.k.ui.text(n.text) }
+        g.k.ui.close()
+    }
     // Turned away: only the door leads on. Let in with a name: it closes.
     if !g.link.alone && g.link.v.state() == .Over { g.door.open = true }
     if g.door.asked && g.known() { g.door = Door {} }
@@ -25,12 +30,12 @@ fn Game.hud(mut g: Game) needs { rhi.Plat, rhi.Net } {
     if g.talking { g.speak() } else if i > 0 {
         let (hands, up) = (g.hands[i - 1], g.up[i - 1])
         g.k.ui.bar("stone", up, .Up, .Accent, if hands == 0 { "Nobody pulls" } else if hands == 1 { "One pulls" } else { "$hands pull together" }, 260.0)
-        if g.k.ui.button_as(if g.pulling() { "Pulling" } else { "Take hold  E" }, ui.Button { tone: .Accent, off: g.pulling() }) { g.press |= HOLD }
+        if g.k.ui.button_as(if g.pulling() { "Pulling" } else { "Take hold  ${if g.k.ui.touch { "" } else { g.k.keys("hold") }}" }, ui.Button { tone: .Accent, off: g.pulling() }) { g.press |= HOLD }
     } else if g.raised == 0 && standing < STONES && words.is_empty() { g.k.ui.scene_text("Walk to a glowing ring and take hold of the rope", 18.0) }
     if !g.talking && !g.door.open && !g.k.ui.touch {
         g.k.ui.open("keys", ui.Area { dir: .Row, gap: 14.0 })
-        g.k.ui.prompt("Enter", "Talk")
-        g.k.ui.prompt("Q", "Wave")
+        g.k.ui.prompt(g.k.keys("talk"), "Talk")
+        g.k.ui.prompt(g.k.keys("wave"), "Wave")
         g.k.ui.close()
     }
     g.k.ui.close()
@@ -43,13 +48,23 @@ fn Game.pulling(g: Game) -> bool {
 fn Game.known(g: Game) -> bool { g.link.v.uid > 0 && g.link.v.uid < realm.FIRST_GUEST }
 
 fn Game.speak(mut g: Game) {
-    let done = g.k.ui.field("words", mut g.line, "Say something to those near you")
-    g.k.ui.focus_last()
-    if g.line.len() > LETTERS { g.line = g.line[0..g.line.floor_char_boundary(LETTERS)].clone() }
-    if !done { return }
-    if !g.line.trim().is_empty() { g.link.tell(SAY, std.bytes.of_str(g.line.trim())) }
-    g.line = ""
-    g.talking = false
+    if words(mut g.k.ui, mut g.line) is .Some(text) {
+        if !text.is_empty() { g.link.tell(SAY, std.bytes.of_str(text)) }
+        g.talking = false
+    }
+}
+/// The field for what one says. After Enter: what was typed; nothing when the player closed the keyboard on the screen.
+fn words(mut u: ui.Ui, mut line: str) -> Option<str> {
+    let done = u.field("words", mut line, "Say something to those near you")
+    let open = u.write_last()
+    if line.len() > LETTERS { line = line[0..line.floor_char_boundary(LETTERS)].clone() }
+    if !open { return .Some("") }
+    if !done { return .None }
+    // Else the field keeps the keys while it is away, and the Enter that opens it again also ends it.
+    u.focus = 0
+    let text = line.trim().clone()
+    line = ""
+    .Some(text)
 }
 /// Guests need nothing, and nothing is kept of them. With a name and a password one finds again what one has done.
 fn Game.at_the_door(mut g: Game) needs { rhi.Plat, rhi.Net } {
@@ -78,6 +93,16 @@ fn Game.at_the_door(mut g: Game) needs { rhi.Plat, rhi.Net } {
     g.k.ui.close()
 }
 
+/// A place for `r` above all that is taken: what somebody nearer says stays readable.
+fn above(r: ui.Rect, taken: [ui.Rect], gap: f32) -> ui.Rect {
+    let at = r
+    // Each step goes above one of them, and none is met twice.
+    for _ in 0..taken.len() { for t in taken {
+        let c = t.cut(at)
+        if c.w > 0.0 && c.h > 0.0 { at.y = t.y - gap - r.h }
+    } }
+    at
+}
 /// Names of the nearest, and what they say.
 fn Game.heads(mut g: Game) {
     let (w, h) = (g.k.app.w.to_f32(), g.k.app.h.to_f32())
@@ -85,6 +110,9 @@ fn Game.heads(mut g: Game) {
     near.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
     let (px, wide) = (h / 720.0, w / h)
     let taken: Vec<ui.Rect> = []
+    // Names as wide as they are, and then what is said: words go above both.
+    let spoken: Vec<ui.Rect> = []
+    let heads: Vec<(u32, f32, f32)> = []
     for n in near[0..std.num.min(HEADS, near.len())] {
         let p = g.k.view.project(n.2, wide)
         if p.z <= 0.0 || p.x.abs() > 1.1 || p.y.abs() > 1.1 { continue }
@@ -93,12 +121,19 @@ fn Game.heads(mut g: Game) {
         let name = ui.rect(x - 60.0 * px, y - 18.0 * px, 120.0 * px, 18.0 * px)
         if n.1 != g.link.v.uid && !taken.any({ r => { let c = r.cut(name); c.w > 0.0 && c.h > 0.0 } }) {
             taken.push(name)
-            g.k.ui.canvas.text(g.name(n.1), x, y - 18.0 * px, ui.TextStyle { size: 14.0 * px, font: 1, align: .Center, outline: 1.5 * px, outline_color: ui.rgba(0x05070c, 0.85), color: ui.WHITE }, 0.0)
+            let st = ui.TextStyle { size: 14.0 * px, font: 1, align: .Center, outline: 1.5 * px, outline_color: ui.rgba(0x05070c, 0.85), color: ui.WHITE }
+            let long = g.k.ui.canvas.measure(g.name(n.1), st, 0.0).0
+            spoken.push(ui.rect(x - long * 0.5, y - 18.0 * px, long, 18.0 * px))
+            g.k.ui.canvas.text(g.name(n.1), x, y - 18.0 * px, st, 0.0)
         }
-        for s in g.said { if s.uid == n.1 {
+        heads.push((n.1, x, y))
+    }
+    for (uid, x, y) in heads {
+        for s in g.said { if s.uid == uid {
             let st = ui.TextStyle { size: 15.0 * px, color: ui.rgb(0x2a1a14), align: .Center }
             let (tw, th) = g.k.ui.canvas.measure(s.text, st, 230.0 * px)
-            let r = ui.rect(x - tw * 0.5 - 10.0 * px, y - th - 32.0 * px, tw + 20.0 * px, th + 10.0 * px)
+            let r = above(ui.rect(x - tw * 0.5 - 10.0 * px, y - th - 32.0 * px, tw + 20.0 * px, th + 10.0 * px), spoken, 4.0 * px)
+            spoken.push(r)
             g.k.ui.canvas.rect(r, ui.Paint { fill: ui.rgba(0xfff6e4, 0.94), radius: 8.0 * px })
             g.k.ui.canvas.text(s.text, r.x + 10.0 * px, r.y + 4.0 * px, st, tw + 1.0)
         } }

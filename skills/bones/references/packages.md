@@ -355,6 +355,18 @@ fn stroll(mut v: realm.Visit, mut me: Stroller, input: u64, now_ms: u64) -> Vec<
 }
 ```
 
+## Figures in 2D
+
+### puppet: heroes, beasts and crowds of bones, drawn with `sprite`
+Text makes the figure; [figures.md](figures.md) has the language. Its feet follow from how `x` changes.
+```blood
+fn herd(mut b: sprite.Batch) -> Vec<puppet.Player> fails { puppet.Bad } {
+    let fox = puppet.figure("fox")?                 // keep it: every later call needs it
+    let _ = fox.pack(mut b.sheet)
+    [{ let q = puppet.Player.new(fox); let _ = q.go(fox, 0.0); q.x = i.to_f32() * 60.0; q } for i in 0..5u32]
+}   // every tick q.x += …; q.tick(fox, 1.0 / 60.0); every picture q.draw(fox, mut b)
+```
+
 ### art: your own 2D pictures and maps, from files
 `Dep { name: "art", allow_ffi: true }` beside `sprite`. The whole of a hero in a level is a recipe: "A hero and a level from your own files" in `docs/RECIPES.md`. Look first: `tools/bones sprite show FILE`.
 ```blood

@@ -1,0 +1,448 @@
+/// letters_tables FOLDER [OUT.blood]: works out engine/letters/tables.blood from the Unicode Character Database (unicode.org/Public, folder ucd)
+/// and the three files Microsoft publishes for its Universal Shaping Engine, all in one FOLDER: UnicodeData, ArabicShaping, BidiMirroring,
+/// CompositionExclusions, DerivedCoreProperties, DerivedJoiningType, emoji-data, IndicSyllabicCategory, IndicPositionalCategory,
+/// IndicSyllabicCategory-Additional, IndicPositionalCategory-Additional, IndicShapingInvalidCluster, each with .txt behind.
+/// letters_tables scripts FOLDER [OUT.blood]: games/font_tool/scripts.blood, which characters a script is written with, from Scripts,
+/// ScriptExtensions and PropertyValueAliases.
+namespace letters_tables
+
+/// Everything from here on is plain, but for what `letters.class_of` names by hand.
+const TOP: u64 = 0x1f800
+
+/// Unicode's Indic_Syllabic_Category and the class it has in the nine Indic scripts, after the script development descriptions.
+const ISC: str = """
+Avagraha SYM
+Bindu SM
+Brahmi_Joining_Number PLACE
+Cantillation_Mark A
+Consonant C
+Consonant_Dead C
+Consonant_Final CM
+Consonant_Medial CM
+Consonant_Placeholder PLACE
+Consonant_Preceding_Repha REPHA
+Consonant_With_Stacker CS
+Gemination_Mark SM
+Invisible_Stacker H
+Joiner ZWJ
+Non_Joiner ZWNJ
+Nukta N
+Number PLACE
+Number_Joiner PLACE
+Pure_Killer M
+Register_Shifter RS
+Syllable_Modifier SM
+Virama H
+Visarga SM
+Vowel V
+Vowel_Dependent M
+Vowel_Independent V
+"""
+/// Classes given by hand, a later line over an earlier one: characters every machine knows.
+const ANY: str = """
+PLACE 0030-0039 00A0 00D7 2010-2014 2022 25FB-25FE
+DOT 25CC
+ZWNJ 200C
+ZWJ 200D
+"""
+/// The nine Indic scripts and the signs they share.
+const INDIC: str = """
+SM 0953 0954
+A 1CF7 0951 0952 1CD0-1CD2 1CD4-1CE8 1CED 1CF4 1CF8 1CF9 20F0 A8E0-A8F1
+SYM 1CE9-1CEC 1CEE-1CF1 A8F2-A8F7 1CFA
+C 0A72 0A73 1CF2 1CF3
+CS 1CF5 1CF6
+N 0AFB 0B55 1133B 1133C
+REPHA 0D4E
+PLACE 0980 0C80 09FC 0D04
+V A8FE
+M A8FF 0A51
+"""
+/// Khmer.
+const KHMER: str = """
+C 1780-17A2
+RA 179A
+V 17A3-17B3
+H 17D2
+VPST 17B6 17BF 17C0 17C4 17C5
+VABV 17B7-17BA 17BE
+VBLW 17BB-17BD
+VPRE 17C1-17C3
+ROBAT 17CC 17C9 17CA
+XG 17C6 17CB 17CD-17D1
+YG 17C7 17C8 17DD 17D3
+PLACE 17E0-17E9
+"""
+/// Myanmar.
+const MYAN: str = """
+PLACE 2015 1040-1049 1090-1099
+C 1000-1020 103F 1050 1051 105A-105D 1061 1065 1066 106E-1070 1075-1081 108E AA60-AA6F AA71-AA76 AA7A AA7E AA7F A9E0-A9E4 A9E7-A9EF A9FA-A9FE
+PLACE 104E AA74-AA76
+RA 1004 101B 105A
+V 1021-102A 1052-1055
+AN 1032 1036
+AS 103A
+DB 1037
+H 1039
+MH 103E 1060
+MR 103C
+MW 103D 1082
+MY 103B 105E 105F
+PT 1063 1064 1069-106D AA7B
+SM 1038 1087-108D 108F 109A-109C
+VABV 102D 102E 1033-1035 1071-1074 1085 1086 109D A9E5
+VBLW 102F 1030 1058 1059
+VPRE 1031 1084
+VPST 102B 102C 1056 1057 1062 1067 1068 1083
+VS FE00-FE0F
+"""
+/// Where a sign stands: 1 above, 2 below, 3 left, 4 right.
+const SIDES: str = """
+Top 1
+Bottom 2
+Left 3
+Right 4
+Top_And_Bottom 2
+Top_And_Right 4
+Bottom_And_Right 4
+Top_And_Bottom_And_Right 4
+Left_And_Right 3
+Top_And_Left 3
+Top_And_Left_And_Right 3
+Overstruck 2
+Visual_Order_Left 3
+Bottom_And_Left 2
+Top_And_Bottom_And_Left 3
+"""
+
+fn hex(t: str) -> u32 {
+    let v = 0u32
+    for i in 0..t.len() {
+        let b = t.byte(i).to_u32()
+        v = v * 16 + (if b >= 97 { b - 87 } else if b >= 65 { b - 55 } else { b - 48 })
+    }
+    v
+}
+/// The fields of every line, without comments.
+fn table(folder: str, name: str) -> Vec<Vec<str>> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text("$folder/$name.txt")?
+    let out: Vec<Vec<str>> = []
+    for l in text.lines() {
+        let body = l.split("#")[0].replace("\u{feff}", "").replace("\t", " ").replace("\u{a0}", " ").trim().clone()
+        if body.len() > 0 { out.push([f.trim().clone() for f in body.split(";")]) }
+    }
+    out
+}
+/// `A..B` or `A`, both ends inside.
+fn span(t: str, between: str) -> (u64, u64) {
+    let p = t.split(between)
+    (hex(p[0]).to_u64(), hex(p[p.len() - 1]).to_u64())
+}
+/// Writes field `k` of a table over `v` for each character it names.
+fn fill(mut v: Vec<str>, rows: [Vec<str>], k: u64) {
+    for r in rows {
+        let (a, b) = span(r[0], "..")
+        for c in a..std.num.min(b + 1, TOP) { v[c] = r[k].clone() }
+    }
+}
+/// Classes given by hand, as numbers + 1; 0 where the text says nothing.
+fn hand(texts: [str], names: Map<str, u32>) -> Vec<u32> {
+    let v: Vec<u32> = Vec.filled(TOP, 0u32)
+    for t in texts { for l in t.trim().lines() {
+        let w = l.split(" ")
+        for i in 1..w.len() {
+            let (a, b) = span(w[i], "-")
+            for c in a..b + 1 { v[c] = number(names, "K_${w[0]}") + 1 }
+        }
+    } }
+    v
+}
+fn number(names: Map<str, u32>, name: str) -> u32 { (try names.get(name)).ok() ?? 999 }
+/// The second word of the line that starts with `word`.
+fn look(text: str, word: str, other: str) -> str {
+    for l in text.trim().lines() {
+        let w = l.split(" ")
+        if w[0] == word { return w[1].clone() }
+    }
+    other.clone()
+}
+fn one_of(x: str, list: str) -> bool { list.split(" ").contains(x) }
+
+/// The class of a character in the Universal Shaping Engine, after its published table.
+fn use_class(c: u64, s: str, side: str, g: str, joining: str, ignorable: bool) -> str {
+    let lo = g == "Lo"
+    if c == 0x34f { return "CGJ" }
+    if c == 0x1a60 { return "SAKOT" }
+    // Written on the right, but followed by the signs above.
+    if c == 0x11302 || c == 0x11303 || c == 0x114c1 { return "VMABV" }
+    if c == 0xf18 || c == 0xf19 { return "VBLW" }
+    if c == 0xf3e { return "VPST" }
+    if c == 0xf3f { return "VPRE" }
+    if c == 0xdca { return "HVM" }
+    if c >= 0xfe00 && c <= 0xfe0f || c == 0x180b || c == 0x180c || c == 0x180d || c == 0x180f { return "VS" }
+    if c == 0x2060 || ignorable && !one_of(s, "Joiner Non_Joiner Invisible_Stacker Hieroglyph_Joiner Virama") { return "O" }
+    if s == "Hieroglyph" { return "G" }
+    if s == "Hieroglyph_Joiner" { return "J" }
+    if one_of(s, "Hieroglyph_Mark_Begin Hieroglyph_Segment_Begin") { return "SB" }
+    if one_of(s, "Hieroglyph_Mark_End Hieroglyph_Segment_End") { return "SE" }
+    if s == "Hieroglyph_Mirror" { return "HR" }
+    if s == "Hieroglyph_Modifier" { return "HM" }
+    if one_of(s, "Number Consonant Consonant_Head_Letter Tone_Letter Vowel_Independent") { return "B" }
+    if lo && one_of(s, "Avagraha Bindu Consonant_Final Consonant_Medial Consonant_Subjoined Vowel Vowel_Dependent") { return "B" }
+    if s == "Other" && one_of(joining, "C D L R") && !g.starts_with("M") { return "B" }
+    if one_of(s, "Nukta Gemination_Mark Consonant_Killer") { return sided("CM", side, "ABV") }
+    if s == "Symbol_Modifier" { return sided("SM", side, "ABV") }
+    if s == "Consonant_With_Stacker" { return "CS" }
+    if one_of(s, "Consonant_Final Consonant_Succeeding_Repha") { return sided("F", side, "PST") }
+    if one_of(s, "Syllable_Modifier Consonant_Final_Modifier") { return sided("FM", side, "PST") }
+    if s == "Consonant_Placeholder" || c == 0x2015 || c == 0x2022 || c >= 0x25fb && c <= 0x25fe || c == 0xa0 || c == 0xd7 || c >= 0x2010 && c <= 0x2014 { return "GB" }
+    if s == "Virama" { return "H" }
+    if s == "Invisible_Stacker" { return "IS" }
+    if s == "Number_Joiner" { return "HN" }
+    if s == "Consonant_Medial" { return sided("M", side, "PST") }
+    if s == "Brahmi_Joining_Number" { return "N" }
+    if one_of(s, "Consonant_Preceding_Repha Consonant_Prefixed") { return "R" }
+    if s == "Reordering_Killer" { return "RK" }
+    if s == "Consonant_Subjoined" { return "SUB" }
+    if one_of(s, "Vowel Vowel_Dependent Pure_Killer") { return sided("V", side, "ABV") }
+    if one_of(s, "Bindu Tone_Mark Cantillation_Mark Register_Shifter Visarga") { return sided("VM", side, "PST") }
+    if s == "Joiner" { return "ZWJ" }
+    if s == "Non_Joiner" { return "ZWNJ" }
+    if g == "So" || g == "Sc" { "S" } else { "O" }
+}
+/// A class with its side: above, below, before or behind. Vowels in several parts count where the engine puts them first.
+fn sided(base: str, side: str, other: str) -> str {
+    let s = if side == "Top" { "ABV" } else if side == "Bottom" || side == "Overstruck" || side == "Bottom_And_Right" { "BLW" } else if side == "Left" { "PRE" } else if side == "Right" { "PST" } else if base == "V" {
+        if one_of(side, "Top_And_Bottom Top_And_Bottom_And_Right Top_And_Right") { "ABV" } else if one_of(side, "Top_And_Left Top_And_Left_And_Right Left_And_Right") { "PRE" } else { other }
+    } else if side == "Bottom_And_Left" { "BLW" } else if side == "Top_And_Bottom_And_Left" && base == "M" { "PRE" } else { other }
+    "$base$s"
+}
+
+/// Collects the constants of the file that is written.
+struct Page { text: str, size: u64 = 0 }
+fn Page.put(mut p: Page, name: str, note: str, bytes: u64, v: Vec<u32>) {
+    let kind = if bytes == 1 { "u8" } else if bytes == 2 { "u16" } else { "u32" }
+    let o = std.bytes.Bytes.new()
+    for i in 0..v.len() {
+        if i > 0 { o.push_str(", ") }
+        o.push_u64(v[i].to_u64())
+        if bytes < 4 && v[i] >> (bytes * 8).to_u32() != 0 { p.text.push("$name: ${v[i]} does not fit $kind\n") }
+    }
+    p.size += v.len() * bytes
+    p.text.push("/// $note\nconst $name: [$kind; ${v.len()}] = [${std.text.from_utf8_lossy(o)}]\n\n")
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let a = std.os.args()
+        if a.len() == 0 {
+            say("letters_tables FOLDER [OUT.blood]: FOLDER holds the files of the Unicode Character Database, see the top of the source\n")
+            return 2
+        }
+        if a[0] == "scripts" && a.len() > 1 { return scripts_main(a[1], if a.len() > 2 { a[2].clone() } else { "games/font_tool/scripts.blood" }) }
+        let to = if a.len() > 1 { a[1].clone() } else { "engine/letters/tables.blood" }
+        try {
+            let (text, size) = tables(a[0])?
+            std.sys.Fs.write(to, std.bytes.of_str(text))?
+            say("$to: $size bytes in a game\n")
+            0
+        } catch {
+            std.sys.IoError { .. } => {
+                say("letters_tables: a file is missing in ${a[0]}, or $to cannot be written; run it from the top of the repository\n")
+                1
+            }
+            std.Malformed { .. } => {
+                say("letters_tables: a file in ${a[0]} is not text\n")
+                1
+            }
+        }
+    }
+}
+fn say(t: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(t) catch { std.sys.IoError { .. } => {} } }
+
+fn tables(folder: str) -> (str, u64) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    // What the machines call their classes.
+    let names: Map<str, u32> = Map.new()
+    for l in std.sys.Fs.read_text("engine/letters/classes.blood")?.lines() {
+        if !l.starts_with("const K_") && !l.starts_with("const U_") { continue }
+        let w = l.split(" ")
+        let _ = names.insert(w[1].replace(":", ""), ((try std.num.parse_u64(w[4])).ok() ?? 0).to_u32())
+    }
+    let general: Vec<str> = Vec.filled(TOP, "Cn")
+    let order: Vec<u32> = Vec.filled(TOP, 0u32)
+    let parts: Vec<(u32, u32, u32)> = []
+    let whole: Vec<bool> = Vec.filled(TOP, false)
+    let first = 0u64
+    for r in table(folder, "UnicodeData")? {
+        let c = hex(r[0]).to_u64()
+        if r[1].ends_with("First>") {
+            first = c
+            continue
+        }
+        for k in (if r[1].ends_with("Last>") { first } else { c })..std.num.min(c + 1, TOP) {
+            general[k] = r[2].clone()
+            order[k] = ((try std.num.parse_u64(r[3])).ok() ?? 0).to_u32()
+        }
+        if r[5].len() > 0 && !r[5].starts_with("<") {
+            let d = r[5].split(" ")
+            parts.push((c.to_u32(), hex(d[0]), if d.len() > 1 { hex(d[1]) } else { 0 }))
+            if c < TOP { whole[c] = true }
+        }
+    }
+    let syllabic: Vec<str> = Vec.filled(TOP, "Other")
+    fill(mut syllabic, table(folder, "IndicSyllabicCategory")?, 1)
+    let positional: Vec<str> = Vec.filled(TOP, "NA")
+    fill(mut positional, table(folder, "IndicPositionalCategory")?, 1)
+    let (syllabic2, positional2) = (syllabic.clone(), positional.clone())
+    fill(mut syllabic2, table(folder, "IndicSyllabicCategory-Additional")?, 1)
+    fill(mut positional2, table(folder, "IndicPositionalCategory-Additional")?, 1)
+    let joining: Vec<str> = Vec.filled(TOP, "U")
+    fill(mut joining, table(folder, "DerivedJoiningType")?, 1)
+    let group: Vec<str> = Vec.filled(TOP, "")
+    fill(mut group, table(folder, "ArabicShaping")?, 3)
+    let ignorable: Vec<bool> = Vec.filled(TOP, false)
+    for r in table(folder, "DerivedCoreProperties")? {
+        let (a, b) = span(r[0], "..")
+        if r[1] == "Default_Ignorable_Code_Point" { for c in a..std.num.min(b + 1, TOP) { ignorable[c] = true } }
+    }
+    let picture: Vec<bool> = Vec.filled(TOP, false)
+    for r in table(folder, "emoji-data")? {
+        let (a, b) = span(r[0], "..")
+        if r[1] == "Extended_Pictographic" { for c in a..std.num.min(b + 1, TOP) { picture[c] = true } }
+    }
+    let apart: Vec<u32> = [hex(r[0]) for r in table(folder, "CompositionExclusions")?]
+
+    // One number for each character, see classes.blood for its bits.
+    let (indic, khmer, myanmar) = (hand([ANY, INDIC], names), hand([ANY, KHMER], names), hand([ANY, MYAN], names))
+    let (rows, row_of): (Vec<u32>, Map<u32, u32>) = ([], Map.new())
+    let (blocks, starts, ids): (Vec<u32>, Vec<u32>, Vec<u32>) = ([], [], [])
+    let last = 999999u32
+    let other = number(names, "K_X")
+    for c in 0..TOP {
+        let g = general[c]
+        let kind = if g == "Mn" { 1 } else if g == "Mc" { 2 } else if g == "Me" { 3 } else if g.starts_with("L") { 4 } else if g.starts_with("N") { 5 } else if g == "Zs" { 6 } else { 0u32 }
+        let join = if group[c] == "ALAPH" { 6 } else if group[c] == "DALATH RISH" { 7 } else { ("URDCLT".find(joining[c]) ?? 0).to_u32() }
+        let by_hand = if c >= 0x1780 && c < 0x1800 { khmer[c] } else if c >= 0x1000 && c < 0x10a0 || c >= 0xa9e0 && c < 0xaa00 || c >= 0xaa60 && c < 0xaa80 || c >= 0xfe00 && c <= 0xfe0f { myanmar[c] } else { indic[c] }
+        let nine = c >= 0x900 && c < 0xd80
+        let ra = nine && (c % 128 == 0x30 || c == 0x9f0)
+        let cat = if by_hand > 0 { by_hand - 1 } else if ra { number(names, "K_RA") } else if nine { number(names, "K_${look(ISC, syllabic[c], "X")}") } else { other }
+        // Letters and signs of scripts with a machine of their own never reach the universal one; their digits do.
+        let own = (nine || c >= 0x1000 && c < 0x10a0 || c >= 0x1780 && c < 0x1800 || c >= 0xe00 && c < 0xf00) && kind != 5 && c != 0x951 && c != 0x952 && c != 0x964 && c != 0x965
+        let class = number(names, "U_${if own { "O" } else { use_class(c, syllabic2[c], positional2[c], g, joining[c], ignorable[c]) }}")
+        let sign = cat == number(names, "K_M") || cat == number(names, "K_MPST")
+        let side = if sign { ((try std.num.parse_u64(look(SIDES, positional[c], "0"))).ok() ?? 0).to_u32() } else { 0 }
+        let v = order[c] | kind << 8 | (if ignorable[c] { 1 << 11 } else { 0 }) | join << 12 | (if picture[c] { 1 << 15 } else { 0 }) | (if whole[c] { 1 << 16 } else { 0 }) | cat << 17 | class << 23 | side << 29
+        let id = (try row_of.get(v)).ok() ?? 0xffff
+        if id == 0xffff {
+            id = rows.len().to_u32()
+            let _ = row_of.insert(v, id)
+            rows.push(v)
+        }
+        if c % 256 == 0 { blocks.push(starts.len().to_u32()) }
+        if c % 256 == 0 || id != last {
+            starts.push((c % 256).to_u32())
+            ids.push(id)
+        }
+        last = id
+    }
+    blocks.push(starts.len().to_u32())
+
+    let p = Page { text: "namespace letters\n\n// Made by games/letters_tables from Unicode 18.0 and the data files of the Universal Shaping Engine: see THIRD_PARTY.md. Do not edit.\n\n" }
+    p.put("CLASS_AT", "Where the runs of each block of 256 characters start.", 2, blocks)
+    p.put("CLASS_FROM", "Runs of characters with one class: the low byte of the first.", 1, starts)
+    p.put("CLASS_ROW", "And the row of CLASS_ROWS for it.", 1, ids)
+    p.put("CLASS_ROWS", "See classes.blood for the bits.", 4, rows)
+
+    parts.sort_by { (a: (u32, u32, u32), b: (u32, u32, u32)) -> Ordering => a.0.cmp(b.0) }
+    let (near, far) = ([d for d in parts if d.2 != 0 && d.0 < 0x10000], [d for d in parts if d.2 != 0 && d.0 >= 0x10000])
+    let ones = [d for d in parts if d.2 == 0]
+    let back: Vec<u32> = []
+    for i in 0..near.len() { if !apart.contains(near[i].0) && !marked(order, near[i].0) && !marked(order, near[i].1) { back.push(i.to_u32()) } }
+    back.sort_by { (a: u32, b: u32) -> Ordering => {
+        let (x, y) = (near[a.to_u64()], near[b.to_u64()])
+        if x.1 != y.1 { x.1.cmp(y.1) } else { x.2.cmp(y.2) }
+    } }
+    p.put("PAIR_OF", "Characters below U+10000 that are two others, in order.", 2, [d.0 for d in near])
+    p.put("PAIR_A", "What PAIR_OF starts with.", 2, [d.1 for d in near])
+    p.put("PAIR_B", "What PAIR_OF ends with.", 2, [d.2 for d in near])
+    p.put("PAIR_BACK", "Rows of PAIR_OF that may be put together again, ordered by their two parts.", 2, back)
+    let (whole_far, joins): (Vec<u32>, Vec<u32>) = ([], [])
+    for d in far {
+        for x in [d.0, d.1, d.2] { whole_far.push(x) }
+        joins.push(if !apart.contains(d.0) && !marked(order, d.0) && !marked(order, d.1) { 1 } else { 0 })
+    }
+    p.put("FAR", "Whole, first and second part of the pairs above U+FFFF.", 4, whole_far)
+    p.put("FAR_JOINS", "Which rows of FAR may be put together again.", 1, joins)
+    let high: Vec<u32> = Vec.filled((ones.len() + 7) / 8, 0u32)
+    let split = 0u64
+    for i in 0..ones.len() {
+        if ones[i].1 >> 16 == 2 { high[i / 8] |= 1u32 << (i % 8).to_u32() }
+        if ones[i].0 < 0x20000 { split = i + 1 }
+    }
+    p.put("ONE_OF", "Characters that are another one, in order; those of the supplementary plane less 0x20000.", 2, [d.0 & 0xffff for d in ones])
+    p.put("ONE_IS", "Low 16 bits of what they are.", 2, [d.1 & 0xffff for d in ones])
+    p.put("ONE_HIGH", "Rows of ONE_IS above U+FFFF, one bit each.", 1, high)
+    let mirror: Vec<u32> = []
+    for r in table(folder, "BidiMirroring")? { if hex(r[0]) < 0x10000 && hex(r[1]) < 0x10000 { for x in [hex(r[0]), hex(r[1])] { mirror.push(x) } } }
+    p.put("MIRROR", "Bracket and its mirror image, those below U+10000.", 2, mirror)
+    let bad: Vec<u32> = []
+    for r in table(folder, "IndicShapingInvalidCluster")? {
+        let w = [x.clone() for x in r[0].split(" ") if x.len() > 0]
+        for i in 0..3u64 { bad.push(if i < w.len() { hex(w[i]) } else { 0 }) }
+    }
+    p.put("BAD_VOWELS", "Vowel letters written in pieces, three code points each, the last 0 for two.", 4, bad)
+    p.text.push("/// The first row of ONE_OF in the supplementary plane.\nconst ONE_SPLIT: u64 = $split\n")
+    (p.text.clone(), p.size)
+}
+fn marked(order: [u32], c: u32) -> bool { c.to_u64() < TOP && order[c.to_u64()] != 0 }
+
+fn scripts_main(folder: str, to: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        std.sys.Fs.write(to, std.bytes.of_str(scripts(folder)?))?
+        say("$to\n")
+        0
+    } catch {
+        std.sys.IoError { .. } => {
+            say("letters_tables: a file is missing in $folder, or $to cannot be written; run it from the top of the repository\n")
+            1
+        }
+        std.Malformed { .. } => {
+            say("letters_tables: a file in $folder is not text\n")
+            1
+        }
+    }
+}
+/// A line for each script: its four letters, its name, and the runs of characters that belong to it or are written with it.
+fn scripts(folder: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let names: Vec<(str, str)> = [(r[1].clone(), r[2].clone()) for r in table(folder, "PropertyValueAliases")? if r[0] == "sc"]
+    let own = table(folder, "Scripts")?
+    let shared = table(folder, "ScriptExtensions")?
+    let out = "/// Made by games/letters_tables from Unicode 18.0: see THIRD_PARTY.md. Do not edit.\nnamespace font_tool\n\n/// Script, its name, and its characters as ranges, signs shared with other scripts included.\nconst SCRIPTS: str = \"\"\"\n"
+    for (code, name) in names {
+        if one_of(code, "Zyyy Zinh Zzzz Hrkt") { continue }
+        let runs: Vec<(u64, u64)> = [span(r[0], "..") for r in own if r[1] == name]
+        for r in shared { if one_of(code, r[1]) { runs.push(span(r[0], "..")) } }
+        if runs.is_empty() { continue }
+        runs.sort_by({ a, b => a.0.cmp(b.0) })
+        out.push("$code $name")
+        let (a, b) = runs[0]
+        for (x, y) in runs {
+            if x > b + 1 {
+                out.push(if a == b { " ${hexes(a)}" } else { " ${hexes(a)}-${hexes(b)}" })
+                a = x
+            }
+            b = if x == a { std.num.max(y, x) } else { std.num.max(b, y) }
+        }
+        out.push(if a == b { " ${hexes(a)}\n" } else { " ${hexes(a)}-${hexes(b)}\n" })
+    }
+    out.push("\"\"\"\n")
+    out
+}
+fn hexes(v: u64) -> str {
+    let out = ""
+    for k in 0..6u64 {
+        let n = v >> (20 - k * 4) & 15
+        if n > 0 || out.len() > 0 { out.push("0123456789abcdef"[n..n + 1]) }
+    }
+    out
+}

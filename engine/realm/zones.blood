@@ -155,7 +155,7 @@ pub fn Ticket.read(d: [u8], key: RealmKey, me: u8, now: u64) -> Option<Ticket> {
 /// names in their order, the map, the question and `bind`, which only the two ends of this one session have in common. So whoever
 /// stands between two zones, or calls both, can carry letters to and fro as they like: no answer fits another session.
 @derive(Copy) pub struct Meeting { pub bind: [u8; 32], pub question: [u8; 32] }
-const ROAD_VERSION: u8 = 2
+const ROAD_VERSION: u8 = 3
 fn Zones.vouch(z: Zones, from: u8, to: u8, bind: [u8], question: [u8]) -> [u8; 32] {
     let b = std.bytes.Bytes.new()
     b.push_byte(ROAD_VERSION)
@@ -200,11 +200,19 @@ const SAY_VIEW: u8 = 4
 const SAY_SEEN: u8 = 5
 const SAY_DEED: u8 = 6
 const SAY_AWAY: u8 = 7
-/// Ticks at most that somebody catches up after a border, for then their client stands still; and in which they have to do it.
-const CATCH_UP: u32 = 20
+/// Ticks at most that somebody catches up after a border or a halt of this process, for then their client stands still; and in which they have to do it.
+pub const CATCH_UP: u32 = 20
 const CATCH_UP_IN: u32 = 60
+/// The same when only their inputs came late: whoever holds them back on purpose must not save up for a long dash.
+const CATCH_UP_LATE: u32 = 6
+/// Ticks after a halt in which somebody may arrive of whom word lay here meanwhile.
+const LAIN: u32 = 4
+/// `Missed.lost` counts thousandths.
+const TICK: i32 = 1000
 /// Milliseconds without a sign of life after which a road counts as closed.
 pub const ROAD_SILENCE: u64 = 3000
+/// Ticks without a word from a neighbour, who speaks each tick, after which it counts as standing still.
+const QUIET: u32 = 3
 
 @derive(Copy) pub struct ZonesDesc {
     /// Numbers per thing, as in `net.ServerDesc`: at most 29, three are for place and inputs.
@@ -226,6 +234,11 @@ priv struct Mirror {
     theirs: net.Client
     /// What of theirs stands in our server now.
     put: Vec<u32> = []
+    /// Their newest tick when ours ended last, and when it ended before this process stood still.
+    heard: u32 = 0
+    before: u32 = 0
+    /// Our tick when they last said something new.
+    fresh: u32 = 0
 }
 /// Something done to a thing or a player that another zone decides about. `id` 0: said to the whole zone.
 pub struct Deed { pub from: u8, pub id: u32, pub call: u16, pub data: Vec<u8> }
@@ -236,6 +249,18 @@ pub struct Deed { pub from: u8, pub id: u32, pub call: u16, pub data: Vec<u8> }
     Stop { x: f32, z: f32 }
     /// Pack them up and call `Zones.give`.
     Go(u8)
+}
+/// Ticks for which somebody was not moved, and until when they may catch up.
+@derive(Copy) priv struct Missed {
+    /// Through no doing of theirs: between two zones, or while a process stood still. In thousandths of a tick. Whoever takes a whole one for
+    /// a part owes the rest, for as long as they are here.
+    lost: i32 = 0
+    lost_until: u32 = 0
+    /// Because their input came late, `CATCH_UP_LATE` at most.
+    late: u32 = 0
+    late_until: u32 = 0
+    /// Until then they have just come over a border.
+    fresh: u32 = 0
 }
 @derive(Copy) priv struct Travel { uid: u32, to: u8, x: f32, z: f32 }
 /// Somebody who came: from another zone, or woken from the store.
@@ -267,8 +292,11 @@ pub struct Zones {
     pub drops: Vec<u32> = []
     /// Who wants over a border and was held up there, and when last: they come before those who only stand near it.
     pressing: Map<u32, u32>
-    /// Ticks that people who came over a border missed, and until when they may catch up.
-    missed: Map<u32, (u32, u32)>
+    missed: Map<u32, Missed>
+    /// How long this process stood still lately, in thousandths of a tick; the ticks in which that began, and was so last.
+    lost: u32 = 0
+    lost_at: u32 = 0
+    lost_last: u32 = 0
     /// Tickets that were used, with the second they were made in; and how many we made.
     spent: Map<u64, u64>
     tickets: u32 = 0
@@ -286,7 +314,7 @@ pub fn Zones.new(d: ZonesDesc, move chart: Chart, me: u8, move key: RealmKey) ->
     let desc = ZonesDesc { fields: std.num.clamp(d.fields, 1, 29), hold: d.hold.max(0.5), early: d.early.max(d.hold), ..d }
     let mine = chart.area(me)
     let others = chart.zones.clone()
-    let z = Zones { desc, chart, me, keeper: Keeper.new(me), key, strays: Map.new<u32, u32>(), pressing: Map.new<u32, u32>(), missed: Map.new<u32, (u32, u32)>(), spent: Map.new<u64, u64>(), away: Map.new<u32, u64>() }
+    let z = Zones { desc, chart, me, keeper: Keeper.new(me), key, strays: Map.new<u32, u32>(), pressing: Map.new<u32, u32>(), missed: Map.new<u32, Missed>(), spent: Map.new<u64, u64>(), away: Map.new<u32, u64>() }
     for o in others {
         if o.id == me { continue }
         z.roads.push(Road { them: o.id })
@@ -402,6 +430,8 @@ pub fn Zones.finish(mut z: Zones, now: u64, mut s: net.Server) {
             z.mirrors[i].ours.remove(id)
         }
         z.mirrors[i].ours.tick = z.tick + 1
+        if z.mirrors[i].heard != z.mirrors[i].theirs.tick { z.mirrors[i].fresh = t }
+        z.mirrors[i].heard = z.mirrors[i].theirs.tick
         if z.is_open(zone) {
             let view: Vec<u8> = [SAY_VIEW]
             for x in z.mirrors[i].ours.snapshot(1) { view.push(x) }
@@ -426,6 +456,8 @@ pub fn Zones.finish(mut z: Zones, now: u64, mut s: net.Server) {
             z.ghosts.retain({ g => g.0 != id })
         }
     }
+    // A neighbour that says nothing at the moment may be the one they are on their way to: they stay until it speaks or its road closes.
+    if z.mirrors.any({ m => z.tick > m.fresh + QUIET && z.is_open(m.zone) }) { for g in mut z.ghosts { g.1 = std.num.max(g.1, z.tick + 10) } }
     for g in z.ghosts { if z.tick >= g.1 && !z.decides(g.0) { s.remove(g.0) } }
     let t = z.tick
     z.ghosts.retain({ g => t < g.1 })
@@ -540,20 +572,69 @@ fn Zones.shut_out(mut z: Zones, uid: u32, seconds: u64) {
 }
 /// Whether they have been sent away, and may not come back yet.
 pub fn Zones.is_away(z: Zones, uid: u32) -> bool { (z.away.lookup(uid) ?? 0) > z.seconds }
-/// How many of a player's inputs to take in this tick: one. After a border it is two while they catch up, for as many ticks as they missed:
-/// those in nobody's hands, and those for which their input came too late just after. No more, so that sending more inputs makes nobody faster.
+/// How many of a player's inputs to take in this tick: one, and two while they catch up what they missed (`Missed`). No more, so that sending
+/// more inputs makes nobody faster.
 pub fn Zones.inputs_due(mut z: Zones, mut s: net.Server, uid: u32) -> u64 {
-    let .Some(c) = z.missed.lookup(uid) else { return 1 }
-    if z.tick > c.1 {
-        let _ = z.missed.remove(uid)
-        return 1
+    let c = (z.missed.lookup(uid) ?? Missed {}).at(z.tick)
+    let i = s.viewer(uid)
+    let n = s.viewers[i].inputs.len()
+    if n == 0 {
+        c.late = std.num.min(c.late + 1, CATCH_UP_LATE)
+        c.late_until = z.tick + CATCH_UP_IN
     }
-    let n = behind(mut s, uid)
-    // Zones tick at different moments: the input for this one may still be on its way. That is a tick they miss as well.
-    if n == 0 { z.missed.insert(uid, (std.num.min(c.0 + 1, CATCH_UP), c.1)) }
-    if n < 2 || c.0 == 0 { return 1 }
-    z.missed.insert(uid, (c.0 - 1, c.1))
-    2
+    // One may go on waiting, as everywhere: then the next that comes late is not missed. After a border none does.
+    let two = c.ticks() > 0 && n >= (if z.tick <= c.fresh { 2 } else { SPARE_INPUTS + 2 })
+    if two {
+        if c.lost > 0 { c.lost -= TICK } else { c.late -= 1 }
+        // `Server.hurry` is for a queue that nobody works off.
+        s.viewers[i].watched = 0
+    }
+    z.owe(mut s, uid, c)
+    if two { 2 } else { 1 }
+}
+/// What is left at this tick.
+fn Missed.at(c: Missed, tick: u32) -> Missed {
+    let m = c
+    if tick > m.lost_until { m.lost = std.num.min(m.lost, 0) }
+    if tick > m.late_until { m.late = 0 }
+    m
+}
+/// Inputs that may be taken beside the one of each tick.
+fn Missed.ticks(c: Missed) -> u32 { c.late + (std.num.max(c.lost, 0) + TICK - 1).to_u32() / TICK.to_u32() }
+fn Zones.owe(mut z: Zones, mut s: net.Server, uid: u32, m: Missed) {
+    if m.lost == 0 && m.late == 0 && z.tick > m.fresh { let _ = z.missed.remove(uid) } else { z.missed.insert(uid, m) }
+    let i = s.viewer(uid)
+    s.viewers[i].late = m.ticks()
+}
+/// This process stood still, or was too busy, and will leave out so many thousandths of a tick. The players have walked on meanwhile: they may
+/// catch up. Before the tick, and before their inputs are heard.
+pub fn Zones.lag(mut z: Zones, mut s: net.Server, uids: [u32], lost: u32) {
+    if lost == 0 { return }
+    let more = std.num.min(lost, CATCH_UP * 1000).to_i32()
+    // One halt right after another counts from where the first began.
+    if z.lost == 0 || z.tick > z.lost_last + LAIN {
+        z.lost = 0
+        z.lost_at = z.tick
+        for i in 0..z.mirrors.len() { z.mirrors[i].before = z.mirrors[i].heard }
+    }
+    z.lost += more.to_u32()
+    z.lost_last = z.tick
+    for uid in z.keeper.giving.clone() { z.keeper.owe(uid, more, 0) }
+    for uid in uids {
+        let c = (z.missed.lookup(uid) ?? Missed {}).at(z.tick)
+        c.lost = std.num.min(c.lost + more, CATCH_UP.to_i32() * TICK)
+        c.lost_until = z.tick + CATCH_UP_IN
+        z.owe(mut s, uid, c)
+    }
+}
+/// How many ticks somebody who comes from another zone was moved by nobody while this process stood still. The other one played them on until it
+/// gave them away: that many of its ticks have passed since we last heard from it before we stood still, and those are not missed.
+fn Zones.lain(z: Zones, a: Arrival) -> u32 {
+    if z.lost == 0 || z.tick > z.lost_last + LAIN { return 0 }
+    let .Some(i) = z.mirrors.find_index({ m => m.zone == a.from }) else { return 0 }
+    let lost = std.num.min((z.lost + 999) / 1000, 1000)
+    let passed = lost + (z.tick - z.lost_at) + 1
+    std.num.min(passed.saturating_sub(a.at.saturating_sub(z.mirrors[i].before)), std.num.min(lost, CATCH_UP))
 }
 
 /// Once a tick for everybody who plays here, with their new place. Prepares the way into the zones nearby and says when to take it.
@@ -647,6 +728,9 @@ pub fn Zones.give(mut z: Zones, uid: u32, to: u8, x: f32, y: f32, used: u32, dat
         pz = z.travels[i].z
     }
     if !z.keeper.give(uid, to, packed(px, pz, used, data)) { return false }
+    // What they have not caught up with here, they do there.
+    let c = (z.missed.lookup(uid) ?? Missed {}).at(z.tick)
+    z.keeper.owe(uid, c.lost, c.late.to_u8())
     z.travels.retain({ t => t.uid != uid })
     z.ghosts.push((uid, z.tick + 40))
     true
@@ -657,8 +741,11 @@ pub fn Zones.save_both(mut z: Zones, a: Traveller, b: Traveller) -> bool { z.kee
 /// Who has come since the last call. Put them into the world; tell their client `yours`.
 pub fn Zones.arrivals(mut z: Zones) -> Vec<Traveller> {
     let out: Vec<Traveller> = []
-    for a in std.mem.take(mut z.keeper.arrived) { if z.wake(a.0) is .Some(t) {
-        z.missed.insert(a.0, (std.num.min(a.1.to_u32(), CATCH_UP), z.tick + CATCH_UP_IN))
+    for a in std.mem.take(mut z.keeper.arrived) { if z.wake(a.uid) is .Some(t) {
+        let most = CATCH_UP.to_i32() * TICK
+        let lost = (a.waited.to_u32() + z.lain(a)).to_i32() * TICK + std.num.clamp(a.owed, 0 - most, most)
+        let until = z.tick + CATCH_UP_IN
+        z.missed.insert(a.uid, Missed { lost: std.num.min(lost, most), lost_until: until, late: std.num.min(a.late.to_u32(), CATCH_UP_LATE), late_until: until, fresh: until })
         out.push(t)
     } }
     out
@@ -827,7 +914,11 @@ pub fn Tour.advance(mut t: Tour, ticks: f32) {
 /// `net.Client.sample`, through home.
 pub fn Tour.sample(t: Tour, id: u32) -> Option<Vec<f32>> {
     let .Some(h) = t.leg(t.home) else { return .None }
-    let .Some(now) = t.legs[h].client.sample(id) else { return .None }
+    let .Some(now) = t.legs[h].client.sample(id) else {
+        // Home has only just begun to show them, and what it shows is always a moment old. The last zone may have shown them for longer.
+        if t.mix > 0.0 && t.legs[h].client.latest(id) is .Some(_) { if t.leg(t.before) is .Some(k) { return t.legs[k].client.sample(id) } }
+        return .None
+    }
     if t.mix > 0.0 { if t.leg(t.before) is .Some(k) { if t.legs[k].client.sample(id) is .Some(old) {
         for i in 0..std.num.min(now.len(), old.len()) { if (old[i] - now[i]).abs() <= t.desc.jump.to_f32() { now[i] += (old[i] - now[i]) * t.mix } }
     } } }
@@ -845,15 +936,12 @@ pub fn adopt(mut s: net.Server, uid: u32, used: u32) {
     s.viewers[i].used = used
     // `Server.hurry` is for those who are played here.
     s.viewers[i].watched = 0
+    // Nor is their queue cut short here while the zone that plays them stands still: they may come over with all of it.
+    s.viewers[i].late = CATCH_UP
     while !s.viewers[i].inputs.is_empty() && s.viewers[i].inputs[0].0 <= used { s.viewers[i].inputs.drop_front(1) }
 }
 /// Their newest input that has counted.
 pub fn used(mut s: net.Server, uid: u32) -> u32 {
     let i = s.viewer(uid)
     s.viewers[i].used
-}
-/// How many of their inputs wait.
-fn behind(mut s: net.Server, uid: u32) -> u64 {
-    let i = s.viewer(uid)
-    s.viewers[i].inputs.len()
 }

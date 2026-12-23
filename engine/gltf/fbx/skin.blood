@@ -1,0 +1,362 @@
+namespace gltf.fbx
+
+/// Bones that meshes hang on, with the place each had when the skin was bound to it.
+struct Frame {
+    nodes: Vec<u32> = []
+    links: Vec<M> = []
+    /// What brings the skin's points to each bone; for a skin that was bound to a pose of its own.
+    ways: Vec<M> = []
+    slot: Map<u32, u32> = Map.new()
+}
+/// One bone of a skin: the node, its points and their weights, and the two matrices of the file.
+struct Cluster { node: u32, points: Vec<i64>, weights: Vec<f32>, way: Option<M>, link: Option<M> }
+/// What a skin gives to the mesh under it.
+struct Skin { joints: Vec<u32>, weights: Vec<f32>, frame: u64, bind: M }
+
+fn Frame.joint(mut f: Frame, node: u32, link: M, way: M) -> u32 {
+    if f.slot.lookup(node) is .Some(i) { return i }
+    let i = f.nodes.len().to_u32()
+    f.slot.insert(node, i)
+    f.nodes.push(node)
+    f.links.push(link)
+    f.ways.push(way)
+    i
+}
+/// Reads the skins that lie on geometry `g`, shown by node `at`, and keeps the four strongest bones of each point.
+fn Building.skin(mut u: Building, s: Scene, g: u32, at: u32, points: u64) -> Option<Skin> fails { gltf.Error } {
+    let list: Vec<u32> = s.owned(g, .Skin)
+    if s.old { for d in s.owned(u.obj[at.to_u64()], .Skin) { list.push(d) } }
+    let clusters: Vec<Cluster> = []
+    for d in list { if s.t.word(s.t.child(s.objs[d.to_u64()].rec, "SkinningType")) == "DualQuaternion" { u.r.warn("the skin of \"${s.name(g)}\" bends by dual quaternions, which is read as an ordinary skin: elbows and wrists may look thinner") } }
+    for d in list { for c in s.owned(d, .Cluster) {
+        let bones = s.owned(c, .Model)
+        let rec = s.objs[c.to_u64()].rec
+        u.r.charge(256)?
+        if bones.len() == 0 || u.node[bones[0].to_u64()] == NOBODY {
+            u.r.warn("the skin of \"${s.name(g)}\" names a bone that is not in the file; its share of the weights went to the others")
+            continue
+        }
+        if s.t.word(s.t.child(rec, "Mode")) == "Additive" { u.r.warn("the skin of \"${s.name(g)}\" adds bones on top of others, which is read as an ordinary skin") }
+        let q = Cluster { node: u.node[bones[0].to_u64()], points: s.t.i64s(s.t.child(rec, "Indexes"), mut u.r)?, weights: s.t.f32s(s.t.child(rec, "Weights"), mut u.r)?, way: .None, link: .None }
+        q.way = M.of(s.t.f64s(s.t.child(rec, "Transform"), mut u.r)?)
+        q.link = M.of(s.t.f64s(s.t.child(rec, "TransformLink"), mut u.r)?)
+        u.spend(q.points.len() * 4 + 1000)?
+        clusters.push(move q)
+    } }
+    if clusters.len() == 0 || points == 0 { return .None }
+    let here = u.world[at.to_u64()]
+    // Where the mesh stood when it was bound: every bone should say the same.
+    let (bind, one, known) = (here, true, false)
+    for q in mut clusters {
+        let link = q.link ?? u.pose[q.node.to_u64()] ?? u.world[q.node.to_u64()]
+        let way = q.way ?? (if link.inverse() is .Some(i) { i.mul(here) } else { SAME })
+        q.link = .Some(link)
+        q.way = .Some(way)
+        let b = link.mul(way)
+        if !known {
+            bind = b
+            known = true
+        } else if !b.like(bind) { one = false }
+    }
+    if !(bind.size().abs() > 1.0e-30) || !bind.is_finite() { one = false }
+    // A skeleton in which these bones stand as this skin wants them; without any, a new one.
+    let frame = u.frames.len()
+    if one { for i in 0..std.num.min(u.frames.len(), 16) {
+        if u.frames[i].1 { continue }
+        let fits = true
+        for q in clusters { if u.frames[i].0.slot.lookup(q.node) is .Some(k) && !u.frames[i].0.links[k.to_u64()].like(q.link ?? SAME) { fits = false } }
+        if fits {
+            frame = i
+            break
+        }
+    } }
+    if frame == u.frames.len() { u.frames.push((Frame {}, !one)) }
+    u.r.charge(points * 32)?
+    let k = Skin { joints: Vec.filled(points * 4, 0u32), weights: Vec.filled(points * 4, 0.0f32), frame, bind: if one { bind } else { SAME } }
+    let many = false
+    for q in clusters {
+        let j = u.frames[frame].0.joint(q.node, q.link ?? SAME, q.way ?? SAME)
+        for i in 0..std.num.min(q.points.len(), q.weights.len()) {
+            let w = q.weights[i]
+            if q.points[i] < 0 || q.points[i] >= points.to_i64() || !(w > 0.0) || !w.is_finite() { continue }
+            let p = q.points[i].to_u64() * 4
+            // Into the place of the weakest.
+            let low = p
+            for c in p..p + 4 { if k.weights[c] < k.weights[low] { low = c } }
+            if k.weights[low] > 0.0 { many = true }
+            if w > k.weights[low] {
+                k.weights[low] = w
+                k.joints[low] = j
+            }
+        }
+    }
+    if many { u.r.warn("some points of \"${s.name(g)}\" follow more than 4 bones; the strongest 4 were kept") }
+    let loose = false
+    for p in 0..points {
+        let i = p * 4
+        let sum = k.weights[i] + k.weights[i + 1] + k.weights[i + 2] + k.weights[i + 3]
+        if sum > 0.0 && sum.is_finite() { for c in i..i + 4 { k.weights[c] /= sum } } else {
+            if !loose {
+                loose = true
+                // These follow the node of the mesh itself.
+                k.joints[i] = u.frames[frame].0.joint(at, bind, SAME)
+            } else { k.joints[i] = u.frames[frame].0.slot.lookup(at) ?? 0 }
+            for c in i..i + 4 { k.weights[c] = 0.0 }
+            k.weights[i] = 1.0
+        }
+        // The strongest first, and no bone named by a weight of nothing.
+        for a in i..i + 3 { for b in a + 1..i + 4 { if k.weights[b] > k.weights[a] {
+            let (w, j) = (k.weights[a], k.joints[a])
+            k.weights[a] = k.weights[b]
+            k.joints[a] = k.joints[b]
+            k.weights[b] = w
+            k.joints[b] = j
+        } } }
+        for c in i..i + 4 { if k.weights[c] == 0.0 { k.joints[c] = 0 } }
+    }
+    if loose { u.r.warn("some points of \"${s.name(g)}\" follow no bone; they stay with the node of the mesh") }
+    .Some(k)
+}
+/// The skeletons, once all skins are read: also with the bones that no skin points to.
+fn Building.skeletons(mut u: Building, s: Scene) fails { gltf.Error } {
+    let n = u.m.nodes.len()
+    let bone: Vec<bool> = Vec.filled(n, false)
+    let any = false
+    for i in 0..n { if u.obj[i] != NOBODY {
+        let sort = s.sort(u.obj[i])
+        bone[i] = sort == "LimbNode" || sort == "Limb" || sort == "Root"
+        any = any || bone[i]
+    } }
+    if u.frames.len() == 0 {
+        // Only a skeleton and its moves, as libraries of moves hand them out. Some build it from plain nodes.
+        if !any && u.m.meshes.len() == 0 && u.moving { for i in 0..n { bone[i] = u.obj[i] != NOBODY && s.sort(u.obj[i]) == "Null" } }
+        for i in 0..n { any = any || bone[i] }
+        if !any { return }
+        u.frames.push((Frame {}, false))
+    }
+    // Bones go to the first skeleton that has a bone above or below them; most files have but one.
+    for k in 0..u.frames.len() {
+        if u.frames[k].1 || k > 0 && u.frames.len() > 4 { continue }
+        u.r.charge(n * 8)?
+        let near: Vec<bool> = Vec.filled(n, u.frames[k].0.nodes.len() == 0)
+        for j in u.frames[k].0.nodes {
+            let i = j.to_i32()
+            while i >= 0 && !near[i.to_u64()] {
+                near[i.to_u64()] = true
+                i = u.m.nodes[i.to_u64()].parent
+            }
+        }
+        for i in 0..n {
+            let up = u.m.nodes[i].parent
+            if up >= 0 && near[up.to_u64()] { near[i] = true }
+            if !bone[i] || !near[i] || u.frames[k].0.slot.lookup(i.to_u32()) is .Some(_) { continue }
+            u.r.charge(256)?
+            let link = if u.pose[i] is .Some(p) { p } else if up >= 0 && u.frames[k].0.slot.lookup(up.to_u32()) is .Some(q) { u.frames[k].0.links[q.to_u64()].mul(u.local[i].whole()) } else { u.world[i] }
+            let _ = u.frames[k].0.joint(i.to_u32(), link, link.inverse() ?? SAME)
+        }
+    }
+    let done: Vec<geo.Skeleton> = []
+    for f in u.frames {
+        let k = geo.Skeleton {}
+        for i in 0..f.0.nodes.len() {
+            let back = if f.1 { f.0.ways[i] } else { f.0.links[i].inverse() ?? SAME }
+            k.joints.push(f.0.nodes[i])
+            let q = s.axes.matrix(back).small()
+            k.inverse_bind.push(if q.is_finite() { q } else { math.Mat4.IDENTITY })
+        }
+        done.push(k)
+    }
+    u.m.skeletons = done
+}
+
+/// Files keep the pose of the frame at which they were saved, often the middle of a step. Whoever has moves stands at rest as when the
+/// skin was bound instead, which is what other figures are measured by; a clip without keys for such a joint gets the old place as one.
+fn Building.rest(mut u: Building, s: Scene) fails { gltf.Error } {
+    let n = u.obj.len()
+    if u.m.clips.len() == 0 || u.frames.len() == 0 { return }
+    u.r.charge(n * 240)?
+    let bound: Vec<Option<M>> = Vec.filled(n, Option<M>.None)
+    for f in u.frames { if !f.1 { for i in 0..f.0.nodes.len() {
+        let q = f.0.nodes[i].to_u64()
+        if bound[q] is .None { bound[q] = .Some(f.0.links[i]) }
+    } } }
+    let now: Vec<M> = []
+    let was: Vec<(u64, math.Transform)> = []
+    for i in 0..n {
+        let up = u.m.nodes[i].parent
+        let over = if up < 0 { SAME } else { now[up.to_u64()] }
+        now.push(over.mul(u.local[i].whole()))
+        let .Some(w) = bound[i] else { continue }
+        if w.like(now[i]) { continue }
+        let x = (over.inverse() ?? continue).mul(w).parts()
+        let there = over.mul(x.whole())
+        let mine = s.axes.trs(x)
+        let local = math.Transform.from_scale_rotation_translation(mine.s.small(), math.Quat.from_xyzw(mine.q.x.to_f32(), mine.q.y.to_f32(), mine.q.z.to_f32(), mine.q.w.to_f32()).normalize_or_identity(), mine.t.small())
+        // A place that turn, size and shift cannot express stays as it was.
+        if !there.is_finite() || !there.like(w) || !local.is_finite() { continue }
+        now[i] = there
+        was.push((i, u.m.nodes[i].local))
+        u.m.nodes[i].local = local
+    }
+    if was.len() == 0 { return }
+    for c in 0..u.m.clips.len() {
+        u.spend(n + u.m.clips[c].tracks.len() + was.len() * 20)?
+        u.r.charge(n * 3)?
+        let has: Vec<[bool; 3]> = Vec.filled(n, [false; 3])
+        for k in u.m.clips[c].tracks {
+            let w: u64 = if k.path is .Translation { 0 } else if k.path is .Rotation { 1 } else { 2 }
+            has[k.node.to_u64()][w] = true
+        }
+        for (i, old) in was {
+            let (s0, r0, t0, _) = gltf.decompose(old)
+            let (s1, r1, t1, _) = gltf.decompose(u.m.nodes[i].local)
+            let still: Vec<(geo.Path, Vec<f32>)> = []
+            if !has[i][0] && t0.distance(t1) > 0.000005 { still.push((.Translation, [t0.x, t0.y, t0.z])) }
+            if !has[i][1] && (r0.x * r1.x + r0.y * r1.y + r0.z * r1.z + r0.w * r1.w).abs() < 0.9999999 { still.push((.Rotation, [r0.x, r0.y, r0.z, r0.w])) }
+            if !has[i][2] && s0.distance(s1) > 0.00001 { still.push((.Scale, [s0.x, s0.y, s0.z])) }
+            u.r.charge(still.len() * 96)?
+            for (path, values) in still { u.m.clips[c].tracks.push(geo.Track { node: i.to_u32(), path, times: [0.0], values: values.clone() }) }
+        }
+    }
+}
+
+/// A slider of the file and the shapes it drives: `first` is the morph of its first shape, `full` where each is reached, in percent.
+struct Slider { channel: u32, meshes: (u64, u64), first: u64, full: Vec<f64> }
+/// How much of shape `k` a slider at `p` percent shows. Between two shapes, or a shape and the bare mesh at 0, it goes straight from
+/// one to the other, and past the last one it goes on the same way.
+fn Slider.at(s: Slider, p: f64, k: u64) -> f32 { s.share(s.around(p), p, k) }
+/// The two stops around `p`, for `share`: the same for all shapes of the slider.
+fn Slider.around(s: Slider, p: f64) -> (f64, f64) {
+    // The nearest stops around `p`; at the ends the last two.
+    let (lo, hi) = (-std.f64.INFINITY, std.f64.INFINITY)
+    let (least, most) = (0.0f64, 0.0f64)
+    for i in 0..s.full.len() + 1 {
+        let x = if i == s.full.len() { 0.0 } else { s.full[i] }
+        if x <= p && x > lo { lo = x }
+        if x > p && x < hi { hi = x }
+        least = std.f64.min(least, x)
+        most = std.f64.max(most, x)
+    }
+    if p < least {
+        lo = least
+        hi = s.next_stop(least, true)
+    }
+    if p >= most {
+        hi = most
+        lo = s.next_stop(most, false)
+    }
+    (lo, hi)
+}
+fn Slider.share(s: Slider, stops: (f64, f64), p: f64, k: u64) -> f32 {
+    let (lo, hi) = stops
+    let here = s.full[k]
+    if !(hi > lo) || !lo.is_finite() || !hi.is_finite() { return 0.0 }
+    let t = (p - lo) / (hi - lo)
+    if here == lo { (1.0 - t).to_f32() } else if here == hi { t.to_f32() } else { 0.0 }
+}
+/// The stop next to `x`, above or below.
+fn Slider.next_stop(s: Slider, x: f64, above: bool) -> f64 {
+    let best = if above { std.f64.INFINITY } else { -std.f64.INFINITY }
+    for i in 0..s.full.len() + 1 {
+        let y = if i == s.full.len() { 0.0 } else { s.full[i] }
+        if above && y > x && y < best || !above && y < x && y > best { best = y }
+    }
+    best
+}
+/// Adds the shapes that geometry `g` can blend towards.
+fn Building.shapes(mut u: Building, s: Scene, g: u32, node: u32, made: Made, into: M) fails { gltf.Error } {
+    let meshes = (made.first, made.first + made.of.len())
+    if made.of.len() == 0 { return }
+    let recs: Vec<(u32, str, f64, Vec<f64>)> = []
+    let list: Vec<u32> = s.owned(g, .Blend)
+    if s.old { for d in s.owned(u.obj[node.to_u64()], .Blend) { list.push(d) } }
+    for d in list { for c in s.owned(d, .Channel) {
+        let shapes = s.owned(c, .Shape)
+        if shapes.len() == 0 { continue }
+        let full = s.t.f64s(s.t.child(s.objs[c.to_u64()].rec, "FullWeights"), mut u.r)?
+        // One shape with many numbers: how much each of its points takes part.
+        let each: Vec<f64> = if shapes.len() == 1 && full.len() > 1 { full.clone() } else { [] }
+        let good = full.len() == shapes.len() && full.len() <= 256
+        for i in 0..std.num.min(full.len(), 256) {
+            if full[i] == 0.0 || !full[i].is_finite() { good = false }
+            for k in 0..i { if full[k] == full[i] { good = false } }
+        }
+        if !good { full = [100.0 * (i + 1).to_f64() / shapes.len().to_f64() for i in 0..shapes.len()] }
+        let now = if s.prop(c, "DeformPercent") is .Some(v) { v.num(0.0) } else { s.t.f64s(s.t.child(s.objs[c.to_u64()].rec, "DeformPercent"), mut u.r)?.get_cloned(0) ?? 0.0 }
+        // "Body.smile" is the smile of Body.
+        let own = tail(s.name(c), '.')
+        let name = if own.is_empty() { s.name(shapes[0]) } else { own }
+        let one = Slider { channel: c, meshes, first: u.m.meshes[made.first].morphs.len() + recs.len(), full }
+        let stops = one.around(now)
+        for i in 0..shapes.len() { recs.push((s.objs[shapes[i].to_u64()].rec, if i + 1 == shapes.len() { name.clone() } else { "${name}@${one.full[i].round().to_i64()}" }, one.share(stops, now, i).to_f64(), each.clone())) }
+        u.sliders.push(one)
+    } }
+    // Old files keep the shapes beside the points.
+    if s.old {
+        let c = s.t.inner(s.objs[g.to_u64()].rec)
+        while c != 0 {
+            if s.t.is(c, "Shape") { recs.push((c, plain_name(s.t.word(c)), 0.0, [])) }
+            c = s.t.after(c)
+        }
+    }
+    if recs.len() == 0 { return }
+    let normal = into.cofactor()
+    let place: Vec<u32> = Vec.filled(made.points, 0u32)
+    for q in recs {
+        u.spend(made.points * 4 + 1000)?
+        let idx = s.t.i64s(s.t.child(q.0, "Indexes"), mut u.r)?
+        let (d, e) = (s.t.f32s(s.t.child(q.0, "Vertices"), mut u.r)?, s.t.f32s(s.t.child(q.0, "Normals"), mut u.r)?)
+        for i in 0..made.points { place[i] = 0 }
+        let count = std.num.min(idx.len(), d.len() / 3)
+        for i in 0..count { if idx[i] >= 0 && idx[i] < made.points.to_i64() { place[idx[i].to_u64()] = i.to_u32() + 1 } }
+        let given = false
+        if e.len() >= count * 3 { for x in e { if x != 0.0 { given = true } } }
+        for k in 0..made.of.len() {
+            let g = made.first + k
+            let n = made.of[k].len()
+            u.r.charge(n * 24 + 128 + q.1.len())?
+            let h = geo.Morph { name: q.1.clone(), pos: Vec.filled(n * 3, 0.0f32), nrm: Vec.filled(n * 3, 0.0f32), weight: q.2.to_f32() }
+            for v in 0..n {
+                let i = place[made.of[k][v].to_u64()].to_u64()
+                if i == 0 { continue }
+                let part = if q.3.len() == idx.len() { q.3[i - 1] * 0.01 } else { 1.0 }
+                let c = into.turn(V { x: d[i * 3 - 3].to_f64(), y: d[i * 3 - 2].to_f64(), z: d[i * 3 - 1].to_f64() }).scale(part).small()
+                if c.is_finite() { for (o, x) in [(0u64, c.x), (1, c.y), (2, c.z)] { h.pos[v * 3 + o] = x } }
+                if given {
+                    let b = into.size().abs().cbrt()
+                    let c = normal.turn(V { x: e[i * 3 - 3].to_f64(), y: e[i * 3 - 2].to_f64(), z: e[i * 3 - 1].to_f64() }).scale(1.0 / (b * b)).small()
+                    if c.is_finite() { for (o, x) in [(0u64, c.x), (1, c.y), (2, c.z)] { h.nrm[v * 3 + o] = x } }
+                }
+            }
+            if !given { u.bend(s, g, made.of[k], made.points, mut h) }
+            u.m.meshes[g].morphs.push(h)
+        }
+    }
+}
+/// How the normals turn when a shape that brings none is blended in: by the faces, before and after.
+fn Building.bend(mut u: Building, s: Scene, g: u64, of: [u32], points: u64, mut h: geo.Morph) {
+    let m = u.m.meshes[g]
+    let cost = m.idx.len() + points
+    if u.work.left < cost {
+        h.nrm = []
+        return
+    }
+    u.work.left -= cost
+    let (a, b): (Vec<math.Vec3>, Vec<math.Vec3>) = (Vec.filled(points, math.Vec3.ZERO), Vec.filled(points, math.Vec3.ZERO))
+    for t in 0..m.idx.len() / 3 {
+        let i = [m.idx[t * 3].to_u64(), m.idx[t * 3 + 1].to_u64(), m.idx[t * 3 + 2].to_u64()]
+        let p = [m.at(i[0]), m.at(i[1]), m.at(i[2])]
+        let q = [p[k].add(math.Vec3.new(h.pos[i[k] * 3], h.pos[i[k] * 3 + 1], h.pos[i[k] * 3 + 2])) for k in 0..3u64]
+        let (x, y) = (p[1].sub(p[0]).cross(p[2].sub(p[0])), q[1].sub(q[0]).cross(q[2].sub(q[0])))
+        for k in i {
+            let v = of[k].to_u64()
+            a[v] = a[v].add(x)
+            b[v] = b[v].add(y)
+        }
+    }
+    for i in 0..of.len() {
+        let v = of[i].to_u64()
+        let d = b[v].normalize_or_zero().sub(a[v].normalize_or_zero())
+        if d.is_finite() { for (o, x) in [(0u64, d.x), (1, d.y), (2, d.z)] { h.nrm[i * 3 + o] = x } }
+    }
+}

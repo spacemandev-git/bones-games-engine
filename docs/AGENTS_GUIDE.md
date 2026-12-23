@@ -23,6 +23,7 @@ bones playtest sheep_run                     plays to the goals, reports bugs wi
 bones profile sheep_run --save               worst offender; later runs compare with the saved one
 bones screenshot sheep_run --web             the browser build must look the same: bones compare A.png B.png
 bones graft new my_first start_top           a graft: a mod for a finished game (docs/GRAFTS.md)
+bones font cut IN.ttf OUT.ttf --text FILE    a font with only the letters the texts need, for a small download
 bones preflight sheep_run                    everything at once before others play it: code, scenes, assets, sounds, both builds, every screen at five sizes, weight
 ```
 Look at every picture critically: a picture that merely renders is not finished. Fix one thing, repeat.
@@ -42,7 +43,7 @@ bones assets sheet sounds                    everything of a kind in one picture
 bones model export crate --save build/crate.glb --lods "1,0.4,0.15" --atlas     for other programs
 ```
 To add one: put the file under `library/KIND/`, a line about it in `library/words/KIND.txt`, look at it, and run `bones assets index`.
-`bones assets check|info|convert|pack` read and write model files.
+`bones assets check|info|convert|pack` read and write model files, `.fbx` from other programs too: `info hero.fbx` lists its meshes, takes and what is not read.
 
 **Input** runs step by step: `hold W+Shift 2s, press Space, look left 90 0.5s, wait 1s, click left 640 360, 3x(press E, wait 0.5s)`. To overlap, use `down W, wait 1s, press Space, up W`.
 
@@ -78,6 +79,10 @@ A goal without a place can offer `probe("key distance", d)`: the tester then sea
 then `bones playtest NAME --env CALM=1`. A hero who falls on the way begins again without what they had gathered, and the last goal is then reported as not reached.
 
 **What the tools cannot test**: two players (`tools/net-two.sh`), a server (`tools/test/realm.sh`), a mod (`bones graft test`), a module (`tools/blood test organs/NAME`), a data set (`tools/bones record --check`). Each has its own test, named here.
+
+**Text in other scripts** can be tested without a picture: shape it with `letters.Shaper` and assert that no glyph is 0 (the font lacks that letter), and that the widths fit. The recipe with a caret in `docs/RECIPES.md` has the few lines.
+
+**A game in many languages**: Japanese, Chinese and Korean need a font of your own in a release, cut to the texts with `tools/bones font cut` so that the download stays small. `ui.check_languages` tries a screen in each of them with the fonts it will have, and once more in longer words from right to left. It names letters without a font, texts that do not fit and words not translated. Put it in a test beside `ui.check_screen`; pictures of one language: give the game a setting such as `--env LANG_CODE=ar` that calls `Strings.use_language`.
 
 ## Reading a playtest
 `FAIL` lists each finding with its time, a hint, a picture and an input file. Replay it with the printed `bones play … --script FILE --frame N`, before and after your fix.

@@ -1,0 +1,235 @@
+namespace letters
+
+// Which marks may hang on each other follows HarfBuzz: see THIRD_PARTY.md.
+
+/// A sum that stays within a few thousand ems, whatever a font adds up.
+fn far(a: i32, b: i32) -> i32 { std.num.max(std.num.min(a.wrapping_add(std.num.max(std.num.min(b, 1 << 26), -(1 << 26))), 1 << 26), -(1 << 26)) }
+/// Adds a value record to a glyph's place.
+fn Run.nudge(mut r: Run, d: [u8], t: u64, form: u32, i: u64) {
+    let q = t
+    if form & 1 != 0 {
+        r.p[i].x = far(r.p[i].x, s16(d, q))
+        q += 2
+    }
+    if form & 2 != 0 {
+        r.p[i].y = far(r.p[i].y, s16(d, q))
+        q += 2
+    }
+    if form & 4 != 0 {
+        if !r.column { r.p[i].ax = far(r.p[i].ax, s16(d, q)) }
+        q += 2
+    }
+    if form & 8 != 0 && r.column { r.p[i].ay = far(r.p[i].ay, s16(d, q)) }
+}
+/// Bytes in a value record.
+fn value_size(form: u32) -> u64 {
+    let n = 0u64
+    for k in 0..8u32 { if form >> k & 1 != 0 { n += 2 } }
+    n
+}
+fn anchor(d: [u8], t: u64) -> (i32, i32) { (s16(d, t + 2), s16(d, t + 4)) }
+
+/// GPOS lookups but the contextual ones.
+fn Run.place(mut r: Run, d: [u8], f: Face, l: Look, kind: u32, t: u64, i: u64) -> Option<u64> {
+    let g = r.g[i].id
+    let form = b16(d, t)
+    let c = covered(d, t + at16(d, t + 2), g)?
+    if kind == 1 {
+        let v = b16(d, t + 4)
+        if form == 1 { r.nudge(d, t + 6, v, i) } else if form == 2 && c < at16(d, t + 6) { r.nudge(d, t + 8 + c * value_size(v), v, i) } else { return .None }
+        return .Some(i + 1)
+    }
+    if kind == 2 { return r.pair(d, f, l, form, t, i, c) }
+    if kind == 3 && form == 1 { return r.link(d, f, l, t, i, c) }
+    if kind >= 4 && kind <= 6 && form == 1 { return r.hang(d, f, l, kind, t, i, c) }
+    .None
+}
+fn Run.pair(mut r: Run, d: [u8], f: Face, l: Look, form: u32, t: u64, i: u64, c: u64) -> Option<u64> {
+    let j = r.neighbour(f, l, i)?
+    let b = r.g[j].id
+    let (v1, v2) = (b16(d, t + 4), b16(d, t + 6))
+    let (s1, s2) = (value_size(v1), value_size(v2))
+    let at = 0u64
+    if form == 1 {
+        if c >= at16(d, t + 8) { return .None }
+        let set = t + at16(d, t + 10 + c * 2)
+        let size = 2 + s1 + s2
+        let (lo, hi) = (0u64, at16(d, set))
+        while lo < hi {
+            let m = (lo + hi) / 2
+            let x = b16(d, set + 2 + m * size)
+            if x == b {
+                at = set + 4 + m * size
+                break
+            }
+            if x < b { lo = m + 1 } else { hi = m }
+        }
+        if at == 0 { return .None }
+    } else if form == 2 {
+        let k1 = class_in(d, t + at16(d, t + 8), r.g[i].id).to_u64()
+        let k2 = class_in(d, t + at16(d, t + 10), b).to_u64()
+        let (n1, n2) = (at16(d, t + 12), at16(d, t + 14))
+        if k1 >= n1 || k2 >= n2 { return .None }
+        at = t + 16 + (k1 * n2 + k2) * (s1 + s2)
+    } else { return .None }
+    r.nudge(d, at, v1, i)
+    r.nudge(d, at + s1, v2, j)
+    .Some(if v2 != 0 { j + 1 } else { j })
+}
+/// The next glyph a positioning lookup sees.
+fn Run.neighbour(mut r: Run, f: Face, l: Look, i: u64) -> Option<u64> {
+    let k = i + 1
+    while k < r.g.len() {
+        r.work -= 1
+        if r.work < 0 { return .None }
+        if !r.skips(f, l, k) && r.g[k].state & HIDDEN == 0 { return if r.g[k].mask & l.mask != 0 { .Some(k) } else { .None } }
+        k += 1
+    }
+    .None
+}
+/// Joined writing: the way out of the letter before meets the way into this one.
+fn Run.link(mut r: Run, d: [u8], f: Face, l: Look, t: u64, j: u64, c: u64) -> Option<u64> {
+    if c >= at16(d, t + 4) { return .None }
+    let into = at16(d, t + 6 + c * 4)
+    if into == 0 { return .None }
+    let i = j
+    loop {
+        if i == 0 { return .None }
+        i -= 1
+        r.work -= 1
+        if r.work < 0 { return .None }
+        if !r.skips(f, l, i) && r.g[i].state & HIDDEN == 0 { break }
+    }
+    let c2 = covered(d, t + at16(d, t + 2), r.g[i].id)?
+    if c2 >= at16(d, t + 4) { return .None }
+    let out = at16(d, t + 8 + c2 * 4)
+    if out == 0 { return .None }
+    let ((ex, ey), (nx, ny)) = (anchor(d, t + out), anchor(d, t + into))
+    if !r.column {
+        if r.rtl {
+            let k = ex + r.p[i].x
+            r.p[i].ax = far(r.p[i].ax, -k)
+            r.p[i].x = far(r.p[i].x, -k)
+            r.p[j].ax = nx + r.p[j].x
+        } else {
+            r.p[i].ax = ex + r.p[i].x
+            let k = nx + r.p[j].x
+            r.p[j].ax = far(r.p[j].ax, -k)
+            r.p[j].x = far(r.p[j].x, -k)
+        }
+    }
+    // The flag says which end of the word stays on the line.
+    let (child, parent, dx, dy) = if l.flags & 1 != 0 { (i, j, nx - ex, ny - ey) } else { (j, i, ex - nx, ey - ny) }
+    r.unlink(child, parent)
+    r.p[child].how = 2
+    r.p[child].to = parent.to_i32() - child.to_i32()
+    if r.column { r.p[child].x = dx } else { r.p[child].y = dy }
+    if r.p[parent].how == 2 && r.p[parent].to == -r.p[child].to {
+        r.p[parent].how = 0
+        r.p[parent].to = 0
+        if r.column { r.p[parent].x = 0 } else { r.p[parent].y = 0 }
+    }
+    .Some(j + 1)
+}
+/// `child` hung on something else before: that chain now hangs on `child` instead.
+fn Run.unlink(mut r: Run, child: u64, parent: u64) {
+    let (k, to, how) = (child, r.p[child].to, r.p[child].how)
+    let (dx, dy) = (r.p[child].x, r.p[child].y)
+    r.p[child].to = 0
+    while to != 0 && how == 2 {
+        r.work -= 1
+        let j = (k.to_i32() + to).to_u64()
+        if j == parent || r.work < 0 { return }
+        let next = (r.p[j].to, r.p[j].how, r.p[j].x, r.p[j].y)
+        r.p[j].to = -to
+        r.p[j].how = 2
+        if r.column { r.p[j].x = 0i32.wrapping_sub(dx) } else { r.p[j].y = 0i32.wrapping_sub(dy) }
+        k = j
+        to = next.0
+        how = next.1
+        dx = next.2
+        dy = next.3
+    }
+}
+/// Marks: on a base (4), on a part of a ligature (5), on another mark (6).
+fn Run.hang(mut r: Run, d: [u8], f: Face, l: Look, kind: u32, t: u64, i: u64, c: u64) -> Option<u64> {
+    let m = r.g[i]
+    let j = i
+    let see = Look { flags: if kind == 6 { l.flags & 0xfff1 } else { 8 }, ..l }
+    loop {
+        if j == 0 { return .None }
+        j -= 1
+        r.work -= 1
+        if r.work < 0 { return .None }
+        if r.skips(f, see, j) || r.g[j].state & HIDDEN != 0 && (l.zwj || r.g[j].state & JOINER == 0) { continue }
+        if kind != 4 { break }
+        // Only the first piece of a glyph that was split carries marks, unless a mark stands between.
+        let g = r.g[j]
+        if g.state & SPLIT == 0 || g.part == 0 || j == 0 { break }
+        let b = r.g[j - 1]
+        if b.class == 3 || b.state & SPLIT == 0 || b.lig != g.lig || b.part + 1 != g.part || covered(d, t + at16(d, t + 4), g.id).is_some() && covered(d, t + at16(d, t + 4), b.id).is_none() { break }
+    }
+    let b = r.g[j]
+    if kind == 6 {
+        if b.class != 3 { return .None }
+        let good = if m.lig == b.lig { m.lig == 0 || m.part == b.part } else { m.lig != 0 && m.part == 0 || b.lig != 0 && b.part == 0 }
+        if !good { return .None }
+    }
+    let k = covered(d, t + at16(d, t + 4), b.id)?
+    let marks = t + at16(d, t + 8)
+    if c >= at16(d, marks) { return .None }
+    let class = at16(d, marks + 2 + c * 4)
+    let classes = at16(d, t + 6)
+    if class >= classes { return .None }
+    let list = t + at16(d, t + 10)
+    if k >= at16(d, list) { return .None }
+    let (row, base) = if kind == 5 {
+        let a = list + at16(d, list + 2 + k * 2)
+        let n = at16(d, a)
+        if n == 0 { return .None }
+        let part = if b.lig != 0 && b.lig == m.lig && m.part > 0 { std.num.min(m.part.to_u64(), n) } else { n }
+        (a + 2 + (part - 1) * classes * 2, a)
+    } else { (list + 2 + k * classes * 2, list) }
+    let o = at16(d, row + class * 2)
+    if o == 0 { return .None }
+    let ((bx, by), (mx, my)) = (anchor(d, base + o), anchor(d, marks + at16(d, marks + 4 + c * 4)))
+    r.p[i].x = bx - mx
+    r.p[i].y = by - my
+    r.p[i].to = j.to_i32() - i.to_i32()
+    r.p[i].how = 1
+    .Some(i + 1)
+}
+/// Turns places relative to another glyph into places relative to the pen.
+fn Run.settle(mut r: Run) {
+    let n = r.p.len()
+    let sums: Vec<i32> = Vec.filled(n + 1, 0i32)
+    let any = false
+    for i in 0..n {
+        sums[i + 1] = sums[i].wrapping_add(if r.column { r.p[i].ay } else { r.p[i].ax })
+        any = any || r.p[i].how != 0
+    }
+    if !any { return }
+    r.at.clear()
+    for i in 0..n {
+        let k = i
+        while r.p[k].how != 0 && r.p[k].how < 4 {
+            r.at.push(k)
+            r.p[k].how += 4
+            k = (k.to_i32() + r.p[k].to).to_u64()
+        }
+        while (try r.at.pop()).ok() is .Some(c) {
+            let q = r.p[c]
+            let b = (c.to_i32() + q.to).to_u64()
+            let base = r.p[b]
+            r.p[c].how = 0
+            if q.how == 6 {
+                if r.column { r.p[c].x = far(r.p[c].x, base.x) } else { r.p[c].y = far(r.p[c].y, base.y) }
+            } else {
+                r.p[c].x = far(r.p[c].x, base.x)
+                r.p[c].y = far(r.p[c].y, base.y)
+                let gone = if r.rtl { sums[c + 1].wrapping_sub(sums[b + 1]) } else { sums[b].wrapping_sub(sums[c]) }
+                if r.column { r.p[c].y = far(r.p[c].y, 0i32.wrapping_sub(gone)) } else { r.p[c].x = far(r.p[c].x, gone) }
+            }
+        }
+    }
+}

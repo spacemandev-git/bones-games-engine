@@ -1,0 +1,119 @@
+namespace lines
+
+/// Whether a line may end before a code point.
+@derive(Copy, Eq) pub enum Break { No, May, Must }
+
+/// A letter with its marks, as the rules see it.
+@derive(Copy) priv struct Unit { class: u8, flags: u16, joiner: bool, circle: bool }
+fn ends_line(c: u8) -> bool { c >= L_BK && c <= L_NL }
+fn letter(c: u8) -> bool { c == L_AL || c == L_HL }
+fn hyphen(c: u8) -> bool { c == L_HY || c == L_HH }
+fn picture(c: u8) -> bool { c == L_ID || c == L_EB || c == L_EM }
+fn korean(c: u8) -> bool { c >= L_JL && c <= L_H3 }
+
+/// Where lines may end (UAX 14): one entry for each code point, about the place before it. The first is `No`.
+/// Thai, Lao, Khmer and Burmese, which put no spaces between words, are cut by `words`. With `whole_words` Korean breaks at its spaces only.
+pub fn breaks(t: Tables, cps: [u32], whole_words: bool) -> Vec<Break> {
+    let out = uax14(t, cps, whole_words)
+    // A slash that begins a word stays with it, as in "/help"; "and/or" may break. Unicode's rules see to "-5" already.
+    for i in 1..cps.len() { if cps[i - 1] == '/' && (i == 1 || t.line(cps[i - 2]) == L_SP) {
+        out[i] = .No
+        if i > 1 && t.flags(cps[i]) & F_WORD != 0 { out[i - 1] = .May }
+    } }
+    let i: u64 = 0
+    while i < cps.len() {
+        if t.line(cps[i]) != L_SA {
+            i += 1
+            continue
+        }
+        let to = i + 1
+        while to < cps.len() && t.line(cps[to]) == L_SA { to += 1 }
+        for at in word_starts(t, cps[i..to]) { if at > 0 { out[i + at] = .May } }
+        i = to
+    }
+    out
+}
+fn uax14(t: Tables, cps: [u32], whole_words: bool) -> Vec<Break> {
+    let out: Vec<Break> = Vec.filled(cps.len(), Break.No)
+    // LB1, LB9 and LB10: classes, and marks taken into the letter before them.
+    let units: Vec<Unit> = []
+    let first: Vec<u64> = []
+    for i in 0..cps.len() {
+        let c = cps[i]
+        let f = t.flags(c)
+        let k = t.line(c)
+        if k == L_AI || k == L_SG || k == L_XX { k = L_AL }
+        if k == L_CJ { k = L_NS }
+        if k == L_SA { k = if f & F_MARK != 0 { L_CM } else { L_AL } }
+        if whole_words && korean(k) { k = L_AL }
+        if k == L_CM || k == L_ZWJ {
+            let n = units.len()
+            if n > 0 && !ends_line(units[n - 1].class) && units[n - 1].class != L_SP && units[n - 1].class != L_ZW {
+                units[n - 1].joiner = k == L_ZWJ
+                continue
+            }
+            units.push(Unit { class: L_AL, flags: 0, joiner: k == L_ZWJ, circle: false })
+        } else { units.push(Unit { class: k, flags: f, joiner: false, circle: c == 0x25cc }) }
+        first.push(i)
+    }
+    // Where the last unit that is no space stands, how many regional indicators came last, and whether a number is under way (2: closed by a bracket).
+    let p: Option<u64> = .None
+    let flags: u32 = 0
+    let number: u32 = 0
+    for i in 0..units.len() {
+        if i > 0 { out[first[i]] = between(units, i, p, flags, number) }
+        let c = units[i].class
+        if c != L_SP { p = .Some(i) }
+        flags = if c == L_RI { flags + 1 } else { 0 }
+        number = if c == L_NU { 1 } else if number == 1 && (c == L_SY || c == L_IS) { 1 } else if number == 1 && (c == L_CL || c == L_CP) { 2 } else { 0 }
+    }
+    out
+}
+/// The rules between unit `i - 1` and unit `i`, in their order.
+fn between(u: [Unit], i: u64, p: Option<u64>, ri: u32, number: u32) -> Break {
+    let (a, b) = (u[i - 1].class, u[i].class)
+    let (fa, fb) = (u[i - 1].flags, u[i].flags)
+    let before = if i > 1 { u[i - 2].class } else { L_BK }
+    let after = if i + 1 < u.len() { u[i + 1].class } else { L_BK }
+    if a == L_CR && b == L_LF { return .No }
+    if ends_line(a) { return .Must }
+    if ends_line(b) || b == L_SP || b == L_ZW { return .No }
+    let last = if p is .Some(k) { u[k].class } else { L_SP }
+    if last == L_ZW { return .May }
+    if u[i - 1].joiner { return .No }
+    if a == L_WJ || b == L_WJ || a == L_GL { return .No }
+    if b == L_GL && a != L_SP && !hyphen(a) { return .No }
+    if b == L_CL || b == L_CP || b == L_EX || b == L_SY || last == L_OP { return .No }
+    if last == L_QU && p is .Some(k) { if u[k].flags & F_OPENS != 0 {
+        let q = if k > 0 { u[k - 1].class } else { L_BK }
+        if ends_line(q) || q == L_OP || q == L_QU || q == L_GL || q == L_SP || q == L_ZW { return .No }
+    } }
+    if b == L_QU && fb & F_CLOSES != 0 && (ends_line(after) || after == L_SP || after == L_GL || after == L_WJ || after == L_CL || after == L_QU || after == L_CP || after == L_EX || after == L_IS || after == L_SY || after == L_ZW) { return .No }
+    if a == L_SP && b == L_IS && after == L_NU { return .May }
+    if b == L_IS { return .No }
+    if (last == L_CL || last == L_CP) && b == L_NS || last == L_B2 && b == L_B2 { return .No }
+    if a == L_SP { return .May }
+    // Quotation marks.
+    if b == L_QU && (fb & F_OPENS == 0 || fa & F_WIDE == 0 || i + 1 >= u.len() || u[i + 1].flags & F_WIDE == 0) { return .No }
+    if a == L_QU && (fa & F_CLOSES == 0 || fb & F_WIDE == 0 || i < 2 || u[i - 2].flags & F_WIDE == 0) { return .No }
+    if a == L_CB || b == L_CB { return .May }
+    if hyphen(a) && letter(b) && (ends_line(before) || before == L_SP || before == L_ZW || before == L_CB || before == L_GL) { return .No }
+    if b == L_BA || hyphen(b) || b == L_NS || a == L_BB { return .No }
+    if hyphen(a) && before == L_HL && i > 1 && b != L_HL || a == L_SY && b == L_HL || b == L_IN { return .No }
+    // Numbers.
+    if letter(a) && b == L_NU || a == L_NU && letter(b) || a == L_PR && picture(b) || picture(a) && b == L_PO { return .No }
+    if (a == L_PR || a == L_PO) && letter(b) || letter(a) && (b == L_PR || b == L_PO) { return .No }
+    if number > 0 && (b == L_PO || b == L_PR) || number == 1 && b == L_NU { return .No }
+    if (a == L_PO || a == L_PR) && (b == L_NU || b == L_OP && (after == L_NU || after == L_IS && i + 2 < u.len() && u[i + 2].class == L_NU)) { return .No }
+    if (hyphen(a) && a == L_HY || a == L_IS) && b == L_NU { return .No }
+    // Korean syllables.
+    if a == L_JL && (b == L_JL || b == L_JV || b == L_H2 || b == L_H3) || (a == L_JV || a == L_H2) && (b == L_JV || b == L_JT) || (a == L_JT || a == L_H3) && b == L_JT { return .No }
+    if korean(a) && b == L_PO || a == L_PR && korean(b) || letter(a) && letter(b) { return .No }
+    // Syllables of Balinese, Javanese and others.
+    let (sa, sb) = (a == L_AK || a == L_AS || u[i - 1].circle, b == L_AK || b == L_AS || u[i].circle)
+    if a == L_AP && sb || sa && (b == L_VF || b == L_VI) || sa && sb && after == L_VF { return .No }
+    if a == L_VI && i > 1 && (b == L_AK || u[i].circle) && (before == L_AK || before == L_AS || u[i - 2].circle) { return .No }
+    if a == L_IS && letter(b) || (letter(a) || a == L_NU) && b == L_OP && fb & F_WIDE == 0 || a == L_CP && fa & F_WIDE == 0 && (letter(b) || b == L_NU) { return .No }
+    if a == L_RI && b == L_RI && ri % 2 == 1 || b == L_EM && (a == L_EB || fa & F_FUTURE != 0) { return .No }
+    .May
+}

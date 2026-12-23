@@ -115,7 +115,7 @@ export function create(name, kind) {
   if (kind !== undefined) {
     const old = 'start_' + kindOf(kind), word = new RegExp(`\\b${old}(?=\\b|_tests\\b)`, 'g'); cpSync(join(ROOT, 'games', old), to, { recursive: true, filter: f => basename(f) !== 'still.webp' })
     rmSync(join(to, 'assets/grafts'), { recursive: true, force: true }) // made for that game, not for this one
-    for (const f of readdirSync(to, { recursive: true }).map(f => join(to, f)).filter(f => /\.(blood|scene|film|txt|md)$/.test(f))) {
+    for (const f of readdirSync(to, { recursive: true }).map(f => join(to, f)).filter(f => /\.(blood|scene|film|task|txt|md)$/.test(f))) {
       const a = readFileSync(f, 'utf8'), b = a.replace(word, name); if (a !== b) writeFileSync(f, b); if (basename(f).includes(old)) renameSync(f, join(dirname(f), basename(f).replace(old, name)))
     }
     return rel(to)

@@ -1,0 +1,106 @@
+namespace bench
+
+/// One input at a tick, with the numbers of `app.Event`.
+@derive(Copy, Eq) pub struct Input { tick: u64, kind: u64, code: u64 = 0, x: f64 = 0.0, y: f64 = 0.0 }
+
+/// The hash of the world after a tick.
+@derive(Eq, std.Json) pub struct Mark { tick: u64, hash: str }
+
+/// A run as it is kept and handed in: what was done, and when. Whoever has the game can play it again. `claims` and `hashes` are what the player's own copy
+/// of the game said; they serve only to tell whether another copy goes the same way.
+@derive(std.Json) pub struct Run {
+    bench: u64 = VERSION
+    game: str = ""
+    task: str = ""
+    /// The task as it was read, to notice that it has changed since.
+    task_is: str = ""
+    build: str = ""
+    engine: str = ""
+    player: str = ""
+    /// Which program played: the hash of its command and of the files that names. Two versions of one program are two players.
+    program: str = ""
+    sees: str = ""
+    /// Its game told what a figure sees and hears, which takes time; the world is the same.
+    senses: bool = false
+    /// Which `bench run` it is from, for a program of somebody's.
+    sitting: str = ""
+    seed: u64 = 0
+    /// Ticks that were played.
+    ticks: u64 = 0
+    /// Five numbers each: tick, kind, code, x, y.
+    inputs: Vec<Vec<f64>> = []
+    hashes: Vec<Mark> = []
+    claims: Vec<f64> = []
+    /// Answers of the player, seconds it thought in all and at the longest.
+    answers: u64 = 0
+    thought: f64 = 0.0
+    longest: f64 = 0.0
+    /// Answers that could not be read, and what was wrong with the last of them.
+    refused: u64 = 0
+    refusal: str = ""
+    /// Lines beyond the one for each turn, and the last of them.
+    extra: u64 = 0
+    dropped: str = ""
+    /// Clock, when it is `live`: seconds the machine was too busy to keep the world going.
+    clock: str = ""
+    late: f64 = 0.0
+    /// What the player said it used; below 0 when it said nothing.
+    tokens: f64 = -1.0
+    money: f64 = -1.0
+    /// What went wrong with the player, in a sentence.
+    fault: str = ""
+}
+pub const MAX_RUN_BYTES: u64 = 50000000
+/// At most so many inputs in one tick: more than two hands do.
+pub const MAX_PER_TICK: u64 = 200
+/// Largest numbers a key, a button or a finger has, and pixels of a position or a movement.
+const MAX_CODE: u64 = 1023
+const MAX_PIXELS: f64 = 100000.0
+
+/// Why this is nothing a person could do at the keyboard, the mouse, the pad or the screen; "" when it is.
+pub fn Input.wrong(e: Input) -> str {
+    // Keys 1 and 2, the mouse 3 to 7, touches 11 to 13, the pad 15 and 16. Not: another window size, quitting, another window in front, pasted text.
+    if !(e.kind >= 1 && e.kind <= 7 || e.kind >= 11 && e.kind <= 13 || e.kind == 15 || e.kind == 16) { return "${e.kind} is no kind of input: 1 key down, 2 key up, 3 mouse to, 4 mouse by, 5 button down, 6 button up, 7 wheel, 11 to 13 touch, 15 and 16 pad" }
+    if e.code > MAX_CODE { return "${e.code} is no key: the largest is $MAX_CODE" }
+    if !(e.x.abs() <= MAX_PIXELS && e.y.abs() <= MAX_PIXELS) { return "a position or movement goes up to ${MAX_PIXELS.to_u64()} pixels" }
+    ""
+}
+pub fn Run.write(r: Run) -> str { std.json.encode(r) }
+/// Reads a run handed in by anybody. What does not fit is refused with a sentence.
+pub fn read_run(text: str) -> Result<Run, str> {
+    if text.len() > MAX_RUN_BYTES { return .Err("the file has ${text.len()} bytes, a run at most $MAX_RUN_BYTES") }
+    let r = std.json.decode<Run>(text) catch { _ => return .Err("this is no run: a run is one JSON object, as bench run writes it") }
+    if r.bench != VERSION { return .Err("this run was made with bench ${r.bench}, this is bench $VERSION: play it anew") }
+    if !plain_name(r.game) { return .Err("${quoted(r.game)} is no name of a game") }
+    if !plain_name(r.task) { return .Err("${quoted(r.task)} is no name of a task") }
+    if !plain_name(r.player) || r.player.len() > 40 { return .Err("${quoted(r.player)} is no name for a player: 1 to 40 small letters, digits, - and _") }
+    if !["near", "handbook", "all"].any({ x => x == r.sees }) { return .Err("${quoted(r.sees)} is no level: near, handbook or all") }
+    if !["paused", "live"].any({ x => x == r.clock }) { return .Err("${quoted(r.clock)} is no clock: paused or live") }
+    if !([r.thought, r.longest, r.late, r.tokens, r.money].all({ x => x >= -1.0 && x < 1.0e12 })) { return .Err("thinking time, tokens and money are numbers from 0 on") }
+    if r.program.len() > 64 || !plain_name("p${r.program}") { return .Err("${quoted(r.program)} is no hash of a program") }
+    if r.seed > MAX_SEED { return .Err("seed ${r.seed} is larger than $MAX_SEED") }
+    if r.ticks > MAX_LIMIT.to_u64() * TICKS { return .Err("${r.ticks} ticks are longer than any task") }
+    let last: u64 = 0
+    for h in r.hashes {
+        if h.tick < last + TICKS || h.tick > r.ticks || h.hash.len() > 64 { return .Err("the hashes are broken: each belongs to a tick of the run, a second or more after the one before") }
+        last = h.tick
+    }
+    last = 0
+    let same: u64 = 0
+    for i in 0..r.inputs.len() {
+        let q = r.inputs[i]
+        if q.len() != 5 || !q.all({ x => x.is_finite() }) || q[0] < 0.0 || q[1] < 0.0 || q[2] < 0.0 || q[0] > 1.0e9 || q[1] > 1.0e9 || q[2] > 1.0e9 { return .Err("input ${i + 1} is broken: an input is [tick, kind, code, x, y]") }
+        let e = input_of(q)
+        let why = e.wrong()
+        if !why.is_empty() { return .Err("input ${i + 1}: $why") }
+        if e.tick < START { return .Err("input ${i + 1} stands at tick ${e.tick}: nobody is asked before tick $START") }
+        if e.tick < last { return .Err("input ${i + 1} stands at tick ${e.tick}, after one at tick $last: inputs must be in order") }
+        same = if e.tick == last { same + 1 } else { 1 }
+        if same > MAX_PER_TICK { return .Err("tick ${e.tick} has more than $MAX_PER_TICK inputs: nobody has so many hands") }
+        last = e.tick
+    }
+    .Ok(r)
+}
+fn input_of(q: [f64]) -> Input { Input { tick: q[0].to_u64(), kind: q[1].to_u64(), code: q[2].to_u64(), x: q[3], y: q[4] } }
+pub fn Run.all(r: Run) -> Vec<Input> { [input_of(q) for q in r.inputs] }
+pub fn Run.keep(mut r: Run, e: Input) { r.inputs.push([e.tick.to_f64(), e.kind.to_f64(), e.code.to_f64(), e.x, e.y]) }

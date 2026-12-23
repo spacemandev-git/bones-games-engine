@@ -1,0 +1,193 @@
+/// Looks at the creatures of `engine/cast`.
+///
+///   WHO=thornback     who stands there                SCENE=studio|cave|forest
+///   TURN=30           degrees it is turned             SPIN=20    the turntable, degrees a second
+///   MOVE=attack       a move, or walk, run, turn       EVERY=3    plays the move again after so many seconds
+///   AT=1.2 AIM=0,0.5,-0.2 LENS=0.5   distance in heights, what the camera looks at (heights), field of view
+///   HIGH=0.3          the camera, heights above what it looks at
+///   SHEET=6 FROM=0 STEP=0.1   the same creature at so many moments of the move, side by side: `GAP` apart, in rows of `ROW`
+///   LEVEL=0..2        forces a level of detail         EXTRA="shell spikes=1;tail joints=7"
+///   PLAY="0 walk 1; 3 walk 0; 3.2 open"   what it does from which second on, instead of MOVE; walk in heights a second, `turn` in
+///                     radians a second, `side`, `stop`, `look 0`, `strike SECONDS` at what lies ahead, or a move
+///   LOOK=0            it does not look at the camera   STRIKE=0,0,-1.5,0.6  strikes that point (heights) after so many seconds
+namespace creatures
+
+struct Cue { at: f32, what: str, much: f32 }
+pub struct Game {
+    app: app.App
+    frame: gfx.Frame
+    batch: gfx.Batch
+    film: film.Film
+    set: Set
+    who: Vec<cast.Being> = []
+    move_name: str = ""
+    cues: Vec<Cue> = []
+    go: anim.Move = anim.Move { forward: 0.0 }
+    looks: bool = true
+    turn: f32 = 0.0
+    ticks: u32 = 0
+    spent: f32 = 0.0
+    done: f32 = 0.0
+}
+fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y, z } }
+fn number(name: str, d: f32) -> f32 needs { rhi.Plat } {
+    if app.env(name) is .Some(s) { return (std.num.parse_f64(s) ?? d.to_f64()).to_f32() }
+    d
+}
+fn numbers(name: str) -> Vec<f32> needs { rhi.Plat } { if app.env(name) is .Some(s) { [(std.num.parse_f64(w) ?? 0.0).to_f32() for w in s.split(",")] } else { [] } }
+fn now() -> u64 { if std.os.target() is .Wasm { 0 } else { std.perf.now_ns() } }
+/// What the wish for a movement is, in heights of the creature a second.
+fn way(name: str, h: f32) -> anim.Move {
+    if name == "walk" { return anim.Move { forward: 1.0 * h.sqrt() } }
+    if name == "run" { return anim.Move { forward: 2.6 * h.sqrt() } }
+    if name == "turn" { return anim.Move { forward: 0.0, turn: 1.3 } }
+    if name == "curve" { return anim.Move { forward: 1.0 * h.sqrt(), turn: 0.7 } }
+    anim.Move { forward: 0.0 }
+}
+fn Game.begin_move(mut g: Game, i: u64) needs { rhi.Plat } {
+    let h = g.who[i].creature.height
+    let s = numbers("STRIKE")
+    if s.len() == 4 { g.who[i].strike(g.who[i].at().point(v3(s[0], s[1], s[2]).scale(h)), s[3]) } else if !g.move_name.is_empty() && way(g.move_name, h).forward == 0.0 && g.move_name != "turn" {
+        let why = try {
+            g.who[i].play(g.move_name)?
+            ""
+        } catch { cast.Bad { why } => why }
+        if !why.is_empty() { app.log(why) }
+    }
+}
+/// What `PLAY` wants in this tick.
+fn Game.cue(mut g: Game, t: f32) needs { rhi.Plat } {
+    let h = g.who[0].creature.height
+    for c in g.cues {
+        if c.at < t - 0.00001 || c.at >= t + 1.0 / 60.0 - 0.00001 { continue }
+        if c.what == "walk" { g.go.forward = c.much * h } else if c.what == "turn" { g.go.turn = c.much } else if c.what == "side" { g.go.right = c.much * h } else if c.what == "stop" { g.who[0].stop() } else if c.what == "look" { g.looks = c.much > 0.0 } else if c.what == "strike" { g.who[0].strike(g.who[0].at().point(v3(0.0, 0.1, -1.5).scale(h)), c.much) } else { g.who[0].play(c.what) catch { cast.Bad { why } => app.log(why) } }
+    }
+}
+fn Game.step(mut g: Game, i: u64, eye: math.Vec3) needs { rhi.Plat } {
+    let h = g.who[i].creature.height
+    let start = now()
+    let act = cast.Act { go: if g.cues.len() > 0 { g.go } else { way(g.move_name, h) }, look: if g.looks && g.turn.abs() < 100.0 { .Some(eye) } else { .None } }
+    let set = g.set.clone()
+    g.who[i].tick(act, 1.0 / 60.0) { x, z => set.ground(x, z) }
+    g.spent += (now() - start).to_f32() / 1000.0
+    g.done += 1.0
+}
+pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
+    let a = app.App.open("Bones creatures", 1280, 720)
+    let f = gfx.Frame.new()
+    let b = gfx.Batch.new(f)
+    let crew = film.Film.open(mut a, mut f)
+    let g = Game { app: a, frame: f, batch: b, film: crew, set: Set { name: "studio", h: 1.0 }, turn: number("TURN", 30.0), move_name: app.env("MOVE") ?? "" }
+    g.looks = number("LOOK", 1.0) > 0.0
+    for p in (app.env("PLAY") ?? "").split(";") {
+        let w = [x.clone() for x in p.trim().split(" ") if !x.is_empty()]
+        if w.len() < 2 { continue }
+        g.cues.push(Cue { at: (std.num.parse_f64(w[0]) ?? 0.0).to_f32(), what: w[1].clone(), much: if w.len() > 2 { (std.num.parse_f64(w[2]) ?? 0.0).to_f32() } else { 0.0 } })
+    }
+    let why = try {
+        let t = now()
+        let c = cast.creature(app.env("WHO") ?? "thornback", cast.Options { height: number("HEIGHT", 0.0), extra: std.text.join((app.env("EXTRA") ?? "").split(";"), "\n") })?
+        let ms = (now() - t).to_f32() / 1000000.0
+        app.log("${c.name}: ${c.triangles(0)} / ${c.triangles(1)} / ${c.triangles(2)} triangles, ${c.rig.len()} joints, ${ms} ms, ${c.height} m")
+        let h = c.height
+        g.set = Set.new(mut g.batch, app.env("SCENE") ?? "studio", h)
+        let n = std.num.max(number("SHEET", 1.0).to_u32().to_u64(), 1)
+        let row = std.num.min(number("ROW", 8.0).to_u32().to_u64(), n)
+        g.who.push(cast.Being.new(mut g.batch, move c))
+        for _i in 1..n { g.who.push(g.who[0].share()) }
+        for i in 0..n {
+            g.who[i].walk.yaw = 3.14159 + g.turn * 0.0174533
+            g.who[i].walk.reset()
+            if n < 2 { continue }
+            // Each one lives through its own time and is then set in its place.
+            for _k in 0..60u32 { g.step(i, v3(0.0, h, 6.0)) }
+            let (was, yaw) = (g.who[i].walk.at, g.who[i].walk.yaw)
+            g.begin_move(i)
+            let ticks = ((number("FROM", 0.0) + number("STEP", 0.1) * i.to_f32()) * 60.0).round().to_u32()
+            for _k in 0..ticks { g.step(i, v3(0.0, h, 6.0)) }
+            let _ = yaw
+            let gap = number("GAP", 3.0) * h
+            let keep = if g.move_name == "walk" || g.move_name == "run" { g.who[i].walk.at } else { was }
+            g.who[i].walk.at = g.who[i].walk.at.sub(keep).add(v3(((i % row).to_f32() - (row - 1).to_f32() * 0.5) * gap, 0.0, -(i / row).to_f32() * gap * 0.9))
+        }
+        ""
+    } catch { cast.Bad { why } => why }
+    if !why.is_empty() {
+        app.log(why)
+        g.app.quit = true
+    }
+    g.spent = 0.0
+    g.done = 0.0
+    g
+}
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    if !g.app.begin() { return }
+    g.film.begin(mut g.app)
+    if g.who.len() == 0 { return }
+    let h = g.who[0].creature.height
+    let aim = numbers("AIM")
+    let n = g.who.len()
+    let on = if n > 1 { math.Vec3.ZERO } else { g.who[0].walk.at }
+    let target = on.add(if aim.len() == 3 { v3(aim[0], aim[1], aim[2]).scale(h) } else { v3(0.0, h * 0.95, 0.0) })
+    let (away, fov) = (number("AT", 7.0) * h, number("LENS", 0.5))
+    let spin = number("SPIN", 0.0) * 0.0174533 * g.ticks.to_f32() / 60.0
+    if g.set.name == "studio" { g.set.turn = spin * 57.29578 }
+    let (sn, cs) = std.f32.sin_cos(spin)
+    let eye = target.add(v3(sn * away, number("HIGH", 0.55) * h, cs * away))
+    let due = if g.film.on { g.film.ticks() } else { 1 }
+    if n == 1 { for _k in 0..due {
+        let every = (number("EVERY", 3.0) * 60.0).to_u32()
+        if g.cues.len() > 0 { g.cue(g.ticks.to_f32() / 60.0) } else if g.ticks % std.num.max(every, 1) == 30 { g.begin_move(0) }
+        g.step(0, eye)
+        g.ticks += 1
+        if g.app.headless && g.ticks % 120 == 0 {
+            app.log("${g.spent / g.done} us a tick")
+            g.spent = 0.0
+            g.done = 0.0
+        }
+    } }
+    g.batch.clear()
+    if g.film.on {
+        let (t, fresh) = g.film.between()
+        g.batch.between(t, fresh)
+    }
+    g.set.draw(mut g.batch, on, g.app.time.to_f32())
+    let level = number("LEVEL", -1.0)
+    for w in g.who { if level >= 0.0 { w.draw_level(mut g.batch, level.to_u32().to_u64()) } else { w.draw(mut g.batch, eye) } }
+    g.batch.upload()
+    g.film.ride(on)
+    let (cam, env) = g.film.view(mut g.frame, g.app, gfx.Camera { eye, target, fov }, g.set.air())
+    g.frame.begin(g.app.w, g.app.h, g.app.time, cam, env, g.set.lights(on, g.app.time.to_f32()))
+    let c = rhi.Cmd.new()
+    for k in g.frame.shadows() {
+        g.frame.begin_shadow(mut c, k)
+        g.batch.cast(mut c)
+        c.end()
+    }
+    g.film.compute(g.frame, mut c)
+    g.frame.begin_opaque(mut c)
+    g.batch.draw(mut c)
+    c.end()
+    g.frame.begin_late(mut c)
+    g.batch.draw_late(mut c)
+    c.end()
+    g.frame.finish(mut c)
+    let _ = c.submit()
+    g.film.end(mut g.app)
+    g.app.end()
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat } {
+        let g = init()
+        while !g.app.quit { frame(mut g) }
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}

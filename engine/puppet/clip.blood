@@ -1,0 +1,85 @@
+namespace puppet
+
+/// How a key goes over into the next one.
+@derive(Copy) pub enum Ease { Hold, Line, Curve(f32, f32, f32, f32) }
+/// Slow in, slow out.
+pub const SOFT_EASE: Ease = Ease.Curve(0.4, 0.0, 0.6, 1.0)
+/// The way done, 0 to 1, after `t` of the time. A curve is a Bézier from (0, 0) to (1, 1) with two handles; it may shoot over.
+pub fn Ease.at(e: Ease, t: f32) -> f32 {
+    match e {
+        .Hold => 0.0
+        .Line => t
+        .Curve(x1, y1, x2, y2) => {
+            // x(s) = t by Newton, which cannot leave 0..1 here; three steps are enough for a hundredth of a pixel.
+            let (cx, bx) = (3.0 * x1, 3.0 * (x2 - x1) - 3.0 * x1)
+            let ax = 1.0 - cx - bx
+            let s = t
+            for _ in 0..5u32 {
+                let d = (3.0 * ax * s + 2.0 * bx) * s + cx
+                if d.abs() < 1.0e-4 { break }
+                s = (s - (((ax * s + bx) * s + cx) * s - t) / d).clamp(0.0, 1.0)
+            }
+            let (cy, by) = (3.0 * y1, 3.0 * (y2 - y1) - 3.0 * y1)
+            (((1.0 - cy - by) * s + by) * s + cy) * s
+        }
+    }
+}
+@derive(Copy) pub struct Key { pub t: f32, pub v: f32, pub ease: Ease = Ease.Line }
+/// What a track moves. Values are changes from the rest: added to places and angles (radians), multiplied into sizes.
+@derive(Copy, Eq) pub enum Channel { X(u32), Y(u32), Angle(u32), Lean(u32), SizeX(u32), SizeY(u32), Red(u32), Green(u32), Blue(u32), Alpha(u32), ReachMix(u32), ReachBend(u32) }
+pub struct Track { pub what: Channel, pub keys: Vec<Key> }
+/// The span of `keys` around `t`: the first index and the share of the way. Evenly spaced keys are found at once.
+fn span(n: u64, t: f32, seconds: f32, time: (u64) -> f32) -> (u64, f32) {
+    if n < 2 || t <= time(0) { return (0, 0.0) }
+    if t >= time(n - 1) { return (n - 1, 0.0) }
+    let i = std.num.min((t / std.f32.max(seconds, 1.0e-6) * (n - 1).to_f32()).to_u64(), n - 2)
+    while i > 0 && time(i) > t { i -= 1 }
+    while i + 2 < n && time(i + 1) <= t { i += 1 }
+    let d = time(i + 1) - time(i)
+    (i, if d > 0.0 { ((t - time(i)) / d).clamp(0.0, 1.0) } else { 1.0 })
+}
+pub fn Track.at(k: Track, t: f32, seconds: f32) -> f32 {
+    let n = k.keys.len()
+    if n == 0 { return 0.0 }
+    let first = k.keys[0]
+    if n == 1 || t <= first.t { return first.v }
+    let last = k.keys[n - 1]
+    if t >= last.t { return last.v }
+    let i = std.num.min((t / std.f32.max(seconds, 1.0e-6) * (n - 1).to_f32()).to_u64(), n - 2)
+    while i > 0 && k.keys[i].t > t { i -= 1 }
+    while i + 2 < n && k.keys[i + 1].t <= t { i += 1 }
+    let (a, b) = (k.keys[i], k.keys[i + 1])
+    let d = b.t - a.t
+    if !(d > 0.0) { return b.v }
+    a.v + (b.v - a.v) * a.ease.at((t - a.t) / d)
+}
+/// Which picture a slot shows from a moment on; -1 none.
+pub struct ShowTrack { pub slot: u32, pub keys: Vec<(f32, i32)> }
+/// How far the corners of a net stand from their place: two numbers for every hold of the piece, for each key.
+pub struct BendTrack { pub slot: u32, pub piece: u32, pub times: Vec<(f32, Ease)>, pub rows: Vec<Vec<f32>> }
+/// The drawing order from a moment on: slots from back to front. Empty: as at rest.
+pub struct OrderKey { pub t: f32, pub slots: Vec<u16> }
+pub struct Event { pub t: f32, pub name: str, pub int: i32 = 0, pub number: f32 = 0.0, pub text: str = "" }
+/// A movement.
+pub struct Clip {
+    pub name: str
+    pub seconds: f32 = 0.0
+    pub loops: bool = true
+    pub tracks: Vec<Track> = []
+    pub shows: Vec<ShowTrack> = []
+    pub bends: Vec<BendTrack> = []
+    pub order: Vec<OrderKey> = []
+    pub events: Vec<Event> = []
+    /// For a walk: how far one round of it goes, in units of the figure. Clips with a way keep step with each other when they mix.
+    pub way: f32 = 0.0
+}
+/// Units per second at which its feet do not slide.
+pub fn Clip.speed(c: Clip) -> f32 { if c.seconds > 0.0 { c.way / c.seconds } else { 0.0 } }
+/// Numbers held in memory, for the curious.
+pub fn Clip.bytes(c: Clip) -> u64 {
+    let n: u64 = 0
+    for t in c.tracks { n += 32 + t.keys.len() * 28 }
+    for s in c.shows { n += 32 + s.keys.len() * 8 }
+    for b in c.bends { for r in b.rows { n += 32 + r.len() * 4 } }
+    n
+}

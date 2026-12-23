@@ -197,7 +197,8 @@ impl net.Mover for Walker {
     }
 }
 /// One process: its part of the world, its store, and whether it runs.
-priv struct Proc { up: bool = true, id: u8, zones: Zones, server: net.Server, here: Vec<Walker> = [], store: Vec<(u32, Vec<u8>)> = [], waiting: Vec<BookWrite> = [], sessions: Set<u32>, coins: u32 = 0, crossings: u64 = 0, stops: u64 = 0 }
+/// `halt`: ticks for which it still stands still, `stood`: for which it has.
+priv struct Proc { up: bool = true, halt: u32 = 0, stood: u32 = 0, id: u8, zones: Zones, server: net.Server, here: Vec<Walker> = [], store: Vec<(u32, Vec<u8>)> = [], waiting: Vec<BookWrite> = [], sessions: Set<u32>, coins: u32 = 0, crossings: u64 = 0, stops: u64 = 0 }
 priv struct Player { uid: u32, tour: Tour, me: Walker = Walker {}, input: u64 = 5, seen: Vec<(u32, f32, f32)> = [], home: u8 = 0 }
 /// A letter on its way between two zones, or a zone and a player (100 + number). Reliable ones keep their order.
 priv struct Letter { due: u64, from: u32, to: u32, call: u16, data: Vec<u8>, reliable: bool }
@@ -275,10 +276,24 @@ fn Globe.step(mut w: Globe) {
     let now = w.now
     let due: Vec<Letter> = []
     let wait: Vec<Letter> = []
-    for l in move std.mem.take(mut w.post) { if l.due <= now { due.push(move l) } else { wait.push(move l) } }
+    let still = [p.id.to_u32() for p in w.procs if p.halt > 0]
+    for l in move std.mem.take(mut w.post) { if l.due <= now && !still.contains(l.to) { due.push(move l) } else { wait.push(move l) } }
     w.post = wait
+    for i in 0..w.procs.len() {
+        if w.procs[i].halt > 0 {
+            w.procs[i].halt -= 1
+            w.procs[i].stood += 1
+            continue
+        }
+        let s = std.mem.replace(mut w.procs[i].server, net.Server.new(net.ServerDesc {}))
+        let here = [p.uid for p in w.procs[i].here]
+        let lost = w.procs[i].stood * 1000
+        w.procs[i].zones.lag(mut s, here, lost)
+        w.procs[i].server = s
+        w.procs[i].stood = 0
+    }
     for l in due { w.deliver(l) }
-    for i in 0..w.procs.len() { if w.procs[i].up { w.tick(i) } }
+    for i in 0..w.procs.len() { if w.procs[i].up && !still.contains(w.procs[i].id.to_u32()) { w.tick(i) } }
     for i in 0..w.players.len() { w.play(i) }
 }
 fn Globe.deliver(mut w: Globe, l: Letter) {
@@ -408,8 +423,8 @@ fn Globe.whole(w: Globe) -> bool {
     }
     coins <= w.players.len().to_u32()
 }
-/// Eight people run to and fro between x - 25 and x + 25 for two and a half minutes.
-fn run_about(seed: u64, x: f32) -> Globe {
+/// Eight people run to and fro between x - 25 and x + 25 for two and a half minutes. Now and then a zone stands still for up to `halt` ticks.
+fn run_about(seed: u64, x: f32, halt: u32) -> Globe {
     let w = Globe.new(MAP, seed, 40 + seed % 8 * 20, 2.0)
     for n in 0..8u32 { w.add(n + 1, if n < 4 || x < -25.0 { 1 } else { 2 }, x + (if n < 4 { -10.0 } else { 10.0 }), n.to_f32() * 4.0) }
     for t in 0..3000u64 {
@@ -420,6 +435,10 @@ fn run_about(seed: u64, x: f32) -> Globe {
             let dx: u64 = if p.x > x + 25.0 { 0 } else if p.x < x - 25.0 { 2 } else if w.g.below(12) == 0 { w.g.below(3) } else { w.players[i].input & 3 }
             let dz: u64 = if p.z > 40.0 { 0 } else if p.z < -10.0 { 2 } else { w.g.below(3) }
             w.players[i].input = dx | (dz << 2)
+        }
+        if halt > 0 && t > 100 && w.g.below(20) == 0 {
+            let i = w.g.below(2)
+            if w.procs[i].halt == 0 { w.procs[i].halt = 1 + w.g.below(halt.to_u64()).to_u32() }
         }
         w.step()
         assert w.whole()
@@ -432,8 +451,8 @@ fn run_about(seed: u64, x: f32) -> Globe {
     w
 }
 test "people walk over a border for minutes: nobody jumps, nobody is lost" (seed: u64) {
-    let w = run_about(seed, 0.0)
-    let calm = run_about(seed, -100.0)
+    let w = run_about(seed, 0.0, 0)
+    let calm = run_about(seed, -100.0, 0)
     assert calm.procs.fold(0u64) { n, p => n + p.crossings } == 0
     assert w.procs.fold(0u64) { n, p => n + p.crossings } > 20
     // The figure one steers never jumps. Others stand still for a tick or two between two zones and then catch up: three steps at most.
@@ -446,6 +465,63 @@ test "people walk over a border for minutes: nobody jumps, nobody is lost" (seed
     for p in mut w.players { p.input = 5 }
     for _ in 0..40u64 { w.step() }
     for p in w.players { assert w.procs.filter({ q => q.find(p.uid) is .Some(_) }).len() == 1 }
+}
+test "people walk over a border between zones that stand still now and then: nobody is put back" (seed: u64) {
+    let w = run_about(seed, 0.0, 8)
+    assert w.procs.fold(0u64) { n, p => n + p.crossings } > 20
+    assert w.worst_own < 0.001
+}
+const CORNER: str = """
+key realm.key
+desk 1
+zone 1 west  -200 -200 0 0  play=ws://a link=a
+zone 2 east  0 -200 200 0   play=ws://b link=b
+zone 3 south -200 0 0 200   play=ws://c link=c
+"""
+test "who walks into a zone that stands still is seen by everybody else until it goes on" (seed: u64) {
+    for halt in [0u32, 20u32, 50u32] {
+        let w = Globe.new(CORNER, seed, 40, 0.0)
+        w.add(1, 1, -3.0, -10.0)
+        // One looks on from the zone they leave, one from a third.
+        w.add(2, 1, -10.0, -12.0)
+        w.add(3, 3, -10.0, 10.0)
+        for _ in 0..60u64 { w.step() }
+        w.lost_sight = 0
+        w.players[0].input = 6
+        let t: u64 = 0
+        while t < 60 && w.procs[0].crossings == 0 {
+            w.step()
+            t += 1
+        }
+        assert w.procs[0].crossings == 1
+        w.players[0].input = 5
+        w.procs[1].halt = halt
+        for _ in 0..90u64 { w.step() }
+        assert w.procs[1].find(1) is .Some(_)
+        assert w.lost_sight == 0
+        for k in 1..3u64 { assert w.players[k].seen.any({ q => q.0 == 1 }) }
+    }
+}
+test "somebody whom the next zone has only just begun to show does not vanish when it becomes home" {
+    let t = Tour.new(net.ClientDesc {})
+    let zones = [net.Server.new(net.ServerDesc { fields: 1 }), net.Server.new(net.ServerDesc { fields: 1 })]
+    t.open(1)
+    t.open(2)
+    for tick in 1..40u32 {
+        for z in 0..2u64 {
+            zones[z].tick = tick
+            zones[z].put(5, 1, 5, 0.0, 0.0, [0])
+            // The second hears of them late.
+            if z == 0 || tick >= 24 { zones[z].put(6, 1, 6, 3.0, 0.0, [3000]) }
+            let zone = z.to_u8() + 1
+            if tick == (if z == 0 { 1u32 } else { 25u32 }) { assert t.yours(zone, [zone, zone, 0, 0, 0, tick.to_u8(), 0, 0, 0]) }
+            assert t.read(zone, zones[z].snapshot(5))
+            assert zones[z].hear(5, t.report(zone))
+        }
+        t.advance(1.0)
+        assert t.home == (if tick < 25 { 1 } else { 2 })
+        if tick > 10 { assert (t.sample(6) ?? [0.0f32])[0] == 3000.0 }
+    }
 }
 /// Coins in the books, on disk or in play: each player's where their epoch is highest.
 fn Globe.books(w: Globe) -> u32 {

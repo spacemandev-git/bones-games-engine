@@ -1,0 +1,244 @@
+namespace bench
+
+const BEACON: str = """
+task beacon
+  say     Gather the stars and light the beacon.
+  seeds   1..6, 9
+  limit   180 s
+  clock   live            # or paused
+  sees    handbook
+  start   hearts=3 sun=40.5
+  done    goal beacon, probe stars >= 6
+  score   finished, time, probe stars, least probe falls, kept hearts, reward
+"""
+fn only(text: str) -> str {
+    let (_, bad) = read(text)
+    std.text.join([w.text() for w in bad], "\n")
+}
+test "a task is read, and written so that it reads the same" {
+    let (t, bad) = read(BEACON)
+    assert bad.is_empty()
+    assert t.seeds.len() == 7 && t.limit == 10800 && t.clock == .Live && t.sees == .Handbook && t.start.len() == 2 && t.start[1].1 == 40.5
+    assert t.done.len() == 2 && t.score.len() == 6 && t.score[3].low() && t.score[1].low() && !t.score[2].low()
+    let (u, more) = read(t.write())
+    assert more.is_empty() && u.write() == t.write()
+}
+test "what is wrong in a task is told with its line and with what to write instead" {
+    let bad = only("# mine\ntask beacon\nsay x\nseeds 8..1\nlimit 3 min\nclock slow\nsees far\nstart hearts\ndone beacon\nscore points, time\nwin 3\nsay again")
+    for w in ["line 4: 8..1 runs backwards: write 1..8", "line 5: \"min\" is no unit", "line 6: \"slow\" is no clock", "line 7: \"far\" is no level", "line 8: \"hearts\" sets nothing", "line 9: \"beacon\" is nothing that can be done", "line 10: \"points\" is no measure", "line 11: \"win\" means nothing here", "line 12: say stands there twice"] { assert bad.contains(w) }
+    assert only("task ../../etc") .contains("no name for a task") && only("") .contains("begin with task beacon") && only("task a\nsay x").contains("no line seeds")
+    assert only("task a\nseeds 1..99999999").contains("more than 1000") && only("task a\nseeds 1, 1").contains("twice") && only("task a\nlimit 1e300 s").contains("no time")
+    assert only("task a\nscore least time").contains("less time is better already") && only("task a\nscore least kept hearts").contains("would then be the best") && only(BEACON.replace("x", "y").replace("say ", "say ${std.text.repeat("long ", 200)}")).contains("at most 600")
+    assert only(std.text.repeat("task a\n", 9000)).contains("bytes") && only(std.text.repeat("\n", 500)).contains("at most 200 lines")
+}
+test "names the game does not have are told" {
+    let (t, _) = read(BEACON)
+    let l = t.unknown(["stars"], ["beacon"], ["sun"])
+    assert l.len() == 3 && l[0].contains("\"falls\"") && l[1].contains("no probe \"hearts\"") && l[2].contains("\"hearts\"") && l[2].contains("it has \"sun\"")
+    assert t.unknown(["stars", "falls", "hearts"], ["beacon"], ["sun", "hearts"]).is_empty()
+}
+fn run_with(inputs: str) -> str { "{\"bench\":3,\"game\":\"start_tiles\",\"task\":\"beacon\",\"player\":\"me\",\"sees\":\"near\",\"clock\":\"paused\",\"seed\":3,\"ticks\":600,\"inputs\":$inputs}" }
+fn refused(t: str) -> str { match read_run(t) { .Ok(_) => "", .Err(why) => why } }
+test "a run is kept and read again, and one that nobody could have played is refused" {
+    let r = Run { game: "start_tiles", task: "beacon", player: "me", sees: "near", clock: "live", seed: 3, ticks: 600 }
+    r.keep(Input { tick: 34, kind: 1, code: 26 })
+    r.keep(Input { tick: 39, kind: 4, x: -3.5, y: 2.0 })
+    let back = match read_run(r.write()) { .Ok(q) => q, .Err(_) => Run {} }
+    assert back.all().len() == 2 && back.all()[1] == Input { tick: 39, kind: 4, x: -3.5, y: 2.0 }
+    assert refused(run_with("[[24,1,26,0,0]]")).is_empty() && refused(run_with("[[23,1,26,0,0]]")).contains("asked before tick 24")
+    assert refused(run_with("[[34,9,0,0,0]]")).contains("no kind of input") && refused(run_with("[[34,8,0,1,1]]")).contains("no kind of input")
+    assert refused(run_with("[[34,1,26,0,0],[33,2,26,0,0]]")).contains("in order") && refused(run_with("[[34,1,26,0]]")).contains("broken") && refused(run_with("[[-4,1,26,0,0]]")).contains("broken")
+    assert refused(run_with("[[34,4,0,1e300,0]]")).contains("pixels") && refused(run_with("[[34,1,99999,0,0]]")).contains("no key")
+    assert refused(run_with("[${std.text.repeat("[34,1,26,0,0],", 200)}[34,1,26,0,0]]")).contains("hands")
+    assert refused(run_with("[],\"hashes\":[{\"tick\":60,\"hash\":\"a\"},{\"tick\":61,\"hash\":\"b\"}]")).contains("a second or more")
+    assert refused(run_with("[]").replace("start_tiles", "../x")).contains("no name of a game") && refused(run_with("[]").replace("beacon", "a/b")).contains("no name of a task")
+    assert refused(run_with("[]").replace("\"bench\":3", "\"bench\":0")).contains("play it anew") && refused("nonsense").contains("no run") && refused("[[[[").contains("no run")
+    assert refused(run_with("[]").replace("\"me\"", "\"me \\u001b[2J\"")).contains("no name for a player") && refused(run_with("[]").replace("near", "far")).contains("no level") && refused(run_with("[],\"money\":-7")).contains("from 0 on")
+}
+test "a run is worth what the game shows, and time only counts for who finishes" {
+    let (t, _) = read("task a\nsay x\nseeds 1..5\nlimit 10 s\ndone goal beacon, probe stars >= 2\nscore finished, time, probe stars, goals, reward, kept stars")
+    let y = Tally {}
+    // Reached and gone again between two looks still counts.
+    y.see(t, 4, [("stars", 1.0)], [("beacon", true)], 1.0, "")
+    y.see(t, 6, [("stars", 1.0)], [("beacon", false)], 0.5, "")
+    assert !y.over && y.met.len() == 1
+    y.see(t, 7, [("stars", 2.0)], [], 0.0, "")
+    assert !y.over
+    y.see(t, 9, [("stars", 2.0)], [], 0.0, "")
+    assert y.over && y.done && y.why() == "done"
+    // What comes later changes nothing.
+    y.see(t, 12, [("stars", 9.0)], [("moon", true)], 9.0, "")
+    let s = y.score(t)
+    assert s[0] == 1.0 && s[1] == 0.15 && s[2] == 2.0 && s[3] == 1.0 && s[4] == 1.5 && s[5] == 2.0
+    let n = Tally {}
+    n.see(t, 31, [("stars", 1.0)], [], 0.0, "fell")
+    assert n.over && !n.done && n.why() == "fell" && n.score(t)[1] == 10.0 && n.score(t)[2] == 1.0 && n.score(t)[5] == 0.0
+    let e = Tally {}
+    let (q, _) = read("task a\nsay x\nseeds 1..5\nlimit 10 s\ndone end won\nscore finished")
+    e.see(q, 600, [], [], 0.0, "")
+    assert e.over && !e.done && e.why() == "time"
+    let w = Tally {}
+    w.see(q, 5, [], [], 0.0, "the round is won")
+    assert w.done
+}
+test "a goal that was reached without pay is told" {
+    let (t, _) = read("task a\nsay x\nseeds 1..5\nlimit 10 s\ndone goal beacon\nscore finished")
+    let (won, _) = read("task a\nsay x\nseeds 1..5\nlimit 10 s\ndone end won\nscore finished")
+    let (fair, fined, faked, ended, going) = (Tally {}, Tally {}, Tally {}, Tally {}, Tally {})
+    fair.see(t, 60, [], [("beacon", true)], 1.0, "")
+    // A fine may eat up the pay.
+    fined.see(t, 57, [], [], -1.0, "")
+    fined.see(t, 60, [], [("beacon", true)], 1.0, "")
+    faked.see(t, 60, [], [("beacon", true)], 0.0, "")
+    ended.see(won, 60, [], [], 0.0, "won")
+    going.see(t, 60, [], [("beacon", false)], 0.0, "")
+    assert faked.unpaid(t) && !fair.unpaid(t) && !fined.unpaid(t) && fined.reward == 0.0 && !ended.unpaid(won) && !going.unpaid(t)
+}
+test "a run is one round: whoever begins again is paid no second time" {
+    let (t, _) = read("task a\nsay x\nseeds 1..5\nlimit 10 s\ndone goal beacon\nscore finished, reward")
+    let y = Tally {}
+    // A game may have begun rounds before the run did.
+    for i in [(3u64, "2", 1.0f64), (6, "2", 1.0), (9, "3", 0.0), (12, "3", 1.0)] {
+        y.count(i.1)
+        y.see(t, i.0, [], [], i.2, "")
+    }
+    assert y.over && !y.done && y.score(t) == [0.0, 2.0] && y.why() == AGAIN
+}
+@overflow(wrap) fn chance(mut s: u64) -> f64 {
+    s = s * 6364136223846793005 + 1442695040888963407
+    (s >> 40).to_f64() / 16777216.0
+}
+/// A run of a player that finishes three times out of four, in one time or another.
+fn some_run(mut s: u64) -> [f64; 2] {
+    if chance(mut s) < 0.75 { [1.0, 2.0 + 6.0 * chance(mut s)] } else { [0.0, 10.0] }
+}
+test "among equal players the table seldom calls one better, however many there are" {
+    let s: u64 = 7
+    for q in [(2u64, 400u64, 20u64), (6, 200, 14)] {
+        let wrong: u64 = 0
+        for _ in 0..q.1 {
+            let all: Vec<Vec<Score>> = []
+            for i in 0..q.0 {
+                let runs: Vec<[f64; 2]> = [some_run(mut s) for _ in 0..5]
+                let (won, time): (Vec<f64>, Vec<f64>) = ([x[0] for x in runs], [x[1] for x in runs])
+                all.push(scores("p$i", won, time))
+            }
+            if table_of(all).rows.any({ r => r.place != 1 }) { wrong += 1 }
+        }
+        assert wrong < q.2
+    }
+}
+test "what nobody has earned is told" {
+    let l = scores(STILL, [0.0, 0.0, 0.0, 0.0, 0.0], [10.0, 10.0, 10.0, 10.0, 10.0])
+    assert table_of([l.clone()]).notes.is_empty()
+    l[0].values[0] = 1.0
+    assert table_of([l]).text().contains("when nobody does anything")
+}
+fn scores(player: str, values: [f64], times: [f64]) -> Vec<Score> {
+    [Score { game: "g", task: "a", task_is: "", build: "b", engine: "0", player: player.clone(), sees: "all", seed: i + 1, names: ["finished", "time"], values: [values[i], times[i]], begins: "$i" } for i in 0..values.len()]
+}
+fn table_of(l: [Vec<Score>]) -> Table {
+    let (t, _) = read("task a\nsay x\nseeds 1..5\nlimit 10 s\ndone goal beacon\nscore finished, time")
+    let all: Vec<Score> = []
+    for q in l { for s in q { all.push(s.clone()) } }
+    table(t, "g", "b", "0", all)
+}
+test "a lead that may be chance is a tie, and more seeds decide it" {
+    let (few, many) = (Vec<f64>.new(), Vec<f64>.new())
+    for i in 0..40u64 {
+        many.push((i % 4).to_f64())
+        if i < 8 { few.push((i % 4).to_f64()) }
+    }
+    let few_more: Vec<f64> = [x + 0.8 for x in few]
+    let many_more: Vec<f64> = [x + 0.8 for x in many]
+    assert tie(stat_of(few), stat_of(few_more), 1) && !tie(stat_of(many), stat_of(many_more), 1)
+    // Student's t for one in twenty and one in two thousand.
+    assert (student(0.05, 14.0) - 2.145).abs() < 0.01 && (student(0.05, 4.0) - 2.776).abs() < 0.03 && (student(0.0005, 14.0) - 4.499).abs() < 0.1
+    let ones: Vec<f64> = [1.0, 1.0, 1.0, 1.0, 1.0]
+    let b = table_of([scores("slow", ones, [8.0, 9.0, 8.5, 8.0, 9.0]), scores("lost", [0.0, 0.0, 0.0, 0.0, 0.0], [10.0, 10.0, 10.0, 10.0, 10.0]), scores("quick", ones, [3.0, 4.0, 3.5, 3.0, 4.0])])
+    assert b.rows[0].player == "quick" && b.rows[1].player == "slow" && b.rows[2].player == "lost"
+    assert b.rows[1].by == "time" && b.rows[2].by == "finished" && b.rows[2].place == 3 && !b.rows[0].tie
+    let c = table_of([scores("a", ones, [3.0, 9.0, 3.5, 3.0, 9.0]), scores("b", ones, [3.0, 7.0, 3.5, 3.0, 9.0])])
+    assert c.rows[0].place == 1 && c.rows[1].place == 1 && c.rows[0].tie && c.rows[1].tie && c.rows[0].player == "b"
+    assert c.rows[0].to == 2 && c.rows[1].to == 2 && c.text().contains("\n1-2  b") && c.json().contains("\"place_to\":2") && b.rows[0].to == 1 && b.rows[1].to == 2
+    let far = table_of([scores("a", ones, [9.0, 3.0, 4.0, 3.5, 8.0])]).json()
+    assert far.contains("\"median\":4") && far.replace(".0", "").contains("\"each\":[9,3,4,3.5,8]")
+    assert median([1.0, 2.0, 9.0, 3.0]) == 2.5 && median([]) == 0.0
+    // Half its rounds lost: too few seeds to prove it worse, but the first place is not its own.
+    let d = table_of([scores("me", ones, [3.0, 3.1, 3.2, 3.0, 3.1]), scores("half", [1.0, 0.0, 1.0, 0.0, 1.0], [3.0, 10.0, 3.0, 10.0, 3.0]), scores("lost", [0.0, 0.0, 0.0, 0.0, 0.0], [10.0, 10.0, 10.0, 10.0, 10.0])])
+    assert d.rows[0].player == "me" && d.rows[0].place == 1 && d.rows[0].to == 2 && d.rows[1].player == "half" && d.rows[1].place == 1 && d.rows[1].to == 3 && d.rows[2].place == 2 && d.rows[2].to == 3
+    assert c.text().contains("tie") && c.json().contains("\"tie\":true")
+}
+test "a row out of two calls of bench run says so" {
+    let l = scores("me", [1.0, 1.0, 1.0, 1.0, 1.0], [3.0, 3.0, 3.0, 3.0, 3.0])
+    for s in mut l { s.sitting = "a" }
+    assert !table_of([l.clone()]).rows[0].marked
+    l[3].sitting = "b"
+    let b = table_of([l])
+    assert b.rows.len() == 1 && b.rows[0].marked && b.text().contains("the runs of me are from 2 calls of bench run")
+}
+test "a table says when it proves nothing" {
+    let b = table_of([scores("a", [1.0, 1.0], [3.0, 3.0]), scores("b", [0.0, 0.0, 0.0, 0.0, 0.0], [10.0, 10.0, 10.0, 10.0, 10.0]), scores("c", [1.0, 1.0, 1.0, 1.0, 1.0], [3.0, 3.0, 3.0, 3.0, 3.0])])
+    // Two runs earn no place, however good.
+    assert b.rows[0].player == "c" && b.rows[1].by == "finished" && b.rows[1].than == "c (all)" && b.rows[1].worse == 5 && b.rows[2].player == "a" && b.rows[2].place == 0
+    assert b.text().contains("a has not played seeds 3..5, so it has no place") && b.text().contains("behind c (all) by finished, in 5 of 5 seeds") && b.json().contains("\"place\":null")
+    assert !b.text().contains("tokens") && !b.text().contains("money")
+    let (few, _) = read("task a\nsay x\nseeds 1..4\nlimit 10 s\ndone goal beacon\nscore finished, time")
+    let two = scores("a", [1.0, 1.0, 1.0, 1.0], [3.0, 3.0, 3.0, 3.0])
+    for s in scores("b", [0.0, 0.0, 0.0, 0.0], [10.0, 10.0, 10.0, 10.0]) { two.push(s.clone()) }
+    let four = table(few, "g", "b", "0", two)
+    assert four.rows.all({ r => r.place == 0 }) && four.text().contains("too few seeds") && four.text().contains("no places")
+    let l = scores("a", [1.0, 1.0, 1.0, 1.0, 1.0], [3.0, 3.0, 3.0, 3.0, 3.0])
+    for s in mut l {
+        s.begins = "same"
+        s.money = if s.seed == 1 { -1.0 } else { 0.5 }
+        s.tokens = 100.0
+    }
+    let u = table_of([l]).text()
+    assert u.contains("every seed begins alike") && u.contains("100.00") && !u.contains("0.50")
+    let s = stat_of([2.0, 4.0, 4.0, 4.0, 5.0, 5.0, 7.0, 9.0])
+    assert s.mean == 5.0 && (s.spread - 2.138).abs() < 0.001 && s.least == 2.0 && s.most == 9.0
+}
+test "one run counts for each seed, and two versions of a program are two players" {
+    // Its two best runs handed in five times each.
+    let l = scores("other", [1.0, 1.0], [1.0, 2.0])
+    let all: Vec<Score> = []
+    for _ in 0..5 { for s in l { all.push(s.clone()) } }
+    let b = table_of([scores("a", [1.0, 1.0, 1.0, 1.0, 1.0], [3.0, 3.0, 4.0, 3.0, 3.0]), all])
+    assert b.rows[0].player == "a" && b.rows[1].place == 0 && b.rows[1].runs.len() == 2 && b.rows[1].marked
+    assert b.notes[0].contains("other has more than one run for seed 1, and the first counts")
+    let two = scores("me", [0.0, 0.0, 1.0, 1.0, 1.0], [10.0, 10.0, 3.0, 3.0, 3.0])
+    for s in mut two { s.program = if s.seed < 3 { "aaaa1" } else { "bbbb2" } }
+    let c = table_of([two])
+    assert c.rows.len() == 2 && c.rows.all({ r => r.place == 0 }) && c.rows[0].player == "me#bbbb" && c.rows[1].player == "me#aaaa" && c.text().contains("more than one program")
+}
+test "what is wrong with runs comes first, is never cut off, and marks the row" {
+    let all: Vec<Vec<Score>> = []
+    for i in 0..30u64 {
+        let l = scores("p$i", [1.0], [3.0])
+        if i == 29 { l[0].notes = ["played in another program than the clean build; its copy claimed finished 9"] }
+        all.push(l)
+    }
+    let b = table_of(all)
+    assert b.notes[0].contains("p29, seed 1: played in another program") && b.text().contains(b.notes[0]) && b.text().contains("p29 !") && !b.text().contains("p28 !")
+    // Alike for many seeds, it is one line.
+    let l = scores("a", [1.0, 1.0, 1.0, 1.0, 1.0], [3.0, 3.0, 3.0, 3.0, 3.0])
+    for s in mut l { s.notes = ["${s.seed + 3} of its 9 answers could not be read", "the player was lost: ${s.seed}"] }
+    let n = table_of([l]).notes
+    assert n[0].starts_with("a, seeds 1..5: ") && n[1].starts_with("a, seeds 1..5: ")
+}
+test "a run played back from another player's is told" {
+    let (a, b) = (scores("honest", [1.0, 1.0, 1.0, 1.0, 1.0], [10.0, 20.0, 30.0, 40.0, 50.0]), scores("mirror", [1.0, 1.0, 1.0, 1.0, 1.0], [10.0, 20.0, 30.0, 40.0, 50.0]))
+    // Who does nothing does the same as others who do nothing.
+    assert !table_of([a.clone(), b.clone()]).text().contains("very same")
+    for s in mut a { s.did = "x${s.seed}" }
+    for s in mut b { s.did = if s.seed < 3 { "x${s.seed}" } else { "y" } }
+    a[1].why = "fell"
+    let o = table_of([a.clone(), b.clone()])
+    assert o.text().contains("honest, seed 2: the game ended the round early: \"fell\"")
+    assert o.text().contains("honest and mirror did the very same at every tick for seeds 1") && o.text().contains("or both simply did the same")
+    // On two seeds honest players do that as well; from three on it is worth a mark.
+    assert !o.rows.any({ r => r.marked })
+    b[2].did = "x3"
+    assert table_of([a, b]).rows.all({ r => r.marked })
+}
