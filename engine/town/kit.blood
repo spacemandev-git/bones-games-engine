@@ -29,6 +29,8 @@ pub struct Cell {
     /// Open to the roof timbers.
     pub open: bool = false
     pub floor: Floor = Floor.Boards
+    /// The roof this room lies under, from `Kit.attic`, or -1.
+    pub roof: i32 = -1
 }
 @derive(Copy, Eq) pub enum Fit { Door, Window, Opening }
 /// An opening in one side of a room; `at` is the x (north and south sides) or z of its middle.
@@ -83,6 +85,8 @@ pub struct Kit {
 pub const WALL: f32 = 0.32
 pub const PARTITION: f32 = 0.16
 pub const SLAB: f32 = 0.25
+/// Height of the low side walls of an attic.
+pub const KNEE: f32 = 1.15
 
 pub fn Kit.new(name: str, style: Style, seed: u32) -> Kit {
     let d = Dice.new(seed)
@@ -137,6 +141,16 @@ pub fn Kit.roof_over(mut k: Kit, rooms: Vec<u32>) -> u32 {
     let along = x1 - x0 >= z1 - z0
     k.roofs.push(Roof { x0: x0 - h, z0: z0 - h, x1: x1 + h, z1: z1 + h, y, shape: k.style.shape, cover: k.style.cover, pitch: k.style.pitch, eave: k.style.eave, verge: k.style.verge, curve: k.style.curve, lift: k.style.lift, along_x: along, color: k.tile, wood: k.wood })
     (k.roofs.len() - 1).to_u32()
+}
+/// A room under a gable or gambrel roof, as wide as the roof leaves 1.15 m of height at its low sides. Give it `stairs`.
+pub fn Kit.attic(mut k: Kit, name: str, kind: str, roof: u32) -> u32 {
+    let r = k.roofs[roof.to_u64()]
+    let (d, h) = (r.clear(KNEE), WALL * 0.5)
+    let (x0, z0, x1, z1) = if r.along_x { (r.x0 + h, r.z0 + d, r.x1 - h, r.z1 - d) } else { (r.x0 + d, r.z0 + h, r.x1 - d, r.z1 - h) }
+    let storey: u32 = 0
+    for c in k.cells { if c.y < r.y { storey = std.num.max(storey, c.storey + 1) } }
+    k.cells.push(Cell { name: name.clone(), kind: kind.clone(), storey, x0, z0, x1, z1, y: r.y, h: r.ridge() - r.y - 0.12, roof: roof.to_i32() })
+    (k.cells.len() - 1).to_u32()
 }
 /// Height of a room's wall tops.
 fn Kit.top(k: Kit, i: u64) -> f32 { k.cells[i].y + k.cells[i].h + (if k.cells[i].open { 0.0f32 } else { SLAB }) }
@@ -237,7 +251,9 @@ pub fn Kit.build(move k: Kit) -> Town {
         let r = k.roofs[i]
         let g = Coat { color: if gable.finish is .Logs { k.board } else { gable.color }, finish: if gable.finish is .Logs { Finish.Planks } else { gable.finish }, ..gable }
         let hull = p.roof(r, g, k.seed + i.to_u32() * 17)
-        t.hulls.push(hull)
+        let hollow = false
+        for c in k.cells { if c.roof == i.to_i32() { hollow = true } }
+        if hollow { for h in move r.skin() { t.hulls.push(h) } } else { t.hulls.push(hull) }
         if k.style.frame && r.shape is .Gable && r.upto >= 1.0 { k.gable_frame(mut p, r) }
     }
     for b in k.blocks {
@@ -334,6 +350,7 @@ fn Kit.floors(k: Kit, mut p: Pen, mut t: Town, i: u64) {
             p.quad(TIMBER, q.0.add(v3(0.0, c.y - SLAB, 0.0)), q.1.add(v3(0.0, c.y - SLAB, 0.0)), q.1.add(v3(0.0, c.y, 0.0)), q.0.add(v3(0.0, c.y, 0.0)), k.wood.scale(1.3))
         }
     }
+    if c.roof >= 0 { return }
     let y = c.y + c.h
     if c.open {
         // Tie beams with king posts under an open roof.
@@ -371,7 +388,7 @@ fn Kit.floors(k: Kit, mut p: Pen, mut t: Town, i: u64) {
 /// The underside of an upper floor, seen where it hangs over the street.
 fn Kit.soffit(k: Kit, mut p: Pen, i: u64) {
     let c = k.cells[i]
-    if c.storey == 0 { return }
+    if c.storey == 0 || c.roof >= 0 { return }
     let wells: Vec<(f32, f32, f32, f32)> = []
     for f in k.flights { if f.to.to_u64() == i { wells.push(k.well(f)) } }
     let y = c.y - 0.005
@@ -434,9 +451,17 @@ fn Kit.wall_run(mut k: Kit, mut p: Pen, mut q: Pen, mut t: Town, r: Run, airy: [
     let ends: Vec<f32> = []
     for e in [0.0f32, len] {
         let s: f32 = if e == 0.0 { -1.0 } else { 1.0 }
-        let q = f.at(e + s * 0.1, 0.0, 0.1)
-        let in_q = f.at(e + s * 0.1, 0.0, -0.1)
-        ends.push(if k.inside(c.storey, q.x, q.z) { -thick * 0.5 } else if k.inside(c.storey, in_q.x, in_q.z) { 0.0 } else { thick * 0.5 })
+        let before = f.at(e + s * 0.1, 0.0, 0.1)
+        let behind = f.at(e + s * 0.1, 0.0, -0.1)
+        ends.push(if k.inside(c.storey, before.x, before.z) { -thick * 0.5 } else if k.inside(c.storey, behind.x, behind.z) { 0.0 } else { thick * 0.5 })
+    }
+    if c.roof >= 0 {
+        // The roof is the wall here, but for the low sides.
+        if r.side.along_x() == k.roofs[c.roof.to_u64()].along_x {
+            q.paint(flip(f, len, 0.0), rect(0.0, 0.0, len, KNEE), Coat { finish: .Plaster, color: k.inside, joint: k.inside, seed: k.seed + 7, dirt: 0.0 })
+            t.solids.push(Solid { pos: f.at(len * 0.5, KNEE * 0.5, 0.06), half: if r.side.along_x() { v3(len * 0.5, KNEE * 0.5, 0.06) } else { v3(0.06, KNEE * 0.5, len * 0.5) }, ground: geo.WOOD })
+        }
+        return
     }
     let a_plain = Coat { finish: .Plaster, color: k.inside, joint: k.inside, seed: k.seed + 5, dirt: 0.0 }
     let trim = PARTITION * 0.5
@@ -451,15 +476,15 @@ fn Kit.wall_run(mut k: Kit, mut p: Pen, mut q: Pen, mut t: Town, r: Run, airy: [
         let coat = k.coat(c.storey)
         let face = shift(f, 0.0, thick * 0.5)
         let low: f32 = if c.storey == 0 && k.style.base > 0.0 { k.style.base } else { 0.0 }
-        for q in panels(rect(-ends[0], 0.0, len + ends[1], high), gaps) { p.paint(face, q, coat) }
+        for e in panels(rect(-ends[0], 0.0, len + ends[1], high), gaps) { p.paint(face, e, coat) }
         if c.storey == 0 {
             // The foot: rough stone standing proud, down to below the lowest ground.
             let foot = Coat { finish: if k.style.ground is .Ashlar { Finish.Ashlar } else { Finish.Rubble }, color: k.stone, joint: k.stone.scale(0.4), seed: k.seed, dirt: 0.0 }
             let proud = shift(face, 0.0, 0.05)
             let doors = [g for g in gaps if g.v0 < 0.01]
-            for q in panels(rect(-ends[0] - 0.05, -0.0, len + ends[1] + 0.05, low), [Gap { v1: low.max(0.01), v0: 0.0, u0: d.u0 - 0.1, u1: d.u1 + 0.1 } for d in doors]) {
-                p.paint(proud, q, foot)
-                p.quad(STONE, proud.at(q.l1, q.v1, 0.0), proud.at(q.r1, q.v1, 0.0), proud.at(q.r1, q.v1, -0.06), proud.at(q.l1, q.v1, -0.06), k.stone.scale(1.05))
+            for e in panels(rect(-ends[0] - 0.05, -0.0, len + ends[1] + 0.05, low), [Gap { v1: low.max(0.01), v0: 0.0, u0: d.u0 - 0.1, u1: d.u1 + 0.1 } for d in doors]) {
+                p.paint(proud, e, foot)
+                p.quad(STONE, proud.at(e.l1, e.v1, 0.0), proud.at(e.r1, e.v1, 0.0), proud.at(e.r1, e.v1, -0.06), proud.at(e.l1, e.v1, -0.06), k.stone.scale(1.05))
             }
             p.paint(proud, rect(-ends[0] - 0.05, -k.deep, len + ends[1] + 0.05, 0.0), foot)
             p.quad(STONE, proud.at(-ends[0], 0.0, 0.0), proud.at(len + ends[1], 0.0, 0.0), proud.at(len + ends[1], 0.0, -0.2), proud.at(-ends[0], 0.0, -0.2), k.stone)
@@ -497,9 +522,9 @@ fn Kit.wall_run(mut k: Kit, mut p: Pen, mut q: Pen, mut t: Town, r: Run, airy: [
         if tb > ta + 0.05 { p.paint(flip(f, len, -WALL * 0.5), rect(0.0, ta - 0.3, len, tb), k.coat(1)) }
         high = ta.max(tb)
     }
-    for q in panels(rect(0.0, 0.0, len, high), gaps) {
-        let mid = f.at((q.l0 + q.r0) * 0.5, (q.v0 + q.v1) * 0.5, 0.0)
-        let (hu, hv) = ((q.r0 - q.l0) * 0.5 + (if out { 0.05f32 } else { 0.0f32 }), (q.v1 - q.v0) * 0.5)
+    for e in panels(rect(0.0, 0.0, len, high), gaps) {
+        let mid = f.at((e.l0 + e.r0) * 0.5, (e.v0 + e.v1) * 0.5, 0.0)
+        let (hu, hv) = ((e.r0 - e.l0) * 0.5 + (if out { 0.05f32 } else { 0.0f32 }), (e.v1 - e.v0) * 0.5)
         t.solids.push(Solid { pos: mid, half: if r.side.along_x() { v3(hu, hv, thick * 0.5) } else { v3(thick * 0.5, hv, hu) }, ground: if k.style.ground is .Rubble { geo.ROCK } else { geo.WOOD } })
     }
     let open = out || airy[r.a] || airy[r.b.to_u64()]
