@@ -1,7 +1,7 @@
 namespace bench_run
 
 const HELP: str = "tools/bones bench run GAME [TASK]       plays a task over all its seeds, lets a clean build count, prints the table
-  --player P    random, explore, goals, or several with commas (all three)
+  --player P    random, explore, goals, newcomer, explorer, hurried, rule_breaker, or several with commas (the first four)
   --yours CMD   your program plays; the baselines are played beside it        --name N   what the table calls it (yours)
   --seeds L     other seeds than the task's: 101..108                         --jobs N   games at once (4)
   --sees S      near, handbook or all instead of the task's                   --clock C  paused or live instead of the task's
@@ -154,7 +154,7 @@ fn launch(game: str, exe: str) -> record.Launch needs { std.sys.Fs, std.sys.Proc
 }
 /// What the game says it has, after a second of play: refuses a task that names anything else.
 fn suits(c: Clean, t: bench.Task) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc } fails { record.Bad, record.Gone } {
-    let (g, _) = opened(c.launch, t, if t.seeds.is_empty() { 1 } else { t.seeds[0] }, "check")?
+    let (g, _) = opened(c.launch, t, if t.seeds.is_empty() { 1 } else { t.seeds[0] }, false, "check")?
     defer record.Game.end(move g)
     let _ = g.need("step 2 all")?
     let v = g.need("state")?
@@ -192,7 +192,7 @@ fn work(m: std.sync.Mutex<Work>, l: record.Launch, c: Clean, meant: Meant, model
         let mine = l.clone()
         if d.way.pictures { mine.env = [e.clone() for e in mine.env if e != "BONES_DRAW=0"] }
         let t = meant.task
-        let o = bench.Run { game: meant.game.clone(), task: t.name.clone(), task_is: is_of(t), build: own.clone(), engine: c.engine.clone(), player: d.way.name.clone(), sees: d.way.sees.name(), clock: d.way.clock.name(), seed: d.seed }
+        let o = bench.Run { game: meant.game.clone(), task: t.name.clone(), task_is: is_of(t), build: own.clone(), engine: c.engine.clone(), player: d.way.name.clone(), sees: d.way.sees.name(), clock: d.way.clock.name(), seed: d.seed, senses: !(d.way.who is .Ours(_)) }
         let done = try {
             played(mine, t, d.way, model, d.seed, "game-$place", mut o, || !m.with { mut w => w.stop })?
             let text = o.write()
@@ -253,14 +253,17 @@ fn run(a: record.Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock,
     let patience = a.num("patience", 120.0, 1.0, 36000.0)?
     let ways: Vec<Way> = []
     let name = a.get("name") ?? "yours"
-    if !bench.plain_name(name) || record.Kind.parse(name) is .Some(_) && name != "yours" { return record.bad("--name: ${bench.quoted(name)} is no name for a player: small letters, digits, - and _, and none of ours")? }
+    if !bench.plain_name(name) || known_players().contains(name) { return record.bad("--name: ${bench.quoted(name)} is no name for a player: small letters, digits, - and _, and none of ours")? }
     if a.get("yours") is .Some(cmd) { ways.push(Way { who: .Yours(cmd), name, sees, clock, patience, pictures: a.get("pictures").is_some(), about: about(m.game) }) }
-    for n in (a.get("player") ?? "random,explore,goals").split(",") { match n.trim() {
-        "random" => ways.push(ours_as(.Random, t.clock))
-        "explore" => ways.push(ours_as(.Explore, t.clock))
-        "goals" => ways.push(ours_as(.Goals, t.clock))
-        _ => return record.bad("--player: ${bench.quoted(n)} is none of ours: random, explore, goals; your own program goes with --yours CMD")?
-    } }
+    for n in (a.get("player") ?? OURS).split(",") {
+        let k = n.trim().clone()
+        if record.Kind.parse(k) is .Some(x) && k != "yours" { ways.push(Way { who: .Ours(x), name: k, sees: .All, clock: t.clock }) } else {
+            let role = Option<players.Kind>.None
+            for q in players.KINDS { if q.0 == k { role = .Some(q.1) } }
+            let .Some(x) = role else { return record.bad("--player: ${bench.quoted(k)} is none of ours: ${std.text.join(known_players(), ", ")}; your own program goes with --yours CMD")? }
+            ways.push(Way { who: .Role(x), name: k, sees, clock: t.clock, about: about(m.game) })
+        }
+    }
     let c = cleaned(m.game, true)?
     suits(c, t)?
     let l = c.launch.clone()
@@ -276,9 +279,9 @@ fn run(a: record.Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock,
     let old = kept(mm, c.build, t.seeds)
     let w = Work { todo: [] }
     for y in ways { for seed in t.seeds {
-        let ours = y.who is .Ours(_)
+        let ours = !(y.who is .Yours(_))
         // Ours play the same again, so once is enough; a program of yours may have changed.
-        if ours && a.get("fresh").is_none() && a.get("exe").is_none() && old.scores.any({ s => s.player == y.name && s.seed == seed }) { continue }
+        if ours && a.get("fresh").is_none() && a.get("exe").is_none() && old.scores.any({ s => s.player == y.name && s.seed == seed && s.sees == y.sees.name() }) { continue }
         w.todo.push(Todo { way: y.clone(), seed, file: "$dir/${y.name}.${y.sees.name()}.${y.clock.name()}.$seed.run" })
     } }
     let model = record.Model { controls: [] }
@@ -329,7 +332,13 @@ fn about(game: str) -> str needs { std.sys.Fs } {
     let t = std.text.from_utf8_lossy(std.sys.Fs.read("games/$game/bench/handbook.txt") ?? [])
     t[0..t.floor_char_boundary(std.num.min(t.len(), MAX_ABOUT))].trim().clone()
 }
-fn ours_as(k: record.Kind, clock: bench.Clock) -> Way { Way { who: .Ours(k), name: k.name(), sees: .All, clock } }
+/// The players that come with the bench, and those played when nobody says which.
+const OURS: str = "random,explore,goals,newcomer"
+fn known_players() -> Vec<str> {
+    let l: Vec<str> = ["random", "explore", "goals"]
+    for q in players.KINDS { l.push(q.0.clone()) }
+    l
+}
 
 /// Every run in files and folders, however deep.
 fn runs_in(path: str, mut l: Vec<str>, deep: u64) needs { std.sys.Fs } {

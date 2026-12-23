@@ -6,7 +6,8 @@ const H: u32 = 720
 /// Seconds a game may sit untouched before it is told that nobody forgot it.
 const KEEP: u64 = 30000
 
-pub enum Who { Ours(record.Kind), Yours(str) }
+/// The recorder's players press keys and see everything; the roles of tools/players play with verbs, as any program does.
+pub enum Who { Ours(record.Kind), Role(players.Kind), Yours(str) }
 /// How a player is to be played.
 pub struct Way {
     who: Who
@@ -22,15 +23,15 @@ pub struct Way {
 }
 
 /// The line that begins an episode. It comes from the task, never from a run that was handed in.
-fn line_of(t: bench.Task, seed: u64) -> str {
-    // Respawns and doors move a player far at once; that ends a recording, but no run. Everybody plays the game as a person has it, with its interface.
-    let o = "$seed ${t.variant ?? seed} senses=1 cut=100000000"
+fn line_of(t: bench.Task, seed: u64, senses: bool) -> str {
+    // Respawns and doors move a player far at once; that ends a recording, but no run.
+    let o = "$seed ${t.variant ?? seed} cut=100000000${if senses { " senses=1" } else { "" }}"
     for s in t.start { if !s.0.contains(" ") { o.push(" ${s.0}=${bench.short(s.1)}") } }
     o
 }
 /// Starts the game and brings it to its first tick.
-fn opened(l: record.Launch, t: bench.Task, seed: u64, name: str) -> (record.Game, std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc } fails { record.Gone } {
-    let line = line_of(t, seed)
+fn opened(l: record.Launch, t: bench.Task, seed: u64, senses: bool, name: str) -> (record.Game, std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc } fails { record.Gone } {
+    let line = line_of(t, seed, senses)
     let mine = l.clone()
     mine.env.push("BONES_EPISODE=$line")
     let g = mine.start(name)?
@@ -109,7 +110,7 @@ fn Round.on(mut r: Round, mut g: record.Game, to: u64) -> std.json.Value needs {
 
 /// Plays one run. What the player's copy of the game says of itself is kept as a claim only.
 pub fn played(l: record.Launch, t: bench.Task, w: Way, m: record.Model, seed: u64, name: str, mut o: bench.Run, go_on: || -> bool) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc, std.sys.ProcSys } fails { record.Gone } {
-    let (g, full) = opened(l, t, seed, name)?
+    let (g, full) = opened(l, t, seed, o.senses, name)?
     defer record.Game.end(move g)
     match w.who {
         .Ours(kind) => {
@@ -118,6 +119,19 @@ pub fn played(l: record.Launch, t: bench.Task, w: Way, m: record.Model, seed: u6
             o.ticks = r.tally.tick
             o.hashes = r.hashes.clone()
             o.claims = r.tally.score(t)
+        }
+        .Role(kind) => {
+            let q = guest(mut g, t, w, m, seed, "")?
+            let r = players.Role.new(kind, seed)
+            while !q.tally.over {
+                if !go_on() { fail record.Gone { why: "" } }
+                let line = q.line(mut g, o.answers == 0)?
+                let l = r.next(std.json.Value.parse(line) ?? std.json.Value.Null)
+                o.answers += 1
+                q.b.answer(mut g, if l.is_empty() { "" } else { l[l.len() - 1] })?
+                q.settle(mut g)?
+            }
+            q.kept(mut o)
         }
         .Yours(cmd) => yours(mut g, t, w, cmd, m, seed, l, name, mut o, go_on)?
     }
@@ -193,25 +207,33 @@ fn Guest.line(mut q: Guest, mut g: record.Game, first: bool) -> str needs { std.
     if q.tally.over && !q.b.over() { o.push(",\"over\":${std.json.encode(q.tally.why())}") }
     "$o,${l[1..l.len()]}"
 }
-fn yours(mut g: record.Game, t: bench.Task, w: Way, cmd: str, m: record.Model, seed: u64, l: record.Launch, name: str, mut o: bench.Run, go_on: || -> bool) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Poll, std.os.Libc, std.sys.ProcSys } fails { record.Gone } {
-    let q = Guest { task: t.clone(), way: w.clone(), b: players.Body.new(m, w.sees.name(), seed, W.to_f64(), H.to_f64()), about: if w.sees == .Near { "" } else { w.about.clone() }, picture: if w.pictures { "${l.logs}/$name.png" } else { "" } }
+/// Somebody at the keyboard of a game whose episode has just begun.
+fn guest(mut g: record.Game, t: bench.Task, w: Way, m: record.Model, seed: u64, picture: str) -> Guest needs { std.sys.Fs, std.sys.Clock, std.sys.Poll, std.os.Libc } fails { record.Gone } {
+    let q = Guest { task: t.clone(), way: w.clone(), b: players.Body.new(m, w.sees.name(), seed, W.to_f64(), H.to_f64()), about: if w.sees == .Near { "" } else { w.about.clone() }, picture: picture.clone() }
     q.b.until = t.limit
     q.b.wake(mut g)?
     q.settle(mut g)?
-    let c = started(cmd, "${l.logs}/yours-$name.log")?
-    defer Outside.end(move c)
-    if w.clock == .Paused { paused(mut q, mut g, mut c, mut o, go_on)? } else { live(mut q, mut g, mut c, mut o, go_on)? }
+    q
+}
+/// Writes down what was done.
+fn Guest.kept(q: Guest, mut o: bench.Run) {
     let log = q.b.log.clone()
     log.sort_by_key({ e => e.tick })
     for e in log { o.keep(bench.Input { tick: e.tick, kind: e.kind, code: e.code, x: e.x, y: e.y }) }
-    if o.fault.is_empty() { c.over(q.line(mut g, false)?) } else {
-        // The figure stands where it was left for the rest of the time: who goes early keeps nothing that the world would have taken.
-        let_go(mut o, q.b.tick)
-    }
+    // The figure stands where it was left for the rest of the time: who goes early keeps nothing that the world would have taken.
+    if !o.fault.is_empty() { let_go(mut o, q.b.tick) }
     o.ticks = q.b.tick
     o.hashes = q.marks.clone()
     // What was paid between two answers is not known here.
-    if o.fault.is_empty() && !t.score.any({ x => x.what is .Reward }) { o.claims = q.tally.score(t) }
+    if o.fault.is_empty() && !q.task.score.any({ x => x.what is .Reward }) { o.claims = q.tally.score(q.task) }
+}
+fn yours(mut g: record.Game, t: bench.Task, w: Way, cmd: str, m: record.Model, seed: u64, l: record.Launch, name: str, mut o: bench.Run, go_on: || -> bool) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Poll, std.os.Libc, std.sys.ProcSys } fails { record.Gone } {
+    let q = guest(mut g, t, w, m, seed, if w.pictures { "${l.logs}/$name.png" } else { "" })?
+    let c = started(cmd, "${l.logs}/yours-$name.log")?
+    defer Outside.end(move c)
+    if w.clock == .Paused { paused(mut q, mut g, mut c, mut o, go_on)? } else { live(mut q, mut g, mut c, mut o, go_on)? }
+    if o.fault.is_empty() { c.over(q.line(mut g, false)?) }
+    q.kept(mut o)
     o.tokens = c.tokens
     o.money = c.money
 }
