@@ -229,7 +229,7 @@ test "greetings alone do not fill a room" {
     let p = party(1, Weather { latency: 20 }, 3)
     let key = p.rooms[0].key
     for i in 0..40u32 {
-        let said = hello(key, 1000 + i, person_of(i.to_u64() + 5, key), 1, true, "ghost")
+        let said = hello(key, 1000 + i, person_of(i.to_u64() + 5, key), 1, true, "ghost", [])
         p.rooms[0].receive(p.now, 50 + i.to_u64(), letter(key, 1000 + i, 0, said))
     }
     assert p.rooms[0].members.len() <= 16
@@ -347,7 +347,7 @@ test "the token never travels, and nobody else can come back as us" {
     let before = p.rooms[0].members.len()
     p.rooms[0].receive(p.now, 9, letter(key, 4321, 0, stolen))
     // Or takes the public half and signs with another key.
-    let other = hello(key, 4323, person_of(5, key), 1, true, "ann")
+    let other = hello(key, 4323, person_of(5, key), 1, true, "ann", [])
     for i in 0..32u64 { other[5 + i] = stolen[5 + i] }
     p.rooms[0].receive(p.now, 9, letter(key, 4323, 0, other))
     assert p.rooms[0].members.len() == before
@@ -383,5 +383,52 @@ test "an older version is refused with a reason" {
     p.rooms[0].receive(p.now, 7, seal(move b, key))
     assert p.rooms[0].out.len() == 1 && p.rooms[0].out[0].to == 7
     let d = Reader.new(body(p.rooms[0].out[0].data))
-    assert d.get(8) == LETTER_REFUSED && d.text(300) == "This room speaks network protocol 2, you speak 1. Install the same version of the game."
+    assert d.get(8) == LETTER_REFUSED && d.text(300) == "This room speaks network protocol $PROTOCOL, you speak 1. Install the same version of the game."
+}
+
+/// A host with `goods`, a guest who comes to fetch `want`, over a bad line.
+fn hand_over(want: Vec<Extra>, goods: Vec<Vec<u8>>, seed: u64) -> Files {
+    let sea = SimNet.new(Weather { latency: 40, jitter: 20, loss: 0.1, repeat: 0.02 }, seed)
+    let now: u64 = 1000
+    let a = Files.lend(desc("host"), "abc234", goods.clone(), seed, now)
+    let b = Files.fetch(desc("guest"), "abc234", want, seed + 1, now)
+    for _ in 0..4000 {
+        now += 16
+        while sea.arrive(now) is .Some(k) { if k.from == 1 { b.room.receive(now, 1, k.data) } else { a.room.receive(now, 2, k.data) } }
+        a.room.update(now)
+        a.step()
+        b.room.update(now)
+        b.step()
+        a.room.flush(now)
+        b.room.flush(now)
+        for k in std.mem.take(mut a.room.out) { sea.send(now, 1, k.to, k.data) }
+        for k in std.mem.take(mut b.room.out) { sea.send(now, 2, k.to, k.data) }
+        if b.done() || !b.failed.is_empty() { break }
+    }
+    b
+}
+test "other grafts are refused by name, and can be had from the host" (seed: u64) {
+    let wolf = Extra { name: "ghost_wolf", print: "11".repeat(32), size: 300000 }
+    let moon = Extra { name: "moon_harvest", print: "22".repeat(32), size: 5 }
+    let p = party(1, Weather {}, seed)
+    p.rooms[0].desc.extras = [wolf.clone(), moon.clone()]
+    p.enter(desc("bare"))
+    p.enter(RoomDesc { extras: [wolf.clone(), Extra { name: "moon_harvest", print: "33".repeat(32) }, Extra { name: "frost", print: "44".repeat(32) }], ..desc("other") })
+    p.enter(RoomDesc { extras: [moon.clone(), wolf.clone()], ..desc("turned") })
+    p.enter(RoomDesc { extras: [wolf.clone(), moon.clone()], ..desc("same") })
+    p.run(60)
+    assert p.said("1 closed The host plays with other grafts. You lack ghost_wolf, moon_harvest.")
+    assert p.said("2 closed The host plays with other grafts. You have another version of moon_harvest. Switch off frost.")
+    assert p.said("3 closed The host plays with other grafts. They load in another order.")
+    assert p.rooms[4].state == .Lobby
+    let want = p.rooms[1].wanted.clone()
+    assert [w.name.clone() for w in want] == ["ghost_wolf", "moon_harvest"]
+    assert want[0].size == 300000 && want[0].print == "11".repeat(16)
+    let goods: Vec<Vec<u8>> = [Vec.from_fn(300000) { i => (i % 251).to_u8() }, [1, 2, 3, 4, 5]]
+    let f = hand_over(want, goods, seed)
+    assert f.failed == ""
+    assert f.got == goods
+    // A host that sends more than it announced gets nowhere.
+    let bad = hand_over(want, [[1, 2, 3], [1, 2, 3, 4, 5]], seed)
+    assert bad.failed.contains("something else than ghost_wolf") && bad.got.is_empty()
 }

@@ -24,7 +24,12 @@ pub struct RoomDesc {
     /// Keep this between runs, and secret, to get the same slot back after a crash: an unguessable number, such as
     /// `entropy()`. It never leaves this machine. 0 picks a new one.
     pub token: u64 = 0
+    /// What every machine must have the same besides the game: its grafts, which are mods, in the order they load
+    /// (`graft.Shelf.extras`). Others are turned away with a sentence that says what differs.
+    pub extras: Vec<Extra> = []
 }
+/// Something added to a game. `print` stands for its exact content.
+pub struct Extra { pub name: str, pub print: str, pub size: u32 = 0 }
 @derive(Copy, Eq) pub enum RoomState { Joining, Lobby, Playing, Closed }
 
 pub enum RoomEvent {
@@ -123,6 +128,8 @@ pub struct Room {
     /// Members who were here and are not any more. Nobody honest uses their number again, but whoever recorded their
     /// packets could play them back.
     retired: Vec<u32> = []
+    /// After the host turned us away because the extras differ: what it plays with, up to 12. `Online.fetch` gets them.
+    pub wanted: Vec<Extra> = []
 }
 
 fn Room.base(move d: RoomDesc, code: str, entropy: u64, now: u64) -> Room {
@@ -151,19 +158,20 @@ fn who_of(public: [u8]) -> u64 { std.bytes.load_u64_le(std.hash.blake3(public), 
 /// What is signed in a hello: it is good for this room and this member number only.
 fn hello_text(key: RoomKey, id: u32, content: [u8]) -> Vec<u8> {
     let b = std.bytes.Bytes.new()
-    b.push_str("bones net hello 2")
+    b.push_str("bones net hello 3")
     b.push_u64_le(key.tag)
     b.push_u32_le(id)
     b.push_bytes(content)
     std.bytes.Bytes.into_vec(move b)
 }
-/// A hello: version, who, plays, name, and the proof that we are who.
-fn hello(key: RoomKey, id: u32, person: [u8; 32], version: u32, plays: bool, name: str) -> Vec<u8> {
+/// A hello: version, who, plays, name, extras, and the proof that we are who.
+fn hello(key: RoomKey, id: u32, person: [u8; 32], version: u32, plays: bool, name: str, extras: [Extra]) -> Vec<u8> {
     let w = note(LETTER_HELLO)
     w.put(version.to_u64(), 32)
     for x in std.crypto.ed25519_public(person) { w.put(x.to_u64(), 8) }
     w.flag(plays)
     w.text(name)
+    put_extras(mut w, extras)
     let said = w.finish()
     let sign = std.crypto.ed25519_sign_bytes(person, hello_text(key, id, said))
     for x in sign { said.push(x) }
@@ -443,7 +451,8 @@ fn Room.say_gone(mut r: Room, id: u32, addr: u64) {
 }
 fn Room.refuse(mut r: Room, id: u32, addr: u64, why: str) {
     let w = note(LETTER_REFUSED)
-    w.text(why)
+    w.text(why[0..why.floor_char_boundary(std.num.min(why.len(), 300))])
+    put_extras(mut w, r.desc.extras)
     r.out.push(Packet { to: addr, data: letter(r.key, r.me, id, w.finish()) })
 }
 fn Room.take_letter(mut r: Room, from: u64, e: Envelope, content: [u8]) {
@@ -451,7 +460,9 @@ fn Room.take_letter(mut r: Room, from: u64, e: Envelope, content: [u8]) {
     let kind = d.get(8)
     if kind == LETTER_REFUSED && e.to == r.me && (r.state == .Joining || e.from == r.host) {
         let why = d.text(300)
+        let (extras, hash) = get_extras(mut d)
         if d.bad { return }
+        if r.state == .Joining && hash != hash_of(r.desc.extras) { r.wanted = extras }
         r.close(move why)
     } else if kind == LETTER_GONE && e.to == r.me && r.state != .Joining {
         let epoch = d.u32()
@@ -468,12 +479,15 @@ fn Room.take_letter(mut r: Room, from: u64, e: Envelope, content: [u8]) {
         for i in 0..32u64 { public[i] = d.get(8).to_u8() }
         let plays = d.flag()
         let name = d.text(64)
+        let (extras, hash) = get_extras(mut d)
         if d.bad || content.len() < 64 || r.find(e.from) is .Some(_) || r.retired.contains(e.from) { return }
         let cut = content.len() - 64
         if std.crypto.ed25519_verify_bytes(public, hello_text(r.key, e.from, content[0..cut]), content[cut..]) != .Valid { return }
         let who = who_of(public)
         if version != r.desc.version {
             r.refuse(e.from, from, "The host plays version ${r.desc.version} of this game, you have ${version}. Install the same version.")
+        } else if hash != hash_of(r.desc.extras) {
+            r.refuse(e.from, from, "The host plays with other grafts. ${apart(r.desc.extras, extras)}")
         } else if r.banned.contains(who) {
             r.refuse(e.from, from, "The host removed you from the room.")
         } else if r.full(who) {
@@ -647,7 +661,7 @@ pub fn Room.update(mut r: Room, now: u64) {
         if r.now >= r.asked_at + 400 || r.asked_at == 0 {
             r.asked_at = std.num.max(r.now, 1)
             let name = r.desc.name[0..r.desc.name.floor_char_boundary(std.num.min(r.desc.name.len(), 40))].clone()
-            let said = hello(r.key, r.me, r.person, r.desc.version, !r.desc.spectate, name)
+            let said = hello(r.key, r.me, r.person, r.desc.version, !r.desc.spectate, name, r.desc.extras)
             r.out.push(Packet { to: 0, data: letter(r.key, r.me, 0, said) })
         }
         return
