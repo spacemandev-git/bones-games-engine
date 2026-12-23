@@ -27,5 +27,5 @@ c.submit()
 
 - Combines many packages (`foliage`, `sky`, `gfx`, `vfx`, `model`, `cast`), so it is a layer over the engine, not a foundation.
 - The land is 448 m square, made at the start, and cannot change while the game runs. The hero stops 30 m before its edge.
-- No collision with trees, rocks or models. For that use `phys` or `nav`.
+- The hero walks around trunks, rocks and what `world.solid(x, z, radius)` adds, all as circles seen from above. For anything else use `phys` or `nav`.
 - One valley look. Snow, desert and coast need other plants and another ground colour, which `Scene` does not offer.

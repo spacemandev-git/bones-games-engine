@@ -7,6 +7,7 @@ spheres, capsules, boxes and `geo.Heights` with speeds in; impulses, events and 
 ```blood
 let world = cloth.World { ground: [ground], air: cloth.Air { wind: v3(7.0, 0.0, 1.0), gust: 0.4 } }
 let flag = cloth.Body.grid(cloth.Sheet { w: 2.4, h: 1.5, at: pole_top }, cloth.FLAG)   // or Body.from_mesh(mesh, fabric)
+let cloak = cloth.Body.woven(columns, points, cloth.CAPE)   // any grid of points, row by row: gives along the diagonals, so garments hang; from_mesh is stiff there
 flag.look = drape.look(cloth.Look { color: red, pattern: .Hem })
 flag.pin_where { p => p.x < pole_top.x + 0.01 }          // capes: pin_bone_where(bone, matrix), then pose_bones each tick
 world.add(move flag)
