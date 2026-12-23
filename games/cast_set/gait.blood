@@ -1,0 +1,115 @@
+/// A courier walks along the path, runs, is knocked down by a ball and gets up again. Nothing of it was recorded: the steps come
+/// from `anim.Walker`, the fall from `anim.Doll` and `phys`. The shot file says when, with `press` and `let` lines:
+///
+///     walk, run    how it goes        ball   throws one, which hits 0.45 s later
+///     bones        shows only the bones, from the same joints
+namespace cast_set
+
+const COURIER: str = """
+    colours skin=#c98f6b eyes=#4f6a7a hair=#2c1c12 lips=#a8584a main=#d8961c second=#2a3340 leather=#4d3222 trim=#e8dcc0 metal=#a89a80 shirt=#efe6d2 pack=#1f6f68
+    body height=1.76 head=1.18 legs=1.05
+    face jaw=0.98 lash=0.3
+    hair long=0.078 full=0.017 flick=0.012
+    hands
+    shirt color=shirt trim=shirt*0.7 low=1.0 ease=0.008 sleeves=0.98
+    tunic of=wool color=main trim=trim sleeves=0.86 low=1.0 top=1.475 ease=0.016
+    trousers color=second
+    boots top=0.36 cuff=0.03 trim=leather*1.5
+    belt ease=0.026
+"""
+const TICK: f32 = 1.0 / 60.0
+const FLIGHT: f32 = 0.45
+const BALL: f32 = 0.19
+
+pub struct Gait {
+    actor: cast.Actor
+    bones: Bones
+    puppet: Puppet
+    world: phys.World
+    /// Where the camera's thoughts are: it follows calmly, not every step.
+    pub eye: math.Vec3
+    pull: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    ball: Option<u32> = .None
+    ball_model: u32
+    bare: bool = false
+    /// Seconds since flesh and bones changed places.
+    since: f32 = 9.0
+}
+pub fn Gait.new(mut s: stage.Stage, x: f32, z: f32) -> Gait needs { rhi.Host } fails { cast.Bad } {
+    let c = courier()?
+    let a = cast.Actor.new(mut s.batch, move c)
+    a.walker.at = s.ground(x, z)
+    let w = phys.World.new()
+    let ground = w.heights(s.land)
+    let _ = w.add(phys.BodyDesc { shape: ground, kind: .Static, friction: 0.85 })
+    let p = Puppet.new(mut w, a.cast.rig, 72.0) catch { anim.Bad { why } => { fail cast.Bad { why } } }
+    // Nobody rests in a film that has five seconds.
+    p.doll.rest = 0.0
+    Gait {
+        bones: Bones.new(mut s.batch, a.cast.rig), eye: a.walker.at, puppet: move p, world: move w, actor: move a
+        ball_model: s.batch.add_mesh(geo.sphere(BALL, 48), geo.Material { albedo: v3(0.62, 0.07, 0.03), rough: 0.35, clearcoat: 0.6 })
+    }
+}
+fn courier() -> cast.Cast fails { cast.Bad } {
+    let j = cast.from_text("courier", COURIER, cast.Options {})?
+    while !j.step()? {}
+    j.finish()?
+}
+/// Moves `x` to `goal` without a jump of its speed `v`, the sooner the larger `w`.
+fn glide(mut x: f32, mut v: f32, goal: f32, w: f32, dt: f32) {
+    v += ((goal - x) * w * w - 2.0 * w * v) * dt
+    x += v * dt
+}
+pub fn Gait.tick(mut g: Gait, f: film.Film, land: geo.Heights) needs { std.tasks.Tasks } {
+    let r = g.actor.cast.rig
+    let bare = f.held("bones")
+    g.since = if bare != g.bare { 0.0 } else { g.since + TICK }
+    g.bare = bare
+    let shove = g.puppet.doll.shove
+    if shove.length_sq() > 0.0 {
+        g.actor.walker.shove(shove)
+        g.puppet.doll.shove = math.Vec3.ZERO
+    }
+    let steady = g.puppet.doll.steady()
+    let speed: f32 = if !steady { 0.0 } else if f.held("run") { 4.3 } else if f.held("walk") { 1.45 } else { 0.0 }
+    g.actor.walker.tick(r, anim.Move { forward: speed }, TICK, mut g.actor.pose, mut g.actor.world) { x, z => land.height(x, z) }
+    let going = v3(0.0, 0.0, -g.actor.walker.go.forward)
+    if f.held("ball") && g.ball.is_none() {
+        let chest = g.actor.walker.at.add(v3(0.0, 1.25, 0.0)).add(going.scale(FLIGHT))
+        let from = chest.add(v3(1.0, 0.3, -3.5))
+        let to = chest.sub(from).scale(1.0 / FLIGHT).add(v3(0.0, 4.905 * FLIGHT, 0.0))
+        g.ball = .Some(g.world.add(phys.BodyDesc { shape: g.world.sphere(BALL), pos: from, vel: to, mass: 26.0, rolling: 0.03, friction: 0.7 }))
+    }
+    g.puppet.before(mut g.world, r, g.actor.pose, g.actor.walker.place())
+    g.world.step()
+    let place = g.puppet.after(mut g.world, r, g.actor.walker.place(), going, TICK, mut g.actor.pose) { x, z => land.height(x, z) }
+    // Films have less time than people: up again as soon as the body lies, and quickly.
+    let t = g.puppet.doll.time
+    g.puppet.doll.time = match g.puppet.doll.poise {
+        .Falling => if t > 0.53 { 9.0 } else { t }
+        .Lying => 9.0
+        .Gathering => t + TICK * 4.0
+        .Rising => t + TICK * 0.9
+        _ => t
+    }
+    if !g.puppet.doll.steady() {
+        g.actor.walker.at = place.p
+        g.actor.walker.yaw = 2.0 * std.f32.atan2(place.q.y, place.q.w)
+        g.actor.walker.go = anim.Move { forward: 0.0 }
+        g.actor.walker.feet.reset()
+    }
+    let ahead = if g.puppet.doll.poise is .Up { g.actor.walker.at.add(v3(0.0, 1.5, -12.0)) } else { g.actor.joint("head").point(v3(0.0, 0.08, -3.0)) }
+    g.actor.finish(cast.Act { look: .Some(ahead) }, TICK)
+    let hips = g.actor.joint("hips").p
+    let to = v3(hips.x, land.height(hips.x, hips.z), hips.z)
+    glide(mut g.eye.x, mut g.pull.x, to.x, 5.0, TICK)
+    glide(mut g.eye.y, mut g.pull.y, to.y, 5.0, TICK)
+    glide(mut g.eye.z, mut g.pull.z, to.z, 5.0, TICK)
+}
+pub fn Gait.show(mut g: Gait, mut s: stage.Stage) {
+    if g.bare { g.bones.draw(mut s.batch, g.actor, 1.2 * (-g.since * 9.0).exp()) } else { g.actor.draw_level(mut s.batch, 0) }
+    if g.ball is .Some(b) { s.batch.push(g.ball_model, anim.Xf { p: g.world.position(b), q: g.world.rotation(b) }.to_mat4()) }
+    let hips = g.actor.joint("hips").p
+    s.press(g.actor.walker.at, 0.45)
+    s.press(v3(hips.x, s.land.height(hips.x, hips.z), hips.z), 0.6)
+}

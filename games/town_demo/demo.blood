@@ -2,6 +2,8 @@
 /// Keys 1 to 4 change the view; WASD, the mouse and shift walk; doors open as you come near.
 /// `VIEW=2`, `RECIPE="alpine village with an inn"`, `EYE="x y z"` and `AIM="x y z"` set things from outside;
 /// `PLAN` takes a floor plan (see `town.Kit.sketch`) and shows that house alone.
+/// `RAISE="0 0.7 2.35 1.8"` builds the village in front of the lens, for films: see `raise.blood`.
+/// `AGED=1` gives the roofs moss, lichen and a shade for each house, and draws them whole however far: see `aged.blood`.
 /// `PEOPLE=60` says how many are in the streets, `CROWD=7` which; `NEAR=talk`, `NEAR=lean` and `NEAR=walk` stand close to some of them.
 /// `ROOM=attic` stands at one end of the first room of that name and looks along it.
 namespace town_demo
@@ -119,6 +121,45 @@ fn ribbon(w: town.Water) -> geo.Mesh {
     }
     m
 }
+/// A river that comes down a hill at the edge of the map stands there like a ramp when one looks up it. Here it stays low
+/// past the last houses, swings back against its bend before, and is lost behind the slope.
+fn swing(mut t: town.Town, g: geo.Heights) {
+    if t.waters.len() == 0 || t.edits.len() < 2 { return }
+    let old = t.waters[0].points.clone()
+    let mid = math.Vec3.ZERO
+    for p in t.places { if p.kind == "settlement" { mid = p.pos } }
+    let k: u64 = 0
+    while k + 9 < old.len() && flat_distance(old[k], mid) > 100.0 { k += 1 }
+    if k == 0 || old[0].y - old[k].y < 2.0 { return }
+    let (d, e) = (old[k - 1].sub(old[k]), old[k + 7].sub(old[k + 8]))
+    let turn = if e.x * d.z - e.z * d.x > 0.0 { -1.0f32 } else { 1.0f32 }
+    let (p, a) = (old[k], std.f32.atan2(d.z, d.x))
+    let far: Vec<math.Vec3> = []
+    let half = (g.n - 1).to_f32() * g.cell * 0.5 + 8.0
+    while (p.x - g.origin_x - half + 8.0).abs() < half && (p.z - g.origin_z - half + 8.0).abs() < half && far.len() < 200 {
+        a += turn * 0.075 * (1.0 - std.f32.smoothstep(8.0, 22.0, far.len().to_f32()))
+        p = p.add(v3(a.cos() * 3.0, 0.012, a.sin() * 3.0))
+        far.push(p)
+    }
+    let line: Vec<math.Vec3> = [far[far.len() - 1 - i] for i in 0..far.len()]
+    for i in k..old.len() { line.push(old[i]) }
+    // The first two edits are its valley and its bed. The valley is narrow where it turns, to leave the hill and its lanes.
+    let edits: Vec<town.Edit> = []
+    for i in 0..t.edits.len() { match t.edits[i].clone() {
+        .Bed { points, half, blend } => if i < 2 && points.len() == old.len() {
+            let bed: Vec<math.Vec3> = [q.add(v3(0.0, points[0].y - old[0].y, 0.0)) for q in line]
+            if i == 0 {
+                edits.push(.Bed { points: [bed[j] for j in far.len()..bed.len()], half, blend })
+                edits.push(.Bed { points: [bed[j] for j in 0..far.len() + 1], half, blend: 13.0 })
+            } else { edits.push(.Bed { points: bed, half, blend }) }
+        } else { edits.push(t.edits[i].clone()) }
+        _ => edits.push(t.edits[i].clone())
+    } }
+    t.edits = edits
+    t.waters[0].points = line
+}
+/// Aged roofs are painted on whole tiles only.
+fn detail() -> town.ViewDesc needs { rhi.Plat } { if app.env("AGED").is_some() { town.ViewDesc { full: 400.0, plain: 500.0 } } else { town.ViewDesc {} } }
 fn load(f: gfx.Frame, mut b: gfx.Batch, r: town.Recipe, move g: geo.Heights) -> World needs { rhi.Host, rhi.Plat } {
     let t0 = std.perf.now_ns()
     let t = r.build(g)
@@ -133,12 +174,14 @@ fn load(f: gfx.Frame, mut b: gfx.Batch, r: town.Recipe, move g: geo.Heights) -> 
             .Err(e) => app.log("PLAN: $e")
         }
     }
+    swing(mut t, g)
     t.terrace(mut g)
     let t1 = std.perf.now_ns()
     app.log(t.summary())
     for l in t.left_out { app.log(l.why) }
     for s in t.check(if r.islands > 0 { .None } else { .Some(geo.Heights { n: g.n, cell: g.cell, origin_x: g.origin_x, origin_z: g.origin_z, h: g.h.clone() }) }) { app.log(s) }
-    let v = town.View.new(f, t, town.ViewDesc {})
+    if app.env("AGED").is_some() { age(mut t) }
+    let v = town.View.new(f, t, detail())
     app.log("built in ${(t1 - t0) / 1000000} ms, loaded in ${(std.perf.now_ns() - t1) / 1000000} ms")
     let folk = cast.Throng {}
     let streets = [q.points.clone() for q in t.roads if q.kind == town.Way.Street]
@@ -337,6 +380,16 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
 }
 pub fn main() -> u8 {
     provide { rhi.Host, rhi.Plat } {
+        if app.env("RAISE") is .Some(_) {
+            let r = open_raise()
+            while !r.g.app.quit { frame_raise(mut r) }
+            return 0
+        }
+        if app.env("GROW_PLAN") is .Some(path) {
+            let g = open_growing(path)
+            while !g.app.quit { frame_growing(mut g) }
+            return 0
+        }
         let g = init()
         while !g.app.quit { frame(mut g) }
         // Without a graphics card nothing was drawn, and there is nothing to tell.

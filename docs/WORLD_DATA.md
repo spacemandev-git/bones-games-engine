@@ -37,8 +37,8 @@ g.agent.done("fell into the lake")                           // before you put t
 if !g.agent.recording() { g.hud() }                          // the picture shows the world and nothing else
 ```
 `BONES_VARIANT=7 tools/shot.sh sheep_run out.png` shows variant 7 without recording. Three games do all of it: `games/start_third` (a village on foot:
-other houses, hills, season, light, people), `games/rally` (a car: place on the road, weather, rivals, seat) and `games/show_neon` (a street at night in the
-rain). In `kit` games, `Level.open_with(k, "village", edits)` turns a number into edits of the scene file.
+other houses, hills, season, light, people), `games/rally` (a car: place on the road, season, hour, weather, rivals, seat) and `games/show_neon` (a street at night in the
+rain). `show_isle`, `show_ruins` and `show_jungle` begin elsewhere for every number, at another hour or with another light. In `kit` games, `Level.open_with(k, "village", edits)` turns a number into edits of the scene file.
 
 While recording, nothing may move by itself in the player's name: no autopilot, no steering help, or the actions are not what moved the picture. What follows
 the clock (a camera that eases, dust) moves in the tick and not while drawing, since only some ticks are drawn.

@@ -2,12 +2,16 @@
 ///
 ///     env WHO=ranger 0 0 180 1.2 wave|knight 1 0 170 1.5   name, x, z, degrees turned, second of the cue, move
 ///     env LOOK=0.5 -2 1.5 1.2                               who is awake looks at the lens, or from second .5 on at a place
-///     env FILL=0.6                                          a soft light beside the camera
+///     env SAY=0.1 Follow me.                                from that second on the first one says it, with lips and subtitle
+///     env ALTER=face jaw=0.8 chin=0.7|hat brim=0.2          other words in the recipe of the first one, for this film alone
+///     env FILL=0.6 · env FILL_AT=1.2 0.9 0.3                a soft light beside the camera; so far from it
 ///     env FEAST=0 0 · env SEATS=x z degrees|… · env TABLES=…  a fire after dark, see feast.blood
+///     env GAIT=6                                            the courier of gait.blood at this z instead, on the path
 ///     env AT=0 0 · env GROUND=3 · env OPEN=30 · env SEED=4  where the group stands, hills, metres of open meadow, which land
 namespace cast_set
 
 struct Player { actor: cast.Actor, cue: f32, move_name: str, mood: str, played: bool = false, open: f32 = 0.0 }
+struct Line { at: f32, text: str, lips: anim.Speech, canvas: ui.Canvas, paint: ui.Painter }
 pub struct Game {
     app: app.App
     film: film.Film
@@ -15,20 +19,45 @@ pub struct Game {
     players: Vec<Player>
     look: Vec<f32>
     fill: f32
+    fill_at: Vec<f32>
+    /// What the first player says: its second, its words, its lips.
+    line: Option<Line> = .None
     eye: math.Vec3 = math.Vec3 { x: 0.0, y: 1.6, z: 6.0 }
     feast: Option<Feast> = .None
+    gait: Option<Gait> = .None
 }
 fn numbers(key: str, other: str) -> Vec<f32> needs { rhi.Plat } { [(std.num.parse_f64(p) ?? 0.0).to_f32() for p in (app.env(key) ?? other).split(" ") if !p.is_empty()] }
+/// A recipe with other words in some lines: `face jaw=0.8 chin=0.7|hat brim=0.2` keeps the rest of its `face` and `hat`.
+fn altered(recipe: str, changes: str) -> str {
+    let out = ""
+    for l in recipe.split("\n") {
+        let line = l.trim().clone()
+        for c in changes.split("|") {
+            let mine = [w.clone() for w in c.trim().split(" ") if !w.is_empty()]
+            if mine.is_empty() || !line.starts_with("${mine[0]} ") { continue }
+            let names = [w.split("=")[0].clone() for w in mine]
+            let next = mine[0].clone()
+            for w in line.split(" ") { if !w.is_empty() && !names.contains(w.split("=")[0]) { next = "${next} ${w}" } }
+            for i in 1..mine.len() { next = "${next} ${mine[i]}" }
+            line = next
+        }
+        out = "${out}${line}\n"
+    }
+    out
+}
 
 pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let a = app.App.open("Bones cast", 1280, 720)
     let (at, hills, open) = (numbers("AT", "0 0"), numbers("GROUND", "3")[0], numbers("OPEN", "30")[0])
     let world = stage.Stage.new(stage.Scene { path: [(40.0, 60.0), (36.0, 0.0), (30.0, -60.0), (0.0, -140.0)], hills, open, seed: numbers("SEED", "4")[0].to_u32() })
     let players: Vec<Player> = []
-    for line in (app.env("WHO") ?? "ranger 0 0 180 0 wave").split("|") {
+    let gait: Option<Gait> = .None
+    if app.env("GAIT").is_some() { try { gait = .Some(Gait.new(mut world, at[0], numbers("GAIT", "0")[0])?) } catch { cast.Bad { why } => app.log("cast: ${why}") } }
+    for line in (if gait.is_some() { "" } else { app.env("WHO") ?? "ranger 0 0 180 0 wave" }).split("|") {
+        if line.is_empty() { continue }
         let w = [p.clone() for p in line.trim().split(" ") if !p.is_empty()]
         let n = [(std.num.parse_f64(p) ?? 0.0).to_f32() for p in w]
-        let who = cast.make(w[0], cast.Options { seed: players.len().to_u32() + 1 }) catch { cast.Bad { why } => {
+        let who = cast.build(w[0], altered(cast.recipe(w[0])?, if players.is_empty() { app.env("ALTER") ?? "" } else { "" }), cast.Options { seed: players.len().to_u32() + 1 }) catch { cast.Bad { why } => {
             app.log("cast: ${why}")
             continue
         } }
@@ -40,10 +69,16 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let fire = numbers("FEAST", "")
     let feast = if fire.len() == 2 { Option<Feast>.Some(Feast.new(mut world, at[0] + fire[0], at[1] + fire[1])) } else { Option<Feast>.None }
     let crew = film.Film.open(mut a, mut world.frame)
+    let line: Option<Line> = .None
+    if app.env("SAY") is .Some(s) { 
+        let from = numbers("SAY", "0")[0]
+        let text = s[(s.find(" ") ?? 0) + 1..s.len()].clone()
+        line = .Some(Line { at: from, lips: anim.speak(text, 12.0), text, canvas: ui.Canvas.new(), paint: ui.Painter.new() })
+    }
     let sun = crew.sun_at(16.0, -40.0)
     world.scene.sun_height = sun.0
     world.scene.sun_side = sun.1
-    Game { app: a, film: crew, world, players, look: numbers("LOOK", ""), fill: numbers("FILL", "0")[0], feast }
+    Game { app: a, film: crew, world, players, look: numbers("LOOK", ""), fill: numbers("FILL", "0")[0], fill_at: numbers("FILL_AT", "1.2 0.9 0.3"), line, feast, gait }
 }
 pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     if !g.app.begin() { return }
@@ -51,7 +86,10 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     g.world.begin(g.app)
     let t = g.film.t
     let land = g.world.land
+    let who: u64 = 0
     for p in mut g.players {
+        let talk = if who == 0 && g.line is .Some(l) { Option<anim.Face>.Some(l.lips.at(t - l.at)) } else { Option<anim.Face>.None }
+        who += 1
         for _ in 0..g.world.steps {
             let awake = t >= p.cue
             p.open += (if awake { 1.0f32 } else { 0.0f32 } - p.open) * 0.09
@@ -65,14 +103,21 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
             let at = if g.look.len() == 4 && t >= g.look[0] { math.Vec3.new(g.look[1], g.look[2], g.look[3]).add(land_at(land, p.actor.walker.at)) } else { g.eye }
             let sleep = 1.0 - p.open
             let go = anim.Move { forward: 0.0, style: anim.Style { nod: 22.0 * sleep, slump: 7.0 * sleep } }
-            p.actor.tick(cast.Act { go, look: if awake { .Some(at) } else { .None }, face: shut.mix(mood, p.open) }, 1.0 / 60.0) { x, z => land.height(x, z) }
+            p.actor.tick(cast.Act { go, look: if awake { .Some(at) } else { .None }, face: if talk is .Some(f) { mood.over(f) } else { shut.mix(mood, p.open) } }, 1.0 / 60.0) { x, z => land.height(x, z) }
         }
         p.actor.draw_level(mut g.world.batch, 0)
         g.world.press(p.actor.walker.at, 0.45 * p.actor.cast.height / 1.8)
     }
     if g.feast is .Some(f) { f.show(mut g.world, g.world.ticks.time(g.app).to_f32()) }
-    let first = g.players[0].actor.walker.at
-    g.film.ride_now(first)
+    let first = if g.players.is_empty() { math.Vec3.ZERO } else { g.players[0].actor.walker.at }
+    if g.gait.take() is .Some(r) {
+        let due = if g.film.on { g.film.ticks() } else { g.world.steps }
+        for _ in 0..due { r.tick(g.film, land) }
+        r.show(mut g.world)
+        first = r.eye
+        g.film.ride(first)
+        g.gait = .Some(r)
+    } else { g.film.ride_now(first) }
     let cam = g.film.camera(mut g.world.frame, g.app, gfx.Camera { eye: first.add(math.Vec3.new(0.0, 1.6, 6.0)), target: first.add(math.Vec3.new(0.0, 1.2, 0.0)), fov: 0.6 })
     let look = g.film.look(mut g.world.frame, gfx.Environment { shadow_distance: g.world.shadows })
     g.world.exposure = look.exposure
@@ -80,13 +125,22 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     g.world.shadows = look.shadow_distance
     g.eye = cam.eye
     let far = cam.eye.distance(cam.target)
-    if g.fill > 0.0 { g.world.lights.push(gfx.Light { pos: cam.eye.add(math.Vec3.new(1.2, 0.9, 0.3)), color: math.Vec3.new(1.0, 0.86, 0.70).scale(g.fill * far * far), range: 40.0, shadow: false }) }
+    if g.fill > 0.0 { g.world.lights.push(gfx.Light { pos: cam.eye.add(math.Vec3.new(g.fill_at[0], g.fill_at[1], g.fill_at[2])), color: math.Vec3.new(1.0, 0.86, 0.70).scale(g.fill * far * far), range: 40.0, shadow: false }) }
     if g.film.on {
         let (t, fresh) = g.film.between()
         g.world.batch.between(t, fresh)
         g.world.fx.look_back((1.0 - t) / 30.0)
     }
     let c = g.world.draw(g.app, cam)
+    if g.line.take() is .Some(l) {
+        if t >= l.at {
+        let k = g.app.h.to_f32() / 1080.0
+        l.canvas.begin(g.app.w.to_f32(), g.app.h.to_f32())
+        l.canvas.text(l.text, g.app.w.to_f32() * 0.5, 968.0 * k, ui.TextStyle { font: ui.BOLD, size: 46.0 * k, align: .Center, glow: 0.8 }, 0.0)
+        l.paint.draw(mut l.canvas, mut c, .None)
+        }
+        g.line = .Some(l)
+    }
     let _ = c.submit()
     g.film.end(mut g.app)
     g.app.end()

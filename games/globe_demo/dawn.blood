@@ -1,0 +1,391 @@
+/// `MODE=dawn`: the planet for a film, from orbit on the night side over the edge of the day down to a coast, in one move. The land is that of
+/// `globe.Planet`, worked out once into nested maps that stay where they are; ground, sea, clouds and air are then worked out for every pixel along
+/// its ray, with noise that goes on below the maps, so nothing changes its detail on the way. The air uses the tables of `engine/sky`.
+/// Native only, for a strong GPU.
+namespace globe_demo
+
+/// The coast at the end, and the way the camera flies, degrees from north.
+const CAPE: globe.Place = globe.Place { lat: -0.835, lon: -49.88 }
+const HEADING: f64 = 52.0
+/// Samples along a side of every map, how many maps, and the half width of the finest in metres; each next is twice as wide.
+const DAWN_SIDE: u32 = 1024
+const DAWN_MAPS: u32 = 10
+const DAWN_HALF: f64 = 7000.0
+/// The maps lie back towards where the camera comes from, by this share of their half width.
+const DAWN_BACK: f64 = 0.35
+
+/// Hills along the coast, cut by rain, which the planet's own noise is too smooth for. The map repeats mirrored, and fades out inland.
+const HILLS: str = """
+terrain name=hills seed=77 size=40960 samples=2048 sea=-9999 rain=1
+level height=0
+noise kind=ridged join=add height=620 scale=7800 octaves=8 gain=0.48 warp=0.5 seed=0
+noise kind=smooth join=add height=150 scale=2600 octaves=6 gain=0.5 warp=0.3 seed=9
+erode amount=0.85 talus=38 deposit=0.35 rock=0.3 seed=0
+thermal angle=40 passes=12
+ground kind=grass strength=1 cover=1 patch=60
+"""
+
+const DAWN: str = """
+struct Dawn { eye: vec4f, ahead: vec4f, right: vec4f, up: vec4f, sun: vec4f, light: vec4f, maps: vec4f, sky: vec4f, way: vec4f };
+// eye: w = height over the sea; ahead: w = seconds; right and up: as long as the picture is wide and high at one metre, w = metres a pixel is wide there;
+// sun: towards it; light: above the air, w = exposure; maps: samples, count, half width of the first, how far back they lie; sky: cloud cover, base, thickness, haze; way: how far the eye moves until the next subframe
+@group(1) @binding(0) var<uniform> g: Dawn;
+@group(1) @binding(1) var trans: texture_2d<f32>;
+@group(1) @binding(2) var multi: texture_2d<f32>;
+@group(1) @binding(3) var heights: texture_2d_array<f32>;
+@group(1) @binding(4) var climate: texture_2d_array<f32>;  // warmth, wetness, ruggedness, lamps
+var<private> eye: vec4f;   // every pixel sees from its own moment between two subframes
+const PI: f32 = 3.14159265; const RG: f32 = 6360000.0; const RT: f32 = 6460000.0;
+struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f };
+@vertex fn vs(@builtin(vertex_index) i: u32) -> O { let q = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); return O(vec4f(q * 2.0 - 1.0, 0.0001, 1.0), q * 2.0 - 1.0); }
+
+fn dice(a: vec3i) -> u32 { var h = bitcast<u32>(a.x) * 0x8DA6B343u + bitcast<u32>(a.y) * 0xD8163841u + bitcast<u32>(a.z) * 0xCB1AB31Fu; h = (h ^ (h >> 15u)) * 0x2C1B3C6Du; h = (h ^ (h >> 12u)) * 0x297A2D39u; return h ^ (h >> 15u); }
+fn unit(a: vec3i) -> f32 { return f32(dice(a) >> 8u) / 16777216.0; }
+fn pull(a: vec3i, d: vec3f) -> f32 { let h = dice(a); return dot(vec3f(vec3u(h, h >> 10u, h >> 20u) & vec3u(1023u)) / 511.5 - 1.0, d); }
+/// Gradient noise (Perlin 1985), about -0.8..0.8.
+fn n3(p: vec3f) -> f32 {
+  let b = floor(p); let f = p - b; let i = vec3i(b); let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+  let x0 = mix(pull(i, f), pull(i + vec3i(1, 0, 0), f - vec3f(1, 0, 0)), u.x); let x1 = mix(pull(i + vec3i(0, 1, 0), f - vec3f(0, 1, 0)), pull(i + vec3i(1, 1, 0), f - vec3f(1, 1, 0)), u.x);
+  let x2 = mix(pull(i + vec3i(0, 0, 1), f - vec3f(0, 0, 1)), pull(i + vec3i(1, 0, 1), f - vec3f(1, 0, 1)), u.x); let x3 = mix(pull(i + vec3i(0, 1, 1), f - vec3f(0, 1, 1)), pull(i + vec3i(1, 1, 1), f - vec3f(1, 1, 1)), u.x);
+  return mix(mix(x0, x1, u.y), mix(x2, x3, u.y), u.z);
+}
+/// The same on a plane; `k` picks another pattern.
+fn n2(p: vec2f, k: i32) -> f32 {
+  let b = floor(p); let f = p - b; let i = vec3i(vec2i(b), k); let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+  return mix(mix(pull(i, vec3f(f, 0.4)), pull(i + vec3i(1, 0, 0), vec3f(f - vec2f(1, 0), 0.4)), u.x), mix(pull(i + vec3i(0, 1, 0), vec3f(f - vec2f(0, 1), 0.4)), pull(i + vec3i(1, 1, 0), vec3f(f - vec2f(1, 1), 0.4)), u.x), u.y);
+}
+fn shown(size: f32, foot: f32) -> f32 { return 1.0 - smoothstep(0.12, 0.45, foot / size); }
+
+/// Height over the sea, exact near the origin too: the planet's middle lies RG below it.
+fn high(p: vec3f) -> f32 { let r = dot(p.xz, p.xz); return (p.y * (2.0 * RG + p.y) + r) / (sqrt((RG + p.y) * (RG + p.y) + r) + RG); }
+fn up_at(p: vec3f) -> vec3f { return normalize(vec3f(p.x, p.y + RG, p.z)); }
+/// Where a point lies on the flat maps: as far from their middle as over the ground.
+fn on_map(p: vec3f) -> vec2f { let r = length(p.xz); if (r < 200.0) { return p.xz * (RG / (RG + p.y)); } return p.xz / r * atan2(r, RG + p.y) * RG; }
+/// Distances to a shell `h` over the sea, near and far; far below near when it is missed.
+fn shell(d: vec3f, h: f32) -> vec2f { let o = eye.xyz; let b = dot(d, vec3f(o.x, o.y + RG, o.z)); let c = (eye.w - h) * (2.0 * RG + eye.w + h); let q = b * b - c; if (q < 0.0) { return vec2f(1.0, -1.0); } let s = sqrt(q); if (b > 0.0) { return vec2f(-b - s, c / (-b - s)); } return vec2f(c / (-b + s), -b + s); }
+
+// Air. The tables of engine/sky, after Bruneton and Neyret 2008 and Hillaire 2020.
+fn trans_uv(h: f32, mu: f32) -> vec2f {
+  let H = sqrt((RT - RG) * (RT + RG)); let r = RG + clamp(h, 0.0, RT - RG); let rho = sqrt(max((r - RG) * (r + RG), 0.0));
+  let d = max(0.0, -r * mu + sqrt(max(r * r * (mu * mu - 1.0) + RT * RT, 0.0))); let lo = RT - r; let hi = rho + H;
+  return vec2f(((d - lo) / (hi - lo)) * (255.0 / 256.0) + 0.5 / 256.0, (rho / H) * (63.0 / 64.0) + 0.5 / 64.0);
+}
+fn sun_at(h: f32, mu: f32) -> vec3f { let k = max(h, 0.0); let dip = -sqrt(k * (2.0 * RG + k)) / (RG + k); return textureSampleLevel(trans, bones_linear, trans_uv(h, mu), 0.0).rgb * smoothstep(-0.0065, 0.0065, mu - dip); }
+fn multi_at(h: f32, mu: f32) -> vec3f { return textureSampleLevel(multi, bones_linear, (vec2f(mu * 0.5 + 0.5, clamp(h / (RT - RG), 0.0, 1.0)) * 31.0 + 0.5) / 32.0, 0.0).rgb; }
+fn hg(k: f32, c: f32) -> f32 { return (1.0 - k * k) / (4.0 * PI * pow(1.0 + k * k - 2.0 * k * c, 1.5)); }
+struct Haze { l: vec3f, t: vec3f };
+/// Light the air adds between two distances, and what it leaves of the light behind.
+fn air(d: vec3f, a0: f32, b0: f32, n: i32, jitter: f32) -> Haze {
+  var o = Haze(vec3f(0), vec3f(1)); let s = shell(d, RT - RG); if (s.y < s.x) { return o; } let a = max(a0, max(s.x, 0.0)); let b = min(b0, s.y); if (b <= a) { return o; }
+  let cs = dot(d, g.sun.xyz); let ray = 3.0 / (16.0 * PI) * (1.0 + cs * cs); let mie = 0.93 * hg(0.76, cs) + 0.07 * hg(0.97, cs);
+  // Steps crowd where the ray comes nearest to the ground.
+  let low = clamp(-dot(d, vec3f(eye.x, eye.y + RG, eye.z)), a, b); let half_ = max(low - a, b - low); var t0 = a; let m = (low - a) / (b - a);
+  for (var i = 0; i < n; i++) {
+    let u = f32(i + 1) / f32(n); var t1 = 0.0; if (u < m) { let v = 1.0 - u / max(m, 1e-4); t1 = low - (low - a) * v * v; } else { let v = (u - m) / max(1.0 - m, 1e-4); t1 = low + (b - low) * v * v; }
+    let t = mix(t0, t1, jitter); let p = eye.xyz + d * t; let h = max(high(p), 0.0); let mu = dot(up_at(p), g.sun.xyz);
+    let r = vec3f(5.802e-6, 13.558e-6, 33.1e-6) * exp(-h / 8000.0); let e = exp(-h / 1200.0) * g.sky.w; let x = r + 4.44e-6 * e + vec3f(0.650e-6, 1.881e-6, 0.085e-6) * max(0.0, 1.0 - abs(h - 25000.0) / 15000.0);
+    let l = (sun_at(h, mu) * (r * ray + 3.996e-6 * e * mie) + multi_at(h, mu) * (r + 3.996e-6 * e)) * g.light.rgb; let k = exp(-x * (t1 - t0)); o.l += o.t * l * (1.0 - k) / max(x, vec3f(1e-12)); o.t *= k; t0 = t1;
+  }
+  o.l *= mix(vec3f(1.0), vec3f(0.90, 1.07, 0.98), smoothstep(8000.0, 60000.0, eye.w)); return o;
+}
+
+// Land.
+fn wide(k: i32) -> f32 { return g.maps.z * exp2(f32(k)); }
+fn cell_of(k: f32) -> f32 { return 2.0 * g.maps.z * exp2(k) / (g.maps.x - 1.0); }
+fn place(q: vec2f, k: i32) -> vec2f { return (q - vec2f(0.0, g.maps.w * wide(k))) / wide(k); }
+fn within(q: vec2f, k: i32) -> f32 { let e = abs(place(q, k)); return 1.0 - smoothstep(0.72, 0.94, max(e.x, e.y)); }
+/// Height and slope from one map: a quadratic B-spline through its samples.
+fn level(q: vec2f, k: i32) -> vec3f {
+  let u = (place(q, k) * 0.5 + 0.5) * (g.maps.x - 1.0); let c = floor(u + 0.5); let f = u - c; let i = vec2i(c); let top = vec2i(i32(g.maps.x) - 1); let s = 1.0 / cell_of(f32(k));
+  let wx = vec3f(0.5 * (0.5 - f.x) * (0.5 - f.x), 0.75 - f.x * f.x, 0.5 * (0.5 + f.x) * (0.5 + f.x)); let wy = vec3f(0.5 * (0.5 - f.y) * (0.5 - f.y), 0.75 - f.y * f.y, 0.5 * (0.5 + f.y) * (0.5 + f.y));
+  let dx = vec3f(f.x - 0.5, -2.0 * f.x, f.x + 0.5) * s; let dy = vec3f(f.y - 0.5, -2.0 * f.y, f.y + 0.5) * s; var o = vec3f(0);
+  for (var j = 0; j < 3; j++) { for (var m = 0; m < 3; m++) { let h = textureLoad(heights, clamp(i + vec2i(m - 1, j - 1), vec2i(0), top), k, 0).r; o += h * vec3f(wx[m] * wy[j], dx[m] * wy[j], wx[m] * dy[j]); } }
+  return o;
+}
+struct Pick { k: i32, m: f32 };   // a map, and how much of the next coarser one is mixed in
+fn pick(q: vec2f, foot: f32) -> Pick {
+  let want = clamp(log2(foot * 1.4 / cell_of(0.0)), 0.0, g.maps.y - 1.0); var k = i32(want); var w = within(q, k) * (1.0 - fract(want)); let last = i32(g.maps.y) - 1;
+  for (var i = 0; i < 10; i++) { if (within(q, k) > 0.0 || k >= last) { break; } k++; w = within(q, k); } return Pick(k, select(1.0 - w, 0.0, k >= last));
+}
+fn land(q: vec2f, foot: f32) -> vec4f {
+  let c = pick(q, foot); var o = level(q, c.k); if (c.m > 0.0) { o = mix(o, level(q, c.k + 1), c.m); } return vec4f(o, cell_of(f32(c.k) + c.m));
+}
+fn weather_of(q: vec2f, foot: f32) -> vec4f {
+  let c = pick(q, foot); var o = textureSampleLevel(climate, bones_linear, place(q, c.k) * 0.5 + 0.5, c.k, 0.0); if (c.m > 0.0) { o = mix(o, textureSampleLevel(climate, bones_linear, place(q, c.k + 1) * 0.5 + 0.5, c.k + 1, 0.0), c.m); } return o;
+}
+/// Hills between the samples of the maps, down to a pixel: ridges where the land is rugged.
+fn between(q: vec2f, foot: f32, cell: f32, rough: f32) -> f32 {
+  var o = 0.0; var size = 24000.0; var at = q; for (var i = 0; i < 13; i++) { let w = shown(size, foot) * smoothstep(5.0, 1.6, size / cell); if (w > 0.0) { let v = n2(at / size, i); o += w * size * mix(0.030 * v, 0.15 * (0.28 - abs(v)), smoothstep(0.02, 0.75, rough)) * min(1.0, 500.0 / size + 0.10); } size *= 0.5; at = vec2f(at.x * 0.8 - at.y * 0.6, at.x * 0.6 + at.y * 0.8); if (size < foot * 2.0) { break; } }
+  return o;
+}
+/// The hills laid on the land: small at the shore, and never deep enough to let the sea in.
+fn risen(h: f32, bump: f32) -> f32 { return h + max(bump * smoothstep(-25.0, 120.0, h), -0.6 * max(h, 0.0) - 1.0); }
+fn ground_at(q: vec2f, foot: f32, rough: f32) -> f32 { let l = land(q, foot); if (l.x < -60.0) { return l.x; } return risen(l.x, between(q, foot, l.w, rough)); }
+/// The distance to land or sea, or -1.
+fn hit(d: vec3f, sea: f32) -> f32 {
+  let top = shell(d, 6800.0); if (top.y < 0.0 || top.y < top.x) { return -1.0; } var t = max(top.x, 0.0); let far = select(top.y, sea, sea > 0.0); var was = t;
+  for (var i = 0; i < 150; i++) {
+    let p = eye.xyz + d * t; let foot = max(t * g.up.w, 0.3); let q = on_map(p); let h = high(p); let l = land(q, foot * 2.0); var s = h - l.x; if (s < 500.0 + foot * 4.0 && l.x > -60.0) { s = h - risen(l.x, between(q, foot, l.w, weather_of(q, foot).b)); }
+    if (s < foot * 0.1 && l.x > -5.0) { var a = was; var b = t; for (var j = 0; j < 7; j++) { let c = 0.5 * (a + b); let e = eye.xyz + d * c; let r = on_map(e); if (high(e) < ground_at(r, foot, weather_of(r, foot).b)) { b = c; } else { a = c; } } return 0.5 * (a + b); }
+    if (t >= far) { break; } was = t; t = min(t + max(s * 0.55, max(foot * 1.5, t * 0.0012)), far);
+  }
+  return sea;
+}
+
+// Clouds: columns between a common base and tops that rise with how dense they are, seen from space as from below.
+fn swell(q: vec2f) -> f32 {
+  // Fronts, bands and clear air, hundreds of kilometres wide, wound by the wind.
+  let w = q + 230000.0 * vec2f(n2(q / 900000.0, 41), n2(q / 900000.0, 42)) + 60000.0 * vec2f(n2(q / 240000.0, 43), n2(q / 240000.0, 44));
+  let o = n2(w / 820000.0, 45) * 1.25 + n2(w / vec2f(260000.0, 330000.0), 46) * 0.75 + n2(w / vec2f(90000.0, 120000.0), 47) * 0.34;
+  // Far from the coast more so, with streets of cloud along the wind.
+  let away = smoothstep(90000.0, 330000.0, length(q)); if (away <= 0.0) { return o; }
+  let u = vec2f(w.x * 0.88 + w.y * 0.47, w.y * 0.88 - w.x * 0.47); return o + away * (0.65 * n2(w / 540000.0, 48) + 0.85 * n2(u / vec2f(420000.0, 130000.0), 49) + 0.45 * n2(u / vec2f(210000.0, 46000.0), 50) - 0.04);
+}
+/// 0 outside of clouds; above, the height of the top as a share of the thickest cloud. `big` is `swell` there.
+fn column(q: vec2f, big: f32, foot: f32) -> f32 {
+  let w = q + vec2f(9.0, 4.0) * g.ahead.w; var v = big + g.sky.x - 0.5; var k = shown(38000.0, foot); if (k > 0.0) { v += k * 0.42 * (abs(n2(w / 38000.0, 51)) * 2.0 - 0.45); } k = shown(15000.0, foot); if (k > 0.0) { v += k * 0.40 * (0.42 - abs(n2(w / 15000.0, 52)) * 2.0); }
+  k = shown(6200.0, foot); if (k > 0.0) { v += k * 0.46 * (0.36 - abs(n2(w / 6200.0, 53)) * 1.8); } k = shown(2500.0, foot); if (k > 0.0) { v += k * 0.34 * (0.34 - abs(n2(w / 2500.0, 54)) * 1.7); }
+  // The way down leads through a gap.
+  let near = length((q - vec2f(0.0, 9000.0)) / vec2f(5200.0, 15000.0)); let ahead = length((q - vec2f(6500.0, -13000.0)) / vec2f(5500.0, 11000.0)); return v - 1.1 * smoothstep(1.35, 0.65, near) - 0.75 * smoothstep(1.3, 0.5, ahead);
+}
+/// How far a point is inside a cloud, before its edges are made ragged; -1 far outside.
+fn mass(p: vec3f, foot: f32) -> f32 {
+  let y = (high(p) - g.sky.y) / g.sky.z; if (y <= 0.0 || y >= 1.0) { return -1.0; } let q = on_map(p); let c = column(q, swell(q), foot); if (c <= 0.0) { return -1.0; }
+  return 1.02 * (1.0 - exp(-1.9 * c)) - pow(y, 0.8) - 0.06 * smoothstep(0.08, 0.0, y);
+}
+/// Water in the cloud at a point, 1/metres of light lost. `fine` leaves its edges ragged.
+fn cloud(p: vec3f, foot: f32, fine: bool) -> f32 { return water(p, mass(p, foot), foot, fine); }
+fn water(p: vec3f, inside: f32, foot: f32, fine: bool) -> f32 {
+  var v = inside; if (v < -0.2) { return 0.0; } let h = high(p); let y = (h - g.sky.y) / g.sky.z; let q = on_map(p);
+  if (fine) { let r = vec3f(q.x + 9.0 * g.ahead.w, h * 1.1, q.y); var k = shown(950.0, foot); if (k > 0.0) { v += k * 0.30 * (0.25 - abs(n3(r / 950.0)) * 1.6); } k = shown(380.0, foot); if (k > 0.0) { v += k * 0.20 * (0.25 - abs(n3(r / 380.0 + 5.0)) * 1.6); } k = shown(150.0, foot); if (k > 0.0) { v += k * 0.13 * (0.25 - abs(n3(r / 150.0 + 9.0)) * 1.6); } k = shown(55.0, foot); if (k > 0.0) { v += k * 0.08 * n3(r / 55.0); } }
+  return smoothstep(0.0, 0.16, v) * 0.018 * (0.4 + 0.6 * y) * smoothstep(0.0, 0.05, y);
+}
+/// Depth of cloud between a point and the sun.
+fn towards_sun(p: vec3f, foot: f32, first: f32, n: i32) -> f32 {
+  let s = g.sun.xyz; var o = 0.0; var a = 0.0; var step_ = first; for (var i = 0; i < n; i++) { let q = p + s * (a + step_ * 0.5); if (high(q) > g.sky.y + g.sky.z) { break; } o += cloud(q, max(foot, step_ * 0.25), i < 2) * step_; a += step_; step_ *= 1.9; } return o;
+}
+/// How much sunlight the clouds let through to a point below them.
+fn cloud_shade(p: vec3f, foot: f32) -> f32 {
+  let s = g.sun.xyz; let u = up_at(p); let mu = max(dot(u, s), 0.03); let h = high(p); var o = 0.0; let n = 7; let a = max(g.sky.y - h, 0.0) / mu; let b = (g.sky.y + g.sky.z * 0.8 - h) / mu; for (var i = 0; i < n; i++) { let t = mix(a, b, (f32(i) + 0.5) / f32(n)); o += cloud(p + s * t, max(foot, (b - a) * 0.006), true); } return exp(-o * (b - a) / f32(n) * 0.75);
+}
+struct Veil { c: vec3f, a: f32, t: f32 };
+fn clouds(d: vec3f, far: f32, jitter: f32) -> Veil {
+  let top = shell(d, g.sky.y + g.sky.z); let base = shell(d, g.sky.y); var a = 0.0; var b = -1.0; let h = eye.w;
+  if (h > g.sky.y + g.sky.z) { if (top.y < top.x || top.x < 0.0) { return Veil(vec3f(0), 0.0, 0.0); } a = top.x; b = select(top.y, base.x, base.y > base.x); } else if (h > g.sky.y) { a = 0.0; b = select(top.y, base.x, base.y > base.x && base.x > 0.0); } else { a = base.y; b = top.y; }
+  b = min(b, far); if (b <= a) { return Veil(vec3f(0), 0.0, 0.0); }
+  let cs = dot(d, g.sun.xyz); let ph = 0.55 * hg(0.72, cs) + 0.30 * hg(0.25, cs) + 0.15 * hg(-0.2, cs); var o = vec3f(0); var left = 1.0; var sum = 0.0;
+  // Long steps through clear air; at a cloud one step back, and short ones through it.
+  var t = a; var inside = false; var first = true; var calm = 0;
+  for (var i = 0; i < 420; i++) {
+    let at = eye.xyz + d * t; let short_ = clamp(t * 0.0042, 28.0, 70.0 / max(abs(dot(up_at(at), d)), 0.006)); var len = short_ * select(4.5, 1.0, inside); if (first) { len *= jitter; first = false; } let m = t + len * 0.5; if (m >= b) { break; }
+    let p = eye.xyz + d * m; let foot = max(m * g.up.w, len * 0.05); let v = mass(p, foot);
+    if (v > -0.2 && !inside) { inside = true; calm = 0; t = max(t - short_ * (1.0 + jitter), a); continue; }
+    let e = water(p, v, foot, true); if (e > 0.0) {
+      let y = (high(p) - g.sky.y) / g.sky.z; let mu = dot(up_at(p), g.sun.xyz); let sun = sun_at(high(p), mu) * g.light.rgb; let deep = towards_sun(p, foot, max(60.0, len * 0.3), 7);
+      // Light that has been scattered often gets deeper and loses its direction (Wrenninge, Kulla and Lundqvist 2013).
+      let l = sun * (exp(-deep) * ph + 0.55 * exp(-deep * 0.35) * mix(ph, 0.0796, 0.6) + 0.35 * exp(-deep * 0.09) * 0.0796) + multi_at(high(p), mu) * g.light.rgb * (0.45 + 0.75 * y) * 0.9;
+      let x = exp(-e * len); o += left * l * (1.0 - x); sum += left * (1.0 - x) * m; left *= x; if (left < 0.01) { left = 0.0; break; }
+    }
+    t += len; if (v > -0.2) { calm = 0; } else { calm++; if (calm > 6) { inside = false; } }
+  }
+  return Veil(o, 1.0 - left, sum / max(1.0 - left, 1e-4));
+}
+/// Thin ice clouds high up, a sheet of combed streaks.
+fn ice(p: vec3f, foot: f32) -> f32 { let q = on_map(p); let w = q + 26000.0 * vec2f(n2(q / 130000.0, 61), n2(q / 130000.0, 62)); let s = vec2f(w.x * 0.82 + w.y * 0.57, w.y * 0.82 - w.x * 0.57); var v = n2(s / vec2f(210000.0, 90000.0), 63) * 1.1 + n2(s / vec2f(46000.0, 9000.0), 64) * 0.42 * shown(9000.0, foot) + n2(s / vec2f(11000.0, 1700.0), 65) * 0.20 * shown(1700.0, foot) + n2(s / vec2f(3000.0, 520.0), 66) * 0.10 * shown(520.0, foot); return smoothstep(0.10, 0.85, v) * 0.30; }
+
+fn soil(c: vec4f, v: f32) -> vec3f {
+  let warm = c.r * 90.0 - 50.0; let wet = c.g + 0.14 * v; var o = mix(vec3f(0.36, 0.26, 0.16), vec3f(0.17, 0.145, 0.085), smoothstep(0.10, 0.30, wet)); o = mix(o, vec3f(0.070, 0.076, 0.036), smoothstep(0.28, 0.46, wet)); return mix(o, mix(vec3f(0.048, 0.058, 0.025), vec3f(0.036, 0.052, 0.020), smoothstep(16.0, 23.0, warm)), smoothstep(0.44, 0.66, wet));
+}
+fn sky_from(p: vec3f, h: f32) -> vec3f { let mu = dot(up_at(p), g.sun.xyz); return multi_at(h, mu) * g.light.rgb * 2.4 + sun_at(h, max(mu, 0.02)) * g.light.rgb * vec3f(0.010, 0.017, 0.030) * smoothstep(-0.05, 0.10, mu); }
+fn surface(d: vec3f, t: f32, jitter: f32) -> vec3f {
+  let p = eye.xyz + d * t; let q = on_map(p); let foot = max(t * g.up.w, 0.3); let up = up_at(p); let mu = dot(up, g.sun.xyz); let l = land(q, foot); let c = weather_of(q, foot); let h = risen(l.x, between(q, foot, l.w, c.b)); let bump = h - l.x;
+  let sun = sun_at(max(h, 0.0), mu) * g.light.rgb * cloud_shade(p + up * max(h - high(p), 0.0), foot); let sky_ = sky_from(p, max(h, 0.0)); let ex = normalize(vec3f(1, 0, 0) - up * up.x); let ez = normalize(vec3f(0, 0, 1) - up * up.z); var o = vec3f(0);
+  let edge = smoothstep(-0.4, 0.4, h / max(foot * 0.02, 0.5));
+  if (edge < 1.0) {
+    // The sea: its slopes as a spread of tilts, with slicks and gusts, and waves of their own where they can be seen.
+    var n = up; var tilt = vec2f(0); let w = q + vec2f(3.0, -2.0) * g.ahead.w; for (var i = 0; i < 5; i++) { let size = 130.0 * exp2(-1.2 * f32(i)); let k = shown(size, foot); if (k > 0.0) { let r = vec2f(w.x * 0.9 + w.y * 0.43, w.y * 0.9 - w.x * 0.43) / vec2f(size * 2.2, size); let e = 0.08; tilt += k * 0.034 * vec2f(n2(r + vec2f(e, 0.0), 70 + i) - n2(r, 70 + i), n2(r + vec2f(0.0, e), 70 + i) - n2(r, 70 + i)) / e; } }
+    n = normalize(up - ex * tilt.x - ez * tilt.y); let gust = n2(q / 52000.0, 81) * 0.5 + n2(q / vec2f(9000.0, 21000.0), 82) * 0.5 * shown(9000.0, foot) + n2(q / vec2f(1500.0, 5200.0), 83) * 0.35 * shown(1500.0, foot); let a = clamp(0.21 + 0.10 * gust, 0.08, 0.36);
+    let half_ = normalize(g.sun.xyz - d); let nh = saturate(dot(n, half_)); let nv = max(dot(n, -d), 0.03); let nl = max(dot(n, g.sun.xyz), 0.0); let fr = 0.02 + 0.98 * pow(1.0 - saturate(dot(half_, -d)), 5.0); let mirror = 0.02 + 0.98 * pow(1.0 - max(nv, 0.12), 5.0) * 0.72;
+    let r = reflect(d, normalize(n + up * 0.12)); let see = air(d, 0.0, 0.0, 1, 0.5); let glow = sky_ * mix(1.0, 2.3, pow(saturate(1.0 - dot(r, up)), 4.0)) * (1.0 + 1.6 * pow(saturate(dot(r, g.sun.xyz)), 6.0));
+    let body = mix(vec3f(0.0016, 0.0062, 0.0130), vec3f(0.010, 0.050, 0.052), exp(min(h, 0.0) * 0.10)); var s = (sun * max(mu, 0.0) / PI + sky_) * body * 1.6 + glow * mirror + sun * bones_ggx(nh, max(nl, 0.02), nv, a) * fr * nl;
+    // Surf: broken lines of foam that run in.
+    let near = shown(26.0, foot); if (near > 0.0 && h > -9.0) { let lap = n2(q / 90.0, 85) * 3.0 + h * 1.15 - g.ahead.w * 0.45; let line = smoothstep(0.72, 0.97, sin(lap * 2.2) * 0.5 + 0.5) * smoothstep(-6.0, -1.0, h) + smoothstep(-1.3, -0.1, h); let foam = saturate(line * (0.55 + 1.4 * n2(q / 11.0, 86) + 0.9 * n2(q / 3.7, 87))) * near; s = mix(s, (sun * max(mu, 0.0) / PI + sky_ * 1.2) * 0.62, foam); }
+    o = s;
+  }
+  if (edge > 0.0) {
+    let e = max(foot * 0.9, 0.5); let hx = land(q + vec2f(e, 0.0), foot); let hz = land(q + vec2f(0.0, e), foot); let slope = vec2f(risen(hx.x, between(q + vec2f(e, 0.0), foot, l.w, c.b)) - h, risen(hz.x, between(q + vec2f(0.0, e), foot, l.w, c.b)) - h) / e; var n = normalize(up - ex * slope.x - ez * slope.y); let v = n2(q / 2600.0, 91) * shown(2600.0, foot) * 0.6 + n2(q / 700.0, 92) * shown(700.0, foot) * 0.6 + n2(q / 170.0, 93) * shown(170.0, foot) * 0.5; let w = n2(q / 17000.0, 94) * 0.8 + n2(q / 60000.0, 95) * 0.6 * shown(17000.0, foot);
+    let steep = length(slope); let warm = c.r * 90.0 - 50.0 - bump * 0.0058 + 1.5 * v; var a = soil(c, w + v); a *= 1.0 + 0.45 * v + 0.2 * w; let bare = smoothstep(0.38, 0.85, steep + 0.20 * v) * 0.8 + smoothstep(9.0, 1.0, warm) * 0.75; a = mix(a, vec3f(0.115, 0.100, 0.084) * (1.0 + 0.5 * v), saturate(bare));
+    // Crowns of trees, seen as grain.
+    let trees = saturate(1.0 - bare * 2.0) * smoothstep(0.40, 0.55, c.g) * smoothstep(3.0, 14.0, h); let crown = shown(13.0, foot); if (trees * crown > 0.0) { let u = n2(q / 13.0, 96); let u2 = n2(q / 5.5, 97) * shown(5.5, foot); a *= 1.0 + trees * crown * (1.1 * u + 0.8 * u2); let e2 = 1.5; n = normalize(n - (ex * (n2((q + vec2f(e2, 0.0)) / 13.0, 96) - u) + ez * (n2((q + vec2f(0.0, e2)) / 13.0, 96) - u)) * trees * crown * 3.2); }
+    // Bare slopes: rills that run down them, scree, and scrub that thins out upwards.
+    let open_ = saturate(bare) * (1.0 - trees); if (open_ > 0.0) {
+      let fall = slope / max(steep, 0.05); let rill = n2(vec2f(dot(q, vec2f(-fall.y, fall.x)) / 34.0, dot(q, fall) / 260.0), 106) * shown(34.0, foot) * smoothstep(0.15, 0.5, steep); let g1 = n2(q / 48.0, 107) * shown(48.0, foot); let g2 = n2(q / 15.0, 108) * shown(15.0, foot); let g3 = n2(q / 5.0, 109) * shown(5.0, foot);
+      a *= 1.0 + open_ * (0.45 * rill + 0.55 * g1 + 0.50 * g2 + 0.45 * g3); let bush = smoothstep(0.10, 0.34, n2(q / 10.0, 110) + 0.55 * n2(q / 130.0, 111) - 0.10 * steep) * shown(10.0, foot); a = mix(a, vec3f(0.034, 0.042, 0.018), bush * open_ * 0.85);
+    }
+    let home = smoothstep(30000.0, 18000.0, length(q));   // beaches come and go, but for those at the end of the way
+    let snow = smoothstep(-4.0, -7.0, warm) * smoothstep(1.15, 0.55, steep); a = mix(a, vec3f(0.78, 0.81, 0.86), snow); a = mix(a, vec3f(0.40, 0.34, 0.25), smoothstep(5.0, 1.2, h * mix(1.0 + 5.0 * saturate(0.3 + 1.8 * n2(q / 900.0, 113)), 1.0, home)) * mix(smoothstep(0.0, 0.3, n2(q / 3400.0, 112)), 1.0, home) * shown(140.0, foot) * smoothstep(0.35, 0.1, steep));
+    // Shadows of the hills, longer than the hills are high.
+    var free = 1.0; var s = max(foot * 3.0, 15.0) * (1.0 + jitter); let from_ = p + up * (h - high(p) + foot); for (var i = 0; i < 26; i++) { let r = from_ + g.sun.xyz * s; let gap = high(r) - land(on_map(r), max(foot, s * 0.02)).x; free = min(free, 0.5 + gap / (s * 0.018 + foot)); if (free <= 0.0 || high(r) > 6800.0) { break; } s = s * 1.33 + 10.0; }
+    let lit = saturate(dot(n, g.sun.xyz)) * smoothstep(0.0, 1.0, saturate(free)); let g_ = a * (sun * lit / PI + sky_ * 1.7 * (0.55 + 0.45 * dot(n, up))); var land_ = g_;
+    // Mist that has gathered in the valleys over night.
+let wisp = 60.0 * n2(q / 5200.0, 101) + 60.0 * n2(q / 1500.0, 102) * shown(1500.0, foot) + 40.0 * n2(q / 430.0, 104) * shown(430.0, foot) + 22.0 * n2(q / 130.0, 105) * shown(130.0, foot); let mist = (1.0 - exp(-max(70.0 + wisp - h, 0.0) * 0.011)) * smoothstep(12.0, 45.0, h) * smoothstep(0.0, 0.45, n2(q / 11000.0, 103)); let cs = dot(d, g.sun.xyz);
+    land_ = mix(land_, sun * (0.65 * hg(0.6, cs) + 0.35 * 0.0796) * 0.9 + sky_ * 0.95, mist * 0.7); o = mix(o, land_, edge);
+  }
+  // Lamps of towns, before the day comes.
+  let dark = smoothstep(0.02, -0.10, mu) * edge; if (dark > 0.0 && c.a > 0.01) { let web = 0.35 + 1.8 * pow(saturate(0.5 + n2(q / 9000.0, 98) * shown(9000.0, foot) + 0.7 * n2(q / 2800.0, 99) * shown(2800.0, foot)), 3.0); o += vec3f(1.0, 0.58, 0.26) * pow(c.a, 1.5) * web * dark * 0.055; }
+  return o;
+}
+@fragment fn fs(i: O) -> @location(0) vec4f {
+  let d = normalize(g.ahead.xyz + i.uv.x * g.right.xyz + i.uv.y * g.up.xyz); let j = bones_noise(i.p.xy); eye = g.eye + g.way * bones_noise(i.p.yx + 37.0); let down = shell(d, 0.0); var sea = -1.0; if (down.y > down.x && down.x > 0.0) { sea = down.x; }
+  let t = hit(d, sea); var c = vec3f(0); var far = 1.0e9; if (t > 0.0) { far = t; c = surface(d, t, j); } else { let cs = dot(d, g.sun.xyz); let r = acos(min(cs, 1.0)) / 0.00465; c = g.light.rgb * 900.0 * smoothstep(1.08, 0.92, r) * (0.45 + 0.55 * sqrt(max(1.0 - r * r, 0.0))); }
+  let v = clouds(d, far, j); let top = shell(d, 9600.0); var sheet = 0.0; var at = 0.0; if (eye.w > 9600.0) { if (top.y > top.x && top.x > 0.0) { at = top.x; } } else { at = top.y; } if (at > 0.0 && at < far) { let p = eye.xyz + d * at; sheet = ice(p, at * g.up.w); sheet = 1.0 - pow(1.0 - sheet, clamp(0.5 / max(abs(dot(up_at(p), d)), 0.10), 0.5, 3.0)); sheet *= smoothstep(300.0, 3500.0, abs(eye.w - 9600.0)); }
+  // Back to front: ground, air, clouds, air, ice, air. From below, clouds hide the ice.
+  let above = eye.w > 9600.0; if (!above) { sheet *= 1.0 - v.a; } let first = select(select(far, v.t, v.a > 0.0), at, sheet > 0.0 && above); var o = c;
+  if (v.a > 0.0) { let b = air(d, v.t, far, 14, j); o = o * b.t + b.l; o = o * (1.0 - v.a) + v.c; let a = air(d, 0.0, v.t, 24, j); o = o * a.t + a.l; } else { let a = air(d, 0.0, far, 34, j); o = o * a.t + a.l; }
+  if (sheet > 0.0) { let p = eye.xyz + d * at; let mu = dot(up_at(p), g.sun.xyz); let s = sun_at(9600.0, mu) * g.light.rgb * (0.7 * hg(0.75, dot(d, g.sun.xyz)) + 0.3 * 0.0796) * 1.5 + multi_at(9600.0, mu) * g.light.rgb; let a = air(d, 0.0, at, 10, j); o = mix(o, s * a.t + a.l, sheet); }
+  // Glare of the sun in the lens.
+  let off = acos(min(dot(d, g.sun.xyz), 1.0)) * 57.29578; o = min(o, vec3f(900.0)) + sun_at(eye.w, dot(up_at(eye.xyz), g.sun.xyz)) * g.light.rgb * (0.022 / (off * off + 0.12) + 0.004 / (off + 1.0));
+  return vec4f(o * g.light.w, 1.0);
+}
+"""
+
+struct Dawn { frame: globe.Local, uni: rhi.Buffer, group: rhi.Group, pipe: rhi.Pipeline }
+
+/// A point over the ground of the film's flat maps: `x` right of the way and `z` back along it, both along the ground.
+fn Dawn.point(f: globe.Local, x: f64, z: f64, height: f64) -> globe.Vec3d {
+    let r = globe.Shape.BALL.equator
+    let far = std.f64.hypot(x, z)
+    if far < 0.001 { return f.origin.add(f.up.scale(height)) }
+    let (s, c) = std.f64.sin_cos(far / r)
+    let u = f.up.scale(c).add(f.east.scale(x / far * s)).add(f.south.scale(z / far * s))
+    u.scale(r + height)
+}
+/// Folds a distance into the map of the hills, which reaches 20 km to both sides.
+fn mirrored(x: f64) -> f32 {
+    let u = std.f64.rem_euclid(x + 20400.0, 81600.0)
+    (if u < 40800.0 { u - 20400.0 } else { 61200.0 - u }).to_f32()
+}
+fn Dawn.new(f: gfx.Frame, p: globe.Planet, air: sky.Sky, hills: geo.Heights) -> Dawn needs { rhi.Host, std.tasks.Tasks } {
+    let home = globe.Local.turned(globe.Shape.BALL, globe.Place { height: 0.0, ..CAPE }, HEADING)
+    let n = DAWN_SIDE.to_u64()
+    let keep = rhi.TEX_BIND | rhi.TEX_COPY_DST
+    let heights = rhi.texture(rhi.TextureDesc { w: DAWN_SIDE, h: DAWN_SIDE, layers: DAWN_MAPS, format: rhi.Format.R32F, usage: keep })
+    let climate = rhi.texture(rhi.TextureDesc { w: DAWN_SIDE, h: DAWN_SIDE, layers: DAWN_MAPS, format: rhi.Format.RGBA8, usage: keep })
+    let half = DAWN_HALF
+    let low: f32 = 1.0e9
+    for v in hills.h { low = std.f32.min(low, v) }
+    for k in 0..DAWN_MAPS {
+        let cell = 2.0 * half / (n - 1).to_f64()
+        let g: Vec<globe.Ground> = Vec.filled(n * n, globe.Ground { height: 0.0, warm: 0.0, wet: 0.0, rough: 0.0, lights: 0.0 })
+        par.chunks(mut g, n * 8) { c, mut rows => for i in 0..rows.len() {
+            let (x, z) = ((i % n).to_f64() * cell - half, (c * 8 + i / n).to_f64() * cell - half + half * DAWN_BACK)
+            rows[i] = p.ground(globe.Shape.BALL.place(Dawn.point(home, x, z, 0.0)), cell.to_f32())
+        } }
+        let h: Vec<f32> = [q.height for q in g]
+        for i in 0..n * n {
+            let (x, z) = ((i % n).to_f64() * cell - half, (i / n).to_f64() * cell - half + half * DAWN_BACK)
+            let k = std.f32.smoothstep(75000.0, 40000.0, std.f64.hypot(x, z).to_f32()) * std.f32.smoothstep(2.0, 75.0, h[i])
+            if k <= 0.0 { continue }
+            h[i] += k * (hills.height(mirrored(x), mirrored(z)) - low)
+            g[i].rough = std.f32.max(g[i].rough, 0.40 * k)
+        }
+        rhi.write_texture_f32(heights, rhi.Region { z: k, w: DAWN_SIDE, h: DAWN_SIDE }, DAWN_SIDE * 4, h)
+        let b: Vec<u8> = Vec.filled(n * n * 4, 0u8)
+        for i in 0..n * n { for (j, v) in [(0u64, (g[i].warm + 50.0) / 90.0), (1u64, g[i].wet), (2u64, g[i].rough), (3u64, g[i].lights)] { b[i * 4 + j] = (v.clamp(0.0, 1.0) * 255.0 + 0.5).to_u8() } }
+        rhi.write_texture(climate, rhi.Region { z: k, w: DAWN_SIDE, h: DAWN_SIDE }, DAWN_SIDE * 4, b)
+        half *= 2.0
+    }
+    let (trans, multi) = air.tables()
+    let fs = rhi.FRAGMENT
+    let own = rhi.layout([rhi.Slot.uniform(0, fs), rhi.Slot.texture(1, fs, .D2), rhi.Slot.texture(2, fs, .D2), rhi.Slot.texture_raw(3, fs, .D2Array), rhi.Slot.texture(4, fs, .D2Array)])
+    let uni = rhi.buffer(144, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+    let s = rhi.shader("${gfx.PRELUDE}${DAWN}")
+    Dawn {
+        frame: home, uni
+        group: rhi.group(own, [rhi.Bind.buffer(0, uni), rhi.Bind.texture(1, trans), rhi.Bind.texture(2, multi), rhi.Bind.view(3, rhi.view(heights, rhi.ViewDesc { dim: .D2Array })), rhi.Bind.view(4, rhi.view(climate, rhi.ViewDesc { dim: .D2Array }))])
+        pipe: rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [f.layout, own], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }] })
+    }
+}
+/// The way down at `t` seconds of `long`: height, metres back along the ground, and exposure. Height and distance shrink by a share of themselves,
+/// so that the fall looks as fast at 300 km as at 2; that share grows smaller towards the end.
+fn fall(t: f64, long: f64) -> (f64, f64, f64) needs { rhi.Plat } {
+    let slow = 0.13
+    let u = ((long - t) + (slow - 1.0) * (long * long - t * t) / (2.0 * long)) / (long * (1.0 + slow) * 0.5)
+    let (h0, h1) = (number("HIGH", 350000.0), number("LOW", 1150.0))
+    let (z0, z1) = (number("FAR", 3000000.0), number("NEAR", 9000.0))
+    (h1 * std.f64.exp(std.f64.ln(h0 / h1) * u), z1 * std.f64.exp(std.f64.ln(z0 / z1) * u), std.f64.exp(number("EXPOSE", 0.0) * u))
+}
+/// Films the fall until the shot is done.
+fn film_dawn() -> u8 needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    let a = app.App.open("Bones dawn", 1280, 720)
+    let f = gfx.Frame.new()
+    let air = sky.Sky.new(mut f, sky.SkyDesc {})
+    let crew = film.Film.open(mut a, mut f)
+    let hills = try { terrain.build(terrain.Recipe.parse(HILLS)?)?.heights } catch { terrain.Bad { why } => {
+        app.log(why)
+        return 1
+    } }
+    let d = Dawn.new(f, planet_of(), air, hills)
+    let long = number("LONG", 7.8)
+    let (height, side) = (number("SUN", 9.0) * 0.017453292519943295, number("SIDE", 24.0) * 0.017453292519943295)
+    let sun = v3((side.sin() * height.cos()).to_f32(), height.sin().to_f32(), -(side.cos() * height.cos()).to_f32())
+    let (rise, wide) = (number("RISE", 9.0) * 0.017453292519943295, number("FOV", 46.0) * 0.017453292519943295)
+    let (step, was) = (0.0f64, 0.0f64)
+    while !a.quit {
+        if !a.begin() { continue }
+        crew.begin(mut a)
+        let (h, z, bright) = fall(std.f64.max(crew.t.to_f64(), 0.0), long)
+        // Half way the sun stands highest over the horizon: look up a little.
+        let rise = rise - 0.07 * std.f64.sin(std.f64.PI * std.f64.clamp(std.f64.ln(h / 1150.0) / 5.72, 0.0, 1.0)).max(0.0)
+        let at = Dawn.point(d.frame, 0.0, z, h)
+        let r = globe.Shape.BALL.equator
+        // The horizon stays at one height in the picture, however far down it lies.
+        let (s, c) = std.f64.sin_cos(-std.f64.acos(r / (r + h)) - rise)
+        let up = at.unit()
+        let (sz, cz) = std.f64.sin_cos(z / r)
+        let ahead = d.frame.up.scale(sz).sub(d.frame.south.scale(cz))
+        let look = ahead.scale(c).add(up.scale(s))
+        let head = up.scale(c).sub(ahead.scale(s))
+        let eye = d.frame.into(at).small()
+        let away = std.f32.max(eye.length(), 1000.0)
+        let cam = crew.camera(mut f, a, gfx.Camera { eye, target: eye.add(d.frame.turn_in(look).small().scale(away)), up: d.frame.turn_in(head).small(), near: 1.0, fov: wide.to_f32() })
+        let sky_ = air.prepare(a.w, a.h, sky.View { time: a.time, eye: v3(0.0, 1000.0, 0.0), heavens: sky.Heavens.towards(sun), weather: sky.Weather.CLEAR })
+        f.post = gfx.Post { auto_exposure: 0.0, highlights: 0.85, shadows: 0.9, ao: 0.0, ..gfx.Post {} }
+        let (share, new) = crew.between()
+        if !new { step = share.to_f64() - was }
+        was = share.to_f64()
+        let (h2, z2, _) = fall(std.f64.max(crew.t.to_f64(), 0.0) + step / 60.0, long)
+        let way = d.frame.into(Dawn.point(d.frame, 0.0, z2, h2)).small().sub(eye)
+        let env = crew.look(mut f, gfx.Environment { exposure: 1.0, ..sky_ })
+        // What moves is the whole picture, and the subframes hold that.
+        f.post.motion_blur = 0.0
+        f.begin(a.w, a.h, a.time, gfx.Camera { eye: v3(0.0, 1000.0, 0.0), target: v3(0.0, 1000.0, -1.0), near: 1.0, fov: wide.to_f32() }, env, [])
+        let front = cam.target.sub(cam.eye).normalize_or_zero()
+        let right = front.cross(cam.up).normalize_or_zero()
+        let top = right.cross(front)
+        let tall = (cam.fov * 0.5).tan()
+        let across = tall * a.w.to_f32() / a.h.to_f32()
+        let u: Vec<f32> = []
+        for (v, w) in [(cam.eye, h.to_f32()), (front, a.time.to_f32()), (right.scale(across), 0.0f32), (top.scale(tall), 2.0 * tall / a.h.to_f32()), (sun, 0.0f32), (v3(7.6, 7.2, 6.9), bright.to_f32())] { for x in [v.x, v.y, v.z, w] { u.push(x) } }
+        for x in [DAWN_SIDE.to_f32(), DAWN_MAPS.to_f32(), DAWN_HALF.to_f32(), DAWN_BACK.to_f32(), number("COVER", 0.42).to_f32(), 1500.0f32, 2300.0f32, number("HAZE", 1.5).to_f32(), way.x, way.y, way.z, (h2 - h).to_f32()] { u.push(x) }
+        rhi.write_f32(d.uni, 0, u)
+        let c_ = rhi.Cmd.new()
+        for k in f.shadows() {
+            f.begin_shadow(mut c_, k)
+            c_.end()
+        }
+        air.compute(f, mut c_)
+        f.begin_opaque(mut c_)
+        c_.pipeline(d.pipe)
+        c_.group(1, d.group)
+        c_.draw(3, 1)
+        c_.end()
+        f.begin_late(mut c_)
+        c_.end()
+        f.finish(mut c_)
+        let _ = c_.submit()
+        crew.end(mut a)
+        a.end()
+    }
+    0
+}

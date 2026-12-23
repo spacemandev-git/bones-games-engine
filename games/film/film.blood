@@ -9,7 +9,7 @@
 ///
 /// A game that moves in ticks shows one tick through a whole exposure, so what moves would stay sharp while the camera blurs.
 /// With `let (t, fresh) = film.between()` and `if film.on { batch.between(t, fresh) }`, the same for `cloth.Drape`, and
-/// `fx.look_back((1.0 - t) / 30.0)`, all three before their `upload`, it moves within the exposure too. `film.ticks()` says
+/// `fx.look_back(film.back())`, all three before their `upload`, it moves within the exposure too. `film.ticks()` says
 /// how many ticks are due, all of them in the first subframe. `film.ride(place)`, before `view`, tells what `follow` keys follow.
 ///
 /// `FILM` is a text file, one setting a line, or its text. In a browser the pictures stay on the page: `tools/film-web.mjs` takes them.
@@ -18,7 +18,7 @@
 /// film: subframes, shutter, size of the scene as a multiple of the picture (1..2), and texels of the sun's shadow maps. `FILM_STILL=2` makes only
 /// the picture 2 seconds into the film. Settings:
 ///
-///     fps 30 · sub 8 · shutter 0.5     pictures averaged into a frame, and the share of the frame the shutter is open
+///     fps 60 · sub 8 · shutter 0.5     pictures averaged into a frame, and the share of the frame the shutter is open
 ///     from 4 · seconds 5               the film starts after so many seconds of play and lasts so long
 ///     cam T  EYE  TARGET  FOV [ROLL]   keys of the camera; time from the start of the film, metres, degrees
 ///     orbit T  YAW PITCH AWAY  UP FOV  the same, around whatever the demo looks at
@@ -28,13 +28,15 @@
 ///     aim T X Z                        from then on `forward` leads to that place, in demos that ask `film.aim`
 ///     calm 0.4                         travels only this share of the path, around its middle, so that much slower
 ///     shake METRES HERTZ · lens APERTURE FOCUS (0 focuses on the target)
-///     sky NAME · sun HEIGHT BEARING · clouds T0 · cloud X Y Z W H D SHAPE · set FIELD VALUE
+///     sky NAME · sun HEIGHT BEARING · moon HEIGHT BEARING · stars TIMES · clouds T0 · cloud X Y Z W H D SHAPE · set FIELD VALUE
+///     roll 0.3                         the picture is taken so much of its height lower, and what it leaves out above comes back below it: there a demo
+///                                      may draw something of its own under the picture
 ///     lift R G B · gamma R G B · gain R G B: the darks, middles and brights of the finished picture, see `gfx.Post`
 namespace film
 
 /// Averages screens in linear light, then writes them with 16 bits and a little noise against banding.
 const DEVELOP: str = """
-struct U { w: u32, h: u32, row: u32, n: u32 }
+struct U { w: u32, h: u32, row: u32, n: u32, roll: vec4u }
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var<storage, read_write> raw: array<u32>;
 @group(0) @binding(2) var<storage, read_write> sum: array<f32>;
@@ -44,7 +46,7 @@ fn dis(c: vec3f) -> vec3f { return select(1.055 * pow(c, vec3f(1.0 / 2.4)) - 0.0
 fn hash(p: vec2u) -> f32 { var h = p.x * 374761393u + p.y * 668265263u + u.n * 2246822519u; h = (h ^ (h >> 13u)) * 1274126177u; return f32(h ^ (h >> 16u)) / 4294967296.0; }
 @compute @workgroup_size(8, 8) fn expose(@builtin(global_invocation_id) g: vec3u) {
   if (g.x >= u.w || g.y >= u.h) { return; }
-  let v = unpack4x8unorm(raw[g.y * u.row + g.x]); let c = lin(v.zyx); let i = (g.y * u.w + g.x) * 3u;
+  let v = unpack4x8unorm(raw[(g.y + u.roll.x) % u.h * u.row + g.x]); let c = lin(v.zyx); let i = (g.y * u.w + g.x) * 3u;
   sum[i] += c.x; sum[i + 1u] += c.y; sum[i + 2u] += c.z;
 }
 @compute @workgroup_size(8, 8) fn develop(@builtin(global_invocation_id) g: vec3u) {
@@ -65,7 +67,9 @@ pub struct Film {
     /// Seconds since the film started; below 0 while the scene warms up.
     pub t: f32 = 0.0
     out: str = ""
-    fps: f64 = 30.0
+    /// Share of the height by which the picture moves up; what leaves above stands below.
+    pub roll: f32 = 0.0
+    fps: f64 = 60.0
     sub: u32 = 8
     shutter: f64 = 0.5
     from: f64 = 1.0
@@ -89,6 +93,9 @@ pub struct Film {
     sun: f32 = 20.0
     sun_set: bool = false
     bearing: f32 = 200.0
+    /// Direction of the moon; opposite the sun without it.
+    moon: Option<math.Vec3> = .None
+    stars: f32 = 1.0
     clouds: f64 = 0.0
     placed: Vec<sky.PlacedCloud> = []
     /// None or one.
@@ -141,6 +148,7 @@ fn Film.read(mut s: Film, text: str) needs { rhi.Plat } {
             "aim" => { s.aims.push((v[0], v[1], v[2])) }
             "press" | "let" => { if f.len() > 2 { s.holds.push((v[0], f[2].clone(), f[0] == "press")) } }
             "calm" => { s.calm = v[0] }
+            "roll" => { s.roll = v[0].clamp(0.0, 1.0) }
             "shake" => {
                 s.shake = v[0]
                 s.shake_hz = v[1]
@@ -150,6 +158,11 @@ fn Film.read(mut s: Film, text: str) needs { rhi.Plat } {
                 s.focus = v[1]
             }
             "sky" => { s.weather = f[1].clone() }
+            "moon" => {
+                let (h, b) = (v[0] / 57.29578, v[1] / 57.29578)
+                s.moon = .Some(math.Vec3.new(h.cos() * b.sin(), h.sin(), -(h.cos() * b.cos())))
+            }
+            "stars" => { s.stars = v[0] }
             "sun" => {
                 s.sun = v[0]
                 s.sun_set = true
@@ -175,7 +188,7 @@ pub fn Film.open(mut a: app.App, mut f: gfx.Frame) -> Film needs { rhi.Host, rhi
             f.set_lamp_size(std.num.max(num(n).to_u32() / 4, 512u32))
         }
     }
-    if s.on && s.weather != "" { s.dome.push(sky.Sky.new(mut f, sky.SkyDesc {})) }
+    if s.on && s.weather != "" { s.dome.push(sky.Sky.new(mut f, sky.SkyDesc { star_light: s.stars })) }
     s
 }
 /// For demos without a `gfx.Frame`: no camera, no sky.
@@ -227,6 +240,8 @@ pub fn Film.between(s: Film) -> (f32, bool) {
     if s.warm > 0 { return (1.0, true) }
     ((s.k.to_f64() / s.sub.to_f64() * s.shutter).to_f32(), s.k == 0)
 }
+/// The same as seconds before the last tick, for `Vfx.look_back`.
+pub fn Film.back(s: Film) -> f32 { (1.0 - s.between().0) / s.fps.to_f32() }
 /// Ticks of 1/60 s due now: one in each step of the warm-up, then a film frame's worth in its first subframe.
 pub fn Film.ticks(s: Film) -> u32 {
     if s.warm > 0 { return 1 }
@@ -380,8 +395,10 @@ pub fn Film.light(mut s: Film, mut f: gfx.Frame, a: app.App, eye: math.Vec3, env
             "lightning" => { w.lightning = x.1 }
             _ => {}
         } }
+        let place = sky.Heavens.angles(s.sun, s.bearing)
+        if s.moon is .Some(m) { place.moon = m }
         s.dome[0].placed = s.placed.clone()
-        let got = s.dome[0].prepare(a.w, a.h, sky.View { time: a.time + s.clouds, eye, heavens: sky.Heavens.angles(s.sun, s.bearing), weather: w })
+        let got = s.dome[0].prepare(a.w, a.h, sky.View { time: a.time + s.clouds, eye, heavens: place, weather: w })
         e = gfx.Environment { shadow_distance: env.shadow_distance, wind: env.wind, gust: env.gust, wetness: env.wetness, exposure: got.exposure * env.exposure, ..got }
     }
     s.look(mut f, e)
@@ -451,7 +468,7 @@ pub fn Film.end(mut s: Film, mut a: app.App) needs { rhi.Host, rhi.Plat } {
     let bytes = (w * h * 4).to_u64()
     if s.uni.id == 0 {
         let storage = rhi.BUF_STORAGE | rhi.BUF_COPY_DST | rhi.BUF_COPY_SRC
-        s.uni = rhi.buffer(16, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+        s.uni = rhi.buffer(32, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
         s.raw = rhi.buffer((row * h).to_u64(), storage)
         s.sum = rhi.buffer(bytes * 3, storage)
         s.fine = rhi.buffer(bytes * 2, storage)
@@ -461,7 +478,7 @@ pub fn Film.end(mut s: Film, mut a: app.App) needs { rhi.Host, rhi.Plat } {
         s.develop = rhi.compute(sh, "develop", [l])
         s.group = rhi.group(l, [rhi.Bind.buffer(0, s.uni), rhi.Bind.buffer(1, s.raw), rhi.Bind.buffer(2, s.sum), rhi.Bind.buffer(3, s.fine)])
     }
-    rhi.write_u32(s.uni, 0, [w, h, row / 4, s.sub + s.frame * 256])
+    rhi.write_u32(s.uni, 0, [w, h, row / 4, s.sub + s.frame * 256, (s.roll * h.to_f32()).round().to_u32(), 0, 0, 0])
     let last = s.k + 1 >= s.sub
     let c = rhi.Cmd.new()
     c.copy_to_buffer(rhi.SCREEN, rhi.Region { w, h }, s.raw, 0, row)

@@ -79,6 +79,15 @@ struct Game {
     shot: Option<Vec<f32>> = Option.None
     cost: f64 = 0.0
     crew: film.Film = film.Film {}
+    /// Grafts, the game's mods, and what they made: see grafts.blood.
+    shelf: graft.Shelf
+    grafts: graft.Grafts = graft.Grafts {}
+    magic: Magic = Magic {}
+    /// The page of switches, once it is needed, whether it is open, and how far it has come in.
+    switches: Vec<ui.Ui> = []
+    mods_open: bool = false
+    mods_way: f32 = 0.0
+    agent: agent.Agent
 }
 
 fn numbers(t: str) -> Vec<f32> { [(std.num.parse_f64(p) catch { std.Malformed { .. } => 0.0 }).to_f32() for p in t.split(",")] }
@@ -90,7 +99,7 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     let p = Paint.new(mut f)
     let w = World.new()
     let start = v3(-15.0, 0.0, 19.2)
-    let g = Game { app: a, frame: f, paint: p, world: w, hours: hours(), hero: Hero { pos: start, safe: start, yaw: 0.25, pose: Pose.new() }, canvas: ui.Canvas.new(), painter: ui.Painter.new(), pad: ui.Pad.new(), sound: Sound.new(), rnd: Rand { s: 5 } }
+    let g = Game { app: a, agent: agent.Agent.open(), frame: f, paint: p, world: w, hours: hours(), hero: Hero { pos: start, safe: start, yaw: 0.25, pose: Pose.new() }, canvas: ui.Canvas.new(), painter: ui.Painter.new(), pad: ui.Pad.new(), sound: Sound.new(), rnd: Rand { s: 5 }, shelf: graft.Shelf.new<isles.World.Ask>("show_isle", if rhi.Plat.is_web() != 0 || app.env("BONES_ASSETS").is_some() { "" } else { "games/show_isle/assets/" }) }
     g.hero.pos.y = g.world.isles[VILLAGE].height(start.x, start.z)
     g.hero.safe = g.hero.pos
     if app.env("HOUR") is .Some(t) {
@@ -128,11 +137,31 @@ fn Game.ring(mut g: Game, i: u64) needs { rhi.Plat } {
         g.tell(["The village wakes to its bell.", "The orchard hums.", "The falls answer.", "The far light is awake."][std.num.min(i, 3)].clone())
     }
     g.sound.bell(b.at, i)
+    g.grafts.post(isles.Event.Rang { at: b.at })
     if first && g.rung == 4 {
         g.feast = 0.0
         g.until = 0.70
         g.tell("All bells ring. Look up.")
     }
+}
+
+/// Another beginning for each number: the hour, the island and the place on it, and how far the camera stays behind.
+fn Game.vary(mut g: Game, v: u64) {
+    g.hour = g.agent.vary("hour", agent.chance(v, "hour"))
+    g.frozen = false
+    let i = std.num.min(g.agent.vary("island", agent.choose(v, "island", 4).to_f32()).to_u64(), FAR)
+    let (r, a) = (g.world.isles[i].r * g.agent.vary("out", agent.between(v, "out", 0.2, 0.7)), agent.between(v, "side", 0.0, 2.0 * PI))
+    let (x, z) = (g.world.isles[i].x + a.sin() * r, g.world.isles[i].z + a.cos() * r)
+    g.hero.pos = v3(x, g.world.isles[i].height(x, z), z)
+    g.hero.safe = g.hero.pos
+    // Towards the middle of the island, more or less, where there is something to see.
+    g.hero.yaw = a + agent.between(v, "turn", -0.7, 0.7)
+    g.yaw = g.hero.yaw
+    g.near = agent.between(v, "far", 5.0, 11.0)
+    g.played = 0.0
+    g.blend = 1.0
+    g.agent.varied("hour", if g.hour < DUSK { "day" } else { "night" })
+    g.agent.varied("island", ["village", "orchard", "falls", "far"][i])
 }
 
 struct Wish { x: f32, z: f32, jump: bool = false, hold: bool = false, use_: bool = false, any: bool = false }
@@ -457,6 +486,7 @@ fn Game.film(mut g: Game, w: Wish) {
 
 pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     if !g.app.begin() { return }
+    if !g.agent.begin(mut g.app) { return }
     let began = rhi.Plat.now_ms()
     let dt = g.app.dt
     let building = g.world.build(mut g.paint)
@@ -465,6 +495,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     // Without a window there is no reason to spread the work.
     while building && g.app.headless { building = g.world.build(mut g.paint) }
     if !building && g.born == 0.0 { g.app.time = 0.0 }
+    if building { g.agent.loading(mut g.app) } else if g.agent.variant() is .Some(v) { g.vary(v) }
     if !building {
         g.crew.begin(mut g.app)
         dt = g.app.dt
@@ -480,6 +511,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
         g.move_hero(w)
         g.film(w)
         g.live(w)
+        g.graft()
     }
     g.sound.tick(g.eye, g.look, dt, building)
     if g.until >= 0.0 {
@@ -488,16 +520,24 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
         g.hour = (g.hour + go).rem_euclid(1.0)
         if left < 0.002 { g.until = -1.0 }
     } else if !g.frozen { g.hour = (g.hour + dt / DAY_LENGTH).rem_euclid(1.0) }
-    let m = mood(g.hours, g.hour, g.app.time.to_f32())
+    let m = mood(g.hours, g.magic.hour(g.hour, g.between()), g.app.time.to_f32())
+    let snow = mixf(g.magic.snow_was, g.magic.snow, g.between())
+    let aurora = mixf(g.magic.aurora_was, g.magic.aurora, g.between())
+    m.shine(aurora)
     g.paint.clear()
-    if !building { g.stage(m) }
-    g.send(m)
+    if !building {
+        g.stage(m, snow)
+        g.stage_grafts()
+    }
+    g.send(m, snow, aurora)
     if g.shot is .Some(c) {
         g.eye = v3(c[0], c[1], c[2])
         g.look = v3(c[3], c[4], c[5])
     }
     let tall = g.app.w < g.app.h
-    let cam = gfx.Camera { eye: g.eye, target: g.look, fov: if tall { 1.15 } else { 0.86 }, near: 0.15 }
+    let cam = g.agent.view(gfx.Camera { eye: g.eye, target: g.look, fov: if tall { 1.15 } else { 0.86 }, near: 0.15 })
+    g.agent.player(g.hero.pos, g.yaw)
+    for (name, key) in [("left", app.KEY_A), ("right", app.KEY_D), ("forward", app.KEY_W), ("back", app.KEY_S), ("jump", app.KEY_SPACE)] { g.agent.control(name, key) }
     let env = gfx.Environment { sun_dir: m.dir, sun_color: v3(1.0e-5, 1.0e-5, 1.0e-5), shadow_distance: 125.0, exposure: 1.0 }
     if g.crew.on {
         g.crew.ride_now(g.hero.pos)
@@ -517,10 +557,11 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     c.end()
     g.frame.skip_late(mut c)
     g.frame.finish(mut c)
-    if !g.crew.on || building {
+    if (!g.crew.on && !g.agent.recording()) || building {
         g.signs(m, building)
         g.painter.draw(mut g.canvas, mut c, .None)
     } else if (app.env("HUD") ?? "") == "1" { g.panel(mut c) }
+    if !building { g.mods(mut c) }
     let _ = c.submit()
     if !building { g.crew.end(mut g.app) }
     g.cost = g.cost * 0.95 + (rhi.Plat.now_ms() - began) * 0.05
@@ -528,7 +569,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
 }
 
 /// The day's colours, the rings of the bells and the nearest lamps.
-fn Game.send(mut g: Game, m: Mood) needs { rhi.Host } {
+fn Game.send(mut g: Game, m: Mood, snow: f32, aurora: f32) needs { rhi.Host } {
     let f = [x for x in m.floats]
     for v in [g.hero.pos.x, g.hero.pos.y, g.hero.pos.z, 0.0] { f.push(v) }
     for i in 0u64..8 {
@@ -545,9 +586,10 @@ fn Game.send(mut g: Game, m: Mood) needs { rhi.Host } {
         n += 1
     } }
     while f.len() < 280 { f.push(0.0) }
-    f.push(std.f32.from_bits(n))
+    for v in [std.f32.from_bits(n), 0.0, 0.0, 0.0, snow, aurora] { f.push(v) }
     while f.len() < DAY_FLOATS { f.push(0.0) }
     g.paint.eye = g.eye
+    g.paint.snow = snow
     g.paint.upload(f)
     g.paint.settled = g.born > 0.5
 }
@@ -571,6 +613,7 @@ fn Game.live(mut g: Game, w: Wish) needs { rhi.Plat } {
             g.world.seeds[i].got = 0.0
             g.got += 1
             g.sound.seed(g.got)
+            g.grafts.post(isles.Event.Found { at: s.at, count: g.got })
             if g.got.to_u64() == g.world.seeds.len() { g.tell("Every light seed found. The night will be bright.") }
         } else if s.got >= 0.0 { g.world.seeds[i].got += dt }
     }
@@ -767,7 +810,7 @@ fn Game.act(mut g: Game, i: u64, t0: f32, dt: f32) {
 }
 
 /// Puts everything that moves into this frame's picture.
-fn Game.stage(mut g: Game, m: Mood) {
+fn Game.stage(mut g: Game, m: Mood, snow: f32) {
     let t = g.app.time.to_f32()
     let one = v3(1.0, 1.0, 1.0)
     let night = m.lamps
@@ -842,8 +885,9 @@ fn Game.stage(mut g: Game, m: Mood) {
         let shape = if p.size < 0.066 { m.mul(math.Mat4.from_scale(v3(0.35, 7.0, 0.35))) } else { m }
         g.paint.put_as(g.world.puff, shape, -1.0, 0.0, p.tint, 0.22 * (1.0 - night * 0.85))
     }
-    // Petals and leaves on the wind over the village.
-    for k in 0..90 {
+    // Petals and leaves on the wind over the village, until snow falls there.
+    let petals: u32 = if snow > 12.0 { 0 } else { 90 }
+    for k in 0..petals {
         let e = k.to_f32()
         let along = (t * (0.9 + 0.5 * (e * 0.37).fract()) + e * 7.7).rem_euclid(56.0) - 28.0
         let p = v3(along, 0.0, (e * 13.7).rem_euclid(50.0) - 25.0 + 1.5 * (t * 0.7 + e).sin())
@@ -930,7 +974,7 @@ fn Game.signs(mut g: Game, m: Mood, building: bool) {
     if building || g.born < 0.2 { return }
     if g.played < 0.0 {
         let k = smooth(0.8, 2.2, g.born)
-        let text = if g.touch { "Touch to play" } else { "W A S D to run     Space to jump, hold to glide     T for the next hour" }
+        let text = if g.touch { "Touch to play" } else { "W A S D to run     Space to jump, hold to glide     T for the next hour     Tab for mods" }
         g.hint(text, k, u)
         return
     }

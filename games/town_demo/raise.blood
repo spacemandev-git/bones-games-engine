@@ -1,0 +1,351 @@
+namespace town_demo
+
+/// `RAISE="0 0.7 2.35 1.8"` builds the village in front of the lens, for films: its roads lay themselves from the first of
+/// these seconds of the film to the second, away from the camera; then its houses rise one by one, the far ones first, the
+/// last in place at the third. A chapel arrives at the fourth. A fifth number is how many seconds its clouds run behind.
+/// From the third second on this is the plain demo.
+///
+/// Nothing is made for the film but the order: the town, its pieces, land and renderer are the demo's own. A `town.View`
+/// draws pieces where the town has them, and shows what stands inside a building only while its door is open. So `cast` is
+/// a town with a building for every height that a house passes on its way up, all of it inside, and opens one door each.
+struct Raise {
+    g: Game
+    end: f32
+    late: f64
+    cast: town.View
+    open: Vec<f32>
+    risers: Vec<Riser>
+    /// Trees and fields, which were there before the village.
+    wild: town.View
+    /// Houses once more, for the wide shadows, which leave out what is inside.
+    dark: gfx.Batch
+    /// Colours of the land with and without roads, when each place changes, and the mesh between the two.
+    bare: Vec<f32>
+    worn: Vec<f32>
+    when: Vec<f32>
+    soil: geo.Model
+    painted: bool = false
+}
+/// Something that comes up: the door of each of its steps, `rate` of them a second.
+struct Riser { doors: Vec<u32> = [], steps: u32, start: f32, rate: f32, house: bool = false, base: f32 = 0.0, high: f32 = 0.0, parts: Vec<(u32, math.Mat4)> = [] }
+/// A piece on its way into the cast.
+@derive(Copy) struct Piece { model: u32, at: math.Mat4, tint: math.Vec3 }
+
+const HOUSE_TIME: f32 = 0.52
+/// Heights a second. The shutter is open for half a frame, which gives four of them.
+const HOUSE_RATE: f32 = 480.0
+const STONES_TIME: f32 = 0.2
+const BANDS: u32 = 80
+
+fn flat_to(a: math.Vec3, b: math.Vec3) -> f32 { ((a.x - b.x) * (a.x - b.x) + (a.z - b.z) * (a.z - b.z)).sqrt() }
+/// Up from below the ground with a little too much, then a short settling: how far, and how tall.
+fn rise(u: f32, base: f32, high: f32) -> math.Mat4 {
+    let v = (u - 1.0).min(0.0)
+    let up = 1.0 + 1.35 * v * v * v + 0.35 * v * v
+    let tall = 1.0 + 0.05 * (u * std.f32.TAU * 0.95).sin() * std.f32.smoothstep(0.35, 0.6, u) * (1.0 - u)
+    math.Mat4.from_translation(v3(0.0, base - high * (1.0 - up), 0.0)).mul(math.Mat4.from_scale(v3(1.0, tall, 1.0))).mul(math.Mat4.from_translation(v3(0.0, -base, 0.0)))
+}
+/// Adds what one door shows.
+fn show(mut t: town.Town, pieces: [Piece], m: math.Mat4, at: math.Vec3, eye: math.Vec3, none: u32) {
+    let home = t.buildings
+    for p in pieces { t.placed.push(town.Placed { model: p.model, at: m.mul(p.at), tint: p.tint, building: home.to_i32(), inside: true }) }
+    t.rooms.push(town.Room { name: "", kind: "", building: home, centre: at, half: math.Vec3.ONE })
+    t.doors.push(town.Door { hinge: at, yaw: std.f32.atan2(eye.x - at.x, eye.z - at.z), swing: 1.0, width: 1.0, height: 1.0, model: none, tint: math.Vec3.ONE, inside: home.to_i32(), outside: -1 })
+    t.buildings += 1
+}
+/// The number in `to` of a model of `from`, copied when it is first asked for.
+fn copy_model(mut to: town.Town, from: town.Town, i: u32, mut known: Vec<i32>) -> u32 {
+    let k = i.to_u64()
+    if known[k] < 0 {
+        known[k] = to.models.len().to_i32()
+        to.models.push(from.models[k].clone())
+        to.looks.push(from.looks[k].clone())
+    }
+    known[k].to_u32()
+}
+/// Dark sheets behind the panes of a model. Windows of a house one stands outside of are drawn dark, those of the cast clear.
+fn behind_panes(m: geo.Model) -> geo.Mesh {
+    let out = geo.Mesh { material: town.EARTH }
+    for g in m.meshes {
+        if g.material != town.GLASS { continue }
+        for t in 0..g.triangle_count() {
+            for k in 0..3u64 { copy_vertex(mut out, g, g.idx[t * 3 + k].to_u64(), 0.012, .Some(v3(0.012, 0.012, 0.013))) }
+        }
+    }
+    out
+}
+/// Copies a vertex, `back` metres behind its face, and joins it to the last triangle.
+fn copy_vertex(mut m: geo.Mesh, g: geo.Mesh, i: u64, back: f32, tone: Option<math.Vec3>) {
+    let (n, k) = (g.normal_at(i), m.vertex_count().to_u32())
+    let p = g.at(i).sub(n.scale(back))
+    for f in [p.x, p.y, p.z] { m.pos.push(f) }
+    for f in [n.x, n.y, n.z] { m.nrm.push(f) }
+    for f in [g.uv[i * 2], g.uv[i * 2 + 1]] { m.uv.push(f) }
+    let c = tone ?? v3(g.color[i * 4], g.color[i * 4 + 1], g.color[i * 4 + 2])
+    for f in [c.x, c.y, c.z, 1.0] { m.color.push(f) }
+    m.idx.push(k)
+}
+/// Metres from the edge of the nearest road, bridge or square; below 0 on it.
+fn off_road(t: town.Town, p: math.Vec3) -> f32 {
+    let d: f32 = 1.0e9
+    for r in t.roads { for i in 0..r.points.len() - 1 {
+        let (a, b) = (r.points[i], r.points[i + 1])
+        let (ex, ez) = (b.x - a.x, b.z - a.z)
+        let u = (((p.x - a.x) * ex + (p.z - a.z) * ez) / (ex * ex + ez * ez).max(0.0001)).clamp(0.0, 1.0)
+        d = d.min(flat_to(p, v3(a.x + ex * u, 0.0, a.z + ez * u)) - r.width * 0.5)
+    } }
+    for q in t.places { if q.kind == "square" { d = d.min(flat_to(p, q.pos) - q.radius * 1.42) } }
+    d
+}
+/// The box closest to a place, seen from above, and how far away it is.
+fn nearest(boxes: [(math.Vec3, math.Vec3)], p: math.Vec3) -> (u64, f32) {
+    let (best, d): (u64, f32) = (0, 1.0e9)
+    for b in 0..boxes.len() {
+        let e = flat_to(p, p.max(boxes[b].0).min(boxes[b].1))
+        if e < d {
+            d = e
+            best = b
+        }
+    }
+    (best, d)
+}
+fn open_raise() -> Raise needs { rhi.Host, rhi.Plat } {
+    let g = init()
+    let q = [try { std.num.parse_f64(s)?.to_f32() } catch { std.Malformed { .. } => 0.0f32 } for s in (app.env("RAISE") ?? "").split(" ")]
+    while q.len() < 5 { q.push([0.0f32, 0.7, 2.35, 1.8, 0.0][q.len()]) }
+    let eye = point("RAISE_EYE", v3(-50.0, 13.0, 48.0))
+    let (cast, wild) = (town.Town {}, town.Town {})
+    let risers: Vec<Riser> = []
+    let dark = gfx.Batch.new(g.frame)
+    let t = g.worlds[0].town
+    let none = cast.add_model(geo.Model { materials: town.materials() })
+    let (known, seen): (Vec<i32>, Vec<i32>) = (Vec.filled(t.models.len(), -1), Vec.filled(t.models.len(), -1))
+    let (panes, solid): (Vec<i32>, Vec<i32>) = (Vec.filled(t.models.len(), -1), Vec.filled(t.models.len(), -1))
+
+    // Which house a thing belongs to: its own, or the nearest for what stands around.
+    let n = t.buildings.to_u64()
+    let boxes: Vec<(math.Vec3, math.Vec3)> = [(v3(1.0e9, 1.0e9, 1.0e9), v3(-1.0e9, -1.0e9, -1.0e9)) for _i in 0..n]
+    for p in t.placed {
+        if p.building < 0 || p.inside { continue }
+        let b = p.building.to_u64()
+        for m in t.models[p.model.to_u64()].meshes {
+            let e = m.bounds()
+            for k in 0..8u32 {
+                let c = p.at.transform_point3(v3(if k & 1 != 0 { e.max.x } else { e.min.x }, if k & 2 != 0 { e.max.y } else { e.min.y }, if k & 4 != 0 { e.max.z } else { e.min.z }))
+                boxes[b] = (boxes[b].0.min(c), boxes[b].1.max(c))
+            }
+        }
+    }
+    let own: Vec<Vec<Piece>> = [[] for _i in 0..n]
+    let parts: Vec<Vec<(u32, math.Mat4)>> = [[] for _i in 0..n]
+    let (first, last): (f32, f32) = (1.0e9, 0.0)
+    for r in t.roads { for p in r.points {
+        first = first.min(flat_to(p, eye) - 3.0)
+        last = last.max(flat_to(p, eye) + 3.0)
+    } }
+    let stones: Vec<Vec<geo.Mesh>> = [[] for _i in 0..BANDS]
+    let crops: Vec<geo.Mesh> = []
+    let steps: Vec<Vec<geo.Mesh>> = [[] for _i in 0..n]
+    for p in t.placed {
+        if p.inside { continue }
+        let at = p.at.w_axis.truncate()
+        let i = p.model.to_u64()
+        let name = t.models[i].name
+        if name.starts_with("streets of") {
+            for m in t.models[i].meshes {
+                let row: Vec<geo.Mesh> = [geo.Mesh { material: m.material } for _k in 0..BANDS]
+                let step: Vec<geo.Mesh> = [geo.Mesh { material: m.material } for _k in 0..n]
+                let crop = geo.Mesh { material: m.material }
+                for k in 0..m.triangle_count() {
+                    let c = m.at(m.idx[k * 3].to_u64()).add(m.at(m.idx[k * 3 + 1].to_u64())).add(m.at(m.idx[k * 3 + 2].to_u64())).scale(1.0 / 3.0)
+                    let off = off_road(t, c)
+                    let (b, d) = nearest(boxes, c)
+                    for v in 0..3u64 {
+                        let j = m.idx[k * 3 + v].to_u64()
+                        if off < 0.25 || (off < 1.3 && d > 1.5) { copy_vertex(mut row[(((flat_to(c, eye) - first) / (last - first)).clamp(0.0, 0.999) * BANDS.to_f32()).to_u64()], m, j, 0.0, .None) } else if d < 3.0 { copy_vertex(mut step[b], m, j, 0.0, .None) } else { copy_vertex(mut crop, m, j, 0.0, .None) }
+                    }
+                }
+                let k: u64 = 0
+                for r in move row {
+                    if r.idx.len() > 0 { stones[k].push(r) }
+                    k += 1
+                }
+                k = 0
+                for r in move step {
+                    if r.idx.len() > 0 { steps[k].push(r) }
+                    k += 1
+                }
+                if crop.idx.len() > 0 { crops.push(crop) }
+            }
+            continue
+        }
+        let (b, d) = if p.building >= 0 { (p.building.to_u64(), 0.0f32) } else { nearest(boxes, at) }
+        if p.building < 0 && !name.contains("lamp") && d > (if name == "tree" || name == "bush" { 3.0f32 } else { 14.0f32 }) {
+            wild.placed.push(town.Placed { model: copy_model(mut wild, t, p.model, mut seen), at: p.at, tint: p.tint })
+            continue
+        }
+        put(mut cast, mut dark, mut own[b], mut parts[b], t, p.model, p.at, p.tint, mut known, mut panes, mut solid)
+    }
+    for d in t.doors { if d.outside < 0 { let b = t.rooms[d.inside.to_u64()].building.to_u64(); put(mut cast, mut dark, mut own[b], mut parts[b], t, d.model, d.at(0.0), d.tint, mut known, mut panes, mut solid) } }
+    let m = geo.Model { meshes: move crops, materials: town.materials() }
+    if m.meshes.len() > 0 { wild.placed.push(town.Placed { model: wild.add_model(move m), at: math.Mat4.IDENTITY }) }
+    let b: u64 = 0
+    for s in move steps {
+        if s.len() > 0 { own[b].push(Piece { model: cast.add_model(geo.Model { meshes: s, materials: town.materials() }), at: math.Mat4.IDENTITY, tint: math.Vec3.ONE }) }
+        b += 1
+    }
+
+    // Roads: a wave of stones that runs away from the camera.
+    let k: u64 = 0
+    for s in move stones {
+        // Well ahead of the camera all the way: a door shows its building only to those in front of it.
+        let mid = eye.scale(0.4)
+        if s.len() > 0 {
+            let id = cast.add_model(geo.Model { meshes: s, materials: town.materials() })
+            let count = (STONES_TIME * 60.0).round().to_u32()
+            risers.push(Riser { doors: [cast.doors.len().to_u32() + j for j in 0..count], steps: count, start: q[0] + (q[1] - q[0]) * k.to_f32() / BANDS.to_f32(), rate: 60.0 })
+            for j in 0..count {
+                let u = (j + 1).to_f32() / count.to_f32()
+                show(mut cast, [Piece { model: id, at: math.Mat4.IDENTITY, tint: math.Vec3.ONE }], math.Mat4.from_translation(v3(0.0, -0.45 * (1.0 - u) * (1.0 - u) + 0.28 * (u * std.f32.PI).sin() * (1.0 - u * 0.3), 0.0)), mid, eye, none)
+            }
+        }
+        k += 1
+    }
+    // Houses, the far ones first, so that the last ones close the view.
+    let order: Vec<(f32, u64)> = [(-flat_to(boxes[i].0.lerp(boxes[i].1, 0.5), eye), i) for i in 0..n]
+    order.sort_by { a, b => if a.0 < b.0 || a.0 == b.0 && a.1 < b.1 { .Less } else { .Greater } }
+    let from = q[1] - 0.05
+    let to = q[2] - HOUSE_TIME - 0.02
+    for i in 0..n {
+        let b = order[i].1
+        let chapel = b < t.places.len() && t.places[b].kind == "chapel"
+        let start = ((if chapel { q[3] - 0.62 * HOUSE_TIME } else { from + (to - from) * i.to_f32() / std.num.max(n - 1, 1).to_f32() }) * 60.0).round() / 60.0
+        let base = floor_of(t, b)
+        let high = boxes[b].1.y - base + 1.2
+        let count = (HOUSE_TIME * HOUSE_RATE).to_u32()
+        let r = Riser { steps: count, start, rate: HOUSE_RATE, house: true, base, high, parts: parts[b].clone() }
+        let was = v3(0.0, -1.0e9, 0.0)
+        for j in 0..count {
+            let m = rise((j + 1).to_f32() / count.to_f32(), base, high)
+            // Steps too small to see share a door.
+            let top = m.transform_point3(v3(0.0, boxes[b].1.y, 0.0))
+            if top.distance(was) > 0.012 || j + 1 == count {
+                show(mut cast, own[b], m, boxes[b].0.lerp(boxes[b].1, 0.5), eye, none)
+                was = top
+            }
+            r.doors.push(cast.doors.len().to_u32() - 1)
+        }
+        risers.push(r)
+    }
+    app.log("${n} houses rise from ${(from * 100.0).round() / 100.0} s on: ${cast.placed.len()} pieces, ${cast.doors.len()} doors")
+
+    // The land without roads, and when the wave passes each place.
+    let soil = paint(g.worlds[0].ground, t, false)
+    let dry = town.Town {}
+    for w in t.waters { dry.waters.push(town.Water { points: w.points.clone(), width: w.width }) }
+    let bare = paint(g.worlds[0].ground, dry, false).color.clone()
+    let when: Vec<f32> = [q[0] + (q[1] - q[0]) * ((flat_to(soil.at(i), eye) - first) / (last - first)).clamp(0.0, 1.0) for i in 0..soil.vertex_count()]
+    let all = town.ViewDesc { inside: -1.0, door: 100000.0, ..detail() }
+    let open: Vec<f32> = Vec.filled(cast.doors.len(), 0.0f32)
+    let worn = soil.color.clone()
+    soil.material = 0
+    Raise { end: q[2], late: q[4].to_f64(), cast: town.View.new(g.frame, cast, all), open, risers, wild: town.View.new(g.frame, wild, detail()), dark, bare, worn, when, soil: geo.Model { meshes: [soil], materials: [geo.Material {}] }, g }
+}
+/// Adds a piece of the town to a house of the cast and to its shadow.
+fn put(mut cast: town.Town, mut dark: gfx.Batch, mut own: Vec<Piece>, mut parts: Vec<(u32, math.Mat4)>, t: town.Town, model: u32, at: math.Mat4, tint: math.Vec3, mut known: Vec<i32>, mut panes: Vec<i32>, mut solid: Vec<i32>) needs { rhi.Host } {
+    let i = model.to_u64()
+    if known[i] < 0 {
+        let g = behind_panes(t.models[i])
+        if g.idx.len() > 0 { panes[i] = cast.add_model(geo.Model { meshes: [g], materials: town.materials() }).to_i32() }
+        solid[i] = dark.add(geo.Model { meshes: t.models[i].meshes.clone(), materials: town.materials() }).to_i32()
+    }
+    own.push(Piece { model: copy_model(mut cast, t, model, mut known), at, tint })
+    if panes[i] >= 0 { own.push(Piece { model: panes[i].to_u32(), at, tint: math.Vec3.ONE }) }
+    parts.push((solid[i].to_u32(), at))
+}
+/// Height of the ground floor of a house.
+fn floor_of(t: town.Town, b: u64) -> f32 {
+    let y: f32 = 1.0e9
+    for r in t.rooms { if r.building.to_u64() == b { y = y.min(r.centre.y - r.half.y) } }
+    y
+}
+/// Paints the land as it is at second `t`: earth and cobbles where the wave has passed.
+fn Raise.soil(mut r: Raise, t: f32) needs { rhi.Host } {
+    for i in 0..r.when.len() {
+        let u = std.f32.smoothstep(r.when[i] - 0.03, r.when[i] + 0.14, t)
+        for k in 0..3u64 { r.soil.meshes[0].color[i * 4 + k] = r.bare[i * 4 + k] + (r.worn[i * 4 + k] - r.bare[i * 4 + k]) * u }
+    }
+    let id = r.g.worlds[0].hills[0]
+    r.g.batch.repaint(id, r.soil)
+}
+
+fn frame_raise(mut r: Raise) needs { rhi.Host, rhi.Plat } {
+    if !r.g.app.begin() { return }
+    r.g.film.begin(mut r.g.app)
+    let t = r.g.film.t
+    if !r.painted || (t >= 0.0 && r.g.film.between().1) {
+        r.soil(t)
+        r.painted = true
+    }
+    let clock = r.g.app.time
+    let rest = 1.0 - std.f32.smoothstep(-1.0, r.end, t)
+    r.g.app.time = clock - r.late - (260.0 * rest * rest).to_f64()
+    let lens = r.g.film.camera(mut r.g.frame, r.g.app, gfx.Camera { eye: r.g.eye, target: r.g.eye.add(r.g.forward()), fov: r.g.fov })
+    let air = r.g.film.light(mut r.g.frame, r.g.app, lens.eye, gfx.Environment { shadow_distance: 170.0 })
+    r.g.app.time = clock
+    // The eye gets used to the shade of the clouds before the last house stands, as it is in the shot that follows.
+    r.g.frame.post.adapt_dark = gfx.Post {}.adapt_dark + if t < r.late.to_f32() { 9.0 * std.f32.smoothstep(1.0, 1.6, t) } else { 0.0 }
+    r.g.batch.clear()
+    for h in r.g.worlds[0].hills { r.g.batch.push(h, math.Mat4.IDENTITY) }
+    for w in r.g.worlds[0].water { r.g.batch.push(w, math.Mat4.IDENTITY) }
+    r.g.batch.upload()
+    r.dark.clear()
+    let whole = t >= r.end
+    for o in mut r.open { o = 0.0 }
+    if !whole { for k in r.risers {
+        let j = ((t - k.start) * k.rate + 0.01).floor()
+        if j < 0.0 { continue }
+        let step = std.num.min(j.to_u32(), k.steps - 1)
+        r.open[k.doors[step.to_u64()].to_u64()] = 1.0
+        if k.house {
+            let m = rise((step + 1).to_f32() / k.steps.to_f32(), k.base, k.high)
+            for p in k.parts { r.dark.push(p.0, m.mul(p.1)) }
+        }
+    } }
+    r.dark.upload()
+    r.g.frame.begin(r.g.app.w, r.g.app.h, r.g.app.time, lens, air, [])
+    let shut: Vec<f32> = Vec.filled(r.g.worlds[0].town.doors.len(), 0.0f32)
+    if whole { r.g.worlds[0].view.update(r.g.frame, shut) } else {
+        r.cast.update(r.g.frame, r.open)
+        r.wild.update(r.g.frame, [])
+    }
+    let c = rhi.Cmd.new()
+    for k in r.g.frame.shadows() {
+        r.g.frame.begin_shadow(mut c, k)
+        r.g.batch.cast(mut c)
+        if whole { r.g.worlds[0].view.cast(mut c, k) } else {
+            r.cast.cast(mut c, k)
+            r.wild.cast(mut c, k)
+            if k == 2 || k == 3 { r.dark.cast(mut c) }
+        }
+        c.end()
+    }
+    r.g.film.compute(r.g.frame, mut c)
+    r.g.frame.begin_opaque(mut c)
+    r.g.batch.draw(mut c)
+    if whole { r.g.worlds[0].view.draw(mut c) } else {
+        r.cast.draw(mut c)
+        r.wild.draw(mut c)
+    }
+    r.g.film.sky_draw(mut c)
+    c.end()
+    r.g.frame.begin_late(mut c)
+    r.g.film.sky_late(mut c)
+    r.g.batch.draw_late(mut c)
+    if whole { r.g.worlds[0].view.draw_late(mut c) } else { r.cast.draw_late(mut c) }
+    c.end()
+    r.g.frame.finish(mut c)
+    let _ = c.submit()
+    r.g.film.end(mut r.g.app)
+    r.g.app.end()
+}

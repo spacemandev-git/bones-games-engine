@@ -1,0 +1,233 @@
+/// What the game does for grafts, which are its mods. games/show_isle_api says what they may ask; the answers are here.
+namespace show_isle
+
+const MOST_THINGS: u64 = 64
+const MOST_SHAPES: u64 = 24
+const MOST_TRIANGLES: u64 = 4000
+/// Nothing of a graft goes further from the village, metres.
+const WORLD_EDGE: f32 = 900.0
+/// Seconds the day takes to an hour that a graft asked for, and back.
+const HOUR_TURNS: f32 = 1.0
+const TICK: f32 = 0.016666667
+
+@derive(Copy) struct Place { at: math.Vec3, yaw: f32 = 0.0, pitch: f32 = 0.0, roll: f32 = 0.0 }
+struct Flier { who: u32, shape: str, size: f32, was: Place, now: Place }
+struct Taught { form: u64, swim: f32, flap: f32, beat: f32 }
+/// What the grafts of this round have made of the world.
+struct Magic {
+    ticks: u64 = 0
+    /// Seconds towards the next tick, in play.
+    left: f32 = 0.0
+    /// The hour they asked for, the one that holds, where the day came from and how far it is on the way, 0..1.
+    asked: Option<f32> = Option.None
+    held: Option<f32> = Option.None
+    from: f32 = GOLD
+    way: f32 = 1.0
+    snow: f32 = 0.0
+    snow_was: f32 = 0.0
+    aurora: f32 = 0.0
+    aurora_was: f32 = 0.0
+    things: Vec<Flier> = []
+    count: u32 = 0
+    taught: Map<str, Taught> = Map.new()
+    /// Shapes on the GPU that nobody uses now.
+    spare: Vec<u64> = []
+}
+
+/// Once a frame: finds and switches grafts, and runs their ticks.
+fn Game.graft(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    // A film turns the same switches as a hand on the panel.
+    if g.crew.on { for i in g.shelf.items.clone() {
+        let name = i.parcel.about.name
+        if g.crew.acts(name) && g.crew.held(name) != i.on { g.shelf.turn(name, g.crew.held(name)) }
+    } }
+    if g.shelf.tick(mut g.grafts) {
+        // Others are on now: what the last ones made is gone, and all begin.
+        for name in g.magic.taught.keys_view() { if g.magic.taught.get_cloned(name) is .Some(t) { g.magic.spare.push(t.form) } }
+        g.magic.taught = Map.new()
+        g.magic.things = []
+        g.magic.asked = .None
+        g.magic.snow = 0.0
+        g.magic.aurora = 0.0
+        g.magic.ticks = 0
+        g.grafts = g.shelf.round(graft.Rules {}, 1)
+        g.grafts.post(isles.Event.Start)
+        g.listen()
+    }
+    let due = if g.crew.on { g.crew.ticks() } else {
+        g.magic.left = std.f32.min(g.magic.left + g.app.dt, TICK * 4.0)
+        let n = (g.magic.left / TICK).to_u32()
+        g.magic.left -= n.to_f32() * TICK
+        n
+    }
+    for _ in 0..due { g.graft_tick() }
+}
+fn Game.graft_tick(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    g.magic.ticks += 1
+    g.magic.snow_was = g.magic.snow
+    g.magic.aurora_was = g.magic.aurora
+    for t in mut g.magic.things { t.was = t.now }
+    g.grafts.tick()
+    g.grafts.post(isles.Event.Tick { n: g.magic.ticks })
+    g.listen()
+    if g.magic.asked != g.magic.held {
+        g.magic.from = g.magic.hour(g.hour, 1.0)
+        g.magic.held = g.magic.asked
+        g.magic.way = 0.0
+    }
+    g.magic.way = std.f32.min(g.magic.way + TICK / HOUR_TURNS, 1.0)
+}
+/// How far this picture lies between the last two ticks.
+fn Game.between(g: Game) -> f32 { if g.crew.on { g.crew.between().0 } else { g.magic.left / TICK } }
+/// The hour to show while the game's own clock says `own`: the shorter way round, there and back.
+fn Magic.hour(m: Magic, own: f32, alpha: f32) -> f32 {
+    let far = ((m.held ?? own) - m.from + 0.5).rem_euclid(1.0) - 0.5
+    (m.from + far * smooth(0.0, 1.0, m.way - (1.0 - alpha) * TICK / HOUR_TURNS)).rem_euclid(1.0)
+}
+/// Puts what grafts brought into the picture.
+fn Game.stage_grafts(mut g: Game) {
+    let k = g.between()
+    for t in g.magic.things { if g.magic.taught.get_cloned(t.shape) is .Some(s) {
+        let p = t.was.toward(t.now, k)
+        let m = math.Mat4.from_translation(p.at).mul(math.Mat4.from_rotation_y(p.yaw)).mul(math.Mat4.from_rotation_x(p.pitch)).mul(math.Mat4.from_rotation_z(p.roll)).mul(math.Mat4.from_scale(v3(t.size, t.size, t.size)))
+        g.paint.put_live(s.form, m, s.swim, s.flap, s.beat)
+    } }
+}
+fn Place.toward(a: Place, b: Place, k: f32) -> Place { Place { at: a.at.lerp(b.at, k), yaw: round(a.yaw, b.yaw, k), pitch: round(a.pitch, b.pitch, k), roll: round(a.roll, b.roll, k) } }
+/// From one angle to another the shorter way.
+fn round(a: f32, b: f32, k: f32) -> f32 { a + ((b - a + PI).rem_euclid(2.0 * PI) - PI) * k }
+
+fn Game.listen(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    while g.grafts.next<isles.World.Ask>() is .Some(ask) {
+        let a = g.answer(ask)
+        g.grafts.reply(a)
+    }
+}
+fn Game.answer(mut g: Game, ask: isles.World.Ask) -> nerve.Answer needs { rhi.Host, rhi.Plat } {
+    match ask {
+        .Hour { at, to } => {
+            if !at.is_finite() { return to.refuse("asks for an hour that is not a number") }
+            g.magic.asked = .Some(at.rem_euclid(1.0))
+            to.done()
+        }
+        .Snow { reach, to } => {
+            if !reach.is_finite() { return to.refuse("lets snow reach a distance that is not a number") }
+            g.magic.snow = reach.clamp(0.0, 4000.0)
+            to.done()
+        }
+        .Aurora { strength, to } => {
+            if !strength.is_finite() { return to.refuse("asks for northern lights of a strength that is not a number") }
+            g.magic.aurora = strength.clamp(0.0, 1.0)
+            to.done()
+        }
+        .Shape { name, look, to } => {
+            let wrong = odd(name, look)
+            if !wrong.is_empty() { return to.refuse(wrong) }
+            if g.magic.taught.len() >= MOST_SHAPES && !g.magic.taught.contains(name) { return to.refuse("teaches more than $MOST_SHAPES shapes") }
+            let s = cut(look)
+            let form = if g.magic.taught.get_cloned(name) is .Some(t) { t.form } else if (try g.magic.spare.pop()).ok() is .Some(f) { f } else {
+                let f = g.paint.add(s, false)
+                g.magic.taught.insert(name.clone(), Taught { form: f, swim: look.swim, flap: look.flap, beat: look.beat })
+                return to.done()
+            }
+            g.paint.change(form, s)
+            g.magic.taught.insert(name.clone(), Taught { form, swim: look.swim, flap: look.flap, beat: look.beat })
+            to.done()
+        }
+        .Put { thing, to } => {
+            if !g.magic.taught.contains(thing.shape) { return to.refuse("puts a `${line(thing.shape)}` into the world, and no shape has that name") }
+            if !(thing.size > 0.0 && thing.size <= 50.0) { return to.refuse("puts a thing of size ${thing.size} into the world; it may be up to 50") }
+            let p = Place { at: thing.at, yaw: thing.yaw, pitch: thing.pitch, roll: thing.roll }
+            if g.magic.things.len() >= MOST_THINGS || !p.inside() { return to.give(0) }
+            g.magic.count += 1
+            g.magic.things.push(Flier { who: g.magic.count, shape: thing.shape.clone(), size: thing.size, was: p, now: p })
+            to.give(g.magic.count)
+        }
+        .Fly { who, at, yaw, pitch, roll, to } => {
+            let p = Place { at, yaw, pitch, roll }
+            if p.inside() { for t in mut g.magic.things { if t.who == who { t.now = p } } }
+            to.done()
+        }
+        .Remove { who, to } => {
+            g.magic.things = [t.clone() for t in g.magic.things if t.who != who]
+            to.done()
+        }
+        .Puff { at, speed, size, seconds, to } => {
+            if !(size > 0.0 && size <= 20.0) || !(seconds > 0.0 && seconds <= 20.0) { return to.refuse("blows a puff of $size metres for $seconds seconds; each may be up to 20") }
+            if near(at, WORLD_EDGE) && near(speed, 200.0) { g.puff(at, speed, seconds, size, v3(1.0, 1.0, 1.0)) }
+            to.done()
+        }
+        .Sound { name, at, to } => {
+            if name != "cloud" && name != "open" && name != "jump" { return to.refuse("plays `${line(name)}`, and no sound has that name") }
+            if near(at, WORLD_EDGE) { g.sound.play(name) }
+            to.done()
+        }
+        .Hero { to } => to.give(g.hero.pos)
+        .Isles { to } => to.give([isles.Isle { at: v3(i.x, i.y, i.z), reach: i.r } for i in g.world.isles])
+        .Say { text, to } => {
+            g.tell(line(text))
+            to.done()
+        }
+    }
+}
+/// A shape of a graft as the painter takes it: flat facets, each with the share it has in the beat of the tail and of the sides.
+fn cut(look: isles.Shape) -> Shape {
+    let s = Shape {}
+    let (hind, wide) = (0.01f32, 0.01f32)
+    for p in look.points {
+        hind = std.f32.max(hind, p.z)
+        wide = std.f32.max(wide, p.x.abs())
+    }
+    for t in 0..look.colors.len() {
+        s.ink_as(look.colors[t] & 0xffffff, if look.colors[t] >= isles.SHINES { BRIGHT } else { 0 })
+        let first = s.v.len()
+        let q = [look.points[look.corners[t * 3 + k].to_u64()] for k in 0..3u64]
+        s.face(q[0], q[1], q[2], 1.0, 0.0)
+        for k in 0..3u64 {
+            let tail = (q[k].z / hind).clamp(0.0, 1.0)
+            let side = ((q[k].x.abs() / wide - 0.4) / 0.6).clamp(0.0, 1.0) * (1.0 - tail)
+            s.v[first + k * 6 + 4] = (s.v[first + k * 6 + 4] & 0xffffff) | (byte(tail * tail) << 24)
+            s.v[first + k * 6 + 5] = (s.v[first + k * 6 + 5] & 0xff00ffff) | (byte(side) << 16)
+        }
+    }
+    s
+}
+/// What is wrong with a shape, or nothing.
+fn odd(name: str, l: isles.Shape) -> str {
+    if name.is_empty() || name.len() > 40 { return "gives a shape a name of no letters or more than 40" }
+    if l.colors.is_empty() || l.colors.len() > MOST_TRIANGLES || l.corners.len() != l.colors.len() * 3 { return "teaches `$name` with ${l.corners.len()} corners and ${l.colors.len()} colours; it needs three corners for each colour, and may have $MOST_TRIANGLES colours" }
+    for c in l.corners { if c.to_u64() >= l.points.len() { return "teaches `$name` with a corner at point $c, and there are ${l.points.len()}" } }
+    for p in l.points { if !near(p, 200.0) { return "teaches `$name` with a point further than 200 metres from its middle" } }
+    if !(l.swim.abs() <= 20.0) || !(l.flap.abs() <= 20.0) || !(l.beat >= 0.0 && l.beat <= 20.0) { return "teaches `$name` to beat more than 20 metres far or 20 times a second" }
+    ""
+}
+/// As much of a text as fits on the screen.
+fn line(s: str) -> str { s[0..s.floor_char_boundary(std.num.min(s.len(), 80))].clone() }
+/// Numbers from a graft may be anything, also not a number.
+fn near(p: math.Vec3, far: f32) -> bool { p.x.abs() < far && p.y.abs() < far && p.z.abs() < far }
+fn Place.inside(p: Place) -> bool { near(p.at, WORLD_EDGE) && near(v3(p.yaw, p.pitch, p.roll), 10000.0) }
+
+/// The small page of switches, at the right edge.
+fn Game.mods(mut g: Game, mut c: rhi.Cmd) needs { rhi.Host, rhi.Plat } {
+    if g.app.input.hit(app.KEY_TAB) { g.mods_open = !g.mods_open }
+    let open = if g.crew.acts("mods") { g.crew.held("mods") } else { g.mods_open }
+    g.mods_way = (g.mods_way + g.app.dt / 0.22 * if open { 1.0 } else { -1.0 }).clamp(0.0, 1.0)
+    if g.mods_way <= 0.0 { return }
+    if g.switches.is_empty() { g.switches.push(ui.Ui.new()) }
+    let turned: Option<(str, bool)> = .None
+    g.switches[0].begin(g.app.input, g.pad, g.app.w, g.app.h, g.app.dt)
+    g.switches[0].panel("mods", ui.Area { anchor: .Right, w: .Px(292.0), pad: 18.0, gap: 8.0, dx: 28.0 - 340.0 * (1.0 - smooth(0.0, 1.0, g.mods_way)) })
+    g.switches[0].heading("Mods")
+    for i in g.shelf.items {
+        let on = i.on
+        if g.switches[0].toggle(i.title().replace(" ${i.parcel.about.version}", ""), mut on) { turned = .Some((i.parcel.about.name.clone(), on)) }
+        if !i.why.is_empty() { g.switches[0].small(i.note()) }
+    }
+    if g.shelf.items.is_empty() { g.switches[0].text("None yet. To add one, drop its .graft file on the game.") }
+    g.switches[0].rule()
+    g.switches[0].small(graft.TRUST)
+    g.switches[0].close()
+    g.switches[0].finish()
+    g.painter.draw(mut g.switches[0].canvas, mut c, .None)
+    if turned is .Some((name, on)) { g.shelf.turn(name, on) }
+}

@@ -1,0 +1,315 @@
+/// `film_worlds variants WxH FRAMES 64 TARS`, `film_worlds wall WxH FRAMES 64 TARS` `film_worlds seeds WxH FRAMES A.tar B.tar C.tar` and `film_worlds branches WxH FRAMES MOMENT.tar 8 TARS`: raw pictures, `rgb48le`, 60 a second, on the
+/// standard output for ffmpeg. The tars are what `watch rgb WxH 1 PATH` writes, or `PATH:E000003` for one episode of what `tools/bones record` writes. `tools/film-worlds.mjs` records them and calls this.
+namespace film_worlds
+
+/// Frames of a beat at 100 beats a minute.
+const BEAT: f32 = 36.0
+/// Width of the dark gap in a picture 3840 wide.
+const GAP: f32 = 8.0
+/// The picture of `variants` before which only the first sixteen worlds are seen.
+const LAST: u64 = 360
+/// How much the difference is amplified. Nothing stays nothing.
+const GAIN: f32 = 3.0
+/// Where in the picture the middle of a half lies.
+const FOCUS: f32 = 0.45
+
+fn ease(x: f32) -> f32 {
+    let t = x.clamp(0.0, 1.0)
+    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+}
+fn mix(a: f32, b: f32, k: f32) -> f32 { a + (b - a) * k }
+
+/// The recorded pictures of one episode: in which file, and where.
+struct Reel { path: str, list: Vec<(str, record_check.Entry)> }
+/// `PATH`, or `PATH:E000003` for one episode of a data set. A long recording lies in pieces: `NAME.1.tar`, `NAME.2.tar` and so on, and `NAME.tar` at the end.
+fn Reel.open(which: str) -> Option<Reel> needs { std.sys.Fs } {
+    let parts = which.split(":")
+    let path = parts[0].clone()
+    let episode = if parts.len() > 1 { parts[1].clone() } else { "" }
+    let r = Reel { path: which.clone(), list: [] }
+    let i: u64 = 1
+    while r.add(path.replace(".tar", ".$i.tar"), episode) { i += 1 }
+    if r.add(path, episode) { .Some(r) } else { .None }
+}
+fn Reel.add(mut r: Reel, path: str, episode: str) -> bool needs { std.sys.Fs } {
+    let len = (std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return false }).len
+    let fd = std.sys.Fs.open(path, .Read) catch { std.sys.IoError { .. } => return false }
+    for e in record_check.tar_list(fd, len).0 { if e.name.starts_with(episode) && e.name.ends_with(".rgb.png") { r.list.push((path.clone(), record_check.Entry { name: e.name.clone(), at: e.at, len: e.len })) } }
+    std.sys.Fs.close_quiet(move fd)
+    true
+}
+fn Reel.png(r: Reel, k: u64) -> Vec<u8> needs { std.sys.Fs } {
+    let e = r.list[k].1
+    let fd = std.sys.Fs.open(r.list[k].0, .Read) catch { std.sys.IoError { .. } => return [] }
+    let out = std.sys.Fs.read_exact_at(fd, e.at, e.len) catch { std.sys.IoError { .. } => [] }
+    std.sys.Fs.close_quiet(move fd)
+    out
+}
+/// The picture of a film of `frames` pictures. A shorter recording ends together with the film, and is empty before it begins.
+fn Reel.png_of(r: Reel, k: u64, frames: u64) -> Vec<u8> needs { std.sys.Fs } {
+    if r.list.len() >= frames { r.png(k) } else if k + r.list.len() >= frames { r.png(k + r.list.len() - frames) } else { [] }
+}
+
+@derive(Copy) struct Box { x0: f32, y0: f32, x1: f32, y1: f32 }
+/// What each pixel of a row or column takes from a picture of `n` pixels laid from `from` to `to`: the first one, and the shares.
+fn shares(size: u64, n: u32, from: f32, to: f32) -> Vec<(u32, Vec<f32>)> {
+    let step = n.to_f32() / (to - from)
+    // Wider than a pixel it is a mean over the area; else the four neighbours are mixed.
+    let half = std.f32.max(step, 1.0) * 0.5
+    let out: Vec<(u32, Vec<f32>)> = []
+    for i in 0..size {
+        let mid = (i.to_f32() + 0.5 - from) * step
+        let (a, b) = (std.f32.max(mid - half, 0.0), std.f32.min(mid + half, n.to_f32()))
+        let row: Vec<f32> = []
+        if b - a < 0.0001 {
+            out.push((0, row))
+            continue
+        }
+        let first = a.floor().to_u32()
+        let k = first
+        while k < n && k.to_f32() < b - 0.0001 {
+            row.push((std.f32.min(b, k.to_f32() + 1.0) - std.f32.max(a, k.to_f32())) / (b - a))
+            k += 1
+        }
+        out.push((first, row))
+    }
+    out
+}
+/// How much of pixel `i` lies between `a` and `b`.
+fn inside(i: u64, a: f32, b: f32) -> f32 { (std.f32.min(i.to_f32() + 1.0, b) - std.f32.max(i.to_f32(), a)).clamp(0.0, 1.0) }
+
+/// A picture being put together. `tone` turns a byte into what is mixed.
+struct Page { w: u64, h: u64, px: Vec<f32> }
+/// Lays `p` over the page: the whole picture fills `at`, and only what is in `seen` shows.
+fn Page.lay(mut s: Page, p: image.Image, at: Box, seen: Box, tone: [f32]) {
+    let cols = shares(s.w, p.w, at.x0, at.x1)
+    let rows = shares(s.h, p.h, at.y0, at.y1)
+    let wide = p.w.to_u64()
+    let (left, right) = (std.f32.max(seen.x0, 0.0).floor().to_u64(), std.num.min(std.f32.max(seen.x1, 0.0).ceil().to_u64(), s.w))
+    for y in std.f32.max(seen.y0, 0.0).floor().to_u64()..std.num.min(std.f32.max(seen.y1, 0.0).ceil().to_u64(), s.h) {
+        let cy = inside(y, seen.y0, seen.y1)
+        for x in left..right {
+            let cover = cy * inside(x, seen.x0, seen.x1)
+            if cover <= 0.0 || cols[x].1.is_empty() || rows[y].1.is_empty() { continue }
+            let (r, g, b): (f32, f32, f32) = (0.0, 0.0, 0.0)
+            for j in 0..rows[y].1.len() {
+                let line = (rows[y].0.to_u64() + j) * wide
+                for i in 0..cols[x].1.len() {
+                    let k = rows[y].1[j] * cols[x].1[i]
+                    let q = (line + cols[x].0.to_u64() + i) * 4
+                    r += tone[p.pixels[q].to_u64()] * k
+                    g += tone[p.pixels[q + 1].to_u64()] * k
+                    b += tone[p.pixels[q + 2].to_u64()] * k
+                }
+            }
+            let o = (y * s.w + x) * 3
+            s.px[o] = mix(s.px[o], r, cover)
+            s.px[o + 1] = mix(s.px[o + 1], g, cover)
+            s.px[o + 2] = mix(s.px[o + 2], b, cover)
+        }
+    }
+}
+fn Page.new(w: u64, h: u64, shade: f32) -> Page { Page { w, h, px: Vec.filled(w * h * 3, shade) } }
+
+/// Light, so that small tiles are as bright as large ones.
+fn light() -> Vec<f32> { [if i < 11 { i.to_f32() / 255.0 / 12.92 } else { ((i.to_f32() / 255.0 + 0.055) / 1.055).pow(2.4) } for i in 0..256u32] }
+fn display(x: f32) -> f32 { if x <= 0.0031308 { x * 12.92 } else { 1.055 * x.pow(1.0 / 2.4) - 0.055 } }
+fn plain() -> Vec<f32> { [i.to_f32() / 255.0 for i in 0..256u32] }
+fn words(v: [f32], lit: bool) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(v.len() * 2)
+    for x in v {
+        let q = ((if lit { display(x) } else { x }).clamp(0.0, 1.0) * 65535.0 + 0.5).to_u32()
+        out.push((q & 255).to_u8())
+        out.push((q >> 8).to_u8())
+    }
+    out
+}
+
+/// One world fills the picture. At beat 5 the camera draws back to four, at 8 to sixteen, and at 10 to sixty-four, where those of other games stand around them.
+/// 0 for one, 1 for four, 2 for sixteen and 3 for sixty-four.
+fn drawn_back(f: f32) -> f32 { ease((f - 5.0 * BEAT) / 33.0) + ease((f - 8.0 * BEAT) / 33.0) + ease((f - 10.0 * BEAT) / 33.0) }
+/// Which of the sixteen is where, row by row: tar 0 begins, 1 to 3 join it, the others stand around.
+const PLACE: [u64; 16] = [4, 5, 6, 7, 8, 0, 1, 9, 10, 2, 3, 11, 12, 13, 14, 15]
+fn middle(cell: u64) -> bool { cell % 8 >= 2 && cell % 8 < 6 && cell / 8 >= 2 && cell / 8 < 6 }
+/// The tar shown in a cell of the eight by eight: the sixteen in the middle, the others row by row around them.
+fn tar_of(cell: u64) -> u64 {
+    if middle(cell) { return PLACE[(cell / 8 - 2) * 4 + cell % 8 - 2] }
+    16 + [c for c in 0..cell if !middle(c)].len()
+}
+fn tile(cell: u64, out: f32, w: f32, h: f32) -> (Box, Box) {
+    let n = 2.0f32.pow(out)
+    // From one to four the upper left corner stays, after that the middle.
+    let corner = if out <= 1.0 { 3.0 } else { 4.0 - n * 0.5 }
+    let (cw, ch) = (w / n, h / n)
+    let (x, y) = (((cell % 8).to_f32() - corner) * cw, ((cell / 8).to_f32() - corner) * ch)
+    let at = Box { x0: x, y0: y, x1: x + cw, y1: y + ch }
+    // The gap opens as the camera leaves.
+    (at, cut(at, w, h, GAP * 0.5 * w / 3840.0 * std.f32.min(out * 3.0, 1.0)))
+}
+/// A tile without its share of the gap, which never runs along the edge of the film.
+fn cut(at: Box, w: f32, h: f32, g: f32) -> Box {
+    Box { x0: at.x0 + g.min(std.f32.max(at.x0, 0.0)), y0: at.y0 + g.min(std.f32.max(at.y0, 0.0)), x1: at.x1 - g.min(std.f32.max(w - at.x1, 0.0)), y1: at.y1 - g.min(std.f32.max(h - at.y1, 0.0)) }
+}
+fn variants(pngs: [Vec<u8>], f: f32, w: u64, h: u64) -> Vec<u8> {
+    page_of([(tar_of(cell), tile(cell, drawn_back(f), w.to_f32(), h.to_f32())) for cell in 0..64u64], pngs, w, h, 1.0)
+}
+/// Sixty-four worlds, row by row: from the four in the middle the camera draws back to all, in one move that begins and ends softly.
+fn wall_tile(cell: u64, f: f32, w: f32, h: f32) -> (Box, Box) {
+    let n = 2.0f32.pow(1.0 + 2.0 * ease((f + 12.0) / 264.0))
+    let (cw, ch) = (w / n, h / n)
+    let (x, y) = (w * 0.5 + ((cell % 8).to_f32() - 4.0) * cw, h * 0.5 + ((cell / 8).to_f32() - 4.0) * ch)
+    let at = Box { x0: x, y0: y, x1: x + cw, y1: y + ch }
+    (at, cut(at, w, h, GAP * 0.5 * w / 3840.0))
+}
+fn wall(pngs: [Vec<u8>], f: f32, w: u64, h: u64) -> Vec<u8> { page_of([(cell, wall_tile(cell, f, w.to_f32(), h.to_f32())) for cell in 0..64u64], pngs, w, h, 1.0) }
+/// One moment and its eight continuations. The first tar leads to the moment; at beat 1 it stands still there and the camera draws back, and after `GO` the others go on from it.
+const GO: u64 = 60
+/// The picture of tar `i` at frame `k`.
+fn branch_at(i: u64, k: u64) -> u64 { if i == 0 { std.num.min(k, 36) } else { std.num.max(k, GO) - GO } }
+/// Three by three: the moment stays in the lower left corner, which is where a caption lies.
+fn branch_tile(cell: u64, f: f32, w: f32, h: f32) -> (Box, Box) {
+    let k = ease((f - BEAT) / 30.0)
+    let (cw, ch) = (w / (1.0 + 2.0 * k), h / (1.0 + 2.0 * k))
+    let (x, y) = ((cell % 3).to_f32() * cw, h - (3 - cell / 3).to_f32() * ch)
+    let at = Box { x0: x, y0: y, x1: x + cw, y1: y + ch }
+    (at, cut(at, w, h, GAP * 0.5 * w / 3840.0 * std.f32.min(k * 3.0, 1.0)))
+}
+fn branches(pngs: [Vec<u8>], f: f32, w: u64, h: u64) -> Vec<u8> {
+    let tiles = [(if cell < 6 { cell + 1 } else if cell == 6 { 0 } else { cell }, branch_tile(cell, f, w.to_f32(), h.to_f32())) for cell in 0..9u64]
+    // What stands still steps back.
+    page_of(tiles, pngs, w, h, 1.0 - 0.75 * ease((f - GO.to_f32()) / 20.0))
+}
+/// Recordings side by side: which one, where it lies, and what of it is seen; `first` is how bright the first one is. Empty if a picture that shows is broken.
+fn page_of(tiles: Vec<(u64, (Box, Box))>, pngs: [Vec<u8>], w: u64, h: u64, first: f32) -> Vec<u8> {
+    let page = Page.new(w, h, 0.0012)
+    let tone = light()
+    let dark = [x * first for x in tone]
+    for t in tiles {
+        let (at, seen) = t.1
+        if seen.x1 <= 0.0 || seen.y1 <= 0.0 || seen.x0 >= w.to_f32() || seen.y0 >= h.to_f32() { continue }
+        let .Some(p) = (try image.decode(pngs[t.0], image.Caps {})).ok() else { return [] }
+        page.lay(p, at, seen, if t.0 == 0 { dark } else { tone })
+    }
+    words(page.px, true)
+}
+
+/// Two runs side by side, `a` and `b`. At beat 3 `b` slides over `a`, and where both lie shows their difference; at beat 5 `c` slides over it instead.
+fn seeds(pngs: [Vec<u8>], f: f32, w: u64, h: u64) -> Vec<u8> {
+    let (wide, high) = (w.to_f32(), h.to_f32())
+    let over = ease((f - 3.0 * BEAT) / 42.0)
+    let next = ease((f - 5.0 * BEAT) / 42.0)
+    let tone = plain()
+    let whole = Box { x0: 0.0, y0: 0.0, x1: wide, y1: high }
+    let pic: Vec<image.Image> = []
+    for p in pngs { if (try image.decode(p, image.Caps {})).ok() is .Some(q) { pic.push(q) } }
+    // Two broken pictures would look the same.
+    if pic.len() != pngs.len() { return [] }
+    let g = GAP * 0.5 * wide / 3840.0
+    let focus = mix(FOCUS, 0.5, over) * wide
+    // The end of the left pane, and the beginning of the right one.
+    let (end, begin) = (mix(wide * 0.5 - g, wide, over), mix(wide * 0.5 + g, 0.0, over))
+    let (la, lb) = (mix(wide * 0.25, wide * 0.5, over) - focus, mix(wide * 0.75, wide * 0.5, over) - focus)
+    let a = Page.new(w, h, 0.0)
+    a.lay(pic[0], Box { x0: la, y0: 0.0, x1: la + wide, y1: high }, whole, tone)
+    let b = Page.new(w, h, 0.0)
+    if next < 1.0 { b.lay(pic[1], Box { x0: lb, y0: 0.0, x1: lb + wide, y1: high }, whole, tone) }
+    let from = wide * (1.0 - next)
+    if next > 0.0 { b.lay(pic[2], Box { x0: from, y0: 0.0, x1: from + wide, y1: high }, Box { x0: from, ..whole }, tone) }
+    for y in 0..h { for x in 0..w {
+        let (ina, inb) = (inside(x, 0.0, end), inside(x, begin, wide))
+        let o = (y * w + x) * 3
+        for k in o..o + 3 {
+            let both = std.f32.min(ina, inb)
+            a.px[k] = (a.px[k] - b.px[k]).abs() * GAIN * both + a.px[k] * (ina - both) + b.px[k] * (inb - both)
+        }
+    } }
+    words(a.px, false)
+}
+
+/// Says on the error output whether two runs drew the same bytes.
+fn same(a: Reel, b: Reel, frames: u64) needs { std.sys.Fs, std.sys.Stdio } {
+    let n: u64 = 0
+    for k in 0..frames { if a.png(k) == b.png(k) { n += 1 } }
+    std.sys.Stdio.eprintln("${a.path} and ${b.path}: $n of $frames pictures are the same bytes")
+}
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        let size = if args.len() > 5 { args[1].split("x") } else { [] }
+        let what = if size.len() == 2 { args[0].clone() } else { "" }
+        if !(what == "variants" && args.len() == 67 || what == "wall" && args.len() == 67 || what == "seeds" && args.len() == 6 || what == "branches" && args.len() == 12) {
+            std.sys.Stdio.eprintln("film_worlds variants WxH FRAMES 64 TARS | film_worlds wall WxH FRAMES 64 TARS | film_worlds seeds WxH FRAMES A.tar B.tar C.tar | film_worlds branches WxH FRAMES MOMENT.tar 8 TARS")
+            return 2
+        }
+        let (w, h, frames) = (std.num.parse_u64(size[0]) ?? 0, std.num.parse_u64(size[1]) ?? 0, std.num.parse_u64(args[2]) ?? 0)
+        let first = std.num.parse_u64(std.os.env("FIRST") ?? "0") ?? 0
+        let reels: Vec<Reel> = []
+        for p in args[3..args.len()] {
+            let .Some(r) = Reel.open(p) else {
+                std.sys.Stdio.eprintln("cannot read $p")
+                return 2
+            }
+            // The worlds that join last have shorter recordings.
+            let need = if what == "branches" { branch_at(reels.len(), frames - 1) + 1 } else if what == "variants" && reels.len() >= 16 { frames - LAST } else { frames }
+            if r.list.len() < need {
+                std.sys.Stdio.eprintln("$p has only ${r.list.len()} pictures")
+                return 2
+            }
+            reels.push(move r)
+        }
+        if what == "seeds" {
+            same(reels[0], reels[2], frames)
+            same(reels[0], reels[1], frames)
+        }
+        let k = first
+        while k < frames {
+            let some: Vec<(Vec<Vec<u8>>, f32)> = []
+            while some.len() < 8 && k < frames {
+                some.push(([if what == "branches" { reels[i].png(branch_at(i, k)) } else { reels[i].png_of(k, frames) } for i in 0..reels.len()], k.to_f32()))
+                k += 1
+            }
+            for p in std.tasks.par_map(some, { s => match what { "seeds" => seeds(s.0, s.1, w, h), "wall" => wall(s.0, s.1, w, h), "branches" => branches(s.0, s.1, w, h), _ => variants(s.0, s.1, w, h) } }) {
+                if p.is_empty() {
+                    std.sys.Stdio.eprintln("a picture is broken")
+                    return 1
+                }
+                std.sys.Stdio.write_out(p) catch { std.sys.IoError { .. } => return 1 }
+            }
+        }
+        0
+    }
+}
+
+test "at rest every pixel of a tile is one of its picture, and one, four, sixteen and sixty-four fill the film" {
+    for (f, n) in [(0.0f32, 1u64), (179.0, 1), (250.0, 2), (322.0, 4), (360.0, 4), (393.0, 8)] {
+        let out = drawn_back(f)
+        let seen: u64 = 0
+        for cell in 0..64u64 {
+            let (at, clip) = tile(cell, out, 3840.0, 2160.0)
+            if clip.x1 <= 0.01 || clip.y1 <= 0.01 || clip.x0 >= 3839.99 || clip.y0 >= 2159.99 { continue }
+            seen += 1
+            assert (at.x1 - at.x0 - 3840.0 / n.to_f32()).abs() < 0.01 && (at.x0 - at.x0.round()).abs() < 0.01
+        }
+        assert seen == n * n
+    }
+    // The wall: four, then all sixty-four, which fill the film to its edges.
+    for (f, n) in [(0.0f32, 4u64), (260.0, 64), (312.0, 64)] {
+        assert [cell for cell in 0..64u64 if wall_tile(cell, f, 3840.0, 2160.0).1.x1 > 1.0 && wall_tile(cell, f, 3840.0, 2160.0).1.y1 > 1.0 && wall_tile(cell, f, 3840.0, 2160.0).1.x0 < 3839.0 && wall_tile(cell, f, 3840.0, 2160.0).1.y0 < 2159.0].len() >= n
+    }
+    assert wall_tile(0, 260.0, 3840.0, 2160.0).0.x0.abs() < 0.01 && (wall_tile(63, 260.0, 3840.0, 2160.0).0.x1 - 3840.0).abs() < 0.01
+    for (first, row) in shares(8, 8, 0.0, 8.0) { assert row.len() == 1 && row[0] == 1.0 && first < 8 }
+    for q in shares(4, 16, 0.0, 4.0) { assert q.1.len() == 4 && q.1[0] == 0.25 }
+}
+priv fn grey(shade: u8) -> Vec<u8> { (try image.png_encode(image.Image { w: 64, h: 36, pixels: [if i % 4 == 3 { 255u8 } else { shade } for i in 0..64 * 36 * 4u32] })).ok() ?? [] }
+test "the moment stays in its corner, and eight continuations begin with it" {
+    assert branch_tile(6, 0.0, 1920.0, 1080.0).0.x1 == 1920.0 && branch_tile(6, 0.0, 1920.0, 1080.0).0.y0 == 0.0
+    let (at, _) = branch_tile(2, 100.0, 1920.0, 1080.0)
+    assert (at.x0 - 1280.0).abs() < 0.01 && at.y0.abs() < 0.01 && (at.x1 - 1920.0).abs() < 0.01
+    assert branch_at(0, 200) == 36 && branch_at(3, 40) == 0 && branch_at(3, GO + 5) == 5
+}
+test "a run laid over itself is black, over another it is not" {
+    let runs = [grey(90), grey(40), grey(90)]
+    assert seeds(runs, 4.9 * BEAT, 64, 36).any({ x => x > 0 })
+    assert !seeds(runs, 7.0 * BEAT, 64, 36).any({ x => x > 0 })
+    assert seeds([grey(90), [], []], 7.0 * BEAT, 64, 36).is_empty()
+}

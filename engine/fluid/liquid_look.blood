@@ -64,16 +64,21 @@ const SMOOTH: str = """
 @group(0) @binding(3) var in_a: texture_2d<f32>;
 @group(0) @binding(4) var out_z: texture_storage_2d<r32float, write>;
 @group(0) @binding(5) var out_a: texture_storage_2d<rgba16float, write>;
+/// 0 outside the picture and at its edge, 1 from two strides within.
+fn inside(q: vec2i, dim: vec2i, stride: f32) -> f32 { let d = min(q, dim - 1 - q); return saturate(f32(select(d.x, d.y, K.y > K.x) + 1) / (stride * 2.0)) * select(0.0, 1.0, all(d >= vec2i(0))); }
 @compute @workgroup_size(8, 8) fn blur(@builtin(global_invocation_id) id: vec3u) {
   let p = vec2i(id.xy); let z = textureLoad(in_z, p, 0).x; if (z <= 0.0) { textureStore(out_z, p, vec4f(0)); textureStore(out_a, p, vec4f(0)); return; }
   let world = L.radius * L.smooth_; let px = min(world * K.z / z, 48.0); let stride = max(1.0, px * 2.0 / 14.0); let lo = z - L.radius * 3.0; let hi = z + L.radius * 1.2; let dim = vec2i(textureDimensions(in_z));
-  var s = z; var w = 1.0; var a = textureLoad(in_a, p, 0); var aw = 1.0;
+  var s = z; var w = 1.0; var a = textureLoad(in_a, p, 0); var aw = 1.0; var m1 = 0.0; var m2 = 0.0; var s1 = 0.0;
   for (var k = 1; k <= 14; k++) {
-    let r = f32(k) * stride; let g = exp(-0.5 * r * r / max(px * px, 0.01)); if (g < 0.02) { break; } let o = vec2i(round(K.xy * r)); let q0 = p + o; let q1 = p - o; if (any(q0 < vec2i(0)) || any(q1 < vec2i(0)) || any(q0 >= dim) || any(q1 >= dim)) { break; }
-    let z0 = textureLoad(in_z, q0, 0).x; let z1 = textureLoad(in_z, q1, 0).x; let ok0 = z0 > lo; let ok1 = z1 > lo;
-    if (ok0 && ok1) { s += (min(z0, hi) + min(z1, hi)) * g; w += 2.0 * g; }
-    if (ok0 && z0 < hi) { a += textureLoad(in_a, q0, 0) * g; aw += g; } if (ok1 && z1 < hi) { a += textureLoad(in_a, q1, 0) * g; aw += g; }
+    let r = f32(k) * stride; let g = exp(-0.5 * r * r / max(px * px, 0.01)); if (g < 0.02) { break; } let o = vec2i(round(K.xy * r)); let q0 = p + o; let q1 = p - o;
+    // Towards the edge of the picture samples count less and less, and a line is fitted where one side lacks some. Leaving out whole pairs would smooth less from row to row, which shows as stripes.
+    let e0 = inside(q0, dim, stride); let e1 = inside(q1, dim, stride); if (e0 + e1 <= 0.0) { break; } let g0 = g * e0; let g1 = g * e1;
+    let z0 = textureLoad(in_z, q0, 0).x; let z1 = textureLoad(in_z, q1, 0).x; let ok0 = e0 > 0.0 && z0 > lo; let ok1 = e1 > 0.0 && z1 > lo;
+    if ((ok0 || e0 <= 0.0) && (ok1 || e1 <= 0.0)) { let y0 = min(z0, hi) * g0; let y1 = min(z1, hi) * g1; s += y0 + y1; w += g0 + g1; m1 += r * (g0 - g1); m2 += r * r * (g0 + g1); s1 += r * (y0 - y1); }
+    if (ok0 && z0 < hi) { a += textureLoad(in_a, q0, 0) * g0; aw += g0; } if (ok1 && z1 < hi) { a += textureLoad(in_a, q1, 0) * g1; aw += g1; }
   }
+  if (m1 != 0.0) { let k = w * m2 - m1 * m1; if (k > 0.01 * w * m2) { s = clamp((m2 * s - m1 * s1) / k, lo, hi); w = 1.0; } }
   textureStore(out_z, p, vec4f(s / w, 0, 0, 0)); textureStore(out_a, p, a / aw);
 }
 """

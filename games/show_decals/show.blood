@@ -1,0 +1,304 @@
+/// A wet back street at dusk. On every beat one more mark lands: a poster, a word letter by letter, a tyre track; then a neon tube goes on over
+/// the wall, and the wall cracks. Everything is a function of the time, so any frame can be made alone. Plays round and round without a film.
+namespace show_decals
+
+/// Seconds between the marks, and in one round.
+const BEAT: f32 = 0.6
+const ROUND: f32 = 5.0
+/// The front of the brick wall.
+const WALL: f32 = -3.0
+/// Middle of the word, and of the poster and the crack, on the wall.
+const WORD: math.Vec2 = math.Vec2 { x: 1.75, y: 1.62 }
+const SHEET: math.Vec2 = math.Vec2 { x: -1.08, y: 1.66 }
+const BREAK: math.Vec2 = math.Vec2 { x: 4.35, y: 1.75 }
+/// Middles of the five letters, as shares of the word's width from its middle.
+const LETTERS: [f32; 5] = [-0.36, -0.165, 0.025, 0.20, 0.37]
+const PINK: math.Vec3 = math.Vec3 { x: 1.0, y: 0.16, z: 0.30 }
+const CHIPS: u32 = 26
+/// How high the tube hangs.
+const TUBE: f32 = 2.52
+
+pub struct Game {
+    app: app.App
+    film: film.Film
+    frame: gfx.Frame
+    batch: gfx.Batch
+    sky: sky.Sky
+    look: sky.Look
+    baker: mat.Baker
+    files: Vec<(str, u32)>
+    /// By name, with its fields set; the letters are `graffiti1` to `graffiti5`.
+    inks: Vec<(str, gfx.Decal)> = []
+    ready: bool = false
+    chip: u32
+    tube: u32
+    dark: u32
+}
+fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+/// 0..1 for a number, always the same.
+@overflow(wrap) fn chance(i: u32, k: u32) -> f32 {
+    let h = (i * 374761393 + k * 668265263) ^ 0x5bd1e995
+    h = (h ^ (h >> 13)) * 1274126177
+    ((h ^ (h >> 16)) & 0xffffff).to_f32() / 16777216.0
+}
+/// From 0 to 1 in `long` seconds, fast at first.
+fn swift(t: f32, long: f32) -> f32 {
+    let k = 1.0 - (t / long).clamp(0.0, 1.0)
+    1.0 - k * k * k
+}
+/// The same, going a little too far and coming back.
+fn spring(t: f32, long: f32) -> f32 {
+    let k = (t / long).clamp(0.0, 1.0) - 1.0
+    1.0 + 2.9 * k * k * k + 1.9 * k * k
+}
+/// How bright the tube is: it catches, fails once, and stays.
+fn glow(t: f32) -> f32 {
+    let s = t - 3.0 * BEAT
+    if s < 0.0 { 0.0 } else if s < 0.05 { 1.0 } else if s < 0.10 { 0.12 } else { 0.75 + 0.25 * swift(s - 0.10, 0.25) }
+}
+/// A box whose texture covers `tile` metres on every side.
+fn slab(size: math.Vec3, tile: f32) -> geo.Mesh {
+    let m = geo.box(size)
+    for i in 0..m.vertex_count() {
+        let (p, n) = (m.at(i), m.normal_at(i))
+        let q = if n.x.abs() > 0.5 { (p.z, -p.y) } else if n.y.abs() > 0.5 { (p.x, p.z) } else { (p.x, -p.y) }
+        m.uv[i * 2] = q.0 / tile
+        m.uv[i * 2 + 1] = q.1 / tile
+    }
+    m
+}
+/// A round bar along x.
+fn bar(radius: f32, long: f32) -> geo.Mesh {
+    let m = geo.sphere(1.0, 24)
+    for i in 0..m.vertex_count() {
+        let p = m.at(i)
+        // The ball's middle is drawn out, its ends stay round.
+        m.pos[i * 3] = p.x * radius + if p.x > 0.0 { long * 0.5 } else { -long * 0.5 }
+        m.pos[i * 3 + 1] = p.y * radius
+        m.pos[i * 3 + 2] = p.z * radius
+    }
+    m
+}
+fn made(mut b: gfx.Batch, mut k: mat.Baker, name: str, side: u32, form: |f32| -> geo.Mesh from {}) -> u32 needs { rhi.Host } {
+    let p = mat.library(name, [], 3) catch { mat.Bad { .. } => return b.add_mesh(form(1.0), geo.Material {}) }
+    let t = k.bake(p, side, .Fine, 0)
+    let id = b.add_maps(form(p.traits.size), t.material(), t.maps())
+    t.destroy()
+    id
+}
+fn block(mut b: gfx.Batch, mut k: mat.Baker, size: math.Vec3, at: math.Vec3, name: str) needs { rhi.Host } {
+    let id = made(mut b, mut k, name, 1024) { tile => slab(size, tile) }
+    let _ = b.place(id, [math.Mat4.from_translation(at)], [])
+}
+
+pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
+    let a = app.App.open("Bones: marks on a street", 1280, 720)
+    let f = gfx.Frame.new()
+    let s = sky.Sky.new(mut f, sky.SkyDesc {})
+    let b = gfx.Batch.new(f)
+    let k = mat.Baker.new()
+    block(mut b, mut k, v3(30.0, 0.4, 24.0), v3(2.0, -0.2, 6.0), "asphalt")
+    block(mut b, mut k, v3(17.0, 0.12, 0.7), v3(1.5, 0.06, -2.65), "concrete")
+    block(mut b, mut k, v3(17.4, 0.22, 0.75), v3(1.5, 4.71, -3.2), "concrete")
+    // The street ends at a rendered house on the right, and another one stands on the left.
+    block(mut b, mut k, v3(0.5, 6.5, 16.0), v3(10.2, 3.25, 4.0), "plaster")
+    block(mut b, mut k, v3(0.5, 6.5, 16.0), v3(-7.2, 3.25, 4.0), "plaster")
+    let boxes = made(mut b, mut k, "planks", 1024) { _ => slab(v3(0.8, 0.8, 0.8), 1.0) }
+    let _ = b.place(boxes, [math.Mat4.from_translation(v3(6.3, 0.52, -2.45)), math.Mat4.from_translation(v3(7.25, 0.52, -2.4)).mul(math.Mat4.from_rotation_y(0.2)), math.Mat4.from_translation(v3(6.7, 1.32, -2.45)).mul(math.Mat4.from_rotation_y(-0.25))], [])
+    let pipe = b.add_mesh(bar(0.055, 4.4), geo.Material { albedo: v3(0.10, 0.115, 0.115), rough: 0.55, metal: 0.4 })
+    let up = math.Mat4.from_rotation_z(std.f32.HALF_PI)
+    let _ = b.place(pipe, [math.Mat4.from_translation(v3(-2.35, 2.35, -2.9)).mul(up), math.Mat4.from_translation(v3(5.45, 2.35, -2.9)).mul(up)], [])
+    let tube = b.add_mesh(bar(0.028, 3.9), geo.Material { albedo: math.Vec3.ZERO, emissive: PINK.scale(9.0) })
+    let dark = b.add_mesh(bar(0.028, 3.9), geo.Material { albedo: v3(0.55, 0.5, 0.52), rough: 0.12 })
+    let holder = b.add_mesh(geo.box(v3(0.06, 0.05, 0.16)), geo.Material { albedo: v3(0.03, 0.03, 0.035), rough: 0.5 })
+    let ends: Vec<math.Mat4> = [math.Mat4.from_translation(v3(WORD.x + (i.to_f32() - 1.0) * 1.8, TUBE, WALL + 0.07)) for i in 0..3u32]
+    let _ = b.place(holder, ends, [])
+    let chip = b.add_mesh(geo.box(math.Vec3.ONE), geo.Material { albedo: v3(0.17, 0.085, 0.06), rough: 0.95 })
+    let names = ["old_wall", "poster", "graffiti", "crack", "moss", "mud_track", "puddle", "dirt", "water_stain", "rust_run", "fallen_leaves"]
+    let look = sky.Look.named(app.env("LOOK") ?? "blue_hour") ?? sky.Look {}
+    let crew = film.Film.open(mut a, mut f)
+    Game { app: a, film: crew, frame: f, batch: b, sky: s, look, baker: k, files: [(n.clone(), rhi.Plat.file_open("$n.mat")) for n in names], chip, tube, dark }
+}
+/// Reads the recipes and bakes them, once all are here.
+fn Game.load(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    for q in g.files { if rhi.Plat.file_size(q.1) == -1 { return } }
+    g.ready = true
+    for q in g.files {
+        let bytes: Vec<u8> = Vec.filled(std.num.max(rhi.Plat.file_size(q.1), 0).to_u64(), 0u8)
+        let _ = rhi.Plat.file_read(q.1, mut bytes)
+        let text = std.text.from_utf8(bytes) ?? ""
+        if q.0 == "graffiti" {
+            for i in 1..6u32 { g.learn("graffiti$i", text, [mat.Set { name: "only", value: i.to_f32() }, mat.Set { name: "hue", value: 0.62 }], i, 1024) }
+        } else if q.0 == "old_wall" {
+            let p = mat.compile(text, [], 5) catch { w => {
+                app.log("${q.0}: ${w.text()}")
+                continue
+            } }
+            let t = g.baker.bake(p, 2048, .Fine, 0)
+            let id = g.batch.add_maps(slab(v3(17.0, 4.6, 0.5), p.traits.size), t.material(), t.maps())
+            t.destroy()
+            let _ = g.batch.place(id, [math.Mat4.from_translation(v3(1.5, 2.3, WALL - 0.25))], [])
+        } else if q.0 == "poster" { g.learn(q.0, text, [mat.Set { name: "worn", value: 0.3 }], 4, 1024) } else { g.learn(q.0, text, [], 4, 1024) }
+    }
+}
+fn Game.learn(mut g: Game, name: str, text: str, sets: [mat.Set], seed: u32, side: u32) needs { rhi.Host, rhi.Plat } {
+    let p = mat.compile(text, sets, seed) catch { w => {
+        app.log("$name: ${w.text()}")
+        return
+    } }
+    g.inks.push((name.clone(), g.baker.decal(mut g.frame, p, side)))
+}
+fn Game.ink(g: Game, name: str) -> gfx.Decal {
+    for q in g.inks { if q.0 == name { return q.1 } }
+    gfx.Decal { strength: 0.0 }
+}
+/// For this frame, on the wall or on the street.
+fn Game.wall(mut g: Game, name: str, x: f32, y: f32, turn: f32, scale: f32, strength: f32) {
+    let d = g.ink(name)
+    if scale > 0.001 { g.frame.decals.push(gfx.Decal { at: v3(x, y, WALL), facing: math.Vec3.Z, turn, size: d.size.scale(scale), deep: 0.12, strength, ..d }) }
+}
+fn Game.road(mut g: Game, name: str, x: f32, z: f32, turn: f32, scale: f32, strength: f32) {
+    let d = g.ink(name)
+    if scale > 0.001 { g.frame.decals.push(gfx.Decal { at: v3(x, 0.0, z), turn, size: d.size.scale(scale), deep: 0.2, strength, order: if name == "puddle" { 4 } else { 0 }, ..d }) }
+}
+/// What years have left there before the film starts.
+fn Game.wear(mut g: Game) {
+    for i in 0..9u32 { g.wall("dirt", -6.0 + i.to_f32() * 1.7, 0.35 + chance(i, 1) * 0.3, chance(i, 2) * 6.0, 1.5 + chance(i, 3) * 0.6, 0.8) }
+    for q in [(-3.9f32, 3.4f32, 1.9f32), (0.3, 4.0, 2.2), (3.3, 3.7, 1.7), (7.0, 3.2, 2.2)] { g.wall("water_stain", q.0, q.1, q.0, q.2, 0.7) }
+    g.wall("rust_run", 5.1, 3.7, 0.0, 1.5, 0.8)
+    g.wall("rust_run", -2.0, 3.5, 0.0, 1.3, 0.7)
+    for q in [(-0.6f32, 1.15f32, 0.3f32, 1.7f32), (1.15, 2.55, 2.0, 1.75), (4.9, 1.6, 1.2, 1.4), (-3.4, 2.4, 0.0, 1.6)] { g.road("puddle", q.0, q.1, q.2, q.3, 1.0) }
+    g.road("fallen_leaves", 5.6, -1.6, 0.4, 1.2, 1.0)
+    g.road("fallen_leaves", -2.3, -1.9, 2.4, 0.9, 1.0)
+    g.wall("moss", 6.5, 0.35, 0.3, 1.2, 1.0)
+}
+/// The marks of `t` seconds into the film.
+fn Game.marks(mut g: Game, t: f32) {
+    // 1: the poster is slapped on, a little askew, and settles.
+    if t >= 0.0 {
+        let k = swift(t, 0.16)
+        g.wall("poster", SHEET.x, SHEET.y + (1.0 - k) * 0.10, -0.045 + (1.0 - spring(t, 0.34)) * 0.22, 2.3 * (1.22 - 0.22 * k), (0.5 + t * 14.0).min(1.0))
+    }
+    // 2: the word, a letter at a time.
+    for i in 0..5u32 {
+        let s = t - BEAT - i.to_f32() * 0.055
+        if s < 0.0 { continue }
+        let grown = 1.35 - 0.35 * spring(s, 0.24)
+        let d = g.ink("graffiti${i + 1}")
+        let size = d.size.scale(1.38)
+        // Each letter grows around its own middle.
+        g.frame.decals.push(gfx.Decal { at: v3(WORD.x + LETTERS[i.to_u64()] * size.x * (1.0 - grown), WORD.y, WALL), facing: math.Vec3.Z, turn: 0.0, size: size.scale(grown), deep: 0.12, strength: (s * 18.0).min(1.0), order: 2, ..d })
+    }
+    // 3: two tyres run through the picture and out past the viewer.
+    let ran = 13.0 * swift(t - 2.0 * BEAT, 0.6)
+    if t >= 2.0 * BEAT {
+        let d = g.ink("mud_track")
+        // An eighth of the picture at a time (two blocks of the tread), so that the bend is round.
+        let piece = d.size.y * 1.8 * 0.125
+        let (done, u) = (0.0f32, 0.0f32)
+        while done < ran && u < 1.0 {
+            let now = std.f32.min(piece, ran - done)
+            let next = u + now * 0.01 / track(u + 0.01).sub(track(u)).length()
+            let (p, q) = (track(u), track(next))
+            let ahead = q.sub(p).normalize_or_zero()
+            let right = v3(-ahead.z, 0.0, ahead.x)
+            for side in [-0.62f32, 0.62] {
+                // The picture's top is where the wheel came from, so the tread grows without sliding.
+                g.frame.decals.push(gfx.Decal { at: p.add(q).scale(0.5).add(right.scale(side)), turn: std.f32.atan2(ahead.x, ahead.z), size: math.Vec2.new(d.size.x * 1.8, now), part: now * 0.125 / piece, deep: 0.1, strength: 1.0, order: 3, ..d })
+            }
+            done += now
+            u = next
+        }
+    }
+    // 5: under the light the wall breaks, and the crack runs on for a moment.
+    let s = t - 4.0 * BEAT
+    if s >= 0.0 { g.wall("crack", BREAK.x, BREAK.y, 0.5, 1.45 * (0.45 + 0.55 * swift(s, 0.3)), (0.4 + s * 20.0).min(1.0)) }
+    // And from the light on, moss creeps up from the foot of the wall.
+    for i in 0..11u32 {
+        let k = swift(t - 3.0 * BEAT - chance(i, 10) * 0.35, 0.8)
+        if k > 0.0 { g.wall("moss", 2.6 + i.to_f32() * 0.27 + chance(i, 11) * 0.3, 0.10 + chance(i, 12) * 0.2, chance(i, 13) * 6.0, (0.45 + chance(i, 14) * 0.6) * k, 1.0) }
+    }
+}
+/// The car's way, from 0 to 1: along the kerb from the left, then in a bend to the viewer's right.
+fn track(u: f32) -> math.Vec3 {
+    let k = 1.0 - u
+    v3(-6.0, 0.0, -1.6).scale(k * k).add(v3(2.9, 0.0, -1.75).scale(2.0 * u * k)).add(v3(4.3, 0.0, 3.0).scale(u * u))
+}
+/// Bits of brick that jump out of the crack and fall; each comes to lie where it lands.
+fn Game.chips(mut g: Game, t: f32) {
+    let s = t - 4.0 * BEAT
+    if s < 0.0 { return }
+    for i in 0..CHIPS {
+        let (a, r) = (chance(i, 1) * 6.283, chance(i, 2) * 0.35)
+        let from = v3(BREAK.x + a.cos() * r, BREAK.y + a.sin() * r, WALL + 0.03)
+        let go = v3((chance(i, 3) - 0.5) * 1.6, chance(i, 4) * 1.6, 0.5 + chance(i, 5) * 1.5)
+        let size = 0.012 + chance(i, 6) * chance(i, 6) * 0.05
+        let ends = (go.y + (go.y * go.y + 19.6 * (from.y - 0.13)).sqrt()) / 9.8
+        let k = std.f32.min(s, ends)
+        let p = from.add(go.scale(k)).add(v3(0.0, -4.9 * k * k, 0.0))
+        g.batch.push(g.chip, math.Mat4.from_translation(p).mul(math.Mat4.from_rotation_y(chance(i, 7) * 6.0 + k * 7.0)).mul(math.Mat4.from_rotation_x(k * 11.0 * chance(i, 8))).mul(math.Mat4.from_scale(v3(size, size * 0.6, size * 0.8))))
+    }
+}
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    if !g.app.begin() { return }
+    g.film.begin(mut g.app)
+    if !g.ready { g.load() }
+    let t = if g.film.on { g.film.t } else { let now = g.app.time.to_f32(); now - (now / ROUND).floor() * ROUND }
+    g.batch.clear()
+    if g.ready {
+        g.wear()
+        g.marks(t)
+    }
+    g.chips(t)
+    let bright = glow(t)
+    let at = v3(WORD.x, TUBE, WALL + 0.15)
+    g.batch.push_tinted(if bright > 0.0 { g.tube } else { g.dark }, math.Mat4.from_translation(at), if bright > 0.0 { math.Vec4.new(bright, bright, bright, 1.0) } else { math.Vec4.ONE })
+    g.batch.upload()
+    let cam = gfx.Camera { eye: v3(1.0, 0.75, 4.2), target: v3(1.6, 0.95, -3.0), fov: 0.87, near: 0.05 }
+    // Clouds and air stand still enough in three seconds; their time starts with the film's.
+    let env = g.look.dress(mut g.frame, g.sky.prepare(g.app.w, g.app.h, g.look.view(g.app.time, cam.eye)))
+    env.wetness = 0.55
+    env.mirror = 1.0
+    let (lens, air) = g.film.view(mut g.frame, g.app, cam, env)
+    let lamps: Vec<gfx.Light> = [
+        gfx.Light { pos: v3(-3.0, 4.3, 0.6), range: 13.0, color: v3(1.0, 0.66, 0.38).scale(2.6), shadow: true }
+        gfx.Light { pos: v3(8.2, 3.6, 1.5), range: 11.0, color: v3(0.42, 0.60, 1.0).scale(7.0), shadow: true }
+    ]
+    // The tube stays in the list while it is dark, so that its part of the shaders is there from the start.
+    lamps.push(gfx.Light { pos: at, range: 12.0, color: PINK.scale(7.0 * bright), form: .Tube, size: math.Vec2 { x: 3.9, y: 0.028 }, dir: math.Vec3.X, shadow: false })
+    g.frame.begin(g.app.w, g.app.h, g.app.time, lens, air, lamps)
+    let c = rhi.Cmd.new()
+    for k in g.frame.shadows() {
+        g.frame.begin_shadow(mut c, k)
+        g.batch.cast(mut c)
+        c.end()
+    }
+    g.sky.compute(g.frame, mut c)
+    g.frame.begin_opaque(mut c)
+    g.batch.draw(mut c)
+    g.sky.draw(mut c)
+    c.end()
+    g.frame.begin_late(mut c)
+    g.sky.draw_late(mut c)
+    g.batch.draw_late(mut c)
+    c.end()
+    g.frame.finish(mut c)
+    let _ = c.submit()
+    g.film.end(mut g.app)
+    g.app.end()
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
+        let g = init()
+        while !g.app.quit { frame(mut g) }
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat, par.Web } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat, par.Web } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}

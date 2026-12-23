@@ -1,0 +1,142 @@
+namespace terrain_demo
+
+/// A small lake seen from a hand above it, for `STAGE=lake`: a true mirror of the picture, broken by ripples that are summed
+/// wave by wave where a pixel can hold them and drawn by lot where it cannot, and mist drifting over it.
+@derive(Copy) struct Lake { draw: rhi.Pipeline, veil: rhi.Pipeline, group: rhi.Group, rings: rhi.Buffer, count: u32 }
+
+const WAVES: u64 = 72
+/// Metres of the mist's thickness: it halves every so often.
+const LAKE: str = """
+struct Now { t: f32, wind: f32, wx: f32, wz: f32, ox: f32, oz: f32, level: f32, night: f32 };
+struct Ripple { k: vec2f, speed: f32, phase: f32, calm: f32, windy: f32, pad: vec2f };
+struct Mist { dense: f32, high: f32, near: f32, sun: f32 };
+@group(1) @binding(0) var<uniform> now: Now;
+@group(1) @binding(1) var<uniform> ripples: array<Ripple, WAVES>;
+@group(1) @binding(2) var<uniform> mist: Mist;
+fn dice(p: vec2u) -> vec4f { var h = p.x * 0x8da6b343u + p.y * 0xd8163841u; h = (h ^ (h >> 15u)) * 0x2c1b3c6du; h = (h ^ (h >> 12u)) * 0x297a2d39u; h ^= h >> 15u; let g = (h ^ 0x5bd1e995u) * 0x2c1b3c6du; return vec4f(f32(h & 0xffffu), f32(h >> 16u), f32((g >> 3u) & 0xffffu), f32(g >> 16u)) / 65536.0; }
+fn lump(p: vec3f) -> f32 { let i = floor(p); let f = p - i; let u = f * f * (3.0 - 2.0 * f); var c: array<f32, 8>; for (var k = 0; k < 8; k++) { let q = vec3i(i) + vec3i(k & 1, (k >> 1u) & 1, k >> 2u); c[k] = dice(vec2u(bitcast<u32>(q.x) + bitcast<u32>(q.z) * 7919u, bitcast<u32>(q.y))).x; }
+  return mix(mix(mix(c[0], c[1], u.x), mix(c[2], c[3], u.x), u.y), mix(mix(c[4], c[5], u.x), mix(c[6], c[7], u.x), u.y), u.z); }
+// ---- Mist ----
+// Light kept (w) and added (xyz) by the mist along a ray: a thin torn layer on the water.
+fn veiled(o: vec3f, d: vec3f, len: f32, turn: f32) -> vec4f {
+  if (mist.dense <= 0.0) { return vec4f(0, 0, 0, 1); }
+  let top = now.level + mist.high * 4.0; var a = mist.near; var b = min(len, 2600.0); if (d.y > 1e-5) { b = min(b, (top - o.y) / d.y); } else if (o.y > top) { a = max(a, (top - o.y) / d.y); } if (b <= a) { return vec4f(0, 0, 0, 1); }
+  var sum = 0.0; let n = 18; let q = pow(b / a, 1.0 / f32(n)); var t = a;
+  for (var i = 0; i < n; i++) { let t2 = t * q; let m = t + (t2 - t) * turn; let p = o + d * m; let y = max(p.y - now.level, 0.0); let r = vec2f(p.x, p.z) + vec2f(now.t * 0.5, now.t * 0.12);
+    let torn = lump(vec3f(r / vec2f(150.0, 90.0), y / 14.0 - now.t * 0.01)) * 0.62 + lump(vec3f(r / 38.0 + 5.0, y / 6.0 - now.t * 0.03)) * 0.27 + lump(vec3f(r / 11.0, y / 2.5)) * 0.11;
+    let high = mist.high * (0.45 + 1.5 * torn); sum += (t2 - t) * exp(-y / high) * smoothstep(0.36, 0.72, torn) * smoothstep(mist.near, mist.near * 5.0, m); t = t2; }
+  let keep = exp(-sum * mist.dense); let sun = bones.sun_dir.xyz; let c = dot(d, sun); let glow = bones_irradiance(vec3f(0, 1, 0), o) * 0.92 + bones.sun_color.rgb * bones.sun_dir.w * mist.sun * (0.05 + 0.10 * pow(saturate(c), 6.0));
+  return vec4f(glow * (1.0 - keep), keep);
+}
+// ---- Water ----
+struct O { @builtin(position) pos: vec4f, @location(0) w: vec3f };
+@vertex fn vs(@location(0) p: vec2f) -> O { let w = vec3f(bones.eye.x + p.x, now.level, bones.eye.z + p.y); return O(bones.vp * vec4f(w, 1), w); }
+// Gusts: a front crosses the lake towards the lens, ragged at its edge and patchy behind it.
+fn breeze(p: vec2f, broad: f32) -> f32 {
+  if (now.wind <= 0.0) { return 0.0; } let w = vec2f(now.wx, now.wz); let s = vec2f(-w.y, w.x); let a = dot(p, w); let b = dot(p, s); let far = -a;
+  let edge = 9.0 * (lump(vec3f(b / 9.0, a / 20.0, now.t * 0.2)) - 0.5) + 3.0 * (lump(vec3f(b / 2.6, a / 6.0, now.t * 0.5)) - 0.5); let front = now.pace_at();
+  let come = smoothstep(-2.0, 5.0, far - front + edge); let run = now.t * 5.0; let patchy = lump(vec3f((a - run) / 34.0, b / 13.0, now.t * 0.15)) * 0.6 + lump(vec3f((a - run * 0.8) / 8.0, b / 3.6, now.t * 0.4)) * 0.4;
+  return come * now.wind * mix(0.10, 1.0, smoothstep(0.26, 0.62, patchy));
+}
+struct Slope { s: vec2f, rest: f32 };
+fn slope(p: vec2f, along: vec2f, across: vec2f, g: f32) -> Slope {
+  var o = Slope(vec2f(0), 0.0);
+  for (var i = 0; i < WAVES; i++) { let r = ripples[i]; let a = r.calm + r.windy * g; if (a < 1e-6) { continue; } let x = dot(r.k, along); let y = dot(r.k, across); let e = exp(-0.055 * (x * x + y * y)); o.rest += 0.5 * a * a * (1.0 - e * e); if (e < 0.004) { continue; }
+    o.s += normalize(r.k) * a * e * cos(dot(r.k, p) - r.speed * now.t + r.phase); } return o;
+}
+struct Hit { uv: vec2f, gap: f32, w: f32 };  // gap: metres the point lies behind what is seen there, -1e9 off the picture
+fn look_at_(c: vec4f, y: f32) -> Hit {
+  if (c.w <= 0.02) { return Hit(vec2f(0), -1e9, 0.0); } let uv = c.xy / c.w * vec2f(0.5, -0.5) + 0.5; if (any(uv < vec2f(0)) || any(uv >= vec2f(1))) { return Hit(uv, -1e9, 0.0); }
+  let z = textureLoad(bones_scene_depth, vec2i(uv * bones.screen.xy), 0).r; if (z <= 0.0) { return Hit(uv, -1.0, 1e9); } let w = bones.proj[3][2] / z; let high = bones.eye.y + (y - bones.eye.y) * w / c.w; return Hit(uv, select(-1.0, c.w - w, high > now.level - 0.004), w);
+}
+fn pick(uv: vec2f) -> vec3f { return min(textureSampleLevel(bones_scene_color, bones_linear, uv, 0.0).rgb, vec3f(60)); }
+// What is seen from `o` in direction `d`, from the picture itself wherever it shows it.
+fn seen(o: vec3f, d: vec3f, turn: f32) -> vec3f {
+  let a = bones.vp * vec4f(o, 1); let b = bones.vp * vec4f(d, 0); let away = distance(o, bones.eye.xyz); var open = bones_sky(d);
+  if (away < 60.0) { var t0 = 0.0; var t = (0.012 + 0.012 * away) * (0.7 + 0.6 * turn);
+    for (var i = 0; i < 20; i++) { let h = look_at_(a + b * t, o.y + d.y * t); if (h.gap < -1e8) { break; }
+      if (h.gap > 0.0 && h.gap < (t - t0) * 1.3 + 0.16) { var e = t; var uv = h.uv; for (var j = 0; j < 5; j++) { let m = 0.5 * (t0 + e); let g = look_at_(a + b * m, o.y + d.y * m); if (g.gap > 0.0) { e = m; uv = g.uv; } else { t0 = m; } } return pick(uv); }
+      t0 = t; t *= 1.36; if (t > 40.0) { break; } } }
+  // Beyond that only the direction counts; the distance found there puts the last of the shift right.
+  if (b.w <= 0.02) { return open; } var uv = b.xy / b.w * vec2f(0.5, -0.5) + 0.5; let inside = min(uv.y, 1.0 - uv.y); if (inside <= 0.0) { return open; }
+  // Past the sides the picture goes on as its own mirror image.
+  let fold = select(b, vec4f(b.x * (2.0 - abs(b.x / b.w)) / abs(b.x / b.w), b.yzw), abs(b.x) > b.w);
+  var h = look_at_(fold * 1e5 + a, 1e9); if (h.w < 1e8) { for (var j = 0; j < 3; j++) { let g = look_at_(a + fold * max((h.w - a.w) / b.w, 1.0), 1e9); if (g.gap < -1e8) { break; } h = g; } if (h.w < 40.0) { return pick(clamp(h.uv, vec2f(0.002), vec2f(0.998))); } }
+  if (h.gap < -1e8) { return pick(clamp(h.uv, vec2f(0.002), vec2f(0.998))); } return mix(open, pick(h.uv), smoothstep(0.0, 0.05, inside));
+}
+@fragment fn fs(i: O) -> @location(0) vec4f {
+  let to = bones.eye.xyz - i.w; let away = length(to); let v = to / away; let p = i.w.xz - vec2f(now.ox, now.oz); let px = away / (bones.screen.y * abs(bones.proj[1][1]) * 0.5); let flat_ = normalize(v.xz + vec2f(1e-6, 0)); let side = vec2f(-flat_.y, flat_.x);
+  let g = breeze(p, px); let s = slope(p, flat_ * px / max(v.y, 0.004), side * px, g); let turn = bones_noise(i.pos.xy); let up = bones_irradiance(vec3f(0, 1, 0), i.w);
+  // Below: the bed through bent light, then the green-black of deep water.
+  let n0 = normalize(vec3f(-s.s.x, 1.0, -s.s.y)); let r0 = refract(-v, n0, 0.75); let uv = i.pos.xy * bones.screen.zw; let body = vec3f(0.0045, 0.0125, 0.0120) * up * 1.4; var under = body;
+  let z = textureLoad(bones_scene_depth, vec2i(i.pos.xy), 0).r; var deep = 50.0; var thin = 1e3; if (z > 0.0) { let h = bones_world_from_depth(uv, z); thin = max(now.level - h.y, 0.0); deep = thin;
+    for (var k = 0; k < 3; k++) { let c = bones.vp * vec4f(i.w + r0 * (deep / max(-r0.y, 0.2)), 1); let q = c.xy / c.w * vec2f(0.5, -0.5) + 0.5; if (any(q <= vec2f(0)) || any(q >= vec2f(1))) { break; } let z2 = textureLoad(bones_scene_depth, vec2i(q * bones.screen.xy), 0).r; if (z2 <= 0.0) { break; } let h2 = bones_world_from_depth(q, z2); if (h2.y > now.level) { break; } deep = max(now.level - h2.y, 0.0); under = pick(q); }
+    if (deep < 40.0) { let path = deep / max(-r0.y, 0.2) + deep; let keep = exp(-vec3f(0.62, 0.21, 0.25) * path); if (all(under == body)) { under = pick(uv); } under = under * keep * 0.94 + body * (1.0 - keep); } }
+  // Above: many mirrors, one for each lot drawn.
+  var sum = vec3f(0); var part = 0.0; var F = 0.0; let lots = 5u; let wide = sqrt(s.rest * 0.5);
+  for (var k = 0u; k < lots; k++) { let q = dice(vec2u(i.pos.xy) * 8u + vec2u(k, u32(bones.look.w * 977.0))); let r = wide * sqrt(-2.0 * log(max(q.x, 1e-4))); let e = s.s + r * vec2f(cos(q.y * 6.2831853), sin(q.y * 6.2831853)); var n = normalize(vec3f(-e.x, 1.0, -e.y)); let c = max(dot(n, v), 0.0006);
+    var d = reflect(-v, n); if (d.y < 0.0) { d.y = -d.y * 0.6 + 0.004; d = normalize(d); } d.y = max(d.y, 0.0015); let f = 0.02 + 0.98 * pow(1.0 - c, 5.0); let m = veiled(i.w, d, 1e5, q.z); sum += c * f * (seen(i.w, d, q.w) * m.w + m.rgb); F += c * f; part += c; }
+  var c = sum / part + under * (1.0 - F / part) * (1.0 - 0.6 * now.night);
+  // The last millimetres climb whatever stands in the water.
+  c = mix(pick(uv), c, smoothstep(0.0, 0.0025, thin)); return vec4f(bones_fog(c, i.w), 1);
+}
+struct Q { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
+@vertex fn vs_veil(@builtin(vertex_index) i: u32) -> Q { let q = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); return Q(vec4f(q * 2.0 - 1.0, 0.0, 1.0), vec2f(q.x, 1.0 - q.y)); }
+@fragment fn veil(i: Q) -> @location(0) vec4f {
+  let z = textureLoad(bones_scene_depth, vec2i(i.pos.xy), 0).r; let p = bones_world_from_depth(i.uv, max(z, 1e-7)); let ray = p - bones.eye.xyz; let d = normalize(ray); var len = select(length(ray), 1e5, z <= 0.0); if (d.y < 0.0) { len = min(len, (now.level - bones.eye.y) / d.y); }
+  let m = veiled(bones.eye.xyz, d, len, bones_noise(i.pos.xy)); return vec4f(m.rgb, 1.0 - m.w);
+}
+"""
+
+/// Ripples from long to short: a hundredth of a slope while it is calm, and what a light wind of 3 to 4 m/s raises.
+fn ripples(wind: math.Vec2) -> Vec<f32> {
+    let v: Vec<f32> = []
+    let seed: u32 = 515
+    for i in 0..WAVES {
+        let t = i.to_f32() / (WAVES - 1).to_f32()
+        let long = 5.0 * (0.012f32 / 5.0).pow(t)
+        let k = std.f32.TAU / long
+        let turn = (roll(mut seed) + roll(mut seed) + roll(mut seed) - 1.5) * 1.5
+        let calm = if long > 0.35 { 0.0011 * (0.6 + 0.8 * roll(mut seed)) } else { 0.0 }
+        // Light wind stirs waves of 4 to 60 cm most.
+        let share = (-((long / 0.13).ln() / 1.15).pow(2.0)).exp()
+        let free = if calm > 0.0 { turn * 2.5 } else { turn }
+        let (c, s) = (free.cos(), free.sin())
+        let d = math.Vec2.new(wind.x * c - wind.y * s, wind.x * s + wind.y * c)
+        for q in [d.x * k, d.y * k, (9.81 * k + 0.000074 * k * k * k).sqrt(), roll(mut seed) * std.f32.TAU, calm, 0.034 * share, 0.0, 0.0] { v.push(q) }
+    }
+    v
+}
+fn Lake.new(f: gfx.Frame, uni: rhi.Buffer, wind: math.Vec2, mist: [f32]) -> Lake needs { rhi.Host } {
+    let both = rhi.VERTEX | rhi.FRAGMENT
+    let l = rhi.layout([rhi.Slot.uniform(0, both), rhi.Slot.uniform(1, rhi.FRAGMENT), rhi.Slot.uniform(2, rhi.FRAGMENT)])
+    let s = rhi.shader("${gfx.PRELUDE}${LAKE.replace("WAVES", "${WAVES}").replace("now.pace_at()", "(20.0 - 9.5 * (now.t - 2.0))")}")
+    let v: Vec<f32> = []
+    let r0: f32 = 0.0
+    for r1 in [0.4f32, 2.0, 12.0, 80.0, 600.0, 4000.0, 30000.0] {
+        for a in 0..64u32 {
+            let (c0, s0) = ((a.to_f32() * 0.09817477).cos(), (a.to_f32() * 0.09817477).sin())
+            let (c1, s1) = (((a + 1).to_f32() * 0.09817477).cos(), ((a + 1).to_f32() * 0.09817477).sin())
+            for (r, c, s) in [(r0, c0, s0), (r1, c1, s1), (r1, c0, s0), (r0, c0, s0), (r0, c1, s1), (r1, c1, s1)] { for k in [c * r, s * r] { v.push(k) } }
+        }
+        r0 = r1
+    }
+    let u = rhi.BUF_UNIFORM | rhi.BUF_COPY_DST
+    let at: Vec<rhi.VertexBuffer> = [rhi.VertexBuffer { stride: 8, attrs: [rhi.Attr { format: rhi.VF_F32X2, offset: 0, location: 0 }] }]
+    Lake {
+        draw: rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [f.layout, l], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }], buffers: at })
+        veil: rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, vs_entry: "vs_veil", fs_entry: "veil", layouts: [f.layout, l], depth_format: gfx.DEPTH, depth_write: false, depth_cmp: .Always, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend: .Premul }] })
+        group: rhi.group(l, [rhi.Bind.buffer(0, uni), rhi.Bind.buffer(1, rhi.buffer_f32(ripples(wind), u)), rhi.Bind.buffer(2, rhi.buffer_f32(mist, u))])
+        count: (v.len() / 2).to_u32()
+        rings: rhi.buffer_f32(v, rhi.BUF_VERTEX)
+    }
+}
+/// First in the late pass.
+fn Lake.paint(l: Lake, mut c: rhi.Cmd) {
+    c.pipeline(l.draw)
+    c.group(1, l.group)
+    c.vertices(0, l.rings, 0)
+    c.draw(l.count, 1)
+    c.pipeline(l.veil)
+    c.draw(3, 1)
+}

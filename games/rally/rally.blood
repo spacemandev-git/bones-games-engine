@@ -93,6 +93,8 @@ pub struct Game {
     scales: f64 = 0.0
     cpu: f64 = 0.0
     cpu_n: u32 = 0
+    /// Films a shot of `games/trailer/shots` when `FILM` names one: no interface, no sound of time passing but the film's.
+    film: film.Film = film.Film {}
 }
 fn hands_of() -> logic.Actions {
     let a = logic.Actions.new()
@@ -130,6 +132,7 @@ pub fn init(web: bool) -> Game needs { rhi.Host, rhi.Plat } {
     if app.env("RALLY_CAM") is .Some(c) { g.cams.seat = match c { "bonnet" => .Bonnet, "far" => .Far, "side" => .Trackside, _ => .Chase } }
     g.look()
     g.load.began = rhi.Plat.now_ms()
+    g.film = film.Film.plain(mut g.app)
     g
 }
 /// The level of quality in use.
@@ -173,7 +176,7 @@ fn Game.build(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
         3 => { g.load.scatter = [plant(g.load.stage[0], mut g.load.layout)] }
         4 => {
             let q = quality(g.level())
-            if (try g.load.scatter.pop()).ok() is .Some(s) { g.load.scene = [Scene.new(g.load.stage[0], move s, q)] }
+            if (try g.load.scatter.pop()).ok() is .Some(s) { g.load.scene = [Scene.new(mut g.load.stage[0], move s, q)] }
         }
         5 => {
             if (try g.load.scene.pop()).ok() is .Some(scene) { if (try g.load.stage.pop()).ok() is .Some(stage) {
@@ -257,7 +260,14 @@ fn Game.begin(mut g: Game, how: Mode) needs { rhi.Host, rhi.Plat } {
     let setup = first.setup
     let r = Race.new(g.world[0].stage, g.world[0].layout, setup)
     r.tick = first.tick
-    if first.run > START { r.jump(g.world[0].stage, first.run, 20.0) }
+    if first.run > START { r.set_down(g.world[0].stage, 0, first.run, 20.0) }
+    // RALLY_PACK=-14,-30 puts the rivals so many metres before or behind the car, RALLY_NERVE=1.1 lets it drive harder: for films.
+    if app.env("RALLY_PACK") is .Some(pack) {
+        let gaps = pack.split(",")
+        for i in 1..std.num.min(r.racers.len(), gaps.len() + 1) { r.set_down(g.world[0].stage, i, first.run + number(.Some(gaps[i - 1].clone()), 0.0), 20.0) }
+    }
+    let nerve = number(app.env("RALLY_NERVE"), 1.0)
+    for i in 0..r.racers.len() { r.racers[i].nerve = r.racers[i].nerve * nerve }
     g.world[0].garage.ready(mut g.world[0].scene.batch, r)
     if how is .Drive {
         g.mine = Ghost { model: setup.car, time: 0.0, splits: [], poses: [] }
@@ -470,6 +480,8 @@ fn Game.pause(mut g: Game, on: bool) {
 pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     if !g.app.begin() { return }
     if !g.agent.begin(mut g.app) { return }
+    // A film starts with the race, not with the loading.
+    if !(g.mode is .Loading) { g.film.begin(mut g.app) }
     let t0 = rhi.Plat.now_ms()
     g.pad.read()
     let pad = logic.read_pad(0)
@@ -495,8 +507,8 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     }
     g.agent.zone_start("race")
     let still = g.mode is .Menu && g.page is .Setup
-    let ticks = if still { 0 } else if g.fast > 0 && !g.clock.paused { g.fast } else { g.clock.advance(g.app.dt) }
-    if g.settings.quality >= AUTO && !g.clock.paused && !g.fixed && !still {
+    let ticks = if still { 0 } else if g.film.on { g.film.ticks() } else if g.fast > 0 && !g.clock.paused { g.fast } else { g.clock.advance(g.app.dt) }
+    if g.settings.quality >= AUTO && !g.clock.paused && !g.fixed && !still && !g.film.on {
         let (top, f) = (g.world[0].scene.q, g.world[0].scene.frame.scale)
         if g.auto.tick(g.app.dt, rhi.timing(rhi.TIMER_FRAME), top.target, f, top.scale) {
             app.log("quality: ${quality_name(g.auto.level)}, after pictures at ${(f * 100.0).round()} % of the window")
@@ -541,7 +553,7 @@ fn Game.present_flat(mut g: Game) needs { rhi.Host, rhi.Plat } {
 fn dirt(run: f32, wet: f32) -> f32 { (smooth(760.0, 3400.0, run) * 0.55 + smooth(1880.0, 2130.0, run) * 0.3) * (1.0 - wet * 0.25) }
 
 fn Game.picture(mut g: Game, t0: f64) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
-    let alpha = if g.fast > 0 || g.clock.paused || g.agent.recording() { 1.0 } else { g.clock.alpha }
+    let alpha = if g.film.on || g.fast > 0 || g.clock.paused || g.agent.recording() { 1.0 } else { g.clock.alpha }
     let t = g.race[0].seconds()
     let weather = g.race[0].setup.weather
     let body = g.race[0].racers[0].between(alpha)
@@ -561,11 +573,12 @@ fn Game.picture(mut g: Game, t0: f64) needs { rhi.Host, rhi.Plat, std.tasks.Task
         v = seq.View { rot: o.rot.slerp(v.rot, k), eye: o.eye.lerp(v.eye, k).add(v3(0.0, (k * std.f32.PI).sin() * 2.2, 0.0)), fov: mix(o.fov, v.fov, k), ..v }
     }
     g.view = v
-    let cam = g.agent.view(gfx.Camera { near: 0.12, ..v.camera() })
+    if g.film.on { g.film.ride(body.pos) }
+    let cam = g.film.camera(mut g.world[0].scene.frame, g.app, g.agent.view(gfx.Camera { near: 0.12, ..v.camera() }))
     if !g.agent.drawing() { return g.app.end() }
     let c = rhi.Cmd.new()
     let wet = g.race[0].wet
-    let dark = weather == 2 || (weather == 1 && t > 60.0)
+    let dark = lit(weather, t, g.world[0].scene.lift)
     let lights: Vec<gfx.Light> = []
     let pose = g.ghost_pose()
     let hidden = g.cams.seat is .Bonnet && !still && !(g.mode is .Menu)
@@ -593,19 +606,23 @@ fn Game.picture(mut g: Game, t0: f64) needs { rhi.Host, rhi.Plat, std.tasks.Task
         if dark { for l in w.layout.lamps { if l.pos.distance(cam.eye) < 70.0 && lights.len() < 24 { lights.push(gfx.Light { pos: l.pos, range: l.range, color: l.color.scale(0.6), shadow: false }) } } }
         w.fx.v.lights(mut lights)
         // Dust at the moment of this picture, like the cars.
-        if g.app.live { w.fx.v.look_back((1.0 - alpha) / 60.0) }
+        if g.film.on {
+            let (between, fresh) = g.film.between()
+            w.scene.batch.between(between, fresh)
+            w.fx.v.look_back(g.film.back())
+        } else if g.app.live { w.fx.v.look_back((1.0 - alpha) / 60.0) }
         w.fx.v.upload()
         // Blur from speed, a little more behind the wheel.
-        w.scene.frame.post.motion_blur = if g.settings.access.reduced_motion || g.clock.paused && g.open != "hold" || still || g.agent.recording() { 0.0 } else { 0.38 / std.num.max(g.fast, 1).to_f32() }
+        if !g.film.on { w.scene.frame.post.motion_blur = if g.settings.access.reduced_motion || g.clock.paused && g.open != "hold" || still || g.agent.recording() { 0.0 } else { 0.38 / std.num.max(g.fast, 1).to_f32() } }
         if g.agent.begins() { w.scene.sky.renew() }
         g.agent.label(mut w.scene.frame)
-        w.draw(g.app, cam, g.app.time, weather, t, movers, lights, mut c)
+        w.draw(g.app, cam, g.app.time, weather, t, movers, lights, g.film, mut c)
     }
     g.world.push(move w)
-    // The interface last.
+    // The interface last; a film has none.
     g.ui.finish()
-    if (g.mode is .Drive && !g.clock.paused && !g.agent.recording()) || g.mode is .Replay { paint_hud(mut g.ui, g.dash, g.app.w.to_f32(), g.app.h.to_f32()) }
-    if !g.agent.bare() { g.paint.draw(mut g.ui.canvas, mut c, .None) }
+    if g.film.on {} else if (g.mode is .Drive && !g.clock.paused && !g.agent.recording()) || g.mode is .Replay { paint_hud(mut g.ui, g.dash, g.app.w.to_f32(), g.app.h.to_f32()) }
+    if !g.film.on && !g.agent.bare() { g.paint.draw(mut g.ui.canvas, mut c, .None) }
     g.agent.count(c)
     g.cpu += rhi.Plat.now_ms() - t0
     g.cpu_n += 1
@@ -613,10 +630,11 @@ fn Game.picture(mut g: Game, t0: f64) needs { rhi.Host, rhi.Plat, std.tasks.Task
     g.agent.labelled(mut g.world[0].scene.frame)
     if g.cpu_n > 20 { g.weigh() }
     g.pictures()
+    g.film.end(mut g.app)
     g.app.end()
 }
-fn World.draw(mut w: World, a: app.App, cam: gfx.Camera, time: f64, weather: u32, t: f32, movers: [math.Vec4], lights: [gfx.Light], mut c: rhi.Cmd) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
-    w.scene.draw(mut w.stage, mut w.fx.v, a, cam, time, weather, t, movers, lights, mut c)
+fn World.draw(mut w: World, a: app.App, cam: gfx.Camera, time: f64, weather: u32, t: f32, movers: [math.Vec4], lights: [gfx.Light], crew: film.Film, mut c: rhi.Cmd) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    w.scene.draw(mut w.stage, mut w.fx.v, a, cam, time, weather, t, movers, lights, crew, mut c)
 }
 /// SHEET=folder/ takes a picture every SHEET_STEP metres and ends after the finish.
 fn Game.pictures(mut g: Game) needs { rhi.Host, rhi.Plat } {

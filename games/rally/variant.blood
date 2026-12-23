@@ -1,5 +1,6 @@
 /// Another drive from every number, for those who record the game as data: `BONES_VARIANT=7 tools/shot.sh rally out.png`.
-/// The valley stays; where in it one drives, in which car, weather and light, among whom and seen from where is new.
+/// The valley stays; where in it one drives, in which car, season, weather and light, among whom and seen from where is new.
+/// A tool may hold any of it still: `episode 1 7 car=1 seat=0` is drive 7 in car 1, seen from behind.
 namespace rally
 
 /// What a number makes of a drive.
@@ -11,6 +12,8 @@ namespace rally
     speed: f32
     at: f32
     turn: f32
+    lift: f32
+    season: Season
     seat: Seat
 }
 fn drive_of(v: u64) -> Drive {
@@ -23,17 +26,38 @@ fn drive_of(v: u64) -> Drive {
         paint: agent.choose(v, "paint", 6).to_u32()
         run: agent.between(v, "place", START, 3700.0), speed: agent.between(v, "speed", 0.0, 17.0), at: agent.between(v, "time", 5.0, last)
         turn: agent.between(v, "sun", 0.0, 360.0)
+        // One drive in six is at night, by the moon; some are near noon.
+        lift: match agent.choose(v, "hour", 6) { 0 => -28.0, 1 => 35.0, 2 => 18.0, _ => 0.0 }
+        season: season_of(agent.choose(v, "season", 3))
         seat: match agent.choose(v, "seat", 5) { 0 => .Bonnet, 1 => .Far, _ => .Chase }
     }
 }
+fn season_of(i: u64) -> Season { match i { 0 => .Summer, 1 => .Autumn, _ => .Winter } }
+/// What a tool holds still replaces what the number chose.
+fn Drive.held(mut d: Drive, mut a: agent.Agent) {
+    d.setup.car = std.num.min(a.vary("car", d.setup.car.to_f32()).to_u32(), 2)
+    d.setup.weather = std.num.min(a.vary("weather", d.setup.weather.to_f32()).to_u32(), WEATHERS - 1)
+    d.setup.rivals = std.num.min(a.vary("rivals", d.setup.rivals.to_f32()).to_u32(), 3)
+    d.paint = std.num.min(a.vary("paint", d.paint.to_f32()).to_u32(), 5)
+    d.run = a.vary("place", d.run).clamp(START, 3700.0)
+    d.speed = a.vary("speed", d.speed).clamp(0.0, 40.0)
+    d.at = a.vary("time", d.at).clamp(0.0, 400.0)
+    d.turn = a.vary("sun", d.turn)
+    d.lift = a.vary("lift", d.lift)
+    d.season = season_of(a.vary("season", match d.season { .Summer => 0.0, .Autumn => 1.0, .Winter => 2.0 }).to_u64())
+    d.seat = match a.vary("seat", match d.seat { .Chase => 0.0, .Bonnet => 1.0, _ => 2.0 }).to_u32() { 0 => .Chase, 1 => .Bonnet, _ => .Far }
+}
 /// Begins drive `v`.
-fn Game.vary(mut g: Game, v: u64) needs { rhi.Host, rhi.Plat } {
+fn Game.vary(mut g: Game, v: u64) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let d = drive_of(v)
+    d.held(mut g.agent)
     g.quick = true
     g.fixed = true
     g.setup = d.setup
     g.look()
     g.world[0].scene.turn = d.turn
+    g.world[0].scene.lift = d.lift
+    g.world[0].season(d.season)
     g.tape = logic.Recorder.record()
     g.cams = Cams.new()
     g.cams.seat = d.seat
@@ -54,11 +78,14 @@ fn Game.vary(mut g: Game, v: u64) needs { rhi.Host, rhi.Plat } {
     g.film()
     g.agent.varied("car", car_name(d.setup.car))
     g.agent.varied("weather", weather_name(d.setup.weather))
+    g.agent.varied("season", season_name(d.season))
+    g.agent.varied("hour", if d.lift < -8.0 { "night" } else if d.lift > 8.0 { "day" } else { "low sun" })
     g.agent.varied("rivals", "${d.setup.rivals}")
     g.agent.varied("seat", seat_name(d.seat))
     g.agent.varied("place", "${d.run.round()} m")
     g.agent.varied("seconds", "${d.at.round()}")
 }
+fn World.season(mut w: World, s: Season) needs { rhi.Host, std.tasks.Tasks } { w.scene.wear(mut w.stage, s) }
 /// The camera moves with the tick, not with the picture: a recorder draws few of them.
 fn Game.film(mut g: Game) {
     let d = g.race[0].racers[0].car.desc.clone()
@@ -76,15 +103,16 @@ fn Game.told(mut g: Game) {
     if c.done { g.agent.done("finish") } else if c.resets > 0 { g.agent.done("put back on the road") }
 }
 test "numbers spread over road, weather, cars and seats" {
-    let (cars, skies, seats, near, far) = ([0u32, 0, 0], [0u32, 0, 0], [0u32, 0, 0], 4000.0f32, 0.0f32)
+    let (cars, skies, seats, seasons, near, far) = ([0u32, 0, 0], [0u32, 0, 0], [0u32, 0, 0], [0u32, 0, 0], 4000.0f32, 0.0f32)
     for v in 0..300u64 {
         let d = drive_of(v)
         cars[d.setup.car.to_u64()] += 1
         skies[d.setup.weather.to_u64()] += 1
         seats[match d.seat { .Chase => 0, .Bonnet => 1, _ => 2 }] += 1
+        seasons[match d.season { .Summer => 0, .Autumn => 1, .Winter => 2 }] += 1
         near = std.f32.min(near, d.run)
         far = std.f32.max(far, d.run)
     }
-    for n in [cars, skies, seats] { for k in n { assert k > 40 } }
+    for n in [cars, skies, seats, seasons] { for k in n { assert k > 40 } }
     assert near < 100.0 && far > 3600.0
 }

@@ -1,0 +1,111 @@
+/// Summer, autumn and snow: the same land in other colours. The game itself is played in summer; those who record it as data get all three.
+namespace rally
+
+@derive(Copy, Eq) pub enum Season { Summer, Autumn, Winter }
+pub fn season_name(s: Season) -> str { match s { .Summer => "Summer", .Autumn => "Autumn", .Winter => "Winter" } }
+
+/// Everything whose colour a season changes.
+struct Dress {
+    season: Season
+    view: terrain.View
+    forest: foliage.Forest
+    turf: foliage.Turf
+    grass: foliage.Grass
+}
+const SNOW: math.Vec3 = math.Vec3 { x: 0.66, y: 0.70, z: 0.76 }
+fn Season.trees(s: Season) -> Vec<foliage.Recipe> {
+    let v = plants()
+    match s {
+        .Summer => {}
+        .Autumn => {
+            // Birch, oak, bush and fern turn; spruce and pine stay green.
+            for (i, a, b) in [(2u64, v3(0.46, 0.27, 0.018), v3(0.62, 0.40, 0.03)), (3u64, v3(0.30, 0.095, 0.014), v3(0.50, 0.21, 0.02)), (4u64, v3(0.26, 0.06, 0.018), v3(0.40, 0.17, 0.025)), (5u64, v3(0.25, 0.13, 0.03), v3(0.33, 0.21, 0.05))] {
+                v[i].leaf.color = a
+                v[i].leaf.color2 = b
+            }
+        }
+        .Winter => {
+            // Needles carry snow; the others stand bare.
+            for i in [0u64, 1] {
+                v[i].leaf.color = v3(0.16, 0.21, 0.20)
+                v[i].leaf.color2 = v3(0.62, 0.67, 0.72)
+            }
+            for i in [2u64, 3, 4] { v[i].leaf = foliage.Leaf { shape: .None, count: 0 } }
+            v[5].leaf.color = v3(0.34, 0.28, 0.20)
+            v[5].leaf.color2 = SNOW
+        }
+    }
+    v
+}
+fn Season.turf(s: Season) -> foliage.TurfDesc {
+    match s {
+        .Summer => foliage.TurfDesc { grass: v3(0.075, 0.105, 0.030), dry: v3(0.150, 0.140, 0.052) }
+        .Autumn => foliage.TurfDesc { grass: v3(0.145, 0.120, 0.034), dry: v3(0.225, 0.150, 0.055), litter: v3(0.26, 0.105, 0.025), canopy: v3(0.21, 0.105, 0.022) }
+        .Winter => foliage.TurfDesc { grass: SNOW, dry: SNOW, dirt: SNOW, litter: SNOW, moss: SNOW, canopy: v3(0.30, 0.33, 0.36) }
+    }
+}
+fn Season.grass(s: Season, q: Quality) -> foliage.GrassDesc {
+    let d = foliage.GrassDesc { density: quality(2).blades, distance: q.meadow }
+    match s {
+        .Summer => {}
+        .Autumn => {
+            for b in mut d.blades {
+                b.base = v3(0.085, 0.065, 0.022)
+                b.tip = v3(0.31, 0.215, 0.085)
+            }
+            d.flowers.clear()
+        }
+        .Winter => {
+            // Old stalks above the snow.
+            for b in mut d.blades {
+                b.base = SNOW
+                b.tip = v3(0.42, 0.36, 0.27)
+            }
+            d.density *= 0.35
+            d.flowers.clear()
+        }
+    }
+    d
+}
+/// The colours of the ground from near and far.
+fn Season.tints(s: Season, summer: [terrain.Tint]) -> Vec<terrain.Tint> {
+    let v: Vec<terrain.Tint> = [t for t in summer]
+    for t in mut v {
+        if s == .Autumn && t.ground == geo.GRASS { t.color = v3(0.150, 0.115, 0.036) }
+        if s == .Winter { t.color = if t.ground == geo.ROCK || t.ground == geo.ASPHALT { t.color.lerp(SNOW, 0.25) } else if t.ground == geo.GRAVEL { t.color.lerp(SNOW, 0.6) } else { SNOW } }
+    }
+    v
+}
+fn Dress.new(f: gfx.Frame, mut s: Stage, mut scatter: foliage.Scatter, q: Quality, season: Season) -> Dress needs { rhi.Host, std.tasks.Tasks } {
+    let summer: Vec<terrain.Tint> = [t for t in s.map.recipe.tints]
+    s.map.recipe.tints = season.tints(summer)
+    let view = terrain.View.new(f, s.map, terrain.ViewDesc { reach: 9000.0, detail: q.land, spacing: 0.6, bumps: 320.0 })
+    s.map.recipe.tints = summer
+    let forest = foliage.Forest.new(f, season.trees(), foliage.ForestDesc { detail: q.forest, shade: q.shade, spare: 64 })
+    let turf = foliage.Turf.new(f, s.ground, season.turf()) { x, z =>
+        let (grass, bare) = meadow(s, x, z)
+        let cover = scatter.cover_at(x, z)
+        let high = smooth(105.0, 150.0, s.ground.height(x, z))
+        (grass * (1.0 - 0.75 * smooth(0.45, 0.95, cover)), cover, bare, 0.5 - 0.3 * high)
+    }
+    let grass = foliage.Grass.new(f, turf, season.grass(q))
+    forest.place(mut scatter)
+    let d = Dress { season, view: move view, forest: move forest, turf: move turf, grass: move grass }
+    d.suit(q)
+    d
+}
+fn Dress.suit(mut d: Dress, q: Quality) needs { rhi.Host } {
+    d.forest.refine(q.forest, q.shade)
+    d.grass.share = q.blades / quality(2).blades
+    d.view.desc.detail = q.land
+}
+/// Changes the season. The first time takes a second or two.
+fn Scene.wear(mut s: Scene, mut stage: Stage, season: Season) needs { rhi.Host, std.tasks.Tasks } {
+    if s.dress.season == season { return }
+    for d in mut s.closet { if d.season == season {
+        std.mem.swap(mut s.dress, mut d)
+        return
+    } }
+    let next = Dress.new(s.frame, mut stage, mut s.scatter, s.q, season)
+    s.closet.push(std.mem.replace(mut s.dress, move next))
+}

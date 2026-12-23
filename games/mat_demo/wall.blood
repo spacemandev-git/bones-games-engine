@@ -1,0 +1,110 @@
+/// A garden wall made of the words in SAY, with its stones as real relief. AT seconds in, the words in THEN change it.
+namespace mat_demo
+
+struct Wall { skins: Vec<u32>, first: mat.Layers, then: mat.Layers, at: f32 }
+
+/// Height (channel 9) of the baked material `m` at tile coordinates, 0..1, repeating.
+fn height_at(m: mat.Maps, u: f32, v: f32) -> f32 {
+    let n = m.n.to_f32()
+    let (x, y) = ((u - u.floor()) * n, (v - v.floor()) * n)
+    let (i, j) = (x.to_u64() % m.n, y.to_u64() % m.n)
+    let (a, b) = (x - x.floor(), y - y.floor())
+    let (i1, j1) = ((i + 1) % m.n, (j + 1) % m.n)
+    let top = m.at(9, j * m.n + i) * (1.0 - a) + m.at(9, j * m.n + i1) * a
+    let low = m.at(9, j1 * m.n + i) * (1.0 - a) + m.at(9, j1 * m.n + i1) * a
+    top * (1.0 - b) + low * b
+}
+fn raised(m: mat.Maps, t: mat.Traits, x: f32, y: f32) -> f32 { (height_at(m, x / t.size, -y / t.size) - 0.5) * t.depth }
+/// A sheet `w` by `h` metres, facing +Z, raised by the material's own height map. Its corner is at the origin.
+fn relief(m: mat.Maps, t: mat.Traits, w: f32, h: f32, step: f32) -> geo.Mesh {
+    let g = geo.Mesh { name: "relief" }
+    let (cols, rows) = ((w / step).to_u32(), (h / step).to_u32())
+    for j in 0..=rows {
+        for i in 0..=cols {
+            let (x, y) = (i.to_f32() * step, j.to_f32() * step)
+            let (dx, dy) = (raised(m, t, x + step, y) - raised(m, t, x - step, y), raised(m, t, x, y + step) - raised(m, t, x, y - step))
+            // The normal map has the fine shape already: the sheet's own normals only tell ledges from hollows.
+            let n = math.Vec3.new(dx * -0.25, dy * -0.25, step).normalize_or_zero()
+            let _ = g.add(math.Vec3.new(x, y, raised(m, t, x, y)), n, x / t.size, -y / t.size)
+        }
+    }
+    for j in 0..rows {
+        for i in 0..cols {
+            let a = j * (cols + 1) + i
+            g.tri(a, a + 1, a + cols + 1)
+            g.tri(a + 1, a + cols + 2, a + cols + 1)
+        }
+    }
+    g
+}
+fn at3(v: [f32], i: u64) -> math.Vec3 { math.Vec3.new(v[i * 3], v[i * 3 + 1], v[i * 3 + 2]) }
+fn put3(mut v: Vec<f32>, i: u64, p: math.Vec3) {
+    v[i * 3] = p.x
+    v[i * 3 + 1] = p.y
+    v[i * 3 + 2] = p.z
+}
+/// The same sheet lying on the ground, facing up; its corner is the near left one.
+fn laid(g0: geo.Mesh) -> geo.Mesh {
+    let g = g0.clone()
+    for i in 0..g.pos.len() / 3 {
+        let (p, n) = (at3(g.pos, i), at3(g.nrm, i))
+        put3(mut g.pos, i, math.Vec3.new(p.x, p.z, -p.y))
+        put3(mut g.nrm, i, math.Vec3.new(n.x, n.z, -n.y))
+    }
+    g
+}
+/// A cut stone with worn edges around `at`, rough like the material `m` that lies on it.
+fn stone(m: mat.Maps, at: math.Vec3, size: math.Vec3, edge: f32, seed: f32) -> geo.Mesh {
+    let g = ball(1.0, 160)
+    let half = size.scale(0.5)
+    for i in 0..g.pos.len() / 3 {
+        let p = at3(g.pos, i)
+        let far = std.f32.max(std.f32.max(p.x.abs(), p.y.abs()), p.z.abs())
+        let q = math.Vec3.new(p.x / far * half.x, p.y / far * half.y, p.z / far * half.z)
+        let r = edge * (1.0 + 0.5 * (q.x * 21.0 + seed).sin() * (q.z * 17.0 + seed * 3.0).sin())
+        let c = math.Vec3.new(q.x.clamp(r - half.x, half.x - r), q.y.clamp(r - half.y, half.y - r), q.z.clamp(r - half.z, half.z - r))
+        let n = q.sub(c).normalize_or_zero()
+        put3(mut g.nrm, i, n)
+        put3(mut g.pos, i, at.add(c).add(n.scale(r + 0.022 * (height_at(m, (q.x + seed) / 0.8, (q.y + q.z) / 0.8 + seed) - 0.5) + 0.010 * (height_at(m, (q.x - seed) / 0.23, (q.y - q.z) / 0.23) - 0.5))))
+    }
+    g
+}
+
+fn build_wall(mut baker: mat.Baker, mut p: mat.Painter, mut things: Vec<Thing>, size: u32) -> Option<Wall> needs { rhi.Host, rhi.Plat } {
+    let said = mat.Material.describe(word("SAY", "fieldstone, wet")) catch { mat.Bad { why, .. } => {
+        app.log(why)
+        return .None
+    } }
+    let first = said.layers
+    let face = said.program() catch { mat.Bad { why, .. } => {
+        app.log(why)
+        return .None
+    } }
+    app.log(said.text())
+    said.refine(word("THEN", "with moss and snow"))
+    app.log(said.text())
+    let floor = mat.library("cobbles", [], 1) catch { mat.Bad { .. } => { return .None } }
+    let top = mat.library("rock", [], 1) catch { mat.Bad { .. } => { return .None } }
+    let mortar = mat.library("gravel", [], 1) catch { mat.Bad { .. } => { return .None } }
+    let skins = [p.material(baker.bake(face, size, .Fine, 9), false), p.material(baker.bake(floor, size, .Fine, 9), false), p.material(baker.bake(top, size, .Fine, 9), false), p.material(baker.bake(mortar, size / 2, .Fine, 9), false)]
+    p.map_box(skins[2], true)
+    let one = math.Vec3.ONE
+    let front = p.mesh(relief(face.run(512), face.traits, 7.2, 1.26, 0.004))
+    things.push(Thing { mesh: front, material: skins[0], pos: math.Vec3.ZERO, turn: 0.0, scale: one, tiles: 1.0, spins: false })
+    let ground = p.mesh(laid(relief(floor.run(512), floor.traits, 7.2, 3.2, 0.007)))
+    things.push(Thing { mesh: ground, material: skins[1], pos: math.Vec3.new(0.0, 0.0, 3.2), turn: 0.0, scale: one, tiles: 1.0, spins: false })
+    // Crumbling mortar stands behind the stones, a third as deep as they are thick.
+    let fill = p.mesh(relief(mortar.run(512), mortar.traits, 7.2, 1.26, 0.006))
+    things.push(Thing { mesh: fill, material: skins[3], pos: math.Vec3.new(0.0, 0.0, -0.014), turn: 0.0, scale: one, tiles: 1.0, spins: false })
+    let rough = top.run(256)
+    for i in 0..8u64 {
+        let (k, long) = (i.to_f32(), 0.9f32)
+        let slab = p.mesh(stone(rough, math.Vec3.new(0.45 + k * long, 1.302 + 0.006 * (k * 2.3).sin(), -0.12 + 0.012 * (k * 1.9).sin()), math.Vec3.new(long - 0.016, 0.095, 0.42), 0.02, k * 1.7))
+        things.push(Thing { mesh: slab, material: skins[2], pos: math.Vec3.ZERO, turn: 0.0, scale: one, tiles: 1.0, spins: false })
+    }
+    .Some(Wall { skins: skins.to_vec(), first, then: said.layers, at: number("AT", 2.0) })
+}
+/// Layers `k` of the way from `a` to `b`.
+fn between(a: mat.Layers, b: mat.Layers, k: f32) -> mat.Layers {
+    mat.Layers { wet: a.wet + (b.wet - a.wet) * k, dirt: a.dirt + (b.dirt - a.dirt) * k, snow: a.snow + (b.snow - a.snow) * k, moss: a.moss + (b.moss - a.moss) * k, wear: a.wear + (b.wear - a.wear) * k, ..b }
+}

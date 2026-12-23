@@ -1,6 +1,6 @@
 /// An old four-wheel drive on the snowy shore of a fjord. The car is driven by `engine/vehicle` over the land as it is drawn; the
 /// whole way is worked out first, so the track lies ready and is shown as far as the car has come. PACE=0.3 slows time once a
-/// film runs, SPEED=metres a second, THICK=0.5 thins the snow in the air.
+/// film runs, SPEED=metres a second, THICK=0.5 thins the snow in the air, SCENE picks one of `scenes.blood`.
 namespace drive_demo
 
 /// Metres between the corners of the finest ground, which `drift` must know.
@@ -27,6 +27,9 @@ pub struct Game {
     tracks: Vec<u32> = []
     pace: f32
     thick: f32
+    /// One of `scenes.blood`, or none, and how strong its lamps are.
+    scene: str
+    lamp: f32
     /// Ticks since the start, with a part of one, and how many the snow has seen.
     clock: f64 = 0.0
     tick: u32 = 0
@@ -229,25 +232,27 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let ends = [number(.Some(p.clone()), 0.0) for p in (app.env("WAY") ?? "-420,120").split(",")]
     let way = shore(mut m, ends[0], ends[1])
     let run = rehearse(m, mut way, number(app.env("SPEED"), 22.0))
-    let v = terrain.View.new(f, m, if crew.on { terrain.ViewDesc { fine: 1.0, spacing: SPACING, detail: 1.5, page: 2048 } } else { terrain.ViewDesc { fine: 1.0, spacing: SPACING } })
+    let scene = app.env("SCENE") ?? ""
+    let v = terrain.View.new(f, m, if crew.on { film_ground(scene) } else { terrain.ViewDesc { fine: 1.0, spacing: SPACING } })
     let p = mat.Painter.new(f)
     let skins = Skins.new(mut p)
     let sea = water.Water.new(f, water.WaterDesc { level: m.water.sea, detail: 160.0, shore_detail: 1.0, weather: water.Weather { wind: 4.2, wind_dir: 2.6, fetch: 9000.0, swell: 0.10, swell_period: 6.0, swell_dir: 2.9 }, look: water.Look { absorb: v3(1.30, 1.00, 0.86), scatter: v3(0.006, 0.022, 0.030) } })
     sea.set_ground(m.heights, .None)
-    let tracks = [p.mesh(track(m, run, i)) for i in 0..2u64]
+    let tracks = [p.mesh(track(m, run, i, !broad(scene), if scene == "wheel" { 1.6 } else { 9.0 })) for i in 0..2u64]
     let c = vehicle.Car.new(machine())
     let g = Game {
-        app: a, film: crew, frame: f, map: m, view: v, sea, fx: vfx.Vfx.new(f, vfx.VfxDesc {}), run
+        app: a, film: crew, frame: f, map: m, view: v, sea, fx: vfx.Vfx.new(f, if scene != "" { vfx.VfxDesc { particles: 1048576 } } else { vfx.VfxDesc {} }), run
         body: dress(mut p, skins, BODY), wheel: dress(mut p, skins, WHEEL), axle: dress(mut p, skins, AXLE), hubs: [w.hub for w in c.specs], paint: p, skins, tracks
         env: gfx.Environment { sun_dir: v3(-0.5, 0.25, -0.7), sun_color: v3(7.6, 5.6, 3.6), zenith: v3(0.10, 0.30, 0.80), horizon: v3(0.85, 0.84, 0.86), fog_density: 0.00022, fog_falloff: 0.0012, shadow_distance: number(app.env("SHADOW"), 45.0) }
-        pace: number(app.env("PACE"), 1.0), thick: number(app.env("THICK"), 1.0)
+        pace: number(app.env("PACE"), 1.0), thick: number(app.env("THICK"), 1.0), scene, lamp: number(app.env("LAMP"), 6.0)
     }
     g.fx.set_ground(g.map.heights)
-    for text in [FRONT, REAR] {
+    for text in [front_of(g.scene), rear_of(g.scene)] {
         let e = vfx.parse(text)
         if e.errors != "" { app.log("effect: ${e.errors}") }
         g.spray.push(g.fx.define(e.effect))
     }
+    g.open_scene()
     if app.env("BONES_HEADLESS").is_some() { g.wait = .Some(rhi.buffer(4, rhi.BUF_COPY_SRC | rhi.BUF_COPY_DST)) }
     let b = g.run[g.run.len() - 1]
     app.log("${g.run.len()} ticks to ${b.p.x} ${b.p.y} ${b.p.z}, sea ${g.map.water.sea}, ready in ${(rhi.Plat.now_ms() - t).round()} ms")
@@ -314,8 +319,8 @@ fn lamps(m: Moment) -> Vec<gfx.Light> {
 pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     if !g.app.begin() { return }
     g.film.begin(mut g.app)
-    // The run-up goes at full speed; only what is filmed is slowed.
-    let fast: f32 = if g.film.on && g.film.t < 0.0 { 1.0 } else { g.pace }
+    // The run-up goes at full speed; only what is filmed is slowed. Scenes slow down before that, so the first picture is like the next.
+    let fast: f32 = if g.film.on && g.film.t < (if g.scene != "" { -0.5 } else { 0.0 }) { 1.0 } else { g.pace }
     g.clock += (std.f32.min(g.app.dt, 0.05) * 60.0 * fast).to_f64()
     let n: u32 = 0
     while g.tick.to_f64() < g.clock && n < 4 {
@@ -329,7 +334,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     let right = ahead.cross(math.Vec3.Y)
     let cam = gfx.Camera { eye: m.calm.sub(ahead.scale(8.0)).add(right.scale(3.0)).add(v3(0.0, 3.2, 0.0)), target: m.calm.add(ahead.scale(4.0)).add(v3(0.0, 1.0, 0.0)), near: 0.2, fov: 0.95 }
     let (lens, air) = g.film.view(mut g.frame, g.app, cam, g.env)
-    g.frame.begin(g.app.w, g.app.h, g.app.time, lens, air, lamps(m))
+    g.frame.begin(g.app.w, g.app.h, g.app.time, lens, air, g.lights(m))
     g.sea.tick(g.app.time)
     g.sea.upload(lens, g.app.w, g.app.h)
     g.paint.clear()

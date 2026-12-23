@@ -8,6 +8,7 @@ the rock: water runs through its old channels, the signs light up, and flowers o
 - M mutes the sound, which starts with the first click. 1, 2 and 3 set the quality.
 - Touch: the left thumb walks, the right one looks, a tap wakes the temple. Gamepad: both sticks and the first button.
 - Left alone, the explorer walks the whole way in about 80 seconds, and goes on again after 45 seconds without input.
+- `BONES_VARIANT=7` begins elsewhere on the way, the temple closed or open; `tools/bones` can play, watch and record the game.
 
 Leaves bend away from whoever walks and from the camera; prints stay in the mud; legs make rings in the water.
 

@@ -1,0 +1,197 @@
+/// Wide, calm landscapes for the trailer, off unless `STAGE` names one: `lake` at dawn, the same lake under the `stars`.
+/// Or a snowy `ridge` in the wind.
+/// They share the terrain renderer with the demo and bring a foreground of their own. Films only: they need a strong GPU.
+///   SPOT="x z": where in the land the lens stands; the camera of the shot is measured from there. RECIPE=file: other land.
+namespace terrain_demo
+
+struct Stage {
+    app: app.App
+    film: film.Film
+    frame: gfx.Frame
+    map: terrain.Map
+    view: terrain.View
+    dome: sky.Sky
+    weather: sky.Weather
+    heavens: sky.Heavens
+    env: gfx.Environment
+    now: rhi.Buffer
+    spot: math.Vec3
+    wind: math.Vec2
+    /// None or one of each.
+    woods: Vec<foliage.Forest> = []
+    plants: Vec<foliage.Scatter> = []
+    shore: Vec<Shore> = []
+    lake: Vec<Lake> = []
+    stars: Vec<Night> = []
+    ridge: Vec<Ridge> = []
+}
+
+/// High, sharp mountains with a lake in the valley between them; water stands at 0.
+const TARN: str = """
+terrain name=tarn seed=11 size=12288 samples=2048 sea=0 rain=0.9
+level height=40
+mountains height=1750 scale=3400 cover=0.9 sharp=0.72
+noise kind=ridged height=170 scale=620 octaves=5 seed=77
+valley depth=230 width=2900 wander=0.35 angle=62 flat=0.42
+erode amount=0.7 talus=48 deposit=0.35
+noise kind=ridged height=9 scale=95 octaves=4 seed=91
+"""
+/// A wild range under old snow, for the ridge.
+const PEAKS: str = """
+terrain name=peaks seed=29 size=12288 samples=2048 sea=-9999 rain=0
+level height=300
+mountains height=1900 scale=3100 cover=0.95 sharp=0.7
+noise kind=ridged height=210 scale=640 octaves=5 seed=77
+erode amount=0.7 talus=50 deposit=0.3
+noise kind=ridged height=9 scale=95 octaves=4 seed=91
+"""
+fn number_of(name: str, other: f32) -> f32 needs { rhi.Plat } { if app.env(name) is .Some(s) { (std.num.parse_f64(s) ?? 0.0).to_f32() } else { other } }
+fn stage_land(name: str) -> terrain.Recipe needs { rhi.Plat } fails { terrain.Bad } {
+    let snowy = name == "ridge"
+    let text = if snowy { PEAKS } else { TARN }
+    if app.env("RECIPE") is .Some(path) { if app.load_now(path) is .Some(b) { text = std.text.from_utf8(b) ?? "" } }
+    let r = terrain.Recipe.parse(text)?
+    let snow = number_of("SNOW", 420.0)
+    r.dress(terrain.Climate.Alpine, snow)
+    if snowy {
+        r.ground = [terrain.Rule { ground: geo.ROCK }, terrain.Rule { ground: geo.SNOW, slope: terrain.Range { lo: -1.0, hi: number_of("SNOW_SLOPE", 59.0), soft: 24.0 } }]
+        if app.env("SAMPLES") is .Some(s) { r.samples = (std.num.parse_u64(s) ?? 1024).to_u32() }
+        return r
+    }
+    // The last snow of spring instead of the climate's own: more the higher up, `melt` leaves it in the gullies.
+    r.ground = [g.clone() for g in r.ground if g.ground != geo.SNOW]
+    r.ground.push(terrain.Rule { ground: geo.GRASS, height: terrain.Range { lo: -99999.0, hi: snow, soft: 160.0 }, slope: terrain.Range { lo: -1.0, hi: 47.0, soft: 6.0 }, cover: 0.85, patch: 90.0 })
+    r.ground.push(terrain.Rule { ground: geo.SNOW, height: terrain.Range { lo: snow * 1.9, hi: 99999.0, soft: snow * 2.2 }, slope: terrain.Range { lo: -1.0, hi: 58.0, soft: 30.0 } })
+    if app.env("SAMPLES") is .Some(s) { r.samples = (std.num.parse_u64(s) ?? 1024).to_u32() }
+    r
+}
+/// Dark spruce on the lower slopes, thinning out towards the tree line.
+fn grow_forest(f: gfx.Frame, m: terrain.Map) -> (foliage.Forest, foliage.Scatter) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    let base = foliage.spruce()
+    base.leaf = foliage.Leaf { color: math.Vec3.new(0.020, 0.044, 0.024), color2: math.Vec3.new(0.036, 0.060, 0.028), through: 0.05, ..base.leaf }
+    let recipes = [
+        foliage.Recipe { seed: 3, ..base.clone() }, foliage.Recipe { seed: 8, height: 23.0, reach: 3.0, ..base.clone() }, foliage.Recipe { seed: 15, height: 12.0, reach: 2.7, ..base.clone() }
+        foliage.Recipe { seed: 21, height: 19.0, reach: 2.5, ..base.clone() }
+    ]
+    let all: Vec<foliage.Share> = [foliage.Share { species: 0, weight: 1.0 }, foliage.Share { species: 1, weight: 0.7 }, foliage.Share { species: 2, weight: 0.8 }, foliage.Share { species: 3, weight: 0.8 }]
+    let grounds: Vec<u32> = [geo.GRASS, geo.DIRT, geo.GRAVEL, geo.ROCK]
+    let plan = foliage.Planting { seed: 5, kinds: [r.kind() for r in recipes], rules: [
+        foliage.Rule { species: all.clone(), spacing: 5.2, density: 1.0, slope_max: 1.05, height_min: 1.5, height_max: 210.0, grounds: grounds.clone(), patch: 170.0, bare: 0.10, scale_min: 0.5, scale_max: 1.35 }
+        foliage.Rule { species: all.clone(), spacing: 7.5, density: 0.9, slope_max: 1.0, height_min: 210.0, height_max: 340.0, grounds: grounds.clone(), patch: 120.0, bare: 0.36, scale_min: 0.4, scale_max: 1.05 }
+        foliage.Rule { species: all, spacing: 12.0, density: 0.8, slope_max: 0.95, height_min: 340.0, height_max: 450.0, grounds, patch: 90.0, bare: 0.6, scale_min: 0.25, scale_max: 0.65 }
+    ] }
+    let why = plan.problem(m.heights)
+    if why != "" { app.log("stage: ${why}") }
+    let scatter = foliage.Scatter.new(move plan, m.heights)
+    app.log("stage: ${scatter.plants.len()} trees")
+    let forest = foliage.Forest.new(f, recipes, foliage.ForestDesc { detail: 2.0, picture: 1024 })
+    forest.place(mut scatter)
+    (forest, scatter)
+}
+fn Stage.new(name: str) -> Stage needs { rhi.Host, rhi.Plat, std.tasks.Tasks } fails { terrain.Bad } {
+    let a = app.App.open("Bones terrain", 1280, 720)
+    let f = gfx.Frame.new()
+    let crew = film.Film.open(mut a, mut f)
+    let dome = sky.Sky.new(mut f, sky.SkyDesc { steps: 160, air_w: 240, air_h: 136, air_d: 96, shadow_size: 512 })
+    let at = [v for v in numbers((app.env("SPOT") ?? "0 0").replace(" ", ","))]
+    let spot = math.Vec3.new(at[0], 0.0, at[1])
+    let t = rhi.Plat.now_ms()
+    let m = terrain.build(stage_land(name)?)?
+    let high = name == "ridge"
+    if high {
+        spot.y = CREST
+        raise_ridge(mut m.heights, spot.x, spot.z)
+        m.cover(terrain.Rect { x0: 0, z0: 0, x1: m.heights.n, z1: m.heights.n })
+    }
+    app.log("stage: land in ${(rhi.Plat.now_ms() - t).round()} ms, ground here ${m.heights.height(spot.x, spot.z)} m")
+    let v = terrain.View.new(f, m, terrain.ViewDesc { fine: if high { 0.12 } else { 1.0 }, melt: 1.0, spacing: 0.25, detail: 1.5, page: 2048 })
+    let night = name == "stars"
+    let wind = math.Vec2.new(-0.62, 0.785).normalize_or_zero()
+    let now = rhi.buffer(32, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+    let mist = [number_of("MIST", 0.0035), number_of("MIST_HIGH", 5.0), 35.0, 0.0]
+    let (woods, plants): (Vec<foliage.Forest>, Vec<foliage.Scatter>) = ([], [])
+    if !high && app.env("BARE") is .None {
+        let (a, b) = grow_forest(f, m)
+        woods.push(move a)
+        plants.push(move b)
+    }
+    let (shore, lake, ridge): (Vec<Shore>, Vec<Lake>, Vec<Ridge>) = ([], [], [])
+    if high { ridge.push(Ridge.new(f, now)) } else {
+        shore.push(Shore.new(f, now, spot.x, spot.z, 0.0))
+        lake.push(Lake.new(f, now, wind, mist))
+    }
+    let (height, bearing) = crew.sun_at(4.0, 130.0)
+    let weather = sky.Weather { haze: number_of("HAZE", 0.8), high: sky.Cirrus { cover: number_of("CIRRUS", 0.45), density: 0.7, angle: 0.9 }, ..sky.Weather.CLEAR }
+    let heavens = sky.Heavens.angles(height, bearing)
+    let stars: Vec<Night> = []
+    if high {
+        // Fair-weather clouds in a strong wind, so that their shadows run over the peaks.
+        weather.low = sky.CloudLayer { cover: number_of("COVER", 0.33), form: 0.7, base: number_of("CLOUD_BASE", 3300.0), height: 800.0, density: 0.7, wind: math.Vec3.new(number_of("CLOUD_WIND", 70.0), 0.0, 14.0), seed: 3 }
+        weather.haze = number_of("HAZE", 1.0)
+    }
+    if night {
+        // A low half moon behind the lens keeps the land readable. The stage says which stars stand ahead.
+        let (h, b) = (number_of("MOON", 30.0) * std.f32.PI / 180.0, number_of("MOON_AT", 238.0) * std.f32.PI / 180.0)
+        heavens = night_heavens(number_of("LATITUDE", 18.0), number_of("HOUR", 22.0), number_of("YAW", 180.0), math.Vec3.new(h.cos() * b.sin(), h.sin(), -(h.cos() * b.cos())), number_of("MOON_LIT", 0.027))
+        weather = sky.Weather { haze: number_of("HAZE", 0.35), high: sky.Cirrus { cover: 0.0 }, ..sky.Weather.CLEAR }
+        stars.push(Night.new(f, heavens, number_of("BAND", 0.018), number_of("STARS", 0.05)))
+        // The engine's own Milky Way is too coarse for 4K. Axes this long squeeze it into a line thinner than a pixel; stars stay put.
+        heavens = sky.Heavens { star_x: heavens.star_x.scale(20000.0), star_y: heavens.star_y.scale(20000.0), star_z: heavens.star_z.scale(20000.0), ..heavens }
+    }
+    Stage { app: a, film: crew, frame: f, map: m, view: v, dome, weather, heavens, env: gfx.Environment { shadow_distance: 2400.0, sun_width: 0.6 }, now, spot, wind, woods, plants, shore, lake, stars, ridge }
+}
+fn Stage.frame(mut g: Stage) needs { rhi.Host, rhi.Plat } {
+    if !g.app.begin() { return }
+    g.film.begin(mut g.app)
+    let cam = g.film.camera(mut g.frame, g.app, gfx.Camera { eye: math.Vec3.new(0.0, 0.3, 0.0), target: math.Vec3.new(0.0, 0.3, -5.0), near: 0.05, fov: 0.7 })
+    cam.eye = cam.eye.add(g.spot)
+    cam.target = cam.target.add(g.spot)
+    if g.frame.blur_from is .Some(b) { g.frame.blur_from = .Some(gfx.Camera { eye: b.eye.add(g.spot), target: b.target.add(g.spot), ..b }) }
+    let t = g.film.t
+    rhi.write_f32(g.now, 0, [t, if g.stars.len() > 0 { 0.0 } else { std.f32.smoothstep(2.1, 3.0, t) }, g.wind.x, g.wind.y, g.spot.x, g.spot.z, 0.0, if g.stars.len() > 0 { 1.0 } else { 0.0 }])
+    let lit = g.dome.prepare(g.app.w, g.app.h, sky.View { time: g.app.time + number_of("CLOUDS", 0.0).to_f64(), eye: cam.eye, heavens: g.heavens, weather: g.weather.clone() })
+    let env = g.film.look(mut g.frame, gfx.Environment { shadow_distance: g.env.shadow_distance, sun_width: g.env.sun_width, sun_color: lit.sun_color.scale(if g.stars.len() > 0 { 7.0 } else { 1.0 }), ..lit })
+    g.frame.begin(g.app.w, g.app.h, g.app.time, cam, env, [])
+    g.view.update(mut g.map, g.frame)
+    for i in 0..g.woods.len() { g.woods[i].sync(mut g.plants[i]) }
+    let c = rhi.Cmd.new()
+    g.view.compute(mut c, 4)
+    for w in g.woods { w.compute(g.frame, mut c) }
+    for k in g.frame.shadows() {
+        g.frame.begin_shadow(mut c, k)
+        if k < gfx.CASCADES {
+            g.view.cast(mut c, k)
+            for w in g.woods { w.cast(mut c, k) }
+            if k < 2 { for s in g.shore { s.paint(mut c, true) } }
+            for r in g.ridge { r.paint(mut c, true) }
+        }
+        c.end()
+    }
+    g.dome.compute(g.frame, mut c)
+    g.frame.begin_opaque(mut c)
+    for s in g.shore { s.paint(mut c, false) }
+    for r in g.ridge { r.paint(mut c, false) }
+    g.view.draw(mut c)
+    for w in g.woods { w.draw(mut c) }
+    g.dome.draw(mut c)
+    for n in g.stars { n.paint(mut c) }
+    c.end()
+    g.frame.begin_late(mut c)
+    for l in g.lake { l.paint(mut c) }
+    g.dome.draw_late(mut c)
+    for r in g.ridge { r.paint_drift(mut c) }
+    c.end()
+    g.frame.finish(mut c)
+    let _ = c.submit()
+    g.film.end(mut g.app)
+    g.app.end()
+}
+/// Plays the stage `name` until its film is over. Called from `main`, native only.
+fn play_stage(name: str) -> u8 needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    let g = Stage.new(name) catch { terrain.Bad { why } => {
+        app.log("stage: ${why}")
+        return 1
+    } }
+    while !g.app.quit { g.frame() }
+    0
+}

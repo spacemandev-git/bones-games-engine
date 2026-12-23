@@ -113,6 +113,7 @@ pub struct Game {
     /// Measuring: 1 leaves the plants out.
     off: u32 = 0
     film: film.Film
+    agent: agent.Agent
 }
 const LAND_N: u32 = 567
 const LAND_CELL: f32 = 0.3
@@ -156,7 +157,7 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let moments: Vec<f32> = if app.env("MOMENTS") is .Some(t) { [(std.num.parse_f64(p.trim()) ?? 0.0).to_f32() for p in t.split(",")] } else { [] }
     let size: f32 = if app.env("BONES_LIGHT") is .Some(_) { 0.65 } else { 1.0 }
     if (a.headless || moments.len() + views.len() > 0) && app.env("DYNAMIC") is .None { f.post.target_ms = 0.0 }
-    Game {
+    Game { agent: agent.Agent.open(),
         pace: app.Pace { level: size, least: 0.5, most: size, step: 0.1 }
         app: a, film: crew, moments, stone: Stone.new(f), wet: Wet.new(f), batch: gfx.Batch.new(f), baker: mat.Baker.new(), frame: f, land, wall: Wall.new(), views, started: rhi.Plat.now_ms()
         garden: Garden { scatter: foliage.Scatter.new(foliage.Planting { kinds, rules: [] }, tiny) }
@@ -693,6 +694,23 @@ fn Game.listen(mut g: Game, dt: f32) needs { rhi.Plat } {
 }
 
 /// One step of all that lives.
+/// Another beginning for each number: where on the way to the shrine, how far the camera stays behind, and whether the temple is open.
+fn Game.vary(mut g: Game, v: u64) {
+    let ways = route()
+    let t = g.agent.vary("way", agent.between(v, "way", 0.0, (ways.len() - 2).to_f32()))
+    let k = std.num.min(t.to_u64(), ways.len() - 2)
+    let (from, to) = (ways[k], ways[k + 1])
+    let at = from.lerp(to, t - k.to_f32())
+    g.hero[0].actor.walker.at = v3(at.x, footing(g.land, at.x, at.z, at.y + 0.5), at.z)
+    g.yaw = (from.x - to.x).atan2(from.z - to.z)
+    g.hero[0].actor.walker.yaw = g.yaw
+    g.dist = agent.between(v, "far", 4.5, 8.5)
+    g.goal = k + 1
+    if g.agent.vary("temple", if agent.chance(v, "temple") < 0.35 { 1.0 } else { 0.0 }) > 0.5 { g.open = 22.0 }
+    g.played = true
+    g.time = 2.0
+    g.agent.varied("temple", if g.open > 0.0 { "open" } else { "closed" })
+}
 fn Game.live(mut g: Game, dt: f32) needs { rhi.Plat } {
     g.play(dt)
     g.awake(dt)
@@ -705,8 +723,10 @@ fn Game.advance(mut g: Game, dt: f32) needs { rhi.Plat } {
 }
 pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     if !g.app.begin() { return }
+    if !g.agent.begin(mut g.app) { return }
     let t0 = std.perf.now_ns()
     if !g.ready {
+        g.agent.loading(mut g.app)
         // The browser's clock, since `std.perf` may stand still there. Pictures without a window wait for the whole world: counted
         // in pictures, the game would otherwise begin later on a busy machine.
         let whole = g.app.headless && app.env("LOADSHOT") is .None
@@ -728,6 +748,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
         if g.ready { g.view_at = 0 }
         return
     }
+    if g.agent.variant() is .Some(v) { g.vary(v) }
     // Asked for pictures of later moments, it plays there without drawing.
     while g.moment_at < g.moments.len() && g.time < g.moments[g.moment_at] - 1.2 { g.advance(1.0 / 60.0) }
     g.film.begin(mut g.app)
@@ -745,7 +766,9 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     g.frame.post.taa = g.frame.post.scale < 1.0
     let env = g.env
     env.exposure = step_to(-0.2, 1.4, g.time)
-    let cam = gfx.Camera { eye, target: look, fov: 0.86, near: 0.08 }
+    let cam = g.agent.view(gfx.Camera { eye, target: look, fov: 0.86, near: 0.08 })
+    g.agent.player(g.hero[0].actor.walker.at, g.yaw)
+    for (name, key) in [("left", app.KEY_A), ("right", app.KEY_D), ("forward", app.KEY_W), ("back", app.KEY_S), ("run", app.KEY_LSHIFT)] { g.agent.control(name, key) }
     if g.film.on {
         g.film.ride(g.hero[0].actor.walker.steady())
         let shot = g.film.view(mut g.frame, g.app, cam, env)

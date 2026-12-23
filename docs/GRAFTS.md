@@ -170,7 +170,7 @@ be ugly, unfair or rude in what it says and shows.
 **Not there yet**: grafts cannot talk to each other, come in several languages, or bring sounds as code. There is no catalogue to download from.
 
 ## Let your own game take grafts
-`games/start_top` does all of this in one file, `grafts.blood`.
+`games/start_top` does all of this in one file, `grafts.blood`. `games/show_isle` lets grafts make shapes, turn the hour and bring snow, with `frost_night` and `sky_whales` to read.
 
 **1. Say what grafts see and may do**, in a small package of its own, `games/my_game_api`. Game and grafts both use it, so a call that does not fit is an error when the graft is built.
 ```blood

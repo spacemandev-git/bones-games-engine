@@ -40,7 +40,7 @@ g.k.show()
 **Own passes**: instead of `show`, call `open_scene`, `cast_shadows`, `solids`, `clear_things`, `close_scene` with yours between them.
 **Picture**: the quality levels of the settings draw at 0.6, 0.8 and 1 of the screen's size, and on the two lower ones `gfx.Post.taa` fills up what is missing and keeps edges still in motion. `KitDesc.taa: true` has it on every level; slow pans, moving cloth and water then get a little softer.
 **Organs**, modules that extend the engine: `kit.Body.open(mut k, Organs {})` before `ready`, `follow`, `tick` and `show` with the kit's own; [docs/ORGANS.md](../../docs/ORGANS.md) has the six lines. `Kit.words` holds more blocks for scenes, `Kit.air_now` the weather of one picture, `Kit.rebind` another key.
-**Films**: `kit.Film.open(k, "intro")`, `follow`, then `show` instead of `Hero.film`. To film the game itself from outside, set `k.reel` (a `kit.Reel`: clock, input, camera) before each frame.
+**Films**: `kit.Film.open(k, "intro")`, `follow`, then `show` instead of `Hero.film`. To film the game itself from outside, set `k.reel` (a `kit.Reel`: clock, input, camera) before each frame, as `games/trailer_games` does.
 
 ## Several players at one screen
 `KitDesc.players: 4` is all it takes for the window to be shared: side by side, one above the other on an upright screen, two halves and a wide one, quarters. A game to copy: `tools/bones new NAME --kind split`.

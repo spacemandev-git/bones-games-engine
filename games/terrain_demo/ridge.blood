@@ -1,0 +1,201 @@
+namespace terrain_demo
+
+/// A snowy mountain ridge for `STAGE=ridge`: its crest as real geometry with a cornice, land shaped to meet it, and snow that
+/// the wind drags over the edge. The lens looks along -Z; places are metres to its right (`x`) and ahead of it (`f`).
+@derive(Copy) struct Ridge { draw: rhi.Pipeline, cast: rhi.Pipeline, blow: rhi.Pipeline, group: rhi.Group, vb: rhi.Buffer, ib: rhi.Buffer, count: u32 }
+
+/// Metres above the sea of the crest beside the lens.
+const CREST: f32 = 1480.0
+/// Where the crest runs, and how high, `f` metres ahead. The shader below repeats both.
+fn crest_x(f: f32) -> f32 { 1.5 + 2.6 * (f / 13.0 + 0.3).sin() + 8.0 * (f / 47.0 - 0.5).sin() + 3.07 }
+fn crest_y(f: f32) -> f32 {
+    let g = std.f32.max(f, -40.0)
+    CREST - 0.06 * g + 0.45 * (g / 9.0).sin() + 3.2 * (g / 37.0 + 2.6).sin() - 1.65 + 150.0 * std.f32.smoothstep(110.0, 460.0, g) - 260.0 * std.f32.smoothstep(470.0, 900.0, g)
+}
+/// Metres the windward side has dropped `d` metres from the crest: a hollow blown out behind the lip, then a steady slope.
+fn windward(d: f32) -> f32 { 0.24 * d + 0.34 * d * d / (d + 14.0) }
+/// How wide the mesh of the crest is, as a share: it narrows to nothing where the land takes over.
+fn slim(f: f32) -> f32 { 1.0 - 0.90 * std.f32.smoothstep(26.0, 80.0, f) }
+/// Raises the ridge out of the land around the spot.
+fn raise_ridge(mut h: geo.Heights, ox: f32, oz: f32) needs { std.tasks.Tasks } {
+    let (n, cell, x0, z0) = (h.n.to_u64(), h.cell, h.origin_x, h.origin_z)
+    par.chunks(mut h.h, n) { row, mut line =>
+        let f = oz - (z0 + row.to_f32() * cell)
+        if f > -500.0 && f < 1100.0 {
+            let (cx, cy) = (crest_x(f), crest_y(f) - 300.0 * std.f32.smoothstep(-60.0, -480.0, f))
+            // Past the mesh the crest is a rounded back.
+            let round = 0.01 + 14.0 * std.f32.smoothstep(18.0, 70.0, f) * std.f32.smoothstep(260.0, 90.0, f)
+            for i in 0..line.len() {
+                let d = x0 + i.to_f32() * cell - ox - cx
+                if d.abs() > 1400.0 { continue }
+                let p = math.Vec3.new(d, 0.0, f)
+                // Ribs and gullies grow away from the crest.
+                let far = std.f32.smoothstep(12.0, 160.0, d.abs())
+                let ribs = far * (46.0 * lumps(math.Vec3.new(d / 260.0, 0.0, f / 74.0), 41) + 17.0 * lumps(math.Vec3.new(d / 90.0, 3.0, f / 27.0), 42) + 6.0 * lumps(p.scale(1.0 / 17.0), 43))
+                // Bare walls and buttresses towards the summit.
+                let wild = std.f32.smoothstep(130.0, 300.0, f) * std.f32.smoothstep(4.0, 60.0, d.abs())
+                let walls = wild * (58.0 * (0.32 - lumps(math.Vec3.new(d / 210.0, 7.0, f / 96.0), 44).abs()) + 26.0 * (0.30 - lumps(math.Vec3.new(d / 82.0, 9.0, f / 41.0), 45).abs()) + 11.0 * (0.30 - lumps(p.scale(1.0 / 26.0), 46).abs()))
+                let y = cy + ribs + walls - (if d < 0.0 { windward(-d) * (1.0 + 0.55 * wild) } else { 1.12 * d * d / (d + round) - 0.00022 * d * d })
+                // Below the mesh of the crest the land keeps out of its way.
+                let sunk = y - 1.6 * std.f32.max(slim(f), 0.3) * (1.0 - std.f32.smoothstep(0.0, 6.0, d.abs() - 9.0 * slim(f))) * std.f32.smoothstep(84.0, 62.0, f) * std.f32.smoothstep(-24.0, -20.0, f)
+                let k: f32 = 70.0
+                let t = std.f32.clamp(0.5 + 0.5 * (sunk - line[i]) / k, 0.0, 1.0)
+                line[i] = line[i] + (sunk - line[i]) * t + k * t * (1.0 - t) * (if t > 0.999 { 0.0 } else { 1.0 })
+            }
+        }
+    }
+}
+
+const RIDGE_IO: str = """
+struct Now { t: f32, wind: f32, wx: f32, wz: f32, ox: f32, oz: f32, level: f32, night: f32 };
+@group(1) @binding(0) var<uniform> now: Now;
+"""
+const RIDGE_DRAW: str = """
+struct O { @builtin(position) pos: vec4f, @location(0) w: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f };
+@vertex fn vs(@location(0) p: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f) -> O { let w = p + vec3f(now.ox, 0, now.oz); return O(bones.vp * vec4f(w, 1), w, n, uv); }
+fn mash(i: vec3i) -> u32 { var h = bitcast<u32>(i.x) * 0x8da6b343u + bitcast<u32>(i.y) * 0xd8163841u + bitcast<u32>(i.z) * 0xcb1ab31fu; h = (h ^ (h >> 15u)) * 0x2c1b3c6du; h = (h ^ (h >> 12u)) * 0x297a2d39u; return h ^ (h >> 15u); }
+fn lean(i: vec3i, u: vec3f) -> f32 { let h = mash(i); return dot(vec3f(f32(h & 1023u), f32((h >> 10u) & 1023u), f32((h >> 20u) & 1023u)) / 511.5 - 1.0, u); }
+fn puff(p: vec3f) -> f32 {
+  let f = floor(p); let i = vec3i(f); let u = p - f; let s = u * u * u * (u * (u * 6.0 - 15.0) + 10.0);
+  let a = mix(mix(lean(i, u), lean(i + vec3i(1, 0, 0), u - vec3f(1, 0, 0)), s.x), mix(lean(i + vec3i(0, 1, 0), u - vec3f(0, 1, 0)), lean(i + vec3i(1, 1, 0), u - vec3f(1, 1, 0)), s.x), s.y);
+  let b = mix(mix(lean(i + vec3i(0, 0, 1), u - vec3f(0, 0, 1)), lean(i + vec3i(1, 0, 1), u - vec3f(1, 0, 1)), s.x), mix(lean(i + vec3i(0, 1, 1), u - vec3f(0, 1, 1)), lean(i + vec3i(1, 1, 1), u - vec3f(1, 1, 1)), s.x), s.y); return mix(a, b, s.z);
+}
+fn part(p: vec3f, size: f32, foot: f32) -> f32 { let k = 1.0 - smoothstep(0.2, 0.55, foot / size); if (k <= 0.0) { return 0.0; } return k * puff(p / size); }
+// Relief of wind-packed snow in metres: small steps and tongues that point into the wind, ripples, and grains.
+fn crust(q: vec3f, foot: f32) -> f32 {
+  let bend = q + vec3f(0, 0, 0.10 * puff(q / 0.7)); let w = bend * vec3f(0.30, 0.5, 1.0); var h = 0.0;
+  let a = part(w, 0.16, foot); let much = smoothstep(-0.25, 0.35, puff(q / 1.9 + 3.0)); h += much * (0.0085 * smoothstep(-0.10, 0.28, a) + 0.012 * a); let b = part(w + 4.0, 0.055, foot); h += (0.3 + 0.7 * much) * 0.0036 * smoothstep(-0.1, 0.3, b); h += 0.0022 * part(bend * vec3f(1.0, 1.0, 0.6) + 9.0, 0.026, foot);
+  return h + 0.0016 * part(q, 0.0080, foot) + 0.0009 * part(q + 2.0, 0.0030, foot);
+}
+@fragment fn fs(i: O, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  let to = bones.eye.xyz - i.w; let away = length(to); let v = to / away; let foot = away / (bones.screen.y * abs(bones.proj[1][1]) * 0.5); let n0 = normalize(i.n); bones_flat_normal = n0; let q = i.w - vec3f(now.ox, 0, now.oz); let e = max(foot, 0.0007);
+  let h = crust(q, foot); let g = clamp((vec3f(crust(q + vec3f(e, 0, 0), foot), crust(q + vec3f(0, e, 0), foot), crust(q + vec3f(0, 0, e), foot)) - h) / e, vec3f(-1.2), vec3f(1.2)); let n = normalize(n0 - (g - n0 * dot(g, n0)) * 0.9);
+  // Old layers show where the cornice has broken off.
+  let under = smoothstep(0.35, -0.1, n0.y); let layer = 0.90 + 0.10 * smoothstep(-0.2, 0.3, puff(vec3f(q.y * 7.0, q.z * 0.25, 1.0))); var c = vec3f(0.86, 0.89, 0.94) * mix(1.0, layer, under) * (1.0 + 0.05 * part(q, 0.35, foot));
+  var s = bones_surface(c, n, 0.88, 0.0); s.ior = 1.2; s.ao = clamp(0.93 + h * 5.0, 0.7, 1.0) * mix(1.0, 0.72, under); s.translucency = 0.35 * i.uv.y; var o = bones_light(s, i.w, i.pos.xy);
+  // Crystals that happen to face the light, one size for each distance.
+  if (foot < 0.02 && bones.sun_dir.w > 0.0) { let size = 0.0010 * exp2(max(ceil(log2(foot * 1.3 / 0.0010)), 0.0)); let r = mash(vec3i(floor(q / size))); if ((r & 1023u) < 10u) { let t = mash(vec3i(floor(q / size)) + 77); let m = normalize(n + 0.9 * (vec3f(f32(t & 1023u), f32((t >> 10u) & 1023u), f32((t >> 20u) & 1023u)) / 1023.0 - 0.5));
+      o += bones.sun_color.rgb * bones.sun_dir.w * 1.3 * pow(max(dot(m, normalize(v + bones.sun_dir.xyz)), 0.0), 170.0) * bones_shadow(i.w, n0) * bones_cloud_shadow(i.w); } }
+  return vec4f(bones_fog(o, i.w), 1);
+}
+// ---- Snow on the wind ----
+fn crest(f: f32) -> vec2f { let g = max(f, -40.0); return vec2f(1.5 + 2.6 * sin(f / 13.0 + 0.3) + 8.0 * sin(f / 47.0 - 0.5) + 3.07, CREST - 0.06 * g + 0.45 * sin(g / 9.0) + 3.2 * sin(g / 37.0 + 2.6) - 1.65 + 150.0 * smoothstep(110.0, 460.0, g) - 260.0 * smoothstep(470.0, 900.0, g)); }
+const PACE = 11.0;  // metres a second over the edge
+fn gust(f: f32, t: f32) -> f32 { return smoothstep(-0.30, 0.42, puff(vec3f(f / 9.0 - t * 0.12, t * 0.55, 4.0)) + 0.35 * puff(vec3f(f / 2.3, t * 1.3, 8.0))); }
+fn drifting(p: vec3f, blur: f32) -> f32 {  // `blur`: metres of height one step passes through
+  let f = now.oz - p.z; let c = crest(f); let d = p.x - now.ox - c.x; let y = p.y - c.y; let t = now.t;
+  if (d < 0.0) {
+    // Sheets of it creep up the windward side, a hand high.
+    let h = y + 0.24 * -d + 0.34 * d * d / (14.0 - d); if (h > 0.9 || h < -0.25) { return 0.0; } let q = vec3f((d - t * PACE * 0.62) / 1.9, h * 2.5, f / 0.34 + 0.8 * puff(vec3f((d - t * PACE * 0.62) / 2.6, f / 1.7, 0.0)));
+    let streak = smoothstep(0.02, 0.5, puff(q) + 0.5 * puff(q * 2.3 + 5.0)); return 1.5 * 0.085 / (0.085 + blur) * exp(-max(h, 0.0) / (0.085 + blur)) * streak * gust(f, t - d / PACE) * smoothstep(-14.0, -5.0, d);
+  }
+  // Past the lip it flies on, sinks a little, and tears into curls.
+  if (d > 34.0) { return 0.0; } let since = d / PACE; let g = gust(f, t - since); let mid = 0.04 + 0.030 * d - 0.0030 * d * d + 0.05 * d * puff(vec3f((d - t * PACE) / 5.0, f / 4.0, 2.0)); let wide = 0.06 + 0.115 * d + blur; let u = (y - mid) / wide; if (abs(u) > 2.6) { return 0.0; }
+  let a = vec3f((d - t * PACE) / 2.2, y / 1.0, f / 1.1); let curl = a + 0.55 * vec3f(puff(a * 0.9 + 3.0), puff(a * 0.9 + 13.0), puff(a * 0.9 + 23.0)); let thread = puff(vec3f((d - t * PACE) / 1.7, y / 0.12, f / 0.16 + 2.0 * curl.z)); let torn = 0.26 + 1.5 * puff(curl) + 1.25 * puff(curl * 2.4 + 7.0) + 0.9 * puff(curl * 5.6 + 17.0) + 0.8 * thread * exp(-d / 9.0);
+  return g * exp(-u * u) * 0.105 / wide * max(torn, 0.0) * exp(-d / 8.5) * 2.4;
+}
+struct Q { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
+@vertex fn vs_blow(@builtin(vertex_index) i: u32) -> Q { let q = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); return Q(vec4f(q * 2.0 - 1.0, 0.0, 1.0), vec2f(q.x, 1.0 - q.y)); }
+@fragment fn fs_blow(i: Q) -> @location(0) vec4f {
+  let z = textureLoad(bones_scene_depth, vec2i(i.pos.xy), 0).r; let ray = bones_world_from_depth(i.uv, max(z, 1e-7)) - bones.eye.xyz; let d = normalize(ray); let far = select(min(length(ray), 190.0), 190.0, z <= 0.0); let sun = bones.sun_dir.xyz; let turn = bones_noise(i.pos.xy);
+  var sum = 0.0; var keep = 1.0; var got = vec3f(0); let n = 170; var t = 0.6; let step_ = pow(max(far, 0.61) / 0.6, 1.0 / f32(n)); let c = dot(d, sun); let phase = 0.055 + 0.62 * (1.0 - 0.62) * (1.0 + 0.62) * 0.25 / pow(1.0 + 0.62 * 0.62 - 1.24 * c, 1.5);
+  for (var k = 0; k < n; k++) { let t2 = t * step_; let p = bones.eye.xyz + d * (t + (t2 - t) * turn); let rho = drifting(p, 0.5 * (t2 - t) * abs(d.y + 0.06)); if (rho > 0.002) { let a = exp(-rho * (t2 - t) * 0.85); let light = mix(bones.sun_color.rgb, vec3f(dot(bones.sun_color.rgb, vec3f(0.30, 0.55, 0.15))), 0.45) * bones.sun_dir.w * (phase + 0.055) * 2.9 * bones_cloud_shadow(p) + bones_irradiance(vec3f(0, 1, 0), p) * 0.95; got += keep * (1.0 - a) * light; keep *= a; if (keep < 0.02) { break; } } t = t2; }
+  return vec4f(got, 1.0 - keep);
+}
+"""
+fn place(p: [f32], i: u64) -> math.Vec3 { math.Vec3.new(p[i * 4], p[i * 4 + 1], p[i * 4 + 2]) }
+/// Metres of relief on the windward side: tongues of packed snow, long in the wind and steep towards it.
+fn packed(x: f32, f: f32) -> f32 {
+    let p = math.Vec3.new(x * 0.33, 0.0, f)
+    0.10 * lumps(p.scale(1.0 / 1.35), 54) + 0.050 * std.f32.smoothstep(-0.1, 0.5, lumps(p.scale(1.0 / 0.62), 55)) + 0.010 * lumps(p.scale(1.0 / 0.21), 56) + 0.20 * lumps(math.Vec3.new(x / 5.0, 0.0, f / 6.5), 57)
+}
+/// The crest from the windward side over the lip and down below the cornice. `v` is 1 at the thin lip.
+fn crest_mesh() -> geo.Mesh needs { std.tasks.Tasks } {
+    let (rows, left, right): (u64, u64, u64) = (1500, 230, 70)
+    let cols = left + right + 1
+    let pos: Vec<f32> = Vec.filled((rows + 1) * cols * 4, 0.0f32)
+    par.chunks(mut pos, cols * 4) { j, mut line =>
+        let f = -3.0 + 90.0 * (j.to_f32() / rows.to_f32()).pow(2.6)
+        let (cx, cy, slim) = (crest_x(f), crest_y(f), slim(f))
+        // The lip reaches out unevenly and has broken off in places.
+        let out = std.f32.max(0.42 + 0.50 * lumps(math.Vec3.new(0.0, 1.0, f / 5.3), 51) + 0.16 * lumps(math.Vec3.new(0.0, 2.0, f / 1.3), 52) + 0.05 * lumps(math.Vec3.new(0.0, 2.0, f / 0.31), 53), 0.05) * slim
+        let rim = 0.25 * packed(out, f)
+        for i in 0..cols {
+            let (x, y, thin): (f32, f32, f32) = (0.0, 0.0, 0.0)
+            if i <= left {
+                let d = 16.0 * slim * (1.0 - i.to_f32() / left.to_f32()).pow(2.3)
+                x = out - d - out * std.f32.min(d / 4.0, 1.0)
+                let near = std.f32.min(d * 1.5, 1.0)
+                y = -(windward(std.f32.max(-x, 0.0))) + packed(x, f) * (0.25 + 0.75 * near) + 0.05 * out
+                if d < 0.5 { y -= 0.05 * (1.0 - d / 0.5) * (1.0 - d / 0.5) }
+                thin = std.f32.max(1.0 - d / 0.55, 0.0)
+                y -= 0.75 * std.f32.smoothstep(9.5, 16.0, d / slim)
+            } else {
+                // Under the lip and back to the wall, then down with it.
+                let t = (i - left).to_f32() / right.to_f32()
+                let back = std.f32.min(t / 0.30, 1.0)
+                let down = std.f32.max(t - 0.12, 0.0) / 0.88
+                x = out - out * (1.0 - (1.0 - back) * (1.0 - back)) + 5.0 * slim * down * down
+                y = -0.07 - 0.16 * back - 0.34 * out * back * back - 10.0 * slim * down * down - 1.0 * down + 0.05 * out + rim * (1.0 - down)
+                y += 0.10 * down * 3.0 * lumps(math.Vec3.new(x, y * 0.7, f / 1.4), 58) + 0.03 * lumps(math.Vec3.new(x * 3.0, y * 3.0, f * 2.2), 59) * back
+                thin = std.f32.max(1.0 - t / 0.2, 0.0)
+            }
+            line[i * 4] = cx + x
+            // The far end dives into the land.
+            line[i * 4 + 1] = cy + y - 1.9 * std.f32.smoothstep(64.0, 82.0, f)
+            line[i * 4 + 2] = -f
+            line[i * 4 + 3] = thin
+        }
+    }
+    let m = geo.Mesh {}
+    for j in 0..rows + 1 { for i in 0..cols {
+        let (a, b) = (if i > 0 { place(pos, (j) * cols + i - 1) } else { place(pos, (j) * cols + i) }, if i + 1 < cols { place(pos, (j) * cols + i + 1) } else { place(pos, (j) * cols + i) })
+        let (c, d) = (if j > 0 { place(pos, (j - 1) * cols + i) } else { place(pos, (j) * cols + i) }, if j < rows { place(pos, (j + 1) * cols + i) } else { place(pos, (j) * cols + i) })
+        let _ = m.add(place(pos, (j) * cols + i), b.sub(a).cross(d.sub(c)).normalize_or_zero(), i.to_f32() / cols.to_f32(), pos[(j * cols + i) * 4 + 3])
+    } }
+    for j in 0..rows.to_u32() { for i in 0..cols.to_u32() - 1 {
+        let a = j * cols.to_u32() + i
+        let b = a + cols.to_u32()
+        m.tri(a, a + 1, b)
+        m.tri(a + 1, b + 1, b)
+    } }
+    m
+}
+fn Ridge.new(f: gfx.Frame, uni: rhi.Buffer) -> Ridge needs { rhi.Host, std.tasks.Tasks } {
+    let l = rhi.layout([rhi.Slot.uniform(0, rhi.VERTEX | rhi.FRAGMENT)])
+    let s = rhi.shader("${gfx.PRELUDE}${RIDGE_IO}${RIDGE_DRAW.replace("CREST", "${CREST}")}")
+    let k = rhi.shader("${gfx.SHADOW_PRELUDE}${RIDGE_IO}@vertex fn vs(@location(0) q: vec3f) -> @builtin(position) vec4f { let p = bones_cast.vp * vec4f(q + vec3f(now.ox, 0, now.oz), 1); return vec4f(p.xy, max(p.z, 0.0), p.w); }")
+    let m = crest_mesh()
+    let n = m.vertex_count()
+    let v: Vec<f32> = Vec.with_capacity(n * 8)
+    for i in 0..n {
+        for q in 0..3u64 { v.push(m.pos[i * 3 + q]) }
+        for q in 0..3u64 { v.push(m.nrm[i * 3 + q]) }
+        v.push(m.uv[i * 2])
+        v.push(m.uv[i * 2 + 1])
+    }
+    let at: Vec<rhi.VertexBuffer> = [rhi.VertexBuffer { stride: 32, attrs: [rhi.Attr { format: rhi.VF_F32X3, offset: 0, location: 0 }, rhi.Attr { format: rhi.VF_F32X3, offset: 12, location: 1 }, rhi.Attr { format: rhi.VF_F32X2, offset: 24, location: 2 }] }]
+    let bare: Vec<rhi.VertexBuffer> = [rhi.VertexBuffer { stride: 32, attrs: [rhi.Attr { format: rhi.VF_F32X3, offset: 0, location: 0 }] }]
+    Ridge {
+        draw: rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [f.layout, l], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }], buffers: at })
+        cast: rhi.pipeline(rhi.PipelineDesc { vs: k, layouts: [f.cast_layout, l], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0, buffers: bare })
+        blow: rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, vs_entry: "vs_blow", fs_entry: "fs_blow", layouts: [f.layout, l], depth_format: gfx.DEPTH, depth_write: false, depth_cmp: .Always, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend: .Premul }] })
+        group: rhi.group(l, [rhi.Bind.buffer(0, uni)])
+        vb: rhi.buffer_f32(v, rhi.BUF_VERTEX)
+        ib: rhi.buffer_u32(m.idx, rhi.BUF_INDEX)
+        count: m.idx.len().to_u32()
+    }
+}
+fn Ridge.paint(r: Ridge, mut c: rhi.Cmd, shadow: bool) {
+    c.pipeline(if shadow { r.cast } else { r.draw })
+    c.group(1, r.group)
+    c.vertices(0, r.vb, 0)
+    c.indices(r.ib)
+    c.draw_indexed(r.count, 1, 0, 0, 0)
+}
+/// In the late pass.
+fn Ridge.paint_drift(r: Ridge, mut c: rhi.Cmd) {
+    c.pipeline(r.blow)
+    c.group(1, r.group)
+    c.draw(3, 1)
+}

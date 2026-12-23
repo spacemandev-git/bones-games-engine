@@ -1,0 +1,266 @@
+/// `PLAY=third TAKE=games/trailer/data/actions.jsonl` plays an episode of `bones record start_third` again, tick by tick with the
+/// recorded keys and mouse in the recorded world (`BONES_VARIANT`), and draws under the picture, in the share `TALL` of its height, what the recorder
+/// wrote for these very frames. `WITHOUT="ida sam"` leaves out people the village did not have when the episode was recorded. Every tick is compared with the file: when player or camera stand elsewhere, the film fails.
+/// The file holds lines of the data set as they are: `actions` of its `dataset.json`, the episode's line of `episodes.jsonl`,
+/// then the frames of the film, of which `state` and `camera` are cut down to what is drawn or compared.
+namespace trailer_games
+
+/// One frame of the file: what the action was that began in it, and what it earned.
+struct Kept { tick: f32, player: [f32; 3], eye: [f32; 3], action: Vec<f32>, reward: f32, cues: Vec<(str, f32)> }
+struct Take { names: Vec<str> = [], input: Vec<(u64, app.Event)> = [], kept: Vec<Kept> = [], events: Vec<(f32, str)> = [], pays: Vec<(f32, f32)> = [], lanes: Vec<Lane> = [] }
+/// A line of the time line: up to two controls, the first above the middle and the second below it.
+struct Lane { name: str, up: u64, down: Option<u64> = Option.None }
+
+fn real(v: Option<view std.json.Value>) -> f32 { if v is .Some(x) { (x.as_f64() ?? 0.0).to_f32() } else { 0.0 } }
+fn reals(v: Option<view std.json.Value>) -> Vec<f32> {
+    let out: Vec<f32> = []
+    if v is .Some(l) { for i in 0..l.len() { out.push(real(l.at_view(i))) } }
+    out
+}
+fn three(v: [f32]) -> [f32; 3] { if v.len() < 3 { [0.0; 3] } else { [v[0], v[1], v[2]] } }
+fn each(v: std.json.Value, act: |str, std.json.Value| -> ()) {
+    match v {
+        .Object { keys, values } => for i in 0..keys.len() { act(keys[i], values[i]) }
+        _ => {}
+    }
+}
+fn Take.open(path: str) -> Take needs { rhi.Plat } {
+    let t = Take {}
+    let n: u64 = 0
+    for line in (std.text.from_utf8(app.load_now(path) ?? []) ?? "").lines() {
+        if line.is_empty() { continue }
+        let v = std.json.Value.parse_bytes(std.bytes.of_str(line)) catch { _ => {
+            app.log("take: line ${n + 1} of $path is no JSON")
+            return Take {}
+        } }
+        if n == 0 { if v.get_view("actions") is .Some(l) { for i in 0..l.len() { if l.at_view(i) is .Some(a) { if a.get_view("name") is .Some(s) { t.names.push(s.as_str() ?? "") } } } } }
+        if n == 1 { if v.get_view("actions") is .Some(l) { for i in 0..l.len() {
+            let e = reals(l.at_view(i))
+            if e.len() == 5 { t.input.push((e[0].to_u64(), app.Event { kind: e[1].to_u32(), code: e[2].to_u32(), x: e[3], y: e[4] })) }
+        } } }
+        if n > 1 { t.keep(v) }
+        n += 1
+    }
+    // The controls the player used, as the file names them; left and right share a line.
+    for i in 0..t.names.len() {
+        if t.names[i] == "right" || t.names[i] == "mouse_y" || !t.kept.any({ k => k.action[i].abs() > 0.01 }) { continue }
+        let two: Option<u64> = if t.names[i] == "left" { t.place("right") } else { .None }
+        t.lanes.push(Lane { name: if two.is_some() { "left, right" } else { t.names[i].clone() }, up: i, down: two })
+    }
+    t
+}
+fn Take.place(t: Take, name: str) -> Option<u64> {
+    for i in 0..t.names.len() { if t.names[i] == name { return .Some(i) } }
+    .None
+}
+fn Take.keep(mut t: Take, v: std.json.Value) {
+    let k = Kept { tick: real(v.get_view("tick")), player: [0.0; 3], eye: [0.0; 3], action: [], reward: 0.0, cues: [] }
+    if v.get_view("state") is .Some(s) {
+        k.player = three(reals(s.get_view("player")))
+        if s.get_view("cues") is .Some(c) { each(c) { name, x => k.cues.push((name.clone(), real(x.at_view(0)))) } }
+    }
+    if v.get_view("camera") is .Some(c) { k.eye = three(reals(c.get_view("pos"))) }
+    if v.get_view("action") is .Some(a) { k.action = reals(a.get_view("vector")) }
+    if v.get_view("reward") is .Some(r) { each(r) { _, x => k.reward += (x.as_f64() ?? 0.0).to_f32() } }
+    // The recorder counts sounds; one more than in the frame before is an event of this one.
+    if t.kept.len() > 0 {
+        for c in k.cues {
+            let old: f32 = 0.0
+            for o in t.kept[t.kept.len() - 1].cues { if o.0 == c.0 { old = o.1 } }
+            if c.1 > old { t.events.push((k.tick, c.0.clone())) }
+        }
+    }
+    // What an action earns is there with the next picture.
+    if k.reward != 0.0 {
+        let n = t.pays.len()
+        // The goal pays a tick after its coin: one mark for both.
+        if n > 0 && k.tick + 1.0 - t.pays[n - 1].0 < 3.0 { t.pays[n - 1].1 += k.reward } else { t.pays.push((k.tick + 1.0, k.reward)) }
+    }
+    t.kept.push(k)
+}
+fn Take.at(t: Take, tick: u64) -> Option<u64> {
+    if t.kept.len() == 0 { return .None }
+    let first = t.kept[0].tick.to_u64()
+    if tick < first || tick - first >= t.kept.len() { .None } else { .Some(tick - first) }
+}
+
+const LEFT: f32 = 884.0
+const RIGHT: f32 = 1816.0
+/// Seconds between the two.
+const SPAN: f32 = 3.0
+const GROUND: u32 = 0x0b0e14
+const TONES: [u32; 6] = [0x6fbcff, 0x6fbcff, 0x8df0b4, 0xb9a4ff, 0xffa26b, 0xffa26b]
+
+/// Where the tick `q` stands on the time line when it is `now`.
+fn along(q: f32, now: f32) -> f32 { std.f32.clamp(RIGHT - (now - q) * (RIGHT - LEFT) / (SPAN * 60.0), LEFT, RIGHT) }
+/// Fades what is about to leave on the left.
+fn leaving(x: f32) -> f32 { ((x - LEFT) / 90.0).clamp(0.0, 1.0) }
+/// Bars for as long as a control is held, at height `y`. Says whether it is held now.
+fn Take.held(t: Take, mut c: ui.Canvas, i: u64, now: f32, y: f32, high: f32, tone: ui.Color) -> bool {
+    let from: f32 = -1.0
+    let lit = false
+    for n in 0..t.kept.len() {
+        let q = t.kept[n]
+        let on = q.action[i] > 0.01 && q.tick < now
+        if on && from < 0.0 { from = q.tick }
+        if from >= 0.0 && (!on || n + 1 == t.kept.len()) {
+            let until = if on { q.tick + 1.0 } else { q.tick }
+            let (x0, x1) = (along(from, now), along(until, now))
+            if x1 > LEFT + 1.0 { c.rect(ui.rect(x0, y, x1 - x0, high), ui.Paint { fill: tone, radius: std.f32.min(8.0, std.f32.min(x1 - x0, high) * 0.5) }) }
+            if until >= now { lit = true }
+            from = -1.0
+        }
+    }
+    lit
+}
+/// How far the mouse went in each tick, to the right above the middle and to the left below it.
+fn Take.sweep(t: Take, mut c: ui.Canvas, i: u64, now: f32, y: f32, high: f32, tone: ui.Color) -> bool {
+    let most: f32 = 1.0
+    let lit = false
+    for q in t.kept { most = std.f32.max(most, q.action[i].abs()) }
+    for q in t.kept {
+        let (x0, x1) = (along(q.tick, now), along(q.tick + 1.0, now))
+        if q.tick >= now || x1 <= LEFT || q.action[i] == 0.0 { continue }
+        // Small turns must show beside the large ones.
+        let h = (q.action[i].abs() / most).sqrt() * high
+        c.rect(ui.rect(x0, if q.action[i] > 0.0 { y - h } else { y }, x1 - x0 + 0.6, h), ui.Paint { fill: tone })
+        if now <= q.tick + 2.0 { lit = true }
+    }
+    lit
+}
+/// The time line at the time `now`, in ticks, `tall` of 1080 lines high, from the line `top` on.
+fn Take.draw(t: Take, mut c: ui.Canvas, now: f32, top: f32, tall: f32) {
+    let k = c.h / 1080.0
+    let ink = ui.rgb(0xffffff)
+    c.push(0.0, top * k, k, 1.0)
+    c.rect(ui.rect(0.0, 0.0, 1920.0, tall), ui.Paint { fill: ui.rgb(GROUND) })
+    let rows = t.lanes.len() + 2
+    let pitch = (tall - 20.0) / rows.to_f32()
+    let size = pitch * 0.8
+    for r in 0..rows {
+        let y = 10.0 + (r.to_f32() + 0.5) * pitch
+        let bar = pitch * 0.64
+        let name = if r < t.lanes.len() { t.lanes[r].name.clone() } else if r == t.lanes.len() { "reward" } else { "events" }
+        let lit: f32 = 0.0
+        c.rect(ui.rect(LEFT, y - 1.0, RIGHT - LEFT, 2.0), ui.Paint { fill: ink.fade(0.14) })
+        if r < t.lanes.len() {
+            let l = t.lanes[r]
+            let tone = ui.rgb(TONES[std.num.min(r, TONES.len() - 1)])
+            if name.starts_with("mouse") { if t.sweep(mut c, l.up, now, y, pitch * 0.46, tone) { lit = 1.0 } } else if l.down is .Some(d) {
+                if t.held(mut c, l.up, now, y - bar * 0.5, bar * 0.46, tone) { lit = 1.0 }
+                if t.held(mut c, d, now, y + bar * 0.04, bar * 0.46, tone) { lit = 1.0 }
+            } else if t.held(mut c, l.up, now, y - bar * 0.5, bar, tone) { lit = 1.0 }
+        } else if r == t.lanes.len() {
+            for p in t.pays {
+                if p.0 > now { continue }
+                let fresh = 1.0 - ((now - p.0) / 24.0).clamp(0.0, 1.0)
+                let x = along(p.0, now)
+                if x <= LEFT { continue }
+                lit = std.f32.max(lit, fresh)
+                c.rect(ui.rect(x - 5.0, y - bar * 0.5, 10.0, bar), ui.Paint { fill: ui.rgb(0xffd45e).fade(leaving(x)), radius: 5.0 })
+                c.text("+${p.1.round().to_u32()}", x - 16.0, y - size * 0.66, ui.TextStyle { font: ui.BOLD, size: size * (1.0 + 0.25 * fresh), align: .Right, color: ui.rgb(0xffd45e).fade(leaving(x - 80.0)) }, 0.0)
+            }
+        } else {
+            for e in t.events {
+                if e.0 > now { continue }
+                let fresh = 1.0 - ((now - e.0) / 24.0).clamp(0.0, 1.0)
+                let x = along(e.0, now)
+                if x <= LEFT { continue }
+                if e.1 == "step" {
+                    c.circle(x, y, 5.0, ui.Paint { fill: ink.fade(0.5 * leaving(x)) })
+                    continue
+                }
+                lit = std.f32.max(lit, fresh)
+                let tone = if e.1 == "coin" { ui.rgb(0xffd45e) } else { ui.rgb(0x8df0b4) }
+                let style = ui.TextStyle { font: ui.BOLD, size: size * 0.92, color: ui.rgb(GROUND) }
+                let (wide, _) = c.measure(e.1, style, 0.0)
+                let left = leaving(x - wide - 24.0)
+                style.color = style.color.fade(left)
+                c.rect(ui.rect(x - wide - 24.0, y - pitch * 0.45, wide + 24.0, pitch * 0.9), ui.Paint { fill: tone.fade(left), radius: pitch * 0.45 })
+                c.text(e.1, x - wide - 12.0, y - size * 0.6, style, 0.0)
+            }
+        }
+        c.text(name, LEFT - 28.0, y - size * 0.65, ui.TextStyle { font: ui.BOLD, size, align: .Right, color: ink.fade(0.62 + 0.38 * lit) }, 0.0)
+    }
+    c.rect(ui.rect(RIGHT, 10.0, 4.0, tall - 20.0), ui.Paint { fill: ink, radius: 2.0 })
+    c.pop()
+}
+
+fn mixed(a: gfx.Camera, b: gfx.Camera, t: f32) -> gfx.Camera { gfx.Camera { eye: a.eye.lerp(b.eye, t), target: a.target.lerp(b.target, t), up: a.up.lerp(b.up, t), ..b } }
+fn gap(a: math.Vec3, b: [f32; 3]) -> f32 { a.distance(math.Vec3.new(b[0], b[1], b[2])) }
+
+/// Films the episode. False when the game did not go as it was recorded.
+fn again() -> bool needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    let g = start_third.init()
+    let f = film.Film.plain(mut g.k.app)
+    let t = Take.open(app.env("TAKE") ?? "")
+    if t.kept.len() == 0 { return false }
+    let tall = (std.num.parse_f64(app.env("TALL") ?? "") ?? 0.3).to_f32() * 1080.0
+    let input = app.Input.new()
+    let (was, now) = (g.k.view.camera(), g.k.view.camera())
+    let tick: u64 = 0
+    let settled: u32 = 0
+    let left = false
+    let (seen, off, turned) = (0u64, 0.0f32, 0.0f32)
+    while !g.k.app.quit {
+        // The recorder holds the clock until the village stands, and for two frames more.
+        let rolls = settled >= 2
+        if rolls { f.begin(mut g.k.app) }
+        let due = if rolls { f.ticks() } else { 0 }
+        input.clear_edges()
+        if due > 0 { for e in t.input { if e.0 == tick { input.apply(e.1) } } }
+        let (between, fresh) = f.between()
+        g.k.settings.quality = 2
+        g.k.reel = .Some(kit.Reel { dt: if due > 0 { 1.0 / 60.0 } else { 0.0 }, time: (tick.to_f64() + between.to_f64()) / 60.0, input: input.clone(), ticks: due, back: f.back(), camera: now, interface: rolls })
+        if !g.k.begin() { break }
+        if g.k.agent.variant() is .Some(v) {
+            g.vary(v)
+            left = false
+        }
+        if g.level.follow(mut g.k) { g.restart() }
+        // Who came to live in the village after the episode was recorded.
+        if !left && g.level.ready {
+            left = true
+            let ops = std.text.join(["remove $n\n" for n in (app.env("WITHOUT") ?? "").split(" ") if !n.is_empty()], "")
+            if !ops.is_empty() {
+                app.log("WITHOUT: ${g.level.edit(mut g.k, "film", ops)}")
+                g.restart()
+            }
+        }
+        if g.level.ready {
+            if !rolls { settled += 1 }
+            while g.k.tick() { g.step() }
+        }
+        if due > 0 || !rolls {
+            g.hero.film(mut g.k, g.level.world)
+            was = now
+            now = g.k.view.camera()
+        }
+        if due > 0 {
+            tick += 1
+            if t.at(tick) is .Some(i) {
+                seen += 1
+                off = std.f32.max(off, gap(g.hero.body.pos, t.kept[i].player))
+                turned = std.f32.max(turned, gap(now.eye, t.kept[i].eye))
+            }
+        }
+        if !g.k.drawing() { continue }
+        let cam = f.camera(mut g.k.frame, g.k.app, mixed(was, now, between))
+        let _ = f.look(mut g.k.frame, gfx.Environment {})
+        if g.k.reel.take() is .Some(r) {
+            r.camera = cam
+            g.k.reel = .Some(r)
+        }
+        g.level.draw(mut g.k)
+        g.hero.draw(mut g.k)
+        g.k.batch.between(between, fresh)
+        // A film frame shows its tick; the time line does not blur.
+        // `roll` brings the lines above the picture under it, so what stands there is drawn in two parts.
+        for turn in [1.0f32, 0.0] { t.draw(mut g.k.ui.canvas, tick.to_f32(), (f.roll + turn) * 1080.0 - tall, tall) }
+        g.k.show()
+        if rolls { f.end(mut g.k.app) }
+        g.k.app.end()
+    }
+    app.log("take: $seen ticks compared; the player at most $off m away, the camera $turned m")
+    seen > 0 && off < 0.01 && turned < 0.01
+}

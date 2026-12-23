@@ -1,7 +1,7 @@
 /// "The Last Lamps": bring oil to two dark lighthouses before the storm. See README.md.
 ///
 /// Settings: QUALITY=0..2, VESSEL=1 (the launch), LEG=1..3 (start in that port), CLOCK=seconds of the storm's clock, BONES_BOT=1, BONES_FAST=n
-/// (ticks a picture), SKIP=seconds (the bot sails on before the first picture), SCREEN=title|pause|settings|chart, TOUCH=1, EYE and AIM "x,y,z" (SHIP=1: from the ship), TIMES=1 (GPU times at
+/// (ticks a picture), SKIP=seconds (the bot sails on before the first picture), REEF=0.5 (so much of the sail is left after that), SCREEN=title|pause|settings|chart, TOUCH=1, EYE and AIM "x,y,z" (SHIP=1: from the ship), TIMES=1 (GPU times at
 /// the end; add BONES_SYNC=1), REPORT=0|1 (a voyage without pictures; SOUND=1 describes what is heard).
 namespace voyage
 
@@ -26,6 +26,8 @@ pub struct Game {
     fast: u32 = 0
     started: bool = false
     cam: gfx.Camera = gfx.Camera {}
+    /// Films a shot when `FILM` names one: no interface, and `follow` keys follow the ship at sea level.
+    film: film.Film = film.Film {}
 }
 fn number(name: str) -> Option<f64> needs { rhi.Plat } {
     let .Some(s) = app.env(name) else { return .None }
@@ -53,6 +55,7 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     }
     if number("QUALITY") is .Some(q) { g.screens.settings.quality = q.clamp(0.0, 2.0).to_u64() }
     g.ui.touch = app.env("TOUCH").is_some()
+    g.film = film.Film.plain(mut g.app)
     for (slot, name) in SLOTS_USED { g.agent.gpu_zone(slot, name) }
     g
 }
@@ -90,6 +93,8 @@ fn Game.build(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
         for a in ["act", "mate"] { g.actions.release(a) }
         p.cues.clear()
     }
+    // Less sail from here on, for pictures: she heels less and keeps her way for a while.
+    if number("REEF") is .Some(part) && p.sim.boat.desc.sail is .Some(sail) { p.sim.boat.desc.sail = .Some(vehicle.Sail { area: sail.area * part.to_f32(), ..sail }) }
     app.log("ready in ${(std.perf.now_ns() - t0) / 1000000} ms")
     g.play.push(move p)
 }
@@ -273,6 +278,8 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
         return
     }
     if !g.agent.begin(mut g.app) { return }
+    // A film starts with the voyage, not with the loading.
+    if g.play.len() > 0 { g.film.begin(mut g.app) }
     g.pad.read()
     g.screens.restyle(mut g.ui)
     g.ui.safe = ui.phone_insets(g.app.w.to_f32(), g.app.h.to_f32())
@@ -331,6 +338,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let still = !g.started || g.screens.halts()
     let n = if still { 0u32 } else { g.clock.advance(g.app.dt) }
     if g.fast > 0 && !still { n = if g.tape.mode == .Play && g.tape.done { 0 } else { g.fast } }
+    if g.film.on { n = g.film.ticks() }
     let look = g.look(g.app.dt)
     for k in 0..n {
         g.tick(if k == 0 { look } else { seq.RigInput {} })
@@ -359,16 +367,21 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
             let rel = app.env("SHIP").is_some()
             cam = .Some(gfx.Camera { eye: if rel { p.sim.v.at(e) } else { e }, target: if rel { p.sim.v.at(to) } else { to }, fov: (number("FOV") ?? 0.9).to_f32() })
         }
-        let k = if g.fast > 0 || still { 1.0f32 } else { g.agent.alpha(g.clock.alpha) }
+        let k = if g.film.on { g.film.between().0 } else if g.fast > 0 || still { 1.0f32 } else { g.agent.alpha(g.clock.alpha) }
         g.cam = g.agent.view(cam ?? p.camera(k))
         g.agent.label(mut p.scene.frame)
-        p.draw(g.app.w, g.app.h, k, g.cam, mut c)
+        if g.film.on {
+            g.film.ride(flat(p.sim.v.pos))
+            g.cam = g.film.camera(mut p.scene.frame, g.app, g.cam)
+        }
+        p.draw(g.app.w, g.app.h, k, g.cam, g.film, mut c)
     }
-    if app.env("BARE").is_none() && !g.agent.bare() { g.paint.draw(mut g.ui.canvas, mut c, .None) }
+    if app.env("BARE").is_none() && !g.film.on && !g.agent.bare() { g.paint.draw(mut g.ui.canvas, mut c, .None) }
     g.agent.count(c)
     let _ = c.submit()
     if g.play.len() > 0 { g.agent.labelled(mut g.play[0].scene.frame) }
     g.agent.zone_end()
+    if g.play.len() > 0 { g.film.end(mut g.app) }
     g.app.end()
 }
 const KEY_F5: u32 = 62

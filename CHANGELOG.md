@@ -68,7 +68,10 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `agent`: five optional calls for games that are recorded as training data. `variant()` gives a number to build another world from, `varied`, `reward` and `done` say what was chosen, what was earned and why the run ended, `recording()` is true while a recorder is at work. `BONES_VARIANT=7` tries a variant without one.
 - `kit`: `Level.open_with` opens a scene with edits made before it is first built. The game `start_third` uses it to make another village from every number: houses, hills, season, weather, sun, people and camera.
 - [docs/WORLD_DATA.md](docs/WORLD_DATA.md): how to make training data for world models out of a game, what every file holds, and what to rely on. `docs/world_data.py` reads it with Python alone; `tools/record_check` checks a set, writes a small exact one to try a loader on, and lays all layers of many moments side by side in one picture.
-- `games/rally`: `BONES_VARIANT=7` starts another drive from every number: place on the road, car, rivals, weather, time, sun and seat. While recorded, the car steers only as told and the instruments are off.
+- `games/rally`: `BONES_VARIANT=7` starts another drive from every number: place on the road, season, hour, car, rivals, weather, time, sun and seat. A tool may hold any of them still: `episode 1 7 car=0 season=2`. While recorded, the car steers only as told and the instruments are off.
+- `games/show_isle`, `games/show_ruins` and `games/show_jungle` answer `tools/bones` and can be recorded. `BONES_VARIANT=7` begins elsewhere for every number, at another hour or with another light.
+- `show_isle` takes grafts, with two to try: `frost_night` lets winter fall on the isles in one breath, `sky_whales` brings whales up out of the sea of clouds. Tab opens the page Mods while you play.
+- `start_coop`: `BONES_SEED=n` picks the match, so that a script can play the same one again.
 - `games/show_neon`: `BONES_VARIANT=7` builds another street from every number: houses, shops, signs, doors, rain, dark signs, passers, train, start and lens. The game answers `tools/bones` now.
 - `kit`: labels name what a level shows without your doing: the ground, houses (one thing with its doors), models by their file name, characters by theirs, cars. Models whose name begins with a plant's are plants.
 - Browsers without WebGPU, experimental: games run on WebGL2 there, with no change to the game: 2D ones look the same, 3D ones lack grass, fire, smoke, dust and sparks from the GPU, and bounced light. Eight of the eleven 3D starters run. A game that needs more (forests, grass, fluids) tells its player so in a sentence; `rhi.caps().compute` tells the game. Build again with `tools/build-web.sh` or `tools/pack.sh` and publish the whole folder: it holds two more files, which only such browsers load. See [rhi](engine/rhi/README.md#browsers-without-webgpu).
@@ -280,6 +283,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Windmill Village: the child you play is low-poly, `rambler` of `cast`: a face you can read from afar, and a scarf that flies.
 
 ### Fixed
+- `fluid`: no more fine stripes in liquids along the edges of the picture.
 - Crown Hill: behind the title the village screen shows the crown, and the camera stands at its place from the first picture.
 - Crown Hill: with three players side by side in a wide window the map hangs between the second and the third, not over a figure.
 - `tools/bones profile`: with several players or cameras in the window it says that the GPU times are those of the first view only, and how to get the time of all.

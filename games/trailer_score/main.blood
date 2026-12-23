@@ -1,14 +1,18 @@
 /// Writes the sound of the trailer: `score.wav`, and the music and the effects on their own, into `build/trailer`.
 /// Settings from the environment, all optional:
-///   FROM, TO   only these beats of the 224; the files are then called `part_*.wav`
+///   FROM, TO   only these beats of the film; the files are then called `part_*.wav`
 ///   ONLY       `music` or `effects`; `sheet` draws every instrument and sound instead, and lists their faults
 ///   OUT        another folder
+///   CUT        another list of pictures
 namespace score
 
 struct Failed { why: str }
 fn save(path: str, bytes: [u8]) needs { std.sys.Fs } fails { Failed } {
     std.sys.Fs.write_atomic(path, bytes) catch { std.sys.IoError { .. } => fail Failed { why: "cannot write $path" } }
 }
+fn Cut.load(path: str) -> Cut needs { std.sys.Fs } fails { Failed } { Cut.read(std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } => fail Failed { why: "cannot read $path" }, std.Malformed { .. } => fail Failed { why: "$path is no text" } }) }
+/// The cut of the film, the shorter one that is kept ready, the next one, and that without the players that test and the bench.
+const CUTS: [str; 4] = ["games/trailer/cut.txt", "games/trailer/cut_short.txt", "games/trailer/cut_next.txt", "games/trailer/cut_mid.txt"]
 fn setting(name: str, other: str) -> str needs { std.sys.Env } { std.sys.Env.var(name) ?? other }
 
 /// What the effects are turned down by under the music.
@@ -63,16 +67,17 @@ fn portrait(clips: [mixer.Clip]) -> Vec<u8> needs { std.sys.Stdio } {
     mixer.png(mixer.sheet(clips, 8, 240, 190))
 }
 fn run() needs { std.sys.Host } fails { Failed } {
+    let cut = Cut.load(setting("CUT", CUTS[0]))?
     let from = (std.num.parse_f64(setting("FROM", "0")) ?? 0.0).to_f32()
-    let to = std.f32.min((std.num.parse_f64(setting("TO", "224")) ?? 224.0).to_f32(), LAST)
-    let whole = from == 0.0 && to == LAST
+    let to = std.f32.min((std.num.parse_f64(setting("TO", "${cut.last}")) ?? 0.0).to_f32(), cut.last)
+    let whole = from == 0.0 && to == cut.last
     let only = setting("ONLY", "")
     let folder = setting("OUT", "build/trailer")
     std.sys.Fs.make_dir_all(folder) catch { std.sys.IoError { .. } => fail Failed { why: "cannot make $folder" } }
     if only == "sheet" {
         let players: Vec<mixer.Clip> = [voice(i).record(if voice(i).drum { 60 } else { 62 }, 2.0, 0) for i in 0..COUNT]
         save("$folder/band.png", portrait(players))?
-        let names = [words(l) for l in "$BEDS\n$HITS".lines()]
+        let names = [words(l) for l in "$BEDS\n$HITS".lines() if !l.starts_with("=") && !l.is_empty()]
         let seen: Vec<str> = []
         for w in names {
             let name = if w.len() == 8 { w[2].clone() } else { w[1].clone() }
@@ -85,12 +90,15 @@ fn run() needs { std.sys.Host } fails { Failed } {
     let stem = if whole { "$folder/" } else { "$folder/part_" }
     let n = (frame_of(to) - frame_of(from)) * 2
     let band = Band.new()
-    let music: Vec<f32> = if only == "effects" { Vec.filled(n, 0.0f32) } else { band.play(write().notes, faders(), hall_level(), from, to) }
-    let effects: Vec<f32> = if only == "music" { Vec.filled(n, 0.0f32) } else { foley(from, to) }
+    let score = write(cut)
+    std.sys.Stdio.eprintln(faults(score))
+    let music: Vec<f32> = if only == "effects" { Vec.filled(n, 0.0f32) } else { band.play(score.notes, score.faders, from, to) }
+    let effects: Vec<f32> = if only == "music" { Vec.filled(n, 0.0f32) } else { foley(cut, from, to) }
     let k = mixer.db(EFFECTS_DB)
     for x in mut effects { x *= k }
-    close(mut music, from, 219.0, 223.9)
-    close(mut effects, from, 219.0, 223.9)
+    // The sound sinks with the last picture, and is gone just before the end.
+    close(mut music, from, cut.fade, cut.last - 0.1)
+    close(mut effects, from, cut.fade, cut.last - 0.1)
     let mix: Vec<f32> = [music[i] + effects[i] for i in 0..n]
     // The limiter takes a little loudness away, so the gain is found by trying.
     let gain = MASTER_DB

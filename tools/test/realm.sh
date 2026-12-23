@@ -3,7 +3,8 @@
 #   short   300 players who come, go, are cut off and move to other sockets, while a stranger sends junk in their names; under 20 s once built
 #   foes    every kind of hostile client in turn, each beside 100 honest players: three minutes (KINDS="replay named" for some of them).
 #           Few connections a second, because Linux remembers each for two minutes and the table is shared with every other program
-#   long    500 players for 30 minutes (MINUTES=n, 10 or more to judge memory), coming and going; fails when the server's memory keeps growing
+#   long    500 players for 30 minutes (MINUTES=n, 10 or more to judge memory), of whom CHURN=3 % leave each second; fails when the
+#           server's memory keeps growing
 #   siege   the same among seven kinds of hostile clients. `foes` and `siege` wait for each other; run them when no other network test runs
 # On macOS only `short` and `long` run, without a look at the server's memory: it has one address for this machine, so hostile clients and honest
 # players would be the same stranger to the server.
@@ -55,6 +56,6 @@ case "${1:-short}" in
     if [ "$1" = siege ]; then
       foe kind=replay seconds=$s count=6; foe kind=spam seconds=$s count=4 rate=2000; foe kind=begun seconds=$s rate=300; foe kind=breaker seconds=$s count=20 rate=40; foe kind=claims seconds=$s count=20 rate=40; foe kind=slow seconds=$s count=200; foe kind=deaf seconds=$s count=20
     fi
-    players players=500 threads=4 seconds=$s churn=3 most_mb=600 watch=60; calm; shut ;;
-  *) sed -n '2,6p' "$0"; exit 2 ;;
+    players players=500 threads=4 seconds=$s churn=${CHURN:-3} most_mb=600 watch=60; calm; shut ;;
+  *) sed -n '2,9p' "$0"; exit 2 ;;
 esac

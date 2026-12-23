@@ -38,17 +38,18 @@ pub struct Scene {
     pub scatter: foliage.Scatter
     pub env: gfx.Environment = gfx.Environment {}
     pub q: Quality
-    view: terrain.View
+    dress: Dress
+    /// Seasons that were seen before.
+    closet: Vec<Dress> = []
     road: RoadView
-    forest: foliage.Forest
-    turf: foliage.Turf
-    grass: foliage.Grass
     lake: water.Water
     sky: sky.Sky
     pub marks: vehicle.Marks
     marks_view: vehicle.MarksView
     /// Degrees the sun is turned round the valley: other light on the same road.
     pub turn: f32 = 0.0
+    /// Degrees the sun stands higher than the weather has it; far below 0 it is night.
+    pub lift: f32 = 0.0
 }
 /// Grass, woods overhead, bare earth and flowers for the meadow.
 fn meadow(s: Stage, x: f32, z: f32) -> (f32, f32) {
@@ -60,19 +61,12 @@ fn meadow(s: Stage, x: f32, z: f32) -> (f32, f32) {
     }
     (k, 0.0)
 }
-pub fn Scene.new(s: Stage, move scatter: foliage.Scatter, q: Quality) -> Scene needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+pub fn Scene.new(mut s: Stage, move scatter: foliage.Scatter, q: Quality) -> Scene needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let f = gfx.Frame.new()
     let sky_ = sky.Sky.new(mut f, sky.SkyDesc { steps: q.steps, air_w: if q.name == 0 { 96 } else { 128 }, air_h: if q.name == 0 { 54 } else { 72 }, air_d: if q.name == 0 { 48 } else { 64 }, shadow_size: 256 })
-    let view = terrain.View.new(f, s.map, terrain.ViewDesc { reach: 9000.0, detail: q.land, spacing: 0.6, bumps: 320.0 })
+    let sc = scatter
+    let dress = Dress.new(f, mut s, mut sc, q, .Summer)
     let road = RoadView.new(f, s)
-    let forest = foliage.Forest.new(f, plants(), foliage.ForestDesc { detail: q.forest, shade: q.shade, spare: 64 })
-    let turf = foliage.Turf.new(f, s.ground, foliage.TurfDesc { grass: v3(0.075, 0.105, 0.030), dry: v3(0.150, 0.140, 0.052) }) { x, z =>
-        let (grass, bare) = meadow(s, x, z)
-        let cover = scatter.cover_at(x, z)
-        let high = smooth(105.0, 150.0, s.ground.height(x, z))
-        (grass * (1.0 - 0.75 * smooth(0.45, 0.95, cover)), cover, bare, 0.5 - 0.3 * high)
-    }
-    let grass = foliage.Grass.new(f, turf, foliage.GrassDesc { density: quality(2).blades, distance: q.meadow })
     let lake = water.Water.new(f, water.WaterDesc { ocean: false, mirror: q.mirror, weather: water.Weather.breeze() })
     let lakes: Vec<water.Lake> = []
     for l in s.map.water.lakes { if l.area > 2500.0 && lakes.len() < 12 {
@@ -82,8 +76,7 @@ pub fn Scene.new(s: Stage, move scatter: foliage.Scatter, q: Quality) -> Scene n
     let marks = vehicle.Marks.new(6000, 20)
     let marks_view = vehicle.MarksView.new(f, marks)
     let batch = gfx.Batch.new(f)
-    let out = Scene { frame: move f, batch, scatter: move scatter, q, view, road, forest, turf, grass, lake, sky: move sky_, marks, marks_view }
-    out.forest.place(mut out.scatter)
+    let out = Scene { frame: move f, batch, scatter: move sc, q, dress: move dress, road, lake, sky: move sky_, marks, marks_view }
     out.apply(q)
     out
 }
@@ -93,46 +86,50 @@ pub fn Scene.apply(mut s: Scene, q: Quality) needs { rhi.Host } {
     s.frame.post.scale = q.scale
     s.frame.post.target_ms = q.target
     s.frame.set_shadow_size(q.texels)
-    s.forest.refine(q.forest, q.shade)
-    s.grass.share = q.blades / quality(2).blades
-    s.view.desc.detail = q.land
+    s.dress.suit(q)
+    for d in mut s.closet { d.suit(q) }
 }
 /// Draws one picture. Fill `batch` before.
-pub fn Scene.draw(mut s: Scene, mut stage: Stage, mut fx: vfx.Vfx, a: app.App, cam: gfx.Camera, time: f64, weather: u32, t: f32, movers: [math.Vec4], lights: [gfx.Light], mut c: rhi.Cmd) needs { rhi.Host, rhi.Plat } {
-    let (h, w) = heaven(weather, t, s.turn)
+pub fn Scene.draw(mut s: Scene, mut stage: Stage, mut fx: vfx.Vfx, a: app.App, cam: gfx.Camera, time: f64, weather: u32, t: f32, movers: [math.Vec4], lights: [gfx.Light], crew: film.Film, mut c: rhi.Cmd) needs { rhi.Host, rhi.Plat } {
+    let (h, w) = heaven(weather, t, s.turn, s.lift)
+    if crew.on {
+        let (high, bearing) = crew.sun_at(-1.0, 0.0)
+        if high >= 0.0 { h = sky.Heavens.angles(high, bearing) }
+    }
     let e = s.sky.prepare(a.w, a.h, sky.View { time, eye: cam.eye, heavens: h, weather: w })
     e.shadow_distance = s.q.shadow
     e.wetness = wetness(weather, t)
+    e = crew.look(mut s.frame, e)
     s.env = e
     s.batch.upload()
     s.lake.tick(time)
     s.lake.upload(cam, a.w, a.h)
     s.frame.begin(a.w, a.h, time, cam, e, lights)
-    s.view.update(mut stage.map, s.frame)
-    s.forest.sync(mut s.scatter)
-    s.turf.upload(s.frame)
-    s.grass.upload(s.frame, stage.ground, movers)
+    s.dress.view.update(mut stage.map, s.frame)
+    s.dress.forest.sync(mut s.scatter)
+    s.dress.turf.upload(s.frame)
+    s.dress.grass.upload(s.frame, stage.ground, movers)
     s.marks_view.upload(s.marks)
-    s.view.compute(mut c, TIMER_LAND)
-    s.forest.compute(s.frame, mut c)
-    s.grass.compute(s.frame, s.turf, mut c)
+    s.dress.view.compute(mut c, TIMER_LAND)
+    s.dress.forest.compute(s.frame, mut c)
+    s.dress.grass.compute(s.frame, s.dress.turf, mut c)
     s.lake.compute(mut c)
     fx.compute(s.frame, mut c, true)
     for k in s.frame.shadows() {
         s.frame.begin_shadow(mut c, k)
         s.batch.cast(mut c)
-        s.forest.cast(mut c, k)
-        s.view.cast(mut c, k)
+        s.dress.forest.cast(mut c, k)
+        s.dress.view.cast(mut c, k)
         c.end()
     }
     s.sky.compute(s.frame, mut c)
     s.frame.begin_opaque(mut c)
     s.batch.draw(mut c)
     s.road.draw(mut c)
-    s.forest.draw(mut c)
-    s.grass.draw(s.turf, mut c)
+    s.dress.forest.draw(mut c)
+    s.dress.grass.draw(s.dress.turf, mut c)
     // The land comes last: what stands on it hides most of it.
-    s.view.draw(mut c)
+    s.dress.view.draw(mut c)
     s.road.draw_rims(mut c)
     s.sky.draw(mut c)
     c.end()

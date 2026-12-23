@@ -1,7 +1,8 @@
 /// Flight over the mountains: menus, input, records, replays and the race, around the rules in `sim.blood`.
 ///
 /// For tools: MISSION=name starts one at once, SEAT=cockpit|flyby|tower, BONES_BOT=1 lets the autopilot fly, SKIP=n runs n
-/// ticks before the first picture, QUALITY=0..2, BONES_LIGHT=1 (phones), PAGE=title|hangar|results|settings|map|pause, HUD=0; the rest is in README.md.
+/// ticks before the first picture, LOW=metres lowers the rings of the canyon, OVER=metres flies it so low over the water and hides them, WITHOUT=4 leaves out the crags (see `Scene.skip`),
+/// QUALITY=0..2, BONES_LIGHT=1 (phones), PAGE=title|hangar|results|settings|map|pause, HUD=0; the rest is in README.md.
 namespace flight
 
 @derive(Copy, Eq) pub enum Page { Title, Hangar, Fly, Pause, Results, Settings, Lobby }
@@ -96,6 +97,8 @@ pub struct Game {
     pub app: app.App
     front: Front
     agent: agent.Agent
+    /// Films a shot of `games/trailer/shots` when `FILM` names one: no interface, time from the film.
+    film: film.Film = film.Film {}
     loading: Loading
     /// Empty while the country is being built.
     play: Vec<Play> = []
@@ -163,7 +166,8 @@ fn Front.dress(mut f: Front) {
 pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     let (a, f, t) = (app.App.open("Bones flight", 1280, 720), Front.new(), agent.Agent.open())
     t.loading(mut a)
-    Game { app: move a, loading: Loading.new(f.quality(), f.light), front: move f, agent: move t }
+    let crew = film.Film.plain(mut a)
+    Game { app: move a, film: crew, loading: Loading.new(f.quality(), f.light), front: move f, agent: move t }
 }
 fn Play.new(move l: Land, move s: Scene, move actors: Actors, hud: Hud, f: Front) -> Play needs { rhi.Host, rhi.Plat, rhi.Net } {
     let hands = logic.Actions.new()
@@ -189,12 +193,31 @@ fn Play.open(mut p: Play) needs { rhi.Plat, std.tasks.Tasks } {
     if p.linked { p.page = .Lobby }
     if app.env("SEAT") is .Some(n) { p.views.seat = seat_named(n) }
     p.hud.off = number("HUD", 1.0) == 0.0
+    p.scene.skip = number("WITHOUT", 0.0).to_u32()
     // A tape brings its own mission, once it has arrived.
     if !first.is_empty() && !p.waiting {
         let n = first
         p.start(Task.named(n))
         p.page = .Fly
-        for _ in 0..number("SKIP", 0.0).to_u32() { p.tick(true) }
+        // LOW=30 hangs the rings between the walls of the canyon so many metres lower, and makes them smaller: for films.
+        let low = number("LOW", 0.0)
+        for i in 3..p.arena.sim.mission.goals.len() { if low > 0.0 {
+            p.arena.sim.mission.goals[i].pos.y -= low
+            p.arena.sim.mission.goals[i].radius = 15.0
+        } }
+        // OVER=8 takes the line of the canyon down to so many metres over the water, and hides the rings: for films.
+        let over = number("OVER", 0.0)
+        if over > 0.0 {
+            for i in 3..p.arena.sim.mission.goals.len() {
+                let q = p.arena.sim.mission.goals[i].pos
+                p.arena.sim.mission.goals[i].pos.y = p.arena.land.height(q.x, q.z) + over
+            }
+            p.actors.hide_rings = true
+        }
+        for _ in 0..number("SKIP", 0.0).to_u32() {
+            if over > 0.0 && p.arena.sim.crafts[p.mine].stage > 2 { p.own.near = over }
+            p.tick(true)
+        }
     }
     if app.env("PAGE") is .Some(n) { p.page = if n == "hangar" { .Hangar } else if n == "results" { .Results } else if n == "settings" { .Settings } else if n == "pause" { .Pause } else { p.page } }
     p.hud.open = (app.env("PAGE") ?? "") == "map"
@@ -418,9 +441,10 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, rhi.Net, std.tasks.Tasks }
             return
         }
     }
-    g.play[0].frame(mut g.app, mut g.front, mut g.agent)
+    g.film.begin(mut g.app)
+    g.play[0].frame(mut g.app, mut g.front, mut g.agent, mut g.film)
 }
-fn Play.frame(mut p: Play, mut a: app.App, mut f: Front, mut t: agent.Agent) needs { rhi.Host, rhi.Plat, rhi.Net, std.tasks.Tasks } {
+fn Play.frame(mut p: Play, mut a: app.App, mut f: Front, mut t: agent.Agent, mut crew: film.Film) needs { rhi.Host, rhi.Plat, rhi.Net, std.tasks.Tasks } {
     if p.waiting && p.tape.ready() {
         p.waiting = false
         if p.tape.mode == .Play { p.start(.Free) }
@@ -459,6 +483,10 @@ fn Play.frame(mut p: Play, mut a: app.App, mut f: Front, mut t: agent.Agent) nee
         let n = p.clock.advance(dt)
         if p.fast > 0 { n = p.fast }
         k = t.alpha(p.clock.alpha)
+        if crew.on {
+            n = crew.ticks()
+            k = crew.between().0
+        }
         for _ in 0..n {
             if taped && p.watching && p.tape.done { break }
             p.tick(taped)
@@ -503,21 +531,28 @@ fn Play.frame(mut p: Play, mut a: app.App, mut f: Front, mut t: agent.Agent) nee
         p.hud.draw(mut f.ui, p.arena.sim, p.arena.land, Panel { view, body, mine, seat, touch: f.ui.touch, keys: if f.ui.touch { "" } else if f.pad.on { "Y view    Back map    Start pause" } else { "${key_of(f.settings.bindings, "view")} view    ${key_of(f.settings.bindings, "map")} map    ${key_of(f.settings.bindings, "pause")} pause" }, replay: words, dt })
         if !p.watching && !p.bot && p.arena.sim.tick < HELP && !f.ui.touch && !p.hud.open { help(mut f, p.arena.sim) }
     }
-    if !a.headless { p.judge(mut f, dt) }
-    p.arena.land.world.follow(view.eye.x, view.eye.z)
+    if !a.headless && !crew.on { p.judge(mut f, dt) }
+    if crew.on { crew.ride_now(body.pos) }
+    let cam = crew.camera(mut p.scene.frame, a, t.view(gfx.Camera { near: 0.25, ..view.camera() }))
+    p.arena.land.world.follow(cam.eye.x, cam.eye.z)
     p.scene.things.clear()
     // Smoke and spray at the moment of this picture, like the aircraft.
-    if a.live { p.actors.fx.look_back((1.0 - k) / 60.0) }
-    p.actors.show(p.arena.sim, p.arena.land, k, mine, inside, view.eye, mut p.scene.things)
+    if crew.on { p.actors.fx.look_back(crew.back()) } else if a.live { p.actors.fx.look_back((1.0 - k) / 60.0) }
+    p.actors.show(p.arena.sim, p.arena.land, k, mine, inside, cam.eye, mut p.scene.things)
     let (weather, heavens) = air(p.arena.sim.mission.task, p.arena.sim.tick.to_f32() / 60.0)
     t.label(mut p.scene.frame)
-    let c = p.scene.begin(mut p.arena.land, mut p.actors, a.w, a.h, Shot { camera: cam, time: p.time + 600.0, weather, heavens })
+    if crew.on {
+        let (high, bearing) = crew.sun_at(-1.0, 0.0)
+        if high >= 0.0 { heavens = sky.Heavens.angles(high, bearing) }
+    }
+    let c = p.scene.begin(mut p.arena.land, mut p.actors, a.w, a.h, Shot { camera: cam, time: p.time + 600.0, weather, heavens }, crew)
     p.scene.finish(p.actors, mut c)
-    if !t.bare() { f.paint.draw(mut f.ui.canvas, mut c, .None) }
+    if !crew.on && !t.bare() { f.paint.draw(mut f.ui.canvas, mut c, .None) }
     t.count(c)
     let _ = c.submit()
     t.labelled(mut p.scene.frame)
     p.draw_ms += (rhi.Plat.now_ms() - t1 - p.draw_ms) * 0.02
+    crew.end(mut a)
     a.end()
 }
 /// Slowly round the aircraft, a little to the side of whatever the menu covers.

@@ -48,6 +48,7 @@ tools/blood test games/rally --release    the rules (building the stage is too s
 | `sim.blood` | the race: cars, clock, splits, penalties, rivals, resets. No drawing | phys, vehicle |
 | `save.blood` | best times, ghosts, the pace car | logic |
 | `road.blood`, `sky.blood`, `scene.blood` | the road's surface, sun and weather over time, one picture in its passes | gfx, sky, water, foliage, terrain |
+| `variant.blood`, `season.blood` | another drive from every number, for recordings; summer, autumn and snow as other colours of the same land | agent, foliage, terrain |
 | `cars.blood`, `fx.blood`, `cams.blood` | bodies, numbers and lamps; dust, mud, spray, smoke, sparks, straw, rain; cameras | vehicle, vfx, seq |
 | `auto.blood` | quality that finds its own level | |
 | `sound.blood` | motors, tyres by surface, wind, rain, crowd, knocks, notes, music that follows the pace | mixer |
@@ -67,6 +68,7 @@ tools/blood test games/rally --release    the rules (building the stage is too s
 `RALLY_BOT=1` lets the car drive itself. `CAR WEATHER HELP RIVALS QUALITY` set a race, `RALLY_FROM=1150` starts it at that
 metre, `RALLY_FIXED=0.85` draws at that share of the size whatever it costs, `RALLY_CAM=bonnet|far|side` picks a camera, `RALLY_PAGE=setup|times|settings|pause|results|replay` opens a page.
 `SHEET=folder/ SHEET_STEP=200` takes a picture every 200 m, `BONES_FAST=8` runs 8 ticks a frame.
+For films: `RALLY_PACK=13,28` puts the rivals so many metres ahead, `RALLY_NERVE=1.1` lets the bot drive harder, `RALLY_DUST=3` throws up three times the dust.
 `RALLY_TRACE=all build/rally` drives every car in every weather without a window in a few seconds and prints a line for each.
 
 ## Numbers
@@ -98,7 +100,7 @@ ready 3 s after the page. Download 4.4 MB, 1.7 with gzip.
 
 **Dust** of three cars, NVIDIA GB10 shared with other programs, 1920x1080 at full resolution, median and 95th percentile of the same 180
 frames: from the driver's camera the late pass takes 0.41 / 0.87 ms with it and 0.16 / 0.21 without, from a camera low in the dust
-0.52 / 1.60 and 0.22 / 0.32. Moving and lighting it takes 0.17 ms more. That is High; Medium makes 65 % of the puffs, Low 35 %,
+(`games/trailer/shots/rally.shot`)0.52 / 1.60 and 0.22 / 0.32. Moving and lighting it takes 0.17 ms more. That is High; Medium makes 65 % of the puffs, Low 35 %,
 each a little larger. Not yet measured on an M4.
 
 ## Limits

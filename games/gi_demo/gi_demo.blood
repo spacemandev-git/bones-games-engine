@@ -1,6 +1,6 @@
 /// A dark room lit through a doorway, by a sign and by a wandering lamp: `gi` on, off, and against a path-traced reference.
 /// Keys: 1 on, 2 off, 3 reference, Space stops the lamp, drag to look, WASD to walk.
-/// Settings: GI_MODE=on|off|ref, natively also measure (error against the reference), settle (how fast a change of light settles, and noise), time (cost of each quality) and bench (BVH against distance field), GI_QUALITY=low|medium|high, GI_STILL=1.
+/// Settings: GI_MODE=on|off|ref, natively also measure (error against the reference), settle (how fast a change of light settles, and noise), time (cost of each quality) and bench (BVH against distance field), GI_QUALITY=low|medium|high, GI_STILL=1, GI_ROOM=studio (see studio.blood).
 namespace gi_demo
 
 @derive(Copy, Eq) pub enum Mode { On, Off, Ref }
@@ -25,6 +25,9 @@ pub struct Game {
     sun: math.Vec3 = math.Vec3 { x: -0.18, y: 0.62, z: -0.80 }
     door: (u32, u32)
     clock: f32 = 0.0
+    /// The furnished room, and when its shutter opens.
+    studio: bool = false
+    open: math.Vec2 = math.Vec2 { x: 2.0, y: 1.2 }
     eye: math.Vec3 = math.Vec3 { x: -0.4, y: 1.7, z: 3.3 }
     yaw: f32 = 0.0
     pitch: f32 = -0.30
@@ -74,7 +77,7 @@ fn Game.place(mut g: Game, m: geo.Mesh, k: geo.Material, at: math.Mat4) needs { 
     g.things.push(Thing { drawn: g.batch.add_mesh(m, k), traced: g.gi.add_mesh(m, k), at })
 }
 
-pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
+pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let a = app.App.open("Bones global illumination", 1280, 720)
     let f = gfx.Frame.new()
     let crew = film.Film.open(mut a, mut f)
@@ -101,6 +104,13 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
         best: Vec.filled(rhi.TIMER_FRAME.to_u64(), 1000.0f32)
         quality: q
         still: (app.env("GI_STILL") ?? "") == "1"
+    }
+    if (app.env("GI_ROOM") ?? "") == "studio" {
+        g.studio = true
+        g.dark = true
+        g.open = times(app.env("GI_OPEN") ?? "")
+        g.furnish()
+        return g
     }
     let r = room()
     g.things.push(Thing { drawn: g.batch.add(r), traced: g.gi.add(r), at: math.Mat4.IDENTITY })
@@ -135,8 +145,16 @@ fn Game.render(mut g: Game) needs { rhi.Host } {
         g.gi.push(t.traced, t.at)
     }
     let spin = math.Mat4.from_translation(rgb(-0.2, 1.95, -3.6)).mul(math.Mat4.from_rotation_y(g.clock * 0.6 + 0.5))
-    g.batch.push(g.cube.0, spin)
-    g.gi.push(g.cube.1, spin)
+    if g.studio {
+        let at = g.shutter()
+        g.batch.push(g.door.0, at)
+        g.gi.push(g.door.1, at)
+        // A film takes several steps for each picture, time enough for the light to follow quietly.
+        if !g.film.on && g.clock > g.open.x && g.clock < g.open.x + g.open.y { g.gi.stir(rgb(1.0, 1.0, -0.5), 4.0) }
+    } else {
+        g.batch.push(g.cube.0, spin)
+        g.gi.push(g.cube.1, spin)
+    }
     if g.shut {
         let at = math.Mat4.from_translation(rgb(1.9, 1.2, -5.15))
         g.batch.push(g.door.0, at)
@@ -158,16 +176,26 @@ fn Game.render(mut g: Game) needs { rhi.Host } {
     if !g.frozen { g.gi.upload(mut g.frame) }
     g.cpu_ns = std.perf.now_ns() - t1
     let c = rhi.Cmd.new()
+    // A film has time to give the light more rays, so that nothing shimmers while the shutter moves.
+    if g.studio && g.film.on { for _k in 0..STEPS {
+        let more = rhi.Cmd.new()
+        g.gi.compute(g.frame, mut more)
+        let _ = more.submit()
+        g.gi.upload(mut g.frame)
+    } }
     if g.mode == .Ref { g.truth.add(g.frame, g.gi.scene, mut c) } else if !g.frozen { g.gi.compute(g.frame, mut c) }
     for k in g.frame.shadows() {
         g.frame.begin_shadow(mut c, k)
         g.batch.cast(mut c)
         c.end()
     }
+    g.film.compute(g.frame, mut c)
     g.frame.begin_opaque(mut c)
     if g.mode == .Ref { g.truth.draw(mut c) } else { g.batch.draw(mut c) }
+    g.film.sky_draw(mut c)
     c.end()
     g.frame.begin_late(mut c)
+    g.film.sky_late(mut c)
     c.end()
     g.frame.finish(mut c)
     let _ = c.submit()
@@ -196,7 +224,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     g.app.end()
 }
 pub fn main() -> u8 {
-    provide { rhi.Host, rhi.Plat } {
+    provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
         let g = init()
         if (app.env("GI_MODE") ?? "") == "measure" {
             measure(mut g)
@@ -221,7 +249,7 @@ pub fn main() -> u8 {
         0
     }
 }
-@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat } { std.hot.box_new(init()) } }
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat, par.Web } { std.hot.box_new(init()) } }
 @export("bones_frame") pub fn web_frame(h: u64) {
     provide { rhi.Host, rhi.Plat } {
         let g: Game = std.hot.box_take(h)

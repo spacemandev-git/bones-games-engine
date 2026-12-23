@@ -14,7 +14,7 @@ if [ -n "$want" ]; then
   for d in $(sed -e '/^#/d' -e 's/|.*//' site/demos.txt); do
     g=${d##*/}; [ "$want" = all ] || case ",$want," in *",$g,"*) ;; *) continue ;; esac
     if [ ! -f "$d/package.blood" ]; then echo "$g: there is no $d yet"; continue; fi
-    cp -R "$d" "$w/games/"; (cd "$w" && tools/build-web.sh "$g" "$here/build/site-demos/out/$g"); o=site/demo/$g; mkdir -p "$o"; find "$o" -type f ! -name 'film.*' -delete  # the film is made by tools/film-demo.sh
+    cp -R "$d" "$w/games/"; [ ! -d "${d}_api" ] || cp -R "${d}_api" "$w/games/"; (cd "$w" && tools/build-web.sh "$g" "$here/build/site-demos/out/$g"); o=site/demo/$g; mkdir -p "$o"; find "$o" -type f ! -name 'film.*' -delete  # the film is made by tools/film-demo.sh
     cp -R "$w/out/$g/." "$o/"; gzip -9nc "$o/game.wasm" > "$o/game.wasm.gzip"; [ ! -f "$o/game.threads.wasm" ] || gzip -9nc "$o/game.threads.wasm" > "$o/game.threads.wasm.gzip"
     gzip -9nc "$o/wgsl.wasm" > site/demo/wgsl.wasm.gzip; cp "$o/webgl.js" site/demo/; chmod 644 site/demo/w*  # one copy for all demos
     rm -f "$o/game.wasm" "$o/game.threads.wasm" "$o/index.html" "$o/isolate.js" "$o/webgl.js" "$o/wgsl.wasm"; chmod 644 "$o"/*.wasm.gzip

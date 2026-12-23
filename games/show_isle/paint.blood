@@ -17,6 +17,7 @@ struct Day {
   isle: array<vec4f, 8>,   // centre xz, radius, how far the ring of colour has come in metres
   lamp: array<vec4f, 48>,  // position and reach, colour
   lamps: vec4u,
+  graft: vec4f,     // what grafts, the game's mods, ask for: how far snow has come from the village in metres, northern lights 0..1
 };
 // After Hash without Sine, David Hoskins, MIT: see THIRD_PARTY.md.
 fn hash1(p: vec2f) -> f32 { let q = fract(p * vec2f(0.1031, 0.1137)); let r = q + dot(q, q.yx + 33.33); return fract((r.x + r.y) * r.x); }
@@ -24,6 +25,21 @@ fn hash1(p: vec2f) -> f32 { let q = fract(p * vec2f(0.1031, 0.1137)); let r = q 
 const SKY_WGSL: str = """
 @group(1) @binding(0) var<uniform> day: Day;
 fn soft(p: vec2f) -> f32 { let i = floor(p); let f = fract(p); let u = f * f * (3.0 - 2.0 * f); return mix(mix(hash1(i), hash1(i + vec2f(1, 0)), u.x), mix(hash1(i + vec2f(0, 1)), hash1(i + vec2f(1, 1)), u.x), u.y); }
+// Northern lights: three hanging curtains, sharp at the lower edge, with rays that fade upwards from mint to violet.
+fn northern(d: vec3f) -> vec3f {
+  let t = day.side.w; let flat = max(length(d.xz), 1e-3); let a = d.xz / flat; let up = d.y / flat; var c = vec3f(0);
+  for (var i = 0; i < 3; i++) {
+    let k = f32(i); let turn = atan2(a.x, -a.y) + k * 2.1; let slow = t * (0.10 + 0.03 * k);
+    let low = 0.085 + 0.10 * k + 0.040 * sin(turn * 3.0 + slow * 2.0 + k) + 0.022 * sin(turn * 7.0 - slow * 3.0) + 0.010 * sin(turn * 17.0 + slow * 5.0);
+    let h = (up - low) / (0.30 + 0.10 * k); if (h < -0.05 || h > 1.6) { continue; }
+    let fold = a * (9.0 + 4.0 * k) + vec2f(sin(turn * 5.0 + slow), cos(turn * 4.0 - slow)) * 0.8;
+    let rays = 0.35 + 0.65 * soft(fold * 5.0 + vec2f(t * 0.25, k * 9.0)) * (0.6 + 0.8 * soft(fold * 1.3 - vec2f(t * 0.12, 3.0)));
+    let gap = smoothstep(0.20, 0.62, soft(fold * 0.42 + vec2f(k * 5.0, slow)));
+    let body = smoothstep(-0.03, 0.05, h) * exp(-max(h, 0.0) * 2.6) * smoothstep(1.6, 0.7, h);
+    c += mix(mix(vec3f(0.16, 1.00, 0.52), vec3f(0.10, 0.62, 0.80), smoothstep(0.05, 0.40, h)), vec3f(0.52, 0.20, 0.90), smoothstep(0.30, 0.85, h)) * body * rays * (0.25 + 0.75 * gap) * (1.0 - 0.22 * k);
+  }
+  return c * 1.15 * day.graft.y;
+}
 fn sky(d: vec3f) -> vec3f {
   let y = max(d.y, 0.0); let s = day.star.xyz; let k = saturate(dot(d, s));
   var c = mix(day.horizon.rgb, day.middle.rgb, smoothstep(0.0, 0.21, y)); c = mix(c, day.zenith.rgb, smoothstep(0.10, 0.62, y));
@@ -37,6 +53,7 @@ fn sky(d: vec3f) -> vec3f {
       let tw = 0.75 + 0.25 * sin(day.side.w * (1.5 + 3.0 * fract(h * 91.0)) + h * 60.0); c += mix(vec3f(0.65, 0.78, 1.0), vec3f(1.0, 0.86, 0.68), fract(h * 13.0)) * step(0.70, h) * smoothstep(size, 0.0, r) * tw * day.up.w * smoothstep(0.0, 0.2, y) * (1.0 - streak) * 1.5; }
     let band = dot(d, normalize(vec3f(0.55, 0.45, 0.6))); c += vec3f(0.10, 0.09, 0.20) * exp(-band * band * 26.0) * (0.45 + 0.9 * soft(vec2f(d.x * 5.0 + d.y * 3.0, d.z * 5.0 - d.y * 4.0) + 9.0)) * day.up.w * y;
   }
+  if (day.graft.y > 0.001) { c += northern(d); }
   // The sun is a flat disc with a soft halo; the moon has a bite taken out.
   let e = length(d - s); if (day.star.w < 0.5) { c = mix(c, day.sun.rgb * 3.2 + 0.3, smoothstep(0.054, 0.051, e)); c += day.sun.rgb * (0.30 * exp(-e * 15.0) + 0.10 * exp(-e * 4.0)) * day.glow.w; }
   else { let bite = length(d - normalize(s + vec3f(0.028, 0.016, 0.0))); let m = smoothstep(0.047, 0.045, e) * smoothstep(0.042, 0.045, bite); c = mix(c, vec3f(1.5, 1.4, 1.15), m); c += vec3f(0.16, 0.20, 0.34) * exp(-e * 11.0); }
@@ -44,7 +61,7 @@ fn sky(d: vec3f) -> vec3f {
 }
 """
 const PAINT: str = """
-struct Item { x: vec4f, y: vec4f, z: vec4f, k: vec4f, t: vec4f };   // matrix rows; k = palette base or -1, seed, unused; t = tint, glow
+struct Item { x: vec4f, y: vec4f, z: vec4f, k: vec4f, t: vec4f };   // matrix rows; k = palette base or -1, seed, unused; for shapes of grafts -1, flap, swim, beats a second; t = tint, glow
 @group(1) @binding(0) var<uniform> day: Day;
 @group(1) @binding(1) var<storage, read> items: array<Item>;
 @group(1) @binding(2) var<storage, read> joints: array<vec4f>;
@@ -57,6 +74,8 @@ fn place(v: V, seconds: f32) -> Placed {
   let it = items[v.i]; var p = v.p; var n = v.n.xyz; let kind = v.t.w;
   if (it.k.x >= 0.0) { let b = u32(it.k.x) * 3u; let a0 = b + v.t.x * 3u; let a1 = b + v.t.y * 3u; let w = f32(v.t.z) / 255.0; p = mix(bone(a0, vec4f(p, 1)), bone(a1, vec4f(p, 1)), w); n = mix(bone(a0, vec4f(n, 0)), bone(a1, vec4f(n, 0)), w); }
   if (kind == 6u) { p *= smoothstep(0.0, 1.0, bloom_at(vec2f(it.x.w, it.z.w)) * 1.2 - 0.2 * it.k.y); }
+  // A shape of a graft: its hind end and what reaches out to the sides beat, the sides a little later.
+  if (it.k.w > 0.0) { let turn = seconds * it.k.w * 6.2831853; p.y += v.c.a * it.k.z * sin(turn - v.c.a * 1.2) + f32(v.t.z) / 255.0 * it.k.y * sin(turn - 1.1); }
   var w = vec3f(dot(it.x, vec4f(p, 1)), dot(it.y, vec4f(p, 1)), dot(it.z, vec4f(p, 1))); n = normalize(vec3f(dot(it.x.xyz, n), dot(it.y.xyz, n), dot(it.z.xyz, n)));
   let s = it.k.y * 6.0 + w.x * 0.35 + w.z * 0.22;
   if (kind == 1u) { let a = v.c.a; let g = 0.75 + 0.25 * sin(seconds * 0.7 + w.x * 0.05); let f = sin(seconds * 3.4 - a * 3.2 + s) ; w += (vec3f(0.34, 0.10, -0.20) * (0.55 + 0.45 * f) + vec3f(0.0, 0.10, 0.0) * sin(seconds * 5.1 - a * 5.0 + s)) * a * g * 1.3; n = normalize(n + vec3f(0.35, 0.0, -0.2) * f * a); }
@@ -65,12 +84,21 @@ fn place(v: V, seconds: f32) -> Placed {
 }
 """
 const PAINT_DRAW: str = """
-struct O { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(1) @interpolate(flat) n: vec3f, @location(2) @interpolate(flat) sun: vec3f, @location(3) amb: vec3f, @location(4) fog: vec4f, @location(5) glow: vec3f };
+struct O { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(1) @interpolate(flat) n: vec3f, @location(2) @interpolate(flat) sun: vec3f, @location(3) amb: vec3f, @location(4) fog: vec4f, @location(5) glow: vec3f, @location(6) @interpolate(flat) snow: f32, @location(7) @interpolate(flat) snow_sun: vec3f, @location(8) snow_amb: vec3f };
 fn fog_at(w: vec3f) -> vec4f {
   let d = w - bones.eye.xyz; let len = length(d); let e = d / max(len, 1e-3); let k = pow(saturate(dot(e, day.star.xyz) * 0.5 + 0.5), 5.0);
   let deep = 1.0 - exp(-max(-13.0 - w.y, 0.0) * 0.030); let a = 1.0 - (1.0 - deep * 0.60) * exp(-len * day.haze.w); return vec4f(mix(day.haze.rgb, day.glow.rgb, k * 0.8 * day.glow.w), a);
 }
 fn lamps_at(p: vec3f, n: vec3f) -> vec3f { var c = vec3f(0); if (day.down.w < 0.01) { return c; } for (var i = 0u; i < day.lamps.x; i++) { let l = day.lamp[i * 2u]; let d = l.xyz - p; let r2 = dot(d, d); let q = r2 / (l.w * l.w); if (q < 1.0) { let u = d / sqrt(max(r2, 1e-3)); c += day.lamp[i * 2u + 1u].rgb * (1.0 - q) * (1.0 - q) / (0.6 + r2 * 0.35) * saturate(dot(n, u) * 0.75 + 0.25); } } return c * day.down.w; }
+// Whether snow lies on the facet that begins here: it comes outwards from the village, facet by facet, and stays on what looks up.
+// What shows its back, such as the rock under the isles, has none; the lip of turf at their rim always has.
+fn snowed(v: V, w: vec3f, n: vec3f) -> f32 {
+  let it = items[v.i]; let kind = v.t.w; let dice = hash1(v.p.xz * 3.7 + v.p.y * 1.9 + it.k.y * 31.0);
+  if (day.graft.x <= 0.0 || it.k.x >= 0.0 || it.k.w > 0.0 || kind == 3u || kind == 7u || kind == 8u) { return 0.0; }
+  let up = n.y + (dice - 0.5) * 0.14; let lies = select(smoothstep(0.30, 0.38, up), smoothstep(-0.02, 0.10, up), kind == 2u || kind == 6u);
+  let seen = select(0.0, 1.0, dot(n, bones.eye.xyz - w) > 0.0);
+  return max(lies * seen, select(0.0, 1.0, kind == 9u)) * smoothstep(0.0, 1.2, day.graft.x - length(w.xz) - dice * 5.0);
+}
 @vertex fn vs(v: V) -> O {
   let q = place(v, day.side.w); let it = items[v.i]; let kind = v.t.w; let n = q.n; let view = normalize(bones.eye.xyz - q.p); let sun = bones.sun_dir.xyz;
   var c = pow(v.c.rgb * it.t.rgb, vec3f(2.2)); let l = dot(c, vec3f(0.25, 0.6, 0.15));
@@ -87,6 +115,10 @@ fn lamps_at(p: vec3f, n: vec3f) -> vec3f { var c = vec3f(0); if (day.down.w < 0.
   o.amb = c * (amb * occ + lamps_at(q.p, n)) + day.rim.rgb * edge * (0.2 + 0.8 * back) * (0.35 + 0.65 * ao) * (c * 0.8 + 0.12);
   o.glow = vec3f(0);
   if (kind == 3u) { let on = saturate(day.down.w * 1.4 - fract(it.k.y * 7.3 + v.c.a * 5.7) * 0.4); o.glow = c * mix(0.0, 2.6, on) + vec3f(0.9, 0.42, 0.12) * on * 0.6; } if (kind == 8u) { o.glow = c * 1.6; }
+  // The same light on snow, which takes the colour of the facet's place.
+  o.snow = snowed(v, q.p, n); let white = vec3f(0.80, 0.88, 0.97); o.snow_sun = white * day.sun.rgb * saturate(lit * 0.85 + 0.15);
+  o.snow_amb = white * (amb * 1.30 * mix(occ, vec3f(1), 0.35) + lamps_at(q.p, n)) + day.rim.rgb * edge * 0.25;
+  if (day.graft.x > 0.0) { let front = (day.graft.x - length(q.p.xz)) / 2.6; o.glow += vec3f(0.50, 0.74, 1.0) * exp(-front * front) * (0.55 + 2.2 * exp(-day.graft.x * 0.10)); }
   if (kind == 7u) { let t = saturate(lit * 0.55 + 0.5); o.sun = vec3f(0); o.amb = mix(day.cloud_shade.rgb, day.cloud_lit.rgb, t * t * (3.0 - 2.0 * t)) * mix(0.82, 1.0, ao) + day.cloud_lit.rgb * pow(saturate(dot(-view, sun)), 4.0) * edge * 0.5; }
   o.glow += it.t.rgb * it.t.a; o.fog = fog_at(q.p); if (kind == 7u) { o.fog.a *= 0.75; } return o;
 }
@@ -96,7 +128,7 @@ fn shade(w: vec3f, n: vec3f) -> f32 {
   var s = 0.0; for (var i = 0; i < 4; i++) { let a = f32(i) * 1.5707963 + 0.46; s += textureSampleCompareLevel(bones_shadow_map, bones_shadow_cmp, uv + vec2f(cos(a), sin(a)) * r, c, p.z); } s *= 0.25; return select(s, mix(s, 1.0, k.y), c == 3u);
 }
 @fragment fn fs(i: O) -> @location(0) vec4f {
-  let ao = bones_ao(i.w); let tint = mix(vec3f(0.40, 0.30, 0.62), vec3f(1), ao); var c = i.amb * tint + i.glow; if (dot(i.sun, i.sun) > 1e-6) { c += i.sun * shade(i.w, i.n) * mix(0.75, 1.0, ao); }
+  let ao = bones_ao(i.w); let tint = mix(vec3f(0.40, 0.30, 0.62), vec3f(1), ao); let sun = mix(i.sun, i.snow_sun, i.snow); var c = mix(i.amb, i.snow_amb, i.snow) * tint + i.glow; if (dot(sun, sun) > 1e-6) { c += sun * shade(i.w, i.n) * mix(0.75, 1.0, ao); }
   return vec4f(mix(c, i.fog.rgb, i.fog.a), 1);
 }
 @fragment fn water(i: O) -> @location(0) vec4f {
@@ -105,7 +137,9 @@ fn shade(w: vec3f, n: vec3f) -> f32 {
   let h = hash1(cell * 2.0 + up + 5.0); let beat = 0.5 + 0.5 * sin(t * (0.9 + h) + h * 40.0); let foam = step(0.83 - falls * 0.33, h * 0.55 + beat * 0.45);
   let deep = mix(mix(vec3f(0.07, 0.36, 0.44), vec3f(0.16, 0.56, 0.60), beat), mix(vec3f(0.22, 0.55, 0.68), vec3f(0.42, 0.78, 0.84), h), falls); let view = normalize(bones.eye.xyz - i.w); let n = select(i.n, -i.n, dot(i.n, view) < 0.0); let s1 = shade(i.w, n);
   let amb = mix(day.side.rgb, day.up.rgb, 0.7); var c = deep * (amb * 1.3 + day.sun.rgb * s1 * 0.45); let fres = pow(1.0 - saturate(dot(view, n)), 3.0); c = mix(c, mix(day.middle.rgb, day.zenith.rgb, 0.6), fres * 0.40 * (1.0 - falls));
-  c = mix(c, vec3f(0.95, 0.97, 1.0) * (amb * 0.9 + day.sun.rgb * s1 * 0.55), foam * (0.45 + 0.45 * falls)); return vec4f(mix(c, i.fog.rgb, i.fog.a), 1);
+  c = mix(c, vec3f(0.95, 0.97, 1.0) * (amb * 0.9 + day.sun.rgb * s1 * 0.55), foam * (0.45 + 0.45 * falls));
+  // Under snow it is ice.
+  c = mix(c, vec3f(0.62, 0.80, 0.95) * (amb * mix(1.0, 0.75 + 0.5 * h, 0.6) + day.sun.rgb * s1 * 0.8), 0.72 * smoothstep(0.0, 4.0, day.graft.x - length(i.w.xz))); return vec4f(mix(c, i.fog.rgb, i.fog.a), 1);
 }
 """
 const PAINT_CAST: str = """
@@ -125,7 +159,9 @@ fn corner(ring: u32, spoke: u32) -> vec3f { let r = 16.0 * pow(1.0445, f32(ring)
   let tri = i / 3u; let ring = tri / (SPOKES * 2u); let s = (tri % (SPOKES * 2u)) / 2u; let odd = ring & 1u; var g: array<vec2u, 3>;
   if ((tri & 1u) == 0u) { g = array<vec2u, 3>(vec2u(ring, s), vec2u(ring, s + 1u), vec2u(ring + 1u, s + odd)); } else { g = array<vec2u, 3>(vec2u(ring, s + 1u - odd), vec2u(ring + 1u, s + 1u), vec2u(ring + 1u, s)); }
   let a = corner(g[0].x, g[0].y); let b = corner(g[1].x, g[1].y); let c = corner(g[2].x, g[2].y); var n = normalize(cross(b - a, c - a)); if (n.y < 0.0) { n = -n; } let m = (a + b + c) / 3.0; var p = array<vec3f, 3>(a, b, c)[i % 3u];
-  let sun = bones.sun_dir.xyz; let view = normalize(bones.eye.xyz - m); let h = saturate((m.y + 44.0) / 21.0); let lit = saturate(dot(n, sun) * 1.15 + 0.14); let t = saturate(lit * 0.85 + h * 0.42 - 0.16);
+  // In the creases neighbours would look to opposite sides, like a comb: there the slope is taken over a few metres.
+  let wide = normalize(vec3f(lift(m.xz - vec2f(6.0, 0.0)) - lift(m.xz + vec2f(6.0, 0.0)), 12.0, lift(m.xz - vec2f(0.0, 6.0)) - lift(m.xz + vec2f(0.0, 6.0))));
+  let sun = bones.sun_dir.xyz; let view = normalize(bones.eye.xyz - m); let h = saturate((m.y + 44.0) / 21.0); n = normalize(mix(n, wide, 0.85 * smoothstep(0.75, 0.40, h))); let lit = saturate(dot(n, sun) * 1.15 + 0.14); let t = saturate(lit * 0.85 + h * 0.42 - 0.16);
   var col = mix(day.cloud_shade.rgb, day.cloud_lit.rgb, t * t * (3.0 - 2.0 * t)); col += day.cloud_lit.rgb * pow(saturate(dot(-view, sun)), 6.0) * 0.45 * h; let len = distance(bones.eye.xyz, m); let e = (m - bones.eye.xyz) / len; let k = pow(saturate(dot(e, day.star.xyz) * 0.5 + 0.5), 5.0);
   col = mix(col, mix(day.horizon.rgb, day.glow.rgb, k * 0.8 * day.glow.w), 1.0 - exp(-len * len * 0.0000019 - len * 0.0004));
   var o: O; o.p = bones.vp * vec4f(p, 1); o.c = col; o.w = p; o.h = h; return o;
@@ -141,6 +177,26 @@ struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f, @location(1) c: 
 @fragment fn fs(i: O) -> @location(0) vec4f { let d = length(i.uv); if (d > 1.0) { discard; } let s = 1.0 - d; return vec4f(i.c * (s * s * s + 1.5 * smoothstep(0.16, 0.10, d)), 1); }
 """
 
+/// Snow in the air: flakes in two boxes that go with the camera, a near one and a wide one. Each has its place in the world and falls through.
+const FLAKES: str = """
+@group(1) @binding(0) var<uniform> day: Day;
+struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f, @location(1) c: vec4f };
+@vertex fn vs(@builtin(vertex_index) i: u32, @builtin(instance_index) k: u32) -> O {
+  let far = f32(k & 1u); let box = mix(vec3f(26.0, 18.0, 26.0), vec3f(96.0, 54.0, 96.0), far); let e = f32(k); let t = day.side.w;
+  let dice = vec4f(hash1(vec2f(e, 1.0)), hash1(vec2f(e, 2.0)), hash1(vec2f(e, 3.0)), hash1(vec2f(e, 4.0)));
+  let ahead = -vec3f(bones.view[0].z, bones.view[1].z, bones.view[2].z); let mid = bones.eye.xyz + ahead * box.z * 0.5;
+  let at = dice.xyz * box + vec3f(1.5 + dice.w, -1.7 - 1.3 * dice.w, 0.4) * t + vec3f(sin(t * 0.9 + e), 0.0, cos(t * 0.7 + e * 1.7)) * 0.45;
+  let r = fract((at - mid) / box + 0.5) - 0.5; let p = mid + r * box; let away = max(dot(p - bones.eye.xyz, ahead), 0.1);
+  let real = mix(0.018, 0.034, dice.w) * mix(1.0, 2.0, far); let least = away * bones.screen.w * 1.15 / bones.proj[1][1] * 2.0 * 0.5; let size = max(real, least);
+  let q = vec2f(f32(i & 1u), f32((i >> 1u) & 1u)) * 2.0 - 1.0; let side = vec3f(bones.view[0].x, bones.view[1].x, bones.view[2].x); let up = vec3f(bones.view[0].y, bones.view[1].y, bones.view[2].y);
+  let edge = 1.0 - max(abs(r.x), max(abs(r.y), abs(r.z))) * 2.0; let come = smoothstep(0.0, 9.0, day.graft.x - length(p.xz));
+  let a = come * smoothstep(0.0, 0.18, edge) * smoothstep(3.0, 7.0, away) * min(real / size, 1.0);
+  return O(bones.vp * vec4f(p + (side * q.x + up * q.y) * size, 1), q, vec4f((day.up.rgb * 1.2 + day.sun.rgb * 0.8) * 0.9 + vec3f(0.16, 0.19, 0.24), a));
+}
+@fragment fn fs(i: O) -> @location(0) vec4f { let q = abs(i.uv); let d = max(q.x * 0.866 + q.y * 0.5, q.y); return vec4f(i.c.rgb, i.c.a * smoothstep(0.95, 0.55, d)); }
+"""
+const FLAKE_COUNT: u32 = 9000
+
 const DAY_FLOATS: u64 = 480
 const MAX_ITEMS: u64 = 9000
 const MAX_JOINTS: u64 = 1200
@@ -155,6 +211,9 @@ struct Paint {
     cast: rhi.Pipeline
     sea: rhi.Pipeline
     glow: rhi.Pipeline
+    flakes: rhi.Pipeline
+    /// How far snow has come, in metres; 0 for none.
+    snow: f32 = 0.0
     day: rhi.Buffer
     items: rhi.Buffer
     joints: rhi.Buffer
@@ -177,6 +236,7 @@ fn Paint.new(mut f: gfx.Frame) -> Paint needs { rhi.Host } {
     let k = rhi.shader("${gfx.SHADOW_PRELUDE}${DAY}${PAINT}${PAINT_CAST}")
     let s = rhi.shader("${gfx.PRELUDE}${DAY}${SEA}")
     let g = rhi.shader("${gfx.PRELUDE}${DAY}${GLOW}")
+    let w = rhi.shader("${gfx.PRELUDE}${DAY}${FLAKES}")
     let day = rhi.buffer(DAY_FLOATS * 4, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
     let items = rhi.buffer(MAX_ITEMS * 80, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
     let joints = rhi.buffer(MAX_JOINTS * 48, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
@@ -189,6 +249,7 @@ fn Paint.new(mut f: gfx.Frame) -> Paint needs { rhi.Host } {
         cast: rhi.pipeline(rhi.PipelineDesc { vs: k, layouts: [f.cast_layout, layout], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0, buffers: verts })
         sea: rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [f.layout, layout], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [hdr] })
         glow: rhi.pipeline(rhi.PipelineDesc { vs: g, fs: g, layouts: [f.layout, layout], topology: .TriangleStrip, cull: .None, depth_format: gfx.DEPTH, depth_write: false, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend: .Additive }] })
+        flakes: rhi.pipeline(rhi.PipelineDesc { vs: w, fs: w, layouts: [f.layout, layout], topology: .TriangleStrip, cull: .None, depth_format: gfx.DEPTH, depth_write: false, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend: .Alpha }] })
         day
         items
         joints
@@ -207,6 +268,19 @@ fn Paint.add(mut p: Paint, s: Shape, fixed: bool) -> u64 needs { rhi.Host } {
     if rhi.noting() { gfx.watch("form ${p.forms.len()}", s.faces()) }
     p.forms.push(Form { buf: rhi.buffer_u32(s.v, rhi.BUF_VERTEX), verts: n.to_u32(), radius: far.sqrt(), fixed })
     p.forms.len() - 1
+}
+/// Another shape in the place of a moving one.
+fn Paint.change(mut p: Paint, form: u64, s: Shape) needs { rhi.Host } {
+    rhi.destroy_buffer(p.forms[form].buf)
+    p.forms[form].buf = rhi.buffer_u32(s.v, rhi.BUF_VERTEX)
+    p.forms[form].verts = (s.v.len() / 6).to_u32()
+}
+/// Puts a shape of a graft, whose hind end and sides beat.
+fn Paint.put_live(mut p: Paint, form: u64, m: math.Mat4, swim: f32, flap: f32, beat: f32) {
+    p.put_as(form, m, -1.0, flap, v3(1.0, 1.0, 1.0), 0.0)
+    let n = p.forms[form].at.len()
+    p.forms[form].at[n - 6] = swim
+    p.forms[form].at[n - 5] = std.f32.max(beat, 0.001)
 }
 fn Paint.put(mut p: Paint, form: u64, m: math.Mat4, seed: f32) { p.put_as(form, m, -1.0, seed, v3(1.0, 1.0, 1.0), 0.0) }
 fn Paint.put_as(mut p: Paint, form: u64, m: math.Mat4, palette: f32, seed: f32, tint: math.Vec3, glow: f32) {
@@ -291,5 +365,9 @@ fn Paint.draw(p: Paint, mut c: rhi.Cmd) {
     if p.lights.len() > 0 {
         c.pipeline(p.glow)
         c.draw(4, (p.lights.len() / 8).to_u32())
+    }
+    if p.snow > 0.0 {
+        c.pipeline(p.flakes)
+        c.draw(4, FLAKE_COUNT)
     }
 }

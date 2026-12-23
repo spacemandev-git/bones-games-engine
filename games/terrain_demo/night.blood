@@ -1,0 +1,76 @@
+namespace terrain_demo
+
+/// The sky of a dark place for `STAGE=stars`, added over the engine's own stars: a Milky Way with star clouds and dust down to
+/// a pixel, and the faint stars that crowd along it. Everything stands in the same galactic axes as the known stars.
+@derive(Copy) struct Night { draw: rhi.Pipeline, group: rhi.Group, uni: rhi.Buffer }
+
+const NIGHT: str = """
+struct Heaven { x: vec4f, y: vec4f, z: vec4f };  // world to the fixed stars; w: brightness of the band, of the stars, unused
+@group(1) @binding(0) var<uniform> heaven: Heaven;
+fn chaos(i: vec3i) -> u32 { var h = bitcast<u32>(i.x) * 0x8da6b343u + bitcast<u32>(i.y) * 0xd8163841u + bitcast<u32>(i.z) * 0xcb1ab31fu; h = (h ^ (h >> 15u)) * 0x2c1b3c6du; h = (h ^ (h >> 12u)) * 0x297a2d39u; return h ^ (h >> 15u); }
+fn tilt(i: vec3i, u: vec3f) -> f32 { let h = chaos(i); return dot(vec3f(f32(h & 1023u), f32((h >> 10u) & 1023u), f32((h >> 20u) & 1023u)) / 511.5 - 1.0, u); }
+fn wisp(p: vec3f) -> f32 {
+  let f = floor(p); let i = vec3i(f); let u = p - f; let s = u * u * u * (u * (u * 6.0 - 15.0) + 10.0);
+  let a = mix(mix(tilt(i, u), tilt(i + vec3i(1, 0, 0), u - vec3f(1, 0, 0)), s.x), mix(tilt(i + vec3i(0, 1, 0), u - vec3f(0, 1, 0)), tilt(i + vec3i(1, 1, 0), u - vec3f(1, 1, 0)), s.x), s.y);
+  let b = mix(mix(tilt(i + vec3i(0, 0, 1), u - vec3f(0, 0, 1)), tilt(i + vec3i(1, 0, 1), u - vec3f(1, 0, 1)), s.x), mix(tilt(i + vec3i(0, 1, 1), u - vec3f(0, 1, 1)), tilt(i + vec3i(1, 1, 1), u - vec3f(1, 1, 1)), s.x), s.y);
+  return mix(a, b, s.z);
+}
+fn smoke(p: vec3f, octaves: u32) -> f32 { var q = p; var a = 0.62; var s = 0.0; for (var i = 0u; i < octaves; i++) { s += a * wisp(q); q = q.yzx * 2.07 + 3.7; a *= 0.56; } return s; }
+// Rougher: the small folds nearly as strong as the large ones.
+fn torn_smoke(p: vec3f, octaves: u32) -> f32 { var q = p; var a = 0.50; var s = 0.0; for (var i = 0u; i < octaves; i++) { s += a * (0.42 - abs(wisp(q)) * 2.0); q = q.yzx * 2.13 + 5.1; a *= 0.70; } return s; }
+struct Band { glow: vec3f, crowd: f32 };
+fn milky(g: vec3f) -> Band {
+  let l = atan2(g.y, g.x); let b = asin(clamp(g.z, -1.0, 1.0)); let warp = vec3f(smoke(g * 5.0 + 11.0, 4u), smoke(g * 5.0 + 37.0, 4u), smoke(g * 5.0 + 71.0, 4u)); let l2 = l * l;
+  // Light of the disc and of the bulge around its middle; star clouds make it uneven.
+  let wide = 0.135 + 0.055 * exp(-l2 / 0.35) + 0.03 * warp.x; let disc = 1.12 * exp(-pow(b * b / (wide * wide) * (1.0 + 0.7 * warp.z) + 0.04, 0.62) * 1.15) * (0.30 + 0.70 * exp(-l2 / 1.3)); let bulge = 1.25 * exp(-l2 / 0.050 - (b + 0.03) * (b + 0.03) / 0.017); let halo = 0.13 * exp(-abs(b) / 0.26) * (0.4 + 0.6 * exp(-l2 / 0.8));
+  let patchy = 1.0 + 0.40 * smoke(g * 9.0 + warp * 0.6, 4u) + 0.85 * smoke(g * 60.0 + warp, 6u); var light = (disc + bulge) * max(patchy, 0.12) + halo;
+  // Dust: a rift along the middle that forks away from the core, with torn arms and small dark clouds.
+  let mid = 0.030 + 0.030 * sin(l * 2.3 + 0.4) + 0.05 * warp.y; let rift = exp(-pow((b - mid) / (0.030 + 0.022 * exp(-l2 / 0.5)), 2.0)) * smoothstep(2.6, 0.8, abs(l)); let arm = exp(-pow((b - mid - 0.10 * smoothstep(0.0, 0.55, l) + 0.02) / 0.026, 2.0)) * smoothstep(-0.1, 0.2, l) * smoothstep(1.3, 0.6, l);
+  let torn = smoke(g * 13.0 + warp * 0.8 + 5.0, 5u) + 0.42 * torn_smoke(g * 27.0 + warp * 0.9 + 9.0, 8u); let veins = 1.0 - abs(smoke(g * 16.0 + warp * 0.7 + 19.0, 7u)) * 3.2; let near = exp(-b * b / 0.034);
+  let dust = max(1.15 * rift + 0.95 * arm + near * (0.9 * max(veins, 0.0) + 3.0 * torn) - 0.34, 0.0); let left = exp(-dust * 1.7 * vec3f(0.72, 1.0, 1.38));
+  // Old yellow stars in the middle, younger blue ones in the arms, and red gas here and there.
+  let warm = exp(-l2 / 0.35 - b * b / 0.05); var c = light * mix(vec3f(0.78, 0.90, 1.12), vec3f(1.16, 0.95, 0.70), warm) * left; let gas = smoothstep(0.30, 0.62, smoke(g * 17.0 + 83.0, 5u) + 0.12) * exp(-b * b / 0.0030) * smoothstep(2.4, 0.2, abs(l)); c += gas * vec3f(0.55, 0.12, 0.20) * mix(left.r, 1.0, 0.3);
+  return Band(c, light * left.g);
+}
+// Stars of one size of cell on the faces of a cube, a chance in each.
+fn specks(d: vec3f, cells: f32, chance: f32, crowd: f32, wide: f32, salt: i32) -> vec3f {
+  let a = abs(d); var face = 0; var m = d.x; var q = d.yz; if (a.y >= a.x && a.y >= a.z) { face = 1; m = d.y; q = d.zx; } else if (a.z >= a.x) { face = 2; m = d.z; q = d.xy; } if (m < 0.0) { face += 3; } let u = q / abs(m) * cells; let i = vec2i(floor(u)); var sum = vec3f(0);
+  for (var k = 0; k < 9; k++) { let c = i + vec2i(k % 3 - 1, k / 3 - 1); let h = chaos(vec3i(c, face * 64 + salt)); if (f32(h & 0xffffu) / 65536.0 > chance * crowd) { continue; } let r = chaos(vec3i(c.yx, face * 64 + salt + 31));
+    let p = (vec2f(c) + vec2f(f32(r & 1023u), f32((r >> 10u) & 1023u)) / 1023.0) / cells; var s = vec3f(sign(m), p); if (face % 3 == 1) { s = vec3f(p.y, sign(m), p.x); } else if (face % 3 == 2) { s = vec3f(p, sign(m)); }
+    let e = distance(normalize(s), d) / wide; if (e > 3.2) { continue; } let f = f32(h >> 16u) / 65536.0; let t = f32((r >> 20u) & 1023u) / 1023.0; sum += exp(-e * e) * pow(f, 6.0) * mix(mix(vec3f(1.25, 0.80, 0.52), vec3f(1.05, 0.98, 0.90), saturate(t * 2.2)), vec3f(0.72, 0.88, 1.25), saturate(t * 1.8 - 0.9)); }
+  return sum;
+}
+struct Q { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
+@vertex fn vs(@builtin(vertex_index) i: u32) -> Q { let q = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); return Q(vec4f(q * 2.0 - 1.0, 0.0, 1.0), vec2f(q.x, 1.0 - q.y)); }
+@fragment fn fs(i: Q) -> @location(0) vec4f {
+  let d = normalize(bones_world_from_depth(i.uv, 1e-7) - bones.eye.xyz); if (d.y < -0.01) { discard; } let s = vec3f(dot(heaven.x.xyz, d), dot(heaven.y.xyz, d), dot(heaven.z.xyz, d));
+  let g = vec3f(-0.0548755 * s.x - 0.8734371 * s.y - 0.4838350 * s.z, 0.4941094 * s.x - 0.4448296 * s.y + 0.7469822 * s.z, -0.8676661 * s.x - 0.1980764 * s.y + 0.4559838 * s.z);
+  // Air takes more of the light the lower it comes in, blue first.
+  let air = exp(-vec3f(0.07, 0.11, 0.20) / max(d.y + 0.03, 0.03)); let m = milky(g); let px = 2.0 / (bones.screen.y * abs(bones.proj[1][1])); let wide = max(px * 0.72, 0.00024); let crowd = 0.22 + 1.6 * m.crowd;
+  let stars = 0.20 * specks(g, 620.0, 0.60, crowd, wide, 1) + 0.34 * specks(g, 300.0, 0.42, crowd, wide * 1.05, 2) + 1.2 * specks(g, 120.0, 0.30, 0.5 + 0.5 * crowd, wide * 1.18, 3) + 4.5 * specks(g, 44.0, 0.16, 0.7 + 0.3 * crowd, wide * 1.45, 4);
+  // A smaller dot on a finer picture is brighter, so that as many are seen.
+  return vec4f((m.glow * heaven.x.w + stars * heaven.y.w * 0.0008 / wide) * air, 0.0);
+}
+"""
+fn Night.new(f: gfx.Frame, h: sky.Heavens, band: f32, stars: f32) -> Night needs { rhi.Host } {
+    let l = rhi.layout([rhi.Slot.uniform(0, rhi.FRAGMENT)])
+    let s = rhi.shader("${gfx.PRELUDE}${NIGHT}")
+    let uni = rhi.buffer_f32([h.star_x.x, h.star_x.y, h.star_x.z, band, h.star_y.x, h.star_y.y, h.star_y.z, stars, h.star_z.x, h.star_z.y, h.star_z.z, 0.0], rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+    Night {
+        draw: rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [f.layout, l], depth_format: gfx.DEPTH, depth_write: false, depth_cmp: .GreaterEqual, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend: .Additive }] })
+        group: rhi.group(l, [rhi.Bind.buffer(0, uni)])
+        uni
+    }
+}
+/// Last in the opaque pass, where nothing but sky was drawn.
+fn Night.paint(n: Night, mut c: rhi.Cmd) {
+    c.pipeline(n.draw)
+    c.group(1, n.group)
+    c.draw(3, 1)
+}
+/// The heavens over a place at an hour, turned by `yaw` degrees so that the wanted part stands before the lens, with a low half moon.
+fn night_heavens(latitude: f32, hour: f32, yaw: f32, moon: math.Vec3, lit: f32) -> sky.Heavens {
+    let h = sky.Heavens.at(sky.When { year: 2026, month: 8, day: 12, hour: hour.to_f64(), latitude: latitude.to_f64(), longitude: 0.0 })
+    let q = math.Quat.from_axis_angle(math.Vec3.Y, yaw * std.f32.PI / 180.0)
+    sky.Heavens { sun: math.Vec3.new(0.0, -0.9, 0.44).normalize_or_zero(), moon: moon.normalize_or_zero(), moon_lit: lit, star_x: q.mul_vec3(h.star_x), star_y: q.mul_vec3(h.star_y), star_z: q.mul_vec3(h.star_z) }
+}

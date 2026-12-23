@@ -1,0 +1,202 @@
+namespace vfx_demo
+
+/// `NIGHT="a big fire with embers|make it blue, no smoke|…"` shows one fire at night in a ruin, for films: the first sentence goes to
+/// `Effect.describe`, each later one to `Effect.refine` of what came before. `NIGHT_AT="1.8 3.6"` are the seconds of the
+/// film at which the later ones take over; what is in the air by then lives on in its old look. What was understood is logged.
+struct Night {
+    app: app.App
+    film: film.Film
+    frame: gfx.Frame
+    fx: vfx.Vfx
+    batch: gfx.Batch
+    gi: gi.Gi
+    ruin: Vec<(u32, u32)>
+    fires: Vec<vfx.Known>
+    at: Vec<f32>
+    now: u64 = 0
+    playing: vfx.Playing = vfx.Playing {}
+}
+/// The fire stands larger than the package makes it: a bonfire to fill a chancel.
+const FIRE: vfx.Place = vfx.Place { pos: math.Vec3 { x: 0.0, y: 0.02, z: 0.0 }, scale: 1.35, seed: 11 }
+
+/// How much brighter the fire's own lamp burns here than the package makes it.
+const LAMP: f32 = 7.5
+
+const GRAIN: str = """
+size = 2
+depth = 0.02
+grain = fbm(18, octaves=7)
+broad = fbm(4)
+pit = smooth(fbm(26), 0.62, 0.78)
+height = 0.5 + grain*0.34 + broad*0.2 - pit*0.3
+color = ramp(broad*0.6 + grain*0.4, #8d8373, #aea28d, #c2b7a2)*(0.7 + grain*0.45)*(1 - pit*0.35)
+rough = 0.72 + grain*0.2
+"""
+
+/// The ruin, finely for the eye or coarsely for bounced light. Fire at the origin, the camera at +z.
+fn ruin_meshes(q: f32) -> Vec<geo.Mesh> {
+    let (walls, pillars, floor, rubble) = (geo.Mesh {}, geo.Mesh {}, geo.Mesh {}, geo.Mesh {})
+    paving(mut floor, q, -11.0, 9.0, -5.0, 9.0)
+    let back = geo.Mesh {}
+    wall(mut back, q, -10.0, 7.0, 9.6, 0.8, 3, [Hole { x: -3.7, half: 1.25, spring: 4.0, leg: 2.0 }, Hole { x: 2.3, half: 1.25, spring: 4.0, leg: 2.0 }]) { x => 8.0 - ease(-2.4, -1.4, x) * ease(1.6, 0.4, x) * 2.9 + ease(3.4, 6.0, x) * 1.5 + noise(x * 0.5, 4.0, 4.0) * 0.5 }
+    laid(mut walls, back, 0.0, v3(0.0, 0.0, -4.4))
+    let side = geo.Mesh {}
+    wall(mut side, q, -8.0, 5.0, 8.4, 0.8, 9, [Hole { x: 0.2, half: 1.2, spring: 3.6, leg: 1.8 }]) { x => 8.0 + x * 0.55 }
+    laid(mut walls, side, -1.5708, v3(5.6, 0.0, 1.0))
+    // An arcade on the left, its nearest arch fallen.
+    for p in [(-5.0f32, -2.2f32, 4.6f32, false), (-5.0, 1.6, 4.6, false), (-5.0, 5.4, 3.0, true), (3.9, -2.6, 3.1, true)] { pillar(mut pillars, q, p.0, p.1, p.2, (p.1 * 10.0).to_i32() + 60, p.3) }
+    let arch = geo.Mesh {}
+    ring(mut arch, q, 0.0, 4.6, 0.0, 1.45, 0.02, 0.5, 0.8, 21)
+    laid(mut walls, arch, 1.5708, v3(-5.0, 0.0, -0.3))
+    let stones = [(2.6f32, 0.18f32, -2.1f32, 0.95f32, 0.48f32, 0.55f32, 0.5f32, 0.1f32), (3.3, 0.14, -1.0, 0.7, 0.42, 0.5, 1.4, 0.3), (-2.7, 0.16, -2.7, 0.9, 0.46, 0.6, 2.2, -0.15), (-3.5, 0.12, -1.7, 0.6, 0.36, 0.42, 0.2, 0.2), (-3.0, 0.52, -2.75, 0.62, 0.36, 0.44, 1.1, 0.12), (2.9, 0.15, 1.5, 0.85, 0.44, 0.52, 0.9, -0.08), (-3.4, 0.17, 2.7, 1.0, 0.5, 0.62, 0.5, 0.06), (3.9, 0.1, 2.6, 0.5, 0.3, 0.36, 2.0, 0.3)]
+    for i in 0..stones.len() {
+        let b = stones[i]
+        boulder(mut rubble, q, v3(b.0, b.1, b.2), v3(b.3, b.4, b.5), b.6, b.7, i.to_i32() + 5)
+    }
+    for i in 0..70i32 {
+        let (a, d) = (rnd(i, 1, 40) * TAU, 1.5 + 4.6 * rnd(i, 2, 40))
+        let s = 0.05 + 0.16 * rnd(i, 3, 40) * rnd(i, 4, 40)
+        boulder(mut rubble, q * 1.4, v3(a.cos() * d, s * 0.3, a.sin() * d * 0.8 - 0.5), v3(s * 1.4, s, s), a * 3.0, 0.3, i + 30)
+    }
+    for i in 0..13i32 {
+        let a = i.to_f32() / 13.0 * TAU + rnd(i, 5, 41) * 0.2
+        let s = 0.24 + 0.12 * rnd(i, 6, 41)
+        boulder(mut rubble, q * 1.6, v3(a.sin() * 0.86, 0.07, a.cos() * 0.86), v3(s * 1.25, s * 0.85, s), a + 0.3 * rnd(i, 7, 41), 0.15 * rnd(i, 8, 41), i + 130)
+    }
+    let wood = geo.Mesh {}
+    for i in 0..9i32 {
+        // Leaning together at the top, some fallen flat.
+        let a = i.to_f32() / 9.0 * TAU + 0.5 * rnd(i, 1, 42)
+        let low = i % 3 == 0
+        log_of(mut wood, q, v3(a.sin() * 0.62, 0.07, a.cos() * 0.62), if low { v3(a.sin() * -0.35, 0.16, a.cos() * -0.35) } else { v3(a.sin() * -0.10, 0.52 + 0.2 * rnd(i, 2, 42), a.cos() * -0.10) }, 0.055 + 0.03 * rnd(i, 3, 42), i)
+    }
+    [walls, pillars, floor, rubble, wood]
+}
+/// Adds `part` to `m`, turned about +Y and moved.
+fn laid(mut m: geo.Mesh, part: geo.Mesh, turn: f32, to: math.Vec3) {
+    let way = math.Mat4.from_translation(to).mul(math.Mat4.from_rotation_y(turn))
+    let base = m.vertex_count().to_u32()
+    for i in 0..part.vertex_count() {
+        let (p, n) = (way.transform_point3(part.at(i)), way.transform_vector3(part.normal_at(i)))
+        for x in [p.x, p.y, p.z] { m.pos.push(x) }
+        for x in [n.x, n.y, n.z] { m.nrm.push(x) }
+    }
+    for x in part.uv { m.uv.push(x) }
+    for x in part.color { m.color.push(x) }
+    for i in part.idx { m.idx.push(i + base) }
+}
+fn numbers_of(key: str) -> Vec<f32> needs { rhi.Plat } { numbers(app.env(key) ?? "") }
+
+fn open_night(opened: app.App, say: str) -> Night needs { rhi.Host, rhi.Plat } fails { mat.Bad } {
+    let a = opened.clone()
+    let f = gfx.Frame.new()
+    let crew = film.Film.open(mut a, mut f)
+    let fx = vfx.Vfx.new(f, vfx.VfxDesc {})
+    fx.set_floor(0.0)
+    let fires: Vec<vfx.Known> = []
+    let e = vfx.Effect {}
+    for words in say.split("|") {
+        let r = if fires.is_empty() { vfx.Effect.describe(words) } else { e.refine(words) }
+        app.log("\"${words}\"\n${r.report()}")
+        e = r.effect.clone()
+        fires.push(fx.define(e))
+    }
+    let batch = gfx.Batch.new(f)
+    let light = gi.Gi.new(mut f, gi.GiDesc { quality: .High, spacing: 0.7 })
+    let baker = mat.Baker.new()
+    let grain = mat.compile(GRAIN, [], 3)?
+    let baked = baker.bake(grain, 2048, .Raw, 0)
+    let (fine, coarse) = (ruin_meshes(1.0), ruin_meshes(0.12))
+    let ruin: Vec<(u32, u32)> = []
+    let tone = [v3(0.36, 0.33, 0.30), v3(0.38, 0.35, 0.31), v3(0.27, 0.26, 0.25), v3(0.35, 0.32, 0.29), v3(0.16, 0.10, 0.07)]
+    for i in 0..fine.len() {
+        let k = geo.Material { albedo: tone[i], rough: if i == 2 { 0.7 } else { 1.0 }, metal: 0.0 }
+        ruin.push((batch.add_maps(fine[i], k, baked.maps()), light.add_mesh(coarse[i], geo.Material { albedo: tone[i].scale(0.5), rough: 0.9 })))
+    }
+    // Rain that has not drained: a dark, level sheet that the slabs rise out of.
+    let pool = geo.box(v3(20.0, 0.02, 14.0))
+    let water = geo.Material { albedo: v3(0.012, 0.013, 0.014), rough: 0.05 }
+    ruin.push((batch.add_mesh(pool, water), light.add_mesh(pool, water)))
+    baked.destroy()
+    let g = Night { app: a, film: crew, frame: f, fx, batch, gi: light, ruin: move ruin, fires: move fires, at: numbers_of("NIGHT_AT") }
+    g.playing = g.fx.play(g.fires[0], FIRE)
+    g
+}
+fn frame_night(mut g: Night) needs { rhi.Host, rhi.Plat } {
+    if !g.app.begin() { return }
+    g.film.begin(mut g.app)
+    for _i in 0..(if g.film.on { g.film.ticks() } else { 1u32 }) {
+        // The next sentence: the old fire gets no more fuel, the new one takes its place in the same tick.
+        if g.now < g.at.len() && g.now + 1 < g.fires.len() && g.film.t >= g.at[g.now] - 0.001 {
+            g.now += 1
+            g.fx.stop(g.playing)
+            g.playing = g.fx.play(g.fires[g.now], FIRE)
+        }
+        let _ = g.fx.tick()
+    }
+    if g.film.on { g.fx.look_back(g.film.back()) }
+    g.batch.clear()
+    g.gi.clear()
+    for i in 0..g.ruin.len() {
+        let m = if i == 5 { math.Mat4.from_translation(v3(-1.0, -0.055, 2.0)) } else { math.Mat4.IDENTITY }
+        g.batch.push(g.ruin[i].0, m)
+        g.gi.push(g.ruin[i].1, m)
+    }
+    g.batch.upload()
+    // While one fire takes over from another both lamps burn in one place. They are one lamp here, so that no shadow jumps,
+    // and it changes colour in 0.4 s: longer, and two colours of fire would make a third on the walls.
+    let burning: Vec<gfx.Light> = []
+    g.fx.lights(mut burning)
+    let lights: Vec<gfx.Light> = []
+    let t = g.fx.time.to_f32()
+    if burning.len() > 0 {
+        let lamp = burning[burning.len() - 1]
+        let k = if g.now == 0 { 1.0 } else { ease(0.0, 0.4, g.film.t - g.at[g.now - 1] + 0.08) }
+        lamp.color = lamp.color.scale(k)
+        for i in 0..burning.len() - 1 { lamp.color = lamp.color.add(burning[i].color.scale(1.0 - k)) }
+        lamp.color = lamp.color.scale(LAMP)
+        lamp.range *= 1.7
+        // Flames lean about, and the shadows with them.
+        lamp.pos = lamp.pos.add(v3((t * 7.1).sin() * 0.05 + (t * 16.7).sin() * 0.025, (t * 9.3).sin() * 0.05, (t * 6.1 + 1.0).sin() * 0.05))
+        lights.push(lamp)
+    }
+    g.frame.post = gfx.Post { auto_exposure: 0.0, bloom: 0.08, contrast: 1.1, saturation: 1.05, vignette: 0.3, shadows: 0.8, highlights: 0.75 }
+    let (cam, env) = g.film.view(mut g.frame, g.app, gfx.Camera { eye: v3(-1.2, 1.35, 8.4), target: v3(-0.9, 1.9, 0.0), fov: 0.72 }, stage_night())
+    g.frame.begin(g.app.w, g.app.h, g.app.time, cam, env, lights)
+    g.fx.upload()
+    g.gi.upload(mut g.frame)
+    let c = rhi.Cmd.new()
+    g.fx.compute(g.frame, mut c, true)
+    for k in g.frame.shadows() {
+        g.frame.begin_shadow(mut c, k)
+        g.batch.cast(mut c)
+        g.fx.cast(mut c)
+        c.end()
+    }
+    g.film.compute(g.frame, mut c)
+    g.gi.compute(g.frame, mut c)
+    g.frame.begin_opaque(mut c)
+    g.batch.draw(mut c)
+    g.fx.draw(mut c)
+    g.film.sky_draw(mut c)
+    c.end()
+    g.frame.begin_late(mut c)
+    g.film.sky_late(mut c)
+    g.fx.draw_late(mut c)
+    c.end()
+    g.frame.finish(mut c)
+    let _ = c.submit()
+    let q = rhi.take_error()
+    if !q.is_empty() { app.log("gpu error: $q") }
+    g.film.end(mut g.app)
+    g.app.end()
+}
+/// Without a film: a clear night, the moon behind the far wall.
+fn stage_night() -> gfx.Environment { gfx.Environment { sun_dir: v3(-0.35, 0.5, -0.75), sun_color: v3(0.10, 0.14, 0.22), ..vfx.stage_env("night") } }
+fn night(a: app.App, say: str) needs { rhi.Host, rhi.Plat } {
+    let g = open_night(a, say) catch { mat.Bad { line, why } => {
+        app.log("grain, line $line: $why")
+        return
+    } }
+    while !g.app.quit { frame_night(mut g) }
+}
