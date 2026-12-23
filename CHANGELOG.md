@@ -10,6 +10,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ### Added
 - cast: `Actor.wind`: wind in the world lifts cloaks, skirts and hair, also of somebody who stands still. `anim.Spring.push` does the same for a single chain.
+- `geo.Mesh.firm`: a skinned mesh that keeps its thickness at bent elbows and twisted wrists. Characters of `cast` use it.
+- `cast`: hands with five separate fingers and a jointed thumb, shaped by one word in a move (`hand_r fist`, `relaxed`, `point`, `spread`, `grasp`, `thumb_up`) or by `anim.shape_hand`; joints that spread the turn of forearms, shoulders and thighs by themselves; sockets with fixed names for gear (`Actor.joint("grip_r")`, `"on_back"`); `body heads=7.3 waist= shoulders=`. Old joint names, moves and recipes keep working; whoever turned `fingers_l`, `curl_l` and `thumb_l` by hand calls `shape_hand` instead.
 - `cast`: people in clear flat planes. The line `look facet` in a recipe builds them on the same skeleton with the same moves; `wayfarer` and `wanderer` are two to start from, and [the README](engine/cast/README.md) lists the functions for gear and haircuts of your own.
 - Native games run without a graphics card or driver when nothing is drawn: `BONES_HEADLESS=1 BONES_DRAW=0`, for tests of the game itself on a server. So does `tools/bones playtest --draw=false`.
 - `tools/bones playtest GAME --paths` also writes where the player went in every run, with goals and findings, as a text file to draw or measure.
