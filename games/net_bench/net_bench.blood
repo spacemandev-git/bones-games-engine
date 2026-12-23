@@ -1,19 +1,18 @@
 /// `net_bench PLAYERS THINGS SIDE [CROWDED] [TICKS]`: a world SIDE metres wide where everybody walks and a third of the
-/// other things move each tick. CROWDED of the players share one square of 40 metres. Packets take two ticks each way.
+/// other things move each tick. CROWDED of the players share one square of 40 metres. Player 1 has a client; what the others say is made up.
 namespace net_bench
 
-const DELAY: u64 = 2
-struct Walk { x: f32, z: f32, a: f32 }
-struct World { s: net.Server, r: net.Rng, walks: Vec<Walk>, players: u32, crowded: u32, things: u32, clients: Vec<net.Client>, down: Vec<Vec<Vec<u8>>> = [], up: Vec<Vec<Vec<u8>>> = [] }
+const DELAY: u32 = 2
+@derive(Copy) struct Walk { x: f32, z: f32, a: f32 }
+struct World { s: net.Server, r: net.Rng, walks: Vec<Walk>, players: u32, crowded: u32, things: u32, c: net.Client, down: Vec<Vec<u8>> = [], up: Vec<Vec<u8>> = [] }
 
 fn World.new(players: u32, things: u32, side: f32, crowded: u32) -> World {
-    let w = World { s: net.Server.new(net.ServerDesc { fields: 8, radius: 60.0, budget: 1000 }), r: net.Rng { state: 77 }, walks: [], players, crowded, things, clients: [] }
+    let w = World { s: net.Server.new(net.ServerDesc { fields: 8, radius: 60.0, budget: 1000 }), r: net.Rng { state: 77 }, walks: [], players, crowded, things, c: net.Client.new(net.ClientDesc {}) }
     for id in 1..=things {
         let wide = if id <= crowded { 40.0f32 } else { side }
         w.walks.push(Walk { x: (w.r.unit() - 0.5) * wide, z: (w.r.unit() - 0.5) * wide, a: w.r.unit() * 6.28 })
         w.put(id)
     }
-    for _ in 0..players { w.clients.push(net.Client.new(net.ClientDesc {})) }
     w
 }
 fn World.put(mut w: World, id: u32) {
@@ -44,48 +43,73 @@ fn World.walk(mut w: World) {
 fn now() -> i64 { std.perf.now_ns().to_i64() }
 fn arg(a: [str], i: u64, other: u64) -> u64 { if i < a.len() { std.num.parse_u64(a[i]) ?? other } else { other } }
 
-fn main() {
+/// What a client says that got every snapshot up to two ticks ago.
+fn World.confirm(mut w: World) {
+    if w.s.tick <= DELAY { return }
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(w.s.tick - DELAY)
+    b.push_u32_le(std.u32.MAX)
+    b.push_u32_le(1)
+    b.push_byte(0)
+    for uid in 2..=w.players { let _ = w.s.hear(uid, b) }
+}
+@overflow(wrap) fn mix(h: u64, data: [u8]) -> u64 {
+    let x = h
+    for b in data { x = (x ^ b.to_u64()) * 0x100000001b3 }
+    x
+}
+fn middle(mut v: Vec<i64>, part: u64) -> i64 {
+    v.sort()
+    v[std.num.min(v.len() * part / 100, v.len() - 1)] / 1000
+}
+
+pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let a = std.os.args()
         let players = arg(a, 0, 1000).to_u32()
         let things = arg(a, 1, 50000).to_u32()
-        let side = arg(a, 2, 3000).to_f32()
+        let side = arg(a, 2, 1700).to_f32()
         let crowded = arg(a, 3, 0).to_u32()
         let ticks = arg(a, 4, 40)
         let w = World.new(players, things, side, crowded)
-        let (walk, hear, snap, read, show, bytes, shown): (i64, i64, i64, i64, i64, u64, u64) = (0, 0, 0, 0, 0, 0, 0)
-        let warm: u64 = 20
+        let took: Vec<Vec<i64>> = Vec.filled(5, [])
+        let (bytes, most, shown, hash): (u64, u64, u64, u64) = (0, 0, 0, 0)
+        let seen = net.Seen {}
+        let warm: u64 = 30
         for t in 0..warm + ticks {
-            let on = t >= warm
             let t0 = now()
             w.walk()
             let t1 = now()
-            if w.up.len() >= DELAY { for i in 0..w.players.to_u64() { let _ = w.s.hear(i.to_u32() + 1, w.up[t - DELAY][i]) } }
+            w.confirm()
+            if t >= 2 { let _ = w.s.hear(1, w.up[t - 2]) }
             let t2 = now()
-            let out: Vec<Vec<u8>> = []
-            for uid in 1..=w.players { out.push(w.s.snapshot(uid)) }
+            w.s.prepare()
             let t3 = now()
-            for d in out { if on { bytes += d.len() } }
-            w.down.push(move out)
-            // The players' side: one of them is timed, the last of the crowd or of all.
-            let reports: Vec<Vec<u8>> = []
-            if t >= DELAY { for i in 0..w.players.to_u64() { let _ = w.clients[i].read(w.down[t - DELAY][i]) } }
+            let stage = w.s.stage
+            par.chunks(mut w.s.viewers, 8) { _, mut some => net.write_all(stage, mut some) }
             let t4 = now()
-            for c in w.clients { reports.push(c.report()) }
-            w.up.push(move reports)
-            let t5 = now()
-            w.clients[0].advance(1.0)
-            for p in w.clients[0].present() { if w.clients[0].sample(p.0) is .Some(_) { if on { shown += 1 } } }
-            let t6 = now()
-            if on {
-                walk += t1 - t0
-                hear += t2 - t1
-                snap += t3 - t2
-                read += t4 - t3
-                show += t6 - t5
+            w.s.post()
+            for p in move std.mem.take(mut w.s.out) {
+                if t >= warm {
+                    bytes += p.data.len()
+                    most = std.num.max(most, p.data.len())
+                }
+                hash = mix(hash, p.data)
+                if p.to == 1 { w.down.push(p.data.clone()) }
             }
+            let t5 = now()
+            if t >= 2 { let _ = w.c.read(w.down[t - 2]) }
+            w.up.push(w.c.report())
+            w.c.advance(1.0)
+            let t6 = now()
+            w.c.show(mut seen)
+            let t7 = now()
+            shown = seen.ids.len()
+            if t >= warm { for q in [(0u64, t1 - t0), (1u64, t3 - t2), (2u64, t4 - t3), (3u64, t6 - t5), (4u64, t7 - t6)] { took[q.0].push(q.1) } }
         }
-        let k = ticks.to_i64() * 1000
-        let _ = try { std.sys.Stdio.write_out(std.bytes.of_str("$players players ($crowded in a square), $things things, ${side.to_u64()} m: put ${walk / k} us, hear ${hear / k} us, snapshots ${snap / k} us a tick; ${bytes / ticks / players.to_u64()} bytes each; a client reads in ${read / k / players.to_i64()} us, shows ${shown / ticks} in ${show / k} us\n"))? } catch { std.sys.IoError { .. } => () }
+        let share: u64 = 0
+        for v in w.s.viewers { share += v.memory() }
+        std.sys.Stdio.eprintln("$players players ($crowded in a square), $things things, ${side.to_u64()} m, ${std.tasks.Tasks.width()} threads: walk and put ${middle(mut took[0], 50)} us, sort ${middle(mut took[1], 50)} us, snapshots ${middle(mut took[2], 50)} us (99 %: ${middle(mut took[2], 99)}); ${bytes / ticks / players.to_u64()} bytes each, at most $most; ${share / players.to_u64() / 1024} KB a player; a client has $shown, reads ${middle(mut took[3], 50)} us, shows ${middle(mut took[4], 50)} us; hash $hash")
+        0
     }
 }
