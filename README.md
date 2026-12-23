@@ -260,6 +260,7 @@ From start to finish: [docs/AGENTS_GUIDE.md](docs/AGENTS_GUIDE.md). Rules of thi
 | Linux, x86-64 and arm64 | Native: every demo runs on an NVIDIA GB10 (arm64) through Vulkan, most were also run on an RTX 5090 (x86-64). Tried without a window so far. Most run in Chromium there too: [docs/LINUX.md](docs/LINUX.md). |
 | Windows, x86-64 | New: tried on one PC, with an RTX 5080 and Windows 10, through Vulkan; Windows 11 has not been tried. Games are built for it on Linux; there is no Bones to install there yet: [docs/WINDOWS.md](docs/WINDOWS.md). |
 | Browser: Safari's engine | The eight demos of the web site ran in WebKit on macOS 27 (M4 Max) without a GPU error; Safari itself has not been tried. It compiles shaders one at a time, so the first start of a demo can take a minute. |
+| Browsers without WebGPU | Experimental: 2D games and menus (`sprite`, `ui`) run through WebGL2 and look the same. 3D games say that they need WebGPU. Tried in Chromium only. |
 | Firefox, phones | No demo has run live there yet. |
 | Consoles | No. |
 

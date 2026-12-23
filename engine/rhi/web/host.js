@@ -67,7 +67,7 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   // between the adapter and the device. Asking again helps.
   let adapter, D, why; for (let i = 0; i < 10 && !D && !old; i++) { if (i) await new Promise(r => setTimeout(r, 50 * i)); adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }); step('adapter'); if (adapter) D = await adapter.requestDevice(needs(adapter, mode)).catch(e => { why = e }) }
   if (!D) D = await import('./webgl.js').then(m => m.open(canvas)).catch(e => { console.warn('[bones] no WebGL2 either: ' + (e.message || e)) })
-  if (!D) throw why || Error(old ? 'This browser has no WebGPU' : 'No WebGPU adapter')
+  if (!D) throw Error('This game needs WebGPU. A current Chrome, Edge or Safari has it.', { cause: why })
   const Q = D.queue; step('device')
   let errs = '', errCount = 0, mem, X, quit = false
   const fail = m => { errCount++; if (errs.length < 4000) errs += m + '\n'; console.error('[bones gpu]', m) }
