@@ -82,7 +82,7 @@ Step by step: [docs/uses/worlds-to-learn-from.md](docs/uses/worlds-to-learn-from
 
 ### 5. Worlds that others change
 
-A **graft** is a mod for players: one small file in Blood, dropped on the window of the game, in the browser too. It runs in a box and can do only what the game offers it: [docs/GRAFTS.md](docs/GRAFTS.md). Nobody outside has checked that box yet, so for now switch on only grafts by people you trust.
+A **graft** is a mod for players: one small file in Blood, dropped on the window of the game, in the browser too. **Grafts run in a closed box that nobody independent has checked yet. Switch on only grafts from authors you trust.** What a graft can see and do is what the game offers it: [docs/GRAFTS.md](docs/GRAFTS.md).
 An **organ** is a part for people who make games, such as weather or a fishing rod, added with one command: [docs/ORGANS.md](docs/ORGANS.md).
 
 ```sh
