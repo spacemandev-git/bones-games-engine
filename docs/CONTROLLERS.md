@@ -67,7 +67,7 @@ You need a gamepad, this repository and no knowledge of the engine. Note the nam
 7. **Rumble.** `BONES_PAGE=pads tools/dev.sh ui_demo`. Try each shake; they should feel different. Switch on *engine* and click on another window: it stops. On an Xbox pad *shot* is felt in the triggers.
 8. **Press what blinks.** Settings, Gamepad, *Set up the buttons*. Follow the picture; for what your pad does not have, wait. On the last page the buttons press nothing, so try each one: it lights up where it is. Hold the one that says yes to keep it all. *Forget my set-up* brings the old order back.
 9. **Keyboard on the screen.** On the page *Widgets* of `ui_demo`, open a name field with the pad and write two words with a capital letter and an accent.
-10. **Two pads.** Plug in a second one and press a button on it: the signs change to it at once. In a game with a split screen each pad moves its own player, also after both were unplugged.
+10. **Two pads.** Plug in a second one and press a button on it: the signs change to it at once. Then start `start_split` (Crown Hill): the second pad joins with A or Start, each pad moves its own player, also after both were unplugged, and the Start button of either opens the pause and closes it. (The second player of `start_coop` joins over the network instead.)
 11. **Turning**, only with a PlayStation or Nintendo pad: switch on *Aim by turning it* in `start_first`, lay the pad down for a second, then turn it. The view follows and does not creep. A press on the right stick levels it.
 12. **Browser.** Steps 1 to 3 in Chromium or Edge, and in Safari if you have a Mac. Here the title first asks for a press on the pad.
 

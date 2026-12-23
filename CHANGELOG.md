@@ -244,6 +244,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Windmill Village: the child you play is low-poly, `rambler` of `cast`: a face you can read from afar, and a scarf that flies.
 
 ### Fixed
+- `kit`: Start on a gamepad closes the pause menu that it opened, whichever player presses it.
 - `app`: a game run without a window, or by a tool, no longer stops with `requires_violation in std.f64.clamp` when its first frames take no time at all.
 - `ui`: a line no longer ends behind a slash or a minus that begins a word, such as `/mute` or `-5`.
 - `tools/bones playtest` drives on winding roads, brakes before a bend when the game shows it the road with `agent.way`, sails to crates that lie still, and flies: up, down, with more power for climbing, and slow enough to land. It answers people who talk to the player.
