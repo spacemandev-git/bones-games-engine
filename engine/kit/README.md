@@ -18,7 +18,7 @@ g.hero.film(mut g.k, g.level.world)                      // or k.follow(subjects
 if !g.k.drawing() { return }                             // a tool only wants the simulation
 g.level.draw(mut g.k)    g.hero.draw(mut g.k)    g.k.batch.push(…)    g.k.show()
 ```
-**Rules of a game**: `level.take(feet, 0.7)` collects pickups, `left()`, `at_goal`, `entered` (triggers), `talker`, `way` (walkable route), `spawn_of`, `find`, `route`, `reset`.
+**Rules of a game**: `level.take(feet, 0.7)` collects pickups, `left()`, `at_goal`, `entered` (triggers), `talker`, `way` (walkable route), `spawn_of`, `find`, `tagged` (where all with a tag are now, scripts included), `route`, `reset`.
 **Menus**: title, pause, settings and rebinding exist; `k.over(title, stars, rows)` ends a round. `k.hear`, `hear_at`, `burst`, `light`, `intensity` (of the music).
 **Own passes**: instead of `show`, call `open_scene`, `cast_shadows`, `solids`, `clear_things`, `close_scene` with yours between them.
 **Films**: `kit.Film.open(k, "intro")`, `follow`, then `show` instead of `Hero.film`.
