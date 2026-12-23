@@ -290,12 +290,14 @@ pub fn Hamlet.town(h: Hamlet) -> town.Town {
     if h.chapel { r.buildings.push(town.House { kind: "chapel", style: h.style.clone(), seed: 3 }) }
     r.build(geo.Heights.flat(129, 2.0))
 }
-/// Everything of a town in one model: what stands, doors shut.
-pub fn whole(t: town.Town) -> geo.Model {
+/// Everything of a town in one model, as one sees it from the air: doors shut, panes that only mirror, and nothing
+/// of what is inside the rooms. What is finer than `grain` metres (bevels, the thickness of a tile) falls away.
+pub fn whole(t: town.Town, grain: f32) -> geo.Model {
     let out = geo.Model { name: t.name.clone(), materials: town.materials() }
+    for m in mut out.materials { if m.alpha == .Blend { m = geo.Material { albedo: v3(0.05, 0.07, 0.09), rough: 0.12 } } }
     for _m in out.materials { out.meshes.push(geo.Mesh { material: out.meshes.len().to_u32() }) }
-    for p in t.placed { stamp(mut out, t.models[p.model.to_u64()], p.at, p.tint) }
-    for d in t.doors { stamp(mut out, t.models[d.model.to_u64()], d.at(0.0), d.tint) }
+    for p in t.placed { stamp(mut out, t.models[p.model.to_u64()], p.at, p.tint, t.rooms, grain) }
+    for d in t.doors { stamp(mut out, t.models[d.model.to_u64()], d.at(0.0), d.tint, [], grain) }
     let full = geo.Model { name: out.name.clone() }
     for i in 0..out.meshes.len() {
         if out.meshes[i].idx.len() == 0 { continue }
@@ -307,15 +309,47 @@ pub fn whole(t: town.Town) -> geo.Model {
     }
     full
 }
-fn stamp(mut out: geo.Model, from: geo.Model, at: math.Mat4, tint: math.Vec3) {
+fn stamp(mut out: geo.Model, from: geo.Model, at: math.Mat4, tint: math.Vec3, rooms: [town.Room], grain: f32) {
+    let (lo, hi) = (math.Vec3.splat(1.0e9), math.Vec3.splat(-1.0e9))
+    for g in from.meshes { for v in 0..g.vertex_count() {
+        let p = at.transform_point3(g.at(v))
+        lo = lo.min(p)
+        hi = hi.max(p)
+    } }
+    let near: Vec<(math.Vec3, math.Vec3, math.Vec3)> = []
+    for r in rooms {
+        let reach = r.half.x + r.half.z
+        if r.centre.x + reach < lo.x || r.centre.x - reach > hi.x || r.centre.z + reach < lo.z || r.centre.z - reach > hi.z { continue }
+        near.push((r.centre, v3(r.yaw.cos(), 0.0, -r.yaw.sin()), r.half.add(math.Vec3.splat(0.06))))
+    }
     for g in from.meshes {
         let k = g.material.to_u64()
-        let base = out.meshes[k].vertex_count().to_u32()
+        let inside: Vec<bool> = Vec.with_capacity(g.vertex_count())
         for v in 0..g.vertex_count() {
-            let _ = out.meshes[k].add(at.transform_point3(g.at(v)), at.transform_vector3(g.normal_at(v)).normalize_or_zero(), 0.0, 0.0)
-            let c = if g.color.len() > v * 4 { v3(g.color[v * 4], g.color[v * 4 + 1], g.color[v * 4 + 2]) } else { math.Vec3.ONE }
-            for x in [c.x * tint.x, c.y * tint.y, c.z * tint.z, 1.0f32] { out.meshes[k].color.push(x) }
+            let p = at.transform_point3(g.at(v))
+            let hidden = false
+            for r in near {
+                let d = p.sub(r.0)
+                if (d.x * r.1.x + d.z * r.1.z).abs() < r.2.x && (d.x * r.1.z - d.z * r.1.x).abs() < r.2.z && d.y.abs() < r.2.y { hidden = true }
+            }
+            inside.push(hidden)
         }
-        for i in g.idx { out.meshes[k].idx.push(base + i) }
+        let spots = [at.transform_point3(g.at(v)).scale(1.0 / grain).round().scale(grain) for v in 0..g.vertex_count()]
+        // Where each vertex went, one more than its number.
+        let to: Vec<u32> = Vec.filled(g.vertex_count(), 0u32)
+        for i in 0..g.idx.len() / 3 {
+            let corners = [g.idx[i * 3 + j].to_u64() for j in 0..3u64]
+            if inside[corners[0]] && inside[corners[1]] && inside[corners[2]] { continue }
+            let (a, b, c) = (spots[corners[0]], spots[corners[1]], spots[corners[2]])
+            if b.sub(a).cross(c.sub(a)).length() < grain * grain * 0.5 { continue }
+            for v in corners {
+                if to[v] == 0 {
+                    to[v] = out.meshes[k].add(spots[v], at.transform_vector3(g.normal_at(v)).normalize_or_zero(), 0.0, 0.0) + 1
+                    let c = if g.color.len() > v * 4 { v3(g.color[v * 4], g.color[v * 4 + 1], g.color[v * 4 + 2]) } else { math.Vec3.ONE }
+                    for x in [c.x * tint.x, c.y * tint.y, c.z * tint.z, 1.0f32] { out.meshes[k].color.push(x) }
+                }
+                out.meshes[k].idx.push(to[v] - 1)
+            }
+        }
     }
 }
