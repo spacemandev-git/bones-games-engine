@@ -28,6 +28,7 @@ function who(ctx, what) {
   if (/\.(glb|gltf)$/i.test(what.trim())) return foreign(what.trim())
   const list = [], from = []
   for (const w of what.split(',').map(s => s.trim()).filter(Boolean)) {
+    if (/^person:/.test(w)) { list.push({ name: w, ready: true }); from.push(w); continue }
     if (/^[a-z][a-z0-9_]*$/.test(w)) {
       if (!games().includes(w)) { list.push({ name: w, ready: true }); from.push(w); continue }
       const f = ofGame(w); list.push(...recipes(readFileSync(f, 'utf8'), w)); from.push(rel(f)); continue

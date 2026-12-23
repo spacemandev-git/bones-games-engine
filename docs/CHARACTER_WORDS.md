@@ -102,23 +102,23 @@ Lengths are metres on a person of 1.86.
 | `cheeks` | 0 to 3 | fullness |
 | `brow` | 0 to 3 | strength |
 | `lip` | 0 to 2.5 | fullness |
-| `lash` | 0 to 1.5 | length |
+| `lash` | 0 to 1.5 | length; not in flat planes |
 | `anger` | -1 to 1.5 | brows drawn down, below 0 lifted; flat planes only |
 | `smile` | -1 to 1.5 | corners of the mouth lifted; flat planes only |
 | `iris` | 0.4 to 1.8 | size, 1.4 for animals |
 | `age` | -1 to 1.2 | 0 smooth to 1 wrinkled; children below 0 |
-| `freckles` | 0 to 1 | 0 to 1 |
+| `freckles` | 0 to 1 | 0 to 1; not in flat planes |
 | `stubble` | 0 to 1 | 0 to 1 |
 | `point` | 0 to 1 | 0 round to 1 pointed ears |
-| `real` | 0 to 1 | 0 the larger eyes of painted people, 1 eyes as in life |
-| `open` | 0.3 to 1.5 | how far the lids stand open, against 1 |
-| `slant` | -4 to 4 | outer corners of the eyes higher, below 0 lower |
-| `wide` | 0.7 to 1.3 | width of the face at the cheekbones, against 1 |
-| `broad` | 0.4 to 2 | width of the nose, against 1 |
-| `hump` | -2 to 2 | a nose bent out, below 0 bent in |
-| `mouth` | 0.5 to 1.6 | width of the mouth, against 1 |
-| `corners` | -2 to 2 | corners of the mouth higher or lower at rest |
-| `odd` | 0 to 3 | how much the two sides differ, against 1 |
+| `real` | 0 to 1 | 0 the larger eyes of painted people, 1 eyes as in life; natural faces only |
+| `open` | 0.3 to 1.5 | how far the lids stand open, against 1; natural faces only |
+| `slant` | -4 to 4 | outer corners of the eyes higher, below 0 lower; natural faces only |
+| `wide` | 0.7 to 1.3 | width of the face at the cheekbones, against 1; natural faces only |
+| `broad` | 0.4 to 2 | width of the nose, against 1; natural faces only |
+| `hump` | -2 to 2 | a nose bent out, below 0 bent in; natural faces only |
+| `mouth` | 0.5 to 1.6 | width of the mouth, against 1; natural faces only |
+| `corners` | -2 to 2 | corners of the mouth higher or lower at rest; natural faces only |
+| `odd` | 0 to 3 | how much the two sides differ, against 1; natural faces only |
 | `grin` | 0 to 2.5 | how far a smile goes outwards, against 1 |
 | `curl` | 0 to 2.5 | how far a smile goes up, against 1 |
 | `bare` | 0 to 2.5 | how much of the teeth a smile shows, against 1 |
