@@ -107,31 +107,39 @@ fn f_shade(albedo: vec3f, soft: vec3f, w: vec3f, at: vec3f, pixel: vec2f, open: 
   if (distance(s.p, bones.eye.xyz) < 250.0) { let a = fw_wind(s.p.xz, bones.eye.w, bones.wind.xz, bones.wind.y); o.w += fw_sway(max(o.w - s.p, vec3f(0)), s.p.xz, k.more.x * c, k.more.y * c, k.size.w, vec3f(0.3 * o.h, 0.5, 0), bones.eye.w, a); }
   o.p = bones.vp * vec4f(o.w, 1); return o;
 }
+// Depth times coverage, and coverage, of one baked view around a place.
+fn f_around(uv: vec2f, f: u32, k: u32, wide: f32) -> vec2f { let at = f_far_at(uv, f); return vec2f(textureSampleLevel(f_far_normal, f_clamp, at, k, wide).z, textureSampleLevel(f_far_color, f_clamp, at, k, wide).a); }
 @fragment fn far_fs(i: FFar) -> FOut {
   let k = i.k & 31u; let dx = dpdx(i.a.xy) / F_GRID; let dy = dpdy(i.a.xy) / F_GRID; let c = f_far_color_at(i, dx, dy); let w2 = 1.0 - i.b.z - i.b.w; let lift = f_mip_alpha(i.a.xy / F_GRID, 1024.0); let cover = f_sharp(c.a * lift, 0.40);
   let g = textureSampleGrad(f_far_normal, f_clamp, f_far_at(i.a.xy, i.f.x), k, dx, dy) * i.b.z + textureSampleGrad(f_far_normal, f_clamp, f_far_at(i.a.zw, i.f.y), k, dx, dy) * i.b.w + textureSampleGrad(f_far_normal, f_clamp, f_far_at(i.b.xy, i.f.z), k, dx, dy) * w2;
   let a = max(c.a, 0.004); let raw = pow(c.rgb / a, vec3f(2.2)); let e = g / a; let leafy = smoothstep(0.42, 0.56, e.w); let open = saturate(select(e.w, e.w - 0.52, e.w > 0.5) / 0.48); let deep = (e.z - 0.5) / 0.49 * length(f_kinds[k].size.xy) * f_scale(i.k); let n = f_turn(f_unoct(clamp(e.xy * 2.0 - 1.0, vec2f(-1), vec2f(1))), f_yaw(i.k)); let v = normalize(bones.eye.xyz - i.w);
   // Hollows between branches lie deeper than their surroundings: the light a shadow map would keep out of them.
-  let main = select(select(i.f.z, i.f.y, i.b.w > max(i.b.z, w2)), i.f.x, i.b.z > max(i.b.w, w2)); let at = select(select(i.b.xy, i.a.zw, i.b.w > max(i.b.z, w2)), i.a.xy, i.b.z > max(i.b.w, w2)); let wide = 2.5 + lift * 4.0 - 4.0;
-  let around = textureSampleLevel(f_far_normal, f_clamp, f_far_at(at, main), k, wide); let cover_around = textureSampleLevel(f_far_color, f_clamp, f_far_at(at, main), k, wide).a; let hollow = (e.z - around.z / max(cover_around, 0.05)) * length(f_kinds[k].size.xy) / f_kinds[k].size.x;
+  // All three views count by weight: taking the strongest alone makes the whole crown jump when another takes over.
+  let wide = 2.5 + lift * 4.0 - 4.0; let around = f_around(i.a.xy, i.f.x, k, wide) * i.b.z + f_around(i.a.zw, i.f.y, k, wide) * i.b.w + f_around(i.b.xy, i.f.z, k, wide) * w2;
+  let hollow = (e.z - around.x / max(around.y, 0.05)) * length(f_kinds[k].size.xy) / f_kinds[k].size.x;
   let lit = mix(1.0, 0.30 + 0.85 * smoothstep(-0.16, 0.12, hollow), leafy);
   return FOut(vec4f(f_shade(lit * raw * mix(vec3f(1), f_tint(i.k), leafy), n, i.w, i.w + v * deep, i.p.xy, open, leafy, i.k, i.h), 1), f_keep(i.e, i.p.xy) & f_cover(cover, i.p.xy));
 }
 """
 const PLANT_CAST: str = """
-struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f, @location(1) @interpolate(flat) layer: i32 };
+struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f, @location(1) @interpolate(flat) layer: i32, @location(2) @interpolate(flat) e: u32 };
+// Plants nearer the sun than the map reaches lie flat on its near side: cut off there, long shadows would come and go.
+fn f_flat(p: vec4f) -> vec4f { return vec4f(p.xy, max(p.z, 0.0), p.w); }
+// The part of a fading caster that is there; filtering the shadow turns it into a mean.
+fn f_stay(e: u32, p: vec2f) -> bool { let k = e >> 24u; return k == 0u || (f_dither(floor(p)) < f32(k & 127u) / 127.0) == (k < 128u); }
 @vertex fn vs(v: FV) -> O {
   let s = f_plants[v.slot & 0xffffffu]; let k = f_kinds[s.k & 31u]; let c = f_scale(s.k); let q = f_turn(v.p, f_yaw(s.k)) * c; let t = bones_cast.eye_time.w; let a = fw_wind(s.p.xz, t, bones_cast.wind.xz, bones_cast.wind.w);
-  let w = s.p + q + fw_sway(q, s.p.xz, k.more.x * c, k.more.y * c, k.size.w, v.w.xyz, t, a); let m = u32(v.m.z * 255.0 + 0.5); return O(bones_cast.vp * vec4f(w, 1), v.uv, select(select(-1, i32((s.k & 31u) * 4u), m == 0u), i32((s.k & 31u) * 4u + 2u), m == 1u));
+  let w = s.p + q + fw_sway(q, s.p.xz, k.more.x * c, k.more.y * c, k.size.w, v.w.xyz, t, a); let m = u32(v.m.z * 255.0 + 0.5); return O(f_flat(bones_cast.vp * vec4f(w, 1)), v.uv, select(select(-1, i32((s.k & 31u) * 4u), m == 0u), i32((s.k & 31u) * 4u + 2u), m == 1u), v.slot);
 }
-@fragment fn fs(i: O) { let a = textureSample(f_pictures, f_repeat, i.uv, max(i.layer, 0)).a * f_mip_alpha(i.uv, 512.0); if (a < 0.42 && i.layer >= 0) { discard; } }
+@fragment fn fs(i: O) { let a = textureSample(f_pictures, f_repeat, i.uv, max(i.layer, 0)).a * f_mip_alpha(i.uv, 512.0); if ((a < 0.42 && i.layer >= 0) || !f_stay(i.e, i.p.xy)) { discard; } }
 @vertex fn far_vs(@builtin(vertex_index) v: u32, @location(0) slot: u32) -> FFar {
   // The sun looks along the third row of its matrix.
   let m = bones_cast.vp; let d = -normalize(vec3f(m[0].z, m[1].z, m[2].z)); let t = bones_cast.eye_time.w; var o = f_far(v, slot, bones_cast.eye_time.xyz, true, t, vec4f(d, 0), 1e6); let s = f_plants[slot & 0xffffffu]; let k = f_kinds[s.k & 31u]; let c = f_scale(s.k);
   if (distance(s.p, bones_cast.eye_time.xyz) < 250.0) { o.w += fw_sway(max(o.w - s.p, vec3f(0)), s.p.xz, k.more.x * c, k.more.y * c, k.size.w, vec3f(0.3 * o.h, 0.5, 0), t, fw_wind(s.p.xz, t, bones_cast.wind.xz, bones_cast.wind.w)); }
-  o.p = m * vec4f(o.w, 1); return o;
+  // The card stands behind its own crown: through the middle, which half it shades would hang on the texel size.
+  o.w -= d * 0.8 * (k.size.x * sqrt(max(1.0 - d.y * d.y, 0.0)) + k.size.y * abs(d.y)) * c; o.p = f_flat(m * vec4f(o.w, 1)); return o;
 }
-@fragment fn far_fs(i: FFar) { let c = f_far_color_at(i, dpdx(i.a.xy) / F_GRID, dpdy(i.a.xy) / F_GRID); if (c.a * f_mip_alpha(i.a.xy / F_GRID, 1024.0) < 0.40) { discard; } }
+@fragment fn far_fs(i: FFar) { let c = f_far_color_at(i, dpdx(i.a.xy) / F_GRID, dpdy(i.a.xy) / F_GRID); if (c.a * f_mip_alpha(i.a.xy / F_GRID, 1024.0) < 0.40 || !f_stay(i.e, i.p.xy)) { discard; } }
 """
 const PLANT_BAKE: str = """
 @group(0) @binding(0) var<uniform> f_kind: FKind;
@@ -189,6 +197,12 @@ fn emit(view: u32, kind: u32, lod: u32, e: u32) { let b = (view * P.kinds + kind
     else if (big >= 1.0 || fw_hash(vec2f(f32(i), 3.0)) < big + 0.0625) { emit(0u, kind, 3u, i); }
   }
   let small = k.more.x < 3.0;
-  for (var j = 0u; j < 4u; j++) { if ((entry & (2u << (j + 24u))) == 0u || (small && j > 1u) || !shades(c, r, j)) { continue; } emit(j + 1u, kind, clamp(lod + 1u, min(j + 1u, 3u), 3u), i); }
+  // Casters are one level coarser than what is drawn, and fade with it: a crown that changes its caster at once flashes.
+  let fade = select(1.0, (1.0 - d / k.lod[min(lod, 2u)]) * 9.0, lod < 3u); let q = max(u32(saturate(fade) * 126.0), 1u);
+  for (var j = 0u; j < 4u; j++) {
+    if ((entry & (2u << (j + 24u))) == 0u || (small && j > 1u) || !shades(c, r, j)) { continue; }
+    let now = clamp(lod + 1u, min(j + 1u, 3u), 3u); let next = min(max(lod + 2u, now), 3u);
+    if (fade < 1.0 && next != now) { emit(j + 1u, kind, now, i | (q << 24u)); emit(j + 1u, kind, next, i | ((q + 128u) << 24u)); } else { emit(j + 1u, kind, now, i); }
+  }
 }
 """
