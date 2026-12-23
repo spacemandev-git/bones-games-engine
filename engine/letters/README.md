@@ -98,7 +98,7 @@ On one busy desktop processor, in the middle of 30 runs:
 
 A word that the `Shaper` knows takes 0.05 µs, a whole page of 2,000 letters 5 to 11 µs.
 
-In the browser a game grows by 210 KB (94 KB with gzip, 67 KB with brotli) when it uses `letters`, 26 KB of it Unicode's tables. A game that does not use it does not grow.
+In the browser a game grows by 218 KB (93 KB with gzip, 70 KB with brotli) when it uses `letters`, 26 KB of it Unicode's tables. A game that does not use it does not grow.
 
 ## Limits
 
