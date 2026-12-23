@@ -104,7 +104,7 @@ Lengths are metres on a person of 1.86.
 | `brow` | 0 to 3 | strength |
 | `lip` | 0 to 2.5 | fullness |
 | `lash` | 0 to 1.5 | length |
-| `anger` | -1 to 1.5 | brows drawn down, below 0 lifted; flat planes only |
+| `anger` | -2 to 1.5 | brows drawn down, below 0 lifted; flat planes only |
 | `smile` | -1 to 1.5 | corners of the mouth lifted; flat planes only |
 | `iris` | 0.4 to 1.8 | size, 1.4 for animals |
 | `age` | -1 to 1.2 | 0 smooth to 1 wrinkled; children below 0 |
