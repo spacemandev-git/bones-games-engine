@@ -78,14 +78,37 @@ while g.frame.take_labels(false) is .Some(shot) { save(shot) }
 
 `f.post.taa = true` moves the camera by part of a pixel every frame and adds each picture to the ones before it, moved to where every surface is now. Railings, cables, leaves, hair, highlights, dither and soft shadows stop flickering in motion.
 
-- **How**: 4x MSAA stays (WebGPU knows 1 and 4 samples only) with half a pixel of shift. The past is moved by the camera and depth, and by `Frame.was_map` where pushed models, joints, morphs, grass and trees moved by themselves; kept within the colours around the pixel; and dropped where a surface was hidden. Smoke, rain, sparks and glass have no depth: where they come or go, only the present frame counts. Motion blur, depth of field, bloom and your effects work on the result. `taa` takes the place of FXAA, reads the textures of a `Batch` finer, and `finish` sharpens what moving has softened.
-- **Smaller scenes**: the past has the size of the screen, so `post.scale` below 1, or `target_ms`, gets filled up instead of blurred, and a change of scale does not show as a jump. **That is the setting for weak machines**: 0.7 with `taa` costs less than today's picture. Drawing without MSAA at full size costs more than that (0.98 against 0.89 ms in `show_neon`, 0.72 against 0.58 in `foliage_demo`).
+- **How**: 4x MSAA stays (WebGPU knows 1 and 4 samples only) with half a pixel of shift. The past is moved by the camera and depth, and by `Frame.was_map` where pushed models, joints, morphs, grass and trees moved by themselves; kept within the colours around the pixel; and dropped where a surface was hidden. Smoke, rain, sparks and glass have no depth: where they come or go, only the present frame counts. Motion blur, depth of field, bloom and your effects work on the result. `taa` takes the place of FXAA, reads the textures of a `Batch` finer, and the last pass sharpens what moving has softened.
+- **Smaller scenes**: the past has the size of the screen, so `post.scale` below 1, or `target_ms`, gets filled up instead of blurred, and a change of scale does not show as a jump. **That is the setting for weak machines**: 0.7 with `taa` costs less than full size without. Drawing without MSAA at full size was tried and costs more than that (0.98 against 0.89 ms in `show_neon`, 1.84 against 1.50 in `show_ruins`, 0.72 against 0.58 in `foliage_demo`), and every package would need its pipelines twice.
 - **What to do**: `f.cut()` where the picture jumps to another place (jumps over 12 m or 37 degrees are noticed). `f.rebase` as always. A pipeline of your own whose surface moves by itself needs a `gfx.twin`; without one it is followed as if it stood still. A twin with `still: true` is left out.
 - **Films** that average subframes set `blur_from`; `taa` is then off by itself, as it is for labels. Switched off it costs nothing: no pass, no memory, the same bits.
 
-TABLES
+GPU milliseconds of a whole frame at 1920x1080 on an RTX 5090 under Linux, one frame at a time, the least of 2 x 110 frames in turn; two rounds differed by at most 0.04. Eleven other programs ran beside it (load 76 to 118 on 24 cores). Not measured on Apple GPUs nor in browsers, where only pictures and errors were checked.
 
-What is left: cloth, water and scrolling signs are followed as if they stood still, so their finest detail is softer in motion; ripples in puddles, too. The ground close under a fast camera is a little soft. The first frame in which something comes out from behind something else has MSAA alone. Leaves cut from a coarse picture keep their steps. Moving shadows lag by a frame or two where they are faint.
+| | today | `taa` | today, scale 0.7 | `taa`, scale 0.7 |
+|---|---|---|---|---|
+| `show_ruins` | 1.90 | 2.13 | 1.30 | 1.45 |
+| `start_third` | 1.27 | 1.45 | 0.94 | 1.06 |
+| `show_neon` | 1.09 | 1.17 | 0.82 | 0.88 |
+| `show_cast` | 1.00 | 1.11 | 0.77 | 0.88 |
+| `town_demo` | 0.88 | 0.97 | 0.70 | 0.78 |
+| `foliage_demo` | 0.70 | 0.91 | 0.44 | 0.59 |
+
+The pass itself takes 0.06; the rest is drawing what moves once more, most of all grass and trees. At 1080p it holds 60 bytes a pixel, 124 MB.
+
+The picture in a pan of about a pixel a frame, `start_third` walking; 0 to 255. *Shimmer* is the mean change from frame to frame after moving each frame along the motion, *jumps* the share of pixels that change by more than 12. *Sharpness* is how much of the fine detail of a picture drawn at twice the size is there. Rain and fire change by themselves and are in the numbers.
+
+| | shimmer | jumps, % | sharpness | the same at 0.7: shimmer | sharpness |
+|---|---|---|---|---|---|
+| `start_third` | 4.50 → 3.12 | 9.3 → 3.2 | 0.73 → 0.83 | 3.31 → 2.55 | 0.18 → 0.42 |
+| `foliage_demo` | 5.59 → 4.01 | 13.2 → 9.2 | 0.64 → 0.51 | 3.70 → 3.31 | 0.15 → 0.19 |
+| `show_neon` | 4.54 → 3.82 | 9.1 → 6.8 | 0.83 → 0.73 | 3.68 → 3.31 | 0.37 → 0.47 |
+| `show_jungle` | 4.15 → 2.45 | 8.3 → 2.6 | | 2.80 → 2.00 | |
+| `show_ruins` | 2.30 → 1.52 | 3.0 → 1.7 | 0.73 → 0.63 | 1.86 → 1.39 | 0.30 → 0.38 |
+| `town_demo` | 1.25 → 0.92 | 1.3 → 0.3 | 0.82 → 0.70 | 0.99 → 0.87 | 0.24 → 0.37 |
+| `show_cast` | 2.48 → 2.21 | 2.9 → 2.3 | 0.87 → 0.82 | 2.23 → 2.10 | 0.52 → 0.58 |
+
+What is left: a slow pan is a little softer than without it, and standing still a little sharper. Cloth, water and scrolling signs are followed as if they stood still, so their finest detail is softer in motion; ripples in puddles, too. What comes out from behind something else has MSAA alone in its first frame, and at a small scale a thin ragged rim for a few. Leaves cut from a coarse picture keep their steps, and single bright holes in moving trees get fewer but do not vanish. Only the textures of a `Batch` are read finer. A thin bar that covers one sample of a pixel still changes by up to a thirtieth of its contrast when nothing moves.
 
 ## Limits
 
