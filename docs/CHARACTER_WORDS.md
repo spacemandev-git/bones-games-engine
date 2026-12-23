@@ -1250,7 +1250,7 @@ A name marked with a look is built only in that look, or differs there.
 | `skirt` | any | Skirt to the knees |
 | `shoes` | any | Low shoes |
 | `tracksuit` | any | Track top and bottoms |
-| `tanktop` | any | Shirt without sleeves |
+| `tanktop` | real | Shirt without sleeves |
 | `leggings` | any | Tight trousers |
 | `shorts` | any | Shorts above the knee |
 | `trainers` | any | Laced running shoes |
@@ -1287,6 +1287,7 @@ A name marked with a look is built only in that look, or differs there.
 | `sword_belt` | facet | Broad belt with a buckle |
 | `tunic` | painted | Tunic to the thigh, without sleeves |
 | `dress` | painted | Dress to the knees, without sleeves |
+| `tanktop` | facet | Shirt without sleeves |
 | `tanktop` | painted | Shirt without sleeves, tucked in |
 | `bodice` | painted | Close top that leaves the waist free |
 | `sash` | painted | Cloth round the waist whose ends swing |
