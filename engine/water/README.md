@@ -20,6 +20,10 @@ w.draw_late(mut cmd)                  // first thing inside Frame.begin_late
 
 `Weather` is wind, fetch, swell, choppiness, foam and rain; `Weather.mix` moves between two, `Weather.beaufort(8.0)` makes one.
 `w.drops` holds spray (position, life, velocity, size) for your own particles; a simple spray is drawn already.
+
+**Tides.** The sea level may change while the game runs: set `w.sea.level`, then call `set_ground` again so that shores and breakers follow. That call costs by the size of its map, so
+give it a coarse one and only every few centimetres: 97 x 97 heights took 1.6 ms natively. The drawn ground can stay fine; `ground` here only tells the waves how deep it is.
+
 Demo: `SCENE=ocean|gale|beach|river|boat|under`, see `games/water_demo`.
 
 ## How far physics and picture differ
