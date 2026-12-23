@@ -14,7 +14,7 @@ counts ticks for you. For `needs { std.tasks.Tasks }`, `main` provides `std.task
 
 **Others:** [a guard that notices me](#a-guard-that-notices-me), [enemies that find their way round walls](#enemies-that-find-their-way-round-walls), [somebody to talk to](#somebody-to-talk-to), [two players over the net](#two-players-over-the-net), [a world on a server that a thousand players share](#a-world-on-a-server-that-a-thousand-players-share).
 
-**Screen, sound and story:** [a platform game in pixels](#a-platform-game-in-pixels), [a health bar](#a-health-bar), [a pause menu](#a-pause-menu), [save the game](#save-the-game), [music that follows the danger](#music-that-follows-the-danger), [footsteps that fit the ground](#footsteps-that-fit-the-ground), [a cutscene](#a-cutscene), [a line in any script, with a caret that never cuts a letter](#a-line-in-any-script-with-a-caret-that-never-cuts-a-letter), [a menu in several languages, from right to left too](#a-menu-in-several-languages-from-right-to-left-too).
+**Screen, sound and story:** [a platform game in pixels](#a-platform-game-in-pixels), [a 2D figure that walks and changes clothes](#a-2d-figure-that-walks-and-changes-clothes), [a health bar](#a-health-bar), [a pause menu](#a-pause-menu), [save the game](#save-the-game), [music that follows the danger](#music-that-follows-the-danger), [footsteps that fit the ground](#footsteps-that-fit-the-ground), [a cutscene](#a-cutscene), [a line in any script, with a caret that never cuts a letter](#a-line-in-any-script-with-a-caret-that-never-cuts-a-letter), [a menu in several languages, from right to left too](#a-menu-in-several-languages-from-right-to-left-too).
 
 ## A door that opens when I come near
 Packages: `geo` `gfx` `math` `rhi`
@@ -559,6 +559,37 @@ pub fn Cave.draw(mut c: Cave, mut paint: sprite.Painter, w: u32, h: u32, mut cmd
 }
 ```
 Change the map, a sign for each square of 16 pixels, and `sprite.Feel { jump: 70.0 }` for higher jumps. In a larger map, `c.eye.follow(c.me.x, c.me.y, 5.0, 1.0 / 60.0)` in every tick. Pictures from files, lights and enemies: `games/sprite_demo`. With menus and a goal: `tools/bones new NAME --kind tiles`.
+
+## A 2D figure that walks and changes clothes
+Packages: `puppet` `sprite`
+```blood
+const KEEPER: str = """
+figure keeper
+plan person tall=120 skin=#e9b18a
+hair tail colour=#3a2418
+tunic long colour=#7a3b2e trim=#e0b050
+boots colour=#4a3024
+skin guard
+armour colour=#a9b8cc
+cloak colour=#2c5a6c
+sword
+"""
+pub struct Keeper { pub kind: puppet.Puppet, pub me: puppet.Player }
+/// Once, with the `sheet` of the game's `sprite.Batch`.
+pub fn Keeper.new(mut sheet: sprite.Sheet) -> Keeper fails { puppet.Bad } {
+    let kind = puppet.figure(KEEPER)?
+    if !kind.pack(mut sheet) { fail puppet.Bad { why: "the sheet is full" } }
+    Keeper { me: puppet.Player.new(kind), kind }
+}
+/// Every tick. `move_x` goes from -1 to 1; the feet follow by themselves. `dress` puts the armour on or off.
+pub fn Keeper.tick(mut k: Keeper, move_x: f32, dress: bool) {
+    let _ = k.me.go(k.kind, 0.1)
+    if move_x != 0.0 { k.me.x += move_x * 1.5; k.me.left = move_x < 0.0 }
+    if dress { if k.me.wears(k.kind, "guard") { k.me.take_off(k.kind, "guard") } else { let _ = k.me.wear(k.kind, "guard") } }
+    k.me.tick(k.kind, 1.0 / 60.0)
+}
+```
+Change words and colours of the text; every line under `skin guard` is worn only with it. `tools/bones puppet show FILE` paints a sheet of it, `check` says what does not fit. In every picture, between `begin` and `draw` of the batch: `k.me.draw(k.kind, mut batch)`. A blow while it walks: `k.me.act(k.kind, "attack", ["chest"], 0.08)`. `k.me.point(k.kind, "hand")` is where the hand is. `puppet.recipe("fox")` gives the text of a ready figure (knight, fox, dragon, spider, imp, wolf). A stage with a crowd and a dragon: `games/puppet_demo`.
 
 ## A health bar
 Packages: `logic` `ui`

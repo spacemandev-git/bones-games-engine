@@ -1,0 +1,107 @@
+/// `PLACE=wood`: a sunlit clearing with a path, for pictures of characters out of doors.
+namespace cast_view
+
+struct Wood {
+    land: geo.Heights
+    forest: foliage.Forest
+    scatter: foliage.Scatter
+    turf: foliage.Turf
+    grass: foliage.Grass
+    haze: rhi.Pipeline
+    stone: u32
+    stones: Vec<math.Mat4>
+}
+/// Sunlight on haze: marches the shadow maps from the eye to the scene.
+const HAZE: str = """
+struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f };
+@vertex fn vs(@builtin(vertex_index) i: u32) -> O { let q = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); return O(vec4f(q * 2.0 - 1.0, 0.5, 1.0), vec2f(q.x, 1.0 - q.y)); }
+fn lit(w: vec3f) -> f32 {
+  let depth = dot(bones.eye.xyz - w, vec3f(bones.view[0][2], bones.view[1][2], bones.view[2][2])); var c = 3; for (var i = 2; i >= 0; i--) { if (depth < bones.cascade_far[i]) { c = i; } }
+  let p = bones.cascade_vp[c] * vec4f(w, 1); return textureSampleCompareLevel(bones_shadow_map, bones_shadow_cmp, p.xy * vec2f(0.5, -0.5) + 0.5, c, p.z);
+}
+@fragment fn fs(i: O) -> @location(0) vec4f {
+  let z = textureLoad(bones_scene_depth, vec2i(i.p.xy), 0).r; let end = bones_world_from_depth(i.uv, max(z, 1e-5)) - bones.eye.xyz; let far = min(length(end), bones.cascade_far.w * 0.95); let d = normalize(end);
+  let n = fract(52.9829189 * fract(dot(i.p.xy, vec2f(0.06711056, 0.00583715)))); var s = 0.0; for (var k = 0; k < 24; k++) { let t = (f32(k) + n) / 24.0; s += lit(bones.eye.xyz + d * far * t * t) * 2.0 * t; }
+  return vec4f(vec3f(1.0, 0.86, 0.60) * (s / 24.0 * far * 0.0052), 0.0);
+}
+"""
+fn share(species: u32, weight: f32) -> foliage.Share { foliage.Share { species, weight } }
+/// The path through the clearing at depth `z`.
+fn path_x(z: f32) -> f32 { (z * 0.09).sin() * 3.2 + (z * 0.031).sin() * 5.0 }
+fn Wood.new(f: gfx.Frame, mut b: gfx.Batch) -> Wood needs { rhi.Host, std.tasks.Tasks } {
+    let land = geo.Heights.from_fn(257, 1.0) { x, z =>
+        let far = std.f32.smoothstep(5.0, 40.0, std.f32.hypot(x, z))
+        (0.10 + 1.7 * far) * ((x * 0.11 + 0.7).sin() * (z * 0.09 + 0.3).cos() + 0.4 * (x * 0.27 - z * 0.21).sin()) + 2.6 * std.f32.smoothstep(8.0, 60.0, (x - path_x(z)).abs())
+    }
+    let recipes = [foliage.oak(), foliage.birch(), foliage.pine(), foliage.bush(), foliage.fern(), foliage.flowers()]
+    recipes[0].boughs.start = 0.42
+    recipes[1].boughs.start = 0.45
+    let trail: Vec<(f32, f32)> = []
+    for k in -15i32..16 { trail.push((path_x(k.to_f32() * 8.0), k.to_f32() * 8.0)) }
+    let plan = foliage.Planting { seed: 11, kinds: [r.kind() for r in recipes], rules: [
+        foliage.Rule { species: [share(0, 1.0), share(1, 0.8), share(2, 0.9)], spacing: 5.0, scale_min: 0.8, scale_max: 1.4, verge: 2.2, density: 0.85 }
+        foliage.Rule { species: [share(3, 1.0)], spacing: 2.2, density: 0.45, verge: 2.0, clear: 0.9, scale_min: 0.5, scale_max: 1.3, patch: 12.0, bare: 0.3 }
+        foliage.Rule { species: [share(4, 1.0)], spacing: 0.9, density: 0.7, verge: 0.9, clear: 0.5, scale_min: 0.5, scale_max: 1.1, patch: 9.0, bare: 0.35 }
+        foliage.Rule { species: [share(5, 1.0)], spacing: 1.1, density: 0.35, verge: 0.8, clear: 0.4, in_clearings: true, patch: 6.0, bare: 0.4 }
+    ], clearings: [foliage.Clearing { x: -1.0, z: 2.0, radius: 9.5 }, foliage.Clearing { x: 2.0, z: -14.0, radius: 7.0 }, foliage.Clearing { x: -11.0, z: 9.0, radius: 9.5 }], paths: [foliage.Path { points: trail, width: 1.1 }] }
+    let scatter = foliage.Scatter.new(move plan, land)
+    let forest = foliage.Forest.new(f, recipes, foliage.ForestDesc {})
+    forest.place(mut scatter)
+    let turf = foliage.Turf.new(f, land, foliage.TurfDesc {}) { x, z =>
+        let cover = scatter.cover_at(x, z)
+        let open = std.f32.smoothstep(0.75, 0.25, cover)
+        (open * 0.8, cover, std.f32.smoothstep(0.7, -0.5, scatter.plan.path_at(x, z)), open * 0.7)
+    }
+    let grass = foliage.Grass.new(f, turf, foliage.GrassDesc {})
+    let sh = rhi.shader("${gfx.PRELUDE}${HAZE}")
+    let haze = rhi.pipeline(rhi.PipelineDesc { vs: sh, fs: sh, layouts: [f.layout], depth_format: gfx.DEPTH, depth_write: false, depth_cmp: .Always, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend: .Additive }] })
+    // Boulders with broad planes, in the material of the painted characters.
+    let m = geo.sphere(1.0, 40)
+    for i in 0..m.vertex_count() {
+        let p = m.at(i)
+        let r: f32 = 1.0
+        for k in 0..14u32 {
+            let a = k.to_f32() * 2.3999632
+            let y = 1.0 - (k.to_f32() + 0.5) / 7.0
+            let s = (1.0 - y * y).max(0.0).sqrt()
+            let d = p.dot(math.Vec3.new(a.cos() * s, y, a.sin() * s))
+            if d > 0.0 { r = std.f32.min(r, (0.72 + 0.10 * (k.to_f32() * 1.7).sin()) / d) }
+        }
+        let q = p.scale(r)
+        m.pos[i * 3] = q.x
+        m.pos[i * 3 + 1] = q.y
+        m.pos[i * 3 + 2] = q.z
+    }
+    m.smooth_normals()
+    let stone = b.add_mesh(m, geo.Material { albedo: math.Vec3.new(0.20, 0.19, 0.155), rough: 0.9, paint: .Plain })
+    let stones: Vec<math.Mat4> = []
+    for s in [(-3.9f32, -3.9f32, 0.62f32, 0.4f32), (-4.7, -3.1, 0.34, 1.7), (4.3, -6.2, 0.95, 2.6), (5.4, -5.2, 0.45, 0.9), (3.4, -1.6, 0.28, 3.3), (-6.5, -8.0, 1.70, 5.0)] {
+        stones.push(anim.Xf { p: math.Vec3.new(s.0, land.height(s.0, s.1) + s.2 * 0.30, s.1), q: math.Quat.from_rotation_y(s.3) }.to_mat4().mul(math.Mat4.from_scale(math.Vec3.new(s.2, s.2 * 0.78, s.2))))
+    }
+    Wood { land, forest, scatter, turf, grass, haze, stone, stones }
+}
+fn Wood.air(_w: Wood) -> gfx.Environment {
+    gfx.Environment { sun_dir: math.Vec3.new(-0.62, 0.66, 0.42), sun_color: math.Vec3.new(7.4, 6.6, 5.2), sun_width: 0.7, zenith: math.Vec3.new(0.20, 0.34, 0.56), horizon: math.Vec3.new(0.56, 0.74, 0.70), ground: math.Vec3.new(0.12, 0.13, 0.06), fog_density: 0.0075, fog_falloff: 0.03, wind: math.Vec3.new(2.0, 0.0, 0.8), gust: 0.4, exposure: 1.0, shadow_distance: 60.0 }
+}
+/// Everything before the shadow passes; `on` presses the grass aside where somebody stands.
+fn Wood.prepare(mut w: Wood, f: gfx.Frame, mut c: rhi.Cmd, on: [math.Vec4]) needs { rhi.Host } {
+    w.forest.sync(mut w.scatter)
+    w.turf.upload(f)
+    w.grass.upload(f, w.land, on)
+    w.forest.compute(f, mut c)
+    w.grass.compute(f, w.turf, mut c)
+}
+fn Wood.cast(w: Wood, mut c: rhi.Cmd, k: u32) {
+    if k >= gfx.CASCADES { return }
+    w.forest.cast(mut c, k)
+    w.grass.cast(w.turf, mut c, k)
+}
+fn Wood.draw(w: Wood, mut c: rhi.Cmd) {
+    w.forest.draw(mut c)
+    w.grass.draw(w.turf, mut c)
+    w.turf.draw(mut c)
+}
+fn Wood.draw_late(w: Wood, mut c: rhi.Cmd) {
+    c.pipeline(w.haze)
+    c.draw(3, 1)
+}

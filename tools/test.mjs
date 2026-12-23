@@ -38,6 +38,8 @@ const users = n => [...pkgs.values()].filter(p => p.deps.includes(n)).map(p => p
 const node = (f, ...a) => ['node', '--test', '--test-force-exit', `tools/agent/test/${f}.test.mjs`, ...a]
 // Not every package under agent_demo: those two test the tools, which only these can break.
 const played = ['tools/agent', 'engine/agent', 'engine/app', 'engine/rhi', 'games/agent_demo']
+const guides = how => ['sh', '-c', `d=build/test/copy; rm -rf $d; mkdir -p $d; { git ls-files -coz --exclude-standard -- . ':!site' ':!*/assets/*'; printf '.blood/pkgs\\0'; } | tar cf - --null -T - | tar xf - -C $d &&
+    { [ ! -d engine/rhi/third_party ] || cp -cR engine/rhi/third_party $d/engine/rhi/ 2>/dev/null || cp -Rl engine/rhi/third_party $d/engine/rhi/; } && node $d/tools/test/docs.mjs ${how}; r=$?; rm -rf $d; exit $r`]
 const suites = {
   check: { run: ['tools/blood', 'check'], of: ['*'], guess: 6 },
   lint: { run: ['tools/blood', 'lint'], of: ['*'], guess: 8, judge: lint },
@@ -55,8 +57,7 @@ const suites = {
   workgroup: { run: ['node', 'tools/test/workgroup.mjs'], of: ['*'], guess: 1 },
   'web-host': { run: ['node', 'tools/test-web-host.mjs'], of: ['engine/rhi', 'tools/browser.mjs', 'tools/test-web-host.mjs'], guess: 13, card: true },
   // It makes games and takes them away again, so it works in a copy, out of sight of the other compilers.
-  docs: { run: ['sh', '-c', `d=build/test/copy; rm -rf $d; mkdir -p $d; { git ls-files -coz --exclude-standard -- . ':!site' ':!*/assets/*'; printf '.blood/pkgs\\0'; } | tar cf - --null -T - | tar xf - -C $d &&
-    { cp -cR engine/rhi/third_party $d/engine/rhi/ 2>/dev/null || cp -Rl engine/rhi/third_party $d/engine/rhi/; } && node $d/tools/test/docs.mjs; r=$?; rm -rf $d; exit $r`], of: ['*', 'docs/', 'skills/'], guess: 70 },
+  docs: { run: guides(''), of: ['*', 'docs/', 'skills/'], guess: 70, card: true, bare: guides('--no-draw') },
   tools: { run: node('tools', 'tools/agent/test/start.test.mjs'), of: ['*'], guess: 1 },
   mcp: { run: node('mcp'), of: [...played, 'games/starter', 'tools/bones', 'tools/browser.mjs', 'tools/build-web.sh'], guess: 45, card: true },
   world: { run: node('world'), of: ['tools/agent', 'start_world'], guess: 40 },
