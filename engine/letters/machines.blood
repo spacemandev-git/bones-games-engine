@@ -1,6 +1,300 @@
 namespace letters
-fn khmer_syllable(r: Run, i: u64) -> (u64, bool) { (i + 1, false) }
-fn myanmar_syllable(r: Run, i: u64) -> (u64, bool) { (i + 1, false) }
-fn khmer_wants(mut w: Vec<Want>, mut p: Plan) { }
-fn myanmar_wants(mut w: Vec<Want>, mut p: Plan) { }
-fn hangul_wants(mut w: Vec<Want>) { }
+
+// Thai, Lao, Hangul, Khmer and Myanmar.
+
+/// Sara am, one character that is a ring above and a vowel behind, is taken apart; the ring goes under the tone marks typed before it.
+fn Run.part_am(mut r: Run) {
+    let i = 0u64
+    while i < r.g.len() {
+        let c = r.g[i].c
+        if (c == 0xe33 || c == 0xeb3) && r.g.len() < r.most {
+            let ring = c + 0x1a
+            r.open(i, 1)
+            r.g[i].c = ring
+            r.g[i].kind = class_of(ring)
+            r.g[i + 1].c = c - 1
+            r.g[i + 1].kind = class_of(c - 1)
+            let k = i
+            while k > 0 && above_thai(r.g[k - 1].c) { k -= 1 }
+            if k < i { r.carry(i, k) }
+            if k > 0 { r.merge(k - 1, i + 2) } else { r.merge(k, i + 2) }
+            i += 1
+        }
+        i += 1
+    }
+}
+fn above_thai(c: u32) -> bool {
+    let t = c & ~0x80
+    c >= 0xe00 && c < 0xf00 && (t >= 0xe34 && t <= 0xe37 || t >= 0xe47 && t <= 0xe4e || t == 0xe31 || t == 0xe3b)
+}
+
+const M_LJMO: u32 = 2
+const M_VJMO: u32 = 4
+const M_TJMO: u32 = 8
+fn hangul_wants(mut w: Vec<Want>) {
+    w.push(Want { tag: tag("ljmo"), mask: M_LJMO })
+    w.push(Want { tag: tag("vjmo"), mask: M_VJMO })
+    w.push(Want { tag: tag("tjmo"), mask: M_TJMO })
+}
+fn first_jamo(c: u32) -> bool { c >= 0x1100 && c <= 0x115f || c >= 0xa960 && c <= 0xa97c }
+fn middle_jamo(c: u32) -> bool { c >= 0x1160 && c <= 0x11a7 || c >= 0xd7b0 && c <= 0xd7c6 }
+fn last_jamo(c: u32) -> bool { c >= 0x11a8 && c <= 0x11ff || c >= 0xd7cb && c <= 0xd7fb }
+/// Syllables become one character where the font has it, and jamo with their features where it does not.
+fn Run.hangul(mut r: Run, f: Face) {
+    let old = std.mem.take(mut r.g)
+    r.g = Vec.with_capacity(old.len() + 8)
+    // Where the syllable behind us began; a tone mark goes in front of it.
+    let (start, end) = (0u64, 0u64)
+    let i = 0u64
+    while i < old.len() {
+        let g = old[i]
+        let n1 = if i + 1 < old.len() { old[i + 1].c } else { 0 }
+        let n2 = if i + 2 < old.len() { old[i + 2].c } else { 0 }
+        let here = r.g.len()
+        if g.c == 0x302e || g.c == 0x302f {
+            if start < end && end == here {
+                r.g.push(g)
+                r.merge(start, end + 1)
+                if f.width(f.glyph(g.c)) != 0 { r.carry(end, start) }
+            } else {
+                if f.circle != 0 { if f.width(f.glyph(g.c)) != 0 { 
+                    r.g.push(g)
+                    r.g.push(G { c: 0x25cc, kind: class_of(0x25cc), cluster: g.cluster })
+                } else {
+                    r.g.push(G { c: 0x25cc, kind: class_of(0x25cc), cluster: g.cluster })
+                    r.g.push(g)
+                } } else { r.g.push(g) }
+            }
+            start = r.g.len()
+            end = start
+            i += 1
+            continue
+        }
+        if first_jamo(g.c) && middle_jamo(n1) {
+            let tail = last_jamo(n2)
+            let c = join_two(g.c, n1)
+            let whole = if tail && c != 0 { join_two(c, n2) } else { c }
+            let n: u64 = if tail { 3 } else { 2 }
+            if whole != 0 && f.glyph(whole) != 0 { r.g.push(G { c: whole, kind: class_of(whole), ..g }) } else {
+                r.g.push(G { mask: 1 | M_LJMO, ..g })
+                r.g.push(G { mask: 1 | M_VJMO, ..old[i + 1] })
+                if tail { r.g.push(G { mask: 1 | M_TJMO, ..old[i + 2] }) }
+            }
+            let low = g.cluster
+            for k in here..r.g.len() { r.g[k].cluster = low }
+            start = here
+            end = r.g.len()
+            i += n
+            continue
+        }
+        if g.c >= 0xac00 && g.c < 0xd7a4 {
+            let s = g.c - 0xac00
+            let open = s % 28 == 0
+            let joined = if open { join_two(g.c, n1) } else { 0 }
+            if joined != 0 && f.glyph(joined) != 0 {
+                r.g.push(G { c: joined, kind: class_of(joined), ..g })
+                start = here
+                end = here + 1
+                i += 2
+                continue
+            }
+            if f.glyph(g.c) == 0 || open && last_jamo(n1) {
+                let (l, v, t) = (0x1100 + s / 588, 0x1161 + s % 588 / 28, 0x11a7 + s % 28)
+                if f.glyph(l) != 0 && f.glyph(v) != 0 && (open || f.glyph(t) != 0) {
+                    r.g.push(G { c: l, kind: class_of(l), mask: 1 | M_LJMO, ..g })
+                    r.g.push(G { c: v, kind: class_of(v), mask: 1 | M_VJMO, ..g })
+                    if !open { r.g.push(G { c: t, kind: class_of(t), mask: 1 | M_TJMO, ..g }) }
+                    if open && last_jamo(n1) {
+                        r.g.push(G { mask: 1 | M_TJMO, ..old[i + 1] })
+                        i += 1
+                        r.g[r.g.len() - 1].cluster = g.cluster
+                    }
+                    start = here
+                    end = r.g.len()
+                    i += 1
+                    continue
+                }
+            }
+            r.g.push(g)
+            start = here
+            end = here + 1
+            i += 1
+            continue
+        }
+        r.g.push(g)
+        i += 1
+    }
+}
+
+fn khmer_wants(mut w: Vec<Want>, mut p: Plan) {
+    for t in ["locl", "ccmp"] { w.push(Want { tag: tag(t), syllable: true }) }
+    for (t, mask) in [("pref", M_PREF), ("blwf", M_BLWF), ("abvf", M_ABVF), ("pstf", M_PSTF), ("cfar", M_CFAR)] { w.push(Want { tag: tag(t), mask, zwj: false, zwnj: false, syllable: true, stage: 0 }) }
+    for t in ["pres", "abvs", "blws", "psts"] { w.push(Want { tag: tag(t), zwj: false, zwnj: false, stage: 1 }) }
+    p.stages = 2
+}
+/// Syllables of Khmer: a letter, a coeng with a letter for each one below, vowels left, below, above and right, signs.
+fn khmer_syllable(r: Run, i: u64) -> (u64, bool) {
+    let c = cat(r, i)
+    let base = c == K_C || c == K_RA || c == K_V
+    let start = base || c == K_PLACE || c == K_DOT
+    let k = if base { khmer_letter(r, i) } else if start { i + 1 } else { i }
+    if is(r, k, K_ROBAT) { k += 1 }
+    loop {
+        if !is(r, k, K_H) { break }
+        let n = khmer_letter(r, k + 1)
+        if n == k + 1 { break }
+        k = n
+    }
+    let below = k
+    k = if is(r, k, K_H) { k + 1 } else {
+        let x = extras(r, k)
+        x = extras(r, opt(r, x, K_VPRE))
+        x = extras(r, opt(r, x, K_VBLW))
+        let j = if joiner(r, x) { x + 1 } else { x }
+        if is(r, j, K_VABV) { x = j + 1 }
+        x = extras(r, x)
+        x = extras(r, opt(r, x, K_VPST))
+        if is(r, x, K_H) && is_khmer(cat(r, x + 1)) { x += 2 }
+        while is(r, x, K_YG) { x += 1 }
+        x
+    }
+    if start { return (std.num.max(k, i + 1), false) }
+    if k > i { (std.num.max(k, below), true) } else { (i + 1, false) }
+}
+fn is_khmer(c: u32) -> bool { c == K_C || c == K_RA || c == K_V }
+fn khmer_letter(r: Run, i: u64) -> u64 {
+    if !is_khmer(cat(r, i)) { return i }
+    let j = if joiner(r, i + 1) { i + 2 } else { i + 1 }
+    if is(r, j, K_ROBAT) { j + 1 } else { i + 1 }
+}
+fn extras(r: Run, i: u64) -> u64 {
+    let k = i
+    loop {
+        let j = k
+        while joiner(r, j) { j += 1 }
+        if !is(r, j, K_XG) { break }
+        k = j + 1
+    }
+    k
+}
+fn Run.khmer(mut r: Run) {
+    let a = 0u64
+    while a < r.g.len() {
+        let e = syllable_end(r, a)
+        for i in a + 1..e { r.g[i].mask |= M_BLWF | M_ABVF | M_PSTF }
+        let below = 0u32
+        for i in a + 1..e {
+            if r.g[i].cat == K_H && below <= 2 && i + 1 < e {
+                below += 1
+                if r.g[i + 1].cat == K_RA {
+                    // Coeng and Ro are drawn in front of the letter, and are written there.
+                    r.g[i].mask |= M_PREF
+                    r.g[i + 1].mask |= M_PREF
+                    r.merge(a, i + 2)
+                    r.carry(i, a)
+                    r.carry(i + 1, a + 1)
+                    for j in i + 2..e { r.g[j].mask |= M_CFAR }
+                    below = 2
+                }
+            } else if r.g[i].cat == K_VPRE {
+                r.merge(a, i + 1)
+                r.carry(i, a)
+            }
+        }
+        a = e
+    }
+}
+
+fn myanmar_wants(mut w: Vec<Want>, mut p: Plan) {
+    for t in ["locl", "ccmp"] { w.push(Want { tag: tag(t), syllable: true }) }
+    for (t, s) in [("rphf", 1u32), ("pref", 2), ("blwf", 3), ("pstf", 4)] { w.push(Want { tag: tag(t), zwj: false, syllable: true, stage: s }) }
+    for t in ["pres", "abvs", "blws", "psts"] { w.push(Want { tag: tag(t), zwj: false, stage: 5 }) }
+    p.stages = 6
+}
+fn kinzi(r: Run, i: u64) -> bool { is(r, i, K_RA) && is(r, i + 1, K_AS) && is(r, i + 2, K_H) }
+/// Syllables of Myanmar, after the clusters of Microsoft's description.
+fn myanmar_syllable(r: Run, i: u64) -> (u64, bool) {
+    let k = if kinzi(r, i) { i + 3 } else if is(r, i, K_CS) { i + 1 } else { i }
+    let c = cat(r, k)
+    let start = c == K_C || c == K_RA || c == K_V || c == K_PLACE || c == K_DOT
+    if start { k += 1 } else { k = i }
+    k = opt(r, k, K_VS)
+    loop {
+        if !is(r, k, K_H) || !is_khmer(cat(r, k + 1)) { break }
+        k = opt(r, k + 2, K_VS)
+    }
+    if is(r, k, K_H) { return (k + 1, !start) }
+    while is(r, k, K_AS) { k += 1 }
+    if is(r, k, K_MY) { k = opt(r, k + 1, K_AS) }
+    k = opt(r, k, K_MR)
+    if is(r, k, K_MW) {
+        k += 1
+        if is(r, k, K_MH) { k += 1 }
+        k = opt(r, k, K_AS)
+    } else if is(r, k, K_MH) { k = opt(r, k + 1, K_AS) }
+    while is(r, k, K_VPRE) { k += 1 }
+    k = opt(r, k, K_VS)
+    while is(r, k, K_VABV) { k += 1 }
+    while is(r, k, K_VBLW) { k += 1 }
+    while is(r, k, K_AN) { k += 1 }
+    if is(r, k, K_DB) { k = opt(r, k + 1, K_AS) }
+    while is(r, k, K_VPST) {
+        k = opt(r, k + 1, K_MH)
+        while is(r, k, K_AS) { k += 1 }
+        while is(r, k, K_VABV) { k += 1 }
+        while is(r, k, K_AN) { k += 1 }
+        if is(r, k, K_DB) { k = opt(r, k + 1, K_AS) }
+    }
+    while is(r, k, K_PT) {
+        k += 1
+        if is(r, k, K_AS) { k = opt(r, k + 1, K_AN) } else { k = opt(r, opt(r, opt(r, k, K_AN), K_DB), K_AS) }
+    }
+    while is(r, k, K_SM) { k += 1 }
+    if joiner(r, k) && (start || k > i) { k += 1 }
+    if start { (k, false) } else if k > i { (k, true) } else { (i + 1, false) }
+}
+fn Run.myanmar(mut r: Run) {
+    let a = 0u64
+    while a < r.g.len() {
+        let e = syllable_end(r, a)
+        let base = a
+        let limit = if kinzi(r, a) && a + 3 < e { a + 3 } else { a }
+        for i in limit..e {
+            if is_khmer(r.g[i].cat) || r.g[i].cat == K_PLACE || r.g[i].cat == K_DOT || r.g[i].cat == K_CS {
+                base = i
+                break
+            }
+        }
+        let place = AT_AFTER_MAIN
+        for i in a..e {
+            let c = r.g[i].cat
+            if i < base { r.g[i].pos = if limit > a && i < limit { AT_AFTER_MAIN } else { AT_HALF } } else if i == base { r.g[i].pos = AT_BASE } else if c == K_MR { r.g[i].pos = AT_HALF } else if c == K_VPRE { r.g[i].pos = AT_LEFT } else if c == K_VS { r.g[i].pos = r.g[i - 1].pos } else {
+                if place == AT_AFTER_MAIN && c == K_VBLW {
+                    place = AT_SUB
+                    r.g[i].pos = place
+                } else if place == AT_SUB && c == K_AN { r.g[i].pos = AT_BEFORE_SUB } else {
+                    if place == AT_SUB && c != K_VBLW { place = AT_AFTER_SUB }
+                    r.g[i].pos = place
+                }
+            }
+        }
+        let moved = false
+        for i in a + 1..e { moved = moved || r.g[i].pos < r.g[i - 1].pos }
+        if moved {
+            r.merge(a, e)
+            r.sort(a, e)
+            let l = a
+            while l < e && r.g[l].pos == AT_LEFT { l += 1 }
+            if l > a + 1 {
+                r.flip(a, l)
+                // A selector stays behind its vowel.
+                let i = a
+                for j in a..l { if r.g[j].cat == K_VPRE {
+                    r.flip(i, j + 1)
+                    i = j + 1
+                } }
+            }
+        }
+        a = e
+    }
+}
