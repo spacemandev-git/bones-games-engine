@@ -69,8 +69,47 @@ const cell = (w, i) => { const [v, l, m, t] = w.trim().split(':'); if (!VIEWS.in
 
 /// The tables of the language, as the engine has them.
 async function words(ctx) {
-  const r = await studio(ctx, null, { ASK: 'words' }, false), t = { word: [], key: [], ready: [], socket: [], move: [], character: [] }
+  const r = await studio(ctx, null, { ASK: 'words' }, false), t = { word: [], key: [], ready: [], socket: [], move: [], character: [], colour: [], creature: [] }
   for (const l of r.text.split('\n')) { const [k, ...f] = l.split('\t'); if (t[k]) t[k].push(f) } if (!t.word.length) throw new Refusal('the studio told no words', r.text.slice(-500)); return t
+}
+const TITLES = { person: 'The person', body: 'Bare body', hair: 'Hair', wear: 'Clothes', gear: 'Things to carry', facet: 'Made for flat planes', painted: 'Made for painted people', creature: 'Animals and robots' }
+/// docs/CHARACTER_WORDS.md: the tables as one page.
+function page(t) {
+  const cell = s => s.replaceAll('|', '\\|'), groups = Object.keys(TITLES), by = k => t.ready.filter(r => r[0] === k), list = (title, k, how) => `### ${title}\n\n${how}\n\n| name | look | what it is |\n| --- | --- | --- |\n${by(k).map(([, look, n, s]) => `| \`${n}\` | ${look || 'any'} | ${cell(s)} |`).join('\n')}\n`
+  const lost = t.word.find(w => !groups.includes(w[0])); if (lost) throw new Refusal(`no title for the group ${lost[0]} of ${lost[1]}`, 'add it to TITLES in tools/agent/character.mjs')
+  return `# The words of a character
+
+Everything a recipe can say. [CHARACTERS.md](CHARACTERS.md) shows how to use it. This page is written by \`node tools/character-words.mjs\` from the tables in \`engine/cast\`.
+
+Numbers show the lowest and highest value that is taken. *colour*: \`#a0522d\`, a plain word below, or a name from the line \`colours\`, each also with \`*0.7\`. *stuff*: skin, linen, wool, leather, steel, hair, horn.
+Lengths are metres on a person of 1.86.
+
+${groups.map(g => `## ${TITLES[g]}\n\n${t.word.filter(w => w[0] === g).map(([, p, first, says]) => `**\`${p}${first ? ` ${first.toUpperCase()}` : ''}\`** ${says}\n${t.key.some(k => k[0] === p) ? `\n| | | |\n| --- | --- | --- |\n${t.key.filter(k => k[0] === p).map(([, k, kind, s]) => `| \`${k}\` | ${cell(kind.replace('..', ' to ').replaceAll('|', ', '))} | ${cell(s ?? '')} |`).join('\n')}\n` : ''}`).join('\n')}`).join('\n')}
+## Names
+
+A name marked with a look is built only in that look, or differs there.
+
+${list('Haircuts', 'cut', '`hair NAME`')}
+${list('Beards', 'beard', '`beard NAME`')}
+${list('Garments', 'garment', '`wear NAME color=…`; what is made for one look has its colours and lengths from there')}
+${list('Things', 'gear', '`gear NAME at=SOCKET`')}
+${list('Poses', 'pose', '`pose NAME`')}
+### Sockets
+
+| name | where |
+| --- | --- |
+${t.socket.map(([n, s]) => `| \`${n}\` | ${cell(s)} |`).join('\n')}
+
+### Colours
+
+${t.colour.map(([n, c]) => `${n} \`${c}\``).join(', ')}.
+
+### Moves, characters, creatures
+
+Moves: ${t.move.map(m => `\`${m[0]}\``).join(', ')}.
+
+Ready characters: ${t.character.map(m => `\`${m[0]}\``).join(', ')}. Creatures: ${t.creature.map(m => `\`${m[0]}\``).join(', ')}.
+`
 }
 const SORTS = { cuts: 'cut', haircuts: 'cut', hair: 'cut', beards: 'beard', wardrobe: 'garment', clothes: 'garment', garments: 'garment', gear: 'gear', things: 'gear', poses: 'pose', moves: 'move', faces: 'face', moods: 'mood', sockets: 'socket', characters: 'character' }
 const SHAPES = ['oval', 'round', 'long', 'square', 'heart', 'broad'], MOODS = ['neutral', 'happy', 'sad', 'angry', 'proud', 'tired', 'scared', 'sneaky']
@@ -194,7 +233,7 @@ export const CHARACTER = {
     about: 'People and other figures from a few lines of text: new (a game with one character to change), sheet (one picture with front, side, back, portrait, hands, levels of detail and moves), film (frames of a move), check (budget, what comes through clothes, flicker, weights, levels), list (haircuts, wardrobe, gear, faces, moods, moves … with pictures), random (believable people), words (the whole language), text (the recipe of a ready one). WHAT is a game, a recipe file, the recipe itself, or a ready name such as ranger. A recipe is read when it is drawn: no build after an edit.',
     args: {
       do: { type: 'string', pos: 0, required: true, choices: ['new', 'sheet', 'film', 'check', 'list', 'random', 'words', 'text'], about: 'what to do' },
-      what: { type: 'string', pos: 1, about: 'new: a name; sheet, film, check: a game, a recipe file, a ready name or the recipe itself, several with commas; list: haircuts, beards, wardrobe, gear, poses, moods, faces, moves, sockets, characters; random: how many; words: one word' },
+      what: { type: 'string', pos: 1, about: 'new: a name; sheet, film, check: a game, a recipe file, a ready name or the recipe itself, several with commas; list: haircuts, beards, wardrobe, gear, poses, moods, faces, moves, sockets, characters; random: how many; words: one word, or all for the whole document' },
       look: { type: 'string', choices: LOOKS, about: 'facet (flat planes), painted (smooth and brushed) or real, for new, list and random' },
       say: { type: 'string', about: 'for new: the recipe to begin with, lines separated by ; or line ends' },
       view: { type: 'string', about: `for sheet: only these, with commas, larger: ${VIEWS.join(', ')}, each also with level, move and seconds as in three:0:run:1.2; for film: one` },
@@ -237,7 +276,8 @@ export const CHARACTER = {
           return { text: `${to ? `saved ${rel(to)}` : r.text.trim()}\n${rel(out)}\ntake one: write "look ${look}", "seed N${a.style ? ` style=${a.style}` : ''}" and the lines you want otherwise`, images: [out] }
         }
         case 'words': {
-          const t = await words(ctx), w = a.what?.trim(); if (w && !t.word.some(x => x[1] === w)) throw new Refusal(`there is no word "${w}"`, `words: ${t.word.map(x => x[1]).join(', ')}`)
+          const t = await words(ctx), w = a.what?.trim(); if (w === 'all') return { text: page(t) }
+          if (w && !t.word.some(x => x[1] === w)) throw new Refusal(`there is no word "${w}"`, `words: ${t.word.map(x => x[1]).join(', ')}`)
           let group = ''; return { text: t.word.filter(x => !w || x[1] === w).map(([g, p, first, says]) => `${g !== group && !w ? `\n[${group = g}]\n` : ''}${p}${first ? ` ${first.toUpperCase()}` : ''}: ${says}${w ? '\n' + t.key.filter(k => k[0] === p).map(([, k, kind, s]) => `  ${k}=${kind}${s ? `  ${s}` : ''}`).join('\n') : ` (${t.key.filter(k => k[0] === p && k[1] !== first).map(k => k[1]).join(' ')})`}`).join('\n').trim() }
         }
         default: {
