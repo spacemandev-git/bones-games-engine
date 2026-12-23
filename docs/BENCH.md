@@ -6,10 +6,10 @@ Bench lets players, scripted ones or a program of yours such as an agent with a 
 tools/bones bench run start_third
 ```
 You need a clone that is [set up](../README.md#quick-start), so that `tools/blood check` says ok; no graphics card and no window.
-That plays the task `mill` in 8 villages with five players that come with Bones, 4 games at once, and ends with this, on commit `ea52ee93`:
+That plays the task `mill` in 8 villages with five players that come with Bones, 4 games at once, and ends with this, on commit `f3b82fae`:
 ```
 start_third, task mill: Collect every coin in the village, then go to the windmill.
-180 s, clock paused, build 0ecaced33042bdf2, bench 3, Bones 0.1.0
+180 s, clock paused, build 27697cabb3e184e3, bench 3, Bones 0.1.0
 
      player    sees  runs  finished           time                        reward
 1-2  newcomer  near  8     1.00 ±0.00 (1, 1)  30.92 ±7.02 (22.87, 46.28)  11.00 ±0.00 (11, 11)

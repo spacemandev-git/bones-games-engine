@@ -36,13 +36,13 @@ out(bench.table(task, game, build, engine, scores).text())
 - **Limits.** Task: 16 KB, 200 lines, 1000 seeds, 4 hours. Run: 50 MB, 200 inputs in a tick. Answer of a program: 4096 bytes a line are read and 2000 letters taken, a longer one is refused and costs its turn; 1 MB without the end of a line, 100 lines beside an answer, 16 MB on stderr or no answer within its patience cost the round.
 
 ## Numbers (24 cores, Linux, beside a dozen other builds, load 50 to 100)
-Averages of 8 seeds, each another world, paused clock, on commit `ea52ee93`; `still` gets 0 everywhere:
+Averages of 8 seeds, each another world, paused clock, on commit `f3b82fae`; `still` gets 0 everywhere:
 
 | Task | newcomer (near) | goals | random | explore | |
 | --- | --- | --- | --- | --- | --- |
 | `start_third` mill, third person | 1.00 finished, 30.9 s | 0.50, 101.6 s | 0 | 0 | the program of the guide 1.00, 26.7 s |
 | `start_tiles` beacon, from above | 0.75 finished, 110.2 s | 0, 2.5 stars | 0, 1.5 stars | 0, 1.3 stars | solver 1.00, 12.5 s |
-| `start_click` hearth, mouse | 1.00 finished, 105.3 s | 0.25, 2.5 of 3 embers | 0, 0.50 embers | 0, 0.63 embers | |
+| `start_click` hearth, mouse | 1.00 finished, 111.9 s | 0.13, 2.5 of 3 embers | 0, 0.63 embers | 0, 0.63 embers | |
 
 | | |
 | --- | --- |
