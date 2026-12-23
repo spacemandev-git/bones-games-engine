@@ -126,6 +126,9 @@ all('.slide').forEach(s => {
   }, { rootMargin: '600px 0px' }); near.observe(box)
 }
 
+// Listings and small print are folded on a phone. Without this script they lie open.
+if (innerWidth <= 760) all('.fold').forEach(d => { d.open = false })
+
 // Strips that move: a short silent film over the still, loaded when it is nearly in view and playing only while it is.
 if (!matchMedia('(prefers-reduced-motion: reduce)').matches && !navigator.connection?.saveData) {
   const look = new IntersectionObserver(seen => seen.forEach(({ isIntersecting: on, target: i }) => {
