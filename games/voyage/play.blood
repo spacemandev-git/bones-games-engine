@@ -1,0 +1,190 @@
+namespace voyage
+
+// The simulation and everything that shows it. `Play.tick` is one 60 Hz step, `Play.draw` one picture between two of them.
+
+pub struct Play {
+    pub isles: Isles
+    pub story: Story
+    pub sim: Sim
+    pub scene: Scene
+    pub eye: Eye
+    crew: Crew
+    canvas: Rigging
+    pub fx: Effects
+    /// The ship at the last tick, to draw between two.
+    was: (math.Vec3, math.Quat)
+    /// Angle of the ship's wheel.
+    wheel: f32 = 0.0
+    /// A line of the ship's lamps turning: radians.
+    beam: f32 = 0.0
+    line: u32
+    pub cues: Vec<Cue> = []
+    /// Where the ship has been, on the chart.
+    pub trail: Vec<math.Vec2> = []
+    /// The camera at the last two ticks.
+    from: seq.View = seq.View {}
+    to: seq.View = seq.View {}
+}
+fn Play.new(vessel: u32, quality: u32) -> Play needs { rhi.Host, rhi.Plat, std.tasks.Tasks } fails { terrain.Bad } {
+    let isles = Isles.new()?
+    let scene = Scene.new(mut isles, quality)
+    let story = Story.new()
+    let wrong = story.problem()
+    if !wrong.is_empty() { app.log("voyage: $wrong") }
+    let sim = Sim.new(isles, vessel)
+    let line = scene.things.add_mesh(geo.box(v3(2.0, 1.0, 2.0)), geo.Material { albedo: v3(0.36, 0.28, 0.17), rough: 0.95 })
+    let crew = Crew.new(mut scene.things, isles)
+    let fx = Effects.new(scene.frame)
+    let canvas = Rigging.new(mut scene.drape, vessel, place_of(sim.v.pos, sim.v.rot))
+    let eye = Eye.new(sim.v, isles)
+    Play { was: (sim.v.pos, sim.v.rot), isles, story, sim, scene, eye, crew, canvas, fx, line }
+}
+fn place_of(p: math.Vec3, q: math.Quat) -> math.Mat4 { math.Mat4.from_rotation_translation(q, p) }
+/// A new voyage in the same world.
+pub fn Play.start(mut p: Play, vessel: u32) needs { rhi.Host } {
+    p.sim = Sim.new(p.isles, vessel)
+    p.outfit()
+}
+/// Goes on from a state that was saved or recorded.
+pub fn Play.resume(mut p: Play, move v: Voyage) needs { rhi.Host } {
+    p.sim = Sim.new(p.isles, v.vessel)
+    p.sim.v = v
+    p.sim.thaw()
+    p.sim.keep()
+    p.outfit()
+}
+fn Play.outfit(mut p: Play) needs { rhi.Host } {
+    p.scene.drape = cloth.Drape.new(p.scene.frame)
+    p.canvas = Rigging.new(mut p.scene.drape, p.sim.v.vessel, place_of(p.sim.v.pos, p.sim.v.rot))
+    p.trail = []
+    p.settle()
+}
+/// Puts everything that follows the simulation where it is now: after starting, loading and foundering.
+pub fn Play.settle(mut p: Play) {
+    p.was = (p.sim.v.pos, p.sim.v.rot)
+    p.eye.snap(p.sim.v)
+    // The sea must have the weather of the clock, which changes only every so often.
+    p.scene.water.set_weather(sea_weather(p.sim.v.clock))
+}
+/// One step, with whatever `actions` holds.
+pub fn Play.tick(mut p: Play, mut a: logic.Actions, look: seq.RigInput) needs { std.tasks.Tasks } {
+    p.was = (p.sim.v.pos, p.sim.v.rot)
+    if p.sim.v.sea_due() { p.scene.water.set_weather(sea_weather(p.sim.v.clock)) }
+    p.scene.water.tick(p.sim.v.tick.to_f64() / 60.0)
+    p.sim.tick(p.isles, p.story, p.scene.water.sea, mut a)
+    for c in p.sim.cues {
+        p.cues.push(c)
+        if c == .Again { p.settle() }
+    }
+    if p.sim.v.phase == .Sea && p.sim.v.tick % 240 == 0 { p.trail.push(on_chart(p.sim.v.pos)) }
+    let v = p.sim.v
+    p.wheel += (v.rudder * 4.6 - p.wheel) * 0.12
+    p.beam += 0.55 / 60.0
+    let wind = if v.moored() { wind_now(v.clock).scale(0.35) } else { wind_now(v.clock) }
+    let moor: Option<Dock> = if v.moored() && v.phase != .Over || v.stop == 4 && v.phase == .Over { .Some(p.isles.dock(v.port())) } else { .None }
+    p.canvas.tick(place_of(v.pos, v.rot), p.sim.boat.boom, wind, p.eye.view.eye, moor)
+    let f = v.forward()
+    let deep = p.scene.water.sea.height(v.pos.x, v.pos.z, v.tick.to_f64() / 60.0) - v.pos.y < 1.6
+    p.scene.water.hull(water.Wake { x: v.pos.x, z: v.pos.z, dir_x: f.x, dir_z: f.z, half_length: 5.9, half_beam: 1.75, speed: v.speed(), dry: deep })
+    p.fx.tick(p.sim, p.isles, p.scene.water.sea, p.eye.view.eye)
+    p.from = p.to
+    p.to = p.eye.tick(v, p.isles, p.scene.water.sea, look, p.sim.cues, 1.0 / 60.0)
+    if v.tick == 1 { p.from = p.to }
+}
+fn Play.rope(mut p: Play, a: math.Vec3, b: math.Vec3, r: f32) {
+    let d = b.sub(a)
+    p.scene.things.push(p.line, math.Mat4.from_scale_rotation_translation(v3(r, d.length(), r), math.Quat.from_rotation_arc(math.Vec3.Y, d.normalize_or_zero()), a.add(b).scale(0.5)))
+}
+/// Fills the batch: ship, cargo, people, lamps. `k` is how far the picture lies past the last tick but one.
+fn Play.show(mut p: Play, k: f32, cam: gfx.Camera, time: f64, mut lights: Vec<gfx.Light>) {
+    let v = p.sim.v.clone()
+    let ship = place_of(p.was.0.lerp(v.pos, k), p.was.1.slerp(v.rot, k))
+    let hull = ship.mul(math.Mat4.from_translation(v3(0.0, -BALLAST, 0.0)))
+    p.scene.things.clear()
+    p.scene.beams.clear()
+    p.scene.things.push(p.scene.model(if v.vessel == CUTTER { "cutter" } else { "launch" }), hull)
+    if v.vessel == CUTTER {
+        let boom = ship.mul(math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(-p.sim.boat.boom), v3(0.0, DECK, MAST_Z)))
+        p.scene.things.push(p.scene.model("boom"), boom)
+        p.rope(boom.transform_point3(v3(0.0, 2.28, 6.2)), ship.transform_point3(from_keel(0.55, 2.0, 5.9)), 0.013)
+        p.rope(boom.transform_point3(v3(0.0, 2.26, 5.6)), ship.transform_point3(from_keel(-0.55, 2.0, 5.9)), 0.013)
+        p.rope(ship.transform_point3(from_keel(p.canvas.clew, 2.75, -1.95)), ship.transform_point3(from_keel(if p.canvas.clew > 0.0 { 1.75 } else { -1.75 }, 1.86, 1.2)), 0.012)
+    }
+    p.scene.things.push(p.scene.model("wheel"), ship.mul(math.Mat4.from_rotation_translation(math.Quat.from_rotation_z(-p.wheel), WHEEL)))
+    for l in v.loads {
+        let name = if l.kind == CRATE { "crate" } else if l.kind == OIL { "barrel" } else { "chest" }
+        if l.state == .Aboard || l.state == .Adrift {
+            // What stands on deck moves with it between ticks.
+            let (at, q) = (p.sim.world.position(l.body), p.sim.world.rotation(l.body))
+            let m = place_of(at, q)
+            if l.state == .Aboard { m = ship.mul(place_of(v.pos, v.rot).try_inverse() ?? math.Mat4.IDENTITY).mul(m) }
+            p.scene.things.push(p.scene.model(name), m)
+        } else if l.state == .Lifting || l.state == .Landing {
+            let at = v.hoisted(p.isles, l)
+            let up = v3(0.0, load_height(l.kind) * 0.5, 0.0)
+            p.scene.things.push(p.scene.model(name), math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(l.hoist.value() * 1.6), at))
+            if l.kind != CHEST {
+                let d = p.isles.dock(v.port())
+                p.rope(at.add(up), d.tip.sub(d.side.scale(1.2)).add(d.out.scale(3.4)).add(v3(0.0, PIER + 5.3, 0.0)), 0.014)
+            }
+        } else if l.state == .Ashore || l.state == .Landed && l.kind != CHEST {
+            let port = if l.state == .Ashore { if l.slot == 7 { AMARA } else { HOME } } else if l.kind == CRATE { AMARA } else if l.slot == 6 { GULL } else { WIDOW }
+            // Barrels that were burnt are gone.
+            if l.kind == OIL && l.state == .Landed && v.lamps[(port / 2).to_u64()] > 0.6 { continue }
+            p.scene.things.push(p.scene.model(name), math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(l.slot.to_f32() * 0.9), ashore(p.isles.dock(port), l.slot).add(v3(0.0, load_height(l.kind) * 0.5, 0.0))))
+        }
+    }
+    p.crew.draw(mut p.scene.things, v, ship, p.wheel, time.to_f32(), cam.eye)
+
+    // Lamps. The ship's own hangs at the stern.
+    let dusk = ramp(7.0, 0.0, sun_height(v.clock))
+    let lamp = ship.transform_point3(from_keel(-1.28, 2.62, 5.75))
+    p.scene.things.push(p.scene.model("lantern"), ship.mul(math.Mat4.from_translation(from_keel(-1.28, 2.62, 5.75))))
+    let flicker = 1.0 + 0.10 * (time.to_f32() * 11.0).sin() * (time.to_f32() * 7.3).sin()
+    if dusk > 0.0 {
+        lights.push(gfx.Light { pos: lamp.add(v3(0.0, 0.1, 0.0)), color: v3(16.0, 8.6, 3.2).scale(dusk * flicker), range: 13.0 })
+        lights.push(gfx.Light { pos: ship.transform_point3(from_keel(0.0, 2.9, 1.0)), color: v3(5.0, 2.8, 1.2).scale(dusk), range: 9.0, shadow: false })
+        p.scene.beams.glow(lamp, 1.1, 0.35, v3(2.6, 1.4, 0.5).scale(dusk * flicker))
+    }
+    for t in 0..2u64 {
+        let on = v.lamps[t]
+        let at = lamp_at(p.isles, t).add(v3(0.0, 0.25, 0.0))
+        let turn = p.beam + t.to_f32() * 1.3
+        p.scene.things.push(p.scene.model("lens"), math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(-turn - std.f32.HALF_PI), at))
+        if on <= 0.02 { continue }
+        let dark = ramp(20.0, -4.0, sun_height(v.clock))
+        lights.push(gfx.Light { pos: at, color: v3(60.0, 38.0, 16.0).scale(on), range: 46.0, shadow: false })
+        let d = cam.eye.distance(at)
+        p.scene.beams.glow(at, 2.0 + d * 0.035, 2.4, v3(9.0, 6.0, 2.8).scale(on * mix(0.35, 1.0, dark)))
+        for s in [0.0f32, std.f32.PI] {
+            let dir = v3((turn + s).cos(), -0.012, (turn + s).sin())
+            p.scene.beams.beam(at.add(dir.scale(1.7)), at.add(dir.scale(330.0)), 0.9, 17.0, v3(1.5, 1.15, 0.70).scale(on * mix(0.12, 0.62, dark)))
+        }
+    }
+}
+/// The game's own camera, `k` of the way between the last two ticks.
+pub fn Play.camera(p: Play, k: f32) -> gfx.Camera { p.from.blend(p.to, k).camera() }
+/// Where a point is in the picture, 0 .. 1 from the top left; `None` behind the camera or outside.
+pub fn in_picture(cam: gfx.Camera, p: math.Vec3, w: u32, h: u32) -> Option<math.Vec2> {
+    let f = cam.target.sub(cam.eye).normalize_or_zero()
+    let r = f.cross(cam.up).normalize_or_zero()
+    let d = p.sub(cam.eye)
+    let z = d.dot(f)
+    if z < 1.0 { return .None }
+    let t = (cam.fov * 0.5).tan() * z
+    let (x, y) = (0.5 + d.dot(r) / (t * w.to_f32() / h.to_f32()) * 0.5, 0.5 - d.dot(r.cross(f)) / t * 0.5)
+    if x < 0.06 || x > 0.94 || y < 0.02 || y > 0.98 { .None } else { .Some(math.Vec2.new(x, y)) }
+}
+/// One picture. `k` 0..1 lies between the last two ticks.
+pub fn Play.draw(mut p: Play, w: u32, h: u32, k: f32, cam: gfx.Camera, mut c: rhi.Cmd) needs { rhi.Host, std.tasks.Tasks } {
+    let time = (p.sim.v.tick.to_f64() - 1.0 + k.to_f64()) / 60.0
+    let view = cam
+    view.near = 0.25
+    let lights: Vec<gfx.Light> = []
+    p.scene.set_sky(w, h, time, p.sim.v.clock, view.eye)
+    p.show(k, view, time, mut lights)
+    p.scene.lamplight(p.sim.v.clock, view.eye, mut lights)
+    p.fx.fx.lights(mut lights)
+    p.canvas.world.pose(k, view.eye)
+    p.scene.draw(mut p.fx.fx, p.canvas.world, k, mut p.isles.map, w, h, time, view, lights, mut c)
+}

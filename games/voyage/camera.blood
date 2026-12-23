@@ -1,0 +1,103 @@
+namespace voyage
+
+// The camera: a chase rig behind the ship, and short film shots when it lies in port and when a lamp is lit.
+
+const FILM: str = """
+sequence talk 40
+shot
+  0 "medium two shot of the keeper and the ship from the left, slightly high angle, slow dolly in"
+sequence lamp 9
+shot
+  0 "wide shot of the lighthouse, low angle, slow crane up"
+sequence home 60
+shot
+  0 "wide shot of the ship, slightly high angle, slow orbit right"
+"""
+const CHASE: u32 = 0
+const SHOT: u32 = 1
+pub struct Eye {
+    rig: seq.Rig
+    film: seq.Script = seq.Script {}
+    switch: seq.Switcher = seq.Switcher { seconds: 1.6 }
+    pub view: seq.View = seq.View {}
+    /// The running sequence, -1 for none, and seconds into it.
+    take: i64 = -1
+    at: f32 = 0.0
+    cast: Vec<seq.Subject> = []
+}
+fn ship_subject(v: Voyage) -> seq.Subject {
+    let f = v.forward()
+    seq.Subject { name: "ship", pos: v3(v.pos.x, 0.4, v.pos.z), yaw: (-f.x).atan2(-f.z), size: v3(3.8, 7.0, 12.0), vel: flat(v.vel) }
+}
+fn actors(v: Voyage, i: Isles) -> Vec<seq.Subject> {
+    let port = v.port().to_u64()
+    let d = i.docks[port]
+    let lamp = i.towers[if port == 1 { 0 } else { 1 }]
+    let toward = v.pos.sub(lamp)
+    [
+        ship_subject(v)
+        seq.Subject { name: "keeper", pos: keeper_at(d), yaw: (-d.out.x).atan2(-d.out.z), size: v3(0.6, 1.75, 0.5) }
+        seq.Subject { name: "lighthouse", pos: lamp, yaw: (-toward.x).atan2(-toward.z), size: v3(6.0, 23.0, 6.0) }
+    ]
+}
+pub fn Eye.new(v: Voyage, i: Isles) -> Eye needs { rhi.Plat } {
+    let desc = match seq.RigDesc.parse("chase distance 18 height 3.6 pitch -11 fov 52 turn 1.5 follow 0.10 follow_y 0.7 zoom_min 9 zoom_max 46 radius 0.8 lead 0.25 speed_fov 7 speed_distance 4 fast 11") {
+        .Ok(d) => d
+        .Err(e) => {
+            app.log("voyage: $e")
+            seq.RigDesc {}
+        }
+    }
+    let e = Eye { rig: seq.Rig.new(desc) }
+    match seq.Script.parse(FILM, actors(v, i)) {
+        .Ok(s) => { e.film = s }
+        .Err(why) => { app.log("voyage: $why") }
+    }
+    e.rig.face(ship_subject(v).yaw, -0.19)
+    e.switch.want_in(CHASE, 0, 0.0)
+    e
+}
+/// Turns behind the ship at once, after loading or starting again.
+pub fn Eye.snap(mut e: Eye, v: Voyage) {
+    e.rig = seq.Rig.new(e.rig.desc)
+    e.rig.face(ship_subject(v).yaw, -0.19)
+    e.switch = seq.Switcher { seconds: 1.6 }
+    e.switch.want_in(CHASE, 0, 0.0)
+    e.take = -1
+}
+fn Eye.play(mut e: Eye, name: str, v: Voyage, i: Isles) {
+    let k = e.film.find(name)
+    if k == e.take { return }
+    e.take = k
+    e.at = 0.0
+    e.cast = actors(v, i)
+    e.switch.want_in(SHOT, 5, 1.8)
+}
+fn Eye.cut(mut e: Eye) {
+    if e.take < 0 { return }
+    e.take = -1
+    e.switch.drop(SHOT)
+}
+pub fn Eye.tick(mut e: Eye, v: Voyage, i: Isles, sea: water.Sea, look: seq.RigInput, cues: [Cue], dt: f32) -> seq.View {
+    for c in cues { match c {
+        .Bump { hard } => { e.rig.shake.add((hard * 0.4).clamp(0.2, 0.8)) }
+        .Slam { hard } => { e.rig.shake.add((hard * 0.03).clamp(0.0, 0.25)) }
+        .Founder => { e.rig.shake.add(1.0) }
+        _ => {}
+    } }
+    if v.phase == .Over { e.play(if v.hull > 0.0 { "home" } else { "none" }, v, i) } else if v.phase == .Work && (v.stop == 1 || v.stop == 3) && v.lamps[(v.stop / 2).to_u64()] > 0.0 { e.play("lamp", v, i) } else if v.talk.open && v.since > 20 { e.play("talk", v, i) } else { e.cut() }
+    let ship = ship_subject(v)
+    let g = i.map.heights
+    let chase = e.rig.tick([ship], look, dt, { from, dir, max => g.ray(from, dir, max) })
+    let shot = chase
+    if e.take >= 0 {
+        e.at += dt
+        shot = e.film.at(e.take.to_u64(), e.at, e.cast, { x, z => std.f32.max(g.height(x, z), 0.0) }).view
+    }
+    let out = e.switch.tick([chase, shot], dt)
+    // Never under water or in a hill.
+    let low = std.f32.max(sea.height(out.eye.x, out.eye.z, v.tick.to_f64() / 60.0) + 1.1, g.height(out.eye.x, out.eye.z) + 1.4)
+    if out.eye.y < low { out.eye.y = low }
+    e.view = out
+    out
+}
