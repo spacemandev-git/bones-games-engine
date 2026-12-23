@@ -1,0 +1,194 @@
+namespace globe_demo
+
+/// A town at a place on the planet: its own ground, streets and traffic, in a frame of its own.
+struct Town {
+    frame: globe.Local
+    city: city.City
+    view: city.View
+    traffic: city.Traffic
+    hole: globe.Hole
+    ticks: u64 = 0
+    whole: bool = false
+}
+const TOWN: globe.Place = globe.Place { lat: 25.953, lon: 99.117 }
+/// Metres across the town's ground.
+const TOWN_SIZE: f32 = 4096.0
+
+/// The picture of the town and its fields: metres across, and of a pixel.
+const VIEW: f32 = 9600.0
+const PIXEL: f32 = 6.0
+
+/// Levels the land for the town and lays the town's picture over it, so that it is there long before its houses are.
+fn found_town(mut p: globe.Planet) -> city.City needs { std.tasks.Tasks } {
+    p.add_pad(globe.Pad { at: TOWN, length: 3600.0, width: 3600.0, blend: 2600.0, keep: 0.3 })
+    p.add_pad(globe.Pad { at: TOWN, length: 1500.0, width: 1700.0, blend: 600.0, keep: 1.0, lights: 0.95 })
+    let ground = town_ground(p, TOWN, 1025, true)
+    let c = city.generate(city.Recipe { pattern: .Organic, style: .European, seed: 7, radius: 1300.0, water: 1.5, tallest: 60.0 }, ground)
+    p.add_decal(globe.Decal { at: TOWN, width: VIEW.to_f64(), length: VIEW.to_f64(), image: from_above(c, p.patch(TOWN, 241, VIEW / 240.0)) })
+    c
+}
+/// The land around a town as its own ground: a sample every 4 m, with ploughed `fields` where the town ends.
+fn town_ground(p: globe.Planet, at: globe.Place, samples: u32, fields: bool) -> geo.Heights needs { std.tasks.Tasks } {
+    let g = p.patch(at, samples, 4.0)
+    // The rim dips under the globe's own ground, which begins a few metres further in.
+    let n = g.n.to_u64()
+    for i in 0..n * n { if i % n < 2 || i % n > n - 3 || i / n < 2 || i / n > n - 3 { g.h[i] -= 6.0 } }
+    if fields { for i in 0..n * n {
+        let (x, z) = (g.origin_x + (i % n).to_f32() * 4.0, g.origin_z + (i / n).to_f32() * 4.0)
+        if g.ground[i] == geo.GRASS.to_u8() && x * x + z * z > 1500.0 * 1500.0 {
+            let (k, a) = field_at(x, z)
+            if a > 0.0 && k.x > k.y { g.ground[i] = geo.DIRT.to_u8() }
+        }
+    } }
+    g
+}
+/// Random 0..1 for a field.
+@overflow(wrap) fn luck(x: i32, y: i32, k: u32) -> f32 {
+    let h = (x.to_u32() * 0x8DA6B343u32) ^ (y.to_u32() * 0xD8163841u32) ^ (k * 0xCB1AB31Fu32)
+    let g = (h ^ (h >> 15)) * 0x2C1B3C6Du32
+    ((g ^ (g >> 13)) & 0xFFFF).to_f32() / 65535.0
+}
+/// Fields on country ground: strips in blocks that each lie their own way, with hedges between; meadows near the town. Returns colour and cover.
+fn field_at(x: f32, z: f32) -> (math.Vec3, f32) {
+    let (bx, bz) = ((x + (z * 0.0021).sin() * 170.0) / 900.0, (z + (x * 0.0024).sin() * 190.0) / 900.0)
+    let (i, j) = (bx.floor().to_i32(), bz.floor().to_i32())
+    let turn = (luck(i, j, 1) - 0.5) * 1.3
+    let (s, c) = (turn.sin(), turn.cos())
+    let (u, v) = ((x * c + z * s) / (110.0 + 130.0 * luck(i, j, 2)), (z * c - x * s) / (240.0 + 220.0 * luck(i, j, 3)))
+    let (a, b) = (u.floor().to_i32() + i * 57, v.floor().to_i32() + j * 91)
+    let edge = std.f32.min(std.f32.min(u - u.floor(), 1.0 - u + u.floor()) * 170.0, std.f32.min(v - v.floor(), 1.0 - v + v.floor()) * 350.0)
+    let far = (x * x + z * z).sqrt() + (luck(a, b, 4) - 0.5) * 2200.0
+    if far > 3900.0 { return (v3(0.0, 0.0, 0.0), 0.0) }
+    let kinds = [v3(0.085, 0.112, 0.036), v3(0.060, 0.095, 0.028), v3(0.205, 0.168, 0.078), v3(0.125, 0.096, 0.062), v3(0.105, 0.125, 0.044), v3(0.150, 0.150, 0.055)]
+    let k = kinds[(luck(a, b, 5) * 5.99).to_u64()].scale(0.85 + 0.3 * luck(a, b, 6))
+    // Around the town's own ground the land has its two colours, so that no square shows.
+    if far + (luck(a, b, 7) - 0.5) * 900.0 < 3000.0 { return (if k.x > k.y { v3(0.175, 0.145, 0.094) } else { v3(0.100, 0.124, 0.038).scale(0.95 + 0.1 * luck(a, b, 6)) }, 0.95) }
+    (if edge < 5.0 { v3(0.032, 0.052, 0.019) } else { k }, 0.85)
+}
+/// The town as a picture from straight above, sRGB. `around` is the height of the land it shows.
+fn from_above(c: city.City, around: geo.Heights) -> geo.Image {
+    let n = (VIEW / PIXEL).to_u64()
+    let px: Vec<u8> = Vec.filled(n * n * 4, 0u8)
+    for i in 0..n * n {
+        let (x, z) = ((i % n).to_f32() * PIXEL - VIEW * 0.5, (i / n).to_f32() * PIXEL - VIEW * 0.5)
+        let out = std.f32.max(x.abs(), z.abs())
+        // The beach and the sea floor stay the planet's own.
+        let dry = std.f32.smoothstep(3.0, 7.0, around.height(x, z))
+        if out < TOWN_SIZE * 0.5 && x * x + z * z < 1500.0 * 1500.0 { paint(mut px, i, v3(0.100, 0.124, 0.038), dry) } else {
+            let (k, a) = field_at(x, z)
+            paint(mut px, i, k, a * dry)
+        }
+    }
+    for a in c.areas { fill(mut px, n, a.ring, match a.kind { .Park => v3(0.055, 0.095, 0.025), .Forest => v3(0.025, 0.045, 0.014), .Plaza => v3(0.30, 0.28, 0.25), .Parking => v3(0.10, 0.10, 0.10), .Sand => v3(0.42, 0.35, 0.24), .Water => v3(0.01, 0.04, 0.05), _ => v3(0.10, 0.13, 0.04) }) }
+    for t in c.trees { stamp(mut px, n, t.pos.x, t.pos.z, 3.0, v3(0.028, 0.050, 0.016)) }
+    for r in c.roads { for i in 0..r.pts.len() - 1 {
+        let (a, b) = (r.pts[i], r.pts[i + 1])
+        let steps = (a.distance(b) / 3.0).ceil().to_u32()
+        for k in 0..steps {
+            let q = a.lerp(b, k.to_f32() / steps.to_f32())
+            stamp(mut px, n, q.x, q.y, r.half + 1.5, v3(0.115, 0.112, 0.110))
+        }
+    } }
+    let roofs = [v3(0.26, 0.095, 0.055), v3(0.20, 0.075, 0.05), v3(0.19, 0.17, 0.15), v3(0.30, 0.12, 0.07), v3(0.13, 0.13, 0.14)]
+    for s in c.sites { fill(mut px, n, s.ring, if s.height > 24.0 { v3(0.27, 0.27, 0.27) } else { roofs[(s.seed % 5).to_u64()] }) }
+    geo.Image { w: n.to_u32(), h: n.to_u32(), pixels: px }
+}
+fn paint(mut px: Vec<u8>, i: u64, c: math.Vec3, a: f32) { for (k, f) in [(0u64, std.f32.pow(c.x, 0.4545)), (1u64, std.f32.pow(c.y, 0.4545)), (2u64, std.f32.pow(c.z, 0.4545)), (3u64, a)] { px[i * 4 + k] = (f.clamp(0.0, 1.0) * 255.0).to_u8() } }
+fn stamp(mut px: Vec<u8>, n: u64, x: f32, z: f32, r: f32, c: math.Vec3) {
+    let (cx, cz) = ((x + VIEW * 0.5) / PIXEL, (z + VIEW * 0.5) / PIXEL)
+    let k = r / PIXEL
+    for j in std.f32.max(cz - k + 0.5, 0.0).to_u64()..std.num.min((cz + k + 0.5).to_u64() + 1, n) { for i in std.f32.max(cx - k + 0.5, 0.0).to_u64()..std.num.min((cx + k + 0.5).to_u64() + 1, n) {
+        let (dx, dz) = (i.to_f32() - cx, j.to_f32() - cz)
+        if dx * dx + dz * dz <= k * k + 0.3 { paint(mut px, j * n + i, c, 1.0) }
+    } }
+}
+/// Fills a ring by its even and odd crossings, row by row.
+fn fill(mut px: Vec<u8>, n: u64, ring: Vec<math.Vec2>, c: math.Vec3) {
+    let (lo, hi) = (1.0e9f32, -1.0e9f32)
+    for p in ring {
+        lo = std.f32.min(lo, p.y)
+        hi = std.f32.max(hi, p.y)
+    }
+    for j in std.f32.max((lo + VIEW * 0.5) / PIXEL, 0.0).to_u64()..std.num.min((std.f32.max(hi + VIEW * 0.5, 0.0) / PIXEL).to_u64() + 1, n) {
+        let z = j.to_f32() * PIXEL - VIEW * 0.5
+        let at: Vec<f32> = []
+        for i in 0..ring.len() {
+            let (a, b) = (ring[i], ring[(i + 1) % ring.len()])
+            if (a.y > z) != (b.y > z) { at.push(a.x + (z - a.y) / (b.y - a.y) * (b.x - a.x)) }
+        }
+        at.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+        let k: u64 = 0
+        while k + 1 < at.len() {
+            for i in std.f32.max((at[k] + VIEW * 0.5) / PIXEL + 0.5, 0.0).to_u64()..std.num.min((std.f32.max(at[k + 1] + VIEW * 0.5, 0.0) / PIXEL + 0.5).to_u64(), n) { paint(mut px, j * n + i, c, 1.0) }
+            k += 2
+        }
+    }
+}
+fn Town.new(f: gfx.Frame, p: globe.Planet, at: globe.Place, move c: city.City) -> Town needs { rhi.Host } {
+    let traffic = city.Traffic.new(c, city.TrafficDesc { cars: 1500, people: 2500 })
+    for _i in 0..600 { traffic.tick(c) }
+    let view = city.View.new(f, c, city.ViewDesc { near: 200.0, middle: 800.0, far: 26000.0, budget: 3 })
+    let (g, wide) = (c.ground.height(0.0, 0.0), (c.ground.n - 1).to_f32() * c.ground.cell - 24.0)
+    Town { frame: globe.Local.at(p.desc.shape, globe.Place { height: 0.0, ..at }), view, traffic, hole: globe.Hole { at: v3(0.0, g, 0.0), length: wide, width: wide }, city: c }
+}
+
+/// Sixty steps of traffic a second, four at most, and the houses around the eye; all of them after a jump.
+/// True once the whole town is loaded: until then the globe's picture of it stays.
+fn Town.update(mut t: Town, f: gfx.Frame, time: f64, eye: math.Vec3, night: f32, jump: bool) -> bool needs { rhi.Host } {
+    if jump { t.view.load_all(t.city, eye) }
+    let due = (time * 60.0).to_u64()
+    for _k in 0..4 { if t.ticks < due {
+        t.traffic.tick(t.city)
+        t.ticks += 1
+    } }
+    t.ticks = due
+    t.view.update(f, t.city, t.traffic, night, 0.0, [])
+    t.whole = t.whole || t.view.whole()
+    t.whole
+}
+
+/// The runway outside the town, and what is drawn of it.
+struct Field { field: globe.Airfield, parts: Vec<u32>, lamps: Vec<(math.Vec3, u32)> }
+fn runway_of(p: globe.Planet) -> globe.Runway { globe.Runway { at: p.desc.shape.away(TOWN, 112.0, 6400.0), bearing: 58.0 } }
+fn Field.new(mut b: gfx.Batch, move a: globe.Airfield) -> Field needs { rhi.Host } {
+    let parts: Vec<u32> = [
+        b.add_mesh(a.asphalt, geo.Material { albedo: v3(0.050, 0.050, 0.052), rough: 0.9 }), b.add_mesh(a.concrete, geo.Material { albedo: v3(0.24, 0.235, 0.22), rough: 0.9 })
+        b.add_mesh(a.white, geo.Material { albedo: v3(0.72, 0.72, 0.70), rough: 0.7 }), b.add_mesh(a.yellow, geo.Material { albedo: v3(0.70, 0.45, 0.05), rough: 0.7 })
+    ]
+    let lamps: Vec<(math.Vec3, u32)> = []
+    for (_, color) in a.lamps { if !lamps.any({ l => l.0 == color }) { lamps.push((color, b.add_mesh(geo.sphere(0.5, 8), geo.Material { albedo: v3(0.0, 0.0, 0.0), emissive: color.scale(9.0) }))) } }
+    Field { field: a, parts, lamps }
+}
+/// Everything of the runway as seen from the world's present frame. Lamps never get smaller than a pixel or so.
+fn Field.push(f: Field, mut b: gfx.Batch, world: globe.Local, eye: math.Vec3, night: f32) {
+    let s = f.field.frame.shift(world)
+    for m in f.parts { b.push(m, s.mat()) }
+    for (at, color) in f.field.lamps {
+        let p = s.point(at)
+        let far = p.distance(eye)
+        if far > 9000.0 { continue }
+        let size = std.f32.max(0.3, far * (0.0005 + 0.0010 * night))
+        for (c, m) in f.lamps { if c == color { b.push(m, math.Mat4.from_translation(p).mul(math.Mat4.from_scale(v3(size, size, size)))) } }
+    }
+}
+/// The holes that the pavement fills, in the world's frame.
+fn Field.holes(f: Field, world: globe.Local) -> Vec<globe.Hole> {
+    let s = f.field.frame.shift(world)
+    [globe.Hole { at: s.point(h.at), along: s.dir(h.along), ..h } for h in f.field.holes]
+}
+/// A straight street near the middle to come down on: a point on its pavement, and the way it runs.
+fn Town.street(t: Town) -> (math.Vec3, math.Vec2) {
+    let (best, at, dir) = (-1.0e9f32, v3(0.0, 0.0, 0.0), math.Vec2.new(0.0, 1.0))
+    for r in t.city.roads {
+        if r.way.level != 0 || r.half < 3.0 || r.length() < 90.0 { continue }
+        let (a, m, b) = (r.at(8.0), r.at(r.length() * 0.5), r.at(r.length() - 8.0))
+        let score: f32 = a.dir.dot(b.dir) * 260.0 - m.p.length() * 0.25 + std.f32.min(r.length(), 260.0) * 0.4 + r.half * 8.0
+        for s in t.city.sites { if s.centre.distance(m.p) < 60.0 { score += std.f32.min(s.height, 25.0) * 0.3 } }
+        if score > best {
+            best = score
+            at = v3(a.p.x - a.dir.y * (r.half - 1.0), a.y, a.p.y + a.dir.x * (r.half - 1.0))
+            dir = a.dir
+        }
+    }
+    (at, dir)
+}
