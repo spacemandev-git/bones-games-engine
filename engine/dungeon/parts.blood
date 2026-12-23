@@ -1,0 +1,169 @@
+namespace dungeon
+
+/// A piece of furniture, a frame or the leaf of a door. It stands on y 0; what goes against a wall has the wall at z 0 and looks to +Z.
+/// A leaf hangs on x 0 and is closed towards -X.
+pub struct Part {
+    pub name: str
+    pub meshes: Vec<geo.Mesh> = []
+    /// What it takes up, for physics and for furnishing; nothing when `half` is zero.
+    pub centre: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub half: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Of light it gives, zero for none, and where.
+    pub light: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub flame: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub flicker: bool = false
+}
+/// With the surfaces of a style, and only the pictures it needs.
+fn Part.model(p: Part, all: [geo.Material], pictures: [geo.Image]) -> geo.Model {
+    let out = geo.Model { name: p.name.clone() }
+    for g in p.meshes {
+        let m = g.clone()
+        let k = all[g.material.to_u64()]
+        let at = [k.albedo_tex, k.normal_tex, k.orm_tex, k.emissive_tex]
+        for i in 0..4u64 { if at[i] >= 0 {
+            out.textures.push(pictures[at[i].to_u64()].clone())
+            at[i] = (out.textures.len() - 1).to_i32()
+        } }
+        m.material = out.materials.len().to_u32()
+        out.materials.push(geo.Material { albedo_tex: at[0], normal_tex: at[1], orm_tex: at[2], emissive_tex: at[3], casts: k.casts && p.name != "lamp", ..k })
+        out.meshes.push(m)
+    }
+    out
+}
+
+/// Where parts are made. `at` moves and turns what comes next.
+struct Bench { m: Vec<geo.Mesh>, at: math.Mat4 }
+fn Bench.new() -> Bench { Bench { m: [geo.Mesh { material: k } for k in 0..KINDS], at: math.Mat4.IDENTITY } }
+fn Bench.part(mut b: Bench, name: str, lo: math.Vec3, hi: math.Vec3) -> Part {
+    let out: Vec<geo.Mesh> = []
+    for g in b.m { if g.idx.len() > 0 { out.push(g.clone()) } }
+    b.m = [geo.Mesh { material: k } for k in 0..KINDS]
+    b.at = math.Mat4.IDENTITY
+    Part { name: name.clone(), meshes: out, centre: lo.add(hi).scale(0.5), half: hi.sub(lo).scale(0.5) }
+}
+fn Bench.move_to(mut b: Bench, x: f32, y: f32, z: f32) { b.at = math.Mat4.from_translation(v3(x, y, z)) }
+fn Bench.turn(mut b: Bench, m: math.Mat4) { b.at = b.at.mul(m) }
+/// A corner in the space of the bench. `glow` counts in `SHINE` where `k` is `GLOW`. Near the floor things are darker.
+fn Bench.put(mut b: Bench, k: u32, p: math.Vec3, n: math.Vec3, c: math.Vec3, uv: (f32, f32)) -> u32 {
+    let (q, w) = (b.at.transform_point3(p), b.at.transform_vector3(n).normalize_or_zero())
+    let (u, v) = if k == GLOW { shine_at(c.x.to_u32()) } else { uv }
+    let shade = if k == GLOW { math.Vec3.ZERO } else { c.scale(0.55 + 0.45 * (q.y / 0.35).clamp(0.0, 1.0).sqrt()) }
+    let i = b.m[k.to_u64()].add(q, w, u, v)
+    for f in [shade.x, shade.y, shade.z, 1.0] { b.m[k.to_u64()].color.push(f) }
+    i
+}
+/// Wood runs along its longest side, the picture's boards run along u.
+fn Bench.face(mut b: Bench, k: u32, q: [math.Vec3; 4], c: math.Vec3) {
+    let n = q[2].sub(q[0]).cross(q[3].sub(q[1])).normalize_or_zero()
+    let (e, f) = (q[1].sub(q[0]), q[3].sub(q[0]))
+    let (a, h) = (e.length(), f.length())
+    let turned = k == WOOD && h > a
+    let (s, t) = (q[0].x * 0.37 + q[0].y * 0.11, q[0].z * 0.53 + q[0].y * 0.29)
+    let ids: Vec<u32> = []
+    for i in 0..4u32 {
+        let (x, y) = (if i == 1 || i == 2 { a * 0.5 } else { 0.0 }, if i > 1 { h * 0.5 } else { 0.0 })
+        ids.push(b.put(k, q[i.to_u64()], n, c, if turned { (s + y, t + x) } else { (s + x, t - y) }))
+    }
+    b.m[k.to_u64()].tri(ids[0], ids[1], ids[2])
+    b.m[k.to_u64()].tri(ids[0], ids[2], ids[3])
+}
+/// A box between two corners, its edges taken off by `e`.
+fn Bench.box(mut b: Bench, k: u32, lo: math.Vec3, hi: math.Vec3, e: f32, c: math.Vec3) {
+    let (o, h) = (lo.add(hi).scale(0.5), hi.sub(lo).scale(0.5))
+    let r = e.min(h.x * 0.49).min(h.y * 0.49).min(h.z * 0.49)
+    let axes = [v3(1.0, 0.0, 0.0), v3(0.0, 1.0, 0.0), v3(0.0, 0.0, 1.0)]
+    let size = [h.x, h.y, h.z]
+    for i in 0..3u64 {
+        let (j, l) = ((i + 1) % 3, (i + 2) % 3)
+        for s in [-1.0f32, 1.0f32] {
+            let n = axes[i].scale(s)
+            let (u, w) = (axes[j].scale(s), axes[l])
+            // u, w and n are right-handed.
+            let (du, dw) = (u.scale(size[j] - r), w.scale(size[l] - r))
+            let m = o.add(n.scale(size[i]))
+            b.face(k, [m.sub(du).sub(dw), m.add(du).sub(dw), m.add(du).add(dw), m.sub(du).add(dw)], c)
+            if r < 0.0005 { continue }
+            // The edge towards +u, which each pair of sides shares once.
+            for t in [-1.0f32, 1.0f32] {
+                let g = axes[j].scale(t)
+                let y = w.scale(s * t)
+                let (p0, p1) = (o.add(n.scale(size[i])).add(g.scale(size[j] - r)), o.add(n.scale(size[i] - r)).add(g.scale(size[j])))
+                let z = y.scale(size[l] - r)
+                b.face(k, [p1.sub(z), p1.add(z), p0.add(z), p0.sub(z)], c.scale(1.18))
+            }
+        }
+    }
+    if r < 0.0005 { return }
+    for x in [-1.0f32, 1.0f32] { for y in [-1.0f32, 1.0f32] { for z in [-1.0f32, 1.0f32] {
+        let q = o.add(v3(x * h.x, y * h.y, z * h.z))
+        let (p0, p1, p2) = (q.sub(v3(0.0, y * r, z * r)), q.sub(v3(x * r, 0.0, z * r)), q.sub(v3(x * r, y * r, 0.0)))
+        let n = v3(x, y, z).normalize_or_zero()
+        let (i0, i1, i2) = (b.put(k, p0, n, c, (0.0, 0.0)), b.put(k, p1, n, c, (0.01, 0.0)), b.put(k, p2, n, c, (0.0, 0.01)))
+        if x * y * z > 0.0 { b.m[k.to_u64()].tri(i0, i1, i2) } else { b.m[k.to_u64()].tri(i0, i2, i1) }
+    } } }
+}
+/// Turned about +Y: radius and height from the bottom up. A corner sharper than half a right angle stays sharp.
+fn Bench.lathe(mut b: Bench, k: u32, line: [(f32, f32)], sides: u32, c: math.Vec3) {
+    for i in 0..line.len() - 1 {
+        let (p, q) = (line[i], line[i + 1])
+        let own = slope(p, q)
+        let low = if i > 0 && own.dot(slope(line[i - 1], p)) > 0.6 { own.add(slope(line[i - 1], p)).normalize_or_zero() } else { own }
+        let high = if i + 2 < line.len() && own.dot(slope(q, line[i + 2])) > 0.6 { own.add(slope(q, line[i + 2])).normalize_or_zero() } else { own }
+        let ids: Vec<u32> = []
+        for s in 0..=sides {
+            let a = s.to_f32() / sides.to_f32() * std.f32.TAU
+            let (x, z) = (a.sin(), a.cos())
+            let u = s.to_f32() / sides.to_f32() * p.0.max(q.0) * 3.0
+            ids.push(b.put(k, v3(x * p.0, p.1, z * p.0), v3(x * low.x, low.y, z * low.x), c, (u, -(p.1) * 0.5)))
+            ids.push(b.put(k, v3(x * q.0, q.1, z * q.0), v3(x * high.x, high.y, z * high.x), c, (u, -(q.1) * 0.5)))
+        }
+        for s in 0..sides.to_u64() {
+            let (a, d) = (ids[s * 2], ids[s * 2 + 2])
+            if p.0 > 0.0001 { b.m[k.to_u64()].tri(a, d, d + 1) }
+            if q.0 > 0.0001 { b.m[k.to_u64()].tri(a, d + 1, a + 1) }
+        }
+    }
+}
+/// Outward normal of a line of a turned thing: x across, y up.
+priv fn slope(a: (f32, f32), b: (f32, f32)) -> math.Vec2 { v2(b.1 - a.1, a.0 - b.0).normalize_or_zero() }
+/// A round bar between two points.
+fn Bench.rod(mut b: Bench, k: u32, from: math.Vec3, to: math.Vec3, r: f32, sides: u32, c: math.Vec3) {
+    let old = b.at
+    let d = to.sub(from)
+    let l = d.length()
+    b.at = old.mul(math.Mat4.from_rotation_translation(math.Quat.from_rotation_arc(math.Vec3.Y, d.scale(1.0 / l)), from))
+    b.lathe(k, [(0.0, 0.0), (r, 0.0), (r, l), (0.0, l)], sides, c)
+    b.at = old
+}
+/// A lump: stones, ore, heads, bones, leaves.
+fn Bench.lump(mut b: Bench, k: u32, at: math.Vec3, r: math.Vec3, rough: f32, seed: u32, c: math.Vec3) {
+    let (n, m) = (8u32, 5u32)
+    let p: Vec<math.Vec3> = []
+    for j in 0..=m { for i in 0..=n {
+        let (a, e) = ((i % n).to_f32() / n.to_f32() * std.f32.TAU, j.to_f32() / m.to_f32() * std.f32.PI)
+        let d = v3(e.sin() * a.sin(), -(e.cos()), e.sin() * a.cos())
+        let s = 1.0 - rough * (if j == 0 || j == m { rnd(j, 99, seed) } else { rnd(i % n, j, seed) })
+        p.push(at.add(v3(d.x * r.x, d.y * r.y, d.z * r.z).scale(s)))
+    } }
+    let w = n + 1
+    let ids: Vec<u32> = []
+    for j in 0..=m { for i in 0..=n {
+        let (l, g) = (p[(j * w + (i + n - 1) % n).to_u64()], p[(j * w + (i + 1) % n).to_u64()])
+        let (o, u) = (p[((if j > 0 { j - 1 } else { 0 }) * w + i).to_u64()], p[((if j < m { j + 1 } else { m }) * w + i).to_u64()])
+        let q = p[(j * w + i).to_u64()]
+        let nr = if j == 0 { math.Vec3.NEG_Y } else if j == m { math.Vec3.Y } else { g.sub(l).cross(u.sub(o)).normalize_or_zero().neg() }
+        if nr.dot(q.sub(at)) < 0.0 { nr = nr.neg() }
+        ids.push(b.put(k, q, nr, c, (i.to_f32() * r.x * 0.4, j.to_f32() * r.y * 0.4)))
+    } }
+    for j in 0..m { for i in 0..n {
+        let (a, d) = ((j * w + i).to_u64(), ((j + 1) * w + i).to_u64())
+        if j > 0 { b.m[k.to_u64()].tri(ids[a], ids[a + 1], ids[d + 1]) }
+        if j + 1 < m { b.m[k.to_u64()].tri(ids[a], ids[d + 1], ids[d]) }
+    } }
+}
+fn Bench.flame(mut b: Bench, at: math.Vec3, s: f32) {
+    let old = b.at
+    b.at = old.mul(math.Mat4.from_translation(at))
+    b.lathe(GLOW, [(0.0, 0.0), (0.30 * s, 0.10 * s), (0.44 * s, 0.32 * s), (0.44 * s, 0.55 * s), (0.31 * s, 0.90 * s), (0.17 * s, 1.30 * s), (0.07 * s, 1.75 * s), (0.0, 2.1 * s)], 9, v3(1.0, 0.0, 0.0))
+    b.at = old
+}

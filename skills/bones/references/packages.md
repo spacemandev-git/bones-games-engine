@@ -148,6 +148,7 @@ fn village(mut land: geo.Heights) -> town.Town {
     t
 }   // draw t.placed with t.models; collide with t.solids; t.doors open
 ```
+Styles: timber, stone, alpine, mediterranean, temple, adobe, sky, nordic, colonial, brick. `describe` also hears "ruined", "abandoned" and "castle"; one building: `town.House { kind: "chapel", style: "stone", ruined: 0.6 }.build()`. `house.kit().structure()` lists walls, openings and floors as numbers.
 
 ### city: streets, blocks, traffic
 ```blood
@@ -156,6 +157,17 @@ fn downtown(ground: geo.Heights) -> (city.City, city.Traffic) {
     let t = city.Traffic.new(c, city.TrafficDesc { cars: 400, people: 800 })
     (c, t)
 }   // from now on the ground is c.ground
+```
+Collide with `c.collision(lo, hi)` (streets and buildings) and `c.solids(lo, hi)` (boxes: parked cars, posts, trunks, benches).
+
+### dungeon: crypts, sewers, mines, bunkers, space stations
+Rooms, corridors, stairs, locked doors with keys that can always be had, foes, chests, lamps, furniture. Draw `s.parts[p.part]` for each of `d.placed`, and the leaves of `d.doors`. The frame of `games/dungeon_demo` shows walking, doors and light.
+```blood
+fn below(seed: u32) -> (dungeon.Dungeon, dungeon.Shape) {
+    let d = dungeon.Recipe { style: "crypt", rooms: 16, storeys: 2, locks: 2, seed }.build()    // or Recipe.describe("a big dark mine")
+    let s = d.shape(dungeon.Look {})                                 // s.model to draw; s.solid for phys and nav, with d.boxes
+    (d, s)
+}   // d.start, d.goal, d.keys, d.foes, d.chests say where; d.map(0) prints a storey in letters
 ```
 
 ### floorplan, plans: a drawing of a floor plan becomes a house

@@ -9,6 +9,11 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ## [Unreleased]
 
 ### Added
+- `voxel`: worlds of cells. Land from a sentence that loads as one walks, sketches in words (`box`, `tube`, `roof`, `stairs`, `part`), `.vox` files, models turned into cells; daylight and lamps that spread, water, plants, 54 painted blocks without a picture file, saves that hold only what changed.
+- Cells break: `dig` and `blast` by hardness, what nothing holds comes loose, towers topple when their foot is shot away, pieces crack where they land, sand runs.
+- `kit.Voxels` puts cells into a game: drawn, solid, dug, broken, with dust and sound. `tools/bones new NAME --kind blocks` copies “Three Vaults”, a game of digging, building and blasting; `voxel_demo` has a land and a yard to shoot at.
+- Recipe “A world of blocks to dig and blow up”.
+- `phys.World.grid` is a shape of cells that `set_cells` changes in place; `drop_shape` gives back the memory of shapes no body uses.
 - `ruin`: buildings from a short text (stone, brick, concrete, wood, half-timber, glass, tile) or from your own cut meshes that break where they are hit, carry their weight to the ground and collapse when it finds no way, with budgets for debris, events, snapshots, damage in a few bytes and repair.
 - `ruin_demo`: a corner of a hamlet to shoot at, roll boulders into, blow up and build again.
 - Recipes “A house that breaks where I hit it” and “Any model of mine that breaks and falls like a building”.
@@ -23,11 +28,33 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `foliage.Recipe.bones` and `Scatter.boughs` give trunks and thick boughs as capsules. `Plant.fell` cuts a tree into a stump and a log with what each collides with.
 - `terrain_demo` grows the plants of its `LAND` (`PLANTS=0` leaves them out); `foliage_demo` takes `SPECIES`, `SEASON`, `AGE`, `SIBLINGS` and `CHOP`.
 - Recipe `wild`: a land and its plants from one sentence.
+- `dungeon` builds levels under a roof from a recipe or a sentence: crypt, sewer, mine, bunker or space station, one to six storeys, locked doors whose keys can always be had, foes, chests, lamps and furniture. Plain data, with meshes and collision on request.
+- `dungeon_demo` walks through one, keys and doors included, and shows each storey from above.
+- `town` has three more styles: `nordic` (logs, steep roofs, crossed gable boards), `colonial` (painted boards, sash windows) and `brick` (stepped gables to the street).
+- `ruined` 0 to 1 in a `town` recipe, for a village or one building: from missing tiles and doors to roofless walls with rubble and saplings. In a scene: `building kind=chapel ruined=0.6`. Rooms and doorways keep their places and colliders follow what stands.
+- `building castle`: a furnished keep, a yard, six towers, a gate of two doors that open and a wall walk to go all the way round.
+- `town.Kit.structure` gives walls, openings, floors, roofs and stairs of a house as plain numbers with thickness and material.
+- `HOUSES="house style nordic; inn ruined 0.5"` shows single buildings side by side in `town_demo`.
+- `city.City.solids` gives parked cars, posts, trunks, street furniture and roof plant as boxes to collide with.
 
 ### Changed
 - Sentences with mesas, buttes, badlands, atoll, islands or archipelago, swamp, or a coast with cliffs now build those landforms, so their heights differ from 0.3.0. Print the old recipe with 0.3.0 and keep its text if you placed things on such a land.
 - Lands from sentences lose their puddles: small lakes dry up and short streams are gone. Set `pond` to 0 for the old water. The heights stay.
 - Snow on terrain holds by the slope of its wider surroundings, so it covers ribs of rock instead of striping them.
+- Flat roofs in a `city` are gravel, pale sheet, felt, sedum, paving, painted concrete or metal, some with solar racks, roof lights or shrubs, so neighbours differ from the air. Positions stay. `city.MODELS` is 33, and `Look` has a `deck`.
+- `town.Town.describe` answers "castle" with a castle, where it used to give a palace. Write "palace" for the old building.
+- The arrow slits in rough stone towers of palaces are cut into the wall. Before, stones stuck out through them.
+
+### Fixed
+- `phys`: rolling resistance grew with the size of a body's box, so tall things froze at a lean. A pole falls now, a ball rolls as before.
+- `phys`: after `restore`, casts and characters saw bodies where they had been until the next step, so a rolled back game could play differently.
+- `phys`: a character sees lifts and walls added since the last step, also in its first tick.
+- `kit.Hero.steps` is true once for every footfall. It was true in every tick on one foot, so steps sounded about fifty times a second.
+- Chips in effects are splinters, no longer three round lobes.
+- Round tower roofs in `town` are closed at the eaves. Their underside was inside out, so the sky showed between wall and roof.
+
+### Faster
+- `phys`: boxes against meshes, height fields and grids find their contacts with fewer axes to try.
 
 ## [0.3.0] - 2026-12-23
 

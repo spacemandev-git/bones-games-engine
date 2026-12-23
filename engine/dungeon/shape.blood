@@ -1,0 +1,517 @@
+namespace dungeon
+
+/// How `Dungeon.shape` draws a level.
+@derive(Copy) pub struct Look {
+    /// Above 0 the walls end at this height over each floor and there is no ceiling: for cameras that look down.
+    pub cut: f32 = 0.0
+    /// Only this storey, or -1 for all.
+    pub storey: i32 = -1
+}
+/// A level's walls, floors, ceilings, stairs and water.
+pub struct Shape {
+    /// Cut into pieces of 16 m, so that what is out of view costs nothing.
+    pub model: geo.Model
+    /// What stops feet and bullets: floors, walls, ceilings, stairs as ramps. Doors and furniture are not in it, see `Dungeon.boxes` and `Door.solids`.
+    pub solid: geo.Mesh
+    /// Furniture, frames, leaves of doors: what `Placed.part` and `Dungeon.part_named` number.
+    pub parts: Vec<geo.Model>
+}
+const PIECE: i32 = 16
+
+/// A part of an area with one floor and one ceiling.
+struct Zone { area: u32, storey: u32, y: f32, high: f32, tiles: Vec<(i32, i32)>, floor: bool, ceil: bool, hall: bool, gate: bool }
+/// One metre of a zone's rim, or a piece of a rounded corner. `n` points into the room; between `lo` and `hi` above the floor it is open.
+/// Where that cuts into a vault the wall goes up straight over it, and the vault stops on both sides up to `tall`.
+@derive(Copy) struct Rim { a: math.Vec2, b: math.Vec2, n: math.Vec2, lo: f32, hi: f32, round: bool = false, tall: f32 = 0.0 }
+/// A point of the outline of a wall: `d` metres into the room at height `v`. `k` and `c` are the surface and tint from here to the next.
+/// `l` is how far along the outline it is, for pictures.
+@derive(Copy) struct Bend { d: f32, v: f32, k: u32, c: f32, l: f32 = 0.0 }
+
+struct Build { d: Dungeon, look: Look, zones: Vec<Zone>, zone_at: Vec<Vec<u16>>, meshes: Vec<geo.Mesh>, side: i32, solid: geo.Mesh, rough: bool, wall: math.Vec3, trim: math.Vec3 }
+fn v2(x: f32, y: f32) -> math.Vec2 { math.Vec2 { x, y } }
+
+/// Draws the level. It takes a tenth of a second or so and does not change it.
+pub fn Dungeon.shape(d: Dungeon, look: Look) -> Shape {
+    let side = d.n / PIECE + 1
+    let b = Build { d: d.clone(), look, zones: [], zone_at: [Vec.filled(t.len(), 0u16) for t in d.tiles], meshes: [geo.Mesh { material: (i % KINDS.to_u64()).to_u32() } for i in 0..(side * side).to_u64() * d.tiles.len() * KINDS.to_u64()], side, solid: geo.Mesh { name: "solid" }, rough: d.style == "mine", wall: math.Vec3.ONE, trim: math.Vec3.ONE }
+    b.find_zones()
+    for i in 0..b.zones.len() {
+        let z = b.zones[i]
+        // Stairs belong to both their storeys.
+        if look.storey >= 0 && z.storey.to_i32() != look.storey && !(z.storey.to_i32() == look.storey + 1 && z.high > RISE) { continue }
+        b.floors(i)
+        b.walls(i)
+    }
+    for f in d.flights { if look.storey < 0 || d.areas[f.area.to_u64()].storey.to_i32() == look.storey || d.areas[f.area.to_u64()].storey.to_i32() + 1 == look.storey { b.steps(f) } }
+    if look.cut > 0.0 { b.caps() }
+    let (m, t) = materials(d.style)
+    let (all, solid): (Vec<geo.Mesh>, geo.Mesh) = ([], geo.Mesh {})
+    std.mem.swap(mut all, mut b.meshes)
+    std.mem.swap(mut solid, mut b.solid)
+    let kept: Vec<geo.Mesh> = []
+    for g in move all { if g.idx.len() > 0 { kept.push(g) } }
+    let parts = [p.model(m, t) for p in d.parts]
+    Shape { model: geo.Model { name: d.name.clone(), meshes: kept, materials: m, textures: t }, solid, parts }
+}
+fn Build.find_zones(mut b: Build) {
+    let n = b.d.n
+    let whole: Vec<i32> = Vec.filled(b.d.areas.len(), -1i32)
+    for s in 0..b.d.tiles.len().to_u32() { for z in 0..n { for x in 0..n {
+        let a = b.d.area_of(s, x, z)
+        if a < 0 { continue }
+        let q = b.d.areas[a.to_u64()].clone()
+        let k = (z * n + x).to_u64()
+        if q.kind is .Stairs {
+            let (up, low) = (b.d.area_of(q.storey, x, z) == a, b.d.area_of(q.storey + 1, x, z) == a)
+            // The landing above, the open flight that both storeys share, the landing below.
+            let part: u32 = if up && !low { 0 } else if up { 1 } else { 2 }
+            let id = b.zones.len()
+            for i in 0..b.zones.len() { if b.zones[i].area == a.to_u32() && ((part == 0 && b.zones[i].storey == q.storey) || (part == 1 && !b.zones[i].floor) || (part == 2 && b.zones[i].storey > q.storey && b.zones[i].floor)) { id = i } }
+            if id == b.zones.len() {
+                let low_y = floor_of(q.storey + 1)
+                b.zones.push(Zone { area: a.to_u32(), storey: if part == 0 { q.storey } else { q.storey + 1 }, y: if part == 0 { floor_of(q.storey) } else { low_y }, high: if part == 1 { RISE + q.high } else { q.high }, tiles: [], floor: part != 1, ceil: true, hall: true, gate: false })
+            }
+            b.zone_at[s.to_u64()][k] = (id + 1).to_u16()
+            if part != 1 || s == q.storey { b.zones[id].tiles.push((x, z)) }
+            continue
+        }
+        if whole[a.to_u64()] < 0 {
+            whole[a.to_u64()] = b.zones.len().to_i32()
+            b.zones.push(Zone { area: a.to_u32(), storey: s, y: floor_of(s), high: q.high, tiles: [], floor: true, ceil: true, hall: q.kind is .Hall, gate: q.kind is .Gate })
+        }
+        b.zones[whole[a.to_u64()].to_u64()].tiles.push((x, z))
+        b.zone_at[s.to_u64()][k] = (whole[a.to_u64()] + 1).to_u16()
+    } } }
+}
+fn Build.zone(b: Build, s: u32, x: i32, z: i32) -> i32 { if x < 0 || z < 0 || x >= b.d.n || z >= b.d.n || s.to_u64() >= b.zone_at.len() { -1 } else { b.zone_at[s.to_u64()][(z * b.d.n + x).to_u64()].to_i32() - 1 } }
+/// What lies beside a tile of zone `i`. Stairs look in both their storeys.
+fn Build.beside(b: Build, i: u64, x: i32, z: i32) -> i32 {
+    let q = b.zones[i]
+    let v = b.zone(q.storey, x, z)
+    if v < 0 && q.high > RISE && q.storey > 0 { b.zone(q.storey - 1, x, z) } else { v }
+}
+fn Build.mesh_at(b: Build, s: u32, x: f32, z: f32, k: u32) -> u64 {
+    let (i, j) = (std.num.clamp(x.floor().to_i32() / PIECE, 0, b.side - 1), std.num.clamp(z.floor().to_i32() / PIECE, 0, b.side - 1))
+    ((s.to_i32() * b.side + j) * b.side + i).to_u64() * KINDS.to_u64() + k.to_u64()
+}
+/// Four corners against the clock as seen from the front, each with its normal, its place in the picture (metres) and its tint.
+fn Build.quad(mut b: Build, s: u32, k: u32, q: [math.Vec3; 4], n: [math.Vec3; 4], uv: [(f32, f32); 4], c: [math.Vec3; 4]) {
+    let i = b.mesh_at(s, (q[0].x + q[2].x) * 0.5, (q[0].z + q[2].z) * 0.5, k)
+    let ids: Vec<u32> = []
+    for j in 0..4u64 {
+        let (u, v) = if k == GLOW { shine_at(0) } else { (uv[j].0 * 0.5, uv[j].1 * 0.5) }
+        ids.push(b.meshes[i].add(q[j], n[j], u, v))
+        for f in [c[j].x, c[j].y, c[j].z, 1.0] { b.meshes[i].color.push(f) }
+    }
+    b.meshes[i].tri(ids[0], ids[1], ids[2])
+    b.meshes[i].tri(ids[0], ids[2], ids[3])
+}
+fn Build.flat(mut b: Build, s: u32, k: u32, q: [math.Vec3; 4], n: math.Vec3, c: [math.Vec3; 4]) {
+    let up = n.y.abs() > 0.5
+    let side = n.x.abs() > n.z.abs()
+    let uv = [(0.0f32, 0.0f32); 4]
+    for i in 0..4u64 { uv[i] = if up { (q[i].x, q[i].z) } else if side { (q[i].z, -(q[i].y)) } else { (q[i].x, -(q[i].y)) } }
+    b.quad(s, k, q, [n, n, n, n], uv, c)
+}
+fn hard(mut m: geo.Mesh, a: math.Vec3, b: math.Vec3, c: math.Vec3, d: math.Vec3) {
+    let n = c.sub(a).cross(d.sub(b)).normalize_or_zero()
+    let i = m.add(a, n, 0.0, 0.0)
+    for q in [b, c, d] { let _ = m.add(q, n, 0.0, 0.0) }
+    m.tri(i, i + 1, i + 2)
+    m.tri(i, i + 2, i + 3)
+}
+fn grey(x: f32) -> math.Vec3 { v3(x, x, x) }
+/// How far the rock of a mine stands into the way, 0..1.
+fn bulge(p: math.Vec3, seed: u32) -> f32 { (0.6 * lumps(p.scale(0.75), seed) + 0.4 * lumps(p.scale(1.9), seed + 1)).clamp(0.0, 1.0) }
+
+/// Whether a tile of a sewer's corridor lies under water: the middle of it.
+pub fn Dungeon.wet(d: Dungeon, storey: u32, x: i32, z: i32) -> bool {
+    if d.style != "sewer" { return false }
+    let a = d.area_of(storey, x, z)
+    if a < 0 || d.areas[a.to_u64()].kind != Kind.Hall { return false }
+    for j in -1..2i32 { for i in -1..2i32 { if d.area_of(storey, x + i, z + j) != a { return false } } }
+    true
+}
+fn Build.floors(mut b: Build, i: u64) {
+    let z = Zone { tiles: b.zones[i].tiles.clone(), ..b.zones[i] }
+    let s = z.storey
+    let open = b.look.cut > 0.0
+    for t in z.tiles {
+        let (x, k) = t
+        let (x0, z0) = (x.to_f32(), k.to_f32())
+        let shade: Vec<f32> = []
+        for c in [(0i32, 0i32), (1i32, 0i32), (1i32, 1i32), (0i32, 1i32)] {
+            let near: f32 = 0.0
+            for e in [(-1i32, -1i32), (0i32, -1i32), (-1i32, 0i32), (0i32, 0i32)] { if b.beside(i, x + c.0 + e.0, k + c.1 + e.1) < 0 { near += 1.0 } }
+            shade.push(if near == 0.0 { 1.0 } else if near == 1.0 { 0.62 } else { 0.52 })
+        }
+        if z.floor {
+            let wet = b.d.wet(s, x, k)
+            let y = z.y - (if wet { 0.28f32 } else { 0.0f32 })
+            let q = [v3(x0, y, z0 + 1.0), v3(x0 + 1.0, y, z0 + 1.0), v3(x0 + 1.0, y, z0), v3(x0, y, z0)]
+            let dim: f32 = if wet { 0.45 } else { 1.0 }
+            b.flat(s, FLOOR, q, math.Vec3.Y, [grey(shade[3] * dim), grey(shade[2] * dim), grey(shade[1] * dim), grey(shade[0] * dim)])
+            hard(mut b.solid, q[0], q[1], q[2], q[3])
+            if wet {
+                let up = v3(0.0, 0.17, 0.0)
+                let w = v3(0.030, 0.042, 0.022)
+                b.flat(s, WATER, [q[0].add(up), q[1].add(up), q[2].add(up), q[3].add(up)], math.Vec3.Y, [w, w, w, w])
+                for e in 0..4u32 {
+                    let (dx, dz) = way_of(e)
+                    if b.d.wet(s, x + dx, k + dz) { continue }
+                    // The side of the channel, seen from the water.
+                    let (cx, cz) = (x0 + 0.5 + dx.to_f32() * 0.5, z0 + 0.5 + dz.to_f32() * 0.5)
+                    let (ux, uz) = (-(dz.to_f32()) * 0.5, dx.to_f32() * 0.5)
+                    let (l, r) = (v3(cx - ux, y, cz - uz), v3(cx + ux, y, cz + uz))
+                    let high = v3(0.0, 0.28, 0.0)
+                    b.flat(s, TRIM, [l, r, r.add(high), l.add(high)], v3(-(dx.to_f32()), 0.0, -(dz.to_f32())), [grey(0.3), grey(0.3), grey(0.8), grey(0.8)])
+                    hard(mut b.solid, l, r, r.add(high), l.add(high))
+                }
+            }
+        }
+        if open || !z.ceil { continue }
+        let y = z.y + z.high
+        let k_ceil = if z.gate || b.d.style == "station" { TRIM } else { WALL }
+        if b.rough && !z.gate {
+            // Rock hangs down, but not over a way out.
+            for v in 0..2u32 { for u in 0..2u32 {
+                let q: Vec<math.Vec3> = []
+                for e in [(0u32, 0u32), (1u32, 0u32), (1u32, 1u32), (0u32, 1u32)] { q.push(b.roof_point(i, x0 + (u + e.0).to_f32() * 0.5, z0 + (v + e.1).to_f32() * 0.5, y)) }
+                let n: Vec<math.Vec3> = []
+                for p in q {
+                    let (px, pz) = (b.roof_point(i, p.x + 0.25, p.z, y), b.roof_point(i, p.x, p.z + 0.25, y))
+                    n.push(px.sub(p).cross(pz.sub(p)).normalize_or_zero())
+                }
+                let c = grey(0.7)
+                b.quad(s, WALL, [q[0], q[1], q[2], q[3]], [n[0], n[1], n[2], n[3]], [(q[0].x, q[0].z), (q[1].x, q[1].z), (q[2].x, q[2].z), (q[3].x, q[3].z)], [c, c, c, c])
+            } }
+        } else {
+            let q = [v3(x0, y, z0), v3(x0 + 1.0, y, z0), v3(x0 + 1.0, y, z0 + 1.0), v3(x0, y, z0 + 1.0)]
+            b.flat(s, k_ceil, q, math.Vec3.NEG_Y, [grey(shade[0] * 0.85), grey(shade[1] * 0.85), grey(shade[2] * 0.85), grey(shade[3] * 0.85)])
+        }
+        hard(mut b.solid, v3(x0, y, z0), v3(x0 + 1.0, y, z0), v3(x0 + 1.0, y, z0 + 1.0), v3(x0, y, z0 + 1.0))
+    }
+}
+fn Build.roof_point(b: Build, i: u64, x: f32, z: f32, y: f32) -> math.Vec3 { v3(x, y - 0.5 * bulge(v3(x, y, z), b.d.seed + 40), z) }
+
+/// The rim of a zone as closed loops, each metre by metre with the room on its right hand.
+fn Build.rims(b: Build, i: u64) -> Vec<Vec<Rim>> {
+    let z = b.zones[i]
+    let n = b.d.n
+    // Which sides of which tiles are rim: 0 north, 1 east, 2 south, 3 west, walked clockwise as seen from above.
+    let left: Vec<bool> = Vec.filled((n * n * 4).to_u64(), false)
+    let todo: Vec<u64> = []
+    for t in z.tiles { for e in 0..4u32 {
+        let (dx, dz) = match e { 0 => (0i32, -1i32), 1 => (1i32, 0i32), 2 => (0i32, 1i32), _ => (-1i32, 0i32) }
+        if b.beside(i, t.0 + dx, t.1 + dz) == i.to_i32() { continue }
+        let k = ((t.1 * n + t.0) * 4 + e.to_i32()).to_u64()
+        left[k] = true
+        todo.push(k)
+    } }
+    let out: Vec<Vec<Rim>> = []
+    for first in todo {
+        if !left[first] { continue }
+        let loop_: Vec<Rim> = []
+        let k = first
+        while left[k] {
+            left[k] = false
+            let (x, y, e) = ((k / 4).to_i32() % n, (k / 4).to_i32() / n, (k % 4).to_u32())
+            let (fx, fz) = (x.to_f32(), y.to_f32())
+            let (a, c, m, dx, dz) = match e {
+                0 => (v2(fx, fz), v2(fx + 1.0, fz), v2(0.0, 1.0), 0i32, -1i32)
+                1 => (v2(fx + 1.0, fz), v2(fx + 1.0, fz + 1.0), v2(-1.0, 0.0), 1i32, 0i32)
+                2 => (v2(fx + 1.0, fz + 1.0), v2(fx, fz + 1.0), v2(0.0, -1.0), 0i32, 1i32)
+                _ => (v2(fx, fz + 1.0), v2(fx, fz), v2(1.0, 0.0), -1i32, 0i32)
+            }
+            let (lo, hi) = (0.0f32, 0.0f32)
+            let o = b.beside(i, x + dx, y + dz)
+            if o >= 0 {
+                let q = b.zones[o.to_u64()]
+                lo = (q.y - z.y).max(0.0)
+                hi = (q.y + q.high - z.y).min(z.high)
+            }
+            loop_.push(Rim { a, b: c, n: m, lo, hi })
+            // On: round the corner of the room, straight ahead, or round a corner of the rock.
+            let (gx, gz) = match e { 0 => (1i32, 0i32), 1 => (0i32, 1i32), 2 => (-1i32, 0i32), _ => (0i32, -1i32) }
+            let me = i.to_i32()
+            if b.beside(i, x + gx, y + gz) != me { k = ((y * n + x) * 4 + ((e + 1) % 4).to_i32()).to_u64() } else if b.beside(i, x + gx + dx, y + gz + dz) != me { k = (((y + gz) * n + x + gx) * 4 + e.to_i32()).to_u64() } else { k = (((y + gz + dz) * n + x + gx + dx) * 4 + ((e + 3) % 4).to_i32()).to_u64() }
+        }
+        out.push(loop_)
+    }
+    out
+}
+/// Joins pieces that go straight on, up to six metres.
+fn straightened(r: Vec<Rim>) -> Vec<Rim> {
+    let n = r.len()
+    let first: u64 = 0
+    for i in 0..n { if !goes_on(r[(i + n - 1) % n], r[i]) { first = i } }
+    let out: Vec<Rim> = []
+    let i: u64 = 0
+    while i < n {
+        let k: u64 = 1
+        while i + k < n && goes_on(r[(first + i + k - 1) % n], r[(first + i + k) % n]) { k += 1 }
+        let parts = (k + 5) / 6
+        let (a, d) = (r[(first + i) % n], r[(first + i) % n].b.sub(r[(first + i) % n].a))
+        for p in 0..parts { out.push(Rim { a: a.a.add(d.scale((p * k / parts).to_f32())), b: a.a.add(d.scale(((p + 1) * k / parts).to_f32())), ..a }) }
+        i += k
+    }
+    out
+}
+priv fn goes_on(a: Rim, b: Rim) -> bool { a.n.dot(b.n) > 0.9 && a.lo == b.lo && a.hi == b.hi }
+/// Rounds the corners of a room in `steps` pieces, half a metre or a metre each way, where both walls are whole.
+fn rounded(r: Vec<Rim>, steps: u32, far: f32) -> Vec<Rim> {
+    let n = r.len()
+    let turns: Vec<bool> = []
+    for i in 0..n {
+        let j = (i + 1) % n
+        let d = r[i].b.sub(r[i].a).normalize_or_zero()
+        // The wall turns towards the room, and has a metre of its own on each side.
+        turns.push(r[j].b.sub(r[j].a).normalize_or_zero().dot(r[i].n) > 0.5 && d.dot(r[j].n) < -0.5 && r[i].hi == 0.0 && r[j].hi == 0.0)
+    }
+    for i in 0..n { let j = (i + 1) % n; if turns[i] && turns[j] && r[j].a.distance(r[j].b) < far * 2.0 - 0.01 { turns[j] = false } }
+    let out: Vec<Rim> = []
+    for i in 0..n {
+        let (before, after) = (turns[(i + n - 1) % n], turns[i])
+        let d = r[i].b.sub(r[i].a).normalize_or_zero()
+        let (a, b) = (if before { r[i].a.add(d.scale(far)) } else { r[i].a }, if after { r[i].b.sub(d.scale(far)) } else { r[i].b })
+        if b.sub(a).dot(d) > 0.01 { out.push(Rim { a, b, ..r[i] }) }
+        if !after { continue }
+        let c = b.add(r[i].n.scale(far))
+        for k in 0..steps {
+            let (s, t) = (k.to_f32() / steps.to_f32() * std.f32.PI * 0.5, (k + 1).to_f32() / steps.to_f32() * std.f32.PI * 0.5)
+            let (n0, e) = (r[i].n, d)
+            let (p0, p1) = (c.sub(n0.scale(far * s.cos())).add(e.scale(far * s.sin())), c.sub(n0.scale(far * t.cos())).add(e.scale(far * t.sin())))
+            let g = p1.sub(p0).normalize_or_zero()
+            out.push(Rim { a: p0, b: p1, n: v2(-g.y, g.x), lo: 0.0, hi: 0.0, round: steps > 1 })
+        }
+    }
+    out
+}
+
+/// The outline of a style's walls, from the floor up.
+fn Build.outline(b: Build, z: Zone) -> Vec<Bend> {
+    let h = z.high
+    if z.gate { return [Bend { d: 0.0, v: 0.0, k: TRIM, c: 0.6 }, Bend { d: 0.0, v: 0.6, k: TRIM, c: 0.95 }, Bend { d: 0.0, v: h, k: TRIM, c: 0.8 }] }
+    let out: Vec<Bend> = []
+    match b.d.style {
+        "bunker" => {
+            for q in [(0.03f32, 0.0f32, 0.5f32), (0.03, 0.14, 0.75), (0.0, 0.15, 0.62), (0.0, 0.55, 0.95), (0.0, 1.10, 1.0), (0.0, h - 0.5, 0.95), (0.0, h - 0.16, 0.8), (0.16, h, 0.8)] { out.push(Bend { d: q.0, v: q.1, k: WALL, c: q.2 }) }
+        }
+        "station" => {
+            for q in [(0.26f32, 0.0f32, TRIM, 0.55f32), (0.26, 0.10, TRIM, 0.9), (0.02, 0.42, TRIM, 1.0), (0.0, 0.46, WALL, 0.9), (0.0, 1.0, WALL, 1.0), (0.0, h - 0.72, TRIM, 1.0), (0.05, h - 0.70, TRIM, 1.0), (0.05, h - 0.62, GLOW, 1.0), (0.05, h - 0.56, TRIM, 1.0), (0.45, h - 0.10, TRIM, 0.8), (0.45, h, TRIM, 0.8)] { out.push(Bend { d: q.0, v: q.1, k: q.2, c: q.3 }) }
+        }
+        "mine" => {
+            let r: f32 = 0.8
+            for v in [0.0f32, 0.35, 0.9, 1.45] { out.push(Bend { d: 0.0, v, k: WALL, c: if v == 0.0 { 0.5 } else if v < 0.5 { 0.85 } else { 1.0 } }) }
+            for i in 0..=3u32 {
+                let a = i.to_f32() / 3.0 * std.f32.PI * 0.5
+                out.push(Bend { d: r * (1.0 - a.cos()), v: h - r + r * a.sin(), k: WALL, c: 1.0 - 0.1 * i.to_f32() })
+            }
+        }
+        _ => {
+            let sewer = b.d.style == "sewer"
+            let r: f32 = if z.hall { b.zone_way() * 0.5 } else { 0.9 }
+            for q in if sewer { [(0.0f32, 0.0f32, TRIM, 0.5f32), (0.0, 0.5, TRIM, 0.95)] } else { [(0.10f32, 0.0f32, TRIM, 0.55f32), (0.10, 0.36, TRIM, 1.0)] } { out.push(Bend { d: q.0, v: q.1, k: q.2, c: q.3 }) }
+            if sewer { out.push(Bend { d: 0.0, v: 0.52, k: WALL, c: 0.85 }) } else { out.push(Bend { d: 0.0, v: 0.44, k: WALL, c: 0.80 }) }
+            out.push(Bend { d: 0.0, v: 1.0, k: WALL, c: 1.0 })
+            // A string course where the vault begins.
+            if !sewer && !z.hall {
+                for q in [(0.0f32, h - r - 0.17, 0.75f32), (0.07, h - r - 0.13, 1.0), (0.07, h - r - 0.02, 1.0)] { out.push(Bend { d: q.0, v: q.1, k: TRIM, c: q.2 }) }
+            }
+            let n: u32 = 6
+            for i in 0..=n {
+                let a = i.to_f32() / n.to_f32() * std.f32.PI * 0.5
+                out.push(Bend { d: r * (1.0 - a.cos()), v: h - r + r * a.sin(), k: WALL, c: 1.0 - 0.05 * i.to_f32() })
+            }
+        }
+    }
+    out
+}
+fn Build.zone_way(b: Build) -> f32 { plan_of(b.d.style).way.to_f32() }
+/// The part of an outline between two heights.
+priv fn part(o: Vec<Bend>, lo: f32, hi: f32) -> Vec<Bend> {
+    let out: Vec<Bend> = []
+    for i in 0..o.len() - 1 {
+        let (a, b) = (o[i], o[i + 1])
+        if b.v <= lo + 0.001 || a.v >= hi - 0.001 || b.v <= a.v { continue }
+        let (s, t) = (((lo - a.v) / (b.v - a.v)).max(0.0), ((hi - a.v) / (b.v - a.v)).min(1.0))
+        let (p, q) = (Bend { d: a.d + (b.d - a.d) * s, v: a.v + (b.v - a.v) * s, k: a.k, c: a.c + (b.c - a.c) * s, l: a.l + (b.l - a.l) * s }, Bend { d: a.d + (b.d - a.d) * t, v: a.v + (b.v - a.v) * t, k: a.k, c: a.c + (b.c - a.c) * t, l: a.l + (b.l - a.l) * t })
+        out.push(p)
+        out.push(q)
+    }
+    out
+}
+priv fn mitre(a: math.Vec2, b: math.Vec2) -> math.Vec2 { let k = 1.0 + a.dot(b); if k < 0.2 { a } else { a.add(b).scale(1.0 / k) } }
+
+fn Build.walls(mut b: Build, i: u64) {
+    let z = Zone { tiles: b.zones[i].tiles.clone(), ..b.zones[i] }
+    let s = z.storey
+    let line = b.outline(z)
+    for j in 0..line.len() { line[j].l = if j == 0 { 0.0 } else { line[j - 1].l + (line[j].d - line[j - 1].d).abs().max((line[j].v - line[j - 1].v).hypot(line[j].d - line[j - 1].d)) } }
+    // Lower stairs go through the cut: only what stands over the floor of the storey counts.
+    let top = if b.look.cut > 0.0 { if z.high > RISE { if b.look.storey == s.to_i32() { b.look.cut } else { RISE + b.look.cut } } else { b.look.cut.min(z.high) } } else { z.high }
+    for whole in b.rims(i) {
+        // Rock is bent metre by metre; other walls run through from corner to corner.
+        let found = if b.rough && !z.gate { whole.clone() } else { straightened(whole) }
+        let r = if z.gate || (z.high > RISE) { found.clone() } else { match b.d.style { "mine" => rounded(found, 4, 1.0), "sewer" => if z.hall { found.clone() } else { rounded(found, 4, 1.0) }, "station" => rounded(found, 1, 0.5), _ => found.clone() } }
+        let n = r.len()
+        for j in 0..n { if r[j].hi > r[j].lo {
+            let over = part(line, r[j].hi, z.high)
+            r[j].tall = if over.len() > 0 && over[0].d > 0.2 { z.high } else { r[j].hi }
+        } }
+        let run: f32 = 0.0
+        for j in 0..n {
+            let (q, p, f) = (r[j], r[(j + n - 1) % n], r[(j + 1) % n])
+            let len = q.a.distance(q.b)
+            let dir = q.b.sub(q.a).normalize_or_zero()
+            let (up, nn) = (math.Vec3.Y, v3(q.n.x, 0.0, q.n.y))
+            // A wall is cut at the heights where the way next to it begins and ends, since it turns the corner only above and below that.
+            let cuts: Vec<f32> = [0.0f32, top]
+            for o in [q, p, f] { if o.hi > o.lo { for v in [o.lo, o.hi, o.tall] { if v > 0.0 && v < top { cuts.push(v) } } } }
+            cuts.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+            for band in [(cuts[m], cuts[m + 1]) for m in 0..cuts.len() - 1] {
+                let half = (band.0 + band.1) * 0.5
+                if half > q.lo && half < q.hi { continue }
+                let (sq_a, sq_b) = (half > p.lo && half < p.tall, half > f.lo && half < f.tall)
+                if band.1 - band.0 < 0.002 { continue }
+                let o = part(line, band.0, band.1.min(top))
+                if q.tall > q.hi && half > q.hi { for e in mut o { e = Bend { d: 0.0, k: WALL, c: 0.9, l: e.v, ..e } } }
+                // The underside where an outline stands out over an opening.
+                if band.0 > 0.0 && band.0 == q.hi && o.len() > 0 && o[0].d > 0.005 {
+                    let e = q.n.scale(o[0].d)
+                    let y = z.y + o[0].v
+                    b.flat(s, o[0].k, [v3(q.b.x, y, q.b.y), v3(q.a.x, y, q.a.y), v3(q.a.x + e.x, y, q.a.y + e.y), v3(q.b.x + e.x, y, q.b.y + e.y)], math.Vec3.NEG_Y, [grey(0.6), grey(0.6), grey(0.6), grey(0.6)])
+                }
+                for m in 0..o.len() / 2 {
+                    let (lo, hi) = (o[m * 2], o[m * 2 + 1])
+                    let rise = v2(hi.d - lo.d, hi.v - lo.v)
+                    let c = rise.length()
+                    // Of a leaning piece the normal leans too: soft over the bends of a vault, hard elsewhere.
+                    let lean = nn.scale(rise.y / c).sub(up.scale(rise.x / c))
+                    let vault = lo.k == WALL && !(b.d.style == "bunker") && !(b.d.style == "station") && lo.v > 1.0 && line.len() > 3
+                    let (n_lo, n_hi) = if vault { (b.vault(nn, lo, z), b.vault(nn, hi, z)) } else { (lean, lean) }
+                    let at = [b.bent(q, p, z, lo, false, sq_a), b.bent(q, f, z, lo, true, sq_b), b.bent(q, f, z, hi, true, sq_b), b.bent(q, p, z, hi, false, sq_a)]
+                    let nr = [n_lo, n_lo, n_hi, n_hi]
+                    if b.rough && !z.gate { for e in 0..4u64 { nr[e] = b.rock_normal(q, if e == 0 || e == 3 { p } else { f }, z, if e < 2 { lo } else { hi }, e == 1 || e == 2) } } else if q.round {
+                        // Round corners shade round.
+                        for e in 0..4u64 { let w = mitre(q.n, if e == 0 || e == 3 { p.n } else { f.n }).normalize_or_zero(); if (if e == 0 || e == 3 { p.round } else { f.round }) { nr[e] = v3(w.x, 0.0, w.y).scale(rise.y / c).sub(up.scale(rise.x / c)) } }
+                    }
+                    let (ca, cb) = (b.corner_shade(q, p), b.corner_shade(q, f))
+                    let glow = lo.k == GLOW
+                    let base = if glow { v3(0.75, 0.90, 1.0) } else { b.tone(z, lo) }
+                    b.quad(s, lo.k, at, nr, [(run, -(lo.l)), (run + len, -(lo.l)), (run + len, -(hi.l)), (run, -(hi.l))], if glow { [base, base, base, base] } else { [base.scale(lo.c * ca), base.scale(lo.c * cb), base.scale(hi.c * cb), base.scale(hi.c * ca)] })
+                    // Where a wall stops at an opening one sees its outline.
+                    for e in [(p, q.a, false), (f, q.b, true)] {
+                        if !(e.0.tall > lo.v + 0.001 && e.0.lo < hi.v - 0.001) || lo.d.max(hi.d) < 0.004 || q.hi > q.lo { continue }
+                        let (g0, g1) = (e.1.add(q.n.scale(lo.d)), e.1.add(q.n.scale(hi.d)))
+                        let face = [v3(e.1.x, z.y + lo.v, e.1.y), v3(g0.x, z.y + lo.v, g0.y), v3(g1.x, z.y + hi.v, g1.y), v3(e.1.x, z.y + hi.v, e.1.y)]
+                        let w = v3(dir.x, 0.0, dir.y)
+                        let k = if lo.k == GLOW { TRIM } else { lo.k }
+                        let g = grey(0.75)
+                        if e.2 { b.flat(s, k, [face[1], face[0], face[3], face[2]], w, [g, g, g, g]) } else { b.flat(s, k, face, w.neg(), [g, g, g, g]) }
+                    }
+                }
+                if b.look.cut > 0.0 && band.1 >= top - 0.001 && o.len() > 0 {
+                    // The cut itself, out to the edge of the rock.
+                    let e = o[o.len() - 1]
+                    let (l, m_) = (b.bent(q, p, z, e, false, sq_a), b.bent(q, f, z, e, true, sq_b))
+                    let dark = grey(0.10)
+                    if !b.rough { b.flat(s, PLAIN, [l, m_, v3(q.b.x, l.y, q.b.y), v3(q.a.x, l.y, q.a.y)], math.Vec3.Y, [dark, dark, dark, dark]) } else { b.flat(s, PLAIN, [l, m_, v3(q.b.x, l.y, q.b.y), v3(q.a.x, l.y, q.a.y)], math.Vec3.Y, [dark, dark, dark, dark]) }
+                }
+                let deep: f32 = if b.rough && !z.gate && z.high < RISE { 0.2 } else { 0.0 }
+                let (h0, h1) = (z.y + band.0, z.y + band.1)
+                let (g0, g1) = (q.a.add(q.n.scale(deep)), q.b.add(q.n.scale(deep)))
+                hard(mut b.solid, v3(g0.x, h0, g0.y), v3(g1.x, h0, g1.y), v3(g1.x, h1, g1.y), v3(g0.x, h1, g0.y))
+            }
+            run += len
+        }
+    }
+}
+priv fn Build.corner_shade(b: Build, q: Rim, o: Rim) -> f32 { if o.hi > o.lo { 1.0 } else if (o.n.dot(q.n)).abs() < 0.1 { 0.72 } else { 1.0 } }
+/// Colours a style lays over its walls.
+fn Build.tone(b: Build, z: Zone, e: Bend) -> math.Vec3 {
+    if b.d.style == "bunker" && !z.gate && e.v < 1.09 && e.k == WALL { return if z.hall { v3(0.50, 0.66, 0.52) } else if z.area % 3 == 0 { v3(0.80, 0.66, 0.42) } else { v3(0.52, 0.66, 0.70) } }
+    math.Vec3.ONE
+}
+/// The normal of a vault at a bend.
+priv fn Build.vault(b: Build, n: math.Vec3, e: Bend, z: Zone) -> math.Vec3 {
+    let r: f32 = if b.d.style == "mine" { 0.8 } else if z.hall { b.zone_way() * 0.5 } else { 0.9 }
+    let a = ((e.v - (z.high - r)) / r).clamp(0.0, 1.0).asin()
+    n.scale(a.cos()).sub(math.Vec3.Y.scale(a.sin()))
+}
+/// Where a bend of the outline comes to stand at one end of a piece of rim, whose neighbour there is `o`. Beside a way through, the wall
+/// ends `square`.
+fn Build.bent(b: Build, q: Rim, o: Rim, z: Zone, e: Bend, end: bool, square: bool) -> math.Vec3 {
+    let at = if end { q.b } else { q.a }
+    let m = if square { q.n } else { mitre(q.n, o.n) }
+    let d = e.d
+    if b.rough && !z.gate && !square && z.high < RISE {
+        // Rock keeps off the frames of gates.
+        let near: f32 = 1.0
+        for r in [q, o] { if r.hi > r.lo { near = near.min(((e.v - r.hi) / 0.4).clamp(0.0, 1.0)) } }
+        d += (0.08 + 0.55 * bulge(v3(at.x, z.y + e.v, at.y), b.d.seed + 30)) * near
+    }
+    v3(at.x + m.x * d, z.y + e.v, at.y + m.y * d)
+}
+/// The slope of the rock, from places close by.
+fn Build.rock_normal(b: Build, q: Rim, o: Rim, z: Zone, e: Bend, end: bool) -> math.Vec3 {
+    let at = if end { q.b } else { q.a }
+    let m = mitre(q.n, o.n).normalize_or_zero()
+    let (n, t) = (v3(m.x, 0.0, m.y), v3(-m.y, 0.0, m.x))
+    let p = v3(at.x, z.y + e.v, at.y)
+    let a: f32 = 0.35
+    let (l, r) = (bulge(p.sub(t.scale(a)), b.d.seed + 30), bulge(p.add(t.scale(a)), b.d.seed + 30))
+    let (u, w) = (bulge(p.add(math.Vec3.Y.scale(a)), b.d.seed + 30), bulge(p.sub(math.Vec3.Y.scale(a)), b.d.seed + 30))
+    let lean = b.vault(n, e, z)
+    lean.sub(t.scale((r - l) * 0.55 / (2.0 * a))).sub(math.Vec3.Y.scale((u - w) * 0.55 / (2.0 * a))).normalize_or_zero()
+}
+/// Steps as wide as the shaft, and the ramp under feet.
+fn Build.steps(mut b: Build, f: Flight) {
+    let s = b.d.areas[f.area.to_u64()].storey + 1
+    let d = v3(f.foot.x - f.head.x, 0.0, f.foot.z - f.head.z).normalize_or_zero()
+    let t = d.cross(math.Vec3.Y).scale(f.wide * 0.5)
+    let n: u32 = 24
+    let (rise, go) = (RISE / n.to_f32(), RUN.to_f32() / n.to_f32())
+    let k = if b.d.style == "mine" { WOOD } else if b.d.style == "station" { FLOOR } else { TRIM }
+    for i in 0..n {
+        // From the foot up, facing the one who climbs.
+        let (y, at) = (f.foot.y + rise * i.to_f32(), f.foot.sub(d.scale(go * i.to_f32())))
+        let (l, r) = (at.add(t), at.sub(t))
+        let (up, back) = (v3(0.0, rise, 0.0), d.scale(-go))
+        let (l0, r0) = (v3(l.x, y, l.z), v3(r.x, y, r.z))
+        let c = grey(0.82 + 0.2 * rnd(i, f.area, 3))
+        b.flat(s, k, [l0, r0, r0.add(up), l0.add(up)], d, [c.scale(0.5), c.scale(0.5), c.scale(0.75), c.scale(0.75)])
+        b.flat(s, k, [l0.add(up), r0.add(up), r0.add(up).add(back), l0.add(up).add(back)], math.Vec3.Y, [c, c, c.scale(0.7), c.scale(0.7)])
+    }
+    let e = d.scale(-RUN.to_f32()).add(v3(0.0, RISE, 0.0))
+    hard(mut b.solid, f.foot.add(t), f.foot.sub(t), f.foot.sub(t).add(e), f.foot.add(t).add(e))
+}
+/// The rock between rooms, cut open, two metres past the outermost.
+fn Build.caps(mut b: Build) {
+    let n = b.d.n
+    let c = grey(0.10)
+    for s in 0..b.zone_at.len().to_u32() {
+        if b.look.storey >= 0 && s.to_i32() != b.look.storey { continue }
+        let y = floor_of(s) + b.look.cut
+        let (x0, z0, x1, z1) = (n, n, 0i32, 0i32)
+        for z in 0..n { for x in 0..n { if b.zone(s, x, z) >= 0 {
+            x0 = std.num.min(x0, x)
+            z0 = std.num.min(z0, z)
+            x1 = std.num.max(x1, x)
+            z1 = std.num.max(z1, z)
+        } } }
+        for z in z0 - 2..z1 + 3 {
+            let x = x0 - 2
+            while x < x1 + 3 {
+                if b.zone(s, x, z) >= 0 {
+                    x += 1
+                    continue
+                }
+                let from = x
+                while x < x1 + 3 && b.zone(s, x, z) < 0 { x += 1 }
+                let (l, r, t) = (from.to_f32(), x.to_f32(), z.to_f32())
+                b.flat(s, PLAIN, [v3(l, y, t + 1.0), v3(r, y, t + 1.0), v3(r, y, t), v3(l, y, t)], math.Vec3.Y, [c, c, c, c])
+            }
+        }
+    }
+}

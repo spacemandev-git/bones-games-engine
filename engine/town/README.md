@@ -38,7 +38,19 @@ building chapel style stone
 `Recipe.keep` holds rectangles of ground for the game's own use, such as a quay: no house or street stands there and streets end at the
 edge. `Pen.paving` lays worn setts there.
 
-Styles: timber, stone, alpine, mediterranean, temple, adobe, sky. `islands 6` puts it on floating islands. Kinds: `KINDS_OF_HOUSE`; one alone: `House { kind: "inn", seed: 4 }.build()`.
+Styles: timber, stone, alpine, mediterranean, temple, adobe, sky, nordic, colonial, brick. `islands 6` puts it on floating islands. Kinds: `KINDS_OF_HOUSE`; one alone: `House { kind: "inn", seed: 4 }.build()`.
+
+**Ruins**: `ruined 0.5` for a village or one building, 0 to 1. Up to 0.3 a house is abandoned: tiles, panes and doors are missing. Beyond that roofs fall in, walls
+come down from the top, rubble lies at their feet and grass and saplings grow inside. Rooms, doorways and walls keep their places, and colliders follow what still stands.
+A palace cannot be ruined.
+
+**A castle** (`building castle`) is 37 m square: a keep of three furnished storeys, a yard with smithy and barn, four corner towers and a gatehouse. Its gate is two
+`doors` like any other; two stairs lead to a walk that runs all the way round through the towers.
+
+**What a house is made of**, for a system that breaks walls, listens through them or looks for cover: `h.kit().structure()` gives `walls` (ends, height, thickness,
+finish, which rooms they part, and every `Cutout`), `floors` with stairwells cut away, `roofs` and `stairs`, as numbers in the space of the house.
+
+`HOUSES="house style nordic; castle style brick; inn ruined 0.6"` puts buildings side by side in `games/town_demo`.
 
 A new building from parts (`PARTS` lists 47). `check()` names floating or intersecting parts, blocked doors, unreachable
 rooms, and says what to change:
@@ -113,7 +125,9 @@ CPU to update and record a frame: 0.4 to 0.7 ms. Building the 25-house village: 
 - The far shell is still geometry, there are no flat impostors.
 - Drawn rooms are rectangles; walls run along the two axes. `from_plan` makes one storey, and flat roofs when the outline is no rectangle.
 - One river at most, on its own course; it does not join water the land already has.
-- Wall walks and gates cannot be climbed or closed.
+- The wall of a village cannot be climbed, nor its gates closed; a castle's can. A castle needs 40 m of fairly level ground. Its brick walls are of cut stone between brick
+  towers, for the triangles: a castle has 0.17 (adobe), 0.66 (stone) or 1.1 million (brick) in full detail, of which `View` draws 0.28 million from the front.
+- A ruin is drawn whole, rooms and all, not in shells. Rubble is one low hull to walk over; loose stones do not collide. Nothing falls while one looks.
 
 Textures are baked at the start from the package's own stones, boards and tiles seen square on. Papers: Galin et al. 2010, *Procedural Generation of Roads* (streets as cheapest paths over slope and water); Emilien et
 al. 2012, *Procedural Generation of Villages on Arbitrary Terrains* (plots by interest and terrain); Chaikin 1974 (corner cutting).

@@ -71,7 +71,10 @@ pub struct Kit {
     /// Free geometry drawn in building space, for anything the kit has no word for. Give it colliders with `solid`.
     pub pen: Pen
     pub extra: Town = Town {}
+    /// 0 sound, to 0.3 abandoned with holes in the roof, 0.6 roofless with broken walls, 1 a few stumps. See `Kit.standing`.
+    pub ruined: f32 = 0.0
     blocks: Vec<Block> = []
+    peak: f32 = 0.0
     wall: math.Vec3
     stone: math.Vec3
     wood: math.Vec3
@@ -222,7 +225,8 @@ priv fn mirrored(g: Vec<Gap>, len: f32) -> Vec<Gap> { [Gap { u0: len - q.u1, u1:
 fn Kit.coat(k: Kit, storey: u32) -> Coat {
     let f = if storey == 0 { k.style.ground } else { k.style.upper }
     let c = match f {
-        .Rubble | .Ashlar | .Brick => k.stone
+        .Brick => if k.style.name == "brick" { k.wall } else { k.stone }
+        .Rubble | .Ashlar => k.stone
         .Planks | .Logs => k.board
         _ => k.wall
     }
@@ -231,6 +235,7 @@ fn Kit.coat(k: Kit, storey: u32) -> Coat {
 
 /// Makes the building. Doors, windows and furniture are separate instances; walls, floors and roofs are one model.
 pub fn Kit.build(move k: Kit) -> Town {
+    if k.ruined > 0.0 { return k.build_ruined() }
     let t = Town { name: k.name.clone(), buildings: 1 }
     let p = Pen.new()
     std.mem.swap(mut p, mut k.pen)
@@ -261,6 +266,10 @@ pub fn Kit.build(move k: Kit) -> Town {
         for c in k.cells { if c.roof == i.to_i32() { hollow = true } }
         if hollow { for h in move r.skin() { t.hulls.push(h) } } else { t.hulls.push(hull) }
         if k.style.frame && r.shape is .Gable && r.upto >= 1.0 { k.gable_frame(mut p, r) }
+        if r.shape is .Gable && r.upto >= 1.0 {
+            if k.style.horns { k.gable_horns(mut p, r) }
+            if k.style.steps && r.verge < 0.01 { k.gable_steps(mut p, r, g) }
+        }
     }
     for b in k.blocks {
         for q in [(v3(b.lo.x, b.lo.y, b.hi.z), math.Vec3.Z, b.hi.x - b.lo.x), (v3(b.hi.x, b.lo.y, b.hi.z), math.Vec3.X, b.hi.z - b.lo.z), (v3(b.hi.x, b.lo.y, b.lo.z), math.Vec3.NEG_Z, b.hi.x - b.lo.x), (v3(b.lo.x, b.lo.y, b.lo.z), math.Vec3.NEG_X, b.hi.z - b.lo.z)] {
@@ -450,14 +459,7 @@ fn Kit.wall_run(mut k: Kit, mut p: Pen, mut q: Pen, mut t: Town, r: Run, airy: [
     let out = r.b < 0
     let thick = if out { WALL } else { PARTITION }
     let f = r.face(c.y)
-    let gaps: Vec<Gap> = []
-    let fits: Vec<Hole> = []
-    for h in k.holes {
-        if !r.has(h) { continue }
-        let u = r.u(h.at)
-        gaps.push(Gap { u0: u - h.w * 0.5, u1: u + h.w * 0.5, v0: h.sill, v1: (h.sill + h.h).min(c.h - 0.05), arch: h.arch })
-        fits.push(h)
-    }
+    let (gaps, fits) = k.openings(r)
     // Rough edges in the plan: outer faces run past outward corners and stop short of inward ones.
     let ends: Vec<f32> = []
     for e in [0.0f32, len] {
@@ -476,7 +478,8 @@ fn Kit.wall_run(mut k: Kit, mut p: Pen, mut q: Pen, mut t: Town, r: Run, airy: [
     }
     let a_plain = Coat { finish: .Plaster, color: k.inside, joint: k.inside, seed: k.seed + 5, dirt: 0.0 }
     let trim = PARTITION * 0.5
-    let mine = flip(f, len, -thick * 0.5)
+    // In a ruin rooms and streets are one picture, where faces of two walls must not lie in one plane.
+    let mine = flip(f, len, (if k.ruined > 0.0 { 0.012f32 } else { 0.0f32 }) - thick * 0.5)
     // Inner faces stop at the room's own corners.
     let own = if r.side.along_x() { (c.x0, c.x1) } else { (c.z0, c.z1) }
     let (i0, i1) = (if (r.t0 - own.0).abs() < 0.02 { trim } else { 0.0f32 }, if (r.t1 - own.1).abs() < 0.02 { trim } else { 0.0f32 })
@@ -487,7 +490,9 @@ fn Kit.wall_run(mut k: Kit, mut p: Pen, mut q: Pen, mut t: Town, r: Run, airy: [
         let coat = k.coat(c.storey)
         let face = shift(f, 0.0, thick * 0.5)
         let low: f32 = if c.storey == 0 && k.style.base > 0.0 { k.style.base } else { 0.0 }
-        for e in panels(rect(-ends[0], 0.0, len + ends[1], high), gaps) { p.paint(face, e, coat) }
+        // Logs would bulge through the stones of the foot.
+        let sole: f32 = if coat.finish is .Logs { low } else { 0.0 }
+        for e in panels(rect(-ends[0], sole, len + ends[1], high), gaps) { p.paint(face, e, coat) }
         if c.storey == 0 {
             // The foot: rough stone standing proud, down to below the lowest ground.
             let foot = Coat { finish: if k.style.ground is .Ashlar { Finish.Ashlar } else { Finish.Rubble }, color: k.stone, joint: k.stone.scale(0.4), seed: k.seed, dirt: 0.0 }
@@ -508,6 +513,10 @@ fn Kit.wall_run(mut k: Kit, mut p: Pen, mut q: Pen, mut t: Town, r: Run, airy: [
                 let j: u32 = 0
                 while (j.to_f32() + 0.7) * 0.27 < high {
                     let v = (j.to_f32() + 0.5) * 0.27
+                    if v < low + 0.1 {
+                        j += 1
+                        continue
+                    }
                     let s: f32 = if e.0 < 1.0 { -1.0 } else { 1.0 }
                     p.tube(TIMBER, face.at(e.0 - s * 0.1, v, -0.1), face.at(e.0 + s * 0.22, v, -0.1), 0.11, 0.105, 9, vary(k.board, 0.16, rnd(j, 5, k.seed), 0.5))
                     p.lathe_end(face.at(e.0 + s * 0.222, v, -0.1), face.u.scale(s), 0.10, rgb(0xcfa066))
@@ -555,11 +564,13 @@ fn Kit.fit(mut k: Kit, mut p: Pen, mut t: Town, r: Run, f: Face, g: Gap, h: Hole
     let here = Axes.yaw(mid, yaw)
     let framed = k.style.frame && coat.finish is .Plaster && out
     if out && !framed { k.trim(mut p, f, g, h.fit is .Window) }
+    // Panes and leaves are the first to go.
+    if k.ruined > 0.0 && h.fit != Fit.Opening && rnd(cell(f.o.x * 7.0 + g.u0 * 3.0), cell(f.o.z * 7.0 + g.v0 * 3.0), k.seed) < 0.4 + k.ruined { return }
     if h.fit is .Window {
         let bars = if h.arch is .Pointed && k.style.bars is .Diamond { Lattice.Diamond } else { k.style.bars }
         let sill = if k.style.trim is .Stone || coat.finish is .Rubble { STONE } else { TIMBER }
         let name = "window ${(w * 100.0).round().to_u32()} ${(high * 100.0).round().to_u32()} ${k.style.name} ${arch_name(h.arch)} $sill"
-        let tone = if k.style.trim is .Band || k.style.name == "alpine" || k.style.name == "stone" { rgb(0xe9e2d2) } else if k.style.name == "sky" { rgb(0xc8a860) } else { k.wood }
+        let tone = if k.style.trim is .Band || k.style.name == "alpine" || k.style.name == "stone" || k.style.name == "brick" { rgb(0xe9e2d2) } else if k.style.name == "sky" { rgb(0xc8a860) } else { k.wood }
         let id = t.find(name) ?? t.add(window_pen(w, high, h.arch, bars, tone, sill, thick), name)
         t.placed.push(Placed { model: id, at: here.mat(), inside: !seen })
         t.solids.push(Solid { pos: here.point(v3(0.0, high * 0.5, -thick * 0.5)), half: if r.side.along_x() { v3(w * 0.5, high * 0.5, 0.05) } else { v3(0.05, high * 0.5, w * 0.5) }, ground: geo.WOOD })
@@ -698,6 +709,54 @@ fn Kit.framing(k: Kit, mut p: Pen, f: Face, u0: f32, u1: f32, high: f32, gaps: V
                 p.batten(f, (q0, rail), (q1, rail), t * 0.7, out * 0.8, c)
                 if turn > 0.5 { p.batten(f, (q0, low + t), (q1, rail), t * 0.6, out * 0.7, c) }
             }
+        }
+    }
+}
+/// The boards along a gable cross at the ridge and run on.
+fn Kit.gable_horns(k: Kit, mut p: Pen, r: Roof) {
+    let prof = r.profile()
+    let half = (if r.along_x { r.z1 - r.z0 } else { r.x1 - r.x0 }) * 0.5
+    let top = rise(prof, half + r.eave)
+    for s in [-1.0f32, 1.0f32] {
+        let n = if r.along_x { v3(s, 0.0, 0.0) } else { v3(0.0, 0.0, s) }
+        let mid = if r.along_x { v3(if s > 0.0 { r.x1 } else { r.x0 }, r.y, (r.z0 + r.z1) * 0.5) } else { v3((r.x0 + r.x1) * 0.5, r.y, if s > 0.0 { r.z1 } else { r.z0 }) }
+        let f = Face.new(mid, n)
+        for m in [-1.0f32, 1.0f32] {
+            // One lies before the other, and both before the boards of the roof.
+            let d = r.verge + (if m > 0.0 { 0.115f32 } else { 0.055f32 })
+            let (a, b) = (f.at(-m * 0.5, top - 0.5 * r.pitch - 0.04, d), f.at(m * 0.62, top + 0.62 * r.pitch - 0.04, d))
+            p.beam(TIMBER, a, b, 0.24, 0.05, n, k.wood.scale(1.45))
+            p.beam(TIMBER, b, b.add(f.u.scale(-m * 0.16)).add(v3(0.0, 0.2, 0.0)), 0.13, 0.05, n, k.wood.scale(1.45))
+        }
+    }
+}
+/// A gable wall that climbs past its roof in steps, each with a coping of stone.
+fn Kit.gable_steps(k: Kit, mut p: Pen, r: Roof, coat: Coat) {
+    let prof = r.profile()
+    let half = (if r.along_x { r.z1 - r.z0 } else { r.x1 - r.x0 }) * 0.5
+    let n = ((half - 0.45) / 0.55).floor().max(1.0).to_u32()
+    let w = (half - 0.45) / n.to_f32()
+    let (front, back) = (0.045f32, -0.18f32)
+    for s in [-1.0f32, 1.0f32] {
+        let out = if r.along_x { v3(s, 0.0, 0.0) } else { v3(0.0, 0.0, s) }
+        let mid = if r.along_x { v3(if s > 0.0 { r.x1 } else { r.x0 }, r.y, (r.z0 + r.z1) * 0.5) } else { v3((r.x0 + r.x1) * 0.5, r.y, if s > 0.0 { r.z1 } else { r.z0 }) }
+        let f = Face.new(mid, out)
+        let low: f32 = 0.0
+        for i in 0..=n {
+            let e = half + 0.02 - w * i.to_f32()
+            let top = rise(prof, (w * (i + 1).to_f32()).min(half) + r.eave) + 0.32
+            p.paint(shift(f, 0.0, front), rect(-e, low, e, top), coat)
+            p.paint(flip(f, 0.0, back), rect(-e, low, e, top), Coat { seed: coat.seed + 3, ..coat })
+            for m in [-1.0f32, 1.0f32] {
+                let (a, b) = (f.at(m * e, 0.0, front), f.at(m * e, 0.0, back))
+                let (q0, q1) = if m > 0.0 { (a, b) } else { (b, a) }
+                let (y0, y1) = (v3(0.0, low, 0.0), v3(0.0, top, 0.0))
+                p.quad(STONE, q0.add(y0), q1.add(y0), q1.add(y1), q0.add(y1), coat.color)
+                let inner = if i == n { 0.0f32 } else { e - w - 0.03 }
+                let c = (e + 0.05 + inner) * 0.5
+                p.slab_on(shift(f, 0.0, -0.12), (m * c - (e + 0.05 - inner) * 0.5, top), (m * c + (e + 0.05 - inner) * 0.5, top + 0.075), front + 0.17, k.stone.scale(1.1))
+            }
+            low = top
         }
     }
 }

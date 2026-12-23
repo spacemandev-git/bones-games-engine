@@ -26,6 +26,8 @@ v.draw(mut cmd)   v.draw_late(mut cmd)                  // in the opaque and lat
   `c.shop_at(x, z)` gives the one around a point, with the floor at `door.y`. Collision has the open doorway, shelves and counter.
 - Cars drive between `t.goals`, by the quickest route that turn restrictions allow, and count their `trips`. They hold a junction's
   path before they enter it, so two never touch there, and change lane in time for their turn.
+- **`c.solids(lo, hi)`** gives what `collision` leaves out, as boxes: parked cars, posts, trunks, benches, bollards, shelters and what stands on roofs, each with its `model`.
+  Add them to a physics world as they are.
 - For other systems: `c.trees` (turn off `ViewDesc.trees` when foliage draws them), `c.areas`, `c.lamps`,
   `c.lights(eye, n)` for lighting other things at night.
 - Maps bring turn restrictions, courtyards (`with_holes` cuts them into any outline) and the driving side: from `driving_side`,
@@ -58,6 +60,8 @@ turn no : 60 -80 60 0 120 4
 M4, shared with some twenty builds, so upper bounds (least time of each pass, interleaved runs): opaque 6.4 → 4.7 ms by day, 13.1 → 8.3
 by night, 13.3 → 8.7 from the air; shadows 3.6 → 0.5; glows at night 3.2 → 1.5. Never yet measured on an idle M4.
 
+Roofs of seven kinds with racks, roof lights and gardens, against 0.3.0: M4, 1600x900, three runs in turn, opaque pass 3.19 → 3.31 ms in the street, 7.20 → 7.57 from the air.
+
 CPU, valley city (733 roads, 4 125 buildings, 50 500 trees), 5 000 cars and 9 000 people: generate 0.2 s and build a tile in about
 2 ms (M4 Max); traffic tick 0.76 ms (x86-64, 0.57 before cars had routes and junction paths); `View.update` 0.7 to 0.9 ms, recording 0.05 ms (M4 Max).
 
@@ -75,7 +79,7 @@ Every model has five shapes, from full to a few triangles beyond 450 m; copies a
 - OpenStreetMap: turn restrictions through a way or at certain hours, a full list of countries that drive on the left (set `Plan.left_hand`), sloped roofs on anything but four-cornered houses, height data.
 - An extract without buildings stays empty; only `generate` fills blocks.
 - Above and behind its open shops a building is a shell. Open shop fronts have no pane. A courtyard is filled in beyond 900 m. Lamps cast no shadows. Headlights beyond 240 m, or past 600 cars, glow but light nothing.
-- Cars never crash or park. Where two junctions lie closer than a car's length their bumpers can still overlap. People walk through each other, and not into shops.
+- Cars in the traffic never crash or park; the parked ones never leave. Where two junctions lie closer than a car's length their bumpers can still overlap. People walk through each other, and not into shops.
 - Blocks on ground steeper than `Recipe.steepest` stay empty. River banks have no quays. The ground grid is 4 m,
   so a corner of earth can show at a tunnel mouth.
 - Tiles are built on the main thread: a fast flight at street height costs about 2 ms a tile, at most `ViewDesc.budget` a frame.

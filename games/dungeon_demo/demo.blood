@@ -1,0 +1,315 @@
+/// A level of `engine/dungeon`: find the keys, open the locks, get to the goal.
+/// WASD and the mouse walk, shift runs. Tab makes the next level, V the next style, M looks from above and Q and E change the storey there.
+/// From outside: `RECIPE="a mine with 20 rooms and 3 locks"`, `STYLE=sewer`, `SEED=7`, `VIEW=2` from above, `STOREY=1`; `ROOM=chapel` or
+/// `ROOM=12` stands in the corner of a room and looks across it, `ROOM=corridor` in a corridor; `PLAIN=1` without words; `EYE="x y z"` and `AIM="x y z"`.
+namespace dungeon_demo
+
+struct Level {
+    d: dungeon.Dungeon
+    /// Handles in the batch and in the scene that bounced light travels through.
+    walls: (u32, u32)
+    /// Each storey cut open for the view from above.
+    plans: Vec<u32>
+    parts: Vec<(u32, u32)>
+    world: phys.World
+    me: phys.Character
+    /// How far each door is open, and the bodies of its leaves.
+    open: Vec<f32>
+    leaves: Vec<Vec<u32>>
+    keys: Vec<bool>
+    done: bool = false
+}
+pub struct Game {
+    app: app.App
+    frame: gfx.Frame
+    batch: gfx.Batch
+    bounce: gi.Gi
+    canvas: ui.Canvas
+    paint: ui.Painter
+    recipe: dungeon.Recipe
+    level: Level
+    pawn: u32
+    above: bool
+    storey: u32
+    yaw: f32 = 0.0
+    pitch: f32 = 0.0
+    eye: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    ticks: app.Ticks = app.Ticks {}
+    moved: math.Vec3 = math.Vec3.ZERO
+    record_ns: u64 = std.u64.MAX
+}
+fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y, z } }
+fn number(name: str, fallback: f32) -> f32 needs { rhi.Plat } { try { std.num.parse_f64(app.env(name) ?? "")?.to_f32() } catch { std.Malformed { .. } => fallback } }
+fn point(name: str) -> Option<math.Vec3> needs { rhi.Plat } {
+    let w = (app.env(name) ?? "").split(" ")
+    if w.len() != 3 { return .None }
+    let v: Vec<f32> = []
+    for q in w { v.push(try { std.num.parse_f64(q)?.to_f32() } catch { std.Malformed { .. } => 0.0 }) }
+    .Some(v3(v[0], v[1], v[2]))
+}
+
+/// Builds the level and loads it: drawing, physics, doors.
+fn load(r: dungeon.Recipe, mut b: gfx.Batch, mut l: gi.Gi) -> Level needs { rhi.Host, rhi.Plat } {
+    let t0 = std.perf.now_ns()
+    let d = r.build()
+    let t1 = std.perf.now_ns()
+    let s = d.shape(dungeon.Look {})
+    let t2 = std.perf.now_ns()
+    app.log(d.summary())
+    for n in d.notes { app.log(n) }
+    for w in d.check() { app.log(w) }
+    let tris: u64 = 0
+    for m in s.model.meshes { tris += m.triangle_count() }
+    let walls = (b.add(s.model), l.add(s.model))
+    let parts = [(b.add(p), l.add(p)) for p in s.parts]
+    let plans: Vec<u32> = []
+    for i in 0..d.tiles.len() { plans.push(b.add(d.shape(dungeon.Look { cut: 1.5, storey: i.to_i32() }).model)) }
+    let w = phys.World.new()
+    let _ = w.add(phys.BodyDesc { shape: w.mesh(s.solid, [geo.ROCK.to_u8()]), kind: .Static })
+    for q in d.boxes { let _ = w.add(phys.BodyDesc { shape: w.box(q.half.scale(2.0)), kind: .Static, pos: q.pos, rot: math.Quat.from_rotation_y(q.yaw) }) }
+    let leaves: Vec<Vec<u32>> = []
+    for q in d.doors { leaves.push([w.add(phys.BodyDesc { shape: w.box(x.half.scale(2.0)), kind: .Kinematic, pos: x.pos, rot: math.Quat.from_rotation_y(x.yaw) }) for x in q.solids(0.0)]) }
+    let me = w.character(phys.CharacterDesc { radius: 0.3, step: 0.35 })
+    me.teleport(mut w, d.start.pos.add(v3(0.0, 0.02, 0.0)))
+    app.log("built in ${(t1 - t0) / 1000} us, shaped in ${(t2 - t1) / 1000000} ms, $tris triangles in the walls, ${d.placed.len()} parts placed")
+    Level { walls, plans, parts, world: w, me, open: Vec.filled(d.doors.len(), 0.0f32), leaves, keys: Vec.filled(d.keys.len(), false), d }
+}
+pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
+    let a = app.App.open("Bones dungeon", 1280, 720)
+    let f = gfx.Frame.new()
+    f.post = if app.env("STILL").is_some() { gfx.Post { min_ev: -1.0, max_ev: 1.5, ..gfx.Post.STILL } } else { gfx.Post { min_ev: -1.0, max_ev: 1.5, contrast: 1.08 } }
+    let b = gfx.Batch.new(f)
+    let r = dungeon.Recipe.describe(app.env("RECIPE") ?? "a crypt with 16 rooms on 2 storeys and 2 locks")
+    if app.env("STYLE") is .Some(s) { r.style = s }
+    r.seed = number("SEED", r.seed.to_f32()).to_u32()
+    let light = gi.Gi.new(mut f, gi.GiDesc { spacing: 0.7, quality: match app.env("GI") ?? "" { "off" => .Off, "medium" => .Medium, _ => .Low } })
+    let l = load(r, mut b, mut light)
+    let pawn = b.add_mesh(geo.sphere(0.32, 12), geo.Material { albedo: v3(0.02, 0.02, 0.02), rough: 0.5, emissive: v3(3.0, 0.25, 0.15) })
+    let g = Game { app: a, frame: f, batch: b, bounce: light, canvas: ui.Canvas.new(), paint: ui.Painter.new(), recipe: r, level: l, pawn, above: number("VIEW", 1.0) == 2.0, storey: number("STOREY", 0.0).to_u32() }
+    g.arrive()
+    if app.env("ROOM") is .Some(name) { g.stand_in(name) }
+    if point("EYE") is .Some(e) {
+        g.eye = e
+        g.face(point("AIM") ?? math.Vec3.ZERO)
+    }
+    g
+}
+fn Game.arrive(mut g: Game) {
+    g.eye = g.level.d.start.pos.add(v3(0.0, 1.62, 0.0))
+    g.yaw = g.level.d.start.yaw
+    g.pitch = -0.06
+}
+fn Game.face(mut g: Game, at: math.Vec3) {
+    let d = at.sub(g.eye).normalize_or_zero()
+    g.yaw = std.f32.atan2(d.x, d.z)
+    g.pitch = d.y.asin()
+}
+/// In the free corner of a room that is farthest from its middle, looking across.
+fn Game.stand_in(mut g: Game, name: str) {
+    let d = g.level.d
+    for i in 0..d.areas.len() {
+        let a = d.areas[i]
+        let hall = name == "corridor" && a.kind is .Hall
+        if a.role != name && "$i" != name && !hall && !(name == "stairs" && a.kind is .Stairs) { continue }
+        let (mid, best, far) = (v3((a.x0 + a.x1).to_f32() * 0.5, dungeon.floor_of(a.storey), (a.z0 + a.z1).to_f32() * 0.5), math.Vec3.ZERO, -1.0f32)
+        if hall { for l in d.lamps { if l.area == i.to_u32() { mid = v3(l.pos.x, dungeon.floor_of(a.storey), l.pos.z); break } } }
+        for z in a.z0..a.z1 { for x in a.x0..a.x1 {
+            let p = v3(x.to_f32() + 0.5, mid.y, z.to_f32() + 0.5)
+            if d.area_of(a.storey, x, z) != i.to_i32() || (hall && (p.distance(mid) > 7.0 || (p.x - mid.x).abs().min((p.z - mid.z).abs()) > 1.1)) { continue }
+            let free = true
+            for b in d.boxes { if (b.pos.x - p.x).abs() < b.half.x.max(b.half.z) + 0.3 && (b.pos.z - p.z).abs() < b.half.x.max(b.half.z) + 0.3 && (b.pos.y - p.y - 1.0).abs() < b.half.y + 0.6 { free = false } }
+            if d.style == "mine" { for q in [(1i32, 0i32), (-1i32, 0i32), (0i32, 1i32), (0i32, -1i32)] { if d.area_of(a.storey, x + q.0, z + q.1) < 0 { free = false } } }
+            if free && p.distance(mid) > far { far = p.distance(mid); best = p }
+        } }
+        g.level.me.teleport(mut g.level.world, best.add(v3(0.0, 0.05, 0.0)))
+        g.eye = best.add(v3(0.0, 1.62, 0.0))
+        g.face(mid.add(v3(0.0, 1.1, 0.0)))
+        return
+    }
+}
+fn Game.forward(g: Game) -> math.Vec3 { v3(g.yaw.sin() * g.pitch.cos(), g.pitch.sin(), g.yaw.cos() * g.pitch.cos()) }
+
+fn Game.next(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    // Everything drawn so far belongs to the old level.
+    g.batch = gfx.Batch.new(g.frame)
+    g.level = load(g.recipe, mut g.batch, mut g.bounce)
+    g.pawn = g.batch.add_mesh(geo.sphere(0.32, 12), geo.Material { albedo: v3(0.02, 0.02, 0.02), rough: 0.5, emissive: v3(3.0, 0.25, 0.15) })
+    g.storey = 0
+    g.arrive()
+}
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    if !g.app.begin() { return }
+    let start = std.perf.now_ns()
+    let i = g.app.input
+    if i.hit(app.KEY_TAB) {
+        g.recipe.seed += 1
+        g.next()
+    }
+    if i.hit(app.KEY_V) {
+        for k in 0..dungeon.STYLES.len() { if dungeon.STYLES[k] == g.recipe.style {
+            g.recipe.style = dungeon.STYLES[(k + 1) % dungeon.STYLES.len()].clone()
+            break
+        } }
+        g.next()
+    }
+    if i.hit(app.KEY_M) {
+        g.above = !g.above
+        g.storey = g.level.d.storey_at(g.eye.y - 1.0)
+    }
+    if g.above {
+        if i.hit(app.KEY_E) && g.storey + 1 < g.level.d.tiles.len().to_u32() { g.storey += 1 }
+        if i.hit(app.KEY_Q) && g.storey > 0 { g.storey -= 1 }
+    } else { g.walk() }
+    g.render()
+    g.record_ns = std.num.min(g.record_ns, std.perf.now_ns() - start)
+    g.app.end()
+}
+fn Game.walk(mut g: Game) needs { std.tasks.Tasks } {
+    let i = g.app.input
+    if i.button[1] || i.button[0] {
+        g.yaw -= i.mouse_dx * 0.004
+        g.pitch = (g.pitch - i.mouse_dy * 0.004).clamp(-1.4, 1.4)
+    }
+    let (go, side) = (i.axis(app.KEY_S, app.KEY_W), i.axis(app.KEY_A, app.KEY_D))
+    let speed: f32 = if i.held(app.KEY_LSHIFT) { 6.0 } else { 3.0 }
+    let way = v3(g.yaw.sin() * go - g.yaw.cos() * side, 0.0, g.yaw.cos() * go + g.yaw.sin() * side).scale(speed)
+    let (due, was) = (g.ticks.due(g.app), g.level.me.pos)
+    for _ in 0..due {
+        g.level.doors(g.eye, 1.0 / 60.0)
+        g.level.me.step(mut g.level.world, phys.Walk { go: way })
+        g.level.world.step()
+    }
+    if due > 0 { g.moved = g.level.me.pos.sub(was) }
+    if go != 0.0 || side != 0.0 { g.eye = g.ticks.mix(g.level.me.pos.sub(g.moved), g.level.me.pos).add(v3(0.0, 1.62, 0.0)) }
+    for k in 0..g.level.keys.len() { if g.level.d.keys[k].pos.distance(g.eye) < 1.5 { g.level.keys[k] = true } }
+    if g.level.d.goal.pos.distance(g.level.me.pos) < 2.0 { g.level.done = true }
+}
+/// Doors open for one who stands close and has the key.
+fn Level.doors(mut l: Level, eye: math.Vec3, dt: f32) {
+    for k in 0..l.d.doors.len() {
+        let q = l.d.doors[k]
+        let may = q.lock < 0 || l.keys[q.lock.to_u64()]
+        let want: f32 = if may && q.pos.add(v3(0.0, 1.6, 0.0)).distance(eye) < 2.6 { 1.0 } else { 0.0 }
+        if want == l.open[k] { continue }
+        l.open[k] = if want > l.open[k] { (l.open[k] + dt * 2.2).min(1.0) } else { (l.open[k] - dt * 1.6).max(0.0) }
+        let s = q.solids(l.open[k])
+        for n in 0..s.len() { l.world.move_to(l.leaves[k][n], s[n].pos, math.Quat.from_rotation_y(s[n].yaw)) }
+    }
+}
+/// What would hang in the air or stand in the way of one who looks from above.
+fn low(p: dungeon.Part) -> bool { p.name == "pipes" || p.name == "timbers" || p.centre.y + p.half.y > 2.6 }
+fn Game.push(mut g: Game, p: dungeon.Placed) {
+    let (a, b) = g.level.parts[p.part.to_u64()]
+    g.batch.push_tinted(a, p.at, math.Vec4.new(p.tint.x, p.tint.y, p.tint.z, 1.0))
+    if !g.above { g.bounce.push(b, p.at) }
+}
+fn Game.render(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    let d = g.level.d.clone()
+    let t = g.app.time.to_f32()
+    g.batch.clear()
+    g.bounce.clear()
+    g.batch.push(if g.above { g.level.plans[g.storey.to_u64()] } else { g.level.walls.0 }, math.Mat4.IDENTITY)
+    if !g.above { g.bounce.push(g.level.walls.1, math.Mat4.IDENTITY) }
+    let (frame_, lamp) = (d.part_named("frame").to_u32(), d.part_named("lamp").to_u32())
+    let hung = d.style == "bunker" || d.style == "station"
+    for p in d.placed {
+        if g.above && ((d.areas[p.area.to_u64()].storey != g.storey) || p.part == frame_ || p.part == lamp || low(d.parts[p.part.to_u64()])) { continue }
+        g.push(p)
+    }
+    for k in 0..d.doors.len() {
+        if g.above && d.areas[d.gates[d.doors[k].gate.to_u64()].area.to_u64()].storey != g.storey { continue }
+        for p in d.doors[k].leaves(g.level.open[k]) { g.push(p) }
+    }
+    let key = d.part_named("key").to_u64()
+    for k in 0..d.keys.len() {
+        if g.level.keys[k] || (g.above && d.areas[d.keys[k].area.to_u64()].storey != g.storey) { continue }
+        let c = dungeon.lock_color(k.to_u32())
+        let s: f32 = if g.above { 4.0 } else { 1.0 }
+        g.batch.push_tinted(g.level.parts[key].0, math.Mat4.from_translation(d.keys[k].pos.add(v3(0.0, 0.03 * (t * 2.0).sin(), 0.0))).mul(math.Mat4.from_rotation_y(t * 1.2)).mul(math.Mat4.from_scale(math.Vec3.splat(s))), math.Vec4.new(c.x, c.y, c.z, 1.0))
+    }
+    if g.above { for f in d.foes { if d.areas[f.area.to_u64()].storey == g.storey { g.batch.push(g.pawn, math.Mat4.from_translation(f.pos.add(v3(0.0, 0.9, 0.0)))) } } }
+    g.batch.upload()
+    let mid = v3(d.n.to_f32() * 0.5, dungeon.floor_of(g.storey), d.n.to_f32() * 0.5)
+    let (lo, hi) = (v3(1.0e9, 0.0, 1.0e9), v3(-1.0e9, 0.0, -1.0e9))
+    for a in d.areas { if a.storey == g.storey {
+        lo = v3(lo.x.min(a.x0.to_f32()), 0.0, lo.z.min(a.z0.to_f32()))
+        hi = v3(hi.x.max(a.x1.to_f32()), 0.0, hi.z.max(a.z1.to_f32()))
+    } }
+    if hi.x > lo.x { mid = v3((lo.x + hi.x) * 0.5, mid.y, (lo.z + hi.z) * 0.5) }
+    let cam = gfx.Camera { eye: g.eye, target: g.eye.add(g.forward()), fov: 1.1, near: 0.05 }
+    if g.above {
+        let size = ((hi.x - lo.x) * 0.60).max(hi.z - lo.z)
+        cam = gfx.Camera { eye: mid.add(v3(0.0, size * 1.16, size * 0.52)), target: mid.add(v3(0.0, 0.0, size * 0.02)), fov: 0.85, near: 0.5 }
+    }
+    // Under the ground there is no sky: a breath of light, so that black is not quite black.
+    let env = gfx.Environment { sun_color: math.Vec3.ZERO, zenith: v3(0.012, 0.013, 0.016), horizon: v3(0.014, 0.014, 0.015), ground: v3(0.012, 0.011, 0.010), fog_density: 0.0, exposure: 1.0, mirror: 0.6 }
+    if g.above { env = gfx.Environment { sun_dir: v3(-0.45, 1.0, 0.35), sun_color: v3(1.5, 1.45, 1.35), zenith: v3(0.30, 0.32, 0.36), horizon: v3(0.26, 0.26, 0.27), ground: v3(0.10, 0.10, 0.10), fog_density: 0.0, shadow_distance: 220.0 } }
+    let near: Vec<(f32, gfx.Light)> = []
+    for k in 0..d.lamps.len() {
+        let l = d.lamps[k]
+        if g.above && d.areas[l.area.to_u64()].storey != g.storey { continue }
+        let burn = if l.flicker { 0.90 + 0.06 * (t * 9.0 + k.to_f32() * 1.7).sin() + 0.04 * (t * 23.0 + k.to_f32()).sin() } else { 1.0 }
+        near.push((l.pos.distance(cam.eye), gfx.Light { pos: l.pos, color: l.color.scale(burn * (if g.above { 1.2f32 } else { 1.0f32 })), range: l.range, room: gfx.Room { centre: l.centre, half: l.half }, shadow: !g.above }))
+    }
+    // What one carries.
+    if !g.above && !hung { near.push((0.0, gfx.Light { pos: g.eye.add(g.forward().scale(0.25)).add(v3(0.0, 0.15, 0.0)), color: v3(0.55, 0.42, 0.28), range: 7.0, shadow: false })) }
+    near.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
+    let lights: Vec<gfx.Light> = [near[k].1 for k in 0..near.len()]
+    g.frame.begin(g.app.w, g.app.h, g.app.time, cam, env, lights)
+    let want = g.bounce.desc.quality
+    if g.above { g.bounce.desc.quality = .Off }
+    g.bounce.upload(mut g.frame)
+    let c = rhi.Cmd.new()
+    g.bounce.compute(g.frame, mut c)
+    g.bounce.desc.quality = want
+    for k in g.frame.shadows() {
+        g.frame.begin_shadow(mut c, k)
+        g.batch.cast(mut c)
+        c.end()
+    }
+    g.frame.begin_opaque(mut c)
+    g.batch.draw(mut c)
+    c.end()
+    g.frame.begin_late(mut c)
+    g.batch.draw_late(mut c)
+    c.end()
+    g.frame.finish(mut c)
+    if app.env("PLAIN").is_none() {
+        g.interface()
+        g.paint.draw(mut g.canvas, mut c, .None)
+    }
+    let _ = c.submit()
+}
+fn Game.interface(mut g: Game) {
+    let (w, h) = (g.app.w.to_f32(), g.app.h.to_f32())
+    let k = h / 720.0
+    let d = g.level.d
+    g.canvas.begin(w, h)
+    let pale = ui.TextStyle { size: 15.0 * k, color: ui.rgb(0xe8e2d4) }
+    let here = d.area_at(g.level.me.pos.add(v3(0.0, 0.3, 0.0)))
+    let place = if g.above { "storey ${g.storey + 1} of ${d.tiles.len()}" } else if here >= 0 { let a = d.areas[here.to_u64()]; if a.kind is .Room { a.role.clone() } else { "" } } else { "" }
+    if place != "" { g.canvas.text(place, 24.0 * k, 20.0 * k, pale, 320.0 * k) }
+    for i in 0..g.level.keys.len() {
+        if !g.level.keys[i] && !g.above { continue }
+        let c = dungeon.lock_color(i.to_u32())
+        g.canvas.rect(ui.rect((24.0 + 26.0 * i.to_f32()) * k, 46.0 * k, 18.0 * k, 18.0 * k), ui.Paint { fill: ui.Color { r: c.x, g: c.y, b: c.z, a: 1.0 }, radius: 4.0 * k })
+    }
+    if !g.above { for q in d.doors { if q.lock >= 0 && !g.level.keys[q.lock.to_u64()] && q.pos.add(v3(0.0, 1.6, 0.0)).distance(g.eye) < 2.6 { g.canvas.text("Locked: the ${dungeon.LOCKS[q.lock.to_u64() % 6]} key opens it.", w * 0.5 - 120.0 * k, h * 0.72, pale, 320.0 * k) } } }
+    if g.level.done { g.canvas.text("You made it. Tab for the next level.", w * 0.5 - 130.0 * k, h * 0.3, pale, 340.0 * k) }
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
+        let g = init()
+        while !g.app.quit { frame(mut g) }
+        if g.app.frame > 0 { app.log("gpu ms: shadows ${rhi.timing(0)} opaque ${rhi.timing(1)} late ${rhi.timing(2)} post ${rhi.timing(3)}; cpu ${g.record_ns / 1000} us a frame, ${g.level.d.lamps.len()} lamps") }
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat, par.Web } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}

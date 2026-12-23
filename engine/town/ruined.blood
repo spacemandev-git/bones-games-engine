@@ -1,0 +1,515 @@
+namespace town
+
+// Buildings that fell into ruin. One height over the plan, `Kit.standing`, says how far up anything still stands; walls, gables,
+// floors and roof timbers all ask it, so what is left holds together. Up to `SOUND` a house is only abandoned: it keeps its floors,
+// stairs and a roof with holes.
+
+/// Below this a ruined building still has its roof, floors and stairs.
+const SOUND: f32 = 0.3
+
+/// A stretch of a broken wall and how high it stands above its floor.
+@derive(Copy) struct Col { u0: f32, u1: f32, h: f32 }
+
+/// Height in building space up to which walls still stand at a place. Far above everything where nothing is missing.
+pub fn Kit.standing(k: Kit, x: f32, z: f32) -> f32 {
+    if k.ruined <= 0.0 { return 1.0e9 }
+    let r = k.ruined.min(1.0)
+    let top = if k.peak > 0.0 { k.peak } else { k.highest() }
+    let q = v3(x + 31.7, 0.0, z - 12.3)
+    let n = 0.68 * noise(q.scale(0.38), k.seed & 1023) + 0.32 * noise(q.scale(1.15), (k.seed & 1023) + 7)
+    // Corners hold each other up.
+    let near: f32 = 9.0
+    for c in k.cells { if c.storey == 0 { for e in [(c.x0, c.z0), (c.x1, c.z0), (c.x0, c.z1), (c.x1, c.z1)] { near = near.min((x - e.0).abs() + (z - e.1).abs()) } } }
+    let part = (r * 2.0).min(1.0) * (1.0 - 0.5 * r * r)
+    let s = 1.2 - 1.17 * r + 0.88 * n * part + 0.32 * (-near / 0.8).exp() * part
+    if s >= 1.0 { 1.0e9 } else { top * s.max(0.03 + 0.05 * (n + 1.0)) }
+}
+fn Kit.highest(k: Kit) -> f32 {
+    let top: f32 = 2.0
+    for q in k.roofs { top = top.max(if q.shape is .Flat { q.y + 0.7 } else { q.ridge() }) }
+    top
+}
+/// Cuts a wall into stretches of one height, in whole courses. Where the head of an opening has nothing to rest on, it is gone,
+/// and `whole` says so.
+fn Kit.columns(k: Kit, f: Face, len: f32, y: f32, high: [(f32, f32)], gaps: Vec<Gap>, mut whole: Vec<bool>, row: f32, weak: f32) -> Vec<Col> {
+    let marks: Vec<f32> = [0.0, len]
+    for g in gaps { for u in [g.u0, g.u1] { marks.push(u) } }
+    let u: f32 = 0.0
+    let i: u32 = 0
+    while u < len {
+        u += 0.3 + 0.35 * rnd(i, cell(f.o.x * 7.0 + f.o.z * 3.0), k.seed)
+        i += 1
+        if !marks.any({ m => (m - u).abs() < 0.16 }) && u < len { marks.push(u) }
+    }
+    marks.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    let out: Vec<Col> = []
+    for i in 0..marks.len() - 1 {
+        let (a, b) = (marks[i], marks[i + 1])
+        if b - a < 0.005 { continue }
+        let m = (a + b) * 0.5
+        let p = f.at(m, 0.0, 0.0)
+        let most = rise(high.to_vec(), m)
+        let h = (k.standing(p.x, p.z) - y) * weak
+        out.push(Col { u0: a, u1: b, h: if h >= most { most } else { ((h / row).floor() * row).max(0.0) } })
+    }
+    for i in 0..gaps.len() {
+        let g = gaps[i]
+        let low: f32 = 1.0e9
+        for c in out { if c.u1 > g.u0 - 0.25 && c.u0 < g.u1 + 0.25 { low = low.min(c.h) } }
+        whole.push(low >= g.v1 + 0.2)
+        if !whole[i] { for c in mut out { if c.u0 > g.u0 - 0.01 && c.u1 < g.u1 + 0.01 { c = Col { h: c.h.min(g.v0), ..c } } } }
+    }
+    out
+}
+/// The stretches as rectangles, as wide as they go, so courses run on.
+priv fn layers(cols: [Col], v: f32, mut out: Vec<Trap>) {
+    if cols.len() == 0 { return }
+    let low = cols[0].h
+    for c in cols { low = low.min(c.h) }
+    if low > v + 0.005 { out.push(rect(cols[0].u0, v, cols[cols.len() - 1].u1, low)) }
+    let from: u64 = 0
+    for i in 0..=cols.len() {
+        if i < cols.len() && cols[i].h > low + 0.005 { continue }
+        if i > from { layers(cols[from..i], low.max(v), mut out) }
+        from = i + 1
+    }
+}
+/// `panels` for a rectangle that need not reach past every opening.
+priv fn pieces(t: Trap, gaps: Vec<Gap>) -> Vec<Trap> {
+    let own: Vec<Gap> = []
+    for g in gaps { if g.v0 < t.v1 - 0.001 && g.v1 > t.v0 + 0.001 && g.u0 < t.r0 - 0.001 && g.u1 > t.l0 + 0.001 { own.push(Gap { u0: g.u0.max(t.l0), u1: g.u1.min(t.r0), ..g }) } }
+    panels(t, own)
+}
+
+/// A wall broken off along `cols`: both faces, its core on top and at the sides of gaps, and colliders for what stands.
+/// `ends` is how far the outer face runs past the ends of its middle line.
+fn Kit.broken_wall(k: Kit, mut p: Pen, mut t: Town, f: Face, len: f32, thick: f32, cols: Vec<Col>, gaps: Vec<Gap>, front: Coat, back: Coat, ends: (f32, f32)) {
+    let rects: Vec<Trap> = []
+    layers(cols.view_of(), 0.0, mut rects)
+    let (face, inner) = (shift(f, 0.0, thick * 0.5), flip(f, len, 0.012 - thick * 0.5))
+    let rot = math.Quat.from_rotation_y(std.f32.atan2(-(f.u.z), f.u.x))
+    let core = if front.finish is .Plaster { rgb(0x8d7a66) } else { front.color.lerp(rgb(0x7c7466), 0.35) }
+    let kind = if front.finish is .Planks || front.finish is .Logs { TIMBER } else { STONE }
+    for q in rects { for e in pieces(q, gaps) {
+        let (l, r) = (if e.l0 < 0.001 { e.l0 - ends.0 } else { e.l0 }, if e.r0 > len - 0.001 { e.r0 + ends.1 } else { e.r0 })
+        p.paint(face, rect(l, e.v0, r, e.v1), front)
+        p.paint(inner, rect(len - e.r0, e.v0, len - e.l0, e.v1), back)
+        t.solids.push(Solid { pos: f.at((e.l0 + e.r0) * 0.5, (e.v0 + e.v1) * 0.5, 0.0), half: v3((e.r0 - e.l0) * 0.5, (e.v1 - e.v0) * 0.5, thick * 0.5), rot, ground: if kind == TIMBER { geo.WOOD } else { geo.ROCK } })
+    } }
+    let (n, b) = (cols.len(), thick * 0.5)
+    for i in 0..=n {
+        // The end of a run stays a finger inside the wall it meets.
+        let u = if i == 0 { -ends.0 + 0.02 } else if i == n { len + ends.1 - 0.02 } else { cols[i].u0 }
+        let (l, r) = (if i == 0 { 0.0f32 } else { cols[i - 1].h }, if i == n { 0.0f32 } else { cols[i].h })
+        if (l - r).abs() < 0.01 { continue }
+        let (lo, hi) = (l.min(r), l.max(r))
+        // Sides of an opening that is still whole are its reveal.
+        if gaps.any({ g => ((g.u0 - u).abs() < 0.01 || (g.u1 - u).abs() < 0.01) && lo > g.v0 + 0.01 }) { continue }
+        if r > l { p.quad(kind, f.at(u, lo, -b), f.at(u, lo, b), f.at(u, hi, b), f.at(u, hi, -b), core) } else { p.quad(kind, f.at(u, lo, b), f.at(u, lo, -b), f.at(u, hi, -b), f.at(u, hi, b), core) }
+    }
+    let tall: f32 = 0.0
+    for c in cols { tall = tall.max(c.h) }
+    for i in 0..n {
+        let c = cols[i]
+        if c.h < 0.02 { continue }
+        let (l, r) = (if i == 0 { -ends.0 + 0.02 } else { c.u0 }, if i + 1 == n { len + ends.1 - 0.02 } else { c.u1 })
+        // A hair under the course, clear of floors and plates that end there.
+        let v = c.h - 0.018
+        p.quad(kind, f.at(l, v, b), f.at(r, v, b), f.at(r, v, -b), f.at(l, v, -b), core.scale(1.08))
+        let (a, s) = (rnd(cell(f.o.x * 9.0 + c.u0 * 5.0), cell(f.o.z * 9.0 + c.h * 3.0), k.seed), k.seed + i.to_u32())
+        let mid = f.at((l + r) * 0.5, c.h, 0.0)
+        if kind == TIMBER {
+            // Boards break off long and splintered.
+            for j in 0..2u32 {
+                let w = l + (r - l) * (0.2 + 0.55 * rnd(j, s, 3))
+                if rnd(j, s, 4) < 0.7 { p.tri(TIMBER, f.at(w, c.h - 0.01, b - 0.01), f.at(w + 0.17, c.h - 0.01, b - 0.01), f.at(w + 0.12, c.h + 0.12 + 0.35 * rnd(j, s, 5), b - 0.01), front.color.scale(0.8)) }
+            }
+            continue
+        }
+        if a < 0.75 { p.loose(mid.add(v3(0.0, 0.05, 0.0)), v3((r - l) * (0.5 + 0.4 * a), 0.12 + 0.14 * rnd(s, 2, 9), thick * 0.8), std.f32.atan2(f.n.x, f.n.z), 0.18, core, s) }
+        if rnd(s, 6, 9) < 0.25 + 0.3 * k.ruined { p.leaves(mid.add(v3(0.0, 0.12, 0.0)), v3(0.22, 0.13, 0.16), 14, 0.07, rgb(0x6d7f3a), 0.05, s) }
+    }
+}
+/// A stone lying as it fell: turned about `yaw`, and tipped by up to `tip` radians.
+fn Pen.loose(mut p: Pen, o: math.Vec3, size: math.Vec3, yaw: f32, tip: f32, c: math.Vec3, seed: u32) {
+    let q = math.Quat.from_rotation_y(yaw + tip * (rnd(seed, 1, 51) - 0.5)).mul(math.Quat.from_rotation_x(tip * (2.0 * rnd(seed, 2, 51) - 1.0))).mul(math.Quat.from_rotation_z(tip * (2.0 * rnd(seed, 3, 51) - 1.0)))
+    let old = p.at
+    p.at = old.then(Axes { o, x: q.mul_vec3(math.Vec3.X), y: q.mul_vec3(math.Vec3.Y), z: q.mul_vec3(math.Vec3.Z) })
+    p.cube(STONE, size.scale(0.5), vary(c, 0.22, rnd(seed, 4, 51), rnd(seed, 5, 51)))
+    p.at = old
+}
+/// A low heap of what came down, with weeds in it. It can be walked over.
+fn Pen.heap(mut p: Pen, mut t: Town, o: math.Vec3, r: f32, high: f32, c: math.Vec3, seed: u32) {
+    p.blob(EARTH, o.sub(v3(0.0, high * 0.25, 0.0)), v3(r * 0.95, high * 1.05, r * 0.95), 0.2, 6, c.lerp(rgb(0x6a5c48), 0.6).scale(0.8), seed)
+    let n = (7.0 + r * 13.0).to_u32()
+    for i in 0..n {
+        let (a, d) = (rnd(i, seed, 61) * std.f32.TAU, rnd(i, seed, 62).sqrt())
+        let s = 0.12 + 0.24 * rnd(i, seed, 63)
+        p.loose(o.add(v3(a.cos() * d * r, high * 0.85 * (1.0 - d * d), a.sin() * d * r)), v3(s * 1.4, s * 0.75, s), a, 0.9, c, seed + i * 7)
+    }
+    for i in 0..3u32 { if rnd(i, seed, 64) < 0.6 {
+        let a = rnd(i, seed, 65) * std.f32.TAU
+        p.leaves(o.add(v3(a.cos() * r * 0.6, high * 0.6, a.sin() * r * 0.6)), v3(0.24, 0.24, 0.24), 20, 0.075, rgb(0x5f7a34), 0.06, seed + i)
+    } }
+    let hull: Vec<math.Vec3> = []
+    for q in [(r, -0.15f32), (r * 0.35, high * 0.85)] { for i in 0..8u32 {
+        let a = i.to_f32() / 8.0 * std.f32.TAU
+        hull.push(o.add(v3(a.cos() * q.0, q.1, a.sin() * q.0)))
+    } }
+    t.hulls.push(hull)
+}
+
+/// A run of wall in a ruined house. Walls that lost nothing are drawn as in a sound one.
+fn Kit.ruined_run(mut k: Kit, mut p: Pen, mut t: Town, r: Run) {
+    let c = k.cells[r.a].clone()
+    if c.roof >= 0 { return }
+    let len = r.t1 - r.t0
+    let out = r.b < 0
+    let thick = if out { WALL } else { PARTITION }
+    let f = r.face(c.y)
+    let (gaps, fits) = k.openings(r)
+    let high = (if out { k.top(r.a) } else { k.top(r.a).max(k.top(r.b.to_u64())) }) - c.y
+    let coat = if out { k.coat(c.storey) } else { Coat { finish: .Plaster, color: k.inside, joint: k.inside, seed: k.seed + 5, dirt: 0.0 } }
+    let row = match coat.finish { .Rubble => 0.25f32, .Ashlar => 0.42f32, .Brick => 0.23f32, .Planks => 0.19f32, .Logs => 0.27f32, _ => 0.16f32 }
+    let whole: Vec<bool> = []
+    let cols = k.columns(f, len, c.y, [(0.0f32, high), (len, high)], gaps, mut whole, row, if out { 1.0 } else { 0.8 })
+    let (sound, any) = (true, false)
+    for q in cols {
+        if q.h < high - 0.01 { sound = false }
+        if q.h > 0.02 { any = true }
+    }
+    if c.storey == 0 { k.debris(mut p, mut t, f, len, cols, high, gaps, fits, out) }
+    // Two rooms of unlike height share a wall that shows over the lower one.
+    if sound && (out || (k.top(r.a) - k.top(r.b.to_u64())).abs() < 0.05) {
+        let q = Pen.new()
+        q.on = 0
+        let airy: Vec<bool> = Vec.filled(k.cells.len(), true)
+        k.wall_run(mut p, mut q, mut t, r, airy)
+        if k.ruined >= SOUND {
+            // Where the floor above is gone, its edge of the wall shows.
+            let plain = Coat { finish: .Plaster, color: k.inside, joint: k.inside, seed: k.seed + 5, dirt: 0.0 }
+            p.paint(flip(f, len, -thick * 0.5), rect(0.0, c.h, len, high), plain)
+            if !out { p.paint(shift(f, 0.0, thick * 0.5), rect(0.0, c.h, len, high), plain) }
+        }
+        return
+    }
+    let ends: Vec<f32> = []
+    for e in [0.0f32, len] {
+        let s: f32 = if e == 0.0 { -1.0 } else { 1.0 }
+        let (before, behind) = (f.at(e + s * 0.1, 0.0, 0.1), f.at(e + s * 0.1, 0.0, -0.1))
+        ends.push(if !out { 0.0 } else if k.inside(c.storey, before.x, before.z) { -thick * 0.5 } else if k.inside(c.storey, behind.x, behind.z) { 0.0 } else { thick * 0.5 })
+    }
+    let face = shift(f, 0.0, thick * 0.5)
+    let low: f32 = if out && c.storey == 0 && k.style.base > 0.0 { k.style.base } else { 0.0 }
+    if out && c.storey == 0 {
+        let foot = Coat { finish: if k.style.ground is .Ashlar { Finish.Ashlar } else { Finish.Rubble }, color: k.stone, joint: k.stone.scale(0.4), seed: k.seed, dirt: 0.0 }
+        let proud = shift(face, 0.0, 0.05)
+        p.paint(proud, rect(-ends[0] - 0.05, -k.deep, len + ends[1] + 0.05, 0.0), foot)
+        p.quad(STONE, proud.at(-ends[0], 0.0, 0.0), proud.at(len + ends[1], 0.0, 0.0), proud.at(len + ends[1], 0.0, -0.2), proud.at(-ends[0], 0.0, -0.2), k.stone)
+        if low > 0.0 {
+            let rects: Vec<Trap> = []
+            let short: Vec<Col> = [Col { h: q.h.min(low), ..q } for q in cols]
+            layers(short.view_of(), 0.0, mut rects)
+            for q in rects { for e in pieces(q, gaps) {
+                let (l, g) = (if e.l0 < 0.001 { e.l0 - ends[0] - 0.05 } else { e.l0 }, if e.r0 > len - 0.001 { e.r0 + ends[1] + 0.05 } else { e.r0 })
+                p.paint(proud, rect(l, e.v0, g, e.v1), foot)
+                p.quad(STONE, proud.at(l, e.v1, 0.0), proud.at(g, e.v1, 0.0), proud.at(g, e.v1, -0.06), proud.at(l, e.v1, -0.06), k.stone.scale(1.05))
+            } }
+        }
+    }
+    if !any { return }
+    // Plaster has come off the inside of stone walls that stand in the rain.
+    let bare = out && k.ruined >= SOUND && !(coat.finish is .Plaster)
+    let inner = if bare { Coat { seed: coat.seed + 9, dirt: 0.0, ..coat } } else { Coat { finish: .Plaster, color: k.inside.lerp(rgb(0x8a8272), 0.35), joint: k.inside, seed: k.seed + 5, dirt: 0.25 } }
+    k.broken_wall(mut p, mut t, f, len, thick, cols, gaps, if out { coat } else { inner }, inner, (ends[0], ends[1]))
+    for i in 0..gaps.len() {
+        if whole[i] { k.fit(mut p, mut t, r, face, gaps[i], fits[i], thick, true) }
+    }
+    if out && k.style.frame && coat.finish is .Plaster { k.old_posts(mut p, face, cols, gaps, high, low) }
+}
+/// Posts outlast the plaster between them.
+fn Kit.old_posts(k: Kit, mut p: Pen, f: Face, cols: Vec<Col>, gaps: Vec<Gap>, high: f32, low: f32) {
+    let c = k.wood.lerp(rgb(0x6b655c), 0.25)
+    let at: Vec<f32> = [0.15, cols[cols.len() - 1].u1 - 0.15]
+    for g in gaps { for u in [g.u0 - 0.04, g.u1 + 0.04] { at.push(u) } }
+    for q in cols { if !at.any({ u => (u - q.u0).abs() < 0.8 }) { at.push(q.u0) } }
+    for i in 0..at.len() {
+        let u = at[i]
+        let h: f32 = 0.0
+        for q in cols { if u > q.u0 - 0.1 && u < q.u1 + 0.1 { h = h.max(q.h) } }
+        let top = (h + 0.1 + 0.9 * rnd(i.to_u32(), k.seed, cell(f.o.x * 3.0 + f.o.z * 5.0))).min(high - 0.04)
+        // Upstairs nothing holds a post whose wall has gone.
+        if h < 0.3 && (f.o.y > 1.0 || rnd(i.to_u32(), k.seed, 41) < 0.6) { continue }
+        p.beam(TIMBER, f.at(u, low, -0.05), f.at(u, top, -0.05), 0.17, 0.21, f.n, vary(c, 0.2, rnd(i.to_u32(), 2, k.seed), 0.5))
+    }
+    for q in cols {
+        for v in [low + 0.08, (low + high) * 0.52] {
+            if q.h < v + 0.1 || gaps.any({ g => q.u1 > g.u0 && q.u0 < g.u1 && v < g.v1 + 0.1 && v > g.v0 - 0.1 }) { continue }
+            p.beam(TIMBER, f.at(q.u0 - 0.04, v, -0.03), f.at(q.u1 + 0.04, v, -0.03), 0.15, 0.16, f.n, c)
+        }
+    }
+}
+/// Rubble at the foot of a wall where it came down, and ivy where it stands.
+fn Kit.debris(k: Kit, mut p: Pen, mut t: Town, f: Face, len: f32, cols: Vec<Col>, high: f32, gaps: Vec<Gap>, fits: Vec<Hole>, out: bool) {
+    let coat = k.coat(0)
+    let wooden = coat.finish is .Planks || coat.finish is .Logs
+    let stone = if coat.finish is .Plaster || wooden { k.stone.lerp(rgb(0x8d7a66), 0.5) } else { coat.color }
+    let n = (len / 1.25).floor().to_u32()
+    for i in 0..n {
+        let u = len * (i.to_f32() + 0.5) / n.to_f32()
+        let clear = true
+        for j in 0..gaps.len() { if !(fits[j].fit is .Window) && u > gaps[j].u0 - 0.95 && u < gaps[j].u1 + 0.95 { clear = false } }
+        if !clear { continue }
+        let q = f.at(u, 0.0, 0.0)
+        let up = (k.standing(q.x, q.z) - f.o.y).clamp(0.0, high * 1.6)
+        let lost = 1.0 - up / (high * 1.6)
+        let fell = if k.ruined < SOUND { lost * 0.8 - 0.1 } else { 0.25 + lost * 0.75 }
+        let s = hash(cell(q.x * 5.0), cell(q.z * 5.0), k.seed)
+        for m in [1.0f32, -1.0f32] {
+            let here = s + (if m > 0.0 { 0u32 } else { 17u32 })
+            if rnd(here, 1, 3) < fell && (!wooden || rnd(here, 2, 3) < 0.35) {
+                let r = 0.45 + 0.75 * (0.3 + lost) * rnd(here, 3, 3)
+                p.heap(mut t, f.at(u, if out && m > 0.0 { -0.2f32 } else { 0.0f32 }, m * (WALL * 0.5 + r * 0.6)), r, 0.2 + 0.4 * lost * r, stone, here)
+            }
+        }
+        if out {
+            // Nobody cuts the weeds along the foot.
+            for j in 0..2u32 { if rnd(s, j, 8) < 0.35 + 0.65 * k.ruined { p.leaves(f.at(u + 1.1 * (rnd(s, j, 9) - 0.5), -0.05, WALL * 0.5 + 0.2 + 0.35 * rnd(s, j, 10)), v3(0.3, 0.26 + 0.2 * rnd(s, j, 11), 0.3), 24, 0.09, if rnd(s, j, 12) < 0.4 { rgb(0x74803a) } else { rgb(0x56742f) }, 0.06, s + j + 40) } }
+        }
+        if out && up > 1.2 && rnd(s, 5, 3) < 0.15 + 0.6 * k.ruined {
+            for j in 0..(up.min(high) / 0.34).to_u32() {
+                let v = 0.1 + j.to_f32() * 0.34
+                let thin = 1.0 - 0.6 * v / high
+                p.leaves(f.at(u + 0.5 * (rnd(s, j, 7) - 0.5), v, WALL * 0.5 + 0.06), v3(0.42 * thin * f.u.x.abs() + 0.09, 0.3, 0.42 * thin * f.u.z.abs() + 0.09), 34, 0.075, rgb(0x456f2c), 0.0, s + j)
+            }
+        }
+    }
+}
+/// What is left of an upper floor: joists that still lie on two walls, with boards on some, and stubs. Returns its share.
+fn Kit.ruined_floor(k: Kit, mut p: Pen, mut t: Town, i: u64) -> f32 {
+    let c = k.cells[i]
+    let along_x = c.x1 - c.x0 >= c.z1 - c.z0
+    let (a, b) = if along_x { (c.x0, c.x1) } else { (c.z0, c.z1) }
+    let n = ((b - a) / 0.62).round().max(2.0).to_u32()
+    let (e0, e1) = if along_x { (c.z0, c.z1) } else { (c.x0, c.x1) }
+    let wood = k.wood.lerp(rgb(0x6b655c), 0.3)
+    let last = false
+    let kept: u32 = 0
+    for j in 0..=n {
+        let s = a + (b - a) * j.to_f32() / n.to_f32()
+        let (q0, q1) = if along_x { (v3(s, c.y - 0.13, e0), v3(s, c.y - 0.13, e1)) } else { (v3(e0, c.y - 0.13, s), v3(e1, c.y - 0.13, s)) }
+        let (h0, h1) = (k.standing(q0.x, q0.z) >= c.y, k.standing(q1.x, q1.z) >= c.y)
+        let luck = rnd(j, i.to_u32() + 3, k.seed)
+        let lies = h0 && h1 && luck > (k.ruined - SOUND) * 1.3
+        let tone = vary(wood, 0.2, luck, 0.5)
+        if lies && j > 0 && j < n { p.beam(TIMBER, q0, q1, 0.13, 0.2, math.Vec3.Y, tone) } else {
+            for e in [(h0, q0, q1), (h1, q1, q0)] { if e.0 && !lies && luck > 0.25 && j > 0 && j < n {
+                let d = e.2.sub(e.1).normalize_or_zero()
+                let l = 0.35 + 1.3 * rnd(j, 5, k.seed + (if e.1.x + e.1.z > q0.x + q0.z { 1u32 } else { 0u32 }))
+                p.beam(TIMBER, e.1, e.1.add(d.scale(l)).sub(v3(0.0, l * 0.12, 0.0)), 0.13, 0.2, math.Vec3.Y, tone)
+            } }
+        }
+        if lies && last && rnd(j, 9, k.seed) > (k.ruined - SOUND) * 0.8 {
+            let s0 = a + (b - a) * (j - 1).to_f32() / n.to_f32()
+            let r = if along_x { (s0, c.z0, s, c.z1) } else { (c.x0, s0, c.x1, s) }
+            p.lay_floor(r, c.y, .Boards, k.seed + j, wood.scale(1.5), k.stone)
+            p.quad(TIMBER, v3(r.0, c.y - 0.03, r.1), v3(r.2, c.y - 0.03, r.1), v3(r.2, c.y - 0.03, r.3), v3(r.0, c.y - 0.03, r.3), wood)
+            t.solids.push(Solid { pos: v3((r.0 + r.2) * 0.5, c.y - SLAB * 0.5, (r.1 + r.3) * 0.5), half: v3((r.2 - r.0) * 0.5, SLAB * 0.5, (r.3 - r.1) * 0.5), ground: geo.WOOD })
+            t.walks.push(Walk { corners: [v3(r.0, c.y, r.3), v3(r.2, c.y, r.3), v3(r.2, c.y, r.1), v3(r.0, c.y, r.1)], room: i.to_i32() })
+            kept += 1
+        }
+        last = lies
+    }
+    kept.to_f32() / n.to_f32()
+}
+/// Rafters where both walls under them still reach the roof, and the gable walls as far as they stand.
+fn Kit.ruined_roof(k: Kit, mut p: Pen, mut t: Town, r: Roof, coat: Coat) {
+    let (a, b) = if r.along_x { ((r.x1 - r.x0) * 0.5, (r.z1 - r.z0) * 0.5) } else { ((r.z1 - r.z0) * 0.5, (r.x1 - r.x0) * 0.5) }
+    let here = if r.along_x { Axes { o: v3((r.x0 + r.x1) * 0.5, r.y, (r.z0 + r.z1) * 0.5) } } else { Axes { o: v3((r.x0 + r.x1) * 0.5, r.y, (r.z0 + r.z1) * 0.5), x: v3(0.0, 0.0, -1.0), z: v3(1.0, 0.0, 0.0) } }
+    if r.shape is .Flat {
+        // Beams of a flat roof reach from wall to wall like joists.
+        let n = (2.0 * a / 0.9).round().max(2.0).to_u32()
+        for j in 1..n {
+            let x = -a + 2.0 * a * j.to_f32() / n.to_f32()
+            let (q0, q1) = (here.point(v3(x, -0.12, b - WALL)), here.point(v3(x, -0.12, -b + WALL)))
+            if k.standing(q0.x, q0.z) < r.y || k.standing(q1.x, q1.z) < r.y || rnd(j, 31, k.seed) < k.ruined - 0.1 { continue }
+            p.tube(TIMBER, q0, q1, 0.09, 0.08, 8, vary(k.wood, 0.2, rnd(j, 32, k.seed), 0.5))
+        }
+        return
+    }
+    let prof = r.profile()
+    let run = b + r.eave
+    let wood = k.wood.lerp(rgb(0x6b655c), 0.3)
+    if (r.shape is .Gable || r.shape is .Gambrel) && r.upto >= 1.0 {
+        for s in [-1.0f32, 1.0f32] {
+            let n = here.dir(v3(s, 0.0, 0.0))
+            let f = Face.new(here.point(v3(s * (a - WALL * 0.5), 0.0, 0.0)), n)
+            f = Face { o: f.at(-b, 0.0, 0.0), ..f }
+            let high: Vec<(f32, f32)> = [(0.0f32, rise(prof, r.eave))]
+            for q in prof { if q.0 > r.eave + 0.001 { high.push((q.0 - r.eave, q.1)) } }
+            let back = high.clone()
+            for i in 1..back.len() { let q = back[back.len() - 1 - i]; high.push((2.0 * b - q.0, q.1)) }
+            let whole: Vec<bool> = []
+            let cols = k.columns(f, 2.0 * b, r.y, high.view_of(), [], mut whole, 0.2, 1.0)
+            let any = false
+            for q in cols { if q.h > 0.02 { any = true } }
+            if any { k.broken_wall(mut p, mut t, f, 2.0 * b, WALL, cols, [], coat, Coat { seed: coat.seed + 1, ..coat }, (0.0, 0.0)) }
+        }
+    }
+    if r.shape is .Hip || r.shape is .HipGable {
+        // Hipped roofs fall in from the ends: at most the frame of ridge and corners is left, on walls that all stand.
+        for e in [(-1.0f32, -1.0f32), (1.0f32, -1.0f32), (1.0f32, 1.0f32), (-1.0f32, 1.0f32)] {
+            let q = here.point(v3(e.0 * (a - 0.16), 0.0, e.1 * (b - 0.16)))
+            if k.standing(q.x, q.z) < r.y || rnd(cell(e.0 * 3.0), cell(e.1 * 3.0), k.seed) < k.ruined - 0.25 { return }
+        }
+    }
+    let hip = if r.shape is .Gable || r.shape is .Gambrel { 0.0f32 } else { (a - 0.2).min(run) }
+    if hip > 0.0 {
+        let ends = (a - hip).max(0.0)
+        for e in [(-1.0f32, -1.0f32), (1.0f32, -1.0f32), (1.0f32, 1.0f32), (-1.0f32, 1.0f32)] { for i in 0..6u32 {
+            let (g, h) = (i.to_f32() / 6.0, (i + 1).to_f32() / 6.0)
+            p.beam(TIMBER, here.point(v3(e.0 * (a + (ends - a) * g), rise(prof, r.eave + b * g) - 0.1, e.1 * b * (1.0 - g))), here.point(v3(e.0 * (a + (ends - a) * h), rise(prof, r.eave + b * h) - 0.1, e.1 * b * (1.0 - h))), 0.12, 0.16, math.Vec3.Y, wood)
+        } }
+    }
+    let n = (2.0 * a / 0.75).round().max(2.0).to_u32()
+    let last = false
+    for j in 0..=n {
+        let x = (-a + 0.2) + (2.0 * a - 0.4) * j.to_f32() / n.to_f32()
+        if hip > 0.0 && x.abs() > a - hip + 0.05 {
+            last = false
+            continue
+        }
+        let (q0, q1) = (here.point(v3(x, 0.0, b - 0.16)), here.point(v3(x, 0.0, -b + 0.16)))
+        let lies = k.standing(q0.x, q0.z) >= r.y && k.standing(q1.x, q1.z) >= r.y && rnd(j, 33, k.seed) > (k.ruined - SOUND) * 1.4
+        if lies {
+            for s in [-1.0f32, 1.0f32] {
+                for i in 0..prof.len() - 1 {
+                    let (l, m) = (prof[i], prof[i + 1])
+                    p.beam(TIMBER, here.point(v3(x, l.1 - 0.12, s * (run - l.0))), here.point(v3(x, m.1 - 0.12, s * (run - m.0))), 0.1, 0.15, math.Vec3.Y, vary(wood, 0.2, rnd(j, 34, k.seed), 0.5))
+                }
+            }
+            if last {
+                let x0 = x - (2.0 * a - 0.4) / n.to_f32()
+                for e in [(1.0f32, 0u32), (0.72f32, 1u32), (0.72f32, 2u32), (0.45f32, 3u32), (0.45f32, 4u32), (0.18f32, 5u32), (0.18f32, 6u32)] {
+                    if e.1 > 0 && rnd(j, e.1, k.seed + 5) < k.ruined * 0.9 { continue }
+                    let d = run * e.0
+                    let z = (if e.1 % 2 == 0 { 1.0f32 } else { -1.0f32 }) * (run - d)
+                    let y = rise(prof, d) - (if e.1 == 0 { 0.17f32 } else { 0.03f32 })
+                    p.beam(TIMBER, here.point(v3(x0, y, z)), here.point(v3(x, y, z)), 0.07, 0.06, math.Vec3.Y, wood)
+                }
+            }
+        }
+        last = lies
+    }
+}
+
+/// Makes the building as time left it. The same rooms, walls and openings as a sound one: only less of each.
+fn Kit.build_ruined(move k: Kit) -> Town {
+    let t = Town { name: k.name.clone(), buildings: 1 }
+    let p = Pen.new()
+    if k.ruined < SOUND { std.mem.swap(mut p, mut k.pen) } else {
+        // Free geometry has nothing left to hang on, but for what stands on the ground.
+        let all = Pen.new()
+        std.mem.swap(mut all, mut k.pen)
+        if k.kind == "temple" { p = move all }
+    }
+    let sound = k.ruined < SOUND
+    k.peak = k.highest()
+    let age = 0.12 + k.ruined.min(1.0) * 0.4
+    k.stone = k.stone.lerp(rgb(0x7f7d74), age)
+    k.inside = k.inside.lerp(rgb(0x7a715f), age * 1.3)
+    k.wall = k.wall.lerp(rgb(0x8f8672), age)
+    k.board = k.board.lerp(rgb(0x6f6a62), age * 1.4)
+    k.wood = k.wood.lerp(rgb(0x5f5a52), age)
+    k.tile = k.tile.lerp(rgb(0x5a5648), age)
+    let left: Vec<bool> = []
+    for i in 0..k.cells.len() {
+        let c = k.cells[i].clone()
+        let stays = true
+        if sound {
+            k.floors(mut p, mut t, i)
+            k.soffit(mut p, i)
+        } else if c.storey == 0 {
+            p.lay_floor((c.x0, c.z0, c.x1, c.z1), 0.0, c.floor, k.seed + i.to_u32(), k.board.scale(0.7), k.stone.scale(0.9))
+            t.solids.push(Solid { pos: v3((c.x0 + c.x1) * 0.5, -SLAB * 0.5, (c.z0 + c.z1) * 0.5), half: v3((c.x1 - c.x0) * 0.5, SLAB * 0.5, (c.z1 - c.z0) * 0.5), ground: if c.floor is .Boards { geo.WOOD } else { geo.ROCK } })
+            t.walks.push(Walk { corners: [v3(c.x0, 0.0, c.z1), v3(c.x1, 0.0, c.z1), v3(c.x1, 0.0, c.z0), v3(c.x0, 0.0, c.z0)], room: i.to_i32() })
+        } else { stays = c.roof < 0 && k.ruined_floor(mut p, mut t, i) > 0.35 }
+        left.push(stays)
+        if c.storey == 0 {
+            let d = Dice.new(k.seed + i.to_u32() * 31)
+            let (w, l) = (c.x1 - c.x0, c.z1 - c.z0)
+            for _j in 0..(w * l * k.ruined * 0.55).to_u32() {
+                let o = v3(c.x0 + 0.3 + (w - 0.6) * d.unit(), 0.06, c.z0 + 0.3 + (l - 0.6) * d.unit())
+                p.leaves(o, v3(0.26, 0.2, 0.26), 18, 0.085, if d.chance(0.5) { rgb(0x6d7f3a) } else { rgb(0x557432) }, 0.05, d.next())
+            }
+            if !sound {
+                // Timbers of the floors and the roof lie about.
+                for _j in 0..(w * l * 0.09).to_u32() + 1 {
+                    let (x, z, a, n) = (c.x0 + w * d.between(0.25, 0.75), c.z0 + l * d.between(0.25, 0.75), d.unit() * std.f32.TAU, d.between(0.6, 1.6))
+                    let e = v3(a.cos() * n, 0.0, a.sin() * n)
+                    p.beam(TIMBER, v3(x, 0.09, z).sub(e), v3(x, 0.09 + d.between(0.0, 0.35), z).add(e), 0.14, 0.17, math.Vec3.Y, vary(k.wood, 0.2, d.unit(), 0.5))
+                }
+                let grown = k.ruined > 0.55 && w > 3.6 && l > 3.6 && d.chance(k.ruined - 0.2)
+                if grown { let _ = t.put(if k.ruined > 0.7 && d.chance(0.6) { "tree" } else { "bush" }, Axes.yaw(v3(c.x0 + w * d.between(0.35, 0.65), 0.0, c.z0 + l * d.between(0.35, 0.65)), d.unit() * 6.0), math.Vec3.ONE) }
+            }
+        }
+    }
+    for r in k.runs() { k.ruined_run(mut p, mut t, r) }
+    if sound { for f in k.flights { k.flight(mut p, mut t, f) } }
+    let gable = k.coat(1)
+    for i in 0..k.roofs.len() {
+        let r = k.roofs[i].clone()
+        let g = Coat { color: if gable.finish is .Logs { k.board } else { gable.color }, finish: if gable.finish is .Logs { Finish.Planks } else { gable.finish }, ..gable }
+        r.color = r.color.lerp(rgb(0x5a5648), age)
+        r.wood = r.wood.lerp(rgb(0x5f5a52), age)
+        let held = true
+        for e in [(r.x0, r.z0), (r.x1, r.z0), (r.x0, r.z1), (r.x1, r.z1)] { if k.standing(e.0, e.1) < r.y { held = false } }
+        if sound || r.upto < 1.0 && held {
+            r.worn = (k.ruined * 1.7).min(0.75)
+            let hull = p.roof(r, g, k.seed + i.to_u32() * 17)
+            let hollow = k.cells.any({ c => c.roof == i.to_i32() })
+            if hollow { for h in move r.skin() { t.hulls.push(h) } } else { t.hulls.push(hull) }
+            if k.style.frame && r.shape is .Gable && r.upto >= 1.0 { k.gable_frame(mut p, r) }
+        } else if r.upto >= 1.0 { k.ruined_roof(mut p, mut t, r, g) }
+    }
+    for b in k.blocks {
+        let mid = b.lo.add(b.hi).scale(0.5)
+        // Chimneys and piers break off a little above the walls round them; podiums and steps stay.
+        let top = if sound || b.hi.y < 1.2 { b.hi.y } else { b.hi.y.min((k.standing(mid.x, mid.z).min(50.0) + 0.6).max(b.lo.y.min(0.0) + 0.4)) }
+        if top < b.lo.y + 0.25 { continue }
+        for q in [(v3(b.lo.x, b.lo.y, b.hi.z), math.Vec3.Z, b.hi.x - b.lo.x), (v3(b.hi.x, b.lo.y, b.hi.z), math.Vec3.X, b.hi.z - b.lo.z), (v3(b.hi.x, b.lo.y, b.lo.z), math.Vec3.NEG_Z, b.hi.x - b.lo.x), (v3(b.lo.x, b.lo.y, b.lo.z), math.Vec3.NEG_X, b.hi.z - b.lo.z)] { p.paint(Face.new(q.0, q.1), rect(0.0, 0.0, q.2, top - b.lo.y), b.coat) }
+        p.quad(STONE, v3(b.lo.x, top, b.hi.z), v3(b.hi.x, top, b.hi.z), v3(b.hi.x, top, b.lo.z), v3(b.lo.x, top, b.lo.z), b.coat.color)
+        t.solids.push(Solid { pos: v3(mid.x, (b.lo.y + top) * 0.5, mid.z), half: v3((b.hi.x - b.lo.x) * 0.5, (top - b.lo.y) * 0.5, (b.hi.z - b.lo.z) * 0.5), ground: geo.ROCK })
+    }
+    for i in 0..k.bits.len() {
+        let b = k.bits[i]
+        let .Some(info) = Part.named(b.part) else { continue }
+        // Fires are out, and most things were carried off.
+        if info.glow.x > 0.0 || rnd(i.to_u32(), 71, k.seed) < 0.35 + k.ruined * 0.6 { continue }
+        if !sound && (b.pos.y > 0.05 || info.hangs || info.size.y > 1.2 || b.part == "rug") { continue }
+        let n = t.placed.len()
+        if t.put(b.part, Axes.yaw(b.pos, b.yaw), b.tint) && b.room >= 0 { t.slots.push(Slot { kind: b.part.clone(), pos: b.pos, yaw: b.yaw, size: info.size, room: b.room, placed: n.to_u32() }) }
+    }
+    let shell = "shell ${fingerprint(p.meshes)}"
+    let id = t.add(move p, shell)
+    t.placed.push(Placed { model: id, at: math.Mat4.IDENTITY })
+    if sound {
+        let extra = Town {}
+        std.mem.swap(mut extra, mut k.extra)
+        t.buildings = 0
+        t.join(move extra, math.Vec3.ZERO, 0.0)
+        t.buildings = 1
+    }
+    for q in mut t.placed { q.building = 0 }
+    // Rooms whose floor is gone are no rooms any more; what names them by number follows.
+    let now: Vec<i32> = []
+    for i in 0..k.cells.len() {
+        let c = k.cells[i]
+        now.push(if left[i] { t.rooms.len().to_i32() } else { -1 })
+        if left[i] { t.rooms.push(Room { name: c.name.clone(), kind: c.kind.clone(), storey: c.storey, centre: v3((c.x0 + c.x1) * 0.5, c.y + c.h * 0.5, (c.z0 + c.z1) * 0.5), half: v3((c.x1 - c.x0) * 0.5, c.h * 0.5, (c.z1 - c.z0) * 0.5) }) }
+    }
+    t.doors = [Door { inside: now[d.inside.to_u64()], outside: if d.outside < 0 { -1 } else { now[d.outside.to_u64()] }, ..d } for d in t.doors if now[d.inside.to_u64()] >= 0]
+    for w in mut t.walks { if w.room >= 0 { w.room = now[w.room.to_u64()] } }
+    for s in mut t.slots { if s.room >= 0 { s.room = now[s.room.to_u64()] } }
+    t
+}

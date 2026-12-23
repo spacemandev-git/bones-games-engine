@@ -1,0 +1,454 @@
+namespace dungeon
+
+/// Metres from the floor of a storey to the floor of the one above. A tile is a metre; storey 0 has its floor at y 0, storey 1 at -RISE.
+pub const RISE: f32 = 4.6
+/// Tiles a flight of stairs takes, without the landings at its ends.
+const RUN: i32 = 8
+
+@derive(Copy, Eq) pub enum Kind { Room, Hall, Gate, Stairs }
+/// A room, the corridors that hang together, a way through a wall, or a flight of stairs with both its landings.
+pub struct Area {
+    pub kind: Kind
+    /// What it is for: `entrance`, `goal`, `treasury`, else as the style has them, such as `tomb` or `barracks`. Empty for all but rooms.
+    pub role: str = ""
+    /// The upper one, for stairs.
+    pub storey: u32
+    /// Its tiles lie in x0..x1 and z0..z1, the last ones not included. Not all of them need be its own.
+    pub x0: i32
+    pub z0: i32
+    pub x1: i32
+    pub z1: i32
+    /// Metres from floor to ceiling.
+    pub high: f32 = 3.0
+    /// Metres on foot from the entrance.
+    pub depth: f32 = 0.0
+    /// The areas next to it.
+    pub links: Vec<u32> = []
+}
+pub fn Area.wide(a: Area) -> i32 { a.x1 - a.x0 }
+pub fn Area.long(a: Area) -> i32 { a.z1 - a.z0 }
+/// A way through a wall, a metre deep. `pos` is the middle of its sill; `yaw` turns +Z to look from area `a` to area `b`.
+@derive(Copy) pub struct Gate {
+    pub area: u32
+    pub a: u32
+    pub b: u32
+    pub pos: math.Vec3
+    pub yaw: f32
+    /// Of the way before a frame narrows it.
+    pub wide: f32
+    /// Which key opens it, or -1.
+    pub lock: i32 = -1
+    /// False for an open way.
+    pub door: bool = false
+}
+/// Stairs from `head`, on the upper floor, down to `foot`.
+@derive(Copy) pub struct Flight { pub area: u32, pub head: math.Vec3, pub foot: math.Vec3, pub wide: f32 }
+/// Something to stand somewhere: a foe, a chest, a key, the player. `yaw` turns +Z to where it looks.
+@derive(Copy) pub struct Spot { pub pos: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, pub yaw: f32 = 0.0, pub area: u32 = 0 }
+
+/// A grid square: storey, column, row.
+@derive(Copy) struct Tile { s: u32, x: i32, z: i32 }
+/// The way through the wall of a room that a corridor may take: the gate's corner, the corner of the corridor before it, and the way out.
+@derive(Copy) struct Port { gx: i32, gz: i32, bx: i32, bz: i32, dx: i32, dz: i32, cost: f32, gate: i32 = -1 }
+/// A room, or one end of a flight of stairs: what corridors lead to.
+@derive(Copy) struct Node { area: u32, storey: u32, x0: i32, z0: i32, x1: i32, z1: i32, stairs: bool, dx: i32 = 0, dz: i32 = 0 }
+
+/// Tiles that are neither rock nor an area yet.
+const HALL: u16 = 60000
+const KEPT: u16 = 60001
+
+/// What a style asks of a layout: smallest and largest side of a room, how wide corridors are, how many rooms share a wall with
+/// another, and heights.
+@derive(Copy) struct Plan { least: i32, most: i32, way: i32, near: f32, hall: f32, room: f32, gate: f32, cut: f32 }
+fn plan_of(style: str) -> Plan {
+    match style {
+        "sewer" => Plan { least: 6, most: 11, way: 3, near: 0.15, hall: 2.9, room: 3.9, gate: 2.35, cut: 0.35 }
+        "mine" => Plan { least: 6, most: 12, way: 3, near: 0.25, hall: 2.75, room: 3.7, gate: 2.4, cut: 1.0 }
+        "bunker" => Plan { least: 5, most: 10, way: 2, near: 0.6, hall: 2.6, room: 3.0, gate: 2.2, cut: 0.0 }
+        "station" => Plan { least: 6, most: 11, way: 2, near: 0.5, hall: 2.6, room: 3.4, gate: 2.25, cut: 0.3 }
+        _ => Plan { least: 6, most: 11, way: 2, near: 0.3, hall: 2.9, room: 3.9, gate: 2.35, cut: 0.35 }
+    }
+}
+
+/// A level while it is dug.
+struct Dig {
+    plan: Plan
+    n: i32
+    grid: Vec<Vec<u16>>
+    areas: Vec<Area> = []
+    gates: Vec<Gate> = []
+    nodes: Vec<Node> = []
+    /// The gates of a node that lead into corridors.
+    ports: Vec<Vec<Port>> = []
+    flights: Vec<Flight> = []
+    dice: Dice
+}
+fn Dig.at(d: Dig, s: u32, x: i32, z: i32) -> u16 { if x < 0 || z < 0 || x >= d.n || z >= d.n { KEPT } else { d.grid[s.to_u64()][(z * d.n + x).to_u64()] } }
+fn Dig.set(mut d: Dig, s: u32, x: i32, z: i32, v: u16) { d.grid[s.to_u64()][(z * d.n + x).to_u64()] = v }
+fn Dig.is_gate(d: Dig, v: u16) -> bool { v > 0 && v < HALL && d.areas[(v - 1).to_u64()].kind is .Gate }
+/// Whether all of a rectangle and `margin` tiles round it are rock.
+fn Dig.solid(d: Dig, s: u32, x0: i32, z0: i32, x1: i32, z1: i32, margin: i32) -> bool {
+    for z in z0 - margin..z1 + margin { for x in x0 - margin..x1 + margin { if d.at(s, x, z) != 0 { return false } } }
+    true
+}
+
+/// The level of a recipe as areas and tiles, or none when this throw of the dice did not work out.
+fn dig(r: Recipe, seed: u32, grow: f32) -> Option<Dig> {
+    let plan = plan_of(r.style)
+    let per = (r.rooms + r.storeys - 1) / r.storeys
+    let mean = (plan.least + plan.most).to_f32() * 0.5
+    let side = ((per.to_f32() * (mean + 3.0) * (mean + 3.0)).sqrt() * grow + (if r.storeys > 1 { 8.0 } else { 3.0 })).ceil().to_i32()
+    let n = std.num.max(side, RUN + 2 * plan.way + 8)
+    let d = Dig { plan, n, grid: [Vec.filled((n * n).to_u64(), 0u16) for _i in 0..r.storeys], dice: Dice.new(seed, 1) }
+    for s in 1..r.storeys { if !d.sink_stairs(s - 1) { return .None } }
+    for s in 0..r.storeys {
+        // The storeys share the rooms out evenly, the upper ones take what is over.
+        let count = r.rooms / r.storeys + (if s < r.rooms % r.storeys { 1u32 } else { 0u32 })
+        for i in 0..count { if !d.place_room(s, i == 0, s + 1 == r.storeys && i + 1 == count) { return .None } }
+    }
+    for s in 0..r.storeys { if !d.join_up(s, r) { return .None } }
+    d.name_halls()
+    .Some(d)
+}
+/// Room for a flight of stairs in this storey and the one below.
+fn Dig.sink_stairs(mut d: Dig, s: u32) -> bool {
+    let (w, len) = (d.plan.way, RUN + 2 * d.plan.way)
+    for _try in 0..60u32 {
+        let along = d.dice.chance(0.5)
+        let sign: i32 = if d.dice.chance(0.5) { 1 } else { -1 }
+        let (wx, wz) = if along { (len, w) } else { (w, len) }
+        let (x, z) = (d.dice.range(4, d.n - 4 - wx), d.dice.range(4, d.n - 4 - wz))
+        if !d.solid(s, x, z, x + wx, z + wz, 4) || !d.solid(s + 1, x, z, x + wx, z + wz, 4) { continue }
+        let id = d.areas.len().to_u32()
+        d.areas.push(Area { kind: .Stairs, storey: s, x0: x, z0: z, x1: x + wx, z1: z + wz, high: d.plan.hall })
+        let (dx, dz) = if along { (sign, 0i32) } else { (0i32, sign) }
+        for i in 0..len { for j in 0..w {
+            // `i` counts down the stairs.
+            let q = if sign > 0 { i } else { len - 1 - i }
+            let (tx, tz) = if along { (x + q, z + j) } else { (x + j, z + q) }
+            d.set(s, tx, tz, if i < w + RUN { (id + 1).to_u16() } else { KEPT })
+            d.set(s + 1, tx, tz, if i >= w { (id + 1).to_u16() } else { KEPT })
+        } }
+        let near = if sign > 0 { (x, z) } else { (x + wx - w, z + wz - w) }
+        let far = if sign > 0 { (x + wx - w, z + wz - w) } else { (x, z) }
+        d.nodes.push(Node { area: id, storey: s, x0: near.0, z0: near.1, x1: near.0 + w, z1: near.1 + w, stairs: true, dx, dz })
+        d.nodes.push(Node { area: id, storey: s + 1, x0: far.0, z0: far.1, x1: far.0 + w, z1: far.1 + w, stairs: true, dx: -dx, dz: -dz })
+        d.ports.push([])
+        d.ports.push([])
+        let half = w.to_f32() * 0.5
+        let (y, along_f) = (-(s.to_f32() * RISE), v3(dx.to_f32(), 0.0, dz.to_f32()))
+        let head = v3(near.0.to_f32() + half, y, near.1.to_f32() + half).add(along_f.scale(half))
+        d.flights.push(Flight { area: id, head, foot: head.add(along_f.scale(RUN.to_f32())).add(v3(0.0, -RISE, 0.0)), wide: w.to_f32() })
+        return true
+    }
+    false
+}
+/// `first` stands anywhere and the others where there is room, some of them wall to wall with one that stands. `last` is large.
+fn Dig.place_room(mut d: Dig, s: u32, first: bool, last: bool) -> bool {
+    let p = d.plan
+    for t in 0..160u32 {
+        let (w, l) = (d.dice.range(p.least, p.most), d.dice.range(p.least, p.most))
+        // Few rooms are long and thin.
+        if t < 100 && (w * 2 < l || l * 2 < w) { continue }
+        if last && t < 100 && w * l < 64 { continue }
+        let (x, z) = (d.dice.range(2, d.n - 2 - w), d.dice.range(2, d.n - 2 - l))
+        let gap: i32 = 4
+        if !first && d.dice.chance(p.near) {
+            let there: Vec<u64> = []
+            for i in 0..d.areas.len() { if d.areas[i].kind is .Room && d.areas[i].storey == s { there.push(i) } }
+            if there.len() > 0 {
+                let a = there[d.dice.below(there.len())]
+                let (ax0, az0, ax1, az1) = (d.areas[a].x0, d.areas[a].z0, d.areas[a].x1, d.areas[a].z1)
+                let over = p.way + 2
+                match d.dice.below(4) {
+                    0 => { x = ax1 + 1; z = d.dice.range(az0 + over - l, az1 - over) }
+                    1 => { x = ax0 - 1 - w; z = d.dice.range(az0 + over - l, az1 - over) }
+                    2 => { z = az1 + 1; x = d.dice.range(ax0 + over - w, ax1 - over) }
+                    _ => { z = az0 - 1 - l; x = d.dice.range(ax0 + over - w, ax1 - over) }
+                }
+                gap = 1
+            }
+        }
+        if x < 2 || z < 2 || x + w > d.n - 2 || z + l > d.n - 2 || !d.solid(s, x, z, x + w, z + l, gap) { continue }
+        let id = d.areas.len()
+        d.areas.push(Area { kind: .Room, storey: s, x0: x, z0: z, x1: x + w, z1: z + l, high: p.room })
+        for j in z..z + l { for i in x..x + w { d.set(s, i, j, (id + 1).to_u16()) } }
+        // Some rooms have their corners left standing as rock.
+        if w >= 8 && l >= 8 && d.dice.chance(p.cut) {
+            let even = p.cut < 1.0
+            let c = d.dice.range(1, std.num.min(2, (std.num.min(w, l) - p.way - 2) / 2))
+            for k in 0..4i32 {
+                let (cx, cz) = if even { (c, c) } else { (d.dice.range(0, 2), d.dice.range(0, 2)) }
+                for j in 0..cz { for i in 0..cx { d.set(s, if k % 2 == 0 { x + i } else { x + w - 1 - i }, if k < 2 { z + j } else { z + l - 1 - j }, 0) } }
+            }
+        }
+        d.nodes.push(Node { area: id.to_u32(), storey: s, x0: x, z0: z, x1: x + w, z1: z + l, stairs: false })
+        d.ports.push([])
+        return true
+    }
+    false
+}
+
+/// South, east, north, west.
+fn way_of(side: u32) -> (i32, i32) { match side { 0 => (0i32, 1i32), 1 => (1i32, 0i32), 2 => (0i32, -1i32), _ => (-1i32, 0i32) } }
+/// Whether a corridor may have its corner here: rock or corridor under it, and no room or stairs beside it.
+fn Dig.may_walk(d: Dig, s: u32, x: i32, z: i32) -> bool {
+    let w = d.plan.way
+    if x < 1 || z < 1 || x + w > d.n - 1 || z + w > d.n - 1 { return false }
+    for j in z - 1..z + w + 1 { for i in x - 1..x + w + 1 {
+        let v = d.at(s, i, j)
+        let under = i >= x && i < x + w && j >= z && j < z + w
+        if v == 0 || v == HALL || (!under && d.is_gate(v)) { continue }
+        return false
+    } }
+    true
+}
+/// Every way a corridor may leave a room. Those there are already cost nothing.
+fn Dig.ways_out(d: Dig, node: u64) -> Vec<Port> {
+    let q = d.nodes[node]
+    let w = d.plan.way
+    let out = d.ports[node].clone()
+    for side in 0..4u32 {
+        let (dx, dz) = way_of(side)
+        if q.stairs && dx == q.dx && dz == q.dz { continue }
+        let len = if dz != 0 { q.x1 - q.x0 } else { q.z1 - q.z0 }
+        let edge: i32 = if q.stairs { 0 } else { 1 }
+        for o in edge..=len - w - edge {
+            let (gx, gz) = if dz != 0 { (q.x0 + o, if dz > 0 { q.z1 } else { q.z0 - 1 }) } else { (if dx > 0 { q.x1 } else { q.x0 - 1 }, q.z0 + o) }
+            let (bx, bz) = (if dx > 0 { gx + 1 } else if dx < 0 { gx - w } else { gx }, if dz > 0 { gz + 1 } else if dz < 0 { gz - w } else { gz })
+            if !d.gate_fits(q.storey, q.area, gx, gz, dx, dz) || !d.may_walk(q.storey, bx, bz) { continue }
+            let off = (o * 2 + w - len).abs().to_f32()
+            out.push(Port { gx, gz, bx, bz, dx, dz, cost: 7.0 + off * 0.2 })
+        }
+    }
+    out
+}
+/// Whether the wall is whole here, with the room behind all of it.
+fn Dig.gate_fits(d: Dig, s: u32, area: u32, gx: i32, gz: i32, dx: i32, dz: i32) -> bool {
+    let (ux, uz) = (dz.abs(), dx.abs())
+    for i in -1..d.plan.way + 1 { if d.at(s, gx + ux * i, gz + uz * i) != 0 { return false } }
+    for i in 0..d.plan.way { if d.at(s, gx + ux * i - dx, gz + uz * i - dz).to_u32() != area + 1 { return false } }
+    true
+}
+fn Dig.open_gate(mut d: Dig, s: u32, a: u32, p: Port) -> u32 {
+    let w = d.plan.way
+    let (ux, uz) = (p.dz.abs(), p.dx.abs())
+    let id = d.areas.len().to_u32()
+    d.areas.push(Area { kind: .Gate, storey: s, x0: p.gx, z0: p.gz, x1: p.gx + (if ux > 0 { w } else { 1 }), z1: p.gz + (if uz > 0 { w } else { 1 }), high: d.plan.gate })
+    for i in 0..w { d.set(s, p.gx + ux * i, p.gz + uz * i, (id + 1).to_u16()) }
+    let q = d.areas[id.to_u64()]
+    d.gates.push(Gate { area: id, a, b: a, pos: v3((q.x0 + q.x1).to_f32() * 0.5, -(s.to_f32() * RISE), (q.z0 + q.z1).to_f32() * 0.5), yaw: std.f32.atan2(p.dx.to_f32(), p.dz.to_f32()), wide: w.to_f32() })
+    (d.gates.len() - 1).to_u32()
+}
+/// Joins two rooms: by a door where they share a wall, else by the cheapest corridor (A*, Hart, Nilsson and Raphael 1968). Corridors that
+/// are there already are cheap to follow, so ways run together.
+fn Dig.connect(mut d: Dig, i: u64, j: u64) -> bool {
+    let (a, b) = (d.nodes[i], d.nodes[j])
+    let (s, w, n) = (a.storey, d.plan.way, d.n)
+    if !a.stairs && !b.stairs {
+        for side in 0..4u32 {
+            let (dx, dz) = way_of(side)
+            let gap = if dz > 0 { b.z0 - a.z1 } else if dz < 0 { a.z0 - b.z1 } else if dx > 0 { b.x0 - a.x1 } else { a.x0 - b.x1 }
+            if gap != 1 { continue }
+            let (lo, hi) = if dz != 0 { (std.num.max(a.x0, b.x0) + 1, std.num.min(a.x1, b.x1) - 1 - w) } else { (std.num.max(a.z0, b.z0) + 1, std.num.min(a.z1, b.z1) - 1 - w) }
+            // From the middle of what they share outwards.
+            for k in 0..=std.num.max(hi - lo, 0) {
+                let o = (lo + hi) / 2 + (if k % 2 == 0 { k / 2 } else { -(k + 1) / 2 })
+                if o < lo || o > hi { continue }
+                let (gx, gz) = if dz != 0 { (o, if dz > 0 { a.z1 } else { a.z0 - 1 }) } else { (if dx > 0 { a.x1 } else { a.x0 - 1 }, o) }
+                if d.gate_fits(s, a.area, gx, gz, dx, dz) && d.gate_fits(s, b.area, gx, gz, -dx, -dz) {
+                    let g = d.open_gate(s, a.area, Port { gx, gz, bx: 0, bz: 0, dx, dz, cost: 0.0 })
+                    d.gates[g.to_u64()].b = b.area
+                    return true
+                }
+            }
+        }
+    }
+    let (from, to) = (d.ways_out(i), d.ways_out(j))
+    if from.len() == 0 || to.len() == 0 { return false }
+    let size = (n * n).to_u64()
+    // What it costs to stand at each place, below 0 where one may not; 0 is not looked at yet.
+    let toll: Vec<f32> = Vec.filled(size, 0.0f32)
+    let best: Vec<f32> = Vec.filled(size * 5, 1.0e9f32)
+    let prev: Vec<u32> = Vec.filled(size * 5, 0xffffffffu32)
+    let goal: Vec<f32> = Vec.filled(size, 1.0e9f32)
+    for p in to { goal[(p.bz * n + p.bx).to_u64()] = goal[(p.bz * n + p.bx).to_u64()].min(p.cost) }
+    let heap: Vec<(f32, u64)> = []
+    for p in from {
+        let id = (p.bz * n + p.bx).to_u64() * 5 + 4
+        if p.cost < best[id] {
+            best[id] = p.cost
+            float(mut heap, (p.cost, id))
+        }
+    }
+    let end: Option<u64> = .None
+    let done = 1.0e9f32
+    while heap.len() > 0 {
+        let (f, id) = heap[0]
+        sink(mut heap)
+        if f >= done { break }
+        let (at, dir) = (id / 5, id % 5)
+        let cost = best[id]
+        if f > cost + ahead(at, n, b) + 0.001 && dir != 4 { continue }
+        if cost + goal[at] < done {
+            done = cost + goal[at]
+            end = .Some(id)
+        }
+        let (x, z) = ((at % n.to_u64()).to_i32(), (at / n.to_u64()).to_i32())
+        for k in 0..4u64 {
+            let e = way_of(k.to_u32())
+            let (nx, nz) = (x + e.0, z + e.1)
+            if nx < 1 || nz < 1 || nx + w > n - 1 || nz + w > n - 1 { continue }
+            let q = (nz * n + nx).to_u64()
+            if toll[q] == 0.0 { toll[q] = d.toll(s, nx, nz) }
+            if toll[q] < 0.0 { continue }
+            let c = cost + toll[q] + (if dir < 4 && dir != k { 2.5f32 } else { 0.0f32 })
+            if c < best[q * 5 + k] {
+                best[q * 5 + k] = c
+                prev[q * 5 + k] = id.to_u32()
+                float(mut heap, (c + ahead(q, n, b), q * 5 + k))
+            }
+        }
+    }
+    let .Some(last) = end else { return false }
+    let id = last
+    let tail = (last / 5).to_i32()
+    loop {
+        let (x, z) = ((id / 5).to_i32() % n, (id / 5).to_i32() / n)
+        for v in z..z + w { for u in x..x + w { d.set(s, u, v, HALL) } }
+        if prev[id] == 0xffffffff { break }
+        id = prev[id].to_u64()
+    }
+    let head = (id / 5).to_i32()
+    for e in [(i, from.view_of(), head), (j, to.view_of(), tail)] {
+        let pick: Option<Port> = .None
+        for p in e.1 { if p.bz * n + p.bx == e.2 { match pick { .Some(o) => if p.cost < o.cost { pick = .Some(p) }, .None => pick = .Some(p) } } }
+        let .Some(p) = pick else { return false }
+        if p.gate < 0 {
+            let area = d.nodes[e.0].area
+            let g = d.open_gate(s, area, p)
+            d.ports[e.0].push(Port { cost: 0.0, gate: g.to_i32(), ..p })
+        }
+    }
+    true
+}
+/// Least it can still cost from a place to a room.
+priv fn ahead(at: u64, n: i32, b: Node) -> f32 {
+    let (x, z) = ((at % n.to_u64()).to_i32(), (at / n.to_u64()).to_i32())
+    let (dx, dz) = (std.num.max(std.num.max(b.x0 - x - 4, x - b.x1 - 1), 0), std.num.max(std.num.max(b.z0 - z - 4, z - b.z1 - 1), 0))
+    0.4 * (dx + dz).to_f32()
+}
+fn Dig.toll(d: Dig, s: u32, x: i32, z: i32) -> f32 {
+    if !d.may_walk(s, x, z) { return -1.0 }
+    let w = d.plan.way
+    let (under, beside) = (0i32, 0i32)
+    for j in z - 1..z + w + 1 { for i in x - 1..x + w + 1 { if d.at(s, i, j) == HALL { if i >= x && i < x + w && j >= z && j < z + w { under += 1 } else { beside += 1 } } } }
+    if under == w * w { 0.4 } else if under == 0 && beside > 0 { 3.0 } else { 1.0 }
+}
+priv fn before(a: (f32, u64), b: (f32, u64)) -> bool { a.0 < b.0 || a.0 == b.0 && a.1 < b.1 }
+priv fn float(mut h: Vec<(f32, u64)>, x: (f32, u64)) {
+    h.push(x)
+    let i = h.len() - 1
+    while i > 0 && before(h[i], h[(i - 1) / 2]) {
+        let p = (i - 1) / 2
+        let t = h[i]
+        h[i] = h[p]
+        h[p] = t
+        i = p
+    }
+}
+priv fn sink(mut h: Vec<(f32, u64)>) {
+    let last = h.len() - 1
+    h[0] = h[last]
+    h.truncate(last)
+    let i: u64 = 0
+    while i * 2 + 1 < h.len() {
+        let c = i * 2 + 1
+        if c + 1 < h.len() && before(h[c + 1], h[c]) { c += 1 }
+        if !before(h[c], h[i]) { return }
+        let t = h[i]
+        h[i] = h[c]
+        h[c] = t
+        i = c
+    }
+}
+priv fn between(a: Node, b: Node) -> f32 {
+    let (dx, dz) = (std.num.max(std.num.max(b.x0 - a.x1, a.x0 - b.x1), 0), std.num.max(std.num.max(b.z0 - a.z1, a.z0 - b.z1), 0))
+    (dx + dz).to_f32() + 0.1 * ((a.x0 + a.x1 - b.x0 - b.x1).abs() + (a.z0 + a.z1 - b.z0 - b.z1).abs()).to_f32()
+}
+/// A tree of the shortest ways through a storey (Kruskal 1956), then some of the ways left over between neighbours (Toussaint 1980: no third
+/// room lies nearer to both). Stairs and as many dead ends as there are locks, and one more for the goal, keep a single way in.
+fn Dig.join_up(mut d: Dig, s: u32, r: Recipe) -> bool {
+    let here: Vec<u64> = []
+    for i in 0..d.nodes.len() { if d.nodes[i].storey == s { here.push(i) } }
+    let pairs: Vec<(f32, u64, u64)> = []
+    for i in 0..here.len() { for j in i + 1..here.len() { pairs.push((between(d.nodes[here[i]], d.nodes[here[j]]), here[i], here[j])) } }
+    pairs.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else if a.1 != b.1 { a.1.cmp(b.1) } else { a.2.cmp(b.2) } }
+    let group: Vec<u64> = [i for i in 0..d.nodes.len()]
+    let used: Vec<bool> = Vec.filled(pairs.len(), false)
+    let ways: Vec<u32> = Vec.filled(d.nodes.len(), 0u32)
+    let parts = here.len()
+    for k in 0..pairs.len() {
+        let (a, b) = (pairs[k].1, pairs[k].2)
+        if group[a] == group[b] || !d.connect(a, b) { continue }
+        let (old, new) = (group[b], group[a])
+        for g in mut group { if g == old { g = new } }
+        used[k] = true
+        ways[a] += 1
+        ways[b] += 1
+        parts -= 1
+    }
+    if parts > 1 { return false }
+    let single: Vec<bool> = [d.nodes[i].stairs for i in 0..d.nodes.len()]
+    let spare = r.locks / r.storeys + 2
+    // The rooms dug last are kept first: the goal is among them.
+    for i in 0..here.len() {
+        let q = here[here.len() - 1 - i]
+        if spare > 0 && ways[q] == 1 && !d.nodes[q].stairs {
+            single[q] = true
+            spare -= 1
+        }
+    }
+    for k in 0..pairs.len() {
+        let (c, a, b) = pairs[k]
+        if used[k] || single[a] || single[b] { continue }
+        let near = true
+        for o in here { if o != a && o != b && between(d.nodes[a], d.nodes[o]).max(between(d.nodes[b], d.nodes[o])) < c { near = false } }
+        if near && d.dice.chance(r.loops) { let _ = d.connect(a, b) }
+    }
+    true
+}
+/// Gives corridors that hang together a number, and tells every area its neighbours.
+fn Dig.name_halls(mut d: Dig) {
+    for s in 0..d.grid.len().to_u32() {
+        for z in 0..d.n { for x in 0..d.n {
+            if d.at(s, x, z) == KEPT { d.set(s, x, z, 0) }
+            if d.at(s, x, z) != HALL { continue }
+            let id = (d.areas.len() + 1).to_u16()
+            let a = Area { kind: .Hall, storey: s, x0: x, z0: z, x1: x + 1, z1: z + 1, high: d.plan.hall }
+            let todo: Vec<(i32, i32)> = []
+            todo.push((x, z))
+            d.set(s, x, z, id)
+            while todo.len() > 0 {
+                let (i, j) = todo.pop() catch { std.NotFound { .. } => (0i32, 0i32) }
+                a.x0 = std.num.min(a.x0, i)
+                a.z0 = std.num.min(a.z0, j)
+                a.x1 = std.num.max(a.x1, i + 1)
+                a.z1 = std.num.max(a.z1, j + 1)
+                for q in [(i + 1, j), (i - 1, j), (i, j + 1), (i, j - 1)] { if d.at(s, q.0, q.1) == HALL {
+                    d.set(s, q.0, q.1, id)
+                    todo.push(q)
+                } }
+            }
+            d.areas.push(a)
+        } }
+    }
+    for i in 0..d.gates.len() {
+        let g = d.gates[i]
+        let q = Tile { s: d.areas[g.area.to_u64()].storey, x: (g.pos.x + g.yaw.sin()).floor().to_i32(), z: (g.pos.z + g.yaw.cos()).floor().to_i32() }
+        let b = (d.at(q.s, q.x, q.z) - 1).to_u32()
+        d.gates[i].b = b
+        for e in [(g.a, g.area), (g.area, g.a), (b, g.area), (g.area, b)] { d.areas[e.0.to_u64()].links.push(e.1) }
+    }
+}
+fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y, z } }

@@ -1,0 +1,363 @@
+namespace dungeon
+
+/// What locks and keys are called, by number, and the colour they share.
+pub const LOCKS: [str; 6] = ["red", "blue", "gold", "green", "violet", "white"]
+pub fn lock_color(lock: u32) -> math.Vec3 {
+    match lock % 6 { 0 => v3(0.75, 0.05, 0.04), 1 => v3(0.05, 0.22, 0.85), 2 => v3(0.90, 0.55, 0.06), 3 => v3(0.06, 0.55, 0.14), 4 => v3(0.42, 0.10, 0.75), _ => v3(0.85, 0.85, 0.82) }
+}
+
+/// A level as plain data, in metres. `shape` gives its picture and what physics and `nav` need; `placed` and `doors` say where parts stand.
+pub struct Dungeon {
+    pub name: str
+    pub style: str
+    pub seed: u32
+    /// Tiles on a side, the same for every storey.
+    pub n: i32
+    /// For each storey, row by row, the area of every tile as its number + 1; 0 is rock. See `area_at`.
+    pub tiles: Vec<Vec<u16>>
+    pub areas: Vec<Area>
+    pub gates: Vec<Gate>
+    pub flights: Vec<Flight>
+    /// Where the player comes in, and what they came for.
+    pub start: Spot = Spot {}
+    pub goal: Spot = Spot {}
+    /// `keys[i]` opens the gates whose `lock` is `i`.
+    pub keys: Vec<Spot> = []
+    pub foes: Vec<Spot> = []
+    pub chests: Vec<Spot> = []
+    pub lamps: Vec<Lamp> = []
+    /// What the recipe asked for and this level could not have.
+    pub notes: Vec<str> = []
+    /// Furniture, frames and leaves of doors. `Shape.parts` has them as models.
+    pub parts: Vec<Part> = []
+    pub placed: Vec<Placed> = []
+    pub doors: Vec<Door> = []
+    /// Furniture to bump into.
+    pub boxes: Vec<Solid> = []
+}
+/// A light for the game to hang up. `flicker` for torches and lanterns. `centre` and `half` are the box its light stays in, so that it does not
+/// shine through walls: give them to `gfx.Light.room`.
+@derive(Copy) pub struct Lamp { pub pos: math.Vec3, pub color: math.Vec3, pub range: f32 = 9.0, pub flicker: bool = false, pub area: u32 = 0, pub centre: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, pub half: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 } }
+/// One instance of a part.
+@derive(Copy) pub struct Placed { pub part: u32, pub at: math.Mat4, pub tint: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 }, pub area: u32 = 0 }
+@derive(Copy) pub struct Solid { pub pos: math.Vec3, pub half: math.Vec3, pub yaw: f32 = 0.0, pub ground: u32 = 0 }
+
+/// Builds the level. The same recipe gives the same level everywhere. One with a problem gives the nearest that can be built, and says so in `notes`.
+pub fn Recipe.build(r_: Recipe) -> Dungeon {
+    let r = r_.clone()
+    let notes: Vec<str> = []
+    if r.problem() != "" {
+        notes.push(r.problem())
+        r = Recipe { name: r.name.clone(), seed: std.num.min(r.seed, MOST_SEED), style: if known(STYLES, r.style) { r.style.clone() } else { "crypt" }, rooms: std.num.clamp(r.rooms, 18, 80), storeys: std.num.clamp(r.storeys, 1, 6) }
+    }
+    let turn: u32 = 0
+    while turn < 200 {
+        // A throw that does not work out is thrown again, after a while with more room.
+        if dig(r, r.seed + turn * 7919, 0.92 + 0.02 * turn.to_f32()) is .Some(g) {
+            let d = Dungeon { name: plain(r.name), style: r.style.clone(), seed: r.seed, n: g.n, tiles: g.grid, areas: g.areas, gates: g.gates, flights: g.flights, notes }
+            let dice = Dice.new(r.seed + turn, 2)
+            d.set_goals()
+            d.set_locks(r.locks)
+            d.set_roles(mut dice)
+            d.hang_doors(r, mut dice)
+            d.furnish(r, mut dice)
+            return d
+        }
+        turn += 1
+    }
+    Dungeon { name: plain(r.name), style: r.style.clone(), seed: r.seed, n: 1, tiles: [[0]], areas: [], gates: [], flights: [], notes: ["This recipe found no layout; try another seed or fewer rooms."] }
+}
+/// The area around a tile, or -1 for rock.
+pub fn Dungeon.area_of(d: Dungeon, storey: u32, x: i32, z: i32) -> i32 {
+    if x < 0 || z < 0 || x >= d.n || z >= d.n || storey.to_u64() >= d.tiles.len() { -1 } else { d.tiles[storey.to_u64()][(z * d.n + x).to_u64()].to_i32() - 1 }
+}
+pub fn Dungeon.storey_at(d: Dungeon, y: f32) -> u32 { std.num.clamp(((-y - 0.3) / RISE).ceil().max(0.0).to_u32(), 0, (d.tiles.len() - 1).to_u32()) }
+/// The area a point is in, or -1. On stairs either storey answers with the stairs.
+pub fn Dungeon.area_at(d: Dungeon, p: math.Vec3) -> i32 { d.area_of(d.storey_at(p.y), p.x.floor().to_i32(), p.z.floor().to_i32()) }
+pub fn floor_of(storey: u32) -> f32 { -(storey.to_f32() * RISE) }
+fn Dungeon.middle(d: Dungeon, area: u32) -> math.Vec3 {
+    let a = d.areas[area.to_u64()]
+    v3((a.x0 + a.x1).to_f32() * 0.5, floor_of(a.storey), (a.z0 + a.z1).to_f32() * 0.5)
+}
+/// Metres on foot from a tile to every other, storey by storey; below 0 where one cannot get. Locks do not count.
+pub fn Dungeon.steps_from(d: Dungeon, storey: u32, x: i32, z: i32) -> Vec<Vec<i32>> {
+    let far: Vec<Vec<i32>> = [Vec.filled(t.len(), -1i32) for t in d.tiles]
+    if d.area_of(storey, x, z) < 0 { return far }
+    let todo: Vec<Tile> = []
+    todo.push(Tile { s: storey, x, z })
+    far[storey.to_u64()][(z * d.n + x).to_u64()] = 0
+    let i: u64 = 0
+    while i < todo.len() {
+        let t = todo[i]
+        i += 1
+        let own = far[t.s.to_u64()][(t.z * d.n + t.x).to_u64()]
+        let a = d.area_of(t.s, t.x, t.z)
+        let next: Vec<Tile> = []
+        for k in 0..4u32 { let e = way_of(k); next.push(Tile { s: t.s, x: t.x + e.0, z: t.z + e.1 }) }
+        // Down or up the stairs: the same place in the storey they share.
+        if d.areas[a.to_u64()].kind is .Stairs { next.push(Tile { s: if t.s == d.areas[a.to_u64()].storey { t.s + 1 } else { t.s - 1 }, ..t }) }
+        for q in next {
+            let b = d.area_of(q.s, q.x, q.z)
+            if b < 0 || (q.s != t.s && b != a) { continue }
+            let k = (q.z * d.n + q.x).to_u64()
+            if far[q.s.to_u64()][k] >= 0 { continue }
+            far[q.s.to_u64()][k] = own + (if q.s == t.s { 1 } else { 0 })
+            todo.push(q)
+        }
+    }
+    far
+}
+fn Dungeon.measure(d: Dungeon, area: u32) -> Vec<f32> {
+    let m = d.middle(area)
+    let far = d.steps_from(d.areas[area.to_u64()].storey, m.x.floor().to_i32(), m.z.floor().to_i32())
+    let out: Vec<f32> = Vec.filled(d.areas.len(), 1.0e9f32)
+    for s in 0..far.len() { for k in 0..far[s].len() { if far[s][k] >= 0 {
+        let a = d.tiles[s][k].to_u64() - 1
+        out[a] = out[a].min(far[s][k].to_f32())
+    } } }
+    out
+}
+/// The entrance lies as far as can be from the way down, the goal farthest from the entrance on the lowest storey, at a dead end if there is one.
+fn Dungeon.set_goals(mut d: Dungeon) {
+    let rooms: Vec<u32> = [i.to_u32() for i in 0..d.areas.len() if d.areas[i].kind is .Room]
+    let last = (d.tiles.len() - 1).to_u32()
+    let from = rooms[rooms.len() - 1]
+    for f in d.flights { if d.areas[f.area.to_u64()].storey == 0 { from = f.area } }
+    let far = if d.areas[from.to_u64()].kind is .Stairs { d.measure_stairs(from) } else { d.measure(from) }
+    let start = rooms[0]
+    let most: f32 = -1.0
+    for a in rooms { if d.areas[a.to_u64()].storey == 0 && a != from && far[a.to_u64()] > most {
+        most = far[a.to_u64()]
+        start = a
+    } }
+    let depth = d.measure(start)
+    for i in 0..d.areas.len() { d.areas[i].depth = depth[i] }
+    let goal = from
+    most = -1.0
+    for a in rooms {
+        let q = d.areas[a.to_u64()]
+        let v = q.depth * (if q.links.len() == 1 { 1.6f32 } else { 1.0f32 })
+        if q.storey == last && a != start && v > most {
+            most = v
+            goal = a
+        }
+    }
+    d.areas[start.to_u64()].role = "entrance"
+    d.areas[goal.to_u64()].role = "goal"
+    d.start = Spot { pos: d.middle(start), area: start }
+    d.goal = Spot { pos: d.middle(goal), area: goal }
+}
+fn Dungeon.measure_stairs(d: Dungeon, area: u32) -> Vec<f32> {
+    let h = d.areas[area.to_u64()]
+    let out: Vec<f32> = Vec.filled(d.areas.len(), 1.0e9f32)
+    for f in d.flights { if f.area == area {
+        let far = d.steps_from(h.storey, f.head.x.floor().to_i32(), f.head.z.floor().to_i32())
+        for s in 0..far.len() { for k in 0..far[s].len() { if far[s][k] >= 0 { let a = d.tiles[s][k].to_u64() - 1; out[a] = out[a].min(far[s][k].to_f32()) } } }
+    } }
+    out
+}
+/// Which areas one gets to from the entrance while the gates in `shut` (by gate number) stay closed.
+fn Dungeon.reach(d: Dungeon, shut: [bool]) -> Vec<bool> {
+    let seen: Vec<bool> = Vec.filled(d.areas.len(), false)
+    for g in 0..d.gates.len() { if shut[g] { seen[d.gates[g].area.to_u64()] = true } }
+    let todo: Vec<u32> = []
+    todo.push(d.start.area)
+    seen[d.start.area.to_u64()] = true
+    let i: u64 = 0
+    while i < todo.len() {
+        for b in d.areas[todo[i].to_u64()].links { if !seen[b.to_u64()] {
+            seen[b.to_u64()] = true
+            todo.push(b)
+        } }
+        i += 1
+    }
+    for g in 0..d.gates.len() { if shut[g] { seen[d.gates[g].area.to_u64()] = false } }
+    seen
+}
+/// Locks go where a single door cuts something off: the goal, stairs, dead ends. Then the level is played through in the mind: each time
+/// one stands before the locks that are left, the key of the next goes to a room one can reach already, the newest first.
+fn Dungeon.set_locks(mut d: Dungeon, want: u32) {
+    let none: Vec<bool> = Vec.filled(d.gates.len(), false)
+    // How many rooms lie behind each gate, and what a lock there is worth.
+    let worth: Vec<(f32, u64)> = []
+    for g in 0..d.gates.len() {
+        let shut = none.clone()
+        shut[g] = true
+        let seen = d.reach(shut)
+        let rooms: f32 = 0.0
+        for i in 0..seen.len() { if d.areas[i].kind is .Room && !seen[i] { rooms += 1.0 } }
+        if rooms == 0.0 { continue }
+        let v = 10.0 / rooms + rnd(g.to_u32(), d.seed, 5) * 3.0
+        if !seen[d.goal.area.to_u64()] { v += (if rooms == 1.0 { 100.0f32 } else { 2.0f32 }) }
+        for e in [d.gates[g].a, d.gates[g].b] { if d.areas[e.to_u64()].kind is .Stairs { v += 14.0 } }
+        // A gate at the entrance would leave nowhere to find its key.
+        if d.gates[g].a == d.start.area || d.gates[g].b == d.start.area { v -= 60.0 }
+        worth.push((v, g))
+    }
+    worth.sort_by { a, b => if a.0 > b.0 { .Less } else if a.0 < b.0 { .Greater } else { a.1.cmp(b.1) } }
+    let left: Vec<u64> = []
+    let shut = none.clone()
+    for w in worth {
+        if left.len() >= want.to_u64() { break }
+        // Two locks before the same thing are one too many.
+        let twin = false
+        for g in left { if (d.gates[g].a == d.gates[w.1].a && d.gates[g].b == d.gates[w.1].b) || (d.areas[d.gates[g].a.to_u64()].kind is .Stairs && d.gates[g].a == d.gates[w.1].a) { twin = true } }
+        shut[w.1] = true
+        let seen = d.reach(shut)
+        let rooms: u32 = 0
+        for i in 0..seen.len() { if d.areas[i].kind is .Room && seen[i] { rooms += 1 } }
+        if twin || rooms < 2 {
+            shut[w.1] = false
+            continue
+        }
+        left.push(w.1)
+    }
+    let held: Vec<bool> = Vec.filled(d.areas.len(), false)
+    let old: Vec<bool> = Vec.filled(d.areas.len(), false)
+    let next: u32 = 0
+    while left.len() > 0 {
+        let seen = d.reach(shut)
+        // The nearest lock one stands before, the goal's last.
+        let (pick, low) = (left.len(), 1.0e9f32)
+        for i in 0..left.len() {
+            let g = d.gates[left[i]]
+            if !seen[g.a.to_u64()] && !seen[g.b.to_u64()] { continue }
+            let last = g.a == d.goal.area || g.b == d.goal.area
+            let v = d.areas[g.area.to_u64()].depth + (if last { 1.0e6f32 } else { 0.0f32 })
+            if v < low {
+                low = v
+                pick = i
+            }
+        }
+        if pick == left.len() { break }
+        let (room, best) = (d.start.area, -1.0e9f32)
+        for i in 0..seen.len() {
+            let a = d.areas[i]
+            if !(a.kind is .Room) || !seen[i] || held[i] || i.to_u32() == d.start.area { continue }
+            let v = a.depth + (if old[i] { 0.0f32 } else { 60.0f32 }) + (if a.links.len() == 1 { 25.0f32 } else { 0.0f32 }) + 12.0 * rnd(i.to_u32(), d.seed, 6)
+            if v > best {
+                best = v
+                room = i.to_u32()
+            }
+        }
+        held[room.to_u64()] = true
+        d.gates[left[pick]].lock = next.to_i32()
+        d.gates[left[pick]].door = true
+        shut[left[pick]] = false
+        d.keys.push(Spot { pos: d.middle(room), area: room })
+        for i in 0..seen.len() { if seen[i] { old[i] = true } }
+        left = [left[i] for i in 0..left.len() if i != pick]
+        next += 1
+    }
+    if next < want { d.notes.push("$next of $want locks found a door that cuts something off; more rooms or fewer loops make place for more.") }
+}
+/// Rooms behind a lock hold treasure, the others take their turn at what the style has.
+fn Dungeon.set_roles(mut d: Dungeon, mut dice: Dice) {
+    for g in d.gates {
+        if g.lock < 0 { continue }
+        for e in [g.a, g.b] { let i = e.to_u64(); if d.areas[i].role == "" && d.areas[i].kind is .Room && d.areas[i].links.len() == 1 { d.areas[i].role = "treasury" } }
+    }
+    let names = roles_of(d.style)
+    let bag: Vec<str> = []
+    for i in 0..d.areas.len() {
+        if !(d.areas[i].kind is .Room) || d.areas[i].role != "" { continue }
+        if bag.len() == 0 { bag = [n.clone() for n in names] }
+        let k = dice.below(bag.len())
+        d.areas[i].role = bag[k].clone()
+        bag = [bag[j].clone() for j in 0..bag.len() if j != k]
+    }
+    // A large room with nothing but rock above it is higher than the others.
+    for i in 0..d.areas.len() {
+        let a = d.areas[i].clone()
+        if !(a.kind is .Room) || a.wide() * a.long() < 64 { continue }
+        let free = true
+        if a.storey > 0 { for z in a.z0 - 1..a.z1 + 1 { for x in a.x0 - 1..a.x1 + 1 { if d.area_of(a.storey - 1, x, z) >= 0 { free = false } } } }
+        if free && (a.role == "goal" || dice.chance(0.6)) { d.areas[i].high = if d.style == "bunker" { 4.4 } else { 5.8 } }
+    }
+}
+fn roles_of(style: str) -> Vec<str> {
+    match style {
+        "sewer" => ["cistern", "pump room", "store", "overflow", "den", "junction"]
+        "mine" => ["face", "cart yard", "store", "cavern", "seam", "camp"]
+        "bunker" => ["barracks", "mess", "generator", "store", "radio room", "sick bay", "office"]
+        "station" => ["quarters", "laboratory", "garden", "cargo bay", "sick bay", "control room"]
+        _ => ["tomb", "ossuary", "chapel", "store", "guard room", "hall of pillars", "library"]
+    }
+}
+
+/// What is wrong with a level, a sentence each; empty for every level of `Recipe.build`. For levels changed by hand.
+pub fn Dungeon.check(d: Dungeon) -> Vec<str> {
+    let out: Vec<str> = []
+    if d.areas.len() == 0 { return ["There is nothing in it."] }
+    let seen = d.reach(Vec.filled(d.gates.len(), false))
+    for i in 0..seen.len() { if !seen[i] { out.push("${d.title(i.to_u32())} cannot be reached from the entrance.") } }
+    let way = d.solve()
+    if !way.1 { out.push("One gets stuck after ${way.0.len()} keys: the others lie behind the locks they open.") }
+    for k in 0..d.keys.len() { if d.area_at(d.keys[k].pos) != d.keys[k].area.to_i32() { out.push("The ${LOCKS[k % 6]} key does not lie in ${d.title(d.keys[k].area)}.") } }
+    for s in d.foes { if d.area_at(s.pos) < 0 { out.push("A foe stands in the rock at ${short(s.pos.x)} ${short(s.pos.z)}.") } }
+    out
+}
+/// The order in which one can take the keys, and whether the goal is reached in the end.
+pub fn Dungeon.solve(d: Dungeon) -> (Vec<u32>, bool) {
+    let have: Vec<bool> = Vec.filled(d.keys.len(), false)
+    let order: Vec<u32> = []
+    loop {
+        let shut: Vec<bool> = [g.lock >= 0 && (g.lock.to_u64() >= have.len() || !have[g.lock.to_u64()]) for g in d.gates]
+        let seen = d.reach(shut)
+        let new = false
+        for k in 0..d.keys.len() { if !have[k] && seen[d.keys[k].area.to_u64()] {
+            have[k] = true
+            order.push(k.to_u32())
+            new = true
+        } }
+        if !new { return (order, seen[d.goal.area.to_u64()]) }
+    }
+}
+/// "tomb 7", "corridor 12": for logs.
+pub fn Dungeon.title(d: Dungeon, area: u32) -> str {
+    let a = d.areas[area.to_u64()]
+    "${match a.kind { .Room => a.role.clone(), .Hall => "corridor", .Gate => "gate", .Stairs => "stairs" }} $area"
+}
+/// A storey in letters, north up: `.` floor, `+` door, `/` open way, `1`..`6` locked door, `a`..`f` its key, `>` stairs, `@` entrance,
+/// `*` goal, `!` foe, `$` chest.
+pub fn Dungeon.map(d: Dungeon, storey: u32) -> str {
+    let n = d.n
+    let c: Vec<u8> = Vec.filled((n * n).to_u64(), ' ')
+    for z in 0..n { for x in 0..n {
+        let a = d.area_of(storey, x, z)
+        let k = (z * n + x).to_u64()
+        if a >= 0 { c[k] = if d.areas[a.to_u64()].kind is .Stairs { '>' } else { '.' } } else {
+            let by = false
+            for q in [(1i32, 0i32), (-1i32, 0i32), (0i32, 1i32), (0i32, -1i32), (1i32, 1i32), (-1i32, 1i32), (1i32, -1i32), (-1i32, -1i32)] { if d.area_of(storey, x + q.0, z + q.1) >= 0 { by = true } }
+            if by { c[k] = '#' }
+        }
+    } }
+    for g in d.gates {
+        let a = d.areas[g.area.to_u64()].clone()
+        if a.storey != storey { continue }
+        for z in a.z0..a.z1 { for x in a.x0..a.x1 { c[(z * n + x).to_u64()] = if g.lock >= 0 { '1' + (g.lock % 6).to_u8() } else if g.door { '+' } else { '/' } } }
+    }
+    let marks: Vec<(math.Vec3, u8)> = []
+    for s in d.foes { marks.push((s.pos, '!')) }
+    for s in d.chests { marks.push((s.pos, '$')) }
+    for i in 0..d.keys.len() { marks.push((d.keys[i].pos, 'a' + (i % 6).to_u8())) }
+    marks.push((d.goal.pos, '*'))
+    marks.push((d.start.pos, '@'))
+    for m in marks { if d.storey_at(m.0.y) == storey { c[(m.0.z.floor().to_i32() * n + m.0.x.floor().to_i32()).to_u64()] = m.1 } }
+    let out = ""
+    for z in 0..n {
+        let row = c.slice((z * n).to_u64(), ((z + 1) * n).to_u64())
+        let line = std.text.from_utf8(row) ?? ""
+        let end = line.len()
+        while end > 0 && line.byte(end - 1) == ' ' { end -= 1 }
+        if end > 0 { out.push("${line[0..end]}\n") }
+    }
+    out
+}
+/// One line for a log or an agent.
+pub fn Dungeon.summary(d: Dungeon) -> str {
+    let (rooms, floor) = (0u32, 0u32)
+    for a in d.areas { if a.kind is .Room { rooms += 1 } }
+    for t in d.tiles { for v in t { if v > 0 { floor += 1 } } }
+    "${d.name}: ${d.style}, $rooms rooms on ${d.tiles.len()} storeys, $floor m2, ${d.gates.len()} gates, ${d.keys.len()} locked, ${d.foes.len()} foes, ${d.chests.len()} chests, ${d.lamps.len()} lamps, ${short(d.areas[d.goal.area.to_u64()].depth)} m to the goal"
+}
