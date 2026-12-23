@@ -30,14 +30,14 @@ change. `games/cast_view` takes pictures: `WHO=ranger AT=face|chest|hands|feet T
 
 | | triangles near / middle / far | made in |
 | --- | --- | --- |
-| ranger | 60,932 / 23,850 / 8,950 | 24 ms |
-| explorer | 43,102 / 16,516 / 6,144 | 17 ms |
+| ranger | 61,784 / 23,770 / 8,918 | 24 ms |
+| explorer | 43,870 / 16,532 / 6,144 | 17 ms |
 | knight | 72,110 / 27,950 / 10,474 | 27 ms |
 | witch | 57,922 / 22,674 / 8,662 | 27 ms |
 | robot | 19,832 / 7,110 / 2,612 | 14 ms |
 | fox | 48,068 / 20,560 / 9,422 | 25 ms |
 | giant | 40,354 / 17,904 / 9,026 | 25 ms |
-| keeper | 49,806 / 19,198 / 7,326 | 22 ms |
+| keeper | 51,078 / 19,378 / 7,334 | 22 ms |
 
 Measured natively with all three levels together; `step` cuts it into small pieces. Levels change at `hero.levels`, in heights of the character.
 
@@ -54,6 +54,11 @@ Measured natively with all three levels together; `step` cuts it into small piec
 | `arm_twist_l` `thigh_twist_l` | `arm_l`, `thigh_l` | top of the limb: swings with it, does not turn about its length |
 | `fore_twist_l` | `fore_l` | the forearm at the wrist: turned as far as the hand |
 | `jaw` `lip_up` `lip_l` `brow_l` `eye_l` `lid_l` | `head` | the face |
+
+**What is carried** has joints of its own where the recipe names it: `pack` on the `chest` with `pack_ring` for the rope at its side, `sword` on the `hips`,
+`lantern` in a hand. `tick` and `finish` move them: a pack bounces one or two centimetres and two or three frames late, rope and scabbard swing, a lantern hangs
+plumb. The arm with a lantern is held out from coat and leg, further at a run, unless a move uses it. A hand never closes on the guard of a sword: a fist, however
+large, stops beside it (`Weapon.guard`), and one that changes sides goes round it.
 
 Nobody poses the twist joints: `Rig.palette` works them out from the pose, so old moves need no change, and `Rig.place` says where one
 is. Skin of a limb runs from one end to the other: `arm_twist` to `arm`, `fore` to `fore_twist`, `thigh_twist` to `thigh`; `Body.arm_bones`,

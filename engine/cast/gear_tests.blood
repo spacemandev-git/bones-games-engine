@@ -1,0 +1,104 @@
+/// Gear lies where it belongs while the body moves: straps on the cloth, a lantern clear of it, hands beside a sword's guard.
+namespace cast
+
+/// Corners of the pieces of `part` that `keep` says yes to, by mesh; `keep` gets the mesh and the corner.
+fn corners(c: Cast, level: u64, part: str, keep: |geo.Mesh, u64| -> bool from {}) -> Vec<Vec<u32>> {
+    let out: Vec<Vec<u32>> = []
+    for m in c.models[level].meshes {
+        let on: Vec<bool> = Vec.filled(m.vertex_count(), false)
+        for p in c.pieces[level] {
+            if p.mat != m.material || !one_of(c.parts[p.line.to_u64()], part) { continue }
+            for t in p.first..p.first + p.count {
+                let v = m.idx[t.to_u64()].to_u64()
+                on[v] = keep(m, v)
+            }
+        }
+        out.push([i.to_u32() for i in 0..on.len() if on[i]])
+    }
+    out
+}
+fn hangs_on(m: geo.Mesh, v: u64, j: u32) -> bool {
+    for k in v * 4..v * 4 + 4 { if m.joints[k] == j && m.weights[k] > 0.02 { return true } }
+    false
+}
+/// The nearest that each of `points` comes to the surfaces of `part`.
+fn nearest(c: Cast, level: u64, part: str, skin: [math.Mat4], points: [math.Vec3]) -> Vec<f32> {
+    let used = corners(c, level, part) { _m, _v => true }
+    let out: Vec<f32> = Vec.filled(points.len(), 9.0f32)
+    for g in 0..used.len() {
+        if used[g].len() == 0 { continue }
+        let m = c.models[level].meshes[g]
+        let at = skinned(m, used[g], skin)
+        for p in c.pieces[level] {
+            if p.mat != m.material || !one_of(c.parts[p.line.to_u64()], part) { continue }
+            let t = p.first.to_u64()
+            while t < (p.first + p.count).to_u64() {
+                let (a, b, d) = (at[m.idx[t].to_u64()], at[m.idx[t + 1].to_u64()], at[m.idx[t + 2].to_u64()])
+                t += 3
+                let (lo, hi) = (a.min(b).min(d), a.max(b).max(d))
+                for i in 0..points.len() {
+                    let (q, n) = (points[i], out[i])
+                    if lo.x - q.x > n || q.x - hi.x > n || lo.y - q.y > n || q.y - hi.y > n || lo.z - q.z > n || q.z - hi.z > n { continue }
+                    out[i] = std.f32.min(n, near_triangle(q, a, b, d))
+                }
+            }
+        }
+    }
+    out
+}
+fn places(c: Cast, level: u64, used: [Vec<u32>], skin: [math.Mat4], step: u64) -> Vec<math.Vec3> {
+    let out: Vec<math.Vec3> = []
+    for g in 0..used.len() { for i in 0..used[g].len() { if i % step == 0 { out.push(skin_point(c.models[level].meshes[g], used[g][i].to_u64(), skin, c.models[level].meshes[g].firm)) } } }
+    out
+}
+test "straps of a pack lie on the cloth in every pose" {
+    let c = make("ranger", Options {})?
+    let (pack, ring) = (c.rig.find("pack").to_u32(), c.rig.find("pack_ring").to_u32())
+    // In front and at the side; behind they lie on the cloak.
+    let used = corners(c, 0, "pack") { m, v => m.at(v).z < 0.01 && !hangs_on(m, v, pack) && !hangs_on(m, v, ring) }
+    let (world, skin) = (c.rig.world.clone(), [math.Mat4.IDENTITY for _j in 0..c.rig.len()])
+    for s in STRESS {
+        let clip = stress(c.rig, s.0) ?? continue
+        let pose = c.rig.rest.clone()
+        clip.sample(0.5, mut pose)
+        anim.to_world(c.rig, pose, mut world)
+        c.rig.palette(world, mut skin)
+        let points = places(c, 0, used, skin, 3)
+        assert points.len() > 40
+        let far: f32 = 0.0
+        for d in nearest(c, 0, "tunic shirt", skin, points) { far = std.f32.max(far, d) }
+        dbg("strap ${s.0} ${(far * 1000.0).round()} mm")
+        if far > 0.020 { fail Bad { why: "a strap stands ${(far * 1000.0).round()} mm off the cloth in ${s.0}" } }
+    }
+}
+test "a lantern hangs clear of coat and leg" {
+    let c = make("explorer", Options {})?
+    let used = corners(c, 1, "lantern") { _m, _v => true }
+    for way in WAYS {
+        let a = Actor.on(c, [])
+        let near: f32 = 9.0
+        for i in 0..150u32 {
+            a.tick(Act { go: anim.Move { forward: way.1, turn: way.2 } }, 1.0 / 60.0) { _x, _z => 0.0 }
+            if i >= 40 && i % 5 == 0 { for d in nearest(c, 1, "coat trousers boots", a.skin, places(c, 1, used, a.skin, 4)) { near = std.f32.min(near, d) } }
+        }
+        dbg("lantern ${way.0} ${(near * 1000.0).round()} mm")
+        if near < 0.004 { fail Bad { why: "the lantern touches coat or leg during ${way.0}" } }
+    }
+}
+test "no hand lies on the guard of a sword" {
+    let f = Fighter.new(Actor.on(make("fighter", Options {})?, []))?
+    for m in f.moves() {
+        f.play(m)?
+        for i in 0..(f.length(m) * 60.0).to_u32() + 30 {
+            f.tick(Act {}, 1.0 / 60.0) { _x, _z => 0.0 }
+            let a = f.actor
+            let w = a.cast.weapons[a.grasp.main]
+            for s in 0..2u64 {
+                let q = a.weapon_at(a.grasp.main).inverse().mul(a.riding(a.hand(s), a.cast.fists[s])).p
+                if std.f32.hypot(q.x, q.z) > 0.030 { continue }
+                let off = (a.beside(s, w, q.y) - q.y).abs()
+                if off > 0.008 { fail Bad { why: "hand ${s} lies ${(off * 1000.0).round()} mm in the guard during $m, tick $i" } }
+            }
+        }
+    }
+}

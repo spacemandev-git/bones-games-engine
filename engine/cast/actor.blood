@@ -32,12 +32,10 @@ pub struct Actor {
     glance: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 }
     face_at: [i32; 12]
     head: u32
-    /// The lantern's joint, or -1, and how it swings.
-    lamp: i32 = -1
-    sway: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 }
-    sway_v: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 }
-    lamp_at: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
-    lamp_v: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    loads: Vec<Load> = []
+    /// Joints of an arm that carries a lantern, how it is held at rest and at a run, and which of the two it is now.
+    carried: Vec<(u64, math.Quat, math.Quat)> = []
+    haste: f32 = 0.0
     /// What the hands do with weapons; `Fighter` fills it in.
     pub grasp: Grasp = Grasp {}
 }
@@ -63,7 +61,21 @@ pub fn Actor.on(c: Cast, models: [u32]) -> Actor {
         cast: c.clone(), pose: r.rest.clone(), world: r.world.clone(), skin: Vec.filled(r.skin.len(), math.Mat4.IDENTITY), models: models.to_vec()
         mask: r.mask(["chest"], 1.0) catch { anim.Bad { .. } => Vec.filled(n, 1.0f32) }, face_at: face, head: std.num.max(r.find("head"), 0).to_u32()
     }
-    a.lamp = r.find("lantern")
+    a.loads = loads(c)
+    for s in 0..2u64 {
+        let n = ["l", "r"][s]
+        let j = r.find("lantern")
+        if j < 0 || r.parent[j.to_u64()] != r.find("hand_$n") { continue }
+        // Out and forward, clear of coat and leg; further where the coat flies.
+        let held = anim.describe(r, "loop; 0 idle arm_$n out 18 forward 22 elbow_$n bend 52; 1 idle arm_$n out 40 forward 32 elbow_$n bend 66; 2 hold") catch { anim.Bad { .. } => { continue } }
+        let (p, q) = (r.rest.clone(), r.rest.clone())
+        held.sample(0.0, mut p)
+        held.sample(1.0, mut q)
+        for k in ["arm_$n", "fore_$n"] {
+            let j = r.find(k).to_u64()
+            a.carried.push((j, p[j].q, q[j].q))
+        }
+    }
     a.time = anim.chance(c.seed, 40) * 5.0
     a.walker.time = anim.chance(c.seed, 41) * anim.IDLE
     a
@@ -97,6 +109,13 @@ const FADE: f32 = 0.22
 pub fn Actor.tick(mut a: Actor, act: Act, dt: f32, ground: |f32, f32| -> f32 from {}) {
     let r = a.cast.rig
     a.walker.tick(r, act.go, dt, mut a.pose, mut a.world, ground)
+    if a.carried.len() > 0 {
+        let busy: f32 = 0.0
+        for p in a.playing { busy = std.f32.max(busy, p.w) }
+        let fast = std.f32.hypot(act.go.forward, act.go.right) * 0.93 / r.hip_height
+        a.haste += (anim.smooth(1.0, 3.6, fast) - a.haste) * (1.0 - (-dt * 6.0).exp())
+        for q in a.carried { a.pose[q.0].q = anim.mix_q(a.pose[q.0].q, anim.mix_q(q.1, q.2, a.haste), (0.85 + 0.10 * a.haste) * (1.0 - busy)) }
+    }
     let spare: Vec<anim.Xf> = r.rest.clone()
     for p in mut a.playing {
         let t0 = p.t
@@ -204,23 +223,8 @@ fn Actor.head_size(a: Actor) -> f32 {
     (r.world[a.face_at[3].to_u64()].p.x - r.world[a.face_at[2].to_u64()].p.x) / (2.0 * EYE_AT.x) / (r.hip_height / 0.93)
 }
 fn Actor.swing(mut a: Actor, at: anim.Xf, dt: f32) {
-    if a.lamp >= 0 {
-        // A pendulum: the hand's acceleration pushes it, gravity brings it back upright.
-        let j = a.lamp.to_u64()
-        let here = at.point(a.world[j].p)
-        let v = if a.lamp_at.length_sq() == 0.0 || here.distance(a.lamp_at) > 0.5 { math.Vec3.ZERO } else { here.sub(a.lamp_at).scale(1.0 / dt) }
-        let push = v.sub(a.lamp_v)
-        a.lamp_at = here
-        a.lamp_v = v
-        let w2: f32 = 42.0
-        a.sway_v.x += (-a.sway.x * w2 - a.sway_v.x * 1.6) * dt - push.x.clamp(-0.6, 0.6) * 3.2
-        a.sway_v.y += (-a.sway.y * w2 - a.sway_v.y * 1.6) * dt - push.z.clamp(-0.6, 0.6) * 3.2
-        a.sway.x = (a.sway.x + a.sway_v.x * dt).clamp(-0.7, 0.7)
-        a.sway.y = (a.sway.y + a.sway_v.y * dt).clamp(-0.7, 0.7)
-        let q = math.Quat.from_rotation_z(a.sway.x).mul(math.Quat.from_rotation_x(-a.sway.y))
-        anim.turn_to(a.cast.rig, mut a.pose, mut a.world, j, anim.unit(at.q.conjugate().mul(q).mul(at.q)))
-    }
     let r = a.cast.rig
+    for l in mut a.loads { l.tick(r, mut a.pose, mut a.world, at, dt) }
     let k = r.hip_height / 0.93
     let near: Vec<anim.Ball> = []
     for q in [(anim.HIPS, 0.0f32, -0.02f32, 0.02f32, 0.165f32), (anim.CHEST, 0.0, 0.0, 0.03, 0.150), (anim.THIGH, 0.0, -0.22, 0.02, 0.115), (anim.THIGH + anim.RIGHT, 0.0, -0.22, 0.02, 0.115), (anim.SHIN, 0.0, -0.08, 0.03, 0.085), (anim.SHIN + anim.RIGHT, 0.0, -0.08, 0.03, 0.085)] {
