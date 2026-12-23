@@ -236,6 +236,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Windmill Village: the child you play is low-poly, `rambler` of `cast`: a face you can read from afar, and a scarf that flies.
 
 ### Fixed
+- Browser: games made with `kit` no longer show their title over a world that is not built yet: the page keeps its loading picture until the world stands. Loops of your own can do the same with `App.veiled`. `bones.frames` in the page counts only frames that were shown.
 - `ui`: a line no longer ends behind a slash or a minus that begins a word, such as `/mute` or `-5`.
 - `start_third`, `model_demo` and the windmill of the library: whoever jumped onto the gallery of the mill could hang between the rail and the wall, where no key moved the figure. The rail is one ring now, which closes that gap.
 - `tools/bones playtest` drives on winding roads, brakes before a bend when the game shows it the road with `agent.way`, sails to crates that lie still, and flies: up, down, with more power for climbing, and slow enough to land. It answers people who talk to the player.
