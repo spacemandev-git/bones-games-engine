@@ -1,0 +1,219 @@
+namespace realm_data
+
+// The flood: a server of its own, 300 players who walk in it, and strangers from 800 addresses who log in with made up names, make
+// accounts and show keys that do not fit, as fast as they are answered. All over real sockets. What it costs is read from the
+// server's own statistics.
+
+const WALKERS: u64 = 300
+const STRANGERS: u64 = 800
+const CALL_GATE: u16 = 65529
+
+struct Field { here: Vec<u32> = [] }
+impl realm.World for Field {
+    fn admit(mut f: Field, mut store: realm.Store, who: realm.Login) -> Result<u32, str> { .Ok(who.uid) }
+    fn enter(mut f: Field, mut s: net.Server, mut store: realm.Store, uid: u32) { f.here.push(uid) }
+    fn leave(mut f: Field, mut s: net.Server, mut store: realm.Store, uid: u32) {
+        f.here.retain({ u => u != uid })
+        s.remove(uid)
+    }
+    fn mail(mut f: Field, mut s: net.Server, mut store: realm.Store, uid: u32, m: net.Mail) {}
+    fn tick(mut f: Field, mut s: net.Server, mut store: realm.Store, tick: u32) {
+        for uid in f.here {
+            let turn = (tick + uid % 1000 * 37).to_f32() * 0.02
+            let (x, z) = ((uid % 18).to_f32() * 8.0 + turn.cos() * 6.0, (uid / 18 % 18).to_f32() * 8.0 + turn.sin() * 6.0)
+            s.put(uid, 1, uid, x, z, [net.quant(x, 0.01), net.quant(z, 0.01)])
+            s.look(uid, x, z)
+        }
+    }
+}
+fn serve_flood(folder: str, port: u16) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Fs, std.sys.Signals, std.os.Libc, std.tasks.Tasks } fails { realm.Trouble } {
+    let f = Field {}
+    let d = realm.RealmDesc { game: "flood", port, data: folder.clone(), stats: "$folder/stats", server: net.ServerDesc { fields: 2, radius: 40.0 }, accounts: .Some(realm.AccountsDesc { new_an_hour: 100000 }) }
+    if realm.serve_as(move d, mut f) != 0 { fail realm.Trouble { why: "the server failed" } }
+}
+
+/// Somebody with a socket and an address of their own.
+struct Caller { fd: i32, session: net.Session, at: std.sys.SocketAddr, how: Option<u8> = .None, ticket: Vec<u8> = [], began: u64 = 0, calls: u64 = 0 }
+fn Caller.new(a: u32, port: u16) -> Caller needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.bind_udp(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0x7f000000 + a), 0))?
+    let _ = (try std.sys.Net.set_nonblocking(fd, true)).is_ok()
+    Caller { fd: std.os.into_raw(move fd), session: net.Session.dial(net.ServerKey.of([1u8; 32]), "", 0, [], [0u8; 32], 0), at: std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0x7f000001), port) }
+}
+/// Without a pass the hello is nonsense, and the server refuses it at first sight.
+fn Caller.call(mut c: Caller, key: net.ServerKey, now: u64, pass: Option<realm.Pass>, mut r: std.rand.Rng) {
+    let dice: [u8; 32] = [0u8; 32]
+    for k in 0..4u64 { std.bytes.store_u64_le_slice(mut dice, k * 8, r.next()) }
+    let hello = if pass is .Some(p) { p.hello(key, net.caller_key(dice), []) } else { std.bytes.of_str("hello").clone() }
+    c.session = net.Session.dial(key, "flood", 1, hello, dice, now)
+    c.how = .None
+    c.began = now
+    c.calls += 1
+}
+fn Caller.turn(mut c: Caller, now: u64) needs { std.sys.Net } {
+    let into = std.bytes.Bytes.new()
+    for _ in 0..64u32 {
+        into.clear()
+        let f = std.os.from_raw(c.fd)
+        let empty = (try std.sys.Net.recv_from(f, mut into, 2048)) is .Err(_)
+        let _ = std.os.into_raw(move f)
+        if empty { break }
+        let _ = c.session.receive(now, into)
+    }
+    for m in std.mem.take(mut c.session.mail) {
+        if m.call == CALL_GATE && !m.data.is_empty() {
+            c.how = .Some(m.data[0])
+            if m.data[0] == 0 && m.data.len() > 8 && m.data[7] > 0 { c.ticket = m.data[8..8 + m.data[7].to_u64()].to_vec() }
+        }
+    }
+    let out: Vec<Vec<u8>> = []
+    c.session.flush(now, mut out)
+    let f = std.os.from_raw(c.fd)
+    for p in out { let _ = (try std.sys.Net.send_to(f, c.at, p)).is_ok() }
+    let _ = std.os.into_raw(move f)
+}
+
+/// Milliseconds of each login by one kind of honest player.
+struct Honest { c: Caller, times: Vec<u64> = [], failed: u64 = 0 }
+fn Honest.turn(mut h: Honest, now: u64, key: net.ServerKey, p: realm.Pass, every: u64, mut r: std.rand.Rng) needs { std.sys.Net } {
+    h.c.turn(now)
+    if h.c.how is .Some(how) && h.c.began != 0 {
+        if how == 0 { h.times.push(now - h.c.began) } else { h.failed += 1 }
+        h.c.session.close("bye")
+        h.c.how = .None
+        h.c.began = 0
+        h.c.calls = now
+    } else if h.c.began == 0 && now > h.c.calls + every {
+        h.c.call(key, now, .Some(p.clone()), mut r)
+    } else if h.c.began != 0 && now > h.c.began + 10000 {
+        h.failed += 1
+        h.c.began = 0
+        h.c.calls = now
+    }
+}
+fn Honest.words(h: Honest) -> str {
+    if h.times.is_empty() { return "none came in, ${h.failed} failed" }
+    let t = h.times.clone()
+    t.sort()
+    "${t.len()} came in, median ${t[t.len() / 2]} ms, worst ${t[t.len() - 1]} ms, ${h.failed} failed"
+}
+/// The first number after `after`.
+fn field_of(text: str, after: str) -> u64 {
+    let at = (try text.find(after)).ok() ?? return 0
+    let rest: str = text[at + after.len()..].clone()
+    let n: u64 = 0
+    let some = false
+    for b in std.bytes.of_str(rest) { if b >= 48 && b <= 57 {
+        n = n * 10 + (b - 48).to_u64()
+        some = true
+    } else if some { return n } }
+    n
+}
+/// Hundredths of a second of processor time that a process has used.
+fn busy_of(pid: u32) -> u64 needs { std.sys.Fs } {
+    let text = (try std.sys.Fs.read_text("/proc/$pid/stat")).ok() ?? return 0
+    let parts = text.split(" ")
+    if parts.len() < 15 { return 0 }
+    (std.num.parse_u64(parts[13]) ?? 0) + (std.num.parse_u64(parts[14]) ?? 0)
+}
+/// Median, 99 % and worst tick in microseconds, and how many began late, of the lines `from` to `to`.
+fn ticks_in(folder: str, from: u64, to: u64) -> str needs { std.sys.Fs } {
+    let text = (try std.sys.Fs.read_text("$folder/stats")).ok() ?? return "no statistics"
+    let (times, late, ours): (Vec<u64>, u64, u64) = ([], 0, 0)
+    let k: u64 = 0
+    for l in text.lines() {
+        k += 1
+        if k <= from || k > to { continue }
+        let parts = l.split("|")
+        if parts.len() < 3 { continue }
+        late += std.num.parse_u64(parts[0].split(" ")[2]) ?? 0
+        for w in parts[1].trim().split(" ") { times.push(std.num.parse_u64(w) ?? 0) }
+    }
+    if times.is_empty() { return "no ticks" }
+    times.sort()
+    "${times.len()} ticks: median ${times[times.len() / 2]} us, 99 % ${times[times.len() * 99 / 100]} us, worst ${times[times.len() - 1]} us, $late began late"
+}
+fn lines_in(folder: str) -> u64 needs { std.sys.Fs } { if (try std.sys.Fs.read_text("$folder/stats")).ok() is .Some(t) { t.lines().len() } else { 0 } }
+
+fn flood(folder: str, seconds: u64) needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Random } fails { realm.Trouble, std.sys.IoError } {
+    if std.sys.Fs.exists(folder)? { fail realm.Trouble { why: "'$folder' is there already; a flood needs a new folder" } }
+    // A port that is free now.
+    let probe = std.sys.bind_udp(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0x7f000001), 0))?
+    let port = (try std.sys.Net.local_port(probe)).ok() ?? 0
+    std.sys.close_quiet(move probe)
+    let me = std.sys.Process.self_path()?
+    let child = std.sys.spawn_io(std.sys.Command { program: me, args: ["flood-server", folder.clone(), "$port"], cwd: "", stdout: .Null, stderr: .File { path: "$folder.log" }, timeout_ns: 0 }, std.sys.SpawnOptions.piped())?
+    let went = try {
+        pour(folder, seconds, port, child.pid())?
+        ""
+    } catch {
+        realm.Trouble { why, .. } => why
+        std.sys.IoError { kind, path } => "$path: ${kind.message()}"
+    }
+    let _ = (try std.sys.Process.kill(child.pid().to_u64(), 15)).is_ok()
+    std.sys.Clock.sleep(std.time.millis(1500))
+    let _ = std.sys.IoChild.abort(move child)
+    if !went.is_empty() { fail realm.Trouble { why: went } }
+}
+fn pour(folder: str, seconds: u64, port: u16, pid: u32) needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.sys.Random } fails { realm.Trouble, std.sys.IoError } {
+    let secret: Vec<u8> = []
+    for _ in 0..200u32 {
+        std.sys.Clock.sleep(std.time.millis(50))
+        secret = (try std.sys.Fs.read_os(std.path.OsPath.from_str("$folder/server.key"))).ok() ?? []
+        if secret.len() == 32 && lines_in(folder) > 0 { break }
+    }
+    if secret.len() != 32 { fail realm.Trouble { why: "the server did not start" } }
+    let raw: [u8; 32] = [0u8; 32]
+    let _ = std.slice.copy_bytes(mut raw, secret)
+    let key = net.ServerKey.of(raw)
+    let r = std.rand.seeded(std.sys.Clock.now())
+    let walkers: Vec<Caller> = []
+    let strangers: Vec<Caller> = []
+    for k in 0..WALKERS { walkers.push(Caller.new(0x10100 + k.to_u32(), port)?) }
+    for k in 0..STRANGERS { strangers.push(Caller.new(0x20100 + k.to_u32(), port)?) }
+    let (mine, back) = (Honest { c: Caller.new(0x30001, port)? }, Honest { c: Caller.new(0x30002, port)? })
+    let first: realm.Pass = .Password { name: "Alice", password: "correct horse", fresh: true }
+    let second: realm.Pass = .Password { name: "Bert", password: "battery staple", fresh: true }
+    for v in mut walkers { v.call(key, ms_now(), .Some(.Guest { name: "" }), mut r) }
+    // Three times: nobody else, strangers who say nothing that a login would need, and strangers who log in. The first seconds are for coming in.
+    for phase in 0..4u32 {
+        let start = ms_now()
+        let (line, used) = (lines_in(folder), busy_of(pid))
+        let (no, later, inside, lost): (u64, u64, u64, u64) = (0, 0, 0, 0)
+        mine.times = []
+        back.times = []
+        let last = if phase == 0 { 3000 } else { seconds * 1000 }
+        while ms_now() < start + last {
+            let now = ms_now()
+            for v in mut walkers { v.turn(now) }
+            mine.turn(now, key, first, 1500, mut r)
+            back.turn(now, key, if back.c.ticket.is_empty() { second.clone() } else { .Ticket { ticket: back.c.ticket.clone() } }, 500, mut r)
+            if phase >= 2 { for v in mut strangers {
+                v.turn(now)
+                let done = v.how
+                if done is .None && v.calls > 0 && now < v.began + 5000 { continue }
+                if v.calls > 0 { match done { .Some(0) => inside += 1, .Some(1) => no += 1, .Some(_) => later += 1, .None => lost += 1 } }
+                if done is .Some(0) {
+                    // Whoever got in leaves, so that the world stays as full as it was: this is about the logins.
+                    v.session.close("bye")
+                    for _ in 0..3u32 { v.turn(now) }
+                }
+                v.call(key, now, if phase == 2 { .None } else { .Some(stranger(mut r)) }, mut r)
+            } }
+            std.sys.Clock.sleep(std.time.millis(4))
+        }
+        let missing = [v.calls for v in walkers if v.how != .Some(0)].len()
+        if missing > 0 { fail realm.Trouble { why: "$missing of the walkers did not come in" } }
+        if phase == 0 { continue }
+        out("${["calm", "strangers without a login", "strangers who log in"][phase.to_u64() - 1]}: ${ticks_in(folder, line, lines_in(folder))}; ${(busy_of(pid) - used) / seconds} % of one core\n")?
+        out("    a player with a password: ${mine.words()}; with a ticket: ${back.words()}\n")?
+        if phase >= 2 { out("    ${(no + later + inside) / seconds} strangers a second: $no refused, $later told to come later, $inside let in, $lost got no answer in 5 s\n")? }
+    }
+    let status = (try std.sys.Fs.read_text("/proc/$pid/status")).ok() ?? ""
+    out("the server's memory at its peak: ${field_of(status, "VmHWM:") / 1024} MB\n")?
+}
+fn stranger(mut r: std.rand.Rng) -> realm.Pass {
+    let name = "Name ${r.below(1000000)}"
+    let kind = r.below(10)
+    if kind < 6 { .Password { name, password: "some password" } } else if kind < 8 { .Password { name, password: "some password", fresh: true } } else { .Key { seed: [r.below(256).to_u8(); 32], name: "" } }
+}
+fn ms_now() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }

@@ -36,6 +36,8 @@ pub struct RealmDesc {
     pub proxy_from: str = "127.0.0.1"
     /// Web pages that may connect, such as https://play.example.org; none named: every page. Keeps browsers of others away, not programs.
     pub origins: Vec<str> = []
+    /// Who may come in is up to accounts, and `World.admit` hears who they are. None: the world decides by itself.
+    pub accounts: Option<AccountsDesc> = .None
 }
 const USAGE: str = "settings, on the command line or in the environment (--players 500 is REALM_PLAYERS=500):
   --port N          UDP and TCP port (24700)
@@ -114,7 +116,7 @@ fn key_of(raw: [u8]) -> [u8; 32] {
 }
 
 /// Runs the world until told to stop (SIGTERM or Ctrl-C): then the door closes, everybody leaves the world, and they are told.
-/// Gives the program's exit status. What the world keeps is the world's to save, in `leave` and after `serve` came back.
+/// Gives the program's exit status. What the world set in its store is on the disk when it comes back with 0.
 pub fn serve<W: World>(move d: RealmDesc, mut w: W) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Env, std.sys.Fs, std.sys.Signals, std.os.Libc, std.tasks.Tasks } {
     let settled = d.settle(std.os.args())
     let ready = match move settled {
@@ -124,6 +126,10 @@ pub fn serve<W: World>(move d: RealmDesc, mut w: W) -> u8 needs { std.sys.Net, s
             return 2
         }
     }
+    serve_as(move ready, mut w)
+}
+/// `serve` with these settings and no others.
+pub fn serve_as<W: World>(move ready: RealmDesc, mut w: W) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Fs, std.sys.Signals, std.os.Libc, std.tasks.Tasks } {
     try {
         run(move ready, mut w)?
         0
@@ -151,12 +157,26 @@ fn run<W: World>(move d: RealmDesc, mut w: W) needs { std.sys.Net, std.sys.Poll,
     let line = Line.new()
     defer Line.close(move line)
     let desk = line.desk()
+    let logins = r.desc.accounts.clone() ?? AccountsDesc { workers: 0 }
+    let door = LoginLine.new()
+    defer LoginLine.close(move door)
+    let bell = door.desk()
+    let accounts = Accounts.new(logins, secret_of(r.desc.data)?, r.desc.per_address)
     scope {
         let saver = fork { save(kept, desk) }
         defer desk.close(move saver)
+        // Threads for signatures and passwords. Those that are not wanted end at once.
+        let keys = fork { if logins.workers > 0 { check_keys(bell) } }
+        defer std.tasks.Task.join_ok(move keys)
+        let one = fork { if logins.workers > 0 { check_passwords(logins, bell) } }
+        defer std.tasks.Task.join_ok(move one)
+        let two = fork { if logins.workers > 1 { check_passwords(logins, bell) } }
+        defer std.tasks.Task.join_ok(move two)
+        defer bell.shut()
         let store = Store.start(kept, desk)?
         say("${r.desc.game} ${r.desc.version} on port ${r.port()} of ${if r.desc.lan { "every network" } else { "this machine" }}, ${r.desc.tick_rate} ticks a second, up to ${r.desc.players} players, ${store.len()} records\nkey ${r.key()}")
         while r.turn(mut w, mut store)? {
+            if r.gate.accounts { r.logins(mut w, mut store, mut accounts, bell) }
             store.pump(desk, std.sys.Clock.now() / 1000000)
             for n in std.mem.take(mut store.news) { say("realm: $n") }
             r.saving(store.state)
@@ -168,6 +188,18 @@ fn run<W: World>(move d: RealmDesc, mut w: W) needs { std.sys.Net, std.sys.Poll,
         store.stop(kept, desk)?
     }
     say("realm: saved, goodbye")
+}
+/// After every tick of a realm with accounts: asks newcomers who they are, takes the answers that are there, and does what the world wishes.
+/// Never waits. `serve` does this by itself; a loop of your own needs the threads `check_passwords` and `check_keys` beside it.
+pub fn Realm.logins<W: World>(mut r: Realm, mut w: W, mut store: Store, mut a: Accounts, bell: LoginDesk) needs { std.sys.Clock, std.sys.Stdio } {
+    let began = std.sys.Clock.now()
+    let now = began / 1000000
+    let wall = (std.num.max(std.sys.Clock.wall().ns, 0) / 1000000000).to_u64()
+    a.at(now, wall)
+    r.gate.ask(mut a, mut store, bell, now)
+    r.gate.grant(mut w, mut store, now, wall)
+    for n in std.mem.take(mut a.news) { say("realm: $n") }
+    r.asking += (std.sys.Clock.now() - began) / 1000
 }
 /// Lets nobody new in while the disk refuses, or is a minute behind: what they do could be lost.
 fn Realm.saving(mut r: Realm, s: SaveState) {
@@ -196,6 +228,8 @@ pub struct Realm {
     warned: bool = false
     noted: u64
     closing: u64 = 0
+    /// Microseconds that `logins` took after the last tick; they count for the next.
+    asking: u64 = 0
     second: Tally = Tally {}
     span: Tally = Tally {}
 }
@@ -254,8 +288,11 @@ pub fn Realm.turn<W: World>(mut r: Realm, mut w: W, mut store: Store) -> bool ne
     r.settle()
     let end = std.sys.Clock.now()
     r.gate.spent.seal += (end - t) / 1000
-    r.second.add(r.gate.spent, (end - now) / 1000, late)
-    r.span.add(r.gate.spent, (end - now) / 1000, late)
+    r.gate.spent.logins = r.asking
+    let all = (end - now) / 1000 + r.asking
+    r.asking = 0
+    r.second.add(r.gate.spent, all, late)
+    r.span.add(r.gate.spent, all, late)
     if !r.desc.stats.is_empty() && end >= r.noted + 1000000000 {
         r.note()
         r.noted = end
@@ -324,15 +361,15 @@ struct Traffic { sent: u64 = 0, got: u64 = 0 }
 struct Tally { times: Vec<u64> = [], sum: Phases = Phases {}, late: u64 = 0, sent: u64 = 0, got: u64 = 0 }
 fn Tally.add(mut t: Tally, p: Phases, total: u64, late: bool) {
     t.times.push(total)
-    t.sum = Phases { hear: t.sum.hear + p.hear, world: t.sum.world + p.world, look: t.sum.look + p.look, seal: t.sum.seal + p.seal }
+    t.sum = Phases { hear: t.sum.hear + p.hear, world: t.sum.world + p.world, look: t.sum.look + p.look, seal: t.sum.seal + p.seal, logins: t.sum.logins + p.logins }
     if late { t.late += 1 }
 }
-/// `tick players late sent received | µs of each tick | µs of hear, world, look, seal`.
+/// `tick players late sent received | µs of each tick | µs of hear, world, look, seal, logins`.
 fn Realm.note(r: Realm) needs { std.sys.Fs, std.sys.Stdio } {
     let t = r.second
     let line = "${r.gate.server.tick} ${r.gate.inside} ${t.late} ${r.traffic.sent - t.sent} ${r.traffic.got - t.got} |"
     for x in t.times { line.push(" $x") }
-    line.push(" | ${t.sum.hear} ${t.sum.world} ${t.sum.look} ${t.sum.seal}\n")
+    line.push(" | ${t.sum.hear} ${t.sum.world} ${t.sum.look} ${t.sum.seal} ${t.sum.logins}\n")
     try {
         let fd = std.sys.Fs.open(r.desc.stats, .Append)?
         defer std.sys.Fs.close_quiet(move fd)
@@ -352,7 +389,7 @@ pub fn Realm.report(r: Realm, json: bool) needs { std.sys.Stdio, std.sys.Clock }
     let door = r.sockets.full + r.sockets.crowded
     let (inside, things, late) = (r.gate.inside, r.gate.server.count(), r.span.late)
     if json || r.desc.json {
-        let line = "{\"tick\":${r.gate.server.tick},\"players\":$inside,\"visitors\":${r.gate.guests.len()},\"things\":$things,\"tick_us\":{\"median\":$half,\"p99\":$most,\"worst\":$worst},\"late\":$late,\"sent_kb_s\":$sent,\"received_kb_s\":$got,\"refused\":{\"full\":${no.full + door},\"crowded\":${no.crowded},\"by_world\":${no.by_world},\"nonsense\":${no.nonsense},\"flooded\":${no.flooded},\"slow\":${no.slow},\"silent\":${no.silent}}}\n"
+        let line = "{\"tick\":${r.gate.server.tick},\"players\":$inside,\"visitors\":${r.gate.guests.len()},\"things\":$things,\"tick_us\":{\"median\":$half,\"p99\":$most,\"worst\":$worst},\"late\":$late,\"sent_kb_s\":$sent,\"received_kb_s\":$got,\"refused\":{\"full\":${no.full + door},\"crowded\":${no.crowded},\"by_world\":${no.by_world},\"by_login\":${no.by_login},\"nonsense\":${no.nonsense},\"flooded\":${no.flooded},\"slow\":${no.slow},\"silent\":${no.silent}}}\n"
         std.sys.Stdio.write_out(std.bytes.of_str(line)) catch { std.sys.IoError { .. } => return }
-    } else { say("$inside players, $things things; tick ${half / 1000}.${half / 100 % 10} ms, 99 % ${most / 1000}.${most / 100 % 10}, worst ${worst / 1000}.${worst / 100 % 10}, late $late; out $sent KB/s, in $got; turned away ${no.full + door + no.crowded + no.by_world}, dropped ${no.nonsense + no.flooded + no.slow + no.silent}") }
+    } else { say("$inside players, $things things; tick ${half / 1000}.${half / 100 % 10} ms, 99 % ${most / 1000}.${most / 100 % 10}, worst ${worst / 1000}.${worst / 100 % 10}, late $late; out $sent KB/s, in $got; turned away ${no.full + door + no.crowded + no.by_world + no.by_login}, dropped ${no.nonsense + no.flooded + no.slow + no.silent}") }
 }

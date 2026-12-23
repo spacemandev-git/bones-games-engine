@@ -1,0 +1,134 @@
+namespace realm
+
+/// A world that counts how often each has been here, and throws out who asks for it.
+struct Inn { visits: Map<u32, u32> = Map.new<u32, u32>(), log: Vec<str> = [], wish: Vec<Wish> = [], shift: u32 = 0 }
+impl World for Inn {
+    fn admit(mut w: Inn, mut store: Store, who: Login) -> Result<u32, str> {
+        w.log.push("${who.name}${if who.fresh { " is new" } else { "" }}${if who.role == .Admin { " rules" } else { "" }}")
+        .Ok(who.uid ^ w.shift)
+    }
+    fn enter(mut w: Inn, mut s: net.Server, mut store: Store, uid: u32) {
+        w.log.push("+$uid")
+        let n = if store.get("inn/$uid") is .Some(v) { v[0] + 1 } else { 1 }
+        let _ = store.set("inn/$uid", [n])
+        w.visits.insert(uid, n.to_u32())
+    }
+    fn leave(mut w: Inn, mut s: net.Server, mut store: Store, uid: u32) { w.log.push("-$uid") }
+    fn mail(mut w: Inn, mut s: net.Server, mut store: Store, uid: u32, m: net.Mail) {
+        if m.call == 1 { w.wish.push(.Ban { uid: uid ^ w.shift, hours: if w.shift == 0 { 1 } else { 0xffffffffffffffff }, why: "You asked for it" }) }
+        if m.call == 2 { w.wish.push(.Role { uid: uid ^ w.shift, role: .Admin }) }
+        if m.call == 3 { w.wish.push(.Away { uid: uid ^ w.shift, why: "Out" }) }
+    }
+    fn tick(mut w: Inn, mut s: net.Server, mut store: Store, tick: u32) {}
+    fn wishes(mut w: Inn) -> Vec<Wish> { std.mem.take(mut w.wish) }
+}
+fn inn_desc(folder: str, players: u64) -> RealmDesc { RealmDesc { game: "inn", port: 0, players, words: 1000, tick_rate: 60, data: folder.clone(), accounts: .Some(AccountsDesc { memory_kib: 64, rounds: 1 }) } }
+/// Opens the realm and its threads, lets `play` have it, and closes everything as `serve` does.
+fn stay(folder: str, players: u64, mut w: Inn, mut visits: Vec<Visit>, script: [(u64, VisitState)], calls: [Pass], tells: [(u64, u16)]) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Fs, std.os.Libc, std.tasks.Tasks, rhi.Net } fails { std.sys.IoError, std.os.Errno, Trouble } {
+    let d = inn_desc(folder, players)
+    let keeping = StoreDesc { folder: "$folder/world" }
+    let logins = d.accounts.clone() ?? AccountsDesc {}
+    let secret = secret_of(folder)?
+    let line = Line.new()
+    defer Line.close(move line)
+    let desk = line.desk()
+    let door = LoginLine.new()
+    defer LoginLine.close(move door)
+    let bell = door.desk()
+    scope {
+        let saver = fork { save(keeping, desk) }
+        defer desk.close(move saver)
+        let keys = fork { check_keys(bell) }
+        defer std.tasks.Task.join_ok(move keys)
+        let one = fork { check_passwords(logins, bell) }
+        defer std.tasks.Task.join_ok(move one)
+        defer bell.shut()
+        let store = Store.start(keeping, desk)?
+        let r = Realm.open(move d)?
+        let a = Accounts.new(logins, secret, 32)
+        for p in calls { visits.push(Visit.open_as("ws://127.0.0.1:${r.port()}", r.key(), "inn", 1, p.clone(), b"hi")) }
+        for step in script {
+            for _ in 0..step.0 {
+                let now = std.sys.Clock.now() / 1000000
+                for v in mut visits {
+                    v.pump(now)
+                    v.flush(now)
+                }
+                let _ = r.turn(mut w, mut store)?
+                r.logins(mut w, mut store, mut a, bell)
+                store.pump(desk, now)
+                if !visits.any({ v => v.state() != step.1 }) { break }
+            }
+        }
+        for t in tells { let _ = visits[t.0].tell(t.1, [1], true) }
+        if !tells.is_empty() { for _ in 0..60u32 {
+            let now = std.sys.Clock.now() / 1000000
+            for v in mut visits {
+                v.pump(now)
+                v.flush(now)
+            }
+            let _ = r.turn(mut w, mut store)?
+            r.logins(mut w, mut store, mut a, bell)
+            store.pump(desk, now)
+        } }
+        r.close(mut w, mut store)
+        while r.turn(mut w, mut store)? {}
+        Store.stop(mut store, keeping, desk)?
+    }
+}
+
+test "an account comes in, is still there after the server began again, and its ticket is as good as the password" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, rhi.Net } {
+        let dir = std.r#test.TempDir.with_prefix("realm")?
+        defer std.r#test.TempDir.close(move dir)?
+        let (w, first): (Inn, Vec<Visit>) = (Inn {}, [])
+        stay(dir.path(), 9, mut w, mut first, [(400, .In)], [new("Alice", "correct horse"), .Guest { name: "Alice" }, .Key { seed: [5u8; 32], name: "Dora" }], [])?
+        assert w.visits.len() == 3 && w.log.contains("Alice is new") && w.log.contains("Dora is new") && w.log.contains("Alice (guest 1)")
+        assert first[0].name == "Alice" && first[0].ticket.len() == TICKET && first[1].name == "Alice (guest 1)" && first[1].ticket.is_empty() && first[2].ticket.is_empty()
+        let ticket = first[0].ticket.clone()
+        // The server begins again. Everybody comes back as who they were.
+        let (again, second): (Inn, Vec<Visit>) = (Inn {}, [])
+        stay(dir.path(), 9, mut again, mut second, [(400, .In)], [.Ticket { ticket }, .Key { seed: [5u8; 32], name: "" }, .Guest { name: "" }], [])?
+        assert again.log.contains("Alice") && again.log.contains("Dora") && again.log.contains("Guest 2") && !again.log.any({ l => l.contains("new") })
+        assert again.visits.len() == 3 && second[0].name == "Alice" && again.visits.values().contains(2)
+    }
+}
+test "the same account twice: the new one takes over, also when the world is full" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, rhi.Net } {
+        let dir = std.r#test.TempDir.with_prefix("realm")?
+        defer std.r#test.TempDir.close(move dir)?
+        let (w, visits): (Inn, Vec<Visit>) = (Inn {}, [])
+        stay(dir.path(), 1, mut w, mut visits, [(400, .In)], [.Key { seed: [5u8; 32], name: "Dora" }], [])?
+        let (full, two): (Inn, Vec<Visit>) = (Inn {}, [])
+        stay(dir.path(), 1, mut full, mut two, [(90, .Over)], [.Key { seed: [5u8; 32], name: "" }, .Key { seed: [5u8; 32], name: "" }, .Key { seed: [6u8; 32], name: "Emil" }], [])?
+        // Emil finds it full. Of the two Doras one is in and the other was told.
+        assert full.log.len() >= 5 && full.log.contains("-1") && !full.log.any({ l => l.contains("Emil") })
+        assert [v.words() for v in two if v.words().contains("somewhere else")].len() == 1 && two[2].words().starts_with("The world is full.")
+    }
+}
+test "what a world wishes is done: a role from the next login on, away, and a ban that lasts" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, rhi.Net } {
+        let dir = std.r#test.TempDir.with_prefix("realm")?
+        defer std.r#test.TempDir.close(move dir)?
+        let calls: [Pass] = [.Key { seed: [5u8; 32], name: "Dora" }, .Key { seed: [6u8; 32], name: "Emil" }, .Key { seed: [7u8; 32], name: "Fritz" }]
+        let (w, visits): (Inn, Vec<Visit>) = (Inn {}, [])
+        stay(dir.path(), 9, mut w, mut visits, [(400, .In)], calls, [(0, 1), (1, 2), (2, 3)])?
+        assert visits[0].words() == "You asked for it" && visits[2].words() == "Out" && w.log.len() == 9
+        let (again, back): (Inn, Vec<Visit>) = (Inn {}, [])
+        stay(dir.path(), 9, mut again, mut back, [(90, .Over)], calls, [])?
+        assert back[0].words().starts_with("You may not come in for another 60 minutes: You asked") && again.log.contains("Emil rules") && again.log.contains("Fritz")
+    }
+}
+test "a world with ids of its own bans the right one, for longer than there are numbers" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, rhi.Net } {
+        let dir = std.r#test.TempDir.with_prefix("realm")?
+        defer std.r#test.TempDir.close(move dir)?
+        let calls: [Pass] = [.Key { seed: [5u8; 32], name: "Dora" }, .Key { seed: [6u8; 32], name: "Emil" }]
+        let (w, visits): (Inn, Vec<Visit>) = (Inn { shift: 4096 }, [])
+        stay(dir.path(), 9, mut w, mut visits, [(400, .In)], calls, [(0, 1)])?
+        assert visits[0].words() == "You asked for it" && visits[0].uid == 0 && w.visits.len() == 2 && w.visits.get_cloned(4097) is .Some(_)
+        let (again, back): (Inn, Vec<Visit>) = (Inn { shift: 4096 }, [])
+        stay(dir.path(), 9, mut again, mut back, [(90, .Over)], calls, [])?
+        assert back[0].words() == "You may not come in for good: You asked for it" && again.log.contains("Emil") && !again.log.contains("Dora")
+    }
+}
