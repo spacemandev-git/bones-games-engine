@@ -1,0 +1,61 @@
+/// `tools/bones players`: programs and scripted roles play a game with verbs, share a board, and get credit for what replays.
+namespace players
+
+const HELP: str = "x"
+
+pub struct Bad { why: str }
+fn bad<T>(why: str) -> T fails { Bad } { fail Bad { why: why.clone() } }
+fn say(t: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(t) }
+
+/// Builds the game, once for each version of it.
+fn build(game: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Bad, std.sys.IoError } {
+    std.sys.Fs.make_dir_all("build")?
+    let c = std.sys.command("tools/blood")
+    c.args = ["build", "$game.main", "-o", "build/players-$game", "--release"]
+    let wrong = std.sys.Fs.with_lock("build/record.lock", .Exclusive, || try { std.sys.Process.run(c)?; "" } catch {
+        std.sys.Nonzero { output } => "the game does not build:\n${output.stdout}\n${output.stderr}"
+        std.sys.IoError { .. } => "cannot run tools/blood: start this from the folder of the engine"
+    })?
+    if !wrong.is_empty() { return bad(wrong)? }
+    "build/players-$game"
+}
+
+fn run(a: record.Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc, std.sys.Stdio, std.sys.ProcSys, std.tasks.Tasks } fails { Bad, record.Bad, record.Gone, std.sys.IoError } {
+    let game = a.words[0].clone()
+    if !(std.sys.Fs.exists("games/$game")?) { return bad("there is no game '$game' under games/")? }
+    let level = a.get("level") ?? "near"
+    let out = a.get("out") ?? "data/players/$game"
+    let seed = a.num("seed", 1.0, 0.0, 4.0e9)?.to_u64()
+    let variant = a.num("variant", 0.0, 0.0, 1.0e6)?.to_u64()
+    let exe = a.get("exe") ?? build(game)?
+    std.sys.Fs.make_dir_all("$out/logs")?
+    let assets = "games/$game/assets"
+    let short = record.env("TMPDIR") ?? "/tmp"
+    let l = record.Launch { exe, assets: if std.sys.Fs.exists(assets)? { assets } else { "" }, w: 640, h: 360, logs: "$out/logs", tmp: if short.len() > 60 { "/tmp" } else { short }, env: record.clean_env() }
+    let kept = "$out/controls.json"
+    let model = if (try std.json.decode<record.Model>(std.sys.Fs.read_text(kept) ?? "")).ok() is .Some(m) { m } else { record.study(l)? }
+    std.sys.Fs.write_atomic(kept, std.bytes.of_str(std.json.encode(model)))?
+    let s = Setup { launch: l, model, level, seed, variant }
+    if a.get("verbs") is .Some(t) {
+        let lines = [x.clone() for x in (if std.sys.Fs.exists(t)? { std.sys.Fs.read_text(t) catch { _ => return bad("cannot read $t")? } } else { t.replace("|", "\n") }).split("\n") if !x.trim().is_empty()]
+        let b = by_lines(s, lines, |said, told| { if !said.is_empty() { say("> $said") }; say(told) })?
+        say("goals: ${std.text.join(["${g.0} at ${record.round2(g.1.to_f64() / 60.0)} s" for g in b.goals], ", ")}; ${b.well} of ${b.tried} verbs went well; ${record.round2(b.tick.to_f64() / 60.0)} s, ${b.falls} falls")
+        return 0
+    }
+    0
+}
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.sys.ProcSys, std.tasks.PoolTasks } {
+        let a = record.read_args(std.os.args())
+        if a.words.is_empty() || a.get("help").is_some() {
+            say(HELP)
+            return if a.get("help").is_some() { 0 } else { 2 }
+        }
+        run(a) catch {
+            Bad { why } => { say("players: $why"); 2 }
+            record.Bad { why } => { say("players: $why"); 2 }
+            record.Gone { why } => { say("players: $why"); 1 }
+            std.sys.IoError { path, .. } => { say("players: cannot use $path"); 1 }
+        }
+    }
+}
