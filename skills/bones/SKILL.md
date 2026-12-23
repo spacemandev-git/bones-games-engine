@@ -122,6 +122,7 @@ game when yours needs more than the starter.
 | Particle effects from words | `vfx` |
 | A finished valley to walk in, with a hero | `stage` |
 | Landscapes · forests and grass · villages · cities | `terrain` · `foliage` · `town` · `city` |
+| Dungeons, sewers, mines, bunkers, space stations with keys and doors | `dungeon` |
 | A house from a drawing of its floor plan | `floorplan`, `plans` |
 | A whole planet, from orbit to the ground | `globe` |
 | Sea, rivers, lakes, floating things | `water` |

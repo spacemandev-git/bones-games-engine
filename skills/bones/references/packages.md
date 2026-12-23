@@ -156,6 +156,16 @@ fn downtown(ground: geo.Heights) -> (city.City, city.Traffic) {
 }   // from now on the ground is c.ground
 ```
 
+### dungeon: crypts, sewers, mines, bunkers, space stations
+Rooms, corridors, stairs, locked doors with keys that can always be had, foes, chests, lamps, furniture. Draw `s.parts[p.part]` for each of `d.placed`, and the leaves of `d.doors`. The frame of `games/dungeon_demo` shows walking, doors and light.
+```blood
+fn below(seed: u32) -> (dungeon.Dungeon, dungeon.Shape) {
+    let d = dungeon.Recipe { style: "crypt", rooms: 16, storeys: 2, locks: 2, seed }.build()    // or Recipe.describe("a big dark mine")
+    let s = d.shape(dungeon.Look {})                                 // s.model to draw; s.solid for phys and nav, with d.boxes
+    (d, s)
+}   // d.start, d.goal, d.keys, d.foes, d.chests say where; d.map(0) prints a storey in letters
+```
+
 ### floorplan, plans: a drawing of a floor plan becomes a house
 Reads walls, doors, windows and rooms from a PNG, crooked scans included; one storey, no stairs. Try yours: `FILE=plan.png WIDTH=12.5 build/plan_demo`.
 ```blood

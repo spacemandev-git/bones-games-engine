@@ -8,6 +8,10 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ## [Unreleased]
 
+### Added
+- `dungeon` builds levels under a roof from a recipe or a sentence: crypt, sewer, mine, bunker or space station, one to six storeys, locked doors whose keys can always be had, foes, chests, lamps and furniture. Plain data, with meshes and collision on request.
+- `dungeon_demo` walks through one, keys and doors included, and shows each storey from above.
+
 ## [0.3.0] - 2026-12-23
 
 ### Added
