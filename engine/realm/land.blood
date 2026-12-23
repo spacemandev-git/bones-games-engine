@@ -65,17 +65,15 @@ fn Province.save<G: Land>(mut p: Province<G>, uid: u32) {
 }
 /// Where the game has put somebody.
 fn spot(s: net.Server, uid: u32) -> Option<(f32, f32)> {
-    let lo: u64 = 0
-    let hi = s.all.ids.len()
-    while lo < hi {
-        let mid = (lo + hi) / 2
-        if s.all.ids[mid] < uid { lo = mid + 1 } else { hi = mid }
-    }
-    if lo < s.all.ids.len() && s.all.ids[lo] == uid { .Some((s.places[lo].x, s.places[lo].z)) } else { .None }
+    let i = s.ids.find(uid).to_u64()
+    if i < s.stage.things.len() { .Some((s.stage.things[i].at.x, s.stage.things[i].at.z)) } else { .None }
 }
+/// `Server.tell` for the engine's own calls.
+fn tell_own(mut s: net.Server, to: u32, call: u16, data: [u8]) { s.outbox.push(net.Word { to, call, reliable: true, data: data.to_vec() }) }
 
 impl<G: Land> World for Province<G> {
-    fn admit(mut p: Province<G>, hello: [u8]) -> Result<u32, str> {
+    fn admit(mut p: Province<G>, mut store: Store, who: Login) -> Result<u32, str> {
+        let hello: [u8] = who.extra
         if Ticket.looks(hello) {
             let .Some(t) = p.zones.admit(hello) else { return .Err("This ticket is no good any more.") }
             p.tickets.insert(t.uid, t.epoch)
@@ -98,30 +96,30 @@ impl<G: Land> World for Province<G> {
             }
         }
     }
-    fn enter(mut p: Province<G>, mut s: net.Server, uid: u32) {
+    fn enter(mut p: Province<G>, mut s: net.Server, mut store: Store, uid: u32) {
         match p.zones.keeper.enter(uid, p.tickets.remove(uid) ?? 0) {
             .Yours => {
                 if !p.playing.contains(uid) { if p.zones.wake(uid) is .Some(t) { p.begin(mut s, Traveller { used: 0, ..t }, s.tick) } }
-                s.tell(uid, CALL_YOURS, p.zones.yours(uid, s.tick + 1), true)
+                tell_own(mut s, uid, CALL_YOURS, p.zones.yours(uid, s.tick + 1))
             }
             .Watch => {}
             .Onwards { to, epoch } => p.zones.guide(uid, to, epoch)
             .Refused => p.drops.push(uid)
         }
     }
-    fn leave(mut p: Province<G>, mut s: net.Server, uid: u32) {
+    fn leave(mut p: Province<G>, mut s: net.Server, mut store: Store, uid: u32) {
         p.zones.keeper.exit(uid)
         if !p.playing.contains(uid) { return }
         p.save(uid)
         p.finish(uid)
         s.remove(uid)
     }
-    fn mail(mut p: Province<G>, mut s: net.Server, uid: u32, m: net.Mail) { if p.playing.contains(uid) { G.mail(mut p.game, mut s, mut p.zones, uid, m) } }
-    fn tick(mut p: Province<G>, mut s: net.Server, tick: u32) {
+    fn mail(mut p: Province<G>, mut s: net.Server, mut store: Store, uid: u32, m: net.Mail) { if p.playing.contains(uid) { G.mail(mut p.game, mut s, mut p.zones, uid, m) } }
+    fn tick(mut p: Province<G>, mut s: net.Server, mut store: Store, tick: u32) {
         for t in p.zones.arrivals() {
             let uid = t.uid
             p.begin(mut s, t, tick)
-            s.tell(uid, CALL_YOURS, p.zones.yours(uid, tick), true)
+            tell_own(mut s, uid, CALL_YOURS, p.zones.yours(uid, tick))
         }
         for d in move std.mem.take(mut p.zones.deeds) { G.deed(mut p.game, mut s, mut p.zones, d) }
         G.tick(mut p.game, mut s, mut p.zones, tick)
@@ -131,6 +129,7 @@ impl<G: Land> World for Province<G> {
                 p.save(uid)
                 p.finish(uid)
                 s.remove(uid)
+                s.forget(uid)
                 continue
             }
             match p.zones.walk(uid, x, y) {
@@ -154,19 +153,22 @@ impl<G: Land> World for Province<G> {
         p.zones.finish(p.now, mut s)
         // Those who only watch look from where their player stands.
         for uid in p.zones.keeper.clients.items() { if !p.playing.contains(uid) { if spot(s, uid) is .Some(at) { s.look(uid, at.0, at.1) } } }
-        for t in move std.mem.take(mut p.zones.tell) { s.tell(t.0, t.1, t.2, true) }
+        for t in move std.mem.take(mut p.zones.tell) { tell_own(mut s, t.0, t.1, t.2) }
         for uid in std.mem.take(mut p.zones.drops) { p.drops.push(uid) }
     }
 }
 /// The neighbours see all that is put here and decided here.
 fn Province.show_all<G: Land>(mut p: Province<G>, mut s: net.Server) {
     if p.zones.mirrors.is_empty() { return }
-    let n = s.desc.fields
-    for i in 0..s.all.ids.len() {
-        let id = s.all.ids[i]
-        if id < FIRST_THING && !p.playing.contains(id) || id >= FIRST_THING && (id >> 24).to_u8() != p.zones.me { continue }
-        let last = if id < FIRST_THING { if s.viewers.find_index({ v => v.uid == id }) is .Some(k) { s.viewers[k].used } else { 0 } } else { 0 }
-        p.zones.show(id, s.all.kinds[i], s.places[i].x, s.places[i].z, last, s.all.values[i * n..(i + 1) * n])
+    let shape = s.stage.shape
+    let n = shape.count.to_u64()
+    let fields: Vec<i32> = Vec.filled(n, 0i32)
+    for i in 0..s.stage.things.len() {
+        let t = s.stage.things[i]
+        if !t.live || t.id < FIRST_THING && !p.playing.contains(t.id) || t.id >= FIRST_THING && (t.id >> 24).to_u8() != p.zones.me { continue }
+        for f in 0..n { fields[shape.order[f].to_u64()] = s.stage.values[i * n + f] }
+        let k = if t.id < FIRST_THING { s.uids.find(t.id).to_u64() } else { s.viewers.len() }
+        p.zones.show(t.id, t.kind, t.at.x, t.at.z, if k < s.viewers.len() { s.viewers[k].used } else { 0 }, fields)
     }
 }
 
@@ -192,8 +194,8 @@ pub fn serve_zone<G: Land>(move d: RealmDesc, zd: ZonesDesc, move game: G) -> u8
             say("$why\n  --map FILE        the map of the zones\n  --zone NAME       which of them this is")
             2
         }
-        .Ok(d) => try {
-            run_zone(move d, zd, map, name, move game)?
+        .Ok(ready) => try {
+            run_zone(move ready, zd, map, name, move game)?
             0
         } catch {
             std.sys.IoError { kind, path } => {
@@ -208,7 +210,7 @@ pub fn serve_zone<G: Land>(move d: RealmDesc, zd: ZonesDesc, move game: G) -> u8
                 say("$map, line $line: $why")
                 2
             }
-            Trouble { why } => {
+            Trouble { why, .. } => {
                 say("zone $name: $why")
                 1
             }
@@ -265,7 +267,7 @@ fn run_zone<G: Land>(move d: RealmDesc, zd: ZonesDesc, map: str, name: str, move
     hang_door(d.data, key.doors)?
     let world = Province.new<G>(move game, Zones.new(ZonesDesc { fields: d.server.fields, ..zd }, move chart, me, move key))
     let trace = std.sys.Env.var("REALM_MOVES") is .Some(_)
-    let books = StoreDesc { folder: "${d.data}/books" }
+    let books = StoreDesc { folder: "${d.data}/world" }
     let line = Line.new()
     defer Line.close(move line)
     let desk = line.desk()
@@ -295,16 +297,18 @@ fn run_zone<G: Land>(move d: RealmDesc, zd: ZonesDesc, map: str, name: str, move
                 links.flush(mut world.zones, now / 1000000)
             }
             world.now = now / 1000000
-            world.zones.seconds = std.time.between(std.time.Timestamp { ns: 0 }, std.sys.Clock.wall()).secs()
-            on = r.turn(mut world)?
+            world.zones.seconds = seconds_now()
+            on = r.turn(mut world, mut store)?
             now = std.sys.Clock.now()
-            if trace && !world.moves.is_empty() { note_moves(r.desc.data, std.mem.take(mut world.moves), now)? }
+            if trace && !world.moves.is_empty() { note_moves(r.desc.data, world.moves, now)? }
             world.moves.clear()
             ledger.keep(mut world.zones.keeper, mut store, desk, now / 1000000)
             links.flush(mut world.zones, now / 1000000)
+            r.saving(store.state)
             for uid in std.mem.take(mut world.drops) { r.send_away(uid, now / 1000000) }
             for n in std.mem.take(mut store.news) { say("zone $name: $n") }
-            while std.sys.Signals.try_recv(signals)? is .Some(sig) { if sig is .Usr1 { r.report(true) } else { r.close(mut world) } }
+            for n in std.mem.take(mut world.zones.news) { say("zone $name: $n") }
+            while std.sys.Signals.try_recv(signals)? is .Some(sig) { if sig is .Usr1 { r.report(true) } else { r.close(mut world, mut store) } }
         }
         ledger.keep(mut world.zones.keeper, mut store, desk, std.sys.Clock.now() / 1000000)
         store.stop(books, desk)?
@@ -312,6 +316,8 @@ fn run_zone<G: Land>(move d: RealmDesc, zd: ZonesDesc, map: str, name: str, move
         say("zone $name: goodbye, ${world.crossed} went over a border")
     }
 }
+/// Seconds since 1970.
+fn seconds_now() -> u64 needs { std.sys.Clock } { std.num.max(std.sys.Clock.wall().ns, 0).to_u64() / 1000000000 }
 fn note_moves(folder: str, moves: [str], now: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
     let t = ""
     for m in moves { t.push("$now $m\n") }

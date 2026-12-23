@@ -4,7 +4,7 @@ namespace realm
 const CALL_LINK: u16 = 1
 const CALL_ROAD: u16 = 2
 /// How long a caller may take to prove who they are, and how often a closed road is tried again.
-const PROVE_MS: u64 = 5000
+const PROVE_MS: u64 = 2000
 const DIAL_MS: u64 = 1000
 
 /// Somebody who called us. `zone` is 0 until they have proven to be one.
@@ -33,7 +33,7 @@ fn port_of(at: str) -> u16 {
     let parts = at.split(":")
     std.num.clamp(std.num.parse_u64(parts[parts.len() - 1].split("/")[0]) ?? 0, 0, 65535).to_u16()
 }
-pub fn Links.open(z: Zones) -> Links needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.os.Libc } fails { std.sys.IoError, std.os.Errno } {
+pub fn Links.open(z: Zones) -> Links needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Dns, std.os.Libc } fails { std.sys.IoError, std.os.Errno } {
     let at = if z.chart.find(z.me) is .Some(i) { z.chart.zones[i].link.clone() } else { "" }
     let home = at.starts_with("127.") || at.starts_with("localhost")
     let server = ws.Server.open(ws.ServerDesc { port: port_of(at), lan: !home, udp: false, connections: 512, per_address: 512, greeting: 64, max_waiting: 8388608 })?
@@ -55,7 +55,7 @@ fn answer_to(key: RealmKey, from: u8, to: u8, question: [u8]) -> Vec<u8> {
     out
 }
 /// Takes in what came, and hands it to `z`. Does not wait. `now` in milliseconds.
-pub fn Links.pump(mut l: Links, mut z: Zones, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.os.Libc } fails { std.sys.IoError, std.os.Errno } {
+pub fn Links.pump(mut l: Links, mut z: Zones, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError, std.os.Errno } {
     l.server.wait(0, mut l.events)?
     for e in move std.mem.take(mut l.events) {
         match move e {
@@ -78,7 +78,7 @@ pub fn Links.pump(mut l: Links, mut z: Zones, now: u64) needs { std.sys.Net, std
     for i in 0..l.dialled.len() { l.call(mut z, now, i)? }
 }
 fn Links.caller(l: Links, id: u64) -> Option<u64> { l.callers.find_index({ c => c.id == id }) }
-fn Links.heard(mut l: Links, mut z: Zones, now: u64, id: u64, data: [u8]) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.os.Libc } fails { std.os.Errno } {
+fn Links.heard(mut l: Links, mut z: Zones, now: u64, id: u64, data: [u8]) needs { std.sys.Clock, std.sys.Random, std.os.Libc } fails { std.os.Errno } {
     let .Some(i) = l.caller(id) else {
         match move l.porter.answer(now, id, data) {
             .Reply(b) => { let _ = l.server.send(id, b) }
@@ -127,7 +127,7 @@ fn Links.call(mut l: Links, mut z: Zones, now: u64, i: u64) needs { std.sys.Net,
     if l.dialled[i].idle {
         if now < l.dialled[i].again { return }
         l.dialled[i].socket.stop()
-        l.dialled[i].socket = ws.Client.dial(l.dialled[i].url)
+        l.dialled[i].socket = ws.Client.dial_with(l.dialled[i].url, ws.ClientDesc { greet_ms: PROVE_MS, max_waiting: 8388608 })
         l.dialled[i].session = net.Session.dial(net.ServerKey.of(l.key.links), LINK_GAME, ROAD_VERSION.to_u32(), [l.me], dice()?, now)
         l.dialled[i].idle = false
         l.dialled[i].greeted = false
@@ -155,15 +155,15 @@ fn Links.call(mut l: Links, mut z: Zones, now: u64, i: u64) needs { std.sys.Net,
     l.dialled[i].again = now + DIAL_MS
 }
 /// Sends what `z` has to say.
-pub fn Links.flush(mut l: Links, mut z: Zones, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+pub fn Links.flush(mut l: Links, mut z: Zones, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks } {
     z.speak()
     for o in move std.mem.take(mut z.out) {
         if l.dialled.find_index({ d => d.zone == o.0 && d.greeted }) is .Some(i) { let _ = l.dialled[i].session.tell(CALL_ROAD, o.1, o.2) } else if l.callers.find_index({ c => c.zone == o.0 }) is .Some(i) { let _ = l.callers[i].session.tell(CALL_ROAD, o.1, o.2) }
     }
-    for i in 0..l.callers.len() {
+    for c in mut l.callers {
         let packets: Vec<Vec<u8>> = []
-        l.callers[i].session.flush(now, mut packets)
-        for p in packets { let _ = l.server.send(l.callers[i].id, p) }
+        c.session.flush(now, mut packets)
+        for p in packets { let _ = l.server.send(c.id, p) }
     }
     l.server.flush()
     for i in 0..l.dialled.len() {

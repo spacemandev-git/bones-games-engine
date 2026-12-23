@@ -1,0 +1,87 @@
+namespace zones_demo
+
+/// Metres in one step along each axis: 6 m/s at 20 steps a second.
+pub const STEP: f32 = 0.3
+pub const FIELDS: u64 = 3
+/// What everybody begins with.
+pub const COINS: u32 = 100
+/// Gives a coin to the person whose number follows.
+pub const CALL_PAY: u16 = 1
+const RABBIT: u8 = 2
+
+/// Both sides move a walker by the same rule: the player at once, the server when the input arrives.
+@derive(Copy) pub struct Walker { pub x: f32 = 0.0, pub z: f32 = 0.0 }
+impl net.Mover for Walker {
+    fn step(mut w: Walker, input: u64) {
+        w.x += ((input & 3).to_f32() - 1.0) * STEP
+        w.z += ((input >> 2 & 3).to_f32() - 1.0) * STEP
+    }
+    fn correct(mut w: Walker, fields: [i32]) { w = Walker { x: net.unquant(fields[0], 0.001), z: net.unquant(fields[1], 0.001) } }
+}
+@derive(Copy) struct Person { uid: u32, at: Walker, coins: u32 }
+pub struct Plain { people: Vec<Person> = [] }
+fn Plain.find(p: Plain, uid: u32) -> Option<u64> { p.people.find_index({ q => q.uid == uid }) }
+
+impl realm.Land for Plain {
+    /// "walker 7" is number 7. A game for others checks a password here.
+    fn login(mut p: Plain, hello: [u8]) -> Result<u32, str> {
+        let words = (std.text.from_utf8_slice(hello) ?? "").split(" ")
+        let n = if words.len() == 2 && words[0] == "walker" { std.num.parse_u64(words[1]) ?? 0 } else { 0 }
+        if n == 0 || n > 1000000 { .Err("Tell us your number.") } else { .Ok(n.to_u32()) }
+    }
+    fn born(mut p: Plain, uid: u32) -> realm.Traveller {
+        let b = std.bytes.Bytes.new()
+        b.push_u32_le(COINS)
+        realm.Traveller { uid, x: (uid % 12).to_f32() * 8.0 - 44.0, z: (uid / 12 % 12).to_f32() * 8.0 - 44.0, used: 0, epoch: 0, data: std.bytes.Bytes.into_vec(move b) }
+    }
+    fn settle(mut p: Plain, mut s: net.Server, who: realm.Traveller) {
+        let coins = if who.data.len() == 4 { std.bytes.load_u32_le(who.data, 0) } else { 0 }
+        p.people.retain({ q => q.uid != who.uid })
+        p.people.push(Person { uid: who.uid, at: Walker { x: who.x, z: who.z }, coins })
+    }
+    fn pack(mut p: Plain, uid: u32) -> realm.Traveller {
+        let b = std.bytes.Bytes.new()
+        let .Some(i) = p.find(uid) else { return realm.Traveller { uid, x: 0.0, z: 0.0, used: 0, epoch: 0, data: [] } }
+        b.push_u32_le(p.people[i].coins)
+        realm.Traveller { uid, x: p.people[i].at.x, z: p.people[i].at.z, used: 0, epoch: 0, data: std.bytes.Bytes.into_vec(move b) }
+    }
+    fn unsettle(mut p: Plain, uid: u32) { p.people.retain({ q => q.uid != uid }) }
+    fn stop(mut p: Plain, mut s: net.Server, uid: u32, x: f32, z: f32) {
+        let .Some(i) = p.find(uid) else { return }
+        p.people[i].at = Walker { x, z }
+        p.people[i].put(mut s)
+    }
+    fn mail(mut p: Plain, mut s: net.Server, mut z: realm.Zones, uid: u32, m: net.Mail) {
+        if m.call != CALL_PAY || m.data.len() != 4 { return }
+        let to = std.bytes.load_u32_le(m.data, 0)
+        // Over a border there is no trading: whoever is there may be anybody's by now.
+        if to == uid || !z.both_here(uid, to) { return }
+        let .Some(a) = p.find(uid) else { return }
+        let .Some(b) = p.find(to) else { return }
+        if p.people[a].coins == 0 { return }
+        p.people[a].coins -= 1
+        p.people[b].coins += 1
+        let (one, other) = (realm.Land.pack(mut p, uid), realm.Land.pack(mut p, to))
+        let _ = z.save_both(one, other)
+    }
+    fn deed(mut p: Plain, mut s: net.Server, mut z: realm.Zones, d: realm.Deed) {}
+    fn tick(mut p: Plain, mut s: net.Server, mut z: realm.Zones, tick: u32) {
+        for i in 0..p.people.len() {
+            let uid = p.people[i].uid
+            for _ in 0..realm.inputs_due(mut s, uid) {
+                // Late inputs come later: nobody goes a step that they did not go themselves.
+                if s.input(uid) is .Some(q) { p.people[i].at.step(q) }
+            }
+            p.people[i].put(mut s)
+            s.look(uid, p.people[i].at.x, p.people[i].at.z)
+        }
+        let .Some(a) = z.chart.area(z.me) else { return }
+        for i in 0..4u32 {
+            let k = ((tick + i * 200) % 800).to_f32() / 400.0
+            let along = if k < 1.0 { k } else { 2.0 - k }
+            let (x, y) = ((a.x0 + 2.0).max(-60.0) + along * 56.0, if a.z0 >= 0.0 { a.z0 + 2.0 + i.to_f32() } else { a.z1 - 2.0 - i.to_f32() })
+            s.put(z.me.to_u32() << 24 | i + 1, RABBIT, 0, x, y, [net.quant(x, 0.001), net.quant(y, 0.001), 0])
+        }
+    }
+}
+fn Person.put(q: Person, mut s: net.Server) { s.put(q.uid, 1, q.uid, q.at.x, q.at.z, [net.quant(q.at.x, 0.001), net.quant(q.at.z, 0.001), q.coins.to_i32()]) }

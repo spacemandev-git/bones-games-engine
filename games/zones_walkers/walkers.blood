@@ -1,0 +1,152 @@
+///   walkers walk DESK-URL KEY PLAYERS SECONDS [first number]    exit status 1 when somebody jumped, was lost or never got in
+///   walkers stay ..                                             the same, but nobody goes near a border: what the machine alone does to them
+///   walkers kill ..                                             the same while zones are being killed: whoever was thrown out must be back in at the end
+///   walkers audit PLAYERS FOLDER..                              the stores and the diaries (REALM_MOVES=1) of all zones, once they have stopped
+namespace zones_walkers
+
+@derive(Copy) struct Sight { id: u32, x: f32, z: f32, near: bool }
+struct Bot {
+    trip: realm.Journey
+    me: zones_demo.Walker = zones_demo.Walker {}
+    goal: zones_demo.Walker = zones_demo.Walker {}
+    seen: Vec<Sight> = []
+    /// Ticks since they are in, or in again: what they see then is new, and no jump.
+    steady: u32 = 0
+    away_since: u64 = 0
+    stays: bool = false
+}
+struct Tally {
+    ticks: u64 = 0, sights: u64 = 0
+    /// Metres by which our own figure was put elsewhere than we had moved it, at most, and how often that was more than 5 cm.
+    own: f32 = 0.0, own_jumps: u64 = 0, far_jumps: u64 = 0
+    /// Metres that others went in one tick, at most, and how often more than two and more than four steps.
+    other: f32 = 0.0, hops: u64 = 0, jumps: u64 = 0
+    /// Others who were near in one tick and not there in the next.
+    blinks: u64 = 0
+    notes: Vec<str> = []
+    losses: u64 = 0, away_ms: u64 = 0, away_most: u64 = 0
+}
+const MOST: u64 = 12
+fn ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1000000 }
+fn say(t: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(std.bytes.of_str("$t\n")) catch { std.sys.IoError { .. } => return } }
+
+fn toward(d: f32) -> u64 { if d > 0.5 { 2 } else if d < -0.5 { 0 } else { 1 } }
+fn Bot.wish(mut b: Bot, mut dice: std.rand.Rng) -> u64 {
+    if (b.goal.x - b.me.x).abs() + (b.goal.z - b.me.z).abs() < 2.0 || dice.below(400) == 0 {
+        b.goal = zones_demo.Walker { x: dice.below(100).to_f32() - 50.0, z: dice.below(100).to_f32() - 50.0 }
+        if b.stays { b.goal = zones_demo.Walker { x: (if b.me.x < 0.0 { -1.0 } else { 1.0 }) * (6.0 + b.goal.x.abs()), z: (if b.me.z < 0.0 { -1.0 } else { 1.0 }) * (6.0 + b.goal.z.abs()) } }
+    }
+    toward(b.goal.x - b.me.x) | toward(b.goal.z - b.me.z) << 2
+}
+fn Bot.step(mut b: Bot, mut t: Tally, mut dice: std.rand.Rng) {
+    let was = b.me
+    let input = b.wish(mut dice)
+    b.trip.drive(mut b.me, input)
+    let meant = was
+    meant.step(input)
+    b.steady += 1
+    t.ticks += 1
+    // The first ticks after coming in show where we are at all.
+    if b.steady < 40 { return }
+    let off = (b.me.x - meant.x).abs().max((b.me.z - meant.z).abs())
+    t.own = t.own.max(off)
+    if off > 0.05 { t.own_jumps += 1 }
+    if off > 3.0 {
+        t.far_jumps += 1
+        if t.far_jumps < 4 { t.notes.push("walker ${b.trip.uid} was put $off m elsewhere, from ${was.x} ${was.z} to ${b.me.x} ${b.me.z} in zone ${b.trip.tour.home}") }
+    }
+    let now: Vec<Sight> = []
+    for p in b.trip.tour.present() {
+        if p.0 == b.trip.uid { continue }
+        let .Some(f) = b.trip.tour.sample(p.0) else { continue }
+        let s = Sight { id: p.0, x: f[0] * 0.001, z: f[1] * 0.001, near: false }
+        let far = (s.x - b.me.x).abs().max((s.z - b.me.z).abs())
+        s.near = far < 20.0
+        now.push(s)
+    }
+    now.sort_by({ (x: Sight, y: Sight) -> std.Ordering => x.id.cmp(y.id) })
+    let k: u64 = 0
+    for o in b.seen {
+        while k < now.len() && now[k].id < o.id { k += 1 }
+        if k == now.len() || now[k].id != o.id {
+            if o.near {
+                t.blinks += 1
+                if t.blinks < 6 { t.notes.push("walker ${b.trip.uid} at ${b.me.x} ${b.me.z} in ${b.trip.tour.home}: ${o.id} vanished at ${o.x} ${o.z}") }
+            }
+            continue
+        }
+        t.sights += 1
+        let went = (now[k].x - o.x).abs().max((now[k].z - o.z).abs())
+        t.other = t.other.max(went)
+        if went > zones_demo.STEP * 2.0 { t.hops += 1 }
+        if went > zones_demo.STEP * 4.0 { t.jumps += 1 }
+    }
+    b.seen = now
+}
+fn walk(args: [str], how: str) -> u8 needs { std.sys.Clock, std.sys.Stdio, rhi.Net } {
+    let count = std.num.parse_u64(args[2]) ?? 1
+    if count > MOST {
+        say("at most $MOST walkers in one process: each needs up to five sockets, and there are 64")
+        return 2
+    }
+    let seconds = std.num.parse_u64(args[3]) ?? 10
+    let first = if args.len() > 4 { std.num.parse_u64(args[4]) ?? 1 } else { 1 }
+    let dice = std.rand.seeded(first)
+    let bots: Vec<Bot> = []
+    let begun = ms()
+    let t = Tally {}
+    let ends = begun + seconds * 1000
+    while ms() < ends {
+        let now = ms()
+        // A few at a time come in.
+        if bots.len() < count && now >= begun + bots.len() * 10 {
+            bots.push(Bot { trip: realm.Journey.open(args[0], args[1], "zones", 1, std.bytes.of_str("walker ${first + bots.len()}")), away_since: now, stays: how == "stay" })
+        }
+        for b in mut bots {
+            b.trip.pump(now)
+            let is_in = b.trip.state() == .In
+            if !is_in && b.away_since == 0 {
+                b.away_since = now
+                b.steady = 0
+                b.seen = []
+                t.losses += 1
+            }
+            if is_in && b.away_since != 0 {
+                t.away_ms += now - b.away_since
+                if now - b.away_since > 2000 && how != "kill" { t.notes.push("walker ${b.trip.uid} waited ${now - b.away_since} ms to get in") }
+                t.away_most = std.num.max(t.away_most, now - b.away_since)
+                b.away_since = 0
+            }
+            for _ in 0..b.trip.steps() {
+                b.step(mut t, mut dice)
+                if dice.below(40) == 0 && !b.seen.is_empty() {
+                    let to = b.seen[dice.below(b.seen.len())].id
+                    let d = std.bytes.Bytes.new()
+                    d.push_u32_le(to)
+                    let _ = b.trip.tell(zones_demo.CALL_PAY, d, true)
+                }
+            }
+            b.trip.mail.clear()
+            b.trip.flush(now)
+        }
+        std.sys.Clock.sleep(std.time.millis(8))
+    }
+    let (inside, crossings): (u64, u64) = (0, 0)
+    for b in bots {
+        if b.trip.state() == .In { inside += 1 } else { say("walker ${b.trip.uid} is not in: ${b.trip.words()}") }
+        crossings += b.trip.crossings
+    }
+    for b in mut bots { b.trip.leave(ms()) }
+    for n in t.notes { say(n) }
+    say("$count walkers, $seconds s: $inside in at the end, $crossings borders crossed, ${t.ticks} steps, ${t.sights} looks at others\n  own figure off by at most ${t.own} m, ${t.own_jumps} times more than 5 cm, ${t.far_jumps} times more than 3 m\n  others: at most ${t.other} m in a tick, ${t.hops} times more than 2 steps, ${t.jumps} times more than 4, ${t.blinks} vanished nearby\n  ${t.losses} times without a zone, ${t.away_most} ms at most")
+    if inside == count && (how == "kill" || t.own_jumps + t.jumps + t.blinks + t.losses == 0) { 0 } else { 1 }
+}
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, rhi.Net, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        if args.len() >= 5 && (args[0] == "walk" || args[0] == "stay" || args[0] == "kill") { return walk(args[1..], args[0]) }
+        if args.len() >= 3 && args[0] == "audit" { return audit(args[1..]) }
+        say("walkers walk DESK-URL KEY PLAYERS SECONDS [first number] | walkers audit PLAYERS FOLDER..")
+        2
+    }
+}
