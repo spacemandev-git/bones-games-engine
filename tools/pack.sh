@@ -41,6 +41,7 @@ fi
 # `speak` opens fonts as files of their own, never out of a pack.
 if [ -d "$src/assets/fonts" ] && [ ! -d "$out/assets/fonts" ]; then cp -R "$src/assets/fonts" "$out/assets/"; fi
 node tools/web-fonts.mjs "$g" "$out/assets" >&2 # the packs its texts need, for `speak`
+chmod -R u+rwX,go+rX "$out/assets" # the pack was written for our own user only; players and web servers are others
 list() { (cd "$out/assets" && find . -type f ! -name '.*' | sed 's|^\./||' | sort); }
 
 if [ "${3:-}" = windows ]; then

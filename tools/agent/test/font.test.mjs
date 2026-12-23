@@ -1,7 +1,7 @@
 // node --test tools/agent/test/font.test.mjs: cuts a small font and reads the result; builds games/font_tool once.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { ROOT, exec } from '../core.mjs'
 
@@ -12,12 +12,17 @@ writeFileSync(at('whole.ttf'), Buffer.from(face, 'base64')); writeFileSync(at('a
 
 test('a font is cut to the letters of several texts and says so', async () => {
   const r = await bones('cut', `${dir}/whole.ttf`, `${dir}/cut.ttf`, '--text', `${dir}/a.json`, `${dir}/b.txt`, '--range', '20', '--name', 'My Text')
-  assert.equal(r.code, 0, r.all); assert.match(r.out, /cut\.ttf: [\d,]+ bytes instead of 2,240 bytes/); assert.match(r.out, /U\+4E2D/, 'the letter that no font of ours has'); assert.match(r.out, /Open Font License/)
-  assert.ok(readFileSync(at('cut.ttf')).length < 2240); const s = await bones('show', `${dir}/cut.ttf`); assert.match(s.out, /name: My Text/)
+  assert.equal(r.code, 0, r.all); assert.match(r.out, /cut\.ttf: [\d,]+ bytes instead of 2,756 bytes/); assert.match(r.out, /U\+4E2D/, 'the letter that no font of ours has'); assert.match(r.out, /Open Font License/)
+  assert.equal(statSync(at('cut.ttf')).mode & 0o777, 0o644, 'a web server is another user'); assert.ok(readFileSync(at('cut.ttf')).length < 2756); const s = await bones('show', `${dir}/cut.ttf`); assert.match(s.out, /name: My Text/)
+})
+test('folders are made, and groups of scripts have names', async () => {
+  rmSync(at('new'), { recursive: true, force: true })
+  for (const s of ['Jpan', 'hans', 'Kore', 'Japanese']) { const r = await bones('cut', `${dir}/whole.ttf`, `${dir}/new/fonts/ja.ttf`, '--script', s); assert.equal(r.code, 0, r.all) }
+  assert.ok(existsSync(at('new/fonts/ja.ttf')))
 })
 test('what cannot be cut is refused with what to do', async () => {
   for (const [a, why] of [[['cut', `${dir}/a.json`, `${dir}/no.ttf`, '--range', '20'], /not a TrueType or OpenType file/], [['cut', `${dir}/whole.ttf`, '../no.ttf', '--range', '20'], /cannot be written/], [['cut', `${dir}/whole.ttf`, 'engine/no.ttf', '--range', '20'], /under games\/ or build\//],
-    [['cut', `${dir}/whole.ttf`, `${dir}/no.ttf`], /say what to keep/], [['cut', `${dir}/whole.ttf`, `${dir}/no.ttf`, '--script', 'Klingon'], /no such script/], [['cut', '/etc/passwd', `${dir}/no.ttf`, '--range', '20'], /outside/], [['cut', `${dir}/whole.ttf`, `${dir}/no.ttf`, '--text', '/etc/passwd'], /outside/]]) {
+    [['cut', `${dir}/whole.ttf`, `${dir}/no.ttf`], /say what to keep/], [['cut', `${dir}/whole.ttf`, `${dir}/no.ttf`, '--script', 'Klingon'], /no such script/], [['cut', '/etc/passwd', `${dir}/no.ttf`, '--range', '20'], /outside the workspace\nDo: copy the font into build\//], [['cut', `${dir}/whole.ttf`, 'games/no_such_game/assets/no.ttf', '--range', '20'], /there is no game no_such_game/], [['cut', `${dir}/whole.ttf`, `${dir}/no.ttf`, '--text', '/etc/passwd'], /outside/]]) {
     const r = await bones(...a); assert.notEqual(r.code, 0, a.join(' ')); assert.match(r.all, why)
   }
   assert.ok(!existsSync(at('no.ttf')))
