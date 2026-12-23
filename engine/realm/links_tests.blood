@@ -1,0 +1,89 @@
+namespace realm
+
+/// One process as another sees it.
+priv struct Post { z: Zones, l: Links }
+fn post_of(port: u64, me: u8, key: RealmKey) -> Post needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Dns, std.os.Libc } fails { std.sys.IoError, std.os.Errno, BadChart } {
+    let map = "desk 1\nzone 1 a 0 0 100 100 link=127.0.0.1:$port\nzone 2 b 100 0 200 100 link=127.0.0.1:${port + 1}\n"
+    let z = Zones.new(ZonesDesc {}, Chart.parse(map)?, me, key)
+    let l = Links.open(z)?
+    Post { z, l }
+}
+fn Post.turn(mut p: Post, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError, std.os.Errno } {
+    let s = net.Server.new(net.ServerDesc {})
+    p.l.pump(mut p.z, now)?
+    p.z.finish(now, mut s)
+    p.l.flush(mut p.z, now)
+}
+/// Runs all of them for so many milliseconds.
+fn turn_all(mut all: Vec<Post>, ms: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError, std.os.Errno } {
+    let begun = std.sys.Clock.now() / 1000000
+    let now = begun
+    while now < begun + ms {
+        for p in mut all { p.turn(now)? }
+        std.sys.Clock.sleep(std.time.millis(5))
+        now = std.sys.Clock.now() / 1000000
+    }
+}
+fn some_port() -> u64 needs { std.sys.Clock } { 20000 + std.sys.Clock.now() / 1000 % 6000 * 2 }
+
+test "two zones find each other over real sockets, and again after one of them has died" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let (key, port) = (RealmKey.new([7u8; 32]), some_port())
+        let all: Vec<Post> = [post_of(port, 1, key)?, post_of(port, 2, key)?]
+        turn_all(mut all, 1500)?
+        assert all[0].z.is_open(2) && all[1].z.is_open(1)
+        assert all[0].z.say(2, 9, [1, 2, 3])
+        turn_all(mut all, 300)?
+        assert all[1].z.deeds.len() == 1 && all[1].z.deeds[0].from == 1 && all[1].z.deeds[0].data == [1, 2, 3]
+        // The zone that calls dies, then the one that is called.
+        for me in [2u8, 1u8] {
+            let i = me.to_u64() - 1
+            all[i].l.stop()
+            all[i] = post_of(port, me, key)?
+            assert !all[i].z.is_open(3 - me)
+            turn_all(mut all, 2600)?
+            assert all[0].z.is_open(2) && all[1].z.is_open(1)
+        }
+        for p in mut all { p.l.stop() }
+    }
+}
+test "a stranger cannot pose as a zone, nor disturb the road of the real one" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let (key, port) = (RealmKey.new([7u8; 32]), some_port())
+        let all: Vec<Post> = [post_of(port, 1, key)?, post_of(port, 2, key)?]
+        turn_all(mut all, 1500)?
+        assert all[0].z.is_open(2)
+        // They know the map and even the key that opens the session, but not the realm's.
+        let thief = RealmKey { roads: [9u8; 32], ..key }
+        let real = all.pop()?
+        let b = std.mem.take(mut real.z.news)
+        assert b.len() == 1
+        all.push(move real)
+        // Their own port is another one, or they could not listen beside the real zone.
+        let false_two = post_of(port + 1, 2, thief)?
+        false_two.l.dialled[0].url = "ws://127.0.0.1:$port"
+        false_two.z.chart.mark = all[0].z.chart.mark
+        all.push(move false_two)
+        turn_all(mut all, 1500)?
+        assert all[0].l.strangers > 0
+        assert !all[2].z.is_open(1)
+        assert all[0].z.is_open(2) && all[1].z.is_open(1)
+        // The road between the real ones was never closed.
+        assert all[0].z.news.len() == 1 && all[1].z.news.is_empty()
+        // With the real zone gone they get no further.
+        all[1].l.stop()
+        all.swap_remove(1)?
+        turn_all(mut all, 3000)?
+        assert !all[0].z.is_open(2) && !all[1].z.is_open(1)
+        for p in mut all { p.l.stop() }
+    }
+}
+test "nobody without the realm's key can take the place of a zone that is called" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let port = some_port()
+        let all: Vec<Post> = [post_of(port, 1, RealmKey.new([9u8; 32]))?, post_of(port, 2, RealmKey.new([7u8; 32]))?]
+        turn_all(mut all, 2500)?
+        assert !all[0].z.is_open(2) && !all[1].z.is_open(1) && !all[1].z.is_connected(1)
+        for p in mut all { p.l.stop() }
+    }
+}

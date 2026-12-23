@@ -88,8 +88,12 @@ pub fn Chart.at(c: Chart, x: f32, z: f32) -> Option<u8> {
 }
 
 /// The secret all processes of a world share. Whoever has it can be a zone and enter as anybody: keep it in a file of its own.
-@derive(Copy) pub struct RealmKey { roads: [u8; 32], tickets: [u8; 32] }
-pub fn RealmKey.new(secret: [u8; 32]) -> RealmKey { RealmKey { roads: std.hash.blake3_derive_key("bones realm roads 1", secret), tickets: std.hash.blake3_derive_key("bones realm tickets 1", secret) } }
+@derive(Copy) pub struct RealmKey { roads: [u8; 32], tickets: [u8; 32], links: [u8; 32], doors: [u8; 32] }
+pub fn RealmKey.new(secret: [u8; 32]) -> RealmKey {
+    RealmKey {
+        roads: std.hash.blake3_derive_key("bones realm roads 1", secret), tickets: std.hash.blake3_derive_key("bones realm tickets 1", secret)
+        links: std.hash.blake3_derive_key("bones realm links 1", secret), doors: std.hash.blake3_derive_key("bones realm doors 1", secret)
+    } }
 /// Compares without telling by its duration where they differ.
 fn same(a: [u8], b: [u8]) -> bool {
     if a.len() != b.len() { return false }
@@ -202,6 +206,8 @@ pub struct Zones {
     /// (zone, bytes, reliable)
     pub out: Vec<(u8, Vec<u8>, bool)> = []
     pub deeds: Vec<Deed> = []
+    /// Lines for the log: roads that open and close. Whoever prints them empties it.
+    pub news: Vec<str> = []
     /// For clients here: a ticket (`CALL_TICKET`), to be told reliably.
     pub tell: Vec<(u32, u16, Vec<u8>)> = []
     /// People whom nobody shows at the moment, and until which tick they stay where they were: they are between two zones.
@@ -234,12 +240,14 @@ pub fn Zones.new(d: ZonesDesc, move chart: Chart, me: u8, move key: RealmKey) ->
 }
 fn Zones.mirror(z: Zones, zone: u8) -> Mirror {
     // Everything put is at the same spot, so all of it is always near.
-    let ours = net.Server.new(net.ServerDesc { fields: z.desc.fields + 3, radius: 1.0, budget: z.desc.budget })
+    let ours = net.Server.new(net.ServerDesc { fields: z.desc.fields + 3, radius: 1.0, budget: z.desc.budget, most: 8000, far_every: 1 })
     ours.tick = z.tick
     Mirror { zone, ours, shown: Map.new<u32, u32>(), theirs: net.Client.new(net.ClientDesc {}) }
 }
 fn Zones.road(z: Zones, zone: u8) -> Option<u64> { z.roads.find_index({ r => r.them == zone }) }
+fn Zones.name_of(z: Zones, zone: u8) -> str { if z.chart.find(zone) is .Some(i) { z.chart.zones[i].name.clone() } else { "zone $zone" } }
 pub fn Zones.is_open(z: Zones, zone: u8) -> bool { if z.road(zone) is .Some(i) { z.roads[i].open } else { false } }
+pub fn Zones.is_connected(z: Zones, zone: u8) -> bool { if z.road(zone) is .Some(i) { z.roads[i].connected } else { false } }
 
 /// A session with another zone stands. `fresh`: 32 bytes nobody can guess.
 pub fn Zones.connected(mut z: Zones, now: u64, zone: u8, fresh: [u8; 32]) {
@@ -258,6 +266,7 @@ pub fn Zones.connected(mut z: Zones, now: u64, zone: u8, fresh: [u8; 32]) {
 /// The session with another zone has ended.
 pub fn Zones.cut(mut z: Zones, zone: u8) {
     let .Some(i) = z.road(zone) else { return }
+    if z.roads[i].open { z.news.push("the road to ${z.name_of(zone)} is closed") } else if z.roads[i].connected { z.news.push("${z.name_of(zone)} proved nothing") }
     z.roads[i] = Road { them: zone, fresh: [0u8; 32] }
     z.keeper.cut(zone)
     if z.mirrors.find_index({ m => m.zone == zone }) is .Some(k) {
@@ -282,6 +291,7 @@ pub fn Zones.hear(mut z: Zones, now: u64, zone: u8, d: [u8]) -> bool {
     if d[0] == SAY_PROOF {
         if z.roads[i].open || !same(d[1..], proof(z.key, zone, z.me, z.roads[i].fresh)) { return false }
         z.roads[i].open = true
+        z.news.push("the road to ${z.name_of(zone)} is open")
         z.roads[i].heard = now
         z.keeper.retry()
         return true
@@ -349,7 +359,7 @@ pub fn Zones.finish(mut z: Zones, now: u64, mut s: net.Server) {
             let .Some(f) = z.mirrors[i].theirs.latest(p.0) else { continue }
             if f.len() < 3 { continue }
             s.put(p.0, p.1, if p.0 < FIRST_THING { p.0 } else { 0 }, net.unquant(f[0], 0.01), net.unquant(f[1], 0.01), f[3..])
-            if p.0 < FIRST_THING && s.viewers.any({ v => v.uid == p.0 }) { adopt(mut s, p.0, std.num.max(f[2], 0).to_u32()) }
+            if p.0 < FIRST_THING && knows(s, p.0) { adopt(mut s, p.0, std.num.max(f[2], 0).to_u32()) }
             z.mirrors[i].put.push(p.0)
             let id = p.0
             z.ghosts.retain({ g => g.0 != id })
@@ -369,13 +379,17 @@ pub fn Zones.finish(mut z: Zones, now: u64, mut s: net.Server) {
             z.cut(zone)
         } }
     }
+    z.speak()
+    z.tick += 1
+}
+/// Puts what the keeper says into `out`. `finish` does it; call it also between ticks, when a write has become safe, so that nobody waits.
+pub fn Zones.speak(mut z: Zones) {
     for w in move std.mem.take(mut z.keeper.out) {
         if !z.is_open(w.0) { continue }
         let b: Vec<u8> = [SAY_WORD]
         for x in w.1.write() { b.push(x) }
         z.out.push((w.0, b, true))
     }
-    z.tick += 1
 }
 fn Zones.decides(z: Zones, id: u32) -> bool { if id >= FIRST_THING { (id >> 24).to_u8() == z.me } else { z.keeper.here(id) } }
 fn Zones.elsewhere(z: Zones, not: u64, id: u32) -> bool {
@@ -383,24 +397,32 @@ fn Zones.elsewhere(z: Zones, not: u64, id: u32) -> bool {
     false
 }
 
-/// Clients of people who are elsewhere: they are told where, again and again, because that zone may have died before it
-/// could greet them. Who still hangs on here after ten seconds is dropped; if they are lost, they log in again.
+/// Clients of people who are elsewhere: they are told where, again and again, because that zone may have died before it could greet
+/// them, or was not there when they logged in. Who is there already pays no attention. Who still hangs on here after ten seconds, and
+/// is not expected back, is dropped; if they are lost, they log in again.
 fn Zones.send_on(mut z: Zones) {
     let was = std.mem.replace(mut z.strays, Map.new<u32, u32>())
     for uid in z.keeper.clients.items() {
-        if z.keeper.here(uid) || z.keeper.expected(uid) { continue }
-        let since = was.lookup(uid) ?? z.tick
-        if z.tick > since + 200 {
-            z.keeper.exit(uid)
-            z.drops.push(uid)
-            continue
+        if z.keeper.here(uid) { continue }
+        if !z.keeper.expected(uid) {
+            let since = was.lookup(uid) ?? z.tick
+            if z.tick > since + 200 {
+                z.keeper.exit(uid)
+                z.drops.push(uid)
+                continue
+            }
+            z.strays.insert(uid, since)
         }
-        z.strays.insert(uid, since)
         match z.keeper.place(uid) ?? .Here {
             .Given(to) | .Gone(to) => if z.is_open(to) { z.tell.push((uid, CALL_TICKET, z.ticket_for(uid, to, z.keeper.epoch(uid)))) }
             .Here => {}
         }
     }
+}
+/// A client that looks for its player here, who is in another zone: tells it where, now and until it has gone there.
+pub fn Zones.guide(mut z: Zones, uid: u32, to: u8, epoch: u32) {
+    let _ = z.keeper.clients.insert(uid)
+    if z.is_open(to) { z.tell.push((uid, CALL_TICKET, z.ticket_for(uid, to, epoch))) }
 }
 fn Zones.ticket(mut z: Zones, uid: u32, to: u8) {
     if !z.is_open(to) || !z.keeper.clients.contains(uid) { return }
@@ -498,6 +520,11 @@ pub fn Zones.wake(mut z: Zones, uid: u32) -> Option<Traveller> {
     z.ghosts.retain({ g => g.0 != uid })
     unpacked(uid, z.keeper.epoch(uid), r)
 }
+/// Who has stopped playing here: gives back the seats held for them elsewhere.
+pub fn Zones.rest(mut z: Zones, uid: u32) {
+    z.travels.retain({ t => t.uid != uid })
+    for s in z.keeper.asks.clone() { if s.uid == uid { z.keeper.withdraw(uid, s.to) } }
+}
 /// What `CALL_YOURS` carries: this zone decides about them since `tick` of its `net.Server`.
 pub fn Zones.yours(z: Zones, uid: u32, tick: u32) -> Vec<u8> {
     let b = std.bytes.Bytes.new()
@@ -573,7 +600,27 @@ pub fn Tour.close(mut t: Tour, zone: u8) {
 }
 pub fn Tour.is_open(t: Tour, zone: u8) -> bool { if t.leg(zone) is .Some(i) { !t.legs[i].closed } else { false } }
 /// Whether nobody decides about us at the moment: the zone is gone. Log in again, at the desk.
-pub fn Tour.lost(t: Tour) -> bool { t.home != 0 && !t.is_open(t.home) }
+pub fn Tour.lost(t: Tour) -> bool {
+    if t.home == 0 { return false }
+    let .Some(h) = t.leg(t.home) else { return true }
+    t.legs[h].closed || t.legs[h].epoch == 0
+}
+/// What we called `old` turns out to be `zone`.
+fn Tour.name(mut t: Tour, old: u8, zone: u8) {
+    t.legs.retain({ l => l.zone != zone })
+    if t.leg(old) is .Some(i) { t.legs[i].zone = zone }
+}
+/// The session with a zone began anew and `client` with it.
+fn Tour.renew(mut t: Tour, zone: u8) {
+    let .Some(i) = t.leg(zone) else { return }
+    t.legs[i].epoch = 0
+    if zone != t.home { if t.leg(t.home) is .Some(h) {
+        let (seq, used, pending) = (t.legs[h].client.seq, t.legs[h].client.used, t.legs[h].client.pending.clone())
+        t.legs[i].client.seq = seq
+        t.legs[i].client.used = used
+        t.legs[i].client.pending = pending
+    } }
+}
 /// Makes `c` go on with the inputs where `old` is.
 fn follow(mut c: net.Client, old: net.Client) {
     c.seq = old.seq
@@ -609,10 +656,12 @@ fn Tour.settle(mut t: Tour) {
         }
     }
 }
+/// Inputs of ours that home has not taken yet, as far as we know.
+pub fn Tour.unanswered(t: Tour) -> u64 { if t.leg(t.home) is .Some(h) { t.legs[h].client.pending.len() } else { 0 } }
 /// `net.Client.drive`, through home.
 pub fn Tour.drive<M: net.Mover>(mut t: Tour, mut me: M, id: u32, input: u64) {
     let .Some(h) = t.leg(t.home) else { return }
-    if t.legs[h].closed { return }
+    if t.lost() { return }
     t.legs[h].client.drive(mut me, id, input)
     for i in 0..t.legs.len() { if i != h {
         let (seq, used, pending) = (t.legs[h].client.seq, t.legs[h].client.used, t.legs[h].client.pending.clone())
@@ -638,10 +687,14 @@ pub fn Tour.present(t: Tour) -> Vec<(u32, u8)> { if t.leg(t.home) is .Some(h) { 
 /// What to send a zone each tick: inputs and what we have seen.
 pub fn Tour.report(t: Tour, zone: u8) -> Vec<u8> { if t.leg(zone) is .Some(i) { t.legs[i].client.report() } else { [] } }
 
+/// Whether `s` has a member of this number.
+fn knows(s: net.Server, uid: u32) -> bool { s.uids.find(uid).to_u64() < s.viewers.len() }
 /// In the zone somebody has come to: their inputs go on after `used`, what the last zone has done is not done again.
 pub fn adopt(mut s: net.Server, uid: u32, used: u32) {
     let i = s.viewer(uid)
     s.viewers[i].used = used
+    // `Server.hurry` is for those who are played here.
+    s.viewers[i].watched = 0
     while !s.viewers[i].inputs.is_empty() && s.viewers[i].inputs[0].0 <= used { s.viewers[i].inputs.drop_front(1) }
 }
 /// Their newest input that has counted.
