@@ -8,6 +8,11 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ## [Unreleased]
 
+### Added
+- `cast.creature` makes animals from words: `beast form=canine|feline|bear|horse|deer|cattle|boar|hare|lizard|dragon|bird|wader|raptor|elephant` with lines for body, neck, head, ears, horns, legs, tail, wings, spikes, coat and mane. They walk, trot and gallop by their speed, and rest, eat, attack, roar, sit, rear, fly or die as fits their build.
+- Eighteen ready animals: `wolf`, `fox`, `hound`, `cat`, `tiger`, `lion`, `bear`, `horse`, `stag`, `bull`, `boar`, `hare`, `elephant`, `caiman`, `dragon`, `songbird`, `heron` and `raptor`. Each comes low-poly, and with `look name=painted` or `look name=real` as one smooth skin with fur, manes and feathers.
+- `anim.Treads.soft` sets how gently a foot leaves the ground and lands.
+
 ## [0.3.0] - 2026-12-23
 
 ### Added
