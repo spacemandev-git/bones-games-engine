@@ -1,0 +1,566 @@
+namespace model
+
+/// What an expression in a recipe comes to.
+enum Value {
+    Num { v: f32 }
+    Text { v: str }
+    Word { v: str }
+    List { items: Vec<Value> }
+    /// A place on a part, such as `body.top(0.5, 0)`.
+    Spot { name: str, at: Vec<f32> }
+}
+/// Values of one line, picked up by name or by position. Anything left over is reported.
+struct Args { no: u32, shape: str, items: Vec<(str, Value)>, used: Vec<bool>, asked: Vec<str> = [] }
+
+/// Limits that keep a slip such as `repeat i 1000000` from running for hours.
+const MAX_PARTS: u64 = 6000
+const MAX_FACES: u64 = 400000
+
+struct Builder {
+    kit: Kit = Kit {}
+    /// Per part: frame in the recipe's own coordinates, before mirror and ring copies move it.
+    logic: Vec<math.Transform> = []
+    /// Per part: from the baked body's coordinates back to the recipe's.
+    to_logic: Vec<math.Transform> = []
+    frame: Vec<math.Transform> = []
+    flipped: Vec<bool> = []
+    base: Vec<str> = []
+    looks: Vec<(str, u32)> = []
+    customs: Vec<Finish> = []
+    vars: Vec<(str, Value)> = []
+    shapes: Vec<Line> = []
+    errors: Vec<str> = []
+    draws: u32 = 0
+    seed: u32 = 1
+    soft: f32 = 1.0
+    detail: f32 = 1.0
+    faces: u64 = 0
+    // Where new parts go.
+    pre: math.Transform = math.Transform.IDENTITY
+    parent: i32 = -1
+    suffix: str = ""
+    mat: str = "paint"
+    tone: Option<str> = .None
+    in_clay: bool = false
+    clay: Clay = Clay {}
+    clay_blend: f32 = 0.0
+    clay_base: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 }
+    depth: u32 = 0
+}
+
+fn numbers(v: Value) -> Option<Vec<f32>> {
+    match v {
+        Value.Num { v: x } => .Some([x])
+        Value.List { items } => {
+            let o: Vec<f32> = []
+            for i in items { if numbers(i) is .Some(q) { for x in q { o.push(x) } } else { return .None } }
+            .Some(o)
+        }
+        _ => .None
+    }
+}
+fn describe(v: Value) -> str {
+    match v {
+        Value.Num { v: x } => digits(x)
+        Value.Text { v: x } => "\"${x}\""
+        Value.Word { v: x } => "the word `${x}`"
+        Value.List { items } => "a list of ${items.len()}"
+        Value.Spot { name, .. } => "the place `${name}`"
+    }
+}
+fn Args.find(mut a: Args, key: str) -> Option<u64> {
+    a.asked.push(key.clone())
+    for i in 0..a.items.len() { if a.items[i].0 == key {
+        a.used[i] = true
+        return .Some(i)
+    } }
+    .None
+}
+fn Args.has(mut a: Args, key: str) -> bool { a.find(key) is .Some(_) }
+/// The value named `key`, or else the next one given without a name that is not a word.
+fn Args.pick(mut a: Args, key: str) -> Option<u64> {
+    if a.find(key) is .Some(i) { return .Some(i) }
+    for i in 0..a.items.len() { if !a.used[i] && a.items[i].0.is_empty() && !(a.items[i].1 is .Word { .. }) {
+        a.used[i] = true
+        return .Some(i)
+    } }
+    .None
+}
+fn Args.wrong(a: Args, i: u64, want: str) -> Bad {
+    let k = a.items[i].0
+    fault(a.no, "${if k.is_empty() { a.shape } else { k }} needs ${want}, not ${describe(a.items[i].1)}")
+}
+fn Args.num(mut a: Args, key: str, none: f32) -> f32 fails { Bad } {
+    let .Some(i) = a.pick(key) else { return none }
+    if a.items[i].1 is .Num { v } { return v }
+    fail a.wrong(i, "a number")
+}
+/// Like `num`, but only by name.
+fn Args.key(mut a: Args, key: str, none: f32) -> f32 fails { Bad } {
+    let .Some(i) = a.find(key) else { return none }
+    if a.items[i].1 is .Num { v } { return v }
+    if a.items[i].1 is .Word { v } { if v == "yes" || v == "true" || v == "on" { return 1.0 } else if v == "no" || v == "false" || v == "off" { return 0.0 } }
+    fail a.wrong(i, "a number")
+}
+fn Args.nums(mut a: Args, key: str) -> Vec<f32> fails { Bad } {
+    let .Some(i) = a.find(key) else { return [] }
+    if numbers(a.items[i].1) is .Some(v) { return v }
+    fail a.wrong(i, "a number or a list of numbers")
+}
+fn Args.vec(mut a: Args, key: str, none: math.Vec3) -> math.Vec3 fails { Bad } {
+    let v = a.nums(key)?
+    if v.len() == 0 { return none }
+    if v.len() == 1 { return math.Vec3.splat(v[0]) }
+    if v.len() == 2 { return v3(v[0], v[1], 0.0) }
+    if v.len() == 3 { return v3(v[0], v[1], v[2]) }
+    fail fault(a.no, "${key} needs three numbers, such as ${key}=(0, 1, 0)")
+}
+/// Three sizes given as (x,y,z), as one number for all, or as three numbers in a row.
+fn Args.size(mut a: Args, key: str, none: math.Vec3) -> math.Vec3 fails { Bad } {
+    let .Some(i) = a.pick(key) else { return none }
+    let .Some(v) = numbers(a.items[i].1) else { fail a.wrong(i, "numbers such as (1, 2, 1)") }
+    if v.len() == 1 {
+        let k = i
+        while v.len() < 3 && k + 1 < a.items.len() && a.items[k + 1].0.is_empty() && !a.used[k + 1] {
+            k += 1
+            if a.items[k].1 is .Num { v: x } {
+                v.push(x)
+                a.used[k] = true
+            } else { break }
+        }
+        if v.len() == 1 { return math.Vec3.splat(v[0]) }
+    }
+    if v.len() == 2 { v.push(v[1]) }
+    if v.len() != 3 { fail fault(a.no, "${a.shape} needs one size or three, such as (1, 2, 1)") }
+    if v[0] < 0.0 || v[1] < 0.0 || v[2] < 0.0 { fail fault(a.no, "sizes cannot be negative") }
+    v3(v[0], v[1], v[2])
+}
+fn Args.word(mut a: Args, key: str) -> Option<str> {
+    let .Some(i) = a.find(key) else { return .None }
+    if a.items[i].1 is .Word { v } { return .Some(v.clone()) }
+    if a.items[i].1 is .Text { v } { return .Some(v.clone()) }
+    if a.items[i].1 is .Num { v } { return .Some(digits(v)) }
+    .None
+}
+fn Args.points(mut a: Args, key: str) -> Vec<math.Vec3> fails { Bad } {
+    let .Some(i) = a.pick(key) else { return [] }
+    let o: Vec<math.Vec3> = []
+    let v = a.items[i].1
+    if v is .List { items } {
+        let flat = true
+        for q in items { if !(q is .Num { .. }) { flat = false } }
+        if flat {
+            if items.len() % 2 != 0 { fail a.wrong(i, "points such as [(0,0), (1,0), (1,1)]") }
+            let n = numbers(v) ?? []
+            for k in 0..n.len() / 2 { o.push(v3(n[k * 2], n[k * 2 + 1], 0.0)) }
+            return o
+        }
+        for q in items {
+            let n = numbers(q) ?? []
+            if n.len() < 2 || n.len() > 3 { fail a.wrong(i, "points such as [(0,0), (1,0), (1,1)]") }
+            o.push(v3(n[0], n[1], if n.len() > 2 { n[2] } else { 0.0 }))
+        }
+        return o
+    }
+    fail a.wrong(i, "points such as [(0,0), (1,0), (1,1)]")
+}
+/// Complains about anything no one asked for.
+fn Args.finish(a: Args) fails { Bad } {
+    for i in 0..a.items.len() {
+        if a.used[i] { continue }
+        let k = a.items[i].0
+        if k.is_empty() { fail fault(a.no, "${a.shape} does not know what to do with ${describe(a.items[i].1)}") }
+        let known: Vec<str> = []
+        for q in a.asked { if !known.contains(q) { known.push(q.clone()) } }
+        fail fault(a.no, "${a.shape} has no setting `${k}`${meant(k, known)}")
+    }
+}
+
+const FUNCTIONS: str = "sin cos tan asin acos atan sqrt abs floor ceil round sign min max lerp clamp mod rand noise if at len"
+fn Builder.eval(mut b: Builder, e: Expr, no: u32) -> Value fails { Bad } {
+    match e {
+        Expr.Num { v } => .Num { v }
+        Expr.Text { v } => .Text { v: v.clone() }
+        Expr.Name { v } => {
+            let i = b.vars.len()
+            while i > 0 {
+                i -= 1
+                if b.vars[i].0 == v { return b.vars[i].1.clone() }
+            }
+            if v == "pi" { return .Num { v: std.f32.PI } }
+            .Word { v: v.clone() }
+        }
+        Expr.List { items } => {
+            let o: Vec<Value> = []
+            for i in items { o.push(b.eval(i, no)?) }
+            .List { items: move o }
+        }
+        Expr.Neg { of } => {
+            let v = b.eval(of[0], no)?
+            math2(.Num { v: 0.0 }, v, "-", no)?
+        }
+        Expr.Bin { op, sides } => {
+            let (x, y) = (b.eval(sides[0], no)?, b.eval(sides[1], no)?)
+            math2(x, y, op, no)?
+        }
+        Expr.Call { name, args } => {
+            let v: Vec<Value> = []
+            for i in args { v.push(b.eval(i, no)?) }
+            if name.contains(".") {
+                let n = numbers(.List { items: v }) ?? []
+                return .Spot { name: name.clone(), at: n }
+            }
+            b.call(name, v, no)?
+        }
+    }
+}
+fn math2(x: Value, y: Value, op: str, no: u32) -> Value fails { Bad } {
+    if x is .Num { v: a } { if y is .Num { v: c } {
+        let t = if op == "+" { a + c } else if op == "-" { a - c } else if op == "*" { a * c } else if op == "/" {
+            if c == 0.0 { fail fault(no, "division by zero") }
+            a / c
+        } else if op == "%" { if c == 0.0 { 0.0 } else { std.f32.rem_euclid(a, c) } } else if op == "^" { a.pow(c) } else {
+            let yes = if op == "<" { a < c } else if op == ">" { a > c } else if op == "<=" { a <= c } else if op == ">=" { a >= c } else if op == "==" { a == c } else { a != c }
+            if yes { 1.0 } else { 0.0 }
+        }
+        if !t.is_finite() { fail fault(no, "a calculation has no finite result") }
+        return .Num { v: t }
+    } }
+    if x is .List { items: p } {
+        let o: Vec<Value> = []
+        if y is .List { items: q } {
+            if p.len() != q.len() { fail fault(no, "lists of ${p.len()} and ${q.len()} cannot be combined with ${op}") }
+            for i in 0..p.len() { o.push(math2(p[i], q[i], op, no)?) }
+        } else { for i in p { o.push(math2(i, y, op, no)?) } }
+        return .List { items: move o }
+    }
+    if y is .List { items: q } {
+        let o: Vec<Value> = []
+        for i in q { o.push(math2(x, i, op, no)?) }
+        return .List { items: move o }
+    }
+    if op == "==" || op == "!=" {
+        let same = describe(x).replace("\"", "") == describe(y).replace("\"", "") || (x is .Word { .. } && y is .Text { .. } && describe(x) == "the word `${describe(y).replace("\"", "")}`")
+        return .Num { v: if same == (op == "==") { 1.0 } else { 0.0 } }
+    }
+    let bad = if x is .Num { .. } { describe(y) } else { describe(x) }
+    fail fault(no, "cannot calculate with ${bad}; define it first with `let` or `param`")
+}
+fn Builder.random(mut b: Builder) -> f32 {
+    b.draws += 1
+    hash3(b.draws.to_i32(), 17, 3, b.seed) * 0.5 + 0.5
+}
+fn Builder.call(mut b: Builder, name: str, v: [Value], no: u32) -> Value fails { Bad } {
+    if name == "at" && v.len() == 2 { if v[0] is .List { items } { if v[1] is .Num { v: i } { if items.len() > 0 { return items[std.f32.rem_euclid(i, items.len().to_f32()).to_u64()].clone() } } } }
+    if name == "len" && v.len() == 1 { if v[0] is .List { items } { return .Num { v: items.len().to_f32() } } }
+    if name == "if" && v.len() == 3 { if v[0] is .Num { v: c } { return if c != 0.0 { v[1].clone() } else { v[2].clone() } } }
+    let known = false
+    for f in FUNCTIONS.split(" ") { if f == name { known = true } }
+    if !known { fail fault(no, "there is no function `${name}`${meant(name, FUNCTIONS.split(" "))}") }
+    let n: Vec<f32> = []
+    for q in v { if q is .Num { v: x } { n.push(x) } else { fail fault(no, "${name}() needs numbers, not ${describe(q)}") } }
+    let need: u64 = if name == "rand" { n.len() } else if name == "min" || name == "max" { std.num.max(n.len(), 1) } else if name == "lerp" || name == "clamp" { 3 } else if name == "mod" || name == "at" { 2 } else if name == "if" { 3 } else if name == "noise" { std.num.max(n.len(), 1) } else { 1 }
+    if n.len() != need { fail fault(no, "${name}() needs ${need} value(s)") }
+    let r = if name == "sin" { deg(n[0]).sin() } else if name == "cos" { deg(n[0]).cos() } else if name == "tan" { deg(n[0]).tan() } else if name == "asin" { std.f32.asin(std.f32.clamp(n[0], -1.0, 1.0)) / deg(1.0) } else if name == "acos" { std.f32.acos(std.f32.clamp(n[0], -1.0, 1.0)) / deg(1.0) } else if name == "atan" { std.f32.atan(n[0]) / deg(1.0) } else if name == "sqrt" { fmax(n[0], 0.0).sqrt() } else if name == "abs" { n[0].abs() } else if name == "sign" { if n[0] > 0.0 { 1.0 } else if n[0] < 0.0 { -1.0 } else { 0.0 } } else if name == "floor" { n[0].floor() } else if name == "ceil" { n[0].ceil() } else if name == "round" { (n[0] + 0.5).floor() } else if name == "lerp" { mix(n[0], n[1], n[2]) } else if name == "clamp" { fmin(fmax(n[0], n[1]), n[2]) } else if name == "mod" { std.f32.rem_euclid(n[0], fmax(n[1], 0.000001)) } else if name == "rand" {
+        let t = b.random()
+        if n.len() == 0 { t } else if n.len() == 1 { t * n[0] } else { mix(n[0], n[1], t) }
+    } else if name == "noise" { noise3(v3(n[0], if n.len() > 1 { n[1] } else { 0.5 }, if n.len() > 2 { n[2] } else { 0.5 }), b.seed) } else {
+        let t = n[0]
+        for x in n { t = if name == "min" { fmin(t, x) } else { fmax(t, x) } }
+        t
+    }
+    .Num { v: r }
+}
+/// Settings that name an axis: there x, y and z are axes even when the recipe has variables of that name.
+fn turns(verb: str, key: str) -> bool {
+    if key.is_empty() { return verb == "mirror" }
+    for k in "axis spin swing bend taper twist slices mirror".split(" ") { if k == key { return true } }
+    false
+}
+fn Builder.eval_axis(mut b: Builder, e: Expr, no: u32) -> Value fails { Bad } {
+    if e is .Name { v } { if axis_word(v) is .Some(_) { return .Word { v: v.clone() } } }
+    if e is .List { items } {
+        let o: Vec<Value> = []
+        for i in items { o.push(b.eval_axis(i, no)?) }
+        return .List { items: move o }
+    }
+    b.eval(e, no)?
+}
+fn Builder.args(mut b: Builder, l: Line) -> Args fails { Bad } {
+    let a = Args { no: l.no, shape: if l.shape.is_empty() { l.verb.clone() } else { l.shape.clone() }, items: [], used: [] }
+    for x in l.args {
+        let v = if turns(l.verb, x.key) { b.eval_axis(x.value, l.no)? } else { b.eval(x.value, l.no)? }
+        // A second value for the same key replaces the first: overriding is common and harmless.
+        a.items.push((x.key.clone(), move v))
+        a.used.push(false)
+    }
+    a
+}
+
+/// Parts called `name`: this round's own inside a loop, else the exact name, else all copies of it.
+fn Builder.named(b: Builder, name: str) -> Vec<u32> {
+    let o: Vec<u32> = []
+    if !b.suffix.is_empty() {
+        for i in 0..b.kit.parts.len() { if b.kit.parts[i].name == "${name}${b.suffix}" { o.push(i.to_u32()) } }
+        if o.len() > 0 { return o }
+    }
+    for i in 0..b.kit.parts.len() { if b.kit.parts[i].name == name { o.push(i.to_u32()) } }
+    if o.len() == 0 { for i in 0..b.base.len() { if b.base[i] == name { o.push(i.to_u32()) } } }
+    o
+}
+fn Builder.missing(b: Builder, name: str, no: u32) -> Bad {
+    let known: Vec<str> = []
+    for q in b.base { if !q.is_empty() && !known.contains(q) { known.push(q.clone()) } }
+    if known.len() == 0 { return fault(no, "there is no part `${name}` yet; parts must come before the lines that use them") }
+    fault(no, "there is no part `${name}`${meant(name, known)}")
+}
+/// The latest part of that name: inside a loop, the one of this round.
+fn Builder.latest(b: Builder, name: str, no: u32) -> u64 fails { Bad } {
+    let i = b.base.len()
+    while i > 0 {
+        i -= 1
+        if b.base[i] == name || b.kit.parts[i].name == name { return i }
+    }
+    fail b.missing(name, no)
+}
+/// Body of a part, or of everything that rides on it when it is a group, in the part's recipe coordinates.
+fn Builder.shape_of(b: Builder, i: u64) -> Solid {
+    let s = Solid {}
+    let back = b.logic[i].inverse()
+    for k in i..b.kit.parts.len() {
+        let up = k.to_i32()
+        while up >= 0 && up != i.to_i32() { up = b.kit.parts[up.to_u64()].parent }
+        if up < 0 || (k != i && b.kit.parts[i].body.faces() > 0) || b.kit.parts[k].body.faces() == 0 { continue }
+        let q = b.kit.parts[k].body.clone()
+        q.transform(back.mul(b.logic[k]).mul(b.to_logic[k]))
+        s.append(q)
+    }
+    s
+}
+const SIDES: str = "top bottom left right front back center middle side origin surface point"
+/// The frame at a place on a part: +Y points out of the surface.
+fn Builder.anchor(b: Builder, i: u64, sides: [str], at: [f32], no: u32) -> math.Transform fails { Bad } {
+    let s = b.shape_of(i)
+    let box = s.bounds()
+    let mid = box.min.add(box.max).scale(0.5)
+    let half = box.max.sub(box.min).scale(0.5)
+    let x = if at.len() > 0 { at[0] } else { 0.0 }
+    let y = if at.len() > 1 { at[1] } else { 0.0 }
+    let z = if at.len() > 2 { at[2] } else { 0.0 }
+    if sides.len() == 0 || sides[0] == "origin" { return math.Transform.from_translation(v3(x, y, z)) }
+    if sides[0] == "point" { return math.Transform.from_translation(v3(x, y, z)) }
+    if sides[0] == "surface" {
+        let d = v3(x, y, z).normalize_or_zero()
+        if d.length_sq() < 0.5 { fail fault(no, "surface needs a direction from the middle of the part, such as body.surface(1, 0.5, 0)") }
+        s.triangulate()
+        let t = s.tree()
+        let far = half.length() * 2.5
+        let h = t.ray(mid.add(d.scale(far)), d.neg(), far * 2.0, false)
+        if h.0 < 0.0 { return math.Transform.from_translation(mid) }
+        let n = s.normal(h.1.to_u64())
+        return math.Transform.from_rotation_translation(math.Quat.from_rotation_arc(math.Vec3.Y, n), mid.add(d.scale(far - h.0)))
+    }
+    let dir = math.Vec3.ZERO
+    let first = math.Vec3.ZERO
+    for w in sides {
+        let d = if w == "top" { math.Vec3.Y } else if w == "bottom" { math.Vec3.NEG_Y } else if w == "right" || w == "side" { math.Vec3.X } else if w == "left" { math.Vec3.NEG_X } else if w == "back" { math.Vec3.Z } else if w == "front" { math.Vec3.NEG_Z } else if w == "center" || w == "middle" { math.Vec3.ZERO } else { fail fault(no, "a part has no place `${w}`${meant(w, SIDES.split(" "))}") }
+        if first.length_sq() < 0.5 { first = d }
+        dir = dir.add(d)
+    }
+    let p = mid.add(dir.mul(half))
+    if first.length_sq() < 0.5 { return math.Transform.from_translation(p.add(v3(x, y, z).mul(half))) }
+    // (u, v) slide across the face in halves of its size, along the part's own axes.
+    let slide = if first.y.abs() > 0.5 { v3(x * half.x, 0.0, y * half.z) } else if first.x.abs() > 0.5 { v3(0.0, y * half.y, x * half.z) } else { v3(x * half.x, y * half.y, 0.0) }
+    if first.y > 0.5 { return math.Transform.from_translation(p.add(slide)) }
+    if first.y < -0.5 { return math.Transform.from_rotation_translation(math.Quat.from_rotation_x(std.f32.PI), p.add(slide)) }
+    // On a wall, x runs to the right and -z up for someone facing it.
+    let down = math.Vec3.NEG_Y
+    math.Transform.from_cols(first.cross(down), first, down, p.add(slide))
+}
+fn turn_of(r: math.Vec3) -> math.Quat { math.Quat.from_rotation_y(deg(r.y)).mul(math.Quat.from_rotation_x(deg(r.x))).mul(math.Quat.from_rotation_z(deg(r.z))) }
+
+/// Reads on/in/at/rot/aim/scale/from/to and works out the part's frame. The body is scaled and, on an anchor, set
+/// down so that its lowest point touches.
+fn Builder.placed(mut b: Builder, mut a: Args, mut s: Solid, line_up: Option<math.Transform>) -> (i32, math.Transform) fails { Bad } {
+    let parent = b.parent
+    let up = if b.parent >= 0 { b.logic[b.parent.to_u64()] } else { math.Transform.IDENTITY }
+    let anchor = math.Transform.IDENTITY
+    let rest = false
+    for key in ["on", "in"] {
+        let .Some(i) = a.find(key) else { continue }
+        let name = ""
+        let at: Vec<f32> = []
+        if a.items[i].1 is .Word { v } { name = v.clone() } else if a.items[i].1 is .Spot { name: v, at: n } {
+            name = v.clone()
+            at = n.clone()
+        } else { fail a.wrong(i, "a part such as body or body.top") }
+        let w = name.split(".")
+        // Names inside loops have no dots, so the first word is the part.
+        let k = b.latest(w[0], a.no)?
+        let sides = w[1..w.len()].to_vec()
+        anchor = b.anchor(k, sides, at, a.no)?
+        rest = key == "on" && sides.len() > 0 && sides[0] != "center" && sides[0] != "middle" && sides[0] != "origin" && sides[0] != "point"
+        if key == "on" && sides.len() == 0 {
+            anchor = b.anchor(k, ["top"], at, a.no)?
+            rest = true
+        }
+        parent = k.to_i32()
+        up = b.logic[k]
+    }
+    let size = a.nums("scale")?
+    if size.len() > 0 {
+        let k = if size.len() == 1 { math.Vec3.splat(size[0]) } else if size.len() == 3 { v3(size[0], size[1], size[2]) } else { fail fault(a.no, "scale needs one number or three") }
+        s.scale(k)
+    }
+    let at = a.vec("at", math.Vec3.ZERO)?
+    let rot = a.vec("rot", math.Vec3.ZERO)?
+    let aim = a.vec("aim", math.Vec3.ZERO)?
+    let q = turn_of(rot)
+    if aim.length() > 0.0 { q = math.Quat.from_rotation_arc(math.Vec3.Y, aim.normalize_or_zero()).mul(q) }
+    let local = anchor.mul(math.Transform.from_rotation_translation(q, at))
+    if line_up is .Some(t) { local = local.mul(t) }
+    let sink = a.key("sink", 0.0)?
+    if rest && s.p.len() > 0 { local = local.mul(math.Transform.from_translation(v3(0.0, -s.bounds().min.y - sink, 0.0))) } else if sink != 0.0 { local = local.mul(math.Transform.from_translation(v3(0.0, -sink, 0.0))) }
+    (parent, up.mul(local))
+}
+/// Splits a frame that may scale or reflect into a rigid frame and what is left for the body.
+fn rigid(t: math.Transform) -> (math.Transform, math.Transform) {
+    let flip: f32 = if t.x_axis.cross(t.y_axis).dot(t.z_axis) < 0.0 { -1.0 } else { 1.0 }
+    let x = t.x_axis.scale(flip).normalize_or_zero()
+    let y = t.y_axis.sub(x.scale(t.y_axis.dot(x))).normalize_or_zero()
+    let z = x.cross(y)
+    let r = math.Transform.from_cols(x, y, z, t.translation)
+    (r, r.inverse().mul(t))
+}
+fn Builder.push(mut b: Builder, name: str, parent: i32, logic: math.Transform, pivot: math.Vec3, move s: Solid, p: Part) -> u32 {
+    let world = b.pre.mul(logic).mul(math.Transform.from_translation(pivot))
+    let (r, left) = rigid(world)
+    let into = left.mul(math.Transform.from_translation(pivot.neg()))
+    s.transform(into)
+    b.faces += s.faces()
+    let place = if parent >= 0 { b.frame[parent.to_u64()].inverse().mul(r) } else { r }
+    b.kit.parts.push(Part { name: "${name}${b.suffix}", parent, place, body: move s, smooth: p.smooth, unwrap: p.unwrap, grain: p.grain, skinned: p.skinned })
+    b.logic.push(logic)
+    b.to_logic.push(into.inverse())
+    b.frame.push(r)
+    b.flipped.push(b.pre.x_axis.cross(b.pre.y_axis).dot(b.pre.z_axis) < 0.0)
+    b.base.push(name.clone())
+    (b.kit.parts.len() - 1).to_u32()
+}
+
+const LOOK_KEYS: str = "color rough metal glow opacity wear uneven scale_tex"
+/// The finish for a line: `mat=`, or a bare material or colour word, or what the group or style says.
+fn Builder.look(mut b: Builder, mut a: Args) -> u32 fails { Bad } {
+    let mat = b.mat.clone()
+    let tone = b.tone.clone()
+    if a.word("mat") is .Some(m) {
+        // `mat=black` means paint of that colour.
+        let plain = b.finish_of(m) is .None && colour(m) is .Some(_)
+        mat = if plain { "paint" } else { m.clone() }
+        tone = if plain { .Some(m.clone()) } else { .None }
+    }
+    for i in 0..a.items.len() {
+        if a.used[i] || !a.items[i].0.is_empty() { continue }
+        if a.items[i].1 is .Word { v } {
+            if b.finish_of(v) is .Some(_) {
+                mat = v.clone()
+                tone = .None
+                a.used[i] = true
+            } else if colour(v) is .Some(_) {
+                tone = .Some(v.clone())
+                a.used[i] = true
+            }
+        } else if a.items[i].1 is .Text { v } { if v.starts_with("#") {
+            tone = .Some(v.clone())
+            a.used[i] = true
+        } }
+    }
+    let .Some(f) = b.finish_of(mat) else {
+        let known = finish_names()
+        for c in b.customs { known.push(c.name.clone()) }
+        fail fault(a.no, "there is no material `${mat}`${meant(mat, known)}")
+    }
+    let key = mat.clone()
+    if a.word("color") is .Some(c) { tone = .Some(c.clone()) }
+    if tone is .Some(c) {
+        let .Some(v) = colour(c) else { fail fault(a.no, "`${c}` is no colour; use a word such as red, teal, cream or a code such as #c04020") }
+        if f.mat.emissive.length() > 0.0 { f.mat.emissive = v.scale(fmax(f.mat.emissive.x, fmax(f.mat.emissive.y, f.mat.emissive.z))) }
+        f.mat.albedo = v
+        key.push("/${c}")
+    }
+    for w in LOOK_KEYS.split(" ") {
+        if w == "color" { continue }
+        let v = a.key(w, -1.0)?
+        if v < 0.0 { continue }
+        key.push("/${w}${v}")
+        if w == "rough" { f.mat.rough = unit(v) } else if w == "metal" { f.mat.metal = unit(v) } else if w == "glow" { f.mat.emissive = f.mat.albedo.scale(v) } else if w == "wear" { f.wear = v } else if w == "uneven" { f.uneven = v } else if w == "scale_tex" { f.metres = fmax(v, 0.001) } else {
+            f.mat.opacity = unit(v)
+            f.mat.alpha = if v < 1.0 { .Blend } else { .Opaque }
+        }
+    }
+    for q in b.looks { if q.0 == key { return q.1 } }
+    f.name = key.clone()
+    let n = b.kit.finishes.len().to_u32()
+    b.kit.finishes.push(move f)
+    b.looks.push((move key, n))
+    n
+}
+fn Builder.finish_of(b: Builder, name: str) -> Option<Finish> {
+    for c in b.customs { if c.name == name { return .Some(c.clone()) } }
+    finish(name)
+}
+
+fn axis_word(w: str) -> Option<u32> { if w == "x" { .Some(0) } else if w == "y" { .Some(1) } else if w == "z" { .Some(2) } else { .None } }
+fn side_dir(w: str) -> math.Vec3 { if w == "top" { math.Vec3.Y } else if w == "bottom" { math.Vec3.NEG_Y } else if w == "right" { math.Vec3.X } else if w == "left" { math.Vec3.NEG_X } else if w == "back" { math.Vec3.Z } else if w == "front" { math.Vec3.NEG_Z } else { math.Vec3.ZERO } }
+const CHANGES: str = "bevel round shell panel taper twist bend slices noise subdiv relax decimate remesh array mirror lattice flip smooth"
+/// Runs the shape-changing settings of a line in the order they are written.
+fn Builder.change(mut b: Builder, mut a: Args, mut s: Solid, mut smooth: f32) needs { std.tasks.Tasks } fails { Bad } {
+    let keys = CHANGES.split(" ")
+    for k in keys { a.asked.push(k.clone()) }
+    for i in 0..a.items.len() {
+        if a.used[i] { continue }
+        let k = a.items[i].0.clone()
+        if !keys.contains(k) { continue }
+        a.used[i] = true
+        // Words and numbers of the setting, apart.
+        let words: Vec<str> = []
+        let n: Vec<f32> = []
+        if a.items[i].1 is .List { items } { for q in items { if q is .Word { v } { words.push(v.clone()) } else { for x in numbers(q) ?? [] { n.push(x) } } } } else if a.items[i].1 is .Word { v } { words.push(v.clone()) } else { n = numbers(a.items[i].1) ?? [] }
+        let axis: Vec<u32> = []
+        for w in words { if axis_word(w) is .Some(x) { axis.push(x) } }
+        let size = s.bounds().max.sub(s.bounds().min)
+        if n.len() == 0 && k != "mirror" && k != "flip" { fail a.wrong(i, "a number") }
+        if k == "bevel" { s.bevel(n[0], if n.len() > 1 { n[1].to_u32() } else { 1 }, if n.len() > 2 { n[2] } else { 28.0 }) } else if k == "round" { s.bevel(n[0], if n.len() > 1 { n[1].to_u32() } else { 3 }, 28.0) } else if k == "shell" { s.shell(n[0], if words.len() > 0 { side_dir(words[0]) } else { math.Vec3.ZERO }) } else if k == "panel" {
+            if words.len() == 0 || n.len() < 2 { fail fault(a.no, "panel needs a side, a rim width and a depth, such as panel=(front, 0.05, -0.02)") }
+            let m: Option<u32> = .None
+            if words.len() > 1 {
+                let look = Args { no: a.no, shape: "panel", items: [("mat", Value.Word { v: words[1].clone() })], used: [false] }
+                m = .Some(b.look(mut look)?)
+            }
+            s.inset(side_dir(words[0]), 30.0, n[0], n[1], m)
+        } else if k == "taper" {
+            let ax = if axis.len() > 0 { axis[0] } else { 1 }
+            if n.len() == 1 { n = [1.0, n[0]] }
+            if s.faces() < 600 && n.len() > 2 { s.slices(ax, std.num.min((n.len() - 1) * 3, 24).to_u32()) }
+            s.taper(ax, n)
+        } else if k == "twist" {
+            let ax = if axis.len() > 0 { axis[0] } else { 1 }
+            if s.faces() < 600 { s.slices(ax, std.num.min((n[0].abs() / 12.0).to_u64() + 2, 40).to_u32()) }
+            s.twist(ax, n[0])
+        } else if k == "bend" {
+            let ax = if axis.len() > 0 { axis[0] } else { 1 }
+            let to = if axis.len() > 1 { axis[1] } else if ax == 0 { 1 } else { 0 }
+            if ax == to { fail fault(a.no, "bend needs two different axes, such as bend=(y, x, 45)") }
+            if s.faces() < 600 { s.slices(ax, std.num.min((n[0].abs() / 10.0).to_u64() + 3, 40).to_u32()) }
+            s.bend(ax, to, n[0])
+        } else if k == "slices" { s.slices(if axis.len() > 0 { axis[0] } else { 1 }, std.num.min(n[0].to_u64(), 200).to_u32()) } else if k == "noise" { s.roughen(n[0], if n.len() > 1 { n[1] } else { size.length() * 0.2 }, if n.len() > 2 { n[2].to_u32() } else { b.seed }) } else if k == "subdiv" { s.subdivide(std.num.min(n[0].to_u64(), 4).to_u32(), if n.len() > 1 { n[1] } else { 180.0 }) } else if k == "relax" { s.relax(std.num.min(n[0].to_u64(), 100).to_u32()) } else if k == "decimate" { s.decimate(if n[0] <= 1.0 { (s.triangles().to_f32() * n[0]).to_u64() } else { n[0].to_u64() }, size.length()) } else if k == "remesh" { s.remesh(n[0]) } else if k == "array" {
+            if n.len() != 4 { fail fault(a.no, "array needs a count and a step, such as array=(5, 0.2, 0, 0)") }
+            s.array(std.num.min(n[0].to_u64(), 500).to_u32(), math.Transform.from_translation(v3(n[1], n[2], n[3])))
+        } else if k == "mirror" { s.mirror(if axis.len() > 0 { axis[0] } else { 0 }, 0.0) } else if k == "lattice" {
+            if n.len() != 24 { fail fault(a.no, "lattice needs eight (x,y,z) moves, one per corner: x changes fastest, then y, then z") }
+            let m = [v3(n[c * 3], n[c * 3 + 1], n[c * 3 + 2]) for c in 0..8u64]
+            s.lattice(m)
+        } else if k == "flip" { s.flip() } else { smooth = n[0] }
+        if s.faces() > MAX_FACES { fail fault(a.no, "`${k}` makes more than ${MAX_FACES} faces; use a smaller value") }
+    }
+}

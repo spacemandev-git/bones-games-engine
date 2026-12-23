@@ -1,0 +1,490 @@
+namespace model
+
+/// Rounds or chamfers every edge that bends by more than `angle` degrees. `steps` 1 is a flat chamfer.
+/// The width shrinks by itself where faces are too narrow for it.
+pub fn Solid.bevel(mut s: Solid, width: f32, steps: u32, angle: f32) {
+    if width <= 0.0 { return }
+    let l = s.links()
+    let nc = s.idx.len()
+    let norm = [s.normal(f) for f in 0..s.faces()]
+    let limit = deg(angle).cos()
+    let sharp: Vec<bool> = Vec.filled(nc, false)
+    let marks: Vec<u32> = Vec.filled(s.p.len(), 0u32)
+    let any = false
+    for c in 0..nc {
+        let t = l.twin[c]
+        if t != NONE && norm[l.face[c].to_u64()].dot(norm[l.face[t.to_u64()].to_u64()]) < limit {
+            sharp[c] = true
+            any = true
+            marks[s.idx[c].to_u64()] += 1
+        }
+    }
+    if !any { return }
+    let o = Solid { p: s.p.clone(), tint: s.tint.clone() }
+    // Corners around a point fall into fans between sharp edges; each fan slides inwards as one new point.
+    let fan: Vec<u32> = Vec.filled(nc, NONE)
+    for c in 0..nc {
+        let v = s.idx[c].to_u64()
+        if marks[v] < 2 {
+            fan[c] = v.to_u32()
+            continue
+        }
+        if !sharp[c] { continue }
+        let e = c
+        let along: Vec<math.Vec3> = []
+        while true {
+            along.push(s.p[s.idx[l.next[e].to_u64()].to_u64()].sub(s.p[v]))
+            let back = l.prev[e].to_u64()
+            if sharp[back] || l.twin[back] == NONE { break }
+            e = l.twin[back].to_u64()
+            if e == c { break }
+        }
+        let last = s.p[s.idx[l.prev[e].to_u64()].to_u64()].sub(s.p[v])
+        along.push(last)
+        let a = norm[l.face[c].to_u64()].cross(along[0]).normalize_or_zero()
+        let b = last.cross(norm[l.face[e].to_u64()]).normalize_or_zero()
+        let d = a.add(b).scale(width / fmax(1.0 + a.dot(b), 0.25))
+        let k: f32 = 1.0
+        for x in along {
+            let len = x.length()
+            let t = d.dot(x) / fmax(len, 0.0000001)
+            if t > len * 0.47 { k = fmin(k, len * 0.47 / t) }
+        }
+        let q = o.point(s.p[v].add(d.scale(k)))
+        if o.tint.len() > 0 { o.tint.push(s.tint[v]) }
+        let g = c
+        while true {
+            fan[g] = q
+            let back = l.prev[g].to_u64()
+            if g == e { break }
+            g = l.twin[back].to_u64()
+        }
+    }
+    for c in 0..nc { if fan[c] == NONE { fan[c] = s.idx[c] } }
+    for f in 0..s.faces() {
+        for c in s.at[f]..s.at[f + 1] { o.idx.push(fan[c.to_u64()]) }
+        o.at.push(o.idx.len().to_u32())
+        o.mat.push(s.mat[f])
+    }
+    // arc[c]: points across the bevel at the start of sharp corner-edge c, from its own face to the neighbour.
+    let arc: Vec<u32> = Vec.filled(nc, NONE)
+    let n = std.num.max(steps, 1u32)
+    for c in 0..nc {
+        if !sharp[c] || n == 1 { continue }
+        let v = s.idx[c].to_u64()
+        let (a, b) = (fan[c], fan[l.next[l.twin[c].to_u64()].to_u64()])
+        if a == b { continue }
+        arc[c] = o.p.len().to_u32()
+        for k in 1..n {
+            let _ = o.point(corner_arc3(o.p[a.to_u64()], s.p[v], o.p[b.to_u64()], k.to_f32() / n.to_f32()))
+            if o.tint.len() > 0 { o.tint.push(s.tint[v]) }
+        }
+    }
+    for c in 0..nc {
+        let t = l.twin[c]
+        if !sharp[c] || t < c.to_u32() { continue }
+        let tt = t.to_u64()
+        let (a, b, a1, b1) = (fan[c], fan[l.next[tt].to_u64()], fan[l.next[c].to_u64()], fan[tt])
+        let m = s.mat[l.face[c].to_u64()]
+        // The far end's arc is stored from the twin's side, so it runs backwards.
+        for k in 0..n {
+            o.quad(arc_at(a1, b1, arc[tt], n, k, true), arc_at(a, b, arc[c], n, k, false), arc_at(a, b, arc[c], n, k + 1, false), arc_at(a1, b1, arc[tt], n, k + 1, true), m)
+        }
+    }
+    let seen: Vec<bool> = Vec.filled(s.p.len(), false)
+    for c in 0..nc {
+        let v = s.idx[c].to_u64()
+        if marks[v] < 3 || seen[v] || !sharp[c] { continue }
+        seen[v] = true
+        let rim: Vec<u32> = []
+        let e = c
+        while true {
+            // From this fan across the next sharp edge to the following fan.
+            while !sharp[l.prev[e].to_u64()] && l.twin[l.prev[e].to_u64()] != NONE { e = l.twin[l.prev[e].to_u64()].to_u64() }
+            let t = l.twin[l.prev[e].to_u64()]
+            if t == NONE { break }
+            rim.push(fan[e])
+            if n > 1 && arc[t.to_u64()] != NONE { for k in 1..n { rim.push(arc[t.to_u64()] + n - 1 - k) } }
+            e = t.to_u64()
+            if e == c { break }
+        }
+        let m = s.mat[l.face[c].to_u64()]
+        if n == 1 || rim.len() < 4 {
+            o.add(rim, m)
+            continue
+        }
+        let mid = math.Vec3.ZERO
+        for i in rim { mid = mid.add(o.p[i.to_u64()]) }
+        let q = o.point(s.p[v].add(mid.scale(1.0 / rim.len().to_f32()).sub(s.p[v]).scale(0.84)))
+        if o.tint.len() > 0 { o.tint.push(s.tint[v]) }
+        for i in 0..rim.len() { o.tri(rim[i], rim[(i + 1) % rim.len()], q, m) }
+    }
+    o.weld(width * 0.0005)
+    s = move o
+}
+fn arc_at(a: u32, b: u32, inner: u32, n: u32, k: u32, back: bool) -> u32 {
+    if k == 0 { a } else if k == n { b } else if inner == NONE { a } else if back { inner + n - 1 - k } else { inner + k - 1 }
+}
+fn corner_arc3(a: math.Vec3, b: math.Vec3, c: math.Vec3, t: f32) -> math.Vec3 {
+    let w = fmax(a.sub(b).normalize_or_zero().sub(c.sub(b).normalize_or_zero()).length() * 0.5, 0.01)
+    let u = 1.0 - t
+    let d = u * u + 2.0 * u * t * w + t * t
+    a.scale(u * u / d).add(b.scale(2.0 * u * t * w / d)).add(c.scale(t * t / d))
+}
+/// Shrinks every face that looks along `dir` (within `angle` degrees) by `width` and pushes it out by `push`
+/// (negative sinks it): panels, windows, buttons. New inner faces get material `mat` when it is not `NONE`.
+pub fn Solid.inset(mut s: Solid, dir: math.Vec3, angle: f32, width: f32, push: f32, mat: Option<u32>) {
+    let limit = deg(angle).cos()
+    let d = dir.normalize_or_zero()
+    let o = Solid { p: s.p.clone(), tint: s.tint.clone() }
+    for f in 0..s.faces() {
+        let v = s.face(f)
+        let n = s.normal(f)
+        if n.dot(d) < limit {
+            o.add(v, s.mat[f])
+            continue
+        }
+        let inner: Vec<u32> = []
+        for i in 0..v.len() {
+            let (a, b, c) = (s.p[v[(i + v.len() - 1) % v.len()].to_u64()], s.p[v[i].to_u64()], s.p[v[(i + 1) % v.len()].to_u64()])
+            let (x, y) = (n.cross(b.sub(a)).normalize_or_zero(), n.cross(c.sub(b)).normalize_or_zero())
+            inner.push(o.point(b.add(x.add(y).scale(width / fmax(1.0 + x.dot(y), 0.25))).add(n.scale(push))))
+            if s.tint.len() > 0 { o.tint.push(s.tint[v[i].to_u64()]) }
+        }
+        for i in 0..v.len() {
+            let j = (i + 1) % v.len()
+            o.quad(v[i], v[j], inner[j], inner[i], s.mat[f])
+        }
+        o.add(inner, mat ?? s.mat[f])
+    }
+    s = move o
+}
+/// Direction and length that moves all faces around each point by one metre.
+fn Solid.offsets(s: Solid) -> Vec<math.Vec3> {
+    let sum: Vec<math.Vec3> = Vec.filled(s.p.len(), math.Vec3.ZERO)
+    let norm = [s.normal(f) for f in 0..s.faces()]
+    let seen: Vec<Vec<math.Vec3>> = Vec.filled(s.p.len(), [])
+    for f in 0..s.faces() { for c in s.face(f) {
+        let v = c.to_u64()
+        let twice = false
+        for n in seen[v] { if n.dot(norm[f]) > 0.999 { twice = true } }
+        if !twice {
+            seen[v].push(norm[f])
+            sum[v] = sum[v].add(norm[f])
+        }
+    } }
+    for i in 0..s.p.len() {
+        // Least squares for n . u = 1 over the faces, leaning on the mean normal where they leave freedom.
+        let u = sum[i].normalize_or_zero()
+        let e: f32 = 0.001
+        let (x, y, z) = (v3(e, 0.0, 0.0), v3(0.0, e, 0.0), v3(0.0, 0.0, e))
+        for n in seen[i] {
+            x = x.add(n.scale(n.x))
+            y = y.add(n.scale(n.y))
+            z = z.add(n.scale(n.z))
+        }
+        let b = sum[i].add(u.scale(e))
+        let det = x.dot(y.cross(z))
+        let q = y.cross(z).scale(b.x).add(z.cross(x).scale(b.y)).add(x.cross(y).scale(b.z)).scale(1.0 / det)
+        sum[i] = if q.length() > 3.0 { q.normalize_or_zero().scale(3.0) } else { q }
+    }
+    sum
+}
+/// Hollows the solid with walls `thick` metres inwards. Faces looking along `open` are left out; zero keeps it shut.
+pub fn Solid.shell(mut s: Solid, thick: f32, open: math.Vec3) {
+    let n = s.p.len().to_u32()
+    let d = open.normalize_or_zero()
+    let wall = Solid { p: s.p.clone() }
+    for f in 0..s.faces() { if d.length_sq() < 0.5 || s.normal(f).dot(d) <= 0.8 { wall.add(s.face(f), 0) } }
+    let off = wall.offsets()
+    let o = Solid { p: s.p.clone(), tint: s.tint.clone() }
+    for i in 0..s.p.len() {
+        let _ = o.point(s.p[i].sub(off[i].scale(thick)))
+        if s.tint.len() > 0 { o.tint.push(s.tint[i]) }
+    }
+    for f in 0..s.faces() {
+        if d.length_sq() > 0.5 && s.normal(f).dot(d) > 0.8 { continue }
+        let v = s.face(f)
+        let back = [v[v.len() - 1 - i] + n for i in 0..v.len()]
+        o.add(v, s.mat[f])
+        o.add(back, s.mat[f])
+    }
+    let l = o.links()
+    let count = o.idx.len()
+    for c in 0..count {
+        if l.twin[c] != NONE || o.idx[c] >= n { continue }
+        let (a, b) = (o.idx[c], o.idx[l.next[c].to_u64()])
+        o.quad(b, a, a + n, b + n, o.mat[l.face[c].to_u64()])
+    }
+    o.clean()
+    s = move o
+}
+/// Closes every hole with one flat face each.
+pub fn Solid.fill_holes(mut s: Solid) {
+    let l = s.links()
+    let from: Vec<u32> = Vec.filled(s.p.len(), NONE)
+    let rim: Vec<u32> = []
+    for c in 0..s.idx.len() { if l.twin[c] == NONE {
+        from[s.idx[l.next[c].to_u64()].to_u64()] = s.idx[c]
+        rim.push(s.idx[l.next[c].to_u64()])
+    } }
+    for start in rim {
+        let v: Vec<u32> = []
+        let i = start
+        while i != NONE && from[i.to_u64()] != NONE {
+            v.push(i)
+            let e = from[i.to_u64()]
+            from[i.to_u64()] = NONE
+            i = e
+        }
+        if v.len() >= 3 && i == start { s.add(v, s.mat[0]) }
+    }
+}
+/// Reflects across the plane through `at` and joins the copy; points on the plane are shared.
+pub fn Solid.mirror(mut s: Solid, axis: u32, at: f32) {
+    let c = s.clone()
+    c.warp() { p => with_axis(p, axis, 2.0 * at - axis_of(p, axis)) }
+    c.flip()
+    s.append(c)
+    s.weld(0.00001)
+}
+/// `count` copies, each moved by `step` from the one before.
+pub fn Solid.array(mut s: Solid, count: u32, step: math.Transform) {
+    let one = s.clone()
+    let m = math.Transform.IDENTITY
+    for _i in 1..count {
+        m = step.mul(m)
+        let c = one.clone()
+        c.transform(m)
+        s.append(c)
+    }
+}
+
+/// Catmull-Clark subdivision, `levels` times. Edges sharper than `crease` degrees stay sharp; 180 rounds everything.
+pub fn Solid.subdivide(mut s: Solid, levels: u32, crease: f32) {
+    let sharp = Keys.new(1)
+    for level in 0..levels {
+        let l = s.links()
+        let n = s.p.len()
+        if level == 0 {
+            sharp = Keys.new(s.idx.len())
+            let limit = deg(crease).cos()
+            for c in 0..s.idx.len() {
+                let t = l.twin[c]
+                if t == NONE || (crease < 180.0 && s.normal(l.face[c].to_u64()).dot(s.normal(l.face[t.to_u64()].to_u64())) < limit) { sharp.put(edge_key(s.idx[c], s.idx[l.next[c].to_u64()]), 1) }
+            }
+        }
+        let tinted = s.tint.len() > 0
+        let o = Solid { p: Vec.filled(n, math.Vec3.ZERO) }
+        let col: Vec<math.Vec3> = if tinted { s.tint.clone() } else { [] }
+        let face0 = n.to_u32()
+        for f in 0..s.faces() {
+            let _ = o.point(s.centre(f))
+            if tinted {
+                let sum = math.Vec3.ZERO
+                for c in s.face(f) { sum = sum.add(s.tint[c.to_u64()]) }
+                col.push(sum.scale(1.0 / s.face(f).len().to_f32()))
+            }
+        }
+        let edge: Vec<u32> = Vec.filled(s.idx.len(), NONE)
+        let ring: Vec<math.Vec3> = Vec.filled(n, math.Vec3.ZERO)
+        let faces: Vec<math.Vec3> = Vec.filled(n, math.Vec3.ZERO)
+        let deg_f: Vec<f32> = Vec.filled(n, 0.0f32)
+        let deg_e: Vec<f32> = Vec.filled(n, 0.0f32)
+        let hard: Vec<math.Vec3> = Vec.filled(n, math.Vec3.ZERO)
+        let hards: Vec<u32> = Vec.filled(n, 0u32)
+        let kept = Keys.new(s.idx.len() * 2)
+        for c in 0..s.idx.len() {
+            let (a, b) = (s.idx[c], s.idx[l.next[c].to_u64()])
+            let (pa, pb) = (s.p[a.to_u64()], s.p[b.to_u64()])
+            let fp = o.p[(face0 + l.face[c]).to_u64()]
+            faces[a.to_u64()] = faces[a.to_u64()].add(fp)
+            deg_f[a.to_u64()] += 1.0
+            let t = l.twin[c]
+            if t != NONE && edge[t.to_u64()] != NONE {
+                edge[c] = edge[t.to_u64()]
+                continue
+            }
+            let mid = pa.add(pb).scale(0.5)
+            let is_sharp = t == NONE || sharp.find(edge_key(a, b)) == 1
+            let q = if is_sharp { mid } else { mid.scale(0.5).add(fp.add(o.p[(face0 + l.face[t.to_u64()]).to_u64()]).scale(0.25)) }
+            edge[c] = o.point(q)
+            if tinted { col.push(s.tint[a.to_u64()].add(s.tint[b.to_u64()]).scale(0.5)) }
+            for v in [a.to_u64(), b.to_u64()] {
+                ring[v] = ring[v].add(mid)
+                deg_e[v] += 1.0
+                if is_sharp {
+                    hard[v] = hard[v].add(mid)
+                    hards[v] += 1
+                    kept.put(edge_key(v.to_u32(), edge[c]), 1)
+                }
+            }
+        }
+        for v in 0..n {
+            let p = s.p[v]
+            o.p[v] = if deg_f[v] == 0.0 || hards[v] > 2 { p } else if hards[v] == 2 { p.scale(0.5).add(hard[v].scale(0.25)) } else {
+                let k = deg_f[v]
+                faces[v].scale(1.0 / k).add(ring[v].scale(2.0 / deg_e[v])).add(p.scale(k - 3.0)).scale(1.0 / k)
+            }
+        }
+        for f in 0..s.faces() { for c in s.at[f]..s.at[f + 1] {
+            o.quad(s.idx[c.to_u64()], edge[c.to_u64()], face0 + f.to_u32(), edge[l.prev[c.to_u64()].to_u64()], s.mat[f])
+        } }
+        o.tint = move col
+        s = move o
+        sharp = move kept
+    }
+}
+/// Evens the surface out, `rounds` times, without shrinking it (Taubin 1995). Open rims stay in place.
+pub fn Solid.relax(mut s: Solid, rounds: u32) {
+    let l = s.links()
+    let fixed: Vec<bool> = Vec.filled(s.p.len(), false)
+    for c in 0..s.idx.len() { if l.twin[c] == NONE {
+        fixed[s.idx[c].to_u64()] = true
+        fixed[s.idx[l.next[c].to_u64()].to_u64()] = true
+    } }
+    for r in 0..rounds * 2 {
+        let k: f32 = if r % 2 == 0 { 0.5 } else { -0.53 }
+        let sum: Vec<math.Vec3> = Vec.filled(s.p.len(), math.Vec3.ZERO)
+        let n: Vec<f32> = Vec.filled(s.p.len(), 0.0f32)
+        for c in 0..s.idx.len() {
+            let (a, b) = (s.idx[c].to_u64(), s.idx[l.next[c].to_u64()].to_u64())
+            sum[a] = sum[a].add(s.p[b])
+            sum[b] = sum[b].add(s.p[a])
+            n[a] += 1.0
+            n[b] += 1.0
+        }
+        for i in 0..s.p.len() { if n[i] > 0.0 && !fixed[i] { s.p[i] = s.p[i].lerp(sum[i].scale(1.0 / n[i]), k) } }
+    }
+}
+
+/// Cuts every face where it crosses the plane `axis` = `at`, so a bend or taper has something to bend.
+pub fn Solid.slice(mut s: Solid, axis: u32, at: f32) {
+    let eps: f32 = 0.000001
+    let o = Solid { p: s.p.clone(), tint: s.tint.clone() }
+    let made = Keys.new(s.idx.len() + 4)
+    for f in 0..s.faces() {
+        let v = s.face(f)
+        let ups: u64 = 0
+        for i in 0..v.len() {
+            let (a, b) = (axis_of(s.p[v[i].to_u64()], axis) - at, axis_of(s.p[v[(i + 1) % v.len()].to_u64()], axis) - at)
+            if (a > eps) != (b > eps) { ups += 1 }
+        }
+        if ups == 0 {
+            o.add(v, s.mat[f])
+            continue
+        }
+        let parts: Vec<Vec<u32>> = []
+        if ups > 2 {
+            let t = s.cut_face(f)
+            for k in 0..t.len() / 3 { parts.push([v[t[k * 3].to_u64()], v[t[k * 3 + 1].to_u64()], v[t[k * 3 + 2].to_u64()]]) }
+        } else { parts.push(v.to_vec()) }
+        for q in parts {
+            let above: Vec<u32> = []
+            let below: Vec<u32> = []
+            for i in 0..q.len() {
+                let (ia, ib) = (q[i], q[(i + 1) % q.len()])
+                let (a, b) = (axis_of(s.p[ia.to_u64()], axis) - at, axis_of(s.p[ib.to_u64()], axis) - at)
+                if a >= -eps { above.push(ia) }
+                if a <= eps { below.push(ia) }
+                if (a > eps && b < -eps) || (a < -eps && b > eps) {
+                    let key = edge_key(ia, ib)
+                    let c = made.find(key)
+                    if c == NONE {
+                        let (lo, hi, t) = if ia < ib { (ia, ib, a / (a - b)) } else { (ib, ia, b / (b - a)) }
+                        c = o.point(s.p[lo.to_u64()].lerp(s.p[hi.to_u64()], t))
+                        if o.tint.len() > 0 { o.tint.push(s.tint[lo.to_u64()].lerp(s.tint[hi.to_u64()], t)) }
+                        made.put(key, c)
+                    }
+                    above.push(c)
+                    below.push(c)
+                }
+            }
+            if above.len() >= 3 { o.add(above, s.mat[f]) }
+            if below.len() >= 3 { o.add(below, s.mat[f]) }
+        }
+    }
+    o.clean()
+    o.stitch(0.000005)
+    s = move o
+}
+/// Evenly spaced slices along an axis.
+pub fn Solid.slices(mut s: Solid, axis: u32, count: u32) {
+    let b = s.bounds()
+    let (lo, hi) = (axis_of(b.min, axis), axis_of(b.max, axis))
+    for i in 1..count { s.slice(axis, mix(lo, hi, i.to_f32() / count.to_f32())) }
+}
+
+/// Bends along `axis` by `angle` degrees over the whole length, towards `to`. The origin stays in place, or the end
+/// nearest to it.
+pub fn Solid.bend(mut s: Solid, axis: u32, to: u32, angle: f32) {
+    if angle == 0.0 || axis == to { return }
+    let b = s.bounds()
+    let lo = axis_of(b.min, axis)
+    let len = axis_of(b.max, axis) - lo
+    if len <= 0.0 { return }
+    let r = len / deg(angle)
+    let still = fmin(fmax(0.0, lo), lo + len)
+    s.warp() { p =>
+        let (sn, c) = ((axis_of(p, axis) - still) / r).sin_cos()
+        let d = r - axis_of(p, to)
+        with_axis(with_axis(p, axis, still + sn * d), to, r - c * d)
+    }
+}
+/// Turns the far end by `angle` degrees around `axis`.
+pub fn Solid.twist(mut s: Solid, axis: u32, angle: f32) {
+    let b = s.bounds()
+    let (lo, hi) = (axis_of(b.min, axis), axis_of(b.max, axis))
+    let (u, v) = ((axis + 1) % 3, (axis + 2) % 3)
+    if hi <= lo { return }
+    s.warp() { p =>
+        let (sn, c) = deg(angle * (axis_of(p, axis) - lo) / (hi - lo)).sin_cos()
+        let (x, y) = (axis_of(p, u), axis_of(p, v))
+        with_axis(with_axis(p, u, x * c - y * sn), v, x * sn + y * c)
+    }
+}
+/// Scales sections across `axis` by the values, evenly spaced from the low to the high end.
+pub fn Solid.taper(mut s: Solid, axis: u32, sizes: [f32]) {
+    let b = s.bounds()
+    let (lo, hi) = (axis_of(b.min, axis), axis_of(b.max, axis))
+    if hi <= lo { return }
+    s.warp() { p =>
+        let k = sample(sizes, (axis_of(p, axis) - lo) / (hi - lo), 1.0)
+        with_axis(p.scale(k), axis, axis_of(p, axis))
+    }
+}
+/// Drags the solid with the eight corners of its bounding box. `moves` order: x fastest, then y, then z.
+pub fn Solid.lattice(mut s: Solid, moves: [math.Vec3]) requires moves.len() == 8 {
+    let b = s.bounds()
+    let d = b.max.sub(b.min).max(v3(0.000001, 0.000001, 0.000001))
+    s.warp() { p =>
+        let t = p.sub(b.min).div(d)
+        let a = moves[0].lerp(moves[1], t.x).lerp(moves[2].lerp(moves[3], t.x), t.y)
+        let c = moves[4].lerp(moves[5], t.x).lerp(moves[6].lerp(moves[7], t.x), t.y)
+        p.add(a.lerp(c, t.z))
+    }
+}
+fn ubits(x: i32) -> u32 { (x.to_i64() & 0xffffffff).to_u32() }
+@overflow(wrap) fn hash3(x: i32, y: i32, z: i32, seed: u32) -> f32 {
+    let h = (ubits(x) * 0x8da6b343) ^ (ubits(y) * 0xd8163841) ^ (ubits(z) * 0xcb1ab31f) ^ (seed * 0x9e3779b9)
+    h = (h ^ (h >> 15)) * 0x2c1b3c6d
+    h = (h ^ (h >> 12)) * 0x297a2d39
+    h = h ^ (h >> 15)
+    (h >> 8).to_f32() / 8388608.0 - 1.0
+}
+/// Smooth value noise in -1..1 with bumps about one metre apart.
+pub fn noise3(p: math.Vec3, seed: u32) -> f32 {
+    let (fx, fy, fz) = (p.x.floor(), p.y.floor(), p.z.floor())
+    let (x, y, z) = (fx.to_i32(), fy.to_i32(), fz.to_i32())
+    let (u, v, w) = (step(0.0, 1.0, p.x - fx), step(0.0, 1.0, p.y - fy), step(0.0, 1.0, p.z - fz))
+    let a = mix(mix(hash3(x, y, z, seed), hash3(x + 1, y, z, seed), u), mix(hash3(x, y + 1, z, seed), hash3(x + 1, y + 1, z, seed), u), v)
+    let b = mix(mix(hash3(x, y, z + 1, seed), hash3(x + 1, y, z + 1, seed), u), mix(hash3(x, y + 1, z + 1, seed), hash3(x + 1, y + 1, z + 1, seed), u), v)
+    mix(a, b, w)
+}
+/// Three octaves of `noise3`.
+pub fn fractal(p: math.Vec3, seed: u32) -> f32 { (noise3(p, seed) + noise3(p.scale(2.03), seed + 1) * 0.5 + noise3(p.scale(4.1), seed + 2) * 0.25) / 1.75 }
+/// Pushes points along their normals by up to `height` metres, in bumps about `size` metres wide.
+pub fn Solid.roughen(mut s: Solid, height: f32, size: f32, seed: u32) {
+    let off = s.offsets()
+    for i in 0..s.p.len() { s.p[i] = s.p[i].add(off[i].normalize_or_zero().scale(height * fractal(s.p[i].scale(1.0 / fmax(size, 0.0001)), seed))) }
+}

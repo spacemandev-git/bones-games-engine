@@ -1,0 +1,292 @@
+namespace model
+
+/// A flat patch of triangles that face the same way.
+priv struct Chart { tri: Vec<u32> = [], axis: u32 = 0, lo: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 }, size: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 }, turned: bool = false, at: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 } }
+fn onto(axis: u32, p: math.Vec3) -> math.Vec2 { if axis == 0 { v2(p.z, p.y) } else if axis == 1 { v2(p.x, p.z) } else { v2(p.x, p.y) } }
+
+/// Patches of a mesh: neighbours whose normals point along the same axis and side, laid flat along that axis.
+fn charts_of(p: [math.Vec3], tri: [u32]) -> Vec<Chart> {
+    let n = tri.len() / 3
+    let (way, normal): (Vec<u32>, Vec<math.Vec3>) = ([], [])
+    for t in 0..n {
+        let m = p[tri[t * 3 + 1].to_u64()].sub(p[tri[t * 3].to_u64()]).cross(p[tri[t * 3 + 2].to_u64()].sub(p[tri[t * 3].to_u64()])).normalize_or_zero()
+        let a = m.abs()
+        let k: u32 = if a.x >= a.y && a.x >= a.z { 0 } else if a.y >= a.z { 1 } else { 2 }
+        way.push(k * 2 + if axis_of(m, k) < 0.0 { 1 } else { 0 })
+        normal.push(m)
+    }
+    let edge = Keys.new(tri.len())
+    let next: Vec<u32> = Vec.filled(tri.len(), NONE)
+    for c in 0..tri.len() {
+        let q = edge.entry(edge_key(tri[c], tri[c - c % 3 + (c + 1) % 3]), c.to_u32()).to_u64()
+        if q != c && next[q] == NONE {
+            next[c] = (q / 3).to_u32()
+            next[q] = (c / 3).to_u32()
+        }
+    }
+    // Slivers between two patches take the side of their neighbours while they still lean that way.
+    for _pass in 0..6 { for t in 0..n {
+        let (a, b, c) = (next[t * 3], next[t * 3 + 1], next[t * 3 + 2])
+        for (i, j) in [(a, b), (b, c), (c, a)] {
+            if i == NONE || j == NONE || way[i.to_u64()] != way[j.to_u64()] { continue }
+            let w = way[i.to_u64()]
+            if axis_of(normal[t], w / 2) * (if w % 2 == 1 { -1.0 } else { 1.0 }) > 0.5 { way[t] = w }
+        }
+    } }
+    // Union of triangles across shared edges of the same direction.
+    let root: Vec<u32> = [t.to_u32() for t in 0..n]
+    for c in 0..tri.len() {
+        let q = next[c]
+        if q == NONE || way[q.to_u64()] != way[c / 3] { continue }
+        let (a, b) = (find(mut root, (c / 3).to_u32()), find(mut root, q))
+        if a != b { root[std.num.max(a, b).to_u64()] = std.num.min(a, b) }
+    }
+    let number: Vec<u32> = Vec.filled(n, NONE)
+    let o: Vec<Chart> = []
+    for t in 0..n {
+        let r = find(mut root, t.to_u32()).to_u64()
+        if number[r] == NONE {
+            number[r] = o.len().to_u32()
+            o.push(Chart { axis: way[t] / 2 })
+        }
+        o[number[r].to_u64()].tri.push(t.to_u32())
+    }
+    measure(p, tri, mut o, 0)
+    // A coil or a folded sheet covers itself when laid flat: what lands on taken ground moves to a patch of its own.
+    let i: u64 = 0
+    while i < o.len() {
+        let taken: Vec<u8> = Vec.filled(FOLD * FOLD, 0u8)
+        let (keep, rest): (Vec<u32>, Vec<u32>) = ([], [])
+        let fit = FOLD.to_f32() / fmax(fmax(o[i].size.x, o[i].size.y), 0.000001)
+        for t in o[i].tri {
+            let q = [onto(o[i].axis, p[tri[t.to_u64() * 3 + k].to_u64()]).sub(o[i].lo).scale(fit) for k in 0..3u64]
+            if stamp(mut taken, q) { keep.push(t) } else { rest.push(t) }
+        }
+        if rest.len() > 0 && keep.len() > 0 {
+            o.push(Chart { tri: move rest, axis: o[i].axis })
+            o[i].tri = move keep
+            measure(p, tri, mut o, o.len() - 1)
+        }
+        i += 1
+    }
+    measure(p, tri, mut o, 0)
+    o
+}
+const FOLD: u64 = 128
+/// Marks the cells whose middle a triangle covers, unless one of them is taken already.
+fn stamp(mut taken: Vec<u8>, q: [math.Vec2]) -> bool {
+    let area = cross2(q[0], q[1], q[2])
+    if area.abs() < 0.0001 { return true }
+    let (a, b) = (q[0].min(q[1]).min(q[2]), q[0].max(q[1]).max(q[2]))
+    let hit: Vec<u64> = []
+    for y in a.y.to_u64()..std.num.min(b.y.to_u64() + 1, FOLD) { for x in a.x.to_u64()..std.num.min(b.x.to_u64() + 1, FOLD) {
+        let c = v2(x.to_f32() + 0.5, y.to_f32() + 0.5)
+        let (u, v) = (cross2(q[1], q[2], c) / area, cross2(q[2], q[0], c) / area)
+        if u < 0.001 || v < 0.001 || u + v > 0.999 { continue }
+        if taken[y * FOLD + x] != 0 { return false }
+        hit.push(y * FOLD + x)
+    } }
+    for k in hit { taken[k] = 1 }
+    true
+}
+/// Finds the size of every patch from `first` on.
+fn measure(p: [math.Vec3], tri: [u32], mut o: Vec<Chart>, first: u64) {
+    for i in first..o.len() {
+        let (lo, hi) = (math.Vec2.splat(100000000.0), math.Vec2.splat(-100000000.0))
+        for t in o[i].tri { for k in 0..3u64 {
+            let q = onto(o[i].axis, p[tri[t.to_u64() * 3 + k].to_u64()])
+            lo = lo.min(q)
+            hi = hi.max(q)
+        } }
+        let d = hi.sub(lo)
+        o[i].lo = lo
+        o[i].turned = d.y > d.x
+        o[i].size = if d.y > d.x { v2(d.y, d.x) } else { d }
+    }
+}
+fn find(mut root: Vec<u32>, i0: u32) -> u32 {
+    let i = i0
+    while root[i.to_u64()] != i {
+        root[i.to_u64()] = root[root[i.to_u64()].to_u64()]
+        i = root[i.to_u64()]
+    }
+    i
+}
+/// Places charts on shelves of a square of `side` texels at `density` texels per metre. False when they do not fit.
+fn shelve(mut c: Vec<Chart>, order: [u32], side: f32, density: f32, pad: f32) -> bool {
+    let (x, y, tall) = (pad, pad, 0.0f32)
+    for i in order {
+        let s = c[i.to_u64()].size.scale(density)
+        let (w, h) = (s.x + 1.0, s.y + 1.0)
+        if w + pad * 2.0 > side { return false }
+        if x + w + pad > side {
+            x = pad
+            y += tall + pad
+            tall = 0.0
+        }
+        if y + h + pad > side { return false }
+        c[i.to_u64()].at = v2(x + 0.5, y + 0.5)
+        x += w + pad
+        tall = fmax(tall, h)
+    }
+    true
+}
+fn sheet_of(n: u32, srgb: bool, fill: u8) -> geo.Image { geo.Image { w: n, h: n, srgb, pixels: Vec.filled(n.to_u64() * n.to_u64() * 4, fill) } }
+
+/// Texture directions of a triangle in space: where u and v grow.
+fn tangents(a: math.Vec3, b: math.Vec3, c: math.Vec3, ta: math.Vec2, tb: math.Vec2, tc: math.Vec2) -> (math.Vec3, math.Vec3) {
+    let (e1, e2, d1, d2) = (b.sub(a), c.sub(a), tb.sub(ta), tc.sub(ta))
+    let det = d1.x * d2.y - d1.y * d2.x
+    if det.abs() < 0.000000000001 { return (math.Vec3.X, math.Vec3.Y) }
+    (e1.scale(d2.y).sub(e2.scale(d1.y)).scale(1.0 / det).normalize_or_zero(), e2.scale(d1.x).sub(e1.scale(d2.x)).scale(1.0 / det).normalize_or_zero())
+}
+/// Unwraps the solid meshes of a model into one square of `side` texels, no two triangles sharing a spot, and paints
+/// colour, bumps, roughness, metal and glow into it: the solid part of a model becomes one material and, per moving
+/// node, one mesh. See-through and skinned meshes keep their own.
+pub fn atlas(m: geo.Model, side: u32) -> geo.Model {
+    let o = geo.Model { name: m.name.clone(), nodes: m.nodes.clone(), skeletons: m.skeletons.clone(), clips: m.clips.clone(), textures: m.textures.clone(), materials: m.materials.clone() }
+    let solid = [g.joints.len() == 0 && !(m.materials[g.material.to_u64()].alpha is .Blend) for g in m.meshes]
+    // Corners at the same place belong together, whatever their normals.
+    let parts: Vec<Vec<Chart>> = []
+    let all: Vec<Chart> = []
+    for i in 0..m.meshes.len() {
+        let g = m.meshes[i]
+        if !solid[i] {
+            parts.push([])
+            continue
+        }
+        let s = Solid { p: [g.at(k) for k in 0..g.vertex_count()] }
+        let same = Keys.new(s.p.len())
+        let id: Vec<u32> = []
+        for k in 0..s.p.len() {
+            let q = s.p[k]
+            id.push(same.entry((hash64(pair(q.x.to_bits(), q.y.to_bits())) ^ hash64(q.z.to_bits().to_u64() + 77)) & 0x7fffffffffffffff, k.to_u32()))
+        }
+        let tri: Vec<u32> = [id[k.to_u64()] for k in g.idx]
+        let c = charts_of(s.p, tri)
+        for q in c { all.push(q.clone()) }
+        parts.push(move c)
+    }
+    if all.len() == 0 { return m.clone() }
+    let order = [i.to_u32() for i in 0..all.len()]
+    let tall = [c.size.y for c in all]
+    order.sort_by() { (a: u32, b: u32) -> Ordering => if tall[a.to_u64()] != tall[b.to_u64()] { if tall[a.to_u64()] > tall[b.to_u64()] { Ordering.Less } else { Ordering.Greater } } else { a.cmp(b) } }
+    // The largest density that fits, by halving; tiny scraps still get a texel each.
+    let (n, pad) = (side.to_f32(), 2.0f32)
+    let widest: f32 = 0.0
+    for c in all { widest = fmax(widest, c.size.x) }
+    let (lo, hi) = (0.0f32, n / fmax(widest, 0.000001))
+    for _k in 0..18 {
+        let mid = (lo + hi) * 0.5
+        if shelve(mut all, order, n, mid, pad) { lo = mid } else { hi = mid }
+    }
+    let _ = shelve(mut all, order, n, lo, pad)
+    let (color, bump, orm, glow) = (sheet_of(side, true, 0), sheet_of(side, false, 128), sheet_of(side, false, 255), sheet_of(side, true, 0))
+    let done: Vec<u8> = Vec.filled(side.to_u64() * side.to_u64(), 0u8)
+    let brightest: f32 = 0.0
+    for i in 0..m.meshes.len() { if solid[i] {
+        let e = m.materials[m.meshes[i].material.to_u64()].emissive
+        brightest = fmax(brightest, fmax(e.x, fmax(e.y, e.z)))
+    } }
+    let made = o.materials.len().to_u32()
+    let next: u64 = 0
+    for i in 0..m.meshes.len() {
+        let g = m.meshes[i]
+        if !solid[i] {
+            o.meshes.push(g.clone())
+            continue
+        }
+        let look = m.materials[g.material.to_u64()]
+        let t = geo.Mesh { name: g.name.clone(), material: made }
+        for _c in parts[i] {
+            let c = all[next].clone()
+            next += 1
+            let fresh = Keys.new(c.tri.len() * 3)
+            for f in c.tri {
+                let v = [g.idx[f.to_u64() * 3].to_u64(), g.idx[f.to_u64() * 3 + 1].to_u64(), g.idx[f.to_u64() * 3 + 2].to_u64()]
+                let spot: Vec<math.Vec2> = []
+                for k in v {
+                    let q = onto(c.axis, g.at(k)).sub(c.lo).scale(lo)
+                    if c.turned { q = v2(q.y, q.x) }
+                    q = q.add(c.at)
+                    spot.push(q)
+                    let e = fresh.entry(k, t.vertex_count().to_u32())
+                    if e.to_u64() == t.vertex_count() {
+                        let _ = t.add(g.at(k), g.normal_at(k), q.x / n, q.y / n)
+                        for _x in 0..4u32 { t.color.push(1.0) }
+                    }
+                    t.idx.push(e)
+                }
+                let uv = [v2(g.uv[k * 2], g.uv[k * 2 + 1]) for k in v]
+                let (su, sv) = tangents(g.at(v[0]), g.at(v[1]), g.at(v[2]), uv[0], uv[1], uv[2])
+                let (du, dv) = tangents(g.at(v[0]), g.at(v[1]), g.at(v[2]), spot[0], spot[1], spot[2])
+                let area = cross2(spot[0], spot[1], spot[2])
+                let (a, b) = (spot[0].min(spot[1]).min(spot[2]), spot[0].max(spot[1]).max(spot[2]))
+                for y in fmax(a.y - 2.0, 0.0).to_u32()..std.num.min((b.y + 2.0).to_u32() + 1, side) { for x in fmax(a.x - 2.0, 0.0).to_u32()..std.num.min((b.x + 2.0).to_u32() + 1, side) {
+                    let at = v2(x.to_f32() + 0.5, y.to_f32() + 0.5)
+                    let w = [1.0f32, 0.0, 0.0]
+                    if area.abs() > 0.000001 { w = [cross2(spot[1], spot[2], at) / area, cross2(spot[2], spot[0], at) / area, cross2(spot[0], spot[1], at) / area] }
+                    let inside = w[0] >= -0.001 && w[1] >= -0.001 && w[2] >= -0.001
+                    let px = (y * side + x).to_u64()
+                    if done[px] == 2 || (!inside && done[px] == 1) { continue }
+                    // Texels around a patch repeat its edge, so that filtering never reaches the neighbour.
+                    if !inside {
+                        let far: f32 = 2.2
+                        for k in 0..3u64 {
+                            let (i, j) = (spot[k], spot[(k + 1) % 3])
+                            let t = unit(at.sub(i).dot(j.sub(i)) / fmax(j.sub(i).length_sq(), 0.0000001))
+                            let d = i.lerp(j, t).distance(at)
+                            if d < far {
+                                far = d
+                                w = [0.0, 0.0, 0.0]
+                                w[k] = 1.0 - t
+                                w[(k + 1) % 3] = t
+                            }
+                        }
+                        if far > 2.1 { continue }
+                    }
+                    done[px] = if inside { 2 } else { 1 }
+                    let (tu, col) = (math.Vec2.ZERO, math.Vec3.ZERO)
+                    for k in 0..3u64 {
+                        tu = tu.add(uv[k].scale(w[k]))
+                        col = col.add(v3(g.color[v[k] * 4], g.color[v[k] * 4 + 1], g.color[v[k] * 4 + 2]).scale(w[k]))
+                    }
+                    col = col.mul(look.albedo)
+                    let rough = look.rough
+                    let tilt = v3(0.5, 0.5, 1.0)
+                    if look.albedo_tex >= 0 {
+                        let q = texel(m.textures[look.albedo_tex.to_u64()], tu.x, tu.y)
+                        col = col.mul(v3(to_linear(q.x), to_linear(q.y), to_linear(q.z)))
+                    }
+                    if look.orm_tex >= 0 { rough *= texel(m.textures[look.orm_tex.to_u64()], tu.x, tu.y).y }
+                    if look.normal_tex >= 0 {
+                        // The bump leans the same way in space; only its directions in the picture change.
+                        let q = texel(m.textures[look.normal_tex.to_u64()], tu.x, tu.y)
+                        let lean = su.scale(q.x - 0.5).add(sv.scale(q.y - 0.5))
+                        tilt = v3(0.5 + lean.dot(du), 0.5 + lean.dot(dv), q.z)
+                    }
+                    for k in 0..3u32 {
+                        color.pixels[px * 4 + k.to_u64()] = byte(to_srgb(axis_of(col, k)))
+                        bump.pixels[px * 4 + k.to_u64()] = byte(axis_of(tilt, k))
+                        glow.pixels[px * 4 + k.to_u64()] = byte(to_srgb(axis_of(look.emissive, k) / fmax(brightest, 0.0001)))
+                    }
+                    orm.pixels[px * 4 + 1] = byte(rough)
+                    orm.pixels[px * 4 + 2] = byte(look.metal)
+                } }
+            }
+        }
+        o.meshes.push(move t)
+    }
+    let base = o.textures.len().to_i32()
+    let mat = geo.Material { albedo: math.Vec3.ONE, rough: 1.0, metal: 1.0, albedo_tex: base, normal_tex: base + 1, orm_tex: base + 2 }
+    o.textures.push(move color)
+    o.textures.push(move bump)
+    o.textures.push(move orm)
+    if brightest > 0.0 {
+        mat.emissive = math.Vec3.splat(brightest)
+        mat.emissive_tex = base + 3
+        o.textures.push(move glow)
+    }
+    o.materials.push(mat)
+    o
+}

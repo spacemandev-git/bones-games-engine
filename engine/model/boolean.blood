@@ -1,0 +1,222 @@
+namespace model
+
+// Every triangle is cut only by the planes of triangles that really cross it, each piece is judged on its own by
+// asking whether its middle lies inside the other solid, and pieces of one face are joined again afterwards.
+// Coplanar faces are cut along each other's edges and judged by direction, so flush boxes come out clean.
+
+@derive(Copy, Eq) pub enum Op { Union, Cut, Common }
+@derive(Copy, Eq) priv enum Where { Outside, Inside, Same, Opposite }
+
+@derive(Copy) priv struct D3 { x: f64, y: f64, z: f64 }
+fn d3(v: math.Vec3) -> D3 { D3 { x: v.x.to_f64(), y: v.y.to_f64(), z: v.z.to_f64() } }
+fn D3.sub(a: D3, b: D3) -> D3 { D3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+fn D3.dot(a: D3, b: D3) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+fn D3.cross(a: D3, b: D3) -> D3 { D3 { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x } }
+fn D3.lerp(a: D3, b: D3, t: f64) -> D3 { D3 { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, z: a.z + (b.z - a.z) * t } }
+fn D3.unit(a: D3) -> D3 {
+    let l = a.dot(a).sqrt()
+    if l <= 0.0 { a } else { D3 { x: a.x / l, y: a.y / l, z: a.z / l } }
+}
+fn D3.vec(a: D3) -> math.Vec3 { v3(a.x.to_f32(), a.y.to_f32(), a.z.to_f32()) }
+
+/// Triangles overlapping a box.
+fn Bvh.touching(t: Bvh, lo: math.Vec3, hi: math.Vec3, mut out: Vec<u32>) {
+    out.clear()
+    if t.lo.len() == 0 { return }
+    let stack: Vec<u32> = [0]
+    while stack.try_pop() is .Some(k0) {
+        let k = k0.to_u64()
+        let (a, b) = (t.lo[k], t.hi[k])
+        if a.x > hi.x || a.y > hi.y || a.z > hi.z || b.x < lo.x || b.y < lo.y || b.z < lo.z { continue }
+        if t.count[k] == 0 {
+            stack.push(t.first[k])
+            stack.push(t.first[k] + 1)
+            continue
+        }
+        for i in t.first[k].to_u64()..(t.first[k] + t.count[k]).to_u64() {
+            let (p, q, r) = (t.a[i], t.a[i].add(t.e1[i]), t.a[i].add(t.e2[i]))
+            let (c, d) = (p.min(q).min(r), p.max(q).max(r))
+            if c.x <= hi.x && c.y <= hi.y && c.z <= hi.z && d.x >= lo.x && d.y >= lo.y && d.z >= lo.z { out.push(t.id[i]) }
+        }
+    }
+}
+
+/// Triangulated solid that remembers which face each triangle came from.
+priv struct Side { s: Solid, src: Vec<u32>, tree: Bvh }
+fn side_of(s: Solid) -> Side {
+    let o = Solid { p: s.p.clone() }
+    let src: Vec<u32> = []
+    for f in 0..s.faces() {
+        let v = s.face(f)
+        let t = s.cut_face(f)
+        for k in 0..t.len() / 3 {
+            o.tri(v[t[k * 3].to_u64()], v[t[k * 3 + 1].to_u64()], v[t[k * 3 + 2].to_u64()], s.mat[f])
+            src.push(f.to_u32())
+        }
+    }
+    let tree = o.tree()
+    Side { s: move o, src: move src, tree: move tree }
+}
+fn Side.corners(a: Side, t: u64) -> (D3, D3, D3) { (d3(a.s.p[a.s.idx[t * 3].to_u64()]), d3(a.s.p[a.s.idx[t * 3 + 1].to_u64()]), d3(a.s.p[a.s.idx[t * 3 + 2].to_u64()])) }
+
+/// The part of segment p-q inside a convex polygon with normal n, as its length; the segment lies in the polygon's plane.
+fn clipped(poly: [D3], n: D3, p: D3, q: D3, eps: f64) -> f64 {
+    let (lo, hi) = (0.0f64, 1.0f64)
+    for i in 0..poly.len() {
+        let e = poly[(i + 1) % poly.len()].sub(poly[i])
+        let m = n.cross(e).unit()
+        let (a, b) = (m.dot(p.sub(poly[i])) - eps, m.dot(q.sub(poly[i])) - eps)
+        if a <= 0.0 && b <= 0.0 { return 0.0 }
+        if a < 0.0 { lo = lo.max(a / (a - b)) } else if b < 0.0 { hi = hi.min(a / (a - b)) }
+    }
+    let d = q.sub(p)
+    (hi - lo) * d.dot(d).sqrt()
+}
+fn split(poly: [D3], n: D3, o: D3, eps: f64) -> (Vec<D3>, Vec<D3>) {
+    let above: Vec<D3> = []
+    let below: Vec<D3> = []
+    for i in 0..poly.len() {
+        let (p, q) = (poly[i], poly[(i + 1) % poly.len()])
+        let (a, b) = (n.dot(p.sub(o)), n.dot(q.sub(o)))
+        if a >= -eps { above.push(p) }
+        if a <= eps { below.push(p) }
+        if (a > eps && b < -eps) || (a < -eps && b > eps) {
+            let c = p.lerp(q, a / (a - b))
+            above.push(c)
+            below.push(c)
+        }
+    }
+    (move above, move below)
+}
+
+/// Cuts side `a` by `b` and adds the pieces wanted by `keep`; pieces carry their group in `mat`.
+priv fn carve(a: Side, b: Side, eps: f64, mut out: Solid, mut groups: Vec<u32>, second: bool, op: Op, turn: bool) {
+    let near: Vec<u32> = []
+    let small = b.src.len() <= 400
+    let pieces: Vec<(Vec<D3>, bool)> = []
+    // What is known of points on triangles that `b` comes nowhere near: neighbours share the answer.
+    let known: Vec<u32> = Vec.filled(a.s.p.len(), NONE)
+    let t: u64 = 0
+    while t < a.src.len() {
+        let f = a.src[t]
+        let first = pieces.len()
+        while t < a.src.len() && a.src[t] == f {
+            let (p0, p1, p2) = a.corners(t)
+            t += 1
+            let n = p1.sub(p0).cross(p2.sub(p0)).unit()
+            if n.dot(n) < 0.5 { continue }
+            let (v0, v1, v2_) = (p0.vec(), p1.vec(), p2.vec())
+            let pad = math.Vec3.splat((eps * 4.0).to_f32())
+            b.tree.touching(v0.min(v1).min(v2_).sub(pad), v0.max(v1).max(v2_).add(pad), mut near)
+            near.sort()
+            let ids = [a.s.idx[t * 3 - 3], a.s.idx[t * 3 - 2], a.s.idx[t * 3 - 1]]
+            let flush: Vec<(D3, D3, D3, bool)> = []
+            let frags: Vec<Vec<D3>> = [[p0, p1, p2]]
+            for u in near {
+                let (q0, q1, q2) = b.corners(u.to_u64())
+                let m = q1.sub(q0).cross(q2.sub(q0)).unit()
+                if m.dot(m) < 0.5 { continue }
+                let (d0, d1, d2) = (n.dot(q0.sub(p0)), n.dot(q1.sub(p0)), n.dot(q2.sub(p0)))
+                let (c0, c1, c2) = (m.dot(p0.sub(q0)), m.dot(p1.sub(q0)), m.dot(p2.sub(q0)))
+                let level = m.dot(n).abs() > 0.99999
+                let same_plane = level && ((d0.abs() < eps && d1.abs() < eps && d2.abs() < eps) || (c0.abs() < eps && c1.abs() < eps && c2.abs() < eps))
+                let cuts: Vec<(D3, D3, D3)> = []
+                if same_plane {
+                    flush.push((q0, q1, q2, m.dot(n) > 0.0))
+                    for e in [(q0, q1), (q1, q2), (q2, q0)] { cuts.push((e.0, e.1, m.cross(e.1.sub(e.0)).unit())) }
+                } else {
+                    if (d0 > eps && d1 > eps && d2 > eps) || (d0 < -eps && d1 < -eps && d2 < -eps) { continue }
+                    if (c0 > eps && c1 > eps && c2 > eps) || (c0 < -eps && c1 < -eps && c2 < -eps) { continue }
+                    let hits: Vec<D3> = []
+                    for e in [(q0, q1, d0, d1), (q1, q2, d1, d2), (q2, q0, d2, d0)] {
+                        if e.2.abs() <= eps { hits.push(e.0) } else if (e.2 > eps && e.3 < -eps) || (e.2 < -eps && e.3 > eps) { hits.push(e.0.lerp(e.1, e.2 / (e.2 - e.3))) }
+                    }
+                    if hits.len() < 2 { continue }
+                    cuts.push((hits[0], hits[1], m))
+                }
+                for c in cuts {
+                    let next: Vec<Vec<D3>> = []
+                    for g in frags {
+                        if clipped(g, n, c.0, c.1, eps) <= eps * 2.0 {
+                            next.push(g.clone())
+                            continue
+                        }
+                        let (x, y) = split(g, c.2, c.0, eps)
+                        if x.len() >= 3 { next.push(move x) }
+                        if y.len() >= 3 { next.push(move y) }
+                    }
+                    frags = move next
+                }
+            }
+            for g in move frags {
+                let mid = D3 { x: 0.0, y: 0.0, z: 0.0 }
+                let k = 1.0 / g.len().to_f64()
+                for q in g { mid = D3 { x: mid.x + q.x * k, y: mid.y + q.y * k, z: mid.z + q.z * k } }
+                let place: Where = Where.Outside
+                let on = false
+                for q in flush {
+                    let m = q.1.sub(q.0).cross(q.2.sub(q.0))
+                    if m.dot(q.1.sub(q.0).cross(mid.sub(q.0))) >= 0.0 && m.dot(q.2.sub(q.1).cross(mid.sub(q.1))) >= 0.0 && m.dot(q.0.sub(q.2).cross(mid.sub(q.2))) >= 0.0 {
+                        on = true
+                        place = if q.3 { .Same } else { .Opposite }
+                    }
+                }
+                let told = NONE
+                if near.len() == 0 { for i in ids { if known[i.to_u64()] != NONE { told = known[i.to_u64()] } } }
+                if told != NONE { place = if told == 1 { .Inside } else { .Outside } } else if !on {
+                    let c = mid.vec()
+                    if if small && near.len() > 0 { b.tree.winding(c) > 0.5 } else { b.tree.inside(c) } { place = .Inside }
+                }
+                if near.len() == 0 { for i in ids { known[i.to_u64()] = if place is .Inside { 1 } else { 0 } } }
+                let keep = if op is .Union { place is .Outside || (place is .Same && !second) } else if op is .Cut { if second { place is .Inside } else { place is .Outside || (place is .Opposite) } } else { place is .Inside || (place is .Same && !second) }
+                pieces.push((move g, keep))
+            }
+        }
+        let group = groups.len().to_u32()
+        groups.push(a.s.mat[t - 1])
+        for i in first..pieces.len() {
+            if !pieces[i].1 { continue }
+            let c = [out.point(q.vec()) for q in pieces[i].0]
+            if turn { c.reverse() }
+            out.add(c, group)
+        }
+        pieces.truncate(first)
+    }
+}
+
+/// Joins, cuts or intersects two closed solids. Faces of `b` that end up on the result keep their own materials.
+pub fn boolean(a: Solid, b: Solid, op: Op) -> Solid {
+    let r = boolean_once(a, b, op)
+    if r.open_edges() == 0 || a.open_edges() > 0 || b.open_edges() > 0 { return r }
+    // Rounding left a crack: a nudge far below anything visible takes the coincidence away.
+    let size = b.bounds().max.sub(b.bounds().min).length()
+    let best = move r
+    for k in 1..4u32 {
+        let c = b.clone()
+        let t = k.to_f32() * 0.00003
+        c.transform(math.Transform.from_rotation_translation(math.Quat.from_axis_angle(v3(0.48, 0.6, 0.64), t), v3(0.61, 0.53, 0.59).scale(size * t)))
+        let q = boolean_once(a, c, op)
+        if q.open_edges() < best.open_edges() { best = move q }
+        if best.open_edges() == 0 { break }
+    }
+    best
+}
+fn boolean_once(a: Solid, b: Solid, op: Op) -> Solid {
+    let (x, y) = (side_of(a), side_of(b))
+    let (ba, bb) = (a.bounds(), b.bounds())
+    let size = fmax(ba.max.sub(ba.min).length(), bb.max.sub(bb.min).length()).to_f64()
+    let reach = fmax(ba.max.abs().max(ba.min.abs()).length(), bb.max.abs().max(bb.min.abs()).length()).to_f64()
+    let eps = fmax((size * 0.000001).to_f32(), (reach * 0.0000004).to_f32()).to_f64()
+    let o = Solid {}
+    let groups: Vec<u32> = []
+    carve(x, y, eps, mut o, mut groups, false, op, false)
+    carve(y, x, eps, mut o, mut groups, true, op, op is .Cut)
+    o.weld((eps * 6.0).to_f32())
+    // `mat` holds groups until pieces are joined.
+    let id = move o.mat
+    o.mat = [groups[g.to_u64()] for g in id]
+    o.join_groups(id, groups.len().to_u32())
+    o.stitch((eps * 12.0).to_f32())
+    o.close_cracks((eps * 40.0).to_f32())
+    o
+}

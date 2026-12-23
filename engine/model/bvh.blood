@@ -1,0 +1,305 @@
+namespace model
+
+/// Triangles in a tree of boxes, for rays, nearest points and inside tests.
+struct Bvh {
+    /// Boxes of nodes. A leaf holds `count` triangles from `first`; an inner node has children at `first` and `first + 1`.
+    lo: Vec<math.Vec3> = []
+    hi: Vec<math.Vec3> = []
+    first: Vec<u32> = []
+    count: Vec<u32> = []
+    /// Triangle corners in leaf order, and which triangle each came from.
+    a: Vec<math.Vec3> = []
+    e1: Vec<math.Vec3> = []
+    e2: Vec<math.Vec3> = []
+    id: Vec<u32> = []
+}
+fn Bvh.new(p: [math.Vec3], tri: [u32]) -> Bvh {
+    let n = tri.len() / 3
+    let t = Bvh {}
+    if n == 0 { return t }
+    let mid = [p[tri[i * 3].to_u64()].add(p[tri[i * 3 + 1].to_u64()]).add(p[tri[i * 3 + 2].to_u64()]) for i in 0..n]
+    let order = [i.to_u32() for i in 0..n]
+    t.lo.push(math.Vec3.ZERO)
+    t.hi.push(math.Vec3.ZERO)
+    t.first.push(0)
+    t.count.push(n.to_u32())
+    let todo: Vec<u32> = [0]
+    while todo.try_pop() is .Some(k0) {
+        let k = k0.to_u64()
+        let (s, e) = (t.first[k].to_u64(), (t.first[k] + t.count[k]).to_u64())
+        let (lo, hi) = (p[tri[order[s].to_u64() * 3].to_u64()], p[tri[order[s].to_u64() * 3].to_u64()])
+        let (ml, mh) = (mid[order[s].to_u64()], mid[order[s].to_u64()])
+        for i in s..e {
+            let q = order[i].to_u64()
+            for j in 0..3u64 {
+                let v = p[tri[q * 3 + j].to_u64()]
+                lo = lo.min(v)
+                hi = hi.max(v)
+            }
+            ml = ml.min(mid[q])
+            mh = mh.max(mid[q])
+        }
+        t.lo[k] = lo
+        t.hi[k] = hi
+        if e - s <= 4 { continue }
+        let d = mh.sub(ml)
+        let ax: u32 = if d.x >= d.y && d.x >= d.z { 0 } else if d.y >= d.z { 1 } else { 2 }
+        // Sixteen bins and the surface area rule; falls back to the middle of the list.
+        let w = axis_of(d, ax)
+        let cut = s
+        if w > 0.0 {
+            let (bl, bh) = (Vec.filled(16, v3(std.f32.MAX, std.f32.MAX, std.f32.MAX)), Vec.filled(16, v3(-std.f32.MAX, -std.f32.MAX, -std.f32.MAX)))
+            let bn: Vec<f32> = Vec.filled(16, 0.0f32)
+            for i in s..e {
+                let q = order[i].to_u64()
+                let b = fmin((axis_of(mid[q], ax) - axis_of(ml, ax)) / w * 16.0, 15.0).to_u64()
+                bn[b] += 1.0
+                for j in 0..3u64 {
+                    let v = p[tri[q * 3 + j].to_u64()]
+                    bl[b] = bl[b].min(v)
+                    bh[b] = bh[b].max(v)
+                }
+            }
+            let right: Vec<f32> = Vec.filled(16, 0.0f32)
+            let (l, h, c) = (bl[15], bh[15], bn[15])
+            for b in 1..16u64 {
+                let r = 16 - b
+                right[r] = if c > 0.0 { c * half_area(l, h) } else { 0.0 }
+                l = l.min(bl[r - 1])
+                h = h.max(bh[r - 1])
+                c += bn[r - 1]
+            }
+            let (l2, h2, c2) = (bl[0], bh[0], bn[0])
+            let best = std.f32.MAX
+            let at: u64 = 0
+            for b in 1..16u64 {
+                let cost = right[b] + if c2 > 0.0 { c2 * half_area(l2, h2) } else { 0.0 }
+                if c2 > 0.0 && right[b] > 0.0 && cost < best {
+                    best = cost
+                    at = b
+                }
+                l2 = l2.min(bl[b])
+                h2 = h2.max(bh[b])
+                c2 += bn[b]
+            }
+            if at > 0 {
+                let i = s
+                let j = e
+                while i < j {
+                    if fmin((axis_of(mid[order[i].to_u64()], ax) - axis_of(ml, ax)) / w * 16.0, 15.0).to_u64() < at { i += 1 } else {
+                        j -= 1
+                        order.swap(i, j)
+                    }
+                }
+                cut = i
+            }
+        }
+        if cut == s || cut == e { cut = (s + e) / 2 }
+        let child = t.lo.len().to_u32()
+        for q in [(s, cut), (cut, e)] {
+            t.lo.push(math.Vec3.ZERO)
+            t.hi.push(math.Vec3.ZERO)
+            t.first.push(q.0.to_u32())
+            t.count.push((q.1 - q.0).to_u32())
+        }
+        t.first[k] = child
+        t.count[k] = 0
+        todo.push(child)
+        todo.push(child + 1)
+    }
+    for q in order {
+        let a = p[tri[q.to_u64() * 3].to_u64()]
+        t.a.push(a)
+        t.e1.push(p[tri[q.to_u64() * 3 + 1].to_u64()].sub(a))
+        t.e2.push(p[tri[q.to_u64() * 3 + 2].to_u64()].sub(a))
+        t.id.push(q)
+    }
+    t
+}
+fn half_area(lo: math.Vec3, hi: math.Vec3) -> f32 {
+    let d = hi.sub(lo)
+    d.x * d.y + d.y * d.z + d.z * d.x
+}
+/// Tree over the triangles of a solid (which must be triangulated).
+fn Solid.tree(s: Solid) -> Bvh { Bvh.new(s.p, s.idx) }
+
+@inline fn slab(lo: math.Vec3, hi: math.Vec3, o: math.Vec3, inv: math.Vec3, max: f32) -> f32 {
+    let (x0, x1) = ((lo.x - o.x) * inv.x, (hi.x - o.x) * inv.x)
+    let (y0, y1) = ((lo.y - o.y) * inv.y, (hi.y - o.y) * inv.y)
+    let (z0, z1) = ((lo.z - o.z) * inv.z, (hi.z - o.z) * inv.z)
+    let a = fmax(fmax(fmin(x0, x1), fmin(y0, y1)), fmax(fmin(z0, z1), 0.0))
+    let b = fmin(fmin(fmax(x0, x1), fmax(y0, y1)), fmin(fmax(z0, z1), max))
+    if a <= b { a } else { -1.0 }
+}
+fn safe_inv(d: math.Vec3) -> math.Vec3 {
+    v3(1.0 / if d.x.abs() < 0.00000001 { 0.00000001 } else { d.x }, 1.0 / if d.y.abs() < 0.00000001 { 0.00000001 } else { d.y }, 1.0 / if d.z.abs() < 0.00000001 { 0.00000001 } else { d.z })
+}
+/// Nearest hit within `max` metres as (distance, triangle), or (-1, _). With `any` the first hit found will do.
+fn Bvh.ray(t: Bvh, o: math.Vec3, d: math.Vec3, max: f32, any: bool) -> (f32, u32) {
+    let best = (-1.0f32, 0u32)
+    if t.lo.len() == 0 { return best }
+    let far = max
+    let inv = safe_inv(d)
+    let stack: [u32; 64] = [0u32; 64]
+    let sp: u64 = 1
+    while sp > 0 {
+        sp -= 1
+        let k = stack[sp].to_u64()
+        if slab(t.lo[k], t.hi[k], o, inv, far) < 0.0 { continue }
+        let n = t.count[k]
+        if n == 0 {
+            let c = t.first[k]
+            let (l, r) = (c.to_u64(), c.to_u64() + 1)
+            let dl = slab(t.lo[l], t.hi[l], o, inv, far)
+            let dr = slab(t.lo[r], t.hi[r], o, inv, far)
+            let near_left = dl <= dr
+            if near_left {
+                if dr >= 0.0 {
+                    stack[sp] = c + 1
+                    sp += 1
+                }
+                if dl >= 0.0 {
+                    stack[sp] = c
+                    sp += 1
+                }
+            } else {
+                if dl >= 0.0 {
+                    stack[sp] = c
+                    sp += 1
+                }
+                if dr >= 0.0 {
+                    stack[sp] = c + 1
+                    sp += 1
+                }
+            }
+            continue
+        }
+        for i in t.first[k].to_u64()..(t.first[k] + n).to_u64() {
+            let h = d.cross(t.e2[i])
+            let det = t.e1[i].dot(h)
+            if det.abs() < 0.00000000000001 { continue }
+            let f = 1.0 / det
+            let q = o.sub(t.a[i])
+            let u = f * q.dot(h)
+            if u < 0.0 || u > 1.0 { continue }
+            let g = q.cross(t.e1[i])
+            let v = f * d.dot(g)
+            if v < 0.0 || u + v > 1.0 { continue }
+            let w = f * t.e2[i].dot(g)
+            if w > 0.0 && w < far {
+                far = w
+                best = (w, t.id[i])
+                if any { return best }
+            }
+        }
+    }
+    best
+}
+/// Closest point of triangle i to `p` (Ericson, Real-Time Collision Detection, 5.1.5).
+fn Bvh.on_triangle(t: Bvh, i: u64, p: math.Vec3) -> math.Vec3 {
+    let (a, ab, ac) = (t.a[i], t.e1[i], t.e2[i])
+    let ap = p.sub(a)
+    let (d1, d2) = (ab.dot(ap), ac.dot(ap))
+    if d1 <= 0.0 && d2 <= 0.0 { return a }
+    let bp = ap.sub(ab)
+    let (d3, d4) = (ab.dot(bp), ac.dot(bp))
+    if d3 >= 0.0 && d4 <= d3 { return a.add(ab) }
+    let vc = d1 * d4 - d3 * d2
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 { return a.add(ab.scale(d1 / fmax(d1 - d3, 0.0000000000001))) }
+    let cp = ap.sub(ac)
+    let (d5, d6) = (ab.dot(cp), ac.dot(cp))
+    if d6 >= 0.0 && d5 <= d6 { return a.add(ac) }
+    let vb = d5 * d2 - d1 * d6
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 { return a.add(ac.scale(d2 / fmax(d2 - d6, 0.0000000000001))) }
+    let va = d3 * d6 - d5 * d4
+    if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 { return a.add(ab).add(ac.sub(ab).scale((d4 - d3) / fmax(d4 - d3 + d5 - d6, 0.0000000000001))) }
+    let k = 1.0 / fmax(va + vb + vc, 0.00000000000000000001)
+    a.add(ab.scale(vb * k)).add(ac.scale(vc * k))
+}
+/// Closest surface point within `max` metres: (distance, triangle, point); distance is `max` when nothing is that near.
+fn Bvh.nearest(t: Bvh, p: math.Vec3, max: f32) -> (f32, u32, math.Vec3) {
+    let best = max * max
+    let who: u32 = NONE
+    let at = p
+    if t.lo.len() == 0 { return (max, who, at) }
+    let stack: [u32; 64] = [0u32; 64]
+    let sp: u64 = 1
+    while sp > 0 {
+        sp -= 1
+        let k = stack[sp].to_u64()
+        if p.clamp(t.lo[k], t.hi[k]).distance_sq(p) >= best { continue }
+        let n = t.count[k]
+        if n == 0 {
+            let c = t.first[k]
+            let l = c.to_u64()
+            let left = p.clamp(t.lo[l], t.hi[l]).distance_sq(p) <= p.clamp(t.lo[l + 1], t.hi[l + 1]).distance_sq(p)
+            stack[sp] = if left { c + 1 } else { c }
+            stack[sp + 1] = if left { c } else { c + 1 }
+            sp += 2
+            continue
+        }
+        for i in t.first[k].to_u64()..(t.first[k] + n).to_u64() {
+            let q = t.on_triangle(i, p)
+            let d = q.distance_sq(p)
+            if d < best {
+                best = d
+                who = t.id[i]
+                at = q
+            }
+        }
+    }
+    (best.sqrt(), who, at)
+}
+/// How often the surface wraps around `p`: about 1 inside, 0 outside, right even with small holes (Van Oosterom 1983).
+fn Bvh.winding(t: Bvh, p: math.Vec3) -> f32 {
+    let sum: f32 = 0.0
+    for i in 0..t.a.len() {
+        let a = t.a[i].sub(p)
+        let b = a.add(t.e1[i])
+        let c = a.add(t.e2[i])
+        let (la, lb, lc) = (a.length(), b.length(), c.length())
+        let den = la * lb * lc + a.dot(b) * lc + b.dot(c) * la + c.dot(a) * lb
+        sum += std.f32.atan2(a.dot(b.cross(c)), den)
+    }
+    sum * 2.0 / (4.0 * std.f32.PI)
+}
+/// Inside test by a vote of up to three rays; exact enough for closed surfaces and fast on big ones.
+fn Bvh.inside(t: Bvh, p: math.Vec3) -> bool {
+    if t.lo.len() == 0 || p.x < t.lo[0].x || p.y < t.lo[0].y || p.z < t.lo[0].z || p.x > t.hi[0].x || p.y > t.hi[0].y || p.z > t.hi[0].z { return false }
+    let first = t.crossings(p, v3(0.5773, 0.6011, 0.5527))
+    if t.crossings(p, v3(-0.7071, 0.1203, 0.6968)) == first { first } else { t.crossings(p, v3(0.2113, -0.9421, 0.2604)) }
+}
+/// True when the signed crossings of a ray say its start is enclosed.
+fn Bvh.crossings(t: Bvh, o: math.Vec3, d: math.Vec3) -> bool {
+    let inv = safe_inv(d)
+    let stack: [u32; 64] = [0u32; 64]
+    let sp: u64 = 1
+    let sum: i32 = 0
+    while sp > 0 {
+        sp -= 1
+        let k = stack[sp].to_u64()
+        if slab(t.lo[k], t.hi[k], o, inv, std.f32.MAX) < 0.0 { continue }
+        let n = t.count[k]
+        if n == 0 {
+            stack[sp] = t.first[k]
+            stack[sp + 1] = t.first[k] + 1
+            sp += 2
+            continue
+        }
+        for i in t.first[k].to_u64()..(t.first[k] + n).to_u64() {
+            let h = d.cross(t.e2[i])
+            let det = t.e1[i].dot(h)
+            if det == 0.0 { continue }
+            let f = 1.0 / det
+            let q = o.sub(t.a[i])
+            let u = f * q.dot(h)
+            if u < 0.0 || u > 1.0 { continue }
+            let g = q.cross(t.e1[i])
+            let v = f * d.dot(g)
+            if v < 0.0 || u + v > 1.0 || f * t.e2[i].dot(g) <= 0.0 { continue }
+            // Leaving through a front face has the ray along the normal: det is negative there.
+            sum += if det < 0.0 { 1 } else { -1 }
+        }
+    }
+    sum > 0
+}

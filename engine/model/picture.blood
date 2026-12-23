@@ -1,0 +1,420 @@
+namespace model
+
+// Pictures without a GPU: a small ray tracer with studio light, so that an agent can look at a model anywhere,
+// even inside a test, and gets the same picture every time.
+
+/// Where the camera stands and what the picture shows.
+@derive(Copy) pub struct View {
+    /// Degrees around the model: 0 looks at its front (-Z side), 90 at its right side (+X), 180 at its back.
+    pub yaw: f32 = 30.0
+    /// Degrees above the horizon; 90 looks straight down.
+    pub pitch: f32 = 15.0
+    /// 1 fits the whole model, 3 shows a third of it.
+    pub zoom: f32 = 1.0
+    /// Point in the middle of the picture, in halves of the model's size from its middle.
+    pub focus: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub wire: bool = false
+    pub floor: bool = true
+    /// Rays per pixel side: 2 means 4 rays.
+    pub fine: u32 = 2
+}
+/// Named views: front, right, back, left, top, bottom, or a yaw and pitch such as `35 20`.
+pub fn view_named(name: str) -> Option<View> {
+    let w = [p.clone() for p in name.trim().split(" ") if !p.is_empty()]
+    if w.len() == 2 {
+        let y = std.num.parse_f64(w[0]) catch { std.Malformed { .. } => return .None }
+        let p = std.num.parse_f64(w[1]) catch { std.Malformed { .. } => return .None }
+        return .Some(View { yaw: y.to_f32(), pitch: p.to_f32() })
+    }
+    if name == "front" { .Some(View { yaw: 0.0, pitch: 0.0 }) } else if name == "right" { .Some(View { yaw: 90.0, pitch: 0.0 }) } else if name == "back" { .Some(View { yaw: 180.0, pitch: 0.0 }) } else if name == "left" { .Some(View { yaw: 270.0, pitch: 0.0 }) } else if name == "top" { .Some(View { yaw: 0.0, pitch: 89.9 }) } else if name == "bottom" { .Some(View { yaw: 0.0, pitch: -89.9 }) } else { .None }
+}
+
+/// A posed model ready for rays.
+pub struct Scene {
+    tree: Bvh
+    /// Per triangle corner.
+    nrm: Vec<math.Vec3> = []
+    uv: Vec<math.Vec2> = []
+    col: Vec<math.Vec3> = []
+    mat: Vec<u32> = []
+    looks: Vec<geo.Material> = []
+    images: Vec<geo.Image> = []
+    lo: math.Vec3
+    hi: math.Vec3
+    /// All corner positions, for fitting the camera.
+    pos: Vec<math.Vec3> = []
+}
+/// Poses the model at `t` seconds of a clip; an empty clip name gives the rest pose.
+pub fn Scene.new(m: geo.Model, clip: str, t: f32) -> Scene {
+    let world = pose(m, clip, t)
+    let bones = skin_matrices(m, world)
+    let pos: Vec<math.Vec3> = []
+    let nrm: Vec<math.Vec3> = []
+    let uv: Vec<math.Vec2> = []
+    let col: Vec<math.Vec3> = []
+    let mat: Vec<u32> = []
+    let shown: Vec<(u64, math.Mat4)> = []
+    for i in 0..m.nodes.len() { if m.nodes[i].mesh >= 0 { shown.push((m.nodes[i].mesh.to_u64(), world[i])) } }
+    if m.nodes.len() == 0 { for i in 0..m.meshes.len() { shown.push((i, math.Mat4.IDENTITY)) } }
+    for s in shown {
+        let g = m.meshes[s.0]
+        let p: Vec<math.Vec3> = []
+        let n: Vec<math.Vec3> = []
+        for i in 0..g.vertex_count() {
+            if g.joints.len() > 0 && bones.len() > 0 {
+                let (a, b) = (math.Vec3.ZERO, math.Vec3.ZERO)
+                for k in 0..4u64 {
+                    let w = g.weights[i * 4 + k]
+                    if w <= 0.0 { continue }
+                    let q = bones[g.joints[i * 4 + k].to_u64()]
+                    a = a.add(q.transform_point3(g.at(i)).scale(w))
+                    b = b.add(q.transform_vector3(g.normal_at(i)).scale(w))
+                }
+                p.push(a)
+                n.push(b.normalize_or_zero())
+            } else {
+                p.push(s.1.transform_point3(g.at(i)))
+                n.push(s.1.transform_vector3(g.normal_at(i)).normalize_or_zero())
+            }
+        }
+        for c in g.idx {
+            let i = c.to_u64()
+            pos.push(p[i])
+            nrm.push(n[i])
+            uv.push(if g.uv.len() > 0 { v2(g.uv[i * 2], g.uv[i * 2 + 1]) } else { math.Vec2.ZERO })
+            col.push(if g.color.len() > 0 { v3(g.color[i * 4], g.color[i * 4 + 1], g.color[i * 4 + 2]) } else { math.Vec3.ONE })
+        }
+        for _t in 0..g.idx.len() / 3 { mat.push(g.material) }
+    }
+    let ids = [i.to_u32() for i in 0..pos.len()]
+    let (lo, hi) = (math.Vec3.ZERO, math.Vec3.ZERO)
+    if pos.len() > 0 {
+        lo = pos[0]
+        hi = pos[0]
+    }
+    for p in pos {
+        lo = lo.min(p)
+        hi = hi.max(p)
+    }
+    let tree = Bvh.new(pos, ids)
+    Scene { tree: move tree, nrm: move nrm, uv: move uv, col: move col, mat: move mat, looks: if m.materials.len() > 0 { m.materials.clone() } else { [geo.Material {}] }, images: m.textures.clone(), lo, hi, pos: move pos }
+}
+
+@derive(Copy) priv struct Eye { at: math.Vec3, right: math.Vec3, up: math.Vec3, ahead: math.Vec3, half: f32, cx: f32, cy: f32 }
+/// A long lens far enough away that every corner fits.
+fn Scene.eye(s: Scene, v: View, aspect: f32) -> Eye {
+    let (sy, cy) = deg(v.yaw).sin_cos()
+    let (sp, cp) = deg(v.pitch).sin_cos()
+    let back = v3(sy * cp, sp, -(cy * cp))
+    let ahead = back.neg()
+    let right = v3(-cy, 0.0, -sy)
+    let up = right.cross(ahead)
+    let mid = s.lo.add(s.hi).scale(0.5)
+    let size = s.hi.sub(s.lo)
+    let r = fmax(size.length() * 0.5, 0.0001)
+    let at = mid.add(back.scale(r * 5.2))
+    // Bounds on the picture plane, so that the model fills the frame from every side.
+    let (x0, x1, y0, y1) = (std.f32.MAX, -std.f32.MAX, std.f32.MAX, -std.f32.MAX)
+    for p in s.pos {
+        let d = p.sub(at)
+        let z = d.dot(ahead)
+        let (x, y) = (d.dot(right) / z, d.dot(up) / z)
+        x0 = fmin(x0, x)
+        x1 = fmax(x1, x)
+        y0 = fmin(y0, y)
+        y1 = fmax(y1, y)
+    }
+    let half = fmax((x1 - x0) * 0.5 / aspect, (y1 - y0) * 0.5) * 1.13
+    let f = v.focus.mul(size.scale(0.5))
+    if v.zoom <= 1.001 && v.focus.length_sq() == 0.0 { return Eye { at, right, up, ahead, half, cx: (x0 + x1) * 0.5, cy: (y0 + y1) * 0.5 } }
+    let d = mid.add(f).sub(at)
+    let z = d.dot(ahead)
+    Eye { at, right, up, ahead, half: half / v.zoom, cx: d.dot(right) / z, cy: d.dot(up) / z }
+}
+/// Smoothly filtered, repeating texture lookup.
+fn texel(m: geo.Image, u: f32, v: f32) -> math.Vec3 {
+    let (w, h) = (m.w.to_u64(), m.h.to_u64())
+    let (x, y) = ((u - u.floor()) * m.w.to_f32() - 0.5, (v - v.floor()) * m.h.to_f32() - 0.5)
+    let (i, j) = ((x.floor() + m.w.to_f32()).to_u64(), (y.floor() + m.h.to_f32()).to_u64())
+    let (fx, fy) = (x - x.floor(), y - y.floor())
+    let o = math.Vec3.ZERO
+    for q in 0..4u64 {
+        let k = ((j + q / 2) % h * w + (i + q % 2) % w) * 4
+        let t = (if q % 2 == 1 { fx } else { 1.0 - fx }) * if q / 2 == 1 { fy } else { 1.0 - fy }
+        o = o.add(v3(m.pixels[k].to_f32(), m.pixels[k + 1].to_f32(), m.pixels[k + 2].to_f32()).scale(t / 255.0))
+    }
+    o
+}
+/// The studio: a bright ceiling, a dim floor, a large lamp behind the viewer's left shoulder and a strip on the right.
+fn studio(d: math.Vec3, key: math.Vec3, e: Eye, rough: f32) -> math.Vec3 {
+    let base = if d.y > 0.0 { mix(0.42, 0.95, d.y.sqrt()) } else { mix(0.42, 0.2, unit(-d.y * 3.0)) }
+    let w = 0.06 + rough * 0.6
+    let lamp = step(0.84 - w, 0.84 + w * 0.4, d.dot(key)) * 2.6
+    let r = d.dot(e.right.scale(0.86).sub(e.ahead.scale(0.35)).normalize_or_zero())
+    let strip = step(0.9 - w, 0.9 + w * 0.3, r) * step(-0.5, 0.0, d.y) * 1.2
+    v3(base * 0.97 + lamp + strip * 0.92, base + lamp * 0.96 + strip * 0.98, base * 1.06 + lamp * 0.88 + strip * 1.05)
+}
+const FLOOR: math.Vec3 = math.Vec3 { x: 0.42, y: 0.43, z: 0.45 }
+/// Light arriving along a ray, and how much of the pixel the model covers.
+fn Scene.trace(s: Scene, e: Eye, o0: math.Vec3, d: math.Vec3, key: math.Vec3, v: View, px: f32, jitter: u32, depth: u32) -> (math.Vec3, f32) {
+    let light = math.Vec3.ZERO
+    let through: f32 = 1.0
+    let covered: f32 = 0.0
+    let o = o0
+    let far = s.hi.sub(s.lo).length() * 20.0
+    let tiny = far * 0.0000025
+    for _layer in 0..6 {
+        let h = s.tree.ray(o, d, far, false)
+        if h.0 < 0.0 { break }
+        let k = h.1.to_u64() * 3
+        let p = o.add(d.scale(h.0))
+        let (a, b, c) = (s.pos[k], s.pos[k + 1], s.pos[k + 2])
+        let g = b.sub(a).cross(c.sub(a))
+        let gg = fmax(g.length_sq(), 0.00000000000000000001)
+        let w1 = p.sub(a).cross(c.sub(a)).dot(g) / gg
+        let w2 = b.sub(a).cross(p.sub(a)).dot(g) / gg
+        let w0 = 1.0 - w1 - w2
+        let m = s.looks[s.mat[h.1.to_u64()].to_u64()]
+        let n = s.nrm[k].scale(w0).add(s.nrm[k + 1].scale(w1)).add(s.nrm[k + 2].scale(w2)).normalize_or_zero()
+        let flat = g.normalize_or_zero()
+        if n.length_sq() < 0.5 { n = flat }
+        if flat.dot(d) > 0.0 {
+            flat = flat.neg()
+            n = n.neg()
+        }
+        let uv = s.uv[k].scale(w0).add(s.uv[k + 1].scale(w1)).add(s.uv[k + 2].scale(w2))
+        let col = s.col[k].scale(w0).add(s.col[k + 1].scale(w1)).add(s.col[k + 2].scale(w2)).mul(m.albedo)
+        let rough = m.rough
+        if m.albedo_tex >= 0 {
+            let t = texel(s.images[m.albedo_tex.to_u64()], uv.x, uv.y)
+            col = col.mul(v3(to_linear(t.x), to_linear(t.y), to_linear(t.z)))
+        }
+        let metal = m.metal
+        let glow = m.emissive
+        if m.orm_tex >= 0 {
+            let t = texel(s.images[m.orm_tex.to_u64()], uv.x, uv.y)
+            rough *= t.y
+            metal *= t.z
+        }
+        if m.emissive_tex >= 0 {
+            let t = texel(s.images[m.emissive_tex.to_u64()], uv.x, uv.y)
+            glow = glow.mul(v3(to_linear(t.x), to_linear(t.y), to_linear(t.z)))
+        }
+        if m.normal_tex >= 0 {
+            let t = texel(s.images[m.normal_tex.to_u64()], uv.x, uv.y)
+            let (e1, e2) = (b.sub(a), c.sub(a))
+            let (d1, d2) = (s.uv[k + 1].sub(s.uv[k]), s.uv[k + 2].sub(s.uv[k]))
+            let det = d1.x * d2.y - d1.y * d2.x
+            if det.abs() > 0.0000000001 {
+                let tu = e1.scale(d2.y).sub(e2.scale(d1.y)).scale(1.0 / det).normalize_or_zero()
+                let tv = e2.scale(d1.x).sub(e1.scale(d2.x)).scale(1.0 / det).normalize_or_zero()
+                n = n.add(tu.scale((t.x - 0.5) * 1.6)).add(tv.scale((t.y - 0.5) * 1.6)).normalize_or_zero()
+            }
+        }
+        let view = d.neg()
+        let nv = fmax(n.dot(view), 0.02)
+        let f0 = v3(mix(0.04, col.x, metal), mix(0.04, col.y, metal), mix(0.04, col.z, metal))
+        let fr = (1.0 - nv).pow(5.0) * (1.0 - rough * 0.7)
+        let r = d.sub(n.scale(2.0 * d.dot(n)))
+        let mirror = studio(r, key, e, rough)
+        if depth < 1 && (rough < 0.3 || m.clearcoat > 0.4) {
+            // Shiny things show their surroundings.
+            let q = s.trace(e, p.add(flat.scale(tiny * 4.0)), r, key, View { floor: v.floor, fine: v.fine, wire: false }, px, jitter, depth + 1)
+            mirror = mirror.lerp(q.0, q.1 * (1.0 - rough))
+        }
+        let nl = n.dot(key)
+        let lit: f32 = 0.0
+        // Two shadow rays each, on a disc turned per pixel; the rays of one pixel share the disc evenly.
+        if flat.dot(key) > 0.0 && nl > 0.0 {
+            let (e1, all) = (side(key), (v.fine * v.fine * 2).to_f32())
+            for q in 0..2u32 {
+                let i = (jitter & 255).to_f32() * 2.0 + q.to_f32()
+                let (js, jc) = (i * 2.3999632 + (jitter >> 8).to_f32() * 0.0245).sin_cos()
+                let out = 0.075 * ((i + 0.5) / all).sqrt()
+                let lamp = key.add(e1.scale(js * out)).add(key.cross(e1).scale(jc * out)).normalize_or_zero()
+                if s.tree.ray(p.add(flat.scale(tiny * 4.0)), lamp, far, true).0 < 0.0 { lit += 0.5 }
+            }
+        }
+        let sky = n.y * 0.5 + 0.5
+        let amb = v3(mix(0.24, 0.66, sky), mix(0.24, 0.69, sky), mix(0.25, 0.76, sky))
+        let fill = fmax(n.dot(e.right.scale(0.8).add(e.up.scale(0.2)).sub(e.ahead.scale(0.4)).normalize_or_zero()), 0.0) * 0.35
+        let sun = fmax(nl, 0.0) * lit * 2.1 + m.translucency * fmax(-nl, 0.0) * 0.5
+        let kd = (1.0 - metal) * (1.0 - fr * 0.5)
+        let diffuse = v3(col.x * (amb.x + fill + sun), col.y * (amb.y + fill + sun * 0.97), col.z * (amb.z + fill * 1.05 + sun * 0.9)).scale(kd)
+        // Highlight of the key lamp on rough surfaces; shiny ones already mirror it.
+        let hv = key.add(view).normalize_or_zero()
+        let a2 = fmax(rough * rough, 0.01) * fmax(rough * rough, 0.01)
+        let nh = fmax(n.dot(hv), 0.0)
+        let dd = nh * nh * (a2 - 1.0) + 1.0
+        let spec = lit * fmax(nl, 0.0) * fmin(a2 / (3.14159 * dd * dd), 40.0) * 0.55 * step(0.12, 0.4, rough)
+        let dark = 0.35 + 0.65 * lit
+        let shine = v3((f0.x + (1.0 - f0.x) * fr) * (mirror.x * dark + spec), (f0.y + (1.0 - f0.y) * fr) * (mirror.y * dark + spec), (f0.z + (1.0 - f0.z) * fr) * (mirror.z * dark + spec))
+        let c2 = diffuse.add(shine).add(glow).add(col.scale(m.sheen * (1.0 - nv).pow(3.0) * 0.6))
+        if m.clearcoat > 0.0 {
+            let fc = m.clearcoat * (0.04 + 0.96 * (1.0 - nv).pow(5.0))
+            let coat = if rough < 0.3 { mirror } else { studio(r, key, e, 0.05) }
+            c2 = c2.scale(1.0 - fc).add(coat.scale(fc))
+        }
+        let alpha = if m.alpha is .Blend { fmin(m.opacity + fr, 1.0) } else { 1.0 }
+        if v.wire {
+            let dist = h.0 * px * 0.75
+            let (l0, l1, l2) = (c.sub(b).length(), c.sub(a).length(), b.sub(a).length())
+            let area = gg.sqrt()
+            let near = fmin(w0 * area / fmax(l0, 0.0000001), fmin(w1 * area / fmax(l1, 0.0000001), w2 * area / fmax(l2, 0.0000001)))
+            let shade = 0.35 + 0.65 * fmax(n.dot(key), 0.0)
+            c2 = if near < dist { v3(0.02, 0.05, 0.12) } else { v3(0.62, 0.68, 0.76).scale(shade) }
+            alpha = 1.0
+        }
+        light = light.add(c2.scale(through * alpha))
+        covered += through * alpha
+        through *= 1.0 - alpha
+        if through < 0.01 { return (light, covered) }
+        o = p.add(d.scale(tiny * 4.0))
+    }
+    // Backdrop: a floor that fades into a plain wall, with the model's soft shadow.
+    let wall = mix(0.30, 0.17, unit(d.dot(e.up) * 2.0 + 0.5))
+    let c = v3(wall * 0.98, wall, wall * 1.06)
+    if depth > 0 { return (light.add(studio(d, key, e, 0.1).scale(through)), covered) }
+    if v.floor && d.y < -0.02 {
+        let t = (s.lo.y - o0.y) / d.y
+        let p = o0.add(d.scale(t))
+        let mid = s.lo.add(s.hi).scale(0.5)
+        let r = fmax(s.hi.sub(s.lo).length() * 0.5, 0.0001)
+        let fade = 1.0 - step(1.6, 4.5, v3(p.x - mid.x, 0.0, p.z - mid.z).length() / r)
+        if fade > 0.0 {
+            let open: f32 = 0.0
+            let up = p.add(v3(0.0, tiny * 8.0, 0.0))
+            for i in 0..5u32 {
+                let j = (jitter & 255) * 5 + i
+                let (js, jc) = (j.to_f32() * 2.3999632 + (jitter >> 8).to_f32() * 0.0245).sin_cos()
+                let w = ((j.to_f32() + 0.5) / (v.fine * v.fine * 5).to_f32()).sqrt()
+                // Half the rays look for the lamp, half for the open sky.
+                let q = if i < 2 { key.add(side(key).scale(js * w * 0.14)).add(key.cross(side(key)).scale(jc * w * 0.14)).normalize_or_zero() } else { v3(js * w, fmax(1.0 - w * w, 0.02).sqrt(), jc * w) }
+                if s.tree.ray(up, q, if i < 2 { far } else { r * 0.8 }, true).0 < 0.0 { open += if i < 2 { 0.275 } else { 0.15 } }
+            }
+            c = c.lerp(FLOOR.scale(0.12 + 0.88 * open), fade)
+        }
+    }
+    (light.add(c.scale(through)), covered)
+}
+/// Renders one picture. The alpha channel holds how much of each pixel the model covers.
+pub fn Scene.render(s: Scene, v: View, w: u32, h: u32) -> geo.Image needs { std.tasks.Tasks } {
+    let img = geo.Image { w, h, pixels: Vec.filled(w.to_u64() * h.to_u64() * 4, 0u8) }
+    if s.pos.len() == 0 { return img }
+    let aspect = w.to_f32() / h.to_f32()
+    let e = s.eye(v, aspect)
+    let key = e.right.scale(-0.55).add(math.Vec3.Y.scale(0.95)).sub(v3(e.ahead.x, 0.0, e.ahead.z).normalize_or_zero().scale(0.6)).normalize_or_zero()
+    let n = std.num.max(v.fine, 1u32)
+    let px = e.half * 2.0 / h.to_f32()
+    par.chunks(mut img.pixels, w.to_u64() * 4) { y, mut row => for x in 0..w {
+        let sum = math.Vec3.ZERO
+        let cover: f32 = 0.0
+        for k in 0..n * n {
+            let sx = (x.to_f32() + ((k % n).to_f32() + 0.5) / n.to_f32()) / w.to_f32() * 2.0 - 1.0
+            let sy = 1.0 - (y.to_f32() + ((k / n).to_f32() + 0.5) / n.to_f32()) / h.to_f32() * 2.0
+            let d = e.ahead.add(e.right.scale(e.cx + sx * e.half * aspect)).add(e.up.scale(e.cy + sy * e.half)).normalize_or_zero()
+            let q = s.trace(e, e.at, d, key, v, px, ((hash64(pair(x, y.to_u32())) & 0xff).to_u32() << 8) + k, 0)
+            // Tone each ray by itself: bright lamps then have smooth edges.
+            sum = sum.add(v3(tone(q.0.x), tone(q.0.y), tone(q.0.z)))
+            cover += q.1
+        }
+        let z = 1.0 / (n * n).to_f32()
+        let i = x.to_u64() * 4
+        row[i] = byte(to_srgb(sum.x * z))
+        row[i + 1] = byte(to_srgb(sum.y * z))
+        row[i + 2] = byte(to_srgb(sum.z * z))
+        row[i + 3] = byte(cover * z)
+    } }
+    img
+}
+fn tone(x0: f32) -> f32 {
+    let x = fmax(x0, 0.0) * 0.62
+    unit(x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14))
+}
+
+fn paste(mut to: geo.Image, m: geo.Image, x0: u32, y0: u32) {
+    for y in 0..m.h.to_u64() { for x in 0..m.w.to_u64() {
+        let (i, j) = (((y + y0.to_u64()) * to.w.to_u64() + x + x0.to_u64()) * 4, (y * m.w.to_u64() + x) * 4)
+        for k in 0..3u64 { to.pixels[i + k] = m.pixels[j + k] }
+        to.pixels[i + 3] = 255
+    } }
+}
+/// Writes capitals, digits and signs into a picture; `size` is the letter height in pixels. Returns the width used.
+pub fn write_text(mut m: geo.Image, text: str, x0: f32, y0: f32, size: f32, color: math.Vec3) -> f32 {
+    let k = size / 6.0
+    let x = x0
+    for ch in text.chars() {
+        let c0: u32 = ch
+        let c: u32 = if c0 >= 97 && c0 <= 122 { c0 - 32 } else { c0 }
+        let far: f32 = if c == 32 { 2.0 } else { 0.0 }
+        if c != 32 { for line in GLYPHS.lines() {
+            let me = std.text.from_scalar(c)
+            if !line.starts_with(me) { continue }
+            let strokes = parse_path(line[me.len()..line.len()], 4) ?? []
+            for s in strokes { for i in 0..s.pts.len() - 1 {
+                far = fmax(far, fmax(s.pts[i].x, s.pts[i + 1].x))
+                let (a, b) = (v2(x + s.pts[i].x * k, y0 + size - s.pts[i].y * k), v2(x + s.pts[i + 1].x * k, y0 + size - s.pts[i + 1].y * k))
+                let (lo, hi) = (a.min(b), a.max(b))
+                for y in fmax(lo.y - 2.0, 0.0).to_u32()..std.num.min(fmax(hi.y + 3.0, 0.0).to_u32(), m.h) { for px in fmax(lo.x - 2.0, 0.0).to_u32()..std.num.min(fmax(hi.x + 3.0, 0.0).to_u32(), m.w) {
+                    let d = seg_dist2(v2(px.to_f32() + 0.5, y.to_f32() + 0.5), a, b).sqrt()
+                    let t = unit(size * 0.075 + 0.5 - d)
+                    if t <= 0.0 { continue }
+                    let o = (y.to_u64() * m.w.to_u64() + px.to_u64()) * 4
+                    for q in 0..3u32 { m.pixels[o + q.to_u64()] = byte(mix(m.pixels[o + q.to_u64()].to_f32() / 255.0, axis_of(color, q), t)) }
+                } }
+            } }
+            break
+        } }
+        x += (far + 1.7) * k
+    }
+    x - x0
+}
+/// The picture an agent looks at: eight sides, two close-ups, the wireframe, and the first clip half way through (or a
+/// third close-up), four by three cells of `cell` pixels, with names and a line of facts below.
+pub fn turntable(m: geo.Model, cell: u32) -> geo.Image needs { std.tasks.Tasks } {
+    let foot = cell / 10
+    let out = geo.Image { w: cell * 4, h: cell * 3 + foot, pixels: Vec.filled((cell * 4).to_u64() * (cell * 3 + foot).to_u64() * 4, 24u8) }
+    for i in 0..out.pixels.len() / 4 { out.pixels[i * 4 + 3] = 255 }
+    let s = Scene.new(m, "", 0.0)
+    let views: Vec<(str, View)> = [
+        ("front right", View { yaw: 35.0, pitch: 18.0 }),
+        ("front", View { yaw: 0.0, pitch: 4.0 }),
+        ("right", View { yaw: 90.0, pitch: 4.0 }),
+        ("back left", View { yaw: 215.0, pitch: 22.0 }),
+        ("front left", View { yaw: -40.0, pitch: 10.0 }),
+        ("back", View { yaw: 180.0, pitch: 4.0 }),
+        ("left", View { yaw: 270.0, pitch: 4.0 }),
+        ("top", View { yaw: 0.0, pitch: 89.9 }),
+        ("close up", View { yaw: 30.0, pitch: 14.0, zoom: 2.4, focus: v3(0.1, 0.45, -0.1) }),
+        ("close low", View { yaw: -30.0, pitch: 16.0, zoom: 2.4, focus: v3(-0.1, -0.4, -0.1) }),
+        ("wires", View { yaw: 35.0, pitch: 18.0, wire: true }),
+        ("close side", View { yaw: 100.0, pitch: 12.0, zoom: 2.4, focus: v3(0.2, 0.0, 0.3) }),
+    ]
+    for i in 0..views.len() {
+        let name = views[i].0.clone()
+        let pic = if i == 11 && m.clips.len() > 0 {
+            name = "clip ${m.clips[0].name}"
+            Scene.new(m, m.clips[0].name, m.clips[0].duration * 0.6).render(View { yaw: 35.0, pitch: 18.0 }, cell - 2, cell - 2)
+        } else { s.render(views[i].1, cell - 2, cell - 2) }
+        let (x, y) = ((i % 4).to_u32() * cell, (i / 4).to_u32() * cell)
+        paste(mut out, pic, x + 1, y + 1)
+        for d in [1.0f32, 2.0] { let _ = write_text(mut out, name, x.to_f32() + 10.0 + d, y.to_f32() + 10.0 + d, fmax(cell.to_f32() * 0.03, 8.0), v3(0.02, 0.02, 0.03)) }
+        let _ = write_text(mut out, name, x.to_f32() + 10.0, y.to_f32() + 10.0, fmax(cell.to_f32() * 0.03, 8.0), v3(0.85, 0.87, 0.9))
+    }
+    let tris: u64 = 0
+    for g in m.meshes { tris += g.triangle_count() }
+    let d = s.hi.sub(s.lo)
+    let _ = write_text(mut out, "${m.name}  ${round2(d.x)} x ${round2(d.y)} x ${round2(d.z)} m  ${tris} triangles  ${m.materials.len()} materials  ${m.nodes.len()} nodes", 12.0, (cell * 3).to_f32() + foot.to_f32() * 0.28, foot.to_f32() * 0.4, v3(0.8, 0.82, 0.86))
+    out
+}
+/// A number with two digits after the point (three below 0.1).
+fn round2(x: f32) -> str {
+    let k: f32 = if x.abs() < 0.1 { 1000.0 } else { 100.0 }
+    digits((x * k + if x < 0.0 { -0.5 } else { 0.5 }).trunc() / k)
+}
+/// PNG bytes of a picture.
+pub fn png(m: geo.Image) -> Vec<u8> {
+    let c = m.pixels.clone()
+    for i in 0..c.len() / 4 { c[i * 4 + 3] = 255 }
+    image.png_encode(image.Image { w: m.w, h: m.h, pixels: move c }) ?? []
+}
