@@ -11,6 +11,8 @@ const LAST_WORDS: u64 = 5
 /// A player that is a program of its own: a line of JSON to it, a line of text back. Nothing it does can hold the bench up for longer than its patience.
 pub linear struct Outside {
     child: std.sys.IoChild
+    /// Stands in the environment of all it starts.
+    mark: str
     rx: std.bytes.Bytes
     log: str
     /// What it said it used; below 0 while it said nothing.
@@ -25,12 +27,15 @@ pub enum Said {
     /// It is of no more use: why.
     Lost(str)
 }
-fn started(cmd: str, log: str) -> Outside needs { std.sys.Process, std.sys.ProcSys } fails { record.Gone } {
+fn started(cmd: str, log: str) -> Outside needs { std.sys.Process, std.sys.ProcSys, std.sys.Random } fails { record.Gone } {
     let c = std.sys.command("sh")
     c.args = ["-c", cmd.clone()]
-    c.env = .Some(record.clean_env())
+    let mark = "BENCH_PLAYER=${std.enc.hex_str(std.sys.Random.bytes(12) catch { _ => fail record.Gone { why: "this machine gives no random numbers" } })}"
+    let env = record.clean_env()
+    env.push(mark.clone())
+    c.env = .Some(env)
     let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .File { path: log.clone() }, own_group: true, reset_sigpipe: true }) catch { std.sys.IoError { .. } => fail record.Gone { why: "cannot start the player's program" } }
-    Outside { child: move child, rx: std.bytes.Bytes.new(), log: log.clone(), tokens: -1.0, money: -1.0, beside: 0 }
+    Outside { child: move child, mark, rx: std.bytes.Bytes.new(), log: log.clone(), tokens: -1.0, money: -1.0, beside: 0 }
 }
 /// Sends a line; says what is wrong when it does not take it within `patience` seconds.
 fn Outside.tell(mut c: Outside, line: str, patience: f64) -> str needs { std.sys.Clock, std.sys.Fs } {
@@ -108,13 +113,28 @@ fn Outside.over(mut c: Outside, line: str) needs { std.sys.Process, std.sys.Cloc
     let t0 = record.ms()
     while record.ms() - t0 < LAST_WORDS * 1000 { if c.hear(200000000) is .Lost(_) { return } }
 }
-fn Outside.end(move c: Outside) needs { std.sys.Process } {
-    let Outside { child, .. } = move c
+/// Ends it with its group; on Linux also what it left behind in a session of its own.
+fn Outside.end(move c: Outside) needs { std.sys.Process, std.sys.ProcSys, std.sys.Fs } {
+    let Outside { child, mark, .. } = move c
     child.abort()
+    // While one is ended another may begin.
+    for _ in 0..20 {
+        let found = false
+        for e in (std.sys.Fs.list("/proc") ?? []) {
+            let id = std.num.parse_i64(e.name) ?? 0
+            if id <= 1 { continue }
+            let env = std.sys.Fs.read("/proc/${e.name}/environ") catch { std.sys.IoError { .. } => continue }
+            if std.text.from_utf8_lossy(env).contains(mark) {
+                let _ = std.sys.ProcSys.kill(id.to_i32(), 9)
+                found = true
+            }
+        }
+        if !found { return }
+    }
 }
 
 /// Plays `turns` turns with a program that needs no game: what it answered, and at last why it is lost.
-priv fn try_out(cmd: str, turns: u64, patience: f64) -> (Vec<str>, str, f64) needs { std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Fs, std.sys.Env } fails { record.Gone, std.sys.IoError } {
+priv fn try_out(cmd: str, turns: u64, patience: f64) -> (Vec<str>, str, f64) needs { std.sys.Random, std.sys.Process, std.sys.ProcSys, std.sys.Clock, std.sys.Fs, std.sys.Env } fails { record.Gone, std.sys.IoError } {
     let d = std.r#test.TempDir.with_prefix("bench")?
     defer std.r#test.TempDir.close_quiet(move d)
     let c = started(cmd, "${d.path()}/log")?
@@ -149,7 +169,16 @@ test "a hostile program is left with a sentence, and never holds the bench up" {
         let b = try_out("while read a; do printf '\\377\\376\\033[2J\\n'; done", 2, 5.0)?
         assert b.1.is_empty() && b.0.len() == 2
         assert players.read_answer(b.0[0], 0) is .Wrong { said, .. } && !said.contains("\u{1b}")
-        assert record.ms() - t0 < 20000
+        // What it leaves behind goes with it.
+        if std.sys.Fs.exists("/proc/self/environ")? {
+            let d = std.r#test.TempDir.with_prefix("bench")?
+            defer std.r#test.TempDir.close_quiet(move d)
+            let file = "${d.path()}/later"
+            assert try_out("setsid sh -c 'sleep 1.5; echo mine > $file' > /dev/null 2>&1 < /dev/null & read a; echo one", 1, 5.0)?.0.len() == 1
+            record.nap(2500)
+            assert !std.sys.Fs.exists(file)?
+        }
+        assert record.ms() - t0 < 25000
     }
 }
 test "what thinking cost is added up, and nonsense about it is not" {

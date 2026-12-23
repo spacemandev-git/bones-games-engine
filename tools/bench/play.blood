@@ -14,6 +14,8 @@ fn Who.plain(w: Who) -> bool { w is .Still || w is .Ours(_) }
 pub struct Way {
     who: Who
     name: str
+    /// Which version of it, as a hash.
+    program: str = ""
     sees: bench.Sees
     clock: bench.Clock
     /// Seconds an outside player may think about one answer while the world waits.
@@ -35,7 +37,8 @@ fn line_of(t: bench.Task, seed: u64, senses: bool) -> str {
 fn opened(l: record.Launch, t: bench.Task, seed: u64, senses: bool, name: str) -> (record.Game, std.json.Value) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc } fails { record.Gone } {
     let line = line_of(t, seed, senses)
     let mine = l.clone()
-    mine.env.push("BONES_EPISODE=$line")
+    // Its seed comes over the link: a player beside it could read the environment.
+    mine.env.push("BONES_EPISODE=link")
     let g = mine.start(name)?
     let v = try { begun(mut g, line, t)? } catch { record.Gone { why } => {
         record.Game.end(move g)
@@ -147,11 +150,13 @@ pub fn played(l: record.Launch, t: bench.Task, w: Way, m: record.Model, seed: u6
         .Yours(cmd) => yours(mut g, t, w, cmd, m, seed, l, name, mut o, go_on)?
     }
 }
+/// Our own begin at the tick at which outside programs are asked first.
 fn ours(mut r: Round, mut g: record.Game, kind: record.Kind, m: record.Model, seed: u64, mut o: bench.Run, go_on: || -> bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Poll, std.os.Libc } fails { record.Gone } {
     let who = record.Player.new(kind, m, seed, bench.LOOK, W.to_f64(), H.to_f64(), r.state.bounds)
     // Every run is the first for its player: it knows nothing of the others.
     let (nobody, own) = (record.Atlas.new(who.finder.cell), record.Atlas.new(who.finder.cell))
     let hands = record.Hands {}
+    let _ = r.on(mut g, bench.START)?
     while !r.tally.over {
         let tick = r.state.tick
         if tick % 600 == 0 && !go_on() { fail record.Gone { why: "" } }
@@ -239,11 +244,15 @@ fn Guest.kept(q: Guest, mut o: bench.Run) {
     // What was paid between two answers is not known here.
     if o.fault.is_empty() && !q.task.score.any({ x => x.what is .Reward }) { o.claims = q.tally.score(q.task) }
 }
-fn yours(mut g: record.Game, t: bench.Task, w: Way, cmd: str, m: record.Model, seed: u64, l: record.Launch, name: str, mut o: bench.Run, go_on: || -> bool) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Poll, std.os.Libc, std.sys.ProcSys } fails { record.Gone } {
+fn yours(mut g: record.Game, t: bench.Task, w: Way, cmd: str, m: record.Model, seed: u64, l: record.Launch, name: str, mut o: bench.Run, go_on: || -> bool) needs { std.sys.Random, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Poll, std.os.Libc, std.sys.ProcSys } fails { record.Gone } {
     let q = guest(mut g, t, w, m, seed, if w.pictures { "${l.logs}/$name.png" } else { "" })?
     let c = started(cmd, "${l.logs}/yours-$name.log")?
     defer Outside.end(move c)
-    if w.clock == .Paused { paused(mut q, mut g, mut c, mut o, go_on)? } else { live(mut q, mut g, mut c, mut o, go_on)? }
+    // Whoever stops its game in a bad moment has played all the same: what it did until then counts.
+    try { if w.clock == .Paused { paused(mut q, mut g, mut c, mut o, go_on)? } else { live(mut q, mut g, mut c, mut o, go_on)? } } catch { record.Gone { why } => {
+        if why.is_empty() { fail record.Gone { why } }
+        o.fault = why
+    } }
     if o.fault.is_empty() { c.over(q.line(mut g, false)?) }
     q.kept(mut o)
     o.tokens = c.tokens

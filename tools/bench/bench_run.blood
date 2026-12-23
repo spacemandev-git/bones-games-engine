@@ -120,21 +120,23 @@ fn files_of(dir: str, whole: bool, mut l: Vec<str>) needs { std.sys.Fs } {
 fn build_id(game: str) -> str needs { std.sys.Fs } {
     let l: Vec<str> = ["package.lock"]
     for p in parts_of(game) { files_of(p, p.starts_with("games/"), mut l) }
+    hash_of(mut l)
+}
+/// The names and contents of source files, as one number.
+fn hash_of(mut l: Vec<str>) -> str needs { std.sys.Fs } {
     l.sort()
     let all = ""
     for f in l { if !f.ends_with(".md") && !f.ends_with("_tests.blood") { all.push("$f ${std.enc.hex_str(std.crypto.sha256(std.sys.Fs.read(f) ?? []))}\n") } }
     std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(all)))[0..16].clone()
 }
-/// Builds the game out of this folder. With `trust` a program that was built from the very same sources before, and is still what it was, does.
-fn cleaned(game: str, trust: bool) -> Clean needs { std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio } fails { record.Bad, std.sys.IoError } {
+/// Builds the game out of this folder, every time: whoever plays could have put another program in its place.
+fn cleaned(game: str) -> Clean needs { std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio } fails { record.Bad, std.sys.IoError } {
     let build = build_id(game)
-    let (exe, stamp) = ("build/bench-$game", "data/bench/$game/.work/built")
+    let exe = "build/bench-$game"
     std.sys.Fs.make_dir_all("build")?
     std.sys.Fs.make_dir_all("data/bench/$game/.work")?
     let about = std.json.Value.parse(std.sys.Fs.read_text("package.json") ?? "{}") ?? std.json.Value.Null
-    let c = Clean { launch: launch(game, exe)?, build: build.clone(), engine: record.text(about.get_view("version")) }
-    if trust && (std.sys.Fs.read_text(stamp) ?? "") == "$build ${sum(std.sys.Fs.read(exe) ?? [])}" { return c }
-    say("building $game ($build)")
+    let c = Clean { launch: launch(game, exe)?, build: build.clone(), engine: record.text(about.get_view("version")), sum: "" }
     let make = std.sys.command("tools/blood")
     make.args = ["build", "$game.main", "-o", exe.clone(), "--release"]
     let wrong = std.sys.Fs.with_lock("build/record.lock", .Exclusive, || try { std.sys.Process.run(make)?; "" } catch {
@@ -143,7 +145,7 @@ fn cleaned(game: str, trust: bool) -> Clean needs { std.sys.Fs, std.sys.Process,
     })?
     if !wrong.is_empty() { return record.bad(wrong)? }
     if build_id(game) != build { return record.bad("the sources changed while $game was built: start again")? }
-    put(stamp, "$build ${sum(std.sys.Fs.read(exe)?)}")?
+    c.sum = sum(std.sys.Fs.read(exe)?)
     c
 }
 fn launch(game: str, exe: str) -> record.Launch needs { std.sys.Fs, std.sys.ProcSys } fails { std.sys.IoError } {
@@ -191,6 +193,21 @@ fn sum(b: [u8]) -> str { std.enc.hex_str(std.crypto.sha256(b)) }
 
 /// One run to be played.
 struct Todo { way: Way, seed: u64, file: str }
+/// What our own players are made of, as one number: scores of an earlier version are not theirs.
+fn ours_id() -> str needs { std.sys.Fs } {
+    let l: Vec<str> = []
+    for d in ["tools/players", "tools/record"] { files_of(d, false, mut l) }
+    hash_of(mut l)
+}
+/// Which program a command starts: the command, and the files it names. What those load in turn is not seen.
+fn program_id(cmd: str) -> str needs { std.sys.Fs } {
+    let all = cmd.clone()
+    for w in cmd.split(" ") {
+        let f = w.replace("'", "").replace("\"", "")
+        if (try std.sys.Fs.stat(f)).ok() is .Some(i) { if i.len < 1000000000 { all.push("\n$f ${sum(std.sys.Fs.read(f) ?? [])}") } }
+    }
+    sum(std.bytes.of_str(all))[0..16].clone()
+}
 struct Work { todo: Vec<Todo>, next: u64 = 0, scores: Vec<bench.Score> = [], broke: Vec<str> = [], stop: bool = false }
 /// Plays and counts until nothing is left to do.
 fn work(m: std.sync.Mutex<Work>, l: record.Launch, c: Clean, meant: Meant, model: record.Model, own: str, place: u64) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc, std.sys.ProcSys } {
@@ -204,7 +221,7 @@ fn work(m: std.sync.Mutex<Work>, l: record.Launch, c: Clean, meant: Meant, model
         let mine = l.clone()
         if d.way.pictures { mine.env = [e.clone() for e in mine.env if e != "BONES_DRAW=0"] }
         let t = meant.task
-        let o = bench.Run { game: meant.game.clone(), task: t.name.clone(), task_is: is_of(t), build: own.clone(), engine: c.engine.clone(), player: d.way.name.clone(), sees: d.way.sees.name(), clock: d.way.clock.name(), seed: d.seed, senses: !d.way.who.plain() }
+        let o = bench.Run { game: meant.game.clone(), task: t.name.clone(), task_is: is_of(t), build: own.clone(), engine: c.engine.clone(), player: d.way.name.clone(), program: d.way.program.clone(), sees: d.way.sees.name(), clock: d.way.clock.name(), seed: d.seed, senses: !d.way.who.plain() }
         let done = try {
             played(mine, t, d.way, model, d.seed, "game-$place", mut o, || !m.with { mut w => w.stop })?
             let text = o.write()
@@ -217,7 +234,18 @@ fn work(m: std.sync.Mutex<Work>, l: record.Launch, c: Clean, meant: Meant, model
             record.Gone { why } => record.clean(why)
             std.sys.IoError { path, .. } => "cannot write $path: is the disk full?"
         }
-        if !done.is_empty() { m.with { mut w => w.broke.push("${d.way.name}, seed ${d.seed}: $done") } }
+        if !done.is_empty() {
+            let text = o.write()
+            let s = nothing(c, t, o, sum(std.bytes.of_str(text)), done)
+            try {
+                put(d.file, text)?
+                put(score_of(d.file), std.json.encode(s))?
+            } catch { std.sys.IoError { .. } => {} }
+            m.with { mut w =>
+                w.broke.push("${d.way.name}, seed ${d.seed}: $done")
+                if !w.stop { w.scores.push(s.clone()) }
+            }
+        }
         continue
     }
 }
@@ -227,7 +255,7 @@ fn score_of(file: str) -> str { "${file[0..file.len() - 4]}.score" }
 struct Kept { scores: Vec<bench.Score> = [], other: u64 = 0 }
 fn kept(meant: Meant, build: str, seeds: [u64]) -> Kept needs { std.sys.Fs } {
     let dir = "data/bench/${meant.game}/${meant.task.name}"
-    let o = Kept {}
+    let (o, ours) = (Kept {}, ours_id())
     let l: Vec<str> = [e.name.clone() for e in (std.sys.Fs.list(dir) ?? []) if e.name.ends_with(".score")]
     l.sort()
     for n in l {
@@ -235,15 +263,29 @@ fn kept(meant: Meant, build: str, seeds: [u64]) -> Kept needs { std.sys.Fs } {
             o.other += 1
             continue
         } }
+        if known_players().contains(s.player) && s.program != ours {
+            o.other += 1
+            continue
+        }
         if !seeds.any({ x => x == s.seed }) { continue }
         let run = std.sys.Fs.read("$dir/${n[0..n.len() - 6]}.run") ?? []
-        if s.bench != bench.VERSION || s.build != build || s.task_is != is_of(meant.task) || s.values.len() != meant.task.score.len() || s.run != sum(run) { o.other += 1 } else { o.scores.push(s) }
+        if s.bench != bench.VERSION || s.build != build || s.task_is != is_of(meant.task) || s.values.len() != meant.task.score.len() || !s.sound() || s.run != sum(run) { o.other += 1 } else { o.scores.push(s) }
     }
     o
 }
-fn show(meant: Meant, c: (str, str), a: record.Args, k: Kept) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+fn names_of(l: [bench.Score]) -> Vec<str> {
+    let o: Vec<str> = []
+    for s in l { if !o.contains(s.player) { o.push(s.player.clone()) } }
+    o
+}
+/// `read` are the players whose scores come out of files.
+fn show(meant: Meant, c: (str, str), a: record.Args, k: Kept, read: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     let b = bench.table(meant.task, meant.game, c.0, c.1, k.scores)
-    if k.other > 0 { b.notes.push("${k.other} scores of another build, task or bench are left out: play them again") }
+    if k.other > 0 { b.notes.push("${k.other} scores of another build, task, bench or version of our players are left out: play them again") }
+    if !read.is_empty() {
+        let dir = "data/bench/${meant.game}/${meant.task.name}"
+        b.notes.push("${std.text.join(read.to_vec(), ", ")}: as written in the files of $dir, not checked now; tools/bones bench score $dir plays them again")
+    }
     out(b.text())
     if a.get("json") is .Some(f) { put(f, "${b.json()}\n")? }
 }
@@ -276,9 +318,13 @@ fn run(a: record.Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock,
             ways.push(Way { who: .Role(x), name: k, sees, clock: t.clock, about: about(m.game) })
         }
     }
-    // Runs of another program lie beside ours, not in their place.
-    if a.get("exe").is_some() { for y in mut ways { y.name.push("-copy") } }
-    let c = cleaned(m.game, true)?
+    let id = ours_id()
+    for y in mut ways {
+        y.program = if y.who is .Yours(cmd) { program_id(cmd) } else { id.clone() }
+        // Runs of another program lie beside ours, not in their place.
+        if a.get("exe").is_some() { y.name.push("-copy") }
+    }
+    let c = cleaned(m.game)?
     suits(c, t)?
     let l = c.launch.clone()
     let own = c.build.clone()
@@ -322,9 +368,9 @@ fn run(a: record.Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock,
         let told = record.ms()
         // On a terminal the table fills while the runs come in.
         let (live, lines, drawn) = (std.sys.Stdio.is_tty(1) && many > 0, 0u64, many + 1)
-        while (q.with { mut w => !w.stop && w.scores.len() + w.broke.len() < many }) {
+        while (q.with { mut w => !w.stop && w.scores.len() < many }) {
             if live {
-                let (l, n) = q.with { mut w => (w.scores.clone(), w.scores.len() + w.broke.len()) }
+                let (l, n) = q.with { mut w => (w.scores.clone(), w.scores.len()) }
                 if n != drawn {
                     drawn = n
                     for s in rest { l.push(s.clone()) }
@@ -337,7 +383,7 @@ fn run(a: record.Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock,
             }
             if !live && record.ms() - told > 15000 {
                 told = record.ms()
-                say("${q.with { mut w => w.scores.len() + w.broke.len() }} of $many runs, ${(told - t0) / 1000} s")
+                say("${q.with { mut w => w.scores.len() }} of $many runs, ${(told - t0) / 1000} s")
             }
         }
         for x in move tasks { std.tasks.Task.join_ok(move x) }
@@ -350,7 +396,10 @@ fn run(a: record.Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock,
         return 1
     }
     for b in w.broke { say("bench: $b") }
-    show(mm, (c.build.clone(), c.engine.clone()), a, kept(mm, c.build, t.seeds))?
+    // What was counted now comes out of memory: files could have been changed since, by the player too.
+    let all = Kept { scores: rest.clone(), other: old.other }
+    for s in w.scores { all.scores.push(s.clone()) }
+    show(mm, (c.build.clone(), c.engine.clone()), a, all, names_of(rest))?
     let lost = w.scores.any({ s => s.notes.any({ n => n.starts_with("the player was lost") }) })
     if !w.broke.is_empty() || lost { 1 } else { 0 }
 }
@@ -416,6 +465,11 @@ fn score(a: record.Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Cloc
     files.sort()
     if files.is_empty() { return record.bad("which runs? tools/bones bench score FILE.run, or a folder that holds some")? }
     let wrong = false
+    let seeds = Option<Vec<u64>>.None
+    if a.get("seeds") is .Some(q) { match bench.read_seeds(q) {
+        .Ok(l) => seeds = .Some(l)
+        .Err(why) => return record.bad("--seeds: $why")?
+    } }
     let due: Vec<Due> = []
     let groups: Vec<(Meant, Clean, Kept)> = []
     // Games that did not build: once is enough.
@@ -431,6 +485,7 @@ fn score(a: record.Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Cloc
             }
             // Name and task come from this folder: what the run brings along is not asked.
             let m = meant([o.game.clone(), o.task.clone()])?
+            if seeds is .Some(l) { m.task.seeds = l.clone() }
             let (i, k) = (groups.len(), groups.len())
             for j in 0..groups.len() { if groups[j].0.game == o.game {
                 k = j
@@ -439,14 +494,14 @@ fn score(a: record.Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Cloc
             if i == groups.len() {
                 let c = if k < groups.len() { groups[k].1.clone() } else {
                     if broken.contains(o.game) { fail record.Bad { why: "${o.game} does not build, see above" } }
-                    cleaned(o.game, false) catch { record.Bad { why } => {
+                    cleaned(o.game) catch { record.Bad { why } => {
                         broken.push(o.game.clone())
                         fail record.Bad { why }
                     }, _ => ? }
                 }
                 groups.push((m, c, Kept {}))
             }
-            if a.get("seeds").is_none() && !groups[i].0.task.seeds.contains(o.seed) { fail record.Bad { why: "seed ${o.seed} is none of the task's (${bench.seeds_text(groups[i].0.task.seeds)}): name the seeds that count with --seeds" } }
+            if !groups[i].0.task.seeds.contains(o.seed) { fail record.Bad { why: "seed ${o.seed} is none of those that count (${bench.seeds_text(groups[i].0.task.seeds)}): name the seeds that count with --seeds" } }
             due.push(Due { file: f.clone(), run: o, sum: sum(b), group: i })
             ""
         } catch {
@@ -480,7 +535,7 @@ fn score(a: record.Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Cloc
             say("$file: not counted: ${d.2}")
         }
     }
-    for g in groups { if !g.2.scores.is_empty() { show(g.0, (g.1.build.clone(), g.1.engine.clone()), a, g.2)? } }
+    for g in groups { if !g.2.scores.is_empty() { show(g.0, (g.1.build.clone(), g.1.engine.clone()), a, g.2, [])? } }
     if wrong { 1 } else { 0 }
 }
 fn table(a: record.Args) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { record.Bad, std.sys.IoError } {
@@ -492,7 +547,7 @@ fn table(a: record.Args) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { recor
     let build = build_id(m.game)
     let k = kept(m, build, m.task.seeds)
     if k.scores.is_empty() { return record.bad("nothing has been counted for ${m.task.name} with this build${if k.other > 0 { ", but ${k.other} with others" } else { "" }}: tools/bones bench run ${m.game} ${m.task.name}")? }
-    show(m, (build, k.scores[0].engine.clone()), a, k)?
+    show(m, (build, k.scores[0].engine.clone()), a, k, names_of(k.scores))?
     0
 }
 fn check(a: record.Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc, std.sys.Stdio, std.sys.ProcSys } fails { record.Bad, record.Gone, std.sys.IoError } {
@@ -502,7 +557,7 @@ fn check(a: record.Args) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Cloc
     if a.words.len() == 2 && is_game(a.words[1]) { for n in tasks_of(a.words[1]) { l.push(meant([a.words[1].clone(), n.clone()])?) } }
     if l.is_empty() { l.push(meant(a.words[1..])?) }
     if a.get("text").is_none() {
-        let c = cleaned(l[0].game, true)?
+        let c = cleaned(l[0].game)?
         for m in l { try {
             suits(c, m.task)?
             idle(c, m)?

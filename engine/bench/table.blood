@@ -10,6 +10,8 @@ namespace bench
     build: str
     engine: str
     player: str
+    /// Which program played, as the run says: the hash of its command and files.
+    program: str = ""
     sees: str
     /// The clock it was played with.
     clock: str = ""
@@ -33,6 +35,8 @@ namespace bench
     /// SHA-256 of the run it belongs to.
     run: str = ""
 }
+/// Whether its numbers are any: a score may come out of a file that somebody else wrote.
+pub fn Score.sound(s: Score) -> bool { [s.thought, s.longest, s.tokens, s.money].all({ x => x.abs() < 1.0e15 }) && s.values.all({ x => x.abs() < 1.0e15 }) && s.notes.len() < 100 && s.player.len() <= 40 && plain_name(s.player) && s.program.len() <= 64 && s.sees.len() < 20 && s.clock.len() < 20 }
 /// What the player knew, and its clock where that is not the task's.
 fn Score.told(s: Score, t: Task) -> str { if s.clock.is_empty() || s.clock == t.clock.name() { s.sees.clone() } else { "${s.sees}, ${s.clock}" } }
 @derive(Copy) pub struct Stat { n: u64 = 0, mean: f64 = 0.0, spread: f64 = 0.0, least: f64 = 0.0, most: f64 = 0.0 }
@@ -55,24 +59,35 @@ fn of_runs(l: [Score], what: |Score| -> f64 from {}) -> Stat {
     for s in l { v.push(what(s)) }
     stat_of(v)
 }
-/// Whether the difference of two averages may be chance: it is smaller than what one pair of equal players in a hundred shows, by Student's t. Several measures
-/// are looked at in turn, so a looser rule would call one of two equal players better in every sixth table. Out of one or two runs nothing follows.
-pub fn tie(a: Stat, b: Stat) -> bool {
+/// How far a value of Student's t with `df` degrees of freedom goes by chance in `p` of all cases, to either side. By the usual series; from 4 degrees on within some per cent.
+fn student(p: f64, df: f64) -> f64 {
+    let x = std.f64.sqrt(-2.0 * std.f64.ln(p / 2.0))
+    let z = x - (2.515517 + 0.802853 * x + 0.010328 * x * x) / (1.0 + 1.432788 * x + 0.189269 * x * x + 0.001308 * x * x * x)
+    let (z3, z5) = (z * z * z, z * z * z * z * z)
+    z + (z3 + z) / (4.0 * df) + (5.0 * z5 + 16.0 * z3 + 3.0 * z) / (96.0 * df * df) + (3.0 * z5 * z * z + 19.0 * z5 + 17.0 * z3 - 15.0 * z) / (384.0 * df * df * df)
+}
+/// Whether the difference of two averages may be chance (Welch's test). `tries` is how many differences the whole table looks at: among them all, equal players shall
+/// show one in fewer than one table of twenty. Under five runs nothing is proven.
+pub fn tie(a: Stat, b: Stat, tries: u64) -> bool {
     let d = (a.mean - b.mean).abs()
-    if d <= 1.0e-9 || a.n < 3 || b.n < 3 { return true }
-    d < (2.58 + 6.0 / (a.n + b.n - 2).to_f64()) * std.f64.sqrt(a.doubt() + b.doubt())
+    if d <= 1.0e-9 || a.n < FEW || b.n < FEW { return true }
+    let (x, y) = (a.doubt(), b.doubt())
+    if x + y <= 0.0 { return false }
+    let df = (x + y) * (x + y) / (x * x / (a.n - 1).to_f64() + y * y / (b.n - 1).to_f64())
+    d < student(0.05 / std.num.max(tries, 1).to_f64(), df) * std.f64.sqrt(x + y)
 }
 /// The variance of the average.
 fn Stat.doubt(s: Stat) -> f64 { s.spread * s.spread / std.num.max(s.n, 1).to_f64() }
 /// The player that does nothing. What it gets, nobody has earned.
 pub const STILL: str = "still"
-pub struct Row { player: str, sees: str, place: u64 = 0, tie: bool = false, by: str = "", with: str = "", stats: Vec<Stat> = [], runs: u64 = 0, thought: f64 = -1.0, tokens: f64 = -1.0, money: f64 = -1.0, notes: Vec<str> = [], seeds: Vec<u64> = [] }
+/// `place` is 0 for who has none, `by` the measure that puts it behind `than`, in `worse` of the seeds.
+pub struct Row { player: str, sees: str, program: str = "", place: u64 = 0, tie: bool = false, by: str = "", than: str = "", worse: u64 = 0, with: str = "", stats: Vec<Stat> = [], runs: Vec<Score> = [], thought: f64 = -1.0, tokens: f64 = -1.0, money: f64 = -1.0, marked: bool = false, seeds: Vec<u64> = [] }
 pub struct Table { task: Task, game: str, build: str, engine: str, rows: Vec<Row> = [], notes: Vec<str> = [] }
 
 /// Whether `a` stands before `b`: by the first measure in which they are no tie; without one, 0.
-fn ahead(t: Task, a: Row, b: Row) -> i64 {
+fn ahead(t: Task, a: Row, b: Row, tries: u64) -> i64 {
     for i in 0..t.score.len() {
-        if tie(a.stats[i], b.stats[i]) { continue }
+        if tie(a.stats[i], b.stats[i], tries) { continue }
         return if a.stats[i].mean > b.stats[i].mean != t.score[i].low() { i.to_i64() + 1 } else { -(i.to_i64() + 1) }
     }
     0
@@ -85,60 +100,112 @@ fn better(t: Task, a: Row, b: Row) -> bool {
     }
     a.player < b.player
 }
-/// Puts the scores of one task and one build into a table: the best first, and nobody above another whose lead may be chance.
+/// What a remark is about: its words before the first number, name or quotation.
+fn kind_of(n: str) -> str {
+    let o = ""
+    for c in n.chars() {
+        if c >= 48 && c < 58 || c == 58 || c == 34 { break }
+        o.push(std.text.from_scalar(c))
+    }
+    o
+}
+/// Puts the scores of one task and one build into a table: the best first, and nobody above another whose lead may be chance. Places go to those alone who have played all
+/// seeds of the task, and one run counts for each seed.
 pub fn table(t: Task, game: str, build: str, engine: str, scores: [Score]) -> Table {
     let o = Table { task: t.clone(), game: game.clone(), build: build.clone(), engine: engine.clone() }
     let rows: Vec<Row> = []
-    for s in scores { if !rows.any({ r => r.player == s.player && r.sees == s.told(t) }) { rows.push(Row { player: s.player.clone(), sees: s.told(t) }) } }
+    let twice: Vec<str> = []
+    for s in scores {
+        let at = rows.len()
+        for i in 0..rows.len() { if rows[i].player == s.player && rows[i].sees == s.told(t) && rows[i].program == s.program { at = i } }
+        if at == rows.len() { rows.push(Row { player: s.player.clone(), sees: s.told(t), program: s.program.clone() }) }
+        if rows[at].seeds.contains(s.seed) {
+            twice.push("${s.player} has more than one run for seed ${s.seed}, and the first counts: whoever may try again and again gets better without playing better")
+            rows[at].marked = true
+        } else {
+            rows[at].seeds.push(s.seed)
+            rows[at].runs.push(s.clone())
+        }
+    }
+    // Two versions of a program are two players.
+    let versions: Vec<str> = []
+    let names: Vec<(str, str, str)> = [(r.player.clone(), r.sees.clone(), r.program.clone()) for r in rows]
     for r in mut rows {
-        let l: Vec<Score> = [s.clone() for s in scores if s.player == r.player && s.told(t) == r.sees]
-        r.runs = l.len()
-        r.seeds = [s.seed for s in l]
+        if names.any({ n => n.0 == r.player && n.1 == r.sees && n.2 != r.program }) {
+            if !versions.contains(r.player) { versions.push(r.player.clone()) }
+            r.player.push("#${if r.program.is_empty() { "?" } else { r.program[0..r.program.floor_char_boundary(std.num.min(r.program.len(), 4))].clone() }}")
+        }
         r.seeds.sort()
+        r.runs.sort_by_key({ s => s.seed })
+        let l = r.runs.clone()
         for i in 0..t.score.len() { r.stats.push(of_runs(l, |s| s.values[i])) }
         if l.any({ s => s.thought > 0.0 }) { r.thought = of_runs(l, |s| s.thought).mean }
         // Only when every run told it: an average over some would be a guess.
         if l.all({ s => s.tokens >= 0.0 }) { r.tokens = of_runs(l, |s| s.tokens).mean }
         if l.all({ s => s.money >= 0.0 }) { r.money = of_runs(l, |s| s.money).mean }
-        for s in l { for n in s.notes { r.notes.push("${r.player}, seed ${s.seed}: $n") } }
+        // What is wrong with single runs comes first, one line for each kind.
+        let kinds: Vec<(str, str, Vec<u64>)> = []
+        for s in l { for n in s.notes {
+            r.marked = true
+            let (k, known) = (kind_of(n), false)
+            for q in mut kinds { if q.0 == k {
+                known = true
+                if !q.2.contains(s.seed) { q.2.push(s.seed) }
+            } }
+            if !known { kinds.push((k, n.clone(), [s.seed])) }
+        } }
+        for q in kinds { o.notes.push("${r.player}, seed${if q.2.len() > 1 { "s" } else { "" }} ${seeds_text(q.2)}: ${q.1}${if q.2.len() > 1 { " (seed ${q.2[0]})" } else { "" }}") }
     }
+    twice.sort()
+    twice.dedup()
+    for n in twice { o.notes.push(n.clone()) }
+    for v in versions { o.notes.push("$v played with more than one program, which are different players: each has a row, with the first signs of its number behind the name") }
+
+    let (whole, part): (Vec<Row>, Vec<Row>) = ([], [])
+    for r in rows { if t.seeds.len() >= FEW && t.seeds.all({ x => r.seeds.contains(x) }) { whole.push(r.clone()) } else { part.push(r.clone()) } }
+    let tries = t.score.len() * whole.len() * std.num.max(whole.len(), 1) / 2
     let place: u64 = 1
-    while !rows.is_empty() {
+    while !whole.is_empty() {
         // Best of the rest: nobody left is clearly ahead of it, or, going in circles, the best average.
         let at: u64 = 0
         let found = false
-        for i in 0..rows.len() {
+        for i in 0..whole.len() {
             let free = true
-            for j in 0..rows.len() { if ahead(t, rows[j], rows[i]) > 0 { free = false } }
-            if free && (!found || better(t, rows[i], rows[at])) || !found && !free && better(t, rows[i], rows[at]) { at = i }
+            for j in 0..whole.len() { if ahead(t, whole[j], whole[i], tries) > 0 { free = false } }
+            if free && (!found || better(t, whole[i], whole[at])) || !found && !free && better(t, whole[i], whole[at]) { at = i }
             found = found || free
         }
-        let r = rows.remove(at) ?? Row { player: "", sees: "" }
+        let r = whole.remove(at) ?? Row { player: "", sees: "" }
         if o.rows.is_empty() { r.place = 1 } else {
             // Against the first of the place above: a chain of ties would let anybody share a place with anybody.
             let k: u64 = 0
             while o.rows[k].place != place { k += 1 }
-            let by = ahead(t, o.rows[k], r)
+            let by = ahead(t, o.rows[k], r, tries)
             if by <= 0 {
                 r.tie = true
-                r.with = o.rows[k].player.clone()
+                r.with = o.rows[k].name(t)
             } else {
                 place = o.rows.len() + 1
-                r.by = t.score[(by - 1).to_u64()].name()
+                let m = (by - 1).to_u64()
+                r.by = t.score[m].name()
+                r.than = o.rows[k].name(t)
+                for i in 0..r.runs.len() { if (o.rows[k].runs[i].values[m] < r.runs[i].values[m]) == t.score[m].low() && o.rows[k].runs[i].values[m] != r.runs[i].values[m] { r.worse += 1 } }
             }
             r.place = place
             if r.tie { o.rows[k].tie = true }
         }
         o.rows.push(r)
     }
-    let few: Vec<str> = ["${r.player} ${r.runs}" for r in o.rows if r.runs < FEW]
-    if !few.is_empty() { o.notes.push("fewer than $FEW runs: ${std.text.join(few, ", ")}; an average over so few means little") }
-    for r in o.rows { if r.seeds != o.rows[0].seeds { o.notes.push("${r.player} played seeds ${seeds_text(r.seeds)}, ${o.rows[0].player} ${seeds_text(o.rows[0].seeds)}: not the same test") } }
-    for r in o.rows {
-        let missing: Vec<u64> = [x for x in t.seeds if !r.seeds.contains(x)]
-        if !missing.is_empty() && missing.len() < t.seeds.len() { o.notes.push("${r.player} has no run for seeds ${seeds_text(missing)} of the task") }
-        let twice: Vec<u64> = [r.seeds[i] for i in 1..r.seeds.len() if r.seeds[i] == r.seeds[i - 1]]
-        if !twice.is_empty() { o.notes.push("${r.player} has more than one run for seed ${twice[0]}: whoever may try again and again gets better without playing better") }
+    while !part.is_empty() {
+        let at: u64 = 0
+        for i in 1..part.len() { if better(t, part[i], part[at]) { at = i } }
+        o.rows.push(part.remove(at) ?? Row { player: "", sees: "" })
+    }
+    if t.seeds.len() < FEW { o.notes.push("fewer than $FEW seeds: no places, for so few runs prove nothing") } else {
+        for r in o.rows { if r.place == 0 {
+            let missing: Vec<u64> = [x for x in t.seeds if !r.seeds.contains(x)]
+            o.notes.push("${r.player} has not played seeds ${seeds_text(missing)}, so it has no place")
+        } }
     }
     for r in o.rows { if r.player == STILL { for i in 0..t.score.len() {
         let best = r.stats[i].mean
@@ -154,8 +221,14 @@ pub fn table(t: Task, game: str, build: str, engine: str, scores: [Score]) -> Ta
         for s in scores { if !seeds.contains(s.seed) { seeds.push(s.seed) } }
         if seeds.len() > 1 && scores.all({ s => s.begins == one }) { o.notes.push("every seed begins alike: the game asks for no seed and no variant, so a player that does the same each time gets the same score each time") }
     }
-    for r in o.rows { for n in r.notes { o.notes.push(n.clone()) } }
     o
+}
+/// Its name for others to point at, with what it knew where that is not the task's.
+fn Row.name(r: Row, t: Task) -> str { if r.sees == t.sees.name() || r.player == STILL { r.player.clone() } else { "${r.player} (${r.sees})" } }
+/// What stands behind its row.
+fn Row.how(r: Row, t: Task) -> str {
+    if r.place == 0 { return if t.seeds.len() < FEW { "too few seeds" } else { "not all seeds" } }
+    if !r.by.is_empty() { "behind ${r.than} by ${r.by}, in ${r.worse} of ${r.runs.len()} seeds" } else if !r.with.is_empty() { "tie with ${r.with}" } else { "" }
 }
 /// Two digits after the point, none for large numbers.
 fn digits(x: f64) -> str {
@@ -177,17 +250,8 @@ fn wide(t: str) -> u64 {
 pub fn Table.text(b: Table) -> str {
     let t = b.task
     let o = "${b.game}, task ${t.name}: ${t.say}\n${short(t.limit.to_f64() / TICKS.to_f64())} s, clock ${t.clock.name()}, build ${b.build}, bench $VERSION, Bones ${b.engine}\n\n${b.rows_text()}"
-    o.push("\nAverage ±spread of single runs (best, worst). A lead that may be chance is a tie; more seeds decide it.\n")
-    // The same remark for many seeds would bury the others.
-    let n: u64 = 0
-    for x in b.notes {
-        if n == 12 {
-            o.push("... and ${b.notes.len() - n} more remarks, all in the JSON\n")
-            break
-        }
-        o.push("$x\n")
-        n += 1
-    }
+    o.push("\nAverage ±spread of single runs (best, worst). A lead that may be chance is a tie; more seeds decide it.${if b.rows.any({ r => r.marked }) { " !: see the remarks." } else { "" }}\n")
+    for x in b.notes { o.push("$x\n") }
     o
 }
 /// Its rows alone, one line each, and the line above them.
@@ -205,12 +269,12 @@ pub fn Table.rows_text(b: Table) -> str {
     head.push("")
     let cells: Vec<Vec<str>> = [head]
     for r in b.rows {
-        let l: Vec<str> = ["${r.place}", r.player.clone(), r.sees.clone(), "${r.runs}"]
+        let l: Vec<str> = [if r.place == 0 { "-" } else { "${r.place}" }, "${r.player}${if r.marked { " !" } else { "" }}", r.sees.clone(), "${r.runs.len()}"]
         for i in 0..r.stats.len() { l.push(r.stats[i].text(t.score[i].low())) }
         if thought { l.push(if r.thought >= 0.0 { "${digits(r.thought)} s" } else { "-" }) }
         if tokens { l.push(if r.tokens >= 0.0 { digits(r.tokens) } else { "not told" }) }
         if money { l.push(if r.money >= 0.0 { digits(r.money) } else { "not told" }) }
-        l.push(if !r.by.is_empty() { "behind by ${r.by}" } else if !r.with.is_empty() { "tie with ${r.with}" } else { "" })
+        l.push(r.how(t))
         cells.push(l)
     }
     let width: Vec<u64> = Vec.filled(cells[0].len(), 0u64)
@@ -227,7 +291,7 @@ pub fn Table.rows_text(b: Table) -> str {
     o
 }
 @derive(std.Json) struct JsonStat { measure: str, better: str, mean: f64, spread: f64, best: f64, worst: f64 }
-@derive(std.Json) struct JsonRow { place: u64, tie: bool, player: str, sees: str, runs: u64, seeds: Vec<u64>, measures: Vec<JsonStat>, thinking_seconds: Option<f64>, tokens: Option<f64>, money: Option<f64> }
+@derive(std.Json) struct JsonRow { place: Option<u64>, tie: bool, player: str, program: str, remarks: bool, how: str, sees: str, runs: u64, seeds: Vec<u64>, measures: Vec<JsonStat>, thinking_seconds: Option<f64>, tokens: Option<f64>, money: Option<f64> }
 @derive(std.Json) struct JsonTable { game: str, task: str, task_file: str, build: str, bench: u64, engine: str, clock: str, rows: Vec<JsonRow>, notes: Vec<str> }
 fn told(x: f64) -> Option<f64> { if x >= 0.0 { .Some(x) } else { .None } }
 /// The same for programs.
@@ -239,7 +303,7 @@ pub fn Table.json(b: Table) -> str {
             let (s, low) = (r.stats[i], b.task.score[i].low())
             l.push(JsonStat { measure: b.task.score[i].name(), better: if low { "less" } else { "more" }, mean: s.mean, spread: s.spread, best: if low { s.least } else { s.most }, worst: if low { s.most } else { s.least } })
         }
-        rows.push(JsonRow { place: r.place, tie: r.tie, player: r.player.clone(), sees: r.sees.clone(), runs: r.runs, seeds: r.seeds.clone(), measures: l, thinking_seconds: told(r.thought), tokens: told(r.tokens), money: told(r.money) })
+        rows.push(JsonRow { place: if r.place == 0 { .None } else { .Some(r.place) }, tie: r.tie, player: r.player.clone(), program: r.program.clone(), remarks: r.marked, how: r.how(b.task), sees: r.sees.clone(), runs: r.runs.len(), seeds: r.seeds.clone(), measures: l, thinking_seconds: told(r.thought), tokens: told(r.tokens), money: told(r.money) })
     }
     std.json.encode(JsonTable { game: b.game.clone(), task: b.task.name.clone(), task_file: b.task.write(), build: b.build.clone(), bench: VERSION, engine: b.engine.clone(), clock: b.task.clock.name(), rows, notes: b.notes.clone() })
 }
