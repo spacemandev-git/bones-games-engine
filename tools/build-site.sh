@@ -30,7 +30,7 @@ mkdir -p "$out"; cp -R site/. engine/rhi/web/isolate.js "$out/"; rm -rf "$out/ad
 a=${SITE_ADDRESS:-$(cat site/address.txt)}; a=${a%/}
 case $a in http://*|https://*) ;; *) echo "not an address: $a" >&2; exit 1;; esac
 for f in index.html sitemap.xml; do sed -e "s|@ADDRESS@|$a|g" "site/$f" > "$out/$f"; done
-node tools/site-pictures.mjs --check
+node tools/site-pictures.mjs --check; node tools/site-shelf.mjs --check; cp tools/agent/search.mjs "$out/shelf/search.js"
 rm -rf "$out/film" "$out/img/small/from.json"
 node tools/site-cards.mjs "$out"
 sed "s|href=\"index.html\"|href=\"$a/\"|" site/404.html > "$out/404.html"

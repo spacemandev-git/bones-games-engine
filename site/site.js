@@ -39,6 +39,51 @@ all('[data-video]').forEach(a => a.addEventListener('click', e => {
   }))
 }
 
+// Films with their own buttons: nothing is loaded before the press. Without this script the link opens the film.
+all('[data-reel]').forEach(a => a.addEventListener('click', e => {
+  if (e.metaKey || e.ctrlKey || e.shiftKey) return
+  e.preventDefault(); all('.reel video').forEach(v => v.pause())
+  const v = document.createElement('video'); v.controls = v.playsInline = true; v.poster = $('img', a.parentElement).currentSrc; v.setAttribute('aria-label', a.dataset.reel); v.src = a.href; a.parentElement.replaceChildren(v); v.focus({ preventScroll: true }); v.play().catch(() => {})
+}))
+
+// The shelf: the search of tools/bones assets, over the whole library. It is fetched when the reader comes near.
+{
+  const box = $('.find'), field = $('input', box), tiles = $('.tiles', box), found = $('.found', box), more = $('.more', box), one = $('.one', box); let find, shelf, hits = [], playing
+  const hush = () => { playing?.pause(); playing = undefined }
+  const pick = (e, b) => {
+    const again = b.getAttribute('aria-pressed') === 'true' && playing && !playing.paused; hush(); all('[aria-pressed=true]', tiles).forEach(x => x.setAttribute('aria-pressed', false)); if (again) return
+    b.setAttribute('aria-pressed', true); one.hidden = false; $('b', one).textContent = e.name.replaceAll('_', ' '); $('span', one).textContent = `${e.about}. ${e.fact}.`; $('code', one).textContent = `tools/bones assets use ${e.name} my_game`
+    if (e.kind === 'sounds') { playing = new Audio(`shelf/sounds/${e.name}.m4a`); playing.play().catch(() => {}) }
+  }
+  const tile = e => {
+    const li = document.createElement('li'), b = document.createElement('button'), i = document.createElement('i'), t = document.createElement('span'); b.type = 'button'; b.setAttribute('aria-pressed', false); t.textContent = e.name.replaceAll('_', ' '); i.setAttribute('aria-hidden', true)
+    if (e.kind === 'sounds') i.textContent = '\u25B6\uFE0E'
+    else { i.style.backgroundImage = `url(shelf/${e.kind}.webp)`; i.style.backgroundPosition = `${e.at % shelf.wide / (shelf.wide - 1) * 100}% ${e.rows > 1 ? Math.floor(e.at / shelf.wide) / (e.rows - 1) * 100 : 0}%` }
+    b.append(i, t); b.addEventListener('click', () => pick(e, b)); li.append(b); return li
+  }
+  const some = () => getComputedStyle(tiles).gridTemplateColumns.split(' ').length * 2
+  const show = whole => {
+    const n = whole ? hits.length : Math.min(hits.length, some()); tiles.replaceChildren(...hits.slice(0, n).map(tile)); more.hidden = n === hits.length; more.textContent = `Show all ${hits.length}`
+  }
+  const search = () => {
+    hush(); one.hidden = true; const t = field.value.trim(); hits = t ? find(shelf.entries, t).map(h => h.entry) : shelf.entries
+    found.textContent = hits.length ? `${hits.length} ${hits.length === 1 ? 'thing' : 'things'} found` : 'Nothing on the shelf fits. An agent would now make it.'; show(false)
+  }
+  let wait; field.addEventListener('input', () => { clearTimeout(wait); wait = setTimeout(() => find && search(), 150) })
+  $('form', box).addEventListener('submit', e => { e.preventDefault(); if (find) search() })
+  all('.tries button', box).forEach(b => b.addEventListener('click', () => { field.value = b.textContent; if (find) search() }))
+  more.addEventListener('click', () => { const at = tiles.children.length; show(true); $('button', tiles.children[at])?.focus({ preventScroll: true }) })
+  const near = new IntersectionObserver(async ([x]) => {
+    if (!x.isIntersecting) return
+    near.disconnect()
+    try {
+      const [m, r] = await Promise.all([import('./shelf/search.js'), fetch('shelf/index.json').then(r => r.json())]); shelf = r; const n = {}
+      for (const e of r.entries) { e.at = n[e.kind] ??= 0; n[e.kind]++ } for (const e of r.entries) e.rows = Math.ceil(n[e.kind] / r.wide)
+      find = m.find; box.hidden = false; search()
+    } catch { box.hidden = true }
+  }, { rootMargin: '900px 0px' }); near.observe($('#things'))
+}
+
 // Native against browser.
 // The range input is there for keys. Fingers and mice move the line from anywhere on the picture; a finger that moves up or down scrolls.
 {

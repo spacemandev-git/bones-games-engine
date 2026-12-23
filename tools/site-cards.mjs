@@ -67,6 +67,13 @@ fill('<!-- @PLAY@ -->', cards.length ? `<section class="play cut" id="play">
 </section>` : '')
   if (id) fill('This page loads nothing from other sites and', 'This page loads nothing from other sites, but for the trailer when you press Play, and')
 }
+// What the page counts, it counts here. Every package has its vertebra.
+{
+  const packages = readdirSync('engine').filter(d => existsSync(`engine/${d}/package.blood`)), bones = [...html.matchAll(/<li data-img[^>]*>.*?<h4><a [^>]*>(\w+)<\/a>/g)].map(m => m[1]), odd = [...packages.filter(p => !bones.includes(p)), ...bones.filter(b => !packages.includes(b))]
+  if (odd.length) throw Error(`site/index.html: the spine and engine/ do not agree about ${odd.join(', ')}`)
+  const { entries } = JSON.parse(readFileSync('library/index.json', 'utf8')), n = k => entries.filter(e => e.kind === k).length
+  for (const [mark, v] of [['PACKAGES', packages.length], ['THINGS', entries.length], ['MODELS', n('models')], ['MATERIALS', n('materials')], ['EFFECTS', n('effects')], ['SOUNDS', n('sounds')]]) html = html.replaceAll(`@${mark}@`, v)
+}
 fill('@VERSION@', JSON.parse(readFileSync('package.json', 'utf8')).version)
 html = html.replace(/(<button[^>]* data-live="([^"]+)")/g, (all, tag, id) => {
   const d = demos.find(d => d.id === id); if (!d) throw Error(`the page has a button for ${id}, which has no build`)
