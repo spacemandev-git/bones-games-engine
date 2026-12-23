@@ -53,7 +53,7 @@ and, when something is wrong, the note `interface`: clipped, overlapping, too sm
 
 ## Limits
 - One player and one screen in the kit's own input and camera.
-- Pools are flat rippled water; waves that carry boats are `engine/water`. Land comes from the small `terrain` block; `engine/terrain` is not a block.
+- Pools are flat rippled water that mirrors sky, sun and lamps; waves that carry boats are `engine/water`. Land comes from the small `terrain` block; `engine/terrain` is not a block.
 - A `material` covers solids and the ground, not models or houses; weather in its words is painted in, so it does not change in play.
 - Rigged models of a scene stand at rest; clips inside model files are not played. Move things with `script`.
 - A house has no footprint on the map of `bones scene check`; check around houses with `scene view`.
