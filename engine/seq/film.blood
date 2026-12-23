@@ -57,22 +57,33 @@ pub fn contact_sheet(tiles: [image.Image], labels: [str], columns: u32) -> image
 
 fn tag(mut b: Vec<u8>, s: str) { b.push_str(s) }
 /// A Motion-JPEG AVI from finished JPEG pictures. Plays in common players without any converter.
-pub fn avi(frames: [Vec<u8>], w: u32, h: u32, fps: f32) -> Vec<u8> {
+pub fn avi(frames: [Vec<u8>], w: u32, h: u32, fps: f32) -> Vec<u8> { avi_with(frames, [], w, h, fps) }
+/// The same with sound: `sound[i]` is what is heard during frame `i`, stereo 16-bit PCM at 48 kHz.
+pub fn avi_with(frames: [Vec<u8>], sound: [Vec<u8>], w: u32, h: u32, fps: f32) -> Vec<u8> {
     let n = frames.len().to_u32()
-    let (data, big) = (0u64, 0u64)
+    let (data, big, loud, long) = (0u64, 0u64, 0u64, 0u64)
     for f in frames {
         data += 8 + (f.len() + 1) / 2 * 2
         big = std.num.max(big, f.len())
     }
-    let b: Vec<u8> = Vec.with_capacity(data + 1024 + frames.len() * 16)
+    for x in sound {
+        data += 8 + x.len()
+        loud = std.num.max(loud, x.len())
+        long += x.len()
+    }
+    let heard = sound.len() > 0
+    let streams: u32 = if heard { 2 } else { 1 }
+    let head: u32 = if heard { 294 } else { 192 }
+    let chunks = frames.len() + sound.len()
+    let b: Vec<u8> = Vec.with_capacity(data + 1024 + chunks * 16)
     let rate = (fps * 1000.0 + 0.5).to_u32()
     tag(mut b, "RIFF")
-    b.push_u32_le((4 + 200 + 12 + data + 8 + n.to_u64() * 16).to_u32())
+    b.push_u32_le((4 + 8 + head.to_u64() + 12 + data + 8 + chunks * 16).to_u32())
     tag(mut b, "AVI LIST")
-    b.push_u32_le(192)
+    b.push_u32_le(head)
     tag(mut b, "hdrlavih")
-    // Main header: microseconds per frame, bytes per second, padding, has an index, frames, start, streams, buffer, size.
-    for v in [56u32, (1000000.0 / fps + 0.5).to_u32(), (big.to_f32() * fps).to_u32(), 0, 0x10, n, 0, 1, big.to_u32(), w, h, 0, 0, 0, 0] { b.push_u32_le(v) }
+    // Main header: microseconds per frame, bytes per second, padding, has an index and mixed streams, frames, start, streams, buffer, size.
+    for v in [56u32, (1000000.0 / fps + 0.5).to_u32(), (big.to_f32() * fps).to_u32() + (if heard { 192000u32 } else { 0u32 }), 0, if heard { 0x110 } else { 0x10 }, n, 0, streams, big.to_u32(), w, h, 0, 0, 0, 0] { b.push_u32_le(v) }
     tag(mut b, "LIST")
     b.push_u32_le(116)
     tag(mut b, "strlstrh")
@@ -84,23 +95,43 @@ pub fn avi(frames: [Vec<u8>], w: u32, h: u32, fps: f32) -> Vec<u8> {
     for v in [40u32, 40, w, h, 1 | (24 << 16)] { b.push_u32_le(v) }
     tag(mut b, "MJPG")
     for v in [w * h * 3, 0, 0, 0, 0] { b.push_u32_le(v) }
+    if heard {
+        tag(mut b, "LIST")
+        b.push_u32_le(94)
+        tag(mut b, "strlstrh")
+        b.push_u32_le(56)
+        tag(mut b, "auds")
+        // Four bytes a sample, 48000 samples a second.
+        for v in [0u32, 0, 0, 0, 4, 192000, 0, (long / 4).to_u32(), loud.to_u32(), 0xffffffffu32, 4, 0, 0] { b.push_u32_le(v) }
+        tag(mut b, "strf")
+        for v in [18u32, 1 | (2 << 16), 48000, 192000, 4 | (16 << 16)] { b.push_u32_le(v) }
+        b.push_u16_le(0)
+    }
     tag(mut b, "LIST")
     b.push_u32_le((4 + data).to_u32())
     tag(mut b, "movi")
-    let at: Vec<u32> = []
+    let index: Vec<(bool, u32, u32)> = []
     let start = b.len() - 4
-    for f in frames {
-        at.push((b.len() - start).to_u32())
-        tag(mut b, "00dc")
-        b.push_u32_le(f.len().to_u32())
-        b.push_bytes(f)
-        if f.len() % 2 == 1 { b.push(0) }
+    for i in 0..std.num.max(frames.len(), sound.len()) {
+        if i < frames.len() {
+            index.push((true, (b.len() - start).to_u32(), frames[i].len().to_u32()))
+            tag(mut b, "00dc")
+            b.push_u32_le(frames[i].len().to_u32())
+            b.push_bytes(frames[i])
+            if frames[i].len() % 2 == 1 { b.push(0) }
+        }
+        if i < sound.len() {
+            index.push((false, (b.len() - start).to_u32(), sound[i].len().to_u32()))
+            tag(mut b, "01wb")
+            b.push_u32_le(sound[i].len().to_u32())
+            b.push_bytes(sound[i])
+        }
     }
     tag(mut b, "idx1")
-    b.push_u32_le(n * 16)
-    for i in 0..frames.len() {
-        tag(mut b, "00dc")
-        for v in [0x10u32, at[i], frames[i].len().to_u32()] { b.push_u32_le(v) }
+    b.push_u32_le((chunks * 16).to_u32())
+    for x in index {
+        tag(mut b, if x.0 { "00dc" } else { "01wb" })
+        for v in [0x10u32, x.1, x.2] { b.push_u32_le(v) }
     }
     b
 }
@@ -146,6 +177,7 @@ pub struct Recorder {
     display: Vec<u8> = []
     left: Vec<image.Image> = []
     jpegs: Vec<Vec<u8>> = []
+    pcm: Vec<Vec<u8>> = []
     tiles: Vec<image.Image> = []
     labels: Vec<str> = []
     out_w: u32 = 0
@@ -188,9 +220,34 @@ pub fn Recorder.camera(r: Recorder, v: View) -> gfx.Camera {
     let (right, up) = (v.right(), v.up())
     gfx.Camera { eye: c.eye.add(right.scale(a.cos() * e)).add(up.scale(a.sin() * e)), target: c.target.add(right.scale(jx)).add(up.scale(jy)), ..c }
 }
-/// Reads the finished frame from the screen and moves on. Call after submitting. Native only.
+/// True once per frame of the film, before its first subframe: the moment to render the sound of the whole frame.
+pub fn Recorder.opens(r: Recorder) -> bool { !r.done && r.sub == 0 && r.side == 0 }
+/// The film's tick for this frame, as `Player.tick` would give it: from its shutter's opening to the next one's.
+/// Like the pictures it follows the film's own clock, without its `speed` track.
+pub fn Recorder.tick(r: Recorder, film: Script, index: u64) -> (Player, Vec<Fired>) {
+    let to = r.desc.from + (r.frame + 1).to_f32() / r.desc.fps
+    (Player { index, time: to, since: r.start() }, film.fired(index, if r.frame == 0 { r.start() - 0.0001 } else { r.start() }, to))
+}
+/// How many stereo samples at 48 kHz this frame lasts. It varies by one where the frame rate does not divide evenly.
+pub fn Recorder.samples(r: Recorder) -> u64 {
+    let each = 48000.0 / r.desc.fps.to_f64()
+    ((r.frame + 1).to_f64() * each + 0.5).floor().to_u64() - (r.frame.to_f64() * each + 0.5).floor().to_u64()
+}
+/// Gives the frame its sound: `samples()` pairs of left and right, -1..1. Skip it in a silent film.
+pub fn Recorder.hear(mut r: Recorder, v: [f32]) {
+    let b: Vec<u8> = Vec.with_capacity(v.len() * 2)
+    for x in v { b.push_u16_le(((std.f32.clamp(x, -1.0, 1.0) * 32767.0).round().to_i32() & 0xffff).to_u16()) }
+    r.pcm.push(b)
+}
+/// Reads the finished frame from the screen and moves on. Call after submitting. In a browser, which has no files to
+/// write, it ends the film at once.
 pub fn Recorder.capture(mut r: Recorder, w: u32, h: u32) needs { rhi.Host, rhi.Plat } {
     if r.done { return }
+    if rhi.Plat.is_web() != 0 {
+        rhi.Plat.log("seq: films are recorded by the native game, not in a browser")
+        r.done = true
+        return
+    }
     let t0 = rhi.Plat.now_ms()
     r.tall = std.num.max(h, 1)
     let row = (w * 4 + 255) / 256 * 256
@@ -250,12 +307,7 @@ fn Recorder.develop(mut r: Recorder, w: u32, h: u32) needs { rhi.Plat } {
         r.save("${r.desc.frames}${name}.png", im)
     }
     if r.desc.video != "" {
-        r.jpegs.push(image.jpeg_encode_420(im, r.desc.quality) catch {
-            e => {
-                rhi.Plat.log("seq: cannot encode frame ${r.frame}: ${e}")
-                []
-            }
-        })
+        r.jpegs.push(jpeg(im, r.desc.quality))
     }
     let every = std.num.max((r.desc.sheet_every * r.desc.fps + 0.5).to_u32(), 1)
     if r.desc.sheet != "" && r.frame % every == 0 {
@@ -265,7 +317,7 @@ fn Recorder.develop(mut r: Recorder, w: u32, h: u32) needs { rhi.Plat } {
     r.frame += 1
     if r.frame < r.total() { return }
     r.done = true
-    if r.desc.video != "" { if rhi.Plat.file_write(r.desc.video, avi(r.jpegs, r.out_w, r.out_h, r.desc.fps)) != 0 { rhi.Plat.log("seq: cannot write ${r.desc.video}; does its folder exist?") } }
+    if r.desc.video != "" { if rhi.Plat.file_write(r.desc.video, avi_with(r.jpegs, r.pcm, r.out_w, r.out_h, r.desc.fps)) != 0 { rhi.Plat.log("seq: cannot write ${r.desc.video}; does its folder exist?") } }
     if r.desc.sheet != "" { r.save(r.desc.sheet, contact_sheet(r.tiles, r.labels, r.desc.columns)) }
 }
 fn Recorder.save(r: Recorder, path: str, im: image.Image) needs { rhi.Plat } {
