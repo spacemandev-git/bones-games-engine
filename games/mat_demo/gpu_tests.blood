@@ -120,3 +120,72 @@ test "a broken shader falls back, says where, and recovers by itself when the fi
         assert rhi.take_error() == ""
     }
 }
+
+const CARD: u32 = 128
+/// Draws a lit card of a recipe through `gfx.Batch`: from the baked textures on the GPU, or from pixels read back.
+fn card(p: mat.Program, on_gpu: bool) -> Vec<u8> needs { rhi.Host } {
+    let f = gfx.Frame.new()
+    f.post = gfx.Post { auto_exposure: 0.0, ao: 0.0, bloom: 0.0, vignette: 0.0 }
+    let b = gfx.Batch.new(f)
+    let k = mat.Baker.new()
+    let quad = geo.Mesh {}
+    for q in [(-1.0f32, -1.0f32), (1.0f32, -1.0f32), (1.0f32, 1.0f32), (-1.0f32, 1.0f32)] { let _ = quad.add(math.Vec3.new(q.0, q.1, 0.0), math.Vec3.Z, q.0 * 0.5 + 0.5, 0.5 - q.1 * 0.5) }
+    quad.tri(0, 1, 2)
+    quad.tri(0, 2, 3)
+    let baked = k.bake(p, 256, .Fine, 0)
+    let id: u32 = 0
+    if on_gpu { id = b.add_maps(quad, baked.material(), baked.maps()) } else {
+        let i = k.images(p, 256)
+        let glow = i.albedo.clone()
+        for t in 0..glow.pixels.len() / 4 { for c in 0..3u64 { glow.pixels[t * 4 + c] = dim(glow.pixels[t * 4 + c], i.relief.pixels[t * 4 + 1]) } }
+        id = b.add_textured(quad, geo.Material { albedo_tex: 0, normal_tex: 1, orm_tex: 2, emissive_tex: 3, ..baked.material() }, [i.albedo, i.normal, i.orm, glow])
+    }
+    // The batch keeps copies.
+    baked.destroy()
+    b.push(id, math.Mat4.IDENTITY)
+    b.upload()
+    for i in 0..3u32 {
+        f.begin(CARD, CARD, i.to_f64() * 0.016, gfx.Camera { eye: math.Vec3.new(0.0, 0.0, 2.6) }, gfx.Environment { sun_dir: math.Vec3.new(0.71, 0.45, 0.54), fog_density: 0.0 }, [])
+        let c = rhi.Cmd.new()
+        for v in f.shadows() {
+            f.begin_shadow(mut c, v)
+            b.cast(mut c)
+            c.end()
+        }
+        f.begin_opaque(mut c)
+        b.draw(mut c)
+        c.end()
+        f.begin_late(mut c)
+        c.end()
+        f.finish(mut c)
+        assert c.submit()
+    }
+    assert rhi.take_error() == ""
+    rhi.read_pixels(rhi.SCREEN, CARD, CARD, true)
+}
+/// An sRGB byte times a share, multiplied in linear light.
+fn dim(c: u8, share: u8) -> u8 { (std.f32.pow(std.f32.pow(c.to_f32() / 255.0, 2.2) * share.to_f32() / 255.0, 1.0 / 2.2) * 255.0).round().to_u8() }
+
+test "the batch draws baked textures without reading them back" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", CARD, CARD, 1) == 0
+        for name in ["cobbles", "lava"] {
+            let p = mat.library(name, [], 1)?
+            let a = card(p, true)
+            let b = card(p, false)
+            let sum: u64 = 0
+            let lo: u8 = 255
+            let hi: u8 = 0
+            for i in 0..a.len() {
+                sum += (a[i].to_i32() - b[i].to_i32()).abs().to_u64()
+                if i % 4 == 1 {
+                    lo = std.num.min(lo, a[i])
+                    hi = std.num.max(hi, a[i])
+                }
+            }
+            // Alike to 3/255 on average (one is compressed), and not a flat colour.
+            assert sum < a.len() * 3
+            assert hi > lo + 40
+        }
+    }
+}

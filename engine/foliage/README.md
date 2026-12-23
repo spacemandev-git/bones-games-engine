@@ -27,7 +27,8 @@ scatter.remove(id); scatter.erase(x, z, 5.0); scatter.paint(land, 0, x, z, 5.0, 
 turf.repaint(x, z, 14.0) { x, z => (1.0, scatter.cover_at(x, z), 0.0, 1.0) }   // ground and grass follow such a change
 ```
 
-Shaped plants of your own: fill `Plant.lods` and `textures` and hand them to `Forest.of_plants(frame, plants, desc)`.
+Shaped plants of your own: fill `Plant.lods` and `textures` and hand them to `Forest.of_plants(frame, plants, desc)`. `grow_in(recipe, .Some(bark))` grows
+a recipe in a bark you painted, and `blank()` gives pictures for a part without triangles.
 `forest.push([ball])` (xyz, radius; at most 8) presses stems and leaves aside where somebody walks, `forest.open_view(eye,
 to, radius)` leaves out what hides a figure from the camera, and `Recipe.gloss` 0..1 makes leaves waxy or wet.
 

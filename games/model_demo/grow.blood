@@ -2,13 +2,13 @@ namespace model_demo
 
 /// `GROW=windmill` builds that recipe step by step instead of the gallery: a step is a line at the margin with the
 /// lines indented under it, and every `GROW_EVERY` seconds (0.1) the model of all steps so far takes the stage.
-struct Growth { app: app.App, film: film.Film, frame: gfx.Frame, stage: Stage, steps: Vec<Show> = [], every: f32, at: math.Vec3 }
+struct Growth { app: app.App, film: film.Film, frame: gfx.Frame, batch: gfx.Batch, steps: Vec<Show> = [], every: f32, at: math.Vec3 }
 
 fn open_growth(name: str) -> Growth needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let a = app.App.open("Bones: a model from its recipe", 1280, 720)
     let f = gfx.Frame.new()
     let crew = film.Film.open(mut a, mut f)
-    let s = Stage.new(f, bake_with().texture)
+    let b = gfx.Batch.new(f)
     let every = (std.num.parse_f64(app.env("GROW_EVERY") ?? "") ?? 0.1).to_f32()
     let high = (std.num.parse_f64(app.env("GROW_HEIGHT") ?? "") ?? 0.0).to_f32()
     let text = std.text.from_utf8(app.load_now("games/model_demo/assets/${name}.txt") ?? []) ?? ""
@@ -19,39 +19,39 @@ fn open_growth(name: str) -> Growth needs { rhi.Host, rhi.Plat, std.tasks.Tasks 
         so_far = "${so_far}${lines[i]}\n"
         if i + 1 < lines.len() && lines[i + 1].starts_with(" ") { continue }
         let m = made(so_far)
-        steps.push(Show { name: "", file: 0, plinth: 0, at: math.Transform.IDENTITY, eye: math.Vec3.ZERO, prop: s.add(m), model: geo.Model { nodes: m.nodes.clone(), skeletons: m.skeletons.clone(), clips: m.clips.clone() } })
+        steps.push(Show { name: "", file: 0, plinth: 0, at: math.Transform.IDENTITY, eye: math.Vec3.ZERO, prop: b.add(m), model: geo.Model { nodes: m.nodes.clone(), clips: m.clips.clone() } })
     }
-    Growth { app: a, film: crew, frame: f, stage: s, steps: move steps, every, at: math.Vec3.new(0.0, high, 0.0) }
+    Growth { app: a, film: crew, frame: f, batch: b, steps: move steps, every, at: math.Vec3.new(0.0, high, 0.0) }
 }
 fn frame_growth(mut g: Growth) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     if !g.app.begin() { return }
     g.film.begin(mut g.app)
     let t = if g.film.on { g.film.t.max(0.0) } else { g.app.time.to_f32() }
-    g.stage.clear()
+    g.batch.clear()
     let n = (t / g.every).to_u64()
     if n > 0 && g.steps.len() > 0 {
         let s = g.steps[std.num.min(n, g.steps.len()) - 1]
         let world = model.pose(s.model, if s.model.clips.len() > 0 { s.model.clips[0].name } else { "" }, t)
-        g.stage.push(s.prop, math.Mat4.from_translation(g.at), world, model.skin_matrices(s.model, world))
+        g.batch.push_posed(s.prop, math.Mat4.from_translation(g.at), world, [])
     }
-    g.stage.upload()
+    g.batch.upload()
     let cam = gfx.Camera { eye: g.at.add(math.Vec3.new((t * 0.2).sin() * 11.0, 4.5, -(t * 0.2).cos() * 11.0)), target: g.at.add(math.Vec3.new(0.0, 2.8, 0.0)), fov: 0.8 }
     let (lens, air) = g.film.view(mut g.frame, g.app, cam, gfx.Environment { shadow_distance: 30.0 })
     g.frame.begin(g.app.w, g.app.h, g.app.time, lens, air, [])
     let c = rhi.Cmd.new()
     g.film.compute(g.frame, mut c)
-    for k in 0..gfx.CASCADES {
+    for k in g.frame.shadows() {
         g.frame.begin_shadow(mut c, k)
-        g.stage.record(mut c, g.stage.shadow, false)
+        g.batch.cast(mut c)
         c.end()
     }
     g.frame.begin_opaque(mut c)
-    g.stage.record(mut c, g.stage.solid, false)
+    g.batch.draw(mut c)
     g.film.sky_draw(mut c)
     c.end()
     g.frame.begin_late(mut c)
     g.film.sky_late(mut c)
-    g.stage.record(mut c, g.stage.glass, true)
+    g.batch.draw_late(mut c)
     c.end()
     g.frame.finish(mut c)
     let _ = c.submit()

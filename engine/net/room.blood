@@ -21,7 +21,8 @@ pub struct RoomDesc {
     pub reserve: u64 = 60000
     /// Come back by itself after being dropped.
     pub rejoin: bool = true
-    /// Keep this between runs to get the same slot back after a crash. 0 picks a new one.
+    /// Keep this between runs, and secret, to get the same slot back after a crash: an unguessable number, such as
+    /// `entropy()`. It never leaves this machine. 0 picks a new one.
     pub token: u64 = 0
 }
 @derive(Copy, Eq) pub enum RoomState { Joining, Lobby, Playing, Closed }
@@ -56,7 +57,7 @@ pub struct Member {
     pub gone: bool = false
     pub link: Link
     pub peer: Peer
-    who: u32
+    who: u64
     plays: bool
     addr: u64
     direct_at: u64 = 0
@@ -107,7 +108,8 @@ pub struct Room {
     /// Counts matches; 0 before the first.
     pub round: u32 = 0
     rng: Rng
-    token: u64
+    /// Proves who we are, without telling anybody the token.
+    person: [u8; 32]
     epoch: u32 = 0
     edition: u32 = 0
     now: u64 = 0
@@ -117,25 +119,55 @@ pub struct Room {
     wrote_at: u64 = 0
     credit: f32 = 0.0
     snapshot: Option<Vec<u8>> = .None
-    banned: Vec<u32> = []
+    banned: Vec<u64> = []
     /// Members who were here and are not any more. Nobody honest uses their number again, but whoever recorded their
     /// packets could play them back.
     retired: Vec<u32> = []
 }
 
 fn Room.base(move d: RoomDesc, code: str, entropy: u64, now: u64) -> Room {
-    let rng = Rng { state: entropy }
-    let token = if d.token != 0 { d.token } else { rng.next() | 1 }
+    // Member numbers are public, so nothing secret may come from where they come from.
+    let rng = Rng { state: std.bytes.load_u64_le(std.hash.blake3_derive_key("bones net numbers", le64(entropy)), 0) }
+    let token = if d.token != 0 { d.token } else { std.bytes.load_u64_le(std.hash.blake3_derive_key("bones net token", le64(entropy)), 0) }
     let key = RoomKey.new(d.game, code)
     let me = uid(mut rng)
     let roll = Rollback.new(d.rollback, NO_SLOT)
-    Room { desc: d, code: tidy_code(code), key, me, roll, rng, token, now, joining_since: now }
+    Room { desc: d, code: tidy_code(code), key, me, roll, rng, person: person_of(token, key), now, joining_since: now }
 }
 fn uid(mut r: Rng) -> u32 { (r.next() & 0x7fffffff).to_u32() | 1 }
-fn who_of(token: u64) -> u32 {
+fn le64(x: u64) -> Vec<u8> {
     let b = std.bytes.Bytes.new()
-    b.push_u64_le(token)
-    std.bytes.load_u32_le(std.hash.blake3(b), 0)
+    b.push_u64_le(x)
+    std.bytes.Bytes.into_vec(move b)
+}
+/// The secret half of who a token stands for. It differs from room to room, so people cannot be followed.
+fn person_of(token: u64, key: RoomKey) -> [u8; 32] {
+    let b = le64(token)
+    for x in key.key { b.push(x) }
+    std.hash.blake3_derive_key("bones net person", b)
+}
+/// The public half, short enough for the roster.
+fn who_of(public: [u8]) -> u64 { std.bytes.load_u64_le(std.hash.blake3(public), 0) }
+/// What is signed in a hello: it is good for this room and this member number only.
+fn hello_text(key: RoomKey, id: u32, content: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str("bones net hello 2")
+    b.push_u64_le(key.tag)
+    b.push_u32_le(id)
+    b.push_bytes(content)
+    std.bytes.Bytes.into_vec(move b)
+}
+/// A hello: version, who, plays, name, and the proof that we are who.
+fn hello(key: RoomKey, id: u32, person: [u8; 32], version: u32, plays: bool, name: str) -> Vec<u8> {
+    let w = note(LETTER_HELLO)
+    w.put(version.to_u64(), 32)
+    for x in std.crypto.ed25519_public(person) { w.put(x.to_u64(), 8) }
+    w.flag(plays)
+    w.text(name)
+    let said = w.finish()
+    let sign = std.crypto.ed25519_sign_bytes(person, hello_text(key, id, said))
+    for x in sign { said.push(x) }
+    said
 }
 /// Opens a room. Give `code` to friends; `new_code` makes one. `entropy` must be unpredictable: `Wire.entropy`.
 pub fn Room.host(move d: RoomDesc, code: str, entropy: u64, now: u64) -> Room {
@@ -145,7 +177,7 @@ pub fn Room.host(move d: RoomDesc, code: str, entropy: u64, now: u64) -> Room {
     r.host = r.me
     r.epoch = 1
     r.state = .Lobby
-    let me = r.member(r.me, move name, who_of(r.token), plays, 0)
+    let me = r.member(r.me, move name, who_of(std.crypto.ed25519_public(r.person)), plays, 0)
     me.met = true
     me.slot = if plays { 0 } else { NO_SLOT }
     r.members.push(me)
@@ -154,7 +186,7 @@ pub fn Room.host(move d: RoomDesc, code: str, entropy: u64, now: u64) -> Room {
 /// Looks for the room with this code and joins it.
 pub fn Room.join(move d: RoomDesc, code: str, entropy: u64, now: u64) -> Room { Room.base(move d, code, entropy, now) }
 
-fn Room.member(r: Room, id: u32, move name: str, who: u32, plays: bool, addr: u64) -> Member {
+fn Room.member(r: Room, id: u32, move name: str, who: u64, plays: bool, addr: u64) -> Member {
     Member { uid: id, name, who, plays, addr, link: Link.new(r.key, r.me, id, r.now), peer: Peer.new(NO_SLOT) }
 }
 fn Room.find(r: Room, id: u32) -> Option<u64> {
@@ -167,7 +199,7 @@ pub fn Room.mine(r: Room) -> Option<u64> { r.find(r.me) }
 /// Players and watchers present.
 pub fn Room.present(r: Room) -> u64 { r.members.fold(0u64) { n, m => if m.met && !m.gone { n + 1 } else { n } } }
 /// Whether everyone present, not counting an earlier stay of `who`, leaves no place.
-fn Room.full(r: Room, who: u32) -> bool {
+fn Room.full(r: Room, who: u64) -> bool {
     r.members.fold(0u64) { n, m => if m.met && !m.gone && m.who != who { n + 1 } else { n } } >= std.num.clamp(r.desc.members, 1, 16)
 }
 fn Room.retire(mut r: Room, m: Member) {
@@ -292,7 +324,7 @@ fn Room.publish(mut r: Room) {
     for m in r.members {
         if !m.met { continue }
         w.put(m.uid.to_u64(), 32)
-        w.put(m.who.to_u64(), 32)
+        w.put(m.who, 64)
         w.put(m.addr, 64)
         w.put(m.slot, 8)
         w.flag(m.ready)
@@ -302,7 +334,7 @@ fn Room.publish(mut r: Room) {
     }
     r.post(0, w.finish(), true)
 }
-priv struct Entry { uid: u32, who: u32, addr: u64, slot: u64, ready: bool, gone: bool, plays: bool, name: str }
+priv struct Entry { uid: u32, who: u64, addr: u64, slot: u64, ready: bool, gone: bool, plays: bool, name: str }
 fn Room.take_roster(mut r: Room, from: u32, mut d: Reader) {
     let epoch = d.u32()
     let edition = d.u32()
@@ -311,7 +343,7 @@ fn Room.take_roster(mut r: Room, from: u32, mut d: Reader) {
     let playing = d.flag()
     let roll = RollbackDesc { players: d.get(4), delay: d.get(4).to_u32(), max_prediction: d.get(5).to_u32(), hold: d.get(64), ..r.desc.rollback }
     let list: Vec<Entry> = []
-    for _ in 0..d.upto(16) { list.push(Entry { uid: d.u32(), who: d.u32(), addr: d.get(64), slot: d.get(8), ready: d.flag(), gone: d.flag(), plays: d.flag(), name: d.text(64) }) }
+    for _ in 0..d.upto(16) { list.push(Entry { uid: d.u32(), who: d.get(64), addr: d.get(64), slot: d.get(8), ready: d.flag(), gone: d.flag(), plays: d.flag(), name: d.text(64) }) }
     if d.bad || epoch > FAR || round > FAR || host != from || epoch < r.epoch || epoch == r.epoch && (host != r.host && r.host != 0 && host > r.host || host == r.host && edition <= r.edition) { return }
     let here = false
     let led = false
@@ -432,11 +464,14 @@ fn Room.take_letter(mut r: Room, from: u64, e: Envelope, content: [u8]) {
             return
         }
         let version = d.u32()
-        let token = d.get(64)
+        let public: [u8; 32] = [0u8; 32]
+        for i in 0..32u64 { public[i] = d.get(8).to_u8() }
         let plays = d.flag()
         let name = d.text(64)
-        if d.bad || r.find(e.from) is .Some(_) || r.retired.contains(e.from) { return }
-        let who = who_of(token)
+        if d.bad || content.len() < 64 || r.find(e.from) is .Some(_) || r.retired.contains(e.from) { return }
+        let cut = content.len() - 64
+        if std.crypto.ed25519_verify_bytes(public, hello_text(r.key, e.from, content[0..cut]), content[cut..]) != .Valid { return }
+        let who = who_of(public)
         if version != r.desc.version {
             r.refuse(e.from, from, "The host plays version ${r.desc.version} of this game, you have ${version}. Install the same version.")
         } else if r.banned.contains(who) {
@@ -522,7 +557,7 @@ fn Room.take_message(mut r: Room, from: u32, m: Message) {
     let kind = d.get(8)
     let .Some(i) = r.find(from) else { return }
     if kind == MSG_MATCH {
-        if r.state != .Playing || r.snapshot is .Some(_) || d.u32() != r.round { return }
+        if r.state != .Playing || r.snapshot is .Some(_) || d.u32() != r.round || d.bad { return }
         let rtt = r.members[i].link.rtt
         let _ = r.roll.read(mut r.members[i].peer, m.seq, rtt, m.data[5..])
         return
@@ -611,12 +646,9 @@ pub fn Room.update(mut r: Room, now: u64) {
     if r.state == .Joining {
         if r.now >= r.asked_at + 400 || r.asked_at == 0 {
             r.asked_at = std.num.max(r.now, 1)
-            let w = note(LETTER_HELLO)
-            w.put(r.desc.version.to_u64(), 32)
-            w.put(r.token, 64)
-            w.flag(!r.desc.spectate)
-            w.text(r.desc.name[0..r.desc.name.floor_char_boundary(std.num.min(r.desc.name.len(), 40))])
-            r.out.push(Packet { to: 0, data: letter(r.key, r.me, 0, w.finish()) })
+            let name = r.desc.name[0..r.desc.name.floor_char_boundary(std.num.min(r.desc.name.len(), 40))].clone()
+            let said = hello(r.key, r.me, r.person, r.desc.version, !r.desc.spectate, name)
+            r.out.push(Packet { to: 0, data: letter(r.key, r.me, 0, said) })
         }
         return
     }

@@ -5,7 +5,7 @@ namespace vfx
 const COMMON: str = """
 struct P { a: vec4f, b: vec4f, c: vec4u };  // position, age | velocity, life (0 = never born) | seed, angle bits, run, flags | ticks << 8
 struct Run { i: vec4u, j: vec4u, k: vec4f, x: vec4f, y: vec4f, z: vec4f, q: vec4f, tint: vec4f };
-// i: def, base, cap, first ordinal. j: end ordinal, parent + 1, fresh, history base. k: scale, grid slot, seed bits, light share. xyz columns with position in w. q: last position, speed of time.
+// i: def, base, cap, first ordinal. j: end ordinal, parent + 1, fresh, history base. k: scale, grid slot, seed bits, 1 for sprites or -1; plus or minus 1 + the slot whose light it adds to. xyz columns with position in w. q: last position, speed of time.
 struct S { a: vec4f, b: vec4f, c: vec4u, d: vec4u };  // position, half size | axis, angle | tint 2x16f x2, seed, def | lamp colour, lamp direction, sun and sky, life fraction
 const HIT = 1u; const DIED = 2u; const REST = 4u;
 const DEF = 112u; const SEG = 24u;
@@ -116,7 +116,7 @@ struct Step { first: u32, runs: u32, dt: f32, time: f32 };
 @group(1) @binding(6) var<storage, read_write> keys: array<vec2u>;
 @group(1) @binding(7) var<storage, read> bounds: array<vec4i>;
 @group(1) @binding(8) var shade: texture_3d<f32>;
-@group(1) @binding(9) var<uniform> room: vec4u;  // y: sprites that fit, z: seconds to look back, as bits
+@group(1) @binding(9) var<uniform> room: vec4u;  // y: sprites that fit, z: grid slots in use, w: seconds to look back, as bits
 var<workgroup> seen: array<u32, 64>;
 fn visible(p: P) -> u32 {
   if (p.b.w <= 0.0 || p.a.w >= p.b.w) { return 0u; } let r = runs[p.c.z]; if (r.k.w < 0.0) { return 0u; }
@@ -130,16 +130,22 @@ fn pack_rgb(c: vec3f) -> u32 { let m = max(max(c.r, c.g), max(c.b, 1e-6)); let e
 @compute @workgroup_size(64) fn write(@builtin(workgroup_id) g: vec3u, @builtin(local_invocation_index) l: u32) {
   let p = pool[g.x * 64u + l]; seen[l] = visible(p); workgroupBarrier(); if (seen[l] == 0u) { return; }
   var at = offsets[g.x]; for (var i = 0u; i < l; i++) { at += seen[i]; } if (at >= room.y) { return; }
-  let r = runs[p.c.z]; let d = r.i.x * DEF; let t = p.a.w / p.b.w; let look = u32(defs[d + 10u].x); let facing = u32(defs[d + 10u].y); let x = p.a.xyz - p.b.xyz * min(bitcast<f32>(room.z), p.a.w); let eye = bones.eye.xyz - x; let dist = length(eye);
+  let r = runs[p.c.z]; let d = r.i.x * DEF; let t = p.a.w / p.b.w; let look = u32(defs[d + 10u].x); let facing = u32(defs[d + 10u].y); let x = p.a.xyz - p.b.xyz * min(bitcast<f32>(room.w), p.a.w); let eye = bones.eye.xyz - x; let dist = length(eye);
   var s: S; s.a = vec4f(x, size_of(r.i.x, p.c.x) * lut(r.i.x, 1u, t).w * r.k.x); s.b = vec4f(0, 0, 0, bitcast<f32>(p.c.y));
   if (facing == 1u) { let sp = length(p.b.xyz); s.b = vec4f(p.b.xyz / max(sp, 1e-4) * (sp * defs[d + 10u].w * 0.5 + 1e-3), 0); } else if (facing == 2u) { s.b = vec4f(normalize(r.y.xyz), s.b.w); }
   let vary = defs[d + 14u].z; let hv = vec3f(hash01(p.c.x, 41u), hash01(p.c.x, 42u), hash01(p.c.x, 43u)) * 2.0 - 1.0; let fl = 1.0 - defs[d + 13u].z * hash01(p.c.x, u32(p.a.w * 24.0) + 100u);
   let tint = r.tint.rgb * max(vec3f(0.05), 1.0 + vary * (hv * 0.35 + (hv.x + hv.y) * 0.35)); s.c = vec4u(pack2x16float(tint.rg), pack2x16float(vec2f(tint.b, r.tint.a * fl)), p.c.x, r.i.x);
   var sun = 1.0; var sky = 1.0; var lamp = vec3f(0); var ldir = vec3f(0, 1, 0);
   if (defs[d + 11u].y > 0.0) {
-    sun = select(0.0, bones_shadow(x, vec3f(0)), bones.sun_dir.w > 0.0); let slot = i32(r.k.y);
+    var outside = x; let slot = i32(r.k.y);
+    // Smoke shades itself through its grid, so its own shadow in the map must not count: look from where the sunlight enters the grid.
+    if (slot >= 0) { let sd = bones.sun_dir.xyz; let e = (vec3f(vec3i(bounds[slot * 2 + select(0, 1, sd.x > 0.0)].x, bounds[slot * 2 + select(0, 1, sd.y > 0.0)].y, bounds[slot * 2 + select(0, 1, sd.z > 0.0)].z)) / 64.0 - x) / select(sd, vec3f(1e-4), abs(sd) < vec3f(1e-4)); outside = x + sd * (max(min(abs(e.x), min(abs(e.y), abs(e.z))), 0.0) + 0.05); }
+    sun = select(0.0, bones_shadow(outside, vec3f(0)), bones.sun_dir.w > 0.0);
     if (slot >= 0) { let lo = vec3f(bounds[slot * 2].xyz) / 64.0; let hi = vec3f(bounds[slot * 2 + 1].xyz) / 64.0; let q = clamp((x - lo) / max(hi - lo, vec3f(0.01)), vec3f(0.03125), vec3f(0.96875)); let w = textureSampleLevel(shade, bones_linear, vec3f(q.xy, (q.z + f32(slot)) / 64.0), 0); sun *= w.x; sky = w.y; }
     var way = vec3f(0); for (var i = 0u; i < bones.counts.x; i++) { let b = bones_lights[i]; let v = b.pos - x; let r2 = dot(v, v); if (r2 > b.range * b.range) { continue; } let w = saturate(1.0 - pow(r2 / (b.range * b.range), 2.0)); let e = normalize(v + vec3f(0, 1e-4, 0)); var k = w * w / max(r2, 0.25); if (b.kind > 0.5) { k *= smoothstep(b.cone, mix(b.cone, 1.0, 0.3), dot(-e, b.dir)); } lamp += b.color * k; way += e * k * dot(b.color, vec3f(0.33)); }
+    // What other effects give off, as one lamp each.
+    let own = max(slot, i32(abs(r.k.w)) - 2);
+    for (var i = 0; i < i32(room.z); i++) { let b = vec4f(bounds[128 + i * 2]); if (i == own || b.w <= 0.0) { continue; } let v = b.xyz / b.w - (x - bones.eye.xyz); let r2 = dot(v, v); let c = vec3f(bounds[129 + i * 2].xyz) / 1024.0; let e = v / max(sqrt(r2), 1e-3); let k = 1.0 / max(r2, 0.25); lamp += c * k; way += e * k * dot(c, vec3f(0.33)); }
     if (dot(way, way) > 1e-9) { ldir = normalize(way); }
   }
   s.d = vec4u(pack_rgb(lamp), pack4x8snorm(vec4f(ldir, 0)), pack4x8unorm(vec4f(sun, sky, 0, 0)), bitcast<u32>(t)); sprites[at] = s;
@@ -157,11 +163,25 @@ struct Step { first: u32, runs: u32, dt: f32, time: f32 };
 @group(1) @binding(4) var<storage, read_write> bounds: array<atomic<i32>>;
 @group(1) @binding(5) var<storage, read_write> grid: array<atomic<u32>>;
 @group(1) @binding(6) var shade: texture_storage_3d<rgba16float, write>;
-@compute @workgroup_size(64) fn clear(@builtin(global_invocation_id) g: vec3u) { if (g.x < 512u) { atomicStore(&bounds[g.x], select(-1000000000, 1000000000, g.x % 8u < 4u)); } }
+@compute @workgroup_size(64) fn clear(@builtin(global_invocation_id) g: vec3u) { if (g.x < 512u) { atomicStore(&bounds[g.x], select(-1000000000, 1000000000, g.x % 8u < 4u)); } else { atomicStore(&bounds[g.x], 0); } }
 fn body(p: P) -> vec2f { if (p.b.w <= 0.0 || p.a.w >= p.b.w) { return vec2f(0); } let r = runs[p.c.z]; if (r.k.y < 0.0) { return vec2f(0); } let t = p.a.w / p.b.w; let s = size_of(r.i.x, p.c.x) * lut(r.i.x, 1u, t).w * r.k.x; let c = lut(r.i.x, 2u, t); return vec2f(s, lut(r.i.x, 0u, t).w * r.tint.a * c.y * (1.0 - 0.7 * c.x)); }
-@compute @workgroup_size(64) fn extent(@builtin(global_invocation_id) g: vec3u) {
-  let p = pool[g.x]; let b = body(p); if (b.x <= 0.0) { return; } let k = u32(runs[p.c.z].k.y) * 8u; let lo = vec3i(floor((p.a.xyz - b.x) * 64.0)); let hi = vec3i(ceil((p.a.xyz + b.x) * 64.0));
-  for (var i = 0u; i < 3u; i++) { atomicMin(&bounds[k + i], lo[i]); atomicMax(&bounds[k + 4u + i], hi[i]); }
+// The light one particle gives off: colour times area, 0 when its effect does not count.
+fn shine(p: P) -> vec3f {
+  let r = runs[p.c.z]; let at = p.a.xyz - bones.eye.xyz; if (abs(r.k.w) < 2.0 || p.b.w <= 0.0 || p.a.w >= p.b.w || dot(at, at) > 3600.0) { return vec3f(0); }
+  let t = p.a.w / p.b.w; let g = lut(r.i.x, 1u, t); let s = size_of(r.i.x, p.c.x) * g.w * r.k.x; return min(g.rgb * r.tint.rgb * (lut(r.i.x, 0u, t).w * r.tint.a * s * s), vec3f(16));
+}
+var<workgroup> low: array<vec3i, 64>;
+var<workgroup> high: array<vec3i, 64>;
+var<workgroup> light: array<vec3f, 64>;
+var<workgroup> spot: array<vec4f, 64>;
+// A block of 64 slots belongs to one run, so each group adds up its own and touches the shared sums once.
+@compute @workgroup_size(64) fn extent(@builtin(workgroup_id) w: vec3u, @builtin(local_invocation_index) l: u32) {
+  let p = pool[w.x * 64u + l]; let b = body(p); let c = shine(p); let on = b.x > 0.0; light[l] = c; spot[l] = vec4f(p.a.xyz - bones.eye.xyz, 1) * (c.r + c.g + c.b);
+  low[l] = select(vec3i(1000000000), vec3i(floor((p.a.xyz - b.x) * 64.0)), on); high[l] = select(vec3i(-1000000000), vec3i(ceil((p.a.xyz + b.x) * 64.0)), on); workgroupBarrier(); if (l > 0u) { return; }
+  var lo = low[0]; var hi = high[0]; var sum = light[0]; var at = spot[0]; for (var i = 1u; i < 64u; i++) { lo = min(lo, low[i]); hi = max(hi, high[i]); sum += light[i]; at += spot[i]; }
+  let r = runs[p.c.z]; if (lo.x <= hi.x) { let k = u32(r.k.y) * 8u; for (var i = 0u; i < 3u; i++) { atomicMin(&bounds[k + i], lo[i]); atomicMax(&bounds[k + 4u + i], hi[i]); } }
+  // Lights from entry 512 on: the sum of place times power as seen from the camera, power, colour.
+  if (at.w > 0.0) { let k = 512u + (u32(abs(r.k.w)) - 2u) * 8u; for (var i = 0u; i < 4u; i++) { atomicAdd(&bounds[k + i], i32(at[i] * 1024.0)); } for (var i = 0u; i < 3u; i++) { atomicAdd(&bounds[k + 4u + i], i32(sum[i] * 1024.0)); } }
 }
 fn lo_of(k: u32) -> vec3f { return vec3f(f32(atomicLoad(&bounds[k])), f32(atomicLoad(&bounds[k + 1u])), f32(atomicLoad(&bounds[k + 2u]))) / 64.0; }
 @compute @workgroup_size(64) fn splat(@builtin(global_invocation_id) g: vec3u) {
@@ -173,7 +193,7 @@ fn through(slot: u32, at: vec3f, dir: vec3f, cell: vec3f) -> f32 { let len = max
 @compute @workgroup_size(4, 4, 4) fn resolve(@builtin(global_invocation_id) g: vec3u) {
   let slot = g.z / 16u; let lo = lo_of(slot * 8u); let cell = max(lo_of(slot * 8u + 4u) - lo, vec3f(0.01)) / 16.0; let at = vec3f(vec3u(g.xy, g.z % 16u)) + 0.5;
   let sky = through(slot, at, vec3f(0, 1, 0), cell) * 0.4 + 0.3 * through(slot, at, normalize(vec3f(1, 0.7, 0.3)), cell) + 0.3 * through(slot, at, normalize(vec3f(-0.8, 0.7, -0.6)), cell);
-  textureStore(shade, g, vec4f(through(slot, at, bones.sun_dir.xyz, cell), sky, 0, 0));
+  let own = f32(atomicLoad(&grid[slot * 4096u + (g.z % 16u) * 256u + g.y * 16u + g.x])) / 1024.0; textureStore(shade, g, vec4f(through(slot, at, bones.sun_dir.xyz, cell), sky, min(own, 1000.0), 0));
 }
 """
 

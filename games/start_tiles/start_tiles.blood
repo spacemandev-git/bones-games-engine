@@ -1,0 +1,430 @@
+/// An isometric 2D game: cross three islands at night, gather the fallen stars, light the beacon. Glooms hunt whoever comes near.
+/// Rules are in this file, pictures in `art.blood`. Places and speeds are in cells; x runs down-right on the screen, y down-left.
+namespace start_tiles
+
+/// The level. `~` water, `.` grass, `,` path, `=` bridge, `T` oak, `P` pine, `R` rock, `L` lamp, `*` star, `g` gloom, `@` start, `B` beacon.
+const MAP: str = """
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~PP.TP~~~~~~
+~~~~~PT.P~~~~~~~~~P..*...P~~~~
+~~~~P....T~~~~~~~~..L.B.L.~~~~
+~~~P..*...P~~~~~~~T..,,,..P~~~
+~~~~.g..L,,=======,,,,g...~~~~
+~~~~T....,~~~~~~~~.R.,...*P~~~
+~~~~~.T.,,~~~~~~~~P..,g..T~~~~
+~~~~~~~~=~~~~~~~~~~T.,..P~~~~~
+~~~~~~~~=~~~~T.P~~~~~=~~~~~~~~
+~~~~~~~~=~~T.*..P~~~~=~~~~~~~~
+~~~~~~~~=~~..g...T~~~=~~~~~~~~
+~~PT.P~~=~P...R...L,,,~~~~~~~~
+~T..*.gT,L~..,,,,,,.*.P~~~~~~~
+~P......,,===,....g.T.~~~~~~~~
+~..,,,,,,..~.T..*..P~~~~~~~~~~
+~L.,...R..P~~P...T~~~~~~~~~~~~
+~..@..*..T~~~~~~~~~~~~~~~~~~~~
+~PT..T.P~~~~~~~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+"""
+/// Stars the beacon needs. There are more, for the third star of the score.
+const NEED: u32 = 6
+const HEARTS: u32 = 3
+const WALK: f32 = 4.0
+const DASH: f32 = 12.0
+/// Ticks a dash lasts, and ticks until the next.
+const DASH_FOR: u32 = 10
+const DASH_REST: u32 = 45
+/// How far a gloom sees, its speed when it hunts and when it strolls.
+const SIGHT: f32 = 4.5
+const HUNT: f32 = 2.5
+const STROLL: f32 = 0.9
+const TOUCH: f32 = 0.6
+/// Ticks without harm after a hit, and seconds for the full score.
+const SAFE: u32 = 80
+const FAST: f32 = 45.0
+const NIGHT: sprite.Sky = sprite.Sky { open: ui.Color { r: 0.50, g: 0.55, b: 0.84, a: 1.0 }, deep: ui.Color { r: 0.50, g: 0.55, b: 0.84, a: 1.0 }, bloom: 0.6, haze: 0.1 }
+const TICK: f32 = kit.TICK
+
+// Kinds of tile. The last two look like grass: something stands there.
+const GRASS: u8 = 1
+const PATH: u8 = 2
+const PLANK: u8 = 3
+const WATER: u8 = 4
+const TALL: u8 = 5
+const LOW: u8 = 6
+
+@derive(Copy) struct Prop { what: u8, x: i32, y: i32 }
+@derive(Copy) struct Star { x: f32, y: f32, got: bool = false }
+struct Gloom { x: f32, y: f32, home: (f32, f32), to: (f32, f32), turn: f32 = 0.0, walk: f32 = 0.0, hunts: bool = false, gone: bool = false }
+/// A speck of light or smoke; `z` is its height in pixels.
+@derive(Copy) struct Mote { x: f32, y: f32, z: f32, vx: f32, vy: f32, vz: f32, life: f32, size: f32, color: u32 }
+@derive(Copy) pub struct Wish { x: f32 = 0.0, y: f32 = 0.0, dash: bool = false }
+@derive(Copy, Eq) pub enum End { None, Won, Lost }
+
+/// One round: all rules, no graphics, so that tests can play it.
+pub struct Run {
+    map: sprite.Tiles
+    props: Vec<Prop> = []
+    stars: Vec<Star> = []
+    glooms: Vec<Gloom> = []
+    motes: Vec<Mote> = []
+    x: f32 = 0.0, y: f32 = 0.0, turn: f32 = 0.8, walk: f32 = 0.0
+    /// Where the beacon stands.
+    bx: f32 = 0.0, by: f32 = 0.0
+    hearts: u32 = HEARTS, got: u32 = 0, tick: u32 = 0
+    dash: u32 = 0, rest: u32 = 0, safe: u32 = 0
+    end: End = End.None
+    /// Ticks since the end.
+    after: u32 = 0
+    /// Sounds of this tick.
+    cues: Vec<str> = []
+}
+pub fn Run.new() -> Run {
+    let rows = MAP.trim().split("\n")
+    let m = sprite.Tiles.new(rows[0].len().to_i32(), rows.len().to_i32(), .Diamond, 32.0, 16.0)
+    for k in [GRASS, PATH, PLANK, WATER, TALL, LOW] { let _ = m.add(sprite.Kind { cost: if k <= PLANK { 1.0 } else { 0.0 }, opaque: k == TALL }) }
+    m.fill_text(rows, [(".", GRASS), ("*", GRASS), ("g", GRASS), ("@", PATH), (",", PATH), ("=", PLANK), ("~", WATER), ("T", TALL), ("P", TALL), ("B", TALL), ("R", LOW), ("L", LOW)])
+    let r = Run { map: m }
+    for j in 0..rows.len() { for i in 0..rows[j].len() {
+        let (x, y) = (i.to_f32() + 0.5, j.to_f32() + 0.5)
+        match rows[j].byte(i) {
+            '*' => r.stars.push(Star { x, y })
+            'g' => r.glooms.push(Gloom { x, y, home: (x, y), to: (x, y) })
+            '@' => {
+                r.x = x
+                r.y = y
+            }
+            'B' => {
+                r.bx = x
+                r.by = y
+                r.props.push(Prop { what: 'B', x: i.to_i32(), y: j.to_i32() })
+            }
+            'T' | 'P' | 'R' | 'L' => r.props.push(Prop { what: rows[j].byte(i), x: i.to_i32(), y: j.to_i32() })
+            _ => {}
+        }
+    } }
+    r
+}
+fn Run.free(r: Run, x: f32, y: f32) -> bool {
+    for q in [(-0.25f32, -0.25f32), (0.25, -0.25), (-0.25, 0.25), (0.25, 0.25)] { if !r.map.walkable((x + q.0).floor().to_i32(), (y + q.1).floor().to_i32()) { return false } }
+    true
+}
+/// Moves the hero, slides along what is in the way, and slips around corners towards the middle of an open cell.
+fn Run.go(mut r: Run, dx: f32, dy: f32) {
+    let (mx, my) = (r.x.floor() + 0.5, r.y.floor() + 0.5)
+    if r.free(r.x + dx, r.y) { r.x += dx } else if dx.abs() > dy.abs() && r.free(r.x + dx, my) { r.y += (my - r.y).clamp(-dx.abs(), dx.abs()) }
+    if r.free(r.x, r.y + dy) { r.y += dy } else if dy.abs() > dx.abs() && r.free(mx, r.y + dy) { r.x += (mx - r.x).clamp(-dy.abs(), dy.abs()) }
+}
+fn Run.puff(mut r: Run, x: f32, y: f32, count: i32, color: u32) {
+    for i in 0..count {
+        let (a, v) = (sprite.noise(i, r.tick.to_i32(), 1) * std.f32.TAU, 0.5 + sprite.noise(i, r.tick.to_i32(), 2) * 2.0)
+        r.motes.push(Mote { x, y, z: 8.0, vx: a.cos() * v, vy: a.sin() * v, vz: 20.0 + sprite.noise(i, r.tick.to_i32(), 3) * 40.0, life: 0.5 + sprite.noise(i, r.tick.to_i32(), 4) * 0.5, size: 1.0 + sprite.noise(i, 5, 5), color })
+    }
+}
+fn near(ax: f32, ay: f32, bx: f32, by: f32) -> f32 { std.f32.hypot(ax - bx, ay - by) }
+
+/// One sixtieth of a second. `w.x`, `w.y` is where the player pushes on the map, no longer than 1.
+pub fn Run.step(mut r: Run, w: Wish) {
+    r.cues.clear()
+    for m in mut r.motes {
+        m.life -= TICK
+        m.x += m.vx * TICK
+        m.y += m.vy * TICK
+        m.z += m.vz * TICK
+        m.vz -= 40.0 * TICK
+    }
+    r.motes.retain { m => m.life > 0.0 }
+    if r.end != .None {
+        r.after += 1
+        if r.end == .Won && r.after % 3 == 0 { r.puff(r.bx, r.by, 2, 0xffd890) }
+        return
+    }
+    r.tick += 1
+    // The hero.
+    r.rest -= std.num.min(r.rest, 1)
+    r.safe -= std.num.min(r.safe, 1)
+    let push = std.f32.hypot(w.x, w.y)
+    if push > 0.1 {
+        r.turn = w.y.atan2(w.x)
+        r.walk += TICK * push
+    } else { r.walk = 0.0 }
+    if w.dash && r.rest == 0 {
+        r.dash = DASH_FOR
+        r.rest = DASH_REST
+        r.cues.push("dash")
+    }
+    if r.dash > 0 {
+        r.dash -= 1
+        r.go(r.turn.cos() * DASH * TICK, r.turn.sin() * DASH * TICK)
+        r.puff(r.x, r.y, 1, 0xbfd0ff)
+    } else if push > 0.1 { r.go(w.x * WALK * TICK, w.y * WALK * TICK) }
+    if push > 0.1 && (r.walk * 4.0).floor() != ((r.walk - TICK * push) * 4.0).floor() { r.cues.push("step") }
+    // Stars and the beacon.
+    for i in 0..r.stars.len() {
+        if r.stars[i].got || near(r.x, r.y, r.stars[i].x, r.stars[i].y) > 0.7 { continue }
+        r.stars[i].got = true
+        r.got += 1
+        r.cues.push(if r.got == NEED { "ready" } else { "star" })
+        r.puff(r.stars[i].x, r.stars[i].y, 14, 0xffe27a)
+    }
+    if r.got >= NEED && near(r.x, r.y, r.bx, r.by) < 1.6 {
+        r.end = .Won
+        r.cues.push("win")
+        r.puff(r.bx, r.by, 40, 0xffd890)
+        return
+    }
+    for i in 0..r.glooms.len() { if !r.glooms[i].gone { r.think(i) } }
+}
+fn Run.think(mut r: Run, i: u64) {
+    let g = r.glooms[i].clone()
+    let far = near(g.x, g.y, r.x, r.y)
+    let saw = g.hunts
+    g.hunts = far < SIGHT && r.safe == 0
+    if g.hunts && !saw { r.cues.push("growl") }
+    let (cx, cy) = (g.x.floor().to_i32(), g.y.floor().to_i32())
+    if near(g.x, g.y, g.to.0, g.to.1) < 0.1 || g.hunts && !saw {
+        // The next cell of the way: to the hero, or somewhere near home.
+        let (hx, hy) = (r.x.floor().to_i32(), r.y.floor().to_i32())
+        let k = r.tick.to_i32() + i.to_i32() * 77
+        if !g.hunts {
+            hx = (g.home.0 + sprite.noise(k, 1, 6) * 5.0 - 2.5).floor().to_i32()
+            hy = (g.home.1 + sprite.noise(k, 2, 6) * 5.0 - 2.5).floor().to_i32()
+        }
+        let way = if r.map.walkable(hx, hy) { r.map.path(cx, cy, hx, hy) } else { [] }
+        if way.len() > 0 { g.to = (way[0].0.to_f32() + 0.5, way[0].1.to_f32() + 0.5) }
+    }
+    if g.hunts && far < 1.3 { g.to = (r.x, r.y) }
+    let (dx, dy) = (g.to.0 - g.x, g.to.1 - g.y)
+    let d = std.f32.hypot(dx, dy)
+    if d > 0.02 {
+        let s = std.f32.min((if g.hunts { HUNT } else { STROLL }) * TICK, d)
+        g.x += dx / d * s
+        g.y += dy / d * s
+        g.turn = dy.atan2(dx)
+    }
+    g.walk += if g.hunts { TICK * 2.0 } else { TICK }
+    if far < TOUCH + (if r.dash > 0 { 0.4 } else { 0.0 }) {
+        if r.dash > 0 {
+            g.gone = true
+            r.cues.push("pop")
+            r.puff(g.x, g.y, 24, 0x9a86ff)
+        } else if r.safe == 0 {
+            r.hearts -= 1
+            r.safe = SAFE
+            r.cues.push("hurt")
+            r.puff(r.x, r.y, 12, 0xff6a5a)
+            for _ in 0..8u32 { r.go(-dx / d.max(0.1) * -0.12, -dy / d.max(0.1) * -0.12) }
+            if r.hearts == 0 { r.end = .Lost }
+        }
+    }
+    r.glooms[i] = g
+}
+
+pub struct Game { k: kit.Kit, run: Run, look: Look, batch: sprite.Batch, paint: sprite.Painter, camera: sprite.Camera }
+pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
+    let k = kit.Kit.open(kit.KitDesc { title: "Fallen Stars", tagline: "Gather $NEED stars and light the beacon", sky: false, mouse_look: false, song: .Some(mixer.SongDesc { mood: .Mystery, key: 9, seed: 6 }) })
+    k.bind("dash", "Dash", app.KEY_SPACE, kit.PAD_A)
+    k.ready()
+    for s in [("star", "coin"), ("ready", "powerup"), ("win", "fanfare"), ("lost", "gong"), ("hurt", "hurt"), ("pop", "pop"), ("dash", "whoosh"), ("growl", "growl"), ("step", "soft footstep on grass")] { k.sound(s.0, s.1) }
+    let b = sprite.Batch.new()
+    let l = Look.new(mut b.sheet)
+    let r = Run.new()
+    let p = sprite.Painter.new()
+    p.set_field(sprite.Field.new(r.map, false))
+    let g = Game { k, run: r, look: l, batch: b, paint: p, camera: sprite.Camera { min_w: 380.0, min_h: 210.0, slack_x: 6.0, slack_y: 5.0, shake: 5.0 } }
+    g.restart()
+    g
+}
+fn Game.restart(mut g: Game) {
+    g.run = Run.new()
+    let p = spot(g.run.x, g.run.y)
+    g.camera.x = p.0 + 60.0
+    g.camera.y = p.1 - 20.0
+}
+/// Where a place on the map is in the picture.
+fn spot(x: f32, y: f32) -> (f32, f32) { ((x - y) * 16.0, (x + y) * 8.0) }
+
+fn Game.step(mut g: Game) {
+    if g.k.ticks == 1 { g.restart() }
+    // The screen's right is the map's x and -y; its up is -x and -y.
+    let m = g.k.move_stick()
+    g.run.step(Wish { x: (m.x - m.y) * 0.7071, y: (-m.x - m.y) * 0.7071, dash: g.k.actions.pressed("dash") })
+    for s in g.run.cues {
+        g.k.hear(s)
+        if s == "hurt" { g.camera.kick(0.6) }
+        if s == "pop" { g.camera.kick(0.3) }
+    }
+    let r = g.run
+    let (tx, ty) = if r.end == .Won { spot(r.bx, r.by) } else { spot(r.x, r.y) }
+    g.camera.follow(tx, ty - 14.0, 5.0, TICK)
+    g.tell()
+    if r.end == .Lost && r.after == 1 { g.k.hear("lost") }
+    if r.after == 100 {
+        let rows = [ui.Score { label: "Stars", value: "${r.got} / ${r.stars.len()}" }, ui.Score { label: "Hearts", value: "${r.hearts}" }, ui.Score { label: "Time", value: ui.clock(r.tick.to_f32() * TICK) }]
+        let all = r.got.to_u64() == r.stars.len()
+        if r.end == .Won { g.k.over("The beacon burns", 1 + (if all { 1 } else { 0 }) + (if r.tick.to_f32() * TICK < FAST { 1 } else { 0 }), rows) } else { g.k.over("Lost in the dark", 0, rows) }
+    }
+}
+/// What tools and the playtester see.
+fn Game.tell(mut g: Game) {
+    let r = g.run
+    let a = g.k.agent
+    a.player(math.Vec3.new(r.x, 0.0, r.y), r.turn)
+    for i in 0..r.stars.len() {
+        a.goal("star ${i + 1}", r.stars[i].got)
+        a.marker("star ${i + 1}", math.Vec3.new(r.stars[i].x, 0.0, r.stars[i].y))
+    }
+    a.goal("beacon", r.end == .Won)
+    a.marker("beacon", math.Vec3.new(r.bx, 0.0, r.by))
+    for i in 0..r.glooms.len() { if !r.glooms[i].gone { a.entity("gloom ${i + 1}", math.Vec3.new(r.glooms[i].x, 0.0, r.glooms[i].y), if r.glooms[i].hunts { "hunting" } else { "strolling" }) } }
+    a.probe("hearts", r.hearts.to_f32())
+    a.probe("stars", r.got.to_f32())
+    a.note("round", match r.end { .None => "playing", .Won => "won", .Lost => "lost" })
+    g.k.agent = a
+}
+
+/// How solid a tree is drawn: it fades while it hides the hero, a star or a gloom that hunts.
+fn cover(r: Run, x: f32, y: f32) -> f32 {
+    let (px, py) = spot(x, y)
+    let who: Vec<(f32, f32)> = [spot(r.x, r.y)]
+    for g in r.glooms { if g.hunts && !g.gone { who.push(spot(g.x, g.y)) } }
+    for k in r.stars { if !k.got { who.push(spot(k.x, k.y)) } }
+    for q in who { if (q.0 - px).abs() < 24.0 && py > q.1 && py - q.1 < 62.0 { return 0.4 } }
+    1.0
+}
+fn put(mut b: sprite.Batch, s: Stand, x: f32, y: f32, flash: f32, solid: f32) {
+    let (px, py) = spot(x, y)
+    b.put(sprite.Sprite { cell: s.cell, x: px, y: py, py: s.py, layer: 2, order: py, upright: true, flash, tint: ui.WHITE.alpha(solid) })
+    if s.lit != 0 { b.put(sprite.Sprite { cell: s.lit, x: px, y: py, py: s.py, layer: 2, order: py + 0.05, glow: 1.6, flash }) }
+}
+fn shadow(mut b: sprite.Batch, x: f32, y: f32, size: f32) {
+    let (px, py) = spot(x, y)
+    b.put(sprite.Sprite { cell: sprite.SOFT, x: px, y: py, py: 0.5, sx: size, sy: size * 0.5, tint: ui.rgba(0x000010, 0.55), glow: 1.0, layer: 1 })
+}
+/// The picture of a direction and a step.
+fn frame_of(all: [Stand], turn: f32, walk: f32) -> Stand { all[(((turn / (std.f32.PI * 0.25)).round().to_i32() + 16) % 8).to_u64() * 4 + (walk * 8.0).to_u64() % 4] }
+
+fn draw(r: Run, l: Look, t: f32, mut b: sprite.Batch, view: sprite.View) {
+    b.begin(view)
+    // Water runs on past the map; land stands twelve pixels above it.
+    let (left, right) = (view.left, view.left + view.w)
+    for y in -16..r.map.h + 16 { for x in -16..r.map.w + 16 {
+        let c = r.map.center(x, y)
+        if c.0 < left - 16.0 || c.0 > right + 16.0 { continue }
+        let kind = if r.map.has(x, y) { r.map.get(x, y) } else { WATER }
+        let n = sprite.noise(x, y, 8)
+        b.put(sprite.Sprite { cell: l.water[(t * 2.0 + n * 4.0).to_u64() % 4], x: c.0, y: c.1 + 12.0, py: 0.5, layer: -2 })
+        if kind == WATER { continue }
+        let (cell, deep): (u32, f32) = if kind == PATH { (l.path[(n * 3.0).to_u64() % 3], 12.0) } else if kind == PLANK { (l.plank, 3.0) } else { (l.grass[(n * 6.0).to_u64() % 6], 12.0) }
+        b.put(sprite.Sprite { cell, x: c.0, y: c.1 - 8.0, py: 0.0, layer: 0, order: c.1 })
+        if deep > 4.0 { b.put(sprite.Sprite { cell: sprite.SOFT, x: c.0, y: c.1 + 22.0, py: 0.5, sx: 1.4, sy: 0.6, tint: ui.rgba(0x7fd0e0, 0.16 + 0.05 * (t * 1.5 + n * 6.0).sin()), glow: 0.6, layer: -1 }) }
+    } }
+    for p in r.props {
+        let (x, y, v) = (p.x.to_f32() + 0.5, p.y.to_f32() + 0.5, (sprite.noise(p.x, p.y, 9) * 3.0).to_u64() % 3)
+        let (px, py) = spot(x, y)
+        match p.what {
+            'T' => put(mut b, l.trees[v], x, y, 0.0, cover(r, x, y))
+            'P' => put(mut b, l.pines[v], x, y, 0.0, cover(r, x, y))
+            'R' => put(mut b, l.rocks[v], x, y, 0.0, 1.0)
+            'L' => {
+                put(mut b, l.lamp, x, y, 0.0, 1.0)
+                b.lights.push(sprite.Light { x: px, y: py, r: 105.0, color: c(0xffc87a), power: 1.5, size: 6.0 })
+            }
+            _ => put(mut b, l.beacon, x, y, 0.0, 1.0)
+        }
+    }
+    let (lx, ly) = spot(r.bx, r.by)
+    if r.end == .Won {
+        let k = std.f32.smoothstep(0.0, 50.0, r.after.to_f32())
+        for q in [(30.0f32, 0.9f32, 0xfff2c0u32), (75.0, 0.4, 0xffb860)] { b.blob(lx, ly - 84.0, q.0 * k * (1.0 + 0.06 * (t * 11.0).sin()), c(q.2).alpha(q.1), 5, 2.5) }
+        b.lights.push(sprite.Light { x: lx, y: ly + 20.0, r: 420.0 * k, color: c(0xffca80), power: 2.2 * k, size: 30.0, shadows: false })
+    } else if r.got >= NEED { b.blob(lx, ly - 84.0, 14.0 + 4.0 * (t * 4.0).sin(), c(0xffd890).alpha(0.7), 5, 2.0) }
+    for i in 0..r.stars.len() {
+        let s = r.stars[i]
+        if s.got { continue }
+        let (px, py) = spot(s.x, s.y)
+        let up = 12.0 + (t * 2.4 + i.to_f32()).sin() * 2.5
+        shadow(mut b, s.x, s.y, 0.35)
+        b.put(sprite.Sprite { cell: l.star, x: px, y: py - up, py: 0.5, layer: 2, order: py, glow: 1.5 })
+        let halo = 0.8 + (t * 3.0 + i.to_f32()).sin() * 0.12
+        b.put(sprite.Sprite { cell: sprite.SOFT, x: px, y: py - up, py: 0.5, sx: halo, sy: halo, tint: ui.rgba(0xffdf80, 0.32), glow: 1.4, layer: 2, order: py + 0.05 })
+        b.lights.push(sprite.Light { x: px, y: py, r: 60.0, color: c(0xffe28a), power: 1.2, size: 5.0 })
+    }
+    for q in r.glooms {
+        if q.gone { continue }
+        shadow(mut b, q.x, q.y, 0.75)
+        put(mut b, frame_of(l.gloom, q.turn, q.walk), q.x, q.y, 0.0, 1.0)
+        let (px, py) = spot(q.x, q.y)
+        b.lights.push(sprite.Light { x: px, y: py, r: 34.0, color: c(0xff70d0), power: if q.hunts { 1.3 } else { 0.5 }, size: 4.0, shadows: false })
+        if q.hunts { b.blob(px, py - 10.0, 15.0, c(0xff60c8).alpha(0.22), 3, 1.0) }
+    }
+    if r.end != .Lost || r.after < 20 {
+        shadow(mut b, r.x, r.y, 0.65)
+        let man = frame_of(l.hero, r.turn, r.walk)
+        if r.safe % 12 < 7 || r.end != .None { put(mut b, man, r.x, r.y, if r.safe + 8 > SAFE { 0.9 } else { 0.0 }, 1.0) }
+        let (px, py) = spot(r.x, r.y)
+        // Shows faintly through what hides it.
+        b.put(sprite.Sprite { cell: man.cell, x: px, y: py, py: man.py, layer: 4, tint: ui.WHITE.alpha(0.3) })
+        b.lights.push(sprite.Light { x: px, y: py, r: 95.0, color: c(0xffd69a), power: 1.25 + 0.06 * (t * 7.0).sin(), size: 6.0 })
+    }
+    for m in r.motes {
+        let p = spot(m.x, m.y)
+        b.put(sprite.Sprite { cell: sprite.DOT, x: p.0, y: p.1 - m.z, py: 0.5, sx: m.size, sy: m.size, tint: c(m.color).alpha((m.life * 3.0).min(1.0)), glow: 1.8, layer: 6 })
+    }
+    // Fireflies drift over the land for company.
+    for i in 0..26i32 {
+        let (x, y) = (sprite.noise(i, 1, 11) * r.map.w.to_f32() + (t * 0.3 + i.to_f32()).sin(), sprite.noise(i, 2, 11) * r.map.h.to_f32() + (t * 0.23 + i.to_f32() * 2.0).cos())
+        let p = spot(x, y)
+        let k = (t * 1.3 + i.to_f32() * 1.7).sin().max(0.0)
+        b.put(sprite.Sprite { cell: sprite.DOT, x: p.0, y: p.1 - 14.0, py: 0.5, tint: c(0xd8ff9a).alpha(k), glow: 2.0, layer: 6 })
+    }
+}
+fn Game.hud(mut g: Game) {
+    let key = g.k.keys("dash")
+    let u = g.k.ui
+    let r = g.run
+    u.open("top", ui.Area { anchor: .TopLeft, dx: 22.0, dy: 18.0, gap: 8.0 })
+    u.open("hearts", ui.Area { dir: .Row, gap: 6.0 })
+    for i in 0..HEARTS { u.icon(.Heart, 28.0, if i < r.hearts { c(0xff5d6c) } else { ui.rgba(0x1a1020, 0.55) }) }
+    u.close()
+    u.open("stars", ui.Area { dir: .Row, gap: 8.0 })
+    u.icon(.Star, 26.0, c(0xffd24a))
+    u.scene_text("${r.got} / $NEED", 22.0)
+    u.close()
+    u.close()
+    u.open("clock", ui.Area { anchor: .TopRight, dx: 22.0, dy: 18.0 })
+    u.scene_text(ui.clock(r.tick.to_f32() * TICK), 22.0)
+    u.close()
+    let line = if r.end != .None { "" } else if r.got >= NEED { "The beacon is waiting, at the far north-east" } else if r.tick < 400 { "Gather $NEED stars. Dash through glooms with $key" } else { "" }
+    if !line.is_empty() {
+        u.open("line", ui.Area { anchor: .Bottom, dy: 30.0 })
+        u.scene_text(line, 20.0)
+        u.close()
+    }
+    g.k.ui = u
+}
+
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    if !g.k.begin() { return }
+    while g.k.tick() { g.step() }
+    if !g.k.drawing() { return }
+    draw(g.run, g.look, g.k.app.time.to_f32(), mut g.batch, g.camera.view(g.k.app.w, g.k.app.h))
+    if g.k.playing() { g.hud() }
+    let cmd = rhi.Cmd.new()
+    g.paint.draw(mut g.batch, NIGHT, mut cmd)
+    g.k.show_flat(mut cmd)
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat } {
+        let g = init()
+        while !g.k.app.quit { frame(mut g) }
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}

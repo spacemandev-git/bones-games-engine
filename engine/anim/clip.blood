@@ -35,6 +35,8 @@ pub struct Anim {
     pub contact: Vec<u8> = []
     /// Largest joint error against the source, metres.
     pub error: f32 = 0.0
+    /// Morph weights that go with the motion; see `Anim.shape_at`. Set it on any clip: `walk.shapes = Shapes.record(…)`.
+    pub shapes: Shapes = Shapes {}
     samples: u64 = 0
     fixed: Vec<Xf> = []
     rot_joint: Vec<u32> = []
@@ -54,6 +56,7 @@ pub struct Raw {
     pub poses: Vec<Xf>
     pub root: Vec<Motion> = []
     pub events: Vec<Event> = []
+    pub shapes: Shapes = Shapes {}
 }
 
 const HALF_ROOT: f32 = 0.70710678
@@ -116,7 +119,7 @@ fn Raw.pack_every(raw: Raw, rig: Rig, step: u64) -> Anim {
     let n = rig.len()
     let frames = raw.poses.len() / n
     let at = [i * step for i in 0..(frames - 1) / step + 1]
-    let a = Anim { name: raw.name.clone(), duration: raw.duration, looped: raw.looped, events: raw.events.clone(), samples: at.len() }
+    let a = Anim { name: raw.name.clone(), duration: raw.duration, looped: raw.looped, events: raw.events.clone(), shapes: raw.shapes.clone(), samples: at.len() }
     for f in at { a.root.push(if raw.root.len() > f { raw.root[f] } else { Motion {} }) }
     let hi: Vec<math.Vec3> = []
     for j in 0..n {
@@ -286,14 +289,14 @@ fn Anim.mark_contacts(mut a: Anim, rig: Rig) {
     }
     a.looped = own
 }
-pub fn Anim.bytes(a: Anim) -> u64 { a.rot.len() * 2 + a.pos.len() * 2 + a.size.len() * 4 + a.fixed.len() * 32 + a.pos_joint.len() * 28 + a.root.len() * 12 + a.contact.len() }
+pub fn Anim.bytes(a: Anim) -> u64 { a.rot.len() * 2 + a.pos.len() * 2 + a.size.len() * 4 + a.fixed.len() * 32 + a.pos_joint.len() * 28 + a.root.len() * 12 + a.contact.len() + a.shapes.val.len() + a.shapes.names.len() * 8 }
 /// One line about a clip, for logs and agents.
 pub fn Anim.show(a: Anim) -> str {
     let raw = a.fixed.len() * 32 * ((a.duration * 60.0).to_u32().to_u64() + 1)
     let e: str = ""
     for x in a.events { e = "${e} ${x.name}@${fixed(x.t, 2)}" }
     let m = a.root[a.samples - 1]
-    "${a.name}: ${fixed(a.duration, 2)} s${if a.looped { " loop" } else { "" }}, ${a.samples} samples, ${a.bytes()} bytes (1/${raw / a.bytes()} of raw), error ${fixed(a.error * 1000.0, 1)} mm, travel ${fixed(-m.z, 2)} m forward ${fixed(m.x, 2)} m right, turn ${fixed(m.yaw * 57.29578, 0)} deg, events${if e.is_empty() { " none" } else { e }}"
+    "${a.name}: ${fixed(a.duration, 2)} s${if a.looped { " loop" } else { "" }}, ${a.samples} samples, ${a.bytes()} bytes (1/${raw / a.bytes()} of raw), error ${fixed(a.error * 1000.0, 1)} mm, travel ${fixed(-m.z, 2)} m forward ${fixed(m.x, 2)} m right, turn ${fixed(m.yaw * 57.29578, 0)} deg, events${if e.is_empty() { " none" } else { e }}${if a.shapes.names.len() == 0 { "" } else { ", shapes ${std.text.join(a.shapes.names, " ")}" }}"
 }
 /// A number with `places` decimals.
 pub fn fixed(x: f32, places: u32) -> str {
@@ -319,17 +322,17 @@ pub fn fixed(x: f32, places: u32) -> str {
     pub seam: f32 = 0.15
     pub tolerance: f32 = 0.006
 }
-fn key_at(t: geo.Track, x: f32) -> (u64, u64, f32) {
-    let n = t.times.len()
+fn keys_around(times: [f32], step: bool, x: f32) -> (u64, u64, f32) {
+    let n = times.len()
     let (lo, hi) = (0u64, n)
     while lo < hi {
         let m = (lo + hi) / 2
-        if t.times[m] <= x { lo = m + 1 } else { hi = m }
+        if times[m] <= x { lo = m + 1 } else { hi = m }
     }
     if lo == 0 { return (0, 0, 0.0) }
     if lo == n { return (n - 1, n - 1, 0.0) }
-    let (a, b) = (t.times[lo - 1], t.times[lo])
-    (lo - 1, lo, if t.step || b <= a { 0.0 } else { (x - a) / (b - a) })
+    let (a, b) = (times[lo - 1], times[lo])
+    (lo - 1, lo, if step || b <= a { 0.0 } else { (x - a) / (b - a) })
 }
 /// Compresses clip `which` of a model for a rig made from the same model. The result faces -Z.
 pub fn Anim.from_clip(m: geo.Model, which: u64, rig: Rig, how: Import) -> Anim fails { Bad } {
@@ -347,7 +350,7 @@ pub fn Anim.from_clip(m: geo.Model, which: u64, rig: Rig, how: Import) -> Anim f
             let j = joint[t.node.to_u64()]
             if j < 0 { continue }
             let i = j.to_u64()
-            let (a, b, k) = key_at(t, x)
+            let (a, b, k) = keys_around(t.times, t.step, x)
             let top = rig.parent[i] < 0
             if t.path is .Rotation {
                 let q = mix_q(quat_at(t.values, a), quat_at(t.values, b), k)
@@ -359,9 +362,29 @@ pub fn Anim.from_clip(m: geo.Model, which: u64, rig: Rig, how: Import) -> Anim f
         }
         Motion {}
     }
+    if c.morphs.len() > 0 { raw.shapes = read_morphs(m, c)? }
     raw.take_root(rig, how)
     if how.looped { raw.close(rig.len(), how.seam) }
     raw.pack(rig, how.tolerance)
+}
+/// Weights of all meshes under one list of names: the parts of a head share their shapes.
+fn read_morphs(m: geo.Model, c: geo.Clip) -> Shapes fails { Bad } {
+    let names: Vec<str> = []
+    for t in c.morphs {
+        let g = t.mesh.to_u64()
+        if g >= m.meshes.len() { fail Bad { why: "clip \"${c.name}\" morphs mesh ${g}, which the model does not have" } }
+        if t.times.len() == 0 || t.values.len() != t.times.len() * m.meshes[g].morphs.len() { fail Bad { why: "clip \"${c.name}\": mesh \"${m.meshes[g].name}\" needs one weight for each of its ${m.meshes[g].morphs.len()} morph targets per key" } }
+        for n in mesh_shapes(m.meshes[g]) { if !names.contains(n) { names.push(n.clone()) } }
+    }
+    let to: Vec<Vec<i32>> = [bind(mesh_shapes(m.meshes[t.mesh.to_u64()]), names) for t in c.morphs]
+    Shapes.record(names, std.f32.max(c.duration, 0.01)) { x, mut w =>
+        for i in 0..c.morphs.len() {
+            let t = c.morphs[i]
+            let (a, b, k) = keys_around(t.times, t.step, x)
+            let n = to[i].len()
+            for j in 0..n { w[to[i][j].to_u64()] = lerp(t.values[a * n + j], t.values[b * n + j], k) }
+        }
+    }
 }
 fn quat_at(v: [f32], i: u64) -> math.Quat { math.Quat { x: v[i * 4], y: v[i * 4 + 1], z: v[i * 4 + 2], w: v[i * 4 + 3] } }
 fn Raw.take_root(mut r: Raw, rig: Rig, how: Import) {
@@ -412,10 +435,29 @@ pub fn Anim.to_clip(a: Anim, rig: Rig) -> geo.Clip {
     }
     c
 }
+/// The weight tracks for the meshes of a model, for export beside `Anim.to_clip`.
+pub fn Anim.to_morphs(a: Anim, m: geo.Model) -> Vec<geo.MorphTrack> {
+    let out: Vec<geo.MorphTrack> = []
+    if a.shapes.names.len() == 0 { return out }
+    for g in 0..m.meshes.len() {
+        let f = Fit.new(a.shapes.names, m.meshes[g])
+        if f.len() == 0 { continue }
+        let t = geo.MorphTrack { mesh: g.to_u32(), times: [], values: [] }
+        let (w, x): (Vec<f32>, Vec<f32>) = (Vec.filled(a.shapes.names.len(), 0.0f32), Vec.filled(m.meshes[g].morphs.len(), 0.0f32))
+        for s in 0..a.shapes.samples {
+            for i in 0..w.len() { w[i] = a.shapes.value(i, s, s, 0.0) }
+            f.apply(w, mut x)
+            t.times.push(a.duration * s.to_f32() / (a.shapes.samples - 1).to_f32())
+            for v in x { t.values.push(v) }
+        }
+        out.push(move t)
+    }
+    out
+}
 /// The clip as plain poses again.
 pub fn Anim.unpack(a: Anim) -> Raw {
     let n = a.fixed.len()
-    let r = Raw { name: a.name.clone(), duration: a.duration, looped: a.looped, poses: Vec.filled(n * a.samples, Xf {}), root: a.root.clone() }
+    let r = Raw { name: a.name.clone(), duration: a.duration, looped: a.looped, poses: Vec.filled(n * a.samples, Xf {}), root: a.root.clone(), shapes: a.shapes.clone() }
     for f in 0..a.samples {
         // The exact end of a loop would wrap to its start, which is the same pose.
         a.sample(if f == a.samples - 1 && a.looped { 0.0 } else { a.duration * f.to_f32() / (a.samples - 1).to_f32() }, mut r.poses[f * n..f * n + n])
@@ -429,6 +471,7 @@ pub fn Anim.mirrored(a: Anim, rig: Rig) -> Anim {
     let n = rig.len()
     let p: Vec<Xf> = Vec.filled(n, Xf {})
     r.name = "${a.name}_mirror"
+    r.shapes = a.shapes.mirrored()
     for f in 0..a.samples {
         for j in 0..n { p[j] = r.poses[f * n + j] }
         rig.mirror(p, mut r.poses[f * n..f * n + n])
@@ -444,7 +487,7 @@ pub fn Anim.retargeted(a: Anim, from: Rig, to: Rig) -> Anim fails { Bad } {
     let k = to.hip_height / from.hip_height
     let s = a.unpack()
     let (n, m) = (from.len(), to.len())
-    let r = Raw { name: a.name.clone(), duration: a.duration, looped: a.looped, poses: Vec.filled(m * a.samples, Xf {}), root: [Motion { x: x.x * k, z: x.z * k, yaw: x.yaw } for x in a.root], events: s.events.clone() }
+    let r = Raw { name: a.name.clone(), duration: a.duration, looped: a.looped, poses: Vec.filled(m * a.samples, Xf {}), root: [Motion { x: x.x * k, z: x.z * k, yaw: x.yaw } for x in a.root], events: s.events.clone(), shapes: a.shapes.clone() }
     for f in 0..a.samples { retarget(from, s.poses[f * n..f * n + n], to, mut r.poses[f * m..f * m + m]) }
     r.pack(to, 0.006)
 }

@@ -1,0 +1,163 @@
+/// A first-person game: carry a torch through a ruined temple, light its three fires, and the gate of the sun opens.
+/// The world is `assets/ruin.scene`: edit it while the game runs.
+namespace start_first
+
+const FIRES: [str; 3] = ["fire_1", "fire_2", "fire_3"]
+/// Metres from which a fire can be lit.
+const REACH: f32 = 2.4
+
+@derive(Copy) pub struct Fire { place: math.Vec3, lit: bool = false, flame: vfx.Playing = vfx.Playing {} }
+pub struct Game {
+    k: kit.Kit
+    level: kit.Level
+    hero: kit.Hero
+    fires: Vec<Fire> = []
+    /// 0 shut, 1 open.
+    gate: f32 = 0.0
+}
+
+pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
+    let k = kit.Kit.open(kit.KitDesc {
+        title: "Sun Temple", tagline: "Light three fires and the gate of the sun opens", assets: "games/start_first/assets"
+        camera: "first", weather: sky.Weather { haze: 1.6, ..sky.Weather.CLEAR }, song: .Some(mixer.SongDesc { mood: .Calm, key: 2, seed: 9 })
+    })
+    k.bind("jump", "Jump", app.KEY_SPACE, kit.PAD_A)
+    k.bind("use", "Light", app.KEY_E, kit.PAD_X)
+    k.bind("run", "Run", app.KEY_LSHIFT, kit.PAD_L1)
+    k.ready()
+    k.sound("light", "fire whoosh")
+    k.sound("gate", "deep stone rumble")
+    k.sound("jump", "jump")
+    k.sound("step", "soft footstep on gravel")
+    k.sound("win", "fanfare")
+    k.effect("fire", "fire")
+    k.effect("sparks", "sparks")
+    k.effect("dust", "big puff of brown dust")
+    let l = kit.Level.open(k, "ruin")
+    let h = kit.Hero.new(mut k, mut l.world, anim.HumanDesc {}, math.Vec3.ZERO, 0.0)
+    h.hidden = true
+    Game { k, level: l, hero: h }
+}
+fn Game.restart(mut g: Game) {
+    let (pos, yaw) = g.level.spawn_of("player")
+    g.hero.place(mut g.level.world, pos, yaw)
+    g.k.rig.face(yaw, 0.02)
+    g.level.reset()
+    for f in g.fires { g.k.fx.stop(f.flame) }
+    g.fires = [Fire { place: g.level.find(n) ?? math.Vec3.ZERO } for n in FIRES]
+    g.gate = 0.0
+}
+fn Game.lit(g: Game) -> u32 {
+    let n: u32 = 0
+    for f in g.fires { if f.lit { n += 1 } }
+    n
+}
+/// The fire within reach that does not burn yet.
+fn Game.near(g: Game) -> Option<u64> {
+    for i in 0..g.fires.len() { if !g.fires[i].lit && g.fires[i].place.distance(g.hero.body.pos) < REACH { return .Some(i) } }
+    .None
+}
+fn Game.step(mut g: Game) needs { std.tasks.Tasks } {
+    if g.k.ticks == 1 { g.restart() }
+    let jump = g.k.actions.pressed("jump")
+    if jump && g.hero.body.grounded { g.k.hear("jump") }
+    g.hero.yaw = g.k.rig.heading()
+    g.hero.step(mut g.level.world, g.k.move_world(), g.k.actions.held("run"), jump, false)
+    let feet = g.hero.body.pos
+    g.level.step(mut g.k, feet)
+    if g.hero.steps() { g.k.hear_at("step", feet) }
+    if g.k.actions.pressed("use") { if g.near() is .Some(i) {
+        let at = g.fires[i].place.add(math.Vec3.new(0.0, 1.15, 0.0))
+        g.fires[i].lit = true
+        g.fires[i].flame = g.k.burst_as("fire", vfx.Place { pos: at, scale: 0.6 })
+        let _ = g.k.burst("sparks", at)
+        g.k.hear_at("light", at)
+        if g.lit() == 3 { g.k.hear("gate") }
+    } }
+    // The gate sinks slowly, and the ground shakes until it is gone.
+    if g.lit() == 3 && g.gate < 1.0 {
+        g.gate = (g.gate + kit.TICK / 3.5).min(1.0)
+        g.level.slide("gate", g.gate)
+        g.k.rig.shake.trauma = 0.35
+        if g.k.ticks % 20 == 0 { let _ = g.k.burst("dust", math.Vec3.new((g.k.ticks % 5).to_f32() * 0.6 - 1.2, 0.1, -15.6)) }
+    }
+    for i in 0..3u64 {
+        g.k.agent.marker(FIRES[i], g.fires[i].place)
+        g.k.agent.goal(FIRES[i], g.fires[i].lit)
+    }
+    if feet.y < -20.0 { g.restart() }
+    let won = g.gate == 1.0 && g.level.at_goal("sanctum", feet, 2.5)
+    g.k.agent.goal("sanctum", won)
+    if won {
+        g.k.hear("win")
+        g.k.over("The sun is awake", if g.k.ticks < 5400 { 3 } else { 2 }, [ui.Score { label: "Fires", value: "3" }, ui.Score { label: "Time", value: ui.clock(g.k.ticks.to_f32() / 60.0) }])
+    }
+}
+/// The torch in the player's hand, and the light of every flame.
+fn Game.burn(mut g: Game) {
+    let t = g.k.ticks.to_f32() / 60.0
+    let flicker = 1.0 + (t * 11.0).sin() * 0.06 + (t * 23.7).sin() * 0.05
+    let v = g.k.view
+    let sway = math.Vec3.new((t * 1.7).sin() * 0.004, (t * 2.3).sin() * 0.005, 0.0)
+    let at = math.Mat4.from_rotation_translation(v.rot, v.eye).mul(math.Mat4.from_rotation_translation(math.Quat.from_rotation_z(-0.18), math.Vec3.new(0.27, -0.27, -0.56).add(sway)))
+    if g.level.model("torch.txt") is .Some(m) { g.k.batch.push(m, at) }
+    let tip = at.transform_point3(math.Vec3.new(0.0, 0.29, 0.0))
+    // Three flames of one shape, each with its own dance, blown back when the player moves.
+    let wind = v.rot.conjugate().mul_vec3(g.hero.body.vel.neg()).scale(0.07)
+    if g.level.model("flame.txt") is .Some(m) { for i in 0..3u64 {
+        let a = t * 9.0 + i.to_f32() * 2.1
+        let lean = math.Quat.from_rotation_x(wind.z.clamp(-0.5, 0.5) + a.sin() * 0.07).mul(math.Quat.from_rotation_z(-(wind.x.clamp(-0.5, 0.5)) + (a * 1.4).cos() * 0.08))
+        let size = 1.0 - i.to_f32() * 0.22
+        let own = math.Mat4.from_scale_rotation_translation(math.Vec3.new(size, size * (1.05 + (a * 2.1).sin() * 0.16), size), v.rot.mul(lean), tip.add(v.right().scale((a * 0.8).sin() * 0.012)).sub(math.Vec3.new(0.0, 0.02, 0.0)))
+        g.k.batch.push(m, own)
+    } }
+    let warm = math.Vec3.new(1.0, 0.50, 0.18)
+    g.k.light(gfx.Light { pos: tip.add(v.forward().scale(0.25)), range: 11.0, color: warm.scale(9.0 * flicker), shadow: false })
+    for f in g.fires { if f.lit { g.k.light(gfx.Light { pos: f.place.add(math.Vec3.new(0.0, 1.75, 0.0)), range: 15.0, color: warm.scale(42.0 * flicker) }) } }
+}
+fn Game.hud(mut g: Game) {
+    let near = g.near()
+    let line = if near.is_some() { "${g.k.keys("use")}: light the fire" } else if g.lit() == 3 { "The gate in the north is open" } else { "" }
+    let u = g.k.ui
+    u.open("fires", ui.Area { anchor: .TopLeft, dx: 22.0, dy: 18.0, dir: .Row, gap: 8.0 })
+    for f in g.fires { u.icon(.Flame, 34.0, if f.lit { u.theme.accent } else { u.theme.accent.darker(0.7) }) }
+    u.close()
+    if !line.is_empty() {
+        u.open("line", ui.Area { anchor: .Bottom, dy: 34.0 })
+        u.scene_text(line, 22.0)
+        u.close()
+    }
+    g.k.ui = u
+}
+
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    if !g.k.begin() { return }
+    if g.level.follow(mut g.k) { g.restart() }
+    if g.level.ready { while g.k.tick() { g.step() } }
+    g.hero.film(mut g.k, g.level.world)
+    if !g.k.drawing() { return }
+    g.level.draw(mut g.k)
+    g.burn()
+    if g.k.playing() { g.hud() }
+    g.k.show()
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
+        let g = init()
+        let saves: Vec<Game> = []
+        while !g.k.app.quit {
+            frame(mut g)
+            agent.rewind(g.k.agent.wish(), mut g, mut saves)
+        }
+        app.log("gpu ms: opaque ${rhi.timing(1)} late ${rhi.timing(2)} post ${rhi.timing(3)} sky ${rhi.timing(20) + rhi.timing(21) + rhi.timing(22) + rhi.timing(23)}, cpu ${g.k.cpu_ns / 1000} us")
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat, par.Web } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}

@@ -1,0 +1,495 @@
+namespace floorplan
+
+@derive(Copy, Eq) pub enum Top {
+    /// Sloping to all sides. Needs an outline without inward corners, else the roof is flat.
+    Hip
+    Flat
+}
+/// How a plan is turned into a house. Metres; colours are linear.
+pub struct Build {
+    pub top: Top = Top.Hip
+    /// Rise of a hip roof per metre.
+    pub pitch: f32 = 0.5
+    /// How far the roof stands out.
+    pub eave: f32 = 0.45
+    /// The floor's height above the ground, at y = -base.
+    pub base: f32 = 0.16
+    pub skirting: f32 = 0.09
+    pub outside: math.Vec3 = math.Vec3 { x: 0.78, y: 0.74, z: 0.66 }
+    pub inside: math.Vec3 = math.Vec3 { x: 0.80, y: 0.78, z: 0.73 }
+    pub trim: math.Vec3 = math.Vec3 { x: 0.82, y: 0.81, z: 0.78 }
+    pub frames: math.Vec3 = math.Vec3 { x: 0.045, y: 0.05, z: 0.055 }
+}
+/// A door leaf: `model` hangs at `hinge`, turned by `shut` about y when closed, `open` when open.
+pub struct Leaf { pub model: geo.Model, pub hinge: math.Vec3, pub shut: f32, pub open: f32 }
+/// `k` 0 shut to 1 open.
+pub fn Leaf.at(l: Leaf, k: f32) -> math.Mat4 { math.Mat4.from_translation(l.hinge).mul(math.Mat4.from_rotation_y(l.shut + (l.open - l.shut) * k)) }
+
+/// The finished house. The sheet's x and y are the world's x and z; the floor is at y 0.
+pub struct House {
+    /// Walls, floors, windows, trim. Closed on top, so it can be looked into without `lid`.
+    pub shell: geo.Model
+    /// Ceilings and roof.
+    pub lid: geo.Model
+    pub leaves: Vec<Leaf>
+    /// Triangles for physics: walls, floors, ceilings, shut windows, open doorways. Leaves are not in it.
+    pub solid: geo.Mesh
+    /// Where people walk: rooms, doorways and the steps outside, for `nav` or anything else.
+    pub floor: geo.Mesh
+    /// A place under the ceiling of each room, for a lamp.
+    pub lamps: Vec<math.Vec3>
+}
+
+const PLASTER: u64 = 0
+const RENDER: u64 = 1
+const BOARDS: u64 = 2
+const TILES: u64 = 3
+const TRIM: u64 = 4
+const FRAME: u64 = 5
+const GLASS: u64 = 6
+const ROOF: u64 = 7
+const STONE: u64 = 8
+const KINDS: u64 = 9
+
+fn v2(x: f32, y: f32) -> math.Vec2 { math.Vec2 { x, y } }
+fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y, z } }
+fn up(p: math.Vec2, y: f32) -> math.Vec3 { v3(p.x, y, p.y) }
+
+/// Triangles by material.
+struct Pen { parts: Vec<geo.Mesh>, solid: geo.Mesh, tint: math.Vec3 }
+fn Pen.new() -> Pen { Pen { parts: [geo.Mesh { material: i.to_u32() } for i in 0..KINDS], solid: geo.Mesh { name: "solid" }, tint: math.Vec3.ONE } }
+fn Pen.point(mut p: Pen, kind: u64, at: math.Vec3, n: math.Vec3) -> u32 {
+    // Patterns run on in metres: along the wall and up, or over the floor.
+    let (u, v) = if n.y.abs() > 0.5 { (at.x, at.z) } else if n.x.abs() > n.z.abs() { (at.z, -at.y) } else { (at.x, -at.y) }
+    for f in [p.tint.x, p.tint.y, p.tint.z, 1.0] { p.parts[kind].color.push(f) }
+    p.parts[kind].add(at, n, u * 0.5, v * 0.5)
+}
+/// A flat piece with its corners against the clock as seen from the front.
+fn Pen.quad(mut p: Pen, kind: u64, a: math.Vec3, b: math.Vec3, c: math.Vec3, d: math.Vec3) {
+    let n = c.sub(a).cross(d.sub(b)).normalize_or_zero()
+    if c.sub(a).cross(d.sub(b)).length() < 1.0e-7 { return }
+    let i = p.point(kind, a, n)
+    for q in [b, c, d] { let _ = p.point(kind, q, n) }
+    p.parts[kind].tri(i, i + 1, i + 2)
+    p.parts[kind].tri(i, i + 2, i + 3)
+}
+fn block(mut m: geo.Mesh, a: math.Vec3, b: math.Vec3, c: math.Vec3, d: math.Vec3) {
+    let n = c.sub(a).cross(d.sub(b)).normalize_or_zero()
+    let i = m.add(a, n, 0.0, 0.0)
+    for q in [b, c, d] { let _ = m.add(q, n, 0.0, 0.0) }
+    m.tri(i, i + 1, i + 2)
+    m.tri(i, i + 2, i + 3)
+}
+/// A filled shape at height `y`, seen from above or from below.
+fn Pen.sheet(mut p: Pen, kind: u64, t: [math.Vec2], y: f32, above: bool) {
+    let n = if above { math.Vec3.Y } else { math.Vec3.NEG_Y }
+    for i in 0..t.len() / 3 {
+        let a = p.point(kind, up(t[i * 3], y), n)
+        let b = p.point(kind, up(t[i * 3 + 1], y), n)
+        let c = p.point(kind, up(t[i * 3 + 2], y), n)
+        if above { p.parts[kind].tri(a, c, b) } else { p.parts[kind].tri(a, b, c) }
+    }
+}
+fn flat(mut m: geo.Mesh, t: [math.Vec2], y: f32, above: bool) {
+    let n = if above { math.Vec3.Y } else { math.Vec3.NEG_Y }
+    for i in 0..t.len() / 3 {
+        let a = m.add(up(t[i * 3], y), n, 0.0, 0.0)
+        let b = m.add(up(t[i * 3 + 1], y), n, 0.0, 0.0)
+        let c = m.add(up(t[i * 3 + 2], y), n, 0.0, 0.0)
+        if above { m.tri(a, c, b) } else { m.tri(a, b, c) }
+    }
+}
+/// A box over the bar from `a` to `b` on the sheet, `wide` across, between two heights.
+fn Pen.bar(mut p: Pen, kind: u64, a: math.Vec2, b: math.Vec2, wide: f32, y0: f32, y1: f32) {
+    let n = plans.right(b.sub(a).normalize_or_zero()).scale(wide * 0.5)
+    let c = [a.sub(n), b.sub(n), b.add(n), a.add(n)]
+    for i in 0..4u64 {
+        let (q, r) = (c[(i + 1) % 4], c[i])
+        p.quad(kind, up(q, y0), up(r, y0), up(r, y1), up(q, y1))
+    }
+    p.quad(kind, up(c[0], y1), up(c[3], y1), up(c[2], y1), up(c[1], y1))
+    p.quad(kind, up(c[0], y0), up(c[1], y0), up(c[2], y0), up(c[3], y0))
+}
+/// The part of a wall face from `a` to `b` that an opening takes away.
+@derive(Copy) struct Cut { u0: f32, u1: f32, v0: f32, v1: f32 }
+fn cuts(p: plans.Plan, wall: u32, a: math.Vec2, b: math.Vec2, doors_only: bool) -> Vec<Cut> {
+    let out: Vec<Cut> = []
+    if wall == plans.NONE { return out }
+    let (d, l) = (b.sub(a).normalize_or_zero(), a.distance(b))
+    for o in p.openings {
+        if o.wall != wall || (doors_only && o.kind is .Window) { continue }
+        let u = p.centre(o).sub(a).dot(d)
+        let (u0, u1) = ((u - o.w * 0.5).max(0.0), (u + o.w * 0.5).min(l))
+        if u1 - u0 > 0.02 { out.push(Cut { u0, u1, v0: o.sill, v1: (o.sill + o.h).min(p.height) }) }
+    }
+    out.sort_by { q, r => if q.u0 < r.u0 { .Less } else { .Greater } }
+    out
+}
+/// The rectangles left of a face `l` long between two heights.
+fn left_of(cuts: [Cut], l: f32, y0: f32, y1: f32) -> Vec<Cut> {
+    let out: Vec<Cut> = []
+    let u: f32 = 0.0
+    for c in cuts {
+        if c.u0 > u { out.push(Cut { u0: u, u1: c.u0, v0: y0, v1: y1 }) }
+        let from = c.u0.max(u)
+        if c.u1 > from {
+            if c.v0 > y0 { out.push(Cut { u0: from, u1: c.u1, v0: y0, v1: c.v0 }) }
+            if c.v1 < y1 { out.push(Cut { u0: from, u1: c.u1, v0: c.v1, v1: y1 }) }
+        }
+        u = u.max(c.u1)
+    }
+    if u < l { out.push(Cut { u0: u, u1: l, v0: y0, v1: y1 }) }
+    out
+}
+/// The wall faces along a loop, seen from its right.
+fn Pen.faces(mut p: Pen, plan: plans.Plan, l: plans.Loop, kind: u64, y0: f32) {
+    let n = l.corners.len()
+    for i in 0..n {
+        let (a, b) = (l.corners[i], l.corners[(i + 1) % n])
+        let (d, len) = (b.sub(a).normalize_or_zero(), a.distance(b))
+        for q in left_of(cuts(plan, l.sides[i], a, b, false), len, y0, plan.height) {
+            let (s, t) = (a.add(d.scale(q.u0)), a.add(d.scale(q.u1)))
+            p.quad(kind, up(s, q.v0), up(t, q.v0), up(t, q.v1), up(s, q.v1))
+        }
+        // Panes stop people: only doorways are open.
+        for q in left_of(cuts(plan, l.sides[i], a, b, true), len, y0, plan.height) {
+            let (s, t) = (a.add(d.scale(q.u0)), a.add(d.scale(q.u1)))
+            block(mut p.solid, up(s, q.v0), up(t, q.v0), up(t, q.v1), up(s, q.v1))
+        }
+    }
+}
+/// Skirting along a room, with gaps at the doors.
+fn Pen.skirting(mut p: Pen, plan: plans.Plan, l: plans.Loop, high: f32) {
+    let thin: f32 = 0.014
+    let inner = grown(l.corners, thin)
+    let n = l.corners.len()
+    for i in 0..n {
+        let (a, b, c, e) = (l.corners[i], l.corners[(i + 1) % n], inner[i], inner[(i + 1) % n])
+        let (d, len) = (b.sub(a).normalize_or_zero(), a.distance(b))
+        let doors = cuts(plan, l.sides[i], a, b, true)
+        let gaps: Vec<Cut> = [Cut { u0: k.u0 - 0.075, u1: k.u1 + 0.075, v0: 0.0, v1: 1.0 } for k in doors]
+        for q in left_of(gaps, len, 0.0, high) {
+            if q.u1 - q.u0 < 0.01 || q.v1 < high - 0.001 { continue }
+            let (s, t) = (a.add(d.scale(q.u0)), a.add(d.scale(q.u1)))
+            let w = plans.right(d).scale(thin)
+            let (g, h) = (if q.u0 <= 0.0 { c } else { s.add(w) }, if q.u1 >= len { e } else { t.add(w) })
+            p.quad(TRIM, up(g, 0.0), up(h, 0.0), up(h, high), up(g, high))
+            p.quad(TRIM, up(g, high), up(h, high), up(t, high), up(s, high))
+            if q.u0 > 0.0 { p.quad(TRIM, up(s, 0.0), up(g, 0.0), up(g, high), up(s, high)) }
+            if q.u1 < len { p.quad(TRIM, up(h, 0.0), up(t, 0.0), up(t, high), up(h, high)) }
+        }
+    }
+}
+
+/// Builds the house of a plan. Call `find_rooms` first, or read the plan from a picture, which does.
+pub fn build(plan: plans.Plan, k: Build) -> House {
+    let (p, lid) = (Pen.new(), Pen.new())
+    let floor = geo.Mesh { name: "floor" }
+    let lamps: Vec<math.Vec3> = []
+    let h = plan.height
+    for r in plan.rooms {
+        let ring = plans.Loop { corners: r.corners.clone(), sides: r.sides.clone() }
+        let holes = [q.corners.clone() for q in r.holes]
+        let t = fill(r.corners, holes)
+        let wet = r.name.contains("bath") || r.name.contains("kitchen") || r.name.contains("wc") || r.name.contains("shower") || r.name.contains("ward")
+        p.sheet(if wet { TILES } else { BOARDS }, t, 0.0, true)
+        flat(mut floor, t, 0.0, true)
+        lid.tint = v3(1.05, 1.05, 1.05)
+        lid.sheet(PLASTER, t, h, false)
+        flat(mut p.solid, t, h, false)
+        p.faces(plan, ring, PLASTER, 0.0)
+        p.skirting(plan, ring, k.skirting)
+        for q in r.holes {
+            p.faces(plan, q, PLASTER, 0.0)
+            p.skirting(plan, q, k.skirting)
+            p.sheet(TRIM, fill(q.corners, rooms_in(plan, q)), h, true)
+        }
+        lamps.push(up(r.heart().0, h - 0.35))
+    }
+    p.faces(plan, plan.outline, RENDER, -k.base - 0.3)
+    // The cut through the walls, for looking in from above.
+    p.sheet(TRIM, fill(plan.outline.corners, rooms_in(plan, plan.outline)), h, true)
+    for s in plan.stubs {
+        let (n, wall) = (plans.right(s.dir()).scale(s.thick * 0.5), wall_along(plan, s))
+        let c: Vec<math.Vec2> = [s.a.add(n), s.b.add(n), s.b.sub(n), s.a.sub(n)]
+        let l = plans.Loop { corners: c.clone(), sides: [wall, plans.NONE, wall, plans.NONE] }
+        p.faces(plan, l, PLASTER, 0.0)
+        p.skirting(plan, l, k.skirting)
+        p.sheet(TRIM, fill(c, []), h, true)
+    }
+    let leaves: Vec<Leaf> = []
+    for o in plan.openings { fit_opening(plan, o, k, mut p, mut floor, mut leaves) }
+    // What people walk on is solid too.
+    let first = p.solid.vertex_count().to_u32()
+    for i in 0..floor.vertex_count() { let _ = p.solid.add(floor.at(i), math.Vec3.Y, 0.0, 0.0) }
+    for i in floor.idx { p.solid.idx.push(first + i) }
+    lid.roof(plan, k)
+    House { shell: p.model("shell", k), lid: lid.model("lid", k), leaves, solid: p.solid.clone(), floor, lamps }
+}
+/// The rooms that lie in a loop, as holes.
+priv fn rooms_in(p: plans.Plan, l: plans.Loop) -> Vec<Vec<math.Vec2>> {
+    // The outline holds only the rooms that no other room holds.
+    let out: Vec<Vec<math.Vec2>> = []
+    for r in p.rooms {
+        if !plans.inside(l.corners, r.corners[0]) { continue }
+        let deeper = false
+        for q in p.rooms { for h in q.holes { if plans.inside(h.corners, r.corners[0]) && plans.twice_area(h.corners).abs() < plans.twice_area(l.corners).abs() - 0.01 { deeper = true } } }
+        if !deeper { out.push(r.corners.clone()) }
+    }
+    out
+}
+priv fn wall_along(p: plans.Plan, s: plans.Wall) -> u32 {
+    let m = s.a.lerp(s.b, 0.5)
+    for i in 0..p.walls.len() { if p.walls[i].local(m).y.abs() < 0.01 && body(p.walls[i], m, 0.0, 0.0) && plans.cross(p.walls[i].dir(), s.dir()).abs() < 0.02 { return i.to_u32() } }
+    plans.NONE
+}
+/// Local axes of an opening: along the wall, across it to the right, and up.
+@derive(Copy) priv struct Frame3 { c: math.Vec2, d: math.Vec2, n: math.Vec2 }
+priv fn Frame3.at(f: Frame3, u: f32, v: f32, y: f32) -> math.Vec3 { up(f.c.add(f.d.scale(u)).add(f.n.scale(v)), y) }
+priv fn Pen.brick(mut p: Pen, kind: u64, f: Frame3, u0: f32, u1: f32, v0: f32, v1: f32, y0: f32, y1: f32) {
+    let (a, b) = (f.at(u0, (v0 + v1) * 0.5, 0.0), f.at(u1, (v0 + v1) * 0.5, 0.0))
+    p.bar(kind, v2(a.x, a.z), v2(b.x, b.z), (v1 - v0).abs(), y0, y1)
+}
+/// A flat piece that faces `to`, in the picture and in the way.
+priv fn Pen.pane(mut p: Pen, kind: u64, a: math.Vec3, b: math.Vec3, c: math.Vec3, d: math.Vec3, to: math.Vec3) {
+    if c.sub(a).cross(d.sub(b)).dot(to) > 0.0 {
+        p.quad(kind, a, b, c, d)
+        block(mut p.solid, a, b, c, d)
+    } else {
+        p.quad(kind, d, c, b, a)
+        block(mut p.solid, d, c, b, a)
+    }
+}
+/// Reveals, frames, panes, sills, linings, thresholds and leaf of one opening.
+priv fn fit_opening(plan: plans.Plan, o: plans.Opening, k: Build, mut p: Pen, mut floor: geo.Mesh, mut leaves: Vec<Leaf>) {
+    let w = plan.walls[o.wall.to_u64()]
+    let f = Frame3 { c: plan.centre(o), d: w.dir(), n: plans.right(w.dir()) }
+    let (half, deep, y0, y1) = (o.w * 0.5, w.thick * 0.5, o.sill, (o.sill + o.h).min(plan.height))
+    let (rl, rr) = plan.beside(o)
+    let out: f32 = if rl < 0 { -1.0 } else if rr < 0 { 1.0 } else { 0.0 }
+    let window = o.kind is .Window
+    let lining = if window { PLASTER } else { TRIM }
+    for s in [-1.0f32, 1.0f32] { p.pane(lining, f.at(s * half, -deep, y0), f.at(s * half, deep, y0), f.at(s * half, deep, y1), f.at(s * half, -deep, y1), up(f.d.scale(-s), 0.0)) }
+    if y1 < plan.height - 0.001 { p.pane(lining, f.at(-half, -deep, y1), f.at(half, -deep, y1), f.at(half, deep, y1), f.at(-half, deep, y1), math.Vec3.NEG_Y) }
+    if window {
+        p.pane(lining, f.at(-half, -deep, y0), f.at(half, -deep, y0), f.at(half, deep, y0), f.at(-half, deep, y0), math.Vec3.Y)
+        let (v, e, t) = (out * deep * 0.35, 0.055f32, 0.035f32)
+        p.brick(FRAME, f, -half, half, v - t, v + t, y0, y0 + e)
+        p.brick(FRAME, f, -half, half, v - t, v + t, y1 - e, y1)
+        let n = (o.w / 0.95).ceil().max(1.0)
+        for i in 0..n.to_u32() + 1 {
+            let u = -half + e * 0.5 + (o.w - e) * i.to_f32() / n
+            p.brick(FRAME, f, u - e * 0.5, u + e * 0.5, v - t, v + t, y0 + e, y1 - e)
+        }
+        p.quad(GLASS, f.at(-half, v, y0), f.at(half, v, y0), f.at(half, v, y1), f.at(-half, v, y1))
+        if out != 0.0 {
+            // A board inside, a stone outside.
+            p.brick(TRIM, f, -half, half, v - out * t, -out * (deep + 0.04), y0, y0 + 0.025)
+            p.brick(STONE, f, -half - 0.05, half + 0.05, out * deep, out * (deep + 0.05), y0 - 0.05, y0 + 0.012)
+            p.brick(STONE, f, -half, half, v + out * t, out * deep, y0, y0 + 0.012)
+        }
+        return
+    }
+    let e = 0.07f32
+    for s in [-1.0f32, 1.0f32] {
+        let (v, z) = (s * deep, s * (deep + 0.018))
+        p.brick(TRIM, f, -half - e, -half, v, z, 0.0, y1 + e)
+        p.brick(TRIM, f, half, half + e, v, z, 0.0, y1 + e)
+        p.brick(TRIM, f, -half, half, v, z, y1, y1 + e)
+    }
+    p.quad(if out != 0.0 { STONE } else { BOARDS }, f.at(-half, deep, 0.0), f.at(half, deep, 0.0), f.at(half, -deep, 0.0), f.at(-half, -deep, 0.0))
+    block(mut floor, f.at(-half, deep, 0.0), f.at(half, deep, 0.0), f.at(half, -deep, 0.0), f.at(-half, -deep, 0.0))
+    if out != 0.0 {
+        // A step in front of the house.
+        let (v, z, u, y) = (out * deep, out * (deep + 0.9), half + 0.3, -0.02f32)
+        p.brick(STONE, f, -u, u, v, z, -k.base - 0.1, y)
+        let c = [f.at(-u, z, y), f.at(u, z, y), f.at(u, v, y), f.at(-u, v, y)]
+        if out > 0.0 { block(mut floor, c[0], c[1], c[2], c[3]) } else { block(mut floor, c[3], c[2], c[1], c[0]) }
+        for q in [(f.at(-u, z, y), f.at(u, z, y)), (f.at(-u, v, y), f.at(-u, z, y)), (f.at(u, v, y), f.at(u, z, y))] {
+            let low = v3(0.0, -k.base - 0.1, 0.0)
+            let away = q.0.lerp(q.1, 0.5).sub(f.at(0.0, (v + z) * 0.5, y))
+            let (a, b) = if q.1.sub(q.0).cross(math.Vec3.Y).dot(away) > 0.0 { (q.0, q.1) } else { (q.1, q.0) }
+            block(mut p.solid, a.add(low), b.add(low), b, a)
+        }
+    }
+    if !(o.kind is .Door) { return }
+    // Without a swing on the drawing the leaf opens into the room.
+    let side: f32 = if o.swing > 0 { 1.0 } else if o.swing < 0 { -1.0 } else if rr >= 0 { 1.0 } else { -1.0 }
+    let (hinge, along) = if o.far_hinge { (half - 0.024, f.d.neg()) } else { (0.024 - half, f.d) }
+    let to = f.n.scale(side)
+    let shut = std.f32.atan2(-along.y, along.x)
+    let turn = std.f32.atan2(-to.y, to.x) - shut
+    if turn > std.f32.PI { turn -= std.f32.TAU }
+    if turn < -std.f32.PI { turn += std.f32.TAU }
+    leaves.push(Leaf { model: leaf_model(o.w - 0.05, y1 - 0.012, k, out != 0.0), hinge: f.at(hinge, side * (deep - 0.022), 0.0), shut, open: shut + turn * 0.98 })
+}
+/// A panelled leaf with handles: hinge at the origin, reaching along +x.
+priv fn leaf_model(w: f32, h: f32, k: Build, front: bool) -> geo.Model {
+    let p = Pen.new()
+    let f = Frame3 { c: math.Vec2.ZERO, d: math.Vec2.X, n: math.Vec2.Y }
+    let body_ = if front { FRAME } else { TRIM }
+    if front { p.tint = v3(1.3, 3.0, 2.6) }
+    let (t, e) = (0.02f32, 0.11f32)
+    // Stiles and rails around two sunk panels.
+    p.brick(body_, f, 0.0, e, -t, t, 0.006, h)
+    p.brick(body_, f, w - e, w, -t, t, 0.006, h)
+    for y in [(0.006f32, 0.2f32), (0.95f32, 1.09f32), (h - 0.12, h)] { p.brick(body_, f, e, w - e, -t, t, y.0, y.1) }
+    for y in [(0.2f32, 0.95f32), (1.09f32, h - 0.12)] { p.brick(body_, f, e, w - e, -t * 0.4, t * 0.4, y.0, y.1) }
+    p.tint = math.Vec3.ONE.scale(4.0)
+    for s in [-1.0f32, 1.0f32] {
+        p.brick(FRAME, f, w - 0.07, w - 0.05, s * t, s * (t + 0.05), 1.01, 1.03)
+        p.brick(FRAME, f, w - 0.18, w - 0.05, s * (t + 0.035), s * (t + 0.05), 1.01, 1.03)
+    }
+    p.model("leaf", k)
+}
+/// The part of a convex shape where `f` is not negative; `f` is linear, given at the corners.
+priv fn clipped(c: [math.Vec2], f: [f32]) -> Vec<math.Vec2> {
+    let out: Vec<math.Vec2> = []
+    for i in 0..c.len() {
+        let j = (i + 1) % c.len()
+        if f[i] >= 0.0 { out.push(c[i]) }
+        if (f[i] >= 0.0) != (f[j] >= 0.0) { out.push(c[i].lerp(c[j], f[i] / (f[i] - f[j]))) }
+    }
+    out
+}
+priv fn Pen.roof(mut p: Pen, plan: plans.Plan, k: Build) {
+    p.tint = math.Vec3.ONE
+    let c = backwards(grown(plan.outline.corners, k.eave))
+    let (n, y0, y1) = (c.len(), plan.height + 0.03, plan.height + 0.22)
+    p.sheet(TRIM, fill(c, []), y0, false)
+    let bulges = true
+    for i in 0..n {
+        let (a, b, d) = (c[i], c[(i + 1) % n], c[(i + 2) % n])
+        if plans.cross(b.sub(a), d.sub(b)) < -1.0e-4 { bulges = false }
+        p.quad(TRIM, up(b, y0), up(a, y0), up(a, y1), up(b, y1))
+    }
+    if k.top is .Flat || !bulges {
+        // A rim, and a surface sunk behind it.
+        let inner = grown(c, 0.18)
+        for i in 0..n {
+            let (a, b, q, r) = (c[i], c[(i + 1) % n], inner[(i + 1) % n], inner[i])
+            p.quad(STONE, up(r, y1), up(q, y1), up(b, y1), up(a, y1))
+            p.quad(STONE, up(r, y1 - 0.09), up(q, y1 - 0.09), up(q, y1), up(r, y1))
+        }
+        p.sheet(STONE, fill(inner, []), y1 - 0.09, true)
+        return
+    }
+    // Each side rises at the same slope and rules where it is the lowest.
+    for i in 0..n {
+        let (a, d) = (c[i], c[(i + 1) % n].sub(c[i]).normalize_or_zero())
+        let area = [q for q in c]
+        for j in 0..n {
+            if j == i || area.len() < 3 { continue }
+            let (b, e) = (c[j], c[(j + 1) % n].sub(c[j]).normalize_or_zero())
+            let above: Vec<f32> = [plans.cross(e, q.sub(b)) - plans.cross(d, q.sub(a)) for q in area]
+            area = clipped(area, above)
+        }
+        if area.len() < 3 { continue }
+        let up_ = v3(d.y * k.pitch, 1.0, -d.x * k.pitch).normalize_or_zero()
+        let first = p.parts[ROOF].vertex_count().to_u32()
+        let slope = (1.0 + k.pitch * k.pitch).sqrt()
+        for q in area {
+            let (u, v) = (q.sub(a).dot(d), plans.cross(d, q.sub(a)))
+            for t in [1.0f32, 1.0, 1.0, 1.0] { p.parts[ROOF].color.push(t) }
+            let _ = p.parts[ROOF].add(up(q, y1 + v * k.pitch), up_, u * 0.5, -v * slope * 0.5)
+        }
+        for t in 1..area.len().to_u32() - 1 { p.parts[ROOF].tri(first, first + t + 1, first + t) }
+    }
+}
+/// The parts that hold something, with their materials.
+priv fn Pen.model(p: Pen, name: str, k: Build) -> geo.Model {
+    let m = geo.Model { name: name.clone() }
+    m.materials = [
+        geo.Material { albedo: k.inside, rough: 0.9 }
+        geo.Material { albedo: k.outside, rough: 0.92 }
+        geo.Material { albedo: math.Vec3.ONE, rough: 0.42, albedo_tex: 0 }
+        geo.Material { albedo: math.Vec3.ONE, rough: 0.22, albedo_tex: 1 }
+        geo.Material { albedo: k.trim, rough: 0.45 }
+        geo.Material { albedo: k.frames, rough: 0.4 }
+        geo.Material { albedo: v3(0.75, 0.85, 0.88), rough: 0.04, alpha: .Blend, opacity: 0.10, double_sided: true }
+        geo.Material { albedo: math.Vec3.ONE, rough: 0.8, albedo_tex: 2 }
+        geo.Material { albedo: v3(0.42, 0.41, 0.39), rough: 0.9 }
+    ]
+    m.textures = [boards(), tiles(), shingles()]
+    for g in p.parts { if g.idx.len() > 0 { m.meshes.push(g.clone()) } }
+    m
+}
+const TEXELS: u32 = 512
+priv fn wave(x: f32, seed: u32) -> f32 {
+    let i = x.floor()
+    let t = x - i
+    let (a, b) = (chance((i.to_i32() + 5000).to_u32(), seed), chance((i.to_i32() + 5001).to_u32(), seed))
+    a + (b - a) * t * t * (3.0 - 2.0 * t)
+}
+priv fn painted(f: |f32, f32| -> math.Vec3 from {}) -> geo.Image {
+    let px: Vec<u8> = Vec.filled((TEXELS * TEXELS * 4).to_u64(), 255u8)
+    for y in 0..TEXELS { for x in 0..TEXELS {
+        let c = f((x.to_f32() + 0.5) / TEXELS.to_f32(), (y.to_f32() + 0.5) / TEXELS.to_f32())
+        let i = ((y * TEXELS + x) * 4).to_u64()
+        for q in [(0u64, c.x), (1u64, c.y), (2u64, c.z)] { px[i + q.0] = (geo.to_srgb(q.1.clamp(0.0, 1.0)) * 255.0 + 0.5).to_u8() }
+    } }
+    geo.Image { w: TEXELS, h: TEXELS, pixels: px }
+}
+/// Two metres of oak boards.
+priv fn boards() -> geo.Image {
+    painted() { u, v =>
+        let row = (v * 16.0).floor()
+        let r = row.to_u32()
+        let s = u + chance(r, 7)
+        let plank = r * 2 + (if s - s.floor() < 0.5 { 0u32 } else { 1u32 })
+        let edge = ((v * 16.0 - row).min(row + 1.0 - v * 16.0) / 16.0).min(std.f32.rem_euclid(s, 0.5).min(0.5 - std.f32.rem_euclid(s, 0.5)))
+        let grain = wave(v * 330.0 + 3.0 * wave(u * 6.0, plank), 11) * 0.6 + wave(v * 900.0, 12) * 0.4
+        let c = v3(0.45, 0.315, 0.20).scale(0.78 + 0.34 * chance(plank, 3) + 0.22 * (grain - 0.5))
+        if edge < 0.0013 { c.scale(0.45) } else { c }
+    }
+}
+/// Two metres of square tiles.
+priv fn tiles() -> geo.Image {
+    painted() { u, v =>
+        let (a, b) = (u * 6.0, v * 6.0)
+        let e = (a - a.floor()).min(a.floor() + 1.0 - a).min(b - b.floor()).min(b.floor() + 1.0 - b)
+        let n = chance(a.to_u32() + b.to_u32() * 6, 5)
+        if e < 0.018 { v3(0.30, 0.30, 0.29) } else { v3(0.56, 0.58, 0.57).scale(0.93 + 0.12 * n) }
+    }
+}
+/// Two metres of flat clay tiles, eight courses.
+priv fn shingles() -> geo.Image {
+    painted() { u, v =>
+        let row = (v * 8.0).floor()
+        let a = u * 10.0 + (if row.to_u32() % 2 == 0 { 0.0f32 } else { 0.5f32 })
+        let (s, t) = (a - a.floor(), v * 8.0 - row)
+        let n = chance((a.floor().to_u32() % 10) + row.to_u32() * 10, 6)
+        let c = v3(0.30, 0.115, 0.07).scale(0.75 + 0.5 * n)
+        c.scale((if s < 0.04 { 0.45f32 } else { 1.0f32 }) * (0.62 + 0.38 * (t * 6.0).min(1.0)))
+    }
+}
+
+test "every sample becomes a closed, sound house" {
+    for name in SAMPLES {
+        let p = sample(name) ?? plans.Plan {}
+        assert p.rooms.len() > 0
+        let h = build(p, Build {})
+        for m in h.shell.meshes { assert m.problem() == "" }
+        for m in h.lid.meshes { assert m.problem() == "" }
+        assert h.solid.problem() == "" && h.floor.problem() == ""
+        assert h.lamps.len() == p.rooms.len()
+        let doors: u64 = 0
+        for o in p.openings { if o.kind is .Door { doors += 1 } }
+        assert h.leaves.len() == doors
+        // The floor covers the rooms, the doorways and the steps, once.
+        let (sum, want) = (0.0f32, 0.0f32)
+        for t in 0..h.floor.triangle_count() {
+            let (a, b, c) = (h.floor.at(h.floor.idx[t * 3].to_u64()), h.floor.at(h.floor.idx[t * 3 + 1].to_u64()), h.floor.at(h.floor.idx[t * 3 + 2].to_u64()))
+            let up_ = b.sub(a).cross(c.sub(a)).y * 0.5
+            assert up_ > 0.0
+            sum += up_
+        }
+        for r in p.rooms { want += r.area() }
+        for o in p.openings {
+            if o.kind is .Window { continue }
+            let (a, b) = p.beside(o)
+            want += o.w * p.walls[o.wall.to_u64()].thick + (if a < 0 || b < 0 { (o.w + 0.6) * 0.9 } else { 0.0 })
+        }
+        assert (sum - want).abs() < 0.02
+    }
+}

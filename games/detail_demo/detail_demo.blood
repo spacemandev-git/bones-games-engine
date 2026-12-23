@@ -1,0 +1,146 @@
+/// Houses and trees over a kilometre, drawn by `gfx.Batch` with levels of detail. WASD, the mouse and shift fly.
+/// `DETAIL=0` always draws the finest, `DETAIL=2` gives up twice as much; `EYE="x y z"`, `YAW`, `PITCH`, `FOV` set the view.
+/// `SPEED=8` flies forward by itself, to look for pops. The space bar switches detail off while held.
+namespace detail_demo
+
+pub struct Game {
+    app: app.App
+    frame: gfx.Frame
+    batch: gfx.Batch
+    land: geo.Heights
+    ground: u32
+    eye: math.Vec3
+    yaw: f32
+    pitch: f32
+    fov: f32
+    speed: f32
+    detail: f32
+}
+fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+fn number(name: str, fallback: f32) -> f32 needs { rhi.Plat } { try { std.num.parse_f64(app.env(name) ?? "")?.to_f32() } catch { std.Malformed { .. } => fallback } }
+fn hill(x: f32, z: f32) -> f32 { 9.0 * town.noise(v3(x * 0.004, 0.0, z * 0.004), 3) + 1.5 * town.noise(v3(x * 0.02, 0.0, z * 0.02), 4) }
+
+/// One building as one model.
+fn house(kind: str, style: str, seed: u32) -> geo.Model {
+    let t = town.House { kind: kind.clone(), style: style.clone(), seed, deep: 4.0 }.build()
+    let p = town.Pen.new()
+    for q in t.placed {
+        let m = q.at
+        p.stamp(t.models[q.model.to_u64()], town.Axes { o: m.w_axis.truncate(), x: m.x_axis.truncate(), y: m.y_axis.truncate(), z: m.z_axis.truncate() }, q.tint)
+    }
+    town.Pen.model(move p, kind)
+}
+fn triangles(m: geo.Model) -> u64 {
+    let n: u64 = 0
+    for g in m.meshes { n += g.triangle_count() }
+    n
+}
+
+pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    let a = app.App.open("Bones levels of detail", 1280, 720)
+    let f = gfx.Frame.new()
+    let b = gfx.Batch.new(f)
+    let detail = number("DETAIL", 1.0)
+    let t0 = std.perf.now_ns()
+    let land = geo.Heights.from_fn(301, 6.0) { x, z => hill(x, z) }
+    let ground = b.add_mesh(land.mesh(), geo.Material { albedo: v3(0.10, 0.15, 0.04), rough: 0.95 })
+    b.place(ground, [math.Mat4.IDENTITY], [])
+    let homes: Vec<u32> = []
+    for q in [("house", "timber", 3u32), ("cottage", "timber", 8u32), ("inn", "timber", 5u32), ("chapel", "timber", 2u32)] {
+        let m = house(q.0, q.1, q.2)
+        app.log("${q.0}: ${triangles(m)} triangles")
+        // Merging edges ruins what is made of hundreds of slabs, so a house goes straight from whole to pictures.
+        let levels: Vec<gfx.Level> = [gfx.Level { model: m }]
+        homes.push(b.add_levels(levels, gfx.Far {}))
+    }
+    let woods: Vec<u32> = []
+    for r in [foliage.oak(), foliage.birch(), foliage.spruce(), foliage.pine()] {
+        let p = foliage.grow(r)
+        let levels: Vec<gfx.Level> = []
+        let line = "tree:"
+        for k in 0..3u32 {
+            line = "$line ${p.triangles(k)}"
+            levels.push(gfx.Level { model: p.model(k) })
+        }
+        app.log("$line triangles")
+        woods.push(b.add_levels(levels, gfx.Far {}))
+    }
+    let d = town.Dice.new(7)
+    let (homes_at, woods_at): (Vec<Vec<math.Mat4>>, Vec<Vec<math.Mat4>>) = ([[] for _h in homes], [[] for _w in woods])
+    // Hamlets on a rough grid, trees everywhere else.
+    for i in 0..22u32 { for j in 0..22u32 {
+        if town.noise(v3(i.to_f32() * 0.35, 0.0, j.to_f32() * 0.35), 11) < -0.05 { continue }
+        let (x, z) = ((i.to_f32() - 10.5) * 44.0 + d.wobble(6.0), (j.to_f32() - 10.5) * 44.0 + d.wobble(6.0))
+        homes_at[d.below(homes.len().to_u32()).to_u64()].push(math.Mat4.from_translation(v3(x, hill(x, z), z)).mul(math.Mat4.from_rotation_y(d.between(0.0, 6.28))))
+    } }
+    for _ in 0..9000u32 {
+        let (x, z) = (d.wobble(720.0), d.wobble(720.0))
+        let (gx, gz) = ((x / 44.0 + 10.5).round(), (z / 44.0 + 10.5).round())
+        let home = gx >= 0.0 && gx < 22.0 && gz >= 0.0 && gz < 22.0 && town.noise(v3(gx * 0.35, 0.0, gz * 0.35), 11) >= -0.05
+        let (dx, dz) = (x - (gx - 10.5) * 44.0, z - (gz - 10.5) * 44.0)
+        if home && dx * dx + dz * dz < 380.0 { continue }
+        if !home || d.chance(0.35) { woods_at[d.below(woods.len().to_u32()).to_u64()].push(math.Mat4.from_translation(v3(x, hill(x, z) - 0.1, z)).mul(math.Mat4.from_rotation_y(d.between(0.0, 6.28))).mul(math.Mat4.from_scale(math.Vec3.splat(d.between(0.7, 1.25))))) }
+    }
+    let (n, m): (u64, u64) = (0, 0)
+    for k in 0..homes.len() {
+        n += homes_at[k].len()
+        b.place(homes[k], homes_at[k], [])
+    }
+    for k in 0..woods.len() {
+        m += woods_at[k].len()
+        b.place(woods[k], woods_at[k], [])
+    }
+    app.log("$n houses, $m trees, ready in ${(std.perf.now_ns() - t0) / 1000000} ms")
+    let w = (app.env("EYE") ?? "").split(" ")
+    let eye = v3(0.0, 0.0, 0.0)
+    if w.len() == 3 { eye = try { v3(std.num.parse_f64(w[0])?.to_f32(), std.num.parse_f64(w[1])?.to_f32(), std.num.parse_f64(w[2])?.to_f32()) } catch { std.Malformed { .. } => eye } }
+    if w.len() != 3 { eye = v3(20.0, hill(20.0, 330.0) + 14.0, 330.0) }
+    Game { app: a, frame: f, batch: b, land, ground, eye, yaw: number("YAW", 0.0), pitch: number("PITCH", -0.09), fov: number("FOV", 0.95), speed: number("SPEED", 0.0), detail }
+}
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    if !g.app.begin() { return }
+    let i = g.app.input
+    if i.button[1] {
+        g.yaw += i.mouse_dx * 0.003
+        g.pitch = (g.pitch - i.mouse_dy * 0.003).clamp(-1.5, 1.5)
+    }
+    let fwd = v3(g.yaw.sin() * g.pitch.cos(), g.pitch.sin(), -(g.yaw.cos() * g.pitch.cos()))
+    let right = fwd.cross(math.Vec3.Y).normalize_or_zero()
+    let step = 14.0 * g.app.dt * if i.held(app.KEY_LSHIFT) { 6.0 } else { 1.0 }
+    g.eye = g.eye.add(fwd.scale(i.axis(app.KEY_S, app.KEY_W) * step + g.speed * g.app.dt)).add(right.scale(i.axis(app.KEY_A, app.KEY_D) * step)).add(v3(0.0, i.axis(app.KEY_Q, app.KEY_E) * step, 0.0))
+    g.batch.detail = if i.held(app.KEY_SPACE) { 0.0 } else { g.detail }
+    let env = gfx.Environment { sun_dir: v3(0.55, 0.5, 0.35), sun_color: v3(3.4, 2.9, 2.3), fog_density: 0.0012, shadow_distance: 260.0 }
+    let cam = gfx.Camera { eye: g.eye, target: g.eye.add(fwd), fov: g.fov }
+    g.batch.upload()
+    g.frame.begin(g.app.w, g.app.h, g.app.time, cam, env, [])
+    let c = rhi.Cmd.new()
+    for v in g.frame.shadows() {
+        g.frame.begin_shadow(mut c, v)
+        g.batch.cast(mut c)
+        c.end()
+    }
+    g.frame.begin_opaque(mut c)
+    g.batch.draw(mut c)
+    c.end()
+    g.frame.begin_late(mut c)
+    g.batch.draw_late(mut c)
+    c.end()
+    g.frame.finish(mut c)
+    let _ = c.submit()
+    g.app.end()
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
+        let g = init()
+        while !g.app.quit { frame(mut g) }
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat, par.Web } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}

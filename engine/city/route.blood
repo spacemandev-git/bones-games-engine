@@ -7,50 +7,97 @@ pub struct Route { pub nodes: Vec<u32> = [], pub roads: Vec<u32> = [], pub metre
 /// Seconds lost at a junction with other roads: slowing down, waiting, turning.
 fn delay(n: Node) -> f32 { match n.control { .Free => if n.arms.len() > 2 { 1.0 } else { 0.0 }, .GiveWay => 3.0, .Signals => 9.0 } }
 
-/// Finds the quickest route for a car, at the speed of each road and keeping to one-way streets. `None` when there is none.
-/// Start from `nearest_node`. A* (Hart, Nilsson and Raphael 1968) with a binary heap.
+// An arc is a road in one direction: road * 2 from its first node to its second, road * 2 + 1 back.
+fn City.arc_end(c: City, arc: u32) -> u32 {
+    let r = c.roads[(arc / 2).to_u64()]
+    if arc % 2 == 0 { r.b } else { r.a }
+}
+fn City.arc_time(c: City, arc: u32) -> f32 { c.roads[(arc / 2).to_u64()].length() / c.roads[(arc / 2).to_u64()].way.speed }
+fn City.arc_open(c: City, arc: u32) -> bool {
+    let w = c.roads[(arc / 2).to_u64()].way
+    (if arc % 2 == 0 { w.fwd } else { w.back }) > 0
+}
+/// Whether a car may go from one arc into another at the node between them. It turns round only at a dead end.
+fn City.arc_joins(c: City, node: u32, from: u32, to: u32) -> bool { if from / 2 == to / 2 { c.nodes[node.to_u64()].arms.len() == 1 } else { c.may_turn(node, from / 2, to / 2) } }
+
+/// Finds the quickest route for a car, at the speed of each road, keeping to one-way streets and turn restrictions.
+/// `None` when there is none. Start from `nearest_node`. A* (Hart, Nilsson and Raphael 1968) with a binary heap.
 pub fn City.route(c: City, from: u32, to: u32) -> Option<Route> {
-    let n = c.nodes.len()
-    if from.to_u64() >= n || to.to_u64() >= n { return .None }
+    if from.to_u64() >= c.nodes.len() || to.to_u64() >= c.nodes.len() { return .None }
+    if from == to { return .Some(Route { nodes: [to] }) }
     let fastest: f32 = 1.0
     for r in c.roads { fastest = most(fastest, r.way.speed) }
     let goal = c.nodes[to.to_u64()].p
+    let n = c.roads.len() * 2
     let best: Vec<f32> = Vec.filled(n, std.f32.MAX)
     let by: Vec<u32> = Vec.filled(n, NONE)
     let done: Vec<bool> = Vec.filled(n, false)
-    let heap: Vec<Open> = [Open { cost: 0.0, node: from }]
-    best[from.to_u64()] = 0.0
+    let heap: Vec<Open> = [Open { cost: 0.0, node: NONE }]
+    let last = NONE
     while heap.len() > 0 {
-        let k = take_first(mut heap).node.to_u64()
-        if done[k] { continue }
-        done[k] = true
-        if k == to.to_u64() { break }
-        for a in c.nodes[k].arms {
-            let r = c.roads[a.road.to_u64()]
-            if (if a.out { r.way.fwd } else { r.way.back }) == 0 { continue }
-            let e = (if a.out { r.b } else { r.a }).to_u64()
-            let cost = best[k] + r.length() / r.way.speed + delay(c.nodes[e])
-            if cost < best[e] {
-                best[e] = cost
-                by[e] = a.road
-                add_open(mut heap, Open { cost: cost + c.nodes[e].p.distance(goal) / fastest, node: e.to_u32() })
+        let at = take_first(mut heap).node
+        let node = if at == NONE { from } else { c.arc_end(at) }
+        let base: f32 = 0.0
+        if at != NONE {
+            if done[at.to_u64()] { continue }
+            done[at.to_u64()] = true
+            base = best[at.to_u64()]
+            if node == to {
+                last = at
+                break
+            }
+        }
+        for a in c.nodes[node.to_u64()].arms {
+            let next = a.road * 2 + (if a.out { 0 } else { 1 })
+            if !c.arc_open(next) || (at != NONE && !c.arc_joins(node, at, next)) { continue }
+            let end = c.nodes[c.arc_end(next).to_u64()]
+            let cost = base + c.arc_time(next) + delay(end)
+            if cost < best[next.to_u64()] {
+                best[next.to_u64()] = cost
+                by[next.to_u64()] = at
+                add_open(mut heap, Open { cost: cost + end.p.distance(goal) / fastest, node: next })
             }
         }
     }
-    if !done[to.to_u64()] { return .None }
-    let out = Route { nodes: [to], seconds: best[to.to_u64()] }
-    let at = to
-    while at != from {
-        let id = by[at.to_u64()]
-        let r = c.roads[id.to_u64()]
+    if last == NONE { return .None }
+    let out = Route { nodes: [to], seconds: best[last.to_u64()] }
+    while last != NONE {
+        let r = c.roads[(last / 2).to_u64()]
         out.metres += r.length()
-        at = if r.b == at { r.a } else { r.b }
-        out.roads.push(id)
-        out.nodes.push(at)
+        out.roads.push(last / 2)
+        out.nodes.push(if last % 2 == 0 { r.a } else { r.b })
+        last = by[last.to_u64()]
     }
     out.roads.reverse()
     out.nodes.reverse()
     .Some(out)
+}
+/// Seconds from the start of every arc to the end of one that reaches `goal`; `MAX` where no way leads there.
+fn City.times_to(c: City, goal: u32) -> Vec<f32> {
+    let best: Vec<f32> = Vec.filled(c.roads.len() * 2, std.f32.MAX)
+    let heap: Vec<Open> = []
+    for a in c.nodes[goal.to_u64()].arms {
+        let arc = a.road * 2 + (if a.out { 1 } else { 0 })
+        if !c.arc_open(arc) { continue }
+        best[arc.to_u64()] = c.arc_time(arc)
+        add_open(mut heap, Open { cost: best[arc.to_u64()], node: arc })
+    }
+    while heap.len() > 0 {
+        let o = take_first(mut heap)
+        if o.cost > best[o.node.to_u64()] { continue }
+        let r = c.roads[(o.node / 2).to_u64()]
+        let start = if o.node % 2 == 0 { r.a } else { r.b }
+        for a in c.nodes[start.to_u64()].arms {
+            let arc = a.road * 2 + (if a.out { 1 } else { 0 })
+            if !c.arc_open(arc) || !c.arc_joins(start, arc, o.node) { continue }
+            let cost = o.cost + delay(c.nodes[start.to_u64()]) + c.arc_time(arc)
+            if cost < best[arc.to_u64()] {
+                best[arc.to_u64()] = cost
+                add_open(mut heap, Open { cost, node: arc })
+            }
+        }
+    }
+    best
 }
 fn add_open(mut h: Vec<Open>, move o: Open) {
     h.push(o)
@@ -105,4 +152,18 @@ test "routes keep to one-way streets and take the quick road" {
     let l = back.line(c)
     assert l[0].x > 190.0 && l[l.len() - 1].x < 10.0
     assert c.route(w, w).is_some()
+}
+test "routes and traffic times obey a banned turn" {
+    // The short way north turns left at the first junction; the sign there sends cars round the block.
+    let roads = "road street speed=10 : -100 0 0 0\nroad street speed=10 : 0 0 200 0\nroad street speed=10 : 0 0 0 -200\nroad street speed=10 : 200 0 200 -200\nroad street speed=10 : 0 -200 200 -200\nroad street speed=10 : 0 -200 0 -300\nroad street speed=10 : 200 0 300 0\nroad street speed=10 : 200 -200 300 -200\n"
+    let g = geo.Heights.flat(129, 8.0)
+    let (free, signed) = (City.network(parse_plan(roads)?, g), City.network(parse_plan("${roads}turn no : -100 0 0 0 0 -200\n")?, g))
+    let (a, b) = (free.nearest_node(-100.0, 0.0), free.nearest_node(0.0, -300.0))
+    let (x, y) = (free.route(a, b) ?? Route {}, signed.route(a, b) ?? Route {})
+    assert x.roads.len() == 3 && (x.metres - 400.0).abs() < 1.0
+    assert y.roads.len() == 5 && (y.metres - 800.0).abs() < 1.0
+    // The table that steers traffic agrees with the search, up to the wait at the last node.
+    let times = signed.times_to(b)
+    let first = y.roads[0] * 2 + (if signed.roads[y.roads[0].to_u64()].a == a { 0 } else { 1 })
+    assert (times[first.to_u64()] - y.seconds).abs() < 0.01
 }

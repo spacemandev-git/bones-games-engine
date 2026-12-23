@@ -51,7 +51,10 @@ int32_t bones_plat_open(const uint8_t *t, size_t tn, uint32_t w, uint32_t h, uin
 static int resized(void) { static const char *p; static uint32_t frame; if (!frame++) p = headless ? getenv("BONES_RESIZE") : NULL; unsigned at, w, h; if (!p || sscanf(p, "%9u:%5ux%5u", &at, &w, &h) != 3 || at != frame) return 0; bones_gpu_resize(w, h); p = strchr(p, ','); if (p) p++; return 1; }
 static uint32_t U(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
 // Each event is 6 words: kind, code, x bits, y bits, extra, milliseconds.
-uint32_t bones_plat_poll(uint32_t *o, size_t n) { uint32_t k = 0; SDL_Event e; float dpi = win ? SDL_GetWindowPixelDensity(win) : 1; uint32_t W, H; bones_gpu_size(&W, &H);
+// Pads played by a script or a tool. They last until the next poll.
+static float script_pad[4][21]; static int scripted[4];
+void bones_plat_gamepad_set(uint32_t i, const float *v, size_t n) { if (i < 4 && n >= 21) { memcpy(script_pad[i], v, sizeof script_pad[i]); scripted[i] = 1; } }
+uint32_t bones_plat_poll(uint32_t *o, size_t n) { memset(scripted, 0, sizeof scripted); uint32_t k = 0; SDL_Event e; float dpi = win ? SDL_GetWindowPixelDensity(win) : 1; uint32_t W, H; bones_gpu_size(&W, &H);
 #define EV(a, b, x, y, z) do { uint32_t *q = o + k * 6; q[0] = a; q[1] = b; q[2] = x; q[3] = y; q[4] = z; q[5] = (uint32_t)(e.common.timestamp / 1000000u); k++; } while (0)
   if (bones_gpu_lost() && n >= 6) { e.common.timestamp = SDL_GetTicksNS(); bones_quit = 1; EV(9, 0, 0, 0, 0); return k; } // nothing can be drawn again: the game may save and close
   if (n >= 12 && resized()) { e.common.timestamp = SDL_GetTicksNS(); bones_gpu_size(&W, &H); EV(8, 0, W, H, 0); }
@@ -71,7 +74,7 @@ double bones_plat_now_ms(void) { return (double)SDL_GetTicksNS() / 1e6; }
 void bones_plat_present(void) { bones_gpu_present(); }
 void bones_plat_capture_mouse(uint32_t on) { if (win) SDL_SetWindowRelativeMouseMode(win, on); }
 // 6 axes (lx, ly, rx, ry, lt, rt) then 15 buttons as 0/1. Returns 0 when absent.
-int32_t bones_plat_gamepad(uint32_t i, float *o, size_t n) { if (i > 3 || !pad[i] || n < 21) return 0; for (int a = 0; a < 6; a++) o[a] = SDL_GetGamepadAxis(pad[i], a) / 32767.0f; for (int b = 0; b < 15; b++) o[6 + b] = SDL_GetGamepadButton(pad[i], b); return 1; }
+int32_t bones_plat_gamepad(uint32_t i, float *o, size_t n) { if (i < 4 && scripted[i] && n >= 21) { memcpy(o, script_pad[i], sizeof script_pad[i]); return 1; } if (i > 3 || !pad[i] || n < 21) return 0; for (int a = 0; a < 6; a++) o[a] = SDL_GetGamepadAxis(pad[i], a) / 32767.0f; for (int b = 0; b < 15; b++) o[6 + b] = SDL_GetGamepadButton(pad[i], b); return 1; }
 static Uint16 share(float f) { return f > 0 ? (Uint16)((f < 1 ? f : 1) * 65535) : 0; }
 void bones_plat_rumble(uint32_t i, float lo, float hi, uint32_t ms) { if (i < 4 && pad[i]) SDL_RumbleGamepad(pad[i], share(lo), share(hi), ms); }
 uint32_t bones_plat_audio_open(void) { if (headless || au) return 48000; if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) return 0; SDL_AudioSpec s = { SDL_AUDIO_F32, 2, 48000 }; au = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &s, NULL, NULL); if (!au) return 0; SDL_ResumeAudioStreamDevice(au); return 48000; }
@@ -89,6 +92,7 @@ static void path_of(char *o, size_t cap, const char *root, const uint8_t *p, siz
 // Assets come from $BONES_ASSETS, or the working folder, or beside the program (Contents/Resources in an app folder).
 static void asset_path(char *o, size_t cap, const uint8_t *p, size_t n) {
   const char *r = getenv("BONES_ASSETS"), *base; char root[1024]; struct stat st; snprintf(root, sizeof root, "%s/", r ? r : "."); path_of(o, cap, root, p, n);
+  const char *s = getenv("BONES_SCRIPT"); if (r && s && strlen(s) == n && !memcmp(s, p, n) && !stat(s, &st)) { snprintf(o, cap, "%s", s); return; } // named by whoever starts the game, from where they are
   if (!r && n && !full_path(p, n) && stat(o, &st) && (base = SDL_GetBasePath())) path_of(o, cap, base, p, n); }
 static int64_t slurp(int i) { struct stat st; if (stat(files[i].path, &st) || (st.st_mode & S_IFMT) != S_IFREG || st.st_size > INT32_MAX) return -2; FILE *h = fopen(files[i].path, "rb"); if (!h) return -2;
   size_t m = (size_t)st.st_size, got = 0; if ((files[i].p = malloc(m ? m : 1))) got = fread(files[i].p, 1, m, h); int ok = files[i].p && !ferror(h); fclose(h); if (!ok) { free(files[i].p); files[i].p = NULL; } return ok ? (int64_t)got : -2; }
@@ -122,5 +126,6 @@ int32_t bones_plat_store_set(const uint8_t *k, size_t kn, const uint8_t *v, size
 int32_t bones_plat_store_get(const uint8_t *k, size_t kn, uint8_t *o, size_t n) { char f[2048]; save_path(f, sizeof f, k, kn, 0); FILE *h = fopen(f, "rb"); if (!h) return -1; fseek(h, 0, SEEK_END); long m = ftell(h); fseek(h, 0, SEEK_SET); if (m > INT32_MAX) m = -1; if (m >= 0 && n >= (size_t)m && fread(o, 1, m, h) != (size_t)m) m = -1; fclose(h); return (int32_t)m; }
 uint32_t bones_plat_is_web(void) { return 0; }
 uint32_t bones_plat_headless(void) { return headless; }
-int32_t bones_plat_file_write(const uint8_t *p, size_t n, const uint8_t *v, size_t vn) { char f[2048]; path_of(f, sizeof f, "", p, n); return put_file(f, v, vn); }
+// Makes the folders that are missing on the way.
+int32_t bones_plat_file_write(const uint8_t *p, size_t n, const uint8_t *v, size_t vn) { char f[2048]; path_of(f, sizeof f, "", p, n); if (!put_file(f, v, vn)) return 0; char *s = strrchr(f, '/'); if (!s || s == f) return -1; *s = 0; SDL_CreateDirectory(f); *s = '/'; return put_file(f, v, vn); }
 int32_t bones_plat_env(const uint8_t *k, size_t kn, uint8_t *o, size_t n) { char b[256]; if (kn > 255) return -1; memcpy(b, k, kn); b[kn] = 0; const char *v = getenv(b); if (!v) return -1; size_t m = strlen(v); if (m > n) m = n; memcpy(o, v, m); return (int32_t)m; }

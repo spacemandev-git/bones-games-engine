@@ -1,0 +1,784 @@
+namespace mixer
+
+// Vorbis I, decoded from the public specification (Xiph.Org, "Vorbis I specification").
+
+/// Bits of a packet, the lowest of each byte first. Reading past the end gives zeros and makes `left` negative.
+@derive(Copy) struct Bits { word: u64 = 0, have: u32 = 0, at: u64 = 0, left: i64 = 0 }
+fn Bits.new(b: [u8]) -> Bits { Bits { left: b.len().to_i64() * 8 } }
+@inline @overflow(wrap) fn Bits.fill(mut q: Bits, b: [u8]) {
+    while q.have <= 56 {
+        if q.at < b.len() {
+            q.word |= b[q.at].to_u64() << q.have
+            q.at += 1
+        }
+        q.have += 8
+    }
+}
+@inline @overflow(wrap) fn Bits.take(mut q: Bits, b: [u8], n: u32) -> u32 {
+    if q.have < n { q.fill(b) }
+    let v = q.word & ((1u64 << n) - 1)
+    q.word >>= n
+    q.have -= n
+    q.left -= n.to_i64()
+    v.to_u32()
+}
+fn Bits.flag(mut q: Bits, b: [u8]) -> bool { q.take(b, 1) != 0 }
+/// Bits needed to write `x`.
+fn ilog(x: u32) -> u32 { 32 - x.leading_zeros() }
+
+const NO_ENTRY: u32 = 0xffffffff
+const QUICK: u32 = 10
+/// A Huffman code, and the vector each of its entries stands for if it has any.
+struct Book {
+    dims: u64 = 0
+    entries: u64 = 0
+    /// Codes of up to `QUICK` bits by the bits themselves: entry << 6 | length, 0 for longer ones.
+    quick: Vec<u32> = []
+    /// The longer codes, top bit first and in order, with entry and length.
+    codes: Vec<u32> = []
+    names: Vec<u32> = []
+    sizes: Vec<u32> = []
+    values: Vec<f32> = []
+}
+@inline @overflow(wrap) fn Book.next(k: Book, b: [u8], mut q: Bits) -> u32 {
+    if q.have < 32 { q.fill(b) }
+    let e = k.quick[q.word & 1023]
+    if e != 0 {
+        let n = e & 63
+        q.word >>= n
+        q.have -= n
+        q.left -= n.to_i64()
+        return if q.left < 0 { NO_ENTRY } else { e >> 6 }
+    }
+    k.next_long(mut q)
+}
+fn Book.next_long(k: Book, mut q: Bits) -> u32 {
+    let word = (q.word & 0xffffffff).to_u32().reverse_bits()
+    let (lo, hi) = (0u64, k.codes.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if k.codes[mid] <= word { lo = mid + 1 } else { hi = mid }
+    }
+    if lo == 0 { return NO_ENTRY }
+    let n = k.sizes[lo - 1]
+    if (word ^ k.codes[lo - 1]) >> (32 - n) != 0 { return NO_ENTRY }
+    q.word >>= n
+    q.have -= n
+    q.left -= n.to_i64()
+    if q.left < 0 { NO_ENTRY } else { k.names[lo - 1] }
+}
+/// The specification's own float: 21 bits of mantissa, 10 of exponent, a sign.
+fn unpack_float(x: u32) -> f32 {
+    let m = (x & 0x1fffff).to_f64()
+    let v = m * std.f64.exp2(((x >> 21) & 0x3ff).to_f64() - 788.0)
+    (if x & 0x80000000u32 != 0 { -v } else { v }).to_f32()
+}
+/// The largest r whose power `dims` is no more than `entries`.
+fn lookup_side(entries: u64, dims: u64) -> u64 {
+    let r: u64 = 1
+    loop {
+        let p: u64 = 1
+        for _ in 0..dims {
+            p *= r + 1
+            if p > entries { return r }
+        }
+        r += 1
+    }
+}
+fn Book.read(b: [u8], mut q: Bits) -> Book fails { Fault } {
+    if q.take(b, 24) != 0x564342 { fail Fault { why: "a codebook does not begin where it should" } }
+    let k = Book { dims: q.take(b, 16).to_u64(), entries: q.take(b, 24).to_u64() }
+    if k.entries == 0 || k.entries > 1000000 || k.entries * std.num.max(k.dims, 1u64) > 8000000 { fail Fault { why: "a codebook has ${k.entries} entries of ${k.dims} numbers" } }
+    let lens: Vec<u8> = Vec.filled(k.entries, 0u8)
+    if q.flag(b) {
+        let (i, n) = (0u64, q.take(b, 5) + 1)
+        while i < k.entries {
+            let run = q.take(b, ilog((k.entries - i).to_u32())).to_u64()
+            if i + run > k.entries || n > 32 || q.left < 0 { fail Fault { why: "an ordered codebook has too many codes" } }
+            for j in i..i + run { lens[j] = n.to_u8() }
+            i += run
+            n += 1
+        }
+    } else {
+        let sparse = q.flag(b)
+        for i in 0..k.entries { if !sparse || q.flag(b) { lens[i] = (q.take(b, 5) + 1).to_u8() } }
+    }
+    if q.left < 0 { fail Fault { why: "a codebook ends too early" } }
+    k.plant(lens)?
+    let kind = q.take(b, 4)
+    if kind > 2 { fail Fault { why: "a codebook uses lookup type $kind, which does not exist" } }
+    if kind == 0 { return k }
+    if k.dims == 0 { fail Fault { why: "a codebook of vectors has no dimensions" } }
+    let (low, step, bits, chain) = (unpack_float(q.take(b, 32)), unpack_float(q.take(b, 32)), q.take(b, 4) + 1, q.flag(b))
+    let side = if kind == 1 { lookup_side(k.entries, k.dims) } else { k.entries * k.dims }
+    let parts: Vec<f32> = Vec.filled(side, 0.0f32)
+    for x in mut parts { x = q.take(b, bits).to_f32() * step + low }
+    if q.left < 0 { fail Fault { why: "a codebook ends too early" } }
+    k.values = Vec.filled(k.entries * k.dims, 0.0f32)
+    for e in 0..k.entries {
+        let (sum, rest) = (0.0f32, e)
+        for d in 0..k.dims {
+            let v = sum + (if kind == 1 { parts[rest % side] } else { parts[e * k.dims + d] })
+            if kind == 1 { rest /= side }
+            // Damage, or a trap: sound never comes near it, and sums of such numbers would stop being numbers.
+            if !(v.abs() < 1.0e12) { fail Fault { why: "a codebook holds numbers far too large for sound" } }
+            if chain { sum = v }
+            k.values[e * k.dims + d] = v
+        }
+    }
+    k
+}
+/// Gives every entry its code: each takes the lowest leaf still free at its depth.
+fn Book.plant(mut k: Book, lens: [u8]) fails { Fault } {
+    k.quick = Vec.filled(1024, 0u32)
+    // At any moment at most one free branch hangs at each depth; `free[d]` is its code, `open` tells which exist.
+    let free: [u32; 33] = [0; 33]
+    let open: u64 = 1
+    let (used, only) = (0u64, 0u64)
+    let long: Vec<(u32, u32, u32)> = []
+    for e in 0..lens.len() {
+        let n = lens[e].to_u32()
+        if n == 0 { continue }
+        used += 1
+        only = e
+        let d = n + 1
+        while d > 0 && open & (1u64 << (d - 1)) == 0 { d -= 1 }
+        if d == 0 { fail Fault { why: "a codebook has more codes than fit" } }
+        d -= 1
+        let code = free[d.to_u64()]
+        open &= (1u64 << d) ^ std.u64.MAX
+        // Going down on the left leaves the right-hand branches free.
+        for j in d + 1..n + 1 {
+            free[j.to_u64()] = code | (1u32 << (32 - j))
+            open |= 1u64 << j
+        }
+        if n <= QUICK {
+            let i = code.reverse_bits()
+            while i < 1024 {
+                k.quick[i.to_u64()] = (e.to_u32() << 6) | n
+                i += 1u32 << n
+            }
+        } else { long.push((code, e.to_u32(), n)) }
+    }
+    // A code of one entry still takes a bit, whichever it is.
+    if used == 1 && lens[only] == 1 { for x in mut k.quick { x = (only.to_u32() << 6) | 1 } }
+    long.sort_by { x, y => if x.0 < y.0 { Ordering.Less } else if x.0 > y.0 { Ordering.Greater } else { Ordering.Equal } }
+    for x in long {
+        k.codes.push(x.0)
+        k.names.push(x.1)
+        k.sizes.push(x.2)
+    }
+}
+
+/// Floor type 1: the rough shape of the spectrum as a line through a few points.
+struct Floor {
+    parts: Vec<u64> = []
+    dims: Vec<u64> = []
+    subs: Vec<u32> = []
+    masters: Vec<u64> = []
+    /// Eight books per class, -1 for none.
+    books: Vec<i64> = []
+    scale: u32 = 1
+    x: Vec<i32> = []
+    /// The points from left to right, and the nearest earlier ones on either side of each.
+    order: Vec<u64> = []
+    low: Vec<u64> = []
+    high: Vec<u64> = []
+}
+fn Floor.read(b: [u8], mut q: Bits, books: u64) -> Floor fails { Fault } {
+    let kind = q.take(b, 16)
+    if kind == 0 { fail Fault { why: "it uses floor type 0, which only encoders from before 2002 wrote; encode it again" } }
+    if kind != 1 { fail Fault { why: "it uses floor type $kind, which does not exist" } }
+    let f = Floor {}
+    let (n, classes) = (q.take(b, 5).to_u64(), 0u64)
+    for _ in 0..n {
+        let c = q.take(b, 4).to_u64()
+        f.parts.push(c)
+        classes = std.num.max(classes, c + 1)
+    }
+    for _ in 0..classes {
+        f.dims.push(q.take(b, 3).to_u64() + 1)
+        let s = q.take(b, 2)
+        f.subs.push(s)
+        let m = if s > 0 { q.take(b, 8).to_u64() } else { 0 }
+        if m >= books { fail Fault { why: "a floor asks for a codebook that is not there" } }
+        f.masters.push(m)
+        for j in 0..8u32 {
+            let k = if j < 1u32 << s { q.take(b, 8).to_i64() - 1 } else { -1i64 }
+            if k >= books.to_i64() { fail Fault { why: "a floor asks for a codebook that is not there" } }
+            f.books.push(k)
+        }
+    }
+    f.scale = q.take(b, 2) + 1
+    let bits = q.take(b, 4)
+    f.x = [0, (1u32 << bits).to_i32()]
+    for c in f.parts { for _ in 0..f.dims[c] { f.x.push(q.take(b, bits).to_i32()) } }
+    let m = f.x.len()
+    if m > 65 { fail Fault { why: "a floor has $m points, more than the 65 allowed" } }
+    f.order = [i for i in 0..m]
+    let x = f.x.clone()
+    f.order.sort_by { i, j => if x[i] < x[j] { Ordering.Less } else if x[i] > x[j] { Ordering.Greater } else { Ordering.Equal } }
+    for i in 1..m { if x[f.order[i]] == x[f.order[i - 1]] { fail Fault { why: "a floor has two points in one place" } } }
+    f.low = Vec.filled(m, 0u64)
+    f.high = Vec.filled(m, 1u64)
+    for i in 2..m { for j in 0..i {
+        if x[j] < x[i] && x[j] > x[f.low[i]] { f.low[i] = j }
+        if x[j] > x[i] && x[j] < x[f.high[i]] { f.high[i] = j }
+    } }
+    f
+}
+/// Height at `x` on the line from (x0, y0) to (x1, y1), rounded towards y0.
+fn on_line(x0: i32, y0: i32, x1: i32, y1: i32, x: i32) -> i32 {
+    let (dy, dx) = (y1 - y0, x1 - x0)
+    let off = dy.abs() * (x - x0) / dx
+    if dy < 0 { y0 - off } else { y0 + off }
+}
+/// Reads the points of one channel into `y`; false if the channel is silent in this packet.
+fn Floor.points(f: Floor, books: [Book], b: [u8], mut q: Bits, mut y: Vec<i32>) -> bool {
+    y.clear()
+    if !q.flag(b) { return false }
+    let range = [256i32, 128, 86, 64][(f.scale - 1).to_u64()]
+    let bits = ilog((range - 1).to_u32())
+    y.push(q.take(b, bits).to_i32())
+    y.push(q.take(b, bits).to_i32())
+    for c in f.parts {
+        let s = f.subs[c]
+        let v: u32 = if s > 0 { books[f.masters[c]].next(b, mut q) } else { 0 }
+        if v == NO_ENTRY { return false }
+        for _ in 0..f.dims[c] {
+            let k = f.books[c * 8 + (v & ((1u32 << s) - 1)).to_u64()]
+            v >>= s
+            let e: u32 = if k >= 0 { books[k.to_u64()].next(b, mut q) } else { 0 }
+            if e == NO_ENTRY { return false }
+            y.push(std.num.min(e, 100000u32).to_i32())
+        }
+    }
+    if q.left < 0 { return false }
+    // Each value is a correction to the line between its neighbours; points left on the line are marked by -1.
+    let bent: [bool; 65] = [false; 65]
+    bent[0] = true
+    bent[1] = true
+    for i in 2..f.x.len() {
+        let (l, h) = (f.low[i], f.high[i])
+        let guess = on_line(f.x[l], y[l], f.x[h], y[h], f.x[i])
+        let v = y[i]
+        let (up, down) = (range - guess, guess)
+        let room = std.num.min(up, down) * 2
+        if v == 0 {
+            y[i] = guess
+            continue
+        }
+        bent[l] = true
+        bent[h] = true
+        bent[i] = true
+        let w = if v >= room { if up > down { v - down + guess } else { guess - v + up - 1 } } else if v & 1 == 1 { guess - (v + 1) / 2 } else { guess + v / 2 }
+        y[i] = std.num.clamp(w, 0i32, range - 1)
+    }
+    for i in 2..f.x.len() { if !bent[i] { y[i] = -1 } }
+    true
+}
+/// Multiplies the first `n` lines of a spectrum by the curve through the points.
+fn Floor.apply(f: Floor, y: [i32], levels: [f32], mut out: [f32]) {
+    let n = out.len().to_i32()
+    let (x0, y0) = (0i32, y[0] * f.scale.to_i32())
+    for k in 1..f.order.len() {
+        let i = f.order[k]
+        if y[i] < 0 { continue }
+        let (x1, y1) = (f.x[i], y[i] * f.scale.to_i32())
+        // Whole-number steps with the error carried along, as the specification draws lines.
+        let (dy, dx) = (y1 - y0, x1 - x0)
+        let base = dy / dx
+        let (rest, way) = (dy.abs() - (base * dx).abs(), if dy < 0 { -1i32 } else { 1i32 })
+        let (v, err) = (y0, 0i32)
+        for x in x0..std.num.min(x1, n) {
+            out[x.to_u64()] *= levels[std.num.clamp(v, 0i32, 255i32).to_u64()]
+            err += rest
+            v += base
+            if err >= dx {
+                err -= dx
+                v += way
+            }
+        }
+        x0 = x1
+        y0 = y1
+    }
+    let g = levels[std.num.clamp(y0, 0i32, 255i32).to_u64()]
+    for x in std.num.min(x0, n)..n { out[x.to_u64()] *= g }
+}
+
+/// The fine structure of the spectrum, in partitions coded over up to eight passes.
+struct Residue { kind: u32, begin: u64, end: u64, size: u64, classes: u64, book: u64, books: Vec<i64> = [] }
+fn Residue.read(b: [u8], mut q: Bits, books: [Book]) -> Residue fails { Fault } {
+    let r = Residue { kind: q.take(b, 16), begin: q.take(b, 24).to_u64(), end: q.take(b, 24).to_u64(), size: q.take(b, 24).to_u64() + 1, classes: q.take(b, 6).to_u64() + 1, book: q.take(b, 8).to_u64() }
+    if r.kind > 2 { fail Fault { why: "it uses residue type ${r.kind}, which does not exist" } }
+    if r.book >= books.len() || books[r.book].dims == 0 { fail Fault { why: "a residue asks for a codebook that is not there" } }
+    let passes: Vec<u32> = []
+    for _ in 0..r.classes {
+        let low = q.take(b, 3)
+        passes.push(low | (if q.flag(b) { q.take(b, 5) << 3 } else { 0 }))
+    }
+    for p in passes { for j in 0..8u32 {
+        let k = if p & (1u32 << j) != 0 { q.take(b, 8).to_i64() } else { -1i64 }
+        if k >= books.len().to_i64() || (k >= 0 && books[k.to_u64()].values.is_empty()) { fail Fault { why: "a residue asks for a codebook without values" } }
+        r.books.push(k)
+    } }
+    r
+}
+/// Adds the vectors of one partition to `v`: type 0 spreads each one out, the others lay them end to end.
+@inline fn partition(k: Book, spread: bool, b: [u8], mut q: Bits, mut v: [f32]) -> bool {
+    let n = v.len()
+    let d = k.dims
+    if spread {
+        let step = n / d
+        for i in 0..step {
+            let e = k.next(b, mut q)
+            if e == NO_ENTRY { return false }
+            let w = k.values[e.to_u64() * d..e.to_u64() * d + d]
+            for j in 0..d { v[i + j * step] += w[j] }
+        }
+        return true
+    }
+    let i: u64 = 0
+    while i < n {
+        let e = k.next(b, mut q)
+        if e == NO_ENTRY { return false }
+        let w = k.values[e.to_u64() * d..e.to_u64() * d + d]
+        for j in 0..std.num.min(d, n - i) { v[i + j] += w[j] }
+        i += d
+    }
+    true
+}
+/// Decodes `count` vectors of `n` numbers into `out`, which must be zero; those marked in `skip` are left out.
+fn Residue.run(r: Residue, books: [Book], b: [u8], mut q: Bits, skip: [bool], count: u64, n: u64, mut kinds: Vec<u8>, mut out: Vec<Vec<f32>>) {
+    let (begin, end) = (std.num.min(r.begin, n), std.num.min(r.end, n))
+    if end <= begin { return }
+    let parts = (end - begin) / r.size
+    let word = books[r.book].dims
+    let room = parts + word
+    kinds.clear()
+    for _ in 0..room * count { kinds.push(0) }
+    for pass in 0..8u64 {
+        let p: u64 = 0
+        while p < parts {
+            if pass == 0 { for c in 0..count { if !skip[c] {
+                let e = books[r.book].next(b, mut q)
+                if e == NO_ENTRY { return }
+                let t = e.to_u64()
+                for i in 0..word {
+                    kinds[c * room + p + word - 1 - i] = (t % r.classes).to_u8()
+                    t /= r.classes
+                }
+            } } }
+            for _ in 0..word {
+                if p >= parts { break }
+                for c in 0..count { if !skip[c] {
+                    let k = r.books[kinds[c * room + p].to_u64() * 8 + pass]
+                    if k < 0 { continue }
+                    let at = begin + p * r.size
+                    if !partition(books[k.to_u64()], r.kind == 0, b, mut q, mut out[c][at..at + r.size]) { return }
+                } }
+                p += 1
+            }
+        }
+    }
+}
+
+struct Mapping { pairs: Vec<(u64, u64)> = [], mux: Vec<u64> = [], floors: Vec<u64> = [], residues: Vec<u64> = [] }
+@derive(Copy) struct Mode { long: bool, mapping: u64 }
+
+/// The inverse transform for blocks of `m * 2` samples, through a complex transform of `m / 2` points.
+struct Mdct { m: u64 = 0, tc: Vec<f32> = [], ts: Vec<f32> = [], wc: Vec<f32> = [], ws: Vec<f32> = [] }
+fn Mdct.new(m: u64) -> Mdct {
+    let half = m / 2
+    let turn = [std.f64.PI * (8 * k + 1).to_f64() / (8 * m).to_f64() for k in 0..half]
+    let step = [std.f64.PI * 2.0 * k.to_f64() / half.to_f64() for k in 0..half]
+    Mdct { m, tc: [std.f64.cos(a).to_f32() for a in turn], ts: [std.f64.sin(a).to_f32() for a in turn], wc: [std.f64.cos(a).to_f32() for a in step], ws: [std.f64.sin(a).to_f32() for a in step] }
+}
+/// Replaces the `m` values of `x` by their cosine transform of the fourth kind, unscaled. The four work vectors hold `m / 2` each.
+@overflow(wrap) fn Mdct.run(t: Mdct, mut x: [f32], mut ar: Vec<f32>, mut ai: Vec<f32>, mut br: Vec<f32>, mut bi: Vec<f32>) {
+    let (m, n) = (t.m, t.m / 2)
+    let (tc, ts) = (t.tc[0..n], t.ts[0..n])
+    for k in 0..n {
+        let (a, b) = (x[2 * k], x[m - 1 - 2 * k])
+        ar[k] = a * tc[k] + b * ts[k]
+        ai[k] = b * tc[k] - a * ts[k]
+    }
+    // Four at a time, self-sorting (Stockham): each pass reads one pair of vectors and writes the other.
+    let (len, s) = (n, 1u64)
+    while len > 1 {
+        if len == 2 {
+            for k in 0..s {
+                br[k] = ar[k] + ar[k + s]
+                bi[k] = ai[k] + ai[k + s]
+                br[k + s] = ar[k] - ar[k + s]
+                bi[k + s] = ai[k] - ai[k + s]
+            }
+            len = 1
+        } else {
+            let q = len / 4
+            for p in 0..q {
+                let (c1, s1) = (t.wc[p * s], t.ws[p * s])
+                let (c2, s2, c3, s3) = (t.wc[2 * p * s], t.ws[2 * p * s], t.wc[3 * p * s], t.ws[3 * p * s])
+                fft_four(s, s * p, s * q, [c1, s1, c2, s2, c3, s3], ar, ai, mut br[4 * s * p..4 * s * (p + 1)], mut bi[4 * s * p..4 * s * (p + 1)])
+            }
+            len = q
+            s *= 4
+        }
+        std.mem.swap(mut ar, mut br)
+        std.mem.swap(mut ai, mut bi)
+    }
+    for k in 0..n {
+        x[2 * k] = ar[k] * tc[k] + ai[k] * ts[k]
+        x[m - 1 - 2 * k] = ar[k] * ts[k] - ai[k] * tc[k]
+    }
+}
+/// `s` butterflies of four that share their twiddles. Reads at `from`, `from + gap` ..
+@inline @overflow(wrap) fn fft_four(s: u64, from: u64, gap: u64, w: [f32; 6], ar: [f32], ai: [f32], mut xr: [f32], mut xi: [f32]) {
+    let (r0, r1, r2, r3) = (ar[from..from + s], ar[from + gap..from + gap + s], ar[from + 2 * gap..from + 2 * gap + s], ar[from + 3 * gap..from + 3 * gap + s])
+    let (i0, i1, i2, i3) = (ai[from..from + s], ai[from + gap..from + gap + s], ai[from + 2 * gap..from + 2 * gap + s], ai[from + 3 * gap..from + 3 * gap + s])
+    for k in 0..s {
+        let (ur, ui, vr, vi) = (r0[k] + r2[k], i0[k] + i2[k], r0[k] - r2[k], i0[k] - i2[k])
+        let (pr, pi, dr, di) = (r1[k] + r3[k], i1[k] + i3[k], i1[k] - i3[k], r3[k] - r1[k])
+        let (ar1, ai1, ar2, ai2, ar3, ai3) = (vr + dr, vi + di, ur - pr, ui - pi, vr - dr, vi - di)
+        xr[k] = ur + pr
+        xi[k] = ui + pi
+        xr[k + s] = ar1 * w[0] + ai1 * w[1]
+        xi[k + s] = ai1 * w[0] - ar1 * w[1]
+        xr[k + 2 * s] = ar2 * w[2] + ai2 * w[3]
+        xi[k + 2 * s] = ai2 * w[2] - ar2 * w[3]
+        xr[k + 3 * s] = ar3 * w[4] + ai3 * w[5]
+        xi[k + 3 * s] = ai3 * w[4] - ar3 * w[5]
+    }
+}
+
+/// One audio packet of the file: where it is and which samples it completes, counted from the start of the sound.
+@derive(Copy) struct Chunk { spot: Spot, mode: u64, start: i64, len: u64 }
+/// Everything the headers of a file say, and the place of every packet. Playing it needs a `VorbisRun` besides.
+struct Vorbis {
+    ch: u64 = 0
+    rate: u32 = 0
+    /// Spectrum lines in a short and a long block: half their length.
+    half: [u64; 2] = [0; 2]
+    books: Vec<Book> = []
+    floors: Vec<Floor> = []
+    residues: Vec<Residue> = []
+    maps: Vec<Mapping> = []
+    modes: Vec<Mode> = []
+    levels: Vec<f32> = []
+    mdct: Vec<Mdct> = []
+    /// Rising halves of the two windows.
+    rise: Vec<Vec<f32>> = []
+    chunks: Vec<Chunk> = []
+    frames: u64 = 0
+    loop_start: u64 = 0
+    loop_end: u64 = 0
+    origin: Origin = Origin {}
+}
+/// What decoding remembers from packet to packet, and its scratch space.
+struct VorbisRun {
+    /// The packet that must come next for the overlap to be right.
+    next: u64 = 0xffffffff
+    last_half: u64 = 0
+    last: Vec<Vec<f32>> = []
+    lines: Vec<Vec<f32>> = []
+    parts: Vec<Vec<f32>> = []
+    packet: Vec<u8> = []
+    kinds: Vec<u8> = []
+    y: Vec<Vec<i32>> = []
+    ar: Vec<f32> = []
+    ai: Vec<f32> = []
+    br: Vec<f32> = []
+    bi: Vec<f32> = []
+}
+fn VorbisRun.new(v: Vorbis) -> VorbisRun {
+    let m = v.half[1]
+    let r = VorbisRun { ar: Vec.filled(m / 2, 0.0f32), ai: Vec.filled(m / 2, 0.0f32), br: Vec.filled(m / 2, 0.0f32), bi: Vec.filled(m / 2, 0.0f32) }
+    for _ in 0..v.ch {
+        r.last.push(Vec.filled(m, 0.0f32))
+        r.lines.push(Vec.filled(m, 0.0f32))
+        r.parts.push(Vec.filled(m * v.ch, 0.0f32))
+        r.y.push([])
+    }
+    r
+}
+fn header(b: [u8], kind: u8) -> bool { b.len() >= 7 && b[0] == kind && b[1] == 'v' && b[2] == 'o' && b[3] == 'r' && b[4] == 'b' && b[5] == 'i' && b[6] == 's' }
+fn Vorbis.identify(mut v: Vorbis, p: [u8]) fails { Fault } {
+    if !header(p, 1) || p.len() < 30 {
+        let other = if p.len() > 7 && p[0] == 'O' && p[1] == 'p' && p[2] == 'u' && p[3] == 's' { "Opus" } else if p.len() > 5 && p[1] == 'F' && p[2] == 'L' && p[3] == 'A' && p[4] == 'C' { "FLAC" } else { "something else" }
+        fail Fault { why: "it holds $other, not Vorbis; encode it as Vorbis, QOA or WAV" }
+    }
+    if le32(p, 7) != 0 { fail Fault { why: "it uses Vorbis version ${le32(p, 7)}, and only 0 exists" } }
+    v.ch = p[11].to_u64()
+    v.rate = le32(p, 12)
+    let (a, b) = ((p[28] & 15).to_u32(), (p[28] >> 4).to_u32())
+    if v.ch == 0 || v.ch > 8 { fail Fault { why: "it has ${v.ch} channels; 1 to 8 are read" } }
+    if v.rate < 1000 || v.rate > 768000 { fail Fault { why: "it has an unusable sample rate of ${v.rate} Hz" } }
+    if a < 6 || b > 13 || a > b { fail Fault { why: "its blocks have sizes that Vorbis does not allow" } }
+    v.half = [1u64 << (a - 1), 1u64 << (b - 1)]
+    for m in v.half {
+        v.mdct.push(Mdct.new(m))
+        v.rise.push([std.f64.sin(std.f64.PI * 0.5 * squared(std.f64.sin(std.f64.PI * 0.5 * (i.to_f64() + 0.5) / m.to_f64()))).to_f32() for i in 0..m])
+    }
+    // 256 loudness steps over 140 dB.
+    v.levels = [std.f64.exp2((i.to_f64() - 255.0) * 7.0 / 256.0 * 3.321928094887362).to_f32() for i in 0..256u64]
+}
+fn squared(x: f64) -> f64 { x * x }
+/// Reads the comments: loop points under the names games use, and who made it.
+fn Vorbis.comments(mut v: Vorbis, p: [u8]) fails { Fault } {
+    if !header(p, 3) || p.len() < 15 { fail Fault { why: "its comment header is damaged" } }
+    let at = 11 + le32(p, 7).to_u64()
+    if at + 4 > p.len() { fail Fault { why: "its comment header is damaged" } }
+    let n = le32(p, at)
+    at += 4
+    let (from, len, end) = (0u64, 0u64, 0u64)
+    for _ in 0..n {
+        if at + 4 > p.len() { break }
+        let k = le32(p, at).to_u64()
+        at += 4
+        if at + k > p.len() { break }
+        let line = std.text.from_utf8_slice(p[at..at + k]) ?? ""
+        at += k
+        let cut = line.find("=") ?? 0
+        if cut == 0 { continue }
+        let (name, value) = (lower(line[0..cut]), line[cut + 1..line.len()].trim())
+        match name {
+            "loopstart" | "loop_start" => { from = std.num.parse_u64(value) ?? 0 }
+            "looplength" | "loop_length" => { len = std.num.parse_u64(value) ?? 0 }
+            "loopend" | "loop_end" => { end = std.num.parse_u64(value) ?? 0 }
+            "artist" => { v.origin.author = value.clone() }
+            "license" => { v.origin.license = value.clone() }
+            _ => {}
+        }
+    }
+    v.loop_start = from
+    v.loop_end = if len > 0 && len < 1u64 << 40 && from < 1u64 << 40 { from + len } else { end }
+}
+fn lower(s: str) -> str {
+    let out: Vec<u8> = []
+    for i in 0..s.len() { out.push(if s.byte(i) >= 'A' && s.byte(i) <= 'Z' { s.byte(i) + 32 } else { s.byte(i) }) }
+    std.text.from_utf8(out) ?? ""
+}
+fn Vorbis.setup(mut v: Vorbis, p: [u8]) fails { Fault } {
+    if !header(p, 5) { fail Fault { why: "its setup header is damaged" } }
+    let q = Bits { at: 7, left: (p.len().to_i64() - 7) * 8 }
+    for _ in 0..q.take(p, 8) + 1 { v.books.push(Book.read(p, mut q)?) }
+    for _ in 0..q.take(p, 6) + 1 { if q.take(p, 16) != 0 { fail Fault { why: "its setup header is damaged" } } }
+    for _ in 0..q.take(p, 6) + 1 { v.floors.push(Floor.read(p, mut q, v.books.len())?) }
+    for _ in 0..q.take(p, 6) + 1 { v.residues.push(Residue.read(p, mut q, v.books)?) }
+    for _ in 0..q.take(p, 6) + 1 {
+        if q.take(p, 16) != 0 { fail Fault { why: "it uses a mapping type that does not exist" } }
+        let m = Mapping {}
+        let subs = if q.flag(p) { q.take(p, 4).to_u64() + 1 } else { 1 }
+        if q.flag(p) {
+            let w = ilog((v.ch - 1).to_u32())
+            for _ in 0..q.take(p, 8) + 1 {
+                let (a, b) = (q.take(p, w).to_u64(), q.take(p, w).to_u64())
+                if a == b || a >= v.ch || b >= v.ch { fail Fault { why: "it couples channels that are not there" } }
+                m.pairs.push((a, b))
+            }
+        }
+        if q.take(p, 2) != 0 { fail Fault { why: "its setup header is damaged" } }
+        for _ in 0..v.ch { m.mux.push(if subs > 1 { q.take(p, 4).to_u64() } else { 0 }) }
+        for s in m.mux { if s >= subs { fail Fault { why: "its setup header is damaged" } } }
+        for _ in 0..subs {
+            let _ = q.take(p, 8)
+            m.floors.push(q.take(p, 8).to_u64())
+            m.residues.push(q.take(p, 8).to_u64())
+        }
+        for k in 0..subs { if m.floors[k] >= v.floors.len() || m.residues[k] >= v.residues.len() { fail Fault { why: "its setup header is damaged" } } }
+        v.maps.push(move m)
+    }
+    for _ in 0..q.take(p, 6) + 1 {
+        let m = Mode { long: q.flag(p), mapping: 0 }
+        if q.take(p, 32) != 0 { fail Fault { why: "its setup header is damaged" } }
+        m.mapping = q.take(p, 8).to_u64()
+        if m.mapping >= v.maps.len() { fail Fault { why: "its setup header is damaged" } }
+        v.modes.push(m)
+    }
+    if q.take(p, 1) != 1 || q.left < 0 { fail Fault { why: "its setup header is damaged" } }
+}
+/// Reads the headers and finds every packet, without decoding any sound.
+fn Vorbis.open(name: str, b: [u8]) -> Vorbis fails { Fault } {
+    let found = ogg_packets(name, b)?
+    let v = Vorbis {}
+    let p: Vec<u8> = []
+    for k in 0..3u64 {
+        if k >= found.len() { fail Fault { why: "$name holds no sound" } }
+        read_packet(b, found[k].spot, mut p)
+        try { if k == 0 { v.identify(p)? } else if k == 1 { v.comments(p)? } else { v.setup(p)? } } catch { Fault { why } => fail Fault { why: "$name cannot be read: $why" } }
+    }
+    v.origin.kind = "file"
+    v.origin.source = name.clone()
+    // Which samples each packet finishes follows from the block sizes alone.
+    let bits = ilog((v.modes.len() - 1).to_u32())
+    let (at, last) = (0i64, 0u64)
+    // The first page's count may be lower than its packets make: then the sound starts that much later.
+    let (shift, know, end) = (0i64, false, 0i64)
+    for f in found[3..found.len()] {
+        if f.bytes > 0 {
+            let head = Bits { left: 16 }
+            // The mode is in the first byte, or the first two; a packet's first segment holds both if it has them.
+            let two = [b[f.spot.byte], if f.bytes > 1 { b[f.spot.byte + 1] } else { 0 }]
+            let sound = head.take(two, 1) == 0
+            let mode = head.take(two, bits).to_u64()
+            if sound && mode < v.modes.len() {
+                let half = v.half[if v.modes[mode].long { 1 } else { 0 }]
+                let len = if last == 0 { 0 } else { (last + half) / 2 }
+                v.chunks.push(Chunk { spot: f.spot, mode, start: at, len })
+                at += len.to_i64()
+                last = half
+            }
+        }
+        if f.closing && f.page.granule >= 0 && f.page.granule < 1i64 << 48 {
+            let g = f.page.granule
+            if !know {
+                know = true
+                if f.page.flags & 4 == 0 { shift = g - at }
+            }
+            end = std.num.min(at, g - shift)
+        }
+    }
+    let begin = std.num.max(-shift, 0i64)
+    if end <= begin { fail Fault { why: "$name holds no sound" } }
+    for c in mut v.chunks { c.start -= begin }
+    v.frames = (end - begin).to_u64()
+    if v.loop_end > v.frames || v.loop_start >= v.loop_end {
+        // A start without a usable end means: from there to the end.
+        let from = v.loop_start
+        v.loop_end = if from > 0 && from < v.frames { v.frames } else { 0 }
+        v.loop_start = if v.loop_end > 0 { from } else { 0 }
+    }
+    v
+}
+/// How much of a channel goes left and right: the usual loudspeaker orders, folded down to two.
+fn fold(ch: u64, c: u64) -> (f32, f32) {
+    if ch <= 2 { return if ch == 1 { (1.0, 1.0) } else if c == 0 { (1.0, 0.0) } else { (0.0, 1.0) } }
+    // Left, centre, right, then the sides and back; the low-frequency channel is left out, as is custom.
+    let order: str = match ch { 3 => "LCR", 4 => "LRlr", 5 => "LCRlr", 6 => "LCRlr-", 7 => "LCRlrc-", _ => "LCRlrlr-" }
+    match order.byte(c) { 'L' => (0.7, 0.0), 'R' => (0.0, 0.7), 'C' => (0.5, 0.5), 'l' => (0.5, 0.0), 'r' => (0.0, 0.5), 'c' => (0.35, 0.35), _ => (0.0, 0.0) }
+}
+/// Decodes packet `k` into the start of `l` and `r`; packets must follow one another, or the first one after a jump gives
+/// sound only from the next on. Returns how many samples there are. A damaged packet plays as silence.
+fn Vorbis.block(v: Vorbis, b: [u8], k: u64, mut s: VorbisRun, mut l: Vec<f32>, mut r: Vec<f32>) -> u64 {
+    let c = v.chunks[k]
+    let mode = v.modes[c.mode]
+    let which: u64 = if mode.long { 1 } else { 0 }
+    let m = v.half[which]
+    read_packet(b, c.spot, mut s.packet)
+    let q = Bits.new(s.packet)
+    let _ = q.take(s.packet, 1 + ilog((v.modes.len() - 1).to_u32()))
+    if mode.long { let _ = q.take(s.packet, 2) }
+    let map = v.maps.get_view(mode.mapping)
+    if map is .Some(g) { v.lines(g, m, mut q, mut s) }
+    for i in 0..v.ch { if !s.y[i].is_empty() { v.mdct[which].run(mut s.lines[i][0..m], mut s.ar, mut s.ai, mut s.br, mut s.bi) } }
+    let joined = s.last_half > 0 && s.next == k
+    let n = if joined { (s.last_half + m) / 2 } else { 0 }
+    if n > 0 {
+        for i in 0..n {
+            l[i] = 0.0
+            r[i] = 0.0
+        }
+        let w = std.num.min(s.last_half, m)
+        let e: u64 = if w == v.half[0] { 0 } else { 1 }
+        for i in 0..v.ch {
+            weave(s.last[i][0..s.last_half], s.lines[i][0..m], v.rise[e], fold(v.ch, i), mut l, mut r)
+        }
+    }
+    std.mem.swap(mut s.last, mut s.lines)
+    s.last_half = m
+    s.next = k + 1
+    n
+}
+/// Adds the end of one block to the beginning of the next under their windows, from the middle of one to the middle of
+/// the other. A block of 2m samples is known from its m cosine values: the rest is mirrored.
+@overflow(wrap) fn weave(old: [f32], new: [f32], rise: [f32], g: (f32, f32), mut l: [f32], mut r: [f32]) {
+    let (a, z, w) = (old.len() / 2, new.len() / 2, rise.len())
+    let from = a - w / 2
+    for t in 0..a + z {
+        let x: f32 = 0.0
+        if t < from + w {
+            // The second half of the old block.
+            let y = if t < a { -old[a - 1 - t] } else { -old[t - a] }
+            x = if t < from { y } else { y * rise[w - 1 - (t - from)] }
+        }
+        if t >= from {
+            let i = t + z - a
+            let y = if i < z { new[i + z] } else { -new[3 * z - 1 - i] }
+            x += if t >= from + w { y } else { y * rise[t - from] }
+        }
+        l[t] += x * g.0
+        r[t] += x * g.1
+    }
+}
+/// The spectrum of every channel. Channels without sound have an empty `y` and zeros.
+fn Vorbis.lines(v: Vorbis, g: Mapping, m: u64, mut q: Bits, mut s: VorbisRun) {
+    let live: [bool; 8] = [false; 8]
+    for c in 0..v.ch {
+        live[c] = v.floors[g.floors[g.mux[c]]].points(v.books, s.packet, mut q, mut s.y[c])
+        if !live[c] { s.y[c].clear() }
+        for i in 0..m { s.lines[c][i] = 0.0 }
+    }
+    let code = live
+    for p in g.pairs { if code[p.0] || code[p.1] {
+        code[p.0] = true
+        code[p.1] = true
+    } }
+    for sub in 0..g.floors.len() {
+        let (skip, count, any) = ([false; 8], 0u64, false)
+        for c in 0..v.ch { if g.mux[c] == sub {
+            skip[count] = !code[c]
+            if code[c] { any = true }
+            count += 1
+        } }
+        if !any { continue }
+        let x = g.residues[sub]
+        let woven = v.residues[x].kind == 2
+        let (vectors, n) = if woven { (1u64, m * count) } else { (count, m) }
+        for i in 0..vectors { for j in 0..n { s.parts[i][j] = 0.0 } }
+        v.residues[x].run(v.books, s.packet, mut q, if woven { [false; 8] } else { skip }, vectors, n, mut s.kinds, mut s.parts)
+        let i: u64 = 0
+        for c in 0..v.ch { if g.mux[c] == sub {
+            if woven { for j in 0..m { s.lines[c][j] = s.parts[0][j * count + i] } } else { for j in 0..m { s.lines[c][j] = s.parts[i][j] } }
+            i += 1
+        } }
+    }
+    // Coupled channels are stored as the larger one and the difference.
+    let k = g.pairs.len()
+    while k > 0 {
+        k -= 1
+        let (a, b) = g.pairs[k]
+        if !code[a] { continue }
+        for j in 0..m {
+            let (x, y) = (s.lines[a][j], s.lines[b][j])
+            if x > 0.0 { if y > 0.0 { s.lines[b][j] = x - y } else {
+                s.lines[b][j] = x
+                s.lines[a][j] = x + y
+            } } else if y > 0.0 { s.lines[b][j] = x + y } else {
+                s.lines[b][j] = x
+                s.lines[a][j] = x - y
+            }
+        }
+    }
+    for c in 0..v.ch { if live[c] { v.floors[g.floors[g.mux[c]]].apply(s.y[c], v.levels, mut s.lines[c][0..m]) } else { for j in 0..m { s.lines[c][j] = 0.0 } } }
+}
+/// Reads a whole Ogg Vorbis file: mono or stereo, more channels folded down to two. Comments LOOPSTART with LOOPLENGTH
+/// or LOOPEND become loop points.
+pub fn vorbis_decode(name: str, b: [u8]) -> Result<Clip, str> {
+    let v = Vorbis.open(name, b) catch { Fault { why } => return .Err(why) }
+    let s = VorbisRun.new(v)
+    let (l, r) = (Vec.filled(v.half[1], 0.0f32), Vec.filled(v.half[1], 0.0f32))
+    let c = Clip { name: name.clone(), rate: v.rate, l: Vec.filled(v.frames, 0.0f32), loop_start: v.loop_start, loop_end: v.loop_end }
+    if v.ch > 1 { c.r = Vec.filled(v.frames, 0.0f32) }
+    for k in 0..v.chunks.len() {
+        let n = v.block(b, k, mut s, mut l, mut r)
+        let at = v.chunks[k].start
+        for i in 0..n {
+            let t = at + i.to_i64()
+            if t < 0 || t >= v.frames.to_i64() { continue }
+            c.l[t.to_u64()] = l[i]
+            if v.ch > 1 { c.r[t.to_u64()] = r[i] }
+        }
+    }
+    c.origin = Origin { kind: "file", source: name.clone(), author: v.origin.author.clone(), license: v.origin.license.clone() }
+    .Ok(move c)
+}

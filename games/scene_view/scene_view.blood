@@ -1,0 +1,68 @@
+/// Shows a scene file or a film, and follows both while they are edited.
+/// `SCENES` is the folder as a full path, `SCENE` the scene's name, `FILM` a film's name, `CRITIC=1` prints what the critic says and quits.
+/// `VIEW=eyeX,eyeY,eyeZ,targetX,targetY,targetZ` places the camera. Without a film it flies: WASD, Q and E for down and up, the right mouse button looks around.
+namespace scene_view
+
+pub struct Game { k: kit.Kit, level: kit.Level, film: Vec<kit.Film> = [] }
+
+pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
+    let k = kit.Kit.open(kit.KitDesc { title: "Bones scene view", assets: app.env("SCENES") ?? "games/scene_view/assets", camera: "fly speed 6" })
+    k.menu = .Play
+    let l = kit.Level.open(k, app.env("SCENE") ?? "yard")
+    let g = Game { k, level: l }
+    if app.env("FILM") is .Some(f) { g.film.push(kit.Film.open(g.k, f)) }
+    g
+}
+/// A camera that has the whole scene in view.
+fn Game.stand_back(mut g: Game) needs { rhi.Plat } {
+    let b = g.level.bounds()
+    let (mid, half) = (b.center(), b.max.sub(b.min).scale(0.5))
+    if app.env("VIEW") is .Some(t) {
+        let v = [(std.num.parse_f64(x) ?? 0.0).to_f32() for x in t.split(",")]
+        if v.len() == 6 {
+            let (eye, to) = (math.Vec3.new(v[0], v[1], v[2]), math.Vec3.new(v[3] - v[0], v[4] - v[1], v[5] - v[2]))
+            g.k.rig = seq.Rig.new(seq.RigDesc { kind: .Fly, speed: 6.0, pos: eye, yaw: seq.yaw_of(to), pitch: (to.y / to.length().max(0.001)).asin() })
+            return
+        }
+    }
+    let far = std.f32.max(half.x, half.z).max(half.y * 2.0) * 1.25 + 4.0
+    g.k.rig = seq.Rig.new(seq.RigDesc { kind: .Fly, speed: 6.0, pos: mid.add(math.Vec3.new(0.45 * far, 0.55 * far, 0.9 * far)), yaw: seq.yaw_of(math.Vec3.new(-0.45, 0.0, -0.9)), pitch: -0.5 })
+}
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    if !g.k.begin() { return }
+    if g.level.follow(mut g.k) { g.stand_back() }
+    let showing = false
+    for f in mut g.film { showing = f.follow(g.level) }
+    if showing && app.env("CRITIC").is_some() {
+        app.log(g.film[0].critic(g.level))
+        g.k.app.quit = true
+    }
+    if g.level.ready { while g.k.tick() {
+        g.level.step(mut g.k, math.Vec3.new(0.0, -1000.0, 0.0))
+        if showing { g.film[0].time = (g.k.ticks.to_f32() * kit.TICK) % std.f32.max(g.film[0].seconds(), 0.1) }
+    } }
+    if showing { g.film[0].show(mut g.k, mut g.level) } else {
+        let i = g.k.app.input
+        let look = if i.button[1] { (i.mouse_dx * 0.004, -(i.mouse_dy * 0.004)) } else { (0.0f32, 0.0f32) }
+        let _ = g.k.rig.tick([], seq.RigInput { look_x: look.0, look_y: look.1, fly: math.Vec3.new(i.axis(app.KEY_A, app.KEY_D), i.axis(app.KEY_Q, app.KEY_E), i.axis(app.KEY_W, app.KEY_S)) }, g.k.app.dt, { _, _, _ => .None })
+        g.k.view = g.k.rig.out()
+    }
+    if !g.k.drawing() { return }
+    g.level.draw(mut g.k)
+    g.k.show()
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
+        let g = init()
+        while !g.k.app.quit { frame(mut g) }
+        if g.film.len() > 0 && !g.film[0].problem.is_empty() { 1 } else { 0 }
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat, par.Web } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}

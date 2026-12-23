@@ -1,0 +1,485 @@
+namespace globe
+
+// Materials of a house, in the order of `surfaces`.
+const PLASTER: u32 = 0
+const BRICK: u32 = 1
+/// Four floors as in `FLOORS`.
+const FLOOR: u32 = 2
+const CEILING: u32 = 6
+const TRIM: u32 = 7
+const GLASS: u32 = 8
+const LEAF: u32 = 9
+const STEEL: u32 = 10
+const CLOTH: u32 = 11
+const PLANT: u32 = 12
+const LIGHT: u32 = 13
+const DARK: u32 = 14
+const CHINA: u32 = 15
+const ROOFING: u32 = 16
+const WOOD: u32 = 17
+const RUG: u32 = 18
+const PICTURE: u32 = 19
+
+fn paint_of(r: f32, g: f32, b: f32, rough: f32) -> geo.Material { geo.Material { albedo: math.Vec3.new(r, g, b), rough } }
+fn surfaces() -> Vec<geo.Material> {
+    let white = math.Vec3.ONE
+    let all: Vec<geo.Material> = [
+        paint_of(0.74, 0.72, 0.68, 0.9), geo.Material { albedo: white, rough: 0.92, albedo_tex: 0, normal_tex: 1 }
+        geo.Material { albedo: white, rough: 0.42, albedo_tex: 2, normal_tex: 3 }, geo.Material { albedo: white, rough: 0.25, albedo_tex: 4, normal_tex: 5 }
+        geo.Material { albedo: math.Vec3.new(0.30, 0.34, 0.38), rough: 1.0, albedo_tex: 6 }, geo.Material { albedo: math.Vec3.new(0.74, 0.68, 0.60), rough: 0.22, albedo_tex: 4, normal_tex: 5 }
+        paint_of(0.80, 0.80, 0.78, 0.95), paint_of(0.78, 0.77, 0.74, 0.45)
+        geo.Material { albedo: math.Vec3.new(0.90, 0.95, 0.94), rough: 0.04, opacity: 0.07, alpha: .Blend, double_sided: true }
+        paint_of(0.30, 0.15, 0.07, 0.4), geo.Material { albedo: math.Vec3.new(0.42, 0.43, 0.45), rough: 0.35, metal: 1.0 }
+        geo.Material { albedo: math.Vec3.new(0.10, 0.17, 0.24), rough: 0.95, sheen: 0.4 }, geo.Material { albedo: math.Vec3.new(0.045, 0.14, 0.035), rough: 0.6, translucency: 0.4, double_sided: true }
+        geo.Material { albedo: white, emissive: math.Vec3.new(5.0, 4.4, 3.5) }, paint_of(0.022, 0.022, 0.025, 0.4), geo.Material { albedo: math.Vec3.new(0.85, 0.86, 0.86), rough: 0.12, clearcoat: 0.6 }
+        paint_of(0.16, 0.165, 0.17, 0.95), paint_of(0.36, 0.215, 0.115, 0.42)
+        geo.Material { albedo: math.Vec3.new(0.50, 0.13, 0.08), rough: 1.0, sheen: 0.5, albedo_tex: 6 }, geo.Material { albedo: math.Vec3.new(0.05, 0.12, 0.2), rough: 0.2, emissive: math.Vec3.new(0.10, 0.32, 0.55) }
+    ]    // Walls keep most of the sky's light out: indoors its share is small, and lamps and the sun through the windows do the rest.
+    for i in 0..all.len() {
+        let k = i.to_u32()
+        if k != BRICK && k != GLASS && k != LIGHT && k != ROOFING { all[i].orm_tex = 7 }
+    }
+    all
+}
+/// Random 0..1 for a cell of a pattern.
+@overflow(wrap) fn speck(x: u32, y: u32) -> f32 { (mix3((x * 7919) ^ (y * 104729 + 13)) & 0xFFFF).to_f32() / 65535.0 }
+const TEX: u32 = 512
+/// A pattern of 512 by 512 that repeats: 0 bricks, 1 boards, 2 tiles, 3 weave. Returns its colour and its height, 0..1.
+fn pattern(kind: u32, x: u32, y: u32) -> (math.Vec3, f32) {
+    let grit = speck(x, y)
+    if kind == 0 {
+        // 8 bricks of 25 cm along 2 m, 24 rows of 8.3 cm.
+        let row = y * 24 / TEX
+        let sx = (x + (row & 1) * 32) % TEX
+        let (i, u, v) = (sx / 64, (sx % 64).to_f32() * 0.0039, (y * 24 % TEX).to_f32() / 512.0 * 0.083)
+        let edge = std.f32.min(std.f32.min(u, 0.25 - u), std.f32.min(v, 0.083 - v))
+        let k = smooth(0.004, 0.008, edge)
+        let c = math.Vec3.new(0.36, 0.13, 0.075).lerp(math.Vec3.new(0.23, 0.085, 0.06), speck(i + 40, row)).scale(0.85 + 0.3 * grit)
+        return (math.Vec3.new(0.42, 0.39, 0.35).scale(0.9 + 0.2 * grit).lerp(c, k), k * (0.8 + 0.2 * grit))
+    }
+    if kind == 1 {
+        // 16 boards of 12.5 cm across 2 m, each with one joint.
+        let i = x / 32
+        let joint = (speck(i, 7) * 511.0).to_u32()
+        let along = (y + TEX - joint) % TEX
+        let end = std.num.min(along, TEX - along)
+        let side = std.num.min(x % 32, 31 - x % 32)
+        let grain = speck(x + i * 911, y / 48) * 0.5 + speck(x / 2 + i * 311, y / 90 + 50) * 0.5
+        let c = math.Vec3.new(0.42, 0.25, 0.125).lerp(math.Vec3.new(0.30, 0.165, 0.08), speck(i, 3)).scale(0.82 + 0.3 * grain)
+        let k: f32 = if end < 1 || side < 1 { 0.0 } else { 1.0 }
+        return (c.scale(0.35 + 0.65 * k), k * 0.9 + 0.1 * grain)
+    }
+    if kind == 2 {
+        // 4 by 4 tiles of half a metre.
+        let edge = std.num.min(std.num.min(x % 128, 127 - x % 128), std.num.min(y % 128, 127 - y % 128))
+        let c = math.Vec3.new(0.56, 0.55, 0.52).scale(0.93 + 0.08 * speck(x / 128, y / 128) + 0.03 * grit)
+        return if edge < 1 { (math.Vec3.new(0.26, 0.25, 0.24), 0.0) } else { (c, 1.0) }
+    }
+    (math.Vec3.ONE.scale(0.70 + 0.3 * speck(x / 2, y / 2) * (0.6 + 0.4 * grit)), 0.5)
+}
+/// Colour, and the normals of its height, for each pattern.
+fn textures() -> Vec<geo.Image> {
+    let out: Vec<geo.Image> = []
+    for kind in 0..4u32 {
+        let n = (TEX * TEX).to_u64()
+        let (color, bump, high): (Vec<u8>, Vec<u8>, Vec<f32>) = (Vec.filled(n * 4, 255u8), Vec.filled(n * 4, 255u8), Vec.filled(n, 0.0f32))
+        for i in 0..n {
+            let (c, h) = pattern(kind, i.to_u32() % TEX, i.to_u32() / TEX)
+            high[i] = h
+            for (k, f) in [(0u64, c.x), (1u64, c.y), (2u64, c.z)] { color[i * 4 + k] = (std.f32.pow(f.clamp(0.0, 1.0), 0.4545) * 255.0).to_u8() }
+        }
+        out.push(geo.Image { w: TEX, h: TEX, pixels: color })
+        if kind == 3 {
+            // Occlusion in red for `surfaces`, with roughness and metal left as they are.
+            out.push(geo.Image { w: 4, h: 4, srgb: false, pixels: [if i % 4 == 0 { 80u8 } else { 255u8 } for i in 0..64u32] })
+            break
+        }
+        let w = TEX.to_u64()
+        for i in 0..n {
+            let (x, y) = (i % w, i / w)
+            let (dx, dy) = (high[y * w + (x + 1) % w] - high[y * w + (x + w - 1) % w], high[(y + 1) % w * w + x] - high[(y + w - 1) % w * w + x])
+            let v = math.Vec3.new(-dx * 0.8, -dy * 0.8, 1.0).normalize_or_zero()
+            for (k, f) in [(0u64, v.x), (1u64, v.y), (2u64, v.z)] { bump[i * 4 + k] = ((f * 0.5 + 0.5) * 255.0).to_u8() }
+        }
+        out.push(geo.Image { w: TEX, h: TEX, srgb: false, pixels: bump })
+    }
+    out
+}
+
+/// Collects triangles by room and material. Room `OUTSIDE` is the shell.
+struct Builder { rooms: Vec<u32> = [], surfaces: Vec<u32> = [], meshes: Vec<geo.Mesh> = [], room: u32 = OUTSIDE, seen: u64 = 0 }
+fn Builder.mesh(mut b: Builder, surface: u32) -> u64 {
+    if b.seen < b.rooms.len() && b.rooms[b.seen] == b.room && b.surfaces[b.seen] == surface { return b.seen }
+    for i in 0..b.rooms.len() { if b.rooms[i] == b.room && b.surfaces[i] == surface {
+        b.seen = i
+        return i
+    } }
+    b.rooms.push(b.room)
+    b.surfaces.push(surface)
+    b.meshes.push(geo.Mesh {})
+    b.seen = b.rooms.len() - 1
+    b.seen
+}
+/// A flat piece with corners a, b, c, d in order, seen from the side of `n`. Patterns repeat every two metres.
+fn Builder.quad(mut b: Builder, surface: u32, n: math.Vec3, p: [math.Vec3; 4]) {
+    let m = b.mesh(surface)
+    let ids = [0u32, 0, 0, 0]
+    for i in 0..4u64 {
+        let q = p[i]
+        let (u, v) = if n.y.abs() > 0.7 { (q.x, q.z) } else { (q.x * -n.z + q.z * n.x, -q.y) }
+        ids[i] = b.meshes[m].add(q, n, u * 0.5, v * 0.5)
+    }
+    let turned = p[1].sub(p[0]).cross(p[2].sub(p[0])).dot(n) < 0.0
+    if turned {
+        b.meshes[m].tri(ids[0], ids[2], ids[1])
+        b.meshes[m].tri(ids[0], ids[3], ids[2])
+    } else {
+        b.meshes[m].tri(ids[0], ids[1], ids[2])
+        b.meshes[m].tri(ids[0], ids[2], ids[3])
+    }
+}
+/// An upright box whose length runs along `d`.
+fn Builder.box(mut b: Builder, surface: u32, at: math.Vec3, d: math.Vec2, half: math.Vec3) {
+    let (x, y, z) = (math.Vec3.new(d.x, 0.0, d.y), math.Vec3.Y, math.Vec3.new(-d.y, 0.0, d.x))
+    b.brick(surface, at, [x.scale(half.x), y.scale(half.y), z.scale(half.z)])
+}
+/// A box from its three half edges.
+fn Builder.brick(mut b: Builder, surface: u32, at: math.Vec3, e: [math.Vec3; 3]) {
+    for i in 0..3u64 { for s in [1.0f32, -1.0] {
+        let (n, u, v) = (e[i].scale(s), e[(i + 1) % 3], e[(i + 2) % 3])
+        let c = at.add(n)
+        b.quad(surface, n.normalize_or_zero(), [c.sub(u).sub(v), c.add(u).sub(v), c.add(u).add(v), c.sub(u).add(v)])
+    } }
+}
+/// A bar of `half` thickness from one point to another.
+fn Builder.beam(mut b: Builder, surface: u32, p: math.Vec3, q: math.Vec3, half: f32) {
+    let d = q.sub(p)
+    let side = math.Vec3.new(-d.z, 0.0, d.x).normalize_or_zero()
+    let s = if side.length() < 0.5 { math.Vec3.X } else { side }
+    b.brick(surface, p.add(q).scale(0.5), [d.scale(0.5), d.normalize_or_zero().cross(s).scale(half), s.scale(half)])
+}
+
+/// The whole of a storey: walls, floors, ceilings, stairs, lamps and furniture.
+fn Builder.storey(mut b: Builder, mut h: House, p: Plan, i: u64, first: Vec<u32>) {
+    let s = p.storeys[i]
+    for k in 0..s.walls.len() { b.wall(mut h, s, i, k, first[i]) }
+    b.floors(h, p, i, first[i])
+    for t in s.stairs { b.stairs(mut h, s, t, if i + 1 < p.storeys.len() { p.storeys[i + 1].y } else { s.y + s.height }, i + 1 < p.storeys.len()) }
+    for r in first[i]..if i + 1 < first.len() { first[i + 1] } else { h.rooms.len().to_u32() } {
+        if h.rooms[r.to_u64()].storey != i.to_u32() || h.rooms[r.to_u64()].area < 1.0 { continue }
+        b.room = r
+        for q in h.grids[i].lattice(r - first[i] + 1, v2(h.rooms[r.to_u64()].label.x, h.rooms[r.to_u64()].label.z)) {
+            let at = at3(q, s.y + s.height - SLAB - 0.04)
+            b.box(STEEL, at.add(math.Vec3.new(0.0, 0.02, 0.0)), v2(1.0, 0.0), math.Vec3.new(0.32, 0.02, 0.32))
+            b.box(LIGHT, at.sub(math.Vec3.new(0.0, 0.01, 0.0)), v2(1.0, 0.0), math.Vec3.new(0.29, 0.02, 0.29))
+            h.lamps.push(at)
+        }
+    }
+    for q in s.items {
+        let k = h.grids[i].at(q.at)
+        b.room = if k == 0 || k == SOLID { OUTSIDE } else { first[i] + k - 1 }
+        let (sn, cs) = std.f32.sin_cos(q.turn * 0.0174532925)
+        b.furnish(mut h.blocks, q.kind, at3(q.at, s.y), v2(cs, sn))
+    }
+}
+/// Places for lamps in space `k`: about five metres apart, a metre from the walls, `middle` when the space is too small for that.
+fn Grid.lattice(g: Grid, k: u32, middle: math.Vec2) -> Vec<math.Vec2> {
+    let (lo, hi) = (v2(1.0e9, 1.0e9), v2(-1.0e9, -1.0e9))
+    for i in 0..g.own.len() { if g.own[i] == k {
+        let q = g.middle(i)
+        lo = v2(std.f32.min(lo.x, q.x), std.f32.min(lo.y, q.y))
+        hi = v2(std.f32.max(hi.x, q.x), std.f32.max(hi.y, q.y))
+    } }
+    let (nx, nz) = (std.f32.max(((hi.x - lo.x) / 5.0).round(), 1.0), std.f32.max(((hi.y - lo.y) / 5.0).round(), 1.0))
+    let out: Vec<math.Vec2> = []
+    if nx * nz <= 1.0 { return [middle] }
+    for j in 0..nz.to_u32() { for i in 0..nx.to_u32() {
+        let q = v2(lo.x + (hi.x - lo.x) * (i.to_f32() + 0.5) / nx, lo.y + (hi.y - lo.y) * (j.to_f32() + 0.5) / nz)
+        let clear = true
+        for d in [v2(1.0, 0.0), v2(-1.0, 0.0), v2(0.0, 1.0), v2(0.0, -1.0)] { if g.at(q.add(d)) != k { clear = false } }
+        if clear { out.push(q) }
+    } }
+    if out.len() == 0 { [middle] } else { out }
+}
+/// How far along `w` the walls that meet it do so, and whether its ends turn a corner there.
+fn Storey.joints(s: Storey, k: u64) -> (Vec<f32>, f32, f32) {
+    let w = s.walls[k]
+    let long = w.a.distance(w.b)
+    let d = w.dir()
+    let cuts: Vec<f32> = []
+    let ends = [0.0f32, 0.0]
+    for j in 0..s.walls.len() {
+        if j == k { continue }
+        let v = s.walls[j]
+        let e = v.dir()
+        let turn = d.x * e.y - d.y * e.x
+        if turn.abs() < 0.05 { continue }
+        let g = v.a.sub(w.a)
+        let (t, u) = ((g.x * e.y - g.y * e.x) / turn, (g.x * d.y - g.y * d.x) / turn)
+        if t < -v.thick || t > long + v.thick || u < -w.thick || u > v.a.distance(v.b) + w.thick { continue }
+        if t > 0.02 && t < long - 0.02 { cuts.push(t) }
+        // Only where both walls end: a wall that runs on already fills the corner.
+        if u < 0.02 || u > v.a.distance(v.b) - 0.02 {
+            if t.abs() < 0.02 { ends[0] = std.f32.max(ends[0], v.thick * 0.5) }
+            if (t - long).abs() < 0.02 { ends[1] = std.f32.max(ends[1], v.thick * 0.5) }
+        }
+    }
+    (cuts, ends[0], ends[1])
+}
+fn Builder.wall(mut b: Builder, mut h: House, s: Storey, i: u64, k: u64, first: u32) {
+    let w = s.walls[k]
+    let (d, n, half) = (w.dir(), side_of(w.dir()), w.thick * 0.5)
+    let long = w.a.distance(w.b)
+    let (cuts, e0, e1) = s.joints(k)
+    let mine: Vec<(Opening, f32)> = []
+    for o in s.openings { if s.wall_of(o.at) is .Some((wi, u)) { if wi == k {
+        mine.push((o, u))
+        for x in [u - o.width * 0.5, u + o.width * 0.5] { if x > 0.0 && x < long { cuts.push(x) } }
+    } } }
+    cuts.push(-e0)
+    cuts.push(long + e1)
+    cuts.sort_by { x, y => if x < y { .Less } else if x > y { .Greater } else { .Equal } }
+    let top = s.y + s.height
+    for c in 0..cuts.len() - 1 {
+        let (u0, u1) = (cuts[c], cuts[c + 1])
+        if u1 - u0 < 0.0005 { continue }
+        let mid = (u0 + u1) * 0.5
+        // The lowest walls stand on footings half a metre deep.
+        let bands: Vec<(f32, f32)> = [(if i == 0 { s.y - 0.5 } else { s.y }, top)]
+        for (o, u) in mine { if (mid - u).abs() < o.width * 0.5 {
+            let next: Vec<(f32, f32)> = []
+            for (y0, y1) in bands {
+                if s.y + o.low > y0 + 0.001 { next.push((y0, s.y + o.low)) }
+                if s.y + o.high < y1 - 0.001 { next.push((s.y + o.high, y1)) }
+            }
+            bands = next
+        } }
+        let at = w.a.add(d.scale(mid))
+        for (y0, y1) in bands {
+            h.blocks.push(Block { at: at3(at, (y0 + y1) * 0.5), along: d, half: math.Vec3.new((u1 - u0) * 0.5, (y1 - y0) * 0.5, half) })
+            for side in [1.0f32, -1.0] {
+                let face = at.add(n.scale(side * half))
+                b.look(h, i, first, at.add(n.scale(side * (half + CELL * 1.5))))
+                let (p, q) = (face.sub(d.scale((u1 - u0) * 0.5)), face.add(d.scale((u1 - u0) * 0.5)))
+                b.quad(b.skin(), at3(n.scale(side), 0.0), [at3(p, y0), at3(q, y0), at3(q, y1), at3(p, y1)])
+            }
+            // The cut faces around openings, and the ends of walls.
+            for (u, side) in [(u0, -1.0f32), (u1, 1.0f32)] {
+                let edge = w.a.add(d.scale(u))
+                if side < 0.0 && c > 0 || side > 0.0 && c + 2 < cuts.len() { b.room = b.owner_beside(h, i, first, edge, n, half) } else { b.look(h, i, first, edge.add(d.scale(side * CELL * 1.5))) }
+                let (p, q) = (edge.add(n.scale(half)), edge.sub(n.scale(half)))
+                b.quad(b.skin(), at3(d.scale(side), 0.0), [at3(p, y0), at3(q, y0), at3(q, y1), at3(p, y1)])
+            }
+            for (y, up) in [(y0, -1.0f32), (y1, 1.0f32)] { if y > s.y - 0.001 {
+                b.room = if y > top - 0.001 { OUTSIDE } else { b.owner_beside(h, i, first, at, n, half) }
+                let (p, q, r) = (d.scale((u1 - u0) * 0.5), n.scale(half), b.skin())
+                b.quad(if y > top - 0.001 { ROOFING } else { r }, math.Vec3.new(0.0, up, 0.0), [at3(at.sub(p).sub(q), y), at3(at.add(p).sub(q), y), at3(at.add(p).add(q), y), at3(at.sub(p).add(q), y)])
+            } }
+        }
+    }
+    // A coping along the edge of the roof.
+    let c = w.a.lerp(w.b, 0.5)
+    let (l, r) = (c.add(n.scale(half + CELL * 1.5)), c.sub(n.scale(half + CELL * 1.5)))
+    if h.grids[i].at(l) == 0 || h.grids[i].at(r) == 0 { if i + 1 == h.grids.len() || h.grids[i + 1].at(l) == 0 && h.grids[i + 1].at(r) == 0 {
+        b.room = OUTSIDE
+        b.box(BRICK, at3(c, top + 0.2), d, math.Vec3.new(long * 0.5 + half, 0.2, half))
+        b.box(TRIM, at3(c, top + 0.44), d, math.Vec3.new(long * 0.5 + half + 0.06, 0.045, half + 0.06))
+    } }
+    for (o, u) in mine {
+        let at = w.a.add(d.scale(u))
+        b.room = b.owner_beside(h, i, first, at, n, half)
+        b.frame(mut h.blocks, o, at3(at, s.y), d, half)
+    }
+}
+/// The room that a point beside a wall belongs to.
+fn Builder.look(mut b: Builder, h: House, i: u64, first: u32, p: math.Vec2) {
+    let k = h.grids[i].at(p)
+    b.room = if k == 0 || k == SOLID { OUTSIDE } else { first + k - 1 }
+}
+fn Builder.skin(b: Builder) -> u32 { if b.room == OUTSIDE { BRICK } else { PLASTER } }
+/// The room on one side of a wall, or that on the other when the first is outside.
+fn Builder.owner_beside(b: Builder, h: House, i: u64, first: u32, at: math.Vec2, n: math.Vec2, half: f32) -> u32 {
+    for side in [1.0f32, -1.0] {
+        let k = h.grids[i].at(at.add(n.scale(side * (half + CELL * 1.5))))
+        if k != 0 && k != SOLID { return first + k - 1 }
+    }
+    OUTSIDE
+}
+/// Frame, glass and leaves of an opening whose middle on the floor is `at`.
+fn Builder.frame(mut b: Builder, mut blocks: Vec<Block>, o: Opening, at: math.Vec3, d: math.Vec2, half: f32) {
+    let (along, up) = (at3(d, 0.0), (o.low + o.high) * 0.5)
+    let (w, tall) = (o.width * 0.5, (o.high - o.low) * 0.5)
+    let glass = o.kind is .Window
+    let deep = if glass { 0.04 } else { half + 0.02 }
+    let rim: f32 = 0.04
+    for side in [-1.0f32, 1.0] { b.box(TRIM, at.add(along.scale(side * (w - rim))).add(math.Vec3.new(0.0, up, 0.0)), d, math.Vec3.new(rim, tall, deep)) }
+    b.box(TRIM, at.add(math.Vec3.new(0.0, o.high - rim, 0.0)), d, math.Vec3.new(w - rim * 2.0, rim, deep))
+    if glass {
+        b.box(TRIM, at.add(math.Vec3.new(0.0, o.low + rim, 0.0)), d, math.Vec3.new(w - rim * 2.0, rim, deep))
+        // Sill boards on both sides.
+        b.box(TRIM, at.add(math.Vec3.new(0.0, o.low - 0.015, 0.0)), d, math.Vec3.new(w + 0.05, 0.02, half + 0.05))
+        let panes = (o.width / 1.1).ceil().to_u32()
+        for i in 1..panes { b.box(TRIM, at.add(along.scale(o.width * (i.to_f32() / panes.to_f32()) - w)).add(math.Vec3.new(0.0, up, 0.0)), d, math.Vec3.new(0.025, tall, 0.035)) }
+        let (p, q) = (at.sub(along.scale(w)), at.add(along.scale(w)))
+        b.quad(GLASS, at3(side_of(d), 0.0), [p.add(math.Vec3.new(0.0, o.low, 0.0)), q.add(math.Vec3.new(0.0, o.low, 0.0)), q.add(math.Vec3.new(0.0, o.high, 0.0)), p.add(math.Vec3.new(0.0, o.high, 0.0))])
+        blocks.push(Block { at: at.add(math.Vec3.new(0.0, up, 0.0)), along: d, half: math.Vec3.new(w, tall, 0.04) })
+    }
+    if o.kind is .Door {
+        // Doors stand open, wide ones in two leaves.
+        let two = o.width > 1.5
+        for side in [-1.0f32, 1.0] {
+            if side > 0.0 && !two { continue }
+            let long = (o.width - rim * 4.0) * if two { 0.25 } else { 0.5 }
+            let hinge = at.add(along.scale(side * (w - rim * 2.0))).add(at3(side_of(d), 0.0).scale(half + 0.02))
+            let swing = v2(-d.x * side * 0.14, -d.y * side * 0.14).add(side_of(d).scale(0.99))
+            let c = hinge.add(at3(swing, 0.0).scale(long)).add(math.Vec3.new(0.0, o.high * 0.5 - rim, 0.0))
+            b.box(LEAF, c, swing, math.Vec3.new(long, o.high * 0.5 - rim - 0.005, 0.022))
+            b.box(STEEL, hinge.add(at3(swing, 0.0).scale(long * 1.86)).add(math.Vec3.new(0.0, 1.02, 0.0)), swing, math.Vec3.new(0.06, 0.01, 0.06))
+            blocks.push(Block { at: c, along: swing, half: math.Vec3.new(long, o.high * 0.5, 0.022) })
+        }
+    }
+}
+/// Floors, ceilings and roofs from the storey's cells, as few rectangles as rows allow.
+fn Builder.floors(mut b: Builder, h: House, p: Plan, i: u64, first: u32) {
+    let g = h.grids[i]
+    let s = p.storeys[i]
+    let top = s.y + s.height
+    let last = i + 1 >= h.grids.len()
+    let kinds: Vec<u32> = [0 for _ in 0..h.rooms.len()]
+    for q in s.names {
+        let k = g.at(q.at)
+        if k != 0 && k != SOLID { kinds[(first + k - 1).to_u64()] = q.floor }
+    }
+    // What each cell gets: 0 floor, 1 ceiling, 2 roof, 3 the underside of a storey that stands out.
+    for what in 0..4u32 {
+        let want: Vec<u32> = Vec.filled(g.own.len(), 0)
+        for c in 0..g.own.len() {
+            let in_here = g.under[c] != 0 && g.under[c] != SOLID
+            let above = !last && h.grids[i + 1].under[c] != 0 && h.grids[i + 1].under[c] != SOLID
+            let below = i == 0 || (h.grids[i - 1].under[c] != 0 && h.grids[i - 1].under[c] != SOLID)
+            let on = if what == 0 { in_here && !g.hole[c] } else if what == 1 { in_here && (last || !h.grids[i + 1].hole[c]) } else if what == 2 { in_here && !above } else { in_here && !below }
+            if on { want[c] = g.under[c] }
+        }
+        let w = g.w.to_u64()
+        for c in 0..want.len() {
+            let k = want[c]
+            if k == 0 { continue }
+            let (x, z) = (c % w, c / w)
+            let (nx, nz) = (1u64, 1u64)
+            while x + nx < w && want[c + nx] == k { nx += 1 }
+            let full = true
+            while full && z + nz < g.h.to_u64() {
+                for m in 0..nx { if want[c + nz * w + m] != k { full = false } }
+                if full { nz += 1 }
+            }
+            for v in 0..nz { for m in 0..nx { want[c + v * w + m] = 0 } }
+            let (x0, z0, x1, z1) = (g.x + x.to_f32() * CELL, g.z + z.to_f32() * CELL, g.x + (x + nx).to_f32() * CELL, g.z + (z + nz).to_f32() * CELL)
+            b.room = if what > 1 { OUTSIDE } else { first + k - 1 }
+            let y = if what == 0 { s.y } else if what == 1 { top - SLAB } else if what == 2 { top - 0.02 } else { s.y - SLAB }
+            let surface = if what == 0 { FLOOR + kinds[(first + k - 1).to_u64()] } else if what == 1 { CEILING } else if what == 2 { ROOFING } else { PLASTER }
+            b.quad(surface, math.Vec3.new(0.0, if what == 0 || what == 2 { 1.0 } else { -1.0 }, 0.0), [at3(v2(x0, z0), y), at3(v2(x1, z0), y), at3(v2(x1, z1), y), at3(v2(x0, z1), y)])
+        }
+    }
+}
+/// Steps with a rail on both sides, and a rail around the opening above.
+fn Builder.stairs(mut b: Builder, mut h: House, s: Storey, t: Stairs, top: f32, open: bool) {
+    let (d, n) = (t.dir(), side_of(t.dir()))
+    let long = t.a.distance(t.b)
+    let steps = (s.height / 0.175).ceil()
+    let (rise, tread) = (s.height / steps, long / steps)
+    b.room = h.room_at(at3(t.a.sub(d.scale(0.3)), s.y))
+    for i in 0..steps.to_u32() {
+        let y = s.y + rise * (i + 1).to_f32()
+        let low = std.f32.max(y - 0.30, s.y)
+        let at = t.a.add(d.scale(tread * (i.to_f32() + 0.5)))
+        b.box(PLASTER, at3(at, (low + y - 0.03) * 0.5), d, math.Vec3.new(tread * 0.5, (y - 0.03 - low) * 0.5, t.width * 0.5))
+        b.box(WOOD, at3(at, y - 0.015), d, math.Vec3.new(tread * 0.5 + 0.015, 0.015, t.width * 0.5))
+    }
+    for side in [-1.0f32, 1.0] {
+        let edge = n.scale(side * (t.width * 0.5 - 0.04))
+        let (p, q) = (at3(t.a.add(edge), s.y + 0.95), at3(t.b.add(edge), top + 0.95))
+        b.beam(WOOD, p, q, 0.025)
+        let posts = (long / 0.45).ceil().to_u32()
+        for i in 0..posts + 1 {
+            let c = p.lerp(q, i.to_f32() / posts.to_f32())
+            b.beam(STEEL, c.sub(math.Vec3.new(0.0, 0.92, 0.0)), c, 0.009)
+        }
+    }
+    // Nobody walks through the flank of the flight, nor beneath its low end.
+    for i in 0..4u32 {
+        let (u, y) = (long * (i.to_f32() + 0.5) / 4.0, s.y + s.height * (i.to_f32() + 1.0) / 4.0)
+        for side in [-1.0f32, 1.0] { h.blocks.push(Block { at: at3(t.a.add(d.scale(u)).add(n.scale(side * (t.width * 0.5 + 0.02))), (s.y + y + 0.9) * 0.5), along: d, half: math.Vec3.new(long / 8.0, (y + 0.9 - s.y) * 0.5, 0.03) }) }
+    }
+    if !open { return }
+    b.room = h.room_at(at3(t.b.add(d.scale(0.3)), top + 0.1))
+    let (l, r) = (n.scale(t.width * 0.5 + 0.04), n.scale(-t.width * 0.5 - 0.04))
+    for (p, q) in [(t.a.add(l), t.b.add(l)), (t.a.add(r), t.b.add(r)), (t.a.add(l), t.a.add(r))] {
+        let span = p.distance(q)
+        // The edge of the floor, then the rail.
+        b.box(TRIM, at3(p.add(q).scale(0.5), top - SLAB * 0.5 + 0.02), q.sub(p).normalize_or_zero(), math.Vec3.new(span * 0.5, SLAB * 0.5 + 0.02, 0.05))
+        b.beam(WOOD, at3(p, top + 1.0), at3(q, top + 1.0), 0.025)
+        let posts = (span / 0.4).ceil().to_u32()
+        for i in 0..posts + 1 {
+            let c = at3(p.lerp(q, i.to_f32() / posts.to_f32()), top)
+            b.beam(STEEL, c, c.add(math.Vec3.new(0.0, 1.0, 0.0)), 0.009)
+        }
+        h.blocks.push(Block { at: at3(p.add(q).scale(0.5), top + 0.5), along: q.sub(p).normalize_or_zero(), half: math.Vec3.new(span * 0.5, 0.5, 0.03) })
+    }
+}
+/// A piece of furniture on the floor at `at`, facing the side of `x` turned a quarter clockwise.
+fn Builder.furnish(mut b: Builder, mut blocks: Vec<Block>, kind: u32, at: math.Vec3, x: math.Vec2) {
+    let z = side_of(x)
+    // Each box: material, middle and half size along x, up and z.
+    let list: Vec<(u32, [f32; 6])> = match kind {
+        0 => [(WOOD, [0.0f32, 0.73, 0.0, 0.8, 0.02, 0.4]), (STEEL, [-0.74, 0.355, 0.0, 0.02, 0.355, 0.36]), (STEEL, [0.74, 0.355, 0.0, 0.02, 0.355, 0.36]), (DARK, [0.0, 1.06, -0.2, 0.31, 0.19, 0.015]), (PICTURE, [0.0, 1.06, -0.184, 0.295, 0.175, 0.002]), (DARK, [0.0, 0.81, -0.21, 0.03, 0.07, 0.02]), (DARK, [0.0, 0.757, -0.2, 0.12, 0.007, 0.09]), (DARK, [0.0, 0.76, 0.12, 0.21, 0.01, 0.07])]
+        1 => [(CLOTH, [0.0f32, 0.46, 0.0, 0.23, 0.04, 0.23]), (CLOTH, [0.0, 0.76, -0.22, 0.22, 0.22, 0.025]), (STEEL, [0.0, 0.24, 0.0, 0.025, 0.18, 0.025]), (DARK, [0.0, 0.04, 0.0, 0.26, 0.02, 0.03]), (DARK, [0.0, 0.04, 0.0, 0.03, 0.02, 0.26])]
+        2 => [(WOOD, [0.0f32, 0.73, 0.0, 1.1, 0.025, 0.5]), (WOOD, [-1.0, 0.35, -0.4, 0.035, 0.35, 0.035]), (WOOD, [1.0, 0.35, -0.4, 0.035, 0.35, 0.035]), (WOOD, [-1.0, 0.35, 0.4, 0.035, 0.35, 0.035]), (WOOD, [1.0, 0.35, 0.4, 0.035, 0.35, 0.035])]
+        3 => [(CLOTH, [0.0f32, 0.28, 0.0, 1.0, 0.16, 0.43]), (CLOTH, [0.0, 0.60, -0.34, 1.0, 0.24, 0.10]), (CLOTH, [-0.92, 0.42, 0.0, 0.10, 0.20, 0.43]), (CLOTH, [0.92, 0.42, 0.0, 0.10, 0.20, 0.43]), (DARK, [0.0, 0.06, 0.0, 0.9, 0.06, 0.36])]
+        4 => [(WOOD, [0.0f32, 0.2, 0.0, 0.82, 0.12, 1.02]), (CHINA, [0.0, 0.42, 0.02, 0.78, 0.11, 0.98]), (CLOTH, [0.0, 0.46, 0.35, 0.80, 0.09, 0.67]), (WOOD, [0.0, 0.55, -1.03, 0.85, 0.45, 0.03]), (CHINA, [-0.38, 0.58, -0.72, 0.30, 0.06, 0.18]), (CHINA, [0.38, 0.58, -0.72, 0.30, 0.06, 0.18])]
+        5 => [(WOOD, [-0.58f32, 1.0, 0.0, 0.02, 1.0, 0.17]), (WOOD, [0.58, 1.0, 0.0, 0.02, 1.0, 0.17]), (WOOD, [0.0, 1.0, -0.16, 0.58, 1.0, 0.01]), (WOOD, [0.0, 0.08, 0.0, 0.56, 0.015, 0.17]), (WOOD, [0.0, 0.55, 0.0, 0.56, 0.015, 0.17]), (WOOD, [0.0, 1.02, 0.0, 0.56, 0.015, 0.17]), (WOOD, [0.0, 1.49, 0.0, 0.56, 0.015, 0.17]), (WOOD, [0.0, 1.98, 0.0, 0.56, 0.015, 0.17]), (CLOTH, [-0.28, 0.24, 0.0, 0.24, 0.14, 0.12]), (RUG, [0.22, 0.70, 0.0, 0.30, 0.13, 0.11]), (LEAF, [-0.2, 1.17, 0.0, 0.32, 0.13, 0.12]), (DARK, [0.3, 1.63, 0.0, 0.2, 0.12, 0.11])]
+        6 => [(CHINA, [0.0f32, 0.2, 0.0, 0.17, 0.2, 0.17]), (DARK, [0.0, 0.405, 0.0, 0.15, 0.005, 0.15]), (LEAF, [0.0, 0.62, 0.0, 0.015, 0.25, 0.015])]
+        7 => [(WOOD, [0.0f32, 0.44, 0.0, 1.2, 0.44, 0.29]), (CHINA, [0.0, 0.905, 0.01, 1.22, 0.02, 0.31]), (STEEL, [0.55, 0.927, 0.0, 0.27, 0.004, 0.2]), (STEEL, [0.55, 1.05, -0.22, 0.012, 0.13, 0.012]), (DARK, [-0.55, 0.928, 0.0, 0.29, 0.004, 0.24])]
+        8 => [(CHINA, [0.0f32, 0.2, 0.08, 0.18, 0.2, 0.26]), (CHINA, [0.0, 0.42, 0.08, 0.19, 0.02, 0.27]), (CHINA, [0.0, 0.6, -0.27, 0.2, 0.24, 0.08])]
+        9 => [(CHINA, [0.0f32, 0.78, 0.0, 0.29, 0.08, 0.22]), (CHINA, [0.0, 0.35, -0.08, 0.09, 0.35, 0.09]), (STEEL, [0.0, 0.93, -0.17, 0.012, 0.07, 0.012]), (STEEL, [0.0, 1.55, -0.21, 0.3, 0.4, 0.008])]
+        10 => [(RUG, [0.0f32, 0.008, 0.0, 1.5, 0.006, 1.0])]
+        _ => [(DARK, [0.0f32, 1.5, 0.0, 1.0, 0.57, 0.03]), (PICTURE, [0.0, 1.5, 0.032, 0.97, 0.54, 0.002])]
+    }
+    let (wide, high, deep) = (0.0f32, 0.0f32, 0.0f32)
+    for (surface, k) in list {
+        b.box(surface, at.add(at3(x.scale(k[0]).add(z.scale(k[2])), k[1])), x, math.Vec3.new(k[3], k[4], k[5]))
+        wide = std.f32.max(wide, k[0].abs() + k[3])
+        high = std.f32.max(high, k[1] + k[4])
+        deep = std.f32.max(deep, k[2].abs() + k[5])
+    }
+    if kind == 6 {
+        // Leaves arch out of the pot in three whorls.
+        for i in 0..21u32 {
+            let (s, c) = std.f32.sin_cos(i.to_f32() * 2.4)
+            let lift = 0.55 + (i / 7).to_f32() * 0.22
+            let out = math.Vec3.new(c, 0.0, s)
+            let side = math.Vec3.new(-s, 0.0, c).scale(0.055)
+            let (p, q, r) = (at.add(math.Vec3.new(0.0, lift, 0.0)), at.add(out.scale(0.24)).add(math.Vec3.new(0.0, lift + 0.22, 0.0)), at.add(out.scale(0.46)).add(math.Vec3.new(0.0, lift + 0.14, 0.0)))
+            for (e, f, w0, w1) in [(p, q, 0.25f32, 1.0f32), (q, r, 1.0f32, 0.1f32)] {
+                let n = side.cross(f.sub(e)).normalize_or_zero()
+                b.quad(PLANT, if n.y < 0.0 { n.scale(-1.0) } else { n }, [e.sub(side.scale(w0)), e.add(side.scale(w0)), f.add(side.scale(w1)), f.sub(side.scale(w1))])
+            }
+        }
+    }
+    if kind != 10 { blocks.push(Block { at: at.add(math.Vec3.new(0.0, high * 0.5, 0.0)), along: x, half: math.Vec3.new(wide, high * 0.5, deep) }) }
+}
+/// The model: a node for each room with its meshes beneath it.
+fn Builder.finish(mut b: Builder, h: House) -> geo.Model {
+    let m = geo.Model { name: h.name.clone(), materials: surfaces(), textures: textures() }
+    let none = math.Transform.IDENTITY
+    m.nodes.push(geo.Node { name: h.name.clone(), local: none })
+    m.nodes.push(geo.Node { name: "Outside", parent: 0, local: none })
+    for r in h.rooms { m.nodes.push(geo.Node { name: r.name.clone(), parent: 0, local: none }) }
+    let names = ["wall", "brick", "oak", "tile", "carpet", "stone", "ceiling", "trim", "glass", "door", "steel", "cloth", "leaves", "lamp", "dark", "china", "roof", "wood", "rug", "picture"]
+    for i in 0..b.rooms.len() {
+        let mesh = std.mem.replace(mut b.meshes[i], geo.Mesh {})
+        mesh.material = b.surfaces[i]
+        m.meshes.push(mesh)
+        m.nodes.push(geo.Node { name: names[b.surfaces[i].to_u64()].clone(), parent: if b.rooms[i] == OUTSIDE { 1 } else { b.rooms[i].to_i32() + 2 }, local: none, mesh: i.to_i32() })
+    }
+    m
+}

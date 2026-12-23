@@ -1,0 +1,398 @@
+/// An isometric game for the mouse: walk with a click, talk to the keeper, take three embers back from the husks and light the
+/// hearth. Keyboard and gamepad play it too. The court is `assets/court.scene`: edit it while the game runs.
+namespace start_click
+
+const TICK: f32 = kit.TICK
+const EMBERS: u32 = 3
+const HEALTH: u32 = 5
+const HUSK_HEALTH: u32 = 3
+/// How near a blow needs its target, how near you stand to talk or to light the hearth, and how far husks see.
+const REACH: f32 = 1.5
+const NEAR: f32 = 2.3
+const SIGHT: f32 = 5.5
+/// When in its swing a blow lands, and how long a husk waits between two, in seconds.
+const LANDS: f32 = 0.27
+const REST: f32 = 1.1
+const SLASH: str = "0 guard; 0.13 hips turn_r 34 down 0.06 spine turn_r 30 arm_r up 118 back 16 elbow_r bend 84 head turn_l 40; 0.27 snap hips turn_l 24 down 0.10 forward 0.10 spine turn_l 34 lean 16 arm_r up 10 forward 74 in 26 elbow_r bend 8 head turn_r 30 event hit; 0.36 arm_r in 40 elbow_r bend 20; 0.6 guard"
+
+/// What a fighter is doing besides walking: these are also the places of its clips.
+const BLOW: u64 = 0
+const HURT: u64 = 1
+const DEAD: u64 = 2
+const FREE: u64 = 3
+/// The hero and the husks are the same thing with other numbers.
+struct Fighter {
+    who: kit.Hero
+    clips: [anim.Anim; 3]
+    health: u32 = 0
+    act: u64 = FREE
+    t: f32 = 0.0
+    /// Corners still to walk to, the last one first; seconds until the next blow, and ticks until the way is searched again.
+    way: Vec<math.Vec3> = []
+    rest: f32 = 0.0
+    search: u32 = 0
+    /// Is not put off a blow by being hit.
+    steady: bool = false
+}
+/// What the last click was for.
+@derive(Copy, Eq) enum Aim { Nothing, Spot, Husk, Keeper }
+pub struct Game {
+    k: kit.Kit
+    level: kit.Level
+    hero: Fighter
+    husks: Vec<Fighter>
+    /// Around a husk, around the one that is the target, and where a click went.
+    rings: [u32; 3]
+    aim: Aim = Aim.Nothing
+    /// Where the click was, which husk, and seconds since for the mark on the floor.
+    spot: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    foe: u64 = 0
+    mark: f32 = 9.0
+    embers: u32 = 0
+    /// Seconds the keeper has been speaking, below 0 when silent.
+    talk: f32 = -1.0
+    /// Seconds since the hearth was lit or the hero fell; 0 before.
+    end: f32 = 0.0
+    stride: f32 = 0.0
+}
+
+fn Fighter.new(mut k: kit.Kit, mut l: kit.Level, d: anim.HumanDesc, blow: str, run: f32) -> Fighter needs { rhi.Host } {
+    let who = kit.Hero.new(mut k, mut l.world, d, math.Vec3.ZERO, 0.0)
+    who.run = run
+    Fighter { clips: [clip(who.look.rig, blow), clip(who.look.rig, "hit"), clip(who.look.rig, "death")], who }
+}
+/// A built-in move by its name, or one described in words; see engine/anim.
+fn clip(rig: anim.Rig, words: str) -> anim.Anim {
+    if anim.move_names().contains(words) { anim.clip(rig, words) catch { anim.Bad { .. } => anim.Anim {} } } else { anim.describe(rig, words) catch { anim.Bad { .. } => anim.Anim {} } }
+}
+fn Fighter.at(f: Fighter) -> math.Vec3 { f.who.body.pos }
+fn Fighter.alive(f: Fighter) -> bool { f.health > 0 }
+fn Fighter.place(mut f: Fighter, mut l: kit.Level, spawn: str, health: u32) {
+    let (pos, yaw) = l.spawn_of(spawn)
+    f.who.place(mut l.world, pos, yaw)
+    f.health = health
+    f.act = FREE
+    f.way = []
+    f.rest = 0.0
+}
+/// The direction to the next corner of the way, or nothing once it is walked.
+fn Fighter.along(mut f: Fighter) -> math.Vec3 {
+    while !f.way.is_empty() {
+        let d = f.way[f.way.len() - 1].sub(f.at())
+        let flat = math.Vec3.new(d.x, 0.0, d.z)
+        if flat.length() > 0.18 { return flat.normalize_or_zero() }
+        let _ = f.way.pop() ?? d
+    }
+    math.Vec3.ZERO
+}
+/// Sets out along these corners.
+fn Fighter.go(mut f: Fighter, move way: Vec<math.Vec3>) {
+    way.reverse()
+    f.way = way
+}
+/// Finds a way to somebody who moves, again a few times a second.
+fn Fighter.chase(mut f: Fighter, mut l: kit.Level, to: math.Vec3) {
+    if f.search > 0 { f.search -= 1 } else {
+        f.search = 12
+        f.go(l.way(f.at(), to))
+    }
+}
+fn Fighter.start(mut f: Fighter, act: u64) {
+    f.act = act
+    f.t = 0.0
+}
+/// One tick. True in the moment a blow lands.
+fn Fighter.step(mut f: Fighter, mut w: phys.World, go: math.Vec3) -> bool {
+    f.rest = (f.rest - TICK).max(0.0)
+    // The fallen lie still, and nobody stumbles over them.
+    if f.act == DEAD && f.t > 0.1 { w.teleport(f.who.body.body, f.at().sub(math.Vec3.new(0.0, 9.0, 0.0)), math.Quat.IDENTITY) } else { f.who.step(mut w, if f.act == FREE { go } else { math.Vec3.ZERO }, true, false, true) }
+    if f.act == FREE { return false }
+    let was = f.t
+    f.t += TICK
+    let long = f.clips[f.act].duration
+    let pose = f.who.look.pose.clone()
+    f.clips[f.act].sample(f.t.min(long), mut pose)
+    let out: f32 = if f.act == DEAD { 1.0 } else { ((long - f.t) * 7.0).clamp(0.0, 1.0) }
+    anim.blend(mut f.who.look.pose, pose, (f.t * 14.0).min(out))
+    anim.to_world(f.who.look.rig, f.who.look.pose, mut f.who.look.world)
+    let lands = f.act == BLOW && was < LANDS && f.t >= LANDS
+    if f.act != DEAD && f.t >= long { f.act = FREE }
+    lands
+}
+/// Turns towards a point without walking.
+fn Fighter.face(mut f: Fighter, to: math.Vec3) { f.who.yaw += seq.wrap(seq.yaw_of(to.sub(f.at())) - f.who.yaw).clamp(-0.25, 0.25) }
+
+pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
+    let k = kit.Kit.open(kit.KitDesc {
+        title: "Emberkeep", tagline: "Click to walk, talk and fight. Bring three embers to the hearth", assets: "games/start_click/assets"
+        camera: "iso", mouse_look: false, song: .Some(mixer.SongDesc { mood: .Mystery, key: 2, seed: 3 })
+    })
+    k.bind("strike", "Strike", app.KEY_SPACE, kit.PAD_A)
+    k.bind("talk", "Talk", app.KEY_E, kit.PAD_X)
+    k.ready()
+    for s in [("swing", "sword swing whoosh"), ("hit", "punch"), ("hurt", "low short grunt thud"), ("ember", "coin"), ("light", "big fire whoosh"), ("win", "fanfare"), ("lost", "gong"), ("step", "soft footstep on stone")] { k.sound(s.0, s.1) }
+    k.effect("sparks", "small burst of orange sparks")
+    k.effect("smoke", "small puff of dark smoke")
+    k.effect("blaze", "big fire")
+    let l = kit.Level.open(k, "court")
+    let hero = Fighter.new(mut k, mut l, anim.HumanDesc { height: 1.75, muscle: 0.4, hair: math.Vec3.new(0.12, 0.05, 0.02), shirt: math.Vec3.new(0.04, 0.26, 0.36), trousers: math.Vec3.new(0.16, 0.10, 0.06), shoes: math.Vec3.new(0.07, 0.04, 0.03), sleeves: 0.9 }, SLASH, 4.2)
+    hero.steady = true
+    let husks: Vec<Fighter> = []
+    for _ in 0..4u32 { husks.push(Fighter.new(mut k, mut l, anim.HumanDesc { height: 1.86, heft: -0.6, head: 1.0, face: false, hair_style: .None, skin: math.Vec3.new(0.30, 0.34, 0.42), shirt: math.Vec3.new(0.06, 0.045, 0.08), trousers: math.Vec3.new(0.03, 0.028, 0.035), shoes: math.Vec3.new(0.02, 0.02, 0.025), sleeves: 0.6 }, "punch", 2.6)) }
+    let rings: [u32; 3] = [0, 0, 0]
+    for c in [(0u64, math.Vec3.new(0.55, 0.02, 0.02)), (1, math.Vec3.new(2.4, 0.85, 0.08)), (2, math.Vec3.new(1.1, 1.0, 0.7))] { rings[c.0] = k.batch.add_mesh(circle(), geo.Material { albedo: math.Vec3.ZERO, emissive: c.1, rough: 1.0 }) }
+    Game { k, level: l, hero, husks, rings }
+}
+/// A flat ring, a metre in radius, for the target and the mark of a click.
+fn circle() -> geo.Mesh {
+    let m = geo.Mesh { name: "ring" }
+    for i in 0..40u32 {
+        let a = i.to_f32() / 40.0 * std.f32.TAU
+        for r in [0.86f32, 1.0f32] { let _ = m.add(math.Vec3.new(a.cos() * r, 0.0, -a.sin() * r), math.Vec3.Y, 0.0, 0.0) }
+        let (k, n) = (i * 2, (i + 1) % 40 * 2)
+        m.tri(k, k + 1, n + 1)
+        m.tri(k, n + 1, n)
+    }
+    m
+}
+
+fn Game.restart(mut g: Game) {
+    g.level.reset()
+    g.hero.place(mut g.level, "player", HEALTH)
+    for i in 0..g.husks.len() { g.husks[i].place(mut g.level, "husk_${i + 1}", HUSK_HEALTH) }
+    g.aim = .Nothing
+    g.embers = 0
+    g.talk = -1.0
+    g.end = 0.0
+    g.mark = 9.0
+}
+fn Game.keeper(g: Game) -> math.Vec3 { g.level.find("maren") ?? math.Vec3.ZERO }
+fn Game.hearth(g: Game) -> math.Vec3 { g.level.find("hearth") ?? math.Vec3.ZERO }
+/// The living husk nearest to a point, within `reach` metres.
+fn Game.nearest(g: Game, to: math.Vec3, reach: f32) -> Option<u64> {
+    let best: Option<u64> = .None
+    let far = reach
+    for i in 0..g.husks.len() { if g.husks[i].alive() && g.husks[i].at().distance(to) < far {
+        far = g.husks[i].at().distance(to)
+        best = .Some(i)
+    } }
+    best
+}
+/// How far somebody standing at `p` is from a ray.
+fn off(ray: (math.Vec3, math.Vec3), p: math.Vec3) -> f32 {
+    let q = p.add(math.Vec3.new(0.0, 0.9, 0.0)).sub(ray.0)
+    q.sub(ray.1.scale(q.dot(ray.1))).length()
+}
+/// The mouse: a click picks a husk, the keeper or a place. Held down on the floor, the hero follows the pointer.
+fn Game.point(mut g: Game) {
+    let held = g.aim == .Spot && g.k.app.input.button[1] && g.k.app.frame % 8 == 0
+    if !g.k.clicked() && !held { return }
+    let ray = g.k.pointer()
+    if !held {
+        let best: f32 = 0.85
+        g.aim = .Nothing
+        if off(ray, g.keeper()) < best {
+            best = off(ray, g.keeper())
+            g.aim = .Keeper
+        }
+        for i in 0..g.husks.len() { if g.husks[i].alive() && off(ray, g.husks[i].at()) < best {
+            best = off(ray, g.husks[i].at())
+            g.aim = .Husk
+            g.foe = i
+        } }
+    }
+    if g.aim == .Nothing || held {
+        // The floor of the court is level, so the ray needs no physics.
+        let to = ray.0.add(ray.1.scale(-ray.0.y / ray.1.y.min(-0.01)))
+        let way = g.level.way(g.hero.at(), to)
+        if way.is_empty() { return }
+        g.aim = .Spot
+        g.spot = to
+        g.hero.go(way)
+        if !held { g.mark = 0.0 }
+    } else { g.hero.search = 0 }
+}
+/// Where the hero goes this tick. Keys and stick take over from the mouse at once.
+fn Game.steer(mut g: Game) -> math.Vec3 {
+    let go = g.k.move_world()
+    if go.length() > 0.1 {
+        g.aim = .Nothing
+        g.hero.way = []
+        return go
+    }
+    if g.aim == .Husk {
+        let to = g.husks[g.foe].at()
+        if !g.husks[g.foe].alive() { g.aim = .Nothing } else if g.hero.at().distance(to) < REACH {
+            g.hero.face(to)
+            g.hero.way = []
+            g.strike()
+        } else { g.hero.chase(mut g.level, to) }
+    }
+    if g.aim == .Keeper {
+        let to = g.keeper()
+        if g.hero.at().distance(to) < NEAR {
+            g.hero.way = []
+            g.aim = .Nothing
+            g.talk = 0.0
+        } else { g.hero.chase(mut g.level, to) }
+    }
+    g.hero.along()
+}
+fn Game.strike(mut g: Game) {
+    if g.hero.act != FREE || g.hero.rest > 0.0 { return }
+    g.hero.start(BLOW)
+    g.k.hear_at("swing", g.hero.at())
+}
+/// Takes one health. It breaks off a husk's blow; the hero carries theirs through.
+fn wound(mut k: kit.Kit, mut f: Fighter) {
+    f.health -= 1
+    f.way = []
+    if f.health == 0 { f.start(DEAD) } else if !f.steady || f.act != BLOW { f.start(HURT) }
+    let _ = k.burst(if f.health == 0 { "smoke" } else { "sparks" }, f.at().add(math.Vec3.new(0.0, 1.1, 0.0)))
+}
+fn Game.step(mut g: Game) needs { std.tasks.Tasks } {
+    if g.k.ticks == 1 { g.restart() }
+    g.mark += TICK
+    if g.talk >= 0.0 { g.talk += TICK }
+    let live = g.hero.alive() && g.end == 0.0
+    let go = if live && g.talk < 0.0 { g.steer() } else { math.Vec3.ZERO }
+    if live && g.talk < 0.0 && g.k.actions.pressed("strike") {
+        // The button finds its own target.
+        if g.nearest(g.hero.at(), REACH + 0.7) is .Some(i) { g.hero.who.yaw = seq.yaw_of(g.husks[i].at().sub(g.hero.at())) }
+        g.strike()
+    }
+    if live && g.k.actions.pressed("talk") { g.talk = if g.talk < 0.0 && g.hero.at().distance(g.keeper()) < NEAR { 0.0 } else { -1.0 } }
+    let before = g.hero.at()
+    if g.hero.step(mut g.level.world, go) {
+        // A blow lands on the nearest one in front.
+        let front = g.hero.at().add(seq.heading(g.hero.who.yaw, 0.0).scale(0.9))
+        if g.nearest(front, REACH) is .Some(i) {
+            wound(mut g.k, mut g.husks[i])
+            g.k.hear_at("hit", front)
+        }
+    }
+    let feet = g.hero.at()
+    g.stride += feet.distance(before)
+    if g.stride > 1.2 {
+        g.stride = 0.0
+        g.k.hear_at("step", feet)
+    }
+    for f in mut g.husks { if f.hunt(mut g.level, feet, live) && g.hero.alive() {
+        wound(mut g.k, mut g.hero)
+        g.k.hear("hurt")
+    } }
+    g.level.step(mut g.k, feet)
+    if live { for e in g.level.take(feet, 1.0) {
+        g.embers += e.1
+        g.hero.health = std.num.min(g.hero.health + 1, HEALTH)
+        g.k.hear("ember")
+        let _ = g.k.burst("sparks", e.2.add(math.Vec3.new(0.0, 0.3, 0.0)))
+    } }
+    g.finish(live)
+}
+/// One tick of a husk: it comes when it sees the hero, and strikes when near. True when its blow lands.
+fn Fighter.hunt(mut f: Fighter, mut l: kit.Level, hero: math.Vec3, live: bool) -> bool {
+    let d = f.at().distance(hero)
+    let awake = live && f.alive() && (d < SIGHT || f.health < HUSK_HEALTH)
+    if awake && d >= REACH { f.chase(mut l, hero) } else { f.way = [] }
+    if awake && d < REACH && f.act == FREE {
+        f.face(hero)
+        if f.rest == 0.0 {
+            f.rest = REST
+            f.start(BLOW)
+        }
+    }
+    let go = f.along()
+    f.step(mut l.world, go) && awake && d < REACH + 0.2
+}
+/// Winning and losing: a moment to look at it, then the closing screen.
+fn Game.finish(mut g: Game, live: bool) {
+    let won = g.embers >= EMBERS && g.hero.alive() && g.hero.at().distance(g.hearth()) < NEAR + 0.6
+    g.k.agent.goal("hearth", won)
+    if live && won {
+        g.k.hear("light")
+        let _ = g.k.burst("blaze", g.hearth().add(math.Vec3.new(0.0, 0.8, 0.0)))
+    }
+    if won || !g.hero.alive() { g.end += TICK }
+    if g.end < 2.2 { return }
+    g.k.hear(if won { "win" } else { "lost" })
+    let stars = if !won { 0u32 } else if g.hero.health >= 4 { 3 } else if g.hero.health >= 2 { 2 } else { 1 }
+    g.k.over(if won { "The hearth burns again" } else { "The court stays dark" }, stars, [ui.Score { label: "Embers", value: "${g.embers} / $EMBERS" }, ui.Score { label: "Health left", value: "${g.hero.health}" }, ui.Score { label: "Time", value: ui.clock(g.k.ticks.to_f32() * TICK) }])
+}
+
+fn Game.circle(mut g: Game, which: u64, at: math.Vec3, size: f32) { g.k.batch.push(g.rings[which], math.Mat4.from_scale_rotation_translation(math.Vec3.new(size, 1.0, size), math.Quat.IDENTITY, math.Vec3.new(at.x, 0.17, at.z))) }
+fn Game.people(mut g: Game) {
+    g.hero.who.draw(mut g.k)
+    for f in mut g.husks { f.who.draw(mut g.k) }
+    if g.level.model("sword.txt") is .Some(m) {
+        let a = g.hero.who.look
+        let hand = a.world[a.rig.of(anim.HAND + anim.RIGHT).to_u64()]
+        let me = math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(g.hero.who.yaw), g.hero.who.at(g.k.alpha()))
+        g.k.batch.push(m, me.mul(hand.to_mat4()).mul(math.Mat4.from_rotation_z(std.f32.HALF_PI)).mul(math.Mat4.from_translation(math.Vec3.new(0.0, -1.10, 0.0))))
+    }
+    for i in 0..g.husks.len() { if g.husks[i].alive() {
+        let mine = g.aim == .Husk && g.foe == i
+        g.circle(if mine { 1 } else { 0 }, g.husks[i].at(), if mine { 0.72 } else { 0.55 })
+    } }
+    if g.mark < 0.5 { g.circle(2, g.spot, 0.55 - g.mark * 0.8) }
+    if g.end > 0.0 && g.hero.alive() { g.k.light(gfx.Light { pos: g.hearth().add(math.Vec3.new(0.0, 2.2, 0.0)), color: math.Vec3.new(1.0, 0.5, 0.18).scale(260.0 * g.end.min(1.0)), range: 18.0 }) }
+}
+fn Game.hud(mut g: Game) {
+    let left = EMBERS - std.num.min(g.embers, EMBERS)
+    let near = g.hero.at().distance(g.keeper()) < NEAR
+    let key = g.k.keys("talk")
+    let u = g.k.ui
+    u.open("state", ui.Area { anchor: .TopLeft, dx: 22.0, dy: 18.0, gap: 8.0 })
+    u.scene_text("${g.embers} / $EMBERS embers", 26.0)
+    u.open("health", ui.Area { dir: .Row, gap: 5.0 })
+    for i in 0..HEALTH { u.icon(.Heart, 24.0, if i < g.hero.health { ui.rgb(0xff5d6c) } else { ui.rgba(0x1a1020, 0.55) }) }
+    u.close()
+    u.close()
+    if g.talk >= 0.0 {
+        let words = if left == 0 { "All three. I can feel the warmth from here. Go on, the hearth is yours to light." } else if g.embers > 0 { "You have ${g.embers}. Each of them mends you a little. $left more, and this court has a fire again." } else { "The hearth has gone cold. Husks took its three embers, one to every corner of the court. Never fight two of them at once." }
+        if u.dialogue("Maren", words, [], g.talk) is .Some(_) { g.talk = -1.0 }
+    } else if g.end == 0.0 {
+        u.open("line", ui.Area { anchor: .Bottom, dy: 30.0 })
+        u.scene_text(if left == 0 { "Carry the embers to the hearth" } else if near { "Click Maren to talk, or press $key" } else { "Find $left more ${if left == 1 { "ember" } else { "embers" }}" }, 20.0)
+        u.close()
+    }
+    g.k.ui = u
+}
+/// What tools and the playtester see.
+fn Game.tell(mut g: Game) {
+    g.k.agent.probe("embers", g.embers.to_f32())
+    g.k.agent.probe("health", g.hero.health.to_f32())
+    for i in 0..g.husks.len() { if g.husks[i].alive() { g.k.agent.entity("husk_${i + 1}", g.husks[i].at(), "health ${g.husks[i].health}") } }
+    g.k.agent.entity("maren", g.keeper(), "talks")
+}
+
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    if !g.k.begin() { return }
+    if g.level.follow(mut g.k) { g.restart() }
+    if g.level.ready {
+        if g.k.playing() && g.talk < 0.0 && g.end == 0.0 { g.point() }
+        while g.k.tick() { g.step() }
+    }
+    g.hero.who.film(mut g.k, g.level.world)
+    g.tell()
+    if !g.k.drawing() { return }
+    g.level.draw(mut g.k)
+    g.people()
+    if g.k.playing() { g.hud() }
+    g.k.show()
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
+        let g = init()
+        while !g.k.app.quit { frame(mut g) }
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat, par.Web } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}

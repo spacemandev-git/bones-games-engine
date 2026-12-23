@@ -1,0 +1,110 @@
+namespace voyage
+
+// Canvas and rope: two sails, a pennant and the mooring lines. They follow the ship and the wind and push nothing back,
+// so a recording does not need them.
+
+/// Bones the canvas hangs from: the boom, the ship, the jib's free corner, the pier.
+const BOOM: u32 = 0
+const DECKS: u32 = 1
+const CLEW: u32 = 2
+const SHORE: u32 = 3
+
+/// Hull models stand on their keel.
+fn from_keel(x: f32, y: f32, z: f32) -> math.Vec3 { v3(x, y - BALLAST, z) }
+
+pub struct Rigging {
+    pub world: cloth.World = cloth.World {}
+    /// Bodies before the mooring lines.
+    fixed: u64 = 0
+    rope_look: u32 = 0
+    clew: f32 = 0.0
+    last: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+}
+/// Canvas between four corners, a little larger than the space between them so that it can belly out.
+fn canvas(a: math.Vec3, b: math.Vec3, c: math.Vec3, d: math.Vec3, n: u32, belly: f32) -> cloth.Body {
+    let m = geo.Mesh { name: "sail" }
+    for j in 0..=n { for i in 0..=n {
+        let (u, v) = (i.to_f32() / n.to_f32(), j.to_f32() / n.to_f32())
+        let p = a.lerp(b, u).lerp(d.lerp(c, u), v)
+        let _ = m.add(p.add(v3(belly * 16.0 * u * (1.0 - u) * v * (1.0 - v), 0.0, 0.0)), math.Vec3.X, u * a.distance(b), v * a.distance(d))
+    } }
+    for j in 0..n { for i in 0..n {
+        let q = j * (n + 1) + i
+        m.tri(q, q + 1, q + n + 1)
+        m.tri(q + 1, q + n + 2, q + n + 1)
+    } }
+    cloth.Body.from_mesh(m, cloth.SAIL)
+}
+fn Rigging.bones(r: Rigging, ship: math.Mat4, boom: f32) -> [math.Mat4; 4] {
+    let swing = math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(-boom), v3(0.0, DECK, MAST_Z))
+    [ship.mul(swing), ship, ship.mul(math.Mat4.from_translation(v3(r.clew, 0.0, 0.0))), math.Mat4.IDENTITY]
+}
+/// Sails for the cutter, a pennant for both, hung on a ship at `ship`.
+pub fn Rigging.new(mut d: cloth.Drape, vessel: u32, ship: math.Mat4) -> Rigging {
+    let r = Rigging { last: ship.transform_point3(math.Vec3.ZERO) }
+    r.rope_look = d.look(cloth.Look { color: v3(0.50, 0.40, 0.26), pattern: .Twist, scale: 0.09, rough: 0.95 })
+    let at = r.bones(ship, 0.0)
+    let hung: Vec<(cloth.Body, u32)> = []
+    if vessel == CUTTER {
+        let main_ = canvas(v3(0.0, 2.42, 0.22), v3(0.0, 2.50, 6.45), v3(0.0, 8.60, 4.22), v3(0.0, 6.72, 0.22), 22, 0.62)
+        main_.look = d.look(cloth.Look { color: v3(0.46, 0.125, 0.055), second: v3(0.30, 0.07, 0.035), pattern: .Hem, scale: 0.10, w: 6.2, h: 5.2, threads: 260.0, translucency: 0.42, rough: 0.9 })
+        // Laced along the boom, the mast and the gaff: everything but the leech.
+        main_.pin_bone_where(BOOM, math.Mat4.IDENTITY) { p =>
+            let (foot, luff, head) = (p.y - 2.42 - (p.z - 0.22) * 0.0128, p.z - 0.22, 6.72 + (p.z - 0.22) * 0.47 - p.y)
+            foot < 0.02 || luff < 0.02 || head < 0.03
+        }
+        hung.push((move main_, BOOM))
+        let (tack, head, free) = (from_keel(0.0, 2.95, -7.80), from_keel(0.0, 9.05, -1.42), from_keel(0.0, 2.75, -1.95))
+        let jib = canvas(tack, free, head.add(v3(0.0, 0.0, 0.05)), head, 18, 0.45)
+        jib.look = d.look(cloth.Look { color: v3(0.70, 0.62, 0.47), second: v3(0.46, 0.125, 0.055), pattern: .Hem, scale: 0.07, w: 5.8, h: 8.8, threads: 260.0, translucency: 0.5, rough: 0.9 })
+        let stay = head.sub(tack).normalize_or_zero()
+        jib.pin_bone_where(DECKS, math.Mat4.IDENTITY) { p => p.sub(tack).sub(stay.scale(p.sub(tack).dot(stay))).length() < 0.04 }
+        jib.pin_bone_where(CLEW, math.Mat4.IDENTITY) { p => p.distance(free) < 0.05 }
+        hung.push((move jib, DECKS))
+    }
+    let top = if vessel == CUTTER { from_keel(0.0, 11.40, MAST_Z + 0.06) } else { from_keel(0.0, 4.72, MAST_Z + 0.05) }
+    let flag = cloth.Body.grid(cloth.Sheet { w: 1.5, h: 0.62, spacing: 0.10, at: top, across: math.Vec3.Z, flare: 1.0 }, cloth.FLAG)
+    flag.look = d.look(cloth.Look { color: v3(0.80, 0.55, 0.10), second: v3(0.05, 0.16, 0.24), third: v3(0.80, 0.55, 0.10), pattern: .Bands, scale: 0.2, w: 1.5, h: 0.62, translucency: 0.5 })
+    flag.pin_bone_where(DECKS, math.Mat4.IDENTITY) { p => p.z < top.z + 0.02 }
+    hung.push((move flag, DECKS))
+    while hung.len() > 0 {
+        let h = hung.pop() ?? (cloth.Body {}, DECKS)
+        let b = h.0.clone()
+        b.teleport(at[h.1.to_u64()])
+        b.pose_bones(at)
+        let _ = r.world.add(move b)
+    }
+    r.fixed = r.world.bodies.len()
+    r
+}
+/// One tick: the ship's place, its boom, the wind and, while it lies at a pier, the way to that pier's bollards.
+pub fn Rigging.tick(mut r: Rigging, ship: math.Mat4, boom: f32, wind: math.Vec3, eye: math.Vec3, moor: Option<Dock>) needs { std.tasks.Tasks } {
+    r.clew += ((boom * 1.2).clamp(-1.0, 1.0) * 1.25 - r.clew) * 0.05
+    let at = r.bones(ship, boom)
+    let here = ship.transform_point3(math.Vec3.ZERO)
+    // A jump, as after loading: carry everything along instead of dragging it.
+    let jump = here.sub(r.last)
+    if jump.length() > 4.0 { for b in mut r.world.bodies { b.teleport(math.Mat4.from_translation(jump)) } }
+    r.last = here
+    let lines = r.world.bodies.len() > r.fixed
+    if moor is .Some(d) {
+        if !lines && far(here, d.berth) < 1.6 { for bow in [true, false] {
+            let cleat = if bow { from_keel(1.02, 2.10, -3.9) } else { from_keel(1.72, 1.92, 1.2) }
+            // Whichever side lies to the pier.
+            if ship.transform_vector3(math.Vec3.X).dot(d.out) > 0.0 { cleat.x = -cleat.x }
+            let from = ship.transform_point3(cleat)
+            let ahead = ship.transform_vector3(math.Vec3.NEG_Z).dot(d.side) >= 0.0
+            let to = d.tip.add(d.side.scale(if ahead == bow { 6.2 } else { -6.2 })).add(d.out.scale(PIER_WIDE * 0.3)).add(v3(0.0, PIER + 0.34, 0.0))
+            let b = cloth.Body.rope(cloth.Rope { from, to, slack: 1.10, spacing: 0.22, radius: 0.030, hold_from: false, hold_to: false }, cloth.ROPE)
+            b.look = r.rope_look
+            b.pin_bone(0, DECKS, cleat)
+            b.pin_bone((b.count() - 1).to_u32(), SHORE, to)
+            b.pose_bones(at)
+            let _ = r.world.add(move b)
+        } }
+    } else { while r.world.bodies.len() > r.fixed { let _ = r.world.bodies.pop() ?? cloth.Body {} } }
+    for b in mut r.world.bodies { b.pose_bones(at) }
+    r.world.air = cloth.Air { wind, gust: 0.35 }
+    r.world.focus(eye, 60.0)
+    r.world.tick([])
+}

@@ -1,0 +1,300 @@
+namespace city
+
+// Ground floors to walk into: a shop with an open door behind some of the shop windows that the façade shader paints.
+
+/// How thick a shop front is, metres.
+const FRONT: f32 = 0.24
+/// The opening of a shop front: from the sill to the top, with a door at its right end. The façade shader has the same numbers.
+const SILL: f32 = 0.42
+const LINTEL: f32 = 3.02
+const DOORWAY: f32 = 1.15
+const DOOR_TOP: f32 = 2.45
+
+/// A shop on the ground floor of a building that one can walk into. Its door always stands open.
+@derive(Copy) pub struct Shop {
+    /// The middle of the doorway, on the floor and on the outside of the wall.
+    pub door: math.Vec3
+    /// The way in.
+    pub inward: math.Vec2
+    /// Metres from side wall to side wall, from the street to the back wall, and from floor to ceiling.
+    pub width: f32
+    pub depth: f32
+    pub height: f32
+    // The wall it opens in, where its bay begins along that wall and how long the bay is.
+    side: u64
+    from: f32
+    bay: f32
+}
+/// Where the shop counter's seller stands.
+pub fn Shop.till(s: Shop) -> math.Vec3 { s.at(s.bay * 0.5, 0.0, s.depth - 1.1) }
+/// From a bay's own metres, along the wall, up and inwards, to the world.
+fn Shop.at(s: Shop, x: f32, y: f32, z: f32) -> math.Vec3 {
+    let along = right(s.inward).neg()
+    let p = v2(s.door.x, s.door.z).add(along.scale(x - s.hole().1 + DOORWAY * 0.5)).add(s.inward.scale(z))
+    up(p, s.door.y + y)
+}
+/// Where the opening begins and ends along the bay.
+fn Shop.hole(s: Shop) -> (f32, f32) { (0.22, s.bay - 0.22) }
+
+/// The shop that a point on the ground lies in: its floor is at `door.y`.
+pub fn City.shop_at(c: City, x: f32, z: f32) -> Option<Shop> {
+    let i = c.site_at(x, z)
+    if i == NONE { return .None }
+    for s in c.sites[i.to_u64()].shops {
+        let d = v2(x - s.door.x, z - s.door.z)
+        let (deep, across) = (d.dot(s.inward), d.dot(right(s.inward).neg()) + s.hole().1 - DOORWAY * 0.5)
+        if deep >= 0.0 && deep <= s.depth && across >= 0.1 && across <= s.bay - 0.1 { return .Some(s) }
+    }
+    .None
+}
+
+/// True when another building that reaches down to the ground touches a convex outline: some footprints overlap.
+fn City.shared(c: City, si: u32, room: [math.Vec2]) -> bool {
+    for p in room {
+        let (i0, i1) = c.site_cells.range(p)
+        for i in i0..i1 {
+            let k = c.site_cells.item[i]
+            if k == si || c.sites[k.to_u64()].base > 4.0 { continue }
+            let r: [math.Vec2] = c.sites[k.to_u64()].ring
+            if in_ring(r, p) || in_ring(room, r[0]) { return true }
+            for e in 0..r.len() { for g in 0..room.len() {
+                let (a, b, u, w) = (r[e], r[(e + 1) % r.len()], room[g], room[(g + 1) % room.len()])
+                if (cross2(b.sub(a), u.sub(a)) > 0.0) != (cross2(b.sub(a), w.sub(a)) > 0.0) && (cross2(w.sub(u), a.sub(u)) > 0.0) != (cross2(w.sub(u), b.sub(u)) > 0.0) { return true }
+            } }
+        }
+    }
+    false
+}
+/// Opens up to two shops in a building whose ground floor is level with the pavement, or can be made so.
+fn City.open_shops(mut c: City, si: u64) {
+    c.sites[si].shops = []
+    let t = c.sites[si].clone()
+    if !t.look.shop || t.look.mode != 0 || t.base > 0.0 { return }
+    let n = t.ring.len()
+    let inner = inset(t.ring, 0.2)
+    let first = (mix(t.seed, 400) % n.to_u32()).to_u64()
+    for turn in 0..n {
+        let i = (first + turn) % n
+        let (a, b) = (t.ring[i], t.ring[(i + 1) % n])
+        let len = a.distance(b)
+        let count = bays(len, t.look.bay) / 2
+        if count == 0 || doubled(t.ring, i) { continue }
+        let along = b.sub(a).scale(1.0 / len)
+        let inward = right(along)
+        let bay = len / count.to_f32()
+        let j = mix(t.seed, 410 + i.to_u32()) % count
+        let from = j.to_f32() * bay
+        let gate = a.add(along.scale(from + bay - 0.22 - DOORWAY * 0.5))
+        let out = gate.sub(inward.scale(0.5))
+        if bay < 4.0 || c.site_at(out.x, out.y) != NONE || !c.near_street(gate, inward.neg()) { continue }
+        // As deep as the building allows.
+        let depth: f32 = 8.0
+        let fits = false
+        while !fits && depth >= 4.0 {
+            fits = true
+            for k in 0..=8u32 {
+                let e = k.to_f32() / 8.0
+                for q in [v2(0.12, 0.25 + e * (depth - 0.25)), v2(bay - 0.12, 0.25 + e * (depth - 0.25)), v2(0.12 + e * (bay - 0.24), depth)] {
+                    if !in_ring(inner, a.add(along.scale(from + q.x)).add(inward.scale(q.y))) { fits = false }
+                }
+            }
+            if !fits { depth -= 1.0 }
+        }
+        if !fits { continue }
+        let room: Vec<math.Vec2> = [a.add(along.scale(from + q.x)).add(inward.scale(q.y)) for q in [v2(0.0, -0.6), v2(bay, -0.6), v2(bay, depth), v2(0.0, depth)]]
+        if c.shared(si.to_u32(), room) { continue }
+        // The floor lies on the pavement, above the soil.
+        let step = if c.road_at(out.x, out.y) is .Some(h) { h.pos.y } else { c.ground.height(out.x, out.y) }
+        let soil = -std.f32.MAX
+        for x in 0..=8u32 { for z in 0..=8u32 {
+            let p = a.add(along.scale(from + bay * x.to_f32() / 8.0)).add(inward.scale(0.1 + depth * z.to_f32() / 8.0))
+            soil = most(soil, c.ground.height(p.x, p.y))
+        } }
+        let shops = c.sites[si].shops.len()
+        let floor = if shops == 0 { most(step + 0.02, soil + 0.03) } else { c.sites[si].floor }
+        if floor < soil + 0.02 || floor < step || floor > step + 0.18 || (floor - t.floor).abs() > 0.9 { continue }
+        let s = Shop { door: up(gate, floor), inward, width: bay - 0.24, depth, height: least(t.look.ground - 0.3, 3.5), side: i, from, bay }
+        if shops == 1 {
+            // Two shops round a corner may not cut into each other.
+            let o = c.sites[si].shops[0]
+            let clash = false
+            for x in 0..=8u32 { for z in 0..=8u32 {
+                let p = s.at(bay * x.to_f32() / 8.0, 0.0, depth * z.to_f32() / 8.0)
+                let d = v2(p.x - o.door.x, p.z - o.door.z)
+                let (deep, across) = (d.dot(o.inward), d.dot(right(o.inward).neg()) + o.hole().1 - DOORWAY * 0.5)
+                if deep > -0.3 && deep < o.depth + 0.3 && across > -0.2 && across < o.bay + 0.2 { clash = true }
+            } }
+            if clash { continue }
+        }
+        c.sites[si].floor = floor
+        c.sites[si].shops.push(s)
+        if shops == 1 { return }
+    }
+}
+
+/// What a face inside a shop is made of; the shader reads it from the vertices' extra number.
+const S_FLOOR: f32 = 0.0
+const S_CEILING: f32 = 1.0
+const S_SIDE: f32 = 2.0
+const S_BACK: f32 = 3.0
+const S_STOCK_SIDE: f32 = 4.0
+const S_STOCK_BACK: f32 = 5.0
+const S_WOOD: f32 = 6.0
+const S_FRAME: f32 = 7.0
+const S_LIGHT: f32 = 8.0
+
+/// One face of a box in a bay's own metres: side 0 looks along +x, 1 -x, 2 up, 3 down, 4 into the shop, 5 to the street.
+/// Its texture runs in metres along the two axes it spans.
+fn Sheet.side(mut s: Sheet, w: Shop, lo: math.Vec3, hi: math.Vec3, side: u32, what: f32, id: u32) {
+    // Corners in the order of `wall`: low left, low right, high left, high right, seen from the front.
+    let (a, b, c, d) = match side {
+        0 => (v3(hi.x, lo.y, lo.z), v3(hi.x, lo.y, hi.z), v3(hi.x, hi.y, lo.z), hi)
+        1 => (v3(lo.x, lo.y, hi.z), lo, v3(lo.x, hi.y, hi.z), v3(lo.x, hi.y, lo.z))
+        2 => (v3(lo.x, hi.y, lo.z), v3(hi.x, hi.y, lo.z), v3(lo.x, hi.y, hi.z), hi)
+        3 => (v3(lo.x, lo.y, hi.z), v3(hi.x, lo.y, hi.z), lo, v3(hi.x, lo.y, lo.z))
+        4 => (v3(hi.x, lo.y, hi.z), v3(lo.x, lo.y, hi.z), hi, v3(lo.x, hi.y, hi.z))
+        _ => (lo, v3(hi.x, lo.y, lo.z), v3(lo.x, hi.y, lo.z), v3(hi.x, hi.y, lo.z))
+    }
+    let along = right(w.inward).neg()
+    let n = match side {
+        0 => up(along, 0.0)
+        1 => up(along.neg(), 0.0)
+        2 => math.Vec3.Y
+        3 => math.Vec3.NEG_Y
+        4 => up(w.inward, 0.0)
+        _ => up(w.inward.neg(), 0.0)
+    }
+    let k = (s.v.len() / 8).to_u32()
+    for q in [a, b, c, d] {
+        let (u, v) = if side < 2 { (q.z, q.y) } else if side < 4 { (q.x, q.z) } else { (q.x, q.y) }
+        let _ = s.at(w.at(q.x, q.y, q.z), pack_normal(n), u, v, what, id)
+    }
+    s.join(k + 1, k, k + 3, k + 2)
+}
+fn Sheet.crate_(mut s: Sheet, w: Shop, lo: math.Vec3, hi: math.Vec3, sides: [u32], what: f32, id: u32) { for k in sides { s.side(w, lo, hi, k, what, id) } }
+
+/// The wall around a shop's opening, in place of one whole rectangle; `v` counts from the ground floor as in `Sheet.wall`.
+fn Sheet.shop_wall(mut s: Sheet, a: math.Vec2, b: math.Vec2, floor: f32, v0: f32, v1: f32, shops: [Shop], id: u32) {
+    let len = a.distance(b)
+    let u: f32 = 0.0
+    let sorted: Vec<Shop> = [w for w in shops]
+    sorted.sort_by { p, q => order(p.from, q.from) }
+    for w in sorted {
+        let (x0, x1) = (w.from + w.hole().0, w.from + w.hole().1)
+        s.piece(a, b, len, floor, u, x0, v0, v1, id)
+        s.piece(a, b, len, floor, x0, x1 - DOORWAY, v0, SILL, id)
+        s.piece(a, b, len, floor, x1 - DOORWAY, x1, v0, 0.0, id)
+        s.piece(a, b, len, floor, x0, x1, LINTEL, v1, id)
+        u = x1
+    }
+    s.piece(a, b, len, floor, u, len, v0, v1, id)
+}
+fn Sheet.piece(mut s: Sheet, a: math.Vec2, b: math.Vec2, len: f32, floor: f32, u0: f32, u1: f32, v0: f32, v1: f32, id: u32) {
+    let d = b.sub(a).scale(1.0 / len)
+    let n = pack_normal(v3(d.y, 0.0, -d.x))
+    let k = (s.v.len() / 8).to_u32()
+    for q in [(u0, v0), (u1, v0), (u0, v1), (u1, v1)] { let _ = s.at(up(a.add(d.scale(q.0)), floor + q.1), n, q.0, q.1, len, id) }
+    s.join(k + 1, k, k + 3, k + 2)
+}
+
+/// The inside of a shop: floor, walls and ceiling, the frame of its window and door, shelves, a table and the counter.
+/// `solid` leaves out what nobody can bump into.
+fn Sheet.shop(mut s: Sheet, w: Shop, id: u32, solid: bool) {
+    let (x0, x1) = w.hole()
+    let (l, r, h, d) = (0.12f32, w.bay - 0.12, w.height, w.depth)
+    let door = x1 - DOORWAY
+    // The room looks inwards: each wall is the far side of a flat box.
+    s.side(w, v3(l, 0.0, FRONT), v3(r, 0.0, d), 2, S_FLOOR, id)
+    s.side(w, v3(door, 0.0, 0.0), v3(x1, 0.0, FRONT), 2, S_FLOOR, id)
+    s.side(w, v3(l, h, FRONT), v3(r, h, d), 3, S_CEILING, id)
+    s.side(w, v3(l, 0.0, FRONT), v3(l, h, d), 0, S_SIDE, id)
+    s.side(w, v3(r, 0.0, FRONT), v3(r, h, d), 1, S_SIDE, id)
+    s.side(w, v3(l, 0.0, d), v3(r, h, d), 5, S_BACK, id)
+    // The back of the shop front, and the sides of the opening.
+    for q in [(l, x0, 0.0f32, h), (x1, r, 0.0f32, h), (x0, door, 0.0f32, SILL), (x0, x1, LINTEL, h)] { s.side(w, v3(q.0, q.2, FRONT), v3(q.1, q.3, FRONT), 4, S_BACK, id) }
+    s.side(w, v3(x0, SILL, 0.0), v3(x0, LINTEL, FRONT), 0, S_BACK, id)
+    s.side(w, v3(x1, 0.0, 0.0), v3(x1, LINTEL, FRONT), 1, S_BACK, id)
+    s.side(w, v3(door, 0.0, 0.0), v3(door, SILL, FRONT), 0, S_BACK, id)
+    s.side(w, v3(x0, SILL, 0.0), v3(door, SILL, FRONT), 2, S_WOOD, id)
+    s.side(w, v3(x0, LINTEL, 0.0), v3(x1, LINTEL, FRONT), 3, S_BACK, id)
+    // Shelves along the walls and behind the counter: a board every 45 cm with goods between.
+    let deep: f32 = 0.42
+    let (from, to) = (1.7f32, d - 2.0)
+    let all: [u32] = [0u32, 1, 2, 3, 4, 5]
+    if solid {
+        s.crate_(w, v3(l, 0.0, from), v3(l + deep, 2.25, to), [0u32, 4, 5, 2], S_WOOD, id)
+        s.crate_(w, v3(r - deep, 0.0, from), v3(r, 2.25, to), [1u32, 4, 5, 2], S_WOOD, id)
+        s.crate_(w, v3(l, 0.0, d - deep), v3(r, 2.25, d), [5u32, 2], S_WOOD, id)
+    } else {
+        s.side(w, v3(l, 0.0, from), v3(l + deep - 0.10, 2.25, to), 0, S_STOCK_SIDE, id)
+        s.side(w, v3(r - deep + 0.10, 0.0, from), v3(r, 2.25, to), 1, S_STOCK_SIDE, id)
+        s.side(w, v3(l, 0.0, d - deep + 0.10), v3(r, 2.25, d), 5, S_STOCK_BACK, id)
+        for k in 0..6u32 {
+            let y = k.to_f32() * 0.45
+            let (y0, y1) = (if k == 0 { 0.0 } else { y - 0.02 }, y + 0.02)
+            s.crate_(w, v3(l, y0, from), v3(l + deep, y1, to), [0u32, 2, 3], S_WOOD, id)
+            s.crate_(w, v3(r - deep, y0, from), v3(r, y1, to), [1u32, 2, 3], S_WOOD, id)
+            s.crate_(w, v3(l, y0, d - deep), v3(r, y1, d), [5u32, 2, 3], S_WOOD, id)
+        }
+        for z in [from, to] {
+            s.crate_(w, v3(l, 0.0, z - 0.02), v3(l + deep, 2.29, z + 0.02), [0u32, 4, 5, 2], S_WOOD, id)
+            s.crate_(w, v3(r - deep, 0.0, z - 0.02), v3(r, 2.29, z + 0.02), [1u32, 4, 5, 2], S_WOOD, id)
+        }
+        // Window and door frames, the open door leaf and two strips of light.
+        let (f, t) = (0.10f32, 0.16f32)
+        s.crate_(w, v3(x0, SILL, f), v3(x0 + 0.05, LINTEL, t), [0u32, 4, 5], S_FRAME, id)
+        s.crate_(w, v3(x1 - 0.05, 0.0, f), v3(x1, LINTEL, t), [1u32, 4, 5], S_FRAME, id)
+        s.crate_(w, v3(door - 0.035, 0.0, f), v3(door + 0.035, LINTEL, t), [0u32, 1, 4, 5], S_FRAME, id)
+        s.crate_(w, v3(x0, SILL, f), v3(door, SILL + 0.05, t), [2u32, 4, 5], S_FRAME, id)
+        s.crate_(w, v3(x0, LINTEL - 0.05, f), v3(x1, LINTEL, t), [3u32, 4, 5], S_FRAME, id)
+        s.crate_(w, v3(x0, DOOR_TOP - 0.03, f), v3(x1, DOOR_TOP + 0.03, t), [2u32, 3, 4, 5], S_FRAME, id)
+        let (e0, e1, z1) = (x1 - 0.045, x1, t + DOORWAY - 0.1)
+        for q in [(0.02f32, 0.14f32, t, z1), (DOOR_TOP - 0.13, DOOR_TOP - 0.05, t, z1), (0.02f32, DOOR_TOP - 0.05, t, t + 0.08), (0.02f32, DOOR_TOP - 0.05, z1 - 0.08, z1), (1.0f32, 1.05f32, t, z1)] { s.crate_(w, v3(e0, q.0, q.2), v3(e1, q.1, q.3), all, S_FRAME, id) }
+        for k in [0.32f32, 0.68f32] { s.crate_(w, v3(w.bay * k - 0.09, h - 0.07, 1.2), v3(w.bay * k + 0.09, h, d - 1.0), [0u32, 1, 3, 4, 5], S_LIGHT, id) }
+    }
+    // The counter, and a table of goods where there is room to walk around it.
+    s.crate_(w, v3(l + 1.3, 0.0, d - 2.0), v3(r - 1.3, 0.95, d - 1.45), all, S_WOOD, id)
+    if d > 6.5 && w.bay > 5.0 {
+        let m = w.bay * 0.5
+        s.crate_(w, v3(m - 0.45, 0.0, 2.4), v3(m + 0.45, 0.92, 3.9), all, S_WOOD, id)
+        if !solid { s.crate_(w, v3(m - 0.36, 0.92, 2.5), v3(m + 0.36, 1.10, 3.8), [0u32, 1, 2, 4, 5], S_STOCK_BACK, id) }
+    }
+}
+
+test "shops open to the pavement, and one can walk from the street to the till" {
+    let c = generate(Recipe { radius: 400.0, avenue: 220.0, seed: 2 }, geo.Heights.from_fn(129, 8.0) { x, z => (x * 0.01).sin() * 3.0 + z * 0.01 })
+    let m = c.collision(v2(-1000.0, -1000.0), v2(1000.0, 1000.0))
+    let open: u32 = 0
+    let walked: u32 = 0
+    for t in c.sites { for w in t.shops {
+        open += 1
+        if open > 12 { continue }
+        let (d, till) = (v2(w.door.x, w.door.z), w.till())
+        assert c.shop_at(till.x, till.z) is .Some(_)
+        let out = d.sub(w.inward.scale(0.5))
+        assert c.shop_at(out.x, out.y) is .None && c.site_at(out.x, out.y) == NONE
+        // Nothing stands between knee and head height on the way in, and the wall beside the door does stand there.
+        let (a, b) = (up(out, w.door.y + 1.0), up(d.add(w.inward.scale(1.6)), w.door.y + 1.0))
+        assert !hits(m, a, b)
+        let aside = up(right(w.inward), 0.0).scale(1.3 + DOORWAY * 0.5)
+        assert hits(m, a.add(aside).sub(v3(0.0, 0.8, 0.0)), b.add(aside).sub(v3(0.0, 0.8, 0.0)))
+        walked += 1
+    } }
+    assert open >= 20 && walked == 12
+}
+/// True when a triangle of the mesh crosses the line from a to b.
+fn hits(m: geo.Mesh, a: math.Vec3, b: math.Vec3) -> bool {
+    let d = b.sub(a)
+    for t in 0..m.triangle_count() {
+        let (p, q, r) = (m.at(m.idx[t * 3].to_u64()), m.at(m.idx[t * 3 + 1].to_u64()), m.at(m.idx[t * 3 + 2].to_u64()))
+        let (e, f) = (q.sub(p), r.sub(p))
+        let h = d.cross(f)
+        let det = e.dot(h)
+        if det.abs() < 1.0e-9 { continue }
+        let s = a.sub(p)
+        let (u, g) = (s.dot(h) / det, s.cross(e))
+        let (v, k) = (d.dot(g) / det, f.dot(g) / det)
+        if u >= 0.0 && v >= 0.0 && u + v <= 1.0 && k >= 0.0 && k <= 1.0 { return true }
+    }
+    false
+}

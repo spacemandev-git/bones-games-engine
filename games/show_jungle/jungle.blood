@@ -77,6 +77,8 @@ pub struct Game {
     /// How far the camera has gone round and how near it has come, because rock hid the explorer.
     round: f32 = 0.0
     near: f32 = 1.0
+    /// Metres the camera looks past the explorer, to the right: over the other shoulder where rock stands beside.
+    over: f32 = 0.55
     eye: math.Vec3 = math.Vec3 { x: 3.0, y: 1.7, z: 27.0 }
     look: math.Vec3 = math.Vec3 { x: 0.0, y: 2.0, z: 19.0 }
     near_shrine: f32 = 0.0
@@ -423,7 +425,9 @@ fn Game.play(mut g: Game, dt: f32) needs { rhi.Plat } {
     // The next waypoint follows the player too, so that the blue butterflies always lead on.
     for k in g.goal..ways.len() { if (ways[k].x - at.x).hypot(ways[k].z - at.z) < 1.5 && (ways[k].y - at.y).abs() < 2.5 || k == g.goal && (goal.x - at.x).hypot(goal.z - at.z) < 0.7 { g.goal = std.num.min(k + 1, ways.len() - 1) } }
     if g.played {
-        let d = v3(w.x * g.yaw.cos() - w.y * g.yaw.sin(), 0.0, -w.x * g.yaw.sin() - w.y * g.yaw.cos())
+        // As the camera looks, once it has gone far round a rock.
+        let yaw = g.yaw + g.round.signum() * std.f32.max(g.round.abs() - 0.6, 0.0)
+        let d = v3(w.x * yaw.cos() - w.y * yaw.sin(), 0.0, -w.x * yaw.sin() - w.y * yaw.cos())
         let l = d.length()
         if l > 0.05 {
             want = d.scale(1.0 / l)
@@ -506,7 +510,7 @@ fn Game.sight(g: Game, from: math.Vec3, to: math.Vec3) -> f32 {
 fn Game.stand(g: Game, at: math.Vec3, yaw: f32) -> (math.Vec3, math.Vec3) {
     let back = v3(yaw.sin() * g.pitch.cos(), -g.pitch.sin(), yaw.cos() * g.pitch.cos())
     let side = v3(yaw.cos(), 0.0, -yaw.sin())
-    let focus = at.add(v3(0.0, 1.45, 0.0)).add(side.scale(0.55))
+    let focus = at.add(v3(0.0, 1.45, 0.0)).add(side.scale(g.over))
     let eye = focus.add(back.scale(g.dist))
     // Stay inside the gorge and above ground, water and log.
     let left = MOUTH - POOL_Z
@@ -522,6 +526,14 @@ fn Game.stand(g: Game, at: math.Vec3, yaw: f32) -> (math.Vec3, math.Vec3) {
     }
     eye.y = std.f32.max(eye.y, std.f32.max(g.land.height(eye.x, eye.z) + 0.45, water_at(eye.z) + 0.35))
     (focus, eye)
+}
+/// How good the place of the camera is that looks along `yaw`, 0..1: nothing before it, and not pushed into the explorer by the walls.
+fn Game.good(g: Game, at: math.Vec3, yaw: f32) -> f32 {
+    let chest = at.add(v3(0.0, 1.45, 0.0))
+    let eye = g.stand(at, yaw).1
+    // Ground that lifts it high over the explorer is as bad as rock.
+    let lift = eye.y - chest.y + g.pitch.sin() * g.dist
+    std.f32.min(std.f32.min(g.sight(chest, eye), eye.distance(chest) / std.f32.min(g.dist, 3.2)), 1.0 - ((lift - 1.2) / 5.0).clamp(0.0, 0.9))
 }
 /// A gentle camera: behind the explorer when steered, slow pictures of its own before that.
 fn Game.camera(mut g: Game, w: Wish, at: math.Vec3, dt: f32) {
@@ -540,19 +552,27 @@ fn Game.camera(mut g: Game, w: Wish, at: math.Vec3, dt: f32) {
     } else if w.look_x == 0.0 && going > 0.3 && g.still < 0.5 { g.yaw += wrap(heading - g.yaw) * (1.0 - (-dt * 0.55).exp()) * step_to(2.6, 1.6, wrap(heading - g.yaw).abs()) }
     // Past the rock on the side that takes the least way; nearer only if no side is free.
     let chest = at.add(v3(0.0, 1.45, 0.0))
-    let (round, near) = (0.0f32, g.sight(chest, g.stand(at, g.yaw).1))
-    if near < 1.0 {
+    let (round, best) = (0.0f32, g.good(at, g.yaw))
+    if best < 1.0 {
         let hand = if g.round < 0.0 { -1.0f32 } else { 1.0 }
-        for k in 0..8u32 {
+        for k in 0..16u32 {
             let a = hand * if k % 2 == 0 { 0.2f32 } else { -0.2 } * (k / 2 + 1).to_f32()
-            let free = g.sight(chest, g.stand(at, g.yaw + a).1)
-            if free > near + 0.05 {
+            let free = g.good(at, g.yaw + a)
+            if free > best + 0.05 {
                 round = a
-                near = free
+                best = free
             }
-            if near == 1.0 { break }
+            if best >= 1.0 { break }
         }
     }
+    // Over the shoulder on whose side the picture is open.
+    let (_, back) = g.stand(at, g.yaw + round)
+    let near = g.sight(chest, back)
+    let side = v3((g.yaw + round).cos(), 0.0, -(g.yaw + round).sin())
+    let (right, left) = (g.sight(chest.add(side.scale(0.4)), back.add(side.scale(1.1 - g.over))), g.sight(chest.add(side.scale(-0.4)), back.add(side.scale(-1.1 - g.over))))
+    let most: f32 = if g.app.h > g.app.w { 0.25 } else { 0.55 }
+    let over = if right > 0.97 { most } else if left > right + 0.1 { -most } else { most * g.over.signum() }
+    g.over += (over - g.over) * (1.0 - (-dt * 2.5).exp())
     g.round += (round - g.round) * (1.0 - (-dt * 3.0).exp())
     g.near += (std.f32.max(near, 0.3) - g.near) * (1.0 - (-dt * 3.0).exp())
     let (focus, eye) = g.stand(at, g.yaw + g.round)

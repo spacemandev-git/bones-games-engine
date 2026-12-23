@@ -1,5 +1,7 @@
 /// A stage of sounds around a listener. The ground shows each one as waves that carry its loudness outward and stop at walls.
-/// W, S walk, A, D turn, 1 to 9 play a sound, UP and DOWN set the music's energy, SPACE solos the effects.
+/// Sounds behind walls come round them: sparks show the way. A storyteller babbles with subtitles, a gramophone streams files.
+/// W, S walk, A, D turn, 1 to 9 play a sound, UP and DOWN set the music's energy, SPACE solos the effects, T next storyteller,
+/// M next song, N a stinger, G the other record, B sound straight or round corners, H the outer ears.
 /// `MIXER_OFFLINE=folder` writes WAVs, spectrograms and a report instead, `MIXER_FILE=sound.wav` describes one file, `MIXER_BENCH=1` times the mixer.
 namespace mixer_demo
 
@@ -32,6 +34,7 @@ pub struct Game {
     steps: Vec<mixer.Sound>
     /// The band while its instruments are still being made, one a frame.
     band: Option<mixer.Player>
+    cast: Cast
     traces: Vec<Trace>
     bars: Vec<f32>
     pos: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 1.0 }
@@ -196,9 +199,11 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     let traces: Vec<Trace> = [
         Trace { tint: v3(1.0, 0.36, 0.06), beat: 4.0, pos: FIRE }, Trace { tint: v3(0.10, 0.42, 0.85), beat: 3.0, pos: STREAM_A }, Trace { tint: v3(0.35, 0.95, 0.25), beat: 7.0, pos: TREE }, Trace { tint: v3(1.0, 0.72, 0.20), beat: 5.0, pos: v3(HALL.x, 0.0, HALL.z) },
         Trace { tint: v3(0.70, 0.80, 1.0), beat: 5.0, pos: ANVIL }, Trace { tint: v3(1.0, 0.10, 0.10), beat: 7.0 }, Trace { tint: v3(0.8, 0.35, 1.0), beat: 6.0 },
+        Trace { tint: v3(0.55, 0.45, 1.0), beat: 6.0, pos: TELLER }, Trace { tint: v3(1.0, 0.55, 0.15), beat: 6.0, pos: PLAYER },
     ]
     let s = Stage.new(f)
-    Game { app: a, frame: f, batch: b, stage: s, models: look, mix: m, voices, bell, hits, toys, steps, band: .Some(band), traces, bars: Vec.filled(BARS.to_u64(), 0.0f32) }
+    let cast = Cast.new(mut b)
+    Game { app: a, frame: f, batch: b, stage: s, models: look, mix: m, voices, bell, hits, toys, steps, band: .Some(band), cast, traces, bars: Vec.filled(BARS.to_u64(), 0.0f32) }
 }
 fn preset(name: str) -> mixer.Recipe { mixer.Sfx.preset(name, 1) ?? mixer.Recipe {} }
 fn loop_at(pos: math.Vec3, near: f32, gain: f32, area: mixer.Area) -> mixer.Play { mixer.Play { looped: true, gain, fade_in: 0.3, place: .Some(mixer.Place { pos, near, far: 90.0, area }) } }
@@ -213,6 +218,7 @@ fn Game.press(mut g: Game) {
     let i = g.app.input
     let front = g.pos.add(v3(-g.yaw.sin() * 2.5, 1.0, -g.yaw.cos() * 2.5))
     for k in 0..9u32 { if i.hit(app.KEY_1 + k) { g.voices.own = g.mix.play_at(g.toys[k.to_u64()], front) } }
+    g.cast.press(i, mut g.mix, g.voices.music)
     if i.hit(app.KEY_SPACE) {
         g.solo = !g.solo
         g.mix.solo(mixer.EFFECTS, g.solo)
@@ -269,9 +275,10 @@ fn Game.step(mut g: Game) {
     }
     g.energy = (g.energy + i.axis(app.KEY_DOWN, app.KEY_UP) * 0.4 * TICK).clamp(0.0, 1.0)
     g.mix.intensity(g.voices.music, g.energy)
-    g.mix.occlude { a, b => blocked(w, a, b) }
+    g.cast.step(mut g.mix, mut g.voices.music)
+    if g.cast.straight { g.mix.occlude { a, b => blocked(w, a, b) } } else { g.mix.bend { a, b => blocked(w, a, b) } }
     let v = g.voices
-    let loud = [(v.fire, 7.0f32), (v.stream, 4.0), (v.birds, 9.0), (v.bell, 7.0), (v.hit, 7.0), (v.kart, 4.0), (v.own, 7.0)]
+    let loud = [(v.fire, 7.0f32), (v.stream, 4.0), (v.birds, 9.0), (v.bell, 7.0), (v.hit, 7.0), (v.kart, 4.0), (v.own, 7.0), (g.cast.voice, 6.0), (g.cast.needle, 4.0)]
     for k in 0..loud.len() {
         let (voice, scale) = loud[k]
         g.traces[k].level = (g.mix.level(voice) * scale).clamp(0.0, 1.6)
@@ -343,12 +350,16 @@ fn Game.populate(mut g: Game) {
     }
     g.stage.light(FIRE.add(v3(0.0, 0.8, 0.0)), 2.6, v3(1.0, 0.32, 0.06).scale(0.35 * heat))
     g.stage.light(v3(HALL.x, 3.2, HALL.z + 0.6), 1.8, v3(1.0, 0.62, 0.2).scale(std.f32.min(ring, 1.0) * 0.9))
+    g.cast.populate(mut g.batch, g.tick)
+    if !g.cast.straight { for (voice, from, k) in [(g.voices.fire, FIRE.add(v3(0.0, 0.6, 0.0)), 0u64), (g.voices.birds, TREE.add(v3(0.0, 4.0, 0.0)), 2), (g.voices.bell, v3(HALL.x, 3.0, HALL.z + 0.6), 3), (g.voices.hit, ANVIL.add(v3(0.0, 1.1, 0.0)), 4), (g.voices.kart, p.add(v3(0.0, 0.5, 0.0)), 5), (g.cast.voice, TELLER.add(v3(0.0, 2.7, 0.4)), 7), (g.cast.needle, PLAYER.add(v3(0.0, 1.6, 0.4)), 8)] { trail(mut g.stage, g.mix, voice, from, g.traces[k].tint, g.tick) } }
     let spark = g.traces[4].level
     g.stage.light(ANVIL.add(v3(-0.05, 1.2, 0.0)), 0.5 + 0.6 * spark, v3(1.0, 0.8, 0.5).scale(spark * 1.6))
 }
 
 pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     if !g.app.begin() { return }
+    g.cast.load(mut g.mix)
+    g.cast.brew()
     g.press()
     g.late += g.app.dt
     while g.late >= TICK - 0.0001 {
@@ -371,7 +382,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     let env = gfx.Environment { sun_dir: v3(-0.62, 0.42, 0.45), sun_color: v3(3.6, 2.0, 1.1), zenith: v3(0.05, 0.10, 0.28), horizon: v3(0.26, 0.20, 0.27), ground: v3(0.07, 0.06, 0.06), fog_density: 0.004, exposure: 1.35, shadow_distance: 75.0 }
     g.frame.begin(g.app.w, g.app.h, g.app.time, gfx.Camera { eye: v3(0.0, 15.5, 21.5), target: v3(0.0, 0.4, -1.9), fov: 0.82 }, env, lights)
     let c = rhi.Cmd.new()
-    for k in 0..gfx.CASCADES {
+    for k in g.frame.shadows() {
         g.frame.begin_shadow(mut c, k)
         g.batch.cast(mut c)
         c.end()
@@ -384,13 +395,25 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     g.stage.draw_late(mut c)
     c.end()
     g.frame.finish(mut c)
+    g.cast.draw(g.app, g.mix, g.voices.music, mut c)
     let _ = c.submit()
     g.app.end()
 }
-/// Says in words what is in a sound file, and draws its spectrogram next to it.
+/// Says in words what is in a sound file, and draws its spectrogram next to it. With `MIXER_WAV=out.wav` it only decodes.
 fn describe_file(path: str) needs { rhi.Plat } {
     let .Some(bytes) = app.load_now(path) else {
         app.log("cannot open $path")
+        return
+    }
+    if app.env("MIXER_WAV") is .Some(to) {
+        let t = std.perf.now_ns()
+        match mixer.decode(path, bytes) {
+            .Ok(c) => {
+                app.log("$path: ${c.frames()} frames at ${c.rate} Hz, ${if c.is_stereo() { "stereo" } else { "mono" }}, loop ${c.loop_start}..${c.loop_end}, decoded in ${(std.perf.now_ns() - t) / 1000} us")
+                let _ = rhi.Plat.file_write(to, mixer.wav_encode(c, .Float32))
+            }
+            .Err(e) => app.log(e)
+        }
         return
     }
     match mixer.decode(path, bytes) {

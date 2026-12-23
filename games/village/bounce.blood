@@ -1,0 +1,82 @@
+namespace village
+
+/// Bounce light. Rays see plain stand-ins, not the drawn models: the village's own collision boxes and roofs with one
+/// colour each, and the land as a coarse sheet. That is a hundredth of the triangles, and just as good for light.
+pub struct Bounce {
+    pub gi: gi.Gi
+    parts: Vec<u32>
+    pub figure: u32
+    pub lamp: u32
+}
+/// A box in vertex colours.
+fn block(mut m: geo.Mesh, s: town.Solid, c: math.Vec3) {
+    let b = geo.box(s.half.scale(2.0))
+    let from = m.vertex_count().to_u32()
+    for i in 0..b.vertex_count() {
+        let _ = m.add(s.rot.mul_vec3(b.at(i)).add(s.pos), s.rot.mul_vec3(b.normal_at(i)), 0.0, 0.0)
+        for k in [c.x, c.y, c.z, 1.0f32] { m.color.push(k) }
+    }
+    for i in b.idx { m.idx.push(i + from) }
+}
+/// Walls are plaster, floors and furniture wood, the rest stone.
+fn shade_of(s: town.Solid) -> math.Vec3 {
+    if s.ground != geo.WOOD { return v3(0.32, 0.29, 0.25) }
+    if s.half.y > 0.9 && s.half.x.min(s.half.z) < 0.25 { return v3(0.66, 0.58, 0.43) }
+    v3(0.27, 0.16, 0.085)
+}
+
+/// Side of the squares stand-ins are gathered in, metres.
+const LOT: f32 = 24.0
+
+pub fn Bounce.new(mut f: gfx.Frame, p: Place, q: gi.Quality) -> Bounce needs { rhi.Host } {
+    let g = gi.Gi.new(mut f, gi.GiDesc { quality: q, spacing: 0.75, max_instances: 512, timer: 12 })
+    let side = (REACH * 2.0 / LOT).ceil().to_u64()
+    let made: Vec<geo.Mesh> = [geo.Mesh {} for _ in 0..side * side]
+    for s in p.town.solids { block(mut made[lot_of(s.pos, side)], s, shade_of(s)) }
+    for h in p.town.hulls { roof(mut made[lot_of(h[0], side)], h) }
+    let matt = geo.Material { albedo: math.Vec3.ONE, rough: 0.9 }
+    let parts: Vec<u32> = []
+    for m in made { if m.idx.len() > 0 { parts.push(g.add_mesh(m, matt)) } }
+    // The land, a sample every four metres and a little low, so that it never covers a floor.
+    let land = geo.Heights.from_fn(73, 4.0) { x, z => p.land.height(x, z) - 0.12 }
+    parts.push(g.add_mesh(land.mesh(), geo.Material { albedo: v3(0.10, 0.115, 0.05), rough: 0.95 }))
+    let figure = g.add_mesh(geo.box(v3(0.42, 1.6, 0.3)), geo.Material { albedo: v3(0.25, 0.17, 0.13), rough: 0.9 })
+    let lamp = g.add_mesh(geo.sphere(0.12, 8), geo.Material { albedo: v3(0.8, 0.5, 0.2), emissive: v3(12.0, 6.0, 2.2) })
+    Bounce { gi: g, parts, figure, lamp }
+}
+fn lot_of(p: math.Vec3, side: u64) -> u64 {
+    let last = (side - 1).to_f32()
+    ((p.z + REACH) / LOT).floor().clamp(0.0, last).to_u64() * side + ((p.x + REACH) / LOT).floor().clamp(0.0, last).to_u64()
+}
+/// A roof from its corners: every triangle whose far side is empty belongs to the hull.
+fn roof(mut m: geo.Mesh, h: Vec<math.Vec3>) {
+    let c = rgb(0x7a4030)
+    for a in 0..h.len() { for b in 0..h.len() { for d in b + 1..h.len() {
+        if a >= b { continue }
+        let n = h[b].sub(h[a]).cross(h[d].sub(h[a]))
+        let l = n.length()
+        if l < 0.001 { continue }
+        let (above, below) = (false, false)
+        for q in h {
+            let k = q.sub(h[a]).dot(n) / l
+            if k > 0.01 { above = true }
+            if k < -0.01 { below = true }
+        }
+        if above == below { continue }
+        let out = if above { n.scale(-1.0 / l) } else { n.scale(1.0 / l) }
+        let from = m.vertex_count().to_u32()
+        for q in [h[a], h[b], h[d]] {
+            let _ = m.add(q, out, 0.0, 0.0)
+            for k in [c.x, c.y, c.z, 1.0f32] { m.color.push(k) }
+        }
+        if above { m.tri(from, from + 2, from + 1) } else { m.tri(from, from + 1, from + 2) }
+    } } }
+}
+/// Linear colour of 0xRRGGBB.
+fn rgb(c: u32) -> math.Vec3 { town.rgb(c) }
+
+/// Begins a frame with everything that stands still. Then push people and lamps to `gi`.
+pub fn Bounce.begin(mut b: Bounce) {
+    b.gi.clear()
+    for k in b.parts { b.gi.push(k, math.Mat4.IDENTITY) }
+}

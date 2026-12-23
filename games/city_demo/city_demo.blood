@@ -1,6 +1,8 @@
 /// `city_demo`: a whole city by day, at night and from the air. Environment (or URL) settings:
-///   VIEW = day, night, aerial, dusk, drive     PATTERN = organic, grid, radial, coastal, valley, map (a map extract)
+///   VIEW = day, night, aerial, dusk, drive, shop (before an open shop), inside (at its till)     PATTERN = organic, grid, radial, coastal, valley, map (a map extract)
 ///   STYLE = european, american, asian, mediterranean     SEED, CARS, PEOPLE = numbers     WET = 0..1
+///   NIGHT = 0 day, 0.7 dusk, 1 night: another hour for any view
+///   STILL = 1 for pictures that repeat exactly
 ///   FLY = metres per second forwards, also for the car of the `drive` view
 ///   EYE, AT = "x,y,z" to put the camera anywhere (y counts from the ground)
 ///   TRACE = metres: logs the place and heading of cars that near to EYE six times a second, for planning a camera
@@ -80,7 +82,20 @@ fn best_street(c: city.City, t: city.Traffic, center: f32) -> (math.Vec2, math.V
     }
     (at, dir)
 }
+/// The open shop nearest to a point.
+fn first_shop(c: city.City, at: math.Vec2) -> Option<city.Shop> {
+    let (best, near) = (Option<city.Shop>.None, 1.0e9f32)
+    for t in c.sites { for s in t.shops {
+        let d = math.Vec2.new(s.door.x, s.door.z).distance(at)
+        if d < near {
+            near = d
+            best = .Some(s)
+        }
+    } }
+    best
+}
 fn ground_y(c: city.City, p: math.Vec3) -> f32 {
+    if c.shop_at(p.x, p.z) is .Some(s) { return s.door.y }
     if c.road_at(p.x, p.z) is .Some(r) { return r.pos.y }
     let y = c.ground.height(p.x, p.z)
     if y < WATER { WATER } else { y }
@@ -99,10 +114,12 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     for _i in 0..1200 { traffic.tick(town) }
     let t2 = std.perf.now_ns()
     let aerial = view == "aerial"
-    let night: f32 = if view == "night" { 1.0 } else if view == "dusk" { 0.7 } else { 0.0 }
+    let night = number("NIGHT", if view == "night" { 1.0 } else if view == "dusk" { 0.7 } else { 0.0 })
     let frame = gfx.Frame.new()
     if view == "day" { frame.set_sky(gfx.Sky { wgsl: gfx.SKY_PAINTED }) }
     frame.post = gfx.Post { contrast: 1.1, saturation: 1.15 }
+    // A look that repeats exactly, for comparing pictures.
+    if app.env("STILL").is_some() { frame.post = gfx.Post.STILL }
     let crew = film.Film.open(mut a, mut frame)
     let screen = city.View.new(frame, town, city.ViewDesc { water: if map { -1000.0 } else { WATER }, near: if aerial { 180.0 } else { 230.0 } })
     let (at, dir) = best_street(town, traffic, 0.2)
@@ -114,6 +131,13 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
         yaw = 0.52
         pitch = -0.34
     }
+    if view == "shop" || view == "inside" { if first_shop(town, at) is .Some(s) {
+        let look = if view == "shop" { math.Vec2.new(s.inward.x - s.inward.y * 0.35, s.inward.y + s.inward.x * 0.35) } else { s.inward.neg() }
+        eye = if view == "shop" { s.door.sub(math.Vec3.new(look.x, 0.0, look.y).scale(5.0)) } else { s.till() }
+        eye.y = 1.65
+        yaw = std.f32.atan2(look.x, -look.y)
+        pitch = 0.0
+    } }
     if place("EYE") is .Some(p) { eye = p }
     eye.y += if aerial { 0.0 } else { ground_y(town, eye) }
     if place("AT") is .Some(p) {
@@ -188,9 +212,9 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
         g.cost[1].push((t2 - t1).to_f64() / 1000000.0)
     }
     let c = rhi.Cmd.new()
-    for k in 0..gfx.CASCADES {
+    for k in g.frame.shadows() {
         g.frame.begin_shadow(mut c, k)
-        g.view.cast(mut c, k)
+        if k < gfx.CASCADES { g.view.cast(mut c, k) }
         c.end()
     }
     g.film.compute(g.frame, mut c)

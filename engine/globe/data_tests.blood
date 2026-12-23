@@ -1,0 +1,66 @@
+namespace globe
+
+/// Puts the bytes of the file for `key` where loading would.
+fn Data.give(mut d: Data, key: u64, b: Vec<u8>) {
+    let _ = d.ask(key)
+    let k = d.find(key) ?? 0
+    d.unpack(k, b)
+}
+fn data_of(s: str) -> Data { try { Data.read(s, "maps")? } catch { Bad { line, why } => Data { credits: ["line $line: $why"] } } }
+fn reads(a: Option<f32>, b: f32, e: f32) -> bool { if a is .Some(x) { (x - b).abs() <= e } else { false } }
+
+test "a manifest is read, and errors say what to write" {
+    let d = data_of("# mine\nheights hgt srtm/{name}.hgt 46 7 48 9   # Alps\nimagery tiles sat/{z}/{x}/{-y}.png 3 12\ncity town.osm 47.1 8.2\ncredit Somebody")
+    assert d.layers.len() == 2 && d.towns[0].file == "maps/town.osm" && d.credits[0] == "Somebody"
+    // SRTM files carry the corner in the south-west.
+    assert d.file_of(key_of(0, 0, 188, 137)) == "maps/srtm/N47E008.hgt" && d.file_of(key_of(0, 0, 100, 45)) == "maps/srtm/S45W080.hgt"
+    assert d.file_of(key_of(1, 3, 2, 1)) == "maps/sat/3/2/6.png"
+    for (s, part) in [("heights tiles a/{z} other 0 9", "use terrarium or mapbox"), ("pictures x", "is unknown"), ("city a.osm north 3", "should be a number"), ("heights hgt a 48 7 46 9", "south below north")] {
+        assert data_of(s).credits.any({ c => c.starts_with("line 1:") && c.contains(part) })
+    }
+}
+test "raw grids, hgt files and coded pictures give their heights back" {
+    // Raw: 3 by 3 samples from 100 to 300 metres, west to east.
+    let d = data_of("heights raw a.raw 3 3 100 300 10 20 12 22")
+    let row: Vec<u8> = [0, 0, 0, 128, 255, 255]
+    let b: Vec<u8> = []
+    for _ in 0..3u32 { for x in row { b.push(x) } }
+    d.give(key_of(0, 0, 0, 0), b)
+    assert reads(d.measured(0, Place { lat: 11.0, lon: 21.0 }, 100.0), 200.0, 0.1) && reads(d.measured(0, Place { lat: 10.5, lon: 20.5 }, 100.0), 150.0, 0.1)
+    // The base shows outside, the measurements in the middle.
+    assert d.over(Place { lat: 14.0, lon: 21.0 }, 7.0, 100.0) == 7.0 && (d.over(Place { lat: 11.0, lon: 21.0 }, 7.0, 100.0) - 200.0).abs() < 0.1
+    // SRTM: big end first, north at the top, -32768 where nothing was measured.
+    let e = data_of("heights hgt {name}.hgt 47 8 48 9")
+    let v: Vec<u8> = []
+    for y in 0..5u32 { for x in 0..5u32 {
+        let h: u32 = if y == 0 && x == 0 { 32768 } else { 1000 + y * 100 + x }
+        v.push((h >> 8).to_u8())
+        v.push((h & 255).to_u8())
+    } }
+    e.give(key_of(0, 0, 188, 137), v)
+    assert reads(e.measured(0, Place { lat: 47.5, lon: 8.5 }, 90.0), 1202.0, 0.01) && reads(e.measured(0, Place { lat: 47.0, lon: 8.999 }, 90.0), 1404.0, 0.01)
+    assert e.measured(0, Place { lat: 47.99, lon: 8.01 }, 90.0) is .None
+    // Pictures: one pixel value all over, both codings. 1234.5 m is 34002.5 above -32768 and 112345 tenths above -10000.
+    for (coding, r, g, bl) in [("terrarium", 132u8, 210u8, 128u8), ("mapbox", 1u8, 182u8, 217u8)] {
+        let px: Vec<u8> = []
+        for _ in 0..65536u32 { for c in [r, g, bl, 255u8] { px.push(c) } }
+        let png = image.png_encode(image.Image { w: 256, h: 256, pixels: px })?
+        let t = data_of("heights tiles {z}/{x}/{y}.png $coding 0 0")
+        t.give(key_of(0, 0, 0, 0), png)
+        assert reads(t.measured(0, Place { lat: 30.0, lon: 40.0 }, 1.0), 1234.5, 0.06)
+    }
+}
+test "a picture lies where the web map puts it" {
+    // Level 1, north-eastern tile: red in its western half, green in its eastern half.
+    let d = data_of("imagery tiles {z}/{x}/{y}.png 1 1")
+    let px: Vec<u8> = []
+    for i in 0..65536u32 { for c in if i % 256 < 128 { [255u8, 0, 0, 255] } else { [0u8, 255, 0, 255] } { px.push(c) } }
+    d.give(key_of(0, 1, 1, 0), image.png_encode(image.Image { w: 256, h: 256, pixels: px })?)
+    let (west, east) = (d.color(Place { lat: 40.0, lon: 45.0 }, 1.0), d.color(Place { lat: 40.0, lon: 135.0 }, 1.0))
+    assert west[0] == 255.0 && west[1] == 0.0 && east[1] == 255.0 && east[3] == 255.0
+    assert d.color(Place { lat: -40.0, lon: 45.0 }, 1.0)[3] == 0.0 && d.faults.is_empty()
+    // A broken file is named and leaves the planet as it was.
+    d.give(key_of(0, 1, 1, 1), [1u8, 2, 3])
+    assert d.faults.len() == 1 && d.faults[0].contains("1/1/1.png is not a square picture")
+    assert d.color(Place { lat: -40.0, lon: 45.0 }, 1.0)[3] == 0.0
+}

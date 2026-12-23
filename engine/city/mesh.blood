@@ -15,6 +15,7 @@ const F_FLAT: u32 = 1
 const F_TILES: u32 = 2
 const F_TRIM: u32 = 3
 const F_PLAIN: u32 = 4
+const F_SHOP: u32 = 6
 const F_LAND: u32 = 0
 const F_WATER: u32 = 1
 const F_PARKING: u32 = 2
@@ -269,8 +270,9 @@ fn City.mesh_node(c: City, mut s: Sheet, ni: u64, level: u32) {
     }
 }
 
-/// Walls, roof and cornices of a building. Level 0 has every ledge, 1 plain walls, 2 a box.
-fn City.mesh_site(c: City, mut s: Sheet, si: u64, level: u32) {
+/// Walls, roof and cornices of a building. Level 0 has every ledge and open shops, 1 plain walls, 2 a box.
+/// `solid` is for collision: plain walls, but one can walk into the shops.
+fn City.mesh_site(c: City, mut s: Sheet, si: u64, level: u32, solid: bool) {
     let t = c.sites[si]
     let id = si.to_u32()
     let k = t.look
@@ -288,12 +290,19 @@ fn City.mesh_site(c: City, mut s: Sheet, si: u64, level: u32) {
     let flat = t.roof is .Flat | .Auto
     // Flat roofs have a parapet; the wall runs up to its top.
     let lip: f32 = if !flat { 0.0 } else if k.mode == 1 { 1.4 } else { 0.9 }
-    for i in 0..n { s.wall(t.ring[i], t.ring[(i + 1) % n], low, top + lip, low - t.floor, t.height + lip, wall) }
+    let shops: Vec<Shop> = if level == 0 || solid { t.shops.clone() } else { [] }
+    for i in 0..n {
+        if doubled(t.ring, i) { continue }
+        let here: Vec<Shop> = [w for w in shops if w.side == i]
+        let (a, b) = (t.ring[i], t.ring[(i + 1) % n])
+        if here.len() == 0 { s.wall(a, b, low, top + lip, low - t.floor, t.height + lip, wall) } else { s.shop_wall(a, b, t.floor, low - t.floor, t.height + lip, here, wall) }
+    }
+    for w in shops { s.shop(w, id | (F_SHOP << 24), solid) }
     if t.base > 0.0 { s.under(t.ring, low, trim) }
     if flat {
         let inner = inset(t.ring, 0.3)
         s.frame(t.ring, inner, top + lip, trim)
-        for i in 0..n { s.wall(inner[(i + 1) % n], inner[i], top, top + lip, 0.0, lip, trim) }
+        for i in 0..n { if !doubled(t.ring, i) { s.wall(inner[(i + 1) % n], inner[i], top, top + lip, 0.0, lip, trim) } }
         s.cover(inner, top, id | (F_FLAT << 24))
     } else {
         s.pitched(t, id, if level == 0 { 0.45 } else { 0.0 })
@@ -311,6 +320,7 @@ fn Sheet.frame(mut s: Sheet, outer: [math.Vec2], inner: [math.Vec2], y: f32, id:
     let n = outer.len()
     let up_ = pack_normal(math.Vec3.Y)
     for i in 0..n {
+        if doubled(outer, i) || doubled(inner, i) { continue }
         let j = (i + 1) % n
         let k = s.at(up(outer[i], y), up_, 0.0, 0.0, 0.0, id)
         let _ = s.at(up(inner[i], y), up_, 0.3, 0.0, 0.0, id)
@@ -323,10 +333,11 @@ fn Sheet.frame(mut s: Sheet, outer: [math.Vec2], inner: [math.Vec2], y: f32, id:
 fn Sheet.ledge(mut s: Sheet, ring: [math.Vec2], y0: f32, y1: f32, d: f32, id: u32) {
     let n = ring.len()
     let o = inset(ring, -d)
-    for i in 0..n { s.wall(o[i], o[(i + 1) % n], y0, y1, 0.0, y1 - y0, id) }
+    for i in 0..n { if !doubled(ring, i) { s.wall(o[i], o[(i + 1) % n], y0, y1, 0.0, y1 - y0, id) } }
     s.frame(o, ring, y1, id)
     let down = pack_normal(math.Vec3.NEG_Y)
     for i in 0..n {
+        if doubled(ring, i) { continue }
         let j = (i + 1) % n
         let k = s.at(up(ring[i], y0), down, 0.0, 0.0, 0.0, id)
         let _ = s.at(up(o[i], y0), down, 0.3, 0.0, 0.0, id)
@@ -357,6 +368,7 @@ fn Sheet.pitched(mut s: Sheet, t: Site, si: u32, out: f32) {
         let y = top + 3.0
         for i in 0..n {
             let j = (i + 1) % n
+            if doubled(t.ring, i) { continue }
             s.slope([up(t.ring[i], top), up(t.ring[j], top), up(inner[j], y), up(inner[i], y)], tiles)
         }
         s.cover(inner, y, si | (F_FLAT << 24))
@@ -510,7 +522,7 @@ pub fn City.collision(c: City, lo: math.Vec2, hi: math.Vec2) -> geo.Mesh {
     let s = Sheet {}
     for i in 0..c.roads.len() { if within(c.roads[i].at(c.roads[i].length() * 0.5).p, lo, hi) { c.mesh_road(mut s, i, 0) } }
     for i in 0..c.nodes.len() { if within(c.nodes[i].p, lo, hi) { c.mesh_node(mut s, i, 1) } }
-    for i in 0..c.sites.len() { if within(c.sites[i].centre, lo, hi) { c.mesh_site(mut s, i, 1) } }
+    for i in 0..c.sites.len() { if within(c.sites[i].centre, lo, hi) { c.mesh_site(mut s, i, 1, true) } }
     let n = s.v.len() / 8
     let m = geo.Mesh { name: "city", pos: Vec.filled(n * 3, 0.0f32), nrm: Vec.filled(n * 3, 0.0f32), idx: s.i.clone() }
     for i in 0..n { for k in 0..3u64 { m.pos[i * 3 + k] = std.f32.from_bits(s.v[i * 8 + k]) } }

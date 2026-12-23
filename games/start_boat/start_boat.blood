@@ -1,0 +1,295 @@
+/// A boating game: pick up the cargo adrift among the islands and bring it to the lighthouse before the storm is overhead.
+/// Wind drives the cargo and the boat, and the sea grows from a breeze to a gale: waves throw the boat about, rocks break it.
+namespace start_boat
+
+/// Seconds until the storm is overhead.
+const STORM: f32 = 210.0
+/// Wind in metres per second and swell in metres, at the start and when the storm arrives. Radians from +x towards +z.
+const WIND: (f32, f32) = (5.0, 15.0)
+const SWELL: (f32, f32) = (0.35, 1.7)
+const WIND_TO: f32 = 0.6
+/// The sky's clock when a round begins: the harbour lies in the sun, between two clouds, for more than two minutes.
+const SUNNY: f64 = 330.0
+/// Metres at which cargo is picked up, and at which the harbour counts.
+const REACH: f32 = 5.0
+const HOME_REACH: f32 = 12.0
+/// How far cargo drifts, as a share of the wind.
+const DRIFT: f32 = 0.05
+/// Harm for each metre per second beyond a soft knock, of 100.
+const HARM: f32 = 7.0
+const SOFT: f32 = 2.5
+
+@derive(Copy) struct Crate { pos: math.Vec3, taken: bool = false, smoke: vfx.Playing = vfx.Playing {} }
+pub struct Game {
+    k: kit.Kit
+    land: kit.Country
+    boat: vehicle.Boat
+    body: vehicle.Body
+    was: vehicle.Body
+    dock: Harbour
+    crates: Vec<Crate>
+    hull: f32 = 100.0
+    /// Ticks upside down.
+    over: u32 = 0
+    motor: mixer.Voice
+    wind: mixer.Voice
+    waves: mixer.Voice
+    boat_model: u32
+    crate_model: u32
+    tower: u32
+    pier: u32
+    /// 1 lets the boat steer itself: for tools, and to watch. Set PILOT=1.
+    pilot: f32 = 0.0
+    /// What tools see of rounds already over.
+    most: u32 = 0
+    result: str = "none"
+}
+fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+/// The sea of a moment, `s` from 0 at the start to 1 in the storm.
+fn sea_of(s: f32) -> water.Weather { water.Weather { wind: mix(WIND.0, WIND.1, s), wind_dir: WIND_TO, fetch: 60000.0, swell: mix(SWELL.0, SWELL.1, s), swell_period: 8.5, swell_dir: WIND_TO + 0.4, rain: std.f32.smoothstep(0.75, 1.0, s) } }
+/// The sky of the same moment: fair, then gold, then black.
+fn sky_of(s: f32) -> sky.Weather {
+    let w = sky.Weather.FAIR.mix(sky.Weather { rain: 0.0, lightning: 0.0, ..sky.Weather.STORM }, std.f32.smoothstep(0.25, 1.0, s))
+    w.wind = v3(WIND_TO.cos(), 0.0, WIND_TO.sin()).scale(mix(WIND.0, WIND.1, s))
+    w
+}
+
+pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    let k = kit.Kit.open(kit.KitDesc {
+        title: "Storm Cargo", tagline: "Six crates adrift, one harbour, bad weather coming", mouse_look: false, sun: 24.0, bearing: 250.0
+        camera: "chase distance 8.5 height 1.9 pitch -14", song: .Some(mixer.SongDesc { mood: .Epic, key: 2, seed: 9 })
+    })
+    k.bind("reset", "Start again", app.KEY_R, kit.PAD_Y)
+    k.sky_time = SUNNY
+    k.ready()
+    let _ = k.actions.add("levers", "-LT RT")
+    k.sound("take", "coin")
+    k.sound("splash", "splash")
+    k.sound("hit", "heavy wood thud")
+    k.sound("bell", "bell")
+    k.sound("win", "powerup")
+    k.sound("lose", "gong")
+    k.effect("smoke", "thin orange smoke column")
+    k.effect("spray", "water spray")
+    let map = kit.land_from(recipe())
+    let dock = harbour(map.heights)
+    let land = kit.Country.new(mut k, move map, kit.CountryDesc {
+        plants: [foliage.pine(), foliage.bush()], seed: 3, grass: 160.0, grass_reach: 70.0, mirror: false, sea: .Some(water.WaterDesc { weather: sea_of(0.0), seed: 3 })
+        clearings: [foliage.Clearing { x: ISLES[0].0 - 3.0, z: ISLES[0].1, radius: 11.0 }, foliage.Clearing { x: dock.root.x, z: dock.root.z, radius: 6.0 }]
+        rules: [
+            foliage.Rule { species: [foliage.Share { species: 0, weight: 1.0 }], spacing: 5.0, height_min: 3.4, grounds: [geo.GRASS, geo.DIRT, geo.ROCK], slope_max: 0.75, patch: 34.0, bare: 0.38, scale_min: 0.4, scale_max: 0.95 }
+            foliage.Rule { species: [foliage.Share { species: 1, weight: 1.0 }], spacing: 3.2, density: 0.5, height_min: 2.6, patch: 16.0, bare: 0.4, scale_max: 0.9 }
+        ]
+    })
+    let boat = vehicle.Boat.new(vehicle.BoatDesc { windage: 5.0, ..vehicle.speedboat() })
+    let body = boat.desc.body(dock.berth, std.f32.PI)
+    let motor = k.mix.play_motor(mixer.MotorDesc.boat(), mixer.Play { looped: true, gain: 0.0, priority: 95.0 })
+    k.sound("wind", "wind")
+    k.sound("waves", "waves")
+    let hush = mixer.Play { looped: true, gain: 0.0, priority: 80.0, bus: mixer.AMBIENCE }
+    let (wind, waves) = (k.mix.play(k.find_sound("wind") ?? mixer.Sound {}, hush), k.mix.play(k.find_sound("waves") ?? mixer.Sound {}, hush))
+    let g = Game {
+        boat_model: k.batch.add(vehicle.boat_model(boat.desc, boat.middle, vehicle.Paint { body: v3(0.70, 0.70, 0.66), second: v3(0.42, 0.06, 0.03) })), crate_model: k.batch.add(cargo()), tower: k.batch.add(lighthouse()), pier: k.batch.add(jetty())
+        k, land, boat, body, was: body, dock, crates: [], motor, wind, waves
+    }
+    if app.env("PILOT") is .Some(_) { g.pilot = 1.0 }
+    g
+}
+fn Game.restart(mut g: Game) {
+    for c in g.crates { g.k.fx.kill(c.smoke) }
+    g.crates.clear()
+    for c in CARGO { g.crates.push(Crate { pos: v3(c.0, 0.0, c.1), smoke: g.k.burst("smoke", v3(c.0, 0.0, c.1)) }) }
+    g.boat = vehicle.Boat.new(vehicle.BoatDesc { windage: 5.0, ..vehicle.speedboat() })
+    g.body = g.boat.desc.body(g.dock.berth, std.f32.PI)
+    g.was = g.body
+    g.hull = 100.0
+    g.over = 0
+    g.k.sky_time = SUNNY - g.k.app.time
+}
+/// 0 at the start, 1 when the storm is overhead.
+fn Game.storm(g: Game) -> f32 { (g.k.ticks.to_f32() / 60.0 / STORM).min(1.0) }
+fn Game.left(g: Game) -> u32 {
+    let n: u32 = 0
+    for c in g.crates { if !c.taken { n += 1 } }
+    n
+}
+/// Where to go next: the nearest cargo, then home.
+fn Game.target(g: Game) -> math.Vec3 {
+    let (best, near) = (g.dock.berth, 100000.0f32)
+    for c in g.crates { if !c.taken && c.pos.distance(g.body.pos) < near {
+        near = c.pos.distance(g.body.pos)
+        best = c.pos
+    } }
+    best
+}
+
+fn Game.step(mut g: Game) {
+    if g.k.ticks == 1 { g.restart() }
+    let (time, s) = (g.k.ticks.to_f64() / 60.0, g.storm())
+    if g.k.ticks % 30 == 1 {
+        g.land.sea[0].set_weather(sea_of(s))
+        g.k.desc.weather = sky_of(s)
+    }
+    g.land.tick(time)
+    // Gusts come and go around the mean wind.
+    let blow = v3(WIND_TO.cos(), 0.0, WIND_TO.sin()).scale(mix(WIND.0, WIND.1, s) * (1.0 + 0.25 * (time.to_f32() * 0.7).sin()))
+    g.was = g.body
+    let helm = g.hands()
+    sail(mut g.boat, mut g.body, g.land, helm, time.to_f32(), blow)
+    let hit = ground(mut g.body, g.boat.desc, g.land)
+    if hit > SOFT {
+        g.hull = (g.hull - (hit - SOFT) * HARM).max(0.0)
+        g.k.hear("hit")
+    }
+    if g.boat.slam > 3.0 && g.k.ticks % 12 == 0 {
+        g.k.hear("splash")
+        let _ = g.k.burst("spray", g.body.at(v3(0.0, -0.3, -4.2)))
+    }
+    for i in 0..g.crates.len() {
+        let c = g.crates[i]
+        if c.taken { continue }
+        // Cargo rides the waves, drifts with the wind and stays off the rocks.
+        let next = c.pos.add(blow.scale(DRIFT * kit.TICK))
+        if g.land.height(next.x, next.z) < -2.0 { c.pos = next }
+        c.pos.y = g.land.sea[0].surface(c.pos.x, c.pos.z, time).height
+        g.k.fx.move_to(c.smoke, vfx.Place { pos: c.pos.add(v3(0.0, 1.4, 0.0)) })
+        if c.pos.distance(g.body.pos) < REACH {
+            c.taken = true
+            g.k.fx.stop(c.smoke)
+            g.k.hear("take")
+        }
+        g.crates[i] = c
+    }
+    g.over = if g.body.up().y < 0.1 { g.over + 1 } else { 0 }
+    let left = g.left()
+    let home = left == 0 && g.body.pos.distance(g.dock.berth) < HOME_REACH
+    g.most = std.num.max(g.most, CARGO.len().to_u32() - left)
+    for n in 1..=CARGO.len().to_u32() {
+        g.k.agent.goal("crate $n", g.most >= n)
+        if CARGO.len().to_u32() - left + 1 == n { g.k.agent.marker("crate $n", g.target()) }
+    }
+    if left == 0 { g.k.agent.marker("harbour", g.dock.berth) }
+    g.k.agent.goal("harbour", g.result == "won")
+    if g.k.actions.pressed("reset") { g.k.start() }
+    if home { g.finish(true, "Safe in harbour") } else if s >= 1.0 { g.finish(false, "The storm is here") } else if g.hull <= 0.0 { g.finish(false, "Wrecked on the rocks") } else if g.over > 120 { g.finish(false, "Capsized") }
+}
+fn sail(mut b: vehicle.Boat, mut body: vehicle.Body, l: kit.Country, h: vehicle.Helm, time: f32, wind: math.Vec3) { b.step(mut body, h, time, wind, kit.TICK) { x, z, t => l.sea[0].surface(x, z, t.to_f64()).height } }
+/// Keeps the hull out of the ground; answers how hard it struck, in metres per second.
+fn ground(mut b: vehicle.Body, d: vehicle.BoatDesc, l: kit.Country) -> f32 {
+    if l.height(b.pos.x, b.pos.z) < -4.0 { return 0.0 }
+    b.collide(vehicle.box_corners(v3(d.size.x * 0.8, d.size.y, d.size.z * 0.9)), 0.5, kit.TICK) { from, dir, max => l.ray(from, dir, max) }
+}
+/// The player's helm, or the autopilot's while nobody touches it.
+fn Game.hands(mut g: Game) -> vehicle.Helm {
+    let m = g.k.move_stick()
+    let push = (m.y + g.k.actions.value("levers")).clamp(-1.0, 1.0)
+    if g.pilot < 0.5 || m.x != 0.0 || push != 0.0 { return vehicle.Helm { throttle: push, steer: m.x } }
+    let to = g.target().sub(g.body.pos)
+    let want = to.x.atan2(-to.z)
+    // The first heading near the wanted one that stays in deep water.
+    for turn in [0.0f32, 0.3, -0.3, 0.6, -0.6, 0.9, -0.9, 1.3, -1.3, 1.8, -1.8] {
+        let clear = true
+        for step in 1..6u32 {
+            let d = step.to_f32() * 11.0
+            if d < to.length() - 4.0 && g.land.height(g.body.pos.x + (want + turn).sin() * d, g.body.pos.z - (want + turn).cos() * d) > -2.5 { clear = false }
+        }
+        if clear {
+            want += turn
+            break
+        }
+    }
+    let off = vehicle.turn_to(g.body.heading(), want)
+    let speed = if off.abs() > 0.7 { 5.0 } else { (to.length() * 0.35).clamp(5.0, 15.0) }
+    vehicle.Helm { steer: (off * 1.6 + g.body.spin.y * 0.6).clamp(-1.0, 1.0), throttle: ((speed - g.body.speed()) * 0.35 + 0.25).clamp(-0.3, 1.0) }
+}
+fn Game.finish(mut g: Game, won: bool, why: str) {
+    g.result = if won { "won" } else { "lost: $why" }
+    g.k.agent.goal("harbour", won)
+    g.k.hear(if won { "win" } else { "lose" })
+    let time = g.k.ticks.to_f32() / 60.0
+    let stars: u32 = if !won { 0 } else if time < STORM * 0.6 { 3 } else if time < STORM * 0.8 { 2 } else { 1 }
+    g.k.over(why, stars, [ui.Score { label: "Cargo", value: "${CARGO.len().to_u32() - g.left()} of ${CARGO.len()}" }, ui.Score { label: "Time", value: ui.clock(time) }, ui.Score { label: "Hull", value: "${g.hull.round().to_u32()} %" }])
+}
+
+fn Game.hud(mut g: Game) {
+    let left = g.left()
+    let to = g.target().sub(g.body.pos)
+    let turn = vehicle.turn_to(g.body.heading(), to.x.atan2(-to.z))
+    let side = if turn.abs() < 0.35 { "ahead" } else if turn.abs() > 2.6 { "astern" } else if turn > 0.0 { "to starboard" } else { "to port" }
+    let line = "${if left > 0 { "Cargo" } else { "Harbour" }} ${to.length().round().to_u32()} m $side"
+    let (storm, hull, speed) = ((STORM * (1.0 - g.storm())).ceil(), g.hull.round().to_u32(), (g.body.speed().abs() * 1.944).round().to_u32())
+    let u = g.k.ui
+    u.open("cargo", ui.Area { anchor: .TopLeft, dx: 24.0, dy: 18.0, gap: 2.0 })
+    u.scene_text("${CARGO.len().to_u32() - left} of ${CARGO.len()}", 40.0)
+    u.scene_text("Hull $hull %", 20.0)
+    u.close()
+    u.open("storm", ui.Area { anchor: .TopRight, dx: 24.0, dy: 18.0, gap: 2.0, align: .Some(.End) })
+    u.scene_text("${(storm / 60.0).floor().to_u32()}:${if storm % 60.0 < 10.0 { "0" } else { "" }}${(storm % 60.0).to_u32()}", 40.0)
+    u.scene_text("until the storm", 18.0)
+    u.close()
+    u.open("line", ui.Area { anchor: .Bottom, dy: 26.0 })
+    u.scene_text(line, 26.0)
+    u.close()
+    u.open("speed", ui.Area { anchor: .BottomRight, dx: 26.0, dy: 20.0, dir: .Row, gap: 8.0, align: .Some(.End) })
+    u.scene_text("$speed", 46.0)
+    u.scene_text("knots", 20.0)
+    u.close()
+    g.k.ui = u
+}
+/// Engine, wind and waves follow the boat and the weather.
+fn Game.listen(mut g: Game) {
+    let (on, s) = (if g.k.playing() { 1.0f32 } else { 0.0 }, g.storm())
+    g.k.mix.drive(g.motor, mixer.Drive { rpm: 800.0 + 4600.0 * g.boat.throttle.abs(), load: g.boat.throttle.abs(), throttle: g.boat.throttle.abs(), speed: g.body.speed(), surface: geo.WATER })
+    g.k.mix.set_gain(g.motor, 0.4 * on, 0.2)
+    g.k.mix.set_gain(g.wind, (0.12 + 0.7 * s) * on, 0.5)
+    g.k.mix.set_gain(g.waves, 0.25 + 0.35 * s, 0.5)
+    g.k.intensity(0.25 + 0.75 * s)
+}
+
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    if !g.k.begin() { return }
+    while g.k.tick() { g.step() }
+    let at = kit.between(g.was, g.body, g.k.alpha())
+    g.k.follow_over(seq.Subject { pos: at.w_axis.truncate(), yaw: -g.body.heading(), size: v3(2.0, 1.4, 5.5), vel: g.body.vel }, g.land.map.heights)
+    // The lens stays above the waves.
+    let eye = g.k.view.eye
+    g.k.view.eye.y = eye.y.max(g.land.sea[0].surface(eye.x, eye.z, g.k.ticks.to_f64() / 60.0).height + 0.9)
+    g.listen()
+    g.k.agent.player(g.body.pos, -g.body.heading())
+    g.k.agent.tune("autopilot", mut g.pilot, 0.0, 1.0)
+    g.k.agent.probe("speed", g.body.speed())
+    g.k.agent.probe("hull", g.hull)
+    g.k.agent.probe("storm", g.storm())
+    g.k.agent.note("result", g.result)
+    if !g.k.drawing() { return }
+    let f = g.body.forward()
+    g.land.sea[0].hull(water.Wake { x: g.body.pos.x + f.x * 0.7, z: g.body.pos.z + f.z * 0.7, dir_x: f.x, dir_z: f.z, half_length: 2.0, half_beam: 1.0, speed: g.body.speed(), dry: true })
+    g.k.batch.push(g.boat_model, at)
+    for c in g.crates { if !c.taken {
+        let n = g.land.sea[0].surface(c.pos.x, c.pos.z, g.k.ticks.to_f64() / 60.0).normal
+        g.k.batch.push(g.crate_model, math.Mat4.from_rotation_translation(math.Quat.from_rotation_arc(math.Vec3.Y, n), c.pos))
+    } }
+    let foot = v3(ISLES[0].0, g.land.height(ISLES[0].0, ISLES[0].1), ISLES[0].1)
+    g.k.batch.push(g.tower, math.Mat4.from_translation(foot))
+    g.k.batch.push(g.pier, math.Mat4.from_translation(g.dock.root))
+    // The lighthouse turns, and matters more as it gets dark.
+    let turn = g.k.app.time.to_f32() * 0.8
+    g.k.light(gfx.Light { pos: foot.add(v3(0.0, LIGHT, 0.0)), range: 260.0, color: v3(900.0, 700.0, 420.0).scale(g.storm()), spot: true, dir: v3(turn.cos(), -0.12, turn.sin()), angle: 0.12, shadow: false })
+    if g.k.playing() { g.hud() }
+    g.land.show(mut g.k, [])
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
+        let g = init()
+        while !g.k.app.quit { frame(mut g) }
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat, par.Web } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat, par.Web } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}

@@ -1,0 +1,128 @@
+namespace kit
+
+/// What grows and flows on a `terrain.Map`. Plants stay on the surface kinds their rules name, and grass on `geo.GRASS`:
+/// mark roads and runways in `map.heights.ground` before `Country.new`, and nothing grows there.
+pub struct CountryDesc {
+    pub plants: Vec<foliage.Recipe> = []
+    /// Species in the rules are indices into `plants`.
+    pub rules: Vec<foliage.Rule> = []
+    pub clearings: Vec<foliage.Clearing> = []
+    pub paths: Vec<foliage.Path> = []
+    pub seed: u32 = 1
+    /// Blades per square metre at your feet, 50..600, and metres to the last one. 0 leaves blades out.
+    pub grass: f32 = 0.0
+    pub grass_reach: f32 = 90.0
+    pub sea: Option<water.WaterDesc> = Option.None
+    /// Metres to the horizon.
+    pub reach: f32 = 9000.0
+    /// Repeats the land mirrored beyond its edges. Turn it off for islands.
+    pub mirror: bool = true
+}
+/// Wide open country: ground, woods, grass and a sea, for races, voyages and flights.
+///
+///     let m = kit.land_from("terrain size=2048 samples=1024 seed=4\nnoise height=40 scale=700\n")
+///     let land = kit.Country.new(mut k, m, kit.CountryDesc { grass: 200.0 })
+///     land.tick(seconds)          // once a tick: moves the sea
+///     land.show(mut k)            // instead of k.show()
+pub struct Country {
+    pub map: terrain.Map
+    pub woods: foliage.Scatter
+    /// One sea, or none.
+    pub sea: Vec<water.Water> = []
+    view: terrain.View
+    forest: Vec<foliage.Forest> = []
+    turf: Vec<foliage.Turf> = []
+    grass: Vec<foliage.Grass> = []
+}
+/// Builds the land of a `terrain.Recipe` text. A mistake in it is logged, and flat ground stands in.
+pub fn land_from(recipe: str) -> terrain.Map needs { rhi.Plat, std.tasks.Tasks } {
+    let text = recipe.clone()
+    loop {
+        return try { terrain.build(terrain.Recipe.parse(text)?)? } catch { terrain.Bad { why } => {
+            app.log("terrain: $why")
+            text = "terrain samples=128\nlevel height=0\n"
+            continue
+        } }
+    }
+}
+pub fn Country.new(mut k: Kit, move map: terrain.Map, move d: CountryDesc) -> Country needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    let g = map.heights.clone()
+    let plan = foliage.Planting { seed: d.seed, kinds: [p.kind() for p in d.plants], rules: d.rules.clone(), clearings: d.clearings.clone(), paths: d.paths.clone() }
+    let wrong = if d.plants.is_empty() { "" } else { plan.problem(g) }
+    if !wrong.is_empty() { app.log("woods: $wrong") }
+    let woods = foliage.Scatter.new(move plan, g)
+    let l = Country { view: terrain.View.new(k.frame, map, terrain.ViewDesc { reach: d.reach, mirror: d.mirror }), woods: move woods, map: move map }
+    if !d.plants.is_empty() {
+        l.forest.push(foliage.Forest.new(k.frame, d.plants, foliage.ForestDesc { detail: 0.8, spare: 64 }))
+        l.forest[0].place(mut l.woods)
+    }
+    if d.grass > 0.0 {
+        let green = l.map.splat_a.clone()
+        let turf = foliage.Turf.new(k.frame, g, foliage.TurfDesc { grass: math.Vec3.new(0.075, 0.115, 0.030) }) { x, z =>
+            // The terrain draws the ground; blades stand where it shows grass.
+            if g.kind(x, z) != geo.GRASS { return (0.0, 0.0, 1.0, 0.0) }
+            let i = ((z - g.origin_z) / g.cell).round().clamp(0.0, (g.n - 1).to_f32()).to_u64() * g.n.to_u64() + ((x - g.origin_x) / g.cell).round().clamp(0.0, (g.n - 1).to_f32()).to_u64()
+            let cover = l.woods.cover_at(x, z)
+            (std.f32.smoothstep(0.35, 0.8, green[i * 4 + 2].to_f32() / 255.0) * (1.0 - 0.6 * cover), cover, 0.0, 0.4)
+        }
+        l.grass.push(foliage.Grass.new(k.frame, turf, foliage.GrassDesc { density: d.grass, distance: d.grass_reach }))
+        l.turf.push(turf)
+    }
+    if d.sea is .Some(s) {
+        l.sea.push(water.Water.new(k.frame, s))
+        l.sea[0].set_ground(l.map.heights, .None)
+    }
+    l
+}
+/// Height of the ground.
+pub fn Country.height(l: Country, x: f32, z: f32) -> f32 { l.map.heights.height(x, z) }
+/// The first ground a ray meets: for wheels, wings and cameras.
+pub fn Country.ray(l: Country, from: math.Vec3, dir: math.Vec3, max: f32) -> Option<geo.Hit> { l.map.heights.ray(from, dir, max) }
+/// Points the kit's camera at a subject and keeps it above open ground. Call after the ticks.
+pub fn Kit.follow_over(mut k: Kit, move who: seq.Subject, ground: geo.Heights) { k.follow([who]) { from, dir, max => ground.ray(from, dir, max) } }
+/// Keeps a body out of the trees. Answers how hard it hit one, in metres per second.
+pub fn Country.bump(l: Country, mut b: vehicle.Body, radius: f32) -> f32 {
+    let hit: f32 = 0.0
+    for t in l.woods.trunks(b.pos.x, b.pos.z, radius + 1.0) {
+        let away = math.Vec3.new(b.pos.x - t.a.x, 0.0, b.pos.z - t.a.z)
+        let deep = radius + t.radius - away.length()
+        if deep <= 0.0 || b.pos.y > t.b.y { continue }
+        let n = away.normalize_or_zero()
+        let into = -b.vel.dot(n)
+        b.pos = b.pos.add(n.scale(deep))
+        if into > 0.0 { b.vel = b.vel.add(n.scale(into * 1.3)) }
+        hit = hit.max(into)
+    }
+    hit
+}
+/// Moves the sea to `time`, in seconds. Call once a tick, before anything asks how high the water stands.
+pub fn Country.tick(mut l: Country, time: f64) { for s in mut l.sea { s.tick(time) } }
+/// Draws the country with everything in the kit, and ends the frame. `near` are things that bend the grass: place and radius.
+pub fn Country.show(mut l: Country, mut k: Kit, near: [math.Vec4]) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    let c = k.open_scene()
+    for s in mut l.sea { s.upload(k.frame.camera, k.app.w, k.app.h) }
+    l.view.update(mut l.map, k.frame)
+    for f in mut l.forest { f.sync(mut l.woods) }
+    for t in mut l.turf { t.upload(k.frame) }
+    for q in mut l.grass { q.upload(k.frame, l.map.heights, near) }
+    l.view.compute(mut c, 4)
+    for f in l.forest { f.compute(k.frame, mut c) }
+    for i in 0..l.grass.len() { l.grass[i].compute(k.frame, l.turf[i], mut c) }
+    for s in mut l.sea { s.compute(mut c) }
+    for v in k.frame.shadows() {
+        k.frame.begin_shadow(mut c, v)
+        k.cast(mut c)
+        if v < gfx.CASCADES {
+            l.view.cast(mut c, v)
+            for f in l.forest { f.cast(mut c, v) }
+        }
+        c.end()
+    }
+    k.solids(mut c)
+    for f in l.forest { f.draw(mut c) }
+    for i in 0..l.grass.len() { l.grass[i].draw(l.turf[i], mut c) }
+    l.view.draw(mut c)
+    k.clear_things(mut c)
+    for s in l.sea { s.draw_late(mut c) }
+    k.close_scene(mut c)
+}
