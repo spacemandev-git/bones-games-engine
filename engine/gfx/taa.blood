@@ -4,13 +4,14 @@ namespace gfx
 // which are first moved to where their surfaces are now and kept within the colours found around the pixel. What was hidden starts afresh.
 // The past is kept at the size of the screen, so a smaller `Post.scale` is filled up from it.
 const TAA_WGSL: str = """
-struct Taa { back: mat4x4f, past: mat4x4f, scene: vec4f, out: vec4f, jitter: vec4f, near: vec4f };  // jitter: xy in scene pixels, 1 to forget the past, most frames kept
+const KERNEL = 8.0; const CUBIC = 0.7; const STILL_BOX = 2.0; const MOVE_BOX = 1.0; const STILL_FRAMES = 16.0; const MOVE_FRAMES = 5.0;
+struct Taa { back: mat4x4f, past: mat4x4f, scene: vec4f, out: vec4f, jitter: vec4f, near: vec4f };  // jitter: xy in scene pixels, 1 to forget the past
 @group(0) @binding(0) var<uniform> taa: Taa;
 @group(0) @binding(1) var lin: sampler;
-@group(0) @binding(2) var now: texture_2d<f32>;  // resolved scene; a = how much of it the late pass drew
+@group(0) @binding(2) var now: texture_2d<f32>;  // resolved scene; a = how much of it came from smoke, rain or glass
 @group(0) @binding(3) var ms_depth: texture_depth_multisampled_2d;
-@group(0) @binding(4) var old: texture_2d<f32>;  // a = frames it holds
-@group(0) @binding(5) var old_depth: texture_2d<f32>;
+@group(0) @binding(4) var old: texture_2d<f32>;  // a = eighths of frames it holds, and below the point how much moving has softened it
+@group(0) @binding(5) var old_depth: texture_2d<f32>;  // y = `now.a` then
 @group(0) @binding(6) var moved: texture_2d<f32>;  // where something moved by itself: its place in the frame before, and its depth now
 @group(0) @binding(7) var<storage, read> meter: vec4f;
 struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f };
@@ -22,7 +23,7 @@ fn release(q: vec3f) -> vec3f { let g = q.x + q.z; let m = q.x - q.z; let c = ma
 fn old_at(uv: vec2f) -> vec4f { let c = textureSampleLevel(old, lin, uv, 0.0); return vec4f(squeeze(c.rgb), c.a); }
 /// Catmull-Rom from five smooth reads: keeps the past sharp however often it is moved.
 fn past(uv: vec2f) -> vec4f {
-  let p = uv * taa.out.xy; let b = floor(p - 0.5) + 0.5; let f = p - b; let e = 0.5; let w0 = -e * f * (1.0 - f) * (1.0 - f); let w1 = 1.0 + f * f * (e - 3.0 + (2.0 - e) * f); let w2 = f * (e + f * (3.0 - 2.0 * e + (e - 2.0) * f)); let w3 = e * f * f * (f - 1.0);
+  let p = uv * taa.out.xy; let b = floor(p - 0.5) + 0.5; let f = p - b; let e = CUBIC; let w0 = -e * f * (1.0 - f) * (1.0 - f); let w1 = 1.0 + f * f * (e - 3.0 + (2.0 - e) * f); let w2 = f * (e + f * (3.0 - 2.0 * e + (e - 2.0) * f)); let w3 = e * f * f * (f - 1.0);
   let w = w1 + w2; let m = (b + w2 / w) * taa.out.zw; let l = (b - 1.0) * taa.out.zw; let r = (b + 2.0) * taa.out.zw;
   let k = vec4f(w0.x * w.y, w3.x * w.y, w.x * w0.y, w.x * w3.y); let mid = w.x * w.y;
   let c = old_at(m) * mid + old_at(vec2f(l.x, m.y)) * k.x + old_at(vec2f(r.x, m.y)) * k.y + old_at(vec2f(m.x, l.y)) * k.z + old_at(vec2f(m.x, r.y)) * k.w; return c / (mid + k.x + k.y + k.z + k.w);
@@ -31,10 +32,10 @@ fn past(uv: vec2f) -> vec4f {
   let at = i.uv * taa.scene.xy + taa.jitter.xy; let c = vec2i(floor(at)); let last = vec2i(taa.scene.xy) - 1; let ratio = taa.out.xy * taa.scene.zw;
   var sum = vec3f(0); var t = 0.0; var m1 = vec3f(0); var m2 = vec3f(0); var lo = vec3f(1e9); var hi = vec3f(-1e9); var z = 0.0; var zc = 0.0; var zp = c; var late = 0.0; var best = 0.0;
   for (var k = 0; k < 9; k++) {
-    let q = clamp(c + vec2i(k % 3 - 1, k / 3 - 1), vec2i(0), last); let s = textureLoad(now, q, 0); let v = squeeze(s.rgb); let d = (vec2f(q) + 0.5 - at) * ratio; let w = exp(-2.3 * dot(d, d));
-    sum += v * w; t += w; best = max(best, w); m1 += v; m2 += v * v; lo = min(lo, v); hi = max(hi, v); late = max(late, s.a); let e = textureLoad(ms_depth, q, 0); if (k == 4) { zc = e; } if (e > z) { z = e; zp = q; }
+    let q = clamp(c + vec2i(k % 3 - 1, k / 3 - 1), vec2i(0), last); let s = textureLoad(now, q, 0); let v = squeeze(s.rgb); let d = (vec2f(q) + 0.5 - at) * ratio; let w = exp(-KERNEL * dot(d, d));
+    sum += v * w; t += w; best = max(best, w); m1 += v; m2 += v * v; lo = min(lo, v); hi = max(hi, v); late += s.a * w; let e = textureLoad(ms_depth, q, 0); if (k == 4) { zc = e; } if (e > z) { z = e; zp = q; }
   }
-  let fresh = sum / max(t, 1e-5); m1 /= 9.0; let dev = sqrt(max(m2 / 9.0 - m1 * m1, vec3f(0)));
+  let fresh = sum / max(t, 1e-5); late /= max(t, 1e-5); m1 /= 9.0; let dev = sqrt(max(m2 / 9.0 - m1 * m1, vec3f(0)));
   // Where the nearest surface around was in the last frame.
   let n = i.uv * vec2f(2, -2) + vec2f(-1, 1); let b = taa.back * vec4f(n, z, 1); var before = b.xy / max(b.w, 1e-6) * vec2f(0.5, -0.5) + 0.5; var far = min(taa.near.y * b.w / max(b.z, 1e-12), 1e5); if (b.w <= 0.0) { before = vec2f(-1); }
   let own = textureLoad(moved, zp, 0); if (own.w > 0.0 && own.w > z * 0.98) { let q = taa.past * vec4f(own.xyz, 1); before = i.uv - (vec2f(zp) + 0.5 - taa.jitter.xy) * taa.scene.zw + q.xy / max(q.w, 1e-6) * vec2f(0.5, -0.5) + 0.5; far = q.w; }
@@ -44,30 +45,33 @@ fn past(uv: vec2f) -> vec4f {
     let p = vec2i(before * taa.out.xy); let m = vec2i(taa.out.xy) - 1; var deep = 0.0; for (var k = 0; k < 9; k++) { deep = max(deep, 1.0 / max(textureLoad(old_depth, clamp(p + vec2i(k % 3 - 1, k / 3 - 1), vec2i(0), m), 0).x, 1e-7)); }
     keep = min(deep * taa.near.y, 1e5) > far * 0.96 - 0.05;
   }
-  var color = fresh; var held = 0.0;
+  var color = fresh; var held = 0.0; var soft = 0.0;
   if (keep) {
-    let speed = length((i.uv - before) * taa.out.xy); let h = past(before); let wide = mix(2.0, 1.0, saturate(speed * 2.0)) * mix(1.0, 0.75, late); let a = max(m1 - dev * wide, lo); let e = min(m1 + dev * wide, hi);
+    let speed = length((i.uv - before) * taa.out.xy); let going = saturate(speed * 4.0); let h = past(before); let p = vec2i(before * taa.out.xy); var n_ = floor(textureLoad(old, p, 0).a) * 0.125;
+    // What has no depth cannot be followed: where it comes or goes, only this frame counts.
+    n_ *= 1.0 - smoothstep(0.01, 0.05, abs(late - textureLoad(old_depth, p, 0).y));
+    let wide = mix(STILL_BOX, MOVE_BOX, going); let a = max(m1 - dev * wide, lo); let e = min(m1 + dev * wide, hi);
     let mid = (a + e) * 0.5; let half = max((e - a) * 0.5, vec3f(1e-4)); let o = h.xyz - mid; let over = max(abs(o.x / half.x), max(abs(o.y / half.y), abs(o.z / half.z))); let was = select(h.xyz, mid + o / over, over > 1.0);
-    held = min(h.a, mix(taa.jitter.w, 3.0, late)); color = mix(was, fresh, best / (held + best));
+    held = min(n_, mix(STILL_FRAMES, MOVE_FRAMES, going)); color = mix(was, fresh, best / (held + best)); soft = going * saturate(held * 0.25);
   }
-  return Out(vec4f(release(color), held + best), vec4f(zc, 0, 0, 1));
+  return Out(vec4f(release(color), round((held + best) * 8.0) + soft * 0.4), vec4f(zc, late, 0, 1));
 }
 """
 const SETTLE_WGSL: str = """
 @group(0) @binding(0) var ms: texture_multisampled_2d<f32>;
 @group(0) @binding(1) var solid: texture_2d<f32>;
 @group(0) @binding(2) var<storage, read> meter: vec4f;
+@group(0) @binding(3) var ms_depth: texture_depth_multisampled_2d;
+@group(0) @binding(4) var solid_depth: texture_2d<f32>;
 @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return vec4f(vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 0.0, 1.0); }
-/// Like `resolve`, and in alpha how much the late pass has changed: glass, smoke and rain have no depth to follow them by.
+/// Like `resolve`, and in alpha how much the late pass has added without leaving a depth to follow it by.
 @fragment fn settle(@builtin(position) p: vec4f) -> @location(0) vec4f {
   var c = vec3f(0); var t = 0.0; var flat = vec3f(0); for (var i = 0; i < 4; i++) { var s = textureLoad(ms, vec2i(p.xy), i).rgb; s = select(vec3f(0), clamp(s, vec3f(0), vec3f(6e4)), s == s); let w = 1.0 / (1.0 + max(s.r, max(s.g, s.b)) * meter.x); c += s * w; t += w; flat += s * 0.25; }
-  let o = textureLoad(solid, vec2i(p.xy), 0).rgb; let d = abs(flat - o) * meter.x / (1.0 + max(flat, o) * meter.x); return vec4f(c / t, smoothstep(0.02, 0.2, max(d.r, max(d.g, d.b))));
+  let o = textureLoad(solid, vec2i(p.xy), 0).rgb; let d = abs(flat - o) * meter.x / (1.0 + max(flat, o) * meter.x); let deep = textureLoad(ms_depth, vec2i(p.xy), 0) > textureLoad(solid_depth, vec2i(p.xy), 0).x; return vec4f(c / t, select(max(max(d.r, max(d.g, d.b)) - 0.01, 0.0), 0.0, deep));
 }
 """
 /// How far the camera shifts, in pixels from side to side.
-const TAA_SHIFT: f32 = 1.0
-/// Frames that a pixel remembers at most.
-const TAA_FRAMES: f32 = 14.0
+const TAA_SHIFT: f32 = 0.5
 /// Everything `Post.taa` needs, made when it is switched on and given back when it is switched off.
 struct Taa {
     on: bool = false
@@ -123,10 +127,10 @@ fn Taa.build(mut t: Taa) needs { rhi.Host } {
     let fs = rhi.FRAGMENT
     t.uni = rhi.buffer(192, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
     t.layout = rhi.layout([rhi.Slot.uniform(0, fs), rhi.Slot.sampler(1, fs), rhi.Slot.texture(2, fs, .D2), rhi.Slot.depth(3, fs, .D2).multisampled(), rhi.Slot.texture(4, fs, .D2), rhi.Slot.texture_raw(5, fs, .D2), rhi.Slot.texture_raw(6, fs, .D2), rhi.Slot.read(7, fs)])
-    t.settle_io = rhi.layout([rhi.Slot.texture_raw(0, fs, .D2).multisampled(), rhi.Slot.texture_raw(1, fs, .D2), rhi.Slot.read(2, fs)])
+    t.settle_io = rhi.layout([rhi.Slot.texture_raw(0, fs, .D2).multisampled(), rhi.Slot.texture_raw(1, fs, .D2), rhi.Slot.read(2, fs), rhi.Slot.depth(3, fs, .D2).multisampled(), rhi.Slot.texture_raw(4, fs, .D2)])
     t.settle = post_pipe(rhi.shader(SETTLE_WGSL), "settle", t.settle_io, HDR, .None)
     let s = rhi.shader(TAA_WGSL)
-    t.pipe = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, fs_entry: "taa_fs", layouts: [t.layout], targets: [rhi.Target { format: HDR }, rhi.Target { format: rhi.Format.R32F }] })
+    t.pipe = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, fs_entry: "taa_fs", layouts: [t.layout], targets: [rhi.Target { format: HDR }, rhi.Target { format: rhi.Format.RG32F }] })
 }
 fn Taa.free(mut t: Taa) needs { rhi.Host } {
     t.release()
@@ -150,7 +154,7 @@ fn Taa.release(mut t: Taa) needs { rhi.Host } {
     t.now = rhi.Texture {}
 }
 /// Fits everything to a scene of `w` x `h` shown at `pw` x `ph`. The past survives when only the scene changes its size.
-fn Taa.resize(mut t: Taa, w: u32, h: u32, pw: u32, ph: u32, ms: rhi.Texture, solid: rhi.View, meter: rhi.Buffer) needs { rhi.Host } {
+fn Taa.resize(mut t: Taa, w: u32, h: u32, pw: u32, ph: u32, ms: rhi.Texture, ms_depth: rhi.Texture, solid: rhi.View, solid_depth: rhi.Texture, meter: rhi.Buffer) needs { rhi.Host } {
     if t.uni.id == 0 { t.build() }
     t.release()
     let both = rhi.TEX_RENDER | rhi.TEX_BIND
@@ -158,13 +162,13 @@ fn Taa.resize(mut t: Taa, w: u32, h: u32, pw: u32, ph: u32, ms: rhi.Texture, sol
         for x in t.color { rhi.destroy_texture(x) }
         for x in t.depth { rhi.destroy_texture(x) }
         t.color = [rhi.texture(rhi.TextureDesc { w: pw, h: ph, format: HDR, usage: both }) for _ in 0..2]
-        t.depth = [rhi.texture(rhi.TextureDesc { w: pw, h: ph, format: rhi.Format.R32F, usage: both }) for _ in 0..2]
+        t.depth = [rhi.texture(rhi.TextureDesc { w: pw, h: ph, format: rhi.Format.RG32F, usage: both }) for _ in 0..2]
         t.w = pw
         t.h = ph
         t.fresh = true
     }
     t.now = rhi.texture(rhi.TextureDesc { w, h, format: HDR, usage: both })
-    t.settle_group = rhi.group(t.settle_io, [rhi.Bind.texture(0, ms), rhi.Bind.view(1, solid), rhi.Bind.buffer(2, meter)])
+    t.settle_group = rhi.group(t.settle_io, [rhi.Bind.texture(0, ms), rhi.Bind.view(1, solid), rhi.Bind.buffer(2, meter), rhi.Bind.texture(3, ms_depth), rhi.Bind.texture(4, solid_depth)])
 }
 /// Sends what the pass needs to know of this frame, after `start_track`. `shift` is the jitter in pixels of the scene.
 fn Frame.send_taa(mut f: Frame, aspect: f32, shift: (f32, f32)) needs { rhi.Host } {
@@ -181,7 +185,7 @@ fn Frame.send_taa(mut f: Frame, aspect: f32, shift: (f32, f32)) needs { rhi.Host
     push_mat(mut u, between_views(f.camera, past, aspect))
     push_mat(mut u, f.track.vp)
     for v in [(f.w, f.h), (t.w, t.h)] { for x in [v.0.to_f32(), v.1.to_f32(), 1.0 / v.0.to_f32(), 1.0 / v.1.to_f32()] { u.push(x) } }
-    for v in [shift.0, shift.1, if forget { 1.0 } else { 0.0 }, TAA_FRAMES, f.camera.near, past.near, 0.0, 0.0] { u.push(v) }
+    for v in [shift.0, shift.1, if forget { 1.0 } else { 0.0 }, 0.0, f.camera.near, past.near, 0.0, 0.0] { u.push(v) }
     rhi.write_f32(t.uni, 0, u)
     t.turn = 1 - t.turn
     t.was = f.camera
