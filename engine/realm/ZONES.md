@@ -32,6 +32,7 @@ The player's side is a `Journey` in place of a `Visit`: `pump`, `steps`, `drive`
 **When a server's machine stalls** for a moment, other players freeze and then jump ahead by the distance they walked meanwhile. Your own figure stays where you moved it, unless the stall lasts about a second or more.
 **All zones of a world must run the same build.** What they say to each other has a version (3 at present), and the roads between zones of different versions stay closed. To update, stop all, then start all.
 **Keep the `--stats` file on the same disk as the data.** The thread that saves the world writes it too: a stats file that never answers also holds up saving and a clean shutdown.
+**Saving does not hold up the tick, but a player who crosses a border between zones waits until the save is on the disk.** On a disk shared with heavy other work, players in our test were without a zone for up to 3.4 s and without an answer for up to 6.9 s; with the data in memory, never more than 0.7 s and 1 s.
 **Copies: stop all zones, then copy all.** A zone that starts on an older copy than the others is not let back in, and the log says which one it is; otherwise people who crossed a border since would be there twice, or not at all.
 
 **Measured** with `tools/test/zones.sh`: five real processes on a shared 20-core ARM machine (Linux, load average 40 to 85 from other work), 96 walkers over loopback, who cross borders all the time and go through doors to a zone apart.

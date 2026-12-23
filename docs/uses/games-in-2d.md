@@ -112,7 +112,15 @@ build/hero.png
 ```
 The picture shows every clip, picture by picture, with its events and the point the figure stands on. The clips are the tags of the file; the words in the user data of a cel are events.
 It reads `.png`, `.gif`, `.webp`, `.jpg`, `.aseprite`, packed sheets as `.json` or `.atlas`, and maps from Tiled as `.tmx` or `.tmj`.
-A plain sheet needs its size, `--with "32x32"`, or a name such as `hero_32x32.png`; else it is guessed from its empty rows, and you are told.
+A plain sheet needs its size, `--with "32x32"`, or a name such as `hero_32x32.png`; else it is guessed from its empty rows, and you are told. Its background has to be transparent.
+To name its moves, write a text beside it, `knight.clips`, and load that in the place of the picture:
+```
+picture knight_32x48.png
+grid 32x48
+pivot 0.5 1
+idle 0-1 2 fps
+run 2-7 12 fps step@1 step@4
+```
 
 **2. Say what the tiles are**, in Tiled, with custom properties on a tile or a whole layer: `solid`, `plank` (carries from above only), `light` (how far a lamp reaches, in pixels). Objects are found by name or class.
 ```sh

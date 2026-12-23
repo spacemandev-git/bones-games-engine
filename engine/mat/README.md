@@ -52,6 +52,8 @@ rubber, circuit.
 
 ## Writing a surface shader
 
+**Never make shaders from text that came from a player, a graft or a room.** A shader is a program for the graphics card, and nothing here checks what one from a stranger does.
+
 ```wgsl
 param tide: f32 = 0.0; // @range -6 1 where the sea stands
 fn surface(in: SurfaceIn) -> Look {

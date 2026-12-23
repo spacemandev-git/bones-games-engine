@@ -22,7 +22,9 @@ morph targets; step, linear and cubic clips (cubic ones are resampled at `Option
 Occlusion, roughness and metalness are merged into one texture, texture transforms are baked into the coordinates.
 A KTX2 file goes to the card as it is (`geo.Image.ktx`), a PNG beside it stays for cards that lack its blocks. Nothing can be merged into blocks: occlusion must be in red of the roughness file, and `normalTexture.scale` is left out.
 
-**FBX covers** versions 6000 to 7700, as bytes or as text, written by Blender, Maya, 3ds Max, MotionBuilder and others:
+FBX, experimental: versions 6000 to 7700, with skeletons and moves. `tools/bones assets info FILE` says what was left out. Convert what you ship to .glb.
+
+**It covers** files as bytes or as text, written by Blender, Maya, 3ds Max, MotionBuilder and others:
 - polygons of any size, hollow ones too; normals, coordinates and colours by corner, point or face; several materials per mesh; units, axes, pivots, rotation orders, ways of inheriting scale, mirrored parts.
 - Phong, Lambert and the usual PBR materials; gloss becomes roughness. Pictures inside the file or beside it: `gltf.depends_any` names them and `gltf.other_places` says where else to look; `asset`, `kit` and the tools do so by themselves, and a missing one is named.
 - lights and cameras as data in `Import.lights` and `Import.cameras`; what draws them is up to the game.
@@ -39,7 +41,7 @@ Tried with 882 files that other programs wrote, none of which lies here. 859 loa
 | ZBrush | 6100, 7500 | 12 of 12 |
 | Marvelous Designer | 7200 to 7700 | cloth stands still: its moves lie in a file of their own |
 | Revit 2023 | 7400, 7700 | loads; its reference is in another unit |
-| Unity's exporter 5.0 | 7700 | 61 files; 43 figures equal their GLB in place, normal, coordinates and colour |
+| An exporter inside a game editor | 7700 | 61 files; 43 figures equal their GLB in place, normal, coordinates and colour |
 
 Untried: Cinema 4D, Houdini, Mixamo, and motion-capture programs themselves (only MotionBuilder), for want of files with a clear licence.
 

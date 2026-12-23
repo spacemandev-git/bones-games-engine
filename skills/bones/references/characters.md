@@ -1,8 +1,8 @@
 # Characters
 
-People and other figures come from text recipes in `cast`: no files to load, one skeleton, and every move of `anim` works on all of them. Look at what is ready before you make one.
+People and other figures come from text recipes: no files to load, one skeleton, and every move of `anim` works on all of them. Look at what is ready before you make one.
 
-| Ready | ranger, explorer, knight, witch, robot, fox, giant, keeper |
+| Ready | ranger, explorer, knight, witch, robot, fox, giant, keeper; `baker-7` and other trades with a number are townspeople |
 | --- | --- |
 
 **In a scene file**, one line for a person who stands or wanders and says something:
@@ -18,12 +18,18 @@ let hero = kit.Hero.cast(mut k, mut level.world, "knight", cast.Options { height
 ```
 `cast.Options` also has `colours` (`cast.colours(name)` lists the words), `seed`, and `extra` for more lines of recipe.
 
-**Your own figure**: `cast.recipe("ranger")` is the text, one part a line. Change it, then `cast.from_text(name, text, options)`. `engine/cast/README.md` names the parts.
-
-**Look at it closely, always more than once:**
+**Your own figure.** A picture takes seconds, and nothing is built after an edit:
 ```sh
-WHO=ranger MOVE=wave tools/shot.sh cast_view build/ranger.png 60        # studio light; AT=face, hands, feet, back; TURN=30; MOVE=walk, run, …
+tools/bones character new hero --look facet     # games/hero: a figure to walk and turn; its recipe is the text in hero.blood
+tools/bones character sheet hero                # all sides in one picture
+tools/bones character sheet hero --view portrait,nape,hands
+tools/bones character check hero                # what comes through clothes, budgets, flicker, weights
+tools/bones character film hero --move wave     # a move from start to end
 ```
-Ask of each picture: does the outline say who this is? Do the eyes look somewhere? Is something of the clothes inside the body? Do the feet stand on the ground? Judge walking with `tools/bones sheet`, never on one picture.
+A recipe is a line a thing: `look facet`, `hair crop`, `wear tunic color=teal sleeves=1`. Looks: `facet` (flat planes), `painted` (smooth, brushed), `real` (weave, strands of hair); one look for all people of a game.
+`tools/bones character list haircuts --look facet` shows what there is, also `wardrobe`, `gear`, `poses`, `moods`, `faces`, `moves`; `character words face` looks a word up; `character text ranger` prints a ready one to go on from.
+Build a recipe in your game with `cast.from_text(name, text, options)`. Step by step, with creatures and rigged figures from elsewhere: the checkout's `docs/CHARACTERS.md`; every word: `docs/CHARACTER_WORDS.md`.
 
-Limits: these figures are stylised, not realistic; fingers bend together; hair may pass through cloth; colours are per vertex. An animal that walks is in `anim`, a rigged character from a file comes through `gltf`.
+Ask of each picture: does the outline say who this is? Do the eyes look somewhere? Is something of the body outside its clothes? Do the feet stand on the ground? Judge walking with `film` or `tools/bones sheet`, never on one picture.
+
+Limits: these figures are stylised, not likenesses of real people. An animal that walks on four legs is in `anim`. The rest: "What it cannot do" in `docs/CHARACTERS.md`.

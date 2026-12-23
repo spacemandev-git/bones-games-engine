@@ -7,7 +7,7 @@ license: MIT
 # Bones
 
 Bones is a game engine written in Blood, a compiled language. There is no editor: you write code and text recipes, run commands, and look at the pictures. One source builds
-a native game and a browser game (WebGPU).
+a native game and a browser game (WebGPU; without it, experimental, through WebGL2).
 
 **Which use is this?** Decide it first. Each has a guide that goes from nothing to a result and shows what every step prints.
 
@@ -15,9 +15,14 @@ a native game and a browser game (WebGPU).
 | --- | --- | --- |
 | **a game in 3D** | `tools/bones new my_game --kind third` | sections 2 to 5; `docs/uses/games-in-3d.md` |
 | **a game in 2D** | `tools/bones new my_tiles --kind tiles` | `docs/uses/games-in-2d.md` |
+| … from their own sprites, sheets and Tiled maps | `tools/bones sprite show games/show_sprites/assets/hero.aseprite` | [references/recipes.md](references/recipes.md#a-2d-game-from-your-users-own-files) |
 | **to play with others**: friends in a match | `tools/bones new my_coop --kind coop` | [references/shared-worlds.md](references/shared-worlds.md) |
+| … two to four at one screen, with gamepads | `tools/bones new my_party --kind split` | [references/recipes.md](references/recipes.md#two-at-one-screen-with-gamepads); `docs/CONTROLLERS.md` |
 | … or strangers in a world that stays, "an MMO" | `tools/bones new my_world --kind world`, then `tools/bones run my_world` | the same; `docs/uses/worlds-for-many.md` |
 | **data for a model** that learns from play | `tools/bones record my_game --episodes 4 --length 10 --out data/try` | [references/world-data.md](references/world-data.md); `docs/uses/worlds-to-learn-from.md` |
+| **to know how well a program plays**, or a model predicts | `tools/bones bench run start_third` | `docs/BENCH.md` |
+| **faults found** by programs that play | `tools/bones players my_game` | `docs/PLAYERS.md` |
+| **characters who live in a world for days** (experimental) | `tools/bones run residents_demo --window` | `docs/RESIDENTS.md` |
 | **a mod** for a finished game, or a game that takes mods; only from authors one trusts | `tools/bones graft new my_first start_top` | [references/mods.md](references/mods.md); `docs/uses/worlds-that-others-change.md` |
 | **a module** for games, such as weather; only from authors one trusts | `tools/bones organ list` | the same; `tools/bones guide organs` |
 
@@ -55,7 +60,7 @@ tools/bones preflight my_game                        # everything at once, befor
 ```
 
 **Start from the nearest kind**, then change it: `first` person, `third` person, `side`-scroller, `top` view, `boat`, `flight`, `race`, `tiles` (isometric pixel art), `click` (mouse), `split` (two to four at one screen), `coop` (two over the network), `world` (many on a server).
-Only `tiles` is made of sprites; `side`, `top` and `click` are 3D worlds played flat. A platform game in pixel art is `games/sprite_demo`, to copy.
+Only `tiles` is made of sprites; `side`, `top` and `click` are 3D worlds played flat. A platform game in pixel art is `games/sprite_demo`, to copy. One whose pictures and maps are files is `games/show_sprites`.
 They stand on `engine/kit`, which holds the window, camera, input, menus and sound, and most keep their world in `assets/NAME.scene`, which the running game follows. Without `--kind` you get the starter: a landscape and a
 walking hero. `tools/bones guide` lists short guides by topic; `docs/RECIPES.md` has short code for common wishes.
 
@@ -118,6 +123,7 @@ game when yours needs more than the starter.
 | Saves, replays, actions, guards, quests | `logic` |
 | Sounds from words, engines, music | `mixer` |
 | Menus, bars, text, touch controls | `ui` |
+| Text in 34 scripts, from Arabic to Thai: only the call `k.speak()` before `k.show()` | `ui` (over `letters` and `lines`) |
 | A 2D game | `sprite` |
 | Cameras, cutscenes, films | `seq` |
 | Playing a film's sounds, voices, clips and effects | `theatre` |
@@ -126,12 +132,14 @@ game when yours needs more than the starter.
 | A match of 2 to 8 friends; encrypted sessions | `net` |
 | A server for a world that strangers share: accounts, saving | `realm` (over `net` and `ws`) |
 | Recorded play as training data | `episode`, used by `tools/bones record` |
+| Tasks, runs and tables: who plays better | `bench`, used by `tools/bones bench` |
+| Characters with habits and a memory; experimental | `residents` |
 | Mods in a closed box, which nobody independent has checked: hosting them · writing them | `graft` · `nerve` (over `wasm`) |
 | Modules that a game takes in: weather, fishing, your own | `organ`, and the folder `organs/` |
 | Experimental, native only: shadows and reflections traced by the graphics card | `rays` |
-| Figures of bones for a 2D game, from text: [references/figures.md](references/figures.md) | `puppet` (over `sprite`) |
-| Figures, moves and models from other programs: `.fbx`, `.glb`, `.obj` | `gltf`, `asset`; "A figure from an FBX file that moves" in `docs/RECIPES.md` |
-| Your own 2D art from files: `.png`, `.aseprite`, Tiled maps; look at it with `tools/bones sprite show FILE` | `art` |
+| Figures of bones for a 2D game, from text or from DragonBones files: [references/figures.md](references/figures.md) | `puppet` (over `sprite`) |
+| Figures, moves and models from other programs: `.glb`, `.obj`. FBX, experimental: versions 6000 to 7700, with skeletons and moves. `tools/bones assets info FILE` says what was left out. Convert what you ship to .glb. | `gltf`, `asset`; "A figure from an FBX file that moves" in `docs/RECIPES.md` |
+| Your own 2D art from files: `.png`, `.gif`, `.webp`, `.jpg`, `.aseprite`, packed sheets, Tiled maps; one picture at most 2046 x 2046; look at it with `tools/bones sprite show FILE` | `art` |
 
 [references/packages.md](references/packages.md) has the dependency line and the smallest working code for each. The package's `engine/NAME/README.md` has its numbers and limits, and `games/NAME_demo` a
 working scene. Never guess a signature: `tools/bones docs gfx.Batch`.
@@ -170,20 +178,26 @@ tools/pack.sh my_game "My Game"                                       # an app, 
 tools/pack.sh my_game "My Game" windows                               # on Linux only: a zip for Windows; tell players of the runtime, docs/WINDOWS.md
 ```
 
-The browser build runs on one thread, or up to four where the host allows it (`references/web.md`), has no hardware ray tracing and no file system, and must be served over http or https to a browser with WebGPU. What takes 5 ms on eight cores can take 40 ms there:
+The browser build runs on one thread, or up to four where the host allows it (`references/web.md`), has no hardware ray tracing and no file system, and must be served over http or https to a browser with WebGPU. Without WebGPU see section 8. What takes 5 ms on eight cores can take 40 ms there:
 do heavy generation once at start, or bake it. Details and hosting: [references/web.md](references/web.md).
 
 ## 8. What the engine cannot do
 
 Say this to the user early instead of working around it in silence:
 - Games run on macOS on Apple silicon, on Linux with NVIDIA cards (Vulkan, tried without a window so far) and in Chromium and Safari's engine. Windows: games built on Linux run there, tried on one PC so far; no ready download (`docs/WINDOWS.md`). No consoles, no phone apps; phone browsers are untested.
+- Browsers without WebGPU: experimental, through WebGL2. 2D games and eight of the eleven 3D starters run, without grass and GPU particles; `race`, `boat` and `flight` need WebGPU and say so. Try yours with `?gpu=webgl2` in the address.
+- Never make shaders from text that came from a player, a graft or a room.
+- Gamepads were tried as devices made of software only, never with a real one (`docs/CONTROLLERS.md`).
 - Voices are babble: actors speak a text with its melody and moving lips, but no clear words. No lip-sync from recordings. No visual editor.
 - Hardware ray tracing is experimental and native only, and needs a graphics library that you build yourself (`docs/RAY_TRACING.md`). No browser has it.
 - A room of `net` is for people who trust each other: never publish its code. Across the internet it needs a relay you run yourself. For strangers take `realm`.
 - `realm` was measured on one machine only, never over the internet, and nobody independent has checked the cryptography below it and `net`: send no secrets. A large flood can still make a server unreachable. No payment, no matchmaking, no mail.
   Never promise a number of players that was not measured with your rules.
+- Zones, several processes for one world, are experimental: their link ports must never be reachable from the internet, and a player at a border can wait for seconds on a busy disk (`engine/realm/ZONES.md`).
+- A player runs on your machine with your rights; the Bench measures honest players, it does not catch every cheat. No learned model has been measured.
+- Residents are experimental. Players must be told that they talk to a machine (`docs/RESIDENTS.md`).
 - Recorded pictures may differ in their last bits on another graphics card; the play does not.
-- A graft can do only what the game's author offers. Nobody independent has checked its box: for now, only grafts from authors you trust.
+- A graft can do only what the game's author offers. **Grafts run in a closed box that nobody independent has checked yet. Switch on only grafts from authors you trust.**
 - Generated people are stylised, not realistic. `describe` functions follow fixed rules and skip words they do not know: read what they say they understood.
 - `letters` shapes a run of one script, one direction and one font; it does not split mixed text, break lines or draw. Give it a font that has the letters: a missing one becomes glyph 0. A font of megabytes shrinks with `tools/bones font cut`; cut it again when the texts grow.
 - Text of `ui` in Arabic, Hindi, Thai, Japanese … needs one call, `k.speak()` before `k.show()` (without kit `u.canvas.speak()` after `u.finish()`); without it only Latin, Greek and Cyrillic are drawn. There is no vertical text, no hyphenation, and breaking Lao, Khmer or Burmese lines can part a word.

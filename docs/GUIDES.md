@@ -102,15 +102,20 @@ In a scene: `material say="old mossy brick"` or `material file=wall.mat` beside 
 
 ## characters
 packages: cast
-about: people and other figures: put one in, change them, make them move
-In a scene file one line makes a person: `npc who=ranger color=#6a2f4a seed=5 does=stand say="Mind the well."` Eight are ready: ranger, explorer, knight, witch, robot, fox, giant, keeper. Without `who` the seed chooses.
+about: people and other figures: put one in, make your own, change them, make them move
+In a scene file one line makes a person: `npc who=ranger color=#6a2f4a seed=5 does=stand say="Mind the well."` Ready: ranger, explorer, knight, witch, robot, fox, giant, keeper; `who=baker-7` is a townsperson from a number. Without `who` the seed chooses.
 ```
-bones scene blocks                                                      every field of npc
-bones screenshot my_game --play "hold W 0.6s"
-WHO=ranger MOVE=wave tools/shot.sh cast_view build/ranger.png 60        one figure under studio light; AT=face|hands|feet|back
+bones scene blocks                                    every field of npc
+bones character new hero --look facet                 a game with one figure to change: games/hero/hero.blood; looks: facet, painted, real
+bones character sheet hero                            the figure from all sides; --view portrait,nape,hands for parts, larger
+bones character check hero                            faults: what comes through clothes, budgets, flicker
+bones character film hero --move wave                 a move from start to end
+bones character list haircuts --look facet            what there is, with pictures: wardrobe, gear, poses, moods, moves
+bones character words face                            looks a word up
 ```
-The player: `kit.Hero.cast(mut k, mut world, "knight", cast.Options { height: 1.75, without: ["sword"] }, at, yaw)`. In code of your own: `cast.make`, then `cast.Actor`. All moves of `anim` work on all of them.
-Your own figure: take the text that `cast.recipe("ranger")` gives, one part a line, change it, and build it with `cast.from_text`. Look at face, hands and back separately.
+Change a line of the recipe and draw again: nothing is built. A slip is answered with its line and the nearest word.
+The player: `kit.Hero.cast(mut k, mut world, "knight", cast.Options { height: 1.75, without: ["sword"] }, at, yaw)`. Your own text goes through `cast.from_text`. In code without kit: `cast.make`, then `cast.Actor`. All moves of `anim` work on all of them.
+From the first figure to a hero, step by step: `docs/CHARACTERS.md`; every word with its range: `docs/CHARACTER_WORDS.md`.
 
 ## effects
 packages: vfx

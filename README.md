@@ -26,7 +26,7 @@ Every picture is a frame from the engine. More pictures, sounds and scenes to pl
 
 ### 1. Games in 3D
 
-Characters with faces and cloth, landscapes with weather, cars, boats and aeroplanes, physics, and people who fall and get up again. Three to play on the [site](https://bloodandbones.dev/#games-3d): a rally over a pass, mail for the mountains, a sailing boat before the storm.
+Characters with faces and cloth, landscapes with weather, cars, boats and aeroplanes, physics, and people who fall and get up again. Keys, mouse, touch and gamepads (no real pad has been tried yet: [Controllers](docs/CONTROLLERS.md)); two to four play at one screen with `--kind split`. Three to play on the [site](https://bloodandbones.dev/#games-3d): a rally over a pass, mail for the mountains, a sailing boat before the storm.
 
 ```sh
 tools/bones new my_game --kind third   # or first, race, boat, flight
@@ -40,6 +40,7 @@ Step by step: [docs/uses/games-in-3d.md](docs/uses/games-in-3d.md)
 ### 2. Games in 2D
 
 Square, isometric and hex tiles, pixel art written as text, lamps whose light stops at walls, platform movement that forgives a late jump.
+Your own pictures, `.aseprite` files and Tiled maps go in as they are, and figures of bones come from a few lines of text or from DragonBones files.
 
 ```sh
 tools/bones new my_game --kind side    # or top, tiles, click
@@ -54,6 +55,9 @@ Step by step: [docs/uses/games-in-2d.md](docs/uses/games-in-2d.md)
 
 One world on a server of your own, for native games and browsers together: accounts, saving every second, trades that happen whole or not at all.
 Measured on a busy machine with 1,000 test players spread over the land: 0.31 of a core and 41 MB for the server, 2.4 KB/s for each player. [Its README](engine/realm/README.md) has the conditions and the limits.
+
+**Residents**, experimental: characters who live in such a world, or in a game for one, for days. They have a home, habits and a memory, and need no language model: [docs/RESIDENTS.md](docs/RESIDENTS.md).
+**Zones**, experimental: one world in several processes, with borders that players walk across: [engine/realm/ZONES.md](engine/realm/ZONES.md).
 
 ```sh
 tools/bones new my_world --kind world  # a shared world, small enough to read
@@ -72,6 +76,15 @@ A number builds each world, so there are as many as you ask for, and the same se
 
 ```sh
 tools/bones record my_game --hours 10 --layers rgb,depth,ids,classes,normals,flow
+```
+
+**Bench** lets programs play a task, yours beside the ones that come with Bones, and prints a table of who is better: [docs/BENCH.md](docs/BENCH.md). It can also ask a model what comes next in a game. No learned model has been measured.
+**Players** are up to five such programs that play your game and report what is wrong with it: [docs/PLAYERS.md](docs/PLAYERS.md).
+A player runs on your machine with your rights; the Bench measures honest players, it does not catch every cheat.
+
+```sh
+tools/bones bench run start_third    # a few minutes; no graphics card needed
+tools/bones players my_game
 ```
 
 Step by step: [docs/uses/worlds-to-learn-from.md](docs/uses/worlds-to-learn-from.md)
@@ -218,6 +231,7 @@ Each name links to a README with the API by example, and with measured costs and
 - **[sky](engine/sky/README.md)**: sun, moon and stars by date and place, volumetric clouds and their shadows, fog, light shafts, eight weathers that blend.
 - **[gi](engine/gi/README.md)**: bounce light and reflections in changing scenes, without ray tracing hardware.
 - **[mat](engine/mat/README.md)**: 66 surfaces computed from recipes, more from a description (“old mossy brick, wet”), surface shaders and screen effects.
+- **[wgsl](engine/wgsl/README.md)**: turns shaders into the language of WebGL2, for browsers without WebGPU. Games never call it.
 - **[rays](engine/rays/README.md)**: sun shadows and reflections traced by the graphics card. Experimental, native only, with a library you build yourself: [docs/RAY_TRACING.md](docs/RAY_TRACING.md).
 - **[vgeo](engine/vgeo/README.md)**: meshes of millions of triangles at the detail the screen can show. Also a mesh simplifier and impostors.
 
@@ -243,8 +257,9 @@ Each name links to a README with the API by example, and with measured costs and
 - **[cast](engine/cast/README.md)**: finished characters from text recipes: faces that blink, hands with fingers, hair, clothes and gear. They use every move of `anim`.
 
 ### Gameplay
-- **[kit](engine/kit/README.md)**: what every small game needs, wired together: window, camera, keys and gamepad, menus, settings, heroes, vehicles, levels from a scene file. A game fits in 200 lines.
+- **[kit](engine/kit/README.md)**: what every small game needs, wired together: window, camera, keys and gamepad, menus, settings, heroes, vehicles, levels from a scene file. A game fits in 200 lines. Up to four players at one screen, and further cameras for monitors, mirrors and maps.
 - **[logic](engine/logic/README.md)**: game state that can be saved, compared and replayed; input actions with rebinding; guards that see and hear; quests, dialogue, timers.
+- **[residents](engine/residents/README.md)**, experimental: characters with a home, habits and a memory, who live in a world for days: [the guide](docs/RESIDENTS.md).
 - **[nav](engine/nav/README.md)**: paths over ground, jumps, ladders and doors; crowds and formations; flyers, swimmers and cars.
 
 ### Mods and organs
@@ -263,7 +278,7 @@ Each name links to a README with the API by example, and with measured costs and
 ### UI and 2D
 - **[ui](engine/ui/README.md)**: text, bars, menus, settings, dialogue and touch controls; themes; large text, high contrast and colour-blind palettes; a check that finds layout faults.
 - **[sprite](engine/sprite/README.md)**: 2D games with square, isometric and hex tiles, lights with shadows, platform movement, physics and paths.
-- **[letters](engine/letters/README.md)**: text shaping in every script, from joined Arabic to Devanagari and Thai, with places for the caret. Glyphs and places only: it draws nothing.
+- **[letters](engine/letters/README.md)**: text shaping, from joined Arabic to Devanagari and Thai, with places for the caret; compared with another shaper word by word in 34 scripts, but not yet looked at by people who read them. Glyphs and places only: it draws nothing.
 - **[lines](engine/lines/README.md)**: the rules around it: which way text runs, where a letter ends, where a line may end, in every language. `ui` uses both. `tools/bones font cut` makes a font small: only the letters your texts need.
 - **[puppet](engine/puppet/README.md)**: figures of bones for 2D games, from a few lines of text or DragonBones files: walks whose feet stay on the ground, clothes that change, tails and cloaks that swing.
 - **[art](engine/art/README.md)**: your own 2D art from the files a painter saves: pictures, `.aseprite` files, packed sheets, Tiled maps. A saved file changes the running game.
@@ -289,7 +304,7 @@ build/model_demo guide recipes      # teaches the language
 - **[blocks](engine/blocks/README.md)**: compresses textures into BC, ASTC, ETC2 and EAC, decodes them, and reads and writes KTX2 files.
 - **[press](engine/press/README.md)**: keeps textures compressed on the graphics card: packs them while a game starts, or takes KTX2 files as they are.
 - **[asset](engine/asset/README.md)**: loads files by name in the background, reloads them when they change, packs them for release.
-- **[gltf](engine/gltf/README.md)**: reads and writes glTF, OBJ, STL and PLY.
+- **[gltf](engine/gltf/README.md)**: reads and writes glTF, OBJ, STL and PLY. FBX, experimental: versions 6000 to 7700, with skeletons and moves. `tools/bones assets info FILE` says what was left out. Convert what you ship to .glb.
 
 ### Foundation
 - **[app](engine/app/README.md)**: window, main loop and input. **[geo](engine/geo/README.md)**: meshes, materials, ground. **[par](engine/par/README.md)**: work for all cores, in browsers too. **[rhi](engine/rhi/README.md)**: graphics card and platform.
@@ -297,6 +312,8 @@ build/model_demo guide recipes      # teaches the language
 ### Agent tools
 - **[agent](engine/agent/README.md)**: lets a running game be seen, driven and tested from outside.
 - **[tools/record](docs/WORLD_DATA.md)**: plays a game by itself, for hours, and writes what happened as training data, each frame with its action, distances, things and motion.
+- **[episode](engine/episode/README.md)**: the files and hashes of such recordings.
+- **[bench](engine/bench/README.md)**: tasks, runs and the tables that say who plays better: [the guide](docs/BENCH.md). `tools/bones players` finds faults with players of the same kind: [Players](docs/PLAYERS.md).
 - **[hotload](engine/hotload/README.md)**: swaps the code of a running game in 0.2 to 0.4 s and keeps its state.
 
 ## How agents work with it
@@ -310,6 +327,8 @@ tools/bones sheet my_game --times 0.5,1,2            # moments side by side; --o
 tools/bones run my_game                              # keeps it running, for `play`, `look`, `state` and `stop`
 tools/bones state my_game                            # the game's own numbers, as text
 tools/bones playtest my_game                         # plays to the goals; reports bugs with picture and replay
+tools/bones players my_game                          # up to five programs play by what they see, and report what is wrong
+tools/bones bench run my_game                        # who plays its task better?
 tools/bones compare A.png B.png                      # did the change do anything?
 tools/bones profile my_game                          # what costs time
 tools/bones docs gfx.Batch                           # exact signatures
@@ -370,6 +389,10 @@ One Apple M4 with 10 cores, 1920 × 1080 unless a line says otherwise, **while m
 - Generated people are stylised, not realistic. Their voices are babble with the melody of the sentence, not words.
 - The `describe` functions know a fixed set of words and skip the others, and say so.
 - The first start of a game on a busy Mac can wait a minute or more while the system compiles shaders. The tools say what they wait for; later starts take seconds.
+- Gamepads were tried as devices made of software only, never with a real one: [Controllers](docs/CONTROLLERS.md) has ten minutes for whoever has a pad.
+- Residents, zones, FBX files, WebGL2 and traced rays are experimental: they work in the tests named in their documents, and may still change.
+- Text in scripts other than Latin, Greek and Cyrillic needs one call, `k.speak()`. Nobody who reads them has looked at the result yet, and there is no vertical text.
+- Never make shaders from text that came from a player, a graft or a room. [Why](engine/rhi/README.md#browsers-without-webgpu)
 - Grafts (mods) run about 25 times slower than the game itself, and their closed box has had no outside audit.
 - The language and the engine are young, and names still change.
 
@@ -377,19 +400,19 @@ The package READMEs name further limits.
 
 ## Packages
 
-49 packages under `engine/`. Most depend only on the foundation ones and take plain data from the others. `stage`, `cast`, `kit` and `theatre` are built from several.
+57 packages under `engine/`. Most depend only on the foundation ones and take plain data from the others. `stage`, `cast`, `kit` and `theatre` are built from several.
 
 | Group | Packages |
 | --- | --- |
 | Foundation | `rhi` graphics card and platform · `app` window, loop, input · `geo` meshes, ground, rays · `par` threads · `gfx` renderer |
-| Look | `sky` `gi` `rays` `mat` `press` `vgeo` `vfx` |
+| Look | `sky` `gi` `rays` `mat` `press` `vgeo` `vfx` `wgsl` |
 | World | `globe` `stage` `terrain` `foliage` `town` `plans` `floorplan` `city` `water` `scene` |
 | Motion | `phys` `vehicle` `cloth` `fluid` `anim` `cast` |
-| Play | `kit` `logic` `nav` `net` `ws` `realm` `organ` `graft` `nerve` `wasm` |
-| Senses | `mixer` `ui` `sprite` `art` `puppet` `letters` `seq` `theatre` |
-| Making | `model` `asset` `blocks` `gltf` `agent` `hotload` |
+| Play | `kit` `logic` `nav` `net` `ws` `realm` `organ` `graft` `nerve` `wasm` `residents` |
+| Senses | `mixer` `ui` `sprite` `art` `puppet` `letters` `lines` `seq` `theatre` |
+| Making | `model` `asset` `blocks` `gltf` `agent` `hotload` `episode` `bench` |
 
-How they fit together: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Commands for people: `tools/blood check`, `tools/test.sh NAME` (tests of one package; all without a name), `tools/blood lint`.
+How they fit together: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Commands for people: `tools/blood check`, `tools/test.sh NAME` (tests of one package; without a name all of them and 30 other suites), `tools/blood lint`.
 Use `tools/blood` instead of `blood`: it limits how many compilers run at once.
 
 ## Contributing

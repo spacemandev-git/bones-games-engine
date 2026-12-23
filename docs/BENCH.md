@@ -144,8 +144,8 @@ To judge runs somebody sent you: `tools/bones bench score their_folder`. It read
 
 ## World models: does yours know the game?
 You have trained a model that sees a first stretch of a game and the actions, and predicts the pictures that follow. `bench models` compares its predictions with what the game really did. Your model
-runs on your side; here only files are read. **It is a check for your own model, against its last version, and not a ranking of models**: whoever has the data has the answers too. No real learned model has been
-measured with it yet: what the tests have shown so far is that they find faults that were built in on purpose, and that tricks which know nothing get nothing.
+runs on your side; here only files are read. **It is a check for your own model, against its last version, and not a ranking of models**: whoever has the data has the answers too. **No learned model has been
+measured.** What the tests have shown so far is that they find faults that were built in on purpose, and that tricks which know nothing get nothing.
 
 **1. Record.** Train on the split `train` alone; the questions come from `test`, whose worlds the model has never seen. `--branches 4` goes on from each moment in four ways, which the test of actions needs.
 The second set is for the test of new worlds: the same options, another seed.

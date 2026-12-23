@@ -282,5 +282,7 @@ pub fn main() -> u8 {
 
 ## Your own pass
 
+Never make shaders from text that came from a player, a graft or a room.
+
 Need a look no package has? `games/contract/contract.blood` is the model to copy: 120 lines with a WGSL shader in all three passes, lit by the same light,
 shadows and fog through `gfx.PRELUDE`. Bind group 0 is the frame's; yours start at 1.

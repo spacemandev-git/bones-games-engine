@@ -103,6 +103,7 @@ To publish it, push it to a public repository with a tag; that is all.
 
 - A graft's code is about 25 times slower than the game's own. That is plenty for rules and some hundred things, not for pictures or physics.
 - A graft gets 3 million instructions a tick and 1 MB of memory unless the game says otherwise. Whoever takes more is let go of, and the game goes on without it.
+- Never make shaders from text that came from a player, a graft or a room.
 - Grafts cannot talk to each other or bring sounds as code. There is no catalogue to download from.
 - The box has been tested with thousands of damaged and hostile files. What a graft says or shows may still be rude.
 - An organ is somebody else's code in your game. Read it before you build it, above all functions that ask for `rhi.Host` or `rhi.Plat`: when your game calls them, they reach files and the network. No organ by others is listed yet.

@@ -31,7 +31,7 @@ The spread is Tukey's jackknife (1958) with Student's factor (1908): how far one
 Under five worlds the report says "too few to trust". `heart` below, 60 points worse in new worlds, shows with 3; to see 10 points takes 5 to 20 worlds of either kind. The report works that out for your model.
 
 ## Are the tests any good?
-**No learned model has been measured with it yet.** What has been measured are predictors that need no training, each with one fault. The truth has to be first everywhere, and each fault worst in the test
+**No learned model has been measured.** What has been measured are predictors that need no training, each with one fault. The truth has to be first everywhere, and each fault worst in the test
 meant for it (*). `start_third`, a village on foot, 161 questions of 128x128, 5 s each, in 13 new worlds and 6 known ones; made anew by `proof`:
 
 ```
