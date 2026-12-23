@@ -1,6 +1,6 @@
 # start_world
 
-![A crowd pulls stones up around a fire](still.webp)
+![Eight have pulled up the last stone, the others feast around the fire](still.webp)
 
 A ring of fallen stones on a hill. Take hold of a rope and pull: one person needs 45 seconds for a stone, two half of that. When all seven stand there is a
 feast, and after 45 seconds they lie down again. WASD or arrows walk, E takes hold, Q waves, Enter talks to those near you.
@@ -20,8 +20,9 @@ Without them the same hill is inside the game, with six who walk by themselves. 
 | `rules.blood` | what is true: walking, ropes, stones, who hears whom. The same code on the server and in the game. Knows no files, sockets or pictures. Begin here |
 | `server.blood` | who may come in, what is kept, and `serve` and `crowd` |
 | `link.blood` | the way to the server, or the hill in here |
+| `folk.blood` | who one meets there: 28 finished characters in clothes of their own, plain people beyond that; how they pull, dance, drink and cheer |
 | `start_world.blood`, `hud.blood` | what one sees, hears and presses |
-| `assets/ring.scene` | the place: edit it while the game runs |
+| `assets/ring.scene` | the place: edit it while the game runs. Where tables stand is said in `rules.blood` too (`TABLES`), so that nobody walks through them |
 
 **Change the numbers first**: `WORK`, `FEAST`, `VOICE` and the others at the top of `rules.blood`. The tests count in them, so they still hold.
 
@@ -49,4 +50,5 @@ it has not been tried with: it has not met the internet.
 ## Numbers
 101 players on loopback, on a machine that other work kept busy (load about 60 on 24 cores): half of the ticks took up to 1.3 ms, 99 % up to 14.5 ms, and the server sent
 268 KB a second in all.
+In the game, moving 41 people takes 4.2 ms a frame, in a browser 6.8 (half of the frames took less; load about 50).
 Not in it: a list of friends, words to somebody far away, and talking on a phone: only the Enter key opens the line for it.
