@@ -24,6 +24,39 @@ hero.draw(mut batch, eye)       // between batch.clear() and batch.upload(); pic
 Built over several frames: `let job = cast.begin("ranger", …)?`, each frame `if job.step()? { let c = job.finish()? }`, and
 `job.progress()` for a loading picture. `Actor.share(a)` makes a second one with the same models.
 
+**Townspeople.** One number is a whole person: age, build, height, skin, hair or hat, clothes of a trade, a tool or a bag, colours that
+go together. The same number is the same person on every machine, and neighbouring numbers are dealt from shuffled decks: 24 in a row
+differ in trade, build and colours.
+
+```blood
+let c = cast.folk(7)?                       // anybody; cast.make("folk-7", …) and `npc who=folk-7` in a scene file are the same
+let b = cast.folk_of("baker", 7)?           // or "baker-7"; cast.TRADES lists all: baker smith farmer fisher trader guard child herder …
+let p = cast.townsperson(7)                      // who that is: trade, age, woman, build, height, recipe
+let text = cast.townsfolk(7)                // the recipe, to change lines of it and give it to from_text
+
+let street = cast.Throng {}                 // many of them, who walk along lines, stand and talk
+street.fill(mut batch, lines, 4.0, 60, 0)?  // sixty along these lines (Vec<Vec<math.Vec3>>), on streets 4 m wide, from number 0 on
+street.stand(mut batch, "baker-3", stall, yaw)?
+street.talk(mut batch, ["trader-1", "farmer-2"], place)?    // two to five, who take turns
+street.lean(mut batch, town.nooks(), 6, 100)?               // six with their backs to walls beside front doors
+street.tick(eye, dt) { x, z => ground(x, z) }
+street.draw(mut batch, eye)
+```
+
+Who stands does it in a way of their own: `actor.stance("crossed")` keeps one of `cast.STANCES` (`hip` `crossed` `behind` `chin` `belt` `listen`
+`stoop`, and `lean` and `prop` with a wall `cast.BACK` metres behind) until another one or `release(cast.Zone.All)`; `actor.gesture("point")` talks with
+the hands over it (`tell` `point` `count` `shrug` `laugh` `size`) until `stop()`. A hand that carries something keeps it.
+
+A person has at most 9,000 triangles near, 1,500 from five body heights away and 400 from thirteen, one draw each at the far levels, and 32
+to 35 joints (`body bones=few`: no twist joints, one row of fingers). What tells people apart survives the far levels: outline, hat, apron,
+what they carry and three or four groups of colour. `games/crowd_view` shows them: `N=24` on steps, `SHOW=street N=60 FAR=20` a crowd,
+`TRADE=smith`, `WHO=smith-3,folk-9`, `LEVEL=2`, `STANCE=lean,tell`.
+
+Lines for clothes of your own with `look facet`: `bodice` `sleeves long=0.5` `waistcoat open=0.4` `skirt low=0.2 gap=0.4` `pinafore bib=yes`
+`surcoat badge=…` `sash` `shawl low=1.2 point=0.1` or `shawl gap=0.4`, a cape that is open below the brooch, `headwear kind=cook|straw|felt|flatcap|beanie|kerchief|hood|kettle|wreath`,
+`bag kind=satchel|sack|basket|wood`, `tool kind=hammer|spear|basket|tray|book|… hand=r` (the arm holds it by itself), `hold hand=l way=hip`,
+`stoop by=20`.
+
 **Recipes.** `cast.recipe("ranger")` is the text: one part a line, `part key=value`. `cast.from_text(name, text, options)`
 builds your own. `Options.without` leaves parts of it out, `Options.extra` adds lines: both together put your own part in the place of one, `cast.colours(name)` lists the colours to
 change. `games/cast_view` takes pictures: `WHO=ranger AT=face|chest|hands|feet TURN=30 MOVE=wave LEVEL=0`;
@@ -72,21 +105,23 @@ The clay is skinned with surface nets (S. Gibson, 1998) and evened out after G. 
 
 | | triangles near / middle / far | made in |
 | --- | --- | --- |
-| ranger | 69,854 / 20,980 / 7,878 | 32 ms |
-| explorer | 57,760 / 15,706 / 5,812 | 24 ms |
-| knight | 77,910 / 25,200 / 9,504 | 30 ms |
-| witch | 75,856 / 21,510 / 7,916 | 29 ms |
-| robot | 20,340 / 7,162 / 3,050 | 7 ms |
-| fox | 66,096 / 18,834 / 7,924 | 28 ms |
-| giant | 65,888 / 16,350 / 7,232 | 28 ms |
-| keeper | 61,796 / 16,792 / 6,260 | 27 ms |
-| nora | 50,452 / 12,720 / 4,562 | 23 ms |
-| tomas | 51,364 / 12,604 / 4,562 | 23 ms |
+| ranger | 69,854 / 20,980 / 7,878 | 22 ms |
+| explorer | 57,760 / 15,706 / 5,812 | 22 ms |
+| knight | 77,910 / 25,200 / 9,504 | 27 ms |
+| witch | 75,856 / 21,510 / 7,916 | 24 ms |
+| robot | 20,340 / 7,162 / 3,050 | 5 ms |
+| fox | 66,096 / 18,834 / 7,924 | 19 ms |
+| giant | 65,888 / 16,350 / 7,232 | 22 ms |
+| keeper | 61,796 / 16,792 / 6,260 | 22 ms |
+| nora | 50,452 / 12,720 / 4,562 | 21 ms |
+| tomas | 51,364 / 12,604 / 4,562 | 22 ms |
 | courier | 48,458 / 18,822 / 9,010 | 44 ms |
 | falconer | 44,558 / 17,328 / 8,642 | 40 ms |
 | ferryman | 47,312 / 18,094 / 8,786 | 47 ms |
 
-Measured natively with all three levels together, best of six runs while other work kept every core busy, so rather too high (`curls` and `coils` take 5 ms more); `step` cuts it into small pieces. Levels change at `hero.levels`, in heights of the character.
+Measured natively with all three levels together, the first ten best of twelve runs with some other work on the machine, the last three while every core was busy, so rather too high (`curls` and `coils` take 5 ms more); `step` cuts it into small pieces. Levels change at `hero.levels`, in heights of the character.
+A face that fills a picture of 1920x1080 takes 2.5 to 4 ms of the GPU, floor, shadows and finish of the picture included; the robot, who has
+no skin or hair, 2.1 ms. That is the quickest frame, on the same machine; moving a character takes 0.05 to 0.12 ms a tick, the robot 0.03 ms.
 
 **People in words.** A recipe that begins with `look facet`, `look painted` or `look real` describes a person, and the engine adds what every
 person has: a head, hands, and skin wherever no garment lies.

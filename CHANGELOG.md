@@ -9,6 +9,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ## [Unreleased]
 
 ### Added
+- `cast`: townspeople from one number. `cast.folk(7)`, `cast.folk_of("baker", 7)` or the name `baker-7` anywhere a character is asked for (`npc who=baker-7`): 18 trades, four ages, five builds, clothes, hats and tools, light enough for crowds (9,000, 1,500 and 400 triangles, 32 to 35 joints). `cast.Throng` lets them walk through streets, talk in small circles and lean against the walls `Town.nooks` finds; `Actor.stance` and `Actor.gesture` are nine ways to stand and six to talk with the hands. The village, `town_demo`, `start_third` and the crowd of `anim_demo` are peopled with them, and `games/crowd_view` shows them.
 - `geo.Material.skin`: skin with pores, blotches, stubble or freckles and soft edges of shadow, and eyeballs with an iris behind the cornea.
 - `geo.Mesh.loose`: how far single vertices of a `firm` mesh follow mixed matrices after all, so that an armpit draws in and does not swing out.
 - `cast`: people who stand are alive: they breathe, shift their weight from leg to leg with planted feet, and change between ways of resting their hands, each in an order of their own. Walking, no two people and no two steps are quite alike, and arms swing beside the body and its clothes.
@@ -291,6 +292,9 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - The isle: people have whites round their eyes, lids, solid brows, elbows and five fingers, and a beard no longer hides the mouth.
 - `gfx`: with `post.target_ms` the picture no longer changes its resolution up to three times a second: a change needs more than one slow frame, and a resolution that was too slow is not tried again soon. The Isle changed 76 times a minute on a fast 16-core Mac; now it keeps its resolution there, and changes a few times a minute while other programs use the GPU.
 - Screenshots of the Cast, the Beacons, the Jungle and Low Tide are always drawn at full resolution, however busy the machine.
+- `gfx`: the edges of models came out a little different in every run, at a few pixels: `Batch` worked out derivatives from values that are undefined just outside a triangle. Without a window, the same frame now is the same picture in every run of the Isle, Low Tide, City Demo and most starters. Games with many trees, grass or spray (the Jungle, and the starters `race`, `boat` and `flight`) may still differ by a few pixels, and so may the first pictures of the neon street, which had the same mistake in its own shader.
+- `net`: a headless game that `Online` starts without a network uses the same seed every time, so its pictures can be compared. With a network, and in a window, every match keeps a seed of its own.
+- Headless, the Jungle builds its whole world before the first picture, so frame 90 shows the same moment on every machine.
 
 ### Faster
 - `cast`: the grain of cloth, leather, steel and hair is worked out two to six times faster, with the same pictures.

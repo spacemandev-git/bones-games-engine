@@ -1,6 +1,6 @@
 #!/bin/bash
-# tools/cast-review.sh OUT [WHO] [PART…]: pictures of every ready character and of the simple people, always from the same cameras.
-#   WHO    names with commas between them, or `all`: ranger,witch,person0
+# tools/cast-review.sh OUT [WHO] [PART…]: pictures of every ready character and of four townspeople, always from the same cameras.
+#   WHO    names with commas between them, or `all`: ranger,witch,folk-7
 #   PART   sheets, plain (three views on dark grey), films, budget; without any: sheets, plain and films
 # Sheets are NAME-LETTER-what.jpg, and every tile has a number: "ranger B3" is the same view in every review. Films show all
 # ways of moving from the side and from the front, 60 pictures a second. BUILT=1 skips the build. Needs ffmpeg.
