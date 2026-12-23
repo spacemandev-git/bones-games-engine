@@ -19,6 +19,10 @@ w.draw_late(mut cmd)                  // first thing inside Frame.begin_late
 ```
 
 `Weather` is wind, fetch, swell, choppiness, foam and rain; `Weather.mix` moves between two, `Weather.beaufort(8.0)` makes one.
+`WaterDesc.shore_detail: 1.0` (0 by default) is for a lens close to a beach: the edge of each sheet is found per pixel, foam is made of
+bubbles, the wet film follows ripples in the sand, water mirrors the drawn sky, spray breaks into drops. The ground must carry the same relief:
+declare `sand_wgsl(group)` in your own ground shader, bind `w.shore_buffers()` and add `sand_relief`. `games/water_demo/strand.blood` does.
+It costs several times the usual water: made for films and stills.
 `w.drops` holds spray (position, life, velocity, size) for your own particles; a simple spray is drawn already.
 Demo: `SCENE=ocean|gale|beach|river|boat|under`, see `games/water_demo`.
 
@@ -61,4 +65,5 @@ CPU: `tick` 0.45 ms, `height` 0.7 us, `surface` 1 us (2.7 us near a shore), `pus
 Hasselmann and others 1973 (JONSWAP); Bouws and others 1985 (TMA); Donelan, Hamilton and Hui 1985 (spreading); Tessendorf 2001 and
 Horvath 2015 (spectral seas); Bruneton, Neyret and Holzschuch 2010 (mean Fresnel); Olano and Baker 2010 (slope variance);
 Monahan and O'Muircheartaigh 1980 (whitecaps); Strugar 2009 (levels of detail); Zhao 2005 (fast sweeping); Eckart 1952 (dispersion);
-Stockdon and others 2006 (run-up); Danielsson 1980 (distances); Thomson 1887 (ship waves); Manning 1891 (rivers); Vlachos 2010 (flow maps).
+Stockdon and others 2006 (run-up); Danielsson 1980 (distances); Thomson 1887 (ship waves); Manning 1891 (rivers); Vlachos 2010 (flow maps);
+Perlin 2002 (noise in the sand); Worley 1996 (cells of the bubbles).
