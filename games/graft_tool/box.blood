@@ -1,0 +1,104 @@
+namespace graft_tool
+
+// The compiler gives some functions names that hang on everything it has loaded, now or earlier, and orders the code by them. So the same
+// source gave another file in a folder with one more game, or after an edit was taken back, and two players who had built the same graft were
+// told that theirs differ. Here a graft is built as if it were alone in the world: a small workspace with nothing but what it uses, and a
+// store that begins empty.
+
+/// The texts between `name: "` and `"` that follow `mark`, each with whether `source:` stands behind it before the next brace closes.
+fn named(text: str, mark: str) -> Vec<(str, bool)> {
+    let out: Vec<(str, bool)> = []
+    let at: u64 = 0
+    loop {
+        let k = text.find_from(mark, at) catch { _ => return out }
+        let from = (text.find_from("name: \"", k) catch { _ => return out }) + 7
+        let to = text.find_from("\"", from) catch { _ => return out }
+        let end = text.find_from("}", to) ?? text.len()
+        out.push((text[from..to].clone(), text[to..end].contains("source:")))
+        at = to
+    }
+}
+/// The source below `dir`, without tests, the game's content and what is not Blood.
+fn copy_source(dir: str, to: str) needs { std.sys.Fs } fails { Stop } {
+    for n in names(dir) {
+        if n.1 { if !["assets", "third_party", "native", "web", "node_modules"].any({ s => s == n.0 }) { copy_source("$dir/${n.0}", "$to/${n.0}")? } } else if n.0.ends_with(".blood") && !n.0.ends_with("_tests.blood") {
+            write("$to/${n.0}", read("$dir/${n.0}")?)?
+        }
+    }
+}
+fn copy_all(dir: str, to: str) needs { std.sys.Fs } fails { Stop } {
+    for n in names(dir) { if n.1 { copy_all("$dir/${n.0}", "$to/${n.0}")? } else { write("$to/${n.0}", read("$dir/${n.0}")?)? } }
+}
+/// The lock file with the entries in `keep` and what those need, and copies these packages.
+fn locked(keep: Vec<str>, to: str) needs { std.sys.Fs } fails { Stop } {
+    let all = text("package.lock")?
+    let mark = "    LockedDep {\n"
+    let first = all.find(mark) catch { _ => return write("$to/package.lock", all)? }
+    let rest = all[first..all.len()].clone()
+    let parts = rest.split(mark)
+    let last = parts[parts.len() - 1].clone()
+    let cut = (last.find("\n    }\n") catch { _ => return stop("package.lock is not as blood pkg lock writes it")? }) + 7
+    let tail = last[cut..last.len()].clone()
+    let used: Vec<str> = []
+    let todo = keep.clone()
+    loop {
+        let x = todo.pop() catch { _ => break }
+        if used.contains(x) { continue }
+        used.push(x.clone())
+        for p in parts { if named("LockedDep $p", "LockedDep").any({ n => n.0 == x }) {
+            let print = after(p, "hash: \"blake3:")
+            if there(".blood/pkgs/$print/package.blood") {
+                copy_all(".blood/pkgs/$print", "$to/.blood/pkgs/$print")?
+                for d in named(text(".blood/pkgs/$print/package.blood")?, "Dep {") { todo.push(d.0.clone()) }
+            }
+        } }
+    }
+    let out = all[0..first].clone()
+    for p in parts { if !p.is_empty() && used.contains(after(p, "name: \"")) { out.push("$mark${p[0..(p.find("\n    }\n") ?? 0) + 7]}") } }
+    write("$to/package.lock", "$out$tail")?
+}
+/// What stands between `mark` and the next `"`.
+fn after(text: str, mark: str) -> str {
+    let k = (text.find(mark) catch { _ => return "" }) + mark.len()
+    text[k..text.find_from("\"", k) ?? text.len()].clone()
+}
+/// Lays out the workspace of the graft `name`, whose source is `dir`, in `to`.
+fn box_up(name: str, dir: str, to: str) needs { std.sys.Fs } fails { Stop } {
+    let homes: Map<str, str> = Map.new()
+    for top in ["engine", "organs", "games", "grafts"] { for n in names(top) { if there("$top/${n.0}/package.blood") {
+        for p in named(text("$top/${n.0}/package.blood")?, "Package {")[0..1] { homes.insert(p.0.clone(), "$top/${n.0}") }
+    } } }
+    homes.insert(name.clone(), dir.clone())
+    let (todo, seen): (Vec<str>, Vec<str>) = ([name.clone()], [])
+    let outside: Vec<str> = []
+    loop {
+        let p = todo.remove(0) catch { _ => break }
+        if seen.contains(p) { continue }
+        let .Some(at) = homes.lookup(p) else { return stop("$name uses the package $p, and there is none in engine, organs, games or grafts")? }
+        seen.push(p.clone())
+        // Wherever the graft lies, here it lies in the same place.
+        copy_source(at, "$to/${if p == name { "grafts/$name" } else { at }}")?
+        for d in named(text("$at/package.blood")?, "Dep {") { if d.1 { outside.push(d.0.clone()) } else { todo.push(d.0.clone()) } }
+    }
+    let members = ["\"${if p == name { "grafts/$name" } else { homes.lookup(p) ?? "" }}\"" for p in seen]
+    members.sort()
+    write("$to/workspace.blood", "Workspace { members: [${std.text.join(members, ", ")}] }\n")?
+    locked(outside, to)?
+}
+/// Compiles a graft and gives its code, or the compiler's words.
+fn compile(name: str, dir: str, dev: bool) -> Result<Vec<u8>, str> needs { std.sys.Fs, std.sys.Process } fails { Stop } {
+    let to = "build/grafts/box/$name${if dev { "_dev" } else { "" }}"
+    let _ = run(["rm", "-rf", to.clone()])?
+    defer { let _ = try run(["rm", "-rf", to.clone()]) }
+    box_up(name, dir, to)?
+    let words: Vec<str> = ["/bin/sh", "-c", "cd \"$1\" && shift && exec /usr/bin/env \"$@\"", "sh", to.clone(), "BLOOD_CPU=-mno-simd128", "BLOOD_WASM_LD=../../../../tools/wasm-ld-graft.sh", "../../../../tools/blood", "build", name.clone()]
+    words.append_cloned(["--target", "wasm32-unknown-unknown", "--emit", "cdylib", "--symbols", "-o", "code.wasm", "--opt", if dev { "0" } else { "s" }])
+    let (good, said) = run(words)?
+    if !good { return .Err(said) }
+    let code = read("$to/code.wasm")?
+    // People give grafts away. Where their folders are, and so what they are called, is nobody's business.
+    let (_, places) = run(["/bin/sh", "-c", "pwd; echo \"$$HOME\""])?
+    let words_in = std.text.from_utf8_lossy(code)
+    for p in places.lines() { if p.len() > 1 && words_in.contains(p) { return stop("the code of $name holds the path $p of this computer, and whoever gets the graft could read it. Take it out of the source")? } }
+    .Ok(code)
+}

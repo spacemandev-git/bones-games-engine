@@ -15,11 +15,8 @@ fn their_name(ours: str, i: u64, k: Mask) -> str {
     for q in THEIRS { if q.0 == core { return "rig:${side}${q.1}" } }
     "rig:${side}${core}"
 }
-/// The same person with other names, joint axes, units, rest pose and front.
-fn disguised(c: Cast, k: Mask) -> geo.Model {
-    let r = c.rig
-    let m = c.models[0].clone()
-    // Arms straight out and legs apart: the rest pose of the file, and the skin goes along.
+/// Where the joints of the disguise stand at rest, before it is turned and scaled.
+fn stance(r: anim.Rig, k: Mask) -> Vec<anim.Xf> {
     let pose = r.rest.clone()
     let w = r.world.clone()
     if k.spread { for s in 0..2u32 {
@@ -29,6 +26,14 @@ fn disguised(c: Cast, k: Mask) -> geo.Model {
         pose[r.of(anim.FOOT + s * anim.RIGHT).to_u64()].q = anim.rz(-side(s.to_u64()) * 9.0)
     } }
     anim.to_world(r, pose, mut w)
+    w
+}
+/// The same person with other names, joint axes, units, rest pose and front.
+fn disguised(c: Cast, k: Mask) -> geo.Model {
+    let r = c.rig
+    let m = c.models[0].clone()
+    // Arms straight out and legs apart: the rest pose of the file, and the skin goes along.
+    let w = stance(r, k)
     let skin: Vec<math.Mat4> = Vec.filled(r.skin.len(), math.Mat4.IDENTITY)
     r.palette(w, mut skin)
     let turn = if k.back { math.Quat.from_rotation_y(std.f32.PI) } else { math.Quat.IDENTITY }
@@ -236,6 +241,104 @@ test "shapes of a face and things without weights come along" {
         let mid = box.min.add(box.max).scale(0.5)
         for i in 0..hat.vertex_count() { if hat.joints[i * 4] != j.to_u32() || hat.weights[i * 4] < 0.999 { fail Bad { why: "the hat follows ${hat.joints[i * 4]}" } } }
         if mid.distance(got.rig.world[j.to_u64()].p) > 0.01 { fail Bad { why: "the hat is ${mid.distance(got.rig.world[j.to_u64()].p)} m off" } }
+        ""
+    } catch { Bad { why } => why }
+    assert why == ""
+}
+/// The disguise as a file of moves: it does `name` and goes forward two metres. `lying`: with Z up and nothing that says so.
+fn acting(c: Cast, k: Mask, name: str, lying: bool) -> geo.Model fails { anim.Bad } {
+    let (r, m, w) = (c.rig.clone(), disguised(c, k), stance(c.rig, k))
+    let turn = if k.back { math.Quat.from_rotation_y(std.f32.PI) } else { math.Quat.IDENTITY }
+    let tip = if lying { math.Quat.from_rotation_x(std.f32.PI * 0.5) } else { math.Quat.IDENTITY }
+    let bind: Vec<anim.Xf> = []
+    for i in 0..r.len() {
+        let l = anim.Xf.from_transform(m.nodes[i].local)
+        bind.push(if m.nodes[i].parent < 0 { l } else { bind[m.nodes[i].parent.to_u64()].mul(l) })
+    }
+    let a = anim.clip(r, name)?
+    let clip = geo.Clip { name: "their|act 01", duration: a.duration, tracks: [] }
+    for i in 0..r.len() { for path in [geo.Path.Rotation, .Translation] { clip.tracks.push(geo.Track { node: i.to_u32(), path, times: [], values: [] }) } }
+    for f in 0..61u64 {
+        let x = f.to_f32() / 60.0
+        let (pose, now) = (r.rest.clone(), r.world.clone())
+        a.sample(x * a.duration, mut pose)
+        anim.to_world(r, pose, mut now)
+        let at: Vec<anim.Xf> = []
+        for i in 0..r.len() {
+            let turned = turn.mul(now[i].q.mul(w[i].q.conjugate())).mul(turn.conjugate())
+            at.push(anim.Xf { p: anim.rot(tip, anim.rot(turn, now[i].p.add(v3(0.0, 0.0, -2.0 * x))).scale(k.unit)), q: anim.unit(tip.mul(turned).mul(bind[i].q)) })
+            let up = m.nodes[i].parent
+            let l = if up < 0 { at[i] } else { at[up.to_u64()].inverse().mul(at[i]) }
+            for (n, v) in [(0u64, [l.q.x, l.q.y, l.q.z, l.q.w]), (1, [l.p.x, l.p.y, l.p.z, 0.0])] {
+                clip.tracks[i * 2 + n].times.push(x * a.duration)
+                for q in 0..(4 - n) { clip.tracks[i * 2 + n].values.push(v[q]) }
+            }
+        }
+    }
+    for n in mut m.nodes { if n.parent < 0 {
+        let l = anim.Xf.from_transform(n.local)
+        n.local = anim.Xf { p: anim.rot(tip, l.p), q: anim.unit(tip.mul(l.q)), s: l.s }.to_transform()
+    } }
+    m.clips = [clip]
+    m
+}
+/// How far head, hands and feet of `who` are off when it does what `m` shows, against the same move of ours put on it directly, and how far it goes.
+fn learned(who: Cast, from: Cast, m: geo.Model, name: str) -> (f32, f32, str) fails { Bad, anim.Bad } {
+    let got = who.learn(m, "")?
+    let (a, b) = (anim.clip(from.rig, name)?.retargeted(from.rig, who.rig)?, got.moves[0].clone())
+    let (worst, told) = (0.0f32, "")
+    for t in [0.2f32, 0.5, 0.8] {
+        let (p, q, x, y) = (who.rig.rest.clone(), who.rig.rest.clone(), who.rig.world.clone(), who.rig.world.clone())
+        a.sample(t * a.duration, mut p)
+        b.sample(t * b.duration, mut q)
+        anim.to_world(who.rig, p, mut x)
+        anim.to_world(who.rig, q, mut y)
+        for n in ["head", "hand_l", "hand_r", "foot_l", "foot_r"] {
+            let j = who.rig.find(n).to_u64()
+            // Over the hips: how much of their sway counts as going is the reader's choice.
+            let h = who.rig.find("hips").to_u64()
+            let sway = v3(y[h].p.x - x[h].p.x, 0.0, y[h].p.z - x[h].p.z)
+            let d = x[j].p.add(sway).distance(y[j].p)
+            worst = std.f32.max(worst, d)
+            if d > 0.01 { told = "${told}${n} ${d} at ${t}; " }
+        }
+    }
+    (worst, b.root[b.root.len() - 1].z, told)
+}
+test "moves of a file go on anybody, with skin or without" {
+    let why = try {
+        let c = plain_person()?
+        let kid = build("kid", "look facet\nbody age=7\nhair crop", Options {})?
+        let far = -2.0 * kid.rig.hip_height / c.rig.hip_height
+        for (k, lying) in [(Mask {}, false), (Mask { names: true }, false), (Mask { unit: 1.0, back: false }, true)] {
+            let m = acting(c, k, "punch", lying)?
+            for skin in [true, false] {
+                if !skin {
+                    m.meshes = []
+                    m.skeletons = []
+                    for n in mut m.nodes { n.mesh = -1 }
+                }
+                let (off, went, told) = learned(kid, c, m, "punch")?
+                if !(off < 0.03 && (went - far).abs() < 0.03) { fail Bad { why: "names ${k.names}, lying ${lying}, skin ${skin}: ${told}went ${went} of ${far}" } }
+            }
+        }
+        ""
+    } catch {
+        Bad { why } => why
+        anim.Bad { why } => why
+    }
+    assert why == ""
+}
+test "a file without moves or without a body is told so" {
+    let why = try {
+        let c = plain_person()?
+        for (m, want) in [(disguised(c, Mask {}), "holds no moves"), (geo.Model { name: "x", clips: [geo.Clip { name: "a", duration: 1.0, tracks: [] }] }, "hips")] {
+            let said = try {
+                let _ = c.learn(m, "")?
+                ""
+            } catch { Bad { why } => why }
+            if !said.contains(want) { fail Bad { why: "\"${said}\"" } }
+        }
         ""
     } catch { Bad { why } => why }
     assert why == ""

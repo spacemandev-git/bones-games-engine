@@ -62,13 +62,15 @@ struct Bent { p: vec3f, n: vec3f, joints: u32 };
 ${BATCH_BEND}fn tint_of(t: BonesItem) -> vec4f { return vec4f(unpack2x16float(t.k.z), unpack2x16float(t.k.w)); }
 """
 const BATCH_DRAW: str = """
-struct O { @invariant @builtin(position) p: vec4f, @location(0) @interpolate(perspective, centroid) w: vec3f, @location(1) @interpolate(perspective, centroid) n: vec3f, @location(2) @interpolate(perspective, centroid) c: vec4f, @location(3) @interpolate(perspective, centroid) uv: vec2f, @location(4) @interpolate(perspective, centroid) local: vec3f, @location(5) @interpolate(flat) k: vec2u };
+// `mid`, `lay` and `spot` hold place, normal, uv, `local` and alpha once more, in the middle of the pixel. Derivatives come from these alone: beside an edge
+// they look at pixels that the triangle does not cover, where a centroid is undefined and another one in every run.
+struct O { @invariant @builtin(position) p: vec4f, @location(0) @interpolate(perspective, centroid) w: vec3f, @location(1) @interpolate(perspective, centroid) n: vec3f, @location(2) @interpolate(perspective, centroid) c: vec4f, @location(3) @interpolate(perspective, centroid) uv: vec2f, @location(4) @interpolate(perspective, centroid) local: vec3f, @location(5) @interpolate(flat) k: vec2u, @location(6) mid: vec4f, @location(7) lay: vec4f, @location(8) spot: vec4f };
 fn unfold(e: vec2f) -> vec3f { var n = vec3f(e, 1.0 - abs(e.x) - abs(e.y)); let t = max(-n.z, 0.0); n.x += select(t, -t, n.x >= 0.0); n.y += select(t, -t, n.y >= 0.0); return normalize(n); }
-fn out_of(v: V, p: vec3f, n: vec3f) -> O { let t = items[v.i]; let w = place(t, p); let m = vec3f(dot(cross(t.y.xyz, t.z.xyz), n), dot(cross(t.z.xyz, t.x.xyz), n), dot(cross(t.x.xyz, t.y.xyz), n)); return O(bones.vp * vec4f(w, 1), w, normalize(m), v.c * tint_of(t), v.uv, v.p, vec2u(t.k.y & 0xffffu, t.k.y >> 16u)); }
+fn out_of(v: V, p: vec3f, n: vec3f) -> O { let t = items[v.i]; let w = place(t, p); let m = vec3f(dot(cross(t.y.xyz, t.z.xyz), n), dot(cross(t.z.xyz, t.x.xyz), n), dot(cross(t.x.xyz, t.y.xyz), n)); let up = normalize(m); let c = v.c * tint_of(t); return O(bones.vp * vec4f(w, 1), w, up, c, v.uv, v.p, vec2u(t.k.y & 0xffffu, t.k.y >> 16u), vec4f(w, v.uv.x), vec4f(up, v.uv.y), vec4f(v.p, c.a)); }
 /// Strands of hair carry the way they run in alpha, as 2 and an angle about the normal, see `gfx.combed`. It takes the place of `local`.
 fn combed(o0: O, v: V, m: mat3x4f) -> O {
   var o = o0; if (v.c.a < 1.5) { return o; } let kind = materials[o.k.x].t.z; if (kind == KIND_SKIN || kind == KIND_FACE) { return o; } let n = unfold(v.n); let s = select(-1.0, 1.0, n.z >= 0.0); let a = -1.0 / (s + n.z); let b = n.x * n.y * a; let t = items[v.i];
-  let d = vec4f(vec3f(1.0 + s * n.x * n.x * a, s * b, -s * n.x) * cos(v.c.a - 2.0) + vec3f(b, s + n.y * n.y * a, -n.y) * sin(v.c.a - 2.0), 0) * m; o.local = vec3f(dot(t.x.xyz, d), dot(t.y.xyz, d), dot(t.z.xyz, d)); o.c.a = tint_of(t).a; return o;
+  let d = vec4f(vec3f(1.0 + s * n.x * n.x * a, s * b, -s * n.x) * cos(v.c.a - 2.0) + vec3f(b, s + n.y * n.y * a, -n.y) * sin(v.c.a - 2.0), 0) * m; o.local = vec3f(dot(t.x.xyz, d), dot(t.y.xyz, d), dot(t.z.xyz, d)); o.c.a = tint_of(t).a; o.spot.w = o.c.a; return o;
 }
 @vertex fn vs(v: V) -> O { return combed(out_of(v, v.p, unfold(v.n)), v, STILL); }
 @vertex fn vs_skin(v: V, s: Skin) -> O { let m = skin_of(items[v.i], s); return combed(out_of(v, vec4f(v.p, 1) * m, vec4f(unfold(v.n), 0) * m), v, m); }
@@ -116,18 +118,18 @@ fn eyeball(c: vec4f, uv: vec2f, n: vec3f, v: vec3f, across: vec3f, down: vec3f) 
 }
 struct Shade { s: BonesSurface, alpha: f32 };
 fn shade(i: O, front: bool) -> Shade {
-  let m = materials[i.k.x]; let map = layers_of(m); let base = normalize(select(-i.n, i.n, front || m.t.z == KIND_HAIR || m.t.z >= KIND_PAINT)); let dx = dpdx(i.uv) * bones.ground.w; let dy = dpdy(i.uv) * bones.ground.w; let px = dpdx(i.w); let py = dpdy(i.w); let lx = dpdx(i.local); let ly = dpdy(i.local);
-  var c = vec4f(m.a.rgb, 1.0) * i.c; var n = base; var orm = vec3f(1, m.b.x, m.b.y); var glow = m.e.rgb; var spread = 0.0;
+  let m = materials[i.k.x]; let map = layers_of(m); let ahead = front || m.t.z == KIND_HAIR || m.t.z >= KIND_PAINT; let base = normalize(select(-i.n, i.n, ahead)); let uv = vec2f(i.mid.w, i.lay.w); let dx = dpdx(uv) * bones.ground.w; let dy = dpdy(uv) * bones.ground.w; let px = dpdx(i.mid.xyz); let py = dpdy(i.mid.xyz); let lx = dpdx(i.spot.xyz); let ly = dpdy(i.spot.xyz);
+  var c = vec4f(m.a.rgb, 1.0) * i.c; var n = base; var turn = normalize(select(-i.lay.xyz, i.lay.xyz, ahead)); var orm = vec3f(1, m.b.x, m.b.y); var glow = m.e.rgb; var spread = 0.0;
   if (map.x >= 0) { c *= textureSampleGrad(colours, wrap, i.uv, map.x, dx, dy); }
   if (map.z >= 0) { let o = textureSampleGrad(data, wrap, i.uv, map.z, dx, dy).rgb; orm = vec3f(o.r, o.g * m.b.x, o.b * m.b.y); }
   if (map.w >= 0) { glow *= textureSampleGrad(colours, wrap, i.uv, map.w, dx, dy).rgb; }
   if (map.y >= 0) {
-    let q = textureSampleGrad(data, wrap, i.uv, map.y, dx, dy).xyz * 2.0 - 1.0; let len = clamp(length(q), 0.3, 1.0); spread = (1.0 - len) / len;
-    let det = dx.x * dy.y - dy.x * dx.y; let g = select(-1.0, 1.0, det >= 0.0); let t = (px * dy.y - py * dx.y) * g; let b = (py * dx.x - px * dy.x) * g; let k = max(dot(t, t), dot(b, b)); if (k > 0.0) { n = normalize((t * q.x - b * q.y) * inverseSqrt(k) + base * q.z); }
+    let q = textureSampleGrad(data, wrap, uv, map.y, dx, dy).xyz * 2.0 - 1.0; let len = clamp(length(q), 0.3, 1.0); spread = (1.0 - len) / len;
+    let det = dx.x * dy.y - dy.x * dx.y; let g = select(-1.0, 1.0, det >= 0.0); let t = (px * dy.y - py * dx.y) * g; let b = (py * dx.x - px * dy.x) * g; let k = max(dot(t, t), dot(b, b)); if (k > 0.0) { let tilt = (t * q.x - b * q.y) * inverseSqrt(k); n = normalize(tilt + base * q.z); turn = normalize(tilt + turn * q.z); }
   }
   if (m.t.z == KIND_HAIR) { let way = i.local - base * dot(i.local, base); bones_strand = vec4f(way * inverseSqrt(max(dot(way, way), 1e-12)), m.t.w); }
   // Roughness grows where the normal turns within a pixel, which stops highlights from sparkling (Tokuyoshi and Kaplanyan 2019).
-  let nx = dpdx(n); let ny = dpdy(n); let a = orm.g * orm.g; let r = sqrt(sqrt(saturate(a * a + min(0.5 * (dot(nx, nx) + dot(ny, ny)) + spread, 0.18))));
+  let nx = dpdx(turn); let ny = dpdy(turn); let a = orm.g * orm.g; let r = sqrt(sqrt(saturate(a * a + min(0.5 * (dot(nx, nx) + dot(ny, ny)) + spread, 0.18))));
   var s = bones_surface(c.rgb, n, clamp(r, 0.03, 1.0), saturate(orm.b)); s.ao = orm.r; s.emissive = glow; s.clearcoat = m.b.z; s.sheen = m.b.w; s.translucency = m.e.w; s.ior = m.f.x; bones_groups = u32(abs(m.f.w)); bones_decal_groups = select(bones_groups, (bones_groups & ~1u) | ((bones_groups & 1u) << 1u), m.f.w < 0.0);
   bones_flat_normal = base; bones_skin = 0.0;
   if (m.t.z == KIND_SKIN || m.t.z == KIND_FACE) {
@@ -147,7 +149,7 @@ fn shade(i: O, front: bool) -> Shade {
 @fragment fn fs(i: O, @builtin(front_facing) front: bool) -> @location(0) vec4f { let q = shade(i, front); return vec4f(bones_fog(bones_light(q.s, i.w, i.p.xy), i.w), 1); }
 /// Cut-outs come twice: first only their shape, as depth and coverage; then `fs` lights what is still in front, once a pixel.
 @fragment fn fs_shape(i: O) -> @location(0) vec4f {
-  let m = materials[i.k.x]; let dx = dpdx(i.uv) * bones.ground.w; let dy = dpdy(i.uv) * bones.ground.w; var a = i.c.a * m.a.a; if (layers_of(m).x >= 0) { a *= textureSampleGrad(colours, wrap, i.uv, layers_of(m).x, dx, dy).a; }
+  let m = materials[i.k.x]; let uv = vec2f(i.mid.w, i.lay.w); let dx = dpdx(uv) * bones.ground.w; let dy = dpdy(uv) * bones.ground.w; var a = i.spot.w * m.a.a; if (layers_of(m).x >= 0) { a *= textureSampleGrad(colours, wrap, uv, layers_of(m).x, dx, dy).a; }
   let edge = (a - m.f.y) / max(fwidth(a), 1e-3) + 0.5; if (edge <= 0.0) { discard; } return vec4f(0, 0, 0, saturate(edge));
 }
 /// Blended over what is already there, premultiplied.
@@ -1087,7 +1089,8 @@ fn Pushed.weight(p: Pushed, word: u32, target: f32) -> f32 {
 }
 /// For pictures between the ticks of a game, on any screen (`app.Ticks.between`) or in films: draws what is pushed `t` of the way
 /// from the pushes of the last step to these, exactly these at 1. `fresh` tells that the game has moved on since the last `upload`.
-/// Call before `upload`, every frame. It knows a model by how many of the same part were pushed before it.
+/// Call before `upload`, every frame. It knows a model by how many of the same part were pushed before it, and
+/// where there are fewer than before, by its place too: so one may go from the middle, but push the others in the same order.
 pub fn Batch.between(mut b: Batch, t: f32, fresh: bool) {
     let k = b.blend.take() ?? Blend { t, was: Pushed {}, now: Pushed {} }
     k.t = t
@@ -1102,7 +1105,7 @@ fn Batch.ease_joints(mut b: Batch, old: Pushed, now: Pushed, from: u32, to: u32,
     if a1 - a != z1 - z { return }
     for i in 0..z1 - z { b.palette[z + i] = old.palette[a + i] + (now.palette[z + i] - old.palette[a + i]) * t }
 }
-/// Moves the pushes back towards those of the last step: each to the instance of the same part pushed as often before it.
+/// Moves the pushes back towards those of the last step: each to the instance that `Pairs` finds for it.
 fn Batch.ease(mut b: Batch) {
     let .Some(k) = b.blend.take() else { return }
     let n = b.count
@@ -1112,25 +1115,14 @@ fn Batch.ease(mut b: Batch) {
         b.blend = .Some(Blend { t: k.t, was: old, now })
         return
     }
-    let next: Vec<u32> = Vec.filled(b.parts.len() + 1, 0u32)
-    for i in 0..old.count { next[old.part_of[i].to_u64() + 1] += 1 }
-    for p in 0..b.parts.len() { next[p + 1] += next[p] }
-    let ends = next[1..].to_vec()
-    let at: Vec<u32> = Vec.filled(old.count, 0u32)
-    let fill = next.clone()
-    for i in 0..old.count {
-        let p = old.part_of[i].to_u64()
-        at[fill[p].to_u64()] = i.to_u32()
-        fill[p] += 1
-    }
+    let pairs = Pairs.new(old, now, b.parts.len())
     for i in 0..n {
         let p = b.part_of[i].to_u64()
-        if next[p] >= ends[p] { continue }
-        let o = at[next[p].to_u64()].to_u64() * 16
-        next[p] += 1
+        let .Some(found) = pairs.find(old, now, i) else { continue }
+        let o = found * 16
         let far: f32 = 0.0
         for c in [3u64, 7, 11] { far = std.f32.max(far, (f32.from_bits(old.words[o + c]) - f32.from_bits(now.words[i * 16 + c])).abs()) }
-        if far > 1.5 { continue }
+        if far > LEAP { continue }
         for c in 0..12u64 {
             let x = f32.from_bits(old.words[o + c])
             b.words[i * 16 + c] = (x + (f32.from_bits(now.words[i * 16 + c]) - x) * k.t).to_bits()
