@@ -58,7 +58,7 @@ if (names.length && !names.includes('all')) {
   const known = n => suites[n] || pkgs.has(n.split('/').pop()) && (!n.includes('/') || pkgs.get(n.split('/').pop()).dir === n), odd = names.filter(n => !known(n))
   if (odd.length) stop(`no package or suite "${odd.join('", "')}". Suites: ${Object.keys(suites).join(', ')}, all`)
   others = names.filter(n => suites[n]); some = names.filter(n => pkgs.get(n.split('/').pop())?.tests.length || !suites[n]).map(n => pkgs.get(n.split('/').pop()))
-  const empty = some.filter(p => !p.tests.length); if (empty.length) stop(`no tests in ${empty.map(p => p.dir).join(', ')}`)
+  const empty = some.filter(p => !p.tests.length); if (empty.length && !flags['no-gpu']) stop(`no tests in ${empty.map(p => p.dir).join(', ')}`); some = some.filter(p => p.tests.length)
 } else if (names.includes('all')) others = Object.keys(suites)
 if (flags.changed) {
   const git = (...a) => execFileSync('git', a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).split('\n').filter(Boolean)
@@ -98,7 +98,7 @@ writeFileSync(lock, `${process.pid}`); process.on('exit', () => rmSync(lock, { f
 const read = j => { try { return readFileSync(j.log, 'utf8') } catch { return '' } }, passed = new Set(), tail = (s, n) => s.trim().split('\n').slice(-n).map(l => l.slice(0, 300)).join('\n')
 /// What is wrong with a run of `blood test`, or ''. Every test must have been run and passed.
 function judged(j) {
-  const s = read(j), bad = [], ran = new Set(); for (const m of s.matchAll(/^ *(\d+) ms  (.+)$/gm)) { const was = times[m[2]], now = +m[1]; if (!(now < was * 3 && now > was / 3) && Math.abs(now - (was ?? -1e9)) > 500 || was === undefined) times[m[2]] = now; ran.add(m[2]) }
+  const s = read(j), bad = [], ran = new Set(); for (const m of s.matchAll(/^ *(\d+) ms  (.+)$/gm)) { const was = times[m[2]], now = +m[1]; if (was === undefined || Math.abs(now - was) > 500 && (now > was * 3 || now < was / 3)) times[m[2]] = now; ran.add(m[2]) }
   for (const b of s.split(/^(?=.+ \(depth \d+, \w+\) \w+$)/m).slice(1)) {
     const name = b.slice(0, b.indexOf(' (depth ')), body = b.slice(b.indexOf('\n') + 1).split(/^(?:ok )?listed=/m)[0].trim()
     if (/^pass\b/.test(body)) continue
