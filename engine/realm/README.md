@@ -162,65 +162,30 @@ at the same time. Times are mostly waiting for a core; bytes and errors do not s
 | a WebSocket that belongs to nobody | 10 s | hung up on |
 
 Tests: `gate_tests.blood`, `rude_tests.blood`, `visit_tests.blood`, `engine/net/rude_tests.blood`; [swarm](../../tools/swarm/README.md) sends 13 kinds of hostile clients beside honest players over real sockets.
-The sockets have limits of their own: [ws](../ws/README.md#limits). What the encryption protects and what not: [net](../net/README.md).
+How it works inside: [INSIDE.md](INSIDE.md). The sockets have limits of their own: [ws](../ws/README.md#limits). What the encryption protects and what not: [net](../net/README.md).
 
 ## What it does not do
 - **It has not met the internet.** Everything was measured over loopback on one machine, with delay and loss acted out by the players. No finished game with real people has run on it.
 - The encryption follows a published pattern, but nobody outside has reviewed this code.
 - No payment, matchmaking or tools for moderators beyond bans and roles. Nothing sends mail, so a forgotten password needs `realm-data password`.
-- One world is one process, and what it does in `tick` runs on one thread; receiving, snapshots and sealing use all cores. Several processes can share one world, which is experimental: see Zones below.
+- One world is one process, and what it does in `tick` runs on one thread; receiving, snapshots and sealing use all cores. Several processes can share one world, which is experimental: [ZONES.md](ZONES.md).
 - It does not catch up: ticks that a slow world misses are left out and counted.
 - The world is not in charge of cheating in your rules: check every wish in `mail` and `tick`.
 - No IPv6 and no `wss://` in the server; native games speak `ws://` and UDP only. The packets are encrypted anyway.
 - `Visit` lives in the same package as the server, so a client's `package.blood` has to grant what a server needs. The web build does not contain the server's code. On macOS a server links the graphics frameworks.
 - Tried on Linux; on macOS and Windows not measured.
 
-## Zones, a world larger than one process: `zones.blood`, `land.blood`, `journey.blood`
-**Experimental.** Know this before you use it:
+## Zones, a world larger than one process
+The world is divided into rectangles, each run by a process of its own, on one machine or several, and players walk from one into the next. `tools/realm-zones.sh` starts four on this machine.
+How to write one, what does not work across a border, and what was measured: [ZONES.md](ZONES.md).
+
+Know this before you use them:
+- **They are experimental.** Tried with five processes on one machine only.
 - **The link ports must never be reachable from the internet.** Put them on a private network or behind a firewall. A zone also hangs up on every address that is not another zone's in the map, but that comes in addition, not instead.
 - The clocks of all machines must agree to a second or two, or tickets from one zone to the next are refused.
 - `accounts` do not work together with zones yet: a zone refuses to start with them. `login` gets what the client sent as its hello, and decides.
 - `z.send_away` is forgotten when all zones start again. A lasting ban has to stand in a record of your game, and `login` has to refuse it.
 - A ticket back to a zone is good once, for two minutes. If that zone starts again meanwhile, it has forgotten which were used: a copy of one could work once more in that time.
-
-The world is divided into rectangles, each run by a process of its own, on one machine or several; players walk from one into the next. Beside them there may be zones that lie `apart`, such as dungeons, reached by `z.travel`.
-`tools/realm-zones.sh` starts four zones of the example [`zones_demo`](../../games/zones_demo/plain.blood) on this machine and writes the map they share, `zones.map`:
-```
-key realm.key                 # 32 random bytes, readable by its owner only; the same file for every zone, and for nobody else
-desk 1                        # the zone where everybody logs in
-zone 1 west -200 -200   0 200 play=udp://127.0.0.1:24700 link=127.0.0.1:24800
-zone 2 east    0 -200 200 200 play=udp://127.0.0.1:24701 link=127.0.0.1:24801
-```
-`play` is where players connect. `link` is where the other zones do, in numbers; a zone also has to call *from* the address in its `link`, all others are turned away. For pages of `https://` add `web=wss://...`. All zones need the same map; after a change, start them all again.
-
-The server is a `Land`, much like a `World`, and `main` one call; run it with `--map zones.map --zone west --data FOLDER`:
-```blood
-realm.serve_zone(realm.RealmDesc { game: "plain", server: net.ServerDesc { fields: 3 } }, realm.ZonesDesc { sight: 90.0 }, Plain {})
-```
-- `login` and `born` are asked at the desk. `pack` gives everything about a player that must survive, `settle` puts them into the world from that, `unsettle` forgets them. A record may have 256 KB.
-- `stop` puts a player back who cannot go on, because the next zone is down.
-- In `tick`, take `z.inputs_due(s, uid)` inputs for each player: one, or two while somebody catches up what they missed at a border.
-- `z.send_away(uid, seconds)` ends a player's sessions in all zones, and keeps them out for so long, at least four minutes.
-- What neighbours show stands in `s` like your own things. Look at it, do not change it: to hit somebody, `z.send(id, call, data)`, which arrives as a `deed` in the zone that decides about them.
-
-The player's side is a `Journey` in place of a `Visit`: `pump`, `steps`, `drive`, `tell`, `flush`, and `j.tour.sample(id)` for others. It connects to the zones around by itself.
-
-**What a game must not do across a border.** Trade: ask `z.both_here(a, b)` first, and save both with `z.save_both`. Keep a trade or a ride open while one of them leaves: `pack` ends it. Expect a deed to arrive for certain: if the other zone dies just then, it is lost.
-
-**When a zone dies** its players stand still until it runs again, and are then where they were up to two seconds before; the others play on, and the border to it is closed. Nobody is lost or doubled, also when it dies in the middle of a crossing.
-**Copies: stop all zones, then copy all.** A zone that starts on an older copy than the others is not let back in, and the log says which one it is; otherwise people who crossed a border since would be there twice, or not at all.
-
-**Measured** with `tools/test/zones.sh`: five real processes on a shared 20-core ARM machine (Linux, load average 40 to 85 from other work), 96 walkers over loopback, who cross borders all the time and go through doors to a zone apart.
-
-| | |
-|---|---|
-| 40 s of walking | 448 borders crossed. One's own figure never jumped, others moved at most 0.85 m in a tick (0.3 is a step), nobody vanished |
-| between the last tick in one zone and the first in the next | half of them 50 ms, 95 % 57, worst 98; a tick is 50 |
-| 10 minutes in which one zone after the other is killed (`kill -9`) and starts again 2 s later, 194 times | 4,304 borders crossed. At the end all 96 players in exactly one zone, all 9,600 coins there, and of 9,676 stays in a zone no two of one player at the same time |
-| the same, for a player whose zone is killed | at most 10 s without an answer, and put back by up to 6 m, one second of walking (three such runs) |
-| tests without processes | every order, loss and repetition of the words of a crossing, with either side dying at any moment, for few players and few moves |
-
-Not tried: zones on several machines, real delay between them, more than 96 players crossing at a time, a day of running. The encryption and the proofs between zones have had no review from outside.
 
 ## Accounts: `accounts.blood`
 ```blood
