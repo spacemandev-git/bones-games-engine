@@ -59,13 +59,21 @@ const STALE: u64 = 500
 /// `.Asking` until they answered our first chunk, `.Echoing` until they took their cookie back, `.Leaving` while the end is agreed on.
 @derive(Copy, Eq) enum Stage { Asking, Echoing, Up, Leaving, Left, Gone }
 
-/// Something to send, from `at` on.
+/// Something to send, from `at` on. `since`: the first flush that found it, 0 before.
 struct Load { channel: u16, kind: u32, data: Vec<u8>, at: u64, since: u64 }
 struct Queue { all: Vec<Load> = [], head: u64 = 0 }
 fn Queue.is_empty(q: Queue) -> bool { q.head == q.all.len() }
 /// Bytes of the first that did not leave yet, and whether some did.
 fn Queue.left(q: Queue) -> u64 { q.all[q.head].data.len() - q.all[q.head].at }
 fn Queue.begun(q: Queue) -> bool { !q.is_empty() && q.all[q.head].at > 0 }
+/// Whoever was away for a while says things after that, so they age from now on, not from the last flush.
+fn Queue.date(mut q: Queue, t: u64) {
+    let i = q.all.len()
+    while i > q.head && q.all[i - 1].since == 0 {
+        i -= 1
+        q.all[i].since = t
+    }
+}
 /// Lets go of the first.
 fn Queue.drop(mut q: Queue) {
     q.all[q.head].data = []
@@ -157,8 +165,8 @@ fn whole(low: u32, near: u64) -> u64 {
 fn low(n: u64) -> u32 { (n & 0xffffffff).to_u32() }
 
 /// Queues a message.
-fn Sctp.tell(mut s: Sctp, t: u64, channel: u32, data: [u8]) {
-    let l = Load { channel: channel.to_u16(), kind: if data.is_empty() { EMPTY } else { BYTES }, data: if data.is_empty() { [0u8] } else { data.to_vec() }, at: 0, since: t }
+fn Sctp.tell(mut s: Sctp, channel: u32, data: [u8]) {
+    let l = Load { channel: channel.to_u16(), kind: if data.is_empty() { EMPTY } else { BYTES }, data: if data.is_empty() { [0u8] } else { data.to_vec() }, at: 0, since: 0 }
     s.waiting += l.data.len()
     if channel == LOOSE { s.loose.all.push(l) } else { s.firm.all.push(l) }
 }
@@ -644,6 +652,7 @@ fn Sctp.leave(mut s: Sctp, t: u64) {
 /// The packets to send now. `fresh`: all mail was read.
 fn Sctp.flush(mut s: Sctp, t: u64, l: Limits, fresh: bool, mut out: Vec<Vec<u8>>) {
     if fresh { s.unread = 0 }
+    s.loose.date(t)
     if !s.reply.is_empty() { std.mem.take(mut s.reply).drain_with { move r => out.push(r) } }
     if s.stage == .Gone || s.stage == .Left {
         if s.stage == .Left && t >= s.due {

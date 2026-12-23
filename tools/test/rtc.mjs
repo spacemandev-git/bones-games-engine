@@ -1,12 +1,14 @@
-// node tools/test/rtc.mjs [ECHO]: engine/rtc against a real Chromium, over real sockets of this machine (tools/blood build rtc_echo.main -o build/rtc_echo).
+// node tools/test/rtc.mjs [ECHO] [--webkit]: engine/rtc against a real Chromium, over real sockets of this machine (tools/blood build rtc_echo.main -o build/rtc_echo).
 // Both take each role once: thousands of messages come back whole, both ways of ending are noticed, and so is an end that dies.
+// --webkit: messages both ways with the WebKit of macOS instead. It keeps away from loopback, so the echo listens on the network of this machine meanwhile.
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { networkInterfaces } from 'node:os'
 import { launch } from '../browser.mjs'
 
-const exe = process.argv[2] || 'build/rtc_echo', t0 = performance.now(), kids = new Set(); let bad = 0
+const exe = process.argv.slice(2).find(a => !a.startsWith('--')) || 'build/rtc_echo', t0 = performance.now(), kids = new Set(); let bad = 0
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) bad++ }
 const until = async (done, ms) => { for (const t = performance.now(); !done();) { if (performance.now() - t > ms) return false; await new Promise(r => setTimeout(r, 20)) } return true }
 /** Starts an echo; on another port when the first is taken. */
@@ -17,8 +19,26 @@ async function start(...places) {
     if (!p.over) return p; if (i === 20) throw Error(`the echo ended: ${p.said}`)
   }
 }
-const site = createServer((q, r) => { r.setHeader('content-type', q.url === '/page.js' ? 'text/javascript' : 'text/html'); r.end(q.url === '/page.js' ? readFileSync(join(import.meta.dirname, 'rtc-page.js')) : '<!doctype html><title>rtc</title>') }).listen(0, '127.0.0.1')
+let html = '<!doctype html><title>rtc</title>'
+const site = createServer((q, r) => { const js = q.url === '/page.js'; r.setHeader('content-type', js ? 'text/javascript' : 'text/html'); r.end(js ? readFileSync(join(import.meta.dirname, 'rtc-page.js')) : html) }).listen(0, '127.0.0.1')
 await new Promise(r => site.once('listening', r))
+if (process.argv.includes('--webkit')) {
+  const ip = Object.values(networkInterfaces()).flat().find(a => a.family === 'IPv4' && !a.internal)?.address; if (!ip) { console.error('this machine is on no network'); process.exit(2) }
+  const echo = await start(ip)
+  html = `<!doctype html><script type="module">const say = t => webkit.messageHandlers.say.postMessage(t)
+    try {
+      const k = await import('./page.js')
+      for (const offers of [true, false]) {
+        const who = offers ? 'WebKit offers' : 'the game offers', c = await k.connect('ws://127.0.0.1:${echo.port}', offers), f = await k.facts(c.pc)
+        say('ok   ' + who + ': open after ' + c.took.toFixed(0) + ' ms, DTLS ' + f.dtls + ' as ' + f.role)
+        for (const d of [c.loose, c.firm]) { const n = await k.echo(d, 1500, 16); say((!n.bad && n.back > n.sent * (d.ordered ? .999 : .95) ? 'ok   ' : 'FAIL ') + who + ': ' + n.back + ' of ' + n.sent + (d.ordered ? ' reliable' : ' loose') + ' messages came back whole in ' + n.ms + ' ms') }
+        c.pc.close()
+      }
+      say('done')
+    } catch (e) { say('FAIL ' + e.message); say('done') }</script>`
+  let said = ''; const p = spawn('swift', [join(import.meta.dirname, 'rtc-webkit.swift'), `http://127.0.0.1:${site.address().port}/`], { stdio: ['ignore', 'pipe', 'inherit'] })
+  p.stdout.on('data', d => { said += d; process.stdout.write(d) }); await new Promise(r => p.on('close', r)); echo.kill(); process.exit(/^done/m.test(said) && !/^FAIL/m.test(said) ? 0 : 1)
+}
 // Without the flag Chromium leaves out the machine's own loopback, and the test would need a network.
 const browser = await launch(false, ['--allow-loopback-in-peer-connection'])
 /** A page with a connection `c` to `echo`. */
