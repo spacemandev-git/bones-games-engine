@@ -1,0 +1,97 @@
+# Worlds that others change
+
+A finished game can go on growing in the hands of other people. There are two ways in, and they are for different people:
+
+| | A **graft** | An **organ** |
+| --- | --- | --- |
+| For | players: they change a game that somebody has finished | makers of games: they add a finished part to their own |
+| How | one file, dropped on the game's window, also in a browser | a command, and the part is built in |
+| May do | only what the game offers; no files, no network, no clock | everything the game may, at full speed |
+| Trust | not needed: it runs in a closed box and has a limit on work and memory | needed, as for any code that you build with |
+| Example | a wolf made of moonlight, a winter, another way to play | rain that comes by itself, a fishing rod |
+| All about it | [GRAFTS.md](../GRAFTS.md) | [ORGANS.md](../ORGANS.md) |
+
+Both are written in Blood, the language of the game itself.
+
+![Four pictures: a garden in snow, a wolf that attacks the hero, two shining drops to gather, and the menu page Mods with its switches](../grafts.webp)
+
+*One game, `start_top`, with three grafts, and the page of its menu where players switch them.*
+
+**You need** a working checkout: [README, Quick start](../../README.md#quick-start), steps 1 and 2. Run everything from its folder. Players of a finished game need nothing.
+
+## Write a graft
+
+`start_top` is a garden at night with jellies that climb out of wells. It takes grafts.
+```sh
+tools/bones graft new my_first start_top
+tools/bones graft build my_first
+tools/bones graft test my_first
+```
+The last one plays twenty seconds without a window, with somebody fighting, and leaves a picture, `build/grafts/my_first.png`. Look at it: where a jelly fell, an orange imp has climbed out.
+Building took 15 s here the first time, the test one and a half minutes, most of it for the first build of the game.
+
+What it does stands in `grafts/my_first/my_first.blood`. The game calls `on` when something happens, and `garden.World` holds all that a graft may do. Keep the game open while you work: `tools/bones graft play my_first`
+shows it, and each new `graft build` arrives in the open game.
+
+To give it away, pack it. The one file that comes out, some 30 KB, goes onto the window of the game:
+```sh
+tools/bones graft pack my_first build/my_first-1.0.graft
+```
+[Your first graft in ten minutes](../GRAFTS.md#your-first-graft-in-ten-minutes) goes on from here, with a model of your own. Before you write one for another game, read its list of events and wishes, `games/GAME_api/api.blood`:
+**what is not in it, no graft can do.**
+
+## Open your own game to grafts
+
+You decide what others may do. Four steps, all in `games/start_top/grafts.blood` to copy from:
+1. **A list**: a small package `games/my_game_api` with one `enum Event` (what the game tells) and one `service World` (what a graft may ask for). Your comments in it are the manual for others.
+2. **Tell and answer**: each tick, hand out the events, then answer each wish or refuse it with a reason.
+3. **A page in the menu** that lists the grafts and switches them. `kit` draws it.
+4. **A beginning**: a file `new.txt`, which `tools/bones graft new` copies for whoever starts.
+
+Begin with few wishes, and check every number that comes in. You can add events and wishes at any time; taking one away breaks the grafts that use it.
+The code for each step: [Let your own game take grafts](../GRAFTS.md#let-your-own-game-take-grafts).
+
+## Put an organ into your game
+
+```sh
+tools/bones new my_lake --kind third
+tools/bones organ list
+tools/bones organ add weather my_lake
+tools/bones check
+```
+Give the place a rainy sky by adding these two lines to `games/my_lake/assets/village.scene`, then look after a while:
+```
+entity rainy at=0,0,0
+  weather first=rain minutes=0
+```
+```sh
+tools/bones screenshot my_lake --play "wait 25s" --out build/rain.png
+```
+It rains. `tools/bones organ undo` takes an organ out again. One from somebody else comes from its address: `tools/bones organ add github:owner/tide@v0.1.0 my_lake` first shows what it
+brings and asks for, and only does it with `--yes`.
+
+## Write an organ
+
+```sh
+tools/bones organ new glow             # organs/glow: works already, with tests and a demo
+tools/blood test organs/glow
+tools/bones organ demo glow            # games/glow_demo, to play it
+```
+It is a struct with the moments you need (`tick`, `show`, `interface`, …), and it can listen to other organs without knowing the game: [Your first organ, in ten minutes](../ORGANS.md#your-first-organ-in-ten-minutes).
+To publish it, push it to a public repository with a tag; that is all.
+
+## What else is possible
+
+- **Several players with grafts.** Everybody in a round needs the same ones. A room checks that at its door, names the difference, and the host can lend its own after the guest has agreed: [Several players](../GRAFTS.md#several-players).
+- **Grafts from a link**: `index.html?BONES_GRAFTS=https://…/ghost_wolf.graft`, when the other server allows it.
+- **A graft without code**: `grafts/frost_garden` only replaces files of the game and turns summer into winter.
+- **From one to the other**: both are Blood, so a graft that proves itself can become an organ, or part of the game.
+- **A world for many** runs grafts on its server only, for now; players see what they do.
+
+## Limits
+
+- A graft's code is about 25 times slower than the game's own. That is plenty for rules and some hundred things, not for pictures or physics.
+- A graft gets 3 million instructions a tick and 1 MB of memory unless the game says otherwise. Whoever takes more is let go of, and the game goes on without it.
+- Grafts cannot talk to each other or bring sounds as code. There is no catalogue to download from.
+- The box is our own work. It has been tested with thousands of damaged and hostile files, but nobody outside has audited it. What a graft says or shows may still be rude.
+- An organ is somebody else's code in your game. Look at it before you build it. No organ by others is listed yet.
