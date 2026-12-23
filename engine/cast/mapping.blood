@@ -1,0 +1,420 @@
+/// Which joint of a skeleton from elsewhere is which of ours: by a table somebody wrote, by its name, or by where it is.
+namespace cast
+
+/// A joint of the file or a node above one. Parents come first.
+struct Alien { name: str, parent: i32, at: math.Vec3, skinned: bool }
+/// How a joint was recognised.
+@derive(Copy, Eq) enum Known { No, Table, Name, Shape }
+/// Ours for every joint of the file, "" for none.
+struct Mapping {
+    of: Vec<str>
+    how: Vec<Known>
+    /// Ours that the table says are not there.
+    none: Vec<str> = []
+    /// Shapes of a mesh called after ours: ours, theirs.
+    shapes: Vec<(str, str)> = []
+    notes: Vec<str> = []
+}
+/// Without these nobody can walk.
+const NEEDED: [str; 14] = ["hips", "head", "arm_l", "fore_l", "hand_l", "arm_r", "fore_r", "hand_r", "thigh_l", "shin_l", "foot_l", "thigh_r", "shin_r", "foot_r"]
+/// The joints of our people, the left one before the right.
+fn our_joints() -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for q in SLOTS {
+        if q.0 < 8 || q.0 >= J_LIP_DOWN {
+            out.push((q.1.clone(), q.2.clone()))
+            continue
+        }
+        let alone = q.2 == "chest" || q.2 == "hips" || q.2 == "head" || q.2 == "jaw"
+        for n in ["l", "r"] { out.push(("${q.1}_${n}", if alone { q.2.clone() } else { "${q.2}_${n}" })) }
+    }
+    out
+}
+
+/// A name in small words: "mixamorig:LeftForeArm" gives left, fore, arm; "Bip01 L Finger0" gives bip, 01, l, finger, 0.
+fn small_words(name: str) -> Vec<str> {
+    let from: u64 = 0
+    for i in 0..name.len() { if name.byte(i) == ':' || name.byte(i) == '|' { from = i + 1 } }
+    let out: Vec<str> = []
+    let w: Vec<u8> = []
+    // 0 nothing, 1 small letter, 2 capital, 3 digit.
+    let last: u32 = 0
+    for i in from..name.len() {
+        let c = name.byte(i)
+        let sort: u32 = if c >= 'a' && c <= 'z' { 1 } else if c >= 'A' && c <= 'Z' { 2 } else if c >= '0' && c <= '9' { 3 } else { 0 }
+        let small = i + 1 < name.len() && name.byte(i + 1) >= 'a' && name.byte(i + 1) <= 'z'
+        let cut = sort == 0 || (sort == 3) != (last == 3) || (sort == 2 && last == 1) || (sort == 2 && last == 2 && small)
+        if cut && w.len() > 0 {
+            out.push(std.text.from_utf8(w) ?? "")
+            w = []
+        }
+        if sort > 0 { w.push(if sort == 2 { c + 32 } else { c }) }
+        last = sort
+    }
+    if w.len() > 0 { out.push(std.text.from_utf8(w) ?? "") }
+    out
+}
+/// What the words of a name say: the name without sides and numbers, -1 left or 1 right, and its last number.
+struct Said { core: str = "", side: i32 = 0, num: i32 = -1, words: Vec<str> = [] }
+fn said(name: str) -> Said {
+    let s = Said { words: small_words(name) }
+    let before = ""
+    for w in s.words {
+        if w == "l" || w == "left" || w == "lft" { s.side = -1 } else if w == "r" || w == "right" || w == "rgt" { s.side = 1 } else if w.byte(0) >= '0' && w.byte(0) <= '9' {
+            if before != "bip" { s.num = (std.num.parse_f64(w) ?? 0.0).to_f32().to_i32() }
+        } else if !is_one(w, ["def", "j", "jnt", "joint", "bone", "bip", "org", "sk", "skin", "c", "b", "bn", "armature", "character"]) { s.core = "${s.core}${w}" }
+        before = w.clone()
+    }
+    for q in [("left", -1i32), ("right", 1i32)] { if s.side == 0 && s.core.starts_with(q.0) && s.core.len() > q.0.len() {
+        s.side = q.1
+        s.core = s.core[q.0.len()..s.core.len()].clone()
+    } }
+    s
+}
+fn is_one(w: str, all: [str]) -> bool {
+    for a in all { if a == w { return true } }
+    false
+}
+fn has_one(w: str, all: [str]) -> bool {
+    for a in all { if w.contains(a) { return true } }
+    false
+}
+/// Joints that help a limb or are not flesh at all.
+fn is_helper(s: Said) -> bool {
+    for w in s.words { if is_one(w, ["ik", "fk", "mch", "ctrl", "pole", "end", "nub", "tweak", "roll", "socket", "heel"]) { return true } }
+    has_one(s.core, ["twist", "target", "control", "helper", "corrective", "carpal", "bendy", "driver", "headtop"])
+}
+/// Things worn, which are never the limb they are called after.
+fn is_worn(s: Said) -> bool { has_one(s.core, ["pad", "armor", "armour", "guard", "holster", "weapon", "prop", "strap", "plate", "hair", "skirt", "cape", "cloth", "ribbon"]) }
+/// Ours without the side; "?arm", "?leg" and "?shoulder" mean one of two; "" says nothing.
+fn meant(s: Said) -> str {
+    let c = s.core
+    if c.is_empty() || is_helper(s) || is_worn(s) { return "" }
+    if s.side == 0 {
+        if is_one(c, ["hips", "hip", "pelvis"]) { return "hips" }
+        if c.contains("neck") { return "neck" }
+        if c == "head" || (c.ends_with("head") && !c.contains("fore")) { return "head" }
+        if has_one(c, ["jaw", "mandible"]) { return "jaw" }
+        if is_one(c, ["lipup", "upperlip", "lipupper"]) { return "lip_up" }
+        if has_one(c, ["spine", "chest", "torso", "abdomen", "waist", "thorax", "ribcage"]) { return "spine" }
+        return ""
+    }
+    if has_one(c, ["thumb", "index", "middle", "ring", "pinky", "pinkie", "little", "finger"]) { return "" }
+    if c.contains("eyelid") || c == "lid" { return if c.contains("low") || c.contains("bottom") { "" } else { "lid" } }
+    if c.contains("brow") { return "brow" }
+    if is_one(c, ["eye", "eyeball", "eyes"]) { return "eye" }
+    if c.contains("lip") && has_one(c, ["corner"]) || c == "mouthcorner" || c == "lip" || c == "mouth" { return "lip" }
+    if has_one(c, ["clav", "collar"]) { return "clavicle" }
+    if has_one(c, ["forearm", "lowerarm", "loarm", "armlower", "elbow", "ulna"]) { return "fore" }
+    if has_one(c, ["upperarm", "uparm", "shldr", "humerus", "armupper", "bicep"]) { return "arm" }
+    if is_one(c, ["fore"]) { return "fore" }
+    if c.contains("shoulder") { return "?shoulder" }
+    if has_one(c, ["hand", "wrist", "palm"]) { return "hand" }
+    if has_one(c, ["thigh", "upleg", "upperleg", "legupper", "femur"]) || is_one(c, ["hip", "hips"]) { return "thigh" }
+    if has_one(c, ["shin", "calf", "lowerleg", "loleg", "leglower", "knee", "tibia", "crus"]) { return "shin" }
+    if has_one(c, ["foot", "ankle"]) { return "foot" }
+    if has_one(c, ["toe", "ball"]) { return "toe" }
+    if c.ends_with("arm") { return "?arm" }
+    if c.ends_with("leg") { return "?leg" }
+    ""
+}
+
+fn is_above(b: [Alien], up: u64, low: u64) -> bool {
+    let i = b[low].parent
+    while i >= 0 {
+        if i == up.to_i32() { return true }
+        i = b[i.to_u64()].parent
+    }
+    false
+}
+/// The nearest joint above both.
+fn meeting(b: [Alien], x: u64, y: u64) -> i32 {
+    let i = x.to_i32()
+    while i >= 0 && i != y.to_i32() && !is_above(b, i.to_u64(), y) { i = b[i.to_u64()].parent }
+    i
+}
+/// The joints from below `top` down to `low`.
+fn way_down(b: [Alien], top: i32, low: u64) -> Vec<u64> {
+    let up: Vec<u64> = []
+    let i = low.to_i32()
+    while i >= 0 && i != top {
+        up.push(i.to_u64())
+        i = b[i.to_u64()].parent
+    }
+    [up[up.len() - 1 - k] for k in 0..up.len()]
+}
+fn Mapping.find(m: Mapping, ours: str) -> i32 {
+    for i in 0..m.of.len() { if m.of[i] == ours { return i.to_i32() } }
+    -1
+}
+/// Notes that joint `i` is ours, unless one of the two is taken.
+fn Mapping.take(mut m: Mapping, i: u64, ours: str, how: Known) {
+    if !m.of[i].is_empty() || m.find(ours) >= 0 || m.none.contains(ours) { return }
+    m.of[i] = ours.clone()
+    m.how[i] = how
+}
+
+/// Finds ours among the joints of a file. The table goes before the names, the names before the shape.
+fn map_joints(b: [Alien], table: str, shapes: [str]) -> Mapping fails { Bad } {
+    let m = Mapping { of: ["" for _q in b], how: Vec.filled(b.len(), Known.No) }
+    m.read_table(b, table, shapes)?
+    m.by_name(b)
+    m.by_shape(b)
+    m.trunk(b)
+    for s in ["l", "r"] { m.fingers(b, s) }
+    let lost: Vec<str> = []
+    for n in NEEDED { if m.find(n) < 0 { lost.push(n.clone()) } }
+    if lost.len() > 0 { fail Bad { why: "found no joint for ${std.text.join(lost, ", ")}; say which it is in a table, a line `${lost[0]} = NAME` each. The file has ${std.text.join([q.name.clone() for q in b if q.skinned], ", ")}" } }
+    m
+}
+fn Mapping.read_table(mut m: Mapping, b: [Alien], table: str, shapes: [str]) fails { Bad } {
+    let ours: Vec<str> = [q.0.clone() for q in our_joints()]
+    let theirs: Vec<str> = [q.name.clone() for q in b]
+    let n: u32 = 0
+    for raw in table.lines() {
+        n += 1
+        let l = raw[0..raw.find("#") ?? raw.len()].trim().clone()
+        if l.is_empty() { continue }
+        if !l.contains("=") { fail Bad { why: "line ${n} of the table: \"${l}\" should read OURS = THEIRS, such as `arm_l = LeftUpperArm`" } }
+        let at = l.find("=") ?? 0
+        let (a, c) = (l[0..at].trim().clone(), l[at + 1..l.len()].trim().clone())
+        if a.starts_with("shape ") {
+            let shape = a[6..a.len()].trim().clone()
+            let known: Vec<str> = [q.clone() for q in anim.SHAPE_NAMES]
+            if !known.contains(shape) { fail Bad { why: "line ${n} of the table: no shape called \"${shape}\"${hint(shape, known)}" } }
+            if !shapes.to_vec().contains(c) { fail Bad { why: "line ${n} of the table: the file has no shape called \"${c}\"${if shapes.len() > 0 { hint(c, shapes.to_vec()) } else { "; it has none at all" }}" } }
+            m.shapes.push((shape, c))
+            continue
+        }
+        if !ours.contains(a) { fail Bad { why: "line ${n} of the table: we have no joint called \"${a}\"${hint(a, ours)}" } }
+        if m.find(a) >= 0 || m.none.contains(a) { fail Bad { why: "line ${n} of the table: \"${a}\" was given before" } }
+        if c == "none" {
+            m.none.push(a.clone())
+            continue
+        }
+        let i: i32 = -1
+        for k in 0..theirs.len() { if theirs[k] == c && i < 0 { i = k.to_i32() } }
+        if i < 0 { fail Bad { why: "line ${n} of the table: the file has no joint called \"${c}\"${hint(c, theirs)}" } }
+        if !m.of[i.to_u64()].is_empty() { fail Bad { why: "line ${n} of the table: \"${c}\" is \"${m.of[i.to_u64()]}\" already" } }
+        m.take(i.to_u64(), a, .Table)
+    }
+}
+fn Mapping.by_name(mut m: Mapping, b: [Alien]) {
+    let n = b.len()
+    let say: Vec<Said> = [said(q.name) for q in b]
+    let kind: Vec<str> = [meant(s) for s in say]
+    let sure = kind.clone()
+    for i in 0..n {
+        if !sure[i].starts_with("?") { continue }
+        let (over, under) = (false, false)
+        for k in 0..n {
+            if k == i || say[k].side != say[i].side { continue }
+            let same = if sure[i] == "?leg" { sure[k] == "?leg" || sure[k] == "thigh" } else { sure[k] == "?arm" || sure[k] == "arm" }
+            if !same { continue }
+            if is_above(b, k, i) { over = true }
+            if is_above(b, i, k) { under = true }
+        }
+        kind[i] = if sure[i] == "?leg" { if over { "shin" } else { "thigh" } } else if sure[i] == "?shoulder" { if under { "clavicle" } else { "arm" } } else if over { "fore" } else { "arm" }
+    }
+    for flesh in [true, false] { for i in 0..n {
+        if kind[i].is_empty() || kind[i] == "spine" || b[i].skinned != flesh { continue }
+        m.take(i, if say[i].side == 0 { kind[i] } else { "${kind[i]}_${if say[i].side < 0 { "l" } else { "r" }}" }, .Name)
+    } }
+}
+
+/// The two longest pieces of a limb that follow each other: where they begin, meet and end.
+fn limb_of(b: [Alien], way: [u64]) -> i32 {
+    let (best, at) = (0.0f32, -1i32)
+    for i in 0..way.len() {
+        if i + 2 >= way.len() { break }
+        let k = std.f32.min(b[way[i]].at.distance(b[way[i + 1]].at), b[way[i + 1]].at.distance(b[way[i + 2]].at))
+        if k > best {
+            best = k
+            at = i.to_i32()
+        }
+    }
+    at
+}
+/// Finds the limbs by where the joints are, for skeletons whose names say nothing.
+fn Mapping.by_shape(mut m: Mapping, b: [Alien]) {
+    let lost = 0u32
+    for n in NEEDED { if n != "hips" && n != "head" && m.find(n) < 0 { lost += 1 } }
+    if lost == 0 { return }
+    let ends: Vec<u64> = []
+    for i in 0..b.len() {
+        let end = b[i].skinned
+        for q in b { if q.parent == i.to_i32() && q.skinned { end = false } }
+        if end { ends.push(i) }
+    }
+    if ends.len() < 5 { return }
+    let (low, high, lowest) = (std.f32.INFINITY, -std.f32.INFINITY, 0u64)
+    for i in 0..ends.len() {
+        let y = b[ends[i]].at.y
+        if y < low {
+            low = y
+            lowest = i
+        }
+        high = std.f32.max(high, y)
+    }
+    let first = ends[lowest]
+    let tall = high - low
+    // The other foot is the lowest end whose way to this one goes over the hips.
+    let other: i32 = -1
+    for e in ends {
+        let top = meeting(b, first, e)
+        if top < 0 || b[top.to_u64()].at.y - low < tall * 0.3 { continue }
+        if other < 0 || b[e].at.y < b[other.to_u64()].at.y { other = e.to_i32() }
+    }
+    if other < 0 || b[other.to_u64()].at.y > low + tall * 0.25 { return }
+    let hips = meeting(b, first, other.to_u64())
+    let legs = [way_down(b, hips, first), way_down(b, hips, other.to_u64())]
+    let (x, y) = (limb_of(b, legs[0]), limb_of(b, legs[1]))
+    if x < 0 || y < 0 { return }
+    let feet = [legs[0][x.to_u64() + 2], legs[1][y.to_u64() + 2]]
+    let ahead = b[first].at.sub(b[feet[0]].at).add(b[other.to_u64()].at.sub(b[feet[1]].at))
+    ahead = v3(ahead.x, 0.0, ahead.z)
+    if ahead.length() < tall * 0.03 {
+        ahead = v3(0.0, 0.0, 1.0)
+        m.notes.push("nothing shows where the front is: taken for +Z, as glTF asks. If it walks backwards, swap left and right in the table")
+    }
+    let left = math.Vec3.Y.cross(ahead.normalize_or_zero())
+    let mirrored = b[feet[0]].at.sub(b[feet[1]].at).dot(left) < 0.0
+    for k in 0..2u64 {
+        let s = if (k == 0) != mirrored { "l" } else { "r" }
+        let (way, at) = (legs[k].clone(), (if k == 0 { x } else { y }).to_u64())
+        m.take(way[at], "thigh_${s}", .Shape)
+        m.take(way[at + 1], "shin_${s}", .Shape)
+        m.take(way[at + 2], "foot_${s}", .Shape)
+        if at + 3 < way.len() { m.take(way[at + 3], "toe_${s}", .Shape) }
+    }
+    if hips >= 0 { m.take(hips.to_u64(), "hips", .Shape) }
+    // The hands reach furthest to the sides of all that is not a leg.
+    let far = [-1i32, -1]
+    for e in ends {
+        if legs[0].contains(e) || legs[1].contains(e) || meeting(b, e, first) != hips { continue }
+        for s in 0..2u64 {
+            let o: f32 = if s == 0 { 1.0 } else { -1.0 }
+            if far[s] < 0 || b[e].at.dot(left) * o > b[far[s].to_u64()].at.dot(left) * o { far[s] = e.to_i32() }
+        }
+    }
+    if far[0] < 0 || far[1] < 0 || far[0] == far[1] { return }
+    let top = meeting(b, far[0].to_u64(), far[1].to_u64())
+    for s in 0..2u64 {
+        let way = way_down(b, top, far[s].to_u64())
+        let at = limb_of(b, way)
+        if at < 0 { continue }
+        let i = at.to_u64()
+        m.take(way[i], "arm_${LR[s]}", .Shape)
+        m.take(way[i + 1], "fore_${LR[s]}", .Shape)
+        m.take(way[i + 2], "hand_${LR[s]}", .Shape)
+        if i > 0 { m.take(way[i - 1], "clavicle_${LR[s]}", .Shape) }
+    }
+}
+/// Hips, spine, chest, neck and head follow from where the limbs meet, whatever they are called.
+fn Mapping.trunk(mut m: Mapping, b: [Alien]) {
+    let (tl, tr, al, ar) = (m.find("thigh_l"), m.find("thigh_r"), m.find("arm_l"), m.find("arm_r"))
+    if tl < 0 || tr < 0 || al < 0 || ar < 0 { return }
+    let low = meeting(b, tl.to_u64(), tr.to_u64())
+    let hips = m.find("hips")
+    // Hips above everything move the legs; a joint of that name off to the side does not.
+    if low >= 0 && (hips < 0 || (hips != low && !is_above(b, hips.to_u64(), low.to_u64()) && !(m.how[hips.to_u64()] is .Table))) {
+        if hips >= 0 { m.of[hips.to_u64()] = "" }
+        m.of[low.to_u64()] = ""
+        m.take(low.to_u64(), "hips", .Shape)
+    }
+    hips = m.find("hips")
+    let top = meeting(b, al.to_u64(), ar.to_u64())
+    if top < 0 || hips < 0 { return }
+    if m.find("head") < 0 {
+        // The highest end above the shoulders; what holds no skin there is only a mark for the crown.
+        let high: i32 = -1
+        for i in 0..b.len() { if b[i].skinned && is_above(b, top.to_u64(), i) && !is_above(b, al.to_u64(), i) && !is_above(b, ar.to_u64(), i) && m.of[i].is_empty() && !is_helper(said(b[i].name)) {
+            if high < 0 || b[i].at.y > b[high.to_u64()].at.y { high = i.to_i32() }
+        } }
+        if high >= 0 {
+            // The head is where eyes, jaw and hair begin, if there are any.
+            let way = way_down(b, top, high.to_u64())
+            let at = way[way.len() - 1]
+            for i in way {
+                let n = 0u32
+                for q in b { if q.parent == i.to_i32() && q.skinned { n += 1 } }
+                if n > 1 {
+                    at = i
+                    break
+                }
+            }
+            m.take(at, "head", .Shape)
+        }
+    }
+    let head = m.find("head")
+    if head >= 0 && m.find("neck") < 0 { for i in way_down(b, top, head.to_u64()) { if i.to_i32() != head { m.take(i, "neck", .Shape) } } }
+    let way = [i for i in way_down(b, hips, top.to_u64()) if m.of[i].is_empty()]
+    if way.len() == 0 { return }
+    if way.len() > 1 {
+        m.take(way[0], "spine", .Name)
+        m.take(way[way.len() - 1], "chest", .Name)
+        return
+    }
+    let (h, a) = (b[hips.to_u64()].at.y, b[al.to_u64()].at.y)
+    m.take(way[0], if (b[way[0]].at.y - h) > (a - h) * 0.40 { "chest" } else { "spine" }, .Name)
+}
+
+const DIGITS: [str; 5] = ["thumb", "index", "fingers", "ring", "pinky"]
+/// The joints of one of our fingers from the hand out.
+fn digit_names(f: u64, s: str) -> [str; 3] {
+    let n: [str; 3] = [["thumb_base", "thumb", "thumb_tip"], ["index", "index_mid", "index_tip"], ["fingers", "curl", "fingers_tip"], ["ring", "ring_mid", "ring_tip"], ["pinky", "pinky_mid", "pinky_tip"]][f]
+    ["${n[0]}_${s}", "${n[1]}_${s}", "${n[2]}_${s}"]
+}
+fn Mapping.fingers(mut m: Mapping, b: [Alien], s: str) {
+    let hand = m.find("hand_${s}")
+    if hand < 0 { return }
+    let h = hand.to_u64()
+    // Which finger each joint below the hand belongs to: 1 to 5, 0 none.
+    let whose: Vec<u64> = Vec.filled(b.len(), 0u64)
+    let named = false
+    for i in 0..b.len() {
+        if !is_above(b, h, i) { continue }
+        let q = said(b[i].name)
+        if has_one(q.core, ["carpal", "twist"]) || is_worn(q) { continue }
+        let f: u64 = if q.core.contains("thumb") { 1 } else if q.core.contains("index") { 2 } else if q.core.contains("ring") { 4 } else if has_one(q.core, ["pinky", "pinkie", "little"]) { 5 } else if q.core.contains("mid") { 3 } else { 0 }
+        // "Finger0" is the thumb, "Finger12" the second joint after the index finger's first.
+        if f == 0 && q.core.contains("finger") && q.num >= 0 { f = std.num.min((if q.num >= 10 { q.num / 10 } else { q.num }).to_u64(), 4) + 1 }
+        whose[i] = f
+        if f > 0 { named = true }
+    }
+    if !named {
+        // By shape: the thumb begins nearest to the wrist, the others follow in order beside it.
+        let roots: Vec<u64> = []
+        for i in 0..b.len() { if b[i].parent == hand && b[i].skinned && !is_helper(said(b[i].name)) { roots.push(i) } }
+        if roots.len() < 3 || roots.len() > 5 { return }
+        let mid = math.Vec3.ZERO
+        for i in roots { mid = mid.add(b[i].at.sub(b[h].at)) }
+        let along = mid.normalize_or_zero()
+        let thumb = roots[0]
+        for i in roots { if b[i].at.sub(b[h].at).dot(along) < b[thumb].at.sub(b[h].at).dot(along) { thumb = i } }
+        let order = [(b[i].at.distance(b[thumb].at), i) for i in roots]
+        order.sort_by { p, q => if p.0 < q.0 { .Less } else if p.0 > q.0 { .Greater } else { .Equal } }
+        for k in 0..order.len() {
+            whose[order[k].1] = k + 1
+            for i in 0..b.len() { if is_above(b, order[k].1, i) { whose[i] = k + 1 } }
+        }
+    }
+    for f in 0..5u64 {
+        let names = digit_names(f, s)
+        let at: u64 = 0
+        for i in 0..b.len() { if whose[i] == f + 1 && at < 3 && m.of[i].is_empty() {
+            m.take(i, names[at], if named { .Name } else { .Shape })
+            at += 1
+        } }
+    }
+}
+/// The mapping as a table to edit and give back.
+fn Mapping.table(m: Mapping, b: [Alien]) -> str {
+    let out = ""
+    for q in our_joints() {
+        let i = m.find(q.0)
+        if i >= 0 { out = "${out}${q.0} = ${b[i.to_u64()].name}${if m.how[i.to_u64()] is .Shape { "  # by where it is" } else { "" }}\n" } else if m.none.contains(q.0) { out = "${out}${q.0} = none\n" }
+    }
+    for q in m.shapes { out = "${out}shape ${q.0} = ${q.1}\n" }
+    out
+}

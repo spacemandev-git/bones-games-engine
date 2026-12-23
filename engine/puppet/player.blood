@@ -1,0 +1,580 @@
+namespace puppet
+
+/// One movement among those that play at once. Layer 0 is the whole body; later ones lie over it, wholly or on some bones.
+pub struct Layer {
+    /// Number of the clip; -1 nothing, -2 the walk that `Player.go` makes.
+    pub clip: i32 = -1
+    pub t: f32 = 0.0
+    pub speed: f32 = 1.0
+    /// How much it counts now, and what it fades to.
+    pub weight: f32 = 1.0
+    pub goal: f32 = 1.0
+    /// Seconds for the whole way from 0 to 1.
+    pub fade: f32 = 0.15
+    /// Ends by itself and fades out, even if the clip loops.
+    pub once: bool = false
+    /// Stays in its last pose instead of fading out.
+    pub stay: bool = false
+    /// Weight of each bone; empty means all. `Puppet.mask` makes one.
+    pub mask: Vec<f32> = []
+    /// Adds its movement to what lies under it instead of covering it.
+    pub add: bool = false
+    pub done: bool = false
+}
+/// More than these a figure does not say in one tick.
+const MOST_FIRED: u64 = 64
+/// Something a clip said in the last tick: a footstep, the moment of a blow.
+pub struct Fired { pub name: str, pub int: i32 = 0, pub number: f32 = 0.0, pub text: str = "" }
+@derive(Copy) struct Tip { x: f32, y: f32, was_x: f32, was_y: f32 }
+@derive(Copy) struct Look { bone: u64, x: f32, y: f32, mix: f32, most: f32 }
+
+/// One figure that lives: where it stands, what it plays and wears. The `Puppet` it belongs to is handed to every call.
+pub struct Player {
+    /// Place of its root in the world, size, turn; `left` shows it from the other side.
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub scale: f32 = 1.0
+    pub angle: f32 = 0.0
+    pub left: bool = false
+    /// Squeezes and stretches the whole figure around its root: 1.1 is a tenth taller and thinner.
+    pub tall: f32 = 1.0
+    pub tint: ui.Color = ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+    pub glow: f32 = 0.0
+    pub flash: f32 = 0.0
+    pub layer: i32 = 0
+    pub order: f32 = 0.0
+    /// Takes the light at its feet for all of it, instead of the light at each point.
+    pub upright: bool = false
+    /// The wind that swinging bones feel, in units per second.
+    pub wind: f32 = 0.0
+    pub layers: Vec<Layer> = [Layer {}]
+    /// What the clips said during the last tick.
+    pub fired: Vec<Fired> = []
+    /// With `travels`, the way of the root bone in the clip is taken out of the pose and stands in `moved_x`, `moved_y`, in world units of this tick.
+    pub travels: bool = false
+    pub moved_x: f32 = 0.0
+    pub moved_y: f32 = 0.0
+    /// Changes over the rest, for each bone, as the clips left them. Change it between `pose` and `solve` to steer bones by hand.
+    pub change: Vec<Local> = []
+    /// Every bone in the figure, after `solve`.
+    pub bones: Vec<Mat> = []
+    /// The same at rest, for figures with cloth.
+    was: Vec<Mat> = []
+    pub shows: Vec<i32> = []
+    pub tints: Vec<ui.Color> = []
+    /// Skins that are worn, first to last.
+    worn: Vec<u32> = []
+    table: Vec<i32> = []
+    slots: Vec<u16> = []
+    now: Vec<Local> = []
+    mixes: Vec<f32> = []
+    bends: Vec<f32> = []
+    last: Vec<Local> = []
+    before: Vec<Local> = []
+    off: Vec<Local> = []
+    rush: Vec<Local> = []
+    since: f32 = 9.0
+    fade: f32 = 0.0
+    turn: bool = false
+    tips: Vec<Tip> = []
+    fresh: bool = true
+    /// How long the last step was, in ticks.
+    beat: f32 = 0.0
+    was_x: f32 = 0.0
+    was_y: f32 = 0.0
+    looks: Vec<Look> = []
+    goals: Vec<(u64, f32, f32, f32)> = []
+    mark: Vec<u32> = []
+    round: u32 = 0
+    pub walk: Stride = Stride {}
+}
+pub fn Player.new(p: Puppet) -> Player {
+    let n = p.bones.len()
+    let q = Player { change: Vec.filled(n, STILL), bones: p.rest(), shows: [s.show for s in p.slots], tints: [s.tint for s in p.slots], now: [b.rest for b in p.bones], mark: Vec.filled(n, 0u32) }
+    if p.drapes.len() > 0 { q.was = p.rest() }
+    q.mixes = [r.mix for r in p.reaches]
+    q.bends = [r.bend for r in p.reaches]
+    q.dress(p)
+    q
+}
+
+/// Puts on a skin over those that are worn. False when there is none of that name.
+pub fn Player.wear(mut q: Player, p: Puppet, skin: str) -> bool {
+    let .Some(k) = p.skin(skin) else { return false }
+    q.worn = [w for w in q.worn if w != k.to_u32()]
+    q.worn.push(k.to_u32())
+    q.dress(p)
+    true
+}
+/// Takes one off again.
+pub fn Player.take_off(mut q: Player, p: Puppet, skin: str) {
+    let .Some(k) = p.skin(skin) else { return }
+    q.worn = [w for w in q.worn if w != k.to_u32()]
+    q.dress(p)
+}
+/// Takes off everything and puts on these.
+pub fn Player.change_into(mut q: Player, p: Puppet, skins: [str]) -> bool {
+    q.worn = []
+    let all = true
+    for s in skins { match p.skin(s) { .Some(k) => q.worn.push(k.to_u32()), .None => { all = false } } }
+    q.dress(p)
+    all
+}
+pub fn Player.wears(q: Player, p: Puppet, skin: str) -> bool { if p.skin(skin) is .Some(k) { k == 0 || q.worn.contains(k.to_u32()) } else { false } }
+fn Player.dress(mut q: Player, p: Puppet) {
+    let n = if p.ends.len() == 0 { 0 } else { p.ends[p.ends.len() - 1].to_u64() }
+    q.table = Vec.filled(n, -1i32)
+    for k in 0..q.worn.len() + 1 {
+        let s = if k == 0 { 0 } else { q.worn[k - 1].to_u64() }
+        if s >= p.skins.len() { continue }
+        for w in p.skins[s].pieces {
+            let i = p.first(w.slot.to_u64()).to_u64() + w.show.to_u64()
+            if w.slot.to_u64() < p.slots.len() && w.show.to_u64() < p.slots[w.slot.to_u64()].shows.len() && i < n { q.table[i] = if w.piece == NOTHING { -1 } else { w.piece.to_i32() } }
+        }
+    }
+}
+/// The piece that a slot shows now.
+pub fn Player.piece(q: Player, p: Puppet, slot: u64) -> Option<u64> {
+    let k = q.shows[slot]
+    if k < 0 || k.to_u64() >= p.slots[slot].shows.len() { return .None }
+    let i = q.table[p.first(slot).to_u64() + k.to_u64()]
+    if i < 0 { .None } else { .Some(i.to_u64()) }
+}
+
+/// Plays a clip with the whole body, softly changing over in `fade` seconds from whatever it did. Asked for the clip that plays, it goes on.
+/// False when there is no such clip.
+pub fn Player.play(mut q: Player, p: Puppet, clip: str, fade: f32) -> bool {
+    let .Some(k) = p.clip(clip) else { return false }
+    if q.layers[0].clip == k.to_i32() && !q.layers[0].done { return true }
+    q.start(p, k.to_i32(), fade)
+    true
+}
+/// The same, but from its beginning even if it plays already.
+pub fn Player.again(mut q: Player, p: Puppet, clip: str, fade: f32) -> bool {
+    let .Some(k) = p.clip(clip) else { return false }
+    q.start(p, k.to_i32(), fade)
+    true
+}
+fn Player.start(mut q: Player, p: Puppet, k: i32, fade: f32) {
+    let t: f32 = 0.0
+    if k >= 0 {
+        let c = p.clips[k.to_u64()]
+        // From a walk into a run in the same step.
+        if c.way != 0.0 { t = q.phase(p) * c.seconds }
+    }
+    q.layers[0] = Layer { clip: k, t }
+    q.fade = std.f32.max(fade, 0.0)
+    q.turn = true
+}
+/// How far the step of layer 0 is, 0 to 1; 0 when it does not walk.
+pub fn Player.phase(q: Player, p: Puppet) -> f32 {
+    let l = q.layers[0]
+    if l.clip == LIVE { return q.walk.phase }
+    if l.clip < 0 { return 0.0 }
+    let c = p.clips[l.clip.to_u64()]
+    if c.way == 0.0 || !(c.seconds > 0.0) { 0.0 } else { (l.t / c.seconds).fract() }
+}
+/// Plays a clip once over the rest: a blow, a wave, a hit. `on` names the bones that take part with all that hangs on them; empty means the whole body.
+/// The layer frees itself. Gives its number, or none when there is no such clip.
+pub fn Player.act(mut q: Player, p: Puppet, clip: str, on: [str], fade: f32) -> Option<u64> {
+    let .Some(k) = p.clip(clip) else { return .None }
+    let l = Layer { clip: k.to_i32(), weight: if fade > 0.0 { 0.0 } else { 1.0 }, fade: std.f32.max(fade, 0.001), once: true, mask: if on.len() == 0 { [] } else { p.mask(on) } }
+    for i in 1..q.layers.len() { if q.layers[i].clip < 0 { q.layers[i] = move l; return .Some(i) } }
+    if q.layers.len() >= MOST_LAYERS {
+        q.layers[MOST_LAYERS - 1] = move l
+        return .Some(MOST_LAYERS - 1)
+    }
+    q.layers.push(l)
+    .Some(q.layers.len() - 1)
+}
+/// True while a clip of that name plays on any layer.
+pub fn Player.plays(q: Player, p: Puppet, clip: str) -> bool {
+    for l in q.layers { if l.clip >= 0 && !l.done && l.goal > 0.0 && p.clips[l.clip.to_u64()].name == clip { return true } }
+    false
+}
+/// Fades a layer above 0 out.
+pub fn Player.stop(mut q: Player, layer: u64, fade: f32) { if layer > 0 && layer < q.layers.len() { q.layers[layer].goal = 0.0; q.layers[layer].fade = std.f32.max(fade, 0.001); q.layers[layer].once = false; q.layers[layer].stay = false } }
+const MOST_LAYERS: u64 = 8
+/// Plays layer 0 as fast as its feet need for `speed` world units per second, so they do not slide. For clips with a way.
+pub fn Player.keep_pace(mut q: Player, p: Puppet, speed: f32) {
+    let k = q.layers[0].clip
+    if k >= 0 { let v = p.clips[k.to_u64()].speed() * q.scale; if v > 0.0 { q.layers[0].speed = speed.abs() / v } }
+}
+fn named(l: [str], n: str) -> bool { for x in l { if x == n { return true } }; false }
+/// A weight for every bone: 1 for the named ones and all that hangs on them, 0 for the rest. Unknown names count for nothing.
+pub fn Puppet.mask(p: Puppet, from: [str]) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for b in p.bones { out.push(if named(from, b.name) || b.parent >= 0 && out[b.parent.to_u64()] > 0.0 { 1.0 } else { 0.0 }) }
+    out
+}
+/// Turns a bone towards a point of the world until the next `tick`: a head that looks, a bow that aims. `mix` 0 to 1; never further than `most` radians.
+pub fn Player.look_at(mut q: Player, p: Puppet, bone: str, x: f32, y: f32, mix: f32, most: f32) { if p.bone(bone) is .Some(b) { q.looks.push(Look { bone: b, x, y, mix, most }) } }
+/// Puts the goal bone of a `Reach` to a point of the world until the next `tick`: a hand on a lever.
+pub fn Player.reach(mut q: Player, p: Puppet, name: str, x: f32, y: f32, mix: f32) { for r in p.reaches { if r.name == name { q.goals.push((r.to, x, y, mix)); return } } }
+
+/// One step in time: plays, mixes, bends and swings. Set `x`, `y`, `left` before it.
+pub fn Player.tick(mut q: Player, p: Puppet, dt: f32) {
+    q.pose(p, dt)
+    q.solve(p, dt)
+}
+/// The first half of `tick`: from clips to `change`.
+pub fn Player.pose(mut q: Player, p: Puppet, dt: f32) {
+    q.fired.clear()
+    q.moved_x = 0.0
+    q.moved_y = 0.0
+    for i in 0..q.layers.len() { if q.layers[i].clip >= 0 && q.layers[i].clip.to_u64() < p.clips.len() { q.advance(p, i, dt) } }
+    q.slots.clear()
+    for i in 0..p.slots.len() {
+        q.shows[i] = p.slots[i].show
+        q.tints[i] = p.slots[i].tint
+    }
+    for i in 0..p.reaches.len() {
+        q.mixes[i] = p.reaches[i].mix
+        q.bends[i] = p.reaches[i].bend
+    }
+    let n = q.change.len()
+    std.mem.swap(mut q.before, mut q.last)
+    std.mem.swap(mut q.last, mut q.change)
+    if q.change.len() != n { q.change = Vec.filled(n, STILL) } else { for i in 0..n { q.change[i] = STILL } }
+    let l = q.layers[0].clip
+    if l == LIVE {
+        if p.gait is .Some(g) {
+            q.stride(p, g, dt)
+        }
+    } else if l >= 0 && l.to_u64() < p.clips.len() { q.lay(p.clips[l.to_u64()], q.layers[0].t, 1.0, [], false) }
+    if q.travels && l >= 0 && n > 0 {
+        q.change[0].x = 0.0
+        q.change[0].y = 0.0
+    }
+    q.since += dt
+    if q.turn {
+        q.turn = false
+        q.since = 0.0
+        // What is left of the old movement, and how fast it went, dies away over the new one.
+        if q.fade <= 0.0 || q.last.len() != n || q.fresh { q.since = 9.0; q.fade = 0.0 } else {
+            q.off.clear()
+            q.rush.clear()
+            let k = if dt > 0.0 && q.before.len() == n { 1.0 / dt } else { 0.0 }
+            for i in 0..n {
+                let (a, b) = (q.last[i], q.change[i])
+                q.off.push(Local { x: a.x - b.x, y: a.y - b.y, angle: wrap(a.angle - b.angle), lean: a.lean - b.lean, sx: a.sx - b.sx, sy: a.sy - b.sy })
+                q.rush.push(if k > 0.0 { let o = q.before[i]; Local { x: (a.x - o.x) * k, y: (a.y - o.y) * k, angle: wrap(a.angle - o.angle).clamp(-0.3, 0.3) * k, lean: 0.0, sx: 0.0, sy: 0.0 } } else { Local { sx: 0.0, sy: 0.0 } })
+            }
+        }
+    }
+    if q.since < q.fade && q.off.len() == n {
+        let t = q.since / q.fade
+        let r = (1.0 - t) * (1.0 - t) * (1.0 - t)
+        let (k, v) = (r * (1.0 + 3.0 * t), r * t * q.fade * 0.5)
+        for i in 0..n {
+            let (c, o, u) = (q.change[i], q.off[i], q.rush[i])
+            q.change[i] = Local { x: c.x + o.x * k + u.x * v, y: c.y + o.y * k + u.y * v, angle: c.angle + o.angle * k + u.angle * v, lean: c.lean + o.lean * k, sx: c.sx + o.sx * k, sy: c.sy + o.sy * k }
+        }
+    }
+    // Remember the body alone, without what lies over it.
+    q.last.clear()
+    q.last.append_copy(q.change)
+    for i in 1..q.layers.len() {
+        let (k, t, w, add) = (q.layers[i].clip, q.layers[i].t, q.layers[i].weight, q.layers[i].add)
+        if k < 0 || k.to_u64() >= p.clips.len() || w <= 0.0 { continue }
+        let mask: Vec<f32> = []
+        std.mem.swap(mut mask, mut q.layers[i].mask)
+        q.lay(p.clips[k.to_u64()], t, w * w * (3.0 - 2.0 * w), mask, add)
+        std.mem.swap(mut mask, mut q.layers[i].mask)
+    }
+}
+fn Player.advance(mut q: Player, p: Puppet, i: u64, dt: f32) {
+    let k = q.layers[i].clip.to_u64()
+    let c = p.clips[k]
+    let from = q.layers[i].t
+    let step = dt * q.layers[i].speed
+    let to = from + step
+    let ends = q.layers[i].once || !c.loops
+    if c.events.len() > 0 && step > 0.0 && !q.layers[i].done {
+        for e in c.events {
+            if q.fired.len() >= MOST_FIRED { break }
+            // Every time the clip passes the moment of the event; a tick never spans more than a few rounds.
+            let hit = if ends || !(c.seconds > 0.0) { e.t >= from && e.t < to || from == 0.0 && e.t < 0.0 } else { ((to - e.t) / c.seconds).ceil() > ((from - e.t) / c.seconds).ceil() }
+            if hit { q.fired.push(Fired { name: e.name.clone(), int: e.int, number: e.number, text: e.text.clone() }) }
+        }
+    }
+    if i == 0 && q.travels && c.seconds > 0.0 {
+        let (a, b) = (c.root(from), c.root(to))
+        let rounds = if ends { 0.0 } else { (to / c.seconds).floor() - (from / c.seconds).floor() }
+        let (x, y) = ((b.0 - a.0 + rounds * (c.root(c.seconds).0 - c.root(0.0).0)) * q.scale, (b.1 - a.1 + rounds * (c.root(c.seconds).1 - c.root(0.0).1)) * q.scale)
+        q.moved_x = if q.left { -x } else { x }
+        q.moved_y = y
+    }
+    if ends {
+        q.layers[i].t = std.f32.min(to, c.seconds)
+        let out = if q.layers[i].stay { c.seconds } else { c.seconds - q.layers[i].fade }
+        if to >= c.seconds { q.layers[i].done = true }
+        if i > 0 && q.layers[i].once && !q.layers[i].stay && to >= out { q.layers[i].goal = 0.0 }
+    } else { q.layers[i].t = if c.seconds > 0.0 { let r = to - (to / c.seconds).floor() * c.seconds; if r.is_finite() { r } else { 0.0 } } else { 0.0 } }
+    if i > 0 {
+        let by = dt / std.f32.max(q.layers[i].fade, 0.001)
+        let (w, g) = (q.layers[i].weight, q.layers[i].goal)
+        q.layers[i].weight = if w < g { std.f32.min(w + by, g) } else { std.f32.max(w - by, g) }
+        if g <= 0.0 && q.layers[i].weight <= 0.0 { q.layers[i].clip = -1 }
+    }
+}
+fn Clip.root(c: Clip, t: f32) -> (f32, f32) {
+    let u = if c.loops && c.seconds > 0.0 && t > c.seconds { t - (t / c.seconds).floor() * c.seconds } else { t }
+    let (x, y) = (0.0f32, 0.0f32)
+    for k in c.tracks { match k.what { .X(0) => { x = k.at(u, c.seconds) }, .Y(0) => { y = k.at(u, c.seconds) }, _ => {} } }
+    (x, y)
+}
+/// Lays a moment of a clip over the pose.
+fn Player.lay(mut q: Player, c: Clip, t: f32, w: f32, mask: [f32], add: bool) {
+    let n = q.change.len()
+    let whole = w >= 1.0 && mask.len() == 0 && !add
+    if !add && !whole {
+        // What the clip leaves alone goes back to its rest under it.
+        for i in 0..n { let k = if i < mask.len() || mask.len() > 0 { w * (if i < mask.len() { mask[i] } else { 0.0 }) } else { w }; if k > 0.0 { q.change[i] = q.change[i].toward(STILL, k) } }
+    }
+    for r in c.tracks {
+        let v = r.at(t, c.seconds)
+        match r.what {
+            .X(b) => { let i = b.to_u64(); if i < n { q.change[i].x += v * share(mask, i, w) } }
+            .Y(b) => { let i = b.to_u64(); if i < n { q.change[i].y += v * share(mask, i, w) } }
+            .Angle(b) => { let i = b.to_u64(); if i < n { q.change[i].angle += v * share(mask, i, w) } }
+            .Lean(b) => { let i = b.to_u64(); if i < n { q.change[i].lean += v * share(mask, i, w) } }
+            .SizeX(b) => { let i = b.to_u64(); if i < n { q.change[i].sx *= 1.0 + (v - 1.0) * share(mask, i, w) } }
+            .SizeY(b) => { let i = b.to_u64(); if i < n { q.change[i].sy *= 1.0 + (v - 1.0) * share(mask, i, w) } }
+            .Red(s) => { let i = s.to_u64(); if i < q.tints.len() { q.tints[i].r = mix(q.tints[i].r, v, w) } }
+            .Green(s) => { let i = s.to_u64(); if i < q.tints.len() { q.tints[i].g = mix(q.tints[i].g, v, w) } }
+            .Blue(s) => { let i = s.to_u64(); if i < q.tints.len() { q.tints[i].b = mix(q.tints[i].b, v, w) } }
+            .Alpha(s) => { let i = s.to_u64(); if i < q.tints.len() { q.tints[i].a = mix(q.tints[i].a, v, w) } }
+            .ReachMix(s) => { let i = s.to_u64(); if i < q.mixes.len() { q.mixes[i] = mix(q.mixes[i], v, w) } }
+            .ReachBend(s) => { let i = s.to_u64(); if i < q.bends.len() && w > 0.5 { q.bends[i] = v } }
+        }
+    }
+    if w <= 0.5 { return }
+    for s in c.shows {
+        let i = s.slot.to_u64()
+        if i >= q.shows.len() { continue }
+        for k in s.keys { if k.0 <= t + 1.0e-5 { q.shows[i] = k.1 } }
+    }
+    for k in 0..c.order.len() { if c.order[k].t <= t + 1.0e-5 { q.slots.clear(); q.slots.append_copy(c.order[k].slots) } }
+}
+fn share(mask: [f32], i: u64, w: f32) -> f32 { if mask.len() == 0 { w } else if i < mask.len() { mask[i] * w } else { 0.0 } }
+
+/// Where the figure stands: from its own units to the world.
+pub fn Player.place(q: Player) -> Mat {
+    let l = Local { x: q.x, y: q.y, angle: q.angle, sx: (if q.left { -q.scale } else { q.scale }) / std.f32.max(q.tall, 0.05), sy: q.scale * q.tall }
+    l.mat()
+}
+/// The second half of `tick`: from `change` to `bones`: looks, reaches, limits, follows and swings, in the order of the puppet.
+pub fn Player.solve(mut q: Player, p: Puppet, dt: f32) {
+    let n = p.bones.len()
+    if n == 0 || q.change.len() != n { return }
+    for i in 0..n {
+        let b = p.bones[i]
+        q.now[i] = b.rest.with(q.change[i])
+        q.bones[i] = under(if b.parent < 0 { Mat {} } else { q.bones[b.parent.to_u64()] }, q.now[i], b.turns, b.scales)
+    }
+    let home = q.place()
+    if q.looks.len() > 0 || q.goals.len() > 0 {
+        let back = home.back()
+        for k in 0..q.goals.len() {
+            let g = q.goals[k]
+            let at = back.at(g.1, g.2)
+            let b = g.0
+            let up = if p.bones[b].parent < 0 { Mat {} } else { q.bones[p.bones[b].parent.to_u64()] }
+            let l = up.back().at(at.0, at.1)
+            q.now[b].x = mix(q.now[b].x, l.0, g.3)
+            q.now[b].y = mix(q.now[b].y, l.1, g.3)
+            q.refresh(p, b)
+        }
+        for k in 0..q.looks.len() {
+            let g = q.looks[k]
+            let at = back.at(g.x, g.y)
+            let m = q.bones[g.bone]
+            let by = wrap((at.1 - m.y).atan2(at.0 - m.x) - m.angle())
+            q.turn_by(p, g.bone, by.clamp(-g.most, g.most) * g.mix)
+        }
+        q.looks.clear()
+        q.goals.clear()
+    }
+    // How far the world went by, seen from the figure. A jump in space is none.
+    let (dx, dy) = (q.x - q.was_x, q.y - q.was_y)
+    q.was_x = q.x
+    q.was_y = q.y
+    let far = std.f32.hypot(dx, dy) > 60.0 * q.scale.abs() * std.f32.max(dt * 60.0, 1.0)
+    let b = home.back()
+    let gone = if far || q.fresh { (0.0f32, 0.0f32) } else { (b.a * dx + b.c * dy, b.b * dx + b.d * dy) }
+    let at: u64 = 0
+    for s in p.steps {
+        match s {
+            .Reach(i) => { let k = p.reaches[i]; let m = q.mixes[i]; if m > 0.0 { q.bend(p, k, m) } }
+            .Limit(i) => {
+                let l = p.limits[i]
+                let a = wrap(q.now[l.bone].angle - p.bones[l.bone].rest.angle)
+                let c = a.clamp(std.f32.min(l.low, l.high), std.f32.max(l.low, l.high))
+                if c != a { q.now[l.bone].angle += c - a; q.refresh(p, l.bone) }
+            }
+            .Follow(i) => q.follow(p, p.follows[i])
+            .Drape(i) => q.drape(p, p.drapes[i])
+            .Swing(i) => {
+                q.swing(p, p.swings[i], at, gone, dt)
+                at += p.swings[i].bones.len()
+            }
+        }
+    }
+    q.fresh = false
+    if dt > 0.0 { q.beat = std.f32.min(dt * 60.0, 4.0) }
+}
+/// Works out a bone again and all that hangs on it.
+fn Player.refresh(mut q: Player, p: Puppet, from: u64) {
+    q.round = if q.round >= 0xfffffff0 { 1 } else { q.round + 1 }
+    for i in from..p.bones.len() {
+        let b = p.bones[i]
+        if i != from && (b.parent < 0 || q.mark[b.parent.to_u64()] != q.round) { continue }
+        q.mark[i] = q.round
+        q.bones[i] = under(if b.parent < 0 { Mat {} } else { q.bones[b.parent.to_u64()] }, q.now[i], b.turns, b.scales)
+    }
+}
+/// Turns a bone by an angle as seen in the figure.
+fn Player.turn_by(mut q: Player, p: Puppet, bone: u64, by: f32) {
+    let up = p.bones[bone].parent
+    q.now[bone].angle += if up >= 0 && q.bones[up.to_u64()].det() < 0.0 { -by } else { by }
+    q.refresh(p, bone)
+}
+fn Player.bend(mut q: Player, p: Puppet, k: Reach, m: f32) {
+    let g = q.bones[k.to]
+    let a = q.bones[k.first]
+    if k.second < 0 {
+        let by = wrap((g.y - a.y).atan2(g.x - a.x) - a.angle())
+        if std.f32.hypot(g.y - a.y, g.x - a.x) > 1.0e-4 { q.turn_by(p, k.first, by * m) }
+        if k.stretch {
+            let l = std.f32.hypot(a.a, a.b) * p.bones[k.first].len
+            let d = std.f32.hypot(g.y - a.y, g.x - a.x)
+            if l > 1.0e-4 && d > l { q.now[k.first].sx *= mix(1.0, d / l, m); q.refresh(p, k.first) }
+        }
+        return
+    }
+    let s = k.second.to_u64()
+    let b = q.bones[s]
+    let l2 = p.bones[s].len * std.f32.hypot(b.a, b.b)
+    let l1 = std.f32.hypot(b.x - a.x, b.y - a.y)
+    let (gx, gy) = (g.x - a.x, g.y - a.y)
+    let d = std.f32.hypot(gx, gy)
+    if l1 < 1.0e-4 || l2 < 1.0e-4 || d < 1.0e-4 { return }
+    if k.stretch && d > l1 + l2 { q.now[k.first].sx *= mix(1.0, d / (l1 + l2), m); q.refresh(p, k.first) }
+    let r = d.clamp((l1 - l2).abs() + 1.0e-3, l1 + l2 - 1.0e-3)
+    let side = if k.bend < 0.0 { -1.0f32 } else { 1.0 }
+    let in_ = ((l1 * l1 + r * r - l2 * l2) / (2.0 * l1 * r)).clamp(-1.0, 1.0).acos()
+    let want = gy.atan2(gx) - side * in_
+    q.turn_by(p, k.first, wrap(want - (b.y - a.y).atan2(b.x - a.x)) * m)
+    let c = q.bones[s]
+    let out = ((l1 * l1 + l2 * l2 - r * r) / (2.0 * l1 * l2)).clamp(-1.0, 1.0).acos()
+    q.turn_by(p, s, wrap((c.y - a.y).atan2(c.x - a.x) + side * (PI - out) - c.angle()) * m)
+}
+fn Player.follow(mut q: Player, p: Puppet, k: Follow) {
+    let g = q.bones[k.to].mul(k.offset.mat())
+    for b in k.bones {
+        let up = if p.bones[b].parent < 0 { Mat {} } else { q.bones[p.bones[b].parent.to_u64()] }
+        let w = Local.of(q.bones[b])
+        let to = Local.of(g)
+        let m = Local { x: mix(w.x, to.x, k.place), y: mix(w.y, to.y, k.place), angle: w.angle + wrap(to.angle - w.angle) * k.turn, lean: mix(w.lean, to.lean, k.lean), sx: mix(w.sx, to.sx, k.size), sy: mix(w.sy, to.sy, k.size) }
+        q.now[b] = Local.of(up.back().mul(m.mat()))
+        q.refresh(p, b)
+    }
+}
+fn Player.drape(mut q: Player, p: Puppet, d: Drape) {
+    // How far each leg went from its rest, and how far the cloth did.
+    let push: f32 = 0.0
+    for l in d.legs {
+        let by = wrap(q.bones[l].angle() - q.was[l].angle())
+        push = if d.front { std.f32.min(push, by) } else { std.f32.max(push, by) }
+    }
+    let has = wrap(q.bones[d.bone].angle() - q.was[d.bone].angle())
+    let by = push * d.give - has
+    if d.front && by < 0.0 || !d.front && by > 0.0 { q.turn_by(p, d.bone, by) }
+}
+/// Every bone of the chain is a point on a stick that is pulled back to its pose, keeps its speed, falls, and stays where it was when the figure moves on.
+fn Player.swing(mut q: Player, p: Puppet, w: Swing, at: u64, gone: (f32, f32), dt: f32) {
+    while q.tips.len() < at + w.bones.len() { q.tips.push(Tip { x: 0.0, y: 0.0, was_x: 0.0, was_y: 0.0 }) }
+    let h = std.f32.min(dt * 60.0, 4.0)
+    // The same swing whatever the length of a tick, and of the one before: a tip keeps its speed, not its last step.
+    let even = (h - 1.0).abs() < 0.02
+    let stiff = if even { w.stiff } else if h < 1.0 { w.stiff * h * h } else { 1.0 - (1.0 - w.stiff.clamp(0.0, 1.0)).pow(h) }
+    let keep = (if even { w.keep } else { w.keep.clamp(0.0, 1.0).pow(h) }) * (if q.beat > 0.0 && (q.beat - h).abs() > 0.02 * h { (h / q.beat).clamp(0.0, 16.0) } else { 1.0 })
+    let (s, c) = q.angle.sin_cos()
+    let blow = w.wind * q.wind * 0.0004 * (if q.left { -1.0f32 } else { 1.0 })
+    let (gx, gy) = (w.weight * s * (if q.left { -1.0f32 } else { 1.0 }) + blow, w.weight * c)
+    for i in 0..w.bones.len() {
+        let b = w.bones[i]
+        let up = p.bones[b].parent
+        let parent = if up < 0 { Mat {} } else { q.bones[up.to_u64()] }
+        let m = under(parent, q.now[b], p.bones[b].turns, p.bones[b].scales)
+        q.bones[b] = m
+        let len = std.f32.max(p.bones[b].len * std.f32.hypot(m.a, m.b), 0.5)
+        let aim = m.angle()
+        let (as_, ac) = aim.sin_cos()
+        let (tx, ty) = (m.x + ac * len, m.y + as_ * len)
+        let o = q.tips[at + i]
+        if q.fresh || dt <= 0.0 || !o.x.is_finite() || !o.y.is_finite() {
+            q.tips[at + i] = Tip { x: tx, y: ty, was_x: tx, was_y: ty }
+            continue
+        }
+        let (x, y) = (o.x - gone.0 * w.drag, o.y - gone.1 * w.drag)
+        let (wx, wy) = (o.was_x - gone.0 * w.drag, o.was_y - gone.1 * w.drag)
+        let nx = x + (x - wx) * keep + (tx - x) * stiff + gx * len * h * h
+        let ny = y + (y - wy) * keep + (ty - y) * stiff + gy * len * h * h
+        if w.floor && !q.walk.air { ny = std.f32.min(ny, std.f32.max(-0.04 * len * (w.bones.len() - i).to_f32(), m.y - len) + nx * q.walk.slope) }
+        // Further down the chain a joint gives less, or it would fold up.
+        let most = if i == 0 { w.most } else { w.most * 0.45 }
+        let turn = wrap((ny - m.y).atan2(nx - m.x) - aim).clamp(-most, most)
+        let (ts, tc) = (aim + turn).sin_cos()
+        q.tips[at + i] = Tip { x: m.x + tc * len, y: m.y + ts * len, was_x: x, was_y: y }
+        q.now[b].angle += if parent.det() < 0.0 { -turn } else { turn }
+        q.bones[b] = under(parent, q.now[b], p.bones[b].turns, p.bones[b].scales)
+    }
+    if w.bones.len() > 0 { q.refresh(p, w.bones[0]) }
+}
+/// Lets everything that swings rest in its pose. After a jump to another place.
+pub fn Player.calm(mut q: Player) { q.fresh = true }
+
+/// A named place in the world: its middle, and where it points. `muzzle`, `hand`; the name of a bone works as well.
+pub fn Player.point(q: Player, p: Puppet, name: str) -> Option<Mat> {
+    let w = q.place()
+    for k in p.points { if k.name == name { return .Some(w.mul(q.bones[k.bone]).mul(Local { x: k.x, y: k.y, angle: k.angle }.mat())) } }
+    let b = p.bone(name)?
+    .Some(w.mul(q.bones[b]))
+}
+/// Which hit shape a ball of radius `r` at a point of the world touches: the number in `Puppet.hits`. A later shape lies in front.
+pub fn Player.touched(q: Player, p: Puppet, x: f32, y: f32, r: f32) -> Option<u64> {
+    let home = q.place()
+    let k = std.f32.max(home.det().abs().sqrt(), 1.0e-6)
+    let at = home.back().at(x, y)
+    let best: Option<u64> = .None
+    for i in 0..p.hits.len() {
+        let h = p.hits[i]
+        let m = q.bones[h.bone]
+        let c = [m.at(a.0, a.1) for a in h.at]
+        let n = c.len()
+        if n == 0 { continue }
+        let d: f32 = 1.0e9
+        for j in 0..n { if n < 3 && j + 1 == n && n > 1 { continue }; d = std.f32.min(d, segment(at, c[j], c[(j + 1) % n])) }
+        if n > 2 && inside(at, c) { d = 0.0 }
+        if d <= h.r * std.f32.max(m.det().abs().sqrt(), 1.0e-6) + r / k { best = .Some(i) }
+    }
+    best
+}
+fn segment(p: (f32, f32), a: (f32, f32), b: (f32, f32)) -> f32 {
+    let (x, y, u, v) = (p.0 - a.0, p.1 - a.1, b.0 - a.0, b.1 - a.1)
+    let l = u * u + v * v
+    let t = if l > 0.0 { ((x * u + y * v) / l).clamp(0.0, 1.0) } else { 0.0 }
+    std.f32.hypot(x - u * t, y - v * t)
+}
+fn inside(p: (f32, f32), c: [(f32, f32)]) -> bool {
+    let odd = false
+    let j = c.len() - 1
+    for i in 0..c.len() {
+        let (a, b) = (c[i], c[j])
+        if (a.1 > p.1) != (b.1 > p.1) && p.0 < (b.0 - a.0) * (p.1 - a.1) / (b.1 - a.1) + a.0 { odd = !odd }
+        j = i
+    }
+    odd
+}

@@ -10,9 +10,11 @@ import { search } from './docs.mjs'
 import { load, save, shrink, compare, sheet, suspicious } from './png.mjs'
 import { playtest } from './playtest.mjs'
 import { MAKE } from './make.mjs'
+import { CHARACTER } from './character.mjs'
 import { LIBRARY } from './library.mjs'
 import { ORGAN } from './organ.mjs'
 import { GRAFT } from './graft.mjs'
+import { PUPPET } from './puppet.mjs'
 import { preflight } from './preflight.mjs'
 import { isWorld, serverOf, crowd } from './world.mjs'
 import { guide } from './guide.mjs'
@@ -206,7 +208,7 @@ export const OPS = {
       const r = await exec('build/record', words, { signal: ctx.signal, timeout: 86400000 }); return { ok: r.code === 0, text: r.all.trim().split('\n').slice(-40).join('\n') }
     }
   },
-  ...MAKE, ...LIBRARY, ...ORGAN, ...GRAFT,
+  ...MAKE, ...CHARACTER, ...LIBRARY, ...ORGAN, ...GRAFT, ...PUPPET,
   ...preflight({ session, target, complaints, shotFile }),
   guide
 }

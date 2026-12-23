@@ -211,3 +211,15 @@ packages: rhi
 about: what the web build needs
 `bones screenshot GAME --web` builds and films the browser version and fails on any GPU error. Browsers allow 8 storage buffers per stage and 4 bind groups, want
 `(a & b) << c` with its parentheses, and may run only one thread, always so on a first visit: keep loading light.
+
+## puppets
+packages: puppet, sprite
+about: figures of bones for 2D games, from text or DragonBones files
+A few lines of text become a hero, a beast or a bug with painted pictures, a walk, clips and clothes that change.
+```
+bones puppet names                              ready figures: knight fox dragon spider imp wolf
+bones puppet show knight walk attack skins=armour,sword     strips of clips as one picture
+bones puppet check keeper.txt                   what to mend, by line; where every bone lies
+bones puppet sample build                       writes a small DragonBones file; show and check read such files too
+```
+The language, with a whole example: `skills/bones/references/figures.md`. In code: `puppet.figure(TEXT)`, see `engine/puppet/README.md` and the recipe "A 2D figure that walks and changes clothes".

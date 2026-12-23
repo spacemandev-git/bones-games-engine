@@ -1,4 +1,4 @@
-/// The control panel of a humanoid: about sixty plain numbers that describe any pose, solved onto any humanoid rig.
+/// The control panel of a humanoid: about seventy plain numbers that describe any pose, solved onto any humanoid rig.
 /// Generated gaits and text recipes both write `Controls`; `solve` turns them into joint rotations.
 namespace anim
 
@@ -42,6 +42,13 @@ pub const HAND_X: u64 = 11
 pub const HAND_Y: u64 = 12
 pub const HAND_Z: u64 = 13
 pub const ARM_SIZE: u64 = 14
+/// More of the hand, on from `ARM_SIZE`: 1 leaves the index finger straight while GRIP closes the others, 1 spreads the fingers,
+/// 1 stretches the thumb. `Hand` holds the four together.
+pub const POINT: u64 = 14
+pub const SPREAD: u64 = 15
+pub const THUMB: u64 = 16
+const ARM_ALL: u64 = 17
+const MORE_BASE: u64 = 63
 /// Leg channels of the left side start here; add `LEG_SIZE` for the right.
 pub const LEG_BASE: u64 = 41
 /// 1 plants the sole at FOOT_X (outward), FOOT_Y, FOOT_Z (forward) from standing; 0 uses the leg angles.
@@ -60,11 +67,11 @@ pub const KNEE: u64 = 9
 /// Toes pointed, for leg angles.
 pub const FOOT_POINT: u64 = 10
 pub const LEG_SIZE: u64 = 11
-pub const CHANNELS: u64 = 63
+pub const CHANNELS: u64 = 69
 
-@derive(Copy) pub struct Controls { pub c: [f32; 63] = [0.0; 63] }
+@derive(Copy) pub struct Controls { pub c: [f32; 69] = [0.0; 69] }
 /// Channel `ch` of an arm; side 0 is left, 1 is right.
-@inline pub fn arm(side: u64, ch: u64) -> u64 { ARM_BASE + side * ARM_SIZE + ch }
+@inline pub fn arm(side: u64, ch: u64) -> u64 { if ch < ARM_SIZE { ARM_BASE + side * ARM_SIZE + ch } else { MORE_BASE + side * 3 + ch - ARM_SIZE } }
 @inline pub fn leg(side: u64, ch: u64) -> u64 { LEG_BASE + side * LEG_SIZE + ch }
 
 /// Relaxed standing.
@@ -88,12 +95,17 @@ pub fn Controls.stand() -> Controls {
 pub fn Controls.mix(a: Controls, b: Controls, t: f32) -> Controls {
     let r = a
     for i in 0..CHANNELS { r.c[i] = a.c[i] + (b.c[i] - a.c[i]) * t }
+    // A pose that puts no hand anywhere has no place for it to go: it keeps the other's while it lets go.
+    for s in 0..2u64 {
+        let (u, v) = (a.c[arm(s, HAND_IK)] > 0.0, b.c[arm(s, HAND_IK)] > 0.0)
+        if u != v { for i in HAND_X..=HAND_Z { r.c[arm(s, i)] = if u { a.c[arm(s, i)] } else { b.c[arm(s, i)] } } }
+    }
     r
 }
 /// Left and right swapped.
 pub fn Controls.mirror(a: Controls) -> Controls {
     let r = a
-    for i in 0..ARM_SIZE {
+    for i in 0..ARM_ALL {
         r.c[arm(0, i)] = a.c[arm(1, i)]
         r.c[arm(1, i)] = a.c[arm(0, i)]
     }
@@ -111,6 +123,8 @@ pub fn Controls.mirror(a: Controls) -> Controls {
     pub ankle: math.Vec3
     pub heel: math.Vec3
     pub ball: math.Vec3
+    /// How high above the sole the toes are hinged.
+    pub hinge: f32 = 0.0
 }
 /// Side 0 is left, 1 is right.
 pub fn Rig.sole(r: Rig, side: u64) -> Sole {
@@ -118,7 +132,7 @@ pub fn Rig.sole(r: Rig, side: u64) -> Sole {
     let base = r.at(r.rest, r.of(FOOT + o).to_u64()).p
     let toe = if r.of(TOE + o) >= 0 { r.at(r.rest, r.of(TOE + o).to_u64()).p } else { base.add(v3(0.0, -0.06, -0.13).scale(r.hip_height / 0.93)) }
     let reach = std.f32.hypot(toe.x - base.x, toe.z - base.z)
-    Sole { ankle: base, heel: v3(base.x, 0.0, base.z + reach * 0.42), ball: v3(toe.x, 0.0, toe.z) }
+    Sole { ankle: base, heel: v3(base.x, 0.0, base.z + reach * 0.42), ball: v3(toe.x, 0.0, toe.z), hinge: if r.of(TOE + o) >= 0 { std.f32.max(toe.y, 0.0) } else { 0.0 } }
 }
 /// Where the ankle goes, and how the foot is turned, for a sole set by FOOT_* channels.
 fn ankle_for(s: Sole, side: u64, c: Controls, k: f32) -> (math.Vec3, math.Quat, math.Quat) {
@@ -132,9 +146,13 @@ fn ankle_for(s: Sole, side: u64, c: Controls, k: f32) -> (math.Vec3, math.Quat, 
     let flat = v3(s.ankle.x + out * c.c[leg(side, FOOT_X)] * k, (c.c[leg(side, FOOT_Y)] + c.c[BODY_Y]) * k, s.ankle.z - c.c[leg(side, FOOT_Z)] * k)
     let centre = v3(s.ankle.x, 0.0, s.ankle.z)
     let at = flat.add(rot(yaw, pivot.sub(centre))).add(rot(q, s.ankle.sub(pivot)))
-    // While the heel is up the toes stay flat on the ground; in the air they follow the foot.
-    let bend = if roll > 0.0 { std.f32.min(roll, 55.0) * (1.0 - smooth(0.0, 0.05, c.c[leg(side, FOOT_Y)])) } else { 0.0 }
-    (at, q, q.mul(rx(bend)))
+    // While the heel is up the toes stay flat on the ground. In the air they spring back as the foot rises, never so fast that they would touch it.
+    let long = std.f32.hypot(s.ball.x - s.ankle.x, s.ball.z - s.ankle.z)
+    let free = 75.0 * (1.0 - (-std.f32.max(c.c[leg(side, FOOT_Y)] - 0.010, 0.0) * k / long).exp())
+    let bend = if roll > 0.0 { soft_top(soft_plus(roll - free, 6.0) - soft_plus(-free, 6.0), 62.0, 8.0) } else { 0.0 }
+    // The foot turns about the ball, the toes about a hinge above it, which sinks: they tip up as much as keeps their ends on the ground.
+    let tip = if bend > 0.0 { std.f32.atan(s.hinge * (1.0 - deg(roll).cos()) / (0.5 * long)) * 57.29578 * sat(bend / std.f32.max(roll, 1.0)) } else { 0.0 }
+    (at, q, q.mul(rx(bend + tip)))
 }
 
 /// Shoulder-elbow-wrist or hip-knee-ankle: rotations for both bones, as frames whose -Y runs along the bone and whose
@@ -144,7 +162,7 @@ pub fn two_bone(root: math.Vec3, tip: math.Vec3, l1: f32, l2: f32, pole: math.Ve
     let d0 = std.f32.max(to.length(), 1.0e-4)
     let full = l1 + l2
     // Soft limit: the last percent of reach is approached, never hit, so the joint does not snap straight.
-    let (edge, soft) = (full * 0.988, full * 0.011)
+    let (edge, soft) = (full * 0.9955, full * 0.004)
     let d = std.f32.max(if d0 > edge { edge + soft * (1.0 - (-(d0 - edge) / soft).exp()) } else { d0 }, (l1 - l2).abs() + 0.02 * full)
     let u = to.scale(1.0 / d0)
     let side = pole.cross(u.neg()).normalize_or_zero()
@@ -158,6 +176,87 @@ pub fn two_bone(root: math.Vec3, tip: math.Vec3, l1: f32, l2: f32, pole: math.Ve
     (quat_of(x, y1, x.cross(y1)), quat_of(x, y2, x.cross(y2)))
 }
 
+/// The shape of a hand, on a rig with separate fingers. `HANDS` names the usual ones.
+@derive(Copy) pub struct Hand {
+    /// 0 open .. 1 fist, as GRIP.
+    pub close: f32 = 0.3
+    pub point: f32 = 0.0
+    pub spread: f32 = 0.0
+    pub thumb: f32 = 0.0
+}
+pub const HANDS: [(str, Hand); 6] = [("relaxed", Hand { close: 0.3 }), ("fist", Hand { close: 1.0 }), ("point", Hand { close: 0.95, point: 1.0 }), ("spread", Hand { close: 0.0, spread: 1.0, thumb: 1.0 }), ("grasp", Hand { close: 0.72 }), ("thumb_up", Hand { close: 1.0, thumb: 1.0 })]
+/// The hand a word names.
+pub fn hand_named(word: str) -> Option<Hand> {
+    for h in HANDS { if h.0 == word { return .Some(h.1) } }
+    .None
+}
+// Ways the bones of a thumb point, base first: along the hand, away from the little finger, towards the palm. At rest, folded
+// over the fingers of a fist, and stretched out.
+const THUMB_REST: [math.Vec3; 3] = [math.Vec3 { x: 0.68, y: 0.66, z: 0.32 }, math.Vec3 { x: 0.82, y: 0.52, z: 0.24 }, math.Vec3 { x: 0.90, y: 0.42, z: 0.20 }]
+const THUMB_FIST: [math.Vec3; 3] = [math.Vec3 { x: 0.80, y: 0.30, z: 0.52 }, math.Vec3 { x: 0.62, y: -0.28, z: 0.73 }, math.Vec3 { x: 0.22, y: -0.96, z: 0.16 }]
+const THUMB_OUT: [math.Vec3; 3] = [math.Vec3 { x: 0.50, y: 0.85, z: 0.10 }, math.Vec3 { x: 0.42, y: 0.90, z: -0.04 }, math.Vec3 { x: 0.36, y: 0.92, z: -0.12 }]
+fn in_hand(v: math.Vec3, out: f32) -> math.Vec3 { v3(-out * v.z, -v.x, -v.y).normalize_or_zero() }
+/// How a bone of the thumb has turned against the hand.
+fn Hand.thumb_bone(h: Hand, out: f32, k: u64) -> math.Quat {
+    let rest = in_hand(THUMB_REST[k], out)
+    mix_q(mix_q(math.Quat.IDENTITY, math.Quat.from_rotation_arc(rest, in_hand(THUMB_FIST[k], out)), smooth(0.0, 1.0, h.close)), math.Quat.from_rotation_arc(rest, in_hand(THUMB_OUT[k], out)), h.thumb)
+}
+/// How far joint `k` of `HAND_JOINTS` turns against the one before it, on a hand that hangs down with the palm inwards.
+fn Hand.turn(h: Hand, side: u64, k: u64) -> math.Quat {
+    let out: f32 = if side == 0 { -1.0 } else { 1.0 }
+    let part = k % 3
+    if k < 3 {
+        let now = h.thumb_bone(out, k)
+        return if k == 0 { now } else { h.thumb_bone(out, k - 1).conjugate().mul(now) }
+    }
+    let f = (k / 3).to_f32() - 1.0
+    // Half closed, the little finger is ahead of the index finger; open and closed they are level.
+    let c = sat(h.close + 0.42 * (f - 1.0) * h.close * (1.0 - h.close))
+    if f == 0.0 { c = lerp(c, 0.03, h.point) }
+    if part == 0 {
+        // Fingers fan out from the middle one, and lean together in a fist.
+        let q = k / 3 - 1
+        let fan = [2.0f32, 0.0, -2.0, -4.5][q] * (1.0 - c) + [11.0f32, 1.0, -9.0, -21.0][q] * h.spread + [-3.0f32, 0.0, 3.0, 7.0][q] * c
+        return rz(-out * (86.0 * c - 9.0 * h.spread)).mul(rx(fan))
+    }
+    rz(-out * (if part == 1 { 102.0 * c } else { 66.0 * c }))
+}
+/// Shapes one hand of a pose. Rigs with one joint for all fingers bend that.
+pub fn shape_hand(r: Rig, mut pose: [Xf], side: u64, h: Hand) {
+    for k in 0..15u64 {
+        let j = r.digits[side][k]
+        if j >= 0 && (k == 6 || r.digits[side][3] >= 0) { pose[j.to_u64()].q = r.digit(side, k, h) }
+    }
+}
+/// The local turn of one joint of a hand.
+fn Rig.digit(r: Rig, side: u64, k: u64, h: Hand) -> math.Quat {
+    let i = r.digits[side][k].to_u64()
+    let turn = if r.digits[side][3] >= 0 { h.turn(side, k) } else { rz((if side == 0 { 95.0f32 } else { -95.0 }) * h.close) }
+    local_rot(Xf { q: r.stand[r.parent[i].to_u64()] }, turn.mul(r.stand[i]))
+}
+pub fn Controls.hand(c: Controls, side: u64) -> Hand { Hand { close: c.c[arm(side, GRIP)], point: c.c[arm(side, POINT)], spread: c.c[arm(side, SPREAD)], thumb: c.c[arm(side, THUMB)] } }
+pub fn Controls.set_hand(mut c: Controls, side: u64, h: Hand) {
+    c.c[arm(side, GRIP)] = h.close
+    c.c[arm(side, POINT)] = h.point
+    c.c[arm(side, SPREAD)] = h.spread
+    c.c[arm(side, THUMB)] = h.thumb
+}
+
+/// Degrees a hand bends back so that its fingers lie on the ground instead of in it, with the wrist `high` above.
+fn Rig.lean_on(r: Rig, side: u64, q: math.Quat, high: f32) -> f32 {
+    let (hand, tip) = (r.of(HAND + (side * 8).to_u32()), r.digits[side][8])
+    let k = r.hip_height / 0.93
+    let long = if hand >= 0 && tip >= 0 { r.world[hand.to_u64()].p.distance(r.world[tip.to_u64()].p) + 0.03 * k } else { 0.19 * k }
+    let least = (0.015 * k - high) / long
+    if least < -1.0 { return 0.0 }
+    // The fingers' height against the bend is a wave: as far up it as they need.
+    let (x, y) = (rot(q, math.Vec3.X).y * (if side == 0 { -1.0f32 } else { 1.0 }), -rot(q, math.Vec3.Y).y)
+    let much = std.f32.max(std.f32.hypot(x, y), 1.0e-4)
+    let from = std.f32.atan2(x, y)
+    if from < -1.0 { from += std.f32.TAU }
+    // One that lies on its back cannot give that way.
+    ((from - (least / much).clamp(-1.0, 1.0).acos()) * 57.29578).clamp(0.0, 80.0) * smooth(-0.9, -0.5, x)
+}
 const HALF_TURN: math.Quat = math.Quat { x: 0.0, y: 1.0, z: 0.0, w: 0.0 }
 /// Solves controls onto a humanoid rig. `pose` receives local transforms, `world` model-space ones; both hold `rig.len()`.
 pub fn solve(r: Rig, c: Controls, mut pose: [Xf], mut world: [Xf]) {
@@ -175,8 +274,11 @@ pub fn solve(r: Rig, c: Controls, mut pose: [Xf], mut world: [Xf]) {
     let hand: [math.Quat; 2] = [math.Quat.IDENTITY; 2]
     let foot: [math.Quat; 2] = [math.Quat.IDENTITY; 2]
     let toe: [math.Quat; 2] = [math.Quat.IDENTITY; 2]
+    let roll: f32 = if r.twists.len() > 0 { 0.0 } else { 0.5 }
+    for i in 0..r.len() { pose[i] = r.rest[i] }
+    for s in 0..2u64 { shape_hand(r, mut pose, s, c.hand(s)) }
     for i in 0..r.len() {
-        let x = r.rest[i]
+        let x = pose[i]
         let p = r.parent[i]
         let base = if p < 0 { Xf {} } else { world[p.to_u64()] }
         let job = r.job[i]
@@ -195,9 +297,8 @@ pub fn solve(r: Rig, c: Controls, mut pose: [Xf], mut world: [Xf]) {
             } else if role == HEAD {
                 want = head.mul(want)
             } else if role >= FINGERS {
-                let s = (role - FINGERS).to_u64()
-                let out: f32 = if s == 0 { -1.0 } else { 1.0 }
-                want = hand[s].mul(rz(-out * 95.0 * v[arm(s, GRIP)])).mul(want)
+                // `shape_hand` below.
+                want = base.q.mul(x.q)
             } else {
                 let s: u64 = if role >= CLAVICLE + RIGHT { 1 } else { 0 }
                 let part = role - (s * 8).to_u32()
@@ -214,16 +315,19 @@ pub fn solve(r: Rig, c: Controls, mut pose: [Xf], mut world: [Xf]) {
                         let l1 = r.rest[r.of(FORE + (s * 8).to_u32()).to_u64()].p.length() * base.s
                         let l2 = r.rest[r.of(HAND + (s * 8).to_u32()).to_u64()].p.length() * base.s
                         let goal = v3(out * v[arm(s, HAND_X)], v[arm(s, HAND_Y)] + v[BODY_Y], -v[arm(s, HAND_Z)]).scale(k)
-                        // Elbows point down, back and a little out; arm frames face the other way.
-                        let (g, h) = two_bone(base.point(x.p), goal, l1, l2, rot(chest, v3(0.45 * out, -0.75, 0.5)))
+                        // Elbows point down, back and a little out, further out with ARM_OUT; arm frames face the other way.
+                        let wide = smooth(10.0, 60.0, v[arm(s, ARM_OUT)]) * smooth(110.0, 80.0, v[arm(s, ARM_OUT)])
+                        let (g, h) = two_bone(base.point(x.p), goal, l1, l2, rot(chest, mix_v(v3(0.45, -0.75, 0.5), v3(1.0, -0.2, 0.45), wide).mul(v3(out, 1.0, 1.0))))
                         a = mix_q(a, g.mul(HALF_TURN), w)
                         f = mix_q(f, h.mul(HALF_TURN), w)
                     }
                     fore[s] = f
                     hand[s] = f.mul(ry(out * v[arm(s, FORE_ROLL)])).mul(rz(-out * v[arm(s, WRIST)])).mul(rx(v[arm(s, WRIST_SIDE)]))
+                    if w > 0.0 { hand[s] = hand[s].mul(rz(out * w * r.lean_on(s, hand[s], v[arm(s, HAND_Y)] * k))) }
                     want = a.mul(want)
                 } else if part == FORE {
-                    want = fore[s].mul(ry(out * 0.5 * v[arm(s, FORE_ROLL)])).mul(want)
+                    // Without a twist joint the forearm takes half of the hand's turn.
+                    want = fore[s].mul(ry(out * roll * v[arm(s, FORE_ROLL)])).mul(want)
                 } else if part == HAND {
                     want = hand[s].mul(want)
                 } else if part == THIGH {
