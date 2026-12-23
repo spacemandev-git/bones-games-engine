@@ -30,7 +30,7 @@ int32_t bones_hot_run(void) {
   dir = getenv("BONES_HOT"); if (!dir) { fprintf(stderr, "hot: start me with tools/dev.sh GAME\n"); return 2; }
   char t[32]; Image cur, next; text("now", t, sizeof t); int n = atoi(t); if (!load(n, &cur)) return 2;
   const char *lim = getenv("BONES_FRAMES"); long frames = 0, limit = lim ? atol(lim) : 0;
-  uint64_t game = call(&cur, START, 0); fprintf(stderr, "hot: the game has started\n"); if (getenv("BONES_HOT_RESTORE")) { call(&cur, RESTORE, game); fprintf(stderr, cur.dev ? "hot: back where it was\n" : "hot: started over; its state was lost\n"); }
+  uint64_t game = call(&cur, START, 0); if (bones_quit) return 0; fprintf(stderr, "hot: the game has started\n"); if (getenv("BONES_HOT_RESTORE")) { call(&cur, RESTORE, game); fprintf(stderr, cur.dev ? "hot: back where it was\n" : "hot: started over; its state was lost\n"); }
   while (!bones_quit && (!limit || frames < limit)) {
     call(&cur, FRAME, game); frames++;
     if (cur.dev && frames % 120 == 0) call(&cur, KEEP, game); // for tools/dev.sh, should the game trap

@@ -127,7 +127,7 @@ TEXT
 esac
 
 tools/build-web.sh "$g" >&2
-mkdir "$out/web"; for f in game.wasm game.threads.wasm host.js isolate.js; do [ ! -f "build/web/$g/$f" ] || cp "build/web/$g/$f" "$out/web/"; done; cp -R "$out/assets/." "$out/web/"; licences "$out/web/licences"
+mkdir "$out/web"; for f in game.wasm game.threads.wasm host.js isolate.js webgl.js wgsl.wasm; do [ ! -f "build/web/$g/$f" ] || cp "build/web/$g/$f" "$out/web/"; done; cp -R "$out/assets/." "$out/web/"; licences "$out/web/licences"
 # What the page fetches before it starts: name and size, so the bar is right even when the host compresses.
 parts="[\"game.wasm\",$(bytes "$out/web/game.wasm")]"
 [ ! -f "$out/web/game.threads.wasm" ] || parts="$parts,[\"game.threads.wasm\",$(bytes "$out/web/game.threads.wasm")]"
@@ -139,7 +139,7 @@ sed -e "s|@TITLE@|$title|g" -e "s|@PARTS@|$parts|" tools/pack.html > "$out/web/i
   echo "$title"; echo; echo "$system"; row "  program" "$native"
   for f in $(list | tr ' ' '?'); do row "  $f" "$(bytes "$out/assets/"$f)"; done
   row "  $archive" "$(bytes "$out/$archive")"
-  echo; echo "Web"; row "  game.wasm" "$(bytes "$out/web/game.wasm")"; [ ! -f "$out/web/game.threads.wasm" ] || row "  game.threads.wasm, instead" "$(bytes "$out/web/game.threads.wasm")"; row "  game.wasm, gzip" "$(gzip -9c "$out/web/game.wasm" | wc -c)"; row "  host.js and index.html" "$(( $(bytes "$out/web/host.js") + $(bytes "$out/web/index.html") ))"
+  echo; echo "Web"; row "  game.wasm" "$(bytes "$out/web/game.wasm")"; [ ! -f "$out/web/game.threads.wasm" ] || row "  game.threads.wasm, instead" "$(bytes "$out/web/game.threads.wasm")"; row "  game.wasm, gzip" "$(gzip -9c "$out/web/game.wasm" | wc -c)"; row "  for browsers without WebGPU alone, gzip" "$(cat "$out/web/webgl.js" "$out/web/wgsl.wasm" | gzip -9c | wc -c)"; row "  host.js and index.html" "$(( $(bytes "$out/web/host.js") + $(bytes "$out/web/index.html") ))"
   for f in $(list | tr ' ' '?'); do row "  $f" "$(bytes "$out/assets/"$f)"; done
   row "  $file-web.zip" "$(bytes "$out/$file-web.zip")"
   [ ! -f "$out/assets.txt" ] || { echo; echo "Assets, before and after packing"; cat "$out/assets.txt"; }

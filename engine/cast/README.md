@@ -75,7 +75,7 @@ The clay is skinned with surface nets (S. Gibson, 1998) and evened out after G. 
 | ranger | 71,194 / 21,052 / 7,870 | 32 ms |
 | explorer | 58,440 / 15,706 / 5,812 | 24 ms |
 | knight | 84,592 / 24,564 / 9,312 | 30 ms |
-| witch | 75,852 / 21,510 / 7,916 | 29 ms |
+| witch | 75,808 / 21,510 / 7,916 | 29 ms |
 | robot | 20,340 / 7,162 / 3,050 | 7 ms |
 | fox | 66,192 / 18,866 / 7,956 | 28 ms |
 | giant | 65,888 / 16,350 / 7,232 | 28 ms |
@@ -106,7 +106,7 @@ mood happy
 
 Lines lie over each other in the order they are written: jeans before boots go into them, after boots over them. Words set numbers, and a number
 you write yourself wins: `body build=strong legs=1.05`. `seed 12 style=city` fills in a believable person by chance; `cast.random(n, look, style)`
-gives its text. Colours are `#a0522d`, a plain word such as `navy`, or a name of your own from the `colours` line, each with `*0.7` for darker.
+gives its text. With `look real` lips take their colour from the skin unless `colours lips=` names one. Colours are `#a0522d`, a plain word such as `navy`, or a name of your own from the `colours` line, each with `*0.7` for darker.
 `cast.words()` is the whole language as a table, `cast.ready("cut" | "beard" | "garment" | "gear" | "pose")` the ready things, `cast.sockets()` the
 places for gear. A slip is answered with its line, what is allowed and the nearest word: `line 3, "hair bobb": no cut called "bobb"; did you mean "bob"?`
 

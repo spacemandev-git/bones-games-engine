@@ -17,7 +17,7 @@ export function difference(web, native) {
 async function record(w, web, events, ticks, piece, { real = false, draw = 'none' } = {}) {
   const p = start(w.session, w.game, { exe: w.exe, web: web && w.web, size: SIZE, env: w.env, paused: true, idle: 600, lazy: true }), states = [], times = []; w.runs.add(p.r)
   try {
-    const l = await Link.open(p.r, { dead: () => p.code !== undefined, timeout: 90000 })
+    const l = await Link.open(p.r, { dead: () => p.code !== undefined })
     for (const at of [...new Set([0, ...events.map(e => e.t), ...Array.from({ length: Math.ceil(ticks / piece) }, (_, i) => i * piece)])].filter(t => t < ticks).sort((a, b) => a - b).map((t, i, all) => [t, all[i + 1] ?? ticks])) {
       let now = events.filter(e => e.t === at[0]); if (web && real) { for (const e of now) if (e.kind === EV.down || e.kind === EV.up) await l.ask(`key ${e.kind === EV.down ? 'down' : 'up'} ${e.code}`); now = now.filter(e => e.kind !== EV.down && e.kind !== EV.up) }
       const t0 = performance.now(); states.push([at[1], await l.ask(`step ${at[1] - at[0]} ${draw} ${now.map(e => `${e.kind}:${e.code}:${e.x ?? 0}:${e.y ?? 0}`).join(' ')}`)]); if (at[0] > 30) times.push(performance.now() - t0)

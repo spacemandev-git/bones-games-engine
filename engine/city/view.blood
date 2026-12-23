@@ -52,6 +52,8 @@ pub struct View {
     group: rhi.Group
     uni: rhi.Buffer
     beams: rhi.Buffer
+    layout: rhi.Layout
+    site_count: u32
     lamp_grid: Cells
     lamp_count: u32
     road_base: u32
@@ -157,6 +159,8 @@ pub fn View.new(f: gfx.Frame, c: City, d: ViewDesc) -> View needs { rhi.Host } {
         group
         uni
         beams
+        layout: own
+        site_count: c.sites.len().to_u32()
         lamp_grid: grid
         lamp_count: c.lamps.len().to_u32()
         road_base: (c.sites.len() * 5).to_u32()
@@ -608,15 +612,37 @@ pub fn View.cast(v: View, mut c: rhi.Cmd, k: u32) {
     c.pipeline(v.prop_cast)
     v.models(mut c, v.crowd_runs[at + 1])
 }
+/// Models lie in the buffer by detail, then in the order of their numbers: cars, people, trees, the rest.
+fn View.kinds(v: View) -> str {
+    let out = "fn kind_at(k: u32) -> u32 {"
+    for d in 0..DETAILS {
+        let at = (d * MODELS).to_u64()
+        let (car, person, tree, lamp) = (v.shapes[at + CAR.to_u64()].base, v.shapes[at + PERSON.to_u64()].base, v.shapes[at + TREE_A.to_u64()].base, v.shapes[at + LAMP_POST.to_u64()].base)
+        out.push(" if (k >= ${car}u) { if (k < ${person}u) { return BONES_VEHICLE; } if (k < ${tree}u) { return BONES_FIGURE; } if (k < ${lamp}u) { return BONES_PLANT; } }")
+    }
+    "${out} return BONES_THING; }\n"
+}
+fn View.known(v: View, entry: str) -> rhi.Twin {
+    let props = entry == "known_prop" || entry == "known_far"
+    rhi.Twin {
+        still: true
+        wgsl: if props { "${COMMON}${TEXT}${PROP_IO}${PROP_DRAW}${v.kinds()}${PROP_LABEL}" } else { "const FIRST = ${2 * gfx.NUMBERS}u;${COMMON}${STATIC_IO}${STATIC_LABEL}" }
+        desc: rhi.PipelineDesc { vs: rhi.Shader {}, vs_entry: if entry == "known_far" { "known_away" } else if props { "known_near" } else { "vs" }, fs_entry: entry.clone(), layouts: [v.layout], cull: if props || entry == "known_site" { .None } else { .Back }, buffers: if props { prop_buffers() } else { static_buffers() } }
+    }
+}
 /// Inside `Frame.begin_opaque`.
 pub fn View.draw(v: View, mut c: rhi.Cmd) {
     c.group(1, v.group)
     c.pipeline(v.prop_pipe)
+    gfx.numbers(mut c, 2 * gfx.NUMBERS, v.site_count, "building", "building")
+    gfx.twin(mut c, v.prop_pipe) { v.known("known_prop") }
     c.vertices(0, v.models_vb, 0)
     c.indices(v.models_ib)
     v.models(mut c, v.crowd_runs[0])
     for part in 0..3u32 {
-        c.pipeline(if part == 0 { v.site_pipe } else if part == 1 { v.road_pipe } else { v.land_pipe })
+        let pipe = if part == 0 { v.site_pipe } else if part == 1 { v.road_pipe } else { v.land_pipe }
+        c.pipeline(pipe)
+        gfx.twin(mut c, pipe) { v.known(["known_site", "known_road", "known_land"][part.to_u64()]) }
         for i in v.order {
             let t = v.tiles[i.to_u64()]
             if !t.seen { continue }
@@ -625,6 +651,7 @@ pub fn View.draw(v: View, mut c: rhi.Cmd) {
         }
     }
     c.pipeline(v.far_pipe)
+    gfx.twin(mut c, v.far_pipe) { v.known("known_far") }
     c.vertices(0, v.models_vb, 0)
     c.indices(v.models_ib)
     for i in v.order {

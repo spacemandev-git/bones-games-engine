@@ -11,10 +11,11 @@ const system = mac ? ['--enable-features=Vulkan', '--use-angle=metal'] : win ? [
 const nvidia = mac || process.env.VK_DRIVER_FILES ? undefined : ['/etc/vulkan/icd.d/nvidia_icd.json', '/usr/share/vulkan/icd.d/nvidia_icd.json'].find(existsSync)
 /** What a page must be sent with so that its game may use several threads. */
 export const ISOLATED = { 'cross-origin-opener-policy': 'same-origin', 'cross-origin-embedder-policy': 'require-corp' }
-export async function launch() {
+/** With `old` a browser for pages that use WebGL2 instead of WebGPU: through Vulkan, Chromium without a window loses WebGL after half a second. */
+export async function launch(old = false) {
   const exe = process.env.CHROME || (existsSync(cache) ? readdirSync(cache) : []).filter(d => /^chromium-\d+$/.test(d)).sort().reverse().flatMap(d => places.map(p => join(cache, d, p))).find(existsSync) || edge
   if (!exe) { console.error(`no Chromium in ${cache}. Do: npx playwright-core install chromium, or set CHROME to a browser with WebGPU`); process.exit(1) }
-  return chromium.launch({ executablePath: exe, ...(nvidia && { env: { ...process.env, VK_DRIVER_FILES: nvidia } }), args: ['--headless=new', '--enable-unsafe-webgpu', '--enable-gpu', ...system, ...uncapped] })
+  return chromium.launch({ executablePath: exe, ...(nvidia && { env: { ...process.env, VK_DRIVER_FILES: nvidia } }), args: old ? ['--headless=new', '--ignore-gpu-blocklist', '--enable-gpu', ...(mac || win ? [] : ['--use-angle=gl-egl']), ...uncapped] : ['--headless=new', '--enable-unsafe-webgpu', '--enable-gpu', ...system, ...uncapped] })
 }
 /** Takes a picture of the page. Headless Chromium on Linux leaves the WebGPU canvas black, so there the finished frame is read back and laid over it.
  *  False when that frame is one flat colour. */
