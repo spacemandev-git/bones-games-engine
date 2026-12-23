@@ -23,6 +23,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
   Big crowds, much physics and the making of large worlds gain. Light scenes do not, nor do those that wait for the graphics card.
 - `foliage.grow_in` grows a plant in a bark that you made yourself, and `geo.Steps` is an exact, quick table for a rising function from 0..1 to a byte, such as a colour curve.
+- READMEs for [`app`](engine/app/README.md), [`geo`](engine/geo/README.md) and [`par`](engine/par/README.md).
 - `tools/test.sh`: every test side by side; `--changed` runs only those your changes touch.
 - Ten small complete games to start from: `tools/bones new NAME --kind first`, or `third`, `side`, `top`, `boat`, `flight`, `race`, `tiles`, `click`, `coop`. Six of them keep their world in a scene file that the running game follows.
 - [`kit`](engine/kit/README.md): the wiring every game shares, so that a small game fits in 200 lines: window, sky, camera, keys and gamepad, menus, settings, heroes, vehicles, creatures that chase, levels with pickups, goals, gates and people, films, and `kit.Country` for landscapes.

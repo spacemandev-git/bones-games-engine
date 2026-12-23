@@ -1,4 +1,4 @@
-// node tools/test/docs.mjs [new|first|frame|packages|blood]: does the code in the guides compile? Makes each game as a reader would, in games/docs_*,
+// node tools/test/docs.mjs [new|first|frame|packages|base|blood]: does the code in the guides compile? Makes each game as a reader would, in games/docs_*,
 // type checks it and takes it away again. FIRST_GAME.md is followed step by step, checked wherever the page says the game runs.
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -47,5 +47,6 @@ game('frame', (name, dir) => {
   mkdirSync(dir); writeFileSync(join(dir, 'package.blood'), pack); writeFileSync(join(dir, name + '.blood'), code); check('frame.md, the whole small game')
 })
 game('packages', (name, dir) => { loose(name, dir, blocks(read(refs + 'packages.md')).map(b => b.code)); check('packages.md, every function') })
+game('base', (name, dir) => { loose(name, dir, ['app', 'geo', 'par'].flatMap(p => blocks(read(`engine/${p}/README.md`)).map(b => b.code))); check('the READMEs of app, geo and par') })
 game('blood', (name, dir) => { loose(name, dir, blocks(read(refs + 'blood.md')).map(b => b.code)); check('blood.md, the shapes') })
 process.exit(bad ? 1 : 0)
