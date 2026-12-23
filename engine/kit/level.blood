@@ -5,7 +5,7 @@ const NONE: u32 = 0xffffffff
 pub const BAKE: model.Bake = model.Bake { ao_rays: 12, refine: false, texture: 128 }
 
 /// One mesh of a thing. `body` carries it when physics does.
-@derive(Copy) struct Draw { model: u32, at: math.Mat4, tint: math.Vec4 }
+@derive(Copy) struct Draw { model: u32, at: math.Mat4, tint: math.Vec4, prop: u32 = NONE }
 @derive(Copy) struct Lamp { light: gfx.Light, flicker: f32 }
 struct Leaf { door: town.Door, place: math.Mat4, body: u32, open: f32 = 0.0 }
 /// What one entity of the scene became.
@@ -53,7 +53,12 @@ pub struct Goal { pub name: str, pub pos: math.Vec3 }
 /// A file on its way: asked for once, kept when it arrives.
 struct Asset { name: str, ticket: u32, state: u32 = 0, bytes: Vec<u8> = [] }
 /// A model with the shape it has for physics.
-struct Prop { key: str, model: u32, hulls: Vec<geo.Mesh>, box: math.Aabb }
+struct Prop { key: str, model: u32, hulls: Vec<geo.Mesh>, box: math.Aabb, coarse: Vec<Coarse> = [] }
+/// A model with fewer triangles, and how many metres away it takes over.
+@derive(Copy, Eq) struct Coarse { model: u32, from: f32 }
+/// Where a level with `share` of the triangles of a model `size` metres long looks the same: its surface is off by
+/// 0.4 % of the size for each halving, which there is about a pixel at 1080p.
+fn coarse_from(size: f32, share: f32) -> f32 { size * 3.6 / share.clamp(0.02, 1.0) }
 
 /// A scene file brought to life: solid ground, models, buildings, lamps, sounds, effects, cars and people.
 /// It follows its file while the game runs and rebuilds only what an edit changed.
@@ -338,7 +343,19 @@ fn Level.load_prop(mut l: Level, mut k: Kit, b: scene.Block) needs { rhi.Host, r
         lo = lo.min(c.min)
         hi = hi.max(c.max)
     }
-    l.props.push(Prop { key, model: k.batch.add(m), hulls: parts, box: math.Aabb { min: lo, max: hi } })
+    let coarse: Vec<Coarse> = []
+    for i in 1..gltf.levels(bytes) ?? 1 {
+        let q = (gltf.read_any(file, bytes, gltf.Options { level: i }) ?? { break }).model
+        gltf.turn(mut q)
+        let from = coarse_from(hi.sub(lo).length(), triangles(q).to_f32() / std.num.max(triangles(m), 1).to_f32())
+        coarse.push(Coarse { model: k.batch.add(q), from })
+    }
+    l.props.push(Prop { key, model: k.batch.add(m), hulls: parts, box: math.Aabb { min: lo, max: hi }, coarse })
+}
+fn triangles(m: geo.Model) -> u64 {
+    let n: u64 = 0
+    for g in m.meshes { n += g.idx.len() / 3 }
+    n
 }
 fn prop_key(b: scene.Block) -> str { if b.has("with") { "${b.raw("file")} ${b.raw("with")}" } else { b.raw("file").to_owned() } }
 
@@ -423,7 +440,7 @@ fn Level.spawn(mut l: Level, mut k: Kit, b: scene.Built, n: u32, carried: bool) 
             for p in 0..l.props.len() {
                 if l.props[p].key != key { continue }
                 let at = i.world.mul(scene.trs(s.vec(g, "offset"), s.vec(g, "rot"), math.Vec3.ONE))
-                t.draws.push(Draw { model: l.props[p].model, at, tint: math.Vec4.ONE })
+                t.draws.push(Draw { model: l.props[p].model, at, tint: math.Vec4.ONE, prop: p.to_u32() })
                 if ghost { continue }
                 let (pos, rot, size) = split(at)
                 for h in 0..l.props[p].hulls.len() {
@@ -726,7 +743,11 @@ pub fn Level.draw(mut l: Level, mut k: Kit) {
         let carry = math.Mat4.IDENTITY
         if l.things[n].mover >= 0 && l.things[n].mover.to_u64() < l.moved.len() { carry = l.moved[l.things[n].mover.to_u64()] }
         let at = if l.things[n].loose != NONE { l.world.transform(l.things[n].loose).mul(l.things[n].loose_back) } else { carry.mul(home) }
-        for d in l.things[n].draws { k.batch.push_tinted(d.model, at.mul(d.at), d.tint) }
+        for d in l.things[n].draws {
+            let (m, here) = (d.model, at.mul(d.at))
+            if d.prop != NONE { for c in l.props[d.prop.to_u64()].coarse { if axis(here.w_axis).distance(k.view.eye) > c.from * axis(here.x_axis).length() { m = c.model } } }
+            k.batch.push_tinted(m, here, d.tint)
+        }
         for x in l.things[n].lamps {
             let q = x.light
             q.pos = carry.transform_point3(q.pos)
