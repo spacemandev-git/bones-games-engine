@@ -1,5 +1,5 @@
 // node --test --test-force-exit tools/agent/test/mcp.test.mjs: talks the protocol to a real server, and rough handling to a real game.
-import { test, before, after } from 'node:test'
+import { test, before, after, describe } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { connect } from 'node:net'
@@ -21,6 +21,13 @@ class Client {
 }
 let c; before(async () => { c = new Client() }); after(() => { for (const x of all) x.p.kill('SIGTERM') })
 
+/// Processes of the program at `path`.
+const running = async path => (await exec('pgrep', ['-f', path])).out.split('\n').filter(Boolean).length
+const until = async (f, ms) => { for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) if (await f()) return true; return false }
+
+// The first four talk to one server, one after the other; everybody else brings their own.
+describe('mcp', { concurrency: 4 }, () => {
+describe('one server', { concurrency: 1 }, () => {
 test('the handshake', async () => {
   assert.equal((await c.ask('tools/list')).error.code, -32002); const r = await c.init(); assert.equal(r.protocolVersion, '2025-03-26'); assert.ok(r.capabilities.tools); assert.equal(r.serverInfo.name, 'bones'); assert.deepEqual((await c.ask('ping')).result, {})
   const { tools } = (await c.ask('tools/list')).result; for (const n of ['new', 'check', 'test', 'lint', 'run', 'stop', 'screenshot', 'sheet', 'play', 'profile', 'build', 'list', 'docs', 'compare', 'playtest']) assert.ok(tools.some(t => t.name === n), n)
@@ -44,18 +51,15 @@ test('a game is built, filmed, driven and closed over the protocol', async () =>
   const [x, y] = await Promise.all([c.tool('time', { action: 'step', amount: 30 }), c.tool('time', { action: 'step', amount: 30 })]); assert.notEqual(/tick (\d+)/.exec(x.text)[1], /tick (\d+)/.exec(y.text)[1])
   assert.match((await c.tool('stop', {})).text, /stopped/); for (let i = 0; i < 50 && alive(pid); i++) await sleep(100); assert.ok(!alive(pid)); assert.deepEqual(c.bad, [], 'only protocol on stdout')
 })
+})
 test('a cancelled call stops, and a closed server leaves nothing behind', async () => {
   const d = new Client(); await d.init(); const id = d.id + 1; let answered = false; d.ask('tools/call', { name: 'playtest', arguments: { game: 'agent_demo' }, _meta: { progressToken: 'p' } }).then(() => { answered = true }); for (let i = 0; i < 600 && !d.loose.some(m => m.method === 'notifications/progress'); i++) await sleep(50); assert.ok(d.loose.some(m => m.params?.progressToken === 'p'))
   d.raw(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: id } })); assert.deepEqual((await d.ask('ping')).result, {})
-  const r = await d.tool('run', { game: 'agent_demo' }), pid = +/process (\d+)/.exec(r.text)[1]; assert.ok(alive(pid)); assert.equal(answered, false); d.p.stdin.end(); await new Promise(ok => d.p.on('exit', ok)); await sleep(300); assert.ok(!alive(pid)); assert.equal((await exec('pgrep', ['-f', `mcp-${d.p.pid}/bin`])).out, '')
+  const r = await d.tool('run', { game: 'agent_demo' }), pid = +/process (\d+)/.exec(r.text)[1]; assert.ok(alive(pid)); assert.equal(answered, false); d.p.stdin.end(); await new Promise(ok => d.p.on('exit', ok)); assert.ok(await until(() => !alive(pid), 5000)); assert.equal((await exec('pgrep', ['-f', `mcp-${d.p.pid}/bin`])).out, '')
 })
 test('several assistants build and run the same game at once', async () => {
   const l = [new Client(), new Client(), new Client()]; await Promise.all(l.map(x => x.init())); const r = await Promise.all(l.map((x, i) => x.tool('screenshot', { game: 'agent_demo', size: '320x180', play: `hold W ${i * 300 + 300}ms` }))); r.forEach(x => assert.ok(!x.isError, x.text)); assert.equal(new Set(r.map(x => /player \S+ \S+ \S+/.exec(x.text)[0])).size, 3); for (const x of l) x.p.stdin.end()
 })
-
-/// Processes of the program at `path`.
-const running = async path => (await exec('pgrep', ['-f', path])).out.split('\n').filter(Boolean).length
-const until = async (f, ms) => { for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) if (await f()) return true; return false }
 test('an interrupted command takes its game with it', async () => {
   const s = 'test-int', exe = join(new Session(s).dir, 'bin/starter'); await build({ session: new Session(s) }, 'starter', false)
   const p = spawn(join(ROOT, 'tools/bones'), ['screenshot', 'starter', '--frame', '20000'], { env: { ...process.env, BONES_SESSION: s }, stdio: 'ignore' }), gone = new Promise(ok => p.on('exit', ok))
@@ -72,7 +76,6 @@ test('a web game serves its callers in turn', async () => {
     assert.equal((await long).tick, 3000); assert.equal((await a.ask('state')).tick, 3000); a.close(); assert.equal((await b).tick, undefined)
   } finally { discard(p.r) }
 })
-
 test('the socket of a game lets only the token in', async () => {
   const ctx = { session: new Session('test') }, exe = await build(ctx, 'agent_demo', false), p = start(ctx.session, 'agent_demo', { exe, size: '64x64', paused: true })
   try {
@@ -87,4 +90,5 @@ test('the socket of a game lets only the token in', async () => {
 test('the token never reaches a log or a command line', async () => {
   const ctx = { session: new Session('test') }, exe = await build(ctx, 'agent_demo', false), p = start(ctx.session, 'agent_demo', { exe, size: '64x64', paused: true })
   try { const l = await Link.open(p.r); await l.ask('step 5 all'); l.close(); assert.ok(!(await exec('ps', ['-o', 'command=', '-p', String(p.r.pid)])).out.includes(p.r.token)); assert.ok(!readFileSync(p.r.log, 'utf8').includes(p.r.token)); assert.ok(!readdirSync(ctx.session.dir).includes(p.r.token)) } finally { forget(p.r) }
+})
 })
