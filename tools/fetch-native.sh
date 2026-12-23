@@ -14,7 +14,7 @@ esac
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 curl -fsSL "https://github.com/gfx-rs/wgpu-native/releases/download/$ver/$a" -o "$tmp/$a"
 echo "$h  $tmp/$a" | sum
-mkdir -p "wgpu/$d" && unzip -qo "$tmp/$a" -d "wgpu/$d" && rm -f "wgpu/$d"/lib/*.dylib "wgpu/$d"/lib/*.so
+mkdir -p "wgpu/$d" && unzip -qo "$tmp/$a" -d "wgpu/$d" && rm -f "wgpu/$d"/lib/*.dylib "wgpu/$d"/lib/*.so "wgpu/$d/include/webgpu/wgpu_rays.h"
 echo "wgpu-native $ver ready in third_party/wgpu/$d"
 v=3.4.14
 curl -fsSL "https://github.com/libsdl-org/SDL/releases/download/release-$v/SDL3-$v.tar.gz" -o "$tmp/sdl.tgz"
