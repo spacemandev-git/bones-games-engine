@@ -41,7 +41,9 @@ node tools/web-shot.mjs starter build/web.png  # a picture from Chromium; must r
 python3 -m http.server -d build/web/starter    # then open http://localhost:8000 in a browser with WebGPU
 ```
 
-To begin your own:
+Put the `export PATH` line in your shell's profile, or every new terminal has to repeat it.
+
+To begin your own, follow [Your first game](docs/FIRST_GAME.md): a goal, a hunter, a score, sound and an ending in five steps. Or start straight away:
 
 ```sh
 tools/bones new my_game      # makes games/my_game

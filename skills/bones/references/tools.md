@@ -50,7 +50,7 @@ goals 3/3: beacon 1 at 3.4 s, beacon 2 at 6.9 s, beacon 3 at 9.3 s; controls 5/5
 
 This is real output. All goals were reached and all keys work; the spike was measured while other programs filled the machine, and the report says so. Measure again when
 it is quiet before changing code. Replay a finding with the printed line before and after your fix. The tester walks and jumps on the ground plane: for menus, puzzles, flying or
-combat, give it the way with `--play`, or offer a number that shrinks towards the goal, `agent.probe("key distance", d)`.
+combat, give it the way with `--play`, take the danger away with a setting of your own (`--env CALM=1`), or offer a number that shrinks towards the goal, `agent.probe("key distance", d)`.
 
 ## When something fails
 
@@ -60,6 +60,7 @@ combat, give it the way with `--play`, or offer a number that shrinks towards th
 | the picture is black, or `gpuErrors` is not 0 | read the first GPU message in the output; later ones follow from it |
 | shadows are pure black in `tools/bones screenshot`, but not with `--web` | with `sky`, the first frame drawn has no light from the sky yet, and `screenshot` films that one. Use `tools/shot.sh NAME build/a.png 60`, which draws every frame, or the pictures after the first in a `sheet` |
 | `wasm-ld` is missing | install LLVM's `lld` (macOS: `brew install lld`) |
+| a menu or an end screen is half transparent in `tools/bones screenshot` | it fades in over drawn frames, and tools skip most of them. Use `tools/shot.sh NAME build/a.png 800` |
 | the browser picture finds no Chromium | `npx playwright-core install chromium` |
 | `check` reports a package you did not touch | one broken package stops the whole workspace: fix or remove it first |
 

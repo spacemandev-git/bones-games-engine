@@ -37,9 +37,11 @@ tools/bones screenshot my_game --web                 # the browser build must lo
 tools/bones profile my_game
 ```
 
+Your first Bones game? The checkout's `docs/FIRST_GAME.md` builds a complete one in five steps, and `games/first_game` is the result: rules with tests, sky, effects, sound, HUD, a win and a loss, without threads.
+
 Work in this order, and keep the game running at every step:
 1. **One sentence**: who is the player, what do they want, what is in the way, how do they win. Unclear? Ask the user one question, not five.
-2. **Rules with boxes.** `tick` at 60 Hz, goals, markers and controls told to the agent link. Playtest until every goal is reached.
+2. **Rules with boxes.** `tick` at 60 Hz, goals, markers and controls told to the agent link. Rules in their own file, without window or graphics, can be tested in a second: `tools/bones test my_game`. Playtest until every goal is reached.
 3. **The look.** Light and sky first, then ground, then models, then effects. One change, one picture.
 4. **Feel.** Camera, sound, particles, menus.
 5. **Both builds, a profile, a playtest.** Then show the user pictures and say what you did not check.
@@ -59,6 +61,7 @@ games/NAME/assets/          files it loads, if any
 - **Rules in `tick`, pictures in `frame`.** `tick` runs exactly 60 times a second and decides everything. `frame` draws the result and decides nothing.
 - **Deterministic**: no clocks, no unseeded randomness, no `Map` iteration order in rules. The same input then gives the same game natively, in a browser, in replays and over the network.
 - **Observable**: `agent.player`, `goal`, `marker`, `control`, `entity`, `probe` for everything worth checking. Without goals the playtester can only look for crashes.
+- **Fair to the playtester**: after a win or a loss a key that you declared with `control` must start again, or it reports a soft lock. It walks straight to its goals and cannot flee or fight: offer a setting that takes the danger away, `app.env("CALM") is .Some(_)`, and run `tools/bones playtest NAME --env CALM=1`.
 - **Order of a frame**: tick → report → sky → `Frame.begin` → uploads → compute → shadows → opaque → late → `finish` → UI → submit.
 
 [references/frame.md](references/frame.md) has the exact order, how packages pass data to each other, and a whole small game with physics, sky, a model, effects, sound and a HUD. Start from that

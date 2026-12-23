@@ -65,6 +65,7 @@ A game that uses a threaded package changes three things; [frame.md](frame.md#a-
 | --- | --- |
 | `unbound_name: geo.capsule is not bound; did you mean …` | the name is elsewhere: take the suggestion or ask `tools/bones docs` |
 | `convention_mismatch … takes argument by move` | `move x`, `x.clone()`, or make a small struct `@derive(Copy)` |
+| `mut parameter g is left moved-out`, `use_after_move` | `let r = g.rules` moves a struct that is not `Copy` out of `g`. To read it, write `g.rules.x` or pass it: `show(g.rules)` lends it |
 | `missing_struct_field` | the struct has a field without a default; look for a `Type.new()` |
 | `hands 'vgeo' the capability 'Scheduler' it may not reach` | `caps` on the `Dep` line do not match the table in [packages.md](packages.md) |
 | a `needs` service is not provided | add it to `needs` of the callers, up to `main` and the exports |
