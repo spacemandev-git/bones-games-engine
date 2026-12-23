@@ -1,0 +1,232 @@
+namespace mixer
+
+// Music that answers the game at once and still in time: short figures over the running song, and changes of song.
+
+/// The moments of a song at which something new may begin.
+@derive(Copy, Eq) pub enum When { Now, Beat, Bar, Section }
+/// One note of a stinger. `tone` counts up the chord of the moment: 0 root, 1 third, 2 fifth, 3 the root above, and so on;
+/// -1 is the fifth below. For drums it is 0 kick, 1 snare, 2 open hat or cymbal, 3 tom. `bend` moves it by semitones.
+@derive(Copy) pub struct StingNote { pub at: f32, pub len: f32, pub tone: i32, pub vel: f32 = 0.85, pub part: Part = Part.Lead, pub bend: i32 = 0 }
+/// A short figure for the song's own instruments. It is written in steps of whatever chord sounds, so it fits every song.
+pub struct Stinger { pub name: str = "stinger", pub notes: Vec<StingNote>, pub duck_db: f32 = 9.0 }
+pub const STINGERS: [str; 7] = ["win", "lose", "found", "danger", "secret", "levelup", "hit"]
+fn note_of(at: f32, len: f32, tone: i32, vel: f32, part: Part) -> StingNote { StingNote { at, len, tone, vel, part } }
+/// A stinger from `STINGERS`.
+pub fn Stinger.preset(name: str) -> Option<Stinger> {
+    let n: Vec<StingNote> = []
+    let chord: f32 = -1.0
+    match name {
+        "win" => {
+            for k in 0..3u64 {
+                n.push(note_of(k.to_f32() / 3.0, 0.28, 2, 0.88, .Lead))
+                n.push(note_of(k.to_f32() / 3.0, 0.28, 1, 0.7, .Arp))
+                n.push(note_of(k.to_f32() / 3.0, 0.2, 1, 0.55, .Drums))
+            }
+            n.push(note_of(1.0, 2.4, 3, 1.0, .Lead))
+            n.push(note_of(1.0, 2.0, 4, 0.8, .Arp))
+            chord = 1.0
+        }
+        "lose" => {
+            for (k, tone) in [(0u64, 3i32), (1, 2), (2, 1)] { n.push(note_of(k.to_f32() * 0.75, 0.7, tone, 0.86 - 0.06 * k.to_f32(), .Lead)) }
+            n.push(StingNote { bend: -1, ..note_of(2.25, 0.7, 1, 0.7, .Lead) })
+            n.push(note_of(3.0, 2.0, 0, 0.8, .Lead))
+            n.push(note_of(3.0, 2.0, 0, 0.9, .Bass))
+            n.push(note_of(3.0, 0.5, 3, 0.7, .Drums))
+        }
+        "found" => {
+            for k in 0..6u64 { n.push(note_of(k.to_f32() / 6.0, 0.4, k.to_i32() + 1, 0.62 + 0.05 * k.to_f32(), .Arp)) }
+            n.push(note_of(1.0, 1.5, 7, 0.9, .Arp))
+            n.push(note_of(1.0, 1.5, 4, 0.75, .Lead))
+        }
+        "danger" => {
+            for k in 0..5u64 {
+                let at = [0.0f32, 0.5, 1.0, 1.25, 1.5][k]
+                n.push(note_of(at, 0.24, 0, 0.8 + 0.04 * k.to_f32(), .Bass))
+                n.push(note_of(at, 0.3, 3, 0.7 + 0.05 * k.to_f32(), .Drums))
+            }
+            // The half step above the root is the one note that belongs to no chord.
+            n.push(StingNote { bend: 1, ..note_of(0.0, 2.0, 0, 0.9, .Counter) })
+            n.push(note_of(0.0, 2.0, 0, 0.9, .Counter))
+            n.push(note_of(1.75, 1.2, 0, 1.0, .Bass))
+            n.push(note_of(1.75, 0.5, 0, 0.95, .Drums))
+        }
+        "secret" => for k in 0..7u64 { n.push(note_of(k.to_f32() * 0.25, if k == 6 { 1.6 } else { 0.3 }, [5i32, 3, 4, 2, 4, 6, 7][k], 0.72 + 0.03 * k.to_f32(), .Arp)) }
+        "levelup" => {
+            for k in 0..6u64 { n.push(note_of(k.to_f32() * 0.25, 0.22, [0i32, 1, 2, 1, 2, 3][k], 0.78, .Lead)) }
+            n.push(note_of(1.5, 1.8, 4, 0.95, .Lead))
+            chord = 1.5
+        }
+        "hit" => chord = 0.0
+        _ => return .None
+    }
+    if chord >= 0.0 {
+        for t in 0..3i32 { n.push(note_of(chord, 2.2, t, 0.9, .Pad)) }
+        n.push(note_of(chord, 1.8, 0, 0.95, .Bass))
+        n.push(note_of(chord, 0.5, 0, 0.95, .Drums))
+        n.push(note_of(chord, 0.5, 2, 0.9, .Drums))
+    }
+    n.sort_by { a, b => if a.at < b.at { Ordering.Less } else if a.at > b.at { Ordering.Greater } else { Ordering.Equal } }
+    .Some(Stinger { name: name.clone(), notes: n })
+}
+/// How long it lasts, in beats.
+pub fn Stinger.beats(s: Stinger) -> f32 {
+    let e: f32 = 0.0
+    for n in s.notes { e = std.f32.max(e, n.at + n.len) }
+    e
+}
+/// A stinger on its way: `pos` is the sample it has reached, negative until it begins.
+struct Cue { notes: Vec<StingNote>, pos: i64, next: u64 = 0, low: f32, beats: f32 }
+
+/// The chord that sounds `ahead` samples of the score from now.
+fn Player.chord(p: Player, ahead: u64) -> Harmony {
+    let d = if p.at + ahead + 1 >= p.length() { p.song.sections[plan(p.intensity, p.turn)].chords[0] } else {
+        let c = p.song.sections[p.section].chords
+        c[std.num.min(((p.at + ahead + 1).to_f64() / (p.song.bar.to_f64() * p.beat())).to_u64(), c.len() - 1)]
+    }
+    p.song.harmony(d)
+}
+/// Starts the notes of stingers that fall into the next `n` samples.
+fn Player.cue(mut p: Player, n: u64, beat: f64) {
+    if p.cues.is_empty() { return }
+    let cues = std.mem.take(mut p.cues)
+    let own = beat / p.rate
+    for c in mut cues {
+        while c.next < c.notes.len() {
+            let q = c.notes[c.next]
+            let wait = (q.at.to_f64() * own).to_i64() - c.pos
+            if wait >= n.to_i64() { break }
+            c.next += 1
+            let late = std.num.max(wait, 0i64).to_u64()
+            let h = p.chord((late.to_f64() * p.rate).to_u64())
+            p.start(h.tone(q), late, own, true)
+        }
+        c.pos += n.to_i64()
+    }
+    for c in cues { if c.pos.to_f64() < c.beats.to_f64() * own { p.cues.push(Cue { notes: c.notes.clone(), pos: c.pos, next: c.next, low: c.low, beats: c.beats }) } }
+}
+/// How low the song should be for the stingers sounding now.
+fn Player.ducking(p: Player) -> f32 {
+    let g: f32 = 1.0
+    for c in p.cues { if c.pos > -1200 { g = std.f32.min(g, c.low) } }
+    g
+}
+/// The note a stinger asks for, in this harmony.
+fn Harmony.tone(h: Harmony, q: StingNote) -> Note {
+    if q.part == .Drums || q.part == .Perc {
+        let inst = match q.tone { 0 => KICK, 1 => SNARE, 2 => OPEN, _ => TOM }
+        return Note { at: q.at, len: q.len, key: 60, vel: q.vel, part: .Drums, inst }
+    }
+    let t = q.tone + 300
+    let d = h.degree.to_i32()
+    let step = (if d > 3 { d - 7 } else { d }) + [0i32, 2, 4][(t % 3).to_u64()] + (t / 3 - 100) * 7
+    // Where the scale has no third, the fifth.
+    if h.gap(step) { step += 2 }
+    let (base, inst) = match q.part { .Pad => (48u32, INST_PAD), .Arp => (60u32, INST_ARP), .Bass => (24u32, INST_BASS), .Lead => (72u32, INST_LEAD), _ => (60u32, INST_COUNTER) }
+    let key = h.note(step, base)
+    if q.part == .Bass { key = near(key, 33, 45) }
+    Note { at: q.at, len: q.len, key: (key.to_i32() + q.bend).to_u32(), vel: q.vel, part: q.part, inst }
+}
+/// Samples until the next beat, bar or section begins.
+fn Player.until(p: Player, w: When) -> u64 {
+    if w == .Now || p.turn == 0 && !p.bridge { return 0 }
+    let total = p.length()
+    let left = if p.far() && p.at < total / 2 { total / 2 - p.at } else { total - std.num.min(p.at, total) }
+    let grid = p.beat() * (if w == .Beat { p.song.pulse } else { p.song.bar }).to_f64()
+    let d = if w == .Section { left } else {
+        let next = ((p.at.to_f64() / grid - 0.0001).ceil() * grid).to_u64()
+        std.num.min(next - std.num.min(p.at, next), left)
+    }
+    (d.to_f64() / p.rate).to_u64()
+}
+/// Seconds until the song's next beat, bar or section: let a door slam or a light change on it. 0 without music.
+pub fn Mixer.until(m: Mixer, v: Voice, w: When) -> f32 {
+    let i = v.slot.to_u64()
+    if !m.valid(v) || m.slots[i].source != .Music { return 0.0 }
+    let wait = if m.slots[i].start > m.now { m.slots[i].start - m.now } else { 0 }
+    (wait + m.players[m.slots[i].index].until(w)).to_f32() / SR
+}
+/// Plays a stinger over a song: on its next beat or bar, in its key and on its chords, by its own instruments, while the rest
+/// of it goes down. Returns the seconds until it sounds, or -1 if that voice is no song.
+pub fn Mixer.sting(mut m: Mixer, v: Voice, s: Stinger, w: When) -> f32 {
+    let i = v.slot.to_u64()
+    if !m.valid(v) || m.slots[i].source != .Music { return -1.0 }
+    let k = m.slots[i].index
+    let d = m.players[k].until(w)
+    m.players[k].cues.push(Cue { notes: s.notes.clone(), pos: -d.to_i64(), low: db(-s.duck_db), beats: s.beats() })
+    m.until(v, w)
+}
+
+/// How one song gives way to another. Every way waits for the moment asked for.
+@derive(Copy, Eq) pub enum How {
+    /// The new one starts at once, the old one rings out.
+    Cut
+    /// Both play for some bars, on one beat: the old song slides into the new one's tempo first, and drops what would clash
+    /// with the other key. Songs too far apart in tempo or metre change by `Fill` instead.
+    Fade
+    /// One bar of drums and the chord that leads to the new key in between.
+    Fill
+    /// The same with a rising noise.
+    Rise
+}
+@derive(Copy) pub struct Change { pub when: When = When.Bar, pub how: How = How.Fill, pub bars: u32 = 4 }
+/// Whether two songs share all notes of their scales but one, so that their chords may sound together.
+fn akin(a: Song, b: Song) -> bool {
+    let (x, y) = (a.harmony(0), b.harmony(0))
+    let same: u64 = 0
+    for i in x.scale { for j in y.scale { if (i + x.root) % 12 == (j + y.root) % 12 { same += 1 } } }
+    same >= 6
+}
+/// Begins with the last bar of the first section, which carries the chord that leads home and a drum fill.
+fn Player.lead_in(mut p: Player, rise: bool) {
+    p.bridge = true
+    p.section = 0
+    let bar = p.song.bar.to_f64() * p.beat()
+    p.at = p.length() - bar.to_u64()
+    // Players are a hair early or late.
+    let from = p.at.to_f64() / p.beat() - 0.03
+    while p.cursor < p.song.sections[0].notes.len() && p.song.sections[0].notes[p.cursor].at.to_f64() < from { p.cursor += 1 }
+    if rise {
+        p.riser = .Some(Svf {})
+        p.cues.push(Cue { notes: [note_of(0.0, 0.5, 0, 0.95, .Drums), note_of(0.0, 0.5, 2, 1.0, .Drums)], pos: -bar.to_i64(), low: 1.0, beats: 1.0 })
+    }
+}
+/// Goes over from the song `v` to another one, in time, and returns the new song's voice; keep that one. It takes over the
+/// intensity. Render the instruments beforehand with `Player.prepare`, or this call takes up to a second.
+pub fn Mixer.change_music(mut m: Mixer, v: Voice, move next: Player, c: Change) -> Voice {
+    while next.prepare() > 0 {}
+    let i = v.slot.to_u64()
+    if next.left > 0 { return v }
+    if !m.valid(v) || m.slots[i].source != .Music || m.slots[i].ending { return m.play_music(move next) }
+    let k = m.slots[i].index
+    next.intensity = m.players[k].intensity
+    if m.slots[i].start > m.now || m.players[k].ends != std.i64.MAX {
+        // Changed again before the last change was over: that song never comes, or fades away.
+        let at = std.num.max(m.slots[i].start, m.now)
+        m.stop(v, 0.5)
+        return m.begin_music(move next, at)
+    }
+    let r = (next.song.tempo / m.players[k].song.tempo).to_f64()
+    while r > 1.5 { r *= 0.5 }
+    while r < 0.7 { r *= 2.0 }
+    let fits = next.song.bar == m.players[k].song.bar && next.song.pulse == m.players[k].song.pulse && r > 0.84 && r < 1.19
+    let wait = m.players[k].until(c.when)
+    if c.how == .Fade && fits {
+        // Whole blocks, in which the tempo glides from the one to the other.
+        let blocks = std.f64.max(((wait.to_f64() / BLOCK.to_f64() - (r - 1.0) * 0.5) / ((1.0 + r) * 0.5)).round(), 0.0).to_u64()
+        let len = (std.num.max(c.bars, 1u32).to_f64() * next.song.bar.to_f64() * next.beat()).to_i64()
+        let at = (blocks * BLOCK).to_i64()
+        if blocks == 0 { m.players[k].rate = r } else {
+            m.players[k].rate_left = blocks
+            m.players[k].rate_step = (r - 1.0) / blocks.to_f64()
+        }
+        m.players[k].near = akin(m.players[k].song, next.song)
+        m.players[k].thin = at
+        m.players[k].fade = Fade { wait: at, len }
+        m.players[k].ends = at + len
+        next.fade = Fade { len, up: true }
+        return m.begin_music(move next, m.now + at.to_u64())
+    }
+    m.players[k].ends = wait.to_i64()
+    if c.how != .Cut { next.lead_in(c.how == .Rise) }
+    m.begin_music(move next, m.now + wait)
+}
