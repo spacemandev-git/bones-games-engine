@@ -1,0 +1,173 @@
+/// Building flat-shaded shapes from triangles. Every face is a plane of its own, with a tone a little different from its neighbours.
+namespace crag
+
+fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y, z } }
+fn mixf(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+fn smooth(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+const PI: f32 = 3.14159265
+const DEG: f32 = 0.0174532925
+
+/// Seeded random numbers.
+@derive(Copy) struct Rand { s: u32 }
+@overflow(wrap) fn Rand.next(mut r: Rand) -> f32 {
+    r.s = r.s * 747796405 + 2891336453
+    let w = ((r.s >> ((r.s >> 28) + 4)) ^ r.s) * 277803737
+    ((w >> 22) ^ w).to_f32() / 4294967296.0
+}
+fn Rand.span(mut r: Rand, a: f32, b: f32) -> f32 { a + (b - a) * r.next() }
+fn Rand.pick(mut r: Rand, of: [u32]) -> u32 { of[std.num.min((r.next() * of.len().to_f32()).to_u64(), of.len() - 1)] }
+
+struct Shape {
+    mesh: geo.Mesh = geo.Mesh {}
+    m: math.Mat4 = math.Mat4.IDENTITY
+    stack: Vec<math.Mat4> = []
+    ink: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 }
+    /// How much the brightness and hue of faces differ.
+    vary: f32 = 0.06
+    /// Corners grow from `dark` at height `low` to their full colour at `low + rise`: the shade in creases and at the foot of things.
+    low: f32 = -1000.0
+    rise: f32 = 1.0
+    dark: f32 = 0.55
+    rnd: Rand = Rand { s: 7 }
+}
+fn Shape.push(mut s: Shape, m: math.Mat4) {
+    s.stack.push(s.m)
+    s.m = s.m.mul(m)
+}
+fn Shape.pop(mut s: Shape) { if (try s.stack.pop()).ok() is .Some(m) { s.m = m } }
+fn Shape.shift(mut s: Shape, x: f32, y: f32, z: f32) { s.push(math.Mat4.from_translation(v3(x, y, z))) }
+fn light_of(c: u32) -> math.Vec3 { v3(geo.from_srgb(((c >> 16) & 255).to_f32() / 255.0), geo.from_srgb(((c >> 8) & 255).to_f32() / 255.0), geo.from_srgb((c & 255).to_f32() / 255.0)) }
+/// The colour of the faces that follow.
+fn Shape.paint(mut s: Shape, c: u32) { s.ink = light_of(c) }
+fn Shape.shade(mut s: Shape, low: f32, rise: f32, dark: f32) {
+    s.low = low
+    s.rise = rise
+    s.dark = dark
+}
+fn Shape.tri(mut s: Shape, a: math.Vec3, b: math.Vec3, c: math.Vec3) {
+    let k = 1.0 + (s.rnd.next() - 0.5) * 2.0 * s.vary
+    let warm = (s.rnd.next() - 0.5) * s.vary
+    s.face(a, b, c, k, warm)
+}
+fn Shape.face(mut s: Shape, a: math.Vec3, b: math.Vec3, c: math.Vec3, k: f32, warm: f32) {
+    let q = [s.m.transform_point3(a), s.m.transform_point3(b), s.m.transform_point3(c)]
+    let n = q[1].sub(q[0]).cross(q[2].sub(q[0])).normalize_or_zero()
+    if n.length_sq() < 0.5 { return }
+    let at: [u32; 3] = [0; 3]
+    for i in 0..3u64 {
+        at[i] = s.mesh.add(q[i], n, 0.0, 0.0)
+        let t = if s.low < -900.0 { 1.0 } else { mixf(s.dark, 1.0, smooth(0.0, 1.0, (q[i].y - s.low) / s.rise)) } * k
+        for f in [s.ink.x * t * (1.0 + warm), s.ink.y * t, s.ink.z * t * (1.0 - warm), 1.0f32] { s.mesh.color.push(f) }
+    }
+    s.mesh.tri(at[0], at[1], at[2])
+}
+/// Four corners, counter-clockwise from outside; both halves share one tone.
+fn Shape.quad(mut s: Shape, a: math.Vec3, b: math.Vec3, c: math.Vec3, d: math.Vec3) {
+    let k = 1.0 + (s.rnd.next() - 0.5) * 2.0 * s.vary
+    let warm = (s.rnd.next() - 0.5) * s.vary
+    s.face(a, b, c, k, warm)
+    s.face(a, c, d, k * 1.012, warm)
+}
+/// A box around `c`; the top is `taper` times the size of the bottom.
+fn Shape.block(mut s: Shape, c: math.Vec3, size: math.Vec3, taper: f32) {
+    let (x, y, z) = (size.x * 0.5, size.y * 0.5, size.z * 0.5)
+    let (u, w) = (x * taper, z * taper)
+    let q = [c.add(e) for e in [v3(-x, -y, z), v3(x, -y, z), v3(x, -y, -z), v3(-x, -y, -z), v3(-u, y, w), v3(u, y, w), v3(u, y, -w), v3(-u, y, -w)]]
+    s.hull8(q)
+}
+/// Eight corners: the lower four counter-clockwise from above starting front left, then the upper four.
+fn Shape.hull8(mut s: Shape, q: [math.Vec3]) { for f in [(0u64, 1u64, 5u64, 4u64), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7), (4, 5, 6, 7), (3, 2, 1, 0)] { s.quad(q[f.0], q[f.1], q[f.2], q[f.3]) } }
+/// A skin over rings `(centre, radius x, radius z)` from bottom to top, with `n` sides; `turn` rotates the corners.
+fn Shape.loft(mut s: Shape, rings: [(math.Vec3, f32, f32)], n: u32, turn: f32) {
+    let at: Vec<math.Vec3> = []
+    for r in rings { for i in 0..n {
+        let a = turn - i.to_f32() / n.to_f32() * 2.0 * PI
+        at.push(v3(r.0.x + a.sin() * r.1, r.0.y, r.0.z + a.cos() * r.2))
+    } }
+    s.rings(at, rings.len(), n.to_u64())
+}
+/// A skin over `count` rings of `k` corners each, clockwise from above, closed at both ends.
+fn Shape.rings(mut s: Shape, at: [math.Vec3], count: u64, k: u64) {
+    for j in 0..count - 1 { for i in 0..k {
+        let (a, b) = (j * k + i, j * k + (i + 1) % k)
+        s.quad(at[b], at[a], at[a + k], at[b + k])
+    } }
+    let (low, top) = (math.Vec3.ZERO, math.Vec3.ZERO)
+    let last = (count - 1) * k
+    for i in 0..k {
+        low = low.add(at[i].scale(1.0 / k.to_f32()))
+        top = top.add(at[last + i].scale(1.0 / k.to_f32()))
+    }
+    for i in 0..k {
+        s.tri(low, at[i], at[(i + 1) % k])
+        s.tri(top, at[last + (i + 1) % k], at[last + i])
+    }
+}
+/// A matrix that turns +Y towards `d`.
+fn aim(from: math.Vec3, d: math.Vec3) -> math.Mat4 { math.Mat4.from_rotation_translation(math.Quat.from_rotation_arc(math.Vec3.Y, d.normalize_or_zero()), from) }
+fn Shape.rod(mut s: Shape, a: math.Vec3, b: math.Vec3, r0: f32, r1: f32, n: u32) {
+    s.push(aim(a, b.sub(a)))
+    s.loft([(math.Vec3.ZERO, r0, r0), (v3(0.0, b.distance(a), 0.0), r1, r1)], n, 0.4)
+    s.pop()
+}
+/// Points and triangles of a ball: 20 faces at level 0, 80 at level 1.
+fn ico(level: u32) -> (Vec<math.Vec3>, Vec<u64>) {
+    let g: f32 = 1.618034
+    let q: Vec<math.Vec3> = []
+    for e in [(-1.0f32, g, 0.0f32), (1.0f32, g, 0.0f32), (-1.0f32, -g, 0.0f32), (1.0f32, -g, 0.0f32), (0.0f32, -1.0f32, g), (0.0f32, 1.0f32, g), (0.0f32, -1.0f32, -g), (0.0f32, 1.0f32, -g), (g, 0.0f32, -1.0f32), (g, 0.0f32, 1.0f32), (-g, 0.0f32, -1.0f32), (-g, 0.0f32, 1.0f32)] { q.push(v3(e.0, e.1, e.2).normalize_or_zero()) }
+    let f: Vec<u64> = [0u64, 11, 5, 0, 5, 1, 0, 1, 7, 0, 7, 10, 0, 10, 11, 1, 5, 9, 5, 11, 4, 11, 10, 2, 10, 7, 6, 7, 1, 8, 3, 9, 4, 3, 4, 2, 3, 2, 6, 3, 6, 8, 3, 8, 9, 4, 9, 5, 2, 4, 11, 6, 2, 10, 8, 6, 7, 9, 8, 1]
+    for _ in 0..level {
+        let next: Vec<u64> = []
+        let made: Map<u64, u64> = Map.new()
+        for t in 0..f.len() / 3 {
+            let mids: [u64; 3] = [0, 0, 0]
+            for e in 0u64..3 {
+                let (a, b) = (f[t * 3 + e], f[t * 3 + (e + 1) % 3])
+                let key = std.num.min(a, b) * 4096 + std.num.max(a, b)
+                if made.lookup(key) is .Some(m) { mids[e] = m } else {
+                    q.push(q[a].add(q[b]).normalize_or_zero())
+                    made.insert(key, q.len() - 1)
+                    mids[e] = q.len() - 1
+                }
+            }
+            for e in 0u64..3 { for i in [f[t * 3 + e], mids[e], mids[(e + 2) % 3]] { next.push(i) } }
+            for i in mids { next.push(i) }
+        }
+        f = next
+    }
+    (q, f)
+}
+/// A squashed, dented ball.
+fn Shape.ball(mut s: Shape, c: math.Vec3, r: math.Vec3, level: u32, dent: f32) {
+    let (q, f) = ico(level)
+    let p = [c.add(e.mul(r).scale(1.0 + (s.rnd.next() - 0.5) * 2.0 * dent)) for e in q]
+    for t in 0..f.len() / 3 { s.tri(p[f[t * 3]], p[f[t * 3 + 1]], p[f[t * 3 + 2]]) }
+}
+/// A boulder: a dented ball cut off by a few planes, so that it has large flat sides, and sunk a little.
+fn Shape.rock(mut s: Shape, r: math.Vec3, cuts: u32) {
+    let (q, f) = ico(1)
+    let planes: Vec<(math.Vec3, f32)> = [(math.Vec3.Y, s.rnd.span(0.55, 0.8))]
+    for i in 0..cuts {
+        let a = (i.to_f32() + s.rnd.next() * 0.7) / cuts.to_f32() * 2.0 * PI
+        planes.push((v3(a.cos(), s.rnd.span(-0.1, 0.45), a.sin()).normalize_or_zero(), s.rnd.span(0.55, 0.82)))
+    }
+    let p: Vec<math.Vec3> = []
+    for e in q {
+        let u = e.scale(1.0 + (s.rnd.next() - 0.5) * 0.10)
+        for c in planes {
+            let over = u.dot(c.0) - c.1
+            if over > 0.0 { u = u.sub(c.0.scale(over)) }
+        }
+        p.push(u.mul(r))
+    }
+    for t in 0..f.len() / 3 {
+        // Faces that lie in one cut share its tone.
+        let (a, b, c) = (p[f[t * 3]], p[f[t * 3 + 1]], p[f[t * 3 + 2]])
+        let n = b.sub(a).cross(c.sub(a)).normalize_or_zero()
+        let k = 1.0 + ((n.x * 7.3 + n.y * 3.1 + n.z * 5.7).sin()) * s.vary
+        s.face(a, b, c, k, (n.x * 4.1 - n.z * 3.3).sin() * s.vary * 0.5)
+    }
+}

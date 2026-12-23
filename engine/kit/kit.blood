@@ -139,6 +139,10 @@ pub struct Kit {
     /// The pad that plays, when several people play on this machine. With none it is whichever was used last.
     pub mine: Option<u64> = Option.None
     shaker: app.Shaker
+    /// Somebody writes into a field; keys and the gamepad that did and are not let go yet.
+    writes: bool = false
+    mute: Vec<u64> = []
+    mute_pad: Option<u64> = Option.None
     gazes: app.Look = app.Look {}
     gyro: app.Gyro
     cursor: ui.Cursor = ui.Cursor {}
@@ -323,7 +327,14 @@ pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, rhi.Plat } {
     if !k.agent.begin(mut k.app) { return false }
     k.began = std.perf.now_ns()
     let dt = k.app.dt
+    let was_drawn = k.drawn
     k.drawn = k.agent.drawing()
+    // As the last picture had it: `begin` of the interface forgets it. A tool that draws no pictures has no field.
+    let wrote = k.writes
+    k.writes = k.menu == .Play && was_drawn && k.drawn && k.ui.writing()
+    let padded = k.writes && k.ui.writes_by_pad()
+    // Whoever opened the line, before another pad is the one used last.
+    if padded && (!wrote || k.mute_pad.is_none()) { k.mute_pad = .Some(k.pads.lead) }
     k.batch.clear()
     k.heroes = 0
     k.lights.clear()
@@ -341,7 +352,9 @@ pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, rhi.Plat } {
     if k.ui.reach { for v in mut pad.v { v = 0.0 } }
     if k.drawn || !playing {
         k.ui.safe = ui.phone_insets(k.app.w.to_f32(), k.app.h.to_f32())
-        k.ui.begin(k.app.input, k.pad, k.app.w, k.app.h, dt)
+        // Where several play, the gamepads of the others have no part in what one writes with keys, nor in the key that opens the line.
+        let alone = playing && k.seats.len() > 0 && !padded && (k.writes || !(k.pad.hit.any { h => h }) && (k.app.input.events.any { e => e.kind == app.EV_KEY_DOWN }))
+        if alone { k.ui.begin(k.app.input, ui.Pad.new(), k.app.w, k.app.h, dt) } else { k.ui.begin(k.app.input, k.pad, k.app.w, k.app.h, dt) }
     }
     if k.agent.on {
         for b in k.settings.bindings.list { k.agent.control(b.action, b.key) }
@@ -358,7 +371,7 @@ pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, rhi.Plat } {
     let away = k.desc.pause_away && !k.agent.on && !k.edited && k.app.input.events.any { e => e.kind == app.EV_BLUR }
     // With several players each has a pad of their own, see `gather`.
     let lost = k.seats.is_empty() && playing && k.ui.unplugged && k.desc.pause_away && !k.agent.on
-    if playing && (k.app.input.hit(app.KEY_ESCAPE) || (k.pad.hit[PAD_START.to_u64()] && k.joined.is_empty()) || away || lost) {
+    if playing && (k.app.input.hit(app.KEY_ESCAPE) || (k.pad.hit[PAD_START.to_u64()] && k.joined.is_empty() && !padded) || away || lost) {
         k.ui.notice = if lost { "@ui.pad_gone" } else { "" }
         k.go(.Pause)
         // The key that opened the menu must not close it again.
@@ -366,12 +379,15 @@ pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, rhi.Plat } {
     }
     let open = k.menu == .Play
     if open {
+        let keys = k.keys_heard(k.writes)
+        k.hush_pad(padded)
         if k.seats.is_empty() {
             k.actions.taken = k.ui.grabbed.clone()
-            k.actions.read(k.app.input, pad, k.app.w, k.app.h)
+            if k.mute_pad.is_some() { pad = logic.Pad.none() }
+            if keys is .Some(i) { k.actions.read(i, pad, k.app.w, k.app.h) } else { k.actions.read(k.app.input, pad, k.app.w, k.app.h) }
             k.look(dt, true, .Some(k.pads.lead))
             k.turned(dt)
-        } else { k.read_seats(dt) }
+        } else { k.read_seats(dt, keys) }
         k.fingers()
         open = k.menu == .Play
     }
@@ -397,10 +413,31 @@ fn Kit.look(mut k: Kit, dt: f32, mouse: bool, pad: Option<u64>) {
     let up = -(my * LOOK + y) * speed
     k.turn.y += if k.settings.invert_y { -up } else { up }
 }
+/// Whether somebody writes into a field of `k.ui`. Actions, moves and joining hear no key then; ask this before you read `k.app.input` yourself.
+pub fn Kit.writing(k: Kit) -> bool { k.writes }
+/// The input without the keys that are letters now, or that were and are still held: the Enter that ends a line is no Enter for the game. None while all keys are the game's.
+fn Kit.keys_heard(mut k: Kit, writing: bool) -> Option<app.Input> {
+    if !writing && k.mute.is_empty() { return .None }
+    let i = k.app.input.clone()
+    k.mute = [q for q in 0..i.down.len() if i.down[q] && (writing || k.mute.contains(q))]
+    if writing { for q in 0..i.pressed.len() { i.pressed[q] = false } }
+    for q in k.mute {
+        i.down[q] = false
+        i.pressed[q] = false
+    }
+    .Some(i)
+}
+/// The gamepad that used the keyboard on the screen is the game's again once its buttons are let go.
+fn Kit.hush_pad(mut k: Kit, padded: bool) {
+    if padded { return }
+    let .Some(i) = k.mute_pad else { return }
+    if !(k.pads.list[i].v[6..].any { x => x > 0.5 }) { k.mute_pad = .None }
+}
 /// Reads the gamepads and gives the one that plays: to the interface, and to the actions.
 fn Kit.hold_pads(mut k: Kit) -> logic.Pad needs { rhi.Plat } {
     k.pads.read()
     if k.mine is .Some(i) { if k.menu == .Play && i < app.PADS { k.pads.lead = i } }
+    if k.writes && k.ui.writes_by_pad() && k.seats.len() > 0 { if k.mute_pad is .Some(i) { k.pads.lead = i } }
     // In browsers `pads_page` does it: without that page nothing can be chosen.
     if std.os.target() is .Wasm { k.pad.listen(k.settings) } else {
         k.settings.tune(mut k.pads)
