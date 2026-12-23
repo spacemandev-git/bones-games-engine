@@ -22,6 +22,8 @@ for (const line of readFileSync('site/demos.txt', 'utf8').split('\n')) {
   const d = { id, folder, name, what, keys, touch, n, film, still: existsSync(still) }
   // "Run: ShiftLeft" is a button for the thumb; any other text says what fingers do in a demo that listens to them itself.
   const key = /^([^:]{1,12}): *([A-Z][A-Za-z0-9]+)$/.exec(touch); if (key) { d.button = `${key[1]}:${key[2]}`; d.touch = '' }
+  // Without a 3D scene a demo runs in browsers without WebGPU too: demo/webgl.js and demo/wgsl.wasm, one copy for all.
+  d.flat = existsSync('site/demo/wgsl.wasm.gzip') && !/name: "gfx"/.test(readFileSync(join(folder, 'package.blood'), 'utf8'))
   console.log(`${id.padEnd(16)} ${size(n).padStart(8)}${film ? `, film ${size(film)}` : '   no film: tools/film-demo.sh ' + id}${d.still ? '' : '   no still: not in the gallery'}`); demos.push(d)
   if (!d.still) continue
   if (statSync(still).size > 400 * 1024) throw Error(`${still} is over 400 KB`)
@@ -30,6 +32,7 @@ for (const line of readFileSync('site/demos.txt', 'utf8').split('\n')) {
   const readme = join(folder, 'README.md'), head = existsSync(readme) && readFileSync(readme, 'utf8').split('\n').find(l => /^#+ .*(prompt|recipe)/i.test(l))
   if (head) d.made = [/prompt/i.test(head) ? 'The prompt' : 'The recipes', `${repo}/blob/main/${readme}#${head.replace(/^#+ /, '').trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s/g, '-')}`]
 }
+if (demos.some(d => d.flat)) for (const f of ['webgl.js', 'wgsl.wasm.gzip']) cpSync(join('site/demo', f), join(out, 'demo', f))
 if (left.length) console.log(`left out: ${left.join(', ')}`)
 // One wide card, then rows of two; a last row of three takes up an odd one. So every row is full, whatever the number.
 const cards = demos.filter(d => d.still), rest = cards.length - 1, span = i => cards.length === 2 ? 2 : i === 0 ? 1 : rest % 2 && i > rest - 3 ? 3 : 2
@@ -80,7 +83,7 @@ fill('<!-- @PLAY@ -->', cards.length ? `<section class="play cut" id="play">
 fill('@VERSION@', JSON.parse(readFileSync('package.json', 'utf8')).version)
 html = html.replace(/(<button[^>]* data-live="([^"]+)")/g, (all, tag, id) => {
   const d = demos.find(d => d.id === id); if (!d) throw Error(`the page has a button for ${id}, which has no build`)
-  return `${tag} data-name="${esc(d.name)}" data-bytes="${d.n}" data-size="${size(d.n)}" data-keys="${esc(d.keys)}" data-touch="${esc(d.touch)}"${d.button ? ` data-button="${esc(d.button)}"` : ''}${d.film ? ` data-film="demo/${id}/film.mp4" data-film-size="${size(d.film)}" data-poster="demo/${id}/film.webp"` : d.still ? ` data-poster="demo/${id}/still.webp"` : ''}`
+  return `${tag} data-name="${esc(d.name)}" data-bytes="${d.n}" data-size="${size(d.n)}" data-keys="${esc(d.keys)}" data-touch="${esc(d.touch)}"${d.flat ? ' data-flat' : ''}${d.button ? ` data-button="${esc(d.button)}"` : ''}${d.film ? ` data-film="demo/${id}/film.mp4" data-film-size="${size(d.film)}" data-poster="demo/${id}/film.webp"` : d.still ? ` data-poster="demo/${id}/still.webp"` : ''}`
 })
 // Phones take the small copy: twice as many pixels as they are wide are plenty.
 html = html.replace(/<img ([^>]*)src="img\/([\w-]+)\.webp"([^>]*)>/g, (all, a, name, b) => {

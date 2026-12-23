@@ -145,11 +145,12 @@ all('.copy').forEach(c => { const b = $('button', c), t = $('code', c).textConte
 {
   const forced = /[?&]demo=(full|light|film)\b/.exec(location.search)?.[1], coarse = matchMedia('(pointer: coarse)').matches, phone = coarse && Math.min(screen.width, screen.height) < 600
   const NO = 'Your browser cannot run this live, so here is a film of it.', LONG = 'Preparing the shaders. The first visit takes longer.', mb = n => (n / 1e6).toFixed(1)
-  const none = forced === 'film' || !navigator.gpu || location.protocol === 'file:'
-  const choose = async () => {
-    if (none) return 'film'
-    let a; try { a = await Promise.race([navigator.gpu.requestAdapter(), new Promise(r => setTimeout(r, 6000))]) } catch {}
-    if (!a) return 'film'
+  // `flat` demos have no 3D scene: without WebGPU they run through WebGL2.
+  const none = b => forced === 'film' || !navigator.gpu && !('flat' in b.dataset) || location.protocol === 'file:'
+  const choose = async b => {
+    if (none(b)) return 'film'
+    let a; try { a = await Promise.race([navigator.gpu?.requestAdapter(), new Promise(r => setTimeout(r, 6000))]) } catch {}
+    if (!a) return !('flat' in b.dataset) ? 'film' : forced || (coarse ? 'light' : 'full')
     // Only the least that WebGPU promises, a graphics card imitated by the processor, or little memory: a weak device.
     return forced || (coarse || a.info?.isFallbackAdapter || a.isFallbackAdapter || a.limits.maxBufferSize <= 1 << 28 || navigator.deviceMemory < 4 ? 'light' : 'full')
   }
@@ -251,11 +252,11 @@ all('.copy').forEach(c => { const b = $('button', c), t = $('code', c).textConte
   addEventListener('popstate', () => close?.(true, true))
   const crashed = history.state?.demo; if (crashed) history.replaceState(null, '')
   all('[data-live]').forEach(b => {
-    b.title = `Loads ${none && b.dataset.film ? b.dataset.filmSize : b.dataset.size}`
-    if (none) { const s = b.closest('.demo')?.querySelector('.size'); if (s && b.dataset.film) { s.textContent = b.dataset.filmSize; b.textContent = 'Watch'; b.setAttribute('aria-label', `Watch ${b.dataset.name}`) } }
+    b.title = `Loads ${none(b) && b.dataset.film ? b.dataset.filmSize : b.dataset.size}`
+    if (none(b)) { const s = b.closest('.demo')?.querySelector('.size'); if (s && b.dataset.film) { s.textContent = b.dataset.filmSize; b.textContent = 'Watch'; b.setAttribute('aria-label', `Watch ${b.dataset.name}`) } }
     b.addEventListener('click', async () => {
       const place = b.closest('.demo') || document.getElementById(b.dataset.into), ask = asked = {}
-      const way = crashed === b.dataset.live && !none ? 'crash' : await choose()
+      const way = crashed === b.dataset.live && !none(b) ? 'crash' : await choose(b)
       if (ask !== asked) return
       close?.(); start(b, place, way)
     })
