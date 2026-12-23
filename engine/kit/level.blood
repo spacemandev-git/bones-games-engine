@@ -61,7 +61,8 @@ fn first_rest(seed: u32) -> u32 { 60 + seed % 90 }
 struct Zone { event: str, back: math.Mat4, half: math.Vec3, inside: bool }
 pub struct Goal { pub name: str, pub pos: math.Vec3 }
 /// A file on its way: asked for once, kept when it arrives.
-struct Asset { name: str, ticket: u32, state: u32 = 0, bytes: Vec<u8> = [] }
+/// `else_at` are further places to look when it is not there.
+struct Asset { name: str, ticket: u32, state: u32 = 0, bytes: Vec<u8> = [], else_at: Vec<str> = [] }
 /// A model with the shape it has for physics.
 struct Prop { key: str, model: u32, hulls: Vec<geo.Mesh>, box: math.Aabb, coarse: Vec<Coarse> = [] }
 /// A model with fewer triangles, and how many metres away it takes over.
@@ -216,6 +217,7 @@ fn Level.fetch(mut l: Level, k: Kit, d: scene.Doc) -> bool needs { rhi.Plat } {
         if b.word == "effect" && !w.is_empty() && !l.has(w) { l.assets.push(Asset { name: w.clone(), ticket: rhi.Plat.file_open(k.path(w)) }) }
     } }
     let all = true
+    let sides: Vec<Asset> = []
     for a in mut l.assets {
         if a.state != 0 { continue }
         let n = rhi.Plat.file_size(a.ticket)
@@ -225,15 +227,36 @@ fn Level.fetch(mut l: Level, k: Kit, d: scene.Doc) -> bool needs { rhi.Plat } {
         }
         a.bytes = Vec.filled(if n < 0 { 0 } else { n.to_u64() }, 0u8)
         let _ = rhi.Plat.file_read(a.ticket, mut a.bytes)
+        if n < 0 && a.else_at.len() > 0 {
+            let next = a.else_at[0].clone()
+            a.else_at = a.else_at.slice(1, a.else_at.len())
+            a.ticket = rhi.Plat.file_open(k.path(next))
+            all = false
+            continue
+        }
         a.state = if n < 0 { 2 } else { 1 }
         if n < 0 { app.log("level: ${a.name} is missing") }
+        // An FBX names its pictures, which seldom lie where it says.
+        if n > 0 && fbx(a.name) { for w in gltf.depends_any(a.name, a.bytes) ?? [] {
+            let at = beside(a.name, w)
+            sides.push(Asset { name: at, ticket: 0, else_at: [beside(a.name, p) for p in gltf.other_places(a.name, w)] })
+        } }
     }
+    for q in sides { if !l.has(q.name) {
+        all = false
+        l.assets.push(Asset { name: q.name.clone(), ticket: rhi.Plat.file_open(k.path(q.name)), else_at: q.else_at.clone() })
+    } }
     all
 }
 fn Level.has(l: Level, name: str) -> bool {
     for a in l.assets { if a.name == name { return true } }
     false
 }
+fn fbx(name: str) -> bool { std.text.ascii_lower_str(name).ends_with(".fbx") }
+/// The path of a file that a model names from its own folder.
+fn beside(model: str, name: str) -> str { std.path.join(std.path.parent(model) ?? "", name) }
+/// The pictures that an FBX has beside it.
+fn Level.sides(l: Level, file: str, bytes: [u8]) -> Vec<gltf.File> { if fbx(file) { [gltf.File { name: w.clone(), bytes: l.bytes(beside(file, w)) } for w in gltf.depends_any(file, bytes) ?? [] if !l.bytes(beside(file, w)).is_empty()] } else { [] } }
 fn Level.bytes(l: Level, name: str) -> Vec<u8> {
     for a in l.assets { if a.name == name { return a.bytes.clone() } }
     []
@@ -377,7 +400,7 @@ fn Level.load_prop(mut l: Level, mut k: Kit, b: scene.Block) needs { rhi.Host, r
         l.props.push(Prop { key, model: id, hulls: made.hulls(24), box: made.bounds() })
         return
     }
-    let m = (gltf.read_any(file, bytes, gltf.Options {}) catch { gltf.Error { .. } => {
+    let m = (gltf.read_any(file, bytes, gltf.Options { files: l.sides(file, bytes) }) catch { gltf.Error { .. } => {
         app.log("level: $file cannot be read")
         return
     } }).model

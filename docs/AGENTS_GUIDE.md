@@ -43,7 +43,7 @@ bones assets sheet sounds                    everything of a kind in one picture
 bones model export crate --save build/crate.glb --lods "1,0.4,0.15" --atlas     for other programs
 ```
 To add one: put the file under `library/KIND/`, a line about it in `library/words/KIND.txt`, look at it, and run `bones assets index`.
-`bones assets check|info|convert|pack` read and write model files.
+`bones assets check|info|convert|pack` read and write model files, `.fbx` from other programs too: `info hero.fbx` lists its meshes, takes and what is not read.
 
 **Input** runs step by step: `hold W+Shift 2s, press Space, look left 90 0.5s, wait 1s, click left 640 360, 3x(press E, wait 0.5s)`. To overlap, use `down W, wait 1s, press Space, up W`.
 

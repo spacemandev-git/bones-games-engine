@@ -5,9 +5,11 @@
 Write the text in a file, then go round this circle until it looks right:
 
 ```sh
-tools/bones puppet check keeper.txt                                      # what is wrong, by line; where every bone lies
+tools/bones puppet check keeper.txt                                      # what is wrong, by line; where every bone lies; points, hit shapes, events
 tools/bones puppet show keeper.txt walk salute skins=guard out=build/keeper.png     # strips of clips as one picture: open it
 ```
+
+`show` also takes `cells=12` (moments of each clip), `columns=6` (in a row) and `scale=2` (pixels for a unit).
 
 ```text
 figure keeper
@@ -27,7 +29,7 @@ cloak colour=#2c5a6c
 sword colour=#d4deea trim=gold
 skin night
 lantern colour=#ffd070
-move salute 1.4: 0 rest; 0.15 arm_n back 12; 0.4 over arm_n forward 60 elbow_n bend 70 say salute; 1.0 hold; 1.4 rest
+move salute 1.4: 0 rest; 0.15 arm_n back 12; 0.4 over arm_n forward 60 elbow_n bend 70 hand_n turn 72 say salute; 1.0 hold; 1.4 rest
 ```
 
 Begin from a ready one when it is near: `puppet.recipe("fox")` gives its text (`knight fox dragon spider imp wolf`), all in `engine/puppet/figures.blood`.
@@ -40,11 +42,11 @@ One part on a line: `part [style] key=value …`. ` # ` begins a remark. Colours
 |---|---|
 | `figure NAME` | |
 | `colours a=#… b=#…` | names for colours |
-| `finish smooth\|pixel` | `detail` pixels of the picture for one unit (more is finer and larger), `line` width of the outline, `ink` its colour, `seed` |
+| `finish smooth\|pixel` | `detail` pixels of the picture for one unit (more is finer and larger), `line` width of the outline, `ink` its colour, `seed`, `shade` the tint of the far arm and leg: cool by itself, `shade=#c4a8a0` keeps bare hands warm |
 | `gait` | `walk` `run` speeds in leg lengths a second, `tempo` below 1 is heavier, `bounce`, `swing`, `lean` in degrees |
 | `plan person` | `tall head legs wide arms skin` |
 | `plan beast` (four legs) | `tall long girth neck necks neck_up head snout legs tail tails tail_up`; `necks`, `tails` count bones, `…_up` are degrees |
-| `plan bug` | `tall legs wide fat head knees`; `legs` is an even number from 4 to 12 |
+| `plan bug` | `tall legs wide fat head knees`; `legs` is an even number from 4 to 12: up to 6 an insect with feelers, from 8 a spider |
 | `skin NAME` | what follows is worn only with this skin; what stands before the first skin is always there |
 
 | Person | Styles and own keys (besides `colour`, `trim`) |
@@ -60,25 +62,41 @@ One part on a line: `part [style] key=value …`. ` # ` begins a remark. Colours
 | `sword` `axe` `spear` `staff` `bow` `lantern` | `long=`, `grip=` a colour |
 | `shield` | `kite round`, `size=`, `letters=` up to three, which never stand mirrored |
 
-| Beast and bug | Styles and own keys (besides `colour`) |
+| Beast | Styles and own keys (besides `colour`) |
 |---|---|
-| `coat` | `belly socks back nose claws face` are colours, `stuff=fur` or `scales`; bug: `belly legs stuff` |
+| `coat` | `belly socks back nose claws face` are colours, `stuff=fur` or `scales` |
 | `ears` | `pointed round long small`, `inner=` `tip=` |
 | `tail` | `bushy tuft thin spade`, `tip=` a colour, `thick=` |
 | `mane` `spikes` `beak` | `thick=`; `size=`; - |
 | `horns` | `back straight ram`, `size=` |
 | `wings` | `skin=` a colour, `size=` |
-| `eyes` | `round slit`, `light=`; bug: `n=` how many |
-| `pattern` | `stripes spots patches`; bug: `stripes spots cross` |
+| `eyes` | `round slit`, `light=` a colour |
+| `pattern` | `stripes spots patches` |
+
+| Bug | Only these; for anything else (wings, a sting) use `shape` |
+|---|---|
+| `coat` | `belly legs` are colours, `stuff=` |
+| `eyes` | `n=` how many, 1 to 6 |
+| `pattern` | `stripes spots cross` |
 
 **Your own parts.** Places are `x,y` in units, 0,0 on the ground between the feet, y **down**, so a head lies at a negative y; the figure looks to the right. `check` lists where each bone is.
 
 | Line | |
 |---|---|
-| `shape SLOT line\|stick\|oval\|blob\|plate at=x,y;x,y;…` | paints into a slot, or into a new one with `on=BONE[,BONE]`. `line`, `stick` take `x,y,r` with a radius, `oval` one point and `size=w,h angle=`. Also `colour to stuff melt round blur glow show`, and the words `mark` (no outline) and `letters` |
+| `shape SLOT line\|stick\|oval\|blob\|plate at=x,y;x,y;…` | paints into a slot, or into a new one with `on=BONE[,BONE]`. `line`, `stick` take `x,y,r` with a radius, `oval` one point, its middle, and `size=w,h angle=`, the whole width and height. Also `colour to stuff melt round blur glow show`, and the words `mark` (no outline) and `letters` |
 | `bone NAME PARENT at=x,y angle= len=` | a bone more; with `stiff=0.2` it swings, `weight=` pulls it down |
-| `point NAME BONE x= y= angle=`, `hit NAME BONE r=` | for the game: a place, a hit shape |
+| `point NAME BONE x= y= angle=`, `hit NAME BONE r=` | for the game: a place, a hit shape along that bone with radius `r` |
 | `bare SLOT …` | this skin takes away what lies there |
+
+**What the ready ones have.** Your game asks for these by name; `check` lists them for your figure, with your own.
+
+| | Points: `me.point(p, "hand")` | Hit shapes: `touched` | Events: `me.fired`, by clip |
+|---|---|---|---|
+| person | `hand hand_far`, and each tool it can hold: `sword axe spear staff bow lantern` (its tip) | `head body leg` | `step` (walk, run), `strike` (attack), `land` (jump), `fall` (fall) |
+| beast | `mouth seat` | `head body tail` | `step`, `bite` (attack), `land` (jump, pounce), `roar stamp` (roar) |
+| bug | `mouth` | `head body` | `step`, `bite` (attack), `land` (jump) |
+
+`touched` gives a number, `p.hits[i].name` is its name. A person strikes and a beast bites: a game with both asks for `strike` or `bite`.
 
 ## Moves
 

@@ -2,10 +2,10 @@ namespace assets_tool
 
 struct Failed { why: str }
 const HELP: str = """
-tools/assets.sh check FILE...                       is a .glb or .gltf correct? says what to fix
+tools/assets.sh check FILE...                       is a .glb or .gltf correct, can an .fbx be read? says what to fix
 tools/assets.sh info FILE                           what a model holds
 tools/assets.sh time FILE                           how long reading, writing and packing it take
-tools/assets.sh convert IN OUT                      between glb, obj, stl and ply; reads gltf too
+tools/assets.sh convert IN OUT                      between glb, fbx, obj, stl and ply; reads gltf too
 tools/assets.sh texture IN OUT FAMILY [KIND]        compresses a picture into .ktx2, or all textures of a model into .glb;
                                                     FAMILY: bc desktops, astc phones and Apple, etc2 older phones;
                                                     KIND of a picture: colour (as is), normal, data or mask
@@ -39,11 +39,37 @@ fn side_files(path: str, bytes: [u8]) -> Vec<gltf.File> needs { std.sys.Fs } fai
     while at < want.len() {
         let name = want[at].clone()
         at += 1
+        if std.sys.Fs.exists(std.path.join(folder, name)) ?? false {} else {
+            // An FBX names its pictures by where they lay on another machine.
+            let found = elsewhere(path, name)
+            if found.is_empty() { continue }
+            name = found
+        }
         let data = std.sys.Fs.read(std.path.join(folder, name)) catch { std.sys.IoError { .. } => continue }
         if std.text.ascii_lower_str(name).ends_with(".mtl") { for t in gltf.mtl_depends(data) { if !want.contains(t) { want.push(t.clone()) } } }
         out.push(gltf.File { name, bytes: data })
     }
     out
+}
+/// Where a picture of an FBX lies, from the model's folder on: in one of the usual places, or anywhere below that folder.
+fn elsewhere(model: str, name: str) -> str needs { std.sys.Fs } {
+    let folder = std.path.parent(model) ?? ""
+    let places = gltf.other_places(model, name)
+    for p in places { if std.sys.Fs.exists(std.path.join(folder, p)) ?? false { return p.clone() } }
+    if places.len() == 0 { return "" }
+    let want = std.text.ascii_lower_str(std.path.file_name(name) ?? name)
+    let open: Vec<(str, u32)> = [("", 0u32)]
+    let looked: u64 = 0
+    while open.len() > 0 && looked < 20000 {
+        let (under, deep) = open.pop() ?? ("", 0u32)
+        let list = std.sys.Fs.list(if under.is_empty() { if folder.is_empty() { "." } else { folder.clone() } } else { std.path.join(folder, under) }) ?? []
+        for e in list {
+            looked += 1
+            let at = if under.is_empty() { e.name.clone() } else { "$under/${e.name}" }
+            if e.kind == std.sys.FileKind.Dir { if deep < 4 && !e.name.starts_with(".") { open.push((at, deep + 1)) } } else if std.text.ascii_lower_str(e.name) == want { return at }
+        }
+    }
+    ""
 }
 fn read_model(path: str, bytes: [u8], files: [gltf.File]) -> gltf.Import fails { Failed } {
     gltf.read_any(path, bytes, gltf.Options { files: [f.clone() for f in files] }) catch { e => fail Failed { why: "$path: ${e.message}" } }
@@ -53,6 +79,16 @@ fn check(paths: [str]) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { Faile
     let good = true
     for p in paths {
         let bytes = load(p)?
+        if std.text.ascii_lower_str(p).ends_with(".fbx") {
+            // No list of rules is public for FBX: it is good when it can be read, and what was left out is said.
+            let r = try read_model(p, bytes, side_files(p, bytes)?)
+            if r is .Ok(k) { say("$p: can be read${if k.warnings.len() > 0 { ", ${k.warnings.len()} warnings" } else { "" }}\n${std.text.join(["  $w" for w in k.warnings], "\n")}") }
+            if r is .Err(e) {
+                good = false
+                say(e.why)
+            }
+            continue
+        }
         let found = gltf.check(bytes, side_files(p, bytes)?)
         let errors: u64 = 0
         for i in found { if i.error { errors += 1 } }
@@ -85,6 +121,8 @@ fn info(path: str) needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
     say("  ${s[0]} x ${s[1]} x ${s[2]} m, ${asset.model_bytes(m) / 1024} KB in memory, ${bytes.len() / 1024} KB on disk")
     for t in m.textures { say("  texture ${t.w} x ${t.h}${if t.ktx.len() > 0 { ", and a KTX2 file of ${t.ktx.len() / 1024} KB" } else { "" }}") }
     for c in m.clips { say("  clip \"${c.name}\" ${c.duration} s") }
+    for l in r.lights { say("  light \"${l.name}\" ${match l.kind { .Point => "point", .Sun => "sun", .Spot => "spot", .Area => "area" }}, power ${l.power}") }
+    for c in r.cameras { say("  camera \"${c.name}\", ${c.fov * 57.29578} degrees high") }
     for w in r.warnings { say("  warning: $w") }
 }
 /// The best of five, in milliseconds: the least disturbed by whatever else the machine does.
@@ -116,11 +154,11 @@ fn convert(from: str, to: str) needs { std.sys.Fs, std.sys.Stdio } fails { Faile
     let bytes = load(from)?
     let r = read_model(from, bytes, side_files(from, bytes)?)?
     let end = std.text.ascii_lower_str(std.path.extension(to) ?? "")
-    if end == "glb" { save(to, gltf.write(r.model) catch { e => fail Failed { why: e.message } })? } else if end == "stl" { save(to, gltf.write_stl(r.model))? } else if end == "ply" { save(to, gltf.write_ply(r.model))? } else if end == "obj" {
+    if end == "glb" { save(to, gltf.write(r.model) catch { e => fail Failed { why: e.message } })? } else if end == "fbx" { save(to, gltf.fbx.write(r.model, gltf.fbx.How {}) catch { e => fail Failed { why: e.message } })? } else if end == "stl" { save(to, gltf.write_stl(r.model))? } else if end == "ply" { save(to, gltf.write_ply(r.model))? } else if end == "obj" {
         let folder = std.path.parent(to) ?? ""
         let name = (std.path.file_name(to) ?? "model.obj").replace(".obj", "")
         for f in gltf.write_obj(r.model, name) catch { e => fail Failed { why: e.message } } { save(std.path.join(folder, f.name), f.bytes)? }
-    } else { fail Failed { why: "$to must end in .glb, .obj, .stl or .ply" } }
+    } else { fail Failed { why: "$to must end in .glb, .fbx, .obj, .stl or .ply" } }
     for w in r.warnings { say("warning: $w") }
     say("wrote $to")
 }

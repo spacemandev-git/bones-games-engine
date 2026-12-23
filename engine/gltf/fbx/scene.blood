@@ -1,0 +1,351 @@
+namespace gltf.fbx
+
+@derive(Copy, Eq) enum Kind { Other, Mesh, Shape, Model, Attribute, Material, Texture, Layered, Video, Skin, Cluster, Blend, Channel, Pose, Stack, Layer, CurveNode, Curve }
+/// An object of the file: a figure's node, a mesh, a curve and so on.
+@derive(Copy) struct Obj {
+    id: i64
+    rec: u32
+    kind: Kind
+    props: u32
+    template: u32
+    /// Bytes to look through for one property.
+    look: u64 = 0
+}
+/// `child` belongs to `parent`; `prop` is where in the file the name of the property stands that it drives, or nothing.
+@derive(Copy) struct Link { child: u32, parent: u32, prop: (u64, u64) }
+const NOBODY: u32 = 0xFFFFFFFF
+struct Scene {
+    t: Tree
+    objs: Vec<Obj> = []
+    /// Sorted by parent; `below[i]` to `below[i + 1]` are those of object i.
+    links: Vec<Link> = []
+    /// Numbers of the objects, sorted.
+    ids: Vec<(i64, u32)> = []
+    below: Vec<u32> = []
+    /// Numbers of links, sorted by child in the same way.
+    up: Vec<u32> = []
+    above: Vec<u32> = []
+    /// The properties of the whole file.
+    settings: u32 = 0
+    axes: Axes = Axes {}
+    /// 6100 and older: objects are known by name and have their curves in `Takes`.
+    old: bool = false
+    creator: str = ""
+    /// Parts of a second in the file's times.
+    tick: f64 = 46186158000.0
+}
+
+fn kind_of(t: Tree, rec: u32, sort: Vals) -> Kind {
+    if t.is(rec, "Model") { return .Model }
+    if t.is(rec, "Geometry") {
+        let s = sort
+        return if s.next() is .Some(v) && v.is(t, "Shape") { .Shape } else { .Mesh }
+    }
+    if t.is(rec, "Material") { return .Material }
+    if t.is(rec, "Texture") { return .Texture }
+    if t.is(rec, "LayeredTexture") { return .Layered }
+    if t.is(rec, "Video") { return .Video }
+    if t.is(rec, "NodeAttribute") { return .Attribute }
+    if t.is(rec, "Pose") { return .Pose }
+    if t.is(rec, "AnimationStack") { return .Stack }
+    if t.is(rec, "AnimationLayer") { return .Layer }
+    if t.is(rec, "AnimationCurveNode") { return .CurveNode }
+    if t.is(rec, "AnimationCurve") { return .Curve }
+    if t.is(rec, "Deformer") {
+        let s = sort
+        let w = if s.next() is .Some(v) { v.word(t) } else { "" }
+        return if w == "Skin" { .Skin } else if w == "Cluster" { .Cluster } else if w == "BlendShape" { .Blend } else if w == "BlendShapeChannel" { .Channel } else { .Other }
+    }
+    .Other
+}
+/// A number for a name, for files whose objects have no numbers of their own.
+@overflow(wrap) fn number_of(b: [u8]) -> i64 {
+    let h: u64 = 0xcbf29ce484222325
+    for c in b { h = (h ^ c.to_u64()) * 0x100000001b3 }
+    h.to_i64()
+}
+fn id_of(t: Tree, v: Option<Val>) -> i64 {
+    let .Some(x) = v else { return 0 }
+    if x is .Text { from, to } { number_of(t.b[from..to]) } else { x.int() ?? 0 }
+}
+fn Tree.props(t: Tree, rec: u32) -> u32 {
+    let p = t.child(rec, "Properties70")
+    if p == 0 { t.child(rec, "Properties60") } else { p }
+}
+/// The bytes from the first property to the end of the last one.
+fn Tree.span(t: Tree, props: u32) -> u64 {
+    let first = t.inner(props)
+    let c = first
+    let last = first
+    while c != 0 {
+        last = c
+        c = t.after(c)
+    }
+    if first == 0 { 0 } else { t.recs[last.to_u64()].end - t.recs[first.to_u64()].name_at }
+}
+/// The values of the property `name`, or `.None`.
+fn Tree.prop(t: Tree, props: u32, name: str) -> Option<Vals> {
+    if props == 0 { return .None }
+    let new = t.is(props, "Properties70")
+    let c = t.inner(props)
+    let looked: u32 = 0
+    while c != 0 && looked < LOOK {
+        looked += 1
+        let v = t.vals(c)
+        if v.next() is .Some(n) && n.is(t, name) {
+            v.skip(if new { 3 } else { 2 })
+            return .Some(v)
+        }
+        c = t.after(c)
+    }
+    .None
+}
+
+/// How many parts of the file's time make a second.
+fn Tree.ticks(t: Tree) -> f64 {
+    let new = if t.int(t.path(["FBXHeaderExtension", "OtherFlags", "TCDefinition"])) is .Some(d) { d != 127 } else { t.version >= 8000 }
+    if new { 141120000.0 } else { 46186158000.0 }
+}
+fn Scene.open(b: [u8], mut r: gltf.Reader, unit: f32) -> Scene fails { gltf.Error } {
+    let (text, version, recs) = parse(b, mut r)?
+    let s = Scene { t: Tree { b, text, version, recs } }
+    if s.t.path(["Objects"]) == 0 { fail bad("the FBX holds no objects; export it again with its meshes and skeleton chosen") }
+    s.old = s.t.version < 7000
+    s.creator = s.t.word(s.t.path(["Creator"]))
+    if s.creator.is_empty() { s.creator = s.t.word(s.t.path(["FBXHeaderExtension", "Creator"])) }
+    s.tick = s.t.ticks()
+    s.read_settings(mut r, unit)
+    s.read_objects(mut r)?
+    s.read_links(mut r)?
+    s
+}
+fn Scene.setting(s: Scene, name: str, other: f64) -> f64 { if s.t.prop(s.settings, name) is .Some(v) { v.num(other) } else { other } }
+fn Scene.read_settings(mut s: Scene, mut r: gltf.Reader, unit: f32) {
+    let g = s.t.path(["GlobalSettings"])
+    if g == 0 { g = s.t.path(["Version5", "Settings"]) }
+    if g == 0 { g = s.t.path(["Objects", "GlobalSettings"]) }
+    s.settings = s.t.props(g)
+    let a = Axes {}
+    let (sum, used): (u8, [bool; 3]) = (0, [false, false, false])
+    for (i, name, plain) in [(0u64, "CoordAxis", 0.0f64), (1, "UpAxis", 1.0), (2, "FrontAxis", 2.0)] {
+        let k = s.setting(name, plain)
+        if k == 0.0 || k == 1.0 || k == 2.0 {
+            a.from[i] = k.to_u8()
+            if !used[k.to_u64()] { sum += 1 }
+            used[k.to_u64()] = true
+        }
+        if s.setting("${name}Sign", 1.0) < 0.0 { a.sign[i] = -1.0 }
+    }
+    if sum != 3 {
+        r.warn("the axes of the file make no sense; y is taken for up and z for the front")
+        a = Axes {}
+    }
+    let turned = M { x: a.dir(SAME.x), y: a.dir(SAME.y), z: a.dir(SAME.z) }
+    a.hand = if turned.size() < 0.0 { -1.0 } else { 1.0 }
+    let k = s.setting("UnitScaleFactor", 1.0)
+    a.unit = if k > 1.0e-6 && k < 1.0e9 { k * 0.01 } else { 0.01 }
+    if unit > 0.0 && unit.is_finite() { a.unit = unit.to_f64() }
+    s.axes = a
+}
+fn Scene.read_objects(mut s: Scene, mut r: gltf.Reader) fails { gltf.Error } {
+    let t = s.t
+    // What every object of a sort has unless it says otherwise.
+    let templates: Vec<(str, u32, u64)> = []
+    let looks: u64 = 0
+    let d = t.inner(t.path(["Definitions"]))
+    if t.path(["Definitions"]) == 0 { d = 0 }
+    while d != 0 && templates.len() < 64 {
+        if t.is(d, "ObjectType") {
+            let p = t.props(t.child(d, "PropertyTemplate"))
+            if p != 0 { templates.push((t.word(d), p, t.span(p))) }
+        }
+        d = t.after(d)
+    }
+    let c = t.inner(t.path(["Objects"]))
+    let list: Vec<Obj> = []
+    while c != 0 {
+        r.charge(64)?
+        let v = t.vals(c)
+        let id = id_of(t, v.next())
+        // Newer files give a number, then the name; older ones the name alone.
+        if !s.old { let _ = v.next() }
+        let kind = kind_of(t, c, v)
+        let template: u32 = 0
+        let props = t.props(c)
+        let look = if props == 0 { 0 } else { t.span(props) }
+        for q in templates { if t.is(c, q.0) {
+            template = q.1
+            look += q.2
+        } }
+        looks += look
+        if looks > 100_000_000 + t.b.len() * 100 { fail bad("the templates of the FBX are so large that reading it would take minutes; it is damaged") }
+        list.push(Obj { id, rec: c, kind, props, template, look })
+        // Old files keep a mesh inside its node.
+        if s.old && kind is .Model && t.child(c, "Vertices") != 0 { list.push(Obj { id: mesh_id(id), rec: c, kind: .Mesh, props: 0, template: 0 }) }
+        c = t.after(c)
+    }
+    s.objs = list
+}
+@overflow(wrap) fn mesh_id(id: i64) -> i64 { id + 0x5bd1e995 }
+/// The object with this number, from a list sorted by number.
+fn find(by_id: [(i64, u32)], id: i64) -> u32 {
+    let (lo, hi) = (0u64, by_id.len())
+    while lo < hi {
+        let m = lo + (hi - lo) / 2
+        if by_id[m].0 < id { lo = m + 1 } else { hi = m }
+    }
+    if lo < by_id.len() && by_id[lo].0 == id { by_id[lo].1 } else { NOBODY }
+}
+fn Scene.read_links(mut s: Scene, mut r: gltf.Reader) fails { gltf.Error } {
+    let n = s.objs.len()
+    r.charge(n * 24)?
+    let by_id: Vec<(i64, u32)> = [(s.objs[i].id, i.to_u32()) for i in 0..n]
+    by_id.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else if a.1 < b.1 { .Less } else if a.1 > b.1 { .Greater } else { .Equal } }
+    let t = s.t
+    let raw: Vec<Link> = []
+    let lost: u64 = 0
+    let c = t.inner(t.path(["Connections"]))
+    if t.path(["Connections"]) == 0 { c = 0 }
+    while c != 0 {
+        let at = c
+        c = t.after(c)
+        if !t.is(at, "C") && !t.is(at, "Connect") { continue }
+        let v = t.vals(at)
+        let how = if v.next() is .Some(x) { x.word(t) } else { "" }
+        if how != "OO" && how != "OP" { continue }
+        let (a, b) = (id_of(t, v.next()), id_of(t, v.next()))
+        let (child, parent) = (find(by_id, a), find(by_id, b))
+        if child == NOBODY { continue }
+        let prop = (0u64, 0u64)
+        if how == "OP" { if v.next() is .Some(x) && x is .Text { from, to } { prop = (from, to) } }
+        if parent == NOBODY {
+            lost += 1
+            continue
+        }
+        r.charge(48)?
+        raw.push(Link { child, parent, prop })
+    }
+    if s.old { for i in 0..n { if s.objs[i].kind is .Mesh && i > 0 {
+        r.charge(48)?
+        raw.push(Link { child: i.to_u32(), parent: i.to_u32() - 1, prop: (0, 0) })
+    } } }
+    // Counting sorts keep the order of the file.
+    r.charge(n * 8 + 16)?
+    s.below = Vec.filled(n + 2, 0u32)
+    s.above = Vec.filled(n + 2, 0u32)
+    for l in raw {
+        s.below[l.parent.to_u64() + 2] += 1
+        s.above[l.child.to_u64() + 2] += 1
+    }
+    for i in 2..n + 2 {
+        s.below[i] += s.below[i - 1]
+        s.above[i] += s.above[i - 1]
+    }
+    s.links = raw.clone()
+    s.ids = by_id.clone()
+    s.up = Vec.filled(raw.len(), 0u32)
+    for l in raw {
+        s.links[s.below[l.parent.to_u64() + 1].to_u64()] = l
+        s.below[l.parent.to_u64() + 1] += 1
+    }
+    for i in 0..s.links.len() {
+        let c = s.links[i].child.to_u64() + 1
+        s.up[s.above[c].to_u64()] = i.to_u32()
+        s.above[c] += 1
+    }
+}
+/// The numbers of the links below object `i`, for `links`.
+fn Scene.under(s: Scene, i: u32) -> (u64, u64) { (s.below[i.to_u64()].to_u64(), s.below[i.to_u64() + 1].to_u64()) }
+fn Scene.over(s: Scene, i: u32) -> (u64, u64) { (s.above[i.to_u64()].to_u64(), s.above[i.to_u64() + 1].to_u64()) }
+fn Scene.kind(s: Scene, i: u32) -> Kind { s.objs[i.to_u64()].kind }
+/// The objects of one kind that belong to object `i`, in the order of the file.
+fn Scene.owned(s: Scene, i: u32, kind: Kind) -> Vec<u32> {
+    let (a, b) = s.under(i)
+    [s.links[k].child for k in a..b if s.kind(s.links[k].child) == kind]
+}
+fn Scene.owner(s: Scene, i: u32, kind: Kind) -> u32 {
+    let (a, b) = s.over(i)
+    for k in a..b {
+        let p = s.links[s.up[k].to_u64()].parent
+        if s.kind(p) == kind { return p }
+    }
+    NOBODY
+}
+fn Scene.link_word(s: Scene, l: Link) -> str { std.text.from_utf8_lossy(s.t.b[l.prop.0..std.num.min(l.prop.1, l.prop.0 + 256)]) }
+/// The values of a property, from the object itself or from what all of its sort have.
+fn Scene.prop(s: Scene, i: u32, name: str) -> Option<Vals> {
+    let o = s.objs[i.to_u64()]
+    if s.t.prop(o.props, name) is .Some(v) { return .Some(v) }
+    s.t.prop(o.template, name)
+}
+fn Scene.num(s: Scene, i: u32, name: str, other: f64) -> f64 { if s.prop(i, name) is .Some(v) { v.num(other) } else { other } }
+fn Scene.vec(s: Scene, i: u32, name: str, other: V) -> V { if s.prop(i, name) is .Some(v) { v.three(other) } else { other } }
+/// What people call the object: without the class that the file puts beside it.
+fn Scene.name(s: Scene, i: u32) -> str {
+    let v = s.t.vals(s.objs[i.to_u64()].rec)
+    if !s.old { let _ = v.next() }
+    let .Some(x) = v.next() else { return "" }
+    let w = x.word(s.t)
+    plain_name(w)
+}
+fn plain_name(w: str) -> str {
+    if w.contains("\0\u{1}") { return w[0..w.find("\0\u{1}") ?? 0].clone() }
+    if w.contains("::") { return w[(w.find("::") ?? 0) + 2..w.len()].clone() }
+    w.clone()
+}
+/// The third value of a model: "Mesh", "LimbNode", "Null", "Camera", "Light".
+fn Scene.sort(s: Scene, i: u32) -> str {
+    let v = s.t.vals(s.objs[i.to_u64()].rec)
+    v.skip(if s.old { 1 } else { 2 })
+    if v.next() is .Some(x) { x.word(s.t) } else { "" }
+}
+
+/// Everything that places a node, but its own move, turn and scale. The names are those of the format.
+@derive(Copy) struct Joint {
+    t: V = V {}
+    r: V = V {}
+    s: V = ONE
+    pre: Q = Q {}
+    post: Q = Q {}
+    roff: V = V {}
+    rp: V = V {}
+    soff: V = V {}
+    sp: V = V {}
+    order: i64 = 0
+    inherit: i64 = 1
+    /// Moves of the pivots make the place follow from turn and scale.
+    pivots: bool = false
+}
+fn Scene.joint(s: Scene, i: u32) -> Joint {
+    let j = Joint { t: s.vec(i, "Lcl Translation", V {}), r: s.vec(i, "Lcl Rotation", V {}), s: s.vec(i, "Lcl Scaling", ONE), roff: s.vec(i, "RotationOffset", V {}), rp: s.vec(i, "RotationPivot", V {}), soff: s.vec(i, "ScalingOffset", V {}), sp: s.vec(i, "ScalingPivot", V {}), inherit: s.num(i, "InheritType", 0.0).to_i64() }
+    // Only a node that says so uses these; one that says nothing at all is believed. Some keep them for the limits of a joint alone.
+    let says = s.prop(i, "RotationActive")
+    if (if says is .Some(v) { v.num(1.0) != 0.0 } else { true }) && s.num(i, "RotationSpaceForLimitOnly", 0.0) == 0.0 {
+        j.pre = euler(s.vec(i, "PreRotation", V {}), 0)
+        j.post = euler(s.vec(i, "PostRotation", V {}), 0)
+        j.order = s.num(i, "RotationOrder", 0.0).to_i64()
+    }
+    j.pivots = j.rp.length() > 0.0 || j.sp.length() > 0.0 || j.soff.length() > 0.0
+    j
+}
+/// Where a node stands in its parent, with its own move, turn and scale. `up` is the scale of the parent, for a node that does not want it.
+fn Joint.place(j: Joint, t: V, r: Q, s: V, up: V) -> Trs {
+    let q = j.pre.mul(r).mul(j.post.back()).unit()
+    let place = t.add(j.roff)
+    if j.pivots {
+        let far = j.sp.sub(j.sp.mul(s)).add(j.soff).sub(j.rp)
+        place = place.add(j.rp).add(q.axes().turn(far))
+    }
+    if j.inherit == 1 || up.even() && (j.inherit == 0 || up.x == 1.0) || !(up.x.abs() > 1.0e-9) || !(up.y.abs() > 1.0e-9) || !(up.z.abs() > 1.0e-9) { return Trs { t: place, q, s } }
+    let not = V { x: 1.0 / up.x, y: 1.0 / up.y, z: 1.0 / up.z }
+    if j.inherit == 2 && up.even() { return Trs { t: place, q, s: s.scale(not.x) } }
+    let a = q.axes()
+    // 0: turns first, then all scales; 2: the parent's scale is not handed down.
+    let big = if j.inherit == 0 { up } else { ONE }
+    let m = M { x: a.x.scale(big.x * s.x).mul(not), y: a.y.scale(big.y * s.y).mul(not), z: a.z.scale(big.z * s.z).mul(not), t: place }
+    m.parts()
+}
+/// The offset of a node's mesh, which its children do not feel.
+fn Scene.offset(s: Scene, i: u32) -> M {
+    Trs { t: s.vec(i, "GeometricTranslation", V {}), q: euler(s.vec(i, "GeometricRotation", V {}), 0), s: s.vec(i, "GeometricScaling", ONE) }.whole()
+}

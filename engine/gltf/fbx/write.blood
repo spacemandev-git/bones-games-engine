@@ -1,0 +1,670 @@
+namespace gltf.fbx
+
+/// Writes the nodes of an FBX one after another, as text or as bytes: `open` a node, give its values, `inside` for nodes in it, `close`.
+pub struct Pen {
+    text: bool
+    version: u64
+    b: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// The open nodes: where each starts, how many values it has, where they start, and whether nodes stand in it.
+    stack: Vec<(u64, u64, u64, bool)> = []
+    /// Deflate arrays, as most programs do.
+    pub pack: bool = true
+}
+/// `version` is 6100 to 7700; from 7500 on the bytes have wide headers.
+pub fn Pen.new(version: u32, text: bool) -> Pen {
+    let p = Pen { text, version: version.to_u64() }
+    if text { p.b.push_str("; FBX ${version / 1000}.${version / 100 % 10}.0 project file\n") } else {
+        p.b.push_str("Kaydara FBX Binary  ")
+        for k in [0u8, 0x1A, 0] { p.b.push_byte(k) }
+        p.b.push_u32_le(version)
+    }
+    p
+}
+fn Pen.wide(p: Pen) -> bool { p.version >= 7500 }
+pub fn Pen.open(mut p: Pen, name: str) {
+    p.inside()
+    let at = p.b.len()
+    if p.text {
+        for _i in p.stack { p.b.push_byte('\t') }
+        p.b.push_str("$name: ")
+    } else {
+        for _i in 0..if p.wide() { 24u32 } else { 12 } { p.b.push_byte(0) }
+        p.b.push_byte(name.len().to_u8())
+        p.b.push_str(name)
+    }
+    p.stack.push((at, 0, p.b.len(), false))
+}
+/// Says that nodes will follow inside the open one.
+pub fn Pen.inside(mut p: Pen) {
+    if p.stack.len() == 0 { return }
+    let i = p.stack.len() - 1
+    if p.stack[i].3 { return }
+    p.stack[i].3 = true
+    if p.text { p.b.push_str(" {\n") } else { p.seal(i) }
+}
+/// Writes the number of values and their size into the head of a node.
+fn Pen.seal(mut p: Pen, i: u64) {
+    let (at, n, from) = (p.stack[i].0, p.stack[i].1, p.stack[i].2)
+    let size = p.b.len() - from
+    if p.wide() {
+        p.b.put_u64_le(at + 8, n)
+        p.b.put_u64_le(at + 16, size)
+    } else {
+        p.b.put_u32_le(at + 4, n.to_u32())
+        p.b.put_u32_le(at + 8, size.to_u32())
+    }
+}
+pub fn Pen.close(mut p: Pen) {
+    let i = p.stack.len() - 1
+    let (at, _, _, inside) = p.stack[i]
+    if p.text {
+        if inside {
+            for _i in 0..i { p.b.push_byte('\t') }
+            p.b.push_str("}")
+        }
+        p.b.push_str("\n")
+    } else {
+        if inside { for _i in 0..if p.wide() { 25u32 } else { 13 } { p.b.push_byte(0) } } else { p.seal(i) }
+        let end = p.b.len()
+        if p.wide() { p.b.put_u64_le(at, end) } else { p.b.put_u32_le(at, end.to_u32()) }
+    }
+    p.stack.truncate(i)
+}
+fn Pen.next(mut p: Pen) {
+    let i = p.stack.len() - 1
+    if p.text && p.stack[i].1 > 0 { p.b.push_str(", ") }
+    p.stack[i].1 += 1
+}
+pub fn Pen.int(mut p: Pen, v: i32) {
+    p.next()
+    if p.text { p.b.push_i64(v.to_i64()) } else {
+        p.b.push_byte('I')
+        p.b.push_u32_le(v.to_u32())
+    }
+}
+pub fn Pen.long(mut p: Pen, v: i64) {
+    p.next()
+    if p.text { p.b.push_i64(v) } else {
+        p.b.push_byte('L')
+        p.b.push_u64_le(v.to_u64())
+    }
+}
+pub fn Pen.num(mut p: Pen, v: f64) {
+    p.next()
+    if p.text { p.b.push_str("$v") } else {
+        p.b.push_byte('D')
+        p.b.push_u64_le(v.to_bits())
+    }
+}
+pub fn Pen.word(mut p: Pen, w: str) {
+    p.next()
+    if p.text { p.b.push_str("\"${w.replace("\"", "&quot;")}\"") } else {
+        p.b.push_byte('S')
+        p.b.push_u32_le(w.len().to_u32())
+        p.b.push_str(w)
+    }
+}
+/// A letter that stands bare in a text file, such as the T of `Shading: T`.
+pub fn Pen.letter(mut p: Pen, c: u8) {
+    p.next()
+    if !p.text { p.b.push_byte('C') }
+    p.b.push_byte(c)
+}
+/// The name of an object with its class, each kind of file in its own way.
+pub fn Pen.called(mut p: Pen, class: str, name: str) { if p.text { p.word("$class::$name") } else { p.word("$name\0\u{1}$class") } }
+/// Bytes as they are: a picture inside the file.
+pub fn Pen.raw(mut p: Pen, v: [u8]) {
+    p.next()
+    if p.text {
+        let coded: Vec<u8> = Vec.filled(std.enc.base64_encoded_len(v.len(), .Standard), 0u8)
+        let _ = std.enc.base64_encode_into(v, .Standard, mut coded)
+        p.b.push_byte('"')
+        p.b.push_bytes(coded)
+        p.b.push_byte('"')
+    } else {
+        p.b.push_byte('R')
+        p.b.push_u32_le(v.len().to_u32())
+        p.b.push_bytes(v)
+    }
+}
+fn Pen.list(mut p: Pen, kind: u8, n: u64, raw: [u8]) {
+    p.next()
+    p.b.push_byte(kind)
+    p.b.push_u32_le(n.to_u32())
+    p.b.push_u32_le(if p.pack { 1 } else { 0 })
+    let small = if p.pack { std.compress.deflate.deflate_zlib(raw) } else { [] }
+    let what: [u8] = if p.pack { small } else { raw }
+    p.b.push_u32_le(what.len().to_u32())
+    p.b.push_bytes(what)
+}
+/// Files before version 7 have no arrays: their numbers stand in a row.
+fn Pen.star(mut p: Pen, n: u64) -> bool {
+    if p.version < 7000 { return false }
+    p.next()
+    p.b.push_str("*$n {\n\t\ta: ")
+    true
+}
+pub fn Pen.nums(mut p: Pen, v: [f64]) {
+    if p.text {
+        let star = p.star(v.len())
+        for i in 0..v.len() { p.b.push_str(if i == 0 { "${v[i]}" } else { ",${v[i]}" }) }
+        if star { p.b.push_str("\n\t}") }
+        return
+    }
+    if p.version < 7000 {
+        for x in v { p.num(x) }
+        return
+    }
+    let raw = std.bytes.Bytes.with_capacity(v.len() * 8)
+    for x in v { raw.push_u64_le(x.to_bits()) }
+    p.list('d', v.len(), raw)
+}
+pub fn Pen.floats(mut p: Pen, v: [f32]) {
+    if p.text || p.version < 7000 {
+        let list: Vec<f64> = [x.to_f64() for x in v]
+        p.nums(list)
+        return
+    }
+    let raw = std.bytes.Bytes.with_capacity(v.len() * 4)
+    for x in v { raw.push_u32_le(x.to_bits()) }
+    p.list('f', v.len(), raw)
+}
+pub fn Pen.ints(mut p: Pen, v: [i32]) {
+    if p.text {
+        let star = p.star(v.len())
+        for i in 0..v.len() { p.b.push_str(if i == 0 { "${v[i]}" } else { ",${v[i]}" }) }
+        if star { p.b.push_str("\n\t}") }
+        return
+    }
+    if p.version < 7000 {
+        for x in v { p.int(x) }
+        return
+    }
+    let raw = std.bytes.Bytes.with_capacity(v.len() * 4)
+    for x in v { raw.push_u32_le(x.to_u32()) }
+    p.list('i', v.len(), raw)
+}
+pub fn Pen.longs(mut p: Pen, v: [i64]) {
+    if p.text {
+        let star = p.star(v.len())
+        for i in 0..v.len() { p.b.push_str(if i == 0 { "${v[i]}" } else { ",${v[i]}" }) }
+        if star { p.b.push_str("\n\t}") }
+        return
+    }
+    let raw = std.bytes.Bytes.with_capacity(v.len() * 8)
+    for x in v { raw.push_u64_le(x.to_u64()) }
+    p.list('l', v.len(), raw)
+}
+/// A node with one value.
+pub fn Pen.says(mut p: Pen, name: str, w: str) {
+    p.open(name)
+    p.word(w)
+    p.close()
+}
+pub fn Pen.counts(mut p: Pen, name: str, v: i32) {
+    p.open(name)
+    p.int(v)
+    p.close()
+}
+/// The head of a property, up to its values: `P: "Lcl Scaling", "Lcl Scaling", "", "A"`.
+fn Pen.prop(mut p: Pen, name: str, kind: str, flags: str) {
+    p.open(if p.version < 7000 { "Property" } else { "P" })
+    p.word(name)
+    p.word(kind)
+    if p.version >= 7000 { p.word("") }
+    p.word(flags)
+}
+pub fn Pen.prop_nums(mut p: Pen, name: str, kind: str, v: [f64]) {
+    p.prop(name, kind, "A")
+    for x in v { p.num(x) }
+    p.close()
+}
+pub fn Pen.prop_int(mut p: Pen, name: str, v: i32) {
+    p.prop(name, "int", "")
+    p.int(v)
+    p.close()
+}
+pub fn Pen.prop_long(mut p: Pen, name: str, v: i64) {
+    p.prop(name, "KTime", "")
+    p.long(v)
+    p.close()
+}
+pub fn Pen.prop_word(mut p: Pen, name: str, w: str) {
+    p.prop(name, "KString", "")
+    p.word(w)
+    p.close()
+}
+pub fn Pen.props(mut p: Pen) { p.open(if p.version < 7000 { "Properties60" } else { "Properties70" }) }
+/// `child` belongs to `parent`, or drives its property `prop`.
+pub fn Pen.link(mut p: Pen, child: i64, parent: i64, prop: str) {
+    p.open("C")
+    p.word(if prop.is_empty() { "OO" } else { "OP" })
+    p.long(child)
+    p.long(parent)
+    if !prop.is_empty() { p.word(prop) }
+    p.close()
+}
+/// The finished file.
+pub fn Pen.done(mut p: Pen) -> Vec<u8> {
+    if !p.text {
+        // The list of nodes ends with an empty one; the rest is what the format has at its end.
+        for _i in 0..if p.wide() { 25u32 } else { 13 } { p.b.push_byte(0) }
+        for k in [0xFAu8, 0xBC, 0xAB, 0x09, 0xD0, 0xC8, 0xD4, 0x66, 0xB1, 0x76, 0xFB, 0x83, 0x1C, 0xF7, 0x26, 0x7E] { p.b.push_byte(k) }
+        p.b.push_u32_le(0)
+        while p.b.len() % 16 != 0 { p.b.push_byte(0) }
+        p.b.push_u32_le(p.version.to_u32())
+        for _i in 0..120u32 { p.b.push_byte(0) }
+        for k in [0xF8u8, 0x5A, 0x8C, 0x6A, 0xDE, 0xF5, 0xD9, 0x7E, 0xEC, 0xE9, 0x0C, 0xE3, 0x75, 0x8F, 0x29, 0x0B] { p.b.push_byte(k) }
+    }
+    std.mem.take(mut p.b).into_vec()
+}
+
+/// How `write` writes.
+@derive(Copy)
+pub struct How {
+    pub text: bool = false
+    /// 7400 is what most programs read.
+    pub version: u32 = 7400
+    /// Lists of numbers are deflated.
+    pub pack: bool = true
+}
+const SECOND: f64 = 46186158000.0
+/// Turns a quaternion into degrees about x, then y, then z.
+fn angles(q: math.Quat) -> V {
+    let m = Q { x: q.x.to_f64(), y: q.y.to_f64(), z: q.z.to_f64(), w: q.w.to_f64() }.unit().axes()
+    let k = 180.0 / std.f64.PI
+    let s = std.f64.clamp(-m.x.z, -1.0, 1.0)
+    if s.abs() > 0.9999999 { return V { x: std.f64.atan2(-m.z.y, m.y.y) * k, y: std.f64.asin(s) * k, z: 0.0 } }
+    V { x: std.f64.atan2(m.y.z, m.z.z) * k, y: std.f64.asin(s) * k, z: std.f64.atan2(m.x.y, m.x.x) * k }
+}
+fn local_parts(t: math.Transform) -> Trs {
+    M { x: wide(t.x_axis), y: wide(t.y_axis), z: wide(t.z_axis), t: wide(t.translation) }.parts()
+}
+fn wide(a: math.Vec3) -> V { V { x: a.x.to_f64(), y: a.y.to_f64(), z: a.z.to_f64() } }
+fn column(a: math.Vec4, s: f64) -> V { V { x: a.x.to_f64() * s, y: a.y.to_f64() * s, z: a.z.to_f64() * s } }
+fn quat_small(q: Q) -> math.Quat { math.Quat.from_xyzw(q.x.to_f32(), q.y.to_f32(), q.z.to_f32(), q.w.to_f32()) }
+fn flat16(m: M) -> [f64; 16] { [m.x.x, m.x.y, m.x.z, 0.0, m.y.x, m.y.y, m.y.z, 0.0, m.z.x, m.z.y, m.z.z, 0.0, m.t.x, m.t.y, m.t.z, 1.0] }
+/// Numbers of objects by what they are and which: far enough apart that none meet.
+fn number(sort: i64, i: u64) -> i64 { sort * 1_000_000_000 + i.to_i64() }
+const N_NODE: i64 = 1
+const N_MESH: i64 = 2
+const N_PAINT: i64 = 3
+const N_PICTURE: i64 = 4
+const N_VIDEO: i64 = 5
+const N_SKIN: i64 = 6
+const N_BONE: i64 = 7
+const N_BLEND: i64 = 8
+const N_SLIDER: i64 = 9
+const N_SHAPE: i64 = 10
+const N_LAYER: i64 = 11
+const N_MOVE: i64 = 12
+const N_CURVE: i64 = 13
+const N_MARK: i64 = 14
+
+/// Writes a model as FBX: nodes, meshes with colours and texture coordinates, materials with their pictures inside, skins, shapes and clips.
+/// Centimetres, y up, the front to +z, as `read` and most programs have it. Roughness and metal go as numbers beside Phong ones. Skin,
+/// eyes, hair, clearcoat, sheen and light through leaves go as numbers that only `read` knows; pictures of roughness and glass are left out.
+pub fn write(m: geo.Model, how: How) -> Vec<u8> fails { gltf.Error } {
+    if how.version < 7000 || how.version > 7700 { fail bad("FBX is written as version 7000 to 7700, not ${how.version}") }
+    for g in m.meshes {
+        let why = g.problem()
+        if !why.is_empty() { fail bad("mesh \"${g.name}\" cannot be written: $why") }
+    }
+    let nodes = m.nodes.clone()
+    if nodes.len() == 0 { for i in 0..m.meshes.len() { nodes.push(geo.Node { name: m.meshes[i].name.clone(), local: math.Transform.IDENTITY, mesh: i.to_i32() }) } }
+    let world: Vec<M> = []
+    for i in 0..nodes.len() {
+        if nodes[i].parent >= i.to_i32() { fail bad("node \"${nodes[i].name}\" must come after its parent") }
+        let l = local_parts(nodes[i].local)
+        l.t = l.t.scale(100.0)
+        world.push(if nodes[i].parent < 0 { l.whole() } else { world[nodes[i].parent.to_u64()].mul(l.whole()) })
+    }
+    let bone: Vec<bool> = Vec.filled(nodes.len(), false)
+    for s in m.skeletons { for j in s.joints { bone[j.to_u64()] = true } }
+    let p = Pen.new(how.version, how.text)
+    p.pack = how.pack
+    p.open("FBXHeaderExtension")
+    p.counts("FBXHeaderVersion", 1003)
+    p.counts("FBXVersion", how.version.to_i32())
+    p.says("Creator", "Bones")
+    p.close()
+    p.open("GlobalSettings")
+    p.counts("Version", 1000)
+    p.props()
+    for (name, v) in [("UpAxis", 1i32), ("UpAxisSign", 1), ("FrontAxis", 2), ("FrontAxisSign", 1), ("CoordAxis", 0), ("CoordAxisSign", 1)] { p.prop_int(name, v) }
+    p.prop_nums("UnitScaleFactor", "double", [1.0])
+    p.close()
+    p.close()
+    p.open("Objects")
+    p.inside()
+    for i in 0..nodes.len() { write_node(mut p, nodes[i], i, bone[i]) }
+    for i in 0..m.meshes.len() { write_mesh(mut p, m.meshes[i], i) }
+    for i in 0..m.materials.len() { write_paint(mut p, m.materials[i], i) }
+    for i in 0..m.textures.len() { write_picture(mut p, m.textures[i], i)? }
+    for i in 0..nodes.len() { if skin_at(m, nodes[i]) is .Some(s) { write_skin(mut p, m, nodes[i].mesh.to_u64(), i, s, world) } }
+    let bends: Vec<bool> = [g.morphs.len() > 0 for g in m.meshes]
+    for i in 0..m.meshes.len() { if bends[i] { write_shapes(mut p, m.meshes[i], i) } }
+    let ties: Vec<(i64, i64, str)> = []
+    for i in 0..m.clips.len() { write_clip(mut p, m, nodes, i, mut ties) }
+    p.close()
+    p.open("Connections")
+    p.inside()
+    for i in 0..nodes.len() {
+        p.link(number(N_NODE, i), if nodes[i].parent < 0 { 0 } else { number(N_NODE, nodes[i].parent.to_u64()) }, "")
+        if bone[i] { p.link(number(N_MARK, i), number(N_NODE, i), "") }
+        if nodes[i].mesh < 0 { continue }
+        let g = nodes[i].mesh.to_u64()
+        p.link(number(N_MESH, g), number(N_NODE, i), "")
+        if m.meshes[g].material.to_u64() < m.materials.len() { p.link(number(N_PAINT, m.meshes[g].material.to_u64()), number(N_NODE, i), "") }
+        if skin_at(m, nodes[i]) is .Some(s) {
+            p.link(number(N_SKIN, i), number(N_MESH, g), "")
+            for k in 0..m.skeletons[s].joints.len() {
+                p.link(number(N_BONE, i * 10000 + k), number(N_SKIN, i), "")
+                p.link(number(N_NODE, m.skeletons[s].joints[k].to_u64()), number(N_BONE, i * 10000 + k), "")
+            }
+        }
+    }
+    for i in 0..m.meshes.len() { if bends[i] {
+        p.link(number(N_BLEND, i), number(N_MESH, i), "")
+        for k in 0..m.meshes[i].morphs.len() {
+            p.link(number(N_SLIDER, i * 10000 + k), number(N_BLEND, i), "")
+            p.link(number(N_SHAPE, i * 10000 + k), number(N_SLIDER, i * 10000 + k), "")
+        }
+    } }
+    for i in 0..m.textures.len() { p.link(number(N_VIDEO, i), number(N_PICTURE, i), "") }
+    for i in 0..m.materials.len() {
+        let k = m.materials[i]
+        for (t, prop) in [(k.albedo_tex, "DiffuseColor"), (k.normal_tex, "NormalMap"), (k.emissive_tex, "EmissiveColor")] { if t >= 0 && t.to_u64() < m.textures.len() { p.link(number(N_PICTURE, t.to_u64()), number(N_PAINT, i), prop) } }
+        if k.alpha != geo.Alpha.Opaque && k.albedo_tex >= 0 { p.link(number(N_PICTURE, k.albedo_tex.to_u64()), number(N_PAINT, i), "TransparentColor") }
+    }
+    for t in ties { p.link(t.0, t.1, t.2) }
+    p.close()
+    p.done()
+}
+/// The skeleton of a node with a skinned mesh.
+fn skin_at(m: geo.Model, n: geo.Node) -> Option<u64> {
+    let s = std.num.max(n.skin, 0).to_u64()
+    if n.mesh < 0 || s >= m.skeletons.len() || m.meshes[n.mesh.to_u64()].joints.len() == 0 { .None } else { .Some(s) }
+}
+fn write_node(mut p: Pen, n: geo.Node, i: u64, bone: bool) {
+    p.open("Model")
+    p.long(number(N_NODE, i))
+    p.called("Model", n.name)
+    p.word(if n.mesh >= 0 { "Mesh" } else if bone { "LimbNode" } else { "Null" })
+    p.counts("Version", 232)
+    p.props()
+    let l = local_parts(n.local)
+    let r = angles(quat_small(l.q))
+    p.prop_int("InheritType", 1)
+    p.prop_nums("Lcl Translation", "Lcl Translation", [l.t.x * 100.0, l.t.y * 100.0, l.t.z * 100.0])
+    p.prop_nums("Lcl Rotation", "Lcl Rotation", [r.x, r.y, r.z])
+    p.prop_nums("Lcl Scaling", "Lcl Scaling", [l.s.x, l.s.y, l.s.z])
+    p.close()
+    p.close()
+    if bone {
+        p.open("NodeAttribute")
+        p.long(number(N_MARK, i))
+        p.called("NodeAttribute", n.name)
+        p.word("LimbNode")
+        p.says("TypeFlags", "Skeleton")
+        p.close()
+    }
+}
+fn write_layer(mut p: Pen, layer: str, data: str, how: str, v: [f64]) {
+    p.open(layer)
+    p.int(0)
+    p.counts("Version", 101)
+    p.says("Name", "")
+    p.says("MappingInformationType", how)
+    p.says("ReferenceInformationType", "Direct")
+    p.open(data)
+    p.nums(v)
+    p.close()
+    p.close()
+}
+fn write_mesh(mut p: Pen, g: geo.Mesh, i: u64) {
+    p.open("Geometry")
+    p.long(number(N_MESH, i))
+    p.called("Geometry", g.name)
+    p.word("Mesh")
+    p.open("Vertices")
+    let list: Vec<f64> = [x.to_f64() * 100.0 for x in g.pos]
+    p.nums(list)
+    p.close()
+    p.open("PolygonVertexIndex")
+    let list: Vec<i32> = [if k % 3 == 2 { -(g.idx[k].to_i32()) - 1 } else { g.idx[k].to_i32() } for k in 0..g.idx.len()]
+    p.ints(list)
+    p.close()
+    let normals: Vec<f64> = [x.to_f64() for x in g.nrm]
+    write_layer(mut p, "LayerElementNormal", "Normals", "ByVertice", normals)
+    let uv: Vec<f64> = [if k % 2 == 1 { 1.0 - g.uv[k].to_f64() } else { g.uv[k].to_f64() } for k in 0..g.uv.len()]
+    if uv.len() > 0 { write_layer(mut p, "LayerElementUV", "UV", "ByVertice", uv) }
+    let colours: Vec<f64> = [if k % 4 == 3 { g.color[k].to_f64() } else { geo.to_srgb(g.color[k]).to_f64() } for k in 0..g.color.len()]
+    if colours.len() > 0 { write_layer(mut p, "LayerElementColor", "Colors", "ByVertice", colours) }
+    p.open("LayerElementMaterial")
+    p.int(0)
+    p.says("MappingInformationType", "AllSame")
+    p.says("ReferenceInformationType", "IndexToDirect")
+    p.open("Materials")
+    p.ints([0])
+    p.close()
+    p.close()
+    p.close()
+}
+fn write_paint(mut p: Pen, k: geo.Material, i: u64) {
+    p.open("Material")
+    p.long(number(N_PAINT, i))
+    p.called("Material", "material $i")
+    p.word("")
+    p.says("ShadingModel", "phong")
+    p.props()
+    let c = [geo.to_srgb(k.albedo.x).to_f64(), geo.to_srgb(k.albedo.y).to_f64(), geo.to_srgb(k.albedo.z).to_f64()]
+    p.prop_nums("DiffuseColor", "Color", c)
+    let r = std.f64.max(k.rough.to_f64(), 0.05)
+    p.prop_nums("ShininessExponent", "Number", [std.f64.max(2.0 / (r * r * r * r) - 2.0, 0.0)])
+    p.prop_nums("EmissiveColor", "Color", [k.emissive.x.to_f64(), k.emissive.y.to_f64(), k.emissive.z.to_f64()])
+    p.prop_nums("Opacity", "double", [k.opacity.to_f64()])
+    // The way our own reader, and those that know the names, take them exactly.
+    p.prop_nums("Bones|base_color", "Color", [k.albedo.x.to_f64(), k.albedo.y.to_f64(), k.albedo.z.to_f64()])
+    p.prop_nums("Bones|roughness", "Number", [k.rough.to_f64()])
+    p.prop_nums("Bones|metallic", "Number", [k.metal.to_f64()])
+    p.prop_nums("Bones|opacity", "Number", [k.opacity.to_f64()])
+    for (name, x) in [("BonesSkin", k.skin), ("BonesStrands", k.strands), ("BonesClearcoat", k.clearcoat), ("BonesSheen", k.sheen), ("BonesTranslucency", k.translucency)] { if x != 0.0 { p.prop_nums(name, "Number", [x.to_f64()]) } }
+    p.close()
+    p.close()
+}
+fn write_picture(mut p: Pen, t: geo.Image, i: u64) fails { gltf.Error } {
+    let name = "texture_$i.png"
+    let png = if t.pixels.len() == 0 { [] } else { image.png_encode(image.Image { w: t.w, h: t.h, pixels: t.pixels.clone() }) catch { _ => fail bad("texture $i cannot be packed as PNG") } }
+    p.open("Video")
+    p.long(number(N_VIDEO, i))
+    p.called("Video", name)
+    p.word("Clip")
+    p.says("RelativeFilename", name)
+    p.open("Content")
+    p.raw(png)
+    p.close()
+    p.close()
+    p.open("Texture")
+    p.long(number(N_PICTURE, i))
+    p.called("Texture", name)
+    p.word("")
+    p.says("RelativeFilename", name)
+    p.close()
+}
+fn write_skin(mut p: Pen, m: geo.Model, g: u64, node: u64, s: u64, world: [M]) {
+    p.open("Deformer")
+    p.long(number(N_SKIN, node))
+    p.called("Deformer", "")
+    p.word("Skin")
+    p.counts("Version", 101)
+    p.close()
+    let a = m.meshes[g]
+    let k = m.skeletons[s]
+    // Corners by bone, so that every bone does not look at every corner.
+    let of: Vec<Vec<(i32, f64)>> = [[] for _j in k.joints]
+    for i in 0..a.joints.len() { if a.weights[i] > 0.0 && a.joints[i].to_u64() < of.len() { of[a.joints[i].to_u64()].push(((i / 4).to_i32(), a.weights[i].to_f64())) } }
+    for j in 0..k.joints.len() {
+        p.open("Deformer")
+        p.long(number(N_BONE, node * 10000 + j))
+        p.called("SubDeformer", "")
+        p.word("Cluster")
+        p.counts("Version", 100)
+        if of[j].len() > 0 {
+            p.open("Indexes")
+            let list: Vec<i32> = [q.0 for q in of[j]]
+            p.ints(list)
+            p.close()
+            p.open("Weights")
+            let list: Vec<f64> = [q.1 for q in of[j]]
+            p.nums(list)
+            p.close()
+        }
+        let b = k.inverse_bind[j]
+        let way = M { x: column(b.x_axis, 1.0), y: column(b.y_axis, 1.0), z: column(b.z_axis, 1.0), t: column(b.w_axis, 100.0) }
+        p.open("Transform")
+        p.nums(flat16(way))
+        p.close()
+        // The skin was bound where its points are, so the bone stood at the inverse.
+        p.open("TransformLink")
+        p.nums(flat16(way.inverse() ?? world[k.joints[j].to_u64()]))
+        p.close()
+        p.close()
+    }
+}
+fn write_shapes(mut p: Pen, g: geo.Mesh, i: u64) {
+    p.open("Deformer")
+    p.long(number(N_BLEND, i))
+    p.called("Deformer", "")
+    p.word("BlendShape")
+    p.close()
+    for k in 0..g.morphs.len() {
+        let h = g.morphs[k]
+        p.open("Deformer")
+        p.long(number(N_SLIDER, i * 10000 + k))
+        p.called("SubDeformer", h.name)
+        p.word("BlendShapeChannel")
+        p.open("DeformPercent")
+        p.num(h.weight.to_f64() * 100.0)
+        p.close()
+        p.open("FullWeights")
+        p.nums([100.0])
+        p.close()
+        p.close()
+        let on = [v for v in 0..h.pos.len() / 3 if h.pos[v * 3] != 0.0 || h.pos[v * 3 + 1] != 0.0 || h.pos[v * 3 + 2] != 0.0]
+        p.open("Geometry")
+        p.long(number(N_SHAPE, i * 10000 + k))
+        p.called("Geometry", h.name)
+        p.word("Shape")
+        p.open("Indexes")
+        let list: Vec<i32> = [v.to_i32() for v in on]
+        p.ints(list)
+        p.close()
+        let (d, e): (Vec<f64>, Vec<f64>) = ([], [])
+        for v in on { for c in 0..3u64 {
+            d.push(h.pos[v * 3 + c].to_f64() * 100.0)
+            e.push(if h.nrm.len() > 0 { h.nrm[v * 3 + c].to_f64() } else { 0.0 })
+        } }
+        p.open("Vertices")
+        p.nums(d)
+        p.close()
+        p.open("Normals")
+        p.nums(e)
+        p.close()
+        p.close()
+    }
+}
+fn write_curve(mut p: Pen, id: i64, times: [f32], values: [f32], step: bool) {
+    p.open("AnimationCurve")
+    p.long(id)
+    p.called("AnimCurve", "")
+    p.word("")
+    p.counts("KeyVer", 4008)
+    p.open("KeyTime")
+    let list: Vec<i64> = [(t.to_f64() * SECOND).round().to_i64() for t in times]
+    p.longs(list)
+    p.close()
+    p.open("KeyValueFloat")
+    p.floats(values)
+    p.close()
+    p.open("KeyAttrFlags")
+    p.ints([if step { 2 } else { 4 }])
+    p.close()
+    p.open("KeyAttrDataFloat")
+    p.floats([0.0, 0.0, 0.0, 0.0])
+    p.close()
+    p.open("KeyAttrRefCount")
+    p.ints([times.len().to_i32()])
+    p.close()
+    p.close()
+}
+fn write_clip(mut p: Pen, m: geo.Model, nodes: [geo.Node], i: u64, mut ties: Vec<(i64, i64, str)>) {
+    let c = m.clips[i]
+    p.open("AnimationStack")
+    p.long(number(N_LAYER, i * 2))
+    p.called("AnimStack", c.name)
+    p.word("")
+    p.props()
+    p.prop_long("LocalStart", 0)
+    p.prop_long("LocalStop", (c.duration.to_f64() * SECOND).round().to_i64())
+    p.close()
+    p.close()
+    p.open("AnimationLayer")
+    p.long(number(N_LAYER, i * 2 + 1))
+    p.called("AnimLayer", "BaseLayer")
+    p.word("")
+    p.close()
+    ties.push((number(N_LAYER, i * 2 + 1), number(N_LAYER, i * 2), ""))
+    let base = i * 1_000_000
+    for k in 0..c.tracks.len() {
+        let t = c.tracks[k]
+        let n = t.times.len()
+        let (id, turn) = (number(N_MOVE, base + k), t.path is .Rotation)
+        let rows: Vec<Vec<f32>> = [Vec.filled(n, 0.0f32) for _a in 0..3u64]
+        for q in 0..n {
+            if turn {
+                // Of all angles that mean the same, those nearest to the last key: between keys the format goes by angles.
+                let a = angles(math.Quat.from_xyzw(t.values[q * 4], t.values[q * 4 + 1], t.values[q * 4 + 2], t.values[q * 4 + 3]))
+                let b = V { x: a.x + 180.0, y: 180.0 - a.y, z: a.z + 180.0 }
+                let last = if q == 0 { V {} } else { V { x: rows[0][q - 1].to_f64(), y: rows[1][q - 1].to_f64(), z: rows[2][q - 1].to_f64() } }
+                let (x, y) = (near_to(a, last), near_to(b, last))
+                let e = if q == 0 || x.sub(last).length() <= y.sub(last).length() { if q == 0 { a } else { x } } else { y }
+                for (r, f) in [(0u64, e.x), (1, e.y), (2, e.z)] { rows[r][q] = f.to_f32() }
+            } else { for r in 0..3u64 { rows[r][q] = t.values[q * 3 + r] * if t.path is .Translation { 100.0 } else { 1.0 } } }
+        }
+        p.open("AnimationCurveNode")
+        p.long(id)
+        p.called("AnimCurveNode", if turn { "R" } else if t.path is .Translation { "T" } else { "S" })
+        p.word("")
+        p.close()
+        ties.push((id, number(N_LAYER, i * 2 + 1), ""))
+        ties.push((id, number(N_NODE, t.node.to_u64()), if turn { "Lcl Rotation" } else if t.path is .Translation { "Lcl Translation" } else { "Lcl Scaling" }))
+        for (r, axis) in [(0u64, "d|X"), (1, "d|Y"), (2, "d|Z")] {
+            let curve = number(N_CURVE, (base + k) * 3 + r)
+            write_curve(mut p, curve, t.times, rows[r], t.step)
+            ties.push((curve, id, axis.clone()))
+        }
+    }
+    let next = c.tracks.len()
+    for t in c.morphs {
+        let n = m.meshes[t.mesh.to_u64()].morphs.len()
+        for h in 0..n {
+            let id = number(N_MOVE, base + next)
+            p.open("AnimationCurveNode")
+            p.long(id)
+            p.called("AnimCurveNode", "DeformPercent")
+            p.word("")
+            p.close()
+            ties.push((id, number(N_LAYER, i * 2 + 1), ""))
+            ties.push((id, number(N_SLIDER, t.mesh.to_u64() * 10000 + h), "DeformPercent"))
+            let curve = number(N_CURVE, (base + next) * 3)
+            let values: Vec<f32> = [t.values[q * n + h] * 100.0 for q in 0..t.times.len()]
+            write_curve(mut p, curve, t.times, values, t.step)
+            ties.push((curve, id, "d|DeformPercent"))
+            next += 1
+        }
+    }
+}
+/// The same angles, each within half a turn of `last`.
+fn near_to(a: V, last: V) -> V { V { x: near_one(a.x, last.x), y: near_one(a.y, last.y), z: near_one(a.z, last.z) } }
+fn near_one(x: f64, y: f64) -> f64 { x - ((x - y) / 360.0).round() * 360.0 }

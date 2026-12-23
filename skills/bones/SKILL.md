@@ -130,6 +130,7 @@ game when yours needs more than the starter.
 | Modules that a game takes in: weather, fishing, your own | `organ`, and the folder `organs/` |
 | Experimental, native only: shadows and reflections traced by the graphics card | `rays` |
 | Figures of bones for a 2D game, from text: [references/figures.md](references/figures.md) | `puppet` (over `sprite`) |
+| Figures, moves and models from other programs: `.fbx`, `.glb`, `.obj` | `gltf`, `asset`; "A figure from an FBX file that moves" in `docs/RECIPES.md` |
 
 [references/packages.md](references/packages.md) has the dependency line and the smallest working code for each. The package's `engine/NAME/README.md` has its numbers and limits, and `games/NAME_demo` a
 working scene. Never guess a signature: `tools/bones docs gfx.Batch`.

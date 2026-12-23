@@ -12,7 +12,7 @@ counts ticks for you. For `needs { std.tasks.Tasks }`, `main` provides `std.task
 
 **Moving about:** [a character that walks on hills](#a-character-that-walks-on-hills), [a player that jumps and cannot walk through walls](#a-player-that-jumps-and-cannot-walk-through-walls), [a camera that follows me](#a-camera-that-follows-me), [a gamepad that shakes, turns the camera and shows its own signs](#a-gamepad-that-shakes-turns-the-camera-and-shows-its-own-signs), [a car that drives](#a-car-that-drives), [a boat on the sea](#a-boat-on-the-sea).
 
-**Others:** [a guard that notices me](#a-guard-that-notices-me), [enemies that find their way round walls](#enemies-that-find-their-way-round-walls), [somebody to talk to](#somebody-to-talk-to), [two players over the net](#two-players-over-the-net), [a world on a server that a thousand players share](#a-world-on-a-server-that-a-thousand-players-share), [two to four players at one screen](#two-to-four-players-at-one-screen).
+**Others:** [a guard that notices me](#a-guard-that-notices-me), [enemies that find their way round walls](#enemies-that-find-their-way-round-walls), [somebody to talk to](#somebody-to-talk-to), [two players over the net](#two-players-over-the-net), [a world on a server that a thousand players share](#a-world-on-a-server-that-a-thousand-players-share), [a figure from an FBX file that moves](#a-figure-from-an-fbx-file-that-moves), [two to four players at one screen](#two-to-four-players-at-one-screen).
 
 **Screen, sound and story:** [a platform game in pixels](#a-platform-game-in-pixels), [a 2D figure that walks and changes clothes](#a-2d-figure-that-walks-and-changes-clothes), [a health bar](#a-health-bar), [a pause menu](#a-pause-menu), [save the game](#save-the-game), [music that follows the danger](#music-that-follows-the-danger), [footsteps that fit the ground](#footsteps-that-fit-the-ground), [a cutscene](#a-cutscene), [a line in any script, with a caret that never cuts a letter](#a-line-in-any-script-with-a-caret-that-never-cuts-a-letter), [a menu in several languages, from right to left too](#a-menu-in-several-languages-from-right-to-left-too).
 
@@ -550,6 +550,29 @@ impl realm.World for Town {
 }
 ```
 Change `step` and what `put` sends to have more than dots; `mail` gets their words, which go with `s.tell` to those near, never to all. The player's side, once a frame: `v.pump(now)`, `for _ in 0..v.steps() { v.client.drive(mut me, v.uid, keys) }`, `v.flush(now)`, with `v` from `realm.Visit.open`; draw the others where `v.client.sample(id)` says. The server is a package of its own, as `games/realm_demo`. [engine/realm](../engine/realm/README.md) says the rest.
+
+## A figure from an FBX file that moves
+Packages: `anim` `gfx` `gltf` `math` `rhi`
+```blood
+pub struct Figure { pub moves: Vec<anim.Anim>, id: u32, rig: anim.Rig, pose: Vec<anim.Xf>, world: Vec<anim.Xf>, skin: Vec<math.Mat4> }
+/// Once at the start. `name` ends in .fbx, .glb or .gltf; `app.load_now(name)` reads the bytes of a file in the game's assets.
+pub fn Figure.load(name: str, bytes: [u8], mut b: gfx.Batch) -> Figure needs { rhi.Host } fails { gltf.Error, anim.Bad } {
+    let m = gltf.read_any(name, bytes, gltf.Options {})?.model
+    gltf.turn(mut m)    // Files look to +Z, the engine to -Z.
+    let rig = anim.Rig.from_model(m, 0)?
+    let f = Figure { moves: [], id: b.add(m), pose: rig.rest.clone(), world: rig.world.clone(), skin: rig.skinning(rig.rest), rig }
+    for i in 0..m.clips.len() { f.moves.push(anim.Anim.from_clip(m, i, f.rig, anim.Import {})?) }
+    f
+}
+/// Every frame: move `which` of the file at `t` seconds. `place` is where the figure stands.
+pub fn Figure.push(mut f: Figure, which: u64, t: f32, place: math.Mat4, mut b: gfx.Batch) {
+    f.moves[which].sample(t, mut f.pose)
+    anim.to_world(f.rig, f.pose, mut f.world)
+    f.rig.palette(f.world, mut f.skin)
+    b.push_skinned(f.id, place, f.skin)
+}
+```
+Change `which`: `moves[i].name` is what the take is called in the file. A file of moves alone, without a figure, has no skeleton to load here.
 
 ## Two to four players at one screen
 Packages: `geo` `kit` `math` `rhi` `seq`
