@@ -60,7 +60,7 @@ pub struct Member {
     plays: bool
     addr: u64
     direct_at: u64 = 0
-    /// Proved to be alive by answering us, not merely replayed.
+    /// Answered us, so they are not just a hello someone played back.
     met: bool = false
     gone_at: u64 = 0
     /// The slot they had before they were dropped.
@@ -80,6 +80,10 @@ const MSG_HASHES: u64 = 6
 const MSG_SNAPSHOT: u64 = 7
 const MSG_MAIL: u64 = 8
 const MSG_MATCH: u64 = 9
+/// Bytes of mail that wait for the game to read them; more is dropped.
+const MAX_MAIL: u64 = 4 * MAX_MESSAGE
+/// Newcomers who said hello and have not answered yet.
+const MAX_KNOCKING: u64 = 8
 const LETTER_HELLO: u64 = 1
 const LETTER_REFUSED: u64 = 2
 const LETTER_GONE: u64 = 3
@@ -114,6 +118,9 @@ pub struct Room {
     credit: f32 = 0.0
     snapshot: Option<Vec<u8>> = .None
     banned: Vec<u32> = []
+    /// Members who were here and are not any more. Nobody honest uses their number again, but whoever recorded their
+    /// packets could play them back.
+    retired: Vec<u32> = []
 }
 
 fn Room.base(move d: RoomDesc, code: str, entropy: u64, now: u64) -> Room {
@@ -159,8 +166,15 @@ pub fn Room.is_host(r: Room) -> bool { r.state != .Joining && r.host == r.me }
 pub fn Room.mine(r: Room) -> Option<u64> { r.find(r.me) }
 /// Players and watchers present.
 pub fn Room.present(r: Room) -> u64 { r.members.fold(0u64) { n, m => if m.met && !m.gone { n + 1 } else { n } } }
-/// Everyone taking up a place, including those still arriving.
-fn Room.crowd(r: Room) -> u64 { r.members.fold(0u64) { n, m => if m.gone { n } else { n + 1 } } }
+/// Whether everyone present, not counting an earlier stay of `who`, leaves no place.
+fn Room.full(r: Room, who: u32) -> bool {
+    r.members.fold(0u64) { n, m => if m.met && !m.gone && m.who != who { n + 1 } else { n } } >= std.num.clamp(r.desc.members, 1, 16)
+}
+fn Room.retire(mut r: Room, m: Member) {
+    if !m.met { return }
+    if r.retired.len() >= 65536 { r.retired.drop_front(1024) }
+    r.retired.push(m.uid)
+}
 /// Everyone who plays has said ready. The host does not need to.
 pub fn Room.all_ready(r: Room) -> bool {
     for m in r.members { if m.met && !m.gone && m.plays && !m.ready && m.uid != r.host { return false } }
@@ -298,10 +312,14 @@ fn Room.take_roster(mut r: Room, from: u32, mut d: Reader) {
     let roll = RollbackDesc { players: d.get(4), delay: d.get(4).to_u32(), max_prediction: d.get(5).to_u32(), hold: d.get(64), ..r.desc.rollback }
     let list: Vec<Entry> = []
     for _ in 0..d.upto(16) { list.push(Entry { uid: d.u32(), who: d.u32(), addr: d.get(64), slot: d.get(8), ready: d.flag(), gone: d.flag(), plays: d.flag(), name: d.text(64) }) }
-    if d.bad || host != from || epoch < r.epoch || epoch == r.epoch && (host != r.host && r.host != 0 && host > r.host || host == r.host && edition <= r.edition) { return }
+    if d.bad || epoch > FAR || round > FAR || host != from || epoch < r.epoch || epoch == r.epoch && (host != r.host && r.host != 0 && host > r.host || host == r.host && edition <= r.edition) { return }
     let here = false
-    for e in list { if e.uid == r.me && !e.gone { here = true } }
-    if !here { return }
+    let led = false
+    for e in list {
+        if e.uid == r.me && !e.gone { here = true }
+        if e.uid == host { led = true }
+    }
+    if !here || !led { return }
     r.epoch = epoch
     r.edition = edition
     r.host = host
@@ -328,6 +346,7 @@ fn Room.take_roster(mut r: Room, from: u32, mut d: Reader) {
         if e.uid == r.me && r.state == .Playing && r.roll.me != m.slot { r.roll.me = m.slot }
         r.members.push(m)
     }
+    for m in old { r.retire(m) }
     if r.state == .Playing && !playing {
         r.state = .Lobby
         r.round = round
@@ -373,7 +392,14 @@ pub fn Room.receive(mut r: Room, now: u64, from: u64, packet: [u8]) {
         r.members[i].direct_at = r.now
     }
     let inbox = std.mem.take(mut r.members[i].link.inbox)
-    if r.is_host() && !r.members[i].met { r.welcome(i) }
+    if r.is_host() && !r.members[i].met {
+        if r.full(r.members[i].who) {
+            r.refuse(e.from, from, "The room is full.")
+            let _ = r.members.try_remove(i)
+            return
+        }
+        r.welcome(i)
+    }
     for m in inbox { r.take_message(e.from, m) }
 }
 fn Room.say_gone(mut r: Room, id: u32, addr: u64) {
@@ -409,15 +435,19 @@ fn Room.take_letter(mut r: Room, from: u64, e: Envelope, content: [u8]) {
         let token = d.get(64)
         let plays = d.flag()
         let name = d.text(64)
-        if d.bad || r.find(e.from) is .Some(_) { return }
+        if d.bad || r.find(e.from) is .Some(_) || r.retired.contains(e.from) { return }
         let who = who_of(token)
         if version != r.desc.version {
             r.refuse(e.from, from, "The host plays version ${r.desc.version} of this game, you have ${version}. Install the same version.")
         } else if r.banned.contains(who) {
             r.refuse(e.from, from, "The host removed you from the room.")
-        } else if r.crowd() >= std.num.clamp(r.desc.members, 1, 16) {
+        } else if r.full(who) {
             r.refuse(e.from, from, "The room is full.")
         } else {
+            // They hold no place yet: hellos alone, new or played back, cannot fill the room.
+            let knocking = r.members.fold(0u64) { n, m => if m.met { n } else { n + 1 } }
+            let oldest = r.members.find_index { m => !m.met }
+            if oldest is .Some(k) { if knocking >= MAX_KNOCKING { let _ = r.members.try_remove(k) } }
             let m = r.member(e.from, move name, who, plays, from)
             r.members.push(m)
         }
@@ -434,6 +464,7 @@ fn Room.welcome(mut r: Room, i: u64) {
         // The same person again: their old entry goes, their slot stays theirs.
         seat = r.members[b].slot
         if r.state == .Playing { r.roll.freeze(seat) }
+        r.retire(r.members[b])
         let _ = r.members.try_remove(b)
         if b < at { at -= 1 }
     }
@@ -481,6 +512,7 @@ fn Room.dropped(mut r: Room) {
     r.edition = 0
     r.round = 0
     r.members.clear()
+    r.retired.clear()
     r.joining_since = r.now
     r.asked_at = 0
 }
@@ -498,7 +530,8 @@ fn Room.take_message(mut r: Room, from: u32, m: Message) {
     if kind == MSG_MAIL {
         let call = d.get(16).to_u16()
         let data = d.blob(MAX_MESSAGE)
-        if !d.bad && r.mail.len() < 4096 { r.mail.push(Mail { from, call, reliable: m.reliable, data }) }
+        let kept = r.mail.fold(data.len()) { n, m => n + m.data.len() }
+        if !d.bad && r.mail.len() < 4096 && kept <= MAX_MAIL { r.mail.push(Mail { from, call, reliable: m.reliable, data }) }
         return
     }
     if !m.reliable { return }
@@ -517,14 +550,14 @@ fn Room.take_message(mut r: Room, from: u32, m: Message) {
         let round = d.u32()
         let seed = d.get(64)
         let mask = d.get(8)
-        if d.bad || round <= r.round { return }
+        if d.bad || round > FAR || round <= r.round { return }
         r.round = round
         r.begin(seed, mask)
     } else if kind == MSG_SNAPSHOT && from == r.host {
         let round = d.u32()
         let seed = d.get(64)
         let data = d.blob(MAX_MESSAGE)
-        if d.bad || r.state == .Playing { return }
+        if d.bad || round > FAR || r.state == .Playing { return }
         r.round = round
         r.begin(seed, 0)
         r.events.truncate(r.events.len() - 1)
@@ -598,6 +631,7 @@ pub fn Room.update(mut r: Room, now: u64) {
         let met = m.met
         let expired = m.gone && r.now > m.gone_at + r.desc.reserve && !(m.slot < MAX_PLAYERS && r.state == .Playing && r.roll.frozen >> m.slot.to_u32() & 1 == 1)
         if silent && r.is_host() && !met || expired && r.is_host() {
+            r.retire(r.members[i])
             let _ = r.members.try_remove(i)
             if met { r.publish() }
             continue
