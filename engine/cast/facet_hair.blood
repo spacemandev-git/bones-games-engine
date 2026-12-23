@@ -39,13 +39,14 @@ pub fn Sculpt.hair_cap(mut s: Sculpt, b: Body, line: Hairline, full: f32, c0: ma
     let angles: Vec<f32> = [-half[half.len() - 1 - i] for i in 0..half.len() - 1]
     for i in 0..half.len() - 1 { angles.push(half[i]) }
     let rings: Vec<Vec<Pt>> = []
+    let thick = if level > 1 { full + 0.009 } else { full }
     let rows: Vec<(f32, f32)> = if level == 0 { [(0.0, -0.006), (0.0, 0.55), (0.10, 0.90), (0.40, 1.0), (0.68, 1.0), (0.88, 1.0), (1.0, 1.0)] } else if level == 1 { [(0.0, -0.006), (0.0, 0.8), (0.45, 1.0), (0.85, 1.0), (1.0, 1.0)] } else { [(0.0, -0.006), (0.0, 1.0), (0.7, 1.0)] }
     for r in rows {
         let ring: Vec<Pt> = []
         for a in angles {
             let low = line.at(a)
             let y = anim.lerp(low, 0.2240, r.0)
-            let off = if r.1 < 0.0 { r.1 } else { r.1 * full }
+            let off = if r.1 < 0.0 { r.1 } else { r.1 * thick }
             ring.push(Pt { p: at_head(b, b.soft(skull(a, y, off))), c: c0.lerp(c1, anim.smooth(0.20, 0.0, y)), b: bone })
         }
         rings.push(ring)
@@ -93,22 +94,56 @@ pub fn Sculpt.lock(mut s: Sculpt, b: Body, l: Lock, c0: math.Vec3, c1: math.Vec3
     }
     s.wedge(HAIR, path, at_head(b, c), wide, deep, c0, c1, bones)
 }
+/// Hair combed from the hairline to one place, in `cuts` broad ridges with grooves between them: tied, swept back or parted. `part` is where
+/// the two sides separate in front, degrees to the right; `lift` the thickness over the scalp in the middle of the way.
+pub fn Sculpt.hair_comb(mut s: Sculpt, b: Body, line: Hairline, to: (f32, f32, f32), part: f32, cuts: u32, lift: f32, groove: f32, c0: math.Vec3, c1: math.Vec3, rows: u32) {
+    let bone = Bones.one(b.j(J_HEAD))
+    let c = v3(0.0, 0.095, 0.004)
+    let end = head_place(to).sub(c)
+    let n = cuts * 2
+    let rings: Vec<Vec<Pt>> = []
+    for j in 0..rows + 2 {
+        // The first ring lies under the edge.
+        let t = if j == 0 { 0.0 } else { (j - 1).to_f32() / rows.to_f32() }
+        let ring: Vec<Pt> = []
+        for i in 0..n {
+            let x = i.to_f32() / n.to_f32() * 2.0 - 1.0
+            let a = std.f32.PI * x + anim.deg(part) * (1.0 - x.abs())
+            let odd = i % 2 == 1
+            // The hairline rises a little in each groove.
+            let root = skull(a, line.at(a) + (if odd && a.abs() < 0.9 { groove * 1.6 } else { 0.0 }), 0.0).sub(c)
+            let r = root.scale(1.0 - t).add(end.scale(t))
+            // Turning from one direction to the other keeps to the scalp; straight mixing would dive below it.
+            let (u, w) = (root.normalize_or_zero(), end.normalize_or_zero())
+            let ang = std.f32.acos(u.dot(w).clamp(-0.98, 1.0))
+            let d = if ang < 0.01 { r } else { u.scale(((1.0 - t) * ang).sin()).add(w.scale((t * ang).sin())) }
+            // Hair stands higher over the forehead than at the sides.
+            let full = lift * (0.50 + 0.50 * anim.smooth(0.0, 0.35, t)) * (1.0 + 0.7 * a.cos().max(0.0) * bell(t - 0.25, 0.25))
+            let off = if j == 0 { -0.006 } else { full + (if odd { -groove } else { groove * 0.4 }) * anim.smooth(-0.15, 0.3, t) * (1.0 - 0.5 * t) }
+            let p = if j == 0 { c.add(root.add(root.normalize_or_zero().scale(-0.006))) } else { scalp_at(d, off) }
+            let shade = if odd { 0.70 } else { 1.0 }
+            ring.push(Pt { p: at_head(b, b.soft(p)), c: c0.lerp(c1, t).scale(shade), b: bone })
+        }
+        rings.push(ring)
+    }
+    s.solid(HAIR, rings)
+}
 /// The names of the ready cuts.
 pub const CUTS: [str; 4] = ["crop", "swept", "ponytail", "shaved"]
 /// What a `hair` line asks for.
 pub struct Hairdo { pub cut: str, pub color: math.Vec3, pub tip: math.Vec3, pub full: f32 = 1.0, pub long: f32 = 1.0, pub part: f32 = 25.0, pub line: Hairline = Hairline {}, pub tie: math.Vec3, pub first: u32 = 0 }
 fn Sculpt.facet_hair(mut s: Sculpt, b: Body, k: Hairdo, level: u64) {
     let head = Bones.one(b.j(J_HEAD))
-    let (c0, c1) = (k.color.scale(0.78), k.tip)
     if k.cut == "shaved" { return s.hair_cap(b, k.line, 0.0045, k.color, k.color, level) }
-    let thick = (if k.cut == "crop" { 0.010f32 } else { 0.0125 }) * k.full
-    s.hair_cap(b, k.line, thick, c0, if k.cut == "crop" { k.color.scale(0.95) } else { c0 }, level)
+    let thick = (if k.cut == "crop" { 0.010f32 } else { 0.0150 }) * k.full
+    if k.cut == "crop" { s.hair_cap(b, k.line, thick, k.color, k.color.scale(0.80), level) }
     if k.cut == "crop" {
         if level > 1 { return }
         // Rows of spikes over the top, leaning forward, the front one longest.
         for r in 0..5u32 {
             let n = [5u32, 6, 7, 6, 4][r.to_u64()]
             if level == 1 && r % 2 == 1 { continue }
+            let n = if level == 1 { 3 } else { n }
             for i in 0..n {
                 let x = (i.to_f32() + 0.5) / n.to_f32() * 2.0 - 1.0
                 let (r1, r2) = (anim.chance(31, r * 9 + i), anim.chance(32, r * 9 + i))
@@ -117,29 +152,26 @@ fn Sculpt.facet_hair(mut s: Sculpt, b: Body, k: Hairdo, level: u64) {
                 let up = v3(d.x, (0.0135f32 - d.x * d.x - d.z * d.z * 0.9).max(0.0004).sqrt(), d.z)
                 let root = scalp_at(up, thick - 0.006)
                 let n0 = root.sub(v3(0.0, 0.095, 0.004)).normalize_or_zero()
-                let go = n0.scale(0.75).add(v3(x * 0.15 + (r2 - 0.5) * 0.4, 0.15, -0.75)).normalize_or_zero()
-                let long = (0.034 + 0.014 * r1 + (if r == 0 { 0.012 } else { 0.0 })) * k.long
+                let go = n0.scale(0.40).add(v3(x * 0.12 + (r2 - 0.5) * 0.3, 0.72, -0.42)).normalize_or_zero()
+                let long = (0.030 + 0.014 * r1 + (if r == 0 { 0.008 } else { 0.0 })) * k.long
                 let path = [at_head(b, root.sub(go.scale(0.012))), at_head(b, root.add(go.scale(long * 0.45)).add(n0.scale(0.004))), at_head(b, root.add(go.scale(long)))]
-                let w = 0.017 * b.head
-                s.wedge(HAIR, path, at_head(b, root.sub(n0.scale(0.05)).add(go.scale(0.03))), [w, w * 0.80, 0.0], [w * 0.5, w * 0.62, 0.0], k.color.scale(0.85), k.tip.scale(1.05), { _v => head })
+                let w = (if level == 1 { 0.034 } else { 0.021 }) * b.head
+                s.wedge(HAIR, path, at_head(b, root.sub(n0.scale(0.05)).add(go.scale(0.03))), [w, w * 0.80, 0.0], [w * 0.36, w * 0.44, 0.0], k.color, k.tip, { _v => head })
             }
         }
         return
     }
     if k.cut == "swept" || k.cut == "ponytail" {
-        // Locks from the hairline and the parting over the head to the tie behind.
-        let n: u32 = if level == 0 { 7 } else if level == 1 { 4 } else { 0 }
-        for o in [-1.0f32, 1.0] { for i in 0..n {
-            let t = i.to_f32() / (n - 1).to_f32()
-            let a = anim.lerp(k.part * (if o > 0.0 { 1.0 } else { -0.2 }) * 0.6 + o * 6.0, o * 104.0, t)
-            let y = (k.line.at(anim.deg(a)) - CHIN) / 0.2624 + 0.02
-            let r1 = anim.chance(41, i * 2 + (if o > 0.0 { 1 } else { 0 }))
-            let up = anim.lerp(0.955, 0.62, t)
-            let way: Vec<(f32, f32, f32)> = [(a, y, 0.006), (a + o * anim.lerp(18.0, 14.0, t), anim.lerp(y, up, 0.62), thick + 0.012 * k.full), (o * anim.lerp(118.0, 138.0, t), up, thick + 0.008 * k.full), (o * 172.0, anim.lerp(0.74, 0.60, t), thick + 0.006)]
-            s.lock(b, Lock { way, wide: anim.lerp(0.030, 0.024, t), deep: 0.0085 + 0.004 * r1, root: 0.75, tip: 0.35, belly: 0.4, steps: if level == 0 { 6 } else { 4 } }, c0.lerp(k.color, 0.3 + 0.5 * r1), k.color.lerp(k.tip, r1), { _v => head })
-        } }
+        let tied = k.cut == "ponytail"
+        let to: (f32, f32, f32) = if tied { (180.0, 0.70, 0.010) } else { (180.0, 0.20, 0.004) }
+        s.hair_comb(b, Hairline { side: std.f32.max(k.line.side, 0.50), ..k.line }, to, k.part, if level == 0 { 10 } else if level == 1 { 6 } else { 3 }, thick * (if level > 1 { 2.0 } else { 1.0 }), if level == 0 { 0.0075 } else { 0.0 }, k.color, k.color.lerp(k.tip, 0.35), if level == 0 { 6 } else { 4 - level.to_u32() })
     }
     if k.cut == "ponytail" {
+        // Two strands that got away frame the face.
+        if level == 0 { for o in [-1.0f32, 1.0] {
+            let way: Vec<(f32, f32, f32)> = [(o * 44.0, 0.80, 0.010), (o * 60.0, 0.62, 0.014), (o * 64.0, 0.36, 0.012), (o * 60.0, 0.12 + 0.05 * o, 0.012)]
+            s.lock(b, Lock { way, wide: 0.0105, deep: 0.006, root: 0.8, tip: 0.0, belly: 0.4, steps: 5 }, k.color, k.tip, { _v => head })
+        } }
         let at = tail_places(b, k.long)
         // The tie, then three locks that make one tail with a jagged end.
         let r = 0.017 * b.head
@@ -149,13 +181,13 @@ fn Sculpt.facet_hair(mut s: Sculpt, b: Body, k: Hairdo, level: u64) {
         for q in [(-0.010f32, 1.0f32), (0.0, 1.35), (0.010, 1.1)] {
             band.push([Pt { p: at[0].add(dir.scale(q.0 * b.head)).add(v3((a.to_f32() * 1.0472).cos() * r * q.1, 0.0, 0.0)).add(up.scale((a.to_f32() * 1.0472).sin() * r * q.1)), c: k.tie, b: head } for a in 0..6u32])
         }
-        s.solid(LEATHER, band)
+        if level == 0 { s.solid(LEATHER, band) }
         for i in 0..(if level == 0 { 3u32 } else { 1 }) {
             let x = [0.0f32, -1.0, 1.0][i.to_u64()]
             let end = [1.0f32, 0.86, 0.92][i.to_u64()]
             let path: Vec<math.Vec3> = []
             let (wide, deep): (Vec<f32>, Vec<f32>) = ([], [])
-            let steps: u32 = if level == 0 { 7 } else { 4 }
+            let steps: u32 = if level == 0 { 7 } else { 4 - level.to_u32() }
             for q in 0..=steps {
                 let t = q.to_f32() / steps.to_f32()
                 let body = (t * 3.14159 * 0.92 + 0.25).sin().max(0.0)
