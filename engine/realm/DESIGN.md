@@ -37,17 +37,24 @@ The server binary opens no window and needs no graphics card or GPU library.
 ## Agreement
 ```blood
 // net/session.blood: one connection, both ends, no sockets.
-pub struct ServerKey { .. }                       // Ed25519 or X25519 public key of the server, 52 letters as text: pinned by the client
+pub struct ServerKey { .. }                       // X25519 public key of the server, 52 letters as text: pinned by the client. .of(secret), .text(), .parse(text)
 pub enum SessionState { Greeting, Open, Closed(str) }
-pub struct Session { pub state, pub rtt, pub mail: Vec<Mail>, .. }
-pub fn Session.dial(server: ServerKey, game: str, version: u32, hello: [u8], entropy: [u8; 32], now: u64) -> Session
+pub struct Session { pub id: u32, pub state, pub rtt, pub mail: Vec<Mail>, .. }        // Mail.from is 0: whoever is on the other end
+pub fn Session.dial(server: ServerKey, game: str, version: u32, hello: [u8], entropy: [u8; 32], now: u64) -> Session   // hello: up to 1,024 bytes
 pub fn Session.receive(mut s: Session, now: u64, packet: [u8]) -> bool
 pub fn Session.tell(mut s: Session, call: u16, data: [u8], reliable: bool) -> bool   // false: too much is waiting
 pub fn Session.flush(mut s: Session, now: u64, mut out: Vec<Vec<u8>>)
-pub fn Session.close(mut s: Session, why: str)
+pub fn Session.close(mut s: Session, why: str)    // the reason travels: flush goes on until s.gone()
+pub fn Session.gone(s: Session) -> bool           // closed, and said so: the server may forget it
+pub fn Session.silence(s: Session) -> u64         // milliseconds since anything was heard
+pub fn Session.newest(s: Session) -> bool         // the packet just received is the newest so far
+pub fn Session.moved(mut s: Session)              // packets now go to another address: start gently there
+pub fn session_id(packet: [u8]) -> u32            // which session a packet is for; 0: none yet, ask the Porter
 // The server's first answer keeps no state and is no larger than the question (cookie), so forged senders cost nothing.
+pub struct PorterDesc { game, version, half_open = 4096, per_second = 1000, limits: Limits }
 pub struct Porter { .. }                          // the server's door: secret key, cookies, versions
-pub fn Porter.answer(mut p: Porter, now: u64, from: u64, packet: [u8]) -> Answer    // .Reply(bytes) | .Welcome(Session, hello) | .Drop
+pub fn Porter.new(d: PorterDesc, secret: [u8; 32], entropy: [u8; 32]) -> Porter
+pub fn Porter.answer(mut p: Porter, now: u64, from: u64, packet: [u8]) -> Answer    // .Reply(bytes) | .Welcome { session, hello } | .Drop
 
 // realm/serve.blood
 pub trait World {
@@ -66,6 +73,24 @@ pub fn serve<W: World>(d: RealmDesc, mut w: W)     // until told to stop (SIGTER
 let v = realm.Visit.open("ws://127.0.0.1:47900", key, "market", 1, hello)   // udp://… natively; wss:// in browsers
 v.pump(now); v.client.drive(mut me, id, input); v.client.sample(id); v.tell(call, data, reliable); v.mail; v.flush(now); v.state()
 ```
+### A packet arrives at the server
+```blood
+let id = net.session_id(packet)
+if sessions has id { if s.receive(now, packet) && from != route(id) && s.newest() { set route(id) = from; s.moved() } }
+else { match porter.answer(now, from, packet) { .Reply(b) => send(from, b), .Welcome { session, hello } => admit, or session.close(why), .Drop => {} } }
+```
+### Coming back
+There is no ticket to hand out and none to steal: a session *is* its number and its keys, and not the address or socket it came through.
+Every packet carries the number, and only who holds the keys can seal one. So a player whose address changed, or whose WebSocket broke and was
+dialled again, just goes on sending the same `Session` through the new way. The gate finds it by `session_id`, sees that the packet is real and the
+newest, and answers there from now on. Nothing that was told reliably is lost or comes twice.
+- A session stays for `Limits.patience` (20 s) of silence. While the other end is silent it sends about one small packet a second, not the world.
+- `moved` starts the speed anew and sends at most three times what came from the new address until that address has confirmed something sent
+  there: nobody can point a server's stream at a stranger with a copied packet.
+- `visit.blood` keeps the `Session` when a socket breaks and dials the socket again; it must not call `Session.dial` for that.
+- A program that was closed, or a browser page loaded anew, has lost the keys: it dials again, and `World.admit` gives the same person the same
+  uid (and closes the older session). Keys are never written to disk.
+
 `net.Server` gets `tell` and an outbox that `serve` empties; `Server.pull` and `push` for `Room` remain.
 Exact Blood syntax (linear values, `needs`, `fails`) is the owners' to settle; keep names and meaning.
 
