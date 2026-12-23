@@ -22,8 +22,9 @@ The game is an example of [organs](../../docs/ORGANS.md), modules that extend th
 | | |
 | --- | --- |
 | `WEATHER=storm` | begins with it, for pictures: own, cloudy, mist, rain, storm or snow |
+| `DEMO=1` | it rains, and she fishes alone until the soup is done |
 
 ## Limits
 
-- `tools/bones playtest lakeside` walks to the rod but cannot fish, since a bite wants a quick answer. It reports the goals `catch_fish` and `soup` as not reached. A script that fishes wins in under two minutes.
+- `tools/bones playtest lakeside` walks to the rod but cannot fish, since a bite wants a quick answer, and reports `catch_fish` and `soup` as not reached, and E as dead, which only works at the stone. With `--env DEMO=1` the game is played to its end.
 - The grass is a texture and tufts of a model, not `engine/foliage`.

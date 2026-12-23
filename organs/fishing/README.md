@@ -23,7 +23,7 @@ entity jetty_end at=0.4,0.14,-1.7
 | --- | --- |
 | Says | `fishing.Catch { name, kg, first, record }`: hear it with `organ.Hear<fishing.Catch>`, or read `g.organs.all.fishing.caught.said` after the tick |
 | Asks | `weather.Report`. In rain fish bite sooner, and eels bite at all. Without `weather` in the game the rest works the same |
-| For the game | `stage`, so the hero can stand still; `count(name)`, `book`; `fish`, a list of your own to fish for boots or stars |
+| For the game | `stage`, so the hero can stand still; `strain` and `line`, 0..1; `count(name)`, `book`; `fish`, a list of your own to fish for boots or stars |
 | Keys | F and B, or two gamepad buttons; the player can change them |
 | Saves | the book, and the fish on the line |
 | Touches | nothing outside the game |
