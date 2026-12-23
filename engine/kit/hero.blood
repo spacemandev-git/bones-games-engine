@@ -17,7 +17,13 @@ pub struct Hero {
     /// 0 on the ground, 1 fully in the falling pose, and seconds in the air.
     lift: f32 = 0.0
     air: f32 = 0.0
+    acts: Vec<Act> = []
+    act: u64 = 0
+    /// Seconds since the last gesture began.
+    since: f32 = 1000.0
 }
+/// Something a hero does with the upper body while the legs go on.
+struct Act { name: str, clip: anim.Anim, mask: Vec<f32> }
 /// A generated person ready to draw.
 pub struct Actor { pub model: u32, pub rig: anim.Rig, pub pose: Vec<anim.Xf>, pub world: Vec<anim.Xf>, skin: Vec<math.Mat4> }
 pub fn Actor.new(mut b: gfx.Batch, d: anim.HumanDesc) -> Actor needs { rhi.Host } {
@@ -48,6 +54,12 @@ pub fn Hero.place(mut h: Hero, mut w: phys.World, pos: math.Vec3, yaw: f32) {
     h.walker = anim.Walker { at: pos, yaw }
     // It stands there at once, also behind a title that comes before the first tick.
     h.walker.tick(h.look.rig, anim.Move { forward: 0.0 }, TICK, mut h.look.pose, mut h.look.world, { _, _ => pos.y })
+    h.since = 1000.0
+}
+/// Puts it where the scene's `spawn who=...` is.
+pub fn Hero.spawn(mut h: Hero, mut l: Level, who: str) {
+    let (pos, yaw) = l.spawn_of(who)
+    h.place(mut l.world, pos, yaw)
 }
 /// One tick: `go` is where to in the world, no longer than 1. `turn` turns it to face where it goes. Call before `World.step`.
 pub fn Hero.step(mut h: Hero, mut w: phys.World, go: math.Vec3, fast: bool, jump: bool, turn: bool) {
@@ -80,6 +92,44 @@ pub fn Hero.step(mut h: Hero, mut w: phys.World, go: math.Vec3, fast: bool, jump
         anim.blend(mut h.look.pose, up, h.lift)
         anim.to_world(h.look.rig, h.look.pose, mut h.look.world)
     }
+    h.gesture()
+}
+/// A stroke of a sword from right to left, for `Hero.learn`.
+pub const SLASH: str = """
+    0 hips turn_r 24 spine turn_r 34 lean 6 arm_r up 78 back 34 elbow_r bend 40 hand_r grip 1 arm_l forward 30 elbow_l bend 60
+    0.08 snap hips turn_l 10 spine turn_l 20 lean 12 arm_r up 74 forward 74 elbow_r bend 4 arm_l back 20 out 24
+    0.2 hips turn_l 26 spine turn_l 44 lean 14 arm_r up 40 forward 88 in 30 elbow_r bend 24
+    0.36 idle hand_r grip 1
+"""
+
+/// Teaches the hero a gesture by an `anim.Recipe` text, such as `0 idle; 0.1 snap arm_r up 90; 0.4 idle`.
+pub fn Hero.learn(mut h: Hero, name: str, recipe: str) needs { rhi.Plat } {
+    let made = try { (anim.Recipe.parse(recipe)?.clip(h.look.rig)?, h.look.rig.mask(["spine"], 1.0)?) } catch { anim.Bad { why } => {
+        app.log("gesture $name: $why")
+        return
+    } }
+    h.acts.push(Act { name: name.clone(), clip: made.0, mask: made.1 })
+}
+/// Begins a gesture it has learned.
+pub fn Hero.act(mut h: Hero, name: str) { for i in 0..h.acts.len() { if h.acts[i].name == name {
+    h.act = i
+    h.since = 0.0
+} } }
+/// Seconds since the last gesture began, and a long time when there was none.
+pub fn Hero.acting(h: Hero) -> f32 { h.since }
+fn Hero.gesture(mut h: Hero) {
+    h.since += TICK
+    if h.act >= h.acts.len() || h.since >= h.acts[h.act].clip.duration { return }
+    let left = h.acts[h.act].clip.duration - h.since
+    let up: Vec<anim.Xf> = h.look.pose.clone()
+    h.acts[h.act].clip.sample(h.since, mut up)
+    anim.blend_masked(mut h.look.pose, up, h.acts[h.act].mask, (left * 12.0).min(1.0))
+    anim.to_world(h.look.rig, h.look.pose, mut h.look.world)
+}
+/// Where to draw a thing it holds in the right hand: the thing's +Y points forward out of the fist, its origin is the grip.
+pub fn Hero.grip(h: Hero, alpha: f32) -> math.Mat4 {
+    let hand = h.look.world[std.num.max(h.look.rig.find("hand_r"), 0).to_u64()].to_mat4()
+    math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(h.yaw), h.at(alpha)).mul(hand).mul(math.Mat4.from_rotation_translation(math.Quat.from_rotation_x(-std.f32.HALF_PI), math.Vec3.new(0.07, 0.0, 0.0)))
 }
 /// Between the last two ticks.
 pub fn Hero.at(h: Hero, alpha: f32) -> math.Vec3 { h.was.lerp(h.body.pos, alpha) }
