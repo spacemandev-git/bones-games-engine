@@ -71,6 +71,7 @@ test('a character leaves as a file and is taken in again under other names', asy
   for (const q of j.nodes) { const m = /^(.*)_([lr])$/.exec(q.name); if (m) q.name = `rig:${m[2] === 'l' ? 'Left' : 'Right'}${other[m[1]] ?? m[1]}` } const s = j.scenes[0]; j.nodes.push({ name: 'Armature', scale: [100, 100, 100], children: s.nodes }); s.nodes = [j.nodes.length - 1]
   const t = Buffer.from(JSON.stringify(j).padEnd(Math.ceil(Buffer.byteLength(JSON.stringify(j)) / 4) * 4)), h = Buffer.from(b.subarray(0, 20)); h.writeUInt32LE(b.length - n + t.length, 8); h.writeUInt32LE(t.length, 12); writeFileSync(f, Buffer.concat([h, t, b.subarray(20 + n)]))
   const a = await c({ do: 'adopt', what: glb, save: 'build/make-test/guest.map', out: 'build/make-test/guest.png' }); assert.ok(!a.bad, a.text); assert.equal(a.pictures, 1); assert.match(a.text, /centimetres/); assert.match(a.text, /its own clips: wave/)
+  const l = await c({ do: 'film', what: 'wayfarer', move: glb, frames: 2, out: 'build/make-test/learned.png' }); assert.ok(!l.bad, l.text); assert.match(l.text, /moves of the file: wave/); assert.match((await c({ do: 'film', what: 'wayfarer', move: `${glb}:wive` })).text, /there are wave/)
   const map = join(dir, 'guest.map'); assert.match(readFileSync(map, 'utf8'), /^arm_l = rig:LeftArm$/m); writeFileSync(map, 'arm_l = rig:LeftArmm\n')
   const wrong = await c({ do: 'sheet', what: glb, view: 'three' }); assert.ok(wrong.bad); assert.match(wrong.text, /line 1 of the table.*did you mean "rig:LeftArm"/)
 })
