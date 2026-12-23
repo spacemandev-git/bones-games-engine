@@ -55,11 +55,12 @@ M4, least of 30, other builds running. Reading and placing in the sheet:
 | fox, 14 pictures of 44 x 32, 5 KB | 0.4 ms | 0.2 ms |
 | village, 120 x 17 cells in 9 layers, with all its pictures | 1.3 ms | 6.0 ms |
 
-1,000,000 broken files, 100,000 for each of ten readers: none crashed or hung, the slowest took 9 ms, the most memory was 66 MB (`games/fuzz`, targets `art/…`). A game that does not use `art` does not carry it.
+1,000,000 broken files, 100,000 for each of ten readers: none crashed or hung, the slowest took 17 ms by itself (20 MB of text), the most memory was 66 MB (`games/fuzz`, targets `art/…`). A game that does not use `art` does not carry it.
 
 ## Limits
 
 - A small file can use one picture, tile, name or template over and over. That ends at sums no drawn game reaches: 4 million pictures and events in all clips of a file, 64 MB of repeated names, 256 MB of what tiles and templates give to objects, 64 million pixels of tiles in one map. A file above them is refused, or read without the rest and `notes` says so.
+- A file may unpack to 67 million pixels, all frames and their layers together: about 250 frames of 640 x 360, or 25 of 1920 x 1080. More needs a larger `Options.max_pixels`, and memory.
 - One picture is at most 2046 x 2046; a sheet has up to 8 pages of that size (`sheet.most`), 16 MB each.
 - Animated WebP and PNG files give their first picture. Take `.gif` or `.aseprite`.
 - Files are watched natively only, not in browsers. Files inside an `asset` pack are not found: leave them loose in `assets`.
