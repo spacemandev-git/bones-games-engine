@@ -11,6 +11,7 @@ a.tune("gravity", mut g.gravity, 0.0, 30.0)    if a.command("restart") { … }
 a.player(feet, yaw)    a.goal("exit", won)     a.marker("exit", pos)     a.entity("wolf", pos, "hp 5")
 a.control("jump", app.KEY_SPACE)               a.mouse_look(0.0025)      a.bounds(lo, hi)
 a.cue("jump")          a.audio(mix)            let cam = a.view(cam)     if !a.drawing() { return app.end() }
+a.loading()            before the first begin and on frames of a loading screen: tools wait, no tick counts
 a.zone_start("ai")     a.zone_end()            a.gpu_zone(4, "water")    a.count(cmd)
 ```
 

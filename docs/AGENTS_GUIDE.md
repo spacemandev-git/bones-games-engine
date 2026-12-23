@@ -42,6 +42,7 @@ g.agent.probe("speed", v); g.agent.tune("jump speed", mut g.jump, 0.0, 20.0)
 if g.agent.command("restart") { … }
 g.agent.cue("jump"); g.agent.audio(mix)                finds silent sounds
 if !g.agent.drawing() { return g.app.end() }           before drawing: the tester then runs a minute in milliseconds
+g.agent.loading()                                      after Agent.open and on every loading-screen frame: tools wait for the world
 g.frame.begin(…, g.agent.view(cam), …)                 lets tools move the camera
 g.agent.zone_start("ai") … g.agent.zone_end(); g.agent.count(c)      what the profiler shows
 ```

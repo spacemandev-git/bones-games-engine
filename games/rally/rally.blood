@@ -2,7 +2,8 @@
 /// recorded and shown to tools.
 namespace rally
 
-fn number(name: str, other: f32) -> f32 needs { rhi.Plat } { if app.env(name) is .Some(s) { (std.num.parse_f64(s) ?? other.to_f64()).to_f32() } else { other } }
+/// The number in a setting of the environment, or `other`.
+fn number(text: Option<str>, other: f32) -> f32 { if text is .Some(s) { (std.num.parse_f64(s) ?? other.to_f64()).to_f32() } else { other } }
 
 /// Everything that takes time to make.
 pub struct World {
@@ -74,6 +75,7 @@ pub struct Game {
     most: u32 = 1000
     /// A page to open at once: setup, times, settings, pause, results or replay.
     open: str = ""
+    fixed: bool = false
     shots: u32 = 0
     late: u32 = 0
     best: Vec<f32>
@@ -96,6 +98,7 @@ pub fn init(web: bool) -> Game needs { rhi.Host, rhi.Plat } {
     if ui.Strings.parse(ui.WORDS_EN) is .Ok(s) { u.strings = s }
     let book = Book { records: [], setup: Setup { car: 0, weather: 0, help: 1, rivals: 2 }, follow: 0, settings: "", runs: 0 }
     let link = agent.Agent.open()
+    link.loading()
     let quick = app.env("BONES_LINK").is_some() || app.env("RALLY_BOT").is_some()
     // Tools start from the same page every time.
     if !quick && app.env("RALLY_PAGE").is_none() && app.env("BONES_RECORD").is_none() && app.env("BONES_REPLAY").is_none() { let _ = logic.load("rally", mut book) }
@@ -103,11 +106,11 @@ pub fn init(web: bool) -> Game needs { rhi.Host, rhi.Plat } {
     set.load(book.settings)
     let setup = book.setup
     if quick { setup = Setup { car: 0, weather: 0, help: 2, rivals: 1 } }
-    setup = Setup { car: number("CAR", setup.car.to_f32()).to_u32(), weather: number("WEATHER", setup.weather.to_f32()).to_u32(), help: number("HELP", setup.help.to_f32()).to_u32(), rivals: number("RIVALS", setup.rivals.to_f32()).to_u32() }
-    if app.env("QUALITY").is_some() { set.quality = number("QUALITY", 2.0).to_u64() }
+    setup = Setup { car: number(app.env("CAR"), setup.car.to_f32()).to_u32(), weather: number(app.env("WEATHER"), setup.weather.to_f32()).to_u32(), help: number(app.env("HELP"), setup.help.to_f32()).to_u32(), rivals: number(app.env("RIVALS"), setup.rivals.to_f32()).to_u32() }
+    if app.env("QUALITY").is_some() { set.quality = number(app.env("QUALITY"), 2.0).to_u64() }
     let g = Game {
         app: a, ui: u, paint: ui.Painter.new(), pad: ui.Pad.new(), hands: hands_of(), keys: keys_of(), clock: logic.Clock {}, sounds: Sounds.new(), agent: link, web, settings: set, book, setup
-        mine: Ghost { model: 0, time: 0.0, splits: [], poses: [] }, tape: logic.Recorder.open(), cams: Cams.new(), fast: number("BONES_FAST", 0.0).to_u32(), quick, sheet: app.env("SHEET") ?? "", from: number("RALLY_FROM", START), open: app.env("RALLY_PAGE") ?? "", most: number("SHEET_MAX", 1000.0).to_u32(), best: Vec.filled(33, 1000.0f32)
+        mine: Ghost { model: 0, time: 0.0, splits: [], poses: [] }, tape: logic.Recorder.open(), cams: Cams.new(), fast: number(app.env("BONES_FAST"), 0.0).to_u32(), quick, sheet: app.env("SHEET") ?? "", from: number(app.env("RALLY_FROM"), START), open: app.env("RALLY_PAGE") ?? "", fixed: app.env("RALLY_FIXED").is_some(), most: number(app.env("SHEET_MAX"), 1000.0).to_u32(), best: Vec.filled(33, 1000.0f32)
     }
     if app.env("RALLY_BOT").is_some() { g.setup.help = 3 }
     if app.env("RALLY_CAM") is .Some(c) { g.cams.seat = match c { "bonnet" => .Bonnet, "far" => .Far, "side" => .Trackside, _ => .Chase } }
@@ -123,6 +126,8 @@ fn Game.look(mut g: Game) {
     g.sounds.volumes(g.settings)
     if g.world.len() > 0 {
         let q = quality(std.num.min(g.settings.quality, 2).to_u32())
+        // Measurements want the same pixels every time.
+        if g.fixed { q.target = 0.0 }
         g.world[0].scene.apply(q)
         g.world[0].scene.frame.post.gain = math.Vec3.splat(0.7 + 0.6 * g.settings.brightness)
     }
@@ -149,6 +154,7 @@ fn Game.build(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
         3 => { g.load.scatter = [plant(g.load.stage[0], mut g.load.layout)] }
         4 => {
             let q = quality(std.num.min(g.settings.quality, 2).to_u32())
+            q.forest = number(app.env("FOREST"), q.forest)
             if (try g.load.scatter.pop()).ok() is .Some(s) { g.load.scene = [Scene.new(g.load.stage[0], move s, q)] }
         }
         5 => {
@@ -449,6 +455,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let pad = logic.read_pad(0)
     g.ui.begin(g.app.input, g.pad, g.app.w, g.app.h, g.app.dt)
     if g.mode is .Loading {
+        g.agent.loading()
         g.build()
         g.screens()
         g.present_flat()
@@ -576,7 +583,7 @@ fn World.draw(mut w: World, a: app.App, cam: gfx.Camera, time: f64, weather: u32
 fn Game.pictures(mut g: Game) needs { rhi.Host, rhi.Plat } {
     if g.sheet.is_empty() || !(g.mode is .Drive) { return }
     let run = g.race[0].racers[0].run
-    let gap = number("SHEET_STEP", 170.0)
+    let gap = number(app.env("SHEET_STEP"), 170.0)
     if run >= g.from + 2.0 + g.shots.to_f32() * gap || (g.race[0].racers[0].done && g.late == 0) {
         app.screenshot("${g.sheet}${1000 + g.shots}.png", g.app.w, g.app.h)
         g.shots += 1
@@ -609,7 +616,7 @@ fn Game.tell(mut g: Game) needs { rhi.Host, rhi.Plat } {
         g.agent.marker(name, s.place(std.f32.min(c.run + 14.0 + c.body.speed() * 0.6, std.f32.min(at + 12.0, s.finish + 20.0)), 0.0))
     }
     for k in [("throttle", app.KEY_W), ("brake", app.KEY_S), ("left", app.KEY_A), ("right", app.KEY_D), ("hand brake", app.KEY_SPACE), ("reset", app.KEY_R), ("camera", app.KEY_C)] { g.agent.control(k.0, k.1) }
-    for z in [(1u32, "opaque"), (2, "late"), (3, "tone"), (4, "land and forest"), (12, "particles"), (20, "clouds"), (21, "fog"), (25, "clusters"), (26, "ambient occlusion"), (27, "resolve"), (28, "bloom"), (31, "interface")] { g.agent.gpu_zone(z.0, z.1) }
+    for z in [(1u32, "opaque"), (2, "late"), (3, "tone"), (4, "land and forest"), (12, "particles"), (20, "clouds"), (21, "fog"), (25, "clusters"), (26, "ambient occlusion"), (27, "resolve"), (28, "bloom"), (29, "exposure"), (30, "final"), (31, "shadow, near"), (32, "shadow, middle")] { g.agent.gpu_zone(z.0, z.1) }
 }
 const GOALS: u32 = 12
 
