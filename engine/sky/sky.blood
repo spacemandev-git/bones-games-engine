@@ -72,6 +72,10 @@ pub struct Sky {
     /// This frame's flash; add thunder by the distance to it.
     pub flash: Flash = Flash {}
     pub desc: SkyDesc
+    /// Another camera of this moment was drawn before: its shadows of clouds, light and reflections stay. See `Eye`.
+    pub again: bool = false
+    /// Frames of this size so far, whichever camera came first in them.
+    moments: u32 = 0
     air: Air
     data: rhi.Buffer
     frame_data: rhi.Buffer
@@ -104,6 +108,7 @@ pub struct Sky {
     resolve_layout: rhi.Layout
     resolving: rhi.Pipeline
     lighting: rhi.Pipeline
+    fog_layout: rhi.Layout
     light_groups: Vec<rhi.Group>
     draw_layout: rhi.Layout
     sky_pipe: rhi.Pipeline
@@ -238,10 +243,6 @@ pub fn Sky.new(mut f: gfx.Frame, desc: SkyDesc) -> Sky needs { rhi.Host } {
     let cube_top = level(cube, .D2Array, 0)
     f.use_sky(gfx.SkyViews { env: cube_all, air: air_sum.view(), clouds: shadow.view(), data: frame_data })
 
-    let light_groups = [rhi.group(fog_layout, [
-        rhi.Bind.buffer(0, data), rhi.Bind.texture(1, trans), rhi.Bind.texture(2, multi), rhi.Bind.sampler(3, clamped), rhi.Bind.sampler(4, tiled), rhi.Bind.texture(5, fine), rhi.Bind.texture(6, shadow),
-        rhi.Bind.texture(7, cells[1 - i]), rhi.Bind.texture(8, cells_fog[1 - i]), rhi.Bind.texture(9, cells[i]), rhi.Bind.texture(10, cells_fog[i]), rhi.Bind.texture(11, fog_far), rhi.Bind.texture(12, air_sum),
-    ]) for i in 0..2u64]
     let sky = Sky {
         desc
         air: Air.new()
@@ -276,7 +277,8 @@ pub fn Sky.new(mut f: gfx.Frame, desc: SkyDesc) -> Sky needs { rhi.Host } {
         resolve_layout
         resolving: rhi.compute(rhi.shader("${gfx.PRELUDE}${COMMON}${SCREEN}${RESOLVE}"), "resolve", [f.lean_layout, resolve_layout])
         lighting: rhi.compute(fog_shader, "light", [f.lean_layout, fog_layout])
-        light_groups
+        fog_layout
+        light_groups: []
         draw_layout
         sky_pipe: rhi.pipeline(behind)
         front_pipe: rhi.pipeline(front)
@@ -285,6 +287,10 @@ pub fn Sky.new(mut f: gfx.Frame, desc: SkyDesc) -> Sky needs { rhi.Host } {
         rain_pipe: small_things(draw_shader, f.layout, draw_layout, "fall", .Premul)
     }
     sky.shade_group = sky.cloud_group(shadow, dummy2, cube_top)
+    for i in 0..2u64 {
+        let g = sky.light_group(sky.cells, sky.cells_fog, sky.air_sum, sky.fog_far, i)
+        sky.light_groups.push(g)
+    }
     sky
 }
 /// Quads that are placed by their vertex shader `vs_NAME`: stars, lightning, rain.
@@ -298,6 +304,13 @@ fn Sky.cloud_group(s: Sky, out: rhi.Texture, out_depth: rhi.Texture, out_cube: r
     rhi.group(s.cloud_layout, [
         rhi.Bind.buffer(0, s.data), rhi.Bind.texture(1, s.trans), rhi.Bind.texture(2, s.multi), rhi.Bind.sampler(3, s.clamped), rhi.Bind.sampler(4, s.tiled), rhi.Bind.texture(5, s.shape), rhi.Bind.texture(6, s.fine), rhi.Bind.texture(7, s.weather), rhi.Bind.texture(8, s.heaps), rhi.Bind.texture(9, s.view_tex),
         rhi.Bind.texture(10, out), rhi.Bind.texture(11, out_depth), rhi.Bind.view(12, out_cube),
+    ])
+}
+/// Writes the air volume `i` of two and reads the other.
+fn Sky.light_group(s: Sky, cells: [rhi.Texture], cells_fog: [rhi.Texture], air_sum: rhi.Texture, fog_far: rhi.Texture, i: u64) -> rhi.Group needs { rhi.Host } {
+    rhi.group(s.fog_layout, [
+        rhi.Bind.buffer(0, s.data), rhi.Bind.texture(1, s.trans), rhi.Bind.texture(2, s.multi), rhi.Bind.sampler(3, s.clamped), rhi.Bind.sampler(4, s.tiled), rhi.Bind.texture(5, s.fine), rhi.Bind.texture(6, s.shadow),
+        rhi.Bind.texture(7, cells[1 - i]), rhi.Bind.texture(8, cells_fog[1 - i]), rhi.Bind.texture(9, cells[i]), rhi.Bind.texture(10, cells_fog[i]), rhi.Bind.texture(11, fog_far), rhi.Bind.texture(12, air_sum),
     ])
 }
 fn Sky.resize(mut s: Sky, w: u32, h: u32) needs { rhi.Host } {
@@ -414,7 +427,10 @@ pub fn Sky.tables(s: Sky) -> (rhi.Texture, rhi.Texture) { (s.trans, s.multi) }
 
 /// Uploads this frame's sky and returns the matching environment for `Frame.begin`. `w` and `h` are the screen's.
 pub fn Sky.prepare(mut s: Sky, w: u32, h: u32, v: View) -> gfx.Environment needs { rhi.Host } {
-    if w != s.w || h != s.h { s.resize(w, h) }
+    if w != s.w || h != s.h {
+        s.resize(w, h)
+        if !s.again { s.moments = 0 }
+    }
     let d = s.desc
     let e = v.weather
     s.flash = e.flash(v.time, s.storm_centre)
@@ -496,7 +512,7 @@ pub fn Sky.prepare(mut s: Sky, w: u32, h: u32, v: View) -> gfx.Environment needs
         put3(mut u, x.color, 0.0)
     }
     // Towards a very low sun the map would stretch without end; shadows stop leaning at about 4 degrees.
-    s.redo_map = !kept || s.index % 4 == 0
+    s.redo_map = !s.again && (!kept || s.moments % 4 == 0)
     if s.redo_map {
         let steep = std.f32.max(l.key.y, 0.07)
         let (sx, sz) = (l.key.x / steep, l.key.z / steep)
@@ -512,7 +528,7 @@ pub fn Sky.prepare(mut s: Sky, w: u32, h: u32, v: View) -> gfx.Environment needs
     let phase = [(0.0f32, 0.0f32), (1.0f32, 1.0f32), (1.0f32, 0.0f32), (0.0f32, 1.0f32)][(s.index / 2 % 4).to_u64()]
     put(mut u, phase.0, phase.1, d.steps.to_f32(), (s.index % 1024).to_f32())
     let move_by = if layers.len() > 0 { layers[0].wind.scale(dt.to_f32()) } else { math.Vec3.ZERO }
-    put3(mut u, move_by, if kept { (s.index % 6).to_f32() } else { 0.0 })
+    put3(mut u, move_by, if kept { (s.moments % 6).to_f32() } else { 0.0 })
     let struck = (s.flash.strength - s.last_flash).abs() > 0.002 * std.f32.max(s.flash.strength, s.last_flash)
     s.last_flash = s.flash.strength
     put(mut u, d.air_far, 10.0, if struck { 1.0 } else { 0.0 }, if kept { 1.0 } else { 0.0 })
@@ -531,11 +547,12 @@ pub fn Sky.prepare(mut s: Sky, w: u32, h: u32, v: View) -> gfx.Environment needs
     rhi.write_f32(s.data, 0, u)
     rhi.write_f32(s.frame_data, 0, [1.0, d.air_far, 10.0, 0.0, cx, cz, 1.0 / width, beyond, sx, 0.0, sz, 0.0])
     s.index += 1
+    if !s.again { s.moments += 1 }
     s.last_time = v.time
     s.last_eye = v.eye
     s.last_east = v.east
     s.last_south = v.south
-    if !kept || s.flash.strength > 0.0 || !steady(s.given, l.env) { s.given = l.env }
+    if !s.again && (!kept || s.flash.strength > 0.0 || !steady(s.given, l.env)) { s.given = l.env }
     let g = s.given
     gfx.Environment { sun_dir: g.sun_dir, sun_color: g.sun_color, zenith: g.zenith, horizon: g.horizon, ground: g.ground, ..l.env }
 }
@@ -587,6 +604,7 @@ pub fn Sky.compute(mut s: Sky, f: gfx.Frame, mut c: rhi.Cmd) {
     c.group(1, s.light_groups[turn])
     c.dispatch((s.desc.air_w + 7) / 8, (s.desc.air_h + 7) / 8, 1)
     c.end()
+    if s.again { return }
     c.compute(TIMER_CUBE)
     c.group(0, bind)
     c.group(1, s.shade_group)

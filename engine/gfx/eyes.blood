@@ -1,0 +1,439 @@
+namespace gfx
+
+// Several cameras in one frame: split screens, monitors, mirrors, maps. Everything a frame remembers of a camera, such as the pictures before, exposure,
+// shadow maps and targets, can be taken out and put back, so the same frame and the same systems draw one view after the other:
+//
+//     f.expect([a, b])                                  // so that lamps are chosen for both, and shared work is done once
+//     for i in 0..2 {
+//         f.trade(mut eyes[i])
+//         f.begin(eyes[i].w, eyes[i].h, time, cams[i], env, lights) … f.finish(mut c)
+//         let _ = c.submit()                            // before the next `begin`: all views write the same buffers
+//         f.trade(mut eyes[i])
+//     }
+//     wall.draw(f, mut c, w, h, panes)                  // the pictures side by side
+
+/// One camera's memory and its picture. The frame itself holds one, too: a single view needs no `Eye`.
+pub struct Eye {
+    /// Pixels of its picture. May change at any time; the sun, lamps and exposure go on as they were.
+    pub w: u32
+    pub h: u32
+    /// Texels of the sun's four shadow maps of its own. 0 borrows those of the frame, which costs nothing: right for cameras near the main one,
+    /// while what lies beyond that one's shadows stands in full sun.
+    pub shadow: u32 = 0
+    pub post: Post = Post {}
+    /// The finished picture as the screen would show it, for `Wall` and for the interface.
+    pub picture: rhi.Texture = rhi.Texture {}
+    /// The same for materials, with mips, when `mapped` is set: `Batch.add_live`.
+    pub map: rhi.Texture = rhi.Texture {}
+    pub mapped: bool = false
+    /// `map` holds the light of the scene as it is, not the picture a screen would show, and `picture` stays empty: right for mirrors, and cheaper.
+    pub light: bool = false
+    /// Goes up when `picture` and `map` are new textures.
+    pub changed: u32 = 0
+    size_w: u32 = 0
+    size_h: u32 = 0
+    levels: Vec<rhi.View> = []
+    steps: Vec<rhi.Group> = []
+    /// What `map` was made for, and which texture its first step reads.
+    lit: bool = false
+    source: u32 = 0
+    memory: Vec<Sight> = []
+    inside: bool = false
+}
+pub fn Eye.new(w: u32, h: u32) -> Eye { Eye { w, h } }
+/// What a frame remembers of a camera.
+struct Sight {
+    camera: Camera = Camera {}
+    blur_from: Option<Camera> = Option.None
+    w: u32 = 0
+    h: u32 = 0
+    scale: f32 = 1.0
+    scene_color: rhi.Texture = rhi.Texture {}
+    scene_depth: rhi.Texture = rhi.Texture {}
+    view_proj: math.Mat4 = math.Mat4.IDENTITY
+    out_w: u32 = 0
+    out_h: u32 = 0
+    mirrors: bool = false
+    looks_back: bool = false
+    borrows: bool
+    chain: Chain
+    build: rhi.Group = rhi.Group {}
+    early: rhi.Group = rhi.Group {}
+    late: rhi.Group = rhi.Group {}
+    ms_color: rhi.Texture = rhi.Texture {}
+    ms_depth: rhi.Texture = rhi.Texture {}
+    prev: math.Mat4 = math.Mat4.IDENTITY
+    index: u32 = 0
+    time: f64 = 0.0
+    steady: Steady = Steady {}
+    behind: Behind
+    track: Track
+    made_of: Vec<u32> = []
+    sun: SunMaps = SunMaps {}
+}
+/// Shadow maps of the sun: a camera's own, or none.
+struct SunMaps { map: rhi.Texture = rhi.Texture {}, size: u32 = 0, views: Vec<rhi.View> = [], cascades: Vec<Cascade> = [], casts: Vec<Cast> = [], lean: rhi.Group = rhi.Group {} }
+
+/// Says which cameras the coming `begin`s are for, in their order. The first of them chooses the lamps that throw shadows for all and draws those, and captures the
+/// sky; the others find it done. Call it once a moment; a frame of one camera needs no call.
+pub fn Frame.expect(mut f: Frame, cameras: [Camera]) {
+    f.eyes = [c for c in cameras]
+    f.begun = 0
+}
+/// True after the `begin` of any but the first camera of `expect`: systems then leave out what does not depend on the camera.
+pub fn Frame.again(f: Frame) -> bool { f.guest }
+
+/// Exchanges the frame's memory of a camera with that of `e`: call it before `begin` and once more after `finish` was submitted. In between
+/// `f.post` is that of the eye, and `finish` draws into `e.picture`.
+pub fn Frame.trade(mut f: Frame, mut e: Eye) needs { rhi.Host } {
+    let s = e.memory.pop() catch { _ => f.new_sight() }
+    if !e.inside {
+        e.fit()
+        f.fit_sun(mut s, e.shadow)
+        s.chain.out = e.picture.view()
+        s.chain.bare = e.light
+        // The light is wanted without the smoothing over time, which keeps its own picture.
+        if e.light { e.post.taa = false }
+    }
+    e.inside = !e.inside
+    std.mem.swap(mut f.post, mut e.post)
+    f.swap_sight(mut s)
+    e.memory.push(s)
+    if !e.inside && e.mapped { f.fill_map(mut e) }
+}
+fn Frame.swap_sight(mut f: Frame, mut s: Sight) needs { rhi.Host } {
+    lend_tools(mut f.chain, mut s.chain)
+    lend_covers(mut f.behind, mut s.behind)
+    lend_twins(mut f.track, mut s.track)
+    std.mem.swap(mut f.camera, mut s.camera)
+    std.mem.swap(mut f.blur_from, mut s.blur_from)
+    std.mem.swap(mut f.w, mut s.w)
+    std.mem.swap(mut f.h, mut s.h)
+    std.mem.swap(mut f.scale, mut s.scale)
+    std.mem.swap(mut f.scene_color, mut s.scene_color)
+    std.mem.swap(mut f.scene_depth, mut s.scene_depth)
+    std.mem.swap(mut f.view_proj, mut s.view_proj)
+    std.mem.swap(mut f.out_w, mut s.out_w)
+    std.mem.swap(mut f.out_h, mut s.out_h)
+    std.mem.swap(mut f.mirrors, mut s.mirrors)
+    std.mem.swap(mut f.looks_back, mut s.looks_back)
+    std.mem.swap(mut f.borrows, mut s.borrows)
+    std.mem.swap(mut f.chain, mut s.chain)
+    std.mem.swap(mut f.build, mut s.build)
+    std.mem.swap(mut f.early, mut s.early)
+    std.mem.swap(mut f.late, mut s.late)
+    std.mem.swap(mut f.ms_color, mut s.ms_color)
+    std.mem.swap(mut f.ms_depth, mut s.ms_depth)
+    std.mem.swap(mut f.prev, mut s.prev)
+    std.mem.swap(mut f.index, mut s.index)
+    std.mem.swap(mut f.time, mut s.time)
+    std.mem.swap(mut f.steady, mut s.steady)
+    std.mem.swap(mut f.behind, mut s.behind)
+    std.mem.swap(mut f.track, mut s.track)
+    std.mem.swap(mut f.made_of, mut s.made_of)
+    if s.sun.map.id == 0 { return }
+    std.mem.swap(mut f.shadow, mut s.sun.map)
+    std.mem.swap(mut f.shadow_size, mut s.sun.size)
+    std.mem.swap(mut f.cascades, mut s.sun.cascades)
+    std.mem.swap(mut f.lean, mut s.sun.lean)
+    for i in 0..CASCADES.to_u64() {
+        let (v, c) = (f.shadow_views[i], f.casts[i])
+        f.shadow_views[i] = s.sun.views[i]
+        f.casts[i] = s.sun.casts[i]
+        s.sun.views[i] = v
+        s.sun.casts[i] = c
+    }
+}
+/// The memory of a camera that has seen nothing yet. Pipelines are the frame's own.
+fn Frame.new_sight(f: Frame) -> Sight needs { rhi.Host } {
+    let p = f.chain.clone()
+    p.meter = rhi.buffer_f32([1.0, 0.0, 0.0, 0.0], rhi.BUF_STORAGE | rhi.BUF_COPY_SRC)
+    p.sized = []
+    p.views = []
+    p.groups = []
+    p.hdr = []
+    p.ldr = []
+    p.ao = rhi.Texture {}
+    p.ao_raw = rhi.Texture {}
+    p.ao_was = rhi.Texture {}
+    p.seen_was = rhi.Texture {}
+    p.bloom = []
+    p.haze = []
+    p.read = []
+    p.bloom_read = []
+    p.haze_read = []
+    p.w = 0
+    p.h = 0
+    p.lens.maps = []
+    p.lens.groups = []
+    p.lens.of = 0
+    p.taa = Taa { uni: p.taa.uni, layout: p.taa.layout, settle_io: p.taa.settle_io, settle: p.taa.settle, pipe: p.taa.pipe }
+    let t = f.track
+    Sight {
+        borrows: true
+        chain: p
+        behind: Behind { code: f.behind.code, copy: f.behind.copy, plane: f.behind.plane, near: f.behind.near }
+        track: Track { layout: t.layout, things: t.things, empty: t.empty, uni: t.uni, group: t.group }
+    }
+}
+/// Gives an eye shadow maps of `size`, or takes them away.
+fn Frame.fit_sun(mut f: Frame, mut s: Sight, size: u32) needs { rhi.Host } {
+    s.borrows = size == 0
+    if s.sun.size == size && (size == 0) == (s.sun.map.id == 0) { return }
+    s.sun.free()
+    if size == 0 { return }
+    let map = rhi.texture(rhi.TextureDesc { w: size, h: size, layers: CASCADES, format: DEPTH, usage: rhi.TEX_RENDER | rhi.TEX_BIND })
+    s.sun = SunMaps { map, size, views: [rhi.view(map, rhi.ViewDesc { dim: .D2, layer: i, layers: 1 }) for i in 0..CASCADES], cascades: Vec.filled(CASCADES.to_u64(), Cascade {}), casts: Vec.filled(CASCADES.to_u64(), Cast {}), lean: lean_of(f.lean_layout, f.uni, map, f.cmp, f.lights, f.linear) }
+}
+fn SunMaps.free(mut m: SunMaps) needs { rhi.Host } {
+    if m.map.id == 0 { return }
+    for v in m.views { rhi.destroy_view(v) }
+    rhi.destroy_group(m.lean)
+    rhi.destroy_texture(m.map)
+    m = SunMaps {}
+}
+/// Pipelines and effects made since for one are good for the other.
+fn lend_tools(mut a: Chain, mut b: Chain) {
+    std.mem.swap(mut a.effects, mut b.effects)
+    if b.defocus.id == 0 { b.defocus = a.defocus }
+    if b.streak.id == 0 { b.streak = a.streak }
+    if b.tone_past.id == 0 { b.tone_past = a.tone_past }
+    if b.lens.layout.id == 0 { b.lens = Lens { maps: [], groups: [], of: 0, ..a.lens.clone() } }
+    if b.taa.uni.id == 0 { b.taa = Taa { on: b.taa.on, uni: a.taa.uni, layout: a.taa.layout, settle_io: a.taa.settle_io, settle: a.taa.settle, pipe: a.taa.pipe } }
+}
+fn lend_covers(mut a: Behind, mut b: Behind) {
+    if b.code.id == 0 {
+        b.code = a.code
+        b.copy = a.copy
+        b.plane = a.plane
+    }
+    for i in 0..3u64 { if b.near[i].id == 0 { b.near[i] = a.near[i] } }
+}
+fn lend_twins(mut a: Track, mut b: Track) {
+    std.mem.swap(mut a.twins, mut b.twins)
+    if b.uni.id == 0 {
+        b.layout = a.layout
+        b.things = a.things
+        b.empty = a.empty
+        b.uni = a.uni
+        b.group = a.group
+    }
+}
+/// Gives back everything an eye holds. Not between its two `trade`s.
+pub fn Frame.close_eye(mut f: Frame, mut e: Eye) needs { rhi.Host } {
+    if e.inside { f.trade(mut e) }
+    e.drop_pictures()
+    let s = e.memory.pop() catch { _ => return }
+    s.sun.free()
+    if s.w == 0 { return rhi.destroy_buffer(s.chain.meter) }
+    for g in [s.build, s.early, s.late] { rhi.destroy_group(g) }
+    for t in [s.ms_color, s.ms_depth, s.scene_color, s.scene_depth, s.chain.ao] { rhi.destroy_texture(t) }
+    s.chain.drop_old_ao()
+    s.chain.taa.release()
+    for x in s.chain.taa.color { rhi.destroy_texture(x) }
+    for x in s.chain.taa.depth { rhi.destroy_texture(x) }
+    for g in s.chain.groups { rhi.destroy_group(g) }
+    for v in s.chain.views { rhi.destroy_view(v) }
+    for t in s.chain.sized { rhi.destroy_texture(t) }
+    for g in s.chain.lens.groups { rhi.destroy_group(g) }
+    for t in s.chain.lens.maps { rhi.destroy_texture(t) }
+    rhi.destroy_buffer(s.chain.meter)
+    if s.behind.group.id != 0 {
+        rhi.destroy_group(s.behind.group)
+        rhi.destroy_texture(s.behind.depths)
+        rhi.destroy_texture(s.behind.near_test)
+    }
+    for t in [s.track.what[0], s.track.what[1], s.track.was, s.track.depth] { if t.id != 0 { rhi.destroy_texture(t) } }
+    for h in s.track.herds {
+        for b in [h.pasts, h.joints, h.pushed] { if b.id != 0 { rhi.destroy_buffer(b) } }
+        if h.group.id != 0 { rhi.destroy_group(h.group) }
+        for l in h.lots {
+            rhi.destroy_buffer(l.1)
+            rhi.destroy_group(l.2)
+        }
+    }
+}
+fn Eye.drop_pictures(mut e: Eye) needs { rhi.Host } {
+    for g in e.steps { rhi.destroy_group(g) }
+    for v in e.levels { rhi.destroy_view(v) }
+    for t in [e.picture, e.map] { if t.id != 0 { rhi.destroy_texture(t) } }
+    e.steps = []
+    e.levels = []
+    e.picture = rhi.Texture {}
+    e.map = rhi.Texture {}
+    e.source = 0
+}
+/// Makes the pictures when their size or use has changed.
+fn Eye.fit(mut e: Eye) needs { rhi.Host } {
+    e.w = std.num.max(e.w, 1)
+    e.h = std.num.max(e.h, 1)
+    if e.size_w == e.w && e.size_h == e.h && e.picture.id != 0 && (e.map.id != 0) == e.mapped && e.lit == e.light { return }
+    e.drop_pictures()
+    e.size_w = e.w
+    e.size_h = e.h
+    e.changed += 1
+    e.lit = e.light
+    e.picture = rhi.texture(rhi.TextureDesc { w: e.w, h: e.h, format: rhi.Format.BGRA8, usage: rhi.TEX_RENDER | rhi.TEX_BIND | rhi.TEX_COPY_SRC })
+    if !e.mapped { return }
+    let mips = mips_of(std.num.min(e.w, e.h))
+    e.map = rhi.texture(rhi.TextureDesc { w: e.w, h: e.h, mips, format: e.map_format(), usage: rhi.TEX_RENDER | rhi.TEX_BIND | rhi.TEX_COPY_SRC })
+    e.levels = [rhi.view(e.map, rhi.ViewDesc { mip: m, mips: 1 }) for m in 0..mips]
+}
+
+const PRINT_WGSL: str = """
+@group(0) @binding(0) var src: texture_2d<f32>;
+@group(0) @binding(1) var lin: sampler;
+struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f };
+@vertex fn vs(@builtin(vertex_index) i: u32) -> O { let q = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); return O(vec4f(q * 2.0 - 1.0, 0.0, 1.0), vec2f(q.x, 1.0 - q.y)); }
+/// What the screen shows, back to light: the target encodes it once more.
+@fragment fn light(i: O) -> @location(0) vec4f { let c = textureSampleLevel(src, lin, i.uv, 0.0).rgb; return vec4f(select(pow((c + 0.055) / 1.055, vec3f(2.4)), c / 12.92, c <= vec3f(0.04045)), 1.0); }
+@fragment fn half(i: O) -> @location(0) vec4f { return vec4f(textureSampleLevel(src, lin, i.uv, 0.0).rgb, 1.0); }
+"""
+fn Eye.map_format(e: Eye) -> rhi.Format { if e.light { HDR } else { rhi.Format.RGBA8_SRGB } }
+/// Pipelines for the maps of eyes, made with the first: from a picture to its light, and half as large in either format.
+struct Prints { layout: rhi.Layout = rhi.Layout {}, light: rhi.Pipeline = rhi.Pipeline {}, half: rhi.Pipeline = rhi.Pipeline {}, half_light: rhi.Pipeline = rhi.Pipeline {} }
+fn Frame.fill_map(mut f: Frame, mut e: Eye) needs { rhi.Host } {
+    if e.map.id == 0 { return }
+    if f.prints.layout.id == 0 {
+        let l = rhi.layout([rhi.Slot.texture(0, rhi.FRAGMENT, .D2), rhi.Slot.sampler(1, rhi.FRAGMENT)])
+        let s = rhi.shader(PRINT_WGSL)
+        f.prints = Prints { layout: l, light: post_pipe(s, "light", l, rhi.Format.RGBA8_SRGB, .None), half: post_pipe(s, "half", l, rhi.Format.RGBA8_SRGB, .None), half_light: post_pipe(s, "half", l, HDR, .None) }
+    }
+    let from = if e.light { e.memory[0].chain.hdr[0] } else { e.picture }
+    if e.source != from.id {
+        for g in e.steps { rhi.destroy_group(g) }
+        e.steps = [rhi.group(f.prints.layout, [rhi.Bind.view(0, if m == 0 { from.view() } else { e.levels[m - 1] }), rhi.Bind.sampler(1, f.linear)]) for m in 0..e.levels.len()]
+        e.source = from.id
+    }
+    let c = rhi.Cmd.new()
+    for m in 0..e.levels.len() { draw_to(mut c, e.levels[m], false, if e.light { f.prints.half_light } else if m == 0 { f.prints.light } else { f.prints.half }, e.steps[m], 0) }
+    let _ = c.submit()
+}
+/// Sends the frame's own picture, that of the camera which needs no `trade`, into `e.picture` instead of the window, until `onto_window`.
+pub fn Frame.onto(mut f: Frame, mut e: Eye) needs { rhi.Host } {
+    e.fit()
+    f.chain.out = e.picture.view()
+}
+pub fn Frame.onto_window(mut f: Frame) { f.chain.out = rhi.SCREEN_VIEW }
+
+/// The camera that sees through a flat mirror what `eye` sees in it. `centre`, and from there to the middle of its right and upper edge as somebody
+/// before it sees them. The picture is the mirror's face exactly, the other way round: `mirror_face` has it right. `None` when the eye is behind it.
+pub fn mirrored(eye: math.Vec3, centre: math.Vec3, right: math.Vec3, up: math.Vec3) -> Option<Camera> {
+    let (w, h) = (right.length(), up.length())
+    let n = right.cross(up).normalize_or_zero()
+    let d = eye.sub(centre).dot(n)
+    if d < 0.001 || w <= 0.0 || h <= 0.0 { return .None }
+    let e = eye.sub(n.scale(d * 2.0))
+    let off = centre.sub(e)
+    // Seen from behind, its right is on the left.
+    let (x, y) = (-off.dot(right.scale(1.0 / w)), off.dot(up.scale(1.0 / h)))
+    // A little before the face, so that neither the mirror nor its wall is in the way.
+    .Some(Camera { eye: e, target: e.add(n), up, fov: 2.0 * (h / d).atan(), near: d + 0.005, shift: math.Vec2.new(-x / w, -y / h) })
+}
+/// A rectangle that faces +Z and shows the picture of an eye: `turned` for a mirror, else for a monitor or a map.
+pub fn face(w: f32, h: f32, turned: bool) -> geo.Mesh {
+    let m = geo.Mesh {}
+    let (l, r): (f32, f32) = if turned { (1.0, 0.0) } else { (0.0, 1.0) }
+    for v in [(-0.5f32, -0.5f32, l, 1.0f32), (0.5f32, -0.5f32, r, 1.0f32), (0.5f32, 0.5f32, r, 0.0f32), (-0.5f32, 0.5f32, l, 0.0f32)] { let _ = m.add(math.Vec3.new(v.0 * w, v.1 * h, 0.0), math.Vec3.Z, v.2, v.3) }
+    m.tri(0, 1, 2)
+    m.tri(0, 2, 3)
+    m
+}
+/// Adds a mesh that shows the picture of an eye (`mapped`), new in every frame. `glow` is how strongly it shines by itself, 1 as bright as white paper in the
+/// sun's light of `Environment.exposure` 1; 0 lights it like paint. Call `show_live` whenever `Eye.changed` has gone up.
+pub fn Batch.add_live(mut b: Batch, m: geo.Mesh, k: geo.Material, glow: f32) -> u32 needs { rhi.Host } {
+    let id = b.add_mesh(m, geo.Material { albedo_tex: -1, normal_tex: -1, orm_tex: -1, emissive_tex: -1, emissive: if glow > 0.0 { math.Vec3.splat(glow) } else { k.emissive }, albedo: if glow > 0.0 { math.Vec3.ZERO } else { k.albedo }, ..k })
+    let first = b.owned[id.to_u64()].first.to_u64()
+    b.materials[first * 20 + (if glow > 0.0 { 19 } else { 16 })] = 0.0
+    b.shelf.groups.push(b.shelf.bind(0))
+    for p in b.models[id.to_u64()] { b.parts[p.to_u64()].shelf = b.shelf.groups.len() - 1 }
+    id
+}
+/// Puts another texture on a mesh of `add_live`: colour in an sRGB format.
+pub fn Batch.show_live(mut b: Batch, model: u32, map: rhi.Texture) needs { rhi.Host } {
+    if map.id == 0 { return }
+    for p in b.models[model.to_u64()] {
+        let at = b.parts[p.to_u64()].shelf
+        if at < COOKED * 2 { continue }
+        rhi.destroy_group(b.shelf.groups[at])
+        b.shelf.groups[at] = rhi.group(b.shelf.layout, [rhi.Bind.view(0, rhi.view(map, rhi.ViewDesc { dim: .D2Array })), rhi.Bind.view(1, rhi.view(b.shelf.blank, rhi.ViewDesc { dim: .D2Array })), rhi.Bind.sampler(2, b.shelf.aniso)])
+    }
+}
+
+/// One picture on a `Wall`, in pixels from the upper left of the window.
+pub struct Hang {
+    pub picture: rhi.Texture
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+    /// Radius of its corners.
+    pub round: f32 = 0.0
+    /// 0 lets what is under it shine through whole.
+    pub alpha: f32 = 1.0
+    /// The part of the picture to show, 0..1.
+    pub from: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 }
+    pub to: math.Vec2 = math.Vec2 { x: 1.0, y: 1.0 }
+    /// A line around it, inside: pixels and colour.
+    pub edge: f32 = 0.0
+    pub color: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+}
+const WALL_WGSL: str = """
+struct Pane { at: vec4f, uv: vec4f, look: vec4f, edge: vec4f };
+@group(0) @binding(0) var<uniform> p: Pane;
+@group(0) @binding(1) var src: texture_2d<f32>;
+@group(0) @binding(2) var lin: sampler;
+struct O { @builtin(position) p: vec4f, @location(0) at: vec2f };
+@vertex fn vs(@builtin(vertex_index) i: u32) -> O {
+  let q = vec2f(f32(i & 1u), f32((i >> 1u) & 1u)); let px = p.at.xy + q * p.at.zw; let s = px / vec2f(p.look.z, p.look.w) * 2.0 - 1.0;
+  return O(vec4f(s.x, -s.y, 0.0, 1.0), q * p.at.zw);
+}
+@fragment fn fs(i: O) -> @location(0) vec4f {
+  let half = p.at.zw * 0.5; let r = min(p.look.x, min(half.x, half.y)); let d = abs(i.at - half) - half + r; let far = length(max(d, vec2f(0.0))) + min(max(d.x, d.y), 0.0) - r;
+  let c = textureSampleLevel(src, lin, mix(p.uv.xy, p.uv.zw, i.at / p.at.zw), 0.0).rgb;
+  let line = select(0.0, saturate(far + p.edge.w + 0.5), p.edge.w > 0.0);
+  return vec4f(mix(c, p.edge.xyz, line), select(1.0, saturate(0.5 - far), r > 0.0) * p.look.y);
+}
+"""
+/// Lays pictures of eyes side by side, or one onto another, over the window: a split screen, a scope, a map in the corner. A picture as large as its pane arrives
+/// as it is, pixel for pixel.
+pub struct Wall { layout: rhi.Layout = rhi.Layout {}, pipe: rhi.Pipeline = rhi.Pipeline {}, lin: rhi.Sampler = rhi.Sampler {}, kept: Vec<Hung> = [] }
+@derive(Copy) struct Hung { uni: rhi.Buffer, group: rhi.Group, of: u32 }
+/// Draws the panes in their order into the window of `w` x `h` pixels. `back` is the colour between them, 0..1 as on the screen; `None` draws over what is there.
+pub fn Wall.draw(mut wall: Wall, mut c: rhi.Cmd, w: u32, h: u32, panes: [Hang], back: Option<math.Vec3>) needs { rhi.Host } {
+    if wall.layout.id == 0 {
+        let s = rhi.shader(WALL_WGSL)
+        wall.layout = rhi.layout([rhi.Slot.uniform(0, rhi.VERTEX | rhi.FRAGMENT), rhi.Slot.texture(1, rhi.FRAGMENT, .D2), rhi.Slot.sampler(2, rhi.FRAGMENT)])
+        wall.lin = rhi.sampler(rhi.SamplerDesc {})
+        wall.pipe = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [wall.layout], targets: [rhi.Target { format: rhi.Format.BGRA8, blend: .Alpha }], topology: .TriangleStrip })
+    }
+    for i in 0..panes.len() {
+        let p = panes[i]
+        if i == wall.kept.len() { wall.kept.push(Hung { uni: rhi.buffer(64, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST), group: rhi.Group {}, of: 0 }) }
+        if wall.kept[i].of != p.picture.id && p.picture.id != 0 {
+            if wall.kept[i].of != 0 { rhi.destroy_group(wall.kept[i].group) }
+            wall.kept[i].group = rhi.group(wall.layout, [rhi.Bind.buffer(0, wall.kept[i].uni), rhi.Bind.texture(1, p.picture), rhi.Bind.sampler(2, wall.lin)])
+            wall.kept[i].of = p.picture.id
+        }
+        rhi.write_f32(wall.kept[i].uni, 0, [p.x, p.y, p.w, p.h, p.from.x, p.from.y, p.to.x, p.to.y, p.round, p.alpha, w.to_f32(), h.to_f32(), p.color.x, p.color.y, p.color.z, p.edge])
+    }
+    c.render([rhi.Color { view: rhi.SCREEN_VIEW, clear: if back is .Some(k) { .Some((k.x, k.y, k.z, 1.0f32)) } else { .None } }], .None, 0)
+    c.pipeline(wall.pipe)
+    for i in 0..panes.len() {
+        if panes[i].picture.id == 0 || panes[i].w <= 0.0 || panes[i].h <= 0.0 || panes[i].alpha <= 0.0 { continue }
+        c.group(0, wall.kept[i].group)
+        c.draw(4, 1)
+    }
+    c.end()
+}
+pub fn Wall.free(mut wall: Wall) needs { rhi.Host } {
+    for k in wall.kept {
+        if k.of != 0 { rhi.destroy_group(k.group) }
+        rhi.destroy_buffer(k.uni)
+    }
+    if wall.layout.id != 0 {
+        rhi.destroy_pipeline(wall.pipe)
+        rhi.destroy_layout(wall.layout)
+    }
+    wall = Wall {}
+}
