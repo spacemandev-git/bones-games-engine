@@ -163,7 +163,6 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `tools/bones playtest` looks for one goal by random moves for a minute at most, and says when a slow start of the game makes the test long.
 
 ### Fixed
-- `kit`: Low and Medium quality in the settings really draw a smaller picture; before, the choice changed nothing.
 - `sprite`: a light with a cone may turn on and on: past half a turn its `aim` lit the wrong places.
 - `fluid`: no more black specks and broken dark lines along the edges of liquids, lava, mud and other matter, nor on things in front of them.
 - A Mac game whose window can get no layer for Metal says so and ends, instead of crashing.
