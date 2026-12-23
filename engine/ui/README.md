@@ -20,7 +20,7 @@ paint.draw(mut u.canvas, mut cmd, .None)                       // after gfx.Fram
 ```
 
 - **Layout**: `Area` has `dir`, `columns`, `anchor`, `w`/`h` (`Fit Px Percent Grow`), `scroll`, `look`. Units are 1/720 of the height, or 1/430 of a phone's width.
-- **Widgets**: button, toggle, slider, choice, tabs, option, field, bar, progress, gauge, speedometer, minimap, slot, swatch, prompt, toast, hint, dialog. Mouse, touch, keys and gamepad all work; `u.busy` says the pointer belongs to the UI.
+- **Widgets**: button, toggle, slider, choice, tabs, option, field, bar, progress, gauge, speedometer, minimap, slot, swatch, prompt, toast, hint, dialog. Mouse, touch, keys and gamepad all work, and `u.control(bindings, "jump")` names a control for the one used last; `u.busy` says the pointer belongs to the UI.
 - **Screens**: `title_screen pause_screen settings_screen results_screen loading_screen dialogue`. Settings has rebinding and saves with `Settings.text` / `load`.
 - **Text**: `<b> <accent> <good> <bad> <warn> <dim> <#ffcc00> </>`; outline, glow, `reveal` for typing out. `Fonts.add` appends a .ttf/.otf to the fallback chain; `Canvas.glyph_run` draws glyphs shaped elsewhere.
 - **Themes** are text (`Theme.parse`): Midnight, Parchment, Redline, Meadow, Relay. `Access` adds text scale, high contrast, reduced motion and colour-blind palettes.
