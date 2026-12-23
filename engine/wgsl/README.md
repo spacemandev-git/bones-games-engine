@@ -1,0 +1,20 @@
+# wgsl: WGSL to GLSL ES 3.00
+
+Turns one entry point of a WGSL text, and all it calls, into GLSL for WebGL2. Browsers without WebGPU load it as `wgsl.wasm` (`games/wgsl_lab`); see
+[rhi](../rhi/README.md#browsers-without-webgpu). No game needs to call it.
+
+```blood
+let t = wgsl.translate(text, "fs")?        // else wgsl.Refused { line, text }: "line 6: `countOneBits` is not translated"
+t.glsl                                     // the whole shader
+t.binds                                    // what to bind: "uniform 0 2 B_screen", "data 0 0 b_items", "texture 0 4 0 1 t_lit_smooth_", "input 2 i", "first"
+```
+
+- It reads types as WGSL does and refuses what it does not know, by line. It never guesses: a wrong type is an error here, not a wrong picture there.
+- Read-only storage buffers become textures of 2048 texels a row, four 32-bit numbers each; every field is read at the place WGSL gives it.
+- A texture and the sampler it is read with become one name. Names get prefixes, so words that GLSL keeps for itself (`half`, `sample`, `input`) do no harm.
+- Pictures keep their first row on top: the vertex stage turns y over, and depth from 0..1 to -1..1.
+- **Not translated**: compute shaders, storage that is written, atomics, pointers, `continuing`, `break if`, `<<=`, bit counting, texture gathers and offsets, storage and
+  multisampled cube textures, textures handed to a function, structs with `@align` or `@size`. A multisampled texture is read as if it had one sample.
+
+`tools/blood test engine/wgsl` has the rules one by one; `games/fuzz` breaks the shaders of `sprite` and `ui` and feeds them back (60,000 times without a trap).
+A shader of `ui` takes about 2 ms.
