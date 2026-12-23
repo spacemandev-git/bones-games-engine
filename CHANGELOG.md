@@ -10,6 +10,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ### Added
 - `gfx`: area lights (rectangle, disc, tube) with soft shadows and right highlights, light profiles and IES files, pictures thrown by a spot, inner cones, lumen, candela, lux and kelvin, light groups, contact shadows, and reflections from the picture on wet and polished floors. All off by default. Scene files have them too: `light rect size=1.4,1.8 lumen=260 kelvin=4300`. See `games/light_demo`.
+- `gfx`: decals, pictures laid onto what is there before it is lit: `Frame.decals` lays cracks, moss, puddles, posters, footprints and hits on models and land, with fading rings for marks made in play. 23 recipes in `library/decals`, `decal` and `building worn=` in scene files, `Kit.mark`, `Hero.track`, `Ride.track`, `vehicle.Tread`, `Town.wear`, `mat.Baker.decal`. Off unless asked.
 - The game `games/flight`: fly a small plane and a helicopter from a mountain airfield. Mail drops, a canyon run, a rescue above the clouds, short strips, and a formation race for two over the network. It uses 21 engine packages at once.
 - `gfx`: `Post.least_scale` sets how far dynamic resolution may go down.
 - `terrain`: `canyon x= z= reach=` keeps a canyon in one part of a large map, a `road` with `grade=0` is one level strip, for a runway, and levelled or painted ground stays so in fine tiles (`Map.calm`, `Map.painted`).

@@ -62,6 +62,36 @@ How far the light is from the truth, against 16384 small lamps in its place, mea
 
 Limits of these: one colour for the whole shape, no pictures on it. Tubes are dark at their ends. `Light.room` keeps only plain point lights in. Fog, water, fluids, grass and hair see plain lights only; bounce light (`gi`) takes them, but leaves out lights whose groups lack 1 and follows no patterns finer than its volume. Pictures and profiles have one level of detail, so a picture seen from far away can shimmer. Contact shadows and mirrors know what was on screen a frame ago and nothing else. A point light's highlight on a mirror is capped, a shape's is not.
 
+## Decals: pictures laid onto what is there
+
+```blood
+let moss = f.decals.picture([image], 0)                     // colour with coverage in alpha, then, if wanted, normal and ORM; or mat's `baker.decal(mut f, recipe, 512)`
+let id = f.decals.add(gfx.Decal { picture: moss, at: hit.at, facing: hit.normal, size: math.Vec2.new(1.2, 1.2) })
+f.decals.carry(id, m)      f.decals.set(id, d)      f.decals.remove(id)      // with an object that moves; changed; gone
+let holes = f.decals.ring(200)                               // the last 200 marks of a kind; the oldest quarter fades
+let _ = f.decals.mark(holes, gfx.Decal { at, facing, life: 30.0, ..hole })
+```
+
+A decal is a box, `size` wide and tall and `deep` to both sides of `at`, whose picture falls along `-facing`. What is drawn in the opaque pass inside it takes its colour, bumps, roughness, metal and glow **before** it is lit, so it has the light, shadow, rain and fog of the surface. It works on everything that calls `bones_light`: `Batch`, `mat`, `terrain`, `town`, `vgeo`, the trunks and stones of `foliage`, `cloth`.
+
+- **How it lies**: `turn`, `order` (higher on top, then the later), `steep` (gone at that angle, so nothing stretches down a side), `strength`, `tint`, `stain` (1 only darkens, as oil does), `level` (1 is flat over the bumps below, as a puddle is), `relief`, `rough`, `metal`, `glow`. `life` and `fade` in seconds. A negative width mirrors it. `part` with `size.y` lets a track grow without stretching.
+- **What it touches**: `on`, the first 8 groups of `geo.Material.groups`. Models with a skeleton count as `ON_ACTORS` in place of `ON_WORLD`, so marks on the ground do not climb up legs; `on: gfx.ON_ALL` is for a splash that hits everybody. A shader of your own sets `bones_decal_groups`, 0 for none.
+- **Pictures** share one texture that grows as needed. Each has mips of its own, so no neighbour shows at an edge or far away. Its size on the ground is worked out from the camera, so outlines of things show no lines.
+- **Load the first picture before the first frame.** Until then all shaders are the old ones (`rhi.more`); after it, each pipeline that exists is made again.
+
+Without decals `render_demo` (6 views) and `mat_demo` are the same as before to the bit, natively; one view of each in Chromium too. What decals add, with and without in turn in one program (`TURNS=1` in `games/decal_demo`), 1280x720 on a busy NVIDIA GPU, the quickest fiftieth of 1000 frames, two runs:
+
+| GPU ms of the opaque pass | without | with |
+|---|---|---|
+| street, 48 in view | 0.67, 0.68 | 0.83, 0.86 |
+| field on `terrain`, 226 in view | 0.78, 0.84 | 0.95, 0.96 |
+| 500 laid, 114 in view | 0.65, 0.71 | 0.88, 0.89 |
+| 4100 laid, 787 in view, heaped on one road | 0.66, 0.69 | 2.4, 4.2 |
+
+Sorting them into cells takes 0.02 ms, 0.15 with 787. The CPU spends about 0.01 ms a frame, 0.04 with 4100 laid. A picture of side 512 takes 2.8 MB, 256 a quarter of that; the texture doubles when it is full, so 23 pictures hold 85 MB.
+
+Limits of these: 4096 in view and 64 in a cell of the view (32 x 18 x 24), the ones on top are kept. Not on water, glass and other things of the late pass, grass, hair or `fluid`; not in reflections of what is off the screen, nor in bounced light. A decal has no thickness: moss does not stand out against the sky. Boxes can be turned and evenly scaled, not sheared. With `Environment.mirror` their pictures are read without filtering between mips, a little coarser far away. All pictures together fill at most 8192 x 8192: 128 of side 512, or 512 of 256. More than that show the first one.
+
 ## Numbers
 
 Whole frames on an **Apple M4 Max** at 1920x1080 with `BONES_TIMES=1`; before and now in turn, 2 or 3 runs each, other programs running. That GPU changes its clock by up to 6 times with the load, so each run is scaled by its exposure pass (slot 29), whose work never changes: 0.15 ms at full clock. The middle of the scaled runs:
