@@ -93,10 +93,9 @@ to a higher epoch, so the chase ends. The zone one plays in also gives a ticket 
 
 `zones.send_away(uid, seconds)` ends a player's sessions in all zones and keeps them out, for at least as long as a ticket of theirs could be good; a zone that is down hears of it when its road opens. For longer, `Land.login` says no.
 
-**One input a tick.** A zone takes one input of each player per tick, however many they send, and two in some ticks while they catch up what they missed (`Zones.inputs_due`). Missed are:
-- the ticks between two zones, which `Give` tells, and those in the three seconds after for which their input was still on its way, because two zones tick at different moments; 20 at most;
-- ticks that the zone itself left out because its process got no time (`Zones.lag`); 20 at most. Parts of a tick count as a whole one, so a stall can give somebody who sends too many inputs up to one step more than is due;
-- ticks for which their input came late, anywhere; 6 at most, because players can bring this about themselves by holding inputs back.
+**One input a tick.** A zone takes one input of each player per tick, however many they send, and two in some ticks while they catch up what they missed (`Zones.inputs_due`). There are two accounts (`Missed`):
+- what the servers cost them, 20 ticks at most: the ticks between two zones, which `Give` tells, and those that a zone left out because its process got no time (`Zones.lag`). Counted in thousandths of a tick; whoever takes a whole input for a part of a tick owes the rest. A zone that stood still while word of somebody lay there takes off what their old zone played them on meanwhile: `Give` has the tick it was said in;
+- ticks for which their input came late, 6 at most, anywhere and also right after a border, because players can bring this about themselves by holding inputs back.
 
 What is not used within three seconds of the last such tick is void. What is left at a border goes along with `Give`.
 
