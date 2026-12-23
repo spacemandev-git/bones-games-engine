@@ -1,16 +1,98 @@
+/// The rules without a window: `tools/blood test games/rally --release` (building the stage is too slow for a dev build).
 namespace rally
 
-test "tell the stage" {
+fn ready() -> (Stage, Layout) needs { std.tasks.Tasks } {
+    let houses = [house_recipe(i).build() for i in 0..HOUSES]
+    let s = Stage.build(plots())
+    let l = Layout {}
+    l.furnish(s, houses)
+    let _ = plant(s, mut l)
+    (move s, move l)
+}
+
+test "the road lies on the land, is never too steep, and nothing stands on it" {
     provide { std.tasks.PoolTasks } {
-        let s = Stage.build([])
-        let t = ""
-        for n in s.notes { t.push("${n.at.to_u32()} ${match n.call { .Left => "L", .Right => "R", .Crest => "crest", .Jump => "jump", .Village => "vil", .Finish => "fin" }}${n.grade}${if n.long { "+" } else { "" }}; ") }
-        let d = t.clone()
-        for i in 0..s.road.points.len() / 6 {
-            let run = i.to_f32() * 30.0
-            let y = s.place(run, 0.0).y
-            d.push("${run.to_u32()}:${y.round().to_u32()} ${(s.place(run, -11.0).y - y).round()}/${(s.place(run, 11.0).y - y).round()}  ")
+        let (s, l) = ready()
+        let run = START
+        while run < s.finish {
+            for across in [-1.5f32, 0.0, 1.5] {
+                let p = s.place(run, across)
+                assert (s.height(p.x, p.z) - p.y).abs() < 0.25
+            }
+            assert s.along(run).y.abs() < 0.24
+            run += 7.0
         }
-        assert d == ""
+        for t in l.trunks { if s.find(t.a.x, t.a.z) is .Some(p) { assert p.across.abs() > s.road.half[(p.run / GAP).to_u64()] + 0.5 } }
+        for i in 1..s.notes.len() { assert s.notes[i].at >= s.notes[i - 1].at }
+        assert s.notes.len() > 20 && s.notes[s.notes.len() - 1].call is .Finish
+    }
+}
+
+/// One car drives itself in every weather: it arrives, in a sensible time, and is put back on the road at most once.
+fn drives_home(car: u32) needs { std.tasks.Tasks } {
+    let (s, l) = ready()
+    for weather in 0..WEATHERS {
+        let r = Race.new(s, l, Setup { car, weather, help: 3, rivals: 1 })
+        while !r.over && r.tick < 60 * 400 { r.step(s, Hands {}) }
+        let c = r.racers[0]
+        assert r.over && c.resets <= 1 && c.splits.len() == SPLITS.len() + 1
+        assert c.time > 180.0 && c.time < 270.0
+        // A run like this earns at least bronze.
+        assert stars_of(r.setup, c.time) >= 1
+    }
+}
+test "the Tarn drives itself home in every weather" { provide { std.tasks.PoolTasks } { drives_home(0) } }
+test "the Vesper drives itself home in every weather" { provide { std.tasks.PoolTasks } { drives_home(1) } }
+test "the Boulder drives itself home in every weather" { provide { std.tasks.PoolTasks } { drives_home(2) } }
+
+/// Hands that change every tick, some of them silly.
+fn restless(t: u64) -> Hands {
+    let x = t.to_f32() * 0.013
+    Hands { throttle: (0.7 + x.sin()).clamp(0.0, 1.0), brake: if t % 700 > 660 { 0.8 } else { 0.0 }, steer: (x * 1.7).sin() * 0.9, hand: if t % 1100 > 1080 { 1.0 } else { 0.0 }, reset: t % 1900 == 1899 }
+}
+test "the same hands give the same race, bit for bit" {
+    provide { std.tasks.PoolTasks } {
+        let (s, l) = ready()
+        let setup = Setup { car: 1, weather: 2, help: 1, rivals: 3 }
+        let (a, b) = (Race.new(s, l, setup), Race.new(s, l, setup))
+        for t in 0..60u64 * 60 {
+            a.step(s, restless(t))
+            b.step(s, restless(t))
+            assert a.print() == b.print()
+        }
+        assert a.racers[0].run != START
+        // Other hands, another race.
+        b.step(s, Hands { throttle: 1.0 })
+        a.step(s, Hands { brake: 1.0 })
+        assert a.print() != b.print()
+    }
+}
+
+fn found(mut u: ui.Ui, name: str, screen: |mut ui.Ui| -> ()) -> str {
+    let out = ""
+    for p in ui.check_screen(mut u, ui.check_sizes(), screen) { out.push("$name ${p.kind}: ${p.text}\n") }
+    out
+}
+test "every page fits at every size, on phones too" {
+    provide { std.tasks.PoolTasks } {
+        let (s, l) = ready()
+        let u = ui.Ui.new()
+        let setup = Setup { car: 1, weather: 2, help: 2, rivals: 3 }
+        let r = Race.new(s, l, setup)
+        r.racers[0].time = 254.31
+        r.racers[0].penalty = 15.0
+        r.racers[0].splits = [61.2, 122.9, 190.4, 254.31]
+        let g = Ghost { model: 1, time: 249.9, splits: [60.0, 123.5, 188.0, 249.9], poses: [] }
+        let b = Book { records: [Record { key: key_of(setup), ghost: g.clone() }], setup, follow: 0, settings: "", runs: 3 }
+        let d = Dash { kmh: 128.0, revs: 0.8, gear: 4, time: 101.5, penalty: 5.0, upside: true }
+        let out = found(mut u, "title") { v => let _ = title(mut v, false) }
+        out.push(found(mut u, "setup") { v =>
+            let (x, f) = (setup, 0u32)
+            let _ = setup_page(mut v, mut x, mut f, .Some(249.9), medals_of(setup))
+        })
+        out.push(found(mut u, "times") { v => let _ = times_page(mut v, b) })
+        out.push(found(mut u, "results") { v => let _ = results(mut v, setup, r, .Some(g.clone()), true) })
+        out.push(found(mut u, "hud") { v => let _ = hud(mut v, d) })
+        assert out == ""
     }
 }
