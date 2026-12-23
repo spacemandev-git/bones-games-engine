@@ -1,0 +1,839 @@
+/// Flight over the mountains: menus, input, records, replays and the race, around the rules in `sim.blood`.
+///
+/// For tools: MISSION=name starts one at once, SEAT=cockpit|flyby|tower, BONES_BOT=1 lets the autopilot fly, SKIP=n runs n
+/// ticks before the first picture, QUALITY=0..2, PAGE=title|hangar|results|settings|map|pause, HUD=0; the rest is in README.md.
+namespace flight
+
+@derive(Copy, Eq) pub enum Page { Title, Hangar, Fly, Pause, Results, Settings, Lobby }
+const TASKS: [Task; 6] = [Task.Mail, Task.Canyon, Task.Rescue, Task.Short, Task.Race, Task.Free]
+const HELP: u32 = 900
+const QUALITIES: [str; 3] = ["Low", "Medium", "High"]
+
+/// Best clock and medal of every mission, by `Task.code`.
+@derive(logic.State) pub struct Records {
+    pub best: Vec<u32> = []
+    pub medals: Vec<u32> = []
+    pub flown: u32 = 0
+}
+pub struct Front {
+    ui: ui.Ui
+    paint: ui.Painter
+    pad: ui.Pad
+    settings: ui.Settings
+    themes: Vec<ui.Theme>
+    names: Vec<str>
+    seen: str = ""
+    /// The stick moves the surfaces instead of asking for a bank and a climb.
+    direct: bool = false
+}
+/// Everything that is there once the country has been built.
+pub struct Play {
+    page: Page = Page.Title
+    back: Page = Page.Title
+    arena: Arena
+    scene: Scene
+    actors: Actors
+    views: Views
+    hud: Hud
+    sound: Sound
+    clock: logic.Clock = logic.Clock {}
+    /// What the rules are given, tick by tick; a tape sees these and nothing else.
+    hands: logic.Actions
+    tape: logic.Recorder
+    record: Record = Record {}
+    before: u64 = 0
+    live: Hands = Hands {}
+    /// Presses wait here for the next tick.
+    drop: bool = false
+    flaps: bool = false
+    touch: Hands = Hands {}
+    taps: [bool; 3] = [false, false, false]
+    taps_were: [bool; 3] = [false, false, false]
+    own: Pilot = Pilot {}
+    bot: bool = false
+    /// The last flight, to be watched again, and what came of it.
+    kept: logic.Tape = logic.Tape {}
+    watching: bool = false
+    verdict: str = ""
+    pick: u64 = 0
+    records: Records = Records {}
+    fresh: bool = false
+    ended: u32 = 0
+    cut: f32 = 0.0
+    orbit: f32 = 0.0
+    online: net.Online
+    code: str = ""
+    linked: bool = false
+    mine: u64 = 0
+    view: seq.View
+    /// Where the left button went down, while it steers.
+    hold: Option<(f32, f32)> = .None
+    /// A tape from a file is still on its way.
+    waiting: bool = false
+    time: f64 = 0.0
+    fast: u32 = 0
+    tick_ms: f64 = 0.0
+    draw_ms: f64 = 0.0
+    goal_tick: u32 = 0
+    told: bool = false
+    linger: u32 = 0
+    closed: bool = false
+}
+pub struct Game {
+    pub app: app.App
+    front: Front
+    agent: agent.Agent
+    /// Empty while the country is being built.
+    play: Vec<Play> = []
+}
+
+fn number(key: str, other: f32) -> f32 needs { rhi.Plat } { if app.env(key) is .Some(s) { (std.num.parse_f64(s) ?? other.to_f64()).to_f32() } else { other } }
+fn numbers(s: str) -> Vec<f32> { [(std.num.parse_f64(p) ?? 0.0).to_f32() for p in s.split(",")] }
+/// The recipe is part of the game, so it can only fail while someone edits it.
+fn country() -> Land needs { rhi.Plat, std.tasks.Tasks } {
+    loop {
+        try { return Land.build()? } catch { terrain.Bad { why } => {
+            app.log("flight: ${why}")
+            assert why.is_empty()
+        } }
+    }
+}
+fn room() -> net.RoomDesc needs { rhi.Plat } { net.RoomDesc { game: "bones flight", version: 1, name: "pilot", rollback: net.RollbackDesc { players: 2, hold: HOLD, sync_test: number("BONES_SYNC", 0.0).to_u32() } } }
+
+// Settings.
+
+const THEME: str = """
+theme Airfield
+bg #0a1018
+bg2 #1b2a3a
+surface #0d1520d9
+raised #22344a
+well #060b12
+border #9fc4e647
+text #f2f6fb
+dim #a9b9cb
+accent #ff9a3c
+accent2 #ff6a2a
+on_accent #1c0d02
+radius 10
+title_glow 0.35
+"""
+fn bindings() -> ui.Bindings {
+    let b = ui.Bindings {}
+    for k in [("down", "Nose down", app.KEY_W, ui.PAD_NONE), ("up", "Nose up", app.KEY_S, ui.PAD_NONE), ("left", "Bank left", app.KEY_A, ui.PAD_NONE), ("right", "Bank right", app.KEY_D, ui.PAD_NONE), ("yaw left", "Rudder left", app.KEY_Q, ui.PAD_LB), ("yaw right", "Rudder right", app.KEY_E, ui.PAD_RB), ("more", "More power", app.KEY_R, ui.PAD_NONE), ("less", "Less power", app.KEY_F, ui.PAD_NONE), ("brake", "Wheel brakes", 5, ui.PAD_X), ("flaps", "Flaps", 10, ui.PAD_UP), ("drop", "Drop a parcel", app.KEY_SPACE, ui.PAD_A), ("view", "Next view", app.KEY_C, ui.PAD_Y), ("map", "Map", 16, ui.PAD_BACK), ("pause", "Pause", app.KEY_ESCAPE, ui.PAD_START)] { b.add(k.0, k.1, k.2, k.3) }
+    b
+}
+fn stored(key: str) -> str needs { rhi.Plat } {
+    let v: Vec<u8> = Vec.filled(8192, 0u8)
+    let n = rhi.Plat.store_get(std.bytes.of_str(key), mut v)
+    if n <= 0 { "" } else { std.text.from_utf8_slice(v[0..std.num.min(n.to_u64(), v.len())]) ?? "" }
+}
+fn Front.keep(f: Front) needs { rhi.Plat } { let _ = rhi.Plat.store_set(std.bytes.of_str("flight.settings"), std.bytes.of_str("${f.settings.text()}direct ${if f.direct { "1" } else { "0" }}\n")) }
+fn Front.new() -> Front needs { rhi.Host, rhi.Plat } {
+    let u = ui.Ui.new()
+    if ui.Strings.parse(ui.WORDS_EN) is .Ok(s) { u.strings = s }
+    let looks: Vec<ui.Theme> = []
+    if ui.Theme.parse(THEME) is .Ok(t) { looks.push(t) }
+    for t in move ui.themes() { looks.push(move t) }
+    let old = stored("flight.settings")
+    let s = ui.Settings { bindings: bindings(), quality: if rhi.Plat.is_web() != 0 { 1 } else { 2 } }
+    s.load(old)
+    if app.env("QUALITY") is .Some(_) { s.quality = number("QUALITY", 2.0).to_u64() }
+    Front { ui: move u, paint: ui.Painter.new(), pad: ui.Pad.new(), settings: move s, names: [t.name.clone() for t in looks], themes: move looks, direct: old.contains("direct 1") }
+}
+fn Front.dress(mut f: Front) {
+    let a = f.settings.access
+    let now = "${f.settings.theme} ${a.text_scale} ${a.ui_scale} ${a.high_contrast} ${a.reduced_motion} ${a.palette is .RedGreen} ${a.palette is .BlueYellow}"
+    if now == f.seen { return }
+    f.seen = now
+    f.ui.set_look(f.themes[std.num.min(f.settings.theme, f.themes.len() - 1)], a)
+}
+
+// Starting.
+
+pub fn init() -> Game needs { rhi.Host, rhi.Plat } { Game { app: app.App.open("Bones flight", 1280, 720), front: Front.new(), agent: agent.Agent.open() } }
+fn Play.new(mut a: app.App, mut f: Front) -> Play needs { rhi.Host, rhi.Plat, rhi.Net, std.tasks.Tasks } {
+    let t0 = rhi.Plat.now_ms()
+    let l = country()
+    let t1 = rhi.Plat.now_ms()
+    let s = Scene.new(mut l, Quality.from(f.settings.quality))
+    // Someone who flies wants every frame in time, a picture wants every pixel.
+    if !a.headless {
+        s.frame.post.target_ms = 15.0
+        s.frame.post.least_scale = 0.7
+    }
+    let actors = Actors.new(mut s.frame, mut s.things, l, if f.settings.quality == 0 { 16384 } else { 65536 })
+    app.log("land ${(t1 - t0).round()} ms, scene ${(rhi.Plat.now_ms() - t1).round()} ms, ${l.woods.plants.len()} trees")
+    let hud = Hud.new(mut f.ui.canvas, l)
+    let hands = logic.Actions.new()
+    for n in ["pitch", "roll", "yaw", "lift", "brake", "flaps", "drop", "direct"] {
+        let _ = hands.add(n, "")
+        hands.feed(n, 0.0)
+    }
+    let sim = Sim.new(l, .Race)
+    let p = Play { arena: Arena { land: move l, sim: move sim }, scene: move s, actors: move actors, views: Views.new(), hud: move hud, sound: Sound.new(), hands: move hands, tape: logic.Recorder.open(), online: net.Online.open(room()), view: seq.View.look(math.Vec3.ZERO, math.Vec3.X, 1.0), bot: app.env("BONES_BOT").is_some() || app.env("BONES_AUTO").is_some(), fast: number("BONES_FAST", 0.0).to_u32(), goal_tick: number("BONES_TICKS", 0.0).to_u32() }
+    let _ = logic.load("flight.records", mut p.records)
+    while p.records.best.len() < MISSIONS.len() { p.records.best.push(0) }
+    while p.records.medals.len() < MISSIONS.len() { p.records.medals.push(0) }
+    let first = app.env("MISSION") ?? (if app.env("BONES_LINK").is_some() { "canyon" } else if p.tape.mode == .Record { "mail" } else { "" })
+    p.waiting = p.tape.mode == .Play
+    p.sound.volumes(f.settings)
+    p.attract()
+    p.linked = p.online.wire is .Some(_)
+    if p.linked { p.page = .Lobby }
+    if app.env("SEAT") is .Some(n) { p.views.seat = seat_named(n) }
+    p.hud.off = number("HUD", 1.0) == 0.0
+    // A tape brings its own mission, once it has arrived.
+    if !first.is_empty() && !p.waiting {
+        let n = first
+        p.start(Task.named(n))
+        p.page = .Fly
+        for _ in 0..number("SKIP", 0.0).to_u32() { p.tick(true) }
+    }
+    if app.env("PAGE") is .Some(n) { p.page = if n == "hangar" { .Hangar } else if n == "results" { .Results } else if n == "settings" { .Settings } else if n == "pause" { .Pause } else { p.page } }
+    p.hud.open = (app.env("PAGE") ?? "") == "map"
+    if p.page == .Hangar { p.park() }
+    let e = p.arena.sim.crafts[p.mine].body.pos
+    for _i in 0..64 { p.arena.land.world.follow(e.x, e.z) }
+    p
+}
+
+fn hands_of(a: logic.Actions) -> Hands { Hands { pitch: a.value("pitch"), roll: a.value("roll"), yaw: a.value("yaw"), lift: a.value("lift"), brake: a.value("brake"), flaps: a.held("flaps"), drop: a.held("drop"), direct: a.held("direct") } }
+fn give(mut a: logic.Actions, h: Hands) {
+    for x in [("pitch", h.pitch), ("roll", h.roll), ("yaw", h.yaw), ("lift", h.lift), ("brake", h.brake), ("flaps", flag(h.flaps)), ("drop", flag(h.drop)), ("direct", flag(h.direct))] { a.feed(x.0, x.1) }
+}
+/// Begins a mission and its tape; a tape that plays brings its own mission.
+fn Play.start(mut p: Play, task: Task) {
+    p.arena.start(task)
+    p.record = p.arena.sim.record()
+    if p.tape.mode != .Play { p.tape.mode = .Record }
+    p.tape.begin(mut p.record, mut p.hands)
+    if p.tape.mode == .Play { p.arena.start(Task.named(p.record.task)) }
+    p.before = Hands {}.pack()
+    p.watching = p.tape.mode == .Play
+    p.fresh_scene(.Fly)
+}
+/// What must not carry over from one flight to the next.
+fn Play.fresh_scene(mut p: Play, page: Page) {
+    p.actors.reset(p.arena.sim)
+    p.views.cut()
+    p.live = Hands {}
+    p.own = Pilot {}
+    p.mine = 0
+    p.ended = 0
+    p.fresh = false
+    p.hud.open = false
+    p.drop = false
+    p.flaps = false
+    p.cut = 0.0
+    p.page = page
+    p.sound.music(p.arena.sim.mission.task)
+}
+/// Behind the title two aeroplanes fly the race by themselves.
+fn Play.attract(mut p: Play) {
+    p.arena.start(.Race)
+    p.fresh_scene(.Title)
+}
+/// In the hangar the chosen aircraft waits outside.
+fn Play.park(mut p: Play) {
+    if p.watching {
+        // A replay left half way must not play again at the next take-off.
+        p.watching = false
+        p.tape = logic.Recorder.record()
+    }
+    p.arena.start(if Mission.of(p.arena.land, TASKS[p.pick]).copter { Task.Rescue } else { Task.Free })
+    p.fresh_scene(.Hangar)
+}
+/// One tick away from the network. `taped` ticks belong to a flight that is recorded or replayed.
+fn Play.tick(mut p: Play, taped: bool) needs { std.tasks.Tasks } {
+    p.actors.remember(p.arena.sim)
+    let parked = p.page == .Hangar
+    let h = if parked { Hands { brake: 1.0, lift: -1.0 } } else if p.bot || !taped { p.own.fly(p.arena.land, p.arena.sim, 0) } else { Hands { drop: p.drop, flaps: p.flaps, ..p.live } }
+    p.drop = false
+    p.flaps = false
+    if taped {
+        give(mut p.hands, h)
+        p.tape.step(mut p.hands)
+        h = hands_of(p.hands)
+    }
+    let word = h.pack()
+    p.arena.step(word, p.before)
+    p.before = word
+    if taped { p.tape.check(p.arena.sim.record()) }
+    if p.fast == 0 { p.actors.tick(p.arena.sim, p.arena.land, p.view.eye) }
+}
+
+// Input.
+
+fn held(f: Front, i: app.Input, name: str, other: u32) -> f32 { if f.settings.bindings.held(i, f.pad, name) || i.held(other) { 1.0 } else { 0.0 } }
+/// Small pushes of a worn stick count as none.
+fn dead(v: f32) -> f32 { if v.abs() < 0.14 { 0.0 } else if v > 0.0 { (v - 0.14) / 0.86 } else { (v + 0.14) / 0.86 } }
+fn close_in(v: f32, to: f32, step: f32) -> f32 { v + (to - v).clamp(-step, step) }
+/// Turns every device into one pair of hands, and answers how far to look round and to zoom.
+fn Play.read(mut p: Play, f: Front, a: app.App) -> (f32, f32, f32) {
+    let i = a.input
+    let none: u32 = 0
+    let up: f32 = if f.settings.invert_y { -1.0 } else { 1.0 }
+    let keys = Hands {
+        pitch: (held(f, i, "up", app.KEY_DOWN) - held(f, i, "down", app.KEY_UP)) * up
+        roll: held(f, i, "right", app.KEY_RIGHT) - held(f, i, "left", app.KEY_LEFT)
+        yaw: held(f, i, "yaw right", none) - held(f, i, "yaw left", none)
+        lift: held(f, i, "more", app.KEY_LSHIFT) - held(f, i, "less", app.KEY_LCTRL)
+    }
+    let steer = (0.0f32, 0.0f32)
+    if i.button_pressed[1] && !f.ui.busy { p.hold = .Some((i.mouse_x, i.mouse_y)) }
+    if !i.button[1] { p.hold = .None }
+    if p.hold is .Some(q) { steer = (((i.mouse_x - q.0) / (a.h.to_f32() * 0.22)).clamp(-1.0, 1.0), ((i.mouse_y - q.1) / (a.h.to_f32() * 0.22)).clamp(-1.0, 1.0)) }
+    let step = a.dt * 5.0
+    let gain = 0.6 + f.settings.sensitivity * 0.8
+    p.live = Hands {
+        pitch: (close_in(p.live.pitch, (keys.pitch + (dead(f.pad.ly) + steer.1) * gain * up + p.touch.pitch * up).clamp(-1.0, 1.0), step))
+        roll: close_in(p.live.roll, (keys.roll + (dead(f.pad.lx) + steer.0) * gain + p.touch.roll).clamp(-1.0, 1.0), step)
+        yaw: close_in(p.live.yaw, keys.yaw, step)
+        lift: (keys.lift + f.pad.rt - f.pad.lt + p.touch.lift).clamp(-1.0, 1.0)
+        brake: std.f32.max(held(f, i, "brake", none), p.touch.brake)
+        direct: f.direct
+    }
+    if f.settings.bindings.hit(i, f.pad, "drop") || p.pressed(0) { p.drop = true }
+    if f.settings.bindings.hit(i, f.pad, "flaps") { p.flaps = true }
+    let look = if i.button[3] || i.button[2] { (i.mouse_dx * 0.005, -i.mouse_dy * 0.004) } else { (dead(f.pad.rx) * a.dt * 2.4, -dead(f.pad.ry) * a.dt * 1.8) }
+    (look.0, look.1, i.wheel)
+}
+
+// The race with someone else.
+
+fn Play.link(mut p: Play, mode: str, code: str) needs { rhi.Net, rhi.Plat } {
+    p.online.leave()
+    p.online = net.Online.enter(room(), mode, code)
+    p.linked = !mode.is_empty()
+}
+/// Back to the hangar, and out of the race with someone else.
+fn Play.leave(mut p: Play) needs { rhi.Net, rhi.Plat } {
+    if p.linked { p.link("", "") }
+    p.park()
+}
+/// Lobby manners and what the room reports.
+fn Play.greet(mut p: Play, mut f: Front) needs { rhi.Plat } {
+    let want = number("BONES_PLAYERS", 0.0).to_u64()
+    if p.online.room.state == .Lobby {
+        p.online.room.set_ready(true)
+        if p.online.room.is_host() && p.online.room.all_ready() && p.online.room.present() >= std.num.max(want, 2) { let _ = p.online.room.start(1) }
+    }
+    for e in std.mem.take(mut p.online.room.events) { match e {
+        .Started(seed) => {
+            p.arena.start(.Race)
+            p.fresh_scene(.Fly)
+            app.log("net: match started, seed $seed")
+        }
+        .CaughtUp(_) => {
+            // The host's state is for a race, whatever stood outside the hangar.
+            p.arena.start(.Race)
+            p.fresh_scene(.Fly)
+        }
+        .Joined(name) => {
+            app.log("net: $name joined")
+            f.ui.toast("$name joined", .User, .Good)
+        }
+        .Left(name) => {
+            app.log("net: $name left")
+            f.ui.toast("$name left; the autopilot takes over", .User, .Warn)
+        }
+        .Closed(why) => {
+            app.log("net: closed: $why")
+            f.ui.toast(why, .Info, .Warn)
+        }
+        .Desync { with, at } => app.log("net: DESYNC with $with, first at tick ${at.tick} (${at.mine} here, ${at.theirs} there)")
+        _ => {}
+    } }
+    if p.online.room.roll.me < 2 { p.mine = p.online.room.roll.me }
+}
+/// Ends an automated race at its goal and prints what a script compares.
+fn Play.score(mut p: Play, mut a: app.App) needs { rhi.Plat } {
+    let r = p.online.room.roll
+    if p.goal_tick > 0 && a.frame > p.goal_tick.to_u64() * 3 + 7200 {
+        app.log("net: gave up before tick ${p.goal_tick}")
+        app.log(p.online.room.report())
+        a.quit = true
+    }
+    if r.broken is .Some(m) {
+        app.log("net: NONDETERMINISM at tick ${m.tick}, byte ${m.byte}")
+        a.quit = true
+    }
+    if p.goal_tick == 0 || p.online.room.state != .Playing || r.confirmed < p.goal_tick { return }
+    if !p.told {
+        p.told = true
+        let s = r.stats
+        if r.hash_at(p.goal_tick) is .Some(h) { app.log("net: result {\"tick\":${p.goal_tick},\"hash\":$h,\"seat\":${r.me},\"rollbacks\":${s.rollbacks},\"deepest\":${s.deepest},\"resimulated\":${s.resimulated},\"stalls\":${s.stalls},\"state_bytes\":${s.state_bytes},\"step_ms\":${p.tick_ms}}") }
+        app.log(p.online.room.report())
+    }
+    p.linger += 1
+    // Stay a little, so the other gets our last inputs too.
+    if p.linger == 90 { a.quit = true }
+}
+
+// The frame.
+
+/// Which pages let time go on.
+fn Play.runs(p: Play) -> bool { p.page != .Pause && !(p.page == .Settings && p.back == .Pause) }
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, rhi.Net, std.tasks.Tasks } {
+    if !g.app.begin() {
+        if g.play.len() > 0 { g.play[0].close() }
+        return
+    }
+    if !g.agent.begin(mut g.app) { return }
+    g.front.pad.read()
+    g.front.dress()
+    if g.play.len() == 0 {
+        // Two pictures of the loading screen, so that it is seen, and then the long step. Nobody sees it without a window.
+        if g.app.frame < 2 && !g.app.headless {
+            g.front.ui.begin(g.app.input, g.front.pad, g.app.w, g.app.h, g.app.dt)
+            g.front.ui.loading_screen(0.2 + g.app.frame.to_f32() * 0.4, "Raising mountains and planting a few hundred thousand trees.")
+            g.front.ui.finish()
+            let c = rhi.Cmd.new()
+            g.front.paint.draw(mut g.front.ui.canvas, mut c, .Some(ui.rgb(0x0a1018)))
+            let _ = c.submit()
+            g.app.end()
+            return
+        }
+        g.play.push(Play.new(mut g.app, mut g.front))
+    }
+    g.play[0].frame(mut g.app, mut g.front, mut g.agent)
+}
+fn Play.frame(mut p: Play, mut a: app.App, mut f: Front, mut t: agent.Agent) needs { rhi.Host, rhi.Plat, rhi.Net, std.tasks.Tasks } {
+    if p.waiting && p.tape.ready() {
+        p.waiting = false
+        if p.tape.mode == .Play { p.start(.Free) }
+    }
+    let dt = a.dt
+    p.time += dt.to_f64()
+    let look = p.read(f, a)
+    let flying = p.page == .Fly
+    if flying {
+        let b = f.settings.bindings
+        if b.hit(a.input, f.pad, "view") || p.pressed(1) {
+            p.views.seat = p.views.seat.next()
+            f.ui.toast(p.views.seat.name(), .Eye, .Normal)
+        }
+        if b.hit(a.input, f.pad, "map") { p.hud.open = !p.hud.open }
+        if b.hit(a.input, f.pad, "pause") || p.pressed(2) { p.page = .Pause }
+    }
+    t.zone_start("rules")
+    let t0 = rhi.Plat.now_ms()
+    let k = p.clock.alpha
+    let taped = p.page == .Fly && !p.linked
+    if p.linked {
+        let net_dt = p.online.begin()
+        p.greet(mut f)
+        if p.online.room.state == .Playing {
+            let word = if p.bot { p.own.fly(p.arena.land, p.arena.sim, p.mine).pack() } else { p.live.pack() }
+            let n = p.online.room.step(mut p.arena, net_dt, word)
+            for _ in 0..n { if p.goal_tick == 0 { p.actors.tick(p.arena.sim, p.arena.land, p.view.eye) } }
+            if n > 0 { p.actors.was = p.arena.was.clone() }
+            k = p.online.room.fraction()
+        }
+        p.score(mut a)
+    }
+    if (!p.linked || p.online.room.state != .Playing) && !p.waiting && p.runs() {
+        let n = p.clock.advance(dt)
+        if p.fast > 0 { n = p.fast }
+        k = p.clock.alpha
+        for _ in 0..n {
+            if taped && p.watching && p.tape.done { break }
+            p.tick(taped)
+        }
+    }
+    p.tick_ms += (rhi.Plat.now_ms() - t0 - p.tick_ms) * 0.02
+    t.zone_end()
+    p.progress(mut a, mut f)
+    if p.linked { p.online.end() }
+    let mine = std.num.min(p.mine, p.arena.sim.crafts.len() - 1)
+    let body = p.actors.pose(p.arena.sim, mine, k)
+    // Menus have cameras of their own.
+    let seat = p.views.seat
+    if p.page == .Title || p.page == .Lobby || (p.page == .Settings && p.back == .Title) {
+        p.cut += dt
+        p.views.seat = if (p.cut / 13.0).to_u32() % 2 == 0 { .Flyby } else { .Chase }
+    }
+    let view = p.views.tick(p.arena.land, p.arena.sim.crafts[mine], body, (look.0, look.1), look.2, dt)
+    p.views.seat = seat
+    if p.page == .Hangar || p.page == .Results { view = p.walk(body, dt) }
+    p.view = view
+    p.talk(mut t, mut a)
+    let inside = p.page == .Fly && seat == .Cockpit
+    let quiet = p.page != .Fly
+    if !a.headless { p.sound.frame(p.arena.sim, view, mine, inside, quiet, dt) }
+    if !t.drawing() { return a.end() }
+    let t1 = rhi.Plat.now_ms()
+    f.ui.safe = ui.phone_insets(a.w.to_f32(), a.h.to_f32())
+    f.ui.begin(a.input, f.pad, a.w, a.h, dt)
+    // The key that opened the pause menu must not close it in the same picture.
+    if flying && p.page == .Pause { f.ui.back = false }
+    p.menus(mut a, mut f)
+    // Leaving the race takes one of the two aircraft away.
+    mine = std.num.min(p.mine, p.arena.sim.crafts.len() - 1)
+    p.thumbs(mut f)
+    f.ui.finish()
+    if p.page == .Fly {
+        let words = if p.watching { "REPLAY    ${p.views.seat.name()} view    C changes it" } else if p.bot { "AUTOPILOT" } else { "" }
+        p.hud.draw(mut f.ui, p.arena.sim, p.arena.land, Panel { view, body, mine, seat, touch: f.ui.touch, keys: !f.ui.touch, replay: words, dt })
+        if !p.watching && !p.bot && p.arena.sim.tick < HELP && !f.ui.touch { help(mut f, p.arena.sim) }
+    }
+    p.arena.land.world.follow(view.eye.x, view.eye.z)
+    p.scene.things.clear()
+    p.actors.show(p.arena.sim, p.arena.land, k, mine, inside, view.eye, mut p.scene.things)
+    let (weather, heavens) = air(p.arena.sim.mission.task, p.arena.sim.tick.to_f32() / 60.0)
+    let c = p.scene.begin(mut p.arena.land, mut p.actors, a.w, a.h, Shot { camera: t.view(gfx.Camera { near: 0.25, ..view.camera() }), time: p.time + 600.0, weather, heavens })
+    p.scene.finish(p.actors, mut c)
+    f.paint.draw(mut f.ui.canvas, mut c, .None)
+    t.count(c)
+    let _ = c.submit()
+    p.draw_ms += (rhi.Plat.now_ms() - t1 - p.draw_ms) * 0.02
+    a.end()
+}
+/// Slowly round the aircraft, a little to the side of whatever the menu covers.
+fn Play.walk(mut p: Play, b: vehicle.Body, dt: f32) -> seq.View {
+    p.orbit += dt * 0.12
+    let (s, c) = (p.orbit + 0.7).sin_cos()
+    let reach: f32 = 15.0
+    let eye = b.pos.add(v3(s * reach, 3.4, c * reach))
+    eye.y = std.f32.max(eye.y, p.arena.land.height(eye.x, eye.z) + 1.5)
+    let shift: f32 = if p.page == .Hangar { 3.4 } else { 0.0 }
+    seq.View.look(eye, b.pos.add(v3(-c * shift, 0.6, s * shift)), 0.75)
+}
+/// The weather and the hour belong to the mission.
+fn air(t: Task, seconds: f32) -> (sky.Weather, sky.Heavens) {
+    match t {
+        // The sun comes up while the post is flown out.
+        .Mail => (sky.Weather { low: sky.CloudLayer { cover: 0.34, base: 1650.0, height: 900.0 }, high: sky.Cirrus { cover: 0.6, density: 0.8 }, haze: 1.6, fog: 0.00022, fog_falloff: 0.010, ..sky.Weather.CLEAR }, sky.Heavens.angles(5.0 + std.f32.min(seconds * 0.02, 14.0), 112.0))
+        .Canyon => (sky.Weather { low: sky.CloudLayer { cover: 0.24, base: 1900.0, height: 700.0 }, ..sky.Weather.CLEAR }, sky.Heavens.angles(41.0, 205.0))
+        .Rescue => (sky.Weather { low: sky.CloudLayer { cover: 1.0, form: 0.15, base: 640.0, height: 430.0, wind: v3(5.0, 0.0, 2.0) }, high: sky.Cirrus { cover: 0.35 }, ..sky.Weather.CLEAR }, sky.Heavens.angles(17.0, 235.0))
+        .Short => (sky.Weather { low: sky.CloudLayer { cover: 0.56, base: 1300.0, height: 1300.0, wind: v3(12.0, 0.0, 5.0) }, high: sky.Cirrus { cover: 0.5 }, haze: 1.3, ..sky.Weather.FAIR }, sky.Heavens.angles(30.0, 150.0))
+        .Race => (sky.Weather { low: sky.CloudLayer { cover: 0.36, base: 1700.0, height: 1300.0 }, high: sky.Cirrus { cover: 0.6, density: 0.9 }, haze: 1.8, fog: 0.00012, fog_falloff: 0.012, ..sky.Weather.FAIR }, sky.Heavens.angles(10.0, 262.0))
+        .Free => (sky.Weather { low: sky.CloudLayer { cover: 0.40, base: 1500.0, height: 1100.0 }, high: sky.Cirrus { cover: 0.4 }, ..sky.Weather.FAIR }, sky.Heavens.angles(34.0, 140.0))
+    }
+}
+
+// How a flight ends.
+
+fn Play.progress(mut p: Play, mut a: app.App, mut f: Front) needs { rhi.Plat } {
+    if p.page == .Title && p.arena.sim.crafts[0].done && p.arena.sim.crafts[1].done { p.attract() }
+    if p.page != .Fly { return }
+    let from_file = app.env("BONES_REPLAY").is_some()
+    if p.watching && p.tape.done {
+        p.verdict = p.tape.report()
+        if from_file {
+            p.close()
+            if a.headless && app.env("BONES_SHOT") is .None { a.quit = true }
+        }
+        p.watching = false
+        p.tape = logic.Recorder.record()
+        p.page = .Results
+        return
+    }
+    if p.watching || !p.arena.sim.crafts[p.mine].done { return }
+    p.ended += if p.fast > 0 { 1000 } else { 1 }
+    if p.ended < 200 { return }
+    if !p.linked {
+        p.close()
+        p.kept = p.tape.tape.clone()
+        if app.env("BONES_RECORD").is_some() && a.headless { a.quit = true }
+    }
+    p.verdict = ""
+    p.page = .Results
+    let i = p.arena.sim.mission.task.code()
+    let (time, medal) = (p.arena.sim.clock(p.mine), p.arena.sim.medal(p.mine))
+    p.fresh = p.records.best[i] == 0 || time < p.records.best[i]
+    // Someone who came back late only watches: the time is another pilot's.
+    if p.bot || (p.linked && p.online.room.roll.me > 1) { return }
+    if p.fresh { p.records.best[i] = time }
+    p.records.medals[i] = std.num.max(p.records.medals[i], medal)
+    p.records.flown += 1
+    let bad = logic.save("flight.records", p.records, 1)
+    if !bad.is_empty() { f.ui.toast(bad, .Info, .Warn) }
+}
+/// Writes a recording to its file, or says how a replay went. Once.
+fn Play.close(mut p: Play) needs { rhi.Plat } {
+    if p.closed { return }
+    p.closed = true
+    p.tape.close()
+}
+/// Shows the last flight again.
+fn Play.watch(mut p: Play) {
+    p.tape = logic.Recorder.play(p.kept.clone())
+    p.start(.Free)
+    p.views.seat = .Flyby
+}
+
+// Menus.
+
+fn Play.menus(mut p: Play, mut a: app.App, mut f: Front) needs { rhi.Host, rhi.Plat, rhi.Net } {
+    match p.page {
+        .Title => {
+            let items: Vec<str> = ["Fly", "Settings"]
+            if rhi.Plat.is_web() == 0 { items.push("Quit") }
+            if f.ui.title_screen("High Country", "Mail, mountains and short runways", items, "A Bones game") is .Some(i) {
+                if i == 0 { p.park() } else if i == 1 {
+                    p.back = .Title
+                    p.page = .Settings
+                } else { a.quit = true }
+            }
+        }
+        .Hangar => p.hangar(mut f)
+        .Lobby => p.lobby(mut f)
+        .Pause => match f.ui.pause_screen() {
+            .Resume => { p.page = .Fly }
+            .Restart => {
+                if p.linked {
+                    p.page = .Fly
+                    f.ui.toast("Two are flying: nobody can restart alone", .Info, .Warn)
+                    return
+                }
+                let again = p.arena.sim.mission.task
+                p.start(again)
+            }
+            .Settings => {
+                p.back = .Pause
+                p.page = .Settings
+            }
+            .Quit => { p.leave() }
+            _ => {}
+        }
+        .Results => p.results(mut f)
+        .Settings => if f.ui.settings_screen(mut f.settings, f.names, [], QUALITIES) {
+            f.keep()
+            p.page = p.back
+            p.scene.retune(Quality.from(f.settings.quality))
+        }
+        .Fly => {}
+    }
+    p.sound.volumes(f.settings)
+}
+fn Play.hangar(mut p: Play, mut f: Front) needs { rhi.Plat, rhi.Net } {
+    let narrow = f.ui.narrow()
+    let m = Mission.of(p.arena.land, TASKS[p.pick])
+    let old = p.pick
+    if f.ui.back {
+        p.attract()
+        return
+    }
+    f.ui.open("missions", ui.Area { anchor: if narrow { ui.Anchor.Top } else { ui.Anchor.Left }, dx: if narrow { 0.0 } else { 44.0 }, dy: if narrow { 24.0 } else { 0.0 }, w: .Px(if narrow { 390.0 } else { 440.0 }), gap: 8.0, pad: 20.0, look: .Panel, appear: true })
+    f.ui.heading("Hangar")
+    for i in 0..TASKS.len() {
+        let t = TASKS[i]
+        let medal = p.records.medals[t.code()]
+        let best = p.records.best[t.code()]
+        let right = if t == .Free { "" } else if best == 0 { "not flown" } else { "${clock_text(best)}  ${["", "bronze", "silver", "gold"][medal.to_u64()]}" }
+        if f.ui.option(Mission.of(p.arena.land, t).name, right, if i == p.pick { ui.Icon.Play } else if medal > 0 { ui.Icon.Star } else { ui.Icon.None }, i == p.pick) { p.pick = i }
+    }
+    f.ui.rule()
+    f.ui.text(m.brief)
+    if m.goals.len() > 0 { f.ui.small("${if m.copter { "Helicopter" } else { "Aeroplane" }}. Gold under ${ui.clock(m.par_time.x)}, silver ${ui.clock(m.par_time.y)}, bronze ${ui.clock(m.par_time.z)}.") }
+    if f.ui.toggle("Direct controls", mut f.direct) { f.keep() }
+    f.ui.row(10.0)
+    if f.ui.button_as("Take off", ui.Button { tone: .Accent, icon: .Play }) { p.start(TASKS[p.pick]) }
+    if TASKS[p.pick] == .Race && f.ui.button_as("Two pilots", ui.Button { icon: .User }) {
+        p.page = .Lobby
+        p.code = ""
+    }
+    if f.ui.button("Back") && p.page == .Hangar { p.attract() }
+    f.ui.close()
+    f.ui.close()
+    if old != p.pick && p.page == .Hangar { p.park() }
+}
+/// Two pilots: one opens a room and reads its code out, the other types it. On one machine, start the game twice.
+fn Play.lobby(mut p: Play, mut f: Front) needs { rhi.Plat, rhi.Net } {
+    f.ui.dialog("lobby", ui.Area { w: .Px(std.f32.min(460.0, f.ui.w - 24.0)), gap: 12.0 })
+    f.ui.heading("Two pilots")
+    let leave = f.ui.back
+    if p.linked {
+        let r = p.online.room
+        f.ui.text(if r.state == .Joining { "Looking for room ${r.code} …" } else { "Room <accent>${r.code}</>. The race starts when the other pilot is here." })
+        for m in r.members { if !m.gone { f.ui.small(if m.uid == r.me { "${m.name} (you)" } else { m.name }) } }
+        if f.ui.button("Leave the room") { leave = true }
+    } else {
+        f.ui.text("One pilot opens a room and reads out its code; the other types it. Start the game twice to play on one machine.")
+        f.ui.row(10.0)
+        if f.ui.button_as("Open a room", ui.Button { tone: .Accent, icon: .Plus }) { p.link("host", "") }
+        if f.ui.button_as("On the local network", ui.Button { icon: .Globe }) { p.link("lan-host", "") }
+        f.ui.close()
+        f.ui.rule()
+        let go = f.ui.field("room code", mut p.code, "ROOM CODE")
+        f.ui.row(10.0)
+        if (f.ui.button("Join") || go) && !p.linked && p.code.len() > 3 { p.link("join", p.code) }
+        if f.ui.button("Join on the local network") && !p.linked && p.code.len() > 3 { p.link("lan-join", p.code) }
+        f.ui.close()
+        if f.ui.button_as("Back", ui.Button { tone: .Quiet }) { leave = true }
+    }
+    f.ui.close()
+    if leave { p.leave() }
+}
+fn Play.results(mut p: Play, mut f: Front) needs { rhi.Plat, rhi.Net } {
+    let s = p.arena.sim
+    let c = s.crafts[p.mine]
+    let best = p.records.best[s.mission.task.code()]
+    let rows: Vec<ui.Score> = [ui.Score { label: "Time", value: clock_text(s.clock(p.mine)), best: p.fresh }]
+    if s.crafts.len() > 1 {
+        let o = s.crafts[1 - p.mine]
+        rows.push(ui.Score { label: "Other pilot", value: if o.done { clock_text(s.clock(1 - p.mine)) } else { "still flying" } })
+        rows.push(ui.Score { label: "In formation", value: "${c.formation / 60} s" })
+    }
+    if c.penalty > 0 { rows.push(ui.Score { label: "Added for crashes", value: "${c.penalty / 60} s" }) }
+    if c.points > 0.0 { rows.push(ui.Score { label: "Drops and landings", value: "${c.points.round().to_u32()} points" }) }
+    if best > 0 { rows.push(ui.Score { label: "Best", value: clock_text(best) }) }
+    if !p.verdict.is_empty() { rows.push(ui.Score { label: "Replay", value: if p.verdict.contains("DIFFERS") { "differs" } else { "identical, tick for tick" } }) }
+    let won = s.crafts.len() < 2 || !s.crafts[1 - p.mine].done || s.clock(p.mine) <= s.clock(1 - p.mine)
+    let title = if s.crafts.len() > 1 { if won { "First home" } else { "Second home" } } else { s.mission.name.clone() }
+    let actions: Vec<str> = if p.linked { ["Leave"] } else { ["Hangar", "Watch replay", "Again"] }
+    let medal = s.medal(p.mine)
+    let picked = f.ui.results_screen(title, medal, rows, actions)
+    if f.ui.back { picked = .Some(0) }
+    if picked is .Some(i) {
+        if i == 0 { p.leave() } else if i == 1 { p.watch() } else {
+            let again = s.mission.task
+            p.start(again)
+        }
+    }
+}
+/// Which keys do what, over the first seconds of a flight.
+fn help(mut f: Front, s: Sim) {
+    let left = (HELP - s.tick).to_f32() / 60.0
+    let copter = s.mission.copter
+    let words: Vec<(str, str)> = []
+    if f.pad.on {
+        words = [("Left stick", if copter { "lean" } else { "bank and climb" }), ("Triggers", if copter { "down and up" } else { "less and more power" }), ("Shoulders", "rudder"), ("X", "brakes"), ("A", "drop a parcel")]
+    } else {
+        let b = f.settings.bindings
+        words = [("${key_of(b, "down")} ${key_of(b, "up")}", if copter { "forward and back" } else { "nose down and up" }), ("${key_of(b, "left")} ${key_of(b, "right")}", if copter { "lean left and right" } else { "bank left and right" }), ("${key_of(b, "more")} ${key_of(b, "less")}", if copter { "up and down" } else { "more and less power" }), ("${key_of(b, "yaw left")} ${key_of(b, "yaw right")}", "rudder"), (key_of(b, "brake"), "wheel brakes")]
+        if s.mission.task == .Mail || s.mission.task == .Free { words.push((key_of(b, "drop"), "drop a parcel")) }
+    }
+    let k = f.ui.scale
+    let c = f.ui.w * 0.5
+    f.ui.canvas.push(0.0, 0.0, k, std.f32.min(left, 1.0))
+    let top: f32 = 150.0
+    f.ui.canvas.rect(ui.rect(c - 150.0, top, 300.0, 20.0 + words.len().to_f32() * 24.0), ui.Paint { fill: FACE, radius: 12.0 })
+    for i in 0..words.len() {
+        let y = top + 11.0 + i.to_f32() * 24.0
+        f.ui.canvas.text(words[i].0, c - 38.0, y, label(15.0, HOT, .Right), 0.0)
+        f.ui.canvas.text(words[i].1, c - 22.0, y, label(15.0, INK, .Left), 0.0)
+    }
+    f.ui.canvas.pop()
+}
+fn key_of(b: ui.Bindings, action: str) -> str {
+    for x in b.list { if x.action == action { return ui.key_name(x.key) } }
+    ""
+}
+/// Whether touch button `i` (parcel, view, pause) went down in the last picture.
+fn Play.pressed(p: Play, i: u64) -> bool { p.taps[i] && !p.taps_were[i] }
+/// Sticks and buttons for touch screens.
+fn Play.thumbs(mut p: Play, mut f: Front) {
+    p.touch = Hands {}
+    if !f.ui.touch || p.page != .Fly || p.watching { return }
+    let q = f.ui.stick("fly", .BottomLeft, 26.0, 26.0, 150.0)
+    p.touch.roll = q.0
+    p.touch.pitch = q.1
+    let more = f.ui.touch_button("more", .Plus, .BottomRight, 26.0, 108.0, 66.0)
+    let less = f.ui.touch_button("less", .Minus, .BottomRight, 26.0, 28.0, 66.0)
+    p.touch.lift = flag(more) - flag(less)
+    p.taps_were = p.taps
+    p.taps = [f.ui.touch_button("parcel", .Bag, .BottomRight, 106.0, 28.0, 58.0), f.ui.touch_button("look", .Eye, .TopRight, 26.0, 130.0, 44.0), f.ui.touch_button("stop", .Pause, .TopRight, 26.0, 184.0, 44.0)]
+    if f.ui.touch_button("brakes", .Down, .BottomRight, 106.0, 100.0, 58.0) { p.touch.brake = 1.0 }
+}
+
+// Tools.
+
+fn Play.talk(mut p: Play, mut t: agent.Agent, mut a: app.App) needs { rhi.Plat } {
+    let s = p.arena.sim
+    let c = s.crafts[p.mine]
+    t.player(c.body.pos, -c.body.heading())
+    t.control("bank left", app.KEY_A)
+    t.control("bank right", app.KEY_D)
+    t.control("nose down", app.KEY_W)
+    t.control("nose up", app.KEY_S)
+    t.control("more power", app.KEY_R)
+    t.control("less power", app.KEY_F)
+    t.bounds(v3(-9000.0, -50.0, -9000.0), v3(9000.0, 6000.0, 9000.0))
+    t.probe("speed", c.body.vel.length())
+    t.probe("height", c.body.pos.y)
+    t.probe("above ground", c.body.pos.y - p.arena.land.height(c.body.pos.x, c.body.pos.z))
+    t.probe("throttle", c.lever)
+    t.probe("stick across", p.live.roll)
+    t.probe("stick back", p.live.pitch)
+    t.probe("goals done", c.stage.to_f32())
+    t.probe("crashes", (c.penalty / PENALTY).to_f32())
+    t.note("mission", s.mission.name)
+    t.note("news", s.news)
+    for i in 0..s.mission.goals.len() {
+        let name = "${i + 1} ${s.mission.goals[i].say}"
+        t.goal(name, i < c.stage.to_u64())
+        t.marker(name, s.mission.goals[i].pos)
+    }
+    if s.crafts.len() > 1 { t.entity("other pilot", s.crafts[1 - p.mine].body.pos, "goal ${s.crafts[1 - p.mine].stage}") }
+    let again = s.mission.task
+    // In a race with someone else a new start would part the two.
+    if t.command("restart") && !p.linked { p.start(again) }
+    if t.command("autopilot") { p.bot = !p.bot }
+    if t.command("view") { p.views.seat = p.views.seat.next() }
+    for k in 0..MISSIONS.len() { if t.command(MISSIONS[k]) && !p.linked { p.start(Task.named(MISSIONS[k])) } }
+    t.gpu_zone(TIMER_GROUND, "terrain")
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat, rhi.Net, std.tasks.PoolTasks } {
+        if app.env("MAP") is .Some(what) {
+            map(country(), numbers(what))
+            return 0
+        }
+        if app.env("TRIAL") is .Some(name) {
+            let l = country()
+            for n in MISSIONS {
+                if name != "all" && name != n { continue }
+                let t0 = rhi.Plat.now_ms()
+                let r = trial(l, Task.named(n), number("LIMIT", 900.0).to_u32() * 60, number("EVERY", 0.0).to_u32() * 60)
+                for x in r.log { app.log(x) }
+                app.log("${n}: done ${r.done} in ${r.ticks / 60} s, ${r.crashes} crashes, ${r.points} points, hash ${r.hash}, ${(rhi.Plat.now_ms() - t0) / r.ticks.to_f64()} ms a tick")
+            }
+            return 0
+        }
+        let g = init()
+        if app.env("COST") is .Some(_) {
+            cost(mut g)
+            return 0
+        }
+        if app.env("MOTION") is .Some(q) {
+            motion(mut g, q.split(":"))
+            return 0
+        }
+        if app.env("REEL") is .Some(list) {
+            reel(mut g, list)
+            return 0
+        }
+        if app.env("TOUR") is .Some(list) {
+            tour(mut g, list)
+            return 0
+        }
+        // Without a window nothing waits for the screen, and the quickest run of 40 frames tells what a whole frame takes.
+        // BONES_TIMES=1 tells what it is made of.
+        let (since, whole) = (0.0f64, 1000.0f64)
+        while !g.app.quit {
+            frame(mut g)
+            if g.app.frame % 40 == 0 {
+                let now = rhi.Plat.now_ms()
+                if g.app.frame > 80 { whole = std.f64.min(whole, (now - since) / 40.0) }
+                since = now
+            }
+        }
+        if g.play.len() == 0 { return 0 }
+        g.play[0].close()
+        g.play[0].online.leave()
+        app.log("whole frame ${whole} ms; cpu ms: rules and effects ${g.play[0].tick_ms}, drawing ${g.play[0].draw_ms}")
+        if g.play[0].goal_tick > 0 && !g.play[0].told { 1 } else { 0 }
+    }
+}
+fn seat_named(n: str) -> Seat { if n == "cockpit" { .Cockpit } else if n == "flyby" { .Flyby } else if n == "tower" { .Tower } else { .Chase } }
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat, rhi.Net } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat, rhi.Net, par.Web } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}

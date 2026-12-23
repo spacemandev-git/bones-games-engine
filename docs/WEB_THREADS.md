@@ -25,20 +25,26 @@ Browsers share memory only on pages sent with these two headers:
 - **In a frame of your own page**: the page around it must be isolated as well.
 
 ## What it gives
-Least of 3 runs in Chromium, 1280x720, on a 24-core machine that others were using, so take them as a rough guide.
-"Script" is the start and the first 30 frames without the waits between them.
+The scenes of the page as a visitor meets them, from the press of Play until the last heavy stretch of loading is over. Chromium, 1280x800,
+the middle of 3 visits, each round with a new profile and an empty shader cache, on a 24-core machine with other work on it:
 
-| | frame 30 stands after, 1 thread | 4 threads | script of that, 1 thread | 4 threads | a later frame, 1 thread | 4 threads |
-| --- | --- | --- | --- | --- | --- | --- |
-| terrain_demo | 5.9 s | 4.3 s | 4.1 s | 2.9 s | 0.5 ms | 0.5 ms |
-| show_beacons | 4.4 s | 3.5 s | 2.5 s | 2.0 s | 3.4 ms | 3.6 ms |
-| starter | 2.7 s | 2.1 s | 1.5 s | 1.0 s | 1.0 ms | 0.9 ms |
-| show_ruins | 3.3 s | 3.0 s | 2.2 s | 2.0 s | 1.1 ms | 1.1 ms |
-| show_jungle | 4.4 s | 4.4 s | 3.8 s | 3.9 s | 1.2 ms | 1.0 ms |
-| phys_demo | 0.9 s | 0.9 s | 0.1 s | 0.1 s | 0.5 ms | 0.5 ms |
+| | v0.1.0, first visit | now, first visit | v0.1.0, second visit | now, second visit, 1 thread | now, second visit, 4 threads |
+| --- | --- | --- | --- | --- | --- |
+| meadow | 10.0 s | 5.7 s | 9.6 s | 5.8 s | 3.6 s |
+| show_jungle | 6.7 s | 3.4 s | 6.1 s | 2.4 s | 2.4 s |
+| show_beacons | 5.1 s | 4.5 s | 3.7 s | 3.3 s | 3.1 s |
+| show_ruins | 4.0 s | 3.6 s | 3.3 s | 2.4 s | 2.5 s |
+| starter | 2.3 s | 2.1 s | 2.3 s | 1.8 s | 2.0 s |
+| show_neon | 1.8 s | 1.5 s | 1.4 s | 0.8 s | no threads |
+| show_cast | 1.5 s | 1.4 s | 1.2 s | 1.1 s | no threads |
+| show_isle | 0.9 s | 0.8 s | 0.8 s | 0.6 s | no threads |
 
-So threads shorten loading, by up to a quarter, where a game makes its world with `par.chunks`, and do nothing for the frames of these
-games: their script takes a millisecond or a few. Heavy simulation gains: in `node tools/test-threads.mjs --time` cloth takes 110 ms
+(starter's first visits: the middle of 9.) Most of the gain since v0.1.0 is quicker loading, which helps
+one thread as well. Threads cut the game's own code while loading by 30 to 40 % in the meadow and the Jungle and by 6 to 24 % in the
+others, but only the meadow is ready clearly sooner: the rest waits for the graphics card. They do nothing for the frames of these games,
+whose script takes a millisecond or a few. On a machine with no core to spare, threads can be a little slower than one.
+
+Heavy simulation gains: in `node tools/test-threads.mjs --time` cloth takes 110 ms
 instead of 252 on four threads, and the arena scenario 97 instead of 280.
 
 Scenes that are heavy in every frame gain most. `tools/bench-threads.mjs`, Chromium, 960x540, an M4 Mac with 10 cores and other work on it,
@@ -55,6 +61,10 @@ the middle of three rounds taken in turns. "Code" is the median time of the game
 
 The first two rows gain more than the work itself does, which is about two to two and a half times as fast: a game that falls behind does up
 to three ticks in one frame to catch up, and so falls behind further. With threads it no longer does. A few fps up or down at 60 are chance.
+
+How much, depends on the machine. On a 24-core Linux PC the walkers do the same (18 to 60 fps, 55.4 to 9.9 ms), but the heap of 6,000 goes only
+from 10 to 14 fps (103.8 to 70.5 ms): four threads are 1.5 times as fast there, too little to catch up while the bodies fall. The heap comes to
+rest, and the game back to 60 fps, after 8.8 s instead of 11.9.
 
 ## Jobs too small to share
 Waking a helper costs some microseconds. A place in the code whose work took under 0.03 ms the last time is begun alone, and

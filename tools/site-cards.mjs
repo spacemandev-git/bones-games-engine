@@ -61,7 +61,7 @@ fill('<!-- @PLAY@ -->', cards.length ? `<section class="play cut" id="play">
   <div class="wrap">
     <h2>The trailer</h2>
     <p class="lead">Two minutes, all of it filmed in the engine, the music too.</p>
-    <div class="reel"><img src="img/${poster}.webp" width="1600" height="900" loading="lazy" alt="The poster of the trailer"><a class="main" href="https://www.youtube.com/watch?v=${id}" data-video="${id}">Play the trailer</a></div>
+    <div class="reel"><img src="img/${poster}.webp" width="1600" height="900" loading="lazy" alt="${poster === 'trailer' ? 'Eight characters round a fire at night, sparks flying' : 'A sea of clouds'}"><a class="main" href="https://www.youtube.com/watch?v=${id}" data-video="${id}">Play the trailer</a></div>
     <p class="after">It plays from YouTube, which hears of you only when you press Play. If nothing plays here: <a href="https://www.youtube.com/watch?v=${id}">watch it on YouTube</a>.</p>
   </div>
 </section>` : '')
