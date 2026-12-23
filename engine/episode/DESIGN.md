@@ -13,7 +13,7 @@ tools/bones record --check data/my_game
 
 ## What it must do
 1. **Any game.** A game that uses `agent.Agent` (all starters, everything on `kit`) records without a change. A few optional calls give more:
-   `reward(name, value)`, `done(why)`, `class(entity, "tree")`, `variant(seed)`.
+   `variant()`, `reward(name, value)`, `done(why)`, `varied(name, words)`; a class for a model with `gfx.Batch.name`.
 2. **Actions as they were made**: keys, buttons, sticks and mouse, tick by tick, in one described action space per game; also as a fixed vector.
 3. **Layers**, all of the same moment and pixel: `rgb` (as shown, or without interface), `depth` (metres), `ids` (which object), `classes`, `normals`,
    `flow` (where each pixel comes from in the picture before, with what was hidden), and per frame the camera (position, rotation, lens matrix), the state the
@@ -31,7 +31,7 @@ tools/bones record --check data/my_game
 ## Files (version 1)
 `dataset.json` (what, how, by which version, action space, layers with units, splits, counts, seeds), `episodes.jsonl` (one line each, with the recipe), and shards
 `train-00000.tar`…: plain tar, files of one frame share a name, as WebDataset readers expect:
-`E000123-000456.rgb.png  .depth.npy (float16 or 32, metres, inf for sky)  .ids.npy (uint32)  .flow.npy (float16, 3: x, y, seen)  .json (action, camera, state, reward)`.
+`E000123-000456.rgb.png  .labels.npz (depth float16, metres, inf for sky; ids uint32; classes; normals; flow float16, 3: x, y, seen; marks)  .json (action, camera, state, reward)`.
 `--video` stores rgb per episode as lossless FFV1 instead. Everything opens without our tools.
 
 ## What the data must keep to (added by `proof`: what spoils a data set, and the rule that prevents it)
@@ -41,11 +41,11 @@ Two published interfaces are followed where they apply: **WebDataset** (files of
 **Time.** A label or an action one frame off is the worst fault of all: a model trains on it without complaint.
 - Ticks are 1/60 s. `fps` divides 60 (60, 30, 20, 15, 12, 10); `every = 60 / fps` is constant in a data set. Frame `k` shows the state after tick `t0 + k*every`. *needed*
 - All layers, camera and `state` of frame `k` are of that one tick. **The picture too:** `kit` draws things `alpha` of the way from the last tick to this one, and after an
-  exact step `alpha` is 0, so the picture shows the tick *before* the state. While recording, `alpha` is 1 (`logic.Clock`, every game that interpolates itself). *recorder: please in `kit`*
+  exact step `alpha` is 0, so the picture shows the tick *before* the state. While recording, `alpha` is 1 (`logic.Clock`, every game that interpolates itself). `agent.alpha` does it, and `kit` calls it.
 - `action` in frame `k` is what was done *from* frame `k` *to* frame `k+1`: the input of the ticks `t+1 ..= t+every`. Its first effect is seen in frame `k+1`, never in `k`.
-  `reward` is what that action earned. The last frame has `"action": null`. *needed*
+  `reward` is what that action earned. The last frame has `"action": null`, and in `reward` what was still earned after it, before the episode ended. *needed*
 - A key tapped between two frames must not be lost: `action.vector` holds the share of the ticks a key was down (0..1), the sum of mouse travel, the mean of a stick. The input of every
-  single tick stands in `E000123.actions.npy` (`float32`, ticks x width), which with seed and variant is also the recipe. *needed*
+  single tick stands in `E000123.actions.npy` (`float32`, ticks x width, row 0 is tick 0 of the episode, so frame `k` begins at row `first + k*every`). The recipe in `episodes.jsonl` holds the events themselves. *needed*
 
 **One episode is one shot.** No cut, teleport, respawn, menu, loading picture or change of camera mode inside.
 - `kit` starts a new round by itself when a tool plays (`Kit.over`), games put a fallen player back: both end the episode. A game says so with `done(why)`; a jump it does not
@@ -81,7 +81,7 @@ means nothing happens.
   `seen` is 1, or 0 when it was hidden there or outside the picture; `x, y` hold the true motion also then. Without `seen`, "hidden" needs a magic number in the motion. First frame: all 0.
   It is the motion between recorded *frames*, not ticks. Sky moves as if it were endlessly far: only by the turning of the camera.
 - `ids`: 0 is nothing (sky). An id belongs to one object for the whole episode and is never used again in it. `E000123.objects.json` lists `{"id", "name", "class"}`, and `episodes.jsonl` says
-  which one is the player (`"player_id"`, 0 in first person). Without that list the numbers mean nothing. *needed*
+  which one is the player (`"player_id"`, 0 in first person). `"count": n` stands for the `n` numbers from `id` on, `kind` is the number in `classes`. Without that list the numbers mean nothing. *needed*
 - `classes`: `uint8`, 0 nothing, 1 not said; the table is in `dataset.json` and is the same for all episodes, whatever the seed. `normals`: `int8` x 3, divided by 127, world axes, all 0 for sky.
 - `rgb`: 8 bits, sRGB, no alpha. `--video` must keep RGB: turned to YUV 4:2:0 it is no longer lossless.
 - `sound`: `E000123.wav`, 48 kHz; its first sample is the tick of frame 0.
@@ -89,16 +89,18 @@ means nothing happens.
 **Files.**
 - One episode lies in **one** shard, frames in order, so that a clip is a run of neighbours in the tar. `dataset.json` lists each shard with bytes, episodes, frames and SHA-256. A shard is written as
   `NAME.part` and renamed when whole. *needed*
-- Size: at 256x256 raw depth, ids, normals and flow come to about 1.0 MB a frame, 19 GB for a quarter of an hour at 20 fps. `ids` and `classes` are nearly all repetition. *recorder: please measure one
-  `E…-000456.labels.npz` a frame (deflate; `numpy.load` opens it, so does `zipfile`) against the separate files, and tell me which it becomes; `check` reads both.*
+- Labels are **one `E…-000456.labels.npz` a frame**, packed with deflate at its fastest; `numpy.load` opens it and reads only the arrays that are asked for. Measured in `start_third` at 256x256, 61 and 201 frames:
+  raw arrays 1,115 kB a frame, packed 254 and 267 kB (flow 183 to 198, normals 29 to 32, depth 28 to 31, ids 6 to 7, classes and marks 2); the picture as PNG 132 to 135 kB. zlib's level 6 saves another 7 % and takes 3.7 times as long.
+  Its arrays: `depth ids classes normals flow`, and with `ids` also `marks` (`uint8`: 1 where something one can see through, such as glass, smoke or a spark, changed the picture in front of what the labels
+  show, 2 where what is there has no label). *settled by `recorder`*
 - No machine name, user name or absolute path in any file. `dataset.json` has `license` (empty until the maker fills it) and `assets` with their licences.
 - `hash` says what it covers. It covers the state of the simulation, not the picture.
 
 ## Names in the JSON files (what `check` and the guide read; a field more does no harm, one less does)
 ```
 dataset.json    {"format": "bones-episodes", "version": 1, "game", "build", "size": [w, h], "fps": 20, "every": 3, "warm": 24, "cut_metres": 3.0,
-                 "layers": {"rgb": {"file": "rgb.png"}, "depth": {"file": "depth.npy", "type": "<f2", "unit": "m"}, …},
-                 "actions": [{"name": "forward", "kind": "key", "low": 0, "high": 1, "unit": "share of ticks held"}, {"name": "mouse_x", "kind": "mouse", "unit": "px"}, …],
+                 "layers": {"rgb": {"file": "rgb.png"}, "depth": {"file": "labels.npz", "array": "depth", "type": "<f2", "unit": "m"}, …},
+                 "actions": [{"name": "forward", "kind": "key", "low": 0, "high": 1, "unit": "share of ticks held"}, {"name": "mouse_x", "kind": "mouse", "unit": "px", "radians": 0.0025}, …],
                  "classes": ["nothing", "unsaid", "ground", …], "shared": ["level"], "license": "", "assets": [],
                  "splits": {"train": {"episodes", "frames", "shards": [{"file", "bytes", "episodes", "frames", "sha256"}]}, "val": …, "test": …}}
 episodes.jsonl  {"id": "E000123", "split": "train", "shard": "train-00000.tar", "seed": 7, "variant": 7, "varied": {"weather": "rain", …}, "moment": null, "player": "explore", "frames": 400,
@@ -141,19 +143,37 @@ f.take_labels(wait) -> Option<Shot>     // after the submit, until None; in orde
 f.label_things() -> [Thing]             // the object table; f.forget_labels() starts numbering anew: call it with each new episode, before its first `labels`
 f.cut()                                 // the next frame has nothing to do with the last: nothing counts as seen
 gfx.CLASSES                             // names of classes 0..10; a game's own class is 64 + hash of its name % 192, the same in every run
-// agent link verbs: `episode seed variant`, `act …`, `watch layers w h every`, `hash`
-```
 
-### The optional calls, as built in `engine/agent/episode.blood` (by `proof`; the recorder takes them over)
-```blood
+// For games, all of it optional, in `agent`:
 if g.agent.variant() is .Some(v) { g.build(v) }     // once, on the first frame of an episode; the world comes from this number alone
 agent.between(v, "sun height", 8.0, 60.0)           // also chance, choose: each choice has a name and does not disturb the others
 g.agent.varied("weather", "rain")                   // for `varied` in episodes.jsonl
-g.agent.reward("coin", 1.0)   g.agent.done("fell")   if !g.agent.recording() { g.hud() }
-// recorder: agent.begin_episode(variant), then after every tick agent.heard() -> Told { rewards, over, varied }
+g.agent.seed("loot", 7)                             // where random numbers begin: 7 for players, another number in every episode
+g.agent.vary("fog", 0.2)                            // 0.2, unless the tool chose another number for this episode
+g.agent.reward("coin", 1.0)   g.agent.done("fell")   if !g.agent.recording() { g.help() }
+// For whoever draws without `kit`, which does all this:
+s.clock.alpha = s.agent.alpha(s.clock.alpha)        // 1 in an episode
+s.agent.label(mut s.frame)                          // just before Frame.begin; without it only rgb is recorded, as the screen shows it, in the window's size
+s.agent.labelled(mut s.frame)                       // after submit; saves a frame of waiting when a tool steps picture by picture
+if !s.agent.bare() { s.hud() }                      // no interface in a recording
+if s.agent.begins() { s.sky.renew() }               // forget what the graphics card kept of earlier episodes; `label` does it for gfx.Frame
+// For tools, in `episode`: tar_add, tar_end, tar_body (join archives), npy, npz, wav, png, bytes_…, mix, mix_text, hex
 ```
-`class` is not needed as a call: the layers name things by model (`gfx.Batch`). At the start of an episode `App.time` must be 0, for wind, clouds and lamps read it: otherwise the
-second episode of a process looks different from the same one played alone. `BONES_VARIANT=7` shows a variant without a recorder.
+`done` ends the episode with this tick. While recording a game leaves its world as it is then, instead of starting anew: the last picture shows how it ended.
+`App.time` is 0 when an episode starts. `BONES_VARIANT=7` shows a variant without a recorder.
+
+### The link, line by line (`ID VERB …`, answered by one JSON line)
+- `episode SEED VARIANT [name=number …]`: starts an episode at tick 0. `{"ok":true,"again":true}`: the game is back at its start, send the same line once more.
+  Then the full state with `hash`, `seed`, `variant`, `varied`, `layers` (what this game can record) and `actions` (as in `dataset.json`, and with `key` and `pad`).
+  `{"ok":false,"fresh":true}`: only a new process can play this; put the same line in `BONES_EPISODE` too, for games that use their seed while they start.
+- `act N [kind:code:x:y[@TICK] …]`: input, at that tick of these `N`, then `N` ticks. Answers the state, `hash`, `reward` (sums since the last answer), and `done` (with `cut`) once the episode is over: it stops in that very tick.
+- `watch LAYERS WxH EVERY PATH`: from now on a picture every `EVERY` ticks, the first of this very moment; answers `tick` and `actions`. The game writes `PATH.tar` itself: `E….actions.npy`, `E….objects.json`, `E….wav`, then the frames,
+  named after the last part of `PATH`. With `-` for PATH pictures come over the link: a JSON line without `id`, with `layers` and `bytes`, then that many bytes and a line break: the layers one after another, as they are in memory
+  (rgb 3 bytes a pixel, depth `<f4`, ids `<u4`, classes 1, normals 3, flow 3 `<f4`). An `act` answers after its last picture. Besides the layers there are the words `hud`, `sound` and `none` (states only, nothing is drawn).
+- `watch off`: writes the file, then answers what `episodes.jsonl` needs: `frames`, `first` (= `t0`), `every`, `ticks`, `hash` (a list), `player_id`, `idle`, `still`, `light`; `classes` (name and number of those seen), `lost` (pictures that never came; not 0: throw it away), `bytes`.
+  `step 24 all` before `watch` lets light and exposure settle.
+- `hash`: covers every value, note, goal, marker, cue and the player after every tick since the start, so one hash speaks for all ticks before it. Not the picture, and not the seed: two episodes that went alike have one hash.
+- `save K`, `load K` (from 1; 0 is the start): branches, in games that call `agent.rewind`.
 
 ## Rules
 - Everything in Blood, no new C, no foreign library; new tools are Blood programs (`tools/bones` only starts them). One exception, to be kept tiny: an example of

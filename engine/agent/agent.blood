@@ -78,24 +78,26 @@ pub struct Agent {
     began_ms: f64 = 0.0
     slow_ms: f64 = 0.0
     slow_tick: u64 = 0
-    /// See `episode.blood`.
-    episode: bool = false
-    fresh_variant: Option<u64> = Option.None
-    told: Told = Told {}
     pub prof: Profile
+    play: Play
 }
 
 /// Connects to the tool that started this run, if any. Call once, after `App.open`.
 pub fn Agent.open() -> Agent needs { rhi.Plat } {
-    let s = Agent { prof: Profile.new() }
+    let s = Agent { prof: Profile.new(), play: Play.new() }
     // A variant without a tool, to look at one: `BONES_VARIANT=7 tools/shot.sh GAME out.png`.
-    if app.env("BONES_VARIANT") is .Some(t) { if (try std.num.parse_u64(t)).ok() is .Some(v) { s.begin_episode(v) } }
+    if app.env("BONES_VARIANT") is .Some(t) {
+        s.play.on = s.play.take_line("$t $t")
+        s.play.untold = s.play.on
+    }
     let none: Vec<u8> = []
     if rhi.Plat.link_recv(0, mut none) < 0 { return s }
     s.on = true
     s.line = Vec.filled(65536, 0u8)
     s.web = rhi.Plat.is_web() != 0
     s.paused = (app.env("BONES_PAUSED") ?? "") == "1"
+    // The game may ask for its seeds while it is being made; the variant comes when the episode begins.
+    if app.env("BONES_EPISODE") is .Some(t) { s.play.on = s.play.take_line(t) }
     if app.env("BONES_LINK_IDLE") is .Some(t) { s.idle_limit = (std.num.parse_u64(t) ?? 900) * 1000 }
     s
 }
@@ -105,6 +107,7 @@ pub fn Agent.open() -> Agent needs { rhi.Plat } {
 pub fn Agent.begin(mut s: Agent, mut a: app.App) -> bool needs { rhi.Host, rhi.Plat } {
     if !s.on { return !a.quit }
     s.close_frame()
+    s.play.frame += 1
     if s.unready() && !a.quit {
         if a.frame > 0 { a.frame -= 1 }
         a.time -= a.dt.to_f64()
@@ -116,16 +119,25 @@ pub fn Agent.begin(mut s: Agent, mut a: app.App) -> bool needs { rhi.Host, rhi.P
         s.in_frame = true
         return true
     }
-    if s.left == 0 && !s.waiting.is_empty() {
+    if s.play.settle > 0 && s.settled(a) { return false }
+    if std.os.target() is .Wasm {} else { if s.play.watch { s.see(a) } }
+    // Pictures still on their way come home with the next frames.
+    let away = s.left == 0 && s.play.watch && s.play.roll.away()
+    if s.left == 0 && !away && !s.waiting.is_empty() {
         let id = std.mem.take(mut s.waiting)
         s.reply_state(id, a, false)
     }
     if !s.shot_id.is_empty() && s.fresh { s.take_shot(a) }
     if s.asked.on {
         s.asked.on = false
-        refuse("${s.asked.id}", "this game keeps no copies of itself; call agent.rewind after each frame in main")
+        if s.asked.first {
+            // No copy: this process plays one episode.
+            s.play.copied = false
+            s.play.alone = true
+            s.start_episode(s.play.id.clone(), s.play.line.clone(), mut a)
+        } else { refuse("${s.asked.id}", "this game keeps no copies of itself; call agent.rewind after each frame in main") }
     }
-    while s.left == 0 && !s.asked.on {
+    while s.left == 0 && !away && !s.asked.on && !s.play.roll.owed && s.play.settle == 0 {
         // Paused without a window there is nothing to animate: sleep on the link instead of drawing.
         let wait: u32 = if s.paused && a.headless && !s.web && s.shot_id.is_empty() { 50 } else { 0 }
         let n = rhi.Plat.link_recv(wait, mut s.line)
@@ -157,10 +169,11 @@ pub fn Agent.begin(mut s: Agent, mut a: app.App) -> bool needs { rhi.Host, rhi.P
     } else {
         for e in s.queue { a.feed(e) }
         s.queue.clear()
+        s.act_tick(mut a)
         if s.left > 0 {
             s.left -= 1
             a.dt = STEP
-            s.draw = s.draw_all || s.left < s.tail && !s.draw_none
+            s.draw = s.draw_all || s.left < s.tail && !s.draw_none || s.play.roll.pictures && s.play.due(s.tick + 1)
         } else {
             s.draw = true
             a.dt *= s.speed
@@ -206,6 +219,7 @@ fn Agent.close_frame(mut s: Agent) needs { rhi.Host, rhi.Plat } {
             s.slow_tick = s.tick
         }
         s.tick += 1
+        s.settle_tick()
     }
     s.fresh = s.draw
     s.prof.end_frame(now)
@@ -270,6 +284,10 @@ pub fn Agent.goal(mut s: Agent, name: str, done: bool) {
     if !s.on { return }
     let i = s.find(.Goal, name)
     s.items[i].x = if done { 1.0 } else { 0.0 }
+    if done && s.play.on && s.items[i].hi == 0.0 {
+        s.items[i].hi = 1.0
+        s.reward(name, 1.0)
+    }
     s.items[i].met = s.items[i].met || done
 }
 /// A named place. A marker that is not repeated each frame disappears.
@@ -329,6 +347,7 @@ pub fn Agent.audio(mut s: Agent, samples: [f32]) {
     let m: f32 = 0.0
     for x in samples { m = m.max(x.abs()) }
     s.heard += samples.len() / 2
+    if s.play.roll.sound { s.play.roll.heard.append_copy(samples.to_vec()) }
     s.peak = s.peak.max(m)
     for i in 0..s.items.len() {
         if s.items[i].kind == .Cue && s.tick <= s.items[i].seen + CUE_TICKS { s.items[i].hi = s.items[i].hi.max(m.to_f64()) }
@@ -341,7 +360,11 @@ pub fn Agent.cue(mut s: Agent, name: str) {
     s.items[i].count += 1
 }
 /// The free camera when a tool has set one, else `cam`.
-pub fn Agent.view(s: Agent, cam: gfx.Camera) -> gfx.Camera { s.camera ?? cam }
+pub fn Agent.view(mut s: Agent, cam: gfx.Camera) -> gfx.Camera {
+    let c = s.camera ?? cam
+    if s.play.on { s.play.camera = .Some(c) }
+    c
+}
 
 /// Times a part of the frame. Zones nest; close each one before the frame ends.
 pub fn Agent.zone_start(mut s: Agent, name: str) needs { rhi.Plat } { if s.prof.on { s.prof.open(name, rhi.Plat.now_ms()) } }
@@ -455,11 +478,20 @@ fn Agent.request(mut s: Agent, text: str, mut a: app.App) needs { rhi.Host, rhi.
         } else {
             refuse(id, "profile needs start or stop")
         }
+    } else if verb == "episode" {
+        s.episode(id, arg, mut a)
+    } else if verb == "act" {
+        s.act(id, arg)
+    } else if verb == "watch" {
+        // The browser's build stays small: it holds nothing of what writes files.
+        if std.os.target() is .Wasm { refuse(id, "episodes are recorded natively, not in a browser") } else { s.watch(id, arg, a) }
+    } else if verb == "hash" {
+        send(id, "\"tick\":${s.tick},\"hash\":\"${episode.hex(s.play.hash)}\"")
     } else if verb == "quit" {
         a.quit = true
         send(id, "")
     } else {
-        refuse(id, "unknown verb '${verb}'. Verbs: state step input pause resume speed set call way save load camera shot profile quit")
+        refuse(id, "unknown verb '${verb}'. Verbs: state step input pause resume speed set call way save load episode act watch hash camera shot profile quit")
     }
 }
 /// Splits off the first word.
@@ -470,11 +502,12 @@ fn word(text: str) -> (str, str) {
 }
 /// `kind:code:x:y`, separated by spaces.
 fn Agent.add_events(mut s: Agent, text: str) {
-    for e in text.split(" ") {
-        let f = e.split(":")
-        if f.len() != 4 { continue }
-        s.queue.push(app.Event { kind: (std.num.parse_u64(f[0]) ?? 0).to_u32(), code: (std.num.parse_u64(f[1]) ?? 0).to_u32(), x: pixels(f[2]), y: pixels(f[3]) })
-    }
+    for e in text.split(" ") { if event_of(e) is .Some(v) { s.queue.push(v) } }
+}
+fn event_of(text: str) -> Option<app.Event> {
+    let f = text.split(":")
+    if f.len() != 4 { return .None }
+    .Some(app.Event { kind: (std.num.parse_u64(f[0]) ?? 0).to_u32(), code: (std.num.parse_u64(f[1]) ?? 0).to_u32(), x: pixels(f[2]), y: pixels(f[3]) })
 }
 fn finite(x: f64) -> bool { x.abs() < 1.0e30 }
 fn pixels(text: str) -> f32 {
@@ -489,6 +522,28 @@ fn Agent.names(s: Agent, kind: Kind) -> str {
 fn Agent.reply_state(mut s: Agent, id: str, a: app.App, full: bool) needs { rhi.Host, rhi.Plat } {
     let o = "\"tick\":${s.tick},\"paused\":${s.paused},\"gpuErrors\":${rhi.Host.error_count()},\"slowMs\":${s.slow_ms},\"slowTick\":${s.slow_tick}"
     s.slow_ms = 0.0
+    s.push_shown(mut o)
+    for i in mut s.items { i.met = false }
+    s.push_episode(mut o, full)
+    o.push(",\"audio\":[${s.heard}")
+    push_num(mut o, s.peak.to_f64())
+    o.push("]")
+    if full {
+        o.push(",\"size\":[${a.w},${a.h}],\"speed\":${s.speed},\"look\":${s.look}")
+        if s.bounded {
+            o.push(",\"bounds\":[")
+            for v in [s.lo.x, s.lo.y, s.lo.z, s.hi.x, s.hi.y, s.hi.z] { push_num(mut o, v.to_f64()) }
+            o.push("]")
+        }
+        s.push_items(mut o, "commands") { i => i.kind == .Command }
+        s.push_items(mut o, "controls") { i => i.kind == .Control }
+        s.push_items(mut o, "pads") { i => i.kind == .Pad }
+        s.push_items(mut o, "ranges") { i => i.kind == .Tune }
+    }
+    send(id, o)
+}
+/// What the game shows of itself.
+fn Agent.push_shown(s: Agent, mut o: str) {
     if s.player is .Some(p) {
         o.push(",\"player\":[")
         for v in [p.x, p.y, p.z, s.yaw] { push_num(mut o, v.to_f64()) }
@@ -510,25 +565,8 @@ fn Agent.reply_state(mut s: Agent, id: str, a: app.App, full: bool) needs { rhi.
     s.push_items(mut o, "values") { i => i.kind == .Probe || i.kind == .Tune }
     s.push_items(mut o, "notes") { i => i.kind == .Text }
     s.push_items(mut o, "goals") { i => i.kind == .Goal }
-    for i in mut s.items { i.met = false }
     s.push_items(mut o, "markers") { i => i.kind == .Marker && i.seen + 1 >= s.tick }
     s.push_items(mut o, "cues") { i => i.kind == .Cue }
-    o.push(",\"audio\":[${s.heard}")
-    push_num(mut o, s.peak.to_f64())
-    o.push("]")
-    if full {
-        o.push(",\"size\":[${a.w},${a.h}],\"speed\":${s.speed},\"look\":${s.look}")
-        if s.bounded {
-            o.push(",\"bounds\":[")
-            for v in [s.lo.x, s.lo.y, s.lo.z, s.hi.x, s.hi.y, s.hi.z] { push_num(mut o, v.to_f64()) }
-            o.push("]")
-        }
-        s.push_items(mut o, "commands") { i => i.kind == .Command }
-        s.push_items(mut o, "controls") { i => i.kind == .Control }
-        s.push_items(mut o, "pads") { i => i.kind == .Pad }
-        s.push_items(mut o, "ranges") { i => i.kind == .Tune }
-    }
-    send(id, o)
 }
 /// `,"key":{"name":value,...}` for the items `pick` accepts.
 fn Agent.push_items(s: Agent, mut o: str, key: str, pick: |Named| -> bool from {}) {
