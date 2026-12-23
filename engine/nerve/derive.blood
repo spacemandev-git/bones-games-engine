@@ -1,4 +1,4 @@
-namespace mod
+namespace nerve
 
 /// The number a name travels as.
 @overflow(wrap) pub fn name_id(name: str) -> u64 {
@@ -18,9 +18,9 @@ fn put_all(mut b: std.meta.Builder, s: std.meta.Schema, fields: Vec<std.meta.Fie
     for k in 0..fields.len() {
         let v = std.meta.read_op(mut b, ops[k])
         let id = std.meta.u64_lit(mut b, name_id(fields[k].name))
-        out.push(quote { mod.Out.key(mut $o, $id) })
+        out.push(quote { nerve.Out.key(mut $o, $id) })
         out.push(quote { $(s.trait_def).put($v, mut $o) })
-        out.push(quote { mod.Out.end(mut $o) })
+        out.push(quote { nerve.Out.end(mut $o) })
     }
     out
 }
@@ -30,7 +30,7 @@ fn data_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused
     let i = std.meta.param(mut b, 1)
     let x = std.meta.param(mut b, 0)
     let target = s.target
-    let (put, get, blank) = match std.meta.def_info(s, target).shape {
+    let (put, get, blank, name) = match std.meta.def_info(s, target).shape {
         std.meta.DefShape.Struct { fields, .. } => {
             let gets: Vec<std.meta.Expr> = []
             let inits: Vec<std.meta.FieldInit> = []
@@ -40,16 +40,17 @@ fn data_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused
                 let read = quote { $(s.trait_def).get(mut $x.$name, mut $i) }
                 if f.default is std.meta.Default.Required {
                     let text = std.meta.str_lit(mut b, f.name)
-                    gets.push(quote { if mod.In.key(mut $i, $id) { $read; mod.In.end(mut $i) } else { mod.In.miss(mut $i, $text) } })
+                    gets.push(quote { if nerve.In.key(mut $i, $id) { $read; nerve.In.end(mut $i) } else { nerve.In.miss(mut $i, $text) } })
                     inits.push(std.meta.FieldInit { name: f.name.clone(), value: quote { $(s.trait_def).blank() } })
-                } else { gets.push(quote { if mod.In.key(mut $i, $id) { $read; mod.In.end(mut $i) } }) }
+                } else { gets.push(quote { if nerve.In.key(mut $i, $id) { $read; nerve.In.end(mut $i) } }) }
             }
             let ops = std.meta.struct_ops(0, fields)
             let puts = put_all(mut b, s, fields, ops)
-            (quote { ..$puts; }, quote { ..$gets; }, quote { $target { ..$inits } })
+            (quote { ..$puts; }, quote { ..$gets; }, quote { $target { ..$inits } }, std.meta.str_lit(mut b, ""))
         }
         std.meta.DefShape.Enum { variants, .. } => {
             let arms: Vec<std.meta.MatchArm> = []
+            let called: Vec<std.meta.MatchArm> = []
             let reads: Vec<std.meta.Expr> = []
             let first: Option<std.meta.Expr> = .None
             let u = std.meta.u64_ty(mut b)
@@ -60,7 +61,10 @@ fn data_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused
                 let ops = std.meta.local_ops("f_", v.fields)
                 let puts = put_all(mut b, s, v.fields, ops)
                 let pat = std.meta.variant_bind_pat(mut b, target, v.name, "f_", v.fields)
-                arms.push(std.meta.arm(mut b, pat, quote { { mod.Out.word(mut $o, $id, 4); ..$puts; } }))
+                arms.push(std.meta.arm(mut b, pat, quote { { nerve.Out.word(mut $o, $id, 4); ..$puts; } }))
+                let again = std.meta.variant_bind_pat(mut b, target, v.name, "f_", v.fields)
+                let text = std.meta.str_lit(mut b, v.name)
+                called.push(std.meta.arm(mut b, again, text))
                 let steps: Vec<std.meta.Step> = []
                 let inits: Vec<std.meta.FieldInit> = []
                 let blanks: Vec<std.meta.FieldInit> = []
@@ -71,7 +75,7 @@ fn data_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused
                     let slot = std.meta.local(mut b, local)
                     let fid = std.meta.u64_lit(mut b, name_id(f.name))
                     let text = std.meta.str_lit(mut b, f.name)
-                    gets.push(quote { if mod.In.key(mut $i, $fid) { $(s.trait_def).get(mut $slot, mut $i); mod.In.end(mut $i) } else { mod.In.miss(mut $i, $text) } })
+                    gets.push(quote { if nerve.In.key(mut $i, $fid) { $(s.trait_def).get(mut $slot, mut $i); nerve.In.end(mut $i) } else { nerve.In.miss(mut $i, $text) } })
                     inits.push(std.meta.FieldInit { name: f.name.clone(), value: slot })
                     blanks.push(std.meta.FieldInit { name: f.name.clone(), value: quote { $(s.trait_def).blank() } })
                 }
@@ -84,12 +88,12 @@ fn data_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused
                 if first is .None { first = .Some(quote { $target.$vname { ..$blanks } }) }
             }
             let .Some(blank) = first else { fail std.meta.Refused { field: "", reason: "an enum without variants says nothing" } }
-            reads.push(quote { if !$known { mod.In.stranger(mut $i) } })
+            reads.push(quote { if !$known { nerve.In.stranger(mut $i) } })
             let rest = quote { ..$reads; }
-            let get = std.meta.seq(mut b, [std.meta.Step.Let { name: "tag", ty: u, value: quote { mod.In.variant(mut $i) } }], rest)
-            (quote { match $x { ..$arms } }, get, blank)
+            let get = std.meta.seq(mut b, [std.meta.Step.Let { name: "tag", ty: u, value: quote { nerve.In.variant(mut $i) } }], rest)
+            (quote { match $x { ..$arms } }, get, blank, quote { match $x { ..$called } })
         }
-        _ => fail std.meta.Refused { field: "", reason: "mod.Data needs a struct or an enum" }
+        _ => fail std.meta.Refused { field: "", reason: "nerve.Data needs a struct or an enum" }
     }
     let none = std.meta.u64_lit(mut b, 0)
     let mode = std.meta.OverflowMode.Default
@@ -98,5 +102,6 @@ fn data_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused
         std.meta.ImplFn { name: "get", overflow: mode, body: get },
         std.meta.ImplFn { name: "blank", overflow: mode, body: blank },
         std.meta.ImplFn { name: "fixed", overflow: mode, body: none },
+        std.meta.ImplFn { name: "name", overflow: mode, body: name },
     ])
 }
