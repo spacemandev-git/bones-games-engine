@@ -25,7 +25,7 @@ wgpu-native 29.0.1.1 never names `CopyDst` in what a surface can do, though it w
 | Says that it needs WebGPU, while it loads | forests and grass (`foliage`), clusters of triangles (`vgeo`), `fluid`: `start_race`, `start_boat`, `start_flight` |
 | Tried in | Chromium 1248 on Linux, x86-64, NVIDIA, with keys, fingers and sound; Chromium 148 and the WebKit of Safari 27.3 on macOS, Apple GPU, the latter with keys, made-up fingers and sound; Safari in the simulator of iOS 27.2, without sound. In 3D: all seven starters above in Chromium, all but `start_coop` in both Safaris, `start_world` there before it had its meadow. **Not yet in Firefox or on a real phone** |
 
-- **Left out in 3D**: particles from the GPU (fire, smoke, dust, sparks; their lights stay), light that bounces (`Gi`), soft edges of the four samples in very bright places, some
+- **Left out in 3D**: grass, particles from the GPU (fire, smoke, dust, sparks; their lights stay), light that bounces (`Gi`), soft edges of the four samples in very bright places, some
   steps of fog and clouds. Lamps, shadows, clouds, fog, exposure and bloom are there.
 - `caps().compute` is false there. A game that can do without a thing that needs it asks for it, as `ui_demo` and `start_world` do, and does not make that thing.
 - The memory of the page may climb to 1.5 GB in the first seconds of `start_world`: much for a phone.
@@ -37,7 +37,8 @@ wgpu-native 29.0.1.1 never names `CopyDst` in what a surface can do, though it w
 - Shaders are translated when their pipeline is made, a few milliseconds each. Compressed textures, storage buffers bound from their middle and GPU times are missing.
 - A browser that has `navigator.gpu` but no adapter is asked ten times, 2.3 seconds in all; the two files are fetched after the second refusal.
 - `node tools/test/webgl.mjs GAME` compares the same frame of a build both ways: slowly at first, so that both build the world in the same frame of the game, or waves and
-  clouds would be moments apart. `tools/test-web-host.mjs "without WebGPU"` tests the way itself.
+  clouds would be moments apart. `tools/test-web-host.mjs "without WebGPU"` tests the way itself, and
+  `tools/test.sh webgl` starts every starter this way: a new one has to run, or to say that it needs WebGPU.
 
 Speed at 1920x1080: medians of three runs, both ways in turn, in Chromium on Linux, x86-64, 24 cores, NVIDIA. **The machine was busy with other work** (load 25 to 55),
 so compare the two ways, not these numbers with another machine's.
@@ -51,8 +52,9 @@ so compare the two ways, not these numbers with another machine's.
 | `start_side` | 60 | 59 (56 to 60) | 4.3 | 5.0 |
 | `start_world` | 60 (37 to 60) | 59 (55 to 59) | 3.4 | 3.9 |
 
-- Frames were counted behind the title, once the world stood. The screen allows 60, so a WebGPU game may have more to spare than the table shows.
-- Single starts took 2 to 10 seconds in both ways, without the download: too far apart to call one of them faster.
+- Measured before `start_world` had its meadow. Frames were counted behind the title, once the world stood. The screen allows 60, so a WebGPU game may have more to spare than the table shows.
+- Single starts took 2 to 10 seconds in both ways, without the download and with shaders that the driver knew: too far apart to call one of them faster. The first start
+  ever compiles them all: 33 seconds once in `start_coop` over WebGL2, 39 once in `start_side` over WebGPU, on that machine under more load (70 to 80).
 
 ## Gamepads
 `Plat.gamepad(i, …)` gives six axes and fifteen buttons of pad 0 to 7, in the same order for every make. `pad_info` tells name, maker, family and what the pad can, `pad_raw` its numbers as the device sends them, `pad_map` lays a map over those, `pad_motion` reads its sensors, `pad_rumble` runs four motors, `pad_light` colour and number. `app.Pads` is the comfortable way. A run without a window sees no device unless `BONES_PADS=1`; [docs/CONTROLLERS.md](../../docs/CONTROLLERS.md) says what was tried.
