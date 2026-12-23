@@ -1,7 +1,8 @@
 /// Landscapes from recipes or a few words, seen with a fly camera.
 ///   LAND=alpine|island|canyon|dunes|volcano|hills|coast|moon|arctic, or any words; RECIPE=file;
 ///   CAM=x,z,height,yaw,pitch (metres above the ground, degrees); TILES=1 refines the land in tiles around the camera;
-///   MAP=out.png draws a relief map and quits; PRINT=1 logs the recipe; SAMPLES=n; MURK=1.5 clouds the water; EDIT=1 tries every brush at start.
+///   MAP=out.png draws a relief map and quits; PRINT=1 logs the recipe; SAMPLES=n; MURK=1.5 clouds the water; EDIT=1 tries every brush at start;
+///   FINE="x z" draws for films: snow and rock down to a millimetre, boulders around that place, the sea of `engine/water`.
 /// WASD and QE fly, arrows or the right mouse button turn, Shift is fast. 1 raise, 2 dig, 3 smooth, 4 flatten, 5 gravel,
 /// 6 erase paint; hold F or the left button to use it where you look.
 namespace terrain_demo
@@ -31,6 +32,8 @@ pub struct Game {
     tiled: bool
     view: terrain.View
     pools: Pools
+    /// The sea of `engine/water`, for FINE; else empty and `pools` is all there is.
+    sea: Vec<water.Water> = []
     env: gfx.Environment
     eye: math.Vec3
     yaw: f32
@@ -101,7 +104,11 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
         e.fog_density = 0.0
     }
     let tiled = app.env("TILES") is .Some(_)
-    let v = if tiled { terrain.View.of_world(f, w, terrain.ViewDesc {}) } else { terrain.View.new(f, w.map, terrain.ViewDesc {}) }
+    let near = [v for v in numbers((app.env("FINE") ?? "").replace(" ", ","))]
+    let fine = near.len() > 1
+    let look = if fine { terrain.ViewDesc { fine: 1.0, spacing: 0.12, detail: 1.5, page: 2048 } } else { terrain.ViewDesc {} }
+    let v = if tiled { terrain.View.of_world(f, w, look) } else { terrain.View.new(f, w.map, look) }
+    if fine { boulders(mut v, w, near[0], near[1]) }
     litter(mut v, w, s.name, tiled)
     let eye = math.Vec3.new(cam[0], w.map.heights.height(cam[0], cam[1]) + cam[2], cam[1])
     if tiled {
@@ -109,8 +116,14 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
         for _i in 0..64 { w.follow(eye.x, eye.z) }
         app.log("${w.tiles.len()} tiles in ${rhi.Plat.now_ms() - t} ms")
     }
+    let sea: Vec<water.Water> = []
+    if fine && w.map.water.sea > -9998.0 {
+        let s = water.Water.new(f, water.WaterDesc { level: w.map.water.sea, detail: 160.0, shore_detail: 1.0, weather: water.Weather { wind: 4.2, wind_dir: 2.6, fetch: 9000.0, swell: 0.10, swell_period: 6.0, swell_dir: 2.9 }, look: water.Look { absorb: math.Vec3.new(1.30, 1.00, 0.86), scatter: math.Vec3.new(0.006, 0.022, 0.030) } })
+        s.set_ground(w.map.heights, .None)
+        sea.push(s)
+    }
     let pools = Pools.new(f, w.map, app.env("MURK") ?? "0.0")
-    let g = Game { app: a, film: crew, frame: f, world: w, tiled, view: v, pools, env: e, eye, yaw: cam[3] / 57.29578, pitch: cam[4] / 57.29578 }
+    let g = Game { app: a, film: crew, frame: f, world: w, tiled, view: v, pools, sea, env: e, eye, yaw: cam[3] / 57.29578, pitch: cam[4] / 57.29578 }
     if app.env("EDIT") is .Some(_) {
         let t = rhi.Plat.now_ms()
         g.rehearse()
@@ -175,6 +188,10 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let cam = gfx.Camera { eye: g.eye, target: g.eye.add(g.forward()), near: 0.2, fov: 0.95 }
     let (lens, air) = g.film.view(mut g.frame, g.app, cam, g.env)
     if g.film.on { g.eye = lens.eye }
+    for s in mut g.sea {
+        s.tick(g.app.time)
+        s.upload(lens, g.app.w, g.app.h)
+    }
     g.frame.begin(g.app.w, g.app.h, g.app.time, lens, air, [])
     let t = rhi.Plat.now_ms()
     if g.tiled {
@@ -183,6 +200,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     } else { g.view.update(mut g.world.map, g.frame) }
     let c = rhi.Cmd.new()
     g.view.compute(mut c, 4)
+    for s in mut g.sea { s.compute(mut c) }
     if g.app.frame > 1 { g.work += ((rhi.Plat.now_ms() - t) * 1000000.0).to_u64() }
     for k in g.frame.shadows() {
         g.frame.begin_shadow(mut c, k)
@@ -196,7 +214,8 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     c.end()
     g.frame.begin_late(mut c)
     g.film.sky_late(mut c)
-    g.pools.draw_late(mut c)
+    if g.sea.len() == 0 { g.pools.draw_late(mut c) }
+    for s in g.sea { s.draw_late(mut c) }
     c.end()
     g.frame.finish(mut c)
     let _ = c.submit()
