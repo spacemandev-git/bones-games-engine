@@ -27,7 +27,7 @@ for (const top of ['engine', 'organs', 'games', 'tools']) for (const d of exists
   const text = readFileSync(`${dir}/package.blood`, 'utf8'), name = /name:\s*"([^"]+)"/.exec(text)[1], tests = []
   for (const f of files(dir)) { const s = readFileSync(f, 'utf8'), ns = /^namespace\s+([\w.]+)/m.exec(s)?.[1] ?? name; for (const m of s.matchAll(/^\s*test\s+"((?:[^"\\]|\\.)*)"/gm)) { const t = `${ns}.${m[1]}`; tests.push(t); if (/provide \{[^}]*rhi\.Host/.test(s.slice(m.index, s.indexOf('\n}', m.index)))) drawing.add(t) } }
   if (flags['no-gpu']) tests.splice(0, tests.length, ...tests.filter(t => !drawing.has(t)))
-  pkgs.set(name, { name, dir, tests, deps: [...text.matchAll(/Dep \{[^}]*?name:\s*"([^"]+)"(?![^}]*source:)/g)].map(m => m[1]), gpu: tests.some(t => drawing.has(t)) })
+  pkgs.set(name, { name, dir, tests, deps: [...text.matchAll(/Dep \{[^}]*?name:\s*"([^"]+)"(?![^}]*source:\s*\.(?!Path))/g)].map(m => m[1]), gpu: tests.some(t => drawing.has(t)) })
 }
 const closure = (from, next) => { const all = new Set(from); for (const n of all) for (const m of next(n)) all.add(m); return all }
 const users = n => [...pkgs.values()].filter(p => p.deps.includes(n)).map(p => p.name)

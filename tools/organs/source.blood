@@ -1,0 +1,143 @@
+namespace organs
+
+/// Where an organ comes from: `github:owner/repo@tag`, `https://…/repo@tag`, or a folder of this computer, with `@tag` when it is a Git repository.
+@derive(std.Eq, std.Show) pub struct Address { pub text: str, pub url: str, pub tag: str, pub folder: bool }
+
+/// Where `what` stands in `s`, from `from` on.
+fn find(s: str, what: str, from: u64) -> Option<u64> { try { .Some(s.find_from(what, from)?) } catch { NotFound { .. } => .None } }
+fn all_of(s: str, more: str) -> bool {
+    for c in s.chars() {
+        let ok = c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+        for m in more.chars() { if c == m { ok = true } }
+        if !ok { return false }
+    }
+    !s.is_empty()
+}
+/// A name for a package: small letters, digits and _, beginning with a letter.
+pub fn good_name(s: str) -> bool {
+    if s.is_empty() || s.len() > 40 || s.byte(0) < 97 || s.byte(0) > 122 { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !(c >= 97 && c <= 122 || c >= 48 && c <= 57 || c == 95) { return false }
+    }
+    true
+}
+/// A tag, branch or commit that git cannot mistake for an option.
+fn good_tag(s: str) -> bool { all_of(s, "._-+") && !s.starts_with("-") && !s.contains("..") }
+/// Splits `where@tag` at the last `@` after the last `/`.
+fn split_tag(s: str) -> (str, str) {
+    let cut: Option<u64> = .None
+    for i in 0..s.len() {
+        if s.byte(i) == 64 { cut = .Some(i) }
+        if s.byte(i) == 47 { cut = .None }
+    }
+    if cut is .Some(k) { ("${s[0..k]}", "${s[k + 1..s.len()]}") } else { (s.clone(), "") }
+}
+/// `there` tells whether a path exists.
+pub fn Address.read(s: str, there: |str| -> bool from {}) -> Address fails { No } {
+    if s.is_empty() { fail no("add needs a source", "github:owner/repo@tag, https://…/repo@tag, or a folder") }
+    if s.starts_with("-") { fail no("\"$s\" is not a source", "github:owner/repo@tag, https://…/repo@tag, or a folder") }
+    if there(s) { return Address { text: s.clone(), url: s.clone(), tag: "", folder: true } }
+    let (at, tag) = split_tag(s)
+    if !tag.is_empty() && !good_tag(tag) { fail no("\"$tag\" is not a tag", "use letters, digits, dots and dashes, such as v0.1.0") }
+    if at.starts_with("github:") {
+        let path = "${at[7..at.len()]}"
+        let p = path.split("/")
+        if p.len() != 2 || !all_of(p[0], "-") || !all_of(p[1], "._-") || p[1].starts_with(".") { fail no("\"$at\" is not a repository", "write github:owner/repo@tag") }
+        return Address { text: s.clone(), url: "https://github.com/${p[0]}/${p[1]}.git", tag, folder: false }
+    }
+    if at.starts_with("https://") {
+        if at.contains("@") || !all_of(at[8..at.len()], "._-/:~") { fail no("\"$at\" is not a plain address", "write https://host/owner/repo@tag, without a name or a password") }
+        return Address { text: s.clone(), url: at.clone(), tag, folder: false }
+    }
+    if there(at) { return Address { text: s.clone(), url: at, tag, folder: true } }
+    if at.contains(":") { fail no("\"$s\" cannot be fetched: only https and folders are", "write github:owner/repo@tag or https://…/repo@tag") }
+    fail no("there is no organ, folder or repository \"$s\"", "bones organ list shows what is here; from elsewhere: github:owner/repo@tag")
+}
+
+fn run(args: Vec<str>, cwd: str) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    let first = args[0].clone()
+    let rest = args.slice(1, args.len())
+    std.sys.Process.run_status(std.sys.Command { program: first, args: rest, cwd: cwd.clone(), stdout: .Capture, stderr: .Capture, timeout_ns: 300000000000 })?
+}
+/// Git as we want it: no hooks, no filters, no links, no other protocols, no questions.
+fn git(cwd: str, more: Vec<str>) -> str needs { std.sys.Process } fails { No, std.sys.IoError } {
+    let a: Vec<str> = ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.symlinks=false", "-c", "credential.helper=", "-c", "protocol.ext.allow=never", "-c", "filter.lfs.smudge=", "-c", "filter.lfs.required=false", "-c", "advice.detachedHead=false"]
+    for m in more { a.push(m.clone()) }
+    let r = run(a, cwd)?
+    if !(r.status is .Code { code: 0 }) { fail no("git could not do that:\n${r.stderr.trim()}", "check the address and the tag") }
+    r.stdout.trim().clone()
+}
+/// Brings the files of an organ to the empty folder `to`. Returns the commit, or "" for a folder without one.
+fn Shop.fetch(s: Shop, a: Address, to: str) -> str needs { std.sys.Fs, std.sys.Process } fails { No, std.sys.IoError } {
+    if a.folder && a.tag.is_empty() {
+        copy_tree(a.url, to)?
+        return ""
+    }
+    let from = if a.folder { std.sys.Fs.resolve(a.url)? } else { a.url.clone() }
+    if a.tag.len() == 40 && all_of(a.tag, "") {
+        // A commit has no name to clone by.
+        let _ = git(s.root, ["init", "--quiet", "--template=", to.clone()])?
+        let _ = git(to, ["fetch", "--quiet", "--depth", "1", "--no-recurse-submodules", from.clone(), a.tag.clone()])?
+        let _ = git(to, ["checkout", "--quiet", "FETCH_HEAD"])?
+    } else {
+        let c: Vec<str> = ["clone", "--quiet", "--depth", "1", "--no-recurse-submodules", "--template="]
+        if !a.tag.is_empty() {
+            c.push("--branch")
+            c.push(a.tag.clone())
+        }
+        c.push("--")
+        c.push(from)
+        c.push(to.clone())
+        let _ = git(s.root, c)?
+    }
+    let commit = git(to, ["rev-parse", "HEAD"])?
+    std.sys.Fs.remove_tree("$to/.git")?
+    commit
+}
+/// The files under `dir`, as paths within it, sorted. A link is refused: it could lead anywhere.
+fn tree(dir: str) -> Vec<str> needs { std.sys.Fs } fails { No, std.sys.IoError } {
+    let out: Vec<str> = []
+    let open: Vec<str> = [""]
+    while open.len() > 0 {
+        let at = open.pop() ?? ""
+        for e in std.sys.Fs.list(if at.is_empty() { dir.clone() } else { "$dir/$at" })? {
+            let p = if at.is_empty() { e.name.clone() } else { "$at/${e.name}" }
+            if at.is_empty() && e.name is ".git" | "build" | ".blood" | "node_modules" | ".DS_Store" { continue }
+            match e.kind {
+                .Dir => open.push(p)
+                .File => out.push(p)
+                _ => fail no("$dir/$p is a link or something stranger, and organs hold only files", "ask its author for plain files")
+            }
+        }
+        if out.len() > 20000 { fail no("$dir holds more than 20000 files", "that is not an organ") }
+    }
+    out.sort()
+    out
+}
+fn parent(p: str) -> str { std.path.parent(p) ?? "." }
+fn copy_tree(from: str, to: str) needs { std.sys.Fs } fails { No, std.sys.IoError } {
+    for p in tree(from)? {
+        std.sys.Fs.make_dir_all(parent("$to/$p"))?
+        let _ = std.sys.Fs.copy_file("$from/$p", "$to/$p")?
+    }
+}
+/// A number for the contents of a folder; `origin.toml`, which we write ourselves, does not count.
+@overflow(wrap) fn mark(dir: str) -> str needs { std.sys.Fs } fails { No, std.sys.IoError } {
+    let h: u64 = 0xcbf29ce484222325
+    for p in tree(dir)? {
+        if p == "origin.toml" { continue }
+        for b in std.bytes.of_str(p) { h = (h ^ b.to_u64()) * 0x100000001b3u64 }
+        for b in std.sys.Fs.read("$dir/$p")? { h = (h ^ b.to_u64()) * 0x100000001b3u64 }
+        h = (h ^ 256) * 0x100000001b3u64
+    }
+    std.text.fmt_hex_u64(h, 16)
+}
+/// A text file, or "" when there is none.
+fn text_of(file: str) -> str needs { std.sys.Fs } fails { No, std.sys.IoError } {
+    if !std.sys.Fs.exists(file)? { return "" }
+    try { std.sys.Fs.read_text(file)? } catch {
+        std.Malformed { .. } => fail no("$file is not text", "")
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path }
+    }
+}
