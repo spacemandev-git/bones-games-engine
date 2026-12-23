@@ -31,8 +31,15 @@ struct Raised {
     first: [u32; 5] = [0; 5]
     count: [u32; 5] = [0; 5]
     film: Film = Film {}
-    weave: Vec<geo.Image> = []
+    /// The weaves of what it wears: layer of `Crowd.grain`, normals, and hollow with roughness.
+    weaves: Vec<(u32, geo.Image, geo.Image)> = []
+    /// The picture hair is cut out of.
+    strands: Vec<geo.Image> = []
 }
+/// The hair of the head: flat strands, seen from both sides and cut out of a picture.
+const STRANDS: u32 = 12
+/// Where `STUFF` has a material of `engine/cast`: lips are skin, wet eyes are eyes.
+fn stuff(m: geo.Material, i: u32) -> u32 { if m.strands > 0.0 { STRANDS } else if m.skin > 1.0 { 0 } else if i > 11 { 6 } else { i } }
 /// Which of the three code colours a vertex wears, and how light it is against the plain one.
 fn code_of(r: f32, g: f32, b: f32) -> (u32, f32) {
     let least = r.max(g).max(b) * 0.04
@@ -56,6 +63,7 @@ fn Raised.level(mut o: Raised, k: u64, meshes: [geo.Mesh], glow: [geo.Material])
         let base = (o.verts.len() / FIGURE_WORDS).to_u32()
         let shine = glow[g.material.to_u64()].emissive
         let lit = shine.length_sq() > 0.0
+        let kind = stuff(glow[g.material.to_u64()], g.material)
         for i in 0..g.vertex_count() {
             for a in 0..3u64 { o.verts.push(g.pos[i * 3 + a].to_bits()) }
             o.verts.push(fold(g.normal_at(i)))
@@ -64,7 +72,7 @@ fn Raised.level(mut o: Raised, k: u64, meshes: [geo.Mesh], glow: [geo.Material])
             let (r, gg, b) = (g.color[i * 4], g.color[i * 4 + 1], g.color[i * 4 + 2])
             let (zone, light) = if lit { (0u32, 1.0f32) } else { code_of(r, gg, b) }
             let c = if lit { shine.scale(0.25) } else if zone > 0 { math.Vec3.splat(light) } else { v3(r, gg, b) }
-            o.verts.push(tone(c.x) | (tone(c.y) << 8) | (tone(c.z) << 16) | ((g.material | (zone << 4)) << 24))
+            o.verts.push(tone(c.x) | (tone(c.y) << 8) | (tone(c.z) << 16) | ((kind | (zone << 4)) << 24))
             let (j, w) = (0u32, 0u32)
             // Weights in bytes that add up to a whole.
             let left: u32 = 255
@@ -79,6 +87,8 @@ fn Raised.level(mut o: Raised, k: u64, meshes: [geo.Mesh], glow: [geo.Material])
             o.verts.push(w)
         }
         for i in g.idx { o.index.push(base + i) }
+        // The other side of the strands.
+        if kind == STRANDS { for i in 0..g.idx.len() / 3 { for a in [0u64, 2, 1] { o.index.push(base + g.idx[i * 3 + a]) } } }
     }
     o.first[k] = first
     o.count[k] = o.index.len().to_u32() - first
@@ -102,7 +112,13 @@ fn raise(kind: u64, q: Quality) -> Raised {
             for m in c.models[2].meshes { small.push(vgeo.simplify(m.clone(), std.num.max(m.triangle_count() * COARSE[k] / total, 8)).mesh.clone()) }
             o.level(3 + k, small, c.models[2].materials)
         }
-        if kind == 0 { o.weave = c.models[0].textures.clone() }
+        for i in 0..c.models[0].materials.len() {
+            let (m, layer) = (c.models[0].materials[i], stuff(c.models[0].materials[i], i.to_u32()))
+            let from = c.models[0].textures
+            if layer == STRANDS { if m.albedo_tex >= 0 && o.strands.is_empty() { o.strands.push(from[m.albedo_tex.to_u64()].clone()) } } else if m.normal_tex >= 0 && m.orm_tex >= 0 && (layer < 6 || layer == 8) {
+                o.weaves.push((std.num.min(layer, 6), from[m.normal_tex.to_u64()].clone(), from[m.orm_tex.to_u64()].clone()))
+            }
+        }
         // The body goes on without its skin.
         c.models = []
         o.height = c.height
@@ -185,6 +201,9 @@ pub struct Crowd {
     fading: rhi.Pipeline
     shadow: rhi.Pipeline
     grain: rhi.Texture
+    strands: rhi.Texture
+    /// Which layers of `grain` are filled, and last whether the hair is.
+    woven: [bool; 8] = [false; 8]
     stretch: f32 = 1.0
     pub triangles: u64 = 0
     pub shown: u64 = 0
@@ -211,9 +230,10 @@ fn turned(v: V, p: vec3f) -> vec3f { return vec3f(p.x * v.turn.y + p.z * v.turn.
 const FIGURE: str = """
 @group(1) @binding(1) var grain: texture_2d_array<f32>;
 @group(1) @binding(2) var wrap: sampler;
+@group(1) @binding(3) var strands: texture_2d<f32>;
 struct O { @builtin(position) p: vec4f, @location(0) world: vec3f, @location(1) n: vec3f, @location(2) uv: vec2f, @location(3) c: vec3f, @location(4) @interpolate(flat) mat: u32, @location(5) @interpolate(flat) fade: f32 };
-/// Roughness, metal, sheen, translucency of skin, linen, wool, leather, steel, hair, eyes, light and horn.
-const STUFF = array<vec4f, 12>(vec4f(0.50, 0, 0.12, 0.22), vec4f(0.86, 0, 0.30, 0), vec4f(0.94, 0, 0.55, 0), vec4f(0.52, 0, 0, 0), vec4f(0.34, 1, 0, 0), vec4f(0.46, 0, 0.45, 0), vec4f(0.05, 0, 0, 0), vec4f(0.4, 0, 0, 0), vec4f(0.42, 0, 0, 0), vec4f(0.4, 0, 0, 0), vec4f(0.4, 0, 0, 0), vec4f(0.4, 0, 0, 0));
+/// Roughness, metal, sheen, translucency of skin, linen, wool, leather, steel, fur, eyes, light and horn, and of the strands of the head.
+const STUFF = array<vec4f, 13>(vec4f(0.50, 0, 0.12, 0.22), vec4f(0.86, 0, 0.30, 0), vec4f(0.94, 0, 0.55, 0), vec4f(0.52, 0, 0, 0), vec4f(0.34, 1, 0, 0), vec4f(0.46, 0, 0.45, 0), vec4f(0.05, 0, 0, 0), vec4f(0.4, 0, 0, 0), vec4f(0.42, 0, 0, 0), vec4f(0.4, 0, 0, 0), vec4f(0.4, 0, 0, 0), vec4f(0.4, 0, 0, 0), vec4f(0.62, 0, 0, 0.25));
 const SKINS = array<vec3f, 6>(vec3f(1), vec3f(0.80, 0.74, 0.70), vec3f(0.58, 0.49, 0.44), vec3f(0.38, 0.30, 0.26), vec3f(1.10, 1.08, 1.05), vec3f(0.92, 0.84, 0.76));
 const HAIRS = array<vec3f, 6>(vec3f(1), vec3f(0.45, 0.42, 0.40), vec3f(1.7, 1.25, 0.85), vec3f(0.8, 0.62, 0.5), vec3f(1.5, 0.9, 0.55), vec3f(1.6, 1.7, 1.9));
 fn dye(bits: u32) -> vec3f { return pow(vec3f(vec3u(bits, bits >> 5u, bits >> 10u) & vec3u(31u)) / 31.0, vec3f(2.2)); }
@@ -222,22 +242,27 @@ fn dye(bits: u32) -> vec3f { return pow(vec3f(vec3u(bits, bits >> 5u, bits >> 10
   let m = joints(v); let w = turned(v, vec4f(v.p, 1) * m) * v.at.w + v.at.xyz; let bits = u32(v.c.a * 255.0 + 0.5); let mat = bits & 15u; let zone = bits >> 4u;
   var c = v.c.rgb * v.c.rgb * 2.0;
   if (zone == 1u) { c *= dye(v.k.y); } else if (zone == 2u) { c *= dye(v.k.y >> 15u); } else if (zone == 3u) { c *= dye(v.k.z); }
-  else if (mat == 0u) { c *= SKINS[(v.k.z >> 16u) & 7u]; } else if (mat == 5u) { c *= HAIRS[(v.k.z >> 20u) & 7u]; }
+  else if (mat == 0u) { c *= SKINS[(v.k.z >> 16u) & 7u]; } else if (mat == 5u || mat == 12u) { c *= HAIRS[(v.k.z >> 20u) & 7u]; }
   return O(bones.vp * vec4f(w, 1), w, normalize(turned(v, vec4f(n, 0) * m)), v.uv, c, mat, v.turn.z);
 }
 fn look(i: O) -> vec4f {
   let x = dpdx(i.world); let y = dpdy(i.world); let u = dpdx(i.uv); let v = dpdy(i.uv);
   let k = STUFF[i.mat]; let base = normalize(i.n); var n = base; var rough = k.x; var ao = 1.0; bones_flat_normal = base;
   let layer = select(i32(i.mat), 6, i.mat == 8u); let g = textureSampleGrad(grain, wrap, i.uv, layer, u, v);
-  if (i.mat != 6u) {
+  let cut = textureSampleGrad(strands, wrap, i.uv, u, v); var tint = i.c;
+  if (i.mat == 12u) {
+    // From the root of a strand to its tip.
+    let way = (cross(y, base) * u.y + cross(base, x) * v.y) * sign(dot(x, cross(y, base))); tint *= cut.rgb; bones_strand = vec4f(way * inverseSqrt(max(dot(way, way), 1e-20)), 1.0);
+  } else if (i.mat != 6u) {
     let q = vec3f(g.xy * 2.0 - 1.0, 0.0); let a = cross(y, base); let b = cross(base, x); let det = sign(dot(x, a)); let t = (a * u.x + b * v.x) * det; let h = (a * u.y + b * v.y) * det;
     let size = inverseSqrt(max(max(dot(t, t), dot(h, h)), 1e-20)); n = normalize(base + (t * q.x + h * q.y) * size); rough = clamp(k.x * g.a / 0.75, 0.05, 1.0); ao = g.b;
   }
   let nx = dpdx(n); let ny = dpdy(n);
   // Glowing things. How something changes from pixel to pixel can only be asked before the ways part.
-  if (i.mat == 7u || i.mat > 8u) { return vec4f(bones_fog(i.c * 4.0, i.world), 1); }
+  if (i.mat == 12u && cut.a < 0.4) { discard; }
+  if (i.mat == 7u || (i.mat > 8u && i.mat < 12u)) { return vec4f(bones_fog(i.c * 4.0, i.world), 1); }
   let r2 = rough * rough; rough = sqrt(sqrt(saturate(r2 * r2 + min(0.5 * (dot(nx, nx) + dot(ny, ny)), 0.18))));
-  var s = bones_surface(i.c, n, rough, k.y); s.sheen = k.z; s.translucency = k.w; s.ao = ao; bones_own_rain = true;
+  var s = bones_surface(tint, n, rough, k.y); s.sheen = k.z; s.translucency = k.w; s.ao = ao; bones_own_rain = true;
   return vec4f(bones_fog(bones_light(s, i.world, i.p.xy), i.world), 1);
 }
 @fragment fn fs(i: O) -> @location(0) vec4f { return look(i); }
@@ -256,47 +281,58 @@ fn figure_buffers() -> Vec<rhi.VertexBuffer> {
         rhi.VertexBuffer { stride: 48, instance: true, attrs: [rhi.Attr { format: rhi.VF_F32X4, offset: 0, location: 6 }, rhi.Attr { format: rhi.VF_F32X4, offset: 16, location: 7 }, rhi.Attr { format: rhi.VF_U32X4, offset: 32, location: 8 }] }
     ]
 }
-/// The weaves of `engine/cast`: normal, hollow and roughness of seven stuffs in one array, with smaller and smaller copies.
-fn grains(t: [geo.Image], mut to: rhi.Texture) needs { rhi.Host } {
-    if t.len() < 14 { return }
-    for l in 0..7u64 {
-        let n = t[0].w.to_u64()
-        let px: Vec<u8> = Vec.filled(n * n * 4, 0u8)
-        for i in 0..n * n {
-            px[i * 4] = t[l * 2].pixels[i * 4]
-            px[i * 4 + 1] = t[l * 2].pixels[i * 4 + 1]
-            px[i * 4 + 2] = t[l * 2 + 1].pixels[i * 4]
-            px[i * 4 + 3] = t[l * 2 + 1].pixels[i * 4 + 1]
-        }
-        let mip: u32 = 0
-        loop {
-            rhi.write_texture(to, rhi.Region { mip, z: l.to_u32(), w: n.to_u32(), h: n.to_u32() }, n.to_u32() * 4, px)
-            if n == 1 { break }
-            let half = n / 2
-            let next: Vec<u8> = Vec.filled(half * half * 4, 0u8)
-            for y in 0..half { for x in 0..half { for c in 0..4u64 {
-                let sum: u32 = 2
-                for q in 0..4u64 { sum += px[((y * 2 + q / 2) * n + x * 2 + q % 2) * 4 + c].to_u32() }
-                next[(y * half + x) * 4 + c] = (sum / 4).to_u8()
-            } } }
-            px = next
-            n = half
-            mip += 1
-        }
+/// A picture with smaller and smaller copies; `keep` holds up the alpha of the small ones, or thin hair would vanish far away.
+fn copies(mut to: rhi.Texture, layer: u32, size: (u32, u32), pixels: [u8], keep: f32) needs { rhi.Host } {
+    let (w, h) = (size.0.to_u64(), size.1.to_u64())
+    let px = pixels.to_vec()
+    let mip: u32 = 0
+    loop {
+        rhi.write_texture(to, rhi.Region { mip, z: layer, w: w.to_u32(), h: h.to_u32() }, w.to_u32() * 4, px)
+        if w == 1 && h == 1 { break }
+        let (nw, nh) = (std.num.max(w / 2, 1), std.num.max(h / 2, 1))
+        let next: Vec<u8> = Vec.filled(nw * nh * 4, 0u8)
+        for y in 0..nh { for x in 0..nw { for c in 0..4u64 {
+            let sum: u32 = 2
+            for q in 0..4u64 { sum += px[(std.num.min(y * 2 + q / 2, h - 1) * w + std.num.min(x * 2 + q % 2, w - 1)) * 4 + c].to_u32() }
+            next[(y * nw + x) * 4 + c] = if c == 3 { ((sum / 4).to_f32() * keep).min(255.0).to_u8() } else { (sum / 4).to_u8() }
+        } } }
+        px = next
+        w = nw
+        h = nh
+        mip += 1
     }
 }
+/// One weave of `engine/cast` as normal, hollow and roughness.
+fn grain_of(a: geo.Image, b: geo.Image) -> Vec<u8> {
+    let px: Vec<u8> = Vec.filled(a.pixels.len(), 0u8)
+    for i in 0..px.len() / 4 {
+        px[i * 4] = a.pixels[i * 4]
+        px[i * 4 + 1] = a.pixels[i * 4 + 1]
+        px[i * 4 + 2] = b.pixels[i * 4]
+        px[i * 4 + 3] = b.pixels[i * 4 + 1]
+    }
+    px
+}
+const GRAIN: u32 = 128
+const HAIR_WIDE: u32 = 512
+const HAIR_HIGH: u32 = 128
 
 pub fn Crowd.new(f: gfx.Frame, q: Quality) -> Crowd needs { rhi.Host } {
     let (vs, fr) = (rhi.VERTEX, rhi.FRAGMENT)
     let palette = rhi.buffer(DRAWN * MOST_JOINTS * 48, rhi.BUF_STORAGE)
-    let grain = rhi.texture(rhi.TextureDesc { w: 128, h: 128, layers: 7, mips: 8, format: rhi.Format.RGBA8, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
-    let own = rhi.layout([rhi.Slot.read(0, vs), rhi.Slot.texture(1, fr, .D2Array), rhi.Slot.sampler(2, fr)])
-    let skin = rhi.group(own, [rhi.Bind.buffer(0, palette), rhi.Bind.view(1, rhi.view(grain, rhi.ViewDesc { dim: .D2Array })), rhi.Bind.sampler(2, rhi.sampler(rhi.SamplerDesc { wrap: .Repeat, aniso: 4 }))])
+    let grain = rhi.texture(rhi.TextureDesc { w: GRAIN, h: GRAIN, layers: 7, mips: 8, format: rhi.Format.RGBA8, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
+    // Smooth, until somebody comes who wears the weave.
+    let smooth: Vec<u8> = []
+    for _i in 0..GRAIN * GRAIN { for q in [128u8, 128, 255, 191] { smooth.push(q) } }
+    for l in 0..7u32 { copies(mut grain, l, (GRAIN, GRAIN), smooth, 1.0) }
+    let strands = rhi.texture(rhi.TextureDesc { w: HAIR_WIDE, h: HAIR_HIGH, mips: 10, format: rhi.Format.RGBA8_SRGB, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
+    let own = rhi.layout([rhi.Slot.read(0, vs), rhi.Slot.texture(1, fr, .D2Array), rhi.Slot.sampler(2, fr), rhi.Slot.texture(3, fr, .D2)])
+    let skin = rhi.group(own, [rhi.Bind.buffer(0, palette), rhi.Bind.view(1, rhi.view(grain, rhi.ViewDesc { dim: .D2Array })), rhi.Bind.sampler(2, rhi.sampler(rhi.SamplerDesc { wrap: .Repeat, aniso: 4 })), rhi.Bind.view(3, rhi.view(strands, rhi.ViewDesc {}))])
     let bend_layout = rhi.layout([rhi.Slot.read(0, rhi.COMPUTE), rhi.Slot.read(1, rhi.COMPUTE), rhi.Slot.storage(2, rhi.COMPUTE)])
     let s = rhi.shader("${gfx.PRELUDE}${FIGURE_IO}${FIGURE}")
     let k = rhi.shader("${gfx.SHADOW_PRELUDE}${FIGURE_IO}${FIGURE_CAST}")
     Crowd {
-        quality: q, palette, grain, skin, bend_layout
+        quality: q, palette, grain, strands, skin, bend_layout
         most: match q { .Low => 260, .Medium => 600, .High => DRAWN }, live: match q { .Low => 4, .Medium => 9, .High => LIVE }
         rows: rhi.buffer(DRAWN * 12 * ROW * 4, rhi.BUF_VERTEX | rhi.BUF_COPY_DST), words: Vec.filled(DRAWN * 2 * ROW, 0.0f32)
         outfits: [Outfit {} for _i in 0..FIGURE_NAMES.len()]
@@ -328,7 +364,16 @@ pub fn Crowd.make(mut c: Crowd, n: u64, mut problems: Vec<str>) needs { rhi.Host
             problems.push("${r.name}: ${r.why}")
             continue
         }
-        if r.weave.len() > 0 { grains(r.weave, mut c.grain) }
+        for w in r.weaves {
+            if c.woven[w.0.to_u64()] || w.1.w != GRAIN || w.1.h != GRAIN { continue }
+            copies(mut c.grain, w.0, (GRAIN, GRAIN), grain_of(w.1, w.2), 1.0)
+            c.woven[w.0.to_u64()] = true
+        }
+        for s in r.strands {
+            if c.woven[7] || s.w != HAIR_WIDE || s.h != HAIR_HIGH { continue }
+            copies(mut c.strands, 0, (HAIR_WIDE, HAIR_HIGH), s.pixels, 1.12)
+            c.woven[7] = true
+        }
         let live = (r.film.poses.len() / 12).to_u32()
         let poses = rhi.buffer((live.to_u64() + (c.live * r.joints.to_u64())) * 48 + 48, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
         rhi.write_f32(poses, 0, r.film.poses)
@@ -337,7 +382,8 @@ pub fn Crowd.make(mut c: Crowd, n: u64, mut problems: Vec<str>) needs { rhi.Host
         r.film.poses = []
         r.verts = []
         r.index = []
-        r.weave = []
+        r.weaves = []
+        r.strands = []
         let group = rhi.group(c.bend_layout, [rhi.Bind.buffer(0, poses), rhi.Bind.buffer(1, jobs), rhi.Bind.buffer(2, c.palette)])
         c.outfits[kinds[i]] = Outfit { there: true, raised: r, vb, ib, poses, jobs, group, live }
     }
