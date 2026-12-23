@@ -80,8 +80,10 @@ import json, sys
 for line in sys.stdin:
     told = json.loads(line)
     if "over" in told: continue               # the last line of a round wants no answer
-    print('{"note": "the gate needs two coins", "about": "gate", "source": "read"}')
-    print("take " + told["sees"][0]["name"] if told["sees"] else "explore", flush=True)
+    goals = [t["name"] for t in told["sees"] if t["kind"] == "goal"]
+    went_well = told.get("did", {"ok": True})["ok"]
+    if not went_well: print(json.dumps({"note": told["did"]["why"], "about": told["did"]["verb"], "source": "saw"}))
+    print("take " + goals[0] if goals and went_well else "explore", flush=True)
 ```
 Beside the answer it may print lines that begin with `{`:
 | | |
