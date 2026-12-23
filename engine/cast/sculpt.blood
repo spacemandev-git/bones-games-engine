@@ -17,25 +17,27 @@ fn grey(x: f32) -> math.Vec3 { math.Vec3.splat(x) }
     let p = pleat(x)
     ((p * p + 0.05).sqrt() - 0.2236) / 0.8011
 }
-@overflow(wrap) fn hash(x: i32, y: i32, z: i32) -> f32 {
-    let h = rhi.i32_bits(x) * 0x8da6b343u32 + rhi.i32_bits(y) * 0xd8163841u32 + rhi.i32_bits(z) * 0xcb1ab31fu32
-    h = (h ^ (h >> 15)) * 0x2c1b3c6du32
+@overflow(wrap) fn hash(x: i32, y: i32, z: i32) -> f32 { stir(rhi.i32_bits(x) * 0x8da6b343u32 + rhi.i32_bits(y) * 0xd8163841u32 + rhi.i32_bits(z) * 0xcb1ab31fu32) }
+@inline @overflow(wrap) fn stir(q: u32) -> f32 {
+    let h = (q ^ (q >> 15)) * 0x2c1b3c6du32
     h = (h ^ (h >> 12)) * 0x297a2d39u32
     ((h ^ (h >> 15)) >> 8).to_f32() / 16777216.0
 }
 /// Smooth noise in 0..1, about one hill per unit.
-pub fn noise(p: math.Vec3) -> f32 {
+@overflow(wrap) pub fn noise(p: math.Vec3) -> f32 {
     let (fx, fy, fz) = (p.x.floor(), p.y.floor(), p.z.floor())
-    let (x, y, z) = (fx.to_i32(), fy.to_i32(), fz.to_i32())
     let (a, b, c) = (p.x - fx, p.y - fy, p.z - fz)
     let (u, v, w) = (a * a * (3.0 - 2.0 * a), b * b * (3.0 - 2.0 * b), c * c * (3.0 - 2.0 * c))
-    let lo = anim.lerp(anim.lerp(hash(x, y, z), hash(x + 1, y, z), u), anim.lerp(hash(x, y + 1, z), hash(x + 1, y + 1, z), u), v)
-    let hi = anim.lerp(anim.lerp(hash(x, y, z + 1), hash(x + 1, y, z + 1), u), anim.lerp(hash(x, y + 1, z + 1), hash(x + 1, y + 1, z + 1), u), v)
+    // `hash` of the eight corners, each a step from the first.
+    let (x, y, z) = (0x8da6b343u32, 0xd8163841u32, 0xcb1ab31fu32)
+    let q = rhi.i32_bits(fx.to_i32()) * x + rhi.i32_bits(fy.to_i32()) * y + rhi.i32_bits(fz.to_i32()) * z
+    let lo = anim.lerp(anim.lerp(stir(q), stir(q + x), u), anim.lerp(stir(q + y), stir(q + x + y), u), v)
+    let hi = anim.lerp(anim.lerp(stir(q + z), stir(q + x + z), u), anim.lerp(stir(q + y + z), stir(q + x + y + z), u), v)
     anim.lerp(lo, hi, w)
 }
 
-/// Up to four joints and their shares.
-@derive(Copy) pub struct Bones { pub j: [u32; 4] = [0; 4], pub w: [f32; 4] = [1.0, 0.0, 0.0, 0.0] }
+/// Up to four joints and their shares; `loose` as in `geo.Mesh`.
+@derive(Copy) pub struct Bones { pub j: [u32; 4] = [0; 4], pub w: [f32; 4] = [1.0, 0.0, 0.0, 0.0], pub loose: f32 = 0.0 }
 pub fn Bones.one(j: u32) -> Bones { Bones { j: [j, 0, 0, 0] } }
 pub fn Bones.two(a: u32, b: u32, k: f32) -> Bones { Bones { j: [a, b, 0, 0], w: [1.0 - k, k, 0.0, 0.0] } }
 /// `b` mixed into `a`, keeping the four largest shares.
@@ -43,6 +45,10 @@ pub fn Bones.mix(a: Bones, b: Bones, k: f32) -> Bones {
     // Less than a thousandth moves nothing one could see.
     if k <= 0.001 { return a }
     if k >= 0.999 { return b }
+    if a.w[1] == 0.0 && b.w[1] == 0.0 {
+        if a.j[0] == b.j[0] { return a }
+        return if k > 0.5 { Bones.two(b.j[0], a.j[0], 1.0 - k) } else { Bones.two(a.j[0], b.j[0], k) }
+    }
     let j: [u32; 8] = [0; 8]
     let w: [f32; 8] = [0.0; 8]
     let n: u64 = 0
@@ -57,11 +63,11 @@ pub fn Bones.mix(a: Bones, b: Bones, k: f32) -> Bones {
         }
         w[at] = w[at] + x
     } }
-    let r = Bones { w: [0.0; 4] }
+    let r = Bones { w: [0.0; 4], loose: anim.lerp(a.loose, b.loose, k) }
     let sum: f32 = 0.0
-    for i in 0..4u64 {
+    for i in 0..std.num.min(n, 4) {
         let best: u64 = 0
-        for m in 1..8u64 { if w[m] > w[best] { best = m } }
+        for m in 1..n { if w[m] > w[best] { best = m } }
         if w[best] <= 0.0 { break }
         r.j[i] = j[best]
         r.w[i] = w[best]
@@ -114,6 +120,8 @@ pub struct Sculpt {
     under: Vec<u32> = []
     /// Segments are multiplied by this: 1 near, less for farther levels.
     pub fine: f32 = 1.0
+    /// How much further out than the plain skull the head's skin lies, by direction; empty where hair lies on the skull. See `Looks.ground`.
+    ground: Vec<f32> = []
     /// Whether it wears tight coils, which need a picture of their own.
     coily: bool = false
     /// Colour of the rims `tailor` makes; black for that of the cloth.
@@ -142,15 +150,30 @@ fn Sculpt.count(s: Sculpt, n: u32, least: u32) -> u32 { std.num.max((n.to_f32() 
 fn Sculpt.keep(s: Sculpt, n: u32, least: u32) -> u32 { std.num.max(n, (least.to_f32() / s.fine).ceil().to_u32()) }
 fn Sculpt.vertex(mut s: Sculpt, mat: u32, q: Pt, u: f32, v: f32) -> u32 {
     let g = mat.to_u64()
+    if s.same[g].len() == 0 { s.room(g) }
     let i = if mat == FACE || mat == EYE { s.meshes[g].add(q.p, math.Vec3.Y, q.shine, q.clear) } else { s.meshes[g].add(q.p, math.Vec3.Y, u, v) }
     for f in [q.c.x, q.c.y, q.c.z, q.a] { s.meshes[g].color.push(f) }
     for k in 0..4u64 {
         s.meshes[g].joints.push(q.b.j[k])
         s.meshes[g].weights.push(q.b.w[k])
     }
+    s.meshes[g].loose.push(q.b.loose)
     s.same[g].push(i)
     s.hid[g].push(q.hid)
     i
+}
+/// Room for as many corners as most materials get, so that lists are not copied again and again while they grow.
+fn Sculpt.room(mut s: Sculpt, g: u64) {
+    let n = (s.fine * 9000.0).to_u64()
+    s.meshes[g].pos.reserve(n * 3)
+    s.meshes[g].nrm.reserve(n * 3)
+    s.meshes[g].uv.reserve(n * 2)
+    s.meshes[g].color.reserve(n * 4)
+    s.meshes[g].joints.reserve(n * 4)
+    s.meshes[g].weights.reserve(n * 4)
+    s.meshes[g].idx.reserve(n * 6)
+    s.same[g].reserve(n)
+    s.hid[g].reserve(n)
 }
 fn Sculpt.start(s: Sculpt, mat: u32) -> u64 { s.meshes[mat.to_u64()].idx.len() }
 /// Ends a surface: turns it the right way out and notes it down.
@@ -428,6 +451,7 @@ fn strip(mut meshes: [geo.Mesh], mut pieces: [Piece]) {
                 m.joints[k * 4 + c] = m.joints[i * 4 + c]
                 m.weights[k * 4 + c] = m.weights[i * 4 + c]
             }
+            m.loose[k] = m.loose[i]
             k += 1
         } }
         m.pos.truncate(k * 3)
@@ -436,6 +460,7 @@ fn strip(mut meshes: [geo.Mesh], mut pieces: [Piece]) {
         m.color.truncate(k * 4)
         m.joints.truncate(k * 4)
         m.weights.truncate(k * 4)
+        m.loose.truncate(k)
         m.idx = [to[i.to_u64()] for i in idx]
     }
 }

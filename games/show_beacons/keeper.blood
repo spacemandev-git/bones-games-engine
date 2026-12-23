@@ -27,13 +27,47 @@ pub struct Keeper {
     /// Where to look, in the world.
     gaze: math.Vec3
     gazing: f32 = 0.0
+    arm: Arm = Arm {}
+    time: f32 = 0.0
+}
+/// The arm with the torch is a weight on a spring: it stays behind when the chest starts, sinks a little with each step and swings on.
+@derive(Copy) struct Arm {
+    at: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pace: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Where the chest is on average, seen from the body, and where the hand wanted to be a tick ago.
+    chest: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    goal: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    begun: bool = false
+}
+/// `hold` and what comes back are seen from the body.
+fn Arm.tick(mut a: Arm, who: cast.Actor, hold: math.Vec3) -> math.Vec3 {
+    let place = who.at()
+    let chest = place.inverse().point(who.joint("chest").p)
+    if a.begun { a.chest = a.chest.lerp(chest, TICK * 1.5) } else { a.chest = chest }
+    let goal = place.point(hold.add(chest.sub(a.chest).scale(1.3)))
+    let fresh = !a.begun || goal.distance(a.at) > 0.6
+    if fresh {
+        a.at = goal
+        a.pace = math.Vec3.ZERO
+    }
+    a.begun = true
+    // Four and a half swings in two seconds, soon over, and never further off than the arm can give.
+    let w: f32 = 14.0
+    let v = goal.sub(if fresh { goal } else { a.goal }).scale(1.0 / TICK)
+    a.goal = goal
+    a.pace = a.pace.add(goal.sub(a.at).scale(w * w).sub(a.pace.sub(v.scale(0.8)).scale(2.0 * 0.42 * w)).scale(TICK))
+    a.at = a.at.add(a.pace.scale(TICK))
+    let off = a.at.sub(goal)
+    if off.length() > 0.09 { a.at = goal.add(off.scale(0.09 / off.length())) }
+    place.inverse().point(a.at)
 }
 fn Keeper.joint(k: Keeper, name: str) -> math.Vec3 { k.actor.joint(name).p }
 /// The flame's place.
 pub fn Keeper.flame(k: Keeper) -> math.Vec3 { k.stick().transform_point3(v3(0.0, 0.52, 0.0)) }
 fn Keeper.stick(k: Keeper) -> math.Mat4 {
     let at = k.actor.joint("hand_r").point(v3(-0.028, -0.085, 0.0))
-    math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(k.walker.yaw).mul(math.Quat.from_rotation_x(-0.35 - 0.35 * k.raise)).mul(math.Quat.from_rotation_z(-0.22)), at)
+    let tip = anim.rot(math.Quat.from_rotation_y(-k.walker.yaw), k.arm.at.sub(k.arm.goal))
+    math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(k.walker.yaw).mul(math.Quat.from_rotation_x(-0.35 - 0.35 * k.raise + tip.z * 1.8)).mul(math.Quat.from_rotation_z(-0.22 - tip.x * 1.8)), at)
 }
 /// The keeper's body, made from the recipe.
 fn person() -> cast.Cast fails { cast.Bad } {
@@ -130,16 +164,27 @@ const HEEL: math.Vec3 = math.Vec3 { x: 0.0, y: -0.03, z: 0.06 }
 /// Walking it takes long, calm steps, and short ones where it climbs slowly.
 fn cloaked(go: anim.Move) -> anim.Move { anim.Move { style: anim.Style { stride: mix(0.88, 1.12, soft(1.0, 1.5, go.forward)) - 0.12 * soft(1.5, 2.4, go.forward), swing: mix(1.0, 0.5, (go.forward / 4.0).clamp(0.0, 1.0)) }, ..go } }
 
+/// Where the eyes look for the way: the path, the crest, the sea, a second or two each.
+fn Keeper.search(k: Keeper) -> math.Vec3 {
+    // Looks do not last equally long: every third step of the clock may be left out.
+    let n = (k.time / 0.75).floor().to_u32()
+    if n % 3 == 1 || (n % 3 == 2 && anim.chance(31, n) < 0.5) { n -= n % 3 }
+    let far = 4.0 + 8.0 * anim.chance(17, n)
+    let aside = (anim.chance(18, n) - 0.5) * 1.1
+    let up = if anim.chance(19, n) < 0.45 { 0.1f32 } else { 1.2 + 1.6 * anim.chance(20, n) }
+    k.walker.place().point(v3(aside * far, up, -far))
+}
 pub fn Keeper.tick(mut k: Keeper, go: anim.Move, touch: bool, land: terrain.Map) needs { std.tasks.Tasks } {
     k.actor.walker = k.walker
-    k.actor.tick(cast.Act { go: cloaked(go), look: if k.gazing > 0.2 { .Some(k.gaze) } else { .None } }, TICK) { x, z => land.surface(x, z) }
+    k.actor.tick(cast.Act { go: cloaked(go), look: .Some(if k.gazing > 0.2 { k.gaze } else { k.search() }) }, TICK) { x, z => land.surface(x, z) }
     k.walker = k.actor.walker
     let ease = 1.0 - (-TICK * 5.0).exp()
     k.raise += ((if touch { 1.0 } else { 0.0 }) - k.raise) * ease
     let run = (k.walker.go.forward / 4.0).clamp(0.0, 1.0)
     let sway = (k.walker.phase * 12.566).sin() * 0.03 * run
+    k.time += TICK
     let hold = v3(0.36, 1.24 + sway, -0.34).lerp(v3(0.20, 1.72, -0.52), k.raise)
-    grasp(mut k.actor, hold)
+    grasp(mut k.actor, k.arm.tick(k.actor, hold))
     k.cloak.tick(k.actor)
 }
 fn Cloak.tick(mut c: Cloak, who: cast.Actor) needs { std.tasks.Tasks } {
