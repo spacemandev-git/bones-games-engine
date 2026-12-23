@@ -1,0 +1,166 @@
+namespace show_ruins
+
+fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+fn clamp01(x: f32) -> f32 { std.f32.clamp(x, 0.0, 1.0) }
+fn lerp(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+fn smooth(a: f32, b: f32, x: f32) -> f32 { std.f32.smoothstep(a, b, x) }
+@overflow(wrap) fn hash(x: i32, y: i32, z: i32) -> u32 {
+    let h = (x.to_i64() * 73856093 ^ y.to_i64() * 19349663 ^ z.to_i64() * 83492791).to_u32() * 0x9E3779B1u32
+    let k = (h ^ h >> 15) * 0x85EBCA77u32
+    k ^ k >> 13
+}
+/// 0..1, the same for the same three numbers.
+fn rnd(x: i32, y: i32, z: i32) -> f32 { (hash(x, y, z) & 0xffff).to_f32() / 65535.0 }
+/// Gradient-like noise, about -1..1.
+fn noise(p: math.Vec3) -> f32 {
+    let (fx, fy, fz) = (p.x.floor(), p.y.floor(), p.z.floor())
+    let (x, y, z) = (p.x - fx, p.y - fy, p.z - fz)
+    let (i, j, k) = (fx.to_i32(), fy.to_i32(), fz.to_i32())
+    let (u, v, w) = (x * x * (3.0 - 2.0 * x), y * y * (3.0 - 2.0 * y), z * z * (3.0 - 2.0 * z))
+    let s: f32 = 0.0
+    for c in 0..8u32 {
+        let (a, b, d) = ((c & 1).to_i32(), (c >> 1 & 1).to_i32(), (c >> 2).to_i32())
+        let h = hash(i + a, j + b, k + d)
+        let (gx, gy, gz) = ((h & 255).to_f32() - 127.5, (h >> 8 & 255).to_f32() - 127.5, (h >> 16 & 255).to_f32() - 127.5)
+        let t = (if a == 1 { u } else { 1.0 - u }) * (if b == 1 { v } else { 1.0 - v }) * (if d == 1 { w } else { 1.0 - w })
+        s += t * (gx * (x - a.to_f32()) + gy * (y - b.to_f32()) + gz * (z - d.to_f32()))
+    }
+    s * 0.0125
+}
+fn fbm(p: math.Vec3, octaves: u32) -> f32 {
+    let s: f32 = 0.0
+    let a: f32 = 0.5
+    let q = p
+    for _i in 0..octaves {
+        s += noise(q) * a
+        q = v3(q.z * 2.03 + 17.1, q.x * 2.03 - 5.3, q.y * 2.03 + 9.7)
+        a *= 0.5
+    }
+    s
+}
+
+/// One point of a stone surface. The colour of a vertex holds what the surface shader needs, not a colour:
+/// how open the spot is to the sky, how much moss likes it, and the tone of its block.
+@derive(Copy) struct Pt { p: math.Vec3, open: f32 = 1.0, moss: f32 = 0.0, tone: f32 = 0.5 }
+
+fn push(mut m: geo.Mesh, q: Pt) -> u32 {
+    let i = m.vertex_count().to_u32()
+    for f in [q.p.x, q.p.y, q.p.z] { m.pos.push(f) }
+    for f in [clamp01(q.open), clamp01(q.moss), clamp01(q.tone), 1.0] { m.color.push(f) }
+    i
+}
+/// A sheet of `nu` by `nv` cells through the points of `f(u, v)`, 0..1 each. `du` x `dv` faces outwards.
+/// With `round` the last column is the first. Cells where `f` answers `None` stay open.
+fn sheet(mut m: geo.Mesh, nu: u32, nv: u32, round: bool, f: |f32, f32| -> Option<Pt> from {}) {
+    let w = if round { nu } else { nu + 1 }
+    let at: Vec<u32> = Vec.filled((w * (nv + 1)).to_u64(), 0xffffffffu32)
+    for j in 0..=nv { for i in 0..w {
+        if f(i.to_f32() / nu.to_f32(), j.to_f32() / nv.to_f32()) is .Some(q) { at[(j * w + i).to_u64()] = push(mut m, q) }
+    } }
+    for j in 0..nv { for i in 0..nu {
+        let k = if round && i + 1 == nu { 0u32 } else { i + 1 }
+        let (a, b, c, d) = (at[(j * w + i).to_u64()], at[(j * w + k).to_u64()], at[((j + 1) * w + k).to_u64()], at[((j + 1) * w + i).to_u64()])
+        if a == 0xffffffffu32 || b == 0xffffffffu32 || c == 0xffffffffu32 || d == 0xffffffffu32 { continue }
+        if (i + j) % 2 == 0 {
+            m.tri(a, b, c)
+            m.tri(a, c, d)
+        } else {
+            m.tri(a, b, d)
+            m.tri(b, c, d)
+        }
+    } }
+}
+/// A broken shell: front and back sheets on the same cells, closed along every edge where `f` stops. `f` gives both points.
+fn shell(mut m: geo.Mesh, nu: u32, nv: u32, f: |f32, f32| -> Option<(Pt, Pt)> from {}) {
+    let w = nu + 1
+    let none = 0xffffffffu32
+    let (fr, bk): (Vec<u32>, Vec<u32>) = (Vec.filled((w * (nv + 1)).to_u64(), none), Vec.filled((w * (nv + 1)).to_u64(), none))
+    for j in 0..=nv { for i in 0..w {
+        if f(i.to_f32() / nu.to_f32(), j.to_f32() / nv.to_f32()) is .Some(q) {
+            fr[(j * w + i).to_u64()] = push(mut m, q.0)
+            bk[(j * w + i).to_u64()] = push(mut m, q.1)
+        }
+    } }
+    let full: Vec<bool> = Vec.filled((nu * nv).to_u64(), false)
+    for j in 0..nv { for i in 0..nu {
+        let k = (j * w + i).to_u64()
+        full[(j * nu + i).to_u64()] = fr[k] != none && fr[k + 1] != none && fr[k + w.to_u64()] != none && fr[k + w.to_u64() + 1] != none
+    } }
+    for j in 0..nv { for i in 0..nu {
+        if !full[(j * nu + i).to_u64()] { continue }
+        let k = (j * w + i).to_u64()
+        let q = [k, k + 1, k + w.to_u64() + 1, k + w.to_u64()]
+        m.tri(fr[q[0]], fr[q[1]], fr[q[2]])
+        m.tri(fr[q[0]], fr[q[2]], fr[q[3]])
+        m.tri(bk[q[0]], bk[q[2]], bk[q[1]])
+        m.tri(bk[q[0]], bk[q[3]], bk[q[2]])
+        let near = [j > 0 && full[((j + nv - 1) % nv * nu + i).to_u64()], i + 1 < nu && full[(j * nu + (i + 1) % nu).to_u64()], j + 1 < nv && full[((j + 1) % nv * nu + i).to_u64()], i > 0 && full[(j * nu + (i + nu - 1) % nu).to_u64()]]
+        for e in 0..4u64 {
+            if near[e] { continue }
+            let (a, b) = (q[e], q[(e + 1) % 4])
+            m.tri(fr[a], bk[a], bk[b])
+            m.tri(fr[a], bk[b], fr[b])
+        }
+    } }
+}
+/// Carries a closed outline of `np` points along `n` steps. `f(t, s)` is the point at `t` along the way and `s` round the outline.
+fn tube(mut m: geo.Mesh, n: u32, np: u32, f: |f32, f32| -> Option<Pt> from {}) { sheet(mut m, np, n, true) { s, t => f(t, s) } }
+
+/// Finished stone: smooth normals, one material.
+fn stone(move m: geo.Mesh, name: str) -> geo.Mesh {
+    m.name = name.clone()
+    m.smooth_normals()
+    m
+}
+
+/// Height of a pointed arch over its springing, for a half span of 1 and a rise of 1, at `t` from the middle.
+fn pointed(t: f32) -> f32 {
+    let k: f32 = 0.55
+    let a = std.f32.min(t.abs(), 1.0) + k
+    (std.f32.max((1.0 + k) * (1.0 + k) - a * a, 0.0) / ((1.0 + k) * (1.0 + k) - k * k)).sqrt()
+}
+/// The outline of a pointed opening as a path from the left foot over the point to the right foot, `t` 0..1,
+/// with straight sides of `leg` metres below the springing: place along and up, and the way outwards.
+fn arch_path(t: f32, half: f32, rise: f32, leg: f32) -> (f32, f32, f32, f32) {
+    let arc = (half * half + rise * rise).sqrt() * 1.08
+    let all = (arc + leg) * 2.0
+    let d = t * all
+    let side: f32 = if d < all * 0.5 { -1.0 } else { 1.0 }
+    let r = if d < all * 0.5 { d } else { all - d }
+    if r < leg { return (side * half, r - leg, side, 0.0) }
+    // Even steps of angle on the circle whose centre lies past the middle.
+    let k: f32 = 0.55
+    let end = (k / (1.0 + k)).acos()
+    let a = std.f32.min((r - leg) / arc, 1.0) * end
+    let sx = rise / ((1.0 + k) * end.sin())
+    let (x, y) = (((1.0 + k) * a.cos() - k) * half, (1.0 + k) * a.sin() * sx)
+    let (nx, ny) = (a.cos() / half, a.sin() / (sx * 1.0))
+    let l = (nx * nx + ny * ny).sqrt()
+    (side * x, y, side * nx / l, ny / l)
+}
+/// How deep inside a pointed opening a point lies: over 0 inside.
+fn in_arch(s: f32, y: f32, half: f32, rise: f32, leg: f32) -> f32 {
+    if y < 0.0 { return std.f32.min(half - s.abs(), y + leg) }
+    if s.abs() >= half { return half - s.abs() }
+    (rise * pointed(s / half) - y) * 0.8
+}
+
+/// Dressed blocks in courses: how far the face stands out, how open it is, and the tone of the block.
+fn ashlar(s: f32, y: f32, long: f32, high: f32, seed: i32) -> (f32, f32, f32) {
+    let row = (y / high).floor()
+    let fy = y / high - row
+    let r = row.to_i32()
+    let shift = rnd(r, seed, 5)
+    let x = s / long + shift + 40.0
+    let col = x.floor()
+    let fx = x - col
+    let c = col.to_i32()
+    let wob = noise(v3(s * 2.3, y * 2.3, seed.to_f32() * 3.7)) * 0.012
+    let ex = std.f32.min(fx, 1.0 - fx) * long
+    let ey = std.f32.min(fy, 1.0 - fy) * high
+    let e = std.f32.min(ex, ey) + wob
+    let chip = std.f32.max(noise(v3(s * 5.0 + 9.0, y * 5.0, seed.to_f32())) - 0.28, 0.0) * smooth(0.09, 0.0, e) * 0.09
+    let joint = 1.0 - smooth(0.004, 0.03, e)
+    let out = (rnd(c, r, seed) - 0.5) * 0.022 - joint * 0.026 - chip + fbm(v3(s * 3.1, y * 3.1, 4.0 + seed.to_f32()), 3) * 0.018
+    (out, 1.0 - joint * 0.55 - chip * 3.0, 0.25 + 0.5 * rnd(c, r, seed + 7) + 0.15 * noise(v3(s, y, 8.0)))
+}
