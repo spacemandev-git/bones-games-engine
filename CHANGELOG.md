@@ -171,6 +171,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `tools/bones playtest` looks for one goal by random moves for a minute at most, and says when a slow start of the game makes the test long.
 
 ### Fixed
+- `ui`: a line no longer ends behind a slash or a minus that begins a word, such as `/mute` or `-5`.
+- `start_world`: what two say who stand close no longer covers each other.
 - `start_world`: Enter opens the field for talking again after the first line. It closed at once until an arrow key was pressed, so most visitors could say one thing only.
 - `start_world` played alone stopped with an integer overflow at its first feast, when the company began to wave.
 - `kit`: `Level.reset` puts people and doors back too, so a new round goes like the first.
