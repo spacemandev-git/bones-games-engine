@@ -1,0 +1,69 @@
+namespace vehicle
+
+/// Tyre marks as decals, in place of `Marks` and `MarksView`: they are lit, shadowed and wetted with the ground, show the tread, and need no
+/// pass of their own. Each is up to a picture long and grows under the wheel.
+///
+///     let tread = vehicle.Tread.new(mut frame.decals, baker.decal(mut frame, track, 512), 1000, 4)     // library/decals/tyre_track.mat
+///     for k in 0..4u32 { tread.add(mut frame.decals, k, car.wheels[k.to_u64()], 0.2, body, car.desc.surfaces) }       // every tick
+pub struct Tread {
+    ring: u32
+    ink: gfx.Decal
+    /// Scrub speed in m/s where marks start on hard ground.
+    pub from: f32 = 1.2
+    /// Seconds a mark stays, 0 for as long as the ring has room.
+    pub life: f32 = 0.0
+    trail: Vec<Rut> = []
+}
+/// A mark that still grows: where it began, and its decal.
+@derive(Copy) struct Rut { on: bool = false, start: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, way: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, dark: f32 = 0.0, loose: bool = false, id: u32 = NO_MARK }
+const NO_MARK: u32 = 0xffffffff
+
+/// `room` marks of about a metre are kept, the oldest fade; `wheels` is the number of tyres of all vehicles that leave some.
+pub fn Tread.new(mut d: gfx.Decals, ink: gfx.Decal, room: u32, wheels: u32) -> Tread { Tread { ring: d.ring(room), ink, trail: Vec.filled(wheels.to_u64(), Rut {}) } }
+/// The mark of one tyre, once per tick. `slot` numbers the tyre, below `wheels`; `width` in metres.
+pub fn Tread.add(mut t: Tread, mut d: gfx.Decals, slot: u32, w: Wheel, width: f32, b: Body, surfaces: [Surface]) {
+    let k = slot.to_u64()
+    if k >= t.trail.len() { return }
+    let (dark, loose) = left_by(w, t.from, surfaces)
+    if dark <= 0.02 {
+        t.trail[k].on = false
+        return
+    }
+    let r = t.trail[k]
+    let step = w.contact.sub(r.start)
+    let far = step.length()
+    let long = t.ink.size.y
+    if !r.on || far > long * 3.0 || r.loose != loose {
+        t.trail[k] = Rut { on: true, start: w.contact, dark, loose }
+        return
+    }
+    if far < 0.12 { return }
+    let way = step.scale(1.0 / far)
+    // A mark is straight and equally dark; a bend or a harder skid begins the next where this one ends.
+    let next = far > long || (r.id != NO_MARK && far > 0.3 && (way.dot(r.way) < 0.9985 || (dark - r.dark).abs() > 0.18))
+    let y = w.normal
+    let top = if y.y.abs() < 0.9 { math.Vec3.Y } else { math.Vec3.NEG_Z }
+    let up = top.sub(y.scale(top.dot(y))).normalize_or_zero()
+    let back = way.neg()
+    // The picture begins where the mark does and overlaps the one before by a finger.
+    let turn = -(back.dot(up.cross(y))).atan2(back.dot(up))
+    let shown = far + 0.02
+    let tone: f32 = if loose { 0.8 } else { 0.35 }
+    let mark = gfx.Decal { at: r.start.add(w.contact).scale(0.5), facing: y, turn, size: math.Vec2 { x: width, y: shown }, part: std.f32.min(shown / long, 1.0), deep: 0.15, strength: r.dark, tint: t.ink.tint.scale(tone), relief: if loose { 1.4 } else { 0.2 }, life: t.life, ..t.ink }
+    if r.id == NO_MARK { t.trail[k].id = d.mark(t.ring, mark) } else { d.set(r.id, mark) }
+    if t.trail[k].way.length_sq() < 0.5 || far < 0.3 { t.trail[k].way = way }
+    if next { t.trail[k] = Rut { on: true, start: w.contact, dark, loose } }
+}
+
+test "a skid grows, bends into the next mark and ends" {
+    let d = gfx.Decals {}
+    let t = Tread.new(mut d, gfx.Decal { size: math.Vec2 { x: 0.24, y: 0.96 } }, 100, 1)
+    let g = surfaces()
+    for i in 0..9u32 { t.add(mut d, 0, Wheel { load: 3000.0, scrub: 6.0, ground: geo.ASPHALT, contact: v3(0.0, 0.0, -(i.to_f32()) * 0.1) }, 0.2, Body {}, g) }
+    assert d.len() == 1
+    for i in 9..30u32 { t.add(mut d, 0, Wheel { load: 3000.0, scrub: 6.0, ground: geo.ASPHALT, contact: v3(0.0, 0.0, -(i.to_f32()) * 0.1) }, 0.2, Body {}, g) }
+    assert d.len() == 3
+    // A rolling tyre leaves nothing on a road.
+    for i in 30..60u32 { t.add(mut d, 0, Wheel { load: 3000.0, ground: geo.ASPHALT, contact: v3(0.0, 0.0, -(i.to_f32()) * 0.1) }, 0.2, Body {}, g) }
+    assert d.len() == 3
+}

@@ -8,12 +8,12 @@ const SAME = { scene: 'scenes', level: 'scenes', model: 'models', mesh: 'models'
 export function topics() {
   const out = {}; for (const part of readFileSync(join(ROOT, 'docs/GUIDES.md'), 'utf8').split(/^## /m).slice(1)) { const [head, second, third, ...rest] = part.split('\n'); out[head.trim()] = { packages: second.replace('packages: ', '').split(', '), about: third.replace('about: ', ''), text: rest.join('\n').trim() } } return out
 }
-const readme = p => { const f = join(ROOT, 'engine', p, 'README.md'); return existsSync(f) ? readFileSync(f, 'utf8').trim() : '' }
+const readme = p => { const f = ['engine', 'organs'].map(d => join(ROOT, d, p, 'README.md')).find(existsSync); return f ? readFileSync(f, 'utf8').trim() : '' }
 export const guide = {
   about: 'How to make things, offline: a topic gives its loop of commands and the README of the package behind it. Without a topic: the list. Package names work too.',
   args: { topic: { type: 'string', pos: 0, about: 'such as scenes, models, effects, sounds, films, playing, speed, or a package' }, short: { type: 'boolean', about: 'only the loop, without the README' } },
   run: (ctx, a) => {
-    const all = topics(), names = packages().filter(p => p.startsWith('engine/')).map(p => p.slice(7)); if (!a.topic) return { text: 'topics\n' + Object.entries(all).map(([k, t]) => `  ${k}: ${t.about}`).join('\n') + '\npackages\n' + names.map(n => `  ${n}: ${summary('engine/' + n).slice(0, 110)}`).join('\n') }
+    const all = topics(), names = packages().filter(p => /^(engine|organs)\//.test(p)).map(p => p.replace(/^\w+\//, '')); if (!a.topic) return { text: 'topics\n' + Object.entries(all).map(([k, t]) => `  ${k}: ${t.about}`).join('\n') + '\npackages\n' + names.map(n => `  ${n}: ${summary('engine/' + n).slice(0, 110)}`).join('\n') }
     const q = a.topic.trim().toLowerCase(), key = all[q] ? q : SAME[q], t = all[key]
     if (t) return { text: [`${key}\n${t.text}`, ...(a.short ? [] : t.packages.map(readme))].filter(Boolean).join('\n\n') }
     if (names.includes(q) && readme(q)) return { text: readme(q) }

@@ -1,6 +1,6 @@
 # The trailer
 
-Two minutes and fourteen seconds, 3840x2160, 30 frames a second. Every picture is a frame of a game or demo in `games/`, every sound comes from `engine/mixer`. `KIND=4k tools/trailer.sh` films, scores and cuts it from source, on a machine with a 24 GB GPU; without `KIND` it makes 1920x1080.
+Two minutes and fourteen seconds, 30 frames a second. Every picture is a frame of a game or demo in `games/`, every sound comes from `engine/mixer`. `tools/trailer.sh` films, scores and cuts it from source.
 
 ## Treatment
 
@@ -17,8 +17,8 @@ Two minutes and fourteen seconds, 3840x2160, 30 frames a second. Every picture i
 ## Rules
 
 - 100 beats a minute: a beat is 18 frames, a bar 72. Every cut is on a beat; acts start on bars. `games/trailer/cut.txt` is the list, `games/trailer/shots` holds a file for each picture.
-- A shot is filmed at a fixed step, eight pictures (in 4K sixteen) averaged into each frame. Nothing depends on the clock. `games/film/film.blood` does this for any demo, `tools/film.sh NAME` runs it, `tools/film-web.mjs` does the same in a browser.
-- For 4K the camera is calm, the shutter short (0.3 of a frame), and every picture is judged at full size.
+- A shot is filmed at a fixed step, many pictures averaged into each frame. Nothing depends on the clock. `games/film/film.blood` does this for any demo, `tools/film.sh NAME` runs it, `tools/film-web.mjs` does the same in a browser.
+- The camera is calm, the shutter short (0.3 of a frame), and every picture is judged at full size.
 - Neighbouring shots differ in scale, and keep the direction of motion or answer it.
 - Words are few and true. No claim that a package README does not make.
 

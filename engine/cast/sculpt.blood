@@ -3,7 +3,11 @@ namespace cast
 
 pub fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y, z } }
 fn grey(x: f32) -> math.Vec3 { math.Vec3.splat(x) }
-@inline fn bell(x: f32, s: f32) -> f32 { (-(x * x) / (s * s)).exp() }
+/// A soft hill: 1 at 0, a third at `s`, and 0 from four times that on.
+@inline fn bell(x: f32, s: f32) -> f32 {
+    let q = x * x / (s * s)
+    if q > 16.0 { 0.0 } else { (-q).exp() }
+}
 /// Moves rows of a grid towards both ends, where the hems are.
 @inline fn ends(v: f32) -> f32 { v - 0.125 * (v * 6.2831853).sin() }
 /// A pleat seen from the side: 1 on its round top, 0 in the sharp valley. One pleat per unit of `x`.
@@ -36,8 +40,9 @@ pub fn Bones.one(j: u32) -> Bones { Bones { j: [j, 0, 0, 0] } }
 pub fn Bones.two(a: u32, b: u32, k: f32) -> Bones { Bones { j: [a, b, 0, 0], w: [1.0 - k, k, 0.0, 0.0] } }
 /// `b` mixed into `a`, keeping the four largest shares.
 pub fn Bones.mix(a: Bones, b: Bones, k: f32) -> Bones {
-    if k <= 0.0 { return a }
-    if k >= 1.0 { return b }
+    // Less than a thousandth moves nothing one could see.
+    if k <= 0.001 { return a }
+    if k >= 0.999 { return b }
     let j: [u32; 8] = [0; 8]
     let w: [f32; 8] = [0.0; 8]
     let n: u64 = 0
@@ -66,8 +71,9 @@ pub fn Bones.mix(a: Bones, b: Bones, k: f32) -> Bones {
     for i in 0..4u64 { r.w[i] = r.w[i] / sum }
     r
 }
-/// One point of a surface: place, colour, joints. `hid`: what is worn over it covers it in every pose; faces between such points are not drawn.
-@derive(Copy) pub struct Pt { pub p: math.Vec3, pub c: math.Vec3, pub b: Bones, pub hid: bool = false }
+/// One point of a surface: place, colour, joints. `a` is the alpha of the colour, which skin uses for stubble and freckles. `hid`: what is
+/// worn over it covers it in every pose; faces between such points are not drawn.
+@derive(Copy) pub struct Pt { pub p: math.Vec3, pub c: math.Vec3, pub b: Bones, pub hid: bool = false, pub a: f32 = 1.0, pub shine: f32 = 0.35, pub clear: f32 = 1.0 }
 
 // Materials.
 pub const SKIN: u32 = 0
@@ -82,13 +88,17 @@ pub const GLOW: u32 = 7
 pub const HORN: u32 = 8
 /// Three more things that shine in colours of their own.
 pub const GLOWS: [u32; 4] = [7, 9, 10, 11]
-/// Hair of the head: flat strands cut out of a picture, see `hair.blood`.
-pub const STRANDS: u32 = 12
-pub const MATERIALS: u64 = 13
+/// The skin of a head and eyeballs: `Pt.shine` and `Pt.clear` take the place of texture coordinates, see `geo.Material.skin`.
+pub const FACE: u32 = 12
+/// Wet noses, visors.
+pub const GLOSS: u32 = 13
+/// Hair of the head: flat strands cut out of a picture, see `hair.blood`. Last, for who has none does without its material.
+pub const STRANDS: u32 = 14
+pub const MATERIALS: u64 = 15
 /// Metres covered by one repeat of each material's texture.
-const TILE: [f32; 13] = [0.035, 0.080, 0.075, 0.085, 0.12, 0.030, 1.0, 1.0, 0.1, 1.0, 1.0, 1.0, 1.0]
+const TILE: [f32; 15] = [0.035, 0.080, 0.075, 0.085, 0.12, 0.030, 1.0, 1.0, 0.1, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
 /// How much edges lighten and hollows darken, for each material: use shows on edges.
-const WORN: [(f32, f32); 13] = [(0.0, 0.35), (0.25, 0.6), (0.25, 0.65), (0.9, 0.7), (0.8, 0.75), (0.35, 0.8), (0.0, 0.0), (0.0, 0.0), (0.6, 0.7), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0)]
+const WORN: [(f32, f32); 15] = [(0.0, 0.35), (0.25, 0.6), (0.25, 0.65), (0.9, 0.7), (0.8, 0.75), (0.35, 0.8), (0.0, 0.0), (0.0, 0.0), (0.6, 0.7), (0.0, 0.0), (0.0, 0.0), (0.0, 0.0), (0.0, 0.25), (0.0, 0.0), (0.0, 0.0)]
 
 /// A range of triangles that forms one closed surface. `line` is its place in `Cast.parts`. The last `hid` corners are never seen: they are
 /// there with `Options.whole` only, and without them the surface has holes where other clothes cover it.
@@ -132,8 +142,8 @@ fn Sculpt.count(s: Sculpt, n: u32, least: u32) -> u32 { std.num.max((n.to_f32() 
 fn Sculpt.keep(s: Sculpt, n: u32, least: u32) -> u32 { std.num.max(n, (least.to_f32() / s.fine).ceil().to_u32()) }
 fn Sculpt.vertex(mut s: Sculpt, mat: u32, q: Pt, u: f32, v: f32) -> u32 {
     let g = mat.to_u64()
-    let i = s.meshes[g].add(q.p, math.Vec3.Y, u, v)
-    for f in [q.c.x, q.c.y, q.c.z, 1.0] { s.meshes[g].color.push(f) }
+    let i = if mat == FACE || mat == EYE { s.meshes[g].add(q.p, math.Vec3.Y, q.shine, q.clear) } else { s.meshes[g].add(q.p, math.Vec3.Y, u, v) }
+    for f in [q.c.x, q.c.y, q.c.z, q.a] { s.meshes[g].color.push(f) }
     for k in 0..4u64 {
         s.meshes[g].joints.push(q.b.j[k])
         s.meshes[g].weights.push(q.b.w[k])
@@ -478,7 +488,8 @@ pub fn Sculpt.finish(move s: Sculpt, scale: f32) -> Vec<geo.Mesh> {
         for t in 0..m.triangle_count() {
             let (i, j, k) = (m.idx[t * 3].to_u64(), m.idx[t * 3 + 1].to_u64(), m.idx[t * 3 + 2].to_u64())
             let (a, b, c) = (m.at(i), m.at(j), m.at(k))
-            let f = b.sub(a).cross(c.sub(a))
+            // Threads and lids have triangles too small to square twice.
+            let f = b.sub(a).cross(c.sub(a)).scale(1.0e6)
             for v in [i, j, k] {
                 let q = same[v].to_u64()
                 sum[q] = sum[q].add(f)

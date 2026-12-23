@@ -24,19 +24,20 @@ export function start(session, game, o) {
   const id = `${game}-${randomBytes(3).toString('hex')}`, dir = mkdtempSync(join(tmpdir(), 'bones-')), token = randomBytes(24).toString('hex'), sock = join(dir, 's'), log = session.path('logs', id + '.log'), save = session.path('save', id, 'x').slice(0, -2)
   mkdirSync(save, { recursive: true }); const assets = join(ROOT, 'games', game, 'assets')
   const set = { ...o.env, ...(o.size ? { BONES_SIZE: o.size } : {}), ...(o.headless !== false ? { BONES_HEADLESS: '1' } : {}), ...(o.paused ? { BONES_PAUSED: '1' } : {}), ...(o.lazy ? { BONES_LAZY: '1' } : {}), ...(o.blind ? { BONES_DRAW: '0' } : {}), ...(o.frames ? { BONES_FRAMES: String(o.frames) } : {}) }
-  const env = { ...process.env }; for (const k of Object.keys(env)) if (k.startsWith('BONES_')) delete env[k]
+  const env = { ...process.env }; for (const k of Object.keys(env)) if (/^(BONES|REALM)_/.test(k)) delete env[k]
   Object.assign(env, { BONES_LINK: sock, BONES_LINK_TOKEN: token })
-  let cmd = o.exe, args = []
+  let cmd = o.exe, args = o.args ?? []
   if (o.web) { cmd = process.execPath; args = [join(ROOT, 'tools/agent/web-host.mjs')]; env.BONES_WEB = JSON.stringify({ dir: o.web, set: { ...set, ...(hasAgent(game) ? { BONES_LINK: '1', BONES_LINK_IDLE: '0' } : {}) }, size: o.size || '1280x720', script: o.script }) }
   else { Object.assign(env, set, { BONES_SAVE: save, BONES_LINK_IDLE: String(o.idle ?? 900) }); if (existsSync(assets)) env.BONES_ASSETS = assets; if (o.script) env.BONES_SCRIPT = o.script; if (o.shot) env.BONES_SHOT = o.shot }
   const fd = openSync(log, 'w', 0o600), p = spawn(cmd, args, { cwd: ROOT, env, stdio: ['ignore', fd, fd], detached: true }); closeSync(fd)
-  const r = { id, game, pid: p.pid, sock, token, log, dir, save, web: !!o.web, window: o.headless === false && !o.web, linked: !!o.web || hasAgent(game), started: Date.now(), env: o.env || {} }
+  const r = { id, game, pid: p.pid, sock, token, log, dir, save, web: !!o.web, window: o.headless === false && !o.web, part: o.part, linked: !o.part && (!!o.web || hasAgent(game)), started: Date.now(), env: o.env || {} }
   const state = { r, code: undefined, sig: null, exited: null }; mine.add(r)
   state.exited = new Promise(ok => { p.on('error', e => { state.code = 127; state.sig = e.message; ok(state) }); p.on('exit', (code, sig) => { state.code = code; state.sig = sig; ok(state) }) })
   return state
 }
-/// Native games turn SIGTERM into a quit event they may never read, so they are killed; the web host closes its browser first.
-export function discard(r) { mine.delete(r); killGroup(r.pid, r.web ? 'SIGTERM' : 'SIGKILL'); rmSync(r.dir, { recursive: true, force: true }); rmSync(r.save, { recursive: true, force: true }) }
+/// Native games turn SIGTERM into a quit event they may never read, so they are killed; the web host closes its browser first,
+/// and the server of a world saves it.
+export function discard(r) { mine.delete(r); killGroup(r.pid, r.web || r.part ? 'SIGTERM' : 'SIGKILL'); rmSync(r.dir, { recursive: true, force: true }); rmSync(r.save, { recursive: true, force: true }) }
 /// Removes the logs of finished one-off runs.
 export const forget = r => { discard(r); rmSync(r.log, { force: true }) }
 
@@ -48,8 +49,10 @@ export const Runs = {
     const d = join(s.dir, 'run'); if (!existsSync(d)) return []
     return readdirSync(d).filter(f => f.endsWith('.json')).flatMap(f => { try { const r = JSON.parse(readFileSync(join(d, f), 'utf8')); if (alive(r.pid) && (!r.born || born(r.pid) === r.born)) return [r]; rmSync(r.dir, { recursive: true, force: true }); rmSync(join(d, f), { force: true }) } catch {} return [] }).sort((a, b) => a.started - b.started)
   },
+  /// The servers or crowds of a shared world, see world.mjs.
+  parts(s, g, part) { return this.list(s).filter(r => r.game === g && r.part === part) },
   /// The live run a command means: by game or id; the only one when nothing is named.
-  find(s, name) { const all = this.list(s), hit = name ? all.filter(r => r.id === name || r.game === name) : all; return hit.at(-1) },
+  find(s, name) { const all = this.list(s).filter(r => !r.part), hit = name ? all.filter(r => r.id === name || r.game === name) : all; return hit.at(-1) },
   need(s, name) { const r = this.find(s, name); if (!r) throw new Refusal(`${name || 'no game'} is ${name ? 'not ' : ''}running in session "${s.name}"`, `start it with: bones run ${name || 'GAME'}`); return r },
   stop(s, r) { discard(r); rmSync(this.file(s, r.id), { force: true }) }
 }
