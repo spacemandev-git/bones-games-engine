@@ -52,6 +52,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - For films: movement between ticks (`Batch.between`, `Drape.between`, `Vfx.look_back`), sharper shadow maps (`set_shadow_size`, `set_lamp_size`), pictures drawn up to twice as large (`Post.scale`), and `Stage.steady`, which keeps the quality.
 - `stage`: `exposure`, `shadows` and your own `lights`.
 - Films of a running game with real motion blur, camera keys and colour: `games/film` for any demo, `tools/film.sh` to run it, and [the trailer](docs/trailer.md) as an example.
+- `tools/bones playtest` tells what it is doing without a terminal too, and what it has found when it is interrupted.
 
 ### Changed
 - `net` speaks protocol 2: old and new games cannot play together, and an old relay does not fit. Build the relay again, put it up, and give all players the new game.
@@ -66,6 +67,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Model recipes: a `loft` with a negative size, or with an empty section in the middle, is refused; it used to give a wrong shape. For a line of points use `pipe`.
 - Five Beacons: the mountains behind the coast have gullies, ledges and scree, where one smooth orange wall stood.
 - Five Beacons: the five dots that count the beacons can be seen, and the touch hint fits on a phone.
+- `tools/bones playtest` no longer fails a game for slow frames while other programs use the GPU, or for one lone slow frame while the machine is overloaded: it notes them. On Linux with an NVIDIA card it can now tell, and so can `profile`.
+- `tools/bones playtest` looks for one goal by random moves for a minute at most, and says when a slow start of the game makes the test long.
 
 ### Fixed
 - `anim`: held feet roll over heel and ball instead of sliding (5 mm a step, was 56), feet no longer jump between walk and run, paws no longer drag in fast gaits, and distant people in crowds move evenly.
