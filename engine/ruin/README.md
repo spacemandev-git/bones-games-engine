@@ -1,0 +1,64 @@
+# ruin – buildings and things that break, bear their weight and come down
+
+A structure is pieces and bonds. Whole, it is a few fixed bodies of your `phys.World` and costs nothing. A hit, a blast or anything
+heavy that runs into it breaks bonds; the weight above looks for another way to the ground; what bears too much creaks, cracks and
+gives way; what hangs on to nothing falls in one part until it strikes something. Same bits on any number of threads, native and in a browser.
+
+```blood
+let ruins = ruin.Ruins.new(mut world, ruin.Options {})             // budgets: live 260, frozen 500, slots 48; rest .Freeze .Fade .Keep
+let plan = ruin.build(ruin.COTTAGE)?                               // or your text; also WALL BRIDGE TOWER HALL. Bad has the line and what to write
+let id = ruins.add(mut world, plan, pos, rot)?
+let house = batch.add(plan.model([]))                              // or batch.add_mapped(plan.model(tiles), maps), a material for each look
+
+ruins.hit(mut world, at, dir, 60000.0)                             // joules: hammer 500, bullet 3000, cannonball 100000
+ruins.blast(mut world, at, 4.0, 2000000.0)                         // radius, joules
+ruins.step(mut world)                                              // instead of world.step(): bodies that collide with it break it
+for e in ruins.events { }                                          // Crack Creak Break Fall Land Dust: stuff, pos, dir, energy, volume
+for b in ruins.changed { }                                         // boxes where the way is another now, for nav
+batch.push_skinned(house, math.Mat4.IDENTITY, ruins.joints(world, id, blend))
+
+let bytes = ruins.snapshot(mut world)                              // structures and world; restore(mut world, bytes) == "" when it worked
+let news = ruins.damage(id)                                        // a few bytes for who joins late: show_damage(mut world, id, news, debris)
+ruins.mend(mut world, id, 3)                                       // puts three pieces back, from the ground up
+```
+
+## The text
+
+```
+name forge
+room brick from 0 0 to 3.8 3.2 high 2.3        wall, room, tower; stone brick concrete wood plaster frame
+door west at 1.6 wide 1.3 high 2               door and window go into the last wall, hole into the last floor
+window south at 1.9 wide 0.9 high 0.8 sill 1.1 glass
+roof wood from 0 0 to 3.8 3.2 up 2.3 high 1.3 over 0.3 along x gables brick
+column brick at 4.3 1.6 high 4.6 size 0.75     also floor, beam, stairs, spire, bridge: ruin.help()
+```
+
+`build` makes every design stand: joints that its own weight would break are made stronger, and what rests on nothing is refused.
+
+**Your own meshes**: `Plan.chunk` takes a piece, `Plan.join` a bond. The recipe [shatter](../../games/recipes/shatter.blood) feeds them
+from `cloth.fracture` in ten lines. `ruin` itself needs only `geo`, `phys` and `math`, so a server can run it: `cloth` brings the renderer.
+
+**Several structures**: `ruin.model(plans, tiles)` with `ruins.all_joints(world, blend)` draws all in one call for each material.
+
+## Measured
+
+`games/ruin_demo`: seven structures, 2,983 pieces. M4, native, release, other work on the machine; the best of three runs; whole step with `phys`.
+
+| | mean of 60 ticks | worst tick |
+|---|---|---|
+| nothing touched | 0.02 ms | 0.08 ms |
+| powder levels a cottage, 265 loose bodies | 0.16–0.66 ms | 2.2 ms |
+| a tower loses its front, 157 loose bodies | 0.40–1.33 ms | 3.6 ms |
+| four cannonballs through a timbered house | 0.27–1.27 ms | 2.7 ms |
+
+An untouched snapshot of all of it has 9.6 KB. `Options.work` bounds the search for the way of the weight.
+
+## Limits
+
+- 6,000 pieces and 48,000 bonds in a structure. Split a castle into its towers and walls; they do not carry each other.
+- Pieces do not break into smaller ones: they part, crack to the eye, or go to dust.
+- A part of more than 90 pieces falls in several. Once all `slots` fall, the next pieces fall singly.
+- Structures are fixed to the ground of the world. For what moves, take `phys` bodies.
+- Loads are weight only: no wind, and debris on a floor does not press on it, though its impact does.
+- A round wall pushed inwards locks, as it does in life. Blasts shatter what is close; blows need more.
+- `hit` and `blast` belong before `step`, in the same order on every machine.

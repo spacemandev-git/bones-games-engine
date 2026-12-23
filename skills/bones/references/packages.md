@@ -9,7 +9,7 @@ package's own `engine/NAME/README.md` has the rest, with measured costs and limi
 | --- | --- |
 | `rhi` | `Dep { name: "rhi", allow_ffi: true }` |
 | `math` | `Dep { name: "math", source: .Blood }` |
-| threaded: `phys nav anim cast model terrain vgeo par` | `Dep { name: "phys", caps: [.Scheduler] }` |
+| threaded: `phys ruin nav anim cast model terrain vgeo par` | `Dep { name: "phys", caps: [.Scheduler] }` |
 | threaded and with own GPU code: `foliage cloth logic stage` | `Dep { name: "foliage", caps: [.Scheduler], allow_ffi: true }` |
 | `net` | `Dep { name: "net", allow_ffi: true }` |
 | `realm` | as in `games/realm_demo/package.blood` for a server, `games/realm_visitor/package.blood` for a player: it needs the rights of a server on both sides |
@@ -210,6 +210,21 @@ fn drive(mut car: vehicle.Car, mut body: vehicle.Body, i: app.Input, land: geo.H
     let d = vehicle.Drive { throttle: if i.held(app.KEY_W) { 1.0 } else { 0.0 }, brake: if i.held(app.KEY_S) { 1.0 } else { 0.0 }, steer: i.axis(app.KEY_A, app.KEY_D) }
     car.step(mut body, d, vehicle.TICK) { from, dir, max => land.ray(from, dir, max) }
 }   // vehicle.Car.new(vehicle.rally_car()), car.desc.body(position, heading)
+```
+
+### ruin: buildings that break, bear their weight and come down
+```blood
+fn cottage(mut w: phys.World, mut b: gfx.Batch) -> (ruin.Ruins, u32) needs { rhi.Host } fails { ruin.Bad } {
+    let r = ruin.Ruins.new(mut w, ruin.Options {})
+    let plan = ruin.build("room stone from 0 0 to 5 4 high 2.4 thick 0.4\ndoor south at 2 wide 1 high 2")?   // or ruin.COTTAGE; ruin.help() lists the words
+    let _ = r.add(mut w, plan, math.Vec3.ZERO, math.Quat.IDENTITY)?
+    (r, b.add(plan.model([])))
+}
+fn cottage_tick(mut r: ruin.Ruins, mut w: phys.World, mut b: gfx.Batch, model: u32, shot: math.Vec3, dir: math.Vec3) needs { std.tasks.Tasks } {
+    let _ = r.hit(mut w, shot, dir, 60000.0)                           // joules; heavy bodies break it by themselves
+    r.step(mut w)                                                      // instead of w.step(); then r.events for dust and sound, r.changed for nav
+    b.push_skinned(model, math.Mat4.IDENTITY, r.joints(w, 0, 1.0))
+}
 ```
 
 ### cloth: flags, ropes, soft bodies, things that shatter
