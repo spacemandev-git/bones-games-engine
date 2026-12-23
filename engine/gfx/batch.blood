@@ -29,9 +29,11 @@ fn bent(t: BonesItem, i: u32, p: vec3f, n: vec3f) -> Bent {
 fn tint_of(t: BonesItem) -> vec4f { return vec4f(unpack2x16float(t.k.z), unpack2x16float(t.k.w)); }
 """
 const BATCH_DRAW: str = """
-struct O { @invariant @builtin(position) p: vec4f, @location(0) @interpolate(perspective, centroid) w: vec3f, @location(1) @interpolate(perspective, centroid) n: vec3f, @location(2) @interpolate(perspective, centroid) c: vec4f, @location(3) @interpolate(perspective, centroid) uv: vec2f, @location(4) @interpolate(perspective, centroid) local: vec3f, @location(5) @interpolate(flat) k: vec2u };
+// `mid` and `lay` hold place, normal and uv once more, in the middle of the pixel. Derivatives come from these alone: beside an edge
+// they look at pixels that the triangle does not cover, where a centroid is undefined and another one in every run.
+struct O { @invariant @builtin(position) p: vec4f, @location(0) @interpolate(perspective, centroid) w: vec3f, @location(1) @interpolate(perspective, centroid) n: vec3f, @location(2) @interpolate(perspective, centroid) c: vec4f, @location(3) @interpolate(perspective, centroid) uv: vec2f, @location(4) @interpolate(perspective, centroid) local: vec3f, @location(5) @interpolate(flat) k: vec2u, @location(6) mid: vec4f, @location(7) lay: vec4f };
 fn unfold(e: vec2f) -> vec3f { var n = vec3f(e, 1.0 - abs(e.x) - abs(e.y)); let t = max(-n.z, 0.0); n.x += select(t, -t, n.x >= 0.0); n.y += select(t, -t, n.y >= 0.0); return normalize(n); }
-fn out_of(v: V, p: vec3f, n: vec3f) -> O { let t = items[v.i]; let w = place(t, p); let m = vec3f(dot(cross(t.y.xyz, t.z.xyz), n), dot(cross(t.z.xyz, t.x.xyz), n), dot(cross(t.x.xyz, t.y.xyz), n)); return O(bones.vp * vec4f(w, 1), w, normalize(m), v.c * tint_of(t), v.uv, v.p, vec2u(t.k.y & 0xffffu, t.k.y >> 16u)); }
+fn out_of(v: V, p: vec3f, n: vec3f) -> O { let t = items[v.i]; let w = place(t, p); let m = vec3f(dot(cross(t.y.xyz, t.z.xyz), n), dot(cross(t.z.xyz, t.x.xyz), n), dot(cross(t.x.xyz, t.y.xyz), n)); let up = normalize(m); return O(bones.vp * vec4f(w, 1), w, up, v.c * tint_of(t), v.uv, v.p, vec2u(t.k.y & 0xffffu, t.k.y >> 16u), vec4f(w, v.uv.x), vec4f(up, v.uv.y)); }
 @vertex fn vs(v: V) -> O { return out_of(v, v.p, unfold(v.n)); }
 @vertex fn vs_skin(v: V, s: Skin) -> O { let m = skin_of(items[v.i], s); return out_of(v, vec4f(v.p, 1) * m, vec4f(unfold(v.n), 0) * m); }
 @vertex fn vs_bent(v: V, s: Skin, @builtin(vertex_index) i: u32) -> O { let q = bent(items[v.i], i, v.p, unfold(v.n)); let m = skin_at(q.joints, s); return out_of(v, vec4f(q.p, 1) * m, vec4f(q.n, 0) * m); }
@@ -45,17 +47,17 @@ fn flakes(n: vec3f, p: vec3f, foot: f32, amount: f32) -> vec3f {
 }
 struct Shade { s: BonesSurface, alpha: f32 };
 fn shade(i: O, front: bool) -> Shade {
-  let m = materials[i.k.x]; let base = normalize(select(-i.n, i.n, front)); let dx = dpdx(i.uv); let dy = dpdy(i.uv); let px = dpdx(i.w); let py = dpdy(i.w);
-  var c = vec4f(m.a.rgb, 1.0) * i.c; var n = base; var orm = vec3f(1, m.b.x, m.b.y); var glow = m.e.rgb; var spread = 0.0;
+  let m = materials[i.k.x]; let base = normalize(select(-i.n, i.n, front)); let uv = vec2f(i.mid.w, i.lay.w); let dx = dpdx(uv); let dy = dpdy(uv); let px = dpdx(i.mid.xyz); let py = dpdy(i.mid.xyz);
+  var c = vec4f(m.a.rgb, 1.0) * i.c; var n = base; var turn = normalize(select(-i.lay.xyz, i.lay.xyz, front)); var orm = vec3f(1, m.b.x, m.b.y); var glow = m.e.rgb; var spread = 0.0;
   if (m.t.x >= 0.0) { c *= textureSampleGrad(colours, wrap, i.uv, i32(m.t.x), dx, dy); }
   if (m.t.z >= 0.0) { let o = textureSampleGrad(data, wrap, i.uv, i32(m.t.z), dx, dy).rgb; orm = vec3f(o.r, o.g * m.b.x, o.b * m.b.y); }
   if (m.t.w >= 0.0) { glow *= textureSampleGrad(colours, wrap, i.uv, i32(m.t.w), dx, dy).rgb; }
   if (m.t.y >= 0.0) {
-    let q = textureSampleGrad(data, wrap, i.uv, i32(m.t.y), dx, dy).xyz * 2.0 - 1.0; let len = clamp(length(q), 0.3, 1.0); spread = (1.0 - len) / len;
-    let det = dx.x * dy.y - dy.x * dx.y; let g = select(-1.0, 1.0, det >= 0.0); let t = (px * dy.y - py * dx.y) * g; let b = (py * dx.x - px * dy.x) * g; let k = max(dot(t, t), dot(b, b)); if (k > 0.0) { n = normalize((t * q.x - b * q.y) * inverseSqrt(k) + base * q.z); }
+    let q = textureSampleGrad(data, wrap, uv, i32(m.t.y), dx, dy).xyz * 2.0 - 1.0; let len = clamp(length(q), 0.3, 1.0); spread = (1.0 - len) / len;
+    let det = dx.x * dy.y - dy.x * dx.y; let g = select(-1.0, 1.0, det >= 0.0); let t = (px * dy.y - py * dx.y) * g; let b = (py * dx.x - px * dy.x) * g; let k = max(dot(t, t), dot(b, b)); if (k > 0.0) { let tilt = (t * q.x - b * q.y) * inverseSqrt(k); n = normalize(tilt + base * q.z); turn = normalize(tilt + turn * q.z); }
   }
   // Roughness grows where the normal turns within a pixel, which stops highlights from sparkling (Tokuyoshi and Kaplanyan 2019).
-  let nx = dpdx(n); let ny = dpdy(n); let a = orm.g * orm.g; let r = sqrt(sqrt(saturate(a * a + min(0.5 * (dot(nx, nx) + dot(ny, ny)) + spread, 0.18))));
+  let nx = dpdx(turn); let ny = dpdy(turn); let a = orm.g * orm.g; let r = sqrt(sqrt(saturate(a * a + min(0.5 * (dot(nx, nx) + dot(ny, ny)) + spread, 0.18))));
   var s = bones_surface(c.rgb, n, clamp(r, 0.03, 1.0), saturate(orm.b)); s.ao = orm.r; s.emissive = glow; s.clearcoat = m.b.z; s.sheen = m.b.w; s.translucency = m.e.w; s.ior = m.f.x;
   bones_flat_normal = base; if (m.b.z > 0.0) { bones_coat_normal = base; if (s.metal > 0.05) { s.normal = flakes(n, i.local, max(length(px), length(py)), s.metal); } }
   return Shade(s, c.a * m.a.a);
@@ -63,8 +65,8 @@ fn shade(i: O, front: bool) -> Shade {
 @fragment fn fs(i: O, @builtin(front_facing) front: bool) -> @location(0) vec4f { let q = shade(i, front); return vec4f(bones_fog(bones_light(q.s, i.w, i.p.xy), i.w), 1); }
 /// Cut-outs come twice: first only their shape, as depth and coverage; then `fs` lights what is still in front, once a pixel.
 @fragment fn fs_shape(i: O) -> @location(0) vec4f {
-  let m = materials[i.k.x]; let dx = dpdx(i.uv); let dy = dpdy(i.uv); var a = i.c.a * m.a.a; if (m.t.x >= 0.0) { a *= textureSampleGrad(colours, wrap, i.uv, i32(m.t.x), dx, dy).a; }
-  let edge = (a - m.f.y) / max(fwidth(a), 1e-3) + 0.5; if (edge <= 0.0) { discard; } return vec4f(0, 0, 0, saturate(edge));
+  let m = materials[i.k.x]; let uv = vec2f(i.mid.w, i.lay.w); let dx = dpdx(uv); let dy = dpdy(uv); var cut = 1.0; if (m.t.x >= 0.0) { cut = textureSampleGrad(colours, wrap, uv, i32(m.t.x), dx, dy).a; }
+  let all = i.c.a * m.a.a; let edge = (all * cut - m.f.y) / max(all * fwidth(cut), 1e-3) + 0.5; if (edge <= 0.0) { discard; } return vec4f(0, 0, 0, saturate(edge));
 }
 /// Blended over what is already there, premultiplied.
 @fragment fn fs_blend(i: O, @builtin(front_facing) front: bool) -> @location(0) vec4f {
