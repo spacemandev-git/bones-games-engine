@@ -205,6 +205,7 @@ build/model_demo guide recipes      # teaches the language
 ### Agent tools
 - **[agent](engine/agent/README.md)**: lets a running game be seen, driven and tested from outside.
 - **[hotload](engine/hotload/README.md)**: swaps the code of a running game in 0.2 to 0.4 s and keeps its state.
+- **Training data**: any game records pictures, actions, exact labels and state for models that learn worlds: [docs/WORLD_DATA.md](docs/WORLD_DATA.md).
 
 ## How agents work with it
 

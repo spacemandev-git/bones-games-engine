@@ -1,0 +1,102 @@
+# Training data out of your game
+
+Any game made with Bones can record itself as data for models that learn how a world looks and what actions do to it: pictures, the input
+that led from each to the next, exact labels, and the state behind them. Every episode can be made again from a few hundred bytes. The files
+are plain tar, PNG, NPY and JSON; nothing of ours is needed to read them.
+
+## From a game to a data set
+```
+tools/bones new sheep_run --kind third                       or a game you have
+tools/bones record sheep_run --hours 0.1 --size 256x256 --fps 20 --out data/sheep_run
+tools/bones record --check data/sheep_run                    does everything fit together?
+python3 docs/world_data.py data/sheep_run                    what is in it, read from outside
+```
+Look at the pictures before you record for days. A set in which every episode shows the same hill teaches one hill.
+
+**Give it variety.** A game that says nothing records the same world each time. One question changes that:
+```blood
+if g.agent.variant() is .Some(v) { g.build(v) }              // once, when an episode begins: make the world from this number alone
+let height = agent.between(v, "sun height", 8.0, 60.0)       // each choice has a name, so a new one does not disturb the others
+let trees = 5 + agent.choose(v, "trees", 40)
+if agent.chance(v, "rain") < 0.3 { g.rain() }
+g.agent.varied("weather", "rain")                            // written down with the episode
+g.agent.reward("coin", 1.0)                                  // what the last action earned
+g.agent.done("fell into the lake")                           // before you put the player somewhere else: an episode has no cuts
+if !g.agent.recording() { g.hud() }                          // the picture shows the world and nothing else
+```
+`BONES_VARIANT=7 tools/shot.sh sheep_run out.png` shows variant 7 without recording. Three games do all of it: `games/start_third` (a village on foot:
+other houses, hills, season, light, people), `games/rally` (a car: place on the road, weather, rivals, seat) and `games/show_neon` (a street at night in the
+rain). In `kit` games, `Level.open_with(k, "village", edits)` turns a number into edits of the scene file.
+
+While recording, nothing may move by itself in the player's name: no autopilot, no steering help, or the actions are not what moved the picture. What follows
+the clock (a camera that eases, dust) moves in the tick and not while drawing, since only some ticks are drawn.
+
+## What is in a set
+`dataset.json` says what and how: game, size, `fps`, `every` (ticks from one frame to the next; a tick is 1/60 s), layers, the names of the actions, the names
+of the classes, and for each split its shards with sizes and SHA-256. `episodes.jsonl` has one line for each episode: `id`, `split`, `shard`, `seed`,
+`variant`, `varied` in words, `player` (who acted), `frames`, `ticks`, `end`, `hash`, and how lively it is (`still`, `idle`).
+
+A shard is a tar file. An episode lies in one shard, its frames in order. Files of one frame share their name up to the first dot, as WebDataset readers expect.
+
+| File | Type and shape | What it holds |
+| --- | --- | --- |
+| `E000123.actions.npy` | float32, ticks x actions | the input of every tick: with seed and variant, the whole recipe |
+| `E000123.objects.json` | list | `id`, `name`, `class` of every object |
+| `E000123-000456.rgb.png` | 8 bits, sRGB | the picture, without interface |
+| `….depth.npy` | float16, h x w | metres **along the camera's axis**, not along the ray; `inf` where there is only sky |
+| `….ids.npy` | uint32, h x w | which object: 0 sky, 1 nobody said, 2 ground, 3 water, 4 plants, from 256 on single things |
+| `….classes.npy` | uint8, h x w | index into `classes`; 0 nothing, 1 nobody said, from 64 on a game's own |
+| `….normals.npy` | int8, h x w x 3 | direction of the surface in the world, times 127; 0 for sky |
+| `….flow.npy` | float16, h x w x 3 | `x, y`: pixels to where the same spot of the same thing was **in the frame before**, y down. `seen`: 1 when it was to be seen there, else 0 |
+| `….json` | object | `tick`, `camera`, `state`, `action`, `reward` |
+
+Arrays have their first row at the top. A label belongs to the one point in the middle of its pixel and is never a mean, while the picture has smooth edges.
+
+**Time.** Everything of frame `k` is of one tick, the picture too. `action` in frame `k` is what was done from frame `k` **to frame `k+1`**: its first effect
+is in frame `k+1`. The last frame has `null`. `action.vector` follows `actions` in `dataset.json`: a key is the share of the ticks it was held (0 to 1), a mouse
+the sum of its travel in pixels, a stick its mean. `reward` is what this action earned.
+
+**Ends.** `terminated` means that the game was over, `truncated` that only the time was up. A learner of values must not mix them.
+
+**Space.** Right-handed, metres, Y up. The camera looks along its own -Z, with X to the right and Y up. `camera` is `pos`, `rot` (a unit quaternion x, y, z, w that
+turns camera to world), `k` (fx, fy, cx, cy in pixels) and `near`. The middle of the upper left pixel is (0.5, 0.5). OpenCV's camera has Y down and Z ahead:
+negate the second and third column of the rotation matrix.
+
+**Splits** differ by seed and variant; no episode is cut in two. `shared` in `dataset.json` names what all splits have in common all the same, such as the one
+valley of `rally`: a test there asks for new drives, not for new country.
+
+## Reading it
+[world_data.py](world_data.py) is a complete reader in one file. Copy what you need; the standard library is enough, and with numpy the arrays are numpy's.
+```python
+def to_world(camera, u, v, depth):
+    """The place in the world, in metres, of what is seen at (u, v); the middle of the first pixel is (0.5, 0.5). Numbers or whole arrays."""
+    fx, fy, cx, cy = camera["k"]
+    p = turn(camera["rot"], ((u - cx) / fx * depth, (cy - v) / fy * depth, -depth))
+    return tuple(a + b for a, b in zip(camera["pos"], p))
+```
+Clips to train on, never across two episodes:
+```python
+def clips(folder, length, split="train"):
+    """What a world model trains on: `length` pictures and the `length - 1` actions between them, never across two episodes."""
+    for _, _, frames in episodes(folder, split):
+        for start in range(0, len(frames) - length + 1, length):
+            part = frames[start:start + length]
+            yield [picture(f["rgb.png"]) for f in part], [json.loads(f["json"])["action"]["vector"] for f in part[:-1]]
+```
+To try your own loader without recording anything: `tools/blood build record_check.main -o build/record_check`, then `build/record_check --sample data/sample` writes three
+episodes of a small world of boxes whose labels are exact.
+
+## What to rely on, and what not
+- **The same again.** The simulation repeats bit for bit on any machine with the same build of the game; `hash` holds its state once a second and `--again` compares. **Pictures do not**: another graphics card, driver or browser
+  rounds otherwise, so colours may differ in their last bits and an edge by a pixel. On one card with one driver we got the same bytes. The hash covers the state, never the picture.
+- **What one can see through.** Labels show the first solid surface behind it. Glass, smoke, rain, sparks and light in the air have no depth, number or flow of their own; they are in the picture only. Leaves and fences are solid where they are drawn and open in their holes.
+- **Mirrors and water** carry the depth of their surface, not of what is reflected in it. Nobody knows how water moves: its flow has `seen` 0.
+- **What nobody described** (a shader of the game's own without labels) has number and class 1, true depth, normal 0 and `seen` 0. Leave it out of a loss instead of learning it as a thing.
+- **float16.** Depth comes in steps of 1 part in 1024 to 2048: 6 cm at 100 m, 1 mm at 2 m. Slopes taken from depth far away are stairs; use the normals.
+- **Shadows and light** have no flow: a shadow that moves over the ground is a change of colour on ground that stands still.
+- **It is a game.** Physics, light and people are as simple as the game made them. A model learns those, not nature.
+- **Policies.** `player` says who acted. Random and goal-seeking players do not act like people; do not read habits out of their actions.
+
+## Whose data it is
+What you record from your own game is yours: Bones and its makers claim nothing, and nothing is sent anywhere. Models, sounds and fonts that are not your own must allow it: a licence for use in a game does not always cover data sets or training.
+Say in `dataset.json` under `license` what others may do, and list the foreign parts under `assets`; both are empty until you fill them. Recording other people's play needs their consent.
