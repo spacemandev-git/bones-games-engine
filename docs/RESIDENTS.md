@@ -71,9 +71,9 @@ If the program is late (20 s), talks nonsense, or dies, habits go on; it is star
 
 ## What a model would cost: an estimate
 
-**Reckoned from the sizes of notes, not measured with any model.** With 40 visits a day a note of the three on the hill has 960 letters on average. At about 3 letters a token that is
-320 tokens, with 500 for your own instructions 820 in and about 80 out for each thought. The 12 thoughts of a day are then 9,800 tokens in and 1,000 out for each resident; in 30 days
-**295,000 in and 29,000 out**. Multiply by the prices of whoever you ask.
+**Reckoned from the sizes of notes, not measured with any model.** With 40 visits a day a note of the three on the hill has 1,080 letters on average. At about 3 letters a token that is
+360 tokens, with 500 for your own instructions 860 in and about 80 out for each thought. The 12 thoughts of a day are then 10,300 tokens in and 1,000 out for each resident; in 30 days
+**310,000 in and 29,000 out**. Multiply by the prices of whoever you ask.
 
 `budget` is the most that is ever asked, also over a restart: a thought counts as spent, on disk, before it is asked. **A day is a day of their world**: with `--day 10` twelve thoughts are
 twelve in ten minutes, 144 times the cost above. Your program should have a limit of its own as well.

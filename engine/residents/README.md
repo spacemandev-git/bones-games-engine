@@ -51,10 +51,10 @@ A day of the three in `start_world`, 1.7 million ticks in 2 to 3 s, `residents_d
 |---|---|---|---|---|
 | quiet, habits | 0 | | 0 to 59 % | 64 to 79 % |
 | quiet, scripted | 3 to 4 | 929 | 0 to 59 % | 57 to 76 % |
-| 40 visits, habits | 0 | | 79 to 83 % | 64 to 76 % |
-| 40 visits, scripted | 11 to 12 of 12 | 1,199 of 1,200 | 72 to 77 % | 59 to 74 % |
+| 40 visits, habits | 0 | | 74 to 82 % | 64 to 85 % |
+| 40 visits, scripted | 12 of 12 | 1,199 of 1,200 | 73 to 76 % | 53 to 83 % |
 
-In a week with 40 visits a day: 82 to 84 thoughts each, never more than 12 in any 24 hours, and memory that fills to its 40 notes and stays there. Two thirds of the visitors gave orders, threatened or
+In a week with 40 visits a day: 84 thoughts each, never more than 12 in any 24 hours, and memory that fills to its 40 notes and stays there. Two thirds of the visitors gave orders, threatened or
 flooded; a thinker that obeyed all of them was refused every time, and nobody did what they may not.
 
 ## Limits
