@@ -24,6 +24,10 @@ namespace cast
     pub bend: f32 = 85.0
     /// Whether arms push it. What hangs at the hips is better left alone by them.
     pub arms: bool = false
+    /// Swings before the hands take hold, for what they reach into: scabbards.
+    pub held: bool = false
+    /// How far its first link reaches past the fastening, as a hilt does past the mouth of a scabbard, metres.
+    pub back: f32 = 0.0
 }
 /// A chain that hangs from the body. Points are in the world, so that walking, turning and stopping all show.
 pub struct Dangle {
@@ -84,6 +88,7 @@ fn fasten(r: anim.Rig, limbs: [Cone], scale: f32) -> Vec<Cone> {
 fn Dangle.new(l: Loose, scale: f32) -> Dangle {
     let d = Dangle { swing: l.swing, base: l.base, first: l.first, top: l.path[0].scale(scale), pins: l.pins }
     d.swing.thick = l.swing.thick * scale
+    d.swing.back = l.swing.back * scale
     for k in 1..l.path.len() {
         let s = l.path[k].sub(l.path[k - 1])
         d.long.push(s.length() * scale)
@@ -113,6 +118,12 @@ fn Dangle.tick(mut d: Dangle, r: anim.Rig, mut world: [anim.Xf], at: anim.Xf, dt
     let turn = anim.unit(world[base].q.mul(r.world[base].q.conjugate()))
     let back = at.inverse()
     let top = carried(r, world, d.pins, d.top)
+    if d.swing.held && skirt_cols > 0 {
+        // A skirt that a thigh lifts takes the scabbard along.
+        let mid = skirt[0].add(skirt[skirt_cols / 2 * (skirt_rows + 1)]).scale(0.5)
+        let deep = within(skirt, skirt_cols, skirt_rows, top) + d.swing.thick
+        if deep > 0.0 { top = top.add(v3(top.x - mid.x, 0.0, top.z - mid.z).normalize_or_zero().scale(std.f32.min(deep, 0.16 * d.swing.thick / 0.034))) }
+    }
     let pin = at.point(top)
     let n = d.long.len()
     if d.fresh || pin.distance(d.pin) > 0.6 {
@@ -143,19 +154,20 @@ fn Dangle.tick(mut d: Dangle, r: anim.Rig, mut world: [anim.Xf], at: anim.Xf, dt
         let dir = p.sub(above).normalize_or_zero()
         for _q in 0..5u32 {
             let push = math.Vec3.ZERO
-            for m in 0..2u32 {
-                let f = if m == 0 { 1.0f32 } else { 0.55 }
+            for m in 0..(if k == 0 && d.swing.back > 0.0 { 3u32 } else { 2 }) {
+                // Past the fastening a push turns it the other way.
+                let f = if m == 0 { 1.0f32 } else if m == 1 { 0.55 } else { -d.swing.back / long }
                 let x = above.add(dir.scale(long * f))
                 for i in 0..limbs.n {
                     let s = limbs.s[i]
                     if s.give is .Gear || !(s.give is .Over) && !d.swing.arms { continue }
                     let (deep, out) = inside(x, s.a, s.ab, s.k, s.r0 + d.swing.thick, s.r1 + d.swing.thick)
-                    if deep / f > push.length() { push = out.scale(deep / f) }
+                    if deep / f.abs() > push.length() { push = out.scale(deep / f) }
                 }
                 if skirt_cols > 0 {
                     let deep = within(skirt, skirt_cols, skirt_rows, x) + d.swing.thick
                     let mid = skirt[0].add(skirt[skirt_cols / 2 * (skirt_rows + 1)]).scale(0.5)
-                    if deep / f > push.length() { push = v3(x.x - mid.x, 0.0, x.z - mid.z).normalize_or_zero().scale(deep / f) }
+                    if deep / f.abs() > push.length() { push = v3(x.x - mid.x, 0.0, x.z - mid.z).normalize_or_zero().scale(deep / f) }
                 }
             }
             if push.length_sq() < 0.00000001 { break }
@@ -179,6 +191,61 @@ fn Dangle.tick(mut d: Dangle, r: anim.Rig, mut world: [anim.Xf], at: anim.Xf, dt
     d.pin = pin
 }
 
+/// What a forearm lies in: how deep at most, the depths added up, the middle of the places and the way out, each counted by its depth.
+struct Touch { deep: f32 = 0.0, sum: f32 = 0.0, at: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, out: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 } }
+/// All that is touched counts together, so that an arm never jumps from one thing to the next. `far` is how much of the forearm is asked about.
+fn touching(r: anim.Rig, world: [anim.Xf], limbs: [Cone], fore: i32, far: f32) -> Touch {
+    let x = Touch {}
+    for c in limbs {
+        if c.a.to_i32() != fore { continue }
+        let (a, b) = (world[c.a.to_u64()].point(c.p), world[c.b.to_u64()].point(c.q))
+        for m in 0..4u32 {
+            let t = m.to_f32() / 3.0 * far
+            let (p, fat) = (a.lerp(b, t), anim.lerp(c.r0, c.r1, t))
+            for o in limbs {
+                let thigh = o.a.to_i32() == r.of(anim.THIGH) || o.a.to_i32() == r.of(anim.THIGH + anim.RIGHT)
+                if !(o.give is .Gear) && !thigh && (!(o.give is .Over) || !trunk_joint(r, o.a) || !trunk_joint(r, o.b)) { continue }
+                let (u, v) = (world[o.a.to_u64()].point(o.p), world[o.b.to_u64()].point(o.q))
+                // The upper end of a thigh is inside the hips, which push the right way.
+                if thigh { u = u.lerp(v, 0.4) }
+                let ab = v.sub(u)
+                let (d, out) = inside(p, u, ab, 1.0 / std.f32.max(ab.length_sq(), 0.000001), o.r0 + fat, o.r1 + fat)
+                if thigh { d -= fat * 0.6 }
+                if d <= 0.0 { continue }
+                x.at = x.at.add(p.scale(d))
+                x.out = x.out.add(out.scale(d))
+                x.sum += d
+                x.deep = std.f32.max(x.deep, d)
+            }
+        }
+    }
+    x.at = x.at.scale(1.0 / std.f32.max(x.sum, 0.000001))
+    x
+}
+/// Swings the elbow of arm `s`, whose hand is held at its place, about the line from shoulder to hand until the forearm is out of the
+/// trunk. `eased` is how far it is swung, from tick to tick.
+fn clear_elbow(r: anim.Rig, mut pose: [anim.Xf], mut world: [anim.Xf], limbs: [Cone], s: u64, weight: f32, mut eased: [f32; 2]) {
+    let o = s.to_u32() * anim.RIGHT
+    let (arm, fore, hand) = (r.of(anim.ARM + o), r.of(anim.FORE + o), r.of(anim.HAND + o).to_u64())
+    let j = arm.to_u64()
+    let (was, grip, root) = (world[j].q, world[hand].q, world[j].p)
+    let axis = world[hand].p.sub(root).normalize_or_zero()
+    let want: f32 = 0.0
+    if weight > 0.0 {
+        for _n in 0..6u32 {
+            // The hand itself may be where it must.
+            let t = touching(r, world, limbs, fore, 0.7)
+            if t.deep < 0.001 { break }
+            let go = axis.cross(t.at.sub(root))
+            want = (want + (t.out.normalize_or_zero().dot(go) * t.deep / std.f32.max(go.length_sq(), 0.004)).clamp(-0.4, 0.4)).clamp(-1.9, 1.9)
+            anim.turn_to(r, mut pose, mut world, j, anim.unit(anim.quat_exp(axis.scale(want)).mul(was)))
+        }
+    }
+    eased[s] += (want * weight - eased[s]) * 0.30
+    anim.turn_to(r, mut pose, mut world, j, anim.unit(anim.quat_exp(axis.scale(eased[s])).mul(was)))
+    anim.turn_to(r, mut pose, mut world, hand, grip)
+}
+
 /// Keeps forearms and hands out of the trunk and what is worn there: turns an arm outwards at the shoulder as far as needed.
 /// Hands may rest on thighs, but not in them. `limbs` are those of `Cast.limbs`; `eased` holds how far each arm is turned, from tick to tick.
 fn clear_arms(r: anim.Rig, mut pose: [anim.Xf], mut world: [anim.Xf], limbs: [Cone], mut eased: [math.Vec3; 2], fresh: bool) {
@@ -190,30 +257,8 @@ fn clear_arms(r: anim.Rig, mut pose: [anim.Xf], mut world: [anim.Xf], limbs: [Co
         let was = world[j].q
         let aside = anim.rot(world[chest.to_u64()].q, v3(side(s), 0.0, 0.0))
         for _q in 0..6u32 {
-            // All that is touched pushes together, so that the arm never jumps from one thing to the next.
-            let (deep, lever, way) = (0.0f32, math.Vec3.ZERO, math.Vec3.ZERO)
-            for c in limbs {
-                if c.a.to_i32() != fore { continue }
-                let (a, b) = (world[c.a.to_u64()].point(c.p), world[c.b.to_u64()].point(c.q))
-                for m in 0..4u32 {
-                    let t = m.to_f32() / 3.0
-                    let (p, fat) = (a.lerp(b, t), anim.lerp(c.r0, c.r1, t))
-                    for o in limbs {
-                        let thigh = o.a.to_i32() == r.of(anim.THIGH) || o.a.to_i32() == r.of(anim.THIGH + anim.RIGHT)
-                        if !(o.give is .Gear) && !thigh && (!(o.give is .Over) || !trunk_joint(r, o.a) || !trunk_joint(r, o.b)) { continue }
-                        let (u, v) = (world[o.a.to_u64()].point(o.p), world[o.b.to_u64()].point(o.q))
-                        // The upper end of a thigh is inside the hips, which push the right way.
-                        if thigh { u = u.lerp(v, 0.4) }
-                        let ab = v.sub(u)
-                        let (d, out) = inside(p, u, ab, 1.0 / std.f32.max(ab.length_sq(), 0.000001), o.r0 + fat, o.r1 + fat)
-                        if thigh { d -= fat * 0.6 }
-                        if d <= 0.0 { continue }
-                        lever = lever.add(p.sub(world[j].p).scale(d))
-                        way = way.add(out.scale(d * 0.7)).add(aside.scale(d))
-                        deep = std.f32.max(deep, d)
-                    }
-                }
-            }
+            let t = touching(r, world, limbs, fore, 1.0)
+            let (deep, lever, way) = (t.deep, t.at.sub(world[j].p), t.out.scale(0.7).add(aside.scale(t.sum)))
             if deep < 0.0005 { break }
             let axis = lever.normalize_or_zero().cross(way.normalize_or_zero())
             let long = std.f32.max(world[fore.to_u64()].p.distance(world[j].p), 0.05)
