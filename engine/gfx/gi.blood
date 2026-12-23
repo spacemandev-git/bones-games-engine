@@ -21,31 +21,31 @@ fn bones_gi_oct(d: vec3f) -> vec2f { let p = d.xy / (abs(d.x) + abs(d.y) + abs(d
 fn bones_gi_from_oct(q: vec2f) -> vec3f { let z = 1.0 - abs(q.x) - abs(q.y); let t = max(-z, 0.0); return normalize(vec3f(q.x + select(t, -t, q.x >= 0.0), q.y + select(t, -t, q.y >= 0.0), z)); }
 fn bones_gi_tangents(n: vec3f) -> mat2x3f { let x = normalize(cross(select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(n.y) > 0.9), n)); return mat2x3f(x, cross(n, x)); }
 fn bones_gi_bright(c: vec3f) -> f32 { return dot(c, vec3f(0.3, 0.5, 0.2)); }
-struct BonesGiLight { diffuse: vec3f, inside: f32, glossy: vec4f, other: vec4f, slope: vec2f };
+struct BonesGiLight { diffuse: vec3f, inside: f32, glossy: vec4f, other: vec4f, slope: vec2f, gain: f32 };  // gain: how fast these probes are taking in new light, 0.02 when settled, 1 just after a change
 /// Probe light on a surface facing `n`; `v` points to the viewer. With bit 1 of `want` also the light in a wide lobe around
 /// `r`, with bit 2 around `d`, and the slope kept in BONES_GI_SHAPE from the probe that counts most. The a of a lobe is its share of open sky, which rgb
-/// leaves out. Bit 4 is for looks at full size: probes that count little fade out and are not read, which saves about half. A probe's tile: 8x8 diffuse (a = usable), under it 8x8 glossy, right of them 16x16 distance and its square.
+/// leaves out. Bit 4 is for looks at full size: probes that count little fade out and are not read, which saves about half. A probe's tile: 8x8 diffuse (a = usable), under it 8x8 glossy, right of them 16x16 distance, its square, gain.
 fn bones_gi_gather(n: vec3f, world: vec3f, v: vec3f, r: vec3f, d: vec3f, want: u32) -> BonesGiLight {
   let g = &bones_gi_info; let size = vec3i((*g).size.xyz); let texel = 1.0 / vec2f(textureDimensions(bones_gi)); let nuv = bones_gi_oct(n) * 3.0 + 4.0; let ruv = bones_gi_oct(r) * 3.0 + vec2f(4.0, 12.0); let duv = bones_gi_oct(d) * 3.0 + vec2f(4.0, 12.0);
-  var out = BonesGiLight(vec3f(0.0), 0.0, vec4f(0.0), vec4f(0.0), vec2f(0.0)); var left = 1.0; var outside = 1.0; var main_tile = vec2f(0.0); var main_weight = 0.0;
+  var out = BonesGiLight(vec3f(0.0), 0.0, vec4f(0.0), vec4f(0.0), vec2f(0.0), 0.0); var left = 1.0; var outside = 1.0; var main_tile = vec2f(0.0); var main_weight = 0.0;
   for (var c = 0u; c < (*g).size.w; c++) {
     let o = (*g).origin[c]; let q = world + (n * 0.25 + v * 0.15) * o.w; let p = (q - o.xyz) / o.w; let e = min(p, vec3f(size - 1) - p); let fade = saturate(min(e.x, min(e.y, e.z))); if (fade <= 0.0) { continue; }
-    let b = vec3i(floor(p)); let f = p - floor(p); var sum = 0.0; var light = vec3f(0.0); var glossy = vec4f(0.0); var other = vec4f(0.0);
+    let b = vec3i(floor(p)); let f = p - floor(p); var sum = 0.0; var gain = 0.0; var light = vec3f(0.0); var glossy = vec4f(0.0); var other = vec4f(0.0);
     for (var i = 0; i < 8; i++) {
       let h = vec3i(i & 1, (i >> 1u) & 1, i >> 2u); let tri = mix(1.0 - f, f, vec3f(h)); var w = max(tri.x * tri.y * tri.z, 0.002); if ((want & 4u) != 0u) { w -= 0.09; if (w <= 0.0) { continue; } }
       let id = b + h; let at = o.xyz + vec3f(id) * o.w; let slot = ((*g).cell[c].xyz + id) & (size - 1); let page = i32(c) * size.y + slot.y; let tile = vec2f(vec2i(slot.x + (page & 7) * size.x, slot.z + (page >> 3u) * size.z)) * vec2f(24.0, 16.0);
       let facing = dot(normalize(at - world), n) * 0.5 + 0.5; w *= facing * facing + 0.01; let away = q - at; let dist = length(away) / o.w;
-      let m = textureSampleLevel(bones_gi, bones_linear, (tile + vec2f(16.0, 8.0) + bones_gi_oct(away / max(dist * o.w, 1e-4)) * 7.0) * texel, 0.0).rg; if (dist > m.x) { let s = max(m.y - m.x * m.x, 0.004); let k = dist - m.x; let see = s / (s + k * k); w *= see * see * see; if (see < 0.6) { w *= see * see * 2.78; } }
-      let l = textureSampleLevel(bones_gi, bones_linear, (tile + nuv) * texel, 0.0); w *= l.a; if (w <= 0.0) { continue; } sum += w; light += l.rgb * w;
+      let m = textureSampleLevel(bones_gi, bones_linear, (tile + vec2f(16.0, 8.0) + bones_gi_oct(away / max(dist * o.w, 1e-4)) * 7.0) * texel, 0.0).rgb; if (dist > m.x) { let s = max(m.y - m.x * m.x, 0.004); let k = dist - m.x; let see = s / (s + k * k); w *= see * see * see; if (see < 0.6) { w *= see * see * 2.78; } }
+      let l = textureSampleLevel(bones_gi, bones_linear, (tile + nuv) * texel, 0.0); w *= l.a; if (w <= 0.0) { continue; } sum += w; light += l.rgb * w; gain += m.z * w;
       if ((want & 1u) != 0u) { glossy += textureSampleLevel(bones_gi, bones_linear, (tile + ruv) * texel, 0.0) * w; }
       if ((want & 2u) != 0u) { other += textureSampleLevel(bones_gi, bones_linear, (tile + duv) * texel, 0.0) * w; } if (w * left > main_weight) { main_weight = w * left; main_tile = tile; }
     }
     // The next cascade joins in near the edge of this one, and where all its probes are unusable.
-    let a = left * fade * saturate(sum * 1e3); if (a > 0.0) { let k = a / sum; out.diffuse += light * k; out.glossy += glossy * k; out.other += other * k; left -= a; } outside *= 1.0 - fade; if (left < 0.01) { break; }
+    let a = left * fade * saturate(sum * 1e3); if (a > 0.0) { let k = a / sum; out.diffuse += light * k; out.gain += gain * k; out.glossy += glossy * k; out.other += other * k; left -= a; } outside *= 1.0 - fade; if (left < 0.01) { break; }
   }
   // Where no probe has light yet, as in the first frames, the eye gets the sky. Rays that feed the probes (`want` 0) do not:
   // the probes would keep it, and a closed room glow for seconds.
-  let k = 1.0 / max(1.0 - left, 1e-6); out.diffuse *= k; out.glossy *= k; out.other *= k; out.inside = (1.0 - outside) * select(saturate((1.0 - left) * 20.0), 1.0, want == 0u);
+  let k = 1.0 / max(1.0 - left, 1e-6); out.diffuse *= k; out.glossy *= k; out.other *= k; out.gain *= k; out.inside = (1.0 - outside) * select(saturate((1.0 - left) * 20.0), 1.0, want == 0u);
   if ((want & 2u) != 0u) {
     let t = bones_gi_tangents(n); let at = vec3f(bones_gi_bright(textureSampleLevel(bones_gi, bones_linear, (main_tile + nuv) * texel, 0.0).rgb), bones_gi_bright(textureSampleLevel(bones_gi, bones_linear, (main_tile + bones_gi_oct(normalize(n + t[0])) * 3.0 + 4.0) * texel, 0.0).rgb), bones_gi_bright(textureSampleLevel(bones_gi, bones_linear, (main_tile + bones_gi_oct(normalize(n + t[1])) * 3.0 + 4.0) * texel, 0.0).rgb));
     out.slope = clamp((at.yz / (at.x + 1e-5) - 1.0) * 1.414, vec2f(-1.0), vec2f(1.0));
