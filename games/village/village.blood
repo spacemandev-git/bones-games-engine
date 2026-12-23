@@ -5,7 +5,7 @@ namespace village
 /// Settings, from the environment or the page's address: QUALITY=low|medium|high, LANG_=de, BOT=1 plays by itself, FAST=n
 /// runs n ticks a frame, SKIP=n starts n seconds into the bot's evening (-1: at the film), TYPE=file lets the bot play
 /// with keys and mouse and writes them down for `BONES_SCRIPT` and the playtester, REEL=n films a play-through with a picture
-/// every n seconds, SCREENS=1 checks and films every screen, VIEWS="name x,y,z x,y,z dusk; …" films places, BONES_RECORD and BONES_REPLAY keep and show a run.
+/// every n seconds, SCREENS=1 checks and films every screen, HEAR=1 writes down and measures the sound of a whole evening, VIEWS="name x,y,z x,y,z dusk; …" films places, BONES_RECORD and BONES_REPLAY keep and show a run.
 pub struct Game {
     app: app.App
     agent: agent.Agent
@@ -49,6 +49,8 @@ pub struct Game {
     done: u32 = 0
     told: Vec<str> = []
     views: Vec<View> = []
+    /// When the timed half of a view began, milliseconds.
+    since: f64 = 0.0
     reel: u32 = 0
     shots: u32 = 0
     /// CPU nanoseconds of the last frame's ticks and drawing, and the least of each.
@@ -74,6 +76,8 @@ fn number(name: str, other: f32) -> f32 needs { rhi.Plat } { try { std.num.parse
 fn point(name: str, other: math.Vec3) -> math.Vec3 needs { rhi.Plat } { triple(app.env(name) ?? "") ?? other }
 
 const SCENE: str = "village.scene"
+/// Share of the screen's size that is drawn, by quality.
+const SCALE: [f32; 3] = [0.6, 0.8, 1.0]
 fn quality(q: u64) -> Quality { if q == 0 { .Low } else if q == 1 { .Medium } else { .High } }
 pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let a = app.App.open("Lantern Eve", 1280, 720)
@@ -90,6 +94,9 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let live = Live.new(p, b, sim)
     let hud = Hud.new(mut bad)
     settle(mut hud)
+    // The renderer may go below this size when a frame takes too long.
+    f.post.scale = SCALE[hud.settings.quality]
+    if !a.headless { f.post.target_ms = 13.0 }
     let s = Scenery.new(mut f, p, quality(hud.settings.quality), mut bad)
     let d = cloth.Drape.new(f)
     let folk = People.new(mut s.batch, mut d, mut bad)
@@ -100,7 +107,7 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let reel = number("REEL", 0.0).to_u32()
     let g = Game { app: a, agent: agent.Agent.open(), frame: f, place: p, book: move b, sim, live: move live, actions: controls(), tape: logic.Recorder.open(), scenery: move s, drape: move d, people: move folk, things: move things, effects: move fx, lens: move lens, hud: move hud, watch: move watch, pad: ui.Pad.new(), bot: bot || reel > 0, reel, fast: number("FAST", 0.0).to_u32(), views: views() }
     if app.env("TYPE") is .Some(t) { g.script = t.clone() }
-    if !g.app.headless || g.agent.on || app.env("SOUND").is_some() {
+    if !g.app.headless || g.agent.on || app.env("HEAR").is_some() {
         let q = Sound.new(g.place, g.book)
         q.levels(g.hud.settings)
         g.sound.push(move q)
@@ -310,6 +317,7 @@ fn Game.heed(mut g: Game, q: Wish) needs { rhi.Plat, std.tasks.Tasks } {
     if q.resume { if g.old is .Some(s) { g.renew(move s.clone()) } }
     if q.changed {
         g.hud.dress()
+        g.frame.post.scale = SCALE[g.hud.settings.quality]
         if g.sound.len() > 0 { g.sound[0].levels(g.hud.settings) }
         if g.hud.page != .Settings { let _ = rhi.Plat.store_set("village.settings", g.hud.settings.text()) }
     }
@@ -344,6 +352,7 @@ fn Game.film(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
         g.app.quit = true
         return
     }
+    if g.app.frame % hold == hold - 1 - hold / 2 { g.since = rhi.Plat.now_ms() }
     let v = g.views[at]
     g.lens.cam = gfx.Camera { eye: v.eye, target: v.aim, fov: 0.95 }
     g.lens.me = true
@@ -352,7 +361,16 @@ fn Game.film(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let _ = g.effects.fx.tick()
     g.hud.ui.canvas.begin(g.app.w.to_f32(), g.app.h.to_f32())
     g.draw()
-    if g.app.frame % hold == hold - 1 { app.screenshot("build/${v.name}.png", g.app.w, g.app.h) }
+    if g.app.frame % hold == hold - 1 {
+        app.screenshot("build/${v.name}.png", g.app.w, g.app.h)
+        let line = ""
+        for k in 1..=32u32 {
+            let t = rhi.timing(k)
+            if t >= 0.05 { line.push("  $k: ${(t * 100.0).round() / 100.0}") }
+        }
+        // Without a window nothing waits for the screen: the time from frame to frame is what CPU and GPU need together.
+        app.log("${v.name}: ${((rhi.Plat.now_ms() - g.since) / (hold / 2).to_f64() * 100.0).round() / 100.0} ms a frame, gpu ${(rhi.timing(rhi.TIMER_FRAME) * 100.0).round() / 100.0} ms: ${line}")
+    }
     g.app.end()
 }
 /// `REEL=n`: the bot plays, and every n seconds the picture is kept as build/reel_K.png.
@@ -406,6 +424,10 @@ pub fn main() -> u8 {
             let n = g.screens()
             app.log("${n} mistakes on screens")
             return if n > 0 { 1 } else { 0 }
+        }
+        if app.env("HEAR").is_some() {
+            g.hear()
+            return 0
         }
         let least: Vec<f32> = Vec.filled(33, 1000.0f32)
         while !g.app.quit {
