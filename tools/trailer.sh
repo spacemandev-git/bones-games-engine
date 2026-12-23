@@ -14,7 +14,7 @@ name=$o/bones-trailer; [ $KIND = 4k ] && name=$o/bones-trailer-4k
 if [[ " $does " == *" film "* ]]; then
   want=$(awk '$1 == "shot" && $3 != "black" { print $3 } $1 == "card" { print $3 }' $list | sed 's/^twins$/twin0 twin1/' | tr '\n' ' ')
   for s in $want; do [ -f "$o/$KIND/$s.mkv" ] || tools/film.sh $mode "$s"; done
-  if [ ! -f $o/$KIND/split.web.mkv ]; then tools/build-web.sh "$(sed -n 's/^game //p' games/trailer/shots/split.shot)"; SIZE=${W}x$H OUT=$o/$KIND/split.web.mkv node tools/film-web.mjs split; fi
+  if [ ! -f $o/$KIND/split.web.mkv ]; then tools/build-web.sh "$(sed -n 's/^game //p' games/trailer/shots/split.shot)"; node tools/film-web.mjs $mode split; fi
 fi
 if [[ " $does " == *" score "* ]]; then tools/blood build score.main -o build/score; ./build/score; fi
 if [[ " $does " == *" cut "* ]]; then
