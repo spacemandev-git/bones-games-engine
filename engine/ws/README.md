@@ -56,7 +56,7 @@ Each has a test that reaches it: `hostile_tests.blood`, `socket_tests.blood`, `r
 | bytes a second read from one connection, each message counted with 64 more | `rate` 2 MB | not read for a while; nothing is lost, the sender has to wait |
 | bytes that wait for one connection | `max_waiting` 256 KB, and `send_buffer` 128 KB in the system | `send` returns false |
 | **who is too slow:** the queue did not once run empty for | `behind_ms` 10 s | closed, 1008 |
-| memory of all waiting and unfinished messages together | `memory` 256 MB | whoever holds most is closed, 1008 |
+| memory of all waiting and unfinished messages together | `memory` 256 MB | the largest connection of the address that holds most is closed, 1008 |
 | silence | a ping after `ping_ms` 10 s | after `silent_ms` 30 s closed, 1006 |
 | a goodbye that is not answered | `bye_ms` 2 s | hung up on |
 | one datagram; datagrams that wait to go out | `max_datagram` 2 KB; 4 MB | thrown away; `udp_send` returns false |

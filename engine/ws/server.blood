@@ -21,7 +21,7 @@ pub struct ServerDesc {
     pub max_datagram: u64 = 2048
     /// Bytes that may wait for one connection. `send` refuses what goes beyond.
     pub max_waiting: u64 = 262144
-    /// Bytes that waiting and unfinished messages may take for all connections together. When it is more, whoever takes most is closed with 1008.
+    /// Bytes that waiting and unfinished messages may take for all connections together. When it is more, the address that takes most loses its largest connection, with 1008.
     pub memory: u64 = 268435456
     /// Bytes a second read from one connection, each message counted with 64 more, and as many at once. The rest waits on the sender's side.
     pub rate: u64 = 2097152
@@ -260,13 +260,29 @@ fn Server.weigh(mut s: Server, i: u64) {
     s.held = s.held - s.conns[i].weight + w
     s.conns[i].weight = w
 }
-/// Makes room when all connections together hold too much: whoever holds most has to go.
+/// Makes room when all connections together hold too much: the address that holds most has to give, its largest connection first.
+/// By address, so that nobody can take the memory with many connections and have those with a longer queue thrown out for it.
 fn Server.relieve(mut s: Server) needs { std.sys.Net, std.sys.Poll } {
+    if s.held <= s.d.memory { return }
+    // Address, bytes and place of all who hold something; then each address with its sum and how far its connections go, largest first.
+    let all: Vec<(u64, u64, u64)> = []
+    for i in 0..s.conns.len() { if s.conns[i].weight > 0 { all.push((s.conns[i].address, std.u64.MAX - s.conns[i].weight, i)) } }
+    all.sort()
+    let sums: Vec<(u64, u64, u64)> = []
+    for k in 0..all.len() {
+        if k == 0 || all[k].0 != all[k - 1].0 { sums.push((0, k, k)) }
+        let n = sums.len() - 1
+        sums[n].0 += std.u64.MAX - all[k].1
+        sums[n].2 = k + 1
+    }
     while s.held > s.d.memory {
         let most: u64 = 0
-        for i in 1..s.conns.len() { if s.conns[i].weight > s.conns[most].weight { most = i } }
-        if s.conns[most].weight == 0 { return }
-        s.dismiss(most, "it holds too much of the server's memory")
+        for n in 1..sums.len() { if sums[n].0 > sums[most].0 { most = n } }
+        if sums.is_empty() || sums[most].1 == sums[most].2 { return }
+        let k = sums[most].1
+        sums[most].0 -= std.u64.MAX - all[k].1
+        sums[most].1 = k + 1
+        s.dismiss(all[k].2, "it holds too much of the server's memory")
     }
 }
 /// Hangs up at once on someone who would not listen to a goodbye.
