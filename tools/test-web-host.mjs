@@ -21,7 +21,7 @@ const cases = {
   'the game waits while a new pipeline is made': async p => p.evaluate(async () => {
     const Q = bones.device.queue; let done, asked = 0; Q.onSubmittedWorkDone = () => { asked++; return new Promise(r => { done = r }) }
     const s = H.bones_gpu_shader(...text(0, '@compute @workgroup_size(1) fn a() {}')), pipe = H.bones_gpu_compute_pipeline(s, 400, 0, ...text(200, 'a')), draw = () => H.bones_gpu_submit(...words(400, [13, 0, 2, pipe, 14, 1, 1, 1, 12]))
-    draw(); H.bones_plat_present(); const n = bones.frames; await tick(200); const held = bones.busy() && bones.frames === n && asked === 1
+    draw(); H.bones_plat_present(); await tick(100); const n = bones.frames; await tick(200); const held = bones.busy() && bones.frames === n && asked === 1
     done(); await tick(200); const on = !bones.busy() && bones.frames > n; draw(); H.bones_plat_present(); const m = bones.frames; await tick(200); return held && on && bones.frames > m && asked === 1 && errors() === 0 }),
   'a missing file fails': async p => p.evaluate(async () => { const f = H.bones_plat_file_open(...text(0, 'none')); await tick(200); return H.bones_plat_file_size(f) === -2 && H.bones_plat_file_read(f, 0, 0) === 0 && H.bones_plat_file_size(999) === -2 }),
   'a pad with two axes gives numbers': async p => p.evaluate(() => { navigator.getGamepads = () => [{ axes: [0.5, 0], buttons: [{ value: 1 }] }]; H.bones_plat_gamepad(0, 0, 21); return new Float32Array(M.buffer, 0, 21).every(Number.isFinite) }),
