@@ -29,7 +29,7 @@ struct Thing {
     /// The script that carries it, or -1.
     mover: i32 = -1
 }
-@derive(Copy, Eq) enum Way { Bob, Sway, Spin, Lift }
+@derive(Copy, Eq) enum Way { Bob, Sway, Spin, Lift, Slide }
 /// A script that moves its item and everything that hangs on it, on top of where the scene puts it.
 @derive(Copy) struct Mover { how: Way, item: u32, parent: i32, at: math.Mat4, back: math.Mat4, period: f32, amount: f32, to: math.Vec3 }
 /// A person of the level.
@@ -84,6 +84,8 @@ pub struct Level {
     things: Vec<Thing> = []
     movers: Vec<Mover> = []
     moved: Vec<math.Mat4> = []
+    /// How far the game has pushed each `script name=slide`, by entity name.
+    slid: Map<str, f32> = Map.new()
     zones: Vec<Zone> = []
     land: Land = Land {}
     ground_key: str = ""
@@ -521,10 +523,10 @@ fn Level.find_movers(mut l: Level, f: scene.Flat) -> Vec<i32> {
         let mover = if i.parent < 0 { -1 } else { by[i.parent.to_u64()] }
         for b in i.blocks {
             if b.word != "script" { continue }
-            let how: Option<Way> = match b.raw("name") { "bob" => .Some(.Bob), "sway" => .Some(.Sway), "spin" => .Some(.Spin), "lift" => .Some(.Lift), _ => .None }
+            let how: Option<Way> = match b.raw("name") { "bob" => .Some(.Bob), "sway" => .Some(.Sway), "spin" => .Some(.Spin), "lift" => .Some(.Lift), "slide" => .Some(.Slide), _ => .None }
             let .Some(w) = how else { continue }
             let period = if b.has("period") { s.num(b, "period") } else { 4.0 }
-            let amount = if w == .Bob { if b.has("height") { s.num(b, "height") } else { 0.15 } } else { s.num(b, "angle") * std.f32.PI / 180.0 }
+            let amount = if w == .Slide { l.slid.get_cloned(i.name) ?? 0.0 } else if w == .Bob { if b.has("height") { s.num(b, "height") } else { 0.15 } } else { s.num(b, "angle") * std.f32.PI / 180.0 }
             l.movers.push(Mover { how: w, item: n.to_u32(), parent: mover, at: i.world, back: i.world.try_inverse() ?? math.Mat4.IDENTITY, period: period.max(0.05), amount, to: if b.has("to") { s.vec(b, "to") } else { math.Vec3.ZERO } })
             mover = (l.movers.len() - 1).to_i32()
         }
@@ -538,6 +540,7 @@ fn Mover.now(m: Mover, t: f32) -> math.Mat4 {
         .Bob => math.Mat4.from_translation(math.Vec3.new(0.0, (a + m.at.w_axis.x * 1.7 + m.at.w_axis.z).sin() * m.amount, 0.0))
         .Sway => math.Mat4.from_rotation_z((a + m.at.w_axis.x * 1.7 + m.at.w_axis.z).sin() * m.amount)
         .Spin => math.Mat4.from_rotation_y(a)
+        .Slide => math.Mat4.from_translation(m.to.scale(m.amount))
         // Rests a moment at both ends.
         .Lift => math.Mat4.from_translation(m.to.scale(std.f32.smoothstep(0.12, 0.88, 0.5 - 0.5 * a.cos())))
     }
@@ -760,6 +763,13 @@ pub fn Level.take(mut l: Level, who: math.Vec3, reach: f32) -> Vec<(str, u32, ma
     }
     out
 }
+/// Pushes the entity `name` with a `script name=slide to=x,y,z` along that way: 0 where the scene puts it, 1 all the way.
+/// Gates, bridges, platforms that a switch moves. Call it each tick for a smooth move; `reset` puts it back.
+pub fn Level.slide(mut l: Level, name: str, to: f32) {
+    l.slid.insert(name.clone(), to)
+    let .Some(b) = l.built else { return }
+    for m in mut l.movers { if m.how == .Slide && b.flat.items[m.item.to_u64()].name == name { m.amount = to } }
+}
 /// Pickups still there.
 pub fn Level.left(l: Level) -> u32 {
     let n: u32 = 0
@@ -781,6 +791,8 @@ pub fn Level.reset(mut l: Level) {
         for i in 0..l.things[n].ride.len() { l.things[n].ride[i].reset() }
     }
     for z in mut l.zones { z.inside = false }
+    l.slid = Map.new()
+    for m in mut l.movers { if m.how == .Slide { m.amount = 0.0 } }
 }
 /// The person nearest to `who` within `reach` metres, as (name, what they say, where).
 pub fn Level.talker(l: Level, who: math.Vec3, reach: f32) -> Option<(str, str, math.Vec3)> {
