@@ -17,7 +17,20 @@ package's own `engine/NAME/README.md` has the rest, with measured costs and limi
 A threaded package also needs `caps: [.Scheduler]` in your `Package`, `Dep { name: "par", caps: [.Scheduler] }`, and the service
 `std.tasks.Tasks`: see "Threads" in [blood.md](blood.md).
 
-**Contents:** [pictures](#pictures) · [worlds](#worlds) · [things that move](#things-that-move) · [people and minds](#people-and-minds) · [sound, text, 2D, film](#sound-text-2d-film) · [several players](#several-players)
+**Contents:** [a whole game](#a-whole-game) · [pictures](#pictures) · [worlds](#worlds) · [things that move](#things-that-move) · [people and minds](#people-and-minds) · [sound, text, 2D, film](#sound-text-2d-film) · [several players](#several-players)
+
+## A whole game
+
+### kit: window, camera, input, menus, heroes and levels in one
+`tools/bones new NAME --kind KIND` copies a game built on it; read that one rather than starting here. Its world is a scene file. `Dep { name: "kit", caps: [.Scheduler] }`.
+```blood
+fn open_mill() -> kit.Kit needs { rhi.Host, rhi.Plat } {
+    let k = kit.Kit.open(kit.KitDesc { title: "Mill", assets: "games/mill/assets", camera: "orbit distance 5" })
+    k.bind("jump", "Jump", app.KEY_SPACE, kit.PAD_A)     // moving and looking are there already
+    k.ready()
+    k
+}
+```
 
 ## Pictures
 
@@ -140,6 +153,21 @@ fn downtown(ground: geo.Heights) -> (city.City, city.Traffic) {
     let t = city.Traffic.new(c, city.TrafficDesc { cars: 400, people: 800 })
     (c, t)
 }   // from now on the ground is c.ground
+```
+
+### floorplan, plans: a drawing of a floor plan becomes a house
+Reads walls, doors, windows and rooms from a PNG, crooked scans included; one storey, no stairs. Try yours: `FILE=plan.png WIDTH=12.5 build/plan_demo`.
+```blood
+fn house(png: Vec<u8>) -> floorplan.House fails { floorplan.Unreadable } {
+    let r = floorplan.read(png, floorplan.Read { width: 12.5 })?     // the building's width in metres
+    floorplan.build(r.plan, floorplan.Build {})
+}
+```
+
+### globe: a whole planet, from orbit to the ground
+From a seed or from map data in files. Copy the frame of `games/globe_demo`: the world's origin moves with the camera (`Frame.rebase`). No plants or rivers of its own; near the ground use `terrain` or `city`.
+```blood
+fn planet() -> globe.Planet { globe.Planet.new(globe.PlanetDesc { seed: 1 }) }
 ```
 
 ### water: sea, shores, rivers, lakes, floating
@@ -283,6 +311,15 @@ fn chase() -> Option<seq.Rig> {
     let .Ok(desc) = seq.RigDesc.parse("chase distance 8 speed_fov 20") else { return .None }
     .Some(seq.Rig.new(desc))
 }   // rig.tick([hero], input, dt, { from, dir, max => cast(from, dir, max) }) returns the view
+```
+
+### theatre: a film's sounds, voices, clips and effects, by name
+`seq` says what a film wants, `theatre` plays it with `mixer`, `vfx` and `anim`. Example: `games/seq_demo`.
+```blood
+fn queen(mut st: theatre.Stage, mut mix: mixer.Mixer, film: seq.Script) {
+    let .Some(voice) = mixer.Talker.preset("woman", 7) else { return }
+    st.voice(mut mix, film, "queen", voice, mixer.Play {})   // she speaks her subtitles
+}
 ```
 
 ### asset, gltf: files

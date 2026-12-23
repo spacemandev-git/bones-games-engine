@@ -15,6 +15,17 @@ Build a demo once, then use it as a tool: `tools/blood build model_demo.main -o 
 | Sound | `mixer.Sfx.describe` | code | spectrogram and words | |
 | Shot | `seq.RigDesc.parse` | film words | film sheet | |
 
+**Look in the library first.** `library/` holds 87 models, 70 materials, 46 effects and 124 sounds, all small text that you may change after copying:
+
+```sh
+tools/bones assets search "rain sound"        # plain words; a kind in them keeps to that kind
+tools/bones assets show crate                 # size, triangles, a picture, and how to use it
+tools/bones assets use crate my_game          # copies it into games/my_game/assets and prints the lines for the scene file and the code
+tools/bones assets sheet models               # all of a kind in one picture
+```
+
+`tools/bones model`, `mat`, `sound`, `vfx`, `terrain`, `town`, `scene` and `seq` make things without a game: words in, a picture and a report out. `tools/bones guide TOPIC` shows each loop.
+
 ## Models
 
 ```sh
