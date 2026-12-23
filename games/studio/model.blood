@@ -14,13 +14,14 @@ fn models(a: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
     } }
     let m = k.finish(model.Bake {})
     let side = number(a[6], 0.0).to_u32()
-    if side > 0 { m = model.atlas(m, std.num.clamp(side, 64, 4096)) }
-    tidy_materials(mut m)
     let ratios = [number(r.trim(), 1.0) for r in a[5].split(",") if !r.trim().is_empty()]
     let few: Vec<geo.Model> = if ratios.is_empty() { Vec.filled(1, m.clone()) } else { model.lods(m, ratios) }
     let sent: Vec<geo.Model> = []
-    for l in few {
-        let t = l.clone()
+    for i in 0..few.len() {
+        let t = few[i].clone()
+        // Each level is unwrapped after it was thinned out: a coarser one needs, and gets, a smaller texture.
+        if side > 0 { t = model.atlas(t, std.num.max(std.num.clamp(side, 64, 4096) >> i.to_u32(), 64)) }
+        within_white(mut t)
         gltf.turn(mut t)
         sent.push(t)
     }
@@ -52,34 +53,31 @@ fn models(a: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
     if bad { 1 } else { 0 }
 }
 
-/// Drops textures and materials nothing uses, such as the patterns an atlas has replaced.
-fn tidy_materials(mut m: geo.Model) {
-    let (mat, tex): (Vec<i32>, Vec<i32>) = (Vec.filled(m.materials.len(), -1), Vec.filled(m.textures.len(), -1))
-    let (mats, texs): (Vec<geo.Material>, Vec<geo.Image>) = ([], [])
-    for g in 0..m.meshes.len() {
-        let i = m.meshes[g].material.to_u64()
-        if mat[i] < 0 {
-            mat[i] = mats.len().to_i32()
-            let k = m.materials[i]
-            let slots = [k.albedo_tex, k.normal_tex, k.orm_tex, k.emissive_tex]
-            for s in 0..4u64 { if slots[s] >= 0 {
-                let t = slots[s].to_u64()
-                if tex[t] < 0 {
-                    tex[t] = texs.len().to_i32()
-                    texs.push(m.textures[t].clone())
-                }
-                slots[s] = tex[t]
-            } }
-            mats.push(geo.Material { albedo_tex: slots[0], normal_tex: slots[1], orm_tex: slots[2], emissive_tex: slots[3], ..k })
+/// Files keep no colour brighter than white. Bright vertex colours move into the material, and what is too much there
+/// into its texture, so that the product stays the same.
+fn within_white(mut m: geo.Model) {
+    for i in 0..m.materials.len() {
+        let v: f32 = 1.0
+        for g in m.meshes { if g.material.to_u64() == i { for x in g.color { v = std.f32.max(v, x) } } }
+        for g in 0..m.meshes.len() { if v > 1.0 && m.meshes[g].material.to_u64() == i { for x in 0..m.meshes[g].color.len() { if x % 4 != 3 { m.meshes[g].color[x] = m.meshes[g].color[x] / v } } } }
+        let c = m.materials[i].albedo.scale(v)
+        let peak = std.f32.max(c.x, std.f32.max(c.y, c.z))
+        if peak > 1.0 {
+            c = c.scale(1.0 / peak)
+            if m.materials[i].albedo_tex >= 0 {
+                let t = m.textures[m.materials[i].albedo_tex.to_u64()].clone()
+                let k = std.f32.pow(peak, 1.0 / 2.2)
+                for x in 0..t.pixels.len() { if x % 4 != 3 { t.pixels[x] = std.f32.min((t.pixels[x].to_f32() * k).round(), 255.0).to_u8() } }
+                m.materials[i].albedo_tex = m.textures.len().to_i32()
+                m.textures.push(t)
+            }
         }
-        m.meshes[g].material = mat[i].to_u32()
+        m.materials[i].albedo = c
     }
-    m.materials = move mats
-    m.textures = move texs
+    gltf.prune(mut m)
 }
 
 /// The first thing that differs between a model and what its file gave back; empty when it is the same.
-/// A file keeps vertex colours up to 1 and glow to about seven digits.
 fn differs(a: geo.Model, b: geo.Model) -> str {
     if a.meshes.len() != b.meshes.len() || a.materials.len() != b.materials.len() || a.textures.len() != b.textures.len() || a.clips.len() != b.clips.len() { return "the number of meshes, materials, textures or clips" }
     // Files list top nodes first; names tell which is which.
@@ -94,8 +92,7 @@ fn differs(a: geo.Model, b: geo.Model) -> str {
         if p.name != q.name || p.material != q.material { return "mesh ${p.name}: name or material" }
         if p.idx.view_of() != q.idx.view_of() || p.pos.view_of() != q.pos.view_of() || p.uv.view_of() != q.uv.view_of() { return "mesh ${p.name}: triangles or texture coordinates" }
         if !alike(p.nrm, q.nrm, 0.001) { return "mesh ${p.name}: normals" }
-        let shown = [std.f32.min(x, 1.0) for x in p.color]
-        if !alike(shown, q.color, 0.0001) { return "mesh ${p.name}: vertex colours" }
+        if !alike(p.color, q.color, 0.0001) { return "mesh ${p.name}: vertex colours" }
         if !alike(p.weights, q.weights, 0.001) { return "mesh ${p.name}: skin weights" }
     }
     for i in 0..a.materials.len() {
