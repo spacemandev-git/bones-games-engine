@@ -139,7 +139,10 @@ test "many grafts together get no more time than two, and each is sure of its pa
     g.post(7u32)
     assert g.next<Nothing>() is .None
     let used: u64 = 0
-    for h in g.held { used += g.rules.fuel - h.fuel }
+    for h in g.held {
+        assert g.rules.fuel - h.fuel == h.m.used()
+        used += h.m.used()
+    }
     assert used <= g.rules.all + 1000
     // Those that want more than there is go; who asks for little never pays for the others.
     assert g.list()[0].off.contains("ran out of time") && g.list()[11].off.is_empty()
@@ -168,4 +171,54 @@ test "a state from another machine cannot make the count of ticks overflow" {
     g.tick()
     g.post(7u32)
     assert g.next<Nothing>() is .None
+}
+
+test "a failed call and a successful call both pay for the host work they used" {
+    for stop in [false, true] {
+        let body: Vec<u8> = [0x41, 0, 0x41, 4, 0x41, 0, 0x41, 4, 0x10, 0, 0x1a]
+        // Only trap during EVENT. START has to finish before the tick begins.
+        if stop { body.append_copy([0x20, 0, 0x04, 0x40, 0, 0x0b]) }
+        body.append_copy(DONE.to_vec())
+        let g = Grafts.new(Rules {}, 1)
+        g.attach(parcel(module(body, 1)))
+        g.tick()
+        g.post(1u32)
+        assert g.next<Nothing>() is .None
+        let first = g.rules.fuel - g.held[0].fuel
+        assert first > 100 && first == g.held[0].m.used()
+        g.post(2u32)
+        assert g.next<Nothing>() is .None
+        assert g.rules.fuel - g.held[0].fuel == if stop { first } else { 2 * first }
+    }
+}
+test "a damaged rollback leaves every graft and its pending events intact" {
+    let g = Grafts.new(Rules {}, 1)
+    g.attach(parcel(module(DONE, 1)))
+    let other = parcel(module(DONE, 1))
+    other.about.name = "other"
+    g.attach(other)
+    let first = g.save()
+    g.tick()
+    g.held[0].state = 41
+    g.post(7u32)
+    let before = g.save()
+    let extra = first.clone()
+    extra.push(0)
+    let bad_module = first.clone()
+    // The last module's serialized bytes end just before the empty plain state.
+    bad_module[bad_module.len() - g.held[1].m.save().len() - 4] = 0
+    for b in [first.slice(0, 0), first.slice(0, 15), first.slice(0, first.len() - 1), extra, bad_module, g.write(true)] {
+        assert !g.back(b)
+        assert g.save() == before && g.queue.len() == 1
+    }
+    for k in [0u64, 12, 20] {
+        let b = first.clone()
+        b[k] = 0
+        assert !g.back(b) && g.save() == before && g.queue.len() == 1
+    }
+    assert g.back(first) && g.save() == first && g.queue.is_empty()
+    let said: Vec<str> = []
+    g.held[0].leave("é".repeat(4000), "", 0, mut said)
+    let stopped = g.save()
+    assert g.back(first) && g.back(stopped) && g.save() == stopped
 }

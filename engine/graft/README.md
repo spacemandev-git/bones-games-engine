@@ -21,6 +21,7 @@ shelf.worn(); shelf.borrow(files, agreed); shelf.give_back()      // for `net.On
 `Parcel` reads and packs a graft (`of` a folder's files, `open` a `.graft`), `Manifest` is its `graft.toml`. `Shelf` needs `rhi.Plat`; everything else is pure.
 
 ## Holds
+- `back` requires the same grafts in the same order. If any part of the snapshot fails validation, it returns false and leaves every graft and pending event intact.
 - The same input gives the same state on every machine, also when saved, taken back or replaced in the middle.
 - Files of a graft reach no further than its code: from the first one on, `rhi.Plat.file_fence` lets the game open names below its own folder and nothing else, whoever asks.
 - Whatever a graft does, the game goes on: it runs out of time, memory or asks, or breaks, and is let go of with a sentence. `Graft rejected: ghost_wolf ran out of time (tick 812, on Killed). The game goes on without it. …`

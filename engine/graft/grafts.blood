@@ -30,6 +30,8 @@ pub struct Grafts {
     /// Calls of `tick` since the round began.
     ticks: u64 = 0
     held: Vec<Held> = []
+    /// Fixed at the start of a tick. A timeout cannot increase the shares of those still waiting.
+    sure: u64 = 0
     /// Events on their way, and how many grafts have heard the first of them.
     queue: Vec<Event> = []
     heard: u64 = 0
@@ -53,10 +55,9 @@ struct Held {
     /// The graft's own state, a number that only its code understands.
     state: u64 = 0
     dice: logic.Rng
-    /// Left of this tick's share when the open call began, how much of it that call may use, and what it paid for copies.
+    /// Left of this tick's share when the open call began and the limit of that call.
     fuel: u64 = 0
     most: u64 = 0
-    paid: u64 = 0
     asked: u32 = 0
     /// Waits for the game's answer.
     waits: bool = false
@@ -121,6 +122,7 @@ pub fn Grafts.again(mut g: Grafts, seed: u64) {
         h.state = h.whole(nerve.START, [], g.rules, 0, mut g.said)
         g.held[i] = h
     }
+    g.reset_fuel()
 }
 /// Runs what a module does before anything is asked of it.
 fn Grafts.wake(mut g: Grafts, move h: Held) -> Held {
@@ -148,6 +150,11 @@ pub fn Grafts.news(mut g: Grafts) -> Vec<str> { std.mem.take(mut g.said) }
 /// Starts a tick: every graft may use its share again.
 pub fn Grafts.tick(mut g: Grafts) {
     g.ticks += 1
+    g.reset_fuel()
+}
+fn Grafts.reset_fuel(mut g: Grafts) {
+    let on = g.held.fold(0u64) { n, h => if h.off.is_empty() { n + 1 } else { n } }
+    g.sure = std.num.min(g.rules.fuel, g.rules.all / std.num.max(on, 1))
     for h in mut g.held {
         h.fuel = g.rules.fuel
         h.asked = 0
@@ -168,14 +175,13 @@ pub fn Grafts.next<A: Asks>(mut g: Grafts) -> Option<A> {
 }
 /// What the `i`th graft may still use in this tick, without what the others are sure of.
 fn Grafts.share(g: Grafts, i: u64) -> u64 {
-    let on = std.num.max(g.held.fold(0u64) { n, h => if h.off.is_empty() { n + 1 } else { n } }, 1)
-    let sure = g.rules.all / on
-    let taken: u64 = 0
+    let left = g.rules.all
     for k in 0..g.held.len() {
         let used = g.rules.fuel - std.num.min(g.rules.fuel, g.held[k].fuel)
-        taken += if k == i || !g.held[k].off.is_empty() { used } else { std.num.max(used, sure) }
+        let keep = if k == i || !g.held[k].off.is_empty() { used } else { std.num.max(used, g.sure) }
+        left -= std.num.min(left, keep)
     }
-    std.num.min(g.held[i].fuel, g.rules.all - std.num.min(g.rules.all, taken))
+    std.num.min(g.held[i].fuel, left)
 }
 /// What the game says to the ask that `next` gave. The graft pays for a long answer.
 pub fn Grafts.reply(mut g: Grafts, move a: nerve.Answer) {
@@ -205,6 +211,10 @@ fn Held.hear(mut h: Held, e: Event, r: Rules, tick: u64, mut said: Vec<str>) -> 
         h.m.answer([.I32(h.inbox.len().to_u32())], 0)
     } else {
         h.event = "on ${e.name}"
+        if h.most == 0 {
+            h.late(tick, mut said)
+            return .Off
+        }
         h.inbox = e.data.clone()
         h.m.start("graft_call", [.I32(nerve.EVENT), .I64(h.state), .I32(h.inbox.len().to_u32())], h.most)
     }
@@ -241,6 +251,10 @@ fn Held.run(mut h: Held, move first: wasm.Step, r: Rules, tick: u64, mut said: V
     loop {
         match s {
             .Done(values) => {
+                if h.m.used() > h.most {
+                    h.late(tick, mut said)
+                    return .Off
+                }
                 h.settle()
                 return Went.Done { value: if values.is_empty() { 0 } else { values[0].u64() } }
             }
@@ -250,7 +264,10 @@ fn Held.run(mut h: Held, move first: wasm.Step, r: Rules, tick: u64, mut said: V
             }
             .Broken(fault) => {
                 h.trail = h.m.trail()
-                let (why, todo) = h.why(fault)
+                // Reading a Blood trap can start a second call and reset Machine.used.
+                let left = h.most - std.num.min(h.most, h.m.used())
+                h.settle()
+                let (why, todo) = h.why(fault, left)
                 h.leave(why, todo, tick, mut said)
                 return .Off
             }
@@ -312,14 +329,14 @@ fn Held.run(mut h: Held, move first: wasm.Step, r: Rules, tick: u64, mut said: V
 }
 /// Copying costs time too. False when the graft cannot pay.
 fn Held.pay(mut h: Held, bytes: u64) -> bool {
-    h.paid += 100 + bytes / 4
-    h.m.used() + h.paid <= h.most
+    h.m.charge(100 + bytes / 4)
 }
 fn Held.late(mut h: Held, tick: u64, mut said: Vec<str>) { h.leave("ran out of time", "It had ${h.most} instructions left for this: let it do less for one event, or spread the work over several ticks.", tick, mut said) }
 /// What this call used comes off the tick's share.
 fn Held.settle(mut h: Held) {
-    h.fuel -= std.num.min(h.fuel, h.m.used() + h.paid)
-    h.paid = 0
+    if h.most == 0 { return }
+    h.fuel -= std.num.min(h.fuel, h.m.used())
+    h.most = 0
 }
 fn Held.lied(mut h: Held, tick: u64, mut said: Vec<str>) -> Went {
     h.leave("pointed outside its own memory", "It was not built with bones graft build.", tick, mut said)
@@ -328,12 +345,15 @@ fn Held.lied(mut h: Held, tick: u64, mut said: Vec<str>) -> Went {
 /// Lets go of a graft.
 fn Held.leave(mut h: Held, why: str, todo: str, tick: u64, mut said: Vec<str>) {
     if !h.off.is_empty() { return }
+    h.settle()
     let place = "tick $tick, ${h.event}"
     for t in if h.trail.is_empty() { h.m.trail() } else { h.trail.clone() } { if own(t, h.name) is .Some(f) {
         place.push(", in ${h.name}.$f")
         break
     } }
-    h.off = "$why ($place)"
+    // A rejection from the game can contain arbitrarily long text. Keep it within the snapshot limit.
+    let off = "$why ($place)"
+    h.off = off[0..off.floor_char_boundary(std.num.min(off.len(), 4096))].clone()
     h.waits = false
     said.push(goodbye(h.name, h.off, todo))
 }
@@ -356,10 +376,13 @@ fn short(s: str) -> str {
     s[0..n].clone().replace("\n", " ")
 }
 /// What Blood noted about the moment a graft broke, in words, and what to do.
-fn Held.why(mut h: Held, f: wasm.Fault) -> (str, str) {
+fn Held.why(mut h: Held, f: wasm.Fault, left: u64) -> (str, str) {
     let mine = "The mistake is in the graft, not in the game: `bones graft test ${h.name}` helps to find it."
     let kind: u64 = 0
-    if f.text == "stopped itself" { if h.m.start("__blood_last_trap_ptr", [], 10_000) is .Done(v) { if v.len() == 1 { if h.m.read(v[0].u32(), 4) is .Some(b) { kind = std.bytes.load_u32_le(b, 0).to_u64() } } } }
+    if f.text == "stopped itself" && left > 0 && h.m.code.find("__blood_last_trap_ptr") is .Some(finder) {
+        h.most = std.num.min(left, 10_000)
+        if h.m.call(finder, [], h.most) is .Done(v) { if v.len() == 1 { if h.m.read(v[0].u32(), 4) is .Some(b) { kind = std.bytes.load_u32_le(b, 0).to_u64() } } }
+    }
     let what = match kind {
         1 => "counted past the largest number its type holds"
         2 => "divided by zero"

@@ -209,9 +209,10 @@ pub fn Machine.save(m: Machine) -> Vec<u8> {
     }
     o.into_vec()
 }
-/// Puts back what `save` gave, on this machine or another one with the same file. An open call and all marks are gone then.
-/// Any bytes may come in: when they do not fit, the machine stays as it was.
-pub fn Machine.load(mut m: Machine, bytes: [u8]) fails { Fault } {
+struct Saved { pages: u64, globals: Vec<u64>, table: Vec<u32>, dropped: Vec<bool>, first: u64 }
+/// True when `load` can restore these bytes. Checks the module and every block without changing the machine.
+pub fn Machine.accepts(m: Machine, bytes: [u8]) -> bool { (try m.decoded(bytes)).is_ok() }
+fn Machine.decoded(m: Machine, bytes: [u8]) -> Saved fails { Fault } {
     let r = Reader { b: bytes, at: 0, end: bytes.len() }
     r.skip(4)?
     if bytes[0..4] != MAGIC[..] { fail Fault { text: "this is not a saved state" } }
@@ -225,13 +226,19 @@ pub fn Machine.load(mut m: Machine, bytes: [u8]) fails { Fault } {
         globals.push(x)
     }
     let table = m.code.table.clone()
-    if r.byte()? == 1 { for i in 0..table.len() {
+    let moved = r.byte()?
+    if moved > 1 { fail r.bad("invalid table flag") }
+    if moved == 1 { for i in 0..table.len() {
         let f = r.fixed(4)?.to_u32()
         if f != NOBODY && f >= m.code.heads.len() { fail r.bad("the state has an unknown function in its table") }
         table[i] = f
     } }
     let dropped = m.code.dropped.clone()
-    for i in 0..dropped.len() { dropped[i] = r.byte()? == 1 }
+    for i in 0..dropped.len() {
+        let flag = r.byte()?
+        if flag > 1 { fail r.bad("invalid data segment flag") }
+        dropped[i] = flag == 1
+    }
     let first = r.at
     let last: u64 = 0
     while r.at < r.end {
@@ -240,13 +247,19 @@ pub fn Machine.load(mut m: Machine, bytes: [u8]) fails { Fault } {
         last = b + 1
         r.skip(BLOCK_SIZE)?
     }
+    Saved { pages, globals, table, dropped, first }
+}
+/// Puts back what `save` gave, on this machine or another one with the same file. An open call and all marks are gone then.
+/// Any bytes may come in: when they do not fit, the machine stays as it was.
+pub fn Machine.load(mut m: Machine, bytes: [u8]) fails { Fault } {
+    let Saved { pages, globals, table, dropped, first } = m.decoded(bytes)?
     m.mem.truncate(0)
     m.mem.resize_u8(pages * PAGE, 0)
     let _ = std.slice.copy_from(mut m.mem, m.code.image)
     // What the file made has epoch 0 again; the rest gets a new one.
     let now = m.past.now + 1
     m.past = Past { now: now + 1, next: m.past.next, ..Past.new(m.mem.len()) }
-    r.at = first
+    let r = Reader { b: bytes, at: first, end: bytes.len() }
     while r.at < r.end {
         let b = r.fixed(4)?
         m.mem.copy_from_slice(b << BLOCK, bytes, r.at, BLOCK_SIZE)

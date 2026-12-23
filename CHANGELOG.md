@@ -14,12 +14,14 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Realm checks capacity when registration finishes and enforces the player limit when an account switches characters.
 - Large character IDs work during saves and snapshots. Visitors wait between failed WebSocket connections.
 - Repeated saves or deletions of the same record no longer grow the queue while the disk is busy.
+- `Grafts.back` leaves all mods and queued events intact when a snapshot is incomplete, damaged or for a different set of mods.
 
 ### Faster
 - Realm handles a batch of WebSocket closures in one pass over connected players.
 
 ### Security
 - The native WebSocket client checks the upgrade headers and the answer to its key. It refuses extensions and subprotocols it did not request.
+- Grafts now pay for host calls, faults and timeouts out of the shared work budget for the tick.
 
 ## [0.2.1] - 2026-12-23
 
