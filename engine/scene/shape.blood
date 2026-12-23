@@ -1,0 +1,287 @@
+namespace scene
+
+/// One solid piece of an item. `unit` takes the unit shape (x and z in -0.5..0.5, y in 0..1) to the world.
+@derive(Copy) pub struct Solid {
+    pub item: u32
+    /// Index into the item's blocks.
+    pub block: u32
+    pub kind: Shape
+    pub unit: math.Mat4
+    pub lo: math.Vec3
+    pub hi: math.Vec3
+}
+@derive(Copy, Eq) pub enum Shape { Box, Sphere, Cylinder, Cone, Capsule, Dome, Wedge, Roof, Arch, Tube, Rock }
+pub fn Shape.from_text(s: str) -> Shape {
+    match s { "sphere" => .Sphere, "cylinder" => .Cylinder, "cone" => .Cone, "capsule" => .Capsule, "dome" => .Dome, "wedge" => .Wedge, "roof" => .Roof, "arch" => .Arch, "tube" => .Tube, "rock" => .Rock, _ => .Box }
+}
+/// Every solid of a scene, in item order.
+pub struct Solids { pub all: Vec<Solid> = [], first: Vec<u32> = [] }
+/// Solids of item `i` as a range of `all`.
+pub fn Solids.range(s: Solids, i: u32) -> (u64, u64) { (s.first[i.to_u64()].to_u64(), s.first[i.to_u64() + 1].to_u64()) }
+
+/// Collects the shapes of a scene. `models` gives the bounds of a model file, or `None` to use the block's `size`.
+pub fn Flat.solids(f: Flat, s: Schemas, models: |str| -> Option<math.Aabb> from {}) -> Solids {
+    let out = Solids { all: Vec.with_capacity(f.items.len()), first: Vec.with_capacity(f.items.len() + 1) }
+    let words = [d.word.clone() for d in s.defs if d.role == "shape"]
+    for i in 0..f.items.len() {
+        out.first.push(out.all.len().to_u32())
+        for k in 0..f.items[i].blocks.len() {
+            let b = f.items[i].blocks[k]
+            if !words.contains(b.word) { continue }
+            let size = s.vec(b, "size")
+            let base = math.Vec3.ZERO
+            let file = b.raw("file").to_owned()
+            if !file.is_empty() && models(file) is .Some(m) {
+                size = m.max.sub(m.min)
+                base = math.Vec3.new((m.min.x + m.max.x) * 0.5, m.min.y, (m.min.z + m.max.z) * 0.5)
+            }
+            let m = f.items[i].world
+            let off = b.raw("offset")
+            let turn = b.raw("rot")
+            if !off.is_empty() || !turn.is_empty() { m = m.mul(trs(s.vec(b, "offset"), s.vec(b, "rot"), math.Vec3.ONE)) }
+            m = m.mul(math.Mat4.from_scale_rotation_translation(size, math.Quat.IDENTITY, base))
+            let (lo, hi) = unit_bounds(m)
+            out.all.push(Solid { item: i.to_u32(), block: k.to_u32(), kind: Shape.from_text(b.raw("kind")), unit: m, lo, hi })
+        }
+    }
+    out.first.push(out.all.len().to_u32())
+    out
+}
+fn axis(v: math.Vec4) -> math.Vec3 { math.Vec3.new(v.x, v.y, v.z) }
+fn unit_bounds(m: math.Mat4) -> (math.Vec3, math.Vec3) {
+    let c = m.transform_point3(math.Vec3.new(0.0, 0.5, 0.0))
+    let h = axis(m.x_axis).abs().add(axis(m.y_axis).abs()).add(axis(m.z_axis).abs()).scale(0.5)
+    (c.sub(h), c.add(h))
+}
+/// Box around everything item `i` and its descendants show; `None` when they show nothing.
+pub fn Flat.bounds(f: Flat, s: Solids, i: u32) -> Option<math.Aabb> {
+    let b = math.Aabb.EMPTY
+    let depth: Vec<bool> = []
+    for k in i.to_u64()..f.items.len() {
+        let p = f.items[k].parent
+        depth.push(k == i.to_u64() || (p >= i.to_i32() && depth[p.to_u64() - i.to_u64()]))
+        if !depth[k - i.to_u64()] { continue }
+        let (a, e) = s.range(k.to_u32())
+        for q in a..e { b = b.expand(s.all[q].lo).expand(s.all[q].hi) }
+    }
+    if b.is_empty() { return .None }
+    .Some(b)
+}
+
+/// Boxes with free orientation: centre, and half extents along each axis as vectors.
+@derive(Copy) struct Obb { c: math.Vec3, x: math.Vec3, y: math.Vec3, z: math.Vec3 }
+fn Solid.obb(s: Solid) -> Obb { Obb { c: s.unit.transform_point3(math.Vec3.new(0.0, 0.5, 0.0)), x: axis(s.unit.x_axis).scale(0.5), y: axis(s.unit.y_axis).scale(0.5), z: axis(s.unit.z_axis).scale(0.5) } }
+/// How deep two boxes are in each other in metres; negative when they are apart. Separating axes over the six faces.
+fn Obb.depth(a: Obb, b: Obb) -> f32 {
+    let best = std.f32.MAX
+    let d = b.c.sub(a.c)
+    for v in [a.x, a.y, a.z, b.x, b.y, b.z] {
+        let l = v.length()
+        if l < 0.000001 { continue }
+        let n = v.scale(1.0 / l)
+        let reach = a.x.dot(n).abs() + a.y.dot(n).abs() + a.z.dot(n).abs() + b.x.dot(n).abs() + b.y.dot(n).abs() + b.z.dot(n).abs()
+        best = std.f32.min(best, reach - d.dot(n).abs())
+        if best < -1.0 { return best }
+    }
+    best
+}
+fn Obb.volume(a: Obb) -> f32 { a.x.length() * a.y.length() * a.z.length() * 8.0 }
+/// Nearest distance from a point to the box; 0 inside.
+fn Obb.distance(a: Obb, p: math.Vec3) -> f32 {
+    let d = p.sub(a.c)
+    let far: f32 = 0.0
+    for v in [a.x, a.y, a.z] {
+        let l = std.f32.max(v.length(), 0.000001)
+        let k = std.f32.max(d.dot(v).abs() / l - l, 0.0)
+        far += k * k
+    }
+    far.sqrt()
+}
+/// Where a ray enters the box, as a distance along `dir`; `None` when it misses.
+fn Obb.ray(a: Obb, from: math.Vec3, dir: math.Vec3) -> Option<f32> {
+    let d = a.c.sub(from)
+    let near = -std.f32.MAX
+    let far = std.f32.MAX
+    for v in [a.x, a.y, a.z] {
+        let l = std.f32.max(v.length(), 0.000001)
+        let n = v.scale(1.0 / l)
+        let (e, k) = (d.dot(n), dir.dot(n))
+        if k.abs() < 0.000001 {
+            if e.abs() > l { return .None }
+            continue
+        }
+        let (t0, t1) = ((e - l) / k, (e + l) / k)
+        near = std.f32.max(near, std.f32.min(t0, t1))
+        far = std.f32.min(far, std.f32.max(t0, t1))
+    }
+    if near > far || far < 0.0 { return .None }
+    .Some(near)
+}
+
+/// The surface of a shape inside x and z -0.5..0.5, y 0..1, for drawing and picking. `size` only shapes the bevel and the arch.
+pub fn Shape.mesh(k: Shape, size: math.Vec3, segments: u32) -> geo.Mesh {
+    let m = geo.Mesh { name: "shape" }
+    match k {
+        .Box => bevel_box(mut m, size)
+        .Sphere => return lifted(geo.sphere(0.5, segments), 0.5)
+        .Rock => return rock(segments)
+        .Cylinder => {
+            let b = std.f32.min(0.02, std.f32.min(size.x, size.y) * 0.08)
+            let (r, y) = (b / std.f32.max(size.x, 0.001), b / std.f32.max(size.y, 0.001))
+            lathe(mut m, [(0.0f32, 0.0f32), (0.5f32, 0.0f32), (0.5f32, 1.0 - y), (0.5 - r, 1.0f32), (0.0f32, 1.0f32)], segments)
+        }
+        .Cone => lathe(mut m, [(0.0f32, 0.0f32), (0.5f32, 0.0f32), (0.0f32, 1.0f32)], segments)
+        .Capsule => {
+            let h = std.f32.min(size.x / std.f32.max(size.y, 0.001) * 0.5, 0.5)
+            lathe(mut m, [(0.0f32, 0.0f32), (0.25f32, h * 0.134), (0.433f32, h * 0.5), (0.5f32, h), (0.5f32, 1.0 - h), (0.433f32, 1.0 - h * 0.5), (0.25f32, 1.0 - h * 0.134), (0.0f32, 1.0f32)], segments)
+        }
+        .Dome => lathe(mut m, [(0.0f32, 0.0f32), (0.5f32, 0.0f32), (0.483f32, 0.259f32), (0.433f32, 0.5f32), (0.354f32, 0.707f32), (0.25f32, 0.866f32), (0.129f32, 0.966f32), (0.0f32, 1.0f32)], segments)
+        .Tube => lathe(mut m, [(0.38f32, 0.0f32), (0.5f32, 0.0f32), (0.5f32, 1.0f32), (0.38f32, 1.0f32), (0.38f32, 0.0f32)], segments)
+        .Wedge => prism(mut m, [(-0.5f32, 0.0f32), (0.5f32, 0.0f32), (-0.5f32, 1.0f32)])
+        .Roof => prism(mut m, [(-0.5f32, 0.0f32), (0.5f32, 0.0f32), (0.0f32, 1.0f32)])
+        .Arch => arch(mut m, size)
+    }
+    m
+}
+fn lifted(m: geo.Mesh, by: f32) -> geo.Mesh {
+    let o = m.clone()
+    for i in 0..o.vertex_count() { o.pos[i * 3 + 1] = o.pos[i * 3 + 1] + by }
+    o
+}
+fn flat_tri(mut m: geo.Mesh, a: math.Vec3, b: math.Vec3, c: math.Vec3) {
+    let n = b.sub(a).cross(c.sub(a)).normalize_or_zero()
+    let i = m.add(a, n, a.x, a.z)
+    let j = m.add(b, n, b.x, b.z)
+    let k = m.add(c, n, c.x, c.z)
+    m.tri(i, j, k)
+}
+fn flat_quad(mut m: geo.Mesh, a: math.Vec3, b: math.Vec3, c: math.Vec3, d: math.Vec3) {
+    flat_tri(mut m, a, b, c)
+    flat_tri(mut m, a, c, d)
+}
+/// A box whose edges are cut by up to 2 cm, so that they catch the light.
+fn bevel_box(mut m: geo.Mesh, size: math.Vec3) {
+    let b = std.f32.min(0.02, std.f32.min(size.x.abs(), std.f32.min(size.y.abs(), size.z.abs())) * 0.15)
+    let e = [b / std.f32.max(size.x.abs(), 0.001), b / std.f32.max(size.y.abs(), 0.001), b / std.f32.max(size.z.abs(), 0.001)]
+    for a in 0..3u64 {
+        let (ub, vb) = ((a + 1) % 3, (a + 2) % 3)
+        for s in [-1.0f32, 1.0f32] {
+            let q: Vec<math.Vec3> = []
+            for (u, v) in [(-1.0f32, -1.0f32), (1.0f32, -1.0f32), (1.0f32, 1.0f32), (-1.0f32, 1.0f32)] {
+                let p: [f32; 3] = [0.0, 0.0, 0.0]
+                p[a] = s * 0.5
+                p[ub] = u * (0.5 - e[ub])
+                p[vb] = v * (0.5 - e[vb])
+                q.push(math.Vec3.new(p[0], p[1] + 0.5, p[2]))
+            }
+            if s > 0.0 { flat_quad(mut m, q[0], q[1], q[2], q[3]) } else { flat_quad(mut m, q[3], q[2], q[1], q[0]) }
+            // The edge between face a=s and face ub=t.
+            for t in [-1.0f32, 1.0f32] {
+                let g: Vec<math.Vec3> = []
+                for (w, z) in [(0.0f32, -1.0f32), (1.0f32, -1.0f32), (1.0f32, 1.0f32), (0.0f32, 1.0f32)] {
+                    let p: [f32; 3] = [0.0, 0.0, 0.0]
+                    p[a] = s * (if w == 0.0 { 0.5 } else { 0.5 - e[a] })
+                    p[ub] = t * (if w == 0.0 { 0.5 - e[ub] } else { 0.5 })
+                    p[vb] = z * (0.5 - e[vb])
+                    g.push(math.Vec3.new(p[0], p[1] + 0.5, p[2]))
+                }
+                if s * t > 0.0 { flat_quad(mut m, g[0], g[1], g[2], g[3]) } else { flat_quad(mut m, g[3], g[2], g[1], g[0]) }
+            }
+        }
+    }
+    for s in [-1.0f32, 1.0f32] { for t in [-1.0f32, 1.0f32] { for r in [-1.0f32, 1.0f32] {
+        let a = math.Vec3.new(s * 0.5, t * (0.5 - e[1]) + 0.5, r * (0.5 - e[2]))
+        let b2 = math.Vec3.new(s * (0.5 - e[0]), t * 0.5 + 0.5, r * (0.5 - e[2]))
+        let c = math.Vec3.new(s * (0.5 - e[0]), t * (0.5 - e[1]) + 0.5, r * 0.5)
+        if s * t * r > 0.0 { flat_tri(mut m, a, b2, c) } else { flat_tri(mut m, a, c, b2) }
+    } } }
+}
+/// Turns (radius, height) points around the y axis, bottom to top. Smooth around, sharp between segments.
+fn lathe(mut m: geo.Mesh, line: [(f32, f32)], segments: u32) {
+    for k in 0..line.len() - 1 {
+        let ((r0, y0), (r1, y1)) = (line[k], line[k + 1])
+        let l = ((r1 - r0) * (r1 - r0) + (y1 - y0) * (y1 - y0)).sqrt()
+        if l < 0.00001 { continue }
+        let (nr, ny) = ((y1 - y0) / l, (r0 - r1) / l)
+        let base = m.vertex_count().to_u32()
+        for s in 0..=segments {
+            let u = s.to_f32() / segments.to_f32()
+            let (sn, cs) = (u * std.f32.TAU).sin_cos()
+            let n = math.Vec3.new(cs * nr, ny, -sn * nr)
+            let _ = m.add(math.Vec3.new(cs * r0, y0, -sn * r0), n, u, y0)
+            let _ = m.add(math.Vec3.new(cs * r1, y1, -sn * r1), n, u, y1)
+        }
+        for s in 0..segments {
+            let i = base + s * 2
+            if r0 > 0.0 { m.tri(i, i + 2, i + 1) }
+            if r1 > 0.0 { m.tri(i + 1, i + 2, i + 3) }
+        }
+    }
+}
+/// A triangle in z and y, drawn along x.
+fn prism(mut m: geo.Mesh, t: [(f32, f32)]) {
+    for i in 0..3u64 {
+        let (a, b) = (t[i], t[(i + 1) % 3])
+        flat_quad(mut m, math.Vec3.new(-0.5, a.1, a.0), math.Vec3.new(0.5, a.1, a.0), math.Vec3.new(0.5, b.1, b.0), math.Vec3.new(-0.5, b.1, b.0))
+    }
+    for s in [-0.5f32, 0.5f32] {
+        let (a, b, c) = (math.Vec3.new(s, t[0].1, t[0].0), math.Vec3.new(s, t[1].1, t[1].0), math.Vec3.new(s, t[2].1, t[2].0))
+        if s < 0.0 { flat_tri(mut m, a, b, c) } else { flat_tri(mut m, a, c, b) }
+    }
+}
+/// A wall with a round-headed opening through z: piers of a sixth of the width each side.
+fn arch(mut m: geo.Mesh, size: math.Vec3) {
+    let r: f32 = 0.34
+    let spring = std.f32.max(0.86 - r * size.x.abs() / std.f32.max(size.y.abs(), 0.001), 0.2)
+    let rise = 0.86 - spring
+    let line: Vec<(f32, f32)> = [(-r, 0.0f32)]
+    for i in 0..=16u32 {
+        let (s, c) = (std.f32.PI * (1.0 - i.to_f32() / 16.0)).sin_cos()
+        line.push((c * r, spring + s * rise))
+    }
+    line.push((r, 0.0f32))
+    for z in [-0.5f32, 0.5f32] {
+        let face: Vec<(f32, f32, f32, f32, f32, f32, f32, f32)> = [(-0.5f32, 0.0f32, -r, 0.0f32, -r, 1.0f32, -0.5f32, 1.0f32), (r, 0.0f32, 0.5f32, 0.0f32, 0.5f32, 1.0f32, r, 1.0f32)]
+        for i in 1..line.len() - 2 { face.push((line[i].0, line[i].1, line[i + 1].0, line[i + 1].1, line[i + 1].0, 1.0f32, line[i].0, 1.0f32)) }
+        for f in face {
+            let q = [math.Vec3.new(f.0, f.1, z), math.Vec3.new(f.2, f.3, z), math.Vec3.new(f.4, f.5, z), math.Vec3.new(f.6, f.7, z)]
+            if z > 0.0 { flat_quad(mut m, q[0], q[1], q[2], q[3]) } else { flat_quad(mut m, q[3], q[2], q[1], q[0]) }
+        }
+    }
+    for i in 0..line.len() - 1 {
+        let (a, b) = (line[i], line[i + 1])
+        flat_quad(mut m, math.Vec3.new(a.0, a.1, 0.5), math.Vec3.new(a.0, a.1, -0.5), math.Vec3.new(b.0, b.1, -0.5), math.Vec3.new(b.0, b.1, 0.5))
+    }
+    flat_quad(mut m, math.Vec3.new(-0.5, 1.0, 0.5), math.Vec3.new(0.5, 1.0, 0.5), math.Vec3.new(0.5, 1.0, -0.5), math.Vec3.new(-0.5, 1.0, -0.5))
+    flat_quad(mut m, math.Vec3.new(-0.5, 0.0, -0.5), math.Vec3.new(-0.5, 0.0, 0.5), math.Vec3.new(-0.5, 1.0, 0.5), math.Vec3.new(-0.5, 1.0, -0.5))
+    flat_quad(mut m, math.Vec3.new(0.5, 0.0, 0.5), math.Vec3.new(0.5, 0.0, -0.5), math.Vec3.new(0.5, 1.0, -0.5), math.Vec3.new(0.5, 1.0, 0.5))
+}
+/// A sphere with its facets pushed in and out.
+fn rock(segments: u32) -> geo.Mesh {
+    let s = geo.sphere(0.5, std.num.max(segments / 2, 8))
+    let o = geo.Mesh { name: "rock" }
+    let bump = [math.Vec3.ZERO for _i in 0..s.vertex_count()]
+    for i in 0..s.vertex_count() {
+        let p = s.at(i).scale(2.0)
+        let k = (p.x * 3.1 + 1.0).sin() * (p.y * 2.7 + 0.4).cos() * 0.5 + (p.z * 4.3 + p.x * 2.0).sin() * 0.3 + (p.y * 5.0 - p.z * 3.0).sin() * 0.2
+        bump[i] = p.scale(0.5 * (0.86 + 0.14 * k))
+    }
+    for t in 0..s.triangle_count() {
+        let (a, b, c) = (bump[s.idx[t * 3].to_u64()], bump[s.idx[t * 3 + 1].to_u64()], bump[s.idx[t * 3 + 2].to_u64()])
+        if b.sub(a).cross(c.sub(a)).length_sq() > 0.0000000001 { flat_tri(mut o, a.add(math.Vec3.new(0.0, 0.5, 0.0)), b.add(math.Vec3.new(0.0, 0.5, 0.0)), c.add(math.Vec3.new(0.0, 0.5, 0.0))) }
+    }
+    o
+}
+
+test "shapes are sound, closed to the outside and inside their box" {
+    for k in [Shape.Box, .Sphere, .Cylinder, .Cone, .Capsule, .Dome, .Wedge, .Roof, .Arch, .Tube, .Rock] {
+        let m = k.mesh(math.Vec3.new(2.0, 1.5, 0.6), 16)
+        assert m.problem() == ""
+        let b = m.bounds()
+        assert b.min.x > -0.501 && b.max.x < 0.501 && b.min.y > -0.001 && b.max.y < 1.001 && b.min.z > -0.501 && b.max.z < 0.501
+        // Signed volume: positive when faces point outwards.
+        let v: f32 = 0.0
+        for t in 0..m.triangle_count() { v += m.at(m.idx[t * 3].to_u64()).dot(m.at(m.idx[t * 3 + 1].to_u64()).cross(m.at(m.idx[t * 3 + 2].to_u64()))) / 6.0 }
+        assert v > 0.1 && v < 1.01
+    }
+}

@@ -1,0 +1,108 @@
+namespace scene_demo
+
+/// The ground of a scene, read from its `terrain` block.
+@derive(Copy) pub struct Land {
+    pub on: bool = false
+    pub at: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub size: f32 = 100.0
+    pub relief: f32 = 0.0
+    pub scale: f32 = 40.0
+    pub flat: f32 = 0.0
+    pub seed: u32 = 1
+}
+pub fn land_of(f: scene.Flat, s: scene.Schemas) -> Land {
+    for i in f.items {
+        if i.block("terrain") is .Some(b) { return Land { on: true, at: i.pos(), size: s.num(b, "size"), relief: s.num(b, "relief"), scale: s.num(b, "scale"), flat: s.num(b, "flat"), seed: s.num(b, "seed").to_u32() } }
+    }
+    Land {}
+}
+fn noise(x: f32, z: f32, seed: u32) -> f32 {
+    let (i, j) = (x.floor(), z.floor())
+    let (u, v) = (x - i, z - j)
+    let (a, b) = (u * u * (3.0 - 2.0 * u), v * v * (3.0 - 2.0 * v))
+    let (ii, jj) = ((i + 40000.0).to_u32(), (j + 40000.0).to_u32())
+    let p = scene.chance(ii, jj, seed) * (1.0 - a) + scene.chance(ii + 1, jj, seed) * a
+    let q = scene.chance(ii, jj + 1, seed) * (1.0 - a) + scene.chance(ii + 1, jj + 1, seed) * a
+    p * (1.0 - b) + q * b
+}
+/// Height of the ground in metres. Everything that asks gets this same answer.
+pub fn Land.height(l: Land, x: f32, z: f32) -> f32 {
+    if l.relief == 0.0 { return l.at.y }
+    let (u, v) = ((x - l.at.x) / l.scale, (z - l.at.z) / l.scale)
+    let h = noise(u, v, l.seed) + noise(u * 2.1, v * 2.1, l.seed + 1) * 0.4 + noise(u * 4.3, v * 4.3, l.seed + 2) * 0.12
+    let r = ((x - l.at.x) * (x - l.at.x) + (z - l.at.z) * (z - l.at.z)).sqrt()
+    let k = std.f32.smoothstep(l.flat, l.flat + l.scale * 0.8 + 1.0, r)
+    l.at.y + h * l.relief * k
+}
+/// The ground as a mesh whose colours drift between two, with paths trodden into it.
+pub fn Land.mesh(l: Land, a: math.Vec3, b: math.Vec3, paths: [(math.Vec3, math.Vec3, f32)]) -> geo.Mesh {
+    let n: u32 = 321
+    let g = geo.Heights { n, cell: l.size / (n - 1).to_f32(), origin_x: l.at.x - l.size * 0.5, origin_z: l.at.z - l.size * 0.5, h: Vec.filled(n.to_u64() * n.to_u64(), 0.0f32) }
+    for j in 0..n { for i in 0..n { g.h[(j * n + i).to_u64()] = l.height(g.origin_x + i.to_f32() * g.cell, g.origin_z + j.to_f32() * g.cell) } }
+    let m = g.mesh()
+    m.color = Vec.filled(m.vertex_count() * 4, 1.0f32)
+    for i in 0..m.vertex_count() {
+        let p = m.at(i)
+        let k = std.f32.smoothstep(0.45, 0.75, noise(p.x * 0.35, p.z * 0.35, 77) * 0.6 + noise(p.x * 1.7, p.z * 1.7, 78) * 0.4)
+        for (q, r, w) in paths {
+            let run = math.Vec3.new(r.x - q.x, 0.0, r.z - q.z)
+            let t = (((p.x - q.x) * run.x + (p.z - q.z) * run.z) / std.f32.max(run.length_sq(), 0.0001)).clamp(0.0, 1.0)
+            let (dx, dz) = (p.x - q.x - run.x * t, p.z - q.z - run.z * t)
+            let edge = (dx * dx + dz * dz).sqrt() + (noise(p.x * 1.3, p.z * 1.3, 79) - 0.5) * 0.7
+            k = std.f32.max(k, 1.0 - std.f32.smoothstep(w * 0.35, w * 0.5 + 0.35, edge))
+        }
+        let shade = 0.82 + 0.36 * noise(p.x * 2.9, p.z * 2.9, 80)
+        let c = a.lerp(b, k).scale(shade)
+        for (x, v) in [(0u64, c.x), (1u64, c.y), (2u64, c.z)] { m.color[i * 4 + x] = v }
+    }
+    m
+}
+
+const WATER: str = """
+struct Pool { at: vec4f, size: vec4f, color: vec4f };  // size: x, z, depth, wave height
+@group(1) @binding(0) var<storage, read> pools: array<Pool>;
+struct O { @builtin(position) p: vec4f, @location(0) w: vec3f, @location(1) @interpolate(flat) i: u32 };
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> O { let q = array<vec2f, 6>(vec2f(-1,-1), vec2f(-1,1), vec2f(1,1), vec2f(-1,-1), vec2f(1,1), vec2f(1,-1))[v] * 0.5; let g = pools[i]; let w = g.at.xyz + vec3f(q.x * g.size.x, 0, q.y * g.size.y); return O(bones.vp * vec4f(w, 1), w, i); }
+fn h2(p: vec2f) -> vec2f { let q = vec2f(dot(p, vec2f(127.1, 311.7)), dot(p, vec2f(269.5, 183.3))); return fract(sin(q) * 43758.5) * 2.0 - 1.0; }
+fn slope(p: vec2f) -> vec2f { let i = floor(p); let f = fract(p); let u = f * f * (3.0 - 2.0 * f); return mix(mix(h2(i), h2(i + vec2f(1, 0)), u.x), mix(h2(i + vec2f(0, 1)), h2(i + vec2f(1, 1)), u.x), u.y); }
+@fragment fn fs(i: O) -> @location(0) vec4f {
+  let g = pools[i.i]; let t = bones.eye.w; let d = i.w.xz; let far = length(i.w - bones.eye.xyz); let calm = 1.0 / (1.0 + far * 0.02);
+  let s = (slope(d * 0.45 + vec2f(t * 0.25, t * 0.11)) + slope(d * 1.1 - vec2f(t * 0.3, t * -0.22)) * 0.6 + slope(d * 2.7 + vec2f(t * -0.5, t * 0.6)) * 0.35) * g.size.w * calm;
+  let n = normalize(vec3f(s.x, 1.0, s.y)); let v = normalize(bones.eye.xyz - i.w); let uv = i.p.xy * bones.screen.zw;
+  let z0 = textureLoad(bones_scene_depth, vec2i(i.p.xy), 0).r; let deep0 = length(bones_world_from_depth(uv, z0) - i.w);
+  let uv2 = clamp(uv + n.xz * 0.06 * min(deep0, 1.0), vec2f(0.001), vec2f(0.999)); let z = textureLoad(bones_scene_depth, vec2i(uv2 * bones.screen.xy), 0).r;
+  let ok = z < i.p.z; let deep = select(deep0, length(bones_world_from_depth(uv2, z) - i.w), ok); let under = textureSampleLevel(bones_scene_color, bones_linear, select(uv, uv2, ok), 0).rgb;
+  let clear = exp(-deep * vec3f(0.9, 0.45, 0.4)); let lit = 0.25 + 0.12 * bones.sun_color.rgb * max(bones.sun_dir.y, 0.0) * bones_shadow(i.w, vec3f(0, 1, 0));
+  let body = under * clear + g.color.rgb * lit * (1.0 - clear); let f = 0.02 + 0.98 * pow(1.0 - max(dot(n, v), 0.0), 5.0);
+  let r = reflect(-v, n); let glint = pow(max(dot(r, bones.sun_dir.xyz), 0.0), 350.0) * 6.0 * bones_shadow(i.w, vec3f(0, 1, 0)); let foam = smoothstep(0.35, 0.0, deep0) * smoothstep(-0.2, 0.5, slope(d * 3.0 + t * 0.3).x) * 0.35;
+  let c = mix(body, bones_reflection(vec3f(r.x, abs(r.y), r.z), 0.05, i.w), f) + bones.sun_color.rgb * glint + foam * lit * 2.0; return vec4f(bones_fog(c, i.w), 1);
+}
+"""
+/// Every `water` block of a scene as flat rippled planes.
+@derive(Copy) pub struct Pools { pipe: rhi.Pipeline, layout: rhi.Layout, buf: rhi.Buffer, group: rhi.Group, count: u32 = 0 }
+const MAX_POOLS: u64 = 64
+pub fn Pools.new(f: gfx.Frame) -> Pools needs { rhi.Host } {
+    let layout = rhi.layout([rhi.Slot.read(0, rhi.VERTEX | rhi.FRAGMENT)])
+    let s = rhi.shader("${gfx.PRELUDE}${WATER}")
+    let buf = rhi.buffer(MAX_POOLS * 48, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
+    let pipe = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [f.layout, layout], cull: .None, depth_format: gfx.DEPTH, depth_write: false, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }] })
+    Pools { pipe, layout, buf, group: rhi.group(layout, [rhi.Bind.buffer(0, buf)]) }
+}
+pub fn Pools.load(mut w: Pools, f: scene.Flat, s: scene.Schemas) needs { rhi.Host } {
+    let v: Vec<f32> = []
+    for i in f.items {
+        let .Some(b) = i.block("water") else { continue }
+        if v.len() >= MAX_POOLS * 12 { break }
+        let size = scene.parse_numbers(s.value(b, "size"), "m") ?? [10.0f32, 10.0f32]
+        let (p, c) = (i.pos(), s.color(b, "color"))
+        for x in [p.x, p.y, p.z, 0.0, size[0], size[1], s.num(b, "depth"), s.num(b, "waves"), c.x, c.y, c.z, 0.0] { v.push(x) }
+    }
+    w.count = (v.len() / 12).to_u32()
+    if w.count > 0 { rhi.write_f32(w.buf, 0, v) }
+}
+pub fn Pools.draw_late(w: Pools, mut c: rhi.Cmd) {
+    if w.count == 0 { return }
+    c.pipeline(w.pipe)
+    c.group(1, w.group)
+    c.draw(6, w.count)
+}

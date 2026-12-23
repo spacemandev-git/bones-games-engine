@@ -1,0 +1,170 @@
+namespace scene
+
+/// Where somebody can stand and walk, on a grid with several storeys. Good enough to tell whether a goal can be
+/// reached; a navigation system can answer instead through the critic's `reach` function.
+pub struct Walk {
+    pub cell: f32
+    pub x0: f32
+    pub z0: f32
+    pub nx: u32
+    pub nz: u32
+    /// Floors of cell c are first[c]..first[c + 1] in `y` and `label`.
+    first: Vec<u32> = []
+    y: Vec<f32> = []
+    /// Connected region, or 0 where there is no room to stand.
+    label: Vec<u32> = []
+}
+@derive(Copy) pub struct Walker { pub height: f32 = 1.8, pub step: f32 = 0.45, pub radius: f32 = 0.3 }
+
+/// The part of a vertical line at (x, z) that is inside the solid, as (low, high).
+fn Solid.span(s: Solid, x: f32, z: f32) -> Option<(f32, f32)> {
+    let o = s.obb()
+    let from = math.Vec3.new(x, s.hi.y + 1.0, z)
+    let .Some(t) = o.ray(from, math.Vec3.NEG_Y) else { return .None }
+    let .Some(u) = o.ray(math.Vec3.new(x, s.lo.y - 1.0, z), math.Vec3.Y) else { return .None }
+    let (lo, hi) = (s.lo.y - 1.0 + u, from.y - t)
+    if s.kind == .Box || s.kind == .Rock { return .Some((lo, hi)) }
+    // Where the line enters from above, in the shape's own terms -0.5..0.5.
+    let d = math.Vec3.new(x, hi, z).sub(o.c)
+    let (a, b) = (d.dot(o.x) / std.f32.max(o.x.length_sq(), 0.000001) * 0.5, d.dot(o.z) / std.f32.max(o.z.length_sq(), 0.000001) * 0.5)
+    let h = hi - lo
+    let r = (a * a + b * b).sqrt()
+    match s.kind {
+        .Wedge => .Some((lo, lo + h * (0.5 - b).clamp(0.0, 1.0)))
+        .Roof => .Some((lo, lo + h * (1.0 - b.abs() * 2.0).clamp(0.0, 1.0)))
+        .Arch => if a.abs() < 0.34 { .Some((lo + h * 0.72, hi)) } else { .Some((lo, hi)) }
+        .Cone => if r < 0.5 { .Some((lo, hi - h * r * 2.0)) } else { .None }
+        .Dome => if r < 0.5 { .Some((lo, lo + h * (1.0 - r * r * 4.0).sqrt())) } else { .None }
+        .Sphere => if r < 0.5 { .Some((lo + h * 0.5 * (1.0 - (1.0 - r * r * 4.0).sqrt()), hi - h * 0.5 * (1.0 - (1.0 - r * r * 4.0).sqrt()))) } else { .None }
+        _ => if r < 0.5 { .Some((lo, hi)) } else { .None }
+    }
+}
+/// Builds the grid over the box `lo`..`hi`. Cells are 0.3 m, or wider when that would make more than 512 a side.
+pub fn Walk.build(solids: [Solid], ground: |f32, f32| -> f32 from {}, lo: math.Vec3, hi: math.Vec3, who: Walker) -> Walk {
+    let cell = std.f32.max(0.3, std.f32.max(hi.x - lo.x, hi.z - lo.z) / 512.0)
+    let nx = std.num.max(((hi.x - lo.x) / cell).ceil().to_u32(), 1)
+    let nz = std.num.max(((hi.z - lo.z) / cell).ceil().to_u32(), 1)
+    let w = Walk { cell, x0: lo.x, z0: lo.z, nx, nz }
+    let n = nx.to_u64() * nz.to_u64()
+    // Solid spans per cell as linked lists.
+    let head: Vec<u32> = Vec.filled(n, NONE)
+    let next: Vec<u32> = []
+    let (low, high): (Vec<f32>, Vec<f32>) = ([], [])
+    for s in solids {
+        let i0 = ((s.lo.x - lo.x) / cell).floor().to_i32()
+        let i1 = ((s.hi.x - lo.x) / cell).floor().to_i32()
+        let j0 = ((s.lo.z - lo.z) / cell).floor().to_i32()
+        let j1 = ((s.hi.z - lo.z) / cell).floor().to_i32()
+        for j in std.num.max(j0, 0)..=std.num.min(j1, nz.to_i32() - 1) { for i in std.num.max(i0, 0)..=std.num.min(i1, nx.to_i32() - 1) {
+            let .Some(p) = s.span(lo.x + (i.to_f32() + 0.5) * cell, lo.z + (j.to_f32() + 0.5) * cell) else { continue }
+            let c = (j * nx.to_i32() + i).to_u64()
+            next.push(head[c])
+            head[c] = (low.len()).to_u32()
+            low.push(p.0)
+            high.push(p.1)
+        } }
+    }
+    for c in 0..n {
+        w.first.push(w.y.len().to_u32())
+        let base = ground(lo.x + ((c % nx.to_u64()).to_f32() + 0.5) * cell, lo.z + ((c / nx.to_u64()).to_f32() + 0.5) * cell)
+        let k = head[c]
+        let floors: Vec<f32> = [base]
+        while k != NONE {
+            floors.push(high[k.to_u64()])
+            k = next[k.to_u64()]
+        }
+        floors.sort_by { a, b => if a < b { std.Ordering.Less } else if a > b { std.Ordering.Greater } else { std.Ordering.Equal } }
+        let last = -std.f32.MAX
+        for f in floors {
+            if f < base - 0.001 || f - last < 0.02 { continue }
+            k = head[c]
+            let free = true
+            while k != NONE {
+                if low[k.to_u64()] < f + who.height && high[k.to_u64()] > f + 0.02 { free = false }
+                k = next[k.to_u64()]
+            }
+            if free {
+                w.y.push(f)
+                last = f
+            }
+        }
+    }
+    w.first.push(w.y.len().to_u32())
+    // No room for the shoulders: something within the radius is higher than a step.
+    let reach = (who.radius / cell).ceil().to_i32()
+    let shut: Vec<bool> = Vec.filled(w.y.len(), false)
+    for c in 0..n {
+        let (i, j) = ((c % nx.to_u64()).to_i32(), (c / nx.to_u64()).to_i32())
+        for f in w.first[c]..w.first[c + 1] {
+            let y = w.y[f.to_u64()]
+            for (dx, dz) in [(reach, 0i32), (-reach, 0i32), (0i32, reach), (0i32, -reach)] {
+                let (a, b) = (i + dx, j + dz)
+                if a < 0 || b < 0 || a >= nx.to_i32() || b >= nz.to_i32() { continue }
+                let k = head[(b * nx.to_i32() + a).to_u64()]
+                while k != NONE {
+                    if low[k.to_u64()] < y + who.height && high[k.to_u64()] > y + who.step { shut[f.to_u64()] = true }
+                    k = next[k.to_u64()]
+                }
+            }
+        }
+    }
+    w.label = Vec.filled(w.y.len(), 0u32)
+    let zone: u32 = 0
+    let todo: Vec<(u32, u32)> = []
+    for c0 in 0..n { for f0 in w.first[c0]..w.first[c0 + 1] {
+        if w.label[f0.to_u64()] != 0 || shut[f0.to_u64()] { continue }
+        zone += 1
+        w.label[f0.to_u64()] = zone
+        todo.push((c0.to_u32(), f0))
+        while todo.len() > 0 {
+            let (c, f) = todo[todo.len() - 1]
+            todo.truncate(todo.len() - 1)
+            let (i, j) = ((c % nx).to_i32(), (c / nx).to_i32())
+            for (dx, dz) in [(1i32, 0i32), (-1i32, 0i32), (0i32, 1i32), (0i32, -1i32)] {
+                let (a, b) = (i + dx, j + dz)
+                if a < 0 || b < 0 || a >= nx.to_i32() || b >= nz.to_i32() { continue }
+                let q = (b * nx.to_i32() + a).to_u32()
+                for g in w.first[q.to_u64()]..w.first[q.to_u64() + 1] {
+                    if w.label[g.to_u64()] == 0 && !shut[g.to_u64()] && (w.y[g.to_u64()] - w.y[f.to_u64()]).abs() <= who.step {
+                        w.label[g.to_u64()] = zone
+                        todo.push((q, g))
+                    }
+                }
+            }
+        }
+    } }
+    w
+}
+/// The nearest place to stand within `far` metres of `p`, and its region.
+pub fn Walk.stand(w: Walk, p: math.Vec3, far: f32) -> Option<(math.Vec3, u32)> {
+    let best = far * far
+    let hit: Option<(math.Vec3, u32)> = .None
+    let r = (far / w.cell).ceil().to_i32()
+    let (ci, cj) = (((p.x - w.x0) / w.cell).floor().to_i32(), ((p.z - w.z0) / w.cell).floor().to_i32())
+    for j in std.num.max(cj - r, 0)..=std.num.min(cj + r, w.nz.to_i32() - 1) { for i in std.num.max(ci - r, 0)..=std.num.min(ci + r, w.nx.to_i32() - 1) {
+        let c = (j * w.nx.to_i32() + i).to_u64()
+        let (x, z) = (w.x0 + (i.to_f32() + 0.5) * w.cell, w.z0 + (j.to_f32() + 0.5) * w.cell)
+        for f in w.first[c]..w.first[c + 1] {
+            if w.label[f.to_u64()] == 0 { continue }
+            let q = math.Vec3.new(x, w.y[f.to_u64()], z)
+            let d = q.distance_sq(p)
+            if d < best {
+                best = d
+                hit = .Some((q, w.label[f.to_u64()]))
+            }
+        }
+    } }
+    hit
+}
+/// True when somebody can walk from `a` to within a metre and a half of `b`.
+pub fn Walk.reaches(w: Walk, a: math.Vec3, b: math.Vec3) -> bool {
+    let .Some(p) = w.stand(a, 1.5) else { return false }
+    // The goal may stand on a table: any zone near it will do.
+    let r = (1.5 / w.cell).ceil().to_i32()
+    let (ci, cj) = (((b.x - w.x0) / w.cell).floor().to_i32(), ((b.z - w.z0) / w.cell).floor().to_i32())
+    for j in std.num.max(cj - r, 0)..=std.num.min(cj + r, w.nz.to_i32() - 1) { for i in std.num.max(ci - r, 0)..=std.num.min(ci + r, w.nx.to_i32() - 1) {
+        let c = (j * w.nx.to_i32() + i).to_u64()
+        for f in w.first[c]..w.first[c + 1] { if w.label[f.to_u64()] == p.1 && (w.y[f.to_u64()] - b.y).abs() < 1.5 { return true } }
+    } }
+    false
+}

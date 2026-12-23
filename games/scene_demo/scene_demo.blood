@@ -1,0 +1,437 @@
+/// Shows a scene file and follows it while it is edited.
+///
+/// Settings: SCENE=courtyard|camp|dungeon|harbour, SCENE_REPORT=dir (map, labelled picture, critic, outline),
+/// SCENE_OPS=file (edits applied while running), SCENE_PICK=x,y, SCENE_NEAR=name, SCENE_FIX=1 (apply the critic's
+/// fixes), SCENE_SAVE=file, SCENE_BENCH=entities.
+namespace scene_demo
+
+const SCENES: [str; 4] = ["courtyard", "camp", "dungeon", "harbour"]
+
+/// One mesh. `mover` is the script that carries it, or -1.
+@derive(Copy) struct Draw { model: u32, mover: i32, at: math.Mat4, tint: math.Vec4 }
+@derive(Copy) struct Lamp { light: gfx.Light, mover: i32, item: u32, flicker: f32 }
+@derive(Copy, Eq) enum Move { Bob, Sway, Spin }
+/// A script that moves its item and everything that hangs on it, on top of where the scene puts it.
+@derive(Copy) struct Mover { how: Move, item: u32, parent: i32, at: math.Mat4, back: math.Mat4, period: f32, amount: f32, roll: f32 }
+pub struct Game {
+    app: app.App
+    frame: gfx.Frame
+    batch: gfx.Batch
+    pools: Pools
+    schemas: scene.Schemas
+    which: u64 = 0
+    file: scene.Watch
+    libs: Vec<scene.Watch> = []
+    lib_text: Vec<str> = []
+    text: str = ""
+    editor: Option<scene.Editor> = Option.None
+    built: Option<scene.Built> = Option.None
+    land: Land = Land {}
+    /// Batch models by what they are made of; kept for the whole run.
+    models: Map<str, u32> = Map.new()
+    ground: Option<u32> = Option.None
+    ground_key: str = ""
+    /// What each frame needs, worked out once per change.
+    draws: Vec<Draw> = []
+    movers: Vec<Mover> = []
+    lamps: Vec<Lamp> = []
+    lens: scene.Lens = scene.Lens { eye: math.Vec3 { x: 0.0, y: 2.0, z: 5.0 }, target: math.Vec3 { x: 0.0, y: 0.0, z: 0.0 } }
+    env: gfx.Environment = gfx.Environment {}
+    /// Seconds each item's script has been running. Survives edits.
+    clock: Vec<f32> = []
+    yaw: f32 = 0.0
+    pitch: f32 = 0.0
+    zoom: f32 = 1.0
+    frames: u64 = 0
+    ops: str = ""
+    /// Fastest frame so far: CPU nanoseconds, and GPU milliseconds by timer slot. Other programs only ever add to them.
+    cpu: u64 = std.u64.MAX
+    gpu: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+}
+
+fn file_of(name: str) -> str needs { rhi.Plat } {
+    if name.contains("/") { return name.clone() }
+    if rhi.Plat.is_web() != 0 || app.env("BONES_ASSETS").is_some() { "$name.scene" } else { "games/scene_demo/assets/$name.scene" }
+}
+pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
+    let a = app.App.open("Bones scenes", 1280, 720)
+    let f = gfx.Frame.new()
+    let name = app.env("SCENE") ?? "courtyard"
+    let g = Game { app: a, batch: gfx.Batch.new(f), pools: Pools.new(f), frame: f, schemas: scene.Schemas.standard(), file: scene.Watch.new(file_of(name)) }
+    for i in 0..SCENES.len() { if SCENES[i] == name { g.which = i } }
+    if app.env("BONES_FRAMES") is .Some(n) { g.frames = std.num.parse_u64(n) ?? 0 }
+    if app.env("SCENE_OPS") is .Some(p) { if app.load_now(p) is .Some(b) { g.ops = std.text.from_utf8(b) ?? "" } }
+    g
+}
+
+/// No model files here: `model` blocks show as their box.
+fn bounds_of(_file: str) -> Option<math.Aabb> { .None }
+
+/// Reads the files that changed and brings the running game in line with them.
+fn Game.follow(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    let fresh = false
+    if g.file.poll() is .Some(t) {
+        g.text = t
+        fresh = true
+        let d = scene.parse(g.text, g.schemas)
+        let want = d.includes()
+        if want.len() != g.libs.len() {
+            g.libs = []
+            for w in want { g.libs.push(scene.Watch.new(file_of(w.replace(".scene", "")))) }
+            g.lib_text = Vec.filled(want.len(), "")
+        }
+    }
+    let reload = g.editor.is_none()
+    for i in 0..g.libs.len() {
+        if g.libs[i].poll() is .Some(t) {
+            g.lib_text[i] = t
+            fresh = true
+            reload = true
+        }
+    }
+    if g.text.is_empty() || !fresh { return }
+    for t in g.lib_text { if t.is_empty() { return } }
+    let d = scene.parse(g.text, g.schemas)
+    for t in g.lib_text { d.link(scene.parse(t, g.schemas)) }
+    for p in d.problems { app.log(p.text()) }
+    if !reload {
+        // The file moved on: take over what changed as one step of its author.
+        let e = g.editor.take() ?? { return }
+        let o = e.apply("file", e.rev, scene.diff(e.doc, d))
+        if !o.ok { app.log(o.text) }
+        g.editor = .Some(e)
+    } else { g.editor = .Some(scene.Editor.new(d, g.schemas.clone())) }
+    g.rebuild()
+}
+/// Works the scene out again and changes only what differs in the running game.
+fn Game.rebuild(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    let t0 = std.perf.now_ns()
+    let e = g.editor.take() ?? { return }
+    let land = land_of(e.doc.flatten(g.schemas), g.schemas)
+    let bad: Vec<scene.Problem> = []
+    let _ = e.settle({ m => bounds_of(m) }, { x, z => land.height(x, z) }, mut bad)
+    for p in bad { app.log(p.text()) }
+    let b = e.doc.build(g.schemas, { m => bounds_of(m) }, { x, z => land.height(x, z) })
+    for p in b.flat.problems { app.log(p.text()) }
+    if g.built is .Some(old) {
+        let d = scene.delta(old.flat, b.flat)
+        app.log("live: ${d.text(old.flat, b.flat)} (${(std.perf.now_ns() - t0) / 1000} us)")
+        g.clock = d.carry(g.clock, { _i => 0.0 })
+    } else { g.clock = Vec.filled(b.flat.items.len(), 0.0f32) }
+    g.land = land
+    g.make_ground(b)
+    g.draws.clear()
+    let carried = g.find_movers(b.flat)
+    for i in 0..b.flat.items.len() {
+        for q in b.solids.range(i.to_u32()).0..b.solids.range(i.to_u32()).1 {
+            let s = b.solids.all[q]
+            let k = b.flat.items[i].blocks[s.block.to_u64()]
+            // Bevels depend on the size, so a size is a part of what a model is.
+            let size = g.schemas.vec(k, "size")
+            let key = "${g.schemas.value(k, "kind")} ${scene.vec3_text(size)} ${g.schemas.value(k, "color")} ${g.schemas.value(k, "rough")} ${g.schemas.value(k, "metal")} ${g.schemas.value(k, "glow")} ${g.schemas.value(k, "alpha")}"
+            let model = g.models.get_cloned(key) ?? {
+                let c = g.schemas.color(k, "color")
+                let alpha = g.schemas.num(k, "alpha")
+                let m = geo.Material { albedo: c, rough: g.schemas.num(k, "rough"), metal: g.schemas.num(k, "metal"), emissive: c.scale(g.schemas.num(k, "glow")), opacity: alpha, alpha: if alpha < 1.0 { .Blend } else { .Opaque } }
+                let made = g.batch.add_mesh(s.kind.mesh(size, if std.f32.max(size.x, size.z) > 0.6 { 40 } else { 16 }), m)
+                g.models.insert(key, made)
+                made
+            }
+            // Neighbours never have quite the same colour.
+            let v = 0.9 + 0.2 * scene.chance(i.to_u32(), s.block, 9)
+            let warm = 0.97 + 0.06 * scene.chance(i.to_u32(), s.block, 10)
+            g.draws.push(Draw { model, mover: carried[i], at: s.unit, tint: math.Vec4.new(v * warm, v, v / warm, 1.0) })
+        }
+    }
+    g.pools.load(b.flat, g.schemas)
+    g.lens = lens_of(b, g.schemas)
+    g.env = air_of(b.flat, g.schemas)
+    g.built = .Some(b)
+    g.editor = .Some(e)
+}
+fn Game.make_ground(mut g: Game, b: scene.Built) needs { rhi.Host } {
+    if !g.land.on { 
+        g.ground = .None
+        return
+    }
+    let paths: Vec<(math.Vec3, math.Vec3, f32)> = []
+    let key = ""
+    let (a, c) = (math.Vec3.ONE, math.Vec3.ONE)
+    for i in b.flat.items {
+        if i.block("terrain") is .Some(t) {
+            for x in t.args { key.push("${x.key}=${x.value} ") }
+            key.push(scene.vec3_text(i.pos()))
+            a = g.schemas.color(t, "color")
+            c = g.schemas.color(t, "second")
+        }
+        if i.block("path") is .Some(p) && !i.tags.contains("plan") {
+            let pts = scene.parse_points(p.raw("points")) ?? []
+            key.push("${p.raw("points")} ${p.raw("width")}")
+            for k in 1..std.num.max(pts.len(), 1) { paths.push((i.world.transform_point3(pts[k - 1]), i.world.transform_point3(pts[k]), g.schemas.num(p, "width"))) }
+        }
+    }
+    if key == g.ground_key { return }
+    g.ground_key = key
+    g.ground = .Some(g.batch.add_mesh(g.land.mesh(a, c, paths), geo.Material { albedo: math.Vec3.ONE, rough: 0.95 }))
+}
+
+/// Collects scripts and lamps. Returns the mover of each item.
+fn Game.find_movers(mut g: Game, f: scene.Flat) -> Vec<i32> {
+    let s = g.schemas
+    g.movers.clear()
+    g.lamps.clear()
+    let by: Vec<i32> = Vec.with_capacity(f.items.len())
+    for k in 0..f.items.len() {
+        let i = f.items[k]
+        let mover = if i.parent < 0 { -1 } else { by[i.parent.to_u64()] }
+        let flicker: f32 = 0.0
+        if i.block("script") is .Some(b) {
+            let how: Option<Move> = match b.raw("name") { "bob" => .Some(.Bob), "sway" => .Some(.Sway), "spin" => .Some(.Spin), _ => .None }
+            if how is .Some(h) {
+                let period = if b.has("period") { s.num(b, "period") } else { 4.0 }
+                g.movers.push(Mover { how: h, item: k.to_u32(), parent: mover, at: i.world, back: i.world.try_inverse() ?? math.Mat4.IDENTITY, period: std.f32.max(period, 0.05), amount: if h == .Bob { s.num(b, "height") } else { s.num(b, "angle") * std.f32.PI / 180.0 }, roll: s.num(b, "roll") * std.f32.PI / 180.0 })
+                mover = (g.movers.len() - 1).to_i32()
+            }
+            if b.raw("name") == "flicker" { flicker = s.num(b, "amount") }
+        }
+        by.push(mover)
+        if i.block("light") is .Some(l) {
+            let light = gfx.Light { pos: i.world.transform_point3(s.vec(l, "offset")), range: s.num(l, "range"), color: s.color(l, "color").scale(s.num(l, "power")), spot: s.value(l, "kind") == "spot", dir: i.world.transform_vector3(s.vec(l, "aim")), angle: s.num(l, "angle") * std.f32.PI / 180.0 }
+            g.lamps.push(Lamp { light, mover, item: k.to_u32(), flicker })
+        }
+    }
+    by
+}
+fn Mover.now(m: Mover, t: f32) -> math.Mat4 {
+    let k = t / m.period * std.f32.TAU + m.at.w_axis.x * 1.7 + m.at.w_axis.z
+    let own = match m.how {
+        .Bob => math.Mat4.from_translation(math.Vec3.new(0.0, k.sin() * m.amount, 0.0)).mul(math.Mat4.from_rotation_z((k * 0.8).sin() * m.roll))
+        .Sway => math.Mat4.from_rotation_z(k.sin() * m.amount)
+        .Spin => math.Mat4.from_rotation_y(k)
+    }
+    m.at.mul(own).mul(m.back)
+}
+
+/// The camera the scene asks for, or a view of all of it.
+fn lens_of(b: scene.Built, s: scene.Schemas) -> scene.Lens {
+    let mid = b.lo.add(b.hi).scale(0.5)
+    let l = scene.Lens { eye: mid.add(math.Vec3.new(0.0, (b.hi.x - b.lo.x) * 0.5, (b.hi.z - b.lo.z) * 0.8)), target: mid }
+    for i in b.flat.items { if i.block("camera") is .Some(k) {
+        l = scene.Lens { eye: i.pos(), target: s.vec(k, "target"), fov: s.num(k, "fov") * std.f32.PI / 180.0 }
+        break
+    } }
+    l
+}
+/// That camera after the mouse has turned it.
+fn Game.look(g: Game) -> scene.Lens {
+    let l = g.lens
+    let v = l.eye.sub(l.target).scale(g.zoom)
+    let side = math.Vec3.Y.cross(v).normalize_or_zero()
+    scene.Lens { eye: l.target.add(math.Quat.from_rotation_y(g.yaw).mul(math.Quat.from_axis_angle(side, g.pitch)).mul_vec3(v)), ..l }
+}
+fn air_of(f: scene.Flat, s: scene.Schemas) -> gfx.Environment {
+    let e = gfx.Environment { sun_color: math.Vec3.ZERO, sun_dir: math.Vec3.new(0.0, -1.0, 0.0) }
+    for i in f.items {
+        if i.block("sky") is .Some(k) {
+            e.zenith = s.color(k, "zenith")
+            e.horizon = s.color(k, "horizon")
+            e.ground = s.color(k, "ground")
+            e.fog_density = s.num(k, "fog")
+            e.exposure = s.num(k, "exposure")
+        }
+        if i.block("sun") is .Some(k) {
+            let (a, h) = (s.num(k, "azimuth") * std.f32.PI / 180.0, s.num(k, "height") * std.f32.PI / 180.0)
+            e.sun_dir = math.Vec3.new(a.sin() * h.cos(), h.sin(), -a.cos() * h.cos())
+            e.sun_color = s.color(k, "color").scale(s.num(k, "power"))
+        }
+    }
+    e.shadow_distance = 90.0
+    e
+}
+
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    if !g.app.begin() { return }
+    let t0 = std.perf.now_ns()
+    if g.app.input.hit(app.KEY_TAB) {
+        g.which = (g.which + 1) % SCENES.len()
+        g.file = scene.Watch.new(file_of(SCENES[g.which]))
+        g.text = ""
+        g.libs = []
+        g.editor = .None
+        g.built = .None
+        g.yaw = 0.0
+        g.pitch = 0.0
+        g.zoom = 1.0
+    }
+    g.follow()
+    if g.app.frame == 20 && !g.ops.is_empty() {
+        if g.editor.take() is .Some(e0) {
+            let e = e0.clone()
+            app.log("ops: ${e.apply_text("agent", e.rev, g.ops).text}")
+            g.editor = .Some(e)
+            g.rebuild()
+        }
+    }
+    let (undo, redo) = (g.app.input.hit(app.KEY_Q), g.app.input.hit(app.KEY_E))
+    if undo || redo { if g.editor.take() is .Some(e0) {
+        let e = e0.clone()
+        let what = if undo { e.undo() } else { e.redo() }
+        app.log(if what.is_empty() { "nothing to undo or redo" } else { what })
+        g.editor = .Some(e)
+        g.rebuild()
+    } }
+    if g.app.input.button[1] {
+        g.yaw -= g.app.input.mouse_dx * 0.005
+        g.pitch = (g.pitch - g.app.input.mouse_dy * 0.004).clamp(-0.6, 0.6)
+    }
+    g.zoom = (g.zoom * (1.0 - g.app.input.wheel * 0.05)).clamp(0.2, 3.0)
+
+    let lens = g.look()
+    let lights: Vec<gfx.Light> = Vec.with_capacity(g.lamps.len())
+    g.batch.clear()
+    if g.ground is .Some(m) { g.batch.push(m, math.Mat4.IDENTITY) }
+    for t in mut g.clock { t += g.app.dt }
+    // What each script has done so far, in world terms. Parents come first.
+    let moved: Vec<math.Mat4> = Vec.with_capacity(g.movers.len())
+    for m in g.movers {
+        let own = m.now(g.clock[m.item.to_u64()])
+        moved.push(if m.parent < 0 { own } else { moved[m.parent.to_u64()].mul(own) })
+    }
+    for d in g.draws { g.batch.push_tinted(d.model, if d.mover < 0 { d.at } else { moved[d.mover.to_u64()].mul(d.at) }, d.tint) }
+    for l in g.lamps {
+        let q = l.light
+        if l.mover >= 0 { q.pos = moved[l.mover.to_u64()].transform_point3(q.pos) }
+        if l.flicker > 0.0 {
+            let k = g.clock[l.item.to_u64()] * 9.0 + q.pos.x * 5.0 + q.pos.z * 3.0
+            q.color = q.color.scale(1.0 + l.flicker * (k.sin() * 0.5 + (k * 2.3).sin() * 0.3 + (k * 0.37).sin() * 0.2))
+        }
+        lights.push(q)
+    }
+    if g.app.input.button_pressed[1] || g.app.input.hit(app.KEY_R) { if g.built is .Some(b) {
+        if g.app.input.button_pressed[1] { app.log("click: ${b.pick(b.id_view(lens, 640, 640 * g.app.h / g.app.w, .None), g.app.input.mouse_x.to_u32(), g.app.input.mouse_y.to_u32(), g.app.w, g.app.h)}") }
+        if g.app.input.hit(app.KEY_R) { if g.editor is .Some(e) { app.log(scene.findings_text(judge(g, e, b))) } }
+    } }
+    g.batch.upload()
+    g.frame.begin(g.app.w, g.app.h, g.app.time, gfx.Camera { eye: lens.eye, target: lens.target, fov: lens.fov }, g.env, lights)
+    let c = rhi.Cmd.new()
+    for k in 0..gfx.CASCADES {
+        g.frame.begin_shadow(mut c, k)
+        g.batch.cast(mut c)
+        c.end()
+    }
+    g.frame.begin_opaque(mut c)
+    g.batch.draw(mut c)
+    c.end()
+    g.frame.begin_late(mut c)
+    g.pools.draw_late(mut c)
+    g.batch.draw_late(mut c)
+    c.end()
+    g.frame.finish(mut c)
+    let _ = c.submit()
+    if g.app.frame > 30 && g.app.frame + 1 != g.frames {
+        g.cpu = std.num.min(g.cpu, std.perf.now_ns() - t0)
+        for k in 1..4u32 { 
+            let (t, best) = (rhi.timing(k), g.gpu[k.to_u64()])
+            if t > 0.0 && (best == 0.0 || t < best) { g.gpu[k.to_u64()] = t }
+        }
+    }
+    if g.frames > 0 && g.app.frame + 1 == g.frames { report(g, lens) }
+    g.app.end()
+}
+fn judge(g: Game, e: scene.Editor, b: scene.Built) -> Vec<scene.Finding> needs { rhi.Plat } {
+    let l = g.land
+    let files: Vec<str> = []
+    for i in b.flat.items { for k in i.blocks { for a in k.args { if a.key == "file" && !files.contains(a.value) && app.load_now(a.value).is_some() { files.push(a.value.clone()) } } } }
+    scene.criticise(e.doc, g.schemas, b, { x, z => l.height(x, z) }, { f => files.contains(f) }, { p, q => b.walk.reaches(p, q) }, scene.Taste {})
+}
+/// Everything an agent wants to read about the scene, once, after the last frame.
+fn report(g: Game, lens: scene.Lens) needs { rhi.Host, rhi.Plat } {
+    let .Some(e) = g.editor else {
+        app.log("scene_demo: no scene; ${g.file.path} is missing")
+        return
+    }
+    let .Some(b) = g.built else { return }
+    let land = g.land
+    let found = judge(g, e, b)
+    app.log("critic: ${scene.findings_text(found)}")
+    if app.env("SCENE_NEAR") is .Some(n) { app.log("near $n:\n${b.near(n, 3.0)}") }
+    let hide: Option<geo.Mesh> = if land.on { .Some(land.mesh(math.Vec3.ONE, math.Vec3.ONE, [])) } else { .None }
+    let pick = app.env("SCENE_PICK")
+    let dir = app.env("SCENE_REPORT")
+    if pick.is_some() || dir.is_some() {
+        let v = b.id_view(lens, 640, 640 * g.app.h / g.app.w, hide)
+        if pick is .Some(p) { if scene.parse_numbers(p, "") is .Some(q) && q.len() == 2 { app.log("pick $p: ${b.pick(v, q[0].to_u32(), q[1].to_u32(), g.app.w, g.app.h)}") } }
+        if dir is .Some(o) {
+            let shot = scene.Canvas { w: g.app.w, h: g.app.h, px: rhi.read_pixels(rhi.SCREEN, g.app.w, g.app.h, true) }
+            let _ = b.label(v, mut shot, 0.6)
+            let _ = rhi.Plat.file_write("$o/labels.png", shot.png())
+            let col = math.Vec3.splat(0.12)
+            for i in b.flat.items { if i.block("terrain") is .Some(t) { col = g.schemas.color(t, "color") } }
+            let _ = rhi.Plat.file_write("$o/map.png", b.map(e.doc, g.schemas, { x, z => land.height(x, z) }, col, scene.MapView {}).png())
+            let _ = rhi.Plat.file_write("$o/report.txt", "${scene.findings_text(found)}\n${b.ascii(e.doc, g.schemas, 100)}\n${b.outline(e.doc)}\n${e.history()}")
+        }
+    }
+    if app.env("SCENE_FIX").is_some() {
+        let f = e.clone()
+        for x in found { if !x.fix.is_empty() { app.log("fix ${x.entity}: ${f.apply_text("critic", f.rev, x.fix).text}") } }
+        if app.env("SCENE_SAVE") is .Some(p) { let _ = rhi.Plat.file_write(p, f.doc.text()) }
+    } else if app.env("SCENE_SAVE") is .Some(p) { let _ = rhi.Plat.file_write(p, e.doc.text()) }
+}
+
+/// Times every stage on a made-up scene of `n` entities.
+fn bench(n: u64) needs { rhi.Plat } {
+    let s = scene.Schemas.standard()
+    let o = std.bytes.Bytes.new()
+    o.push_str("prefab lamp height=3\n  entity post\n    mesh cylinder size=0.1,$$height,0.1\n  entity bulb parent=post at=0,$$height,0\n    light point power=20\nend\n")
+    let side = (n.to_f64().sqrt().ceil()).to_u64()
+    for i in 0..n {
+        let (x, z) = ((i % side) * 3, (i / side) * 3)
+        if i % 10 == 9 { o.push_str("entity lamp_$i of=lamp at=$x,0,$z height=4 yaw=${i % 360}\n") } else { o.push_str("entity crate_$i at=$x,0,$z.5 yaw=${i % 90} tags=wood  // row ${i / side}\n  mesh box size=1,1.25,0.8 color=#8a5a33 rough=0.8\n  body dynamic mass=12\n") }
+    }
+    let text = o.to_str() ?? ""
+    let t = std.perf.now_ns()
+    let d = scene.parse(text, s)
+    let t1 = std.perf.now_ns()
+    let back = d.text()
+    let t2 = std.perf.now_ns()
+    let f = d.flatten(s)
+    let t3 = std.perf.now_ns()
+    let w = f.solids(s, { m => bounds_of(m) })
+    let t4 = std.perf.now_ns()
+    let e = scene.Editor.new(d.clone(), s.clone())
+    let t5 = std.perf.now_ns()
+    let r = e.apply_text("bench", 1, "set crate_5000 at=1,2,3 mesh.color=#ff0000\nrename crate_7000 box_7000\nremove crate_8000")
+    let t6 = std.perf.now_ns()
+    let f2 = e.doc.flatten(s)
+    let t7 = std.perf.now_ns()
+    let q = scene.delta(f, f2)
+    let t8 = std.perf.now_ns()
+    let ops = scene.diff(d, e.doc)
+    let t9 = std.perf.now_ns()
+    let b = d.build(s, { m => bounds_of(m) }, { _x, _z => 0.0 })
+    let t10 = std.perf.now_ns()
+    let found = scene.criticise(d, s, b, { _x, _z => 0.0 }, { _f => true }, { p, c => b.walk.reaches(p, c) }, scene.Taste {})
+    let t11 = std.perf.now_ns()
+    app.log("$n entities, ${text.len() / 1024} KiB, same text back: ${back == text}, ${f.items.len()} items, ${w.all.len()} solids, ${r.text}, ${q.text(f, f2)}, ${ops.len()} edits differ, ${found.len()} findings")
+    app.log("ms: parse ${(t1 - t) / 1000000}, print ${(t2 - t1) / 1000000}, flatten ${(t3 - t2) / 1000000}, solids ${(t4 - t3) / 1000000}, three edits ${(t6 - t5) / 1000000}, delta ${(t8 - t7) / 1000000}, diff ${(t9 - t8) / 1000000}, build ${(t10 - t9) / 1000000}, critic ${(t11 - t10) / 1000000}")
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat } {
+        if app.env("SCENE_BENCH") is .Some(n) {
+            bench(std.num.parse_u64(n) ?? 100000)
+            return 0
+        }
+        let g = init()
+        while !g.app.quit { frame(mut g) }
+        app.log("fastest: gpu ms opaque ${g.gpu[1]} late ${g.gpu[2]} post ${g.gpu[3]}, cpu ${g.cpu / 1000} us")
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}

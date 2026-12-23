@@ -1,0 +1,415 @@
+namespace scene
+
+/// One block of an expanded entity.
+@derive(Eq) pub struct Block { pub word: str, pub args: Vec<Arg> }
+pub fn Block.has(b: Block, key: str) -> bool {
+    for a in b.args { if a.key == key { return true } }
+    false
+}
+/// The written value, or empty.
+pub fn Block.raw(b: Block, key: str) -> view str {
+    for i in 0..b.args.len() { if b.args[i].key == key { return b.args[i].value } }
+    ""
+}
+/// The written value, or the schema's default.
+pub fn Schemas.value(s: Schemas, b: Block, key: str) -> str {
+    for a in b.args { if a.key == key { return a.value.clone() } }
+    if s.find(b.word) is .Some(d) { if d.field(key) is .Some(f) { return f.default.clone() } }
+    ""
+}
+pub fn Schemas.num(s: Schemas, b: Block, key: str) -> f32 { scan_number(s.value(b, key), 0).0 }
+pub fn Schemas.vec(s: Schemas, b: Block, key: str) -> math.Vec3 { parse_vec3(s.value(b, key).replace("deg", "")) ?? math.Vec3.ZERO }
+pub fn Schemas.color(s: Schemas, b: Block, key: str) -> math.Vec3 { parse_color(s.value(b, key)) ?? math.Vec3.ONE }
+pub fn Schemas.yes(s: Schemas, b: Block, key: str) -> bool { s.value(b, key) == "yes" }
+
+/// An entity ready to run: prefabs expanded, copies made, parents applied.
+pub struct Item {
+    /// Unique in the scene: `lamp1`, `lamp1.bulb`, `stone.3`.
+    pub name: str
+    /// Like `name`, but keeps its value when entities are renamed. Key running state by this.
+    pub id: str
+    /// The scene entity it comes from.
+    pub node: u32
+    /// Which copy of a `place` with many, from 1; 0 when it is the only one.
+    pub copy: u32 = 0
+    pub parent: i32 = -1
+    /// Which thing it is a part of: an entity, or one copy of it, with all its prefab's parts.
+    pub unit: u32 = 0
+    pub tags: str = ""
+    pub prefab: str = ""
+    pub world: math.Mat4
+    pub blocks: Vec<Block> = []
+}
+pub fn Item.pos(i: Item) -> math.Vec3 { math.Vec3.new(i.world.w_axis.x, i.world.w_axis.y, i.world.w_axis.z) }
+/// The way it faces: its -z.
+pub fn Item.forward(i: Item) -> math.Vec3 { i.world.transform_vector3(math.Vec3.NEG_Z).normalize_or_zero() }
+pub fn Item.block(i: Item, word: str) -> Option<view Block> {
+    for k in 0..i.blocks.len() { if i.blocks[k].word == word { return i.blocks.get_view(k) } }
+    .None
+}
+/// A scene with nothing left to look up. Parents come before children.
+pub struct Flat {
+    pub items: Vec<Item> = []
+    index: Map<str, u32> = Map.new()
+    /// First item of each unit. The items of a unit follow each other.
+    pub units: Vec<u32> = []
+    /// First item of each document node, or `NONE`.
+    first: Vec<u32> = []
+    pub problems: Vec<Problem> = []
+}
+pub fn Flat.find(f: Flat, name: str) -> Option<u32> { f.index.get_cloned(name) }
+/// True when the item or one of its parents carries the tag.
+pub fn Flat.tagged(f: Flat, i: u32, tag: str) -> bool {
+    let k = i.to_i32()
+    while k >= 0 {
+        let t = f.items[k.to_u64()].tags
+        if t.contains(tag) { for x in t.split(",") { if x == tag { return true } } }
+        k = f.items[k.to_u64()].parent
+    }
+    false
+}
+
+/// Items of a unit as a range.
+pub fn Flat.unit_items(f: Flat, u: u32) -> (u64, u64) {
+    let k = u.to_u64()
+    (f.units[k].to_u64(), if k + 1 < f.units.len() { f.units[k + 1].to_u64() } else { f.items.len() })
+}
+
+/// Expanding stops here: a prefab that doubles itself would otherwise fill the memory.
+pub const MAX_ITEMS: u64 = 1_000_000
+
+/// A change to one part of a prefab: `bulb.light.power=30` or `arm.bulb.at=0,1,0`.
+struct Override { path: str, value: str, drop: bool = false }
+struct Expand { flat: Flat, stack: Vec<u32> = [], busy: Vec<bool>, stopped: bool = false }
+
+/// Expands prefabs and copies and works out where everything is. Problems found on the way are in `problems`.
+pub fn Doc.flatten(d: Doc, s: Schemas) -> Flat {
+    let n = d.nodes.len()
+    let e = Expand { flat: Flat { index: Map.with_capacity(n * 5 / 4 + 16), first: Vec.filled(n, NONE) }, busy: Vec.filled(n, false) }
+    e.flat.items = Vec.with_capacity(n + 16)
+    let none: Vec<Arg> = []
+    let plain: Vec<Override> = []
+    for i in d.top { if d.nodes[i.to_u64()].kind == .Entity && !d.nodes[i.to_u64()].dead { emit(mut e, d, s, i, none, plain, -1, "", "", d.top) } }
+    move e.flat
+}
+fn emit(mut e: Expand, d: Doc, s: Schemas, i: u32, scope: [Arg], over: [Override], owner: i32, prefix: str, id_prefix: str, siblings: [u32]) {
+    let k = i.to_u64()
+    let n = d.nodes[k]
+    let top = prefix.is_empty()
+    if top && e.flat.first[k] != NONE { return }
+    if !top && e.flat.index.contains("$prefix${n.name}") { return }
+    let own: Vec<Override> = []
+    for o in over {
+        let q = o.path.find(".") ?? { if o.drop && o.path == n.name { return } else { continue } }
+        if q == n.name.len() && o.path.starts_with(n.name) { own.push(Override { path: o.path[q + 1..].clone(), value: o.value.clone(), drop: o.drop }) }
+    }
+    if e.stopped { return }
+    if e.flat.items.len() >= MAX_ITEMS {
+        e.stopped = true
+        e.flat.problems.push(Problem { line: n.head.line, entity: n.name.clone(), what: "the scene expands to more than $MAX_ITEMS entities", fix: "Lower the counts, or draw masses of small things with a scattering system" })
+        return
+    }
+    let parent = owner
+    let link: str = subst(n.head.get("parent").to_owned(), scope, mut e.flat.problems, n.head.line)
+    if !link.is_empty() {
+        let full = "$prefix$link"
+        if !e.flat.index.contains(full) {
+            e.busy[k] = true
+            let root = before_dot(link)
+            let found = NONE
+            for c in siblings { if d.nodes[c.to_u64()].name == root && d.nodes[c.to_u64()].kind == .Entity && !d.nodes[c.to_u64()].dead { found = c } }
+            if top { found = d.find(root) ?? NONE }
+            if found == NONE {
+                e.flat.problems.push(Problem { line: n.head.line, entity: "$prefix${n.name}", what: "its parent `$link` does not exist", fix: suggest(root, names_of(d, siblings, i)) })
+            } else if e.busy[found.to_u64()] {
+                e.flat.problems.push(Problem { line: n.head.line, entity: "$prefix${n.name}", what: "`${n.name}` and `$link` are each other's parents", fix: "Remove one parent=" })
+            } else { emit(mut e, d, s, found, scope, over, owner, prefix, id_prefix, siblings) }
+            e.busy[k] = false
+        }
+        if e.flat.index.get_cloned(full) is .Some(p) { parent = p.to_i32() } else if e.flat.index.contains("$prefix$link.1") {
+            e.flat.problems.push(Problem { line: n.head.line, entity: n.name.clone(), what: "its parent `$link` stands for many copies", fix: "Name one of them: parent=$link.1" })
+        }
+    }
+    if top { e.flat.first[k] = e.flat.items.len().to_u32() }
+    let count: u32 = 0
+    for l in n.lines {
+        if l.word != "spot" { continue }
+        count += 1
+        let size = n.scale
+        if parse_number(l.get("scale"), "") is .Some(x) { size = size.scale(x) }
+        let turn = n.rot
+        if parse_number(l.get("yaw"), "deg") is .Some(y) { turn.y = y }
+        emit_one(mut e, d, s, i, scope, own, parent, "$prefix${n.name}.$count", "$id_prefix${n.id()}.$count", count, trs(parse_vec3(l.get("at")) ?? n.pos, turn, size))
+    }
+    if count > 0 { return }
+    let local = trs(n.pos, n.rot, n.scale)
+    let moved = false
+    for o in own { if is_head(o.path) { moved = true } }
+    if moved || (scope.len() > 0 && has_dollar(n.head)) {
+        let c = Node { kind: .Entity, name: n.name.clone(), head: Line { args: n.head.args.clone(), line: n.head.line } }
+        for a in mut c.head.args { a.value = subst(a.value, scope, mut e.flat.problems, n.head.line) }
+        for o in own { if is_head(o.path) { c.head.set(o.path, o.value) } }
+        if c.refresh() is .Some(w) { e.flat.problems.push(Problem { line: n.head.line, entity: "$prefix${n.name}", what: w.0, fix: w.1 }) }
+        local = trs(c.pos, c.rot, c.scale)
+    }
+    emit_one(mut e, d, s, i, scope, own, parent, "$prefix${n.name}", "$id_prefix${n.id()}", 0, local)
+}
+fn names_of(d: Doc, ids: [u32], but: u32) -> Vec<str> {
+    let v: Vec<str> = []
+    for i in ids { if i != but && !d.nodes[i.to_u64()].name.is_empty() && !d.nodes[i.to_u64()].dead { v.push(d.nodes[i.to_u64()].name.clone()) } }
+    v
+}
+fn has_dollar(l: Line) -> bool {
+    for a in l.args { if a.value.contains("$$") { return true } }
+    false
+}
+fn emit_one(mut e: Expand, d: Doc, s: Schemas, i: u32, scope: [Arg], own: [Override], parent: i32, move name: str, move id: str, copy: u32, local: math.Mat4) {
+    let n = d.nodes[i.to_u64()]
+    let world = if parent < 0 { local } else { e.flat.items[parent.to_u64()].world.mul(local) }
+    let blocks: Vec<Block> = Vec.with_capacity(n.lines.len())
+    for l in n.lines {
+        if has_word(LINES, l.word) || l.args.any({ a => a.key == "?" }) { continue }
+        let b = Block { word: l.word.clone(), args: l.args.clone() }
+        if has_dollar(l) {
+            for a in mut b.args { a.value = subst(a.value, scope, mut e.flat.problems, l.line) }
+            check_block(s, b, l.line, name, mut e.flat.problems)
+        }
+        blocks.push(b)
+    }
+    let tags = n.head.get("tags").to_owned()
+    for o in own {
+        if is_head(o.path) {
+            if o.path == "tags" { tags = o.value.clone() }
+            continue
+        }
+        let part = o.path.split(".")
+        if part.len() != 2 || o.drop { continue }
+        // `bulb.at` on a nested prefab also has two parts; it is passed down with the rest.
+        if s.find(nth_word(part[0]).0).is_none() { continue }
+        check_block(s, blocks[set_field(mut blocks, part[0], part[1], o.value)], n.head.line, name, mut e.flat.problems)
+    }
+    let of = subst(n.head.get("of").to_owned(), scope, mut e.flat.problems, n.head.line)
+    let at = e.flat.items.len().to_i32()
+    let root = e.flat.first.len().to_u32()
+    if n.home == NONE { root = i } else if parent >= 0 { root = e.flat.items[parent.to_u64()].node }
+    e.flat.index.insert(name.clone(), at.to_u32())
+    let dot = "$name."
+    let id_dot = "$id."
+    let who = if of.is_empty() { "" } else { name.clone() }
+    if n.home == NONE { e.flat.units.push(at.to_u32()) }
+    e.flat.items.push(Item { name, id, node: root, copy, parent, unit: (e.flat.units.len() - 1).to_u32(), tags, prefab: of.clone(), world, blocks })
+    if of.is_empty() { return }
+    let .Some(p) = d.find("$of/") else {
+        e.flat.problems.push(Problem { line: n.head.line, entity: who, what: "there is no prefab `$of`", fix: suggest(of, d.prefab_names()) })
+        return
+    }
+    if e.stack.contains(p) {
+        let chain = names_of(d, e.stack, NONE)
+        chain.push(of.clone())
+        e.flat.problems.push(Problem { line: n.head.line, entity: who, what: "prefab `$of` contains itself: ${std.text.join(chain, " > ")}", fix: "Take `${n.name}` out of prefab `${chain[chain.len() - 2]}`" })
+        return
+    }
+    // A variant inherits the base's parameters and entities, then changes them.
+    let chain: Vec<u32> = [p]
+    loop {
+        let base = d.nodes[chain[chain.len() - 1].to_u64()].head.get("of")
+        if base.is_empty() { break }
+        let .Some(q) = d.find("$base/") else {
+            e.flat.problems.push(Problem { line: d.nodes[chain[chain.len() - 1].to_u64()].head.line, entity: who.clone(), what: "variant `$of` is based on `$base`, which does not exist", fix: suggest(base, d.prefab_names()) })
+            break
+        }
+        if chain.contains(q) {
+            e.flat.problems.push(Problem { line: n.head.line, entity: who.clone(), what: "variant `$of` is based on itself", fix: "Remove of= from one of the prefabs" })
+            break
+        }
+        chain.push(q)
+    }
+    let params: Vec<Arg> = []
+    let changes: Vec<Override> = []
+    let kids: Vec<u32> = []
+    for c in 0..chain.len() {
+        let q = d.nodes[chain[chain.len() - 1 - c].to_u64()]
+        for a in q.head.args { if !a.bare && a.key != "of" && a.key != "id" && a.key != "name" { put_param(mut params, a.key, a.value) } }
+        for x in q.kids { if !d.nodes[x.to_u64()].dead { kids.push(x) } }
+        for l in q.lines { overrides_of(l, params, mut changes, mut e.flat.problems) }
+    }
+    let known = arg_names(params)
+    for a in n.head.args {
+        if a.bare || is_head(a.key) { continue }
+        if !known.contains(a.key) {
+            e.flat.problems.push(Problem { line: n.head.line, entity: who.clone(), what: "prefab `$of` has no parameter `${a.key}`", fix: suggest(a.key, known) })
+            continue
+        }
+        put_param(mut params, a.key, subst(a.value, scope, mut e.flat.problems, n.head.line))
+    }
+    // Parameters may use earlier ones: `prefab lamp height=3 reach=$height*2`.
+    for q in 0..params.len() {
+        if params[q].value.contains("$$") {
+            let v = subst(params[q].value, params.view_of()[0..q], mut e.flat.problems, n.head.line)
+            params[q].value = v
+        }
+    }
+    for l in n.lines { overrides_of(l, scope, mut changes, mut e.flat.problems) }
+    for o in own { if !is_head(o.path) { changes.push(o.clone()) } }
+    let hit = names_of(d, kids, NONE)
+    for o in changes {
+        let head = before_dot(o.path)
+        if !hit.contains(head) && !(s.find(head).is_some() && own.len() > 0) { e.flat.problems.push(Problem { line: n.head.line, entity: who.clone(), what: "prefab `$of` has no part `$head`", fix: suggest(head, hit) }) }
+    }
+    e.stack.push(p)
+    for x in kids { emit(mut e, d, s, x, params, changes, at, dot, id_dot, kids) }
+    let _ = e.stack.pop() ?? 0
+}
+fn put_param(mut p: Vec<Arg>, key: str, value: str) {
+    for i in 0..p.len() {
+        if p[i].key == key {
+            p[i].value = value.clone()
+            return
+        }
+    }
+    p.push(Arg { key: key.clone(), value: value.clone() })
+}
+fn overrides_of(l: Line, scope: [Arg], mut out: Vec<Override>, mut bad: Vec<Problem>) {
+    if l.word == "set" { for a in l.args { if !a.bare { out.push(Override { path: a.key.clone(), value: subst(a.value, scope, mut bad, l.line) }) } } }
+    if l.word == "drop" { for a in l.args { out.push(Override { path: a.value.clone(), value: "", drop: true }) } }
+}
+fn before_dot(s: str) -> str {
+    let q = s.find(".") ?? s.len()
+    s[0..q].clone()
+}
+/// Splits `light#2` into the word and which one, from 1.
+fn nth_word(w: str) -> (str, u64) {
+    let h = w.find("#") ?? { return (w.clone(), 1) }
+    (w[0..h].clone(), std.num.max(std.num.parse_u64(w[h + 1..]) ?? 1, 1))
+}
+/// Sets a field of a block, adding the block when there is none, and returns its index.
+fn set_field(mut blocks: Vec<Block>, word: str, key: str, value: str) -> u64 {
+    let (w, want) = nth_word(word)
+    let seen: u64 = 0
+    for i in 0..blocks.len() {
+        if blocks[i].word != w { continue }
+        seen += 1
+        if seen == want {
+            put_param(mut blocks[i].args, key, value)
+            return i
+        }
+    }
+    blocks.push(Block { word: w, args: [Arg { key: key.clone(), value: value.clone() }] })
+    blocks.len() - 1
+}
+fn check_block(s: Schemas, b: Block, line: u32, who: str, mut out: Vec<Problem>) {
+    let .Some(d) = s.find(b.word) else { return }
+    for a in b.args {
+        let .Some(f) = d.field(a.key) else {
+            if !d.open { out.push(Problem { line, entity: who.clone(), what: "`${b.word}` has no field `${a.key}`", fix: suggest(a.key, d.field_names()) }) }
+            continue
+        }
+        let (why, fix) = f.complaint(a.value)
+        if !why.is_empty() { out.push(Problem { line, entity: who.clone(), what: why, fix }) }
+    }
+}
+
+/// Replaces `$name` and works out sums such as `$height*0.5`. Vectors are worked out number by number.
+fn subst(value: str, scope: [Arg], mut bad: Vec<Problem>, line: u32) -> str {
+    if !value.contains("$$") { return value.clone() }
+    let out: str = ""
+    let b: [u8] = value
+    let i: u64 = 0
+    loop {
+        let e = i
+        let depth: i32 = 0
+        while e < b.len() && (depth > 0 || (b[e] != ',' && b[e] != ';')) {
+            if b[e] == '(' { depth += 1 }
+            if b[e] == ')' { depth -= 1 }
+            e += 1
+        }
+        let part: str = value[i..e].clone()
+        if part.contains("$$") {
+            let whole = ""
+            for a in scope { if part == "$$${a.key}" { whole = a.value.clone() } }
+            if !whole.is_empty() { out.push(whole) } else if part.starts_with("$$") || part.starts_with("-") || part.starts_with("(") || std.text.is_ascii_digit(part.byte(0)) {
+                let c = Sum { scope: [a.clone() for a in scope], text: part.clone() }
+                let v = c.sum()
+                if c.why.is_empty() && c.at < part.len() { c.why = "`$part` does not end where it should" }
+                if !c.why.is_empty() { bad.push(Problem { line, what: c.why.clone(), fix: suggest("", arg_names(scope)) }) }
+                out.push(number_text(v))
+            } else {
+                let t = part.clone()
+                for a in scope { t = t.replace("$$${a.key}", a.value) }
+                if t.contains("$$") { bad.push(Problem { line, what: "`$part` uses a parameter this prefab does not have", fix: suggest("", arg_names(scope)) }) }
+                out.push(t)
+            }
+        } else { out.push(part) }
+        if e >= b.len() { return out }
+        out.push(if b[e] == ',' { "," } else { ";" })
+        i = e + 1
+    }
+}
+struct Sum { scope: Vec<Arg>, text: str, at: u64 = 0, why: str = "", depth: u32 = 0 }
+fn Sum.peek(c: Sum) -> u8 { if c.at < c.text.len() { c.text.byte(c.at) } else { 0 } }
+fn Sum.sum(mut c: Sum) -> f32 {
+    let v = c.product()
+    loop {
+        let o = c.peek()
+        if o != '+' && o != '-' { return v }
+        c.at += 1
+        let w = c.product()
+        v = if o == '+' { v + w } else { v - w }
+    }
+}
+fn Sum.product(mut c: Sum) -> f32 {
+    let v = c.factor()
+    loop {
+        let o = c.peek()
+        if o != '*' && o != '/' { return v }
+        c.at += 1
+        let w = c.factor()
+        if o == '/' && w == 0.0 {
+            c.why = "`${c.text}` divides by zero"
+            return 0.0
+        }
+        v = if o == '*' { v * w } else { v / w }
+    }
+}
+fn Sum.factor(mut c: Sum) -> f32 {
+    c.depth += 1
+    if c.depth > 64 {
+        c.why = "`${c.text}` is nested too deeply"
+        return 0.0
+    }
+    let o = c.peek()
+    if o == '-' {
+        c.at += 1
+        let v = c.factor()
+        c.depth -= 1
+        return -v
+    }
+    if o == '(' {
+        c.at += 1
+        let v = c.sum()
+        if c.peek() == ')' { c.at += 1 } else { c.why = "`${c.text}` misses a )" }
+        c.depth -= 1
+        return v
+    }
+    c.depth -= 1
+    if o == '$' {
+        let s = c.at + 1
+        let e = s
+        while e < c.text.len() && (std.text.is_ascii_alnum(c.text.byte(e)) || c.text.byte(e) == '_') { e += 1 }
+        let name: str = c.text[s..e].clone()
+        c.at = e
+        for a in c.scope {
+            if a.key == name {
+                if parse_number(a.value, "") is .Some(v) { return v }
+                c.why = "parameter `$name=${a.value}` is not a single number, so it cannot be part of a sum"
+                return 0.0
+            }
+        }
+        c.why = "there is no parameter `$name`"
+        return 0.0
+    }
+    let (v, e) = scan_number(c.text, c.at)
+    if e == c.at && c.why.is_empty() { c.why = "`${c.text}` is not a sum of numbers and parameters" }
+    c.at = e
+    v
+}
