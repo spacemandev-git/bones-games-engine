@@ -93,6 +93,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `tools/bones playtest` looks for one goal by random moves for a minute at most, and says when a slow start of the game makes the test long.
 
 ### Fixed
+- `vfx`: what stands in the middle of smoke or dust shades it again, such as a car the snow it throws up.
 - `sky`: with the camera just inside the edge of a cloud, its haze over the land no longer ends in steps and holes.
 - The agent tools (`tools/bones` and its MCP server) refuse a setting that names a file outside your project inside a list too, such as `VFX=fire,../../other/file.vfx`.
 - `net`: a room or watch code typed with letters outside ASCII is refused; it used to stop the game. A match message of one byte cannot stop a guest any more.
