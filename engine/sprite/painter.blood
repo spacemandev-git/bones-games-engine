@@ -54,16 +54,17 @@ struct Item { box: vec4f, turn: vec2f, tint: u32, more: u32, uv0: u32, uv1: u32,
 @group(0) @binding(3) var<storage, read> items: array<Item>;
 @group(0) @binding(4) var lit: texture_2d<f32>;
 @group(0) @binding(5) var pick: sampler;
-struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f, @location(1) light: vec2f, @location(2) @interpolate(flat) tint: vec4f, @location(3) @interpolate(flat) more: vec2f };
+struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f, @location(1) light: vec2f, @location(2) @interpolate(flat) tint: vec4f, @location(3) @interpolate(flat) more: vec2f, @location(4) @interpolate(flat) soft: u32 };
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> O {
   let t = items[i]; let c = vec2f(f32((0x32u >> v) & 1u), f32((0x2cu >> v) & 1u)); let q = (c * 2.0 - 1.0) * t.box.zw;
   let w = t.box.xy + vec2f(q.x * t.turn.x - q.y * t.turn.y, q.x * t.turn.y + q.y * t.turn.x);
   let a = vec2f(f32(t.uv0 & 0xffffu), f32(t.uv0 >> 16u)); let b = vec2f(f32(t.uv1 & 0xffffu), f32(t.uv1 >> 16u));
   let at = select(w, t.foot, (t.more & 0x10000u) != 0u); let k = unpack4x8unorm(t.tint);
-  return O(clip(w), mix(a, b, c) / 2048.0, (at - view.at.xy) * view.at.zw, vec4f(linear(k.rgb), k.a), vec2f(f32(t.more & 255u) / 63.75, f32((t.more >> 8u) & 255u) / 255.0));
+  return O(clip(w), mix(a, b, c) / 2048.0, (at - view.at.xy) * view.at.zw, vec4f(linear(k.rgb), k.a), vec2f(f32(t.more & 255u) / 63.75, f32((t.more >> 8u) & 255u) / 255.0), t.more & 0x20000u);
 }
 @fragment fn fs(o: O) -> @location(0) vec4f {
-  let t = textureSampleLevel(sheet, pick, o.uv, 0.0) * o.tint; if (t.a < 0.004) { discard; }
+  // A glow that is enlarged while things glide would show its few pixels as steps.
+  var t = textureSampleLevel(sheet, pick, o.uv, 0.0); if (o.soft != 0u) { t = textureSampleLevel(sheet, smooth_, o.uv, 0.0); } t *= o.tint; if (t.a < 0.004) { discard; }
   let light = textureSampleLevel(lit, smooth_, o.light, 0.0).rgb * (1.0 - min(o.more.x, 1.0)) + o.more.x;
   return vec4f(mix(t.rgb, vec3f(1.0), o.more.y) * light * t.a, t.a);
 }
@@ -76,7 +77,7 @@ struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f };
 @vertex fn vs(@builtin(vertex_index) i: u32) -> O { let q = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); return O(vec4f(q.x * 2.0 - 1.0, 1.0 - q.y * 2.0, 0.0, 1.0), q); }
 fn s(uv: vec2f) -> vec3f { return textureSampleLevel(src, smooth_, uv, 0.0).rgb; }
 fn less(uv: vec2f) -> vec3f { let c = min(s(uv), vec3f(8.0)); let m = max(c.r, max(c.g, c.b)); return c * max(m - 0.9, 0.0) / max(m, 1e-3); }
-@fragment fn first(o: O) -> @location(0) vec4f { let e = 0.75 / vec2f(textureDimensions(src));
+@fragment fn first(o: O) -> @location(0) vec4f { let e = 0.75 * view.field.w / vec2f(textureDimensions(src));
   return vec4f((less(o.uv + e) + less(o.uv - e) + less(o.uv + vec2f(e.x, -e.y)) + less(o.uv - vec2f(e.x, -e.y))) * 0.25, 1.0); }
 @fragment fn down(o: O) -> @location(0) vec4f { let e = 1.0 / vec2f(textureDimensions(src));
   return vec4f((s(o.uv) * 4.0 + s(o.uv + e) + s(o.uv - e) + s(o.uv + vec2f(e.x, -e.y)) + s(o.uv - vec2f(e.x, -e.y))) / 8.0, 1.0); }
@@ -127,6 +128,8 @@ pub struct Painter {
     w: u32 = 0
     h: u32 = 0
     pixel: bool = true
+    /// Pixels of the picture per art pixel: more than 1 only when things glide.
+    fine: u32 = 1
     grid: Vec<f32> = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
     stale: bool = true
     /// GPU timer slots for lights and for sprites; 0 turns timing off.
@@ -181,7 +184,7 @@ pub fn Painter.set_field(mut p: Painter, f: Field) needs { rhi.Host } {
     rhi.write_texture(p.field, rhi.Region { w, h }, w * 2, f.data)
     p.grid = [f.a, f.b, f.c, f.d, f.e, f.f]
 }
-fn Painter.resize(mut p: Painter, w: u32, h: u32, pixel: bool) needs { rhi.Host } {
+fn Painter.resize(mut p: Painter, w: u32, h: u32, pixel: bool, fine: u32) needs { rhi.Host } {
     if p.scene.id != 0 {
         rhi.destroy_texture(p.scene)
         rhi.destroy_texture(p.lit)
@@ -190,11 +193,12 @@ fn Painter.resize(mut p: Painter, w: u32, h: u32, pixel: bool) needs { rhi.Host 
     p.w = w
     p.h = h
     p.pixel = pixel
+    p.fine = fine
     p.scene = rhi.texture(target(w, h, rhi.Format.RGBA16F))
     // Light changes slowly: a quarter of the size is enough for smooth art.
-    let k: u32 = if pixel { 1 } else { 4 }
+    let k: u32 = if pixel { fine } else { 4 }
     p.lit = rhi.texture(target((w + k - 1) / k, (h + k - 1) / k, rhi.Format.RGBA16F))
-    p.levels = [rhi.texture(target(std.num.max(w >> i.to_u32() + 1, 1), std.num.max(h >> i.to_u32() + 1, 1), rhi.Format.RGBA16F)) for i in 0..BLOOMS]
+    p.levels = [rhi.texture(target(std.num.max(w / fine >> i.to_u32() + 1, 1), std.num.max(h / fine >> i.to_u32() + 1, 1), rhi.Format.RGBA16F)) for i in 0..BLOOMS]
     p.stale = true
 }
 fn Painter.bind(mut p: Painter) needs { rhi.Host } {
@@ -219,8 +223,9 @@ fn into_linear(c: ui.Color) -> (f32, f32, f32) { (decode(c.r), decode(c.g), deco
 /// Records the whole picture for this frame. The screen is overwritten; draw interface after it.
 pub fn Painter.draw(mut p: Painter, mut b: Batch, sky: Sky, mut cmd: rhi.Cmd) needs { rhi.Host } {
     let v = b.view
-    let (w, h) = if v.pixel { (v.w.to_u32(), v.h.to_u32()) } else { (v.sw.to_u32(), v.sh.to_u32()) }
-    if w != p.w || h != p.h || v.pixel != p.pixel { p.resize(std.num.max(w, 1), std.num.max(h, 1), v.pixel) }
+    let (w, h) = if v.pixel && !v.glide { (v.w.to_u32(), v.h.to_u32()) } else { (v.sw.to_u32(), v.sh.to_u32()) }
+    let fine: u32 = if v.glide { v.scale.to_u32() } else { 1 }
+    if w != p.w || h != p.h || v.pixel != p.pixel || fine != p.fine { p.resize(std.num.max(w, 1), std.num.max(h, 1), v.pixel, fine) }
     let n = b.keys.len()
     if n > p.item_cap {
         rhi.destroy_buffer(p.items)
@@ -242,10 +247,10 @@ pub fn Painter.draw(mut p: Painter, mut b: Batch, sky: Sky, mut cmd: rhi.Cmd) ne
         v.left, v.top, 1.0 / v.w, 1.0 / v.h,
         g[0], g[1], g[2], g[3],
         g[4], g[5], v.fx, v.fy,
-        1.0 / p.field_w.to_f32(), 1.0 / p.field_h.to_f32(), SUB.to_f32(), 0.0,
+        1.0 / p.field_w.to_f32(), 1.0 / p.field_h.to_f32(), SUB.to_f32(), if v.glide { v.scale } else { 1.0 },
         o.0, o.1, o.2, sky.bloom,
         d.0, d.1, d.2, sky.haze,
-        v.sw, v.sh, if v.pixel { v.scale } else { 1.0 }, 0.0,
+        v.sw, v.sh, if v.pixel && !v.glide { v.scale } else { 1.0 }, 0.0,
     ])
     // The world box around a circle of cells: columns of the inverse of the grid.
     let det = g[0] * g[3] - g[1] * g[2]
