@@ -44,10 +44,27 @@ pub struct Yard {
     next: u32 = 60
     count: u32 = 0
     rng: net.Rng
+    /// What grafts, the mods of players, may change: how many to catch and to miss, the wind, how long owlets fall, words. See grafts.blood.
+    pub need: u32 = NEED
+    pub misses: u32 = MISSES
+    pub wind: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 }
+    fall: f32 = FALL
+    pub said: str = ""
+    pub said_until: u32 = 0
+    /// Part of the rules, so both players have the same ones, and rollback takes them along.
+    pub grafts: graft.Grafts = graft.Grafts {}
 }
 pub fn Yard.new(seed: u64) -> Yard { Yard { keepers: [Keeper { x: -1.3, z: 1.0 }, Keeper { x: 1.3, z: 1.0 }], rng: net.Rng { state: seed } } }
-pub fn Yard.won(g: Yard) -> bool { g.caught >= NEED }
-pub fn Yard.lost(g: Yard) -> bool { g.missed >= MISSES }
+pub fn Yard.won(g: Yard) -> bool { g.caught >= g.need }
+pub fn Yard.lost(g: Yard) -> bool { g.missed >= g.misses }
+/// A round with these grafts.
+pub fn Yard.with(seed: u64, move grafts: graft.Grafts) -> Yard {
+    let g = Yard.new(seed)
+    g.grafts = grafts
+    g.grafts.post(owlery.Event.Start)
+    g.listen()
+    g
+}
 
 /// An input as bits: the stick in hundredths, and the button. 0 is nothing pressed.
 pub fn pack(x: f32, z: f32, dash: bool) -> u64 { axis(x) | (axis(z) << 8) | (if dash { 65536 } else { 0 }) }
@@ -70,6 +87,12 @@ impl net.Game for Yard {
             to.u32(o.way)
             to.u32(o.id)
         }
+        for v in [g.need, g.misses, g.said_until, g.said.len().to_u32()] { to.u32(v) }
+        to.f32s([g.wind.x, g.wind.y, g.fall])
+        to.bytes(g.said)
+        let grafts = g.grafts.save()
+        to.u32(grafts.len().to_u32())
+        to.bytes(grafts)
     }
     fn load(mut g: Yard, mut from: net.Loader) {
         for k in mut g.keepers { k = Keeper { x: from.f32(), z: from.f32(), vx: from.f32(), vz: from.f32(), rest: from.f32() } }
@@ -84,9 +107,19 @@ impl net.Game for Yard {
         g.rng = net.Rng { state: from.u64() }
         g.owls.clear()
         for _ in 0..std.num.min(n, 64) { g.owls.push(Owlet { x: from.f32(), z: from.f32(), t: from.f32(), way: from.u32(), id: from.u32() }) }
+        g.need = from.u32()
+        g.misses = from.u32()
+        g.said_until = from.u32()
+        let letters = from.u32().to_u64()
+        g.wind = math.Vec2.new(from.f32(), from.f32())
+        g.fall = from.f32()
+        g.said = std.text.from_utf8_lossy(from.bytes(letters))
+        let size = from.u32().to_u64()
+        if !g.grafts.back(from.bytes(size)) { from.bad = true }
     }
     fn tick(mut g: Yard, inputs: [net.Input]) {
         g.tick += 1
+        g.grafts.tick()
         let again = false
         for s in 0..2u64 {
             // Nobody there: the seat plays by itself.
@@ -101,12 +134,17 @@ impl net.Game for Yard {
             // After a breath, the button of either player starts another round.
             if g.after > 120 && again {
                 let r = g.rng
-                g = Yard.new(r.next())
+                let seed = r.next()
+                let grafts = std.mem.replace(mut g.grafts, graft.Grafts {})
+                grafts.again(seed)
+                g = Yard.with(seed, move grafts)
                 return
             }
         } else { g.jump() }
         for i in 0..g.owls.len() { g.fly(i) }
         g.owls.retain { o => o.way != 2 || o.t < 1.0 }
+        g.grafts.post(owlery.Event.Tick { n: g.tick.to_u64() })
+        g.listen()
     }
 }
 fn Yard.walk(mut g: Yard, s: u64, bits: u64) {
@@ -121,6 +159,8 @@ fn Yard.walk(mut g: Yard, s: u64, bits: u64) {
         k.vz = z / l * DASH
         k.rest = DASH_REST
     }
+    k.vx += g.wind.x * 0.1
+    k.vz += g.wind.y * 0.1
     k.x = (k.x + k.vx * DT).clamp(-WIDE, WIDE)
     k.z = (k.z + k.vz * DT).clamp(FAR, NEAR)
     g.keepers[s] = k
@@ -143,10 +183,16 @@ fn Yard.jump(mut g: Yard) {
         g.next -= 1
         return
     }
-    let o = Owlet { x: (g.rng.unit() * 2.0 - 1.0) * (WIDE - 1.2), z: FAR + 0.5 + g.rng.unit() * (NEAR - FAR - 1.0), id: g.count }
-    g.owls.push(o)
-    g.count += 1
+    let (x, z) = ((g.rng.unit() * 2.0 - 1.0) * (WIDE - 1.2), FAR + 0.5 + g.rng.unit() * (NEAR - FAR - 1.0))
+    let _ = g.leap(x, z)
     g.next = std.num.max(GAP_LAST, GAP_FIRST - std.num.min(g.count * 6, GAP_FIRST - GAP_LAST))
+}
+/// An owlet leaves the tree. Its number, from 1.
+fn Yard.leap(mut g: Yard, x: f32, z: f32) -> u32 {
+    g.owls.push(Owlet { x, z, id: g.count })
+    g.count += 1
+    g.grafts.post(owlery.Event.Jump { who: g.count, at: math.Vec3.new(x, 0.0, z) })
+    g.count
 }
 /// Height of a falling owlet: it flutters slowly at first.
 pub fn height(t: f32) -> f32 { TOP * (1.0 - t * (0.55 + 0.45 * t)) }
@@ -161,18 +207,26 @@ fn Yard.over(g: Yard, x: f32, z: f32) -> (f32, f32) {
 fn Yard.fly(mut g: Yard, i: u64) {
     let o = g.owls[i]
     let was = height(o.t)
-    o.t += DT / (if o.way == 0 { FALL } else if o.way == 1 { HOP } else { 2.5 })
+    o.t += DT / (if o.way == 0 { g.fall } else if o.way == 1 { HOP } else { 2.5 })
     if o.way == 0 {
+        o.x = (o.x + g.wind.x * 0.4 * DT).clamp(-WIDE, WIDE)
+        o.z = (o.z + g.wind.y * 0.4 * DT).clamp(FAR, NEAR)
         let q = g.over(o.x, o.z)
         if was > HIGH && height(o.t) <= HIGH && q.0 < SIDE && q.1 > 0.08 && q.1 < 0.92 && !g.lost() {
             o.way = 1
             o.t = 0.0
-            if !g.won() { g.caught += 1 }
+            if !g.won() {
+                g.caught += 1
+                g.grafts.post(owlery.Event.Caught { who: o.id + 1, count: g.caught })
+            }
             g.dip = 1.0
         } else if o.t >= 1.0 {
             o.way = 2
             o.t = 0.0
-            if !g.won() && !g.lost() { g.missed += 1 }
+            if !g.won() && !g.lost() {
+                g.missed += 1
+                g.grafts.post(owlery.Event.Missed { who: o.id + 1, count: g.missed })
+            }
         }
     } else { o.t = o.t.min(1.0) }
     g.owls[i] = o

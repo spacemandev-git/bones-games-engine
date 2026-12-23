@@ -11,7 +11,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ### Added
 - Grafts: mods for Bones games. Players drop a `.graft` file on a game and switch it in the menu; it brings files, rules, or a whole new way to play. Its code is written in Blood and runs in a closed box, natively and in browsers with the same results.
   `tools/bones graft new my_first start_top` begins one ([docs/GRAFTS.md](docs/GRAFTS.md)); `build`, `play`, `test`, `pack` and `list` do the rest, and `tools/dev.sh GAME GRAFT` loads it again whenever you save.
-- `graft` and `nerve`: what a game needs to take grafts, and what they are written with. `start_top` takes them, with three to try: `frost_garden`, `ghost_wolf` and `moon_harvest`.
+- `graft` and `nerve`: what a game needs to take grafts, and what they are written with. `start_top` takes them, with three to try: `frost_garden`, `ghost_wolf` and `moon_harvest`; so does `start_coop`, a game for two, with `gusty_night`: who lacks it gets it from the host after a question.
 - `net`: `RoomDesc.extras` names the grafts of a room. Whoever comes with others is turned away and told what differs; `Online.lend` and `fetch` hand the host's to those who agree.
 - `kit`: a page of switches in the title menu (`Kit.page`, `switched`), for grafts and other extras.
 - `rhi`: `Plat.dropped` gives files that were dropped on the game, `file_put` lays a file over another, `dir_list` lists a folder.

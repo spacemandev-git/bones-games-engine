@@ -100,7 +100,7 @@ bones graft pack my_first
 `my_first-1.0.graft` is everything. Your friend drops it on the game.
 
 **From here.** `games/start_top_api/api.blood` lists all events and everything you may ask for, with a line on each. `grafts/ghost_wolf` is an enemy in 20 lines, `grafts/moon_harvest`
-another way to play in 90, `grafts/frost_garden` a winter without a line of code.
+another way to play in 90, `grafts/frost_garden` a winter without a line of code. `grafts/gusty_night` is for another game, `start_coop`, which two people play over the network.
 
 ### All commands
 | | |
@@ -218,7 +218,8 @@ Grafts that come with the game go into its `assets/grafts` with `bones graft pac
 
 ## Several players
 Everybody in a round needs the same grafts, for they are part of the rules. A room of [`net`](../engine/net/README.md) checks that at the door: who comes with others is turned away and told
-what differs, for example "The host plays with other grafts. You lack ghost_wolf. Switch off frost_garden." The host can hand out its own; the guest's game must ask its player first.
+what differs, for example "The host plays with other grafts. You lack gusty_night. Switch off big_owls." The host can hand out its own; the guest's game must ask its player first.
+`games/start_coop`, for two, does all of it in `grafts.blood`: try it with `BONES_GRAFTS` set for the one who hosts only.
 ```blood
 // Host and guest: what they play with is part of the room.
 let worn = g.shelf.worn()                                              // name, print and packed bytes of each graft that is on
@@ -231,6 +232,7 @@ if !o.fetch(20_000_000) { … }                                          // fals
 if o.files[0].done() { let why = g.shelf.borrow(o.files[0].got, [w.print.clone() for w in o.room.wanted]) }  // then enter again, with the new `extras`
 g.shelf.give_back()                                                    // afterwards: the player's own are on again
 ```
+With rollback, `Grafts` belongs into the state that is saved and loaded: `to.bytes(g.grafts.save())`, and `g.grafts.back(bytes)`. For another round inside a tick there is `g.grafts.again(seed)`.
 Borrowed grafts are gone when the round is over; nothing is written to the guest's disk. What came is compared with what was announced, and runs in the same closed box.
 At most 12 grafts can be lent, of 8 MB each. Large shared worlds ([`realm`](../engine/realm/README.md)) run grafts on the server only, for now: players see what they do and need none themselves.
 

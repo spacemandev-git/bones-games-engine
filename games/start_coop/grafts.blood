@@ -1,0 +1,132 @@
+namespace start_coop
+
+// What the game does for grafts, which are its mods, and what it does when the other player has different ones.
+// games/start_coop_api says what grafts may ask; the answers are here.
+
+/// Owlets in the air and on the grass at once, at most.
+const MOST_OWLS: u64 = 24
+/// The most that is fetched from a host, in bytes.
+const MOST_LOAN: u64 = 20_000_000
+
+/// Lets the grafts act, inside the tick.
+fn Yard.listen(mut g: Yard) {
+    while g.grafts.next<owlery.World.Ask>() is .Some(ask) {
+        let a = g.answer(ask)
+        g.grafts.reply(a)
+    }
+}
+fn Yard.answer(mut g: Yard, ask: owlery.World.Ask) -> nerve.Answer {
+    match ask {
+        .Jump { at, to } => {
+            if g.owls.len() >= MOST_OWLS || !at.length().is_finite() { return to.give(0) }
+            to.give(g.leap(at.x.clamp(-WIDE, WIDE), at.z.clamp(FAR, NEAR)))
+        }
+        .Wind { speed, to } => {
+            if !speed.length().is_finite() { return to.refuse("blows a wind that is not a number") }
+            g.wind = math.Vec2.new(speed.x.clamp(-6.0, 6.0), speed.z.clamp(-6.0, 6.0))
+            to.done()
+        }
+        .Fall { seconds, to } => {
+            if !(seconds >= 1.5 && seconds <= 12.0) { return to.refuse("lets owlets fall for $seconds seconds; it may be 1.5 to 12") }
+            g.fall = seconds
+            to.done()
+        }
+        .Goal { catch_, misses, to } => {
+            if catch_ == 0 || catch_ > 15 || misses == 0 || misses > 9 { return to.refuse("sets a goal of $catch_ owlets and $misses misses; it may be 1 to 15, and 1 to 9") }
+            g.need = catch_
+            g.misses = misses
+            to.done()
+        }
+        .Keepers { to } => to.give([math.Vec3.new(k.x, 0.0, k.z) for k in g.keepers])
+        .Say { text, to } => {
+            g.said = text[0..text.floor_char_boundary(std.num.min(text.len(), 80))].clone()
+            g.said_until = g.tick + 180
+            to.done()
+        }
+    }
+}
+
+/// Where we are on the way into a room with the same grafts as its host.
+enum Door {
+    /// Alone, or in.
+    Open
+    /// Files of grafts are on their way; then we enter.
+    Waits
+    /// The host has other grafts: the player is asked.
+    Offer { extras: Vec<net.Extra> }
+    /// They come from the host.
+    Comes { extras: Vec<net.Extra> }
+}
+/// Goes into the room of the settings with the grafts that are on.
+fn Game.enter(mut g: Game) needs { rhi.Plat, rhi.Net } {
+    g.door = .Open
+    let worn = g.shelf.worn()
+    let d = room(2)
+    d.extras = [net.Extra { name: w.name.clone(), print: w.print.clone(), size: w.data.len().to_u32() } for w in worn]
+    g.online = net.Online.open(move d)
+    if g.online.room.is_host() && !g.online.lend([w.data.clone() for w in worn]) { app.log("net: a graft is too large to hand out; friends need the file") }
+    // Whoever comes to meet somebody does not want the front page, and the match goes on while they are away.
+    if g.online.wire is .Some(_) {
+        if g.k.menu == .Title { g.k.start() }
+        g.k.desc.pause_away = false
+    }
+}
+/// The host turned us away. True when that was for its grafts, and the player may have them.
+fn Game.offered(mut g: Game) -> bool {
+    let want = g.online.room.wanted.clone()
+    if want.is_empty() { return false }
+    g.door = Door.Offer { extras: want }
+    true
+}
+/// Once a frame: asks the player, fetches, and enters again.
+fn Game.knock(mut g: Game) needs { rhi.Plat, rhi.Net } {
+    match g.door {
+        .Open => {}
+        .Waits => if !g.shelf.busy() { g.enter() }
+        .Offer { extras } => {
+            // Tools have nobody to ask; what comes still runs in its closed box.
+            let yes = if g.auto > 0 { Option<bool>.Some(true) } else { g.ask(extras) }
+            if yes is .Some(y) {
+                let comes = y && g.online.fetch(MOST_LOAN)
+                if y && !comes { g.k.ui.toast("The host's mods are too large to send. Ask for the files.", .Info, .Warn) }
+                if comes { g.door = Door.Comes { extras: extras.clone() } } else { g.part() }
+            }
+        }
+        .Comes { extras } => {
+            let f = g.online.files[0].clone()
+            let why = f.failed.clone()
+            if f.done() { why = g.shelf.borrow(f.got, [e.print.clone() for e in extras]) }
+            if !why.is_empty() {
+                app.log("net: $why")
+                g.k.ui.toast(why, .Info, .Warn)
+                g.part()
+            } else if f.done() {
+                app.log("net: plays with the host's grafts: ${std.text.join([e.name.clone() for e in extras], ", ")}")
+                g.online.leave()
+                g.door = .Waits
+            }
+        }
+    }
+}
+/// The question, with what comes and how much of it.
+fn Game.ask(mut g: Game, extras: [net.Extra]) -> Option<bool> {
+    let u = g.k.ui
+    let sum: u64 = 0
+    for e in extras { sum += e.size.to_u64() }
+    u.dialog("loan", ui.Area { w: .Px(std.f32.min(u.w - 24.0, 480.0)), gap: 14.0 })
+    u.heading("The host plays with mods")
+    u.styled("${std.text.join([e.name.replace("_", " ") for e in extras], ", ")}. ${sum / 1000 + 1} KB. They come from the host, last for this visit, and can do nothing outside the game. Get them?", u.style(17.0, u.theme.body, u.theme.text), true)
+    let out: Option<bool> = .None
+    u.open("loan answers", ui.Area { dir: .Row, gap: 10.0 })
+    if u.button("Get them and play") { out = .Some(true) }
+    if u.button("Not now") { out = .Some(false) }
+    u.close()
+    u.close()
+    g.k.ui = u
+    out
+}
+/// The page of the title menu where players switch their grafts.
+fn Game.mods(mut g: Game) needs { rhi.Plat } {
+    if g.k.switched() is .Some((name, on)) { g.shelf.turn(name, on) }
+    g.k.page = if g.k.playing() { kit.Page {} } else { kit.Page { title: "Mods", hint: "To add one, drop its .graft file on the game.", rows: [kit.Switch { name: i.parcel.about.name.clone(), label: i.title(), note: i.note(), on: i.on, bad: !i.why.is_empty() } for i in g.shelf.items] } }
+}
