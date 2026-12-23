@@ -72,7 +72,6 @@ fn question(id: str, moment: str) -> Question { Question { id: id.clone(), episo
 fn table() -> (str, Vec<str>, Vec<Result>) {
     let ways = [walk(-1.0), walk(0.0), walk(1.0)]
     let look_back = glance()
-    let place = look_back[25].look.clone()
     let unlike: Vec<Look> = [ways[0][59].look.small(), ways[2][59].look.small(), look_back[25].look.small()]
     let floor = Floor { ssim: ssim(unlike[0], unlike[2]), rmse: rmse(unlike[1], unlike[2]) }
     let (fakes, out): (Vec<Fake>, Vec<Result>) = ([], [])
@@ -82,16 +81,16 @@ fn table() -> (str, Vec<str>, Vec<Result>) {
         let (real, said): (Vec<Vec<Look>>, Vec<Vec<Look>>) = ([], [])
         for i in 0..3u64 {
             let q = question("w$i", "one")
-            let a = f.0.answer(q, ways[i], ways[(i + 1) % 3], place, FPS, 0)
+            let a = f.0.answer(q, ways[i], ways[(i + 1) % 3], FPS, 0)
             r.marks.push(judge(q, ways[i], a, floor, FPS, 0))
             real.push([x.look.small() for x in ways[i][10..60]])
             said.push([x.look.small() for x in a])
         }
         r.ways.push(choose("one", real, said, floor))
         let q = question("g", "")
-        r.marks.push(judge(q, look_back, f.0.answer(q, look_back, ways[0], place, FPS, 0), floor, FPS, 0))
+        r.marks.push(judge(q, look_back, f.0.answer(q, look_back, ways[0], FPS, 0), floor, FPS, 0))
         let k = Question { known: true, tests: ["worlds"], ..question("k", "") }
-        r.marks.push(judge(k, ways[1], f.0.answer(k, ways[1], ways[2], place, FPS, 0), floor, FPS, 0))
+        r.marks.push(judge(k, ways[1], f.0.answer(k, ways[1], ways[2], FPS, 0), floor, FPS, 0))
         out.push(move r)
     }
     let (text, bad) = proof(Plan { size: [SIDE, SIDE] }, [], fakes, out)
@@ -99,10 +98,17 @@ fn table() -> (str, Vec<str>, Vec<Result>) {
 }
 test "the truth is first in every test, and every fault is worst in the test meant for it" {
     provide { std.sys.Host } {
-        let (text, bad, _) = table()
+        let (text, bad, l) = table()
         // With one stretch of play there is no spread, but the order must hold.
         if !bad.is_empty() { std.sys.Stdio.eprintln("$text${std.text.join(bad, "\n")}") }
         assert bad.is_empty() && !text.contains("not tried")
+        // The table notices when the truth does not lead, and when a fault goes unseen.
+        let (_, upside) = proof(Plan { size: [SIDE, SIDE] }, [], [.Truth, .Noise], [l[1].clone(), l[0].clone()])
+        assert upside.any({ x => x.contains("beats the truth") })
+        let at = FAKES.find_index({ f => f.0 == .Swapped }) ?? 0
+        let (_, blind) = proof(Plan { size: [SIDE, SIDE] }, [], [.Truth, .Swapped], [l[0].clone(), l[0].clone()])
+        assert blind.any({ x => x.contains("cannot be told from the truth in action") })
+        assert (l[at].number("action") ?? Number { mean: -1.0 }).mean < 50.0
     }
 }
 test "the finders see what happens in the small world, and nothing else" {
@@ -148,6 +154,8 @@ test "answers come back from files as they were, and broken ones are no answers"
         std.sys.Fs.write("${t.path()}/a.tar", whole) ?? {}
         std.sys.Fs.write("${t.path()}/b.tar", cut) ?? {}
         let s = Shelf.open(t.path(), 1000)
+        // A later frame than was asked for takes no room.
+        assert s.frames("Q00000") == 3 && Shelf.open(t.path(), 2).frames("Q00000") == 2
         assert s.bad.len() == 1 && s.bad[0].starts_with("b.tar")
         let f: Vec<Frame> = [Frame.of(x, SIDE, SIDE, true) for x in s.read("Q00000", 0, 4)]
         for k in 0..3u64 {
@@ -159,17 +167,42 @@ test "answers come back from files as they were, and broken ones are no answers"
         t.close_quiet()
     }
 }
+/// The number for events when nothing but pictures is handed in.
+fn silent(q: Question, l: [Frame], f: Fake) -> f64 {
+    let a = f.answer(q, l, [], FPS, 0)
+    for k in 0..a.len() { a[k].told = false }
+    let r = Result { marks: [judge(q, l, a, Floor { ssim: 0.1, rmse: 0.3 }, FPS, 0)] }
+    (r.number("events") ?? Number { mean: -1.0 }).mean
+}
+test "without json files the pictures alone tell what happened" {
+    let l = walk(0.0)
+    let q = question("a", "")
+    assert silent(q, l, .Truth) == 100.0
+    assert silent(q, l, .Frozen) < 60.0 && silent(q, l, .Frozen) >= 0.0
+}
+test "a set of harder new worlds says so itself" {
+    let r = Result {}
+    for i in 0..12u64 {
+        let m = Marks { unit: "w$i", worlds: true, known: i % 2 == 0, still: if i % 2 == 0 { 0.8 } else { 0.4 } + (i / 4).to_f64() * 0.02 }
+        m.drift.push(0.9)
+        r.marks.push(m)
+    }
+    assert (r.number("worlds") ?? Number { mean: -1.0 }).mean == 100.0 && held_says(r.number("held") ?? Number { mean: -1.0 }).contains("harder for anybody")
+    // Questions of other tests have no part in it.
+    r.marks.push(Marks { unit: "x", drift: [0.0] })
+    assert (r.number("worlds") ?? Number { mean: -1.0 }).mean == 100.0
+}
 test "an answer that is not there counts as wrong and stops nothing" {
     let l = walk(0.0)
     let q = question("a", "")
     let m = judge(q, l, [], Floor {}, FPS, 0)
     assert m.missing == 50 && mean(m.drift) == 0.0 && m.depth.is_none() && m.told.of == 0 && m.shown.hit == 0
     // Distances that are no numbers are wrong distances.
-    let a = Fake.Truth.answer(q, l, [], Look {}, FPS, 0)
+    let a = Fake.Truth.answer(q, l, [], FPS, 0)
     for k in 0..a.len() { for i in 0..a[k].depth.len() { a[k].depth[i] = 0.0f32 / 0.0 } }
     assert judge(q, l, a, Floor {}, FPS, 0).depth == .Some(0.0)
     // Twice the distance everywhere is the same world in other metres.
-    let b = Fake.Truth.answer(q, l, [], Look {}, FPS, 0)
+    let b = Fake.Truth.answer(q, l, [], FPS, 0)
     for k in 0..b.len() { for i in 0..b[k].depth.len() { b[k].depth[i] *= 2.0 } }
     assert (judge(q, l, b, Floor {}, FPS, 0).depth ?? 0.0) > 99.9
 }
