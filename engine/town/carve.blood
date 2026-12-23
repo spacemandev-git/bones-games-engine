@@ -1,0 +1,97 @@
+namespace town
+
+// Where one roof runs into a higher house, its eaves would hang into the rooms there. What lies inside a room is cut away.
+
+@derive(Copy) struct Nib { p: math.Vec3, n: math.Vec3, u: f32, v: f32, c: math.Vec3 }
+priv fn blend(a: Nib, b: Nib, t: f32) -> Nib { Nib { p: a.p.lerp(b.p, t), n: a.n.lerp(b.n, t), u: a.u + (b.u - a.u) * t, v: a.v + (b.v - a.v) * t, c: a.c.lerp(b.c, t) } }
+/// The parts of a convex polygon where `s * p[axis]` is less than `at`, and where it is more.
+priv fn split(poly: [Nib], axis: u32, s: f32, at: f32) -> (Vec<Nib>, Vec<Nib>) {
+    let (below, over): (Vec<Nib>, Vec<Nib>) = ([], [])
+    for i in 0..poly.len() {
+        let (a, b) = (poly[i], poly[(i + 1) % poly.len()])
+        let (da, db) = (s * (if axis == 0 { a.p.x } else if axis == 1 { a.p.y } else { a.p.z }) - at, s * (if axis == 0 { b.p.x } else if axis == 1 { b.p.y } else { b.p.z }) - at)
+        if da <= 0.0 { below.push(a) }
+        if da >= 0.0 { over.push(a) }
+        if da * db < 0.0 {
+            let m = blend(a, b, da / (da - db))
+            below.push(m)
+            over.push(m)
+        }
+    }
+    (below, over)
+}
+/// How many indices each mesh of a pen has, to know later what was added.
+fn Pen.marks(p: Pen) -> Vec<u64> {
+    let n: Vec<u64> = []
+    for set in [p.meshes.view_of(), p.plain.view_of(), p.shell.view_of()] { for g in set { n.push(g.idx.len()) } }
+    n
+}
+/// Cuts everything drawn since `marks` out of a box of air.
+fn Pen.carve(mut p: Pen, marks: [u64], lo: math.Vec3, hi: math.Vec3) {
+    let (a, b) = (p.meshes.len(), p.meshes.len() + p.plain.len())
+    for i in 0..p.meshes.len() { hollow(mut p.meshes[i], marks[i], lo, hi) }
+    for i in 0..p.plain.len() { hollow(mut p.plain[i], marks[a + i], lo, hi) }
+    for i in 0..p.shell.len() { hollow(mut p.shell[i], marks[b + i], lo, hi) }
+}
+priv fn hollow(mut g: geo.Mesh, from: u64, lo: math.Vec3, hi: math.Vec3) {
+    if from >= g.idx.len() { return }
+    let old = [g.idx[i] for i in from..g.idx.len()]
+    g.idx.truncate(from)
+    for t in 0..old.len() / 3 {
+        let (a, b, c) = (g.at(old[t * 3].to_u64()), g.at(old[t * 3 + 1].to_u64()), g.at(old[t * 3 + 2].to_u64()))
+        let (l, h) = (a.min(b).min(c), a.max(b).max(c))
+        if l.x >= hi.x || l.y >= hi.y || l.z >= hi.z || h.x <= lo.x || h.y <= lo.y || h.z <= lo.z {
+            for k in 0..3u64 { g.idx.push(old[t * 3 + k]) }
+            continue
+        }
+        let rest: Vec<Nib> = []
+        for k in 0..3u64 {
+            let i = old[t * 3 + k].to_u64()
+            rest.push(Nib { p: g.at(i), n: g.normal_at(i), u: g.uv[i * 2], v: g.uv[i * 2 + 1], c: v3(g.color[i * 4], g.color[i * 4 + 1], g.color[i * 4 + 2]) })
+        }
+        // Side by side: what lies beyond a side of the box stays, the rest goes on to the next side.
+        for side in [(0u32, 1.0f32, hi.x), (0u32, -1.0f32, -lo.x), (1u32, 1.0f32, hi.y), (1u32, -1.0f32, -lo.y), (2u32, 1.0f32, hi.z), (2u32, -1.0f32, -lo.z)] {
+            if rest.len() < 3 { break }
+            let (inner, outer) = split(rest, side.0, side.1, side.2)
+            if outer.len() >= 3 {
+                let first = g.vertex_count().to_u32()
+                for q in outer { vert(mut g, q.p, q.n.normalize_or_zero(), (q.u, q.v), q.c) }
+                for k in 2..outer.len().to_u32() { g.tri(first, first + k - 1, first + k) }
+            }
+            rest = move inner
+        }
+    }
+}
+
+test "a roof that meets a higher house stays out of its rooms" {
+    let r = Kit.sketch("style timber\nfloor\n|kkkkkkkkkkbbbbbbbbbb|\n|kkkkkkkkkkbbbbbbbbbb|\n|kkkkkkkkkkbbbbbbbbbb|\n|kkkkkkkkkkbbbbbbbbbb|\n|hhhhhhhhhhhhhhh.....|\n|hhhhhhhhhhhhhhh.....|\n|hhhhhhhhhhhhhhh.....|\n|hhhhhhhhhhhhhhh.....|\nroom k kitchen\nroom b bedroom\nroom h hall\nbare\ndoor h south\n")
+    let .Ok(k) = r else {
+        assert false
+        return
+    }
+    let t = k.build()
+    let inside: u64 = 0
+    for i in 0..t.models.len() {
+        if !t.models[i].name.starts_with("shell ") { continue }
+        for set in [t.models[i].meshes.view_of(), t.looks[i].plain.view_of(), t.looks[i].shell.view_of()] { for g in set {
+            if g.material != TILE && g.material < TILES { continue }
+            for n in g.idx { for q in t.rooms {
+                let d = g.at(n.to_u64()).sub(q.centre).abs()
+                if d.x < q.half.x - WALL && d.y < q.half.y - 0.01 && d.z < q.half.z - WALL { inside += 1 }
+            } }
+        } }
+    }
+    assert inside == 0
+}
+test "a box is cut out of a triangle and the rest keeps its area" {
+    let g = geo.Mesh {}
+    for q in [v3(0.0, 0.0, 0.0), v3(4.0, 0.0, 0.0), v3(0.0, 0.0, 4.0)] { vert(mut g, q, math.Vec3.Y, (q.x, q.z), math.Vec3.ONE) }
+    g.tri(0, 1, 2)
+    hollow(mut g, 0, v3(0.5, -1.0, 0.5), v3(1.5, 1.0, 1.5))
+    let area: f32 = 0.0
+    for t in 0..g.idx.len() / 3 {
+        let (a, b, c) = (g.at(g.idx[t * 3].to_u64()), g.at(g.idx[t * 3 + 1].to_u64()), g.at(g.idx[t * 3 + 2].to_u64()))
+        area += b.sub(a).cross(c.sub(a)).length() * 0.5
+    }
+    assert (area - 7.0).abs() < 0.001
+}
