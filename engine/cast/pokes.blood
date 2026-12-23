@@ -17,6 +17,10 @@ pub struct Rule {
     /// Looks only at points that hang mostly on joints whose names start with one of these words, or only at the others.
     pub on: str = ""
     pub off: str = ""
+    /// Leaves out surfaces under it that hang mostly on such joints: an arm is always inside its own sleeve.
+    pub but: str = ""
+    /// Looks at such surfaces only.
+    pub only: str = ""
     /// What reports call it; the word `over` when empty.
     pub name: str = ""
 }
@@ -28,6 +32,8 @@ pub struct Worst {
     /// The part that came through, where, and when.
     pub by: str = ""
     pub at: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// The same place in the bind pose, which says what part of the garment it is.
+    pub rest: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
     pub during: str = ""
     /// The most points of `over` that were inside something at once, of `points` in all.
     pub many: u32 = 0
@@ -151,14 +157,25 @@ fn Sieve.new(points: [math.Vec3]) -> Sieve {
     }
     Sieve { lo, hi, dy, dz, first, order }
 }
-/// Which of the solids hold each point: rays along +x and -x count the walls they leave through, and have to agree. Those along +z and -z may
-/// say so as well: a sleeve or a leg is open at its ends, and one pair of rays may leave through them.
+/// Which of the solids hold each point. Rays both ways along x, y and z count the walls they leave through; a point is inside when at least
+/// two of the three lines say so. One line may run out through the open ends of a sleeve, a leg or a skirt and miss their walls. And of somebody
+/// who lies down, one line through the hollow of the back enters the seat and leaves through the hem, and says "inside" of open air.
 fn holders(solid: [Husk], at: [Vec<math.Vec3>], points: [math.Vec3], g: Sieve) -> Vec<Vec<u32>> {
-    let out: Vec<Vec<u32>> = Vec.filled(points.len(), [])
-    hold(mut out, solid, at, points, g)
-    let across: Vec<Vec<math.Vec3>> = [[v3(p.z, p.y, p.x) for p in v] for v in at]
-    let turned: Vec<math.Vec3> = [v3(p.z, p.y, p.x) for p in points]
-    hold(mut out, solid, across, turned, Sieve.new(turned))
+    let votes: Vec<Vec<u32>> = Vec.filled(points.len(), [])
+    hold(mut votes, solid, at, points, g)
+    // Turned so that another axis lies along x, the way round of the faces stays.
+    let (a, b): (Vec<Vec<math.Vec3>>, Vec<math.Vec3>) = ([[v3(p.y, p.z, p.x) for p in v] for v in at], [v3(p.y, p.z, p.x) for p in points])
+    hold(mut votes, solid, a, b, Sieve.new(b))
+    let (c, d): (Vec<Vec<math.Vec3>>, Vec<math.Vec3>) = ([[v3(p.z, p.x, p.y) for p in v] for v in at], [v3(p.z, p.x, p.y) for p in points])
+    hold(mut votes, solid, c, d, Sieve.new(d))
+    // Who stands twice or more.
+    let out: Vec<Vec<u32>> = []
+    for v in votes {
+        let twice: Vec<u32> = []
+        let once: Vec<u32> = []
+        for s in v { if !once.contains(s) { once.push(s) } else if !twice.contains(s) { twice.push(s) } }
+        out.push(twice)
+    }
     out
 }
 fn hold(mut out: Vec<Vec<u32>>, solid: [Husk], at: [Vec<math.Vec3>], points: [math.Vec3], g: Sieve) {
@@ -177,7 +194,8 @@ fn hold(mut out: Vec<Vec<u32>>, solid: [Husk], at: [Vec<math.Vec3>], points: [ma
                 let c = y * SIDE + z
                 for k in g.first[c]..g.first[c + 1] {
                     let i = g.order[k.to_u64()].to_u64()
-                    let p = points[i]
+                    // A hair beside it: right through a seam a ray would meet both faces there, or none.
+                    let p = points[i].add(v3(0.0, 0.0000137, 0.0000071))
                     // Areas in the y-z plane.
                     let (u, v, w) = ((b.y - p.y) * (d.z - p.z) - (b.z - p.z) * (d.y - p.y), (d.y - p.y) * (a.z - p.z) - (d.z - p.z) * (a.y - p.y), (a.y - p.y) * (b.z - p.z) - (a.z - p.z) * (b.y - p.y))
                     let up = u >= 0.0 && v >= 0.0 && w >= 0.0
@@ -189,7 +207,7 @@ fn hold(mut out: Vec<Vec<u32>>, solid: [Husk], at: [Vec<math.Vec3>], points: [ma
                 }
             } }
         }
-        for i in 0..points.len() { if wind[i] != 0 && wind2[i] != 0 && !out[i].contains(s.to_u32()) { out[i].push(s.to_u32()) } }
+        for i in 0..points.len() { if wind[i] != 0 && wind2[i] != 0 { out[i].push(s.to_u32()) } }
     }
 }
 /// Two faces that look the same way from one place take turns in the depth buffer: closer than this they flicker, metres.
@@ -257,6 +275,11 @@ fn hangs_on(m: geo.Mesh, i: u32, names: [str], words: str) -> bool {
     for q in words.split(" ") { if names[j].starts_with(q) { return true } }
     false
 }
+fn mostly_on(m: geo.Model, s: Surface, names: [str], words: str) -> bool {
+    let on: u32 = 0
+    for i in 0..s.count / 3 { if hangs_on(m.meshes[s.mesh], m.meshes[s.mesh].idx[(s.first + i * 3).to_u64()], names, words) { on += 1 } }
+    on * 6 > s.count
+}
 /// Which arm a face hangs on: 1 left, 2 right, 0 neither.
 fn husk_limb(m: geo.Mesh, t: [u32; 3], names: [str]) -> u32 {
     for side in 0..2u32 {
@@ -291,7 +314,7 @@ pub fn Probe.new(m: geo.Model, joints: [str], surfaces: [Surface], rules: [Rule]
     let solids: Vec<Husk> = [husk_of(m, s, at, tall) for s in surfaces]
     for r in rules {
         let k = Check { worst: Worst { over: if r.name.is_empty() { r.over.clone() } else { r.name.clone() } } }
-        for i in 0..surfaces.len() { if one_of(surfaces[i].name, r.under) {
+        for i in 0..surfaces.len() { if one_of(surfaces[i].name, r.under) && (r.but.is_empty() || !mostly_on(m, surfaces[i], joints, r.but)) && (r.only.is_empty() || mostly_on(m, surfaces[i], joints, r.only)) {
             for h in solids[i].limbs(m.meshes[surfaces[i].mesh], joints, k.under.len().to_u32()) { k.solid.push(h.clone()) }
             k.under.push(surfaces[i].clone())
         } }
@@ -457,6 +480,9 @@ pub fn Probe.look(mut p: Probe, m: geo.Model, skin: [math.Mat4], during: str) {
                     worst.deep = near
                     worst.by = k.solid[s.to_u64()].name.clone()
                     worst.at = q
+                    let d = k.points[i]
+                    let g = m.meshes[d.mesh.to_u64()]
+                    worst.rest = g.at(d.t[0].to_u64()).scale(d.w.x).add(g.at(d.t[1].to_u64()).scale(d.w.y)).add(g.at(d.t[2].to_u64()).scale(d.w.z))
                     worst.during = during.clone()
                 }
             }
@@ -492,26 +518,28 @@ pub fn Cast.surfaces(c: Cast, level: u64) -> Vec<Surface> {
     out
 }
 const ON_TRUNK: str = "shirt tunic vest coat robe torso cuirass jerkin"
-const ON_LEGS: str = "trousers boots legs feet"
+const ON_LEGS: str = "trousers boots legs feet plates"
 const ON_ARMS: str = "clavicle arm fore hand finger thumb curl index ring pinky"
 /// What people wear from the skin outwards, and what each may not let through. Parts of other names can be given rules of their own.
 pub fn rules(parts: [str]) -> Vec<Rule> {
     let body = "${ON_TRUNK} ${ON_LEGS}"
-    let all: [Rule; 16] = [
+    let all: [Rule; 17] = [
         Rule { over: "shirt", under: "torso legs trousers", off: ON_ARMS }
-        Rule { over: "tunic", under: "shirt torso ${ON_LEGS}", off: ON_ARMS }
-        Rule { over: "vest", under: "shirt torso ${ON_LEGS}", off: ON_ARMS }
-        Rule { over: "robe", under: "shirt torso ${ON_LEGS}", off: ON_ARMS }
-        Rule { over: "coat", under: "shirt tunic vest torso ${ON_LEGS}", off: ON_ARMS }
-        Rule { name: "sleeves", over: "tunic coat robe plates pauldrons gloves", under: "shirt arms", on: ON_ARMS }
+        Rule { over: "tunic", under: "shirt torso ${ON_LEGS}", off: ON_ARMS, but: ON_ARMS }
+        Rule { over: "vest", under: "shirt torso ${ON_LEGS}", off: ON_ARMS, but: ON_ARMS }
+        Rule { over: "robe", under: "shirt torso ${ON_LEGS}", off: ON_ARMS, but: ON_ARMS }
+        Rule { over: "coat", under: "shirt tunic vest torso ${ON_LEGS}", off: ON_ARMS, but: ON_ARMS }
+        Rule { name: "sleeves", over: "tunic coat robe plates pauldrons gloves", under: "shirt arms", on: ON_ARMS, only: ON_ARMS }
         // Forearms and hands against the trunk and what hangs from it.
-        Rule { name: "arms", over: "shirt tunic coat robe plates gloves arms hands", under: "${body} belt pouch flask sword pack", on: "fore hand finger thumb curl index ring pinky" }
+        Rule { name: "arms", over: "shirt tunic coat robe plates gloves arms hands", under: "${body} belt pouch flask sword pack", on: "fore hand finger thumb curl index ring pinky", but: ON_ARMS }
+        // An arm that hangs lies against the trunk: in the armpit its sleeve is pressed into the clothes there, as in life.
+        Rule { name: "armpits", over: "shirt tunic vest coat robe cuirass strap pack", under: "shirt tunic coat robe", off: ON_ARMS, only: ON_ARMS }
         Rule { over: "boots", under: "trousers legs feet" }
-        Rule { name: "cuirass", over: "cuirass jerkin", under: "shirt tunic vest coat torso", off: ON_ARMS }
+        Rule { name: "cuirass", over: "cuirass jerkin", under: "shirt tunic vest coat torso", off: ON_ARMS, but: ON_ARMS }
         Rule { name: "panels", over: "panels apron tabard", under: ON_LEGS }
         Rule { name: "skirts", over: "skirt pinafore surcoat", under: "trousers boots legs" }
-        Rule { name: "belts", over: "belt strap", under: ON_TRUNK }
-        Rule { name: "gear", over: "pouch flask sword pack lantern", under: body.clone() }
+        Rule { name: "belts", over: "belt strap", under: ON_TRUNK, but: ON_ARMS }
+        Rule { name: "gear", over: "pouch flask sword pack lantern", under: body.clone(), but: ON_ARMS }
         Rule { over: "plates", under: ON_LEGS, off: ON_ARMS }
         Rule { over: "cloak", under: "${body} arms hands gloves belt strap pouch flask sword plates pauldrons shoulders bracers panels" }
         Rule { name: "neck", over: "cowl scarf hood", under: "${ON_TRUNK} pauldrons shoulders" }
