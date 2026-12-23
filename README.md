@@ -120,6 +120,7 @@ Each name links to a one-screen README with the API by example, measured costs a
 - **[terrain](engine/terrain/README.md)**: land from a sentence or a list of steps, with erosion, rivers and lakes; brushes; large worlds in tiles.
 - **[foliage](engine/foliage/README.md)**: trees, bushes, grass and flowers grown from recipes and planted by rule.
 - **[town](engine/town/README.md)**: villages that follow the land, houses with rooms and stairs, floating islands.
+- **[floorplan](engine/floorplan/README.md)**: a drawing of a floor plan read into walls, doors and rooms, then built as a house to walk through.
 - **[city](engine/city/README.md)**: roads, bridges, blocks and traffic, generated or read from an OpenStreetMap extract.
 - **[water](engine/water/README.md)**: sea, breakers, rivers, lakes, wakes. Physics can ask for the height of the waves.
 - **[scene](engine/scene/README.md)**: a level as text, with prefabs and placement rules (“on top of table”). A running game follows edits.
@@ -247,7 +248,7 @@ Each package README ends with its own limits.
 | --- | --- |
 | Foundation | `rhi` graphics card and platform · `app` window, loop, input · `geo` meshes, ground, rays · `par` threads · `gfx` renderer |
 | Look | `sky` `gi` `mat` `vgeo` `vfx` |
-| World | `terrain` `foliage` `town` `city` `water` `scene` |
+| World | `terrain` `foliage` `town` `floorplan` `city` `water` `scene` |
 | Motion | `phys` `vehicle` `cloth` `fluid` `anim` |
 | Play | `logic` `nav` `net` |
 | Senses | `mixer` `ui` `sprite` `seq` |
