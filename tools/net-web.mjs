@@ -13,7 +13,7 @@ const found = {}, note = (who, s) => { for (const l of s.split('\n')) if (l) { c
 // Nothing stays behind, however this script ends.
 const procs = []; process.on('exit', () => { for (const p of procs) p.kill() }); for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => process.exit(130))
 const relay = spawn('build/relay', [String(port)], { stdio: ['ignore', 'ignore', 'pipe'] }); procs.push(relay); relay.stderr.on('data', d => note('relay', String(d)))
-const set = { BONES_AUTO: '1', BONES_TICKS: ticks, BONES_PLAYERS: '2', BONES_ROOM: code, BONES_RELAY: `ws://127.0.0.1:${port}`, BONES_LAG: lag, BONES_PATIENCE: '120' }
+const set = { BONES_AUTO: '1', BONES_TICKS: ticks, BONES_PLAYERS: '2', BONES_ROOM: code, BONES_RELAY: `ws://127.0.0.1:${port}`, BONES_LAG: lag, BONES_PATIENCE: process.env.BONES_PATIENCE ?? '120' }
 await new Promise(r => setTimeout(r, 400))
 const native = spawn(join('build', game), [], { env: { ...process.env, ...set, BONES_NET: 'host', BONES_NAME: 'native', BONES_HEADLESS: '1', BONES_SIZE: '640x360' }, stdio: ['ignore', 'ignore', 'pipe'] }); procs.push(native); native.stderr.on('data', d => note('native', String(d)))
 // The game asks its player before it takes anything from the host. No setting answers for them in a browser: move to the first button, press it.
