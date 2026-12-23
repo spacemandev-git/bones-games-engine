@@ -21,11 +21,12 @@ for (const a of process.argv.slice(2)) { const m = /^--?([a-z-]+)(?:=(.+))?$/.ex
 for (const f of Object.keys(flags)) if (!['changed', 'no-gpu', 'jobs', 'list', 'v'].includes(f)) stop(readFileSync(import.meta.filename, 'utf8').split('\n').filter((l, i) => i < 10).map(l => l.slice(3)).join('\n'), f === 'help' || f === 'h' ? 0 : 2)
 
 // The packages: their tests, what they need, and which of those open a GPU.
+// A test inside a text, as in the template of a new organ, is none: long strings are left out.
 const pkgs = new Map(), drawing = new Set(), files = (d, out = []) => { for (const e of readdirSync(d, { withFileTypes: true })) if (e.isDirectory()) { if (!/^(third_party|assets|node_modules)$/.test(e.name)) files(join(d, e.name), out) } else if (e.name.endsWith('.blood')) out.push(join(d, e.name)); return out }
 for (const top of ['engine', 'organs', 'games', 'tools']) for (const d of existsSync(top) ? readdirSync(top) : []) {
   const dir = `${top}/${d}`; if (!existsSync(`${dir}/package.blood`)) continue
   const text = readFileSync(`${dir}/package.blood`, 'utf8'), name = /name:\s*"([^"]+)"/.exec(text)[1], tests = []
-  for (const f of files(dir)) { const s = readFileSync(f, 'utf8'), ns = /^namespace\s+([\w.]+)/m.exec(s)?.[1] ?? name; for (const m of s.matchAll(/^\s*test\s+"((?:[^"\\]|\\.)*)"/gm)) { const t = `${ns}.${m[1]}`; tests.push(t); if (/provide \{[^}]*rhi\.Host/.test(s.slice(m.index, s.indexOf('\n}', m.index)))) drawing.add(t) } }
+  for (const f of files(dir)) { const s = readFileSync(f, 'utf8').replace(/"""[^]*?"""/g, '""'), ns = /^namespace\s+([\w.]+)/m.exec(s)?.[1] ?? name; for (const m of s.matchAll(/^\s*test\s+"((?:[^"\\]|\\.)*)"/gm)) { const t = `${ns}.${m[1]}`; tests.push(t); if (/provide \{[^}]*rhi\.Host/.test(s.slice(m.index, s.indexOf('\n}', m.index)))) drawing.add(t) } }
   if (flags['no-gpu']) tests.splice(0, tests.length, ...tests.filter(t => !drawing.has(t)))
   pkgs.set(name, { name, dir, tests, deps: [...text.matchAll(/Dep \{[^}]*?name:\s*"([^"]+)"(?![^}]*source:\s*\.(?!Path))/g)].map(m => m[1]), gpu: tests.some(t => drawing.has(t)) })
 }
