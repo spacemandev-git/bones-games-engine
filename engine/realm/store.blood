@@ -1,0 +1,307 @@
+namespace realm
+
+// The world's memory. The game reads and changes records here, in memory; everything that changed between two calls of
+// `pump` travels to the disk as one piece, written and synced by a thread of its own. So a trade is never half saved.
+
+pub struct StoreDesc {
+    /// Where the world is kept. Made when absent, readable by this user only.
+    pub folder: str = "realm-data"
+    /// How long changes are gathered before they are written: what a power cut can cost, plus the time of writing.
+    pub every_ms: u64 = 1000
+    /// How long to go on trying to save when the server stops and the disk refuses.
+    pub patience_ms: u64 = 20_000
+}
+
+struct Row {
+    value: Vec<u8>
+    round: u64 = 0
+    slot: u64 = 0
+    gone: bool = false
+}
+
+pub enum SaveState {
+    Fine
+    /// The disk is slow: what was handed over this long ago is not written yet.
+    Late { ms: u64 }
+    /// The disk refuses, and is asked again and again. Nothing is lost as long as the server runs.
+    Failing { why: str }
+}
+
+/// All records of a world, by key: "hero/42" -> bytes. Plain data; `pump` moves its changes to the saving thread.
+pub struct Store {
+    rows: std.SecureMap<str, Row>
+    /// What changed since the last handover: at most one entry per key and round, so a slow disk costs at most a second
+    /// copy of the records that changed.
+    out: Vec<Write> = []
+    removed: Vec<str> = []
+    count: u64 = 0
+    bytes: u64 = 0
+    /// Changes made now are saved with this round. Remember it to ask `is_safe` later.
+    pub round: u64 = 1
+    /// Rounds up to here are on the disk and survive a power cut.
+    pub saved: u64 = 0
+    pub state: SaveState = .Fine
+    /// Lines for the server's log. Whoever prints them empties it.
+    pub news: Vec<str> = []
+    /// How long the last save took to write, and the longest of all.
+    pub wrote_ms: u64 = 0
+    pub worst_ms: u64 = 0
+    memory: bool = false
+    every: u64 = 1000
+    last: u64 = 0
+    sent: u64 = 0
+}
+
+/// A store that forgets everything when it is dropped: for tests, and for worlds that need no saving.
+pub fn Store.in_memory() -> Store needs { std.sys.Random } fails { Trouble } { Store { rows: empty(0)?, memory: true } }
+// Keys may come from strangers: the map is seeded, so that nobody can pick names that collide.
+fn empty(space: u64) -> std.SecureMap<str, Row> needs { std.sys.Random } fails { Trouble } {
+    try { std.SecureMap.with_capacity<str, Row>(space)? } catch { std.sys.IoError { .. } => fail Trouble { why: "no random numbers from the system" } }
+}
+
+/// The record called `key`.
+pub fn Store.get(s: Store, key: str) -> Option<[u8]> {
+    match s.rows.get_view_str(key) {
+        .Some(r) => if r.gone { .None } else { .Some(r.value.view_of()) }
+        .None => .None
+    }
+}
+pub fn Store.has(s: Store, key: str) -> bool { s.get(key) is .Some(_) }
+/// How many records there are.
+pub fn Store.len(s: Store) -> u64 { s.count }
+/// How many bytes their values hold.
+pub fn Store.size(s: Store) -> u64 { s.bytes }
+
+/// Sets a record. What is set or removed within one tick is saved together: all of it survives a crash, or none.
+/// So after a trade, set both players in the same tick. The same bytes again cost nothing.
+/// False, and nothing happens, when the key is empty or longer than `KEY_MAX` or the value longer than `VALUE_MAX`.
+pub fn Store.set(mut s: Store, key: str, value: [u8]) -> bool {
+    if key.is_empty() || key.len() > KEY_MAX || value.len() > VALUE_MAX { return false }
+    let at = s.rows.index_of_str_opt(key) ?? s.rows.put(key.clone(), Row { value: [], gone: true })
+    let (round, slot) = (s.round, s.out.len())
+    let was = s.rows.values_view()[at]
+    if !was.gone && std.bytes.eq(was.value, value) { return true }
+    let again = was.round == round
+    let place = if again { was.slot } else { slot }
+    if was.gone { s.count += 1 } else { s.bytes -= was.value.len() }
+    s.bytes += value.len()
+    s.rows.with_value_mut(at) { mut r =>
+        r.value.clear()
+        r.value.push_bytes(value)
+        r.gone = false
+        r.round = round
+        r.slot = place
+    }
+    if s.memory { return true }
+    if again {
+        s.out[place].value.clear()
+        s.out[place].value.push_bytes(value)
+        s.out[place].gone = false
+    } else {
+        s.out.push(Write { key: key.clone(), value: value.to_vec() })
+    }
+    true
+}
+
+/// Removes a record. False when there was none.
+pub fn Store.remove(mut s: Store, key: str) -> bool {
+    let .Some(at) = s.rows.index_of_str_opt(key) else { return false }
+    let (round, slot) = (s.round, s.out.len())
+    let was = s.rows.values_view()[at]
+    if was.gone { return false }
+    let again = was.round == round
+    let place = if again { was.slot } else { slot }
+    s.count -= 1
+    s.bytes -= was.value.len()
+    if s.memory {
+        let _ = s.rows.remove(key.clone())
+        return true
+    }
+    // The row stays until the handover, so that a key set and removed over and over keeps its one place in `out`.
+    s.rows.with_value_mut(at) { mut r =>
+        r.value = []
+        r.gone = true
+        r.round = round
+        r.slot = place
+    }
+    if again {
+        s.out[place].value = []
+        s.out[place].gone = true
+    } else {
+        s.out.push(Write { key: key.clone(), gone: true })
+    }
+    s.removed.push(key.clone())
+    true
+}
+
+/// Calls `f` for every record whose key begins with `prefix`, in no particular order. Looks at all records: for the start
+/// of a world, not for every tick.
+pub fn Store.each(s: Store, prefix: str, f: |str, [u8]| -> ()) {
+    s.rows.for_each { k, r => if !r.gone && k.starts_with(prefix) { f(k, r.value) } }
+}
+
+/// Whether everything changed up to that `round` is on the disk.
+pub fn Store.is_safe(s: Store, round: u64) -> bool { s.memory || s.saved >= round }
+/// Whether nothing waits to be saved.
+pub fn Store.is_clean(s: Store) -> bool { s.memory || (s.out.is_empty() && s.sent == s.saved) }
+
+/// What the saving thread is given and what it answers.
+struct Job { writes: Vec<Write>, round: u64 }
+enum Answer {
+    Loaded { rows: Vec<Write>, cut: u64 }
+    Refused { why: str }
+    Saved { round: u64, ms: u64 }
+    Failing { why: str }
+}
+/// The two channels between the world's thread and the saving thread.
+pub linear struct Line {
+    work: std.sync.Channel<Job>
+    back: std.sync.Channel<Answer>
+    quit: std.sync.Atomic<bool>
+}
+pub fn Line.new() -> Line { Line { work: std.sync.Channel.new(1), back: std.sync.Channel.new(64), quit: std.sync.Atomic.new(false) } }
+pub fn Line.close(move l: Line) {
+    let Line { work, back, .. } = move l
+    std.sync.Channel.release(move work)
+    std.sync.Channel.release(move back)
+}
+/// What both threads hold of a `Line`.
+pub fn Line.desk(l: Line) -> Desk { Desk { work: l.work, back: l.back, quit: l.quit } }
+@derive(Copy) pub struct Desk {
+    work: view std.sync.Channel<Job>
+    back: view std.sync.Channel<Answer>
+    quit: view std.sync.Atomic<bool>
+}
+/// Ends the saving thread once it is done with what it has, and waits for it. `defer` it right after the `fork`.
+pub fn Desk.close(d: Desk, move saver: std.tasks.Task<(), std.tasks.NoError>) needs { std.tasks.Tasks } {
+    shut(d.work, d.back, d.quit)
+    let _ = std.tasks.Task.join(move saver)
+}
+fn shut(work: std.sync.Channel<Job>, back: std.sync.Channel<Answer>, quit: std.sync.Atomic<bool>) {
+    quit.store(true, .Release)
+    work.close()
+    back.close()
+}
+
+/// Once per tick, between ticks and never within one: hands over what changed and hears what is safe. `now` in ms. Never waits.
+pub fn Store.pump(mut s: Store, desk: Desk, now: u64) {
+    while desk.back.try_recv() is .Ok(a) { s.hear(move a) }
+    if s.sent > s.saved {
+        // One save at a time. Meanwhile changes gather in `out`, newer values replacing older ones.
+        if s.state is .Failing { .. } { return }
+        let ms = now - std.num.min(now, s.last)
+        s.state = if ms > 5000 { .Late { ms } } else { .Fine }
+        return
+    }
+    if s.out.is_empty() || now < s.last + s.every { return }
+    s.hand_over(desk, now)
+}
+fn Store.hand_over(mut s: Store, desk: Desk, now: u64) {
+    let writes = std.mem.take(mut s.out)
+    for k in s.removed {
+        if s.rows.get_view_str(k) is .Some(r) && r.gone { let _ = s.rows.remove(k.clone()) }
+    }
+    s.removed.clear()
+    s.last = now
+    s.sent = s.round
+    let _ = desk.work.send(Job { writes, round: s.round })
+    s.round += 1
+}
+fn Store.hear(mut s: Store, move a: Answer) {
+    match move a {
+        .Saved { round, ms } => {
+            if s.state is .Failing { .. } { s.news.push("saving works again") }
+            s.saved = round
+            s.wrote_ms = ms
+            s.worst_ms = std.num.max(s.worst_ms, ms)
+            s.state = .Fine
+        }
+        .Failing { why } => {
+            if !(s.state is .Failing { .. }) { s.news.push("cannot save: $why. Trying again; do not stop the server") }
+            s.state = .Failing { why }
+        }
+        _ => {}
+    }
+}
+
+fn ms_now() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+
+/// Waits for the saving thread to open the folder and takes over all records. Fails when the data cannot be used.
+pub fn Store.start(d: StoreDesc, desk: Desk) -> Store needs { std.sys.Clock, std.sys.Random } fails { Trouble } {
+    let first = try { desk.back.recv()? } catch { std.sync.ChannelClosed {} => .Refused { why: "the saving thread ended" } }
+    match move first {
+        .Loaded { rows, cut } => {
+            let s = Store { rows: empty(rows.len() + rows.len() / 2)?, every: d.every_ms, last: ms_now() }
+            for w in move rows {
+                let Write { key, value, .. } = move w
+                s.bytes += value.len()
+                s.count += 1
+                s.rows.insert(move key, Row { value: move value })
+            }
+            if cut > 0 { s.news.push("the last save was cut off by a crash: $cut bytes dropped, a copy lies next to the log. Nothing that was reported as safe is missing") }
+            s
+        }
+        .Refused { why } => fail Trouble { why }
+        _ => fail Trouble { why: "the saving thread is confused" }
+    }
+}
+/// Saves what is left: call it once, at the end. Fails when the disk went on refusing for `patience_ms`.
+pub fn Store.stop(mut s: Store, d: StoreDesc, desk: Desk) needs { std.sys.Clock } fails { Trouble } {
+    let until = ms_now() + d.patience_ms
+    while !s.is_clean() {
+        if s.sent == s.saved { s.hand_over(desk, ms_now()) }
+        match desk.back.recv_timeout(100_000_000) { .Ok(a) => s.hear(move a), .Err(_) => {} }
+        if ms_now() > until {
+            let why = if s.state is .Failing { why } { why.clone() } else { "the disk is too slow" }
+            fail Trouble { why: "the last changes were NOT saved: $why" }
+        }
+    }
+}
+
+/// The saving thread: reads the world, then writes and syncs what `pump` hands over. Fork it in the scope the server runs in:
+/// ```
+/// let line = realm.Line.new()
+/// defer realm.Line.close(move line)
+/// let desk = line.desk()
+/// scope {
+///     let saver = fork { realm.save(d, desk) }
+///     defer desk.close(move saver)
+///     let store = realm.Store.start(d, desk)?
+///     while playing { …one tick…; store.pump(desk, now_ms) }
+///     store.stop(d, desk)?
+/// }
+/// ```
+pub fn save(d: StoreDesc, desk: Desk) needs { std.sys.Clock, std.sys.Fs } { saving(d, desk.work, desk.back, desk.quit) }
+fn saving(d: StoreDesc, work: std.sync.Channel<Job>, back: std.sync.Channel<Answer>, quit: std.sync.Atomic<bool>) needs { std.sys.Clock, std.sys.Fs } {
+    let disk = try { Disk.open(d.folder)? } catch { Trouble { why } => { let _ = back.send(.Refused { why }); return } }
+    defer close_disk(move disk)
+    let first = all_of(disk)
+    let sound = first is .Loaded { .. }
+    let _ = back.send(move first)
+    if !sound { return }
+    while (try work.recv()).ok() is .Some(job) {
+        let wait: u64 = 50
+        let began = ms_now()
+        let why = write_all(mut disk, job)
+        while !why.is_empty() && !quit.load(.Acquire) {
+            let _ = back.try_send(.Failing { why })
+            std.sys.Clock.sleep(std.time.millis(wait.to_i64()))
+            wait = std.num.min(wait * 2, 2000)
+            began = ms_now()
+            why = write_all(mut disk, job)
+        }
+        if why.is_empty() { let _ = back.send(.Saved { round: job.round, ms: ms_now() - began }) }
+    }
+}
+fn all_of(disk: Disk) -> Answer needs { std.sys.Fs } {
+    let rows: Vec<Write> = []
+    let read = try disk.each { k, v => rows.push(Write { key: k.clone(), value: v.to_vec() }) }
+    if read is .Err(e) { return .Refused { why: e.why.clone() } }
+    .Loaded { rows, cut: disk.cut }
+}
+fn write_all(mut disk: Disk, job: Job) -> str needs { std.sys.Fs } {
+    let went = try disk.write(job.writes)
+    if went is .Err(e) { e.why.clone() } else { "" }
+}
+// Everything reported as safe is synced already: a close that fails loses nothing.
+fn close_disk(move d: Disk) needs { std.sys.Fs } { let _ = (try Disk.close(move d)).is_ok() }
