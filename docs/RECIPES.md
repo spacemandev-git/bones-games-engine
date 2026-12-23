@@ -12,7 +12,7 @@ counts ticks for you. For `needs { std.tasks.Tasks }`, `main` provides `std.task
 
 **Moving about:** [a character that walks on hills](#a-character-that-walks-on-hills), [a player that jumps and cannot walk through walls](#a-player-that-jumps-and-cannot-walk-through-walls), [a camera that follows me](#a-camera-that-follows-me), [a gamepad that shakes, turns the camera and shows its own signs](#a-gamepad-that-shakes-turns-the-camera-and-shows-its-own-signs), [a car that drives](#a-car-that-drives), [a boat on the sea](#a-boat-on-the-sea).
 
-**Others:** [a guard that notices me](#a-guard-that-notices-me), [enemies that find their way round walls](#enemies-that-find-their-way-round-walls), [somebody to talk to](#somebody-to-talk-to), [two players over the net](#two-players-over-the-net), [a world on a server that a thousand players share](#a-world-on-a-server-that-a-thousand-players-share), [a figure from an FBX file that moves](#a-figure-from-an-fbx-file-that-moves).
+**Others:** [a guard that notices me](#a-guard-that-notices-me), [enemies that find their way round walls](#enemies-that-find-their-way-round-walls), [somebody to talk to](#somebody-to-talk-to), [two players over the net](#two-players-over-the-net), [a world on a server that a thousand players share](#a-world-on-a-server-that-a-thousand-players-share), [a figure from an FBX file that moves](#a-figure-from-an-fbx-file-that-moves), [two to four players at one screen](#two-to-four-players-at-one-screen).
 
 **Screen, sound and story:** [a platform game in pixels](#a-platform-game-in-pixels), [a 2D figure that walks and changes clothes](#a-2d-figure-that-walks-and-changes-clothes), [a health bar](#a-health-bar), [a pause menu](#a-pause-menu), [save the game](#save-the-game), [music that follows the danger](#music-that-follows-the-danger), [footsteps that fit the ground](#footsteps-that-fit-the-ground), [a cutscene](#a-cutscene), [a line in any script, with a caret that never cuts a letter](#a-line-in-any-script-with-a-caret-that-never-cuts-a-letter), [a menu in several languages, from right to left too](#a-menu-in-several-languages-from-right-to-left-too).
 
@@ -573,6 +573,33 @@ pub fn Figure.push(mut f: Figure, which: u64, t: f32, place: math.Mat4, mut b: g
 }
 ```
 Change `which`: `moves[i].name` is what the take is called in the file. A file of moves alone, without a figure, has no skeleton to load here.
+
+## Two to four players at one screen
+Packages: `geo` `kit` `math` `rhi` `seq`
+```blood
+pub struct Tag { pub k: kit.Kit, pub at: Vec<math.Vec3>, body: u32 }
+pub fn Tag.open() -> Tag needs { rhi.Host, rhi.Plat } {
+    let k = kit.Kit.open(kit.KitDesc { title: "Tag", players: 4, camera: "orbit distance 6" })
+    k.ready()
+    let body = k.batch.add_mesh(geo.box(math.Vec3.new(0.4, 0.9, 0.4)), geo.Material {})
+    Tag { k, at: [math.Vec3.new(p.to_f32() * 2.0, 0.9, 0.0) for p in 0..4], body }
+}
+/// Every frame. After `turn_to` the kit's `move_world`, `actions`, `follow` and `rumble` are that player's.
+pub fn Tag.frame(mut g: Tag) needs { rhi.Host, rhi.Plat } {
+    if !g.k.begin() { return }
+    while g.k.tick() { for p in g.k.players() {
+        g.k.turn_to(p)
+        g.at[p] = g.at[p].add(g.k.move_world().scale(5.0 / 60.0))
+    } }
+    for p in g.k.players() {
+        g.k.turn_to(p)
+        g.k.follow([seq.Subject { name: "player", pos: g.at[p] }]) { _, _, _ => .None }
+        g.k.batch.push(g.body, math.Mat4.from_translation(g.at[p]))
+    }
+    if g.k.drawing() { g.k.invite(); g.k.show() }
+}
+```
+Change `g.k.split.kind` to .Rows or .Columns. Others join with A on a gamepad or Enter; a display for each goes between `g.k.hud(p)` and `g.k.hud_end()`. A whole game: `tools/bones new NAME --kind split`.
 
 ## A platform game in pixels
 Packages: `app` `rhi` `sprite` `ui`

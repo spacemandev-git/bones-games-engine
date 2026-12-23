@@ -54,7 +54,7 @@ tools/bones profile my_game
 tools/bones preflight my_game                        # everything at once, before you show it
 ```
 
-**Start from the nearest kind**, then change it: `first` person, `third` person, `side`-scroller, `top` view, `boat`, `flight`, `race`, `tiles` (isometric pixel art), `click` (mouse), `coop` (two over the network), `world` (many on a server).
+**Start from the nearest kind**, then change it: `first` person, `third` person, `side`-scroller, `top` view, `boat`, `flight`, `race`, `tiles` (isometric pixel art), `click` (mouse), `split` (two to four at one screen), `coop` (two over the network), `world` (many on a server).
 Only `tiles` is made of sprites; `side`, `top` and `click` are 3D worlds played flat. A platform game in pixel art is `games/sprite_demo`, to copy.
 They stand on `engine/kit`, which holds the window, camera, input, menus and sound, and most keep their world in `assets/NAME.scene`, which the running game follows. Without `--kind` you get the starter: a landscape and a
 walking hero. `tools/bones guide` lists short guides by topic; `docs/RECIPES.md` has short code for common wishes.
@@ -187,6 +187,7 @@ Say this to the user early instead of working around it in silence:
 - `letters` shapes a run of one script, one direction and one font; it does not split mixed text, break lines or draw. Give it a font that has the letters: a missing one becomes glyph 0. A font of megabytes shrinks with `tools/bones font cut`; cut it again when the texts grow.
 - Text of `ui` in Arabic, Hindi, Thai, Japanese … needs one call, `k.speak()` before `k.show()` (without kit `u.canvas.speak()` after `u.finish()`); without it only Latin, Greek and Cyrillic are drawn. There is no vertical text, no hyphenation, and breaking Lao, Khmer or Burmese lines can part a word.
 - Package limits are at the end of each README. Check them before promising a feature.
+- A split screen has up to four views. `vgeo` and recordings know one view only; the table in `engine/kit/README.md` says what follows the first player.
 
 ## 9. An engine bug or a gap
 

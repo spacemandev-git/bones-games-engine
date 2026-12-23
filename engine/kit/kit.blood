@@ -61,6 +61,8 @@ pub struct KitDesc {
     pub taa: bool = false
     /// Music, or none.
     pub song: Option<mixer.SongDesc> = Option.None
+    /// Up to 4 play at one screen, each with a part of the window: see `Kit.turn_to`.
+    pub players: u32 = 1
 }
 /// A frame in other hands: whoever films the game sets it before `begin`, and ends the app's frame after `show`. The interface is drawn only when `interface` is true.
 pub struct Reel {
@@ -167,6 +169,40 @@ pub struct Kit {
     drawn: bool = true
     /// `tools/dev.sh` runs it: its window is seldom the active one, and must go on.
     edited: bool = false
+    /// How the window is shared out between several players.
+    pub split: Split = Split {}
+    /// One for each who may play, none in a game for one.
+    pub seats: Vec<Seat> = []
+    /// Whom `actions`, `rig` and `view` belong to at the moment.
+    me: u64 = 0
+    /// Which pads hold A or Start down, one bit for each.
+    ready: u32 = 0
+    joined: Vec<u64> = []
+    left_now: Vec<u64> = []
+    right_keys: Vec<(str, u32)> = []
+    cameras: Vec<Extra> = []
+    hidden: Vec<(u64, u32)> = []
+    /// What this frame draws, how much of it has begun, and what is being drawn.
+    due: Vec<Shown> = []
+    opened: u64 = 0
+    shown: Shown = Shown {}
+    /// The camera of the first player, as this frame films it.
+    seen: gfx.Camera = gfx.Camera {}
+    /// Parts of the window, how many are in use, and how far their lines have slid, 0..1.
+    rooms: Vec<Room> = []
+    /// Parts whose player has just left, after those of `shares`, and whose view the frame's own memory is of.
+    leavers: u64 = 0
+    main_of: Option<u64> = Option.None
+    shares: u64 = 0
+    sliding: f32 = 1.0
+    arranged: bool = false
+    wall: gfx.Wall = gfx.Wall {}
+    dull: rhi.Texture = rhi.Texture {}
+    /// The game draws one view only, by `open_scene`.
+    lone: bool = false
+    warned: bool = false
+    /// `Post.target_ms` as the game set it, while a view has its share.
+    budget: f32 = 0.0
     /// Recording time of the last frame, nanoseconds.
     pub cpu_ns: u64 = 0
     began: u64 = 0
@@ -206,6 +242,7 @@ pub fn Kit.open(move d: KitDesc) -> Kit needs { rhi.Host, rhi.Plat } {
     k.bind("back", "Back", app.KEY_S, 12)
     k.bind("left", "Left", app.KEY_A, 13)
     k.bind("right", "Right", app.KEY_D, 14)
+    k.seat_all()
     // Tools and tests want the game, not its front page.
     let plain = k.agent.on || k.app.headless
     k.menu = match app.env("KIT_MENU") ?? "" { "title" => .Title, "pause" => .Pause, "settings" => .Settings, "over" => .Over, "play" => .Play, "page" => .Page, _ => if plain { Menu.Play } else { Menu.Title } }
@@ -228,6 +265,7 @@ pub fn Kit.unbind(mut k: Kit, name: str) {
 }
 /// Brings the actions in line with the bindings the settings screen edits.
 fn Kit.wire(mut k: Kit) {
+    if !k.seats.is_empty() { return k.wire_seats() }
     let key: Map<str, str> = Map.new()
     for b in k.settings.bindings.list {
         let words = logic.key_name(b.key)
@@ -287,15 +325,16 @@ pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, rhi.Plat } {
     k.batch.clear()
     k.heroes = 0
     k.lights.clear()
-    let playing = k.menu == .Play
     let pad = k.hold_pads()
+    if !k.seats.is_empty() { k.gather() }
+    let playing = k.menu == .Play
     if playing && k.desc.stick_points && !k.aside {
         k.cursor.step(mut k.app.input, k.pad, k.app.w, k.app.h, dt)
         // What the pointer presses is not also the button of an action.
         if k.cursor.on { for q in [k.pad.yes, k.pad.no] { pad.v[6 + q.to_u64()] = 0.0 } }
     } else { k.cursor.on = false }
     k.ui.walks = playing && !k.aside
-    if !playing { k.ui.reach = false } else if k.pad.hit[PAD_BACK.to_u64()] && !(k.settings.bindings.list.any { b => b.pad == PAD_BACK }) { k.ui.reach = !k.ui.reach } else if k.ui.reach && k.pad.hit[k.pad.no.to_u64()] { k.ui.reach = false }
+    if !playing || k.seats.len() > 0 { k.ui.reach = false } else if k.pad.hit[PAD_BACK.to_u64()] && !(k.settings.bindings.list.any { b => b.pad == PAD_BACK }) { k.ui.reach = !k.ui.reach } else if k.ui.reach && k.pad.hit[k.pad.no.to_u64()] { k.ui.reach = false }
     // Who reaches for a button stands still.
     if k.ui.reach { for v in mut pad.v { v = 0.0 } }
     if k.drawn || !playing {
@@ -315,8 +354,9 @@ pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, rhi.Plat } {
         } }
     }
     let away = k.desc.pause_away && !k.agent.on && !k.edited && k.app.input.events.any { e => e.kind == app.EV_BLUR }
-    let lost = playing && k.ui.unplugged && k.desc.pause_away && !k.agent.on
-    if playing && (k.app.input.hit(app.KEY_ESCAPE) || k.pad.hit[PAD_START.to_u64()] || away || lost) {
+    // With several players each has a pad of their own, see `gather`.
+    let lost = k.seats.is_empty() && playing && k.ui.unplugged && k.desc.pause_away && !k.agent.on
+    if playing && (k.app.input.hit(app.KEY_ESCAPE) || (k.pad.hit[PAD_START.to_u64()] && k.joined.is_empty()) || away || lost) {
         k.ui.notice = if lost { "@ui.pad_gone" } else { "" }
         k.go(.Pause)
         // The key that opened the menu must not close it again.
@@ -324,10 +364,12 @@ pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, rhi.Plat } {
     }
     let open = k.menu == .Play
     if open {
-        k.actions.taken = k.ui.grabbed.clone()
-        k.actions.read(k.app.input, pad, k.app.w, k.app.h)
-        k.look(dt)
-        k.turned(dt)
+        if k.seats.is_empty() {
+            k.actions.taken = k.ui.grabbed.clone()
+            k.actions.read(k.app.input, pad, k.app.w, k.app.h)
+            k.look(dt, true, .Some(k.pads.lead))
+            k.turned(dt)
+        } else { k.read_seats(dt) }
         k.fingers()
         open = k.menu == .Play
     }
@@ -342,14 +384,15 @@ pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, rhi.Plat } {
     k.agent.zone_start("simulate")
     true
 }
-fn Kit.look(mut k: Kit, dt: f32) {
+fn Kit.look(mut k: Kit, dt: f32, mouse: bool, pad: Option<u64>) {
     if !k.desc.mouse_look { return }
     let speed = 0.3 + 1.4 * k.settings.sensitivity
     let i = k.app.input
     let (sx, sy) = (k.actions.value("look_x"), k.actions.value("look_y"))
-    let (x, y) = if k.ui.touch { k.gazes.step(sx, sy, k.pads.usual, dt) } else { k.gazes.step(sx, sy, k.pads.list[k.pads.lead].feel, dt) }
-    k.turn.x += (i.mouse_dx * LOOK + x) * speed
-    let up = -(i.mouse_dy * LOOK + y) * speed
+    let (x, y) = if !k.ui.touch && pad is .Some(i) { k.gazes.step(sx, sy, k.pads.list[i].feel, dt) } else { k.gazes.step(sx, sy, k.pads.usual, dt) }
+    let (mx, my) = if mouse { (i.mouse_dx, i.mouse_dy) } else { (0.0f32, 0.0f32) }
+    k.turn.x += (mx * LOOK + x) * speed
+    let up = -(my * LOOK + y) * speed
     k.turn.y += if k.settings.invert_y { -up } else { up }
 }
 /// Reads the gamepads and gives the one that plays: to the interface, and to the actions.
@@ -371,7 +414,7 @@ fn Kit.hold_pads(mut k: Kit) -> logic.Pad needs { rhi.Plat } {
     if k.pad.on && !k.agent.on {
         if k.pads.came.contains(k.pads.lead) {
             if !k.ui.notice.is_empty() { k.ui.toast("@ui.pad_back", .Gamepad, .Good) } else if std.os.target() is .Wasm {} else if me.info.unknown() { k.ui.toast("@ui.pad_new", .Gamepad, .Normal) }
-            k.ui.notice = ""
+            if k.seats.is_empty() { k.ui.notice = "" }
         }
         // Browsers tell nothing of batteries.
         if std.os.target() is .Wasm {} else if me.info.on_battery && me.info.battery <= 10 && !k.told.contains(me.info.stamp) {
@@ -417,6 +460,7 @@ pub fn Kit.tick(mut k: Kit) -> bool {
     k.fresh = false
     k.ticks += 1
     k.actions.step()
+    for p in 0..k.seats.len() { if p != k.me { k.seats[p].actions.step() } }
     let _ = k.fx.tick()
     true
 }
@@ -433,15 +477,17 @@ pub fn Kit.starting(k: Kit) -> bool { k.fresh }
 /// Begins a new round. The game sees `starting()`.
 pub fn Kit.start(mut k: Kit) {
     k.frame.cut()
+    for r in mut k.rooms { r.whose = .None }
     k.fresh = true
     k.ticks = 0
     k.go(.Play)
 }
 fn Kit.go(mut k: Kit, m: Menu) {
-    k.actions.reset()
-    if m == .Play && k.menu != .Play { k.actions.after_menu() }
+    k.each_actions(false)
+    if m == .Play && k.menu != .Play { k.each_actions(true) }
     k.menu = m
     k.turn = math.Vec2.ZERO
+    for s in mut k.seats { s.turn = math.Vec2.ZERO }
 }
 /// Ends the round and shows a closing screen with 0 to 3 stars.
 pub fn Kit.over(mut k: Kit, title: str, stars: u32, rows: [ui.Score]) {
@@ -460,7 +506,8 @@ pub fn Kit.over(mut k: Kit, title: str, stars: u32, rows: [ui.Score]) {
 
 /// Moves the camera with its subjects. `cast` finds the first wall from a point, along a unit direction, up to a distance.
 pub fn Kit.follow(mut k: Kit, who: [seq.Subject], cast: |math.Vec3, math.Vec3, f32| -> Option<geo.Hit> from {}) {
-    let i = seq.RigInput { look_x: k.turn.x, look_y: k.turn.y, zoom: if k.menu == .Play { k.app.input.wheel } else { 0.0 } }
+    let i = seq.RigInput { look_x: k.turn.x, look_y: k.turn.y, zoom: if k.menu == .Play && k.has_mouse() { k.app.input.wheel } else { 0.0 } }
+    if !k.seats.is_empty() { k.rig.aspect = k.own_aspect() }
     k.turn = math.Vec2.ZERO
     let before = k.rig.clone()
     let _ = k.rig.tick(who, i, k.app.dt, { from, dir, max => cast(from, dir, max) })
@@ -517,10 +564,10 @@ pub fn Kit.play(mut k: Kit, name: str, p: mixer.Play) {
 
 /// Shakes the gamepad, deep and fine motor 0..1, unless the player switched it off. A game that does so says
 /// `k.settings.shakes = true` at its start, and the settings show the switch.
-pub fn Kit.rumble(k: Kit, low: f32, high: f32, seconds: f32) needs { rhi.Plat } { if k.settings.vibration && !k.agent.on { rhi.Plat.rumble(k.pads.lead.to_u32(), low * k.settings.strength, high * k.settings.strength, (seconds * 1000.0).to_u32()) } }
+pub fn Kit.rumble(k: Kit, low: f32, high: f32, seconds: f32) needs { rhi.Plat } { if k.settings.vibration && !k.agent.on { if k.own_pad() is .Some(i) { rhi.Plat.rumble(i.to_u32(), low * k.settings.strength, high * k.settings.strength, (seconds * 1000.0).to_u32()) } } }
 /// Shakes the gamepad of the one who plays by name, `power` 0 to 1: `tap`, `hit`, `land`, `shot`, `blast` end by themselves, `engine` and
 /// `heartbeat` go on until power 0. It rests while the game does. Say `k.settings.shakes = true` once, and the settings show how strongly.
-pub fn Kit.shake(mut k: Kit, name: str, power: f32) { k.shake_of(k.pads.lead, name, power) }
+pub fn Kit.shake(mut k: Kit, name: str, power: f32) { if k.own_pad() is .Some(i) { k.shake_of(i, name, power) } }
 /// The same for pad `pad`, when several people play.
 pub fn Kit.shake_of(mut k: Kit, pad: u64, name: str, power: f32) {
     if power <= 0.0 { return k.shaker.stop(name, pad) }
@@ -544,6 +591,9 @@ pub fn Kit.burst_as(mut k: Kit, name: str, at: vfx.Place) -> vfx.Playing {
 pub fn Kit.drawing(mut k: Kit) -> bool needs { rhi.Host, rhi.Plat } {
     k.agent.zone_end()
     if k.drawn {
+        // Before anybody's display is laid out.
+        k.arrange()
+        k.arranged = true
         k.agent.zone_start("gather")
         return true
     }
@@ -575,11 +625,13 @@ pub fn Kit.speak(mut k: Kit) needs { rhi.Host, rhi.Plat } {
 }
 /// Draws everything and ends the frame. Games with passes of their own call `open_scene` to `close_scene` instead.
 pub fn Kit.show(mut k: Kit) needs { rhi.Host, rhi.Plat } {
-    let c = k.open_scene()
-    k.cast_shadows(mut c)
-    k.solids(mut c)
-    k.clear_things(mut c)
-    k.close_scene(mut c)
+    for v in k.views() {
+        let c = k.open_view(v)
+        k.cast_shadows(mut c)
+        k.solids(mut c)
+        k.clear_things(mut c)
+        k.close_scene(mut c)
+    }
 }
 /// After `agent.rewind` went back to a copy: the state of the game is the copy's, and all that belongs to the picture stays what it is `now`, in the state just left,
 /// whose buffers and textures are the ones that still exist.
@@ -592,44 +644,48 @@ pub fn Kit.keep(mut k: Kit, move now: Kit) {
     k.paint = now.paint
     // Models made since are still in the batch.
     k.casts = now.casts
+    k.cameras = now.cameras
+    k.rooms = now.rooms
+    k.wall = now.wall
+    k.dull = now.dull
     k.frame.renew()
     if k.air.len() > 0 { k.air[0].renew() }
 }
 /// Sets the camera, sky and lights. Afterwards shadows: `cast_shadows`, or your own loop over `k.frame.shadows()`.
 pub fn Kit.open_scene(mut k: Kit) -> rhi.Cmd needs { rhi.Host, rhi.Plat } {
-    k.agent.zone_end()
-    k.agent.zone_start("record")
+    let all = k.views()
+    if all.len() > 1 && !k.warned {
+        k.warned = true
+        app.log("open_scene draws one view; for further cameras or players go through `for v in k.views() { let c = k.open_view(v) … k.close_scene(mut c) }`")
+    }
+    let v = Shown { player: k.first() }
+    k.due = [v]
+    k.lone = true
+    k.open_view(v)
+}
+/// How finely the pictures are drawn, by the quality the player chose.
+fn Kit.set_scale(mut k: Kit) {
     k.frame.post.scale = match k.settings.quality { 0 => 0.6, 1 => 0.8, _ => 1.0 }
     k.frame.post.taa = k.desc.taa || k.frame.post.scale < 1.0
-    // What a recording may vary, in every game on the kit: the lens, the light and the weather.
-    let cam = k.lens()
-    if k.reel is .Some(r) { cam = r.camera }
-    if k.agent.begins() { k.fx.renew() }
-    k.fx.lights(mut k.lights)
+}
+/// Sky, weather and light for a picture of `w` x `h` seen through `cam`, with what a recording may vary.
+fn Kit.weather_for(mut k: Kit, w: u32, h: u32, cam: gfx.Camera) -> gfx.Environment needs { rhi.Host } {
     let e = k.env
     if k.air.len() > 0 {
-        if k.agent.begins() { k.air[0].renew() }
+        if k.agent.begins() && k.opened == 0 { k.air[0].renew() }
         let air = if k.air_now is .Some(a) { a.weather.clone() } else { k.desc.weather.clone() }
         air.low.cover = k.agent.vary("clouds", air.low.cover)
         air.haze = k.agent.vary("haze", air.haze)
         air.fog = k.agent.vary("fog", air.fog)
         air.wind = air.wind.scale(k.agent.vary("wind", 1.0))
         let heavens = sky.Heavens.angles(k.agent.vary("sun", k.desc.sun), k.agent.vary("bearing", k.desc.bearing))
-        e = k.air[0].prepare(k.app.w, k.app.h, sky.View { time: k.sky_time + k.app.time, eye: cam.eye, heavens, weather: air })
+        e = k.air[0].prepare(w, h, sky.View { time: k.sky_time + k.app.time, eye: cam.eye, heavens, weather: air })
     }
     if k.air_now is .Some(a) { e.wetness = std.f32.max(e.wetness, a.wet) }
     e.exposure *= k.agent.vary("exposure", 1.0)
     e.shadow_distance = k.shadows
     e.exposure *= 0.6 + 0.8 * k.settings.brightness
-    k.batch.upload()
-    k.fx.look_back(k.back())
-    k.fx.upload()
-    k.agent.label(mut k.frame)
-    k.frame.begin(k.app.w, k.app.h, k.app.time, cam, e, k.lights)
-    let c = rhi.Cmd.new()
-    // Before the shadows: smoke casts one.
-    k.fx.compute(k.frame, mut c, true)
-    c
+    e
 }
 pub fn Kit.cast_shadows(mut k: Kit, mut c: rhi.Cmd) needs { rhi.Host, rhi.Plat } {
     for v in k.frame.shadows() {
@@ -665,6 +721,12 @@ pub fn Kit.close_scene(mut k: Kit, mut c: rhi.Cmd) needs { rhi.Host, rhi.Plat } 
     if k.air_now.is_some() { for s in k.air { s.draw_rain(mut c) } }
     c.end()
     k.frame.finish(mut c)
+    let last = k.opened >= k.due.len()
+    if !last { let _ = c.submit() }
+    k.leave_view()
+    if !last { return }
+    if k.shared() { k.compose(mut c) }
+    k.lone = false
     if k.moment.len() > 0 {
         let m = k.moment[0].clone()
         k.moment.clear()
@@ -677,6 +739,7 @@ pub fn Kit.close_scene(mut k: Kit, mut c: rhi.Cmd) needs { rhi.Host, rhi.Plat } 
 /// Menus and the interface over the picture in `c`; then the frame ends. For games that draw without the 3D frame, such as with
 /// `sprite.Painter`: call it instead of `show`.
 pub fn Kit.show_flat(mut k: Kit, mut c: rhi.Cmd) needs { rhi.Host, rhi.Plat } {
+    k.ui.whole()
     if k.reel is .Some(r) {
         if !k.spoke { k.ui.finish() }
         k.spoke = false
@@ -706,7 +769,7 @@ pub fn Kit.show_flat(mut k: Kit, mut c: rhi.Cmd) needs { rhi.Host, rhi.Plat } {
     k.agent.zone_end()
     k.agent.zone_start("submit")
     let _ = c.submit()
-    k.agent.labelled(mut k.frame)
+    if k.due.len() <= 1 { k.agent.labelled(mut k.frame) }
     k.agent.zone_end()
     k.listen()
     k.cpu_ns = std.perf.now_ns() - k.began
@@ -714,7 +777,10 @@ pub fn Kit.show_flat(mut k: Kit, mut c: rhi.Cmd) needs { rhi.Host, rhi.Plat } {
 }
 /// Sound follows the camera. Music starts with the first round.
 fn Kit.listen(mut k: Kit) needs { rhi.Plat } {
-    k.mix.listener = mixer.Listener { pos: k.view.eye, forward: k.view.forward(), up: k.view.up() }
+    k.turn_to(k.first())
+    k.mix.listener = ear_at(k.view)
+    k.mix.others.clear()
+    for p in k.players() { if p != k.me { k.mix.others.push(ear_at(k.seats[p].view)) } }
     if k.song.is_none() && k.menu == .Play && !k.agent.on { if k.desc.song is .Some(d) { k.song = .Some(k.mix.play_music(mixer.Player.new(mixer.compose(d)))) } }
     let s = k.settings
     k.mix.set_bus(mixer.MASTER, s.master)
@@ -730,7 +796,9 @@ fn Kit.listen(mut k: Kit) needs { rhi.Plat } {
 
 /// Turns the music up or down in energy, 0..1.
 pub fn Kit.intensity(mut k: Kit, x: f32) { if k.song is .Some(v) { k.mix.intensity(v, x) } }
+fn ear_at(v: seq.View) -> mixer.Listener { mixer.Listener { pos: v.eye, forward: v.forward(), up: v.up() } }
 fn Kit.menus(mut k: Kit) needs { rhi.Plat } {
+    k.ui.whole()
     k.picked = .None
     if k.aside { return }
     match k.menu {
@@ -745,7 +813,10 @@ fn Kit.menus(mut k: Kit) needs { rhi.Plat } {
             if !k.page.title.is_empty() { items.push(k.page.title.clone()) }
             items.push("@ui.settings")
             let pick = k.ui.title_screen(k.desc.title, k.desc.tagline, items, hint)
-            if pick is .Some(n) { if n == 0 { k.start() } else if n <= more { k.picked = .Some(n - 1) } else if n + 1 < items.len() { k.go(.Page) } else { k.open_settings(.Title) } }
+            if pick is .Some(n) { if n == 0 {
+                k.seat_first()
+                k.start()
+            } else if n <= more { k.picked = .Some(n - 1) } else if n + 1 < items.len() { k.go(.Page) } else { k.open_settings(.Title) } }
         }
         .Page => if k.page_screen() { k.go(.Title) }
         .Pause => match k.ui.pause_screen() {
@@ -804,7 +875,7 @@ pub fn Kit.controls(mut k: Kit) -> str {
 }
 /// What the player presses for an action, for hints: `Press ${k.keys("jump")}`. It is the key, the gamepad's button if that was
 /// used last (`ui.pad_sign`: one letter that the interface draws), or under fingers the label on its button; empty when it has none because `KitDesc.touch_controls` is off.
-pub fn Kit.keys(mut k: Kit, name: str) -> str { if k.ui.touch && !k.desc.touch_controls { "" } else { k.ui.control(k.settings.bindings, name) } }
+pub fn Kit.keys(mut k: Kit, name: str) -> str { if k.ui.touch && !k.desc.touch_controls { "" } else if k.shares > 1 { k.own_key(name) } else { k.ui.control(k.settings.bindings, name) } }
 /// Where a file of the game is, natively and in the browser.
 pub fn Kit.path(k: Kit, file: str) -> str needs { rhi.Plat } {
     if file.starts_with("/") || rhi.Plat.is_web() != 0 || k.desc.assets.is_empty() || (app.env("BONES_ASSETS").is_some() && !k.desc.assets.starts_with("/")) { file.clone() } else { "${k.desc.assets}/$file" }

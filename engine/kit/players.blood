@@ -1,0 +1,333 @@
+/// Up to four players at one screen: who holds which gamepad or which half of the keyboard, joining, leaving, an unplugged gamepad.
+///
+///     let k = kit.Kit.open(kit.KitDesc { title: "Tag", players: 4 })
+///     while g.k.tick() {
+///         for p in g.k.players() {
+///             g.k.turn_to(p)                                     // `actions`, `move_world`, `follow`, `view`, `rumble` and `keys` are now those of `p`
+///             g.runners[p].step(g.k.move_world(), g.k.actions.pressed("jump"))
+///         }
+///     }
+///     for p in g.k.players() { g.k.turn_to(p); g.k.follow([g.runners[p].subject()]) { from, dir, max => .None } }
+///     …
+///     g.k.show()                                                // one view for each, side by side
+///
+/// The first player starts with whatever chose Play. Others press A or Start on a gamepad of their own, or Enter: the keyboard is then shared, left half and right half.
+namespace kit
+
+/// What a player holds.
+@derive(Copy, Eq) pub enum Hands {
+    /// The whole keyboard with the mouse, or the fingers on a touch screen.
+    Keys
+    /// Its left half with the mouse: the game's own keys, so bind those on the left.
+    LeftKeys
+    /// Arrows, and for the other controls in the order of `bind`: Enter, right Shift, full stop, comma, right Ctrl, slash. `bind_right` sets them.
+    RightKeys
+    Pad(u32)
+}
+/// Seconds that Back or Backspace is held to leave.
+const LEAVE: f32 = 0.8
+const RIGHT_KEYS: [u32; 6] = [40, 229, 55, 54, 228, 56]
+const WALK: [(str, u32); 4] = [("forward", 82), ("back", 81), ("left", 80), ("right", 79)]
+/// Colours of the four players, for their figures, marks and names.
+pub const PLAYER_COLORS: [u32; 4] = [0xffb23e, 0x4fb8ff, 0xff6b8a, 0x7fd66b]
+
+/// One who may play here.
+pub struct Seat {
+    pub joined: bool = false
+    pub hands: Hands = Hands.Keys
+    /// Its gamepad was unplugged; another one takes its place with A, or the same when it is back.
+    pub gone: bool = false
+    /// Of everybody but the one the kit is turned to, see `Kit.turn_to`.
+    pub view: seq.View = seq.View {}
+    actions: logic.Actions
+    rig: seq.Rig
+    turn: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 }
+    gazes: app.Look = app.Look {}
+    leaving: f32 = 0.0
+}
+
+/// Those who play, by number from 0. In a game for one that is always 0.
+pub fn Kit.players(k: Kit) -> Vec<u64> { if k.seats.is_empty() { [0u64] } else { [p for p in 0..k.seats.len() if k.seats[p].joined] } }
+/// Those who have a part of the window. The title page has one picture behind it, whoever stayed from the last round.
+fn Kit.watchers(k: Kit) -> Vec<u64> { if k.menu == .Title && k.seats.len() > 0 { [k.first()] } else { k.players() } }
+/// Whether that player takes part.
+pub fn Kit.has_player(k: Kit, p: u64) -> bool { if k.seats.is_empty() { p == 0 } else { p < k.seats.len() && k.seats[p].joined } }
+/// The one the kit is turned to.
+pub fn Kit.player(k: Kit) -> u64 { k.me }
+fn Kit.first(k: Kit) -> u64 {
+    for p in 0..k.seats.len() { if k.seats[p].joined { return p } }
+    0
+}
+/// Makes `actions`, `rig`, `view`, `follow`, `move_world`, `rumble` and `keys` those of a player, until it is turned to another. Every frame begins with the first.
+pub fn Kit.turn_to(mut k: Kit, p: u64) {
+    if p == k.me || p >= k.seats.len() { return }
+    k.swap_seat(k.me)
+    k.swap_seat(p)
+    k.me = p
+}
+/// The seat of the one the kit is turned to holds nothing of use.
+fn Kit.swap_seat(mut k: Kit, p: u64) {
+    std.mem.swap(mut k.actions, mut k.seats[p].actions)
+    std.mem.swap(mut k.rig, mut k.seats[p].rig)
+    std.mem.swap(mut k.view, mut k.seats[p].view)
+    std.mem.swap(mut k.turn, mut k.seats[p].turn)
+    std.mem.swap(mut k.gazes, mut k.seats[p].gazes)
+}
+/// The colour of a player.
+pub fn player_color(p: u64) -> ui.Color { ui.rgb(PLAYER_COLORS[p % 4]) }
+/// Which key does it for a player on the right half of the keyboard, `app.KEY_*`.
+pub fn Kit.bind_right(mut k: Kit, name: str, key: u32) {
+    k.right_keys = [q.clone() for q in k.right_keys if q.0 != name]
+    k.right_keys.push((name.clone(), key))
+    k.wire()
+}
+fn Kit.right_key(k: Kit, name: str) -> u32 {
+    for q in k.right_keys { if q.0 == name { return q.1 } }
+    for w in WALK { if w.0 == name { return w.1 } }
+    let n: u64 = 0
+    for b in k.settings.bindings.list {
+        if (WALK.any { w => w.0 == b.action }) { continue }
+        if b.action == name { return if n < 6 { RIGHT_KEYS[n] } else { 0 } }
+        n += 1
+    }
+    0
+}
+/// What a player presses for an action, as `logic.Actions.add` reads it.
+fn Kit.words_of(k: Kit, hands: Hands, name: str, key: u32, pad: u32) -> str {
+    match hands {
+        .Keys | .LeftKeys => logic.key_name(key)
+        .RightKeys => logic.key_name(k.right_key(name))
+        .Pad(_) => if pad < 17 { PADS[pad.to_u64()].clone() } else { "" }
+    }
+}
+/// The actions of a seat for what its player holds.
+fn Kit.wire_seat(k: Kit, hands: Hands, mut a: logic.Actions) {
+    let walk = Map.new()
+    for b in k.settings.bindings.list {
+        let w = k.words_of(hands, b.action, b.key, b.pad)
+        if (WALK.any { q => q.0 == b.action }) { walk.insert(b.action.clone(), w.clone()) }
+        let _ = a.add(b.action, w)
+    }
+    let get = [walk.get_cloned("left") ?? "", walk.get_cloned("right") ?? "", walk.get_cloned("back") ?? "", walk.get_cloned("forward") ?? ""]
+    let (sx, sy, lx, ly) = match hands {
+        .Pad(_) => (" LX", " -LY", "RX", "RY")
+        // One hand has the whole keyboard only while nobody shares it.
+        .Keys => if k.desc.touch_controls { (" -Left Right TouchLX", " -Down Up -TouchLY", "TouchRX", "TouchRY") } else { (" -Left Right", " -Down Up", "", "") }
+        _ => ("", "", "", "")
+    }
+    let _ = a.add("move_x", "${sign("-", get[0])} ${get[1]}$sx")
+    let _ = a.add("move_y", "${sign("-", get[2])} ${get[3]}$sy")
+    let _ = a.add("look_x", lx)
+    let _ = a.add("look_y", ly)
+}
+fn Kit.wire_seats(mut k: Kit) {
+    let me = k.me
+    for p in 0..k.seats.len() {
+        let hands = k.seats[p].hands
+        if p == me {
+            let a = std.mem.replace(mut k.actions, logic.Actions.new())
+            k.wire_seat(hands, mut a)
+            k.actions = a
+        } else {
+            let a = std.mem.replace(mut k.seats[p].actions, logic.Actions.new())
+            k.wire_seat(hands, mut a)
+            k.seats[p].actions = a
+        }
+    }
+}
+/// Everybody's seat, made once. `KIT_PLAYERS=2` starts with so many, for tools and tests: the first two at the keyboard, the others with gamepads.
+fn Kit.seat_all(mut k: Kit) needs { rhi.Plat } {
+    let most = std.num.min(k.desc.players, 4)
+    if most < 2 { return }
+    for _ in 0..most { k.seats.push(Seat { actions: logic.Actions.new(), rig: k.rig.clone() }) }
+    k.seats[0].joined = true
+    let n: u64 = 1
+    if app.env("KIT_PLAYERS") is .Some(s) { n = std.text.parse_u64(s) ?? 1 }
+    if n > 1 && most > 1 {
+        k.seats[0].hands = .LeftKeys
+        k.sit(1, .RightKeys)
+    }
+    for p in 2..std.num.min(n, most.to_u64()) { k.sit(p, .Pad(p.to_u32() - 2)) }
+}
+fn Kit.sit(mut k: Kit, p: u64, hands: Hands) needs { rhi.Plat } {
+    k.seats[p].joined = true
+    k.seats[p].gone = false
+    k.seats[p].hands = hands
+    if p != k.me {
+        k.seats[p].rig = seq.Rig.new(k.rig.desc)
+        k.seats[p].view = k.seats[p].rig.out()
+    }
+    k.wire_seats()
+    // The press that joined does not also jump.
+    k.each_actions(true)
+    if hands is .Pad(i) { k.pads.light(i.to_u64(), PLAYER_COLORS[p % 4], p.to_u32() + 1) }
+    k.joined.push(p)
+}
+/// Lets a player in, holding `hands`: `None` when all seats are taken. The kit does it by itself on A, Start and Enter.
+pub fn Kit.join(mut k: Kit, hands: Hands) -> Option<u64> needs { rhi.Plat } {
+    for p in 0..k.seats.len() {
+        if k.seats[p].joined { continue }
+        k.sit(p, hands)
+        return .Some(p)
+    }
+    .None
+}
+/// Lets a player go. The last one stays.
+pub fn Kit.leave(mut k: Kit, p: u64) {
+    if !k.has_player(p) || k.players().len() < 2 { return }
+    if k.me == p {
+        for q in k.players() { if q != p { k.turn_to(q) } }
+    }
+    let had = k.seats[p].hands
+    k.seats[p].joined = false
+    k.seats[p].gone = false
+    k.left_now.push(p)
+    // Whoever still sits at the keyboard has all of it again.
+    if had == .LeftKeys || had == .RightKeys { for q in 0..k.seats.len() { if k.seats[q].joined && (k.seats[q].hands == .LeftKeys || k.seats[q].hands == .RightKeys) { k.seats[q].hands = .Keys } } }
+    k.wire_seats()
+}
+/// Those who joined, and those who left, since the last frame.
+pub fn Kit.just_joined(k: Kit) -> Vec<u64> { k.joined.clone() }
+pub fn Kit.just_left(k: Kit) -> Vec<u64> { k.left_now.clone() }
+/// Whether a further player could join, and how, for the screen: the sign of the lower button of the pads here, or Enter. Empty when all seats are taken.
+pub fn Kit.join_words(k: Kit) -> str {
+    if k.seats.is_empty() || k.players().len() >= k.seats.len() { return "" }
+    let sign = ui.pad_sign(k.pads.family(k.pads.lead), ui.PAD_A)
+    let keys = !(k.seats.any { s => s.joined && s.hands == .RightKeys })
+    // Nobody looks for a sign they have not in their hands.
+    if !(k.pads.list.any { p => p.on }) { return if keys { "Enter, or $sign on a gamepad," } else { "$sign on a gamepad" } }
+    if keys { "$sign or Enter" } else { sign }
+}
+/// Forgets what everybody holds down, or, after a menu, only what chose something there.
+fn Kit.each_actions(mut k: Kit, after_menu: bool) {
+    if after_menu { k.actions.after_menu() } else { k.actions.reset() }
+    for p in 0..k.seats.len() { if p != k.me { if after_menu { k.seats[p].actions.after_menu() } else { k.seats[p].actions.reset() } } }
+}
+fn Kit.holder(k: Kit, pad: u32) -> Option<u64> {
+    for p in 0..k.seats.len() { if k.seats[p].joined && k.seats[p].hands == .Pad(pad) { return .Some(p) } }
+    .None
+}
+/// Lets players in and out, after `hold_pads`. In menus any pad may choose: the one used last leads.
+fn Kit.gather(mut k: Kit) needs { rhi.Plat } {
+    k.joined.clear()
+    k.left_now.clear()
+    k.turn_to(k.first())
+    for i in std.mem.take(mut k.pads.gone) { if k.holder(i.to_u32()) is .Some(p) {
+        k.seats[p].gone = true
+        if k.menu == .Play { k.go(.Pause) }
+        k.remind()
+    } }
+    for i in k.pads.came { if k.holder(i.to_u32()) is .Some(p) { k.found(p, i) } }
+    if k.agent.on { k.lend_pad() }
+    let was = k.ready
+    k.ready = 0
+    for i in 0..app.PADS {
+        let v = k.pads.list[i].v
+        if !k.pads.list[i].on || v[6 + PAD_A.to_u64()] < 0.5 && v[6 + PAD_START.to_u64()] < 0.5 { continue }
+        let bit = 1u32 << i.to_u32()
+        k.ready |= bit
+        if was & bit != 0 || k.holder(i.to_u32()).is_some() { continue }
+        // Whose gamepad went takes any other one.
+        let lost = [p for p in k.players() if k.seats[p].gone]
+        if lost.len() > 0 { k.found(lost[0], i) } else if k.menu == .Play { let _ = k.join(.Pad(i.to_u32())) }
+    }
+    if k.menu != .Play { return }
+    let dt = k.app.dt
+    if k.app.input.hit(app.KEY_ENTER) { k.join_keys() }
+    for p in k.players() {
+        let holds = match k.seats[p].hands {
+            .Pad(i) => k.pads.list[i.to_u64()].v[6 + PAD_BACK.to_u64()] > 0.5
+            .RightKeys => k.app.input.held(app.KEY_BACKSPACE)
+            _ => false
+        }
+        k.seats[p].leaving = if holds { k.seats[p].leaving + dt } else { 0.0 }
+        if k.seats[p].leaving > LEAVE { k.leave(p) }
+    }
+}
+/// A tool plays alone with keys and the first gamepad, whichever it used last. Others join with the gamepads after that.
+fn Kit.lend_pad(mut k: Kit) needs { rhi.Plat } {
+    let p = k.first()
+    if k.players().len() != 1 || k.menu != .Play { return }
+    let uses = k.pads.list[0].on && (k.pads.list[0].v.any { x => x.abs() > 0.3 })
+    if uses && k.seats[p].hands == .Keys { k.found(p, 0) } else if !uses && k.seats[p].hands == .Pad(0) && (k.app.input.down.any { d => d }) {
+        k.seats[p].hands = .Keys
+        k.wire_seats()
+    }
+}
+/// Over the pause: whose gamepad is gone.
+fn Kit.remind(mut k: Kit) {
+    let who = [p for p in k.players() if k.seats[p].gone]
+    k.ui.notice = if who.is_empty() { "" } else { "Player ${who[0] + 1}: the gamepad is gone. Plug it in, or press ${ui.pad_sign(k.ui.family, ui.PAD_A)} on another one." }
+}
+/// A player holds pad `i` from now on, their own again or another.
+fn Kit.found(mut k: Kit, p: u64, i: u64) needs { rhi.Plat } {
+    let was = k.seats[p].gone
+    k.seats[p].gone = false
+    if was { k.remind() }
+    k.seats[p].hands = .Pad(i.to_u32())
+    k.pads.light(i, PLAYER_COLORS[p % 4], p.to_u32() + 1)
+    k.wire_seats()
+}
+/// Somebody at the keyboard wants in: it is free, or whoever has it keeps the left half.
+fn Kit.join_keys(mut k: Kit) needs { rhi.Plat } {
+    if k.players().len() >= k.seats.len() || k.ui.touch { return }
+    if (k.seats.any { s => s.joined && s.hands == .RightKeys }) { return }
+    let one: Option<u64> = .None
+    for p in k.players() { if k.seats[p].hands == .Keys { one = .Some(p) } }
+    if one is .Some(p) {
+        k.seats[p].hands = .LeftKeys
+        let _ = k.join(.RightKeys)
+    } else { let _ = k.join(.Keys) }
+}
+/// The first player holds what chose Play.
+fn Kit.seat_first(mut k: Kit) {
+    if k.seats.is_empty() || k.players().len() != 1 || k.agent.on { return }
+    let hands: Hands = if k.ui.pad { .Pad(k.pads.lead.to_u32()) } else { .Keys }
+    let p = k.first()
+    if k.seats[p].hands == hands { return }
+    k.seats[p].hands = hands
+    k.wire_seats()
+}
+/// Gives everybody's actions what they hold.
+fn Kit.read_seats(mut k: Kit, dt: f32) {
+    let none = app.Input.new()
+    for p in k.players() {
+        k.turn_to(p)
+        k.actions.taken = k.ui.grabbed.clone()
+        if k.seats[p].hands is .Pad(i) {
+            let s = k.pads.list[i.to_u64()]
+            k.actions.read(none, if s.on { logic.Pad { v: s.v.clone() } } else { logic.Pad.none() }, k.app.w, k.app.h)
+            k.look(dt, false, .Some(i.to_u64()))
+        } else {
+            k.actions.read(k.app.input, logic.Pad.none(), k.app.w, k.app.h)
+            k.look(dt, k.seats[p].hands != .RightKeys, .None)
+        }
+    }
+    k.turn_to(k.first())
+}
+/// Which gamepad shakes for the one the kit is turned to.
+fn Kit.own_pad(k: Kit) -> Option<u64> {
+    if k.seats.is_empty() { return .Some(k.pads.lead) }
+    if k.seats[k.me].hands is .Pad(i) { .Some(i.to_u64()) } else { .None }
+}
+/// What the one the kit is turned to presses for an action.
+fn Kit.own_key(k: Kit, name: str) -> str {
+    let hands = k.seats[k.me].hands
+    for b in k.settings.bindings.list {
+        if b.action != name { continue }
+        return match hands {
+            .Pad(i) => if b.pad < 17 { ui.pad_sign(k.pads.family(i.to_u64()), b.pad) } else { "" }
+            .RightKeys => ui.key_name(k.right_key(name))
+            _ => ui.key_name(b.key)
+        }
+    }
+    ""
+}
+/// A small plate at the lower edge that tells how to join, while there is a free seat. Call it between `drawing` and `show`.
+pub fn Kit.invite(mut k: Kit) {
+    let how = k.join_words()
+    if how.is_empty() || k.menu != .Play || k.ui.touch { return }
+    k.ui.open("invite", ui.Area { anchor: .Bottom, dy: 12.0, pad: 16.0, pad_y: .Some(8.0), look: .Panel })
+    k.ui.label("Press $how to join")
+    k.ui.close()
+}

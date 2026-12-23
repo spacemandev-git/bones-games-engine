@@ -198,6 +198,12 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `kit`: `k.shake("hit", 1.0)`, `k.mine` for one pad of several, `k.pads_page()` for the gamepad's page of the settings in browsers, 15 KB that all starters with settings have. The game pauses with a sentence when the pad in use disappears.
 - `rhi`: `Plat.pad_info`, `pad_raw`, `pad_map`, `pad_motion`, `pad_rumble` (motors in the triggers too) and `pad_light`. `logic`: `PadL2` and `PadR2`, the triggers pressed.
 - `tools/bones playtest my_game --pad` plays to the goals on a gamepad instead of the keys.
+- `kit`: two to four players at one screen, natively and in browsers. `KitDesc { players: 4 }` shares the window, each with a camera, exposure, controls and display of their own; others join with A on a gamepad or Enter, leave with Back held, and an unplugged gamepad pauses for all. `Kit.turn_to(p)` makes `actions`, `follow`, `keys` and `rumble` those of a player.
+- `tools/bones new NAME --kind split` copies Crown Hill, a cheerful game for two to four at one screen, with a monitor, a mirror and a map in it.
+- `kit`: further cameras. `Kit.add_camera` with `aim` or `mirror` draws the world once more into a small picture, for a monitor or a mirror (`camera_mesh`), or for a map, a scope or a portrait in the interface (`camera_image`). One of 480x270 in every frame costs 0.16 ms on an RTX 5090.
+- `gfx`: `Eye`, what a frame remembers of a camera, for games with passes of their own: `Frame.trade`, `expect` and `again`, `Wall` for pictures side by side, `Batch.add_live` for one on a model, `mirrored`. `sky.Eye` and `Water.look` do it for the sky and the sea. Games of one camera draw the same picture as before, to the bit.
+- `mixer`: `Mixer.others`, more ears for several players: each sound is heard by the nearest.
+- `rhi`: `BONES_TIMES=1` measures with `BONES_GPU=low` too, and up to 320 passes without a name.
 - [`letters`](engine/letters/README.md): text shaping in every script, without a graphics card. Arabic joins, Devanagari and its sisters reorder, Thai, Hebrew, Khmer, Myanmar and Tibetan place their signs; clusters say where a caret may stand, emoji sequences count as one, columns and language rules are options, and what was shaped once is remembered. On 100,000 real words it gives what HarfBuzz gives, but for one in one font; the README names what differs. A browser game grows by 70 KB (brotli) when it uses it.
 - `tools/bones font cut IN.ttf OUT.ttf --text FILE… --range A-B… --script NAME…` leaves in a font only what the texts of a game can need, with every form that shaping makes of them: Noto Sans goes from 607 to 136 KB, Noto Sans JP from 4.4 MB to 0.7 for 1,841 glyphs. `font show` tells what a font holds. Both say what its licence asks. In code it is `letters.cut`.
 - A recipe for a line in any script with a caret that never cuts a letter.
@@ -327,6 +333,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `net`: a headless game that `Online` starts without a network uses the same seed every time, so its pictures can be compared. With a network, and in a window, every match keeps a seed of its own.
 - Headless, the Jungle builds its whole world before the first picture, so frame 90 shows the same moment on every machine.
 - `kit`: a button of a gamepad pressed and let go between two ticks is no longer lost.
+- `sky`: every new window size left one object on the graphics card behind.
+- `ui`: a broken font file whose letters point at the signs of gamepads no longer crashes the game.
 
 ### Faster
 - `cast`: the grain of cloth, leather, steel and hair is worked out two to six times faster, with the same pictures.

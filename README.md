@@ -143,7 +143,7 @@ tools/bones preflight my_game          # everything at once before others play i
 tools/pack.sh my_game                  # an app, and a zip for any static web host
 ```
 
-Eleven kinds are there to copy, each a small complete game: `first` and `third` person, `side`, `top`, `boat`, `flight`, `race`, `tiles` (2D), `click` (mouse), `coop` (two players over the network) and `world` (many, on a server).
+Twelve kinds are there to copy, each a small complete game: `first` and `third` person, `side`, `top`, `boat`, `flight`, `race`, `tiles` (2D), `click` (mouse), `split` (two to four at one screen), `coop` (two players over the network) and `world` (many, on a server).
 Without `--kind` you get the starter, below.
 
 ## Use it with your agent

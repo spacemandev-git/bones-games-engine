@@ -27,7 +27,7 @@ var<workgroup> mask: array<atomic<u32>, 144>;
   let plain = bones.counts.x; let n = plain + bones.counts.w; let near = slice_z(id.z); let far = select(slice_z(id.z + 1u), 1e6, id.z == 23u);
   for (var i = me; i < n; i += 144u) { let z = -(bones.view * vec4f(bones_lights[i].pos, 1)).z; let r = bones_lights[i].range; if (z + r > near && z - r < far) { atomicOr(&mask[i >> 5u], 1u << (i & 31u)); } }
   workgroupBarrier();
-  let t = vec2f(1.0 / bones.proj[0][0], 1.0 / bones.proj[1][1]); let a = (vec2f(id.xy) / vec2f(32, 18) * 2.0 - 1.0) * t; let b = (vec2f(id.xy + 1u) / vec2f(32, 18) * 2.0 - 1.0) * t;
+  let t = vec2f(1.0 / bones.proj[0][0], 1.0 / bones.proj[1][1]); let m = vec2f(bones.sun_color.w, bones.sky_zenith.w); let a = (vec2f(id.xy) / vec2f(32, 18) * 2.0 - 1.0 - m) * t; let b = (vec2f(id.xy + 1u) / vec2f(32, 18) * 2.0 - 1.0 - m) * t;
   let lo = vec3f(min(a * near, a * far), -far); let hi = vec3f(max(b * near, b * far), -near); let mid = (lo + hi) * 0.5; let rad = length(hi - lo) * 0.5;
   let at = vec2i(i32(id.x) * 17, i32(id.z * 18u + id.y)); var count = 0u; var pack = vec4u(0); var found = 0u; var must = 0u; var usual = 0u;
   for (var w = 0u; w < (n + 31u) / 32u; w++) { var m = atomicLoad(&mask[w]); while (m != 0u) { let i = w * 32u + firstTrailingBit(m); m &= m - 1u; if (touches(i, lo, hi, mid, rad)) { found++; must += u32(i < bones.counts.z || i >= plain); } } }
@@ -63,9 +63,8 @@ fn luma(c: math.Vec3) -> f32 { c.x * 0.2126 + c.y * 0.7152 + c.z * 0.0722 }
 fn same_place(a: Light, b: Light) -> bool { a.pos.distance_sq(b.pos) < 0.25 && a.spot == b.spot && a.form == b.form && a.two_sided == b.two_sided && a.range == b.range }
 fn unmoved(a: Light, b: Light) -> bool { a.pos == b.pos && a.dir == b.dir && a.angle == b.angle }
 
-/// Gives shadow slots to the lights that matter most: bright, near the eye, not behind it. A light that has a slot
-/// is favoured, so shadows do not swap back and forth.
-fn pick_slots(mut slots: Vec<Slot>, lights: [Light], count: u64, eye: math.Vec3, fwd: math.Vec3) {
+/// Finds the lights that have a slot in this frame's list.
+fn keep_slots(mut slots: Vec<Slot>, lights: [Light], count: u64) {
     for i in 0..slots.len() {
         let s = slots[i]
         if !s.used { continue }
@@ -77,6 +76,11 @@ fn pick_slots(mut slots: Vec<Slot>, lights: [Light], count: u64, eye: math.Vec3,
             }
         }
     }
+}
+/// Gives shadow slots to the lights that matter most: bright, near an eye, not behind it. A light that has a slot
+/// is favoured, so shadows do not swap back and forth. `looks`: where each eye is and which way it looks.
+fn pick_slots(mut slots: Vec<Slot>, lights: [Light], count: u64, looks: [(math.Vec3, math.Vec3)]) {
+    keep_slots(mut slots, lights, count)
     let taken: Vec<bool> = Vec.filled(count, false)
     for s in slots { if s.used { taken[s.index] = true } }
     let points = SHADOW_POINTS.to_u64()
@@ -88,7 +92,7 @@ fn pick_slots(mut slots: Vec<Slot>, lights: [Light], count: u64, eye: math.Vec3,
             let who: u64 = 0
             for k in 0..count {
                 if taken[k] || !lights[k].shadow || lights[k].one_view() != (kind == 1) { continue }
-                let v = weight(lights[k], eye, fwd)
+                let v = weight(lights[k], looks)
                 if v > best {
                     best = v
                     who = k
@@ -97,7 +101,7 @@ fn pick_slots(mut slots: Vec<Slot>, lights: [Light], count: u64, eye: math.Vec3,
             let low = std.f32.INFINITY
             let at = lo
             for i in lo..hi {
-                let v = if slots[i].used { weight(slots[i].light, eye, fwd) * 1.5 } else { -1.0 }
+                let v = if slots[i].used { weight(slots[i].light, looks) * 1.5 } else { -1.0 }
                 if v < low {
                     low = v
                     at = i
@@ -110,7 +114,13 @@ fn pick_slots(mut slots: Vec<Slot>, lights: [Light], count: u64, eye: math.Vec3,
         }
     }
 }
-fn weight(l: Light, eye: math.Vec3, fwd: math.Vec3) -> f32 {
+/// How much a light matters to the eye it matters most to.
+fn weight(l: Light, looks: [(math.Vec3, math.Vec3)]) -> f32 {
+    let most: f32 = 0.0
+    for q in looks { most = std.f32.max(most, weight_for(l, q.0, q.1)) }
+    most
+}
+fn weight_for(l: Light, eye: math.Vec3, fwd: math.Vec3) -> f32 {
     let d = l.pos.sub(eye)
     let gone = d.dot(fwd) < -l.range
     if gone || d.length() > l.range + 90.0 { 0.0 } else { (luma(l.color) + 0.01) * l.range / (d.length() + l.range * 0.5) }
@@ -135,13 +145,13 @@ test "bright near lights win shadow slots and keep them" {
     let slots: Vec<Slot> = Vec.filled((SHADOW_POINTS + SHADOW_SPOTS).to_u64(), Slot {})
     let lights: Vec<Light> = []
     for i in 0..40u64 { lights.push(Light { pos: math.Vec3.new(i.to_f32() * 2.0, 2.0, -5.0), color: math.Vec3.ONE, spot: i % 2 == 0 }) }
-    pick_slots(mut slots, lights, 40, math.Vec3.ZERO, math.Vec3.NEG_Z)
+    pick_slots(mut slots, lights, 40, [(math.Vec3.ZERO, math.Vec3.NEG_Z)])
     assert slots[0].used && slots[1].used && slots[0].index + slots[1].index == 4
     for s in slots { assert s.used && lights[s.index].spot == s.light.spot }
     slots[0].drawn = 7
-    pick_slots(mut slots, lights, 40, math.Vec3.ZERO, math.Vec3.NEG_Z)
+    pick_slots(mut slots, lights, 40, [(math.Vec3.ZERO, math.Vec3.NEG_Z)])
     assert slots[0].drawn == 7
     lights.clear()
-    pick_slots(mut slots, lights, 0, math.Vec3.ZERO, math.Vec3.NEG_Z)
+    pick_slots(mut slots, lights, 0, [(math.Vec3.ZERO, math.Vec3.NEG_Z)])
     for s in slots { assert !s.used }
 }

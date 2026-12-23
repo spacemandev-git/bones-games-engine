@@ -92,3 +92,6 @@ The tester relies on determinism (fixed ticks, seeded randomness); it checks tha
 `bones playtest NAME --web` then repeats every control, on the real keyboard, and the best run in the browser build, and reports the first state that differs, page errors and GPU errors.
 Everything stays local: games listen on a private socket with a one-time token, tools only read inside the workspace and write under `build/` (and `games/NEW`), and a setting (`--env`) cannot name a file outside the workspace.
 A game itself is an ordinary program with your rights: run only games whose code you trust.
+
+## Several players at one screen
+`KIT_PLAYERS=3` starts any game made with `KitDesc.players` with that many (`tools/bones screenshot NAME --env KIT_PLAYERS=3`). In input files a gamepad button is `frame 15 CODE 1 0`, with 256 times the gamepad's number added to the code: `60 15 256 1 0` presses A on the second one, which joins. While a tool plays alone, the first gamepad is another way to move the first player.
