@@ -1,0 +1,325 @@
+namespace sprite_demo
+
+const COLS: i32 = 9
+const ROWS: i32 = 7
+/// Pixels from jewel to jewel.
+const STEP: f32 = 23.0
+/// A jewel that takes its whole row and column along.
+const STAR: u8 = 6
+/// What stands in one place: `kind` 1 to 5 is a colour, 0 nothing. `up` is how far it still has to fall, `doom` when it bursts.
+@derive(Copy) priv struct Jewel { kind: u8, up: f32 = 0.0, v: f32 = 0.0, doom: f32 = 0.0 }
+
+/// Click three or more jewels of one colour that touch, and they burst. Seven or more leave a star. Rules only.
+pub struct Jewels {
+    all: Vec<Jewel> = []
+    booms: Vec<Boom> = []
+    motes: Vec<Mote> = []
+    /// A star's two beams: where, and how old.
+    beams: Vec<(f32, f32, f32)> = []
+    /// Where the pointer is, and the place under it.
+    px: f32 = 40.0
+    py: f32 = 120.0
+    over: i32 = -1
+    camera: sprite.Camera = sprite.Camera { x: 160.0, y: 90.0, min_w: 320.0, min_h: 180.0, shake: 4.0, glide: true }
+    tick: u32 = 0
+    score: u32 = 0
+    clicks: u32 = 0
+    /// Jewels made so far, so that every new one is another.
+    made: i32 = 0
+    /// How long the pointer has rested, for the bot; how long ago it was pressed.
+    still: u32 = 0
+    press: f32 = 9.0
+}
+/// Clicks in one round.
+const TURNS: u32 = 20
+fn left_of(i: i32) -> f32 { 104.0 + (i % COLS).to_f32() * STEP + STEP * 0.5 }
+fn top_of(i: i32) -> f32 { 10.0 + (i / COLS).to_f32() * STEP + STEP * 0.5 }
+pub fn Jewels.new() -> Jewels {
+    let r = Jewels {}
+    for i in 0..COLS * ROWS { r.all.push(r.make(i, (ROWS - i / COLS).to_f32() * 6.0 + 40.0)) }
+    r
+}
+/// A new jewel: often like a neighbour, so that there are groups worth a look.
+fn Jewels.make(mut r: Jewels, i: i32, up: f32) -> Jewel {
+    r.made += 1
+    let kind = 1 + (sprite.noise(r.made, 1, 401) * 4.999).to_i32()
+    let like = sprite.noise(r.made, 2, 401)
+    if like < 0.3 && i % COLS > 0 && i - 1 < r.all.len().to_i32() && r.all[(i - 1).to_u64()].kind % STAR > 0 { kind = r.all[(i - 1).to_u64()].kind.to_i32() } else if like < 0.52 && i >= COLS && r.all[(i - COLS).to_u64()].kind % STAR > 0 { kind = r.all[(i - COLS).to_u64()].kind.to_i32() }
+    Jewel { kind: kind.to_u8(), up }
+}
+/// Those of one colour that touch place `at`, with their steps from it.
+fn Jewels.group(r: Jewels, at: i32) -> Vec<(i32, i32)> {
+    let kind = r.all[at.to_u64()].kind
+    let out: Vec<(i32, i32)> = [(at, 0i32)]
+    if kind == 0 || kind == STAR { return out }
+    let n: u64 = 0
+    while n < out.len() {
+        let (i, far) = out[n]
+        n += 1
+        for q in [(-1i32, 0i32), (1, 0), (0, -1), (0, 1)] {
+            let (x, y) = (i % COLS + q.0, i / COLS + q.1)
+            if x < 0 || y < 0 || x >= COLS || y >= ROWS { continue }
+            let j = y * COLS + x
+            let known = false
+            for o in out { if o.0 == j { known = true } }
+            if !known && r.all[j.to_u64()].kind == kind { out.push((j, far + 1)) }
+        }
+    }
+    out
+}
+/// Whether everything lies still.
+fn Jewels.rests(r: Jewels) -> bool {
+    for q in r.all { if q.kind == 0 || q.up > 0.0 || q.doom > 0.0 { return false } }
+    true
+}
+fn Jewels.at(r: Jewels, x: f32, y: f32) -> i32 {
+    let (i, j) = (((x - 104.0) / STEP).floor().to_i32(), ((y - 10.0) / STEP).floor().to_i32())
+    if i < 0 || j < 0 || i >= COLS || j >= ROWS { -1 } else { j * COLS + i }
+}
+/// A click on a place of the world.
+pub fn Jewels.click(mut r: Jewels, x: f32, y: f32) {
+    let at = r.at(x, y)
+    r.press = 0.0
+    if at < 0 || !r.rests() || r.clicks >= TURNS { return }
+    if r.all[at.to_u64()].kind == STAR {
+        r.clicks += 1
+        r.beams.push((left_of(at), top_of(at), 0.0))
+        r.camera.kick(0.8)
+        for i in 0..COLS * ROWS {
+            let far = std.num.max((i % COLS - at % COLS).abs(), (i / COLS - at / COLS).abs())
+            if i % COLS == at % COLS || i / COLS == at / COLS { r.all[i.to_u64()].doom = 0.02 + far.to_f32() * 0.05 }
+        }
+        return
+    }
+    let g = r.group(at)
+    if g.len() < 3 { return }
+    r.clicks += 1
+    for q in g { r.all[q.0.to_u64()].doom = 0.02 + q.1.to_f32() * 0.07 }
+    // The one that was clicked goes last, when it leaves a star.
+    if g.len() >= 7 { r.all[at.to_u64()].doom = 0.1 + g[g.len() - 1].1.to_f32() * 0.07 }
+}
+const HUES: [u32; 7] = [0xffffff, 0xff5a6e, 0x4fd66a, 0x58b0ff, 0xffd23c, 0xd07bff, 0xfff4c0]
+pub fn Jewels.step(mut r: Jewels, x: f32, y: f32) {
+    r.tick += 1
+    r.still = if std.f32.hypot(x - r.px, y - r.py) < 0.3 { r.still + 1 } else { 0 }
+    r.px = x
+    r.py = y
+    r.over = r.at(x, y)
+    r.press += TICK
+    let waits = false
+    let last: i32 = -1
+    let burst: u32 = 0
+    for i in 0..r.all.len() {
+        let q = r.all[i]
+        if q.doom == 0.0 { continue }
+        q.doom -= TICK
+        if q.doom > 0.0 {
+            waits = true
+            last = i.to_i32()
+        } else {
+            let (cx, cy) = (left_of(i.to_i32()), top_of(i.to_i32()))
+            r.booms.push(Boom { x: cx, y: cy, size: 0.62 })
+            spray(mut r.motes, r.tick.to_i32() + i.to_i32() * 7, cx, cy, 14, 150.0, c(HUES[q.kind.to_u64()]), 1.6, 0)
+            r.camera.kick(0.1)
+            r.score += 10
+            burst += 1
+            q = Jewel { kind: 0 }
+        }
+        r.all[i] = q
+    }
+    // The last of a large group turns into a star.
+    if waits {
+        let gone: u32 = 0
+        let left: u32 = 0
+        for q in r.all {
+            if q.kind == 0 { gone += 1 }
+            if q.doom > 0.0 { left += 1 }
+        }
+        if left == 1 && gone >= 6 && r.beams.len() == 0 {
+            r.all[last.to_u64()] = Jewel { kind: STAR }
+            let (cx, cy) = (left_of(last), top_of(last))
+            spray(mut r.motes, r.tick.to_i32(), cx, cy, 30, 120.0, c(0xfff4c0), 2.4, 1)
+            waits = false
+        }
+    }
+    if !waits { r.settle() }
+    for q in mut r.all { if q.up > 0.0 {
+        q.v += 900.0 * TICK
+        q.up -= q.v * TICK
+        if q.up <= 0.0 {
+            // A small hop where it lands.
+            q.v = if q.v > 90.0 { -q.v * 0.22 } else { 0.0 }
+            q.up = if q.v < 0.0 { 0.01 } else { 0.0 }
+        }
+    } }
+    for b in mut r.booms { b.age += TICK }
+    r.booms.retain { b => b.age < 0.6 }
+    for b in mut r.beams { b.2 += TICK }
+    r.beams.retain { b => b.2 < 0.5 }
+    drift(mut r.motes)
+    r.camera.follow(160.0, 90.0, 9.0, TICK)
+}
+/// Lets jewels fall into the gaps and new ones in from above.
+fn Jewels.settle(mut r: Jewels) {
+    for x in 0..COLS {
+        let gap: i32 = 0
+        for k in 0..ROWS {
+            let y = ROWS - 1 - k
+            let i = y * COLS + x
+            let q = r.all[i.to_u64()]
+            if q.kind == 0 { gap += 1 } else if gap > 0 {
+                q.up += gap.to_f32() * STEP
+                r.all[(i + gap * COLS).to_u64()] = q
+                r.all[i.to_u64()] = Jewel { kind: 0 }
+            }
+        }
+        for y in 0..gap {
+            let i = y * COLS + x
+            r.all[i.to_u64()] = r.make(i, gap.to_f32() * STEP + 12.0 + (gap - y).to_f32() * 5.0 + sprite.noise(x, r.made, 402) * 5.0)
+        }
+    }
+}
+/// Plays by itself: moves the pointer to a star or to the largest group, and clicks. Returns where the pointer goes and whether it clicks.
+pub fn Jewels.bot(r: Jewels) -> (f32, f32, bool) {
+    if !r.rests() || r.clicks >= TURNS { return (r.px, r.py, false) }
+    let (best, most) = (0i32, 0u64)
+    for i in 0..COLS * ROWS {
+        let n = if r.all[i.to_u64()].kind == STAR { 99u64 } else { r.group(i).len() }
+        if n > most {
+            most = n
+            best = i
+        }
+    }
+    let (tx, ty) = (left_of(best) + 1.0, top_of(best) + 2.0)
+    let d = std.f32.hypot(tx - r.px, ty - r.py)
+    if d < 0.3 { return (tx, ty, r.still > 5) }
+    let s = std.f32.min(1.0, 0.13 + 1.2 / d)
+    (r.px + (tx - r.px) * s, r.py + (ty - r.py) * s, false)
+}
+
+/// Even light.
+pub fn even() -> sprite.Sky { sprite.Sky { open: ui.WHITE, deep: ui.WHITE, bloom: 0.5, haze: 0.0 } }
+pub fn Jewels.draw(r: Jewels, l: Look, mut b: sprite.Batch, v: sprite.View, hand: bool) {
+    b.begin(v)
+    let t = r.tick.to_f32() * TICK
+    b.rect(ui.rect(v.left, v.top, v.w, v.h), c(0x0b3f5c), SKY, 1.0)
+    b.parallax(sprite.Sprite { cell: l.lagoon, layer: SKY, glow: 1.0 }, 0.0, v.top + v.h * 0.5 + 110.0, v.top + v.h * 0.5)
+    for k in 0..26i32 {
+        let deep = sprite.noise(k, 1, 403)
+        let y = sprite.noise(k, 2, 403) * 230.0 - t * (6.0 + deep * 16.0)
+        y = y - (y / 230.0).floor() * 230.0
+        b.put(sprite.Sprite { cell: l.bubble[(deep * 2.999).to_u64()], x: v.left + sprite.noise(k, 3, 403) * v.w + (t * 0.8 + k.to_f32()).sin() * 4.0, y: v.top + y - 20.0, py: 0.5, tint: ui.WHITE.alpha(0.2 + deep * 0.3), glow: 1.0, layer: SKY + 1 })
+    }
+    // The tray.
+    let (w, h) = (COLS.to_f32() * STEP, ROWS.to_f32() * STEP)
+    b.rect(ui.rect(98.0, 7.0, w + 12.0, h + 8.0), c(0x05202f).alpha(0.4), SKY + 2, 1.0)
+    b.rect(ui.rect(99.0, 5.0, w + 10.0, h + 10.0), c(0xf2c879), SKY + 3, 1.0)
+    b.rect(ui.rect(99.0, h + 13.0, w + 10.0, 2.0), c(0xa8683c), SKY + 3, 1.0)
+    b.rect(ui.rect(101.0, 7.0, w + 6.0, h + 6.0), c(0x7a4630), SKY + 3, 1.0)
+    b.rect(ui.rect(103.0, 9.0, w + 2.0, h + 2.0), c(0x0a2c40), SKY + 3, 1.0)
+    let marked: Vec<(i32, i32)> = if r.over >= 0 && r.rests() { r.group(r.over) } else { [] }
+    for i in 0..COLS * ROWS {
+        let (x, y) = (left_of(i), top_of(i))
+        b.rect(ui.rect(x - STEP * 0.5 + 0.5, y - STEP * 0.5 + 0.5, STEP - 1.0, STEP - 1.0), c(if (i % COLS + i / COLS) % 2 == 0 { 0x123f55 } else { 0x0e364b }), SKY + 4, 1.0)
+        let q = r.all[i.to_u64()]
+        if q.kind == 0 || y - q.up < -14.0 { continue }
+        let lit = false
+        for m in marked { if m.0 == i && (marked.len() > 2 || q.kind == STAR) { lit = true } }
+        let hop = if lit { (t * 9.0 + (i % COLS).to_f32() * 0.5).sin().abs() * 1.5 } else { 0.0 }
+        if lit { b.put(sprite.Sprite { cell: l.square, x, y, py: 0.5, glow: 1.3, tint: ui.WHITE.alpha(0.9), layer: PROPS }) }
+        let swell = if q.doom > 0.0 { 1.0 + (0.12 - q.doom).max(0.0) * 1.5 } else { 1.0 }
+        if q.kind == STAR { b.blob(x, y - q.up, 19.0 + (t * 5.0).sin() * 2.0, c(0xffe890).alpha(0.55), PROPS, 1.5) }
+        b.put(sprite.Sprite { cell: l.jewels[q.kind.to_u64() - 1], x, y: y - q.up - hop, py: 0.5, sx: swell, sy: swell, glow: 1.0, flash: if q.doom > 0.0 { (0.14 - q.doom).max(0.0) * 6.0 } else { 0.0 }, layer: ACTORS })
+        // A glint wanders over them.
+        let g = (t * 0.7 - (i % COLS + i / COLS).to_f32() * 0.07).fract()
+        if g > 0.0 && g < 0.09 && q.up == 0.0 { b.put(sprite.Sprite { cell: l.glint, x: x - 4.0, y: y - 5.0 - hop, py: 0.5, glow: 1.8, layer: ACTORS + 1 }) }
+    }
+    for q in r.beams {
+        let k = 1.0 - q.2 / 0.5
+        let reach = std.f32.min(q.2 * 1400.0, 330.0)
+        for s in [(11.0f32, 0xffd860u32, 0.55f32), (6.0, 0xfff0a0, 0.8), (2.0, 0xffffff, 1.0)] {
+            let wide = (s.0 * k).ceil()
+            b.rect(ui.rect(q.0 - reach, q.1 - wide, reach * 2.0, wide * 2.0), c(s.1).alpha(s.2 * k), FRONT, 2.2)
+            b.rect(ui.rect(q.0 - wide, q.1 - reach, wide * 2.0, reach * 2.0), c(s.1).alpha(s.2 * k), FRONT, 2.2)
+        }
+        b.blob(q.0, q.1, 70.0 * k, c(0xffe890).alpha(0.8 * k), FRONT, 2.0)
+    }
+    for q in r.booms { bang(q, l, mut b, FRONT) }
+    for m in r.motes { speck(m, mut b, FRONT) }
+    if hand {
+        if r.press < 0.35 { b.put(sprite.Sprite { cell: l.ring, x: r.px, y: r.py, py: 0.5, sx: 0.4 + r.press * 3.4, sy: 0.4 + r.press * 3.4, tint: ui.WHITE.alpha(1.0 - r.press / 0.35), glow: 1.6, layer: FRONT + 1 }) }
+        let down = if r.press < 0.12 { 2.0 } else { 0.0 }
+        b.put(sprite.Sprite { cell: l.hand, x: r.px + 5.0, y: r.py + 8.0 + down, py: 0.5, glow: 1.0, layer: FRONT + 2 })
+    }
+}
+/// How far (x, y) lies from the middle of a jewel, measured so that its edge is at 1, and where its side there faces.
+fn facet(kind: u32, x: f32, y: f32) -> (f32, f32, f32) {
+    let sides: Vec<(f32, f32, f32)> = match kind {
+        // A long octagon, a square, a diamond, a hexagon, a drop with its point up.
+        0 => [(0.0, -1.0, 9.0), (0.7, -0.7, 9.6), (1.0, 0.0, 9.0), (0.7, 0.7, 9.6), (0.0, 1.0, 9.0), (-0.7, 0.7, 9.6), (-1.0, 0.0, 9.0), (-0.7, -0.7, 9.6)]
+        1 => [(0.0, -1.0, 8.2), (1.0, 0.0, 8.2), (0.0, 1.0, 8.2), (-1.0, 0.0, 8.2), (0.7, -0.7, 10.2), (0.7, 0.7, 10.2), (-0.7, 0.7, 10.2), (-0.7, -0.7, 10.2)]
+        2 => [(0.75, -0.66, 7.0), (0.75, 0.66, 7.0), (-0.75, 0.66, 7.0), (-0.75, -0.66, 7.0)]
+        3 => [(0.0, -1.0, 8.4), (0.87, -0.5, 8.6), (0.87, 0.5, 8.6), (0.0, 1.0, 8.4), (-0.87, 0.5, 8.6), (-0.87, -0.5, 8.6)]
+        _ => [(0.86, -0.5, 5.9), (0.8, 0.6, 9.4), (0.0, 1.0, 8.4), (-0.8, 0.6, 9.4), (-0.86, -0.5, 5.9)]
+    }
+    let most = (0.0f32, 0.0f32, 0.0f32)
+    for s in sides {
+        let d = (x * s.0 + y * s.1) / s.2
+        if d > most.0 { most = (d, s.0, s.1) }
+    }
+    most
+}
+fn jewel_art(kind: u32, ramp: [u32]) -> sprite.Art {
+    let a = sprite.Art.new(23, 23)
+    for y in 0..23i32 { for x in 0..23i32 {
+        let (u, v) = (x.to_f32() - 11.0, y.to_f32() - 11.0)
+        let (d, nx, ny) = facet(kind, u, v)
+        if d > 1.0 { continue }
+        // Sides take their light by where they face; the flat top is even, lighter towards the lamp.
+        let k = if d > 0.62 { 0.42 - (nx * 0.55 + ny * 0.8) * 0.42 } else { 0.5 + (if u + v < -1.5 { 0.2 } else { 0.0 }) - (u + v) * 0.012 }
+        a.set(x, y, pick(ramp, k.clamp(0.0, 0.999)))
+    } }
+    a.outline(c(0x0a1830))
+    a
+}
+pub fn Look.gems(mut l: Look, mut s: sprite.Sheet) {
+    l.lagoon = s.add(ramp_art(64, 220, [0x4fe0c4, 0x35c8bc, 0x22aeb4, 0x1a92a6, 0x157894, 0x115f7e, 0x0d4a68, 0x0b3f5c], 0.9))
+    l.jewels = [
+        s.add(jewel_art(0, [0x7a1236, 0xb01c40, 0xe0304c, 0xff5a64, 0xff9a90, 0xffe0d4])), s.add(jewel_art(1, [0x0e5a3a, 0x148048, 0x24ac54, 0x4fd66a, 0x9af09a, 0xe8ffdc]))
+        s.add(jewel_art(2, [0x1a2f8a, 0x2450c0, 0x3080ec, 0x58b0ff, 0xa0dcff, 0xf0fcff])), s.add(jewel_art(3, [0x9a4a12, 0xd07a14, 0xf8a820, 0xffd23c, 0xffec88, 0xfffbe0]))
+        s.add(jewel_art(4, [0x4c1a86, 0x7230b8, 0x9c4ce4, 0xc878ff, 0xe8b4ff, 0xfcecff]))
+    ]
+    let star = sprite.Art.new(23, 23)
+    for y in 0..23i32 { for x in 0..23i32 {
+        let (u, v) = (x.to_f32() - 11.0, y.to_f32() - 11.0)
+        let turn = u.atan2(-v) / std.f32.TAU * 5.0
+        let side = (turn - turn.round()).abs() * 2.0
+        let edge = 10.4 - side * 5.6
+        let r = std.f32.hypot(u, v)
+        if r < edge { star.set(x, y, pick([0xffffff, 0xfff6c0, 0xffe070, 0xffc040, 0xf09030], r / edge * 0.9 + (if turn > turn.round() { 0.1 } else { -0.05 }))) }
+    } }
+    star.outline(c(0x5a2410))
+    l.jewels.push(s.add(star))
+    let frame = sprite.Art.new(23, 23)
+    for k in 0..23i32 { for q in [(k, 0i32), (k, 22), (0, k), (22, k)] { frame.set(q.0, q.1, c(0xfff6d0)) } }
+    l.square = s.add(frame)
+    l.glint = s.add(sprite.Art.from_text(["..w..", "..w..", "wwwww", "..w..", "..w.."], [("w", 0xffffff)]))
+    for k in 0..3i32 {
+        let n = 5 + k * 4
+        let a = sprite.Art.new(n, n)
+        let m = (n - 1).to_f32() * 0.5
+        for y in 0..n { for x in 0..n {
+            let d = std.f32.hypot(x.to_f32() - m, y.to_f32() - m)
+            if d <= m + 0.3 && d > m - 0.8 { a.set(x, y, c(0xc8fff4)) }
+        } }
+        a.set(1 + k, 1 + k, ui.WHITE)
+        l.bubble.push(s.add(a))
+    }
+    let ring = sprite.Art.new(33, 33)
+    for y in 0..33i32 { for x in 0..33i32 { if (std.f32.hypot(x.to_f32() - 16.0, y.to_f32() - 16.0) - 14.5).abs() < 1.2 { ring.set(x, y, ui.WHITE) } } }
+    l.ring = s.add(ring)
+    l.hand = s.add(sprite.Art.from_text([
+        "....kk..........", "...kwwk.........", "...kwwk.........", "...kwwk.........", "...kwwkkk.......", "...kwwkwwkkk....", "...kwwkwwkwwkk..", ".kkkwwkwwkwwkwk.", "kwwkwwwwwwwwkwwk"
+        "kwwwwwwwwwwwwwwk", ".kwwwwwwwwwwwwwk", "..kwwwwwwwwwwwwk", "..kwwwwwwwwwwwgk", "...kwwwwwwwwwgk.", "....kwwwwwwwggk.", "....kbbbbbbbbbk.", "....kbbbbbbbbbk.", "....kkkkkkkkkkk."
+    ], [("w", 0xffffff), ("g", 0xc8d4e8), ("b", 0xff5a6e), ("k", 0x14203c)]))
+}

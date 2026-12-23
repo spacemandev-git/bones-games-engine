@@ -32,6 +32,9 @@ building inn "The Gilded Goose" storeys 3 with balcony flowers
 building chapel style stone
 ```
 
+`Recipe.keep` holds rectangles of ground for the game's own use, such as a quay: no house or street stands there and streets end at the
+edge. `Pen.paving` lays worn setts there.
+
 Styles: timber, stone, alpine, mediterranean, temple, adobe, sky. `islands 6` puts it on floating islands. Kinds: `KINDS_OF_HOUSE`; one alone: `House { kind: "inn", seed: 4 }.build()`.
 
 A new building from parts (`PARTS` lists 47). `check()` names floating or intersecting parts, blocked doors, unreachable

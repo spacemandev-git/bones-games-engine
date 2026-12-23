@@ -1,0 +1,198 @@
+namespace market_rules
+
+// Where one can walk, and how a body moves over it. The server decides with this; a player's side foresees its own steps with it.
+
+/// The walk map: 1 cell is `CELL` metres, `far` holds the metres from the middle of a cell to the nearest wall or edge.
+pub struct Ground {
+    pub far: Vec<f32>
+}
+pub const CELL: f32 = 0.25
+pub const WIDE: u32 = 800
+pub const DEEP: u32 = 736
+pub const LEFT: f32 = -100.0
+pub const BACK: f32 = -91.0
+/// A body's radius, metres.
+pub const GIRTH: f32 = 0.32
+
+const LETTERS: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+-"
+/// Writes a map of open cells as text: lengths of runs, closed ones first, five bits a letter, low bits first.
+pub fn write_map(open: [bool]) -> str {
+    let a = std.bytes.of_str(LETTERS)
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    let state = false
+    while i < open.len() {
+        let j = i
+        while j < open.len() && open[j] == state { j += 1 }
+        let n = j - i
+        while n >= 32 {
+            out.push(a[(n % 32 + 32)])
+            n = n / 32
+        }
+        out.push(a[n])
+        i = j
+        state = !state
+    }
+    std.text.from_utf8_lossy(out)
+}
+pub fn read_map(text: str, cells: u64) -> Vec<bool> {
+    let value: Vec<u64> = Vec.filled(256, 0u64)
+    let a = std.bytes.of_str(LETTERS)
+    for i in 0..a.len() { value[a[i].to_u64()] = i }
+    let out: Vec<bool> = []
+    let state = false
+    let (n, k): (u64, u64) = (0, 1)
+    for c in std.bytes.of_str(text) {
+        let v = value[c.to_u64()]
+        n += (v % 32) * k
+        if v >= 32 { k *= 32 } else {
+            for _ in 0..n { if out.len() < cells { out.push(state) } }
+            state = !state
+            n = 0
+            k = 1
+        }
+    }
+    while out.len() < cells { out.push(false) }
+    out
+}
+
+/// Squared distances in cells along one line: Felzenszwalb and Huttenlocher's lower envelope of parabolas.
+fn sweep(mut f: Vec<f32>, n: u64, mut hull: Vec<u64>, mut cut: Vec<f32>, mut out: Vec<f32>) {
+    let k: u64 = 0
+    hull[0] = 0
+    cut[0] = -1.0e9
+    cut[1] = 1.0e9
+    for q in 1..n {
+        let fq = f[q] + (q * q).to_f32()
+        let s = (fq - (f[hull[k]] + (hull[k] * hull[k]).to_f32())) / (2 * (q - hull[k])).to_f32()
+        while s <= cut[k] && k > 0 {
+            k -= 1
+            s = (fq - (f[hull[k]] + (hull[k] * hull[k]).to_f32())) / (2 * (q - hull[k])).to_f32()
+        }
+        k += 1
+        hull[k] = q
+        cut[k] = s
+        cut[k + 1] = 1.0e9
+    }
+    k = 0
+    for q in 0..n {
+        while cut[k + 1] < q.to_f32() { k += 1 }
+        let d = q.to_f32() - hull[k].to_f32()
+        out[q] = d * d + f[hull[k]]
+    }
+    for q in 0..n { f[q] = out[q] }
+}
+/// Metres from every cell to the nearest cell of the other sort.
+fn reach(from: [bool], sort: bool) -> Vec<f32> {
+    let (w, h) = (WIDE.to_u64(), DEEP.to_u64())
+    let big: f32 = 1.0e6
+    let d: Vec<f32> = [if q == sort { big } else { 0.0f32 } for q in from]
+    let most = std.num.max(w, h) + 2
+    let (line, hull, cut, out): (Vec<f32>, Vec<u64>, Vec<f32>, Vec<f32>) = (Vec.filled(most, 0.0f32), Vec.filled(most, 0u64), Vec.filled(most, 0.0f32), Vec.filled(most, 0.0f32))
+    for x in 0..w {
+        for z in 0..h { line[z] = d[z * w + x] }
+        sweep(mut line, h, mut hull, mut cut, mut out)
+        for z in 0..h { d[z * w + x] = line[z] }
+    }
+    for z in 0..h {
+        for x in 0..w { line[x] = d[z * w + x] }
+        sweep(mut line, w, mut hull, mut cut, mut out)
+        for x in 0..w { d[z * w + x] = line[x] }
+    }
+    d
+}
+pub fn Ground.new(open: [bool]) -> Ground {
+    let (away, into) = (reach(open, true), reach(open, false))
+    Ground { far: [(away[i].sqrt() - into[i].sqrt()) * CELL for i in 0..open.len()] }
+}
+/// The ground of Lampwick.
+pub fn Ground.town() -> Ground { Ground.new(read_map(MAP, WIDE.to_u64() * DEEP.to_u64())) }
+
+/// Metres to the nearest wall or edge; below 0 inside one.
+pub fn Ground.room(g: Ground, x: f32, z: f32) -> f32 {
+    let u = ((x - LEFT) / CELL - 0.5).clamp(0.0, (WIDE - 2).to_f32())
+    let v = ((z - BACK) / CELL - 0.5).clamp(0.0, (DEEP - 2).to_f32())
+    let (i, j) = (u.to_u64(), v.to_u64())
+    let (s, t) = (u - i.to_f32(), v - j.to_f32())
+    let k = j * WIDE.to_u64() + i
+    let (a, b) = (g.far[k] + (g.far[k + 1] - g.far[k]) * s, g.far[k + WIDE.to_u64()] + (g.far[k + WIDE.to_u64() + 1] - g.far[k + WIDE.to_u64()]) * s)
+    a + (b - a) * t
+}
+/// The way to more room, and how much of a way it is.
+fn Ground.away(g: Ground, x: f32, z: f32) -> (f32, f32) {
+    let (dx, dz) = (g.room(x + 0.2, z) - g.room(x - 0.2, z), g.room(x, z + 0.2) - g.room(x, z - 0.2))
+    let l = (dx * dx + dz * dz).sqrt()
+    if l < 0.0001 { (0.0, 0.0) } else { (dx / l, dz / l) }
+}
+/// Can one walk straight from one place to another?
+pub fn Ground.clear(g: Ground, x0: f32, z0: f32, x1: f32, z1: f32, girth: f32) -> bool {
+    let (dx, dz) = (x1 - x0, z1 - z0)
+    let long = (dx * dx + dz * dz).sqrt()
+    let at: f32 = 0.0
+    while at < long {
+        let r = g.room(x0 + dx * at / long, z0 + dz * at / long)
+        if r < girth { return false }
+        at += (r - girth).max(0.25)
+    }
+    g.room(x1, z1) >= girth
+}
+
+/// One step of the world, seconds.
+pub const TICK: f32 = 0.05
+pub const WALK: f32 = 1.75
+pub const RUN: f32 = 4.4
+/// With a crate in the arms.
+pub const WALK_LADEN: f32 = 1.5
+pub const RUN_LADEN: f32 = 2.7
+const HASTE: f32 = 13.0
+const TURN: f32 = 10.0
+/// What travels: whole steps of 2 mm, 1/1024 of a turn, 5 mm a second.
+pub const PLACE: f32 = 0.002
+pub const ANGLE: f32 = 0.006135923
+pub const PACE: f32 = 0.005
+
+/// A body on the ground. It always walks the way it faces, so feet never slide. Yaw 0 looks along -Z.
+@derive(Copy) pub struct Body {
+    pub x: f32 = 0.0
+    pub z: f32 = 0.0
+    pub yaw: f32 = 0.0
+    pub speed: f32 = 0.0
+}
+/// What somebody wants of their legs.
+@derive(Copy) pub struct Stride { pub yaw: f32 = 0.0, pub push: f32 = 0.0, pub run: bool = false }
+pub fn Stride.pack(s: Stride) -> u64 {
+    let turn = (s.yaw / std.f32.TAU - (s.yaw / std.f32.TAU).floor()) * 1024.0
+    (turn.round().to_u64() % 1024) | ((s.push.clamp(0.0, 1.0) * 15.0).round().to_u64() << 10) | ((if s.run { 1u64 } else { 0u64 }) << 14)
+}
+/// Any number a client sends is a stride.
+pub fn Stride.unpack(v: u64) -> Stride { Stride { yaw: (v & 1023).to_f32() / 1024.0 * std.f32.TAU, push: ((v >> 10) & 15).to_f32() / 15.0, run: (v >> 14) & 1 == 1 } }
+
+/// An angle between -half a turn and half a turn.
+pub fn wrap(a: f32) -> f32 { a - (a / std.f32.TAU).round() * std.f32.TAU }
+/// The yaw that looks from here to there.
+pub fn facing(dx: f32, dz: f32) -> f32 { std.f32.atan2(-dx, -dz) }
+
+/// One tick of walking. Everything is rounded to what travels, so the server and a player's own side get the same numbers.
+pub fn Body.step(b: Body, g: Ground, s: Stride, laden: bool) -> Body {
+    let off = wrap(s.yaw - b.yaw)
+    let yaw = b.yaw + (if s.push > 0.0 { off.clamp(-TURN * TICK, TURN * TICK) } else { 0.0 })
+    let top = if s.run { if laden { RUN_LADEN } else { RUN } } else if laden { WALK_LADEN } else { WALK }
+    let want = top * s.push * off.cos().max(0.0)
+    let speed = b.speed + (want - b.speed).clamp(-HASTE * TICK, HASTE * TICK)
+    yaw = (yaw / ANGLE).round() * ANGLE
+    if speed < 0.02 { return Body { x: b.x, z: b.z, yaw, speed: 0.0 } }
+    let (x, z) = (b.x - yaw.sin() * speed * TICK, b.z - yaw.cos() * speed * TICK)
+    // Out of walls, twice for corners.
+    for _ in 0..2u32 {
+        let r = g.room(x, z)
+        if r < GIRTH {
+            let (ax, az) = g.away(x, z)
+            x += ax * (GIRTH - r)
+            z += az * (GIRTH - r)
+        }
+    }
+    x = (x / PLACE).round() * PLACE
+    z = (z / PLACE).round() * PLACE
+    let gone = ((x - b.x) * (x - b.x) + (z - b.z) * (z - b.z)).sqrt() / TICK
+    Body { x, z, yaw, speed: (speed.min(gone) / PACE).round() * PACE }
+}

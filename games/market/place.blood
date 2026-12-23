@@ -1,0 +1,323 @@
+namespace market
+
+// The town of Lampwick and its harbour: everything that stands still, made from recipes. The sea lies towards +Z.
+
+/// The town, as `engine/town` reads it.
+const TOWN: str = """
+village Lampwick
+seed 5
+style timber
+houses 44
+ways 4
+square yes
+river no
+well yes
+stalls 9
+gardens 0.5
+trees 0
+fields 2
+lamps 13
+building inn "The Drowsy Whale" storeys 3 with sign flowers balcony
+building hall "Lamplighters' hall" storeys 2 with lantern
+building smithy "Orla's forge"
+building shop "Pim & Daughter, chandlers" with sign awning
+building shop "The Spice Drawer" with sign awning flowers
+building inn "The Salted Plum" storeys 2 with sign flowers
+building chapel "Chapel of the Tides"
+"""
+/// The quay: where its paving begins and ends, and how high it lies above still water.
+const QUAY_X: f32 = 60.0
+const QUAY_Z0: f32 = 41.0
+const QUAY_Z1: f32 = 57.0
+const QUAY_Y: f32 = 1.5
+/// The wooden piers: where along the quay, how far out, half as wide.
+const PIERS: [(f32, f32, f32); 2] = [(-27.0, 90.0, 2.3), (29.0, 82.0, 2.3)]
+const LIGHT: math.Vec3 = math.Vec3 { x: 196.0, y: 0.0, z: 128.0 }
+
+fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+fn flat(v: math.Vec3) -> math.Vec3 { v3(v.x, 0.0, v.z) }
+fn apart(a: math.Vec3, b: math.Vec3) -> f32 { flat(a.sub(b)).length() }
+fn soft(a: f32, b: f32, x: f32) -> f32 { std.f32.smoothstep(a, b, x) }
+fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+/// A bay between two headlands, with the town on level ground behind the quay and hills round it.
+fn relief(x: f32, z: f32) -> f32 {
+    let shore = 53.0 + 104.0 * soft(92.0, 185.0, x) - 150.0 * soft(250.0, 420.0, x) + 58.0 * soft(96.0, 220.0, -x) - 60.0 * soft(300.0, 460.0, -x) + 7.0 * town.noise(v3(x * 0.02, 0.0, 3.0), 8)
+    let inland = shore - z
+    let away = (x * x + (z + 8.0) * (z + 8.0) * 1.15).sqrt()
+    let hills = soft(92.0, 400.0, away)
+    let level = 1.42 + 0.021 * (24.0 - z).max(0.0) + 0.55 * soft(30.0, 0.0, z) * town.noise(v3(x * 0.03, 0.0, z * 0.03), 4)
+    let land = level + hills * (62.0 + 44.0 * town.noise(v3(x * 0.0068, 0.0, z * 0.0068), 9) + 14.0 * town.noise(v3(x * 0.021, 0.0, z * 0.021), 12)) + 9.0 * soft(110.0, 190.0, x) * soft(0.0, 45.0, inland)
+    // Beach and sea floor away from the quay.
+    let rise = inland * (0.10 + 0.5 * soft(120.0, 190.0, x) + 0.2 * soft(130.0, 220.0, -x))
+    let own = if inland > 0.0 { land.min(rise + 0.35 * town.noise(v3(x * 0.09, 0.0, z * 0.09), 5) * soft(0.0, 9.0, inland)) } else { (inland * 0.17).max(-9.0) }
+    let port = if z < 53.5 { 1.38f32 } else { mix(1.38, -4.2, soft(53.5, 56.4, z)) }
+    mix(own, port, (1.0 - soft(QUAY_X + 0.5, QUAY_X + 14.0, x.abs())) * soft(28.0, 39.0, z) * (1.0 - soft(110.0, 150.0, z)))
+}
+
+/// One thing of `library/models` or of this game that stands somewhere: its name, where, how large.
+pub struct Prop { pub kind: str, pub at: math.Mat4 }
+/// Everything that never changes while the game runs.
+pub struct Place {
+    pub map: terrain.Map
+    pub town: town.Town
+    pub props: Vec<Prop>
+    /// Boats on the water: kind, middle, heading, size. They ride the waves.
+    pub boats: Vec<(str, math.Vec3, f32, f32)>
+    pub square: math.Vec3
+    pub square_half: f32
+    pub problems: Vec<str>
+}
+
+pub fn Place.new() -> Place needs { std.tasks.Tasks } {
+    let problems: Vec<str> = []
+    let (n, cell): (u32, f32) = (1024, 1.0)
+    let half = (n - 1).to_f32() * cell * 0.5
+    let g = geo.Heights { n, cell, origin_x: -half, origin_z: -half, h: Vec.filled(n.to_u64() * n.to_u64(), 0.0f32) }
+    for j in 0..n { for i in 0..n { g.h[(j * n + i).to_u64()] = relief(g.origin_x + i.to_f32() * cell, g.origin_z + j.to_f32() * cell) } }
+    let r = match town.Recipe.parse(TOWN) {
+        .Ok(r) => r
+        .Err(e) => {
+            problems.push(e)
+            town.Recipe {}
+        }
+    }
+    r.keep.push((-QUAY_X - 12.0, QUAY_Z0 - 1.0, QUAY_X + 12.0, 400.0))
+    let t = r.build(g)
+    for l in t.left_out { problems.push(l.why.clone()) }
+    t.terrace(mut g)
+    harbour(mut t)
+    let recipe = terrain.Recipe { name: "lampwick", size: half * 2.0, samples: n, rain: 0.0, sea: 0.0 }
+    recipe.dress(.Temperate, 9000.0)
+    let map = terrain.over(recipe, g)
+    ground(mut map, t)
+    let p = Place { map, town: t, props: [], boats: [], square: math.Vec3.ZERO, square_half: 12.0, problems }
+    for q in p.town.places { if q.kind == "square" {
+        p.square = q.pos
+        p.square_half = q.radius
+    } }
+    p.furnish()
+    p.hang_lamps()
+    p
+}
+
+/// Quay, piers, crane and lamps.
+fn harbour(mut t: town.Town) {
+    let (granite, dark, plank) = (town.rgb(0x8d8577), town.rgb(0x5c5650), town.rgb(0x8a6b48))
+    let k: u32 = 0
+    let x = -QUAY_X
+    while x < QUAY_X - 0.1 {
+        let (a, b) = (x, x + 10.0)
+        for j in 0..2u32 {
+            let p = town.Pen.new()
+            let (z0, z1) = (QUAY_Z0 + j.to_f32() * 7.7, QUAY_Z0 + (j + 1).to_f32() * 7.7)
+            p.paving(a, z0, b, z1, QUAY_Y, granite)
+            if j == 1 {
+                wall(mut p, v3(a, 0.0, QUAY_Z1), v3(1.0, 0.0, 0.0), 10.0, k)
+                // An iron ring and two worn fenders on every piece.
+                p.tube(town.IRON, v3(a + 2.4, 0.95, QUAY_Z1 + 0.02), v3(a + 2.4, 0.95, QUAY_Z1 + 0.12), 0.05, 0.05, 8, dark)
+                for s in 0..10u32 {
+                    let (u, w) = (s.to_f32() * 0.6283, (s + 1).to_f32() * 0.6283)
+                    p.tube(town.IRON, v3(a + 2.4 + 0.17 * u.sin(), 0.8 + 0.17 * u.cos(), QUAY_Z1 + 0.1), v3(a + 2.4 + 0.17 * w.sin(), 0.8 + 0.17 * w.cos(), QUAY_Z1 + 0.1), 0.022, 0.022, 6, dark)
+                }
+                for f in [4.7f32, 8.8] { p.slab(town.TIMBER, v3(a + f - 0.13, -1.6, QUAY_Z1), v3(a + f + 0.13, 1.35, QUAY_Z1 + 0.24), plank.scale(0.5)) }
+            }
+            if a < -QUAY_X + 0.1 { side(mut p, -QUAY_X, z0, z1 + (if j == 1 { 0.6 } else { 0.0 }), k + 70 + j) }
+            if b > QUAY_X - 0.1 { side(mut p, QUAY_X, z0, z1 + (if j == 1 { 0.6 } else { 0.0 }), k + 80 + j) }
+            let id = t.add(move p, "quay ${k} ${j}")
+            t.placed.push(town.Placed { model: id, at: math.Mat4.IDENTITY })
+        }
+        k += 1
+        x = b
+    }
+    t.walks.push(town.Walk { corners: [v3(-QUAY_X, QUAY_Y, QUAY_Z1), v3(QUAY_X, QUAY_Y, QUAY_Z1), v3(QUAY_X, QUAY_Y, QUAY_Z0), v3(-QUAY_X, QUAY_Y, QUAY_Z0)] })
+    for i in 0..PIERS.len() { pier(mut t, i, plank) }
+    crane(mut t, v3(47.0, QUAY_Y, 52.4), plank)
+    // Two warehouses close the quay.
+    for q in [(-49.0f32, "Net loft", 71u32), (52.0, "Customs shed", 72)] {
+        let h = town.House { kind: "barn", name: q.1.clone(), style: "timber", width: 11.0, depth: 7.6, seed: q.2, deep: 0.4 }
+        t.join(h.build(), v3(q.0, QUAY_Y - 0.04, QUAY_Z0 + 2.0), 0.0)
+    }
+    for x in [-58.0f32, -43.0, -14.5, 0.0, 14.5, 41.0, 58.0] { let _ = t.put("lamp post", town.Axes.yaw(v3(x, QUAY_Y, 55.6), 0.0), math.Vec3.ONE) }
+}
+/// Dressed stone down to the water, along `d` from `o`, and the coping on top.
+fn wall(mut p: town.Pen, o: math.Vec3, d: math.Vec3, long: f32, seed: u32) {
+    let out = v3(-(d.z), 0.0, d.x)
+    let stone = town.rgb(0x877e70)
+    let yaw = std.f32.atan2(-(d.z), d.x)
+    p.on = town.PLAIN | town.SHELL
+    p.quad(town.STONE, o.add(v3(0.0, -4.5, 0.0)), o.add(d.scale(long)).add(v3(0.0, -4.5, 0.0)), o.add(d.scale(long)).add(v3(0.0, QUAY_Y - 0.1, 0.0)), o.add(v3(0.0, QUAY_Y - 0.1, 0.0)), stone.scale(0.72))
+    p.on = town.FULL
+    p.quad(town.STONE, o.add(out.scale(-0.05)).add(v3(0.0, -4.5, 0.0)), o.add(out.scale(-0.05)).add(d.scale(long)).add(v3(0.0, -4.5, 0.0)), o.add(out.scale(-0.05)).add(d.scale(long)).add(v3(0.0, QUAY_Y, 0.0)), o.add(out.scale(-0.05)).add(v3(0.0, QUAY_Y, 0.0)), stone.scale(0.4))
+    for row in 0..5u32 {
+        let y = QUAY_Y - 0.12 - (row + 1).to_f32() * 0.44
+        // Green and dark where the water stands.
+        let wet = soft(0.75, -0.1, y)
+        let u: f32 = 0.0
+        let i: u32 = 0
+        while u < long - 0.02 {
+            let w = 0.8 + 0.6 * town.rnd(row, i, seed + 11) - (if i == 0 && row % 2 == 1 { 0.4 } else { 0.0 })
+            let e = if long - u - w < 0.4 { long } else { u + w }
+            let c = town.vary(stone, 0.2, town.rnd(row, i, seed), town.rnd(row, i, seed + 1)).lerp(town.rgb(0x39412e), wet * 0.75)
+            p.block(town.STONE, o.add(d.scale((u + e) * 0.5)).add(out.scale(-0.1 + 0.03 * town.rnd(i, row, seed + 2))).add(v3(0.0, y + 0.21, 0.0)), v3(e - u - 0.03, 0.41, 0.3), yaw, c)
+            u = e
+            i += 1
+        }
+    }
+    p.on = town.FULL | town.PLAIN | town.SHELL
+    let u: f32 = 0.0
+    let i: u32 = 0
+    while u < long - 0.02 {
+        let e = (u + 1.25).min(long)
+        p.block(town.STONE, o.add(d.scale((u + e) * 0.5)).add(out.scale(-0.27)).add(v3(0.0, QUAY_Y - 0.06, 0.0)), v3(e - u - 0.02, 0.26, 0.68), yaw, town.vary(stone.scale(1.16), 0.12, town.rnd(i, seed, 5), town.rnd(i, seed, 6)))
+        u = e
+        i += 1
+    }
+}
+fn side(mut p: town.Pen, x: f32, z0: f32, z1: f32, seed: u32) {
+    if x < 0.0 { wall(mut p, v3(x, 0.0, z0), v3(0.0, 0.0, 1.0), z1 - z0, seed) } else { wall(mut p, v3(x, 0.0, z1), v3(0.0, 0.0, -1.0), z1 - z0, seed) }
+}
+/// A landing stage of planks on piles, with a wider head.
+fn pier(mut t: town.Town, which: u64, plank: math.Vec3) {
+    let (mid, end, half) = PIERS[which]
+    let z = QUAY_Z1
+    let n: u32 = 0
+    while z < end - 0.1 {
+        let p = town.Pen.new()
+        let to = (z + 7.0).min(end)
+        let wide = if to > end - 0.1 { half + 2.2 } else { half }
+        let count = ((to - z) / 0.24).round().to_u32()
+        p.on = town.FULL
+        for i in 0..count {
+            let at = z + (i.to_f32() + 0.5) * (to - z) / count.to_f32()
+            let c = town.vary(plank.scale(0.8), 0.3, town.rnd(i, n, 21), town.rnd(i, n, 22))
+            p.slab(town.TIMBER, v3(mid - wide - 0.1 * town.rnd(i, n, 3), QUAY_Y - 0.17, at - 0.108), v3(mid + wide + 0.1 * town.rnd(i, n, 4), QUAY_Y - 0.1 + 0.012 * town.rnd(i, n, 5), at + 0.108), c)
+        }
+        p.on = town.PLAIN | town.SHELL
+        p.slab(town.TIMBER, v3(mid - wide - 0.05, QUAY_Y - 0.17, z), v3(mid + wide + 0.05, QUAY_Y - 0.095, to), plank.scale(0.72))
+        p.on = town.FULL | town.PLAIN | town.SHELL
+        for s in [-1.0f32, 0.0, 1.0] { p.slab(town.TIMBER, v3(mid + s * (wide - 0.35) - 0.1, QUAY_Y - 0.42, z), v3(mid + s * (wide - 0.35) + 0.1, QUAY_Y - 0.17, to), plank.scale(0.45)) }
+        for q in [z + 0.6, (z + to) * 0.5 + 0.3] { for s in [-1.0f32, 1.0] {
+            let high = QUAY_Y + (if q < z + 1.0 { 0.75 } else { -0.15 })
+            p.tube(town.TIMBER, v3(mid + s * (wide + 0.02), -5.0, q), v3(mid + s * (wide + 0.02), high, q), 0.17, 0.15, 9, plank.scale(0.5))
+            if high > QUAY_Y { rope(mut p, v3(mid + s * (wide + 0.02), QUAY_Y + 0.42, q)) }
+        }
+        p.beam(town.TIMBER, v3(mid - wide - 0.1, QUAY_Y - 0.55, q), v3(mid + wide + 0.1, QUAY_Y - 0.55, q), 0.2, 0.26, math.Vec3.Y, plank.scale(0.45)) }
+        let id = t.add(move p, "pier ${which} ${n}")
+        t.placed.push(town.Placed { model: id, at: math.Mat4.IDENTITY })
+        t.walks.push(town.Walk { corners: [v3(mid - wide, QUAY_Y - 0.1, to), v3(mid + wide, QUAY_Y - 0.1, to), v3(mid + wide, QUAY_Y - 0.1, z), v3(mid - wide, QUAY_Y - 0.1, z)] })
+        z = to
+        n += 1
+    }
+    for s in [-1.0f32, 1.0] { let _ = t.put("lamp post", town.Axes.yaw(v3(mid + s * (half + 1.8), QUAY_Y - 0.1, end - 0.5), 0.0), math.Vec3.ONE) }
+}
+/// Three turns of rope round a pile.
+fn rope(mut p: town.Pen, c: math.Vec3) {
+    let rope = town.rgb(0xb59a6c)
+    for r in 0..3u32 { for s in 0..9u32 {
+        let (u, w) = (s.to_f32() * 0.69813, (s + 1).to_f32() * 0.69813)
+        let y = c.y + r.to_f32() * 0.055
+        p.tube(town.CLOTH, v3(c.x + 0.185 * u.sin(), y, c.z + 0.185 * u.cos()), v3(c.x + 0.185 * w.sin(), y + 0.004, c.z + 0.185 * w.cos()), 0.03, 0.03, 5, rope)
+    } }
+}
+/// A harbour crane: a turning post with a jib, its winch, and a net of barrels on the hook.
+fn crane(mut t: town.Town, o: math.Vec3, plank: math.Vec3) {
+    let p = town.Pen.new()
+    let (oak, dark, iron) = (plank.scale(0.85), plank.scale(0.5), town.rgb(0x4a4844))
+    for i in 0..3u32 { p.block(town.STONE, o.add(v3(0.0, 0.14 + i.to_f32() * 0.26, 0.0)), v3(2.5 - i.to_f32() * 0.35, 0.26, 2.5 - i.to_f32() * 0.35), 0.0, town.vary(town.rgb(0x8d8577), 0.15, town.rnd(i, 1, 1), 0.5)) }
+    let top = o.add(v3(0.0, 6.4, 0.0))
+    p.tube(town.TIMBER, o.add(v3(0.0, 0.8, 0.0)), top, 0.27, 0.2, 10, oak)
+    let tip = o.add(v3(0.9, 7.6, 6.6))
+    let foot = o.add(v3(0.12, 2.6, 0.3))
+    for s in [-0.16f32, 0.16] { p.beam(town.TIMBER, foot.add(v3(s, 0.0, 0.0)), tip.add(v3(s, 0.0, 0.0)), 0.16, 0.24, math.Vec3.Y, oak) }
+    for k in 1..7u32 {
+        let q = foot.lerp(tip, k.to_f32() / 7.0)
+        p.beam(town.TIMBER, q.add(v3(-0.2, 0.0, 0.0)), q.add(v3(0.2, 0.0, 0.0)), 0.1, 0.1, math.Vec3.Y, dark)
+    }
+    p.beam(town.TIMBER, top, foot.lerp(tip, 0.62), 0.16, 0.18, math.Vec3.Y, oak)
+    p.beam(town.TIMBER, top, o.add(v3(-0.5, 1.6, -3.0)), 0.15, 0.16, math.Vec3.Y, oak)
+    p.tube(town.IRON, top, tip, 0.02, 0.02, 5, iron)
+    p.tube(town.CLOTH, tip, v3(tip.x, 3.6, tip.z), 0.022, 0.022, 5, town.rgb(0xa58c60))
+    // The winch: a drum with a spoked wheel.
+    let w = o.add(v3(0.0, 1.55, -0.75))
+    p.tube(town.TIMBER, w.add(v3(-0.7, 0.0, 0.0)), w.add(v3(0.7, 0.0, 0.0)), 0.2, 0.2, 12, dark)
+    for s in [-0.78f32, 0.78] { for i in 0..12u32 {
+        let (a, b) = (i.to_f32() * 0.5236, (i + 1).to_f32() * 0.5236)
+        let c = w.add(v3(s, 0.0, 0.0))
+        p.beam(town.TIMBER, c.add(v3(0.0, a.sin() * 0.75, a.cos() * 0.75)), c.add(v3(0.0, b.sin() * 0.75, b.cos() * 0.75)), 0.07, 0.08, math.Vec3.X, oak)
+        if i % 2 == 0 { p.beam(town.TIMBER, c, c.add(v3(0.0, a.sin() * 0.95, a.cos() * 0.95)), 0.05, 0.05, math.Vec3.X, dark) }
+    } }
+    // Barrels in a net.
+    let load = v3(tip.x, 3.0, tip.z)
+    for q in [(-0.32f32, 0.0f32), (0.32, 0.1), (0.0, -0.4)] { p.tube(town.TIMBER, load.add(v3(q.0, -0.45, q.1)), load.add(v3(q.0, 0.35, q.1)), 0.27, 0.27, 12, town.vary(oak, 0.3, q.0 + 0.4, 0.4)) }
+    for i in 0..8u32 {
+        let a = i.to_f32() * 0.7854
+        p.tube(town.CLOTH, v3(tip.x, 3.65, tip.z), load.add(v3(a.sin() * 0.68, -0.1, a.cos() * 0.68)), 0.016, 0.016, 4, town.rgb(0xa58c60))
+        p.tube(town.CLOTH, load.add(v3(a.sin() * 0.68, -0.1, a.cos() * 0.68)), load.add(v3(0.0, -0.62, 0.0)), 0.016, 0.016, 4, town.rgb(0xa58c60))
+    }
+    let id = t.add(move p, "crane")
+    t.placed.push(town.Placed { model: id, at: math.Mat4.IDENTITY })
+    t.solids.push(town.Solid { pos: o.add(v3(0.0, 1.0, -0.2)), half: v3(1.25, 1.0, 1.35), rot: math.Quat.IDENTITY, ground: geo.WOOD })
+}
+
+/// Trodden earth by streets and doors, sand on the beaches.
+fn ground(mut m: terrain.Map, t: town.Town) {
+    let n = m.heights.n
+    let spots: Vec<(math.Vec3, f32, f32, u32)> = []
+    for r in t.roads { for p in r.points { spots.push((p, r.width * 0.5 + 0.2, 1.3, geo.DIRT)) } }
+    for d in t.doors { if d.outside < 0 { spots.push((d.hinge, 0.8, 1.6, geo.DIRT)) } }
+    for p in t.places { if p.kind == "square" { spots.push((p.pos, p.radius * 0.8, 3.0, geo.DIRT)) } }
+    let x = -QUAY_X - 4.0
+    while x < QUAY_X + 5.0 {
+        spots.push((v3(x, 0.0, QUAY_Z0 - 0.5), 2.0, 2.2, geo.DIRT))
+        x += 1.5
+    }
+    for q in spots { lay(mut m, q.0, q.1, q.2, q.3) }
+    m.touch(terrain.Rect { x0: 0, z0: 0, x1: n, z1: n })
+}
+/// Covers a disc with one kind of ground, with a ragged edge.
+fn lay(mut m: terrain.Map, p: math.Vec3, radius: f32, blend: f32, kind: u32) {
+    let (n, cell, ox, oz) = (m.heights.n.to_i32(), m.heights.cell, m.heights.origin_x, m.heights.origin_z)
+    let reach = radius + blend + 1.0
+    for j in std.num.max(((p.z - reach - oz) / cell).to_i32(), 0)..std.num.min(((p.z + reach - oz) / cell).to_i32() + 1, n - 1) {
+        for i in std.num.max(((p.x - reach - ox) / cell).to_i32(), 0)..std.num.min(((p.x + reach - ox) / cell).to_i32() + 1, n - 1) {
+            let (x, z) = (ox + i.to_f32() * cell, oz + j.to_f32() * cell)
+            let d = v3(x - p.x, 0.0, z - p.z).length() - radius + 0.9 * town.noise(v3(x * 0.5, 0.0, z * 0.5), 7)
+            let k = 1.0 - soft(0.0, blend, d)
+            let at = (j * n + i).to_u64()
+            if k > m.share(at, kind) { m.lay(at, kind, k) }
+        }
+    }
+}
+/// What lies and stands about: cargo, benches, boats, the lighthouse.
+fn Place.furnish(mut p: Place) {
+    let put = [
+        // Cargo by the warehouses.
+        ("barrel", -41.5f32, 45.2f32, 0.2f32, 1.15f32), ("barrel", -40.7, 45.0, 1.2, 1.1), ("barrel", -41.0, 45.9, 2.1, 1.15), ("crate", -39.4, 45.2, 0.15, 1.0), ("crate", -39.2, 46.4, 0.6, 0.8)
+        ("crate", 43.6, 44.6, 0.1, 1.0), ("crate", 44.8, 44.4, -0.15, 1.0), ("barrel", 43.4, 45.9, 0.9, 1.15), ("barrel", 44.3, 45.8, 2.4, 1.15), ("hay_bale", 57.4, 50.8, 0.3, 1.0), ("wheelbarrow", 40.9, 47.4, 2.2, 1.0)
+        ("anchor", -54.2, 52.4, 0.7, 1.3), ("anchor", 4.4, 54.4, -0.5, 1.2), ("bench", -7.0, 54.9, 3.1416, 1.0), ("bench", 7.6, 54.9, 3.1416, 1.0), ("bench", -20.4, 54.9, 3.1416, 1.0), ("bench", 21.0, 54.9, 3.1416, 1.0)
+        ("barrel", -29.0, 88.6, 0.0, 1.1), ("crate", -24.4, 88.4, 0.4, 0.8), ("crate", 31.5, 80.8, 0.2, 0.8), ("bucket", 27.2, 79.6, 0.0, 1.2), ("bucket", -25.0, 70.2, 0.0, 1.2),
+    ]
+    for q in put {
+        let y = if q.2 > QUAY_Z1 { QUAY_Y - 0.1 } else { QUAY_Y + 0.03 }
+        p.props.push(Prop { kind: q.0.clone(), at: math.Mat4.from_scale_rotation_translation(math.Vec3.splat(q.4), math.Quat.from_rotation_y(q.3), v3(q.1, y, q.2)) })
+        let half = if q.0 == "bench" { v3(0.85, 0.45, 0.33) } else if q.0 == "bucket" { v3(0.18, 0.2, 0.18) } else { v3(0.5, 0.5, 0.5).scale(q.4) }
+        p.town.solids.push(town.Solid { pos: v3(q.1, y + half.y, q.2), half, rot: math.Quat.from_rotation_y(q.3), ground: geo.WOOD })
+    }
+    for q in PILE_AT { p.town.solids.push(town.Solid { pos: v3(q.0, QUAY_Y + 0.5, q.1 + 1.75), half: v3(1.7, 0.5, 0.85), rot: math.Quat.IDENTITY, ground: geo.WOOD }) }
+    // Mooring posts along the edge.
+    let x = -QUAY_X + 6.0
+    while x < QUAY_X {
+        let clear = true
+        for q in PIERS { if (x - q.0).abs() < q.2 + 0.8 { clear = false } }
+        if clear { p.props.push(Prop { kind: "mooring", at: math.Mat4.from_translation(v3(x, QUAY_Y + 0.05, QUAY_Z1 - 0.95)) }) }
+        x += 9.0
+    }
+    let y = relief(LIGHT.x, LIGHT.z)
+    p.props.push(Prop { kind: "lighthouse", at: math.Mat4.from_scale_rotation_translation(math.Vec3.splat(1.7), math.Quat.from_rotation_y(0.5), v3(LIGHT.x, y - 1.2, LIGHT.z)) })
+    p.boats = [
+        ("ship", v3(-37.5, 0.0, 74.0), 0.0, 1.55), ("ship", v3(66.0, 0.0, 98.0), 2.2, 1.55), ("ship", v3(-88.0, 0.0, 152.0), 0.9, 1.7)
+        ("rowboat", v3(-21.6, 0.0, 62.6), 0.1, 1.25), ("rowboat", v3(-21.4, 0.0, 69.5), 3.0, 1.25), ("rowboat", v3(23.6, 0.0, 63.4), 0.2, 1.25), ("rowboat", v3(34.6, 0.0, 66.6), 3.2, 1.25), ("rowboat", v3(8.0, 0.0, 59.4), 1.5, 1.25)
+        ("rowboat", v3(-8.6, 0.0, 78.0), 1.1, 1.25), ("buoy", v3(2.0, 0.0, 118.0), 0.0, 1.0), ("buoy", v3(44.0, 0.0, 126.0), 1.0, 1.0),
+    ]
+}
