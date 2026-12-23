@@ -26,7 +26,31 @@ for g in out {
 - `letters.shape` does the same without a memory. `Shaper.clear()` forgets everything when a game puts its fonts away.
 - Fonts without the newer tables work too: pairs from the old `kern` table, and accents placed by the outline of their letter.
 
-`letters.sample(letters.ARABIC)` is a tiny font of a few letters without outlines, for tests. There are eight. A game that names none carries none.
+`letters.sample(letters.ARABIC)` is a tiny font of a few letters without outlines, for tests. There are eight, and two with outlines
+(`OUTLINES`, `POSTSCRIPT`). A game that names none carries none.
+
+## A font with only the letters a game needs
+
+```
+tools/bones font cut Whole.ttf games/my_game/assets/Text.ttf --text games/my_game/texts.json --script Latn
+tools/bones font show games/my_game/assets/Text.ttf
+```
+
+`--text` keeps every character of the files named, `--range` characters by number (`20-7e`, `U+0400-04FF`), `--script` whole scripts, for what players type.
+Everything that shaping makes of them comes along: joined forms, ligatures, reordered vowels, parts of accented letters. It prints the size before and after, which
+characters of the texts the font lacks, and what the font says about its licence. Fonts under the SIL Open Font License may have a Reserved Font Name, which a changed
+font must not use: `--name` gives another. In code: `letters.cut(name, bytes, letters.Keep { chars })`.
+
+| font | whole | cut | what was kept |
+|---|---|---|---|
+| Noto Sans | 607 KB | 136 KB | the letters of its word list, texts in Latin script |
+| Noto Sans Devanagari | 237 KB | 144 KB | its word list |
+| Noto Naskh Arabic | 241 KB | 48 KB | its word list |
+| Noto Sans JP, PostScript outlines | 4,427 KB | 715 KB | 1,841 glyphs, for the word list |
+| Noto Sans KR, PostScript outlines | 4,536 KB | 427 KB | a few syllables |
+
+Checked with the 95 fonts of the comparison below, each cut once by words and once by script: the cut font gives the same glyphs, clusters, places and outlines as the whole
+one, for every word and random string made of the characters kept. Glyphs keep their numbers and the rules stay whole, so a font with many rules shrinks less.
 
 ## How right it is
 
@@ -104,15 +128,18 @@ In the browser a game grows by 218 KB (93 KB with gzip, 70 KB with brotli) when 
 
 - Reads TrueType and OpenType files. A collection (`.ttc`) and web fonts (`.woff`, `.woff2`) are refused with a sentence; variable fonts are shaped as their default.
 - It does not split text by script or direction, does not break lines, and does not choose a second font for letters that the first lacks: those come out as glyph 0.
+- `cut` refuses fonts with colour (`COLR`, `CBDT`, `sbix`, `SVG`) and variable PostScript outlines (`CFF2`). Of a variable TrueType font only the default form is left. Hints for coarse
+  screens are dropped. A feature that the game turns on by itself has to be named (`--feature smcp`), or its glyphs are empty.
 - Kashida, the stretching of Arabic lines, is not done.
 - Arabic needs a font with joining rules (GSUB). One that only has the old joined characters of Unicode comes out unjoined.
 - Accents by rule need TrueType outlines. In a CFF font without GPOS they stay where they are drawn.
 - A run over 2 KB is shaped in pieces, cut behind a space where there is one. In 12 scripts and lines up to 20 KB one mark in one line stood elsewhere than in one piece.
 - Fonts and texts may come from strangers: 100,000 broken fonts and 100,000 broken texts end without a crash (`node tools/fuzz.mjs letters/`). A font whose
   rules go in circles runs out of steps and its text comes out with the rules applied so far. One letter becomes 268 glyphs at most.
+- Cap the length of text that strangers write. With a font made to do harm 20,000 letters take about 0.75 s, and a run of more than 65,536 glyphs is not remembered but shaped anew every time.
 
 ## Where it comes from
 
 Written from the OpenType specification, the Unicode standard and Microsoft's descriptions of the script engines. The order of some steps, which none of them
 tells, was found by comparing with HarfBuzz from the outside; its licence stands in [THIRD_PARTY.md](../../THIRD_PARTY.md) with those of Unicode's data and Microsoft's
-tables. `games/letters_tables` makes `tables.blood` from Unicode's files. The small fonts are cut from Noto and renamed, under the SIL Open Font License ([OFL.txt](OFL.txt)).
+tables. `games/letters_tables` makes `tables.blood`, and `scripts.blood` of `games/font_tool`, from Unicode's files. The small fonts are cut from Noto and renamed, under the SIL Open Font License ([OFL.txt](OFL.txt)).
