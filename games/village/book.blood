@@ -1,0 +1,141 @@
+namespace village
+
+/// Somewhere to stand, and which way to face there.
+@derive(Copy) pub struct Stand { pub pos: math.Vec3, pub yaw: f32 = 0.0, pub secs: f32 = 8.0 }
+/// A thing from the scene file. `push` ones can be shoved about.
+pub struct Prop { pub kind: str, pub pos: math.Vec3, pub yaw: f32 = 0.0, pub size: math.Vec3 = math.Vec3 { x: 0.8, y: 0.8, z: 0.8 }, pub push: bool = false, pub mass: f32 = 30.0, pub solid: bool = true }
+
+/// Everything about the story that never changes while playing.
+pub struct Book {
+    pub talk: logic.Dialogue
+    pub quests: logic.Quests
+    /// Where each of `FOLK` spends the evening, in turn, and where they stand for the finale.
+    pub rounds: Vec<Vec<Stand>>
+    pub party: Vec<Stand>
+    /// Lantern posts round the square.
+    pub posts: Vec<math.Vec3>
+    pub props: Vec<Prop>
+    /// Which prop is Bram's crate, and the mat it belongs on.
+    pub crate: u32
+    pub mat: math.Vec3
+    pub wishes: Vec<math.Vec3>
+    /// The lantern in the river, the one in Maren's bedroom, the great one, and the dog's hiding place.
+    pub float: math.Vec3
+    pub upstairs: math.Vec3
+    pub great: math.Vec3
+    pub hideout: math.Vec3
+    pub start: Stand
+    pub square: math.Vec3
+}
+/// The angle that looks along `d`; 0 is north (-Z), growing to the west.
+pub fn heading(d: math.Vec3) -> f32 { std.f32.atan2(-d.x, -d.z) }
+pub fn ahead(yaw: f32) -> math.Vec3 { v3(-(yaw.sin()), 0.0, -(yaw.cos())) }
+fn stand(x: f32, y: f32, z: f32, look_x: f32, look_z: f32, secs: f32) -> Stand { Stand { pos: v3(x, y, z), yaw: heading(v3(look_x - x, 0.0, look_z - z)), secs } }
+
+/// Is there room for something `r` metres round at `p`, from the ankles to the head?
+pub fn Place.free(p: Place, at: math.Vec3, r: f32) -> bool {
+    for s in p.town.solids {
+        let d = at.sub(s.pos)
+        if d.x * d.x + d.z * d.z > 400.0 || s.pos.y - s.half.y > at.y + 1.8 || s.pos.y + s.half.y < at.y + 0.25 { continue }
+        let q = s.rot.conjugate().mul_vec3(d)
+        if q.x.abs() < s.half.x + r && q.z.abs() < s.half.z + r { return false }
+    }
+    true
+}
+/// Height one stands at in the open: the land, or the paving where a street covers it.
+pub fn Place.floor(p: Place, x: f32, z: f32) -> f32 {
+    let y = p.land.height(x, z)
+    for w in p.town.walks { if w.room < 0 && !w.stairs && over(w.corners, x, z) {
+        let h = w.corners[0].y + PAVING
+        if h > y && h < y + 3.0 { y = h }
+    } }
+    y
+}
+/// How far paving stands above the line of its road.
+const PAVING: f32 = 0.06
+fn over(c: [math.Vec3; 4], x: f32, z: f32) -> bool {
+    let (left, right) = (false, false)
+    for i in 0..4u64 {
+        let (a, b) = (c[i], c[(i + 1) % 4])
+        let k = (b.x - a.x) * (z - a.z) - (b.z - a.z) * (x - a.x)
+        if k > 0.0001 { left = true }
+        if k < -0.0001 { right = true }
+    }
+    !(left && right)
+}
+
+pub fn Book.new(p: Place, move props: Vec<Prop>) -> Book {
+    let square = v3(-6.0, 0.0, -6.0)
+    for q in p.town.places { if q.kind == "square" { square = q.pos } }
+    // Six posts, as even a ring as walls, stalls and benches allow.
+    let posts: Vec<math.Vec3> = []
+    for k in 0..6u32 {
+        let best = square
+        for t in 0..40u32 {
+            let turn = (k.to_f32() + 0.25 + (t / 4).to_f32() * 0.045 * (if t % 2 == 0 { 1.0f32 } else { -1.0f32 })) / 6.0 * 2.0 * std.f32.PI
+            let q = square.add(v3(turn.sin(), 0.0, turn.cos()).scale(7.6 + (if t % 4 < 2 { 0.0f32 } else { 0.9 })))
+            if p.free(q, 0.45) {
+                best = q
+                break
+            }
+        }
+        posts.push(v3(best.x, p.floor(best.x, best.z), best.z))
+    }
+    let crate: u32 = 0
+    let mat = square
+    for i in 0..props.len() {
+        if props[i].kind == "crate of cakes" { crate = i.to_u32() }
+        if props[i].kind == "mat" { mat = props[i].pos }
+    }
+    // The river, some way downstream of the bridge.
+    let (float, best) = (p.river[0], 1.0e9f32)
+    let bridge = v3(-21.2, 0.0, -27.4)
+    for i in 1..p.river.len() {
+        let d = (apart(p.river[i], bridge) - 13.0).abs() + (if p.river[i].x > bridge.x { 0.0 } else { 30.0 })
+        if d < best {
+            best = d
+            let along = flat(p.river[i].sub(p.river[i - 1])).normalize_or_zero()
+            let side = v3(-along.z, 0.0, along.x)
+            // The village lies on one side of it.
+            if side.dot(square.sub(p.river[i])) < 0.0 { side = side.scale(-1.0) }
+            float = p.river[i].add(side.scale(p.river_width * 0.5 - 1.5))
+        }
+    }
+    let rounds: Vec<Vec<Stand>> = [
+        [stand(-7.6, -1.9, -8.6, -10.0, -12.0, 40.0), stand(-4.2, -1.9, -8.4, -2.0, -12.0, 14.0)]
+        [stand(5.0, -1.58, -9.2, 4.6, -12.0, 30.0), stand(3.4, -1.58, -11.8, 5.7, -12.5, 12.0)]
+        [stand(-17.6, -1.6, -2.2, -18.61, -1.46, 26.0), stand(-18.2, -1.6, 1.4, -18.7, 2.6, 12.0)]
+        [stand(3.3, -1.63, 6.95, 1.5, 4.6, 30.0), stand(5.6, -1.63, 6.6, 7.0, 6.1, 9.0)]
+        [stand(-12.6, -1.8, -11.2, -20.0, -20.0, 20.0), stand(-10.8, -1.8, -9.6, -20.0, -20.0, 12.0)]
+        [stand(-24.6, -1.22, -11.0, -25.2, -12.0, 24.0), stand(-22.4, -1.22, -8.6, -23.8, -9.6, 16.0)]
+        [stand(-84.6, 17.8, -72.6, -60.0, -40.0, 1000.0)]
+        [stand(-6.0, -1.9, 1.5, -6.0, -6.0, 10.0), stand(6.0, -1.8, -3.0, 0.0, -6.0, 8.0), stand(5.7, -1.58, -14.4, 5.7, -12.5, 18.0), stand(-14.0, -1.8, -14.0, -6.0, -6.0, 8.0)]
+        [stand(-15.0, -1.7, 9.0, -6.0, -6.0, 9.0), stand(-1.8, -1.9, -4.2, -6.0, -6.0, 9.0), stand(1.4, -1.63, 4.6, 3.0, 6.4, 12.0), stand(19.0, -1.1, -2.0, 30.0, 0.0, 7.0)]
+        [stand(24.0, -0.5, -0.8, 10.0, -3.0, 9.0), stand(-9.2, -1.9, -2.8, -6.0, -6.0, 12.0), stand(-5.4, -1.61, 12.4, -7.0, 13.0, 14.0)]
+        [stand(-19.6, -0.4, -21.8, -8.0, -34.0, 24.0), stand(-22.6, -0.4, -36.0, -30.0, -44.0, 9.0), stand(-9.4, -1.9, -7.6, -6.0, -6.0, 12.0)]
+    ]
+    let party: Vec<Stand> = []
+    for k in 0..FOLK.len() {
+        let turn = k.to_f32() * 0.571 + 0.3
+        let r: f32 = if k % 2 == 0 { 3.6 } else { 5.0 }
+        let at = square.add(v3(turn.sin(), 0.0, turn.cos()).scale(r))
+        party.push(Stand { pos: at, yaw: heading(v3(KNOLL.x - at.x, 0.0, KNOLL.z - at.z)), secs: 60.0 })
+    }
+    let wishes: Vec<math.Vec3> = [v3(-14.4, 0.0, -16.6), v3(8.6, 0.0, -5.0), v3(-13.8, 0.0, 10.2), v3(-21.0, 0.0, -31.0), v3(21.5, 0.0, -3.0), v3(-38.4, 0.0, -45.6), v3(-73.0, 0.0, -70.0), v3(-2.2, 0.0, 21.6)]
+    for i in 0..wishes.len() { wishes[i].y = p.floor(wishes[i].x, wishes[i].z) }
+    // The loose sheet by the path lies wherever the path really runs.
+    let half = p.climb[p.climb.len() * 3 / 5]
+    wishes[6] = v3(half.x + 0.9, p.floor(half.x + 0.9, half.z), half.z)
+    let start = stand(3.4, 0.0, -3.4, -6.0, -6.0, 0.0)
+    start.pos.y = p.floor(start.pos.x, start.pos.z)
+    Book {
+        talk: logic.Dialogue.parse(TALK), quests: logic.Quests.parse(QUESTS), rounds: move rounds, party, posts, props: move props, crate, mat, wishes
+        float, upstairs: v3(-23.0, 1.53, -8.4), great: v3(-89.06, 28.2, -75.51), hideout: v3(-32.5, p.floor(-32.5, -46.5), -46.5), start, square
+    }
+}
+/// "" or the first mistake in the story's texts.
+pub fn Book.problem(b: Book) -> str {
+    if !b.talk.problem.is_empty() { return "dialogue: ${b.talk.problem}" }
+    if !b.quests.problem.is_empty() { return "quests: ${b.quests.problem}" }
+    ""
+}

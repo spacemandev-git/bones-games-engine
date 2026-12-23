@@ -1,0 +1,96 @@
+namespace village
+
+/// Runs without a window or a GPU: `DRY=places` lists what stands where.
+pub fn dry(what: str) needs { rhi.Plat, std.tasks.Tasks } {
+    let p = Place.new()
+    for s in p.problems { app.log("problem ${s}") }
+    if what.starts_with("solids:") { return p.solids(triple(what[7..]) ?? math.Vec3.ZERO) }
+    if what == "places" { return p.list() }
+    let bad: Vec<str> = []
+    let b = Book.new(p, props_of(p, std.text.from_utf8_lossy(app.load_now("village.scene") ?? []), mut bad))
+    if !b.problem().is_empty() { bad.push(b.problem()) }
+    for q in bad { app.log("problem ${q}") }
+    let s = Sim.new(p, b, 7)
+    let t0 = rhi.Plat.now_ms()
+    let l = Live.new(p, b, s)
+    app.log("live ${rhi.Plat.now_ms() - t0} ms: ${l.mesh.report()}")
+    if what == "stairs" { return stairs(p, mut l) }
+    let a = controls()
+    let pilot = Pilot {}
+    let was = ""
+    t0 = rhi.Plat.now_ms()
+    let news: u32 = 0
+    for t in 0..60000u32 {
+        pilot.play(s, b, mut l, mut a)
+        a.step()
+        s.tick(p, b, mut l, mut a)
+        if pilot.doing != was || t % 1200 == 0 {
+            was = pilot.doing.clone()
+            app.log("${t / 60} s ${was} at ${at(s.pos)} crate ${at(s.props[b.crate.to_u64()].pos)}")
+        }
+        if t - news > 2400 { break }
+        if s.keep {
+            news = t
+            app.log("${t / 60} s    ${s.facts.get("lanterns")} found, ${s.facts.get("hung")} hung, dusk ${tenth(s.dusk)}")
+        }
+        if s.over { break }
+    }
+    if !s.over { for k in l.world.overlap(phys.Convex.capsule(0.32, 1.72), s.pos.add(v3(0.0, 0.95, 0.0)).add(ahead(s.yaw).scale(0.1)), math.Quat.IDENTITY, phys.Filter {}) { app.log("in the way: ${l.world.describe(k)}") } }
+    app.log("over ${s.over} after ${s.took.to_f32() / 3600.0} minutes; ${(rhi.Plat.now_ms() - t0) / s.tick.to_f64()} ms a tick; hash ${logic.hash(s)}")
+}
+/// `DRY=stairs` says which stairs people can climb.
+fn stairs(p: Place, mut l: Live) needs { rhi.Plat } {
+    l.trip("square to Maren", v3(-6.0, -1.9, -9.0), v3(-23.0, -1.22, -7.6))
+    l.trip("Maren to stair", v3(-23.0, -1.22, -7.6), v3(-24.6, -1.22, -6.7))
+    l.trip("stair top to lantern", v3(-27.18, 1.53, -9.61), v3(-23.0, 1.53, -8.4))
+    l.trip("square to chapel door", v3(-6.0, -1.9, -9.0), v3(-86.0, 17.8, -72.6))
+    l.unseal()
+    l.trip("chapel to bells", v3(-86.0, 17.8, -72.6), v3(-89.0, 26.64, -75.5))
+    l.trip("floor 1", v3(-86.0, 17.8, -72.6), v3(-88.6, 20.74, -76.4))
+    l.trip("floor 1 to stair", v3(-88.6, 20.74, -76.4), v3(-87.27, 20.74, -75.82))
+    l.trip("floor 2", v3(-88.6, 20.74, -76.4), v3(-89.6, 23.69, -76.4))
+    l.trip("bells", v3(-89.6, 23.69, -76.4), v3(-88.6, 26.64, -76.4))
+    for k in [9u64, 65, 66, 68] { l.plan(p.town.rooms[k]) }
+    for w in p.town.walks { if w.stairs {
+        let c = w.corners
+        let (p0, p1) = (c[0].lerp(c[1], 0.5), c[2].lerp(c[3], 0.5))
+        let (a, b) = if p0.y > p1.y { (p1, p0) } else { (p0, p1) }
+        let mid = a.lerp(b, 0.5)
+        let on = l.mesh.nearest(mid, 0.5)
+        let walk = l.mesh.path(mut l.search, a, b, nav.Filter {})
+        app.log("stairs in room ${w.room} ${at(a)} -> ${at(b)}: middle ${on.found()} ${at(on.pos)}, path ${walk.found()} ${walk.turns.len()} turns, ends ${if walk.turns.len() > 0 { at(walk.turns[walk.turns.len() - 1].pos) } else { "" }}")
+    } }
+}
+fn Live.trip(mut l: Live, name: str, a: math.Vec3, b: math.Vec3) needs { rhi.Plat } {
+    let w = l.mesh.path(mut l.search, a, b, nav.Filter {})
+    app.log("trip ${name}: ${w.found()} ${w.length} m, ends ${if w.turns.len() > 0 { at(w.turns[w.turns.len() - 1].pos) } else { "nowhere" }}, start ${at(l.mesh.nearest(a, 2.0).pos)}")
+}
+/// A room seen from above: `.` where people can walk, `#` in a wall or on furniture.
+fn Live.plan(l: Live, r: town.Room) needs { rhi.Plat } {
+    app.log("room ${r.name} ${at(r.centre)}")
+    let (n, m) = ((r.half.x / 0.2).to_i32() + 1, (r.half.z / 0.2).to_i32() + 1)
+    for j in -m..=m {
+        let line = ""
+        for i in -n..=n {
+            let q = town.Axes.yaw(r.centre, r.yaw).point(v3(i.to_f32() * 0.2, 0.05 - r.half.y, j.to_f32() * 0.2))
+            let on = l.mesh.nearest(q, 0.35)
+            line.push(if on.found() && apart(on.pos, q) < 0.05 { if (on.pos.y - q.y).abs() < 0.12 { "." } else { "/" } } else { "#" })
+        }
+        app.log(line)
+    }
+}
+/// `DRY=solids:x,z,r` lists the boxes round a place.
+fn Place.solids(p: Place, q: math.Vec3) needs { rhi.Plat } {
+    for s in p.town.solids { if apart(s.pos, v3(q.x, 0.0, q.y)) < q.z { app.log("box ${at(s.pos)} half ${at(s.half)} ground ${s.ground}") } }
+}
+fn at(p: math.Vec3) -> str { "${tenth(p.x)},${tenth(p.y)},${tenth(p.z)}" }
+fn tenth(x: f32) -> f32 { (x * 100.0).round() / 100.0 }
+fn Place.list(p: Place) needs { rhi.Plat } {
+    let t = p.town
+    for q in t.places { app.log("place ${q.kind} '${q.name}' ${at(q.pos)} r ${q.radius}") }
+    for i in 0..t.rooms.len() { app.log("room ${i} b${t.rooms[i].building} s${t.rooms[i].storey} ${t.rooms[i].kind} '${t.rooms[i].name}' ${at(t.rooms[i].centre)} half ${at(t.rooms[i].half)} yaw ${tenth(t.rooms[i].yaw)}") }
+    for s in t.slots { app.log("slot ${s.kind} r${s.room} ${at(s.pos)} yaw ${tenth(s.yaw)}") }
+    for i in 0..t.doors.len() { app.log("door ${i} ${at(t.doors[i].hinge)} yaw ${tenth(t.doors[i].yaw)} w ${tenth(t.doors[i].width)} in ${t.doors[i].inside} out ${t.doors[i].outside}") }
+    for r in t.roads { app.log("road ${r.kind == town.Way.Street} w ${r.width} n ${r.points.len()} ${at(r.points[0])} -> ${at(r.points[r.points.len() - 1])}") }
+    for w in t.walks { if w.stairs { app.log("stairs r${w.room} ${at(w.corners[0])} / ${at(w.corners[2])}") } }
+}

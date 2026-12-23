@@ -1,0 +1,80 @@
+namespace village
+
+/// Trees, reeds, grass and flowers round the village, kept off streets, houses and fields.
+pub struct Green {
+    scatter: foliage.Scatter
+    forest: foliage.Forest
+    turf: foliage.Turf
+    grass: foliage.Grass
+}
+fn recipes() -> Vec<foliage.Recipe> {
+    [
+        foliage.Recipe { seed: 4, height: 9.0, ..foliage.oak() }
+        foliage.Recipe { seed: 9, height: 11.0, ..foliage.birch() }
+        foliage.Recipe { seed: 2, height: 15.0, ..foliage.spruce() }
+        foliage.Recipe { seed: 5, height: 5.5, ..foliage.cherry() }
+        foliage.Recipe { seed: 3, height: 8.0, ..foliage.willow() }
+        foliage.bush()
+        foliage.fern()
+        foliage.reeds()
+    ]
+}
+fn mix_of(list: [(u32, f32)]) -> Vec<foliage.Share> { [foliage.Share { species: q.0, weight: q.1 } for q in list] }
+
+/// What grows where. The village's own shapes say where nothing may.
+fn planting(p: Place) -> foliage.Planting {
+    let clear: Vec<foliage.Clearing> = [foliage.Clearing { x: KNOLL.x, z: KNOLL.z, radius: 15.0 }]
+    for q in p.town.places {
+        let r: f32 = match q.kind {
+            "square" => 17.0
+            "field" => q.radius + 1.0
+            "chimney" | "settlement" | "bridge" | "gate" | "chapel" => 0.0
+            _ => q.radius + 4.5
+        }
+        if r > 0.0 { clear.push(foliage.Clearing { x: q.pos.x, z: q.pos.z, radius: r }) }
+    }
+    for r in p.town.rooms { if r.storey == 0 { clear.push(foliage.Clearing { x: r.centre.x, z: r.centre.z, radius: r.half.x.max(r.half.z) + 1.6 }) } }
+    let ways: Vec<foliage.Path> = [foliage.Path { points: [(q.x, q.z) for q in p.climb], width: 3.0 }]
+    for r in p.town.roads { ways.push(foliage.Path { points: [(q.x, q.z) for q in r.points], width: r.width + 1.0 }) }
+    ways.push(foliage.Path { points: [(q.x, q.z) for q in p.river], width: p.river_width - 1.0 })
+    foliage.Planting {
+        seed: 6, kinds: [r.kind() for r in recipes()], clearings: clear, paths: ways
+        rules: [
+            // Woods on the slopes, a few garden and riverside trees below.
+            foliage.Rule { species: mix_of([(2, 1.0), (1, 0.35), (0, 0.4)]), spacing: 6.5, height_min: 13.0, patch: 90.0, bare: 0.34, slope_max: 0.8, verge: 3.0 }
+            foliage.Rule { species: mix_of([(0, 1.0), (1, 0.7), (3, 1.0)]), spacing: 15.0, density: 0.75, height_max: 13.0, patch: 50.0, bare: 0.45, verge: 2.2 }
+            foliage.Rule { species: mix_of([(4, 1.0)]), spacing: 19.0, density: 0.6, height_max: 1.0, bare: 0.3, grounds: [geo.GRAVEL, geo.GRASS, geo.DIRT], verge: 1.5 }
+            foliage.Rule { species: mix_of([(5, 1.0), (6, 0.8)]), spacing: 2.4, density: 0.45, patch: 26.0, bare: 0.6, near: 0, near_max: 7.0 }
+            foliage.Rule { species: mix_of([(5, 1.0)]), spacing: 7.0, density: 0.35, height_max: 13.0, patch: 30.0, bare: 0.55 }
+            foliage.Rule { species: mix_of([(7, 1.0)]), spacing: 0.8, density: 0.55, height_max: 0.0, patch: 12.0, bare: 0.55, grounds: [geo.GRAVEL], verge: 0.0 }
+        ]
+    }
+}
+
+pub fn Green.new(f: gfx.Frame, p: Place, fine: f32) -> Green needs { rhi.Host, std.tasks.Tasks } {
+    let scatter = foliage.Scatter.new(planting(p), p.map.heights)
+    let forest = foliage.Forest.new(f, recipes(), foliage.ForestDesc { detail: 0.45 + 0.4 * fine, spare: 256 })
+    forest.place(mut scatter)
+    let m = p.map
+    let g = m.heights
+    let turf = foliage.Turf.new(f, g, foliage.TurfDesc {}) { x, z =>
+        let i = ((z - g.origin_z) / g.cell).round().clamp(0.0, (g.n - 1).to_f32()).to_u64() * g.n.to_u64() + ((x - g.origin_x) / g.cell).round().clamp(0.0, (g.n - 1).to_f32()).to_u64()
+        let green = m.share(i, geo.GRASS)
+        let open = scatter.plan.clearing_at(x, z)
+        let k = std.f32.smoothstep(0.75, 0.98, green) * std.f32.smoothstep(-3.2, 0.6, open)
+        (k, scatter.cover_at(x, z), 1.0 - green, k * std.f32.smoothstep(1.0, 8.0, open))
+    }
+    let grass = foliage.Grass.new(f, turf, foliage.GrassDesc { density: 170.0 + 190.0 * fine, distance: 42.0 + 38.0 * fine })
+    Green { scatter: move scatter, forest: move forest, turf: move turf, grass: move grass }
+}
+/// `movers` press the grass aside: xyz and radius.
+pub fn Green.upload(mut g: Green, f: gfx.Frame, p: Place, movers: [math.Vec4]) needs { rhi.Host } { g.grass.upload(f, p.map.heights, movers) }
+pub fn Green.compute(g: Green, f: gfx.Frame, mut c: rhi.Cmd) needs { rhi.Host } {
+    g.forest.compute(f, mut c)
+    g.grass.compute(f, g.turf, mut c)
+}
+pub fn Green.cast(g: Green, mut c: rhi.Cmd, view: u32) { g.forest.cast(mut c, view) }
+pub fn Green.draw(g: Green, mut c: rhi.Cmd) {
+    g.forest.draw(mut c)
+    g.grass.draw(g.turf, mut c)
+}

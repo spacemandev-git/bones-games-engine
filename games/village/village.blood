@@ -1,0 +1,92 @@
+/// "Lantern Eve": gather the scattered festival lanterns of a river village and light the great one in the chapel.
+namespace village
+
+pub struct Game {
+    app: app.App
+    frame: gfx.Frame
+    place: Place
+    scenery: Scenery
+    eye: math.Vec3
+    yaw: f32
+    pitch: f32
+    views: Vec<View> = []
+}
+/// A camera to be filmed, from `VIEWS=name x,y,z x,y,z dusk; …`: where it stands, what it looks at, how late it is.
+struct View { name: str, eye: math.Vec3, aim: math.Vec3, dusk: f32 }
+fn views() -> Vec<View> needs { rhi.Plat } {
+    let out: Vec<View> = []
+    for line in (app.env("VIEWS") ?? "").split(";") {
+        let w = [q.clone() for q in line.trim().split(" ") if !q.is_empty()]
+        if w.len() == 4 { out.push(View { name: w[0].clone(), eye: triple(w[1]) ?? v3(0.0, 9.0, 9.0), aim: triple(w[2]) ?? math.Vec3.ZERO, dusk: (std.num.parse_f64(w[3]) ?? 0.0).to_f32() }) }
+    }
+    out
+}
+fn triple(s: str) -> Option<math.Vec3> {
+    let w = s.split(",")
+    if w.len() != 3 { return .None }
+    .Some(v3((std.num.parse_f64(w[0]) ?? 0.0).to_f32(), (std.num.parse_f64(w[1]) ?? 0.0).to_f32(), (std.num.parse_f64(w[2]) ?? 0.0).to_f32()))
+}
+/// Frames each view is held, so that light, exposure and bounce light settle.
+const HOLD: u64 = 60
+fn number(name: str, other: f32) -> f32 needs { rhi.Plat } { try { std.num.parse_f64(app.env(name) ?? "")?.to_f32() } catch { std.Malformed { .. } => other } }
+fn point(name: str, other: math.Vec3) -> math.Vec3 needs { rhi.Plat } { triple(app.env(name) ?? "") ?? other }
+
+pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    let a = app.App.open("Lantern Eve", 1280, 720)
+    let f = gfx.Frame.new()
+    let t0 = rhi.Plat.now_ms()
+    let p = Place.new()
+    app.log("place ${rhi.Plat.now_ms() - t0} ms: ${p.town.summary()}")
+    for s in p.problems { app.log("village: $s") }
+    let s = Scenery.new(mut f, p, match app.env("QUALITY") ?? "medium" { "low" => Quality.Low, "high" => Quality.High, _ => Quality.Medium })
+    app.log("scenery ${rhi.Plat.now_ms() - t0} ms")
+    let eye = point("EYE", v3(20.0, 14.0, 30.0))
+    let d = point("AIM", v3(0.0, 2.0, 0.0)).sub(eye).normalize_or_zero()
+    Game { app: a, frame: f, place: p, scenery: s, eye, yaw: std.f32.atan2(-d.x, -d.z), pitch: std.f32.asin(d.y), views: views() }
+}
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    if !g.app.begin() { return }
+    let look = v3(-(g.yaw.sin()) * g.pitch.cos(), g.pitch.sin(), -(g.yaw.cos()) * g.pitch.cos())
+    let cam = gfx.Camera { eye: g.eye, target: g.eye.add(look), fov: 0.95 }
+    let dusk = number("DUSK", 0.0)
+    let at = g.app.frame / HOLD
+    if at < g.views.len() {
+        cam = gfx.Camera { eye: g.views[at].eye, target: g.views[at].aim, fov: 0.95 }
+        dusk = g.views[at].dusk
+    }
+    g.scenery.batch.clear()
+    g.scenery.bounce.begin()
+    g.scenery.draw(mut g.frame, mut g.place, Shot { cam, time: g.app.time, dusk }, g.app.w, g.app.h)
+    if at < g.views.len() && g.app.frame % HOLD == HOLD - 1 {
+        app.screenshot("build/${g.views[at].name}.png", g.app.w, g.app.h)
+        if at + 1 == g.views.len() { g.app.quit = true }
+    }
+    g.app.end()
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
+        if app.env("DRY") is .Some(what) {
+            dry(what)
+            return 0
+        }
+        let g = init()
+        let least: Vec<f32> = Vec.filled(33, 1000.0f32)
+        while !g.app.quit {
+            frame(mut g)
+            if g.app.frame > 20 { for k in 1..=32u32 { let t = rhi.timing(k)
+                if t > 0.0 { least[k.to_u64()] = least[k.to_u64()].min(t) } } }
+        }
+        let s = "gpu ms"
+        for k in 1..33u64 { if least[k] < 999.0 { s.push("  $k: ${(least[k] * 100.0).round() / 100.0}") } }
+        app.log(s)
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat, par.Web } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat, par.Web } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}
