@@ -1,0 +1,85 @@
+namespace voxel
+
+/// How far from upright a piece may lie and still become land, as the cosine of 15 degrees; and how many cells its ends may jump for it.
+const UPRIGHT: f32 = 0.966
+const JUMP: f32 = 0.9
+
+/// Makes a piece that lies still a part of the map again, turned to the nearest quarter, cracks and all. `corner` is where the corner of
+/// its first cell lies in metres; `x`, `y` and `z` are where its own axes point. False, and nothing happens, when it leans too much, when
+/// its ends would jump, when something is in the way, or when nothing holds it there. `kit.Voxels` does this by itself.
+pub fn Map.settle(mut m: Map, p: Piece, corner: math.Vec3, x: math.Vec3, y: math.Vec3, z: math.Vec3) -> bool {
+    let a = [x, y, z]
+    let up: u64 = if x.y.abs() > y.y.abs() && x.y.abs() > z.y.abs() { 0 } else if y.y.abs() > z.y.abs() { 1 } else { 2 }
+    if a[up].y.abs() < UPRIGHT { return false }
+    // The next axis goes where it points most, and the third follows from the two, so that nothing is mirrored.
+    let (u, w) = ((up + 1) % 3, (up + 2) % 3)
+    let to = [math.Vec3.ZERO; 3]
+    to[up] = math.Vec3.new(0.0, sign(a[up].y), 0.0)
+    to[u] = if a[u].x.abs() > a[u].z.abs() { math.Vec3.new(sign(a[u].x), 0.0, 0.0) } else { math.Vec3.new(0.0, 0.0, sign(a[u].z)) }
+    to[w] = to[up].cross(to[u])
+    let off = a[u].sub(to[u].scale(a[u].dot(to[u]))).length()
+    if off * std.num.max(p.size[u], p.size[w]).to_f32() * 0.5 > JUMP { return false }
+    let size = [0i32; 3]
+    let mid = corner
+    for k in 0..3u64 {
+        let n = p.size[k].to_f32()
+        mid = mid.add(a[k].scale(n * 0.5 * m.cell))
+        let e = [to[k].x, to[k].y, to[k].z]
+        for j in 0..3u64 { if e[j].abs() > 0.5 { size[j] = p.size[k] } }
+    }
+    let c = mid.scale(1.0 / m.cell)
+    if !(c.length() < 3.0e7) { return false }
+    let at = [(c.x - size[0].to_f32() * 0.5).round().to_i32(), (c.y - size[1].to_f32() * 0.5).round().to_i32(), (c.z - size[2].to_f32() * 0.5).round().to_i32()]
+    let q = Piece { size, at, cells: Vec.filled(p.cells.len(), AIR), hurt: if p.hurt.len() > 0 { Vec.filled(p.cells.len(), 0u8) } else { [] }, count: p.count, kilograms: p.kilograms }
+    for k in 0..p.size[2] { for j in 0..p.size[1] { for i in 0..p.size[0] {
+        let b = p.get(i, j, k)
+        if b == AIR { continue }
+        let own = [i, j, k]
+        let t = [0i32; 3]
+        for n in 0..3u64 {
+            let e = [to[n].x, to[n].y, to[n].z]
+            for s in 0..3u64 { if e[s] > 0.5 { t[s] = own[n] } else if e[s] < -0.5 { t[s] = p.size[n] - 1 - own[n] } }
+        }
+        let r = q.index(t[0], t[1], t[2])
+        q.cells[r] = b
+        if p.hurt.len() > 0 { q.hurt[r] = p.hurt[p.index(i, j, k)] }
+    } } }
+    // Where it lies, or one higher when it sank in a little.
+    for rise in 0..2i32 {
+        let lo = [at[0], at[1] + rise, at[2]]
+        if !m.takes(q, lo) { continue }
+        // A stone more on the ground is no reason to look at what stands there.
+        let (cuts, looks) = (m.cuts.len(), m.looks.len())
+        let _ = m.stamp(q, lo)
+        if q.count < 200 {
+            m.cuts.truncate(cuts)
+            m.looks.truncate(looks)
+        }
+        let hits: Vec<Wound> = []
+        if q.hurt.len() > 0 { for k in 0..size[2] { for j in 0..size[1] { for i in 0..size[0] {
+            let r = q.index(i, j, k)
+            if q.hurt[r] == 0 || q.cells[r] == AIR { continue }
+            let c = [lo[0] + i, lo[1] + j, lo[2] + k]
+            if m.get(c[0], c[1], c[2]) != q.cells[r] { continue }
+            let (chunk, cell) = lodge(c)
+            let harm = std.num.max(q.hurt[r] & 15, 1) * 16
+            hits.push(Wound { chunk, cell, block: q.cells[r], harm, scar: harm, look: q.hurt[r] >> 4 & SOOT, since: m.clock })
+        } } } }
+        m.add_wounds(hits)
+        return true
+    }
+    false
+}
+fn sign(x: f32) -> f32 { if x < 0.0 { -1.0 } else { 1.0 } }
+/// Whether a piece finds room at a place, and something to stand on.
+fn Map.takes(m: Map, p: Piece, lo: [i32; 3]) -> bool {
+    let (inside, held) = (0u64, false)
+    for k in 0..p.size[2] { for j in 0..p.size[1] { for i in 0..p.size[0] {
+        if p.get(i, j, k) == AIR { continue }
+        let c = [lo[0] + i, lo[1] + j, lo[2] + k]
+        if m.get(c[0], c[1], c[2]) == UNKNOWN { return false }
+        if m.firm(c[0], c[1], c[2]) { inside += 1 }
+        if p.get(i, j - 1, k) == AIR && m.firm(c[0], c[1] - 1, c[2]) { held = true }
+    } } }
+    held && inside * 12 <= p.count
+}
