@@ -1,0 +1,341 @@
+namespace letters
+
+// PostScript outlines (CFF 1), after Adobe's technical note 5176: the outlines nobody needs become empty, everything else keeps its bytes.
+// Lists of outlines and of pieces that outlines share grow shorter, so the places of what lies behind them are corrected where they are written.
+
+/// A list of byte strings: how many, how wide its offsets are, where they start, what they count from, and where the list ends.
+@derive(Copy) struct Index { n: u64 = 0, wide: u64 = 1, offs: u64 = 0, base: u64 = 0, end: u64 = 0 }
+fn Index.at(d: [u8], at: u64) -> Option<Index> {
+    if at + 2 > d.len() { return .None }
+    let n = at16(d, at)
+    if n == 0 { return .Some(Index { end: at + 2 }) }
+    let wide = b8(d, at + 2).to_u64()
+    if wide < 1 || wide > 4 { return .None }
+    let x = Index { n, wide, offs: at + 3, base: at + 2 + (n + 1) * wide }
+    if x.base >= d.len() { return .None }
+    x.end = x.base + x.off(d, n)
+    if x.off(d, n) == 0 || x.end > d.len() { .None } else { .Some(x) }
+}
+fn Index.off(x: Index, d: [u8], i: u64) -> u64 {
+    let v = 0u64
+    for k in 0..x.wide { v = v << 8 | b8(d, x.offs + i * x.wide + k).to_u64() }
+    v
+}
+/// Where string `i` lies; `.None` when the font lies.
+fn Index.item(x: Index, d: [u8], i: u64) -> Option<(u64, u64)> {
+    if i >= x.n { return .None }
+    let (a, b) = (x.base + x.off(d, i), x.base + x.off(d, i + 1))
+    if a <= x.base || b < a || b > x.end { .None } else { .Some((a, b)) }
+}
+/// An operator of a dictionary (1200 + n for those of two bytes), the last number before it, where and how long that is written, and the number before.
+@derive(Copy) struct Op { op: u32, v: i64 = 0, at: u64 = 0, size: u64 = 0, first: i64 = 0 }
+fn dict_of(d: [u8], from: u64, to: u64) -> Option<Vec<Op>> {
+    let out: Vec<Op> = []
+    let before = 0i64
+    let i = from
+    let last = (0i64, 0u64, 0u64)
+    while i < to {
+        let b = b8(d, i)
+        if b <= 21 {
+            let op = if b == 12 { 1200 + b8(d, i + 1) } else { b }
+            out.push(Op { op, v: last.0, at: last.1, size: last.2, first: before })
+            i += if b == 12 { 2 } else { 1 }
+        } else {
+            before = last.0
+            i = number_at(d, i, to, mut last)?
+        }
+    }
+    if i == to { .Some(out) } else { .None }
+}
+/// Reads one number of a dictionary into `last`: its value, where it stands, and in how many bytes; gives what follows.
+fn number_at(d: [u8], at: u64, to: u64, mut last: (i64, u64, u64)) -> Option<u64> {
+    let b = b8(d, at)
+    if b == 28 {
+        last = (s16(d, at + 1).to_i64(), at, 3)
+        return .Some(at + 3)
+    }
+    if b == 29 {
+        let v = b32(d, at + 1).to_i64()
+        last = (if v >= 1 << 31 { v - (1 << 32) } else { v }, at, 5)
+        return .Some(at + 5)
+    }
+    if b == 30 {
+        let i = at + 1
+        while i < to && b8(d, i) & 15 != 15 && b8(d, i) >> 4 != 15 { i += 1 }
+        last = (-1, at, 0)
+        return .Some(i + 1)
+    }
+    if b >= 32 && b <= 246 {
+        last = (b.to_i64() - 139, at, 1)
+        return .Some(at + 1)
+    }
+    if b < 247 || b > 254 { return .None }
+    let low = b8(d, at + 1).to_i64()
+    last = (if b < 251 { (b.to_i64() - 247) * 256 + low + 108 } else { -(b.to_i64() - 251) * 256 - low - 108 }, at, 2)
+    .Some(at + 2)
+}
+fn op_of(l: [Op], op: u32) -> Option<Op> {
+    for x in l { if x.op == op { return .Some(x) } }
+    .None
+}
+/// Glyphs that others may be made of: accented letters of old fonts name their parts by Adobe's standard set, the first 149 names.
+fn old_parts(d: [u8], charset: i64, n: u64, mut keep: Vec<bool>) {
+    if charset == 0 {
+        for g in 1..std.num.min(150u64, n) { keep[g] = true }
+        return
+    }
+    if charset < 3 { return }
+    let at = charset.to_u64()
+    let kind = b8(d, at)
+    if kind == 0 { for g in 1..n { if b16(d, at + 1 + (g - 1) * 2) < 150 { keep[g] = true } } }
+    if kind != 1 && kind != 2 { return }
+    let g = 1u64
+    let q = at + 1
+    while g < n && q + 2 < d.len() {
+        let first = b16(d, q)
+        let more = if kind == 1 { b8(d, q + 2) } else { b16(d, q + 2) }
+        for k in 0..=more { if g < n {
+            if first + k < 150 { keep[g] = true }
+            g += 1
+        } }
+        q += if kind == 1 { 3 } else { 4 }
+    }
+}
+/// A list with only the strings of `keep`; the others become the one byte `empty`.
+fn shorter(d: [u8], x: Index, keep: [bool], empty: u8) -> Option<Vec<u8>> {
+    let list: Vec<u8> = []
+    if x.n == 0 { return .Some([0, 0]) }
+    let ends: Vec<u64> = [1]
+    let body: Vec<u8> = []
+    for i in 0..x.n {
+        if keep[i] {
+            let (a, b) = x.item(d, i)?
+            append(mut body, d[a..b])
+        } else { body.push(empty) }
+        ends.push(body.len() + 1)
+    }
+    let most = body.len() + 1
+    let wide: u64 = if most < 256 { 1 } else if most < 65536 { 2 } else if most < 1 << 24 { 3 } else { 4 }
+    out16(mut list, x.n)
+    list.push(wide.to_u8())
+    for e in ends { for k in 0..wide { list.push((e >> ((wide - 1 - k) * 8) & 255).to_u8()) } }
+    append(mut list, body)
+    .Some(list)
+}
+/// A part of the table that is replaced by something no longer.
+struct Swap { from: u64, to: u64, new: Vec<u8> }
+/// A place that is written in the table: itself, counted from `base`.
+@derive(Copy) struct Spot { op: Op, base: u64 = 0 }
+
+/// The table "CFF " with the outlines in `keep`, which may grow by the parts of others. `.None` when it is broken.
+fn cut_cff(d: [u8], mut keep: Vec<bool>) -> Option<Vec<u8>> {
+    if d.len() < 4 || b8(d, 0) != 1 { return .None }
+    let names = Index.at(d, b8(d, 2).to_u64())?
+    let tops = Index.at(d, names.end)?
+    let (a, b) = tops.item(d, 0)?
+    let top = dict_of(d, a, b)?
+    let at = op_of(top, 17)?
+    if at.v <= 0 { return .None }
+    let shapes = Index.at(d, at.v.to_u64())?
+    if shapes.n != keep.len() { return .None }
+    let many = op_of(top, 1230) is .Some
+    if !many { old_parts(d, if op_of(top, 15) is .Some(o) { o.v } else { 0 }, shapes.n, mut keep) }
+    let spots: Vec<Spot> = []
+    for op in [15u32, 16, 17, 18, 1236, 1237] { if op_of(top, op) is .Some(o) { spots.push(Spot { op: o }) } }
+    // The private parts: one, or one for each font inside the font.
+    let own: Vec<Op> = []
+    if many {
+        let o = op_of(top, 1236)?
+        if o.v <= 0 { return .None }
+        let fonts = Index.at(d, o.v.to_u64())?
+        for i in 0..fonts.n {
+            let (x, y) = fonts.item(d, i)?
+            let p = op_of(dict_of(d, x, y)?, 18) ?? Op { op: 18 }
+            if p.size > 0 { spots.push(Spot { op: p }) }
+            own.push(p)
+        }
+    } else { own.push(op_of(top, 18) ?? Op { op: 18 }) }
+    let outlines = Swap { from: at.v.to_u64(), to: shapes.end, new: shorter(d, shapes, keep, 14)? }
+    // Pieces that outlines share. When it is not certain which are used, all stay.
+    if cut_pieces(d, top, own, shapes, keep, outlines, spots) is .Some(t) { return .Some(t) }
+    swapped(d, [outlines], spots)
+}
+/// The table with all swaps made and every place corrected; `.None` when one cannot be.
+fn swapped(d: [u8], swaps: [Swap], spots: [Spot]) -> Option<Vec<u8>> {
+    let end = 0u64
+    for s in swaps {
+        if s.from < end || s.to < s.from || s.to > d.len() || s.new.len() > s.to - s.from { return .None }
+        end = s.to
+    }
+    let new = d.to_vec()
+    for s in spots {
+        if s.op.v < 0 { return .None }
+        let old = s.base + s.op.v.to_u64()
+        let to = moved(swaps, old)? - moved(swaps, s.base)?
+        if to.to_i64() != s.op.v && !write_number(mut new, s.op, to) { return .None }
+    }
+    let out: Vec<u8> = []
+    let at = 0u64
+    for s in swaps {
+        append(mut out, new[at..s.from])
+        append(mut out, s.new)
+        at = s.to
+    }
+    append(mut out, new[at..new.len()])
+    .Some(out)
+}
+fn moved(swaps: [Swap], at: u64) -> Option<u64> {
+    let less = 0u64
+    for s in swaps {
+        if at > s.from && at < s.to { return .None }
+        if at >= s.to { less += s.to - s.from - s.new.len() }
+    }
+    .Some(at - less)
+}
+/// Writes a number in as many bytes as it had; false when it does not fit.
+fn write_number(mut d: Vec<u8>, o: Op, v: u64) -> bool {
+    if o.size == 5 && v < 1 << 31 {
+        for k in 0..4u64 { d[o.at + 1 + k] = (v >> (24 - k * 8) & 255).to_u8() }
+        return true
+    }
+    if o.size == 3 && v < 32768 {
+        d[o.at + 1] = (v >> 8).to_u8()
+        d[o.at + 2] = (v & 255).to_u8()
+        return true
+    }
+    if o.size == 2 && v >= 108 && v < 1132 {
+        d[o.at] = ((v - 108) / 256 + 247).to_u8()
+        d[o.at + 1] = ((v - 108) % 256).to_u8()
+        return true
+    }
+    if o.size == 1 && v < 108 {
+        d[o.at] = (v + 139).to_u8()
+        return true
+    }
+    false
+}
+
+/// Which shared pieces the kept outlines call, found by walking through them without drawing.
+struct Walk {
+    all: Index
+    used: Vec<bool>
+    /// The pieces of the inner font the outline belongs to.
+    own: Index = Index {}
+    own_used: Vec<bool> = []
+    stack: Vec<i64> = []
+    stems: u64 = 0
+    left: i64 = 40000000
+}
+fn cut_pieces(d: [u8], top: [Op], own: [Op], shapes: Index, keep: [bool], outlines: Swap, spots: [Spot]) -> Option<Vec<u8>> {
+    let names = Index.at(d, b8(d, 2).to_u64())?
+    let tops = Index.at(d, names.end)?
+    let texts = Index.at(d, tops.end)?
+    let all = Index.at(d, texts.end)?
+    // Where each inner font keeps its own pieces, 0 for none.
+    let homes: Vec<u64> = []
+    let more = spots.to_vec()
+    for p in own {
+        let home = 0u64
+        if p.size > 0 && p.v > 0 && p.first > 0 {
+            let from = p.v.to_u64()
+            if op_of(dict_of(d, from, from + p.first.to_u64())?, 19) is .Some(o) {
+                if o.v <= 0 { return .None }
+                home = from + o.v.to_u64()
+                more.push(Spot { op: o, base: from })
+            }
+        }
+        homes.push(home)
+    }
+    let w = Walk { all, used: Vec.filled(all.n, false) }
+    let lists: Vec<Index> = []
+    let marks: Vec<Vec<bool>> = []
+    for h in homes {
+        let x = if h == 0 { Index {} } else { Index.at(d, h)? }
+        lists.push(x)
+        marks.push(Vec.filled(x.n, false))
+    }
+    for g in 0..shapes.n {
+        if !keep[g] { continue }
+        let k = if own.len() == 1 { 0 } else { inner_font(d, op_of(top, 1237)?, g, shapes.n)? }
+        if k >= lists.len() { return .None }
+        let (x, y) = shapes.item(d, g)?
+        w.own = lists[k]
+        w.own_used = std.mem.take(mut marks[k])
+        w.stack.clear()
+        w.stems = 0
+        let fine = w.walk(d, x, y, 0) is .Some
+        marks[k] = std.mem.take(mut w.own_used)
+        if !fine { return .None }
+    }
+    let swaps: Vec<Swap> = [Swap { from: texts.end, to: all.end, new: shorter(d, all, w.used, 11)? }, Swap { from: outlines.from, to: outlines.to, new: outlines.new.clone() }]
+    for k in 0..homes.len() {
+        if homes[k] == 0 { continue }
+        // Fonts that share a list need what either needs.
+        let first = true
+        for j in 0..k { first = first && homes[j] != homes[k] }
+        if !first { continue }
+        let need = marks[k].clone()
+        for j in k + 1..homes.len() { if homes[j] == homes[k] { for i in 0..need.len() { need[i] = need[i] || marks[j][i] } } }
+        swaps.push(Swap { from: homes[k], to: lists[k].end, new: shorter(d, lists[k], need, 11)? })
+    }
+    swaps.sort_by({ a, b => a.from.cmp(b.from) })
+    swapped(d, swaps, more)
+}
+/// The inner font of glyph `g`.
+fn inner_font(d: [u8], o: Op, g: u64, n: u64) -> Option<u64> {
+    if o.v <= 0 { return .None }
+    let at = o.v.to_u64()
+    if b8(d, at) == 0 { return .Some(b8(d, at + 1 + g).to_u64()) }
+    if b8(d, at) != 3 { return .None }
+    let (lo, hi) = (0u64, at16(d, at + 1))
+    while lo + 1 < hi {
+        let m = (lo + hi) / 2
+        if at16(d, at + 3 + m * 3) <= g { lo = m } else { hi = m }
+    }
+    if at16(d, at + 3 + lo * 3) > g || g >= n { .None } else { .Some(b8(d, at + 5 + lo * 3).to_u64()) }
+}
+/// Walks through one outline or piece. True when the outline has ended, `.None` when it cannot be followed.
+fn Walk.walk(mut w: Walk, d: [u8], from: u64, to: u64, deep: u32) -> Option<bool> {
+    if deep > 10 { return .None }
+    let i = from
+    while i < to {
+        w.left -= 1
+        if w.left < 0 || w.stack.len() > 512 { return .None }
+        let b = b8(d, i)
+        i += 1
+        if b == 28 {
+            w.stack.push(s16(d, i).to_i64())
+            i += 2
+        } else if b == 255 {
+            // Whole and broken part; nobody calls a piece by a broken number.
+            w.stack.push(s16(d, i).to_i64())
+            i += 4
+        } else if b >= 247 {
+            let low = b8(d, i).to_i64()
+            w.stack.push(if b < 251 { (b.to_i64() - 247) * 256 + low + 108 } else { -(b.to_i64() - 251) * 256 - low - 108 })
+            i += 1
+        } else if b >= 32 { w.stack.push(b.to_i64() - 139) } else if b == 10 || b == 29 {
+            let v = (try w.stack.pop()).ok()?
+            let x = if b == 10 { w.own } else { w.all }
+            let k = v + (if x.n < 1240 { 107 } else if x.n < 33900 { 1131 } else { 32768 })
+            if k < 0 || k.to_u64() >= x.n { return .None }
+            if b == 10 { w.own_used[k.to_u64()] = true } else { w.used[k.to_u64()] = true }
+            let (p, q) = x.item(d, k.to_u64())?
+            if w.walk(d, p, q, deep + 1)? { return .Some(true) }
+        } else if b == 11 { return .Some(false) } else if b == 14 { return .Some(true) } else if b == 1 || b == 3 || b == 18 || b == 23 {
+            w.stems += w.stack.len() / 2
+            w.stack.clear()
+        } else if b == 19 || b == 20 {
+            w.stems += w.stack.len() / 2
+            w.stack.clear()
+            i += (w.stems + 7) / 8
+        } else if b == 12 {
+            // The four kinds of flex. Sums and conditions are not followed.
+            let c = b8(d, i)
+            if c < 34 || c > 37 { return .None }
+            i += 1
+            w.stack.clear()
+        } else if b >= 4 && b <= 8 || b == 21 || b == 22 || b >= 24 && b <= 27 || b == 30 || b == 31 { w.stack.clear() } else { return .None }
+    }
+    if i == to { .Some(false) } else { .None }
+}

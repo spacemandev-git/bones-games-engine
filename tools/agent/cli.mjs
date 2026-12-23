@@ -13,7 +13,9 @@ function parse(name, words) {
     const w = words[i]
     if (w.startsWith('--') && w.length > 2) {
       const [, k, eq] = /^--([^=]+)(?:=([\s\S]*))?$/.exec(w), s = Object.hasOwn(op.args, k) ? op.args[k] : null; if (!s) throw new Refusal(`${name} has no option --${k}`, usage(name, op))
-      if (s.type === 'boolean') { out[k] = eq === undefined || eq === 'true'; continue } const v = eq ?? words[++i]; if (v === undefined) throw new Refusal(`--${k} needs a value`, usage(name, op))
+      if (s.type === 'boolean') { out[k] = eq === undefined || eq === 'true'; continue } let v = eq ?? words[++i]; if (v === undefined) throw new Refusal(`--${k} needs a value`, usage(name, op))
+      // One option, many words: `--text a.json b.json`, also when it is given twice.
+      if (s.many) { while (eq === undefined && i + 1 < words.length && !words[i + 1].startsWith('--')) v += '\n' + words[++i]; out[k] = out[k] === undefined ? v : `${out[k]}\n${v}`; continue }
       if (s.type === 'object') { const m = /^([^=]+)=([\s\S]*)$/.exec(v); if (!m) throw new Refusal(`--${k} needs KEY=VALUE, not "${v}"`); (out[k] ??= {})[m[1]] = m[2] } else out[k] = v
     } else { const [k, s] = pos[Math.min(p, pos.length - 1)] ?? []; if (!k || p >= pos.length && !s.rest) throw new Refusal(`"${w}" is one word too many`, usage(name, op)); out[k] = out[k] === undefined ? w : `${out[k]} ${w}`; p++ }
   }

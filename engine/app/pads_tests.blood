@@ -1,0 +1,148 @@
+namespace app
+
+test "a pad is known by its numbers, else by its name" {
+    assert family_of(0x054c, 0x0ce6, "Wireless Controller", 0) == .PlayStation && family_of(0x057e, 0x2009, "", 0) == .Nintendo
+    assert family_of(0x046d, 0xc21d, "Gamepad F310", 0) == .Xbox && family_of(0x28de, 0x1205, "", 2) == .Deck && family_of(0x0f0d, 1, "", 7) == .Nintendo
+    assert family_of(0, 0, "Xbox Wireless Controller Extended Gamepad", 0) == .Xbox && family_of(0, 0, "DualSense", 0) == .PlayStation && family_of(0x1234, 5, "USB Stick", 0) == .Generic
+}
+test "yes and no sit where the family has them, unless the player chose" {
+    let f = Feel {}
+    assert f.answers(.Xbox) == (0, 1) && f.answers(.PlayStation) == (0, 1) && f.answers(.Nintendo) == (1, 0)
+    f.yes = 1
+    assert f.answers(.Nintendo) == (0, 1)
+    f.yes = 2
+    assert f.answers(.Xbox) == (1, 0)
+    // Whoever wants other signs gets the buttons that go with them.
+    let g = Feel { signs: 4 }
+    assert g.worn(.Xbox) == .Nintendo && g.answers(.Xbox) == (1, 0) && f.worn(.Deck) == .Deck
+}
+test "a dead zone is round, and starts and ends softly" {
+    let f = Feel { inner: 0.2, outer: 0.1 }
+    let (a, b) = (f.stick(0.14, 0.14), f.stick(0.15, 0.15))
+    assert a.0 == 0.0 && a.1 == 0.0 && b.0 > 0.0 && b.0 < 0.03 && b.0 == b.1
+    let (full, over) = (f.stick(0.0, -0.9), f.stick(-1.0, 1.0))
+    assert (full.1 + 1.0).abs() < 0.001 && (std.f32.hypot(over.0, over.1) - 1.0).abs() < 0.001
+    let raw = Feel.raw().stick(0.03, -0.5)
+    assert (raw.0 - 0.03).abs() < 0.0001 && (raw.1 + 0.5).abs() < 0.0001
+}
+test "a trigger lets go well below where it was pressed" {
+    let f = Feel {}
+    assert !f.pulled(0.49, false) && f.pulled(0.5, false) && f.pulled(0.35, true) && !f.pulled(0.29, true)
+}
+test "a feel comes back from its line, and nonsense is put right" {
+    let f = Feel { inner: 0.25, curve: 1.5, swap: true, gyro: 2, signs: 3, map: Learn.new().map }
+    let g = Feel.parse(f.text().split(" "))
+    assert g.inner == 0.25 && g.curve == 1.5 && g.swap && !g.invert_x && g.gyro == 2 && g.signs == 3 && g.map.len() == 63 && g.map[0] == -1.0
+    let h = Feel.parse("inner nan outer 9 curve -4 gyro 1e30 speed x map 1 2 3".split(" "))
+    assert h.inner == 0.15 || h.inner == 0.0
+    assert h.outer == 0.3 && h.curve == 1.0 && h.gyro == 2 && h.speed == 0.25 && h.map.is_empty()
+}
+test "the camera turns gently first, and faster while the stick is held out" {
+    let f = Feel {}
+    let (l, half) = (Look {}, Look {})
+    let first = l.step(1.0, 0.0, f, 1.0 / 60.0).0
+    let small = half.step(0.5, 0.0, f, 1.0 / 60.0).0
+    assert (small - first * 0.25).abs() < 0.0001 && (first - 2.8 / 60.0).abs() < 0.0001
+    let last: f32 = 0.0
+    for _ in 0..60 { last = l.step(1.0, 0.0, f, 1.0 / 60.0).0 }
+    assert last > first * 1.7 && last < first * 1.9
+    let _ = l.step(0.0, 0.0, f, 1.0 / 60.0)
+    assert (l.step(1.0, 0.0, f, 1.0 / 60.0).0 - first).abs() < 0.0001
+    let other = Look {}
+    assert other.step(1.0, 1.0, Feel { invert_x: true, speed: 2.0 }, 0.01).0 < 0.0
+}
+test "shakes have names, end by themselves or go on, and all are as strong as the player wants" {
+    let s = Shaker.new()
+    assert s.play("hit", 0, 1.0) && s.play("engine", 1, 0.5) && !s.play("wobble", 0, 1.0) && !s.play("hit", 8, 1.0)
+    assert s.now(0)[0] == 1.0 && s.now(1)[0] > 0.05 && s.now(2)[0] == 0.0
+    s.strength = 0.25
+    assert s.now(0)[0] == 0.25
+    for name in SHAKES { assert s.play(name, 3, 9.0) }
+    for v in s.now(3) { assert v >= 0.0 && v <= 0.25 }
+    s.stop("engine", 1)
+    assert s.now(1)[0] == 0.0
+    assert shake_at(1, 0.3).is_none() && shake_at(6, 900.0).is_some()
+}
+test "turning a pad about what is up looks to the side, and a sensor that is off is measured while it lies still" {
+    let g = Gyro.new()
+    // Off by 0.05 radians a second, and trembling.
+    let far: f32 = 0.0
+    for k in 0..120u32 { far += g.turn([0.05, 0.05 + (if k % 2 == 0 { 0.004 } else { -0.004 }), 0.0], [0.0, 9.8, 0.0], 1.0 / 60.0).0 }
+    assert g.calm
+    let rest = g.turn([0.05, 0.05, 0.0], [0.0, 9.8, 0.0], 1.0 / 60.0)
+    assert rest.0.abs() < 0.00005 && rest.1.abs() < 0.00005
+    // A quarter turn to the left in half a second.
+    let (x, y) = (0.0f32, 0.0f32)
+    for _ in 0..30 {
+        let t = g.turn([0.05, 0.05 + std.f32.PI, 0.0], [0.0, 9.8, 0.0], 1.0 / 60.0)
+        x += t.0
+        y += t.1
+    }
+    assert (x + std.f32.HALF_PI).abs() < 0.01 && y.abs() < 0.01
+    // Held upright like a picture, up lies along another axis of the pad.
+    let h = Gyro.new()
+    for _ in 0..200 { let _ = h.turn([1.0, 0.0, 0.0], [0.0, 0.0, 9.8], 1.0 / 60.0) }
+    let t = h.turn([0.0, 0.0, -1.0], [0.0, 0.0, 9.8], 0.1)
+    assert (t.0 - 0.1).abs() < 0.002
+}
+
+fn held(rest: [f32], k: u64, v: f32) -> Vec<f32> {
+    let o = [x for x in rest]
+    o[k] = v
+    o
+}
+/// Shows `Learn` a value for a while, then rest again.
+fn show(mut l: Learn, rest: [f32], k: u64, v: f32) {
+    for _ in 0..6 { let _ = l.feed(held(rest, k, v), 0.05) }
+    for _ in 0..12 { let _ = l.feed(rest, 0.05) }
+}
+test "a wheel with pedals and a hat learns its places" {
+    // Wheel, two pedals that rest at 1, a hat on one axis, then ten buttons.
+    let rest: Vec<f32> = [0.02, 1.0, 1.0, 1.2857, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let l = Learn.new()
+    for _ in 0..8 { assert !l.feed(rest, 0.05) }
+    for b in 0..6u64 { show(mut l, rest, 4 + b, 1.0) }
+    assert l.step == 6 && l.wants() == 4
+    show(mut l, rest, 2, -1.0)
+    // The same pedal again is not an answer; the other one is.
+    show(mut l, rest, 2, -1.0)
+    assert l.step == 7
+    show(mut l, rest, 1, -1.0)
+    for b in 6..8u64 { show(mut l, rest, 4 + b, 1.0) }
+    // It has no sticks to press: they are passed over after a while.
+    for _ in 0..260 { let _ = l.feed(rest, 0.05) }
+    assert l.wants() == 17
+    for h in [-1.0f32, 0.1428, 0.7142, -0.4286] { show(mut l, rest, 3, h) }
+    show(mut l, rest, 0, 1.0)
+    assert l.step == 17
+    l.back()
+    assert l.wants() == 0 && l.map[0] == -1.0
+    show(mut l, rest, 0, 0.9)
+    while !l.done() { l.skip() }
+    let m = l.map
+    assert m[6 * 3] == 4.0 && m[4 * 3] == 2.0 && m[4 * 3 + 1] == 1.0 && m[4 * 3 + 2] < -0.9 && m[17 * 3] == 1003.0 && m[20 * 3 + 2] == -0.4286 && m[0] == 0.0 && m[2] > 0.8 && m[13 * 3] == -1.0
+}
+test "a pedal that says 0 until it is touched finds its rest" {
+    let rest: Vec<f32> = [0.0, 0.0]
+    let l = Learn.new()
+    for _ in 0..8 { let _ = l.feed(rest, 0.05) }
+    for _ in 0..6 { l.skip() }
+    for _ in 0..4 { let _ = l.feed([0.0, 1.0], 0.05) }
+    for _ in 0..12 { let _ = l.feed([0.0, -1.0], 0.05) }
+    assert l.step == 7 && l.map[4 * 3] == 1.0 && l.map[4 * 3 + 1] == -1.0
+}
+test "a device that says nothing, or something else every time, does no harm" {
+    let l = Learn.new()
+    assert !l.feed([], 0.1)
+    for k in 0..400u64 {
+        let v: Vec<f32> = Vec.filled(k % 7, (k % 5).to_f32() - 2.0)
+        let _ = l.feed(v, 0.05)
+    }
+    let p = Pads.new()
+    assert p.list.len() == PADS && !p.list[p.lead].on
+}
+test "a device is called by its name alone" {
+    assert plain_name("DualSense (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)") == "DualSense"
+    assert plain_name("057e-2009-Pro Controller") == "Pro Controller" && plain_name("My-own-Stick") == "My-own-Stick"
+    assert plain_name("") == "" && plain_name(" (x)") == "(x)" && plain_name("045e-028e-") == "045e-028e-" && plain_name("éé-éé-ü") == "ü"
+}

@@ -26,6 +26,18 @@ pub struct Fonts {
     full: bool = false
     /// Code points no font has, each once. Add a font for them with `Fonts.add`.
     pub missing: Vec<u32> = []
+    /// The interface runs from right to left; `Ui` sets it.
+    pub rtl: bool = false
+    /// The language of the texts, such as "ja" or "zh-TW": Chinese signs look different in Japanese. `Ui` sets it from its strings.
+    pub lang: str = ""
+    /// Which faces came from the chain of `Canvas.speak`. Plain text never uses them.
+    lent: Vec<bool> = []
+    /// Set while sizes are only guessed: every face counts then, and nothing is noted as missing.
+    guess: bool = false
+    /// Set by `find` when a letter was found nowhere.
+    missed: bool = false
+    uni: Option<lines.Tables> = Option.None
+    chain: Chain = Chain {}
 }
 pub fn Fonts.new() -> Fonts {
     let f = Fonts { pixels: Vec.filled((ATLAS * ATLAS).to_u64(), 0u8), slots: [Slot {}, Slot {}] }
@@ -36,13 +48,14 @@ pub fn Fonts.new() -> Fonts {
     f
 }
 /// Adds a .ttf or .otf to the end of the fallback chain and returns its number, for `TextStyle.font`.
-/// This is how other scripts come in. Scripts that need shaping (Arabic, Devanagari) must be shaped by the caller
-/// and drawn with `Canvas.glyph_run`.
-pub fn Fonts.add(mut f: Fonts, name: str, move data: Vec<u8>) -> Result<u32, str> {
+/// Fonts for other scripts come by themselves when the game calls `Canvas.speak`; a font added here goes before them.
+pub fn Fonts.add(mut f: Fonts, name: str, move data: Vec<u8>) -> Result<u32, str> { f.add_face(name, move data, false) }
+fn Fonts.add_face(mut f: Fonts, name: str, move data: Vec<u8>, lent: bool) -> Result<u32, str> {
     match Font.parse(name, move data) {
         .Ok(x) => {
-            for _ in 0..3u32 { f.table.push(Vec.filled(x.glyphs.to_u64() + 1, 0u32)) }
+            for _ in 0..3u32 { f.table.push(Vec.filled(x.glyphs.to_u64() + 52, 0u32)) }
             f.faces.push(x)
+            f.lent.push(lent)
             .Ok((f.faces.len() - 1).to_u32())
         }
         .Err(e) => .Err(e)
@@ -55,10 +68,15 @@ pub fn Fonts.find(mut f: Fonts, face: u32, cp: u32) -> (u32, u32) {
     let g = f.faces[first.to_u64()].glyph(cp)
     if g != 0 { return (first, g) }
     for i in 0..n {
+        if f.lent[i.to_u64()] && !f.guess { continue }
         let k = f.faces[i.to_u64()].glyph(cp)
-        if k != 0 { return (i, k) }
+        if k != 0 {
+            if f.lent[i.to_u64()] { f.missed = true }
+            return (i, k)
+        }
     }
-    if cp > 32 && !f.missing.contains(cp) { f.missing.push(cp) }
+    f.missed = true
+    if cp > 32 && !f.guess && f.missing.len() < 1000 && !f.missing.contains(cp) { f.missing.push(cp) }
     (first, 0)
 }
 /// Atlas slot for a glyph shown at `px` pixels per em. Three sizes are kept so small text stays light and large text sharp.
@@ -68,6 +86,8 @@ fn Fonts.slot(mut f: Fonts, face: u32, g: u32, px: f32) -> u32 {
     if g.to_u64() >= f.table[row].len() { return 1 }
     let known = f.table[row][g.to_u64()]
     if known != 0 { return known }
+    // The next frame starts with an empty atlas; until then no more shapes are drawn for nothing.
+    if f.full { return 1 }
     let em: f32 = if level == 0 { 36.0 } else if level == 1 { 84.0 } else { 200.0 }
     let spread: f32 = if level == 0 { 6.0 } else if level == 1 { 9.0 } else { 16.0 }
     let o = f.faces[face.to_u64()].outline(g)
@@ -86,6 +106,15 @@ fn Fonts.slot(mut f: Fonts, face: u32, g: u32, px: f32) -> u32 {
     let top = (-y1 * em).floor() - spread
     let w = ((x1 * em).ceil() + spread - left).clamp(1.0, 600.0).to_u32()
     let h = ((-y0 * em).ceil() + spread - top).clamp(1.0, 600.0).to_u32()
+    let bits = distance_field(o, em, left, top, w.to_u64(), h.to_u64(), spread)
+    let .Some((u, v)) = f.store(bits, w, h) else { return 1 }
+    f.slots.push(Slot { u: u.to_f32(), v: v.to_f32(), w: w.to_f32(), h: h.to_f32(), x: left / em, y: top / em, em, spread })
+    let s = (f.slots.len() - 1).to_u32()
+    f.table[row][g.to_u64()] = s
+    s
+}
+/// Puts a picture of `w` by `h` into the atlas and says where; `None` when it is full, which `recycle` mends.
+fn Fonts.store(mut f: Fonts, bits: [u8], w: u32, h: u32) -> Option<(u32, u32)> {
     if f.shelf_x + w + 1 > ATLAS {
         f.shelf_x = 1
         f.shelf_y += f.shelf_h + 1
@@ -93,22 +122,18 @@ fn Fonts.slot(mut f: Fonts, face: u32, g: u32, px: f32) -> u32 {
     }
     if f.shelf_y + h + 1 > ATLAS {
         f.full = true
-        return 1
+        return .None
     }
     let (u, v) = (f.shelf_x, f.shelf_y)
     f.shelf_x += w + 1
     f.shelf_h = std.num.max(f.shelf_h, h)
-    let bits = distance_field(o, em, left, top, w.to_u64(), h.to_u64(), spread)
     for y in 0..h.to_u64() {
         let line = (v.to_u64() + y) * ATLAS.to_u64() + u.to_u64()
         for x in 0..w.to_u64() { f.pixels[line + x] = bits[y * w.to_u64() + x] }
     }
     f.dirty0 = if f.dirty1 == 0 { v } else { std.num.min(f.dirty0, v) }
     f.dirty1 = std.num.max(f.dirty1, v + h)
-    f.slots.push(Slot { u: u.to_f32(), v: v.to_f32(), w: w.to_f32(), h: h.to_f32(), x: left / em, y: top / em, em, spread })
-    let s = (f.slots.len() - 1).to_u32()
-    f.table[row][g.to_u64()] = s
-    s
+    .Some((u, v))
 }
 /// Empties the atlas when it has filled up, so the next frame starts afresh.
 fn Fonts.recycle(mut f: Fonts) {
@@ -122,6 +147,11 @@ fn Fonts.recycle(mut f: Fonts) {
     for p in mut f.pixels { p = 0 }
     f.dirty0 = 0
     f.dirty1 = ATLAS
+    for i in mut f.chain.inks {
+        if i.state != 1 || i.image.is_some() { continue }
+        i.state = 0
+        f.chain.busy = true
+    }
 }
 
 /// Signed distance to the outline, 128 on the edge and more inside, `spread` texels to either end of the range.

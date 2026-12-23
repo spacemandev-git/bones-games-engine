@@ -8,7 +8,7 @@ const GROUPS = {
   'Land, sky and weather': ['mountains', 'forest', 'village', 'daynight', 'rain'],
   'Moving about': ['hills', 'jump', 'camera', 'car', 'boat'],
   'Others': ['guard', 'chase', 'talk', 'net', 'realm', 'fbx_figure'],
-  'Screen, sound and story': ['pixels', 'figure', 'health', 'pause', 'save', 'music', 'footsteps', 'cutscene', 'caret', 'ownart'],
+  'Screen, sound and story': ['pixels', 'figure', 'health', 'pause', 'save', 'music', 'footsteps', 'cutscene', 'caret', 'tongues', 'ownart'],
 }
 const read = name => {
   const [, title, code, change] = readFileSync(join(root, `games/recipes/${name}.blood`), 'utf8').match(/^\/\/\/ (.+)\nnamespace recipes\n\n([^]+?)\n\/\/ (Change .+)\n$/) ?? (() => { throw new Error(`games/recipes/${name}.blood does not have the form of a recipe`) })()

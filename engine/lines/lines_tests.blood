@@ -1,0 +1,185 @@
+namespace lines
+
+fn hex(t: str) -> u32 {
+    let v: u32 = 0
+    for i in 0..t.len() {
+        let b = t.byte(i).to_u32()
+        v = v * 16 + if b >= 97 { b - 87 } else if b >= 65 { b - 55 } else { b - 48 }
+    }
+    v
+}
+fn class_named(t: str) -> u8 {
+    let names = "L R AL EN ES ET AN CS NSM BN B S WS ON LRE LRO RLE RLO PDF LRI RLI FSI PDI".split(" ")
+    for k in 0..names.len() { if names[k] == t { return k.to_u8() } }
+    255
+}
+fn file(name: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let dir: str = std.sys.Env.var("BONES_UCD") ?? ""
+    if dir.is_empty() { return "" }
+    try { std.sys.Fs.read_text("${dir}/${name}")? } catch { _ => "" }
+}
+/// The order of the code points of a line from left to right, without those that rule X9 takes out.
+fn order(l: Levels, n: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for p in l.pieces(0, n) {
+        for k in 0..p.to - p.from {
+            let i = if p.level % 2 == 1 { p.to - 1 - k } else { p.from + k }
+            if !removed(l.class[i]) { out.push(i) }
+        }
+    }
+    out
+}
+fn shown(l: Levels, n: u64) -> str {
+    let v = l.of_line(0, n)
+    std.text.join([if removed(l.class[i]) { "x" } else { "${v[i]}" } for i in 0..n], " ")
+}
+/// "÷ 0061 × 0308 ÷" as code points and whether each has a break before it.
+fn cut_line(l: str) -> (Vec<u32>, Vec<bool>) {
+    let cps: Vec<u32> = []
+    let cut: Vec<bool> = []
+    let may = false
+    for w in l.split("#")[0].trim().split(" ") {
+        if w == "÷" { may = true } else if w == "×" { may = false } else if !w.trim().is_empty() {
+            cps.push(hex(w.trim()))
+            cut.push(may)
+        }
+    }
+    (cps, cut)
+}
+// Unicode's own files are 18 MB and stay outside: BONES_UCD=FOLDER names where they lie. Without it these four pass at once.
+test "BidiTest.txt" {
+    provide { std.sys.Host } {
+        let (levels_, order_) = ("", "")
+        let (n, bad) = (0u64, 0u64)
+        for l in file("BidiTest.txt").lines() {
+            if l.starts_with("@Levels:") { levels_ = l[8..l.len()].trim() } else if l.starts_with("@Reorder:") { order_ = l[9..l.len()].trim() } else if !l.starts_with("#") && !l.trim().is_empty() {
+                let f = l.split(";")
+                let class = [class_named(w) for w in f[0].trim().split(" ")]
+                let ways = std.num.parse_u64(f[1].trim()) ?? 0
+                let none: Vec<(u32, u8)> = Vec.filled(class.len(), (0u32, 0u8))
+                for w in 0..3u64 {
+                    if ways >> w & 1 == 0 { continue }
+                    let r = resolve(class.clone(), none, if w == 0 { Dir.Auto } else if w == 1 { Dir.Ltr } else { Dir.Rtl })
+                    n += 1
+                    if shown(r, class.len()) != levels_ || std.text.join(["${i}" for i in order(r, class.len())], " ") != order_ {
+                        bad += 1
+                        if bad < 6 { std.sys.Stdio.eprintln("${l} way ${w}: ${shown(r, class.len())} not $levels_") }
+                    }
+                }
+            }
+        }
+        std.sys.Stdio.eprintln("BidiTest.txt: ${n} cases, ${bad} wrong")
+        assert bad == 0
+    }
+}
+test "BidiCharacterTest.txt" {
+    provide { std.sys.Host } {
+        let t = Tables.new()
+        let (n, bad) = (0u64, 0u64)
+        for l in file("BidiCharacterTest.txt").lines() {
+            if l.starts_with("#") || l.trim().is_empty() { continue }
+            let f = l.split(";")
+            let cps = [hex(w) for w in f[0].trim().split(" ")]
+            let r = levels(t, cps, if f[1] == "0" { Dir.Ltr } else if f[1] == "1" { Dir.Rtl } else { Dir.Auto })
+            n += 1
+            if "${r.base}" != f[2] || shown(r, cps.len()) != f[3].trim() || std.text.join(["${i}" for i in order(r, cps.len())], " ") != f[4].trim() { bad += 1 }
+        }
+        std.sys.Stdio.eprintln("BidiCharacterTest.txt: ${n} cases, ${bad} wrong")
+        assert bad == 0
+    }
+}
+test "GraphemeBreakTest.txt" {
+    provide { std.sys.Host } {
+        let t = Tables.new()
+        let (n, bad) = (0u64, 0u64)
+        for l in file("GraphemeBreakTest.txt").lines() {
+            if l.starts_with("#") || l.trim().is_empty() { continue }
+            let (cps, cut) = cut_line(l)
+            n += 1
+            if clusters(t, cps) != cut { bad += 1 }
+        }
+        std.sys.Stdio.eprintln("GraphemeBreakTest.txt: ${n} cases, ${bad} wrong")
+        assert bad == 0
+    }
+}
+test "LineBreakTest.txt" {
+    provide { std.sys.Host } {
+        let t = Tables.new()
+        let (n, bad) = (0u64, 0u64)
+        for l in file("LineBreakTest.txt").lines() {
+            if l.starts_with("#") || l.trim().is_empty() { continue }
+            let (cps, cut) = cut_line(l)
+            let b = uax14(t, cps, false)
+            n += 1
+            let same = true
+            for i in 1..cps.len() { if (b[i] != .No) != cut[i] { same = false } }
+            if !same {
+                bad += 1
+                if bad < 12 { std.sys.Stdio.eprintln("${l} got ${std.text.join([if x == .No { "x" } else { "/" } for x in b], " ")}") }
+            }
+        }
+        std.sys.Stdio.eprintln("LineBreakTest.txt: ${n} cases, ${bad} wrong")
+        assert bad == 0
+    }
+}
+/// `t` with a bar where a line may end.
+fn cut_up(t: str) -> str {
+    let tables = Tables.new()
+    let x = Text.of(t)
+    let b = breaks(tables, x.cps, true)
+    let out: str = ""
+    for i in 0..x.cps.len() {
+        if b[i] != .No { out.push("|") }
+        out.push(t[x.at[i]..x.at[i + 1]])
+    }
+    out
+}
+test "Thai, Lao, Khmer and Burmese break between words or syllables" {
+    assert cut_up("สวัสดีตอนเย็น ยินดีต้อนรับ") == "สวัสดี|ตอน|เย็น |ยินดี|ต้อนรับ"
+    assert cut_up("ສະບາຍດີ") == "ສະ|ບາຍດີ"
+    assert cut_up("မြန်မာ") == "မြန်|မာ"
+}
+test "the signs of a controller's buttons go with the text around them" {
+    assert plain_text("Press \u{10f000} to jump")
+    assert cut_up("Press \u{10f000} to") == "Press |\u{10f000} |to" && cut_up("押す\u{10f000}を") == "押|す\u{10f000}を"
+    let t = Tables.new()
+    let x = Text.of("اضغط \u{10f000} للقفز")
+    assert direction(t, x.cps) == .Rtl && levels(t, x.cps, .Auto).level[5] == 1 && scripts(t, x.cps).len() == 1
+}
+test "a slash that begins a word stays with it" {
+    assert cut_up("type /help or and/or -5") == "type |/help |or |and/|or |-5"
+    assert cut_up("/unmute") == "/unmute"
+}
+test "Chinese and Japanese lines do not start with a closing sign" {
+    assert cut_up("「はい」。") == "「は|い」。"
+}
+/// Reads BONES_THAI, a file with Thai lines, and that name with `.at` behind it, where a line holds the word starts another program found.
+test "Thai words agree with another program's" {
+    provide { std.sys.Host } {
+        let name = std.os.env("BONES_THAI") ?? ""
+        if name.is_empty() { return }
+        let text = try { std.sys.Fs.read_text(name)? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
+        let known = try { std.sys.Fs.read_text("${name}.at")? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
+        let tables = Tables.new()
+        let (right, mine, theirs) = (0u64, 0u64, 0u64)
+        let k: u64 = 0
+        let want = known.lines()
+        for l in text.lines() {
+            let x = Text.of(l)
+            let b = breaks(tables, x.cps, true)
+            let at: Vec<u64> = [std.num.parse_u64(w) ?? 0 for w in want[k].split(" ") if !w.is_empty()]
+            k += 1
+            for i in 1..x.cps.len() {
+                let inside = x.cps[i] >= 0xe00 && x.cps[i] < 0xe80 && x.cps[i - 1] >= 0xe00 && x.cps[i - 1] < 0xe80
+                if !inside { continue }
+                if b[i] != .No { mine += 1 }
+                if at.contains(i) { theirs += 1 }
+                if b[i] != .No && at.contains(i) { right += 1 }
+            }
+        }
+        std.sys.Stdio.eprintln("Thai: ${mine} breaks here, ${theirs} there, ${right} the same")
+        // Most of the rest are finer cuts, inside words made of words, where a line may end too.
+        assert right * 100 > mine * 65
+        assert right * 100 > theirs * 85
+    }
+}
