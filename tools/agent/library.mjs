@@ -104,7 +104,7 @@ export const LIBRARY = {
     args: {
       do: { type: 'string', pos: 0, required: true, choices: ['search', 'show', 'use', 'sheet', 'index', 'check', 'info', 'convert', 'texture', 'pack'], about: 'what to do' },
       what: { type: 'string', pos: 1, rest: true, about: 'search: words such as "something to sit on" or "rain sound"; show: a name; use: a name and a game; sheet and index: models, materials, decals, effects or sounds; check, info, convert: a model file (.glb, .gltf, .obj, .stl, .ply); pack: a folder; texture: a model or picture, then bc (desktops), astc (phones, Apple) or etc2 (older phones), and for a picture that is no colour its kind: normal, data or mask' },
-      say: { type: 'string', about: 'for search: the words, instead of what' }, save: { type: 'string', about: 'for convert (.glb .obj .stl .ply), texture (.ktx2 for a picture, .glb for a model) and pack (.pack): the file to write, under games/NAME/assets/, library/ or build/' }, out: { type: 'string', about: 'PNG file under build/ for the picture of search' }
+      say: { type: 'string', about: 'for search: the words, instead of what' }, save: { type: 'string', about: 'for convert (.glb .fbx .obj .stl .ply), texture (.ktx2 for a picture, .glb for a model) and pack (.pack): the file to write, under games/NAME/assets/, library/ or build/' }, out: { type: 'string', about: 'PNG file under build/ for the picture of search' }
     },
     run: async (ctx, a) => {
       const w = (a.what ?? (a.do === 'search' ? a.say : undefined) ?? '').trim(), must = about => { if (!w) throw new Refusal(`"${a.do}" needs what: ${about}`) }
@@ -125,7 +125,7 @@ export const LIBRARY = {
         case 'index': { const k = w ? kindOf(w.toLowerCase()) : undefined; if (w && !k) throw new Refusal(`"${w}" is not a kind`, `pick one of: ${Object.keys(KINDS).join(', ')}, or none for all`); return reindex(ctx, k) }
         case 'check': must('model files'); return shelf(ctx, ['check', ...w.split(/\s+/).map(f => there(f, 'file'))])
         case 'info': must('a model file'); return shelf(ctx, ['info', there(w, 'file')])
-        case 'convert': { must('a model file'); if (!a.save) throw new Refusal('"convert" needs save: the file to write'); const f = there(w, 'file'), to = saving(a.save, '.glb', '.obj', '.stl', '.ply'); return shelf(ctx, ['convert', f, to], to) }
+        case 'convert': { must('a model file'); if (!a.save) throw new Refusal('"convert" needs save: the file to write'); const f = there(w, 'file'), to = saving(a.save, '.glb', '.fbx', '.obj', '.stl', '.ply'); return shelf(ctx, ['convert', f, to], to) }
         case 'texture': { must('a model or picture and a family, such as "rock.glb bc"'); if (!a.save) throw new Refusal('"texture" needs save: the file to write'); const l = w.split(/\s+/), f = there(l[0], 'file'), to = saving(a.save, '.ktx2', '.glb'); return shelf(ctx, ['texture', f, to, l[1] ?? 'bc', ...l.slice(2, 3)], to) }
         case 'pack': { must('a folder'); if (!a.save) throw new Refusal('"pack" needs save: the .pack file to write'); const f = there(w, 'folder'), to = saving(a.save, '.pack'); return shelf(ctx, ['pack', f, to], to) }
       }
