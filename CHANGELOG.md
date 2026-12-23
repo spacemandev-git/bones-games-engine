@@ -234,6 +234,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Windmill Village: the child you play is low-poly, `rambler` of `cast`: a face you can read from afar, and a scarf that flies.
 
 ### Fixed
+- `cast`: `hair rough=` above 1 no longer throws ropes, `sleeves long=0` makes no broken corners, `headwear` and `tool` have colours of their own without `color=`. The lowest `ease` of belt and strap is 0, the lowest `size` of ears and horns 0.5 and of pauldrons 0.6: below that nothing was to be seen.
 - `cast`: clothes can be mixed freely: what lies fully under a closed garment or a breastplate is not built, in every look, so no shirt shows through a hoodie and no fur, belt or strap through steel. A longer shirt begins its folds at the hem of the jumper over it.
 - `anim`, `cast`: a frame of no length, of a negative or unknown one, or of many seconds no longer breaks a figure: walkers, springs, cloaks, crowds and creatures stay as they were or go on calmly. The tails of `thornback` and `gustling` no longer flip about at 30 ticks a second.
 - `cast`: no level line from cheek to cheek under the eyes in a low sun: cheekbones climb towards the ears, and the blood in the cheeks goes with them.
