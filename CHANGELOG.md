@@ -16,7 +16,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `kit.Country.grades`: what land, trees, grass and sea do on each tier, with shadows or without; its `view`, `forest` and `grass` are open.
 - `Post.scale` goes down to 0.15, and `sharpen` 0 is a plain stretch that costs next to nothing.
 - `rhi.Plat.canvas(lines)`: the page's canvas keeps to so many lines and the browser enlarges it.
-- `Post.quick` enlarges a smaller `scale` in 0.03 ms instead of 0.8. Low and Medium have it.
+- `Post.quick` enlarges a smaller `scale` in 0.03 ms instead of 0.8. All tiers but Ultra have it.
 - 2D: `sprite.Camera.share` takes `quality.scale`: gliding pixel art is then drawn with fewer pixels and stays as sharp. `Quality.flat()` sets a 2D game's quality up.
 - `Quality.fix(tier)` for films, bots and tests: nothing changes the tier afterwards, except `BONES_QUALITY`.
 - `BONES_QUALITY=0` to `3` holds a tier in every game, `auto` finds one also without a window.
