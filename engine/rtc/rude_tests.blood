@@ -1,0 +1,69 @@
+namespace rtc
+
+/// Changes a few bytes, cuts something off, or repeats a stretch.
+fn worse(mut d: Dice, p: [u8]) -> Vec<u8> {
+    let q = p.to_vec()
+    for _ in 0..1 + d.below(4) { if !q.is_empty() {
+        let at = d.below(q.len())
+        q[at] = if d.below(2) == 0 { q[at] ^ (1u64 << d.below(8)).to_u8() } else { [0u8, 1, 0x7f, 0x80, 0xff, '\n', ' ', ':'][d.below(8)] }
+    } }
+    if d.below(4) == 0 { q.truncate(d.below(q.len() + 1)) }
+    if d.below(8) == 0 { q.push_bytes(p) }
+    q
+}
+test "a broken card is refused with a sentence, or read" (seed: u64) {
+    let d = Dice { s: seed }
+    let c = Card { ufrag: "aB3+", pwd: "0123456789abcdefghijkl", print: [0xa5u8; 32], places: [Place { kind: .Own, ip: 0xc0a80005, port: 4000 }, Place { kind: .Seen, ip: 0x08080404, port: 65535 }] }
+    for _ in 0..500u32 {
+        let t = worse(mut d, c.pack())
+        let e = try { Card.read(t)? } catch { BadCard { why } => {
+            assert why.len() >= 20
+            continue
+        } }
+        assert e.places.len() <= MAX_PLACES && Card.read(e.pack())? == e
+    }
+}
+test "broken packets in the middle of a handshake break nothing, and nobody gets in by them" (seed: u64) {
+    let d = Dice { s: seed }
+    for k in 0..12u8 {
+        let (a, b) = pair(k * 2, [0u8; 32])
+        let up: Vec<Vec<u8>> = []
+        for t in 1..200u64 {
+            a.tick(t * 10)
+            b.tick(t * 10)
+            for p in std.mem.take(mut a.out) { b.take(t * 10, if d.below(3) == 0 { worse(mut d, p) } else { p.clone() }, mut up) }
+            for p in std.mem.take(mut b.out) { a.take(t * 10, if d.below(3) == 0 { worse(mut d, p) } else { p.clone() }, mut up) }
+            for e in [a.hand.view_of(), b.hand.view_of()] { for h in e {
+                let pile: u64 = 0
+                for q in h.parts { pile += q.data.len() }
+                assert pile <= PILE && h.parts.len() <= AHEAD
+            } }
+        }
+        // Both have the same keys, or no connection at all.
+        if a.open && b.open {
+            up.clear()
+            b.take(3000, a.seal(DATA, b"x"), mut up)
+            assert up.len() == 1
+        }
+        assert a.open || !a.over.is_empty() || !a.hand.is_empty()
+    }
+}
+test "a peer hears nonsense from everybody and keeps its connection" (seed: u64) {
+    let w = World.new(.Bare, .Bare, seed)
+    let _ = w.join()
+    let d = Dice { s: seed + 1 }
+    let seen: Vec<Vec<u8>> = []
+    for i in 0..300u64 {
+        assert w.all[0].send(letters(d.below(3000), i))
+        for f in w.flights { if seen.len() < 200 { seen.push(f.data.clone()) } }
+        for _ in 0..5u32 { if !seen.is_empty() {
+            let p = worse(mut d, seen[d.below(seen.len())])
+            let m = d.below(2)
+            // From the other end's own address, and from another.
+            let _ = w.all[m].receive(w.now, if d.below(2) == 0 { 0x0a000002 - m.to_u32() } else { 0x07070707 }, 5000, p)
+        } }
+        w.step(10)
+    }
+    assert w.open(0) && w.open(1) && w.all[1].mail.len() > 250
+    for m in w.all[1].mail { assert m.data == letters(m.data.len(), if m.data.is_empty() { 0 } else { m.data[0].to_u64() * 197 % 256 }) }
+}

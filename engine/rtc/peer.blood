@@ -1,0 +1,248 @@
+/// The other end of a data channel of WebRTC, be it a browser or another native game. Pure: give it packets with `receive`, collect packets
+/// with `flush`, read `mail`.
+namespace rtc
+
+/// What one connection may take up.
+@derive(Copy) pub struct Limits {
+    /// Longest message that is taken. The SDP for a browser names it (`a=max-message-size`).
+    pub message: u64 = 262144
+    /// Bytes that arrived and were not read from `mail` yet, and parts of messages. At least twice `message`.
+    pub memory: u64 = 1048576
+    /// Bytes that `send` and `tell` keep until they are on their way.
+    pub waiting: u64 = 1048576
+    /// Milliseconds after which the search for a way ends, counted from the last new place.
+    pub trying: u64 = 15000
+    /// Milliseconds without an answer after which an open connection ends. A browser takes about as long.
+    pub patience: u64 = 15000
+}
+/// `.Waiting` for their card, `.Trying` to find a way and to agree on keys. Why it was closed is written for the player.
+pub enum State { Waiting, Trying, Open, Closed(str) }
+
+/// Time that only goes forward, and never far at once: a clock that is set, or a machine that slept, ends nothing. It begins late, so that
+/// "a while ago" is never before 0.
+@derive(Copy) struct Pace { last: u64 = 0, ms: u64 = 1000000, begun: bool = false }
+fn Pace.tick(mut c: Pace, now: u64) -> u64 {
+    if c.begun { c.ms += std.num.min(now.saturating_sub(c.last), 1000) }
+    c.begun = true
+    c.last = now
+    c.ms
+}
+/// How long the end may take.
+const FAREWELL: u64 = 2000
+
+/// One end.
+///
+///   p.receive(now, ip, port, packet)          // for each packet that came
+///   for m in std.mem.take(mut p.mail) { .. }
+///   p.send(data)
+///   p.flush(now, mut out)                     // every frame or tick, also while nothing happens: send all of `out`
+pub struct Peer {
+    pub state: State = .Waiting
+    /// What arrived; take it out.
+    pub mail: Vec<Mail> = []
+    /// Set it before the first `card`.
+    pub limits: Limits = Limits {}
+    pub bytes_in: u64 = 0
+    pub bytes_out: u64 = 0
+    id: Identity
+    places: Vec<Place> = []
+    print: [u8; 32] = [0u8; 32]
+    well: Well
+    ice: Ice
+    pace: Pace = Pace {}
+    dtls: Vec<Dtls> = []
+    sctp: Vec<Sctp> = []
+    began: u64 = 0
+    leaving: u64 = 0
+    done: bool = false
+}
+
+/// `offers`: this end makes the first card. It then leads the search and is the one that is called (its SDP says `actpass`, the answer
+/// `active`). One of the two ends must offer and the other not. `entropy` must be 32 bytes that nobody can guess, new for each peer.
+pub fn Peer.new(id: Identity, offers: bool, entropy: [u8; 32]) -> Peer {
+    let well = Well { key: std.hash.blake3_derive_key("bones rtc peer 1", entropy) }
+    let r = well.draw()
+    let ice = Ice { leads: offers, ufrag: well.word(8), pwd: well.word(24), salt: [std.bytes.load_u64_le(r, 0), std.bytes.load_u64_le(r, 8)], tie: std.bytes.load_u64_le(r, 16) }
+    Peer { id: id.clone(), well, ice }
+}
+/// Adds a place where this end can be reached. Later ones are fine: give the other end the new `card` too.
+pub fn Peer.place(mut p: Peer, kind: PlaceKind, ip: u32, port: u32) {
+    let q = Place { kind, ip, port }
+    if p.places.len() < MAX_PLACES && !p.places.contains(q) { p.places.push(q) }
+}
+/// What the other end must know. Send it through somebody whom both trust.
+pub fn Peer.card(p: Peer) -> Card { Card { ufrag: p.ice.ufrag.clone(), pwd: p.ice.pwd.clone(), print: p.id.print, places: p.places.clone() } }
+/// The name of this connection: what `callee` finds in the first packet for it.
+pub fn Peer.name(p: Peer) -> str { p.ice.ufrag.clone() }
+/// Takes the card of the other end, and again when it comes with more places. False: this one belongs to another connection.
+pub fn Peer.meet(mut p: Peer, now: u64, c: Card) -> bool {
+    if p.state is .Closed(_) || !p.ice.theirs.is_empty() && (c.ufrag != p.ice.theirs || c.pwd != p.ice.their_pwd || c.print != p.print) { return false }
+    let t = p.pace.tick(now)
+    let ways = p.ice.ways.len()
+    if p.state is .Waiting { p.state = .Trying } else if c.places.is_empty() { return true }
+    p.print = c.print
+    p.ice.meet(t, c)
+    if p.began == 0 || p.ice.found == 0 && p.ice.ways.len() > ways { p.began = t }
+    true
+}
+/// Where packets go now. `.None`: there is no way yet, or none any more.
+pub fn Peer.route(p: Peer) -> Option<Address> {
+    let k = p.ice.way(p.pace.ms)
+    if k == NONE { .None } else { .Some(Address { ip: p.ice.ways[k].ip, port: p.ice.ways[k].port }) }
+}
+/// This end's own address as the other end sees it. `.None`: there is no way yet.
+pub fn Peer.mirror(p: Peer) -> Option<Address> { p.ice.mirror }
+/// Round trip in milliseconds. 0 until it is known.
+pub fn Peer.rtt(p: Peer) -> f32 {
+    if !p.sctp.is_empty() && p.sctp[0].srtt > 0.0 { return p.sctp[0].srtt }
+    let k = p.ice.way(p.pace.ms)
+    if k == NONE { 0.0 } else { p.ice.ways[k].rtt.to_f32() }
+}
+/// Milliseconds since the other end last proved that it is there.
+pub fn Peer.silence(p: Peer) -> u64 { p.pace.ms - std.num.max(p.ice.heard(), p.began) }
+/// Bytes that `send` and `tell` were given and that did not leave yet.
+pub fn Peer.pending(p: Peer) -> u64 { if p.sctp.is_empty() { 0 } else { p.sctp[0].waiting } }
+/// Loose messages that were left out because the line was too slow for them.
+pub fn Peer.skipped(p: Peer) -> u64 { if p.sctp.is_empty() { 0 } else { p.sctp[0].skipped } }
+
+/// A message that arrives at once, or not at all; a later one may overtake it. False: it is too long, nothing is open, or too much waits.
+/// Up to 1132 bytes go in one packet. Longer ones are lost whole when one of their packets is.
+pub fn Peer.send(mut p: Peer, data: [u8]) -> bool { p.queue(LOOSE, data) }
+/// A message that surely arrives while the connection lasts, in the order of `tell`. For a browser that opened channel `FIRM` as well.
+pub fn Peer.tell(mut p: Peer, data: [u8]) -> bool { p.queue(FIRM, data) }
+fn Peer.queue(mut p: Peer, channel: u32, data: [u8]) -> bool {
+    if !(p.state is .Open) || data.len() > p.limits.message || p.sctp[0].waiting + data.len() > p.limits.waiting { return false }
+    p.sctp[0].tell(channel, data)
+    true
+}
+
+/// Takes a packet from the socket. False: it is not for this peer, so another one may ask for it.
+pub fn Peer.receive(mut p: Peer, now: u64, ip: u32, port: u32, packet: [u8]) -> bool {
+    if p.gone() { return false }
+    let t = p.pace.tick(now)
+    let good = if is_stun(packet) {
+        let had = p.ice.heard()
+        let mine = p.ice.take(t, ip, port, packet)
+        // There is a way again: what got lost need not wait any longer.
+        if p.ice.heard() > had && !p.sctp.is_empty() && p.sctp[0].tries > 0 && p.sctp[0].lost_at > 0 { p.sctp[0].lost_at = t }
+        mine
+    } else {
+        // Only from addresses that knew the password.
+        let known = packet.len() > RECORD && packet[0] >= 20 && packet[0] < 64 && p.ice.find(ip, port) != NONE && !p.ice.theirs.is_empty()
+        if known { p.unlock(t, packet) }
+        known
+    }
+    if good { p.bytes_in += packet.len() }
+    good
+}
+fn Peer.unlock(mut p: Peer, t: u64, packet: [u8]) {
+    p.lock(t)
+    let up: Vec<Vec<u8>> = []
+    p.dtls[0].take(t, packet, mut up)
+    p.opened(t)
+    if p.sctp.is_empty() { return }
+    if p.mail.is_empty() { p.sctp[0].unread = 0 }
+    if p.sctp[0].stage == .Leaving {
+        // We are done listening.
+        let last: Vec<Mail> = []
+        for u in up { p.sctp[0].take(t, u, p.limits, mut last) }
+        p.sctp[0].unread = 0
+    } else { for u in up { p.sctp[0].take(t, u, p.limits, mut p.mail) } }
+    p.settle(t)
+}
+/// Begins the handshake.
+fn Peer.lock(mut p: Peer, t: u64) {
+    if !p.dtls.is_empty() { return }
+    p.dtls.push(Dtls.new(p.id, p.print, p.ice.leads, mut p.well, t))
+    p.began = t
+}
+fn Peer.opened(mut p: Peer, t: u64) { if p.dtls[0].open && p.sctp.is_empty() && p.leaving == 0 { p.sctp.push(Sctp.new(mut p.well, t)) } }
+/// Draws the consequences of what the layers found out.
+fn Peer.settle(mut p: Peer, t: u64) {
+    if p.state is .Closed(_) { return }
+    if !p.sctp.is_empty() {
+        if p.sctp[0].stage == .Up { p.state = .Open } else if p.sctp[0].stage == .Gone || p.sctp[0].stage == .Left {
+            p.state = .Closed(p.sctp[0].why.clone())
+            p.leaving = t
+        }
+    }
+    if !p.dtls.is_empty() && !p.dtls[0].over.is_empty() {
+        p.state = .Closed(p.dtls[0].over.clone())
+        p.leaving = t
+    }
+}
+fn Peer.end(mut p: Peer, t: u64, why: str) {
+    p.state = .Closed(why.clone())
+    p.leaving = std.num.max(t.saturating_sub(FAREWELL), 1)
+}
+/// Ends it. The next flushes, for up to two seconds, tell the other end, and hand over what `tell` was given before.
+pub fn Peer.close(mut p: Peer, why: str) {
+    if p.state is .Closed(_) { return }
+    p.state = .Closed(why.clone())
+    p.leaving = p.pace.ms
+    if !p.sctp.is_empty() { p.sctp[0].leave(p.pace.ms) }
+}
+/// Closed, and there is nothing left to flush.
+pub fn Peer.gone(p: Peer) -> bool { p.leaving != 0 && p.done }
+
+/// Puts the packets that should go now into `out`. Call it every frame or tick.
+pub fn Peer.flush(mut p: Peer, now: u64, mut out: Vec<Packet>) {
+    let t = p.pace.tick(now)
+    if p.gone() || p.state is .Waiting && p.ice.out.is_empty() { return }
+    let closed = p.state is .Closed(_)
+    if !closed {
+        if !p.sctp.is_empty() && p.sctp[0].tries > 0 { p.ice.doubt(t) }
+        p.ice.tick(t)
+        p.check(t)
+    }
+    std.mem.take(mut p.ice.out).drain_with { move x =>
+        p.bytes_out += x.data.len()
+        out.push(x)
+    }
+    let k = p.ice.way(t)
+    if k != NONE && !(p.state is .Closed(_)) && p.dtls.is_empty() { p.lock(t) }
+    if p.dtls.is_empty() {
+        if p.leaving != 0 { p.done = true }
+        return
+    }
+    // Time stands still for them while there is no way: nothing is said, so nothing gets lost.
+    if k == NONE && p.leaving == 0 { return }
+    p.dtls[0].tick(t)
+    if !p.sctp.is_empty() && p.dtls[0].over.is_empty() {
+        let pages: Vec<Vec<u8>> = []
+        p.sctp[0].flush(t, p.limits, p.mail.is_empty(), mut pages)
+        for q in pages { p.dtls[0].out.push(p.dtls[0].seal(DATA, q)) }
+        p.settle(t)
+    }
+    if p.leaving != 0 {
+        let slow = t >= p.leaving + FAREWELL
+        if p.sctp.is_empty() || p.sctp[0].stage == .Gone || slow || !p.dtls[0].over.is_empty() {
+            if slow && !p.sctp.is_empty() && p.sctp[0].stage != .Gone && p.sctp[0].their_tag != 0 {
+                let q = page(p.sctp[0].their_tag)
+                chunk(mut q, C_ABORT, 0, b"")
+                p.dtls[0].out.push(p.dtls[0].seal(DATA, stamped(move q)))
+            }
+            p.dtls[0].bye()
+            p.done = true
+        }
+    }
+    let ready = std.mem.take(mut p.dtls[0].out)
+    // Without a way they are lost, as on the road.
+    if k == NONE { return }
+    let (ip, port) = (p.ice.ways[k].ip, p.ice.ways[k].port)
+    ready.drain_with { move data =>
+        p.bytes_out += data.len()
+        out.push(Packet { ip, port, data })
+    }
+}
+/// Whether it is time to give up.
+fn Peer.check(mut p: Peer, t: u64) {
+    if p.ice.muddled { return p.end(t, if p.ice.leads { "Both ends made an offer; one of them has to answer." } else { "Neither end made an offer." }) }
+    if p.state is .Trying {
+        if t < p.began + p.limits.trying { return }
+        if p.ice.found == 0 { return p.end(t, "No way to the other player was found. The routers on both sides may give every connection another address, or a firewall holds back UDP.") }
+        let odd = if p.dtls.is_empty() { 0u8 } else { p.dtls[0].rumour }
+        return p.end(t, if odd != 0 { "The other end refused the encryption: DTLS alert $odd." } else { "The other end was found, but did not finish saying hello." })
+    }
+    if p.state is .Open && p.silence() >= p.limits.patience { p.end(t, "The other end does not answer any more.") }
+}

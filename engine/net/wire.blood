@@ -40,6 +40,10 @@ pub struct Wire {
     /// which is enough inside one network.
     pub stun: str = ""
     lines: Direct
+    /// The lines of a native game, see line.blood, and its certificate for all of them.
+    own: Vec<Line> = []
+    papers: Option<rtc.Identity> = .None
+    last_line: i32 = 0
     /// The port at which the relay answers such questions.
     stun_port: u64 = 0
     /// Neither relay nor network of our own: people carry the letters, see `Online.invite`.
@@ -130,11 +134,12 @@ fn Wire.drain(mut w: Wire, now: u64, hear: |u64, [u8]| -> () from {}) needs { rh
 fn Wire.drain_lines(mut w: Wire, now: u64, hear: |u64, [u8]| -> () from {}) needs { rhi.Net } {
     // Without the relay nobody new can be called, but the lines that stand go on.
     if w.greeted { w.lines.update(now) }
+    w.lines_step(now)
     for i in 0..w.lines.paths.len() {
         let p = w.lines.paths[i].clone()
-        if p.handle > 0 && (!p.live || p.made != p.call) { w.hang_up(i) }
+        if p.handle > 0 && (!p.live || p.made != p.call) { w.hang_up(now, i) }
         if p.live && w.lines.paths[i].handle == 0 {
-            let h = rhi.Net.peer(if p.calls { 1 } else { 0 }, w.stun_server())
+            let h = w.line_open(now, p.calls)
             if h < 1 {
                 w.lines.lost(now, i)
                 continue
@@ -145,28 +150,26 @@ fn Wire.drain_lines(mut w: Wire, now: u64, hear: |u64, [u8]| -> () from {}) need
         let h = w.lines.paths[i].handle
         if h == 0 { continue }
         if !p.open {
-            let n = rhi.Net.card(h, mut w.buffer)
-            if n > 0 { w.lines.carry(now, i, std.text.from_utf8_slice(w.buffer[0..n.to_u64()]) ?? "") }
+            let card = w.line_card(h)
+            if !card.is_empty() { w.lines.carry(now, i, card) }
             if p.theirs != w.lines.paths[i].met {
-                let _ = rhi.Net.meet(h, p.theirs)
+                w.line_meet(now, h, p.theirs)
                 w.lines.paths[i].met = p.theirs.clone()
             }
         }
-        let s = rhi.Net.state(h)
+        let s = w.line_state(h)
         if s == 2 {
             w.lines.lost(now, i)
-            w.hang_up(i)
+            w.hang_up(now, i)
             continue
         }
         if s != 1 { continue }
         if !p.open { w.lines.opened(now, i) }
-        let from: Vec<u32> = [0, 0]
         for _ in 0..512u32 {
-            let n = rhi.Net.recv(h, mut from, mut w.buffer)
-            if n < 0 { break }
+            let .Some(data) = w.line_read(h) else { break }
             let at = w.lines.heard(now, i)
-            w.direct_in += n.to_u64()
-            if n > 1 { hear(at, w.buffer[0..n.to_u64()]) }
+            w.direct_in += data.len()
+            if data.len() > 1 { hear(at, data) }
         }
         if w.lines.paths[i].due(now) { let _ = w.along(now, i, [0u8]) }
     }
@@ -174,14 +177,14 @@ fn Wire.drain_lines(mut w: Wire, now: u64, hear: |u64, [u8]| -> () from {}) need
     if w.hand { return }
     for p in said { w.pass(p.to, p.data) }
 }
-fn Wire.hang_up(mut w: Wire, i: u64) needs { rhi.Net } {
-    if w.lines.paths[i].handle > 0 { rhi.Net.close(w.lines.paths[i].handle) }
+fn Wire.hang_up(mut w: Wire, now: u64, i: u64) needs { rhi.Net } {
+    if w.lines.paths[i].handle > 0 { w.line_close(now, w.lines.paths[i].handle) }
     w.lines.paths[i].handle = 0
     w.lines.paths[i].met = ""
 }
 /// Sends on a direct line. False when it cannot take it now.
 fn Wire.along(mut w: Wire, now: u64, i: u64, data: [u8]) -> bool needs { rhi.Net } {
-    if rhi.Net.send(w.lines.paths[i].handle, 0, 0, data) != 0 { return false }
+    if !w.line_send(now, w.lines.paths[i].handle, data) { return false }
     w.lines.paths[i].sent_at = now
     w.direct_out += data.len()
     true
@@ -278,7 +281,7 @@ pub fn Wire.show(mut w: Wire, s: Show, n: u64, data: [u8]) -> bool needs { rhi.N
     true
 }
 pub fn Wire.close(move w: Wire) needs { rhi.Net } {
-    for i in 0..w.lines.paths.len() { w.hang_up(i) }
+    for i in 0..w.lines.paths.len() { w.hang_up(w.lines.paths[i].heard_at, i) }
     rhi.Net.close(w.handle)
 }
 /// Where a packet for the transport address `to` goes: address and port, or nowhere.

@@ -1,0 +1,150 @@
+/// The connections behind direct lines. In a browser they are its own (`rhi.Net.peer`). Elsewhere `rtc` speaks the same language over a UDP
+/// socket for each line, so that a native game and a browser reach each other as well.
+namespace net
+
+/// One line of a native game.
+struct Line {
+    /// Counts up, so that an old number never means a new line.
+    handle: i32
+    socket: i32
+    peer: rtc.Peer
+    /// Who tells us how the internet sees this socket: address and port, or 0.
+    stun: (u32, u32) = (0, 0)
+    question: [u8; 12] = [0u8; 12]
+    ask_at: u64 = 0
+    asked: u32 = 0
+    unread: Vec<Vec<u8>> = []
+}
+/// Without an answer the question is asked again, soon and then rarely; and rarely afterwards, for a router forgets a socket that is silent.
+const ASK_AGAIN: u64 = 300
+const ASK_LATER: u64 = 10000
+/// A line that people carry letters for may take them an hour.
+const CARRIED_MS: u64 = 3600000
+
+/// Begins a line and gives its number, or less than 1 where there can be none.
+fn Wire.line_open(mut w: Wire, now: u64, calls: bool) -> i32 needs { rhi.Net } {
+    let server = w.stun_server()
+    if std.os.target() is .Wasm { return rhi.Net.peer(if calls { 1 } else { 0 }, server) }
+    let socket = rhi.Net.udp(0, 1)
+    if socket < 1 { return 0 }
+    let dice: [u8; 32] = [0u8; 32]
+    if w.papers is .None {
+        rhi.Net.random(mut dice)
+        w.papers = .Some(rtc.Identity.new(dice))
+    }
+    let .Some(id) = w.papers else { return 0 }
+    rhi.Net.random(mut dice)
+    let peer = rtc.Peer.new(id, calls, dice)
+    if w.hand { peer.limits.trying = CARRIED_MS }
+    let port = rhi.Net.port(socket)
+    let mine: Vec<u32> = Vec.filled(8, 0u32)
+    let n = rhi.Net.addresses(mut mine).to_u64()
+    for i in 0..n { peer.place(.Own, mine[i], port) }
+    // Two games on a machine without any network.
+    if n == 0 { peer.place(.Own, 0x7f000001, port) }
+    w.last_line += 1
+    let l = Line { handle: w.last_line, socket, peer, stun: stun_place(server), ask_at: now }
+    let q: Vec<u8> = Vec.filled(12, 0u8)
+    rhi.Net.random(mut q)
+    for i in 0..12u64 { l.question[i] = q[i] }
+    w.own.push(l)
+    w.last_line
+}
+/// Address and port of `stun:name:port`.
+fn stun_place(server: str) -> (u32, u32) needs { rhi.Net } {
+    let part = server.split(":")
+    if part.len() < 2 || part[0] != "stun" { return (0, 0) }
+    let port = if part.len() > 2 { std.num.parse_u64(part[2]) ?? 0 } else { 3478 }
+    if port == 0 || port > 65535 { return (0, 0) }
+    (rhi.Net.lookup(part[1]), port.to_u32())
+}
+fn Wire.line(w: Wire, h: i32) -> Option<u64> { w.own.find_index { l => l.handle == h } }
+/// What the other end has to know, "" while it is unknown.
+fn Wire.line_card(mut w: Wire, h: i32) -> str needs { rhi.Net } {
+    if std.os.target() is .Wasm {
+        let n = rhi.Net.card(h, mut w.buffer)
+        return if n > 0 { std.text.from_utf8_slice(w.buffer[0..n.to_u64()]) ?? "" } else { "" }
+    }
+    let i = w.line(h) ?? return ""
+    std.text.from_utf8(w.own[i].peer.card().pack()) ?? ""
+}
+fn Wire.line_meet(mut w: Wire, now: u64, h: i32, theirs: str) needs { rhi.Net } {
+    if std.os.target() is .Wasm {
+        let _ = rhi.Net.meet(h, theirs)
+        return
+    }
+    let i = w.line(h) ?? return
+    let c = rtc.Card.read(std.bytes.of_str(theirs)) catch { _ => return }
+    let _ = w.own[i].peer.meet(now, c)
+    w.line_step(now, i)
+}
+/// 0: being made, 1: stands, 2: over. As `rhi.Net.state`.
+fn Wire.line_state(w: Wire, h: i32) -> u32 needs { rhi.Net } {
+    if std.os.target() is .Wasm { return rhi.Net.state(h).to_u32() }
+    let i = w.line(h) ?? return 2
+    match w.own[i].peer.state {
+        .Waiting => 0
+        .Trying => 0
+        .Open => 1
+        .Closed(_) => 2
+    }
+}
+/// The next message, or None.
+fn Wire.line_read(mut w: Wire, h: i32) -> Option<Vec<u8>> needs { rhi.Net } {
+    if std.os.target() is .Wasm {
+        let from: Vec<u32> = [0, 0]
+        let n = rhi.Net.recv(h, mut from, mut w.buffer)
+        return if n < 0 { .None } else { .Some(w.buffer.slice(0, n.to_u64())) }
+    }
+    let i = w.line(h) ?? return .None
+    if w.own[i].unread.is_empty() { .None } else { .Some(w.own[i].unread.remove(0)) }
+}
+fn Wire.line_send(mut w: Wire, now: u64, h: i32, data: [u8]) -> bool needs { rhi.Net } {
+    if std.os.target() is .Wasm { return rhi.Net.send(h, 0, 0, data) == 0 }
+    let i = w.line(h) ?? return false
+    if !w.own[i].peer.send(data) { return false }
+    w.line_step(now, i)
+    true
+}
+fn Wire.line_close(mut w: Wire, now: u64, h: i32) needs { rhi.Net } {
+    if std.os.target() is .Wasm { return rhi.Net.close(h) }
+    let i = w.line(h) ?? return
+    w.own[i].peer.close("")
+    w.line_step(now, i)
+    rhi.Net.close(w.own[i].socket)
+    let _ = w.own.try_remove(i)
+}
+/// Once a frame: takes what came for the native lines, and moves them on.
+fn Wire.lines_step(mut w: Wire, now: u64) needs { rhi.Net } {
+    if std.os.target() is .Wasm { return }
+    for i in 0..w.own.len() {
+        let from: Vec<u32> = [0, 0]
+        for _ in 0..512u32 {
+            let n = rhi.Net.recv(w.own[i].socket, mut from, mut w.buffer)
+            if n < 0 { break }
+            let size = n.to_u64()
+            if from[0] == w.own[i].stun.0 && from[1] == w.own[i].stun.1 {
+                if rtc.stun_address(w.buffer[0..size], w.own[i].question) is .Some(a) {
+                    w.own[i].asked = 8
+                    w.own[i].ask_at = now + ASK_LATER
+                    w.own[i].peer.place(.Seen, a.ip, a.port)
+                    continue
+                }
+            }
+            let _ = w.own[i].peer.receive(now, from[0], from[1], w.buffer[0..size])
+        }
+        std.mem.take(mut w.own[i].peer.mail).drain_with { move m => w.own[i].unread.push(m.data) }
+        if w.own[i].stun.0 != 0 && now >= w.own[i].ask_at && !(w.own[i].peer.state is .Open) {
+            w.own[i].asked += 1
+            w.own[i].ask_at = now + (if w.own[i].asked < 8 { ASK_AGAIN } else { ASK_LATER })
+            let _ = rhi.Net.send(w.own[i].socket, w.own[i].stun.0, w.own[i].stun.1, rtc.stun_ask(w.own[i].question))
+        }
+        w.line_step(now, i)
+    }
+}
+/// Sends what line `i` has to say.
+fn Wire.line_step(mut w: Wire, now: u64, i: u64) needs { rhi.Net } {
+    let out: Vec<rtc.Packet> = []
+    w.own[i].peer.flush(now, mut out)
+    for p in out { let _ = rhi.Net.send(w.own[i].socket, p.ip, p.port, p.data) }
+}

@@ -1,5 +1,5 @@
 // tools/test.sh [NAME…] [--changed[=REF]] [--no-gpu] [--jobs=N] [--list] [-v]: every test to run before a commit, side by side in one checkout.
-//   NAME       a package (geo, engine/geo, games/fuzz) or a suite (check, lint, host, net, relay, workgroup, web-host, graft, docs, tools, mcp, world, library, make, playtest, …); all of
+//   NAME       a package (geo, engine/geo, games/fuzz) or a suite (check, lint, host, net, relay, rtc, workgroup, web-host, graft, docs, tools, mcp, world, library, make, playtest, …); all of
 //              them without one. Only by name: same (one simulation natively and in wasm), threads (several in a browser), graft-room (a guest gets the host's graft), native and web (tools/check-all.sh), and `all` for really everything
 //   --changed  only what differs from main (or REF), committed or not, and the packages that depend on it
 //   --no-gpu   leaves out what opens a graphics card or a browser          --jobs=N  compilers at once; without it as many as cores and memory allow
@@ -48,6 +48,8 @@ const suites = {
   net: { run: ['tools/test/net.sh'], of: ['engine/rhi', 'tools/test/net'], guess: 1 },
   graft: { run: ['node', 'tools/test/graft.mjs'], of: ['graft', 'nerve', 'wasm', 'logic', 'graft_lab', 'graft_bad', 'grafts/', 'tools/graft.sh', 'tools/wasm-ld-graft.sh', 'tools/test/graft.mjs'], guess: 45, card: true, bare: ['node', 'tools/test/graft.mjs', '--no-web'] },
   relay: { run: ['sh', '-c', 'tools/blood build relay.main -o build/relay && exec node tools/test/relay.mjs'], of: ['relay', 'tools/test/relay.mjs'], guess: 11 },
+  // A browser and a program of ours talk over WebRTC.
+  rtc: { run: ['sh', '-c', 'tools/blood build rtc_echo.main -o build/rtc_echo && exec node tools/test/rtc.mjs'], of: ['rtc', 'rtc_echo', 'ws', 'tools/browser.mjs', 'tools/test/rtc'], guess: 19, card: true },
   'world-data': { run: ['node', 'tools/test/world_data.mjs'], of: ['tools/record_check', 'tools/bench_models', 'docs/WORLD_DATA.md', 'docs/BENCH.md', 'docs/world_data.py', 'tools/test/world_data.mjs'], guess: 12 },
   record: { run: ['node', 'tools/test/record.mjs'], of: [...played, 'episode', 'record', 'record_check', 'show_neon', 'tools/test/record.mjs'], guess: 20, card: true },
   // Hundreds of players and some villains against a world server, all in Blood.

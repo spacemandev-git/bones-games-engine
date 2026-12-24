@@ -237,6 +237,9 @@ static uint32_t networks(uint32_t *o, size_t n, int own) { struct ifaddrs *l, *p
 #endif
 uint32_t bones_plat_net_nearby(uint32_t *o, size_t n) { return networks(o, n, 0); }
 uint32_t bones_plat_net_addresses(uint32_t *o, size_t n) { return networks(o, n, 1); }
+uint32_t bones_plat_net_lookup(const uint8_t *s, size_t n) {
+  char name[256]; if (n < 1 || n >= sizeof name || memchr(s, 0, n)) return 0; memcpy(name, s, n); name[n] = 0; struct addrinfo hint = { .ai_socktype = SOCK_DGRAM, .ai_family = AF_INET }, *r = NULL; sockets_on(); if (getaddrinfo(name, NULL, &hint, &r) || !r) return 0;
+  uint32_t ip = ntohl(((struct sockaddr_in *)r->ai_addr)->sin_addr.s_addr); freeaddrinfo(r); return ip; }
 // The browser's WebRTC. Here `engine/net` makes such lines itself, over UDP.
 int32_t bones_plat_net_peer(uint32_t calls, const uint8_t *s, size_t n) { (void)calls; (void)s; (void)n; return -1; }
 int32_t bones_plat_net_card(int32_t h, uint8_t *o, size_t n) { (void)h; (void)o; (void)n; return 0; }
