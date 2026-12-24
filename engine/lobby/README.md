@@ -8,15 +8,15 @@ let l = lobby.Lobby.open(mut k, net.RoomDesc { game: "party", version: 1, member
 
 // every frame
 if !k.begin() { return }
-let dt = l.begin(mut k)                                   // receives, and shows its pages while no match is on
+let _ = l.begin(mut k)                                    // receives, and shows its pages while no match is on
 for e in l.news() { match e { .Started(seed) => fresh(seed), .CaughtUp(seed) => fresh(seed), _ => {} } }
-if l.playing() { for _ in 0..l.ticks(dt) { step() } }     // `l.hosts()`: this machine decides; else show what the host says
-else if !l.inside() { while k.tick() { step() } }         // somebody alone
+while l.tick(mut k) { step() }                            // in a match and alone. `l.hosts()`: this machine decides; else show what the host says
 l.end()                                                   // sends
 
 l.finish("Ann won with 86 beds")                          // the host ends the match: everybody is back in the room, for another one
 ```
 
+- **`l.tick` takes the place of `k.tick`.** It hands on keys, buttons and touch, so read them inside: `k.actions.pressed("dash")`. A game that counts with `l.ticks(dt)` calls `k.step()` at the start of each tick.
 - **Who comes by a link is asked for a name and is in.** Such a link is `https://…/#CODE`; `tools/bones share GAME` gives it ([net](../net/README.md#one-link-for-everybody)). Everybody else finds "Play together" in the title.
 - Whoever opens the link first is the host. When the host goes, another one is told `.Hosting`, in the middle of the match too: carry on from what you saw last.
 - A latecomer gets `.CaughtUp(seed)` instead of `.Started`. "Restart" in the menu is the host's and brings everybody back into the room; "Quit" leaves it.
@@ -24,4 +24,4 @@ l.finish("Ann won with 86 beds")                          // the host ends the m
 - For scripts: `BONES_NAME`, `BONES_AUTO=1` (always ready, begins with `BONES_PLAYERS`), `BONES_SEED`.
 
 `games/start_party` is a whole game on it: `tools/bones new NAME --kind party`. Its `rules.blood` knows nothing of the network.
-Tests lay out both pages for 1, 2 and 16 people at nine sizes; `node tools/net-share.mjs` fills a room by one link.
+Tests lay out both pages for 1, 2 and 16 people at nine sizes; `node tools/net-share.mjs` fills a room by one link, and `node tools/net-person.mjs` plays in one with real keys and a thumb.

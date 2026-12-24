@@ -27,6 +27,7 @@ Run from the engine folder. `tools/bones help COMMAND` prints every option; an M
 | What a model file holds, and what was left out | `tools/bones assets info FILE` |
 | Everything before others play it | `tools/bones preflight NAME` |
 | Where the time goes | `tools/bones profile NAME`; `--save` keeps a baseline to compare with |
+| Why it is slow or stutters in a browser | `tools/bones profile NAME --web`; in the running game Ctrl+Alt+P shows a panel (`docs/PERFORMANCE.md`) |
 | Data for models that learn worlds | `tools/bones record NAME --hours 1 --layers rgb,depth`; `tools/bones record --help` |
 | Tests of a package | `tools/bones test NAME` |
 | Style | `tools/bones lint` |

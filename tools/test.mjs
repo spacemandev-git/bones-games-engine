@@ -1,5 +1,5 @@
 // tools/test.sh [NAME…] [--changed[=REF]] [--no-gpu] [--jobs=N] [--list] [-v]: every test to run before a commit, side by side in one checkout.
-//   NAME       a package (geo, engine/geo, games/fuzz) or a suite (check, lint, host, net, relay, rtc, workgroup, web-host, graft, docs, tools, mcp, world, library, make, playtest, …); all of
+//   NAME       a package (geo, engine/geo, games/fuzz) or a suite (check, lint, host, net, relay, rtc, workgroup, web-host, web-profile, graft, docs, tools, mcp, world, library, make, playtest, …); all of
 //              them without one. Only by name: same (one simulation natively and in wasm), threads (several in a browser), graft-room (a guest gets the host's graft), native and web (tools/check-all.sh), and `all` for really everything
 //   --changed  only what differs from main (or REF), committed or not, and the packages that depend on it
 //   --no-gpu   leaves out what opens a graphics card or a browser          --jobs=N  compilers at once; without it as many as cores and memory allow
@@ -58,6 +58,8 @@ const suites = {
   zones: { run: ['sh', '-c', 'tools/test/zones.sh walk 48 25 && tools/test/zones.sh kill 48 45'], of: ['zones_demo', 'zones_walkers', 'realm', 'ws', 'net', 'tools/test/zones.sh'], guess: 95, alone: true },
   workgroup: { run: ['node', 'tools/test/workgroup.mjs'], of: ['*'], guess: 1 },
   'web-host': { run: ['node', 'tools/test-web-host.mjs'], of: ['engine/rhi', 'tools/browser.mjs', 'tools/test-web-host.mjs'], guess: 13, card: true },
+  // The profiler for browsers against loads that are known. It measures time, so nothing runs beside it.
+  'web-profile': { run: ['sh', '-c', 'BONES_THREADS=0 tools/build-web.sh render_demo && exec node tools/test/profile-web.mjs'], of: ['engine/rhi/web', 'engine/agent', 'tools/browser.mjs', 'tools/profile-web.mjs', 'tools/agent/profile', 'tools/test/profile-web.mjs'], guess: 45, card: true, alone: true },
   // Every starter in a browser without WebGPU: a merge without a clash can still give one a thing that WebGL2 does not have.
   webgl: { run: ['node', 'tools/test/webgl-starters.mjs'], of: ['engine/rhi', 'engine/wgsl', 'engine/gfx', 'engine/sky', 'engine/kit', 'games/start_', 'tools/browser.mjs', 'tools/test/webgl-starters.mjs'], guess: 400, extra: true, card: true },
   // It makes games and takes them away again, so it works in a copy, out of sight of the other compilers. Every step checks the whole
@@ -68,8 +70,8 @@ const suites = {
   site: { run: ['sh', '-c', 'o=build/site-test; rm -rf $o; tools/build-site.sh $o >$o.log 2>&1; r=$?; [ $r = 0 ] || cat $o.log; rm -rf $o; exit $r'], of: ['*', 'site/'], guess: 2 },
   mcp: { run: node('mcp'), of: [...played, 'games/starter', 'tools/bones', 'tools/browser.mjs', 'tools/build-web.sh'], guess: 45, card: true },
   world: { run: node('world'), of: ['tools/agent', 'start_world'], guess: 40 },
-  // Sixteen players in one room by one link, through an HTTPS proxy: browsers and native games, late, hidden and gone.
-  share: { run: ['sh', '-c', 'tools/blood build relay.main -o build/relay && tools/blood build start_party.main -o build/start_party && tools/build-web.sh start_party && exec node tools/net-share.mjs 16'], of: ['lobby', 'net', 'rtc', 'start_party', 'relay', 'engine/rhi/web', 'tools/agent/share.mjs', 'tools/net-share.mjs'], guess: 90, extra: true, card: true },
+  // Sixteen players in one room by one link, through an HTTPS proxy: browsers and native games, late, hidden and gone. Then two people with real keys and a thumb.
+  share: { run: ['sh', '-c', 'tools/blood build relay.main -o build/relay && tools/blood build start_party.main -o build/start_party && tools/build-web.sh start_party && node tools/net-share.mjs 16 && exec node tools/net-person.mjs'], of: ['lobby', 'net', 'rtc', 'start_party', 'relay', 'engine/rhi/web', 'tools/agent/share.mjs', 'tools/net-share.mjs', 'tools/net-person.mjs'], guess: 140, extra: true, card: true },
   // What a machine without a screen and a graphics card can do; then every kind of `bones new`, playtested as it is made.
   bare: { run: node('bare'), of: [...played, 'terrain_demo', 'town_demo', 'hotload', 'tools/dev.sh', 'tools/play.sh'], guess: 60 },
   kinds: { run: node('kinds'), of: [...played, 'engine/kit', 'games/start_'], guess: 170, extra: true },
