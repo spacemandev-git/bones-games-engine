@@ -25,9 +25,6 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - This version is made for Blood 0.0.22. In your checkout: `git pull`, then `blood pkg fetch`; the compiler comes by itself. A project in a folder of its own: `blood toolchain use 0.0.22`, then `blood pkg lock`.
 - Blood 0.0.22 refuses to read a `priv` field of another package (`sealed_field_read`), which it let pass before. If your game does, call the function that package has for it, or keep the value yourself. No public field of Bones changed.
 
-### Faster
-- The web site draws its 3D demos with at most the pixels of a full HD screen on fine displays such as a MacBook's, less than half of what it drew before: the meadow is smooth from its first second, and the title of The Last Lamps holds 60 pictures a second. A demo that stays under 45 gets a smaller picture, and has its pixels back when that does not help.
-
 ### Fixed
 - `tools/bones players`: a fall that began in the middle of a long step is proven now; the replay used to throw it away.
 - A demo of the web site drawn with fewer pixels than the screen has is made larger smoothly. Its lines and letters had uneven steps before, on phones too.
@@ -46,6 +43,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `terrain`: loose ground slides four samples at a time, and water finds its way with fewer checks. Rough land with `thermal` steps is ready sooner, bit for bit the same.
 - `mixer.Mixer.add_recipes` renders many sounds at once, on all threads. `add_recipe` stays as it was.
 - `ui.Canvas.none()` is a canvas without fonts, to put in the place of one that is lent out. `Canvas.new()` there read four fonts anew each time.
+- The web site draws its 3D demos with at most the pixels of a full HD screen on fine displays such as a MacBook's, less than half of what it drew before: the meadow is smooth from its first second, and the title of The Last Lamps holds 60 pictures a second. A demo that stays under 45 gets a smaller picture, and has its pixels back when that does not help.
 
 ## [0.4.0] - 2026-12-23
 
