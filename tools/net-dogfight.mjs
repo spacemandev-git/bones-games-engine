@@ -35,7 +35,8 @@ function stage(mode) {
 const turned = (a, b) => Math.abs(Math.atan2(Math.sin(a.way - b.way), Math.cos(a.way - b.way)))
 /** A thumb steers, and the button Guns fires. */
 async function thumbs(s, bob, n) {
-  const a = await bob.now(); s.must(a.health > 60, 'Bob begins in a wreck', a); await bob.fingers('touchStart', [[120, 280]]); for (let i = 1; i <= 20; i++) { await bob.fingers('touchMove', [[120 + i * 4, 280]]); await sleep(20) }
+  // On a slow machine his plane has flown by itself for a while, and may have met a mountain: he gets another.
+  let a; await s.until(async () => (a = await bob.now()).health > 60, 20, 'a plane for Bob'); await bob.fingers('touchStart', [[120, 280]]); for (let i = 1; i <= 20; i++) { await bob.fingers('touchMove', [[120 + i * 4, 280]]); await sleep(20) }
   await sleep(1200); const z = await bob.now(); s.must(turned(a, z) > 0.4, 'the thumb does not steer', a, z); await bob.picture(n); await bob.fingers('touchStart', [[200, 280], [795, 290]]); const g = await bob.now(); s.must(g.firing, 'the button Guns does not fire', g); await bob.fingers('touchEnd', [])
 }
 const play = {
@@ -53,7 +54,7 @@ const play = {
     const letter = () => ann.copied(() => ann.p.mouse.click(640, 263)), link = await letter(); s.must(link.startsWith(`${here}?BONES_INVITE=BONES1-`), 'no link', link); await sleep(300); await key.press('Escape'); const a = await ann.now(); s.must(a.speed > 50 && a.health > 0, "Ann's fight does not go on", a)
     const bob = await s.open('Bob', PHONE, `${link}&BONES_NAME=Bob&BONES_TELL=1`); await sleep(2500); await bob.picture('3-answer'); const answer = await bob.copied(() => bob.tap(422, 176)); s.must(answer.startsWith(`${here}?BONES_ANSWER=BONES1-`), 'no answer', answer)
     // His answer is a link too: it opens in another tab of Ann's browser, and her game takes it from there.
-    const tab = await ann.c.newPage(); await tab.goto(answer); await s.said('Ann', /net: Bob joined/, 60); if (dir) { await tab.waitForFunction(() => globalThis.bones?.frames > 20, null, { timeout: 60000 }).catch(() => {}); await sleep(600); await shoot(tab, join(dir, 'invite-4-tab.png')).catch(() => {}) } await tab.close(); await ann.p.bringToFront(); await ann.now(); await ann.picture('5-ann'); await thumbs(s, bob, '6-bob'); const b = await ann.now(); s.must(b.speed > 50 || b.health === 0, "Ann's plane is lost", b)
+    const tab = await ann.c.newPage(); await tab.goto(answer); await s.said('Ann', /net: Bob joined/, 60); const first = await bob.now(); s.must(first.health > 60, 'Bob begins in a wreck', first); if (dir) { await tab.waitForFunction(() => globalThis.bones?.frames > 20, null, { timeout: 60000 }).catch(() => {}); await sleep(600); await shoot(tab, join(dir, 'invite-4-tab.png')).catch(() => {}) } await tab.close(); await ann.p.bringToFront(); await ann.now(); await ann.picture('5-ann'); await thumbs(s, bob, '6-bob'); const b = await ann.now(); s.must(b.speed > 50 || b.health === 0, "Ann's plane is lost", b)
     // One more, whose answer is pasted.
     await ann.p.evaluate(() => { copied = '' }); await ann.p.mouse.click(640, 339); await sleep(2800); await ann.picture('7-again'); const second = await letter(); s.must(second !== link, 'the same invitation twice'); const cem = await s.open('Cem', DESK, `${second}&BONES_NAME=Cem&BONES_TELL=1`); await sleep(2500)
     const text = await cem.copied(() => cem.p.keyboard.press('Enter')); await ann.p.mouse.click(640, 376); await sleep(200); await ann.paste(`here: ${text}`); await s.said('Ann', /net: Cem joined/); await sleep(800); await ann.picture('8-both'); await cem.now(); await cem.picture('9-cem'); for (const x of [ann, bob, cem]) await x.sound()
