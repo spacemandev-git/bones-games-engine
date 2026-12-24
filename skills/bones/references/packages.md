@@ -257,7 +257,7 @@ fn cottage_tick(mut r: ruin.Ruins, mut w: phys.World, mut b: gfx.Batch, mut view
 }
 ```
 
-A kit game takes `kit.Wrecks`: materials, dust, noise, and `wrecks.house(mut k, mut w, town.House { kind: "inn" }, pos, yaw)?` for any generated house (`games/wreck_demo`).
+A kit game takes `kit.Wrecks`: materials, dust, noise, and `wrecks.house(mut k, mut w, town.House { kind: "inn" }, pos, yaw)?` for any generated house. A scene file says it in a word: `building kind=house style=brick breaks=yes`; then `level.blast(at, 4.0, 2000000.0)`, `level.hit(at, dir, 1000.0)`, `level.ignite(at, 0.5)`, `level.douse(at, 2.5)` (`games/wreck_demo`).
 
 ### cloth: flags, ropes, soft bodies, things that shatter
 ```blood

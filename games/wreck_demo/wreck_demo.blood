@@ -1,23 +1,20 @@
-/// A street of houses that `town` made and `ruin` holds up: shoot them to pieces, or blow them up.
+/// A street of generated houses from a scene file, `assets/street.scene`, whose buildings say `breaks=yes`: shoot them to pieces, or blow them up.
 ///
 /// WASD, Q and E move, dragging looks, a click fires the cannon, F sets off a charge where I look, C holds a torch there, V throws a bucket
 /// of water, R puts everything back.
 /// HOUSES = kind style seed;… is another street. BLAST = tick:x,y,z,radius,joules;… sets off charges, SHOT = tick:x,y,z,dx,dy,dz;… fires,
-/// FIRE = tick:x,y,z,radius;… lights, SKIP = seconds that pass before the first picture,
+/// FIRE = tick:x,y,z,radius;… lights, RESET = tick puts everything back, SKIP = seconds that pass before the first picture,
 /// EYE = x,y,z and LOOK = x,y,z film from a place.
 namespace wreck_demo
 
 fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
-const STREET: str = "house timber 2;house brick 1;inn nordic 4;cottage stone 3;shop mediterranean 5"
 
 pub struct Game {
     k: kit.Kit
-    world: phys.World
-    wrecks: kit.Wrecks
-    ground: u32
+    level: kit.Level
     ball: u32
     balls: Vec<u32> = []
-    whole: Vec<u8> = []
+    again: u64
     eye: math.Vec3
     yaw: f32
     pitch: f32
@@ -35,74 +32,67 @@ fn numbers(s: str) -> Vec<f32> { [(std.num.parse_f64(q) ?? 0.0).to_f32() for q i
 /// `tick:a,b,c;…` of a variable, those with `n` numbers after the tick.
 fn events(name: str, n: u64) -> Vec<Vec<f32>> needs { rhi.Plat } { [numbers(e) for e in (app.env(name) ?? "").split(";") if numbers(e).len() == n + 1] }
 pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
-    let k = kit.Kit.open(kit.KitDesc { title: "Wreckers", tagline: "Generated houses, brought down", camera: "first", sun: 34.0, bearing: 215.0 })
+    let k = kit.Kit.open(kit.KitDesc { title: "Wreckers", assets: "games/wreck_demo/assets", tagline: "Generated houses, brought down", camera: "first", sun: 34.0, bearing: 215.0 })
     k.shadows = 80.0
     k.add_effect("blast", vfx.preset("explosion") ?? vfx.Effect {})
     k.sound("blast", "huge explosion")
     k.sound("cannon", "deep cannon gunshot")
-    let w = phys.World.new()
-    let _ = w.add(phys.BodyDesc { shape: w.box(v3(400.0, 2.0, 400.0)), kind: .Static, pos: v3(0.0, -1.0, 0.0), friction: 0.8, ground: geo.DIRT })
-    let wrecks = kit.Wrecks.new(mut k, mut w, ruin.Options { live: 400 })
-    let x: f32 = -26.0
-    for line in (app.env("HOUSES") ?? STREET).split(";") {
-        let q = line.split(" ")
-        if q.len() != 3 { continue }
-        let h = town.House { kind: q[0].clone(), style: q[1].clone(), seed: (std.num.parse_u64(q[2]) ?? 1).to_u32() }
-        let t0 = std.perf.now_ns()
-        let id = wrecks.house(mut k, mut w, h, v3(x, 0.0, 0.0), 0.0) catch { ruin.Bad { line, what } => {
-            app.log("$line: $what")
-            continue
-        } }
-        app.log("${h.kind} ${h.style}: ${wrecks.ruins.standing(id).1} pieces in ${(std.perf.now_ns() - t0) / 1000000} ms")
-        x += 13.0
-    }
-    let paint = mat.Baker.new()
-    let field = geo.Mesh { name: "field" }
-    for p in [(-200.0f32, -200.0f32), (200.0, -200.0), (200.0, 200.0), (-200.0, 200.0)] { let _ = field.add(v3(p.0, 0.0, p.1), math.Vec3.Y, p.0 / 2.0, p.1 / 2.0) }
-    field.tri(0, 2, 1)
-    field.tri(0, 3, 2)
-    let ground = match (try mat.library("gravel", [], 1)).ok() {
-        .Some(p) => {
-            let b = paint.bake(p, 1024, .Fine, 0)
-            k.batch.add_maps(field, b.material(), b.maps())
-        }
-        .None => k.batch.add_mesh(field, geo.Material {})
-    }
+    let level = kit.Level.open_with(k, "street", street())
     let ball = k.batch.add_mesh(geo.sphere(0.12, 24), geo.Material { albedo: v3(0.05, 0.05, 0.055), rough: 0.45, metal: 0.8 })
-    let _ = w.sphere(0.12)
     let eye = numbers(app.env("EYE") ?? "-4,3.2,24")
     let at = numbers(app.env("LOOK") ?? "0,3.4,0")
     let d = v3(at[0] - eye[0], at[1] - eye[1], at[2] - eye[2])
-    let g = Game { k, world: w, wrecks, ground, ball, eye: v3(eye[0], eye[1], eye[2]), yaw: std.f32.atan2(d.x, -d.z), pitch: std.f32.atan2(d.y, std.f32.hypot(d.x, d.z)), charges: events("BLAST", 5), fires: events("FIRE", 4), shots: events("SHOT", 6) }
-    g.whole = g.wrecks.ruins.snapshot(mut g.world)
+    Game { k, level, ball, again: (std.num.parse_f64(app.env("RESET") ?? "0") ?? 0.0).to_u64(), eye: v3(eye[0], eye[1], eye[2]), yaw: std.f32.atan2(d.x, -d.z), pitch: std.f32.atan2(d.y, std.f32.hypot(d.x, d.z)), charges: events("BLAST", 5), fires: events("FIRE", 4), shots: events("SHOT", 6) }
+}
+/// Other houses than those of the file, as edits of the scene.
+fn street() -> str needs { rhi.Plat } {
+    let .Some(t) = app.env("HOUSES") else { return "" }
+    let out = "remove timber brick inn cottage shop"
+    let x: f32 = -26.0
+    for line in t.split(";") {
+        let q = line.split(" ")
+        if q.len() != 3 { continue }
+        out.push("\nadd entity ${q[0]}${(x + 26.0).to_u32()} at=$x,0,0\n  building kind=${q[0]} style=${q[1]} seed=${q[2]} breaks=yes")
+        x += 13.0
+    }
+    out
+}
+/// The level stands: what `SKIP` passes over happens now, without pictures.
+fn Game.arrive(mut g: Game) needs { rhi.Plat, std.tasks.Tasks } {
+    if g.level.wrecks.is_empty() { return }
     for _t in 0..((std.num.parse_f64(app.env("SKIP") ?? "0") ?? 0.0) * 60.0).to_u64() {
         g.act()
-        g.wrecks.ruins.step(mut g.world)
+        g.level.wrecks[0].ruins.step(mut g.level.world)
     }
-    g
 }
 fn Game.ahead(g: Game) -> math.Vec3 { v3(g.yaw.sin() * g.pitch.cos(), g.pitch.sin(), -g.yaw.cos() * g.pitch.cos()) }
 fn Game.blast(mut g: Game, at: math.Vec3, radius: f32, joules: f32) {
-    let _ = g.wrecks.ruins.blast(mut g.world, at, radius, joules)
+    let _ = g.level.blast(at, radius, joules)
     let _ = g.k.burst_as("blast", vfx.Place { pos: at, scale: radius * 0.4 })
     g.k.hear_at("blast", at)
 }
 fn Game.fire(mut g: Game, from: math.Vec3, vel: math.Vec3) {
-    g.balls.push(g.world.add(phys.BodyDesc { shape: g.world.sphere(0.12), pos: from, vel, density: 7800.0, bullet: true, rolling: 0.05, restitution: 0.1, ground: geo.METAL, events: true }))
+    g.balls.push(g.level.world.add(phys.BodyDesc { shape: g.level.world.sphere(0.12), pos: from, vel, density: 7800.0, bullet: true, rolling: 0.05, restitution: 0.1, ground: geo.METAL, events: true }))
     g.k.hear_at("cannon", from)
 }
 /// What the variables ask for now.
 fn Game.act(mut g: Game) {
     g.ticks += 1
     let now = g.ticks.to_f32()
+    if g.ticks == g.again { g.reset() }
     for c in g.charges.clone() { if c[0] == now { g.blast(v3(c[1], c[2], c[3]), c[4], c[5]) } }
     for c in g.shots.clone() { if c[0] == now { g.fire(v3(c[1], c[2], c[3]), v3(c[4], c[5], c[6])) } }
-    for c in g.fires { if c[0] == now { let _ = g.wrecks.ruins.ignite(g.world, v3(c[1], c[2], c[3]), c[4]) } }
+    for c in g.fires { if c[0] == now { let _ = g.level.ignite(v3(c[1], c[2], c[3]), c[4]) } }
+}
+fn Game.reset(mut g: Game) {
+    for b in g.balls { g.level.world.remove(b) }
+    g.balls.clear()
+    g.level.reset()
 }
 fn Game.step(mut g: Game) needs { std.tasks.Tasks } {
     g.act()
     let t = std.perf.now_ns()
-    g.wrecks.step(mut g.k, mut g.world)
+    g.level.step(mut g.k, g.eye)
     let ns = std.perf.now_ns() - t
     if ns > g.slowest {
         g.slowest = ns
@@ -122,27 +112,23 @@ fn Game.play(mut g: Game) needs { rhi.Plat } {
     g.eye = g.eye.add(go.scale(g.k.app.dt * 8.0))
     g.eye.y = g.eye.y.max(0.4)
     if g.held && !i.button[1] && g.drag < 6.0 { g.fire(g.eye.add(ahead), ahead.scale(120.0)) }
-    if i.hit(app.KEY_F) { if g.world.ray(g.eye, ahead, 200.0, phys.Filter {}) is .Some(h) { g.blast(h.pos.sub(ahead.scale(0.3)), 4.0, 2000000.0) } }
-    if i.held(app.KEY_C) { if g.world.ray(g.eye, ahead, 30.0, phys.Filter {}) is .Some(h) { let _ = g.wrecks.ruins.ignite(g.world, h.pos, 0.4) } }
-    if i.hit(app.KEY_V) { if g.world.ray(g.eye, ahead, 30.0, phys.Filter {}) is .Some(h) { let _ = g.wrecks.ruins.douse(g.world, h.pos, 2.5) } }
-    if i.hit(app.KEY_R) {
-        let e = g.wrecks.ruins.restore(mut g.world, g.whole)
-        if e != "" { app.log(e) }
-        g.balls.clear()
-    }
+    if i.hit(app.KEY_F) { if g.level.world.ray(g.eye, ahead, 200.0, phys.Filter {}) is .Some(h) { g.blast(h.pos.sub(ahead.scale(0.3)), 4.0, 2000000.0) } }
+    if i.held(app.KEY_C) { if g.level.world.ray(g.eye, ahead, 30.0, phys.Filter {}) is .Some(h) { let _ = g.level.ignite(h.pos, 0.4) } }
+    if i.hit(app.KEY_V) { if g.level.world.ray(g.eye, ahead, 30.0, phys.Filter {}) is .Some(h) { let _ = g.level.douse(h.pos, 2.5) } }
+    if i.hit(app.KEY_R) { g.reset() }
     g.held = i.button[1]
     if !g.held { g.drag = 0.0 }
 }
 pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     if !g.k.begin() { return }
+    if g.level.follow(mut g.k) { g.arrive() }
     if g.k.ticks == 0 && !g.k.playing() { g.k.start() }
     if g.k.playing() { g.play() }
-    while g.k.tick() { g.step() }
+    if g.level.ready { while g.k.tick() { g.step() } }
     g.k.view = seq.View { eye: g.eye, rot: math.Quat.from_rotation_y(-g.yaw).mul(math.Quat.from_rotation_x(g.pitch)), fov: 1.0 }
     if !g.k.drawing() { return }
-    g.k.batch.push(g.ground, math.Mat4.IDENTITY)
-    for b in g.balls { if g.world.alive(b) { g.k.batch.push(g.ball, g.world.transform(b)) } }
-    g.wrecks.draw(mut g.k, g.world)
+    for b in g.balls { if g.level.world.alive(b) { g.k.batch.push(g.ball, g.level.world.transform(b)) } }
+    g.level.draw(mut g.k)
     g.k.show()
 }
 pub fn main() -> u8 {

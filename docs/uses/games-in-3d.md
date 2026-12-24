@@ -134,6 +134,7 @@ For a sign that always faces the player, add one unit quad with `gfx.face(1.0, 1
 | a village with houses to walk into | `tools/bones town look "timber river village with a chapel and a market"` | [town](../../engine/town/README.md) |
 | a ruin, a castle | `RECIPE="ruined stone village with a chapel" build/town_demo`, `HOUSES="castle style stone" build/town_demo` | [town](../../engine/town/README.md) |
 | a dungeon, mine, bunker or space station | `RECIPE="a small dark crypt with 3 locks" build/dungeon_demo` | [dungeon](../../engine/dungeon/README.md) |
+| houses that break, collapse and burn | `building kind=house style=timber breaks=yes` in the scene; `tools/play.sh wreck_demo` | [Things that break](../../engine/kit/README.md#things-that-break), [ruin](../../engine/ruin/README.md) |
 | your own objects | `tools/bones guide models` | [model](../../engine/model/README.md) |
 | sky, rain, snow, storm | a `sky.Look` by name, such as `rainy_dusk` | [sky](../../engine/sky/README.md) |
 | forests and meadows | [a forest with a clearing](../RECIPES.md#a-forest-with-a-clearing) | [foliage](../../engine/foliage/README.md) |

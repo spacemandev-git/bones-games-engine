@@ -164,7 +164,7 @@ about: land from words
 ## towns
 packages: town
 about: houses, villages, cities
-`bones town look "timber river village with a chapel and a market"`. Single houses in a scene: `building kind=inn style=timber`; people can walk in.
+`bones town look "timber river village with a chapel and a market"`. Single houses in a scene: `building kind=inn style=timber`; people can walk in. With `breaks=yes` it can be shot to pieces, blown up and burnt down.
 
 ## films
 packages: seq

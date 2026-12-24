@@ -108,6 +108,11 @@ let _ = wrecks.ruins.blast(mut world, at, 4.0, 2000000.0)   // metres, joules; a
 wrecks.step(mut k, mut world)                            // each tick instead of world.step(); or before(mut world), world.step(), after(mut k, mut world)
 wrecks.draw(mut k, world)                                // before k.show()
 ```
+Without code, a building of a scene file breaks when it says so: `building kind=house style=brick breaks=yes` (`breaks=open` leaves its doorways free). `Level` then steps and draws it, `Level.reset` puts it up again,
+an edit of the file builds only that house anew, and people find the way through a hole in its wall within half a second. Cars and whatever else is heavy and fast break it by themselves; for the rest there are
+`level.blast(at, 4.0, 2000000.0)`, `level.hit(at, dir, 1000.0)`, `level.ignite(at, 0.5)` and `level.douse(at, 2.5)`, which do nothing in a scene without such houses. More is in `level.wrecks[0]`.
+Wood and thatch burn: `ignite` starts at one place, the fire climbs, eats the roof and goes out by itself, and leaves walls with soot, chimneys and black posts.
+
 `kit.blueprint(house)` is the text `ruin` builds it from, to change before `wrecks.add`. Rooms, walls, windows, floors, stairs, hipped roofs and chimneys are those of the house. Its outer doors are shut
 until something breaks them in: three blows of 1,000 J or two of 2,000, `wrecks.ruins.hit(mut world, at, dir, joules)`. Curved and broken roofs become straight; porches, dormers and furniture stay behind. A cottage has about 750 pieces and is ready in 40 ms, a house of three storeys 2,800 in 190 ms: make them while loading. `games/wreck_demo` is a street of five, 10,400 pieces: blowing up two costs at most 7.9 ms a tick.
 
@@ -139,7 +144,8 @@ For [players who are programs](../../docs/PLAYERS.md) it also tells the camera, 
 | start_third in the browser | 6 MB with its files |
 
 ## Limits
-- `Voxels` and `Wrecks` each step the world themselves, so a game has one of them. Neither is a block in scene files, and a brick palace or castle is more than the 6,000 pieces `ruin` allows.
+- `Voxels` and `Wrecks` each step the world themselves: a game that has both uses their halves, `before` and `after`. Voxels are no block of scene files.
+- A brick palace or castle is more than the 6,000 pieces `ruin` allows; in a scene it then stands whole, and the log says so. A building with `breaks` has empty rooms and is not `ruined` or `worn`; over WebGL2 it has plain colours.
 - Four players at one screen, and a game for several is not one over the network: that is `--kind coop`, and the two are not joined.
 - The first player's keys can be changed in the settings, the arrows' only by the game (`bind_right`). Aiming by tilting the gamepad works in games for one.
 - With a finger there is one player. The interface shows the pictures of three cameras at most, models of any number. A mirror seen in another mirror or on a monitor is dull glass.
