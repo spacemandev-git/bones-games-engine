@@ -1,0 +1,571 @@
+/// The country below: its ground, woods, sea, light, and what people have built there.
+/// North is -Z. Snowy mountains stand in the north and fall into the sea behind them; before them lies a high plateau that a canyon full of sea water
+/// winds through, from the east coast to the bay in the west; the south is a green lowland with lakes, an airfield and villages. All round is the sea.
+namespace dogfight
+
+pub struct Land {
+    pub country: kit.Country
+    /// Models that never move, and where they stand.
+    pub still: Vec<(u32, math.Mat4)> = []
+}
+
+/// Metres along one side of the map, and samples of the drawing below that the recipe starts from.
+const MAP_SIDE: f32 = 9216.0
+const DRAFT: u64 = 257
+/// Heights that the draft's sixteen bits span.
+const DRAFT_LOW: f32 = -80.0
+const DRAFT_HIGH: f32 = 1500.0
+
+const RECIPE: str = """
+terrain name=arena seed=14 size=9216 samples=960 sea=0 rain=0
+import file=draft low=-80 high=1500
+noise join=scale height=0.16 scale=300 octaves=5 gain=0.5 seed=3
+erode amount=0.3 talus=46 deposit=0.5
+flatten x=-650 z=2350 radius=120 blend=150
+flatten x=2750 z=1500 radius=100 blend=140
+road path=980,2420,2020,2420 width=290 blend=170 grade=0
+shore width=55 amount=0.9
+"""
+/// What covers it. Laid once, after water has been cut into the land.
+const COVER: str = """
+terrain name=cover
+level height=0
+ground kind=grass
+ground kind=dirt slope=26..91~8 cover=0.55 patch=70
+ground kind=gravel height=420..99999~260 slope=22..38~7 cover=0.6 patch=110
+ground kind=rock slope=35..91~7
+ground kind=grass strength=0.9 height=-99999..420~200 slope=-1..41~6 cover=0.5 patch=90
+ground kind=rock strength=0.9 height=520..99999~200 cover=0.75 patch=130
+ground kind=snow height=600..99999~200 slope=-1..46~9
+ground kind=snow strength=0.85 height=480..99999~200 slope=-1..48~8 curve=-99999..-2~2.5
+ground kind=sand height=-99999..2.4~1.8 slope=-1..22~8
+tint kind=rock r=0.255 g=0.215 b=0.17
+tint kind=dirt r=0.150 g=0.105 b=0.06
+tint kind=grass r=0.108 g=0.158 b=0.046
+tint kind=sand r=0.46 g=0.38 b=0.245
+tint kind=snow r=0.86 g=0.89 b=0.94
+tint kind=gravel r=0.27 g=0.24 b=0.20
+tint kind=mud r=0.13 g=0.088 b=0.05
+"""
+
+/// The middle of the canyon from the east coast to the bay: x, z, and metres from rim to rim.
+const GORGE: [(f32, f32, f32); 17] = [
+    (4900.0, -1150.0, 700.0), (4250.0, -1100.0, 600.0), (3600.0, -1450.0, 500.0), (2950.0, -1400.0, 460.0), (2450.0, -900.0, 450.0), (1800.0, -700.0, 470.0), (1200.0, -1050.0, 450.0), (800.0, -1600.0, 440.0), (150.0, -1650.0, 460.0)
+    (-300.0, -1150.0, 450.0), (-850.0, -750.0, 460.0), (-1450.0, -950.0, 450.0), (-1950.0, -1350.0, 470.0), (-2500.0, -1150.0, 480.0), (-2800.0, -550.0, 520.0), (-2950.0, 150.0, 640.0), (-3100.0, 900.0, 900.0)
+]
+/// The river through the lowland, from the eastern lake through the western one to the bay: x, z, width of the water.
+const RIVER: [(f32, f32, f32); 11] = [(2450.0, 850.0, 110.0), (1950.0, 1250.0, 95.0), (1450.0, 1080.0, 90.0), (1000.0, 1420.0, 95.0), (450.0, 1300.0, 110.0), (-250.0, 1450.0, 120.0), (-900.0, 1300.0, 115.0), (-1350.0, 1620.0, 110.0), (-1800.0, 1400.0, 125.0), (-2250.0, 1600.0, 170.0), (-2800.0, 1500.0, 260.0)]
+/// Lakes lie level with the sea: x, z, radius.
+const LAKES: [(f32, f32, f32); 2] = [(-250.0, 1450.0, 400.0), (2450.0, 800.0, 330.0)]
+/// Rocks that stand in the sea: x, z, radius, height.
+const NEEDLES: [(f32, f32, f32, f32); 12] = [(-3560.0, 640.0, 58.0, 122.0), (-3680.0, 830.0, 42.0, 86.0), (-3430.0, 800.0, 32.0, 58.0), (-3790.0, 600.0, 36.0, 70.0), (-3560.0, 1010.0, 26.0, 34.0), (-3750.0, 2300.0, 200.0, 96.0), (-3540.0, 2130.0, 42.0, 64.0), (3960.0, -1580.0, 60.0, 128.0), (4090.0, -1720.0, 40.0, 82.0), (3840.0, -930.0, 46.0, 96.0), (3990.0, -860.0, 32.0, 56.0), (4080.0, -1430.0, 28.0, 44.0)]
+
+fn mix_to(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+/// 0 at `lo`, 1 at `hi`, soft between; `lo` may be the greater one.
+fn ease(lo: f32, hi: f32, x: f32) -> f32 {
+    let t = ((x - lo) / (hi - lo)).max(0.0).min(1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+/// Metres from a place to the line between two others.
+fn off_line(x: f32, z: f32, a: (f32, f32), b: (f32, f32)) -> f32 {
+    let (ex, ez) = (b.0 - a.0, b.1 - a.1)
+    let t = (((x - a.0) * ex + (z - a.1) * ez) / (ex * ex + ez * ez).max(0.001)).max(0.0).min(1.0)
+    let (qx, qz) = (x - a.0 - ex * t, z - a.1 - ez * t)
+    (qx * qx + qz * qz).sqrt()
+}
+/// Metres to the coast, positive on land: an island with a bay in the west and a cape south of it.
+fn coast(x: f32, z: f32) -> f32 {
+    let ragged = terrain.fbm(x / 1700.0, z / 1700.0, 21, 5, 0.52)
+    let r = (x * x + z * z).sqrt()
+    let (bx, bz) = ((x + 3600.0) / 1.15, z - 1300.0)
+    let bay = (bx * bx + bz * bz).sqrt() - 1300.0 + ragged * 420.0
+    let cape = 250.0 - off_line(x, z, (-2100.0, 2900.0), (-3300.0, 2820.0)) + ragged * 160.0
+    (4000.0 - r + ragged * 760.0).min(bay).max(cape).min(4480.0 - r)
+}
+/// The land in broad strokes, before rain has worked on it.
+fn draft(x: f32, z: f32) -> f32 {
+    let c = coast(x, z)
+    if c <= 0.0 { return (c * 0.12).max(-60.0) }
+    let sway = terrain.fbm(x / 1300.0, z / 1300.0, 33, 4, 0.5)
+    let hills = terrain.fbm(x / 1000.0, z / 1000.0, 41, 5, 0.45)
+    let green = 10.0 + ease(100.0, 1200.0, c) * (16.0 + 44.0 * hills)
+    let up = ease(-150.0, -760.0, z + sway * 420.0) * ease(-50.0, 420.0, c)
+    let high = up * (235.0 + 85.0 * sway + 40.0 * hills)
+    let crest = terrain.ridged(x / 2100.0 + 0.25 * sway, z / 2100.0, 57, 7, 0.55)
+    let mass = ease(-1700.0, -2900.0, z + sway * 350.0) * ease(-50.0, 800.0, c)
+    (green.max(8.0) + high + mass * (120.0 + 1000.0 * crest * crest)) * ease(0.0, 130.0, c)
+}
+/// Points on the curve through `path`, `parts` between two of them.
+fn rounded(path: [(f32, f32, f32)], parts: u32) -> Vec<(f32, f32, f32)> {
+    let out: Vec<(f32, f32, f32)> = []
+    let n = path.len()
+    for s in 0..n - 1 {
+        let (a, b, c, d) = (path[if s == 0 { 0 } else { s - 1 }], path[s], path[s + 1], path[std.num.min(s + 2, n - 1)])
+        for i in 0..parts {
+            let t = i.to_f32() / parts.to_f32()
+            let (t2, t3) = (t * t, t * t * t)
+            let (p, q, r, u) = (-0.5 * t3 + t2 - 0.5 * t, 1.5 * t3 - 2.5 * t2 + 1.0, -1.5 * t3 + 2.0 * t2 + 0.5 * t, 0.5 * t3 - 0.5 * t2)
+            out.push((a.0 * p + b.0 * q + c.0 * r + d.0 * u, a.1 * p + b.1 * q + c.1 * r + d.1 * u, mix_to(b.2, c.2, t)))
+        }
+    }
+    out.push(path[n - 1])
+    out
+}
+/// How far up the canyon's wall one is, 0 on the bed and 1 on the rim, `t` from the middle (0) to the rim (1): two cliffs with a bench of fallen rock between.
+fn cliff(t: f32) -> f32 { 0.02 * ease(0.26, 0.33, t) + 0.48 * ease(0.32, 0.53, t) + 0.12 * ease(0.46, 0.76, t) + 0.38 * ease(0.72, 0.98, t) }
+
+/// The row or column of samples at a place, kept on the map.
+fn sample_near(g: geo.Heights, v: f32) -> u64 { ((v - g.origin_x) / g.cell).max(0.0).min((g.n - 1).to_f32()).to_u64() }
+fn sample_at(g: geo.Heights, i: u64) -> (f32, f32) { (g.origin_x + (i % g.n.to_u64()).to_f32() * g.cell, g.origin_z + (i / g.n.to_u64()).to_f32() * g.cell) }
+/// For every sample within `reach` of a line: its number, metres to the line, and the line's own third number there.
+fn beside(g: geo.Heights, line: [(f32, f32, f32)], reach: f32) -> Vec<(u64, f32, f32)> {
+    let n = g.n.to_u64()
+    let at: Vec<u32> = Vec.filled(g.h.len(), 0u32)
+    let out: Vec<(u64, f32, f32)> = []
+    for s in 1..line.len() {
+        let (a, b) = (line[s - 1], line[s])
+        let (ex, ez) = (b.0 - a.0, b.1 - a.1)
+        let long = (ex * ex + ez * ez).max(0.001)
+        for j in sample_near(g, a.1.min(b.1) - reach)..sample_near(g, a.1.max(b.1) + reach) + 1 { for i in sample_near(g, a.0.min(b.0) - reach)..sample_near(g, a.0.max(b.0) + reach) + 1 {
+            let (px, pz) = (g.origin_x + i.to_f32() * g.cell - a.0, g.origin_z + j.to_f32() * g.cell - a.1)
+            let t = ((px * ex + pz * ez) / long).max(0.0).min(1.0)
+            let (qx, qz) = (px - ex * t, pz - ez * t)
+            let d = (qx * qx + qz * qz).sqrt()
+            if d > reach { continue }
+            let c = j * n + i
+            let k = at[c].to_u64()
+            if k == 0 {
+                out.push((c, d, mix_to(a.2, b.2, t)))
+                at[c] = out.len().to_u32()
+            } else if d < out[k - 1].1 { out[k - 1] = (c, d, mix_to(a.2, b.2, t)) }
+        } }
+    }
+    out
+}
+/// Rounds the gullies that rain has cut into low ground: meadows below, sharp ribs above.
+fn soften_meadows(mut g: geo.Heights) needs { std.tasks.Tasks } {
+    let (n, r) = (g.n.to_u64(), 6u64)
+    let mean: Vec<f32> = g.h.clone()
+    // A running mean along the rows, then along the columns, twice.
+    for pass in 0..4u32 {
+        let from = mean.clone()
+        let turned = pass % 2 == 1
+        par.chunks(mut mean, n * 32) { c, mut rows =>
+            for q in 0..rows.len() {
+                let (i, j) = (q % n, c * 32 + q / n)
+                let sum: f32 = 0.0
+                for k in 0..r * 2 + 1 {
+                    let v = std.num.min((if turned { j } else { i }) + k, n - 1 + r)
+                    let w = std.num.min(if v < r { 0 } else { v - r }, n - 1)
+                    sum += if turned { from[w * n + i] } else { from[j * n + w] }
+                }
+                rows[q] = sum / (r * 2 + 1).to_f32()
+            }
+        }
+    }
+    for i in 0..g.h.len() { if g.h[i] > 0.5 { g.h[i] = mix_to(mean[i].max(0.5), g.h[i], 0.15 + 0.85 * ease(70.0, 210.0, mean[i])) } }
+}
+/// Cuts canyon, river and lakes, and sets rocks into the sea.
+fn cut_water(mut g: geo.Heights) {
+    // Erosion decides how high the last peak gets, so the tops are pressed together above 750 m.
+    for i in 0..g.h.len() { if g.h[i] > 750.0 { g.h[i] = 750.0 + (g.h[i] - 750.0) * 0.75 } }
+    for p in beside(g, rounded(RIVER, 12), 330.0) {
+        let (x, z) = sample_at(g, p.0)
+        let rough = terrain.fbm(x / 220.0, z / 220.0, 81, 3, 0.5)
+        let t = p.1 * (1.0 + 0.3 * rough) - p.2 * 0.5
+        g.h[p.0] = g.h[p.0].min(mix_to(-5.0 + ease(-22.0, 8.0, t) * 6.0, g.h[p.0].max(2.0), ease(0.0, 190.0, t)))
+    }
+    for i in 0..g.h.len() {
+        let (x, z) = sample_at(g, i)
+        for l in LAKES {
+            let (dx, dz) = (x - l.0, z - l.1)
+            if dx.abs() > l.2 * 2.0 || dz.abs() > l.2 * 2.0 { continue }
+            let d = (dx * dx + dz * dz).sqrt() / l.2 + terrain.fbm(x / 420.0, z / 420.0, 83, 4, 0.5) * 0.45
+            g.h[i] = g.h[i].min(mix_to(-9.0 + 9.6 * ease(0.6, 1.0, d), g.h[i].max(1.5), ease(1.0, 1.7, d)))
+        }
+        for s in NEEDLES {
+            let (dx, dz) = (x - s.0, z - s.1)
+            if dx.abs() > s.2 * 1.7 || dz.abs() > s.2 * 1.7 { continue }
+            let rough = terrain.fbm(x / 60.0, z / 60.0, 87, 4, 0.55)
+            let d = (dx * dx + dz * dz).sqrt() / s.2 * (1.0 + 0.35 * rough)
+            g.h[i] = g.h[i].max(s.3 * (0.82 * ease(1.0, 0.62, d) + 0.18 * ease(0.7, 0.0, d)) + (if d < 1.2 { rough * 8.0 } else { -60.0 }) - 60.0 * ease(0.95, 1.4, d))
+            // Broken rock round the foot, so that the wall does not meet the water in teeth.
+            if d < 1.5 { g.h[i] = g.h[i].max(-13.0 + 15.5 * ease(1.45, 0.95, d) + rough * 4.0) }
+        }
+    }
+    for p in beside(g, rounded(GORGE, 18), 520.0) {
+        let (x, z) = sample_at(g, p.0)
+        let rough = terrain.fbm(x / 170.0, z / 170.0, 77, 5, 0.55)
+        let t = (p.1 * (1.0 + 0.22 * rough) + rough * 26.0) / (p.2 * 0.5)
+        if t >= 1.0 { continue }
+        let rim = g.h[p.0]
+        let y = mix_to(-12.0 + ease(0.10, 0.27, t) * 9.0 + rough * 2.0, rim, cliff(t.max(0.0)))
+        // Layers of hard rock stand out as ledges.
+        let bed = (y + rough * 9.0) / 36.0
+        let u = bed - bed.floor()
+        y += (ease(0.2, 0.8, u) - u) * 26.0 * ease(0.0, 24.0, y) * ease(1.0, 0.85, t)
+        g.h[p.0] = y.min(rim)
+    }
+}
+/// Ways between the places: x, z, metres of gravel.
+const WAYS: [[(f32, f32, f32); 5]; 3] = [
+    [(-650.0, 2350.0, 7.0), (-250.0, 2480.0, 7.0), (250.0, 2380.0, 7.0), (620.0, 2520.0, 7.0), (1010.0, 2426.0, 7.0)]
+    [(1990.0, 2416.0, 7.0), (2350.0, 2250.0, 7.0), (2600.0, 1950.0, 7.0), (2680.0, 1700.0, 7.0), (2750.0, 1500.0, 7.0)]
+    [(-650.0, 2350.0, 7.0), (-1100.0, 2500.0, 7.0), (-1600.0, 2700.0, 7.0), (-2300.0, 2850.0, 7.0), (-3180.0, 2830.0, 7.0)]
+]
+/// Fields: middle, half sizes, turn, and what lies there.
+const FIELDS: [(f32, f32, f32, f32, f32, u32); 14] = [
+    (-930.0, 2230.0, 90.0, 60.0, 0.25, 3), (-960.0, 2400.0, 80.0, 70.0, 0.25, 5), (-760.0, 2590.0, 110.0, 55.0, 0.1, 3), (-520.0, 2600.0, 90.0, 65.0, 0.1, 2), (-300.0, 2310.0, 90.0, 75.0, -0.2, 5), (-330.0, 2620.0, 70.0, 60.0, 0.1, 3), (-1130.0, 2270.0, 80.0, 70.0, 0.25, 2)
+    (2960.0, 1660.0, 80.0, 70.0, 0.5, 3), (2560.0, 1390.0, 70.0, 60.0, 0.3, 5), (2920.0, 1330.0, 75.0, 55.0, 0.4, 3), (3080.0, 1500.0, 60.0, 70.0, 0.5, 2), (440.0, 2300.0, 100.0, 60.0, 0.0, 3), (420.0, 2650.0, 110.0, 70.0, 0.15, 5), (190.0, 2560.0, 85.0, 65.0, 0.1, 3)
+]
+/// Only the ground, for rules and tests: the same bits on every machine.
+pub fn ground() -> terrain.Map needs { rhi.Plat, std.tasks.Tasks } {
+    let rows: Vec<f32> = Vec.filled(DRAFT * DRAFT, 0.0f32)
+    par.chunks(mut rows, DRAFT * 8) { c, mut part =>
+        for q in 0..part.len() { part[q] = draft(((q % DRAFT).to_f32() / (DRAFT - 1).to_f32() - 0.5) * MAP_SIDE, ((c * 8 + q / DRAFT).to_f32() / (DRAFT - 1).to_f32() - 0.5) * MAP_SIDE) }
+    }
+    let bytes: Vec<u8> = Vec.with_capacity(rows.len() * 2)
+    for y in rows {
+        let v = (((y - DRAFT_LOW) / (DRAFT_HIGH - DRAFT_LOW)).max(0.0).min(1.0) * 65535.0 + 0.5).to_u32()
+        bytes.push((v % 256).to_u8())
+        bytes.push((v / 256).to_u8())
+    }
+    let (m, cover) = try { (terrain.build_with(terrain.Recipe.parse(RECIPE.trim())?, [terrain.File { name: "draft", bytes: move bytes }])?, terrain.Recipe.parse(COVER.trim())?) } catch { terrain.Bad { why } => {
+        app.log("land: $why")
+        return kit.land_from("terrain size=9216 samples=128 sea=0\nlevel height=20\n")
+    } }
+    soften_meadows(mut m.heights)
+    cut_water(mut m.heights)
+    m.recipe.ground = cover.ground.clone()
+    m.recipe.tints = cover.tints.clone()
+    m.cover(terrain.Rect { x0: 0, z0: 0, x1: m.heights.n, z1: m.heights.n })
+    for f in FIELDS {
+        let (s, c) = f.4.sin_cos()
+        for j in sample_near(m.heights, f.1 - 140.0)..sample_near(m.heights, f.1 + 140.0) { for i in sample_near(m.heights, f.0 - 140.0)..sample_near(m.heights, f.0 + 140.0) {
+            let q = j * m.heights.n.to_u64() + i
+            let (x, z) = sample_at(m.heights, q)
+            let (dx, dz) = (x - f.0, z - f.1)
+            if (dx * c - dz * s).abs() < f.2 && (dx * s + dz * c).abs() < f.3 && m.heights.h[q] > 3.0 { m.lay(q, f.5, 1.0) }
+        } }
+    }
+    for w in WAYS { for p in beside(m.heights, rounded(w, 10), 14.0) { if m.heights.h[p.0] > 2.0 { m.lay(p.0, geo.GRAVEL, ease(13.0, 4.0, p.1) * 0.9) } } }
+    m
+}
+/// Where the parts stand: villages (x, z), the lighthouse, the harbour, the carrier, and the bridges: which point of `rounded(GORGE, 18)`, and the road's height.
+pub const VILLAGES: [(f32, f32); 2] = [(-650.0, 2350.0), (2750.0, 1500.0)]
+pub const LIGHTHOUSE: (f32, f32) = (-3250.0, 2790.0)
+pub const HARBOUR: (f32, f32) = (-2080.0, 1000.0)
+pub const CARRIER: (f32, f32) = (-3050.0, 1650.0)
+const BRIDGES: [(u64, f32); 2] = [(99, 175.0), (242, 120.0)]
+pub fn Land.new(mut k: kit.Kit, move map: terrain.Map) -> Land needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    let still: Vec<(u32, math.Mat4)> = []
+    for i in 0..VILLAGES.len() {
+        let c = VILLAGES[i]
+        still.push((k.batch.add(village(map, c, i.to_u32() * 40 + 3, if i == 0 { 4 } else { 3 }, true)), math.Mat4.from_translation(v3(c.0, map.surface(c.0, c.1), c.1))))
+    }
+    let h = (HARBOUR.0 + 95.0, HARBOUR.1)
+    still.push((k.batch.add(village(map, h, 91, 3, false)), math.Mat4.from_translation(v3(h.0, map.surface(h.0, h.1), h.1))))
+    still.push((k.batch.add(harbour()), math.Mat4.from_translation(v3(HARBOUR.0, 0.0, HARBOUR.1))))
+    still.push((k.batch.add(airfield()), math.Mat4.from_translation(v3(RUNWAY.x, map.heights.height(RUNWAY.x, RUNWAY.z) + 0.45, RUNWAY.z))))
+    still.push((k.batch.add(lighthouse()), math.Mat4.from_translation(v3(LIGHTHOUSE.0, map.surface(LIGHTHOUSE.0, LIGHTHOUSE.1), LIGHTHOUSE.1))))
+    still.push((k.batch.add(carrier()), math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(0.6), v3(CARRIER.0, 0.0, CARRIER.1))))
+    let line = rounded(GORGE, 18)
+    for b in BRIDGES {
+        let (p, q, r) = (line[b.0], line[b.0 - 3], line[b.0 + 3])
+        let way = v3(r.0 - q.0, 0.0, r.1 - q.1).normalize_or_zero()
+        let d = (-way.z, way.x)
+        still.push((k.batch.add(bridge(map, (p.0, p.1), d, b.1)), math.Mat4.from_rotation_translation(math.Quat.from_rotation_y((-d.1).atan2(d.0)), v3(p.0, 0.0, p.1))))
+    }
+    let clearings: Vec<foliage.Clearing> = [foliage.Clearing { x: c.0, z: c.1, radius: 135.0 } for c in [VILLAGES[0], VILLAGES[1], h, LIGHTHOUSE]]
+    for f in FIELDS { clearings.push(foliage.Clearing { x: f.0, z: f.1, radius: f.2.min(f.3) + 12.0 }) }
+    for r in NEEDLES { if r.2 < 100.0 { clearings.push(foliage.Clearing { x: r.0, z: r.1, radius: r.2 }) } }
+    let paths: Vec<foliage.Path> = [foliage.Path { points: [(p.0, p.1) for p in w], width: 34.0 } for w in WAYS]
+    paths.push(foliage.Path { points: [(RUNWAY.x - 1000.0, RUNWAY.z), (RUNWAY.x + 1000.0, RUNWAY.z)], width: 330.0 })
+    let every: Vec<u32> = [geo.GRASS, geo.DIRT]
+    let country = kit.Country.new(mut k, move map, kit.CountryDesc {
+        plants: [foliage.spruce(), foliage.pine(), foliage.oak(), foliage.birch()], seed: 5, mirror: false, reach: 14000.0, sea: .Some(water.WaterDesc { weather: water.Weather.breeze(), mirror: false })
+        clearings, paths
+        rules: [
+            foliage.Rule { species: [foliage.Share { species: 0, weight: 1.0 }, foliage.Share { species: 1, weight: 0.6 }], spacing: 12.0, grounds: every.clone(), height_min: 60.0, height_max: 480.0, slope_max: 0.75, patch: 380.0, bare: 0.45 }
+            foliage.Rule { species: [foliage.Share { species: 2, weight: 1.0 }, foliage.Share { species: 3, weight: 0.7 }], spacing: 12.5, grounds: every.clone(), height_min: 4.5, height_max: 130.0, patch: 260.0, bare: 0.62 }
+        ]
+    })
+    country.grades = kit.Grades { land: [0.25, 0.4, 0.55, 0.75], trees: [0.3, 0.5, 0.8, 1.1], tree_shade: [0.3, 0.4, 1.0, 1.0], sea: [0.4, 0.7, 1.0, 1.25], shade: [false, true, true, true], ..kit.Grades {} }
+    Land { country, still }
+}
+/// Weather and hour, for `kit.KitDesc`: (weather, sun, bearing).
+pub fn weather() -> (sky.Weather, f32, f32) {
+    // The clouds begin above `CEILING`: the kit draws the sea over clouds that lie before it, so nobody may look down on them.
+    (sky.Weather { low: sky.CloudLayer { cover: 0.30, form: 0.85, base: 2450.0, height: 1500.0, density: 0.6, seed: 4 }, high: sky.Cirrus { cover: 0.3 }, haze: 1.5 }, 30.0, 232.0)
+}
+/// Once a frame, before `show`: pushes what stands there.
+pub fn Land.push(l: Land, mut k: kit.Kit) { for s in l.still { k.batch.push(s.0, s.1) } }
+/// Ends the frame: draws the country with everything in the kit.
+pub fn Land.show(mut l: Land, mut k: kit.Kit) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } { l.country.show(mut k, []) }
+
+// What people have built. Plain models without textures: x to the east, y up, z to the south, in metres round the place each stands at.
+const PLASTER: u32 = 0
+const TILES: u32 = 1
+const ASHLAR: u32 = 2
+const TARMAC: u32 = 3
+const WINDOW: u32 = 4
+const SIGNAL: u32 = 5
+const PLATING: u32 = 6
+const PLANKS: u32 = 7
+const GLOW: u32 = 8
+fn masonry() -> Vec<geo.Material> {
+    let m = geo.Material { rough: 0.85 }
+    [
+        geo.Material { albedo: v3(0.70, 0.67, 0.60), ..m }, geo.Material { albedo: v3(0.34, 0.095, 0.05), ..m }, geo.Material { albedo: v3(0.36, 0.32, 0.27), ..m }, geo.Material { albedo: v3(0.075, 0.075, 0.078), ..m }
+        geo.Material { albedo: v3(0.03, 0.05, 0.065), rough: 0.1 }, geo.Material { albedo: v3(0.52, 0.05, 0.03), rough: 0.55 }, geo.Material { albedo: v3(0.27, 0.30, 0.32), rough: 0.5, metal: 0.4 }, geo.Material { albedo: v3(0.20, 0.125, 0.07), ..m }
+        geo.Material { albedo: v3(0.9, 0.8, 0.5), emissive: v3(9.0, 6.8, 3.4) }
+    ]
+}
+/// Adds a flat face with four corners that is seen from the side `out` points to.
+fn flat_face(mut m: geo.Mesh, a: math.Vec3, b: math.Vec3, c: math.Vec3, d: math.Vec3, out: math.Vec3, tint: math.Vec3) {
+    let n = c.sub(a).cross(d.sub(b)).normalize_or_zero()
+    let turned = n.dot(out) < 0.0
+    if turned { n = n.scale(-1.0) }
+    let i = m.vertex_count().to_u32()
+    for p in [a, b, c, d] {
+        let _ = m.add(p, n, 0.0, 0.0)
+        for q in [tint.x, tint.y, tint.z, 1.0f32] { m.color.push(q) }
+    }
+    if turned {
+        m.tri(i, i + 2, i + 1)
+        m.tri(i, i + 3, i + 2)
+    } else {
+        m.tri(i, i + 1, i + 2)
+        m.tri(i, i + 2, i + 3)
+    }
+}
+/// A box from `lo` to `hi`, without its bottom.
+fn crate(lo: math.Vec3, hi: math.Vec3, tint: math.Vec3) -> geo.Mesh {
+    let m = geo.Mesh {}
+    let at = [v3(lo.x, 0.0, lo.z), v3(hi.x, 0.0, lo.z), v3(hi.x, 0.0, hi.z), v3(lo.x, 0.0, hi.z)]
+    let out = [math.Vec3.NEG_Z, math.Vec3.X, math.Vec3.Z, math.Vec3.NEG_X]
+    for i in 0..4u64 {
+        let (a, b) = (at[i], at[(i + 1) % 4])
+        flat_face(mut m, v3(a.x, lo.y, a.z), v3(b.x, lo.y, b.z), v3(b.x, hi.y, b.z), v3(a.x, hi.y, a.z), out[i], tint)
+    }
+    flat_face(mut m, v3(lo.x, hi.y, lo.z), v3(hi.x, hi.y, lo.z), v3(hi.x, hi.y, hi.z), v3(lo.x, hi.y, hi.z), math.Vec3.Y, tint)
+    m
+}
+fn put_crate(mut k: vehicle.Kit, mat: u32, lo: math.Vec3, hi: math.Vec3) { k.put(mat, crate(lo, hi, math.Vec3.ONE), math.Mat4.IDENTITY) }
+/// A house `w` wide (x), `d` deep and `h` to the eaves, with a ridge along x, windows, a chimney, and a footing for sloping ground.
+fn cottage(mut k: vehicle.Kit, at: math.Mat4, w: f32, d: f32, h: f32, tint: math.Vec3, tile: math.Vec3) {
+    let (x, z, top) = (w * 0.5, d * 0.5, h + d * 0.42)
+    k.put(PLASTER, crate(v3(-x, 0.0, -z), v3(x, h, z), tint), at)
+    k.put(ASHLAR, crate(v3(-x - 0.15, -5.0, -z - 0.15), v3(x + 0.15, 0.5, z + 0.15), math.Vec3.ONE), at)
+    let gable = geo.Mesh {}
+    for s in [-1.0f32, 1.0] { flat_face(mut gable, v3(x * s, h, -z), v3(x * s, h, z), v3(x * s, top, 0.0), v3(x * s, top, 0.0), v3(s, 0.0, 0.0), tint) }
+    k.put(PLASTER, gable, at)
+    let roof = geo.Mesh {}
+    let (e, low) = (z + 0.6, h - 0.25)
+    for s in [-1.0f32, 1.0] {
+        flat_face(mut roof, v3(-x - 0.5, low, e * s), v3(x + 0.5, low, e * s), v3(x + 0.5, top + 0.2, 0.0), v3(-x - 0.5, top + 0.2, 0.0), v3(0.0, 1.0, s), tile)
+        flat_face(mut roof, v3(-x - 0.5, low - 0.05, e * s), v3(x + 0.5, low - 0.05, e * s), v3(x + 0.5, top + 0.1, 0.0), v3(-x - 0.5, top + 0.1, 0.0), v3(0.0, -1.0, -s), tile.scale(0.5))
+    }
+    k.put(TILES, roof, at)
+    k.put(ASHLAR, crate(v3(x * 0.45, h, -z * 0.5 - 0.5), v3(x * 0.45 + 1.0, top + 1.3, -z * 0.5 + 0.5), v3(1.0, 0.8, 0.7)), at)
+    let n = (w / 3.2).max(1.0).to_u32()
+    for floor in 0..(h / 2.7).max(1.0).to_u32() { for i in 0..n { for s in [-1.0f32, 1.0] {
+        let (cx, cy) = (-x + w * (i.to_f32() + 0.5) / n.to_f32(), 1.0 + floor.to_f32() * 2.7)
+        k.put(WINDOW, crate(v3(cx - 0.5, cy, if s > 0.0 { z } else { -z - 0.06 }), v3(cx + 0.5, cy + 1.3, if s > 0.0 { z + 0.06 } else { -z }), math.Vec3.ONE), at)
+    } } }
+}
+fn dice_at(i: u32, n: u32) -> f32 { (terrain.hash(i.to_i32(), n.to_i32(), 1207) >> 8u32).to_f32() / 16777216.0 }
+const LIMEWASH: [math.Vec3; 5] = [math.Vec3 { x: 1.0, y: 1.0, z: 1.0 }, math.Vec3 { x: 1.0, y: 0.86, z: 0.62 }, math.Vec3 { x: 0.95, y: 0.72, z: 0.55 }, math.Vec3 { x: 0.80, y: 0.88, z: 0.92 }, math.Vec3 { x: 0.62, y: 0.50, z: 0.40 }]
+/// Houses round a church, on rings that widen, with lanes between them. `mid` is where they gather.
+fn village(m: terrain.Map, mid: (f32, f32), seed: u32, rings: u32, church: bool) -> geo.Model {
+    let k = vehicle.Kit.new("village", masonry(), math.Vec3.ZERO)
+    let y0 = m.surface(mid.0, mid.1)
+    if church {
+        let at = math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(0.3), v3(0.0, 0.0, 0.0))
+        cottage(mut k, at, 22.0, 10.0, 8.0, math.Vec3.ONE, v3(0.55, 0.9, 1.1))
+        k.put(PLASTER, crate(v3(-16.5, -3.0, -3.0), v3(-10.5, 19.0, 3.0), math.Vec3.ONE), at)
+        k.put(WINDOW, crate(v3(-14.4, 14.5, -3.08), v3(-12.6, 17.3, 3.08), math.Vec3.ONE), at)
+        let spire = geo.Mesh {}
+        let (tip, c) = (v3(-13.5, 33.0, 0.0), [v3(-17.0, 19.0, -3.5), v3(-10.0, 19.0, -3.5), v3(-10.0, 19.0, 3.5), v3(-17.0, 19.0, 3.5)])
+        for i in 0..4u64 { flat_face(mut spire, c[i], c[(i + 1) % 4], tip, tip, c[i].add(c[(i + 1) % 4]).scale(0.5).sub(v3(-13.5, 18.0, 0.0)), v3(0.55, 0.9, 1.1)) }
+        k.put(TILES, spire, at)
+    }
+    let n: u32 = 0
+    for r in 1..=rings {
+        let far = 14.0 + r.to_f32() * 23.0
+        let count = (far * std.f32.TAU / 27.0).to_u32()
+        for i in 0..count {
+            n += 1
+            if dice_at(n, seed) < 0.16 + 0.10 * r.to_f32() { continue }
+            let a = (i.to_f32() + 0.35 * dice_at(n, seed + 1) + r.to_f32() * 0.37) / count.to_f32() * std.f32.TAU
+            let far = far + 8.0 * dice_at(n, seed + 2)
+            let (x, z) = (a.cos() * far, a.sin() * far)
+            let y = m.surface(mid.0 + x, mid.1 + z)
+            if y < 1.6 || m.heights.normal(mid.0 + x, mid.1 + z).y < 0.93 { continue }
+            let at = math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(std.f32.HALF_PI - a + 0.35 * (dice_at(n, seed + 3) - 0.5)), v3(x, y - y0, z))
+            let big = dice_at(n, seed + 4)
+            cottage(mut k, at, 9.0 + 6.0 * dice_at(n, seed + 5), 7.0 + 2.5 * big, if big > 0.45 { 5.8 } else { 3.2 }, LIMEWASH[(dice_at(n, seed + 6) * 4.99).to_u64()], v3(1.0, 1.0, 1.0).scale(0.75 + 0.5 * dice_at(n, seed + 7)))
+        }
+    }
+    k.finish()
+}
+/// The runway lies east to west; its middle, length and width.
+pub const RUNWAY: math.Vec3 = math.Vec3 { x: 1500.0, y: 0.0, z: 2420.0 }
+pub const RUNWAY_LONG: f32 = 1000.0
+const RUNWAY_WIDE: f32 = 36.0
+fn airfield() -> geo.Model {
+    let k = vehicle.Kit.new("airfield", masonry(), math.Vec3.ZERO)
+    let (l, w) = (RUNWAY_LONG * 0.5, RUNWAY_WIDE * 0.5)
+    let grey = v3(1.5, 1.5, 1.45)
+    put_crate(mut k, TARMAC, v3(-l, -2.0, -w), v3(l, 0.0, w))
+    k.put(TARMAC, crate(v3(-190.0, -2.0, -92.0), v3(170.0, -0.04, -44.0), grey), math.Mat4.IDENTITY)
+    for x in [-150.0f32, 130.0] { k.put(TARMAC, crate(v3(x - 9.0, -2.0, -46.0), v3(x + 9.0, -0.04, -w), grey), math.Mat4.IDENTITY) }
+    for i in 0..22u32 { put_crate(mut k, PLASTER, v3(-l + 62.0 + i.to_f32() * 40.0, 0.0, -0.5), v3(-l + 84.0 + i.to_f32() * 40.0, 0.1, 0.5)) }
+    for s in [-1.0f32, 1.0] {
+        put_crate(mut k, PLASTER, v3(-l, 0.0, s * (w - 1.2) - 0.35), v3(l, 0.1, s * (w - 1.2) + 0.35))
+        for i in 0..6u32 { for t in [-1.0f32, 1.0] { put_crate(mut k, PLASTER, v3(s * (l - 22.0) - 14.0, 0.0, t * (2.6 + i.to_f32() * 2.4) - 0.7), v3(s * (l - 22.0) + 14.0, 0.1, t * (2.6 + i.to_f32() * 2.4) + 0.7)) } }
+        for i in 0..21u32 { put_crate(mut k, GLOW, v3(-l + i.to_f32() * 50.0 - 0.3, 0.0, s * (w + 1.5) - 0.3), v3(-l + i.to_f32() * 50.0 + 0.3, 0.7, s * (w + 1.5) + 0.3)) }
+    }
+    // Three hangars with round roofs, open to the south.
+    for i in 0..3u32 {
+        let x = -150.0 + i.to_f32() * 62.0
+        for s in [-1.0f32, 1.0] { put_crate(mut k, PLATING, v3(x + s * 23.0 - 0.6, -2.0, -126.0), v3(x + s * 23.0 + 0.6, 6.2, -92.0)) }
+        put_crate(mut k, PLATING, v3(x - 23.0, -2.0, -126.4), v3(x + 23.0, 9.0, -125.6))
+        k.put(WINDOW, crate(v3(x - 22.4, -1.0, -125.0), v3(x + 22.4, 6.0, -94.1), v3(0.4, 0.4, 0.4)), math.Mat4.IDENTITY)
+        k.put(if i == 1 { TILES } else { PLATING }, vehicle.lathe([(-17.5, 24.0), (17.5, 24.0), (17.5, 0.0)], 32), math.Mat4.from_scale_rotation_translation(v3(1.0, 0.36, 1.0), math.Quat.from_rotation_y(std.f32.HALF_PI), v3(x, 6.0, -109.0)))
+        k.put(WINDOW, vehicle.lathe([(-15.0, 0.0), (-15.0, 23.8)], 32), math.Mat4.from_scale_rotation_translation(v3(1.0, 0.36, 1.0), math.Quat.from_rotation_y(std.f32.HALF_PI), v3(x, 6.0, -109.0)))
+    }
+    // The tower, a hut, and fuel.
+    put_crate(mut k, PLASTER, v3(56.0, -2.0, -112.0), v3(65.0, 15.0, -103.0))
+    put_crate(mut k, SIGNAL, v3(55.8, 12.0, -112.2), v3(65.2, 13.4, -102.8))
+    put_crate(mut k, PLATING, v3(53.5, 15.0, -114.5), v3(67.5, 15.6, -100.5))
+    put_crate(mut k, WINDOW, v3(55.0, 15.6, -113.0), v3(66.0, 19.0, -102.0))
+    put_crate(mut k, SIGNAL, v3(54.2, 19.0, -113.8), v3(66.8, 19.8, -101.2))
+    k.bar(PLATING, v3(60.5, 19.8, -107.5), v3(60.5, 28.0, -107.5), 0.15)
+    cottage(mut k, math.Mat4.from_translation(v3(90.0, 0.0, -106.0)), 26.0, 10.0, 3.6, math.Vec3.ONE, v3(0.7, 0.9, 0.8))
+    for i in 0..3u32 { k.put(PLASTER, vehicle.lathe([(0.0, 0.0), (0.0, 5.0), (7.0, 5.0), (8.0, 0.0)], 20), math.Mat4.from_rotation_translation(math.Quat.from_rotation_z(std.f32.HALF_PI), v3(125.0 + i.to_f32() * 14.0, -0.5, -108.0))) }
+    // The windsock, blown out by the wind of `weather`.
+    k.bar(PLATING, v3(-l + 150.0, -1.0, 40.0), v3(-l + 150.0, 9.0, 40.0), 0.14)
+    let blown = math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(-0.32).mul(math.Quat.from_rotation_z(-0.14)), v3(-l + 150.0, 8.6, 40.0))
+    for i in 0..5u32 { k.put(if i % 2 == 0 { SIGNAL } else { PLASTER }, vehicle.lathe([(i.to_f32() * 1.5, 1.0 - i.to_f32() * 0.12), (i.to_f32() * 1.5 + 1.5, 0.88 - i.to_f32() * 0.12)], 12), blown) }
+    k.finish()
+}
+fn lighthouse() -> geo.Model {
+    let k = vehicle.Kit.new("lighthouse", masonry(), math.Vec3.ZERO)
+    let up = math.Quat.from_rotation_z(std.f32.HALF_PI)
+    k.put(ASHLAR, vehicle.lathe([(-8.0, 9.5), (1.2, 9.0), (1.2, 0.0)], 24), math.Mat4.from_rotation_translation(up, math.Vec3.ZERO))
+    for i in 0..6u32 {
+        let (a, b) = (5.4 - i.to_f32() * 0.42, 4.98 - i.to_f32() * 0.42)
+        k.put(if i % 2 == 0 { PLASTER } else { SIGNAL }, vehicle.lathe([(1.0 + i.to_f32() * 6.0, a), (7.0 + i.to_f32() * 6.0, b)], 24), math.Mat4.from_rotation_translation(up, math.Vec3.ZERO))
+    }
+    k.put(PLATING, vehicle.lathe([(37.0, 0.0), (37.0, 4.2), (37.7, 4.2), (37.7, 0.0)], 24), math.Mat4.from_rotation_translation(up, math.Vec3.ZERO))
+    k.put(GLOW, vehicle.lathe([(37.7, 1.9), (41.0, 1.9)], 16), math.Mat4.from_rotation_translation(up, math.Vec3.ZERO))
+    k.put(SIGNAL, vehicle.lathe([(41.0, 0.0), (41.0, 2.9), (44.0, 0.0)], 24), math.Mat4.from_rotation_translation(up, math.Vec3.ZERO))
+    cottage(mut k, math.Mat4.from_translation(v3(22.0, 0.6, 4.0)), 14.0, 8.0, 3.4, math.Vec3.ONE, math.Vec3.ONE)
+    k.finish()
+}
+/// Height of the ground `s` metres from a place along a way across it.
+fn ground_beside(m: terrain.Map, at: (f32, f32), d: (f32, f32), s: f32) -> f32 { m.heights.height(at.0 + d.0 * s, at.1 + d.1 * s) }
+/// How far one goes from a place until the ground is as high as `y`, and stays so for some metres.
+fn way_to(m: terrain.Map, at: (f32, f32), d: (f32, f32), y: f32) -> f32 {
+    let (s, held): (f32, f32) = (20.0, 0.0)
+    while s < 460.0 && held < 40.0 {
+        held = if ground_beside(m, at, d, s) < y + 4.0 { 0.0 } else { held + 2.0 }
+        s += 2.0
+    }
+    s - held
+}
+/// A bridge over the canyon at `at`: one arch from wall to wall, pillars on it, and a level road `y` metres above the water that ends in the rock.
+/// `d` is the way across. In its own space the road runs along x.
+fn bridge(m: terrain.Map, at: (f32, f32), d: (f32, f32), y: f32) -> geo.Model {
+    let k = vehicle.Kit.new("bridge", masonry(), math.Vec3.ZERO)
+    let (back, foot) = ((-d.0, -d.1), y * 0.30)
+    let (e0, e1, a0, a1) = (-way_to(m, at, back, y) - 30.0, way_to(m, at, d, y) + 30.0, -way_to(m, at, back, foot) - 5.0, way_to(m, at, d, foot) + 5.0)
+    let pale = v3(1.35, 1.35, 1.3)
+    k.put(ASHLAR, crate(v3(e0, y - 3.4, -6.5), v3(e1, y, 6.5), pale), math.Mat4.IDENTITY)
+    let under = geo.Mesh {}
+    flat_face(mut under, v3(e0, y - 3.4, -6.5), v3(e1, y - 3.4, -6.5), v3(e1, y - 3.4, 6.5), v3(e0, y - 3.4, 6.5), math.Vec3.NEG_Y, pale)
+    put_crate(mut k, TARMAC, v3(e0 + 0.1, y - 1.0, -4.6), v3(e1 - 0.1, y + 0.12, 4.6))
+    for s in [-1.0f32, 1.0] { k.put(ASHLAR, crate(v3(e0, y, s * 6.1 - 0.35), v3(e1, y + 1.3, s * 6.1 + 0.35), pale), math.Mat4.IDENTITY) }
+    let (mid, half, rise) = ((a0 + a1) * 0.5, (a1 - a0) * 0.5, y - 6.0 - foot)
+    let n: u32 = 28
+    for i in 0..n {
+        let (t0, t1) = (i.to_f32() / n.to_f32() * 2.0 - 1.0, (i + 1).to_f32() / n.to_f32() * 2.0 - 1.0)
+        let (p, q) = (v3(mid + t0 * half, foot + rise * (1.0 - t0 * t0), 0.0), v3(mid + t1 * half, foot + rise * (1.0 - t1 * t1), 0.0))
+        let (r0, r1) = (3.0 + 4.0 * t0 * t0, 3.0 + 4.0 * t1 * t1)
+        let (w, o) = (v3(0.0, 0.0, 4.8), v3(0.0, 1.0, 0.0))
+        flat_face(mut under, p.sub(w), q.sub(w), q.add(w), p.add(w), math.Vec3.Y, pale)
+        flat_face(mut under, p.sub(w).sub(o.scale(r0)), q.sub(w).sub(o.scale(r1)), q.add(w).sub(o.scale(r1)), p.add(w).sub(o.scale(r0)), math.Vec3.NEG_Y, pale)
+        for s in [-1.0f32, 1.0] { flat_face(mut under, p.add(w.scale(s)), q.add(w.scale(s)), q.add(w.scale(s)).sub(o.scale(r1)), p.add(w.scale(s)).sub(o.scale(r0)), v3(0.0, 0.0, s), pale) }
+    }
+    k.put(ASHLAR, under, math.Mat4.IDENTITY)
+    let x = e0 + 16.0
+    while x < e1 - 10.0 {
+        let t = (x - mid) / half
+        let low = if t.abs() < 1.0 { foot + rise * (1.0 - t * t) - 1.0 } else { ground_beside(m, at, d, x) - 6.0 }
+        if low < y - 5.0 { for s in [-1.0f32, 1.0] { k.put(ASHLAR, crate(v3(x - 1.3, low, s * 3.9 - 0.9), v3(x + 1.3, y - 3.0, s * 3.9 + 0.9), pale), math.Mat4.IDENTITY) } }
+        x += 20.0
+    }
+    k.finish()
+}
+/// A carrier at anchor: 230 m long, its bow to the east.
+fn carrier() -> geo.Model {
+    let k = vehicle.Kit.new("ship", masonry(), math.Vec3.ZERO)
+    let hull = geo.Mesh {}
+    let (n, grey) = (24u32, v3(0.85, 0.9, 0.95))
+    // Half its width at the water and at the deck, from stern to bow.
+    let (wet, dry) = ([(0.0f32, 9.5f32), (0.12, 12.5), (0.7, 12.5), (0.9, 5.5), (1.0, 0.2)], [(0.0f32, 14.0f32), (0.1, 15.5), (0.45, 17.5), (0.75, 16.5), (0.93, 11.5), (1.0, 7.5)])
+    for i in 0..n {
+        let (t0, t1) = (i.to_f32() / n.to_f32(), (i + 1).to_f32() / n.to_f32())
+        let (x0, x1, y) = (-115.0 + 222.0 * t0, -115.0 + 222.0 * t1, 17.0f32)
+        // The bow leans ahead.
+        let (o0, o1) = (9.0 * t0 * t0 * t0, 9.0 * t1 * t1 * t1)
+        for s in [-1.0f32, 1.0] { flat_face(mut hull, v3(x0, -4.0, s * vehicle.along(wet, t0)), v3(x1, -4.0, s * vehicle.along(wet, t1)), v3(x1 + o1, y, s * vehicle.along(dry, t1)), v3(x0 + o0, y, s * vehicle.along(dry, t0)), v3(0.0, 0.0, s), grey) }
+        let deck = geo.Mesh {}
+        flat_face(mut deck, v3(x0 + o0, y, -vehicle.along(dry, t0)), v3(x1 + o1, y, -vehicle.along(dry, t1)), v3(x1 + o1, y, vehicle.along(dry, t1)), v3(x0 + o0, y, vehicle.along(dry, t0)), math.Vec3.Y, v3(1.1, 1.1, 1.1))
+        k.put(TARMAC, deck, math.Mat4.IDENTITY)
+        if i > 1 && i < 21 && i % 2 == 0 { put_crate(mut k, PLASTER, v3(x0, y, -3.6), v3(x1, y + 0.12, -2.8)) }
+    }
+    flat_face(mut hull, v3(-115.0, -4.0, -9.5), v3(-115.0, -4.0, 9.5), v3(-115.0, 17.0, 14.0), v3(-115.0, 17.0, -14.0), math.Vec3.NEG_X, grey)
+    flat_face(mut hull, v3(107.0, -4.0, -0.2), v3(107.0, -4.0, 0.2), v3(116.0, 17.0, 7.5), v3(116.0, 17.0, -7.5), math.Vec3.X, grey)
+    k.put(PLATING, hull, math.Mat4.IDENTITY)
+    for s in [-1.0f32, 1.0] { put_crate(mut k, PLASTER, v3(-108.0, 17.0, s * 11.0 - 0.25), v3(92.0, 17.12, s * 11.0 + 0.25)) }
+    // The island to starboard, with its mast and funnel.
+    k.put(PLATING, crate(v3(-6.0, 17.0, 11.0), v3(34.0, 27.0, 17.5), grey), math.Mat4.IDENTITY)
+    k.put(PLATING, crate(v3(4.0, 27.0, 11.5), v3(26.0, 33.0, 17.0), grey), math.Mat4.IDENTITY)
+    put_crate(mut k, WINDOW, v3(3.8, 29.6, 11.3), v3(26.2, 31.4, 17.2))
+    k.put(PLATING, crate(v3(-4.0, 27.0, 12.0), v3(2.0, 36.0, 16.5), v3(0.4, 0.4, 0.4)), math.Mat4.IDENTITY)
+    k.bar(PLATING, v3(15.0, 33.0, 14.2), v3(15.0, 50.0, 14.2), 0.5)
+    for i in 0..3u32 { k.bar(PLATING, v3(15.0, 38.0 + i.to_f32() * 4.0, 10.5 + i.to_f32()), v3(15.0, 38.0 + i.to_f32() * 4.0, 18.0 - i.to_f32()), 0.22) }
+    k.finish()
+}
+/// A quay with a jetty and boats beside it. The land lies to the east, open water to the west.
+fn harbour() -> geo.Model {
+    let k = vehicle.Kit.new("harbour", masonry(), math.Vec3.ZERO)
+    put_crate(mut k, ASHLAR, v3(-14.0, -9.0, -80.0), v3(30.0, 2.4, 80.0))
+    put_crate(mut k, ASHLAR, v3(-150.0, -14.0, 62.0), v3(-10.0, 2.6, 72.0))
+    put_crate(mut k, ASHLAR, v3(-160.0, -14.0, 10.0), v3(-150.0, 2.6, 72.0))
+    for x in [-50.0f32, -95.0] { put_crate(mut k, PLANKS, v3(x - 1.8, 1.2, -10.0), v3(x + 1.8, 1.7, 62.0)) }
+    // A small light at the end of the mole.
+    k.put(SIGNAL, vehicle.lathe([(0.0, 1.8), (9.0, 1.3), (9.0, 0.0)], 14), math.Mat4.from_rotation_translation(math.Quat.from_rotation_z(std.f32.HALF_PI), v3(-155.0, 2.6, 15.0)))
+    k.ball(GLOW, v3(-155.0, 12.4, 15.0), math.Vec3.splat(1.0))
+    for i in 0..3u32 { cottage(mut k, math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(std.f32.HALF_PI), v3(14.0, 2.4, -58.0 + i.to_f32() * 30.0)), 22.0, 12.0, 5.0, LIMEWASH[(i + 1).to_u64()], math.Vec3.ONE.scale(0.8)) }
+    for i in 0..11u32 {
+        let (x, z) = (if i < 5 { -56.0f32 } else { -101.0f32 } + (if i % 2 == 0 { 0.0f32 } else { 12.0 }), 0.0 + (i % 6).to_f32() * 10.0)
+        let at = math.Mat4.from_translation(v3(x, 0.0, z))
+        let hull = geo.Mesh {}
+        for s in [-1.0f32, 1.0] {
+            flat_face(mut hull, v3(-5.0, -0.8, s * 1.2), v3(2.0, -0.8, s * 1.2), v3(2.4, 1.3, s * 1.7), v3(-5.2, 1.0, s * 1.6), v3(0.0, 0.0, s), math.Vec3.ONE)
+            flat_face(mut hull, v3(2.0, -0.8, s * 1.2), v3(5.4, -0.8, 0.0), v3(6.4, 1.9, 0.0), v3(2.4, 1.3, s * 1.7), v3(0.4, 0.0, s), math.Vec3.ONE)
+        }
+        flat_face(mut hull, v3(-5.0, -0.8, -1.2), v3(-5.0, -0.8, 1.2), v3(-5.2, 1.0, 1.6), v3(-5.2, 1.0, -1.6), math.Vec3.NEG_X, math.Vec3.ONE)
+        k.put([PLASTER, SIGNAL, PLATING][(i % 3).to_u64()], hull, at)
+        let deck = geo.Mesh {}
+        flat_face(mut deck, v3(-5.1, 0.7, -1.5), v3(2.3, 0.7, -1.6), v3(2.3, 0.7, 1.6), v3(-5.1, 0.7, 1.5), math.Vec3.Y, math.Vec3.ONE)
+        flat_face(mut deck, v3(2.3, 0.7, -1.6), v3(6.0, 1.3, 0.0), v3(6.0, 1.3, 0.0), v3(2.3, 0.7, 1.6), math.Vec3.Y, math.Vec3.ONE)
+        k.put(PLANKS, deck, at)
+        k.put(PLASTER, crate(v3(-2.6, 0.7, -1.0), v3(0.6, 2.7, 1.0), math.Vec3.ONE), at)
+        k.put(PLANKS, crate(v3(1.2, 0.7, -0.08), v3(1.36, 7.5, 0.08), math.Vec3.ONE), at)
+    }
+    k.finish()
+}
