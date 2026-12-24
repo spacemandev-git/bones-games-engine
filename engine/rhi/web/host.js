@@ -28,17 +28,18 @@ const THREADS = true
 export const helpers = (ask = new URLSearchParams(location.search)) => { if (!THREADS || !globalThis.crossOriginIsolated || typeof Worker === 'undefined') return 0; const n = +(ask.get('BONES_THREADS') || NaN)
   // One core is left for the browser's own work, or a helper that waits for a core would hold up the frame. Seven gained little over three.
   return Number.isInteger(n) ? Math.min(15, Math.max(0, n - 1)) : Math.max(0, Math.min(3, (navigator.hardwareConcurrency || 1) - 2)) }
-// A helper runs the page's own module on the page's own memory, with a stack and thread-local data of its own. Its life is one call.
-const HELPER = `onmessage=async({data:{mod,memory,stack,tls}})=>{const env={memory,bones_now:()=>performance.now()};for(const i of WebAssembly.Module.imports(mod))env[i.name]??=()=>{throw Error(i.name+' in a helper')}
-const X=(await WebAssembly.instantiate(mod,{env})).exports;X.__stack_pointer.value=stack;X.__wasm_init_tls(tls);try{X.bones_help()}catch(e){X.bones_broken();throw e}};postMessage(0)`
+// A helper runs the page's own module on the page's own memory, with a stack and thread-local data of its own. Its life is one call. What stops it, it
+// tells itself: no `error` event comes of a promise.
+const HELPER = `const run=async({mod,memory,stack,tls})=>{const env={memory,bones_now:()=>performance.now()};for(const i of WebAssembly.Module.imports(mod))env[i.name]??=()=>{throw Error(i.name+' in a helper')}
+const X=(await WebAssembly.instantiate(mod,{env})).exports;X.__stack_pointer.value=stack;X.__wasm_init_tls(tls);try{X.bones_help()}catch(e){X.bones_broken();throw e}};onmessage=e=>run(e.data).catch(e=>{postMessage(e+' '+(e.stack||''));throw e});postMessage(0)`
 // The game on several threads, or nothing when anything is in the way: then it runs on one, with the same results.
 export const threaded = async (url, env, step = () => {}, page = { compile: (url, how) => WebAssembly.compileStreaming(fetch(url, how)) }) => {
   const n = helpers(page.params); if (!n) return
-  const crew = [], late = new AbortController(), wait = ms => new Promise(r => setTimeout(r, ms)); let up = false; const end = () => { for (const w of crew) w.terminate() }
+  const crew = [], late = new AbortController(), wait = ms => new Promise(r => setTimeout(r, ms)), end = () => { for (const w of crew) w.terminate() }
   try {
     const src = URL.createObjectURL(new Blob([HELPER], { type: 'text/javascript' })); for (let i = 0; i < n; i++) crew.push(new Worker(src))
     // Helpers start while the game loads. When none can, the load is given up at once.
-    const first = Promise.any(crew.map((w, i) => new Promise((r, no) => { w.onmessage = () => { step('helper ' + (i + 1)); up = true; r() }; w.onerror = e => { e.preventDefault(); no(); if (up) console.error('[bones] a helper stopped: ' + e.message) } }))).catch(() => { late.abort(); throw Error('no helper can start') })
+    const first = Promise.any(crew.map((w, i) => new Promise((r, no) => { w.onmessage = e => { if (e.data) return console.error('[bones] a helper stopped: ' + e.data); step('helper ' + (i + 1)); r() }; w.onerror = e => { e.preventDefault(); no() } }))).catch(() => { late.abort(); throw Error('no helper can start') })
     const load = page.compile(url, { signal: late.signal }).then(m => { step('game file'); return m }), [mod] = await Promise.all([load, Promise.race([first, load.then(() => wait(500)).then(() => { throw Error('no helper started in time') })])]); URL.revokeObjectURL(src)
     for (const i of WebAssembly.Module.imports(mod)) if (!env[i.name] && i.name !== 'memory' && i.name !== 'bones_now') throw Error('unknown host function ' + i.name)
     // Phones may refuse to set aside all that a game could ever ask for.

@@ -14,11 +14,11 @@ const srv = await serve(), home = `http://127.0.0.1:${srv.address().port}/`, b =
 { const p = await b.newPage(); await p.goto(home + 'x/empty.html'); await p.evaluate(async () => { for (let i = 0; i < 20 && !await navigator.gpu?.requestAdapter(); i++) await new Promise(r => setTimeout(r, 200)) }); await p.close() } // the card may be found only when asked again
 const WORKS = new Set(['one thread asked for', 'no shared memory in a worker', 'no file for threads']) // one thread, and yet a worker of its own
 const page = n => s => s.threads === n && !s.worker, worker = n => s => s.threads === n && s.worker
-const visit = async (how, at, broken, run, query = 'BONES_THREADS=4') => { const c = await b.newContext({ viewport: { width: 640, height: 360 } }), p = await c.newPage(), wrong = []; p.heard = []; p.on('console', m => p.heard.push(m.text())); p.on('pageerror', e => wrong.push(e.message)); if (broken) await p.addInitScript(broken)
+const visit = async (how, at, broken, run, query = 'BONES_THREADS=4') => { const c = await b.newContext({ viewport: { width: 640, height: 360 } }), p = await c.newPage(), wrong = []; p.heard = []; p.wrong = wrong; p.on('console', m => p.heard.push(m.text())); p.on('pageerror', e => wrong.push(e.message)); if (broken) await p.addInitScript(broken)
   const go = async () => { await p.goto(`${home}${at}?${query}`); await p.waitForFunction(() => window.bones?.frames > 5, null, { timeout: 300000 }); return p.evaluate(() => ({ threads: bones.threads(), worker: !!bones.worker, errors: bones.errors(), isolated: crossOriginIsolated })) }
   try { const s = await go(); const r = run ? await run(s, p, go) : s.threads === 1 && s.worker === WORKS.has(how); return [r === true && !s.errors && !wrong.length, r === true ? wrong.join() : JSON.stringify([r, s, wrong])] } catch (e) { return [false, String(e.message).split('\n')[0] + wrong] } finally { await c.close() } }
 const cases = {
-  'a helper that stops says why': ['stumble/', null, async (s, p) => s.threads === 1 && s.worker && p.heard.some(t => /a helper stopped: .*stumbled/.test(t)) || p.heard.join()],
+  'a helper that stops says why': ['stumble/', null, async (s, p) => s.threads === 1 && s.worker && p.heard.filter(t => /a helper stopped: .*stumbled/.test(t)).length === 3 && p.wrong.splice(0).every(t => t === 'stumbled') || p.heard.join()],
   'headers: a worker, and four threads': ['a/', null, worker(4)],
   'on the page as asked, and four threads': ['a/', null, page(4), 'BONES_THREADS=4&BONES_WORKER=0'],
   'a canvas that cannot be given away': ['a/', () => { delete HTMLCanvasElement.prototype.transferControlToOffscreen }, page(4)],
