@@ -34,7 +34,7 @@ The two headers below are **not** needed for it, and it pays without them too. O
 By their documentation these browsers can do it: Chrome and Edge 113 (Linux 144, Android 121), Safari 26, Firefox 141 on Windows and 145 on Macs with
 Apple's chips. Tried: Chromium on Linux.
 
-**What it gives**: `docs/PERFORMANCE.md`. **What it costs**: the start of a worker, 0.1 to 0.2 seconds that pass beside the loading, and input that
+**What it gives**: `docs/PERFORMANCE.md`. **What it costs**: the start of a worker, 0.1 to 0.4 seconds, in part beside the loading, and input that
 reaches the picture up to one frame later, if the page is idle.
 
 **A page of your own round the game** talks to it through `window.bones` and events on the canvas, as before. It cannot reach the game's memory or its

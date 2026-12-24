@@ -44,10 +44,25 @@ itself into the browser's WebGPU classes and `requestAnimationFrame`. Beside the
 In 0.5 a browser game runs in a worker of its own and draws from there ([how, and when not](WEB_THREADS.md)). `node tools/bench-worker.mjs GAME` compares
 it with the game on the page's thread, in turns, also with a page that something else holds up for 30 of every 50 ms.
 
-NUMBERS
+Chromium without a window on SpaceSpark (20 cores, Linux arm64), 960x540, 60 pictures a second, in milliseconds. Other work kept two to three times as many
+threads busy as the machine has cores, so read what differs widely, not the last digits. A gap is the time from one picture to the next, usual / slowest twentieth.
+
+| Game | Where | Gap, page calm | Gap, page held up | Input to picture, calm | Input to picture, held up | The page stood still at the start |
+| --- | --- | --- | --- | --- | --- | --- |
+| starter, 4 threads | worker | 16.5 / 21.1 | 16.7 / 22.7 | 18.3 | | 40 |
+| | page | 16.7 / 21.0 | 12.3 / 38.4 | 11.4 | | 876 |
+| show_isle | worker | 16.7 / 23.4 | 16.8 / 23.5 | 12.2 / 21.8 | 14.1 / 40.0 | 74 |
+| | page | 16.7 / 22.9 | 8.2 / 45.8 | 12.2 / 19.6 | 10.6 / 44.2 | 321 |
+| show_sprites | worker | 16.7 / 21.0 | 16.7 / 20.8 | 11.2 / 20.9 | 15.1 / 41.0 | 55 |
+| | page | 16.6 / 22.3 | 9.2 / 45.4 | 10.4 / 17.9 | 10.0 / 41.8 | 237 |
+| show_players, 4 threads | worker | 16.8 / 37.4 | 17.2 / 48.9 | 16.4 / 103.9 | 24.7 / 124.5 | 55 |
+| | page | 16.9 / 30.6 | 27.3 / 57.2 | 15.2 / 83.1 | 29.2 / 266.6 | 1275 |
+
+(show_players calm: 7 rounds of 4 s; held up: 3 rounds of 3 s, where the calm part of the worker was once much worse, 132 against 40 in the slowest twentieth. 7 rounds did not repeat it.)
+Without shared memory the starter does the same: with the page held up 18.1 against 46.6 in the slowest twentieth, and 15 against 751 at the start.
 
 - **What it gains**: a busy page no longer holds up pictures, and the page answers while a game starts. The first picture comes no sooner: the graphics card and
-  the shaders decide that.
+  the shaders decide that, and the worker's own start adds 0.1 to 0.4 seconds.
 - **What it does not gain**: a frame costs the same. Where the graphics card or the game itself is too slow, it is too slow in both.
 - **What it costs**: on a calm page a move of the mouse is in the picture up to half a frame later, for it changes threads once.
 - What is left of the page standing still, on a first visit of some games, is Chrome waiting for its own graphics process (`EstablishGpuChannelSync`).
