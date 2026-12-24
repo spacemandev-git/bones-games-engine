@@ -1,12 +1,11 @@
 namespace village
 
-/// How much the picture may cost.
-@derive(Copy, Eq) pub enum Quality { Low, Medium, High }
-
 /// The village and the country round it on the GPU: everything that stands still, the river, the sky, bounce light.
 pub struct Scenery {
     pub batch: gfx.Batch
-    pub quality: Quality
+    /// Metres from the eye to the last lamp that casts shadows, and to the last shadow of the sun.
+    near: f32 = 90.0
+    reach: f32 = 110.0
     land: terrain.View
     sky: sky.Sky
     river: water.Water
@@ -31,9 +30,8 @@ pub struct Shot {
     pub feet: Vec<math.Vec4> = []
 }
 
-pub fn Scenery.new(mut f: gfx.Frame, p: Place, q: Quality, mut problems: Vec<str>) -> Scenery needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
-    let fine: f32 = match q { .Low => 0.0, .Medium => 0.5, .High => 1.0 }
-    let heavens = sky.Sky.new(mut f, sky.SkyDesc { steps: 56 + (40.0 * fine).to_u32(), air_w: if q == .Low { 96 } else { 128 }, air_h: if q == .Low { 54 } else { 72 }, air_d: if q == .Low { 48 } else { 64 }, moon_light: v3(0.11, 0.14, 0.21) })
+pub fn Scenery.new(mut f: gfx.Frame, p: Place, mut problems: Vec<str>) -> Scenery needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    let heavens = sky.Sky.new(mut f, sky.SkyDesc { steps: 96, air_w: 128, air_h: 72, air_d: 64, moon_light: v3(0.11, 0.14, 0.21) })
     let b = gfx.Batch.new(f)
     let (pictures, coats) = grain(mut problems)
     let ids = [b.add(coated(m, pictures, coats)) for m in p.town.models]
@@ -46,18 +44,31 @@ pub fn Scenery.new(mut f: gfx.Frame, p: Place, q: Quality, mut problems: Vec<str
         } }
         if at.len() > 0 { let _ = b.place(ids[k], at, tint) }
     }
-    let land = terrain.View.new(f, p.map, terrain.ViewDesc { reach: 5000.0, spacing: 0.5, detail: 0.4 + 0.15 * fine })
-    let w = water.Water.new(f, water.WaterDesc { ocean: false, mirror: q != .Low })
+    let land = terrain.View.new(f, p.map, terrain.ViewDesc { reach: 5000.0, spacing: 0.5, detail: 0.55 })
+    let w = water.Water.new(f, water.WaterDesc { ocean: false, mirror: true })
     w.set_inland([water.River { points: p.river.clone(), width: [p.river_width], flow: 9.0, style: water.Style { ripple: 0.045, foam: 0.5, ..water.Style.mountain() } }], [], .Some(p.map.heights.clone()))
-    let green = Green.new(f, p, fine)
-    let bounce = Bounce.new(mut f, p, match q { .Low => gi.Quality.Off, .Medium => gi.Quality.Low, .High => gi.Quality.Medium })
+    let green = Green.new(f, p)
+    let bounce = Bounce.new(mut f, p)
     let room: Vec<i32> = []
     for l in p.town.lamps {
         let at: i32 = -1
         for k in 0..p.town.rooms.len() { if inside(p.town.rooms[k], l.pos, 0.2) { at = k.to_i32() } }
         room.push(at)
     }
-    Scenery { batch: b, quality: q, land, sky: heavens, river: w, green: move green, bounce: move bounce, room }
+    Scenery { batch: b, land, sky: heavens, river: w, green: move green, bounce: move bounce, room }
+}
+/// Fits the picture to the quality. Every frame, before `draw`.
+pub fn Scenery.grade(mut s: Scenery, mut f: gfx.Frame, q: app.Quality) needs { rhi.Host } {
+    f.grade(q.tier, q.scale)
+    s.sky.grade(mut f, q.tier, q.scale)
+    s.land.desc.detail = q.pick([0.4, 0.48, 0.55, 0.7])
+    s.river.mirror = q.tier > 0
+    s.green.forest.refine(q.pick([0.45, 0.65, 0.85, 1.1]), q.pick([0.4, 0.6, 1.0, 1.0]))
+    s.green.grass.share = q.pick([0.35, 0.65, 1.0, 1.0])
+    s.bounce.gi.desc.quality = match q.tier { 0 => .Off, 1 => .Low, 2 => .Medium, _ => .High }
+    // Shadows of lamps cost one pass each, six for a lamp without a direction: only near ones pay, and none when it must be quick.
+    s.near = q.pick([0.0, 7.0, 90.0, 90.0])
+    s.reach = q.pick([60.0, 85.0, 110.0, 130.0])
 }
 /// Lamplight indoors, a little nearer to white: warm walls add the rest.
 fn calm(c: math.Vec3) -> math.Vec3 {
@@ -80,7 +91,7 @@ fn evening(dusk: f32) -> (sky.Weather, sky.Heavens) {
 pub fn Scenery.draw(mut s: Scenery, mut f: gfx.Frame, mut p: Place, t: Shot, mut e: Effects, mut d: cloth.Drape, mut h: Hud, bare: bool, w: u32, hh: u32) needs { rhi.Host } {
     let (weather, heavens) = evening(t.dusk)
     let env = s.sky.prepare(w, hh, sky.View { time: t.time, eye: t.cam.eye, heavens, weather })
-    env.shadow_distance = 110.0
+    env.shadow_distance = s.reach
     // It rained in the afternoon: the streets still shine. Floors indoors are dry.
     let dry = p.room_at(t.cam.eye.sub(v3(0.0, 1.0, 0.0))) >= 0
     s.wet += ((if dry { 0.0f32 } else { WET }) - s.wet).clamp(-0.03, 0.03)
@@ -96,9 +107,7 @@ pub fn Scenery.draw(mut s: Scenery, mut f: gfx.Frame, mut p: Place, t: Shot, mut
         }
     }
     for k in 0..p.town.doors.len() { s.batch.push_tinted(p.town.doors[k].model, p.town.doors[k].at(if k < t.doors.len() { t.doors[k] } else { 0.0 }), p.town.doors[k].tint.extend(1.0)) }
-    // Shadows of lamps cost one pass each, six for a lamp without a direction: only near ones pay, and none when it must be quick.
-    let near: f32 = match s.quality { .Low => 0.0, .Medium => 7.0, .High => 90.0 }
-    for l in mut lights { if l.pos.distance(t.cam.eye) > near { l.shadow = false } }
+    for l in mut lights { if l.pos.distance(t.cam.eye) > s.near { l.shadow = false } }
     s.batch.upload()
     d.upload()
     s.river.tick(t.time)
@@ -109,12 +118,12 @@ pub fn Scenery.draw(mut s: Scenery, mut f: gfx.Frame, mut p: Place, t: Shot, mut
     s.land.update(mut p.map, f)
     s.green.upload(f, p, t.feet)
     // Bounce light may bind the frame anew: before anything is recorded.
-    if s.quality != .Low { s.bounce.gi.upload(mut f) }
+    s.bounce.gi.upload(mut f)
     let c = rhi.Cmd.new()
     s.land.compute(mut c, 4)
     s.river.compute(mut c)
     s.green.compute(f, mut c)
-    if s.quality != .Low { s.bounce.gi.compute(f, mut c) }
+    s.bounce.gi.compute(f, mut c)
     for k in f.shadows() {
         f.begin_shadow(mut c, k)
         s.batch.cast(mut c)

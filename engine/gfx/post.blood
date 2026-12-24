@@ -48,15 +48,17 @@ namespace gfx
     /// leaves and highlights hold still in motion. Takes the place of `fxaa`, and fills up a `scale` below 1. Not while `Frame.blur_from` is set.
     /// Call `Frame.cut` where the picture jumps to another place. See the README for what it costs.
     pub taa: bool = false
-    /// 0..1
+    /// 0..1. 0 also leaves out what makes a smaller `scale` crisp: the picture is only stretched, which costs next to nothing.
     pub sharpen: f32 = 0.35
-    /// Render size as a share of the screen, 0.4..1. The picture is scaled up again at the end. Films may draw larger
+    /// A smaller `scale` is enlarged without looking for edges: a little softer, and next to free (0.03 ms instead of 0.8 at 1080p on a GB10). `Frame.grade` sets it, but on Ultra.
+    pub quick: bool = false
+    /// Render size as a share of the screen, 0.15..1. The picture is scaled up again at the end. Films may draw larger
     /// than the screen, up to 2: textures, geometry and edges get finer and the picture is averaged down.
     pub scale: f32 = 1.0
     /// Above 0: `scale` becomes the upper limit and the renderer lowers it, in steps, to hold this many GPU
     /// milliseconds over the passes that `gfx` times. Needs GPU timers.
     pub target_ms: f32 = 0.0
-    /// The renderer goes no lower than this share for `target_ms`, 0.4..1.
+    /// The renderer goes no lower than this share for `target_ms`, 0.15..1.
     pub least_scale: f32 = 0.4
 }
 /// A look that depends on this frame alone: no adaptation, no occlusion from the last frame. For measuring, comparing
@@ -206,12 +208,17 @@ fn enlarge(uv: vec2f) -> vec3f {
 @fragment fn edges(i: O) -> @location(0) vec4f { return vec4f(smooth_edges(i.uv, 1.0 / vec2f(textureDimensions(src))), 1); }
 const SHARPER = 0.9;
 @fragment fn finish(i: O) -> @location(0) vec4f {
-  let same = all(look.size.xy == look.out.xy); let t = 1.0 / look.out.xy; var m: vec3f; var a: array<vec3f, 4>; var clear = 1.0;
+  let same = all(look.size.xy == look.out.xy);
+  // `sharpen` 0: a plain stretch, which costs next to nothing.
+  if (look.gamma.w == 0.0) { return vec4f(select(px(i.uv), load(vec2i(i.p.xy)), same), 1); }
+  // `quick`, told by the sign: one look instead of sixteen, and what is sharpened are the pixels drawn, not those of the screen.
+  let quick = look.gamma.w < 0.0; let sharp = abs(look.gamma.w);
+  let t = 1.0 / select(look.out.xy, look.size.xy, quick); var m: vec3f; var a: array<vec3f, 4>; var clear = 1.0;
   if (same) { let p = vec2i(i.p.xy); m = load(p); clear = textureLoad(src, p, 0).a; a = array<vec3f, 4>(load(p + vec2i(1, 0)), load(p - vec2i(1, 0)), load(p + vec2i(0, 1)), load(p - vec2i(0, 1))); }
-  else { if (look.size.x > look.out.x) { m = px(i.uv); } else { m = enlarge(i.uv); } a = array<vec3f, 4>(px(i.uv + vec2f(t.x, 0)), px(i.uv - vec2f(t.x, 0)), px(i.uv + vec2f(0, t.y)), px(i.uv - vec2f(0, t.y))); }
+  else { if (quick || look.size.x > look.out.x) { m = px(i.uv); } else { m = enlarge(i.uv); } a = array<vec3f, 4>(px(i.uv + vec2f(t.x, 0)), px(i.uv - vec2f(t.x, 0)), px(i.uv + vec2f(0, t.y)), px(i.uv - vec2f(0, t.y))); }
   // Contrast-adaptive: the negative lobe is limited by the headroom to black and white.
   let lo = min(m, min(min(a[0], a[1]), min(a[2], a[3]))); let hi = max(m, max(max(a[0], a[1]), max(a[2], a[3]))); let room = saturate(min(lo, 1.0 - hi) / max(hi, vec3f(1e-3))); // What moving has softened gets more, but not the dither: contrast of a few levels stays as it is.
-  let more = max(SHARPER - look.gamma.w, 0.0) * (1.0 - clear) * smoothstep(0.012, 0.04, luma(hi - lo)); let w = -sqrt(room) * select(look.gamma.w + more, look.gamma.w, clear >= 1.0) * 0.2;
+  let more = max(SHARPER - sharp, 0.0) * (1.0 - clear) * smoothstep(0.012, 0.04, luma(hi - lo)); let w = -sqrt(room) * select(sharp + more, sharp, clear >= 1.0) * 0.2;
   return vec4f(clamp((m + (a[0] + a[1] + a[2] + a[3]) * w) / (1.0 + 4.0 * w), vec3f(0), vec3f(1)), 1);
 }
 """
