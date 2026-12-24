@@ -12,8 +12,8 @@ fight. First to 20 kills wins, or whoever leads after five minutes. Up to sixtee
 | Seeker | right button or E, once the ring has closed | X | Seeker |
 | Flares, against a seeker behind you | F | B | Flares |
 | Boost | Shift | A | Boost |
-| Brake | Q | L2 | Slow |
-| Look behind | C | Y | |
+| Slow | Q | L2 | Slow |
+| Look back | C | Y | |
 | Scores | Tab | Back | |
 | Invite a friend | I | pause menu | pause menu |
 
