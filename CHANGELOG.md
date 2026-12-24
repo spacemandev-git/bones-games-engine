@@ -8,6 +8,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-23
+
 ### Added
 - `tools/bones share GAME`: a game with its page, files and rooms on one port of your machine. Put any tunnel or HTTPS proxy in front of it, and one link brings all your friends into the same room.
 - `lobby`: the pages on which up to sixteen people meet before a match, with a link to copy, who is ready, a chat, and the host's switches.
@@ -620,7 +622,8 @@ The first complete version, kept private: 0.2.0 is the first public one. Needs t
 - No Windows build. Browser games run on one thread. No hardware ray tracing.
 - In Safari the first visit to a large scene can take a minute, while Safari prepares the shaders.
 
-[Unreleased]: https://github.com/spacemandev-git/bones-games-engine/compare/v0.3.0...main
+[Unreleased]: https://github.com/spacemandev-git/bones-games-engine/compare/v0.4.0...main
+[0.4.0]: https://github.com/spacemandev-git/bones-games-engine/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/spacemandev-git/bones-games-engine/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/spacemandev-git/bones-games-engine/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/spacemandev-git/bones-games-engine/compare/v0.1.0...v0.2.0
