@@ -82,6 +82,11 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Shaders have the code for bounce light only once a game attaches a volume of `gi`. Chrome on an M4 paid for it in every lit pixel: `show_beacons` 18.5 → 14.1 ms a frame, `start_third` 13.6 → 11.8, `starter` 13.2 → 11.8 (1920x1080). `rhi.part(name)` does the same for parts of your own shaders.
 
 ### Fixed
+- `show_worlds`: another world is entered in the same tick whether pictures are drawn or not. A run without pictures never got there.
+- `tools/bones players GAME --replay FILE`: a file whose finding asks for more than ten hours of play is refused, as a kept round is, instead of playing on for ever.
+- `show_players`: a garden without a fault, left open for hours, no longer keeps every input of every round: about 100 MB an hour at 8x.
+- `art`: the tiles of a layer that moves with the camera no longer part by a pixel here and there when a gliding camera draws with fewer pixels (`share`), and the layer stays in its place on every quality. `sprite.View.grain` and `middle` are open for layers of your own.
+- `sprite`: a still part may hold another one, such as `Batch.tiles` or the map of `art`. What came after the inner one was missing from the second picture on. The same part put twice in one frame, with another look or in another view, no longer changes what was put before.
 - `sprite`: a new `Actor` no longer drops the time of its first `tick`, so one made for a single picture shows its clip at that time. The letters and the moths at the lamps of `show_sprites` move now. Clips begun with `play` or `again` are as they were.
 - `pilot`, `tools/bones record` and `tools/bones players`: a key that jumps is learnt as one also where the try ends at a wall. It passed for a key that stops the game, and was never pressed again; in `games/show_players` nobody jumped.
 - `ui`: the check of a screen (`Ui.check`, `preflight`) no longer says of an empty line of text that it has no room.
