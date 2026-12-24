@@ -1,0 +1,121 @@
+namespace dogfight
+
+fn model_triangles(m: geo.Model) -> u64 {
+    let n: u64 = 0
+    for g in m.meshes { n += g.triangle_count() }
+    n
+}
+fn model_size(m: geo.Model) -> math.Aabb {
+    let b = m.meshes[0].bounds()
+    for g in m.meshes {
+        let o = g.bounds()
+        b = math.Aabb { min: b.min.min(o.min), max: b.max.max(o.max) }
+    }
+    b
+}
+/// Whatever is wrong with a model: broken arrays, or two colours in one plane, which flicker.
+fn model_faults(m: geo.Model) -> str {
+    for g in m.meshes { if g.problem() != "" { return g.problem() } }
+    geo.told(m.clashes())
+}
+
+test "every seat has a sound plane of the agreed size, at every level" {
+    for level in 0..3u32 {
+        let shape = airframe(level)
+        for seat in 0..SEATS {
+            let m = painted(shape, seat, level)
+            assert m.meshes[0].problem() == ""
+            let most: u64 = [9000u64, 1600, 300][level.to_u64()]
+            assert model_triangles(m) <= most && m.meshes.len() <= 4
+            let b = model_size(m)
+            assert (b.max.x - TIP.x).abs() < 0.06 && (b.min.x + TIP.x).abs() < 0.06
+            assert b.max.z - b.min.z > 8.7 && b.max.z - b.min.z < 9.5
+        }
+    }
+}
+test "no plane flickers" {
+    // The search is slow: a few seats stand for all.
+    for level in 0..3u32 { for seat in [0u64, 3, 9, 14] { assert model_faults(painted(airframe(level), seat, level)) == "" } }
+}
+test "guns, wing tips and hub are where the others expect them" {
+    let m = painted(airframe(0), 0, 0)
+    // The end of the barrel on both sides, among the points of the metal.
+    for s in [-1.0f32, 1.0] {
+        let end = v3(MUZZLE.x * s, MUZZLE.y, MUZZLE.z)
+        let near: f32 = 9.0
+        for g in m.meshes { for v in 0..g.vertex_count() { near = near.min(g.at(v).distance(end)) } }
+        assert near < 0.05
+    }
+    assert WING_FOIL.at(1.0, 0.3, 1.0).distance(TIP) < 0.05
+    let blades = blades_model()
+    assert model_faults(blades) == "" && (model_size(blades).max.y - BLADE).abs() < 0.05 && model_size(blades).max.z < 0.25
+}
+test "the skins face outwards" {
+    // Of every wing, fin and body: the turn of a triangle agrees with its normals.
+    for m in [painted(airframe(0), 11, 0), painted(airframe(2), 11, 2), seeker_model(), blades_model(), balloon_model(.Arms, true), balloon_model(.Repair, true)] { for g in m.meshes {
+        // By area: at an edge as sharp as a blade's a normal may lean over the smallest triangles.
+        let (right, wrong) = (0.0f32, 0.0f32)
+        for t in 0..g.triangle_count() {
+            let (a, b, c) = (g.idx[t * 3].to_u64(), g.idx[t * 3 + 1].to_u64(), g.idx[t * 3 + 2].to_u64())
+            let turn = g.at(b).sub(g.at(a)).cross(g.at(c).sub(g.at(a)))
+            if turn.dot(g.normal_at(a).add(g.normal_at(b)).add(g.normal_at(c))) < 0.0 { wrong += turn.length() } else { right += turn.length() }
+        }
+        assert right > 0.0 && wrong < right * 0.01
+    } }
+}
+/// Six times what a skin encloses, seen from `mid`: below 0 when it is inside out.
+fn model_volume(m: geo.Model, mid: math.Vec3) -> f32 {
+    let sum: f32 = 0.0
+    for g in m.meshes { for t in 0..g.triangle_count() {
+        let (a, b, c) = (g.at(g.idx[t * 3].to_u64()), g.at(g.idx[t * 3 + 1].to_u64()), g.at(g.idx[t * 3 + 2].to_u64()))
+        sum += a.sub(mid).dot(b.sub(mid).cross(c.sub(mid)))
+    } }
+    sum
+}
+test "no thin part is inside out" {
+    // Its normals come from its triangles and would agree all the same.
+    let out = v3(0.6, 0.8, 0.0)
+    for f in [WING_FOIL, TAIL_FOIL, TAIL_FIN, Foil { root: math.Vec3.ZERO, tip: out.scale(2.0), chord: 1.0, taper: 0.5, round: 14.0, hang: 0.4, thick: (0.07, 0.07) }, Foil { root: math.Vec3.ZERO, tip: out.scale(-2.0), chord: 1.0, taper: 0.5, round: 14.0, hang: 0.4, thick: (0.07, 0.07) }] {
+        let b = Bench.new("foil")
+        b.foil(f, [0.0, 0.5, 0.9, 0.99], [1.0, 0.5, 0.1]) { _t, _u, _side => 0 }
+        assert model_volume(b.finish(plane_inks(0)), f.root) > 0.0
+    }
+    assert model_volume(blades_model(), math.Vec3.ZERO) > 0.0
+}
+test "every plane is much lighter above than below" {
+    for seat in 0..SEATS {
+        let g = painted(airframe(0), seat, 0).meshes[0].clone()
+        // Light and area of what faces up and what faces down, on wings and tailplane.
+        let sum: Vec<f32> = [0.0, 0.0, 0.0, 0.0]
+        for t in 0..g.triangle_count() {
+            let (a, b, c) = (g.idx[t * 3].to_u64(), g.idx[t * 3 + 1].to_u64(), g.idx[t * 3 + 2].to_u64())
+            if g.at(a).x.abs() < 0.7 { continue }
+            let up = g.at(b).sub(g.at(a)).cross(g.at(c).sub(g.at(a))).y
+            let side: u64 = if up > 0.0 { 0 } else { 2 }
+            sum[side] += (g.color[a * 4] + g.color[a * 4 + 1] + g.color[a * 4 + 2]) * up.abs()
+            sum[side + 1] += up.abs()
+        }
+        assert sum[1] > 1.0 && sum[3] > 1.0 && sum[0] / sum[1] > 2.0 * sum[2] / sum[3]
+    }
+}
+test "seekers and balloons are sound" {
+    assert model_faults(seeker_model()) == ""
+    let long = model_size(seeker_model())
+    assert (long.max.z - long.min.z - 2.2).abs() < 0.1
+    for g in [Gift.Repair, Gift.Arms, Gift.Boost] { for fine in [true, false] {
+        let m = balloon_model(g, fine)
+        assert model_faults(m) == ""
+        let b = model_size(m)
+        assert b.min.y < -70.0 && b.max.y > 7.0 && b.max.x < BALLOON + 1.0
+    } }
+}
+test "a stroke lies on its skin and every digit is drawn" {
+    for n in 1..=16u64 {
+        let b = Bench.new("number")
+        b.number(0, n, 1.0, 0.01) { a, c => (v3(a, c, 0.0), math.Vec3.Z) }
+        let m = b.finish(plane_inks(0))
+        let s = model_size(m)
+        assert m.meshes.len() == 1 && (s.max.y - 0.5).abs() < 0.08 && (s.min.y + 0.5).abs() < 0.08 && (s.max.z - 0.01).abs() < 0.001
+        assert s.max.x - s.min.x < 1.45
+    }
+}

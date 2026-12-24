@@ -1,7 +1,7 @@
 namespace lobby
 
 /// What somebody chose on a page. `mode` and `code`: the room to go into.
-struct Choice { mode: str = "", code: str = "", back: bool = false, copy: bool = false, begin: bool = false }
+struct Choice { mode: str = "", code: str = "", back: bool = false, copy: bool = false, begin: bool = false, invite: bool = false }
 
 /// The page before a room: the name, and which room.
 fn Lobby.door(mut l: Lobby, mut u: ui.Ui, relay: bool) -> Choice {
@@ -49,7 +49,7 @@ fn cut(mut u: ui.Ui, name: str, st: ui.TextStyle, most: f32) -> str {
 }
 /// The room before a match: who is there, the link, the chat, and the host's buttons. `waited`: seconds since we came.
 fn Lobby.list(mut l: Lobby, mut u: ui.Ui, link: str, waited: f64) -> Choice {
-    let (back, begin, copy) = (false, false, false)
+    let (back, begin, copy, invite) = (false, false, false, false)
     let away: Option<u32> = .None
     let r = l.online.room
     let inside = r.state != .Joining
@@ -71,12 +71,14 @@ fn Lobby.list(mut l: Lobby, mut u: ui.Ui, link: str, waited: f64) -> Choice {
     } else {
         // Without a link only the code can be told, or typed in by who sits at the other machine.
         u.open("share", ui.Area { dir: .Row, gap: 12.0 })
-        if u.button_as(if link.is_empty() { "Copy the code" } else { "Copy the link" }, ui.Button { tone: if host { ui.Tone.Normal } else { ui.Tone.Quiet }, icon: .Globe }) {
+        if l.hand {
+            if host && u.button_as("Invite a friend", ui.Button { icon: .User }) { invite = true }
+        } else if u.button_as(if link.is_empty() { "Copy the code" } else { "Copy the link" }, ui.Button { tone: if host { ui.Tone.Normal } else { ui.Tone.Quiet }, icon: .Globe }) {
             copy = true
             u.toast("Copied", .Check, .Good)
         }
         u.open("share text", ui.Area { w: .Grow(1.0) })
-        u.small(if link.is_empty() { net.show_code(r.code) } else if at_home(link) { "This link opens on this computer only. Friends need the one with your public address." } else { "Everybody who opens it lands here." })
+        u.small(if l.hand { if host { "Everybody gets a link of their own." } else { "The host can invite more friends." } } else if link.is_empty() { net.show_code(r.code) } else if at_home(link) { "This link opens on this computer only. Friends need the one with your public address." } else { "Everybody who opens it lands here." })
         u.close()
         u.close()
         u.open("people", ui.Area { columns: if wide { 2 } else { 1 }, gap: 6.0, scroll: true, max_h: std.f32.max(room - 400.0, 96.0), look: .Well, pad: 10.0 })
@@ -123,5 +125,114 @@ fn Lobby.list(mut l: Lobby, mut u: ui.Ui, link: str, waited: f64) -> Choice {
         l.asks = 0
     }
     l.online.room = r
-    Choice { back, begin, copy }
+    Choice { back, begin, copy, invite }
+}
+
+const TRUST: str = "You will learn each other's internet address. Invite only people you know."
+fn card_area(u: ui.Ui) -> ui.Area { ui.Area { w: .Px(std.f32.min(u.w - 24.0, 440.0)), gap: if u.h < 460.0 { 8.0 } else { 12.0 }, pad: if u.narrow() || u.h < 460.0 { 16.0 } else { 26.0 }, max_h: u.h - u.safe.top - u.safe.bottom - 16.0 } }
+/// Before the first invitation: the name, and an invitation that somebody got as text. `codes`: there are rooms with codes too, on a page of their own.
+fn Lobby.asking(mut l: Lobby, mut u: ui.Ui, codes: bool) -> Choice {
+    let c = Choice { back: u.back }
+    let came = l.note_of.came.clone()
+    u.dialog("ask", card_area(u))
+    u.heading(if came.is_empty() { "Play with friends" } else { "A friend invites you" })
+    let named = u.field("Your name", mut l.name, "Your name")
+    if std.text.char_count(l.name) > NAME { l.name = tidy(l.name, NAME) }
+    let nameless = tidy(l.name, NAME).is_empty()
+    if l.fresh && nameless && !u.touch { u.focus_last() }
+    l.fresh = false
+    let go = u.button_as(if came.is_empty() { "Invite a friend" } else { "Join" }, ui.Button { tone: .Accent, off: nameless }) || named && !nameless
+    if !nameless { u.offer_last() }
+    if came.is_empty() {
+        c.invite = go
+        if !codes {
+            u.text("Or paste the invitation you got:")
+            let _ = u.field("Invitation", mut l.note_of.pasted, "https://…")
+            if net.is_letter(l.note_of.pasted, false) && !nameless { c.code = std.mem.take(mut l.note_of.pasted) }
+        }
+    } else if go { c.code = came }
+    if u.button_as("@ui.back", ui.Button { tone: .Quiet }) { c.back = true }
+    u.close()
+    c
+}
+/// The invitation, for the host. `link` is the text to send, "" while it is being made.
+fn Lobby.lettering(mut l: Lobby, mut u: ui.Ui, link: str, now: f64) -> Choice {
+    let c = Choice { back: u.back }
+    let q = l.note_of
+    u.dialog("letter", card_area(u))
+    u.heading(if !q.who.is_empty() { "Your friend is here" } else if q.told > 0.0 { "Your friend is on the way" } else { "Invite a friend" })
+    let on = if l.page == .Match { "Play on" } else { "@ui.back" }
+    if !l.hand {
+        u.text(if link.contains("://") { if l.page == .Match { "Send your friends this link. Everybody who opens it drops into this match." } else { "Send your friends this link. Everybody who opens it lands here." } } else { "Your friends choose “Play together” in the title and enter this code:" })
+        if !link.contains("://") { u.heading(net.show_code(link)) }
+        if u.button_as(if link.contains("://") { "Copy the link" } else { "Copy the code" }, ui.Button { tone: if q.copied { ui.Tone.Good } else { ui.Tone.Accent }, icon: if q.copied { .Check } else { .Globe } }) {
+            c.copy = true
+            q.copied = true
+        }
+        if at_home(link) { u.small("This link opens on this computer only. Friends need the one with your public address.") }
+    } else if q.full { u.text("The room is full, or fifteen links are still out.") } else if !q.who.is_empty() {
+        u.text("${q.who} has joined.")
+        if u.button_as("Invite another friend", ui.Button { icon: .User }) { q = Letters {} }
+    } else if q.told > 0.0 {
+        u.text("The two games are looking for each other.")
+        if now - q.told > SLOW {
+            u.text("This takes long. Your friend's page has to stay open. Some networks let nobody through: then a phone's hotspot may help.")
+            if u.button_as("Try a new link", ui.Button { icon: .Retry }) { q = Letters {} }
+        }
+    } else {
+        u.text("1. Send your friend this link, in any chat.")
+        if u.button_as(if link.is_empty() { "One moment…" } else if q.copied { "Copied" } else { "Copy the link" }, ui.Button { tone: if q.copied { ui.Tone.Good } else { ui.Tone.Accent }, off: link.is_empty(), icon: if q.copied { .Check } else { .Globe } }) {
+            c.copy = true
+            q.copied = true
+        }
+        u.text("2. A link comes back from your friend. Open it, or paste it here:")
+        let _ = u.field("Answer", mut q.pasted, "https://…")
+        if c.copy && !u.touch { u.focus_last() }
+        if net.is_letter(q.pasted, true) { c.code = std.mem.take(mut q.pasted) } else if net.is_letter(q.pasted, false) {
+            u.toast("That is your own invitation. The answer comes from your friend", .Info, .Warn)
+            q.pasted = ""
+        }
+        if l.page == .Match { u.small("No need to wait here. The answer finds you in the middle of the match too.") }
+        u.small(TRUST)
+    }
+    if u.button_as(on, ui.Button { tone: if q.who.is_empty() { ui.Tone.Quiet } else { ui.Tone.Accent }, icon: if l.page == .Match { .Play } else { .None } }) { c.back = true }
+    if !q.who.is_empty() { u.offer_last() }
+    u.close()
+    l.note_of = q
+    c
+}
+/// The answer, for the guest.
+fn Lobby.answer(mut l: Lobby, mut u: ui.Ui, link: str) -> Choice {
+    let c = Choice { back: u.back }
+    let ready = link.contains("BONES_ANSWER") || net.is_letter(link, true)
+    let sent = l.note_of.copied
+    u.dialog("answer", card_area(u))
+    u.heading(if sent { "Now send it back" } else { "One step left" })
+    u.text("Send this link back to your friend, in the same chat:")
+    if u.button_as(if !ready { "One moment…" } else if sent { "Copied" } else { "Copy the link" }, ui.Button { tone: if sent { ui.Tone.Good } else { ui.Tone.Accent }, off: !ready, icon: if sent { .Check } else { .Globe } }) {
+        c.copy = true
+        l.note_of.copied = true
+    }
+    if ready { u.offer_last() }
+    u.text("Keep this page open. You drop into the match as soon as your friend has opened the link.")
+    u.small(TRUST)
+    if u.button_as("Leave", ui.Button { tone: .Quiet }) { c.back = true }
+    u.close()
+    c
+}
+/// In the tab that only brought an answer. `taken`: the game in the other tab has it.
+fn Lobby.passed(mut l: Lobby, mut u: ui.Ui, taken: bool, waited: f64) -> Choice {
+    let c = Choice { back: u.back }
+    u.dialog("passed", card_area(u))
+    u.heading(if taken { "Your friend is on the way" } else { "One moment…" })
+    if taken { u.text("Go back to the tab with your game, and close this one.") } else if waited > 3.0 {
+        u.text("No game waits for this answer in this browser. Is yours open somewhere else? Then paste the answer there:")
+        if u.button_as("Copy the answer", ui.Button { tone: .Accent, icon: .Globe }) {
+            c.copy = true
+            u.toast("Copied", .Check, .Good)
+        }
+    }
+    if u.button_as("Play here", ui.Button { tone: .Quiet }) { c.back = true }
+    u.close()
+    c
 }
