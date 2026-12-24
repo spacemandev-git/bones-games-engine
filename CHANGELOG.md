@@ -52,6 +52,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ### Fixed
 - `pilot`, `tools/bones record` and `tools/bones players`: a key that jumps is learnt as one also where the try ends at a wall. It passed for a key that stops the game, and was never pressed again; in `games/show_players` nobody jumped.
+- The players of `pilot` hop once at a thing in their way. Where that was in vain they walk round it, in the next round too, instead of hopping at every second bump.
 - `tools/bones players`: a fall that began in the middle of a long step is proven now; the replay used to throw it away.
 - `ui.field`: the words that say what belongs into an empty field stay until the first letter is typed; they went as soon as the field was chosen.
 - `sky`: clouds no longer come apart in teeth of 16 pixels while the camera turns fast.
