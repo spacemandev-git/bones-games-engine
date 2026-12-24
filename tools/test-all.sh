@@ -4,8 +4,8 @@
 # --part K/N tests every Nth package from the Kth on, so that N machines share the work.
 # --no-gpu leaves out the tests in the files listed at `draws`: they open a GPU.
 cd "$(dirname "$0")/.." || exit 1
-draws="games/vfx_test/* games/vgeo_test/* games/gi_test/* games/gputest/* games/fluid_tests/* games/mat_demo/gpu_tests.blood games/recipes/gpu_tests.blood games/water_demo/a_tests.blood games/light_demo/gpu_tests.blood games/press_test/decode_tests.blood games/press_test/file_tests.blood games/press_test/press_tests.blood"
-long=" village voyage cast fuzz record_check show_beacons rally flight press_test " # Much work in one test: optimised builds, or they pass the 30 s a test has.
+draws="games/vfx_test/* games/vgeo_test/* games/gi_test/* games/gputest/* games/fluid_tests/* games/recipes/gpu_tests.blood games/press_test/decode_tests.blood games/press_test/file_tests.blood games/press_test/press_tests.blood"
+long=" cast fuzz record_check press_test " # Much work in one test: optimised builds, or they pass the 30 s a test has.
 gpu=1; jobs=1; part=1; parts=1; only=" "
 while [ $# -gt 0 ]; do
   case "$1" in

@@ -1,6 +1,6 @@
 // node tools/bench-threads.mjs GAME "QUERY" [THREADS=1,4] [ROUNDS=3] [SETTLE=2] [MEASURE=3]: a browser game on one and on several threads, in turns.
 // Prints frames per second and the time of the game's code in a frame (median and 95th percentile). Build the game first with tools/build-web.sh.
-//   node tools/bench-threads.mjs nav_demo "NAV_MODE=arena&NAV_COUNT=25000"      node tools/bench-threads.mjs phys_demo "SCENE=heap&N=6000"
+//   node tools/bench-threads.mjs starter      node tools/bench-threads.mjs same "SCENE=x"
 import { createServer } from 'node:http'; import { readFileSync, existsSync } from 'node:fs'; import { join, extname } from 'node:path'; import { launch } from './browser.mjs'
 const [game, query = '', list = '1,4', rounds = 3, settle = 2, measure = 3] = process.argv.slice(2), root = join(import.meta.dirname, '../build/web')
 if (!game || !existsSync(join(root, game, 'game.wasm'))) { console.error('usage: node tools/bench-threads.mjs GAME "QUERY" [THREADS] [ROUNDS] [SETTLE] [MEASURE], after tools/build-web.sh GAME'); process.exit(2) }

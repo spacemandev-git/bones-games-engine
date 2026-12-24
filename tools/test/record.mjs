@@ -12,7 +12,7 @@ const fail = why => { console.error(why); clean(); process.exit(1) }
 // A trainer as engine/episode/README.md writes it is killed in the middle: its game must go too.
 async function orphan() {
   const code = /```python\n(import json[^]*?class Live[^]*?)```/.exec(readFileSync('engine/episode/README.md', 'utf8'))[1]
-  const p = spawn('python3', ['-u', '-c', `${code}\ng = Live("build/record-show_neon", 1, 7)\ng.step("1:26:0:0")\nprint(g.game.pid)\ntime.sleep(60)`], { env: { ...process.env, BONES_ASSETS: 'games/show_neon/assets' }, stdio: ['ignore', 'pipe', 'inherit'] })
+  const p = spawn('python3', ['-u', '-c', `${code}\ng = Live("build/record-show_worlds", 1, 7)\ng.step("1:26:0:0")\nprint(g.game.pid)\ntime.sleep(60)`], { env: { ...process.env, BONES_ASSETS: 'games/show_worlds/assets' }, stdio: ['ignore', 'pipe', 'inherit'] })
   const pid = await new Promise(done => { p.stdout.once('data', d => done(Number(d))); p.once('exit', () => done(0)) })
   if (!pid) fail('the trainer of engine/episode/README.md does not run')
   const alive = () => { try { return !/^State:\s+Z/m.test(readFileSync(`/proc/${pid}/status`, 'utf8')) } catch { return existsSync('/proc') ? false : spawnSync('kill', ['-0', `${pid}`]).status === 0 } }
@@ -22,7 +22,7 @@ async function orphan() {
   if (alive()) { process.kill(pid, 'SIGKILL'); fail('the trainer was killed, and its game still runs after 5 s') }
 }
 clean()
-run('show_neon', '--episodes', '2', '--length', '2', '--size', '128x128', '--layers', 'rgb,depth,ids,classes,normals,flow', '--jobs', '2', '--out', out)
+run('show_worlds', '--episodes', '2', '--length', '2', '--size', '128x128', '--layers', 'rgb,depth,ids,classes,normals,flow', '--jobs', '2', '--out', out)
 const list = d => readFileSync(`${d}/episodes.jsonl`, 'utf8').trim().split('\n').map(l => JSON.parse(l)).sort((a, b) => a.id < b.id ? -1 : 1)
 const first = list(out)
 if (first.length !== 2 || first.some(e => e.frames < 20)) fail(`not two whole episodes: ${JSON.stringify(first.map(e => [e.id, e.frames]))}`)

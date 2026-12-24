@@ -73,7 +73,7 @@ that more hours show the same.
 the games. Without it the data are whole, but cannot be added to.
 
 ## Limits
-- Players know keys, places and markers, not rules. They light fires and pass gates, but seldom finish a game; a ship that must first be talked out of the harbour stays there (`voyage`).
+- Players know keys, places and markers, not rules. They light fires and pass gates, but seldom finish a game; a ship that must first be talked out of the harbour stays there ([`voyage`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/voyage) of v0.4.0).
 - In games seen from the side `explore` and `goals` still fall early.
 - A game that has no kit and does not ask for its variant shows the same world and the same light each time.
 - Rain is not varied by the program, since `kit` does not draw it.
