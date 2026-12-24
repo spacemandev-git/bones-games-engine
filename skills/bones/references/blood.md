@@ -70,5 +70,5 @@ A game that uses a threaded package changes three things; [frame.md](frame.md#a-
 | `missing_struct_field` | the struct has a field without a default; look for a `Type.new()` |
 | `hands 'vgeo' the capability 'Scheduler' it may not reach` | `caps` on the `Dep` line do not match the table in [packages.md](packages.md) |
 | `unsupported closure` | a closure can only stand in the call that takes it, not in a `let`; write a named `fn` |
-| `package.lock: … exceeds its package.blood edge: the ref pin` | this compiler belongs to another version of Bones: README, "Updating from 0.2.0" |
+| `package.lock: … exceeds its package.blood edge: the ref pin` | this compiler belongs to another version of Bones: README, "Updating" |
 | a `needs` service is not provided | add it to `needs` of the callers, up to `main` and the exports |
