@@ -33,9 +33,8 @@ tools/blood test games/rally --release    the rules (building the stage is too s
   Rain takes a quarter of the grip on tarmac and dirt, an eighth on gravel.
 - **Ghost.** Your best run with that car, weather and help. Without one, a pace car driven by the game goes ahead of you.
 - **Medals.** From what the car manages by itself: bronze is 15 % slower, silver 1 % slower, gold 7 % faster.
-- **Settings** has a quality choice: Low, Medium, High or Auto. Each holds 14.5 ms of GPU time by lowering the resolution when
-  needed. Auto, the default, steps down a level when that would blur the picture too much, and climbs again with time to
-  spare. It starts on High, in the browser on Medium, and on phones (`BONES_LIGHT=1`) on Low.
+- **Settings** has a quality choice: Automatic, Low, Medium, High or Ultra. Automatic is `app.Quality`: it begins low in a browser and
+  climbs within seconds where there is time to spare.
   `TOUCH=1` shows the buttons for fingers before the first touch.
 
 ## How it is put together
@@ -50,7 +49,6 @@ tools/blood test games/rally --release    the rules (building the stage is too s
 | `road.blood`, `sky.blood`, `scene.blood` | the road's surface, sun and weather over time, one picture in its passes | gfx, sky, water, foliage, terrain |
 | `variant.blood`, `season.blood` | another drive from every number, for recordings; summer, autumn and snow as other colours of the same land | agent, foliage, terrain |
 | `cars.blood`, `fx.blood`, `cams.blood` | bodies, numbers and lamps; dust, mud, spray, smoke, sparks, straw, rain; cameras | vehicle, vfx, seq |
-| `auto.blood` | quality that finds its own level | |
 | `sound.blood` | motors, tyres by surface, wind, rain, crowd, knocks, notes, music that follows the pace | mixer |
 | `hud.blood` | instruments and menus from plain values | ui |
 | `rally.blood` | modes, input, recording, tools | app, logic, agent |
@@ -65,7 +63,7 @@ tools/blood test games/rally --release    the rules (building the stage is too s
 
 ## Tools
 
-`RALLY_BOT=1` lets the car drive itself. `CAR WEATHER HELP RIVALS QUALITY` set a race, `RALLY_FROM=1150` starts it at that
+`RALLY_BOT=1` lets the car drive itself. `CAR WEATHER HELP RIVALS` set a race, `BONES_QUALITY=0` to `3` holds a quality, `RALLY_FROM=1150` starts it at that
 metre, `RALLY_FIXED=0.85` draws at that share of the size whatever it costs, `RALLY_CAM=bonnet|far|side` picks a camera, `RALLY_PAGE=setup|times|settings|pause|results|replay` opens a page.
 `SHEET=folder/ SHEET_STEP=200` takes a picture every 200 m, `BONES_FAST=8` runs 8 ticks a frame.
 For films: `RALLY_PACK=13,28` puts the rivals so many metres ahead, `RALLY_NERVE=1.1` lets the bot drive harder, `RALLY_DUST=3` throws up three times the dust.

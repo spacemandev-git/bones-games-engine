@@ -21,8 +21,7 @@ pub struct Loading {
     /// Steps done in this stage, and in all.
     at: u64 = 0
     steps: u32 = 0
-    quality: Quality
-    light: bool
+    make: Make
     works: Works = Works {}
     survey: Vec<Survey> = []
     land: Vec<Land> = []
@@ -47,7 +46,7 @@ const SLICE: f64 = 45.0
 /// Fine tiles of ground there are before the first picture; the others follow while one looks round.
 const TILES: u64 = 36
 
-pub fn Loading.new(q: Quality, light: bool) -> Loading needs { rhi.Plat } { Loading { quality: q, light, began: rhi.Plat.now_ms() } }
+pub fn Loading.new(q: app.Quality) -> Loading needs { rhi.Plat } { Loading { make: Make.of(q), began: rhi.Plat.now_ms() } }
 /// Works until it is time for a picture, or to the end when nobody watches. The game, once it is there.
 fn Loading.run(mut l: Loading, mut a: app.App, mut f: Front) -> Option<Play> needs { rhi.Host, rhi.Plat, rhi.Net, std.tasks.Tasks } {
     let start = rhi.Plat.now_ms()
@@ -71,7 +70,7 @@ fn Loading.step(mut l: Loading, a: app.App, mut f: Front) needs { rhi.Host, rhi.
     let i = l.at
     l.at += 1
     let over = match l.stage {
-        .Works => l.works.step(i, l.quality)
+        .Works => l.works.step(i, l.make)
         .Land => {
             if i == 0 { l.survey = [survey()] }
             let there = l.survey[0].step() catch { terrain.Bad { .. } => true }
@@ -81,15 +80,14 @@ fn Loading.step(mut l: Loading, a: app.App, mut f: Front) needs { rhi.Host, rhi.
         .Scene => {
             if i == 0 {
                 let w = std.mem.replace(mut l.works, Works {})
-                l.scene = [Scene.new(move w, l.land[0], l.quality)]
-                l.scene[0].light = l.light
+                l.scene = [Scene.new(move w, l.land[0])]
             }
             l.scene[0].water_step(i, mut l.land[0])
         }
         .Hamlets => {
             let t = l.land[0].towns[l.hamlet]
             let h = l.land[0].hamlets[l.hamlet]
-            let grain = if l.light { 0.4 } else { l.quality.tuning().grain }
+            let grain = l.make.grain
             let m = part(t, mut l.thing, grain)
             if m.meshes.len() > 0 {
                 let id = l.scene[0].fine.add(vgeo.build(m))
@@ -108,7 +106,7 @@ fn Loading.step(mut l: Loading, a: app.App, mut f: Front) needs { rhi.Host, rhi.
             i == strips.len()
         }
         .Actors => {
-            l.actors = [Actors.new(mut l.scene[0].frame, mut l.scene[0].things, l.land[0], if l.light { 8192 } else if l.quality == .Low { 16384 } else { 65536 })]
+            l.actors = [Actors.new(mut l.scene[0].frame, mut l.scene[0].things, l.land[0], l.make.smoke)]
             true
         }
         .Hud => {
@@ -117,9 +115,6 @@ fn Loading.step(mut l: Loading, a: app.App, mut f: Front) needs { rhi.Host, rhi.
         }
         .Play => {
             if i == 0 {
-                // Someone who flies wants every frame in time, a picture wants every pixel.
-                if !a.headless { l.scene[0].frame.post.target_ms = 15.0 }
-                l.scene[0].retune(l.quality)
                 l.play = [Play.new(only(mut l.land), only(mut l.scene), only(mut l.actors), only(mut l.hud), f)]
             } else { l.play[0].open() }
             i == 1
@@ -152,18 +147,17 @@ fn country() -> Land needs { rhi.Plat, std.tasks.Tasks } {
     s.finish()
 }
 
-fn Works.step(mut w: Works, i: u64, q: Quality) -> bool needs { rhi.Host, std.tasks.Tasks } {
-    let t = q.tuning()
+fn Works.step(mut w: Works, i: u64, make: Make) -> bool needs { rhi.Host, std.tasks.Tasks } {
     let trees = tree_recipes()
     match i {
         0 => { w.frame = [gfx.Frame.new()] }
-        1 => { w.sky = [sky.Sky.new(mut w.frame[0], sky.SkyDesc { steps: t.clouds, air_w: 128, air_h: 72, air_d: 60 })] }
-        2 => { w.water = [water.Water.new(w.frame[0], water.WaterDesc { detail: t.sea, mirror: t.mirror })] }
-        3 => { w.fine = [vgeo.Vgeo.new(w.frame[0], vgeo.Desc { pages: t.pages, pixels: t.error, shadow_texels: 3.0, triangles: 1000000, shadow_triangles: 400000, clusters: 32768, nodes: 65536 })] }
+        1 => { w.sky = [sky.Sky.new(mut w.frame[0], sky.SkyDesc { steps: 112, air_w: 128, air_h: 72, air_d: 60 })] }
+        2 => { w.water = [water.Water.new(w.frame[0], water.WaterDesc { mirror: false })] }
+        3 => { w.fine = [vgeo.Vgeo.new(w.frame[0], vgeo.Desc { pages: make.pages, pixels: 1.3, shadow_texels: 3.0, triangles: 1000000, shadow_triangles: 400000, clusters: 32768, nodes: 65536 })] }
         _ => {
             let k = i - 4
             if k < trees.len() { w.plants.push(foliage.grow(trees[k])) } else if k == trees.len() {
-                w.forest = [foliage.Forest.of_plants(w.frame[0], std.mem.take(mut w.plants), foliage.ForestDesc { detail: t.trees, shade: 0.5 })]
+                w.forest = [foliage.Forest.of_plants(w.frame[0], std.mem.take(mut w.plants), foliage.ForestDesc { detail: 1.0, shade: 0.5 })]
             } else if w.rock.len() == 0 { w.rock = [rock_model(w.rocks.len())] } else {
                 w.rocks.push(w.fine[0].add(vgeo.build(only(mut w.rock))))
                 return w.rocks.len() == CRAGS
@@ -179,19 +173,18 @@ fn rock_model(i: u64) -> geo.Model {
     geo.Model { name: "crag", meshes: [m.mesh.clone()], materials: [geo.Material { albedo: v3(0.2, 0.19, 0.18), rough: 0.92 }], nodes: [geo.Node { name: "crag", local: math.Transform.IDENTITY, mesh: 0 }] }
 }
 /// Puts the works on the land, still without water and buildings.
-fn Scene.new(move w: Works, l: Land, q: Quality) -> Scene needs { rhi.Host, std.tasks.Tasks } {
-    let t = q.tuning()
+fn Scene.new(move w: Works, l: Land) -> Scene needs { rhi.Host, std.tasks.Tasks } {
     let Works { frame, sky, water, fine, forest, rocks, .. } = w
     let (f, v) = (only(mut frame), only(mut fine))
     // Shade under a clear sky is blue; a little warmth and lift keep it from turning teal on grass.
-    f.post = gfx.Post { scale: t.scale, saturation: 0.98, temperature: 0.12, shadows: 0.5, contrast: 1.0, lift: v3(0.012, 0.005, 0.0) }
+    f.post = gfx.Post { saturation: 0.98, temperature: 0.12, shadows: 0.5, contrast: 1.0, lift: v3(0.012, 0.005, 0.0) }
     for c in l.crags {
         let k = 0.85 + (c.yaw * 7.0).sin() * 0.15
         let _ = v.place(rocks[c.kind], vgeo.Place { pos: c.pos, rot: math.Quat.from_rotation_y(c.yaw), scale: c.scale, tint: v3(k, k, k) })
     }
-    let ground = terrain.View.of_world(f, l.world, terrain.ViewDesc { reach: 26000.0, detail: t.ground, spacing: 0.7 })
+    let ground = terrain.View.of_world(f, l.world, terrain.ViewDesc { reach: 26000.0, detail: 0.36, spacing: 0.7 })
     let (still, things) = (gfx.Batch.new(f), gfx.Batch.new(f))
-    Scene { frame: move f, sky: only(mut sky), ground: move ground, water: only(mut water), forest: only(mut forest), fine: move v, still, things, quality: q }
+    Scene { frame: move f, sky: only(mut sky), ground: move ground, water: only(mut water), forest: only(mut forest), fine: move v, still, things }
 }
 /// Water and woods. True when both are there.
 fn Scene.water_step(mut s: Scene, i: u64, mut l: Land) -> bool needs { rhi.Host } {
