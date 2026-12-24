@@ -21,10 +21,36 @@ pub fn walk_about() needs { rhi.Host, rhi.Plat } {
 - **`Look`** turns a stick into a camera's radians, **`Gyro`** a turned pad; **`Shaker`** plays shakes by name (`tap hit land shot blast engine heartbeat`); **`Feel`** holds what a player set; **`Learn`** asks for the buttons of a device nobody knows. [All about controllers](../../docs/CONTROLLERS.md).
 - **`App.keyboard(on)`**: every frame, whether a text field waits for typing: `a.keyboard(ui.wants_keyboard())`. Phones show their keyboard then; typed characters come as `text`, corrections as Backspace.
 - **`app.env("NAME")`**: a setting, from the environment or from the address of the page. **`app.log`** writes a line to the terminal or console.
+- **`Quality`**: how much the game draws, found while it runs. [Below](#quality).
 - **`Pace`**: call `tick(a.dt)` once a frame; `level` falls while pictures come too slowly and climbs back after smooth seconds.
 - **Without a window**: `BONES_HEADLESS=1 BONES_FRAMES=90 BONES_SHOT=out.png build/GAME` plays 90 frames of 1/60 s and writes the last one. `BONES_SCRIPT=file` plays input, a line each: `frame kind code x y`; `30 1 26 0 0` presses W at frame 30.
 
 A browser has no `while` loop: export `bones_start` and `bones_frame`, as [`starter`](../../games/starter/starter.blood) does.
+
+## Quality
+`app.Quality` finds out how much a machine can draw. `kit` and `stage` have it built in; a game with a frame of its own does this:
+
+```blood
+pub struct Game { app: app.App, frame: gfx.Frame, sky: sky.Sky, quality: app.Quality }   // quality: app.Quality.start()
+fn Game.adapt(mut g: Game) needs { rhi.Host, rhi.Plat } {                                // every frame, after `App.begin`
+    let _ = g.quality.tick(g.app)                                                        // true when the tier has changed
+    g.frame.grade(g.quality.tier, g.quality.scale)                                       // pixels, shadow maps, how a small picture is enlarged
+    g.sky.grade(mut g.frame, g.quality.tier, g.quality.scale)                            // clouds and air
+    g.frame.env.shadow_distance = g.quality.pick([45.0, 65.0, 90.0, 110.0])              // whatever else your game can do with less of
+}
+```
+
+- **Two dials.** `tier` is 0 low, 1 medium, 2 high, 3 ultra: what takes a moment to build. `scale` is the share of the screen's width that is drawn, and changes in small steps.
+- **Where it begins.** In a browser on Low, or one below the tier that held at the last visit; natively on High. It climbs to High by itself, to Ultra only when a player asks.
+- **Why a picture is late.** The graphics card (its timers near the time there is), the page (the game's own code), or neither. For the card it draws fewer pixels, then a lower tier. For the page a lower tier helps, so the pixels stay; on Low it tries fewer of them once, for a page may also wait for the card. When a step down wins nothing, it goes back and leaves that alone for two minutes, unless there are under 25 pictures a second.
+- **When it climbs.** While a frame takes under 60 % of its time, and only as far as the next step is predicted to stay under 80 %. It learns what a step costs on this machine. A climb that was too much doubles the wait before the next, up to five minutes. A tier changes while the view is calm.
+- **What it ignores.** Loading, new pipelines, a hidden or resized window, single long frames.
+- **Fast screens.** 90 Hz and more get all their pictures while at least Medium has time for that. Otherwise it aims for 60 a second and draws better.
+- **Players and tools.** `hold(tier)` when a player chooses, `release()` for automatic; `ui.Settings.steer` does both. `fix(tier)` for films and bots. Without a window it holds High, so pictures and tests repeat. `BONES_QUALITY=0` to `3` holds a tier anywhere, `auto` lets it look.
+- **Your own numbers**: `fewest` and `finest` (millions of pixels per tier), `lines` (what the page's canvas keeps to), `most`. `flat()` sets it up for a 2D game.
+- **Rules never ask for it.** The same input gives the same game on every tier: `node tools/test/tiers.mjs GAME` checks that.
+
+`node tools/quality-trial.mjs GAME` shows how it gets on in Chromium while the card and the processor are kept busy. What it did there: [Performance](../../docs/PERFORMANCE.md#quality).
 
 ## Limits
 - One window. Key codes are places on a US keyboard, not letters.

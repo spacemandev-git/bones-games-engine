@@ -24,6 +24,7 @@ paint.draw(mut b, sprite.Sky {}, mut cmd)
 - **World units** are art pixels, y down. A sprite's place is its feet. `layer`, then `order`, then the order of `put` decide who covers whom; for a view from above use `order: y` and `upright: true`.
 - **Pixel mode** (`Camera.pixel`, on by default) draws one pixel per art pixel, enlarges by a whole number and still scrolls smoothly. Off, sprites are smooth at any scale.
 - **Gliding** (`Camera.glide`, off by default) keeps the pixels as large and as sharp, but lets everything move by single pixels of the screen. Take it for far layers and for a camera that follows softly: without it they tremble by one art pixel against each other. Turned sprites then have finer edges than the grid of the art, and glows (`blob`) larger than 16 are smooth.
+- **Slow machines**: `camera.share = quality.scale` ([app.Quality](../app/README.md#quality)) draws gliding art with fewer pixels, for a third of the time at 4K. Its pixels stay as large and as sharp; things glide in halves or thirds of an art pixel, or in whole ones, and the camera as before.
 - **Tiles**: `Square`, `Diamond`, `Hex`. `auto` picks among 16 pictures by joined edges or 47 by edges and corners (`blob_masks()` lists them in order). `center`, `cell_at`, `path` work on all three.
 - **Walker**: late and early jumps, short hops, one-way planks, moving platforms, corner slip, extra jumps. `landed`, `jumped`, `wall` are for effects.
 - **World**: balls and boxes with stacking, friction and bounce, against square tiles. `knock` is for sounds.
