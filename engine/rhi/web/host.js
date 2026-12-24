@@ -191,7 +191,8 @@ const hire = async (wasmUrl, canvas, stopped, page) => {
   const line = (id, act, x) => { const l = lines.get(id); if (!l) return; try { l[act](x) } catch { } if (act === 'send') post(['line', id, 'sent', x.length, l.load()]); if (act === 'close') lines.delete(id) }
   const keep = (k, t, n) => { try { page.keep(k, t) } catch { let was; try { was = page.kept(k) } catch { } post(['full', n, was]) } }
   Object.assign(does, { stopped, line, news: (frames, count, said, waits, crew, talks) => { Object.assign(state, { frames, count, waits, crew, talks }); if (said !== null) state.said = said }, keep: (n, k, t) => { keep(k, t, n); post(['kept', n]) }, picture: p => asked.shift()(p), link: t => state.link.send(t),
-    peer: (id, calls, stun) => { const say = (k, v) => post(['line', id, k, v]), l = page.peer(calls, stun, say); if (l) lines.set(id, l); else say('state', 2) },
+    peer: (id, calls, stun) => { const say = (...a) => post(['line', id, ...a]), l = page.peer(calls, stun, say); if (!l) return say('state', 2); lines.set(id, l)
+      l.w.bufferedAmountLowThreshold = 1 << 14; l.w.onbufferedamountlow = () => say('sent', 0, l.load()) }, // a game that found the line full sends nothing, so nothing else would tell it
     shake: (i, kind, how) => { try { const g = page.pads().find(g => g?.index === i), p = kind ? g?.vibrationActuator?.playEffect(kind, how) : g?.hapticActuators?.[0]?.pulse(...how); p?.catch?.(() => {}) } catch { } } })
   for (const k of ['start', 'sound', 'keyboard', 'isolate', 'title', 'capture', 'typing_at', 'clip', 'save']) does[k] = page[k]
   // What the worker is told of the page: events as they come, the size of the canvas and the pads once a picture, the rest when it changes.
