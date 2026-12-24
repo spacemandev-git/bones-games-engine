@@ -1,0 +1,137 @@
+// Copied from `tls` of Blood v0.0.21 by tools/p256.mjs, which also compares it. Do not edit.
+// Copyright (c) 2026 Anomaly, under the MIT licence: see THIRD_PARTY.md.
+// P-384 and whatever else is not used here was left out, so a comment may speak of things that are not there.
+namespace p256
+
+// ct.blood
+
+/// Overwrites `b` with zeros using a volatile memset (`std.mem.volatile_zero`) that LLVM cannot
+/// eliminate as a dead store.
+priv fn zeroize_bytes(mut b: [u8]) {
+    std.mem.volatile_zero(mut b)
+}
+
+/// Linear token embedded in secret-bearing structs so the compiler rejects both implicit
+/// copies and silent drops without calling the owner's `wipe` routine.
+pub linear struct WipeGuard { priv armed: u8 }
+
+pub fn WipeGuard.new() -> WipeGuard { WipeGuard { armed: 1 } }
+
+priv fn WipeGuard.disarm(move g: WipeGuard) { let WipeGuard { armed: _ } = g }
+
+/// Internal/harness-only: disarms a linear `WipeGuard` without zeroizing its owning struct.
+/// External callers must call the owner's `wipe` method instead.
+@inline(always)
+priv fn disarm_wipe_guard(move g: WipeGuard) { g.disarm() }
+
+// bytes.blood
+
+/// Variable-width big-endian unsigned integer (`0..=8` bytes) starting at `at`.
+priv fn be_uint(d: [u8], at: u64, n: u64) -> u64 requires n <= 8 && at + n <= d.len {
+    let v: u64 = 0
+    for i in 0..n { v = (v << 8) | d[at + i].to_u64() }
+    v
+}
+
+/// The bytes of `s` that `src` holds; a range past the end of `src` traps `bounds_check`.
+priv fn span_bytes(src: [u8], s: std.bytes.Span) -> [u8] {
+    src[s.off.to_u64()..s.off.to_u64() + s.len.to_u64()]
+}
+
+// types.blood
+
+/// The SHA-2 a suite runs its transcript and key schedule on (RFC 8446 §B.4), and a signature
+/// its digest.
+@derive(Eq, Show, Copy)
+pub enum HashAlg { Sha256, Sha384, Sha512 }
+
+/// Digest bytes (FIPS 180-4 §1).
+pub fn HashAlg.len(h: HashAlg) -> u64 {
+    match h {
+        HashAlg.Sha256 => 32
+        HashAlg.Sha384 => 48
+        HashAlg.Sha512 => 64
+    }
+}
+
+/// A key-exchange group (RFC 8446 §4.2.7). `X25519MLKEM768` (0x11ec) joins here with its module:
+/// nothing may assume a share is at most 65 bytes (its is 1,216). `Secp384r1` is exposed for
+/// standalone `p384_shared` / `BadKeyShare` and is not yet listed in `GROUPS` or negotiated by the
+/// handshake.
+@derive(Eq, Show, Copy)
+pub enum Group { X25519, Secp256r1, Secp384r1 }
+
+/// A peer's key share was refused (`Rule.BadKeyShare`).
+@derive(Eq, Show, Copy)
+pub struct BadKeyShare { pub group: Group }
+
+/// A signature does not verify under the key it was checked with.
+@derive(Eq, Show, Copy)
+pub struct BadSignature {}
+
+/// DER that is not canonical, at byte `at` of the buffer it was read from.
+@derive(Eq, Show, Copy)
+pub struct BadDer { pub at: u64 }
+
+/// 32 secret bytes: an (EC)DHE shared secret on its way into the key schedule. Linear, so it is
+/// wiped by the one thing that consumes it and cannot be copied, printed or packed on the way.
+pub linear struct Secret32 { priv bytes: [u8; 32] }
+
+impl std.Show for Secret32 {
+    fn show(x: Self, mut s: str) { s.push("<REDACTED>") }
+}
+
+pub fn Secret32.from_array(bytes: [u8; 32]) -> Secret32 { Secret32 { bytes } }
+
+/// The bytes, for the primitive that must compute on them. The copy is the caller's to wipe.
+pub fn Secret32.expose(s: Secret32) -> [u8; 32] { s.bytes }
+
+/// Zeroes the 32-byte secret array in place.
+pub fn Secret32.zeroize(mut s: Secret32) {
+    zeroize_bytes(mut s.bytes)
+}
+
+/// Zeroes `s` in place before disarming the linear handle.
+///
+/// Compiler boundary: `CallStage.OwnedValue` (`compiler/llvm/llvm_calls.blood`) passes a
+/// movable `ParamConvention.Move` aggregate directly without copying when
+/// `can_move_owned_arg_direct` holds (`ParamAbi.AggregateByMovePtr` with unique operand
+/// identity, backed by its own `ScratchAlloca` or an unguarded, non-borrowed, non-`needs_zero`,
+/// interior-mut-free, disjoint `BorrowedPtr` slot), and still stages a copy of `owns_buf`
+/// arguments otherwise; cross-unit non-leaf borrows (`decoded_nocapture`) force a copy on a
+/// later move, and matching an enum by move copies the payload. When holding a local secret
+/// after a borrow (or inside an `owns_buf` / enum wrapper), zeroize in place before moving to
+/// consume the handle.
+pub fn Secret32.wipe(move s: Secret32) {
+    s.zeroize()
+    let Secret32 { bytes: _ } = s
+}
+
+// sha2.blood
+
+/// HMAC-`alg`(key, data), in one call (delegating to `std.crypto.hmac_sha*_into`).
+@inline
+pub fn hmac_into(alg: HashAlg, key: [u8], data: [u8], mut out: [u8]) requires out.len == alg.len() {
+    match alg {
+        HashAlg.Sha256 => std.crypto.hmac_sha256_into(key, data, mut out)
+        HashAlg.Sha384 => std.crypto.hmac_sha384_into(key, data, mut out)
+        HashAlg.Sha512 => std.crypto.hmac_sha512_into(key, data, mut out)
+    }
+}
+
+// handshake.blood
+
+/// Reserves a `width`-byte length at the end of `out` and answers where the bytes it counts
+/// start; `hs_close_len` writes it once they are there, so a length is never worked out twice.
+priv fn hs_open_len(mut out: std.bytes.Bytes, width: u64) -> u64 {
+    for _ in 0..width { out.push_byte(0) }
+    out.len()
+}
+
+/// Writes how many bytes were appended since `hs_open_len` answered `body` into the `width`
+/// bytes before it, big-endian. A count that does not fit traps: a ClientHello cannot carry it.
+priv fn hs_close_len(mut out: std.bytes.Bytes, body: u64, width: u64)
+    requires width >= 1 && width <= 3 && body >= width && body <= out.len() && (out.len() - body) >> (8 * width) == 0 {
+    let n: u64 = out.len() - body
+    for i in 0..width { out.set(body - 1 - i, ((n >> (8 * i)) & 0xff).to_u8()) }
+}

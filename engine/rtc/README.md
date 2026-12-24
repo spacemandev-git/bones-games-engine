@@ -3,7 +3,7 @@
 The other end of a browser's `RTCDataChannel`, in Blood: STUN, ICE, DTLS 1.2 and SCTP for one UDP socket. Two native games find each other with it
 through home routers as well. Pure: packets, milliseconds and random bytes go in, packets come out; the socket and the clock are yours.
 
-**Nobody has audited this, nor the curves and ciphers of Blood's `tls` and `std.crypto` under it.** It keeps out the curious; do not trust secrets to it.
+**Nobody has audited this, nor the curves and ciphers of [`p256`](../p256/README.md) and `std.crypto` under it.** It keeps out the curious; do not trust secrets to it.
 
 ```blood
 let me = rtc.Identity.new(entropy)                      // once per start: a key and a certificate
@@ -24,7 +24,7 @@ match p.state { .Waiting | .Trying => {}, .Open => {}, .Closed(why) => show(why)
   `tell`. `sdpOf` and `cardOf` in [`tools/test/rtc-page.js`](../../tools/test/rtc-page.js) turn cards into SDP and back. It hides its own addresses, so it must be able to reach one of yours.
 - **STUN alone:** `stun_ask(id)` with 12 random bytes, `stun_address(packet, id)` for the reply, `stun_answer(packet, ip, port)` for a server, which keeps nothing.
 - `route`, `mirror` (your address as they see it), `rtt`, `silence`, `pending`, `skipped` tell how it goes. `close(why)` hands over what was told, then says goodbye; flush until `gone()`.
-- Whoever depends on `rtc` must grant `caps: [.Fs]`, because Blood's `tls` asks for it. Nothing here opens a file.
+- It asks for no `caps`, so nobody above it has to grant any.
 
 ## Limits
 | | |

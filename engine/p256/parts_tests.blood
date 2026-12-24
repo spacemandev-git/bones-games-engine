@@ -1,0 +1,87 @@
+// Copied from `tls` of Blood v0.0.21 by tools/p256.mjs, which also compares it. Do not edit.
+// Copyright (c) 2026 Anomaly, under the MIT licence: see THIRD_PARTY.md.
+// P-384 and whatever else is not used here was left out, so a comment may speak of things that are not there.
+namespace p256
+
+// mont.blood
+
+/// Whether `a[0..k] < b[0..k]`, scanning all `k` limbs with branchless borrows.
+priv fn mont_less(a: [u64], b: [u64], k: u64) -> bool requires a.len >= k && b.len >= k {
+    let borrow: u64 = 0
+    for i in 0..k { borrow = mont_sbb(a[i], b[i], borrow).hi }
+    std.crypto.ct_is_zero_u64(borrow ^ 1) == 1
+}
+
+/// Appends the low `len` bytes of `x`, most-significant byte first.
+priv fn mont_store_be(x: [u64], len: u64, mut out: std.bytes.Bytes) requires len <= 8 * x.len {
+    out.reserve(len)
+    let full: u64 = len >> 3
+    let rem: u64 = len & 7
+    if rem != 0 {
+        // `len <= 8 * x.len` with `rem != 0` implies `full < x.len`.
+        let top: u64 = x[full]
+        for i in 0..rem { out.push_byte(((top >> (8 * (rem - 1 - i))) & 0xff).to_u8()) }
+    }
+    let tmp: [u8; 8] = [0; 8]
+    let w: u64 = full
+    while w > 0 {
+        w -= 1
+        std.bytes.store_u64_be_slice(mut tmp, 0, x[w])
+        out.push_bytes(tmp)
+    }
+    std.mem.volatile_zero(mut tmp)
+}
+
+/// Branchless `x = 2x mod n` for `x < n`, using caller scratch `t` (`t.len > k`).
+@inline
+priv fn mont_double_mod(mut x: [u64], n: [u64], mut t: [u64], k: u64)
+    requires x.len >= k && n.len >= k && t.len > k {
+    let carry: u64 = 0
+    for i in 0..k {
+        let hi: u64 = x[i] >> 63
+        t[i] = (x[i] << 1) | carry
+        carry = hi
+    }
+    t[k] = carry
+    mont_reduce(mut x, t, n, k)
+}
+
+// ecdsa.blood
+
+/// Whether `point` is the uncompressed encoding 0x04 || X || Y (SEC 1 §2.3.3) of a point on
+/// `curve`: the right length, X and Y below the field prime, and y^2 = x^3 - 3x + b. A
+/// compressed or hybrid encoding and the point at infinity are not.
+pub fn ec_point_valid(curve: Curve, point: [u8]) -> bool {
+    match ec_point_read(ec_curve(curve), point) { .Some(pt) => { ec_wipe_point(move pt); true }, .None => false }
+}
+
+/// Appends the 65-byte uncompressed public point d·G for a `d` that `p256_scalar_valid` accepts.
+pub fn p256_public(d: [u8; 32], mut out: std.bytes.Bytes) {
+    let buf: [u8; 65] = [0; 65]
+    p256_public_into(d, mut buf)
+    out.push_bytes(buf)
+}
+
+/// The point at infinity, the zero of the group.
+priv fn ec_point_zero(c: EcCurve) -> EcPoint { EcPoint { guard: WipeGuard.new(), x: [0; 6], y: c.p.one, z: [0; 6] } }
+
+// der.blood
+
+priv const DER_BIT_STRING: u8 = 0x03
+
+priv const DER_OCTET_STRING: u8 = 0x04
+
+priv const DER_NULL: u8 = 0x05
+
+priv const DER_OID: u8 = 0x06
+
+/// Whether every byte of the range has been read.
+pub fn DerReader.done(r: DerReader) -> bool { r.at == r.end }
+
+// bytes.blood
+
+pub fn array32(src: [u8]) -> [u8; 32] requires src.len == 32 {
+    let out: [u8; 32] = [0; 32]
+    for i: u64 in 0..32 { out[i] = src[i] }
+    out
+}

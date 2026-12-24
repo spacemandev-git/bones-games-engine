@@ -1,0 +1,53 @@
+/// The answers of the copy beside those of the `tls` it was copied from. tools/p256.mjs compares the text.
+namespace p256
+
+fn scalar(i: u64, what: str) -> [u8; 32] {
+    let d = std.crypto.sha256(std.bytes.of_str("$what $i"))
+    // Few and many leading zeros come too.
+    for k in 0..i % 5 { d[k] = 0 }
+    d
+}
+test "keys, shared secrets and signatures are those of tls" {
+    for i in 0..40u64 {
+        let (d, e, digest) = (scalar(i, "one"), scalar(i, "other"), scalar(i, "said"))
+        assert p256_scalar_valid(d) && tls.p256_scalar_valid(d)
+        let (p, q, r): ([u8; 65], [u8; 65], [u8; 65]) = ([0u8; 65], [0u8; 65], [0u8; 65])
+        p256_public_into(d, mut p)
+        tls.p256_public_into(d, mut q)
+        p256_public_into(e, mut r)
+        assert p == q
+        let ours = try { p256_shared(d, r)? } catch { BadKeyShare { .. } => { assert false } }
+        let theirs = try { tls.p256_shared(e, p)? } catch { tls.BadKeyShare { .. } => { assert false } }
+        let same = ours.expose() == theirs.expose()
+        ours.wipe()
+        theirs.wipe()
+        let sign = ecdsa_p256_sign(d, digest)
+        assert same && sign == tls.ecdsa_p256_sign(d, digest)
+        // Good, then with one byte changed.
+        for bad in [false, true] {
+            if bad { sign[(i * 7) % sign.len()] ^= 1 }
+            let here = try {
+                ecdsa_verify(.P256, p, digest, sign)?
+                true
+            } catch { BadSignature { .. } => false }
+            let there = try {
+                tls.ecdsa_verify(.P256, p, digest, sign)?
+                true
+            } catch { tls.BadSignature { .. } => false }
+            assert here != bad && here == there
+        }
+        r[64] ^= 1
+        let off = try {
+            p256_shared(d, r)?.wipe()
+            false
+        } catch { BadKeyShare { .. } => true }
+        assert off
+    }
+    assert !p256_scalar_valid([0u8; 32]) && !p256_scalar_valid([255u8; 32])
+}
+test "the key of a certificate is where tls finds it" {
+    let c = hex(CERT_P256)
+    let theirs = try { tls.Cert.parse(c)? } catch { tls.CertRejected { .. } => { assert false } }
+    let .P256 { point } = theirs.key else { assert false }
+    assert (cert_key(c) ?? std.bytes.Span { off: 0, len: 0 }) == point
+}

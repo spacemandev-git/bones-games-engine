@@ -1,0 +1,392 @@
+// Copied from `tls` of Blood v0.0.21 by tools/p256.mjs, which also compares it. Do not edit.
+// Copyright (c) 2026 Anomaly, under the MIT licence: see THIRD_PARTY.md.
+// P-384 and whatever else is not used here was left out, so a comment may speak of things that are not there.
+/// EARLY PRE-ALPHA and UNAUDITED. Do not use in production.
+/// APIs will change.
+///
+/// NIST P-256 and P-384 (FIPS 186-5, SEC 1): ECDSA verification on both curves for certificates
+/// and CertificateVerify, and ECDHE on P-256, the group a HelloRetryRequest may ask for.
+/// Verification reads only public values and may take any time; library scalar multiplication
+/// (`ec_p256_mul`, `ec_p256_mul_gen`, `ec_p384_mul`) runs constant-time windowed/comb ladders
+/// with incomplete Jacobian formulas (safe because `1 <= k < n`), selecting through opaque
+/// `std.crypto.ct_mask_u64` masks. The generic complete RCB helpers (`ec_point_mul`,
+/// `ec_point_mul2`, `ec_mod_inv`) live in `ecdsa_rcb_tests.blood`. Tests: ecdsa_tests.blood.
+///
+/// A number is six 64-bit limbs, least significant first, of which P-256 uses four, so one body
+/// of arithmetic serves both curves and both moduli of each: the field prime p and the group
+/// order n. Products are taken in Montgomery form. Under the two scalar loops nothing branches,
+/// compares or indexes on the value of a limb: a carry is bit arithmetic, and the one
+/// conditional subtraction selects through `ct.blood`.
+namespace p256
+
+@derive(Eq, Show, Copy)
+pub enum Curve { P256 }
+
+/// Bytes of a field element, and of a scalar.
+pub fn Curve.len(c: Curve) -> u64 {
+    match c {
+        Curve.P256 => 32
+    }
+}
+
+/// ECDSA verification (FIPS 186-5 §6.4.2) of `sig` over a message whose hash is `digest`, under
+/// the uncompressed public key `point`. `digest` may be any length: its leftmost
+/// `curve.len()` bytes are the integer e (§6.4.2 step 3). `sig` is the DER
+/// `Ecdsa-Sig-Value ::= SEQUENCE { r INTEGER, s INTEGER }` (RFC 3279 §2.2.3), read with
+/// `DerReader`, so a non-minimal length, a padded or negative integer and trailing bytes are
+/// refused, and r and s must each lie in [1, n-1]. A `point` that `ec_point_valid` refuses
+/// fails too.
+pub fn ecdsa_verify(curve: Curve, point: [u8], digest: [u8], sig: [u8]) fails { BadSignature } {
+    // An r or an s below n is at most a sign octet and `curve.len()` bytes under a two-byte
+    // header, and the SEQUENCE of both has a two-byte header too: nothing longer is a signature.
+    if sig.len > 2 * curve.len() + 8 { fail BadSignature {} }
+    let rs: EcSig = try { ec_sig_read(sig)? } catch { BadDer { .. } => fail BadSignature {} }
+    if !ec_verify_raw(curve, point, digest, span_bytes(sig, rs.r), span_bytes(sig, rs.s)) { fail BadSignature {} }
+}
+
+/// Whether `d` is a P-256 private scalar: 1 <= d < n. The handshake draws 32 bytes and draws
+/// again on false, which happens once in 2^32. The scalar is read into a number that is wiped
+/// before the answer is returned.
+pub fn p256_scalar_valid(d: [u8; 32]) -> bool {
+    let k: [u64; 6] = [0; 6]
+    ec_int_load32(d, mut k)
+    let valid: bool = ec_scalar_in_range(EC_P256.n, k) == 1
+    ec_wipe_int(mut k)
+    valid
+}
+
+/// Writes the 65-byte uncompressed public point d·G into `out` for a `d` that
+/// `p256_scalar_valid` accepts.
+pub fn p256_public_into(d: [u8; 32], mut out: [u8]) requires out.len == 65 {
+    let at: EcAffine = EcAffine { guard: WipeGuard.new(), x: [0; 6], y: [0; 6] }
+    ec_p256_mul_gen(d, mut at)
+    let raw: [u8; 32] = [0; 32]
+    out[0] = 0x04
+    ec_int_store32(at.x, mut raw)
+    for i: u64 in 0..32 { out[1 + i] = raw[i] }
+    ec_int_store32(at.y, mut raw)
+    for i: u64 in 0..32 { out[33 + i] = raw[i] }
+    zeroize_bytes(mut raw)
+    ec_int_wipe_affine(mut at)
+    ec_disarm_affine(move at)
+}
+
+/// ECDH (SEC 1 §3.3.1; RFC 8446 §7.4.2): the x-coordinate of d·Q written directly into `out`.
+/// `peer` is refused unless `ec_point_valid(Curve.P256, peer)` (RFC 8446 §4.2.8.2), wiping
+/// `out` on error. The product's coordinates and the bytes of x are wiped once the secret holds
+/// them.
+priv fn p256_shared_into(d: [u8; 32], peer: [u8], mut out: Secret32) fails { BadKeyShare } {
+    let q: EcPoint = match ec_point_read(EC_P256, peer) {
+        .Some(value) => value
+        .None => {
+            out.zeroize()
+            fail BadKeyShare { group: Group.Secp256r1 }
+        }
+    }
+    let at: EcAffine = EcAffine { guard: WipeGuard.new(), x: [0; 6], y: [0; 6] }
+    ec_p256_mul(d, q, mut at)
+    ec_int_wipe_point(mut q)
+    ec_disarm_point(move q)
+    let raw: [u8; 32] = [0; 32]
+    ec_int_store32(at.x, mut raw)
+    let _ = std.slice.copy_bytes(mut out.bytes, raw)
+    zeroize_bytes(mut raw)
+    ec_int_wipe_affine(mut at)
+    ec_disarm_affine(move at)
+}
+
+/// Computes ECDH (SEC 1 §3.3.1; RFC 8446 §7.4.2), the x-coordinate of d·Q, and returns it.
+/// Handshake paths call `p256_shared_into` directly to write into a caller-owned slot without
+/// returning a `Secret32` through `fails`. `peer` is an uncompressed point (`0x04`, then X and Y).
+/// Check `d` with [[p256_scalar_valid]] first: an invalid one can trap.
+pub fn p256_shared(d: [u8; 32], peer: [u8]) -> Secret32 fails { BadKeyShare } {
+    let s = Secret32.from_array([0u8; 32])
+    try {
+        p256_shared_into(d, peer, mut s)?
+    } catch {
+        err => {
+            s.wipe()
+            fail err
+        }
+    }
+    s
+}
+
+/// One modulus m of a curve, its field prime or its group order, with what Montgomery
+/// arithmetic on it needs (Montgomery 1985). R is 2^(64·limbs), and a number x below m is
+/// worked on as x·R mod m, its Montgomery form.
+@derive(Copy)
+priv struct EcMod {
+    /// Limbs in use: 4 on P-256 and 6 on P-384. The rest are zero in every number.
+    priv limbs: u64
+    priv m: [u64; 6]
+    /// -1/m mod 2^64.
+    priv n0: u64
+    /// R mod m, which is 1 in Montgomery form.
+    priv one: [u64; 6]
+    /// R^2 mod m: the Montgomery product of x with it is x in Montgomery form.
+    priv rr: [u64; 6]
+}
+
+/// A point of a curve in projective coordinates, each in Montgomery form: (X : Y : Z) is the
+/// affine point (X/Z, Y/Z), and the point at infinity is (0 : Y : 0) for any Y but 0.
+priv struct EcPoint { priv guard: WipeGuard, priv x: [u64; 6], priv y: [u64; 6], priv z: [u64; 6] }
+
+/// The affine coordinates of a point, as plain numbers below the field prime.
+priv struct EcAffine { priv guard: WipeGuard, priv x: [u64; 6], priv y: [u64; 6] }
+
+/// Public domain parameters of y^2 = x^3 - 3x + b over `p` with generator `(gx, gy)` of prime
+/// order `n`, all in Montgomery form (no secrets).
+@derive(Copy)
+priv struct EcCurve { priv p: EcMod, priv n: EcMod, priv b: [u64; 6], priv gx: [u64; 6], priv gy: [u64; 6] }
+
+/// A curve's domain parameters as its standard prints them (SEC 1 §3.1.1; a is p - 3 and the
+/// cofactor is 1 on both curves): each number in 64-bit words, most significant first.
+@derive(Copy)
+priv struct EcDomain { priv curve: Curve, priv p: [u64; 6], priv n: [u64; 6], priv b: [u64; 6], priv gx: [u64; 6], priv gy: [u64; 6] }
+
+/// P-256, also secp256r1 (FIPS 186-4 §D.1.2.3; SEC 2 §2.4.2).
+priv const EC_P256: EcCurve = ec_curve_new(EcDomain {
+    curve: Curve.P256
+    p: [0, 0, 0xffffffff00000001, 0x0000000000000000, 0x00000000ffffffff, 0xffffffffffffffff]
+    n: [0, 0, 0xffffffff00000000, 0xffffffffffffffff, 0xbce6faada7179e84, 0xf3b9cac2fc632551]
+    b: [0, 0, 0x5ac635d8aa3a93e7, 0xb3ebbd55769886bc, 0x651d06b0cc53b0f6, 0x3bce3c3e27d2604b]
+    gx: [0, 0, 0x6b17d1f2e12c4247, 0xf8bce6e563a440f2, 0x77037d812deb33a0, 0xf4a13945d898c296]
+    gy: [0, 0, 0x4fe342e2fe1a7f9b, 0x8ee7eb4a7c0f9e16, 0x2bce33576b315ece, 0xcbb6406837bf51f5]
+})
+
+priv fn ec_curve(curve: Curve) -> EcCurve {
+    match curve {
+        Curve.P256 => EC_P256
+    }
+}
+
+/// The working form of a curve: each modulus with its Montgomery constants, and b and the
+/// generator carried into Montgomery form. It runs once a curve, when its constant is built.
+priv fn ec_curve_new(d: EcDomain) -> EcCurve {
+    let limbs: u64 = d.curve.len() / 8
+    let p: EcMod = ec_mod_new(limbs, ec_int_from_words(d.p))
+    let n: EcMod = ec_mod_new(limbs, ec_int_from_words(d.n))
+    let b: [u64; 6] = ec_mod_enter(p, ec_int_from_words(d.b))
+    EcCurve { p, n, b, gx: ec_mod_enter(p, ec_int_from_words(d.gx)), gy: ec_mod_enter(p, ec_int_from_words(d.gy)) }
+}
+
+/// The Montgomery constants of an odd modulus above 1, worked out from the modulus alone.
+priv fn ec_mod_new(limbs: u64, m: [u64; 6]) -> EcMod {
+    // R mod m is 1 doubled mod m once for each bit of R, and R^2 mod m is that doubled again.
+    let bare: EcMod = EcMod { limbs, m, n0: mont_n0inv(m[0]), one: [0; 6], rr: [0; 6] }
+    let one: [u64; 6] = [1, 0, 0, 0, 0, 0]
+    for _: u64 in 0..64 * limbs { one = ec_mod_add(bare, one, one) }
+    let rr: [u64; 6] = one
+    for _: u64 in 0..64 * limbs { rr = ec_mod_add(bare, rr, rr) }
+    EcMod { one, rr, ..bare }
+}
+
+/// The limbs of a sum or a difference, and the carry or borrow out of its top limb.
+@derive(Copy)
+priv struct EcSum { priv limbs: [u64; 6], priv carry: u64 }
+
+/// a + b over the low `limbs` limbs.
+priv fn ec_int_add(a: [u64; 6], b: [u64; 6], limbs: u64) -> EcSum {
+    let out: [u64; 6] = [0; 6]
+    let carry: u64 = mont_add_into(mut out, a, b, limbs)
+    EcSum { limbs: out, carry }
+}
+
+/// a - b over the low `limbs` limbs. The borrow is 1 exactly when a < b.
+priv fn ec_int_sub(a: [u64; 6], b: [u64; 6], limbs: u64) -> EcSum {
+    let out: [u64; 6] = [0; 6]
+    let carry: u64 = mont_sub_into(mut out, a, b, limbs)
+    EcSum { limbs: out, carry }
+}
+
+/// `a` when `bit` is 1 and `b` when it is 0, over the low `limbs` limbs.
+priv fn ec_int_select(bit: u64, a: [u64; 6], b: [u64; 6], limbs: u64) -> [u64; 6] {
+    let out: [u64; 6] = [0; 6]
+    mont_select_into(bit, mut out, a, b, limbs)
+    out
+}
+
+/// 1 when `a` is zero and 0 otherwise, with no branch.
+priv fn ec_int_is_zero(a: [u64; 6]) -> u64 { mont_is_zero(a, 6) }
+
+priv fn ec_int_eq(a: [u64; 6], b: [u64; 6]) -> bool { mont_eq(a, b, 6) }
+
+/// The number whose 64-bit words `w` lists most significant first, as a standard prints it.
+priv fn ec_int_from_words(w: [u64; 6]) -> [u64; 6] {
+    let out: [u64; 6] = [0; 6]
+    for i: u64 in 0..6 { out[i] = w[5 - i] }
+    out
+}
+
+/// The number `src` spells, most significant byte first (SEC 1 §2.3.8).
+priv fn ec_int_from_be(src: [u8]) -> [u64; 6] requires src.len <= 48 {
+    let out: [u64; 6] = [0; 6]
+    mont_load_be(mut out, src)
+    out
+}
+
+/// `ec_int_from_be` for 32 bytes held as an array, as a private scalar is, written over `out`:
+/// a secret scalar gets one home, which its caller wipes, and is never handed back by value.
+priv fn ec_int_load32(d: [u8; 32], mut out: [u64; 6]) { mont_load_be(mut out, d) }
+
+/// The low 256 bits of `a`, most significant byte first (SEC 1 §2.3.7), written over `out`.
+priv fn ec_int_store32(a: [u64; 6], mut out: [u8; 32]) { mont_store_be_slice(a, mut out) }
+
+/// Overwrites a 6-limb secret integer in place via `std.mem.volatile_zero_slice`.
+@inline
+priv fn ec_wipe_int(mut a: [u64; 6]) { std.mem.volatile_zero_slice(mut a) }
+
+priv fn ec_int_wipe_point(mut p: EcPoint) {
+    ec_wipe_int(mut p.x)
+    ec_wipe_int(mut p.y)
+    ec_wipe_int(mut p.z)
+}
+
+priv fn ec_disarm_point(move p: EcPoint) {
+    let EcPoint { guard, .. } = p
+    disarm_wipe_guard(move guard)
+}
+
+priv fn ec_int_wipe_affine(mut a: EcAffine) {
+    ec_wipe_int(mut a.x)
+    ec_wipe_int(mut a.y)
+}
+
+priv fn ec_disarm_affine(move a: EcAffine) {
+    let EcAffine { guard, .. } = a
+    disarm_wipe_guard(move guard)
+}
+
+/// `ec_wipe_int` over the three coordinates of a point, wiping in place then consuming it.
+priv fn ec_wipe_point(move p: EcPoint) {
+    ec_int_wipe_point(mut p)
+    ec_disarm_point(move p)
+}
+
+/// carry·R + a mod m, for a value below 2m: m comes off once, when the value carried past R or
+/// m subtracts from it with no borrow. Every modular operation ends here.
+@inline
+priv fn ec_mod_trim(m: EcMod, a: [u64; 6], carry: u64) -> [u64; 6] {
+    let less: EcSum = ec_int_sub(a, m.m, m.limbs)
+    ec_int_select(carry | (less.carry ^ 1), less.limbs, a, m.limbs)
+}
+
+/// a + b mod m, for a and b below m.
+@inline
+priv fn ec_mod_add(m: EcMod, a: [u64; 6], b: [u64; 6]) -> [u64; 6] {
+    let sum: EcSum = ec_int_add(a, b, m.limbs)
+    ec_mod_trim(m, sum.limbs, sum.carry)
+}
+
+/// a - b mod m, for a and b below m: m goes back on when the difference borrowed.
+@inline
+priv fn ec_mod_sub(m: EcMod, a: [u64; 6], b: [u64; 6]) -> [u64; 6] {
+    let diff: EcSum = ec_int_sub(a, b, m.limbs)
+    ec_int_select(diff.carry, ec_int_add(diff.limbs, m.m, m.limbs).limbs, diff.limbs, m.limbs)
+}
+
+/// 2a mod m and 3a mod m.
+@inline
+priv fn ec_mod_dbl(m: EcMod, a: [u64; 6]) -> [u64; 6] { ec_mod_add(m, a, a) }
+
+@inline
+priv fn ec_mod_triple(m: EcMod, a: [u64; 6]) -> [u64; 6] { ec_mod_add(m, ec_mod_dbl(m, a), a) }
+
+/// The Montgomery product a·b/R mod m (Montgomery 1985), in the coarsely integrated operand
+/// scanning of Koç, Acar and Kaliski (1996): each round adds a times one limb of b, then the
+/// multiple of m that zeroes the low limb, and drops that limb. One of a and b must be below m;
+/// the other may be any number of `limbs` limbs, and the running value stays below their sum
+/// plus m, so one limb past the top holds it and `mont_reduce` ends it. Reuses caller scratch `t`
+/// (`mont_mul_raw` overwrites `t[0..=m.limbs]` without a separate zero pass); callers with secret operands wipe `t` once outside.
+@inline
+priv fn ec_mod_mul_scratch(m: EcMod, a: [u64; 6], b: [u64; 6], mut t: [u64; 7]) -> [u64; 6] {
+    mont_mul_raw(mut t, a, b, m.m, m.limbs, m.n0)
+    let out: [u64; 6] = [0; 6]
+    mont_reduce(mut out, t, m.m, m.limbs)
+    out
+}
+
+/// Public-input wrapper around `ec_mod_mul_scratch`; does not wipe its local accumulator.
+/// Callers with secret operands must pass reusable scratch to `ec_mod_mul_scratch`.
+priv fn ec_mod_mul(m: EcMod, a: [u64; 6], b: [u64; 6]) -> [u64; 6] {
+    let t: [u64; 7] = [0; 7]
+    ec_mod_mul_scratch(m, a, b, mut t)
+}
+
+/// `a` below m carried into Montgomery form (public inputs only).
+priv fn ec_mod_enter(m: EcMod, a: [u64; 6]) -> [u64; 6] { ec_mod_mul(m, a, m.rr) }
+
+/// The point `point` encodes, when it is one `ec_point_valid` takes (SEC 1 §2.3.4, §3.2.2.1):
+/// whoever holds an `EcPoint` from here holds a point of the curve other than its zero.
+priv fn ec_point_read(c: EcCurve, point: [u8]) -> Option<EcPoint> {
+    let f: EcMod = c.p
+    let len: u64 = 8 * f.limbs
+    if point.len != 1 + 2 * len { return .None }
+    if point[0] != 0x04 { return .None }
+    let x: [u64; 6] = ec_int_from_be(point[1..1 + len])
+    let y: [u64; 6] = ec_int_from_be(point[1 + len..point.len])
+    if ec_int_sub(x, f.m, f.limbs).carry == 0 || ec_int_sub(y, f.m, f.limbs).carry == 0 { return .None }
+    let at: EcPoint = EcPoint { guard: WipeGuard.new(), x: ec_mod_enter(f, x), y: ec_mod_enter(f, y), z: f.one }
+    let cube: [u64; 6] = ec_mod_mul(f, ec_mod_mul(f, at.x, at.x), at.x)
+    let curve: [u64; 6] = ec_mod_add(f, ec_mod_sub(f, cube, ec_mod_triple(f, at.x)), c.b)
+    if ec_int_eq(ec_mod_mul(f, at.y, at.y), curve) { Option.Some(at) } else { ec_wipe_point(move at); Option.None }
+}
+
+/// 1 when 1 <= k < n and 0 otherwise, with no branch: the range of a private scalar, and of
+/// the r and the s of a signature. `black_box` keeps the combined bit opaque so callers such as
+/// `ec_scalar_accepted` cannot be split into separate `carry` and `is_zero` branches under LTO.
+/// Callers must pass `k[n.limbs..6] == 0`.
+priv fn ec_scalar_in_range(n: EcMod, k: [u64; 6]) -> u64 requires n.limbs <= 6 {
+    let borrow = false
+    for i: u64 in 0..n.limbs {
+        let (_, b) = std.u64.borrowing_sub(k[i], n.m[i], borrow)
+        borrow = b
+    }
+    let (bw, _) = std.u64.carrying_add(0u64, 0u64, borrow)
+    (bw & (ec_int_is_zero(k) ^ 1)).black_box()
+}
+
+/// What `p256_public` and `p256_shared` ask of their scalar: zero has no public point, and a
+/// scalar past n is the twin of one below it. A caller that did not ask `p256_scalar_valid`
+/// first traps here, before the scalar is used.
+priv fn ec_scalar_accepted(valid: bool) requires valid { () }
+
+/// The r and the s of a signature, as the ranges of it that hold their magnitudes.
+@derive(Copy)
+priv struct EcSig { priv r: std.bytes.Span, priv s: std.bytes.Span }
+
+/// `Ecdsa-Sig-Value ::= SEQUENCE { r INTEGER, s INTEGER }` (RFC 3279 §2.2.3) and nothing
+/// after it, in strict DER.
+priv fn ec_sig_read(sig: [u8]) -> EcSig fails { BadDer } requires sig.len <= 0xffffffff {
+    let top: DerReader = DerReader.new(sig)
+    let seq: DerItem = top.expect(sig, DER_SEQUENCE)?
+    top.finish()?
+    let inner: DerReader = top.enter(seq)?
+    let r: std.bytes.Span = der_uint(sig, inner.expect(sig, DER_INTEGER)?)?
+    let s: std.bytes.Span = der_uint(sig, inner.expect(sig, DER_INTEGER)?)?
+    inner.finish()?
+    EcSig { r, s }
+}
+
+/// ECDSA verification (FIPS 186-5 §6.4.2) on the numbers themselves: `r` and `s` are
+/// big-endian magnitudes of at most `curve.len()` bytes. Everything here is public.
+priv fn ec_verify_raw(curve: Curve, point: [u8], digest: [u8], r: [u8], s: [u8]) -> bool {
+    let c: EcCurve = ec_curve(curve)
+    let len: u64 = curve.len()
+    if r.len > len || s.len > len { return false }
+    let rn: [u64; 6] = ec_int_from_be(r)
+    let sn: [u64; 6] = ec_int_from_be(s)
+    // Step 1: r and s in [1, n-1].
+    if ec_scalar_in_range(c.n, rn) == 0 || ec_scalar_in_range(c.n, sn) == 0 { return false }
+    let q: EcPoint = match ec_point_read(c, point) {
+        .Some(value) => value
+        .None => return false
+    }
+    // Step 3: e is the leftmost bits of the digest, as many as n has. Both orders fill their
+    // top byte, so e is below 2n and one subtraction brings it below n.
+    let e: [u64; 6] = ec_mod_trim(c.n, ec_int_from_be(digest[0..if digest.len < len { digest.len } else { len }]), 0)
+    let ok: bool = ec_p256_verify(e, rn, sn, q)
+    ec_wipe_point(move q)
+    ok
+}
