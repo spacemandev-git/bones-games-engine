@@ -1,0 +1,194 @@
+namespace ruin
+
+// Fire. What is hot enough burns: it warms what it touches and what its flames lick, turns black, loses its strength and is gone at last.
+// All of it is counted every few ticks for one structure after the other, with as many rays as pieces burn then.
+
+/// Ticks between two looks at one structure.
+const LICK: u32 = 10
+/// What is left of the strength of a thick timber that is burnt through. What is thinner than `SLIM` metres falls to ash.
+const CHARRED: f32 = 0.12
+const SLIM: f32 = 0.07
+/// Below this there is nothing left that could catch.
+const SPENT: f32 = 0.05
+/// How warm a neighbour gets in a second, 1 is alight: above, beside and below. Then what the tip of a flame reaches.
+const ABOVE: f32 = 0.5
+const BESIDE: f32 = 0.16
+const BELOW: f32 = 0.06
+const TIP: f32 = 0.8
+/// Metres a flame reaches out of a piece.
+const FLAME: f32 = 1.5
+/// What it cools and dries in a second.
+const COOL: f32 = 0.05
+const DRY: f32 = 0.08
+
+/// Sets fire to everything within `radius` metres that burns: wood and thatch, standing or lying, not what `douse` made wet. Returns
+/// how many pieces caught. Like `hit`, call it before `step`.
+pub fn Ruins.ignite(mut r: Ruins, w: phys.World, at: math.Vec3, radius: f32) -> u32 {
+    let n: u32 = 0
+    for q in r.within(w, at, radius) {
+        let h = r.sites[q.0].heat[q.1]
+        if h < 0.0 || h >= 1.0 || r.sites[q.0].fuel[q.1] < SPENT { continue }
+        r.catch_fire(w, q.0, q.1)
+        n += 1
+    }
+    n
+}
+/// Puts out everything within `radius` metres, and makes it wet: it does not catch again for about ten seconds. Returns how many pieces
+/// burnt.
+pub fn Ruins.douse(mut r: Ruins, w: phys.World, at: math.Vec3, radius: f32) -> u32 {
+    let n: u32 = 0
+    for q in r.within(w, at, radius) {
+        if r.sites[q.0].heat[q.1] >= 1.0 { n += 1 }
+        r.sites[q.0].heat[q.1] = -1.0
+        r.sites[q.0].alight = true
+        r.sites[q.0].scorched = true
+        r.sites[q.0].touched = true
+    }
+    n
+}
+/// How many pieces burn.
+pub fn Ruins.burning(r: Ruins) -> u32 {
+    let n: u32 = 0
+    for s in r.sites { if s.alight { for h in s.heat { if h >= 1.0 { n += 1 } } } }
+    n
+}
+/// All that could burn within reach of a place.
+fn Ruins.within(r: Ruins, w: phys.World, at: math.Vec3, radius: f32) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    if !(radius >= 0.0) || !at.is_finite() { return out }
+    for k in 0..r.sites.len() { for i in 0..r.sites[k].bits.len() {
+        let b = r.sites[k].bits[i]
+        if r.sites[k].state[i] == GONE || r.sites[k].state[i] == STUMP || r.makes[b.stuff.at()].burns <= 0.0 { continue }
+        let p = r.pose(w, k, i)
+        let d = at.sub(p.p)
+        if d.length() - b.reach > radius || r.outside(w, k, i, p.q.conjugate().mul_vec3(d)) > radius { continue }
+        out.push((k, i))
+    } }
+    out
+}
+fn Ruins.catch_fire(mut r: Ruins, w: phys.World, k: u64, i: u64) {
+    let b = r.sites[k].bits[i]
+    r.sites[k].heat[i] = 1.0
+    r.sites[k].alight = true
+    r.sites[k].scorched = true
+    r.sites[k].touched = true
+    r.tell(Event { what: .Catch, id: k.to_u32(), piece: r.sites[k].piece(i), stuff: b.stuff, pos: r.pose(w, k, i).p, dir: UP, energy: 0.0, volume: b.volume })
+}
+fn Bit.slim(b: Bit) -> f32 {
+    let d = b.hi.sub(b.lo)
+    fmin(d.x, fmin(d.y, d.z))
+}
+/// Whether nothing stays of it but ash.
+fn Bit.frail(b: Bit) -> bool { b.stuff == .Thatch || b.slim() < SLIM }
+/// The share of its strength that a piece has with so much of it unburnt.
+fn Bit.left(b: Bit, fuel: f32) -> f32 {
+    let least = if b.frail() { 0.02f32 } else { CHARRED }
+    least + (1.0 - least) * fmin(fuel / 0.85, 1.0)
+}
+/// Metres from the middle of a piece to its outside, along `d` in its own space.
+fn Bit.edge(b: Bit, d: math.Vec3) -> f32 {
+    let t: f32 = 1.0e9
+    for q in [(d.x, b.lo.x, b.hi.x), (d.y, b.lo.y, b.hi.y), (d.z, b.lo.z, b.hi.z)] { if q.0.abs() > 0.0001 { t = fmin(t, (if q.0 > 0.0 { q.2 } else { q.1 }) / q.0) } }
+    fmin(t, b.reach)
+}
+/// Every fire burns on.
+fn Ruins.burn(mut r: Ruins, mut w: phys.World) { for k in 0..r.sites.len() { if r.sites[k].alight && (w.tick.to_u32() + k.to_u32()) % LICK == 0 { r.lick(mut w, k) } } }
+fn Ruins.lick(mut r: Ruins, mut w: phys.World, k: u64) {
+    let dt = LICK.to_f32() * TICK * r.options.fire
+    let up = r.sites[k].truss.down.neg()
+    let (more, weak) = (false, false)
+    let warm: Vec<(u32, u32, f32)> = []
+    let ash: Vec<u64> = []
+    let hung: Vec<(u64, f32)> = []
+    for i in 0..r.sites[k].bits.len() {
+        let h = r.sites[k].heat[i]
+        if h == 0.0 { continue }
+        if r.sites[k].state[i] == GONE || r.sites[k].state[i] == STUMP {
+            r.sites[k].heat[i] = 0.0
+            continue
+        }
+        if h < 1.0 {
+            let now = if h < 0.0 { fmin(h + DRY * dt, 0.0) } else { fmax(h - COOL * dt, 0.0) }
+            r.sites[k].heat[i] = now
+            if now != 0.0 { more = true }
+            continue
+        }
+        more = true
+        let b = r.sites[k].bits[i]
+        let fuel = fmax(r.sites[k].fuel[i] - dt / (r.makes[b.stuff.at()].burns * (b.slim() * 100.0).clamp(2.0, 25.0)), 0.0)
+        r.sites[k].fuel[i] = fuel
+        if fuel == 0.0 {
+            r.sites[k].heat[i] = 0.0
+            ash.push(i)
+        }
+        if i < r.sites[k].count {
+            let s = b.left(fuel)
+            for t in r.sites[k].from[i].to_u64()..r.sites[k].from[i + 1].to_u64() {
+                let l = r.sites[k].tie[t]
+                let was = r.sites[k].truss.health[l.to_u64()]
+                if was <= 0.0 { continue }
+                if s < was {
+                    r.sites[k].truss.health[l.to_u64()] = s
+                    weak = true
+                }
+                let j = r.sites[k].over(l, i.to_u32())
+                if !r.sites[k].one(i, j.to_u64()) { continue }
+                // Tiles, plaster and panes hang on laths and frames, not on each other.
+                if r.sites[k].bits[j.to_u64()].stuff is .Tile | .Plaster | .Glass { hung.push((j.to_u64(), s)) }
+                let rise = r.sites[k].bits[j.to_u64()].at.sub(b.at).normalize_or_zero().dot(up)
+                warm.push((k.to_u32(), j, (if rise > 0.35 { ABOVE } else if rise < -0.35 { BELOW } else { BESIDE }) * dt))
+            }
+        }
+        // Its flame flickers: now here, now there.
+        let luck = mixed(mixed(r.sites[k].seed, w.tick.to_u32()), i.to_u32())
+        let way = v3(1.6 * (dice(mut luck) - 0.5), 0.4 + dice(mut luck), 1.6 * (dice(mut luck) - 0.5)).normalize_or_zero()
+        let p = r.pose(w, k, i)
+        let from = p.p.add(way.scale(b.edge(p.q.conjugate().mul_vec3(way)) + 0.02))
+        let own = if r.sites[k].state[i] == LOOSE || r.sites[k].state[i] == FROZEN { r.sites[k].body[i] } else { NOBODY }
+        let .Some(hit) = w.ray(from, way, FLAME, phys.Filter { skip: own }) else { continue }
+        let o = r.owner(hit.id)
+        if o.role is .Other || r.hollow(o) { continue }
+        warm.push((o.site, r.at(w, hit.id, o, hit.pos).to_u32(), TIP * dt))
+    }
+    for q in hung { for t in r.sites[k].from[q.0].to_u64()..r.sites[k].from[q.0 + 1].to_u64() {
+        let l = r.sites[k].tie[t].to_u64()
+        r.sites[k].truss.health[l] = fmin(r.sites[k].truss.health[l], q.1)
+    } }
+    for q in warm { r.heat_up(w, q.0.to_u64(), q.1.to_u64(), q.2) }
+    r.sites[k].alight = more
+    r.sites[k].touched = true
+    if weak { r.wake_load(k) }
+    for i in ash { r.crumble_away(mut w, k, i) }
+}
+fn Ruins.heat_up(mut r: Ruins, w: phys.World, k: u64, i: u64, x: f32) {
+    let b = r.sites[k].bits[i]
+    let h = r.sites[k].heat[i]
+    if r.makes[b.stuff.at()].burns <= 0.0 || r.sites[k].fuel[i] < SPENT || h >= 1.0 || r.sites[k].state[i] == GONE || r.sites[k].state[i] == STUMP { return }
+    // Water has to go first.
+    let now = if h < 0.0 { fmin(h + x * 0.2, 0.0) } else { h + x * r.luck_of(k, i) * (if b.stuff == .Thatch { 2.0f32 } else { (0.06 / b.slim()).clamp(0.4, 1.5) }) }
+    if now >= 1.0 { return r.catch_fire(w, k, i) }
+    r.sites[k].heat[i] = now
+    r.sites[k].alight = true
+    r.sites[k].scorched = true
+}
+/// What is burnt up: thin things are gone, a timber stays, black and weak.
+fn Ruins.crumble_away(mut r: Ruins, mut w: phys.World, k: u64, i: u64) {
+    let b = r.sites[k].bits[i]
+    if !b.frail() || r.sites[k].state[i] == GROUP || r.sites[k].state[i] == GONE { return }
+    let p = r.pose(w, k, i)
+    r.tell(Event { what: .Ash, id: k.to_u32(), piece: r.sites[k].piece(i), stuff: b.stuff, pos: p.p, dir: UP, energy: 0.0, volume: b.volume })
+    let c = i
+    if r.sites[k].state[i] == STAND {
+        r.note(k, [i.to_u32()])
+        r.unhand(k, i)
+        c = r.fly(mut w, k, i, p, V0, V0)
+    } else { r.note_place(p.p, b.reach) }
+    if r.sites[k].state[c] == LOOSE || r.sites[k].state[c] == FROZEN { r.lose(mut w, k, c, true) }
+}
+/// Everything is as it was before the fire.
+fn Site.unburn(mut s: Site) {
+    s.alight = false
+    s.scorched = false
+    for x in mut s.heat { x = 0.0 }
+    for x in mut s.fuel { x = 1.0 }
+}

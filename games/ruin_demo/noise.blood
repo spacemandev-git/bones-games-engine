@@ -45,6 +45,7 @@ struct Noise {
     splinters: vfx.Known
     shards: vfx.Known
     powder: vfx.Known
+    fire: vfx.Known
     out: mixer.Mixer
     hits: Vec<mixer.Sound> = []
     creak: mixer.Sound
@@ -53,6 +54,11 @@ struct Noise {
     boom: mixer.Sound
     shot: mixer.Sound
     glass: mixer.Sound
+    roar: mixer.Sound
+    /// The effect of each flame, by its number; and the noise of all of them.
+    flames: ruin.Flames = ruin.Flames {}
+    lit: Vec<(u32, vfx.Playing)> = []
+    voice: Option<mixer.Voice> = Option.None
     n: u32 = 0
     /// Where dust rose lately, and ticks until it may again.
     spots: Vec<(math.Vec3, u32)> = []
@@ -65,14 +71,16 @@ fn Noise.new(f: gfx.Frame) -> Noise needs { rhi.Host, rhi.Plat } {
     let known: Vec<vfx.Known> = []
     for t in ["masonry_puff", "dust_billow", "splinters", "glass_shards"] { known.push(fx.define(vfx.preset(t) ?? vfx.Effect {})) }
     known.push(fx.define(vfx.parse(FIRE).effect))
+    known.push(fx.define(vfx.preset("house_fire") ?? vfx.Effect {}))
     let m = mixer.Mixer.new()
     let creak = m.add_recipe(mixer.Sfx.describe("slow wood creak"))
     let groan = m.add_recipe(mixer.Sfx.describe("low stone grinding rumble"))
     let rumble = m.add_recipe(mixer.Sfx.describe("heavy stone landslide rumble"))
     let boom = m.add_recipe(mixer.Sfx.describe("huge explosion"))
     let shot = m.add_recipe(mixer.Sfx.describe("deep cannon gunshot"))
+    let roar = m.add_recipe(mixer.Sfx.preset("fire", 1) ?? mixer.Recipe {})
     let glass = m.add_recipe(mixer.Sfx.describe("glass shatter"))
-    let s = Noise { fx, puff: known[0], billow: known[1], splinters: known[2], shards: known[3], powder: known[4], out: m, creak, groan, rumble, boom, shot, glass }
+    let s = Noise { fx, puff: known[0], billow: known[1], splinters: known[2], shards: known[3], powder: known[4], fire: known[5], out: m, creak, groan, rumble, boom, shot, glass, roar }
     for k in [geo.ROCK, geo.WOOD] { for e in [0.25f32, 0.6f32, 1.0f32] { for take in 0..3u32 { s.hits.push(s.out.add_recipe(mixer.Sfx.impact(k, geo.ROCK, e, take * 7 + 3))) } } }
     s
 }
@@ -129,8 +137,38 @@ fn Noise.hear(mut s: Noise, events: [ruin.Event]) {
                     let _ = s.fx.play(s.billow, vfx.Place { pos: e.pos, scale: (0.4 + size * 0.5).clamp(0.5, 1.4), tint, alpha: 0.6, seed: s.n })
                 }
             }
-            .Crack => {}
+            .Crack | .Catch | .Ash => {}
         }
+    }
+}
+/// Once a tick: keeps a flame wherever something burns.
+fn Noise.burn(mut s: Noise, r: ruin.Ruins, w: phys.World) {
+    s.flames.update(r, w, 20)
+    for l in s.lit { if !s.flames.has(l.0) { s.fx.stop(l.1) } }
+    s.lit = [l for l in s.lit if s.flames.has(l.0)]
+    let (sum, mid) = (0.0f32, v(0.0, 0.0, 0.0))
+    for a in s.flames.all {
+        let at = vfx.Place { pos: a.pos, scale: (0.35 + 0.65 * a.power) * (0.45 + 0.7 * a.size), alpha: a.power.min(1.0), seed: a.id }
+        let found = false
+        for l in s.lit { if l.0 == a.id {
+            s.fx.move_to(l.1, at)
+            found = true
+        } }
+        if !found { s.lit.push((a.id, s.fx.play(s.fire, at))) }
+        sum += a.power
+        mid = mid.add(a.pos.scale(a.power))
+    }
+    if sum <= 0.0 {
+        if s.voice is .Some(h) { s.out.stop(h, 1.0) }
+        s.voice = .None
+        return
+    }
+    let place = mixer.Place { pos: mid.scale(1.0 / sum), near: 5.0, far: 140.0 }
+    if s.voice is .None { s.voice = .Some(s.out.play(s.roar, mixer.Play { gain: 0.01, looped: true, fade_in: 0.5, place: .Some(place) })) }
+    if s.voice is .Some(h) {
+        s.out.set_gain(h, (0.25 + 0.12 * sum).min(1.6), 0.1)
+        s.out.set_pitch(h, (1.05 - 0.02 * sum).max(0.7))
+        s.out.move_to(h, place.pos, v(0.0, 0.0, 0.0))
     }
 }
 /// Whether no dust rose there lately; it does now.

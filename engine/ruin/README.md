@@ -13,9 +13,10 @@ let house = batch.add(view.model())                                // or batch.a
 
 ruins.hit(mut world, at, dir, 60000.0)                             // joules: hammer 500, bullet 3000, cannonball 100000
 ruins.blast(mut world, at, 4.0, 2000000.0)                         // radius, joules
+ruins.ignite(world, at, 0.5)                                       // wood and thatch burn from there; douse(world, at, 2.0) puts it out
 ruins.step(mut world)                                              // instead of world.step(): bodies that collide with it break it
                                                                    // or, with others round the same step: before(mut world), world.step(), after(mut world)
-for e in ruins.events { }                                          // Crack Creak Break Split Fall Land Dust: stuff, pos, dir, energy, volume
+for e in ruins.events { }                                          // Crack Creak Break Split Fall Land Dust Catch Ash: stuff, pos, dir, energy, volume
 for b in ruins.changed { }                                         // boxes where the way is another now, for nav
 for f in view.update(ruins) { batch.remesh(house, f.mesh, view.rubble[f.look], f.from, f.from_idx) }   // chips cut out of what broke
 batch.push_skinned(house, math.Mat4.IDENTITY, view.joints(ruins, world, blend))
@@ -32,7 +33,7 @@ name forge
 room brick from 0 0 to 3.8 3.2 high 2.3        wall, room, tower; stone brick concrete wood plaster frame
 door west at 1.6 wide 1.3 high 2               door and window go into the last wall, hole into the last floor
 window south at 1.9 wide 0.9 high 0.8 sill 1.1 glass
-roof wood from 0 0 to 3.8 3.2 up 2.3 high 1.3 over 0.3 along x gables brick
+roof wood from 0 0 to 3.8 3.2 up 2.3 high 1.3 over 0.3 along x gables brick      tile, thatch or wood
 column brick at 4.3 1.6 high 4.6 size 0.75     also floor, beam, stairs, spire, bridge: ruin.help()
 ```
 
@@ -49,18 +50,26 @@ is one byte, so snapshots and `damage` hold it, and `view` cuts what it draws in
 1,500 N on a square metre and roofs for 500 (`Piece.bears` for your own), with a quarter to spare. An upper storey that comes down breaks
 the one below, and what goes through a floor leaves a hole.
 
+**Fire**: what burns warms what it touches, most of all upwards, and what its flames lick, also in the next house. It turns black and weak:
+boards fall to ash in 10 to 18 seconds, a beam holds for about a minute and stays as charcoal, tiles and plaster come down with the wood
+that held them. A timbered house is a black frame after two minutes; `Options.fire` is the speed, `Make.burns` the material. `douse` also
+makes wet: nothing catches there for ten seconds. For the flames, `Flames.update(ruins, world, 20)` once a tick gives a few places
+that cover the fire, each with a number, a size and a power, for one looping effect each (`vfx.preset("house_fire")`), and `lamps()` one light for each house.
+
 ## Measured
 
-`games/ruin_demo`: seven structures, 2,983 pieces. M4, native, release, other work on the machine; the best of three runs; whole step with `phys`.
+`games/ruin_demo`: seven structures, 2,983 pieces. M4, native, release, other work on the machine; each tick's best of five runs
+(`TIME=powder build/ruin_demo`). Whole step with `phys`, and what `View.update` and `joints` take when much breaks.
 
-| | mean of 60 ticks | worst tick |
-|---|---|---|
-| nothing touched | 0.02 ms | 0.08 ms |
-| powder levels a cottage, 265 loose bodies | 0.16–0.66 ms | 2.2 ms |
-| a tower loses its front, 157 loose bodies | 0.40–1.33 ms | 3.6 ms |
-| four cannonballs through a timbered house | 0.27–1.27 ms | 2.7 ms |
+| ms | mean of 60 ticks | worst tick | drawing, worst |
+|---|---|---|---|
+| nothing touched | 0.00 | 0.04 | 0.02 |
+| powder levels a cottage | 0.16–1.17 | 2.5 | 2.9 |
+| a tower loses its front | 0.67–1.29 | 4.6 | 3.5 |
+| four cannonballs through a timbered house | 0.25–1.44 | 2.9 | 3.9 |
+| the timbered house burns down, 100 s, best of two runs | 0.00–1.94 | 4.5 | 3.7 |
 
-An untouched snapshot of all of it has 9.6 KB. `Options.work` bounds the search for the way of the weight.
+An untouched snapshot of all of it has 10 KB. `Options.work` bounds the search for the way of the weight.
 
 ## Limits
 

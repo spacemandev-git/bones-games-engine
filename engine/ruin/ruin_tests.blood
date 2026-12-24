@@ -31,8 +31,8 @@ fn put_up(mut w: phys.World, text: str, o: Options) -> Ruins fails { Bad } {
     r
 }
 fn tally(r: Ruins) -> str {
-    let n = [0u32; 6]
-    for e in r.events { n[match e.what { .Crack => 0, .Creak => 1, .Break => 2, .Fall => 3, .Land => 4, .Dust | .Split => 5 }] += 1 }
+    let n = [0u32; 7]
+    for e in r.events { n[match e.what { .Crack => 0, .Creak => 1, .Break => 2, .Fall => 3, .Land => 4, .Dust | .Split => 5, .Catch | .Ash => 6 }] += 1 }
     "crack ${n[0]} creak ${n[1]} break ${n[2]} fall ${n[3]} land ${n[4]} dust ${n[5]}"
 }
 
@@ -473,5 +473,83 @@ test "an upper storey that comes down takes the lower one with it" {
         let low: u32 = 0
         for i in 0..r.sites[0].count { if r.sites[0].state[i] == STAND && r.sites[0].bits[i].at.y > 2.9 && r.sites[0].bits[i].at.y < 3.3 { low += 1 } }
         assert low < 30 && sound(r, w)
+    }
+}
+/// A barn of boards on stone feet under thatch, with a loft.
+const BARN: str = "name barn
+room stone from 0 0 to 5 4 high 0.4 thick 0.4
+room wood from 0 0 to 5 4 up 0.4 high 2.4
+floor wood from 0 0 to 5 4 up 2.8
+roof thatch from 0 0 to 5 4 up 2.8 high 2 over 0.4 along x gables wood
+"
+test "fire climbs, eats what burns, and brings the roof down" {
+    provide { std.tasks.PoolTasks } {
+        let w = phys.World.new()
+        let r = put_up(mut w, BARN, Options {}) catch { Bad { .. } => return }
+        // Stone does not catch, and what is out of reach neither.
+        assert r.ignite(w, v3(2.5, 0.2, -0.1), 0.02) == 0 && r.ignite(w, v3(2.5, 9.0, 2.0), 1.0) == 0 && r.burning() == 0
+        let whole = r.standing(0).0
+        assert r.ignite(w, v3(0.0, 0.8, 2.0), 0.5) > 0
+        assert r.busy(w)
+        let (high, most, at): (f32, u32, u32) = (0.0, 0, 0)
+        let (caught, ash, fell): (u32, u32, u32) = (0, 0, 0)
+        for t in 0..60u32 * 150 {
+            r.step(mut w)
+            caught += count(r, .Catch)
+            ash += count(r, .Ash)
+            fell += count(r, .Fall)
+            most = std.num.max(most, r.burning())
+            if t < 60 * 20 { for i in 0..r.sites[0].count { if r.sites[0].heat[i] >= 1.0 { high = fmax(high, r.sites[0].bits[i].at.y) } } }
+            if r.burning() == 0 && at == 0 && t > 60 { at = t }
+        }
+        assert high > 2.0 && caught > 100 && ash > 60 && most > 30
+        // Nothing but its feet and some charred posts, and it is out.
+        assert r.standing(0).0 * 3 < whole && r.burning() == 0 && sound(r, w)
+        for i in 0..r.sites[0].count { if r.sites[0].bits[i].stuff == .Stone && r.sites[0].bits[i].at.y < 0.3 { assert r.sites[0].fuel[i] == 1.0 } }
+    }
+}
+test "water puts a fire out and keeps it away for a while" {
+    provide { std.tasks.PoolTasks } {
+        let w = phys.World.new()
+        let r = put_up(mut w, BARN, Options {}) catch { Bad { .. } => return }
+        let _ = r.ignite(w, v3(0.0, 0.8, 2.0), 0.5)
+        for _t in 0..400 { r.step(mut w) }
+        let n = r.burning()
+        assert n > 5 && r.douse(w, v3(2.5, 2.0, 2.0), 8.0) == n && r.burning() == 0
+        // Wet wood does not catch.
+        assert r.ignite(w, v3(5.0, 0.8, 2.0), 0.5) == 0
+        for _t in 0..1200 { r.step(mut w) }
+        assert r.burning() == 0 && r.ignite(w, v3(5.0, 0.8, 2.0), 0.5) > 0
+        // Built up again it is as new.
+        let _ = r.douse(w, v3(2.5, 2.0, 2.0), 8.0)
+        while r.mend(mut w, 0, 50) > 0 { r.step(mut w) }
+        assert r.standing(0).0 == r.standing(0).1 && !r.sites[0].scorched && r.damage(0).len() < 4
+    }
+}
+test "a fire goes on after a snapshot, and shows on a machine that joins" {
+    provide { std.tasks.PoolTasks } {
+        let w = phys.World.new()
+        let r = put_up(mut w, BARN, Options {}) catch { Bad { .. } => return }
+        let _ = r.ignite(w, v3(2.5, 2.9, 2.0), 0.6)
+        for _t in 0..900 { r.step(mut w) }
+        let _ = r.blast(mut w, v3(0.0, 1.5, 0.0), 1.2, 60000.0)
+        for _t in 0..60 { r.step(mut w) }
+        assert r.burning() > 10
+        let s = r.snapshot(mut w)
+        for _t in 0..300 { r.step(mut w) }
+        let end = print_of(mut r, mut w)
+        assert r.restore(mut w, s) == "" && r.snapshot(mut w) == s
+        for _t in 0..300 { r.step(mut w) }
+        assert print_of(mut r, mut w) == end
+        let w2 = phys.World.new()
+        let r2 = put_up(mut w2, BARN, Options {}) catch { Bad { .. } => return }
+        assert r2.restore(mut w2, s) == ""
+        for _t in 0..300 { r2.step(mut w2) }
+        assert print_of(mut r2, mut w2) == end
+        let w3 = phys.World.new()
+        let r3 = put_up(mut w3, BARN, Options {}) catch { Bad { .. } => return }
+        let d = r.damage(0)
+        assert r3.show_damage(mut w3, 0, d, false) == "" && r3.damage(0) == d
+        assert r3.burning() > 0 && r3.show_damage(mut w3, 0, d[0..d.len() - 1], false) != ""
     }
 }

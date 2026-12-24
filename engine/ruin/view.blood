@@ -10,13 +10,18 @@ namespace ruin
 /// batch.push_skinned(model, math.Mat4.IDENTITY, view.joints(ruins, world, blend))
 /// ```
 pub struct View {
-    /// The chips that show, for each look.
+    /// The meshes that change: the chips of each look, and after those what each look had from the start, once some of it is burnt.
     pub rubble: Vec<geo.Mesh> = []
     plans: Vec<Plan>
     first: u32
     tiles: Vec<f32>
     /// The number of each look's rubble in the model; NONE without.
     mesh: Vec<u32> = []
+    /// How black each piece and each slot of a structure is drawn, and calls until the next look at that.
+    soot: Vec<Vec<u8>> = []
+    wait: u32 = 0
+    /// Where the vertices of each joint begin in what is kept of a look.
+    starts: Vec<Vec<u32>> = []
     /// Joints before the pieces and before the slots of each structure.
     piece: Vec<u32> = []
     slot: Vec<u32> = []
@@ -40,23 +45,18 @@ pub fn View.model(mut v: View) -> geo.Model {
     let m = geo.Model { name: if v.plans.len() > 0 { v.plans[0].name.clone() } else { "" } }
     for i in 0..LOOKS { m.materials.push(plain(i)) }
     let used: Vec<bool> = Vec.filled(LOOKS.to_u64(), false)
+    let kept: Vec<u32> = []
     for look in 0..LOOKS {
-        let g = geo.Mesh { name: if look == IRON { "iron" } else { "${STUFFS[(look / 2).to_u64()]}${if look % 2 == 1 { " inside" } else { "" }}" }, material: look }
-        let joint: u32 = 0
-        for p in v.plans { for q in p.pieces {
-            if look == IRON { append(mut g, q.iron, joint) } else if q.stuff.at().to_u32() == look / 2 {
-                if look % 2 == 0 { append(mut g, q.skin, joint) } else { append(mut g, q.inside, joint) }
-                if q.stuff != .Glass { used[look.to_u64()] = true }
-            }
-            joint += 1
-        } }
+        for p in v.plans { for q in p.pieces { if q.stuff != .Glass && q.stuff.at().to_u32() == look / 2 && look != IRON { used[look.to_u64()] = true } } }
+        let (g, _starts) = v.gather(look)
+        kept.push(if g.idx.len() == 0 { NONE } else { m.meshes.len().to_u32() })
         if g.idx.len() == 0 { continue }
         if look == IRON { used[look.to_u64()] = true }
-        for x in mut g.uv { x /= v.tile(look) }
         m.meshes.push(move g)
     }
     v.rubble.clear()
     v.mesh.clear()
+    v.starts.clear()
     for look in 0..LOOKS {
         let g = geo.Mesh { name: "rubble $look", material: look }
         v.rubble.push(g.clone())
@@ -68,8 +68,26 @@ pub fn View.model(mut v: View) -> geo.Model {
         append(mut g, t, 0)
         m.meshes.push(move g)
     }
+    for look in 0..LOOKS {
+        v.rubble.push(geo.Mesh {})
+        v.mesh.push(kept[look.to_u64()])
+    }
     v.begun = false
     m
+}
+/// All pieces of a look in one mesh, and where each joint begins in it.
+fn View.gather(v: View, look: u32) -> (geo.Mesh, Vec<u32>) {
+    let g = geo.Mesh { name: if look == IRON { "iron" } else { "${STUFFS[(look / 2).to_u64()]}${if look % 2 == 1 { " inside" } else { "" }}" }, material: look }
+    let starts: Vec<u32> = []
+    let joint: u32 = 0
+    for p in v.plans { for q in p.pieces {
+        starts.push(g.vertex_count().to_u32())
+        if look == IRON { append(mut g, q.iron, joint) } else if q.stuff.at().to_u32() == look / 2 { if look % 2 == 0 { append(mut g, q.skin, joint) } else { append(mut g, q.inside, joint) } }
+        joint += 1
+    } }
+    starts.push(g.vertex_count().to_u32())
+    for x in mut g.uv { x /= v.tile(look) }
+    (move g, move starts)
 }
 fn View.tile(v: View, look: u32) -> f32 { if look.to_u64() < v.tiles.len() { v.tiles[look.to_u64()] } else { 1.0 } }
 
@@ -79,7 +97,7 @@ const AT_ONCE: u32 = 16
 fn View.late(v: View, s: Site, k: u64, c: u64) -> bool { s.state[s.count + c] != GONE && s.chips[c].key() != v.shown[k][c] }
 /// Cuts what broke since the last call and returns the meshes that are different now. When much broke, the rest follows in the next calls.
 pub fn View.update(mut v: View, r: Ruins) -> Vec<Fresh> {
-    let from: Vec<(u64, u64)> = Vec.filled(LOOKS.to_u64(), (MOST_WORDS, MOST_WORDS))
+    let from: Vec<(u64, u64)> = Vec.filled(LOOKS.to_u64() * 2, (MOST_WORDS, MOST_WORDS))
     let cut: u32 = 0
     if !v.begun {
         v.begun = true
@@ -87,6 +105,7 @@ pub fn View.update(mut v: View, r: Ruins) -> Vec<Fresh> {
         v.piece.clear()
         v.slot.clear()
         v.shown.clear()
+        v.soot.clear()
         let n: u32 = 0
         for p in v.plans {
             v.piece.push(n)
@@ -96,9 +115,10 @@ pub fn View.update(mut v: View, r: Ruins) -> Vec<Fresh> {
             let m = if k + v.first.to_u64() < r.sites.len() { r.sites[k + v.first.to_u64()].chips.len() } else { 0 }
             v.slot.push(n)
             v.shown.push(Vec.filled(m, 0))
+            v.soot.push(Vec.filled(v.plans[k].pieces.len() + m, 0))
             n += m.to_u32()
         }
-        for q in mut from { q = (0, 0) }
+        for l in 0..LOOKS.to_u64() { from[l] = (0, 0) }
     }
     for k in 0..v.plans.len() {
         let id = k + v.first.to_u64()
@@ -116,15 +136,24 @@ pub fn View.update(mut v: View, r: Ruins) -> Vec<Fresh> {
                 if piece.to_u64() >= v.plans[k].pieces.len() { continue }
                 if soup is .None { soup = .Some(soup_of(v.plans[k].pieces[piece.to_u64()], r.sites[id].whole(piece.to_u64()))) }
                 if soup is .Some(all) { v.carve(r.sites[id], k, j, all, mut from) }
+                v.soot[k][r.sites[id].count + j] = 0
+                if r.sites[id].scorched { v.blacken(r.sites[id], k, r.sites[id].count + j, mut from) }
                 cut += 1
             }
         }
     }
+    // Fire is slow, and every look at it sends a whole mesh.
+    v.wait += 1
+    if v.wait % 12 == 0 { for k in 0..v.plans.len() {
+        let id = k + v.first.to_u64()
+        if id >= r.sites.len() { continue }
+        if r.sites[id].scorched || (v.wait % 48 == 0 && !v.clean(k)) { for i in 0..v.soot[k].len() { v.blacken(r.sites[id], k, i, mut from) } }
+    } }
     let out: Vec<Fresh> = []
     for l in 0..from.len() {
         if from[l].0 == MOST_WORDS && from[l].1 == MOST_WORDS { continue }
         // Mostly what is gone: pack the rest together.
-        if v.dead[l] > 6000 && v.dead[l] * 2 > v.rubble[l].vertex_count() {
+        if l < LOOKS.to_u64() && v.dead[l] > 6000 && v.dead[l] * 2 > v.rubble[l].vertex_count() {
             v.pack(l)
             from[l] = (0, 0)
         }
@@ -133,6 +162,49 @@ pub fn View.update(mut v: View, r: Ruins) -> Vec<Fresh> {
     out
 }
 const MOST_WORDS: u64 = 0xffffffffffff
+/// How black something is, in nine steps.
+fn step_of(fuel: f32) -> u8 { ((1.0 - fuel) * 8.0).round().clamp(0.0, 8.0).to_u8() }
+fn View.clean(v: View, k: u64) -> bool {
+    for x in v.soot[k] { if x != 0 { return false } }
+    true
+}
+/// What is left of the light of a place on a piece: it turns black in blots.
+fn soot(p: math.Vec3, step: u8) -> f32 {
+    let blot = 0.5 + 0.25 * ((p.x * 23.0 + p.y * 7.0).sin() + (p.z * 19.0 - p.y * 31.0).sin())
+    1.0 - 0.94 * (step.to_f32() * 0.25 - blot).clamp(0.0, 1.0)
+}
+/// Draws a piece, or what lies in a slot, as black as it is burnt by now.
+fn View.blacken(mut v: View, s: Site, k: u64, i: u64, mut from: Vec<(u64, u64)>) {
+    let (to, was) = (step_of(s.fuel[i]), v.soot[k][i])
+    if to == was { return }
+    v.soot[k][i] = to
+    if i >= s.count {
+        let joint = v.slot[k] + (i - s.count).to_u32()
+        for q in v.spans.clone() { if q.joint == joint { v.shade(q.look.to_u64(), q.v0, q.v1, was, to, mut from) } }
+        return
+    }
+    let joint = (v.piece[k] + i.to_u32()).to_u64()
+    if v.starts.len() == 0 { for _l in 0..LOOKS { v.starts.push([]) } }
+    for look in [skin_of(s.bits[i].stuff), inside_of(s.bits[i].stuff)] {
+        let l = look.to_u64()
+        if v.mesh[l + LOOKS.to_u64()] == NONE { continue }
+        if v.starts[l].len() == 0 {
+            let (g, starts) = v.gather(look)
+            v.rubble[l + LOOKS.to_u64()] = move g
+            v.starts[l] = move starts
+        }
+        v.shade(l + LOOKS.to_u64(), v.starts[l][joint].to_u64(), v.starts[l][joint + 1].to_u64(), was, to, mut from)
+    }
+}
+fn View.shade(mut v: View, l: u64, v0: u64, v1: u64, was: u8, to: u8, mut from: Vec<(u64, u64)>) {
+    if v0 >= v1 { return }
+    for i in v0..v1 {
+        let p = v.rubble[l].at(i)
+        let x = soot(p, to) / soot(p, was)
+        for c in 0..3u64 { v.rubble[l].color[i * 4 + c] *= x }
+    }
+    from[l] = (std.num.min(from[l].0, v0), std.num.min(from[l].1, v.rubble[l].idx.len()))
+}
 /// Takes the triangles of a chip away.
 fn View.wipe(mut v: View, joint: u32, mut from: Vec<(u64, u64)>) {
     for s in v.spans { if s.joint == joint {

@@ -22,6 +22,10 @@ pub struct Wrecks {
     spots: Vec<(math.Vec3, u32)> = []
     /// Ticks until the next groan.
     hush: u32 = 0
+    /// The effect of each flame, by its number, and the noise of all of them.
+    flames: ruin.Flames = ruin.Flames {}
+    lit: Vec<(u32, vfx.Playing)> = []
+    roar: Option<mixer.Voice> = Option.None
 }
 /// What a look of `ruin` is drawn with.
 /// `mean` is the average colour of its picture.
@@ -31,7 +35,7 @@ struct Coat { name: str, map: mat.Baked, mean: math.Vec3 }
 @derive(Copy) pub struct Paint { pub plaster: Option<math.Vec3> = .None, pub wood: Option<math.Vec3> = .None, pub roof: Option<math.Vec3> = .None }
 
 /// For each look of `ruin`: the material of the library, its tint, metres a tile covers.
-const COATINGS: [(str, math.Vec3, f32); 15] = [
+const COATINGS: [(str, math.Vec3, f32); 17] = [
     ("rock", math.Vec3 { x: 1.5, y: 1.36, z: 1.15 }, 1.6), ("rock", math.Vec3 { x: 2.0, y: 1.85, z: 1.6 }, 1.1)
     ("terracotta", math.Vec3 { x: 0.62, y: 0.42, z: 0.36 }, 0.7), ("plaster", math.Vec3 { x: 0.62, y: 0.58, z: 0.52 }, 0.8)
     ("concrete", math.Vec3 { x: 1.0, y: 1.0, z: 0.98 }, 2.0), ("gravel", math.Vec3 { x: 0.9, y: 0.88, z: 0.84 }, 0.6)
@@ -39,13 +43,16 @@ const COATINGS: [(str, math.Vec3, f32); 15] = [
     ("plaster", math.Vec3 { x: 1.05, y: 0.98, z: 0.84 }, 1.5), ("plaster", math.Vec3 { x: 0.8, y: 0.62, z: 0.42 }, 0.5)
     ("", math.Vec3 { x: 0.75, y: 0.88, z: 0.85 }, 1.0), ("", math.Vec3 { x: 0.75, y: 0.88, z: 0.85 }, 1.0)
     ("terracotta", math.Vec3 { x: 0.52, y: 0.37, z: 0.32 }, 0.8), ("timber", math.Vec3 { x: 0.42, y: 0.34, z: 0.28 }, 0.6)
+    ("timber", math.Vec3 { x: 1.15, y: 1.0, z: 0.72 }, 0.35), ("timber", math.Vec3 { x: 1.35, y: 1.1, z: 0.75 }, 0.25)
     ("rust", math.Vec3 { x: 0.42, y: 0.38, z: 0.36 }, 0.5)
 ]
+/// Most flames drawn at a time: they stand farther apart and are larger when more burns.
+const FLAMES: u32 = 20
 const STRENGTHS: [f32; 3] = [0.25, 0.6, 1.0]
 
 pub fn Wrecks.new(mut k: Kit, mut w: phys.World, o: ruin.Options) -> Wrecks needs { rhi.Host } {
-    for e in ["masonry_puff", "dust_billow", "splinters", "glass_shards"] { k.add_effect(e, vfx.preset(e) ?? vfx.Effect {}) }
-    for s in [("wreck creak", "slow wood creak"), ("wreck groan", "low stone grinding rumble"), ("wreck fall", "heavy stone landslide rumble"), ("wreck glass", "glass shatter")] { k.sound(s.0, s.1) }
+    for e in ["masonry_puff", "dust_billow", "splinters", "glass_shards", "house_fire"] { k.add_effect(e, vfx.preset(e) ?? vfx.Effect {}) }
+    for s in [("wreck creak", "slow wood creak"), ("wreck groan", "low stone grinding rumble"), ("wreck fall", "heavy stone landslide rumble"), ("wreck glass", "glass shatter"), ("wreck fire", "fire")] { k.sound(s.0, s.1) }
     for m in [("stone", geo.ROCK), ("wood", geo.WOOD)] { for e in 0..3u64 { for take in 0..3u32 { k.add_sound("wreck ${m.0} $e $take", mixer.Sfx.impact(m.1, geo.ROCK, STRENGTHS[e], take * 7 + 3)) } } }
     let s = Wrecks { ruins: ruin.Ruins.new(mut w, o), baker: mat.Baker.new() }
     for q in COATINGS {
@@ -89,7 +96,7 @@ pub fn Wrecks.put(mut s: Wrecks, mut k: Kit, mut w: phys.World, p: ruin.Plan, pa
         let own: Option<math.Vec3> = match i.to_u32() {
             x if x == ruin.skin_of(.Plaster) => paint.plaster
             x if x == ruin.skin_of(.Wood) => paint.wood
-            x if x == ruin.skin_of(.Tile) => paint.roof
+            x if x == ruin.skin_of(.Tile) || x == ruin.skin_of(.Thatch) => paint.roof
             _ => .None
         }
         let mean = s.skins[i].mean
@@ -114,12 +121,17 @@ pub fn Wrecks.before(mut s: Wrecks, mut w: phys.World) { s.ruins.before(mut w) }
 pub fn Wrecks.after(mut s: Wrecks, mut k: Kit, mut w: phys.World) {
     s.ruins.after(mut w)
     s.tell(mut k)
+    s.burn(mut k, w)
 }
-/// Draws every structure, between the last two ticks.
+/// Draws every structure, between the last two ticks, and lights what is round a fire.
 pub fn Wrecks.draw(mut s: Wrecks, mut k: Kit, w: phys.World) needs { rhi.Host } {
     for i in 0..s.views.len() {
         for f in s.views[i].update(s.ruins) { k.batch.remesh(s.models[i], f.mesh, s.views[i].rubble[f.look], f.from, f.from_idx) }
         k.batch.push_skinned(s.models[i], math.Mat4.IDENTITY, s.views[i].joints(s.ruins, w, k.alpha()))
+    }
+    for l in s.flames.lamps() {
+        let t = k.ticks.to_f32() * 0.0166667
+        k.light(gfx.Light { pos: l.pos, range: l.reach, color: math.Vec3.new(1.0, 0.42, 0.14).scale(l.power.sqrt() * (50.0 + 9.0 * (t * 11.0).sin() * (t * 7.3).sin())) })
     }
 }
 
@@ -172,8 +184,38 @@ fn Wrecks.tell(mut s: Wrecks, mut k: Kit) {
                     let _ = k.burst_as("dust_billow", vfx.Place { pos: e.pos, scale: (0.4 + size * 0.5).clamp(0.5, 1.4), tint, alpha: 0.6, seed: s.n })
                 }
             }
-            .Crack => {}
+            .Crack | .Catch | .Ash => {}
         }
+    }
+}
+/// Keeps a flame wherever something burns.
+fn Wrecks.burn(mut s: Wrecks, mut k: Kit, w: phys.World) {
+    s.flames.update(s.ruins, w, FLAMES)
+    for l in s.lit { if !s.flames.has(l.0) { k.fx.stop(l.1) } }
+    s.lit = [l for l in s.lit if s.flames.has(l.0)]
+    let (sum, mid) = (0.0f32, math.Vec3.ZERO)
+    for a in s.flames.all {
+        let at = vfx.Place { pos: a.pos, scale: (0.35 + 0.65 * a.power) * (0.45 + 0.7 * a.size), alpha: a.power, seed: a.id }
+        let found = false
+        for l in s.lit { if l.0 == a.id {
+            k.fx.move_to(l.1, at)
+            found = true
+        } }
+        if !found { s.lit.push((a.id, k.burst_as("house_fire", at))) }
+        sum += a.power
+        mid = mid.add(a.pos.scale(a.power))
+    }
+    if sum <= 0.0 {
+        if s.roar is .Some(h) { k.mix.stop(h, 1.0) }
+        s.roar = .None
+        return
+    }
+    let place = mixer.Place { pos: mid.scale(1.0 / sum), near: 5.0, far: 140.0 }
+    if s.roar is .None { if k.find_sound("wreck fire") is .Some(x) { s.roar = .Some(k.mix.play(x, mixer.Play { gain: 0.01, looped: true, fade_in: 0.5, place: .Some(place) })) } }
+    if s.roar is .Some(h) {
+        k.mix.set_gain(h, (0.25 + 0.12 * sum).min(1.6), 0.1)
+        k.mix.set_pitch(h, (1.05 - 0.02 * sum).max(0.7))
+        k.mix.move_to(h, place.pos, math.Vec3.ZERO)
     }
 }
 /// Whether no dust rose there lately; it does now.
