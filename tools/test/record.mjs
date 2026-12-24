@@ -1,6 +1,11 @@
 // node tools/test/record.mjs: records a little of a game with the command of docs/WORLD_DATA.md, checks it, plays it again and compares.
+// And the same keys give the same game, whether every picture is drawn, the last one or none.
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, readFileSync, rmSync } from 'node:fs'
+import { Session } from '../agent/core.mjs'
+import { build } from '../agent/build.mjs'
+import { start, using, discard } from '../agent/link.mjs'
+import { proof } from '../agent/playtest.mjs'
 const out = 'build/test/record', again = 'build/test/record_again', t0 = Date.now()
 const clean = () => { for (const d of [out, again]) rmSync(d, { recursive: true, force: true }) }
 function run(...args) {
@@ -20,6 +25,16 @@ async function orphan() {
   p.kill('SIGKILL')
   for (let i = 0; i < 50 && alive(); i++) await new Promise(r => setTimeout(r, 100))
   if (alive()) { process.kill(pid, 'SIGKILL'); fail('the trainer was killed, and its game still runs after 5 s') }
+}
+/// Plays `keys` (from tick, to tick, code) for `ticks` ticks.
+async function drawn(game, what, keys, ticks) {
+  const ctx = { session: new Session('test-drawn') }, exe = await build(ctx, game, false), ev = keys.flatMap(([a, b, code]) => [[a, 1], [b, 2]].map(([t, kind]) => ({ t, kind, code, x: 0, y: 0 }))), ends = []
+  for (const draw of ['all', 'last', 'none']) {
+    const s = start(ctx.session, game, { exe, size: '320x180', paused: true })
+    // In pieces, so that `last` draws some.
+    try { ends.push(await using(s.r, async l => { let r; for (let t = 0; t < ticks; t += 60) r = await l.play(ev, t + 60, { from: t, draw }); return proof(r) + r.heading })) } finally { discard(s.r) }
+  }
+  if (new Set(ends).size > 1) fail(`${game}, ${what}: with every picture drawn, the last one or none it ends differently:\n${ends.join('\n')}`)
 }
 clean()
 run('show_neon', '--episodes', '2', '--length', '2', '--size', '128x128', '--layers', 'rgb,depth,ids,classes,normals,flow', '--jobs', '2', '--out', out)
@@ -41,5 +56,10 @@ const cameras = new Set(readFileSync(`${out}/${list(out)[0].shard}`, 'latin1').m
 if (cameras.size < 10) fail('without pictures the camera stands still')
 const blind = run('--check', out, '--with', again)
 if (!/no fault/.test(blind)) fail(blind)
+await drawn('show_neon', 'nobody plays', [], 960)
+await drawn('show_worlds', 'nobody plays', [], 360)
+const F = 9, W = 26, ENTER = 40
+await drawn('show_worlds', 'on from a future', [[10, 14, F], [100, 110, W], [140, 144, ENTER]], 360)
 console.log(`ok: ${frames} pictures recorded, played again and checked in ${((Date.now() - t0) / 1000).toFixed(0)} s\n${said.trim()}`)
 clean()
+process.exit(0)
