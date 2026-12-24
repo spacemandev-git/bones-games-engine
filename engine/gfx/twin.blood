@@ -90,6 +90,27 @@ pub const NUMBERS: u32 = 16777216
 pub fn Frame.was_map(f: Frame) -> rhi.Texture { f.track.was }
 /// The camera of the frame before, for `was_map`; valid until the next `begin`. `None` in the first frame and after `cut`.
 pub fn Frame.before(f: Frame) -> Option<math.Mat4> { if f.track.has { .Some(f.track.vp) } else { .None } }
+/// The truth behind the picture as textures, after a `finish` with `Frame.truth` on, for a pass of the game's own; see `Frame.truth_maps`.
+@derive(Copy) pub struct Truth {
+    /// `rgba32uint`, for `textureLoad`: the bits of the depth (`camera.near / z` metres along the camera's axis, 0 the sky), the number of the thing,
+    /// its normal in three signed bytes (world axes times 127), and its class, an index into `CLASSES`.
+    pub what: rhi.Texture
+    /// `rgba32float`: where in the world this spot of the surface was in the frame before; w is 1 when that is known.
+    pub was: rhi.Texture
+    pub w: u32
+    pub h: u32
+    /// From the world to the screen in this frame, and in the frame before.
+    pub now: math.Mat4
+    pub before: math.Mat4
+    /// Whether there was a frame before.
+    pub moved: bool
+}
+/// The maps of the last finished frame, as large as its scene passes, or `None` while `Frame.truth` was off. The textures change from frame to frame and with the size:
+/// two take turns as `what`, so keep a group for each and make them anew when `Texture.id` differs.
+pub fn Frame.truth_maps(f: Frame) -> Option<Truth> {
+    if !f.track.on || !f.track.labels { return .None }
+    .Some(Truth { what: f.track.what[f.track.turn], was: f.track.was, w: f.track.w, h: f.track.h, now: f.view_proj, before: f.track.vp, moved: f.book.before })
+}
 /// Tells that the next frame has nothing to do with the last one: another place, another level. Nothing then counts as seen before.
 pub fn Frame.cut(mut f: Frame) { f.track.has = false }
 
@@ -111,7 +132,7 @@ const CUT_METRES: f32 = 20.0
 
 fn Frame.start_track(mut f: Frame, vp: math.Mat4, time: f64) needs { rhi.Host } {
     // Labels are for the first picture of a moment only.
-    let labels = f.book.asked && !f.guest
+    let labels = (f.book.asked || f.truth) && !f.guest
     f.track.on = f.motion || labels || f.chain.taa.on
     f.track.lean = !labels && !f.motion
     if !f.track.on {
@@ -130,7 +151,7 @@ fn Frame.start_track(mut f: Frame, vp: math.Mat4, time: f64) needs { rhi.Host } 
         f.track.uni = rhi.buffer(112, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
         f.track.group = rhi.group(f.track.layout, [rhi.Bind.buffer(0, f.track.uni)])
     }
-    let (w, h) = if labels { (f.book.w, f.book.h) } else { (f.w, f.h) }
+    let (w, h) = if labels && f.book.asked { (f.book.w, f.book.h) } else { (f.w, f.h) }
     if w != f.track.w || h != f.track.h || (labels && f.track.what[0].id == 0) {
         for t in [f.track.what[0], f.track.what[1], f.track.was, f.track.depth] { if t.id != 0 { rhi.destroy_texture(t) } }
         let to = rhi.TextureDesc { w, h, format: WHAT, usage: rhi.TEX_RENDER | rhi.TEX_BIND }
@@ -142,7 +163,7 @@ fn Frame.start_track(mut f: Frame, vp: math.Mat4, time: f64) needs { rhi.Host } 
         f.book.stale = true
         if labels { f.track.has = false }
     }
-    if labels && f.track.plain_of != f.ms_color.id { f.fit_plain() }
+    if labels && f.book.asked && f.track.plain_of != f.ms_color.id { f.fit_plain() }
     f.track.turn = 1 - f.track.turn
     let fwd = f.camera.target.sub(f.camera.eye).normalize_or_zero()
     let past = math.Vec3.new(f.track.now.x_axis.w, f.track.now.y_axis.w, f.track.now.z_axis.w)
@@ -192,7 +213,7 @@ fn Frame.fit_plain(mut f: Frame) needs { rhi.Host } {
 }
 /// Keeps the picture as it is before the first late pass, with its depth.
 fn Frame.keep_plain(f: Frame, mut c: rhi.Cmd) {
-    if !f.track.on || !f.track.labels { return }
+    if !f.track.on || !f.track.labels || !f.book.asked { return }
     for n in c.notes { if n.pipe == f.track.keep.id { return } }
     c.notes.push(rhi.Note { at: c.words.len(), pipe: f.track.keep.id, twin: .None })
     c.render([rhi.Color { view: f.track.plain.view(), clear: .Some((0.0f32, 0.0f32, 0.0f32, 0.0f32)) }], .Some(rhi.Depth { view: f.track.plain_depth.view(), clear: .Some(0.0f32) }), 0)

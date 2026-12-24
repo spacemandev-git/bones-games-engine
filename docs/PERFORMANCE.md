@@ -28,3 +28,159 @@ costs time). It gives what gathered since the last call:
 
 Times are ms. `gap` is from one picture to the next, `game` the wasm without the host's calls, `encode`, `upload` and `submit` the host's.
 `tools/profile-web.mjs` reads it, and so do the overlay and the tests.
+
+It comes from `engine/rhi/web/perf.js`, which `host.js` fetches when it is asked for (also by the keys Ctrl+Alt+P in a running game) and which hooks
+itself into the browser's WebGPU classes and `requestAnimationFrame`. Beside the above a frame has
+
+- `host` (sound, input, files, objects made: the rest of the host) and `page`, the whole time of the page thread: the sum of `game`, `encode`, `upload`, `submit`, `present` and `host`;
+- `pictures`, how many it showed (none while the game loads ahead of its picture), and `loading`, true until the start is over; `late` counts the submits that wait for pipelines;
+- `calls.groupsMade`, `viewsMade`, `shadersMade`, and `wasm`, the bytes of the game's memory; `heap` is JavaScript's, and 0 where the browser does not tell;
+- `zones: [[name, at, ms, depth]]`, what the game itself timed with `agent.zone_start` and `zone_end`; every game on `engine/kit` does;
+- `spans: {slot: [at, ms]}`, when each pass ran, in the page's time. The GPU's clock has no known zero: it is laid so that no work begins before it was submitted.
+
+`quality` is null in a game without `app.Quality`. `gpu` is null and `passes` empty where the browser gives no timestamps (Safari, WebGL2). A frame whose GPU times are on their way comes with the next call.
+
+## How to find what is slow
+
+**In any running game, without tools:** Ctrl+Alt+P, or `?BONES_PROFILE=1` in the address. A panel shows the frames a second, the last gaps between pictures (blue in time, yellow late,
+red over 50 ms), the time of the game, the host and the GPU, the five dearest passes, what is sent, the quality and the threads. Its button, or Ctrl+Alt+C, copies a report to paste
+into an issue: numbers, browser and graphics card, and of the address only settings of the picture, never a room or a token. Switched on late, by the keys, the small
+calls of the host (input, sound, files) count as the game's. `BONES_OVERLAY=0` measures without the panel.
+
+Browsers may round GPU times to about 0.1 ms (Chromium 148 on Linux did not). The panel says so when it sees it, and its means are right all the same; in Chrome whole times come with
+`chrome://flags/#enable-webgpu-developer-features`.
+The tool below starts Chrome with that switched on.
+
+**From the command line:** `tools/bones profile GAME --web`, or `node tools/profile-web.mjs GAME…`, which has more options (first lines of the file). It plays the game in Chrome
+with a walk or with `--play "hold W 2s, look left 45"`. This is `node tools/profile-web.mjs start_side --seconds 5`, on Linux with an RTX 5090:
+
+```
+start_side: 5 s, 291 frames at 1280x720, nvidia blackwell NVIDIA GeForce RTX 5090, 4 threads, screen 60 Hz
+loading, second visit: first picture after 3.06 s; fetch 52 other files 8.92, device 0.06, game file 0.04, fetch game.threads.wasm 0.02, game started 0.15, pipelines 2.67, first picture 0.06, graphics card done 0.08, last picture 0.07
+fps 57.6, 1.7% of the frames late
+  ms                             p50     p95     p99   worst
+  gap between pictures          16.7    16.7    33.3   116.7
+  page thread                   1.55    2.33    4.61   105.7
+    the game                    0.94    1.45    3.83   105.2
+    writing commands            0.41    0.69    0.82    0.92
+    uploads                     0.04    0.06    0.09    0.10
+    submitting                  0.03    0.04    0.07    0.28
+    showing                     0.01    0.03    0.03    0.94
+    the rest of the host        0.10    0.31    0.42    0.48
+  zones of the game
+    submit                      0.36    0.62    0.84    1.12
+    simulate                    0.33    0.53    0.93    4.62
+    record                      0.28    0.45    0.56    0.81
+    gather                      0.09    0.13    0.14    0.22
+    interface                   0.03    0.05    0.09    0.43
+  GPU                           2.10    3.92    4.39    4.49
+    sky clouds                  0.37    0.67    0.78    1.23
+    opaque                      0.35    0.66    0.78    0.87
+    sky fog                     0.27    0.48    0.53    1.33
+    sky cube                    0.17    0.29    0.32    0.43
+    late                        0.16    0.32    0.34    0.52
+    exposure                    0.10    0.16    0.16    0.17
+    sun shadow 1                0.05    0.09    0.10    0.10
+    sky air                     0.05    0.08    0.09    0.09
+  picture done after            6.71    10.6    30.4    37.2   the GPU works 14% of the time
+a frame: 585 draws, 25 dispatches, 40 passes, 4 submits, 73 pipelines and 624 groups set, 22 writes of 46 KB
+made while playing: nothing; memory: game 93 MB, page 12 MB, cleared 7 times
+pauses over 33 ms: 2
+  117 ms at 4.0 s: the game 111 ms
+  67 ms at 6.7 s: neither the page nor its GPU work: the browser, or other programs
+held up by pacing: the usual frame has time to spare (page 1.6 ms, GPU 2.1 ms), but 2% came late and the worst pause was 117 ms, in it: the game 111 ms. Try first: spread that work over several frames, or do it while the game loads
+```
+
+Read it from the end. *Held up by* is one of
+- **the GPU**: pictures are late and it needs most of the frame. The line names the dearest pass. Browsers may go on asking for frames while the GPU falls behind, so look at *picture done after* too:
+  over a tenth of a second is a queue;
+- **the page thread**: the game, or the host writing commands, uploading, submitting. Zones say which part of the game (`agent.zone_start`; `engine/kit` has five);
+- **loading**: it is smooth, but the first picture came late (over 4 s, on a first visit 10);
+- **pacing**: the usual frame is fast enough and some are not. The pauses say what ran in them;
+- **nothing**.
+
+`--cold` visits for the first time, with no shader kept anywhere. `--trace FILE` is for [ui.perfetto.dev](https://ui.perfetto.dev): pictures, page thread, zones and GPU above what Chrome tells of itself.
+`--json FILE` keeps a run and `--compare FILE` finds what grew by more than 20 %, times also by 1.5 ms (exit 1); smaller growth is only told, since
+processors at rest change their clocks, and on a busy machine only counts are judged; `tools/bones profile GAME --web --save` and the next run do the same. Several games end in a table:
+
+```
+game         first picture   fps   gap p95   worst    page     GPU  held up by
+starter             1.22 s  60.0      16.7    16.7    1.66    1.22  nothing
+start_side          3.06 s  57.6      16.7   116.7    1.55    2.10  pacing
+show_jungle         0.40 s  60.0      16.7    16.7    1.69    2.15  nothing
+render_demo         0.52 s  60.0      16.7    16.7    0.80    0.94  nothing
+```
+
+**What it can be trusted with.** `tools/test.sh web-profile` slows a game on purpose, on the page thread, on the GPU, with uploads and with one pause, and the tool must name each. The parts of a frame add up to `page`
+because every moment is booked to one of them; Chrome's own tracing counted 0.1 ms a frame more in our runs of `render_demo` (the last line of a run with `--trace`). A pass that waits for another on the GPU counts its waiting.
+
+**What it costs.** Without `BONES_PROFILE` `perf.js` is not fetched; the host has one empty check at each step of the start and each `mark`. With it: the hooks took about 0.3 ms of the page thread in each frame of
+`render_demo` (308 draws): 0.71 ms without them, 1.06 with them, the medians of six runs each by Chrome's own count (`Performance.getMetrics`, 60 pictures a second, Linux, 24 cores that others used too; single runs lay between
+0.5 and 1.0, and 0.9 and 1.7). The panel writes itself four times a second, says what that takes (0.5 to 2 ms), and was lost in the noise of the same runs. On the GPU: one small copy a frame, and the timers that the game writes in any case.
+
+## What was measured before 0.5
+24 December 2026. Mac mini, Apple M4 (10 processor cores, 10 graphics cores, 24 GB), macOS 26.2, Chrome for Testing 160.0.8195.19 in a real window on a 60 Hz
+screen of 1920x1080. The page saw a MacBook: 1512x982 at `devicePixelRatio` 2, so a demo's canvas had 3024x1704 pixels. The server sent no headers for shared
+memory, as GitHub's pages do: a first visit has one thread, later ones up to four. Not measured: a real MacBook, a 120 Hz screen, heat, battery, a slow line.
+
+    tools/build-site.sh OUT
+    node tools/test/site-lag.mjs OUT voyage visits=2 out=build/lag.jsonl         as it is; `head -12 tools/test/site-lag.mjs` tells the rest
+    node tools/test/site-lag.mjs OUT voyage pixels=0                             without the page's cap on pixels, as before 0.5; also pixels=N, dpr=1, off=2,16,18 (passes)
+    node tools/test/site-lag.mjs OUT voyage uncapped=1 serial=1 hold=1           what the graphics card needs for a frame
+
+A first visit is only cold when macOS has forgotten its shaders as well (`forget=`, best with a copy of Chrome that has a bundle name of its own).
+
+### Every demo as it was published
+Built with 0.2 and played by visitors until 0.5. Ready is from the press until the picture shows, then come eight seconds from the third on. Rally, flight, voyage,
+Last Post, village and the rest that begin with a menu stood on it.
+
+| Demo | Ready, first visit, s | Ready, second visit, s | Frames a second | Gap: middle / 95 % / worst, ms | Page thread: middle / 95 %, ms |
+| --- | --- | --- | --- | --- | --- |
+| meadow | 8.4 | 2.4 | 60 | 17 / 18 / 19 | 1.6 / 2.1 |
+| rally | 12.5 | 3.3 | 60 | 17 / 18 / 23 | 2.1 / 2.5 |
+| flight | 2.9 | 1.7 | 57, first visit 22 | 17 / 19 / 36 | 2.0 / 4.8 |
+| voyage | 14.7 | 4.3 | 51 | 17 / 37 / 57 | 3.5 / 6.7 |
+| village | 12.9 | 3.5 | 60 | 17 / 18 / 19 | 2.6 / 3.0 |
+| show_cast | 4.3 | 0.8 | 60 | 17 / 18 / 19 | 3.1 / 3.5 |
+| low_tide | 9.1 | 1.5 | 60 | 17 / 18 / 20 | 2.1 / 2.6 |
+| show_neon | 5.0 | 1.1 | 60 | 17 / 18 / 19 | 1.8 / 2.4 |
+| show_beacons | 9.5 | 2.0 | 60 | 17 / 18 / 35 | 3.4 / 3.9 |
+| show_ruins | 3.7 | 1.2 | 58, first visit 51 | 17 / 18 / 58 | 1.2 / 1.8 |
+| show_isle | 2.4 | 0.8 | 60 | 17 / 18 / 19 | 2.1 / 2.9 |
+| show_jungle | 4.5 | 1.0 | 55 | 17 / 30 / 61 | 0.8 / 1.9 |
+| starter | 10.4 | 1.9 | 60 | 17 / 18 / 19 | 1.4 / 2.4 |
+| start_split | 5.7 | 2.1 | 48 | 19 / 40 / 52 | 1.5 / 3.8 |
+| sprite_demo | 1.5 | 0.8 | 60 | 17 / 18 / 19 | 1.1 / 1.3 |
+| start_tiles | 2.4 | 0.8 | 60 | 17 / 18 / 19 | 1.9 / 2.1 |
+| start_side | 7.5 | 2.2 | 60 | 17 / 18 / 19 | 1.2 / 1.7 |
+| show_sprites | 4.1 | 0.8 | 60 | 17 / 18 / 19 | 1.8 / 2.1 |
+| puppet_demo | 1.6 | 1.2 | 60 | 17 / 18 / 19 | 2.2 / 2.9 |
+
+### Six of them in play, built with the engine before 0.5
+"Card" is what the graphics card needs for one frame when frames do not overlap, at the size that the game's own `target_ms` had come down to. The last two columns
+are the first three seconds of the picture at 3024x1704 and with at most 1920x1080 pixels.
+
+| Demo | Ready, first / second visit, s | Card, ms, and the size drawn | First 3 s, frames a second | The same, capped |
+| --- | --- | --- | --- | --- |
+| voyage | 14.5 / 4.5 | 14.4 at 1210x682, its lowest | 41 | 55 |
+| meadow | 8.2 / 2.4 | 12.2 at 1210x739, its lowest | 48 | 60 |
+| rally | 12.9 / 2.6 | 13.6 at 1210x682 | 58 | 59 |
+| flight | 4.2 / 1.7 | 14.1 at 2117x1186 | 15 | 14 |
+| show_neon | 4.9 / 1.3 | 8.7 at 1512x852 | 60 | 60 |
+| show_sprites | 5.4 / 0.8 | 2.2, all 3024x1704 | 58 | 58 |
+
+### What the lag was
+1. **Shaders, on a first visit**: voyage was ready after 14.3 to 14.8 s in four runs and 24 in a fifth, and after 4.5 s once macOS had its 154 pipelines. For eight of these seconds the page thread did nothing but wait.
+2. **The world, built in one go on the page thread**: one frame of voyage took 4.4 s with one thread and 2.9 s with four, and the whole web page stood still with it. `Isles.new` 2.4 s (`terrain.Builder.step` 1.7, `Rock.build` 0.5),
+   `Scene.new` 1.7 s (`Kit.finish` 0.7). `bones_start` of the meadow took 2.0 s, 1.1 of them for the word (`model.build_text`).
+3. **Pixels, in the first seconds and on heavy pictures**: `target_ms` begins at the full size and needs seconds to come down. Capped at 1920x1080, voyage's title went from 52 frames a second with 22 % late to 60 with none late.
+   At that size, drawn whole, voyage needs 18.9 ms: 8.0 less without the opaque pass, 6.1 without the late one (water), 2.1 without sky and clouds, 0.9 without shadows, 0.5 without ambient occlusion.
+   Of the meadow's 16.6 ms shadows are 3.8 and the late pass 1.3.
+4. **Work of the page thread during play**: flight builds its land in frames of 50 to 110 ms. Fewer pixels change nothing in the first three seconds (15, 14 and 15 frames a second at three sizes),
+   four threads do: 26 there and 59 after them, in place of 15 and 29 to 47 with one.
+5. Small ones: the press on Play in Last Post holds the page for 95 ms. The page's look at the first picture costs one pause of about 8 ms.
+
+Not a cause: the opening scene. It stops when another demo starts, after at most six more frames, and nothing else on the page moves meanwhile.
+
+GPU times on Apple's cards are too long while frames overlap: the passes of voyage covered 23 to 25 ms at a steady 60 frames a second, and 14.4 when each frame waited for the one before. Read them with `serial=1`.
+Without a screen to wait for, the middle frame took 14.4 ms in voyage, 14.0 in the meadow, 10.9 in flight, 10.3 in rally and 7.5 in show_neon.

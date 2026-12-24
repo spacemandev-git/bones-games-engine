@@ -17,7 +17,7 @@ if [ "${BONES_THREADS:-1}" != 0 ]; then
 fi
 # For browsers without WebGPU, fetched by them alone: WebGL2 behind the same commands, and what turns the shaders into its language.
 cp "$(tools/wgsl-wasm.sh)" engine/rhi/web/webgl.js "$o/"
-cp engine/rhi/web/host.js engine/rhi/web/isolate.js engine/rhi/web/index.html "$o/"
+cp engine/rhi/web/host.js engine/rhi/web/perf.js engine/rhi/web/perf-overlay.js engine/rhi/web/isolate.js engine/rhi/web/index.html "$o/"
 [ -f "$t" ] || { sed 's/^const THREADS = true/const THREADS = false/' engine/rhi/web/host.js > "$o/host.js"; rm "$o/isolate.js"; }
 [ -d "games/$g/assets" ] && cp -R "games/$g/assets/." "$o/" || true
 rm -f "$o"/fonts/*.ttf; [ -d "games/$g/assets/fonts" ] && cp -R "games/$g/assets/fonts" "$o/" || true
