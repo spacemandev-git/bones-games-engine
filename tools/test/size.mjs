@@ -22,8 +22,10 @@ try {
 } finally { rmSync(home, { recursive: true }) }
 
 const asked = process.argv.slice(2), odd = asked.filter(g => !WAS[g]); if (odd.length) { console.error(`size: no number for ${odd.join(', ')}; there are ${Object.keys(WAS).join(', ')}`); process.exit(2) }
-const left = asked.length ? asked : Object.keys(WAS), env = { ...process.env, BONES_THREADS: '0' }; delete env.BONES_WITHOUT
-const next = async () => { for (let g; (g = left.shift());) {
+const left = asked.length ? asked : Object.keys(WAS)
+// Each lane has a store of its own: builds in one store cancel each other, and other suites build at the same time.
+const next = async lane => { const env = { ...process.env, BONES_THREADS: '0', BLOOD_DB: join(process.cwd(), '.blood', `size-${lane}`) }; delete env.BONES_WITHOUT
+  for (let g; (g = left.shift());) {
   const out = `build/test/size/${g}`; let said = ''
   const code = await new Promise(done => { const p = spawn('tools/build-web.sh', [g, out], { env }); for (const s of [p.stdout, p.stderr]) s.on('data', d => said += d); p.on('close', done) })
   if (code) { fail(`${g} does not build:\n${said}`); continue }
@@ -32,5 +34,5 @@ const next = async () => { for (let g; (g = left.shift());) {
   else if (by < -0.1) fail(`${sum}. Good: write the new number there`)
   else console.log(sum)
 } }
-await Promise.all([next(), next(), next()])
+await Promise.all([1, 2, 3].map(next))
 console.log(bad.length ? `size: ${bad.length} wrong` : 'size: ok'); process.exit(bad.length ? 1 : 0)
