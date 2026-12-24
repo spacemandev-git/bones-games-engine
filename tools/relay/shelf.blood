@@ -1,0 +1,52 @@
+namespace relay
+
+/// Most files, and most bytes, that a game may have. All of it lies in memory.
+const MOST_FILES: u64 = 4096
+const MOST_BYTES: u64 = 1073741824
+/// How deep folders may lie in each other.
+const DEEPEST: u64 = 8
+/// Pages that have these may share memory between threads.
+const ISOLATED: str = "Cross-Origin-Opener-Policy: same-origin\r\nCross-Origin-Embedder-Policy: require-corp\r\nCross-Origin-Resource-Policy: same-origin\r\n"
+
+/// Reads a folder that `tools/build-web.sh` made, or why it cannot be given out. Links and hidden files are left out.
+fn shelf(dir: str, address: str) -> Result<Vec<ws.Page>, str> needs { std.sys.Fs, std.tasks.Tasks } {
+    let files: Vec<(str, Vec<u8>)> = []
+    let why = gather(dir, "", 0, mut files)
+    if !why.is_empty() { return .Err(why) }
+    let .Some(i) = files.find_index({ f => f.0 == "/index.html" }) else { return .Err("there is no index.html in it") }
+    let page = std.text.from_utf8_slice(files[i].1) ?? return .Err("index.html is not text")
+    files[i].1 = std.bytes.of_str(signed(page, address)).clone()
+    // To pack a program of ten megabytes takes a second.
+    let pages: Vec<ws.Page> = Vec.from_fn(files.len()) { _ => ws.Page.new("", "", []) }
+    let all: [(str, Vec<u8>)] = files
+    par.chunks(mut pages, 1) { k, mut p => p[0] = ws.Page.new(all[k].0, ws.kind_of(all[k].0), all[k].1) }
+    .Ok(pages)
+}
+fn gather(dir: str, under: str, deep: u64, mut files: Vec<(str, Vec<u8>)>) -> str needs { std.sys.Fs } {
+    if deep > DEEPEST { return "its folders lie too deep in each other" }
+    let some = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return "it cannot be read" }
+    for e in some {
+        if e.hidden || e.name.starts_with(".") { continue }
+        let (from, to) = ("${dir}/${e.name}", "${under}/${e.name}")
+        if e.kind == .Dir {
+            let why = gather(from, to, deep + 1, mut files)
+            if !why.is_empty() { return why }
+        }
+        if e.kind != .File { continue }
+        let data = std.sys.Fs.read(from) catch { std.sys.IoError { .. } => return "$from cannot be read" }
+        let bytes = files.fold(data.len()) { n, f => n + f.1.len() }
+        if files.len() >= MOST_FILES || bytes > MOST_BYTES { return "it holds more than ${MOST_FILES} files or a gigabyte" }
+        files.push((to, data))
+    }
+    ""
+}
+/// Tells the page that its relay is where it came from, and `address`, if there is one, as that which friends can open.
+fn signed(page: str, address: str) -> str {
+    let at = page.find("<title") ?? page.find("<body") ?? 0
+    let more = if address.is_empty() { "" } else { "<meta name=\"bones-page\" content=\"$address\">" }
+    "${page[0..at]}<meta name=\"bones-relay\" content=\".\">${more}${page[at..]}"
+}
+/// Whether this can stand in a page as it is: the address of a website, up to a folder in it.
+fn is_address(a: str) -> bool {
+    (a.starts_with("https://") || a.starts_with("http://")) && a.len() < 300 && std.bytes.of_str(a).all({ c => c >= 48 && c <= 58 || c >= 65 && c <= 90 || c >= 97 && c <= 122 || c == 45 || c == 46 || c == 47 || c == 95 || c == 126 })
+}

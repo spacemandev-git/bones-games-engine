@@ -1,0 +1,91 @@
+namespace ws
+
+/// A file that a server hands out over plain HTTP on the same port as its WebSockets: the page of a game, its program, its pictures.
+/// It lies in memory, so what a stranger asks for never becomes the name of a file.
+pub struct Page {
+    /// As a browser asks for it: "/host.js". "/index.html" is also what "/" gives.
+    path: str
+    kind: str
+    body: std.bytes.Bytes
+    /// The same by gzip, for browsers that take it; empty when that saves little.
+    packed: std.bytes.Bytes
+    /// Stands for the content: who has it already is not sent it again.
+    tag: str
+}
+/// `kind` is the type in HTTP's words, see `kind_of`.
+pub fn Page.new(path: str, kind: str, data: [u8]) -> Page {
+    let body = std.bytes.Bytes.with_capacity(data.len())
+    body.push_bytes(data)
+    let small = if data.len() < 512 || kind.starts_with("image/") && !kind.contains("svg") || kind.starts_with("font/") || kind.starts_with("audio/") { Vec.new<u8>() } else { std.compress.gzip.compress(data) }
+    let packed = std.bytes.Bytes.new()
+    if small.len() * 10 < data.len() * 9 { packed.push_bytes(small) }
+    Page { path: path.clone(), kind: kind.clone(), body, packed, tag: std.enc.base64_str(std.hash.blake3(data)[0..12], .Url) }
+}
+/// Bytes that a browser fetches for it, without the head.
+pub fn Page.weight(p: Page) -> u64 { if p.packed.is_empty() { p.body.len() } else { p.packed.len() } }
+/// What HTTP calls a file, by its ending.
+pub fn kind_of(name: str) -> str {
+    let n = std.text.ascii_lower_str(name)
+    for k in [
+        (".html", "text/html; charset=utf-8"), (".js", "text/javascript; charset=utf-8"), (".mjs", "text/javascript; charset=utf-8"), (".css", "text/css; charset=utf-8"), (".wasm", "application/wasm"), (".json", "application/json"), (".txt", "text/plain; charset=utf-8"),
+        (".png", "image/png"), (".jpg", "image/jpeg"), (".jpeg", "image/jpeg"), (".webp", "image/webp"), (".svg", "image/svg+xml"), (".ico", "image/x-icon"), (".woff2", "font/woff2"), (".ogg", "audio/ogg"), (".mp3", "audio/mpeg"), (".wav", "audio/wav")
+    ] { if n.ends_with(k.0) { return k.1.clone() } }
+    "application/octet-stream"
+}
+
+/// A request for a page.
+struct Asked { path: str, head: bool, gzip: bool, known: str, named: str }
+/// None when `head` is no proper request for a page: then `greeting` has the answer.
+fn asked(head: [u8], proxy: str) -> Option<Asked> {
+    let .Some(h) = Headers.read(head, proxy) else { return .None }
+    let words = h.first.split(" ")
+    if words.len() != 3 || words[2] != "HTTP/1.1" || h.host.is_empty() || !h.upgrade.is_empty() || words[0] != "GET" && words[0] != "HEAD" { return .None }
+    let path = words[1][0..words[1].find("?") ?? words[1].len()].clone()
+    if path.ends_with("/") { path.push("index.html") }
+    .Some(Asked { path, head: words[0] == "HEAD", gzip: h.encoding.split(",").any({ e => std.text.ascii_lower_str(e[0..e.find(";") ?? e.len()].trim()) == "gzip" && !e.replace(" ", "").ends_with("q=0") }), known: h.known, named: h.named })
+}
+/// The head of the answer: whole or, for who has it, without anything after it.
+fn put_page(mut to: std.bytes.Bytes, p: Page, more: str, gzip: bool, known: bool) {
+    to.push_str("HTTP/1.1 ${if known { "304 Not Modified" } else { "200 OK" }}\r\nETag: \"${p.tag}\"\r\nCache-Control: no-cache\r\nVary: Accept-Encoding\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n${more}")
+    if !known {
+        to.push_str("Content-Type: ${p.kind}\r\nContent-Length: ${if gzip { p.packed.len() } else { p.body.len() }}\r\n")
+        if gzip { to.push_str("Content-Encoding: gzip\r\n") }
+    }
+    to.push_str("\r\n")
+}
+
+/// Gives somebody who asks for a page what they asked for. False when they want something else.
+fn Server.serve(mut s: Server, i: u64, end: u64, now: u64) -> bool {
+    let .Some(a) = asked(s.conns[i].rest.view_range(0, end), s.d.proxy) else { return false }
+    if !s.let_in(i, a.named, now) { return true }
+    let .Some(k) = s.d.pages.find_index({ p => p.path == a.path }) else {
+        s.answer(i, "404 Not Found", "", "There is nothing here.\n", now)
+        return true
+    }
+    let p = s.d.pages[k]
+    let gzip = a.gzip && !p.packed.is_empty()
+    let known = a.known.contains("\"${p.tag}\"")
+    put_page(mut s.conns[i].tx, p, s.d.page_head, gzip, known)
+    if !a.head && !known {
+        s.conns[i].page = k + 1
+        s.conns[i].gzip = gzip
+        s.conns[i].sent = 0
+    }
+    s.farewell(i, now)
+    true
+}
+/// Sends as much of its page as the socket takes, straight from where it lies.
+fn Conn.turn(mut c: Conn, pages: [Page], now: u64) needs { std.sys.Net } {
+    if c.page == 0 || c.broken { return }
+    let p = pages[c.page - 1]
+    let all = if c.gzip { p.packed.len() } else { p.body.len() }
+    if c.sent < all {
+        let n = transmit_from(c.fd, if c.gzip { p.packed } else { p.body }, c.sent) catch { std.sys.IoError { kind, .. } => {
+            c.broken = kind != .WouldBlock
+            0
+        } }
+        c.sent += n
+        if n > 0 { c.heard = now }
+    }
+    if c.sent >= all { c.page = 0 }
+}

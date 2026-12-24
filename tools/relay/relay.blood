@@ -21,18 +21,20 @@ const MAX_QUEUE: u64 = 262144
 /// Unsent bytes the system may hold for one connection (Linux counts double). More would only be old news.
 const PLAYER_BUFFER: i32 = 131072
 const VIEWER_BUFFER: i32 = 32768
-const USAGE: str = "usage: relay [port] [--lan] [--clients N] [--viewers N] [--per-address N] [--proxy HEADER] [--proxy-from ADDRESS]
+const USAGE: str = "usage: relay [port] [--lan] [--clients N] [--viewers N] [--per-address N] [--proxy HEADER] [--proxy-from ADDRESS] [--serve FOLDER [--at ADDRESS]]
   --lan           listen on every network, not just this machine
   --clients       connections in all, 16 to 16384 (4096)
   --viewers       viewers in one room, beside its 16 players (1024)
   --per-address   connections from one address (32)
   --proxy         believe this header about who is calling, such as X-Forwarded-For
   --proxy-from    but only from this address (127.0.0.1)
+  --serve         also give out a game on the same port: build/web/GAME, as tools/build-web.sh makes it
+  --at            what friends open to get here, such as https://example.org
 On the same port number, by UDP, it tells players their own address (STUN), so that they can find direct lines."
 
 fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
 
-struct Order { port: u16 = 47790, lan: bool = false, clients: u64 = 4096, viewers: u64 = 1024, per_address: u64 = 32, proxy: str = "", proxy_from: u64 = ws.LOOPBACK }
+struct Order { port: u16 = 47790, lan: bool = false, clients: u64 = 4096, viewers: u64 = 1024, per_address: u64 = 32, proxy: str = "", proxy_from: u64 = ws.LOOPBACK, folder: str = "", address: str = "" }
 /// What the command line asks for, or none when it makes no sense.
 fn order(args: [str]) -> Option<Order> {
     let o = Order {}
@@ -57,7 +59,7 @@ fn order(args: [str]) -> Option<Order> {
         if a == "--proxy" && !v.is_empty() { o.proxy = std.text.ascii_lower_str(v) } else if a == "--proxy-from" {
             let .Some(from) = ws.address(v) else { return .None }
             o.proxy_from = from
-        } else if n == 0 || n > 16384 { return .None } else if a == "--clients" && n >= 16 { o.clients = n } else if a == "--viewers" { o.viewers = n } else if a == "--per-address" { o.per_address = n } else { return .None }
+        } else if a == "--serve" && !v.is_empty() { o.folder = v.clone() } else if a == "--at" && is_address(v) { o.address = v.clone() } else if n == 0 || n > 16384 { return .None } else if a == "--clients" && n >= 16 { o.clients = n } else if a == "--viewers" { o.viewers = n } else if a == "--per-address" { o.per_address = n } else { return .None }
     }
     .Some(o)
 }
@@ -68,16 +70,28 @@ pub fn main() -> u8 {
             say(USAGE)
             return 2
         }
-        serve(o) catch { std.sys.IoError { .. } => {
+        let pages: Vec<ws.Page> = []
+        if !o.folder.is_empty() {
+            match shelf(o.folder, o.address) {
+                .Ok(p) => { pages = p }
+                .Err(why) => {
+                    say("relay: ${o.folder} cannot be given out: $why.")
+                    return 1
+                }
+            }
+        }
+        serve(o, move pages) catch { std.sys.IoError { .. } => {
             say("relay: cannot listen on port ${o.port}. Is another relay running?")
             return 1
         } }
         0
     }
 }
-fn serve(o: Order) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.tasks.Tasks, std.os.Libc } fails { std.sys.IoError } {
-    let r = Relay.open(o)?
+fn serve(o: Order, move pages: Vec<ws.Page>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.tasks.Tasks, std.os.Libc } fails { std.sys.IoError } {
+    let (files, bytes) = (pages.len(), pages.fold(0u64) { n, p => n + p.weight() })
+    let r = Relay.open(o, move pages)?
     say("relay on ws://${if o.lan { "0.0.0.0" } else { "127.0.0.1" }}:${o.port}, ${o.clients} connections, ${o.per_address} from one address")
+    if files > 0 { say("relay: the game is at http://${if o.lan { "0.0.0.0" } else { "localhost" }}:${o.port}/, $files files, ${bytes / 1024} KB to fetch") }
     let told_at: u64 = 0
     while true {
         r.step()?
@@ -104,13 +118,13 @@ struct Relay {
     sweep_at: u64 = 0
     answers: Allowance
 }
-fn Relay.open(o: Order) -> Relay needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.os.Libc } fails { std.sys.IoError } {
+fn Relay.open(o: Order, move pages: Vec<ws.Page>) -> Relay needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.os.Libc } fails { std.sys.IoError } {
     let s = ws.Server.open(ws.ServerDesc {
         port: o.port, lan: o.lan, udp_buffer: 262144, connections: o.clients, per_address: o.per_address, max_message: MAX_FRAME, max_waiting: MAX_QUEUE,
         // The hub counts more strictly, and drops what is too much; this holds up floods before they get that far.
         rate: 4 * RATE,
         greet_ms: GREET_MS, ping_ms: IDLE_MS / 3, silent_ms: IDLE_MS, behind_ms: IDLE_MS, send_buffer: PLAYER_BUFFER,
-        page: "bones relay\n", proxy: o.proxy.clone(), proxy_from: o.proxy_from
+        page: "bones relay\n", proxy: o.proxy.clone(), proxy_from: o.proxy_from, proxy_optional: !pages.is_empty(), page_head: ISOLATED, pages
     })?
     let hub = Hub.new(Limits { clients: o.clients, viewers: o.viewers })
     let chance = std.sys.Random.bytes(4) catch { std.os.Errno { .. } => [1u8, 0, 0, 0].to_vec() }

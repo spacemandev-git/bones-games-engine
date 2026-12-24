@@ -1,0 +1,127 @@
+/// Pages for browsers, on real sockets.
+namespace ws
+
+/// Asks, and listens until the server hangs up: the whole answer.
+fn fetch(mut s: Server, request: str, ms: u64) -> std.bytes.Bytes needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks, std.os.Libc } {
+    let t = stranger(s) catch { std.sys.IoError { .. } => return std.bytes.Bytes.new() }
+    let _ = t.tell(std.bytes.of_str(request))
+    let end = now_ms() + ms
+    let all: Vec<Event> = []
+    while !t.gone && now_ms() < end {
+        pass(mut s, 1, mut all) { _ => false }
+        t.listen()
+    }
+    assert t.gone
+    shut(t.fd)
+    std.mem.replace(mut t.got, std.bytes.Bytes.new())
+}
+fn get(path: str, more: str) -> str { "GET ${path} HTTP/1.1\r\nHost: x\r\n${more}\r\n" }
+/// The head of an answer, and what follows it.
+fn halves(b: std.bytes.Bytes) -> (str, Vec<u8>) {
+    let .Some(end) = head_end(b, 0) else { return ("", []) }
+    (std.text.from_utf8_slice(b.view_range(0, end)) ?? "", b.view_range(end, b.len()).to_vec())
+}
+/// Bytes that do not pack, and some that do.
+fn noise(n: u64) -> Vec<u8> {
+    let d = Dice { s: 5 }
+    Vec.from_fn(n) { _ => d.below(256).to_u8() }
+}
+
+test "a browser gets its page, packed if it takes that, and only once" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } {
+        let text: Vec<u8> = Vec.from_fn(100000) { i => (97 + i % 7).to_u8() }
+        let s = Server.open(ServerDesc { pages: [Page.new("/index.html", kind_of("index.HTML"), text), Page.new("/a/game.wasm", kind_of("game.wasm"), noise(3000000))], page_head: "Cross-Origin-Opener-Policy: same-origin\r\n" })?
+        let (head, body) = halves(fetch(mut s, get("/", ""), 5000))
+        assert head.starts_with("HTTP/1.1 200 OK\r\n") && head.contains("Content-Type: text/html; charset=utf-8\r\n") && head.contains("Content-Length: 100000\r\n") && head.contains("Cross-Origin-Opener-Policy: same-origin\r\n")
+        assert body == text && !head.contains("Content-Encoding")
+        let (zipped, small) = halves(fetch(mut s, get("/index.html?a=/../b", "Accept-Encoding: br, GZIP;q=0.5\r\n"), 5000))
+        assert zipped.contains("Content-Encoding: gzip\r\n") && zipped.contains("Content-Length: ${small.len()}\r\n") && small.len() < 5000
+        assert std.compress.gzip.decompress(small, 200000)? == text
+        assert !halves(fetch(mut s, get("/", "Accept-Encoding: gzip; q=0\r\n"), 5000)).0.contains("Content-Encoding")
+        // More than the system holds for one connection.
+        let (_, large) = halves(fetch(mut s, get("/a/game.wasm", "Accept-Encoding: gzip\r\n"), 5000))
+        assert large == noise(3000000)
+        let from = (zipped.find("ETag: ")?) + 6
+        let tag = zipped[from..zipped.find_from("\r\n", from)?].clone()
+        let (again, nothing) = halves(fetch(mut s, get("/", "If-None-Match: W/\"x\", $tag\r\n"), 5000))
+        assert again.starts_with("HTTP/1.1 304 ") && nothing.is_empty()
+        let (only, none) = halves(fetch(mut s, "HEAD / HTTP/1.1\r\nHost: x\r\n\r\n", 5000))
+        assert only.contains("Content-Length: 100000\r\n") && none.is_empty()
+        s.stop()
+    }
+}
+test "nothing but the pages is given out, whatever is asked" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } {
+        let s = Server.open(ServerDesc { pages: [Page.new("/index.html", "text/html", b"hello")] })?
+        for path in ["/x", "/../index.html", "/..%2findex.html", "//etc/passwd", "index.html", "http://x/index.html", "/index.html%00", "/INDEX.HTML", "*"] { assert halves(fetch(mut s, get(path, ""), 5000)).0.starts_with("HTTP/1.1 404 ") }
+        assert halves(fetch(mut s, "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nabc", 5000)).0.starts_with("HTTP/1.1 405 ")
+        assert halves(fetch(mut s, "GET / HTTP/1.1\r\n\r\n", 5000)).0.starts_with("HTTP/1.1 400 ")
+        assert halves(fetch(mut s, "GET / HTTP/1.0\r\nHost: x\r\n\r\n", 5000)).0.starts_with("HTTP/1.1 400 ")
+        assert halves(fetch(mut s, "GET /${std.text.repeat("a", 9000)} HTTP/1.1\r\nHost: x\r\n\r\n", 5000)).0.starts_with("HTTP/1.1 431 ")
+        // The same port still opens WebSockets.
+        let all: Vec<Event> = []
+        let m = member(mut s, mut all)?
+        assert all.len() == 1 && all[0] is .Opened(_)
+        shut(m.fd)
+        s.stop()
+    }
+}
+test "who takes a page slowly gets it, who takes nothing has to go, and neither holds up the others" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } {
+        let s = Server.open(ServerDesc { pages: [Page.new("/index.html", "text/html", noise(4000000))], behind_ms: 700, bye_ms: 100, greet_ms: 100 })?
+        let all: Vec<Event> = []
+        let good = member(mut s, mut all)?
+        let (slow, deaf) = (stranger(s)?, stranger(s)?)
+        for t in [slow.fd, deaf.fd] {
+            let b = std.bytes.Bytes.new()
+            b.push_str(get("/", ""))
+            assert transmit(t, b)? > 0
+        }
+        let (began, worst, echoes) = (now_ms(), 0u64, 0u64)
+        while !slow.gone && now_ms() < began + 20000 {
+            // Two megabytes a second: longer in all than anybody may take nothing.
+            if slow.got.len() < (now_ms() - began) * 2000 {
+                let _: u64 = receive(slow.fd, mut slow.got, 65536) catch { std.sys.IoError { kind, .. } => {
+                    slow.gone = kind != .WouldBlock
+                    0
+                } }
+            }
+            if slow.got.len() > 4000000 { slow.gone = true }
+            let was = now_ms()
+            let n = messages(all)
+            let _ = good.tell(raw(0x82, letters(5)))
+            pass(mut s, 1000, mut all) { all => messages(all) > n }
+            worst = std.num.max(worst, now_ms() - was)
+            echoes += 1
+        }
+        assert halves(slow.got).1 == noise(4000000)
+        assert echoes > 50 && worst < 500
+        // The one who took nothing is gone by now.
+        assert s.count() <= 2
+        for t in [slow.fd, deaf.fd, good.fd] { shut(t) }
+        s.stop()
+    }
+}
+test "behind a proxy a page counts for who asks, and the owner gets in without it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } {
+        let desc = ServerDesc { pages: [Page.new("/index.html", "text/html", b"hello")], per_address: 2, proxy: "x-forwarded-for", proxy_optional: true, bye_ms: 300 }
+        let s = Server.open(desc.clone())?
+        assert halves(fetch(mut s, get("/", ""), 5000)).0.starts_with("HTTP/1.1 200 ")
+        // Two who never close their half: the third of the same address has to wait, another address does not.
+        let held: Vec<Stranger> = []
+        for _ in 0..2u32 {
+            let t = stranger(s)?
+            let _ = t.tell(std.bytes.of_str("${ASK}X-Forwarded-For: 9.9.9.9\r\n\r\n"))
+            held.push(move t)
+        }
+        let all: Vec<Event> = []
+        pass(mut s, 2000, mut all) { all => all.len() == 2 }
+        assert halves(fetch(mut s, get("/", "X-Forwarded-For: 1.2.3.4, 9.9.9.9\r\n"), 5000)).0.starts_with("HTTP/1.1 429 ")
+        assert halves(fetch(mut s, get("/", "X-Forwarded-For: 9.9.9.9, 1.2.3.4\r\n"), 5000)).0.starts_with("HTTP/1.1 200 ")
+        for t in held { shut(t.fd) }
+        s.stop()
+        let strict = Server.open(ServerDesc { proxy_optional: false, ..desc })?
+        assert halves(fetch(mut strict, get("/", ""), 5000)).0.starts_with("HTTP/1.1 400 ")
+        strict.stop()
+    }
+}

@@ -27,7 +27,7 @@ fn Hub.come(mut h: Hub, hello: str, tag: u8) -> u64 {
 fn Hub.join_for_test(mut h: Hub, tag: u8) -> u64 {
     let i = h.come("BNR1", tag)
     let id = h.clients[i].id
-    assert h.clients[i].stage == .In && h.mail_for(i) == [[0u8, 0, 0, 0, (id & 255).to_u8(), (id >> 8).to_u8(), 0, 0]]
+    assert h.clients[i].stage == .In && h.mail_for(i)[0][0..8] == [0u8, 0, 0, 0, (id & 255).to_u8(), (id >> 8).to_u8(), 0, 0]
     h.empty_mail()
     i
 }
@@ -239,7 +239,7 @@ test "settings are read, and nonsense is refused" {
 /// Real sockets: two players, a viewer who reads and one who never does.
 test "a room over real sockets" {
     provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } {
-        let r = Relay.open(Order { port: 0 })?
+        let r = Relay.open(Order { port: 0 }, [])?
         let url = "ws://127.0.0.1:${r.s.port()}"
         let hello = std.bytes.of_str("BNR1roomroom").clone()
         let watch = std.bytes.of_str("BNW1").clone()
@@ -305,14 +305,43 @@ test "a player waiting alone queues no mail" {
     assert h.letters.is_empty()
     assert h.mail.len() == 0
 }
-test "players hear where to ask how the internet sees them, viewers do not, and a relay without it says nothing" {
+test "players hear where to ask how the internet sees them, and who was there before them; viewers do not" {
     for port in [0u16, 47790] {
         let h = hub(Limits { clients: 32 })
         h.stun = port
         let i = h.come("BNR1", 7)
         let said = h.mail_for(i)[0]
-        assert said.len() == (if port == 0 { 8u64 } else { 10 }) && (port == 0 || std.bytes.load_u16_le(said, 8) == port)
+        assert said.len() == 11 && std.bytes.load_u16_le(said, 8) == port && said[10] == 0
         let v = h.come("BNW1", 7)
         assert h.mail_for(v)[0].len() == 8
+        // A viewer is nobody to play with.
+        let j = h.come("BNR1", 7)
+        assert h.mail_for(j)[0][10] == 1
+        h.left(h.clients[i].link)
+        h.left(h.clients[j].link)
+        let k = h.come("BNR1", 7)
+        assert h.mail_for(k)[0][10] == 0
     }
+}
+test "a folder with a game is read whole, and its page learns where the relay is" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        // The runner takes the folder away afterwards.
+        let t = std.r#test.TempDir.with_prefix("relay")?
+        let dir = std.r#test.TempDir.keep(move t)
+        assert shelf(dir, "") is .Err(_) && shelf("$dir/none", "") is .Err(_)
+        std.sys.Fs.make_dir_all("$dir/fonts/a")?
+        for f in [("index.html", "<!doctype html><meta charset=\"utf-8\"><title>x</title><p>hello"), ("game.wasm", "asm"), ("fonts/a/b.woff2", "f"), (".secret", "no")] { std.sys.write_text("$dir/${f.0}", f.1)? }
+        let pages = shelf(dir, "https://a.example/play")
+        assert pages is .Ok(_)
+        let had: Vec<str> = []
+        for p in pages.ok() ?? [] { had.push(p.path.clone()) }
+        had.sort()
+        assert had == ["/fonts/a/b.woff2", "/game.wasm", "/index.html"]
+        assert signed("<!doctype html><meta charset=\"utf-8\"><title>x</title>", "https://a.example") == "<!doctype html><meta charset=\"utf-8\"><meta name=\"bones-relay\" content=\".\"><meta name=\"bones-page\" content=\"https://a.example\"><title>x</title>"
+    }
+}
+test "only an address can be written into the page" {
+    for good in ["https://a.example", "http://10.0.0.2:47790/", "https://my-game.example.org/play/"] { assert is_address(good) }
+    for bad in ["", "a.example", "javascript:alert(1)", "https://a\"><script>", "https://a b", "https://a?x=1", "https://a#b"] { assert !is_address(bad) }
+    assert order(["--serve", "build/web/x", "--at", "https://a.example"]) is .Some(_) && order(["--at", "x"]) is .None
 }

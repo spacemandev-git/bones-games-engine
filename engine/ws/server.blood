@@ -54,6 +54,12 @@ pub struct ServerDesc {
     pub proxy: str = ""
     /// Where that proxy connects from, see `address`.
     pub proxy_from: u64 = LOOPBACK
+    /// Also let in who comes from there without that header, as somebody at that address: for a server whose owner opens it past the proxy. Without this they are refused.
+    pub proxy_optional: bool = false
+    /// Files for browsers. A request for anything else then gets 404, and `page` nobody.
+    pub pages: Vec<Page> = []
+    /// Lines for the head of each of them, such as "Cross-Origin-Opener-Policy: same-origin\r\n".
+    pub page_head: str = ""
 }
 
 /// Ids are a serial number and a place.
@@ -144,10 +150,11 @@ fn receive(fd: i32, mut into: std.bytes.Bytes, most: u64) -> u64 needs { std.sys
     defer { let _ = std.os.into_raw(move f) }
     std.sys.Net.recv_upto(f, mut into, most)?
 }
-fn transmit(fd: i32, from: std.bytes.Bytes) -> u64 needs { std.sys.Net } fails { std.sys.IoError } {
+fn transmit(fd: i32, from: std.bytes.Bytes) -> u64 needs { std.sys.Net } fails { std.sys.IoError } { transmit_from(fd, from, 0)? }
+fn transmit_from(fd: i32, from: std.bytes.Bytes, at: u64) -> u64 needs { std.sys.Net } fails { std.sys.IoError } {
     let f = std.os.from_raw(fd)
     defer { let _ = std.os.into_raw(move f) }
-    std.sys.Net.send_from(f, from, 0)?
+    std.sys.Net.send_from(f, from, at)?
 }
 fn shut(fd: i32) needs { std.sys.Net } {
     if fd >= 0 { std.sys.Net.close_quiet(std.os.from_raw(fd)) }
@@ -420,7 +427,7 @@ pub fn Server.flush(mut s: Server) needs { std.sys.Net, std.sys.Poll, std.sys.Cl
     }
 }
 fn Server.write(mut s: Server, i: u64, now: u64) needs { std.sys.Net, std.sys.Poll } {
-    s.conns[i].write(now)
+    s.conns[i].write(now, s.d.pages)
     s.wrote(i, now)
 }
 /// What follows from a write.
@@ -436,7 +443,7 @@ fn Server.wrote(mut s: Server, i: u64, now: u64) needs { std.sys.Net, std.sys.Po
         s.lose(i, "the connection is gone")
         return
     }
-    s.conns[i].blocked = !s.conns[i].tx.is_empty()
+    s.conns[i].blocked = !s.conns[i].tx.is_empty() || s.conns[i].page > 0
     s.weigh(i)
     if !s.watch(i) { return }
     if s.conns[i].stage != .Closing || s.conns[i].blocked { return }
@@ -635,7 +642,8 @@ fn Server.together(mut s: Server, who: [u64], write: bool, now: u64) needs { std
     }
     let texts = s.d.text
     let waiting = s.d.max_waiting
-    if most == 1 { s.lanes[0].run(write, now, texts, waiting) } else { par.chunks(mut s.lanes[0..most], 1) { _, mut l => l[0].run(write, now, texts, waiting) } }
+    let pages: [Page] = s.d.pages
+    if most == 1 { s.lanes[0].run(write, now, texts, waiting, pages) } else { par.chunks(mut s.lanes[0..most], 1) { _, mut l => l[0].run(write, now, texts, waiting, pages) } }
     // Back to their places, last ones first.
     let k = who.len()
     while k > 0 {
@@ -664,11 +672,11 @@ fn Server.heard(mut s: Server, i: u64, mut events: Vec<Event>, now: u64) needs {
 
 /// The work of one thread: connections that are read or written, and the one buffer they all read into.
 struct Lane { work: Vec<Conn> = [], out: Vec<Event> = [], gulp: std.bytes.Bytes }
-fn Lane.run(mut l: Lane, write: bool, now: u64, texts: bool, waiting: u64) needs { std.sys.Net } {
-    for k in 0..l.work.len() { if write { l.work[k].write(now) } else { l.work[k].read(mut l.gulp, mut l.out, now, texts, waiting) } }
+fn Lane.run(mut l: Lane, write: bool, now: u64, texts: bool, waiting: u64, pages: [Page]) needs { std.sys.Net } {
+    for k in 0..l.work.len() { if write { l.work[k].write(now, pages) } else { l.work[k].read(mut l.gulp, mut l.out, now, texts, waiting) } }
 }
 /// Sends what the socket takes.
-fn Conn.write(mut c: Conn, now: u64) needs { std.sys.Net } {
+fn Conn.write(mut c: Conn, now: u64, pages: [Page]) needs { std.sys.Net } {
     if !c.tx.is_empty() {
         let n = transmit(c.fd, c.tx) catch { std.sys.IoError { kind, .. } => {
             c.broken = kind != .WouldBlock
@@ -683,6 +691,7 @@ fn Conn.write(mut c: Conn, now: u64) needs { std.sys.Net } {
     c.behind = 0
     // Room for a burst is given back.
     if c.tx.cap() > 4096 { c.tx = std.bytes.Bytes.new() }
+    c.turn(pages, now)
 }
 /// Takes what came in. A request is only collected.
 fn Conn.read(mut c: Conn, mut gulp: std.bytes.Bytes, mut out: Vec<Event>, now: u64, texts: bool, waiting: u64) needs { std.sys.Net } {
@@ -708,22 +717,12 @@ fn Server.greet(mut s: Server, i: u64, mut events: Vec<Event>, now: u64) {
         if s.conns[i].rest.len() > MAX_HEAD { s.answer(i, "431 Request Header Fields Too Large", "", "Too long.\n", now) }
         return
     }
+    if end <= MAX_HEAD && !s.d.pages.is_empty() && s.serve(i, end, now) { return }
     let g = if end > MAX_HEAD { refuse("431 Request Header Fields Too Large", "Too long.\n") } else { greeting(s.conns[i].rest.view_range(0, end), s.d.proxy, s.d.origins, s.d.protocol, s.d.page) }
     match move g {
         .Refuse { status, more, text } => s.answer(i, status, more, text, now),
         .Welcome { accept, protocol, named } => {
-            if !s.conns[i].counted {
-                let .Some(a) = last_address(named) else {
-                    s.answer(i, "400 Bad Request", "", "The proxy did not say who is calling.\n", now)
-                    return
-                }
-                if !s.count_in(a) {
-                    s.answer(i, "429 Too Many Requests", "", "Too many connections from this address.\n", now)
-                    return
-                }
-                s.conns[i].address = a
-                s.conns[i].counted = true
-            }
+            if !s.let_in(i, named, now) { return }
             put_welcome(mut s.conns[i].tx, accept, protocol)
             s.conns[i].stage = .Open
             s.conns[i].heard = now
@@ -736,9 +735,28 @@ fn Server.greet(mut s: Server, i: u64, mut events: Vec<Event>, now: u64) {
         }
     }
 }
+/// Finds out who comes through the proxy, and counts them. False when they are refused.
+fn Server.let_in(mut s: Server, i: u64, named: str, now: u64) -> bool {
+    if s.conns[i].counted { return true }
+    let .Some(a) = if named.is_empty() && s.d.proxy_optional { Option.Some(s.conns[i].address) } else { last_address(named) } else {
+        s.answer(i, "400 Bad Request", "", "The proxy did not say who is calling.\n", now)
+        return false
+    }
+    if !s.count_in(a) {
+        s.answer(i, "429 Too Many Requests", "", "Too many connections from this address.\n", now)
+        return false
+    }
+    s.conns[i].address = a
+    s.conns[i].counted = true
+    true
+}
 /// A plain HTTP answer, and goodbye.
 fn Server.answer(mut s: Server, i: u64, status: str, more: str, text: str, now: u64) {
     put_refusal(mut s.conns[i].tx, status, more, text)
+    s.farewell(i, now)
+}
+/// Nothing more is read from this one; it goes when what waits for it is sent.
+fn Server.farewell(mut s: Server, i: u64, now: u64) {
     s.greeting -= 1
     s.conns[i].stage = .Closing
     s.conns[i].deaf = true
@@ -755,7 +773,7 @@ fn Server.sweep(mut s: Server, now: u64) needs { std.sys.Net, std.sys.Poll } fai
             s.conns[i].paused = false
             if !s.watch(i) { continue }
         }
-        if stage == .Greeting { if silent > s.d.greet_ms { s.drop(i) } } else if stage == .Closing { if silent > s.d.bye_ms { s.drop(i) } } else if silent > s.d.silent_ms { s.lose(i, "nothing was heard for too long") } else if s.conns[i].behind > 0 && now > s.conns[i].behind + s.d.behind_ms {
+        if stage == .Greeting { if silent > s.d.greet_ms { s.drop(i) } } else if stage == .Closing { if silent > (if s.conns[i].page > 0 { s.d.behind_ms } else { s.d.bye_ms }) { s.drop(i) } } else if silent > s.d.silent_ms { s.lose(i, "nothing was heard for too long") } else if s.conns[i].behind > 0 && now > s.conns[i].behind + s.d.behind_ms {
             s.dismiss(i, "it does not take what is sent to it")
         } else if s.conns[i].since > 0 && now > s.conns[i].since + s.d.behind_ms {
             s.dismiss(i, "a message does not end")
