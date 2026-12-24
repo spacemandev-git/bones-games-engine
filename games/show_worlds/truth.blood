@@ -1,0 +1,215 @@
+/// What is drawn over the picture on the graphics card: the layer of truth beside the line, the small pictures of the strip, and the old world while a new one slides in.
+namespace show_worlds
+
+/// The layers, in the order of their keys.
+const LAYERS: [str; 5] = ["Depth", "Things", "Classes", "Normals", "Motion"]
+const SAYS: [str; 5] = ["metres to every pixel", "a number for every thing", "what kind of thing it is", "which way every surface faces", "where every pixel is going"]
+/// From one metre to eighty.
+const NEAR_TO_FAR: [u32; 5] = [0xfff1c4, 0xffa25a, 0xc9406a, 0x54298a, 0x120f38]
+/// By number of `gfx.CLASSES`.
+const CLASS_COLORS: [u32; 11] = [0x0b0d14, 0x2a2a2a, 0x6b5a3c, 0x2e6fb0, 0x5fbf5a, 0xf2b63c, 0xf0564f, 0x4f9dff, 0x575a86, 0x2f4a50, 0xe886c0]
+
+const LENS: str = """
+struct Lens { size: vec4f, pick: vec4f, look: vec4f, back: mat4x4f, before: mat4x4f, deep: array<vec4f, 5>, kinds: array<vec4f, 11> };  // size: window, map; pick: line, layer, the one before it, blend; look: near, whether there was a frame before, motion to brightness, ticks
+@group(0) @binding(0) var<uniform> lens: Lens;
+@group(0) @binding(1) var what: texture_2d<u32>;
+@group(0) @binding(2) var was: texture_2d<f32>;
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return vec4f(vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 0.0, 1.0); }
+fn hue(h: f32, s: f32, v: f32) -> vec3f { let k = abs(fract(h + vec3f(0.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0; return v * mix(vec3f(1), saturate(k), s); }
+fn raw(q: vec2i) -> vec4u { return textureLoad(what, clamp(q, vec2i(0), vec2i(lens.size.zw) - 1), 0); }
+/// Two walls that meet leave a pixel open here and there: what lies on both sides of it closes it.
+fn at(q: vec2i) -> vec4u { let w = raw(q); if (w.y != 0u) { return w; } let a = raw(q - vec2i(0, 1)); if (a.y != 0u && raw(q + vec2i(0, 1)).y != 0u) { return a; } let b = raw(q - vec2i(1, 0)); if (b.y != 0u && raw(q + vec2i(1, 0)).y != 0u) { return b; } return w; }
+fn normal(w: vec4u) -> vec3f { return vec3f(vec3i(vec3u(w.z, w.z >> 8u, w.z >> 16u) << vec3u(24)) >> vec3u(24)) / 127.0; }
+fn thing(id: u32, kind: u32) -> vec3f {
+  if (id == 0u) { return vec3f(0.035, 0.04, 0.065); } if (id < 256u) { return lens.kinds[min(kind, 10u)].rgb * 0.5; }
+  let h = fract(f32(id & 0xffffu) * 0.61803399); if (id >= 16777216u) { return hue(h, 0.45, 0.50); } return hue(h, 0.62 + 0.2 * fract(f32(id) * 0.37), 0.98);
+}
+fn layer(l: u32, q: vec2i) -> vec3f {
+  let w = at(q); let n = normal(w); let shape = 0.74 + 0.26 * dot(n, normalize(vec3f(0.35, 0.8, 0.5)));
+  switch (l) {
+    case 0u: {
+      let z = bitcast<f32>(w.x); if (z <= 0.0) { return vec3f(0.02, 0.02, 0.05); }
+      let t = saturate(log2(max(lens.look.x / z, 1.0)) / 6.3219) * 4.0; let i = min(u32(t), 3u); return mix(lens.deep[i].rgb, lens.deep[i + 1u].rgb, smoothstep(0.0, 1.0, t - f32(i)));
+    }
+    case 1u, 2u: {
+      var c = lens.kinds[min(w.w, 10u)].rgb; if (l == 1u) { c = thing(w.y, w.w); } if (w.y == 0u) { return c; }
+      // A thin line where one thing ends and another begins.
+      var edge = false; for (var k = 0; k < 4; k++) { let o = at(q + select(vec2i(0, (k & 1) * 2 - 1), vec2i((k & 1) * 2 - 1, 0), k < 2)); edge = edge || (o.y != w.y && w.y >= 256u && w.y < 16777216u); }
+      return select(c * shape, mix(c, vec3f(1), 0.55), edge);
+    }
+    case 3u: { if (w.y == 0u) { return vec3f(0.04, 0.04, 0.07); } return (n * 0.5 + 0.5) * 0.86; }
+    default: {
+      let size = lens.size.zw; let here = vec2f(q) + 0.5; let ndc = vec2f(here.x / size.x * 2.0 - 1.0, 1.0 - here.y / size.y * 2.0); let p = textureLoad(was, q, 0); var from_ = vec4f(p.xyz, 1);
+      if (w.y == 0u) { from_ = vec4f((lens.back * vec4f(ndc, 0, 1)).xyz, 0); } else if (p.w < 0.5) { let f = lens.back * vec4f(ndc, max(bitcast<f32>(w.x), 1e-7), 1); from_ = vec4f(f.xyz / f.w, 1); }
+      let o = lens.before * from_; var go = vec2f(0); if (lens.look.y > 0.5 && o.w > 1e-6) { go = (here - (o.xy / o.w * vec2f(0.5, -0.5) + 0.5) * size) / size.y; }
+      let fast = 1.0 - exp(-length(go) * lens.look.z); let c = hue(atan2(go.y, go.x) / 6.2831853 + 0.5, 0.75, 1.0); return vec3f(0.05, 0.055, 0.075) * select(shape, 1.0, w.y == 0u) * (1.0 - fast) + c * fast * (0.75 + 0.25 * shape);
+    }
+  }
+}
+@fragment fn fs(@builtin(position) p: vec4f) -> @location(0) vec4f {
+  let q = vec2i(p.xy / lens.size.xy * lens.size.zw); var c = layer(u32(lens.pick.y), q); if (lens.pick.w < 1.0) { c = mix(layer(u32(lens.pick.z), q), c, lens.pick.w); }
+  return vec4f(c, saturate(p.x - lens.pick.x + 0.5));
+}
+"""
+/// A small copy of the screen, cut to the shape of a card, and the screen of a moment ago with a soft edge.
+const COPY: str = """
+struct Ask { a: vec4f, b: vec4f };  // small: scale and offset of the cut, size of a texel; old: edge of the sweep, width, slant
+@group(0) @binding(0) var<uniform> ask: Ask;
+@group(0) @binding(1) var src: texture_2d<f32>;
+@group(0) @binding(2) var lin: sampler;
+struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f };
+@vertex fn vs(@builtin(vertex_index) i: u32) -> O { let q = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); return O(vec4f(q * 2.0 - 1.0, 0.0, 1.0), vec2f(q.x, 1.0 - q.y)); }
+@fragment fn small(i: O) -> @location(0) vec4f { let uv = i.uv * ask.a.xy + ask.a.zw; var c = vec3f(0); for (var k = 0; k < 16; k++) { c += textureSampleLevel(src, lin, uv + (vec2f(f32(k & 3), f32(k >> 2u)) - 1.5) * ask.b.xy, 0.0).rgb; } return vec4f(c / 16.0, 1); }
+/// Dark behind the words at the top, and behind the strip.
+@fragment fn shade(i: O) -> @location(0) vec4f { let t = 1.0 - smoothstep(0.0, ask.a.x, i.uv.y); let b = smoothstep(1.0 - ask.a.y, 1.0, i.uv.y); return vec4f(0.01, 0.012, 0.02, max(t * ask.a.z, b * ask.a.w)); }
+@fragment fn old(i: O) -> @location(0) vec4f {
+  let x = i.uv.x + (i.uv.y - 0.5) * ask.a.z - ask.a.x; let c = textureSampleLevel(src, lin, i.uv, 0.0).rgb; let line = exp(-abs(x) * ask.a.y); return vec4f(c * step(0.0, x) + vec3f(1.0, 0.72, 0.38) * line, saturate(step(0.0, x) + line));
+}
+"""
+const CARD_W: u32 = 320
+const CARD_H: u32 = 200
+
+/// A group for the lens, and the two maps it was made of.
+@derive(Copy) struct Pair { what: u32 = 0, was: u32 = 0, group: rhi.Group = rhi.Group {} }
+struct Glass {
+    lens: rhi.Pipeline
+    lens_layout: rhi.Layout
+    lens_uni: rhi.Buffer
+    /// For each of the two maps that take turns: what the group was made of.
+    groups: [Pair; 2] = [Pair {}, Pair {}]
+    copy_layout: rhi.Layout
+    small: rhi.Pipeline
+    small_uni: rhi.Buffer
+    /// The size of the screen that the groups were made for.
+    wide: u32 = 0
+    high: u32 = 0
+    small_group: rhi.Group = rhi.Group {}
+    /// All cards of the strip, side by side.
+    cards: rhi.Texture
+    old: rhi.Pipeline
+    old_uni: rhi.Buffer
+    old_group: rhi.Group = rhi.Group {}
+    shade: rhi.Pipeline
+    shade_uni: rhi.Buffer
+    shade_group: rhi.Group = rhi.Group {}
+    past: rhi.Texture = rhi.Texture {}
+    lin: rhi.Sampler
+}
+fn Glass.new() -> Glass needs { rhi.Host } {
+    let vf = rhi.VERTEX | rhi.FRAGMENT
+    let s = rhi.shader(LENS)
+    let lens_layout = rhi.layout([rhi.Slot.uniform(0, vf), rhi.Slot.texture_uint(1, rhi.FRAGMENT, .D2), rhi.Slot.texture_raw(2, rhi.FRAGMENT, .D2)])
+    let copy_layout = rhi.layout([rhi.Slot.uniform(0, vf), rhi.Slot.texture(1, rhi.FRAGMENT, .D2), rhi.Slot.sampler(2, rhi.FRAGMENT)])
+    let c = rhi.shader(COPY)
+    let screen = rhi.Target { format: rhi.Format.BGRA8 }
+    Glass {
+        lens_layout, copy_layout
+        lens: rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [lens_layout], cull: .None, targets: [rhi.Target { format: rhi.Format.BGRA8, blend: .Alpha }] })
+        lens_uni: rhi.buffer(464, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+        small: rhi.pipeline(rhi.PipelineDesc { vs: c, fs: c, fs_entry: "small", layouts: [copy_layout], cull: .None, targets: [screen] })
+        old: rhi.pipeline(rhi.PipelineDesc { vs: c, fs: c, fs_entry: "old", layouts: [copy_layout], cull: .None, targets: [rhi.Target { format: rhi.Format.BGRA8, blend: .Alpha }] })
+        shade: rhi.pipeline(rhi.PipelineDesc { vs: c, fs: c, fs_entry: "shade", layouts: [copy_layout], cull: .None, targets: [rhi.Target { format: rhi.Format.BGRA8, blend: .Alpha }] })
+        shade_uni: rhi.buffer(32, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+        small_uni: rhi.buffer(32, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+        old_uni: rhi.buffer(32, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+        cards: rhi.texture(rhi.TextureDesc { w: CARD_W * SLOTS, h: CARD_H, format: rhi.Format.BGRA8, usage: rhi.TEX_RENDER | rhi.TEX_BIND })
+        lin: rhi.sampler(rhi.SamplerDesc {})
+    }
+}
+fn light_of(hex: u32) -> [f32; 4] { [((hex >> 16) & 255).to_f32() / 255.0, ((hex >> 8) & 255).to_f32() / 255.0, (hex & 255).to_f32() / 255.0, 1.0] }
+/// The screen has another size: what was made for it is made anew.
+fn Glass.fit(mut g: Glass, w: u32, h: u32) needs { rhi.Host } {
+    if g.wide == w && g.high == h { return }
+    if g.wide != 0 {
+        for q in [g.small_group, g.old_group, g.shade_group] { rhi.destroy_group(q) }
+        rhi.destroy_texture(g.past)
+    }
+    g.wide = w
+    g.high = h
+    g.past = rhi.texture(rhi.TextureDesc { w, h, format: rhi.Format.BGRA8, usage: rhi.TEX_COPY_DST | rhi.TEX_BIND })
+    g.small_group = rhi.group(g.copy_layout, [rhi.Bind.buffer(0, g.small_uni), rhi.Bind.texture(1, rhi.SCREEN), rhi.Bind.sampler(2, g.lin)])
+    g.shade_group = rhi.group(g.copy_layout, [rhi.Bind.buffer(0, g.shade_uni), rhi.Bind.texture(1, g.past), rhi.Bind.sampler(2, g.lin)])
+    g.old_group = rhi.group(g.copy_layout, [rhi.Bind.buffer(0, g.old_uni), rhi.Bind.texture(1, g.past), rhi.Bind.sampler(2, g.lin)])
+}
+fn onto_screen(mut c: rhi.Cmd) { c.render([rhi.Color { view: rhi.SCREEN_VIEW }], .None, 0) }
+/// The truth to the right of `x`, a pixel of the window.
+fn Glass.show(mut g: Glass, mut c: rhi.Cmd, t: gfx.Truth, x: f32, layer: (u32, u32, f32), near: f32, dt: f32) needs { rhi.Host } {
+    let (w, h) = (g.wide, g.high)
+    let u: Vec<f32> = [w.to_f32(), h.to_f32(), t.w.to_f32(), t.h.to_f32(), x, layer.0.to_f32(), layer.1.to_f32(), layer.2, near, if t.moved { 1.0 } else { 0.0 }, 240.0 * (0.016666668 / dt.clamp(0.004, 0.05)), 0.0]
+    gfx.push_mat(mut u, t.now.try_inverse() ?? math.Mat4.IDENTITY)
+    gfx.push_mat(mut u, t.before)
+    for k in NEAR_TO_FAR { for v in light_of(k) { u.push(v) } }
+    for k in CLASS_COLORS { for v in light_of(k) { u.push(v) } }
+    rhi.write_f32(g.lens_uni, 0, u)
+    let i: u64 = if g.groups[0].what == t.what.id { 0 } else if g.groups[1].what == t.what.id { 1 } else if g.groups[0].what == 0 { 0 } else { 1 }
+    if g.groups[i].what != t.what.id || g.groups[i].was != t.was.id {
+        // Another size: both are gone.
+        if g.groups[i].was != t.was.id { for k in 0..2u64 { if g.groups[k].what != 0 {
+            rhi.destroy_group(g.groups[k].group)
+            g.groups[k] = Pair {}
+        } } }
+        g.groups[i] = Pair { what: t.what.id, was: t.was.id, group: rhi.group(g.lens_layout, [rhi.Bind.buffer(0, g.lens_uni), rhi.Bind.texture(1, t.what), rhi.Bind.texture(2, t.was)]) }
+    }
+    let from = x.max(0.0).to_u32()
+    if from >= w { return }
+    onto_screen(mut c)
+    c.pipeline(g.lens)
+    c.group(0, g.groups[i].group)
+    c.scissor(from, 0, w - from, h)
+    c.draw(3, 1)
+    c.end()
+}
+/// The part of a window that a card shows: scale and offset, so that nothing is stretched.
+fn cut_of(w: f32, h: f32, aspect: f32) -> [f32; 4] {
+    let a = w / h
+    if a > aspect { [aspect / a, 1.0, 0.5 - 0.5 * aspect / a, 0.0] } else { [1.0, a / aspect, 0.0, (1.0 - a / aspect) * 0.42] }
+}
+fn Glass.keep(g: Glass, mut c: rhi.Cmd, slot: u32) needs { rhi.Host } {
+    let k = cut_of(g.wide.to_f32(), g.high.to_f32(), CARD_W.to_f32() / CARD_H.to_f32())
+    rhi.write_f32(g.small_uni, 0, [k[0], k[1], k[2], k[3], k[0] / CARD_W.to_f32() * 0.25, k[1] / CARD_H.to_f32() * 0.25, 0.0, 0.0])
+    // The first card empties the sheet, for no memory begins black everywhere.
+    c.render([rhi.Color { view: g.cards.view() }], .None, 0)
+    c.viewport((slot * CARD_W).to_f32(), 0.0, CARD_W.to_f32(), CARD_H.to_f32())
+    c.scissor(slot * CARD_W, 0, CARD_W, CARD_H)
+    c.pipeline(g.small)
+    c.group(0, g.small_group)
+    c.draw(3, 1)
+    c.end()
+}
+/// Keeps the screen as it is.
+fn Glass.remember(g: Glass, mut c: rhi.Cmd) { c.copy_texture(rhi.SCREEN, g.past, rhi.Region { w: g.wide, h: g.high }) }
+/// Draws what was kept over the picture; `t` 0..1 sweeps it away from left to right.
+fn Glass.sweep(g: Glass, mut c: rhi.Cmd, t: f32) needs { rhi.Host } {
+    let slant: f32 = 0.16
+    rhi.write_f32(g.old_uni, 0, [seq.smooth(t) * (1.0 + slant * 1.4) - slant * 0.7, 160.0, slant, 0.0, 0.0, 0.0, 0.0, 0.0])
+    onto_screen(mut c)
+    c.pipeline(g.old)
+    c.group(0, g.old_group)
+    c.draw(3, 1)
+    c.end()
+}
+
+/// Darkens the picture behind the words: `top` and `bottom` are shares of the height.
+fn Glass.dim(g: Glass, mut c: rhi.Cmd, top: f32, bottom: f32) needs { rhi.Host } {
+    rhi.write_f32(g.shade_uni, 0, [top, bottom, 0.66, 0.90, 0.0, 0.0, 0.0, 0.0])
+    onto_screen(mut c)
+    c.pipeline(g.shade)
+    c.group(0, g.shade_group)
+    for r in [(0.0f32, top), (1.0 - bottom, bottom)] {
+        let y = (r.0 * g.high.to_f32()).to_u32()
+        c.scissor(0, y, g.wide, std.num.min((r.1 * g.high.to_f32()).to_u32() + 1, g.high - y))
+        c.draw(3, 1)
+    }
+    c.end()
+}
+
+test "a card shows the middle of any window, unstretched" {
+    for s in [(1920.0f32, 1080.0f32), (390.0f32, 844.0f32), (1600.0f32, 1000.0f32)] {
+        let k = cut_of(s.0, s.1, 1.6)
+        assert ((k[0] * s.0) / (k[1] * s.1) - 1.6).abs() < 0.001
+        assert k[2] >= 0.0 && k[3] >= 0.0 && k[0] + k[2] <= 1.0001 && k[1] + k[3] <= 1.0001
+    }
+}
+test "every class and every layer has a colour and a name" {
+    assert CLASS_COLORS.len() == gfx.CLASSES.len() && LAYERS.len() == SAYS.len()
+}
