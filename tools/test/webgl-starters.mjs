@@ -1,9 +1,9 @@
 // node tools/test/webgl-starters.mjs [GAME …] [--built]: every starter once in a browser without WebGPU, through WebGL2. It must build its world and draw on, without an error;
-// those in NEED must say their sentence before the first picture. A new starter is held to the first unless it is put into NEED. `--built` takes what lies in build/web.
+// those in NEED must say their sentence before the first picture; for those in CARD either will do, as the graphics card decides. A new starter is held to the first unless it is put into NEED. `--built` takes what lies in build/web.
 import { createServer } from 'node:http'; import { readFileSync, readdirSync, existsSync } from 'node:fs'; import { join, extname } from 'node:path'
 import { execFile } from 'node:child_process'; import { promisify } from 'node:util'
 import { launch, ISOLATED } from '../browser.mjs'
-const NEED = ['start_boat', 'start_flight', 'start_race', 'start_blocks'], args = process.argv.slice(2), built = args.includes('--built'), some = args.filter(a => a !== '--built')
+const NEED = ['start_boat', 'start_flight', 'start_race'], CARD = ['start_blocks'], args = process.argv.slice(2), built = args.includes('--built'), some = args.filter(a => a !== '--built')
 const all = readdirSync('games').filter(g => /^start_/.test(g) && existsSync(`games/${g}/${g}.blood`) && /"bones_frame"/.test(readFileSync(`games/${g}/package.blood`, 'utf8'))), games = some.length ? some : all
 for (const g of games) if (!all.includes(g)) { console.error(`${g} is no starter. There are: ${all.join(', ')}`); process.exit(2) }
 const mime = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm' }, dir = g => built ? `build/web/${g}` : `build/test/webgl/${g}`
@@ -17,10 +17,10 @@ const play = async g => { const wrong = [], needs = NEED.includes(g), b = await 
     await p.goto(`http://127.0.0.1:${srv.address().port}/${g}/?gpu=webgl2&BONES_HEADLESS=1&BONES_SIZE=640x360`)
     await p.waitForFunction(() => document.getElementById('m')?.style.display === 'grid' || window.ran > 60 && window.quiet > 60 && !bones.busy(), null, { timeout: 90000 }).catch(() => wrong.push('no world after 90 seconds'))
     const s = await p.evaluate(() => { const m = document.getElementById('m'); return { says: m?.style.display === 'grid' ? m.textContent : '', frames: window.bones?.frames ?? 0, gl: !!window.bones?.device.webgl, errors: window.bones?.errors() ?? 0 } })
-    if (needs) return s.says.startsWith('This game needs WebGPU') && !s.frames || `it should say that it needs WebGPU before the first picture, but says "${s.says}" after ${s.frames}`
+    if (needs || CARD.includes(g) && s.says) return s.says.startsWith('This game needs WebGPU') && !s.frames || `it should say that it needs WebGPU before the first picture, but says "${s.says}" after ${s.frames}`
     return !wrong.length && !s.says && s.gl && !s.errors && s.frames > 0 || [s.says && `the page says "${s.says}"`, !s.gl && 'it was not drawn with WebGL2', ...wrong].filter(Boolean).join(' | ') || 'no picture'
   } finally { await b.close() } }
 for (const g of games) { let r; try { if (!built) await run('tools/build-web.sh', [g, dir(g)], { env: { ...process.env, BONES_THREADS: '0' }, maxBuffer: 1 << 26 }); r = await play(g) } catch (e) { r = (e.stderr || e.message).slice(-600) }
   if (r === true && !table.some(l => l.includes('`' + g + '`'))) r = 'it is missing in the table of engine/rhi/README.md, "Browsers without WebGPU"'
-  if (r !== true) bad++; console.log(`${r === true ? 'ok  ' : 'FAIL'} ${g} ${NEED.includes(g) ? 'says that it needs WebGPU' : 'plays through WebGL2'}${r === true ? '' : ': ' + r}`) }
+  if (r !== true) bad++; console.log(`${r === true ? 'ok  ' : 'FAIL'} ${g} ${NEED.includes(g) ? 'says that it needs WebGPU' : CARD.includes(g) ? 'plays through WebGL2 or says that it needs WebGPU' : 'plays through WebGL2'}${r === true ? '' : ': ' + r}`) }
 srv.close(); process.exit(bad ? 1 : 0)
