@@ -1,0 +1,180 @@
+namespace lobby
+
+// Friends come into the game that is on, whenever the host thinks of them. Over a relay or at home one link or code is for all. On a page that lies on
+// no such server, each friend gets a link, and a link comes back: people carry them in any chat, and then the browsers talk to each other.
+
+/// What lies over the game: nothing, the question who one is, an invitation, or thanks for an answer that belongs to the game in another tab.
+@derive(Copy, Eq) enum Card { None, Ask, Letter, Passed }
+/// Seconds of connecting after which the page says that it takes long.
+const SLOW: f64 = 20.0
+/// Where one tab leaves an answer for the other.
+const ANSWER: str = "answer"
+
+/// The one invitation that is out, or the one we follow.
+struct Letters {
+    /// Its number at `net.Online`, and whether it could not be made because the room is full.
+    call: Option<u64> = Option.None
+    full: bool = false
+    copied: bool = false
+    /// What is being pasted, and the invitation we came with.
+    pasted: str = ""
+    came: str = ""
+    /// When the answer was handed on, 0 before.
+    told: f64 = 0.0
+    /// Who has just come in.
+    who: str = ""
+    looked: f64 = 0.0
+}
+
+/// Rooms with a code are possible: a browser has no network of its own, only a relay.
+fn roomy() -> bool needs { rhi.Plat } { rhi.Plat.is_web() == 0 || app.env("BONES_RELAY").is_some() }
+/// The letter in a text, without what stands around it.
+fn letter_in(text: str) -> str {
+    let at = text.find("BONES1-") ?? return ""
+    let end = at
+    while end < text.len() && (std.bytes.of_str(text[end..end + 1]).any { c => c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c == '-' || c == '_' }) { end += 1 }
+    text[at..end].clone()
+}
+/// For the first line of a game's start, before it builds its world: a tab that was opened by the link of an answer hands it to the game that waits for it in another
+/// tab. `Lobby.open` does it too, only later.
+pub fn pass_on() needs { rhi.Plat } {
+    let text = app.env("BONES_ANSWER") ?? return
+    if net.is_letter(text, true) { let _ = rhi.Plat.store_set(ANSWER, letter_in(text)) }
+}
+fn waiting_answer() -> str needs { rhi.Plat } {
+    let v: Vec<u8> = Vec.filled(2048, 0u8)
+    let n = rhi.Plat.store_get(ANSWER, mut v)
+    if n > 0 && n <= 2048 { std.text.from_utf8_slice(v[0..n.to_u64()]) ?? "" } else { "" }
+}
+/// The link we came by may hold an invitation, or the answer to one.
+fn Lobby.read_link(mut l: Lobby, mut k: kit.Kit) needs { rhi.Plat, rhi.Net } {
+    if app.env("BONES_ANSWER") is .Some(text) {
+        pass_on()
+        l.note_of.pasted = letter_in(text)
+        l.card = .Passed
+        l.note_of.told = k.app.time
+        k.lay_aside(true)
+        return
+    }
+    let text = app.env("BONES_INVITE") ?? return
+    if !net.is_letter(text, false) { return k.ui.toast("This invitation is not whole. Ask your friend for a new link", .Info, .Warn) }
+    l.note_of.came = text.clone()
+    if l.name.is_empty() && !l.auto { l.ask(mut k) } else { l.follow(mut k, text) }
+}
+/// Goes into the room of an invitation.
+fn Lobby.follow(mut l: Lobby, mut k: kit.Kit, text: str) needs { rhi.Plat, rhi.Net } {
+    let .Some(o) = net.Online.accept(l.named(), text) else { return k.ui.toast("This invitation is not whole. Ask your friend for a new link", .Info, .Warn) }
+    l.online.leave()
+    l.online = o
+    l.hand = true
+    l.card = .None
+    l.anew(k)
+    l.show(mut k, .Room)
+}
+fn Lobby.ask(mut l: Lobby, mut k: kit.Kit) {
+    l.card = .Ask
+    l.fresh = true
+    k.lay_aside(true)
+}
+/// Opens the page to invite friends, from the title or in the middle of a round: behind a key or a button of the game's. The pause menu has it by itself. Whoever was alone
+/// goes on with the same round, now as the host of a room, and is told `.Hosting`; friends drop into it. Give the player's own thing the number `online.room.me` then.
+/// Only with `least` 1 and `RoomDesc.authoritative`; else everybody meets on the page with the list first.
+pub fn Lobby.invite(mut l: Lobby, mut k: kit.Kit) needs { rhi.Plat, rhi.Net } {
+    if l.card != .None { return }
+    if l.inside() && !l.hosts() && l.link().is_empty() { return k.ui.toast("Only the host can invite", .Info, .Warn) }
+    if !l.inside() && l.name.is_empty() { return l.ask(mut k) }
+    l.letter(mut k)
+}
+/// Shows the invitation, in a room that is opened for it if need be.
+fn Lobby.letter(mut l: Lobby, mut k: kit.Kit) needs { rhi.Plat, rhi.Net } {
+    if !l.inside() {
+        let on = k.menu == .Play || k.menu == .Pause
+        let mode = if app.env("BONES_RELAY").is_some() { "host" } else if rhi.Plat.is_web() == 0 { "lan-host" } else { "hand-host" }
+        l.enter(mut k, mode, "")
+        if l.least <= 1 && l.desc.authoritative {
+            l.start()
+            if on {
+                l.online.room.events.clear()
+                l.show(mut k, .Match)
+                l.credit = 0.0
+                l.began = k.restarts()
+                k.menu = .Pause
+                l.news.push(.Hosting)
+            } else { l.attend(mut k) }
+        }
+    }
+    l.card = .Letter
+    l.note_of = Letters {}
+    let _ = rhi.Plat.store_set(ANSWER, "")
+    k.lay_aside(true)
+}
+/// Takes the page away and gives the hands back to the game.
+fn Lobby.close_card(mut l: Lobby, mut k: kit.Kit) {
+    l.card = .None
+    k.lay_aside(false)
+    k.aside = l.page == .Door || l.page == .Room
+}
+fn Lobby.arrived(mut l: Lobby, name: str) { if l.hand && l.hosts() {
+    // The next one needs a letter of their own.
+    l.note_of = Letters { who: tidy(name, NAME) }
+} }
+
+/// Host: hands an answer to the room. False when it answers something else.
+fn Lobby.heard(mut l: Lobby, k: kit.Kit, text: str) -> bool {
+    let ok = l.online.reply(text)
+    if ok { l.note_of.told = k.app.time.max(0.001) }
+    ok
+}
+/// Once a frame: the page over the game, if there is one, and the answer that another tab may have left for us.
+fn Lobby.cards(mut l: Lobby, mut k: kit.Kit) needs { rhi.Host, rhi.Plat, rhi.Net } {
+    if l.hand && l.hosts() && l.note_of.call.is_some() && l.note_of.told == 0.0 && k.app.time > l.note_of.looked + 0.3 {
+        l.note_of.looked = k.app.time
+        let text = waiting_answer()
+        if !text.is_empty() && l.heard(k, text) {
+            let _ = rhi.Plat.store_set(ANSWER, "")
+            k.ui.toast("Your friend is on the way", .User, .Good)
+        }
+    }
+    match l.card {
+        .None => {}
+        .Ask => {
+            let c = l.asking(mut k.ui, roomy())
+            if c.back { return l.close_card(mut k) }
+            if c.invite {
+                l.name = tidy(l.name, NAME)
+                l.letter(mut k)
+            } else if !c.code.is_empty() {
+                l.name = tidy(l.name, NAME)
+                l.follow(mut k, c.code)
+            }
+        }
+        .Letter => {
+            if l.hand && l.note_of.call.is_none() && l.note_of.who.is_empty() && !l.note_of.full {
+                l.note_of.call = l.online.invite()
+                l.note_of.full = l.note_of.call.is_none()
+            }
+            let link = if l.hand { if l.note_of.call is .Some(n) { l.online.link(n) } else { "" } } else { l.link() }
+            let c = l.lettering(mut k.ui, if link.is_empty() && !l.hand { l.online.room.code } else { link }, k.app.time)
+            if c.copy { rhi.Host.clip_set(std.bytes.of_str(if link.is_empty() { l.online.room.code } else { link })) }
+            if !c.code.is_empty() && !l.heard(k, c.code) { k.ui.toast("That answers another invitation", .Info, .Warn) }
+            if c.back { l.close_card(mut k) }
+        }
+        .Passed => {
+            let taken = waiting_answer().is_empty()
+            let c = l.passed(mut k.ui, taken, k.app.time - l.note_of.told)
+            if c.copy { rhi.Host.clip_set(std.bytes.of_str(l.note_of.pasted)) }
+            if c.back { l.close_card(mut k) }
+        }
+    }
+}
+/// Guest: the page with the answer, until the host has it.
+fn Lobby.answering(mut l: Lobby, mut k: kit.Kit) -> Choice needs { rhi.Host, rhi.Plat } {
+    let letter = l.online.letter(0)
+    if !letter.is_empty() {
+        let page = app.env("BONES_PAGE") ?? ""
+        l.note_of.came = if page.is_empty() { letter } else { "$page?BONES_ANSWER=$letter" }
+    }
+    let c = l.answer(mut k.ui, l.note_of.came)
+    if c.copy { rhi.Host.clip_set(std.bytes.of_str(l.note_of.came)) }
+    Choice { back: c.back }
+}
