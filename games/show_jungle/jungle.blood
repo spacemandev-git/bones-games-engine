@@ -91,10 +91,7 @@ pub struct Game {
     bloomed: u64 = 0
     touch_a: Vec<app.Touch> = []
     tap: f32 = 0.0
-    quality: u32 = 2
-    /// Share of the full size drawn.
-    pace: app.Pace = app.Pace { least: 0.5, step: 0.1 }
-    chosen: bool = false
+    quality: app.Quality
     // Sound.
     mix: mixer.Mixer
     sounds: Vec<mixer.Sound> = []
@@ -141,7 +138,7 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let f = gfx.Frame.new()
     if app.packs() { f.pack_textures() }
     f.set_sky(gfx.Sky { wgsl: SKY })
-    f.post = gfx.Post { auto_exposure: 0.45, min_ev: -1.5, max_ev: 1.8, highlights: 0.80, shadows: 0.86, bloom: 0.07, bloom_spread: 0.75, contrast: 1.18, saturation: 1.12, temperature: 0.06, vignette: 0.28, ao: 0.9, ao_radius: 1.1, sharpen: 0.4, target_ms: 11.0 }
+    f.post = gfx.Post { auto_exposure: 0.45, min_ev: -1.5, max_ev: 1.8, highlights: 0.80, shadows: 0.86, bloom: 0.07, bloom_spread: 0.75, contrast: 1.18, saturation: 1.12, temperature: 0.06, vignette: 0.28, ao: 0.9, ao_radius: 1.1, sharpen: 0.4 }
     let layout = rhi.layout([rhi.Slot.uniform(0, rhi.FRAGMENT)])
     let sh = rhi.shader("${COMMON}${LOADING}")
     let load_uni = rhi.buffer(16, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
@@ -155,10 +152,10 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     } }
     let crew = film.Film.open(mut a, mut f)
     let moments: Vec<f32> = if app.env("MOMENTS") is .Some(t) { [(std.num.parse_f64(p.trim()) ?? 0.0).to_f32() for p in t.split(",")] } else { [] }
-    let size: f32 = if app.env("BONES_LIGHT") is .Some(_) { 0.65 } else { 1.0 }
-    if (a.headless || moments.len() + views.len() > 0) && app.env("DYNAMIC") is .None { f.post.target_ms = 0.0 }
+    let q = app.Quality.start()
+    if moments.len() + views.len() > 0 { q.fix(2) }
     Game { agent: agent.Agent.open(),
-        pace: app.Pace { level: size, least: 0.5, most: size, step: 0.1 }
+        quality: q
         app: a, film: crew, moments, stone: Stone.new(f), wet: Wet.new(f), batch: gfx.Batch.new(f), baker: mat.Baker.new(), frame: f, land, wall: Wall.new(), views, started: rhi.Plat.now_ms()
         garden: Garden { scatter: foliage.Scatter.new(foliage.Planting { kinds, rules: [] }, tiny) }
         loading: rhi.pipeline(rhi.PipelineDesc { vs: sh, fs: sh, layouts: [layout], targets: [rhi.Target { format: rhi.Format.BGRA8 }] }), load_uni, load_group: rhi.group(layout, [rhi.Bind.buffer(0, load_uni)])
@@ -221,7 +218,7 @@ fn Game.build(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     } else if k < S_FOREST {
         let v: Vec<foliage.Plant> = []
         std.mem.swap(mut v, mut g.grown)
-        g.forest.push(foliage.Forest.of_plants(g.frame, move v, foliage.ForestDesc { detail: if app.env("BONES_LIGHT") is .Some(_) { 0.45 } else { 0.78 }, spare: 64 }))
+        g.forest.push(foliage.Forest.of_plants(g.frame, move v, foliage.ForestDesc { detail: 0.78, spare: 64 }))
     } else if k < S_HERO {
         let h = Hero.new(mut g.batch) catch { cast.Bad { why } => {
             app.log(why)
@@ -430,10 +427,8 @@ fn Game.read_input(mut g: Game) -> Wish needs { rhi.Plat } {
     let any = w.x != 0.0 || w.y != 0.0 || w.act || w.look_x != 0.0 || w.look_y != 0.0 || w.zoom != 0.0
     w.any = any
     if i.hit(16) { g.quiet = !g.quiet }
-    for k in 0..3u32 { if i.hit(app.KEY_1 + k) {
-        g.quality = k
-        g.chosen = true
-    } }
+    for k in 0..4u32 { if i.hit(app.KEY_1 + k) { g.quality.hold(k) } }
+    if i.hit(app.KEY_1 + 4) { g.quality.release() }
     w
 }
 fn Game.play(mut g: Game, dt: f32) needs { rhi.Plat } {
@@ -759,11 +754,10 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
         g.wet.tick(g.app.dt, g.app.time.to_f32())
     } else { g.advance(g.app.dt) }
     let (eye, look) = if g.views.len() > 0 { g.views[g.view_at] } else { (g.eye, g.look) }
-    // A machine that cannot keep up draws fewer pixels, step by step, unless the visitor chose.
-    if g.time > 2.0 && !g.film.on { let _ = g.pace.tick(g.app.dt) }
-    g.frame.post.scale = if g.chosen { [0.55f32, 0.75, 1.0][g.quality.to_u64()] } else { g.pace.level }
-    // Fills up a smaller picture; at full size the leaves are crisper without.
-    g.frame.post.taa = g.frame.post.scale < 1.0
+    if g.film.on || g.agent.on { g.quality.fix(2) }
+    let _ = g.quality.tick(g.app)
+    if !g.film.on { g.frame.grade(g.quality.tier, g.quality.scale) }
+    g.forest[0].refine(g.quality.pick([0.45, 0.6, 0.78, 1.0]), g.quality.pick([0.5, 0.7, 1.0, 1.0]))
     let env = g.env
     env.exposure = step_to(-0.2, 1.4, g.time)
     let cam = g.agent.view(gfx.Camera { eye, target: look, fov: 0.86, near: 0.08 })

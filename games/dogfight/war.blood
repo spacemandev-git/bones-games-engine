@@ -1,0 +1,572 @@
+/// The rules: guns, seekers, flares, balloons, who is down and who has won. No window, no network; the same inputs give the same bits.
+namespace dogfight
+
+/// Points of a hit of the guns (13 bring a plane down), of a seeker, and of a belly that touches the ground.
+const SHOT: f32 = 8.0
+const BLAST: f32 = 60.0
+const SCRAPE: f32 = 20.0
+/// Metres round the middle of a plane in which a shell hits, and what is added for each tick it has flown: far shots are hard enough.
+const BODY: f32 = 6.5
+const KIND: f32 = 0.02
+/// Seconds of firing until the guns jam, of rest until they are cold, and the heat at which jammed ones fire again.
+const HEATS: f32 = 4.0
+const COOLS: f32 = 3.0
+const CLEAR: f32 = 0.35
+const SPREAD: f32 = 0.0035
+/// The seeker's eye: metres, the cosine of 14 degrees, that of 17 for whom it already looks at, seconds to lock and to lose.
+const SIGHT: f32 = 1100.0
+const CONE: f32 = 0.9703
+const HELD: f32 = 0.9563
+const LOCKS: f32 = 1.2
+const LOSES: f32 = 0.35
+/// Seekers: metres a second, and more every second, radians a second they turn, metres at which they go off, ticks of fuel.
+const DART_FAST: f32 = 320.0
+const DART_PUSH: f32 = 200.0
+const TURN: f32 = 0.3
+const FUSE: f32 = 9.0
+const FUEL: u32 = 420
+/// Flares: metres in which seekers are fooled, how many of a hundred, and ticks until the next throw.
+const GLARE: f32 = 900.0
+const FOOLED: u64 = 85
+const THROW: u32 = 30
+/// Ticks until a seeker and a flare are back, and how many come back by themselves.
+const RESTOCK: f32 = 840.0
+const REFLARE: f32 = 1200.0
+const RACK: u32 = 2
+const POUCH: u32 = 3
+/// Balloons: how many, hits until one bursts, ticks until it is back, metres from the middle.
+const BALLOONS: u64 = 10
+const TOUGH: f32 = 3.0
+const BACK: u32 = 1500
+const RING: f32 = 2600.0
+/// Ticks somebody is down, a new plane cannot be hurt, and a hit counts for who made it, whatever ends the plane.
+const DOWN: u32 = 210
+const SAFE: u32 = 150
+const CREDIT: f32 = 480.0
+/// Metres at which two planes have rammed each other, and between a plane's middle and the ground when it touches.
+const RAM: f32 = 7.0
+const BELLY: f32 = 1.6
+/// Metres a second straight into the ground that a plane survives.
+const SHALLOW: f32 = 32.0
+
+/// Rows of `War.trail`. After the places of 64 ticks stand two rows of what only these rules keep in mind:
+/// for each seat (ticks since it was hit, until its next seeker, until its next flare), then (hits of the balloon of that number, ticks since the seat touched the ground, 0).
+const ROWS: u64 = 64
+const NOTES: u64 = ROWS * SEATS
+const MARKS: u64 = NOTES + SEATS
+const TRAIL: u64 = MARKS + SEATS
+const LONG_AGO: f32 = 100000.0
+
+@overflow(wrap) fn chance(seed: u64, a: u64, b: u64) -> u64 { std.hash.mix64(seed ^ std.hash.mix64(a * 1000003 + b * 7919 + 17)) }
+/// 0 up to 1, from the seed and two numbers.
+fn roll(seed: u64, a: u64, b: u64) -> f32 { (chance(seed, a, b) % 65536).to_f32() / 65536.0 }
+fn less(n: u32) -> u32 { if n > 0 { n - 1 } else { 0 } }
+/// Whether the way from `a` to `b` comes within `r` of the origin.
+fn passes(a: math.Vec3, b: math.Vec3, r: f32) -> bool {
+    let d = b.sub(a)
+    let l = d.length_sq()
+    let t = if l > 0.000001 { (-(a.dot(d)) / l).clamp(0.0, 1.0) } else { 0.0 }
+    a.add(d.scale(t)).length_sq() < r * r
+}
+/// The ground or the sea, whichever is higher.
+pub fn floor_at(g: geo.Heights, x: f32, z: f32) -> f32 { g.height(x, z).max(0.0) }
+/// The highest ground on a ring round a place.
+fn rim(g: geo.Heights, x: f32, z: f32, r: f32) -> f32 {
+    let top = floor_at(g, x, z)
+    for k in 0..8u64 {
+        let a = k.to_f32() * 0.7853982
+        top = top.max(floor_at(g, x + a.sin() * r, z + a.cos() * r))
+    }
+    top
+}
+
+pub fn War.new(seed: u64, ground: geo.Heights) -> War {
+    let w = War { seats: Vec.filled(SEATS, Seat {}), minds: Vec.filled(SEATS, Mind {}), seed }
+    w.hang(ground)
+    w.ready()
+    w
+}
+/// Hangs up the balloons.
+fn War.hang(mut w: War, ground: geo.Heights) {
+    w.balloons.clear()
+    for i in 0..BALLOONS {
+        let best = math.Vec3.ZERO
+        for k in 0..64u64 {
+            let n = i * 64 + k
+            let (a, r) = (roll(w.seed, n, 1) * std.f32.PI * 2.0, RING * roll(w.seed, n, 2).sqrt())
+            let (x, z) = (a.sin() * r, a.cos() * r)
+            let y = floor_at(ground, x, z) + 180.0 + 520.0 * roll(w.seed, n, 3)
+            // Room round it, also for whoever flies through, and far from the others; the last tries are not so particular.
+            let top = rim(ground, x, z, 90.0).max(rim(ground, x, z, 220.0))
+            best = v3(x, y, z)
+            let far = if k < 40 { 700.0f32 } else { 250.0f32 }
+            if y > top + 90.0 && y < CEILING - 500.0 && !w.balloons.any({ b => b.pos.distance(best) < far }) { break }
+        }
+        w.balloons.push(Balloon { pos: best, gift: Gift.from((i % 3).to_u32()) })
+    }
+}
+/// Makes room for what only the machine that decides knows.
+fn War.ready(mut w: War) {
+    if w.trail.len() == TRAIL { return }
+    w.trail = Vec.filled(TRAIL, math.Vec3.ZERO)
+    for i in 0..SEATS {
+        for r in 0..ROWS { w.trail[r * SEATS + i] = w.seats[i].fly.pos }
+        w.trail[NOTES + i] = v3(LONG_AGO, RESTOCK, REFLARE)
+        w.trail[MARKS + i] = v3(0.0, LONG_AGO, 0.0)
+    }
+    if w.minds.len() != SEATS { w.minds = Vec.filled(SEATS, Mind {}) }
+    for i in 0..SEATS { w.minds[i].skill = 0.25 + 0.5 * roll(w.seed, i, 5) }
+}
+/// Another plane for a seat: far out, high over the ground, away from the others, on its way to the middle.
+fn War.launch(mut w: War, seat: u64, ground: geo.Heights) {
+    let (best, room) = (Flyer {}, -1.0f32)
+    for k in 0..12u64 {
+        let n = (w.tick.to_u64() * SEATS + seat) * 16 + k
+        let (a, r) = (roll(w.seed, n, 11) * std.f32.PI * 2.0, 1300.0 + 1200.0 * roll(w.seed, n, 12))
+        let (x, z) = (a.sin() * r, a.cos() * r)
+        // The highest ground on the first kilometre of its way.
+        let top = rim(ground, x, z, 150.0)
+        for q in 1..=8u64 {
+            let s = 1.0 - q.to_f32() * 130.0 / r
+            top = top.max(floor_at(ground, x * s, z * s))
+        }
+        let pos = v3(x, (top + 260.0 + 240.0 * roll(w.seed, n, 13)).max(500.0).min(CEILING - 300.0), z)
+        let near = 1.0e9f32
+        for i in 0..SEATS { if i != seat && w.seats[i].taken { near = near.min(w.seats[i].fly.pos.distance(pos)) } }
+        if near > room {
+            room = near
+            let rot = math.Quat.from_rotation_y(std.f32.atan2(x, z))
+            best = Flyer { pos, rot, vel: rot.mul_vec3(v3(0.0, 0.0, -130.0)) }
+        }
+        if room > 900.0 { break }
+    }
+    let s = w.seats[seat]
+    w.seats[seat] = Seat { taken: true, uid: s.uid, fly: best, safe: SAFE, kills: s.kills, deaths: s.deaths, hits: s.hits, hurts: s.hurts }
+    for r in 0..ROWS { w.trail[r * SEATS + seat] = best.pos }
+    w.trail[NOTES + seat] = v3(LONG_AGO, RESTOCK, REFLARE)
+    w.trail[MARKS + seat].y = LONG_AGO
+}
+
+/// Seats for exactly these people, and bots up to `LEAST`. A newcomer takes over a bot's plane and score; a bot goes on for who has left.
+pub fn War.seat(mut w: War, here: [u32], ground: geo.Heights) {
+    w.ready()
+    for s in mut w.seats { if s.uid != 0 && !here.any({ u => u == s.uid }) { s.uid = 0 } }
+    for id in here {
+        if id == 0 || w.seats.any({ s => s.taken && s.uid == id }) { continue }
+        let flying = w.seats.find_index({ s => s.taken && s.uid == 0 && s.down == 0 })
+        let bot = if flying is .Some(_) { flying } else { w.seats.find_index({ s => s.taken && s.uid == 0 }) }
+        let seat = if bot is .Some(_) { bot } else { w.seats.find_index({ s => !s.taken }) }
+        let .Some(i) = seat else { continue }
+        if !w.seats[i].taken { w.enter(i, ground) }
+        w.seats[i].uid = id
+        w.minds[i].until = w.tick + MERCY
+        for m in mut w.minds { if m.prey == i.to_u32() + 1 { m.until = 0 } }
+        // Nobody begins in somebody else's burning plane, let alone in its wreck.
+        let s = w.seats[i]
+        if s.down > 0 { w.launch(i, ground) } else { w.seats[i] = Seat { taken: true, uid: id, fly: s.fly, safe: SAFE, kills: s.kills, deaths: s.deaths, hits: s.hits, hurts: s.hurts } }
+    }
+    let people = w.seats.count { s => s.taken && s.uid != 0 }
+    let bots = std.num.max(LEAST, people) - people
+    let have: u64 = 0
+    for i in 0..SEATS {
+        if w.seats[i].taken && w.seats[i].uid != 0 { continue }
+        if w.seats[i].taken && have >= bots { w.seats[i] = Seat {} }
+        if !w.seats[i].taken && have < bots { w.enter(i, ground) }
+        if w.seats[i].taken { have += 1 }
+    }
+}
+/// Somebody new, without a score.
+fn War.enter(mut w: War, seat: u64, ground: geo.Heights) {
+    w.seats[seat] = Seat {}
+    w.launch(seat, ground)
+}
+pub fn War.seat_of(w: War, uid: u32) -> Option<u64> { if uid == 0 { .None } else { w.seats.find_index({ s => s.taken && s.uid == uid }) } }
+/// The seats that somebody has: most kills first, then fewest deaths, then the lower seat.
+pub fn War.ranks(w: War) -> Vec<u64> {
+    let l: Vec<(u32, u32, u64)> = [(1000000 - std.num.min(w.seats[i].kills, 1000000), w.seats[i].deaths, i) for i in 0..SEATS if w.seats[i].taken]
+    l.sort()
+    [r.2 for r in l]
+}
+
+/// One tick. `inputs` has a packed `Hands` for each seat; bots think for themselves.
+pub fn War.step(mut w: War, inputs: [u64], ground: geo.Heights) {
+    w.ready()
+    w.tick += 1
+    let playing = w.over == 0 && w.left > 0
+    let words: [u64; 16] = [0u64; 16]
+    if playing { for i in 0..SEATS { if w.seats[i].flies() { words[i] = if w.seats[i].uid == 0 { w.think(i, ground).pack() } else if i < inputs.len() { inputs[i] } else { 0 } } } }
+    for i in 0..SEATS { if w.seats[i].taken { w.move_seat(i, words[i], playing, ground) } }
+    if playing {
+        w.collide()
+        w.fly_shells(ground)
+        for i in 0..SEATS {
+            if !w.seats[i].flies() { continue }
+            let h = Hands.unpack(words[i])
+            w.shoot(i, h)
+            w.look(i, ground)
+            w.press(i, h)
+            w.refill(i)
+        }
+        w.fly_seekers(ground)
+        w.left -= 1
+    }
+    w.touch_balloons(playing)
+    if !playing || w.left == 0 || w.seats.any({ s => s.taken && s.kills >= GOAL }) { w.finish() }
+}
+/// The match is over, or still is: nobody shoots any more.
+fn War.finish(mut w: War) {
+    w.over += 1
+    w.shells.clear()
+    w.seekers.clear()
+    for s in mut w.seats {
+        s.firing = false
+        s.hunted = false
+        s.lock = 0.0
+        s.mark = 0
+    }
+}
+/// Moves one plane, or what is left of it, and sees to it that it stays over the ground.
+fn War.move_seat(mut w: War, i: u64, input: u64, playing: bool, ground: geo.Heights) {
+    let was = w.seats[i].fly.rot
+    if w.seats[i].down > 0 {
+        w.seats[i].down -= 1
+        if w.seats[i].down == 0 { w.launch(i, ground) } else { w.seats[i].tumble(ground) }
+    } else {
+        net.Mover.step(mut w.seats[i].fly, input)
+        let p = w.seats[i].fly.pos
+        let floor = floor_at(ground, p.x, p.z) + BELLY
+        if playing { if p.y < floor { w.ground_hit(i, floor, ground) } } else if p.y < floor + 40.0 { w.seats[i].fly.pos.y = p.y + (floor + 40.0 - p.y) * 0.1 }
+        w.seats[i].safe = less(w.seats[i].safe)
+    }
+    w.seats[i].flared = std.num.min(w.seats[i].flared + 1, 255)
+    // A turn has two signs. Guests blend its numbers, so it must not go from one to the other.
+    if w.seats[i].fly.rot.dot(was) < 0.0 { w.seats[i].fly.rot = w.seats[i].fly.rot.neg() }
+    w.trail[(w.tick.to_u64() % ROWS) * SEATS + i] = w.seats[i].fly.pos
+}
+/// A burning wreck falls and turns over until it lies on the ground.
+fn Seat.tumble(mut s: Seat, ground: geo.Heights) {
+    let f = s.fly
+    let floor = floor_at(ground, f.pos.x, f.pos.z)
+    if f.pos.y <= floor + 0.5 {
+        s.fly.vel = math.Vec3.ZERO
+        s.fly.spin = math.Vec3.ZERO
+        return
+    }
+    f.vel = f.vel.scale(0.996).add(v3(0.0, -24.0 * TICK, 0.0))
+    f.pos = f.pos.add(f.vel.scale(TICK))
+    f.rot = f.rot.mul(math.Quat.from_axis_angle(f.spin.normalize_or_zero(), f.spin.length() * TICK)).normalize_or_identity()
+    f.pos.y = f.pos.y.max(floor_at(ground, f.pos.x, f.pos.z) + 0.4)
+    s.fly = f
+}
+/// A plane met the ground or the sea: a shallow touch throws it up again, anything else is its end.
+fn War.ground_hit(mut w: War, i: u64, floor: f32, ground: geo.Heights) {
+    let f = w.seats[i].fly
+    let n = if floor > BELLY + 0.01 { ground.normal(f.pos.x, f.pos.z) } else { math.Vec3.Y }
+    let into = -(f.vel.dot(n))
+    if into > SHALLOW || f.up().dot(n) < 0.0 {
+        w.fell(i, How.Ground)
+        return
+    }
+    if into > 0.0 { f.vel = f.vel.add(n.scale(into * 1.5 + 6.0)) }
+    f.pos.y = floor + 0.3
+    // The nose goes with it, or it would be back in the ground at once.
+    f.rot = math.Quat.from_rotation_arc(f.nose(), f.vel.normalize_or_zero()).mul(f.rot).normalize_or_identity()
+    f.spin = math.Vec3.ZERO
+    w.seats[i].fly = f
+    let again = w.trail[MARKS + i].y < 45.0
+    w.trail[MARKS + i].y = 0.0
+    if again || w.seats[i].safe > 0 { return }
+    w.seats[i].health = (w.seats[i].health - SCRAPE).max(0.0)
+    w.seats[i].hurts += 1
+    // Nobody did this: it does not count as somebody's hit.
+    if w.trail[NOTES + i].x >= CREDIT { w.seats[i].by = 0 }
+    if w.seats[i].health <= 0.0 { w.fell(i, How.Ground) }
+}
+/// Planes that fly into each other both go down.
+fn War.collide(mut w: War) {
+    let (now, before) = ((w.tick.to_u64() % ROWS) * SEATS, ((w.tick.to_u64() + ROWS - 1) % ROWS) * SEATS)
+    for i in 0..SEATS {
+        for j in i + 1..SEATS {
+            if !w.seats[i].open() || !w.seats[j].open() { continue }
+            if passes(w.trail[before + i].sub(w.trail[before + j]), w.trail[now + i].sub(w.trail[now + j]), RAM) {
+                w.fell(i, How.Rammed)
+                w.fell(j, How.Rammed)
+            }
+        }
+    }
+}
+/// Flies, and can be hurt.
+fn Seat.open(s: Seat) -> bool { s.taken && s.down == 0 && s.safe == 0 }
+
+/// Guns: heat, and a shell from the left and the right in turn.
+fn War.shoot(mut w: War, i: u64, h: Hands) {
+    let s = w.seats[i]
+    s.firing = h.fire && !s.jammed
+    s.heat = if s.firing { s.heat + TICK / HEATS } else { (s.heat - TICK / COOLS).max(0.0) }
+    if s.heat >= 1.0 {
+        s.heat = 1.0
+        s.jammed = true
+    } else if s.heat < CLEAR { s.jammed = false }
+    if s.firing { s.safe = 0 }
+    w.seats[i] = s
+    if !s.firing { return }
+    // The newest shells stand at the end.
+    let k = w.shells.len()
+    while k > 0 && w.shells[k - 1].age < SHELL_EVERY {
+        k -= 1
+        if w.shells[k].owner == i { return }
+    }
+    let n = w.tick.to_u64() * SEATS + i
+    let left = (w.tick / SHELL_EVERY) % 2 == 0
+    let aim = s.fly.dir(v3((roll(w.seed, n, 21) - 0.5) * 2.0 * SPREAD, (roll(w.seed, n, 22) - 0.5) * 2.0 * SPREAD, -1.0)).normalize_or_zero()
+    // Two of the 64 ticks in the trail are needed for a way.
+    w.shells.push(Shell { owner: i, pos: s.fly.at(if left { v3(-MUZZLE.x, MUZZLE.y, MUZZLE.z) } else { MUZZLE }), vel: aim.scale(SHELL_SPEED).add(s.fly.vel), late: std.num.min(h.late, 62) })
+}
+/// Moves the shells and sees whom they meet: everybody where the shooter saw them.
+fn War.fly_shells(mut w: War, ground: geo.Heights) {
+    let now = w.tick.to_u64() + ROWS
+    for k in 0..w.shells.len() {
+        let s = w.shells[k]
+        let next = s.pos.add(s.vel.scale(TICK))
+        s.age += 1
+        let late = s.late.to_u64()
+        let (to, from) = (((now - late) % ROWS) * SEATS, ((now - late - 1) % ROWS) * SEATS)
+        let reach = BODY + s.age.to_f32() * KIND
+        let done = s.age > SHELL_LIFE || next.y < floor_at(ground, next.x, next.z)
+        for j in 0..SEATS {
+            if j == s.owner { continue }
+            let a = s.pos.sub(w.trail[from + j])
+            // Nobody comes nearer than this in one tick.
+            if a.length_sq() > 1600.0 || !w.seats[j].open() { continue }
+            if passes(a, next.sub(w.trail[to + j]), reach) {
+                w.hurt(j, s.owner, SHOT, How.Guns)
+                done = true
+                break
+            }
+        }
+        if !done {
+            for b in 0..w.balloons.len() {
+                if w.balloons[b].gone > 0 || !passes(s.pos.sub(w.balloons[b].pos), next.sub(w.balloons[b].pos), BALLOON + 1.0) { continue }
+                done = true
+                w.trail[MARKS + b].x += 1.0
+                if w.trail[MARKS + b].x >= TOUGH { w.pop(b, s.owner) }
+                break
+            }
+        }
+        s.pos = next
+        if done { s.age = SHELL_LIFE + 1 }
+        w.shells[k] = s
+    }
+    w.shells.retain({ s => s.age <= SHELL_LIFE })
+}
+/// Somebody was hit.
+fn War.hurt(mut w: War, i: u64, by: u64, points: f32, how: How) {
+    if !w.seats[i].open() { return }
+    w.seats[i].health = (w.seats[i].health - points).max(0.0)
+    w.seats[i].hurts += 1
+    w.seats[i].by = by.to_u32() + 1
+    w.seats[by].hits += 1
+    w.trail[NOTES + i].x = 0.0
+    if w.seats[i].health <= 0.0 { w.fell(i, how) }
+}
+/// Somebody goes down. It counts for whoever hit them not long ago, whatever ended it.
+fn War.fell(mut w: War, i: u64, how: How) {
+    let s = w.seats[i]
+    if !s.flies() { return }
+    let killer = if s.by > 0 && s.by != i.to_u32() + 1 && w.trail[NOTES + i].x < CREDIT && w.seats[s.by.to_u64() - 1].taken { s.by } else { 0 }
+    if killer > 0 { w.seats[killer.to_u64() - 1].kills += 1 }
+    w.serial += 1
+    for k in 1..FALLS { w.falls[FALLS - k] = w.falls[FALLS - k - 1] }
+    w.falls[0] = Fall { serial: w.serial, killer, victim: i.to_u32() + 1, how }
+    let n = w.serial.to_u64()
+    s.deaths += 1
+    s.down = DOWN
+    s.safe = 0
+    s.health = 0.0
+    s.by = killer
+    s.firing = false
+    s.hunted = false
+    s.mark = 0
+    s.lock = 0.0
+    s.fly.burning = false
+    s.fly.spin = v3(roll(w.seed, n, 31) * 3.0 - 1.5, roll(w.seed, n, 32) * 2.0 - 1.0, if roll(w.seed, n, 33) < 0.5 { 3.5 } else { -3.5 })
+    w.seats[i] = s
+}
+
+/// The seeker's eye: picks who is nearest to the nose, and locks.
+fn War.look(mut w: War, i: u64, ground: geo.Heights) {
+    let s = w.seats[i]
+    let nose = s.fly.nose()
+    let (best, worth) = (0u32, -1.0f32)
+    for j in 0..SEATS {
+        if j == i || !w.seats[j].open() { continue }
+        let to = w.seats[j].fly.pos.sub(s.fly.pos)
+        let far = to.length()
+        if far > SIGHT || far < 1.0 { continue }
+        let c = to.dot(nose) / far
+        let mine = s.mark == j.to_u32() + 1
+        if c < (if mine { HELD } else { CONE }) { continue }
+        // Whom it looks at already keeps it unless somebody is clearly nearer to the nose.
+        let v = c + if mine { 0.015 } else { 0.0 }
+        if v > worth {
+            worth = v
+            best = j.to_u32() + 1
+        }
+    }
+    if best > 0 && w.clear(s.fly.pos, w.seats[best.to_u64() - 1].fly.pos, ground) {
+        if s.mark != best { s.lock = 0.0 }
+        s.mark = best
+        s.lock = (s.lock + TICK / LOCKS).min(1.0)
+    } else {
+        s.lock = (s.lock - TICK / LOSES).max(0.0)
+        if s.lock <= 0.0 { s.mark = 0 }
+    }
+    w.seats[i] = s
+}
+/// No mountain between two places, by a few looks.
+fn War.clear(w: War, a: math.Vec3, b: math.Vec3, ground: geo.Heights) -> bool {
+    for k in 1..8u64 {
+        let p = a.lerp(b, k.to_f32() * 0.125)
+        if p.y < floor_at(ground, p.x, p.z) { return false }
+    }
+    true
+}
+/// Seekers and flares that leave.
+fn War.press(mut w: War, i: u64, h: Hands) {
+    let s = w.seats[i]
+    if h.seeker && s.seekers > 0 && s.mark > 0 && s.lock >= 1.0 {
+        w.next += 1
+        w.seekers.push(Seeker { id: w.next, owner: i, prey: s.mark, pos: s.fly.at(v3(0.0, -1.2, -2.0)), vel: s.fly.vel.add(s.fly.nose().scale(30.0)) })
+        s.seekers -= 1
+        s.lock = 0.0
+        s.safe = 0
+    }
+    if h.flare && s.flares > 0 && s.flared >= THROW {
+        s.flares -= 1
+        s.flared = 0
+        for q in mut w.seekers { if q.prey == i.to_u32() + 1 && q.pos.distance(s.fly.pos) < GLARE && chance(w.seed, w.tick.to_u64(), 41 + q.id.to_u64()) % 100 < FOOLED { q.prey = 0 } }
+    }
+    w.seats[i] = s
+}
+/// What comes back with time, and the notes of a seat.
+fn War.refill(mut w: War, i: u64) {
+    let n = w.trail[NOTES + i]
+    n.x = (n.x + 1.0).min(LONG_AGO)
+    n.y = if w.seats[i].seekers < RACK { n.y - 1.0 } else { RESTOCK }
+    n.z = if w.seats[i].flares < POUCH { n.z - 1.0 } else { REFLARE }
+    if n.y <= 0.0 {
+        n.y = RESTOCK
+        w.seats[i].seekers += 1
+    }
+    if n.z <= 0.0 {
+        n.z = REFLARE
+        w.seats[i].flares += 1
+    }
+    w.trail[NOTES + i] = n
+    w.trail[MARKS + i].y = (w.trail[MARKS + i].y + 1.0).min(LONG_AGO)
+}
+/// Seekers follow their prey as fast as they can turn. Whoever turns hard while one is near gets out of its sight: then it flies straight on.
+fn War.fly_seekers(mut w: War, ground: geo.Heights) {
+    for s in mut w.seats { s.hunted = false }
+    let (now, before) = ((w.tick.to_u64() % ROWS) * SEATS, ((w.tick.to_u64() + ROWS - 1) % ROWS) * SEATS)
+    for k in 0..w.seekers.len() {
+        let q = w.seekers[k]
+        q.age += 1
+        let speed = q.vel.length()
+        let dir = if speed > 1.0 { q.vel.scale(1.0 / speed) } else { math.Vec3.NEG_Z }
+        speed = if speed > DART_FAST { (speed - DART_PUSH * TICK).max(DART_FAST) } else { (speed + DART_PUSH * TICK).min(DART_FAST) }
+        if q.prey > 0 && !w.seats[q.prey.to_u64() - 1].open() { q.prey = 0 }
+        if q.prey > 0 {
+            let t = w.seats[q.prey.to_u64() - 1].fly
+            let to = t.pos.sub(q.pos)
+            let far = to.length()
+            if q.age > 15 && dir.dot(to) < far * 0.35 { q.prey = 0 } else { dir = turned(dir, to.add(t.vel.scale((far / speed).min(1.5) * 0.7)).normalize_or_zero(), TURN * TICK) }
+        }
+        q.vel = dir.scale(speed)
+        let next = q.pos.add(q.vel.scale(TICK))
+        let done = q.age > FUEL || next.y < floor_at(ground, next.x, next.z)
+        if q.prey > 0 {
+            let j = q.prey.to_u64() - 1
+            if passes(q.pos.sub(w.trail[before + j]), next.sub(w.trail[now + j]), FUSE) {
+                w.hurt(j, q.owner, BLAST, How.Seeker)
+                done = true
+            } else if !done { w.seats[j].hunted = true }
+        }
+        q.pos = next
+        if done { q.age = FUEL + 1 }
+        w.seekers[k] = q
+    }
+    w.seekers.retain({ q => q.age <= FUEL })
+}
+/// The unit direction `dir` turned towards `want` by at most `most` radians.
+fn turned(dir: math.Vec3, want: math.Vec3, most: f32) -> math.Vec3 {
+    let c = dir.dot(want)
+    if c >= most.cos() { return want }
+    let side = want.sub(dir.scale(c)).normalize_or_zero()
+    dir.add(side.scale(most.tan())).normalize_or_zero()
+}
+
+/// Whoever flies through a balloon has it; what is gone comes back.
+fn War.touch_balloons(mut w: War, playing: bool) {
+    for b in 0..w.balloons.len() {
+        if w.balloons[b].gone > 0 {
+            w.balloons[b].gone -= 1
+            continue
+        }
+        if !playing { continue }
+        for i in 0..SEATS {
+            if !w.seats[i].flies() || w.seats[i].fly.pos.distance_sq(w.balloons[b].pos) > (BALLOON + 5.0) * (BALLOON + 5.0) { continue }
+            w.pop(b, i)
+            break
+        }
+    }
+}
+fn War.pop(mut w: War, b: u64, seat: u64) {
+    w.balloons[b].gone = BACK
+    w.trail[MARKS + b].x = 0.0
+    if !w.seats[seat].flies() { return }
+    match w.balloons[b].gift {
+        .Repair => { w.seats[seat].health = 100.0 }
+        .Arms => {
+            w.seats[seat].seekers = std.num.max(w.seats[seat].seekers, 4)
+            w.seats[seat].flares = std.num.max(w.seats[seat].flares, 3)
+            w.seats[seat].heat = 0.0
+            w.seats[seat].jammed = false
+        }
+        .Boost => { w.seats[seat].fly.boost = 1.0 }
+    }
+}
+
+/// What a look at the war a tick ago has to keep, so that `events` can tell what happened since.
+pub struct Marks { pub seats: Vec<Seat> = [], pub seekers: Vec<Seeker> = [], pub gone: Vec<bool> = [] }
+pub fn War.marks(w: War) -> Marks { Marks { seats: w.seats.clone(), seekers: w.seekers.clone(), gone: [b.gone > 0 for b in w.balloons] } }
+/// What happened since `before`. Empty `Marks` give nothing: whoever has just come was not there when it happened.
+pub fn War.events(w: War, before: Marks) -> Vec<Event> {
+    let out: Vec<Event> = []
+    if before.seats.len() != w.seats.len() || !before.seats.any({ s => s.taken }) { return out }
+    for i in 0..w.seats.len() {
+        let (a, s) = (before.seats[i], w.seats[i])
+        if !s.taken { continue }
+        if !a.taken {
+            if s.flies() { out.push(.Fresh { seat: i }) }
+            continue
+        }
+        if s.hurts > a.hurts { out.push(.Hit { seat: i, by: s.by }) }
+        if s.down > 0 && a.down == 0 {
+            let f = w.fall_of(i)
+            out.push(.Down { seat: i, by: f.killer, how: f.how, at: s.fly.pos })
+        }
+        if s.down == 0 && a.down > 0 { out.push(.Fresh { seat: i }) }
+        if s.flared < a.flared && s.down == 0 { out.push(.Flares { seat: i }) }
+    }
+    // One that is seen for the first time long after it left makes no noise any more.
+    for q in w.seekers { if q.age < 60 && !before.seekers.any({ p => p.id == q.id }) { out.push(.Launch { seat: q.owner, at: q.pos }) } }
+    for q in before.seekers { if !w.seekers.any({ p => p.id == q.id }) { out.push(.Burst { at: q.pos.add(q.vel.scale(TICK)) }) } }
+    for b in 0..std.num.min(w.balloons.len(), before.gone.len()) { if w.balloons[b].gone > 0 && !before.gone[b] { out.push(.Pop { balloon: b, at: w.balloons[b].pos }) } }
+    out
+}
+/// The newest line about how a seat went down. `War.falls` has the newest first; `serial` 0 is an empty line.
+fn War.fall_of(w: War, seat: u64) -> Fall {
+    for f in w.falls { if f.serial > 0 && f.victim == seat.to_u32() + 1 { return f } }
+    Fall { killer: w.seats[seat].by }
+}

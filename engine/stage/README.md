@@ -24,7 +24,7 @@ c.submit()
 - **Even motion on every screen:** the stage draws the batch, effects, hero and camera at the moment of the picture, between the last two steps. `hero.pos()` is where the rules see the hero, `hero.shown()` where the picture does; put what sticks to the hero there. For things of your own see `app.Ticks`, as `world.ticks`.
 - **Steering:** WASD or arrows, Shift runs, drag the mouse to look; left stick and right stick; left half of a touch screen walks, right half looks. All of it is in `hero.blood`. The camera sways a little until the first input. Left alone, the hero shifts, looks round and settles the pack; after 20 s the camera goes round to the face. `hero.vista = .Some(place)` draws the camera back and up and turns it to that place, for a big moment.
 - **Start:** land and sky come first, trees and grass in the frames after, so that a browser shows a picture early. Pictures without a window (`BONES_HEADLESS`) have everything from the first frame.
-- **Slow machines:** when pictures come too slowly for a while, `world.quality` falls from 1 towards 0: fewer pixels, less grass, nearer shadows. After some smooth seconds it climbs again (`app.Pace`). On top of that `frame.post.target_ms` adjusts the size of the picture.
+- **Slow machines:** `world.quality` is an [`app.Quality`](../app/README.md#quality). It begins low in a browser, climbs within seconds where there is time to spare, and chooses pixels, shadows, clouds, leaves and grass. `world.quality.pick([low, medium, high, ultra])` gives a number of yours for the tier; `world.quality.hold(tier)` keeps one.
 - **Glass:** set `world.see_through` when a model you show needs the late pass. Without that and without effects it is left out.
 
 ## Numbers

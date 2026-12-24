@@ -18,6 +18,22 @@ pub struct CountryDesc {
     /// Repeats the land mirrored beyond its edges. Turn it off for islands.
     pub mirror: bool = true
 }
+/// What a `Country` draws on each tier of `app.Quality`, low to ultra. The game may have numbers of its own in `Country.grades`.
+pub struct Grades {
+    /// `terrain.ViewDesc.detail`.
+    pub land: [f32; 4] = [0.35, 0.45, 0.55, 0.75]
+    /// `foliage.ForestDesc.detail`, and `shade` for the shadows of the plants.
+    pub trees: [f32; 4] = [0.8, 0.8, 0.8, 1.1]
+    pub tree_shade: [f32; 4] = [0.4, 0.6, 1.0, 1.0]
+    /// `foliage.Grass.share`: fewer blades are wider.
+    pub grass: [f32; 4] = [0.35, 0.6, 1.0, 1.0]
+    /// Shares of `water.WaterDesc.detail`.
+    pub sea: [f32; 4] = [0.5, 0.75, 1.0, 1.25]
+    /// Whether land and plants cast shadows: a game high in the air can do without.
+    pub shade: [bool; 4] = [true, true, true, true]
+    /// The waves move in every other picture only.
+    pub lazy: [bool; 4] = [true, false, false, false]
+}
 /// Wide open country: ground, woods, grass and a sea, for races, voyages and flights.
 ///
 ///     let m = kit.land_from("terrain size=2048 samples=1024 seed=4\nnoise height=40 scale=700\n")
@@ -29,10 +45,15 @@ pub struct Country {
     pub woods: foliage.Scatter
     /// One sea, or none.
     pub sea: Vec<water.Water> = []
-    view: terrain.View
-    forest: Vec<foliage.Forest> = []
+    /// What it draws on each tier.
+    pub grades: Grades = Grades {}
+    pub view: terrain.View
+    pub forest: Vec<foliage.Forest> = []
     turf: Vec<foliage.Turf> = []
-    grass: Vec<foliage.Grass> = []
+    pub grass: Vec<foliage.Grass> = []
+    /// `WaterDesc.detail` as it was given, and whether the waves moved in the last picture.
+    sea_detail: f32 = 110.0
+    moved: bool = false
 }
 /// Builds the land of a `terrain.Recipe` text. A mistake in it is logged, and flat ground stands in.
 pub fn land_from(recipe: str) -> terrain.Map needs { rhi.Plat, std.tasks.Tasks } {
@@ -69,6 +90,7 @@ pub fn Country.new(mut k: Kit, move map: terrain.Map, move d: CountryDesc) -> Co
         l.turf.push(turf)
     }
     if d.sea is .Some(s) {
+        l.sea_detail = s.detail
         l.sea.push(water.Water.new(k.frame, s))
         l.sea[0].set_ground(l.map.heights, .None)
     }
@@ -103,13 +125,20 @@ pub fn Country.tick(mut l: Country, time: f64) { for s in mut l.sea { s.tick(tim
 /// Draws the country with everything in the kit, and ends the frame. `near` are things that bend the grass: place and radius.
 pub fn Country.show(mut l: Country, mut k: Kit, near: [math.Vec4]) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let all = k.views()
+    let g = l.grades
+    let i = std.num.min(k.quality.tier, 3).to_u64()
+    l.view.desc.detail = g.land[i]
+    for f in mut l.forest { f.refine(g.trees[i], g.tree_shade[i]) }
+    for t in mut l.grass { t.share = g.grass[i] }
+    for s in mut l.sea { s.detail = l.sea_detail * g.sea[i] }
+    l.moved = !(g.lazy[i] && l.moved)
     if all.len() > 1 && l.sea.len() > 0 {
         // The waves move once, round the first player, before anybody looks at them.
         let c = rhi.Cmd {}
         let (w, h) = k.size_of(k.main_view())
         for s in mut l.sea {
             s.upload(k.look_of(k.main_view()), w, h)
-            s.compute(mut c)
+            if l.moved { s.compute(mut c) }
         }
         let _ = c.submit()
     }
@@ -126,11 +155,12 @@ fn Country.show_view(mut l: Country, mut k: Kit, near: [math.Vec4], shown: Shown
     l.view.compute(mut c, 4)
     for f in l.forest { f.compute(k.frame, mut c) }
     for i in 0..l.grass.len() { l.grass[i].compute(k.frame, l.turf[i], mut c) }
-    for s in mut l.sea { s.compute(mut c) }
+    if many || l.moved { for s in mut l.sea { s.compute(mut c) } }
+    let shade = l.grades.shade[std.num.min(k.quality.tier, 3).to_u64()]
     for v in k.frame.shadows() {
         k.frame.begin_shadow(mut c, v)
         k.cast(mut c)
-        if v < gfx.CASCADES {
+        if v < gfx.CASCADES && shade {
             l.view.cast(mut c, v)
             for f in l.forest { f.cast(mut c, v) }
         }

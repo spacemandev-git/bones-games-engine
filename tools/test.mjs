@@ -72,6 +72,8 @@ const suites = {
   world: { run: node('world'), of: ['tools/agent', 'start_world'], guess: 40 },
   // Sixteen players in one room by one link, through an HTTPS proxy: browsers and native games, late, hidden and gone. Then two people with real keys and a thumb.
   share: { run: ['sh', '-c', 'tools/blood build relay.main -o build/relay && tools/blood build start_party.main -o build/start_party && tools/build-web.sh start_party && node tools/net-share.mjs 16 && exec node tools/net-person.mjs'], of: ['lobby', 'net', 'rtc', 'start_party', 'relay', 'engine/rhi/web', 'tools/agent/share.mjs', 'tools/net-share.mjs', 'tools/net-person.mjs'], guess: 140, extra: true, card: true },
+  // The game for the web site, by real keys, mouse and thumb: alone, by a link carried by hand and without any server, by one link for all, and with native games.
+  dogfight: { run: ['sh', '-c', 'tools/blood build relay.main -o build/relay && tools/blood build dogfight.main -o build/dogfight && tools/build-web.sh dogfight && exec node tools/net-dogfight.mjs'], of: ['dogfight', 'lobby', 'net', 'rtc', 'relay', 'engine/rhi/web', 'tools/agent/share.mjs', 'tools/net-dogfight.mjs'], guess: 200, extra: true, card: true },
   // What a machine without a screen and a graphics card can do; then every kind of `bones new`, playtested as it is made.
   bare: { run: node('bare'), of: [...played, 'terrain_demo', 'town_demo', 'hotload', 'tools/dev.sh', 'tools/play.sh'], guess: 60 },
   kinds: { run: node('kinds'), of: [...played, 'engine/kit', 'games/start_'], guess: 170, extra: true },
@@ -79,9 +81,13 @@ const suites = {
   make: { run: node('make'), of: [...played, 'games/studio'], guess: 40, card: true },
   font: { run: node('font'), of: ['letters', 'font_tool', 'assets_tool', 'tools/web-fonts.mjs', 'tools/pack.sh', 'tools/pack-assets.sh', 'tools/font-licences.mjs', 'tools/agent/font.mjs', 'tools/agent/cli.mjs'], guess: 5 },
   'hot-art': { run: ['node', 'tools/test/hot-art.mjs'], of: ['art', 'show_sprites', 'show_sprites_art', 'tools/test/hot-art.mjs'], guess: 15, card: true },
+  // The same input, the same game, whatever the quality.
+  tiers: { run: ['node', 'tools/test/tiers.mjs'], of: ['engine/app', 'engine/kit', 'engine/agent', 'show_isle', 'show_worlds', 'start_third', 'start_race', 'start_boat', 'start_tiles', 'tools/test/tiers.mjs'], guess: 60, card: true },
   snippets: { run: ['node', 'tools/recipes.mjs', '--check'], of: ['recipes', 'docs/RECIPES.md', 'tools/recipes.mjs'], guess: 1 },
   playtest: { run: node('playtest'), of: played, guess: 150, card: true },
   same: { run: ['tools/same.sh'], of: ['same', 'tools/same.sh'], guess: 60, extra: true },
+  // The kits as browsers fetch them, against the sizes they had.
+  size: { run: ['node', 'tools/test/size.mjs'], of: ['engine/', 'games/start', 'games/show_players', 'games/show_cast', 'tools/wasm', 'tools/build-web.sh', 'tools/test/size.mjs'], guess: 45 },
   // Games on several threads in browsers: the same bits, and every way back to one thread.
   threads: { run: ['sh', '-c', 'for g in same phys_demo; do tools/build-web.sh $g || exit 1; done; node tools/test-threads.mjs && exec node tools/test-web-threads.mjs'], of: ['par', 'engine/rhi/web', 'tools/wasm'], guess: 60, extra: true, card: true, alone: true },
   // A guest in Chromium without the host's graft: turned away, gets it through the relay, and plays the same bits.

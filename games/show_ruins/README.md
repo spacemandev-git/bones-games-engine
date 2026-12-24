@@ -6,7 +6,7 @@ stone, an oak in the nave. Wander, light the candles at the guardians' feet, rin
 - **Walk** WASD or arrows, Shift runs; **look** by dragging; gamepad sticks and right trigger; on touch the left thumb on the stick, the right one to look, both at once.
 - **1** triangles in the scene and on screen, **2** colours every cluster, **3** sound (it starts with the first input). Also buttons at the upper right.
 - Settings: `DETAIL=1` cuts every stone finer (the default is 0.65, in a browser 0.4), `VIEW=clusters`, `WAKE=1`, `PLAIN=1` (no interface),
-  `EYE`, `LOOK`, `FOV`, `AT=x,z,yaw`, `GI=off|low|medium`, `SCALE` (at most 0.85 of the window, 0.67 on phones, then scaled up), `TARGET_MS`.
+  `EYE`, `LOOK`, `FOV`, `AT=x,z,yaw`, `GI=off|low|medium`, `BONES_QUALITY=0..3`.
 - `BONES_VARIANT=7` begins elsewhere in the ruin, the great window dark or alight; `tools/bones` can play, watch and record the game.
 
 ## What it costs
