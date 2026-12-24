@@ -29,7 +29,7 @@ v.away(seconds)                                                // the world was 
 | `thinker.blood` | runs the outside program on a thread of its own, starts it again, `switch`: a file that stops it |
 | `script.blood`, `main.blood` | a thinker without a model, inside a game or as a program (`residents.thinker.main`) |
 
-**A replay needs no thinker.** Everything from outside comes in through `Tape.hear`. Record it beside the player's inputs and play it: `games/residents_demo`.
+**A replay needs no thinker.** Everything from outside comes in through `Tape.hear`. Record it beside the player's inputs and play it, as [`residents_demo`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/residents_demo) of v0.4.0 does.
 **Who is who.** Residents know people by `Who.id`; the name is only for show, so a guest who takes somebody's name is somebody else. One id, and one `from`, get at most a quarter of the
 thoughts for talk (`Village.parts`; a game for one player sets it to 1).
 **Who wins.** Verbs that `may` does not list are not in the world's hands to give away: neither a thinker nor a visitor can add one. A thinker's notes take at most half of the memory,

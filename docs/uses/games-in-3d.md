@@ -134,8 +134,8 @@ For a sign that always faces the player, add one unit quad with `gfx.face(1.0, 1
 | land from a sentence | `tools/bones terrain look "alpine valley with a lake and snowy peaks"` | [terrain](../../engine/terrain/README.md) |
 | a village with houses to walk into | `tools/bones town look "timber river village with a chapel and a market"` | [town](../../engine/town/README.md) |
 | a ruin, a castle | `RECIPE="ruined stone village with a chapel" build/town_demo`, `HOUSES="castle style stone" build/town_demo` | [town](../../engine/town/README.md) |
-| a dungeon, mine, bunker or space station | `RECIPE="a small dark crypt with 3 locks" build/dungeon_demo` | [dungeon](../../engine/dungeon/README.md) |
-| houses that break, collapse and burn | `building kind=house style=timber breaks=yes` in the scene; `tools/play.sh wreck_demo` | [Things that break](../../engine/kit/README.md#things-that-break), [ruin](../../engine/ruin/README.md) |
+| a dungeon, mine, bunker or space station | `dungeon.Recipe.describe("a small dark crypt with 3 locks").build()` | [dungeon](../../engine/dungeon/README.md) |
+| houses that break, collapse and burn | `building kind=house style=timber breaks=yes` in the scene | [Things that break](../../engine/kit/README.md#things-that-break), [ruin](../../engine/ruin/README.md) |
 | your own objects | `tools/bones guide models` | [model](../../engine/model/README.md) |
 | sky, rain, snow, storm | a `sky.Look` by name, such as `rainy_dusk` | [sky](../../engine/sky/README.md) |
 | forests and meadows | [a forest with a clearing](../RECIPES.md#a-forest-with-a-clearing) | [foliage](../../engine/foliage/README.md) |
@@ -145,9 +145,8 @@ For a sign that always faces the player, add one unit quad with `gfx.face(1.0, 1
 | the sea, rivers, a tide | [a boat on the sea](../RECIPES.md#a-boat-on-the-sea) | [water](../../engine/water/README.md) |
 | cutscenes, trailers | `tools/bones guide films` | [seq](../../engine/seq/README.md) |
 
-Larger games that put it all together, each with a README of its own: [rally](../../games/rally/README.md) (a hill rally), [flight](../../games/flight/README.md) (missions by plane and helicopter),
-[voyage](../../games/voyage/README.md) (a sailing game with a storm), [village](../../games/village/README.md) (a story in two languages), [low_tide](../../games/low_tide/README.md) (a small one with a rising sea).
-Play one with `tools/play.sh rally`.
+Larger games that put it all together, each with a README of its own: [show_isle](../../games/show_isle/README.md) (islands to glide between, open to mods) and [show_worlds](../../games/show_worlds/README.md) (a street at night).
+Play one with `tools/play.sh show_isle`. In v0.4.0 there are more: [`rally`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/rally) (a hill rally), [`flight`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/flight) (missions by plane and helicopter), [`voyage`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/voyage) (a sailing game with a storm), [`village`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/village) (a story in two languages) and [`low_tide`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/low_tide) (a small one with a rising sea).
 
 ## Two to four at one screen, with gamepads
 

@@ -7,7 +7,7 @@ Native games run through Vulkan (wgpu-native) and SDL3, browser games in Chromiu
 | RTX 5090 | x86-64 | NVIDIA 620.85 | an Arch relative |
 | GB10 | aarch64 | NVIDIA 580.178 | Ubuntu 24.04 |
 
-The first 30 demos ran natively on both cards, and their pictures at frame 60 matched the Mac's. The later ones have run natively on the GB10.
+The first 30 demos ran natively on both cards, and their pictures at frame 60 matched the Mac's. Games named here that are not in `games/` are in [v0.4.0](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games). The later ones have run natively on the GB10.
 In headless Chromium those 30 ran on the RTX 5090 and 28 of them on the GB10; there `fluid_demo` and `vfx_demo` were too slow to be pictured on a busy machine (see the limits).
 
 ## From a fresh clone

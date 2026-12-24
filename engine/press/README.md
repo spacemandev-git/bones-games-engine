@@ -39,7 +39,7 @@ ASTC 6x6 is smaller still, but WebGPU wants sides that are multiples of 6, which
 ## Numbers
 
 Measured on an integrated graphics card with 20 processor cores, both busy with other work (load 20 to 105), so times are the least of 2 to 13 runs, with the
-median behind it. "Before" is the engine without this package. ASTC saves the same as BC7, to the byte.
+median behind it. "Before" is the engine without this package. ASTC saves the same as BC7, to the byte. Games named here that are not in `games/` are in [v0.4.0](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games).
 
 | Demo | Texture memory at 1920x1080 before, off, on | First frame before, off, on, in s | Scene on the card at 960x540, in ms | Picture on against off |
 | --- | --- | --- | --- | --- |
@@ -70,8 +70,8 @@ no difference was found by eye, and a frame costs the same.
 ## How it is known to be right
 
 `games/press_test` unpacks random bits and pictures with the decoders of `engine/blocks` and on the card. BC7 and BC6H agree exactly, BC1 and BC3 to 2 of
-255, BC4 and BC5 to 1.3, ASTC to 1, ETC2 and EAC to 0.5: cards may round. `build/press_demo` shows every kind in every format, enlarged; `DIFF=8` the
-difference eightfold; `TABLE=1` prints the 66 materials of `mat`; `SPEED=1` the encoder's time.
+255, BC4 and BC5 to 1.3, ASTC to 1, ETC2 and EAC to 0.5: cards may round.
+[`press_demo`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/press_demo) of v0.4.0 shows every kind in every format, enlarged, and prints the table of the 66 materials.
 
 ## Limits
 

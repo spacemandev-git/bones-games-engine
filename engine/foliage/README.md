@@ -58,11 +58,11 @@ let f = plant.fell(0.7, 0.05)                                   // f.stump and f
 ```
 
 Both halves keep the plant's origin: `scatter.remove(id)`, draw them with the plant's matrix, make a body of `f.falls` and give it a turn about the
-foot. With `phys`, set `rolling: 0.0` on that body. `games/foliage_demo/chop.blood` does all of it (`SCENE=nursery CHOP=-8,0`).
+foot. With `phys`, set `rolling: 0.0` on that body. [`foliage_demo/chop.blood`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/foliage_demo/chop.blood) of v0.4.0 does all of it.
 
 `WIND` (`fw_*`) and
 `TURF` (`turf_*`) are WGSL other packages may use, so cloth or water can feel the same gusts.
-Pictures: `games/foliage_demo`, `SCENE=meadow|forest|edge|aerial|nursery` (the nursery takes `SPECIES=oak,maple SEASON=autumn AGE=0.3 SIBLINGS=3`), and `LAND="…"` with `terrain_demo`; `FINE=1` with the forest or the meadow is the film version.
+Pictures: `tools/bones terrain look "autumn forest with a waterfall"`.
 
 For slow films in 4K, not for play: `ForestDesc.picture: 2048` paints larger leaves and bark, gives bark real depth and
 grows round trunks with roots; `TurfDesc.floor: 4096` turns the ground into leaves, path and moss that the eye's ray is

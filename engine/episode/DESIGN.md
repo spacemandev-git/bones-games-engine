@@ -3,7 +3,7 @@
 Whoever makes a game with Bones can turn it into as much training data as they like: pictures, the actions that led to them,
 exact labels, and the state behind them; every episode can be made again from a few hundred bytes. For anyone, for any game, with
 standard file formats and no service in between. What people record is theirs.
-This file is the agreement between those who build the parts. It becomes README.md when they stand.
+This file is the agreement between those who build the parts. It becomes README.md when they stand. Games named here that are not in `games/` are in [v0.4.0](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games).
 
 ```
 tools/bones record my_game --hours 10 --size 256x256 --fps 20 --players explore,goals,random --out data/my_game

@@ -49,17 +49,16 @@ for state in tv.pump(now) { .. }                        // viewer: only what the
 
 ## Try it
 ```
-tools/net-two.sh net_demo "120 20 5 1"          # two instances, 120 ms round trip, 20 jitter, 5 % loss, 1 % repeats
-tools/net-two.sh net_demo "120 20 5" headless BONES_AUTO=1 BONES_TICKS=1800   # prints a hash from each side
-tools/net-web.mjs net_demo 900 "120 20 5 1"     # native and browser through the relay, fails unless hashes agree
-BONES_NET=lan-host build/net_demo               # then on the other machine: BONES_NET=lan-join BONES_ROOM=code
-node tools/net-direct.mjs net_demo 900 --cut    # two browsers on a direct line, and the relay dies in the middle
+tools/net-two.sh start_coop "120 20 5 1"        # two instances, 120 ms round trip, 20 jitter, 5 % loss, 1 % repeats
+tools/net-two.sh start_coop "120 20 5" headless BONES_AUTO=1 BONES_TICKS=1800   # prints a hash from each side
+tools/net-web.mjs start_coop 900 "120 20 5 1"   # native and browser through the relay, fails unless hashes agree
+BONES_NET=lan-host build/start_coop             # then on the other machine: BONES_NET=lan-join BONES_ROOM=code
+node tools/net-direct.mjs start_coop 900 --cut  # two browsers on a direct line, and the relay dies in the middle
 node tools/net-invite.mjs 70                    # two browsers and an invitation whose answer takes 70 s
 tools/test/net.sh                               # sockets against a hostile server, under address and undefined-behaviour sanitizers
 node tools/net-share.mjs 16                     # a full room by one link: late, hidden, gone
 node tools/test/relay.mjs                       # the relay against floods, slow readers, too many connections from one address; viewers
 node tools/relay-load.mjs 1024 16 60            # what 1,024 viewers cost the relay and its players (Linux)
-BONES_WATCH=code BONES_RELAY=ws://… build/net_demo   # watch a match; its host logs the watch code
 ```
 Settings (environment, or URL in browsers) are listed at `Online`. `BONES_NET` unset means offline; `host` and `join` stay on this machine; only `lan-*` or `BONES_RELAY=ws://…` leave it. The relay (`tools/blood build relay.main -o build/relay`) also listens on this machine only, unless started with `--lan`.
 Find nondeterminism first: `RollbackDesc { sync_test: 7 }` rolls back every tick and names the first tick and byte that differ.
@@ -107,7 +106,7 @@ o.letter(0)                                             // to send back
 Some pairs of networks let no direct line through, whatever one does: routers that give each connection another address (many mobile networks and companies), or firewalls that hold back UDP. With a relay nobody notices; an invitation then fails.
 
 ## Numbers
-M4, while other builds kept the load near 36, so times are upper bounds. `BONES_COST=1 build/net_demo` prints them again.
+M4, while other builds kept the load near 36, so times are upper bounds. [`net_demo`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/net_demo) of v0.4.0 prints them again with `BONES_COST=1`.
 
 | 120 ms, 20 jitter, 5 % loss, 1 % repeats | 2 players | 4 players |
 |---|---|---|
@@ -130,7 +129,7 @@ Replication, `net_bench`: 50,000 things on 1,700 x 1,700 m, everybody walking, r
 
 On one thread the first two take 21 to 24 and 27 to 31 ms; the version before took 84 to 92 and 96 to 100 ms, with 827 bytes. A client reads a snapshot in 14 to 25 us with 220 in view and in 42 to 103 us with 420.
 500 in one square with 1,000 bytes, 80 ms and 1 % loss: what a client has of its neighbours is 0.6 ticks old on average, 10 at most. Somebody who comes into a crowd sees the nearest first and the last a few snapshots later.
-`net_demo` at 1920x1080: 1.1 ms GPU for the whole frame, shadows included, on an M4 Max at full clock (measured as in `engine/gfx/README.md`).
+[`net_demo`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/net_demo) of v0.4.0 at 1920x1080: 1.1 ms GPU for the whole frame, shadows included, on an M4 Max at full clock (measured as in `engine/gfx/README.md`).
 
 | relay, 60 s, 16 players (each 900 packets/s) | no viewers | 1,024 viewers and 16 who never read |
 |---|---|---|

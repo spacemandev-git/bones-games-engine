@@ -27,7 +27,7 @@ let w = car.tick(body, gas, vehicle.TICK) { from, dir, max => world.cast(from, d
   shadow, and the oldest fade. `Marks` stays the cheaper one, a strip of its own drawn over the ground.
 - **Bots:** `Path.smooth(corners, half_width, spacing, closed)`, `.racing_line(margin, rounds)`, `.plan(top, lateral, accel, brake)`, then `Driver.drive`.
 - **Looks:** `car_model(desc, paint)`, `wheel_model` and friends build a `geo.Model` from the numbers that drive it; `Kit` helps to build others.
-- **Tuning:** `desc.measure(geo.ASPHALT).text()`, or `REPORT=1 build/vehicle_demo`. Units are SI; read the `///` on each field.
+- **Tuning:** `desc.measure(geo.ASPHALT).text()`. Units are SI; read the `///` on each field.
 
 ## Numbers
 Measured on asphalt; tests hold them inside bands of published figures for such vehicles.

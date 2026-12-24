@@ -24,7 +24,7 @@ let world = model.pose(m, "walk", t)        // then model.skin_matrices(m, world
 `model.guide(topic)` teaches the language: recipes shapes changes place materials blobs rig drawing quality example.
 The same solids are there as functions: `box lathe loft boolean Solid.bevel .shell .subdivide .bend .decimate Clay …`.
 Command line and 31 example recipes: `games/model_demo` (`tools/blood build model_demo.main -o build/model_demo`, then
-`build/model_demo look FILE`; without arguments it opens the gallery).
+`build/model_demo look FILE`).
 
 Measured on an M-series laptop (10 cores) that was busy with other builds, so these are upper bounds:
 

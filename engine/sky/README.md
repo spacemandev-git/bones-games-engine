@@ -70,4 +70,4 @@ Bruneton and Neyret 2008 (transmittance table); Hillaire 2020 (multiple scatteri
 
 ## Demo
 
-`games/sky_demo` tours 13 views. `SKY_STOP` = flight fair golden dusk overcast storm mist night above beside anvil high orbit holds one. `SKY_SUN`, `SKY_BEARING`, `SKY_HEIGHT`, `SKY_YAW`, `SKY_PITCH`, `SKY_HOUR` (universal time), `SKY_RATE` (times real time) and `SKY_TIME` (seconds) override it. `SKY_LOOK` shows a look by name, or by its text. WASD, Q, E and a held mouse button fly; Enter returns.
+[`sky_demo`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/sky_demo) of v0.4.0 tours 13 views, from flight and dusk to storm, night and orbit. In a scene: `sky look=storm`.

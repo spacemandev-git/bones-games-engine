@@ -26,7 +26,7 @@ Browsers share memory only on pages sent with these two headers:
 
 ## What it gives
 The scenes of the page as a visitor meets them, from the press of Play until the last heavy stretch of loading is over. Chromium, 1280x800,
-the middle of 3 visits, each round with a new profile and an empty shader cache, on a 24-core machine with other work on it:
+the middle of 3 visits, each round with a new profile and an empty shader cache, on a 24-core machine with other work on it. Games named here that are not in `games/` are in [v0.4.0](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games).
 
 | | v0.1.0, first visit | now, first visit | v0.1.0, second visit | now, second visit, 1 thread | now, second visit, 4 threads |
 | --- | --- | --- | --- | --- | --- |

@@ -45,7 +45,7 @@ the opaque pass takes longer with it than without, lower quartile of 225 frames 
 
 ## Numbers
 
-Apple M4 Max, 1920x1080, `games/fluid_demo` (`SCENE=dam` ...), GPU ms, least of several runs with other programs on the machine. A plain M4
+Apple M4 Max, 1920x1080, [`fluid_demo`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/fluid_demo) of v0.4.0 (`SCENE=dam` ...), GPU ms, least of several runs with other programs on the machine. A plain M4
 needs three to four times as much. "Surface" is the depth image and its smoothing; "draw" the gfx pass the matter is shaded in, with
 everything else in the scene.
 

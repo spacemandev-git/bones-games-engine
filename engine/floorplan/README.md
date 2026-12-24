@@ -35,7 +35,7 @@ Floors are cut into triangles by ears; the hip roof is the lowest of equal slope
 
 ## Numbers
 Five samples at 50 pixels a metre: clean, every wall, opening and room corner within 1 cm; turned 3 degrees, grainy, speckled and shaded, within 3 cm. Scale from doors alone within 2 to
-3 %. In `games/plan_demo` a body walks from the front step to every room of all five scans, and cannot enter through a window.
+3 %. In [`plan_demo`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/plan_demo) of v0.4.0 a body walks from the front step to every room of all five scans, and cannot enter through a window.
 CPU, one thread of a busy 24-core Linux PC: 11 to 75 ms to read 0.16 to 0.85 megapixels, 0.15 to 0.45 s to build, most of it painting three textures. The demo's frame at 1920x1080 on an
 RTX 5090 shared with others, least seen: opaque 0.25, late 0.03, post 0.014, sky 0.03 to 0.12, bounce light 0.1 ms; 0.53 ms of CPU. Not measured on an M4.
 

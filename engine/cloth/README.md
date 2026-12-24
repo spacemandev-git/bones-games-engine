@@ -30,7 +30,7 @@ drape.cast(c)   /* shadow pass */   drape.draw(c)   /* opaque */   drape.draw_la
 SILK CANVAS LEATHER SAIL ROPE CHAIN CABLE HAIR GRASS. `World.focus(eye, near)` lowers detail with distance.
 To hand debris to another physics engine take `Broken.pieces` (mesh, mass, inertia, middle), `movers` and `pose_of`.
 
-**Numbers** (`games/cloth_demo`, Apple silicon at 1920x1080, best of 5 runs while other builds kept the machine at a
+**Numbers** ([`cloth_demo`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/cloth_demo) of v0.4.0, Apple silicon at 1920x1080, best of 5 runs while other builds kept the machine at a
 load of 25; µs of CPU per tick, median, bodies in parallel; GPU is the opaque pass with the scene):
 
 | scene | tick | what | GPU ms |

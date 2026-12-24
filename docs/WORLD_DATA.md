@@ -6,7 +6,7 @@ are plain tar, PNG, NumPy and JSON; nothing of ours is needed to read them.
 
 ![One moment of a street at night in the rain, six times: the picture, depth, directions of the surfaces, a colour for every thing, a colour for every class, and motion](world_data_layers.webp)
 
-What happens depends on what is done. Four recordings of `show_neon` begin with the same picture, byte for byte; then the player goes left, straight on, right, or back:
+What happens depends on what is done. Four recordings of a street at night begin with the same picture, byte for byte; then the player goes left, straight on, right, or back:
 
 ![Four rows of five pictures: the first of each row is the same, the others show four ways through the same street](world_data_futures.webp)
 
@@ -36,9 +36,9 @@ g.agent.reward("coin", 1.0)                                  // what the last ac
 g.agent.done("fell into the lake")                           // before you put the player somewhere else: an episode has no cuts
 if !g.agent.recording() { g.hud() }                          // the picture shows the world and nothing else
 ```
-`BONES_VARIANT=7 tools/shot.sh sheep_run out.png` shows variant 7 without recording. Three games do all of it: `games/start_third` (a village on foot:
-other houses, hills, season, light, people), `games/rally` (a car: place on the road, season, hour, weather, rivals, seat) and `games/show_neon` (a street at night in the
-rain). `show_isle`, `show_ruins` and `show_jungle` begin elsewhere for every number, at another hour or with another light. In `kit` games, `Level.open_with(k, "village", edits)` turns a number into edits of the scene file.
+`BONES_VARIANT=7 tools/shot.sh sheep_run out.png` shows variant 7 without recording. Two games do all of it: `games/start_third` (a village on foot:
+other houses, hills, season, light, people) and `games/show_worlds` (a street at night in the rain, and other worlds). [`rally`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/rally) of v0.4.0 is one with a car (place on the road, season, hour, weather, rivals, seat).
+`show_isle` begins elsewhere for every number, at another hour. In `kit` games, `Level.open_with(k, "village", edits)` turns a number into edits of the scene file.
 
 While recording, nothing may move by itself in the player's name: no autopilot, no steering help, or the actions are not what moved the picture. What follows
 the clock (a camera that eases, dust) moves in the tick and not while drawing, since only some ticks are drawn.
@@ -77,7 +77,7 @@ turns camera to world), `k` (fx, fy, cx, cy in pixels) and `near`. The middle of
 negate the second and third column of the rotation matrix.
 
 **Splits** differ by seed and variant; no episode is cut in two. `shared` in `dataset.json` names what all splits have in common all the same, such as the one
-valley of `rally`: a test there asks for new drives, not for new country.
+valley of a rally: a test there asks for new drives, not for new country.
 
 ## Reading it
 [world_data.py](world_data.py) is a complete reader in one file. Copy what you need; the standard library is enough, and with numpy the arrays are numpy's.
@@ -110,7 +110,7 @@ episodes of a small world of boxes whose labels are exact.
 
 ## What to rely on, and what not
 - **The same again.** The simulation repeats bit for bit on any machine with the same build of the game; `hash` holds its state once a second and `--again` compares. **Pictures and labels** of the same variant and actions came out the same, byte for byte,
-  on one machine with one build, each episode in a process of its own; but where grass is dense, two blades at the same depth may change places: 8 pixels in 402 frames of `rally`. No second graphics card has been tried: expect colours to differ there in their last bits and an edge by a pixel, as cards and drivers round differently. The hash covers the state, never the picture.
+  on one machine with one build, each episode in a process of its own; but where grass is dense, two blades at the same depth may change places: 8 pixels in 402 frames of a rally. No second graphics card has been tried: expect colours to differ there in their last bits and an edge by a pixel, as cards and drivers round differently. The hash covers the state, never the picture.
 - **What one can see through.** Labels show the first solid surface behind it. Glass, smoke, rain, sparks and light in the air have no depth, number or flow of their own; they are in the picture only, and `marks` has bit 1 where they change it. Leaves and fences are solid where they are drawn and open in their holes.
 - **Mirrors and water** carry the depth of their surface, not of what is reflected in it. How a spot of water or cloth moved is not known: `seen` is 0 there. The same goes for debris of effects, meshes painted by `mat`, a planet of `globe`, and in a `city` for cars, people and whatever stands closer than 60 m. Their `x, y` tell only what the camera did.
 - **What nobody described** (what `fluid` draws in the opaque pass, such as thick liquids, coats and hair, and any shader of the game's own without `gfx.twin`) has number and class 1, bit 2 in `marks`, true depth, normal 0 and `seen` 0. Leave it out of a loss instead of learning it as a thing. A game that submits its opaque pass by itself, before the rest of the frame, has it everywhere.
@@ -121,14 +121,14 @@ episodes of a small world of boxes whose labels are exact.
 - **Policies.** `player` says who acted. Random and goal-seeking players do not act like people; do not read habits out of their actions.
 
 ### What is still missing
-- **Players know keys, places and markers, not rules.** In `voyage` the ship never leaves the harbour, because somebody must first be talked to. In games seen from the side, such as `start_side`, they fall early, so episodes are short. Let your own program play there (`--yours`).
+- **Players know keys, places and markers, not rules.** In a sailing game the ship never leaves the harbour, because somebody must first be talked to. In games seen from the side, such as `start_side`, they fall early, so episodes are short. Let your own program play there (`--yours`).
 - **Light and weather.** In a `kit` game the recorder varies the light by itself. A game without `kit` that does not ask for its variant has the same light and the same world in every episode. Rain is never varied by the recorder: only a game that draws rain and turns it on by its variant has it.
 - **The camera can be inside something.** Tree crowns do not stop the camera of `kit`, so for a few pictures leaves may fill the view. The labels are right there too; `record_check` names pictures in which nothing of the picture before can be seen.
 - **Slow controls.** Whether actions stand at the right frame can be proven only where a control acts at once, or soon. For a boat, a plane or a car on a rough road `record_check` says that it cannot tell.
 - **No film files.** Pictures are single PNG files.
 
 ## How fast and how large
-Measured with one process on one computer (24 cores, a fast graphics card of 2025) that was busy with other work, at 20 pictures a second of play:
+Measured with one process on one computer (24 cores, a fast graphics card of 2025) that was busy with other work, at 20 pictures a second of play. Games named here that are not in `games/` are in [v0.4.0](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games).
 
 | Game | 256x256, all layers | only the picture | 512x512, all layers | A frame at 256 / 512 |
 | --- | --- | --- | --- | --- |

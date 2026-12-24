@@ -48,7 +48,7 @@ bark, birch, rust, painted metal, steel, iron, copper, gold, bronze, corrugated,
 carbon fibre, leather, black leather, denim, wool, silk, velvet, burlap, wicker, skin, scales, sand, snow, ice, mud,
 cracked earth, soil, grass, forest floor, moss, lava, obsidian, glass, frosted glass, paper, cardboard, plastic,
 rubber, circuit.
-`games/mat_demo` shows them.
+`tools/bones mat show NAME` shows one.
 
 ## Writing a surface shader
 

@@ -25,7 +25,7 @@ let h = globe.Plan.read(text)?.build()                             // h.model a 
 A camera target one metre from the eye rounds away at an orbit's height: put it as far off as the eye is high.
 
 **Map data** is a folder with a `globe.txt`; nothing is fetched from a network. `Data.read(text, folder)?` gives `p.data`.
-`data.blood` lists every line; `games/globe_demo/make_data.mjs` writes an example.
+`data.blood` lists every line; [`globe_demo/make_data.mjs`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/globe_demo/make_data.mjs) of v0.4.0 writes an example.
 
 ```
 heights tiles heights/{z}/{x}/{y}.png terrarium 5 12 46.0 7.0 47.0 9.0   # or mapbox; levels, then south west north east

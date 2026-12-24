@@ -24,19 +24,19 @@ Water of built land: `River { points: s.line(), width: s.widths(), flow: s.flow(
 `Weather` is wind, fetch, swell, choppiness, foam and rain; `Weather.mix` moves between two, `Weather.beaufort(8.0)` makes one.
 `WaterDesc.shore_detail: 1.0` (0 by default) is for a lens close to a beach: the edge of each sheet is found per pixel, foam is made of
 bubbles, the wet film follows ripples in the sand, water mirrors the drawn sky, spray breaks into drops. The ground must carry the same relief:
-declare `sand_wgsl(group)` in your own ground shader, bind `w.shore_buffers()` and add `sand_relief`. `games/water_demo/strand.blood` does.
+declare `sand_wgsl(group)` in your own ground shader, bind `w.shore_buffers()` and add `sand_relief`. [`water_demo/strand.blood`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/water_demo/strand.blood) of v0.4.0 does.
 It costs several times the usual water: made for films and stills.
-A simple spray is drawn already. For better close up, play an effect at the places `spray` lists (`SPRAY=1` in the demo), or read the
+A simple spray is drawn already. For better close up, play an effect at the places `spray` lists, or read the
 buffer `w.drops` (position, life, velocity, size) in shaders of your own.
 
 **Tides.** The sea level may change while the game runs: set `w.sea.level`, then call `set_ground` again so that shores and breakers follow. That call costs by the size of its map, so
 give it a coarse one and only every few centimetres: 97 x 97 heights took 1.6 ms natively. The drawn ground can stay fine; `ground` here only tells the waves how deep it is.
 
-Demo: `SCENE=ocean|gale|beach|river|boat|under`, see `games/water_demo`.
+In a game: [a boat on the sea](../../docs/RECIPES.md#a-boat-on-the-sea). [`water_demo`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/water_demo) of v0.4.0 has an ocean, a gale, a beach, a river, a boat and the view from under water.
 
 ## How far physics and picture differ
-The CPU runs the two longest of four cascades, with the same bits natively and in a browser (`BITS=1` in the demo logs a hash).
-Vertical gap to the drawn sea at 200 places and 4 moments (`games/water_demo/a_tests.blood` checks half of them):
+The CPU runs the two longest of four cascades, with the same bits natively and in a browser.
+Vertical gap to the drawn sea at 200 places and 4 moments (`games/gputest/sea_tests.blood` checks half of them):
 
 | | wave height | rms, all waves | largest | rms, shared waves |
 |---|---|---|---|---|

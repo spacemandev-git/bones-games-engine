@@ -38,7 +38,7 @@ Settings from the environment work as elsewhere; in PowerShell: `$env:BONES_HEAD
 
 ## What was tried
 
-With programs built on Linux. In a window, on one screen of 3840x2160 with its scale at 125 %:
+With programs built on Linux. Games named here that are not in `games/` are in [v0.4.0](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games). In a window, on one screen of 3840x2160 with its scale at 125 %:
 
 - `starter` took sizes from 300x190 to the whole screen, 40 sizes in one second, being minimised and brought back, maximised, and losing
   the focus, and showed a right picture each time. A key held for a second (sent by a test, not by a hand) moved the ranger. It closed in under a second, and in one and a half while it still loaded.

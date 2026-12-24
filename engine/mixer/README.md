@@ -31,7 +31,7 @@ m.pump(app.dt)                                                                  
 - **Music**: 19 `MOODS` in 4/4, 3/4 and 6/8; 7 `STINGERS`; `m.until(song, .Beat)` keeps a game in time.
 - **Recipes** are text: `recipe.text()`, `Recipe.parse`. `Sfx.explain(words)` tells how each word was understood. 52 presets in `PRESETS`.
 - **For agents**: `analyse(clip).text()` gives LUFS, peaks, bands, pitch, onsets and faults (silence, clipping, clicks); `spectrogram`, `sheet`, `png` draw; `m.text()`, `m.level(voice)`, `m.spectrum(n)`, `m.meter(bus)` show a running mix.
-- **Demo**: `MIXER_OFFLINE=dir build/mixer_demo` writes all sounds, sheets and `report.txt` (`MIXER_ONLY=sfx|steps|words|voices|motors|space|music|changes`); `MIXER_FILE=x.wav` describes a file; `MIXER_BENCH=1` prints the table below. On screen: T storyteller, M song, N stinger, G record, B corners, H ears.
+- **Listen without ears**: `tools/bones sound render "heavy wooden door slams"` writes a report and a spectrogram, `sound analyse x.wav` describes a file. [`mixer_demo`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/mixer_demo) of v0.4.0 plays every kind and prints the table below (`MIXER_BENCH=1`).
 
 ## Numbers
 One thread, both machines busy; a 60 Hz frame carries 16.7 ms of sound.

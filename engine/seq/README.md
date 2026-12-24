@@ -1,7 +1,7 @@
 # seq: cameras and film
 
 Gameplay cameras, a sequencer, a shot language, a critic that watches the result, and films written to disk.
-Everything but the overlay and the recorder is plain CPU code: same input, same answer. Demo: `games/seq_demo`.
+Everything but the overlay and the recorder is plain CPU code: same input, same answer. In a game: [a cutscene](../../docs/RECIPES.md#a-cutscene).
 
 **Rigs.** Orbit, shoulder, chase, first, top, iso, side, fly, fixed, group and watch, each a line of numbers.
 ```blood
@@ -41,8 +41,7 @@ let v = view_at(tape.time());  let cam = tape.camera(v)
 tape.fill(mut frame, v, view_at(tape.before()))     // each subframe blurs over its own part of lens and shutter: 8 look like 96
 … draw through cam, submit …;  tape.capture(w, h)
 ```
-In the demo: `BONES_HEADLESS=1 BONES_SIZE=1280x720 BONES_SUB=8 BONES_VIDEO=build/film.avi BONES_SHEET=build/film.png build/seq_demo`
-(`FILM=file`, `BONES_COMPARE=1`, `BONES_CRITIC=1`, `BONES_RIG=orbit`, `BONES_TIME=9`, `BONES_DOF=0` also work).
+`tools/bones seq sheet FILE.film` pictures a film in its scene, `critic` judges it. The demo of the numbers below is [`seq_demo`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/seq_demo) of v0.4.0.
 
 **Numbers.** Live focus makes the demo's 1080p frame 1.1 to 2.2 ms longer (M4 Max: 2.9 to 4.6 ms without it in the quieter runs, 4.3 to 6.4 ms with it; other
 work was running). The demo's CPU time is 0.35 ms a frame there.

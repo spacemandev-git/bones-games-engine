@@ -93,4 +93,4 @@ combat, give it the way with `--play`, take the danger away with a setting of yo
 ### What `tools/dev.sh` keeps
 
 The state survives every edit of code. When you change a type inside `Game`, the game starts over, and after a crash it starts over with your next edit; both are
-said in one line. `par.chunks` runs on one thread there. To keep the state over changed types and crashes too, and to use threads, give the game a small second package: copy `games/logic_demo_dev`.
+said in one line. `par.chunks` runs on one thread there. To keep the state over changed types and crashes too, and to use threads, give the game a small second package, `NAME_dev`: `engine/hotload/README.md` has both of its files.

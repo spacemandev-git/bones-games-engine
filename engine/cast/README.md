@@ -50,8 +50,7 @@ the hands over it (`tell` `point` `count` `shrug` `laugh` `size`) until `stop()`
 
 A person has at most 9,000 triangles near, 1,500 from five body heights away and 400 from thirteen, one draw each at the far levels, and 32
 to 35 joints (`body bones=few`: no twist joints, one row of fingers). What tells people apart survives the far levels: outline, hat, apron,
-what they carry and three or four groups of colour. `games/crowd_view` shows them: `N=24` on steps, `SHOW=street N=60 FAR=20` a crowd,
-`TRADE=smith`, `WHO=smith-3,folk-9`, `LEVEL=2`, `STANCE=lean,tell`.
+what they carry and three or four groups of colour. Look at some with `tools/bones character random 12 --style folk`, and at one far away with `--view front:2`.
 
 Lines for clothes of your own with `look facet`: `bodice` `sleeves long=0.5` `waistcoat open=0.4` `skirt low=0.2 gap=0.4` `pinafore bib=yes`
 `surcoat badge=…` `sash` `shawl low=1.2 point=0.1` or `shawl gap=0.4`, a cape that is open below the brooch, `headwear kind=cook|straw|felt|flatcap|beanie|kerchief|hood|kettle|wreath`,
@@ -60,9 +59,7 @@ Lines for clothes of your own with `look facet`: `bodice` `sleeves long=0.5` `wa
 
 **Recipes.** `cast.recipe("ranger")` is the text: one part a line, `part key=value`. `cast.from_text(name, text, options)`
 builds your own. `Options.without` leaves parts of it out, `Options.extra` adds lines: both together put your own part in the place of one, `cast.colours(name)` lists the colours to
-change. `games/cast_view` takes pictures: `WHO=ranger AT=face|chest|hands|feet TURN=30 MOVE=wave LEVEL=0`;
-`MOVE=stress` goes through hard poses, `WHO=adult|woman|child|stout|thin` shows bodies without clothes over them, and
-`WHO=wayfarer,wayfarer AT=face EXTRA="-hair;hair cut=bun|beard"` tries lines.
+change. `tools/bones character sheet ranger --view face,chest,hands,feet` takes pictures, `film ranger --move wave` a move.
 
 **One surface.** Sleeves, bare arms and bare legs grow out of the trunk, fingers and thumb out of the palm. Skin changes joints over a long way inside a bend
 and a short one outside, and the collar bone rises with the arm. `cast.folds(c, level)` lists what still folds sharper than a right angle in the
@@ -104,7 +101,7 @@ thick edge, and light and shade are partly painted into the colours. Its own wor
 | `belt` `pouch` | `at` `wide` `ease` `tilt` `buckle` (its angle); two belts are two lines |
 | `ring on=l at=0.13` `necklace` `targe on=l` `dagger side=-1.3` | jewellery, a small shield, a dagger in its sheath |
 
-Words without a painted shape (`cloak`, `fur`, `pack` …) are the usual ones. `cast_view` shows them in a wood with `PLACE=wood`.
+Words without a painted shape (`cloak`, `fur`, `pack` …) are the usual ones.
 The clay is skinned with surface nets (S. Gibson, 1998) and evened out after G. Taubin (1995).
 
 `hero.repaint(mut batch, other)` dresses an actor in the colours of the same character made again, without new GPU memory.
@@ -201,7 +198,7 @@ a garment always covers is left out (`hid_trunk`, `hid_arm`, `hid_leg`); `Option
 plane and flicker: `let p = Probe.of(c, 1)`, then `p.look(c.models[1], actor.skin, "run")` or `p.tour(…)` for every way of going and every move,
 then `p.worst()`. Three lines through every point decide what is inside, two must agree. A `Rule` looks at points on some joints (`on`, `off`) and at
 parts under it on some (`but`, `only`). `Probe.new(model, joint names, surfaces, rules)` takes parts and rules of your own. All of it without a picture:
-`BONES_HEADLESS=1 BONES_DRAW=0 POKES=1 WHO=ranger build/cast_view`, two to ten seconds a character. `POKES=run,sit` looks at some moves only.
+`tools/bones character check ranger`, two to ten seconds a character. `--move run,sit` looks at some moves only.
 
 **Joints.** Every character has these, whatever its look; more hang below them for skirts, cloaks, hair and tails. `_l` stands for `_r` too.
 
@@ -249,9 +246,7 @@ Skin and eyes are shaded by `geo.Material.skin`: pores, blotches, stubble and fr
 the skin at the edge of a shadow; the iris lies behind its cornea. `cast.Act { face: anim.Face.named("happy+brow_up:0.4") ?? … }` sets an expression, `actor.play`
 brings the face of its move, and blinks, glances and lids that follow the gaze come by themselves. For other rigs see `anim.FaceRig`.
 
-Look at faces before you trust them. This writes one picture, a row for each of `WHO`, a column for each view:
-`SHEET=build/faces.png WHO=nora,person:3 VIEWS=quarter,profile,below+shade,front+laugh,mouth+say:o BONES_SIZE=600x600 build/cast_view`.
-`VIEWS=looks`, `moods` and `talk` are ready lists; `games/cast_view/sheet.blood` names all words.
+Look at faces before you trust them: `tools/bones character sheet nora --view face,profile,three:0:laugh --out build/faces.png`.
 
 **Hands** take one word in a move, `hand_r fist` (also `relaxed`, `point`, `spread`, `grasp`, `thumb_up`; `grip 0.6` is anything between
 open and closed), or `anim.shape_hand(rig, mut pose, side, anim.Hand { close: 0.7 })` before `finish`.

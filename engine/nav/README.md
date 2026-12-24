@@ -31,7 +31,7 @@ m.report(); m.overlay()                             // a line of text; a coloure
 ```
 Gaps to jump and ledges to drop from are found by themselves; ladders, doors and zones are given. `nav.problem_of(w, bake)` says in a sentence what is wrong with a world. A `Spot` is good until the next `update`.
 
-Demo: `nav_demo`, with `NAV_MODE=arena` (10 000), `NAV_OVERLAY=1`, `NAV_VIEW=0..3`, `NAV_COUNT`, `NAV_SKIP`.
+In a game: [enemies that find their way round walls](../../docs/RECIPES.md#enemies-that-find-their-way-round-walls). [`nav_demo`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/nav_demo) of v0.4.0 has an arena of 10 000.
 
 ## Numbers
 M4, other work running on all cores, so medians are pessimistic. Arena of 160 x 160 m, 90 pillars, 0.2 m voxels.

@@ -22,7 +22,7 @@ a native game and a browser game (WebGPU; without it, experimental, through WebG
 | **data for a model** that learns from play | `tools/bones record my_game --episodes 4 --length 10 --out data/try` | [references/world-data.md](references/world-data.md); `docs/uses/worlds-to-learn-from.md` |
 | **to know how well a program plays**, or a model predicts | `tools/bones bench run start_third` | `docs/BENCH.md` |
 | **faults found** by programs that play | `tools/bones players my_game` | `docs/PLAYERS.md` |
-| **characters who live in a world for days** (experimental) | `tools/bones run residents_demo --window` | `docs/RESIDENTS.md` |
+| **characters who live in a world for days** (experimental) | `tools/bones new my_world --kind world` | `docs/RESIDENTS.md` |
 | **a mod** for a finished game, or a game that takes mods; only from authors one trusts | `tools/bones graft new my_first start_top` | [references/mods.md](references/mods.md); `docs/uses/worlds-that-others-change.md` |
 | **a module** for games, such as weather; only from authors one trusts | `tools/bones organ list` | the same; `tools/bones guide organs` |
 
@@ -72,7 +72,7 @@ tools/bones preflight my_game                        # everything at once, befor
 ```
 
 **Start from the nearest kind**, then change it: `first` person, `third` person, `side`-scroller, `top` view, `boat`, `flight`, `race`, `tiles` (isometric pixel art), `click` (mouse), `split` (two to four at one screen), `coop` (two over the network), `world` (many on a server).
-Only `tiles` is made of sprites; `side`, `top` and `click` are 3D worlds played flat. A platform game in pixel art is `games/sprite_demo`, to copy. One whose pictures and maps are files is `games/show_sprites`.
+Only `tiles` is made of sprites; `side`, `top` and `click` are 3D worlds played flat. A platform game in pixel art is a recipe in `docs/RECIPES.md`, to copy. One whose pictures and maps are files is `games/show_sprites`.
 They stand on `engine/kit`, which holds the window, camera, input, menus and sound, and most keep their world in `assets/NAME.scene`, which the running game follows. Without `--kind` you get the starter: a landscape and a
 walking hero. `tools/bones guide` lists short guides by topic; `docs/RECIPES.md` has short code for common wishes.
 

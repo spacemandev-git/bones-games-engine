@@ -59,4 +59,4 @@ You talk to a coding agent, and it does the work? Give it the [skill](../skills/
 | [AGENTS.md](../AGENTS.md) | the rules of this repository |
 | [CONTRIBUTING.md](../CONTRIBUTING.md) | bugs and ideas are welcome as issues |
 | [CHANGELOG.md](../CHANGELOG.md) | what changed, and what to do about it |
-| [The trailer](trailer.md) | how the film was made |
+| [The trailer](https://github.com/spacemandev-git/bones-games-engine/blob/v0.4.0/docs/trailer.md) | how the film was made, with its games, in v0.4.0 |

@@ -29,7 +29,7 @@ d.solve()                                              // order in which the key
 | `danger` `loot` `light` | 0.5, 0.5, 1 | 0..1 |
 
 `Look { cut: 1.5, storey: 0 }` draws one storey cut open at 1.5 m, for cameras that look from above. `d.tiles` is the plan on a grid of a metre, for maps, fog of war or your own meshes.
-See `games/dungeon_demo`; `games/together/dungeon_tests.blood` wires it to `phys` and `nav`.
+`games/together/dungeon_tests.blood` wires it to `phys` and `nav`; [`dungeon_demo`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/dungeon_demo) of v0.4.0 is a game in one.
 
 ## How
 Stairs are placed first, through both their storeys. Rooms are thrown round them, close to others. Their pairs are joined by the shortest tree (Kruskal), then by some pairs that have no third
