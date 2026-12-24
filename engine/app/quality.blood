@@ -1,0 +1,104 @@
+namespace app
+
+/// How much a game draws, found while it runs. In a browser it begins low, so that the first seconds are smooth on every machine, and climbs as long
+/// as there is time to spare; natively it begins high and falls. Pixels (`scale`) change first, for that costs nothing;
+/// what has to be built anew (`tier`: shadows, plants, light that bounces) changes rarely.
+///
+/// ```
+/// g.quality = app.Quality.start()                     // once
+/// if g.quality.tick(g.app) { g.rebuild_for(g.quality.tier) }
+/// g.frame.post.scale = g.quality.scale                // every frame
+/// let far = g.quality.pick([40.0, 70.0, 110.0, 160.0])
+/// ```
+pub struct Quality {
+    /// 0 low, 1 medium, 2 high, 3 ultra.
+    pub tier: u32 = 0
+    /// Share of the screen's width and height that is drawn: `gfx.Post.scale`.
+    pub scale: f32 = 0.6
+    /// False while the player, or `BONES_QUALITY`, has chosen a tier.
+    pub auto: bool = true
+    /// The highest tier it climbs to by itself.
+    pub most: u32 = 2
+    pace: Pace = Pace {}
+}
+const TIERS: u32 = 4
+/// The share of the pixels that a tier begins with, and the most it draws.
+const SCALES: [(f32, f32); 4] = [(0.5, 0.7), (0.6, 0.85), (0.7, 1.0), (1.0, 1.0)]
+
+/// `BONES_QUALITY=0` to `3` holds a tier, `auto` finds one, which is also what happens without it. `BONES_LIGHT=1` (phones) stays on the lowest two.
+pub fn Quality.start() -> Quality needs { rhi.Plat } {
+    let q = Quality.at(if rhi.Plat.is_web() != 0 { 0 } else { 2 })
+    if env("BONES_LIGHT") is .Some(_) { q.most = 1 }
+    if env("BONES_QUALITY") is .Some(s) {
+        let n = std.num.parse_u64(s) ?? 9
+        if n < TIERS.to_u64() { q.hold(n.to_u32()) }
+    }
+    // Films and tests want the same picture every time.
+    if rhi.Plat.headless() != 0 && q.auto { q.hold(2) }
+    q
+}
+/// Automatic, beginning with this tier.
+pub fn Quality.at(tier: u32) -> Quality {
+    let q = Quality {}
+    q.set(std.num.min(tier, TIERS - 1), 0.0)
+    q
+}
+/// The player chose this tier: it stays, with all its pixels.
+pub fn Quality.hold(mut q: Quality, tier: u32) {
+    q.auto = false
+    q.tier = std.num.min(tier, TIERS - 1)
+    q.scale = SCALES[q.tier.to_u64()].1
+}
+/// The player chose Automatic: it goes on from what is drawn now.
+pub fn Quality.release(mut q: Quality) {
+    if q.auto { return }
+    q.auto = true
+    q.set(q.tier, 1.0)
+}
+/// One of four values, by the tier.
+pub fn Quality.pick(q: Quality, of: [f32; 4]) -> f32 { of[std.num.min(q.tier, TIERS - 1).to_u64()] }
+fn Quality.set(mut q: Quality, tier: u32, level: f32) {
+    q.tier = tier
+    q.pace = Pace { level, step: 0.34 }
+    q.look()
+}
+fn Quality.look(mut q: Quality) {
+    let (from, to) = SCALES[q.tier.to_u64()]
+    q.scale = from + (to - from) * q.pace.level
+}
+/// Call it once a frame. True when `tier` has changed.
+pub fn Quality.tick(mut q: Quality, a: App) -> bool { q.step(a.dt) }
+fn Quality.step(mut q: Quality, dt: f32) -> bool {
+    if !q.auto { return false }
+    let (was, slow) = (q.pace.level, q.pace.slow + dt)
+    let moved = q.pace.tick(dt)
+    if moved { q.look() }
+    // At either end of a tier's pixels the next tier takes over.
+    if !moved && was >= 1.0 && q.pace.smooth > q.pace.wait && q.tier < q.most {
+        q.set(q.tier + 1, 0.0)
+        return true
+    }
+    if !moved && was <= 0.0 && dt > 0.0215 && slow > 0.7 && q.tier > 0 {
+        let wait = std.f32.min(q.pace.wait * 2.0, 300.0)
+        q.set(q.tier - 1, 1.0)
+        q.pace.wait = wait
+        return true
+    }
+    false
+}
+
+test "on a fast machine it climbs from low to high, pixels first, and stays there" {
+    let q = Quality.at(0)
+    let first = q.scale
+    let climbs: Vec<u32> = []
+    for _ in 0..7200 { if q.step(0.0167) { climbs.push(q.tier) } }
+    assert first == 0.5 && climbs == [1, 2] && q.scale == 1.0
+}
+test "on a slow machine it falls to the lowest and a held tier never moves" {
+    let q = Quality.at(2)
+    for _ in 0..600 { let _ = q.step(0.05) }
+    assert q.tier == 0 && q.scale == 0.5
+    q.hold(3)
+    for _ in 0..600 { assert !q.step(0.05) }
+    assert q.tier == 3 && q.scale == 1.0 && q.pick([1.0, 2.0, 3.0, 4.0]) == 4.0
+}

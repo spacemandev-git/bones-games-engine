@@ -45,6 +45,7 @@ You talk to a coding agent, and it does the work? Give it the [skill](../skills/
 | [Linux](LINUX.md) | what a machine needs, and what has been tried |
 | [Windows](WINDOWS.md) | new: games for Windows, built on Linux; what players need, and what has been tried on one PC |
 | [Browsers without WebGPU](../engine/rhi/README.md#browsers-without-webgpu) | experimental, through WebGL2: what runs, what is left out |
+| [Performance](PERFORMANCE.md) | how fast a game should be in a browser, how it finds its quality, and how to measure it |
 | [Threads in browsers](WEB_THREADS.md) | when a page gets four, and what its host must send |
 | [Ray tracing](RAY_TRACING.md) | shadows and reflections by the graphics card: experimental, native only |
 
