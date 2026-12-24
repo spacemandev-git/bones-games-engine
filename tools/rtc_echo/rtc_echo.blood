@@ -1,0 +1,105 @@
+/// rtc_echo PORT [ADDRESS…]: every WebSocket that connects gets a `rtc.Peer`, which gives back all that it hears. Cards go over the
+/// WebSocket as text, the rest over UDP on the same port. A page says `offer` to be made an offer, or sends its own card at once; `close` ends its peer.
+/// rtc_echo measure [PEERS]: see `measure.blood`.
+namespace rtc_echo
+
+const TICK_MS: u64 = 5
+struct Guest { link: u64, peer: rtc.Peer, met: bool = false, open: bool = false, told: bool = false, since: u64 }
+struct Echo {
+    s: ws.Server
+    id: rtc.Identity
+    /// This machine, as others reach it.
+    places: Vec<u32>
+    guests: Vec<Guest> = []
+    /// Which guest a packet is from, by its address.
+    known: std.SecureMap<u64, str>
+}
+fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
+fn chance() -> [u8; 32] needs { std.sys.Random } fails { std.sys.IoError } {
+    let v = std.sys.Random.bytes(32) catch { std.os.Errno { code } => fail std.sys.io_of(code, "random numbers") }
+    let out: [u8; 32] = [0u8; 32]
+    for i in 0..32 { out[i] = v[i] }
+    out
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } {
+        let a = std.os.args()
+        if a.len() > 0 && a[0] == "measure" {
+            measure(if a.len() > 1 { std.num.parse_u64(a[1]) ?? 1000 } else { 1000 })
+            return 0
+        }
+        let port = if a.len() > 0 { std.num.parse_u64(a[0]) ?? 0 } else { 0 }
+        if port == 0 || port > 65535 {
+            say("usage: rtc_echo PORT [ADDRESS…]  or  rtc_echo measure [PEERS]")
+            return 2
+        }
+        let places: Vec<u32> = []
+        for x in a[1..] { if rtc.ip_of(x) is .Some(ip) { places.push(ip) } }
+        serve(port.to_u16(), places) catch { std.sys.IoError { .. } => {
+            say("rtc_echo: cannot listen on port $port")
+            return 1
+        } }
+        0
+    }
+}
+fn serve(port: u16, places: Vec<u32>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.tasks.Tasks, std.os.Libc } fails { std.sys.IoError } {
+    let e = Echo { s: ws.Server.open(ws.ServerDesc { port, lan: !places.is_empty(), text: true })?, id: rtc.Identity.new(chance()?), places: places.clone(), known: std.SecureMap.new()? }
+    if e.places.is_empty() { e.places.push(0x7f000001) }
+    say("rtc_echo on $port")
+    let events: Vec<ws.Event> = []
+    while true {
+        e.s.wait(TICK_MS, mut events)?
+        let now = std.sys.Clock.now() / 1000000
+        for x in events { match x {
+            .Text { id, text } => e.heard(now, id, text)?,
+            .Datagram { from, data } => e.packet(now, from, data),
+            _ => {}
+        } }
+        e.tick(now)
+    }
+}
+/// A page speaks over its WebSocket.
+fn Echo.heard(mut e: Echo, now: u64, link: u64, text: str) needs { std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+    let k = e.guests.len()
+    for i in 0..e.guests.len() { if e.guests[i].link == link { k = i } }
+    if k == e.guests.len() {
+        let p = rtc.Peer.new(e.id, text == "offer", chance()?)
+        for ip in e.places { p.place(.Own, ip, e.s.port().to_u32()) }
+        let _ = e.s.send_text(link, std.text.from_utf8(p.card().pack()) catch { std.Malformed { .. } => "" })
+        e.guests.push(Guest { link, peer: p, since: now })
+    }
+    if text == "close" { return e.guests[k].peer.close("Bye.") }
+    if text == "offer" { return }
+    let c = rtc.Card.read(std.bytes.of_str(text)) catch { rtc.BadCard { why } => { return e.s.close(link, 4000, why) } }
+    let _ = e.guests[k].peer.meet(now, c)
+}
+/// Finds the peer for a packet: by the address, or, when that is new, by the name in it.
+fn Echo.packet(mut e: Echo, now: u64, from: u64, data: [u8]) {
+    let (ip, port) = ((from >> 16).to_u32(), (from & 0xffff).to_u32())
+    let name = rtc.callee(data) ?? e.known.get_cloned(from) ?? return
+    for g in mut e.guests { if g.peer.name() == name {
+        if g.peer.receive(now, ip, port, data) { e.known.insert(from, name) }
+        return
+    } }
+}
+fn Echo.tick(mut e: Echo, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks } {
+    let out: Vec<rtc.Packet> = []
+    for g in mut e.guests {
+        for m in std.mem.take(mut g.peer.mail) { let _ = if m.channel == rtc.FIRM { g.peer.tell(m.data) } else { g.peer.send(m.data) } }
+        g.peer.flush(now, mut out)
+        if g.peer.state is .Open && !g.open {
+            g.open = true
+            say("open ${g.peer.name()} after ${now - g.since} ms")
+        }
+        if g.peer.state is .Closed(why) && !g.told {
+            g.told = true
+            say("closed ${g.peer.name()} after ${g.peer.silence()} ms of silence: $why")
+            let _ = e.s.send_text(g.link, "closed: $why")
+        }
+    }
+    for p in out { let _ = e.s.udp_send(ws.place(p.ip, p.port.to_u16()), p.data) }
+    e.s.flush()
+    let k: u64 = 0
+    while k < e.guests.len() { if e.guests[k].peer.gone() { let _ = e.guests.swap_remove(k) catch { std.NotFound { .. } => return } } else { k += 1 } }
+}

@@ -11,6 +11,8 @@ struct Parts {
     count: u32 = 0
     /// Per group: whether it holds by itself, as bedrock does.
     held: Vec<bool> = []
+    /// Firm cells of the 32 x 32 columns, made when asked for: see burden.blood.
+    stacks: Vec<u32> = []
 }
 fn root(mut up: Vec<u32>, i: u32) -> u32 {
     let k = i
@@ -91,6 +93,8 @@ fn Parts.group(p: Parts, x: i32, y: i32, z: i32) -> Option<u16> {
 pub struct Piece {
     pub size: [i32; 3]
     pub cells: Vec<u8>
+    /// Cracks for each cell as the shader wants them; empty when there are none.
+    hurt: Vec<u8> = []
     /// Where its first cell was in the map.
     pub at: [i32; 3] = [0, 0, 0]
     /// Cells that are not air.
@@ -98,6 +102,7 @@ pub struct Piece {
     pub kilograms: f32 = 0.0
 }
 pub fn Piece.get(p: Piece, x: i32, y: i32, z: i32) -> u8 { if x < 0 || y < 0 || z < 0 || x >= p.size[0] || y >= p.size[1] || z >= p.size[2] { AIR } else { p.cells[((z * p.size[1] + y) * p.size[0] + x).to_u64()] } }
+@inline fn Piece.index(p: Piece, x: i32, y: i32, z: i32) -> u64 { ((z * p.size[1] + y) * p.size[0] + x).to_u64() }
 /// Counts and weighs it anew.
 pub fn Piece.weigh(mut p: Piece, palette: Palette, cell: f32) {
     p.count = 0
@@ -249,7 +254,12 @@ fn Map.take_rows(mut m: Map, rows: Vec<Row>, mut out: Vec<Piece>) {
         let p = Piece { size, at: a, cells: Vec.filled((size[0] * size[1] * size[2]).to_u64(), AIR) }
         for i in mine {
             let c = cells[i].0
-            p.cells[(((c[2] - a[2]) * size[1] + c[1] - a[1]) * size[0] + c[0] - a[0]).to_u64()] = cells[i].1
+            let k = p.index(c[0] - a[0], c[1] - a[1], c[2] - a[2])
+            p.cells[k] = cells[i].1
+            if m.wounds.len() > 0 && wound_at(m.wounds, c) is .Some(j) {
+                if p.hurt.len() == 0 { p.hurt = Vec.filled(p.cells.len(), 0u8) }
+                p.hurt[k] = m.wounds[j].shown() & ~(EMBER << 4)
+            }
         }
         p.weigh(m.palette, m.cell)
         out.push(p)
@@ -269,6 +279,40 @@ fn Map.clear_rows(mut m: Map, rows: Vec<Row>, lo: [i32; 3], hi: [i32; 3]) {
     m.shake(lo, hi, false)
 }
 
+/// Clods of what was taken out: round places that the cells themselves pick, none twice. Leaves, plants and glass fly as dust alone.
+fn Map.clods(m: Map, taken: Vec<([i32; 3], u8)>, n: u64, radius: f32) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    if taken.len() == 0 { return out }
+    let used: Vec<bool> = [m.palette.blocks[t.1.to_u64()].form is .Solid && !m.palette.blocks[t.1.to_u64()].soft for t in taken]
+    for i in 0..used.len() { used[i] = !used[i] }
+    let seed = hash(taken[0].0[0], taken[0].0[1], taken[0].0[2], taken.len().to_u32())
+    for k in 0..n * 3 {
+        if out.len() >= n { break }
+        let i = hash(k.to_i32(), 3, 5, seed).to_u64() % taken.len()
+        if used[i] { continue }
+        let c = taken[i].0
+        // One to a few blocks of a metre, or a lump a tenth of the hole wide.
+        let r = std.f32.max(0.6 + 0.8 * unit(hash(k.to_i32(), 7, 1, seed)), radius * (0.1 + 0.16 * unit(hash(k.to_i32(), 9, 2, seed))))
+        let far = r.ceil().to_i32()
+        let p = Piece { size: [far * 2 + 1; 3], at: [c[0] - far, c[1] - far, c[2] - far], cells: [] }
+        p.cells = Vec.filled((p.size[0] * p.size[1] * p.size[2]).to_u64(), AIR)
+        p.hurt = Vec.filled(p.cells.len(), 0u8)
+        for j in 0..taken.len() {
+            let q = taken[j].0
+            if used[j] || (q[0] - c[0]).abs() > far || (q[1] - c[1]).abs() > far || (q[2] - c[2]).abs() > far { continue }
+            let d = math.Vec3.new((q[0] - c[0]).to_f32(), (q[1] - c[1]).to_f32(), (q[2] - c[2]).to_f32()).length()
+            if d > r + (unit(hash(q[0], q[1], q[2], 55)) - 0.5) * r * 0.5 { continue }
+            let at = p.index(q[0] - p.at[0], q[1] - p.at[1], q[2] - p.at[2])
+            p.cells[at] = taken[j].1
+            p.hurt[at] = 4 + (unit(hash(q[0], q[1], q[2], 56)) * 6.0).to_u8() | SOOT << 4
+            used[j] = true
+        }
+        // The largest part that hangs together; the rest is dust.
+        let parts = p.split(m.palette, m.cell)
+        if parts.len() > 0 { out.push(parts[0].clone()) }
+    }
+    out
+}
 /// Puts the cells of a piece back into the map, turned by nothing: for things that came to rest straight, and for placing models.
 /// Only air and soft cells are taken. Returns how many cells were written.
 pub fn Map.stamp(mut m: Map, p: Piece, at: [i32; 3]) -> u64 {
@@ -314,6 +358,36 @@ pub fn Piece.dig(mut p: Piece, palette: Palette, cell: f32, at: math.Vec3, radiu
     p.weigh(palette, cell)
     d
 }
+/// One blow with a tool at a piece, like `Map.chip`: at the cell nearest to a point `at` metres from the corner of its first cell.
+/// Gives the cell too. When it broke, `split` tells whether the rest still hangs together.
+pub fn Piece.chip(mut p: Piece, palette: Palette, cell: f32, at: math.Vec3, power: f32) -> Option<(Chip, [i32; 3])> {
+    let q = at.scale(1.0 / cell)
+    let (best, near): (Option<[i32; 3]>, f32) = (Option.None, 9.0f32)
+    let c = [q.x.clamp(-9.0, 999.0).floor().to_i32(), q.y.clamp(-9.0, 999.0).floor().to_i32(), q.z.clamp(-9.0, 999.0).floor().to_i32()]
+    for z in c[2] - 1..=c[2] + 1 { for y in c[1] - 1..=c[1] + 1 { for x in c[0] - 1..=c[0] + 1 {
+        if p.get(x, y, z) == AIR { continue }
+        let d = q.distance(math.Vec3.new(x.to_f32() + 0.5, y.to_f32() + 0.5, z.to_f32() + 0.5))
+        if d < near {
+            near = d
+            best = .Some([x, y, z])
+        }
+    } } }
+    let .Some(b) = best else { return .None }
+    let i = p.index(b[0], b[1], b[2])
+    let kind = p.cells[i]
+    let hard = palette.blocks[kind.to_u64()].hard
+    if hard < 0.0 { return .Some((Chip { block: kind, harm: 0.0, broke: false }, b)) }
+    if p.hurt.len() == 0 { p.hurt = Vec.filled(p.cells.len(), 0u8) }
+    let harm = (p.hurt[i] & 15).to_f32() / 15.0 + power / std.f32.max(hard, 0.001) + 0.002
+    if harm < 1.0 {
+        p.hurt[i] = p.hurt[i] & 240 | std.num.clamp((harm * 15.0 + 0.5).to_u8(), 1, 14)
+        return .Some((Chip { block: kind, harm, broke: false }, b))
+    }
+    p.cells[i] = AIR
+    p.hurt[i] = 0
+    p.weigh(palette, cell)
+    .Some((Chip { block: kind, harm: 1.0, broke: true }, b))
+}
 /// The parts of a piece that hang together, largest first. `at` of each counts from the same place as before.
 pub fn Piece.split(p: Piece, palette: Palette, cell: f32) -> Vec<Piece> {
     let (nx, ny, nz) = (p.size[0].to_u64(), p.size[1].to_u64(), p.size[2].to_u64())
@@ -351,7 +425,11 @@ pub fn Piece.split(p: Piece, palette: Palette, cell: f32) -> Vec<Piece> {
         let q = Piece { size, at: [p.at[0] + lo[0], p.at[1] + lo[1], p.at[2] + lo[2]], cells: Vec.filled((size[0] * size[1] * size[2]).to_u64(), AIR) }
         for i in own {
             let c = [(i.to_u64() % nx).to_i32() - lo[0], (i.to_u64() / nx % ny).to_i32() - lo[1], (i.to_u64() / (nx * ny)).to_i32() - lo[2]]
-            q.cells[((c[2] * size[1] + c[1]) * size[0] + c[0]).to_u64()] = p.cells[i.to_u64()]
+            q.cells[q.index(c[0], c[1], c[2])] = p.cells[i.to_u64()]
+            if p.hurt.len() > 0 && p.hurt[i.to_u64()] != 0 {
+                if q.hurt.len() == 0 { q.hurt = Vec.filled(q.cells.len(), 0u8) }
+                q.hurt[q.index(c[0], c[1], c[2])] = p.hurt[i.to_u64()]
+            }
         }
         q.weigh(palette, cell)
         out.push(q)
@@ -367,7 +445,7 @@ pub fn Piece.crack(p: Piece, palette: Palette, cell: f32, n: u64, seed: u32) -> 
     if full.len() < 2 || n < 2 { return p.split(palette, cell) }
     let (nx, ny) = (p.size[0].to_u64(), p.size[1].to_u64())
     let hearts: Vec<[f32; 3]> = [spot_of(full[hash(k.to_i32(), 1, 2, seed).to_u64() % full.len()], nx, ny) for k in 0..std.num.min(n, 16)]
-    let parts: Vec<Piece> = [Piece { size: p.size, at: p.at, cells: Vec.filled(p.cells.len(), AIR) } for _k in 0..hearts.len()]
+    let parts: Vec<Piece> = [Piece { size: p.size, at: p.at, cells: Vec.filled(p.cells.len(), AIR), hurt: p.hurt.clone() } for _k in 0..hearts.len()]
     for i in full {
         let q = spot_of(i, nx, ny)
         // Ragged by the cells and in waves, so that lumps have no flat sides.
@@ -452,6 +530,8 @@ fn Map.shake(mut m: Map, lo: [i32; 3], hi: [i32; 3], gone: bool) {
         if m.balance > 0 { m.cuts.push((lo, hi)) }
     }
     if big { return }
+    m.weigh_down(lo, hi)
+    m.stir(lo, hi)
     for z in lo[2]..=hi[2] { for x in lo[0]..=hi[0] { for y in lo[1]..=hi[1] + 1 {
         if m.shaky.len() >= 4096 { return }
         if m.falls(m.get(x, y, z)) && m.gives(x, y - 1, z) { m.shaky.push([x, y, z]) }
@@ -469,7 +549,7 @@ pub fn Map.sink(mut m: Map) -> u64 {
     let now = std.mem.take(mut m.shaky)
     let moved: u64 = 0
     // Running sand is no blow: what stands need not be looked at again for each grain.
-    let cuts = m.cuts.len()
+    let (cuts, looks) = (m.cuts.len(), m.looks.len())
     for c in now {
         if moved >= 512 {
             m.shaky.push(c)
@@ -483,5 +563,6 @@ pub fn Map.sink(mut m: Map) -> u64 {
         moved += 1
     }
     m.cuts.truncate(cuts)
+    m.looks.truncate(looks)
     moved
 }

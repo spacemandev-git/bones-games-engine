@@ -1,0 +1,47 @@
+namespace p256
+
+/// A certificate out of which no key can be read, and why, as a sentence.
+pub struct BadCert { pub why: str }
+
+/// id-ecPublicKey and prime256v1 (RFC 5480 §2.1.1).
+const ON_A_CURVE: [u8; 7] = [0x2au8, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01]
+const THE_CURVE: [u8; 8] = [0x2au8, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07]
+const LONGEST_CERT: u64 = 65535
+const BIT_STRING: u8 = 0x03
+const OID: u8 = 0x06
+
+/// Where in the certificate `cert` (X.509 in DER, RFC 5280 §4.1) its public key on P-256 stands: 65 bytes, 4 and both coordinates.
+/// It finds the key and nothing else. Names, dates, extensions and who signed it are not looked at, so this is only for a certificate that is
+/// known by its fingerprint. Whether the point is on the curve is seen where it is used: by `ecdsa_verify` and `p256_shared`.
+pub fn cert_key(cert: [u8]) -> std.bytes.Span fails { BadCert } {
+    if cert.len() > LONGEST_CERT { fail BadCert { why: "The certificate is longer than $LONGEST_CERT bytes." } }
+    try { find_key(cert)? } catch {
+        BadDer { at } => fail BadCert { why: "The certificate is broken at byte $at." }
+        BadCert { why } => fail BadCert { why }
+    }
+}
+fn find_key(cert: [u8]) -> std.bytes.Span fails { BadDer, BadCert } {
+    let file = DerReader.new(cert)
+    let whole = file.expect(cert, DER_SEQUENCE)?
+    file.finish()?
+    let parts = file.enter(whole)?
+    let signed = parts.expect(cert, DER_SEQUENCE)?
+    // How it is signed, and the signature.
+    let _ = parts.expect(cert, DER_SEQUENCE)?
+    let _ = der_bits(cert, parts.expect(cert, BIT_STRING)?)?
+    parts.finish()?
+    let r = parts.enter(signed)?
+    // The version may be missing. Then the serial number, how it is signed, by whom, from when to when, and for whom.
+    if r.peek(cert) == .Some(der_context(0, true)) { let _ = r.next(cert)? }
+    let _ = der_int(cert, r.expect(cert, DER_INTEGER)?)?
+    for _ in 0..4u32 { let _ = r.expect(cert, DER_SEQUENCE)? }
+    let k = r.enter(r.expect(cert, DER_SEQUENCE)?)?
+    let kind = k.enter(k.expect(cert, DER_SEQUENCE)?)?
+    if span_bytes(cert, der_oid(cert, kind.expect(cert, OID)?)?) != ON_A_CURVE { fail BadCert { why: "The key of the certificate is not on a curve." } }
+    if span_bytes(cert, der_oid(cert, kind.expect(cert, OID)?)?) != THE_CURVE { fail BadCert { why: "The key of the certificate is on another curve than P-256." } }
+    kind.finish()?
+    let point = der_bits(cert, k.expect(cert, BIT_STRING)?)?
+    k.finish()?
+    if point.unused != 0 || point.bytes.len != 65 || cert[point.bytes.off.to_u64()] != 4 { fail BadCert { why: "The key of the certificate is not written as a whole point." } }
+    point.bytes
+}

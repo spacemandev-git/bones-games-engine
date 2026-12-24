@@ -7,7 +7,7 @@ Two different things. Choose before you write a rule, because the rules are buil
 | Players | 2 to 8 who trust each other, 16 at most | strangers; 1,000 at once have been measured |
 | Who decides | every machine plays the same game, only keys travel (rollback) | the server; players send inputs and wishes |
 | Your rules | `impl net.Game`: `tick`, `save`, `load` | `impl realm.World` on the server, `impl net.Mover` on both sides |
-| To run | nothing on one network; a relay across the internet | a server program |
+| To run | nothing on one network or by invitation; else a relay across the internet | a server program |
 | Accounts, saving | no | yes |
 | Begin with | `tools/bones new NAME --kind coop` | `tools/bones new NAME --kind world` |
 

@@ -9,13 +9,20 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ## [Unreleased]
 
 ### Added
-- `voxel`: worlds of cells. Land from a sentence that loads as one walks, sketches in words (`box`, `tube`, `roof`, `stairs`, `part`), `.vox` files, models turned into cells; daylight and lamps that spread, water, plants, 54 painted blocks without a picture file, saves that hold only what changed.
+- Direct lines between players (WebRTC), from browser to browser, native to native, or one of each: `RoomDesc.direct` or `BONES_DIRECT=1`. The relay introduces them and carries what finds no direct way; a match goes on when it is gone.
+- Play with no server at all: `Online.invite`, `link`, `accept`, `letter` and `reply` make a link for any chat and an answer to it. `start_coop` has the pages for it.
+- The relay tells players how the internet sees them (STUN), on its own port. `RoomDesc.stun` and `BONES_STUN` name another who does.
+- `tools/net-direct.mjs` and `tools/net-invite.mjs` play whole matches over direct lines, with browsers and native games.
+- `rtc`: a native game talks straight to a browser's `RTCDataChannel`, or to another native game, through home routers (`rtc.Peer`, `rtc.Card`); STUN alone with `stun_ask`, `stun_address`, `stun_answer`. Nobody has audited its encryption.
+- `p256`: keys, shared secrets and signatures on the curve P-256, and the key of a certificate, without any `caps`. Nobody has audited it.
+- `voxel`: worlds of cells. Land from a sentence that loads as one walks, sketches in words (`box`, `tube`, `roof`, `stairs`, `part`), `.vox` files, models turned into cells; daylight and lamps that spread, water that runs into what is dug, plants, 57 painted blocks without a picture file, saves that hold only what changed. Blocks crack before they break and heal; spans that are too long creak and come down; wood burns and powder goes off in chains, within limits a game sets.
 - Cells break: `dig` and `blast` by hardness, what nothing holds comes loose, towers topple when their foot is shot away, pieces crack where they land, sand runs.
-- `kit.Voxels` puts cells into a game: drawn, solid, dug, broken, with dust and sound. `tools/bones new NAME --kind blocks` copies “Three Vaults”, a game of digging, building and blasting; `voxel_demo` has a land and a yard to shoot at.
+- `kit.Voxels` puts cells into a game: drawn, solid, struck, dug, blown up and burning, with chips, dust, flames and sound; rubble that lies straight is land again. `tools/bones new NAME --kind blocks` copies “Three Vaults”, a game of digging, building and blasting; `voxel_demo` has a land and a yard to shoot at.
 - Recipes “A world of blocks to dig and blow up” and “A house of the town that comes down when I blow it up”.
 - `phys.World.grid` is a shape of cells that `set_cells` changes in place; `drop_shape` gives back the memory of shapes no body uses.
 - `ruin`: buildings from a short text (stone, brick, concrete, wood, half-timber, glass, tile, thatch) or from your own cut meshes that break where they are hit, carry their weight to the ground and collapse when it finds no way. Beams snap with splinters, stone, brick and concrete crack into chips, holes have ragged edges, rubble weighs on the floor it lies on. `ignite` sets wood and thatch on fire: it climbs, spreads, chars, leaves soot on walls, bursts panes and brings the roof down; `douse` puts it out. There are budgets for debris, events, snapshots, damage in a few bytes and repair.
 - `kit.Wrecks` puts `ruin` into a game, with materials, dust, flames, and for each material the sounds of cracking, breaking and landing. `house` makes any house of `town` breakable, in its own colours; a castle comes as thirteen structures, so that a tower can fall for itself; `kit.blueprint` is the text of a house, with the roof's hips, the chimneys, and doors to break in. In a scene file `building kind=inn breaks=yes` is enough; `Level.blast`, `hit`, `ignite` and `douse` act on such houses, people find the holes in their walls, and `Level.reset` puts them up again. `wreck_demo` is a street of them. `before` and `after` are the halves of `step`, for games in which something else goes round the same step of the world; `ruin.Ruins` has them too.
+- Houses on blocks: `Wrecks.step_on` and `blast_on` run `kit.Voxels` and `kit.Wrecks` in one world. Dig the ground from under a house and it cracks and tips into the hole; powder tears walls, rubble dents the land, fire crosses over. `SCENE=village` in `voxel_demo`.
 - `ruin`: separate walls take turns at corners, stop at the side of others and carry a roof on their outer edge.
 - Effects `masonry_puff`, `dust_billow`, `splinters`, `glass_shards` and `house_fire`.
 - `ruin_demo`: a corner of a hamlet to shoot at, roll boulders into, blow up and build again.
@@ -56,6 +63,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `anim.Feet.carry` takes planted feet along with a body that your own code moves.
 
 ### Changed
+- This version is made for Blood 0.0.21. In your checkout: `git pull`, then `blood pkg fetch`; the compiler comes by itself. A project in a folder of its own: `blood toolchain use 0.0.21`, then `blood pkg lock`.
+- Blood 0.0.21 refuses to change what `is` bound, which was a silent copy: write `let x = v` first, or take the value out with `std.mem.take` and put it back.
 - Sentences with mesas, buttes, badlands, atoll, islands or archipelago, swamp, or a coast with cliffs now build those landforms, so their heights differ from 0.3.0. Print the old recipe with 0.3.0 and keep its text if you placed things on such a land.
 - Lands from sentences lose their puddles: small lakes dry up and short streams are gone. Set `pond` to 0 for the old water. The heights stay.
 - Snow on terrain holds by the slope of its wider surroundings, so it covers ribs of rock instead of striping them.

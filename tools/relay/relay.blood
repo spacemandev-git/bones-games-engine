@@ -14,6 +14,8 @@ const PILE: u64 = 256
 const IDLE_MS: u64 = 30000
 /// To greet as a WebSocket does. With `HELLO_MS`, five seconds from connecting to a room.
 const GREET_MS: u64 = 3000
+/// Answers in a second to those who ask how the internet sees them, a few bytes each. Players ask a few times when they look for a direct line.
+const ANSWERS: u64 = 2000
 /// Unsent bytes a slow player may pile up; later packets to them are dropped, which `net` repairs.
 const MAX_QUEUE: u64 = 262144
 /// Unsent bytes the system may hold for one connection (Linux counts double). More would only be old news.
@@ -25,7 +27,8 @@ const USAGE: str = "usage: relay [port] [--lan] [--clients N] [--viewers N] [--p
   --viewers       viewers in one room, beside its 16 players (1024)
   --per-address   connections from one address (32)
   --proxy         believe this header about who is calling, such as X-Forwarded-For
-  --proxy-from    but only from this address (127.0.0.1)"
+  --proxy-from    but only from this address (127.0.0.1)
+On the same port number, by UDP, it tells players their own address (STUN), so that they can find direct lines."
 
 fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(text) }
 
@@ -99,10 +102,11 @@ struct Relay {
     turn: u64
     round_at: u64 = 0
     sweep_at: u64 = 0
+    answers: Allowance
 }
 fn Relay.open(o: Order) -> Relay needs { std.sys.Net, std.sys.Poll, std.sys.Random, std.os.Libc } fails { std.sys.IoError } {
     let s = ws.Server.open(ws.ServerDesc {
-        port: o.port, lan: o.lan, udp: false, connections: o.clients, per_address: o.per_address, max_message: MAX_FRAME, max_waiting: MAX_QUEUE,
+        port: o.port, lan: o.lan, udp_buffer: 262144, connections: o.clients, per_address: o.per_address, max_message: MAX_FRAME, max_waiting: MAX_QUEUE,
         // The hub counts more strictly, and drops what is too much; this holds up floods before they get that far.
         rate: 4 * RATE,
         greet_ms: GREET_MS, ping_ms: IDLE_MS / 3, silent_ms: IDLE_MS, behind_ms: IDLE_MS, send_buffer: PLAYER_BUFFER,
@@ -111,7 +115,9 @@ fn Relay.open(o: Order) -> Relay needs { std.sys.Net, std.sys.Poll, std.sys.Rand
     let hub = Hub.new(Limits { clients: o.clients, viewers: o.viewers })
     let chance = std.sys.Random.bytes(4) catch { std.os.Errno { .. } => [1u8, 0, 0, 0].to_vec() }
     hub.next = first_number(std.bytes.load_u32_le(chance, 0))
-    Relay { s, hub, turn: o.clients }
+    // Behind a proxy on this machine nobody outside reaches the port, and asking in vain costs them seconds.
+    if o.lan || o.proxy.is_empty() { hub.stun = o.port }
+    Relay { s, hub, turn: o.clients, answers: Allowance.new(ANSWERS, 0) }
 }
 /// Any number but those that mean everybody.
 fn first_number(chance: u32) -> u32 { std.num.clamp(chance, 1, VIEWERS - 1) }
@@ -129,6 +135,9 @@ fn Relay.step(mut r: Relay) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, st
                 if r.hub.viewers > watching { r.s.send_buffer(id, VIEWER_BUFFER) }
             }
             .Closed { id, .. } => r.hub.left(id),
+            .Datagram { from, data } => {
+                if rtc.stun_answer(data, (from >> 16).to_u32(), (from & 0xffff).to_u32()) is .Some(a) { if r.answers.take(1, now) { let _ = r.s.udp_send(from, a) } }
+            }
             _ => {}
         }
         if r.hub.letters.len() >= PILE { r.post() }

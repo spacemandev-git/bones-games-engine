@@ -1,0 +1,156 @@
+/// STUN (RFC 8489): how a machine behind a router learns the address that others see, and how two of them try whether they reach each
+/// other. IPv4 only. `stun_ask`, `stun_address` and `stun_answer` need no `Peer`.
+namespace rtc
+
+/// An IPv4 address, `a.b.c.d` as `a << 24 | b << 16 | c << 8 | d`, and a port: as `rhi.Net` has them.
+@derive(Copy, Eq) pub struct Address { pub ip: u32, pub port: u32 }
+pub fn Address.text(a: Address) -> str { "${dots(a.ip)}:${a.port}" }
+fn dots(ip: u32) -> str { "${ip >> 24}.${ip >> 16 & 255}.${ip >> 8 & 255}.${ip & 255}" }
+
+const COOKIE: u32 = 0x2112a442
+const HEAD: u64 = 20
+// Kinds of messages.
+const ASK: u16 = 0x0001
+const YES: u16 = 0x0101
+// Attributes.
+const MAPPED: u16 = 0x0001
+const USERNAME: u16 = 0x0006
+const INTEGRITY: u16 = 0x0008
+const XOR_MAPPED: u16 = 0x0020
+const PRIORITY: u16 = 0x0024
+const USE: u16 = 0x0025
+const FINGERPRINT: u16 = 0x8028
+const CONTROLLED: u16 = 0x8029
+const CONTROLLING: u16 = 0x802a
+
+/// What a message says, as far as anything here wants to know.
+@derive(Copy) struct Stun {
+    kind: u16
+    id: [u8; 12]
+    /// Where the user name begins and ends in the packet.
+    user: u64 = 0
+    user_end: u64 = 0
+    /// Where MESSAGE-INTEGRITY begins. 0: there is none. What stands behind it is not read.
+    sealed: u64 = 0
+    /// It has a checksum, and that is right.
+    marked: bool = false
+    /// It asks for something that must be understood and is not.
+    strange: bool = false
+    mapped: Option<Address> = .None
+    use: bool = false
+    /// The sender leads the search for a way (`.Some(true)`), or follows.
+    leads: Option<bool> = .None
+}
+
+/// Whether it can only be STUN and not another protocol of the same port (RFC 7983).
+fn is_stun(p: [u8]) -> bool { p.len() >= HEAD && p[0] < 4 && std.bytes.load_u32_be(p, 4) == COOKIE }
+
+/// `.None` for what is no STUN message, a broken one, or one with a wrong checksum.
+fn Stun.read(p: [u8]) -> Option<Stun> {
+    if !is_stun(p) || p.len() % 4 != 0 || std.bytes.load_u16_be(p, 2).to_u64() + HEAD != p.len() { return .None }
+    let s = Stun { kind: std.bytes.load_u16_be(p, 0), id: [0u8; 12] }
+    let _ = std.slice.copy_bytes(mut s.id, p[8..20])
+    let at = HEAD
+    while at < p.len() {
+        let what = std.bytes.load_u16_be(p, at)
+        let n = std.bytes.load_u16_be(p, at + 2).to_u64()
+        let from = at + 4
+        if n > p.len() - from { return .None }
+        if what == FINGERPRINT {
+            // Always the last one.
+            if n != 4 || from + 4 != p.len() || std.bytes.load_u32_be(p, from) != std.hash.crc32(p[0..at]) ^ 0x5354554e { return .None }
+            s.marked = true
+        } else if s.sealed == 0 {
+            if what == INTEGRITY {
+                if n != 20 { return .None }
+                s.sealed = at
+            } else if what == USERNAME {
+                s.user = from
+                s.user_end = from + n
+            } else if what == XOR_MAPPED || what == MAPPED && s.mapped is .None {
+                if n < 4 { return .None }
+                if p[from + 1] == 1 {
+                    if n != 8 { return .None }
+                    let (port, ip) = (std.bytes.load_u16_be(p, from + 2).to_u32(), std.bytes.load_u32_be(p, from + 4))
+                    s.mapped = .Some(if what == MAPPED { Address { ip, port } } else { Address { ip: ip ^ COOKIE, port: port ^ (COOKIE >> 16) } })
+                }
+            } else if what == CONTROLLING || what == CONTROLLED {
+                if n != 8 { return .None }
+                s.leads = .Some(what == CONTROLLING)
+            } else if what == USE {
+                s.use = true
+            } else if what < 0x8000 && what != PRIORITY {
+                s.strange = true
+            }
+        }
+        at = from + (n + 3) / 4 * 4
+    }
+    .Some(s)
+}
+/// Whether somebody who knows `key` made it. `p` is what `s` was read from.
+fn Stun.genuine(s: Stun, p: [u8], key: [u8]) -> bool {
+    if s.sealed == 0 { return false }
+    let tag = tag_of(p[0..s.sealed], key)
+    std.crypto.ct_eq(tag, p[s.sealed + 4..s.sealed + 24])
+}
+/// HMAC-SHA-1 over a message as if it ended with the MESSAGE-INTEGRITY that is still to come.
+fn tag_of(b: [u8], key: [u8]) -> [u8; 20] {
+    let m = b.to_vec()
+    m.put_u16_be(2, (b.len() + 24 - HEAD).to_u16())
+    std.crypto.hmac_sha1(key, m)
+}
+
+fn begin(kind: u16, id: [u8; 12], room: u64) -> Vec<u8> {
+    let b: Vec<u8> = Vec.with_capacity(room)
+    b.push_u16_be(kind)
+    b.push_u16_be(0)
+    b.push_u32_be(COOKIE)
+    b.push_bytes(id)
+    b
+}
+fn put(mut b: Vec<u8>, what: u16, data: [u8]) {
+    b.push_u16_be(what)
+    b.push_u16_be(data.len().to_u16())
+    b.push_bytes(data)
+    while b.len() % 4 != 0 { b.push(0) }
+    b.put_u16_be(2, (b.len() - HEAD).to_u16())
+}
+fn put_address(mut b: Vec<u8>, a: Address) {
+    let d: [u8; 8] = [0u8; 8]
+    d[1] = 1
+    std.bytes.store_u16_be_slice(mut d, 2, ((a.port ^ (COOKIE >> 16)) & 0xffff).to_u16())
+    std.bytes.store_u32_be_slice(mut d, 4, a.ip ^ COOKIE)
+    put(mut b, XOR_MAPPED, d)
+}
+fn put_seal(mut b: Vec<u8>, key: [u8]) {
+    let t = tag_of(b, key)
+    put(mut b, INTEGRITY, t)
+}
+/// The checksum, always last.
+fn put_mark(mut b: Vec<u8>) {
+    b.put_u16_be(2, (b.len() + 8 - HEAD).to_u16())
+    let c: [u8; 4] = [0u8; 4]
+    std.bytes.store_u32_be_slice(mut c, 0, std.hash.crc32(b) ^ 0x5354554e)
+    put(mut b, FINGERPRINT, c)
+}
+
+/// "Which address do you see me at?", for any STUN server. `id` is 12 bytes that nobody can guess, new for each question; ask again
+/// after half a second when no answer comes. Use the socket that the game will use: another one has another address.
+pub fn stun_ask(id: [u8; 12]) -> Vec<u8> { begin(ASK, id, HEAD) }
+/// The address in the answer to the question `id`. `.None`: this packet is no answer to it.
+pub fn stun_address(packet: [u8], id: [u8; 12]) -> Option<Address> {
+    let .Some(s) = Stun.read(packet) else { return .None }
+    if s.kind != YES || s.id != id { return .None }
+    s.mapped
+}
+/// What a STUN server says to `packet`, which came from `ip` and `port`: send it back there. `.None`: it is no such question, or one of
+/// `Peer`'s, which carry a name. It keeps nothing and says the same to everybody. The shortest question has 20 bytes and its answer 32;
+/// no server can do with less, so whoever fakes an address gets nothing worth having.
+pub fn stun_answer(packet: [u8], ip: u32, port: u32) -> Option<Vec<u8>> {
+    let .Some(s) = Stun.read(packet) else { return .None }
+    if s.kind != ASK || s.strange || s.sealed != 0 || s.user_end != 0 { return .None }
+    let b = begin(YES, s.id, 40)
+    put_address(mut b, Address { ip, port })
+    if s.marked { put_mark(mut b) }
+    .Some(b)
+}

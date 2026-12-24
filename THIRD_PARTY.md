@@ -13,10 +13,13 @@ holds some of them, so `tools/pack.sh` puts this file and the licences beside ev
 | Parts that follow HarfBuzz: the order and pairs of marks, widths of missing spaces, how marks keep to parts of a ligature, details of the syllable machines | `normal`, `lookup`, `place`, `indic`, `universal` and `machines` in `engine/letters`, and any game that uses `letters` | HarfBuzz's own (“Old MIT”), below |
 | “Hash without Sine” by David Hoskins, some of it changed: a line of shader code that makes random numbers | shaders of `gfx`, `city`, `cloth`, `fluid`, `stage` and some games; so in most games | MIT, below |
 | Blood's standard library, runtime and `image` library | linked into every game, native and web, and the stored demos in `site/demo` | MIT, with parts by others, below |
+| P-256 arithmetic, ECDSA and ECDH, and the DER reader, copied from Blood's `tls` by `tools/p256.mjs` | `engine/p256`, all but `cert*.blood` and `same_tests.blood`; in native games that use `net` or `rtc` | MIT, below (Blood) |
+| Test vectors of Project Wycheproof, by way of Blood's `tls`: Copyright (c) Google LLC and Project Wycheproof contributors, https://github.com/C2SP/wycheproof | `engine/p256/ecdsa_tests.blood` only; never in a game | Apache-2.0, below |
 | wgpu-native 29.0.1.1 and the Rust crates inside it | fetched by `tools/fetch-native.sh`, or built with a patch of ours by `tools/build-wgpu-rays.sh`; linked into native games | MIT or Apache-2.0, and a few others, below |
 | `webgpu.h` | comes with wgpu-native; read when a native game is built, not in this repository | BSD-3-Clause, by the WebGPU-Native developers |
 | SDL 3.4.14 | fetched and built by `tools/fetch-native.sh`, linked into native games | zlib, below |
 | What the numbers in DragonBones files mean (easing, order, weights), in part as the DragonBones runtime understands them; the reader is written anew | `engine/puppet/dragonbones.blood`; only in games that call it | MIT, below |
+| The four sample messages of RFC 5769 | `engine/rtc/stun_tests.blood` only; never in a game | code from an RFC, Simplified BSD |
 | Test vector of Noise_NK_25519_ChaChaPoly_SHA256 from the cacophony library | `engine/net/seal_tests.blood` only; never in a game | public domain (Unlicense) |
 | playwright-core 1.60.0 | development only, from npm; never in a game | Apache-2.0 |
 

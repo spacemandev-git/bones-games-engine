@@ -7,13 +7,13 @@ const LAND: str = "green hills with forest and lakes"
 const SEED: u32 = 11
 /// Chunks of 32 metres that are there round the player.
 const RADIUS: i32 = 6
-/// Metres the arm reaches, and seconds it takes to dig a block of `hard` 1.
+/// Metres the arm reaches, ticks between two blows of the pick, and how hard one is: `hard` 4, which is stone, takes four of 1.
 const REACH: f32 = 5.0
-const DIG: f32 = 0.22
-/// What a charge does: ticks until it goes off, metres, and the hardest block it breaks.
+const BLOW: u32 = 13
+const PICK: f32 = 1.0
+/// The charge: `bursts` is how many metres it blows open and with which power. A placed one burns so many ticks before it goes off.
+const CHARGE: str = "block charge color=#c23a26 second=#2a2320 is=planks top=rings bottom=rings light=#ff7030:0.25 hard=0.5 density=900 reach=12 bursts=4.5:9 on=wood"
 const FUSE: u32 = 150
-const BLAST: f32 = 4.5
-const POWER: f32 = 9.0
 /// Where the vaults stand, from the start. Each is a sketch: a wall of stone with a crystal in the middle.
 const VAULTS: [[i32; 2]; 3] = [[4, -22], [-26, -8], [16, 24]]
 const SHAPES: [str; 3] = ["""
@@ -23,6 +23,8 @@ box air at=-3,0,-3 size=7,5,7
 box stone_brick at=-3,0,-3 size=7,5,7 hollow=1
 box lamp at=-3,4,-3 size=1,1,1 n=2 step=6,0,6
 box lamp at=0,0,-2 size=1,1,1
+box powder at=2,0,1 size=1,1,2
+box powder at=2,1,2 size=1,1,1
 box crystal at=0,0,0 size=1,2,1
 """, """
 // A tower: the crystal is at the top.
@@ -78,17 +80,16 @@ pub struct Game {
     start: math.Vec3
     /// The crystals' cells.
     prizes: Vec<[i32; 3]> = []
+    had: u32 = 0
     /// Blocks the player carries, by name, and the one in the hand.
     names: Vec<str> = []
     counts: Vec<u32> = []
     hand: u64 = 0
-    /// What the player points at, and how far it is dug, 0 to 1.
+    /// What the player points at.
     aim: Option<voxel.Aim> = Option.None
-    dug: f32 = 0.0
-    /// Ticks until the held button places the next block.
+    /// Ticks until the held button places the next block, and until the next blow of the pick.
     rest: u32 = 0
-    /// Charges that burn: the cell and ticks left.
-    fuses: Vec<([i32; 3], u32)> = []
+    swing: u32 = 0
     frame: Option<u32> = Option.None
 }
 
@@ -111,16 +112,23 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     k.sound("jump", "jump")
     k.sound("step", "soft footstep on grass")
     k.sound("place", "short soft wooden knock")
+    k.sound("swing", "quiet short whoosh")
+    k.sound("nope", "quiet dull click")
     k.sound("take", "bright magic chime")
-    k.sound("fuse", "short soft hiss")
-    k.sound("blast", "explosion")
     k.sound("win", "fanfare")
-    k.effect("blast", "explosion")
     k.effect("spark", "sparks")
     let (recipe, _odd) = voxel.describe(LAND, SEED)
     let blocks = voxel.Palette.standard()
-    let _ = blocks.add_text("block charge color=#a83226 second=#2a2320 is=planks light=#ff7030:0.25 hard=0.5 density=900 on=wood") catch { voxel.Bad { why } => app.log("blocks: $why") }
-    let v = kit.Voxels.new(mut k, kit.VoxelsDesc { map: voxel.MapDesc { palette: blocks, recipe: .Some(recipe) }, radius: RADIUS })
+    let _ = blocks.add_text(CHARGE) catch { voxel.Bad { why } => app.log("blocks: $why") }
+    // Roofs and bridges need support, the land itself does not; forests burn (150 blocks at a time, 14 metres from where it began), lakes run into holes. Each of
+    // these lines can go.
+    let map = voxel.MapDesc {
+        palette: blocks, recipe: .Some(recipe)
+        burden: 1.0
+        fires: 150, spread: 14.0
+        flow: 40
+    }
+    let v = kit.Voxels.new(mut k, kit.VoxelsDesc { map, radius: RADIUS })
     let foot = recipe.start(v.map.palette, 0, 0)
     let home = v3(foot[0].to_f32() + 0.5, foot[1].to_f32() + 1.0, foot[2].to_f32() + 0.5)
     let w = phys.World.new()
@@ -181,41 +189,53 @@ fn Game.resume(mut g: Game) needs { rhi.Plat } {
     g.home = if old.pos.length_sq() > 0.0 { old.pos } else { g.home }
 }
 fn Game.taken(g: Game) -> u32 {
-    let crystal = g.vox.map.palette.find("crystal") ?? 0
     let n: u32 = 0
-    for p in g.prizes { if g.vox.map.get(p[0], p[1], p[2]) != crystal && g.vox.map.get(p[0], p[1] + 1, p[2]) != crystal { n += 1 } }
+    for i in 0..g.prizes.len() { if g.got(i) { n += 1 } }
     n
 }
-fn Game.give(mut g: Game, name: str) {
+fn Game.got(g: Game, i: u64) -> bool {
+    let crystal = g.vox.map.palette.find("crystal") ?? 0
+    let p = g.prizes[i]
+    g.vox.map.get(p[0], p[1], p[2]) != crystal && g.vox.map.get(p[0], p[1] + 1, p[2]) != crystal
+}
+fn Game.give(mut g: Game, name: str, n: u32) {
     for i in 0..g.names.len() { if g.names[i] == name {
-        g.counts[i] += 1
+        g.counts[i] += n
         return
     } }
     if g.names.len() < 10 {
         g.names.push(name.clone())
-        g.counts.push(1)
+        g.counts.push(n)
     }
 }
-/// Digs while the button is held: hard blocks take longer.
+/// A blow of the pick every `BLOW` ticks while the button is held. Cracks show how far a block is; it heals when it is left alone.
 fn Game.dig(mut g: Game) {
-    let .Some(a) = g.aim else { return }
-    let b = g.vox.map.palette.blocks[a.block.to_u64()].clone()
-    if b.hard < 0.0 { return }
-    g.dug += kit.TICK / std.f32.max(b.hard * DIG, 0.05)
-    if g.dug < 1.0 { return }
-    g.dug = 0.0
-    let middle = g.vox.map.middle_of(a.cell)
-    // A ball a little smaller than the cell takes just this one.
-    let _ = g.vox.dig(mut g.world, middle, 0.45, 1000.0)
-    g.give(b.name)
-    if b.name == "crystal" {
-        g.k.hear_at("take", middle)
-        let _ = g.k.burst("spark", middle)
-    }
+    if g.swing > 0 { return }
+    g.swing = BLOW
+    let v = g.k.view
+    let .Some(b) = g.vox.strike(mut g.world, v.eye, v.forward(), REACH, PICK) else { return g.k.hear("swing") }
+    if !b.broke { return }
+    let name = g.vox.map.palette.blocks[b.block.to_u64()].name.clone()
+    g.give(name, 1)
+}
+/// Rubble at the player's feet goes into the bag.
+fn Game.gather(mut g: Game) {
+    let got = g.vox.gather(mut g.world, g.hero.body.pos.add(v3(0.0, 0.6, 0.0)), 1.7, 3)
+    let any = false
+    for i in 1..got.len() { if got[i] > 0 {
+        g.give(g.vox.map.palette.blocks[i].name.clone(), got[i])
+        any = true
+    } }
+    if any { g.k.hear("place") }
+}
+/// Nothing there to build against, or none of it left.
+fn Game.nope(mut g: Game) {
+    g.rest = 12
+    g.k.hear("nope")
 }
 fn Game.build(mut g: Game) {
-    let .Some(a) = g.aim else { return }
-    if g.hand >= g.names.len() || g.counts[g.hand] == 0 { return }
+    let .Some(a) = g.aim else { return g.nope() }
+    if g.hand >= g.names.len() || g.counts[g.hand] == 0 { return g.nope() }
     let c = a.before
     // Not where the player stands.
     let (p, r) = (g.hero.body.pos, 0.36f32)
@@ -226,23 +246,9 @@ fn Game.build(mut g: Game) {
     g.rest = 12
     let at = g.vox.map.middle_of(c)
     if g.names[g.hand] == "charge" {
-        g.fuses.push((c, FUSE))
-        g.k.hear_at("fuse", at)
-    } else { g.k.hear_at("place", at) }
-}
-fn Game.burn(mut g: Game) needs { std.tasks.Tasks } {
-    let left: Vec<([i32; 3], u32)> = []
-    let now: Vec<[i32; 3]> = []
-    for f in g.fuses { if f.1 > 1 { left.push((f.0, f.1 - 1)) } else { now.push(f.0) } }
-    g.fuses = left
-    for c in now {
-        let at = g.vox.map.middle_of(c)
-        if g.vox.map.get(c[0], c[1], c[2]) != (g.vox.map.palette.find("charge") ?? 0) { continue }
-        let _ = g.vox.blast(mut g.world, at, BLAST, POWER)
-        let _ = g.k.burst_as("blast", vfx.Place { pos: at, scale: 2.2 })
-        g.k.hear_at("blast", at)
-        g.k.rig.shake.trauma = std.f32.clamp(1.4 - at.distance(g.hero.body.pos) * 0.05, 0.0, 0.9)
+        let _ = g.vox.map.light_fuse(c, FUSE)
     }
+    g.k.hear_at("place", at)
 }
 fn Game.step(mut g: Game) needs { rhi.Plat, std.tasks.Tasks } {
     if g.k.ticks == 1 { g.restart() }
@@ -253,13 +259,10 @@ fn Game.step(mut g: Game) needs { rhi.Plat, std.tasks.Tasks } {
     g.hero.step(mut g.world, g.k.move_world(), g.k.actions.held("run"), jump, false)
     let feet = g.hero.body.pos
     if g.hero.steps() { g.k.hear_at("step", feet) }
-    let was: [i32; 3] = if g.aim is .Some(a) { a.cell } else { [0i32, -9999, 0] }
     let v = g.k.view
     g.aim = g.vox.map.ray(v.eye, v.forward(), REACH, false)
-    let same = if g.aim is .Some(a) { a.cell == was } else { false }
-    let digs = g.k.actions.held("dig") || g.k.actions.held("dig_too")
-    if !digs || !same { g.dug = 0.0 }
-    if digs { g.dig() }
+    if g.swing > 0 { g.swing -= 1 }
+    if g.k.actions.held("dig") || g.k.actions.held("dig_too") { g.dig() }
     if g.rest > 0 { g.rest -= 1 }
     // Held, it goes on: look down, hold it and jump, and you climb. Charges want a press each.
     let go = g.k.actions.pressed("build") || g.k.actions.pressed("build_too")
@@ -271,13 +274,30 @@ fn Game.step(mut g: Game) needs { rhi.Plat, std.tasks.Tasks } {
         if wheel > 0.0 { g.hand = (g.hand + g.names.len() - 1) % g.names.len() }
         for i in 0..std.num.min(g.names.len(), 9) { if g.k.app.input.hit(app.KEY_1 + i.to_u32()) { g.hand = i } }
     }
-    g.burn()
     g.vox.step(mut g.world, [feet])
+    for q in g.vox.map.news { if q.what is .Burst { g.k.rig.shake.trauma = std.f32.max(g.k.rig.shake.trauma, std.f32.clamp(1.4 - q.at.distance(feet) * 0.05, 0.0, 0.9)) } }
+    if g.k.ticks % 10 == 0 { g.gather() }
     if g.k.ticks % 1800 == 0 { g.keep() }
     if feet.y < -80.0 { g.restart() }
     let n = g.taken()
+    if n > g.had {
+        // Dug out, or brought down with all that held it.
+        g.k.hear("take")
+        let _ = g.k.burst("spark", v.eye.add(v.forward().scale(1.5)))
+    }
+    g.had = n
     for i in 0..g.prizes.len() { g.k.agent.marker("vault_${i + 1}", g.vox.map.middle_of(g.prizes[i])) }
     g.k.agent.goal("crystals", n == 3)
+    // What a program that plays the game sees of it: where the next crystal is, what is in the hand.
+    let near = std.f32.MAX
+    for i in 0..g.prizes.len() { if !g.got(i) {
+        let at = g.vox.map.middle_of(g.prizes[i])
+        if at.distance(feet) < near {
+            near = at.distance(feet)
+            g.k.agent.marker("crystals", at)
+        }
+    } }
+    if g.hand < g.names.len() { g.k.agent.note("hand", "${g.names[g.hand]} ${g.counts[g.hand]}") }
     if n == 3 {
         g.k.hear("win")
         g.keep()
@@ -303,11 +323,6 @@ fn Game.hud(mut g: Game) {
     }
     u.close()
     u.close()
-    if g.dug > 0.0 {
-        u.open("dug", ui.Area { anchor: .Center, dy: 34.0 })
-        u.bar("digging", g.dug, .None, .Accent, "", 90.0)
-        u.close()
-    }
     g.k.ui = u
     if chosen is .Some(i) { g.hand = i }
 }
@@ -321,7 +336,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     g.vox.draw(mut g.k, g.world)
     if g.k.playing() {
         if g.aim is .Some(a) && g.frame is .Some(m) { g.k.batch.push(m, math.Mat4.from_translation(g.vox.map.middle_of(a.cell))) }
-        for f in g.fuses { if f.1 / 8 % 2 == 0 { g.k.light(gfx.Light { pos: g.vox.map.middle_of(f.0).add(v3(0.0, 0.8, 0.0)), range: 6.0, color: v3(14.0, 5.0, 1.5), shadow: false }) } }
+        for f in g.vox.map.fuses { if f.left / 8 % 2 == 0 { g.k.light(gfx.Light { pos: g.vox.map.middle_of(f.cell).add(v3(0.0, 0.8, 0.0)), range: 6.0, color: v3(14.0, 5.0, 1.5), shadow: false }) } }
         g.hud()
     }
     g.vox.show(mut g.k)

@@ -16,6 +16,10 @@ pub struct VoxelsDesc {
     pub brittle: f32 = 1.0
     /// Whether hard falls also leave a dent in what they hit.
     pub dents: bool = true
+    /// Clods that a blast throws about; the rest of its hole is dust.
+    pub rubble: u64 = 14
+    /// Whether pieces that lie nearly straight become part of the map again, instead of bodies that lie about until there are too many.
+    pub settle: bool = true
 }
 /// A piece that came away and moves by itself.
 pub struct Loose {
@@ -29,16 +33,25 @@ pub struct Loose {
     born: u64
     /// Ticks until it may break again.
     calm: u32 = 0
+    /// Ticks until the powder in it goes off, 0 when no fuse is lit.
+    lit: u32 = 0
+    /// Ticks it has lain still.
+    rest: u32 = 0
     /// How fast it was a moment ago: what it lost of that is the blow it took.
     pace: f32 = 0.0
     /// Counts down while it sinks away.
     going: u32 = 0
+    fade: f32 = 45.0
     /// Its place then.
     last: math.Mat4 = math.Mat4.IDENTITY
 }
 @derive(Copy) struct Ground { at: [i32; 3], body: u32, shape: u32, rev: u32, used: u64 }
 
-/// Cells in a game: drawn, solid, dug and broken. Each tick call `step` in place of `World.step`; each frame `draw`, then `show` in place of
+/// What one blow of `strike` met: where, which block, and what it did to it. `loose`: it was a piece that lies about.
+@derive(Copy) pub struct Blow { pub hit: geo.Hit, pub block: u8, pub harm: f32, pub broke: bool, pub loose: bool, pub cell: [i32; 3] }
+
+/// Cells in a game: drawn, solid, dug and broken. Each tick call `step` in place of `World.step`, or `before` and `after` round it when
+/// something else, like `Wrecks`, has a part in the same tick; each frame `draw`, then `show` in place of
 /// `Kit.show`, or `cast`, `solids` and `late` inside your own passes.
 pub struct Voxels {
     pub map: voxel.Map
@@ -52,12 +65,47 @@ pub struct Voxels {
     /// Columns of chunks still to load.
     pub missing: u64 = 0
     dust: Vec<(vfx.Place, bool)> = []
+    /// Splinters that fly off a face when a tool hits it.
+    bits: Vec<vfx.Place> = []
     noise: Vec<(math.Vec3, u32, f32)> = []
+    /// Blows of tools: where, on what, how loud, and how far the block is broken.
+    knocks: Vec<(math.Vec3, u32, f32, f32)> = []
+    /// What creaks: where, on what, how near its end; and dust that runs out of the joint.
+    groans: Vec<(math.Vec3, u32, f32)> = []
+    trickles: Vec<vfx.Place> = []
+    /// Where players were in the last `before`: nothing becomes land round them.
+    who: Vec<math.Vec3> = []
+    /// Flames and sparks of this tick; blasts of powder, and fuses that were lit.
+    flames: Vec<(vfx.Place, bool)> = []
+    sparks: Vec<math.Vec3> = []
+    bangs: Vec<(math.Vec3, f32)> = []
+    hisses: Vec<math.Vec3> = []
+    /// Powder that went off in this tick, with its power, for what else stands near.
+    booms: Vec<(math.Vec3, f32, f32)> = []
+    /// Where water runs, and how much of it lately; its sound.
+    spring: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    water: f32 = 0.0
+    rush: mixer.Voice = mixer.Voice {}
+    /// The crackle of what burns.
+    crackle: mixer.Voice = mixer.Voice {}
 }
 pub fn Voxels.new(mut k: Kit, d: VoxelsDesc) -> Voxels needs { rhi.Host } {
     let map = voxel.Map.new(d.map)
     k.add_effect("voxel dust", vfx.parse(DUST).effect)
     k.add_effect("voxel chips", vfx.parse(CHIPS).effect)
+    k.add_effect("voxel bits", vfx.parse(BITS).effect)
+    k.add_effect("voxel trickle", vfx.parse(TRICKLE).effect)
+    k.add_effect("voxel flame", vfx.parse(FLAME).effect)
+    k.add_effect("voxel smoke", vfx.parse(SMOKE).effect)
+    k.add_effect("voxel fuse", vfx.parse(SPARKS).effect)
+    k.add_effect("voxel blast", vfx.preset("explosion") ?? vfx.Effect {})
+    k.sound("voxel blast", "explosion")
+    k.sound("voxel fuse", "steam")
+    k.sound("voxel fire", "fire")
+    k.sound("voxel water", "stream")
+    k.add_sound("voxel creak wood", mixer.Sfx.preset("creak", 3) ?? mixer.Sfx.describe("wood creak"))
+    k.add_sound("voxel creak stone", mixer.Recipe.parse(GRIND).ok() ?? mixer.Sfx.describe("low stone slide"))
+    for m in [("stone", geo.ROCK), ("wood", geo.WOOD), ("soft", geo.DIRT), ("glass", geo.ICE)] { for take in 0..3u32 { k.add_sound("voxel hit ${m.0} $take", mixer.Sfx.impact(m.1, geo.METAL, 0.35, take * 5 + 1)) } }
     for s in [("voxel stone", "short dry stone crack with low thud"), ("voxel wood", "short dry wood crack"), ("voxel soft", "short soft earth thud"), ("voxel glass", "short bright glass shatter")] { k.sound(s.0, s.1) }
     Voxels { view: voxel.View.new(k.frame, map, d.view), map, desc: d.clone() }
 }
@@ -105,6 +153,179 @@ layer bits sprites
   alpha 0:1 0.85:1 1:0
   vary 0.25
 """
+/// A tongue of fire on one burning block; bursts of it follow each other.
+const FLAME: str = """
+effect voxel_flame
+duration 0.35
+stage night
+show 0.4
+layer flames sprites
+  burst 3 over 0.3
+  shape disc 0.42
+  look flame
+  facing upright
+  speed 0.7..1.6
+  life 0.45..0.85
+  size 0.4..0.75
+  aspect 1.7
+  grow 0:0.55 0.3:1 1:0.5
+  noise 1.2 0.6 0.8
+  wind 0.15
+  glow 0:#ffc460*7 0.35:#ff8a22*5 0.7:#f03c08*2.4 1:#7a1002*0.6
+  alpha 0:0 0.15:0.9 0.7:0.7 1:0
+  cover 0.12
+layer glow sprites
+  burst 1
+  offset 0 0.35 0
+  look glow
+  life 0.4..0.6
+  size 1.8..2.4
+  glow 0:#ff7a20*1.1 1:#ff4008*0.5
+  alpha 0:0 0.4:0.8 1:0
+  cover 0
+layer sparks sprites
+  burst 1 over 0.3
+  shape disc 0.4
+  look glow
+  speed 1..2.8
+  gravity -0.12
+  drag 0.6
+  life 0.7..1.4
+  size 0.03..0.06
+  noise 2 0.8
+  glow 0:#ffd080*14 1:#ff4a10*4
+  alpha 0:1 0.7:1 1:0
+  cover 0
+"""
+/// What goes up from a fire.
+const SMOKE: str = """
+effect voxel_smoke
+duration 0.4
+stage day
+show 1.5
+layer smoke sprites
+  burst 2 over 0.3
+  shape disc 0.4
+  offset 0 0.8 0
+  look smoke
+  speed 0.9..1.7
+  drag 0.35
+  gravity -0.06
+  life 2..3.4
+  size 0.6..1
+  grow 0:0.5 0.4:1.4 1:2.8
+  spin -20..20
+  noise 0.7 0.5
+  wind 0.45
+  color 0:#3a3430 0.4:#5a5653 1:#8a8885
+  alpha 0:0 0.15:0.42 0.55:0.24 1:0
+  vary 0.12
+"""
+/// The fuse of powder.
+const SPARKS: str = """
+effect voxel_fuse
+duration 0.12
+stage night
+show 0.1
+layer sparks sprites
+  burst 7 over 0.1
+  look glow
+  spread 60
+  speed 1.2..3.4
+  gravity 0.8
+  drag 1
+  life 0.18..0.42
+  size 0.03..0.07
+  stretch 0.04
+  glow 0:#fff0c0*18 0.5:#ffb040*10 1:#ff5010*3
+  alpha 0:1 1:0
+  cover 0
+layer puff sprites
+  burst 1
+  look smoke
+  speed 0.4..0.9
+  life 0.5..0.9
+  size 0.12..0.22
+  grow 0:0.5 1:2.2
+  color 0:#e8e4dc 1:#ffffff
+  alpha 0:0 0.15:0.4 1:0
+"""
+/// Dust and grit that run out of a joint before it breaks.
+const TRICKLE: str = """
+effect voxel_trickle
+duration 0.7
+stage day
+show 1.6
+layer grit sprites
+  rate 26
+  until 0.6
+  shape disc 0.35
+  look chip
+  dir 0 -1 0
+  speed 0..0.5
+  gravity 1
+  drag 0.3
+  life 0.6..1.1
+  size 0.02..0.055
+  spin -300..300
+  color 0:#ffffff 1:#d8d8d8
+  alpha 0:1 0.85:1 1:0
+  vary 0.3
+layer dust sprites
+  rate 10
+  until 0.6
+  shape disc 0.4
+  look smoke
+  dir 0 -1 0
+  speed 0.3..1.1
+  drag 1.2
+  gravity 0.12
+  life 0.8..1.5
+  size 0.2..0.4
+  grow 0:0.5 1:1.9
+  noise 0.4 0.7
+  wind 0.12
+  color 0:#ffffff 1:#ffffff
+  alpha 0:0 0.12:0.36 0.5:0.2 1:0
+  vary 0.1
+"""
+/// Stone that bears too much: a low grinding with cracks in it.
+const GRIND: str = "noise color 2 low 210 attack 0.06 decay 0.75 drift_hz 13 drift 0.8 gain 1.5\nnoise color 1 band 420 q 1.2 attack 0.04 decay 0.5 drift_hz 19 drift 0.9 gain 0.5\nbursts freq 500 freq_end 2600 density 34 grain 0.008 q 2 attack 0.03 decay 0.6 gain 1.1"
+
+/// What one blow of a tool sends back at the one who strikes.
+const BITS: str = """
+effect voxel_bits
+duration 0.1
+stage day
+show 0.8
+layer bits sprites
+  burst 9 over 0.01
+  shape disc 0.16
+  look chip
+  spread 55
+  speed 1.2..3.6
+  gravity 1
+  drag 0.5
+  life 0.35..0.75
+  size 0.03..0.085
+  spin -400..400
+  color 0:#ffffff 1:#d8d8d8
+  alpha 0:1 0.8:1 1:0
+  vary 0.3
+layer puff sprites
+  burst 3 over 0.02
+  shape disc 0.1
+  look smoke
+  spread 40
+  speed 0.3..0.9
+  drag 4
+  life 0.3..0.6
+  size 0.14..0.26
+  grow 0:0.5 1:1.7
+  color 0:#ffffff 1:#ffffff
+  alpha 0:0 0.1:0.3 1:0
+  vary 0.1
+"""
 
 /// Loads land round a place and makes its faces, all at once: for the first picture and after a jump across the world. Later `step` and
 /// `draw` go on with it bit by bit.
@@ -116,11 +337,23 @@ pub fn Voxels.arrive(mut v: Voxels, at: math.Vec3) needs { rhi.Host, std.tasks.T
 /// One tick: land is loaded round `who[0]`, sand falls, what lost its hold comes away, everything near `who` and near loose pieces is solid,
 /// then the world moves on and hard blows break pieces.
 pub fn Voxels.step(mut v: Voxels, mut w: phys.World, who: [math.Vec3]) needs { std.tasks.Tasks } {
+    v.before(mut w, who)
+    w.step()
+    v.after(mut w)
+}
+/// The part of `step` before the world moves on. The game then calls `World.step` once, and `after`.
+pub fn Voxels.before(mut v: Voxels, mut w: phys.World, who: [math.Vec3]) needs { std.tasks.Tasks } {
     v.ticks += 1
     v.broken.clear()
+    v.booms.clear()
+    v.who = who.to_vec()
     if who.len() > 0 { v.missing = v.map.follow(who[0], v.desc.radius, 1) }
-    if v.ticks % 3 == 0 { let _ = v.map.sink() }
-    for p in v.map.loose() { v.fall(mut w, p, math.Vec3.ZERO, math.Vec3.ZERO, math.Mat4.from_translation(cell_corner(p.at, v.map.cell))) }
+    v.map.tick()
+    v.water *= 0.96
+    v.hear(mut w)
+    v.kegs(mut w)
+    v.glow()
+    for p in v.map.loose() { v.fall(mut w, p, math.Vec3.ZERO, math.Vec3.ZERO, math.Mat4.from_translation(cell_corner(p.at, v.map.cell)), v.desc.crumbs) }
     v.hold(mut w, who)
     for p in mut v.loose {
         if p.going > 0 { continue }
@@ -128,18 +361,207 @@ pub fn Voxels.step(mut v: Voxels, mut w: phys.World, who: [math.Vec3]) needs { s
         p.turn = w.rotation(p.body)
         if p.calm > 0 { p.calm -= 1 }
     }
-    w.step()
+}
+/// The part of `step` after it: pieces that hit something hard break, and those there are too many of go.
+pub fn Voxels.after(mut v: Voxels, mut w: phys.World) {
     v.blows(mut w)
+    v.free_heads(mut w)
+    v.settle(mut w)
     v.clear_away(mut w)
+}
+/// What the map tells of its last tick.
+fn Voxels.hear(mut v: Voxels, mut w: phys.World) needs { std.tasks.Tasks } {
+    // Its blasts change the map, so the list is taken first.
+    for q in v.map.news.clone() {
+        let b = v.map.palette.blocks[q.block.to_u64()].clone()
+        match q.what {
+            .Creak => {
+                // Under the joint, where one sees it.
+                v.trickles.push(vfx.Place { pos: q.at.sub(math.Vec3.new(0.0, v.map.cell * 0.55, 0.0)), tint: dust_of(b), scale: std.f32.clamp(v.map.cell, 0.5, 1.3), seed: v.ticks.to_u32() * 3 })
+                v.groans.push((q.at, b.ground, q.size))
+            }
+            .Snap => {
+                v.dust.push((vfx.Place { pos: q.at, tint: dust_of(b), scale: std.f32.clamp(v.map.cell * 1.2, 0.5, 1.4), seed: v.ticks.to_u32() * 7 }, true))
+                v.noise.push((q.at, b.ground, 0.8))
+            }
+            .Fuse => v.hisses.push(q.at)
+            .Flow => {
+                v.spring = q.at
+                v.water = std.f32.min(v.water * 0.5 + q.size, 1.0)
+            }
+            .Burst => v.burst(mut w, q.at, q.size, b.force)
+        }
+    }
+}
+/// What comes to rest on somebody's head breaks up there, so that a felled treetop holds nobody down for long.
+fn Voxels.free_heads(mut v: Voxels, mut w: phys.World) {
+    if v.ticks % 12 != 0 || v.loose.len() == 0 { return }
+    for p in v.who.clone() {
+        let ids = [q.body for q in v.loose if q.going == 0 && q.lit == 0 && w.velocity(q.body).length() < 0.5]
+        let .Some(h) = w.sweep_if(phys.Convex.ball(0.4), p.add(math.Vec3.new(0.0, 1.2, 0.0)), math.Quat.IDENTITY, math.Vec3.Y, 0.6, phys.Filter {}) { id => ids.contains(id) } else { continue }
+        for i in 0..v.loose.len() { if v.loose[i].body == h.id {
+            let q = v.loose[i].piece
+            if q.count <= 2 { v.shrink(mut w, i) } else {
+                let b = v.map.palette.blocks[q.most().to_u64()].clone()
+                v.dust.push((vfx.Place { pos: h.pos, tint: dust_of(b), scale: 0.6, seed: v.ticks.to_u32() }, false))
+                v.noise.push((h.pos, b.ground, 0.3))
+                v.part(mut w, i, std.num.clamp(q.count / 6, 2, 8))
+                v.forget([i])
+            }
+            break
+        } }
+    }
+}
+/// What has lain still for half a second becomes land where it fits.
+fn Voxels.settle(mut v: Voxels, mut w: phys.World) {
+    if !v.desc.settle { return }
+    let gone: Vec<u64> = []
+    for i in 0..v.loose.len() {
+        let body = v.loose[i].body
+        if v.loose[i].going > 0 || v.loose[i].lit > 0 { continue }
+        if w.is_awake(body) {
+            v.loose[i].rest = 0
+            continue
+        }
+        v.loose[i].rest += 1
+        // Once, and again now and then: what was in the way may be gone.
+        if v.loose[i].rest % 240 != 30 || gone.len() >= 2 { continue }
+        let n = v.loose[i].piece.size
+        let (mid, far) = (w.center(body), math.Vec3.new(n[0].to_f32(), n[1].to_f32(), n[2].to_f32()).length() * 0.5 * v.map.cell + 0.9)
+        let free = true
+        for p in v.who { if p.distance(mid) < far { free = false } }
+        if !free { continue }
+        let (at, r) = (w.position(body), w.rotation(body))
+        if !v.map.settle(v.loose[i].piece, at, r.mul_vec3(math.Vec3.X), r.mul_vec3(math.Vec3.Y), r.mul_vec3(math.Vec3.Z)) { continue }
+        let b = v.map.palette.blocks[v.loose[i].piece.most().to_u64()].clone()
+        v.dust.push((vfx.Place { pos: mid.sub(math.Vec3.new(0.0, v.map.cell * 0.4, 0.0)), tint: dust_of(b), scale: std.f32.clamp(v.map.cell * 0.8, 0.3, 0.9), seed: v.ticks.to_u32() }, false))
+        w.remove(body)
+        let _ = w.drop_shape(v.loose[i].shape)
+        v.view.remove(v.loose[i].view)
+        v.loose[i].body = NONE
+        gone.push(i)
+    }
+    v.forget(gone)
+}
+/// Takes in small pieces that lie within `radius` metres: those of at most `most` cells. The answer says how many cells of each block,
+/// by number, for a bag. They shrink away; a sound is up to the game.
+pub fn Voxels.gather(mut v: Voxels, mut w: phys.World, at: math.Vec3, radius: f32, most: u64) -> Vec<u32> {
+    let bag: Vec<u32> = Vec.filled(256, 0u32)
+    for i in 0..v.loose.len() {
+        if v.loose[i].going > 0 || v.loose[i].lit > 0 || v.loose[i].piece.count > most || w.center(v.loose[i].body).distance(at) > radius { continue }
+        for b in v.loose[i].piece.cells { if b != voxel.AIR { bag[b.to_u64()] += 1 } }
+        v.shrink(mut w, i)
+    }
+    bag
+}
+/// A piece is solid no more and shrinks away.
+fn Voxels.shrink(mut v: Voxels, mut w: phys.World, i: u64) {
+    v.loose[i].last = w.transform(v.loose[i].body)
+    w.remove(v.loose[i].body)
+    let _ = w.drop_shape(v.loose[i].shape)
+    v.loose[i].going = 14
+    v.loose[i].fade = 14.0
+}
+/// Powder goes off.
+fn Voxels.burst(mut v: Voxels, mut w: phys.World, at: math.Vec3, radius: f32, power: f32) needs { std.tasks.Tasks } {
+    v.bangs.push((at, radius))
+    v.booms.push((at, radius, power))
+    let _ = v.blast(mut w, at, radius, power)
+}
+/// Powder in pieces that lie about or fly.
+fn Voxels.kegs(mut v: Voxels, mut w: phys.World) needs { std.tasks.Tasks } {
+    let due: Vec<(math.Vec3, u8, u64)> = []
+    let gone: Vec<u64> = []
+    for i in 0..v.loose.len() {
+        if v.loose[i].lit == 0 || v.loose[i].going > 0 { continue }
+        v.loose[i].lit -= 1
+        let at = w.transform(v.loose[i].body)
+        if v.loose[i].lit > 0 {
+            if v.ticks % 5 == 0 { v.sparks.push(w.center(v.loose[i].body)) }
+            continue
+        }
+        let .Some(q) = v.loose[i].piece.unload(v.map.palette, v.map.cell) else { continue }
+        due.push((at.transform_point3(q.0), q.1, q.2))
+        v.part(mut w, i, 1)
+        gone.push(i)
+    }
+    v.forget(gone)
+    for q in due {
+        let b = v.map.palette.blocks[q.1.to_u64()]
+        // Several kegs together dig one larger hole, twice as wide at most.
+        let more = std.f32.min(q.2.to_f32().pow(0.3333), 2.0)
+        v.burst(mut w, q.0, b.bursts * more, b.force)
+    }
+}
+/// Lights the powder of a piece, if there is any.
+fn Voxels.light_keg(mut v: Voxels, i: u64, ticks: u32) {
+    if (v.loose[i].lit == 0 || v.loose[i].lit > ticks) && v.loose[i].piece.loaded(v.map.palette) { v.loose[i].lit = ticks }
+}
+/// Which flames and sparks flare up in this tick: every fire has its turn, but a few at a time.
+fn Voxels.glow(mut v: Voxels) {
+    let n = v.map.fires.len()
+    let turn = std.num.max(16, n / 10)
+    let i = v.ticks % turn
+    while i < n {
+        let f = v.map.fires[i]
+        let c = f.cell
+        // On top where that is free, else on a side that is.
+        let at = v.map.middle_of(c)
+        let side = math.Vec3.new(0.0, 0.5, 0.0)
+        if v.map.firm(c[0], c[1] + 1, c[2]) {
+            side = math.Vec3.new(0.0, 0.0, 0.0)
+            let sides: [[i32; 2]; 4] = [[1, 0], [-1, 0], [0, 1], [0, -1]]
+            for d in sides { if !v.map.firm(c[0] + d[0], c[1], c[2] + d[1]) { side = math.Vec3.new(d[0].to_f32() * 0.6, -0.1, d[1].to_f32() * 0.6) } }
+        }
+        let p = vfx.Place { pos: at.add(side.scale(v.map.cell)), scale: std.f32.clamp(v.map.cell * 1.1, 0.35, 1.4), seed: v.ticks.to_u32() * 5 + i.to_u32() }
+        v.flames.push((p, (v.ticks / turn + i) % 3 == 0))
+        i += turn
+    }
+    if v.ticks % 5 == 0 { for f in v.map.fuses { if v.sparks.len() < 8 { v.sparks.push(v.map.middle_of(f.cell).add(math.Vec3.new(0.0, v.map.cell * 0.55, 0.0))) } } }
+}
+/// Light and sound of what burns near the eye.
+fn Voxels.warm(mut v: Voxels, mut k: Kit) {
+    let near: Vec<(f32, math.Vec3)> = []
+    for f in v.map.fires {
+        let at = v.map.middle_of(f.cell)
+        let d = at.distance(k.view.eye)
+        if d < 70.0 { near.push((d, at)) }
+    }
+    near.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
+    let lights: Vec<math.Vec3> = []
+    for q in near {
+        if lights.len() >= 5 { break }
+        let alone = true
+        for l in lights { if l.distance(q.1) < 4.0 { alone = false } }
+        if alone { lights.push(q.1) }
+    }
+    for i in 0..lights.len() {
+        let t = v.ticks.to_f32() * 0.11 + i.to_f32() * 2.1
+        let flicker = 0.85 + 0.15 * (t.sin() * 0.6 + (t * 2.7).sin() * 0.4)
+        k.light(gfx.Light { pos: lights[i].add(math.Vec3.new(0.0, 0.9, 0.0)), range: 11.0, color: math.Vec3.new(9.0, 3.6, 0.9).scale(flicker), shadow: false })
+    }
+    if v.water < 0.02 { k.mix.stop(v.rush, 0.6) } else if k.mix.playing(v.rush) {
+        k.mix.move_to(v.rush, v.spring, math.Vec3.ZERO)
+        k.mix.set_gain(v.rush, 0.25 + 0.7 * v.water, 0.3)
+    } else if k.find_sound("voxel water") is .Some(s) { v.rush = k.mix.play(s, mixer.Play { gain: 0.3, looped: true, fade_in: 0.2, place: .Some(mixer.Place { pos: v.spring }) }) }
+    if near.len() == 0 {
+        k.mix.stop(v.crackle, 0.8)
+        return
+    }
+    let gain = std.f32.min(0.35 + near.len().to_f32() * 0.02, 1.0)
+    if k.mix.playing(v.crackle) {
+        k.mix.move_to(v.crackle, near[0].1, math.Vec3.ZERO)
+        k.mix.set_gain(v.crackle, gain, 0.4)
+    } else if k.find_sound("voxel fire") is .Some(s) { v.crackle = k.mix.play(s, mixer.Play { gain, looped: true, fade_in: 0.6, place: .Some(mixer.Place { pos: near[0].1 }) }) }
 }
 fn cell_corner(at: [i32; 3], cell: f32) -> math.Vec3 { math.Vec3.new(at[0].to_f32(), at[1].to_f32(), at[2].to_f32()).scale(cell) }
 
 /// Makes a body of a piece whose first corner lies at `at`.
-fn Voxels.fall(mut v: Voxels, mut w: phys.World, p: voxel.Piece, vel: math.Vec3, spin: math.Vec3, at: math.Mat4) {
+fn Voxels.fall(mut v: Voxels, mut w: phys.World, p: voxel.Piece, vel: math.Vec3, spin: math.Vec3, at: math.Mat4, least: u64) {
     let middle = at.transform_point3(math.Vec3.new(p.size[0].to_f32(), p.size[1].to_f32(), p.size[2].to_f32()).scale(v.map.cell * 0.5))
     let b = v.map.palette.blocks[p.most().to_u64()].clone()
-    if p.count < v.desc.crumbs || p.kilograms <= 0.0 {
-        if p.count > 0 { v.dust.push((vfx.Place { pos: middle, tint: b.color, scale: 0.5, seed: v.ticks.to_u32() }, false)) }
+    if p.count < least || p.kilograms <= 0.0 {
+        if p.count > 0 { v.dust.push((vfx.Place { pos: middle, tint: dust_of(b), scale: 0.5, seed: v.ticks.to_u32() }, false)) }
         return
     }
     let parts: Vec<phys.Part> = []
@@ -153,16 +575,19 @@ fn Voxels.fall(mut v: Voxels, mut w: phys.World, p: voxel.Piece, vel: math.Vec3,
     let shape = w.compound(parts)
     let (pos, rot, _) = split(at)
     let body = w.add(phys.BodyDesc { shape, pos, rot, vel, spin, mass: p.kilograms, ground: b.ground, friction: 0.75, events: true, rolling: 0.06, damping: 0.02, spin_damping: 0.15 })
-    v.loose.push(Loose { body, piece: p.clone(), shape, view: NONE, was: pos, turn: rot, born: v.ticks, calm: 12 })
+    v.loose.push(Loose { body, piece: p.clone(), shape, view: NONE, was: pos, turn: rot, born: v.ticks, calm: 12, lit: v.map.fuse_in(p) })
 }
 /// Makes chunks solid where something is near, and lets go of the others after two seconds.
 fn Voxels.hold(mut v: Voxels, mut w: phys.World, who: [math.Vec3]) {
     let side = v.map.cell * 32.0
     let near: Vec<(math.Vec3, f32)> = [(p, std.f32.max(3.0, v.map.cell * 3.0)) for p in who]
-    for p in v.loose {
-        if p.going > 0 { continue }
-        let r = math.Vec3.new(p.piece.size[0].to_f32(), p.piece.size[1].to_f32(), p.piece.size[2].to_f32()).length() * 0.5 * v.map.cell
-        near.push((w.center(p.body), r + v.map.cell * 2.0 + w.velocity(p.body).length() * 0.1))
+    // Pieces of the land, and whatever else can move: rubble of a building, a ball, a cart.
+    for i in 0..w.len() {
+        if !w.alive(i) || w.mass(i) <= 0.0 { continue }
+        let b = w.bounds(i)
+        // No shape.
+        if b.min.x > b.max.x { continue }
+        near.push((b.min.add(b.max).scale(0.5), b.max.sub(b.min).length() * 0.5 + v.map.cell * 2.0 + w.velocity(i).length() * 0.1))
     }
     for n in near {
         let (lo, hi) = (n.0.sub(math.Vec3.splat(n.1)).scale(1.0 / side).floor(), n.0.add(math.Vec3.splat(n.1)).scale(1.0 / side).floor())
@@ -242,8 +667,9 @@ fn Voxels.blows(mut v: Voxels, mut w: phys.World) {
         let (body, count) = (v.loose[h.0].body, v.loose[h.0].piece.count)
         let b = v.map.palette.blocks[v.loose[h.0].piece.most().to_u64()].clone()
         v.noise.push((h.1, b.ground, std.f32.clamp(h.2 * 0.12, 0.05, 1.0)))
-        v.dust.push((vfx.Place { pos: h.1, tint: b.color, scale: std.f32.clamp(h.2 * 0.2, 0.4, 2.5), seed: v.ticks.to_u32() }, false))
+        v.dust.push((vfx.Place { pos: h.1, tint: dust_of(b), scale: std.f32.clamp(h.2 * 0.2, 0.4, 2.5), seed: v.ticks.to_u32() }, false))
         v.loose[h.0].calm = 8
+        if h.2 > 7.0 { v.light_keg(h.0, 4) }
         let power = blow(h.2, v.desc.brittle)
         if power <= 0.0 { continue }
         // The heavier the piece, the more of it a blow takes: about its own thickness.
@@ -284,7 +710,7 @@ fn Voxels.part(mut v: Voxels, mut w: phys.World, i: u64, lumps: u64) {
     for k in 0..parts.len() {
         let q = parts[k]
         let own = cell_corner([q.at[0] - p.at[0], q.at[1] - p.at[1], q.at[2] - p.at[2]], v.map.cell)
-        v.fall(mut w, q, speeds[k], spin, at.mul(math.Mat4.from_translation(own)))
+        v.fall(mut w, q, speeds[k], spin, at.mul(math.Mat4.from_translation(own)), if v.map.cell < 0.4 { v.desc.crumbs } else { 1 })
     }
 }
 fn Voxels.forget(mut v: Voxels, gone: Vec<u64>) {
@@ -325,7 +751,7 @@ fn Voxels.tell(mut v: Voxels, d: voxel.Dug) {
     let n = std.num.min(d.some.len(), 6)
     for i in 0..n {
         let s = d.some[i * d.some.len() / n]
-        let c = v.map.palette.blocks[s.1.to_u64()].color
+        let c = dust_of(v.map.palette.blocks[s.1.to_u64()])
         v.dust.push((vfx.Place { pos: s.0, tint: c, scale: std.f32.clamp(v.map.cell * 1.2, 0.5, 1.4), seed: v.ticks.to_u32() * 7 + i.to_u32() }, i % 2 == 0))
     }
     if d.some.len() > 0 { v.noise.push((d.some[0].0, b.ground, std.f32.clamp(d.kilograms / 4000.0, 0.25, 1.0))) }
@@ -336,12 +762,17 @@ fn Voxels.tell(mut v: Voxels, d: voxel.Dug) {
 pub fn Voxels.dig(mut v: Voxels, mut w: phys.World, at: math.Vec3, radius: f32, power: f32) -> voxel.Dug {
     let d = v.map.dig(at, radius, power)
     if d.count > 0 { v.tell(d) }
+    v.dig_loose(mut w, at, radius, power)
+    d
+}
+fn Voxels.dig_loose(mut v: Voxels, mut w: phys.World, at: math.Vec3, radius: f32, power: f32) {
     let gone: Vec<u64> = []
     for i in 0..v.loose.len() {
         let (body, going, size) = (v.loose[i].body, v.loose[i].going, v.loose[i].piece.size)
         if going > 0 || body == NONE { continue }
         let reach = math.Vec3.new(size[0].to_f32(), size[1].to_f32(), size[2].to_f32()).length() * 0.5 * v.map.cell
         if w.center(body).distance(at) > radius + reach * 1.8 { continue }
+        v.light_keg(i, 6 + (v.ticks + i).to_u32() % 9)
         let place = w.transform(body)
         let e = v.loose[i].piece.dig(v.map.palette, v.map.cell, w.to_local(body, at), radius, power)
         if e.count == 0 { continue }
@@ -351,14 +782,68 @@ pub fn Voxels.dig(mut v: Voxels, mut w: phys.World, at: math.Vec3, radius: f32, 
         gone.push(i)
     }
     v.forget(gone)
+}
+/// One blow with a tool along a ray: it cracks the block it meets, or a loose piece, and breaks it when the blows add up to its `hard`.
+/// So `power` 1 takes one blow for dirt and four for stone; strike about four times a second. Splinters and sound come by themselves.
+pub fn Voxels.strike(mut v: Voxels, mut w: phys.World, from: math.Vec3, dir: math.Vec3, reach: f32, power: f32) -> Option<Blow> {
+    let .Some(h) = v.ray(w, from, dir, reach) else { return .None }
+    for i in 0..v.loose.len() { if v.loose[i].body == h.id && v.loose[i].going == 0 && h.id != NONE {
+        let body = v.loose[i].body
+        v.light_keg(i, 60)
+        let into = w.to_local(body, h.pos.sub(h.nrm.scale(v.map.cell * 0.3)))
+        let .Some(c) = v.loose[i].piece.chip(v.map.palette, v.map.cell, into, power) else { return .None }
+        if v.blow_seen(h, c.0) {
+            v.tell(one(c.0.block, h.pos, c.1, v.map))
+            v.part(mut w, i, 1)
+            v.forget([i])
+        } else {
+            v.view.remove(v.loose[i].view)
+            v.loose[i].view = NONE
+            w.wake(body)
+        }
+        return .Some(Blow { hit: h, block: c.0.block, harm: c.0.harm, broke: c.0.broke, loose: true, cell: c.1 })
+    } }
+    let .Some(a) = v.map.ray(from, dir, reach, false) else { return .None }
+    let .Some(c) = v.map.chip(a.cell, power) else { return .None }
+    if v.blow_seen(a.hit, c) { v.tell(one(c.block, v.map.middle_of(a.cell), a.cell, v.map)) }
+    .Some(Blow { hit: a.hit, block: c.block, harm: c.harm, broke: c.broke, loose: false, cell: a.cell })
+}
+/// What is told of a single cell.
+fn one(block: u8, at: math.Vec3, cell: [i32; 3], m: voxel.Map) -> voxel.Dug {
+    let d = voxel.Dug { count: 1, of: Vec.filled(256, 0u32), kilograms: m.palette.blocks[block.to_u64()].density * m.cell * m.cell * m.cell, some: [(at, block)], lo: cell, hi: cell }
+    d.of[block.to_u64()] = 1
     d
 }
-/// A blast: a hole, and everything loose near it is thrown outwards. `power` as in `dig`.
+fn Voxels.blow_seen(mut v: Voxels, h: geo.Hit, c: voxel.Chip) -> bool {
+    let b = v.map.palette.blocks[c.block.to_u64()].clone()
+    v.bits.push(vfx.Place { pos: h.pos.add(h.nrm.scale(0.03)), dir: h.nrm, tint: dust_of(b), seed: v.ticks.to_u32() * 13, scale: 0.8 + 0.5 * c.harm })
+    v.knocks.push((h.pos, b.ground, 0.55 + 0.35 * c.harm, c.harm))
+    c.broke
+}
+/// A blast: a hole with cracks and soot round it, clods that fly, and everything loose near it is thrown outwards. `power` as in `dig`.
 pub fn Voxels.blast(mut v: Voxels, mut w: phys.World, at: math.Vec3, radius: f32, power: f32) -> voxel.Dug needs { std.tasks.Tasks } {
-    let d = v.dig(mut w, at, radius, power)
-    // What it cut free flies too, so it has to come away first.
-    for p in v.map.loose() { v.fall(mut w, p, math.Vec3.ZERO, math.Vec3.ZERO, math.Mat4.from_translation(cell_corner(p.at, v.map.cell))) }
+    let d = v.tear(mut w, at, radius, power)
     w.blast(at, radius * 2.5, power * 60.0)
+    d
+}
+/// The same without the push on loose bodies.
+fn Voxels.tear(mut v: Voxels, mut w: phys.World, at: math.Vec3, radius: f32, power: f32) -> voxel.Dug needs { std.tasks.Tasks } {
+    let (d, clods) = v.map.dig_lumps(at, radius, power, v.desc.rubble)
+    if d.count > 0 { v.tell(d) }
+    v.dig_loose(mut w, at, radius, power)
+    let _ = v.map.shatter(at, radius, power)
+    for q in clods {
+        if v.map.cell < 0.4 && q.count < v.desc.crumbs { continue }
+        let corner = cell_corner(q.at, v.map.cell)
+        let away = corner.add(math.Vec3.new(q.size[0].to_f32(), q.size[1].to_f32(), q.size[2].to_f32()).scale(v.map.cell * 0.5)).sub(at)
+        let (a, b) = (unit(q.at, 1), unit(q.at, 2))
+        // Up as well as out, or most would only roll against the wall of the hole.
+        let push = std.f32.min(power, 14.0)
+        let vel = math.Vec3.new(away.x, away.y.abs(), away.z).normalize_or_zero().scale(3.0 + push * 0.55 * (0.5 + a)).add(math.Vec3.new(0.0, 4.0 + push * 0.6 * b, 0.0))
+        v.fall(mut w, q, vel, math.Vec3.new(a - 0.5, b - 0.5, 0.5 - a).scale(9.0), math.Mat4.from_translation(corner), 1)
+    }
+    // What it cut free flies too, so it has to come away first.
+    for p in v.map.loose() { v.fall(mut w, p, math.Vec3.ZERO, math.Vec3.ZERO, math.Mat4.from_translation(cell_corner(p.at, v.map.cell)), v.desc.crumbs) }
     d
 }
 /// The first cell or loose piece a ray meets: a cell with its place, or the number of a piece in `loose`.
@@ -381,7 +866,7 @@ pub fn Voxels.draw(mut v: Voxels, mut k: Kit, w: phys.World) needs { rhi.Host, s
         if p.view == NONE { continue }
         if p.going > 0 {
             // Sinks and shrinks where it lay.
-            let s = p.going.to_f32() / 45.0
+            let s = p.going.to_f32() / p.fade
             let half = math.Vec3.new(p.piece.size[0].to_f32(), p.piece.size[1].to_f32(), p.piece.size[2].to_f32()).scale(v.map.cell * 0.5)
             v.view.push(p.view, p.last.mul(math.Mat4.from_translation(half)).mul(math.Mat4.from_scale(math.Vec3.splat(s))).mul(math.Mat4.from_translation(half.neg())))
             continue
@@ -399,13 +884,55 @@ pub fn Voxels.draw(mut v: Voxels, mut k: Kit, w: phys.World) needs { rhi.Host, s
         let _ = k.burst_as("voxel dust", dust[i].0)
         if dust[i].1 { let _ = k.burst_as("voxel chips", dust[i].0) }
     }
+    let bits = std.mem.take(mut v.bits)
+    for i in 0..std.num.min(bits.len(), 8) { let _ = k.burst_as("voxel bits", bits[i]) }
+    let knocks = std.mem.take(mut v.knocks)
+    for i in 0..std.num.min(knocks.len(), 4) {
+        let q = knocks[i]
+        // The pitch rises as the block gives way.
+        k.play("voxel hit ${sound_of(q.1)} ${(v.ticks + i) % 3}", mixer.Play { gain: q.2, pitch: 0.88 + 0.3 * q.3, place: .Some(mixer.Place { pos: q.0 }) })
+    }
+    let trickles = std.mem.take(mut v.trickles)
+    for i in 0..std.num.min(trickles.len(), 10) { let _ = k.burst_as("voxel trickle", trickles[i]) }
+    v.warm(mut k)
+    let flames = std.mem.take(mut v.flames)
+    for i in 0..std.num.min(flames.len(), 14) {
+        let _ = k.burst_as("voxel flame", flames[i].0)
+        if flames[i].1 { let _ = k.burst_as("voxel smoke", flames[i].0) }
+    }
+    let sparks = std.mem.take(mut v.sparks)
+    for i in 0..std.num.min(sparks.len(), 8) { let _ = k.burst_as("voxel fuse", vfx.Place { pos: sparks[i], seed: i.to_u32() }) }
+    let bangs = std.mem.take(mut v.bangs)
+    for i in 0..std.num.min(bangs.len(), 4) {
+        let _ = k.burst_as("voxel blast", vfx.Place { pos: bangs[i].0, scale: bangs[i].1 * 0.42, seed: i.to_u32() })
+        k.play("voxel blast", mixer.Play { gain: 1.0, pitch: 0.9 + (v.ticks % 7).to_f32() * 0.04, place: .Some(mixer.Place { pos: bangs[i].0 }) })
+    }
+    let hisses = std.mem.take(mut v.hisses)
+    for i in 0..std.num.min(hisses.len(), 2) { k.play("voxel fuse", mixer.Play { gain: 0.5, pitch: 1.3, place: .Some(mixer.Place { pos: hisses[i] }) }) }
+    let groans = std.mem.take(mut v.groans)
+    for i in 0..std.num.min(groans.len(), 2) {
+        let q = groans[i]
+        k.play(if q.1 == geo.WOOD { "voxel creak wood" } else { "voxel creak stone" }, mixer.Play { gain: 0.4 + 0.5 * q.2, pitch: 0.75 + 0.2 * q.2 + (v.ticks % 5).to_f32() * 0.03, place: .Some(mixer.Place { pos: q.0 }) })
+    }
     let noise = std.mem.take(mut v.noise)
     for i in 0..noise.len() {
         if i >= 4 { break }
-        let name = match noise[i].1 { geo.WOOD => "voxel wood", geo.GRASS | geo.DIRT | geo.SAND | geo.SNOW | geo.GRAVEL | geo.MUD => "voxel soft", geo.ICE => "voxel glass", _ => "voxel stone" }
-        k.play(name, mixer.Play { gain: noise[i].2, pitch: 0.9 + (i * 7 % 5).to_f32() * 0.06, place: .Some(mixer.Place { pos: noise[i].0 }) })
+        k.play("voxel ${sound_of(noise[i].1)}", mixer.Play { gain: noise[i].2, pitch: 0.9 + (i * 7 % 5).to_f32() * 0.06, place: .Some(mixer.Place { pos: noise[i].0 }) })
     }
     v.view.upload()
+}
+fn sound_of(ground: u32) -> str { match ground { geo.WOOD => "wood", geo.GRASS | geo.DIRT | geo.SAND | geo.SNOW | geo.GRAVEL | geo.MUD => "soft", geo.ICE => "glass", _ => "stone" } }
+/// The colour of the dust of a block: paler than itself, and earth for turf.
+fn dust_of(b: voxel.Block) -> math.Vec3 {
+    let c = if b.side is .Edge { b.second } else { b.color }
+    let grey = (c.x + c.y + c.z) / 3.0
+    c.lerp(math.Vec3.splat(grey), 0.45).scale(1.15)
+}
+/// 0 to 1, by a cell alone.
+@overflow(wrap) fn unit(c: [i32; 3], salt: u32) -> f32 {
+    let h = c[0].cast_unsigned() * 0x8da6b343 ^ c[1].cast_unsigned() * 0xd8163841 ^ c[2].cast_unsigned() * 0xcb1ab31f ^ salt * 0x9e3779b9
+    h = (h ^ h >> 15) * 0x2c1b3c6d
+    ((h ^ h >> 13) & 0xffffff).to_f32() / 16777216.0
 }
 /// Inside your own shadow, opaque and late passes.
 pub fn Voxels.cast(v: Voxels, mut c: rhi.Cmd) { v.view.cast(mut c) }

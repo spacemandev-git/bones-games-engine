@@ -230,10 +230,12 @@ fn drive(mut car: vehicle.Car, mut body: vehicle.Body, i: app.Input, land: geo.H
 In a kit game `kit.Voxels` does everything (`games/start_blocks`); this is the bare package. Words for land: `voxel.known_words()`; forms for buildings: engine/voxel/README.md.
 ```blood
 fn diggings(at: math.Vec3) -> voxel.Map needs { std.tasks.Tasks } fails { voxel.Bad } {
-    let m = voxel.Map.new(voxel.MapDesc { recipe: .Some(voxel.describe("green hills with caves and a lake", 3).0) })
+    let m = voxel.Map.new(voxel.MapDesc { recipe: .Some(voxel.describe("green hills with caves and a lake", 3).0), burden: 1.0, fires: 150, flow: 40 })   // weight counts, wood burns, water runs
     let _ = m.follow(at, 6, 1000)                                      // every tick with 1: a column at a time
     let _ = m.sketch("box brick at=0,0,0 size=8,4,6 hollow=1\nbox air at=3,1,-0.5 size=2,2,2", at)?
     let _ = m.dig(at, 3.0, 9.0)                                        // metres, hardest block it takes in the middle; stone is 4
+    m.tick()                                                           // every tick; m.news: what creaks, snaps, goes off
+    let _ = m.chip(m.cell_at(at), 1.0)                                 // one blow of a pick: cracks first, then breaks
     for p in m.loose() { let _ = p.kilograms }                         // what nothing holds now, out of the map
     m
 }
@@ -380,7 +382,7 @@ fn rock(mut store: asset.Store) -> asset.Handle { store.load("rock.glb") }      
 
 ### net: rollback for 2 to 8, or a host for more
 Rollback needs a deterministic tick and three functions, `save`, `load` and `tick`. Copy `games/net_demo/arena.blood`; try it with
-`tools/net-two.sh GAME "120 20 5"`. Play across the internet needs a relay you run yourself (`tools/relay`).
+`tools/net-two.sh GAME "120 20 5"`. Across the internet: an invitation by chat with no server (`Online.invite`, pages in `games/start_coop/invite.blood`), or a relay you run yourself (`tools/relay`), with direct lines where they are possible (`RoomDesc.direct`).
 A room is for people who trust each other. For strangers use `realm`.
 
 ### realm: a world on a server, for hundreds of strangers

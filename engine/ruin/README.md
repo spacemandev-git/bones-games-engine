@@ -13,6 +13,7 @@ let house = batch.add(view.model())                                // or batch.a
 
 ruins.hit(mut world, at, dir, 60000.0)                             // joules: hammer 500, bullet 3000, cannonball 100000
 ruins.blast(mut world, at, 4.0, 2000000.0)                         // radius, joules
+ruins.footing(0.4) { p => is_firm(p) }                             // asks what is under the foundations: what lost its ground hangs on the rest, or falls
 ruins.ignite(world, at, 0.5)                                       // wood, thatch and roofs burn from there; douse(world, at, 2.0) puts it out
 ruins.step(mut world)                                              // instead of world.step(): bodies that collide with it break it
                                                                    // or, with others round the same step: before(mut world), world.step(), after(mut world)

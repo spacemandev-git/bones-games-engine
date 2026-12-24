@@ -1,0 +1,123 @@
+namespace net
+
+fn desk(n: u64, code: str) -> Vec<Direct> {
+    let key = RoomKey.new("direct", code)
+    let all: Vec<Direct> = []
+    for i in 0..n { all.push(Direct.new(key, 100 + i * 7 % 5)) }
+    all
+}
+/// Passes on what they say, at the addresses 1, 2, 3…, and connects whoever has the other's card, unless `blocked`.
+fn pass_on(mut all: Vec<Direct>, now: u64, loss: u64, blocked: bool) {
+    let n = all.len()
+    let mail: Vec<(u64, Packet)> = []
+    for i in 0..n {
+        all[i].update(now)
+        for k in 0..all[i].paths.len() {
+            if all[i].paths[k].live && all[i].paths[k].card.is_empty() && (all[i].paths[k].calls || !all[i].paths[k].theirs.is_empty()) {
+                let text = "card of ${i} call ${all[i].paths[k].call}"
+                all[i].carry(now, k, text)
+            }
+        }
+        let said = std.mem.take(mut all[i].out)
+        for p in said { mail.push((i, Packet { to: p.to, data: p.data.clone() })) }
+    }
+    let dice = Rng { state: now * 7919 }
+    for m in mail {
+        if loss > 0 && dice.below(loss) == 0 { continue }
+        for i in 0..n { if i != m.0 && (m.1.to == 0 || m.1.to == i + 1) { assert all[i].hear(now, m.0 + 1, m.1.data) } }
+    }
+    // A line stands when both ends know each other's cards for the same call, and breaks when one end lets go.
+    for i in 0..n { for k in 0..all[i].paths.len() {
+        let p = all[i].paths[k].clone()
+        if !p.live { continue }
+        let j = p.at - 1
+        let both = all[j].paths.any { x => x.at == i + 1 && x.live && x.call == p.call && !x.theirs.is_empty() && !x.card.is_empty() } && !p.theirs.is_empty() && !p.card.is_empty()
+        if both && !p.open && !blocked { all[i].opened(now, k) } else if !both && p.open { all[i].lost(now, k) }
+    } }
+}
+test "everybody at a relay finds a direct line to everybody, also when words get lost" {
+    for loss in [0u64, 2, 3] {
+        let all = desk(5, "ABCDEFGHJKLMNPQR")
+        for t in 1..600u64 { pass_on(mut all, t * 100, loss, false) }
+        for i in 0..5u64 {
+            assert all[i].paths.len() == 4
+            for p in all[i].paths { assert p.open && p.theirs == "card of ${p.at - 1} call ${p.call}" }
+        }
+    }
+}
+test "of two exactly one calls, and packets change over from the relay to the line and back" {
+    let all = desk(2, "ABCDEFGHJKLMNPQR")
+    assert all[0].route(0, 2) == (.None, true)
+    for t in 1..10u64 { pass_on(mut all, t * 100, 0, false) }
+    assert all[0].paths[0].calls != all[1].paths[0].calls
+    let now: u64 = 5000
+    assert all[0].heard(now, 0) == 2
+    assert all[0].route(now + 100, 2) == (.Some(0), false)
+    // Silence: both ways, until something comes again.
+    assert all[0].route(now + QUIET_MS, 2) == (.Some(0), true)
+    assert all[0].paths[0].due(now)
+    // Unknown addresses, and everybody, take the relay.
+    assert all[0].route(now, 3) == (.None, true)
+}
+test "calls that lead nowhere are given up and tried again, more and more seldom" {
+    let all = desk(2, "ABCDEFGHJKLMNPQR")
+    for t in 1..6000u64 { pass_on(mut all, t * 100, 0, true) }
+    let i: u64 = if all[0].paths[0].calls { 0 } else { 1 }
+    assert all[i].paths[0].rest == 60000 && !all[i].paths[0].open
+    // As soon as the way is free, the next call gets through.
+    for t in 6000..6800u64 { pass_on(mut all, t * 100, 0, false) }
+    assert all[0].paths[0].open && all[1].paths[0].open && all[0].paths[0].call == all[1].paths[0].call
+}
+test "a line that breaks at one end only is made again" {
+    let all = desk(2, "ABCDEFGHJKLMNPQR")
+    for t in 1..10u64 { pass_on(mut all, t * 100, 0, false) }
+    let i: u64 = if all[0].paths[0].calls { 1 } else { 0 }
+    all[i].lost(1000, 0)
+    for t in 10..200u64 { pass_on(mut all, t * 100, 0, false) }
+    assert all[0].paths[0].open && all[1].paths[0].open && all[0].paths[0].call == all[1].paths[0].call && all[0].paths[0].call > 1
+}
+test "whoever comes back to the relay under another address is the same person" {
+    let all = desk(2, "ABCDEFGHJKLMNPQR")
+    for t in 1..10u64 { pass_on(mut all, t * 100, 0, false) }
+    let again = all[1].word(SAY_HERE, 0, 0, "")
+    assert all[0].hear(2000, 77, again) && all[0].paths.len() == 1 && all[0].paths[0].at == 77 && all[0].paths[0].open
+}
+test "words without the room's key, changed or cut ones do nothing, and room packets are left alone" {
+    let all = desk(2, "ABCDEFGHJKLMNPQR")
+    let strange = desk(1, "RQPNMLKJHGFEDCBA")
+    let good = all[1].word(SAY_CARD, all[0].me, 1, "card")
+    assert all[0].hear(1, 5, strange[0].word(SAY_HERE, 0, 0, "")) && all[0].paths.is_empty()
+    for i in 1..good.len() {
+        let bad = good.clone()
+        bad[i] = bad[i] ^ 1
+        let _ = all[0].hear(1, 5, bad)
+        let _ = all[0].hear(1, 5, good[0..i])
+    }
+    assert all[0].paths.is_empty()
+    assert !all[0].hear(1, 5, letter(all[0].key, 1, 2, [1u8, 2, 3]))
+    // Our own words, come back to us, and words for somebody else.
+    let own = all[0].word(SAY_HERE, 0, 0, "")
+    assert all[0].hear(1, 5, own) && all[0].paths.is_empty()
+    assert all[0].hear(1, 5, all[1].word(SAY_CARD, 12345, 1, "card")) && all[0].paths.is_empty()
+    assert all[0].hear(1, 5, good) && all[0].paths.len() == 1
+}
+test "a room full of strange runs cannot grow the list for ever" {
+    let all = desk(1, "ABCDEFGHJKLMNPQR")
+    for i in 0..200u64 {
+        let other = Direct.new(all[0].key, 5000 + i)
+        let _ = all[0].hear(1000 + i, 9, other.word(SAY_HERE, 0, 0, ""))
+        assert all[0].paths.len() <= MAX_PATHS
+    }
+    // Those who went silent make room for who comes later.
+    for t in 0..1000u64 { all[0].update(1000 + t * 100) }
+    assert all[0].paths.is_empty()
+    let late = Direct.new(all[0].key, 9999)
+    let _ = all[0].hear(150000, 9, late.word(SAY_HERE, 0, 0, ""))
+    assert all[0].paths.any { p => p.who == 9999 }
+}
+test "the relay's name in its address" {
+    assert host_of("ws://192.168.1.5:47790") == "192.168.1.5"
+    assert host_of("wss://relay.example.com/room?x=1:2") == "relay.example.com"
+    assert host_of("ws://[::1]:47790/") == "[::1]"
+    assert host_of("nonsense") == ""
+}

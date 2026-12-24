@@ -99,7 +99,9 @@ if k.camera_image(map) is .Some(i) { k.ui.picture(i, 160.0, 160.0) }  // the sam
 ```blood
 let land = kit.Voxels.new(mut k, kit.VoxelsDesc { map: voxel.MapDesc { recipe: .Some(voxel.describe("hills with caves", 1).0) } })
 land.step(mut world, [me])                               // each tick instead of world.step(); then land.broken, for scores
-let _ = land.blast(mut world, at, 4.0, 9.0)              // metres, and the hardest block it breaks in the middle; or dig
+let _ = land.strike(mut world, eye, dir, 5.0, 1.0)       // one blow of a pick, 5 m far: cracks, chips and a knock; four break stone
+let _ = land.blast(mut world, at, 4.0, 9.0)              // metres, and the hardest block it breaks in the middle: hole, cracks, soot, rubble; or dig
+let bag = land.gather(mut world, me, 1.7, 3)             // takes in rubble of up to 3 cells nearby; how many of each block
 land.draw(mut k, world); land.show(mut k)                // instead of k.show()
 
 let wrecks = kit.Wrecks.new(mut k, mut world, ruin.Options {})
@@ -113,6 +115,11 @@ an edit of the file builds only that house anew, and people find the way through
 `level.blast(at, 4.0, 2000000.0)`, `level.hit(at, dir, 1000.0)`, `level.ignite(at, 0.5)` and `level.douse(at, 2.5)`, which do nothing in a scene without such houses. More is in `level.wrecks[0]`.
 Wood and thatch burn: `ignite` starts at one place, the fire climbs, eats the roof and goes out by itself, and leaves walls with soot, chimneys and black posts.
 Every material cracks, breaks and lands with a sound of its own, deeper for larger pieces and louder for harder blows; what bears too much groans, more rarely the longer nothing breaks. They were tuned by spectrum and loudness, not by ear.
+
+**Houses on blocks**: `wrecks.step_on(mut land, mut k, mut world, [me])` is the tick of both, `wrecks.blast_on(mut land, mut world, at, radius, power)` one blast for both. Dig the ground from under a house and it hangs on to
+the rest of itself, cracks, and tips into the hole; powder tears its walls, rubble dents the land, fire crosses over. `SCENE=village` of `games/voxel_demo` shows it.
+`step` is `land.before(mut world, [me]); world.step(); land.after(mut world)`: write it out when something else has a part in the same tick. `burden`, `fires`, `flow` in its `MapDesc` make spans creak, wood burn and
+water run ([what each does](../voxel/README.md)); flames, smoke, light, dust and sound come by themselves, and pieces that come to rest straight are land again (`settle: false` leaves them lying); what comes to rest on a player's head breaks up there. Building is `land.map.set`.
 
 `kit.blueprint(house)` is the text `ruin` builds it from, to change before `wrecks.add`. A castle is thirteen structures side by side (`kit.blueprints`): keep, walls, towers and gate, 15,800 pieces, each of which can fall without the others. Rooms, walls, windows, floors, stairs, hipped roofs and chimneys are those of the house. Its outer doors are shut
 until something breaks them in: three blows of 1,000 J or two of 2,000, `wrecks.ruins.hit(mut world, at, dir, joules)`. Curved and broken roofs become straight; porches, dormers and furniture stay behind. A cottage has about 750 pieces and is ready in 40 ms, a house of three storeys 2,800 in 190 ms: make them while loading. `games/wreck_demo` is a street of five, 10,400 pieces: blowing up two costs at most 7.9 ms a tick.
@@ -145,7 +152,7 @@ For [players who are programs](../../docs/PLAYERS.md) it also tells the camera, 
 | start_third in the browser | 6 MB with its files |
 
 ## Limits
-- `Voxels` and `Wrecks` each step the world themselves: a game that has both uses their halves, `before` and `after`. Voxels are no block of scene files.
+- A house of `Wrecks` does not weigh on the blocks under it: a crust of turf over a cave carries it until the crust falls (`burden`). `Voxels` are no block of scene files.
 - A palace stands on terraces and is too large to break; in a scene it stands whole, and the log says so. A castle breaks without its stairs, smithy and barn. A building with `breaks` has empty rooms and is not `ruined` or `worn`; over WebGL2 it has plain colours.
 - Four players at one screen, and a game for several is not one over the network: that is `--kind coop`, and the two are not joined.
 - The first player's keys can be changed in the settings, the arrows' only by the game (`bind_right`). Aiming by tilting the gamepad works in games for one.

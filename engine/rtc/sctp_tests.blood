@@ -1,0 +1,149 @@
+namespace rtc
+
+/// Two ends without anything in between.
+struct Line { a: Sctp, b: Sctp, now: u64 = 0, from_a: Vec<Mail> = [], from_b: Vec<Mail> = [] }
+/// `first` is the number of A's first chunk, `order` that of its first message in order.
+fn Line.new(first: u32, order: u16) -> Line {
+    let (x, y) = (Well { key: [3u8; 32] }, Well { key: [4u8; 32] })
+    let l = Line { a: Sctp.new(mut x, 0), b: Sctp.new(mut y, 0) }
+    let n = 0x100000000 + first.to_u64()
+    l.a.first = n
+    l.a.next = n
+    l.a.base = n
+    l.a.calmed = n
+    l.a.forwarded = n
+    l.a.order = order
+    l.b.turn[1] = order
+    l
+}
+/// Everything that wants to leave arrives, but for what `spoil` makes of it: a wrong packet with a right sum on top.
+fn Line.step(mut l: Line, k: Limits, mut d: Dice, spoil: u64) {
+    let (x, y): (Vec<Vec<u8>>, Vec<Vec<u8>>) = ([], [])
+    l.now += 10
+    l.a.flush(l.now, k, true, mut x)
+    l.b.flush(l.now, k, true, mut y)
+    for p in x {
+        if d.below(100) < spoil { l.b.take(l.now, forged(mut d, p), k, mut l.from_a) }
+        l.b.take(l.now, p, k, mut l.from_a)
+    }
+    for p in y {
+        if d.below(100) < spoil { l.a.take(l.now, forged(mut d, p), k, mut l.from_b) }
+        l.a.take(l.now, p, k, mut l.from_b)
+    }
+}
+fn forged(mut d: Dice, p: [u8]) -> Vec<u8> {
+    let q = p.to_vec()
+    for _ in 0..1 + d.below(4) { if q.len() > TOP {
+        let at = TOP + d.below(q.len() - TOP)
+        q[at] = if d.below(2) == 0 { q[at] ^ (1u64 << d.below(8)).to_u8() } else { [0u8, 1, 0x7f, 0x80, 0xff][d.below(5)] }
+    } }
+    if d.below(4) == 0 { q.truncate(TOP + d.below(q.len() - TOP) / 4 * 4) }
+    if q.len() < TOP { return q }
+    q.put_u32_le(8, 0)
+    stamped(move q)
+}
+test "the numbers of chunks and of messages go round" {
+    let l = Line.new(0xfffffff0, 65500)
+    let (k, d) = (Limits {}, Dice { s: 1 })
+    for _ in 0..5u32 { l.step(k, mut d, 0) }
+    assert l.a.stage == .Up && l.b.stage == .Up
+    for i in 0..200u64 {
+        l.a.tell(FIRM, letters(2000, i))
+        l.a.tell(LOOSE, letters(5, i))
+        l.step(k, mut d, 0)
+    }
+    for _ in 0..50u32 { l.step(k, mut d, 0) }
+    let n: u64 = 0
+    for m in l.from_a { if m.channel == FIRM {
+        assert m.data == letters(2000, n)
+        n += 1
+    } }
+    assert n == 200 && l.from_a.len() == 400 && l.a.next >= 0x200000000 && l.a.air.is_empty() && l.b.turn[1] == 164
+}
+/// A chunk of data as `Sctp.data` gets it.
+fn part(n: u64, channel: u16, order: u16, text: [u8]) -> Vec<u8> {
+    let b: Vec<u8> = []
+    b.push_u32_be(low(n))
+    b.push_u16_be(channel)
+    b.push_u16_be(order)
+    b.push_u32_be(BYTES)
+    b.push_bytes(text)
+    b
+}
+test "messages behind one that was given up are handed over in order" {
+    let l = Line.new(100, 0)
+    let k = Limits {}
+    let d = Dice { s: 1 }
+    for _ in 0..5u32 { l.step(k, mut d, 0) }
+    let n = l.b.had + 1
+    let mail: Vec<Mail> = []
+    // The first loses its end, the second is whole, the third has two parts, the fourth is only begun.
+    l.b.data(0, 2, part(n, 1, 0, b"lost"), k, mut mail)
+    l.b.data(0, 1, part(n + 4, 1, 2, b"rd"), k, mut mail)
+    l.b.data(0, 3, part(n + 2, 1, 1, b"second"), k, mut mail)
+    l.b.data(0, 2, part(n + 3, 1, 2, b"thi"), k, mut mail)
+    l.b.data(0, 2, part(n + 5, 1, 3, b"fou"), k, mut mail)
+    assert mail.is_empty() && l.b.held > 0
+    let f: Vec<u8> = []
+    f.push_u32_be(low(n + 1))
+    f.push_u16_be(1)
+    f.push_u16_be(0)
+    l.b.skip(0, f, k, mut mail)
+    assert mail.len() == 2 && mail[0].data.view_of().eq(b"second") && mail[1].data.view_of().eq(b"third") && l.b.had == n + 5
+    l.b.data(0, 1, part(n + 6, 1, 3, b"rth"), k, mut mail)
+    assert mail.len() == 3 && mail[2].data.view_of().eq(b"fourth") && l.b.held == 0
+}
+test "a message given up halfway leaves nothing behind, also when all that was sent of it arrives late" {
+    let l = Line.new(100, 0)
+    let k = Limits {}
+    let d = Dice { s: 1 }
+    for _ in 0..5u32 { l.step(k, mut d, 0) }
+    l.a.tell(LOOSE, letters(100000, 1))
+    let late: Vec<Vec<u8>> = []
+    l.a.flush(l.now, k, true, mut late)
+    assert late.len() > 1 && l.a.loose.begun()
+    // Nothing is confirmed in time.
+    l.now += 5000
+    let more: Vec<Vec<u8>> = []
+    l.a.flush(l.now, k, true, mut more)
+    assert l.a.loose.is_empty() && l.a.waiting == 0
+    for p in late { l.b.take(l.now, p, k, mut l.from_a) }
+    assert l.b.held > 0
+    for p in more { l.b.take(l.now, p, k, mut l.from_a) }
+    for _ in 0..200u32 { l.step(k, mut d, 0) }
+    assert l.b.held == 0 && l.b.pieces.is_empty() && l.a.air.is_empty() && l.a.flying == 0 && l.from_a.is_empty()
+}
+test "crumbs and gaps fill no more memory than they may" {
+    let l = Line.new(100, 0)
+    let k = Limits { message: 10000, memory: 50000 }
+    let d = Dice { s: 1 }
+    for _ in 0..5u32 { l.step(k, mut d, 0) }
+    let n = l.b.had + 1
+    let mail: Vec<Mail> = []
+    // The middles of messages that never begin; every second one, then all.
+    for i in 0..2000u64 { l.b.data(0, 0, part(n + 1 + i * 2, 0, 0, b"x"), k, mut mail) }
+    assert l.b.ahead.all.len() <= GAPS && l.b.held <= k.memory
+    for i in 0..20000u64 { l.b.data(0, 0, part(n + i, 0, 0, b"xyz"), k, mut mail) }
+    assert l.b.held <= k.memory + k.message * 2 && l.b.pieces.len() * COST <= k.memory + k.message * 2 && mail.is_empty()
+    // A message longer than what was agreed on is thrown away once it is whole.
+    let v = Line.new(100, 0)
+    for _ in 0..5u32 { v.step(k, mut d, 0) }
+    v.a.tell(FIRM, letters(10001, 1))
+    v.a.tell(FIRM, letters(10000, 2))
+    for _ in 0..40u32 { v.step(k, mut d, 0) }
+    assert v.from_a.len() == 1 && v.from_a[0].data == letters(10000, 2)
+}
+test "a wrong packet with a right sum breaks nothing" (seed: u64) {
+    let (k, d) = (Limits { message: 40000, memory: 100000 }, Dice { s: seed })
+    let l = Line.new(d.below(0xffffffff).to_u32(), 65530)
+    for i in 0..400u64 {
+        if l.a.waiting < 100000 { l.a.tell((i % 2).to_u32(), letters(d.below(5000), i)) }
+        if l.b.waiting < 100000 { l.b.tell((i % 2).to_u32(), letters(d.below(5000), i)) }
+        if i == 350 { l.a.leave(l.now) }
+        l.step(k, mut d, 20)
+        assert l.a.held <= k.memory + k.message * 2 && l.b.held <= k.memory + k.message * 2
+        for m in l.from_a { assert m.data.len() <= k.message }
+        l.from_a.clear()
+        l.from_b.clear()
+    }
+}

@@ -125,7 +125,7 @@ Node and `lld` are often older there: [Linux](docs/LINUX.md) says where to get t
 
 ```sh
 # 1. The Blood compiler, in the version this engine is tested with
-curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh && sh install.sh --version 0.0.20
+curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh && sh install.sh --version 0.0.21
 export PATH="$HOME/.blood/bin:$PATH"
 
 # 2. The engine
@@ -168,11 +168,11 @@ blood pkg fetch        # the libraries of the new version
 tools/blood check
 ```
 
-- **The compiler comes by itself.** `workspace.blood` names Blood 0.0.20, and `blood` 0.0.19 fetches it at the first command, into `~/.blood/toolchains` (about 230 MB). It is used in this folder only; your default stays. Tried on macOS and on Linux, x86-64 and arm64.
-- **Without that download**, set `BLOOD_TOOLCHAIN_AUTO=0`. `blood` then stops and names the version it lacks, and `blood toolchain install 0.0.20` fetches it when you want.
-- **One compiler takes one version of Bones.** A checkout of 0.2.0 needs Blood 0.0.19: `BLOOD_TOOLCHAIN=0.0.19 tools/blood check`, if 0.0.20 is your default.
+- **The compiler comes by itself.** `workspace.blood` names Blood 0.0.21, and an older `blood` (0.0.19 or later) fetches it at the first command, into `~/.blood/toolchains` (about 230 MB). It is used in this folder only; your default stays. Tried on macOS and on Linux, x86-64 and arm64.
+- **Without that download**, set `BLOOD_TOOLCHAIN_AUTO=0`. `blood` then stops and names the version it lacks, and `blood toolchain install 0.0.21` fetches it when you want.
+- **One compiler takes one version of Bones.** A checkout of 0.3.0 needs Blood 0.0.20: `BLOOD_TOOLCHAIN=0.0.20 tools/blood check`, if 0.0.21 is your default.
 - **Games made by `tools/bones new`** stand in `games/` and use the compiler and the lock of the checkout. Nothing to do.
-- **A project in a folder of its own** has a lock of its own: run `blood toolchain use 0.0.20` there, then `blood pkg lock`.
+- **A project in a folder of its own** has a lock of its own: run `blood toolchain use 0.0.21` there, then `blood pkg lock`.
 
 ## Use it with your agent
 
@@ -310,7 +310,8 @@ build/model_demo guide recipes      # teaches the language
 ```
 
 ### Multiplayer
-- **[net](engine/net/README.md)**: rollback for 2 to 8 players, or a host that sends each client what is near it. Rooms by code, late joining, a new host when the old one leaves, and a relay of your own for play across the internet.
+- **[net](engine/net/README.md)**: rollback for 2 to 8 players, or a host that sends each client what is near it. Rooms by code, late joining, a new host when the old one leaves, and play across the internet: straight from one player to another by an invitation in any chat, or through a relay of your own.
+- **[rtc](engine/rtc/README.md)**: the other end of a browser's `RTCDataChannel`, so that a native game talks straight to a browser or to another native game, through most home routers. Nobody has audited its encryption, nor the curve in [p256](engine/p256/README.md). `net` uses it for direct lines.
 - **[realm](engine/realm/README.md)**: a world on a server of its own that hundreds or thousands share, for native games and browsers: encrypted, saved every second, with limits against strangers. [ws](engine/ws/README.md) has the sockets, [swarm](tools/swarm/README.md) the thousand test players.
 
 ### Life in a world
@@ -405,7 +406,7 @@ One Apple M4 with 10 cores, 1920 × 1080 unless a line says otherwise, **while m
 - Ray tracing by the graphics card is an experiment for native games. Browsers have none.
 - Compressed textures are off by default, and not tried on a real phone yet. How much they save depends on the scene: at 1080p the jungle demo needs 404 instead of 756 MB of texture memory, the neon street as much as before. Details: [press](engine/press/README.md).
 - Audio has been checked by analysis, never by ear.
-- Play across the internet needs a relay that you run ([tools/relay](tools/relay)), whose packets are signed, not encrypted, or a world server ([realm](engine/realm/README.md)), whose packets are. Two physical machines have not been tried.
+- Play across the internet needs a relay that you run ([tools/relay](tools/relay)), whose packets are signed, not encrypted, an invitation between two networks that let direct lines through, or a world server ([realm](engine/realm/README.md)), whose packets are. Two physical machines have not been tried.
 - Generated people can be low-poly, painted or realistic. Realistic faces are good at the distance of a conversation, not in a close-up. Voices are babble with the melody of the sentence, not words.
 - The `describe` functions know a fixed set of words and skip the others, and say so.
 - The first start of a game on a busy Mac can wait a minute or more while the system compiles shaders. The tools say what they wait for; later starts take seconds.
@@ -420,7 +421,7 @@ The package READMEs name further limits.
 
 ## Packages
 
-60 packages under `engine/`. Most depend only on the foundation ones and take plain data from the others. `stage`, `cast`, `kit` and `theatre` are built from several.
+62 packages under `engine/`. Most depend only on the foundation ones and take plain data from the others. `stage`, `cast`, `kit` and `theatre` are built from several.
 
 | Group | Packages |
 | --- | --- |
@@ -428,11 +429,11 @@ The package READMEs name further limits.
 | Look | `sky` `gi` `rays` `mat` `press` `vgeo` `vfx` `wgsl` |
 | World | `globe` `stage` `terrain` `voxel` `foliage` `town` `dungeon` `plans` `floorplan` `city` `water` `scene` |
 | Motion | `phys` `vehicle` `cloth` `ruin` `fluid` `anim` `cast` |
-| Play | `kit` `logic` `nav` `net` `ws` `realm` `organ` `graft` `nerve` `wasm` `residents` |
+| Play | `kit` `logic` `nav` `net` `rtc` `p256` `ws` `realm` `organ` `graft` `nerve` `wasm` `residents` |
 | Senses | `mixer` `ui` `sprite` `art` `puppet` `letters` `lines` `seq` `theatre` |
 | Making | `model` `asset` `blocks` `gltf` `agent` `hotload` `episode` `bench` |
 
-How they fit together: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Commands for people: `tools/blood check`, `tools/test.sh NAME` (tests of one package; without a name all of them and 23 other suites), `tools/blood lint`.
+How they fit together: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Commands for people: `tools/blood check`, `tools/test.sh NAME` (tests of one package; without a name all of them and 24 other suites), `tools/blood lint`.
 Use `tools/blood` instead of `blood`: it limits how many compilers run at once.
 
 ## Contributing

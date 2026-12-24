@@ -265,11 +265,11 @@ Change `life: 20.0` into the decal to let each mark fade after 20 seconds; `f.de
 Packages: `kit` `math` `phys` `rhi` `voxel`
 ```blood
 pub struct Digging { pub k: kit.Kit, pub world: phys.World, pub land: kit.Voxels, pub eye: math.Vec3 }
-/// Land from a sentence, one metre a block. It loads around `eye`.
+/// Land from a sentence, one metre a block. Spans that are too long come down, wood burns, 150 blocks at a time, and lakes run into holes. It loads around `eye`.
 pub fn Digging.new(words: str, seed: u32) -> Digging needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let k = kit.Kit.open(kit.KitDesc { title: "Digging", camera: "first" })
     let recipe = voxel.describe(words, seed).0
-    let land = kit.Voxels.new(mut k, kit.VoxelsDesc { map: voxel.MapDesc { recipe: .Some(recipe) } })
+    let land = kit.Voxels.new(mut k, kit.VoxelsDesc { map: voxel.MapDesc { recipe: .Some(recipe), burden: 1.0, fires: 150, flow: 40 } })
     let foot = recipe.start(land.map.palette, 0, 0)
     let eye = math.Vec3.new(foot[0].to_f32(), foot[1].to_f32() + 9.0, foot[2].to_f32())
     land.arrive(eye)
@@ -280,6 +280,10 @@ pub fn Digging.tick(mut d: Digging) needs { std.tasks.Tasks } { d.land.step(mut 
 /// Takes out what lies ahead: 9 breaks stone (4) almost to the rim. `blast` in place of `dig` throws it about.
 pub fn Digging.dig(mut d: Digging, dir: math.Vec3, radius: f32) {
     if d.land.ray(d.world, d.eye, dir, 60.0) is .Some(h) { let _ = d.land.dig(mut d.world, h.pos, radius, 9.0) }
+}
+/// One blow of a pick, about four a second: cracks come first. Dirt takes one, stone four. Gives the name of a block that broke.
+pub fn Digging.strike(mut d: Digging, dir: math.Vec3) -> str {
+    if d.land.strike(mut d.world, d.eye, dir, 5.0, 1.0) is .Some(b) && b.broke { d.land.map.palette.blocks[b.block.to_u64()].name.clone() } else { "" }
 }
 pub fn Digging.draw(mut d: Digging) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     d.land.draw(mut d.k, d.world)

@@ -12,7 +12,7 @@ There are two ways, and one question decides: **do the players know each other, 
 | --- | --- | --- |
 | For | a match among friends: 2 to 8 players, up to 16 | strangers, hundreds of them, in a world that stays |
 | Who decides | everybody's machine plays the same game and only keys travel | a server decides everything; players send keys and wishes |
-| You run | nothing on one network, a small relay across the internet | a server program |
+| You run | nothing on one network or with an invitation, a small relay for everybody else | a server program |
 | Accounts, saved world | no | yes |
 | Trust | **the players trust each other**: a changed game can cheat, so give the code of a room to friends and never publish it | the server believes nothing it is told |
 | Begin with | `tools/bones new my_coop --kind coop` | `tools/bones new my_world --kind world` |
@@ -41,7 +41,9 @@ The two `hash` are equal: both saw the same game, although keys came late and so
 BONES_NET=lan-host build/my_coop                                                # shows: Room VKV7NY6Q837PH2AJ: waiting for a friend
 BONES_NET=lan-join BONES_ROOM=VKV7NY6Q837PH2AJ build/my_coop                    # on the other machine
 ```
-Across the internet both need a relay that you run: [Run a relay for real](../../engine/net/README.md#run-a-relay-for-real). A menu can make the same choices: `net.Online.enter`.
+**Across the internet** there are two ways. A menu can make the same choices: `net.Online.enter`.
+- **With an invitation, and no server.** "Play together", "Invite a friend" gives a link for any chat; the friend sends an answer back, which you paste. This works from one browser to another, so a game on a plain web page is enough. Some networks let no direct line through, and both of you learn each other's internet address: for people you know. Between two homes the game must name somebody who tells it how the internet sees it, `RoomDesc.stun`: [Finding the way](../../engine/net/README.md#straight-from-player-to-player).
+- **With a relay that you run**: [Run a relay for real](../../engine/net/README.md#run-a-relay-for-real). It reaches everybody, with a short code instead of two letters. `RoomDesc { direct: true }` lets players talk straight to each other where that is possible.
 
 **3. Your own rules** go into `tick`, and every field it touches into `save` and `load`: [the recipe](../RECIPES.md#two-players-over-the-net). No clocks and no chance in `tick`, or the two games drift apart; the game says so when they do.
 

@@ -33,8 +33,26 @@ pub struct Wire {
     pub bytes_out: u64 = 0
     pub bytes_in: u64 = 0
     pub packets_out: u64 = 0
+    /// Look for direct lines to the others at the relay, and use them while they work. Both ends must want it: each learns the other's
+    /// internet address, which otherwise only the relay sees.
+    pub direct: bool = false
+    /// Who tells machines how the internet sees them, such as `stun:relay.example.com:47790`. "" is the relay itself, if it does that; "none" is nobody,
+    /// which is enough inside one network.
+    pub stun: str = ""
+    lines: Direct
+    /// The lines of a native game, see line.blood, and its certificate for all of them.
+    own: Vec<Line> = []
+    papers: Option<rtc.Identity> = .None
+    last_line: i32 = 0
+    /// The port at which the relay answers such questions.
+    stun_port: u64 = 0
+    /// Neither relay nor network of our own: people carry the letters, see `Online.invite`.
+    hand: bool = false
+    invited: u32 = 0
+    pub direct_out: u64 = 0
+    pub direct_in: u64 = 0
 }
-fn Wire.base(handle: i32) -> Wire needs { rhi.Net } { Wire { handle, sea: SimNet.new(Weather {}, entropy()), buffer: Vec.filled(65536, 0u8) } }
+fn Wire.base(handle: i32) -> Wire needs { rhi.Net } { Wire { handle, sea: SimNet.new(Weather {}, entropy()), buffer: Vec.filled(65536, 0u8), lines: Direct.new(RoomKey { key: [0u8; 32], tag: 0 }, entropy()) } }
 /// Unpredictable, for room codes, seeds and `Room`s.
 pub fn entropy() -> u64 needs { rhi.Net } {
     let b: Vec<u8> = Vec.filled(8, 0u8)
@@ -67,7 +85,11 @@ fn Wire.udp(lan: u32) -> Option<Wire> needs { rhi.Net } {
     .None
 }
 /// A relay, such as `ws://192.168.1.5:47790`. Opt in: it sees who talks to whom, and names and chat in the clear.
-pub fn Wire.relay(url: str, key: RoomKey) -> Wire needs { rhi.Net } { Wire.call(url, "BNR1", key.tag) }
+pub fn Wire.relay(url: str, key: RoomKey) -> Wire needs { rhi.Net } {
+    let w = Wire.call(url, "BNR1", key.tag)
+    w.lines.key = key
+    w
+}
 fn Wire.call(url: str, hello: str, tag: u64) -> Wire needs { rhi.Net } {
     let w = Wire.base(rhi.Net.ws(url))
     w.url = url.clone()
@@ -103,15 +125,91 @@ fn Wire.drain(mut w: Wire, now: u64, hear: |u64, [u8]| -> () from {}) needs { rh
             hear((from[0].to_u64() << 16) | from[1].to_u64(), w.buffer[0..size])
         } else if size > 4 {
             let id = std.bytes.load_u32_le(w.buffer, 0)
-            if id != 0 { hear(id.to_u64(), w.buffer[4..size]) } else { w.heed(now, size) }
+            if id == 0 { w.heed(now, size) } else if !w.direct || !w.lines.hear(now, id.to_u64(), w.buffer[4..size]) { hear(id.to_u64(), w.buffer[4..size]) }
         }
     }
+    if w.direct { w.drain_lines(now, hear) }
 }
+/// Makes and breaks direct lines as `lines` wants it, and takes what came on them.
+fn Wire.drain_lines(mut w: Wire, now: u64, hear: |u64, [u8]| -> () from {}) needs { rhi.Net } {
+    // Without the relay nobody new can be called, but the lines that stand go on.
+    if w.greeted { w.lines.update(now) }
+    w.lines_step(now)
+    for i in 0..w.lines.paths.len() {
+        let p = w.lines.paths[i].clone()
+        if p.handle > 0 && (!p.live || p.made != p.call) { w.hang_up(now, i) }
+        if p.live && w.lines.paths[i].handle == 0 {
+            let h = w.line_open(now, p.calls)
+            if h < 1 {
+                w.lines.lost(now, i)
+                continue
+            }
+            w.lines.paths[i].handle = h
+            w.lines.paths[i].made = p.call
+        }
+        let h = w.lines.paths[i].handle
+        if h == 0 { continue }
+        if !p.open {
+            let card = w.line_card(h)
+            if !card.is_empty() { w.lines.carry(now, i, card) }
+            if p.theirs != w.lines.paths[i].met {
+                w.line_meet(now, h, p.theirs)
+                w.lines.paths[i].met = p.theirs.clone()
+            }
+        }
+        let s = w.line_state(h)
+        if s == 2 {
+            w.lines.lost(now, i)
+            w.hang_up(now, i)
+            continue
+        }
+        if s != 1 { continue }
+        if !p.open { w.lines.opened(now, i) }
+        for _ in 0..512u32 {
+            let .Some(data) = w.line_read(h) else { break }
+            let at = w.lines.heard(now, i)
+            w.direct_in += data.len()
+            if data.len() > 1 { hear(at, data) }
+        }
+        if w.lines.paths[i].due(now) { let _ = w.along(now, i, [0u8]) }
+    }
+    let said = std.mem.take(mut w.lines.out)
+    if w.hand { return }
+    for p in said { w.pass(p.to, p.data) }
+}
+fn Wire.hang_up(mut w: Wire, now: u64, i: u64) needs { rhi.Net } {
+    if w.lines.paths[i].handle > 0 { w.line_close(now, w.lines.paths[i].handle) }
+    w.lines.paths[i].handle = 0
+    w.lines.paths[i].met = ""
+}
+/// Sends on a direct line. False when it cannot take it now.
+fn Wire.along(mut w: Wire, now: u64, i: u64, data: [u8]) -> bool needs { rhi.Net } {
+    if !w.line_send(now, w.lines.paths[i].handle, data) { return false }
+    w.lines.paths[i].sent_at = now
+    w.direct_out += data.len()
+    true
+}
+fn Wire.stun_server(w: Wire) -> str {
+    if w.stun == "none" { return "" }
+    if !w.stun.is_empty() { return w.stun.clone() }
+    if w.stun_port == 0 { return "" }
+    "stun:${host_of(w.url)}:${w.stun_port}"
+}
+/// The name or address in `ws://name:port/path`.
+fn host_of(url: str) -> str {
+    let from = (url.find("://") ?? return "") + 3
+    let end = url.find_from("/", from) ?? url.len()
+    let host = url[from..end]
+    if host.starts_with("[") { return host[0..(host.find("]") ?? return "") + 1].clone() }
+    host[0..host.find(":") ?? host.len()].clone()
+}
+/// How many of the others are reached without the relay right now.
+pub fn Wire.lines_open(w: Wire) -> u64 { w.lines.paths.count { p => p.open } }
 /// A word from the relay itself: our number, or 0 and why it does not want us.
 fn Wire.heed(mut w: Wire, now: u64, size: u64) {
     if size < 8 { return }
     w.refused = if std.bytes.load_u32_le(w.buffer, 4) != 0 { "" } else { std.text.from_utf8_slice(w.buffer[8..size]) ?? "" }
-    if !w.refused.is_empty() { w.retry_at = now + 10000 }
+    if !w.refused.is_empty() { w.retry_at = now + 10000 } else if size >= 10 { w.stun_port = std.bytes.load_u16_le(w.buffer, 8).to_u64() }
 }
 fn Wire.keep_open(mut w: Wire, now: u64) needs { rhi.Net } {
     let s = if w.handle > 0 { rhi.Net.state(w.handle) } else { 2 }
@@ -139,10 +237,22 @@ fn Wire.keep_open(mut w: Wire, now: u64) needs { rhi.Net } {
 pub fn Wire.flush(mut w: Wire, mut room: Room, now: u64) needs { rhi.Net } {
     room.flush(now)
     let calm = w.sea.weather.latency == 0 && w.sea.weather.jitter == 0 && w.sea.weather.loss == 0.0 && w.sea.weather.repeat == 0.0
-    for p in std.mem.take(mut room.out) { if calm { w.send(p.to, p.data) } else { w.sea.send(now, 0, p.to, p.data) } }
-    while w.sea.arrive(now) is .Some(p) { w.send(p.to, p.data) }
+    for p in std.mem.take(mut room.out) { if calm { w.send(now, p.to, p.data) } else { w.sea.send(now, 0, p.to, p.data) } }
+    while w.sea.arrive(now) is .Some(p) { w.send(now, p.to, p.data) }
 }
-fn Wire.send(mut w: Wire, to: u64, data: [u8]) needs { rhi.Net } {
+fn Wire.send(mut w: Wire, now: u64, to: u64, data: [u8]) needs { rhi.Net } {
+    if w.hand {
+        for i in 0..w.lines.paths.len() { if w.lines.paths[i].open && (to == 0 || w.lines.paths[i].at == to) { let _ = w.along(now, i, data) } }
+        return
+    }
+    if w.direct && to != 0 {
+        let (line, relay) = w.lines.route(now, to)
+        if line is .Some(i) { if w.along(now, i, data) && !relay { return } }
+    }
+    w.pass(to, data)
+}
+/// Sends by UDP or through the relay.
+fn Wire.pass(mut w: Wire, to: u64, data: [u8]) needs { rhi.Net } {
     if w.url.is_empty() && to == 0 {
         for i in 0..LAN_PORTS {
             if LAN_PORT + i != w.port { w.raw(0x7f000001, LAN_PORT + i, data) }
@@ -167,10 +277,13 @@ fn Wire.raw(mut w: Wire, ip: u32, port: u32, data: [u8]) needs { rhi.Net } {
 pub fn Wire.show(mut w: Wire, s: Show, n: u64, data: [u8]) -> bool needs { rhi.Net } {
     if w.url.is_empty() || !w.greeted { return false }
     let p = s.seal(n, data) ?? return false
-    w.send(ALL_VIEWERS, p)
+    w.pass(ALL_VIEWERS, p)
     true
 }
-pub fn Wire.close(move w: Wire) needs { rhi.Net } { rhi.Net.close(w.handle) }
+pub fn Wire.close(move w: Wire) needs { rhi.Net } {
+    for i in 0..w.lines.paths.len() { w.hang_up(w.lines.paths[i].heard_at, i) }
+    rhi.Net.close(w.handle)
+}
 /// Where a packet for the transport address `to` goes: address and port, or nowhere.
 ///
 /// Addresses come from other members too, so they are held to the same rule as senders: nobody can point us at the internet.

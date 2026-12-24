@@ -1,0 +1,821 @@
+/// Messages over the locked line: SCTP (RFC 9260) as WebRTC uses it (RFC 8261, 8831), with messages that are given up when they get lost
+/// (RFC 3758). One association, two channels that both ends know beforehand: `LOOSE` and `FIRM`.
+///
+/// Numbers of chunks (TSN) are 32 bits on the wire and 64 here, so that they never begin again.
+namespace rtc
+
+/// The channel whose messages arrive at once, in any order, or never: `negotiated: true, id: 0, ordered: false, maxRetransmits: 0`.
+pub const LOOSE: u32 = 0
+/// The channel whose messages all arrive, in order: `negotiated: true, id: 1`.
+pub const FIRM: u32 = 1
+
+/// Longest packet: with the seal, what fits into `MTU`.
+const PAGE: u64 = 1160
+/// Head of a packet, and of a chunk of data.
+const TOP: u64 = 12
+const CHUNK: u64 = 16
+const BODY: u64 = PAGE - TOP - CHUNK
+// Kinds of chunks.
+const C_DATA: u8 = 0
+const C_INIT: u8 = 1
+const C_INIT_ACK: u8 = 2
+const C_SACK: u8 = 3
+const C_BEAT: u8 = 4
+const C_BEAT_ACK: u8 = 5
+const C_ABORT: u8 = 6
+const C_SHUTDOWN: u8 = 7
+const C_SHUTDOWN_ACK: u8 = 8
+const C_ERROR: u8 = 9
+const C_COOKIE: u8 = 10
+const C_COOKIE_ACK: u8 = 11
+const C_SHUTDOWN_DONE: u8 = 14
+const C_FORWARD: u8 = 192
+/// What a message is, for a browser: bytes, or empty bytes (which SCTP cannot send, so one byte goes in their place).
+const BYTES: u32 = 53
+const EMPTY: u32 = 57
+const EMPTY_TEXT: u32 = 56
+/// The port of both ends; an SDP names it.
+const PORT: u16 = 5000
+/// How far the numbers of chunks may run ahead of the last one in order, and how many gaps are kept apart.
+const FAR: u64 = 32768
+const GAPS: u64 = 250
+/// What keeping a message, or a part of one, counts for besides its bytes: nobody shall fill the memory with crumbs, nor have us sort them.
+const COST: u64 = 256
+
+const FIRST_WINDOW: u64 = 4 * PAGE
+const FIRST_RTO: u64 = 500
+const LEAST_RTO: u64 = 400
+const MOST_RTO: u64 = 4000
+/// Lost this often in a row, the other end is gone.
+const TRIES: u32 = 10
+/// News that something came waits this long for a packet that goes anyway, unless two came.
+const NEWS: u64 = 40
+const BEAT: u64 = 30000
+/// Chunks on their way at once.
+const MOST_AIR: u64 = 4096
+/// A loose message that could not leave for so long is old news.
+const STALE: u64 = 500
+
+/// `.Asking` until they answered our first chunk, `.Echoing` until they took their cookie back, `.Leaving` while the end is agreed on.
+@derive(Copy, Eq) enum Stage { Asking, Echoing, Up, Leaving, Left, Gone }
+
+/// Something to send, from `at` on. `since`: the first flush that found it, 0 before.
+struct Load { channel: u16, kind: u32, data: Vec<u8>, at: u64, since: u64 }
+struct Queue { all: Vec<Load> = [], head: u64 = 0 }
+fn Queue.is_empty(q: Queue) -> bool { q.head == q.all.len() }
+/// Bytes of the first that did not leave yet, and whether some did.
+fn Queue.left(q: Queue) -> u64 { q.all[q.head].data.len() - q.all[q.head].at }
+fn Queue.begun(q: Queue) -> bool { !q.is_empty() && q.all[q.head].at > 0 }
+/// Whoever was away for a while says things after that, so they age from now on, not from the last flush.
+fn Queue.date(mut q: Queue, t: u64) {
+    let i = q.all.len()
+    while i > q.head && q.all[i - 1].since == 0 {
+        i -= 1
+        q.all[i].since = t
+    }
+}
+/// Lets go of the first.
+fn Queue.drop(mut q: Queue) {
+    q.all[q.head].data = []
+    q.head += 1
+    if q.is_empty() || q.head >= 64 && q.head * 2 > q.all.len() {
+        q.all.drop_front(q.head)
+        q.head = 0
+    }
+}
+@derive(Copy, Eq) enum Fate { Flying, Here, Lost, GivenUp }
+/// A chunk that the other end has not confirmed for good. Only reliable ones keep their bytes.
+struct Sent { at: u64, size: u64, loose: bool, fate: Fate, misses: u32, again: bool, flags: u8, order: u16, kind: u32, data: Vec<u8> }
+/// A part of a message that is not whole, or not its turn.
+struct Piece { n: u64, channel: u16, order: u16, flags: u8, kind: u32, data: Vec<u8> }
+pub struct Mail { pub channel: u32, pub data: Vec<u8> }
+
+struct Sctp {
+    stage: Stage = .Asking
+    why: str = ""
+    salt: [u64; 2]
+    /// Ours stands in their packets, theirs in ours.
+    tag: u32
+    their_tag: u32 = 0
+    cookie: Vec<u8> = []
+    due: u64
+    tries: u32 = 0
+
+    // What we send.
+    next: u64
+    first: u64
+    /// Everything before it arrived or was given up, for sure.
+    base: u64
+    air: Vec<Sent> = []
+    /// Bytes of `air` that are flying.
+    flying: u64 = 0
+    loose: Queue
+    firm: Queue
+    waiting: u64 = 0
+    firm_turn: bool = false
+    order: u16 = 0
+    window: u64 = FIRST_WINDOW
+    calm: u64 = 1048576
+    grown: u64 = 0
+    /// The window was the reason to stop.
+    full: bool = false
+    /// Losses up to this chunk were answered already.
+    calmed: u64 = 0
+    room: u64 = 0
+    /// They understand that things are given up.
+    forgets: bool = false
+    /// How far they were told to go on without what was given up.
+    forwarded: u64 = 0
+    rto: u64 = FIRST_RTO
+    srtt: f32 = 0.0
+    var: f32 = 0.0
+    /// When what flies counts as lost. 0: nothing flies.
+    lost_at: u64 = 0
+    beat_at: u64 = 0
+
+    // What we get.
+    /// Everything up to here came, and what came beyond.
+    had: u64 = 0
+    ahead: Spans
+    pieces: Vec<Piece> = []
+    held: u64 = 0
+    unread: u64 = 0
+    turn: [u16; 2] = [0u16; 2]
+    owe: u32 = 0
+    owe_at: u64 = 0
+    /// Chunks that go out with the next packet: answers.
+    notes: Vec<u8> = []
+    /// The answer to their first chunk, which travels alone.
+    reply: Vec<Vec<u8>> = []
+    /// The room that they were told last.
+    told: u64 = 0
+    skipped: u64 = 0
+    refused: u64 = 0
+}
+fn Sctp.new(mut well: Well, t: u64) -> Sctp {
+    let r = well.draw()
+    let first = 0x100000000 + std.bytes.load_u32_le(r, 4).to_u64()
+    Sctp { tag: std.bytes.load_u32_le(r, 0) | 1, first, next: first, base: first, calmed: first, forwarded: first, salt: [std.bytes.load_u64_le(r, 8), std.bytes.load_u64_le(r, 16)], due: t, ahead: Spans {}, loose: Queue {}, firm: Queue {} }
+}
+/// The number near `near` whose low half is `low`.
+fn whole(low: u32, near: u64) -> u64 {
+    let c = (near & ~0xffffffffu64) | low.to_u64()
+    if c + 0x80000000 < near { c + 0x100000000 } else if c > near + 0x80000000 && c >= 0x100000000 { c - 0x100000000 } else { c }
+}
+fn low(n: u64) -> u32 { (n & 0xffffffff).to_u32() }
+
+/// Queues a message.
+fn Sctp.tell(mut s: Sctp, channel: u32, data: [u8]) {
+    let l = Load { channel: channel.to_u16(), kind: if data.is_empty() { EMPTY } else { BYTES }, data: if data.is_empty() { [0u8] } else { data.to_vec() }, at: 0, since: 0 }
+    s.waiting += l.data.len()
+    if channel == LOOSE { s.loose.all.push(l) } else { s.firm.all.push(l) }
+}
+fn Sctp.room_left(s: Sctp, l: Limits) -> u64 { l.memory - std.num.min(l.memory, s.held + s.unread) }
+
+fn chunk(mut b: Vec<u8>, kind: u8, flags: u8, body: [u8]) {
+    b.push(kind)
+    b.push(flags)
+    b.push_u16_be((body.len() + 4).to_u16())
+    b.push_bytes(body)
+    while b.len() % 4 != 0 { b.push(0) }
+}
+fn page(tag: u32) -> Vec<u8> {
+    let b: Vec<u8> = Vec.with_capacity(PAGE)
+    b.push_u16_be(PORT)
+    b.push_u16_be(PORT)
+    b.push_u32_be(tag)
+    b.push_u32_be(0)
+    b
+}
+fn stamped(move b: Vec<u8>) -> Vec<u8> {
+    b.put_u32_le(8, std.hash.crc32c(b))
+    b
+}
+/// The first chunk of each side: tag, room, channels, first number, and that we understand FORWARD-TSN.
+fn Sctp.init(s: Sctp, l: Limits, cookie: [u8]) -> Vec<u8> {
+    let b: Vec<u8> = []
+    b.push_u32_be(s.tag)
+    b.push_u32_be(low(std.num.min(l.memory, 0x7fffffff)))
+    b.push_u16_be(1024)
+    b.push_u16_be(1024)
+    b.push_u32_be(low(s.first))
+    b.push_bytes([0xc0u8, 0, 0, 4, 0x80, 8, 0, 5, C_FORWARD, 0, 0, 0])
+    if !cookie.is_empty() {
+        b.push_u16_be(7)
+        b.push_u16_be((cookie.len() + 4).to_u16())
+        b.push_bytes(cookie)
+    }
+    b
+}
+/// What we must know again when the cookie comes back: their tag, first number and room, and whether they forget; and our mark on it.
+const COOKIE_SIZE: u64 = 24
+fn Sctp.bake(s: Sctp, i: Init) -> Vec<u8> {
+    let b: Vec<u8> = []
+    b.push_u32_be(i.tag)
+    b.push_u32_be(i.first)
+    b.push_u32_be(i.room)
+    b.push_u32_be(if i.forgets { 1 } else { 0 })
+    b.push_u64_be(std.crypto.siphash24(s.salt[0], s.salt[1], b))
+    b
+}
+@derive(Copy) struct Init { tag: u32, room: u32, first: u32, forgets: bool, cookie: u64 = 0, cookie_end: u64 = 0 }
+fn read_init(b: [u8]) -> Option<Init> {
+    if b.len() < 16 { return .None }
+    let i = Init { tag: std.bytes.load_u32_be(b, 0), room: std.bytes.load_u32_be(b, 4), first: std.bytes.load_u32_be(b, 12), forgets: false }
+    if i.tag == 0 || std.bytes.load_u16_be(b, 8) == 0 || std.bytes.load_u16_be(b, 10) == 0 { return .None }
+    let at: u64 = 16
+    while at + 4 <= b.len() {
+        let kind = std.bytes.load_u16_be(b, at)
+        let n = std.bytes.load_u16_be(b, at + 2).to_u64()
+        if n < 4 || n > b.len() - at { return .None }
+        if kind == 0xc000 { i.forgets = true } else if kind == 0x8008 {
+            for x in b[at + 4..at + n] { if x == C_FORWARD { i.forgets = true } }
+        } else if kind == 7 {
+            i.cookie = at + 4
+            i.cookie_end = at + n
+        } else if kind & 0x8000 == 0 {
+            // One that must be understood: read no further.
+            if kind != 5 && kind != 6 && kind != 9 && kind != 11 && kind != 12 { break }
+        }
+        at += (n + 3) / 4 * 4
+    }
+    .Some(i)
+}
+/// Takes over what the other end said about itself.
+fn Sctp.know(mut s: Sctp, i: Init) {
+    s.their_tag = i.tag
+    s.room = i.room.to_u64()
+    s.forgets = i.forgets
+    s.had = 0x100000000 + i.first.to_u64() - 1
+}
+fn Sctp.up(mut s: Sctp, t: u64) {
+    if s.stage != .Asking && s.stage != .Echoing { return }
+    s.stage = .Up
+    s.tries = 0
+    s.cookie = []
+    s.beat_at = t + BEAT
+}
+fn Sctp.end(mut s: Sctp, why: str) {
+    s.stage = .Gone
+    s.why = why.clone()
+    s.air = []
+    s.loose = Queue {}
+    s.firm = Queue {}
+    s.pieces = []
+    s.waiting = 0
+    s.flying = 0
+    s.lost_at = 0
+}
+
+/// Takes a packet. Whole messages go to `mail`.
+fn Sctp.take(mut s: Sctp, t: u64, p: [u8], l: Limits, mut mail: Vec<Mail>) {
+    if s.stage == .Gone { return }
+    let tag = if p.len() < TOP + 4 { 0 } else { std.bytes.load_u32_be(p, 4) }
+    if p.len() < TOP + 4 || p.len() % 4 != 0 || !sound(p) {
+        s.refused += 1
+        return
+    }
+    let first = p[TOP]
+    // A chunk that ends it may carry the sender's own tag back, when they knew no other.
+    let theirs = (first == C_ABORT || first == C_SHUTDOWN_DONE) && p[TOP + 1] & 1 == 1 && tag == s.their_tag && tag != 0
+    if !theirs && tag != if first == C_INIT { 0 } else { s.tag } {
+        s.refused += 1
+        return
+    }
+    let at = TOP
+    while at + 4 <= p.len() && s.stage != .Gone {
+        let (kind, flags) = (p[at], p[at + 1])
+        let n = std.bytes.load_u16_be(p, at + 2).to_u64()
+        if n < 4 || n > p.len() - at {
+            s.refused += 1
+            return
+        }
+        let b = p[at + 4..at + n]
+        at += (n + 3) / 4 * 4
+        if kind == C_DATA { if s.stage == .Up || s.stage == .Leaving { s.data(t, flags, b, l, mut mail) } } else if kind == C_SACK { s.sack(t, b) } else if kind == C_FORWARD { s.skip(t, b, l, mut mail) } else if kind == C_INIT {
+            // Alone in its packet, always.
+            s.greeted(b, l)
+            return
+        } else if kind == C_INIT_ACK { s.greeted_back(t, b) } else if kind == C_COOKIE { s.cookie_back(t, b) } else if kind == C_COOKIE_ACK { if s.stage == .Echoing { s.up(t) } } else if kind == C_BEAT { if s.notes.len() + b.len() < PAGE / 2 { chunk(mut s.notes, C_BEAT_ACK, 0, b) } } else if kind == C_BEAT_ACK { s.beaten(t, b) } else if kind == C_ABORT { s.end("The other end broke off.") } else if kind == C_SHUTDOWN {
+            if s.stage == .Up || s.stage == .Leaving || s.stage == .Left {
+                if s.stage != .Left {
+                    s.end("The other end left.")
+                    s.stage = .Left
+                    s.tries = 0
+                }
+                s.due = t
+            }
+        } else if kind == C_SHUTDOWN_ACK {
+            if s.stage == .Leaving || s.stage == .Left {
+                chunk(mut s.notes, C_SHUTDOWN_DONE, 0, b"")
+                s.end("")
+            }
+        } else if kind == C_SHUTDOWN_DONE { if s.stage == .Left { s.stage = .Gone } } else if kind != C_ERROR && kind & 0x80 == 0 { return }
+    }
+}
+fn sound(p: [u8]) -> bool {
+    let none: [u8; 4] = [0u8; 4]
+    let c = std.hash.crc32c_from(std.hash.crc32c_from(std.hash.crc32c(p[0..8]), none), p[12..])
+    c == std.bytes.load_u32_le(p, 8)
+}
+
+/// Both ends call each other at the same moment, so this is no surprise: the answer carries our own first words again (RFC 9260, 5.2.1).
+fn Sctp.greeted(mut s: Sctp, b: [u8], l: Limits) {
+    if s.stage != .Asking && s.stage != .Echoing { return }
+    let .Some(i) = read_init(b) else { return }
+    let q = page(i.tag)
+    chunk(mut q, C_INIT_ACK, 0, s.init(l, s.bake(i)))
+    s.reply = [stamped(move q)]
+}
+fn Sctp.greeted_back(mut s: Sctp, t: u64, b: [u8]) {
+    if s.stage != .Asking { return }
+    let .Some(i) = read_init(b) else { return }
+    if i.cookie == 0 || i.cookie_end - i.cookie > 1000 { return }
+    s.know(i)
+    s.cookie = b[i.cookie..i.cookie_end].to_vec()
+    s.stage = .Echoing
+    s.tries = 0
+    s.due = t
+}
+fn Sctp.cookie_back(mut s: Sctp, t: u64, b: [u8]) {
+    if b.len() != COOKIE_SIZE || std.crypto.siphash24(s.salt[0], s.salt[1], b[0..16]) != std.bytes.load_u64_be(b, 16) { return }
+    let i = Init { tag: std.bytes.load_u32_be(b, 0), first: std.bytes.load_u32_be(b, 4), room: std.bytes.load_u32_be(b, 8), forgets: std.bytes.load_u32_be(b, 12) == 1 }
+    if s.stage == .Asking || s.stage == .Echoing {
+        s.know(i)
+        s.up(t)
+    } else if i.tag != s.their_tag { return }
+    chunk(mut s.notes, C_COOKIE_ACK, 0, b"")
+}
+
+fn Sctp.data(mut s: Sctp, t: u64, flags: u8, b: [u8], l: Limits, mut mail: Vec<Mail>) {
+    if b.len() < 13 { return }
+    let n = whole(std.bytes.load_u32_be(b, 0), s.had + 1)
+    let d = b[12..]
+    if n > s.had + FAR { return }
+    s.owe += 1
+    if s.owe_at == 0 { s.owe_at = t + NEWS }
+    if n <= s.had {
+        s.owe += 1
+        return
+    }
+    // What fills a hole is taken even when the room is used up, or the line would stand still for ever.
+    let new = s.ahead.all.is_empty() || n >= s.ahead.all[s.ahead.all.len() - 1].1
+    let most = if new && n != s.had + 1 { l.memory } else { l.memory + l.message * 2 }
+    if s.held + s.unread + d.len() + COST > most || s.ahead.all.len() >= GAPS && n != s.had + 1 { return }
+    if n == s.had + 1 {
+        s.had = n
+        s.join()
+    } else {
+        if !s.ahead.add(n, n + 1) {
+            s.owe += 1
+            return
+        }
+        // A gap is news that cannot wait.
+        s.owe += 1
+    }
+    let channel = std.bytes.load_u16_be(b, 4)
+    // Nobody agreed on others.
+    if channel > 1 { return }
+    let q = Piece { n, channel, order: std.bytes.load_u16_be(b, 6), flags, kind: std.bytes.load_u32_be(b, 8), data: d.to_vec() }
+    if flags & 7 == 7 { return s.post(q.channel, q.kind, move q.data, mut mail) }
+    let i = s.pieces.len()
+    while i > 0 && s.pieces[i - 1].n > n { i -= 1 }
+    s.held += q.data.len() + COST
+    s.pieces.insert(i, q) catch { std.NotFound { .. } => {} }
+    let order = std.bytes.load_u16_be(b, 6)
+    if flags & 4 != 0 { let _ = s.build(i, l, mut mail) } else if order == s.turn[channel] { s.in_turn(channel, l, mut mail) }
+}
+/// What came beyond a hole that is filled now belongs to the rest.
+fn Sctp.join(mut s: Sctp) {
+    while !s.ahead.all.is_empty() && s.ahead.all[0].0 <= s.had + 1 {
+        s.had = std.num.max(s.had, s.ahead.all[0].1 - 1)
+        s.ahead.all.drop_front(1)
+    }
+}
+fn Sctp.post(mut s: Sctp, channel: u16, kind: u32, move data: Vec<u8>, mut mail: Vec<Mail>) {
+    if kind == EMPTY || kind == EMPTY_TEXT { data.clear() }
+    s.unread += data.len() + COST
+    mail.push(Mail { channel: channel.to_u32(), data })
+}
+/// The message that piece `i` belongs to: its first piece and the one after its last, when all are there.
+fn Sctp.span(s: Sctp, i: u64) -> Option<(u64, u64)> {
+    let b = i
+    while s.pieces[b].flags & 1 == 0 {
+        if b + 1 >= s.pieces.len() || s.pieces[b + 1].n != s.pieces[b].n + 1 { return .None }
+        b += 1
+    }
+    let a = i
+    while s.pieces[a].flags & 2 == 0 {
+        if a == 0 || s.pieces[a - 1].n + 1 != s.pieces[a].n { return .None }
+        a -= 1
+    }
+    .Some((a, b + 1))
+}
+/// Hands over the message around piece `i` when it is whole. True: it was.
+fn Sctp.build(mut s: Sctp, i: u64, l: Limits, mut mail: Vec<Mail>) -> bool {
+    let .Some((a, b)) = s.span(i) else { return false }
+    let size: u64 = 0
+    for k in a..b { size += s.pieces[k].data.len() }
+    s.held -= size + COST * (b - a)
+    let (channel, kind) = (s.pieces[a].channel, s.pieces[a].kind)
+    let data = if b == a + 1 { std.mem.take(mut s.pieces[a].data) } else { Vec.with_capacity_u8(size) }
+    if b > a + 1 { for k in a..b { data.push_bytes(s.pieces[k].data) } }
+    s.cut(a, b)
+    if size > l.message { s.refused += 1 } else { s.post(channel, kind, move data, mut mail) }
+    true
+}
+fn Sctp.cut(mut s: Sctp, a: u64, b: u64) {
+    let i: u64 = 0
+    s.pieces.retain { _ =>
+        i += 1
+        i <= a || i > b
+    }
+}
+/// Hands over the ordered messages whose turn it is.
+fn Sctp.in_turn(mut s: Sctp, channel: u16, l: Limits, mut mail: Vec<Mail>) {
+    let i: u64 = 0
+    while i < s.pieces.len() {
+        let p = s.pieces[i]
+        if p.flags & 6 != 2 || p.channel != channel || p.order != s.turn[channel] {
+            i += 1
+            continue
+        }
+        if !s.build(i, l, mut mail) { return }
+        s.turn[channel] = after(s.turn[channel])
+        i = 0
+    }
+}
+@overflow(wrap) fn after(n: u16) -> u16 { n + 1 }
+/// Whether `a` comes after `b`, going round.
+@overflow(wrap) fn beyond(a: u16, b: u16) -> bool { a != b && a - b < 32768 }
+
+/// They gave some up: everything up to a number counts as arrived (RFC 3758, 3.6).
+fn Sctp.skip(mut s: Sctp, t: u64, b: [u8], l: Limits, mut mail: Vec<Mail>) {
+    if s.stage != .Up && s.stage != .Leaving || b.len() < 4 { return }
+    let n = whole(std.bytes.load_u32_be(b, 0), s.had)
+    s.owe += 1
+    if s.owe_at == 0 { s.owe_at = t + NEWS }
+    if n > s.had + FAR { return }
+    if n <= s.had {
+        s.owe += 1
+        return
+    }
+    s.had = n
+    s.join()
+    // Whole messages wait only for their turn. Of others nothing is of use when a part that is missing will not come.
+    let keep: Vec<bool> = Vec.filled(s.pieces.len(), false)
+    let i: u64 = 0
+    while i < s.pieces.len() {
+        let first = s.pieces[i].flags & 2 != 0
+        if first { if s.span(i) is .Some(m) {
+            for k in i..m.1 { keep[k] = true }
+            i = m.1
+            continue
+        } }
+        let x = s.pieces[i].n
+        keep[i] = x > n && (first || x - 1 > s.had || i > 0 && keep[i - 1] && s.pieces[i - 1].n + 1 == x)
+        i += 1
+    }
+    let k: u64 = 0
+    let held: u64 = 0
+    s.pieces.retain { p =>
+        let stays = keep[k]
+        k += 1
+        if stays { held += p.data.len() + COST }
+        stays
+    }
+    s.held = held
+    for j in 0..(b.len() - 4) / 4 {
+        let (channel, order) = (std.bytes.load_u16_be(b, 4 + j * 4), std.bytes.load_u16_be(b, 6 + j * 4))
+        if channel <= 1 && !beyond(s.turn[channel], order) { s.hurry(channel, order, l, mut mail) }
+    }
+}
+/// The turns up to `order` are over: hands over what is whole of them, in order.
+fn Sctp.hurry(mut s: Sctp, channel: u16, order: u16, l: Limits, mut mail: Vec<Mail>) {
+    while !beyond(s.turn[channel], order) {
+        let next = after(order)
+        for i in 0..s.pieces.len() {
+            let p = s.pieces[i]
+            if p.flags & 6 == 2 && p.channel == channel && !beyond(s.turn[channel], p.order) && beyond(next, p.order) && s.span(i) is .Some(_) { next = p.order }
+        }
+        s.turn[channel] = next
+        s.in_turn(channel, l, mut mail)
+    }
+}
+
+/// News of what they have.
+fn Sctp.sack(mut s: Sctp, t: u64, b: [u8]) {
+    if s.stage != .Up && s.stage != .Leaving || b.len() < 12 { return }
+    let end = whole(std.bytes.load_u32_be(b, 0), s.base) + 1
+    let gaps = std.bytes.load_u16_be(b, 8).to_u64()
+    if end < s.base || end > s.next || 12 + gaps * 4 > b.len() { return }
+    let front = end - s.base
+    // Bytes that are known to have come since the last news, and the newest chunk of them.
+    let (came, newest) = (0u64, NONE)
+    for k in 0..front { if s.here(k, mut came) { newest = k } }
+    let at = front
+    for g in 0..gaps {
+        let from = front + std.bytes.load_u16_be(b, 12 + g * 4).to_u64()
+        let to = front + std.bytes.load_u16_be(b, 14 + g * 4).to_u64()
+        // Counted from the last one in order, which stands before `front`.
+        if from < at + 1 || to < from || to > s.air.len() { break }
+        for k in from - 1..to { if s.here(k, mut came) { newest = k } }
+        at = to
+    }
+    s.room = std.bytes.load_u32_be(b, 4).to_u64()
+    if newest != NONE {
+        if !s.air[newest].again { s.measure(t - s.air[newest].at) }
+        // Whatever flew before the newest and is not there was overtaken; three times, and it counts as lost.
+        for k in front..newest { if s.air[k].fate == .Flying {
+            s.air[k].misses += 1
+            if s.air[k].misses >= 3 {
+                if s.base + k >= s.calmed {
+                    s.calm = std.num.max(s.window / 2, 4 * PAGE)
+                    s.window = s.calm
+                    s.grown = 0
+                    s.calmed = s.next
+                }
+                s.miss(k)
+            }
+        } }
+    }
+    if front > 0 {
+        s.air.drop_front(front)
+        s.base = end
+        s.tries = 0
+        s.lost_at = t + s.rto
+        // It grows only while it is what holds us up, and not while losses are made good.
+        if s.full && end >= s.calmed {
+            if s.window < s.calm { s.window += std.num.min(came, 2 * PAGE) } else {
+                s.grown += came
+                if s.grown >= s.window {
+                    s.grown -= s.window
+                    s.window += PAGE
+                }
+            }
+            s.window = std.num.min(s.window, 1048576)
+        }
+    }
+    if s.air.is_empty() { s.lost_at = 0 }
+}
+/// Chunk `k` arrived. True: that is new.
+fn Sctp.here(mut s: Sctp, k: u64, mut came: u64) -> bool {
+    let f = s.air[k].fate
+    if f == .Here { return false }
+    s.air[k].fate = .Here
+    if f != .Flying { return false }
+    s.flying -= s.air[k].size + CHUNK
+    came += s.air[k].size + CHUNK
+    true
+}
+/// Chunk `k` got lost: it goes out again, or its whole message is given up.
+fn Sctp.miss(mut s: Sctp, k: u64) {
+    if !s.air[k].loose {
+        if s.air[k].fate == .Flying { s.flying -= s.air[k].size + CHUNK }
+        s.air[k].fate = .Lost
+        return
+    }
+    let a = k
+    while s.air[a].flags & 2 == 0 && a > 0 { a -= 1 }
+    let i = a
+    while i < s.air.len() {
+        if s.air[i].fate == .Flying { s.flying -= s.air[i].size + CHUNK }
+        s.air[i].fate = .GivenUp
+        if s.air[i].flags & 1 != 0 { return }
+        i += 1
+    }
+    // The rest of it did not even leave. It gets a number that never comes, or the other end would wait for more when all of the others arrive.
+    if s.loose.begun() {
+        s.forget()
+        s.air.push(Sent { at: 0, size: 0, loose: true, fate: .GivenUp, misses: 0, again: true, flags: 5, order: 0, kind: 0, data: [] })
+        s.next += 1
+    }
+}
+/// Leaves out the first loose message, or what is left of it.
+fn Sctp.forget(mut s: Sctp) {
+    s.waiting -= s.loose.left()
+    s.loose.drop()
+}
+/// How far they may go on: behind everything at the front that arrived or was given up.
+fn Sctp.settled(s: Sctp) -> u64 {
+    let (n, last) = (0u64, 0u64)
+    while n < s.air.len() && (s.air[n].fate == .Here || s.air[n].fate == .GivenUp) {
+        n += 1
+        if s.air[n - 1].fate == .GivenUp { last = n }
+    }
+    s.base + last
+}
+fn Sctp.measure(mut s: Sctp, ms: u64) {
+    let r = ms.to_f32()
+    if s.srtt == 0.0 {
+        s.srtt = r.max(1.0)
+        s.var = r / 2.0
+    } else {
+        s.var = s.var * 0.75 + (s.srtt - r).abs() * 0.25
+        s.srtt = (s.srtt * 0.875 + r * 0.125).max(1.0)
+    }
+    s.rto = std.num.clamp((s.srtt + s.var * 4.0).to_u64(), LEAST_RTO, MOST_RTO)
+}
+fn Sctp.beaten(mut s: Sctp, t: u64, b: [u8]) {
+    if b.len() != 12 { return }
+    let at = std.bytes.load_u64_be(b, 4)
+    if at <= t && t - at < 60000 { s.measure(t - at) }
+}
+/// No news for too long: all that flew is lost.
+fn Sctp.expire(mut s: Sctp, t: u64) {
+    if s.lost_at == 0 || t < s.lost_at { return }
+    s.tries += 1
+    if s.tries > TRIES { return s.end("The other end does not confirm anything any more.") }
+    s.calm = std.num.max(s.window / 2, 4 * PAGE)
+    s.window = PAGE
+    s.grown = 0
+    s.calmed = s.next
+    s.rto = std.num.min(s.rto * 2, MOST_RTO)
+    for k in 0..s.air.len() {
+        let f = s.air[k].fate
+        // Whoever confirmed something out of order may have thrown it away since.
+        if f == .Flying || f == .Here && !s.air[k].loose { s.miss(k) }
+    }
+    s.forwarded = s.base
+    s.lost_at = 0
+}
+
+/// Ends it in agreement: what was told reliably still goes out, the rest does not.
+fn Sctp.leave(mut s: Sctp, t: u64) {
+    if s.stage != .Up { return s.end("") }
+    s.stage = .Leaving
+    s.tries = 0
+    s.due = t
+    while !s.loose.is_empty() { s.forget() }
+    for k in 0..s.air.len() { if s.air[k].loose && s.air[k].fate == .Flying { s.miss(k) } }
+}
+/// The packets to send now. `fresh`: all mail was read.
+fn Sctp.flush(mut s: Sctp, t: u64, l: Limits, fresh: bool, mut out: Vec<Vec<u8>>) {
+    if fresh { s.unread = 0 }
+    s.loose.date(t)
+    if !s.reply.is_empty() { std.mem.take(mut s.reply).drain_with { move r => out.push(r) } }
+    if s.stage == .Gone || s.stage == .Left {
+        if s.stage == .Left && t >= s.due {
+            chunk(mut s.notes, C_SHUTDOWN_ACK, 0, b"")
+            s.due = t + FIRST_RTO
+            s.tries += 1
+            if s.tries >= 4 { s.stage = .Gone }
+        }
+        if !s.notes.is_empty() {
+            let q = page(s.their_tag)
+            q.append_copy(std.mem.take(mut s.notes))
+            out.push(stamped(move q))
+        }
+        return
+    }
+    if s.stage == .Asking || s.stage == .Echoing {
+        if t < s.due { return }
+        s.due = t + std.num.min(FIRST_RTO << std.num.min(s.tries, 4).to_u64(), MOST_RTO)
+        s.tries += 1
+        if s.tries > TRIES { return s.end("The other end does not speak SCTP.") }
+        let q = page(if s.stage == .Asking { 0 } else { s.their_tag })
+        if s.stage == .Asking { chunk(mut q, C_INIT, 0, s.init(l, b"")) } else { chunk(mut q, C_COOKIE, 0, s.cookie) }
+        out.push(stamped(move q))
+        return
+    }
+    s.expire(t)
+    if s.stage == .Gone { return }
+    if s.stage == .Leaving && s.air.is_empty() && s.firm.is_empty() && t >= s.due {
+        let h: [u8; 4] = [0u8; 4]
+        std.bytes.store_u32_be_slice(mut h, 0, low(s.had))
+        chunk(mut s.notes, C_SHUTDOWN, 0, h)
+        s.due = t + s.rto
+    }
+    if t >= s.beat_at {
+        s.beat_at = t + BEAT
+        let h: Vec<u8> = [0u8, 1, 0, 12]
+        h.push_u64_be(t)
+        chunk(mut s.notes, C_BEAT, 0, h)
+    }
+    // They wait for room, and there is some again.
+    if s.told < l.memory / 4 && s.room_left(l) >= l.memory / 2 { s.owe = 2 }
+    let go = s.settled()
+    let first = true
+    s.full = false
+    loop {
+        let q = page(s.their_tag)
+        let data = s.sendable(t)
+        if first {
+            if s.owe > 1 || s.owe > 0 && (t >= s.owe_at || data || !s.notes.is_empty()) { s.put_sack(l, mut q) }
+            q.append_copy(std.mem.take(mut s.notes))
+            if go > s.forwarded {
+                let h: [u8; 4] = [0u8; 4]
+                std.bytes.store_u32_be_slice(mut h, 0, low(go - 1))
+                chunk(mut q, C_FORWARD, 0, h)
+                s.forwarded = go
+                if s.lost_at == 0 { s.lost_at = t + s.rto }
+            }
+            first = false
+        }
+        if data { s.fill(t, mut q) }
+        if q.len() == TOP { return }
+        out.push(stamped(move q))
+    }
+}
+fn Sctp.put_sack(mut s: Sctp, l: Limits, mut q: Vec<u8>) {
+    s.told = s.room_left(l)
+    let b: Vec<u8> = []
+    b.push_u32_be(low(s.had))
+    b.push_u32_be(low(std.num.min(s.told, 0xffffffff)))
+    let n = std.num.min(s.ahead.all.len(), 100)
+    b.push_u16_be(n.to_u16())
+    b.push_u16_be(0)
+    for k in 0..n {
+        b.push_u16_be((s.ahead.all[k].0 - s.had).to_u16())
+        b.push_u16_be((s.ahead.all[k].1 - 1 - s.had).to_u16())
+    }
+    chunk(mut q, C_SACK, 0, b)
+    s.owe = 0
+    s.owe_at = 0
+}
+/// The first reliable chunk that has to go again, or `NONE`.
+fn Sctp.repeat(s: Sctp) -> u64 {
+    // Beyond `calmed` nothing was lost yet.
+    if s.base < s.calmed { for k in 0..s.air.len() { if s.air[k].fate == .Lost { return k } } }
+    NONE
+}
+/// Which queue is next: a message that began goes on, then they take turns.
+fn Sctp.whose(s: Sctp) -> u32 {
+    if s.loose.is_empty() { return FIRM }
+    if s.firm.is_empty() { return LOOSE }
+    if s.loose.begun() || !s.firm.begun() && !s.firm_turn { LOOSE } else { FIRM }
+}
+/// Whether something wants to go, and may.
+fn Sctp.sendable(mut s: Sctp, t: u64) -> bool {
+    while !s.loose.is_empty() && !s.loose.begun() && t > s.loose.all[s.loose.head].since + STALE {
+        s.forget()
+        s.skipped += 1
+    }
+    let k = s.repeat()
+    let size = if k != NONE { s.air[k].size } else if s.loose.is_empty() && s.firm.is_empty() { return false } else { s.portion() }
+    if s.flying >= s.window || k == NONE && s.air.len() >= MOST_AIR {
+        s.full = true
+        return false
+    }
+    s.flying == 0 || s.flying + size + CHUNK <= s.room
+}
+/// Bytes of the next new chunk.
+fn Sctp.portion(s: Sctp) -> u64 {
+    std.num.min(if s.whose() == LOOSE { s.loose.left() } else { s.firm.left() }, BODY)
+}
+/// Puts as much data into a packet as fits and may go.
+fn Sctp.fill(mut s: Sctp, t: u64, mut q: Vec<u8>) {
+    while s.sendable(t) {
+        let k = s.repeat()
+        let size = if k != NONE { s.air[k].size } else { s.portion() }
+        if q.len() + CHUNK + (size + 3) / 4 * 4 > PAGE { return }
+        if k != NONE {
+            s.air[k].fate = .Flying
+            s.air[k].again = true
+            s.air[k].misses = 0
+            s.air[k].at = t
+        } else { s.launch(t, size) }
+        let i = if k == NONE { s.air.len() - 1 } else { k }
+        s.flying += size + CHUNK
+        if s.lost_at == 0 { s.lost_at = t + s.rto }
+        q.push(C_DATA)
+        q.push(s.air[i].flags)
+        q.push_u16_be((size + CHUNK).to_u16())
+        q.push_u32_be(low(s.base + i))
+        q.push_u16_be(if s.air[i].flags & 4 != 0 { 0 } else { 1 })
+        q.push_u16_be(s.air[i].order)
+        q.push_u32_be(s.air[i].kind)
+        q.push_bytes(s.air[i].data)
+        while q.len() % 4 != 0 { q.push(0) }
+        // What will not go again need not be kept.
+        if s.air[i].loose { s.air[i].data = [] }
+    }
+}
+/// Gives the next part of a message its number.
+fn Sctp.launch(mut s: Sctp, t: u64, size: u64) {
+    let loose = s.whose() == LOOSE
+    let c = Sent { at: t, size, loose: loose && s.forgets, fate: .Flying, misses: 0, again: false, flags: if loose { 4 } else { 0 }, order: if loose { 0 } else { s.order }, kind: 0, data: [] }
+    if loose { s.loose.part(mut c) } else { s.firm.part(mut c) }
+    if c.flags & 1 != 0 {
+        s.firm_turn = loose
+        if !loose { s.order = after(s.order) }
+    }
+    s.air.push(c)
+    s.next += 1
+    s.waiting -= size
+}
+/// Moves the next `c.size` bytes into `c`, which learns whether it is the first or the last part.
+fn Queue.part(mut q: Queue, mut c: Sent) {
+    let h = q.head
+    let (from, to) = (q.all[h].at, q.all[h].at + c.size)
+    c.kind = q.all[h].kind
+    if from == 0 { c.flags = c.flags | 2 }
+    q.all[h].at = to
+    if to < q.all[h].data.len() {
+        c.data = q.all[h].data[from..to].to_vec()
+        return
+    }
+    c.flags = c.flags | 1
+    c.data = if from == 0 { std.mem.take(mut q.all[h].data) } else { q.all[h].data[from..to].to_vec() }
+    q.drop()
+}

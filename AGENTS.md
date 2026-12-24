@@ -104,8 +104,7 @@ A new Blood compiler version is a `patch`, with a line under Fixed, when games n
 - A shader's own global must not carry the name of a WGSL function (`step`, `mix`, `sign`): the prelude uses them.
 - The `image` library's JPEG encoder and `image.resample` do not compile for wasm (`LLVM ERROR: Cannot select`, tried with LLD 23.1). Keep them out of code a browser build reaches.
 - Builds in one worktree at once used to cancel each other. With Blood 0.0.20 on Linux four native ones side by side all finished. If one is cancelled, give each its own store: `BLOOD_DB=$PWD/.blood/NAME`.
-- What `is` binds may be a copy: after `if g.o is .Some(v) { v.push(2) }` the `Vec` in `g.o` is as before, and the compiler says nothing. Take it out with `std.mem.take(mut g.o)`, change it and put it back.
+- What `is` binds is a copy, and since 0.0.21 changing it is refused: `if g.o is .Some(v) { v.push(2) }` never reached `g.o`. Take the value out with `std.mem.take(mut g.o)`, change it and put it back; or make your own copy, `let x = v`.
 - Since 0.0.20 a `view Vec<T>`, such as `map.get_view(k)` gives, is refused where a generic function takes `[T]`: pass `v.view_of()`.
-- Returning part of a text that `??`, `if` or `match` picked is refused: `head(x ?? "ab")` as the result of a function, where `head` returns a part of its argument. Take the part inside each branch, or return a copy: `let s = x ?? "ab"`, then `s[0..1].clone()`.
 - The next version of Blood: change `toolchain` in `workspace.blood`, run `blood pkg lock`, change the version in README.md, `.github/workflows/check.yml` and `.github/actions/organ/action.yml` (with the checksums), try the claims of this section again, then run all tests. A compiler takes only a lock that names its own version.
 - zsh does not split `$VAR` into words, and macOS has no `timeout`.
