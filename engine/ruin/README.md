@@ -13,7 +13,7 @@ let house = batch.add(view.model())                                // or batch.a
 
 ruins.hit(mut world, at, dir, 60000.0)                             // joules: hammer 500, bullet 3000, cannonball 100000
 ruins.blast(mut world, at, 4.0, 2000000.0)                         // radius, joules
-ruins.ignite(world, at, 0.5)                                       // wood and thatch burn from there; douse(world, at, 2.0) puts it out
+ruins.ignite(world, at, 0.5)                                       // wood, thatch and roofs burn from there; douse(world, at, 2.0) puts it out
 ruins.step(mut world)                                              // instead of world.step(): bodies that collide with it break it
                                                                    // or, with others round the same step: before(mut world), world.step(), after(mut world)
 for e in ruins.events { }                                          // Crack Creak Break Split Fall Land Dust Catch Ash: stuff, pos, dir, energy, volume
@@ -52,8 +52,9 @@ is one byte, so snapshots and `damage` hold it, and `view` cuts what it draws in
 the one below, and what goes through a floor leaves a hole.
 
 **Fire**: what burns warms what it touches, most of all upwards, and what its flames lick, also in the next house. It turns black and weak:
-boards fall to ash in 10 to 18 seconds, a beam holds for about a minute and stays as charcoal, tiles and plaster come down with the wood
-that held them. A timbered house is a black frame after two minutes; `Options.fire` is the speed, `Make.burns` the material. `douse` also
+boards fall to ash in 10 to 25 seconds, rafters and joists burn through in about a minute and fall, and the roof with them, for there are
+boards under tiles too. Posts stay as charcoal. Stone, brick and plaster take soot where flames stood, panes burst. After two minutes a
+timbered house is walls and black posts, open to the sky; `Options.fire` is the speed, `Make.burns` the material. `douse` also
 makes wet: nothing catches there for ten seconds. For the flames, `Flames.update(ruins, world, 20)` once a tick gives a few places
 that cover the fire, each with a number, a size and a power, for one looping effect each (`vfx.preset("house_fire")`), and `lamps()` one light for each house.
 

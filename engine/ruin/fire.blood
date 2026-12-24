@@ -5,23 +5,30 @@ namespace ruin
 
 /// Ticks between two looks at one structure.
 const LICK: u32 = 10
-/// What is left of the strength of a thick timber that is burnt through. What is thinner than `SLIM` metres falls to ash.
+/// What is left of the strength of a post that is burnt through. What is thinner than `SLIM` metres falls to ash, and what is thinner than
+/// `STOUT`, a rafter or a joist, breaks and falls.
 const CHARRED: f32 = 0.12
 const SLIM: f32 = 0.07
+const STOUT: f32 = 0.13
 /// Below this there is nothing left that could catch.
 const SPENT: f32 = 0.05
 /// How warm a neighbour gets in a second, 1 is alight: above, beside and below. Then what the tip of a flame reaches.
 const ABOVE: f32 = 0.5
-const BESIDE: f32 = 0.16
+const BESIDE: f32 = 0.13
 const BELOW: f32 = 0.06
-const TIP: f32 = 0.8
+const TIP: f32 = 0.6
 /// Metres a flame reaches out of a piece.
 const FLAME: f32 = 1.5
+/// What a flame leaves on stone, plaster, tiles and panes in a second, by its tip and over a joint. Soot is for the eye: it is kept where
+/// wood keeps how much of it is left, and stops at `BLACK`. Panes do not stand so much of it.
+const SOOT: f32 = 0.08
+const BLACK: f32 = 0.36
+const BURST: f32 = 0.62
 /// What it cools and dries in a second.
 const COOL: f32 = 0.05
 const DRY: f32 = 0.08
 
-/// Sets fire to everything within `radius` metres that burns: wood and thatch, standing or lying, not what `douse` made wet. Returns
+/// Sets fire to everything within `radius` metres that burns: wood, thatch and the boards under tiles, standing or lying, not what `douse` made wet. Returns
 /// how many pieces caught. Like `hit`, call it before `step`.
 pub fn Ruins.ignite(mut r: Ruins, w: phys.World, at: math.Vec3, radius: f32) -> u32 {
     let n: u32 = 0
@@ -79,10 +86,10 @@ fn Bit.slim(b: Bit) -> f32 {
     fmin(d.x, fmin(d.y, d.z))
 }
 /// Whether nothing stays of it but ash.
-fn Bit.frail(b: Bit) -> bool { b.stuff == .Thatch || b.slim() < SLIM }
+fn Bit.frail(b: Bit) -> bool { b.stuff == .Thatch || b.stuff == .Wood && b.slim() < SLIM }
 /// The share of its strength that a piece has with so much of it unburnt.
 fn Bit.left(b: Bit, fuel: f32) -> f32 {
-    let least = if b.frail() { 0.02f32 } else { CHARRED }
+    let least = if b.slim() < STOUT { 0.02f32 } else { CHARRED }
     least + (1.0 - least) * fmin(fuel / 0.85, 1.0)
 }
 /// Metres from the middle of a piece to its outside, along `d` in its own space.
@@ -136,6 +143,7 @@ fn Ruins.lick(mut r: Ruins, mut w: phys.World, k: u64) {
                 // Tiles, plaster and panes hang on laths and frames, not on each other.
                 if r.sites[k].bits[j.to_u64()].stuff is .Tile | .Plaster | .Glass { hung.push((j.to_u64(), s)) }
                 let rise = r.sites[k].bits[j.to_u64()].at.sub(b.at).normalize_or_zero().dot(up)
+                if rise > -0.35 { r.sites[k].smut(r.makes, j.to_u64(), SOOT * dt * (if rise > 0.35 { 0.7 } else { 0.25 })) }
                 warm.push((k.to_u32(), j, (if rise > 0.35 { ABOVE } else if rise < -0.35 { BELOW } else { BESIDE }) * dt))
             }
         }
@@ -148,7 +156,9 @@ fn Ruins.lick(mut r: Ruins, mut w: phys.World, k: u64) {
         let .Some(hit) = w.ray(from, way, FLAME, phys.Filter { skip: own }) else { continue }
         let o = r.owner(hit.id)
         if o.role is .Other || r.hollow(o) { continue }
-        warm.push((o.site, r.at(w, hit.id, o, hit.pos).to_u32(), TIP * dt))
+        let to = r.at(w, hit.id, o, hit.pos)
+        warm.push((o.site, to.to_u32(), TIP * dt))
+        r.sites[o.site.to_u64()].smut(r.makes, to, SOOT * dt * 2.0)
     }
     for q in hung { for t in r.sites[k].from[q.0].to_u64()..r.sites[k].from[q.0 + 1].to_u64() {
         let l = r.sites[k].tie[t].to_u64()
@@ -159,6 +169,30 @@ fn Ruins.lick(mut r: Ruins, mut w: phys.World, k: u64) {
     r.sites[k].touched = true
     if weak { r.wake_load(k) }
     for i in ash { r.crumble_away(mut w, k, i) }
+    // Panes crack in the heat and fall out.
+    for i in 0..r.sites[k].count { if r.sites[k].bits[i].stuff == .Glass && r.sites[k].state[i] == STAND && r.sites[k].fuel[i] < BURST * r.luck_of(k, i) {
+        // The crack runs on into the rest of the window.
+        for t in r.sites[k].from[i].to_u64()..r.sites[k].from[i + 1].to_u64() {
+            let j = r.sites[k].over(r.sites[k].tie[t], i.to_u32()).to_u64()
+            if r.sites[k].bits[j].stuff == .Glass { r.sites[k].smut(r.makes, j, 0.08) }
+        }
+        r.let_go(mut w, k, i)
+    } }
+}
+/// Soot on what does not burn.
+fn Site.smut(mut s: Site, makes: [Make], i: u64, x: f32) {
+    if makes[s.bits[i].stuff.at()].burns > 0.0 || s.state[i] == GONE { return }
+    s.fuel[i] = fmax(s.fuel[i] - (if s.bits[i].stuff == .Glass { x * 4.0 } else { x }), fmin(BLACK, s.fuel[i]))
+    s.scorched = true
+    s.touched = true
+}
+/// A standing piece falls.
+fn Ruins.let_go(mut r: Ruins, mut w: phys.World, k: u64, i: u64) {
+    let (b, p) = (r.sites[k].bits[i], r.pose(w, k, i))
+    r.tell(Event { what: .Break, id: k.to_u32(), piece: r.sites[k].piece(i), stuff: b.stuff, pos: p.p, dir: UP.neg(), energy: 60.0, volume: b.volume })
+    r.note(k, [i.to_u32()])
+    r.unhand(k, i)
+    let _ = r.fly(mut w, k, i, p, V0, V0)
 }
 fn Ruins.heat_up(mut r: Ruins, w: phys.World, k: u64, i: u64, x: f32) {
     let b = r.sites[k].bits[i]
@@ -171,10 +205,14 @@ fn Ruins.heat_up(mut r: Ruins, w: phys.World, k: u64, i: u64, x: f32) {
     r.sites[k].alight = true
     r.sites[k].scorched = true
 }
-/// What is burnt up: thin things are gone, a timber stays, black and weak.
+/// What is burnt up: thin things are gone, rafters, joists and tiles fall, a post stays, black and weak.
 fn Ruins.crumble_away(mut r: Ruins, mut w: phys.World, k: u64, i: u64) {
     let b = r.sites[k].bits[i]
-    if !b.frail() || r.sites[k].state[i] == GROUP || r.sites[k].state[i] == GONE { return }
+    if r.sites[k].state[i] == GROUP || r.sites[k].state[i] == GONE { return }
+    if !b.frail() {
+        if b.slim() < STOUT && r.sites[k].state[i] == STAND { r.let_go(mut w, k, i) }
+        return
+    }
     let p = r.pose(w, k, i)
     r.tell(Event { what: .Ash, id: k.to_u32(), piece: r.sites[k].piece(i), stuff: b.stuff, pos: p.p, dir: UP, energy: 0.0, volume: b.volume })
     let c = i
