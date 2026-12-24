@@ -360,8 +360,9 @@ pub fn Voxels.before(mut v: Voxels, mut w: phys.World, who: [math.Vec3]) needs {
     }
 }
 /// The part of `step` after it: pieces that hit something hard break, and those there are too many of go.
-pub fn Voxels.after(mut v: Voxels, mut w: phys.World) needs { std.tasks.Tasks } {
+pub fn Voxels.after(mut v: Voxels, mut w: phys.World) {
     v.blows(mut w)
+    v.free_heads(mut w)
     v.settle(mut w)
     v.clear_away(mut w)
 }
@@ -387,6 +388,25 @@ fn Voxels.hear(mut v: Voxels, mut w: phys.World) needs { std.tasks.Tasks } {
             }
             .Burst => v.burst(mut w, q.at, q.size, b.force)
         }
+    }
+}
+/// What comes to rest on somebody's head breaks up there, so that a felled treetop holds nobody down for long.
+fn Voxels.free_heads(mut v: Voxels, mut w: phys.World) {
+    if v.ticks % 12 != 0 || v.loose.len() == 0 { return }
+    for p in v.who.clone() {
+        let ids = [q.body for q in v.loose if q.going == 0 && q.lit == 0 && w.velocity(q.body).length() < 0.5]
+        let .Some(h) = w.sweep_if(phys.Convex.ball(0.4), p.add(math.Vec3.new(0.0, 1.2, 0.0)), math.Quat.IDENTITY, math.Vec3.Y, 0.6, phys.Filter {}) { id => ids.contains(id) } else { continue }
+        for i in 0..v.loose.len() { if v.loose[i].body == h.id {
+            let q = v.loose[i].piece
+            if q.count <= 2 { v.shrink(mut w, i) } else {
+                let b = v.map.palette.blocks[q.most().to_u64()].clone()
+                v.dust.push((vfx.Place { pos: h.pos, tint: dust_of(b), scale: 0.6, seed: v.ticks.to_u32() }, false))
+                v.noise.push((h.pos, b.ground, 0.3))
+                v.part(mut w, i, std.num.clamp(q.count / 6, 2, 8))
+                v.forget([i])
+            }
+            break
+        } }
     }
 }
 /// What has lain still for half a second becomes land where it fits.
@@ -425,16 +445,19 @@ fn Voxels.settle(mut v: Voxels, mut w: phys.World) {
 pub fn Voxels.gather(mut v: Voxels, mut w: phys.World, at: math.Vec3, radius: f32, most: u64) -> Vec<u32> {
     let bag: Vec<u32> = Vec.filled(256, 0u32)
     for i in 0..v.loose.len() {
-        let (body, shape) = (v.loose[i].body, v.loose[i].shape)
-        if v.loose[i].going > 0 || v.loose[i].lit > 0 || v.loose[i].piece.count > most || w.center(body).distance(at) > radius { continue }
+        if v.loose[i].going > 0 || v.loose[i].lit > 0 || v.loose[i].piece.count > most || w.center(v.loose[i].body).distance(at) > radius { continue }
         for b in v.loose[i].piece.cells { if b != voxel.AIR { bag[b.to_u64()] += 1 } }
-        v.loose[i].last = w.transform(body)
-        w.remove(body)
-        let _ = w.drop_shape(shape)
-        v.loose[i].going = 14
-        v.loose[i].fade = 14.0
+        v.shrink(mut w, i)
     }
     bag
+}
+/// A piece is solid no more and shrinks away.
+fn Voxels.shrink(mut v: Voxels, mut w: phys.World, i: u64) {
+    v.loose[i].last = w.transform(v.loose[i].body)
+    w.remove(v.loose[i].body)
+    let _ = w.drop_shape(v.loose[i].shape)
+    v.loose[i].going = 14
+    v.loose[i].fade = 14.0
 }
 /// Powder goes off.
 fn Voxels.burst(mut v: Voxels, mut w: phys.World, at: math.Vec3, radius: f32, power: f32) needs { std.tasks.Tasks } {
