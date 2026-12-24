@@ -27,6 +27,10 @@ struct Thing {
     ride: Vec<Ride> = []
     folk: Vec<Npc> = []
     nav: Vec<u32> = []
+    /// Its number among `Level.wrecks`, for a building that breaks.
+    wreck: u32 = NONE
+    /// The lengths of its walls in `Level.places`, and the foot of each.
+    walls: Vec<(u32, math.Vec3)> = []
     /// Collected, or hidden by the game.
     gone: bool = false
     /// The script that carries it, or -1.
@@ -119,6 +123,10 @@ pub struct Level {
     ground_shape: u32 = NONE
     places: nav.World
     crowd: nav.Crowd
+    /// What holds the buildings with `breaks=yes`: one when the scene has any, else none.
+    pub wrecks: Vec<Wrecks> = []
+    /// Walls broke or stand again, and the map of the ways does not know it yet.
+    broke: bool = false
     waiting: bool = false
     /// It has said that the scene file is not there.
     told: bool = false
@@ -632,7 +640,7 @@ fn Level.spawn(mut l: Level, mut k: Kit, b: scene.Built, n: u32, carried: bool) 
             for x in i.blocks { if x.word == "script" && x.raw("name") == "flicker" { flicker = s.num(x, "amount") } }
             t.lamps.push(Lamp { light, flicker })
         }
-        "building" => l.build_house(mut k, mut t, i, g)
+        "building" => l.build_house(mut k, mut t, i, g, carried)
         "effect" => {
             let (name, say) = (g.raw("name").to_owned(), g.raw("say").to_owned())
             let known = false
@@ -704,11 +712,13 @@ fn Level.give_body(mut l: Level, mut t: Thing, i: scene.Item, parts: [(u32, math
     }
 }
 /// A house: merged into a few models, solid, with doors that open for whoever comes near.
-fn Level.build_house(mut l: Level, mut k: Kit, mut t: Thing, i: scene.Item, g: scene.Block) needs { rhi.Host, rhi.Plat } {
+fn Level.build_house(mut l: Level, mut k: Kit, mut t: Thing, i: scene.Item, g: scene.Block, carried: bool) needs { rhi.Host, rhi.Plat } {
     let s = l.schemas
     let h = town.House { kind: s.value(g, "kind"), style: s.value(g, "style"), seed: s.num(g, "seed").to_u32(), name: g.raw("name").to_owned(), storeys: s.num(g, "storeys").to_u32(), ruined: s.num(g, "ruined") }
     let bad = h.problem()
     if !bad.is_empty() { return app.log("level: ${i.name}: $bad") }
+    let breaks = s.value(g, "breaks")
+    if breaks != "no" && !carried && l.build_wreck(mut k, mut t, i, h, breaks == "open") { return }
     let q = h.build()
     q.pack(48.0)
     let ids: Vec<u32> = []
@@ -743,6 +753,69 @@ fn Level.build_house(mut l: Level, mut k: Kit, mut t: Thing, i: scene.Item, g: s
         t.leaves.push(Leaf { door: town.Door { model: ids[d.model.to_u64()], ..d }, place: i.world, body: id })
     }
 }
+/// A house in pieces. False when `ruin` cannot make it, which it says; then it is built whole.
+fn Level.build_wreck(mut l: Level, mut k: Kit, mut t: Thing, i: scene.Item, h: town.House, open: bool) -> bool needs { rhi.Host, rhi.Plat } {
+    if l.wrecks.is_empty() { l.wrecks.push(Wrecks.new(mut k, mut l.world, ruin.Options {})) }
+    let (pos, rot, _) = split(i.world)
+    // On a slope the walls go on into the ground.
+    let text = "${if l.ground.is_some() { "foot 0.6\n" } else { "" }}${blueprint(h)}"
+    if open { text = text.replace(" shut\n", "\n") }
+    t.wreck = try {
+        let plan = ruin.build(text)?
+        l.wrecks[0].put(mut k, mut l.world, plan, paint_of(h), pos, 2.0 * std.f32.atan2(rot.y, rot.w))?
+    } catch { ruin.Bad { what, .. } => {
+        app.log("level: ${i.name} cannot break and stands whole: $what")
+        return false
+    } }
+    for b in walls_of(h, open) { t.walls.push((l.places.add(geo.box(b.1.scale(2.0)), i.world.mul(math.Mat4.from_translation(b.0))), i.world.transform_point3(b.0.sub(math.Vec3.new(0.0, b.1.y, 0.0))))) }
+    true
+}
+/// Boxes, middle and half size, of what people walk round on the ground floor: the walls in lengths of a metre, and doors that are shut.
+fn walls_of(h: town.House, open: bool) -> Vec<(math.Vec3, math.Vec3)> {
+    let out: Vec<(math.Vec3, math.Vec3)> = []
+    for w in h.kit().structure().walls {
+        if w.from.y > 0.5 { continue }
+        let long = w.from.distance(w.to)
+        let way = w.to.sub(w.from).scale(1.0 / long)
+        let doors: Vec<(f32, f32)> = [(o.at - o.w * 0.5, o.at + o.w * 0.5) for o in w.openings if !(o.fit is .Window)]
+        doors.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
+        let spans: Vec<(f32, f32)> = []
+        let at: f32 = 0.0
+        for d in doors {
+            spans.push((at, d.0))
+            if !open && w.beyond < 0 { spans.push(d) }
+            at = d.1
+        }
+        spans.push((at, long))
+        for q in spans {
+            if q.1 - q.0 < 0.05 { continue }
+            let n = (q.1 - q.0).ceil().max(1.0)
+            let half = way.abs().scale((q.1 - q.0) / n * 0.5).add(w.out.abs().scale(w.thick * 0.5)).add(math.Vec3.new(0.0, w.high * 0.5, 0.0))
+            for i in 0..n.to_u32() { out.push((w.from.add(way.scale(q.0 + (q.1 - q.0) * (i.to_f32() + 0.5) / n)).add(math.Vec3.new(0.0, w.high * 0.5, 0.0)), half)) }
+        }
+    }
+    out
+}
+/// Where walls broke, people find the hole; where they stand again, people walk round them.
+fn Level.reopen(mut l: Level) {
+    let ball = phys.Convex.ball(0.1)
+    for t in l.things { for q in t.walls {
+        let touched = false
+        for b in l.wrecks[0].ruins.changed { touched = touched || (b.min.x < q.1.x + 0.5 && b.max.x > q.1.x - 0.5 && b.min.z < q.1.z + 0.5 && b.max.z > q.1.z - 0.5) }
+        if !touched { continue }
+        let stands = false
+        // At the height of shins, hips and head.
+        for y in [0.35f32, 0.95, 1.55] { stands = stands || !l.world.overlap(ball, q.1.add(math.Vec3.new(0.0, y, 0.0)), math.Quat.IDENTITY, phys.Filter { movers: false }).is_empty() }
+        l.places.show_shape(q.0, stands)
+        l.broke = true
+    } }
+}
+/// Breaks what stands within `radius` metres, in buildings with `breaks=yes`: 2,000,000 joules open a house. Returns how many pieces broke.
+/// `hit` strikes one place, 1,000 J a kick, 100,000 a cannonball; `ignite` sets fire and `douse` puts it out. For more there is `wrecks`.
+pub fn Level.blast(mut l: Level, at: math.Vec3, radius: f32, joules: f32) -> u32 { if l.wrecks.is_empty() { 0 } else { l.wrecks[0].ruins.blast(mut l.world, at, radius, joules) } }
+pub fn Level.hit(mut l: Level, at: math.Vec3, dir: math.Vec3, joules: f32) -> u32 { if l.wrecks.is_empty() { 0 } else { l.wrecks[0].ruins.hit(mut l.world, at, dir, joules) } }
+pub fn Level.ignite(mut l: Level, at: math.Vec3, radius: f32) -> u32 { if l.wrecks.is_empty() { 0 } else { l.wrecks[0].ruins.ignite(l.world, at, radius) } }
+pub fn Level.douse(mut l: Level, at: math.Vec3, radius: f32) -> u32 { if l.wrecks.is_empty() { 0 } else { l.wrecks[0].ruins.douse(l.world, at, radius) } }
 /// Who lives in a scene whose `npc` does not say, and the colours they wear.
 const FOLK: [str; 4] = ["ranger", "witch", "keeper", "fox"]
 const DYES: [math.Vec3; 3] = [math.Vec3 { x: 0.10, y: 0.16, z: 0.24 }, math.Vec3 { x: 0.27, y: 0.10, z: 0.06 }, math.Vec3 { x: 0.13, y: 0.17, z: 0.07 }]
@@ -769,6 +842,8 @@ fn Level.remove(mut l: Level, mut k: Kit, t: Thing) {
     for v in t.voices { k.mix.stop(v, 0.3) }
     for d in t.decals { k.frame.decals.remove(d) }
     for n in t.nav { l.places.show_shape(n, false) }
+    if t.wreck != NONE { l.wrecks[0].ruins.remove(mut l.world, t.wreck) }
+    for q in t.walls { l.places.show_shape(q.0, false) }
 }
 
 /// Collects scripts that move things. Returns the mover of each item, or -1.
@@ -866,6 +941,7 @@ fn Level.weather(l: Level, mut k: Kit, f: scene.Flat) needs { rhi.Host, rhi.Plat
 }
 /// Bakes or refreshes the walkable mesh.
 fn Level.map_walks(mut l: Level) needs { std.tasks.Tasks } {
+    l.broke = false
     let old = l.mesh.take()
     if old is .Some(m0) {
         let m = m0.clone()
@@ -914,7 +990,11 @@ pub fn Level.step(mut l: Level, mut k: Kit, who: math.Vec3) needs { std.tasks.Ta
     }
     l.people(who)
     for x in mut l.things { if x.loose != NONE { x.loose_was = .Some(l.world.transform(x.loose)) } }
-    l.world.step()
+    if l.wrecks.is_empty() { l.world.step() } else {
+        l.wrecks[0].step(mut k, mut l.world)
+        if !l.wrecks[0].ruins.changed.is_empty() { l.reopen() }
+        if l.broke && l.ticks % 30 == 0 && l.mesh.is_some() { l.map_walks() }
+    }
     l.entered.clear()
     for z in mut l.zones {
         let p = z.back.transform_point3(who.add(math.Vec3.new(0.0, 0.5, 0.0)))
@@ -964,7 +1044,7 @@ fn Npc.pace(mut n: Npc, want: anim.Move) {
 }
 
 /// Draws everything, and puts lamps, sounds and effects where they are now.
-pub fn Level.draw(mut l: Level, mut k: Kit) {
+pub fn Level.draw(mut l: Level, mut k: Kit) needs { rhi.Host } {
     if l.ground_model != NONE { k.batch.push(l.ground_model, math.Mat4.IDENTITY) }
     // Between the last two ticks, like the player and the camera.
     let ease = k.ease()
@@ -1018,6 +1098,7 @@ pub fn Level.draw(mut l: Level, mut k: Kit) {
         }
     }
     k.batch.thing(0)
+    if !l.wrecks.is_empty() { l.wrecks[0].draw(mut k, l.world) }
 }
 /// Goals and what is left to collect, for the playtester.
 fn Level.tell(mut l: Level, mut k: Kit, who: math.Vec3) {
@@ -1149,6 +1230,7 @@ pub fn Level.reset(mut l: Level) {
         }
         for i in 0..l.things[n].ride.len() { l.things[n].ride[i].reset() }
         for d in mut l.things[n].leaves { d.open = 0.0 }
+        if l.things[n].wreck != NONE { while l.wrecks[0].ruins.mend(mut l.world, l.things[n].wreck, 100000) > 0 {} }
     }
     l.send_home()
     for z in mut l.zones { z.inside = false }
