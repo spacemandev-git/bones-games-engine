@@ -1,0 +1,234 @@
+/// The camera, and what lies over the picture.
+namespace show_players
+
+/// The camera: it looks from the south at the whole garden, leans towards whoever is followed, and comes close when something was found.
+struct Lens { at: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, far: f32 = 40.0, near: f32 = 1.0, begun: bool = false }
+const FOV: f32 = 0.52
+fn Game.film(mut g: Game) {
+    let (w, h, dt) = (g.k.app.w.to_f32().max(1.0), g.k.app.h.to_f32().max(1.0), g.k.app.dt)
+    let wide = w / h
+    let me = if g.who < g.figures.len() { g.figures[g.who].now(g.k.ease()) } else { math.Vec3.ZERO }
+    me = math.Vec3.new(me.x.clamp(-WIDE, WIDE), 0.0, me.z.clamp(-DEEP, DEEP))
+    if g.k.playing() && g.k.app.input.wheel != 0.0 { g.eye.near = (g.eye.near * (g.k.app.input.wheel * 0.1).exp()).clamp(0.7, 2.6) }
+    // So far that the garden fits beside the cards; upright screens show the part around the one followed.
+    let half = (FOV * 0.5).tan()
+    let tall = wide < 1.0
+    let whole = if tall { 7.6 / (half * wide) } else { (13.6 / (half * wide * 0.77)).max(9.6 / half * 0.86) }
+    let close = whole * if tall { 0.8 } else { 0.5 }
+    let (far, at) = match g.mode {
+        .Watch => if g.who == 4 { (whole * 0.66, me) } else if tall { (whole, me) } else { (whole, me.scale(0.16)) }
+        .Found => (close, if g.finding is .Some(f) { place_of(f) } else { me })
+        .Again => (whole * if tall { 0.85 } else { 0.6 }, if g.fallen() { if g.finding is .Some(f) { place_of(f) } else { me } } else { me })
+    }
+    far /= g.eye.near
+    if g.eye.near > 1.0 { at = at.lerp(me, ((g.eye.near - 1.0) * 1.4).min(1.0)) }
+    let k = if g.eye.begun { 1.0 - (-dt * 3.2).exp() } else { 1.0 }
+    g.eye.at = g.eye.at.lerp(at, k)
+    g.eye.far += (far - g.eye.far) * k
+    g.eye.begun = true
+    let rot = math.Quat.from_rotation_x(-0.86)
+    // The cards stand on the left and the buttons below: the middle of what is free lies right of and above the middle.
+    let shift = if tall { math.Vec3.new(0.0, 0.0, half * g.eye.far * 0.14) } else { math.Vec3.new(-(half * wide * g.eye.far) * 0.11, 0.0, half * g.eye.far * 0.08) }
+    let eye = g.eye.at.add(shift).add(rot.mul_vec3(math.Vec3.Z).scale(g.eye.far))
+    g.k.view = seq.View { eye, rot, fov: FOV, focus: g.eye.far }
+    g.k.agent.eye(eye, rot, FOV, wide)
+    g.k.agent.player(me, 0.0)
+    g.k.mix.listener = g.k.mix.listener
+}
+/// Where each has been in this round, as dots in its colour: all the way of the one followed, and the last of the others'.
+fn Game.trails(mut g: Game, s: Stage) {
+    for i in 0..CAST.len() {
+        let near = i == g.who
+        let (gap, most) = (14u64, if near { ROUND * 2 } else { 420 })
+        let way: Vec<math.Vec3> = if g.mode == .Again { if i != g.by { [] } else if g.rerun is .Some(r) { trail_of(r.sim.tape, r.t, gap, most) } else { [] } } else if i < 4 { g.table.players[i].trail(g.clock, gap, most) } else if g.me is .Some(m) { trail_of(m.sim.tape, m.t, gap, most) } else { [] }
+        let c = colour(i)
+        let tint = math.Vec4.new(c.r, c.g, c.b, 1.0)
+        for p in way { s.show(mut g.k, "dot", math.Mat4.from_translation(math.Vec3.new(p.x, p.y + 0.02 + i.to_f32() * 0.002, p.z)), tint) }
+        if near && g.seen(i).is_some() {
+            let at = g.figures[i].now(g.k.ease())
+            if at.y > -0.2 { s.show(mut g.k, "ring", math.Mat4.from_translation(math.Vec3.new(at.x, 0.03, at.z)), tint) }
+        }
+    }
+}
+/// The one followed has left the island downwards.
+fn Game.fallen(g: Game) -> bool { if g.seen(g.who) is .Some(s) { s.pos.y < -1.0 } else { false } }
+/// A place in the garden in units of the interface, or nothing behind the camera.
+fn Game.on_screen(g: Game, p: math.Vec3) -> (f32, f32) {
+    let (w, h) = (g.k.app.w.to_f32(), g.k.app.h.to_f32())
+    let q = g.k.view.project(p, w / h.max(1.0))
+    ((q.x * 0.5 + 0.5) * w, (0.5 - q.y * 0.5) * h)
+}
+fn Game.hud(mut g: Game) {
+    g.signs()
+    g.cards()
+    if g.about { return g.explain() }
+    g.ask()
+    match g.mode {
+        .Watch => g.offers()
+        .Found => g.found()
+        .Again => g.proof()
+    }
+}
+fn Game.ask(mut g: Game) {
+    g.k.ui.open("ask", ui.Area { anchor: .TopRight, dx: 14.0, dy: 14.0, look: .Panel, pad: 2.0 })
+    if g.k.ui.icon_button("about", .Info) { g.about = true }
+    g.k.ui.close()
+}
+/// Who these players are, for whoever wants to know.
+fn Game.explain(mut g: Game) {
+    let done = false
+    let u = g.k.ui
+    u.dialog("about", ui.Area { max_w: if u.narrow() { 400.0 } else { 620.0 }, gap: 9.0, pad: 22.0 })
+    u.heading("Who plays here")
+    for i in 0..4u64 { u.text("<b>${NAMED[i]}</b> ${SORT[i]}.") }
+    u.text("They are four programs, no language models: they run in this page and cost nothing. The game tells them what a person would see, and they answer with words such as take and go. What they find counts only when the same keys show it again in a new game.")
+    u.text("With your own game: <b>tools/bones players my_game</b>. A program or a model of yours can sit at the same table: <b>--yours \"python3 my_player.py\"</b>")
+    if u.button_as("Back to the garden", ui.Button { tone: .Accent }) { done = true }
+    u.close()
+    g.k.ui = u
+    if done { g.about = false }
+}
+/// A name over every head, and the fault where it was planted.
+fn Game.signs(mut g: Game) {
+    let z = g.k.ui.scale
+    for i in 0..g.figures.len() {
+        if i >= g.looks.len() || g.looks[i].is_none() { continue }
+        let (x, y) = g.on_screen(g.figures[i].now(g.k.ease()).add(math.Vec3.new(0.0, 2.05, 0.0)))
+        let c = colour(i)
+        let size = if i == g.who { 14.0f32 } else { 11.5 }
+        let st = ui.TextStyle { size: size * z, align: .Center, outline: 0.0, color: if i == 4 || i == 0 { ui.rgb(0x1c1a16) } else { ui.rgb(0xffffff) } }
+        let m = g.k.ui.canvas.measure(NAMED[i], st, 0.0)
+        let (wide, high) = (m.0 + 14.0 * z, size * z * 1.55)
+        g.k.ui.canvas.rect(ui.Rect { x: x - wide * 0.5, y: y - high, w: wide, h: high }, ui.Paint { fill: c, radius: high * 0.5, border: if i == g.who { 2.0 * z } else { 0.0 } })
+        g.k.ui.canvas.text(NAMED[i], x, y - high * 0.5 - size * z * 0.62, st, 0.0)
+    }
+    let here = Option<math.Vec3>.None
+    if g.mode == .Watch { if offer(g.table.bug) is .Some(o) { here = .Some(o.at) } }
+    if g.mode == .Found || g.mode == .Again && g.fallen() { if g.finding is .Some(f) { here = .Some(place_of(f).add(math.Vec3.new(0.0, 0.8, 0.0))) } }
+    if here is .Some(at) { if offer(g.table.bug) is .Some(o) {
+        let (x, y) = g.on_screen(at)
+        // A ring runs out from it, so that one looks there.
+        let beat = (g.since.to_f32() / 60.0) % 1.6 / 1.6
+        let r = 13.0 * z
+        g.k.ui.canvas.circle(x, y, r * (1.0 + beat * 1.6), ui.Paint { fill: ui.Color { a: 0.0, ..ui.rgb(0xd7263d) }, border: 2.5 * z, border_color: ui.Color { a: 1.0 - beat, ..ui.rgb(0xd7263d) } })
+        g.k.ui.canvas.circle(x, y, r, ui.Paint { fill: ui.rgb(0xd7263d), border: 2.0 * z })
+        g.k.ui.canvas.icon(o.icon, ui.Rect { x: x - r * 0.62, y: y - r * 0.62, w: r * 1.24, h: r * 1.24 }, ui.rgb(0xffffff))
+    } }
+}
+/// Who plays, what they are after, and how far they are.
+fn Game.cards(mut g: Game) {
+    let narrow = g.k.ui.narrow()
+    let many = if g.me.is_some() { 5u64 } else { 4 }
+    let pick = Option<u64>.None
+    let rows = [(pips(if g.seen(i) is .Some(s) { s.coins } else { 0 }), g.doing(i)) for i in 0..many]
+    let u = g.k.ui
+    u.open("players", ui.Area { anchor: .TopLeft, dx: if narrow { 10.0 } else { 16.0 }, dy: if narrow { 10.0 } else { 16.0 }, w: .Px(if narrow { 270.0 } else { 300.0 }), look: .Panel, pad: 8.0, gap: 2.0 })
+    if !narrow {
+        u.small("Four programs, no language models. Each plays in a game of its own.")
+        u.space(2.0)
+    }
+    for i in 0..many { if u.option("<#${hex(i)}>•</>  ${NAMED[i]}", "${rows[i].1}  ${rows[i].0}", .None, i == g.who) { pick = .Some(i) } }
+    u.close()
+    g.k.ui = u
+    if pick is .Some(i) { g.who = i }
+}
+/// The three coins and the crown as dots: those it has are bright.
+fn pips(coins: u8) -> str {
+    let o = ""
+    for q in 0..4u64 { o.push("<#${if coins & (1u8 << q.to_u8()) == 0 { "c3cfb2" } else if q == 3 { "d7263d" } else { "e0a100" }}>•</>") }
+    o
+}
+fn Game.doing(g: Game, i: u64) -> str {
+    if i == 4 { return "looking too" }
+    let p = g.table.players[i]
+    if p.saying(g.clock) is .Some(l) { plain(l.says) } else { "begins" }
+}
+/// Which keys the replay holds down, large enough to read along.
+fn Game.caps(mut g: Game, r: Rerun) {
+    let z = g.k.ui.scale
+    let (x, y) = (g.k.app.w.to_f32() * 0.5 - 96.0 * z, g.k.app.h.to_f32() - 222.0 * z)
+    let caps: Vec<(str, f32, f32, f32, bool)> = [("W", 34.0, 0.0, 30.0, r.down.contains(app.KEY_W.to_u64())), ("A", 0.0, 34.0, 30.0, r.down.contains(app.KEY_A.to_u64())), ("S", 34.0, 34.0, 30.0, r.down.contains(app.KEY_S.to_u64())), ("D", 68.0, 34.0, 30.0, r.down.contains(app.KEY_D.to_u64())), ("Space", 108.0, 34.0, 84.0, r.down.contains(app.KEY_SPACE.to_u64())), ("Mouse", 108.0, 0.0, 84.0, r.mouse > 0)]
+    for c in caps {
+        let on = c.4
+        let box = ui.Rect { x: x + c.1 * z, y: y + (c.2 + if on { 2.0 } else { 0.0 }) * z, w: c.3 * z, h: 30.0 * z }
+        g.k.ui.canvas.rect(box, ui.Paint { fill: if on { colour(g.by) } else { ui.Color { a: 0.88, ..ui.rgb(0xfffdf5) } }, radius: 7.0 * z, border: 1.5 * z, border_color: ui.rgb(0x55684f) })
+        g.k.ui.canvas.text(c.0, box.x + box.w * 0.5, box.y + 6.0 * z, ui.TextStyle { size: 14.0 * z, align: .Center, color: ui.rgb(0x2c3a2b) }, 0.0)
+    }
+}
+fn Game.offers(mut g: Game) {
+    if g.me.is_some() && g.k.ui.touch { return g.thumbs() }
+    let (narrow, broad) = (g.k.ui.narrow(), g.k.ui.w > 1000.0)
+    let (plant, pace, join) = (Option<Bug>.None, g.pace, false)
+    let small: f32 = 0.84
+    let time = clock(g.clock)
+    let along = g.me.is_some()
+    let walk = if !along { "" } else if g.k.ui.pad { "the left stick, and jump with ${g.k.keys("jump")}" } else { "${g.k.keys("forward")} ${g.k.keys("left")} ${g.k.keys("back")} ${g.k.keys("right")}, and jump with ${g.k.keys("jump")}" }
+    let u = g.k.ui
+    u.open("below", ui.Area { anchor: .Bottom, dy: if narrow { 8.0 } else { 12.0 }, look: .Panel, pad: 10.0, gap: 7.0 })
+    if offer(g.table.bug) is .Some(o) { u.small("<b>${o.wrong}</b> ${if along { "Look for it with $walk." } else { "They do not know, and look for it." }}") } else { u.small("<b>Plant a fault,</b> and they look for it. In this sound game they find nothing.") }
+    u.open("rows", ui.Area { dir: if broad { .Row } else { .Column }, gap: if broad { 22.0 } else { 7.0 } })
+    u.open("faults", ui.Area { dir: .Row, gap: 6.0, columns: if narrow { 3 } else { 0 } })
+    for o in offers() { if u.button_as(o.name, ui.Button { icon: o.icon, size: small, tone: if o.bug == g.table.bug { .Accent } else { .Normal } }) { plant = .Some(o.bug) } }
+    if narrow || g.table.bug != .None { if u.button_as("Mend", ui.Button { size: small, icon: .Check, off: g.table.bug == .None }) { plant = .Some(.None) } }
+    u.close()
+    u.open("pace", ui.Area { dir: .Row, gap: 4.0 })
+    u.small(time)
+    for p in PACES { if u.button_as("${p}x", ui.Button { size: small, tone: if p == g.pace && g.me.is_none() { .Accent } else { .Quiet }, off: g.me.is_some() }) { pace = p } }
+    if u.button_as(if g.me.is_some() { "Leave" } else { "Run along" }, ui.Button { size: small, icon: .User }) { join = true }
+    u.close()
+    u.close()
+    u.close()
+    g.k.ui = u
+    g.pace = pace
+    if plant is .Some(b) { g.plant(b) }
+    if join { g.join() }
+}
+/// Running along with two thumbs: a stick, a button to jump, and the way out between them.
+fn Game.thumbs(mut g: Game) {
+    let u = g.k.ui
+    u.open("leave", ui.Area { anchor: .Bottom, dy: 16.0 })
+    let out = u.button_as("Leave", ui.Button { icon: .User })
+    u.close()
+    let s = u.stick("walk", .BottomLeft, 22.0, 30.0, 118.0)
+    let up = u.touch_button("jump", .Up, .BottomRight, 30.0, 46.0, 82.0)
+    g.k.ui = u
+    g.thumb = math.Vec2.new(s.0, s.1)
+    g.leap = up
+    if out { g.join() }
+}
+fn Game.found(mut g: Game) {
+    let .Some(f) = g.finding.clone() else { return }
+    let (again, on) = (false, false)
+    let o = offer(g.table.bug)
+    let u = g.k.ui
+    u.open("found", ui.Area { anchor: .Bottom, dy: 26.0, look: .Panel, pad: 18.0, gap: 8.0, appear: true, max_w: 520.0 })
+    u.heading(if o is .Some(o) { o.found } else { f.seen.what })
+    u.text("Found by ${if g.by == 4 { "you" } else { "the ${WHO[g.by].0}" }}, after ${clock(g.after)} of play.")
+    u.open("row", ui.Area { dir: .Row, gap: 8.0 })
+    if u.button_as("Show me again", ui.Button { icon: .Retry, tone: .Accent }) { again = true }
+    if u.button_as("Another fault", ui.Button {}) { on = true }
+    u.close()
+    u.close()
+    g.k.ui = u
+    if again { g.again() }
+    if on { g.plant(.None) }
+}
+fn Game.proof(mut g: Game) {
+    let .Some(r) = g.rerun else { return }
+    if r.done == 0 { g.caps(r) }
+    let (again, on) = (false, false)
+    let u = g.k.ui
+    u.open("proof", ui.Area { anchor: .Bottom, dy: 26.0, look: .Panel, pad: 18.0, gap: 8.0, appear: true, max_w: 520.0 })
+    u.heading(if r.done == 0 { "The same keys in a new game" } else if r.ok { "The same keys, the same fault" } else { "It did not show itself again" })
+    u.progress("way", r.t.to_f32() / std.num.max(r.f.seen.tick, 1).to_f32())
+    if r.done > 0 {
+        u.open("row", ui.Area { dir: .Row, gap: 8.0 })
+        if u.button_as("Once more", ui.Button { icon: .Retry }) { again = true }
+        if u.button_as("Another fault", ui.Button { tone: .Accent }) { on = true }
+        u.close()
+    }
+    u.close()
+    g.k.ui = u
+    if again { g.again() }
+    if on { g.plant(.None) }
+}

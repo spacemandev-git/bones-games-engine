@@ -5,9 +5,13 @@ namespace show_players
 const WHO: [(str, tester.Kind); 4] = [("newcomer", tester.Kind.Newcomer), ("explorer", tester.Kind.Explorer), ("hurried", tester.Kind.Hurried), ("rule breaker", tester.Kind.RuleBreaker)]
 /// Ticks of a round.
 const ROUND: u64 = 5400
+/// Rounds the picture can be behind.
+const KEPT: u64 = 4
 
 /// What a player says it does, from a tick on, and how that went.
 struct Line { tick: u64, says: str, ok: bool = true, why: str = "" }
+/// A round that is over, for the picture, which follows behind: the tick it began at, and how it looked.
+struct Reel { from: u64, tape: Vec<Step>, lines: Vec<Line> }
 /// One player, its round, and what the picture needs to show it.
 struct Player {
     who: str
@@ -17,8 +21,9 @@ struct Player {
     sim: Sim
     episode: str
     lines: Vec<Line> = []
-    /// Ticks of all rounds before this one.
+    /// Ticks of all rounds before this one, and those the picture may still show.
     before: u64 = 0
+    past: Vec<Reel> = []
 }
 struct Table {
     bug: Bug
@@ -114,6 +119,8 @@ fn Table.turn(mut t: Table, i: u64) -> bool {
     t.players[i] = p
     on
 }
+/// Something is proven, and nobody can find anything sooner any more.
+fn Table.settled(t: Table) -> bool { t.proven.is_some() && t.behind().1 >= t.when }
 /// Whose turn it is: always the player whose game is behind, so that what happens hangs on nothing but the seed. Returns it, and the ticks it has played.
 fn Table.behind(t: Table) -> (u64, u64) {
     let (k, least) = (0u64, t.players[0].played())
@@ -124,14 +131,53 @@ fn Table.behind(t: Table) -> (u64, u64) {
     (k, least)
 }
 fn Player.played(p: Player) -> u64 { p.before + p.body.tick }
+/// The tick at which the round began that the player was in at tick `t` of all.
+fn Player.began(p: Player, t: u64) -> u64 {
+    if t >= p.before { return p.before }
+    for i in 0..p.past.len() { let r = p.past.len() - 1 - i
+        if t >= p.past[r].from { return p.past[r].from } }
+    0
+}
+/// How the player looked at tick `t` of all.
+fn Player.look(p: Player, t: u64) -> Option<Step> {
+    let from = p.began(t)
+    if from == p.before { return step_of(p.sim.tape, t - from) }
+    for r in p.past { if r.from == from { return step_of(r.tape, t - from) } }
+    .None
+}
+/// Where it has been in the round it was in at tick `t` of all: a place every `gap` ticks, back to `most` ticks before.
+fn Player.trail(p: Player, t: u64, gap: u64, most: u64) -> Vec<math.Vec3> {
+    let from = p.began(t)
+    if from == p.before { return trail_of(p.sim.tape, t - from, gap, most) }
+    for r in p.past { if r.from == from { return trail_of(r.tape, t - from, gap, most) } }
+    []
+}
+fn trail_of(tape: [Step], to: u64, gap: u64, most: u64) -> Vec<math.Vec3> {
+    let first = if to > most { (to - most) / gap + 1 } else { 0 }
+    [tape[i * gap].pos for i in first..to / gap + 1 if i * gap < tape.len() && tape[i * gap].grounded]
+}
+fn step_of(tape: [Step], i: u64) -> Option<Step> { if tape.is_empty() { .None } else { .Some(tape[std.num.min(i, tape.len() - 1)]) } }
+/// What it said last before tick `t` of all.
+fn Player.saying(p: Player, t: u64) -> Option<Line> {
+    let from = p.began(t)
+    if from == p.before { return line_of(p.lines, t - from) }
+    for r in p.past { if r.from == from { return line_of(r.lines, t - from) } }
+    .None
+}
+fn line_of(l: [Line], i: u64) -> Option<Line> {
+    for k in 0..l.len() { let q = l.len() - 1 - k
+        if l[q].tick <= i { return .Some(l[q].clone()) } }
+    .None
+}
 /// The next round of a player, in a new game.
 fn Table.again(mut t: Table, i: u64) {
     let p = t.players[i].clone()
+    p.past.push(Reel { from: p.before, tape: std.mem.take(mut p.sim.tape), lines: std.mem.take(mut p.lines) })
+    if p.past.len() > KEPT { let _ = p.past.remove(0) ?? Reel { from: 0, tape: [], lines: [] } }
     p.before += p.body.tick
     p.body = p.seat.sit(t.model, "near", t.seed, 1280.0, 720.0)
     p.episode = episode(t.seed + p.seat.round - 1, t.bug)
     p.sim = Sim.new(p.episode)
-    p.lines.clear()
     p.wake()
     t.players[i] = p
 }
@@ -141,9 +187,11 @@ fn Table.judge(mut t: Table, i: u64) {
     while t.judged < t.team.finds.len() {
         let f = t.team.finds[t.judged].clone()
         t.judged += 1
-        if t.proven.is_some() { continue }
+        let when = t.players[i].before + f.seen.tick
+        // Whose game is ahead may find something that another finds sooner.
+        if t.proven.is_some() && when >= t.when { continue }
         if shown(f).0 {
-            t.when = t.players[i].before + f.seen.tick
+            t.when = when
             t.proven = .Some(f)
         } else { t.unproven += 1 }
     }
@@ -157,8 +205,7 @@ fn Table.weigh(mut t: Table, i: u64) {
         if q.goal != "crown" || q.who != t.players[i].who || t.team.finds.any({ f => f.seen.fault == .Goal }) || t.team.met.any({ m => m.goal == "crown" }) { continue }
         let p = t.players[i].clone()
         let .Some(at) = p.sim.waits() else { continue }
-        let (x, y, z) = (p.sim.tape[at].pos.x, p.sim.tape[at].pos.y, p.sim.tape[at].pos.z)
-        t.team.finds.push(tester.Finding { seen: tester.Seen { fault: .Goal, what: "crown", at: pilot.Spot { x: x.to_f64(), y: y.to_f64(), z: z.to_f64() }, tick: at + 1 }, who: q.who.clone(), round: q.round, line: p.episode.clone(), log: [e for e in p.body.log if e.tick < at + 1] })
+        t.team.finds.push(tester.Finding { seen: p.sim.shut(at), who: q.who.clone(), round: q.round, line: p.episode.clone(), log: [e for e in p.body.log if e.tick < at + 1] })
     }
 }
 /// Plays the inputs of a finding in a new game, and says whether they show it once more.
