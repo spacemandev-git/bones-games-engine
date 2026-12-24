@@ -8,9 +8,17 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ## [Unreleased]
 
+### Added
+- `BONES_WORKER=0` in the address keeps a browser game on the page's own thread; `window.bones.worker` says where it runs.
+- `tools/bench-worker.mjs` and `tools/test/ways.mjs` measure and play a web build on the page and in a worker; `tools/test/webgl.mjs GAME 120 --ways` compares the pictures.
+
 ### Changed
+- In a browser a game runs in a worker of its own and draws from there, where the browser can do it, else on the page as before ([docs/WEB_THREADS.md](docs/WEB_THREADS.md)). Your game needs no change. A page of your own that reads `window.bones.device` or replaces `requestAnimationFrame` for the game: put `BONES_WORKER=0` into the address.
 - This version is made for Blood 0.0.22. In your checkout: `git pull`, then `blood pkg fetch`; the compiler comes by itself. A project in a folder of its own: `blood toolchain use 0.0.22`, then `blood pkg lock`.
 - Blood 0.0.22 refuses to read a `priv` field of another package (`sealed_field_read`), which it let pass before. If your game does, call the function that package has for it, or keep the value yourself. No public field of Bones changed.
+
+### Faster
+- A browser page no longer stands still while a game starts, and a busy page no longer holds up the game's pictures ([numbers](docs/PERFORMANCE.md)).
 
 ### Fixed
 - In a match of `lobby`, keys, buttons, sticks and touch buttons reached the game only while it was played alone, and effects stood still. Now `while lobby.tick(mut k) { step() }` hands them on, in a room and alone; `start_party` uses it, and dashes once for one press on fast screens too. **If your game has `for _ in 0..lobby.ticks(dt)`**, change it to this loop, or call the new `k.step()` first in each tick. `node tools/net-person.mjs` plays in a room with real keys and a thumb.
