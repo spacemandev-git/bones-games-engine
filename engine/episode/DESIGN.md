@@ -116,7 +116,7 @@ starts from. `E….actions.npy`, `E….objects.json` and `E….wav` stand in the
 | layers: ids, classes, depth, normals, flow; small pictures quickly back from the graphics card | `engine/gfx/labels.blood` and hooks in the packages that draw | layers |
 | recorder, files, playing again, hashes, live stepping | `engine/episode/*.blood`, verbs in `engine/agent` | recorder |
 | players, variety, the program that runs many games: `tools/record/` in Blood, reached as `tools/bones record` | `tools/record/` | players |
-| proof: checks, example data, reading guide, three games made ready, measured numbers | `tools/record_check/` (a program of its own that shares no code with the recorder; `tools/bones record --check DIR` runs it), `docs/WORLD_DATA.md`, `games/start_third`, `games/rally`, `games/show_neon` | proof |
+| proof: checks, example data, reading guide, three games made ready, measured numbers | `tools/record_check/` (a program of its own that shares no code with the recorder; `tools/bones record --check DIR` runs it), `docs/WORLD_DATA.md`, `games/start_third`, and `rally` and `show_neon` of [`v0.4.0`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games) | proof |
 
 ## Layers: how they are made (owner `layers`)
 1. `Frame.finish` draws the scene once more: it walks through the commands recorded for the opaque and the late pass and repeats every draw whose pipeline has a *twin*, a pipeline with the same

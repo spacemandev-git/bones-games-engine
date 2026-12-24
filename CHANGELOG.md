@@ -42,13 +42,13 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - For programs that used the packages behind the tools: `Spot`, `State`, `Player`, `Model` and what belongs to them moved from `record` to `pilot`; `Body`, `Role`, `Team`, `Finding` and what belongs to them from `players` to `tester`. They ask the game through a function now.
 - `kit`: the quality of a new player is Automatic instead of High. Low and Medium chosen in 0.4 still count. `k.frame.post.scale` and `target_ms` belong to `k.quality` now: if your game set them, take that out, or call `k.quality.hold(tier)`. `k.shadows` is the distance on High.
 - `stage`: `world.quality` is an `app.Quality` instead of a number from 0 to 1. Where you read it, use `world.quality.pick([…])`; where you set it, `world.quality.hold(tier)`. `world.shadows` is the distance on High.
-- All games of this repository use `app.Quality`. `BONES_QUALITY=0` to `3` takes the place of `QUALITY`, `SCALE` and `TARGET_MS`; in `show_jungle` keys 1 to 4 hold a tier and 5 is automatic.
+- All games of this repository use `app.Quality`. `BONES_QUALITY=0` to `3` takes the place of `QUALITY`, `SCALE` and `TARGET_MS`.
 - `kit`: Low and Medium no longer switch on antialiasing over time, which cost more than their smaller picture saved. `KitDesc.taa` still gives it on every quality.
 - `ui.Settings.text` writes the quality as `tier`; `load` still reads the `quality` of 0.4. A save of 0.5 read by 0.4 falls back to High.
 - `tools/bones profile GAME --web` no longer steps the game tick by tick, so its numbers cannot be compared with older ones; its default size is 1280x720. It also works for games without `engine/agent`.
 - This version is made for Blood 0.0.22. In your checkout: `git pull`, then `blood pkg fetch`; the compiler comes by itself. A project in a folder of its own: `blood toolchain use 0.0.22`, then `blood pkg lock`.
 - Blood 0.0.22 refuses to read a `priv` field of another package (`sealed_field_read`), which it let pass before. If your game does, call the function that package has for it, or keep the value yourself. No public field of Bones changed.
-- The web site shows five demos instead of twenty-one, one for each thing Bones is for: a game in 3D, one in 2D, one for many, worlds for models to learn from, and players that test. The other games are still in `games/`.
+- The web site shows five demos instead of twenty-one, one for each thing Bones is for: a game in 3D, one in 2D, one for many, worlds for models to learn from, and players that test. What became of the others stands under Removed.
 
 ### Faster
 - `mixer`: rooms and buses in which nothing sounds rest, and the reverb and the notes of a song take less. A song of its own takes 0.04 instead of 0.24 ms a frame on Linux, eight engines 0.11 instead of 0.33; in `show_sprites` in a browser all sound takes 0.13 instead of 0.28. What is heard is the same.
