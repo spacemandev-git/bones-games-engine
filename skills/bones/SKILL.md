@@ -203,7 +203,7 @@ Say this to the user early instead of working around it in silence:
 - Gamepads were tried as devices made of software only, never with a real one (`docs/CONTROLLERS.md`).
 - Voices are babble: actors speak a text with its melody and moving lips, but no clear words. No lip-sync from recordings. No visual editor.
 - Hardware ray tracing is experimental and native only, and needs the optional graphics library built locally or installed from a trusted matching archive (`docs/RAY_TRACING.md`). No browser has it.
-- A room of `net` is for people who trust each other: never publish its code. Across the internet it needs a relay you run yourself. For strangers take `realm`.
+- A room of `net` is for people who trust each other: never publish its code. Across the internet it needs an invitation that friends send each other, or a relay you run yourself. For strangers take `realm`.
 - `realm` was measured on one machine only, never over the internet, and nobody independent has checked the cryptography below it and `net`: send no secrets. A large flood can still make a server unreachable. No payment, no matchmaking, no mail.
   Never promise a number of players that was not measured with your rules.
 - Zones, several processes for one world, are experimental: their link ports must never be reachable from the internet, and whoever crosses a border waits until the save is on the disk, on a busy one for seconds, so give the server a disk of its own (`engine/realm/ZONES.md`).

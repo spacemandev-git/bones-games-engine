@@ -125,7 +125,7 @@ const jobs = [...(width === 1 ? deal(some, 1, 'cpu') : [...deal(drawn, lanes, 'g
 // The compiler's own list, against tests that were overlooked above.
 if (some.length) jobs.push({ name: 'list', says: '', run: ['tools/blood', 'test', '--list'], guess: 5, judge: () => '' })
 /// After how many minutes a job is stopped. Others may hold the graphics card.
-const minutes = j => Math.max(j.limit ?? 15, j.extra || j.card ? 40 : 0)
+const minutes = j => Math.max(j.limit ?? (j.tests ? 30 : 15), j.extra || j.card ? 40 : 0)
 if (flags.list) { for (const j of jobs) console.log(`${j.name}${flags.v ? ` (at most ${minutes(j)} minutes)` : ''}${j.tests ? `: ${j.tests.length} tests of ${j.says}` : ''}`); process.exit(0) }
 
 mkdirSync(OUT, { recursive: true }); const lock = join(OUT, 'running'), alive = p => { try { process.kill(p, 0); return true } catch { return false } }
@@ -135,16 +135,20 @@ writeFileSync(lock, `${process.pid}`); process.on('exit', () => rmSync(lock, { f
 const read = j => { try { return readFileSync(j.log, 'utf8') } catch { return '' } }, passed = new Set(), tail = (s, n) => s.trim().split('\n').slice(-n).map(l => l.slice(0, 300)).join('\n')
 /// What is wrong with a run of `blood test`, or ''. Every test must have been run and passed.
 function judged(j) {
-  const s = read(j), bad = [], ran = new Set(); for (const m of s.matchAll(/^ *(\d+) ms  (.+)$/gm)) { const was = times[m[2]], now = +m[1]; if (was === undefined || Math.abs(now - was) > 500 && (now > was * 3 || now < was / 3)) times[m[2]] = now; ran.add(m[2]) }
+  // A few tests pretend several threads and take their steps in turn, which only Blood's virtual machine can do. It refuses them here and names them, so they get a run of their own.
+  const s = read(j), bad = [], ran = new Set(), turns = new Set([...s.matchAll(/^refused (.+): the test runs VM fibers .*--engine vm/gm)].map(m => m[1])); for (const m of s.matchAll(/^ *(\d+) ms  (.+)$/gm)) { const was = times[m[2]], now = +m[1]; if (was === undefined || Math.abs(now - was) > 500 && (now > was * 3 || now < was / 3)) times[m[2]] = now; ran.add(m[2]) }
   for (const b of s.split(/^(?=.+ \(depth \d+, \w+\) \w+$)/m).slice(1)) {
     const name = b.slice(0, b.indexOf(' (depth ')), body = b.slice(b.indexOf('\n') + 1).split(/^(?:ok )?listed=/m)[0].trim()
     if (/^pass\b/.test(body)) continue
-    ran.delete(name); bad.push(`${name}\n    ${body.split('\n').filter(l => l.trim() && !/^\s*(#\d+ |backtrace:)/.test(l)).slice(0, 8).map(l => l.trim().slice(0, 300)).join('\n    ')}`)
+    ran.delete(name); if (turns.has(name)) continue
+    bad.push(`${name}\n    ${body.split('\n').filter(l => l.trim() && !/^\s*(#\d+ |backtrace:)/.test(l)).slice(0, 8).map(l => l.trim().slice(0, 300)).join('\n    ')}`)
   }
   for (const n of ran) passed.add(n)
   // The compiler leaves out a name it does not know without a word.
-  const lost = bad.length || j.code || !/^ok listed=/m.test(s) ? [] : j.tests.filter(t => !ran.has(t)); if (lost.length) return `these did not run: ${lost.join('; ')}`
-  return bad.length ? bad.join('\n') : j.code || !/^ok listed=/m.test(s) ? tail(s, 12) : ''
+  const fine = turns.size ? !new RegExp(`refused=(?!${turns.size}$)`, 'm').test(s) && /^listed=.* failed=0 /m.test(s) : !j.code && /^ok listed=/m.test(s)
+  if (turns.size) { const tests = [...turns]; queue.push({ name: `${j.name}-vm`, db: j.name, says: 'steps in turn', tests, guess: 60, run: ['tools/blood', 'test', '--engine', 'vm', '--exact', '--timeout', '120', '--slowest', '9999', ...tests.flatMap(t => ['-k', t])], judge: judged }) }
+  const lost = bad.length || !fine ? [] : j.tests.filter(t => !ran.has(t) && !turns.has(t)); if (lost.length) return `these did not run: ${lost.join('; ')}`
+  return bad.length ? bad.join('\n') : fine ? '' : tail(s, 12)
 }
 /// Lint exits with 1 for advice too. A finding is an error when it says so; the rest is counted.
 function lint(j) { const s = read(j).split('\n').filter(l => /: (error|warning|advice) lint\[/.test(l) && !l.includes('.blood/pkgs')), bad = s.filter(l => /: error lint\[/.test(l)); j.note = `${s.length} lint findings`; return bad.length ? bad.slice(0, 10).join('\n') : j.code > 1 || j.code && !s.length ? tail(read(j), 12) : '' }
@@ -159,7 +163,7 @@ for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => { end([...r
 let failed = 0, slots = width + 2
 const run = j => new Promise(done => {
   j.log = join(OUT, `${j.name}.log`); const fd = openSync(j.log, 'w'), at = Date.now()
-  const p = spawn(j.run[0], j.run.slice(1), { env: { BONES_HEADLESS: '1', ...process.env, BLOOD_DB: join(ROOT, '.blood/test', j.name), BLOOD_NO_VERDICT_CACHE: '1' }, stdio: ['ignore', fd, fd], detached: true }); closeSync(fd); j.pid = p.pid; running.add(j)
+  const p = spawn(j.run[0], j.run.slice(1), { env: { BONES_HEADLESS: '1', ...process.env, BLOOD_DB: join(ROOT, '.blood/test', j.db ?? j.name), BLOOD_NO_VERDICT_CACHE: '1' }, stdio: ['ignore', fd, fd], detached: true }); closeSync(fd); j.pid = p.pid; running.add(j)
   const timer = setTimeout(() => { j.late = true; end([p.pid]) }, minutes(j) * 60000)
   p.on('error', e => { j.code = 127; writeFileSync(j.log, String(e)) })
   p.on('close', code => {

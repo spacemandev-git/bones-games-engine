@@ -8,7 +8,10 @@ holds the other end. `tools/bones new NAME --kind coop` copies it. The rules are
 ## Playing together
 
 "Play together" in the title opens a room or joins one: the host reads out the code that stands on the screen, the friend types it, or taps it on a phone (`Ui.code_field`). It reaches everybody in the same home network,
-and with `BONES_RELAY=ws://address` everybody anywhere. Browsers have the item only with a relay (`?BONES_RELAY=…`). The page is `Game.door`.
+and with `BONES_RELAY=ws://address` everybody anywhere.
+
+**"Invite a friend"** needs no server: it copies a link for any chat, the friend's page copies an answer, you paste that, and the two games talk straight to each other. So two players can meet on a plain web page. A link that a native game copies is only the letter, for the friend to paste.
+Between two homes set `stun` in `room` to a server that tells players how the internet sees them ([why](../../engine/net/README.md#straight-from-player-to-player)). The pages are in `invite.blood`; `node tools/net-invite.mjs` plays a match that way.
 
 Without the menu, for scripts and links:
 

@@ -310,7 +310,7 @@ build/model_demo guide recipes      # teaches the language
 ```
 
 ### Multiplayer
-- **[net](engine/net/README.md)**: rollback for 2 to 8 players, or a host that sends each client what is near it. Rooms by code, late joining, a new host when the old one leaves, and a relay of your own for play across the internet.
+- **[net](engine/net/README.md)**: rollback for 2 to 8 players, or a host that sends each client what is near it. Rooms by code, late joining, a new host when the old one leaves, and play across the internet: straight from browser to browser by an invitation in any chat, or through a relay of your own. [rtc](engine/rtc/README.md) makes the direct lines of native games, by WebRTC.
 - **[realm](engine/realm/README.md)**: a world on a server of its own that hundreds or thousands share, for native games and browsers: encrypted, saved every second, with limits against strangers. [ws](engine/ws/README.md) has the sockets, [swarm](tools/swarm/README.md) the thousand test players.
 
 ### Life in a world
@@ -405,7 +405,7 @@ One Apple M4 with 10 cores, 1920 × 1080 unless a line says otherwise, **while m
 - Ray tracing by the graphics card is an experiment for native games. Browsers have none.
 - Compressed textures are off by default, and not tried on a real phone yet. How much they save depends on the scene: at 1080p the jungle demo needs 404 instead of 756 MB of texture memory, the neon street as much as before. Details: [press](engine/press/README.md).
 - Audio has been checked by analysis, never by ear.
-- Play across the internet needs a relay that you run ([tools/relay](tools/relay)), whose packets are signed, not encrypted, or a world server ([realm](engine/realm/README.md)), whose packets are. Two physical machines have not been tried.
+- Play across the internet needs a relay that you run ([tools/relay](tools/relay)), whose packets are signed, not encrypted, an invitation between two networks that let direct lines through, or a world server ([realm](engine/realm/README.md)), whose packets are. Two physical machines have not been tried.
 - Generated people can be low-poly, painted or realistic. Realistic faces are good at the distance of a conversation, not in a close-up. Voices are babble with the melody of the sentence, not words.
 - The `describe` functions know a fixed set of words and skip the others, and say so.
 - The first start of a game on a busy Mac can wait a minute or more while the system compiles shaders. The tools say what they wait for; later starts take seconds.

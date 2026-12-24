@@ -377,7 +377,7 @@ fn rock(mut store: asset.Store) -> asset.Handle { store.load("rock.glb") }      
 
 ### net: rollback for 2 to 8, or a host for more
 Rollback needs a deterministic tick and three functions, `save`, `load` and `tick`. Copy `games/net_demo/arena.blood`; try it with
-`tools/net-two.sh GAME "120 20 5"`. Play across the internet needs a relay you run yourself (`tools/relay`).
+`tools/net-two.sh GAME "120 20 5"`. Across the internet: an invitation by chat with no server (`Online.invite`, pages in `games/start_coop/invite.blood`), or a relay you run yourself (`tools/relay`), with direct lines where they are possible (`RoomDesc.direct`).
 A room is for people who trust each other. For strangers use `realm`.
 
 ### realm: a world on a server, for hundreds of strangers

@@ -16,7 +16,7 @@ To play it yourself: `python3 -m http.server -d build/web/my_game 8000`, then op
 | Files | fetched beside `index.html`; put them in `games/NAME/assets`. Saves go to the browser's local storage |
 | Settings | URL parameters instead of environment variables: `?SEED=4` for `app.env("SEED")` |
 | Sound | starts after the first key, click or touch, as browsers require |
-| Network | WebSocket through a relay instead of UDP |
+| Network | WebSocket through a relay, or WebRTC straight to the other player, instead of UDP |
 | Clock | `std.perf.now_ns()` is always 0; `rhi.Plat.now_ms()` works in both, in steps of 0.1 ms. For measuring only, never in rules |
 | GPU | 8 storage buffers per stage, 4 bind groups, no 64-bit, no subgroups, no hardware ray tracing |
 

@@ -53,6 +53,8 @@ tools/net-two.sh net_demo "120 20 5 1"          # two instances, 120 ms round tr
 tools/net-two.sh net_demo "120 20 5" headless BONES_AUTO=1 BONES_TICKS=1800   # prints a hash from each side
 tools/net-web.mjs net_demo 900 "120 20 5 1"     # native and browser through the relay, fails unless hashes agree
 BONES_NET=lan-host build/net_demo               # then on the other machine: BONES_NET=lan-join BONES_ROOM=code
+node tools/net-direct.mjs net_demo 900 --cut    # two browsers on a direct line, and the relay dies in the middle
+node tools/net-invite.mjs 70                    # two browsers and an invitation whose answer takes 70 s
 tools/test/net.sh                               # sockets against a hostile server, under address and undefined-behaviour sanitizers
 node tools/test/relay.mjs                       # the relay against floods, slow readers, too many connections from one address; viewers
 node tools/relay-load.mjs 1024 16 60            # what 1,024 viewers cost the relay and its players (Linux)
@@ -60,6 +62,30 @@ BONES_WATCH=code BONES_RELAY=ws://… build/net_demo   # watch a match; its host
 ```
 Settings (environment, or URL in browsers) are listed at `Online`. `BONES_NET` unset means offline; `host` and `join` stay on this machine; only `lan-*` or `BONES_RELAY=ws://…` leave it. The relay (`tools/blood build relay.main -o build/relay`) also listens on this machine only, unless started with `--lan`.
 Find nondeterminism first: `RollbackDesc { sync_test: 7 }` rolls back every tick and names the first tick and byte that differ.
+
+## Straight from player to player
+| | A server | Reaches | Each player learns |
+|---|---|---|---|
+| `lan-host`, `lan-join` | none | the same home network, native games | the others' address there |
+| `BONES_RELAY` | the relay carries everything | everybody | nothing about the others |
+| the relay and `RoomDesc { direct: true }` (or `BONES_DIRECT=1`) | the relay introduces them, and carries what finds no direct way | everybody | the others' internet address |
+| an invitation | none, or one that answers a question of 20 bytes | most pairs of networks | the same |
+
+Direct lines are WebRTC data channels, between browsers, native games, or one of each. They save the way over the relay, a lost packet holds up no later one, and a match goes on when the relay is gone. Each line is tried for 15 s, and again after 4 s, 8 s, up to a minute; until it stands, and when it falls silent for 0.6 s, packets take the relay. `Wire.lines_open` says how many stand.
+
+**Invitations** go through any chat. The guest's page answers with a second text, because both ends need to know something of the other.
+```blood
+let o = net.Online.enter(desc, "hand-host", "")         // host
+let n = o.invite()                                      // one for each guest, up to 15
+o.link(n)                                               // "" for about two seconds; then a link to this page (natively only the letter): show a button that copies it
+o.reply(pasted)                                         // what came back. False: it answers something else
+let o = net.Online.accept(desc, app.env("BONES_INVITE") ?? pasted)   // guest: None when that is no invitation
+o.letter(0)                                             // to send back
+```
+`games/start_coop/invite.blood` has the pages. An invitation serves once and waits as long as both games stay open; a line that breaks needs a new one. With three players and more, the guests talk through the host, and when the host leaves the room is over.
+
+**Finding the way (STUN).** Behind a router a game must first ask somebody outside what its address looks like. The relay answers that on its own port, by UDP, unless it runs behind a proxy. Without a relay name a server in `RoomDesc.stun`, such as `"stun:stun.example.org:3478"`; it learns the address of whoever asks. Without any, direct lines stay inside one network.
+Some pairs of networks let no direct line through, whatever one does: routers that give each connection another address (many mobile networks and companies), or firewalls that hold back UDP. With a relay nobody notices; an invitation then fails.
 
 ## Numbers
 M4, while other builds kept the load near 36, so times are upper bounds. `BONES_COST=1 build/net_demo` prints them again.
@@ -165,6 +191,7 @@ Pretended players, without sockets: `tools/blood build session_cost.main -o buil
 2. Leave out `--lan`, so that only this machine reaches it, and put a TLS proxy before it. Browsers refuse `ws://` on `https://` pages.
    Caddy: `relay.example.com { reverse_proxy 127.0.0.1:47790 }`. nginx: `proxy_pass http://127.0.0.1:47790; proxy_http_version 1.1; proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection upgrade; proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`
    and `worker_connections` of twice the clients. Games then use `BONES_RELAY=wss://relay.example.com`. Native games speak `ws://` only: for them, also forward plain port 80.
+   For direct lines it has to answer UDP itself, which no such proxy passes on: start it with `--lan` and let only UDP through the firewall to that port. Without that it says nothing about addresses, and players need another STUN server (`RoomDesc.stun`).
 3. `--proxy` names the header with the caller's address. The relay takes the last address in it, and only from connections that come from `--proxy-from` (this machine). Without `--proxy` such headers are ignored, and everyone behind a proxy counts as one address.
 4. Reckon with viewers x show: 1,024 viewers of 30 KB/s need 31 MB/s, a 250 Mbit/s line.
 
@@ -189,7 +216,7 @@ Whoever is turned away is told why: the log of the game, the WebSocket's close r
 - **Cheating.** In rollback every machine knows the whole state, a player can wait up to `max_prediction` ticks to see what others do before answering, and one who tells each of the others different inputs splits the match; `Desync` then names somebody who may be honest.
 - **Floods.** Memory has limits (8 newcomers at a time, 32 MB of unread mail, 6 inputs per packet; the relay's are above), so somebody without the code cannot fill it. For each member at most 20 MB of reliable `tell` wait (40 MB with the room's own messages); beyond that `tell` returns false. The host drops who confirms nothing for a minute. Reliable mail that a game does not read waits with its sender after 4,096 messages or 32 MB from one member, so none is lost while no more than 128 MB lie unread in all (`room.mail_lost`). Many addresses together can still take all places of a relay, and one address with the code all 16 of its room.
 - **Large shows.** One packet of the show holds 1080 bytes and is not repeated when lost; larger states must be split by the game. The relay does not send what a viewer missed.
-- No NAT traversal or WebRTC: across the internet you need a relay, and TCP makes loss there show up as delay. Native clients speak `ws://` only, so `wss://` works only from browsers. On Windows two players on one PC were tried, by UDP and through the relay, but not two computers.
+- What goes through the relay goes by TCP, where a loss shows up as delay for all that follows. Native clients speak `ws://` only, so `wss://` works only from browsers. On Windows two players on one PC were tried, by UDP and through the relay, but not two computers.
 - Not tried: two physical machines on a LAN, and `net-two.sh` with windows (the test machine had no display; headless is what ran).
 - Several games started at once may sit still for 30 to 40 s before the match begins: macOS holds one of them up while it compiles shaders, and the others wait in the lobby.
 - A player who is connected and sends no inputs, or never agrees that somebody else is gone, holds a match up for `RoomDesc.patience` (20 s), then it goes on without them. Back in, they get 10 s, then 5 s, and after that they only watch until the next match. Counted is also a match that runs below a quarter of its speed; above that a slow player slows everybody, for as long as they like. A host who stops the match is not dropped by the others, and somebody with a new token starts afresh.
