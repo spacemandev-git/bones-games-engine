@@ -59,6 +59,8 @@ Mirror rays stop above the highest thing seen in their direction, so an empty ho
 
 CPU: `tick` 0.45 ms, `height` 0.7 us, `surface` 1 us (2.7 us near a shore), `push` 80 us for 54 cells, `set_weather` 3 ms,
 `set_ground` 0.1 s for 513 x 513.
+In a browser the six transforms of a `tick` are shared: in `games/dogfight` water takes 0.33 ms of a frame on four threads, 0.69 before (Chromium, 1280x720,
+NVIDIA GB10). 60 ticks of `water` in `games/same`: 209 → 189 ms (as wasm on one thread, NVIDIA GB10 (20 arm64 cores, Linux, shared with other work), Node 24, median of five).
 
 ## Limits
 - CPU heights leave out waves shorter than 3.3 m (they make about 2 cm, and would add half to the cost of `tick` and `height`), wakes, ripples, the

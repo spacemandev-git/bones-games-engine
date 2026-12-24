@@ -51,6 +51,9 @@ A line of speech takes 2 to 4 ms per second of it, on the calling thread; a band
 A room in which nothing sounds any more rests until the next sound, and a bus that is silent costs only its meters.
 Against ffmpeg: 56 Vorbis files within 4e-7 of full scale, 3 to 8 channels folded within 3e-7, ADPCM bit for bit, loudness and peak to 0.1 dB. Ears 0.81 ms apart at 90°, 22 dB at 5 kHz. Stingers and new songs start within 4 ms of the beat.
 
+Sounds from recipes, in Chromium on an NVIDIA GB10 (20 arm64 cores, Linux, shared with other work), own time of the package on the thread of the game while
+`games/show_isle` starts, median of five: 280 ms on one thread, 169 on four. One thread alone gains nothing and may lose up to 4 %: `mixer` in `games/same`, medians of eleven on one core, 205 → 214, 217 → 215 and 217 → 220 ms.
+
 ## Limits
 - No MP3, no Vorbis floor 0 (encoders before 2002); of chained Ogg files only the first link plays.
 - The head is modelled, not measured: one shape for everybody, only its size changes. Height is a hint.

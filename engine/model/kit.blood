@@ -76,7 +76,7 @@ pub fn Kit.solid(k: Kit) -> Solid {
 pub fn Kit.bounds(k: Kit) -> math.Aabb { k.solid().bounds() }
 
 /// Triangles with split vertices on the way to a `geo.Mesh`.
-priv struct Hide {
+@derive(std.Default) priv struct Hide {
     pos: Vec<math.Vec3> = []
     nrm: Vec<math.Vec3> = []
     uv: Vec<math.Vec2> = []
@@ -222,6 +222,9 @@ priv struct Shaded {
     at: math.Transform
     known: Keys = Keys.new(1)
     mids: Vec<(u32, u32)> = []
+    // How open the sky is over each of `mids`, and which of them were asked for anew: an edge that stayed whole keeps its answer.
+    told: Vec<f32> = []
+    new: Vec<u32> = []
     open: bool = true
 }
 /// Bakes shade into `ao`, adding vertices in the middle of edges where shade is not a straight blend of the ends. The points
@@ -242,38 +245,44 @@ fn bake(mut parts: Vec<Shaded>, t: Bvh, rays: [math.Vec3], size: f32, floor: f32
     for _pass in 0..3 {
         ask.clear()
         for s in mut parts { if s.open { s.middles(size, mut ask) } }
-        if ask.len() == 0 { return }
         shade_all(mut ask, t, rays, reach, floor)
         from = 0
         for s in mut parts { if s.open {
-            let to = from + s.mids.len()
-            s.open = s.split(mut ask[from..to])
+            let to = from + s.new.len()
+            for i in 0..s.new.len() { s.told[s.new[i].to_u64()] = ask[from + i].open }
+            s.open = s.split()
             from = to
         } }
     }
 }
 /// Asks for the middles of edges long enough to matter, once per pair of vertices.
 fn Shaded.middles(mut s: Shaded, size: f32, mut ask: Vec<Ask>) {
-    s.known = Keys.new(s.h.tri.len())
+    let was = std.mem.replace(mut s.known, Keys.new(s.h.tri.len()))
+    let told = std.mem.take(mut s.told)
     s.mids.clear()
+    s.new.clear()
     for c in 0..s.h.tri.len() {
         let (a, b) = (s.h.tri[c], s.h.tri[c - c % 3 + (c + 1) % 3])
         let (i, j) = (a.to_u64(), b.to_u64())
         if s.h.pos[i].distance(s.h.pos[j]) < size * 0.05 || s.known.find(edge_key(a, b)) != NONE { continue }
         s.known.put(edge_key(a, b), s.mids.len().to_u32())
         s.mids.push((std.num.min(a, b), std.num.max(a, b)))
+        let before = was.find(edge_key(a, b))
+        s.told.push(if before == NONE { 1.0 } else { told[before.to_u64()] })
+        if before != NONE { continue }
+        s.new.push(s.told.len().to_u32() - 1)
         ask.push(Ask { p: s.at.transform_point3(s.h.pos[i].add(s.h.pos[j]).scale(0.5)), n: s.at.transform_vector3(s.h.nrm[i].add(s.h.nrm[j]).normalize_or_zero()), open: 1.0 })
     }
 }
 /// Cuts the edges whose middles are lighter or darker than their ends say. False when there were none.
-fn Shaded.split(mut s: Shaded, mut ask: [Ask]) -> bool {
+fn Shaded.split(mut s: Shaded) -> bool {
     // The choice belongs to the pair of points, so both sides of a hard edge split together.
     let cut = Keys.new(s.mids.len())
     let next = s.h.points
     for i in 0..s.mids.len() {
         let (a, b) = (s.mids[i].0.to_u64(), s.mids[i].1.to_u64())
-        if ask[i].open < 0.0 { ask[i].open = (s.h.ao[a] + s.h.ao[b]) * 0.5 }
-        if (ask[i].open - (s.h.ao[a] + s.h.ao[b]) * 0.5).abs() > 0.07 && cut.entry(edge_key(s.h.point[a], s.h.point[b]), next) == next { next += 1 }
+        if s.told[i] < 0.0 { s.told[i] = (s.h.ao[a] + s.h.ao[b]) * 0.5 }
+        if (s.told[i] - (s.h.ao[a] + s.h.ao[b]) * 0.5).abs() > 0.07 && cut.entry(edge_key(s.h.point[a], s.h.point[b]), next) == next { next += 1 }
     }
     if next == s.h.points { return false }
     let made: Vec<u32> = Vec.filled(s.mids.len(), NONE)
@@ -293,7 +302,7 @@ fn Shaded.split(mut s: Shaded, mut ask: [Ask]) -> bool {
                 s.h.nrm.push(s.h.nrm[i].add(s.h.nrm[j]).normalize_or_zero())
                 s.h.uv.push(s.h.uv[i].add(s.h.uv[j]).scale(0.5))
                 s.h.col.push(s.h.col[i].add(s.h.col[j]).scale(0.5))
-                s.h.ao.push(ask[e].open)
+                s.h.ao.push(s.told[e])
                 s.h.point.push(pt)
             }
             m[k] = made[e]

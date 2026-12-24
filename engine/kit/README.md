@@ -152,6 +152,20 @@ For [players who are programs](../../docs/PLAYERS.md) it also tells the camera, 
 | recording these views, CPU, median on a busy machine: 1, 2, 4 | 1.5, 3.3, 4.6 ms |
 | start_third in the browser | 6 MB with its files |
 
+How long the page of a start kit is busy at a stretch while its world is built, before and after the work on 0.5: Chromium, 1280x720, NVIDIA GB10
+(20 arm64 cores, Linux, shared with other work), median of three on four threads, the least on one:
+
+| | four threads | one thread |
+| --- | --- | --- |
+| start_side | 1736 → 1228 ms | 2107 → 2003 ms |
+| start_third | 1438 → 772 ms | 1666 → 1332 ms |
+| start_click | 1353 → 577 ms | 1419 → 1113 ms |
+| start_world | 1295 → 677 ms | 1372 → 1028 ms |
+| start_party | 1158 → 589 ms | 978 → 711 ms |
+| start_split | 1069 → 456 ms | 1194 → 852 ms |
+| start_top | 1062 → 430 ms | 1228 → 882 ms |
+| start_first | 764 → 610 ms | 1049 → 1025 ms |
+
 ## Limits
 - A house of `Wrecks` does not weigh on the blocks under it: a crust of turf over a cave carries it until the crust falls (`burden`). `Voxels` are no block of scene files.
 - A palace stands on terraces and is too large to break; in a scene it stands whole, and the log says so. A castle breaks without its stairs, smithy and barn. A building with `breaks` has empty rooms and is not `ruined` or `worn`; over WebGL2 it has plain colours.

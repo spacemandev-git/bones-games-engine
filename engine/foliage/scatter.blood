@@ -96,22 +96,32 @@ fn candidate(h: u32, x: u32, z: u32, g: Grid) -> (f32, f32) { ((x.to_f32() + uni
     let (a, b) = (x + 40000.0, z + 40000.0)
     tile_noise(a, b, 1 << 20, 1 << 20, seed) * 0.65 + tile_noise(a * 2.3, b * 2.3, 1 << 20, 1 << 20, seed + 3) * 0.35
 }
-fn path_distance(p: Path, x: f32, z: f32) -> f32 {
+/// How far x lies outside of a..b.
+@inline fn beyond(a: f32, b: f32, x: f32) -> f32 {
+    let (lo, hi) = if a < b { (a, b) } else { (b, a) }
+    if x < lo { lo - x } else if x > hi { x - hi } else { 0.0 }
+}
+/// Metres to the path's edge; when that is more than `most`, any number above it will do.
+fn path_distance(p: Path, x: f32, z: f32, most: f32) -> f32 {
     let best: f32 = 1000000.0
+    // Stretches farther than this change nothing: most are, along one axis alone. The millimetre is for rounding.
+    let reach = std.f32.min(best, most + p.width * 0.5) + 0.001
     for i in 1..p.points.len() {
         let (a, b) = (p.points[i - 1], p.points[i])
+        if beyond(a.0, b.0, x) > reach || beyond(a.1, b.1, z) > reach { continue }
         let (dx, dz) = (b.0 - a.0, b.1 - a.1)
         let t = saturate(((x - a.0) * dx + (z - a.1) * dz) / std.f32.max(dx * dx + dz * dz, 0.0001))
-        let (px, pz) = (x - a.0 - dx * t, z - a.1 - dz * t)
-        // The exact length is dear, and only a nearer piece needs it. The margin is far wider than any rounding.
-        if px * px + pz * pz <= best * best * 1.0001 { best = std.f32.min(best, px.hypot(pz)) }
+        let (ex, ez) = (x - a.0 - dx * t, z - a.1 - dz * t)
+        if ex * ex + ez * ez > reach * reach { continue }
+        best = std.f32.min(best, ex.hypot(ez))
+        reach = std.f32.min(reach, best + 0.001)
     }
     best - p.width * 0.5
 }
 /// Metres to the nearest path's edge; negative on it.
 pub fn Planting.path_at(d: Planting, x: f32, z: f32) -> f32 {
     let best: f32 = 1000000.0
-    for p in d.paths { best = std.f32.min(best, path_distance(p, x, z)) }
+    for p in d.paths { best = std.f32.min(best, path_distance(p, x, z, best)) }
     best
 }
 /// Metres to the nearest clearing's edge; negative inside.
@@ -298,21 +308,22 @@ fn Scatter.stand(mut s: Scatter, land: geo.Heights, r: u64, state: [u8]) {
     s.grids[r].at = move at
 }
 /// One round for one row: a candidate outranking every rival within `spacing` is taken; one near a taken plant is out.
-fn settle(state: [u8], mut row: [u8], j: i32, n: i32, seed: u32, rule: u32, g: Grid) {
+@overflow(wrap) fn settle(state: [u8], mut row: [u8], j: i32, n: i32, seed: u32, rule: u32, g: Grid) {
     for i in 0..n {
         if state[(j * n + i).to_u64()] != 1 { continue }
         let h = cell_hash(seed, rule, i.to_u32(), j.to_u32())
         let (x, z) = candidate(h, i.to_u32(), j.to_u32(), g)
         let best = true
         let out = false
-        for b in std.num.max(j - 2, 0)..=std.num.min(j + 2, n - 1) { for a in std.num.max(i - 2, 0)..=std.num.min(i + 2, n - 1) {
+        for b in std.num.max(j - 2, 0)..=std.num.min(j + 2, n - 1) { if !out { for a in std.num.max(i - 2, 0)..=std.num.min(i + 2, n - 1) {
             let k = state[(b * n + a).to_u64()]
-            if k == 0 || (a == i && b == j) { continue }
+            // One better rival is enough; after it only taken ones matter.
+            if k == 0 || (a == i && b == j) || k == 1 && !best { continue }
             let o = cell_hash(seed, rule, a.to_u32(), b.to_u32())
             if k == 1 && (o < h || (o == h && (b < j || (b == j && a < i)))) { continue }
             let (p, q) = candidate(o, a.to_u32(), b.to_u32(), g)
             if (p - x) * (p - x) + (q - z) * (q - z) < g.spacing * g.spacing { if k == 2 { out = true } else { best = false } }
-        } }
+        } } }
         row[i.to_u64()] = if out { 0 } else if best { 2 } else { 1 }
     }
 }

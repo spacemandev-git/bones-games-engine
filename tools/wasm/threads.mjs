@@ -1,9 +1,9 @@
 // What Blood 0.0.21 and wasm-ld cannot yet do for a browser build with threads; docs/WEB_THREADS.md says why. Called by tools/wasm-ld-threads.sh.
 //   node threads.mjs before LIST DIR   copies the linker's inputs named in the response file LIST to DIR, with atomics allowed
-//   node threads.mjs after IN OUT      sends the work of par.team to all threads and drops the names of functions
+//   node threads.mjs after IN OUT      sends the work of par.team to all threads and drops the names of functions, or with -names as a last word keeps them
 // Exit 3: the game has no parallel work. Exit 1, with one line: this is not what was expected, so better no threads.
 import { readFileSync, writeFileSync } from 'node:fs'; import { join } from 'node:path'
-const [step, from, to] = process.argv.slice(2), stop = (why, code = 1) => { console.error('threads: ' + why); process.exit(code) }
+const [step, from, to, names] = process.argv.slice(2), stop = (why, code = 1) => { console.error('threads: ' + why); process.exit(code) }
 
 if (step === 'before') {
   // Every function carries the list of what it may use, and without atomics in it LLVM makes atomic operations plain and
@@ -44,7 +44,7 @@ if (step === 'before') {
   // par.team calls bones_team(job, job's code), and that calls bones_step, which calls what was par.team, now the last function.
   const fresh = { [team]: [0, ...pass, ...(takes.length === 1 ? [0x41, 0] : []), ...code, 0x10, ...leb(named.bones_team[0]), 0x0b], [named.bones_step[0]]: [0, ...pass, 0x10, ...leb(last), 0x0b] }
   const out = [b.subarray(0, 8)]
-  for (const s of parts) { if (s.id === 0) continue; let body = b.subarray(s.at, s.end); p = s.at
+  for (const s of parts) { if (s.id === 0 && !names) continue; let body = b.subarray(s.at, s.end); p = s.at
     if (s.id === 3) { num(); body = Buffer.concat([Buffer.from(leb(own.length + 1)), b.subarray(p, s.end), Buffer.from(leb(type))]) }
     if (s.id === 10) { let was; const all = many(k => { const start = p, n = num(); p += n; const f = b.subarray(start, p); return f }).map((f, k) => { const x = fresh[k + imports]; if (k + imports === team) was = f; return x ? Buffer.from([...leb(x.length), ...x]) : f }); body = Buffer.concat([Buffer.from(leb(all.length + 1)), ...all, was]) }
     out.push(Buffer.from([s.id, ...leb(body.length)]), body) }

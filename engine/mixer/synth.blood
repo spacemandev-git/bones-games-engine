@@ -72,25 +72,51 @@ fn Drift.step(mut d: Drift, dt: f32) -> f32 {
     d.a + (d.b - d.a) * d.t * d.t * (3.0 - 2.0 * d.t)
 }
 
-/// Adds one layer to `out`.
-fn Layer.render(l: Layer, seed: u32, mut out: Vec<f32>) {
+/// One time a layer sounds: from sample `first` on, `n` samples long, and how loud on the left and on the right.
+struct Pass { l: Layer, seed: u32, first: u64, n: u64, gain: [f32; 2], x: Vec<f32> = [] }
+/// Lists each time the layer sounds in `len` samples.
+fn Layer.passes(l: Layer, seed: u32, gain: [f32; 2], len: u64, mut out: Vec<Pass>) {
     let r = Rng.new(seed)
-    let n = l.repeat.clamp(1.0, 400.0).to_u64()
     let at = l.at
-    let gain = l.gain
+    let loud = gain
     let one = l
-    for _ in 0..n {
+    for _ in 0..l.repeat.clamp(1.0, 400.0).to_u64() {
         let first = (std.f32.max(at, 0.0) * SR).to_u64()
-        if first < out.len() { one.pass(r.next(), gain, first, mut out) }
+        if first < len { out.push(Pass { l: one, seed: r.next(), first, n: std.num.min((one.span() * SR).to_u64() + 1, len - first), gain: loud }) }
         at += l.every * (1.0 + l.jitter * r.both())
-        gain *= l.fade * (1.0 + 0.5 * l.jitter * r.both())
+        let fade = l.fade * (1.0 + 0.5 * l.jitter * r.both())
+        for g in mut loud { g *= fade }
         one.freq *= l.climb
         one.freq_end *= l.climb
     }
 }
-fn Layer.pass(l: Layer, seed: u32, gain: f32, first: u64, mut out: Vec<f32>) {
+/// Samples that are kept at once until they are added up: 16 MB of them.
+const TOGETHER: u64 = 4194304
+/// Adds the passes to the sides. Several threads make them, but they are always added in their order.
+fn mix(mut all: Vec<Pass>, mut ch: Vec<Vec<f32>>) {
+    let from: u64 = 0
+    while from < all.len() {
+        let to = from + 1
+        let sum = all[from].n
+        while to < all.len() && sum + all[to].n <= TOGETHER {
+            sum += all[to].n
+            to += 1
+        }
+        par.spread(mut all[from..to], 1) { _, mut p => p[0].x = p[0].l.pass(p[0].seed, p[0].n) }
+        for k in from..to {
+            for side in 0..ch.len() {
+                let g = all[k].gain[side]
+                if g == 0.0 { continue }
+                add_to(all[k].x, g, mut ch[side][all[k].first..all[k].first + all[k].n])
+            }
+            all[k].x = []
+        }
+        from = to
+    }
+}
+@overflow(wrap) fn add_to(x: [f32], g: f32, mut out: [f32]) { for i in 0..x.len() { out[i] += x[i] * g } }
+fn Layer.pass(l: Layer, seed: u32, n: u64) -> Vec<f32> {
     let span = l.span()
-    let n = std.num.min((span * SR).to_u64() + 1, out.len() - first)
     let x: Vec<f32> = Vec.filled(n, 0.0f32)
     match l.kind {
         .Modal => l.modal(seed, mut x),
@@ -135,11 +161,12 @@ fn Layer.pass(l: Layer, seed: u32, gain: f32, first: u64, mut out: Vec<f32>) {
             y *= prev
             if l.drive > 0.0 { y = soft(y * (1.0 + l.drive * 8.0)) }
             if n - k <= fade { y *= (n - k - 1).to_f32() / fade.to_f32() }
-            out[first + k] += y * gain
+            x[k] = y
         }
         prev = level
         i = end
     }
+    x
 }
 /// Oscillators and noise.
 fn Layer.tone(l: Layer, seed: u32, span: f32, mut x: Vec<f32>) {
@@ -369,27 +396,25 @@ pub fn Recipe.render(r: Recipe) -> Clip {
     let total = dry + seam + (if r.loops { 0.0 } else { std.f32.min(echoes + r.reverb * 1.1, 14.0) })
     let n = (total * SR).to_u64()
     let sides: u64 = if r.stereo { 2 } else { 1 }
-    let ch: Vec<Vec<f32>> = []
-    for side in 0..sides {
-        let x: Vec<f32> = Vec.filled(n, 0.0f32)
-        let i: u32 = 0
-        for l in r.layers {
-            let m = l
-            if m.sustain > 0.0 && m.length == 0.0 { m.length = std.f32.max(dry + seam - m.at, 0.05) }
-            // Noise and clouds differ between the sides, which is what makes them wide; tones are only panned.
-            let wide = m.kind == .Noise || m.kind == .Bursts || m.kind == .Tones || m.kind == .Babble
-            if r.stereo {
-                let a = (m.pan.clamp(-1.0, 1.0) + 1.0) * 0.7853982
-                m.gain *= (if side == 0 { a.cos() } else { a.sin() }) * 1.41421356
-            }
-            m.render(stir(r.seed, i * 2 + (if wide { side.to_u32() } else { 0 })), mut x)
-            i += 1
-        }
-        r.shape(mut x)
-        ch.push(move x)
+    let all: Vec<Pass> = []
+    let i: u32 = 0
+    for l in r.layers {
+        let m = l
+        if m.sustain > 0.0 && m.length == 0.0 { m.length = std.f32.max(dry + seam - m.at, 0.05) }
+        let a = (m.pan.clamp(-1.0, 1.0) + 1.0) * 0.7853982
+        let gain: [f32; 2] = if r.stereo { [m.gain * (a.cos() * 1.41421356), m.gain * (a.sin() * 1.41421356)] } else { [m.gain, 0.0] }
+        // Noise and clouds differ between the sides, which is what makes them wide; tones are only panned.
+        if r.stereo && (m.kind == .Noise || m.kind == .Bursts || m.kind == .Tones || m.kind == .Babble) {
+            m.passes(stir(r.seed, i * 2), [gain[0], 0.0], n, mut all)
+            m.passes(stir(r.seed, i * 2 + 1), [0.0, gain[1]], n, mut all)
+        } else { m.passes(stir(r.seed, i * 2), gain, n, mut all) }
+        i += 1
     }
-    let right: Vec<f32> = if r.stereo { ch[1].clone() } else { [] }
-    let c = Clip { name: r.name.clone(), l: ch[0].clone(), r: move right, origin: Origin { kind: "recipe", source: r.text() } }
+    let ch: Vec<Vec<f32>> = [Vec.filled(n, 0.0f32) for _ in 0..sides]
+    mix(mut all, mut ch)
+    par.spread(mut ch, 1) { _, mut x => r.shape(mut x[0]) }
+    let right = if r.stereo { ch.pop() ?? [] } else { [] }
+    let c = Clip { name: r.name.clone(), l: ch.pop() ?? [], r: move right, origin: Origin { kind: "recipe", source: r.text() } }
     r.space(mut c)
     if r.loops { c.looped(seam) } else {
         let end = c.l.len()
