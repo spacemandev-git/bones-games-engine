@@ -53,6 +53,8 @@ export const threaded = async (url, env, step = () => {}, page = { compile: (url
 }
 // What only a page has: the box of the canvas, keys, mouse and fingers, the phone's keyboard, sound, saves, direct lines to other browsers. The game (`play`)
 // never touches the document itself: it asks this object, and `on` holds what it wants to be told. So the game can also run where there is no document.
+// A size with at most `cap` lines (columns, where it stands upright), 0 for as many as there are: the browser enlarges the canvas for nothing.
+const capped = (v, cap) => { const k = cap / Math.min(...v); return cap && k < 1 ? v.map(x => x * k) : v }
 const CARD = /^1 ([\w+/-]{4,256}) ([\w+/-]{22,256}) ([0-9a-f]{64})$/ // the first line of what one side of a direct line tells the other
 const face = canvas => {
   const params = new URLSearchParams(location.search), on = {}, events = []; let W = 1, H = 1, widest = 8192, started = false
@@ -78,8 +80,8 @@ const face = canvas => {
   const box = () => {
     const c = [canvas.clientWidth, canvas.clientHeight], d = devicePixelRatio || 1; if (size) return [+size[1], +size[2]]
     const told = exact && near(exact[0], c[0]) && near(exact[1], c[1]), s = told || getComputedStyle(canvas), v = told ? exact : [s.width, s.height].map((v, i) => Math.ceil((Math.abs(parseFloat(v) - c[i]) < 0.51 ? parseFloat(v) : c[i]) * d - 0.5))
-    const how = told || most(v[0]) < v[0] || most(v[1]) < v[1] ? smooth : 'pixelated'; if (canvas.style.imageRendering !== how) canvas.style.imageRendering = how; return v }
-  const room = () => { const [w, h] = box().map(most); W = w; H = h; return [w, h] }
+    const how = told || capped(v, cap) !== v || most(v[0]) < v[0] || most(v[1]) < v[1] ? smooth : 'pixelated'; if (canvas.style.imageRendering !== how) canvas.style.imageRendering = how; return v }
+  let cap = 0; const room = () => { const [w, h] = (size ? box() : capped(box(), cap)).map(most); W = w; H = h; return [w, h] }
   // Sound: `on.sound` gets the way to the ring of the worklet, `on.heard` whether the browser lets it sound.
   let AC; const sound = () => { const src = `registerProcessor('bones',class extends AudioWorkletProcessor{constructor(){super();this.q=[];this.o=0;const from=p=>{this.to=p;p.onmessage=e=>e.ports[0]?from(e.ports[0]):this.q.push(e.data)};from(this.port)}process(_,[c]){let n=0;for(;n<c[0].length&&this.q.length;n++){const b=this.q[0];c[0][n]=b[this.o++];(c[1]||c[0])[n]=b[this.o++];if(this.o>=b.length){this.q.shift();this.o=0}}if(n)this.to.postMessage(n);return true}})`
     speakers.then(() => { AC = new AudioContext({ sampleRate: 48000 }); return AC.audioWorklet.addModule(URL.createObjectURL(new Blob([src], { type: 'text/javascript' }))) }).then(() => { const node = new AudioWorkletNode(AC, 'bones', { outputChannelCount: [2] }), tell = () => on.heard?.(AC.state === 'running'); AC.onstatechange = tell; on.sound?.(node.port); tell(); node.connect(AC.destination) }) }
@@ -152,7 +154,7 @@ const face = canvas => {
   // From the next visit on this page may share memory. In a frame, that is for the page around it to do.
   const isolate = () => { const sw = navigator.serviceWorker; if (THREADS && !globalThis.crossOriginIsolated && top === self) sw?.getRegistration().then(r => r || sw.register('./isolate.js')).catch(() => {}) }
   const own = k => 'bones:' + location.pathname + ':' + k
-  return { on, events, home, params, own, room, early, start, sound, peer, keyboard, isolate, base: document.baseURI, hidden: () => document.hidden, limit: n => { widest = n }, title: t => { document.title = t },
+  return { on, events, home, params, own, room, early, start, sound, peer, keyboard, isolate, base: document.baseURI, hidden: () => document.hidden, limit: n => { widest = n }, cap: n => { cap = n }, title: t => { document.title = t },
     capture: on => { wanted = on; if (on) grab(); else document.exitPointerLock?.() }, pads: () => Array.from(navigator.getGamepads?.() ?? []),
     typing_at: (x, y, w, h) => { const r = canvas.getBoundingClientRect(); spot = [x * r.width / W, y * r.height / H, w * r.width / W, h * r.height / H]; if (typing && !finger) place() },
     clip: t => { navigator.clipboard?.writeText(t).catch(() => {}) }, save: (name, bytes) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([bytes])); a.download = name; a.click() },
@@ -173,11 +175,15 @@ const hire = async (wasmUrl, canvas, stopped, page) => {
     w = new Worker(src, { type: 'module' }); const ready = new Promise((yes, no) => { does.ready = yes; does.cannot = (why, tried) => { page.tried = tried; no(Error(why)) }; w.onerror = e => { e.preventDefault(); no(Error(e.message || 'a worker cannot start')) }; bell = setTimeout(no, 3000, Error('the worker does not answer')); does.here = () => clearTimeout(bell) })
     w.onmessage = ({ data }) => { if (data) does[data[0]](...data.slice(1)) }
     const reply = (id, f) => f().then(v => post(['reply', id, v], v.bytes ? [v.bytes] : []), e => post(['reply', id, null, String(e?.message ?? e)]))
-    does.fetch = (id, url, how) => reply(id, async () => { const r = await page.fetch(url, how); return { ok: r.ok, bytes: r.ok ? await r.arrayBuffer() : null } }); does.compile = (id, url) => reply(id, async () => page.compile(url))
+    does.fetch = (id, url, how) => reply(id, async () => { const r = await page.fetch(url, how); return { ok: r.ok, bytes: r.ok ? await r.arrayBuffer() : null } }); does.cap = n => { page.cap(n); post(['room', size = page.room()]) }; does.compile = (id, url) => reply(id, async () => page.compile(url))
     const kept = []; try { const p = page.own(''); for (const k of Object.keys(localStorage)) if (k.startsWith(p)) kept.push([k.slice(p.length), localStorage.getItem(k)]) } catch { }
     post(['work', { url: wasmUrl, search: location.search, home: page.home, base: page.base, kept, hidden: page.hidden(), last, began: performance.timeOrigin }]); page.limit(await ready)
   } catch (e) { clearTimeout(bell); w?.terminate(); console.info("[bones] on the page's own thread: " + (e?.message || e)); return } finally { URL.revokeObjectURL(src) }
   const state = { frames: 0, count: 0, said: '', waits: false, crew: 1, talks: false, worker: true, link: null, errors: () => state.count, text: () => state.said, busy: () => state.waits, threads: () => state.crew, picture: () => new Promise(r => { asked.push(r); post(['picture']) }) }
+  // What the game measures (BONES_PROFILE=1) comes four times a second and is put together here. A worker's clock begins with the worker, so its times are moved.
+  if (params.get('BONES_PROFILE') === '1') { let got = null; const news = () => ({ v: 1, info: { ...got?.info, dpr: devicePixelRatio, worker: true }, load: [], slots: got?.slots ?? {}, frames: [], long: [] })
+    does.perf = (p, late) => { got ??= news(); for (const k in p) if (Array.isArray(p[k])) (got[k] ??= []).push(...p[k].map(x => x?.at >= 0 ? { ...x, at: x.at + late } : x)); else got[k] = p[k]; Object.assign(got.info, { dpr: devicePixelRatio, worker: true }) }
+    state.perf = () => { const p = got ?? news(); got = news(); return p } }
   const line = (id, act, x) => { const l = lines.get(id); if (!l) return; try { l[act](x) } catch { } if (act === 'send') post(['line', id, 'sent', x.length, l.load()]); if (act === 'close') lines.delete(id) }
   const keep = (k, t) => { try { page.keep(k, t) } catch { post(['full']) } }
   Object.assign(does, { stopped, line, news: (frames, count, said, waits, crew, talks) => { Object.assign(state, { frames, count, waits, crew, talks }); if (said !== null) state.said = said }, keep: (n, k, t) => { keep(k, t); post(['kept', n]) }, picture: p => asked.shift()(p), link: t => state.link.send(t),
@@ -203,7 +209,7 @@ const hire = async (wasmUrl, canvas, stopped, page) => {
 }
 // The other end, in the worker: an object like the one of `face`, and the game with it.
 export const serve = () => {
-  const calls = new Map(), lines = new Map(), owed = new Map(), on = {}, events = [], post = (m, give = []) => postMessage(m, give); let n = 0, room, hidden, pads = [], kept, full = false, staged = false, words = null, state, was = []
+  const calls = new Map(), lines = new Map(), owed = new Map(), on = {}, events = [], post = (m, give = []) => postMessage(m, give); let n = 0, room, hidden, pads = [], kept, full = false, staged = false, words = null, state, was = [], told = 0, late = 0
   const ask = (name, ...a) => new Promise((yes, no) => { calls.set(++n, [yes, no]); post([name, n, ...a]) })
   const page = { on, events, hidden: () => hidden, room: () => room, pads: () => pads, limit: () => {}, compile: url => ask('compile', url), fetch: async (url, how) => { const r = await ask('fetch', url, how && { redirect: how.redirect }); return { ok: r.ok, arrayBuffer: async () => r.bytes } },
     kept: k => kept.get(k) ?? null, keep: (k, t) => { if (full) throw Error('the browser keeps no more'); kept.set(k, t); owed.set(++n, [k, t]); post(['keep', n, k, t]) },
@@ -212,12 +218,14 @@ export const serve = () => {
     stage: async D => { if (!D) throw Error('a worker has no graphics card here'); const c = new OffscreenCanvas(1, 1).getContext('webgpu'); if (!c) throw Error('no WebGPU on an OffscreenCanvas'); c.configure({ device: D, format: 'bgra8unorm' }); c.unconfigure()
       if (!hidden && !await Promise.race([new Promise(r => requestAnimationFrame(() => r(true))), new Promise(r => setTimeout(r, 1000))])) throw Error('a worker gets no frames here')
       return new Promise(r => { does.canvas = (c, size, h) => { room = size; hidden = h; staged = true; r(c) }; post(['ready', D.limits.maxTextureDimension2D]) }) },
-    news: () => { if (!page.state) return; const s = page.state, now = [s.frames, s.errors(), s.text(), s.busy(), s.threads(), !!on.talks?.()]; if (now.every((v, i) => v === was[i])) return; post(['news', now[0], now[1], now[2] === was[2] ? null : now[2], now[3], now[4], now[5]]); was = now } }
+    news: () => { if (!page.state) return; const s = page.state; if (s.perf && performance.now() - told > 250) { told = performance.now(); post(['perf', s.perf(), late]) }
+      const now = [s.frames, s.errors(), s.text(), s.busy(), s.threads(), !!on.talks?.()]; if (now.every((v, i) => v === was[i])) return; post(['news', now[0], now[1], now[2] === was[2] ? null : now[2], now[3], now[4], now[5]]); was = now } }
   for (const k of ['start', 'sound', 'keyboard', 'isolate', 'title', 'capture', 'typing_at', 'clip', 'save']) page[k] = (...a) => post([k, ...a])
+  page.cap = n => { post(['cap', n]); if (!page.params.has('BONES_SIZE')) room = capped(room, n).map(Math.round) } // grows when the page answers
   const does = { reply: (id, v, why) => { const [yes, no] = calls.get(id); calls.delete(id); if (v === null) no(Error(why)); else yes(v) }, on: (name, ...a) => on[name]?.(...a), hidden: h => { hidden = h; on.hidden?.() }, room: r => { room = r }, kept: n => { owed.delete(n) }, full: () => { full = true },
     other: (k, t) => { if (t === null) kept.delete(k); else kept.set(k, t) }, line: (id, ...a) => lines.get(id)?.(...a), picture: async () => { const p = await state.picture(); post(['picture', p], [p.rgba.buffer]) }, link: (k, v) => { if (k === 'in') state.link.in.push(v); else state.link[k] = v },
     pads: l => { pads = l.map(g => g && { ...g, vibrationActuator: g.shakes ? { effects: g.shakes, playEffect: (kind, how) => post(['shake', g.index, kind, how]) } : undefined, hapticActuators: g.pulses ? [{ pulse: (...how) => post(['shake', g.index, '', how]) }] : undefined }) },
-    work: async o => { page.params = new URLSearchParams(o.search); page.home = o.home; page.base = o.base; kept = new Map(o.kept); hidden = o.hidden; const late = o.began - performance.timeOrigin; does.events = l => { for (const e of l) { e[5] = e[5] + late >>> 0; const m = events.length, p = events[m - 2]
+    work: async o => { page.params = new URLSearchParams(o.search); page.home = o.home; page.base = o.base; kept = new Map(o.kept); hidden = o.hidden; late = performance.timeOrigin - o.began; does.events = l => { for (const e of l) { e[5] = e[5] - late >>> 0; const m = events.length, p = events[m - 2]
           // A quick mouse moves a thousand times in a second: moves that follow each other become one, with its place and the sum of the ways.
           if (e[0] === 3 && p?.[0] === 3 && events[m - 1][0] === 4) events[m - 2] = e; else if (e[0] === 4 && p?.[0] === 3 && events[m - 1][0] === 4) { const q = events[m - 1]; for (const i of [2, 3]) q[i] = U(F(q[i]) + F(e[i])) } else events.push(e) } }
       does.leave = async () => { const at = o.last && new Uint8Array(o.last, 8); let i = 0; words = (id, k, b) => { if (!at || i + 16 + b.length > at.length) return; at.set(new Uint8Array(new Uint32Array([b.length, id, k]).buffer), i); at.set(b, i + 12); i += 12 + b.length + 3 & ~3 }
@@ -403,7 +411,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   const plat = {
     open: (p, n) => { page.title(str(p, n)); return 0 },
     poll: (p, n) => { scripted.length = 0; look(); const k = Math.min(events.length, n / 6 | 0), o = u32(p, n); for (let i = 0; i < k; i++) o.set(events[i], i * 6); events.splice(0, k); return k },
-    size: (p, n) => u32(p, n).set([W, H]), now_ms: () => performance.now(), frame_ms: () => began,
+    size: (p, n) => u32(p, n).set([W, H]), canvas: n => { page.cap(n >>> 0); if (!ran) fit() }, now_ms: () => performance.now(), frame_ms: () => began,
     present: () => { readTimers(); due = true },
     capture_mouse: on => page.capture(!!on), keyboard: on => page.keyboard(on),
     gamepad_set: (i, p, n) => { if (i < 8) scripted[i] = f32(p, n).slice() },
