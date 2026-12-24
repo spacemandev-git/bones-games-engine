@@ -21,6 +21,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `terrain`: `ViewDesc.fine` is a shader of its own, so land without it compiles about three times as fast.
 - `model.Kit.finish` shares the shade of a whole model out among the threads, where it took one part at a time: scenes of small things are built in two thirds of the time with four threads.
 - `terrain`: the noise under land and rocks takes four corners at once. Every bit is as before.
+- `terrain`: loose ground slides four samples at a time, and water finds its way with fewer checks. Rough land with `thermal` steps is ready sooner, bit for bit the same.
+- `mixer.Mixer.add_recipes` renders many sounds at once, on all threads. `add_recipe` stays as it was.
 - `ui.Canvas.none()` is a canvas without fonts, to put in the place of one that is lent out. `Canvas.new()` there read four fonts anew each time.
 
 ## [0.4.0] - 2026-12-23
