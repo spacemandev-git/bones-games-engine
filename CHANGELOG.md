@@ -23,6 +23,10 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - 2D: `sprite.Camera.share` takes `quality.scale`: gliding pixel art is then drawn with fewer pixels and stays as sharp. `Quality.flat()` sets a 2D game's quality up.
 - `Quality.fix(tier)` for films, bots and tests: nothing changes the tier afterwards, except `BONES_QUALITY`.
 - `BONES_QUALITY=0` to `3` holds a tier in every game, `auto` finds one also without a window.
+- `games/dogfight`: propeller planes over an island, one press and you fight seven bots. Friends drop into the fight that is on, up to sixteen, by one link or by an invitation without any server.
+- `lobby`: "Invite a friend" in the pause menu of every game that uses it, and in the title where the page lies on no server of its own. The friend's answer is a link too: opened in another tab, it reaches the game by itself. With `least` 1 a round played alone goes on and becomes the room's: handle `.Hosting` ([how](engine/lobby/README.md#invite-a-friend)). `Lobby.invite`, `lobby.pass_on`.
+- `kit`: `KitDesc.more_paused` and `Kit.picked_paused` add items to the pause menu, `Kit.lay_aside` puts a page of yours over a running round. `ui`: `Ui.pause_with`.
+- `tools/net-dogfight.mjs` plays with real keys, mouse and thumbs: alone, by invitation, by one link, and a whole match whose host goes away.
 - Ctrl+Alt+P in any game in a browser, or `?BONES_PROFILE=1`: a panel with frames a second, the last gaps, game, host and GPU times, the dearest passes and the quality, and a button that copies a report for an issue.
 - `tools/bones profile GAME --web` plays a game in Chrome as a player does and says on one screen what held it up (the GPU, the page thread, loading or pacing) and what to try first. `node tools/profile-web.mjs` takes several games, finds regressions and writes traces for ui.perfetto.dev.
 - `window.bones.perf()`: every frame in numbers, for your own tools (`docs/PERFORMANCE.md`).
@@ -48,6 +52,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ### Fixed
 - `tools/bones players`: a fall that began in the middle of a long step is proven now; the replay used to throw it away.
+- `ui.field`: the words that say what belongs into an empty field stay until the first letter is typed; they went as soon as the field was chosen.
+- `sky`: clouds no longer come apart in teeth of 16 pixels while the camera turns fast.
 - A demo of the web site drawn with fewer pixels than the screen has is made larger smoothly. Its lines and letters had uneven steps before, on phones too.
 - In a match of `lobby`, keys, buttons, sticks and touch buttons reached the game only while it was played alone, and effects stood still. Now `while lobby.tick(mut k) { step() }` hands them on, in a room and alone; `start_party` uses it, and dashes once for one press on fast screens too. **If your game has `for _ in 0..lobby.ticks(dt)`**, change it to this loop, or call the new `k.step()` first in each tick. `node tools/net-person.mjs` plays in a room with real keys and a thumb.
 - In a browser, a click was lost when the game had caught the mouse and the mouse lay still.
