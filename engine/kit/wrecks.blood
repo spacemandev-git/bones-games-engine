@@ -13,7 +13,8 @@ pub struct Wrecks {
     pub ruins: ruin.Ruins
     skins: Vec<Coating> = []
     baked: Vec<Coat> = []
-    baker: mat.Baker
+    /// One, from the first picture on.
+    bakers: Vec<mat.Baker> = []
     /// The model of each structure, by its number.
     models: Vec<u32> = []
     views: Vec<ruin.View> = []
@@ -30,7 +31,8 @@ pub struct Wrecks {
 /// What a look of `ruin` is drawn with.
 /// `mean` is the average colour of its picture.
 struct Coating { maps: gfx.Maps, stuff: geo.Material, tile: f32, mean: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 } }
-struct Coat { name: str, map: mat.Baked, mean: math.Vec3 }
+/// `map` is none where there are no compute shaders to bake it: then the mean colour has to do.
+struct Coat { name: str, map: Option<mat.Baked>, mean: math.Vec3 }
 /// Colours of a structure, linear, in place of the usual ones.
 @derive(Copy) pub struct Paint { pub plaster: Option<math.Vec3> = .None, pub wood: Option<math.Vec3> = .None, pub roof: Option<math.Vec3> = .None }
 
@@ -55,12 +57,15 @@ pub fn Wrecks.new(mut k: Kit, mut w: phys.World, o: ruin.Options) -> Wrecks need
     for e in ["masonry_puff", "dust_billow", "splinters", "glass_shards", "house_fire"] { k.add_effect(e, vfx.preset(e) ?? vfx.Effect {}) }
     for s in [("wreck creak", "slow wood creak"), ("wreck groan", "low stone grinding rumble"), ("wreck fall", "heavy stone landslide rumble"), ("wreck glass", "glass shatter"), ("wreck fire", "fire")] { k.sound(s.0, s.1) }
     for m in [("stone", geo.ROCK), ("wood", geo.WOOD)] { for e in 0..3u64 { for take in 0..3u32 { k.add_sound("wreck ${m.0} $e $take", mixer.Sfx.impact(m.1, geo.ROCK, STRENGTHS[e], take * 7 + 3)) } } }
-    let s = Wrecks { ruins: ruin.Ruins.new(mut w, o), baker: mat.Baker.new() }
+    let s = Wrecks { ruins: ruin.Ruins.new(mut w, o) }
     for q in COATINGS {
         s.skins.push(match s.bake(q.0) {
-            .Some(b) => Coating { maps: b.map.maps(), stuff: geo.Material { albedo: q.1, ..b.map.material() }, tile: q.2, mean: b.mean }
+            .Some(b) => match b.map {
+                .Some(t) => Coating { maps: t.maps(), stuff: geo.Material { albedo: q.1, ..t.material() }, tile: q.2, mean: b.mean }
+                .None => Coating { maps: gfx.Maps { size: 0 }, stuff: geo.Material { albedo: q.1.mul(b.mean), rough: 0.9 }, tile: q.2 }
+            }
             // Glass has no pictures.
-            .None => Coating { maps: gfx.Maps { size: 0, albedo: rhi.Texture {}, normal: rhi.Texture {}, orm: rhi.Texture {}, glow: rhi.Texture {} }, stuff: geo.Material { albedo: q.1, rough: 0.04, alpha: .Blend, opacity: 0.35, transmission: 1.0, double_sided: true }, tile: q.2 }
+            .None => Coating { maps: gfx.Maps { size: 0 }, stuff: geo.Material { albedo: q.1, rough: 0.04, alpha: .Blend, opacity: 0.35, transmission: 1.0, double_sided: true }, tile: q.2 }
         })
     }
     s
@@ -73,7 +78,12 @@ fn Wrecks.bake(mut s: Wrecks, name: str) -> Option<Coat> needs { rhi.Host } {
     let sum = math.Vec3.ZERO
     let n = i.albedo.pixels.len() / 4
     for q in 0..n { sum = sum.add(math.Vec3.new(linear(i.albedo.pixels[q * 4]), linear(i.albedo.pixels[q * 4 + 1]), linear(i.albedo.pixels[q * 4 + 2]))) }
-    let b = Coat { name: name.clone(), map: s.baker.bake(p, 1024, .Fine, 0), mean: sum.scale(1.0 / n.to_f32()) }
+    let map: Option<mat.Baked> = .None
+    if rhi.caps().compute {
+        if s.bakers.is_empty() { s.bakers.push(mat.Baker.new()) }
+        map = .Some(s.bakers[0].bake(p, 1024, .Fine, 0))
+    }
+    let b = Coat { name: name.clone(), map, mean: sum.scale(1.0 / n.to_f32()) }
     s.baked.push(b.clone())
     .Some(b)
 }
@@ -81,10 +91,13 @@ fn Wrecks.bake(mut s: Wrecks, name: str) -> Option<Coat> needs { rhi.Host } {
 pub fn Wrecks.add(mut s: Wrecks, mut k: Kit, mut w: phys.World, text: str, pos: math.Vec3, yaw: f32) -> u32 needs { rhi.Host } fails { ruin.Bad } { s.put(mut k, mut w, ruin.build(text)?, Paint {}, pos, yaw)? }
 /// Puts up a house of `town` in pieces, in its own colours. See `blueprint` for what becomes of it.
 pub fn Wrecks.house(mut s: Wrecks, mut k: Kit, mut w: phys.World, h: town.House, pos: math.Vec3, yaw: f32) -> u32 needs { rhi.Host } fails { ruin.Bad } {
+    s.put(mut k, mut w, ruin.build(blueprint(h))?, paint_of(h), pos, yaw)?
+}
+fn paint_of(h: town.House) -> Paint {
     let t = h.kit()
     let paint = Paint { plaster: .Some(t.wall), wood: .Some(t.wood), roof: .Some(t.tile) }
     for q in t.structure().walls { if q.beyond < 0 && (q.finish is .Planks | .Logs) { paint.wood = .Some(q.color) } }
-    s.put(mut k, mut w, ruin.build(blueprint(h))?, paint, pos, yaw)?
+    paint
 }
 /// The same for a plan, such as one of your own meshes cut with `cloth.fracture`.
 pub fn Wrecks.put(mut s: Wrecks, mut k: Kit, mut w: phys.World, p: ruin.Plan, paint: Paint, pos: math.Vec3, yaw: f32) -> u32 needs { rhi.Host } fails { ruin.Bad } {
