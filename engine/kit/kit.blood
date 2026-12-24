@@ -116,6 +116,11 @@ pub struct Kit {
     pub mix: mixer.Mixer
     pub ui: ui.Ui
     pub settings: ui.Settings
+    /// How much is drawn: found while the game runs, or chosen in the settings, see `app.Quality`. The kit sees to pixels, shadows, clouds, air and a `Country`;
+    /// ask `k.quality.pick([…])` for what else the game can do with less of.
+    pub quality: app.Quality
+    /// True in the first frame and in every one in which the tier has changed: what is built for a tier is built then.
+    pub regrade: bool = true
     pub actions: logic.Actions
     pub rig: seq.Rig
     /// What the next picture is seen through. `follow` sets it.
@@ -134,7 +139,7 @@ pub struct Kit {
     pub aside: bool = false
     /// Ticks played since the last start.
     pub ticks: u64 = 0
-    /// Metres from the eye to the last sharp shadow.
+    /// Metres from the eye to the last sharp shadow, on High. Lower tiers take a share, but none less than 40.
     pub shadows: f32 = 160.0
     /// Still water, drawn with the rest. A `Level` fills it.
     pub pools: Pools
@@ -214,8 +219,6 @@ pub struct Kit {
     /// The game draws one view only, by `open_scene`.
     lone: bool = false
     warned: bool = false
-    /// `Post.target_ms` as the game set it, while a view has its share.
-    budget: f32 = 0.0
     /// Recording time of the last frame, nanoseconds.
     pub cpu_ns: u64 = 0
     began: u64 = 0
@@ -229,7 +232,7 @@ pub fn Kit.open(move d: KitDesc) -> Kit needs { rhi.Host, rhi.Plat } {
     let bot = agent.Agent.open()
     let f = gfx.Frame.new()
     let u = ui.Ui.new()
-    let s = ui.Settings {}
+    let s = ui.Settings { quality: ui.AUTOMATIC }
     let themes = ui.themes()
     for i in 0..themes.len() { if themes[i].name == d.theme { s.theme = i } }
     // Where compute shaders are missing the volume of air costs more: a coarser one does.
@@ -242,7 +245,14 @@ pub fn Kit.open(move d: KitDesc) -> Kit needs { rhi.Host, rhi.Plat } {
             seq.Rig.new(seq.RigDesc {})
         }
     }
+    let q = app.Quality.start()
+    // Tools see the same picture on every machine.
+    if bot.on && !q.fixed {
+        q.hold(2)
+        q.fixed = true
+    }
     let k = Kit {
+        quality: q
         batch: gfx.Batch.new(f), fx: vfx.Vfx.new(f, vfx.VfxDesc {}), mix: mixer.Mixer.new(), ui: u, settings: s, actions: logic.Actions.new(), pools: Pools.new(f), paint: ui.Painter.new(), pad: ui.Pad.new(), pads: app.Pads.new(), shaker: app.Shaker.new(), gyro: app.Gyro.new(), agent: bot
         rig, air, app: a, frame: f, desc: d
     }
@@ -338,6 +348,14 @@ pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, rhi.Plat } {
     }
     if !k.agent.begin(mut k.app) { return false }
     k.began = std.perf.now_ns()
+    if k.reel.is_some() && !k.quality.fixed {
+        k.quality.hold(2)
+        k.quality.fixed = true
+    }
+    k.settings.steer(mut k.quality)
+    k.quality.still = k.menu != .Play || k.app.veiled
+    let first = k.app.frame <= 1
+    k.regrade = k.quality.tick(k.app) || first
     let dt = k.app.dt
     let was_drawn = k.drawn
     k.drawn = k.agent.drawing()
@@ -720,10 +738,11 @@ pub fn Kit.open_scene(mut k: Kit) -> rhi.Cmd needs { rhi.Host, rhi.Plat } {
     k.lone = true
     k.open_view(v)
 }
-/// How finely the pictures are drawn, by the quality the player chose.
-fn Kit.set_scale(mut k: Kit) {
-    k.frame.post.scale = match k.settings.quality { 0 => 0.6, 1 => 0.8, _ => 1.0 }
-    k.frame.post.taa = k.desc.taa || k.frame.post.scale < 1.0
+/// How finely the pictures are drawn.
+fn Kit.grade(mut k: Kit) needs { rhi.Host } {
+    k.frame.grade(k.quality.tier, k.quality.scale)
+    if k.desc.taa { k.frame.post.taa = true }
+    for s in mut k.air { s.grade(mut k.frame, k.quality.tier, k.quality.scale) }
 }
 /// Sky, weather and light for a picture of `w` x `h` seen through `cam`, with what a recording may vary.
 fn Kit.weather_for(mut k: Kit, w: u32, h: u32, cam: gfx.Camera) -> gfx.Environment needs { rhi.Host } {
@@ -744,7 +763,7 @@ fn Kit.weather_for(mut k: Kit, w: u32, h: u32, cam: gfx.Camera) -> gfx.Environme
     }
     if k.air_now is .Some(a) { e.wetness = std.f32.max(e.wetness, a.wet) }
     e.exposure *= k.agent.vary("exposure", 1.0)
-    e.shadow_distance = k.shadows
+    e.shadow_distance = std.f32.max(k.shadows * k.quality.pick([0.5, 0.75, 1.0, 1.25]), std.f32.min(k.shadows, 40.0))
     e.exposure *= 0.6 + 0.8 * k.settings.brightness
     e
 }
@@ -906,8 +925,7 @@ fn Kit.menus(mut k: Kit) needs { rhi.Plat } {
             let s = k.settings
             s.language = k.ui.strings.current
             let tongues = if k.ui.strings.langs.len() > 1 { k.ui.strings.names() } else { [] }
-            let done = k.ui.settings_screen(mut s, names, tongues, ["@ui.low", "@ui.medium", "@ui.high"])
-            s.quality = std.num.min(s.quality, 2)
+            let done = k.ui.settings_screen(mut s, names, tongues, ui.QUALITIES)
             if s.language < tongues.len() && s.language != k.ui.strings.current {
                 k.ui.strings.current = s.language
                 k.tongue = k.ui.strings.language()
