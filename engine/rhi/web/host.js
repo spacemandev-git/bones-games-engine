@@ -175,9 +175,9 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   // The content of a mapped buffer would make the page wait in the same way.
   const mapped = b => b.mapAsync(1).then(() => calm)
   // A graphics card that falls behind would pile up frames without end, dozens on a weak one, and answer the player that much later. So no frame begins while
-  // three are unfinished, one drawn and two that wait, enough that the card never stands idle, and the first of them is 25 ms old: at a thousand frames a second
+  // three are unfinished, one drawn and two that wait, enough that the card never stands idle, and the first of them is 40 ms old: at a thousand frames a second
   // three are always on their way. Nothing here waits: the next picture of the page asks again. Browsers hold back WebGL2 themselves.
-  const flown = [], landed = () => { flown.shift() }, fly = () => { if (D.webgl) return; flown.push(performance.now()); Q.onSubmittedWorkDone().then(landed, landed) }, crowded = () => flown.length > 2 && performance.now() - flown[0] > 25
+  const flown = [], landed = () => { flown.shift() }, fly = () => { if (D.webgl) return; flown.push(performance.now()); Q.onSubmittedWorkDone().then(landed, landed) }, crowded = () => flown.length > 2 && performance.now() - flown[0] > 40
   const show = () => { if (!due) return; due = false; soonest(() => { shown = true }); step(steps.has('first picture') ? 'last picture' : 'first picture'); const E = D.createCommandEncoder(); E.copyTextureToTexture({ texture: T[TEX][1].t }, { texture: ctx.getCurrentTexture() }, [W, H]); post(E); send(); fly() }
   let fence = null, refusals = 0
   // Whether a name stays below the fence: first by its letters, then by what the browser makes of it, which drops tabs, line breaks and
