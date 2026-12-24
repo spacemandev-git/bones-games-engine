@@ -2,11 +2,12 @@
 namespace village
 
 /// Controls: W A S D or left stick walks, mouse or right stick looks, Shift hurries, E or A acts, J journal, Escape menu.
-/// Settings, from the environment or the page's address: QUALITY=low|medium|high, LANG_=de, BOT=1 plays by itself, FAST=n
+/// Settings, from the environment or the page's address: LANG_=de, BOT=1 plays by itself, FAST=n
 /// runs n ticks a frame, SKIP=n starts n seconds into the bot's evening (-1: at the film), TYPE=file lets the bot play
 /// with keys and mouse and writes them down for `BONES_SCRIPT` and the playtester, REEL=n films a play-through with a picture
 /// every n seconds, SCREENS=1 checks and films every screen, HEAR=1 writes down and measures the sound of a whole evening, VIEWS="name x,y,z x,y,z dusk; …" films places, BONES_RECORD and BONES_REPLAY keep and show a run.
 pub struct Game {
+    quality: app.Quality
     app: app.App
     agent: agent.Agent
     frame: gfx.Frame
@@ -78,9 +79,6 @@ fn number(name: str, other: f32) -> f32 needs { rhi.Plat } { try { std.num.parse
 fn point(name: str, other: math.Vec3) -> math.Vec3 needs { rhi.Plat } { triple(app.env(name) ?? "") ?? other }
 
 const SCENE: str = "village.scene"
-/// Share of the screen's size that is drawn at most, by quality. A frame that takes too long gets less (`post.target_ms`).
-const SCALE: [f32; 3] = [0.9, 0.9, 1.0]
-fn quality(q: u64) -> Quality { if q == 0 { .Low } else if q == 1 { .Medium } else { .High } }
 /// Where the scene file is: the page's folder or `$BONES_ASSETS`, and for a program started from the repository its own assets.
 fn scene_file() -> str needs { rhi.Plat } {
     let own = "games/village/assets/${SCENE}"
@@ -107,10 +105,7 @@ pub fn init(move watch: scene.Watch, text: str) -> Option<Game> needs { rhi.Host
     let live = Live.new(p, b, sim)
     let hud = Hud.new(mut bad)
     settle(mut hud)
-    // The renderer may go below this size when a frame takes too long.
-    f.post.scale = SCALE[hud.settings.quality]
-    if !a.headless { f.post.target_ms = 13.0 }
-    let s = Scenery.new(mut f, p, quality(hud.settings.quality), mut bad)
+    let s = Scenery.new(mut f, p, mut bad)
     let d = cloth.Drape.new(f)
     let folk = People.new(mut s.batch, mut d, mut bad)
     let things = Things.new(mut s.batch, b, mut bad)
@@ -119,7 +114,7 @@ pub fn init(move watch: scene.Watch, text: str) -> Option<Game> needs { rhi.Host
     let lens = Lens.new(sim, b, mut bad)
     let bot = app.env("BOT").is_some()
     let reel = number("REEL", 0.0).to_u32()
-    let g = Game { app: a, agent: agent.Agent.open(), frame: f, place: p, book: move b, sim, live: move live, actions: controls(), tape: logic.Recorder.open(), scenery: move s, drape: move d, banners: move banners, people: move folk, things: move things, effects: move fx, lens: move lens, hud: move hud, watch: move watch, pad: ui.Pad.new(), bot: bot || reel > 0, reel, fast: number("FAST", 0.0).to_u32(), views: views() }
+    let g = Game { quality: app.Quality.start(), app: a, agent: agent.Agent.open(), frame: f, place: p, book: move b, sim, live: move live, actions: controls(), tape: logic.Recorder.open(), scenery: move s, drape: move d, banners: move banners, people: move folk, things: move things, effects: move fx, lens: move lens, hud: move hud, watch: move watch, pad: ui.Pad.new(), bot: bot || reel > 0, reel, fast: number("FAST", 0.0).to_u32(), views: views() }
     if app.env("TYPE") is .Some(t) { g.script = t.clone() }
     g.live_edit = !(std.os.target() is .Wasm) || app.env("EDIT").is_some()
     if !g.app.headless || g.agent.on || app.env("HEAR").is_some() {
@@ -156,17 +151,18 @@ fn Game.skip(mut g: Game, n: u32) needs { std.tasks.Tasks } {
 }
 /// Settings kept from last time, and those asked for from outside.
 fn settle(mut h: Hud) needs { rhi.Plat } {
-    // Browsers pay for every draw, and may run on anything: they start light, and the player may ask for more.
-    if std.os.target() is .Wasm { h.settings.quality = 0 }
     let none: Vec<u8> = []
     let n = rhi.Plat.store_get("village.settings", mut none)
     if n > 0 {
         let v: Vec<u8> = Vec.filled(n.to_u64(), 0u8)
-        if rhi.Plat.store_get("village.settings", mut v) == n { h.settings.load(std.text.from_utf8_lossy(v)) }
+        if rhi.Plat.store_get("village.settings", mut v) == n {
+            let text = std.text.from_utf8_lossy(v)
+            h.settings.load(text)
+            // 0.4 wrote a quality that nobody had chosen, another one in browsers.
+            if text.contains("\nquality ") { h.settings.quality = ui.AUTOMATIC }
+        }
     }
-    if app.env("QUALITY") is .Some(q) { h.settings.quality = if q == "low" { 0 } else if q == "high" { 2 } else { 1 } }
     if app.env("LANG_") is .Some(l) { h.settings.language = if l == "de" { 1 } else { 0 } }
-    h.settings.quality = std.num.min(h.settings.quality, 2u64)
     h.ui.touch = app.env("TOUCH") is .Some(_)
     h.dress()
 }
@@ -246,6 +242,11 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
         return
     }
     if !g.agent.begin(mut g.app) { return }
+    // Tools and films see the same picture on every machine.
+    if g.agent.on || g.tape.mode != .Off || g.views.len() > 0 || g.reel > 0 { g.quality.fix(2) }
+    g.hud.settings.steer(mut g.quality)
+    g.quality.still = g.hud.page != .Play
+    let _ = g.quality.tick(g.app)
     if g.views.len() > 0 { return g.film() }
     if g.reel > 0 { return g.film_play() }
     // Pages do not ask the server for edits all the time, unless told to.
@@ -359,6 +360,7 @@ fn Game.draw(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     g.agent.zone_end()
     let feet: Vec<math.Vec4> = [g.sim.pos.extend(0.45), g.sim.dog.pos.extend(0.35)]
     for f in g.sim.folk { feet.push(f.pos.extend(0.45)) }
+    g.scenery.grade(mut g.frame, g.quality)
     let shot = Shot { cam: g.agent.view(cam), time: g.app.time, dusk, doors: g.sim.doors.clone(), lights, feet }
     g.agent.label(mut g.frame)
     g.scenery.draw(mut g.frame, mut g.place, shot, mut g.effects, mut g.drape, mut g.hud, g.agent.bare(), g.app.w, g.app.h)
@@ -379,7 +381,6 @@ fn Game.heed(mut g: Game, q: Wish) needs { rhi.Plat, std.tasks.Tasks } {
     if q.resume { if g.old is .Some(s) { g.renew(move s.clone()) } }
     if q.changed {
         g.hud.dress()
-        g.frame.post.scale = SCALE[g.hud.settings.quality]
         if g.sound.len() > 0 { g.sound[0].levels(g.hud.settings) }
         if g.hud.page != .Settings { let _ = rhi.Plat.store_set("village.settings", g.hud.settings.text()) }
     }
