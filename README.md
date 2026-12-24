@@ -168,7 +168,7 @@ blood pkg fetch        # the libraries of the new version
 tools/blood check
 ```
 
-- **What your game may have to change** stands in bold at the top of each version in the [changelog](CHANGELOG.md).
+- **What your game may have to change** stands under Changed and Removed of each version in the [changelog](CHANGELOG.md), with what to do.
 - **The compiler comes by itself.** `workspace.blood` names Blood 0.0.22, and an older `blood` (0.0.19 or later) fetches it at the first command, into `~/.blood/toolchains` (about 230 MB). It is used in this folder only; your default stays. Tried on macOS and on Linux, x86-64 and arm64.
 - **Without that download**, set `BLOOD_TOOLCHAIN_AUTO=0`. `blood` then stops and names the version it lacks, and `blood toolchain install 0.0.22` fetches it when you want.
 - **One compiler takes one version of Bones.** A checkout of 0.4.0 needs Blood 0.0.21: `BLOOD_TOOLCHAIN=0.0.21 tools/blood check`, if 0.0.22 is your default.
