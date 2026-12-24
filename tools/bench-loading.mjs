@@ -33,7 +33,7 @@ const spy = () => {
 }
 const profile = () => mkdtempSync(join(process.env.TMPDIR || tmpdir(), 'bones-load-'))
 const visit = async (game, home) => {
-  const c = await launch((opt.query ?? '').includes('gpu=webgl2'), [], home), p = await c.newPage(); let logs = []
+  const c = await launch((opt.query ?? '').includes('gpu=webgl2'), [], false, home), p = await c.newPage(); let logs = []
   try {
     p.on('console', m => { if (m.type() === 'error' || opt.log) logs.push(m.text()) }); p.on('pageerror', e => logs.push(e.message)); await p.addInitScript(spy)
     const cdp = await c.newCDPSession(p); let bytes = 0; await cdp.send('Network.enable'); cdp.on('Network.loadingFinished', e => { bytes += e.encodedDataLength })

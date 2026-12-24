@@ -2,6 +2,8 @@
 namespace show_neon
 
 const NIGHT_WORDS: u64 = 12 + 48 + 256 + 24
+/// Where the numbers of the houses begin.
+const HOUSES: u32 = 4 * gfx.NUMBERS
 const AIR_FAR: f32 = 90.0
 
 struct Night {
@@ -49,6 +51,9 @@ struct Night {
     drips: u32 = 0
     /// Rain drops drawn; fewer on weak machines.
     drops: u32 = 6500
+    /// `figures` for the shader, and pictures drawn so far.
+    figure_group: rhi.Group = rhi.Group {}
+    drawn: u32 = 0
     wait_uni: rhi.Buffer
     wait_group: rhi.Group
     wait_pipe: rhi.Pipeline
@@ -220,13 +225,14 @@ fn Night.chunks_in(n: Night, mut c: rhi.Cmd, v: gfx.View, reach: f32) {
     c.vertices(0, n.vb, 0)
     c.indices(n.ib)
     // Near pieces first, so that they hide the shading of what lies behind.
-    let seen: Vec<(f32, u32, u32)> = []
+    let seen: Vec<(f32, u32, u32, u32)> = []
     for q in n.chunks {
         let far = q.centre.sub(v.eye).length() - q.radius
-        if far < std.f32.min(reach, q.reach) && v.sees(q.centre, q.radius) { seen.push((far, q.count, q.first)) }
+        if far < std.f32.min(reach, q.reach) && v.sees(q.centre, q.radius) { seen.push((far, q.count, q.first, q.house)) }
     }
     seen.sort_by_key() { q => q.0 }
-    for q in seen { c.draw_indexed(q.1, 1, q.2, 0, 0) }
+    // The number of the house goes with it, for labels.
+    for q in seen { c.draw_indexed(q.1, 1, q.2, 0, q.3) }
 }
 fn Night.cast(n: Night, mut c: rhi.Cmd) {
     if gfx.view_of(c) is .Some(v) {
@@ -273,6 +279,9 @@ fn Night.draw(n: Night, mut c: rhi.Cmd) {
     if gfx.view_of(c) is .Some(v) {
         c.pipeline(n.street)
         gfx.twin(mut c, n.street) { rhi.Twin { still: true, wgsl: "${COMMON}${STREET_LABEL}", desc: rhi.PipelineDesc { vs: rhi.Shader {}, layouts: [n.layout], cull: .None, buffers: street_vertices() } } }
+        let houses: u32 = 0
+        for q in n.chunks { houses = std.num.max(houses, q.house) }
+        gfx.numbers(mut c, HOUSES, houses + 1, "house", "building")
         n.chunks_in(mut c, v, 10000.0)
     }
 }
@@ -308,4 +317,60 @@ fn Night.wait(n: Night, w: u32, h: u32, done: f32, time: f32) needs { rhi.Host }
     c.draw(3, 1)
     c.end()
     let _ = c.submit()
+}
+/// One picture of the street as it is in `p`: every pass up to `Frame.finish`. What lies over it is up to the caller, who submits.
+fn Night.picture(mut n: Night, mut p: Play, mut f: gfx.Frame, mut b: gfx.Batch, size: (u32, u32), cam: gfx.Camera, env: gfx.Environment) -> rhi.Cmd needs { rhi.Host } {
+    let time = p.time - p.ticks.back()
+    p.set_levels()
+    p.collect()
+    let figures: Vec<f32> = []
+    p.figures(mut figures)
+    p.fx.lights(mut p.lights)
+    b.clear()
+    p.show(mut b)
+    b.upload()
+    f.begin(size.0, size.1, time.to_f64(), cam, env, p.lights)
+    n.fit(f)
+    n.figure_count = figures.len().to_u32() / 24
+    if figures.len() > 0 { rhi.write_f32(n.figures, 0, figures) }
+    if n.figure_group.id == 0 { n.figure_group = n.bind(n.script, n.figures) }
+    // Numbers for the shaders.
+    let u: Vec<f32> = [time, 1.0, (n.drawn % 4).to_f32(), 1.0, p.pulse_at.x, p.pulse_at.y, p.pulse_at.z, p.pulse_age, p.pulse_color.x, p.pulse_color.y, p.pulse_color.z, 2.2 * (1.0 - anim.smooth(1.5, 4.5, p.pulse_age))]
+    for i in 0..12u64 { if i < p.town.steam.len() { for v in [p.town.steam[i].x, p.town.steam[i].y, p.town.steam[i].z, p.town.steam[i].w] { u.push(v) } } else { for _ in 0..4 { u.push(0.0) } } }
+    for v in p.levels { for _ in 0..4 { u.push(v) } }
+    for i in 0..3u64 {
+        let q = p.town.goals[i]
+        for v in [q.at.x - q.side * 0.55, KERB, q.at.z, if p.tasks[i].done { 0.0f32 } else { 1.0f32 }] { u.push(v) }
+    }
+    for i in 0..3u64 {
+        let q = p.town.goals[i].color
+        for v in [q.x, q.y, q.z, p.next[i]] { u.push(v) }
+    }
+    rhi.write_f32(n.uni, 0, u)
+    let c = rhi.Cmd.new()
+    for k in f.shadows() {
+        // No sun tonight: only lamps throw shadows.
+        if k < gfx.CASCADES { continue }
+        f.begin_shadow(mut c, k)
+        n.cast(mut c)
+        b.cast(mut c)
+        c.end()
+    }
+    p.fx.upload()
+    p.fx.compute(f, mut c, true)
+    n.fill(f, mut c, n.drawn < 4)
+    n.draw_mirror(f, mut c)
+    f.begin_opaque(mut c)
+    n.draw(mut c)
+    b.draw(mut c)
+    p.fx.draw(mut c)
+    c.end()
+    f.begin_late(mut c)
+    n.draw_late(mut c, n.figure_group)
+    b.draw_late(mut c)
+    p.fx.draw_late(mut c)
+    c.end()
+    f.finish(mut c)
+    n.drawn += 1
+    c
 }
