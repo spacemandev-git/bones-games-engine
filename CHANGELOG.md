@@ -22,6 +22,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Rocks (`terrain.Rock.build`): the threads of a browser share them. `foliage` asks a path of many points only about the stretches that can be nearest.
 - `water.Sea.tick`: the six transforms are shared among the threads of a browser. `sky` works out the light of the clear sky again only when the sun, the moon, the haze or the height has changed (by a metre), not in every frame.
 - `cloth` rules out most things a body could touch with three products each.
+- Building a world: `geo.Heights.height`, the flood that finds where water flows (`terrain`), the rounds in which plants find their places (`foliage`), paths and roads (`foliage`, `town`), walkable ground (`nav`) and the waves along a shore (`water.Shore.trace`) do less for the same result.
 
 ### Fixed
 - The web site shows the six new packages of 0.4 with pictures, and `tools/test.sh site` tells when its page lacks one.
