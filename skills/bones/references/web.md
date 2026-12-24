@@ -6,6 +6,8 @@ node tools/web-shot.mjs my_game build/web.png 60   # 60 frames in headless Chrom
 tools/pack.sh my_game "My Game"                    # build/release/my_game: an app, web/, a zip of it, and size.txt
 ```
 
+The build leaves out what no file of the game names: castles, cars, FBX and so on (`node tools/wasm/held.mjs --why my_game`). A level that names one later needs a new build; until then the log says what is missing.
+
 To play it yourself: `python3 -m http.server -d build/web/my_game 8000`, then open http://localhost:8000. Opening `index.html` as a file does not work: browsers refuse to load wasm that way.
 
 A game begins on Low in a browser and climbs within seconds where the machine has time to spare (`app.Quality`). Look at every quality, for many players stay on Low: `BONES_QUALITY=0 tools/shot.sh my_game build/low.png 90`, to 3 for Ultra; the same word works in the address. `node tools/quality-trial.mjs my_game` prints how it climbs and falls in Chromium while the graphics card and the processor are kept busy.

@@ -22,7 +22,7 @@ const drive = async id => {
       const k = w.document.getElementById('c'), box = w.document.getElementById('thumbs'), keys = [], n0 = w.bones.frames, t1 = Date.now(); for (const n of ['keydown', 'keyup']) w.addEventListener(n, e => keys.push(n[3] + e.code))
       const push = (n, x, y) => box.dispatchEvent(new w.PointerEvent(n, { pointerId: 5, pointerType: 'touch', clientX: x, clientY: y, bubbles: true })), H = w.innerHeight
       push('pointerdown', 80, H - 100); push('pointermove', 80, H - 145); await wait(1500); push('pointerup', 80, H - 145); await wait(2500)
-      await tell({ canvas: `${k.width}x${k.height}`, frame: `${w.innerWidth}x${H}`, rate: +((w.bones.frames - n0) * 1000 / (Date.now() - t1)).toFixed(1), keys: keys.join(' '), errors: w.bones.errors() }); break
+      await tell({ canvas: await w.bones.picture().then(p => `${p.w}x${p.h}`), frame: `${w.innerWidth}x${H}`, rate: +((w.bones.frames - n0) * 1000 / (Date.now() - t1)).toFixed(1), keys: keys.join(' '), errors: w.bones.errors() }); break
     }
   }
 }
@@ -98,11 +98,11 @@ async function demo([name, engine, how, id, query, broken, want], b) {
     if (dir) await p.screenshot({ path: `${dir}/way-${name.replace(/\W+/g, '-')}.png` })
     if (s === 'live') note += ` ${await p.evaluate(() => document.querySelector('.live iframe').contentWindow.bones.threads?.() ?? 1)} threads,`
     if (s === 'live' && how.hasTouch) { // Push the stick up with the left thumb, then the picture must change; the canvas must be small.
-      const x = await p.evaluate(() => { const w = document.querySelector('.live iframe').contentWindow, k = w.document.getElementById('c'); w.keys = []; for (const n of ['keydown', 'keyup']) w.addEventListener(n, e => w.keys.push(n[3] + e.code)); w.mouse = 0; k.addEventListener('pointermove', e => { w.mouse += Math.abs(e.movementX) }); return { px: k.width * k.height, w: k.width, css: k.clientWidth } })
+      const x = await p.evaluate(async () => { const w = document.querySelector('.live iframe').contentWindow, k = w.document.getElementById('c'); w.keys = []; for (const n of ['keydown', 'keyup']) w.addEventListener(n, e => w.keys.push(n[3] + e.code)); w.mouse = 0; k.addEventListener('pointermove', e => { w.mouse += Math.abs(e.movementX) }); const s = await w.bones.picture(); return { px: s.w * s.h, w: s.w, css: k.clientWidth } })
       const cdp = await c.newCDPSession(p), { width: W, height: H } = how.viewport, touch = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map(([x, y, id]) => ({ x, y, id })) })
       await touch('touchStart', [[80, H - 90, 1]]); await touch('touchMove', [[80, H - 130, 1]]); await p.waitForTimeout(300); await touch('touchStart', [[80, H - 130, 1], [W - 120, H - 200, 2]]); await touch('touchMove', [[80, H - 130, 1], [W - 60, H - 200, 2]]); await p.waitForTimeout(500); if (dir) await p.screenshot({ path: `${dir}/way-${name.replace(/\W+/g, '-')}-thumbs.png` }); await touch('touchEnd', []); await p.waitForTimeout(100)
       const y = await p.evaluate(() => { const w = document.querySelector('.live iframe').contentWindow; return { keys: w.keys.join(' '), mouse: Math.round(w.mouse) } }); note += ` ${x.w}/${x.css} px wide, keys ${y.keys}, look ${y.mouse}`; if (y.keys) s = 'thumbs do not work'; if (x.px > 7.3e5) s = 'too many pixels'
-      await p.setViewportSize({ width: H, height: W }); await p.waitForTimeout(500); const t = await p.evaluate(() => { const k = document.querySelector('.live iframe').contentDocument.getElementById('c'); return [k.width / k.height, innerWidth / innerHeight] }); if (Math.abs(t[0] - t[1]) > .1) s = `turned wrongly ${t}`
+      await p.setViewportSize({ width: H, height: W }); await p.waitForTimeout(500); const t = await p.evaluate(async () => { const s = await document.querySelector('.live iframe').contentWindow.bones.picture(); return [s.w / s.h, innerWidth / innerHeight] }); if (Math.abs(t[0] - t[1]) > .1) s = `turned wrongly ${t}`
     }
     if (how.hasTouch && s !== 'closed') { await p.goBack({ waitUntil: 'commit' }).catch(() => {}); await p.waitForTimeout(300); if (await p.locator('.live').count()) note += ' STAYS OPEN after going back' }
     say((want === 'any' ? /^(film|live)$/.test(s) : s === want) && !/STAYS|NOT/.test(note), `demo ${name}`, `${s} after ${(took / 1000).toFixed(1)} s;${note} "${say_}"`)
