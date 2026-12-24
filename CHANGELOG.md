@@ -14,7 +14,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `window.bones.perf()`: every frame in numbers, for your own tools (`docs/PERFORMANCE.md`).
 - `gfx.Frame.truth`: depth, things, classes, normals and motion of the running game as textures (`Frame.truth_maps`), live, at the size of the scene and in browsers too, for a pass of your own to show. Recording them stays with `Frame.labels`.
 - `show_worlds`: what a world model learns from, to walk about in. A line to drag, with the picture on one side and depth, things, classes, normals or motion on the other; the last pictures with the action between them; another street for every number; and “What if?”, four futures simulated from one moment.
-- `show_neon`: every house of the street is a thing with a number of its own in recordings (`ids`), no longer one building.
+- `show_worlds`: every house of the street is a thing with a number of its own in recordings (`ids`), no longer one building.
 
 ### Changed
 - `tools/bones profile GAME --web` no longer steps the game tick by tick, so its numbers cannot be compared with older ones; its default size is 1280x720. It also works for games without `engine/agent`.
@@ -25,6 +25,12 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - In a match of `lobby`, keys, buttons, sticks and touch buttons reached the game only while it was played alone, and effects stood still. Now `while lobby.tick(mut k) { step() }` hands them on, in a room and alone; `start_party` uses it, and dashes once for one press on fast screens too. **If your game has `for _ in 0..lobby.ticks(dt)`**, change it to this loop, or call the new `k.step()` first in each tick. `node tools/net-person.mjs` plays in a room with real keys and a thumb.
 - In a browser, a click was lost when the game had caught the mouse and the mouse lay still.
 - The web site shows the six new packages of 0.4 with pictures, and `tools/test.sh site` tells when its page lacks one.
+
+### Removed
+- 71 demos and older games, among them `rally`, `flight`, `voyage`, `village`, `low_tide`, `show_cast`, `show_ruins`, `show_jungle`, `show_beacons` and every `*_demo` that is no tool. `v0.4.0` keeps them: https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games. The kits, the recipes and the tools stay.
+- `show_neon` is now the street of `show_worlds` (`games/show_worlds/market`). To record it: `tools/bones record show_worlds`.
+- `games/logic_demo_dev`: `engine/hotload/README.md` shows both files of such a package. `games/anim_demo/doll_phys.blood` is now `games/together/doll_phys.blood`.
+- The tools that made the trailer (`tools/trailer.sh`, `tools/film.sh` and what they call), also in `v0.4.0`.
 
 ## [0.4.0] - 2026-12-23
 

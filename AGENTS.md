@@ -50,7 +50,9 @@ Making a game rather than changing the engine? Follow the skill in `skills/bones
 Each has a guide in `docs/uses` that goes from nothing to a result.
 
 ## Rules
-- Own your folders (`engine/NAME`, `games/NAME_demo`). Touch shared packages (`rhi`, `app`, `gfx`, `geo`, `par`, `tools`) only for a bug or a small missing
+- **Few packages in `games/`**: every one is carried along by each change of the engine or the compiler. An example goes into the README of its package or into `docs/RECIPES.md`. A new package
+  needs a reason: a kit that `tools/bones new` copies, one of the five demos of the site, a tool, or a test that no other package can hold. Older demos are in the tag `v0.4.0`; take them from there, do not bring them back.
+- Own your folders (`engine/NAME`, `games/NAME`). Touch shared packages (`rhi`, `app`, `gfx`, `geo`, `par`, `tools`) only for a bug or a small missing
   piece you need: keep it additive, in its own commit, and say so in your report. Never change a public name others use.
 - Engine packages depend on foundation packages only; games combine them. An engine package that needs another system takes plain data or a function: `|x, z| -> f32` for ground, `geo.Hit` for casts, `geo.Heights`, `geo.Mesh`, `geo.Model`.
 - Organs (`organs/NAME`) are modules that extend the engine, for games of others: one `impl organ.Organ`, pure, with `caps` as small as can be. Something every game needs belongs in `engine/`, something a game may want in `organs/`.
