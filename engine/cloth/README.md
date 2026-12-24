@@ -44,6 +44,8 @@ load of 25; µs of CPU per tick, median, bodies in parallel; GPU is the opaque p
 | wall | 4300 | 940 bricks, 650 awake | 1.7 |
 | glass / tower | 300 / 600 | 130 / 178 pieces | 0.8 / 1.3 |
 
+60 ticks of `cloth` in `games/same`, before and after the work on 0.5: 103 → 92 ms (as wasm on one thread, NVIDIA GB10 (20 arm64 cores, Linux, shared with other work), Node 24, median of five).
+
 **Limits.** The tick in which a wall shatters is solved up to 5 times: 17 ms or more for 940 bricks. A body runs on one thread, so
 split very large sheets; the browser runs all of it on one. Cloth meets colliders and bodies that `mingle`, not rubble. No joints
 between bodies, no pull back on pins, no new points when seen close. Hulls have at most 24 corners. Rubble rests on

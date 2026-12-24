@@ -44,6 +44,8 @@ M4, other work running on all cores, so medians are pessimistic. Arena of 160 x 
 | path of 83 m / raycast / nearest | | 25 / 1 / 0.3 µs |
 | route for everybody | | 2 to 4 ms |
 
+Building and 60 ticks of `nav` in `games/same`, before and after the work on 0.5: 118 → 116 ms (as wasm on one thread, NVIDIA GB10 (20 arm64 cores, Linux, shared with other work), Node 24, median of five).
+
 Against a 10 cm grid of any-angle paths: mean length 1.003, worst 1.10; routes 1.002. Demo at 1080p, least seen on a shared GPU: town 2 ms opaque, 0.3 late; arena 2.9 opaque, 0.1 late.
 
 ## Limits

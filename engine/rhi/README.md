@@ -66,6 +66,59 @@ so compare the two ways, not these numbers with another machine's.
 `caps().holds(format)` asks for one. Desktops have BC, Apple devices ASTC (new Macs both), phones ASTC and ETC2. `write_blocks` uploads them. Sides must be multiples of the block, 4, 6 or 8;
 a copy between textures takes whole blocks even where a mip is smaller. They cannot be drawn into. [press](../press/README.md) makes and loads them.
 
+## What a browser is sent
+
+Natively a command costs next to nothing. In Chrome each one is written down by the page, sent to another process, checked there and handed to the graphics card, so a
+frame is kept small. What a thing costs in that process, measured with Chromium 148 on Linux (RTX 5090, one fast core):
+
+| | µs |
+| --- | --- |
+| an indirect dispatch: Chrome checks its numbers with a pass and a buffer of its own | 85 to 190, and 4 (RTX 5090) to 14 (Intel Arrow Lake) of the graphics card's time |
+| a submit | 26 |
+| a render pass, a compute pass | 3, 2 |
+| a draw with its bind group and buffers | 0.3 |
+| making a render bundle; then each of its uses, a draw | 35; 0.1 |
+| a small `write_buffer` | under 1 |
+| a workgroup that finds nothing to do, on the graphics card | 0.0004 (RTX 5090) to 0.009 (Intel) |
+
+So:
+
+- **A dispatch whose size the GPU counts** is only worth it when more than about 1,000 workgroups would find nothing. Else dispatch the most there can be, and let the shader return at once behind the end, as `vfx` does in its sort.
+- **`Cmd`** leaves out a bind group that is bound already. Pipelines and vertex buffers are set twice too seldom to look for.
+- **Passes that repeat** word for word become render bundles, in `host.js` (`body`, `packs`): one is recorded when the calls of a pass that came again add up to 400, and dropped when any handle is given back or 256 submits went by without it. What the shaders read may change all the while. Passes with a viewport or a scissor, and those under 12 calls, stay as they are. `BONES_BUNDLES=0` switches it off, to compare. Safari has none, for nobody has tried it there, nor has WebGL2.
+- **The submits of a frame** wait in `sheaf` and go together, with the copy to the canvas and the reading of the timers, but never past a write, a destroyed buffer or texture, or a wait for the graphics card. `Frame.begin` sends its own first, and each of several views its own, for they write the same buffers.
+- **Frames on their way**: three at most once the first of them is 40 ms old (`crowded`). The page never waits for the graphics card, it skips a turn. Whoever plays with others keeps up 20 frames a second all the same.
+
+Before and after 0.5, at 1080p in the film of each demo, a frame: commands are pipelines, bind groups, vertex and index buffers and draws. The milliseconds are what Chrome's GPU process takes to read them
+(`HandleDawnCommands`), the frames a second those of a browser that waits for no screen. Best of three to six rounds, old and new in turn, on a machine that others used too: differences under a tenth mean nothing.
+
+| | commands | bundles | submits | ms to read | frames a second |
+| --- | --- | --- | --- | --- | --- |
+| village | 8,746 → 2,152 | 8 | 3.0 → 2.0 | 3.6 → 1.1 | 159 → 153 |
+| rally | 3,417 → 1,799 | 2 | 3.0 → 2.0 | 3.2 → 0.8 | 255 → 457 |
+| voyage | 2,226 → 681 | 4 | 3.0 → 2.0 | 3.3 → 0.9 | 234 → 421 |
+| flight | 1,068 → 508 | 3 | 3.0 → 3.0 | 4.9 → 1.3 | 134 → 360 |
+| show_cast | 3,160 → 222 | 9 | 3.4 → 2.0 | 2.6 → 1.0 | 289 → 352 |
+| start_split | 4,920 → 895 | 10 | 7.3 → 3.8 | 6.2 → 0.5 | 110 → 330 |
+| start_side | 2,454 → 185 | 9 | 3.9 → 2.0 | 3.3 → 0.3 | 235 → 532 |
+| low_tide | 886 → 242 | 3 | 3.0 → 2.0 | 2.8 → 0.3 | 250 → 544 |
+| show_beacons | 1,153 → 527 | 7 | 3.1 → 2.0 | 2.9 → 0.9 | 222 → 440 |
+| show_neon | 1,128 → 211 | 6 | 3.0 → 2.0 | 5.0 → 0.6 | 124 → 232 |
+| show_ruins | 1,310 → 461 | 6 | 3.3 → 2.6 | 1.6 → 0.4 | 292 → 294 |
+| show_jungle | 2,160 → 161 | 4 | 4.0 → 2.0 | 1.0 → 0.4 | 274 → 273 |
+| meadow | 634 → 305 | 4 | 3.0 → 2.0 | 0.9 → 0.5 | 419 → 389 |
+| show_isle | 449 → 279 | 2 | 3.6 → 2.0 | 0.6 → 0.5 | 647 → 723 |
+| start_tiles | 35 → 35 | 0 | 2.8 → 1.0 | 0.5 → 0.2 | 718 → 686 |
+| puppet_demo | 34 → 34 | 0 | 2.9 → 1.0 | 0.4 → 0.35 | 718 → 741 |
+
+Where the frame rate stays, the graphics card itself is the limit (village, ruins, jungle, meadow). `show_isle` at 2560x1440 on the graphics card inside an Intel Arrow Lake processor, which cannot keep up: 87 to 135 frames
+were on their way and a picture came 1.5 to 3.8 s late; now three, and 0.06 to 0.18 s, with the card as busy as before.
+
+It holds in the worker and on the page alike. With a pass that takes the graphics card 60 ms (`tools/test/profile-web.mjs`), a picture was done 7 to 10.8 s after its frame began, and is now after 0.21 s, at the same 16.5 frames a second.
+
+Tried and dropped, for it gained nothing one could measure: gathering small writes into one or into mapped staging buffers (copies cost more than writes), comparing what is uploaded with the frame before
+(interface and materials, 5 to 30 KB), leaving out equal pipelines and vertex buffers, fewer timestamps. No game makes bind groups or buffers in a frame once it is loaded, apart from a handful in `show_ruins`.
+
 ## When pipelines are compiled
 Games call `rhi.pipeline` and `rhi.compute` and get a handle at once; no call says when the compiler runs. Each host decides that alone:
 
@@ -79,7 +132,7 @@ in `host.js`), but answer different needs: tools that draw one thing want nothin
 nothing in a browser, and natively nothing is compiled in the background. In a browser a tool's `link.hold` stops the frames too, apart from `settle`.
 
 ## Parts of a shader for later
-A branch that is never taken still slows a large shader: the compiler plans its registers for the whole. What stands between a line `//#more` and a line `//#end` is therefore left out (blank lines take its place) until somebody calls `rhi.more()`, once and for all. From then on new shaders have everything, and each older pipeline is made again when it is next used. `gfx` does this for lights with a shape.
+A branch that is never taken still slows a large shader: the compiler plans its registers for the whole. What stands between a line `//#more` and a line `//#end` is therefore left out (blank lines take its place) until somebody calls `rhi.more()`, once and for all. Parts with names of their own, `//#NAME` to `//#end`, wait for `rhi.part("NAME")` in the same way. From then on new shaders have everything, and each older pipeline is made again when it is next used. `gfx` does this for lights with a shape and decals, and with `//#gi` for bounce light: without a volume that part alone made the lit pixels of `show_beacons` cost 10.4 instead of 6.7 ms in Chrome on an M4.
 
 ## Windows
 [docs/WINDOWS.md](../../docs/WINDOWS.md) tells how a game is built for Windows, what a player needs, and what was tried. For work on this package:

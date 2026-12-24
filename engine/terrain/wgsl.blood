@@ -107,55 +107,60 @@ struct Skin { c: vec3f, h: f32, g: vec3f, rough: f32, shade: f32 };
 // sharp without the cost of anisotropic reads. Relief is read a little softer than colour: under a low sun a single steep
 // texel would light or shade a whole pixel, and glitter as the camera moves.
 fn level_of(dx: vec2f, dy: vec2f) -> f32 { let a = dot(dx, dx); let b = dot(dy, dy); let long = max(a, b); return 0.5 * log2(max(sqrt(long * max(min(a, b), long * 0.02)), 1e-12)) + f32(textureNumLevels(paint)) - 1.0; }
-// Two copies of a texture, shifted at random and traded along the lines of a slow noise, so no repeat shows.
-fn two(kind: i32, uv: vec2f, dx: vec2f, dy: vec2f, pick: f32) -> array<vec4f, 2> {
-  let l = level_of(dx, dy); let k = pick * 9.0; let i = floor(k); let f = smoothstep(0.34, 0.66, k - i); let a = uv + fract(sin(vec2f(12.99, 78.23) * i) * 43.7); let b = uv + fract(sin(vec2f(12.99, 78.23) * (i + 1.0)) * 43.7);
-  let q = select(a, b, f >= 0.5); var c = textureSampleLevel(paint, tiled, q, kind, l); var g = textureSampleLevel(paint, tiled, q, kind + 9, l + 0.75);
-  if (f > 0.0 && f < 1.0) { let r = select(b, a, f >= 0.5); let t = min(f, 1.0 - f); c = mix(c, textureSampleLevel(paint, tiled, r, kind, l), t); g = mix(g, textureSampleLevel(paint, tiled, r, kind + 9, l + 0.75), t); } return array<vec4f, 2>(c, g);
+// Two copies of a texture, shifted at random and traded along the lines of a slow noise, so no repeat shows. The shifts,
+// and how far one copy has given way to the other, are the same for every texture at a place.
+struct Copies { a: vec2f, b: vec2f, f: f32 };
+fn copies(pick: f32) -> Copies { let k = pick * 9.0; let i = floor(k); let s = fract(sin(vec4f(12.99, 78.23, 12.99, 78.23) * vec4f(i, i, i + 1.0, i + 1.0)) * 43.7); return Copies(s.xy, s.zw, smoothstep(0.34, 0.66, k - i)); }
+struct Two { c: vec4f, g: vec4f };  // colour and height; slope, roughness and shade
+fn two(kind: i32, uv: vec2f, l: f32, k: Copies) -> Two {
+  let q = uv + select(k.a, k.b, k.f >= 0.5); var c = textureSampleLevel(paint, tiled, q, kind, l); var g = textureSampleLevel(paint, tiled, q, kind + 9, l + 0.75);
+  if (k.f > 0.0 && k.f < 1.0) { let r = uv + select(k.b, k.a, k.f >= 0.5); let t = min(k.f, 1.0 - k.f); c = mix(c, textureSampleLevel(paint, tiled, r, kind, l), t); g = mix(g, textureSampleLevel(paint, tiled, r, kind + 9, l + 0.75), t); } return Two(c, g);
 }
 // The noise page without its repeat: two shifted copies traded along a slower noise.
-fn calm(uv: vec2f, dx: vec2f, dy: vec2f) -> vec4f {
-  let l = level_of(dx, dy); let k = textureSampleLevel(paint, tiled, uv * 0.0873 + 0.31, 8, max(l - 3.5, 0.0)).a * 7.0; let i = floor(k); let f = smoothstep(0.3, 0.7, k - i); let a = uv + fract(sin(vec2f(41.3, 17.9) * i) * 91.7); let b = uv + fract(sin(vec2f(41.3, 17.9) * (i + 1.0)) * 91.7);
-  let c = textureSampleLevel(paint, tiled, select(a, b, f >= 0.5), 8, l); if (f <= 0.0 || f >= 1.0) { return c; } return mix(c, textureSampleLevel(paint, tiled, select(b, a, f >= 0.5), 8, l), min(f, 1.0 - f));
+fn calm(uv: vec2f, l: f32) -> vec4f {
+  let k = textureSampleLevel(paint, tiled, uv * 0.0873 + 0.31, 8, max(l - 3.5, 0.0)).a * 7.0; let i = floor(k); let f = smoothstep(0.3, 0.7, k - i); let near = select(i, i + 1.0, f >= 0.5);
+  let c = textureSampleLevel(paint, tiled, uv + fract(sin(vec2f(41.3, 17.9) * near) * 91.7), 8, l); if (f <= 0.0 || f >= 1.0) { return c; } return mix(c, textureSampleLevel(paint, tiled, uv + fract(sin(vec2f(41.3, 17.9) * (2.0 * i + 1.0 - near)) * 91.7), 8, l), min(f, 1.0 - f));
 }
-fn skin_flat(kind: i32, p: vec3f, dx: vec3f, dy: vec3f, pick: f32, away: f32) -> Skin {
-  let s = 1.0 / land.tint[kind].w; let m = mean(kind);
+// `level`: of a texture one metre wide, seen from above.
+fn skin_flat(kind: i32, p: vec3f, level: f32, pick: Copies, away: f32) -> Skin {
+  let s = 1.0 / land.tint[kind].w; let l = level + log2(s); let m = mean(kind);
   // Stones and ripples also come in a larger size; blades and cracks do not, so those get plain noise.
-  var far = array<vec4f, 2>(vec4f(0.7, 0.7, 0.7, 0.5), vec4f(0.5, 0.5, 0.86, 0.9)); let u = p.xz * s * 0.137; let ux = dx.xz * s * 0.137; let uy = dy.xz * s * 0.137; if (kind == 1 || kind == 3 || kind == 6) { far = two(kind, u, ux, uy, pick); } else { let q = calm(u * 0.61, ux * 0.61, uy * 0.61); far[0] = vec4f(m * (0.80 + 0.40 * q.r) * vec3f(0.95 + 0.10 * q.g, 1.0, 0.95 + 0.10 * q.b), q.b); }
-  var c = far[0]; var g = far[1]; let close = 1.0 - smoothstep(60.0, 220.0, away);
-  if (close > 0.0) { let n = two(kind, p.xz * s, dx.xz * s, dy.xz * s, pick); c = mix(c, vec4f(n[0].rgb * mix(vec3f(1), far[0].rgb / m, 0.55), n[0].a), close); g = mix(g, vec4f(n[1].xy + (far[1].xy - 0.5) * 0.35, n[1].zw), close); }
+  var far = Two(vec4f(0.7, 0.7, 0.7, 0.5), vec4f(0.5, 0.5, 0.86, 0.9)); let u = p.xz * s * 0.137; if (kind == 1 || kind == 3 || kind == 6) { far = two(kind, u, l + log2(0.137), pick); } else { let q = calm(u * 0.61, l + log2(0.137 * 0.61)); far.c = vec4f(m * (0.80 + 0.40 * q.r) * vec3f(0.95 + 0.10 * q.g, 1.0, 0.95 + 0.10 * q.b), q.b); }
+  var c = far.c; var g = far.g; let close = 1.0 - smoothstep(60.0, 220.0, away);
+  if (close > 0.0) { let n = two(kind, p.xz * s, l, pick); c = mix(c, vec4f(n.c.rgb * mix(vec3f(1), far.c.rgb / m, 0.55), n.c.a), close); g = mix(g, vec4f(n.g.xy + (far.g.xy - 0.5) * 0.35, n.g.zw), close); }
   let q = (g.xy - 0.5) * 4.0; let k = c.rgb / m; return Skin(k * k, c.a, vec3f(q.x, 0, q.y), g.z, g.w);
 }
 // Rock looks alike at every size, so its texture grows with distance and never turns to mush. Cliffs are seen from the side.
-fn skin_rock(kind: i32, p: vec3f, dx: vec3f, dy: vec3f, n: vec3f, pick: f32, away: f32) -> Skin {
+fn skin_rock(kind: i32, p: vec3f, dx: vec3f, dy: vec3f, n: vec3f, pick: Copies, away: f32) -> Skin {
   let l = max(log2(max(away, 1.0) / 26.0), 0.0) / 2.6; let f = floor(l); let t = smoothstep(0.35, 1.0, l - f); let s0 = exp2(-2.6 * f) / land.tint[kind].w; var o = Skin(vec3f(0), 0.0, vec3f(0), 0.0, 0.0); let m = mean(kind);
   var w = pow(abs(n), vec3f(7.0)); w = max(w / (w.x + w.y + w.z) - mix(0.15, 0.3, smoothstep(40.0, 160.0, away)), vec3f(0)); w /= w.x + w.y + w.z;
-  for (var a = 0; a < 3; a++) { if (w[a] <= 0.0) { continue; }
+  for (var a = 0; a < 3; a++) { let wide = w.x; w = w.yzx; if (wide <= 0.0) { continue; }
     var uv = p.zy; var ux = dx.zy; var uy = dy.zy; if (a == 1) { uv = p.xz; ux = dx.xz; uy = dy.xz; } else if (a == 2) { uv = p.xy; ux = dx.xy; uy = dy.xy; }
-    let v = two(kind, uv * s0, ux * s0, uy * s0, pick); var c = v[0]; var g = v[1]; if (t > 0.0) { let s1 = s0 * 0.1649; let v1 = two(kind, uv * s1, ux * s1, uy * s1, pick); c = mix(c, v1[0], t); g = mix(g, v1[1], t); }
+    let e0 = level_of(ux * s0, uy * s0); let v = two(kind, uv * s0, e0, pick); var c = v.c; var g = v.g; if (t > 0.0) { let s1 = s0 * 0.1649; let v1 = two(kind, uv * s1, e0 + log2(0.1649), pick); c = mix(c, v1.c, t); g = mix(g, v1.g, t); }
     let q = (g.xy - 0.5) * 4.0; var dir = vec3f(0, q.y, q.x); if (a == 1) { dir = vec3f(q.x, 0, q.y); } else if (a == 2) { dir = vec3f(q.x, q.y, 0); }
-    let e = c.rgb / m; o.c += e * e * w[a]; o.h += c.a * w[a]; o.g += dir * w[a]; o.rough += g.z * w[a]; o.shade += g.w * w[a]; }
+    let e = c.rgb / m; o.c += e * e * wide; o.h += c.a * wide; o.g += dir * wide; o.rough += g.z * wide; o.shade += g.w * wide; }
   return o;
 }
 // Colour, roughness and small relief from eight weights: rock, dirt, grass, sand; snow, mud, gravel, asphalt.
 fn cover(p: vec3f, n: vec3f, wa: vec4f, wb: vec4f, away: f32, crest: f32) -> BonesSurface {
-  let dx = dpdx(p); let dy = dpdy(p); let slow = textureSampleLevel(paint, tiled, p.xz / 710.0, 8, max(level_of(dx.xz / 710.0, dy.xz / 710.0), 0.0)); let mid = calm(p.xz / 83.0, dx.xz / 83.0, dy.xz / 83.0); var fine = vec4f(0.5); let see = 1.0 - smoothstep(500.0, 900.0, away); if (see > 0.0) { fine = mix(fine, calm(p.xz / 11.3 + p.y * 0.05, dx.xz / 11.3, dy.xz / 11.3), see); }
-  let pick = textureSampleLevel(paint, tiled, (p.xz + p.y * 0.37) / 57.0, 8, max(level_of(dx.xz / 57.0, dy.xz / 57.0), 0.0)).r;
-  var w = array<f32, 8>(wa.x, wa.y, wa.z, wa.w, wb.x, wb.y, wb.z, wb.w); let ragged = (mid.g + fine.b) - 1.0;
+  let dx = dpdx(p); let dy = dpdy(p); let level = level_of(dx.xz, dy.xz); let slow = textureSampleLevel(paint, tiled, p.xz / 710.0, 8, max(level - log2(710.0), 0.0)); let mid = calm(p.xz / 83.0, level - log2(83.0)); var fine = vec4f(0.5); let see = 1.0 - smoothstep(500.0, 900.0, away); if (see > 0.0) { fine = mix(fine, calm(p.xz / 11.3 + p.y * 0.05, level - log2(11.3)), see); }
+  let pick = copies(textureSampleLevel(paint, tiled, (p.xz + p.y * 0.37) / 57.0, 8, max(level - log2(57.0), 0.0)).r);
+  var w = wa; let ragged = (mid.g + fine.b) - 1.0;
   // The three strongest kinds, borders roughened by noise.
-  var top = vec3i(0, 0, 0); var tw = vec3f(-1.0); for (var i = 0; i < 8; i++) { var v = w[i]; if (v < 0.004) { continue; } v = saturate(v + ragged * 1.5 * v * (1.0 - v) * select(-1.0, 1.0, (i & 1) == 0)); if (v > tw.x) { tw = vec3f(v, tw.xy); top = vec3i(i, top.xy); } else if (v > tw.y) { tw = vec3f(tw.x, v, tw.y); top = vec3i(top.x, i, top.y); } else if (v > tw.z) { tw.z = v; top.z = i; } }
-  var ks: array<Skin, 3>; var b = vec3f(0); var peak = 0.0;
-  for (var i = 0; i < 3; i++) { if (tw[i] < 0.04) { continue; } let k = top[i];
-    if (k == 0) { ks[i] = skin_rock(k, p, dx, dy, n, pick, away); } else { ks[i] = skin_flat(k, p, dx, dy, pick, away); }
-    let r = land.tint[k].rgb; var c = ks[i].c * r;
+  var top = vec3i(0, 0, 0); var tw = vec3f(-1.0); for (var i = 0; i < 8; i++) { var v = w.x; w = w.yzwx; if (i == 3) { w = wb; } if (v < 0.004) { continue; } v = saturate(v + ragged * 1.5 * v * (1.0 - v) * select(-1.0, 1.0, (i & 1) == 0)); if (v > tw.x) { tw = vec3f(v, tw.xy); top = vec3i(i, top.xy); } else if (v > tw.y) { tw = vec3f(tw.x, v, tw.y); top = vec3i(top.x, i, top.y); } else if (v > tw.z) { tw.z = v; top.z = i; } }
+  // They move up one place in every turn. An array of them, read by number, makes browsers keep it in memory: 6 ms for a coast on an M4.
+  var sa = Skin(vec3f(0), 0.0, vec3f(0), 0.0, 0.0); var sb = sa; var sc = sa; var b = vec3f(0); var peak = 0.0; var left = tw;
+  for (var i = 0; i < 3; i++) { let share = left.x; let k = top.x; left = left.yzx; top = top.yzx; sa = sb; sb = sc; b = b.yzx; b.z = 0.0; if (share < 0.04) { continue; }
+    if (k == 0) { sc = skin_rock(k, p, dx, dy, n, pick, away); } else { sc = skin_flat(k, p, level, pick, away); }
+    let r = land.tint[k].rgb; var c = sc.c * r;
     if (k == 0) { let y = p.y / 46.0 + slow.g * 3.0 + mid.r * 0.35; let band = textureSampleLevel(paint, tiled, vec2f(y * 0.13, 0.37), 8, 0.0).b; let thin = textureSampleLevel(paint, tiled, vec2f(y * 0.9, 0.71), 8, 0.0).g; c *= mix(0.62, 1.42, band) * mix(0.86, 1.14, thin) * mix(vec3f(1.06, 0.98, 0.90), vec3f(0.94, 1.0, 1.06), slow.b); c *= mix(0.72, 1.12, smoothstep(0.25, 0.7, mid.b)); }
     else if (k == 2) { c *= mix(vec3f(1.20, 1.05, 0.95), vec3f(0.82, 0.92, 0.86), smoothstep(0.3, 0.7, slow.r * 0.5 + mid.g * 0.5)) * mix(0.72, 1.28, fine.r); c = mix(c, c * vec3f(0.50, 0.58, 0.62), smoothstep(0.56, 0.68, mid.r * 0.55 + fine.g * 0.45) * 0.8); c = mix(c, vec3f(dot(c, vec3f(0.6, 0.5, 0.2))) * vec3f(1.25, 1.0, 0.55), smoothstep(0.55, 0.72, slow.b * 0.4 + mid.b * 0.4 + fine.a * 0.2) * 0.75); }
     else if (k == 4) { c *= mix(vec3f(0.93, 0.97, 1.04), vec3f(1.0), mid.g); }
     else { c *= mix(0.78, 1.22, mid.g * 0.6 + slow.r * 0.4) * mix(vec3f(1.05, 1.0, 0.94), vec3f(0.95, 1.0, 1.05), mid.b); }
-    ks[i].c = c; b[i] = tw[i] + ks[i].h * 0.45; peak = max(peak, b[i]); }
+    sc.c = c; b.z = share + sc.h * 0.45; peak = max(peak, b.z); }
   // Whatever stands highest wins near borders: stones poke through snow and sand fills cracks.
   b = max(b - (peak - mix(0.16, 0.5, smoothstep(40.0, 400.0, away))), vec3f(0)) * step(vec3f(0.04), tw); b /= max(b.x + b.y + b.z, 1e-4);
-  var c = vec3f(0); var g = vec3f(0); var rough = 0.0; var shade = 0.0; for (var i = 0; i < 3; i++) { if (b[i] <= 0.0) { continue; } c += ks[i].c * b[i]; g += ks[i].g * b[i]; rough += ks[i].rough * b[i]; shade += ks[i].shade * b[i]; }
+  var c = sa.c * b.x + sb.c * b.y + sc.c * b.z; let g = sa.g * b.x + sb.g * b.y + sc.g * b.z; let rough = sa.rough * b.x + sb.rough * b.y + sc.rough * b.z; let shade = sa.shade * b.x + sb.shade * b.y + sc.shade * b.z;
   c *= 1.0 + clamp(crest, -1.0, 1.0) * 0.16;
   let turned = normalize(n - (g - n * dot(g, n)) * mix(1.0, 0.75, smoothstep(100.0, 1500.0, away))); var s = bones_surface(c, turned, clamp(rough, 0.05, 1.0), 0.0); s.ao = mix(1.0, shade, 0.85); return s;
 }
@@ -163,7 +168,7 @@ fn cover(p: vec3f, n: vec3f, wa: vec4f, wb: vec4f, away: f32, crest: f32) -> Bon
 // far, six soften the edge to match.
 fn sun_at(c: u32, w: vec3f, n: vec3f, turn: f32) -> f32 {
   let dim = f32(textureDimensions(bones_shadow_map).x); let size = bones.cascade_size[c]; let texel = size / dim; let deep = bones.cascade_depth[c]; let p = bones.cascade_vp[c] * vec4f(w + n * texel * 2.5, 1.0); let uv = p.xy * vec2f(0.5, -0.5) + 0.5; var r = 1.6 * texel;
-  if (c < 2u) { var gap = 0.0; var hit = 0.0; let wide = min(bones.look.y * 4.0, size * 0.02); for (var i = 0u; i < 4u; i++) { let z = textureLoad(bones_shadow_map, vec2i(clamp(uv + bones_disc(i, 4.0, turn) * wide / size, vec2f(0), vec2f(0.9999)) * dim), c, 0); let g = (p.z - z) * deep - texel * 3.0; if (g > 0.0) { gap += g; hit += 1.0; } } if (hit > 0.0) { r = clamp(gap / hit * bones.look.y * 0.5, r, wide); } }
+  if (c < 2u && bones.sky_horizon.w > 0.0) { var gap = 0.0; var hit = 0.0; let wide = min(bones.look.y * 4.0, size * 0.02); for (var i = 0u; i < 4u; i++) { let z = textureLoad(bones_shadow_map, vec2i(clamp(uv + bones_disc(i, 4.0, turn) * wide / size, vec2f(0), vec2f(0.9999)) * dim), c, 0); let g = (p.z - z) * deep - texel * 3.0; if (g > 0.0) { gap += g; hit += 1.0; } } if (hit > 0.0) { r = clamp(gap / hit * bones.look.y * 0.5, r, wide); } }
   var s = 0.0; for (var i = 0u; i < 6u; i++) { s += textureSampleCompareLevel(bones_shadow_map, bones_shadow_cmp, uv + bones_disc(i, 6.0, turn) * r / size, c, p.z - (texel + r * 0.35) / deep); } return s / 6.0;
 }
 fn far_shade(w: vec3f, n: vec3f, pixel: vec2f) -> f32 {

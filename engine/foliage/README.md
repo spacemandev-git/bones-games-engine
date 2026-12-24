@@ -90,6 +90,9 @@ sun's shadow map once or twice instead of 16 times or more. Trees whose shadow c
 Scattering takes 72 ms of CPU for 162k plants and 435 ms for 1.14M; growing and baking 7 species 0.2 s; the ground mask
 0.3 s. Blades use 20 MB of GPU memory.
 
+The scenario `foliage` of `games/same`, before and after the work on 0.5: 330 → 293 ms (as wasm on one thread, NVIDIA GB10 (20 arm64 cores, Linux, shared with other work), Node 24, median of five). In a browser with threads
+`Turf.from_mask` with `mask_row` shares the asking for what grows where; `Turf.new` stays on one.
+
 Plants from a sentence (`terrain_demo`, 1920x1080, a plain M4 that other programs shared, least of 120 frames, with and without plants in turn, twice):
 
 | | alpine, 148k plants | karst jungle, 623k | savanna, 167k | autumn wood, 303k |

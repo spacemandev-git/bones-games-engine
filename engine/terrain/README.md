@@ -56,6 +56,7 @@ frames; CPU times are from a busy M4.
 | Visible pass, whole | alpine 1.2 ms, canyon 1.2, dunes 0.9 (before the work on speed 1.6, 1.8, 1.6) |
 | Alpine at 1280 x 720 | 0.7 ms (1.0) |
 | Four shadow passes, average frame | 0.1 to 0.2 ms |
+| Ground of a coast in Chrome on a plain M4, share of the opaque pass | 0.5 ms less without arrays in the shader: keep them out |
 | Fine tiles | up to 3 ms more on the M4, not measured again |
 | Materials, slopes, far shadows | about 0.45 s once at start |
 | CPU per frame | 0.13 to 0.35 ms |
@@ -63,6 +64,7 @@ frames; CPU times are from a busy M4.
 | Build | 0.2 s dunes, 1 s canyon, 1.6 to 3 s alpine; browser 0.6 to 3.4 s |
 | One fine tile, 128 m a side | 1.5 ms |
 | One brush dab, 16 m radius | 0.06 ms |
+| `terrain` in `games/same`, before and after the work on 0.5 (as wasm on one thread, NVIDIA GB10 (20 arm64 cores, Linux, shared with other work), Node 24, median of five) | 455 → 421 ms |
 | Triangles | 240 to 340 thousand seen, 0.1 to 1.2 million casting |
 
 `ViewDesc.detail` trades triangles for pixels. Full sunlight (`bones_light`) is worked out within 24 m, a cheaper one

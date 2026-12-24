@@ -52,7 +52,9 @@ Apple M4 Max, 1920x1080, native, least of about 40 runs of 60 frames with other 
 | 23 air and fog | 0.15 | 0.15 | 0.18 | 0.17 |
 | 19 environment cube, which gfx filters | 0.02 | 0.10 | 0.04 | 0.06 |
 
-`Sky.draw` is part of the opaque pass, `draw_late` and `draw_rain` of the late one. CPU: `prepare` 50 to 160 us. Not measured in a browser.
+`Sky.draw` is part of the opaque pass, `draw_late` and `draw_rain` of the late one. CPU: `prepare` 50 to 160 us.
+
+A plain M4 at 1920x1080 (`BONES_TIMES=1`, own time): clouds 0.5 in the starter, 2.5 over a meadow; air and fog 0.3 to 0.6. The reflections of a sky that eases on (gfx, slot 24) took 0.8 ms in every third frame and take 0.1 in each now. Fewer cloud steps (48 instead of 112) saved nothing there, nor did leaving out clouds behind trees more than 0.3 ms.
 
 ## Limits
 
