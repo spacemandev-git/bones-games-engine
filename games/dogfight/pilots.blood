@@ -1,0 +1,261 @@
+/// How bots fly and fight. Each looks for somebody near, keeps after them for some seconds, shoots in bursts, breaks away when it is hit,
+/// and looks where it flies: before anything else come the ground, the edge of the arena and the others' wings.
+namespace dogfight
+
+/// Metres kept from the ground, the edge and the ceiling.
+const NEAR_GROUND: f32 = 28.0
+const NEAR_EDGE: f32 = 250.0
+const NEAR_TOP: f32 = 200.0
+/// Ticks of breaking away after a hit.
+const BREAK: u32 = 150
+/// Metres at which bots shoot, at most.
+const SHOOT: f32 = 700.0
+
+/// Seconds between two looks ahead.
+const STEP: f32 = 0.3
+
+/// `Mind.mood` keeps the hits felt so far (8 bits), the ticks of breaking away left (8), and which way (8).
+fn mood(hurts: u32, away: u32, way: u32) -> u32 { (hurts & 255) | (std.num.min(away, 255) << 8) | ((way & 255) << 16) }
+
+/// 0..1 by chance: the same for the same seat, moment and question.
+@overflow(wrap) fn War.dice(w: War, seat: u64, moment: u32, ask: u64) -> f32 { (std.hash.mix64(w.seed * 31 + seat * 7919 + moment.to_u64() * 104729 + ask * 15485863) % 65536).to_f32() / 65536.0 }
+/// -1..1, wandering slowly: a new value every `each` ticks, and softly from one to the next.
+fn War.sway(w: War, seat: u64, ask: u64, each: u32) -> f32 {
+    let at = w.tick + seat.to_u32() * 11
+    let (k, t) = (at / each, smooth(0.0, 1.0, (at % each).to_f32() / each.to_f32()))
+    let (a, b) = (w.dice(seat, k, ask), w.dice(seat, k + 1, ask))
+    (a + (b - a) * t) * 2.0 - 1.0
+}
+/// The level direction of `d`, or that of `other` where `d` points straight up or down.
+fn level(d: math.Vec3, other: math.Vec3) -> math.Vec3 {
+    let f = v3(d.x, 0.0, d.z)
+    if f.length() > 0.1 { return f.normalize_or_zero() }
+    let g = v3(other.x, 0.0, other.z).normalize_or_zero()
+    if g.length_sq() > 0.5 { g } else { math.Vec3.NEG_Z }
+}
+/// `d` turned to the right by the angle whose cosine and sine are given, and lifted so that `lift` is its rise for a metre ahead.
+fn heading(d: math.Vec3, c: f32, s: f32, lift: f32) -> math.Vec3 { v3(d.x * c - d.z * s, lift, d.z * c + d.x * s).normalize_or_zero() }
+
+/// Metres of room left in the tightest moment of the next seconds when the plane turns towards `want` now: over the ground or sea, to the
+/// edge, to the ceiling. Below 0 it gets too close.
+pub fn Flyer.room(f: Flyer, want: math.Vec3, ground: geo.Heights) -> f32 {
+    let speed = f.speed().max(40.0)
+    let (dir, p) = (f.vel.scale(1.0 / speed), f.pos)
+    let turning = f.dir(v3(f.spin.x, f.spin.y, 0.0))
+    // First it has to roll.
+    let side = want.sub(dir.scale(want.dot(dir))).normalize_or_zero()
+    let wait = 0.25 + 0.4 * (1.0 - side.dot(f.up()))
+    let least: f32 = 9999.0
+    for k in 1..=14u32 {
+        let t = k.to_f32() * STEP
+        if t < wait { dir = dir.add(turning.cross(dir).scale(STEP * 0.7)).normalize_or_zero() } else {
+            let to = want.sub(dir.scale(want.dot(dir)))
+            let far = to.length()
+            let by = 0.85 * PULL * bite(speed) * STEP
+            dir = if want.dot(dir) > 0.0 && far <= by { want } else if far < 0.01 { dir.add(f.up().scale(by)).normalize_or_zero() } else { dir.add(to.scale(by / far)).normalize_or_zero() }
+        }
+        speed = (speed + (3.0 - FALL * dir.y) * STEP).clamp(45.0, 230.0)
+        p = p.add(dir.scale(speed * STEP))
+        // What is seconds away can still be corrected, but is known less well.
+        let low = p.y - floor_at(ground, p.x, p.z) - NEAR_GROUND - t * 6.0
+        let edge = AWAY - NEAR_EDGE - p.x.hypot(p.z)
+        least = least.min(low).min(edge).min(CEILING - NEAR_TOP - p.y)
+    }
+    least
+}
+/// `want`, or the way nearest to it that does not end in a mountain, the sea or beyond the edge; and whether it had to be another one.
+pub fn Flyer.heed(f: Flyer, want: math.Vec3, ground: geo.Heights) -> (math.Vec3, bool) {
+    let best = want
+    let most = f.room(want, ground)
+    if most > 0.0 { return (want, false) }
+    let (there, ahead) = (level(want, f.vel), level(f.vel, f.nose()))
+    // The side it is banked to comes first.
+    let s = if f.right().y > 0.0 { -1.0f32 } else { 1.0f32 }
+    let rise = want.y.max(0.0)
+    let ways: [math.Vec3; 13] = [
+        heading(there, 1.0, 0.0, want.y.min(0.0) * 0.35), heading(there, 1.0, 0.0, rise * 0.5)
+        heading(there, 1.0, 0.0, rise + 0.15), heading(there, 1.0, 0.0, rise + 0.4), heading(there, 1.0, 0.0, 1.0), heading(ahead, 1.0, 0.0, 0.5), heading(ahead, 0.6, 0.8 * s, 0.3), heading(ahead, 0.6, -0.8 * s, 0.3)
+        heading(ahead, 0.0, s, 0.15), heading(ahead, 0.0, -s, 0.15), heading(ahead, 0.3, s, 0.8), heading(ahead, 0.3, -s, 0.8), heading(ahead, 1.0, 0.0, 2.0)
+    ]
+    for d in ways {
+        let r = f.room(d, ground)
+        if r > most {
+            most = r
+            best = d
+        }
+        if r > 0.0 { break }
+    }
+    (best, true)
+}
+
+/// Whom to go after: near, in front, not already followed by others, not new here, and a little by chance. 0 when there is nobody.
+fn War.choose(w: War, seat: u64) -> u32 {
+    let f = w.seats[seat].fly
+    let (best, least): (u32, f32) = (0, 1.0e9)
+    for j in 0..w.seats.len() {
+        let s = w.seats[j]
+        if j == seat || !s.flies() { continue }
+        let r = s.fly.pos.sub(f.pos)
+        let d = r.length().max(1.0)
+        let crowd: f32 = 0.0
+        for k in 0..w.seats.len() { if k != seat && k != j && w.seats[k].flies() && w.seats[k].uid == 0 && w.minds[k].prey == j.to_u32() + 1 { crowd += 1.0 } }
+        let cost = d * (1.7 - 0.7 * f.nose().dot(r) / d) + crowd * (if s.uid == 0 { 350.0 } else { 550.0 }) + w.dice(seat, w.tick, j + 100) * 500.0 + (if s.safe > 60 { 700.0 } else { 0.0 }) + (if s.uid != 0 && w.tick < w.minds[j].until { 4000.0 } else { 0.0 }) + s.health * 2.0
+        if cost < least {
+            least = cost
+            best = j.to_u32() + 1
+        }
+    }
+    best
+}
+/// The nearest balloon with what a plane in trouble needs.
+fn War.errand(w: War, me: Seat) -> Option<math.Vec3> {
+    let (best, least): (Option<math.Vec3>, f32) = (.None, 1.0e9)
+    for b in w.balloons {
+        let reach = if b.gift == .Repair && me.health < 45.0 { 2600.0f32 } else if b.gift == .Arms && me.seekers + me.flares == 0 { 900.0 } else if b.gift == .Boost && me.fly.boost < 0.1 { 500.0 } else { continue }
+        let d = b.pos.distance(me.fly.pos)
+        if b.gone > 0 || d > reach || d >= least { continue }
+        least = d
+        best = .Some(b.pos)
+    }
+    best
+}
+/// Away from whoever it would touch in the next second.
+fn War.dodge(w: War, seat: u64, want: math.Vec3) -> (math.Vec3, bool) {
+    let f = w.seats[seat].fly
+    for j in 0..w.seats.len() {
+        if j == seat || !w.seats[j].flies() { continue }
+        let o = w.seats[j].fly
+        let (r, v) = (o.pos.sub(f.pos), o.vel.sub(f.vel))
+        if r.length_sq() > 90000.0 { continue }
+        let t = -r.dot(v) / v.length_sq().max(1.0)
+        if t < 0.0 || t > 1.3 { continue }
+        let miss = r.add(v.scale(t))
+        if miss.length() > 24.0 { continue }
+        // Dead ahead both go to their right.
+        let side = if miss.length() > 4.0 { miss.normalize_or_zero().neg() } else { f.right() }
+        return (f.nose().add(side.scale(0.8)).normalize_or_zero(), true)
+    }
+    (want, false)
+}
+
+/// The hands of the bot in `seat` for this tick. It may write into its own `War.minds[seat]`. The same war gives the same hands.
+pub fn War.think(mut w: War, seat: u64, ground: geo.Heights) -> Hands {
+    let (me, mind) = (w.seats[seat], w.minds[seat])
+    let f = me.fly
+    let skill = mind.skill.clamp(0.0, 1.0)
+    let (felt, away, way) = (mind.mood & 255, (mind.mood >> 8) & 255, (mind.mood >> 16) & 255)
+    if !me.flies() {
+        w.minds[seat] = Mind { prey: 0, until: 0, mood: mood(me.hurts, 0, 0), ..mind }
+        return Hands {}
+    }
+    let slot = w.tick + seat.to_u32() * 7
+    // Hit: break away, but not every time, and the less able take a moment to notice.
+    if away > 0 { away -= 1 }
+    if me.hurts & 255 != felt && away == 0 && w.dice(seat, w.tick, 1) < 0.25 + 0.6 * skill {
+        away = BREAK
+        way = (w.dice(seat, w.tick, 2) * 255.0).to_u32()
+    }
+    if me.hunted && away == 0 && slot % 30 == 0 && w.dice(seat, slot, 3) < 0.2 + 0.5 * skill {
+        away = 110
+        way = (w.dice(seat, w.tick, 2) * 255.0).to_u32()
+    }
+    let late = away > 0 && (BREAK - std.num.min(away, BREAK)).to_f32() < (1.0 - skill) * 35.0 && !me.hunted
+    // Somebody to go after.
+    let prey = mind.prey
+    let gone = prey == 0 || prey.to_u64() > w.seats.len() || !w.seats[prey.to_u64() - 1].flies()
+    let until = mind.until
+    if gone && slot % 12 == 0 || !gone && w.tick >= until {
+        prey = w.choose(seat)
+        until = w.tick + 240 + (w.dice(seat, w.tick, 4) * 300.0).to_u32()
+        gone = prey == 0
+    }
+    w.minds[seat] = Mind { prey, until, skill, mood: mood(me.hurts, away, way) }
+
+    // Where to, how fast, and whether it shoots.
+    let out = Hands {}
+    let lever: f32 = 0.9 + 0.1 * skill
+    let want = f.nose()
+    // How firmly it takes the sticks when nothing is at stake.
+    let firm = 0.6 + 0.4 * skill
+    let burst = slot % 96 < 34 + (skill * 40.0).to_u32()
+    let cool = !me.jammed && (skill < 0.35 || me.heat < 0.85)
+    if away > 0 && !late {
+        // A hard turn, towards who shoots if that is known, up or down a little, and sometimes back again.
+        let flat = level(f.nose(), f.vel)
+        let right = v3(-flat.z, 0.0, flat.x)
+        let side = if way & 1 == 0 { 1.0f32 } else { -1.0f32 }
+        if me.by > 0 && me.by.to_u64() <= w.seats.len() {
+            let r = w.seats[me.by.to_u64() - 1].fly.pos.sub(f.pos).dot(right)
+            if r.abs() > 60.0 { side = if r > 0.0 { 1.0 } else { -1.0 } }
+        }
+        if way & 6 == 0 && away < BREAK / 2 { side = -side }
+        want = right.scale(side).add(v3(0.0, (way >> 3).to_f32() / 31.0 * 1.1 - 0.45, 0.0)).normalize_or_zero()
+        firm = 0.75 + 0.25 * skill
+        lever = 1.0
+        out.boost = skill > 0.25 && (f.burning || f.boost > 0.3)
+    } else if w.errand(me) is .Some(b) {
+        let r = b.sub(f.pos)
+        let d = r.length().max(1.0)
+        want = f.lead(b, math.Vec3.ZERO) ?? r.scale(1.0 / d)
+        let on = f.nose().dot(want)
+        // Too close to turn into: on for a while, then round.
+        if d < f.radius() * 2.3 && on < 0.6 { want = level(f.nose(), f.vel) } else { out.fire = d < 600.0 && on > 0.9995 && cool }
+        out.boost = me.health < 45.0 && d > 500.0 && (f.burning || f.boost > 0.4)
+    } else if !gone {
+        let p = w.seats[prey.to_u64() - 1].fly
+        let r = p.pos.sub(f.pos)
+        let d = r.length().max(1.0)
+        // Where they will be: the able see that they turn.
+        let t = d / 780.0
+        let bend = p.dir(v3(p.spin.x, p.spin.y, 0.0)).cross(p.vel)
+        let at = p.pos.add(bend.scale(0.5 * t * t * skill))
+        let shot = f.lead(at, p.vel)
+        let aim = shot ?? p.pos.add(p.vel.scale(d / 400.0)).sub(f.pos).normalize_or_zero()
+        // Nobody holds quite still.
+        let shaky = 0.007 + 0.05 * (1.0 - skill)
+        aim = aim.add(f.right().scale(w.sway(seat, 10, 41) * shaky)).add(f.up().scale(w.sway(seat, 11, 53) * shaky)).normalize_or_zero()
+        // The hand is a little behind a point that moves; most of that is made up for.
+        let slide = p.vel.sub(f.vel)
+        slide = slide.sub(aim.scale(slide.dot(aim))).scale((0.4 + 0.6 * skill) * 0.17 / d.max(120.0))
+        want = aim.add(slide).normalize_or_zero()
+        let on = f.nose().distance(aim)
+        let facing = f.nose().dot(r) / d
+        // Round and round does not help: now and then it flies out of the circle, to come back from further off.
+        if facing < 0.3 && d < 500.0 && w.dice(seat, slot / 200, 12) < 0.3 {
+            want = level(f.nose(), f.vel)
+            out.boost = f.boost > (if f.burning { 0.3 } else { 0.5 })
+        }
+        out.fire = shot is .Some(_) && d < SHOOT && on < 0.02 + 9.0 / d && burst && cool && w.seats[prey.to_u64() - 1].safe == 0
+        // Behind them it does not fly past; far off it hurries.
+        let gain = -r.dot(p.vel.sub(f.vel)) / d
+        if d < 260.0 && facing > 0.8 && gain > 12.0 { lever = 0.45 }
+        out.boost = out.boost || facing > 0.75 && d > (if f.burning { 480.0 } else { 850.0 }) && f.boost > (if f.burning { 0.12 } else { 0.55 })
+        out.seeker = me.lock >= 0.995 && me.seekers > 0 && d > 180.0 && slot % 50 == 0 && w.dice(seat, slot, 5) < 0.2 + 0.25 * skill
+    } else {
+        // Nobody there: round the arena.
+        let k = slot / 900
+        let to = v3((w.dice(seat, k, 6) - 0.5) * AWAY, 450.0 + w.dice(seat, k, 7) * 600.0, (w.dice(seat, k, 8) - 0.5) * AWAY)
+        want = to.sub(f.pos).normalize_or_zero()
+        lever = 0.8
+    }
+    // Fights drift upwards, where nobody sees them against the country: while it does not aim at somebody it tends to a middle height.
+    let aims = !gone && away == 0 && want.dot(f.nose()) > 0.94
+    if !aims { want = want.add(v3(0.0, 0.25 * smooth(450.0, 250.0, f.pos.y) - 0.5 * smooth(600.0, 1300.0, f.pos.y), 0.0)).normalize_or_zero() }
+    if f.speed() < 62.0 && f.boost > 0.2 && skill > 0.4 { out.boost = true }
+    out.flare = me.hunted && me.flares > 0 && me.flared > 90 && slot % 24 == 0 && w.dice(seat, slot, 9) < 0.15 + 0.6 * skill
+
+    // First of all it stays alive.
+    let (apart, close) = w.dodge(seat, want)
+    let (safe, saved) = f.heed(apart, ground)
+    if close || saved { firm = 1.0 }
+    if saved {
+        lever = 1.0
+        if safe.y > 0.3 && f.speed() < 110.0 { out.boost = true }
+    }
+    let s = f.steer(safe)
+    out.pitch = s.0.clamp(-firm, firm)
+    out.roll = s.1
+    out.yaw = s.2
+    out.power = ((lever - f.power) * 8.0).clamp(-1.0, 1.0)
+    out
+}

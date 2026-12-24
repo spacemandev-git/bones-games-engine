@@ -1,0 +1,204 @@
+namespace dogfight
+
+fn fly(mut f: Flyer, h: Hands, ticks: u32) { for _ in 0..ticks { net.Mover.step(mut f, h.pack()) } }
+/// -1..1 by chance.
+fn toss(n: u64) -> f32 { (std.hash.mix64(n) % 100001).to_f32() / 50000.0 - 1.0 }
+fn any_dir(n: u64) -> math.Vec3 {
+    let v = v3(toss(n * 1000), toss(n * 1000 + 1), toss(n * 1000 + 2))
+    if v.length() < 0.1 { math.Vec3.X } else { v.normalize_or_zero() }
+}
+fn any_flyer(n: u64) -> Flyer {
+    let q = math.Quat { x: toss(n * 91 + 5), y: toss(n * 91 + 6), z: toss(n * 91 + 7), w: toss(n * 91 + 8) }.normalize_or_identity()
+    let f = Flyer { rot: q, power: 0.75 + toss(n + 77) * 0.25, pos: v3(0.0, 500.0, 0.0) }
+    f.vel = f.nose().scale(120.0 + toss(n * 7 + 3) * 35.0)
+    f
+}
+/// Sticks that change every third of a second.
+fn any_hands(n: u64, tick: u32) -> Hands {
+    let k = n * 100000 + (tick / 20).to_u64() * 8
+    Hands { pitch: toss(k) * 1.3, roll: toss(k + 1), yaw: toss(k + 2), power: toss(k + 3), boost: toss(k + 4) > 0.3 }
+}
+
+test "level flight has the speeds that were promised" {
+    for p in [(0.75f32, 110.0f32), (1.0, 150.0)] {
+        let f = Flyer { power: p.0, pos: v3(0.0, 600.0, 4000.0) }
+        fly(mut f, Hands {}, 2400)
+        assert (f.speed() - p.1).abs() < 3.0 && (f.pos.y - 600.0).abs() < 1.0
+    }
+    let idle = Flyer { power: 0.0, pos: v3(0.0, 600.0, 4000.0) }
+    fly(mut idle, Hands {}, 2400)
+    assert idle.speed() > 40.0 && idle.speed() < 60.0
+    let f = Flyer { power: 1.0, vel: v3(0.0, 0.0, -150.0), pos: v3(0.0, 600.0, 4000.0) }
+    for _ in 0..1200u32 {
+        f.boost = 1.0
+        fly(mut f, Hands { boost: true }, 1)
+    }
+    assert (f.speed() - 190.0).abs() < 2.0
+}
+test "the boost lasts five seconds and is back in twelve" {
+    let f = Flyer {}
+    let burnt: u32 = 0
+    for _ in 0..600u32 {
+        fly(mut f, Hands { boost: true }, 1)
+        if f.burning { burnt += 1 }
+    }
+    assert burnt >= 298 && burnt <= 303 && !f.burning && f.boost < 0.01
+    fly(mut f, Hands {}, 725)
+    assert f.boost == 1.0 && !f.burning
+}
+test "a hard turn costs speed until it settles" {
+    let f = Flyer { power: 1.0, rot: math.Quat.from_rotation_z(-1.5) }
+    let (turned, whole): (f32, u32) = (0.0, 0)
+    for t in 0..1500u32 {
+        // The instructor keeps the turn level: always towards what is at the right.
+        let n = f.nose()
+        let s = f.steer(v3(-n.z, 0.0, n.x).normalize_or_zero())
+        fly(mut f, Hands { pitch: 1.0, roll: s.1 }, 1)
+        turned += f.nose().distance(n)
+        if whole == 0 && turned > std.f32.PI * 2.0 { whole = t }
+    }
+    assert f.speed() > 85.0 && f.speed() < 95.0 && (f.pos.y - 600.0).abs() < 20.0
+    // Round in less than six seconds, in a circle of 150 metres.
+    assert whole > 240 && whole < 360
+    assert f.speed() / f.spin.x > 60.0 && f.speed() / f.spin.x < 90.0
+}
+test "a gentle bank turns by itself, level" {
+    let f = Flyer { rot: math.Quat.from_rotation_z(-0.6) }
+    fly(mut f, Hands {}, 300)
+    assert f.nose().x > 0.5 && f.nose().y.abs() < 0.03 && (f.pos.y - 600.0).abs() < 10.0
+}
+test "a dive is fast, but not faster than 240" {
+    let f = Flyer { power: 1.0, pos: v3(0.0, 2000.0, 0.0), rot: math.Quat.from_rotation_x(-1.55) }
+    f.vel = f.nose().scale(150.0)
+    let most: f32 = 0.0
+    for _ in 0..600u32 {
+        let s = f.steer(math.Vec3.NEG_Y)
+        f.boost = 1.0
+        fly(mut f, Hands { pitch: s.0, roll: s.1, boost: true }, 1)
+        most = most.max(f.speed())
+    }
+    assert most > 215.0 && most <= 240.01
+}
+test "without speed it drops its nose and comes back by itself" {
+    for k in 0..6u64 {
+        let f = Flyer { power: 0.2 + k.to_f32() * 0.05, rot: math.Quat.from_rotation_x(1.2 + k.to_f32() * 0.08), pos: v3(0.0, 1000.0, 0.0) }
+        let least: f32 = 999.0
+        for _ in 0..1200u32 {
+            fly(mut f, Hands {}, 1)
+            least = least.min(f.speed())
+        }
+        assert least < STALL && least >= SLOWEST - 0.01
+        assert f.speed() > 60.0 && f.nose().y > -0.45 && f.pos.y > 400.0
+    }
+}
+test "nobody gets out of the arena, or stays above the ceiling" {
+    for n in 0..60u64 {
+        let f = Flyer { pos: v3(4100.0 * toss(n), 800.0, 700.0), rot: math.Quat.from_rotation_y(toss(n + 900) * 3.1) }
+        let (far, top, above, least): (f32, f32, u32, f32) = (0.0, 0.0, 0, 9999.0)
+        for t in 0..7200u32 {
+            // Some let go, some fight it: up and outwards as well as they can.
+            let h = any_hands(n, t)
+            if n % 3 == 0 { h = Hands { power: 1.0 } }
+            if n % 3 == 1 {
+                let s = f.steer(v3(f.pos.x, 900.0 * toss(n + 5), f.pos.z).normalize_or_zero())
+                h = Hands { pitch: s.0, roll: s.1, yaw: s.2, power: 1.0, boost: true }
+            }
+            if n % 6 == 2 {
+                let s = f.steer(v3(0.3, 1.0, 0.0).normalize_or_zero())
+                h = Hands { pitch: s.0, roll: s.1, yaw: s.2, power: 1.0, boost: true }
+            }
+            fly(mut f, h, 1)
+            far = far.max(f.pos.x.hypot(f.pos.z))
+            top = top.max(f.pos.y)
+            least = least.min(f.speed())
+            if f.pos.y > CEILING { above += 1 }
+        }
+        assert far < AWAY + 350.0 && top < CEILING + 250.0 && above < 1800
+        assert (f.rot.length() - 1.0).abs() < 0.001 && f.pos.is_finite()
+    }
+}
+test "a guest who starts from the wire flies the same way" {
+    let worst: f32 = 0.0
+    for n in 0..300u64 {
+        let f = any_flyer(n)
+        if n % 4 == 0 { f.pos = v3(AWAY * 0.8, 900.0, AWAY * 0.62) }
+        for t in 0..90u32 { fly(mut f, any_hands(n, t), 1) }
+        let g = Flyer {}
+        net.Mover.correct(mut g, f.numbers())
+        for t in 90..120u32 {
+            fly(mut f, any_hands(n, t), 1)
+            fly(mut g, any_hands(n, t), 1)
+        }
+        worst = worst.max(f.pos.distance(g.pos))
+    }
+    dbg(worst)
+    assert worst < 0.08
+}
+test "the instructor brings the nose there, and keeps it still" {
+    let (slow, sum): (u32, f32) = (0, 0.0)
+    for n in 0..500u64 {
+        let f = any_flyer(n)
+        let want = if n == 1 { math.Vec3.Y } else if n == 2 { math.Vec3.NEG_Y } else if n == 3 { f.nose().neg() } else { any_dir(n + 5000) }
+        let (last, rolled): (u32, f32) = (0, 0.0)
+        for t in 0..600u32 {
+            let s = f.steer(want)
+            fly(mut f, Hands { pitch: s.0, roll: s.1, yaw: s.2, power: 1.0 }, 1)
+            rolled += f.spin.z.abs() * TICK
+            if f.nose().distance(want) > 0.0262 && t < 480 { last = t }
+            // Who points straight up runs out of speed at some time.
+            if t > 480 && f.speed() > 60.0 { assert f.spin.x.hypot(f.spin.y) < 0.01 && f.spin.z.abs() < 0.1 && f.nose().distance(want) < 0.008 }
+        }
+        sum += last.to_f32() * TICK
+        if last > 180 { slow += 1 }
+        assert last < 225 && rolled < 6.3
+        // Wings level again, unless it points up or down.
+        if want.y.abs() < 0.9 { assert f.right().y.abs() < 0.03 }
+    }
+    dbg("over 3 s: $slow of 500, mean ${sum / 500.0}")
+    assert slow < 15 && sum / 500.0 < 2.0
+}
+test "small corrections stay flat" {
+    for n in 0..100u64 {
+        let f = Flyer {}
+        let want = v3(toss(n) * 0.06, toss(n + 500) * 0.06, -1.0).normalize_or_zero()
+        let most: f32 = 0.0
+        for _ in 0..120u32 {
+            let s = f.steer(want)
+            fly(mut f, Hands { pitch: s.0, roll: s.1, yaw: s.2 }, 1)
+            most = most.max(f.right().y.abs())
+        }
+        assert f.nose().distance(want) < 0.005 && most < 0.5
+    }
+}
+test "a bullet along the lead meets who flies on" {
+    let met: u32 = 0
+    for n in 0..500u64 {
+        let f = any_flyer(n)
+        let at = f.pos.add(any_dir(n + 9000).scale(550.0 + 500.0 * toss(n + 4)))
+        let vel = any_dir(n + 12000).scale(150.0)
+        let .Some(d) = f.lead(at, vel) else {
+            assert at.distance(f.pos) > 550.0
+            continue
+        }
+        let near: f32 = 9999.0
+        let bullet = d.scale(SHELL_SPEED).add(f.vel)
+        for t in 0..SHELL_LIFE * 4 + 4 {
+            let s = t.to_f32() * TICK * 0.25
+            near = near.min(f.pos.add(bullet.scale(s)).distance(at.add(vel.scale(s))))
+        }
+        assert near < 2.0
+        met += 1
+    }
+    assert met > 300
+    let f = Flyer {}
+    assert f.lead(f.pos.add(v3(0.0, 0.0, -1200.0)), f.vel) is .None && f.lead(f.pos.add(v3(0.0, 0.0, -950.0)), f.vel) is .Some(_)
+}
+@budget(max_heap_allocs: 0) fn many(mut f: Flyer) { for _ in 0..200000u32 { net.Mover.step(mut f, 0x7864646464 & 0xffffffff) } }
+test "a step costs next to nothing" {
+    let f = Flyer {}
+    let from = std.perf.now_ns()
+    many(mut f)
+    let each = (std.perf.now_ns() - from) / 200000
+    dbg("step: $each ns")
+    assert f.pos.is_finite() && each < 5000
+}
