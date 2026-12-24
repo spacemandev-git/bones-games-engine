@@ -74,6 +74,9 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - In a browser, a click was lost when the game had caught the mouse and the mouse lay still.
 - The web site shows the six new packages of 0.4 with pictures, and `tools/test.sh site` tells when its page lacks one.
 
+### Faster
+- Surfaces under `gi` find their bounce light with six reads of the screen textures instead of eight: 0.6 to 0.9 ms of `village` and `show_ruins` (M4, 1920x1080).
+
 ## [0.4.0] - 2026-12-23
 
 ### Added
