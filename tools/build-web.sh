@@ -8,6 +8,8 @@ g=${1:-}; case $g in "" | *[!a-z0-9_]*) echo "a game name has small letters, dig
 cd "$(dirname "$0")/.."; o=${2:-build/web/$g}; mkdir -p "$o" build/web; t=$o/game.threads.wasm; rm -f "$t"
 BONES_IMPORTS="$PWD/build/web/imports.txt"; export BONES_IMPORTS
 grep -oE '"bones_(gpu|plat)_[a-z0-9_]+"' engine/rhi/host.blood | tr -d '"' | sort > "$BONES_IMPORTS.$$" && mv "$BONES_IMPORTS.$$" "$BONES_IMPORTS"
+# What no file of the game names stays out; BONES_WITHOUT= (nothing after it) keeps everything.
+: "${BONES_WITHOUT=$(node tools/wasm/held.mjs "$g")}"; export BONES_WITHOUT
 build() { BLOOD_WASM_LD="$PWD/tools/$1" tools/blood build "$g" --target wasm32-unknown-unknown --emit cdylib -o "$2"; }
 names=${BONES_NAMES:+-names}; build "wasm-ld$names.sh" "$o/game.wasm"
 if [ "${BONES_THREADS:-1}" != 0 ]; then
@@ -18,7 +20,7 @@ if [ "${BONES_THREADS:-1}" != 0 ]; then
 fi
 # For browsers without WebGPU, fetched by them alone: WebGL2 behind the same commands, and what turns the shaders into its language.
 cp "$(tools/wgsl-wasm.sh)" engine/rhi/web/webgl.js "$o/"
-cp engine/rhi/web/host.js engine/rhi/web/isolate.js engine/rhi/web/index.html "$o/"
+cp engine/rhi/web/host.js engine/rhi/web/perf.js engine/rhi/web/perf-overlay.js engine/rhi/web/isolate.js engine/rhi/web/index.html "$o/"
 [ -f "$t" ] || { sed 's/^const THREADS = true/const THREADS = false/' engine/rhi/web/host.js > "$o/host.js"; rm "$o/isolate.js"; }
 [ -d "games/$g/assets" ] && cp -R "games/$g/assets/." "$o/" || true
 rm -f "$o"/fonts/*.ttf; [ -d "games/$g/assets/fonts" ] && cp -R "games/$g/assets/fonts" "$o/" || true

@@ -55,7 +55,7 @@ pub struct Stage {
     /// Particle effects.
     pub fx: vfx.Vfx
     pub land: geo.Heights
-    /// How bright the picture is against normal, and how far the sun's shadows reach in metres.
+    /// How bright the picture is against normal, and how far the sun's shadows reach in metres, on High.
     pub exposure: f32 = 1.0
     pub shadows: f32 = 110.0
     /// 60 Hz steps to run this frame, set by `begin`: move things by 1/60 second that often.
@@ -68,16 +68,15 @@ pub struct Stage {
     /// None or one of each: they arrive after the first pictures, see `Stage.grow`.
     forest: Vec<foliage.Forest> = []
     grass: Vec<foliage.Grass> = []
-    /// 0 fast .. 1 fine. Falls by itself while pictures come too slowly, and climbs again when they come smoothly.
-    pub quality: f32 = 1.0
-    pace: app.Pace = app.Pace {}
+    /// How much is drawn, found while the game runs: pixels, shadows, clouds, leaves and grass follow it. See `app.Quality`.
+    pub quality: app.Quality
     /// Round things the hero walks around: x, z, radius. The rocks, and what `solid` added.
     solids: Vec<(f32, f32, f32)> = []
     /// Leaves on the way from the first point to the second are left out, so that they never hide the hero.
     clear: Option<(math.Vec3, math.Vec3)> = .None
     /// Lamps of this frame: `light` adds one, or push your own.
     pub lights: Vec<gfx.Light> = []
-    /// Keeps `quality` and the size of the picture as they are, however slow: for films.
+    /// Keeps `quality` and `frame.post` as they are, however slow: for films.
     pub steady: bool = false
     /// Set it when models you show are of glass or otherwise see-through.
     pub see_through: bool = false
@@ -189,14 +188,12 @@ pub fn Stage.new(move scene: Scene) -> Stage needs { rhi.Host, rhi.Plat, std.tas
     let t3 = rhi.Plat.now_ms()
     let fx = vfx.Vfx.new(f, vfx.VfxDesc { particles: 16384, trails: 256 })
     fx.set_ground(land)
-    // Slower graphics cards draw fewer pixels. Pictures taken without a window always have all of them.
-    f.post.target_ms = if app.env("BONES_HEADLESS") is .Some(_) { 0.0 } else { 11.0 }
     f.post.bloom = 0.075
     f.post.saturation = 1.04
     f.post.contrast = 1.08
     f.post.temperature = 0.10
     app.log("stage: land ${(t1 - t0).round()} ms, ${scatter.plants.len()} plants ${(t2 - t1).round()} ms, ground ${(t3 - t2).round()} ms, effects ${(rhi.Plat.now_ms() - t3).round()} ms")
-    let s = Stage { scene, frame: f, batch: b, fx, land, way, sky: s, far, scatter, turf, solids: [(r.0, r.1, r.2 * 0.8) for r in stones if r.2 > 0.35] }
+    let s = Stage { quality: app.Quality.start(), scene, frame: f, batch: b, fx, land, way, sky: s, far, scatter, turf, solids: [(r.0, r.1, r.2 * 0.8) for r in stones if r.2 > 0.35] }
     // Pictures taken without a window are whole from the first one on.
     if app.env("BONES_HEADLESS") is .Some(_) { while s.grow() {} }
     s
@@ -267,20 +264,11 @@ pub fn Stage.sight(s: Stage, from: math.Vec3, to: math.Vec3) -> f32 {
 /// Call first in every frame, after `App.begin`: forgets what the last frame showed.
 pub fn Stage.begin(mut s: Stage, a: app.App) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     if a.frame > 2 { let _ = s.grow() }
-    s.pace(a)
+    if !s.steady { let _ = s.quality.tick(a) }
     s.batch.clear()
     s.lights.clear()
     s.movers.clear()
     s.steps = s.ticks.due(a)
-}
-/// Slow pictures lower the quality by a step, smooth seconds raise it.
-fn Stage.pace(mut s: Stage, a: app.App) needs { rhi.Plat } {
-    if a.headless || a.frame < 60 { return }
-    if s.steady { return }
-    s.pace.level = s.quality
-    if !s.pace.tick(a.dt) { return }
-    s.quality = s.pace.level
-    app.log("stage: quality ${s.quality}")
 }
 /// Shows a model from `batch.add` in this frame, turned by `yaw` radians about its own middle.
 pub fn Stage.show(mut s: Stage, model: u32, at: math.Vec3, yaw: f32) {
@@ -307,15 +295,19 @@ pub fn Stage.effect(mut s: Stage, text: str) -> vfx.Known needs { rhi.Plat } {
 
 /// Draws the whole picture: the land, and all that was shown since `begin`. Submit what it returns.
 pub fn Stage.draw(mut s: Stage, a: app.App, cam: gfx.Camera) -> rhi.Cmd needs { rhi.Host } {
+    if !s.steady {
+        s.frame.grade(s.quality.tier, s.quality.scale)
+        s.sky.grade(mut s.frame, s.quality.tier, s.quality.scale)
+    }
     let env = s.sky.prepare(a.w, a.h, sky.View { time: a.time + 40.0, eye: cam.eye, heavens: sky.Heavens.angles(s.scene.sun_height, s.scene.sun_side), weather: s.scene.weather.clone() })
-    env.shadow_distance = s.shadows * (50.0 + 60.0 * s.quality) / 110.0
+    env.shadow_distance = s.shadows * s.quality.pick([0.5, 0.75, 1.0, 1.25])
     env.exposure *= s.exposure
-    if !s.steady { s.frame.post.scale = 0.55 + 0.45 * s.quality }
     for _ in 0..s.steps { let _ = s.fx.tick() }
     s.fx.lights(mut s.lights)
     s.frame.begin(a.w, a.h, a.time, cam, env, s.lights)
-    for g in mut s.grass { g.share = 0.35 + 0.65 * s.quality }
+    for g in mut s.grass { g.share = s.quality.pick([0.4, 0.65, 1.0, 1.0]) }
     for f in mut s.forest {
+        f.refine(s.quality.pick([0.8, 0.8, 0.8, 1.1]), s.quality.pick([0.4, 0.6, 1.0, 1.0]))
         f.sync(mut s.scatter)
         f.push(s.movers)
         if s.clear is .Some(way) { f.open_view(way.0, way.1, 0.95) }

@@ -1,0 +1,239 @@
+namespace dogfight
+
+/// What is on its way, and the tick in which it comes.
+struct Way { at: u32, data: Vec<u8> }
+/// A host and one guest of a full match, and the line between them.
+struct Table {
+    g: geo.Heights
+    host: War
+    guest: War
+    s: net.Server
+    c: net.Client
+    seen: net.Seen = net.Seen {}
+    me: Flyer = Flyer {}
+    there: Vec<Way> = []
+    back: Vec<Way> = []
+    /// Ticks one way, and of a hundred packets so many get lost.
+    way: u32 = 0
+    loss: u64 = 0
+    t: u32 = 0
+    bytes: u64 = 0
+    most: u64 = 0
+    told: u64 = 0
+    /// Metres that a seat was shown from where the host had it at the moment shown, at most.
+    off: f32 = 0.0
+    /// The same for seekers, and where they were: number, tick, place.
+    astray: f32 = 0.0
+    trace: Vec<(u32, u32, math.Vec3)> = []
+    /// How the host's planes stood in the last 64 ticks, and how well what was shown agrees: 1 is the same.
+    stood: Vec<math.Quat>
+    alike: f32 = 1.0
+    /// Moments shown when hands were made, and by how much `late` was wrong about them, at most. Only over a line that loses nothing.
+    clocks: Vec<f64> = []
+    lates: Vec<u32> = []
+    used: u64 = 0
+    wrong: f64 = 0.0
+    /// Deaths, launches and pops that the guest saw happen, and the host.
+    heard: u64 = 0
+    made: u64 = 0
+}
+const GUEST: u32 = 70004
+fn table(seed: u64, way: u32, loss: u64) -> Table {
+    let g = hills()
+    let host = War.new(seed, g)
+    host.seat(sixteen(), g)
+    Table { guest: War.new(seed, g), host, g, s: serving(), c: net.Client.new(watching()), stood: Vec.filled(ROWS * SEATS, math.Quat.IDENTITY), way, loss }
+}
+fn loud(l: [Event]) -> u64 {
+    let n: u64 = 0
+    for e in l { if e is .Down { .. } || e is .Launch { .. } || e is .Pop { .. } { n += 1 } }
+    n
+}
+/// One tick for both. While `fighting` everybody does their worst.
+fn Table.turn(mut t: Table, fighting: bool) {
+    t.t += 1
+    let hands = if fighting { t.host.brawl(t.g) } else { Vec.filled(SEATS, 0u64) }
+    for w in t.back { if w.at == t.t { assert t.s.hear(GUEST, w.data) } }
+    if t.s.input(GUEST) is .Some(_) {
+        if t.t > 120 && t.loss == 0 { t.wrong = t.wrong.max((t.t.to_f64() - t.clocks[t.used] - t.lates[t.used].to_f64()).abs()) }
+        t.used += 1
+    }
+    let m = t.host.marks()
+    t.host.step(hands, t.g)
+    t.made += loud(t.host.events(m))
+    t.s.tick += 1
+    if t.t % TOLD == 0 {
+        t.host.publish(mut t.s)
+        t.s.look(GUEST, 0.0, 0.0)
+        let data = t.s.snapshot(GUEST)
+        t.told += 1
+        t.bytes += data.len()
+        t.most = std.num.max(t.most, data.len())
+        if chance(77, t.t.to_u64(), 1) % 100 >= t.loss { t.there.push(Way { at: t.t + t.way + (chance(77, t.t.to_u64(), 2) % 3).to_u32(), data }) }
+    }
+    for w in t.there { if w.at <= t.t { let _ = t.c.read(w.data) } }
+    let now = t.t
+    t.there.retain({ w => w.at > now })
+    t.back.retain({ w => w.at > now })
+    t.c.advance(1.0)
+    t.c.show(mut t.seen)
+    let m = t.guest.marks()
+    t.guest.take(t.seen)
+    t.heard += loud(t.guest.events(m))
+    // Where the seekers were lately.
+    for q in t.host.seekers { t.trace.push((q.id, t.t, q.pos)) }
+    t.trace.retain({ r => r.1 + 60 > now })
+    for q in t.guest.seekers { for r in t.trace { if r.0 == q.id && r.1 == t.guest.tick { t.astray = t.astray.max(r.2.distance(q.pos)) } } }
+    for i in 0..SEATS { t.stood[(t.t.to_u64() % ROWS) * SEATS + i] = t.host.seats[i].fly.rot }
+    // Whoever has just come has only one state of each plane until that is confirmed.
+    if t.t > 60 { for i in 0..SEATS {
+        let (a, b) = (t.host.seats[i], t.guest.seats[i])
+        if a.flies() && b.flies() && a.deaths == b.deaths && t.guest.tick + 60 > t.t && t.guest.tick > 0 {
+            let k = (t.guest.tick.to_u64() % ROWS) * SEATS + i
+            t.off = t.off.max(b.fly.pos.distance(t.host.trail[k]))
+            // A new plane had no turn before.
+            if a.safe + 64 < SAFE { t.alike = t.alike.min(b.fly.rot.dot(t.stood[k]).abs()) }
+        }
+    } }
+    let hands = Hands { late: late(t.c) }
+    t.clocks.push(t.c.clock)
+    t.lates.push(hands.late)
+    t.c.drive(mut t.me, seat_id(1), hands.pack())
+    if chance(77, t.t.to_u64(), 3) % 100 >= t.loss { t.back.push(Way { at: t.t + 1 + t.way, data: t.c.report() }) }
+}
+fn near(a: f32, b: f32, by: f32) -> bool { (a - b).abs() <= by }
+/// The guest knows what the host knows, but for what has just moved.
+fn agree(h: War, g: War) {
+    for i in 0..SEATS {
+        let (a, b) = (h.seats[i], g.seats[i])
+        assert a.taken == b.taken
+        if !a.taken { continue }
+        assert a.uid == b.uid && a.kills == b.kills && a.deaths == b.deaths && a.hits == b.hits && a.hurts == b.hurts && a.by == b.by
+        assert a.seekers == b.seekers && a.flares == b.flares && a.jammed == b.jammed && a.flies() == b.flies()
+        assert near(a.health, b.health, 0.51)
+    }
+    assert h.falls[0].serial == h.serial
+    for k in 0..FALLS { assert h.falls[k].serial == g.falls[k].serial && h.falls[k].killer == g.falls[k].killer && h.falls[k].victim == g.falls[k].victim && h.falls[k].how == g.falls[k].how }
+    assert h.balloons.len() == g.balloons.len() && h.seekers.len() == g.seekers.len()
+    for k in 0..h.balloons.len() {
+        let (a, b) = (h.balloons[k], g.balloons[k])
+        assert a.pos.distance(b.pos) < 0.05 && a.gift == b.gift && (a.gone > 0) == (b.gone > 0) && near(a.gone.to_f32(), b.gone.to_f32(), 30.0)
+    }
+    assert h.left == g.left && near(h.over.to_f32(), g.over.to_f32(), 30.0) && near(h.tick.to_f32(), g.tick.to_f32(), 30.0)
+}
+/// A fight of `ticks`, then the end of the match and some seconds of quiet.
+fn fought(seed: u64, way: u32, loss: u64, ticks: u32) -> Table {
+    let t = table(seed, way, loss)
+    for _ in 0..ticks { t.turn(true) }
+    let bytes = (t.bytes, t.told)
+    t.host.left = 1
+    for _ in 0..400 { t.turn(false) }
+    t.bytes = bytes.0
+    t.told = bytes.1
+    agree(t.host, t.guest)
+    t
+}
+test "sixteen in a hard fight stay below the budget, and the guest agrees with the host" {
+    let t = fought(21, 0, 0, 3600)
+    assert t.bytes / t.told < 700 && t.most <= 1100 && t.host.serial > 5
+    assert t.heard + 4 >= t.made && t.heard <= t.made + 2
+    // The moment shown lies up to half a tick beside the one it is compared with.
+    assert t.off < 3.0 && t.astray < 9.0 && t.alike > 0.999
+}
+test "also over a line of 120 ms that loses one packet in twenty" {
+    let t = fought(22, 7, 5, 3600)
+    assert t.bytes / t.told < 700 && t.most <= 1100 && t.host.serial > 5
+    assert t.heard + 8 >= t.made && t.heard <= t.made + 2
+    // The moment shown lies up to half a tick beside the one it is compared with.
+    assert t.off < 3.0 && t.astray < 9.0 && t.alike > 0.999
+}
+test "a guest far away knows how late it sees the others" {
+    let t = fought(23, 7, 0, 600)
+    assert t.lates[500] >= 20 && t.lates[500] <= 32 && t.wrong <= 2.0
+}
+/// Straight into the sea, so that something happens for sure.
+fn War.sink(mut w: War, seat: u64) {
+    w.seats[seat].fly.pos.y = -5.0
+    w.seats[seat].fly.vel = v3(0.0, -150.0, 0.0)
+}
+test "our own seat is as new as the news, with the plane we steer" {
+    let t = table(24, 7, 0)
+    let me = Flyer { pos: v3(1.0, 2.0, 3.0) }
+    let ahead: u64 = 0
+    for _ in 0..1500 {
+        if t.t == 700 { t.host.sink(1) }
+        t.turn(true)
+        let had = t.guest.seats[1]
+        t.guest.own(t.c, 1, me)
+        let s = t.guest.seats[1]
+        if t.t < 60 { continue }
+        assert s.taken && s.uid == GUEST && (s.down > 0) == (s.health == 0.0)
+        assert (s.fly.pos.distance(me.pos) == 0.0) == (s.down == 0)
+        if had.down == 0 && s.down > 0 { ahead += 1 }
+        t.guest.seats[1] = had
+    }
+    // Only for the few ticks by which the others are shown late.
+    assert ahead > 0 && ahead < 60
+}
+test "a guest becomes the host in the middle of a match and goes on" {
+    let t = table(25, 7, 5)
+    for n in 0..1500 {
+        if n == 700 { t.host.sink(2) }
+        t.turn(true)
+    }
+    let (old, w) = (t.host.clone(), t.guest.clone())
+    w.inherit(t.g)
+    let staying: Vec<u32> = [u for u in sixteen() if u != 3]
+    w.seat(staying, t.g)
+    assert w.serial > 0 && old.serial - w.serial <= 1 && w.tick + 40 > old.tick && w.left >= old.left
+    assert w.seat_of(GUEST) == .Some(1) && !w.seats[0].taken
+    for i in 1..SEATS { assert w.seats[i].kills <= old.seats[i].kills && w.seats[i].kills + 2 > old.seats[i].kills && w.minds[i].skill == old.minds[i].skill }
+    // Another guest follows the new host from here.
+    let next = Table { host: w, ..table(25, 3, 5) }
+    let had = next.host.serial
+    for n in 0..1500 {
+        if n == 700 { next.host.sink(3) }
+        next.turn(true)
+    }
+    assert next.host.serial > had && next.host.falls[0].serial == next.host.serial
+    next.host.left = 1
+    for _ in 0..400 { next.turn(false) }
+    agree(next.host, next.guest)
+}
+test "whoever comes in the middle of a match takes over a bot and sees all of it" {
+    let t = table(26, 3, 5)
+    t.host.seat([3], t.g)
+    for _ in 0..700 {
+        // So far nobody hears it.
+        t.host.step(t.host.brawl(t.g), t.g)
+        t.s.tick += 1
+        t.t += 1
+        t.clocks.push(0.0)
+    }
+    t.host.seat([3, GUEST], t.g)
+    assert t.host.seats.count({ s => s.taken }) == LEAST
+    for _ in 0..300 { t.turn(true) }
+    assert t.guest.seat_of(GUEST) == t.host.seat_of(GUEST) && t.guest.seat_of(3) == .Some(0)
+    t.host.left = 1
+    for _ in 0..400 { t.turn(false) }
+    agree(t.host, t.guest)
+}
+test "numbers that make no sense do no harm" (seed: u64) {
+    let g = flat()
+    let w = War.new(1, g)
+    let wild: [f32; 8] = [0.0, -1.0, 1.0e30, -1.0e30, 0.5, 70000.0, 3.0, 1.0e7]
+    for round in 0..20u64 {
+        let seen = net.Seen { fields: ALL }
+        for k in 0..12u64 {
+            seen.ids.push([1u32, 2, 16, 17, 90, 101, 200, 215, 216, 1000, 0, 99999][k])
+            seen.kinds.push(if k == 4 { CLOCK } else { (chance(seed, round, k) % 6).to_u8() })
+            for f in 0..ALL { seen.values.push(wild[chance(seed, round * 32 + f, k + 50) % 8]) }
+        }
+        let m = w.marks()
+        w.take(seen)
+        let _ = w.events(m)
+        assert w.seats.len() == SEATS && w.balloons.len() == BALLOONS && w.ranks().len() == w.seats.count({ s => s.taken })
+        for q in w.seats { assert q.mark <= 16 && q.by <= 16 && q.lock <= 1.0 && q.flared <= 255 && q.fly.rot.is_finite() }
+        for q in w.seekers { assert q.owner < SEATS && q.prey <= 16 }
+    }
+}

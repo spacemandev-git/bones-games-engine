@@ -1,0 +1,114 @@
+/// Games seen from the side. Gaps and dangers are crossed by trying: where the figure was lost is remembered, and each loss there changes how it is tried next.
+namespace tester
+
+/// The last footing before a loss, along the way of the screen; how often it was lost there; when it last leapt or waited there.
+pub struct Leap { at: f64, dir: f64, lost: u64, leapt: u64 = 0, waited: u64 = 0 }
+pub struct Side {
+    leaps: Vec<Leap> = []
+    /// Which way it explores: 1 to the right.
+    on: f64 = 1.0
+    jump_until: u64 = 0
+    wait_until: u64 = 0
+    back_until: u64 = 0
+    /// Where it was a moment ago, to notice that it does not get on.
+    mark: f64 = 0.0
+    mark_at: u64 = 0
+    stalls: u32 = 0
+    /// Decisions in a row during which something lifted it, and how often it stood under what it wants.
+    lifted: u32 = 0
+    slope_until: u64 = 0
+    under: u32 = 0
+}
+/// How many metres before the last footing to leap, in the order in which they are tried; then the same walking instead of running, and after waiting.
+const BEFORE: [f64; 6] = [0.3, 0.9, 1.6, 0.05, 2.3, 3.2]
+const WAITS: [u64; 4] = [0, 45, 90, 20]
+/// Ticks a jump key is held.
+const HELD: u64 = 24
+
+/// Where a place lies along the way of the screen.
+fn Body.along(b: Body, p: pilot.Spot) -> f64 { pilot.local(p.x, p.z, b.model.yaw(b.state)).0 }
+/// Learns from a loss; called while `stood` still holds the steps before it.
+fn Body.fell(mut b: Body) {
+    let n = b.stood.len()
+    if !b.model.side() || n < 8 { return }
+    // Back over the fall and the jump before it, to where it stood on level ground.
+    let i = n - 1
+    while i > 2 && !(big(b.stood[i].y - b.stood[i - 1].y) < 0.004 && big(b.stood[i - 1].y - b.stood[i - 2].y) < 0.004) { i -= 1 }
+    let at = b.along(b.stood[i])
+    let k = if i > 6 { i - 6 } else { 0 }
+    let dir = if at >= b.along(b.stood[k]) { 1.0 } else { -1.0 }
+    for l in mut b.side.leaps {
+        // It left the ground where it had been told to.
+        if l.dir == dir && (l.at - at) * dir > -0.5 && (l.at - at) * dir < 4.0 {
+            l.lost += 1
+            l.waited = 0
+            return
+        }
+    }
+    b.side.leaps.push(Leap { at, dir, lost: 0 })
+}
+/// One decision on the way to `to`.
+fn Body.sideways(mut b: Body, mut w: pilot.Wish, here: pilot.Spot, to: pilot.Spot) {
+    let u = b.along(here)
+    let t = b.tick
+    let dir = if (b.along(to) >= u) == (t >= b.side.back_until) { 1.0 } else { -1.0 }
+    let n = b.stood.len()
+    let firm = n > 2 && big(b.stood[n - 1].y - b.stood[n - 2].y) < 0.02
+    if t < b.side.wait_until { return }
+    // Something lifts it towards what it wants: it stands still until that stops. On a slope standing still ends the rise at once.
+    let rise = if n > 3 && t > b.side.jump_until + 45 { std.num.min(b.stood[n - 1].y - b.stood[n - 2].y, b.stood[n - 2].y - b.stood[n - 3].y) } else { 0.0 }
+    if (to.y > here.y + 1.0 || b.side.lifted > 3) && rise > 0.002 && rise < 0.15 {
+        if t >= b.side.slope_until {
+            b.side.lifted += 1
+            return
+        }
+    } else {
+        if b.side.lifted > 0 && b.side.lifted < 4 { b.side.slope_until = t + 60 }
+        b.side.lifted = 0
+    }
+    let run = true
+    for l in mut b.side.leaps {
+        if l.dir != dir { continue }
+        let gap = (l.at - u) * dir
+        let before = BEFORE[l.lost % 6]
+        if gap < -0.5 || gap > before + 3.0 { continue }
+        run = l.lost / 6 % 2 == 0
+        let wait = WAITS[l.lost / 6 % 4]
+        if wait > 0 && firm && gap > before + 1.5 && t > l.waited + 300 {
+            l.waited = t
+            b.side.wait_until = t + wait
+            return
+        }
+        if firm && gap <= before && t > l.leapt + 45 {
+            l.leapt = t
+            b.side.jump_until = t + HELD
+        }
+    }
+    let ahead = dir
+    let a = b.model.yaw(b.state)
+    b.push(mut w, here, pilot.Spot { x: here.x + std.f64.cos(a) * ahead * 10.0, y: here.y, z: here.z - std.f64.sin(a) * ahead * 10.0 })
+    if run { for c in b.model.controls { if c.role == .Hold && pilot.usable(c) { let q = std.text.ascii_lower_str(c.name); if q.contains("run") || q.contains("sprint") { w.keys.push(c.key) } } } }
+    // Something in the way: over it, with more and more room to run.
+    if t >= b.side.mark_at + 15 {
+        let far = big(u - b.side.mark)
+        if t < b.side.mark_at + 30 && far < 0.2 && t >= b.side.back_until {
+            b.side.stalls += 1
+            b.side.jump_until = t + HELD
+            if b.side.stalls % 3 == 0 { b.side.back_until = t + 12 + 6 * b.side.stalls.to_u64() }
+            if b.side.stalls > 14 {
+                b.side.stalls = 0
+                b.who.target = .None
+            }
+        } else if far > 0.9 { b.side.stalls = 0 }
+        b.side.mark = u
+        b.side.mark_at = t
+    }
+    // Far above its head: some other way leads up there, so back and once more.
+    if firm && to.y > here.y + 2.6 && big(b.along(to) - u) < 3.0 && t >= b.side.back_until {
+        b.side.under += 1
+        b.side.back_until = t + 90 + 60 * (b.side.under % 4).to_u64()
+    }
+    // What it wants is up there.
+    if firm && to.y > here.y + 1.2 && big(b.along(to) - u) < 5.0 && t > b.side.jump_until + 30 { b.side.jump_until = t + HELD }
+    if t < b.side.jump_until { if b.who.best(.Jump, |c| big(c.rise) + 0.01) is .Some(k) { w.keys.push(k) } }
+}

@@ -1,0 +1,203 @@
+/// Four players that come with the tool. They know no more than any program at the other end of a pipe: the lines they are given.
+namespace tester
+
+@derive(Copy, Eq) pub enum Kind {
+    /// Tries what it sees, talks to people, reads and clicks.
+    Newcomer,
+    /// Wants to have been everywhere.
+    Explorer,
+    /// Goes for the goals and has no patience.
+    Hurried,
+    /// Does what nobody meant to be done.
+    RuleBreaker
+}
+pub const KINDS: [(str, Kind); 4] = [("newcomer", Kind.Newcomer), ("explorer", Kind.Explorer), ("hurried", Kind.Hurried), ("rule_breaker", Kind.RuleBreaker)]
+
+/// Something it knows of, read from its line.
+struct Thing { name: str, kind: str, text: str, far: f64, now: bool }
+pub struct Role {
+    kind: Kind
+    dice: pilot.Dice
+    /// How often something was tried since the last goal was reached.
+    tries: Map<str, u32> = Map.new<str, u32>()
+    /// Choices clicked, keys pressed, people met: never forgotten.
+    used: Map<str, u32> = Map.new<str, u32>()
+    done: u64 = 0
+    keys: Vec<str> = []
+    /// Goals others are after.
+    taken: Vec<str> = []
+    n: u64 = 0
+    /// What it said last, and explorations in a row that showed nothing new.
+    last: str = ""
+    dull: u32 = 0
+    clicks: u32 = 0
+}
+pub fn Role.new(k: Kind, seed: u64) -> Role { Role { kind: k, dice: pilot.Dice.new(seed, 0x726f6c65) } }
+
+fn list(v: std.json.Value, key: str) -> Vec<std.json.Value> {
+    let o: Vec<std.json.Value> = []
+    if v.get_view(key) is .Some(l) { for i in 0..l.len() { if l.at_view(i) is .Some(x) { o.push(x.to_owned()) } } }
+    o
+}
+fn once(mut m: Map<str, u32>, key: str) { m.insert(key.clone(), (m.lookup(key) ?? 0) + 1) }
+
+/// Its answers to a line: things said beside it, and the verbs last.
+pub fn Role.next(mut r: Role, v: std.json.Value) -> Vec<str> {
+    r.n += 1
+    let out: Vec<str> = []
+    if v.get_view("keys") is .Some(k) {
+        // A new round. What it learnt of choices and keys stays.
+        r.tries = Map.new<str, u32>()
+        r.done = 0
+        r.dull = 0
+        r.clicks = 0
+        r.taken = []
+        match k {
+            .Object { keys, .. } => {
+                r.keys = []
+                for i in 0..keys.len() { r.keys.push(keys[i].clone()) }
+            }
+            _ => {}
+        }
+    }
+    for p in list(v, "board") { if pilot.text(p.get_view("kind")) == "claim" { r.taken.push(pilot.text(p.get_view("what"))) } }
+    if r.taken.len() > 12 { let _ = r.taken.remove(0) ?? "" }
+    let you = if v.get_view("you") is .Some(y) { pilot.spot(pilot.numbers(y.get_view("pos"))) } else { Option<pilot.Spot>.None }
+    let done: Vec<str> = [pilot.text(g.get_view("name")) for g in list(v, "goals") if g.get_view("done") is .Some(d) && (d.as_bool() ?? false)]
+    if done.len() > r.done {
+        // The world may be another now: what failed may work.
+        r.done = done.len()
+        r.tries = Map.new<str, u32>()
+        r.dull = 0
+    }
+    let things: Vec<Thing> = []
+    for (key, now) in [("sees", true), ("remembers", false)] { for x in list(v, key) {
+        let name = pilot.text(x.get_view("name"))
+        if name.contains(";") || done.contains(name) { continue }
+        let at = pilot.spot(pilot.numbers(x.get_view("pos"))) ?? pilot.Spot {}
+        things.push(Thing { name, kind: pilot.text(x.get_view("kind")), text: pilot.text(x.get_view("text")), far: if you is .Some(p) { space(p, at) } else { 0.0 }, now })
+    } }
+    let choices: Vec<str> = [x.as_str() ?? "" for x in list(v, "choices")]
+    let ok = if v.get_view("did") is .Some(d) { if d.get_view("ok") is .Some(x) { x.as_bool() ?? true } else { true } } else { true }
+    r.last = match r.kind {
+        .RuleBreaker => r.break_rules(choices, things, you.is_some())
+        _ => r.play(choices, things, you.is_some(), ok, mut out)
+    }
+    out.push(r.last.clone())
+    out
+}
+/// The choice clicked least so far; the first of those, or the last for somebody in a hurry to get out.
+fn Role.click(mut r: Role, choices: [str], from_last: bool) -> str {
+    let (best, top) = (0u64, 0xffffffffu32)
+    for i in 0..choices.len() {
+        let k = if from_last { choices.len() - 1 - i } else { i }
+        let n = r.used.lookup("choice ${choices[k]}") ?? 0
+        if n < top {
+            top = n
+            best = k
+        }
+    }
+    once(mut r.used, "choice ${choices[best]}")
+    "choose ${best + 1}"
+}
+fn Role.play(mut r: Role, choices: [str], things: [Thing], figure: bool, ok: bool, mut out: Vec<str>) -> str {
+    if !choices.is_empty() && (r.clicks < 12 || !figure) {
+        r.clicks += 1
+        return r.click(choices, r.kind == .Hurried)
+    }
+    // Buttons that are always there do not hold it up for ever.
+    if choices.is_empty() { r.clicks = 0 }
+    // What the keys do is found out by pressing them, once each.
+    if r.kind != .Hurried || !figure { for k in r.keys {
+        let n = std.text.ascii_lower_str(k)
+        if r.used.lookup("key $k").is_some() || k.contains(";") || pilot.stops(k) || (figure && ["forward", "back", "left", "right", "up", "down"].any({ q => q == n })) { continue }
+        once(mut r.used, "key $k")
+        return "press $k 0.3"
+    } }
+    if !figure {
+        if !r.keys.is_empty() { return "press ${r.keys[r.dice.below(r.keys.len())]} ${pilot.round2(r.dice.between(0.1, 0.8))}" }
+        return "wait 1"
+    }
+    let best = Option<u64>.None
+    // Beyond this it rather looks for something new; each look in vain makes it try harder.
+    let top = match r.kind { .Explorer => 14.0, .Hurried => 60.0, _ => 40.0 } + 20.0 * r.dull.to_f64()
+    for i in 0..things.len() {
+        let t = things[i]
+        let n = r.tries.lookup(t.name) ?? 0
+        // Twice in vain: something else has to happen first.
+        // But a goal that is right here and does not end may want somebody who stays with it.
+        if t.kind == "goal" && n >= (if t.far < 1.5 { 8 } else { 3 }) && r.dull < 3 { continue }
+        let person = t.text == "a person"
+        let worth = if t.kind == "goal" { if r.kind == .Explorer { 16.0 } else { 0.0 } } else if person { if r.kind == .Hurried || r.used.lookup("met ${t.name}").is_some() { continue } else { 4.0 } } else if t.kind == "thing" { if r.kind == .Hurried { 60.0 } else { 14.0 } } else { if n > 0 { continue } else { 10.0 } }
+        let cost = worth + t.far * if r.kind == .Explorer { 0.2 } else { 0.6 } + n.to_f64() * 22.0 + if t.kind == "goal" && r.taken.contains(t.name) { 12.0 } else { 0.0 } + if t.now { 0.0 } else { 3.0 } + r.dice.between(0.0, 4.0)
+        if cost < top {
+            top = cost
+            best = .Some(i)
+        }
+    }
+    let .Some(i) = best else {
+        r.dull = if r.last.starts_with("explore") && !ok || r.last.starts_with("look around") { r.dull + 1 } else { std.num.max(r.dull, 1) }
+        return if r.dull % 4 == 3 { "look around; explore 20" } else { "explore ${if r.kind == .Hurried { "8" } else { "15" }}" }
+    }
+    let t = things[i]
+    let n = r.tries.lookup(t.name) ?? 0
+    once(mut r.tries, t.name)
+    r.dull = 0
+    let soon = if r.kind == .Hurried { 12 } else { 20 + 10 * n }
+    if t.kind == "goal" {
+        if n == 0 { out.push("{\"claim\":${std.json.encode(t.name)}}") }
+        if n > 0 && t.now && t.far < 1.5 && n % 4 != 3 { return std.text.join(["go ${t.name}; wait 0.1" for _ in 0..16u64], "; ") }
+        return match n % 3 { 0 | 1 => "take ${t.name} within $soon", _ => if t.text.is_empty() { "use ${t.name} within $soon" } else { "fight ${t.name} within $soon" } }
+    }
+    if t.text == "a person" {
+        once(mut r.used, "met ${t.name}")
+        return "talk ${t.name}"
+    }
+    if t.kind == "thing" { return if n % 2 == 0 { "fight ${t.name} within 12" } else { "use ${t.name} within 12" } }
+    if r.kind == .Newcomer { "use ${t.name}" } else { "go ${t.name}" }
+}
+/// Against walls, over edges, every key at once, what is not there, the last choice first.
+fn Role.break_rules(mut r: Role, choices: [str], things: [Thing], figure: bool) -> str {
+    if !choices.is_empty() && r.dice.chance(0.6) { return r.click(choices, true) }
+    if !figure {
+        let k = if r.keys.is_empty() { "mouse" } else { r.keys[r.dice.below(r.keys.len())].clone() }
+        return "press $k ${pilot.round2(r.dice.between(0.02, 1.5))}"
+    }
+    let side = SIDES[r.dice.below(SIDES.len())]
+    let key = if r.keys.is_empty() { "mouse" } else { r.keys[r.dice.below(r.keys.len())].clone() }
+    let other = if r.keys.is_empty() { "mouse" } else { r.keys[r.dice.below(r.keys.len())].clone() }
+    if key.contains(";") || other.contains(";") || pilot.stops(key) || pilot.stops(other) { return "jump $side" }
+    let thing = if things.is_empty() { "nowhere" } else { things[r.dice.below(things.len())].name.clone() }
+    match r.dice.below(9) {
+        0 | 1 => "go $side ${pilot.round2(r.dice.between(20.0, 90.0))} within 15"
+        2 => "jump $side; jump $side; jump $side"
+        3 => "press $key+$other ${pilot.round2(r.dice.between(0.3, 3.0))}"
+        4 => "press $key 0.02; press $other 0.02; press $key 0.02; press $other 0.02"
+        5 => "use $thing within 10; use; use; use"
+        6 => "go $thing within 15; press $key 1; jump back; press $other+$key 1"
+        7 => "fight $thing within 10"
+        _ => "take ${if r.dice.chance(0.5) { thing } else { "the moon" }} within 15"
+    }
+}
+fn view_line(goals: str, sees: str, more: str) -> std.json.Value { std.json.Value.parse("{\"tick\":30,\"you\":{\"pos\":[0,0,0],\"yaw\":0,\"heading\":0},\"sees\":[$sees],\"goals\":[$goals]$more}") ?? std.json.Value.Null }
+test "a hurried player goes for the goal, tries again after a success elsewhere, and leaves what is done" {
+    let r = Role.new(.Hurried, 1)
+    let star = "{\"name\":\"star 1\",\"kind\":\"goal\",\"pos\":[3,0,0],\"text\":\"\"}"
+    let gate = "{\"name\":\"gate\",\"kind\":\"goal\",\"pos\":[1,0,0],\"text\":\"\"}"
+    let a = r.next(view_line("", "$star,$gate", ",\"keys\":{\"jump\":\"Space\"}"))
+    assert a.len() == 2 && a[0] == "{\"claim\":\"gate\"}" && a[1].starts_with("take gate")
+    let b = r.next(view_line("", "$star,$gate", ""))
+    assert b[b.len() - 1].starts_with("take star 1")
+    let c = r.next(view_line("{\"name\":\"star 1\",\"done\":true}", "$star,$gate", ""))
+    assert c[c.len() - 1].starts_with("take gate")
+}
+test "everything the roles say can be read" {
+    let sees = "{\"name\":\"star 1\",\"kind\":\"goal\",\"pos\":[3,0,0],\"text\":\"\"},{\"name\":\"bert\",\"kind\":\"thing\",\"pos\":[1,0,0],\"text\":\"a person\"},{\"name\":\"gloom\",\"kind\":\"thing\",\"pos\":[9,0,0],\"text\":\"hunting\"}"
+    for k in KINDS { for seed in 0..20u64 {
+        let r = Role.new(k.1, seed)
+        for i in 0..40u64 {
+            let l = r.next(view_line("", if i % 7 == 6 { "" } else { sees }, if i == 0 { ",\"keys\":{\"jump\":\"Space\",\"forward\":\"W\",\"use\":\"E\"}" } else if i % 5 == 4 { ",\"choices\":[\"Buy\",\"Leave\"]" } else { "" }))
+            assert read_answer(l[l.len() - 1], 0) is .Verbs(_)
+        }
+    } }
+}

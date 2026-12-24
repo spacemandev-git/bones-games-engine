@@ -14,15 +14,18 @@ tools/bones players my_game --replay FILE                      a finding once mo
 | File | |
 | --- | --- |
 | `engine/agent/senses.blood` | inside the game: what the figure sees, hears, reads and remembers |
+| **[`engine/tester`](../../engine/tester/README.md)** | what needs no process, so that a page can use it too: |
 | `verbs.blood` | reads an answer: verbs, raw inputs, or a reason why not |
 | `body.blood`, `side.blood` | turn a verb into keys, mouse and clicks; `side` is for games seen from the side |
 | `roles.blood` | the four players that come with it. They get the same lines as any other program |
-| `program.blood` | talks to a program outside: a line out, a line in, with limits |
-| `round.blood` | plays rounds, each in a game of its own |
+| `table.blood` | a turn: what a player is told, and what its answer does |
 | `team.blood` | board, journals, who gets credit |
-| `proof.blood` | what counts as wrong, and the replay that proves it |
+| `proof.blood` | what counts as wrong, and whether a replay shows it |
+| **here** | |
+| `program.blood` | talks to a program outside: a line out, a line in, with limits |
+| `round.blood`, `proof.blood` | rounds and replays, each in a game of its own |
 
-It is a user of [`record`](../record/README.md): the games, the inputs and the way-finding are its own.
+The games are those of [`record`](../record/README.md); the inputs and the way-finding are [`pilot`](../../engine/pilot/README.md), which the recorder's players use as well.
 
 **Decisions are inputs.** A verb becomes events at ticks. A finding holds the line that began the round and the events up to that moment, so a replay asks nobody, needs no player and no verbs.
 
@@ -97,10 +100,10 @@ more; 0.1 kB less with `gzip -9`, 0.7 kB more with brotli), `start_third` 7 908 
 - **Ways across water** that only the game knows are taken when the game answers `Agent.wants_way`; else a shore is a wall.
 - The senses know markers, entities, people and what `kit` shows. What a game draws but never names is unseen. A wall hides a thing when it hides two points close above the ground.
 - Findings are about the rules of the game, not its looks: no picture is judged.
-- No browser: players play the native game. Native on macOS and Linux.
+- No browser: the tool plays the native game, on macOS and Linux. The players themselves run in a page too, see [`games/show_players`](../../games/show_players/README.md).
 - A program given with `--yours` runs with your rights.
 
 ## Tests
-`tools/blood test tools/players --release`. The parsers of verbs and of finding files are fed 30 000 broken lines there and not in `games/fuzz`, which has no leave to start processes. `games/planted` is a small game with six bugs to
+`tools/blood test engine/tester tools/players --release`. The parsers of verbs and of finding files are fed 30 000 broken lines there. `games/planted` is a small game with six bugs to
 choose from: `tools/bones players planted --variant 1` (a wall one falls through), 2 (the last coin stops the game), 3 (a number that is none), 4 (a patch that never lets go), 5 (a gate that stays shut), 6 (a broken promise); 0 has none, and
 there the players must report nothing.

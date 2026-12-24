@@ -1,15 +1,17 @@
 namespace app
 
-/// How much a game draws, found while it runs. In a browser it begins low, so that the first seconds are smooth on every machine, and climbs as long
-/// as there is time to spare; natively it begins high and falls. Pixels (`scale`) change first, for that costs nothing;
-/// what has to be built anew (`tier`: shadows, plants, light that bounces) changes rarely.
+/// How much a game draws, found while it runs. In a browser it begins low, so that the first seconds are smooth on every machine, and climbs within
+/// seconds where there is time to spare; natively it begins high and falls. Pixels (`scale`) change in small steps;
+/// what has to be built anew (`tier`: shadows, plants, light that bounces) changes rarely, and at a calm moment.
 ///
 /// ```
 /// g.quality = app.Quality.start()                     // once
 /// if g.quality.tick(g.app) { g.rebuild_for(g.quality.tier) }
-/// g.frame.post.scale = g.quality.scale                // every frame
+/// g.frame.grade(g.quality.tier, g.quality.scale)      // every frame
 /// let far = g.quality.pick([40.0, 70.0, 110.0, 160.0])
 /// ```
+///
+/// Rules never ask for the tier: the same inputs give the same game on all of them. README.md says how it decides.
 pub struct Quality {
     /// 0 low, 1 medium, 2 high, 3 ultra.
     pub tier: u32 = 0
@@ -19,86 +21,475 @@ pub struct Quality {
     pub auto: bool = true
     /// The highest tier it climbs to by itself.
     pub most: u32 = 2
-    pace: Pace = Pace {}
+    /// Films, tests and `BONES_QUALITY` have set the tier: what a player chose in an earlier game counts for nothing.
+    pub fixed: bool = false
+    /// Set it while nobody would see a change: a menu stands in front, the picture fades or jumps. The tier then need not wait for a calm moment.
+    pub still: bool = false
+    /// Millions of pixels that a tier draws at least and at most. A small window has all its pixels long before the most.
+    pub fewest: [f32; 4] = [0.35, 0.6, 0.9, 1.2]
+    pub finest: [f32; 4] = [1.6, 2.6, 4.2, 99.0]
+    /// In browsers: lines that the canvas keeps to, 0 for all. The page enlarges it for nothing, and what a picture costs at the size of the screen gets cheaper too.
+    pub lines: [u32; 4] = [1200, 1600, 0, 0]
+    /// Why it changed last, for logs and tests.
+    pub why: Why = Why.Start
+    /// Millions of pixels it would like to draw, and those of the window.
+    drawn: f32 = 1.0
+    px: f32 = 2.07
+    w: u32 = 0
+    h: u32 = 0
+    /// The tier `tick` told last, the canvas' lines, and the tier that was kept for the next visit.
+    told: u32 = 0
+    asked: u32 = 0
+    saved: u32 = 9
+    /// With `BONES_PROFILE=1` it logs once a second, and at every change of the pixels, how things stand; `spoken` is the scale told last, `silent` the seconds since.
+    talks: bool = false
+    spoken: f32 = 0.0
+    silent: f32 = 0.0
+    m: Mind = Mind {}
+}
+/// What held the pictures up, or what let the quality climb.
+@derive(Copy, Eq) pub enum Why { Start, Spare, Graphics, Page, Unknown, Sixty, NoUse }
+pub fn Why.text(w: Why) -> str {
+    match w { .Start => "just begun", .Spare => "there is time to spare", .Graphics => "the graphics card needs too long", .Page => "the game's own code needs too long", .Unknown => "pictures come late"
+        .Sixty => "it aims for 60 pictures a second instead of all this screen shows", .NoUse => "less quality did not help" }
+}
+/// What one frame cost, in milliseconds. `App` measures it; tests make it up.
+@derive(Copy) pub struct Cost {
+    /// From the picture before to this one.
+    pub gap: f32 = 0.0
+    /// The game's code and what it hands to the graphics card.
+    pub page: f32 = 0.0
+    /// All timed passes on the graphics card; 0 where it cannot be timed.
+    pub gpu: f32 = 0.0
+    /// From one picture of the screen to the next, 0 before it is known.
+    pub beat: f32 = 0.0
+    /// Nobody was to see that frame: the game was loading.
+    pub veiled: bool = false
+    /// The window is not the one in use.
+    pub away: bool = false
+    /// The player turned the view.
+    pub turned: bool = false
+}
+/// The numbers of a quarter of a second.
+@derive(Copy) struct Quarter { took: f32, gap: f32, late: bool, even: bool, page: f32, gpu: f32 }
+/// How it was before the last change, to learn from what the change did.
+@derive(Copy) struct Trial { kind: u32 = 0, tier: u32 = 0, drawn: f32 = 0.0, gap: f32 = 0.0, page: f32 = 0.0, gpu: f32 = 0.0, unsure: bool = false }
+const PIXELS: u32 = 1
+const TIER: u32 = 2
+struct Mind {
+    /// Seconds since the start, and seconds that still count for nothing.
+    t: f32 = 0.0
+    rest: f32 = 0.5
+    took: f32 = 0.0
+    gaps: Vec<f32> = []
+    pages: Vec<f32> = []
+    gpus: Vec<f32> = []
+    /// Very long frames in a row: one of them is loading, many are a slow machine.
+    holes: u32 = 0
+    /// The screen's beat in ms, and whether pictures are to come 60 times a second although it could show more.
+    beat: f32 = 16.667
+    sixty: bool = false
+    /// The gap that nothing here can shorten, 0 for none.
+    used: f32 = 0.0
+    /// Late looks, calm seconds, and the most that a frame cost in the last five to ten of them: `past_` holds the five before.
+    bad: f32 = 0.0
+    calm: f32 = 0.0
+    page: f32 = 0.0
+    gpu: f32 = 0.0
+    past_page: f32 = 0.0
+    past_gpu: f32 = 0.0
+    age: f32 = 0.0
+    /// When it fell and climbed last, and how long it waits after a fall.
+    fell: f32 = -1000.0
+    climbed: f32 = -1000.0
+    wait: f32 = 6.0
+    /// The first seconds, in which it climbs quickly.
+    opening: bool = true
+    /// It fell in them once without the card being the reason.
+    stumbled: bool = false
+    /// Seconds since the view was turned, and seconds that a tier has waited for that.
+    lull: f32 = 0.0
+    waited: f32 = 0.0
+    /// The share of the graphics card's time that grows with the pixels, and how many times as much the next tier costs, both as measured.
+    share: f32 = 0.8
+    dearer: [f32; 4] = [1.7, 1.7, 1.7, 1.0]
+    slower: [f32; 4] = [1.25, 1.25, 1.25, 1.0]
+    trial: Trial = Trial {}
+    /// Until when it is known that fewer pixels, or a lower tier, do not help.
+    no_pixels: f32 = -1.0
+    no_tier: f32 = -1.0
 }
 const TIERS: u32 = 4
-/// The share of the pixels that a tier begins with, and the most it draws.
-const SCALES: [(f32, f32); 4] = [(0.5, 0.7), (0.6, 0.85), (0.7, 1.0), (1.0, 1.0)]
+/// Millions of pixels that a tier begins with, and those of a tier that was chosen.
+const FIRST: [f32; 4] = [1.0, 1.4, 2.1, 99.0]
+const HELD: [f32; 4] = [1.3, 2.3, 99.0, 99.0]
+/// Shares of the time a picture may take: below the first it may climb, no higher than to the second.
+const EASY: f32 = 0.6
+const FULL: f32 = 0.8
 
 /// `BONES_QUALITY=0` to `3` holds a tier, `auto` finds one, which is also what happens without it. `BONES_LIGHT=1` (phones) stays on the lowest two.
+/// A browser begins one tier below the one it kept the last time.
 pub fn Quality.start() -> Quality needs { rhi.Plat } {
-    let q = Quality.at(if rhi.Plat.is_web() != 0 { 0 } else { 2 })
-    if env("BONES_LIGHT") is .Some(_) { q.most = 1 }
-    if env("BONES_QUALITY") is .Some(s) {
-        let n = std.num.parse_u64(s) ?? 9
-        if n < TIERS.to_u64() { q.hold(n.to_u32()) }
+    let web = rhi.Plat.is_web() != 0
+    let kept: [u8; 8] = [0u8; 8]
+    let n = rhi.Plat.store_get("quality", mut kept)
+    let last: u32 = if n == 1 && kept[0] >= 48 && kept[0] < 52 { kept[0].to_u32() - 48 } else { 9 }
+    let q = Quality.at(if web { if last < TIERS && last > 0 { last - 1 } else { 0 } } else { std.num.min(last, 2) })
+    q.saved = last
+    if !web { q.drawn = q.finest[q.tier.to_u64()] }
+    if env("BONES_LIGHT") is .Some(_) {
+        q.most = 1
+        if q.tier > 1 { q = Quality.at(1) }
     }
+    let s = env("BONES_QUALITY") ?? ""
+    let k = std.num.parse_u64(s) ?? 9
+    if k < TIERS.to_u64() { q.hold(k.to_u32()) } else if rhi.Plat.headless() != 0 && s != "auto" { q.hold(2) }
     // Films and tests want the same picture every time.
-    if rhi.Plat.headless() != 0 && q.auto { q.hold(2) }
+    q.fixed = !q.auto
+    q.talks = env("BONES_PROFILE") is .Some(_)
+    let size: Vec<u32> = [0, 0]
+    rhi.Plat.size(mut size)
+    q.fit(size[0], size[1])
+    q.told = q.tier
+    q.shrink_canvas()
     q
 }
 /// Automatic, beginning with this tier.
 pub fn Quality.at(tier: u32) -> Quality {
-    let q = Quality {}
-    q.set(std.num.min(tier, TIERS - 1), 0.0)
+    let q = Quality { tier: std.num.min(tier, TIERS - 1) }
+    q.told = q.tier
+    q.drawn = FIRST[q.tier.to_u64()]
+    q.fit(0, 0)
     q
 }
-/// The player chose this tier: it stays, with all its pixels.
+/// The player chose this tier: it stays, and so do its pixels.
 pub fn Quality.hold(mut q: Quality, tier: u32) {
     q.auto = false
     q.tier = std.num.min(tier, TIERS - 1)
-    q.scale = SCALES[q.tier.to_u64()].1
+    q.drawn = HELD[q.tier.to_u64()]
+    q.fit(q.w, q.h)
+}
+/// For films, tools and tests, which want the same picture on every machine: holds this tier whatever the settings say, unless `BONES_QUALITY` is given.
+pub fn Quality.fix(mut q: Quality, tier: u32) needs { rhi.Plat } {
+    if q.fixed || env("BONES_QUALITY").is_some() { return }
+    q.hold(tier)
+    q.fixed = true
+}
+/// For 2D games: art has as many pixels on every tier as the machine manages, for tiers build nothing there. Only on Low a very large screen is enlarged by the browser.
+/// Give `scale` to `sprite.Camera.share`.
+pub fn Quality.flat(mut q: Quality) {
+    q.finest = [99.0; 4]
+    q.lines = [1440, 0, 0, 0]
 }
 /// The player chose Automatic: it goes on from what is drawn now.
 pub fn Quality.release(mut q: Quality) {
     if q.auto { return }
     q.auto = true
-    q.set(q.tier, 1.0)
+    q.drawn = std.f32.min(q.drawn, q.finest[q.tier.to_u64()])
+    q.m = Mind { beat: q.m.beat, opening: false }
 }
 /// One of four values, by the tier.
 pub fn Quality.pick(q: Quality, of: [f32; 4]) -> f32 { of[std.num.min(q.tier, TIERS - 1).to_u64()] }
-fn Quality.set(mut q: Quality, tier: u32, level: f32) {
-    q.tier = tier
-    q.pace = Pace { level, step: 0.34 }
-    q.look()
+/// `low`, `medium`, `high` or `ultra`.
+pub fn tier_name(tier: u32) -> str { match tier { 0 => "low", 1 => "medium", 2 => "high", _ => "ultra" } }
+fn tenth(x: f32) -> f32 { (x * 10.0).round() / 10.0 }
+/// One line for a log or an overlay: `high, 0.84 of the width; graphics 7.2 ms and page 2.1 ms of 16.7`.
+pub fn Quality.report(q: Quality) -> str {
+    // Just after a change nothing is measured yet: then what led to it.
+    let (gpu, page) = if q.m.gpu > 0.0 || q.m.page > 0.0 { (q.m.gpu, q.m.page) } else { (q.m.trial.gpu, q.m.trial.page) }
+    "${tier_name(q.tier)}${if q.auto { "" } else { " (chosen)" }}, ${q.scale} of the width; graphics ${tenth(gpu)} ms and page ${tenth(page)} ms of ${tenth(q.goal())}"
 }
-fn Quality.look(mut q: Quality) {
-    let (from, to) = SCALES[q.tier.to_u64()]
-    q.scale = from + (to - from) * q.pace.level
+/// Milliseconds that a picture may take. A screen of 90 Hz or more gets all its pictures as long as at least Medium has time for that. A machine
+/// that would have to go down to Low for them aims for 60 a second or a little more instead: a better picture is worth more than pictures beyond 60.
+pub fn Quality.goal(q: Quality) -> f32 { if q.m.sixty { q.m.beat * std.f32.max((17.2 / q.m.beat).floor(), 1.0) } else { q.m.beat } }
+
+/// The scale that gives the pixels wanted in a window of this size.
+fn Quality.fit(mut q: Quality, w: u32, h: u32) {
+    q.w = w
+    q.h = h
+    if w > 0 && h > 0 { q.px = std.f32.max((w.to_f32() * h.to_f32()) / 1000000.0, 0.01) }
+    let s = (q.drawn / q.px).sqrt()
+    q.scale = if s > 0.97 { 1.0 } else { std.f32.max((s * 50.0).round() / 50.0, 0.16) }
 }
-/// Call it once a frame. True when `tier` has changed.
-pub fn Quality.tick(mut q: Quality, a: App) -> bool { q.step(a.dt) }
-fn Quality.step(mut q: Quality, dt: f32) -> bool {
-    if !q.auto { return false }
-    let (was, slow) = (q.pace.level, q.pace.slow + dt)
-    let moved = q.pace.tick(dt)
-    if moved { q.look() }
-    // At either end of a tier's pixels the next tier takes over.
-    if !moved && was >= 1.0 && q.pace.smooth > q.pace.wait && q.tier < q.most {
-        q.set(q.tier + 1, 0.0)
-        return true
+/// Pixels drawn now, in millions.
+fn Quality.now(q: Quality) -> f32 { std.f32.min(q.drawn, q.px) }
+fn Quality.shrink_canvas(mut q: Quality) needs { rhi.Plat } {
+    let n = q.lines[q.tier.to_u64()]
+    if n == q.asked { return }
+    q.asked = n
+    rhi.Plat.canvas(n)
+}
+/// Call it once a frame, after `App.begin`. True when `tier` has changed, by itself or by `hold`.
+pub fn Quality.tick(mut q: Quality, a: App) -> bool needs { rhi.Plat } {
+    if a.w > 0 && a.h > 0 && !a.headless { q.step(a.cost, a.w, a.h) } else if a.w > 0 && (a.w != q.w || a.h != q.h) { q.fit(a.w, a.h) }
+    q.shrink_canvas()
+    // What held for a while is where the next visit begins, one below it in a browser.
+    if q.auto && !q.fixed && q.tier != q.saved && q.m.t - std.f32.max(q.m.climbed, q.m.fell) > 8.0 && q.m.t > 8.0 {
+        q.saved = q.tier
+        let _ = rhi.Plat.store_set("quality", "${q.tier}")
     }
-    if !moved && was <= 0.0 && dt > 0.0215 && slow > 0.7 && q.tier > 0 {
-        let wait = std.f32.min(q.pace.wait * 2.0, 300.0)
-        q.set(q.tier - 1, 1.0)
-        q.pace.wait = wait
-        return true
+    q.silent += a.cost.gap * 0.001
+    if q.talks && (q.scale != q.spoken || q.tier != q.told || q.silent >= 1.0) {
+        q.spoken = q.scale
+        q.silent = 0.0
+        log("quality now: ${q.tier} ${q.scale} ${q.report()}: ${q.why.text()}")
     }
-    false
+    // The profiler of browsers shows it.
+    rhi.Plat.mark(2, q.tier.to_f32(), q.scale, "")
+    if q.tier == q.told { return false }
+    if q.auto { log("quality: ${tier_name(q.told)} to ${q.report()}: ${q.why.text()}") }
+    q.told = q.tier
+    true
 }
 
-test "on a fast machine it climbs from low to high, pixels first, and stays there" {
-    let q = Quality.at(0)
-    let first = q.scale
-    let climbs: Vec<u32> = []
-    for _ in 0..7200 { if q.step(0.0167) { climbs.push(q.tier) } }
-    assert first == 0.5 && climbs == [1, 2] && q.scale == 1.0
+/// One frame of a window of `w` x `h` pixels.
+fn Quality.step(mut q: Quality, c: Cost, w: u32, h: u32) {
+    if w != q.w || h != q.h {
+        // Another window: the same number of pixels, and no judgement by the frame that built it.
+        q.fit(w, h)
+        q.pause(0.5)
+    }
+    let dt = std.f32.min(c.gap * 0.001, 0.25)
+    q.m.t += dt
+    if !q.auto { return }
+    q.m.lull = if c.turned { 0.0 } else { q.m.lull + dt }
+    if c.beat > 3.0 && c.beat < q.m.beat * 0.9 {
+        q.m.beat = c.beat
+        q.m.sixty = false
+        q.m.used = 0.0
+    }
+    if c.veiled || c.gap > 1000.0 { return q.pause(0.3) }
+    if q.m.rest > 0.0 {
+        q.m.rest -= dt
+        return
+    }
+    if c.away && c.gap > 40.0 { return }
+    // A long frame is something being built or loaded; only many in a row are a slow machine.
+    if c.gap > 100.0 {
+        q.m.holes += 1
+        if q.m.holes < (if c.page > c.gap * 0.5 { 20 } else { 4 }) { return }
+    } else { q.m.holes = 0 }
+    q.m.took += dt
+    q.m.gaps.push(c.gap)
+    q.m.pages.push(c.page)
+    if c.gpu > 0.0 { q.m.gpus.push(c.gpu) }
+    let look: f32 = if q.m.opening { 0.25 } else { 0.4 }
+    if q.m.took < look || (q.m.gaps.len() < 8 && q.m.took < 1.2) { return }
+    let l = q.look()
+    q.clear()
+    q.judge(l)
 }
-test "on a slow machine it falls to the lowest and a held tier never moves" {
-    let q = Quality.at(2)
-    for _ in 0..600 { let _ = q.step(0.05) }
-    assert q.tier == 0 && q.scale == 0.5
-    q.hold(3)
-    for _ in 0..600 { assert !q.step(0.05) }
-    assert q.tier == 3 && q.scale == 1.0 && q.pick([1.0, 2.0, 3.0, 4.0]) == 4.0
+fn Quality.clear(mut q: Quality) {
+    q.m.took = 0.0
+    q.m.gaps.clear()
+    q.m.pages.clear()
+    q.m.gpus.clear()
+}
+/// Forgets what it saw, and lets `seconds` pass before it looks again.
+fn Quality.pause(mut q: Quality, seconds: f32) {
+    q.clear()
+    q.m.rest = seconds
+    q.m.bad = 0.0
+    q.restart_calm()
+}
+fn Quality.restart_calm(mut q: Quality) {
+    q.m.calm = 0.0
+    q.m.page = 0.0
+    q.m.gpu = 0.0
+    q.m.past_page = 0.0
+    q.m.past_gpu = 0.0
+    q.m.age = 0.0
+}
+/// The value that `share` of all are below.
+fn upto(mut v: Vec<f32>, share: f32) -> f32 {
+    if v.is_empty() { return 0.0 }
+    v.sort()
+    v[((v.len() - 1).to_f32() * share).round().to_u64()]
+}
+fn Quality.look(mut q: Quality) -> Quarter {
+    // What this machine cannot do better anyway is not late.
+    let limit = std.f32.max(q.goal(), q.m.used) + q.m.beat * 0.4
+    let (sum, late) = (0.0f32, 0u64)
+    for g in q.m.gaps {
+        sum += g
+        if g > limit { late += 1 }
+    }
+    let n = q.m.gaps.len()
+    Quarter { took: q.m.took, gap: sum / n.to_f32(), late: late * 5 > n, even: upto(mut q.m.gaps, 0.9) - upto(mut q.m.gaps, 0.1) < sum / n.to_f32() * 0.15, page: upto(mut q.m.pages, 0.75), gpu: upto(mut q.m.gpus, 0.75) }
+}
+fn Quality.judge(mut q: Quality, l: Quarter) {
+    let goal = q.goal()
+    if q.m.trial.kind != 0 && q.learn(l) { return }
+    if q.m.used > 0.0 && l.gap < q.m.used * 0.8 {
+        // Whatever held it up is gone.
+        q.m.used = 0.0
+        q.m.no_pixels = std.f32.min(q.m.no_pixels, q.m.t + 20.0)
+        q.m.no_tier = std.f32.min(q.m.no_tier, q.m.t + 20.0)
+    }
+    // Only late pictures count. Timers alone prove nothing: cards that work on two frames at once (Apple's) count that time twice.
+    if l.late {
+        q.restart_calm()
+        q.m.bad += if l.gap > goal * 1.7 { 2.0 } else { 1.0 }
+        if q.m.bad >= 2.0 {
+            q.m.bad = 0.0
+            q.lower(l, goal)
+        }
+        return
+    }
+    q.m.bad = std.f32.max(q.m.bad - 0.5, 0.0)
+    q.m.calm += l.took
+    q.m.age += l.took
+    if q.m.age > 5.0 {
+        q.m.past_page = q.m.page
+        q.m.past_gpu = q.m.gpu
+        q.m.page = 0.0
+        q.m.gpu = 0.0
+        q.m.age = l.took
+    }
+    q.m.page = std.f32.max(q.m.page, l.page)
+    q.m.gpu = std.f32.max(q.m.gpu, l.gpu)
+    q.climb(goal)
+}
+/// Compares with how it was before the last change. True when the change was undone, because it was no use.
+fn Quality.learn(mut q: Quality, l: Quarter) -> bool {
+    let x = q.m.trial
+    q.m.trial = Trial {}
+    let r = q.now() / std.f32.max(x.drawn, 0.01)
+    if x.gpu > 0.0 && l.gpu > 0.0 {
+        if x.kind == PIXELS && (r - 1.0).abs() > 0.05 { q.m.share = (q.m.share * 0.5 + ((l.gpu / x.gpu - 1.0) / (r - 1.0)).clamp(0.15, 1.0) * 0.5) }
+        if x.kind == TIER && x.tier != q.tier {
+            let by = l.gpu / x.gpu / (1.0 + q.m.share * (r - 1.0))
+            let steps = (q.tier.to_f32() - x.tier.to_f32()).abs()
+            let one = (if q.tier > x.tier { by } else { 1.0 / by }).max(1.0).pow(1.0 / steps).clamp(1.05, 4.0)
+            for t in std.num.min(q.tier, x.tier)..std.num.max(q.tier, x.tier) { q.m.dearer[t.to_u64()] = one }
+        }
+    }
+    if x.kind == TIER && x.tier < q.tier && q.tier - x.tier == 1 && x.page > 0.0 { q.m.slower[x.tier.to_u64()] = (l.page / x.page).clamp(1.0, 4.0) }
+    if !x.unsure || !l.late || l.gap < x.gap * 0.93 || (l.page < x.page * 0.9 && q.why == .Page) { return false }
+    // Under 25 pictures a second nobody looks at the better picture: it stays low, whatever the reason.
+    if l.gap > 40.0 { return false }
+    // Nothing was won: back to the better picture, and not again for two minutes.
+    if x.kind == PIXELS { q.m.no_pixels = q.m.t + 120.0 } else { q.m.no_tier = q.m.t + 120.0 }
+    q.tier = x.tier
+    q.drawn = x.drawn
+    q.why = .NoUse
+    q.fit(q.w, q.h)
+    q.pause(if x.kind == TIER { 0.8 } else { 0.25 })
+    true
+}
+/// Draws other pixels, or another tier, and remembers how it was.
+fn Quality.change(mut q: Quality, tier: u32, drawn: f32, why: Why, l: Quarter, unsure: bool) {
+    q.m.trial = Trial { kind: if tier == q.tier { PIXELS } else { TIER }, tier: q.tier, drawn: q.now(), gap: l.gap, page: l.page, gpu: l.gpu, unsure }
+    q.why = why
+    let rest: f32 = if tier == q.tier { 0.2 } else { 0.7 }
+    q.tier = tier
+    q.drawn = drawn
+    q.fit(q.w, q.h)
+    q.pause(rest)
+    q.m.waited = 0.0
+}
+fn Quality.lower(mut q: Quality, l0: Quarter, goal: f32) {
+    // No frame keeps the card busy for longer than from one picture to the next.
+    let l = Quarter { gpu: std.f32.min(l0.gpu, l0.gap), ..l0 }
+    let m = q.m.t
+    if q.m.beat < 13.0 && !q.m.sixty && q.tier <= 1 {
+        q.m.sixty = true
+        q.why = .Sixty
+        return q.pause(0.2)
+    }
+    // A climb that was too much is not tried again soon.
+    if m - q.m.climbed < 20.0 { q.m.wait = std.f32.min(q.m.wait * 2.5, 300.0) } else if m - q.m.fell > 180.0 { q.m.wait = 6.0 }
+    q.m.fell = m
+    if q.m.opening && !q.m.stumbled && m < 12.0 && l.gpu > 0.0 && l.gpu < goal * 0.5 {
+        // The page is still busy with its start, and the card is not: soon the quick climb goes on.
+        q.m.stumbled = true
+        q.m.wait = 1.5
+    } else {
+        q.m.opening = false
+        q.m.wait = std.f32.max(q.m.wait, 6.0)
+    }
+    let why = if l.gpu >= goal * FULL { Why.Graphics } else if l.page >= goal * 0.7 { Why.Page } else { Why.Unknown }
+    let least = std.f32.min(q.fewest[q.tier.to_u64()], q.px)
+    let now = q.now()
+    // Under 25 pictures a second it is worth another try, whatever was no use when it went better.
+    let dire = l.gap > 40.0
+    if why == .Page {
+        // Fewer pixels do not help a game that its own code holds up. Fewer things may.
+        // An idle card keeps its pixels, one with work to do has those of the lower tier.
+        if q.tier > 0 && (m >= q.m.no_tier || dire) { return q.change(q.tier - 1, if l.gpu > goal * 0.3 { std.f32.min(now, q.finest[q.tier.to_u64() - 1]) } else { now }, why, l, true) }
+        // A browser's page also waits when its graphics process has too much to do, and that looks like slow code. One try tells.
+        if q.tier == 0 && (m >= q.m.no_pixels || dire) && now > least * 1.08 { return q.change(0, std.f32.max(now * 0.6, least), why, l, true) }
+        q.m.used = l.gap
+        return
+    }
+    let unsure = why == .Unknown
+    let load = if l.gpu > 0.0 && !unsure { l.gpu / goal } else { (l.gap / goal).clamp(1.2, 3.0) }
+    if load > 2.0 && q.tier > 0 && !unsure { return q.change(q.tier - 1, std.f32.max(now * 0.5, std.f32.min(q.fewest[q.tier.to_u64() - 1], q.px)), why, l, false) }
+    if (m >= q.m.no_pixels || dire) && now > least * 1.08 {
+        let r = (1.0 + (0.75 / load - 1.0) / q.m.share).clamp(0.5, 0.85)
+        return q.change(q.tier, std.f32.max(now * r, least), why, l, unsure)
+    }
+    // A card that is known to be idle need not try a lower tier as well.
+    let idle = l.gpu > 0.0 && l.gpu < goal * 0.5
+    if q.tier > 0 && (m >= q.m.no_tier || dire) && !(unsure && idle) { return q.change(q.tier - 1, now, why, l, unsure) }
+    if !unsure { return }
+    // Nothing helps: another program, a browser that saves power, or a slower screen. That is the pace here.
+    if idle && l.even && l.gap < 17.5 {
+        q.m.beat = l.gap
+        q.m.sixty = false
+    } else { q.m.used = l.gap }
+}
+fn Quality.climb(mut q: Quality, goal: f32) {
+    let (t, first) = (q.m.t, q.m.opening)
+    if q.m.calm < (if first { 0.2 } else { 3.0 }) || t - q.m.fell < q.m.wait { return }
+    let (gpu, page, k) = (std.f32.max(q.m.gpu, q.m.past_gpu), std.f32.max(q.m.page, q.m.past_page), q.tier.to_u64())
+    let l = Quarter { took: 0.0, gap: goal, late: false, even: true, page, gpu }
+    let top = std.f32.min(q.finest[k], q.px)
+    let now = q.now()
+    // A graphics card with little to do runs slowly, and a frame then seems dearer than it is: after ten calm seconds a try is worth it.
+    if gpu > goal * EASY && !(q.m.calm > 10.0 && gpu < goal * 0.75) {
+        if q.m.beat < 13.0 && !q.m.sixty && q.tier == 0 && q.m.calm > 1.5 {
+            q.m.sixty = true
+            q.why = .Sixty
+            q.restart_calm()
+        }
+        if q.m.calm > 3.0 { q.m.opening = false }
+        return
+    }
+    if now < top * 0.97 {
+        let r = if gpu > 0.0 { 1.0 + (goal * FULL / gpu - 1.0) / std.f32.max(q.m.share, 0.3) } else { 1.35 }
+        r = std.f32.min(std.f32.min(r, if first { 1.6 } else { 1.35 }), top / now)
+        if r > 1.05 {
+            q.m.climbed = t
+            return q.change(q.tier, now * r, .Spare, l, false)
+        }
+    }
+    if q.tier < q.most && q.m.calm >= (if first { 0.5 } else { 6.0 }) {
+        // The highest tier that should fit, with a few pixels less if need be. Later on, one at a time.
+        let (to, drawn) = (q.tier, now)
+        let cost = gpu
+        let time = page
+        for n in q.tier..q.most {
+            cost *= q.m.dearer[n.to_u64()]
+            time *= q.m.slower[n.to_u64()]
+            let r = if cost > goal * FULL { 1.0 + (goal * FULL / cost - 1.0) / q.m.share } else { 1.0 }
+            let fits = r > 0.6 && now * r >= std.f32.min(q.fewest[n.to_u64() + 1], q.px) * 0.98 && time < goal * FULL
+            let more = n == q.tier || first && gpu > 0.0 && r == 1.0
+            if fits && more && to == n {
+                to = n + 1
+                drawn = now * r
+            }
+        }
+        if to > q.tier {
+            if !q.still && q.m.lull < 0.3 && q.m.waited < (if first { 0.8 } else { 4.0 }) {
+                q.m.waited += 0.3
+                return
+            }
+            q.m.climbed = t
+            return q.change(to, drawn, .Spare, l, false)
+        }
+    }
+    // As good as it gets by itself: then all pictures the screen can show, too.
+    if q.m.sixty && q.tier >= q.most && gpu > 0.0 && gpu < q.m.beat * 0.55 && page < q.m.beat * 0.55 { q.m.sixty = false }
+    if q.m.calm > 3.0 { q.m.opening = false }
 }

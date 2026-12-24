@@ -1,0 +1,108 @@
+namespace pilot
+
+/// A point or a movement in the world.
+@derive(Copy) pub struct Spot { x: f64 = 0.0, y: f64 = 0.0, z: f64 = 0.0 }
+/// Distance on the ground.
+pub fn Spot.flat(a: Spot, b: Spot) -> f64 { std.f64.sqrt((a.x - b.x) * (a.x - b.x) + (a.z - b.z) * (a.z - b.z)) }
+
+pub struct Marker { name: str, at: Spot, text: str = "" }
+/// What a game tells about itself after some ticks, as the verbs `state`, `step` and `act` of the link answer.
+pub struct State {
+    tick: u64 = 0
+    /// Where the player is and where it faces; none in games that do not say.
+    player: Option<Spot> = Option.None
+    yaw: f64 = 0.0
+    /// Where forward leads when that is not where the player faces.
+    heading: Option<f64> = Option.None
+    way: Vec<Spot> = []
+    values: Vec<(str, f64)> = []
+    notes: Vec<(str, str)> = []
+    goals: Vec<(str, bool)> = []
+    markers: Vec<Marker> = []
+    /// Only in the full answer: the names of keys, how far a pixel of the mouse turns, the box of the world.
+    controls: Vec<(str, u64)> = []
+    look: f64 = 0.0
+    bounds: Vec<f64> = []
+    reward: f64 = 0.0
+    done: str = ""
+    hash: str = ""
+    /// The game put the player or the camera elsewhere.
+    cut: bool = false
+    /// A number that is broken: NaN or infinite, which JSON cannot hold.
+    broken: bool = false
+    errors: u64 = 0
+}
+
+fn number(v: Option<view std.json.Value>, or: f64) -> f64 { if v is .Some(x) { x.as_f64() ?? or } else { or } }
+fn text(v: Option<view std.json.Value>) -> str { if v is .Some(x) { x.as_str() ?? "" } else { "" } }
+fn numbers(v: Option<view std.json.Value>) -> Vec<f64> {
+    let out: Vec<f64> = []
+    if v is .Some(l) { for i in 0..l.len() { out.push(number(l.at_view(i), 0.0 / 0.0)) } }
+    out
+}
+fn spot(v: Vec<f64>) -> Option<Spot> {
+    if v.len() < 3 || !(v[0].is_finite() && v[1].is_finite() && v[2].is_finite()) { return .None }
+    .Some(Spot { x: v[0], y: v[1], z: v[2] })
+}
+/// The members of an object as pairs of name and value.
+fn members(v: std.json.Value, key: str, each: |str, std.json.Value| -> ()) {
+    if v.get_view(key) is .Some(o) { match o {
+        .Object { keys, values } => for i in 0..keys.len() { each(keys[i], values[i]) }
+        _ => {}
+    } }
+}
+
+pub fn State.read(v: std.json.Value) -> State {
+    let s = State { tick: number(v.get_view("tick"), 0.0).to_u64(), errors: number(v.get_view("gpuErrors"), 0.0).to_u64(), look: number(v.get_view("look"), 0.0), done: text(v.get_view("done")), hash: text(v.get_view("hash")), bounds: numbers(v.get_view("bounds")) }
+    let p = numbers(v.get_view("player"))
+    if p.len() == 4 {
+        s.player = spot(p)
+        s.yaw = p[3]
+        if s.player.is_none() || !p[3].is_finite() {
+            s.broken = true
+            s.yaw = 0.0
+        }
+    }
+    if v.get_view("heading") is .Some(h) { s.heading = h.as_f64() }
+    if v.get_view("way") is .Some(w) { for i in 0..w.len() { if spot(numbers(w.at_view(i))) is .Some(q) { s.way.push(q) } } }
+    if s.bounds.len() < 6 { s.bounds.clear() }
+    members(v, "values") { k, x => if x.as_f64() is .Some(n) { s.values.push((k.clone(), n)) } else { s.broken = true } }
+    members(v, "notes") { k, x => s.notes.push((k.clone(), x.as_str() ?? "")) }
+    members(v, "goals") { k, x => s.goals.push((k.clone(), x.as_bool() ?? false)) }
+    members(v, "markers") { k, x => if spot(numbers(Option.Some(x))) is .Some(at) { s.markers.push(Marker { name: k.clone(), at, text: text(x.at_view(3)) }) } }
+    members(v, "controls") { k, x => s.controls.push((k.clone(), number(Option.Some(x), 0.0).to_u64())) }
+    if v.get_view("cut") is .Some(x) { s.cut = x.as_bool() ?? false }
+    members(v, "reward") { _, x => s.reward += x.as_f64() ?? 0.0 }
+    s
+}
+pub fn State.marker(s: State, name: str) -> Option<Spot> {
+    for m in s.markers { if m.name == name { return .Some(m.at) } }
+    .None
+}
+pub fn State.value(s: State, name: str) -> Option<f64> {
+    for v in s.values { if v.0 == name { return .Some(v.1) } }
+    .None
+}
+pub fn State.note(s: State, name: str) -> str {
+    for v in s.notes { if v.0 == name { return v.1.clone() } }
+    ""
+}
+/// Equal texts mean equal states, as far as the game tells.
+pub fn State.print(s: State) -> str {
+    let o = "${s.yaw} ${s.heading ?? 0.0}"
+    if s.player is .Some(p) { o.push(" ${p.x} ${p.y} ${p.z}") }
+    for v in s.values { o.push(" ${v.1}") }
+    for v in s.notes { if v.0 != "interface" { o.push(" ${v.1}") } }
+    for g in s.goals { o.push(if g.1 { "+" } else { "-" }) }
+    for m in s.markers { o.push(" ${m.at.x} ${m.at.z} ${m.text}") }
+    o
+}
+
+test "a state is read from the answer of the link" {
+    let v = std.json.Value.parse("{\"id\":1,\"ok\":true,\"tick\":12,\"player\":[1,2,-3.5,0.5],\"heading\":0.25,\"way\":[[0,0,0],[1,0,1]],\"values\":{\"speed\":2.5},\"notes\":{\"menu\":\"play\"},\"goals\":{\"mill\":false,\"coin\":true},\"markers\":{\"mill\":[6,0,-19,\"x\"]},\"controls\":{\"jump\":44},\"reward\":{\"a\":1,\"b\":0.5},\"done\":\"won\"}")?
+    let s = State.read(v)
+    let p = s.player ?? Spot {}
+    assert s.tick == 12 && p.z == -3.5 && s.yaw == 0.5 && s.way.len() == 2 && s.note("menu") == "play" && !s.broken
+    assert s.goals[1].1 && s.controls[0].1 == 44 && s.reward == 1.5 && s.done == "won" && (s.marker("mill") ?? Spot {}).z == -19.0
+    assert State.read(std.json.Value.parse("{\"player\":[null,2,3,0]}")?).broken
+}

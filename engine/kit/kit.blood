@@ -50,13 +50,15 @@ pub struct KitDesc {
     pub pause_away: bool = true
     /// More items for the title, between Play and Settings, such as "Play together". `Kit.picked` tells which was chosen.
     pub more: Vec<str> = []
+    /// More items for the pause menu, below Resume, such as "Invite a friend". `Kit.picked_paused` tells which was chosen.
+    pub more_paused: Vec<str> = []
     /// False leaves out clouds and air, for games seen from above or from the side.
     pub sky: bool = true
     pub weather: sky.Weather = sky.Weather.FAIR
     /// Degrees of the sun above the horizon and clockwise from north.
     pub sun: f32 = 38.0
     pub bearing: f32 = 215.0
-    /// Antialiasing over time (`gfx.Post.taa`) on every quality level. Low and Medium draw a smaller picture and always have it, to fill that up.
+    /// Antialiasing over time (`gfx.Post.taa`) on every quality level. It costs as much as half a million pixels more.
     /// Edges then hold still in motion; slow pans get a little softer, and so does the detail of moving cloth and water.
     pub taa: bool = false
     /// Music, or none.
@@ -116,6 +118,11 @@ pub struct Kit {
     pub mix: mixer.Mixer
     pub ui: ui.Ui
     pub settings: ui.Settings
+    /// How much is drawn: found while the game runs, or chosen in the settings, see `app.Quality`. The kit sees to pixels, shadows, clouds, air and a `Country`;
+    /// ask `k.quality.pick([…])` for what else the game can do with less of.
+    pub quality: app.Quality
+    /// True in the first frame and in every one in which the tier has changed: what is built for a tier is built then.
+    pub regrade: bool = true
     pub actions: logic.Actions
     pub rig: seq.Rig
     /// What the next picture is seen through. `follow` sets it.
@@ -130,11 +137,13 @@ pub struct Kit {
     pub reel: Option<Reel> = Option.None
     /// Which of `KitDesc.more` was chosen in the last frame.
     pub picked: Option<u64> = Option.None
+    /// The same for `KitDesc.more_paused`.
+    pub picked_paused: Option<u64> = Option.None
     /// A page of the game stands in front, drawn between `begin` and `drawing`: the kit leaves out its own menu meanwhile.
     pub aside: bool = false
     /// Ticks played since the last start.
     pub ticks: u64 = 0
-    /// Metres from the eye to the last sharp shadow.
+    /// Metres from the eye to the last sharp shadow, on High. Lower tiers take a share, but none less than 40.
     pub shadows: f32 = 160.0
     /// Still water, drawn with the rest. A `Level` fills it.
     pub pools: Pools
@@ -214,8 +223,6 @@ pub struct Kit {
     /// The game draws one view only, by `open_scene`.
     lone: bool = false
     warned: bool = false
-    /// `Post.target_ms` as the game set it, while a view has its share.
-    budget: f32 = 0.0
     /// Recording time of the last frame, nanoseconds.
     pub cpu_ns: u64 = 0
     began: u64 = 0
@@ -229,7 +236,7 @@ pub fn Kit.open(move d: KitDesc) -> Kit needs { rhi.Host, rhi.Plat } {
     let bot = agent.Agent.open()
     let f = gfx.Frame.new()
     let u = ui.Ui.new()
-    let s = ui.Settings {}
+    let s = ui.Settings { quality: ui.AUTOMATIC }
     let themes = ui.themes()
     for i in 0..themes.len() { if themes[i].name == d.theme { s.theme = i } }
     // Where compute shaders are missing the volume of air costs more: a coarser one does.
@@ -242,7 +249,11 @@ pub fn Kit.open(move d: KitDesc) -> Kit needs { rhi.Host, rhi.Plat } {
             seq.Rig.new(seq.RigDesc {})
         }
     }
+    let q = app.Quality.start()
+    // Tools see the same picture on every machine.
+    if bot.on { q.fix(2) }
     let k = Kit {
+        quality: q
         batch: gfx.Batch.new(f), fx: vfx.Vfx.new(f, vfx.VfxDesc {}), mix: mixer.Mixer.new(), ui: u, settings: s, actions: logic.Actions.new(), pools: Pools.new(f), paint: ui.Painter.new(), pad: ui.Pad.new(), pads: app.Pads.new(), shaker: app.Shaker.new(), gyro: app.Gyro.new(), agent: bot
         rig, air, app: a, frame: f, desc: d
     }
@@ -338,6 +349,11 @@ pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, rhi.Plat } {
     }
     if !k.agent.begin(mut k.app) { return false }
     k.began = std.perf.now_ns()
+    if k.reel.is_some() { k.quality.fix(2) }
+    k.settings.steer(mut k.quality)
+    k.quality.still = k.menu != .Play || k.app.veiled
+    let first = k.app.frame <= 1
+    k.regrade = k.quality.tick(k.app) || first
     let dt = k.app.dt
     let was_drawn = k.drawn
     k.drawn = k.agent.drawing()
@@ -508,12 +524,17 @@ fn Kit.turned(mut k: Kit, dt: f32) needs { rhi.Plat } {
 pub fn Kit.tick(mut k: Kit) -> bool {
     if k.left == 0 { return false }
     k.left -= 1
+    k.step()
+    true
+}
+/// The same for a game that counts the ticks itself, because they go on while a menu is open: call it at the start of each. `Lobby.tick` does.
+/// Without it `k.actions` never hears a key, and effects stand still.
+pub fn Kit.step(mut k: Kit) {
     k.fresh = false
     k.ticks += 1
     k.actions.step()
     for p in 0..k.seats.len() { if p != k.me { k.seats[p].actions.step() } }
     let _ = k.fx.tick()
-    true
 }
 /// How far the picture lies between the last two ticks, 0..1. Draw what moves, and film it, at `was.lerp(now, k.alpha())`: on a
 /// screen of 60 pictures a second it is 1, on others motion stays even.
@@ -539,6 +560,12 @@ fn Kit.go(mut k: Kit, m: Menu) {
     k.menu = m
     k.turn = math.Vec2.ZERO
     for s in mut k.seats { s.turn = math.Vec2.ZERO }
+}
+/// Lays a page of the game's own over a round, or takes it away again: as in the pause menu the mouse is free and nothing is steered, but the kit shows no menu.
+/// On the title it only sets `aside`.
+pub fn Kit.lay_aside(mut k: Kit, on: bool) {
+    k.aside = on
+    if on && k.menu == .Play { k.go(.Pause) } else if !on && k.menu == .Pause { k.go(.Play) }
 }
 /// Ends the round and shows a closing screen with 0 to 3 stars.
 pub fn Kit.over(mut k: Kit, title: str, stars: u32, rows: [ui.Score]) {
@@ -720,10 +747,11 @@ pub fn Kit.open_scene(mut k: Kit) -> rhi.Cmd needs { rhi.Host, rhi.Plat } {
     k.lone = true
     k.open_view(v)
 }
-/// How finely the pictures are drawn, by the quality the player chose.
-fn Kit.set_scale(mut k: Kit) {
-    k.frame.post.scale = match k.settings.quality { 0 => 0.6, 1 => 0.8, _ => 1.0 }
-    k.frame.post.taa = k.desc.taa || k.frame.post.scale < 1.0
+/// How finely the pictures are drawn.
+fn Kit.grade(mut k: Kit) needs { rhi.Host } {
+    k.frame.grade(k.quality.tier, k.quality.scale)
+    k.frame.post.taa = k.desc.taa
+    for s in mut k.air { s.grade(mut k.frame, k.quality.tier, k.quality.scale) }
 }
 /// Sky, weather and light for a picture of `w` x `h` seen through `cam`, with what a recording may vary.
 fn Kit.weather_for(mut k: Kit, w: u32, h: u32, cam: gfx.Camera) -> gfx.Environment needs { rhi.Host } {
@@ -744,7 +772,7 @@ fn Kit.weather_for(mut k: Kit, w: u32, h: u32, cam: gfx.Camera) -> gfx.Environme
     }
     if k.air_now is .Some(a) { e.wetness = std.f32.max(e.wetness, a.wet) }
     e.exposure *= k.agent.vary("exposure", 1.0)
-    e.shadow_distance = k.shadows
+    e.shadow_distance = std.f32.max(k.shadows * k.quality.pick([0.5, 0.75, 1.0, 1.25]), std.f32.min(k.shadows, 40.0))
     e.exposure *= 0.6 + 0.8 * k.settings.brightness
     e
 }
@@ -875,6 +903,7 @@ fn Kit.start_over(mut k: Kit) {
 fn Kit.menus(mut k: Kit) needs { rhi.Plat } {
     k.ui.whole()
     k.picked = .None
+    k.picked_paused = .None
     if k.aside { return }
     match k.menu {
         .Play => {}
@@ -894,20 +923,23 @@ fn Kit.menus(mut k: Kit) needs { rhi.Plat } {
             } else if n <= more { k.picked = .Some(n - 1) } else if n + 1 < items.len() { k.go(.Page) } else { k.open_settings(.Title) } }
         }
         .Page => if k.page_screen() { k.go(.Title) }
-        .Pause => match k.ui.pause_screen() {
-            .None => {}
-            .Resume => k.go(.Play)
-            .Restart => k.start_over()
-            .Settings => k.open_settings(.Pause)
-            .Quit => k.go(.Title)
+        .Pause => {
+            let pick = k.ui.pause_with(k.desc.more_paused)
+            k.picked_paused = pick.1
+            match pick.0 {
+                .None => {}
+                .Resume => k.go(.Play)
+                .Restart => k.start_over()
+                .Settings => k.open_settings(.Pause)
+                .Quit => k.go(.Title)
+            }
         }
         .Settings => {
             let names = [t.name.clone() for t in ui.themes()]
             let s = k.settings
             s.language = k.ui.strings.current
             let tongues = if k.ui.strings.langs.len() > 1 { k.ui.strings.names() } else { [] }
-            let done = k.ui.settings_screen(mut s, names, tongues, ["@ui.low", "@ui.medium", "@ui.high"])
-            s.quality = std.num.min(s.quality, 2)
+            let done = k.ui.settings_screen(mut s, names, tongues, ui.QUALITIES)
             if s.language < tongues.len() && s.language != k.ui.strings.current {
                 k.ui.strings.current = s.language
                 k.tongue = k.ui.strings.language()

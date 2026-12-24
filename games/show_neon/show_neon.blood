@@ -3,6 +3,7 @@ namespace show_neon
 
 struct Loading { step: u32 = 0, kit: Kit, town: Town, sounds: u32 = 0 }
 pub struct Game {
+    quality: app.Quality
     app: app.App
     frame: gfx.Frame
     batch: gfx.Batch
@@ -11,7 +12,6 @@ pub struct Game {
     pen: ui.Painter
     load: Option<Loading>
     play: Option<Play> = Option.None
-    holo: rhi.Group = rhi.Group {}
     warm: u32 = 0
     /// Milliseconds of script a frame, smoothed, and of each pass on the GPU, for the README.
     slow: f32 = 0.0
@@ -28,11 +28,10 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     if app.packs() { f.pack_textures() }
     let n = Night.new()
     f.post = gfx.Post { auto_exposure: 0.25, min_ev: -1.0, max_ev: 1.2, bloom: 0.085, bloom_spread: 0.72, contrast: 1.06, saturation: 1.05, highlights: 0.62, shadows: 0.98, lift: v3(0.001, 0.0025, 0.002), vignette: 0.30, ao: 0.8, ao_radius: 0.7, sharpen: 0.25, grain: 0.012 }
-    if app.env("SCALE") is .Some(s) { f.post.scale = (std.num.parse_f64(s) catch { std.Malformed { .. } => 1.0f64 }).to_f32() } else if !a.headless { f.post.target_ms = 11.0 }
     let b = gfx.Batch.new(f)
     let crew = film.Film.open(mut a, mut f)
     n.marks = !crew.on
-    Game { app: a, agent: link, film: crew, frame: f, batch: b, night: n, canvas: ui.Canvas.new(), pen: ui.Painter { timer: 0, blur_timer: 0, ..ui.Painter.new() }, load: .Some(Loading { kit: Kit.new(420000), town: Town {} }) }
+    Game { quality: app.Quality.start(), app: a, agent: link, film: crew, frame: f, batch: b, night: n, canvas: ui.Canvas.new(), pen: ui.Painter { timer: 0, blur_timer: 0, ..ui.Painter.new() }, load: .Some(Loading { kit: Kit.new(420000), town: Town {} }) }
 }
 /// One piece of the world. True when the street stands.
 fn build(mut g: Game, mut l: Loading) -> bool needs { rhi.Host, rhi.Plat } {
@@ -130,6 +129,9 @@ fn draw(mut g: Game, mut p: Play) needs { rhi.Host, rhi.Plat } {
         let v: Vec<f32> = [(std.num.parse_f64(x) catch { std.Malformed { .. } => 0.0f64 }).to_f32() for x in s.split(",")]
         if v.len() >= 6 { cam = gfx.Camera { eye: v3(v[0], v[1], v[2]), target: v3(v[3], v[4], v[5]), fov: if v.len() > 6 { v[6] } else { 0.8 }, near: 0.05 } }
     }
+    if g.film.on || g.agent.on { g.quality.fix(2) }
+    let _ = g.quality.tick(g.app)
+    if !g.film.on { g.frame.grade(g.quality.tier, g.quality.scale) }
     let env = gfx.Environment { sun_dir: v3(0.1, -1.0, 0.1), sun_color: math.Vec3.ZERO, wetness: 0.0, shadow_distance: 30.0, wind: v3(0.6, 0.0, 0.3), exposure: 1.0 }
     if g.film.on {
         g.film.ride(p.walk.steady())
@@ -144,65 +146,13 @@ fn draw(mut g: Game, mut p: Play) needs { rhi.Host, rhi.Plat } {
         g.batch.between(t, fresh)
         p.fx.look_back(p.ticks.back())
     }
-    let time = p.time - p.ticks.back()
-    p.set_levels()
-    p.collect()
-    let figures: Vec<f32> = []
-    p.figures(mut figures)
-    p.fx.lights(mut p.lights)
-    g.batch.clear()
-    p.show(mut g.batch)
-    g.batch.upload()
     g.agent.label(mut g.frame)
-    g.frame.begin(g.app.w, g.app.h, time.to_f64(), cam, env, p.lights)
-    g.night.fit(g.frame)
-    g.night.figure_count = figures.len().to_u32() / 24
-    if figures.len() > 0 { rhi.write_f32(g.night.figures, 0, figures) }
-    if g.holo.id == 0 { g.holo = g.night.bind(g.night.script, g.night.figures) }
-    // Numbers for the shaders.
-    let u: Vec<f32> = [time, 1.0, (g.warm % 4).to_f32(), 1.0, p.pulse_at.x, p.pulse_at.y, p.pulse_at.z, p.pulse_age, p.pulse_color.x, p.pulse_color.y, p.pulse_color.z, 2.2 * (1.0 - anim.smooth(1.5, 4.5, p.pulse_age))]
-    for i in 0..12u64 { if i < p.town.steam.len() { for v in [p.town.steam[i].x, p.town.steam[i].y, p.town.steam[i].z, p.town.steam[i].w] { u.push(v) } } else { for _ in 0..4 { u.push(0.0) } } }
-    for v in p.levels { for _ in 0..4 { u.push(v) } }
-    for i in 0..3u64 {
-        let q = p.town.goals[i]
-        for v in [q.at.x - q.side * 0.55, KERB, q.at.z, if p.tasks[i].done { 0.0f32 } else { 1.0f32 }] { u.push(v) }
-    }
-    for i in 0..3u64 {
-        let q = p.town.goals[i].color
-        for v in [q.x, q.y, q.z, p.next[i]] { u.push(v) }
-    }
-    rhi.write_f32(g.night.uni, 0, u)
-    let f = g.frame
-    let c = rhi.Cmd.new()
-    for k in f.shadows() {
-        // No sun tonight: only lamps throw shadows.
-        if k < gfx.CASCADES { continue }
-        f.begin_shadow(mut c, k)
-        g.night.cast(mut c)
-        g.batch.cast(mut c)
-        c.end()
-    }
-    p.fx.upload()
-    p.fx.compute(f, mut c, true)
-    g.night.fill(f, mut c, g.warm < 4)
-    g.night.draw_mirror(f, mut c)
-    f.begin_opaque(mut c)
-    g.night.draw(mut c)
-    g.batch.draw(mut c)
-    p.fx.draw(mut c)
-    c.end()
-    f.begin_late(mut c)
-    g.night.draw_late(mut c, g.holo)
-    g.batch.draw_late(mut c)
-    p.fx.draw_late(mut c)
-    c.end()
-    f.finish(mut c)
+    let c = g.night.picture(mut p, mut g.frame, mut g.batch, (g.app.w, g.app.h), cam, env)
     g.canvas.begin(g.app.w.to_f32(), g.app.h.to_f32())
     if app.env("HUD") is .None && !g.film.on && !g.agent.recording() { p.hud(mut g.canvas, cam, g.app.w.to_f32(), g.app.h.to_f32()) }
     if !g.agent.bare() { g.pen.draw(mut g.canvas, mut c, .None) }
     g.agent.count(c)
     let _ = c.submit()
-    g.frame = f
     g.agent.labelled(mut g.frame)
     g.film.end(mut g.app)
     g.warm += 1

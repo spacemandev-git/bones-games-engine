@@ -5,7 +5,7 @@ namespace record
 @derive(std.Json) pub struct Note {
     k: u64
     name: str
-    kind: Kind
+    kind: pilot.Kind
     split: str
     variant: u64 = 0
     /// Empty for an episode in the data set.
@@ -36,8 +36,8 @@ namespace record
     classes: Vec<str> = []
     numbers: Vec<u64> = []
 }
-fn Note.atlas(n: Note, cell: f64) -> Atlas {
-    let a = Atlas.new(cell)
+fn Note.atlas(n: Note, cell: f64) -> pilot.Atlas {
+    let a = pilot.Atlas.new(cell)
     for i in 0..n.squares.len() { a.count(n.squares[i], n.visits[i]) }
     for i in 0..n.keys.len() { a.press(n.keys[i], n.pressed[i]) }
     for k in n.deadly { a.fell(k, 1) }
@@ -54,9 +54,9 @@ fn own_classes() -> Vec<(str, u64)> {
 /// Everything the workers share, under one lock.
 pub struct Board {
     plan: Plan
-    model: Model
+    model: pilot.Model
     out: str
-    script: Vec<Event>
+    script: Vec<pilot.Event>
     /// Episodes of another data set, to be played again.
     again: Vec<Job> = []
     /// The next number to give out, players given out so far, and the next number to deal with.
@@ -66,7 +66,7 @@ pub struct Board {
     waiting: Map<u64, Outcome>
     notes: Vec<Note> = []
     /// Everything seen up to and with `base_to` episodes.
-    base: Atlas
+    base: pilot.Atlas
     base_to: u64 = 0
     shards: Map<str, Shard>
     shard_limit: u64
@@ -120,7 +120,7 @@ pub fn near_equal(a: Note, b: Note, cell: f64) -> bool {
     if n < 5 || std.num.max(a.held.len(), b.held.len()) - n > n / 20 { return false }
     let same: u64 = 0
     for i in 0..n {
-        if a.held[i] == b.held[i] && size(a.path[i * 2] - b.path[i * 2], a.path[i * 2 + 1] - b.path[i * 2 + 1]) < cell * 0.5 { same += 1 }
+        if a.held[i] == b.held[i] && pilot.size(a.path[i * 2] - b.path[i * 2], a.path[i * 2 + 1] - b.path[i * 2 + 1]) < cell * 0.5 { same += 1 }
         // Early out: it can no longer reach 95 of 100.
         if (i + 1 - same) * 20 > n { return false }
     }
@@ -141,7 +141,7 @@ fn Board.give(mut b: Board) -> Option<Job> {
     .Some(t)
 }
 /// What is known up to episode `k - lag`: the same however many games run at once.
-fn Board.world(mut b: Board, k: u64) -> Atlas {
+fn Board.world(mut b: Board, k: u64) -> pilot.Atlas {
     let to = if k > b.plan.lag { k - b.plan.lag } else { 0 }
     let a = b.base.clone()
     for i in b.base_to..std.num.min(to, b.notes.len()) { a.add(b.notes[i].atlas(b.base.cell)) }
@@ -171,7 +171,7 @@ fn Board.settle(mut b: Board, o: Outcome) needs { std.sys.Fs } fails { std.sys.I
     let hs: Vec<u64> = o.own.keys.keys_view().to_vec()
     let n = Note {
         k: t.k, name: t.name.clone(), kind: t.kind, split: t.split.clone(), variant: t.variant, frames: o.frames, ticks: o.ticks, hash: o.last.clone(),
-        still: o.still, idle: o.idle, metres: round2(o.metres), held: o.held.clone(), path: [round2(x) for x in o.path],
+        still: o.still, idle: o.idle, metres: pilot.round2(o.metres), held: o.held.clone(), path: [pilot.round2(x) for x in o.path],
         squares: ks.clone(), visits: [o.own.seen.lookup(q) ?? 0 for q in ks], deadly: o.own.deadly.keys_view().to_vec(), keys: hs.clone(), pressed: [o.own.keys.lookup(q) ?? 0 for q in hs],
         goals: o.goals.clone(), offered: o.offered.clone(), light: o.light, actions: if o.actions_are == b.actions { "" } else { o.actions_are.clone() }, classes: [c.0.clone() for c in o.classes], numbers: [c.1 for c in o.classes],
     }
@@ -216,7 +216,7 @@ fn Board.settle(mut b: Board, o: Outcome) needs { std.sys.Fs } fails { std.sys.I
         for i in b.notes.len() - IN_VAIN..b.notes.len() { if b.notes[i].dropped.is_empty() { vain = false } }
         if vain {
             b.stop = true
-            b.why = "stopped: none of the last $IN_VAIN episodes was of use, the last one because: ${if b.notes[b.notes.len() - 1].dropped == "broke" { clean(o.broke) } else { b.notes[b.notes.len() - 1].dropped.clone() }}"
+            b.why = "stopped: none of the last $IN_VAIN episodes was of use, the last one because: ${if b.notes[b.notes.len() - 1].dropped == "broke" { pilot.clean(o.broke) } else { b.notes[b.notes.len() - 1].dropped.clone() }}"
         }
     }
     if b.shard(t.split).bytes > b.shard_limit { b.close_shard(t.split)? }
@@ -299,12 +299,12 @@ fn Board.recipe(b: Board, o: Outcome, shard: str) -> str {
     let p = b.plan
     let t = o.task
     let l = "{\"id\":\"${t.name}\",\"split\":\"${t.split}\",\"shard\":\"$shard\",\"game\":${std.json.encode(p.game)},\"build\":\"${p.build}\",\"engine\":\"${p.engine}\",\"seed\":${t.seed},\"variant\":${t.variant},\"given\":\"${t.given}\",\"varied\":${o.varied}"
-    l.push(",\"player\":\"${t.who}\",\"frames\":${o.frames},\"t0\":${t.before + WARM},\"moment\":${if t.moment.is_empty() { "null" } else { "\"${t.moment}\"" }},\"every\":${p.every},\"fps\":${60 / p.every},\"ticks\":${o.ticks},\"size\":[${p.w},${p.h}],\"layers\":\"${p.layers}\"")
-    l.push(",\"end\":{\"terminated\":${o.terminated},\"truncated\":${!o.terminated},\"why\":${std.json.encode(o.why)}},\"goals\":${quoted(o.goals)},\"reward\":${round2(o.reward)},\"still\":${round2(o.still)},\"idle\":${round2(o.idle)},\"metres\":${round2(o.metres)},\"light\":${round2(o.light)},\"player_id\":${o.player_id}")
+    l.push(",\"player\":\"${t.who}\",\"frames\":${o.frames},\"t0\":${t.before + pilot.WARM},\"moment\":${if t.moment.is_empty() { "null" } else { "\"${t.moment}\"" }},\"every\":${p.every},\"fps\":${60 / p.every},\"ticks\":${o.ticks},\"size\":[${p.w},${p.h}],\"layers\":\"${p.layers}\"")
+    l.push(",\"end\":{\"terminated\":${o.terminated},\"truncated\":${!o.terminated},\"why\":${std.json.encode(o.why)}},\"goals\":${quoted(o.goals)},\"reward\":${pilot.round2(o.reward)},\"still\":${pilot.round2(o.still)},\"idle\":${pilot.round2(o.idle)},\"metres\":${pilot.round2(o.metres)},\"light\":${pilot.round2(o.light)},\"player_id\":${o.player_id}")
     l.push(",\"hash\":${quoted(o.hashes)},\"last\":\"${o.last}\",\"actions\":[")
     for i in 0..o.actions.len() {
         let e = o.actions[i]
-        l.push("${if i > 0 { "," } else { "" }}[${e.tick},${e.kind},${e.code},${plain(e.x)},${plain(e.y)}]")
+        l.push("${if i > 0 { "," } else { "" }}[${e.tick},${e.kind},${e.code},${pilot.plain(e.x)},${pilot.plain(e.y)}]")
     }
     l.push("]}")
     l
@@ -369,7 +369,7 @@ fn given(m: std.sync.Mutex<Board>) -> Option<Job> needs { std.sys.Clock } {
     }
 }
 /// Waits for its turn to play; false when the run is over. The game is loaded and idle meanwhile, and told that it is not forgotten.
-fn turn(m: std.sync.Mutex<Board>, mut g: Game) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Poll, std.os.Libc } fails { Gone } {
+fn turn(m: std.sync.Mutex<Board>, mut g: Game) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Poll, std.os.Libc } fails { pilot.Gone } {
     let told = ms()
     loop {
         if over(m) { return false }
@@ -392,22 +392,22 @@ pub fn work(m: std.sync.Mutex<Board>, l: Launch, place: u64) needs { std.sys.Fs,
     let name = "game-$place"
     let log = "${l.logs}/$name.log"
     while given(m) is .Some(t) {
-        let o = Outcome { task: t.clone(), own: Atlas.new(m.with { mut b => b.base.cell }) }
-        let ended = try { l.one(m, t, name, mut o)? } catch { Gone { why } => .Some(why) }
+        let o = Outcome { task: t.clone(), own: pilot.Atlas.new(m.with { mut b => b.base.cell }) }
+        let ended = try { l.one(m, t, name, mut o)? } catch { pilot.Gone { why } => .Some(why) }
         if o.card && !over(m) {
             // The card's fault or a fault of the engine: once it may happen, twice it would spoil the data.
-            o = Outcome { task: t.clone(), own: Atlas.new(o.own.cell) }
-            ended = try { l.one(m, t, name, mut o)? } catch { Gone { why } => .Some(why) }
+            o = Outcome { task: t.clone(), own: pilot.Atlas.new(o.own.cell) }
+            ended = try { l.one(m, t, name, mut o)? } catch { pilot.Gone { why } => .Some(why) }
             if o.card { m.with { mut b =>
                 b.stop = true
-                b.why = "stopped: ${t.name} (episode ${t.line()}) failed twice, in two processes. ${clean(ended ?? "")}"
+                b.why = "stopped: ${t.name} (episode ${t.line()}) failed twice, in two processes. ${pilot.clean(ended ?? "")}"
             } }
         }
         if ended is .Some(why) {
             // Stopped from outside: no fault of the game, and the episode is played another time.
             if over(m) { return }
-            o.broke = clean(why)
-            o.log = [clean(x) for x in tail(log)]
+            o.broke = pilot.clean(why)
+            o.log = [pilot.clean(x) for x in tail(log)]
         }
         m.with { mut b => b.take(move o) catch { std.sys.IoError { path, .. } => {
             b.stop = true
@@ -416,12 +416,12 @@ pub fn work(m: std.sync.Mutex<Board>, l: Launch, place: u64) needs { std.sys.Fs,
     }
 }
 /// One episode from the start of the game to its end; says what broke.
-fn Launch.one(l: Launch, m: std.sync.Mutex<Board>, t: Job, name: str, mut o: Outcome) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc } fails { Gone } {
+fn Launch.one(l: Launch, m: std.sync.Mutex<Board>, t: Job, name: str, mut o: Outcome) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc } fails { pilot.Gone } {
     let mine = l.clone()
     mine.env.push("BONES_EPISODE=${t.line()}")
     let g = mine.start(name)?
     defer Game.end(move g)
-    if g.begin(t)?.is_none() { fail Gone { why: "the game cannot start this episode, not even in a new process" } }
+    if g.begin(t)?.is_none() { fail pilot.Gone { why: "the game cannot start this episode, not even in a new process" } }
     if !turn(m, mut g)? { return .Some("") }
     let (plan, model, world, out) = m.with { mut b => (b.plan.clone(), b.model.clone(), b.world(t.k), b.out.clone()) }
     let path = "$out/.record/${t.name}"
@@ -435,7 +435,7 @@ fn Launch.one(l: Launch, m: std.sync.Mutex<Board>, t: Job, name: str, mut o: Out
             play(mut g, plan, model, t, world, path, mut o, || !over(m), |s| try c.answer(s, 10000))?
         }
         Option<str>.None
-    } catch { Gone { why } => .Some(why) }
+    } catch { pilot.Gone { why } => .Some(why) }
     o.ms = ms() - t0
     m.with { mut b => b.playing -= 1 }
     broke
@@ -445,34 +445,24 @@ fn tail(log: str) -> Vec<str> needs { std.sys.Fs } {
     let from = if l.len() > 30 { l.len() - 30 } else { 0 }
     [l[i].clone() for i in from..l.len()]
 }
-/// Without paths: only the last part of each stays.
-fn clean(t: str) -> str {
-    let l = [w.clone() for w in t.split(" ")]
-    for i in 0..l.len() { if l[i].contains("/home/") || l[i].contains("/tmp/") || l[i].contains("/Users/") {
-        let q = l[i].split("/")
-        l[i] = q[q.len() - 1].clone()
-    } }
-    std.text.join(l, " ")
-}
-
 /// A player that is another program. It reads the state of the game, one line of JSON at a time, and answers each with a line of
 /// events: `1:26:0:0 4:0:12:-3` presses W and moves the mouse. An empty line goes on as before.
 linear struct Outside { child: std.sys.IoChild, rx: std.bytes.Bytes }
-fn Outside.start(cmd: str, log: str) -> Outside needs { std.sys.Process } fails { Gone } {
+fn Outside.start(cmd: str, log: str) -> Outside needs { std.sys.Process } fails { pilot.Gone } {
     let c = std.sys.command("sh")
     c.args = ["-c", cmd.clone()]
-    let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .File { path: log.clone() }, own_group: true, reset_sigpipe: true }) catch { std.sys.IoError { .. } => fail Gone { why: "cannot start $cmd" } }
+    let child = std.sys.spawn_io(c, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .File { path: log.clone() }, own_group: true, reset_sigpipe: true }) catch { std.sys.IoError { .. } => fail pilot.Gone { why: "cannot start $cmd" } }
     Outside { child: move child, rx: std.bytes.Bytes.new() }
 }
 /// Its answer; nothing once it has ended. One that does not read or does not answer within `within` milliseconds breaks the episode.
-fn Outside.answer(mut c: Outside, state: str, within: u64) -> str needs { std.sys.Clock } fails { Gone } {
+fn Outside.answer(mut c: Outside, state: str, within: u64) -> str needs { std.sys.Clock } fails { pilot.Gone } {
     let (line, sent, t0) = ("$state\n", 0u64, ms())
     while sent < line.len() {
         // A pipe holds little: whoever never reads would stop a plain `write_all` for good.
         let n = c.child.write_some(std.bytes.of_str(line)[sent..line.len()]) catch { std.sys.IoError { kind, .. } => if kind == .WouldBlock { 0 } else { return "" } }
         sent += n
         if n > 0 { continue }
-        if ms() - t0 >= within { fail Gone { why: "your program did not read what the game told it within ${within / 1000} s" } }
+        if ms() - t0 >= within { fail pilot.Gone { why: "your program did not read what the game told it within ${within / 1000} s" } }
         nap(2)
     }
     loop {
@@ -483,7 +473,7 @@ fn Outside.answer(mut c: Outside, state: str, within: u64) -> str needs { std.sy
             return t
         }
         let gone = ms() - t0
-        if gone >= within { fail Gone { why: "your program did not answer within ${within / 1000} s; does it write a whole line, and send it at once (flush)?" } }
+        if gone >= within { fail pilot.Gone { why: "your program did not answer within ${within / 1000} s; does it write a whole line, and send it at once (flush)?" } }
         let n = c.child.read_stdout_within(mut c.rx, (within - gone) * 1000000) catch { std.sys.IoError { kind, .. } => if kind == .TimedOut { continue } else { 0 } }
         if n == 0 { return "" }
         continue
@@ -500,11 +490,11 @@ fn plan_of(branches: u64) -> Plan {
         light: true, camera: false, lag: 4, cut: 3.0, branches,
     }
 }
-fn board_of(dir: str) -> Board { Board { plan: plan_of(1), model: Model { controls: [Control { name: "go", key: 26 }] }, out: dir.clone(), script: [], counts: [0, 0], waiting: Map.new<u64, Outcome>(), base: Atlas.new(1.0), shards: Map.new<str, Shard>(), shard_limit: 9000 } }
+fn board_of(dir: str) -> Board { Board { plan: plan_of(1), model: pilot.Model { controls: [pilot.Control { name: "go", key: 26 }] }, out: dir.clone(), script: [], counts: [0, 0], waiting: Map.new<u64, Outcome>(), base: pilot.Atlas.new(1.0), shards: Map.new<str, Shard>(), shard_limit: 9000 } }
 /// What a game would have made of it: number 3 breaks, number 6 goes as number 1 did.
 fn toy(b: Board, t: Job) -> Outcome needs { std.sys.Fs } fails { std.sys.IoError } {
     let like = if t.k == 6 { 1 } else { t.k }
-    let o = Outcome { task: t.clone(), own: Atlas.new(1.0), frames: 20, ticks: 57, last: "end$like", hashes: ["a$like"], why: "time" }
+    let o = Outcome { task: t.clone(), own: pilot.Atlas.new(1.0), frames: 20, ticks: 57, last: "end$like", hashes: ["a$like"], why: "time" }
     if t.k == 3 {
         o.broke = "blood trap"
         return o
@@ -512,7 +502,7 @@ fn toy(b: Board, t: Job) -> Outcome needs { std.sys.Fs } fails { std.sys.IoError
     for i in 0..8u64 {
         o.held.push((like + i) % 3)
         for x in [like.to_f64() * 5.0, i.to_f64()] { o.path.push(x) }
-        let _ = o.own.enter(Spot { x: like.to_f64(), z: i.to_f64() })
+        let _ = o.own.enter(pilot.Spot { x: like.to_f64(), z: i.to_f64() })
     }
     let tar = std.bytes.Bytes.new()
     episode.tar_add(mut tar, "${t.name}-000000.json", Vec.filled(1500, 32u8))
@@ -584,9 +574,9 @@ test "a run that is stopped and one with many games at once give the same data a
 }
 /// What an outside player says to one line, or why it is of no use.
 fn said(cmd: str, state: str) -> str needs { std.sys.Process, std.sys.Clock } {
-    let c = Outside.start(cmd, "/dev/null") catch { Gone { why } => return why }
+    let c = Outside.start(cmd, "/dev/null") catch { pilot.Gone { why } => return why }
     defer Outside.end(move c)
-    c.answer(state, 1000) catch { Gone { why } => why }
+    c.answer(state, 1000) catch { pilot.Gone { why } => why }
 }
 test "a program that plays and never reads, or never answers, ends its episode instead of holding up the recorder" {
     provide { std.sys.Host } {
@@ -664,7 +654,7 @@ test "an episode in pieces stands in the shard as one in a single file does" {
             }
             episode.tar_end(mut whole)
             std.sys.Fs.write("$path.tar", std.bytes.Bytes.into_vec(move whole))?
-            let shard = b.keep(Outcome { task: t, frames: 5, own: Atlas.new(1.0) })?
+            let shard = b.keep(Outcome { task: t, frames: 5, own: pilot.Atlas.new(1.0) })?
             clear(path)
             assert std.sys.Fs.list("${d.path()}/.record")?.len() == 0
             assert b.shard(b.shards.keys()[0]).bytes == std.sys.Fs.read("${d.path()}/$shard.part")?.len()
