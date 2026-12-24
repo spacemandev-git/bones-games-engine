@@ -43,7 +43,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - The web site shows five demos instead of twenty-one, one for each thing Bones is for: a game in 3D, one in 2D, one for many, worlds for models to learn from, and players that test. The other games are still in `games/`.
 
 ### Faster
-- The web site draws its 3D demos with at most the pixels of a full HD screen on fine displays such as a MacBook's, less than half of what it drew before: the meadow is smooth from its first second, and the title of The Last Lamps holds 60 pictures a second. A demo that stays under 45 gets a smaller picture, and has its pixels back when that does not help.
+- The demos of the web site begin with a small picture and few details and climb as far as the machine has time to spare, by `app.Quality`. On fine displays such as a MacBook's the 3D ones draw at most the pixels of a full HD screen, less than half of what they drew before.
 
 ### Fixed
 - `tools/bones players`: a fall that began in the middle of a long step is proven now; the replay used to throw it away.
