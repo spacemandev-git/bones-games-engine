@@ -51,7 +51,7 @@ Powder needs no setting: hit, burnt or caught in a blast it goes off after its f
 
 ## Measured
 
-M4, native, release, other programs running (load 11).
+M4, native, release, other programs running (load 11 to 25).
 
 | | |
 |---|---|
