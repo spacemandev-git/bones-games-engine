@@ -329,13 +329,15 @@ pub fn Agent.goal(mut s: Agent, name: str, done: bool) {
 /// who are programs report them with the inputs that led there. It changes nothing in the game, nor its hash.
 /// Native builds only: one for browsers holds none of this.
 pub fn Agent.promise(mut s: Agent, name: str, holds: bool) {
-    if std.os.target() is .Wasm { return }
-    if s.on && !holds && !s.broken.contains(name) { s.broken.push(name.clone()) }
+    if std.os.target() is .Wasm {} else { s.hold_to(name, holds) }
 }
+fn Agent.hold_to(mut s: Agent, name: str, holds: bool) { if s.on && !holds && !s.broken.contains(name) { s.broken.push(name.clone()) } }
 /// The game itself moves or holds the figure: "scene", "parachute". Call it each tick while that lasts. Players who are programs then report no figure
 /// that is stuck, falls or rises. It changes nothing in the game, nor its hash. Native builds only.
 pub fn Agent.busy(mut s: Agent, what: str) {
-    if std.os.target() is .Wasm { return }
+    if std.os.target() is .Wasm {} else { s.held(what) }
+}
+fn Agent.held(mut s: Agent, what: str) {
     if !s.on { return }
     s.held_by = what.clone()
     s.held_at = s.tick
@@ -406,9 +408,12 @@ pub fn Agent.audio(mut s: Agent, samples: [f32]) {
 /// Says that a sound starts now. If nothing is audible soon after, the playtester reports a silent sound.
 pub fn Agent.cue(mut s: Agent, name: str) {
     if !s.on { return }
+    s.sounds(name)
+    if s.senses() && !s.sense.deaf { s.hear(Heard { what: name.clone(), tick: s.tick }) }
+}
+fn Agent.sounds(mut s: Agent, name: str) {
     let i = s.find(.Cue, name)
     s.items[i].count += 1
-    if s.senses() { s.hear(Heard { what: name.clone(), tick: s.tick }) }
 }
 /// The free camera when a tool has set one, else `cam`. Call it before you ask `drawing()`: recorded frames tell the camera, drawn or not.
 pub fn Agent.view(mut s: Agent, cam: gfx.Camera) -> gfx.Camera {
@@ -592,19 +597,21 @@ fn Agent.reply_state(mut s: Agent, id: str, a: app.App, full: bool) needs { rhi.
     o.push(",\"audio\":[${s.heard}")
     push_num(mut o, s.peak.to_f64())
     o.push("]")
-    if full {
-        o.push(",\"size\":[${a.w},${a.h}],\"speed\":${s.speed},\"look\":${s.look}")
-        if s.bounded {
-            o.push(",\"bounds\":[")
-            for v in [s.lo.x, s.lo.y, s.lo.z, s.hi.x, s.hi.y, s.hi.z] { push_num(mut o, v.to_f64()) }
-            o.push("]")
-        }
-        s.push_items(mut o, "commands") { i => i.kind == .Command }
-        s.push_items(mut o, "controls") { i => i.kind == .Control }
-        s.push_items(mut o, "pads") { i => i.kind == .Pad }
-        s.push_items(mut o, "ranges") { i => i.kind == .Tune }
-    }
+    if full { s.push_rest(mut o, a.w, a.h) }
     send(id, o)
+}
+/// What does not change from tick to tick.
+fn Agent.push_rest(s: Agent, mut o: str, w: u32, h: u32) {
+    o.push(",\"size\":[$w,$h],\"speed\":${s.speed},\"look\":${s.look}")
+    if s.bounded {
+        o.push(",\"bounds\":[")
+        for v in [s.lo.x, s.lo.y, s.lo.z, s.hi.x, s.hi.y, s.hi.z] { push_num(mut o, v.to_f64()) }
+        o.push("]")
+    }
+    s.push_items(mut o, "commands") { i => i.kind == .Command }
+    s.push_items(mut o, "controls") { i => i.kind == .Control }
+    s.push_items(mut o, "pads") { i => i.kind == .Pad }
+    s.push_items(mut o, "ranges") { i => i.kind == .Tune }
 }
 /// What the game shows of itself.
 fn Agent.push_shown(s: Agent, mut o: str) {
@@ -626,11 +633,20 @@ fn Agent.push_shown(s: Agent, mut o: str) {
         }
         o.push("]")
     }
-    if std.os.target() is .Wasm {} else if !s.held_by.is_empty() && s.held_at + 1 >= s.tick {
+    if std.os.target() is .Wasm {} else { s.push_held(mut o) }
+    s.push_items(mut o, "values") { i => i.kind == .Probe || i.kind == .Tune }
+    s.push_items(mut o, "notes") { i => i.kind == .Text }
+    s.push_items(mut o, "goals") { i => i.kind == .Goal }
+    s.push_items(mut o, "markers") { i => i.kind == .Marker && i.seen + 1 >= s.tick }
+    s.push_items(mut o, "cues") { i => i.kind == .Cue }
+}
+/// What holds the figure, and the promises that did not hold.
+fn Agent.push_held(s: Agent, mut o: str) {
+    if !s.held_by.is_empty() && s.held_at + 1 >= s.tick {
         o.push(",\"busy\":")
         quote(mut o, s.held_by)
     }
-    if std.os.target() is .Wasm {} else if !s.broken.is_empty() {
+    if !s.broken.is_empty() {
         o.push(",\"broken\":[")
         for b in s.broken {
             sep(mut o)
@@ -638,11 +654,6 @@ fn Agent.push_shown(s: Agent, mut o: str) {
         }
         o.push("]")
     }
-    s.push_items(mut o, "values") { i => i.kind == .Probe || i.kind == .Tune }
-    s.push_items(mut o, "notes") { i => i.kind == .Text }
-    s.push_items(mut o, "goals") { i => i.kind == .Goal }
-    s.push_items(mut o, "markers") { i => i.kind == .Marker && i.seen + 1 >= s.tick }
-    s.push_items(mut o, "cues") { i => i.kind == .Cue }
 }
 /// `,"key":{"name":value,...}` for the items `pick` accepts.
 fn Agent.push_items(s: Agent, mut o: str, key: str, pick: |Named| -> bool from {}) {
