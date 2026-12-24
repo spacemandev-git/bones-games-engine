@@ -1,0 +1,50 @@
+namespace p256
+
+// Made for this with OpenSSL's tools: CN=bones, version 3, one extension; on P-256, on P-384, and with RSA.
+const CERT_P256: str = "308201253081cca003020102020900d085d9859666d522300a06082a8648ce3d0403023010310e300c06035504030c05626f6e65733020170d3236313232343030303530345a180f32303531303831353030303530345a3010310e300c06035504030c05626f6e65733059301306072a8648ce3d020106082a8648ce3d03010703420004d7a6868f5368bd84424893365401a944a2e679171c7913d97a5294c7bc6dbcd653a18e3113630f6638ab14b3be284ea20c1bfa992a30cfa7d38126234d7eb470a30d300b30090603551d1304023000300a06082a8648ce3d040302034800304502207ae43be9faaa8e37e4147ff8a1aad6f9e3bd4de4ed22f8562acab03b04d248b9022100933eac5cb77e5d16b27f165066f900a0f8cde5afa73d77818439f1e0e451ca97"
+const CERT_P384: str = "308201623081e9a003020102020900e202901f9806623a300a06082a8648ce3d0403023010310e300c06035504030c05626f6e65733020170d3236313232343030303530355a180f32303531303831353030303530355a3010310e300c06035504030c05626f6e65733076301006072a8648ce3d020106052b8104002203620004fad4114d32dc0964b14a424897f1ece1806f275d90c8e0b1c18bc64c0c9a807f7a2ed384d83479198c52abab7705bbb813e3e2220d549c6bc66285a7fc3f0c58e00ed9b039c29e2d1388df5d84da7e2ee382888e3cb2795cc9bbfe7b626f43bca30d300b30090603551d1304023000300a06082a8648ce3d040302036800306502300764d180e41587260d2b9c9375cec8210f82d589e6ed1419bc8ed7a112331d95cedb998e4e676dca4c19c0d767bf07e0023100e1acb0c86f7abec241a42f09f93991c99f857e1e25340c9c4c792b521e531c6cd8aafde5a95ebe55f9d1570014447b7f"
+const CERT_RSA: str = "308201ad30820116a003020102020900a31a924554dbacde300d06092a864886f70d01010b05003010310e300c06035504030c05626f6e65733020170d3236313232343030303530355a180f32303531303831353030303530355a3010310e300c06035504030c05626f6e657330819f300d06092a864886f70d010101050003818d0030818902818100c53467a97d29d378e70cc1c8f1c0e6076355515ce849c4bf84c8e610e4a0e40ff74d072d1c1f73e27483e0755b908e9c66d70b929bee5bd5122e121a8c35e95a81678520f9970dde7ca2278f246f89d9db5fbf5d403239ebc7bf7c258d3d6198aa64511671358a64e0a688aa177fabe1bda8ca12bd2bf36fd0384d2536fcd3ad0203010001a30d300b30090603551d1304023000300d06092a864886f70d01010b0500038181002f8bc50cfb1879b719757357d5352248d2b56c3b5717f498e814fb29b64e58082174d18b753bab95deb331f765580da57b34dfcb2b5edf949811155cca1db7a0eeddade555eee30a2c09a2275f215517e8f996cffcb516ce8e35bdf2c0dd82523ebcac50ed37a0f1df0a7158a4d546d4af3623e318c2a3cd5174793a1442c70b"
+const POINT: str = "04d7a6868f5368bd84424893365401a944a2e679171c7913d97a5294c7bc6dbcd653a18e3113630f6638ab14b3be284ea20c1bfa992a30cfa7d38126234d7eb470"
+
+/// The key in hex, or why there is none.
+fn key_or_why(cert: [u8]) -> str {
+    try { std.text.to_hex(span_bytes(cert, cert_key(cert)?).to_vec()) } catch { BadCert { why } => why }
+}
+test "the key of a certificate from elsewhere is found, and it signed that certificate" {
+    let c = hex(CERT_P256)
+    assert key_or_why(c) == POINT
+    // What is signed is the first value inside. The signature ends the file.
+    let good = try {
+        ecdsa_verify(.P256, hex(POINT), std.crypto.sha256(c[4..4 + 3 + 0xcc]), c[c.len() - 71..])?
+        true
+    } catch { BadSignature { .. } => false }
+    assert good
+}
+test "a certificate without a key on P-256 is refused with the reason" {
+    assert key_or_why(hex(CERT_P384)) == "The key of the certificate is on another curve than P-256."
+    assert key_or_why(hex(CERT_RSA)) == "The key of the certificate is not on a curve."
+    assert key_or_why([]) == "The certificate is broken at byte 0."
+    let long: Vec<u8> = []
+    for _ in 0..65536u32 { long.push(0x30) }
+    assert key_or_why(long) == "The certificate is longer than 65535 bytes."
+    let c = hex(CERT_P256)
+    c.push(0)
+    assert key_or_why(c) == "The certificate is broken at byte ${c.len() - 1}."
+    // A point that is written short: 2 instead of 4.
+    let short = hex(CERT_P256.replace("03420004d7", "03420002d7"))
+    assert key_or_why(short) == "The key of the certificate is not written as a whole point."
+}
+test "no change of a byte and no cut traps, and what is found lies inside" {
+    let good = hex(CERT_P256)
+    let refused: u64 = 0
+    for i in 0..good.len() {
+        assert key_or_why(good[0..i]).starts_with("The certificate is broken at byte ")
+        for with in [0u8, 1, 0x30, 0x7f, 0x80, 0x84, 0xa0, 0xff] {
+            let c = good.clone()
+            c[i] = with
+            let k = key_or_why(c)
+            if k.starts_with("The ") { refused += 1 } else { assert k.len() == 130 && k.starts_with("04") }
+        }
+    }
+    assert refused > 300
+}

@@ -1,6 +1,6 @@
 /// The lock on the line: DTLS 1.2 (RFC 6347, 5246) with the one suite that every browser must have, ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
 /// over X25519 or P-256, a certificate on both sides (RFC 8827), and the extended master secret (RFC 7627), without which it refuses.
-/// The curves, signatures and ciphers are those of Blood's `tls` and `std.crypto`. Nobody has audited them, nor this.
+/// The curves, signatures and ciphers are those of `p256` and `std.crypto`. Nobody has audited them, nor this.
 namespace rtc
 
 /// Longest UDP packet that is sent.
@@ -447,7 +447,7 @@ fn Dtls.greeted(mut d: Dtls, t: u64, body: [u8]) {
     k.push_u16_be(e.group)
     k.append_copy(d.our_share())
     let s = signed_share(d.hand[0].their_random, d.hand[0].our_random, k)
-    let sign = tls.ecdsa_p256_sign(d.hand[0].key, std.crypto.sha256(s))
+    let sign = p256.ecdsa_p256_sign(d.hand[0].key, std.crypto.sha256(s))
     k.push_u16_be(SIGN)
     k.push_u16_be(sign.len().to_u16())
     k.append_copy(sign)
@@ -472,7 +472,7 @@ fn Dtls.our_share(d: Dtls) -> Vec<u8> {
         b.push_bytes(std.crypto.x25519_public(d.hand[0].secret))
     } else {
         let p: [u8; 65] = [0u8; 65]
-        tls.p256_public_into(d.hand[0].secret, mut p)
+        p256.p256_public_into(d.hand[0].secret, mut p)
         b.push(65)
         b.push_bytes(p)
     }
@@ -511,23 +511,21 @@ fn Dtls.certified(mut d: Dtls, body: [u8]) {
         if n > 0 && n <= body.len() - 6 && load_u24(body, 0) == body.len() - 3 {
             let cert = body[6..6 + n]
             if !std.crypto.ct_eq(std.crypto.sha256(cert), d.hand[0].print) { return d.fail_with(42, "The other end is not who its card says: somebody is in between.") }
-            let c = try { tls.Cert.parse(cert)? } catch { tls.CertRejected { fault, .. } => return d.fail_with(43, "The certificate of the other end cannot be read: $fault.") }
-            if c.key is .P256 { point } {
-                d.hand[0].point = cert[point.off.to_u64()..point.off.to_u64() + point.len.to_u64()].to_vec()
-                ok = true
-            }
+            let point = try { p256.cert_key(cert)? } catch { p256.BadCert { why } => return d.fail_with(43, why) }
+            d.hand[0].point = cert[point.off.to_u64()..point.off.to_u64() + point.len.to_u64()].to_vec()
+            ok = true
         }
     }
-    if !ok { return d.fail_with(43, "The other end has no certificate with a key on P-256.") }
+    if !ok { return d.fail_with(43, "The other end sent no certificate.") }
     d.hand[0].step = if d.server { CLIENT_KEY } else { SERVER_KEY }
 }
 /// Whether whoever holds the key of the certificate signed `digest`. `b` holds scheme, length and signature.
 fn Dtls.vouches(d: Dtls, digest: [u8; 32], b: [u8]) -> bool {
     if b.len() < 4 || std.bytes.load_u16_be(b, 0) != SIGN || std.bytes.load_u16_be(b, 2).to_u64() + 4 != b.len() { return false }
     try {
-        tls.ecdsa_verify(.P256, d.hand[0].point, digest, b[4..])?
+        p256.ecdsa_verify(.P256, d.hand[0].point, digest, b[4..])?
         true
-    } catch { tls.BadSignature { .. } => false }
+    } catch { p256.BadSignature { .. } => false }
 }
 fn Dtls.server_key(mut d: Dtls, body: [u8]) {
     if body.len() < 4 || body[0] != 3 || body[3].to_u64() + 4 > body.len() { return d.fail_with(50, ODD_WORDS) }
@@ -545,7 +543,7 @@ fn Dtls.answer(mut d: Dtls, t: u64) {
     d.say_certificate()
     d.say(CLIENT_KEY, d.our_share(), 0)
     if !d.agree() { return }
-    let sign = tls.ecdsa_p256_sign(d.hand[0].key, d.log_now())
+    let sign = p256.ecdsa_p256_sign(d.hand[0].key, d.log_now())
     let b: Vec<u8> = []
     b.push_u16_be(SIGN)
     b.push_u16_be(sign.len().to_u16())
@@ -577,11 +575,11 @@ fn Dtls.agree(mut d: Dtls) -> bool {
         }
     } else {
         try {
-            let s = tls.p256_shared(d.hand[0].secret, d.hand[0].share)?
+            let s = p256.p256_shared(d.hand[0].secret, d.hand[0].share)?
             z = s.expose()
             s.wipe()
             true
-        } catch { tls.BadKeyShare { .. } => false }
+        } catch { p256.BadKeyShare { .. } => false }
     }
     if !good {
         d.fail_with(47, "The other end sent a key that is none.")

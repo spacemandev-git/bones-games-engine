@@ -310,8 +310,8 @@ build/model_demo guide recipes      # teaches the language
 ```
 
 ### Multiplayer
-- **[net](engine/net/README.md)**: rollback for 2 to 8 players, or a host that sends each client what is near it. Rooms by code, late joining, a new host when the old one leaves, and play across the internet: straight from browser to browser by an invitation in any chat, or through a relay of your own.
-- **[rtc](engine/rtc/README.md)**: the other end of a browser's `RTCDataChannel`, so that a native game talks straight to a browser or to another native game, through most home routers. Nobody has audited its encryption. `net` uses it for direct lines.
+- **[net](engine/net/README.md)**: rollback for 2 to 8 players, or a host that sends each client what is near it. Rooms by code, late joining, a new host when the old one leaves, and play across the internet: straight from one player to another by an invitation in any chat, or through a relay of your own.
+- **[rtc](engine/rtc/README.md)**: the other end of a browser's `RTCDataChannel`, so that a native game talks straight to a browser or to another native game, through most home routers. Nobody has audited its encryption, nor the curve in [p256](engine/p256/README.md). `net` uses it for direct lines.
 - **[realm](engine/realm/README.md)**: a world on a server of its own that hundreds or thousands share, for native games and browsers: encrypted, saved every second, with limits against strangers. [ws](engine/ws/README.md) has the sockets, [swarm](tools/swarm/README.md) the thousand test players.
 
 ### Life in a world
@@ -421,7 +421,7 @@ The package READMEs name further limits.
 
 ## Packages
 
-61 packages under `engine/`. Most depend only on the foundation ones and take plain data from the others. `stage`, `cast`, `kit` and `theatre` are built from several.
+62 packages under `engine/`. Most depend only on the foundation ones and take plain data from the others. `stage`, `cast`, `kit` and `theatre` are built from several.
 
 | Group | Packages |
 | --- | --- |
@@ -429,7 +429,7 @@ The package READMEs name further limits.
 | Look | `sky` `gi` `rays` `mat` `press` `vgeo` `vfx` `wgsl` |
 | World | `globe` `stage` `terrain` `voxel` `foliage` `town` `dungeon` `plans` `floorplan` `city` `water` `scene` |
 | Motion | `phys` `vehicle` `cloth` `ruin` `fluid` `anim` `cast` |
-| Play | `kit` `logic` `nav` `net` `rtc` `ws` `realm` `organ` `graft` `nerve` `wasm` `residents` |
+| Play | `kit` `logic` `nav` `net` `rtc` `p256` `ws` `realm` `organ` `graft` `nerve` `wasm` `residents` |
 | Senses | `mixer` `ui` `sprite` `art` `puppet` `letters` `lines` `seq` `theatre` |
 | Making | `model` `asset` `blocks` `gltf` `agent` `hotload` `episode` `bench` |
 

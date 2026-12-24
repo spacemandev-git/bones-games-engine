@@ -145,7 +145,7 @@ test('damaged pictures are refused', () => {
 
 test('README counts what is there', () => {
   const readme = readFileSync(join(ROOT, 'README.md'), 'utf8'), says = re => Number(re.exec(readme)?.[1]), packs = readdirSync(join(ROOT, 'engine')).filter(d => existsSync(join(ROOT, 'engine', d, 'package.blood')))
-  assert.equal(says(/^(\d+) packages under `engine\/`/m), packs.length); const table = readme.slice(readme.indexOf('## Packages')), named = new Set([...table.matchAll(/`([a-z]+)`/g)].map(m => m[1]))
+  assert.equal(says(/^(\d+) packages under `engine\/`/m), packs.length); const table = readme.slice(readme.indexOf('## Packages')), named = new Set([...table.matchAll(/`([a-z0-9]+)`/g)].map(m => m[1]))
   assert.deepEqual(packs.filter(p => !named.has(p)), [], 'not in the table of packages'); assert.deepEqual(packs.filter(p => !readme.includes(`(engine/${p}/README.md)`)), [], 'not among the features')
   const suites = readFileSync(join(ROOT, 'tools/test.mjs'), 'utf8').split('const suites = {')[1].split('\n}\n')[0].split(/\n(?= {2}'?[\w-]+'?: \{ run)/).slice(1)
   assert.equal(says(/all of them and (\d+) other suites/), suites.filter(s => !s.includes('extra: true')).length)
@@ -293,6 +293,16 @@ test('the small workspace is never made over a folder with something in it', asy
     for (const [to, why] of [['.', /holds it/], ['..', /holds it/], ['/', /holds it/], ['../link', /holds it/], ['games', /to be copied/], ['engine/new', /to be copied/], ['../other', /not empty/]]) { const r = await make(to); assert.equal(r.code, 1, `${to}: ${r.all}`); assert.match(r.all, why); for (const f of all) assert.equal(readFileSync(join(at, f), 'utf8'), 'here', `${f} after ${to}`) }
     for (let k = 0; k < 2; k++) { const r = await make('build/new'); assert.equal(r.code, 0, r.all); assert.ok(existsSync(join(at, 'ws/build/new/engine/a'))) }
     assert.match(readFileSync(join(at, 'ws/build/new/workspace.blood'), 'utf8'), /toolchain: "1\.2\.3", members: \["engine/, 'the same compiler')
+  } finally { rmSync(at, { recursive: true, force: true }) }
+})
+test('the copy of P-256 is what the tls of the locked Blood has, and a change in it is named', async () => {
+  const good = await exec('node', ['tools/p256.mjs']); assert.equal(good.code, 0, good.all)
+  const at = mkdtempSync(join(tmpdir(), 'bones-p256-')), copy = f => writeFileSync(join(at, f), readFileSync(join(ROOT, f)))
+  try {
+    for (const d of ['tools', 'engine/p256']) mkdirSync(join(at, d), { recursive: true })
+    for (const f of ['package.lock', 'tools/p256.mjs', ...readdirSync(join(ROOT, 'engine/p256')).map(f => `engine/p256/${f}`)]) copy(f)
+    symlinkSync(join(ROOT, '.blood'), join(at, '.blood')); const p = join(at, 'engine/p256/p256.blood'), was = readFileSync(p, 'utf8'), now = was.replace(/(fn p256_fe_add\([^]*?)mont_adc/, '$1mont_sbb'); assert.notEqual(now, was); writeFileSync(p, now)
+    const bad = await exec('node', ['tools/p256.mjs'], { cwd: at }); assert.equal(bad.code, 1); assert.match(bad.all, /engine\/p256\/p256\.blood is not what Blood's tls v[\d.]+ has: `p256_fe_add`\./)
   } finally { rmSync(at, { recursive: true, force: true }) }
 })
 test('a model that is missing, white or without bones is a problem; a remark about one is not', () => {
