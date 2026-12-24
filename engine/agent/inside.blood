@@ -1,0 +1,164 @@
+/// A game inside a program, played by others in the same program: a page that shows five players has no link and no process for each. It is told
+/// everything as a game on the link is, and answers the same requests in the same words, senses and promises included, also in a browser.
+///
+///     fn Sim.ask(mut s: Sim, request: str) -> str {        // hand this to `pilot` and `tester`
+///         s.agent.hear(request)
+///         while s.agent.goes() {
+///             let events = s.agent.inputs()
+///             s.step(events)                               // names its things with s.agent.of, as any game
+///             s.agent.end()
+///         }
+///         s.agent.answer()
+///     }
+namespace agent
+
+pub struct Inside {
+    /// For everything not in this file: `probe`, `goal`, `marker`, `player`, `control`, `done` and so on.
+    pub of: Agent
+    /// What was asked, and the size of the picture that nobody draws.
+    verb: str = ""
+    level: str = ""
+    wrong: str = ""
+    w: u32
+    h: u32
+}
+/// `line`: seed, variant and what may be varied, as `episode` takes them: `"7 3 senses=1"`. After this name everything once, before the first tick.
+pub fn Inside.new(line: str, w: u32, h: u32) -> Inside {
+    let s = Agent { on: true, prof: Profile.new(), play: Play.new() }
+    s.play.on = s.play.take_line(line)
+    s.sense.on = s.play.given.any({ g => g.0 == "senses" && g.1 > 0.0 })
+    Inside { of: s, w, h }
+}
+pub fn Inside.seed(s: Inside) -> u64 { s.of.play.seed }
+pub fn Inside.variant(s: Inside) -> u64 { s.of.play.variant }
+
+/// As the functions of the same names on `Agent`, which leave these out of a browser's build.
+pub fn Inside.promise(mut s: Inside, name: str, holds: bool) { s.of.hold_to(name, holds) }
+pub fn Inside.busy(mut s: Inside, what: str) { s.of.held(what) }
+pub fn Inside.secret(mut s: Inside, name: str) { if !s.of.sense.secret.contains(name) { s.of.sense.secret.push(name.clone()) } }
+pub fn Inside.eye(mut s: Inside, pos: math.Vec3, rot: math.Quat, fov: f32, aspect: f32) { s.of.sense.eye = .Some(Eye { pos, rot, fov, aspect }) }
+pub fn Inside.sight(mut s: Inside, far: f32) { s.of.sense.far = far }
+pub fn Inside.says(mut s: Inside, who: str, words: str, pos: math.Vec3) { s.of.speaks(who, words, pos) }
+pub fn Inside.cue_at(mut s: Inside, name: str, pos: math.Vec3) {
+    s.of.sounds(name)
+    if s.of.in_earshot(pos) { s.of.hear(Heard { what: name.clone(), tick: s.of.tick }) }
+}
+pub fn Inside.screen(mut s: Inside, words: [str], choices: [(str, f32, f32)]) {
+    s.of.sense.reads = [w.clone() for w in words]
+    s.of.sense.choices = [(c.0.clone(), c.1, c.2) for c in choices]
+}
+pub fn Inside.walls(mut s: Inside, blocked: |str, math.Vec3, math.Vec3| -> bool from {}) { if s.of.sense.on && s.of.looks() { s.of.look_about({ name, a, b => blocked(name, a, b) }) } }
+
+/// Takes a request: `state`, `senses LEVEL`, `act N events`, `step N MODE events`, `way NAME`, `call NAME`. Then play while `goes`, and `answer`.
+pub fn Inside.hear(mut s: Inside, request: str) {
+    let (verb, arg) = word(request)
+    let a = s.of
+    s.wrong = ""
+    s.level = ""
+    a.left = 0
+    if verb == "act" || verb == "step" {
+        let (count, more) = word(arg)
+        let events = if verb == "act" { more } else { word(more).1 }
+        let n = std.num.parse_u64(count) ?? 0
+        if n == 0 || n > 36000 { s.wrong = "$verb needs a count from 1 to 36000" } else if !a.play.done.is_empty() { s.wrong = "this episode is over: ${a.play.done}" } else {
+            a.left = n
+            a.play.timed.clear()
+            for e in events.split(" ") {
+                let q = e.split("@")
+                let at = if q.len() > 1 { std.num.parse_u64(q[1]) ?? n } else { 0 }
+                if event_of(q[0]) is .Some(v) { if at < n { a.play.timed.push((a.tick + at, v)) } }
+            }
+        }
+    } else if verb == "senses" {
+        if !a.sense.on { s.wrong = "the senses are off: begin the episode with senses=1" } else if arg != "near" && arg != "handbook" && arg != "all" { s.wrong = "senses needs near, handbook or all" } else { s.level = arg }
+    } else if verb == "way" {
+        a.way_to = arg
+        a.way.clear()
+        a.way_due = 0
+    } else if verb == "call" {
+        s.wrong = "no command named '$arg'"
+        for i in mut a.items { if i.kind == .Command && i.name == arg {
+            i.set = true
+            s.wrong = ""
+        } }
+    } else if verb != "state" { s.wrong = "a game inside a program knows act, step, state, senses, way and call, not '$verb'" }
+    s.verb = verb
+    s.of = a
+}
+/// Whether another tick is to be played before the answer.
+pub fn Inside.goes(s: Inside) -> bool { s.of.left > 0 }
+/// The input of the tick now beginning.
+pub fn Inside.inputs(mut s: Inside) -> Vec<app.Event> {
+    s.of.left -= 1
+    s.of.cursor = 0
+    let now = s.of.tick
+    let out = [t.1 for t in s.of.play.timed if t.0 == now]
+    if !out.is_empty() { s.of.play.timed = [t for t in s.of.play.timed if t.0 > now] }
+    out
+}
+/// Ends a tick, after the game has named its things.
+pub fn Inside.end(mut s: Inside) {
+    s.walls({ _, _, _ => false })
+    s.of.tick += 1
+    s.of.settle_tick()
+}
+pub fn Inside.answer(mut s: Inside) -> str {
+    if !s.wrong.is_empty() {
+        let o = "{\"ok\":false,\"error\":"
+        quote(mut o, s.wrong)
+        o.push("}")
+        return o
+    }
+    if !s.level.is_empty() { return "{\"ok\":true,${s.of.sensed(s.level)}}" }
+    if s.verb == "way" || s.verb == "call" { return "{\"ok\":true}" }
+    let o = "{\"ok\":true,\"tick\":${s.of.tick}"
+    s.of.push_shown(mut o)
+    if std.os.target() is .Wasm { s.of.push_held(mut o) }
+    for i in mut s.of.items { i.met = false }
+    s.of.push_episode(mut o, false)
+    if s.verb == "state" { s.of.push_rest(mut o, s.w, s.h) }
+    o.push("}")
+    o
+}
+
+/// A coin at x = 3, behind a wall until tick 30; D walks there.
+struct Toy { agent: Inside, x: f32 = 0.0, right: bool = false }
+fn Toy.tell(mut t: Toy) {
+    let me = math.Vec3.new(t.x, 0.0, 0.0)
+    let wall = t.agent.of.tick < 30
+    t.agent.of.player(me, -1.5707964)
+    t.agent.eye(me.add(math.Vec3.Y), math.Quat.from_rotation_y(-1.5707964), 1.0, 1.7)
+    t.agent.of.control("right", 7)
+    t.agent.of.marker("coin", math.Vec3.new(3.0, 0.0, 0.0))
+    t.agent.of.goal("coin", t.x > 2.5)
+    t.agent.of.probe("half", if t.x > 2.9 { 0.0f32 / 0.0 } else { t.x * 0.5 })
+    t.agent.promise("nobody goes past 2", t.x < 2.0)
+    t.agent.walls({ _, a, b => wall && a.x < 1.0 && b.x > 1.0 })
+}
+fn Toy.ask(mut t: Toy, request: str) -> str {
+    t.agent.hear(request)
+    while t.agent.goes() {
+        for e in t.agent.inputs() { if e.code == 7 { t.right = e.kind == app.EV_KEY_DOWN } }
+        if t.right { t.x += 0.05 }
+        if t.right && t.agent.of.tick % 4 == 0 { t.agent.cue_at("step", math.Vec3.ZERO) }
+        t.tell()
+        t.agent.end()
+    }
+    t.agent.answer()
+}
+test "a game inside a program answers as one on the link does, with senses and promises" {
+    let t = Toy { agent: Inside.new("3 1 senses=1", 640, 360) }
+    t.tell()
+    let full = t.ask("state")
+    assert full.contains("\"tick\":0") && full.contains("\"controls\":{\"right\":7.0}") && full.contains("\"size\":[640,360]") && t.agent.seed() == 3 && t.agent.variant() == 1
+    let _ = t.ask("act 20")
+    assert !t.ask("senses near").contains("coin")
+    // The key goes down at the third tick of the request, and up ten later.
+    let v = t.ask("act 25 1:7:0:0@2 2:7:0:0@12")
+    assert v.contains("\"tick\":45") && (t.x - 0.5).abs() < 0.001 && !v.contains("broken")
+    let near = t.ask("senses near")
+    assert near.contains("\"name\":\"coin\",\"kind\":\"goal\"") && near.contains("\"sound\":\"step\"")
+    let w = t.ask("act 60 1:7:0:0")
+    assert w.contains("\"broken\":[\"nobody goes past 2\"]") && w.contains("\"half\":null") && w.contains("\"coin\":true")
+    assert t.ask("save 0").contains("\"ok\":false") && t.ask("act 0").contains("\"ok\":false")
+}

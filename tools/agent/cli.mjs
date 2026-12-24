@@ -39,7 +39,7 @@ export async function main(words) {
     if (b.status !== 0) { console.error((b.stdout ?? '') + (b.stderr ?? b.error)); return 1 }
     // Ctrl-C reaches the program by itself; other signals are passed on, or it would go on alone.
     const p = spawn(`build/${name}`, rest, { cwd: ROOT, stdio: 'inherit' }); process.on('SIGINT', () => {}); for (const s of ['SIGTERM', 'SIGHUP']) process.on(s, () => p.kill(s))
-    return new Promise(done => { p.on('error', e => { console.error(e.message); done(1) }); p.on('close', code => done(code ?? 1)) }) }
+    return new Promise(done => { p.on('error', e => { console.error(e.message); done(1) }); p.on('close', (code, sig) => { if (sig) console.error(`build/${name} was ended by ${sig}`); done(code ?? 1) }) }) }
   if (!Object.hasOwn(OPS, name)) { console.error(`there is no command "${name}"\nDo: pick one of ${Object.keys(OPS).join(', ')}, mcp`); return 2 }
   if (rest.includes('--help')) { console.log(help(name)); return 0 }
   let args, session; try { args = parse(name, rest); session = new Session() } catch (e) { if (!e.refusal) throw e; console.error(e.message); return 2 }
