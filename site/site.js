@@ -190,7 +190,7 @@ all('.copy').forEach(c => { const b = $('button', c), t = $('code', c).textConte
 }
 
 // Live demos: loaded only when asked for, one at a time. Three ways to show one, chosen by what this device can do:
-//   full   the demo at the size of its place;
+//   full   the demo at the size of its place, on fine screens with the pixels of a full HD one;
 //   light  a phone, a tablet or a weak graphics card: fewer pixels, and thumbs on the picture;
 //   film   no WebGPU, a start that failed, a GPU that went away, or a demo that stands still: a short film of the same demo.
 // ?demo=full, light or film in the address asks for one, to try it.
@@ -235,6 +235,8 @@ all('.copy').forEach(c => { const b = $('button', c), t = $('code', c).textConte
       sound.hidden = bar.hidden = false; full.hidden = !wide || over && !!whole(); bar.max = +bytes; bar.value = 0
       const light = way === 'light', own = touch && !button, q = new URLSearchParams({ thumbs: own ? 'own' : coarse ? '1' : '0' })
       if (button) q.set('button', button); if (coarse) q.set('TOUCH', '1'); if (light) { q.set('BONES_LIGHT', '1'); q.set('pixels', phone ? '700000' : '1100000') }
+      // A MacBook has up to 6 million pixels and the graphics card of a small computer: up to three times what the demos are made for. Flat ones have time to spare, and pixel art wants its pixels.
+      else if (devicePixelRatio > 1 && !('flat' in b.dataset)) q.set('pixels', '2073600')
       f = document.createElement('iframe'); f.title = name; f.allow = 'autoplay; fullscreen; gamepad'; f.src = `demo/${id}/index.html?${q}`; screen.append(f); hush(); tell(`Loading ${name}`)
       const inset = () => { const s = getComputedStyle(box), n = k => s.getPropertyValue(k).trim() || '0px'; player()?.safe?.(n('--sl'), n('--sr'), n('--sb')) }
       let t0 = performance.now(), got = 0, gotAt = t0, loaded, last = t0, first, seen = 0, seenAt, slow = 0, checked = false, moving = 0, before = 0, busy, hint
@@ -265,7 +267,7 @@ all('.copy').forEach(c => { const b = $('button', c), t = $('code', c).textConte
         if (document.hidden || now - seenAt > 9000) { seen = n; seenAt = now; return }
         if (now - seenAt < 3000) return
         const rate = (n - seen) * 1000 / (now - seenAt); seen = n; seenAt = now
-        if (rate < (light ? 25 : 10) && p.smaller()) return
+        // How much a demo draws it finds out itself (app.Quality).
         slow = rate < 10 ? slow + 1 : 0
         if (slow > 1 && offer.hidden) { offer.hidden = false; tell('This runs slowly here.') } else if (!slow && !offer.hidden) { offer.hidden = true; tell('') }
       }, 200)

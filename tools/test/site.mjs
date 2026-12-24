@@ -2,7 +2,7 @@
 // Layout at phone, tablet and desk sizes in Chromium and WebKit (nothing cut off, touch targets, weight, layout jumps), then the
 // three ways to show a demo, and every failure that must end in the film. --serve only serves OUT, with the byte ranges that
 // Safari wants for films; there, ?try=NAME presses the button of a demo by itself, uses its stick, and prints what became of it,
-// for browsers that no tool can drive, such as the iPhone simulator: xcrun simctl openurl booted ADDRESS?try=starter. WebKit: npx playwright-core install webkit
+// for browsers that no tool can drive, such as the iPhone simulator: xcrun simctl openurl booted ADDRESS?try=show_isle. WebKit: npx playwright-core install webkit
 import { createServer } from 'node:http'; import { readFileSync, existsSync, mkdirSync } from 'node:fs'; import { join, extname } from 'node:path'; import { gzipSync } from 'node:zlib'
 import { webkit } from 'playwright-core'; import { launch } from '../browser.mjs'
 const args = process.argv.slice(2), opt = n => args.find(a => a === '--' + n || a.startsWith(`--${n}=`))?.replace(/^[^=]*=?/, ''), root = args.find(a => !a.startsWith('--')), only = opt('only') || '', dir = opt('pictures')
@@ -22,7 +22,7 @@ const drive = async id => {
       const k = w.document.getElementById('c'), box = w.document.getElementById('thumbs'), keys = [], n0 = w.bones.frames, t1 = Date.now(); for (const n of ['keydown', 'keyup']) w.addEventListener(n, e => keys.push(n[3] + e.code))
       const push = (n, x, y) => box.dispatchEvent(new w.PointerEvent(n, { pointerId: 5, pointerType: 'touch', clientX: x, clientY: y, bubbles: true })), H = w.innerHeight
       push('pointerdown', 80, H - 100); push('pointermove', 80, H - 145); await wait(1500); push('pointerup', 80, H - 145); await wait(2500)
-      await tell({ canvas: `${k.width}x${k.height}`, frame: `${w.innerWidth}x${H}`, rate: +((w.bones.frames - n0) * 1000 / (Date.now() - t1)).toFixed(1), keys: keys.join(' '), errors: w.bones.errors() }); break
+      await tell({ canvas: await w.bones.picture().then(p => `${p.w}x${p.h}`), frame: `${w.innerWidth}x${H}`, rate: +((w.bones.frames - n0) * 1000 / (Date.now() - t1)).toFixed(1), keys: keys.join(' '), errors: w.bones.errors() }); break
     }
   }
 }
@@ -78,31 +78,31 @@ const slow = () => { const own = window.requestAnimationFrame; if (window !== to
 const blank = () => { if (window === top) return; const own = GPUCommandEncoder.prototype.copyTextureToBuffer; GPUCommandEncoder.prototype.copyTextureToBuffer = function (s, d, z) { if (z[0] < 100) return own.call(this, s, d, z) } }
 const pocket = phone(390, 664), desk = { viewport: { width: 1280, height: 800 } }
 const cases = [
-  ['full on a desk', 'chromium', desk, 'starter', '', null, 'live'], ['light, own fingers', 'chromium', pocket, 'starter', '', null, 'live'], ['light on its side', 'chromium', phone(750, 342), 'starter', '', null, 'live'],
-  ['meadow with 16 textures', 'chromium', pocket, 'meadow', '', null, 'live'], ['film asked for', 'chromium', desk, 'starter', '?demo=film', null, 'film'],
-  ['second visit, live', 'chromium', desk, 'starter', '', null, 'live'], ['second visit, film asked for', 'chromium', desk, 'starter', '?demo=film', null, 'film'], ['second visit, no adapter', 'chromium', pocket, 'starter', '', noAdapter, 'film'], ['second visit, trapped', 'chromium', pocket, 'starter', '', trap, 'film'],
-  ['no WebGPU, phone', 'chromium', pocket, 'meadow', '', strip, 'film'], ['no WebGPU, WebKit', 'webkit', pocket, 'meadow', '', null, 'film'], ['no WebGPU, WebKit, side', 'webkit', phone(750, 342), 'starter', '', null, 'film'], ['no WebGPU, desk', 'webkit', desk, 'starter', '', null, 'film'],
-  ['no adapter', 'chromium', pocket, 'starter', '', noAdapter, 'film'], ['no device', 'chromium', pocket, 'starter', '', noDevice, 'film'], ['device lost', 'chromium', pocket, 'starter', '', lost, 'film'], ['trapped', 'chromium', pocket, 'starter', '', trap, 'film'],
-  ['blank picture', 'chromium', pocket, 'starter', '', blank, 'film'], ['start hangs', 'chromium', pocket, 'starter', '', still, 'offer'], ['five frames a second', 'chromium', pocket, 'starter', '', slow, 'offer']]
-const page = readFileSync(join(root, 'index.html'), 'utf8'); for (const id of new Set([...page.matchAll(/data-live="(\w+)"/g)].map(m => m[1]))) if (id !== 'meadow' && id !== 'starter') cases.push([`${id} on a phone`, 'chromium', pocket, id, '', null, 'live'])
+  ['full on a desk', 'chromium', desk, 'show_isle', '', null, 'live'], ['light, own fingers', 'chromium', pocket, 'show_isle', '', null, 'live'], ['light on its side', 'chromium', phone(750, 342), 'show_isle', '', null, 'live'],
+  ['film asked for', 'chromium', desk, 'show_isle', '?demo=film', null, 'film'],
+  ['second visit, live', 'chromium', desk, 'show_isle', '', null, 'live'], ['second visit, film asked for', 'chromium', desk, 'show_isle', '?demo=film', null, 'film'], ['second visit, no adapter', 'chromium', pocket, 'show_isle', '', noAdapter, 'film'], ['second visit, trapped', 'chromium', pocket, 'show_isle', '', trap, 'film'],
+  ['no WebGPU, phone', 'chromium', pocket, 'show_isle', '', strip, 'film'], ['no WebGPU, WebKit', 'webkit', pocket, 'show_isle', '', null, 'film'], ['no WebGPU, WebKit, side', 'webkit', phone(750, 342), 'show_isle', '', null, 'film'], ['no WebGPU, desk', 'webkit', desk, 'show_isle', '', null, 'film'],
+  ['no adapter', 'chromium', pocket, 'show_isle', '', noAdapter, 'film'], ['no device', 'chromium', pocket, 'show_isle', '', noDevice, 'film'], ['device lost', 'chromium', pocket, 'show_isle', '', lost, 'film'], ['trapped', 'chromium', pocket, 'show_isle', '', trap, 'film'],
+  ['blank picture', 'chromium', pocket, 'show_isle', '', blank, 'film'], ['start hangs', 'chromium', pocket, 'show_isle', '', still, 'offer'], ['five frames a second', 'chromium', pocket, 'show_isle', '', slow, 'offer']]
+const page = readFileSync(join(root, 'index.html'), 'utf8'); for (const id of new Set([...page.matchAll(/data-live="(\w+)"/g)].map(m => m[1]))) if (id !== 'show_isle') cases.push([`${id} on a phone`, 'chromium', pocket, id, '', null, 'live'])
 // Demos without a 3D scene play without WebGPU too, and take the one copy of what that needs.
 for (const [, id] of page.matchAll(/data-live="(\w+)"[^>]*? data-flat/g)) cases.push([`${id} without WebGPU`, 'chromium', desk, id, '', strip, 'live'], [`${id} without WebGPU on a phone`, 'chromium', pocket, id, '', strip, 'live'], [`${id} without an adapter`, 'chromium', desk, id, '', noAdapter, 'live'])
 async function demo([name, engine, how, id, query, broken, want], b) {
   const c = await b.newContext(how), p = await c.newPage(); let note = ''; p.on('pageerror', e => { if (!/out of bounds/.test(e.message)) note += ' ' + e.message }); if (broken) await p.addInitScript(broken)
   try {
     // On a second visit the service worker of the page (isolate.js) is there, and demos may use several threads.
-    if (/second visit/.test(name)) { await p.goto(home); await p.evaluate(() => navigator.serviceWorker.ready); await p.goto(home + query); if (!await p.evaluate(() => crossOriginIsolated)) note += ' NOT isolated' } else await p.goto(home + query); await p.locator(`[data-live="${id}"][data-into="${id === 'meadow' ? 'top' : id === 'starter' ? 'starter' : 'stage'}"]`).click()
+    if (/second visit/.test(name)) { await p.goto(home); await p.evaluate(() => navigator.serviceWorker.ready); await p.goto(home + query); if (!await p.evaluate(() => crossOriginIsolated)) note += ' NOT isolated' } else await p.goto(home + query); await p.locator(`[data-live="${id}"][data-into="stage"]`).click()
     const state = () => p.evaluate(() => { const l = document.querySelector('.live'), v = l?.querySelector('video'), f = l?.querySelector('iframe')?.contentWindow; return !l ? 'closed' : v ? (v.currentTime > .1 && v.videoWidth === 1280 ? 'film' : 'film waits') : !l.querySelector('.offer').hidden ? 'offer' : l.classList.contains('ready') ? 'live' : 'loading' })
     let s, t0 = Date.now(), soon = /lost|trapped|frames a/.test(name); while (Date.now() - t0 < 50000) { s = await state(); if (want === 'any' ? /^(film|live)$/.test(s) : s === want) break; await p.waitForTimeout(200) }
     const took = Date.now() - t0; await p.waitForTimeout(700); const say_ = await p.evaluate(() => document.querySelector('.live [role=status]')?.textContent)
     if (dir) await p.screenshot({ path: `${dir}/way-${name.replace(/\W+/g, '-')}.png` })
     if (s === 'live') note += ` ${await p.evaluate(() => document.querySelector('.live iframe').contentWindow.bones.threads?.() ?? 1)} threads,`
     if (s === 'live' && how.hasTouch) { // Push the stick up with the left thumb, then the picture must change; the canvas must be small.
-      const x = await p.evaluate(() => { const w = document.querySelector('.live iframe').contentWindow, k = w.document.getElementById('c'); w.keys = []; for (const n of ['keydown', 'keyup']) w.addEventListener(n, e => w.keys.push(n[3] + e.code)); w.mouse = 0; k.addEventListener('pointermove', e => { w.mouse += Math.abs(e.movementX) }); return { px: k.width * k.height, w: k.width, css: k.clientWidth } })
+      const x = await p.evaluate(async () => { const w = document.querySelector('.live iframe').contentWindow, k = w.document.getElementById('c'); w.keys = []; for (const n of ['keydown', 'keyup']) w.addEventListener(n, e => w.keys.push(n[3] + e.code)); w.mouse = 0; k.addEventListener('pointermove', e => { w.mouse += Math.abs(e.movementX) }); const s = await w.bones.picture(); return { px: s.w * s.h, w: s.w, css: k.clientWidth } })
       const cdp = await c.newCDPSession(p), { width: W, height: H } = how.viewport, touch = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map(([x, y, id]) => ({ x, y, id })) })
       await touch('touchStart', [[80, H - 90, 1]]); await touch('touchMove', [[80, H - 130, 1]]); await p.waitForTimeout(300); await touch('touchStart', [[80, H - 130, 1], [W - 120, H - 200, 2]]); await touch('touchMove', [[80, H - 130, 1], [W - 60, H - 200, 2]]); await p.waitForTimeout(500); if (dir) await p.screenshot({ path: `${dir}/way-${name.replace(/\W+/g, '-')}-thumbs.png` }); await touch('touchEnd', []); await p.waitForTimeout(100)
-      const y = await p.evaluate(() => { const w = document.querySelector('.live iframe').contentWindow; return { keys: w.keys.join(' '), mouse: Math.round(w.mouse) } }); note += ` ${x.w}/${x.css} px wide, keys ${y.keys}, look ${y.mouse}`; if (id === 'meadow' ? !/dKeyW/.test(y.keys) || !/uKeyW/.test(y.keys) || !(y.mouse > 40) : y.keys) s = 'thumbs do not work'; if (x.px > 7.3e5) s = 'too many pixels'
-      await p.setViewportSize({ width: H, height: W }); await p.waitForTimeout(500); const t = await p.evaluate(() => { const k = document.querySelector('.live iframe').contentDocument.getElementById('c'); return [k.width / k.height, innerWidth / innerHeight] }); if (Math.abs(t[0] - t[1]) > .1) s = `turned wrongly ${t}`
+      const y = await p.evaluate(() => { const w = document.querySelector('.live iframe').contentWindow; return { keys: w.keys.join(' '), mouse: Math.round(w.mouse) } }); note += ` ${x.w}/${x.css} px wide, keys ${y.keys}, look ${y.mouse}`; if (y.keys) s = 'thumbs do not work'; if (x.px > 7.3e5) s = 'too many pixels'
+      await p.setViewportSize({ width: H, height: W }); await p.waitForTimeout(500); const t = await p.evaluate(async () => { const s = await document.querySelector('.live iframe').contentWindow.bones.picture(); return [s.w / s.h, innerWidth / innerHeight] }); if (Math.abs(t[0] - t[1]) > .1) s = `turned wrongly ${t}`
     }
     if (how.hasTouch && s !== 'closed') { await p.goBack({ waitUntil: 'commit' }).catch(() => {}); await p.waitForTimeout(300); if (await p.locator('.live').count()) note += ' STAYS OPEN after going back' }
     say((want === 'any' ? /^(film|live)$/.test(s) : s === want) && !/STAYS|NOT/.test(note), `demo ${name}`, `${s} after ${(took / 1000).toFixed(1)} s;${note} "${say_}"`)

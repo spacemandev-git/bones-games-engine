@@ -77,6 +77,12 @@ tools/pack.sh my_game "My Game"                                      # an app, a
 ```
 The release is in `build/release/my_game`: here `My Game.app` with a zip of 10 MB, and `web/` with a zip of 5.4 MB. On Linux the first is a `.tar.gz` with an installer.
 
+**On slow and fast machines.** The game finds its quality by itself: in a browser it begins low, so that it is smooth from the first second, and climbs within seconds where there is time to spare. Players can also choose it in the settings. See yourself what those on the slowest machines see:
+```sh
+tools/bones screenshot my_game --env BONES_QUALITY=0 --out build/my_game_low.png     # 0 low, 1 medium, 2 high, 3 ultra
+```
+What costs a lot in your own code can follow: `let far = g.k.quality.pick([40.0, 70.0, 110.0, 160.0])`, for the picture only, never for the rules. [How it decides](../../engine/app/README.md#quality).
+
 **For Windows** the game is built on Linux: `tools/pack.sh my_game "My Game" windows`, after [some preparation](../WINDOWS.md#build-a-game-for-windows). This is new and was tried on one PC. Tell your players:
 If Windows says that VCRUNTIME140.dll is missing, install https://aka.ms/vs/17/release/vc_redist.x64.exe once.
 

@@ -1,6 +1,49 @@
 # Threads in the browser
 
-`par.chunks` runs on several threads in a browser too, with no change to the game and with the same bits. The page's own
+A browser has one thread for a page: its scripts, its layout, its input. Bones keeps off it in two ways. **The game runs in a worker of its own**
+and draws from there, so the page answers while a world is built, and pictures come evenly while the page is busy. **Its parallel work runs on
+helpers**, more workers beside it. Both come by themselves, in the same files; neither changes a bit of what the game computes or draws.
+
+## The game's own worker
+`boot` in `engine/rhi/web/host.js` first makes what only a page has (`face`): the canvas, input, gamepads, sound, the clipboard, the phone's
+keyboard, storage, the lines of WebRTC. Then it starts a worker with the same file (`hire`, `serve`). The worker gets the graphics card and the game,
+and the canvas is handed to it (`transferControlToOffscreen`). `play` is the game's loop, and the same code in both places.
+
+| | |
+| --- | --- |
+| Input | goes to the worker as it happens, by the page's clock. Moves of the mouse are taken from `pointerrawupdate` where a browser has it: the others tell them once a picture, which comes too late for the frame of a worker. |
+| Files | are fetched by the page and handed over, so a page that packs its files (`site/player.html`) sees every request. |
+| Sound | goes from the worker straight to the sound card's thread, past the page. |
+| Saves | are all read before the game starts. A write is there for the game at once and on its way to the page's `localStorage` in the same moment. |
+| Sockets | belong to the worker. Lines of WebRTC exist only on pages, so the page passes them on. |
+| A hidden page | in a room goes on 20 times a second, as before. |
+| Goodbye | A page that closes waits for the game's last frame and until its sockets are shut, a sixth of a second at most. |
+| `window.bones` | is on the page as ever: `frames`, `errors()`, `text()`, `busy()`, `threads()`, `picture()`, `perf()`, `link`, and `worker`, true here. `device` is only in the worker, as `bones.device` there: choose it in the console's list of contexts. |
+
+**When the game stays on the page**, as before 0.5, with a line in the console that says why:
+
+- `BONES_WORKER=0` in the address, or `gpu=webgl2`, or a browser without WebGPU
+- no `OffscreenCanvas`, no WebGPU in workers or on such a canvas, no `requestAnimationFrame` in workers
+- a page whose rules forbid workers from `blob:` addresses (`Content-Security-Policy: worker-src`), or a worker that does not answer in five seconds
+
+The canvas can be handed over only once, so that comes last, when the worker has shown that it has everything.
+
+The two headers below are **not** needed for it, and it pays without them too. Only the goodbye is better with them: the last message on a direct line
+(WebRTC) and a save made in the very last frame need shared memory. Without it the others in the room notice a little later that somebody has left.
+
+By their documentation these browsers can do it: Chrome and Edge 113 (Linux 144, Android 121), Safari 26, Firefox 141 on Windows and 145 on Macs with
+Apple's chips. Tried: Chromium on Linux.
+
+**What it gives**: `docs/PERFORMANCE.md`. **What it costs**: the start of a worker, 0.1 to 0.4 seconds, in part beside the loading, and input that
+reaches the picture up to one frame later, if the page is idle.
+
+**A page of your own round the game** talks to it through `window.bones` and events on the canvas, as before. It cannot reach the game's memory or its
+graphics card. Whoever needs that puts `BONES_WORKER=0` into the address. While the game starts and builds its
+world, perhaps for seconds in one long frame, the page is free: show there that something is going on until `bones.frames` is 8 or so, as
+`engine/rhi/web/index.html` does.
+
+## Helpers
+`par.chunks` runs on several threads in a browser too, with no change to the game and with the same bits. The game's own
 thread does chunks as always, and up to three helpers (web workers) take some of them off it. One core is always left free.
 
 `tools/build-web.sh GAME` makes two files. `game.wasm` runs in every browser, on one thread. `game.threads.wasm` is the same
@@ -11,7 +54,7 @@ results are the same either way, so nobody is told but the console. `BONES_THREA
 one; `bones.threads()` in the console says how many work. `BONES_THREADS=0 tools/build-web.sh GAME` leaves the second file out.
 
 ## What a host must send
-Browsers share memory only on pages sent with these two headers:
+Helpers need shared memory. Browsers share memory only on pages sent with these two headers:
 
     Cross-Origin-Opener-Policy: same-origin
     Cross-Origin-Embedder-Policy: require-corp
@@ -100,15 +143,20 @@ wasm32. It makes step 1 unnecessary, and that is the only fragile one. Today the
 
 With a lock in the wasm allocator and a task service that takes a function to run on the other threads, steps 2 and 3 would go too.
 
-## Waiting on the page's own thread
-A page may not sleep, so it waits awake, in two places. **The allocator's lock** is held for some tens of nanoseconds: threads keep freed
+## Waiting on the game's thread
+A page may not sleep, so the game waits awake, in two places, and does the same in its worker. **The allocator's lock** is held for some tens of nanoseconds: threads keep freed
 blocks of their own and seldom come for it, `calloc` clears outside it, and only a large `realloc` copies inside. **The end of a job**: when no
 chunk is left the page waits for helpers to finish their last. If the system takes the core from a helper at that moment, the page waits until
 it is given back; no program in a browser can prevent that. It is made rare by leaving a core free and by the rule above that
-sends slow places back to one thread. A helper that traps stops the game with the usual message, as the page itself would have.
+sends slow places back to one thread. A helper that traps stops the game with the usual message, as the page itself would have,
+and the console says `[bones] a helper stopped:` with the reason and the place.
 
 ## Tests
 - `node tools/test-threads.mjs`: 25 scenarios on 1, 2, 4 and 8 threads against one, tick by tick; a helper that traps; refusals of the link step;
   `threads.o` against `threads.c`. With `tools/same.sh`, which compares native and wasm, that makes native = wasm = wasm with threads.
 - `node tools/test-web-threads.mjs`: every way back to one thread in Chromium, and the hashes in Chromium, Firefox and WebKit where
   Playwright has them. Tried: Chromium, Firefox 150 and WebKit 26.4 on Linux. Not tried: Safari on a Mac or a phone.
+  Also every way back from the worker to the page.
+- `node tools/test-web-host.mjs [PART] [page|worker]`: what a browser gives a game, each case on the page and in a worker.
+- `node tools/test/webgl.mjs GAME 120 --ways`: the same frame on the page and in a worker, pixel by pixel. `node tools/test/ways.mjs`: plays the demos in both.
+- `node tools/bench-worker.mjs GAME`: gaps between pictures, input to picture and the start, in both.

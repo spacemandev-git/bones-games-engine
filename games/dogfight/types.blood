@@ -1,0 +1,183 @@
+/// What all parts share: the numbers of the game, what hands say, and who and what is in the air. No rules here, no drawing, no network.
+/// Units are metres, seconds, radians; -Z is ahead and Y up in a plane's own space, as everywhere in Bones. The sea lies at y = 0.
+namespace dogfight
+
+pub const TICK: f32 = 1.0 / 60.0
+pub const SEATS: u64 = 16
+/// People and bots who are in the air at least.
+pub const LEAST: u64 = 8
+/// Ticks of a match, and those after it in which everybody reads how it ended.
+pub const LONG: u32 = 18000
+pub const BOARD: u32 = 600
+/// The same for one alone, who gets the list again on the closing screen.
+pub const GLANCE: u32 = 240
+/// Ticks in which bots would rather go after anybody else than after a person who has just come.
+pub const MERCY: u32 = 1500
+/// Whoever has so many kills first ends the match.
+pub const GOAL: u32 = 20
+/// Metres from the middle (0, 0) at which a plane is turned back by itself, and the height at which the air gets too thin.
+pub const AWAY: f32 = 4200.0
+pub const CEILING: f32 = 2400.0
+
+pub fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+
+/// What a player's hands say in one tick. Sticks are -1..1: `pitch` 1 pulls the nose up, `roll` and `yaw` 1 go to the right, `power` 1 opens the throttle.
+@derive(Copy) pub struct Hands {
+    pub pitch: f32 = 0.0
+    pub roll: f32 = 0.0
+    pub yaw: f32 = 0.0
+    pub power: f32 = 0.0
+    pub fire: bool = false
+    pub boost: bool = false
+    /// Presses: a seeker leaves, flares leave.
+    pub seeker: bool = false
+    pub flare: bool = false
+    /// Ticks by which the others are shown late on this player's screen, 0..63: the host judges their shots by what they saw.
+    pub late: u32 = 0
+}
+/// The bits of an input that mean a press, for `net.ServerDesc.presses`.
+pub const PRESSES: u64 = 12884901888
+fn axis(v: f32) -> u64 { (v.clamp(-1.0, 1.0) * 100.0 + 100.0).round().to_u64() }
+fn unaxis(w: u64, at: u64) -> f32 { (((w >> at) & 255).to_f32() - 100.0).clamp(-100.0, 100.0) * 0.01 }
+fn bit(on: bool, at: u64) -> u64 { if on { 1u64 << at } else { 0 } }
+/// Hands at rest do not pack to 0; 0 unpacks as hands at rest all the same.
+pub fn Hands.pack(h: Hands) -> u64 {
+    axis(h.pitch) | (axis(h.roll) << 8) | (axis(h.yaw) << 16) | (axis(h.power) << 24) | bit(h.seeker, 32) | bit(h.flare, 33) | bit(h.fire, 34) | bit(h.boost, 35) | (std.num.min(h.late, 63).to_u64() << 36)
+}
+pub fn Hands.unpack(w: u64) -> Hands {
+    if w == 0 { return Hands {} }
+    Hands { pitch: unaxis(w, 0), roll: unaxis(w, 8), yaw: unaxis(w, 16), power: unaxis(w, 24), seeker: (w >> 32) & 1 == 1, flare: (w >> 33) & 1 == 1, fire: (w >> 34) & 1 == 1, boost: (w >> 35) & 1 == 1, late: ((w >> 36) & 63).to_u32() }
+}
+
+/// How a plane flies. The host moves all of them by `flyer.blood`; a guest moves their own by the same steps, so that it answers at once.
+/// Nothing in `step` may look at anything but this and the hands.
+@derive(Copy) pub struct Flyer {
+    pub pos: math.Vec3 = math.Vec3 { x: 0.0, y: 600.0, z: 0.0 }
+    pub rot: math.Quat = math.Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+    pub vel: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: -110.0 }
+    /// Turning in the plane's own space, radians a second: x nose up, y nose left, z left wing down (the signs of a right-handed turn).
+    pub spin: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// The throttle lever, and what is left of the boost, 0..1.
+    pub power: f32 = 0.75
+    pub boost: f32 = 1.0
+    /// The boost burns in this tick.
+    pub burning: bool = false
+}
+pub fn Flyer.dir(f: Flyer, local: math.Vec3) -> math.Vec3 { f.rot.mul_vec3(local) }
+pub fn Flyer.at(f: Flyer, local: math.Vec3) -> math.Vec3 { f.pos.add(f.rot.mul_vec3(local)) }
+pub fn Flyer.nose(f: Flyer) -> math.Vec3 { f.dir(math.Vec3.NEG_Z) }
+pub fn Flyer.up(f: Flyer) -> math.Vec3 { f.dir(math.Vec3.Y) }
+pub fn Flyer.right(f: Flyer) -> math.Vec3 { f.dir(math.Vec3.X) }
+pub fn Flyer.speed(f: Flyer) -> f32 { f.vel.length() }
+pub fn Flyer.matrix(f: Flyer) -> math.Mat4 { math.Mat4.from_rotation_translation(f.rot, f.pos) }
+
+/// How somebody went down.
+@derive(Copy, Eq) pub enum How { Guns, Seeker, Ground, Rammed }
+pub fn How.code(h: How) -> u32 { match h { .Guns => 0, .Seeker => 1, .Ground => 2, .Rammed => 3 } }
+pub fn How.from(n: u32) -> How { if n == 1 { .Seeker } else if n == 2 { .Ground } else if n == 3 { .Rammed } else { .Guns } }
+
+/// A place in the match and the plane in it. `uid` is the room's number for who has it, 0 for a bot. Guests know all of this too.
+@derive(Copy) pub struct Seat {
+    pub taken: bool = false
+    pub uid: u32 = 0
+    pub fly: Flyer = Flyer {}
+    /// 0..100; 0 is down.
+    pub health: f32 = 100.0
+    /// Ticks until the next plane while down, else 0; ticks left in which a new plane cannot be hurt.
+    pub down: u32 = 0
+    pub safe: u32 = 0
+    /// Guns: hot from 0 to 1, and `jammed` until they have cooled.
+    pub heat: f32 = 0.0
+    pub jammed: bool = false
+    /// Guns fire in this tick.
+    pub firing: bool = false
+    pub seekers: u32 = 2
+    pub flares: u32 = 3
+    /// Whom the seeker's eye looks at (seat + 1, 0 nobody), and how far it has locked, 0..1.
+    pub mark: u32 = 0
+    pub lock: f32 = 0.0
+    /// A seeker is on the way to this plane.
+    pub hunted: bool = false
+    /// Flares left the plane so many ticks ago, up to 255.
+    pub flared: u32 = 255
+    pub kills: u32 = 0
+    pub deaths: u32 = 0
+    /// Counts own shots that hit somebody, and hits taken; both only grow.
+    pub hits: u32 = 0
+    pub hurts: u32 = 0
+    /// Seat that hit this plane last, plus 1.
+    pub by: u32 = 0
+}
+pub fn Seat.flies(s: Seat) -> bool { s.taken && s.down == 0 }
+
+/// A missile that follows heat. `prey` is the seat it follows plus 1, 0 when it has lost it.
+@derive(Copy) pub struct Seeker { pub id: u32, pub owner: u64, pub prey: u32, pub pos: math.Vec3, pub vel: math.Vec3, pub age: u32 = 0 }
+
+/// What a supply balloon carries.
+@derive(Copy, Eq) pub enum Gift { Repair, Arms, Boost }
+pub fn Gift.code(g: Gift) -> u32 { match g { .Repair => 0, .Arms => 1, .Boost => 2 } }
+pub fn Gift.from(n: u32) -> Gift { if n == 1 { .Arms } else if n == 2 { .Boost } else { .Repair } }
+/// A balloon on its rope: whoever shoots it down or flies through it has the gift. `gone` counts the ticks until it is back, 0 while it hangs there.
+@derive(Copy) pub struct Balloon { pub pos: math.Vec3, pub gift: Gift = Gift.Repair, pub gone: u32 = 0 }
+/// Metres from the middle of a balloon to its skin.
+pub const BALLOON: f32 = 9.0
+
+/// A line of the list of who shot whom. `serial` grows; `killer` is a seat plus 1, 0 for nobody.
+@derive(Copy) pub struct Fall { pub serial: u32 = 0, pub killer: u32 = 0, pub victim: u32 = 0, pub how: How = How.Guns }
+pub const FALLS: u64 = 6
+
+/// A bullet in the air. Only the machine that decides has them: what one sees of shots comes from `Seat.firing`.
+@derive(Copy) pub struct Shell { pub owner: u64, pub pos: math.Vec3, pub vel: math.Vec3, pub age: u32 = 0, pub late: u32 = 0 }
+/// Metres a second of a bullet over the plane that fires it, ticks it flies, and ticks between two.
+pub const SHELL_SPEED: f32 = 700.0
+pub const SHELL_LIFE: u32 = 85
+pub const SHELL_EVERY: u32 = 4
+/// Where the guns are, on both sides: seen from the plane.
+pub const MUZZLE: math.Vec3 = math.Vec3 { x: 2.1, y: -0.15, z: -1.6 }
+
+/// Everything the rules know. The host moves it by `War.step`; a guest fills it by `War.take`.
+pub struct War {
+    pub seats: Vec<Seat>
+    pub seekers: Vec<Seeker> = []
+    pub balloons: Vec<Balloon> = []
+    pub falls: [Fall; 6] = [Fall {}; 6]
+    /// Ticks left, and since the end.
+    pub left: u32 = LONG
+    pub over: u32 = 0
+    pub tick: u32 = 0
+    pub seed: u64 = 1
+    /// From here on only the machine that decides knows.
+    pub shells: Vec<Shell> = []
+    /// The planes' places in the last 64 ticks, `trail[(tick % 64) * SEATS + seat]`, for shots of players who see others late.
+    pub trail: Vec<math.Vec3> = []
+    pub serial: u32 = 0
+    pub next: u32 = 0
+    /// What bots keep in mind.
+    pub minds: Vec<Mind> = []
+}
+/// A bot's mind: whom it is after (seat + 1), until when, and how good it is, 0..1. In the seat of a person `until` is when bots stop sparing the newcomer.
+@derive(Copy) pub struct Mind { pub prey: u32 = 0, pub until: u32 = 0, pub skill: f32 = 0.5, pub mood: u32 = 0 }
+
+/// What happened between two ticks, for eyes and ears. The same on the host and on a guest, because it comes from comparing `War`s.
+@derive(Copy) pub enum Event {
+    /// A plane was hit; by whom (seat + 1).
+    Hit { seat: u64, by: u32 }
+    /// A plane went down.
+    Down { seat: u64, by: u32, how: How, at: math.Vec3 }
+    /// A new plane is in the air.
+    Fresh { seat: u64 }
+    /// A seeker left, or ended (in a hit, on the ground, or out of fuel).
+    Launch { seat: u64, at: math.Vec3 }
+    Burst { at: math.Vec3 }
+    Flares { seat: u64 }
+    Pop { balloon: u64, at: math.Vec3 }
+}
+
+pub const COLORS: [u32; 16] = [0xe5372c, 0x2f7df0, 0xffc21f, 0x25b35a, 0xff7a18, 0x9a4fe8, 0x17c3c8, 0xf25fae, 0xf2f2ee, 0x7a4a26, 0xa8d62a, 0x1c3f94, 0x8fd0ff, 0x8c1c3a, 0xc9a06a, 0x3a4048]
+/// The colour of a seat on the screen, and in the light.
+pub fn color(seat: u64) -> ui.Color { ui.rgb(COLORS[seat % SEATS]) }
+pub fn paint(seat: u64) -> math.Vec3 {
+    let c = color(seat)
+    v3(geo.from_srgb(c.r), geo.from_srgb(c.g), geo.from_srgb(c.b))
+}
+pub const BOTS: [str; 16] = ["Magpie", "Kestrel", "Jackdaw", "Harrier", "Osprey", "Merlin", "Shrike", "Goshawk", "Petrel", "Swift", "Raven", "Bittern", "Heron", "Curlew", "Plover", "Tern"]

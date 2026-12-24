@@ -1,0 +1,112 @@
+/// The visitor as a fifth player, watched by the same checks as the four: and the same keys played again.
+namespace show_players
+
+struct Me {
+    sim: Sim
+    body: tester.Body
+    line: str
+    /// The tick of its tape that the picture shows: behind only while every key is being tried.
+    t: u64 = 0
+    /// Ticks since it began that it wanted to walk and did not get anywhere, and the ways it tried meanwhile.
+    still: u32 = 0
+    ways: u32 = 0
+    /// Ticks since its round was over.
+    over: u32 = 0
+}
+fn Me.new(m: pilot.Model, bug: Bug, seed: u64) -> Me {
+    let seat = tester.Seat { who: "you", score: tester.Score { who: "you" } }
+    let line = episode(seed, bug)
+    let me = Me { sim: Sim.new(line), body: seat.sit(m, "near", seed, 1280.0, 720.0), line }
+    me.body.let_go = 600
+    let s = me.sim
+    me.body.wake({ q => .Ok(s.ask(q)) }) catch { pilot.Gone { .. } => {} }
+    me.sim = s
+    me
+}
+/// What to press to walk along `go` in the garden: right, and down on the picture. Keys know eight ways; for all others the view is turned first.
+fn Me.wish(m: Me, go: math.Vec2, jump: bool) -> pilot.Wish {
+    let w = pilot.Wish {}
+    if jump { w.keys.push(app.KEY_SPACE.to_u64()) }
+    if go.length() < 0.25 { return w }
+    let (x, y) = (go.x.abs(), go.y.abs())
+    let whole = (x < 0.05 || x > 0.95 || (x - y).abs() < 0.05) && (y < 0.05 || y > 0.95 || (x - y).abs() < 0.05)
+    let view: f32 = if whole { 0.0 } else { std.f32.atan2(-go.x, -go.y) }
+    w.dx = (seq.wrap(m.sim.view - view) / TURN).to_f64()
+    if whole {
+        for q in [(go.x < -0.2, app.KEY_A), (go.x > 0.2, app.KEY_D), (go.y < -0.2, app.KEY_W), (go.y > 0.2, app.KEY_S)] { if q.0 { w.keys.push(q.1.to_u64()) } }
+    } else { w.keys.push(app.KEY_W.to_u64()) }
+    w
+}
+/// One tick. Returns a fault that this tick has shown and a new game has shown again.
+fn Me.step(mut m: Me, go: math.Vec2, jump: bool) -> Option<tester.Finding> {
+    if m.t + 1 < m.sim.tape.len() {
+        m.t = std.num.min(m.t + 3, m.sim.tape.len() - 1)
+        return .None
+    }
+    if m.body.over() {
+        m.over += 1
+        return .None
+    }
+    let wish = m.wish(go, jump)
+    let was = m.sim.at
+    let s = m.sim
+    if go.length() > 0.25 && !s.crown {
+        m.ways = m.ways | 1u32 << ((std.f32.atan2(go.x, go.y) / std.f32.PI * 4.0).round().to_i32() + 4).to_u32()
+        m.still += 1
+    }
+    let _ = try { m.body.act({ q => .Ok(s.ask(q)) }, wish, 1)? }
+    if s.at.distance(was) > 0.005 {
+        m.still = 0
+        m.ways = 0
+    }
+    // Two seconds against something, and not only one way: then every key is tried, as for the others.
+    if m.still > 120 && m.ways.popcount() > 1 {
+        m.still = 0
+        let _ = try { m.body.is_stuck({ q => .Ok(s.ask(q)) })? }
+    }
+    m.sim = s
+    if m.t + 2 >= m.sim.tape.len() { m.t = m.sim.tape.len() - 1 }
+    if m.body.tick % 30 == 0 && m.body.saw.is_empty() { if m.sim.waits() is .Some(at) { m.body.saw.push(m.sim.shut(at)) } }
+    for q in m.body.saw {
+        let f = tester.Finding { seen: q.clone(), who: "you", round: 1, line: m.line.clone(), log: [e for e in m.body.log if e.tick < q.tick] }
+        if shown(f).0 { return .Some(f) }
+    }
+    .None
+}
+/// A finding on its way through a fresh game: the same inputs, and what they do.
+struct Rerun {
+    f: tester.Finding
+    sim: Sim
+    ok: bool
+    t: u64 = 0
+    /// Keys that are down, and the first event not played yet.
+    down: Vec<u64> = []
+    next: u64 = 0
+    /// Ticks in which the mouse still counts as moved.
+    mouse: u32 = 0
+    /// Ticks since it reached the end.
+    done: u32 = 0
+}
+fn Rerun.new(f: tester.Finding) -> Rerun {
+    let (ok, sim) = shown(f)
+    Rerun { f: f.clone(), sim, ok }
+}
+/// Fast at first, and at the pace of the game when the fault is near.
+fn Rerun.step(mut r: Rerun) {
+    let end = std.num.max(std.num.min(r.f.seen.tick, r.sim.tape.len()), 1) - 1
+    if r.t >= end {
+        r.done += 1
+        return
+    }
+    let left = end - r.t
+    if r.mouse > 0 { r.mouse -= 1 }
+    r.t += std.num.min(if left < 270 { 1u64 } else { std.num.min(1 + (left - 270) / 30, 16) }, left)
+    while r.next < r.f.log.len() && r.f.log[r.next].tick <= r.t {
+        let e = r.f.log[r.next]
+        r.next += 1
+        if e.kind == pilot.MOUSE_BY { r.mouse = 12 }
+        if e.kind == app.EV_KEY_DOWN.to_u64() && !r.down.contains(e.code) { r.down.push(e.code) }
+        if e.kind == app.EV_KEY_UP.to_u64() { r.down = [k for k in r.down if k != e.code] }
+    }
+}
+fn Rerun.look(r: Rerun) -> Option<Step> { step_of(r.sim.tape, r.t) }

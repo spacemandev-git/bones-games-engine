@@ -1,6 +1,6 @@
 // node tools/net-person.mjs [DIR]: two people instead of bots, in a room of `start_party`, with real input. Ann opens the link, types her name, begins the match and
 // plays with the keyboard; Bob is her guest and has a phone. Fails when a key, the thumb or the button on the screen does nothing, or one press counts twice.
-// Pictures go into DIR. Needs build/web/start_party and build/relay.
+// Pictures go into DIR. Needs build/web/start_party and build/relay. BONES_WORKER=0: games on their pages.
 import { spawn } from 'node:child_process'; import { mkdirSync } from 'node:fs'; import { join } from 'node:path'; import { launch, shoot } from './browser.mjs'
 const START = [560, 472], DASH = [795, 290], dir = process.argv[2], sleep = ms => new Promise(r => setTimeout(r, ms)), why = [], log = [], port = 21000 + process.pid % 20000; if (dir) mkdirSync(dir, { recursive: true })
 const share = spawn('node', ['tools/bones', 'share', 'start_party', '--built', '--fresh', '--port', String(port)], { env: { ...process.env, BONES_SESSION: `person-${process.pid}` } }); process.on('exit', () => share.kill()); for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => process.exit(130))
@@ -13,7 +13,7 @@ const now = async p => { const n = p.told.length; await until(() => p.told.lengt
 /// How many dashes began since the word number `n`: the ticks until the next one jump up.
 const dashes = (p, n) => p.told.slice(n - 1).filter((t, i, l) => i && t.rest > l[i - 1].rest).length
 try {
-  const url = await until(() => /on this machine: +(\S+)/.exec(said)?.[1], 20, 'bones share'), link = more => url.replace('/#', `/?BONES_TELL=1&BONES_SEED=5${more}#`)
+  const url = await until(() => /on this machine: +(\S+)/.exec(said)?.[1], 20, 'bones share'), link = more => url.replace('/#', `/?BONES_TELL=1&BONES_SEED=5${process.env.BONES_WORKER ? '&BONES_WORKER=' + process.env.BONES_WORKER : ''}${more}#`)
   const [ann] = await open('Ann', { viewport: { width: 1280, height: 720 } }, link('')); await until(() => ann.evaluate(() => globalThis.bones?.frames > 20), 60, "Ann's page"); await sleep(1500); await picture(ann, '1-door')
   await ann.keyboard.type('Ann'); await ann.keyboard.press('Enter'); await until(() => log.some(l => /^Ann: net: looking/.test(l)), 30, "a room"); await picture(ann, '2-room')
   const [bob, c] = await open('Bob', { viewport: { width: 844, height: 390 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 }, link('&BONES_NAME=Bob')); await until(() => log.includes('Ann: net: Bob joined'), 60, 'Bob'); await sleep(1500); await picture(ann, '3-both'); await picture(bob, '4-phone')

@@ -1,0 +1,499 @@
+/// Up to sixteen friends in fighter planes, who come by one link. The machine of the host decides, the others show what it says and move their own plane at
+/// once; bots fill up to eight, and one alone fights against them. The rules are in `war.blood`, how a plane flies in `flyer.blood`.
+///
+/// Together:   ./dog share           and give the link it prints to your friends
+/// For scripts: BONES_AUTO=1 plays by itself, BONES_PLAYERS=n waits for so many, BONES_SEED=n picks the match, BONES_LONG=n is its length in ticks,
+/// BONES_QUALITY=0..2 sets the quality, BONES_TELL=1 says four times a second how our plane is, SKIP=n plays n ticks before the first picture, WATCH=seat films another plane, PLAY=1 goes past the title.
+namespace dogfight
+
+/// The one player of a match without a room.
+const ALONE: u32 = 1
+/// Asks a friend along, in the middle of the fight too.
+const KEY_I: u32 = 12
+/// The camera: metres behind the plane and above it, and its field of view.
+const TAIL: f32 = 15.0
+const OVER: f32 = 4.2
+const WIDE: f32 = 1.05
+/// Radians a second that a full stick moves the aim, and how far from the nose it may carry it.
+const AIM: f32 = 1.9
+const LEASH: f32 = 0.75
+/// Radians of aim for each pixel of the mouse.
+const MOUSE: f32 = 0.0016
+/// Seconds that a plane which fell is watched before the camera goes to the new one.
+const JUMP: f32 = 120.0
+
+/// Where a plane was a tick ago and is now, as it is drawn.
+@derive(Copy) struct Pose { pos: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, rot: math.Quat = math.Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 } }
+
+pub struct Game {
+    pub k: kit.Kit
+    land: Land
+    models: Models
+    effects: Effects
+    hud: Hud
+    pub lobby: lobby.Lobby
+    pub war: War
+    server: net.Server
+    client: net.Client
+    /// Guest: whose client it is, and everything in view.
+    host: u32 = 0
+    seen: net.Seen = net.Seen {}
+    /// Guest: our own plane, ahead of the host's news, and what the last corrections moved it by, which fades.
+    mine: Flyer = Flyer {}
+    slip: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// The last input of every seat, for ticks whose own is late.
+    last: Vec<u64>
+    marks: Marks
+    was: Vec<Pose>
+    now: Vec<Pose>
+    /// How far each propeller has turned.
+    turns: Vec<f32>
+    /// Where the player looks and wants to fly, and the same as a rotation whose up is the camera's.
+    gaze: math.Quat = math.Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+    seeker: bool = false
+    flare: bool = false
+    /// 0..1: how far the camera has gone back while boosting, and how much it shakes.
+    rush: f32 = 0.0
+    shake: f32 = 0.0
+    ended: bool = false
+    said: bool = false
+    auto: bool
+    /// Ticks that are due behind the title.
+    credit: f32 = 0.0
+    orbit: f32 = 0.0
+    fingers: bool = false
+}
+
+pub fn init() -> Game needs { rhi.Host, rhi.Plat, rhi.Net, std.tasks.Tasks } {
+    // A tab that a friend's answer opened has only that to do: the game that waits for it goes on at once.
+    lobby.pass_on()
+    let (sort, sun, bearing) = weather()
+    let k = kit.Kit.open(kit.KitDesc { title: "Dogfight", tagline: "Up to sixteen pilots, one sky", assets: "games/dogfight/assets", weather: sort, sun, bearing, song: .Some(mixer.SongDesc { mood: .Epic, key: 2, seed: 7 }) })
+    k.bind("fire", "Guns", app.KEY_SPACE, kit.PAD_R2)
+    k.bind("boost", "Boost", app.KEY_LSHIFT, kit.PAD_A)
+    k.bind("seeker", "Seeker", app.KEY_E, kit.PAD_X)
+    k.bind("flare", "Flares", app.KEY_F, kit.PAD_B)
+    k.bind("brake", "Slow", app.KEY_Q, kit.PAD_L2)
+    k.bind("behind", "Look back", app.KEY_C, kit.PAD_Y)
+    k.bind("board", "Scores", app.KEY_TAB, kit.PAD_BACK)
+    k.ready()
+    k.settings.shakes = true
+    k.shadows = 420.0
+    let map = ground()
+    let war = War.new(7, map.heights)
+    let land = Land.new(mut k, move map)
+    war.seat([], land.country.map.heights)
+    let rooms = lobby.Lobby.open(mut k, room())
+    // The first one need not wait: there are bots to fight, and friends come in whenever they like.
+    rooms.least = 1
+    let g = Game {
+        models: Models.new(mut k), effects: Effects.new(mut k), hud: Hud {}, lobby: move rooms, marks: war.marks(), k, land, war
+        server: serving(), client: net.Client.new(watching()), last: Vec.filled(SEATS, 0u64), was: Vec.filled(SEATS, Pose {}), now: Vec.filled(SEATS, Pose {}), turns: Vec.filled(SEATS, 0.0f32)
+        auto: app.env("BONES_AUTO") is .Some(_)
+    }
+    // Behind the title the bots are at it already. Nobody has seen the sea or heard a gun yet, so only the rules run.
+    for _ in 0..600 { g.war.step(g.last, g.land.country.map.heights) }
+    g.marks = g.war.marks()
+    g.settle()
+    // Tools want everything in their first picture, and people the picture first: the rest comes frame by frame.
+    if g.k.agent.on || g.k.app.headless { while g.later() {} }
+    if app.env("PLAY") is .Some(_) { g.k.start() }
+    g
+}
+/// Does a little of what the first picture can do without: trees and sounds. False when nothing is left.
+fn Game.later(mut g: Game) -> bool needs { rhi.Host, std.tasks.Tasks } {
+    let trees = g.land.plant()
+    g.effects.learn(mut g.k) || trees
+}
+/// Raise `version` whenever the rules change: others are then turned away with a sentence. `stun` tells players at home how the internet sees them, which
+/// direct lines need; it learns their address. "none" sends everything over the relay.
+fn room() -> net.RoomDesc { net.RoomDesc { game: "bones dogfight", version: 1, name: "pilot", members: SEATS, authoritative: true, direct: true, stun: "stun:stun.cloudflare.com:3478" } }
+
+/// Our number in the seats: the room's, or `ALONE`.
+fn Game.uid(g: Game) -> u32 { if g.lobby.inside() { g.lobby.online.room.me } else { ALONE } }
+fn Game.me(g: Game) -> u64 { g.war.seat_of(g.uid()) ?? 0 }
+/// A match is on that we are in, not only the one behind the title.
+fn Game.flying(g: Game) -> bool { g.lobby.playing() || !g.lobby.inside() && g.k.playing() }
+/// Another match: for one alone, or as the room began it.
+fn Game.fresh(mut g: Game, seed: u64) needs { rhi.Plat } {
+    let high = g.land.country.map.heights
+    g.war = War.new(seed, high)
+    if app.env("BONES_LONG") is .Some(n) { g.war.left = std.num.clamp((std.num.parse_u64(n) ?? 0).to_u32(), 1, 1000000) }
+    if !g.lobby.playing() {
+        g.war.seat([ALONE], high)
+        if app.env("SKIP") is .Some(n) {
+            let hands: Vec<u64> = Vec.filled(SEATS, 0u64)
+            for _ in 0..std.num.parse_u64(n) ?? 0 {
+                hands[0] = g.war.think(0, high).pack()
+                g.war.step(hands, high)
+            }
+        }
+    }
+    g.server = serving()
+    g.client = net.Client.new(watching())
+    g.last = Vec.filled(SEATS, 0u64)
+    g.ended = false
+    g.said = false
+    g.slip = math.Vec3.ZERO
+    g.marks = g.war.marks()
+    g.effects.clear(mut g.k)
+    g.settle()
+}
+/// Everybody stands somewhere else now: nobody glides there, and we look where our plane does.
+fn Game.settle(mut g: Game) {
+    for i in 0..SEATS {
+        g.now[i] = Pose { pos: g.war.seats[i].fly.pos, rot: g.war.seats[i].fly.rot }
+        g.was[i] = g.now[i]
+    }
+    g.gaze = g.war.seats[g.me()].fly.rot
+}
+
+/// Remembers the keys that count once, until a tick takes them along.
+fn Game.heed(mut g: Game) {
+    if !g.k.playing() { return }
+    g.seeker = g.seeker || g.k.actions.pressed("seeker")
+    g.flare = g.flare || g.k.actions.pressed("flare")
+}
+/// What our hands say in this tick.
+fn Game.hands(mut g: Game) -> Hands {
+    let i = g.me()
+    let (seeker, flare) = (std.mem.replace(mut g.seeker, false), std.mem.replace(mut g.flare, false))
+    if g.auto { return g.war.think(i, g.land.country.map.heights) }
+    let f = g.war.seats[i].fly
+    if !g.k.playing() {
+        // A menu is open while the others fight on: straight ahead, and level.
+        let (pitch, roll, yaw) = f.steer(horizon(f.nose()))
+        return Hands { pitch, roll, yaw }
+    }
+    let (pitch, roll, yaw) = f.steer(g.gaze.mul_vec3(math.Vec3.NEG_Z))
+    let boost = g.k.actions.held("boost")
+    // The throttle needs no hand: it stands wide open, and closes while one brakes.
+    let want: f32 = if g.k.actions.held("brake") && !boost { 0.15 } else { 1.0 }
+    Hands { pitch, roll, yaw, power: ((want - f.power) * 8.0).clamp(-1.0, 1.0), fire: g.k.actions.held("fire") || !g.k.ui.touch && g.k.app.input.button[1], boost, seeker, flare }
+}
+/// A direction a little above the horizon.
+fn horizon(d: math.Vec3) -> math.Vec3 { v3(d.x, 0.04, d.z).normalize_or_zero() }
+
+/// One tick on the machine that decides: hears the others, plays, and tells them.
+fn Game.serve(mut g: Game) {
+    let input = g.hands().pack()
+    let high = g.land.country.map.heights
+    if !g.lobby.playing() {
+        if g.war.seat_of(ALONE) is .Some(i) { g.last[i] = input }
+        g.war.step(g.last, high)
+        return
+    }
+    let r = g.lobby.online.room
+    g.server.pull(mut r)
+    let here: Vec<u32> = [m.uid for m in r.members if m.met && !m.gone && m.plays]
+    g.war.seat(here, high)
+    for i in 0..SEATS {
+        let uid = g.war.seats[i].uid
+        if uid == 0 || uid == r.me {
+            g.last[i] = 0
+            continue
+        }
+        // A late input is most likely the last one again, without its presses.
+        g.last[i] = g.server.input(uid) ?? (g.last[i] & ~PRESSES)
+        g.server.look(uid, 0.0, 0.0)
+    }
+    if g.war.seat_of(r.me) is .Some(i) { g.last[i] = input }
+    g.war.step(g.last, high)
+    if g.server.tick % TOLD == 0 {
+        g.war.publish(mut g.server)
+        g.server.push(mut r)
+    }
+    g.lobby.online.room = r
+}
+/// One tick on a guest's machine: shows what the host says, and moves our own plane at once.
+fn Game.visit(mut g: Game) {
+    let h = g.hands()
+    let r = g.lobby.online.room
+    if g.host != r.host {
+        // Somebody else decides now, and counts from the beginning.
+        g.host = r.host
+        g.client = net.Client.new(watching())
+    }
+    g.client.pull(mut r)
+    g.client.advance(1.0)
+    g.war.tick += 1
+    if g.client.tick > 0 {
+        g.client.show(mut g.seen)
+        g.war.take(g.seen)
+    }
+    if g.war.seat_of(r.me) is .Some(i) {
+        // Our own plane is where we have flown it, not where the host saw it last.
+        h.late = late(g.client)
+        let guess = g.mine
+        net.Mover.step(mut guess, h.pack())
+        g.client.drive(mut g.mine, seat_id(i), h.pack())
+        let off = guess.pos.sub(g.mine.pos)
+        g.slip = if off.length() > 40.0 { math.Vec3.ZERO } else { g.slip.add(off).scale(0.9) }
+        g.war.own(g.client, i, Flyer { pos: g.mine.pos.add(g.slip), ..g.mine })
+        // Our own guns answer at once; whom they hit is the host's to say.
+        let s = g.war.seats[i]
+        if s.down == 0 { g.war.seats[i].firing = h.fire && !s.jammed && g.war.over == 0 }
+    }
+    g.client.push(mut r)
+    g.lobby.online.room = r
+}
+/// A tick of the match, on whichever machine.
+fn Game.step(mut g: Game) needs { rhi.Plat } {
+    let deciding = !g.lobby.playing() || g.lobby.hosts()
+    if deciding { g.serve() } else { g.visit() }
+    let events = g.war.events(g.marks)
+    g.marks = g.war.marks()
+    let me = g.me()
+    for i in 0..SEATS {
+        let f = g.war.seats[i].fly
+        g.was[i] = g.now[i]
+        g.now[i] = Pose { pos: f.pos, rot: f.rot }
+        if g.now[i].pos.distance(g.was[i].pos) > JUMP { g.was[i] = g.now[i] }
+        g.turns[i] = std.f32.rem_euclid(g.turns[i] + (22.0 + 30.0 * f.power) * TICK, std.f32.TAU)
+    }
+    for e in events { match e {
+        .Fresh { seat } => if seat == me {
+            g.gaze = g.war.seats[me].fly.rot
+            g.was[me] = g.now[me]
+        }
+        .Hit { seat, by: _ } => if seat == me {
+            g.shake = 1.0
+            g.k.shake("hit", 0.6)
+        }
+        .Down { seat, by: _, how: _, at: _ } => if seat == me {
+            g.shake = 1.6
+            g.k.shake("blast", 1.0)
+        }
+        _ => {}
+    } }
+    g.shake *= 0.9
+    let high = g.land.country.map.heights
+    // Where three seconds straight on would end, also in between.
+    let f = g.war.seats[me].fly
+    g.hud.ground_near = g.war.seats[me].down == 0 && [1.0f32, 2.0, 3.0].any({ t => floor_at(high, f.pos.x + f.vel.x * t, f.pos.z + f.vel.z * t) + 8.0 > f.pos.y + f.vel.y * t })
+    g.hud.step(g.war, events, me)
+    g.effects.step(mut g.k, g.war, events, me, high)
+    g.land.country.tick(g.war.tick.to_f64() / 60.0)
+    if !g.flying() {
+        // Behind the title the bots fight on and on.
+        if g.war.over > 60 && !g.lobby.playing() {
+            g.war = War.new(g.war.seed + 1, high)
+            g.war.seat([], high)
+            g.marks = g.war.marks()
+            g.effects.clear(mut g.k)
+            g.settle()
+        }
+        return
+    }
+    if g.war.over > 0 && !g.ended {
+        g.ended = true
+        g.lobby.note = g.verdict()
+    }
+    // Some seconds later the last news has reached everybody, also who came just before the end over a bad line.
+    if g.auto && g.war.over >= 240 && !g.said {
+        g.said = true
+        let score = [s.kills * 1000 + s.deaths for s in g.war.seats]
+        app.log("net: result {\"kills\":${g.war.seats.fold(0u32) { n, s => n + s.kills }},\"hash\":${std.hash.crc32(std.bytes.of_str("$score"))},\"seats\":${g.war.seats.count { s => s.taken && s.uid != 0 }}}")
+    }
+    if deciding && g.war.over >= (if g.lobby.playing() { BOARD } else { GLANCE }) { if g.lobby.playing() { g.lobby.finish(g.verdict()) } else { g.over() } }
+    g.tell()
+}
+/// Who is in a seat.
+fn Game.name(g: Game, seat: u64) -> str {
+    let uid = g.war.seats[seat].uid
+    if !g.lobby.inside() && uid == ALONE { return "You" }
+    for m in g.lobby.online.room.members { if m.uid == uid && uid != 0 { return m.name.clone() } }
+    BOTS[seat].clone()
+}
+/// Who leads; seat 0 while nobody has one.
+fn Game.first(g: Game) -> u64 { g.war.ranks().get_cloned(0) ?? 0 }
+fn Game.verdict(g: Game) -> str {
+    let first = g.first()
+    let n = g.war.seats[first].kills
+    "${g.name(first)} ${if g.name(first) == "You" { "win" } else { "wins" }} with $n ${if n == 1 { "kill" } else { "kills" }}"
+}
+/// One alone: the closing screen.
+fn Game.over(mut g: Game) {
+    let l = g.war.ranks()
+    let place = l.find_index({ s => s == g.me() }) ?? 9
+    let rows = [ui.Score { label: g.name(s), value: "${g.war.seats[s].kills} : ${g.war.seats[s].deaths}", best: s == g.first() } for s in l]
+    g.k.over(if place == 0 { "The sky is yours" } else { g.verdict() }, if place > 2 { 0 } else { 3 - place.to_u32() }, rows)
+}
+/// What tools and the playtester see.
+fn Game.tell(mut g: Game) needs { rhi.Plat } {
+    let s = g.war.seats[g.me()]
+    g.k.agent.player(s.fly.pos, -(s.fly.nose().x.atan2(-(s.fly.nose().z))))
+    g.k.agent.goal("a hit", s.hits > 0)
+    g.k.agent.goal("a kill", s.kills > 0)
+    g.k.agent.probe("health", s.health)
+    g.k.agent.probe("speed", s.fly.speed())
+    g.k.agent.probe("height", s.fly.pos.y)
+    g.k.agent.probe("kills", s.kills.to_f32())
+    g.k.agent.probe("deaths", s.deaths.to_f32())
+    if g.war.tick % 15 == 0 && app.env("BONES_TELL").is_some() {
+        let way = s.fly.nose()
+        app.log("pilot {\"speed\":${s.fly.speed()},\"way\":${way.x.atan2(-way.z)},\"firing\":${s.firing},\"burning\":${s.fly.burning},\"flares\":${s.flares},\"health\":${s.health}}")
+    }
+}
+
+/// The mouse, sticks and keys move the aim; it is what the camera looks along and what the plane flies to.
+fn Game.look(mut g: Game, dt: f32) {
+    if g.auto { g.gaze = g.gaze.slerp(g.war.seats[g.me()].fly.rot, (dt * 5.0).min(1.0)).normalize_or_identity() }
+    if !g.k.playing() || g.k.aside { return }
+    let i = g.k.app.input
+    let speed = 0.4 + 1.2 * g.k.settings.sensitivity
+    let up: f32 = if g.k.settings.invert_y { -1.0 } else { 1.0 }
+    let m = g.k.move_stick()
+    let (sx, sy) = ((m.x + g.k.actions.value("look_x")).clamp(-1.0, 1.0), (m.y - g.k.actions.value("look_y")).clamp(-1.0, 1.0))
+    let push = (sx.abs() + sy.abs()) > 0.01
+    let (dx, dy) = if g.k.ui.touch { (0.0f32, 0.0f32) } else { (i.mouse_dx * MOUSE * speed, i.mouse_dy * MOUSE * speed) }
+    g.gaze = g.gaze.mul(math.Quat.from_rotation_y(-dx - sx * AIM * dt)).mul(math.Quat.from_rotation_x((-dy + sy * AIM * dt) * up)).normalize_or_identity()
+    let (ahead, side) = (g.gaze.mul_vec3(math.Vec3.NEG_Z), g.gaze.mul_vec3(math.Vec3.X))
+    // The horizon comes level by itself, but not while one looks straight up or down.
+    let flat = std.f32.hypot(ahead.x, ahead.z)
+    let upright = g.gaze.mul_vec3(math.Vec3.Y).y
+    let tilt = side.y.atan2(upright)
+    g.gaze = g.gaze.mul(math.Quat.from_rotation_z(-tilt * (dt * 2.2 * flat * flat).min(1.0))).normalize_or_identity()
+    // Sticks and keys lead the plane on a leash, so that it stops turning when they rest.
+    let nose = g.war.seats[g.me()].fly.nose()
+    let off = nose.dot(ahead).clamp(-1.0, 1.0).acos()
+    if push && off > LEASH {
+        let back = math.Quat.from_rotation_arc(ahead, nose)
+        g.gaze = math.Quat.IDENTITY.slerp(back, (off - LEASH) / off).mul(g.gaze).normalize_or_identity()
+    }
+}
+/// How far the picture lies between the last two ticks.
+fn Game.ease(g: Game) -> f32 { if g.lobby.playing() { g.lobby.between() } else if g.k.playing() { g.k.ease() } else { g.credit.clamp(0.0, 1.0) } }
+fn Game.pose(g: Game, seat: u64, t: f32) -> Pose { Pose { pos: g.was[seat].pos.lerp(g.now[seat].pos, t), rot: g.was[seat].rot.nlerp(g.now[seat].rot, t) } }
+fn Game.film(mut g: Game, dt: f32) needs { rhi.Plat } {
+    let t = g.ease()
+    let high = g.land.country.map.heights
+    let watch = app.env("WATCH")
+    if !g.flying() || watch.is_some() {
+        // Round one of those who fight, slowly; another one when it falls.
+        let i = if watch is .Some(n) { std.num.parse_u64(n) ?? 0 } else {
+            let l = g.war.ranks()
+            // Before the first news from the host nobody has a seat.
+            if l.len() > 0 { l[(g.war.tick.to_u64() / 900) % l.len()] } else { 0 }
+        }
+        let p = g.pose(i % SEATS, t)
+        g.orbit += dt * 0.1
+        let away = p.rot.mul_vec3(math.Vec3.Z).scale(0.8).add(v3(g.orbit.sin() * 0.7, 0.18, g.orbit.cos() * 0.7)).normalize_or_zero()
+        let eye = p.pos.add(away.scale(24.0))
+        eye.y = eye.y.max(floor_at(high, eye.x, eye.z) + 3.0)
+        g.k.view = seq.View { focus: 60.0, stop: 16.0, ..seq.View.look(eye, p.pos, 0.9) }
+        return
+    }
+    let me = g.me()
+    let s = g.war.seats[me]
+    let p = g.pose(me, t)
+    g.rush += ((if s.fly.burning { 1.0f32 } else { 0.0 }) - g.rush) * (dt * 3.0).min(1.0)
+    let look = if g.k.actions.held("behind") { g.gaze.mul(math.Quat.from_rotation_y(std.f32.PI)) } else { g.gaze }
+    // An upright phone sees little to the sides.
+    let tall = g.k.app.h > g.k.app.w
+    let back = TAIL + 3.0 * g.rush + if s.down > 0 { 16.0 } else { 0.0 }
+    let eye = p.pos.add(look.mul_vec3(v3(0.0, OVER, if tall { back * 1.4 } else { back })))
+    let n = g.k.app.time.to_f32()
+    eye = eye.add(v3((n * 61.0).sin(), (n * 73.0).sin(), (n * 57.0).cos()).scale(0.22 * g.shake + 0.02 * g.rush))
+    eye.y = eye.y.max(floor_at(high, eye.x, eye.z) + 2.0)
+    g.k.view = seq.View { eye, rot: look, fov: WIDE + 0.16 * g.rush + if tall { 0.3 } else { 0.0 }, focus: 60.0, stop: 16.0 }
+}
+fn Game.things(mut g: Game) {
+    let t = g.ease()
+    for i in 0..SEATS {
+        if !g.war.seats[i].taken { continue }
+        let p = g.pose(i, t)
+        g.models.plane(mut g.k, i, math.Mat4.from_rotation_translation(p.rot, p.pos), g.turns[i], g.war.seats[i].fly.power)
+    }
+    for q in g.war.seekers { g.models.missile(mut g.k, Seeker { pos: q.pos.sub(q.vel.scale(TICK * (1.0 - t))), ..q }) }
+    let time = (g.war.tick.to_f32() + t) * TICK
+    for b in g.war.balloons { if b.gone == 0 { g.models.balloon(mut g.k, b, time) } }
+}
+
+/// What the kit does not know by itself: the dearest parts of the finish, by the tier of `app.Quality`.
+fn Game.regrade(mut g: Game) {
+    let q = g.k.quality.tier
+    g.k.frame.post.ao = if q >= 2 { 0.85 } else { 0.0 }
+    g.k.frame.post.sharpen = if q == 0 { 0.0 } else { 0.35 }
+}
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, rhi.Net, std.tasks.Tasks } {
+    if !g.k.begin() { return }
+    g.k.pads_page()
+    if g.k.ui.touch && !g.fingers {
+        // A thumb has room for the most needed only.
+        g.fingers = true
+        g.k.unbind("behind")
+        g.k.unbind("board")
+    }
+    let dt = g.lobby.begin(mut g.k)
+    let together = g.lobby.inside()
+    for e in g.lobby.news() { match e {
+        .Started(seed) => g.fresh(seed)
+        .CaughtUp(seed) => g.fresh(seed)
+        .Hosting => if g.lobby.playing() {
+            // Alone until now, and the round has become a room's: our plane is that of its host. Else the one who decided has gone, and we go on from what we saw last.
+            if g.war.seat_of(ALONE) is .Some(i) { g.war.seats[i].uid = g.lobby.online.room.me } else { g.war.inherit(g.land.country.map.heights) }
+            g.server = serving()
+        }
+        _ => {}
+    } }
+    if !together && g.k.starting() && g.k.playing() { g.fresh(g.luck()) }
+    if g.k.playing() && !g.k.writing() && g.k.app.input.hit(KEY_I) { g.lobby.invite(mut g.k) }
+    g.look(g.k.app.dt)
+    // The mouse is heard once a frame, keys once a tick.
+    g.seeker = g.seeker || g.k.playing() && !g.k.ui.touch && g.k.app.input.button_pressed[3]
+    if g.flying() { while g.lobby.tick(mut g.k) {
+        g.heed()
+        g.step()
+    } } else if g.k.menu == .Title || together {
+        g.credit = (g.credit + dt * 60.0).min(8.0)
+        while g.credit >= 1.0 {
+            g.credit -= 1.0
+            g.step()
+        }
+    }
+    g.lobby.end()
+    g.film(g.k.app.dt)
+    if !g.k.drawing() { return }
+    if g.k.regrade { g.regrade() }
+    g.things()
+    let (ease, me, flying) = (g.ease(), g.me(), g.flying())
+    g.effects.show(mut g.k, g.war, me, ease, flying)
+    if g.k.playing() && !g.k.aside && flying {
+        let aim = g.gaze.mul_vec3(math.Vec3.NEG_Z)
+        let s = Sheet { me, names: [g.name(i) for i in 0..SEATS], aim, view: g.k.view, verdict: if g.war.over > 0 { g.verdict() } else { "" }, board: g.k.actions.held("board"), invite: if g.k.ui.touch || g.k.ui.pad || g.lobby.inside() && g.lobby.online.room.present() > 1 { "" } else { "I" } }
+        g.hud.ease = ease
+        g.hud.show(mut g.k, g.war, s)
+        if g.lobby.inside() && !g.lobby.playing() {
+            g.k.ui.open("back", ui.Area { anchor: .Center })
+            g.k.ui.scene_text("The line broke. Coming back…", 24.0)
+            g.k.ui.close()
+        }
+    }
+    g.land.push(mut g.k)
+    g.land.show(mut g.k)
+    let _ = g.later()
+}
+/// Another match each time, but always the same one for tools, which repeat what they played.
+fn Game.luck(g: Game) -> u64 needs { rhi.Plat } { if app.env("BONES_SEED") is .Some(n) { std.num.parse_u64(n) ?? 7 } else if g.k.agent.on || g.k.app.headless { 7 } else { std.hash.mix64(g.k.app.time.to_u64() * 7919 + g.k.app.input.mouse_x.abs().to_u64()) } }
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat, rhi.Net, std.tasks.PoolTasks } {
+        let g = init()
+        let saves: Vec<Game> = []
+        while !g.k.app.quit {
+            frame(mut g)
+            if agent.rewind(g.k.agent.wish(), mut g, mut saves) is .Some(now) { g.k.keep(now.k) }
+        }
+        g.lobby.online.leave()
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat, rhi.Net, par.Web } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat, rhi.Net, par.Web } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}
+

@@ -31,7 +31,7 @@ Measured in Chromium on Linux x86-64 with an NVIDIA RTX 5090, at 3024x1964 (a wi
 | First picture of the game | 1.0 to 1.5 s after the page opens, from the same machine, with shaders the driver knew |
 | Download | 3.7 MB of wasm, 1.40 MB with gzip, 1.19 MB with brotli, and 65 KB of script. No other files |
 
-It begins at half the pixels in a browser and climbs by `app.Quality`; these runs reached "medium". A fast graphics card hides what the picture costs: an Apple M4, weaker laptops and real phones were **not** measured, nor was the time of the GPU.
+It begins low in a browser and climbs by the quality of `kit` (`k.quality`); these runs, made before 0.5 was done, reached "medium". A fast graphics card hides what the picture costs: an Apple M4, weaker laptops and real phones were **not** measured, nor was the time of the GPU.
 
 ## Limits
 - It records nothing. Files for training come from `tools/bones record show_worlds`, see [Worlds to learn from](../../docs/uses/worlds-to-learn-from.md).

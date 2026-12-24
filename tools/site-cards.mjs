@@ -8,9 +8,9 @@ const esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&
 const bytes = d => readdirSync(d, { recursive: true }).map(f => join(d, f)).filter(f => statSync(f).isFile()).reduce((n, f) => n + statSync(f).size, 0)
 const size = n => n < 995e3 ? `${Math.ceil(n / 1e3)} KB` : `${(n / 1e6).toFixed(1)} MB`
 const small = existsSync('site/img/small') ? readdirSync('site/img/small').filter(f => f.endsWith('.webp')).map(f => f.slice(0, -5)) : []
-const demos = [], left = []; let use = '3d'
+const demos = [], left = []; let kind = ''
 for (const line of readFileSync('site/demos.txt', 'utf8').split('\n')) {
-  use = /^# use: (\w+)$/.exec(line)?.[1] ?? use
+  kind = /^# kind: (.+)$/.exec(line)?.[1] ?? kind
   if (!line.trim() || line.startsWith('#')) continue
   const [folder, name, what, keys = '', touch = ''] = line.split('|').map(s => s.trim()), id = basename(folder), build = join('site/demo', id), still = join(folder, 'still.webp')
   if (!what) throw Error(`site/demos.txt: "${line}" needs a folder, a name and what one does there`)
@@ -20,7 +20,7 @@ for (const line of readFileSync('site/demos.txt', 'utf8').split('\n')) {
   const n = bytes(build) - part('small.webp') - part('game.threads.wasm.gzip') - film - part('film.webp'), to = join(out, 'demo', id)
   if (film > 2.5e6) throw Error(`the film of ${id} is over 2.5 MB`)
   cpSync('site/player.html', join(to, 'index.html'))
-  const d = { id, use, folder, name, what, keys, touch, n, film, still: existsSync(still) }
+  const d = { id, kind, folder, name, what, keys, touch, n, film, still: existsSync(still) }
   // "Run: ShiftLeft" is a button for the thumb; any other text says what fingers do in a demo that listens to them itself.
   const key = /^([^:]{1,12}): *([A-Z][A-Za-z0-9]+)$/.exec(touch); if (key) { d.button = `${key[1]}:${key[2]}`; d.touch = '' }
   // Without a 3D scene a demo runs in browsers without WebGPU too: demo/webgl.js and demo/wgsl.wasm, one copy for all.
@@ -36,19 +36,19 @@ for (const line of readFileSync('site/demos.txt', 'utf8').split('\n')) {
 if (demos.some(d => d.flat)) for (const f of ['webgl.js', 'wgsl.wasm.gzip']) cpSync(join('site/demo', f), join(out, 'demo', f))
 if (left.length) console.log(`left out: ${left.join(', ')}`)
 // The first stands large beside the next two, then come rows of three; the last rows hold two where three do not come out even. So every row is full.
-const cards = demos.filter(d => d.still), of = u => cards.filter(d => d.use === u)
-const span = d => { const all = of(d.use), i = all.indexOf(d), n = all.length, rest = n > 2 ? n - 3 : n - 1, twos = rest % 3 === 0 ? 0 : rest % 3 === 2 ? 2 : Math.min(4, rest); return i < 1 ? 1 : i >= n - twos ? 2 : 3 }
+const cards = demos.filter(d => d.still)
+const span = d => { const i = cards.indexOf(d), n = cards.length, rest = n > 2 ? n - 3 : n - 1, twos = rest % 3 === 0 ? 0 : rest % 3 === 2 ? 2 : Math.min(4, rest); return i < 1 ? 1 : i >= n - twos ? 2 : 3 }
 const card = d => {
   const small = existsSync(join('site/demo', d.id, 'small.webp')), src = `demo/${d.id}/still.webp`, wide = { 1: '(min-width: 62rem) 62vw, 100vw', 2: '(min-width: 47.5rem) 48vw, 100vw', 3: '(min-width: 62rem) 32vw, (min-width: 47.5rem) 48vw, 100vw' }[span(d)]
   const pic = s => `<img ${s}src="${src}"${small ? ` ${s}srcset="demo/${d.id}/small.webp 960w, ${src} 1920w" sizes="${wide}"` : ''} width="1920" height="1080" alt="${esc(d.name)}: a frame of the demo">`
   return `<li class="demo of${span(d)}"><div class="still">${pic('data-')}<noscript>${pic('')}</noscript></div>
-      <h3>${esc(d.name)}</h3><p>${esc(d.what)}.</p>
+      <p class="kind">${esc(d.kind)}</p><h3>${esc(d.name)}</h3><p>${esc(d.what)}.</p>
       <div class="go"><button type="button" class="main" data-live="${d.id}" data-into="stage" aria-label="Play ${esc(d.name)}">Play</button><span class="size">${size(d.n)}</span><a href="${repo}/tree/main/${d.folder}" aria-label="Source of ${esc(d.name)}">Source</a>${d.made ? `<a href="${d.made[1]}" aria-label="${d.made[0]} that made ${esc(d.name)}">${d.made[0]}</a>` : ''}</div></li>`
 }
 let html = readFileSync(page, 'utf8')
 const fill = (mark, text) => { if (!html.includes(mark)) throw Error(`site/index.html has no ${mark}`); html = html.replace(mark, () => text) }
-for (const u of ['3d', '2d']) fill(`<!-- @PLAY-${u.toUpperCase()}@ -->`, of(u).length ? `<ul class="demos${of(u).length > 2 ? ' long' : ''}">
-    ${of(u).map(card).join('\n    ')}
+fill('<!-- @PLAY@ -->', cards.length ? `<ul class="demos${cards.length > 2 ? ' long' : ''}">
+    ${cards.map(card).join('\n    ')}
     </ul>` : '')
 {
   const part = existsSync('site/part/grafts.html') ? readFileSync('site/part/grafts.html', 'utf8').split('\n') : []

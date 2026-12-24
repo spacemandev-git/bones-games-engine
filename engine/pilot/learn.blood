@@ -1,0 +1,329 @@
+namespace pilot
+
+/// What a key is for, as far as can be told from trying it.
+@derive(Copy, Eq, std.Json) pub enum Role { Move, Turn, Climb, Jump, Hold, Tap, Never }
+@derive(std.Json) pub struct Control {
+    name: str
+    key: u64
+    role: Role = Role.Tap
+    /// Metres per tick to the right and ahead of where "forward" leads.
+    right: f64 = 0.0
+    ahead: f64 = 0.0
+    /// Radians per tick, to the left.
+    turn: f64 = 0.0
+    /// Metres it lifts the player.
+    rise: f64 = 0.0
+}
+/// What "forward" follows: the view, the player's own front, or the same direction of the world for ever.
+@derive(Copy, Eq, std.Json) pub enum Follow { View, Face, World }
+/// How a player gets about: in any direction, by steering something that rolls, floats or flies, or not at all.
+@derive(Copy, Eq, std.Json) pub enum Style { Free, Steer, Still }
+
+/// What the keys and the mouse of a game do.
+@derive(std.Json) pub struct Model {
+    controls: Vec<Control>
+    follow: Follow = Follow.View
+    style: Style = Style.Still
+    /// Metres per tick of the fastest key.
+    speed: f64 = 0.0
+    /// Radians the view turns to the left per pixel of mouse travel; 0 when the mouse does not turn it.
+    mouse: f64 = 0.0
+    /// The game says the mouse looks around, whatever was measured.
+    looks: bool = false
+    /// It goes on without a key, as an aircraft does.
+    flies: bool = false
+    /// It is played by pointing: no key moves anything.
+    points: bool = false
+    /// Which way, in x and z, a click sends the player: to the right of the middle of the picture, and above it.
+    click_right: Vec<f64> = []
+    click_up: Vec<f64> = []
+}
+/// Between -pi and pi.
+pub fn wrap(a: f64) -> f64 { std.f64.atan2(std.f64.sin(a), std.f64.cos(a)) }
+fn size(x: f64, y: f64) -> f64 { std.f64.sqrt(x * x + y * y) }
+/// A movement in the world as right and ahead for somebody who faces `yaw`.
+pub fn local(x: f64, z: f64, yaw: f64) -> (f64, f64) {
+    let (s, c) = (std.f64.sin(yaw), std.f64.cos(yaw))
+    (x * c - z * s, -(x * s + z * c))
+}
+/// Which way to face to look from one point at another.
+pub fn yaw_to(a: Spot, b: Spot) -> f64 { std.f64.atan2(a.x - b.x, a.z - b.z) }
+pub fn Model.yaw(m: Model, s: State) -> f64 { match m.follow { .View => s.heading ?? s.yaw, .Face => s.yaw, .World => 0.0 } }
+
+/// Seen from the side: keys lead right and left, none ahead.
+pub fn Model.side(m: Model) -> bool { m.style == .Free && !m.controls.any({ c => c.role == .Move && !unlikely(c.name) && big(c.ahead) > big(c.right) }) }
+
+/// Words in the names of controls that end or stop a game.
+const STOPS: [str; 8] = ["quit", "exit", "pause", "menu", "settings", "screenshot", "restart", "save"]
+const KEY_ESCAPE: u64 = 41
+pub fn stops(name: str) -> bool {
+    let n = std.text.ascii_lower_str(name)
+    for w in STOPS { if n.contains(w) { return true } }
+    false
+}
+
+const EVERY: u64 = 6
+const HOLD: u64 = 48
+/// Ticks before the first try, and once more when nothing moves yet, as before the lights of a race turn green.
+const SETTLE: u64 = 30
+const LIGHTS: u64 = 270
+/// How long the fastest key is held before others are tried beside it: steering wheels and running only show then.
+const ROLL: u64 = 150
+
+/// A game being tried out, and how it goes back to where the tries begin.
+struct Lab { copies: bool, restarts: bool, base: u64 }
+/// Goes back to copy 0 (standing) or 1 (`go` held for a while).
+fn Lab.home(b: Lab, ask: str -> Result<std.json.Value, Gone>, go: Vec<u64>, rolling: bool) fails { Gone } {
+    if b.copies {
+        let _ = need(ask, if rolling { "load 1" } else { "load 0" })?
+        return
+    }
+    if b.restarts {
+        let _ = need(ask, "call restart")?
+        let _ = need(ask, "step ${b.base} none")?
+    } else { let _ = need(ask, "step 150 none")? }
+    if rolling { let _ = need(ask, "step ${ROLL} none ${press(go, KEY_DOWN)}")? }
+}
+fn press(keys: Vec<u64>, kind: u64) -> str {
+    let o = ""
+    for k in keys { o.push(" ${kind}:${k}:0:0") }
+    o
+}
+/// Holds keys, or pushes the mouse at the start, and returns a state every 6 ticks; the first is that before.
+fn Lab.hold(b: Lab, ask: str -> Result<std.json.Value, Gone>, go: Vec<u64>, rolling: bool, keys: Vec<u64>, dx: f64, ticks: u64) -> Vec<State> fails { Gone } {
+    b.home(ask, go, rolling)?
+    let out: Vec<State> = [State.read(need(ask, "state")?)]
+    let start = press(keys, KEY_DOWN)
+    if dx != 0.0 { start.push(" ${MOUSE_BY}:0:${plain(dx)}:0") }
+    for i in 0..ticks / EVERY + 1 {
+        let now = if i == 0 { start.clone() } else if i == ticks / EVERY { press(keys, KEY_UP) } else { "" }
+        out.push(State.read(need(ask, "step ${EVERY} none ${now}")?))
+    }
+    if !b.copies {
+        if rolling && !go.is_empty() { let _ = need(ask, "step 1 none ${press(go, KEY_UP)}")? }
+    }
+    out
+}
+/// Whether nothing moves the player any more once `key` was tapped. Tried where the tries begin, because `go` is known to lead somewhere from there, and for so long that a jump is over.
+fn Lab.halts(b: Lab, ask: str -> Result<std.json.Value, Gone>, key: u64, go: Vec<u64>) -> bool fails { Gone } {
+    b.home(ask, go, false)?
+    let _ = need(ask, "step ${EVERY} none ${press([key], KEY_DOWN)}")?
+    let from = State.read(need(ask, "step ${EVERY} none ${press([key], KEY_UP)}")?).player ?? Spot {}
+    let to = State.read(need(ask, "step ${ROLL} none ${press(go, KEY_DOWN)}")?).player ?? Spot {}
+    let _ = need(ask, "step 1 none ${press(go, KEY_UP)}")?
+    from.flat(to) < 0.01
+}
+const LAST: u64 = 8
+/// The way moved between two states beyond what happens without the key.
+fn moved(seen: Vec<State>, idle: Vec<State>, a: u64, b: u64) -> (f64, f64) {
+    let zero = Spot {}
+    let (p, q, r, t) = (seen[a].player ?? zero, seen[b].player ?? zero, idle[a].player ?? zero, idle[b].player ?? zero)
+    (q.x - p.x - (t.x - r.x), q.z - p.z - (t.z - r.z))
+}
+fn turned(seen: Vec<State>, idle: Vec<State>, m: Model, k: u64) -> f64 { wrap(wrap(m.yaw(seen[k]) - m.yaw(seen[0])) - wrap(m.yaw(idle[k]) - m.yaw(idle[0]))) }
+fn risen(seen: Vec<State>, idle: Vec<State>) -> f64 {
+    let top: f64 = 0.0
+    let zero = Spot {}
+    for i in 0..seen.len() {
+        let up = (seen[i].player ?? zero).y - (seen[0].player ?? zero).y - ((idle[i].player ?? zero).y - (idle[0].player ?? zero).y)
+        if big(up) > big(top) { top = up }
+    }
+    top
+}
+fn big(x: f64) -> f64 { std.num.max(x, -x) }
+
+/// Learns what each control does that the game declares (no others are ever pressed), the way the playtester does: hold it, compare with holding nothing, then once more beside
+/// the key that moves the player. The game has just been started.
+pub fn learn(ask: str -> Result<std.json.Value, Gone>, w: f64, h: f64) -> Model fails { Gone } {
+    let _ = need(ask, "step ${SETTLE} none")?
+    let first = need(ask, "state")?
+    let zero = State.read(first)
+    let restarts = false
+    members(first, "commands") { k, _ => if k == "restart" { restarts = true } }
+    let b = Lab { copies: accepted(ask("save 0")?), restarts, base: SETTLE }
+    let named = zero.controls.clone()
+    let m = Model { controls: [], looks: zero.look != 0.0 }
+    for c in named {
+        // One key may serve two names.
+        if m.controls.any({ x => x.key == c.1 }) { continue }
+        m.controls.push(Control { name: c.0.clone(), key: c.1, role: if c.1 == KEY_ESCAPE || stops(c.0) { .Never } else { .Tap } })
+    }
+    if zero.player.is_none() {
+        // Cards, boards and menus: keys if it names any, and the pointer.
+        m.points = !m.looks
+        return m
+    }
+    let none: Vec<u64> = []
+    let best = Option<u64>.None
+    let alone: Vec<Vec<State>> = []
+    let idle: Vec<State> = []
+    for round in 0..2u64 {
+        alone.clear()
+        idle = b.hold(ask, none, false, none, 0.0, HOLD)?
+        m.flies = (idle[0].player ?? Spot {}).flat(idle[LAST].player ?? Spot {}) / HOLD.to_f64() > 0.05
+        let top: f64 = 0.004
+        for i in 0..m.controls.len() {
+            let c = m.controls[i].clone()
+            if c.role == .Never {
+                alone.push(idle.clone())
+                continue
+            }
+            let seen = b.hold(ask, none, false, [c.key], 0.0, HOLD)?
+            let (x, z) = moved(seen, idle, 0, LAST)
+            let (right, ahead) = local(x / HOLD.to_f64(), z / HOLD.to_f64(), seen[0].heading ?? seen[0].yaw)
+            c.right = right
+            c.ahead = ahead
+            c.rise = risen(seen, idle)
+            // It opened a menu.
+            if idle[LAST].note("menu") != seen[LAST + 1].note("menu") { c.role = .Never }
+            // Ahead rather than back: cars reverse as fast from standing, but steer the other way round.
+            let much = size(right, ahead) + std.num.max(ahead, 0.0)
+            if c.role != .Never && size(right, ahead) > 0.004 && much > top && !unlikely(c.name) {
+                top = much
+                best = .Some(i)
+            }
+            alone.push(seen)
+            m.controls[i] = c
+        }
+        if best.is_some() || round > 0 { break }
+        b.home(ask, none, false)?
+        let _ = need(ask, "step ${LIGHTS} none")?
+        if b.copies { let _ = need(ask, "save 0")? }
+        b.base += LIGHTS
+    }
+    let .Some(way) = best else {
+        if m.looks { return m }
+        // No key moves it: perhaps clicks on the ground do.
+        let went: Vec<Vec<f64>> = []
+        for q in [(0.75f64, 0.5f64), (0.5f64, 0.25f64)] {
+            b.home(ask, none, false)?
+            let before = State.read(need(ask, "state")?).player ?? Spot {}
+            let (x, y) = (std.f64.round(w * q.0), std.f64.round(h * q.1))
+            let _ = need(ask, "step 4 none ${MOUSE_AT}:0:${plain(x)}:${plain(y)} ${BUTTON_DOWN}:1:${plain(x)}:${plain(y)}")?
+            let _ = need(ask, "step 20 none ${BUTTON_UP}:1:${plain(x)}:${plain(y)}")?
+            let after = State.read(need(ask, "step ${SLOW} none")?).player ?? before
+            went.push([after.x - before.x, after.z - before.z])
+        }
+        m.points = true
+        // Both must lead somewhere, and not the same way.
+        if big(went[0][0] * went[1][1] - went[0][1] * went[1][0]) > 0.05 {
+            m.click_right = went[0].clone()
+            m.click_up = went[1].clone()
+            m.speed = std.num.max(size(went[0][0], went[0][1]), size(went[1][0], went[1][1])) / SLOW.to_f64()
+        }
+        return m
+    }
+    let go: Vec<u64> = [m.controls[way].key]
+    if b.copies {
+        b.home(ask, none, false)?
+        let _ = need(ask, "step ${ROLL} none 1:${go[0]}:0:0")?
+        let _ = need(ask, "save 1")?
+    }
+    let along = b.hold(ask, go, true, none, 0.0, HOLD)?
+    m.speed = (along[LAST - 2].player ?? Spot {}).flat(along[LAST].player ?? Spot {}) / (2 * EVERY).to_f64()
+    m.speed = std.num.max(m.speed, size(m.controls[way].right, m.controls[way].ahead))
+    let both: Vec<Vec<State>> = []
+    for i in 0..m.controls.len() {
+        let c = m.controls[i].clone()
+        if i == way || c.role == .Never {
+            both.push(along.clone())
+            continue
+        }
+        let seen = b.hold(ask, go, true, [c.key], 0.0, HOLD)?
+        let up = risen(seen, along)
+        if big(up) > big(c.rise) { m.controls[i].rise = up }
+        // Nothing moves any more, now that it is let go: it stopped the game, or the run ended at a wall.
+        if m.speed > 0.01 && (seen[LAST].player ?? Spot {}).flat(seen[LAST + 1].player ?? Spot {}) < 0.0001 && big(c.right) + big(c.ahead) < 0.004 && b.halts(ask, c.key, go)? { m.controls[i].role = .Never }
+        both.push(seen)
+    }
+    let push: f64 = 60.0
+    let looked = if m.looks { b.hold(ask, go, true, none, push, HOLD)? } else { along.clone() }
+    // What forward follows: that which best foretells where the best key leads while things turn.
+    let c = m.controls[way].clone()
+    let least: f64 = 1.0e30
+    let kept = Follow.View
+    // Keys that move the player themselves lead elsewhere, whatever forward follows.
+    let runs: Vec<Vec<State>> = [looked.clone()]
+    for i in 0..m.controls.len() { if size(m.controls[i].right, m.controls[i].ahead) < 0.004 { runs.push(both[i].clone()) } }
+    for f in [Follow.View, Follow.Face, Follow.World] {
+        m.follow = f
+        let off: f64 = 0.0
+        for r in runs { for i in 1..LAST {
+            let (p, q) = (r[i].player ?? Spot {}, r[i + 1].player ?? Spot {})
+            let (x, y) = local(q.x - p.x, q.z - p.z, m.yaw(r[i]))
+            let n = size(x, y)
+            let v = size(c.right, c.ahead)
+            if n > 0.01 { off += size(x / n - c.right / v, y / n - c.ahead / v) }
+        } }
+        if off < least - 0.5 {
+            least = off
+            kept = f
+        }
+    }
+    // What is steered goes where it points; a camera behind it swings late, and at first the wrong way.
+    m.follow = .Face
+    let sideways = m.controls.any({ x => x.role != .Never && !unlikely(x.name) && size(x.right, x.ahead) > size(c.right, c.ahead) * 0.5 && big(x.right) > big(x.ahead) })
+    if !m.flies && (sideways || !both.any({ r => big(turned(r, along, m, LAST)) > 0.05 }) && kept != .Face) { m.follow = kept }
+    for i in 0..m.controls.len() {
+        let (t, u) = (turned(alone[i], idle, m, LAST) / HOLD.to_f64(), turned(both[i], along, m, LAST) / HOLD.to_f64())
+        m.controls[i].turn = if big(u) > big(t) { u } else { t }
+    }
+    let t = turned(looked, along, m, 2) / push
+    if big(t) > 0.0001 { m.mouse = t }
+    m.sort_out(size(c.right, c.ahead))
+    if m.flies {
+        m.wings()
+        return m
+    }
+    // Boats and aircraft take their time to turn.
+    if m.style == .Free && m.controls.any({ x => x.role == .Move && big(x.right) > big(x.ahead) }) { return m }
+    if m.controls.any({ x => x.role == .Turn }) { return m }
+    let along = b.hold(ask, go, true, none, 0.0, SLOW)?
+    for i in 0..m.controls.len() {
+        if i == way || m.controls[i].role == .Never || m.controls[i].role == .Move || unlikely(m.controls[i].name) { continue }
+        let seen = b.hold(ask, go, true, [m.controls[i].key], 0.0, SLOW)?
+        let t = turned(seen, along, m, SLOW / EVERY) / SLOW.to_f64()
+        if big(t) > 0.0005 {
+            m.controls[i].turn = t
+            m.controls[i].role = .Turn
+            m.style = .Steer
+        }
+    }
+    m
+}
+const SLOW: u64 = 150
+/// Controls that move the player, but not as one gets about.
+fn unlikely(name: str) -> bool {
+    let n = std.text.ascii_lower_str(name)
+    n.contains("reset") || n.contains("camera") || n.contains("view")
+}
+/// The keys of an aircraft: what banks shows first in moving aside, what lifts the nose in height.
+fn Model.wings(mut m: Model) {
+    let (side, lift) = (0.0f64, 0.0f64)
+    for c in m.controls { if c.role != .Never && !unlikely(c.name) {
+        side = std.num.max(side, big(c.right))
+        lift = std.num.max(lift, big(c.rise))
+    } }
+    m.style = .Steer
+    for c in mut m.controls {
+        if c.role == .Never { continue }
+        c.role = if unlikely(c.name) { .Tap } else if side > 0.002 && big(c.right) > side * 0.5 { .Turn } else if lift > 0.3 && big(c.rise) > lift * 0.5 { .Climb } else { .Tap }
+        if c.role == .Turn { c.turn = if c.right > 0.0 { -0.005 } else { 0.005 } }
+    }
+}
+/// Roles and style from what was measured; `top` is how fast the fastest key gets going.
+fn Model.sort_out(mut m: Model, top: f64) {
+    let (across, along, turners) = (false, false, false)
+    for c in mut m.controls {
+        if c.role == .Never { continue }
+        let v = size(c.right, c.ahead)
+        c.role = if unlikely(c.name) { .Tap } else if v > top * 0.2 && big(c.turn) < 0.002 { .Move } else if big(c.turn) > 0.002 && v < top * 0.8 { .Turn } else if v > top * 0.2 { .Move } else if c.rise > 0.15 && !m.flies { .Jump } else { .Tap }
+        let n = std.text.ascii_lower_str(c.name)
+        if c.role == .Move && v < top * 0.6 && n.contains("hand") { c.role = .Hold }
+        if c.role == .Tap { for w in ["run", "sprint", "hand", "brake", "boost", "crouch", "sneak", "aim", "block"] { if n.contains(w) { c.role = .Hold } } }
+        if c.role == .Turn { turners = true }
+        if c.role == .Move && big(c.right) > v * 0.7 { across = true }
+        if c.role == .Move && big(c.ahead) > v * 0.7 { along = true }
+    }
+    m.style = if m.flies || turners && !(across && along) { .Steer } else if across || along { .Free } else { .Still }
+}

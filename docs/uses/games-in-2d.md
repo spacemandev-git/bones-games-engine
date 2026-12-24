@@ -78,7 +78,7 @@ PASS my_tiles
 goals 10/10: star 1 at 11.1 s, star 2 at 57.5 s, … beacon at 102.0 s; controls 5/5 work; gamepad 6/6 work
 ```
 
-**6. In a browser, and to others.** The same as for every game: `tools/bones screenshot my_tiles --web`, then `tools/pack.sh my_tiles "My Tiles"`.
+**6. In a browser, and to others.** The same as for every game: `tools/bones screenshot my_tiles --web`, then `tools/pack.sh my_tiles "My Tiles"`. On slow machines a game whose camera glides draws fewer pixels by itself when `camera.share` gets `k.quality.scale`; the art stays as sharp.
 
 ## A platform game
 

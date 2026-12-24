@@ -94,7 +94,7 @@ puts the game, its files and its rooms on one port. Lead people there as you lik
 **Invitations** go through any chat. The guest's page answers with a second text, because both ends need to know something of the other.
 ```blood
 let o = net.Online.enter(desc, "hand-host", "")         // host
-let n = o.invite()                                      // one for each guest, up to 15
+let n = o.invite()                                      // one for each guest, up to 15 at a time
 o.link(n)                                               // "" for about two seconds; then a link to this page (natively only the letter): show a button that copies it
 o.reply(pasted)                                         // what came back. False: it answers something else
 let o = net.Online.accept(desc, app.env("BONES_INVITE") ?? pasted)   // guest: None when that is no invitation
