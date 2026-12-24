@@ -77,6 +77,8 @@ const suites = {
   make: { run: node('make'), of: [...played, 'games/studio'], guess: 40, card: true },
   font: { run: node('font'), of: ['letters', 'font_tool', 'assets_tool', 'tools/web-fonts.mjs', 'tools/pack.sh', 'tools/pack-assets.sh', 'tools/font-licences.mjs', 'tools/agent/font.mjs', 'tools/agent/cli.mjs'], guess: 5 },
   'hot-art': { run: ['node', 'tools/test/hot-art.mjs'], of: ['art', 'show_sprites', 'show_sprites_art', 'tools/test/hot-art.mjs'], guess: 15, card: true },
+  // The same input, the same game, whatever the quality.
+  tiers: { run: ['node', 'tools/test/tiers.mjs'], of: ['engine/app', 'engine/kit', 'engine/agent', 'voyage', 'start_third', 'start_race', 'start_boat', 'start_tiles', 'tools/test/tiers.mjs'], guess: 60, card: true },
   snippets: { run: ['node', 'tools/recipes.mjs', '--check'], of: ['recipes', 'docs/RECIPES.md', 'tools/recipes.mjs'], guess: 1 },
   playtest: { run: node('playtest'), of: played, guess: 150, card: true },
   same: { run: ['tools/same.sh'], of: ['same', 'tools/same.sh'], guess: 60, extra: true },
