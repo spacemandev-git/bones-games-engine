@@ -2,7 +2,9 @@
 
 The only package that talks to a machine: GPU, window, input, sound, files, saves and sockets. Games use it through `app` and `gfx`.
 `host.blood` declares the calls. `native/*.c` answers them with wgpu-native and SDL3, `web/host.js` with WebGPU and the browser; a call added
-to one is added to both. `tools/fetch-native.sh` gets the libraries, `tools/test-host.sh` and `tools/test-web-host.mjs` test the two sides.
+to one is added to both. In a browser the game runs in a worker where that can be done ([how](../../docs/WEB_THREADS.md)): in `host.js` what touches
+the document, the window or the canvas's element belongs into `face`, on the page; `play` runs in either place and reaches the page only through `page`,
+whose stand-in in `serve` passes it on. `tools/fetch-native.sh` gets the libraries, `tools/test-host.sh` and `tools/test-web-host.mjs` test the two sides.
 
 | System | GPU through | State |
 | --- | --- | --- |

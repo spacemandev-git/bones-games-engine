@@ -1,7 +1,7 @@
 // node tools/net-web.mjs GAME [ticks] [lag] [out.png]: a native process and a browser play GAME through the relay; fails unless their
 // hashes agree. BONES_SLOW=10 makes the browser that many times slower. Needs build/GAME, build/web/GAME and build/relay (tools/blood build relay.main -o build/relay).
 import { createServer } from 'node:http'; import { spawn } from 'node:child_process'; import { readFileSync } from 'node:fs'; import { join, extname } from 'node:path'
-import { launch, shoot, ISOLATED } from './browser.mjs'
+import { launch, shoot, everywhere, ISOLATED } from './browser.mjs'
 const [game, ticks = '900', lag = '0', out = ''] = process.argv.slice(2), root = join('build/web', game), port = 20000 + process.pid % 20000
 const code = Array.from({ length: 16 }, () => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[Math.random() * 32 | 0]).join('')
 const mime = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm' }
@@ -26,7 +26,7 @@ try {
   const p = await b.newPage({ viewport: { width: 1280, height: 720 } }); p.on('console', m => { if (m.text().includes("net: asks for the host's mods")) agree(p).then(() => note('browser', 'said yes'), e => note('browser', String(e.message))); if (m.type() !== 'error') note('browser', m.text()); else if (!m.text().includes('404')) { bad++; console.error('[page]', m.text()) } }); p.on('pageerror', e => { bad++; console.error('[page]', e.message) })
   // What the others hear: gaps between two packets of the browser. BONES_PATIENCE above keeps a room from letting go of it: a browser that
   // draws without a graphics card, on a busy machine, was silent for 21 s. What a room does without it, engine/net tests itself.
-  await p.addInitScript(() => { let last = 0; const send = WebSocket.prototype.send; WebSocket.prototype.send = function (d) { const now = performance.now(); if (last && now - last > 1000) console.log(`silent for ${((now - last) / 1000).toFixed(1)} s, busy ${globalThis.bones?.busy?.()}`); last = now; return send.call(this, d) } })
+  await everywhere(p, () => { let last = 0; const send = WebSocket.prototype.send; WebSocket.prototype.send = function (d) { const now = performance.now(); if (last && now - last > 1000) console.log(`silent for ${((now - last) / 1000).toFixed(1)} s, busy ${globalThis.bones?.busy?.()}`); last = now; return send.call(this, d) } })
   if (process.env.BONES_SLOW) await (await p.context().newCDPSession(p)).send('Emulation.setCPUThrottlingRate', { rate: +process.env.BONES_SLOW })
   await p.goto(`http://127.0.0.1:${srv.address().port}/?${new URLSearchParams({ ...set, BONES_NET: 'join', BONES_NAME: 'browser' })}`)
   for (let i = 0; i < 4800 && !bad && !(found.native && found.browser); i++) { await new Promise(r => setTimeout(r, 100)); if (i === 80 && out) await shoot(p, out) }
