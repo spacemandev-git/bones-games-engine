@@ -72,9 +72,10 @@ fn uv_of(id: vec3u) -> vec2f { return (vec2f(id.xy) + 0.5) / vec2f(textureDimens
 @compute @workgroup_size(8, 8) fn blur(@builtin(global_invocation_id) id: vec3u) {
   let dim = textureDimensions(dst).x; if (any(id.xy >= vec2u(dim))) { return; } let n = cube_dir(id.z, uv_of(id)); let level = round(log2(256.0 / f32(dim))); if (level == 0.0) { textureStore(dst, vec2i(id.xy), id.z, textureSampleLevel(src, lin, n, 0.0)); return; }
   let rough = level / 5.0; let a = rough * rough; let up = select(vec3f(0, 1, 0), vec3f(1, 0, 0), abs(n.y) > 0.9); let t = normalize(cross(up, n)); let b = cross(n, t); var c = vec3f(0); var w = 0.0;
-  for (var i = 0u; i < 48u; i++) {
-    let e = vec2f((f32(i) + 0.5) / 48.0, fract(f32(i) * 0.61803399)); let z = sqrt((1.0 - e.x) / (1.0 + (a * a - 1.0) * e.x)); let s = sqrt(1.0 - z * z); let h = t * s * cos(e.y * 6.2831853) + b * s * sin(e.y * 6.2831853) + n * z; let l = 2.0 * z * h - n; let nl = dot(n, l); if (nl <= 0.0) { continue; }
-    let k = z * z * (a * a - 1.0) + 1.0; let pdf = a * a / (3.14159265 * k * k) * 0.25; let lod = 0.5 * log2(6.0 * 65536.0 / (4.0 * 3.14159265 * 48.0 * pdf)) + 1.0; c += textureSampleLevel(src, lin, l, clamp(lod, 0.0, 7.0)).rgb * nl; w += nl; }
+  // The first level is the largest by far and its lobe the narrowest.
+  let n_of = select(48.0, 24.0, level < 1.5); for (var i = 0.0; i < n_of; i += 1.0) {
+    let e = vec2f((i + 0.5) / n_of, fract(i * 0.61803399)); let z = sqrt((1.0 - e.x) / (1.0 + (a * a - 1.0) * e.x)); let s = sqrt(1.0 - z * z); let h = t * s * cos(e.y * 6.2831853) + b * s * sin(e.y * 6.2831853) + n * z; let l = 2.0 * z * h - n; let nl = dot(n, l); if (nl <= 0.0) { continue; }
+    let k = z * z * (a * a - 1.0) + 1.0; let pdf = a * a / (3.14159265 * k * k) * 0.25; let lod = 0.5 * log2(6.0 * 65536.0 / (4.0 * 3.14159265 * n_of * pdf)) + 1.0; c += textureSampleLevel(src, lin, l, clamp(lod, 0.0, 7.0)).rgb * nl; w += nl; }
   textureStore(dst, vec2i(id.xy), id.z, vec4f(c / max(w, 1e-4), 1));
 }
 @compute @workgroup_size(1) fn harmonics() {
@@ -113,6 +114,8 @@ struct SkyMap {
     source: Sky = Sky {}
     key: Vec<f32> = []
     turn: u32 = 0
+    /// The last capture still has reflection levels to blur.
+    owes: bool = false
 }
 
 fn SkyMap.new() -> SkyMap needs { rhi.Host } {
@@ -186,14 +189,33 @@ fn SkyMap.update(mut m: SkyMap, mut c: rhi.Cmd, frame: rhi.Group, key: [f32], un
     m.turn += 1
     // A sky that moves by itself takes small changes in its stride.
     let calm = if m.source.every == 0 { step == 0.0 } else { step < 0.1 }
-    if calm && (m.source.every == 0 || m.turn < m.source.every) { return }
+    if calm && (m.source.every == 0 || m.turn < m.source.every) {
+        if m.owes {
+            let first = m.turn == 1
+            c.compute(TIMER_SKY)
+            m.blur_levels(mut c, if first { 1 } else { 2 }, if first { 2 } else { ENV_MIPS })
+            c.end()
+            m.owes = first
+        }
+        return
+    }
     // The first number of the key is the count of `refresh_sky` calls.
     if m.source.still && m.key.len() > 0 && m.key[0] == key[0] { return }
     m.turn = 0
     m.key = [k for k in key]
+    // Rougher levels of a sky that only eases on follow in the next two frames, so that no frame has it all to do.
+    m.owes = calm && m.source.every > 2
     m.record(mut c, if calm { m.ease } else { m.capture }, frame, uni, sh_at)
 }
-/// Records one capture, `how` says whether it replaces the last or moves towards it.
+fn SkyMap.blur_levels(m: SkyMap, mut c: rhi.Cmd, from: u32, to: u32) {
+    c.pipeline(m.blur)
+    for i in from..to {
+        c.group(0, m.level[i.to_u64()])
+        let n = ((ENV_SIZE >> i) + 7) / 8
+        c.dispatch(n, n, 6)
+    }
+}
+/// Records one capture, `how` says whether it replaces the last or moves towards it. With `owes` its reflections stay sharp for now.
 fn SkyMap.record(m: SkyMap, mut c: rhi.Cmd, how: rhi.Pipeline, frame: rhi.Group, uni: rhi.Buffer, sh_at: u64) {
     c.compute(TIMER_SKY)
     c.pipeline(how)
@@ -208,13 +230,7 @@ fn SkyMap.record(m: SkyMap, mut c: rhi.Cmd, how: rhi.Pipeline, frame: rhi.Group,
         c.group(0, g)
         c.dispatch((size + 7) / 8, (size + 7) / 8, 6)
     }
-    c.pipeline(m.blur)
-    size = ENV_SIZE
-    for g in m.level {
-        c.group(0, g)
-        c.dispatch((size + 7) / 8, (size + 7) / 8, 6)
-        size /= 2
-    }
+    m.blur_levels(mut c, 0, if m.owes { 1 } else { ENV_MIPS })
     if m.twin is .Some(t) {
         c.pipeline(t.pipe)
         c.group(0, t.group)
