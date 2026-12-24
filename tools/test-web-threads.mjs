@@ -4,7 +4,7 @@ import { createServer } from 'node:http'; import { readFileSync } from 'node:fs'
 import { launch, ISOLATED } from './browser.mjs'
 const only = process.argv[2] ?? '', mime = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm' }, asked = []
 // What is put before host.js, by the first part of the address: a worker that lacks something.
-const LACKS = { world: 'const R = requestAnimationFrame; let n = 0; globalThis.requestAnimationFrame = f => R(t => { if (++n === 6) for (const a = performance.now(); performance.now() - a < 3000;); f(t) })', nogpu: "Object.defineProperty(navigator, 'gpu', { value: undefined })", nocanvas: 'OffscreenCanvas.prototype.getContext = () => null', noframes: 'globalThis.requestAnimationFrame = () => 0', noshare: '{ const M = WebAssembly.Memory; WebAssembly.Memory = function (d) { if (d.shared) throw RangeError(); return new M(d) } }', nocard: 'navigator.gpu.requestAdapter = async () => null' }
+const LACKS = { world: 'const R = requestAnimationFrame; let n = 0; globalThis.requestAnimationFrame = f => R(t => { if (++n === 6) for (const a = performance.now(); performance.now() - a < 3000;); f(t) })', nogpu: "Object.defineProperty(navigator, 'gpu', { value: undefined })", nocanvas: 'OffscreenCanvas.prototype.getContext = () => null', later: 'const R = requestAnimationFrame, t = performance.now(), left = () => t + 3600 - performance.now(); globalThis.requestAnimationFrame = f => left() < 0 ? R(f) : (setTimeout(() => R(f), left()), 0)', noframes: 'globalThis.requestAnimationFrame = () => 0', noshare: '{ const M = WebAssembly.Memory; WebAssembly.Memory = function (d) { if (d.shared) throw RangeError(); return new M(d) } }', nocard: 'navigator.gpu.requestAdapter = async () => null' }
 // The address says how it is served: /plain without headers, /same too but another game, /shut with a rule against workers, /own with a service worker of the page's own.
 const serve = () => new Promise(done => { const s = createServer((q, r) => { const [, how, ...rest] = decodeURIComponent(new URL(q.url, 'http://x').pathname).split('/'), f = rest.join('/') || 'index.html'; asked.push(q.url)
   try { if (f.includes('..')) throw 0; r.setHeader('content-type', mime[extname(f)] || 'application/octet-stream'); if (!['plain', 'own', 'same'].includes(how)) for (const k in ISOLATED) r.setHeader(k, ISOLATED[k]); if (how === 'shut') r.setHeader('content-security-policy', "worker-src 'none'")
@@ -29,6 +29,7 @@ const cases = {
   'a worker without a graphics card': ['nocard/', null, page(4)],
   'a worker whose canvas has no WebGPU': ['nocanvas/', null, page(4)],
   'a worker that gets no frames': ['noframes/', null, page(4)],
+  'a page that is hidden while its worker starts': ['later/', () => { let h = false; Object.defineProperty(document, 'hidden', { configurable: true, get: () => h }); const flip = v => { h = v; document.dispatchEvent(new Event('visibilitychange')) }, W = Worker; window.Worker = class extends W { constructor(u, o) { super(u, o); if (o?.type === 'module') { setTimeout(flip, 20, true); setTimeout(flip, 4000, false) } } } }, worker(4)],
   'one thread asked for': ['a/', null, null, 'BONES_THREADS=1'],
   'a worker cannot be made': ['a/', () => { window.Worker = function () { throw Error('no') } }],
   'a rule of the page forbids workers': ['shut/'],
