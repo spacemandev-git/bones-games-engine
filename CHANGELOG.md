@@ -9,17 +9,13 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ## [Unreleased]
 
 ### Added
-<<<<<<< HEAD
 - Direct lines between players (WebRTC), from browser to browser, native to native, or one of each: `RoomDesc.direct` or `BONES_DIRECT=1`. The relay introduces them and carries what finds no direct way; a match goes on when it is gone.
 - Play with no server at all: `Online.invite`, `link`, `accept`, `letter` and `reply` make a link for any chat and an answer to it. `start_coop` has the pages for it.
 - The relay tells players how the internet sees them (STUN), on its own port. `RoomDesc.stun` and `BONES_STUN` name another who does.
 - `tools/net-direct.mjs` and `tools/net-invite.mjs` play whole matches over direct lines, with browsers and native games.
 - `rtc`: a native game talks straight to a browser's `RTCDataChannel`, or to another native game, through home routers (`rtc.Peer`, `rtc.Card`); STUN alone with `stun_ask`, `stun_address`, `stun_answer`. Nobody has audited its encryption.
 - `p256`: keys, shared secrets and signatures on the curve P-256, and the key of a certificate, without any `caps`. Nobody has audited it.
-- `voxel`: worlds of cells. Land from a sentence that loads as one walks, sketches in words (`box`, `tube`, `roof`, `stairs`, `part`), `.vox` files, models turned into cells; daylight and lamps that spread, water, plants, 54 painted blocks without a picture file, saves that hold only what changed.
-=======
 - `voxel`: worlds of cells. Land from a sentence that loads as one walks, sketches in words (`box`, `tube`, `roof`, `stairs`, `part`), `.vox` files, models turned into cells; daylight and lamps that spread, water that runs into what is dug, plants, 57 painted blocks without a picture file, saves that hold only what changed. Blocks crack before they break and heal; spans that are too long creak and come down; wood burns and powder goes off in chains, within limits a game sets.
->>>>>>> t3/voxel-breakable-blocks
 - Cells break: `dig` and `blast` by hardness, what nothing holds comes loose, towers topple when their foot is shot away, pieces crack where they land, sand runs.
 - `kit.Voxels` puts cells into a game: drawn, solid, struck, dug, blown up and burning, with chips, dust, flames and sound; rubble that lies straight is land again. `tools/bones new NAME --kind blocks` copies “Three Vaults”, a game of digging, building and blasting; `voxel_demo` has a land and a yard to shoot at.
 - Recipes “A world of blocks to dig and blow up” and “A house of the town that comes down when I blow it up”.
