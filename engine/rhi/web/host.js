@@ -65,7 +65,7 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   // so that a rare long one names its step; one that has not ended after a minute does so then. Nothing is sent anywhere.
   const begun = performance.now(), secs = () => ((performance.now() - begun) / 1000).toFixed(1), steps = new Map(); let starting = true, slow = 0, slowest = ''
   const step = n => { if (starting) { steps.delete(n); steps.set(n, secs()) } }, away = () => { if (document.hidden) step('page hidden') }
-  const started = whole => { if (!starting) return; starting = false; if (secs() > 10) console.info(`[bones] a long start, ${whole ? '' : 'not over after '}${secs()} s: ${[...steps].map(([n, t]) => n + ' ' + t).join(', ')}${slow ? `; slowest pipeline ${(slow / 1000).toFixed(1)} s, ${slowest}` : ''}`) }
+  const started = whole => { if (!starting) return; starting = false; fill(); if (secs() > 10) console.info(`[bones] a long start, ${whole ? '' : 'not over after '}${secs()} s: ${[...steps].map(([n, t]) => n + ' ' + t).join(', ')}${slow ? `; slowest pipeline ${(slow / 1000).toFixed(1)} s, ${slowest}` : ''}`) }
   away(); document.addEventListener('visibilitychange', away); setTimeout(started, 60000)
   // Chrome starts its sound service only when a page needs it, and `new AudioContext` then stands still for it, half a second in
   // the middle of a frame. Asking which devices there are starts the service without waiting; the answer is not used, and
@@ -156,21 +156,24 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   // A pipeline that cannot be made is made once more in the plain way, which reports why. A layout taken from the shader is asked for at once: no waiting there.
   // The parts of a shader between //#more and //#end are left out until `more`; then a pipeline of such shaders is made again when it is next used.
   let more = false; const wholes = new WeakMap(), marked = /\/\/#more[^]*?(?=\/\/#end|$)/g
-  const module = code => { if (more || !code.includes('//#more')) return D.createShaderModule({ code }); const m = D.createShaderModule({ code: code.replace(marked, t => t.replace(/[^\n]/g, ' ')) }); wholes.set(m, { code }); return m }
+  // A line `//#later` says that the first picture needs no pipeline of this shader, or none of the entry points it names: they are made last.
+  const laters = new WeakMap(), later = s => { const l = s && laters.get(s.module); return !!l && (!l[0] || l.includes(s.entryPoint)) }
+  const module = code => { const cut = !more && code.includes('//#more'), m = D.createShaderModule({ code: cut ? code.replace(marked, t => t.replace(/[^\n]/g, ' ')) : code }), l = /^\/\/#later(.*)$/m.exec(code); if (cut) wholes.set(m, { code }); if (l) laters.set(m, l[1].trim().split(/\s+/)); return m }
   const whole = s => { const w = s && wholes.get(s.module); return w ? { ...s, module: w.module ??= D.createShaderModule({ code: w.code }) } : s }
   // What waits for a pipeline that is made again before its turn came waits for the new one; the old one, if it comes late, counts for nothing.
-  const build = (q, d, make, soon) => { fresh = made = true; const now = q.now = () => q.p ??= D[make](d); q.p = undefined; q.asked = false; if (d.layout === 'auto') { q.now(); q.done?.(); return }
+  const build = (q, d, make, soon) => { const last = later(d.fragment ?? d.compute ?? d.vertex); fresh = made = true; const now = q.now = () => q.p ??= D[make](d); q.p = undefined; q.asked = false; if (d.layout === 'auto') { q.now(); q.done?.(); return }
     q.wait = new Promise(r => { const before = q.done, done = q.done = () => { before?.(); r() }
-      q.start = () => { q.start = null; making++; const t = performance.now(); const asked = D[soon](d); if (starting) Q.submit([]); asked.then(p => { if (q.now === now) q.p ??= p }, () => { if (q.now === now) q.now() }).then(() => { making--; seen = performance.now(); if (starting) { step('pipelines'); if (seen - t > slow) { slow = seen - t; slowest = d.compute?.entryPoint ?? d.vertex.entryPoint + ' ' + (d.fragment?.entryPoint ?? '') } } done(); fill() }) } }); spare.push(q); fill() }
+      q.start = () => { q.start = null; making++; const t = performance.now(); const asked = D[soon](d); if (starting) Q.submit([]); asked.then(p => { if (q.now === now) q.p ??= p }, () => { if (q.now === now) q.now() }).then(() => { making--; seen = performance.now(); if (starting) { step('pipelines'); if (seen - t > slow) { slow = seen - t; slowest = d.compute?.entryPoint ?? d.vertex.entryPoint + ' ' + (d.fragment?.entryPoint ?? '') } } done(); fill() }) } }); (last ? idle : spare).push(q); fill() }
   const pipeline = (d, make, soon) => { const q = {}, parts = ['vertex', 'fragment', 'compute'].filter(k => d[k] && wholes.has(d[k].module)), all = () => build(q, { ...d, ...Object.fromEntries(parts.map(k => [k, whole(d[k])])) }, make, soon)
     if (more) all(); else { build(q, d, make, soon); if (parts.length) q.more = all } return put(PIPE, q) }
   // Some at a time, or Safari's engine starts them all and each waits for all. Those a submit needs go first, in their order: the others may never be drawn with.
   // Chrome shares them out well by itself (only Chrome has `userAgentData`). It gets all at once while the game loads: a game asks for its pipelines and then
   // builds its world for seconds in the same frame, in which none that is done could make room for the next. And it keeps what it is asked for to itself until
   // the frame ends, unless something is submitted, hence the empty submit in `build`.
-  const first = [], spare = [], crew = Math.min(16, 2 * (navigator.hardwareConcurrency || 8)), eager = !!navigator.userAgentData; let making = 0, seen = performance.now()
+  const first = [], spare = [], idle = [], crew = Math.min(16, 2 * (navigator.hardwareConcurrency || 8)), eager = !!navigator.userAgentData && !old; let making = 0, seen = performance.now()
   const want = q => { if (!q.asked) { q.asked = true; lacking++; q.wait.then(() => { lacking-- }); if (q.start) { first.push(q); queueMicrotask(fill) } } return q.wait }
-  const fill = () => { while (eager && starting || making < crew + (performance.now() - seen) / 25) { const q = first.shift() ?? spare.shift(); if (!q) return; q.start?.() } }
+  // Those for later wait in Chrome until the game runs, and are made two at a time beside it. Others stand still meanwhile, so there they belong to the loading.
+  const fill = () => { while (eager && starting || making < crew + (performance.now() - seen) / 25) { const q = first.shift() ?? spare.shift() ?? (eager && (starting || making > 1) ? undefined : idle.shift()); if (!q) return; q.start?.() } }
   // The content of a mapped buffer would make the page wait in the same way.
   const mapped = b => b.mapAsync(1).then(() => calm)
   const show = () => { if (!due) return; due = false; soonest(() => { shown = true }); step(steps.has('first picture') ? 'last picture' : 'first picture'); const E = D.createCommandEncoder(); E.copyTextureToTexture({ texture: T[TEX][1].t }, { texture: ctx.getCurrentTexture() }, [W, H]); Q.submit([E.finish()]) }

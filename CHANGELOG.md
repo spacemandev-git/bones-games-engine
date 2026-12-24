@@ -15,6 +15,12 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ### Fixed
 - The web site shows the six new packages of 0.4 with pictures, and `tools/test.sh site` tells when its page lacks one.
 
+### Faster
+- Games in a browser start sooner. The file and the helper threads load while the graphics card gets ready, and shaders are compiled while the game still builds its world instead of after it.
+- What the first picture does not need (the sea from below, trails, flashes, shooting stars) is compiled last, in Chrome beside the running game. A line `//#later` in a shader of your own does the same for it (`engine/rhi/README.md`).
+- `terrain`: `ViewDesc.fine` is a shader of its own, so land without it compiles about three times as fast.
+- `ui.Canvas.none()` is a canvas without fonts, to put in the place of one that is lent out. `Canvas.new()` there read four fonts anew each time.
+
 ## [0.4.0] - 2026-12-23
 
 ### Added

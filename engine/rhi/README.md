@@ -79,6 +79,8 @@ nothing in a browser, and natively nothing is compiled in the background. In a b
 ## Parts of a shader for later
 A branch that is never taken still slows a large shader: the compiler plans its registers for the whole. What stands between a line `//#more` and a line `//#end` is therefore left out (blank lines take its place) until somebody calls `rhi.more()`, once and for all. From then on new shaders have everything, and each older pipeline is made again when it is next used. `gfx` does this for lights with a shape.
 
+A shader with a line `//#later` holds nothing that the first picture usually needs: an explosion's flash, the sea from below. With names after it, `//#later star bolt`, that goes for these entry points only (for a pipeline with a fragment shader, that one's). A browser makes such pipelines last, Chrome even beside the running game, two at a time; one that is drawn with before its turn is made at once, and waited for as any other. Natively the line does nothing.
+
 ## Windows
 [docs/WINDOWS.md](../../docs/WINDOWS.md) tells how a game is built for Windows, what a player needs, and what was tried. For work on this package:
 
