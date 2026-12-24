@@ -56,6 +56,7 @@ times as much:
 
 Apple's timer counts the wait for the opaque pass into the late one: on the beach up to 0.9 ms of the 1.8.
 Mirror rays stop above the highest thing seen in their direction, so an empty horizon costs nothing.
+On a plain M4 a coast with cliffs and a ship took 4.6 ms in the late pass, 1.5 of them for the mirrored scene: `mirror: false` is the setting for weak machines. Foam and caustics are under 0.1 ms.
 
 CPU: `tick` 0.45 ms, `height` 0.7 us, `surface` 1 us (2.7 us near a shore), `push` 80 us for 54 cells, `set_weather` 3 ms,
 `set_ground` 0.1 s for 513 x 513.

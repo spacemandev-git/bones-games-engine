@@ -132,7 +132,7 @@ in `host.js`), but answer different needs: tools that draw one thing want nothin
 nothing in a browser, and natively nothing is compiled in the background. In a browser a tool's `link.hold` stops the frames too, apart from `settle`.
 
 ## Parts of a shader for later
-A branch that is never taken still slows a large shader: the compiler plans its registers for the whole. What stands between a line `//#more` and a line `//#end` is therefore left out (blank lines take its place) until somebody calls `rhi.more()`, once and for all. From then on new shaders have everything, and each older pipeline is made again when it is next used. `gfx` does this for lights with a shape.
+A branch that is never taken still slows a large shader: the compiler plans its registers for the whole. What stands between a line `//#more` and a line `//#end` is therefore left out (blank lines take its place) until somebody calls `rhi.more()`, once and for all. Parts with names of their own, `//#NAME` to `//#end`, wait for `rhi.part("NAME")` in the same way. From then on new shaders have everything, and each older pipeline is made again when it is next used. `gfx` does this for lights with a shape and decals, and with `//#gi` for bounce light: without a volume that part alone made the lit pixels of `show_beacons` cost 10.4 instead of 6.7 ms in Chrome on an M4.
 
 ## Windows
 [docs/WINDOWS.md](../../docs/WINDOWS.md) tells how a game is built for Windows, what a player needs, and what was tried. For work on this package:
