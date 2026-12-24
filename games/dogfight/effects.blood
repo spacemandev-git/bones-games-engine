@@ -68,6 +68,9 @@ pub struct Effects {
     looks: Option<EffectLooks> = Option.None
     shapes: Option<EffectShapes> = Option.None
     loops: Option<EffectLoops> = Option.None
+    /// Sounds made so far, and those that the loops play.
+    learnt: u64 = 0
+    made: Vec<mixer.Sound> = []
     guns_bus: mixer.Bus = mixer.EFFECTS
     alarm_bus: mixer.Bus = mixer.EFFECTS
     ours: mixer.Voice = mixer.Voice {}
@@ -92,7 +95,7 @@ fn teach_effect(mut k: kit.Kit, text: str) -> vfx.Known { k.fx.define(vfx.parse(
 /// The recipe in `text`; a beep stands in for one with a mistake, which the tests find.
 fn recipe_of(text: str) -> mixer.Recipe { match mixer.Recipe.parse(text) { .Ok(r) => r, .Err(_) => mixer.Sfx.describe("short beep") } }
 
-/// Teaches the kit all effects and sounds; the sounds are called `fight begin`, `fight pop` and so on. After `k.ready()`. Shaking the gamepad is left to the game.
+/// Teaches the kit all effects; the sounds follow with `learn`. After `k.ready()`. Shaking the gamepad is left to the game.
 pub fn Effects.new(mut k: kit.Kit) -> Effects needs { rhi.Host } {
     let looks = EffectLooks {
         spark: teach_effect(mut k, FX_SPARK), thin: teach_effect(mut k, FX_THIN), thick: teach_effect(mut k, FX_THICK), wreck: teach_effect(mut k, FX_WRECK), boom: teach_effect(mut k, "effect boom\nduration 3\n$FX_BLAST"), crash: teach_effect(mut k, "effect crash\nduration 7\n$FX_BLAST\n$FX_EARTH")
@@ -103,19 +106,27 @@ pub fn Effects.new(mut k: kit.Kit) -> Effects needs { rhi.Host } {
         flash: glowing_model(mut k, muzzle_star(), v3(70.0, 42.0, 14.0)), flame: glowing_model(mut k, spike(v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 1.0), 1.0), v3(12.0, 3.0, 0.4)), heart: glowing_model(mut k, spike(v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 1.0), 1.0), v3(16.0, 11.0, 6.0))
         rush: k.batch.add_mesh(spike(v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 1.0), 1.0), geo.Material { albedo: v3(0.9, 0.95, 1.0), emissive: v3(0.5, 0.55, 0.6), opacity: 0.22, alpha: .Blend, casts: false })
     }
-    for s in TONES { k.add_sound("fight ${s.0}", recipe_of(s.1)) }
     let (guns_bus, alarm_bus) = (k.mix.bus("guns", mixer.EFFECTS), k.mix.bus("alarm", mixer.EFFECTS))
     // A warning must be heard through one's own guns.
     let _ = k.mix.duck(guns_bus, .Some(mixer.Duck { by: alarm_bus, amount_db: 5.0, threshold_db: -45.0, attack: 0.02, release: 0.2 }))
-    let looped = mixer.Play { looped: true, gain: 0.0, priority: 90.0 }
-    let alarm = mixer.Play { bus: alarm_bus, priority: 100.0, ..looped }
-    let (wind, seek, locked, warn, fire) = (k.mix.add_recipe(recipe_of(TONE_WIND)), k.mix.add_recipe(recipe_of(TONE_SEEK)), k.mix.add_recipe(recipe_of(TONE_LOCKED)), k.mix.add_recipe(recipe_of(TONE_WARN)), k.mix.add_recipe(recipe_of(TONE_FIRE)))
-    let loops = EffectLoops {
-        guns: k.mix.add(gun_loop()), drone: k.mix.add(engine_loop()), motor: k.mix.play_motor(engine_motor(), mixer.Play { gain: 0.0, priority: 95.0 })
-        wind: k.mix.play(wind, mixer.Play { bus: mixer.AMBIENCE, ..looped }), seek: k.mix.play(seek, alarm), locked: k.mix.play(locked, alarm), warn: k.mix.play(warn, alarm), fire: k.mix.play(fire, looped)
-    }
-    Effects { ready: true, tracers: Vec.filled(MOST_TRACERS, Tracer {}), seats: Vec.filled(SEATS, SeatTrail {}), looks: .Some(looks), shapes: .Some(shapes), loops: .Some(loops), guns_bus, alarm_bus }
+    Effects { ready: true, tracers: Vec.filled(MOST_TRACERS, Tracer {}), seats: Vec.filled(SEATS, SeatTrail {}), looks: .Some(looks), shapes: .Some(shapes), guns_bus, alarm_bus }
 }
+/// Makes one more sound, `fight begin`, `fight pop` and so on, then the loops: call it once a frame until it is false, for nobody hears anything before the title stands.
+pub fn Effects.learn(mut e: Effects, mut k: kit.Kit) -> bool {
+    if e.loops.is_some() { return false }
+    let (i, n) = (e.learnt, TONES.len())
+    e.learnt += 1
+    if i < n { k.add_sound("fight ${TONES[i].0}", recipe_of(TONES[i].1)) } else if i < n + LOOPS.len() { e.made.push(k.mix.add_recipe(recipe_of(LOOPS[i - n]))) } else {
+        let looped = mixer.Play { looped: true, gain: 0.0, priority: 90.0 }
+        let alarm = mixer.Play { bus: e.alarm_bus, priority: 100.0, ..looped }
+        e.loops = .Some(EffectLoops {
+            guns: k.mix.add(gun_loop()), drone: k.mix.add(engine_loop()), motor: k.mix.play_motor(engine_motor(), mixer.Play { gain: 0.0, priority: 95.0 })
+            wind: k.mix.play(e.made[0], mixer.Play { bus: mixer.AMBIENCE, ..looped }), seek: k.mix.play(e.made[1], alarm), locked: k.mix.play(e.made[2], alarm), warn: k.mix.play(e.made[3], alarm), fire: k.mix.play(e.made[4], looped)
+        })
+    }
+    true
+}
+const LOOPS: [str; 5] = [TONE_WIND, TONE_SEEK, TONE_LOCKED, TONE_WARN, TONE_FIRE]
 fn glowing_model(mut k: kit.Kit, m: geo.Mesh, light: math.Vec3) -> u32 needs { rhi.Host } { k.batch.add_mesh(m, geo.Material { albedo: math.Vec3.ZERO, emissive: light, rough: 1.0, casts: false }) }
 /// A thin body from `a` to `b`, thickest a little behind `a`.
 fn spike(a: math.Vec3, b: math.Vec3, thick: f32) -> geo.Mesh {
@@ -443,7 +454,7 @@ fn Effects.chase(mut e: Effects, mut k: kit.Kit, w: War, q: EffectLooks) {
 /// `ease` is how far the picture lies between the last two ticks, `inside` whether the match is what one sees and not a menu.
 pub fn Effects.show(mut e: Effects, mut k: kit.Kit, w: War, me: u64, ease: f32, inside: bool) needs { rhi.Host, rhi.Plat } {
     e.inside = inside
-    let (.Some(m), .Some(l)) = (e.shapes, e.loops) else { return }
+    let .Some(m) = e.shapes else { return }
     if w.seats.len() < SEATS || me >= SEATS { return }
     if inside && !e.begun && w.over == 0 && e.age > 0 {
         e.begun = true
@@ -452,6 +463,7 @@ pub fn Effects.show(mut e: Effects, mut k: kit.Kit, w: War, me: u64, ease: f32, 
     e.streaks(mut k, m, me, ease)
     e.fires(mut k, w, m, ease)
     e.rush(mut k, w.seats[me], m, ease)
+    let .Some(l) = e.loops else { return }
     e.engines(mut k, w, l, me)
     e.alarms(mut k, w.seats[me], l, me)
 }
