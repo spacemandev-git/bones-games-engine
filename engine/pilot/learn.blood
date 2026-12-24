@@ -1,4 +1,4 @@
-namespace record
+namespace pilot
 
 /// What a key is for, as far as can be told from trying it.
 @derive(Copy, Eq, std.Json) pub enum Role { Move, Turn, Climb, Jump, Hold, Tap, Never }
@@ -73,16 +73,16 @@ const ROLL: u64 = 150
 /// A game being tried out, and how it goes back to where the tries begin.
 struct Lab { copies: bool, restarts: bool, base: u64 }
 /// Goes back to copy 0 (standing) or 1 (`go` held for a while).
-fn Lab.home(b: Lab, mut g: Game, go: Vec<u64>, rolling: bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Poll, std.os.Libc } fails { Gone } {
+fn Lab.home(b: Lab, ask: str -> Result<std.json.Value, Gone>, go: Vec<u64>, rolling: bool) fails { Gone } {
     if b.copies {
-        let _ = g.need(if rolling { "load 1" } else { "load 0" })?
+        let _ = need(ask, if rolling { "load 1" } else { "load 0" })?
         return
     }
     if b.restarts {
-        let _ = g.need("call restart")?
-        let _ = g.need("step ${b.base} none")?
-    } else { let _ = g.need("step 150 none")? }
-    if rolling { let _ = g.need("step ${ROLL} none ${press(go, KEY_DOWN)}")? }
+        let _ = need(ask, "call restart")?
+        let _ = need(ask, "step ${b.base} none")?
+    } else { let _ = need(ask, "step 150 none")? }
+    if rolling { let _ = need(ask, "step ${ROLL} none ${press(go, KEY_DOWN)}")? }
 }
 fn press(keys: Vec<u64>, kind: u64) -> str {
     let o = ""
@@ -90,17 +90,17 @@ fn press(keys: Vec<u64>, kind: u64) -> str {
     o
 }
 /// Holds keys, or pushes the mouse at the start, and returns a state every 6 ticks; the first is that before.
-fn Lab.hold(b: Lab, mut g: Game, go: Vec<u64>, rolling: bool, keys: Vec<u64>, dx: f64, ticks: u64) -> Vec<State> needs { std.sys.Fs, std.sys.Clock, std.sys.Poll, std.os.Libc } fails { Gone } {
-    b.home(mut g, go, rolling)?
-    let out: Vec<State> = [State.read(g.need("state")?)]
+fn Lab.hold(b: Lab, ask: str -> Result<std.json.Value, Gone>, go: Vec<u64>, rolling: bool, keys: Vec<u64>, dx: f64, ticks: u64) -> Vec<State> fails { Gone } {
+    b.home(ask, go, rolling)?
+    let out: Vec<State> = [State.read(need(ask, "state")?)]
     let start = press(keys, KEY_DOWN)
     if dx != 0.0 { start.push(" ${MOUSE_BY}:0:${plain(dx)}:0") }
     for i in 0..ticks / EVERY + 1 {
         let now = if i == 0 { start.clone() } else if i == ticks / EVERY { press(keys, KEY_UP) } else { "" }
-        out.push(State.read(g.need("step ${EVERY} none ${now}")?))
+        out.push(State.read(need(ask, "step ${EVERY} none ${now}")?))
     }
     if !b.copies {
-        if rolling && !go.is_empty() { let _ = g.need("step 1 none ${press(go, KEY_UP)}")? }
+        if rolling && !go.is_empty() { let _ = need(ask, "step 1 none ${press(go, KEY_UP)}")? }
     }
     out
 }
@@ -125,13 +125,13 @@ fn big(x: f64) -> f64 { std.num.max(x, -x) }
 
 /// Learns what each control does that the game declares (no others are ever pressed), the way the playtester does: hold it, compare with holding nothing, then once more beside
 /// the key that moves the player. The game has just been started.
-pub fn learn(mut g: Game, w: f64, h: f64) -> Model needs { std.sys.Fs, std.sys.Clock, std.sys.Poll, std.os.Libc } fails { Gone } {
-    let _ = g.need("step ${SETTLE} none")?
-    let first = g.need("state")?
+pub fn learn(ask: str -> Result<std.json.Value, Gone>, w: f64, h: f64) -> Model fails { Gone } {
+    let _ = need(ask, "step ${SETTLE} none")?
+    let first = need(ask, "state")?
     let zero = State.read(first)
     let restarts = false
     members(first, "commands") { k, _ => if k == "restart" { restarts = true } }
-    let b = Lab { copies: accepted(g.ask("save 0")?), restarts, base: SETTLE }
+    let b = Lab { copies: accepted(ask("save 0")?), restarts, base: SETTLE }
     let named = zero.controls.clone()
     let m = Model { controls: [], looks: zero.look != 0.0 }
     for c in named {
@@ -150,7 +150,7 @@ pub fn learn(mut g: Game, w: f64, h: f64) -> Model needs { std.sys.Fs, std.sys.C
     let idle: Vec<State> = []
     for round in 0..2u64 {
         alone.clear()
-        idle = b.hold(mut g, none, false, none, 0.0, HOLD)?
+        idle = b.hold(ask, none, false, none, 0.0, HOLD)?
         m.flies = (idle[0].player ?? Spot {}).flat(idle[LAST].player ?? Spot {}) / HOLD.to_f64() > 0.05
         let top: f64 = 0.004
         for i in 0..m.controls.len() {
@@ -159,7 +159,7 @@ pub fn learn(mut g: Game, w: f64, h: f64) -> Model needs { std.sys.Fs, std.sys.C
                 alone.push(idle.clone())
                 continue
             }
-            let seen = b.hold(mut g, none, false, [c.key], 0.0, HOLD)?
+            let seen = b.hold(ask, none, false, [c.key], 0.0, HOLD)?
             let (x, z) = moved(seen, idle, 0, LAST)
             let (right, ahead) = local(x / HOLD.to_f64(), z / HOLD.to_f64(), seen[0].heading ?? seen[0].yaw)
             c.right = right
@@ -177,9 +177,9 @@ pub fn learn(mut g: Game, w: f64, h: f64) -> Model needs { std.sys.Fs, std.sys.C
             m.controls[i] = c
         }
         if best.is_some() || round > 0 { break }
-        b.home(mut g, none, false)?
-        let _ = g.need("step ${LIGHTS} none")?
-        if b.copies { let _ = g.need("save 0")? }
+        b.home(ask, none, false)?
+        let _ = need(ask, "step ${LIGHTS} none")?
+        if b.copies { let _ = need(ask, "save 0")? }
         b.base += LIGHTS
     }
     let .Some(way) = best else {
@@ -187,12 +187,12 @@ pub fn learn(mut g: Game, w: f64, h: f64) -> Model needs { std.sys.Fs, std.sys.C
         // No key moves it: perhaps clicks on the ground do.
         let went: Vec<Vec<f64>> = []
         for q in [(0.75f64, 0.5f64), (0.5f64, 0.25f64)] {
-            b.home(mut g, none, false)?
-            let before = State.read(g.need("state")?).player ?? Spot {}
+            b.home(ask, none, false)?
+            let before = State.read(need(ask, "state")?).player ?? Spot {}
             let (x, y) = (std.f64.round(w * q.0), std.f64.round(h * q.1))
-            let _ = g.need("step 4 none ${MOUSE_AT}:0:${plain(x)}:${plain(y)} ${BUTTON_DOWN}:1:${plain(x)}:${plain(y)}")?
-            let _ = g.need("step 20 none ${BUTTON_UP}:1:${plain(x)}:${plain(y)}")?
-            let after = State.read(g.need("step ${SLOW} none")?).player ?? before
+            let _ = need(ask, "step 4 none ${MOUSE_AT}:0:${plain(x)}:${plain(y)} ${BUTTON_DOWN}:1:${plain(x)}:${plain(y)}")?
+            let _ = need(ask, "step 20 none ${BUTTON_UP}:1:${plain(x)}:${plain(y)}")?
+            let after = State.read(need(ask, "step ${SLOW} none")?).player ?? before
             went.push([after.x - before.x, after.z - before.z])
         }
         m.points = true
@@ -206,11 +206,11 @@ pub fn learn(mut g: Game, w: f64, h: f64) -> Model needs { std.sys.Fs, std.sys.C
     }
     let go: Vec<u64> = [m.controls[way].key]
     if b.copies {
-        b.home(mut g, none, false)?
-        let _ = g.need("step ${ROLL} none 1:${go[0]}:0:0")?
-        let _ = g.need("save 1")?
+        b.home(ask, none, false)?
+        let _ = need(ask, "step ${ROLL} none 1:${go[0]}:0:0")?
+        let _ = need(ask, "save 1")?
     }
-    let along = b.hold(mut g, go, true, none, 0.0, HOLD)?
+    let along = b.hold(ask, go, true, none, 0.0, HOLD)?
     m.speed = (along[LAST - 2].player ?? Spot {}).flat(along[LAST].player ?? Spot {}) / (2 * EVERY).to_f64()
     m.speed = std.num.max(m.speed, size(m.controls[way].right, m.controls[way].ahead))
     let both: Vec<Vec<State>> = []
@@ -220,7 +220,7 @@ pub fn learn(mut g: Game, w: f64, h: f64) -> Model needs { std.sys.Fs, std.sys.C
             both.push(along.clone())
             continue
         }
-        let seen = b.hold(mut g, go, true, [c.key], 0.0, HOLD)?
+        let seen = b.hold(ask, go, true, [c.key], 0.0, HOLD)?
         let up = risen(seen, along)
         if big(up) > big(c.rise) { m.controls[i].rise = up }
         // Nothing moves any more, now that it is let go: it stopped the game.
@@ -228,7 +228,7 @@ pub fn learn(mut g: Game, w: f64, h: f64) -> Model needs { std.sys.Fs, std.sys.C
         both.push(seen)
     }
     let push: f64 = 60.0
-    let looked = if m.looks { b.hold(mut g, go, true, none, push, HOLD)? } else { along.clone() }
+    let looked = if m.looks { b.hold(ask, go, true, none, push, HOLD)? } else { along.clone() }
     // What forward follows: that which best foretells where the best key leads while things turn.
     let c = m.controls[way].clone()
     let least: f64 = 1.0e30
@@ -269,10 +269,10 @@ pub fn learn(mut g: Game, w: f64, h: f64) -> Model needs { std.sys.Fs, std.sys.C
     // Boats and aircraft take their time to turn.
     if m.style == .Free && m.controls.any({ x => x.role == .Move && big(x.right) > big(x.ahead) }) { return m }
     if m.controls.any({ x => x.role == .Turn }) { return m }
-    let along = b.hold(mut g, go, true, none, 0.0, SLOW)?
+    let along = b.hold(ask, go, true, none, 0.0, SLOW)?
     for i in 0..m.controls.len() {
         if i == way || m.controls[i].role == .Never || m.controls[i].role == .Move || unlikely(m.controls[i].name) { continue }
-        let seen = b.hold(mut g, go, true, [m.controls[i].key], 0.0, SLOW)?
+        let seen = b.hold(ask, go, true, [m.controls[i].key], 0.0, SLOW)?
         let t = turned(seen, along, m, SLOW / EVERY) / SLOW.to_f64()
         if big(t) > 0.0005 {
             m.controls[i].turn = t

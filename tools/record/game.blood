@@ -14,8 +14,6 @@ pub struct Launch {
     /// Milliseconds a game may take for ticks of play before it counts as hung; `HANGS` for whoever looks for hangs.
     patience: u64 = 180000
 }
-/// Why a game is of no more use: it ended, it hangs, or it refused.
-pub struct Gone { why: str }
 
 /// A game started for us, and the link to it. Requests are answered in order.
 pub linear struct Game {
@@ -44,38 +42,38 @@ const BUSY_MS: u64 = 15000
 fn ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1000000 }
 fn nap(n: u64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(n.to_i64())) }
 
-fn key(n: u64) -> str needs { std.sys.Random } fails { Gone } {
-    let b = std.sys.Random.bytes(n) catch { _ => fail Gone { why: "this machine gives no random numbers" } }
+fn key(n: u64) -> str needs { std.sys.Random } fails { pilot.Gone } {
+    let b = std.sys.Random.bytes(n) catch { _ => fail pilot.Gone { why: "this machine gives no random numbers" } }
     std.enc.hex_str(b)
 }
 
 /// Starts the program. It then loads for a while; `Game.ready` waits for that.
-pub fn Launch.start(l: Launch, name: str) -> Game needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc } fails { Gone } {
+pub fn Launch.start(l: Launch, name: str) -> Game needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Poll, std.os.Libc } fails { pilot.Gone } {
     let folder = "${l.tmp}/bones-r${key(5)?}"
     let token = key(24)?
     let log = "${l.logs}/${name}.log"
-    std.sys.Fs.create_dir_mode(folder, 448) catch { std.sys.IoError { .. } => fail Gone { why: "cannot make ${folder}" } }
+    std.sys.Fs.create_dir_mode(folder, 448) catch { std.sys.IoError { .. } => fail pilot.Gone { why: "cannot make ${folder}" } }
     let cmd = std.sys.command(l.exe)
     let env = l.env.clone()
     for e in ["BONES_LINK=${folder}/s", "BONES_LINK_TOKEN=${token}", "BONES_LINK_IDLE=120", "BONES_LINK_ONCE=1", "BONES_HEADLESS=1", "BONES_PAUSED=1", "BONES_LAZY=1", "BONES_SIZE=${l.w}x${l.h}", "BONES_SAVE=${folder}/save"] { env.push(e.clone()) }
     if !l.assets.is_empty() { env.push("BONES_ASSETS=${l.assets}") }
     cmd.env = .Some(env)
     let out = std.sys.Stream.File { path: log.clone() }
-    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: out.clone(), stderr: out, own_group: true, reset_sigpipe: true }) catch { std.sys.IoError { .. } => fail Gone { why: "cannot start ${l.exe}" } }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: out.clone(), stderr: out, own_group: true, reset_sigpipe: true }) catch { std.sys.IoError { .. } => fail pilot.Gone { why: "cannot start ${l.exe}" } }
     let t0 = ms()
     loop {
         let over = child.try_wait() catch { std.sys.IoError { .. } => Option<std.sys.Exit>.None }
         if over.is_some() || ms() - t0 > START_MS {
             child.abort()
             sweep(folder)
-            fail Gone { why: "it stopped before it could be reached: ${last_words(log)}" }
+            fail pilot.Gone { why: "it stopped before it could be reached: ${last_words(log)}" }
         }
         let link = try { Option<std.os.Fd>.Some(std.os.unix_connect("${folder}/s")?) } catch { std.os.Errno { .. } => Option<std.os.Fd>.None }
         if move link is .Some(fd) {
             let p = std.sys.Poll.open() catch { std.sys.IoError { .. } => {
                 std.sys.Fs.close_quiet(move fd)
                 child.abort()
-                fail Gone { why: "this system has no file handles left" }
+                fail pilot.Gone { why: "this system has no file handles left" }
             } }
             std.sys.Poll.register_fd(mut p, std.os.Fd.borrow(fd), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable)) catch { std.sys.IoError { .. } => {} }
             let g = Game { child: move child, fd: move fd, poll: move p, events: [], rx: std.bytes.Bytes.new(), asked: 0, folder, log, patience: l.patience }
@@ -115,14 +113,14 @@ test "a slow machine is no hang, a busy game is one" {
     assert !hangs(50000, .Some(3000), HANGS) && !hangs(50000, .None, HANGS) && hangs(61000, .Some(0), HANGS)
     assert hangs(17000, .Some(16000), HANGS) && !hangs(17000, .Some(16000), ANSWER_MS)
 }
-fn Game.gone(g: Game) -> Gone needs { std.sys.Clock, std.sys.Fs } {
+fn Game.gone(g: Game) -> pilot.Gone needs { std.sys.Clock, std.sys.Fs } {
     nap(100)
-    Gone { why: "the game stopped: ${last_words(g.log)}" }
+    pilot.Gone { why: "the game stopped: ${last_words(g.log)}" }
 }
 /// Sends a request and waits for the answer. A refusal is an answer: look at its `ok`.
-pub fn Game.ask(mut g: Game, request: str) -> std.json.Value needs { std.sys.Fs, std.sys.Clock, std.sys.Poll, std.os.Libc } fails { Gone } {
+pub fn Game.ask(mut g: Game, request: str) -> std.json.Value needs { std.sys.Fs, std.sys.Clock, std.sys.Poll, std.os.Libc } fails { pilot.Gone } {
     g.asked += 1
-    if request.contains(" $KEY_DOWN:") { g.pressed = request.clone() }
+    if request.contains(" ${pilot.KEY_DOWN}:") { g.pressed = request.clone() }
     let play = request.starts_with("act ") || request.starts_with("step ") || request.starts_with("senses ")
     let patience = if play { g.patience } else { ANSWER_MS }
     let before = if patience < ANSWER_MS { worked(g.child.pid()) } else { Option<u64>.None }
@@ -133,7 +131,7 @@ pub fn Game.ask(mut g: Game, request: str) -> std.json.Value needs { std.sys.Fs,
     loop {
         let end = std.bytes.find_byte(g.rx, from, g.rx.len(), '\n')
         if end < g.rx.len() {
-            let v = std.json.Value.parse_bytes(g.rx.view_range(0, end)) catch { _ => fail Gone { why: "the game answered something that is not JSON" } }
+            let v = std.json.Value.parse_bytes(g.rx.view_range(0, end)) catch { _ => fail pilot.Gone { why: "the game answered something that is not JSON" } }
             g.rx.consume(end + 1)
             return v
         }
@@ -143,7 +141,7 @@ pub fn Game.ask(mut g: Game, request: str) -> std.json.Value needs { std.sys.Fs,
             let busy = Option<u64>.None
             if before is .Some(a) { if worked(g.child.pid()) is .Some(b) { busy = .Some(b - std.num.min(a, b)) } }
             // Not what it was asked: a replay asks in other steps, and it is the same hang.
-            if hangs(ms() - t0, busy, patience) { fail Gone { why: "the game hangs: it does not answer any more" } }
+            if hangs(ms() - t0, busy, patience) { fail pilot.Gone { why: "the game hangs: it does not answer any more" } }
             continue
         }
         let got = std.sys.Fs.read_some(g.fd, mut g.rx) catch { std.sys.IoError { .. } => 0 }
@@ -151,11 +149,10 @@ pub fn Game.ask(mut g: Game, request: str) -> std.json.Value needs { std.sys.Fs,
         continue
     }
 }
-pub fn accepted(v: std.json.Value) -> bool { if v.get_view("ok") is .Some(x) { x.as_bool() ?? false } else { false } }
 /// The same for requests that may not be refused.
-pub fn Game.need(mut g: Game, request: str) -> std.json.Value needs { std.sys.Fs, std.sys.Clock, std.sys.Poll, std.os.Libc } fails { Gone } {
+pub fn Game.need(mut g: Game, request: str) -> std.json.Value needs { std.sys.Fs, std.sys.Clock, std.sys.Poll, std.os.Libc } fails { pilot.Gone } {
     let v = g.ask(request)?
-    if !accepted(v) { fail Gone { why: "the game refused \"${request[0..std.num.min(request.len(), 60)]}\": ${text(v.get_view("error"))}" } }
+    if !pilot.accepted(v) { fail pilot.Gone { why: "the game refused \"${request[0..std.num.min(request.len(), 60)]}\": ${pilot.text(v.get_view("error"))}" } }
     v
 }
 pub fn Game.end(move g: Game) needs { std.sys.Fs, std.sys.Process, std.sys.Poll } {

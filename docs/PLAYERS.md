@@ -19,6 +19,8 @@ not told at level near: the values things, coins, share, menu
 ```
 That was `games/planted --variant 4`, a small game with a bug to choose. Try it: `--variant 1` to `6` each have another, 0 has none.
 
+To watch them at it, plant a fault yourself and run along: `tools/play.sh show_players`.
+
 ## The four
 | Player | What it does |
 | --- | --- |
@@ -114,7 +116,7 @@ It is started as you wrote it, with your rights: this is no cage for programs yo
 - On foot, by pointing and from the side the four play whole starters, though not every goal of each. Boats, cars and planes they steer, but do not finish a race or a flight.
 - A game that is wrong for less than those times, or in a way none of the kinds covers (a dash through a wall onto good ground, a coin counted twice), is not found, unless a promise says what must hold.
 - They judge rules, not looks, and only what the game names: markers, entities, people, words on the screen.
-- They play the native game, not the one in a browser.
+- The tool plays the native game, not the one in a browser. [`games/show_players`](../games/show_players/README.md) seats the same four inside a page, at a game written for it with `agent.Inside`.
 
 What was measured, and how it works: [tools/players](../tools/players/README.md).
 
