@@ -158,6 +158,7 @@ while g.frame.take_labels(false) is .Some(shot) { save(shot) }
 - A class of the game's own gets the number 64 + hash % 65472. When two names meet on one number no more shots come, and `Frame.label_error` (and the log) names both: rename one. With 17 classes of your own the chance is 0.2 %.
 - `flow` leads to the same spot in the last labelled frame. Its third number is 1 if the spot was visible there. With `taa`, ask for labels in every frame you draw: after one without, no spot is known. Never seen are water, cloth, debris of `vfx`, meshes of `mat`, `globe`, and in `city` the cars, people and whatever stands closer than 60 m: where a spot of them was is not known.
 - While labels are asked for, render scale is 1 and `taa`, motion blur, depth of field, lens faults and grain are off.
+- `Frame.truth = true` draws the same layers live, in browsers too: nothing is read back, `scale` and `taa` stay, and `Frame.truth_maps` gives two textures for a pass of your own. `games/show_worlds` lays them over the picture. It costs one more pass over the geometry at one sample a pixel.
 - `Frame.motion = true` gives motion alone at the size of the scene, see `Frame.was_map` and `Frame.before`.
 - A pipeline of your own joins in with `gfx.twin(mut c, pipeline) { … }` right after `c.pipeline(pipeline)`; `terrain/stones.blood` is a short example. Without it its surface is "nobody said".
 

@@ -1,0 +1,122 @@
+/// Who holds what: a mouse, or several fingers, each on a button, the line, the thumb that walks or the one that looks.
+namespace show_worlds
+
+@derive(Copy, Eq) enum Role { Walk, Look, Line, Key }
+@derive(Copy) struct Finger { id: u32, role: Role, x0: f32, y0: f32, x: f32, y: f32 }
+/// A place that can be pressed.
+@derive(Copy) struct Spot { id: u32, r: ui.Rect }
+const MOUSE: u32 = 0xffffffff
+struct Hands {
+    held: Vec<Finger> = []
+    /// Buttons of the last frame, the topmost last.
+    spots: Vec<Spot> = []
+    /// Where the line can be taken, for a mouse and for a finger.
+    line: ui.Rect = ui.Rect {}
+    knob: ui.Rect = ui.Rect {}
+}
+/// What they ask for in this frame.
+struct Asked {
+    /// The stick under the left thumb, x right and y ahead.
+    x: f32 = 0.0
+    y: f32 = 0.0
+    run: bool = false
+    /// Pixels the view is dragged.
+    look_x: f32 = 0.0
+    look_y: f32 = 0.0
+    line: Option<f32> = Option.None
+    pressed: Vec<u32> = []
+    any: bool = false
+}
+fn Hands.down(mut h: Hands, mut out: Asked, id: u32, x: f32, y: f32, wide: f32) {
+    out.any = true
+    let role: Role = if id == MOUSE { Role.Look } else if x < wide * 0.5 { Role.Walk } else { Role.Look }
+    if (if id == MOUSE { h.line } else { h.knob }).has(x, y) { role = .Line }
+    for s in h.spots { if s.r.has(x, y) {
+        role = .Key
+        out.pressed = [s.id]
+    } }
+    // One thumb walks; a second one on the left looks.
+    if role == .Walk && (h.held.any { f => f.role == .Walk }) { role = .Look }
+    h.held.push(Finger { id, role, x0: x, y0: y, x, y })
+}
+fn Hands.moved(mut h: Hands, mut out: Asked, id: u32, x: f32, y: f32) {
+    for f in mut h.held { if f.id == id {
+        if f.role == .Look {
+            out.look_x += x - f.x
+            out.look_y += y - f.y
+        }
+        if f.role == .Line { out.line = .Some(x) }
+        f.x = x
+        f.y = y
+    } }
+}
+/// Reads a frame of input. `reach` is how far the walking thumb goes, in pixels. `taken` are fingers that lie on the menu's own buttons.
+fn Hands.read(mut h: Hands, i: app.Input, wide: f32, reach: f32, taken: [u32]) -> Asked {
+    let out = Asked {}
+    for e in i.events {
+        match e.kind {
+            app.EV_TOUCH_DOWN => if !(taken.any { t => t == e.code }) { h.down(mut out, e.code, e.x, e.y, wide) }
+            app.EV_TOUCH_MOVE => h.moved(mut out, e.code, e.x, e.y)
+            app.EV_TOUCH_UP => h.held = [f for f in h.held if f.id != e.code]
+            _ => {}
+        }
+    }
+    // A browser that makes a mouse of a finger must not press twice.
+    if i.touches.len() > 0 { h.held = [f for f in h.held if f.id != MOUSE] } else {
+        h.held = [f for f in h.held if f.id == MOUSE]
+        if i.button_pressed[1] { h.down(mut out, MOUSE, i.mouse_x, i.mouse_y, wide) }
+        if i.button[1] { h.moved(mut out, MOUSE, i.mouse_x, i.mouse_y) } else { h.held.clear() }
+    }
+    for f in h.held { if f.role == .Walk {
+        let (x, y) = ((f.x - f.x0) / reach, (f.y - f.y0) / reach)
+        let l = std.f32.hypot(x, y)
+        if l > 0.18 {
+            let k = 1.0 / l.max(1.0)
+            out.x = x * k
+            out.y = -y * k
+            out.run = l > 1.7
+        }
+    } }
+    if h.held.len() > 0 { out.any = true }
+    out
+}
+fn Hands.on_line(h: Hands) -> bool { h.held.any { f => f.role == .Line } }
+
+priv fn touching(events: [app.Event], down: [app.Touch]) -> app.Input {
+    let i = app.Input.new()
+    i.events = events.to_vec()
+    i.touches = down.to_vec()
+    i
+}
+test "two thumbs walk and look, and a finger on a button does neither" {
+    let h = Hands { spots: [Spot { id: 7, r: ui.rect(900.0, 0.0, 100.0, 50.0) }], knob: ui.rect(480.0, 280.0, 40.0, 40.0) }
+    let d = app.EV_TOUCH_DOWN
+    let a = h.read(touching([app.Event { kind: d, code: 1, x: 100.0, y: 400.0 }, app.Event { kind: d, code: 2, x: 700.0, y: 300.0 }], [app.Touch { id: 1, x: 100.0, y: 400.0 }, app.Touch { id: 2, x: 700.0, y: 300.0 }]), 1000.0, 50.0, [])
+    assert a.any && a.x == 0.0 && a.pressed.is_empty()
+    let m = app.EV_TOUCH_MOVE
+    let b = h.read(touching([app.Event { kind: m, code: 1, x: 100.0, y: 350.0 }, app.Event { kind: m, code: 2, x: 710.0, y: 300.0 }], [app.Touch { id: 1, x: 100.0, y: 350.0 }, app.Touch { id: 2, x: 710.0, y: 300.0 }]), 1000.0, 50.0, [])
+    assert b.y == 1.0 && b.look_x == 10.0 && !b.run
+    // The first thumb is lifted: nobody walks any more. A third finger presses a button, a fourth takes the line.
+    let c = h.read(touching([app.Event { kind: app.EV_TOUCH_UP, code: 1 }, app.Event { kind: d, code: 3, x: 950.0, y: 20.0 }, app.Event { kind: d, code: 4, x: 500.0, y: 300.0 }, app.Event { kind: m, code: 4, x: 620.0, y: 300.0 }], [app.Touch { id: 2, x: 710.0, y: 300.0 }, app.Touch { id: 3, x: 950.0, y: 20.0 }, app.Touch { id: 4, x: 620.0, y: 300.0 }]), 1000.0, 50.0, [])
+    assert c.y == 0.0 && c.pressed == [7] && c.line == .Some(620.0) && h.on_line()
+}
+test "a mouse drags the line where it is, and the view everywhere else" {
+    let h = Hands { line: ui.rect(490.0, 0.0, 20.0, 600.0) }
+    let i = app.Input.new()
+    i.mouse_x = 300.0
+    i.mouse_y = 200.0
+    i.button[1] = true
+    i.button_pressed[1] = true
+    let _ = h.read(i, 1000.0, 50.0, [])
+    i.button_pressed[1] = false
+    i.mouse_x = 330.0
+    let a = h.read(i, 1000.0, 50.0, [])
+    assert a.look_x == 30.0 && a.line.is_none()
+    i.button[1] = false
+    let _ = h.read(i, 1000.0, 50.0, [])
+    i.mouse_x = 500.0
+    i.button[1] = true
+    i.button_pressed[1] = true
+    let b = h.read(i, 1000.0, 50.0, [])
+    assert b.line == .Some(500.0) && b.look_x == 0.0
+}

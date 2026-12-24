@@ -5,7 +5,7 @@ import { build } from '../agent/build.mjs'
 import { start, using, discard } from '../agent/link.mjs'
 import { proof } from '../agent/playtest.mjs'
 
-const games = process.argv.slice(2); if (!games.length) games.push('start_third', 'start_race', 'start_boat', 'start_tiles', 'voyage')
+const games = process.argv.slice(2); if (!games.length) games.push('start_third', 'start_race', 'start_boat', 'start_tiles', 'show_isle', 'show_worlds')
 const KEYS = [26, 4, 7, 22, 44, 8], TICKS = 360, PARTS = 10, ctx = { session: new Session('test-tiers') }
 // Keys go down and up again by a rule of their own, so that every run has the same.
 const events = []; let x = 7

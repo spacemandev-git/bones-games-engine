@@ -105,6 +105,8 @@ struct Mind {
     wait: f32 = 6.0
     /// The first seconds, in which it climbs quickly.
     opening: bool = true
+    /// It fell in them once without the card being the reason.
+    stumbled: bool = false
     /// Seconds since the view was turned, and seconds that a tier has waited for that.
     lull: f32 = 0.0
     waited: f32 = 0.0
@@ -121,10 +123,9 @@ const TIERS: u32 = 4
 /// Millions of pixels that a tier begins with, and those of a tier that was chosen.
 const FIRST: [f32; 4] = [1.0, 1.4, 2.1, 99.0]
 const HELD: [f32; 4] = [1.3, 2.3, 99.0, 99.0]
-/// Shares of the time a picture may take: below the first it may climb, no higher than to the second, and above the third it falls.
+/// Shares of the time a picture may take: below the first it may climb, no higher than to the second.
 const EASY: f32 = 0.6
 const FULL: f32 = 0.8
-const OVER: f32 = 0.95
 
 /// `BONES_QUALITY=0` to `3` holds a tier, `auto` finds one, which is also what happens without it. `BONES_LIGHT=1` (phones) stays on the lowest two.
 /// A browser begins one tier below the one it kept the last time.
@@ -325,9 +326,10 @@ fn Quality.judge(mut q: Quality, l: Quarter) {
         q.m.no_pixels = std.f32.min(q.m.no_pixels, q.m.t + 20.0)
         q.m.no_tier = std.f32.min(q.m.no_tier, q.m.t + 20.0)
     }
-    if l.late || l.gpu > goal * OVER {
+    // Only late pictures count. Timers alone prove nothing: cards that work on two frames at once (Apple's) count that time twice.
+    if l.late {
         q.restart_calm()
-        q.m.bad += if l.gap > goal * 1.7 || l.gpu > goal * 1.5 { 2.0 } else { 1.0 }
+        q.m.bad += if l.gap > goal * 1.7 { 2.0 } else { 1.0 }
         if q.m.bad >= 2.0 {
             q.m.bad = 0.0
             q.lower(l, goal)
@@ -386,7 +388,9 @@ fn Quality.change(mut q: Quality, tier: u32, drawn: f32, why: Why, l: Quarter, u
     q.pause(rest)
     q.m.waited = 0.0
 }
-fn Quality.lower(mut q: Quality, l: Quarter, goal: f32) {
+fn Quality.lower(mut q: Quality, l0: Quarter, goal: f32) {
+    // No frame keeps the card busy for longer than from one picture to the next.
+    let l = Quarter { gpu: std.f32.min(l0.gpu, l0.gap), ..l0 }
     let m = q.m.t
     if q.m.beat < 13.0 && !q.m.sixty && q.tier <= 1 {
         q.m.sixty = true
@@ -396,29 +400,38 @@ fn Quality.lower(mut q: Quality, l: Quarter, goal: f32) {
     // A climb that was too much is not tried again soon.
     if m - q.m.climbed < 20.0 { q.m.wait = std.f32.min(q.m.wait * 2.5, 300.0) } else if m - q.m.fell > 180.0 { q.m.wait = 6.0 }
     q.m.fell = m
-    q.m.opening = false
+    if q.m.opening && !q.m.stumbled && m < 12.0 && l.gpu > 0.0 && l.gpu < goal * 0.5 {
+        // The page is still busy with its start, and the card is not: soon the quick climb goes on.
+        q.m.stumbled = true
+        q.m.wait = 1.5
+    } else {
+        q.m.opening = false
+        q.m.wait = std.f32.max(q.m.wait, 6.0)
+    }
     let why = if l.gpu >= goal * FULL { Why.Graphics } else if l.page >= goal * 0.7 { Why.Page } else { Why.Unknown }
     let least = std.f32.min(q.fewest[q.tier.to_u64()], q.px)
     let now = q.now()
+    // Under 25 pictures a second it is worth another try, whatever was no use when it went better.
+    let dire = l.gap > 40.0
     if why == .Page {
         // Fewer pixels do not help a game that its own code holds up. Fewer things may.
         // An idle card keeps its pixels, one with work to do has those of the lower tier.
-        if q.tier > 0 && m >= q.m.no_tier { return q.change(q.tier - 1, if l.gpu > goal * 0.3 { std.f32.min(now, q.finest[q.tier.to_u64() - 1]) } else { now }, why, l, true) }
+        if q.tier > 0 && (m >= q.m.no_tier || dire) { return q.change(q.tier - 1, if l.gpu > goal * 0.3 { std.f32.min(now, q.finest[q.tier.to_u64() - 1]) } else { now }, why, l, true) }
         // A browser's page also waits when its graphics process has too much to do, and that looks like slow code. One try tells.
-        if q.tier == 0 && m >= q.m.no_pixels && now > least * 1.08 { return q.change(0, std.f32.max(now * 0.6, least), why, l, true) }
+        if q.tier == 0 && (m >= q.m.no_pixels || dire) && now > least * 1.08 { return q.change(0, std.f32.max(now * 0.6, least), why, l, true) }
         q.m.used = l.gap
         return
     }
     let unsure = why == .Unknown
     let load = if l.gpu > 0.0 && !unsure { l.gpu / goal } else { (l.gap / goal).clamp(1.2, 3.0) }
     if load > 2.0 && q.tier > 0 && !unsure { return q.change(q.tier - 1, std.f32.max(now * 0.5, std.f32.min(q.fewest[q.tier.to_u64() - 1], q.px)), why, l, false) }
-    if m >= q.m.no_pixels && now > least * 1.08 {
+    if (m >= q.m.no_pixels || dire) && now > least * 1.08 {
         let r = (1.0 + (0.75 / load - 1.0) / q.m.share).clamp(0.5, 0.85)
         return q.change(q.tier, std.f32.max(now * r, least), why, l, unsure)
     }
     // A card that is known to be idle need not try a lower tier as well.
     let idle = l.gpu > 0.0 && l.gpu < goal * 0.5
-    if q.tier > 0 && m >= q.m.no_tier && !(unsure && idle) { return q.change(q.tier - 1, now, why, l, unsure) }
+    if q.tier > 0 && (m >= q.m.no_tier || dire) && !(unsure && idle) { return q.change(q.tier - 1, now, why, l, unsure) }
     if !unsure { return }
     // Nothing helps: another program, a browser that saves power, or a slower screen. That is the pace here.
     if idle && l.even && l.gap < 17.5 {

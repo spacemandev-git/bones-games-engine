@@ -127,7 +127,8 @@ of 90 to 150 pictures, on a machine that other programs used too.
 | | Low | Medium | High | Ultra |
 | --- | --- | --- | --- | --- |
 | `starter`, 1920x1080 | 2.0 | 3.1 | 3.4 | 4.3 |
-| `voyage` at sea, 1920x1080 | 3.0 | 4.0 | 4.7 | 4.9 |
+| `show_isle`, 1920x1080 | 1.1 | 1.5 | 1.5 | 1.6 |
+| `show_worlds`, 1920x1080 | 3.8 | 5.0 | 5.1 | 5.2 |
 | `show_sprites`, 3840x2160 | 0.18 | 0.18 | 0.60 | 0.60 |
 
 Two things cost more than the smaller picture saved, so no tier has them by itself:
@@ -135,4 +136,96 @@ Two things cost more than the smaller picture saved, so no tier has them by itse
 - **Enlarging along edges** reads sixteen pixels for each one: 0.8 ms. `Post.quick` takes 0.03, and pictures of two games side by side showed no loss.
 
 To see for yourself: `BONES_QUALITY=0 BONES_TIMES=1 BONES_HEADLESS=1 BONES_SIZE=1920x1080 BONES_FRAMES=120 build/GAME`, and in Chromium `tools/build-web.sh GAME`, then `node tools/quality-trial.mjs GAME`.
+In Chromium, `start_third` at 1920x1080 on the same machine, with other pages at work on the graphics card and the processor slowed six times by Chromium's own switch. Other programs took half of the
+processors in the first run and nearly all in the second, so the second shows what the quality does on a machine that is far too slow, not how fast the game is.
+
+| Second | Load | Tier | Scale | Frames a second |
+| --- | --- | --- | --- | --- |
+| 1 | none | Low | 0.88 | 59 |
+| 3 | none | Medium | 1.0 | 60 |
+| 4 to 38 | none, then a little on the card | High | 1.0 | 60 |
+| 39 | processor slowed | Medium | 1.0 | 29 |
+| 40 to 44 | the same | Low | 1.0 | 18 to 59 |
+| 45 to 53 | the same, then none | Low | 1.0 | 60 |
+| 54 | none | Medium | 1.0 | 60 |
+
+| Second | Load | Tier | Scale | Frames a second |
+| --- | --- | --- | --- | --- |
+| 1 | none | Low | 0.88 | 22 |
+| 2 to 3 | none | Medium | 0.88, 1.0 | 60, 54 |
+| 4 to 8 | other programs | Low | 0.88 down to 0.42 | 13 to 37 |
+| 11 to 24 | card loaded by six pages | Low | 0.42 | 11 to 47 |
+| 39 to 46 | processor slowed | Low | 0.42 | 16 to 42 |
+| 47 to 48 | none | Low | 0.42 | 60 |
+
+The first run is from before three later changes of the rules (stepping down again under 25 pictures a second, late pictures as the only proof, one quick second try at the start); the second from before the last two.
+Not measured: the load on the card alone with the rest of the machine quiet, and an Apple M4 with this version.
+
 **Watch the column `machine`**: where all processors are busy, the page waits for the browser's own graphics process, and the trial says more about the other programs than about the game.
+
+## What was measured before 0.5
+24 December 2026. Mac mini, Apple M4 (10 processor cores, 10 graphics cores, 24 GB), macOS 26.2, Chrome for Testing 160.0.8195.19 in a real window on a 60 Hz
+screen of 1920x1080. The page saw a MacBook: 1512x982 at `devicePixelRatio` 2, so a demo's canvas had 3024x1704 pixels. The server sent no headers for shared
+memory, as GitHub's pages do: a first visit has one thread, later ones up to four. Not measured: a real MacBook, a 120 Hz screen, heat, battery, a slow line.
+
+    tools/build-site.sh OUT
+    node tools/test/site-lag.mjs OUT voyage visits=2 out=build/lag.jsonl         as it is; `head -12 tools/test/site-lag.mjs` tells the rest
+    node tools/test/site-lag.mjs OUT voyage pixels=0                             without the page's cap on pixels, as before 0.5; also pixels=N, dpr=1, off=2,16,18 (passes)
+    node tools/test/site-lag.mjs OUT voyage uncapped=1 serial=1 hold=1           what the graphics card needs for a frame
+
+A first visit is only cold when macOS has forgotten its shaders as well (`forget=`, best with a copy of Chrome that has a bundle name of its own).
+
+### Every demo as it was published
+Built with 0.2 and played by visitors until 0.5. Ready is from the press until the picture shows, then come eight seconds from the third on. Rally, flight, voyage,
+Last Post, village and the rest that begin with a menu stood on it.
+
+| Demo | Ready, first visit, s | Ready, second visit, s | Frames a second | Gap: middle / 95 % / worst, ms | Page thread: middle / 95 %, ms |
+| --- | --- | --- | --- | --- | --- |
+| meadow | 8.4 | 2.4 | 60 | 17 / 18 / 19 | 1.6 / 2.1 |
+| rally | 12.5 | 3.3 | 60 | 17 / 18 / 23 | 2.1 / 2.5 |
+| flight | 2.9 | 1.7 | 57, first visit 22 | 17 / 19 / 36 | 2.0 / 4.8 |
+| voyage | 14.7 | 4.3 | 51 | 17 / 37 / 57 | 3.5 / 6.7 |
+| village | 12.9 | 3.5 | 60 | 17 / 18 / 19 | 2.6 / 3.0 |
+| show_cast | 4.3 | 0.8 | 60 | 17 / 18 / 19 | 3.1 / 3.5 |
+| low_tide | 9.1 | 1.5 | 60 | 17 / 18 / 20 | 2.1 / 2.6 |
+| show_neon | 5.0 | 1.1 | 60 | 17 / 18 / 19 | 1.8 / 2.4 |
+| show_beacons | 9.5 | 2.0 | 60 | 17 / 18 / 35 | 3.4 / 3.9 |
+| show_ruins | 3.7 | 1.2 | 58, first visit 51 | 17 / 18 / 58 | 1.2 / 1.8 |
+| show_isle | 2.4 | 0.8 | 60 | 17 / 18 / 19 | 2.1 / 2.9 |
+| show_jungle | 4.5 | 1.0 | 55 | 17 / 30 / 61 | 0.8 / 1.9 |
+| starter | 10.4 | 1.9 | 60 | 17 / 18 / 19 | 1.4 / 2.4 |
+| start_split | 5.7 | 2.1 | 48 | 19 / 40 / 52 | 1.5 / 3.8 |
+| sprite_demo | 1.5 | 0.8 | 60 | 17 / 18 / 19 | 1.1 / 1.3 |
+| start_tiles | 2.4 | 0.8 | 60 | 17 / 18 / 19 | 1.9 / 2.1 |
+| start_side | 7.5 | 2.2 | 60 | 17 / 18 / 19 | 1.2 / 1.7 |
+| show_sprites | 4.1 | 0.8 | 60 | 17 / 18 / 19 | 1.8 / 2.1 |
+| puppet_demo | 1.6 | 1.2 | 60 | 17 / 18 / 19 | 2.2 / 2.9 |
+
+### Six of them in play, built with the engine before 0.5
+"Card" is what the graphics card needs for one frame when frames do not overlap, at the size that the game's own `target_ms` had come down to. The last two columns
+are the first three seconds of the picture at 3024x1704 and with at most 1920x1080 pixels.
+
+| Demo | Ready, first / second visit, s | Card, ms, and the size drawn | First 3 s, frames a second | The same, capped |
+| --- | --- | --- | --- | --- |
+| voyage | 14.5 / 4.5 | 14.4 at 1210x682, its lowest | 41 | 55 |
+| meadow | 8.2 / 2.4 | 12.2 at 1210x739, its lowest | 48 | 60 |
+| rally | 12.9 / 2.6 | 13.6 at 1210x682 | 58 | 59 |
+| flight | 4.2 / 1.7 | 14.1 at 2117x1186 | 15 | 14 |
+| show_neon | 4.9 / 1.3 | 8.7 at 1512x852 | 60 | 60 |
+| show_sprites | 5.4 / 0.8 | 2.2, all 3024x1704 | 58 | 58 |
+
+### What the lag was
+1. **Shaders, on a first visit**: voyage was ready after 14.3 to 14.8 s in four runs and 24 in a fifth, and after 4.5 s once macOS had its 154 pipelines. For eight of these seconds the page thread did nothing but wait.
+2. **The world, built in one go on the page thread**: one frame of voyage took 4.4 s with one thread and 2.9 s with four, and the whole web page stood still with it. `Isles.new` 2.4 s (`terrain.Builder.step` 1.7, `Rock.build` 0.5),
+   `Scene.new` 1.7 s (`Kit.finish` 0.7). `bones_start` of the meadow took 2.0 s, 1.1 of them for the word (`model.build_text`).
+3. **Pixels, in the first seconds and on heavy pictures**: `target_ms` begins at the full size and needs seconds to come down. Capped at 1920x1080, voyage's title went from 52 frames a second with 22 % late to 60 with none late.
+   At that size, drawn whole, voyage needs 18.9 ms: 8.0 less without the opaque pass, 6.1 without the late one (water), 2.1 without sky and clouds, 0.9 without shadows, 0.5 without ambient occlusion.
+   Of the meadow's 16.6 ms shadows are 3.8 and the late pass 1.3.
+4. **Work of the page thread during play**: flight builds its land in frames of 50 to 110 ms. Fewer pixels change nothing in the first three seconds (15, 14 and 15 frames a second at three sizes),
+   four threads do: 26 there and 59 after them, in place of 15 and 29 to 47 with one.
+5. Small ones: the press on Play in Last Post holds the page for 95 ms. The page's look at the first picture costs one pause of about 8 ms.
+
+Not a cause: the opening scene. It stops when another demo starts, after at most six more frames, and nothing else on the page moves meanwhile.
+
+GPU times on Apple's cards are too long while frames overlap: the passes of voyage covered 23 to 25 ms at a steady 60 frames a second, and 14.4 when each frame waited for the one before. Read them with `serial=1`.
+Without a screen to wait for, the middle frame took 14.4 ms in voyage, 14.0 in the meadow, 10.9 in flight, 10.3 in rally and 7.5 in show_neon.
