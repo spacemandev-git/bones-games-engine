@@ -1,6 +1,6 @@
 // Every operation, once. The command line (cli.mjs) and the MCP server (mcp.mjs) are two doors to this table.
 // An operation gets checked arguments and a context { session, signal, progress } and returns { text, images?, ok? }.
-import { writeFileSync, readFileSync, rmSync } from 'node:fs'
+import { writeFileSync, readFileSync, rmSync, existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { ROOT, Refusal, game, games, pkg, packages, summary, hasAgent, settings, inside, output, rel, lock, busy, gpuBusy, exec, alive, sleep } from './core.mjs'
 import { start, forget, Runs, Link, using, readLog, reason, progress, starting, teller } from './link.mjs'
@@ -22,6 +22,7 @@ import { isWorld, serverOf, crowd } from './world.mjs'
 import { guide } from './guide.mjs'
 import { advice, ideaArg, plan, sceneSettings, settingsFor } from './gameplay.mjs'
 import { digest, report, trace, regressions, saveBaseline } from './profile.mjs'
+import * as browser from './profile-web.mjs'
 
 const GAME = { type: 'string', pos: 0, required: true, about: 'game name, a folder in games/' }, LIVE = { type: 'string', pos: 0, about: 'running game; may be left out when only one runs' }
 const DRAW = { type: 'boolean', about: 'no: draw nothing, for a machine without a graphics chip; default yes' }
@@ -96,6 +97,15 @@ function describe(s, part) {
 const live = (ctx, a) => Runs.need(ctx.session, a.game)
 const seen = r => { if (r.blind) throw new Refusal(`${r.game} runs without drawing, so there is no picture`, `start it without --draw=false: bones run ${r.game}`); return r }
 const liveShot = async (ctx, l, g, out) => { const f = shotFile(ctx, g, out); await l.ask('shot ' + f); return f }
+
+/// `profile` with `web`: the game runs as fast as the screen asks, with a player's keys, not tick by tick over the link.
+async function profileWeb(ctx, a) {
+  game(a.game); const size = sized(a.size, '1280x720'), dpr = range(a.dpr ?? 1, 0.5, 4, 'dpr'), seconds = range(a.seconds ?? 10, 1, 100, 'seconds'), query = new URLSearchParams(settings(a.game, a.env)).toString(); if (a.play !== undefined && a.script !== undefined) throw new Refusal('give play or script, not both')
+  const dir = await blood.build(ctx, a.game, true), crowded = gpuBusy(), m = await browser.measure(dir, { seconds, size, dpr, query, cold: a.cold, traced: true, play: a.script !== undefined ? readText(a.script) : a.play, signal: ctx.signal }), d = browser.digest(m), load = busy()
+  const key = `${a.game}-${size}${dpr === 1 ? '' : '@' + dpr}-chrome${a.cold ? '-cold' : ''}`, base = join(ROOT, 'build/agent/baselines', key + '.json'), r = existsSync(base) ? browser.compare(JSON.parse(readFileSync(base, 'utf8')), d, !crowded, !load) : { bad: 0, text: 'no baseline yet; keep this one with --save' }, file = ctx.session.path('profile', key + '.json'); writeFileSync(file, browser.trace(m, a.game))
+  if (a.save) { mkdirSync(join(base, '..'), { recursive: true }); writeFileSync(base, JSON.stringify(browser.keep(d))) }
+  return { ok: !m.gpuErrors && !m.errors.length && (!r.bad || !!a.save), text: `${browser.report(d, a.game)}\n${r.text}${a.save ? `\nbaseline saved: ${rel(base)}` : ''}${[load, crowded].filter(Boolean).map(n => '\nnote: ' + n).join('')}\ntrace: ${rel(file)} (open in ui.perfetto.dev)` }
+}
 
 export const OPS = {
   list: { about: 'Games and engine packages with one line each.', args: {}, run: () => ({ text: 'games\n' + games().map(g => `  ${g}: ${summary('games/' + g)}${hasAgent(g) ? ' [observable]' : ''}`).join('\n') + '\npackages\n' + packages().filter(p => p.startsWith('engine/')).map(p => `  ${p}: ${summary(p)}`).join('\n') + '\norgans, modules that extend the engine\n' + packages().filter(p => p.startsWith('organs/')).map(p => `  ${p}: ${summary(p)}`).join('\n') }) },
@@ -189,13 +199,14 @@ export const OPS = {
   },
   log: { about: 'What a running game has printed.', args: { game: LIVE, lines: { type: 'number', about: 'how many from the end, default 40' }, filter: { type: 'string', about: 'only lines that contain this text' } }, run: (ctx, a) => { const t = readLog(live(ctx, a), a.filter ? 1e6 : range(Math.round(a.lines ?? 40), 1, 2000, 'lines')).split('\n').filter(l => !a.filter || l.includes(a.filter)).slice(-(a.lines ?? 40)).join('\n'); return { text: t.slice(-20000) || 'the log is empty' } } },
   profile: {
-    about: 'Measures a game: CPU zones, GPU passes, percentiles, draws, allocations, memory; names the worst offender, compares with a saved baseline and writes a Chrome trace.',
-    args: { game: GAME, seconds: { type: 'number', about: 'game time to measure, default 5' }, size: { ...SIZE, about: 'default 1920x1080' }, play: PLAY, script: SCRIPT, web: WEB, env: ENV, save: { type: 'boolean', about: 'keep this measurement as the new baseline' } },
+    about: 'Measures a game: CPU zones, GPU passes, percentiles, draws, allocations, memory; names the worst offender, compares with a saved baseline and writes a Chrome trace. With web it plays the browser build in Chrome as a player has it, and adds loading, pauses and what ran in them, uploads, objects made while playing, and a verdict: held up by the GPU, the page thread, loading or pacing, with the first thing to try.',
+    args: { game: GAME, seconds: { type: 'number', about: 'game time to measure, default 5' }, size: { ...SIZE, about: 'default 1920x1080' }, play: PLAY, script: SCRIPT, web: WEB, env: ENV, cold: { type: 'boolean', about: 'with web: as on a first visit, with nothing cached' }, dpr: { type: 'number', about: 'with web: pixels of the screen to one of the page, 2 on most laptops; default 1' }, save: { type: 'boolean', about: 'keep this measurement as the new baseline' } },
     run: async (ctx, a) => {
-      game(a.game); if (!hasAgent(a.game)) throw new Refusal(`${a.game} cannot be measured: it has no engine/agent`, 'add it, with zone_start and zone_end around the parts of a frame: docs/AGENTS_GUIDE.md'); const size = sized(a.size, '1920x1080'), secs = range(a.seconds ?? 5, 0.5, 100, 'seconds'), env = settings(a.game, a.env), t = await target(ctx, a.game, a.web), i = await prepare(ctx, a.game, a, { ...t, env }), warm = 60, crowded = gpuBusy()
+      if (a.web) return profileWeb(ctx, a); if (a.cold || a.dpr !== undefined) throw new Refusal('cold and dpr are for browsers', 'add --web')
+      game(a.game); if (!hasAgent(a.game)) throw new Refusal(`${a.game} cannot be measured: it has no engine/agent`, 'add it, with zone_start and zone_end around the parts of a frame: docs/AGENTS_GUIDE.md'); const size = sized(a.size, '1920x1080'), secs = range(a.seconds ?? 5, 0.5, 100, 'seconds'), env = settings(a.game, a.env), t = await target(ctx, a.game, false), i = await prepare(ctx, a.game, a, { ...t, env }), warm = 60, crowded = gpuBusy()
       const raw = await session(ctx, a.game, { ...t, size, env, lazy: false }, async l => { await l.play([], warm, { draw: 'all' }); await l.ask('profile start'); await l.play((i?.events ?? []).map(e => ({ ...e, t: e.t + warm })), warm + Math.round(i && a.seconds === undefined ? Math.max(30, i.frames) : secs * 60), { from: warm, draw: 'all' }); return l.ask('profile stop', { timeout: 60000 }) })
-      const d = digest(raw), key = `${a.game}-${size}-${a.web ? 'web' : 'native'}`, reg = regressions(key, d, !crowded), file = ctx.session.path('profile', key + '.json'); writeFileSync(file, trace(raw, a.game)); const saved = a.save ? `\nbaseline saved: ${saveBaseline(key, d)}` : ''
-      return { ok: !reg.bad || !!a.save, text: `${report(d, `${a.game} ${size}${a.web ? ' web' : ''}`, raw)}\n${reg.text}${saved}${[busy(), crowded].filter(Boolean).map(n => '\nnote: ' + n).join('')}\ntrace: ${rel(file)} (open in ui.perfetto.dev)` }
+      const d = digest(raw), key = `${a.game}-${size}-native`, reg = regressions(key, d, !crowded), file = ctx.session.path('profile', key + '.json'); writeFileSync(file, trace(raw, a.game)); const saved = a.save ? `\nbaseline saved: ${saveBaseline(key, d)}` : ''
+      return { ok: !reg.bad || !!a.save, text: `${report(d, `${a.game} ${size}`, raw)}\n${reg.text}${saved}${[busy(), crowded].filter(Boolean).map(n => '\nnote: ' + n).join('')}\ntrace: ${rel(file)} (open in ui.perfetto.dev)` }
     }
   },
   playtest: {

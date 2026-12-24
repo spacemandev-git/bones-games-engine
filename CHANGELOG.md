@@ -20,16 +20,23 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - 2D: `sprite.Camera.share` takes `quality.scale`: gliding pixel art is then drawn with fewer pixels and stays as sharp. `Quality.flat()` sets a 2D game's quality up.
 - `Quality.fix(tier)` for films, bots and tests: nothing changes the tier afterwards, except `BONES_QUALITY`.
 - `BONES_QUALITY=0` to `3` holds a tier in every game, `auto` finds one also without a window.
+- Ctrl+Alt+P in any game in a browser, or `?BONES_PROFILE=1`: a panel with frames a second, the last gaps, game, host and GPU times, the dearest passes and the quality, and a button that copies a report for an issue.
+- `tools/bones profile GAME --web` plays a game in Chrome as a player does and says on one screen what held it up (the GPU, the page thread, loading or pacing) and what to try first. `node tools/profile-web.mjs` takes several games, finds regressions and writes traces for ui.perfetto.dev.
+- `window.bones.perf()`: every frame in numbers, for your own tools (`docs/PERFORMANCE.md`).
 
 ### Changed
 - `kit`: the quality of a new player is Automatic instead of High. Low and Medium chosen in 0.4 still count. `k.frame.post.scale` and `target_ms` belong to `k.quality` now: if your game set them, take that out, or call `k.quality.hold(tier)`. `k.shadows` is the distance on High.
 - `stage`: `world.quality` is an `app.Quality` instead of a number from 0 to 1. Where you read it, use `world.quality.pick([…])`; where you set it, `world.quality.hold(tier)`. `world.shadows` is the distance on High.
 - All games of this repository use `app.Quality`. `BONES_QUALITY=0` to `3` takes the place of `QUALITY`, `SCALE` and `TARGET_MS`; in `show_jungle` keys 1 to 4 hold a tier and 5 is automatic.
+- `kit`: Low and Medium no longer switch on antialiasing over time, which cost more than their smaller picture saved. `KitDesc.taa` still gives it on every quality.
 - `ui.Settings.text` writes the quality as `tier`; `load` still reads the `quality` of 0.4. A save of 0.5 read by 0.4 falls back to High.
+- `tools/bones profile GAME --web` no longer steps the game tick by tick, so its numbers cannot be compared with older ones; its default size is 1280x720. It also works for games without `engine/agent`.
 - This version is made for Blood 0.0.22. In your checkout: `git pull`, then `blood pkg fetch`; the compiler comes by itself. A project in a folder of its own: `blood toolchain use 0.0.22`, then `blood pkg lock`.
 - Blood 0.0.22 refuses to read a `priv` field of another package (`sealed_field_read`), which it let pass before. If your game does, call the function that package has for it, or keep the value yourself. No public field of Bones changed.
 
 ### Fixed
+- In a match of `lobby`, keys, buttons, sticks and touch buttons reached the game only while it was played alone, and effects stood still. Now `while lobby.tick(mut k) { step() }` hands them on, in a room and alone; `start_party` uses it, and dashes once for one press on fast screens too. **If your game has `for _ in 0..lobby.ticks(dt)`**, change it to this loop, or call the new `k.step()` first in each tick. `node tools/net-person.mjs` plays in a room with real keys and a thumb.
+- In a browser, a click was lost when the game had caught the mouse and the mouse lay still.
 - The web site shows the six new packages of 0.4 with pictures, and `tools/test.sh site` tells when its page lacks one.
 
 ## [0.4.0] - 2026-12-23

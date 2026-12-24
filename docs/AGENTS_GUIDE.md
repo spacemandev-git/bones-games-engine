@@ -35,6 +35,7 @@ bones screenshot sheep_run --play "hold W 2s, look left 45"
 bones sheet sheep_run --orbit 6              or --times 0.5,1,2,4: motion and shape in one picture
 bones playtest sheep_run                     plays to the goals, reports bugs with picture and replay
 bones profile sheep_run --save               worst offender; later runs compare with the saved one
+bones profile sheep_run --web                the same in Chrome: loading, pauses, and what to try first (docs/PERFORMANCE.md)
 bones screenshot sheep_run --web             the browser build must look the same: bones compare A.png B.png
 bones graft new my_first start_top           a graft: a mod for a finished game (docs/GRAFTS.md)
 bones font cut IN.ttf OUT.ttf --text FILE    a font with only the letters the texts need, for a small download
