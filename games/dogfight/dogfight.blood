@@ -60,16 +60,11 @@ pub struct Game {
     credit: f32 = 0.0
     orbit: f32 = 0.0
     fingers: bool = false
-    /// The quality that everything is set to, and how the machine keeps up: seconds a picture takes, seconds since the last change, and the share of the usual size.
-    level: u64 = 9
-    pace: f32 = 0.0166
-    calm: f32 = 0.0
-    strain: f32 = 1.0
 }
 
 pub fn init() -> Game needs { rhi.Host, rhi.Plat, rhi.Net, std.tasks.Tasks } {
     let (sort, sun, bearing) = weather()
-    let k = kit.Kit.open(kit.KitDesc { title: "Dogfight", tagline: "Up to sixteen pilots, one sky", assets: "games/dogfight/assets", thin_air: true, weather: sort, sun, bearing, song: .Some(mixer.SongDesc { mood: .Epic, key: 2, seed: 7 }) })
+    let k = kit.Kit.open(kit.KitDesc { title: "Dogfight", tagline: "Up to sixteen pilots, one sky", assets: "games/dogfight/assets", weather: sort, sun, bearing, song: .Some(mixer.SongDesc { mood: .Epic, key: 2, seed: 7 }) })
     k.bind("fire", "Guns", app.KEY_SPACE, kit.PAD_R2)
     k.bind("boost", "Boost", app.KEY_LSHIFT, kit.PAD_A)
     k.bind("seeker", "Seeker", app.KEY_E, kit.PAD_X)
@@ -78,15 +73,6 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, rhi.Net, std.tasks.Tasks } {
     k.bind("behind", "Look back", app.KEY_C, kit.PAD_Y)
     k.bind("board", "Scores", app.KEY_TAB, kit.PAD_BACK)
     k.ready()
-    // Low unless somebody asks for more. Who came before Low was the usual one gets it once, whatever is stored.
-    let seen: [u8; 8] = [0u8; 8]
-    if rhi.Plat.store_get("low first", mut seen) < 0 {
-        k.settings.quality = 0
-        let _ = rhi.Plat.store_set("low first", "1")
-        let _ = rhi.Plat.store_set("settings", k.settings.text())
-    }
-    if k.app.headless { k.settings.quality = 0 }
-    if app.env("BONES_QUALITY") is .Some(n) { k.settings.quality = std.num.min(std.num.parse_u64(n) ?? 0, 2) }
     k.settings.shakes = true
     k.shadows = 420.0
     let map = ground()
@@ -411,42 +397,11 @@ fn Game.things(mut g: Game) {
     for b in g.war.balloons { if b.gone == 0 { g.models.balloon(mut g.k, b, time) } }
 }
 
-/// Lines of the picture by quality: of the canvas, which the browser enlarges for nothing, and of the scene in it. High takes all there are.
-const CANVAS: [u32; 3] = [720, 1080, 0]
-const LINES: [f32; 3] = [432.0, 800.0, 0.0]
-/// Sets what the chosen quality says. Bones' own levels only make the picture smaller, and its dearest parts stay at full size.
-fn Game.lighten(mut g: Game) needs { rhi.Plat } {
-    let q = std.num.min(g.k.settings.quality, 2)
-    if q != g.level {
-        g.level = q
-        g.strain = 1.0
-        g.calm = 0.0
-        g.pace = 0.0166
-        let _ = rhi.Plat.store_set("lines", "${CANVAS[q]}")
-        g.k.frame.post.ao = if q == 2 { 0.85 } else { 0.0 }
-        g.k.frame.post.fxaa = q > 0
-        g.k.frame.post.sharpen = if q == 0 { 0.0 } else { 0.35 }
-        g.k.air[0].desc.steps = [20u32, 40, 64][q]
-        // The sky that lights the scene, drawn on a cube: far less often.
-        g.k.frame.sky.source.every = [12u32, 6, 3][q]
-        g.land.country.shade = q > 0
-        g.land.country.lazy = q == 0
-        g.land.country.view.desc.detail = [0.25f32, 0.4, 0.55][q]
-        for f in mut g.land.country.forest { f.refine([0.3f32, 0.5, 0.8][q], [0.3f32, 0.4, 1.0][q]) }
-        for w in mut g.land.country.sea { w.detail = [45.0f32, 80.0, 110.0][q] }
-    }
-    // Where pictures still come too slowly, the scene is drawn smaller, step by step.
-    let dt = g.k.app.dt
-    if !g.k.app.headless && dt > 0.0 && dt < 0.25 {
-        g.pace += (dt - g.pace) * 0.03
-        g.calm += dt
-        if q < 2 && g.calm > 3.0 && g.pace > 1.0 / 50.0 && g.strain > 0.55 {
-            g.strain *= 0.8
-            g.calm = 0.0
-        }
-    }
-    let least = std.num.min(g.k.app.w, g.k.app.h).to_f32()
-    g.k.fine = if q == 2 { 0.0 } else { (LINES[q] * g.strain / least.max(1.0)).clamp(0.15, 1.0) }
+/// What the kit does not know by itself: the dearest parts of the finish, by the tier of `app.Quality`.
+fn Game.regrade(mut g: Game) {
+    let q = g.k.quality.tier
+    g.k.frame.post.ao = if q >= 2 { 0.85 } else { 0.0 }
+    g.k.frame.post.sharpen = if q == 0 { 0.0 } else { 0.35 }
 }
 pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, rhi.Net, std.tasks.Tasks } {
     if !g.k.begin() { return }
@@ -473,20 +428,10 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, rhi.Net, std.tasks.Tasks }
     g.look(g.k.app.dt)
     // The mouse is heard once a frame, keys once a tick.
     g.seeker = g.seeker || g.k.playing() && !g.k.ui.touch && g.k.app.input.button_pressed[3]
-    if g.lobby.playing() {
-        for _ in 0..g.lobby.ticks(dt) {
-            if !g.lobby.playing() { break }
-            // `Kit.tick` would do this, but it stands still while a menu is open, and a match in a room does not.
-            g.k.actions.step()
-            g.heed()
-            g.step()
-        }
-    } else if !together && g.k.playing() {
-        while g.k.tick() {
-            g.heed()
-            g.step()
-        }
-    } else if g.k.menu == .Title || together {
+    if g.flying() { while g.lobby.tick(mut g.k) {
+        g.heed()
+        g.step()
+    } } else if g.k.menu == .Title || together {
         g.credit = (g.credit + dt * 60.0).min(8.0)
         while g.credit >= 1.0 {
             g.credit -= 1.0
@@ -496,7 +441,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, rhi.Net, std.tasks.Tasks }
     g.lobby.end()
     g.film(g.k.app.dt)
     if !g.k.drawing() { return }
-    g.lighten()
+    if g.k.regrade { g.regrade() }
     g.things()
     let (ease, me, flying) = (g.ease(), g.me(), g.flying())
     g.effects.show(mut g.k, g.war, me, ease, flying)
