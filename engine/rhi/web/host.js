@@ -161,13 +161,16 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   // What waits for a pipeline that is made again before its turn came waits for the new one; the old one, if it comes late, counts for nothing.
   const build = (q, d, make, soon) => { fresh = made = true; const now = q.now = () => q.p ??= D[make](d); q.p = undefined; q.asked = false; if (d.layout === 'auto') { q.now(); q.done?.(); return }
     q.wait = new Promise(r => { const before = q.done, done = q.done = () => { before?.(); r() }
-      q.start = () => { q.start = null; making++; const t = performance.now(); D[soon](d).then(p => { if (q.now === now) q.p ??= p }, () => { if (q.now === now) q.now() }).then(() => { making--; seen = performance.now(); if (starting) { step('pipelines'); if (seen - t > slow) { slow = seen - t; slowest = d.compute?.entryPoint ?? d.vertex.entryPoint + ' ' + (d.fragment?.entryPoint ?? '') } } done(); fill() }) } }); spare.push(q); fill() }
+      q.start = () => { q.start = null; making++; const t = performance.now(); const asked = D[soon](d); if (starting) Q.submit([]); asked.then(p => { if (q.now === now) q.p ??= p }, () => { if (q.now === now) q.now() }).then(() => { making--; seen = performance.now(); if (starting) { step('pipelines'); if (seen - t > slow) { slow = seen - t; slowest = d.compute?.entryPoint ?? d.vertex.entryPoint + ' ' + (d.fragment?.entryPoint ?? '') } } done(); fill() }) } }); spare.push(q); fill() }
   const pipeline = (d, make, soon) => { const q = {}, parts = ['vertex', 'fragment', 'compute'].filter(k => d[k] && wholes.has(d[k].module)), all = () => build(q, { ...d, ...Object.fromEntries(parts.map(k => [k, whole(d[k])])) }, make, soon)
     if (more) all(); else { build(q, d, make, soon); if (parts.length) q.more = all } return put(PIPE, q) }
   // Some at a time, or Safari's engine starts them all and each waits for all. Those a submit needs go first, in their order: the others may never be drawn with.
-  const first = [], spare = [], crew = Math.min(16, 2 * (navigator.hardwareConcurrency || 8)); let making = 0, seen = performance.now()
+  // Chrome shares them out well by itself (only Chrome has `userAgentData`). It gets all at once while the game loads: a game asks for its pipelines and then
+  // builds its world for seconds in the same frame, in which none that is done could make room for the next. And it keeps what it is asked for to itself until
+  // the frame ends, unless something is submitted, hence the empty submit in `build`.
+  const first = [], spare = [], crew = Math.min(16, 2 * (navigator.hardwareConcurrency || 8)), eager = !!navigator.userAgentData; let making = 0, seen = performance.now()
   const want = q => { if (!q.asked) { q.asked = true; lacking++; q.wait.then(() => { lacking-- }); if (q.start) { first.push(q); queueMicrotask(fill) } } return q.wait }
-  const fill = () => { while (making < crew + (performance.now() - seen) / 25) { const q = first.shift() ?? spare.shift(); if (!q) return; q.start?.() } }
+  const fill = () => { while (eager && starting || making < crew + (performance.now() - seen) / 25) { const q = first.shift() ?? spare.shift(); if (!q) return; q.start?.() } }
   // The content of a mapped buffer would make the page wait in the same way.
   const mapped = b => b.mapAsync(1).then(() => calm)
   const show = () => { if (!due) return; due = false; soonest(() => { shown = true }); step(steps.has('first picture') ? 'last picture' : 'first picture'); const E = D.createCommandEncoder(); E.copyTextureToTexture({ texture: T[TEX][1].t }, { texture: ctx.getCurrentTexture() }, [W, H]); Q.submit([E.finish()]) }
