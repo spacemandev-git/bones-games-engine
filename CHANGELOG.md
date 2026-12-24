@@ -23,6 +23,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - 2D: `sprite.Camera.share` takes `quality.scale`: gliding pixel art is then drawn with fewer pixels and stays as sharp. `Quality.flat()` sets a 2D game's quality up.
 - `Quality.fix(tier)` for films, bots and tests: nothing changes the tier afterwards, except `BONES_QUALITY`.
 - `BONES_QUALITY=0` to `3` holds a tier in every game, `auto` finds one also without a window.
+- `show_sprites`: `MORE=n` puts so many moving, animated moths more on the screen, to see how many a machine can draw.
 - Ctrl+Alt+P in any game in a browser, or `?BONES_PROFILE=1`: a panel with frames a second, the last gaps, game, host and GPU times, the dearest passes and the quality, and a button that copies a report for an issue.
 - `tools/bones profile GAME --web` plays a game in Chrome as a player does and says on one screen what held it up (the GPU, the page thread, loading or pacing) and what to try first. `node tools/profile-web.mjs` takes several games, finds regressions and writes traces for ui.perfetto.dev.
 - `window.bones.perf()`: every frame in numbers, for your own tools (`docs/PERFORMANCE.md`).
