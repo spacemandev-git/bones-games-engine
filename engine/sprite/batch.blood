@@ -30,8 +30,14 @@ pub struct Batch {
     pub sheet: Sheet
     pub view: View = View {}
     pub lights: Vec<Light> = []
+    /// Neighbours with the same layer and order are one run and move together. A key is the place of a run in the drawing order, and below it its number.
     keys: Vec<u64> = []
+    /// The first sprite of each run in `raw`.
+    from: Vec<u32> = []
+    spare: Vec<u64> = []
     raw: Vec<u32> = []
+    /// Where the last sprite is in the drawing order.
+    last: u64 = 0xffffffffffffffff
     sorted: bool = true
     out: Vec<u32> = []
 }
@@ -40,11 +46,13 @@ pub fn Batch.begin(mut b: Batch, v: View) {
     b.view = v
     b.lights.clear()
     b.keys.clear()
+    b.from.clear()
     b.raw.clear()
+    b.last = 0xffffffffffffffff
     b.sorted = true
 }
 /// How many sprites are on the screen.
-pub fn Batch.count(b: Batch) -> u64 { b.keys.len() }
+pub fn Batch.count(b: Batch) -> u64 { b.raw.len() / INST }
 /// Adds a sprite. One that is off the screen costs almost nothing.
 pub fn Batch.put(mut b: Batch, s: Sprite) {
     let c = b.sheet.cells[s.cell.to_u64()]
@@ -65,11 +73,7 @@ pub fn Batch.put(mut b: Batch, s: Sprite) {
         x = (x - w * 0.5 + 0.5).floor() + w * 0.5
         y = (y - h * 0.5 + 0.5).floor() + h * 0.5
     }
-    let i = b.keys.len()
-    let z = ((s.order + 100000.0) * 40.0).clamp(0.0, 16777215.0).to_u64()
-    let key = std.num.clamp(s.layer + 2048, 0, 4095).to_u64() << 52 | z << 28 | i
-    if i > 0 && b.keys[i - 1] > key { b.sorted = false }
-    b.keys.push(key)
+    b.enter(place(s))
     let (u0, u1) = if s.sx < 0.0 { (c.x + c.w, c.x) } else { (c.x, c.x + c.w) }
     let (v0, v1) = if s.sy < 0.0 { (c.y + c.h, c.y) } else { (c.y, c.y + c.h) }
     let glow = (s.glow.clamp(0.0, 4.0) * 63.75).to_u32()
@@ -81,16 +85,20 @@ const TRIANGLE: u32 = 0x40000
 const LEANING: u32 = 0x80000
 /// What all pieces of one bent picture share: the place in the drawing order, the look, and where it takes its light.
 fn Batch.share(b: Batch, s: Sprite, flag: u32) -> (u64, u32, u32) {
-    let z = ((s.order + 100000.0) * 40.0).clamp(0.0, 16777215.0).to_u64()
     let more = (s.glow.clamp(0.0, 4.0) * 63.75).to_u32() | (s.flash.clamp(0.0, 1.0) * 255.0).to_u32() << 8 | (if s.upright { 0x10000 } else { 0 }) | flag | b.sheet.cells[s.cell.to_u64()].page << 24
     let (u, v) = (((s.x - b.view.left) / b.view.w + 0.5).clamp(0.0, 1.99), ((s.y - b.view.top) / b.view.h + 0.5).clamp(0.0, 1.99))
-    (std.num.clamp(s.layer + 2048, 0, 4095).to_u64() << 52 | z << 28, more, (u * 32768.0).to_u32() | (v * 32768.0).to_u32() << 16)
+    (place(s), more, (u * 32768.0).to_u32() | (v * 32768.0).to_u32() << 16)
 }
+/// The place of a sprite in the drawing order, with 28 bits free for the number of its run.
+fn place(s: Sprite) -> u64 { std.num.clamp(s.layer + 2048, 0, 4095).to_u64() << 52 | ((s.order + 100000.0) * 40.0).clamp(0.0, 16777215.0).to_u64() << 28 }
+/// Says where the next sprite goes, before its numbers are added.
 fn Batch.enter(mut b: Batch, key: u64) {
+    if key == b.last { return }
     let i = b.keys.len()
-    let k = key | i
-    if i > 0 && b.keys[i - 1] > k { b.sorted = false }
-    b.keys.push(k)
+    if i > 0 && b.last > key { b.sorted = false }
+    b.last = key
+    b.keys.push(key | i)
+    b.from.push((b.raw.len() / INST).to_u32())
 }
 fn texel(u: f32, v: f32) -> u32 { (u * 16.0).to_u32() | (v * 16.0).to_u32() << 16 }
 /// A whole picture of the sheet under any flat transform: its middle at `x`, `y`, and from there to the middle of its right side (`ax`, `ay`) and of its
@@ -169,17 +177,74 @@ pub fn Batch.parallax(mut b: Batch, s: Sprite, far: f32, y: f32, level: f32) {
         at += w
     }
 }
-/// Puts the sprites in order for the GPU.
-fn Batch.sort(mut b: Batch) {
-    if b.sorted {
-        std.mem.swap(mut b.out, mut b.raw)
+/// Puts the runs in drawing order.
+fn Batch.rank(mut b: Batch) {
+    if !b.sorted { sort_keys(mut b.keys, mut b.spare) }
+    b.sorted = true
+}
+/// The sprites of a run: from this one up to that one of `raw`.
+fn Batch.run(b: Batch, key: u64) -> (u64, u64) {
+    let i = key & 0xfffffff
+    (b.from[i].to_u64(), if i + 1 < b.from.len() { b.from[i + 1].to_u64() } else { b.count() })
+}
+/// Sends the sprites in drawing order.
+fn Batch.send(mut b: Batch, to: rhi.Buffer) needs { rhi.Host } {
+    b.rank()
+    if b.count() < b.keys.len() * 512 {
+        b.sort()
+        rhi.write_u32(to, 0, b.out)
         return
     }
-    b.keys.sort()
-    b.out.clear()
+    // Long runs need no copy in between.
+    let at: u64 = 0
     for k in b.keys {
-        let i = (k & 0xfffffff) * INST
-        for j in 0..INST { b.out.push(b.raw[i + j]) }
+        let (a, z) = b.run(k)
+        rhi.write_u32(to, at * INST * 4, b.raw[a * INST..z * INST])
+        at += z - a
+    }
+}
+/// Puts the sprites in drawing order, all in one piece.
+fn Batch.sort(mut b: Batch) {
+    b.rank()
+    b.out.truncate(b.raw.len())
+    while b.out.len() < b.raw.len() { b.out.push(0) }
+    let at: u64 = 0
+    for k in b.keys {
+        let (a, z) = b.run(k)
+        let _ = std.slice.copy_from(mut b.out.slice_mut(at, at + (z - a) * INST), b.raw[a * INST..z * INST])
+        at += (z - a) * INST
+    }
+}
+const DIGIT: u64 = 11
+/// Sorts by the bits from 28 on; equal ones keep their order. Counts digit by digit, and leaves out those in which all keys agree: often that is all but one.
+fn sort_keys(mut keys: Vec<u64>, mut spare: Vec<u64>) {
+    if keys.len() < 64 {
+        keys.sort()
+        return
+    }
+    let differ: u64 = 0
+    for k in keys { differ |= k ^ keys[0] }
+    spare.truncate(keys.len())
+    while spare.len() < keys.len() { spare.push(0) }
+    let low: u64 = 28
+    while low < 64 {
+        let shift = low
+        low += DIGIT
+        if differ >> shift & 2047 == 0 { continue }
+        let at: [u32; 2048] = [0; 2048]
+        for k in keys { at[k >> shift & 2047] += 1 }
+        let sum: u32 = 0
+        for i in 0..2048u64 {
+            let n = at[i]
+            at[i] = sum
+            sum += n
+        }
+        for k in keys {
+            let d = k >> shift & 2047
+            spare[at[d].to_u64()] = k
+            at[d] += 1
+        }
+        std.mem.swap(mut keys, mut spare)
     }
 }
 /// Paints what was put so far without a graphics card, in its own colours, at one pixel per world unit: for tools, tests and thumbnails.
@@ -211,6 +276,7 @@ pub fn Batch.picture(mut b: Batch) -> Art {
     }
     // Still there for the painter.
     b.raw = b.out.clone()
-    b.sorted = true
+    b.keys = if b.count() > 0 { [0] } else { [] }
+    b.from = if b.count() > 0 { [0] } else { [] }
     a
 }

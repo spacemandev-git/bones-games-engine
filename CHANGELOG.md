@@ -43,6 +43,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Blood 0.0.22 refuses to read a `priv` field of another package (`sealed_field_read`), which it let pass before. If your game does, call the function that package has for it, or keep the value yourself. No public field of Bones changed.
 
 ### Faster
+- `sprite`: sprites are ordered by runs of the same layer and order, not one by one, and long runs go to the graphics card without a copy in between: 0.10 instead of 0.67 ms for 50,000 sprites when a few of them lie on another layer, a third to a fifth of the time when each has an order of its own.
 - The web site draws its 3D demos with at most the pixels of a full HD screen on fine displays such as a MacBook's, less than half of what it drew before: the meadow is smooth from its first second, and the title of The Last Lamps holds 60 pictures a second. A demo that stays under 45 gets a smaller picture, and has its pixels back when that does not help.
 
 ### Fixed
