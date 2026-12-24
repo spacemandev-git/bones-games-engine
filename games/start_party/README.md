@@ -10,6 +10,7 @@ when the sun sets has won. Dash into somebody and they drop a patch in your colo
 tools/bones share start_party        # the game with its rooms on one port: lead friends there with a tunnel or a proxy of your choice
 ```
 It prints the link. Open it yourself first, because whoever is first is the host and the match runs on their machine. The others need nothing but a browser.
+On a plain web page, without that port, "Invite a friend" lets them in one by one: you send a link, and one comes back ([how](../../engine/lobby/README.md#invite-a-friend)).
 
 ## Make it yours
 - `rules.blood`: the match, without window and network. `Yard.step` is one tick, `Yard.publish` says what the host tells, `Yard.take` what a guest makes of it, `shape` how the numbers travel.
