@@ -66,17 +66,17 @@ that cover the fire, each with a number, a size and a power, for one looping eff
 
 | ms | mean of 60 ticks | worst tick | drawing, worst |
 |---|---|---|---|
-| nothing touched | 0.00 | 0.04 | 0.02 |
-| powder levels a cottage | 0.16–1.17 | 2.5 | 2.9 |
-| a tower loses its front | 0.67–1.29 | 4.6 | 3.5 |
-| four cannonballs through a timbered house | 0.25–1.44 | 2.9 | 3.9 |
-| the timbered house burns down, 100 s, best of two runs | 0.00–1.94 | 4.5 | 3.7 |
+| nothing touched | 0.00 | 0.04 | 0.01 |
+| powder levels a cottage | 0.14–0.91 | 2.7 | 2.5 |
+| a tower loses its front | 0.62–1.07 | 4.4 | 3.1 |
+| four cannonballs through a timbered house | 0.22–1.30 | 2.4 | 3.3 |
+| the timbered house burns down, 100 s, best of two runs | 0.00–1.54 | 3.3 | 2.8 |
 
 An untouched snapshot of all of it has 10 KB. `Options.work` bounds the search for the way of the weight.
 
 ## Limits
 
-- 6,000 pieces and 48,000 bonds in a structure. Split a castle into its towers and walls; they do not carry each other.
+- 6,000 pieces and 48,000 bonds in a structure. Split a castle into its towers and walls, as `kit.blueprints` does; they do not carry each other.
 - Chips do not break again, and each structure has at most `Options.chips` of them. When more breaks than `live` allows, the pieces nearest to a blast go to dust.
 - A part of more than 90 pieces falls in several. Once all `slots` fall, the next pieces fall singly.
 - Structures are fixed to the ground of the world. For what moves, take `phys` bodies.
