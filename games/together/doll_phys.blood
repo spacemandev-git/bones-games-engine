@@ -1,0 +1,120 @@
+/// `anim.Doll` on `engine/phys`: the bodies, joints and hits of one person. Copy the file into any game that has both packages. Every tick, after animating the person:
+///
+///   p.before(mut world, rig, pose, place)
+///   world.step()
+///   place = p.after(mut world, rig, place, going, STEP, mut pose) { x, z => ground_height }
+///
+/// Then draw `pose` under `place`. While `p.doll.steady()` is false the person cannot steer: put it at `place`.
+namespace together
+
+/// Collision layers of the parts, so that hands and feet meet the trunk but limbs do not catch on each other.
+const TRUNK: u32 = 1u32 << 29
+const LIMBS: u32 = 1u32 << 30
+
+pub struct Puppet {
+    pub doll: anim.Doll
+    /// Body of every bone. They follow the animation until they come loose.
+    pub bodies: Vec<u32> = []
+    joints: Vec<u32> = []
+    shapes: Vec<u32> = []
+    loose: Vec<bool> = []
+    /// Where the bones' joints are in the world, now and a tick ago.
+    at: Vec<anim.Xf>
+    old: Vec<anim.Xf>
+    world: Vec<anim.Xf>
+}
+pub fn Puppet.new(mut w: phys.World, r: anim.Rig, kilos: f32) -> Puppet fails { anim.Bad } {
+    let d = anim.Doll.new(r, kilos)?
+    let p = Puppet { at: d.middle.clone(), old: d.middle.clone(), world: r.rest.clone(), doll: d }
+    for b in p.doll.bones {
+        p.shapes.push(w.capsule(b.radius, (b.half + b.radius) * 2.0))
+        p.bodies.push(phys.NONE)
+        p.joints.push(phys.NONE)
+        p.loose.push(false)
+    }
+    p
+}
+fn speed_of(a: anim.Xf, b: anim.Xf) -> (math.Vec3, math.Vec3) { (b.p.sub(a.p).scale(60.0), anim.quat_log(b.q.mul(a.q.conjugate())).scale(60.0)) }
+/// Makes every body anew, loose or led, without a jump: bodies cannot change their kind.
+fn Puppet.rebuild(mut p: Puppet, mut w: phys.World, place: anim.Xf) {
+    let n = p.bodies.len()
+    let fresh = p.bodies[0] == phys.NONE
+    let (here, vel, spin): (Vec<anim.Xf>, Vec<math.Vec3>, Vec<math.Vec3>) = ([], [], [])
+    for i in 0..n {
+        let c = p.doll.bones[i].centre
+        here.push(p.at[i].mul(c))
+        let (v, s) = speed_of(p.old[i].mul(c), here[i])
+        if p.loose[i] {
+            v = w.velocity(p.bodies[i])
+            s = w.spin_of(p.bodies[i])
+        }
+        vel.push(if fresh { math.Vec3.ZERO } else { v })
+        spin.push(if fresh { math.Vec3.ZERO } else { s })
+    }
+    if !fresh { for i in 0..n {
+        w.remove_joint(p.joints[i])
+        w.remove(p.bodies[i])
+    } }
+    for i in 0..n {
+        let b = p.doll.bones[i]
+        let limb = p.doll.is_limb(i)
+        let m = place.mul(p.doll.middle[i]).mul(b.centre)
+        p.loose[i] = p.doll.loose(i)
+        p.bodies[i] = w.add(phys.BodyDesc { shape: p.shapes[i], kind: if p.loose[i] { .Dynamic } else { .Kinematic }, pos: m.p, rot: m.q, mass: b.mass, friction: 0.85, ground: geo.DIRT, layer: if limb { LIMBS } else { TRUNK }, mask: ~(if limb { LIMBS } else { TRUNK }), damping: 0.03, spin_damping: 0.5, events: true })
+    }
+    // Joints are made half way through their range; then everything goes where it belongs.
+    for i in 1..n {
+        p.joints[i] = phys.NONE
+        if !p.loose[i] { continue }
+        let up = p.doll.bones[i].parent.to_u64()
+        let s = p.doll.sockets[i]
+        let pivot = place.mul(p.doll.middle[up]).mul(p.at[up].inverse().mul(p.at[i])).p
+        let free = s.cone > 0.0
+        p.joints[i] = w.join(phys.JointDesc { a: p.bodies[up], b: p.bodies[i], at: pivot, at_b: .Some(place.mul(p.doll.middle[i]).p), axis: place.q.mul_vec3(s.axis), side: place.q.mul_vec3(s.side), cone: if free { s.cone } else { -1.0 }, ang_lo: if free { math.Vec3.new(s.lo.x, 1.0, 1.0) } else { s.lo }, ang_hi: if free { math.Vec3.new(s.hi.x, -1.0, -1.0) } else { s.hi } })
+    }
+    for i in 0..n {
+        w.teleport(p.bodies[i], here[i].p, here[i].q)
+        if !p.loose[i] { continue }
+        w.set_velocity(p.bodies[i], vel[i].add(p.doll.kick[i]))
+        w.set_spin(p.bodies[i], spin[i])
+        p.doll.kick[i] = math.Vec3.ZERO
+    }
+}
+/// Leads the bodies that follow the animation and tenses the muscles of the others. Who gets up is led by the pose it shows:
+/// `pose` stands already, and a foot taken there from the floor in one tick strikes a ball beside it like a cannon.
+pub fn Puppet.before(mut p: Puppet, mut w: phys.World, r: anim.Rig, pose: [anim.Xf], place: anim.Xf) {
+    let change = p.bodies[0] == phys.NONE
+    for i in 0..p.bodies.len() { if p.doll.loose(i) != p.loose[i] { change = true } }
+    if change { p.rebuild(mut w, place) }
+    if p.doll.steady() { anim.to_world(r, pose, mut p.world) } else { anim.to_world(r, p.doll.tip, mut p.world) }
+    for i in 0..p.bodies.len() {
+        let b = p.doll.bones[i]
+        if !p.loose[i] {
+            let m = place.mul(p.world[b.joint.to_u64()]).mul(b.centre)
+            w.move_to(p.bodies[i], m.p, m.q)
+            continue
+        }
+        if p.joints[i] == phys.NONE { continue }
+        let s = p.doll.strength[i]
+        let rel = p.doll.bones[b.parent.to_u64()].centre.q.conjugate().mul(p.doll.goal[i]).mul(b.centre.q)
+        w.drive_to(p.joints[i], rel, phys.Drive { hertz: 1.5 + 8.0 * s, damping: 1.0, most: p.doll.sockets[i].torque * s })
+    }
+}
+/// Reads hits and bodies back after `World.step`. `going` is the person's own velocity.
+pub fn Puppet.after(mut p: Puppet, mut w: phys.World, r: anim.Rig, place: anim.Xf, going: math.Vec3, dt: f32, mut pose: [anim.Xf], ground: |f32, f32| -> f32 from {}) -> anim.Xf {
+    for i in 0..p.bodies.len() {
+        p.old[i] = p.at[i]
+        p.at[i] = anim.Xf { p: w.position(p.bodies[i]), q: w.rotation(p.bodies[i]) }.mul(p.doll.bones[i].centre.inverse())
+    }
+    for e in w.events {
+        if e.impulse < 3.0 { continue }
+        let (a, b) = (p.bone_of(e.a), p.bone_of(e.b))
+        if (a < 0) == (b < 0) || w.kind_of(if a < 0 { e.a } else { e.b }) is .Static { continue }
+        if a >= 0 { p.doll.hit(a.to_u64(), e.nrm.scale(-e.impulse), going) } else { p.doll.hit(b.to_u64(), e.nrm.scale(e.impulse), going) }
+    }
+    p.doll.tick(r, p.at, place, dt, mut pose) { x, z => ground(x, z) }
+}
+fn Puppet.bone_of(p: Puppet, body: u32) -> i32 {
+    for i in 0..p.bodies.len() { if p.bodies[i] == body { return i.to_i32() } }
+    -1
+}

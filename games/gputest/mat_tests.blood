@@ -1,0 +1,197 @@
+namespace gputest
+
+const MAT_EVERY: str = """
+size = 1
+depth = 0.05
+a = noise(5)
+b = fbm(3, octaves=5)
+c = simplex(6)
+d = blocks(7, y=20, octaves=3)
+e = ridged(4) + billow(4)*0.3
+w = worley(6)
+k = brick(3, 7, vary=0.2, joint=1)
+o = cobbles(6)
+h = hex(5, 6)
+v = weave(12, 12, pattern=twill)
+s = scales(6, 8)
+l = scatter(6, shape=leaf, bend=0.4)
+g = scatter(9, shape=shard)
+q = scatter(9, shape=blade, length=1, width=0.1)
+r = scratches(5)
+x = leaks(8) + cracks(4)
+m = mix(a, w.edge, b) + min(c, d)*0.2 + max(k.height, o.height)*0.2 + pow(h.height, 2)*0.2 + v.height*0.1 + s.height*0.1
+n = warp(m, b, amount=0.1)*0.3 + slopeblur(l.height, a, mode=min)*0.3 + blur(g.height, 0.02)*0.2 + move(q.height, repeat=2, turns=1)*0.1
+height = n*0.7 + r.height*0.1 + x*0.1 + screen(a, b)*0.02 + overlay(c, b)*0.02 + wave(a)*0.02 + fract(c*3)*0.02 + levels(b, 0.3, 0.7, 1.5)*0.02 + smooth(b, 0.3, 0.6)*0.02
+color = vary(ramp(m, #302018, 0.3 #806040, #e0d0c0), rand(w.id), 0.2, 0.3, 0.3)
+rough = 0.3 + curvature(n, 0.01, 1)*0.4 + v.id*0.1 + s.v*0.1
+metal = blend(k.id, w.id, l.mask*0.6)
+glow = grey(color)*o.gap
+"""
+
+test "the GPU and the CPU agree on every node" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", 64, 64, 1) == 0
+        let b = mat.Baker.new()
+        let p = mat.compile(MAT_EVERY, [], 7)?
+        let g = b.images(p, 64)
+        assert rhi.take_error() == ""
+        let c = p.run(64).images()
+        for pair in [(g.albedo, c.albedo), (g.normal, c.normal), (g.orm, c.orm), (g.relief, c.relief)] {
+            // A hash may round the other way for a handful of texels; the rest must match to 2/255.
+            let off: u64 = 0
+            for i in 0..pair.0.pixels.len() { if (pair.0.pixels[i].to_i32() - pair.1.pixels[i].to_i32()).abs() > 2 { off += 1 } }
+            assert off < 160
+        }
+    }
+}
+
+/// Draws a texture's first mip into plain RGBA8 and reads it, so compressed formats are decoded by the GPU itself.
+fn decoded(t: rhi.Texture, format: rhi.Format, n: u32) -> Vec<u8> needs { rhi.Host } {
+    let s = rhi.shader("@group(0) @binding(0) var t: texture_2d<f32>; @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return vec4f(vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 0.0, 1.0); } @fragment fn fs(@builtin(position) p: vec4f) -> @location(0) vec4f { return textureLoad(t, vec2i(p.xy), 0); }")
+    let l = rhi.layout([rhi.Slot.texture(0, rhi.FRAGMENT, .D2)])
+    let p = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, vs_entry: "vs", fs_entry: "fs", layouts: [l], cull: .None, targets: [rhi.Target { format }] })
+    let out = rhi.texture(rhi.TextureDesc { w: n, h: n, format, usage: rhi.TEX_RENDER | rhi.TEX_COPY_SRC })
+    let c = rhi.Cmd.new()
+    c.render([rhi.Color { view: rhi.view(out, rhi.ViewDesc {}) }], .None, 0)
+    c.pipeline(p)
+    c.group(0, rhi.group(l, [rhi.Bind.texture(0, t)]))
+    c.draw(3, 1)
+    c.end()
+    let _ = c.submit()
+    rhi.read_pixels(out, n, n, false)
+}
+/// Peak signal to noise in decibels over the first `k` channels.
+fn fidelity(a: [u8], b: [u8], k: u64) -> f32 {
+    let sum: f32 = 0.0
+    for i in 0..a.len() / 4 {
+        for c in 0..k {
+            let d = a[i * 4 + c].to_f32() - b[i * 4 + c].to_f32()
+            sum += d * d
+        }
+    }
+    10.0 * (255.0 * 255.0 / std.f32.max(sum / (a.len() / 4 * k).to_f32(), 0.0001)).log10()
+}
+test "compressed textures stay close to the raw ones" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", 64, 64, 1) == 0
+        let ways: Vec<Option<press.Press>> = [.None]
+        if !rhi.caps().bc { ways.clear() }
+        for f in [rhi.Format.BC7, rhi.Format.ASTC4] { if rhi.caps().holds(f) { ways.push(.Some(press.Press.new([f]))) } }
+        for way in ways {
+            let b = mat.Baker.new()
+            b.press = way
+            for name in ["brick", "forest floor", "painted metal"] {
+                let p = mat.library(name, [], 1)?
+                let raw = b.bake(p, 256, .Raw, 0)
+                for pack in [(mat.Pack.Small, 32.0f32, 4u64), (mat.Pack.Fine, 34.0f32, 3u64)] {
+                    let t = b.bake(p, 256, pack.0, 0)
+                    let color = fidelity(decoded(raw.albedo, rhi.Format.RGBA8_SRGB, 256), decoded(t.albedo, rhi.Format.RGBA8_SRGB, 256), 3)
+                    let normal = fidelity(decoded(raw.normal, rhi.Format.RGBA8, 256), decoded(t.normal, rhi.Format.RGBA8, 256), 2)
+                    let orm = fidelity(decoded(raw.orm, rhi.Format.RGBA8, 256), decoded(t.orm, rhi.Format.RGBA8, 256), 3)
+                    // Two numbers that go their own ways are what ASTC does worst: bumpy ground at this size.
+                    assert color > pack.1 && normal > (if way is .Some(_) { 31.0 } else { pack.1 }) && orm > pack.1 && t.bytes * (if way is .Some(_) { 3 } else { pack.2 }) < raw.bytes
+                }
+            }
+        }
+        assert rhi.take_error() == ""
+    }
+}
+test "a broken shader falls back, says where, and recovers by itself when the file is right" {
+    provide { rhi.Host, rhi.Plat, std.sys.Host } {
+        assert rhi.Plat.open("test", 64, 64, 1) == 0
+        let good = "param red: f32 = 0.5; // @range 0 1 how red\nfn surface(in: SurfaceIn) -> Look {\n  return look(vec3f(red, 0.0, 0.0), in.normal, 0.5, 0.0);\n}\n"
+        let dir = std.r#test.TempDir.with_prefix("mat")?
+        defer dir.close_quiet()
+        let path = "${dir.path()}/paint.wgsl"
+        std.sys.write_text(path, good)?
+        let p = mat.Painter.new(gfx.Frame.new())
+        let id = p.shader_file(path)
+        let m = p.custom(id, .None)
+        assert p.problem(id) == ""
+        assert p.set(m, "red", [0.9]) == "" && p.set(m, "read", [0.9]).contains("Did you mean `red`?")
+        // Our checker lets this through; the GPU's compiler does not, and its line comes back as the author's.
+        std.sys.write_text(path, good.replace("vec3f(red, 0.0, 0.0)", "vec2f(red, 0.0)"))?
+        for _ in 0..61 {
+            p.upload()
+            let _ = p.reload()
+        }
+        // Natively the compiler names the function, browsers name the line inside it.
+        assert p.problem(id).starts_with("line 2: in `surface`") && p.problem(id).contains("wrong type")
+        std.sys.write_text(path, good.replace("0.5, 0.0", "0.4, 0.0"))?
+        for _ in 0..61 {
+            p.upload()
+            let _ = p.reload()
+        }
+        assert p.problem(id) == ""
+        assert rhi.take_error() == ""
+    }
+}
+
+const MAT_CARD: u32 = 128
+/// Draws a lit card of a recipe through `gfx.Batch`: from the baked textures on the GPU, or from pixels read back.
+fn mat_card(p: mat.Program, on_gpu: bool) -> Vec<u8> needs { rhi.Host } {
+    let f = gfx.Frame.new()
+    f.post = gfx.Post { auto_exposure: 0.0, ao: 0.0, bloom: 0.0, vignette: 0.0 }
+    let b = gfx.Batch.new(f)
+    let k = mat.Baker.new()
+    let quad = geo.Mesh {}
+    for q in [(-1.0f32, -1.0f32), (1.0f32, -1.0f32), (1.0f32, 1.0f32), (-1.0f32, 1.0f32)] { let _ = quad.add(math.Vec3.new(q.0, q.1, 0.0), math.Vec3.Z, q.0 * 0.5 + 0.5, 0.5 - q.1 * 0.5) }
+    quad.tri(0, 1, 2)
+    quad.tri(0, 2, 3)
+    let baked = k.bake(p, 256, .Fine, 0)
+    let id: u32 = 0
+    if on_gpu { id = b.add_maps(quad, baked.material(), baked.maps()) } else {
+        let i = k.images(p, 256)
+        let glow = i.albedo.clone()
+        for t in 0..glow.pixels.len() / 4 { for c in 0..3u64 { glow.pixels[t * 4 + c] = dimmed(glow.pixels[t * 4 + c], i.relief.pixels[t * 4 + 1]) } }
+        id = b.add_textured(quad, geo.Material { albedo_tex: 0, normal_tex: 1, orm_tex: 2, emissive_tex: 3, ..baked.material() }, [i.albedo, i.normal, i.orm, glow])
+    }
+    // The batch keeps copies.
+    baked.destroy()
+    b.push(id, math.Mat4.IDENTITY)
+    b.upload()
+    for i in 0..3u32 {
+        f.begin(MAT_CARD, MAT_CARD, i.to_f64() * 0.016, gfx.Camera { eye: math.Vec3.new(0.0, 0.0, 2.6) }, gfx.Environment { sun_dir: math.Vec3.new(0.71, 0.45, 0.54), fog_density: 0.0 }, [])
+        let c = rhi.Cmd.new()
+        for v in f.shadows() {
+            f.begin_shadow(mut c, v)
+            b.cast(mut c)
+            c.end()
+        }
+        f.begin_opaque(mut c)
+        b.draw(mut c)
+        c.end()
+        f.begin_late(mut c)
+        c.end()
+        f.finish(mut c)
+        assert c.submit()
+    }
+    assert rhi.take_error() == ""
+    rhi.read_pixels(rhi.SCREEN, MAT_CARD, MAT_CARD, true)
+}
+/// An sRGB byte times a share, multiplied in linear light.
+fn dimmed(c: u8, share: u8) -> u8 { (std.f32.pow(std.f32.pow(c.to_f32() / 255.0, 2.2) * share.to_f32() / 255.0, 1.0 / 2.2) * 255.0).round().to_u8() }
+
+test "the batch draws baked textures without reading them back" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", MAT_CARD, MAT_CARD, 1) == 0
+        for name in ["cobbles", "lava"] {
+            let p = mat.library(name, [], 1)?
+            let a = mat_card(p, true)
+            let b = mat_card(p, false)
+            let sum: u64 = 0
+            let lo: u8 = 255
+            let hi: u8 = 0
+            for i in 0..a.len() {
+                sum += (a[i].to_i32() - b[i].to_i32()).abs().to_u64()
+                if i % 4 == 1 {
+                    lo = std.num.min(lo, a[i])
+                    hi = std.num.max(hi, a[i])
+                }
+            }
+            // Alike to 3/255 on average (one is compressed), and not a flat colour.
+            assert sum < a.len() * 3
+            assert hi > lo + 40
+        }
+    }
+}

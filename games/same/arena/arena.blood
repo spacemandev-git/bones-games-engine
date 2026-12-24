@@ -1,0 +1,221 @@
+/// The rules of the arena, and nothing else: no graphics, no clock, no network. Everything here is replayed by rollback.
+namespace same.arena
+
+pub const SEATS: u64 = 4
+pub const RADIUS: f32 = 11.0
+pub const BUMPER: f32 = 1.0
+pub const ORB: f32 = 0.8
+pub const POSTS: u64 = 3
+const DT: f32 = 1.0 / 60.0
+
+/// A craft, or the orb (the last body).
+@derive(Copy) pub struct Body {
+    pub at: math.Vec3
+    pub vel: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub yaw: f32 = 0.0
+    /// Seconds until the next dash.
+    pub rest: f32 = 0.0
+    /// Seat that last touched it, and for how long that still counts.
+    pub hit_by: u32 = 9
+    pub hit_for: f32 = 0.0
+    /// Flash after a hard knock, 0 to 1.
+    pub glow: f32 = 0.0
+    pub score: u32 = 0
+}
+pub struct Arena {
+    pub bodies: Vec<Body>
+    /// Everyone together against the bots, instead of each for themselves.
+    pub coop: bool
+    pub tick: u32 = 0
+    /// Which seats people held in the last tick.
+    pub people: u32 = 0
+    rng: net.Rng
+}
+pub fn spawn_point(seat: u64) -> math.Vec3 {
+    let s: [f32; 2] = [if seat == 0 || seat == 3 { -1.0 } else { 1.0 }, if seat < 2 { 1.0 } else { -1.0 }]
+    math.Vec3.new(s[0] * 5.0, 0.0, s[1] * 5.0)
+}
+pub fn post(i: u64) -> math.Vec3 { if i == 0 { math.Vec3.new(0.0, 0.0, -6.4) } else if i == 1 { math.Vec3.new(5.54, 0.0, 3.2) } else { math.Vec3.new(-5.54, 0.0, 3.2) } }
+
+/// The lowest bit of the seed picks co-op.
+pub fn Arena.new(seed: u64) -> Arena {
+    let b: Vec<Body> = []
+    for s in 0..SEATS { b.push(Body { at: spawn_point(s) }) }
+    b.push(Body { at: math.Vec3.new(0.0, 0.0, 0.0) })
+    Arena { bodies: b, coop: seed & 1 == 1, rng: net.Rng { state: seed } }
+}
+/// Stick from -1 to 1 on both axes, packed small enough to stay equal everywhere. Bit 16 dashes.
+pub fn pack(x: f32, z: f32, dash: bool) -> u64 { axis(x) | (axis(z) << 8) | (if dash { 65536 } else { 0 }) }
+fn axis(v: f32) -> u64 { (v.clamp(-1.0, 1.0) * 100.0 + 100.0).round().to_u64() }
+/// What a held input may predict: the stick, not the dash.
+pub const HOLD: u64 = 65535
+
+impl net.Game for Arena {
+    fn save(g: Arena, mut to: net.Saver) {
+        for b in g.bodies {
+            to.f32s([b.at.x, b.at.y, b.at.z, b.vel.x, b.vel.y, b.vel.z, b.yaw, b.rest, b.hit_for, b.glow])
+            to.u32(b.hit_by)
+            to.u32(b.score)
+        }
+        to.bool(g.coop)
+        to.u32(g.tick)
+        to.u32(g.people)
+        to.u64(g.rng.state)
+    }
+    fn load(mut g: Arena, mut from: net.Loader) {
+        for b in mut g.bodies {
+            let at = math.Vec3.new(from.f32(), from.f32(), from.f32())
+            let vel = math.Vec3.new(from.f32(), from.f32(), from.f32())
+            b = Body { at, vel, yaw: from.f32(), rest: from.f32(), hit_for: from.f32(), glow: from.f32(), hit_by: from.u32(), score: from.u32() }
+        }
+        g.coop = from.bool()
+        g.tick = from.u32()
+        g.people = from.u32()
+        g.rng = net.Rng { state: from.u64() }
+    }
+    fn tick(mut g: Arena, inputs: [net.Input]) {
+        g.tick += 1
+        g.people = 0
+        for s in 0..SEATS {
+            let here = s < inputs.len() && inputs[s].here
+            if here { g.people |= 1u32 << s.to_u32() }
+            let bits = if here { if inputs[s].bits == 0 { pack(0.0, 0.0, false) } else { inputs[s].bits } } else { g.think(s) }
+            g.drive(s, bits)
+        }
+        for i in 0..g.bodies.len() { g.move_body(i) }
+        for i in 0..g.bodies.len() {
+            for j in i + 1..g.bodies.len() { g.collide(i, j) }
+            for p in 0..POSTS { g.bounce(i, p) }
+        }
+    }
+}
+fn size(i: u64) -> f32 { if i == SEATS { ORB } else { BUMPER } }
+fn Arena.drive(mut g: Arena, s: u64, bits: u64) {
+    let b = g.bodies[s]
+    let x = ((bits & 255).to_f32() - 100.0) * 0.01
+    let z = (((bits >> 8) & 255).to_f32() - 100.0) * 0.01
+    let l = (x * x + z * z).sqrt()
+    if l > 1.0 {
+        x = x / l
+        z = z / l
+    }
+    b.rest = (b.rest - DT).max(0.0)
+    if b.at.y >= 0.0 {
+        b.vel.x += x * 26.0 * DT
+        b.vel.z += z * 26.0 * DT
+        if bits & 65536 != 0 && b.rest == 0.0 && l > 0.2 {
+            b.vel.x += x / l * 11.0
+            b.vel.z += z / l * 11.0
+            b.rest = 1.1
+        }
+    }
+    if l > 0.1 {
+        // Turn towards the stick without trigonometry: nudge by the cross product.
+        let (s0, c0) = (b.yaw.sin(), b.yaw.cos())
+        b.yaw += ((x * c0 - z * s0) * 9.0 + (if x * s0 + z * c0 < -0.9 { 2.0 } else { 0.0 })) * DT
+    }
+    g.bodies[s] = b
+}
+fn Arena.move_body(mut g: Arena, i: u64) {
+    let b = g.bodies[i]
+    let drag: f32 = if i == SEATS { 0.996 } else { 0.972 }
+    b.glow = b.glow * 0.93
+    b.hit_for = (b.hit_for - DT).max(0.0)
+    let r = (b.at.x * b.at.x + b.at.z * b.at.z).sqrt()
+    if r > RADIUS + 0.2 || b.at.y < 0.0 { b.vel.y -= 24.0 * DT } else {
+        b.vel.x *= drag
+        b.vel.z *= drag
+        b.vel.y = 0.0
+    }
+    b.at = b.at.add(b.vel.scale(DT))
+    // Below the rim the disc is solid from the side.
+    if b.at.y < -0.3 && b.at.y > -2.0 && r < RADIUS + size(i) && r > 0.1 {
+        let push = (RADIUS + size(i) - r) / r
+        b.at.x += b.at.x * push
+        b.at.z += b.at.z * push
+    }
+    if b.at.y < -14.0 {
+        if b.hit_for > 0.0 && b.hit_by < 4 && b.hit_by.to_u64() != i && !(g.coop && g.friends(b.hit_by.to_u64(), i)) { g.bodies[b.hit_by.to_u64()].score += 1 }
+        let jitter = math.Vec3.new(g.rng.unit() - 0.5, 0.0, g.rng.unit() - 0.5)
+        b = Body { at: if i == SEATS { jitter } else { spawn_point(i).add(jitter) }, score: b.score, glow: 1.0 }
+    }
+    g.bodies[i] = b
+}
+fn Arena.friends(g: Arena, a: u64, b: u64) -> bool { b < SEATS && (g.people >> a.to_u32()) & 1 == (g.people >> b.to_u32()) & 1 }
+/// Equal and opposite, with more than all of the energy given back: this is a pinball table.
+fn Arena.collide(mut g: Arena, i: u64, j: u64) {
+    let a = g.bodies[i]
+    let b = g.bodies[j]
+    let d = b.at.sub(a.at)
+    let reach = size(i) + size(j)
+    let l2 = d.dot(d)
+    if l2 >= reach * reach || l2 < 0.000001 { return }
+    let l = l2.sqrt()
+    let n = d.scale(1.0 / l)
+    let wa: f32 = 0.5
+    let wb: f32 = if j == SEATS { 1.0 } else { 0.5 }
+    let total = wa + wb
+    let gap = reach - l
+    a.at = a.at.sub(n.scale(gap * wa / total))
+    b.at = b.at.add(n.scale(gap * wb / total))
+    let speed = a.vel.sub(b.vel).dot(n)
+    if speed > 0.0 {
+        let k = speed * 1.95 / total
+        a.vel = a.vel.sub(n.scale(k * wa))
+        b.vel = b.vel.add(n.scale(k * wb))
+        let hard = (speed * 0.12).min(1.0)
+        a.glow = a.glow.max(hard)
+        b.glow = b.glow.max(hard)
+        if i < SEATS {
+            b.hit_by = i.to_u32()
+            b.hit_for = 4.0
+        }
+        if j < SEATS {
+            a.hit_by = j.to_u32()
+            a.hit_for = 4.0
+        }
+    }
+    a.at.y = a.at.y.min(0.0)
+    b.at.y = b.at.y.min(0.0)
+    g.bodies[i] = a
+    g.bodies[j] = b
+}
+fn Arena.bounce(mut g: Arena, i: u64, p: u64) {
+    let b = g.bodies[i]
+    let d = b.at.sub(post(p))
+    d.y = 0.0
+    let reach = size(i) + 0.7
+    let l = d.length()
+    if b.at.y < -0.5 || l >= reach || l < 0.001 { return }
+    let n = d.scale(1.0 / l)
+    b.at = b.at.add(n.scale(reach - l))
+    let into = b.vel.dot(n)
+    if into < 0.0 {
+        b.vel = b.vel.sub(n.scale(into * 1.7)).add(n.scale(3.0))
+        b.glow = 1.0
+    }
+    g.bodies[i] = b
+}
+/// A bot: gets behind the nearest rival, seen from the middle, and shoves; keeps away from the rim itself.
+fn Arena.think(g: Arena, s: u64) -> u64 {
+    let me = g.bodies[s]
+    let best: f32 = 1000.0
+    let prey = SEATS
+    for i in 0..=SEATS {
+        if i == s || g.bodies[i].at.y < -0.1 || g.coop && i < SEATS && g.friends(s, i) { continue }
+        let d = g.bodies[i].at.sub(me.at).length() - (if i == SEATS { 2.0 } else { 0.0 })
+        if d < best {
+            best = d
+            prey = i
+        }
+    }
+    let t = g.bodies[prey].at
+    let out = t.scale(1.0 / t.length().max(0.5))
+    let goal = t.sub(out.scale(1.6)).sub(me.at)
+    let close = goal.length() < 1.2
+    if close { goal = t.sub(me.at) }
+    let r = (me.at.x * me.at.x + me.at.z * me.at.z).sqrt()
+    if r > RADIUS - 2.6 { goal = goal.normalize_or_zero().sub(me.at.scale(2.0 / r)) }
+    let n = goal.normalize_or_zero().scale(0.8)
+    pack(n.x, n.z, close && best < 3.0 && (g.tick + s.to_u32() * 17) % 50 == 0)
+}
