@@ -1,0 +1,346 @@
+namespace voxel
+
+fn floor_of(name: str) -> Map fails { Bad } {
+    let m = Map.new(MapDesc { light: false })
+    let _ = m.fill([-20, -3, -20], [20, 0, 20], m.palette.id(name)?)
+    m
+}
+test "a block cracks blow by blow, heals when left alone and breaks when hit on" {
+    let m = floor_of("stone")?
+    let c: [i32; 3] = [2, 0, 3]
+    for n in 1..=3u32 {
+        let .Some(k) = m.chip(c, 1.0) else { assert false }
+        assert !k.broke && (k.harm - n.to_f32() * 0.25).abs() < 0.03 && m.harm(c) > 0.0
+        m.tick()
+    }
+    // Cracks show as faces of their own, and only this chunk is drawn anew.
+    let i = m.chunk([0, 0, 0]) ?? 99
+    let s = m.skin(i)
+    assert [q for q in 0..s.words.len() / 2 if s.words[q * 2 + 1] >> 8 != 0].len() == 1
+    for _ in 0..200 { m.tick() }
+    assert m.harm(c) > 0.7
+    for _ in 0..300 { m.tick() }
+    assert m.harm(c) == 0.0 && m.wounds.len() == 0
+    for _ in 0..3 { let _ = m.chip(c, 1.0) }
+    let .Some(k) = m.chip(c, 1.0) else { assert false }
+    assert k.broke && m.get(2, 0, 3) == AIR && m.wounds.len() == 0 && m.chip(c, 1.0) is .None
+    // Dirt takes one blow, bedrock none.
+    let d = floor_of("dirt")?
+    assert d.chip(c, 1.0) is .Some(k) && k.broke
+    let b = floor_of("bedrock")?
+    assert b.chip(c, 1000.0) is .Some(k) && !k.broke && k.harm == 0.0
+}
+test "a blast leaves cracks that stay and make the next one easier" {
+    let m = floor_of("stone")?
+    let (at, r) = (math.Vec3.new(0.5, 1.0, 0.5), 3.0f32)
+    let first = m.dig(at, r, 9.0).count
+    let n = m.shatter(at, r, 9.0)
+    assert first > 10 && n > 10 && m.wounds.len() == n
+    for w in m.wounds {
+        let c = w.place()
+        assert m.get(c[0], c[1], c[2]) == w.block && w.harm > 0 && w.harm < 255
+    }
+    for _ in 0..900 { m.tick() }
+    assert m.wounds.len() == n
+    // The same blast on fresh stone and on cracked stone.
+    let fresh = m.clone()
+    fresh.wounds = []
+    let (a, b) = (m.dig(at, r + 1.0, 6.0).count, fresh.dig(at, r + 1.0, 6.0).count)
+    assert a > b
+    for w in m.wounds {
+        let c = w.place()
+        assert m.get(c[0], c[1], c[2]) == w.block
+    }
+}
+test "cracks are bounded, stay in order, and the oldest are forgotten first" {
+    let m = Map.new(MapDesc { light: false })
+    let _ = m.fill([0, 0, 0], [149, 0, 149], m.palette.id("stone")?)
+    for i in 0..9000i32 {
+        if i % 1000 == 0 { m.clock += 1 }
+        let _ = m.chip([i % 150, 0, i / 150], 0.5)
+    }
+    assert m.wounds.len() <= WOUNDS && m.wounds.len() > WOUNDS / 2
+    assert m.harm([0, 0, 0]) == 0.0 && m.harm([149, 0, 59]) > 0.0
+    for i in 1..m.wounds.len() { assert m.wounds[i - 1].chunk < m.wounds[i].chunk || (m.wounds[i - 1].chunk == m.wounds[i].chunk && m.wounds[i - 1].cell < m.wounds[i].cell) }
+}
+test "what goes on in a world is saved with it" {
+    let m = floor_of("stone")?
+    let _ = m.fill([4, 9, 4], [6, 12, 6], m.palette.id("sand")?)
+    let _ = m.shatter(math.Vec3.new(0.5, 1.0, 0.5), 3.0, 9.0)
+    let _ = m.chip([9, 0, 9], 1.0)
+    for _ in 0..7 { m.tick() }
+    let s = m.save()
+    let n = Map.new(MapDesc { light: false })
+    n.load(s)?
+    assert n.save() == s
+    for _ in 0..400 {
+        m.tick()
+        n.tick()
+    }
+    assert n.save() == m.save() && m.get(5, 1, 5) == m.palette.id("sand")? && m.harm([9, 0, 9]) == 0.0
+}
+test "clods of a blast are made of what it took, and pieces crack and break under a tool" {
+    let m = floor_of("stone")?
+    let stone = m.palette.id("stone")?
+    let (d, clods) = m.dig_lumps(math.Vec3.new(0.5, 0.5, 0.5), 3.5, 9.0, 8)
+    let n: u64 = 0
+    for p in clods {
+        n += p.count
+        assert p.most() == stone && p.count > 0 && p.split(m.palette, 1.0).len() == 1
+    }
+    assert clods.len() > 3 && clods.len() <= 8 && n <= d.count
+    let p = Piece { size: [3, 1, 1], cells: Vec.filled(3, stone) }
+    p.weigh(m.palette, 1.0)
+    for _ in 0..3 { assert p.chip(m.palette, 1.0, math.Vec3.new(1.4, 0.9, 0.5), 1.0) is .Some(c) && !c.0.broke }
+    assert p.chip(m.palette, 1.0, math.Vec3.new(1.4, 0.9, 0.5), 1.0) is .Some(c) && c.0.broke && c.1 == [1, 0, 0]
+    assert p.count == 2 && p.split(m.palette, 1.0).len() == 2
+}
+/// Two walls of stone with a slab of something between them, `span` cells apart, five wide.
+fn bridge(name: str, span: i32, thick: i32) -> Map fails { Bad } {
+    let m = Map.new(MapDesc { light: false, burden: 1.0 })
+    let stone = m.palette.id("stone")?
+    let _ = m.fill([-6, -3, -6], [span + 8, 0, 8], stone)
+    let _ = m.fill([-3, 1, 0], [0, 8, 4], stone)
+    let _ = m.fill([span + 1, 1, 0], [span + 4, 8, 4], stone)
+    let _ = m.fill([1, 6, 0], [span, 5 + thick, 4], m.palette.id(name)?)
+    m
+}
+/// Ticks until something falls out of a map, 0 when nothing does.
+fn falls_after(mut m: Map, ticks: u32) -> u32 {
+    for t in 1..=ticks {
+        m.tick()
+        if m.loose().len() > 0 { return t }
+    }
+    0
+}
+/// The longest span that stands.
+fn reach_of(name: str, thick: i32) -> i32 fails { Bad } {
+    let last: i32 = 0
+    for n in 2..40i32 {
+        let m = bridge(name, n, thick)?
+        if m.strain([n / 2 + 1, 6, 2]) >= 1.0 { return last }
+        last = n
+    }
+    last
+}
+test "a slab reaches as far as its block says, wood farther than brick, a thick one farther than a thin one" {
+    let (brick, stone, wood, thick) = (reach_of("brick", 1)?, reach_of("stone", 1)?, reach_of("planks", 1)?, reach_of("brick", 3)?)
+    assert brick >= 4 && brick <= 6 && stone > brick && stone <= 8 && wood >= 17 && wood <= 22 && thick > brick + 2
+}
+test "a bridge that is too long creaks, cracks and comes down where it leaves its walls; a shorter one stands" {
+    let m = bridge("brick", 9, 1)?
+    let first = 0u32
+    let t: u32 = 0
+    let out: Vec<Piece> = []
+    while out.len() == 0 && t < 400 {
+        m.tick()
+        t += 1
+        for q in m.news { if first == 0 && (q.what is .Creak) { first = t } }
+        out = m.loose()
+    }
+    assert first > 0 && t > first + 15 && t < 200
+    // The middle falls whole, but for the ends where it broke.
+    assert out[0].count >= 25 && m.get(0, 6, 2) != AIR && m.get(1, 6, 2) == AIR && m.get(9, 6, 2) == AIR
+    assert falls_after(mut bridge("brick", 5, 1)?, 300) == 0
+    let off = bridge("brick", 12, 1)?
+    off.burden = 0.0
+    assert falls_after(mut off, 300) == 0
+}
+test "a pillar put under it in time saves a bridge, and the cracks heal" {
+    let m = bridge("brick", 8, 1)?
+    for _ in 0..25 { m.tick() }
+    assert m.creaks.len() > 0 && m.wounds.len() > 0
+    let _ = m.fill([4, 1, 0], [5, 5, 4], m.palette.id("stone")?)
+    assert falls_after(mut m, 600) == 0 && m.creaks.len() == 0 && m.wounds.len() == 0
+}
+test "a load brings down a balcony that stood, and a thin pillar gives way under a heavy roof" {
+    let m = Map.new(MapDesc { light: false, burden: 1.0 })
+    let (stone, planks, gold) = (m.palette.id("stone")?, m.palette.id("planks")?, m.palette.id("gold")?)
+    let _ = m.fill([-6, -3, -6], [14, 0, 14], stone)
+    let _ = m.fill([-3, 1, 0], [0, 9, 4], stone)
+    let _ = m.fill([1, 5, 0], [5, 5, 4], planks)
+    assert falls_after(mut m, 200) == 0
+    let _ = m.fill([5, 6, 0], [5, 7, 4], gold)
+    assert falls_after(mut m, 300) > 20
+    // A roof of 11 x 11 on four corners and a post in the middle.
+    let r = Map.new(MapDesc { light: false, burden: 1.0 })
+    let _ = r.fill([-8, -3, -8], [8, 0, 8], stone)
+    let _ = r.fill([-1, 1, -1], [1, 6, 1], stone)
+    let _ = r.fill([-3, 7, -3], [3, 10, 3], stone)
+    assert falls_after(mut r, 200) == 0
+    let _ = r.edit([-1, 3, -1], [1, 3, 1]) { x, _y, z, _was => if x == 0 && z == 0 { planks } else { AIR } }
+    let t = falls_after(mut r, 400)
+    assert t > 15 && r.get(0, 3, 0) == AIR && r.get(0, 1, 0) != AIR
+}
+test "arches bear more than slabs, and the ground of a land stays where it is" {
+    let m = Map.new(MapDesc { light: false, burden: 1.0 })
+    let _ = m.fill([-14, -3, 0], [14, 0, 2], m.palette.id("stone")?)
+    let brick = m.palette.id("brick")?
+    // A round arch of 21 cells, two thick, five high.
+    let _ = m.edit([-12, 1, 0], [12, 13, 2]) { x, y, _z, was =>
+        let d = math.Vec2.new(x.to_f32(), y.to_f32() * 1.2).length()
+        if d < 12.4 && d > 9.6 { brick } else { was }
+    }
+    assert m.loose().len() == 0 && m.strain([0, 9, 1]) < 1.0
+    provide { std.tasks.PoolTasks } {
+        let land = Map.new(MapDesc { recipe: .Some(describe("hills with caves and forest", 5).0), burden: 1.0 })
+        let _ = land.follow(math.Vec3.ZERO, 3, 1000)
+        let fell: u64 = 0
+        for i in 0..12i32 {
+            let (x, z) = ((i % 4 * 11 - 16).to_f32(), (i / 4 * 11 - 11).to_f32())
+            let y = land.floor(x, z, 90.0) ?? 0.0
+            let d = land.dig(math.Vec3.new(x, y - 1.0, z), 1.8, 9.0)
+            assert d.count > 0
+            for _ in 0..150 {
+                land.tick()
+                for p in land.loose() { fell += p.count }
+            }
+        }
+        assert fell < 1500
+        // The roof of a hall in the rock stays, however wide; one of planks in the same land does not.
+        let _ = land.edit([-14, -24, -14], [14, -19, 14]) { _x, _y, _z, _was => AIR }
+        let _ = land.set(0, -18, 0, AIR)
+        for _ in 0..200 {
+            land.tick()
+            assert land.creaks.len() == 0
+        }
+        let (planks, stone) = (land.palette.find("planks") ?? 0, land.palette.find("stone") ?? 0)
+        let _ = land.edit([-14, 70, -14], [14, 74, 14]) { x, y, z, _was => if y == 73 { planks } else if x == -14 || x == 13 || z == -14 || z == 13 { stone } else { AIR } }
+        assert land.strain([0, 73, 0]) > 1.0
+    }
+}
+/// A meadow with a hut of wood on it.
+fn hut(fires: u64) -> Map {
+    let m = Map.new(MapDesc { light: false, fires, spread: 9.0 })
+    let _: u64 = m.sketch("box dirt at=-30,-2,-30 size=60,1,60\nbox grass at=-30,-1,-30 size=60,1,60\nbox log at=-3,0,-3 size=7,4,7 hollow=1\nbox planks at=-4,4,-4 size=9,1,9\nbox leaves at=6,2,-2 size=4,3,4", math.Vec3.ZERO) catch { Bad { .. } => 0u64 }
+    m
+}
+fn left_of(m: Map, name: str) -> u64 {
+    let (n, b) = (0u64, m.palette.find(name) ?? 0)
+    for c in m.chunks { for i in 0..CELLS { if c.get(i) == b { n += 1 } } }
+    n
+}
+test "fire takes a hut and dies out within its limits, and the same way each time" {
+    let ends: Vec<Vec<u8>> = []
+    for _run in 0..2 {
+        let m = hut(120)
+        let had = (left_of(m, "planks"), left_of(m, "grass"))
+        assert !m.kindle([0, -2, 0]) && m.kindle([0, 4, 0]) && m.burning([0, 4, 0]) && !m.kindle([0, 4, 0])
+        let most: u64 = 0
+        let t: u32 = 0
+        while m.fires.len() > 0 && t < 20000 {
+            m.tick()
+            most = std.num.max(most, m.fires.len())
+            t += 1
+        }
+        assert most > 15 && most <= 120 && t > 300 && t < 20000 && left_of(m, "planks") < had.0 / 2 && left_of(m, "charcoal") > 5
+        // Nothing farther than it may go, and no hole in the ground.
+        for q in [[-22i32, -1, -22], [22, -1, 22], [-22, -1, 22], [15, -1, -15]] { assert m.get(q[0], q[1], q[2]) == m.palette.id("grass")? }
+        assert had.1 == left_of(m, "grass") + (left_of(m, "dirt") - 3600)
+        ends.push(m.save())
+    }
+    assert ends[0] == ends[1]
+}
+test "without a limit nothing burns, water puts it out, and so does the game" {
+    let none = hut(0)
+    assert !none.kindle([0, 4, 0])
+    let m = hut(50)
+    let water = m.palette.find("water") ?? 0
+    assert m.kindle([4, 4, 4]) && m.kindle([-4, 4, -4])
+    let _ = m.set(4, 5, 4, water)
+    for _ in 0..9 { m.tick() }
+    assert !m.burning([4, 4, 4]) && m.burning([-4, 4, -4]) && !m.kindle([4, 4, 4])
+    assert m.douse(math.Vec3.new(-4.0, 4.0, -4.0), 4.0) > 0 && m.fires.len() == 0
+}
+test "powder goes off after its fuse, in chains, and never more than twice a tick" {
+    let m = Map.new(MapDesc { light: false })
+    let powder = m.palette.find("powder") ?? 0
+    let _ = m.fill([-20, -6, -20], [20, -1, 20], 1)
+    let _ = m.fill([0, 0, 0], [9, 0, 1], powder)
+    assert m.chip([0, 0, 0], 0.1) is .Some(_)
+    let (first, last, n) = (0u32, 0u32, 0u64)
+    for t in 1..400u32 {
+        m.tick()
+        let here: u64 = 0
+        for q in m.news.clone() { if q.what is .Burst {
+            here += 1
+            if n == 0 { first = t }
+            last = t
+            let _ = m.dig_lumps(q.at, q.size, 13.0, 8)
+            let _ = m.shatter(q.at, q.size, 13.0)
+        } }
+        assert here <= 2
+        n += here
+        if t == 30 {
+            // Halfway through the fuse a saved world burns on.
+            let q = Map.new(MapDesc { light: false })
+            q.load(m.save()) catch { Bad { .. } => assert false }
+            assert q.fuses.len() == 1 && q.fuses[0].left == m.fuses[0].left && q.save() == m.save()
+        }
+    }
+    assert n == 20 && first >= 55 && first <= 62 && last > first + 12 && last < first + 120 && m.fuses.len() == 0 && left_of(m, "powder") == 0
+}
+test "a fallen piece becomes land again, turned to the nearest quarter, and only where it fits" {
+    let m = Map.new(MapDesc { light: false })
+    let (stone, brick) = (m.palette.id("stone")?, m.palette.id("brick")?)
+    let _ = m.fill([-20, -2, -20], [20, -1, 20], stone)
+    // Three along x, one on top of the first.
+    let _ = m.fill([0, 10, 0], [2, 10, 0], brick)
+    let _ = m.set(0, 11, 0, brick)
+    let _ = m.chip([2, 10, 0], 1.5)
+    let _ = m.set(1, 9, 0, brick)
+    let _ = m.set(1, 9, 0, AIR)
+    let p = m.loose()[0].clone()
+    assert p.count == 4
+    // Turned by 94 degrees about y: x runs along -z now.
+    let (s, c) = (std.f32.sin(1.64), std.f32.cos(1.64))
+    let (x, z) = (math.Vec3.new(c, 0.0, -s), math.Vec3.new(s, 0.0, c))
+    assert !m.settle(p, math.Vec3.new(5.0, 4.0, 5.0), x, math.Vec3.Y, z) && !m.settle(p, math.Vec3.new(5.0, 0.0, 5.0), math.Vec3.new(0.8, 0.6, 0.0), math.Vec3.new(-0.6, 0.8, 0.0), math.Vec3.Z)
+    assert m.settle(p, math.Vec3.new(5.0, 0.02, 5.0), x, math.Vec3.Y, z)
+    assert m.get(5, 0, 4) == brick && m.get(5, 0, 2) == brick && m.get(5, 1, 4) == brick && m.get(5, 1, 2) == AIR && m.harm([5, 0, 2]) > 0.3
+    assert m.loose().len() == 0 && !m.settle(p, math.Vec3.new(5.0, 0.0, 5.0), x, math.Vec3.Y, z)
+    // Upside down.
+    assert m.settle(p, math.Vec3.new(-5.0, 2.0, 5.0), math.Vec3.X, math.Vec3.Y.neg(), math.Vec3.Z.neg())
+    assert m.get(-5, 0, 4) == brick && m.get(-5, 1, 4) == brick && m.get(-3, 1, 4) == brick && m.get(-3, 0, 4) == AIR
+}
+test "water fills what a change opens, up to its level and no higher, whatever the order" {
+    let make = [false, true]
+    let ends: Vec<u64> = []
+    for other in make {
+        let m = Map.new(MapDesc { light: false, flow: if other { 3 } else { 500 }, sea: 4 })
+        let (stone, water) = (m.palette.id("stone")?, m.palette.id("water")?)
+        let _ = m.fill([-40, -10, -8], [40, 8, 8], stone)
+        // A lake with its surface at 4, a cave below that level and a shaft that goes above it.
+        let _ = m.fill([-30, 0, -4], [-10, 4, 4], water)
+        let _ = m.fill([-30, 5, -4], [-10, 8, 4], AIR)
+        let _ = m.fill([5, 1, -3], [20, 3, 3], AIR)
+        let _ = m.fill([12, 2, 0], [12, 8, 0], AIR)
+        let _ = m.set(6, 1, 0, m.palette.id("fern")?)
+        for _ in 0..30 { m.tick() }
+        assert m.get(5, 2, 0) == AIR && m.seeps.len() == 0
+        if other { for x in 0..=13i32 { let _ = m.set(4 - x, 2, 0, AIR) } } else { let _ = m.fill([-9, 2, 0], [4, 2, 0], AIR) }
+        for t in 0..6000u32 {
+            m.tick()
+            if t == 50 {
+                let q = Map.new(MapDesc { light: false, flow: m.flow, sea: 4 })
+                q.load(m.save())?
+                for _ in 0..40 {
+                    q.tick()
+                    m.tick()
+                }
+                assert q.save() == m.save()
+            }
+            if t > 100 && m.seeps.len() == 0 { break }
+        }
+        assert m.seeps.len() == 0 && m.get(20, 3, 3) == water && m.get(6, 1, 0) == water && m.get(12, 4, 0) == water && m.get(12, 5, 0) == AIR
+        ends.push(left_of(m, "water"))
+    }
+    // The lake, the cave, the shaft up to the surface and the tunnel.
+    assert ends[0] == ends[1] && ends[0] == 21 * 5 * 9 + 16 * 3 * 7 + 1 + 14
+    // Above the sea it only falls.
+    let m = Map.new(MapDesc { light: false, flow: 50 })
+    let _ = m.fill([-5, 0, -5], [5, 0, 5], 1)
+    let _ = m.set(0, 6, 0, m.palette.id("water")?)
+    for _ in 0..200 { m.tick() }
+    assert left_of(m, "water") == 6 && m.get(0, 1, 0) != AIR
+}

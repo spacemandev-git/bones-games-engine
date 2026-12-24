@@ -15,6 +15,8 @@ pub struct Chunk {
     pub rev: u32 = 1
     /// Goes up when the light in it may have changed.
     light_rev: u32 = 1
+    /// Goes up when only the cracks on its blocks changed.
+    look: u32 = 0
     /// Changed by something other than the generator, so it has to be kept.
     edited: bool = false
     /// False for a slot that waits to be used again.
@@ -36,6 +38,18 @@ pub struct MapDesc {
     /// How many cells `loose` may walk through to see whether a thing still stands after a blow, or leans past its foot, or crushes what is
     /// left of it. 0 leaves that out: then one cell holds a mountain. For cells of 0.1 to 0.25 m, 300,000 is a house of some size.
     pub balance: u64 = 0
+    /// How heavy spans count: bridges, floors, roofs and pillars that bear too much creak, crack and break, each block after its `reach`.
+    /// 0 leaves that out, 1 is as the blocks say, 0.5 forgives twice as much. Only what is near a change is looked at. The rock and earth
+    /// of a `recipe` hold by themselves.
+    pub burden: f32 = 0.0
+    /// Most cells that burn at one time: 0 and nothing ever does, 200 is a house. What lies beyond waits until others have burnt out.
+    pub fires: u64 = 0
+    /// Metres a fire goes from where it was lit, at most.
+    pub spread: f32 = 10.0
+    /// Cells a tick that water may fill when a change lets it out: 0 and it stands still. It rises to `Recipe.sea`, or `sea` here in a map
+    /// without a recipe, and falls straight down above that.
+    pub flow: u64 = 0
+    pub sea: i32 = -100000
 }
 /// A world of cells. Positions in cells are whole numbers; cell (x, y, z) fills x to x + 1 times `cell` metres.
 pub struct Map {
@@ -45,6 +59,7 @@ pub struct Map {
     pub recipe: Option<Recipe>
     pub base: i32
     pub balance: u64
+    pub burden: f32
     pub chunks: Vec<Chunk> = []
     at: std.Map<u64, u32> = std.Map.new()
     free: Vec<u32> = []
@@ -64,6 +79,26 @@ pub struct Map {
     scars: Vec<([i32; 3], [i32; 3])> = []
     /// Those that may have cost something its balance.
     cuts: Vec<([i32; 3], [i32; 3])> = []
+    /// See wounds.blood.
+    wounds: Vec<Wound> = []
+    /// By block: what the land of the recipe is made of, which `burden` leaves alone. Empty without a recipe.
+    rock: Vec<bool> = []
+    /// See burden.blood: places to look at, and joints that are about to break.
+    looks: Vec<([i32; 3], [i32; 3])> = []
+    creaks: Vec<Creak> = []
+    /// See fire.blood: what burns now, and powder with its fuse lit.
+    pub fires: Vec<Fire> = []
+    pub fuses: Vec<Fuse> = []
+    pub most_fires: u64 = 0
+    pub spread: f32 = 10.0
+    /// See flow.blood: water with somewhere to go.
+    seeps: Vec<[i32; 3]> = []
+    pub flow: u64 = 0
+    pub sea: i32 = -100000
+    /// What happened in the last `tick`, for sounds, dust and light.
+    pub news: Vec<News> = []
+    /// Ticks since the world began, see `tick`.
+    clock: u32 = 1
 }
 /// Below every cell there can be.
 const DEEP: i32 = -1000000
@@ -77,10 +112,12 @@ const DEEP: i32 = -1000000
 pub fn Map.new(d: MapDesc) -> Map {
     let palette = if d.palette.blocks.len() > 0 { d.palette.clone() } else { Palette.standard() }
     let forms = palette.forms()
-    Map { forms, palette, cell: std.f32.max(d.cell, 0.01), light: d.light, recipe: d.recipe, base: if d.recipe is .Some(_) { DEEP } else { d.base }, balance: d.balance }
+    let rock: Vec<bool> = if d.recipe is .Some(_) { palette.rock() } else { [] }
+    Map { rock, forms, palette, cell: std.f32.max(d.cell, 0.01), light: d.light, recipe: d.recipe, base: if d.recipe is .Some(_) { DEEP } else { d.base }, balance: d.balance, burden: d.burden, most_fires: d.fires, spread: d.spread, flow: d.flow, sea: if d.recipe is .Some(r) { r.sea } else { d.sea } }
 }
 /// Call it after changing `palette` when chunks are there already.
 pub fn Map.renew(mut m: Map) {
+    if m.rock.len() > 0 { m.rock = m.palette.rock() }
     m.forms = m.palette.forms()
     for i in 0..m.chunks.len() {
         m.chunks[i].rev += 1
@@ -124,6 +161,7 @@ fn Map.put_chunk(mut m: Map, move c: Chunk) -> u64 {
     let i = if m.slot(at[0], at[1], at[2]) is .Some(i) {
         c.rev = m.chunks[i].rev + 1
         c.light_rev = m.chunks[i].light_rev + 1
+        c.look = m.chunks[i].look + 1
         m.chunks[i] = move c
         i
     } else if m.free.len() > 0 {
@@ -131,6 +169,7 @@ fn Map.put_chunk(mut m: Map, move c: Chunk) -> u64 {
         m.free.truncate(m.free.len() - 1)
         c.rev = m.chunks[i].rev + 1
         c.light_rev = m.chunks[i].light_rev + 1
+        c.look = m.chunks[i].look + 1
         m.chunks[i] = move c
         m.at.insert(key_of(at[0], at[1], at[2]), i.to_u32())
         i
@@ -155,6 +194,7 @@ fn Map.need(mut m: Map, at: [i32; 3]) -> Option<u64> {
 
 /// Everything a change of cells brings with it. `lo` and `hi` are the first and last cell changed.
 fn Map.changed(mut m: Map, lo: [i32; 3], hi: [i32; 3]) {
+    m.unhurt(lo, hi)
     let (a, b) = ([chunk_of(lo[0] - 1), chunk_of(lo[1] - 1), chunk_of(lo[2] - 1)], [chunk_of(hi[0] + 1), chunk_of(hi[1] + 1), chunk_of(hi[2] + 1)])
     for z in a[2]..=b[2] { for y in a[1]..=b[1] { for x in a[0]..=b[0] { m.touch([x, y, z]) } } }
     if !m.light {
@@ -273,6 +313,12 @@ pub fn Map.edit(mut m: Map, lo: [i32; 3], hi: [i32; 3], f: |i32, i32, i32, u8| -
 /// Fills a box of cells.
 pub fn Map.fill(mut m: Map, lo: [i32; 3], hi: [i32; 3], b: u8) -> u64 { m.edit(lo, hi) { _x, _y, _z, _was => b } }
 
+/// What `tick` tells: a joint creaks (`size` 0 to 1, how near its end it is) or snaps; a fuse is lit (`size` in seconds); powder goes off
+/// (`size` in metres), and it is up to the caller to `dig_lumps` and `shatter` there, as `kit.Voxels` does;
+/// water runs (`size` 0 to 1, how much).
+@derive(Copy, Eq) pub enum What { Creak, Snap, Fuse, Burst, Flow }
+@derive(Copy) pub struct News { pub what: What, pub at: math.Vec3, pub block: u8, pub size: f32 }
+
 /// What was dug out: how much of each block, and where some of it was, for dust and crumbs.
 pub struct Dug {
     /// Cells taken away.
@@ -295,6 +341,16 @@ pub fn Dug.most(d: Dug) -> u8 {
 /// A blow or a blast: takes away what is softer than `power`, which fades to the rim of a ball of `radius` metres. The rim is
 /// ragged, by a pattern that depends on the cells alone. `power: 1000` digs a clean hole; blocks with `hard` below 0 stay.
 pub fn Map.dig(mut m: Map, at: math.Vec3, radius: f32, power: f32) -> Dug {
+    let none: Vec<([i32; 3], u8)> = []
+    m.dig_out(at, radius, power, false, mut none)
+}
+/// The same as `dig`, for blasts: up to `lumps` clods of what it takes out come back as pieces, to be thrown.
+pub fn Map.dig_lumps(mut m: Map, at: math.Vec3, radius: f32, power: f32, lumps: u64) -> (Dug, Vec<Piece>) {
+    let taken: Vec<([i32; 3], u8)> = []
+    let d = m.dig_out(at, radius, power, lumps > 0, mut taken)
+    (d, m.clods(taken, lumps, radius / m.cell))
+}
+fn Map.dig_out(mut m: Map, at: math.Vec3, radius: f32, power: f32, keep: bool, mut taken: Vec<([i32; 3], u8)>) -> Dug {
     let d = Dug { of: Vec.filled(256, 0u32), lo: [i32_max(); 3], hi: [-i32_max(); 3] }
     if !(radius > 0.0) || !(radius < 1.0e5) { return d }
     let hard: Vec<f32> = [if b.form is .Air { -1.0 } else { b.hard } for b in m.palette.blocks]
@@ -305,11 +361,22 @@ pub fn Map.dig(mut m: Map, at: math.Vec3, radius: f32, power: f32) -> Dug {
     let each = std.f32.max(r * r * r * 4.2 / 64.0, 1.0)
     let due: f32 = 0.0
     let cell = m.cell
+    // Powder does not vanish, it goes off a moment later.
+    let powder: Vec<bool> = [b.bursts > 0.0 for b in m.palette.blocks]
+    let lit: Vec<[i32; 3]> = []
+    // Cracked blocks give way sooner. The list is put aside, since the map is busy.
+    let hurt = std.mem.take(mut m.wounds)
     let n = m.edit(lo, hi) { x, y, z, was =>
         if was == AIR || was == UNKNOWN || hard[was.to_u64()] < 0.0 { was } else {
             let p = math.Vec3.new(x.to_f32() + 0.5, y.to_f32() + 0.5, z.to_f32() + 0.5)
             let t = p.distance(c) / r + (unit(hash(x, y, z, 77)) - 0.5) * 0.25
-            if t >= 1.0 || power * (1.0 - t * t) < hard[was.to_u64()] { was } else {
+            let need = hard[was.to_u64()]
+            let force = power * (1.0 - t * t)
+            if t < 1.0 && force < need && wound_at(hurt, [x, y, z]) is .Some(i) { need *= 1.0 - hurt[i].harm.to_f32() / 256.0 }
+            if t >= 1.0 || force < need { was } else if powder[was.to_u64()] {
+                lit.push([x, y, z])
+                was
+            } else {
                 d.of[was.to_u64()] += 1
                 d.kilograms += weight[was.to_u64()]
                 d.lo = [std.num.min(d.lo[0], x), std.num.min(d.lo[1], y), std.num.min(d.lo[2], z)]
@@ -319,19 +386,24 @@ pub fn Map.dig(mut m: Map, at: math.Vec3, radius: f32, power: f32) -> Dug {
                     due += each
                 }
                 due -= 1.0
+                if keep { taken.push(([x, y, z], was)) }
                 AIR
             }
         }
     }
     d.count = n
+    m.wounds = hurt
+    for q in lit { let _ = m.light_fuse(q, if keep { SHORT_FUSE + hash(q[0], q[1], q[2], 62) % 14 } else { LONG_FUSE }) }
+    if n > 0 { m.unhurt(d.lo, d.hi) }
     d
 }
 
 /// `dig` for the marks of debris and bullets: with `balance`, what stands is not looked at again for it, which costs far less.
 pub fn Map.dent(mut m: Map, at: math.Vec3, radius: f32, power: f32) -> Dug {
-    let cuts = m.cuts.len()
+    let (cuts, looks) = (m.cuts.len(), m.looks.len())
     let d = m.dig(at, radius, power)
     m.cuts.truncate(cuts)
+    m.looks.truncate(looks)
     d
 }
 

@@ -1,0 +1,89 @@
+namespace voxel
+
+// Water that finds its level. A hole that a change opens beside or under water fills: everything that hangs together with it up to the
+// surface of the sea, and above that only straight down, as a fall. What is full at the end depends on the cells alone, never on the
+// order in which they filled or chunks came, since a cell once full stays full; `MapDesc.flow` only says how fast.
+
+/// Ticks between two waves of it.
+const WAVE: u32 = 5
+
+/// Notes water that a change may have set free: cells of it in a box and round it that have somewhere to go.
+fn Map.stir(mut m: Map, lo: [i32; 3], hi: [i32; 3]) {
+    if m.flow == 0 || hi[0] - lo[0] > BROAD || hi[1] - lo[1] > BROAD || hi[2] - lo[2] > BROAD { return }
+    for z in lo[2] - 1..=hi[2] + 1 { for y in lo[1] - 1..=hi[1] + 1 { for x in lo[0] - 1..=hi[0] + 1 {
+        if m.fluid(m.get(x, y, z)) && m.runs([x, y, z]) { m.seeps.push([x, y, z]) }
+    } } }
+}
+/// Whether water in a cell goes to the one beside it in a direction, if that is free.
+fn Map.leads(m: Map, c: [i32; 3], d: [i32; 3]) -> bool { d[1] < 0 || c[1] + d[1] <= m.sea }
+/// Whether water can take the place of a block: air and plants.
+fn Map.floods(m: Map, b: u8) -> bool { b != UNKNOWN && (b == AIR || m.forms[b.to_u64()] == 4) }
+fn Map.runs(m: Map, c: [i32; 3]) -> bool {
+    for d in NEAR {
+        let b = m.get(c[0] + d[0], c[1] + d[1], c[2] + d[2])
+        if m.leads(c, d) && (b == UNKNOWN || m.floods(b)) { return true }
+    }
+    false
+}
+/// One wave: each cell at the front fills those beside it.
+fn Map.run(mut m: Map) {
+    if m.seeps.len() == 0 || m.clock % WAVE != 0 { return }
+    let front = std.mem.take(mut m.seeps)
+    let full: Vec<([i32; 3], u8)> = []
+    let most = m.flow * WAVE.to_u64()
+    for c in front {
+        let b = m.get(c[0], c[1], c[2])
+        // Not loaded any more: it goes on when somebody comes back.
+        if b == UNKNOWN {
+            if m.seeps.len() < 65536 { m.seeps.push(c) }
+            continue
+        }
+        if !m.fluid(b) { continue }
+        let again = false
+        for d in NEAR {
+            let t = [c[0] + d[0], c[1] + d[1], c[2] + d[2]]
+            if !m.leads(c, d) { continue }
+            let there = m.get(t[0], t[1], t[2])
+            if there == UNKNOWN {
+                again = true
+                continue
+            }
+            if !m.floods(there) { continue }
+            let .Some(i) = m.need([chunk_of(t[0]), chunk_of(t[1]), chunk_of(t[2])]) else { continue }
+            if full.len() >= most || t[1] < m.floor_of() {
+                again = t[1] >= m.floor_of()
+                continue
+            }
+            m.chunks[i].open()
+            m.chunks[i].cells[index(in_chunk(t[0]), in_chunk(t[1]), in_chunk(t[2]))] = b
+            m.chunks[i].edited = true
+            m.chunks[i].parts.ready = false
+            full.push((t, b))
+            m.seeps.push(t)
+        }
+        if again && m.seeps.len() < 65536 { m.seeps.push(c) }
+    }
+    if full.len() == 0 { return }
+    // Faces and light once for each chunk that took part.
+    let at = full.len() / 2
+    m.news.push(News { what: .Flow, at: m.middle_of(full[at].0), block: full[at].1, size: std.f32.min(full.len().to_f32() / 40.0, 1.0) })
+    full.sort_by { a, b =>
+        let (p, q) = (lodge(a.0), lodge(b.0))
+        if p.0 < q.0 || (p.0 == q.0 && p.1 < q.1) { .Less } else if p.0 == q.0 && p.1 == q.1 { .Equal } else { .Greater }
+    }
+    let i: u64 = 0
+    while i < full.len() {
+        let (lo, hi, k) = (full[i].0, full[i].0, lodge(full[i].0).0)
+        while i < full.len() && lodge(full[i].0).0 == k {
+            let c = full[i].0
+            for n in 0..3u64 {
+                lo[n] = std.num.min(lo[n], c[n])
+                hi[n] = std.num.max(hi[n], c[n])
+            }
+            i += 1
+        }
+        m.changed(lo, hi)
+    }
+}
+/// Below this nothing falls on: a map without a recipe has no ground of its own.
+fn Map.floor_of(m: Map) -> i32 { if m.recipe is .Some(r) { r.low_chunk() * 32 } else { m.base - 64 } }

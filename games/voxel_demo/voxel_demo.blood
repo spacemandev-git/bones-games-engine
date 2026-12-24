@@ -1,4 +1,4 @@
-/// Worlds of cells to dig, build and break. SCENE = land | yard. BLAST = tick:x,y,z,radius,power;… sets off charges. LAND = words for the land, EYE = x,y,z and LOOK = x,y,z film from a place.
+/// Worlds of cells to dig, build and break. SCENE = land | yard | cracks | spans | fire | dam. FIRE = tick:x,y,z;… sets fire to cells. BLAST = tick:x,y,z,radius,power;… sets off charges; in the land y counts from the ground. STRIKE = tick,every,count,power strikes with a tool where the camera looks. LAND = words for the land, EYE = x,y,z and LOOK = x,y,z film from a place.
 namespace voxel_demo
 
 fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
@@ -12,10 +12,16 @@ pub struct Game {
     at: math.Vec3
     /// Tick, place, radius, power.
     charges: Vec<(u64, math.Vec3, f32, f32)> = []
+    /// First tick, ticks between two, how many, power.
+    strikes: [f32; 4] = [0.0, 1.0, 0.0, 1.0]
+    /// Tick and cell that is set on fire.
+    fires: Vec<(u64, [i32; 3])> = []
     ticks: u64 = 0
     /// The slowest step: which, its nanoseconds and its loose pieces; and how many took over 8 ms.
     worst: [u64; 3] = [0, 0, 0]
     slow: u64 = 0
+    /// Microseconds of every step.
+    took: Vec<u64> = []
 }
 fn point(name: str, or: math.Vec3) -> math.Vec3 needs { rhi.Plat } {
     let p = (app.env(name) ?? "").split(",")
@@ -30,20 +36,161 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     k.shadows = 180.0
     k.add_effect("blast", vfx.preset("explosion") ?? vfx.Effect {})
     if scene == "yard" { return yard(k) }
+    if scene == "cracks" { return cracks(k) }
+    if scene == "spans" { return spans(k) }
+    if scene == "fire" { return burning(k) }
+    if scene == "dam" { return dam(k) }
     let words = app.env("LAND") ?? "hills"
     let (recipe, odd) = voxel.describe(words, (std.num.parse_u64(app.env("SEED") ?? "1") ?? 1).to_u32())
     for w in odd { app.log("voxel_demo: LAND does not know \"$w\"") }
-    let d = kit.VoxelsDesc { map: voxel.MapDesc { recipe: .Some(recipe) }, radius: (std.num.parse_u64(app.env("RADIUS") ?? "8") ?? 8).to_i32() }
+    let d = kit.VoxelsDesc { map: voxel.MapDesc { recipe: .Some(recipe), fires: 200, flow: 50 }, radius: (std.num.parse_u64(app.env("RADIUS") ?? "8") ?? 8).to_i32() }
     let v = kit.Voxels.new(mut k, d)
     let foot = recipe.start(v.map.palette, 0, 0)
     let eye = point("EYE", v3(foot[0].to_f32(), foot[1].to_f32() + 14.0, foot[2].to_f32()))
     let g = Game { k, world: phys.World.new(), vox: v, scene, eye, at: point("LOOK", eye.add(v3(20.0, -6.0, -40.0))) }
     g.vox.arrive(eye)
+    g.orders()
     g
 }
+/// What the settings BLAST and STRIKE ask for.
+fn Game.orders(mut g: Game) needs { rhi.Plat } {
+    for c in (app.env("BLAST") ?? "").split(";") {
+        let q = c.split(":")
+        if q.len() != 2 { continue }
+        let n = numbers(q[1])
+        if n.len() == 5 { g.charges.push((std.num.parse_u64(q[0]) ?? 0, v3(n[0], n[1], n[2]), n[3], n[4])) }
+    }
+    if g.scene == "land" { for c in mut g.charges { c.1.y += g.vox.map.floor(c.1.x, c.1.z, 60.0) ?? 0.0 } }
+    for c in (app.env("FIRE") ?? "").split(";") {
+        let q = c.split(":")
+        if q.len() != 2 { continue }
+        let n = numbers(q[1])
+        if n.len() == 3 { g.fires.push((std.num.parse_u64(q[0]) ?? 0, [n[0].floor().to_i32(), n[1].floor().to_i32(), n[2].floor().to_i32()])) }
+    }
+    let n = numbers(app.env("STRIKE") ?? "")
+    if n.len() == 4 { g.strikes = [n[0], std.f32.max(n[1], 1.0), n[2], n[3]] }
+}
+fn numbers(t: str) -> Vec<f32> { [(std.num.parse_f64(f) ?? 0.0).to_f32() for f in t.split(",")] }
+/// A wall of blocks of a metre: each row another stuff, from whole on the left to nearly broken on the right.
+fn cracks(move k: kit.Kit) -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    k.shadows = 60.0
+    let v = kit.Voxels.new(mut k, kit.VoxelsDesc { map: voxel.MapDesc {} })
+    let _: u64 = v.map.sketch("box stone at=-20,-2,-20 size=40,1,40\nbox grass at=-20,-1,-20 size=40,1,40", math.Vec3.ZERO) catch { voxel.Bad { .. } => 0u64 }
+    let stuffs = ["stone", "planks", "brick", "glass", "dirt", "iron", "leaves", "sandstone"]
+    for i in 0..stuffs.len() { for n in 0..8i32 {
+        let c = [n - 4, 7 - i.to_i32(), 0]
+        let b = v.map.palette.find(stuffs[i]) ?? 1
+        let _ = v.map.set(c[0], c[1], c[2], b)
+        if n > 0 { let _ = v.map.chip(c, v.map.palette.blocks[b.to_u64()].hard * n.to_f32() * 0.135) }
+    } }
+    let eye = point("EYE", v3(0.0, 4.2, 8.6))
+    v.arrive(eye)
+    let g = Game { k, world: phys.World.new(), vox: v, scene: "cracks", eye, at: point("LOOK", v3(0.0, 3.9, 0.0)) }
+    g.orders()
+    g
+}
+/// Bridges and roofs that bear what they can, and something knocks a pillar out from under them after a second.
+fn spans(move k: kit.Kit) -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    k.shadows = 80.0
+    let v = kit.Voxels.new(mut k, kit.VoxelsDesc { map: voxel.MapDesc { burden: 1.0 } })
+    let made: u64 = v.map.sketch(SPANS, math.Vec3.ZERO) catch { voxel.Bad { why } => {
+        app.log("spans: $why")
+        0
+    } }
+    app.log("spans: $made cells")
+    let eye = point("EYE", v3(6.0, 9.5, 25.0))
+    v.arrive(eye)
+    let g = Game { k, world: phys.World.new(), vox: v, scene: "spans", eye, at: point("LOOK", v3(0.0, 4.0, 0.0)) }
+    g.orders()
+    if g.charges.len() == 0 { g.charges = [(60, v3(-8.0, 2.0, 5.0), 3.3, 40.0), (200, v3(8.5, 2.5, 6.5), 1.2, 40.0), (320, v3(11.5, 2.5, 6.5), 1.2, 40.0)] }
+    g
+}
+/// A hut by a wood, a stack of powder kegs behind a wall, and a row of them that leads there.
+fn burning(move k: kit.Kit) -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    k.shadows = 80.0
+    let v = kit.Voxels.new(mut k, kit.VoxelsDesc { map: voxel.MapDesc { burden: 1.0, fires: 260, spread: 16.0 } })
+    let made: u64 = v.map.sketch(HUT, math.Vec3.ZERO) catch { voxel.Bad { why } => {
+        app.log("fire: $why")
+        0
+    } }
+    app.log("fire: $made cells")
+    let eye = point("EYE", v3(2.0, 8.5, 24.0))
+    v.arrive(eye)
+    let g = Game { k, world: phys.World.new(), vox: v, scene: "fire", eye, at: point("LOOK", v3(1.0, 2.5, 0.0)) }
+    g.orders()
+    if g.fires.len() == 0 { g.fires = [(10, [-10, 1, 4]), (900, [15, 0, 5])] }
+    g
+}
+/// A lake behind a dam, a village street below it, and a charge at the foot of the dam.
+fn dam(move k: kit.Kit) -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+    k.shadows = 80.0
+    let v = kit.Voxels.new(mut k, kit.VoxelsDesc { map: voxel.MapDesc { flow: 60, sea: 4 } })
+    let _: u64 = v.map.sketch(DAM, math.Vec3.ZERO) catch { voxel.Bad { why } => {
+        app.log("dam: $why")
+        0
+    } }
+    let eye = point("EYE", v3(16.0, 15.0, 22.0))
+    v.arrive(eye)
+    let g = Game { k, world: phys.World.new(), vox: v, scene: "dam", eye, at: point("LOOK", v3(1.0, 1.0, 0.0)) }
+    g.orders()
+    if g.charges.len() == 0 { g.charges = [(40, v3(-2.0, 1.5, 1.0), 3.6, 14.0)] }
+    g
+}
+const DAM: str = """
+box stone at=-30,-6,-16 size=60,6,32
+box dirt at=-30,0,-16 size=60,6,32
+box grass at=-30,6,-16 size=60,1,32
+box air at=-26,-1,-10 size=22,8,20
+box water at=-26,0,-10 size=22,5,20
+box sand at=-26,-1,-10 size=22,1,20
+box air at=-1,0,-9 size=22,7,18
+box grass at=-1,-1,-9 size=22,1,18
+box stone_brick at=-4,0,-10 size=3,8,20
+box brick at=5,0,-6 size=5,3,4 hollow=1
+box roof_tiles at=5,3,-6 size=5,1,4
+box brick at=11,0,1 size=5,3,4 hollow=1
+box roof_tiles at=11,3,1 size=5,1,4
+box log at=4,0,4 size=1,4,1
+ball leaves at=2,3,2 size=5,4,5
+box red_flower at=8,0,0 size=1,1,1 n=6 step=2,0,-1
+"""
+const HUT: str = """
+box grass at=-28,-1,-24 size=56,1,48
+box dirt at=-28,-4,-24 size=56,3,48
+box stone at=-28,-8,-24 size=56,4,48
+box log at=-12,0,-3 size=9,5,8 hollow=1
+box air at=-9,0,4 size=2,3,1
+box planks at=-11,1,-2 size=2,1,2
+roof thatch at=-13,5,-4 size=11,5,10
+box log at=-1,0,-8 size=1,5,1
+ball leaves at=-3,3,-10 size=5,5,5
+box birch_log at=-18,0,2 size=1,4,1
+ball leaves at=-20,3,0 size=5,5,5
+box stone_brick at=8,0,-5 size=8,4,1
+box stone_brick at=8,0,-5 size=1,4,8
+box powder at=10,0,-3 size=3,2,2
+box powder at=15,0,-2 size=1,1,8
+"""
+/// On the left two bridges over a cut, the front one of brick on a pillar, the back one of planks; on the right a roof on posts.
+const SPANS: str = """
+box grass at=-28,-4,-24 size=56,4,48
+box dirt at=-28,-8,-24 size=56,4,48
+box stone at=-19,0,-8 size=4,6,18
+box stone at=-1,0,-8 size=3,6,18
+box brick at=-15,5,2 size=14,1,5
+box brick at=-9,0,2 size=2,5,5
+box planks at=-15,5,-5 size=14,1,4
+box stone_brick at=5,0,-1 size=1,5,1
+box stone_brick at=11,0,-1 size=1,5,1
+box stone_brick at=5,0,6 size=1,5,1
+box stone_brick at=11,0,6 size=1,5,1
+box stone_brick at=8,0,6 size=1,5,1
+box stone_brick at=5,5,-1 size=7,2,8
+box slate at=6,7,0 size=5,1,6
+"""
 fn yard(move k: kit.Kit) -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     k.shadows = 60.0
-    let v = kit.Voxels.new(mut k, kit.VoxelsDesc { map: voxel.MapDesc { cell: 0.125, light: false, base: -47, balance: 300000 }, view: voxel.ViewDesc { reach: [12, 5, 12] } })
+    let v = kit.Voxels.new(mut k, kit.VoxelsDesc { map: voxel.MapDesc { cell: 0.125, light: false, base: -47, balance: 300000, burden: 1.0 }, view: voxel.ViewDesc { reach: [12, 5, 12] } })
     let made: u64 = v.map.sketch("$YARD\n${cap()}", math.Vec3.ZERO) catch { voxel.Bad { why } => {
         app.log("yard: $why")
         0
@@ -51,12 +198,7 @@ fn yard(move k: kit.Kit) -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     app.log("yard: $made cells")
     v.arrive(math.Vec3.ZERO)
     let g = Game { k, world: phys.World.new(), vox: v, scene: "yard", eye: point("EYE", v3(-2.0, 3.2, 17.0)), at: point("LOOK", v3(-0.5, 3.4, 0.0)) }
-    for c in (app.env("BLAST") ?? "").split(";") {
-        let q = c.split(":")
-        if q.len() != 2 { continue }
-        let n = [(std.num.parse_f64(f) ?? 0.0).to_f32() for f in q[1].split(",")]
-        if n.len() == 5 { g.charges.push((std.num.parse_u64(q[0]) ?? 0, v3(n[0], n[1], n[2]), n[3], n[4])) }
-    }
+    g.orders()
     g
 }
 pub fn Game.step(mut g: Game) needs { std.tasks.Tasks } {
@@ -65,9 +207,14 @@ pub fn Game.step(mut g: Game) needs { std.tasks.Tasks } {
         let _ = g.vox.blast(mut g.world, c.1, c.2, c.3)
         let _ = g.k.burst_as("blast", vfx.Place { pos: c.1, scale: c.2 * 0.5 })
     } }
+    for f in g.fires { if f.0 == g.ticks { let _ = g.vox.map.kindle(f.1) } }
+    let (first, every, count, power) = (g.strikes[0], g.strikes[1], g.strikes[2], g.strikes[3])
+    let since = g.ticks.to_f32() - first
+    if since >= 0.0 && since < every * count && g.ticks % every.to_u64() == first.to_u64() % every.to_u64() { let _ = g.vox.strike(mut g.world, g.eye, g.at.sub(g.eye).normalize_or_zero(), 60.0, power) }
     let t = std.perf.now_ns()
     g.vox.step(mut g.world, [g.eye])
     let ns = std.perf.now_ns() - t
+    g.took.push(ns / 1000)
     if ns > g.worst[1] { g.worst = [g.ticks, ns, g.vox.loose.len()] }
     if ns > 8000000 { g.slow += 1 }
 }
@@ -91,7 +238,10 @@ pub fn main() -> u8 {
         let g = init()
         while !g.k.app.quit { frame(mut g) }
         let s = g.vox.view.stats()
-        app.log("faces ${s.faces} in ${s.chunks} chunks, ${s.bytes / 1048576} MB, waiting ${s.waiting}, ${g.vox.loose.len()} loose; gpu ms: opaque ${rhi.timing(1)} late ${rhi.timing(2)} post ${rhi.timing(3)}, cpu ${g.k.cpu_ns / 1000} us; slowest step ${g.worst[1] / 1000} us at tick ${g.worst[0]} with ${g.worst[2]} pieces, ${g.slow} over 8 ms")
+        g.took.sort()
+        let n = g.took.len()
+        let (half, most) = if n > 0 { (g.took[n / 2], g.took[n * 19 / 20]) } else { (0u64, 0u64) }
+        app.log("faces ${s.faces} in ${s.chunks} chunks, ${s.bytes / 1048576} MB, waiting ${s.waiting}, ${g.vox.loose.len()} loose; gpu ms: opaque ${rhi.timing(1)} late ${rhi.timing(2)} post ${rhi.timing(3)}, cpu ${g.k.cpu_ns / 1000} us; step $half us, 19 of 20 under $most us, slowest step ${g.worst[1] / 1000} us at tick ${g.worst[0]} with ${g.worst[2]} pieces, ${g.slow} over 8 ms")
         0
     }
 }
@@ -108,12 +258,29 @@ fn bench_yard() needs { rhi.Plat } {
     let m = voxel.Map.new(voxel.MapDesc { cell: 0.125, light: false, base: -47, balance: 300000 })
     let _n: u64 = m.sketch("$YARD\n${cap()}", math.Vec3.ZERO) catch { voxel.Bad { .. } => 0u64 }
     let _ = m.loose()
-    let t0 = std.perf.now_ns()
+    let each: Vec<u64> = []
     for i in 0..60u64 {
+        let t0 = std.perf.now_ns()
         let _ = m.dig(v3(-7.0 + (i % 6).to_f32() * 2.0, 0.5, -4.0 + (i / 6).to_f32() * 0.8), 1.5, 12.0)
         let _ = m.loose()
+        each.push((std.perf.now_ns() - t0) / 1000)
     }
-    app.log("60 digs and looks: ${(std.perf.now_ns() - t0) / 60000} us each")
+    each.sort()
+    app.log("60 digs and looks: ${each[30]} us, the quickest ${each[0]}, the slowest ${each[59]}")
+    // The widest floor whose weight is still followed, and a small one.
+    let b = voxel.Map.new(voxel.MapDesc { light: false, burden: 1.0 })
+    let _k: u64 = b.sketch("box stone at=0,0,0 size=64,10,64\nbox air at=1,0,1 size=62,9,62\nbox stone at=80,0,0 size=12,10,12\nbox air at=81,0,1 size=10,9,10", math.Vec3.ZERO) catch { voxel.Bad { .. } => 0u64 }
+    for q in [("62 x 62", [32i32, 9, 32]), ("10 x 10", [86, 9, 6])] {
+        each.clear()
+        let most = 0.0f32
+        for _ in 0..20 {
+            let t = std.perf.now_ns()
+            most = b.strain(q.1)
+            each.push((std.perf.now_ns() - t) / 1000)
+        }
+        each.sort()
+        app.log("a look at a floor of ${q.0}: ${each[10]} us, the quickest ${each[0]}, strain $most")
+    }
 }
 /// What a chunk or column costs, with BENCH=1.
 fn bench() needs { rhi.Plat, std.tasks.Tasks } {

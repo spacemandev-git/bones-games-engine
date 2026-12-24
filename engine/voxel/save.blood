@@ -29,9 +29,10 @@ fn order(a: [i32; 3], b: [i32; 3]) -> std.Ordering {
     for k in 0..3u64 { if a[k] != b[k] { return if a[k] < b[k] { .Less } else { .Greater } } }
     .Equal
 }
-const MAGIC: str = "BONESVX1"
+const MAGIC: str = "BONESVX2"
 /// Everything that was changed by hand, or everything there is in a map without a recipe. The names of the blocks go with it, so a
-/// palette may grow or change its order; the recipe does not, since the game makes the map anew before `load`.
+/// palette may grow or change its order; the recipe does not, since the game makes the map anew before `load`. What is going on is kept too:
+/// cracks and sand that still runs, so that a loaded world goes on as the saved one does.
 pub fn Map.save(m: Map) -> Vec<u8> {
     let b = std.bytes.Bytes.new()
     b.push_str(MAGIC)
@@ -52,6 +53,7 @@ pub fn Map.save(m: Map) -> Vec<u8> {
         b.push_u32_le(a.1.len().to_u32())
         b.push_bytes(a.1)
     }
+    m.save_doings(mut b)
     std.bytes.Bytes.into_vec(b)
 }
 struct Reader { data: Vec<u8>, at: u64 = 0 }
@@ -88,6 +90,7 @@ pub fn Map.load(mut m: Map, data: [u8]) fails { Bad } {
         for i in 0..cells.len() { cells[i] = to[cells[i].to_u64()] }
         all.push(Chunk { at, cells, edited: true })
     }
+    let doings = m.read_doings(mut r, to)?
     for c in mut all {
         if m.recipe is .Some(_) && m.slot(c.at[0], c.at[1], c.at[2]) is .None {
             m.kept.insert(key_of(c.at[0], c.at[1], c.at[2]), pack(c))
@@ -98,4 +101,98 @@ pub fn Map.load(mut m: Map, data: [u8]) fails { Bad } {
         let _ = m.put_chunk(c.clone())
         m.changed(lo, [lo[0] + 31, lo[1] + 31, lo[2] + 31])
     }
+    m.take_up(doings)
+}
+
+/// What goes on in a world beside its cells.
+struct Doings { clock: u32 = 1, wounds: Vec<Wound> = [], shaky: Vec<[i32; 3]> = [], looks: Vec<([i32; 3], [i32; 3])> = [], creaks: Vec<Creak> = [], fires: Vec<Fire> = [], fuses: Vec<Fuse> = [], seeps: Vec<[i32; 3]> = [] }
+fn put_cell(mut b: std.bytes.Bytes, c: [i32; 3]) { for k in c { b.push_u32_le(k.cast_unsigned()) } }
+fn Reader.cell(mut r: Reader) -> [i32; 3] fails { Bad } {
+    let c = [r.word()?.cast_signed(), r.word()?.cast_signed(), r.word()?.cast_signed()]
+    if c[0].abs() > 32000000 || c[1].abs() > 1000000 || c[2].abs() > 32000000 { fail Bad { why: "a cell of the saved world lies outside any world" } }
+    c
+}
+/// How many of something follow, which may not be more than there ever are.
+fn Reader.many(mut r: Reader, most: u64) -> u64 fails { Bad } {
+    let n = r.word()?.to_u64()
+    if n > most { fail Bad { why: "the saved world is broken: $n where $most is the most" } }
+    n
+}
+fn Map.save_doings(m: Map, mut b: std.bytes.Bytes) {
+    b.push_u32_le(m.clock)
+    b.push_u32_le(m.wounds.len().to_u32())
+    for w in m.wounds {
+        put_cell(mut b, w.place())
+        for k in [w.block, w.harm, w.scar, w.look] { b.push_byte(k) }
+        b.push_u32_le(w.since)
+    }
+    b.push_u32_le(m.shaky.len().to_u32())
+    for c in m.shaky { put_cell(mut b, c) }
+    b.push_u32_le(m.looks.len().to_u32())
+    for q in m.looks {
+        put_cell(mut b, q.0)
+        put_cell(mut b, q.1)
+    }
+    b.push_u32_le(m.creaks.len().to_u32())
+    for c in m.creaks {
+        put_cell(mut b, [c.x, c.lo, c.z])
+        for k in [(c.hi - c.lo).to_u32(), c.left, c.of] { b.push_u32_le(k) }
+    }
+    b.push_u32_le(m.fires.len().to_u32())
+    for f in m.fires {
+        put_cell(mut b, f.cell)
+        for k in [f.block.to_u32(), f.left, f.far.to_u32()] { b.push_u32_le(k) }
+    }
+    b.push_u32_le(m.fuses.len().to_u32())
+    for f in m.fuses {
+        put_cell(mut b, f.cell)
+        for k in [f.block.to_u32(), f.left] { b.push_u32_le(k) }
+    }
+    b.push_u32_le(m.seeps.len().to_u32())
+    for c in m.seeps { put_cell(mut b, c) }
+}
+fn Map.read_doings(m: Map, mut r: Reader, to: Vec<u8>) -> Doings fails { Bad } {
+    let d = Doings { clock: r.word()? }
+    if d.clock > 0xf0000000 { fail Bad { why: "the clock of the saved world is broken" } }
+    let last = (0u64, 0u32)
+    for _ in 0..r.many(WOUNDS)? {
+        let at = lodge(r.cell()?)
+        let k = r.bytes(4)?
+        let w = Wound { chunk: at.0, cell: at.1, block: to[k[0].to_u64()], harm: k[1], scar: k[2], look: k[3] & 3, since: r.word()? }
+        // In order and none twice, or a search would not find them.
+        if (last.1 > 0 && (w.chunk < last.0 || (w.chunk == last.0 && w.cell.to_u32() < last.1))) || w.since > d.clock { fail Bad { why: "the cracks of the saved world are broken" } }
+        last = (w.chunk, w.cell.to_u32() + 1)
+        d.wounds.push(w)
+    }
+    for _ in 0..r.many(4096)? { d.shaky.push(r.cell()?) }
+    for _ in 0..r.many(LOOKS + 1)? {
+        let q = (r.cell()?, r.cell()?)
+        for k in 0..3u64 { if q.1[k] < q.0[k] || q.1[k] - q.0[k] > 512 { fail Bad { why: "a place to look at in the saved world is broken" } } }
+        d.looks.push(q)
+    }
+    for _ in 0..r.many(256)? {
+        let c = r.cell()?
+        let (high, left, of) = (r.many(512)?, r.word()?, r.word()?)
+        if of == 0 || of > 1000 || left > of { fail Bad { why: "a creak of the saved world is broken" } }
+        d.creaks.push(Creak { x: c[0], z: c[2], lo: c[1], hi: c[1] + high.to_i32(), left, of })
+    }
+    for _ in 0..r.many(65536)? { d.fires.push(Fire { cell: r.cell()?, block: to[r.many(255)?], left: r.many(1000000)?.to_u32(), far: r.many(65535)?.to_u16() }) }
+    for _ in 0..r.many(FUSES)? { d.fuses.push(Fuse { cell: r.cell()?, block: to[r.many(255)?], left: r.many(100000)?.to_u32() }) }
+    for _ in 0..r.many(1000000)? { d.seeps.push(r.cell()?) }
+    d
+}
+fn Map.take_up(mut m: Map, d: Doings) {
+    m.clock = d.clock
+    m.wounds = [w for w in d.wounds if w.block != AIR && w.block != UNKNOWN]
+    m.shaky = d.shaky.clone()
+    m.looks = d.looks.clone()
+    m.creaks = d.creaks.clone()
+    m.fires = d.fires.clone()
+    m.fuses = d.fuses.clone()
+    m.seeps = d.seeps.clone()
+    let last: u64 = 0
+    for w in d.wounds { if w.chunk != last {
+        last = w.chunk
+        m.relook(last)
+    } }
 }
