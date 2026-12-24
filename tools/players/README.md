@@ -100,7 +100,7 @@ more; 0.1 kB less with `gzip -9`, 0.7 kB more with brotli), `start_third` 7 908 
 - **Ways across water** that only the game knows are taken when the game answers `Agent.wants_way`; else a shore is a wall.
 - The senses know markers, entities, people and what `kit` shows. What a game draws but never names is unseen. A wall hides a thing when it hides two points close above the ground.
 - Findings are about the rules of the game, not its looks: no picture is judged.
-- No browser: players play the native game. Native on macOS and Linux.
+- No browser: the tool plays the native game, on macOS and Linux. The players themselves run in a page too, see [`games/show_players`](../../games/show_players/README.md).
 - A program given with `--yours` runs with your rights.
 
 ## Tests
