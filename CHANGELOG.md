@@ -8,7 +8,22 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ## [Unreleased]
 
+### Added
+- `app.Quality` finds out how much a game can draw while it runs: low, medium, high or ultra, and the share of the pixels. In a browser it begins low and reaches a good picture within seconds; it tells a slow graphics card from slow code, knows screens of 90 to 240 Hz, does not count loading, hidden pages or a new window size as slow, and begins the next visit one tier below the one it found.
+- `kit` and `stage` have it built in: `k.quality`, `world.quality`. Ask `quality.pick([low, medium, high, ultra])` for what else your game can do with less of.
+- The settings page of `kit` offers Automatic, Low, Medium, High and Ultra. `ui.QUALITIES`, `ui.AUTOMATIC` and `Settings.steer` give the same to a game with its own menus.
+- `gfx.Frame.grade` and `sky.Sky.grade` fit pixels, shadow maps, sky captures, clouds and air to a tier; `Frame.capture_every` sets how often a sky is captured.
+- `kit.Country.grades`: what land, trees, grass and sea do on each tier, with shadows or without; its `view`, `forest` and `grass` are open.
+- `Post.scale` goes down to 0.15, and `sharpen` 0 is a plain stretch that costs next to nothing.
+- `rhi.Plat.canvas(lines)`: the page's canvas keeps to so many lines and the browser enlarges it.
+- `Quality.fix(tier)` for films, bots and tests: nothing changes the tier afterwards, except `BONES_QUALITY`.
+- `BONES_QUALITY=0` to `3` holds a tier in every game, `auto` finds one also without a window.
+
 ### Changed
+- `kit`: the quality of a new player is Automatic instead of High. Low and Medium chosen in 0.4 still count. `k.frame.post.scale` and `target_ms` belong to `k.quality` now: if your game set them, take that out, or call `k.quality.hold(tier)`. `k.shadows` is the distance on High.
+- `stage`: `world.quality` is an `app.Quality` instead of a number from 0 to 1. Where you read it, use `world.quality.pick([…])`; where you set it, `world.quality.hold(tier)`. `world.shadows` is the distance on High.
+- All games of this repository use `app.Quality`. `BONES_QUALITY=0` to `3` takes the place of `QUALITY`, `SCALE` and `TARGET_MS`; in `show_jungle` keys 1 to 4 hold a tier and 5 is automatic.
+- `ui.Settings.text` writes the quality as `tier`; `load` still reads the `quality` of 0.4. A save of 0.5 read by 0.4 falls back to High.
 - This version is made for Blood 0.0.22. In your checkout: `git pull`, then `blood pkg fetch`; the compiler comes by itself. A project in a folder of its own: `blood toolchain use 0.0.22`, then `blood pkg lock`.
 - Blood 0.0.22 refuses to read a `priv` field of another package (`sealed_field_read`), which it let pass before. If your game does, call the function that package has for it, or keep the value yourself. No public field of Bones changed.
 

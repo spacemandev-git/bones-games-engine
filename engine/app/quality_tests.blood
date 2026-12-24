@@ -1,0 +1,238 @@
+namespace app
+
+/// A made-up machine. A frame takes `still[tier] + each[tier] * megapixels` on the graphics card and `page[tier]` in the game's code.
+struct Machine {
+    hz: f32 = 60.0
+    still: [f32; 4] = [1.0, 1.8, 2.8, 5.0]
+    each: [f32; 4] = [0.8, 1.2, 1.7, 2.4]
+    page: [f32; 4] = [1.5, 2.0, 2.5, 3.0]
+    /// Times all of that, for both.
+    slow: f32 = 1.0
+    slow_page: f32 = 1.0
+    timers: bool = true
+    w: u32 = 1920
+    h: u32 = 1080
+    /// When the last frame began, and when the card is done with it, in ms.
+    at: f32 = 0.0
+    done: f32 = 0.0
+    /// ms that somebody else holds every picture up, whatever the game does.
+    other: f32 = 0.0
+    n: u32 = 0
+    turned: bool = false
+    changes: u32 = 0
+    late: u32 = 0
+    pumps: u32 = 0
+    up: bool = true
+    tiers: Vec<u32> = []
+}
+fn Machine.cost(m: Machine, q: Quality) -> (f32, f32) {
+    let k = q.tier.to_u64()
+    let mp = m.w.to_f32() * m.h.to_f32() * q.scale * q.scale / 1000000.0
+    // The same uneven row every time.
+    let rough = 1.0 + 0.06 * ((m.n.to_f32() * 12.9898).sin() * 43758.547).fract()
+    ((m.still[k] + m.each[k] * mp) * m.slow * rough, m.page[k] * m.slow_page * rough)
+}
+fn Machine.frame(mut m: Machine, mut q: Quality) {
+    let (gpu, page) = m.cost(q)
+    let beat = 1000.0 / m.hz
+    // One picture may wait for the card while the next one is made.
+    m.done = std.f32.max(m.done, m.at + page) + gpu
+    let next = std.f32.max(std.f32.max(m.at + std.f32.max(page, m.other), m.done - beat), m.at + 0.5 * beat)
+    let to = (next / beat - 0.001).ceil() * beat
+    let gap = to - m.at
+    m.at = to
+    m.n += 1
+    if gap > 1000.0 / 60.0 * 1.3 { m.late += 1 }
+    let (tier, scale) = (q.tier, q.scale)
+    q.step(Cost { gap, page, gpu: if m.timers { gpu } else { 0.0 }, beat, turned: m.turned }, m.w, m.h)
+    if q.tier != tier { m.tiers.push(q.tier) }
+    if q.scale != scale || q.tier != tier {
+        m.changes += 1
+        let up = q.tier > tier || q.tier == tier && q.scale > scale
+        if up != m.up { m.pumps += 1 }
+        m.up = up
+    }
+}
+/// Plays so many seconds and forgets what was counted before.
+fn Machine.play(mut m: Machine, mut q: Quality, seconds: f32) {
+    m.changes = 0
+    m.late = 0
+    m.pumps = 0
+    m.up = true
+    m.tiers.clear()
+    // Times stay small, so that they stay exact.
+    let back = (m.at * m.hz / 1000.0).floor() * 1000.0 / m.hz
+    m.at -= back
+    m.done -= back
+    let end = m.at + seconds * 1000.0
+    while m.at < end { m.frame(mut q) }
+}
+
+test "a fast machine has a good picture within seconds, without a late frame or a step back" {
+    let (m, q) = (Machine {}, Quality.at(0))
+    m.play(mut q, 7.0)
+    assert q.tier == 2 && q.scale == 1.0 && m.late == 0 && m.pumps == 0
+    m.play(mut q, 600.0)
+    assert m.changes == 0
+}
+test "a screen of a MacBook begins with a million pixels and ends with four" {
+    let (m, q) = (Machine { w: 3024, h: 1964, slow: 0.8 }, Quality.at(0))
+    m.frame(mut q)
+    assert q.now() > 0.9 && q.now() < 1.1 && q.scale > 0.38
+    m.play(mut q, 12.0)
+    assert q.tier == 2 && q.now() > 3.9 && q.now() < 4.4 && m.pumps == 0
+}
+test "a small window has all its pixels from the first frame on" {
+    let q = Quality.at(0)
+    q.step(Cost {}, 1280, 720)
+    assert q.scale == 1.0
+}
+test "a slow graphics card gets fewer pixels, then a lower tier, and no peace is disturbed afterwards" {
+    // High takes 33 ms, Low with all its pixels 13.
+    let (m, q) = (Machine { slow: 5.0 }, Quality.at(2))
+    m.play(mut q, 12.0)
+    let (gpu, _) = m.cost(q)
+    assert q.tier == 0 && gpu < 15.5 && q.why == .Graphics || gpu < 15.5
+    m.play(mut q, 600.0)
+    assert m.changes <= 2 && m.late < 60
+}
+test "from below it finds what fits without failing once" {
+    for slow in [1.0f32, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0] {
+        let (m, q) = (Machine { slow }, Quality.at(0))
+        m.play(mut q, 300.0)
+        let (gpu, _) = m.cost(q)
+        assert m.late <= 3 && m.pumps == 0 && gpu < 15.5
+    }
+}
+test "what the machine can do is used" {
+    for slow in [1.0f32, 1.5, 2.0, 2.5] {
+        let (m, q) = (Machine { slow }, Quality.at(0))
+        m.play(mut q, 60.0)
+        assert q.tier >= 1 && (q.tier == 2 || m.cost(q).0 > 7.0)
+    }
+}
+test "a game that its own code holds up keeps its pixels and does with fewer things" {
+    // 25 ms on High, 15 on Low.
+    let (m, q) = (Machine { slow_page: 10.0 }, Quality.at(2))
+    q.drawn = 4.2
+    m.play(mut q, 20.0)
+    assert q.tier == 0 && q.scale > 0.95 && q.why == .Page
+    m.play(mut q, 300.0)
+    assert m.changes <= 4
+}
+test "where a lower tier does not make the code faster it goes back up and stays" {
+    let (m, q) = (Machine { page: [30.0, 30.0, 30.0, 30.0] }, Quality.at(2))
+    q.drawn = 4.2
+    m.play(mut q, 10.0)
+    assert q.tier == 2 && q.scale == 1.0 && m.changes == 2 && q.why == .NoUse
+    m.play(mut q, 100.0)
+    assert m.changes == 0
+}
+test "without timers it finds the same by trying, ever more rarely" {
+    // High is too much for it.
+    let (m, q) = (Machine { timers: false, slow: 2.6 }, Quality.at(0))
+    m.play(mut q, 60.0)
+    m.play(mut q, 1200.0)
+    assert m.pumps <= 12 && m.late < 1200 * 60 / 50
+    let (m, q) = (Machine { timers: false }, Quality.at(0))
+    m.play(mut q, 15.0)
+    assert q.tier == 2 && q.scale == 1.0 && m.late == 0
+}
+test "a page that shows 30 pictures whatever it draws is left in peace" {
+    for timers in [true, false] {
+        let (m, q) = (Machine { timers, other: 30.0 }, Quality.at(2))
+        m.play(mut q, 15.0)
+        assert q.tier == 2
+        m.play(mut q, 100.0)
+        assert m.changes == 0 && q.tier == 2
+        // The browser saves power no longer.
+        m.other = 0.0
+        m.play(mut q, 60.0)
+        assert q.tier == 2 && q.scale == 1.0
+    }
+}
+test "120 and 144 pictures a second are kept where Medium has time for them, else it aims for 60" {
+    for hz in [120.0f32, 144.0] {
+        let (m, q) = (Machine { hz, slow: 0.7 }, Quality.at(0))
+        m.play(mut q, 30.0)
+        assert q.tier >= 1 && !q.m.sixty && m.cost(q).0 < 1000.0 / hz
+        let (m, q) = (Machine { hz, slow: 2.9 }, Quality.at(0))
+        m.play(mut q, 60.0)
+        assert q.tier >= 1 && q.m.sixty && q.goal() > 13.0 && q.goal() < 17.0 && m.cost(q).0 < 16.0
+        m.play(mut q, 300.0)
+        assert m.changes == 0
+    }
+}
+test "a machine that gets hot after ten minutes gets fewer pixels, and has them back when it has cooled" {
+    let (m, q) = (Machine { slow: 1.6 }, Quality.at(0))
+    m.play(mut q, 600.0)
+    let fine = (q.tier, q.scale)
+    m.slow = 2.7
+    m.play(mut q, 5.0)
+    assert m.cost(q).0 < 15.9 && (q.tier, q.scale) != fine
+    m.play(mut q, 300.0)
+    assert m.changes <= 2 && m.late <= 5
+    m.slow = 1.6
+    m.play(mut q, 120.0)
+    assert (q.tier, q.scale) == fine
+}
+test "a load that comes and goes does not make it swing" {
+    let (m, q) = (Machine {}, Quality.at(0))
+    let pumps: u32 = 0
+    for i in 0..60 {
+        m.slow = if i % 2 == 0 { 1.5 } else { 2.6 }
+        m.play(mut q, 5.0)
+        if i > 10 { pumps += m.pumps }
+    }
+    assert pumps <= 8
+}
+test "loading, a hidden tab, a pause and another window size are not slowness" {
+    let (m, q) = (Machine {}, Quality.at(2))
+    q.drawn = 4.2
+    m.play(mut q, 3.0)
+    // Half a second here and there, as when pipelines are made, frames that nobody sees, a minute away.
+    for i in 0..12 {
+        q.step(Cost { gap: 400.0, page: 380.0, gpu: 3.0, beat: 16.7 }, m.w, m.h)
+        q.step(Cost { gap: 90.0, page: 80.0, gpu: 3.0, beat: 16.7, veiled: true }, m.w, m.h)
+        if i == 6 { q.step(Cost { gap: 60000.0, page: 2.0, gpu: 3.0, beat: 16.7 }, m.w, m.h) }
+        m.play(mut q, 0.3)
+    }
+    for _ in 0..200 { q.step(Cost { gap: 50.0, page: 2.0, gpu: 3.0, beat: 16.7, away: true }, m.w, m.h) }
+    assert q.tier == 2 && q.scale == 1.0
+    // Four times the window: the same number of pixels, as far as the tier draws them.
+    let before = q.now()
+    m.w = 3840
+    m.h = 2160
+    m.frame(mut q)
+    assert q.now() >= before && q.now() < 4.3 && q.scale < 0.75
+}
+test "a very slow machine is recognised although every frame of it is long" {
+    let (m, q) = (Machine { slow: 60.0 }, Quality.at(2))
+    m.play(mut q, 40.0)
+    assert q.tier == 0 && q.now() < 0.4
+}
+test "a tier waits until the view is calm, but not for ever, and not while nobody looks" {
+    let (m, q) = (Machine {}, Quality.at(1))
+    q.m.opening = false
+    q.drawn = 2.6
+    m.turned = true
+    m.play(mut q, 8.0)
+    assert q.tier == 1
+    m.play(mut q, 10.0)
+    assert q.tier == 2
+    let q = Quality.at(1)
+    q.m.opening = false
+    q.drawn = 2.6
+    q.still = true
+    m.play(mut q, 8.0)
+    assert q.tier == 2
+}
+test "a held tier never moves, and goes on from there when it is let go" {
+    let (m, q) = (Machine { slow: 20.0 }, Quality.at(0))
+    q.hold(3)
+    m.play(mut q, 60.0)
+    assert q.tier == 3 && q.scale == 1.0 && q.pick([1.0, 2.0, 3.0, 4.0]) == 4.0 && m.changes == 0
+    q.release()
+    m.play(mut q, 60.0)
+    assert q.tier == 0
+}

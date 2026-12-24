@@ -5,7 +5,7 @@ about 15,500 of them. An explorer wades, climbs the bank and crosses a log to a 
 the rock: water runs through its old channels, the signs light up, and flowers open down the river.
 
 - Walk: WASD or arrow keys, Shift runs. Look: drag the mouse. Wheel zooms. E, Space or Enter wakes the temple.
-- M mutes the sound, which starts with the first click. 1, 2 and 3 set the quality.
+- M mutes the sound, which starts with the first click. 1 to 4 set the quality, 5 lets the game find it.
 - Touch: the left thumb walks, the right one looks, a tap wakes the temple. Gamepad: both sticks and the first button.
 - Left alone, the explorer walks the whole way in about 80 seconds, and goes on again after 45 seconds without input.
 - `BONES_VARIANT=7` begins elsewhere on the way, the temple closed or open; `tools/bones` can play, watch and record the game.
