@@ -34,11 +34,11 @@ const X=(await WebAssembly.instantiate(mod,{env})).exports;X.__stack_pointer.val
 // The game on several threads, or nothing when anything is in the way: then it runs on one, with the same results.
 export const threaded = async (url, env, step = () => {}, page = { compile: (url, how) => WebAssembly.compileStreaming(fetch(url, how)) }) => {
   const n = helpers(page.params); if (!n) return
-  const crew = [], late = new AbortController(), wait = ms => new Promise(r => setTimeout(r, ms)), end = () => { for (const w of crew) w.terminate() }
+  const crew = [], late = new AbortController(), wait = ms => new Promise(r => setTimeout(r, ms)); let up = false; const end = () => { for (const w of crew) w.terminate() }
   try {
     const src = URL.createObjectURL(new Blob([HELPER], { type: 'text/javascript' })); for (let i = 0; i < n; i++) crew.push(new Worker(src))
     // Helpers start while the game loads. When none can, the load is given up at once.
-    const first = Promise.any(crew.map((w, i) => new Promise((r, no) => { w.onmessage = () => { step('helper ' + (i + 1)); r() }; w.onerror = e => { e.preventDefault(); no() } }))).catch(() => { late.abort(); throw Error('no helper can start') })
+    const first = Promise.any(crew.map((w, i) => new Promise((r, no) => { w.onmessage = () => { step('helper ' + (i + 1)); up = true; r() }; w.onerror = e => { e.preventDefault(); no(); if (up) console.error('[bones] a helper stopped: ' + e.message) } }))).catch(() => { late.abort(); throw Error('no helper can start') })
     const load = page.compile(url, { signal: late.signal }).then(m => { step('game file'); return m }), [mod] = await Promise.all([load, Promise.race([first, load.then(() => wait(500)).then(() => { throw Error('no helper started in time') })])]); URL.revokeObjectURL(src)
     for (const i of WebAssembly.Module.imports(mod)) if (!env[i.name] && i.name !== 'memory' && i.name !== 'bones_now') throw Error('unknown host function ' + i.name)
     // Phones may refuse to set aside all that a game could ever ask for.

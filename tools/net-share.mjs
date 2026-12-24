@@ -1,7 +1,7 @@
 // node tools/net-share.mjs [PLAYERS=16] [DIR]: a full room by one link. `bones share start_party` behind an HTTPS proxy, which stands for any tunnel; a
 // browser comes first and hosts, another browser and native games without a window follow, one of them in the middle of the match. For three seconds the
 // host's page is hidden. All have to see the same meadow at the end; then the host closes the page, and the match must go on with everybody else.
-// Tells what hosting costs. Pictures go into DIR. Needs build/web/start_party, build/start_party and build/relay. BONES_DIRECT=0: all over the relay.
+// Tells what hosting costs. Pictures go into DIR. Needs build/web/start_party, build/start_party and build/relay. BONES_DIRECT=0: all over the relay. BONES_WORKER=0: games on their pages.
 import { createServer } from 'node:https'; import { request } from 'node:http'; import { connect } from 'node:net'; import { spawn, execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'; import { tmpdir } from 'node:os'; import { join } from 'node:path'; import { launch, shoot, everywhere, home } from './browser.mjs'
 const T0 = Date.now(), times = [], players = +(process.argv[2] ?? 16), dir = process.argv[3], sleep = ms => new Promise(r => setTimeout(r, ms)), kids = [], log = [], why = [], results = {}, port = 21000 + process.pid % 20000, away = port + 1
@@ -14,7 +14,7 @@ const proxy = createServer(tls, (q, r) => { const u = request({ port, host: '127
 proxy.on('upgrade', (q, s, head) => { const u = connect(port, '127.0.0.1', () => { u.write(`GET ${q.url} HTTP/1.1\r\n${Object.entries({ ...q.headers, 'x-forwarded-for': '203.0.113.7' }).map(([k, v]) => `${k}: ${v}\r\n`).join('')}\r\n`); u.write(head); s.pipe(u); u.pipe(s) }); for (const x of [u, s]) x.on('data', d => { carried += d.length }); u.on('error', () => s.destroy()); s.on('error', () => u.destroy()); u.on('close', () => s.destroy()); s.on('close', () => u.destroy()) })
 await new Promise(r => proxy.listen(away, '127.0.0.1', r))
 const share = spawn('node', ['tools/bones', 'share', 'start_party', '--built', '--port', String(port), '--at', `https://play.test:${away}`], { env: { ...process.env, BONES_SESSION: `share-${process.pid}` } }); kids.push(share); let said = ''; for (const s of [share.stdout, share.stderr]) s.on('data', d => { said += d })
-const set = { BONES_AUTO: '1', BONES_LONG: '1500', BONES_SEED: '5', ...(process.env.BONES_DIRECT && { BONES_DIRECT: process.env.BONES_DIRECT }) }, b = await launch(false, ['--ignore-certificate-errors', '--host-resolver-rules=MAP play.test 127.0.0.1', '--disable-features=WebRtcHideLocalIpsWithMdns'])
+const set = { BONES_AUTO: '1', BONES_LONG: '1500', BONES_SEED: '5', ...(process.env.BONES_WORKER && { BONES_WORKER: process.env.BONES_WORKER }), ...(process.env.BONES_DIRECT && { BONES_DIRECT: process.env.BONES_DIRECT }) }, b = await launch(false, ['--ignore-certificate-errors', '--host-resolver-rules=MAP play.test 127.0.0.1', '--disable-features=WebRtcHideLocalIpsWithMdns'])
 /// Asks the page, and the worker in which its game runs, if it has one: that comes last.
 const both = async (p, f, ...a) => { const g = await home(p); return Promise.all((g === p ? [p] : [p, g]).map(x => x.evaluate(f, ...a))) }
 /// Counts what a page sends and how long its frames take, and can hide it: then the browser draws nothing and slows timers down, as with a tab in the background.
