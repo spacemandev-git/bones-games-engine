@@ -3,7 +3,7 @@
 import { createServer } from 'node:http'
 import { readFileSync, realpathSync } from 'node:fs'
 import { join, extname, sep } from 'node:path'
-import { launch, ISOLATED } from '../browser.mjs'
+import { launch, everywhere, home, ISOLATED } from '../browser.mjs'
 import { Refusal, sleep } from './core.mjs'
 import { compile, fromFile, isFile, EV } from './script.mjs'
 import { stats } from './profile.mjs'
@@ -23,13 +23,13 @@ export async function serve(dir) {
 }
 
 /// In the page: plays events of tools/agent/script.mjs as a keyboard and a mouse would send them, 60 ticks a second, again and again until `stop`.
-const PLAYER = ([events, length]) => {
+const PLAYER = ([events, length, [W, H]]) => {
   const NAMED = { 40: 'Enter', 41: 'Escape', 42: 'Backspace', 43: 'Tab', 44: 'Space', 45: 'Minus', 46: 'Equal', 54: 'Comma', 55: 'Period', 56: 'Slash', 79: 'ArrowRight', 80: 'ArrowLeft', 81: 'ArrowDown', 82: 'ArrowUp', 224: 'ControlLeft', 225: 'ShiftLeft', 226: 'AltLeft', 229: 'ShiftRight' }
   const code = k => NAMED[k] ?? (k < 30 ? 'Key' + String.fromCharCode(61 + k) : k < 40 ? 'Digit' + (k - 29) % 10 : 'F' + (k - 57)), c = document.getElementById('c'), r = c.getBoundingClientRect(), t0 = performance.now(), at = { x: r.width / 2, y: r.height / 2 }; let i = 0, round = 0, held = 0
   const mouse = (type, x, y) => c.dispatchEvent(new PointerEvent(type, { pointerId: 1, pointerType: 'mouse', bubbles: true, buttons: held, clientX: r.left + at.x, clientY: r.top + at.y, movementX: x, movementY: y }))
   const send = e => { switch (e.kind) {
     case 1: case 2: dispatchEvent(new KeyboardEvent(e.kind === 1 ? 'keydown' : 'keyup', { code: code(e.code), key: code(e.code).replace(/^Key|^Digit/, '').toLowerCase() })); break
-    case 3: at.x = e.x * r.width / c.width; at.y = e.y * r.height / c.height; mouse('pointermove', 0, 0); break
+    case 3: at.x = e.x * r.width / W; at.y = e.y * r.height / H; mouse('pointermove', 0, 0); break
     case 4: mouse('pointermove', e.x, e.y); break
     case 5: held = [0, 1, 4, 2][e.code] ?? 1; mouse('pointerdown', 0, 0); break
     case 6: held = 0; mouse('pointerup', 0, 0); break
@@ -40,7 +40,7 @@ const PLAYER = ([events, length]) => {
 }
 
 /// Plays `dir` and gives { info, load, slots, frames, long, first, errors, gpuErrors, … }: `frames` those that were played after the start, `start` those before.
-/// `slow` is a script for the page before anything else of it, which the tests use to make a game slow on purpose.
+/// `slow` is a script that runs before anything else, on the page and in the game's worker, which the tests use to make a game slow on purpose.
 export async function measure(dir, { seconds = 10, size = '1280x720', dpr = 1, query = '', cold = false, traced = false, headed = false, play, wait = 60, slow, signal } = {}) {
   const [width, height] = size.split('x').map(Number), input = play === undefined ? compile(WALK) : isFile(play) ? fromFile(play) : compile(play), kept = input.events.filter(e => e.kind <= EV.wheel)
   // The driver keeps shaders of its own on the disk. On a first visit it has none.
@@ -50,7 +50,7 @@ export async function measure(dir, { seconds = 10, size = '1280x720', dpr = 1, q
   try {
     const context = await b.newContext({ viewport: { width, height }, deviceScaleFactor: dpr }), errors = [], address = `${srv.home}?${new URLSearchParams([...new URLSearchParams(query), ['BONES_PROFILE', '1'], ['BONES_OVERLAY', '0']])}`
     const visit = async () => {
-      const p = await context.newPage(); p.on('pageerror', e => errors.push(e.message)); p.on('console', m => { if (m.type() === 'error' && !/404/.test(m.text())) errors.push(m.text()) }); if (slow) await p.addInitScript(slow)
+      const p = await context.newPage(); p.on('pageerror', e => errors.push(e.message)); p.on('console', m => { if (m.type() === 'error' && !/404/.test(m.text())) errors.push(m.text()) }); if (slow) await everywhere(p, slow)
       const t = Date.now(); await p.goto(address)
       for (;;) { const s = await p.evaluate(() => { const m = document.getElementById('m'); return { up: !!window.bones?.perf, frames: window.bones?.frames ?? 0, says: m?.style.display === 'grid' ? m.textContent : '' } }); if (s.says) throw new Refusal(`the game stopped: ${s.says}`); if (s.up && s.frames > 5) break; if (Date.now() - t > wait * 1000) throw new Refusal(`no picture after ${wait} s`, errors[0] ?? 'look at the page: tools/profile-web.mjs GAME --headed'); await sleep(100) }
       return p }
@@ -58,14 +58,14 @@ export async function measure(dir, { seconds = 10, size = '1280x720', dpr = 1, q
     const page = await visit(), take = () => page.evaluate(() => bones.perf()), all = { frames: [], long: [] }, add = r => { all.frames.push(...r.frames); all.long.push(...r.long); all.info = r.info; all.load = r.load; all.slots = r.slots }
     // The start is over when the host says so, and nothing new came for a while.
     for (let i = 0; i < wait * 2; i++) { await sleep(500); add(await take()); if (all.frames.length > 30 && all.frames.slice(-30).every(f => !f.loading && !f.late)) break }
-    const cdp = traced ? await b.newBrowserCDPSession() : null
-    if (cdp) { await cdp.send('Tracing.start', { transferMode: 'ReturnAsStream', traceConfig: { includedCategories: ['devtools.timeline', 'blink.user_timing', 'v8', 'loading', 'latencyInfo'], excludedCategories: ['*'] } }); await page.evaluate(() => { performance.mark('bones') }) }
-    const from = await page.evaluate(PLAYER, [kept, Math.max(input.frames, 60)]), end = from + seconds * 1000
+    const game = await home(page), cdp = traced ? await b.newBrowserCDPSession() : null
+    if (cdp) { await cdp.send('Tracing.start', { transferMode: 'ReturnAsStream', traceConfig: { includedCategories: ['devtools.timeline', 'blink.user_timing', 'v8', 'loading', 'latencyInfo'], excludedCategories: ['*'] } }); await page.evaluate(() => { performance.mark('bones') }); await game.evaluate(() => { performance.mark('bones game') }) }
+    const from = await page.evaluate(PLAYER, [kept, Math.max(input.frames, 60), [all.info.width, all.info.height]]), end = from + seconds * 1000; await game.evaluate(() => { globalThis.playing = true })
     for (let left = seconds; left > 0; left -= 1) { await sleep(Math.min(left, 1) * 1000); add(await take()) }
-    await page.evaluate(() => stopPlaying()); let events = null
+    await page.evaluate(() => stopPlaying()); await game.evaluate(() => { globalThis.playing = false }); let events = null
     if (cdp) { const done = new Promise(r => cdp.once('Tracing.tracingComplete', r)); await cdp.send('Tracing.end'); const { stream } = await done; let s = ''; for (;;) { const c = await cdp.send('IO.read', { handle: stream, size: 1 << 20 }); s += c.base64Encoded ? Buffer.from(c.data, 'base64').toString() : c.data; if (c.eof) break } await cdp.send('IO.close', { handle: stream }); events = JSON.parse(s).traceEvents ?? JSON.parse(s) }
     // The GPU's times of the last frames are still on their way, and behind a slow GPU many wait. So the game stands still first.
-    await page.evaluate(() => { window.requestAnimationFrame = () => 0 }); const last = await page.evaluate(() => performance.now())
+    await game.evaluate(() => { globalThis.requestAnimationFrame = () => 0 }); const last = await page.evaluate(() => performance.now())
     for (let i = 0; i < 200 && (all.frames.at(-1)?.at ?? 0) < Math.min(end, last) - 100; i++) { await sleep(100); add(await take()) }
     const played = all.frames.filter(f => f.at >= from && f.at < end); if (played.length < 2) throw new Refusal('the game showed no frames while it was played', errors[0])
     return { ...all, start: all.frames.filter(f => f.at < from), frames: played, long: all.long.filter(l => l.at <= end), from, errors: [...new Set(errors)], gpuErrors: await page.evaluate(() => bones.errors()), browser: b.version(), cold, events }
@@ -118,7 +118,7 @@ export function report(d, title) {
     `fps ${d.fps.toFixed(1)}, ${(d.late * 100).toFixed(1)}% of the frames late${d.fps < d.asked * 0.95 ? `; the browser asked for ${d.asked.toFixed(1)}, the GPU got behind` : ''}`, `  ms${''.padEnd(24)}     p50     p95     p99   worst`, row('gap between pictures', d.gap), row('page thread', d.page), ...PARTS.map(k => row('  ' + NAMES[k], d.parts[k])), ...(Object.keys(d.zones).length ? ['  zones of the game', ...top(d.zones, 5, 0.02)] : []),
     ...(d.gpu ? [row('GPU', d.gpu), ...top(d.passes, 8, 0.02), `${row('picture done after', d.behind)}   the GPU works ${Math.round(d.busy * 100)}% of the time`] : ['  GPU: this browser gives no times']),
     `a frame: ${c('draws')} draws, ${c('dispatches')} dispatches, ${c('passes')} passes, ${c('submits')} submits, ${c('pipelines')} pipelines and ${c('groups')} groups set, ${c('writes')} writes of ${(d.calls.bytes.p50 / 1024).toFixed(0)} KB`,
-    `made while playing: ${made.length ? made.map(([k, n]) => `${n} ${k} (${(n / d.frames).toFixed(1)} a frame)`).join(', ') : 'nothing'}; memory: game ${(d.memory / 1048576).toFixed(0)} MB, page ${(d.heap / 1048576).toFixed(0)} MB, cleared ${d.cleared} times`,
+    `made while playing: ${made.length ? made.map(([k, n]) => `${n} ${k} (${(n / d.frames).toFixed(1)} a frame)`).join(', ') : 'nothing'}; memory: game ${(d.memory / 1048576).toFixed(0)} MB, ${d.heap ? `page ${(d.heap / 1048576).toFixed(0)} MB, cleared ${d.cleared} times` : 'that of its scripts is not told in a worker'}`,
     d.long.length ? `pauses over 33 ms: ${d.long.length}\n${d.long.toSorted((a, b) => b.ms - a.ms).slice(0, 4).map(l => `  ${l.ms.toFixed(0)} ms at ${(l.at / 1000).toFixed(1)} s: ${l.what}`).join('\n')}` : 'pauses over 33 ms: none',
     ...(d.gpuErrors || d.errors.length ? [`PROBLEM: ${d.gpuErrors} GPU errors${d.errors.length ? `; the page said: ${d.errors.slice(0, 3).join(' | ').slice(0, 400)}` : ''}`] : []), `held up by ${v.by}: ${v.text}`].join('\n')
 }
@@ -159,10 +159,10 @@ export function trace(m, title) {
   }
   return JSON.stringify({ traceEvents: [...ev, ...(m.events ?? []).map(e => e.pid === pid ? { ...e, pid: 1e6 } : e)], displayTimeUnit: 'ms' })
 }
-/// The browser's own count of the page thread, from its tracing: ms of a frame on average, to check `page.avg` against. Null without a trace.
+/// The browser's own count of the thread that the game runs on, from its tracing: ms of a frame on average, to check `page.avg` against. Null without a trace.
 export function told(m) {
-  const mark = m.events?.find(e => e.name === 'bones' && e.args?.data?.startTime !== undefined); if (!mark) return null
+  const mark = m.events?.find(e => e.name === 'bones' && e.args?.data?.startTime !== undefined), game = m.events?.find(e => e.name === 'bones game'); if (!mark || !game) return null
   // A frame may be several callbacks. Beside ours it holds only the calls between the browser and the page.
-  const from = mark.ts + (m.from - mark.args.data.startTime) * 1000, l = m.events.filter(e => e.name === 'FireAnimationFrame' && e.pid === mark.pid && e.tid === mark.tid && e.ts >= from)
+  const from = mark.ts + (m.from - mark.args.data.startTime) * 1000, l = m.events.filter(e => e.name === 'FireAnimationFrame' && e.pid === game.pid && e.tid === game.tid && e.ts >= from)
   return l.length ? l.reduce((s, e) => s + (e.dur ?? 0), 0) / 1000 / m.frames.length : null
 }

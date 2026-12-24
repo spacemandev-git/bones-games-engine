@@ -30,3 +30,11 @@ export async function shoot(page, path) {
   await page.screenshot({ path }); if (!mac && !win) await page.evaluate(() => document.getElementById('still')?.remove())
   return drawn
 }
+/** Where the game of a page runs: the worker of its own, or the page (docs/WEB_THREADS.md). Ask when `window.bones` is there. The workers after the first only help the game and never answer. */
+export const home = async page => await page.evaluate(() => !!window.bones?.worker) ? page.workers().find(w => w.url().startsWith('blob:')) : page
+/** Runs `f`, a function or a script, before the page's own scripts, on the page and in every worker of the game: `addInitScript` reaches only the page.
+ *  `host` is the text of the game's host.js, where Node cannot fetch it from the address that the browser sees. */
+export async function everywhere(page, f, host) {
+  const code = typeof f === 'string' ? f : `(${f})()`; await page.addInitScript(f)
+  await page.route(u => u.pathname.endsWith('/host.js'), async r => { const a = host ? null : await r.fetch(); await r.fulfill({ ...(a ? { response: a } : { contentType: 'text/javascript' }), body: `if (typeof document === 'undefined') { ${code} }\n` + (host ?? await a.text()) }) })
+}
