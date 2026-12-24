@@ -23,6 +23,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Rocks (`terrain.Rock.build`): the threads of a browser share them. `foliage` asks a path of many points only about the stretches that can be nearest.
 - `water.Sea.tick`: the six transforms are shared among the threads of a browser. `sky` works out the light of the clear sky again only when the sun, the moon, the haze or the height has changed (by a metre), not in every frame.
 - `cloth` rules out most things a body could touch with three products each.
+- `model`: making a solid coarser (`reduce`, and with it every level of detail) no longer asks for memory at each edge it weighs, 27 times less in all for a level with a sculpted figure, and threads share the weighing.
 - Building a world: `geo.Heights.height`, the flood that finds where water flows (`terrain`), the rounds in which plants find their places (`foliage`), paths and roads (`foliage`, `town`), walkable ground (`nav`) and the waves along a shore (`water.Shore.trace`) do less for the same result.
 
 ### Fixed
