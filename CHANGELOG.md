@@ -57,6 +57,9 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - In a browser, a click was lost when the game had caught the mouse and the mouse lay still.
 - The web site shows the six new packages of 0.4 with pictures, and `tools/test.sh site` tells when its page lacks one.
 
+### Faster
+- Particles (`vfx`) in Chrome: their sort no longer lets the GPU choose the size of its sixteen steps, each of which Chrome checked with work of its own. In a scene with particles that halves what the browser spends on a frame's commands.
+
 ## [0.4.0] - 2026-12-23
 
 ### Added
