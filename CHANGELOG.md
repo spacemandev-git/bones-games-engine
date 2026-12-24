@@ -76,6 +76,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ### Faster
 - Surfaces under `gi` find their bounce light with six reads of the screen textures instead of eight: 0.6 to 0.9 ms of `village` and `show_ruins` (M4, 1920x1080).
+- The ground under `foliage` works out its relief from the slope of its noise instead of from three looks: 0.3 ms of a meadow (M4, 1920x1080).
 
 ## [0.4.0] - 2026-12-23
 
