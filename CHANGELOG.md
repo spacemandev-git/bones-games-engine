@@ -60,6 +60,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - The web site draws its 3D demos with at most the pixels of a full HD screen on fine displays such as a MacBook's, less than half of what it drew before: the meadow is smooth from its first second, and the title of The Last Lamps holds 60 pictures a second. A demo that stays under 45 gets a smaller picture, and has its pixels back when that does not help.
 
 ### Fixed
+- Safari 27: a game keeps its worker from the second visit on, when the page may share memory. `tools/test/safari.swift` says where a game runs and sees pictures drawn in a worker.
 - `sprite`: a new `Actor` no longer drops the time of its first `tick`, so one made for a single picture shows its clip at that time. The letters and the moths at the lamps of `show_sprites` move now. Clips begun with `play` or `again` are as they were.
 - `pilot`, `tools/bones record` and `tools/bones players`: a key that jumps is learnt as one also where the try ends at a wall. It passed for a key that stops the game, and was never pressed again; in `games/show_players` nobody jumped.
 - `ui`: the check of a screen (`Ui.check`, `preflight`) no longer says of an empty line of text that it has no room.

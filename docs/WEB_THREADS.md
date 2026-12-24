@@ -32,7 +32,7 @@ The two headers below are **not** needed for it, and it pays without them too. O
 (WebRTC) and a save made in the very last frame need shared memory. Without it the others in the room notice a little later that somebody has left.
 
 By their documentation these browsers can do it: Chrome and Edge 113 (Linux 144, Android 121), Safari 26, Firefox 141 on Windows and 145 on Macs with
-Apple's chips. Tried: Chromium on Linux.
+Apple's chips. Tried: Chromium on Linux and on a Mac, and Safari 27.3's engine, on the first visit and with shared memory on the second.
 
 **What it gives**: `docs/PERFORMANCE.md`. **What it costs**: the start of a worker, 0.1 to 0.4 seconds, in part beside the loading, and input that
 reaches the picture up to one frame later, if the page is idle.
