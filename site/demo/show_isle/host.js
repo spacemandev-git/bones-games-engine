@@ -114,7 +114,9 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
     const c = [canvas.clientWidth, canvas.clientHeight], d = devicePixelRatio || 1; if (size) return [+size[1], +size[2]]
     const told = exact && near(exact[0], c[0]) && near(exact[1], c[1]), s = told || getComputedStyle(canvas), v = told ? exact : [s.width, s.height].map((v, i) => Math.ceil((Math.abs(parseFloat(v) - c[i]) < 0.51 ? parseFloat(v) : c[i]) * d - 0.5))
     const how = told || most(v[0]) < v[0] || most(v[1]) < v[1] ? smooth : 'pixelated'; if (canvas.style.imageRendering !== how) canvas.style.imageRendering = how; return v }
-  const fit = () => { const [w, h] = room().map(most); if (w !== W || h !== H) { W = canvas.width = w; H = canvas.height = h; target(); events.push([8, 0, W, H, 0, 0]) } }
+  // The game may keep the canvas to so many lines (columns, upright): the browser enlarges it for nothing.
+  let cap = 0; const capped = v => { const k = cap && !size ? cap / Math.min(v[0], v[1]) : 1; if (k >= 1) return v; canvas.style.imageRendering = smooth; return v.map(x => x * k) }
+  const fit = () => { const [w, h] = capped(room()).map(most); if (w !== W || h !== H) { W = canvas.width = w; H = canvas.height = h; target(); events.push([8, 0, W, H, 0, 0]) } }
   fit()
   const view = id => { id >>>= 0; if (!id) return undefined; if (id & 0x80000000) { const x = get(TEX, id & 0x7fffffff); return x.v ??= x.t.createView() } return get(VIEW, id) }
   // Timestamps, when the browser allows them.
@@ -256,7 +258,7 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   const plat = {
     open: (p, n) => { document.title = str(p, n); return 0 },
     poll: (p, n) => { scripted.length = 0; look(); const k = Math.min(events.length, n / 6 | 0), o = u32(p, n); for (let i = 0; i < k; i++) o.set(events[i], i * 6); events.splice(0, k); return k },
-    size: (p, n) => u32(p, n).set([W, H]), now_ms: () => performance.now(), frame_ms: () => began, mark: (k, a, b, p, n) => perf?.mark(k, a, b, str(p, n)),
+    size: (p, n) => u32(p, n).set([W, H]), canvas: n => { cap = n >>> 0; if (!ran) fit() }, now_ms: () => performance.now(), frame_ms: () => began, mark: (k, a, b, p, n) => perf?.mark(k, a, b, str(p, n)),
     present: () => { readTimers(); due = true },
     capture_mouse: on => { wanted = !!on; if (on) grab(); else document.exitPointerLock?.() },
     gamepad_set: (i, p, n) => { if (i < 8) scripted[i] = f32(p, n).slice() },
