@@ -64,7 +64,9 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   // When each step of the start was last done, in seconds. A start of more than ten seconds writes them all to the console, in one line,
   // so that a rare long one names its step; one that has not ended after a minute does so then. Nothing is sent anywhere.
   const begun = performance.now(), secs = () => ((performance.now() - begun) / 1000).toFixed(1), steps = new Map(); let starting = true, slow = 0, slowest = ''
-  const step = n => { if (starting) { steps.delete(n); steps.set(n, secs()) } }, away = () => { if (document.hidden) step('page hidden') }
+  // Measurements: perf.js, fetched for BONES_PROFILE=1 or when somebody presses Ctrl+Alt+P. Else `perf` is null, and nothing is measured.
+  let perf = null; const watch = () => import('./perf.js').then(m => { perf = m.start({ early: [...steps], begun }) }).catch(e => console.warn('[bones] no measurements: ' + (e.message || e))); if (params.get('BONES_PROFILE') === '1') await watch()
+  const step = n => { if (starting) { perf?.step(n); steps.delete(n); steps.set(n, secs()) } }, away = () => { if (document.hidden) step('page hidden') }
   const started = whole => { if (!starting) return; starting = false; if (secs() > 10) console.info(`[bones] a long start, ${whole ? '' : 'not over after '}${secs()} s: ${[...steps].map(([n, t]) => n + ' ' + t).join(', ')}${slow ? `; slowest pipeline ${(slow / 1000).toFixed(1)} s, ${slowest}` : ''}`) }
   away(); document.addEventListener('visibilitychange', away); setTimeout(started, 60000)
   // Chrome starts its sound service only when a page needs it, and `new AudioContext` then stands still for it, half a second in
@@ -365,6 +367,7 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   for (const n of ['pointerup', 'pointercancel']) canvas.addEventListener(n, e => { const [x, y] = at(e); if (e.pointerType === 'touch') ev(13, e.pointerId, x, y); else press(n === 'pointerup' ? e.buttons : 0, x, y) })
   canvas.addEventListener('wheel', e => { ev(7, 0, -e.deltaX / 100, -e.deltaY / 100); e.preventDefault() }, { passive: false }); canvas.addEventListener('contextmenu', e => e.preventDefault())
   const env = {}; for (const [k, f] of Object.entries(gpu)) env['bones_gpu_' + k] = safe(f, k === 'submit' || k === 'read_poll' ? -1 : 0); for (const [k, f] of Object.entries(plat)) env['bones_plat_' + k] = safe(f)
+  perf?.functions(env)
   const threads = await threaded(wasmUrl.replace(/\.wasm$/, '.threads.wasm'), env, step)
   if (threads) {
     X = threads.X; mem = threads.memory; shared = true
@@ -383,6 +386,8 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
     await mapped(b); const p = new Uint8Array(b.getMappedRange()), rgba = new Uint8ClampedArray(w * h * 4); for (let y = 0, o = 0; y < h; y++) for (let i = y * row, end = i + w * 4; i < end; i += 4, o += 4) { rgba[o] = p[i + 2]; rgba[o + 1] = p[i + 1]; rgba[o + 2] = p[i]; rgba[o + 3] = 255 } b.destroy(); return { w, h, rgba } }
   const game = X.bones_start(); step('game started'); if (late.length) settle(); const state = { frames: 0, errors: () => errCount, text: () => errs, busy: () => behind, threads: () => 1 + (threads ? X.bones_helpers() : 0), device: D, link, picture }
   const frame = () => X.bones_frame(game)
+  const measure = () => { if (!perf) return; X = perf.game(X); state.perf = perf.join({ device: D, adapter: D.adapterInfo ?? adapter?.info, size: () => [W, H], threads: state.threads, memory: () => mem.buffer.byteLength, late: () => late.length, loading: () => starting }) }; measure()
+  addEventListener('keydown', e => { if (e.ctrlKey && e.altKey && e.code === 'KeyP' && !perf) watch().then(measure) })
   // Whoever plays with others goes on 20 times a second while the graphics card is busy with something new: they would take a longer silence for a farewell.
   const talks = () => socks.some(s => s)
   const round = t0 => { seen = performance.now(); if (!ran) step('first frame'); if (starting && !behind && quiet > 2) started(true); if (link?.hold || behind && (quiet > 2 && !(t0 - began > 45 && talks()) || soon() || ahead++ > 200)) return; if (!behind) fit(); began = t0; do { made = false; try { frame() } catch (e) { quit = true; threads?.end(); stopped('The game stopped: ' + (e.message || e)); throw e } ran = true; if (!behind && due) state.frames++; if (quiet < 3) quiet = made || !due ? 0 : quiet + 1; if (late.length && due) hang(); if (!behind) { if (fresh) settle(); else show() } } while (!behind && link?.fast && performance.now() - t0 < 14) }, loop = t0 => { if (quit) return; round(t0); requestAnimationFrame(loop) }

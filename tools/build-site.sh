@@ -17,7 +17,7 @@ if [ -n "$want" ]; then
     cp -R "$d" "$w/games/"; [ ! -d "${d}_api" ] || cp -R "${d}_api" "$w/games/"; (cd "$w" && tools/build-web.sh "$g" "$here/build/site-demos/out/$g"); o=site/demo/$g; mkdir -p "$o"; find "$o" -type f ! -name 'film.*' -delete  # the film is made by tools/film-demo.sh
     cp -R "$w/out/$g/." "$o/"; gzip -9nc "$o/game.wasm" > "$o/game.wasm.gzip"; [ ! -f "$o/game.threads.wasm" ] || gzip -9nc "$o/game.threads.wasm" > "$o/game.threads.wasm.gzip"
     gzip -9nc "$o/wgsl.wasm" > site/demo/wgsl.wasm.gzip; cp "$o/webgl.js" site/demo/; chmod 644 site/demo/w*  # one copy for all demos
-    rm -f "$o/game.wasm" "$o/game.threads.wasm" "$o/index.html" "$o/isolate.js" "$o/webgl.js" "$o/wgsl.wasm"; chmod 644 "$o"/*.wasm.gzip
+    rm -f "$o/game.wasm" "$o/game.threads.wasm" "$o/index.html" "$o/isolate.js" "$o/perf.js" "$o/webgl.js" "$o/wgsl.wasm"; chmod 644 "$o"/*.wasm.gzip
     if [ ! -f "$d/still.webp" ]; then echo "$g: no $d/still.webp"
     elif command -v cwebp >/dev/null; then cwebp -quiet -q 74 -resize 960 0 "$d/still.webp" -o "$o/small.webp"
     else ffmpeg -v error -y -i "$d/still.webp" -vf scale=960:-2 -quality 74 "$o/small.webp"; fi
@@ -32,7 +32,7 @@ case $a in http://*|https://*) ;; *) echo "not an address: $a" >&2; exit 1;; esa
 for f in index.html sitemap.xml; do sed -e "s|@ADDRESS@|$a|g" "site/$f" > "$out/$f"; done
 node tools/site-pictures.mjs --check; node tools/site-shelf.mjs --check; cp tools/agent/search.mjs "$out/shelf/search.js"
 rm -rf "$out/film" "$out/img/small/from.json"
-node tools/site-cards.mjs "$out"
+node tools/site-cards.mjs "$out"; cp engine/rhi/web/perf.js "$out/demo/"  # one copy for all demos, fetched by whoever measures
 sed "s|href=\"index.html\"|href=\"$a/\"|" site/404.html > "$out/404.html"
 [ ! -f docs/llms.txt ] || cp docs/llms.txt "$out/"  # what an agent should read, at the address where agents look for it
 echo "Sitemap: $a/sitemap.xml" > "$out/robots.txt"
