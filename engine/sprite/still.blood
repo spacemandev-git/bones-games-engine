@@ -1,0 +1,92 @@
+namespace sprite
+
+/// A part of the picture that looks as it did in the frame before, such as the land of a level, ready to be drawn again. It reaches a quarter of the view further
+/// on every side, so that the camera may move a while before it is put anew.
+struct Still {
+    id: u64
+    /// What it looked like, in numbers of whoever put it.
+    what: Vec<u32> = []
+    drops: u32 = 0
+    view: View
+    /// The frame it was last asked for in.
+    turn: u64 = 0
+    ready: bool = false
+    keys: Vec<u64> = []
+    runs: Vec<Run> = []
+    raw: Vec<u32> = []
+    /// A number made of `raw`, by which a painter knows it again.
+    mark: u64 = 0
+    /// Whether it is in the picture.
+    laid: bool = false
+}
+/// Few long runs stay on the graphics card and are drawn from there. Short ones, such as rows with figures between them, would take a draw call each, and that
+/// costs more than sending them.
+fn Still.on_card(s: Still) -> bool { s.laid && s.raw.len() >= s.keys.len() * 256 * INST }
+fn Still.count(s: Still) -> u64 { s.raw.len() / INST }
+/// What the batch held when a still part was begun.
+struct Aside { at: u64, view: View, keys: Vec<u64>, runs: Vec<Run>, raw: Vec<u32>, last: u64, sorted: bool }
+
+/// For a part of the picture that is often the same for many frames and has many sprites. `id` tells it from others in this batch, `what` holds every number that
+/// decides how it looks, but for the camera. When this gives true, put the part, with `put` only and by the `view` of the batch, which may be wider now, and call
+/// `end_still`. When it gives false the part is in the picture already. `Batch.tiles` and `Map.draw` of `art` do this by themselves.
+pub fn Batch.begin_still(mut b: Batch, id: u64, what: [u32]) -> bool {
+    let v = b.view
+    // Only where moving the view leaves everything on the same pixels. A `Camera` sees to that.
+    if v.glide && ((v.left * v.grain()).round() - v.left * v.grain()).abs().max(((v.top * v.grain()).round() - v.top * v.grain()).abs()) > 0.05 || b.aside is .Some(_) { return true }
+    let k = b.stills.len()
+    for i in 0..b.stills.len() { if b.stills[i].id == id { k = i } }
+    if k == b.stills.len() { b.stills.push(Still { id, view: v }) }
+    let o = b.stills[k].view
+    let same = b.stills[k].turn > 0 && b.stills[k].drops == b.sheet.drops && o.scale == v.scale && o.fine == v.fine && o.pixel == v.pixel && o.glide == v.glide && b.stills[k].what.view_of() == what
+    b.stills[k].turn = b.turn
+    if !same {
+        // Not kept yet: something that changes in every frame would only cost more.
+        b.stills[k].what = [w for w in what]
+        b.stills[k].drops = b.sheet.drops
+        b.stills[k].view = v
+        b.stills[k].ready = false
+        return true
+    }
+    if b.stills[k].ready && o.left <= v.left && o.top <= v.top && o.left + o.w >= v.left + v.w && o.top + o.h >= v.top + v.h {
+        b.lay(k)
+        return false
+    }
+    b.aside = .Some(Aside { at: k, view: v, keys: std.mem.take(mut b.keys), runs: std.mem.take(mut b.runs), raw: std.mem.take(mut b.raw), last: b.last, sorted: b.sorted })
+    // The room of the last time is used again.
+    b.keys = std.mem.take(mut b.stills[k].keys)
+    b.runs = std.mem.take(mut b.stills[k].runs)
+    b.raw = std.mem.take(mut b.stills[k].raw)
+    b.wipe()
+    let (x, y) = ((v.w * 0.25).ceil(), (v.h * 0.25).ceil())
+    b.view = View { left: v.left - x, top: v.top - y, w: v.w + x * 2.0, h: v.h + y * 2.0, ..v }
+    true
+}
+pub fn Batch.end_still(mut b: Batch) {
+    let .Some(a) = std.mem.take(mut b.aside) else { return }
+    b.stills[a.at].view = b.view
+    b.stills[a.at].ready = true
+    b.stills[a.at].keys = std.mem.replace(mut b.keys, a.keys)
+    b.stills[a.at].runs = std.mem.replace(mut b.runs, a.runs)
+    b.stills[a.at].raw = std.mem.replace(mut b.raw, a.raw)
+    let mark = b.stills[a.at].raw.len()
+    for w in b.stills[a.at].raw { mark = (mark ^ w.to_u64()).rotate_left(23).wrapping_mul(0x9e3779b97f4a7c15) }
+    b.stills[a.at].mark = mark
+    b.view = a.view
+    b.last = a.last
+    b.sorted = a.sorted
+    b.lay(a.at)
+}
+/// Adds the runs of a still part.
+fn Batch.lay(mut b: Batch, k: u64) {
+    let n = b.stills[k].keys.len()
+    b.stills[k].laid = true
+    for i in 0..n {
+        let key = b.stills[k].keys[i] >> 28 << 28
+        let to = if i + 1 < n { b.stills[k].runs[i + 1].from } else { (b.stills[k].raw.len() / INST).to_u32() }
+        b.start(key, k.to_u32() + 1, b.stills[k].runs[i].from, to)
+    }
+    b.stilled += b.stills[k].raw.len() / INST
+    b.last = 0xffffffffffffffff
+}
+/// How many sprites of the picture were there before and are drawn again.
+pub fn Batch.keeps(b: Batch) -> u64 { b.stilled }

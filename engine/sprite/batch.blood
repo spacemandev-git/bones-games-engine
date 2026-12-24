@@ -25,34 +25,50 @@ namespace sprite
     pub upright: bool = false
 }
 const INST: u64 = 12
+/// Neighbours with the same layer and order, which move together: from `from` on in the numbers of the batch, or a part of a still.
+@derive(Copy) struct Run { from: u32, still: u32 = 0, a: u32 = 0, z: u32 = 0 }
 /// Everything to draw this frame. Fill it between `begin` and `Painter.draw`.
 pub struct Batch {
     pub sheet: Sheet
     pub view: View = View {}
     pub lights: Vec<Light> = []
-    /// Neighbours with the same layer and order are one run and move together. A key is the place of a run in the drawing order, and below it its number.
+    /// A key is the place of a run in the drawing order, and below it its number.
     keys: Vec<u64> = []
-    /// The first sprite of each run in `raw`.
-    from: Vec<u32> = []
+    runs: Vec<Run> = []
     spare: Vec<u64> = []
     raw: Vec<u32> = []
     /// Where the last sprite is in the drawing order.
     last: u64 = 0xffffffffffffffff
     sorted: bool = true
     out: Vec<u32> = []
+    stills: Vec<Still> = []
+    /// How many sprites of stills are in the picture.
+    stilled: u64 = 0
+    aside: Option<Aside> = Option.None
+    /// Counts the frames.
+    turn: u64 = 0
 }
 pub fn Batch.new() -> Batch { Batch { sheet: Sheet.new() } }
 pub fn Batch.begin(mut b: Batch, v: View) {
     b.view = v
     b.lights.clear()
+    b.stilled = 0
+    for s in mut b.stills { s.laid = false }
+    b.turn += 1
+    let now = b.turn
+    // What nobody asked for in the last frame is forgotten.
+    b.stills.retain { s => s.turn + 1 >= now }
+    b.wipe()
+}
+fn Batch.wipe(mut b: Batch) {
     b.keys.clear()
-    b.from.clear()
+    b.runs.clear()
     b.raw.clear()
     b.last = 0xffffffffffffffff
     b.sorted = true
 }
 /// How many sprites are on the screen.
-pub fn Batch.count(b: Batch) -> u64 { b.raw.len() / INST }
+pub fn Batch.count(b: Batch) -> u64 { b.raw.len() / INST + b.stilled }
 /// Adds a sprite. One that is off the screen costs almost nothing.
 pub fn Batch.put(mut b: Batch, s: Sprite) {
     let c = b.sheet.cells[s.cell.to_u64()]
@@ -94,11 +110,14 @@ fn place(s: Sprite) -> u64 { std.num.clamp(s.layer + 2048, 0, 4095).to_u64() << 
 /// Says where the next sprite goes, before its numbers are added.
 fn Batch.enter(mut b: Batch, key: u64) {
     if key == b.last { return }
-    let i = b.keys.len()
-    if i > 0 && b.last > key { b.sorted = false }
     b.last = key
+    b.start(key, 0, 0, 0)
+}
+fn Batch.start(mut b: Batch, key: u64, still: u32, a: u32, z: u32) {
+    let i = b.keys.len()
+    if i > 0 && b.keys[i - 1] > key | i { b.sorted = false }
     b.keys.push(key | i)
-    b.from.push((b.raw.len() / INST).to_u32())
+    b.runs.push(Run { from: (b.raw.len() / INST).to_u32(), still, a, z })
 }
 fn texel(u: f32, v: f32) -> u32 { (u * 16.0).to_u32() | (v * 16.0).to_u32() << 16 }
 /// A whole picture of the sheet under any flat transform: its middle at `x`, `y`, and from there to the middle of its right side (`ax`, `ay`) and of its
@@ -182,38 +201,48 @@ fn Batch.rank(mut b: Batch) {
     if !b.sorted { sort_keys(mut b.keys, mut b.spare) }
     b.sorted = true
 }
-/// The sprites of a run: from this one up to that one of `raw`.
-fn Batch.run(b: Batch, key: u64) -> (u64, u64) {
+/// The numbers of the sprites of a run.
+fn Batch.run(b: Batch, key: u64) -> [u32] {
     let i = key & 0xfffffff
-    (b.from[i].to_u64(), if i + 1 < b.from.len() { b.from[i + 1].to_u64() } else { b.count() })
+    let r = b.runs[i]
+    if r.still > 0 { return b.stills[r.still.to_u64() - 1].raw[r.a.to_u64() * INST..r.z.to_u64() * INST] }
+    b.raw[r.from.to_u64() * INST..if i + 1 < b.runs.len() { b.runs[i + 1].from.to_u64() * INST } else { b.raw.len() }]
 }
-/// Sends the sprites in drawing order.
-fn Batch.send(mut b: Batch, to: rhi.Buffer) needs { rhi.Host } {
-    b.rank()
-    if b.count() < b.keys.len() * 512 {
-        b.sort()
-        rhi.write_u32(to, 0, b.out)
+/// Whether the card keeps the sprites of a run.
+fn Batch.on_card(b: Batch, key: u64) -> bool {
+    let s = b.runs[key & 0xfffffff].still.to_u64()
+    s > 0 && b.stills[s - 1].on_card()
+}
+/// Sends `n` sprites in drawing order to the sprite `from` of a buffer: all but those that the card keeps.
+fn Batch.send(mut b: Batch, to: rhi.Buffer, from: u64, n: u64) needs { rhi.Host } {
+    if n < b.keys.len() * 512 {
+        b.sort(n, false)
+        if n > 0 { rhi.write_u32(to, from * INST * 4, b.out) }
         return
     }
     // Long runs need no copy in between.
-    let at: u64 = 0
+    let at = from * INST
     for k in b.keys {
-        let (a, z) = b.run(k)
-        rhi.write_u32(to, at * INST * 4, b.raw[a * INST..z * INST])
-        at += z - a
+        if b.on_card(k) { continue }
+        let r = b.run(k)
+        rhi.write_u32(to, at * 4, r)
+        at += r.len()
     }
 }
-/// Puts the sprites in drawing order, all in one piece.
-fn Batch.sort(mut b: Batch) {
+/// Puts `n` sprites in drawing order, all in one piece: every one, or without those that the card keeps.
+fn Batch.sort(mut b: Batch, n: u64, all: bool) {
     b.rank()
-    b.out.truncate(b.raw.len())
-    while b.out.len() < b.raw.len() { b.out.push(0) }
+    let out = std.mem.take(mut b.out)
+    out.truncate(n * INST)
+    while out.len() < n * INST { out.push(0) }
     let at: u64 = 0
     for k in b.keys {
-        let (a, z) = b.run(k)
-        let _ = std.slice.copy_from(mut b.out.slice_mut(at, at + (z - a) * INST), b.raw[a * INST..z * INST])
-        at += (z - a) * INST
+        if !all && b.on_card(k) { continue }
+        let r = b.run(k)
+        let _ = std.slice.copy_from(mut out.slice_mut(at, at + r.len()), r)
+        at += r.len()
     }
+    b.out = out
 }
 const DIGIT: u64 = 11
 /// Sorts by the bits from 28 on; equal ones keep their order. Counts digit by digit, and leaves out those in which all keys agree: often that is all but one.
@@ -251,7 +280,7 @@ fn sort_keys(mut keys: Vec<u64>, mut spare: Vec<u64>) {
 /// What `lean` and `net` put is left out.
 pub fn Batch.picture(mut b: Batch) -> Art {
     let a = Art.new(b.view.w.ceil().to_i32(), b.view.h.ceil().to_i32())
-    b.sort()
+    b.sort(b.count(), true)
     for i in 0..b.out.len() / INST {
         let w = [b.out[i * INST + k] for k in 0..INST]
         if w[7] & (TRIANGLE | LEANING) != 0 { continue }
@@ -275,8 +304,13 @@ pub fn Batch.picture(mut b: Batch) -> Art {
         } }
     }
     // Still there for the painter.
+    b.wipe()
+    b.stilled = 0
+    for s in mut b.stills { s.laid = false }
     b.raw = b.out.clone()
-    b.keys = if b.count() > 0 { [0] } else { [] }
-    b.from = if b.count() > 0 { [0] } else { [] }
+    if b.raw.len() > 0 {
+        b.keys = [0]
+        b.runs = [Run { from: 0 }]
+    }
     a
 }
