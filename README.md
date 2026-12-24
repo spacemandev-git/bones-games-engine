@@ -336,6 +336,7 @@ build/model_demo guide recipes      # teaches the language
 - **[tools/record](docs/WORLD_DATA.md)**: plays a game by itself, for hours, and writes what happened as training data, each frame with its action, distances, things and motion.
 - **[episode](engine/episode/README.md)**: the files and hashes of such recordings.
 - **[bench](engine/bench/README.md)**: tasks, runs and the tables that say who plays better: [the guide](docs/BENCH.md). `tools/bones players` finds faults with players of the same kind: [Players](docs/PLAYERS.md).
+- **[pilot](engine/pilot/README.md)** and **[tester](engine/tester/README.md)**: how these programs learn the keys, find their way and prove a fault. They need no process, so a page can use them too.
 - **[hotload](engine/hotload/README.md)**: swaps the code of a running game in 0.2 to 0.4 s and keeps its state.
 
 ## How agents work with it
@@ -422,7 +423,7 @@ The package READMEs name further limits.
 
 ## Packages
 
-63 packages under `engine/`. Most depend only on the foundation ones and take plain data from the others. `stage`, `cast`, `kit` and `theatre` are built from several.
+65 packages under `engine/`. Most depend only on the foundation ones and take plain data from the others. `stage`, `cast`, `kit` and `theatre` are built from several.
 
 | Group | Packages |
 | --- | --- |
@@ -432,7 +433,7 @@ The package READMEs name further limits.
 | Motion | `phys` `vehicle` `cloth` `ruin` `fluid` `anim` `cast` |
 | Play | `kit` `logic` `nav` `net` `lobby` `rtc` `p256` `ws` `realm` `organ` `graft` `nerve` `wasm` `residents` |
 | Senses | `mixer` `ui` `sprite` `art` `puppet` `letters` `lines` `seq` `theatre` |
-| Making | `model` `asset` `blocks` `gltf` `agent` `hotload` `episode` `bench` |
+| Making | `model` `asset` `blocks` `gltf` `agent` `hotload` `episode` `bench` `pilot` `tester` |
 
 How they fit together: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Commands for people: `tools/blood check`, `tools/test.sh NAME` (tests of one package; without a name all of them and 26 other suites), `tools/blood lint`.
 Use `tools/blood` instead of `blood`: it limits how many compilers run at once.
