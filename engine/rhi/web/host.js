@@ -158,39 +158,50 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   // A pipeline that cannot be made is made once more in the plain way, which reports why. A layout taken from the shader is asked for at once: no waiting there.
   // The parts of a shader between //#more and //#end are left out until `more`; then a pipeline of such shaders is made again when it is next used.
   let more = false; const wholes = new WeakMap(), marked = /\/\/#more[^]*?(?=\/\/#end|$)/g
-  // A line `//#later` says that the first picture needs no pipeline of this shader, or none of the entry points it names: they are made last.
-  const laters = new WeakMap(), later = s => { const l = s && laters.get(s.module); return !!l && (!l[0] || l.includes(s.entryPoint)) }
-  const module = code => { const cut = !more && code.includes('//#more'), m = D.createShaderModule({ code: cut ? code.replace(marked, t => t.replace(/[^\n]/g, ' ')) : code }), l = /^\/\/#later(.*)$/m.exec(code); if (cut) wholes.set(m, { code }); if (l) laters.set(m, l[1].trim().split(/\s+/)); return m }
-  const whole = s => { const w = s && wholes.get(s.module); return w ? { ...s, module: w.module ??= D.createShaderModule({ code: w.code }) } : s }
+  // A line `//#later` says that a picture can do without the pipelines of this shader, or of the entry points it names, until they are made: they are made last,
+  // and what is drawn with one before is left out, until all marked ones of that shader are there:
+  // plants fill the depth with one and are lit with another. Not where making them holds up the page all the same, and not with BONES_WHOLE=1, for pictures to compare.
+  const laters = new WeakMap(), later = s => { const l = s && laters.get(s.module); return l && (!l.names[0] || l.names.includes(s.entryPoint)) ? l.pipes : null }
+  const module = code => { const cut = !more && code.includes('//#more'), m = { code: cut ? code.replace(marked, t => t.replace(/[^\n]/g, ' ')) : code }, l = /^\/\/#later(.*)$/m.exec(code); if (cut) wholes.set(m, { code }); if (l) laters.set(m, { names: l[1].trim().split(/\s+/), pipes: [] }); return m }
+  // Browsers read a shader when its module is made, one after the other, and a game brings a megabyte of them. So each is made with its first pipeline.
+  const read = m => m.made ??= D.createShaderModule({ code: m.code }), real = d => { const e = { ...d }; for (const k of ['vertex', 'fragment', 'compute']) if (d[k]) e[k] = { ...d[k], module: read(d[k].module) }; return e }
+  const whole = s => { const w = s && wholes.get(s.module); return w ? { ...s, module: w.module ??= { code: w.code } } : s }
   // What waits for a pipeline that is made again before its turn came waits for the new one; the old one, if it comes late, counts for nothing.
-  const build = (q, d, make, soon) => { const last = later(d.fragment ?? d.compute ?? d.vertex); fresh = made = true; const now = q.now = () => q.p ??= D[make](d); q.p = undefined; q.asked = false; if (d.layout === 'auto') { q.now(); q.done?.(); return }
+  const build = (q, d, make, soon) => { const last = q.last = later(d.fragment ?? d.compute ?? d.vertex); if (last && !last.includes(q)) last.push(q); fresh = made = true; const now = q.now = () => q.p ??= D[make](real(d)); q.p = undefined; q.asked = false; if (d.layout === 'auto') { q.now(); q.done?.(); return }
     q.wait = new Promise(r => { const before = q.done, done = q.done = () => { before?.(); r() }
-      q.start = () => { q.start = null; making++; const t = performance.now(); const asked = D[soon](d); if (starting) Q.submit([]); asked.then(p => { if (q.now === now) q.p ??= p }, () => { if (q.now === now) q.now() }).then(() => { making--; seen = performance.now(); if (starting) { step('pipelines'); if (seen - t > slow) { slow = seen - t; slowest = d.compute?.entryPoint ?? d.vertex.entryPoint + ' ' + (d.fragment?.entryPoint ?? '') } } done(); fill() }) } }); (last ? idle : spare).push(q); fill() }
+      q.start = () => { q.start = null; making++; const t = performance.now(); D[soon](real(d)).then(p => { if (q.now === now) q.p ??= p }, () => { if (q.now === now) q.now() }).then(() => { making--; seen = performance.now(); if (starting) { step('pipelines'); if (seen - t > slow) { slow = seen - t; slowest = d.compute?.entryPoint ?? d.vertex.entryPoint + ' ' + (d.fragment?.entryPoint ?? '') } } done(); fill() }) } }); (last ? idle : spare).push(q); fill() }
   const pipeline = (d, make, soon) => { const q = {}, parts = ['vertex', 'fragment', 'compute'].filter(k => d[k] && wholes.has(d[k].module)), all = () => build(q, { ...d, ...Object.fromEntries(parts.map(k => [k, whole(d[k])])) }, make, soon)
     if (more) all(); else { build(q, d, make, soon); if (parts.length) q.more = all } return put(PIPE, q) }
-  // Some at a time, or Safari's engine starts them all and each waits for all. Those a submit needs go first, in their order: the others may never be drawn with.
-  // Chrome shares them out well by itself (only Chrome has `userAgentData`). It gets all at once while the game loads: a game asks for its pipelines and then
-  // builds its world for seconds in the same frame, in which none that is done could make room for the next. And it keeps what it is asked for to itself until
-  // the frame ends, unless something is submitted, hence the empty submit in `build`.
-  const first = [], spare = [], idle = [], crew = Math.min(16, 2 * (navigator.hardwareConcurrency || 8)), eager = () => !!navigator.userAgentData && !old; let making = 0, seen = performance.now()
-  const want = q => { if (!q.asked) { q.asked = true; lacking++; q.wait.then(() => { lacking-- }); if (q.start) { first.push(q); queueMicrotask(fill) } } return q.wait }
-  // Those for later wait in Chrome until the game runs, and are made two at a time beside it. Others stand still meanwhile, so there they belong to the loading.
-  const fill = () => { while (starting && eager() || making < crew + (performance.now() - seen) / 25) { const q = first.shift() ?? spare.shift() ?? (eager() && (starting || making > 1) ? undefined : idle.shift()); if (!q) return; q.start?.() } }
+  // Those a submit needs go first, in their order: the others may never be drawn with. Some at a time, or Safari's engine starts them all and each waits for all;
+  // and all belong to the loading there, because pictures stand still meanwhile. Chrome (only it has `userAgentData`) shares them out well by itself and
+  // makes them beside the pictures. So it gets all that is needed at once, and the others when the first picture stands, those for later when the game runs.
+  const first = [], extra = [], spare = [], idle = [], crew = Math.min(16, 2 * (navigator.hardwareConcurrency || 8)), chrome = () => !!navigator.userAgentData && !old, bare = params.get('BONES_WHOLE') !== '1' && chrome(); let making = 0, seen = performance.now()
+  const want = (q, without) => { if (!q.asked) { q.asked = true; if (!without) { lacking++; q.wait.then(() => { lacking--; queueMicrotask(fill) }) } if (q.start) { (without ? extra : first).push(q); queueMicrotask(fill) } } return q.wait }
+  const rest = () => { if (!chrome()) return spare.shift() ?? idle.shift(); if (lacking) return; if (extra.length) return extra.shift(); if (shown || !starting) return making < (starting ? crew : 4) && spare.shift() || !starting && making < 2 && idle.shift() }
+  const fill = () => { while (chrome() || making < crew + (performance.now() - seen) / 25) { const q = first.shift() ?? rest(); if (!q) return; q.start?.() } }
+  // A game that asks for its pipelines and then builds its world in the same frame leaves the graphics card idle for seconds. After a tenth of one Chrome gets
+  // the others all the same. It would keep them to itself until the frame ends, if nothing were submitted.
+  const rush = () => { if (!chrome()) return fill(); if (!starting || !spare.length || performance.now() - seen < 100) return; for (const q of spare.splice(0)) q.start?.(); Q.submit([]) }
   // The content of a mapped buffer would make the page wait in the same way.
   const mapped = b => b.mapAsync(1).then(() => calm)
-  const show = () => { if (!due) return; due = false; soonest(() => { shown = true }); step(steps.has('first picture') ? 'last picture' : 'first picture'); const E = D.createCommandEncoder(); E.copyTextureToTexture({ texture: T[TEX][1].t }, { texture: ctx.getCurrentTexture() }, [W, H]); Q.submit([E.finish()]) }
+  const show = () => { if (!due) return; due = false; soonest(() => { shown = true; fill() }); step(steps.has('first picture') ? 'last picture' : 'first picture'); const E = D.createCommandEncoder(); E.copyTextureToTexture({ texture: T[TEX][1].t }, { texture: ctx.getCurrentTexture() }, [W, H]); Q.submit([E.finish()]) }
   let fence = null, refusals = 0
   // Whether a name stays below the fence: first by its letters, then by what the browser makes of it, which drops tabs, line breaks and
   // leading spaces from an address. Words like `con` are devices on Windows, with any ending, and no game shall work on one system only.
   const DEVICE = /(^|\/)(con|prn|aux|nul|conin\$|conout\$|(com|lpt)[0-9¹²³]) *(\.[^/]*)?(\/|$)/i, address = n => new URL(n, document.baseURI).href
   const below = (name, root) => { const rest = name.slice(root.length); if (!name.startsWith(root) || /^($|[ /])|[\x00-\x1f\x7f\\:%?#]|\.\.|\/\//.test(rest) || DEVICE.test(rest)) return false; try { return address(name).startsWith(address(root || '.')) } catch { return false } }
   const reads = [], files = [], ready = new Map(), over = new Map(), drops = [], tried = new WeakMap(), link = params.has('BONES_LINK') ? { in: [], send: () => {}, fast: false, hold: false } : null
-  const drop = (k, id) => { const v = get(k, id); if (k === BUF) v.destroy(); if (k === TEX) v.t.destroy(); const s = id & SLOT; T[k][s] = null; gen[k][s] = (gen[k][s] + 1) & 0x7ff; free[k].push(s) }
-  // Sends the words of a submit, or gives a promise for the pipelines they still miss. With `look` it only asks for those.
-  const encode = (w, look) => { const wait = [], E = D.createCommandEncoder(); let i = 0, P = null; const x = () => w[i++], tw = s => { if (!ts || look || !s || s > 64) return undefined; qused.add(s - 1); qnow.add(s - 1); return { querySet: qs, beginningOfPassWriteIndex: s * 2 - 2, endOfPassWriteIndex: s * 2 - 1 } }
-      while (i < w.length) { const op = x(); switch (op) {
-        case 1: { const colorAttachments = Array.from({ length: x() }, () => ({ view: view(x()), resolveTarget: view(x()), loadOp: x() ? 'clear' : 'load', storeOp: x() ? 'store' : 'discard', clearValue: [F(x()), F(x()), F(x()), F(x())] })), dv = x(), dl = x(), ds = x(), dc = F(x()), ro = x(), t = x(); P = E.beginRenderPass({ colorAttachments, depthStencilAttachment: dv ? { view: view(dv), depthReadOnly: !!ro, ...(ro ? {} : { depthLoadOp: dl ? 'clear' : 'load', depthStoreOp: ds ? 'store' : 'discard', depthClearValue: dc }) } : undefined, timestampWrites: tw(t) }); break }
-        case 2: { const q = get(PIPE, x()); if (more && q.more) { q.more(); q.more = null } if (!q.used) q.used = fresh = true; if (q.p) P.setPipeline(q.p); else wait.push(want(q)); break }
+  // What work that is still to be sent apart uses (`encode`) is given back after it.
+  const kept = []; let asides = 0
+  const drop = (k, id) => { const v = get(k, id); if (asides) { kept.push(() => drop(k, id)); return } if (k === BUF) v.destroy(); if (k === TEX) v.t.destroy(); const s = id & SLOT; T[k][s] = null; gen[k][s] = (gen[k][s] + 1) & 0x7ff; free[k].push(s) }
+  // Sends the words of a submit, or gives a promise for the pipelines they still miss. With `look` it only asks for those. Draws whose pipeline is marked `//#later`
+  // and not made yet are left out: SKIP says how many words each has. Work that such pipelines compute, when a submit has nothing else, is sent when they are there, and nothing
+  // waits for it.
+  const SKIP = { 8: 4, 9: 5, 10: 2, 11: 2, 14: 3, 15: 2 }
+  const encode = (w, look) => { const wait = [], apart = [], E = D.createCommandEncoder(); let i = 0, P = null, drawn = false, skip = false, still = false; const x = () => w[i++], tw = s => { if (!ts || look || !s || s > 64) return undefined; qused.add(s - 1); qnow.add(s - 1); return { querySet: qs, beginningOfPassWriteIndex: s * 2 - 2, endOfPassWriteIndex: s * 2 - 1 } }
+      while (i < w.length) { const op = x(); if (skip && SKIP[op]) { i += SKIP[op]; if (op > 11) still = true; continue } switch (op) {
+        case 1: { drawn = true; skip = false; const colorAttachments = Array.from({ length: x() }, () => ({ view: view(x()), resolveTarget: view(x()), loadOp: x() ? 'clear' : 'load', storeOp: x() ? 'store' : 'discard', clearValue: [F(x()), F(x()), F(x()), F(x())] })), dv = x(), dl = x(), ds = x(), dc = F(x()), ro = x(), t = x(); P = E.beginRenderPass({ colorAttachments, depthStencilAttachment: dv ? { view: view(dv), depthReadOnly: !!ro, ...(ro ? {} : { depthLoadOp: dl ? 'clear' : 'load', depthStoreOp: ds ? 'store' : 'discard', depthClearValue: dc }) } : undefined, timestampWrites: tw(t) }); break }
+        case 2: { const q = get(PIPE, x()); if (more && q.more) { q.more(); q.more = null } skip = bare && !q.used && !!q.last?.some(o => !o.p); if (skip) { made = true; for (const o of q.last) if (!o.p) apart.push(o); break } if (!q.used) q.used = fresh = true; if (q.p) P.setPipeline(q.p); else wait.push(want(q)); break }
         case 3: { const s = x(), g = get(GRP, x()), n = x(); P.setBindGroup(s, g, Array.from({ length: n }, x)); break }
         case 4: { const s = x(), b = get(BUF, x()), o = x(), n = x(); P.setVertexBuffer(s, b, o, n || undefined); break }
         case 5: { const b = get(BUF, x()), f = x(); P.setIndexBuffer(b, f ? 'uint32' : 'uint16', x()); break }
@@ -201,7 +212,7 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
         case 10: P.drawIndirect(get(BUF, x()), x()); break
         case 11: P.drawIndexedIndirect(get(BUF, x()), x()); break
         case 12: P.end(); P = null; break
-        case 13: P = E.beginComputePass({ timestampWrites: tw(x()) }); break
+        case 13: skip = false; P = E.beginComputePass({ timestampWrites: tw(x()) }); break
         case 14: P.dispatchWorkgroups(x(), x(), x()); break
         case 15: P.dispatchWorkgroupsIndirect(get(BUF, x()), x()); break
         case 16: E.copyBufferToBuffer(get(BUF, x()), x(), get(BUF, x()), x(), x()); break
@@ -210,20 +221,21 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
         case 19: E.copyTextureToTexture({ texture: get(TEX, x()).t, mipLevel: x(), origin: [x(), x(), x()] }, { texture: get(TEX, x()).t, mipLevel: x(), origin: [x(), x(), x()] }, [x(), x(), x()]); break
         case 20: { const b = get(BUF, x()), o = x(); E.clearBuffer(b, o, x() || undefined); break }
         default: throw Error('submit: bad opcode ' + op) } }
+      if (still && (wait.length || drawn)) { for (const q of apart) wait.push(want(q)) } else { const all = apart.map(q => want(q, true)); if (still && !look && !wait.length) { const c = w.slice(); asides++; Promise.all(all).then(() => { if (!quit) encode(c) }).catch(e => { if (e !== 0) fail(String(e)) }).then(() => { if (!--asides) for (const f of kept.splice(0)) f() }); return } }
       if (wait.length) return Promise.all(wait); if (look) return
       Q.submit([E.finish()]) }
   const gpu = {
     caps: (p, n) => { const L = D.limits, v = [1, +ts, L.maxTextureDimension2D, L.maxStorageBuffersPerShaderStage, Math.min(L.maxStorageBufferBindingSize, 0xffffffff), L.minUniformBufferOffsetAlignment, L.maxComputeInvocationsPerWorkgroup, +D.features.has('float32-filterable'), +D.features.has('texture-compression-bc'), L.maxStorageTexturesPerShaderStage, L.maxSampledTexturesPerShaderStage, L.maxColorAttachments, 0, +D.features.has('texture-compression-astc'), +D.features.has('texture-compression-etc2'), +!!D.webgl]; u32(p, n).set(v.slice(0, n)); return v.length },
     error: (p, n) => { const k = out(errs, p, n); errs = ''; return k }, error_count: () => errCount, note: () => 0,
-    buffer: (size, usage) => (made = true, fill(), put(BUF, born(D.createBuffer({ size: ((size >>> 0) + 3) & ~3, usage })))),
+    buffer: (size, usage) => (made = true, rush(), put(BUF, born(D.createBuffer({ size: ((size >>> 0) + 3) & ~3, usage })))),
     write_buffer: (b, o, p, n) => writeBuf(b, o, u8(p, n)), write_buffer_f32: (b, o, p, n) => writeBuf(b, o, u8(p, n * 4)), write_buffer_u32: (b, o, p, n) => writeBuf(b, o, u8(p, n * 4)),
-    texture: (p, n) => { made = true; fill(); const d = u32(p, n); return put(TEX, born({ t: D.createTexture({ dimension: d[0] === 3 ? '3d' : d[0] === 1 ? '1d' : '2d', size: [d[1], d[2], d[3]], mipLevelCount: d[4], sampleCount: d[5], format: FMT[d[6]], usage: d[7] }) })) },
+    texture: (p, n) => { made = true; rush(); const d = u32(p, n); return put(TEX, born({ t: D.createTexture({ dimension: d[0] === 3 ? '3d' : d[0] === 1 ? '1d' : '2d', size: [d[1], d[2], d[3]], mipLevelCount: d[4], sampleCount: d[5], format: FMT[d[6]], usage: d[7] }) })) },
     write_texture: (t, r, rn, p, n) => writeTex(t, [...u32(r, rn)], u8(p, n)), write_texture_f32: (t, r, rn, p, n) => writeTex(t, [...u32(r, rn)], u8(p, n * 4)),
     view: (p, n) => { const d = u32(p, n); return put(VIEW, get(TEX, d[0]).t.createView({ dimension: VD[d[1]], baseMipLevel: d[2], mipLevelCount: d[3] || undefined, baseArrayLayer: d[4], arrayLayerCount: d[5] || undefined, aspect: ['all', 'stencil-only', 'depth-only'][d[6]], format: FMT[d[7]] })) },
     sampler: (p, n) => { const d = u32(p, n); return put(SAMP, D.createSampler({ addressModeU: WRAP[d[0]], addressModeV: WRAP[d[1]], addressModeW: WRAP[d[2]], magFilter: LN[d[3]], minFilter: LN[d[4]], mipmapFilter: LN[d[5]], compare: CMP[d[6]], maxAnisotropy: d[7] || 1, lodMinClamp: F(d[8]), lodMaxClamp: F(d[9]) })) },
     shader: (p, n) => (fresh = true, put(SHAD, module(str(p, n)))), more: () => { more = true },
-    try_shader: (p, n) => { D.pushErrorScope('validation'); const m = module(str(p, n)), s = { t: null }; tried.set(m, s); D.popErrorScope()
-      m.getCompilationInfo().then(i => { s.t = i.messages.filter(x => x.type === 'error').map(x => `wgsl:${x.lineNum}:${x.linePos} ${x.message}`).join('\n') }, e => { s.t = String(e) }); return put(SHAD, m) },
+    try_shader: (p, n) => { D.pushErrorScope('validation'); const m = module(str(p, n)), s = { t: null }; read(m); tried.set(m, s); D.popErrorScope()
+      m.made.getCompilationInfo().then(i => { s.t = i.messages.filter(x => x.type === 'error').map(x => `wgsl:${x.lineNum}:${x.linePos} ${x.message}`).join('\n') }, e => { s.t = String(e) }); return put(SHAD, m) },
     shader_state: (id, p, n) => { const m = T[SHAD][id & SLOT], s = m && gen[SHAD][id & SLOT] === id >>> 20 ? tried.get(m) : { t: 'there is no such shader' }; return !s ? 0 : s.t === null ? -1 : out(s.t, p, n) },
     layout: (p, n) => { const e = u32(p, n), entries = []; for (let i = 0; i < e.length; i += 6) { const [binding, visibility, k, a, b, c] = e.subarray(i, i + 6), x = { binding, visibility }
       if (k < 3) x.buffer = { type: ['uniform', 'storage', 'read-only-storage'][k], hasDynamicOffset: !!a }; else if (k === 3) x.texture = { sampleType: ['float', 'unfilterable-float', 'depth', 'uint', 'sint'][a], viewDimension: VD[b], multisampled: !!c }; else if (k === 4) x.sampler = { type: ['filtering', 'non-filtering', 'comparison'][a] }; else x.storageTexture = { access: ['write-only', 'read-only', 'read-write'][a], viewDimension: VD[b], format: FMT[c] }; entries.push(x) } return put(LAY, D.createBindGroupLayout({ entries })) },
