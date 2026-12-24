@@ -131,14 +131,15 @@ const flat = d => ({ 'first picture': d.load.first, 'gap p95': d.gap.p95, 'page 
 const counts = d => ({ draws: d.calls.draws.p50, passes: d.calls.passes.p50, writes: d.calls.writes.p50, bytes: d.calls.bytes.p50, 'objects made': Object.values(d.made).reduce((a, b) => a + b, 0) / d.frames * 60 })
 /// What `compare` needs of a run, for a file.
 export const keep = d => ({ v: 1, at: new Date().toISOString(), size: `${d.info.width}x${d.info.height}`, adapter: d.info.adapter, cold: d.cold, times: flat(d), counts: counts(d) })
-/// Medians that grew by more than 20 % and 0.2 ms, the first picture by 300 ms, or counts by more than 20 % and 10. `gpu` false leaves the GPU out.
-export function compare(old, d, gpu = true) {
+/// Medians that grew by more than 20 % and 1.5 ms, the first picture by 300 ms, or counts by more than 20 % and 10. `gpu` false leaves the GPU out, `quiet` false judges no times at all, only counts.
+/// Processors with little to do change their clocks: the same build took 1.0 and 1.6 ms of the page thread, 1.2 and 2.3 of the GPU. So less than 1.5 ms is told, but is no regression.
+export function compare(old, d, gpu = true, quiet = true) {
   if (!old?.times) throw new Refusal('that file holds no measurement', 'write one with --json FILE')
-  const now = keep(d), out = [], other = ['size', 'adapter', 'cold'].filter(k => old[k] !== now[k])
-  for (const [n, t] of Object.entries(now.times)) { const was = old.times[n] ?? 0; if ((gpu || !n.startsWith('GPU')) && t > was * 1.2 && t - was > (n === 'first picture' ? 300 : 0.2)) out.push(`${n} ${was.toFixed(2)} -> ${t.toFixed(2)} ms`) }
+  const now = keep(d), out = [], little = [], other = ['size', 'adapter', 'cold'].filter(k => old[k] !== now[k])
+  for (const [n, t] of Object.entries(now.times)) { const was = old.times[n] ?? 0; if ((gpu || !n.startsWith('GPU')) && t > was * 1.2 && t - was > (n === 'first picture' ? 300 : 0.2)) (quiet && t - was > 1.5 ? out : little).push(`${n} ${was.toFixed(2)} -> ${t.toFixed(2)} ms`) }
   for (const [n, t] of Object.entries(now.counts)) { const was = old.counts[n] ?? 0; if (t > was * 1.2 && t - was > 10) out.push(`${n} ${Math.round(was)} -> ${Math.round(t)}`) }
   const note = other.length ? ` (not alike: ${other.map(k => `${k} was ${old[k]}, is ${now[k]}`).join('; ')})` : ''
-  return { bad: out.length, text: (out.length ? `REGRESSED since ${old.at.slice(0, 16)}: ${out.join(', ')}` : `no regression since ${old.at.slice(0, 16)}`) + note }
+  return { bad: out.length, text: (out.length ? `REGRESSED since ${old.at.slice(0, 16)}: ${out.join(', ')}` : `no regression since ${old.at.slice(0, 16)}`) + (little.length ? `\n${quiet ? 'grew by less than 1.5 ms, which the clocks of processors at rest do too' : 'not judged, for the machine is busy'}: ${little.join(', ')}` : '') + note }
 }
 
 /// Chrome trace events for ui.perfetto.dev: the host, the game's zones and the GPU side by side, above what the browser says of itself.

@@ -101,10 +101,10 @@ const liveShot = async (ctx, l, g, out) => { const f = shotFile(ctx, g, out); aw
 /// `profile` with `web`: the game runs as fast as the screen asks, with a player's keys, not tick by tick over the link.
 async function profileWeb(ctx, a) {
   game(a.game); const size = sized(a.size, '1280x720'), dpr = range(a.dpr ?? 1, 0.5, 4, 'dpr'), seconds = range(a.seconds ?? 10, 1, 100, 'seconds'), query = new URLSearchParams(settings(a.game, a.env)).toString(); if (a.play !== undefined && a.script !== undefined) throw new Refusal('give play or script, not both')
-  const dir = await blood.build(ctx, a.game, true), crowded = gpuBusy(), m = await browser.measure(dir, { seconds, size, dpr, query, cold: a.cold, traced: true, play: a.script !== undefined ? readText(a.script) : a.play, signal: ctx.signal }), d = browser.digest(m)
-  const key = `${a.game}-${size}${dpr === 1 ? '' : '@' + dpr}-chrome${a.cold ? '-cold' : ''}`, base = join(ROOT, 'build/agent/baselines', key + '.json'), r = existsSync(base) ? browser.compare(JSON.parse(readFileSync(base, 'utf8')), d, !crowded) : { bad: 0, text: 'no baseline yet; keep this one with --save' }, file = ctx.session.path('profile', key + '.json'); writeFileSync(file, browser.trace(m, a.game))
+  const dir = await blood.build(ctx, a.game, true), crowded = gpuBusy(), m = await browser.measure(dir, { seconds, size, dpr, query, cold: a.cold, traced: true, play: a.script !== undefined ? readText(a.script) : a.play, signal: ctx.signal }), d = browser.digest(m), load = busy()
+  const key = `${a.game}-${size}${dpr === 1 ? '' : '@' + dpr}-chrome${a.cold ? '-cold' : ''}`, base = join(ROOT, 'build/agent/baselines', key + '.json'), r = existsSync(base) ? browser.compare(JSON.parse(readFileSync(base, 'utf8')), d, !crowded, !load) : { bad: 0, text: 'no baseline yet; keep this one with --save' }, file = ctx.session.path('profile', key + '.json'); writeFileSync(file, browser.trace(m, a.game))
   if (a.save) { mkdirSync(join(base, '..'), { recursive: true }); writeFileSync(base, JSON.stringify(browser.keep(d))) }
-  return { ok: !m.gpuErrors && !m.errors.length && (!r.bad || !!a.save), text: `${browser.report(d, a.game)}\n${r.text}${a.save ? `\nbaseline saved: ${rel(base)}` : ''}${[busy(), crowded].filter(Boolean).map(n => '\nnote: ' + n).join('')}\ntrace: ${rel(file)} (open in ui.perfetto.dev)` }
+  return { ok: !m.gpuErrors && !m.errors.length && (!r.bad || !!a.save), text: `${browser.report(d, a.game)}\n${r.text}${a.save ? `\nbaseline saved: ${rel(base)}` : ''}${[load, crowded].filter(Boolean).map(n => '\nnote: ' + n).join('')}\ntrace: ${rel(file)} (open in ui.perfetto.dev)` }
 }
 
 export const OPS = {

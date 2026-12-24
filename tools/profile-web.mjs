@@ -25,7 +25,7 @@ for (const g of games) {
     if (dir !== g && (o.build || !existsSync(join(dir, 'game.wasm')))) { console.error(`building ${g} for browsers`); execFileSync('tools/build-web.sh', [g], { stdio: ['ignore', 'ignore', 'inherit'] }) }
     const crowded = gpuBusy(), m = await measure(dir, { seconds, size: o.size, dpr, query: o.query, cold: o.cold, headed: o.headed, traced: !!o.trace, play: o.script ? readFileSync(o.script, 'utf8') : o.play }), d = digest(m); rows.push([name, d]); if (m.gpuErrors || m.errors.length) bad++
     console.log(report(d, name)); for (const n of [busy(), crowded].filter(Boolean)) console.log('note: ' + n)
-    if (o.compare) { const r = compare(JSON.parse(readFileSync(file(o.compare, g), 'utf8')), d, !crowded); console.log(r.text); bad += r.bad }
+    if (o.compare) { const r = compare(JSON.parse(readFileSync(file(o.compare, g), 'utf8')), d, !crowded, !busy()); console.log(r.text); bad += r.bad }
     if (o.trace) { const f = file(o.trace, g), t = told(m); writeFileSync(f, trace(m, name)); console.log(`trace: ${f}, open it in ui.perfetto.dev${t === null ? '' : `; on average a frame takes ${t.toFixed(2)} ms of the page thread by the browser's own count, ${d.page.avg.toFixed(2)} by this tool's`}`) }
     if (o.json) { const f = file(o.json, g); writeFileSync(f, JSON.stringify({ ...keep(d), game: name, digest: d, frames: m.frames })); console.log(`numbers: ${f}`) }
   } catch (e) { bad++; const why = e.refusal ? e.message : String(e.message ?? e).split('\n')[0]; rows.push([name, why.split('\n')[0]]); console.error(`${name}: ${why}`) }
