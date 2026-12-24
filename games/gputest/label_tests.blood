@@ -575,3 +575,83 @@ test "label: a walking figure is where its joints put it, and each spot leads ba
         assert seen > 500 && seen < body && false_seen == 0 && missed <= 2
     }
 }
+
+/// Copies the numbers of a live `what` map, and the places of a `was` map, so that a test can read them.
+const MAPS_WGSL: str = """
+@group(0) @binding(0) var what: texture_2d<u32>;
+@group(0) @binding(1) var was: texture_2d<f32>;
+@group(0) @binding(2) var<storage, read_write> out: array<vec4u>;
+@compute @workgroup_size(1) fn copy(@builtin(global_invocation_id) g: vec3u) { let i = (g.x + g.y * textureDimensions(what).x) * 2u; out[i] = textureLoad(what, g.xy, 0); out[i + 1u] = bitcast<vec4u>(textureLoad(was, g.xy, 0)); }
+"""
+fn maps_of(t: gfx.Truth) -> Vec<u32> needs { rhi.Host } {
+    let size = (t.w * t.h).to_u64() * 32
+    let out = rhi.buffer(size, rhi.BUF_STORAGE | rhi.BUF_COPY_SRC)
+    let l = rhi.layout([rhi.Slot.texture_uint(0, rhi.COMPUTE, .D2), rhi.Slot.texture_raw(1, rhi.COMPUTE, .D2), rhi.Slot.storage(2, rhi.COMPUTE)])
+    let c = rhi.Cmd.new()
+    c.compute(0)
+    c.pipeline(rhi.compute(rhi.shader(MAPS_WGSL), "copy", [l]))
+    c.group(0, rhi.group(l, [rhi.Bind.texture(0, t.what), rhi.Bind.texture(1, t.was), rhi.Bind.buffer(2, out)]))
+    c.dispatch(t.w, t.h, 1)
+    c.end()
+    assert c.submit()
+    let k = rhi.read_start(out, 0, size)
+    let raw: Vec<u8> = Vec.filled(size, 0u8)
+    assert rhi.Host.read_poll(k, 1, mut raw) == 1
+    [std.bytes.load_u32_le(raw, i * 4) for i in 0..size / 4]
+}
+test "label: truth drawn live is that of the recording, at the size of the scene, and costs a picture nothing" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        let near = b.add_mesh(geo.box(math.Vec3.new(1.0, 2.0, 0.5)), geo.Material {})
+        b.name(near, "door", "building")
+        let cam = gfx.Camera { eye: math.Vec3.new(0.0, 0.0, 4.0) }
+        assert f.truth_maps().is_none()
+        b.thing(1)
+        b.push(near, placed_at(-0.4, 0.0, 1.0))
+        let s = labelled(mut f, mut b, cam, SIDE / 2, SIDE / 2, 0.0)
+        // From here on it moves to the right, and the picture is drawn at half the size.
+        f.post.scale = 0.5
+        f.truth = true
+        f.cut()
+        let told: Vec<u32> = []
+        for i in 0..3u32 {
+            b.clear()
+            b.thing(1)
+            b.push(near, placed_at(-0.6 + 0.1 * i.to_f32(), 0.0, 1.0))
+            b.upload()
+            f.begin(SIDE, SIDE, i.to_f64() / 60.0, cam, dim(), [])
+            let c = rhi.Cmd.new()
+            f.begin_opaque(mut c)
+            b.draw(mut c)
+            c.end()
+            f.begin_late(mut c)
+            c.end()
+            f.finish(mut c)
+            assert c.submit()
+            let .Some(t) = f.truth_maps() else { assert false }
+            assert t.w == SIDE / 2 && t.h == SIDE / 2 && t.moved == (i > 0)
+            if i == 2 { told = maps_of(t) }
+        }
+        assert rhi.take_error() == "" && f.labels_waiting() == 0
+        let (wrong, doors): (u32, u32) = (0, 0)
+        for i in 0..s.ids.len() {
+            let at = i * 8
+            let z = f32.from_bits(told[at])
+            if told[at + 1] != s.ids[i] || told[at + 3] != s.classes[i].to_u32() || (z == 0.0) != (s.depth[i] > 1.0e30) { wrong += 1 }
+            if told[at + 1] < 256 { continue }
+            doors += 1
+            if (cam.near / z - s.depth[i]).abs() > 0.0005 || (told[at + 2] & 255) != (s.normals[i * 3].to_i32() & 255).to_u32() { wrong += 1 }
+            // The same spot stood a tenth of a metre further left.
+            let n = (i % (SIDE / 2).to_u64()).to_f32() + 0.5
+            let r = (n - s.camera.k[2]) / s.camera.k[0] * s.depth[i]
+            if f32.from_bits(told[at + 7]) != 1.0 || (f32.from_bits(told[at + 4]) - (r - 0.1)).abs() > 0.001 { wrong += 1 }
+        }
+        dbg((wrong, doors))
+        assert doors > 300 && wrong == 0
+        f.truth = false
+        f.begin(SIDE, SIDE, 1.0, cam, dim(), [])
+        assert f.truth_maps().is_none()
+    }
+}

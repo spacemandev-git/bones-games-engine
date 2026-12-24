@@ -14,6 +14,9 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Ctrl+Alt+P in any game in a browser, or `?BONES_PROFILE=1`: a panel with frames a second, the last gaps, game, host and GPU times, the dearest passes and the quality, and a button that copies a report for an issue.
 - `tools/bones profile GAME --web` plays a game in Chrome as a player does and says on one screen what held it up (the GPU, the page thread, loading or pacing) and what to try first. `node tools/profile-web.mjs` takes several games, finds regressions and writes traces for ui.perfetto.dev.
 - `window.bones.perf()`: every frame in numbers, for your own tools (`docs/PERFORMANCE.md`).
+- `gfx.Frame.truth`: depth, things, classes, normals and motion of the running game as textures (`Frame.truth_maps`), live, at the size of the scene and in browsers too, for a pass of your own to show. Recording them stays with `Frame.labels`.
+- `show_worlds`: what a world model learns from, to walk about in. A line to drag, with the picture on one side and depth, things, classes, normals or motion on the other; the last pictures with the action between them; another street for every number; and “What if?”, four futures simulated from one moment.
+- `show_neon`: every house of the street is a thing with a number of its own in recordings (`ids`), no longer one building.
 
 ### Changed
 - In a browser a game runs in a worker of its own and draws from there, where the browser can do it, else on the page as before ([docs/WEB_THREADS.md](docs/WEB_THREADS.md)). Your game needs no change. A page of your own that reads `window.bones.device` or replaces `requestAnimationFrame` for the game: put `BONES_WORKER=0` into the address.
@@ -23,8 +26,10 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ### Faster
 - A browser page no longer stands still while a game starts, and a busy page no longer holds up the game's pictures ([numbers](docs/PERFORMANCE.md)).
+- The web site draws its 3D demos with at most the pixels of a full HD screen on fine displays such as a MacBook's, less than half of what it drew before: the meadow is smooth from its first second, and the title of The Last Lamps holds 60 pictures a second. A demo that stays under 45 gets a smaller picture, and has its pixels back when that does not help.
 
 ### Fixed
+- A demo of the web site drawn with fewer pixels than the screen has is made larger smoothly. Its lines and letters had uneven steps before, on phones too.
 - In a match of `lobby`, keys, buttons, sticks and touch buttons reached the game only while it was played alone, and effects stood still. Now `while lobby.tick(mut k) { step() }` hands them on, in a room and alone; `start_party` uses it, and dashes once for one press on fast screens too. **If your game has `for _ in 0..lobby.ticks(dt)`**, change it to this loop, or call the new `k.step()` first in each tick. `node tools/net-person.mjs` plays in a room with real keys and a thumb.
 - In a browser, a click was lost when the game had caught the mouse and the mouse lay still.
 - The web site shows the six new packages of 0.4 with pictures, and `tools/test.sh site` tells when its page lacks one.
