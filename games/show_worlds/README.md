@@ -15,7 +15,7 @@ A street at night in the rain, and a line through the picture. On the left of th
 Touch nothing and the courier strolls down the street, then does the round alone, while the line sways and the layers take turns.
 
 ## How it is made
-- The street, its people and its sound are those of `show_neon`, used as a library. The number of a world picks houses, shops, people, rain and hour; the next street is built a little in every frame, so that it is there when it is asked for.
+- The street, its people and its sound are in `market/`: about 430 lamps, wet ground that mirrors, lit air, ten people, and effects and sounds made from text. The number of a world picks houses, shops, people, rain and hour; the next street is built a little in every frame, so that it is there when it is asked for.
 - `gfx.Frame.truth` draws the layers (`truth.blood` colours the one that is shown). They are drawn once for the scene and cost nothing while the line stands at the right edge.
 - "What if?" (`futures.blood`) copies the whole state of the game four times and steps all four with other keys. The one that is chosen becomes the game.
 - The same keys give the same game: two runs of 520 ticks through another world and a chosen future end in the same bytes.
@@ -34,7 +34,7 @@ Measured in Chromium on Linux x86-64 with an NVIDIA RTX 5090, at 3024x1964 (a wi
 It begins at half the pixels in a browser and climbs by `app.Quality`; these runs reached "medium". A fast graphics card hides what the picture costs: an Apple M4, weaker laptops and real phones were **not** measured, nor was the time of the GPU.
 
 ## Limits
-- It records nothing. Files for training come from `tools/bones record show_neon`, see [Worlds to learn from](../../docs/uses/worlds-to-learn-from.md).
+- It records nothing. Files for training come from `tools/bones record show_worlds`, see [Worlds to learn from](../../docs/uses/worlds-to-learn-from.md).
 - Rain, light and glass are in the picture and not in the truth, as in recordings.
 - The four futures share the rain and the sparks of the moment they came from.
 - On graphics without WebGPU all houses have one number.
