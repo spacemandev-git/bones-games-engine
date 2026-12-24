@@ -140,6 +140,7 @@ Use Pillow or another image library for the pictures, as here. `world_data.pictu
 - **Your own player**: `--yours "python3 my_player.py"` lets your program see the state and choose the input; `--script FILE` plays a file. [How it speaks](../../tools/record/README.md#players).
 - **Who plays better?** `tools/bones bench run start_third` lets your program and ours play a task over many worlds and prints a table; `bench models` checks what a model predicts: [Bench](../BENCH.md). A player runs on your machine with your rights; the Bench measures honest players, it does not catch every cheat. No learned model has been measured.
 - **Find faults by playing**: `tools/bones players my_game`: [Players](../PLAYERS.md).
+- **See it before you record**: `tools/dev.sh show_worlds` shows the labels live beside the picture, another world for every number, and four futures of one moment. It records nothing.
 - **Other worlds to begin with**: `rally` (a car on a hill road, three kinds of weather) and `show_neon` (a street at night in the rain) make variants too.
 
 `tools/bones record --help` lists every option.

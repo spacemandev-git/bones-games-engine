@@ -1,0 +1,162 @@
+/// A world is a number. From it come the houses of the street, its hour, its rain, who is out and where one begins.
+namespace show_worlds
+
+/// The light of an hour. The street has its lamps; the sky adds to them.
+struct Hour { name: str, zenith: math.Vec3, horizon: math.Vec3, exposure: f32 = 1.0 }
+fn hours() -> [Hour; 4] {
+    [
+        Hour { name: "blue hour", zenith: v3(0.020, 0.075, 0.26), horizon: v3(0.10, 0.17, 0.34) }
+        Hour { name: "late at night", zenith: math.Vec3.ZERO, horizon: math.Vec3.ZERO }
+        Hour { name: "first light", zenith: v3(0.10, 0.10, 0.24), horizon: v3(0.62, 0.27, 0.20), exposure: 0.92 }
+        Hour { name: "midnight haze", zenith: v3(0.016, 0.045, 0.045), horizon: v3(0.07, 0.15, 0.13) }
+    ]
+}
+fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+/// Numbers beside each other have different hours, so that the next world never looks like the last.
+fn hour_of(v: u64) -> u64 { v % 4 }
+
+/// The night of the street, with the light of the hour behind the clouds.
+const SKY: str = """
+fn sky_n(p: vec2f) -> f32 { let i = floor(p); let f = fract(p); let u = f * f * (3.0 - 2.0 * f); let k = vec2f(127.1, 311.7); let a = fract(sin(dot(i, k)) * 43758.5); let b = fract(sin(dot(i + vec2f(1, 0), k)) * 43758.5); let c = fract(sin(dot(i + vec2f(0, 1), k)) * 43758.5); let d = fract(sin(dot(i + vec2f(1, 1), k)) * 43758.5); return mix(mix(a, b, u.x), mix(c, d, u.x), u.y); }
+fn sky(d: vec3f) -> vec3f {
+  let up = max(d.y, 0.0); let q = d.xz / (up + 0.16); let c = sky_n(q * 1.1) * 0.5 + sky_n(q * 2.6 + 7.0) * 0.3 + sky_n(q * 6.0) * 0.2; let low = exp(-up * 4.5);
+  var o = mix(vec3f(0.0035, 0.0070, 0.0062), vec3f(0.030, 0.040, 0.027), low) * (0.55 + 0.9 * c) + vec3f(0.12, 0.07, 0.025) * exp(-up * 3.2) * (0.3 + 0.6 * c);
+  o += mix(bones.sky_zenith.rgb, bones.sky_horizon.rgb, exp(-up * 2.6)) * (0.62 + 0.62 * c); return select(o, vec3f(0.004, 0.005, 0.004), d.y < -0.02);
+}
+"""
+
+/// What a number chose, in the words shown under it.
+fn facts(v: u64) -> Vec<str> {
+    let people = 1 + agent.choose(v, "people", 8)
+    let dark = agent.between(v, "dark", -0.15, 0.6).max(0.0)
+    let out: Vec<str> = [hours()[hour_of(v)].name.clone(), show_neon.rain_words(show_neon.rain_of(v)), if people == 1 { "1 person out" } else { "${people} people out" }]
+    if dark >= 0.05 { out.push("${(dark * 100.0).round().to_u32()} % of the signs dark") }
+    out
+}
+
+/// The street that comes next, built while one plays: a piece a frame, so that nobody has to wait for it.
+struct Next {
+    v: u64 = 0
+    kit: show_neon.Kit
+    town: show_neon.Town = show_neon.Town {}
+    step: u64 = 0
+    stage: Stage = Stage.Houses
+    vb: rhi.Buffer = rhi.Buffer {}
+    ib: rhi.Buffer = rhi.Buffer {}
+    /// Words that have gone to the graphics card, vertices first.
+    sent: u64 = 0
+}
+@derive(Copy, Eq) enum Stage { Houses, Send, Ready, Given }
+fn Next.new() -> Next { Next { kit: show_neon.Kit.new(420000), stage: Stage.Given } }
+/// Gives back what was built and not used, before another number is begun.
+fn Next.drop(mut n: Next) needs { rhi.Host } {
+    if n.stage == .Send || n.stage == .Ready { for b in [n.vb, n.ib] { rhi.destroy_buffer(b) } }
+    n.stage = .Given
+}
+fn Next.begin(mut n: Next, v: u64) {
+    n.v = v
+    n.town = show_neon.street_of(v)
+    n.kit = show_neon.Kit { words: std.mem.take(mut n.kit.words), idx: std.mem.take(mut n.kit.idx) }
+    n.step = 0
+    n.sent = 0
+    n.stage = .Houses
+}
+/// Words sent at once: a quarter of a megabyte.
+const PIECE: u64 = 65536
+/// One piece of the work.
+fn Next.work(mut n: Next) needs { rhi.Host } {
+    match n.stage {
+        .Houses => {
+            if n.town.house(mut n.kit, n.step) {
+                n.kit.close()
+                n.step += 1
+                return
+            }
+            n.town.rest(mut n.kit)
+            n.kit.close()
+            n.vb = rhi.buffer(n.kit.n * 32, rhi.BUF_VERTEX | rhi.BUF_COPY_DST)
+            n.ib = rhi.buffer(n.kit.m * 4, rhi.BUF_INDEX | rhi.BUF_COPY_DST)
+            n.stage = .Send
+        }
+        .Send => {
+            let all = n.kit.n * 8
+            if n.sent < all {
+                let to = std.num.min(n.sent + PIECE, all)
+                rhi.write_u32(n.vb, n.sent * 4, n.kit.words[n.sent..to])
+                n.sent = to
+            } else if n.sent < all + n.kit.m {
+                let from = n.sent - all
+                let to = std.num.min(from + PIECE, n.kit.m)
+                rhi.write_u32(n.ib, from * 4, n.kit.idx[from..to])
+                n.sent = all + to
+            } else { n.stage = .Ready }
+        }
+        .Ready | .Given => {}
+    }
+}
+/// How far it is, 0..1.
+fn Next.done(n: Next) -> f32 {
+    match n.stage {
+        .Houses => 0.7 * (n.step.to_f32() / 34.0).min(1.0)
+        .Send => 0.7 + 0.3 * n.sent.to_f32() / (n.kit.n * 8 + n.kit.m).to_f32()
+        .Ready | .Given => 1.0
+    }
+}
+/// Puts the finished street where the old one stood.
+fn Next.give(mut n: Next, mut night: show_neon.Night, mut p: show_neon.Play) needs { rhi.Host } {
+    if night.drips > 0 { for b in [night.vb, night.ib, night.edges] { rhi.destroy_buffer(b) } }
+    for g in [night.group, night.ground_group] { if g.id != 0 { rhi.destroy_group(g) } }
+    night.vb = n.vb
+    night.ib = n.ib
+    night.chunks = n.kit.chunks.clone()
+    let e: Vec<f32> = []
+    for q in n.town.edges { for k in [q.0, q.1] { for x in [k.x, k.y, k.z, 0.0] { e.push(x) } } }
+    night.edges = rhi.buffer_f32(e, rhi.BUF_STORAGE)
+    night.drips = n.town.edges.len().to_u32() * 40
+    night.group = rhi.Group {}
+    night.ground_group = rhi.Group {}
+    if night.wide != 0 {
+        night.ground_group = night.bind(night.mirror, night.edges)
+        night.group = night.bind(night.script, night.edges)
+    }
+    p.town = std.mem.replace(mut n.town, show_neon.Town {})
+    p.again(n.v, 0)
+    n.stage = .Given
+}
+
+test "the next number always has another hour, and the same number the same words" {
+    for v in 0..40u64 {
+        assert hour_of(v) != hour_of(v + 1)
+        assert std.text.join(facts(v), ",") == std.text.join(facts(v), ",") && facts(v).len() >= 3
+    }
+    let all: Vec<str> = []
+    for v in 0..40u64 {
+        let w = std.text.join(facts(v), ",")
+        if !all.contains(w) { all.push(w) }
+    }
+    assert all.len() > 34
+}
+test "a street built in pieces is the street built at once" {
+    let n = Next.new()
+    n.begin(5)
+    let i: u64 = 0
+    while n.town.house(mut n.kit, i) {
+        n.kit.close()
+        i += 1
+    }
+    n.town.rest(mut n.kit)
+    n.kit.close()
+    let (vertices, words) = (n.kit.n, n.kit.words[0..4096].to_vec())
+    // The same memory once more, after another street has been in it.
+    n.begin(6)
+    let _ = n.town.house(mut n.kit, 0)
+    n.begin(5)
+    i = 0
+    while n.town.house(mut n.kit, i) {
+        n.kit.close()
+        i += 1
+    }
+    n.town.rest(mut n.kit)
+    n.kit.close()
+    assert n.kit.n == vertices && n.kit.words[0..4096].to_vec() == words && n.town.goals.len() == 3
+}

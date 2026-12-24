@@ -10,6 +10,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ### Added
 - `gfx.Frame.truth`: depth, things, classes, normals and motion of the running game as textures (`Frame.truth_maps`), live, at the size of the scene and in browsers too, for a pass of your own to show. Recording them stays with `Frame.labels`.
+- `show_worlds`: what a world model learns from, to walk about in. A line to drag, with the picture on one side and depth, things, classes, normals or motion on the other; the last pictures with the action between them; another street for every number; and “What if?”, four futures simulated from one moment.
 - `show_neon`: every house of the street is a thing with a number of its own in recordings (`ids`), no longer one building.
 
 ### Changed
