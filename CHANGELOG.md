@@ -20,13 +20,15 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `kit.Voxels` puts cells into a game: drawn, solid, struck, dug, blown up and burning, with chips, dust, flames and sound; rubble that lies straight is land again. `tools/bones new NAME --kind blocks` copies “Three Vaults”, a game of digging, building and blasting; `voxel_demo` has a land and a yard to shoot at.
 - Recipes “A world of blocks to dig and blow up” and “A house of the town that comes down when I blow it up”.
 - `phys.World.grid` is a shape of cells that `set_cells` changes in place; `drop_shape` gives back the memory of shapes no body uses.
-- `ruin`: buildings from a short text (stone, brick, concrete, wood, half-timber, glass, tile) or from your own cut meshes that break where they are hit, carry their weight to the ground and collapse when it finds no way, with budgets for debris, events, snapshots, damage in a few bytes and repair.
-- `kit.Wrecks` puts `ruin` into a game, with materials, dust and noise. `house` makes any house of `town` breakable, in its own colours; `kit.blueprint` is its text. `wreck_demo` is a street of them.
+- `ruin`: buildings from a short text (stone, brick, concrete, wood, half-timber, glass, tile, thatch) or from your own cut meshes that break where they are hit, carry their weight to the ground and collapse when it finds no way. Beams snap with splinters, stone, brick and concrete crack into chips, holes have ragged edges, rubble weighs on the floor it lies on. `ignite` sets wood and thatch on fire: it climbs, spreads, chars, leaves soot on walls, bursts panes and brings the roof down; `douse` puts it out. There are budgets for debris, events, snapshots, damage in a few bytes and repair.
+- `kit.Wrecks` puts `ruin` into a game, with materials, dust, flames and noise. `house` makes any house of `town` breakable, in its own colours; `kit.blueprint` is its text, with the roof's hips, the chimneys, and doors to break in. `wreck_demo` is a street of them. `before` and `after` are the halves of `step`, for games in which something else goes round the same step of the world; `ruin.Ruins` has them too.
 - `ruin`: separate walls take turns at corners, stop at the side of others and carry a roof on their outer edge.
-- Effects `masonry_puff`, `dust_billow`, `splinters` and `glass_shards`.
+- Effects `masonry_puff`, `dust_billow`, `splinters`, `glass_shards` and `house_fire`.
 - `ruin_demo`: a corner of a hamlet to shoot at, roll boulders into, blow up and build again.
 - Recipes “A house that breaks where I hit it” and “Any model of mine that breaks and falls like a building”.
 - `phys.World.recompound` gives a compound shape other parts in place, for walls that lose bricks and wrecks that lose panels.
+- `phys.World.rehull` gives a hull other corners in place, for chips and splinters.
+- `gfx.Batch.remesh` gives a mesh of a model other vertices and triangles while it is shown, and sends only what is new.
 - `terrain.Recipe.describe` knows about 290 words instead of about a hundred: mesas, buttes, badlands, karst, sea stacks, atoll, archipelago, delta, meanders, waterfall, plateau, swamp, savanna, oasis, salt flat, tundra, seasons and trees.
 - Terrain steps `towers` (mesas, buttes, karst, sea stacks), `scarp` (a cliff across the map) and `atoll`; `river meander=` winds and runs out in the sea.
 - `pond=` in a terrain recipe is the smallest lake kept, in square metres. It changes the water, never the heights.

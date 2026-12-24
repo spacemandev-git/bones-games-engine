@@ -1,0 +1,103 @@
+namespace ruin
+
+/// Where to draw flames: a few places that cover all that burns, however much that is. Call `update` once each tick, and keep one effect
+/// that goes on for each number in `all`: move it there, give it the size and the power, and stop it when its number is gone.
+pub struct Flames {
+    pub all: Vec<Flame> = []
+    next: u32 = 1
+    /// Metres between two of them: more when there would be too many.
+    gap: f32 = 1.0
+}
+/// `size` is the half width of what burns there in metres; `power` rises and falls, 0 to 1.
+@derive(Copy) pub struct Flame { pub id: u32, pub pos: math.Vec3, pub size: f32, pub power: f32, site: u32, piece: u32 }
+
+/// Follows the fire, with at most `most` flames.
+pub fn Flames.update(mut f: Flames, r: Ruins, w: phys.World, most: u32) {
+    let hot: Vec<(u32, u32, math.Vec3)> = []
+    // How far each of them has come: small when it catches, strong for a while, then it dies down.
+    let vigour: Vec<f32> = []
+    for k in 0..r.sites.len() {
+        if !r.sites[k].alight { continue }
+        let mid = V0
+        for i in 0..r.sites[k].count { mid = mid.add(r.sites[k].bits[i].at) }
+        mid = r.sites[k].out(mid.scale(1.0 / r.sites[k].count.to_f32()))
+        for i in 0..r.sites[k].heat.len() { if r.sites[k].heat[i] >= 1.0 && r.sites[k].state[i] != GONE && r.sites[k].state[i] != STUMP {
+            hot.push((k.to_u32(), i.to_u32(), r.before_it(w, k, i, mid)))
+            let left = r.sites[k].fuel[i]
+            vigour.push(0.12 + 0.88 * fmin((1.0 - left) * 4.0, 1.0) * fmin(left * 2.5, 1.0))
+        } }
+    }
+    let near_: Vec<f32> = Vec.filled(f.all.len(), 0.0f32)
+    for h in 0..hot.len() { for j in 0..f.all.len() { if hot[h].2.distance(f.all[j].pos) < f.gap { near_[j] += vigour[h] } } }
+    for j in 0..f.all.len() {
+        let a = f.all[j]
+        let own: Option<math.Vec3> = .None
+        // Its piece, or the nearest one that burns close by.
+        let best: (f32, u64) = (f.gap * 1.2, hot.len())
+        for h in 0..hot.len() {
+            if hot[h].0 == a.site && hot[h].1 == a.piece { own = .Some(hot[h].2) }
+            let d = hot[h].2.distance(a.pos)
+            if d < best.0 { best = (d, h) }
+        }
+        if own is .None && best.1 < hot.len() {
+            f.all[j].site = hot[best.1].0
+            f.all[j].piece = hot[best.1].1
+            own = .Some(hot[best.1].2)
+        }
+        let to: f32 = 0.0
+        if own is .Some(p) {
+            f.all[j].pos = if a.pos.distance(p) > 3.0 { p } else { a.pos.lerp(p, 0.15) }
+            // No two alike, and none for long.
+            let mood = 0.72 + 0.38 * ((w.tick % 100000).to_f32() * 0.017 + a.id.to_f32() * 2.4).sin()
+            to = ((0.12 + 0.2 * near_[j]) * mood).clamp(0.08, 1.0)
+        }
+        // Two in one place: the later one dies down.
+        for i in 0..j { if f.all[i].power > 0.0 && f.all[i].pos.distance(a.pos) < f.gap * 0.45 { to = 0.0 } }
+        f.all[j].power = if to > a.power { fmin(a.power + 0.015, to) } else { fmax(a.power - 0.02, to) }
+        f.all[j].size = a.size + (f.gap * (0.45 + 0.55 * a.power) - a.size) * 0.01
+    }
+    f.all = [a for a in f.all if a.power > 0.0]
+    let late: u32 = 0
+    for q in hot {
+        let covered = false
+        for a in f.all { if a.pos.distance(q.2) < f.gap { covered = true } }
+        if covered { continue }
+        if f.all.len().to_u32() >= most {
+            late += 1
+            continue
+        }
+        f.all.push(Flame { id: f.next, pos: q.2, size: 0.3, power: 0.01, site: q.0, piece: q.1 })
+        f.next += 1
+    }
+    f.gap = if late > 0 { fmin(f.gap * 1.02, 4.0) } else if f.all.len().to_u32() * 3 < most * 2 { fmax(f.gap * 0.995, 1.0) } else { f.gap }
+}
+/// Where a flame shows on a piece: over it, or before it, out of doors twice as often as inside.
+fn Ruins.before_it(r: Ruins, w: phys.World, k: u64, i: u64, mid: math.Vec3) -> math.Vec3 {
+    let (b, p) = (r.sites[k].bits[i], r.pose(w, k, i))
+    let d = b.hi.sub(b.lo)
+    let thin = if d.y <= d.x && d.y <= d.z { math.Vec3.Y } else if d.x <= d.z { math.Vec3.X } else { math.Vec3.Z }
+    let n = p.q.mul_vec3(thin)
+    let half = fmin(b.slim() * 0.5, 0.3) + 0.12
+    if n.y.abs() > 0.3 { return p.p.add(n.scale(if n.y > 0.0 { half } else { -half })) }
+    let away = p.p.sub(mid).dot(n) > 0.0
+    p.p.add(n.scale(if away == (i % 3 != 0) { half } else { -half }))
+}
+pub fn Flames.has(f: Flames, id: u32) -> bool {
+    for a in f.all { if a.id == id { return true } }
+    false
+}
+/// A light in the middle of each structure that burns: where, how many flames strong, and how many metres it should reach.
+pub fn Flames.lamps(f: Flames) -> Vec<Lamp> {
+    let out: Vec<(u32, Lamp)> = []
+    for a in f.all {
+        let at = out.len()
+        for i in 0..out.len() { if out[i].0 == a.site { at = i } }
+        if at == out.len() { out.push((a.site, Lamp { pos: V0, power: 0.0, reach: 0.0 })) }
+        let l = out[at].1
+        out[at].1 = Lamp { pos: l.pos.add(a.pos.scale(a.power)), power: l.power + a.power, reach: 0.0 }
+    }
+    for q in mut out { q.1.pos = q.1.pos.scale(1.0 / q.1.power).add(v3(0.0, 0.6, 0.0)) }
+    for a in f.all { for q in mut out { if q.0 == a.site { q.1.reach = fmax(q.1.reach, a.pos.distance(q.1.pos) * 2.0 + 6.0) } } }
+    [q.1 for q in out]
+}
+@derive(Copy) pub struct Lamp { pub pos: math.Vec3, pub power: f32, pub reach: f32 }

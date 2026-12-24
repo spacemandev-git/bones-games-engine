@@ -243,16 +243,19 @@ fn diggings(at: math.Vec3) -> voxel.Map needs { std.tasks.Tasks } fails { voxel.
 
 ### ruin: buildings that break, bear their weight and come down
 ```blood
-fn cottage(mut w: phys.World, mut b: gfx.Batch) -> (ruin.Ruins, u32) needs { rhi.Host } fails { ruin.Bad } {
+fn cottage(mut w: phys.World, mut b: gfx.Batch) -> (ruin.Ruins, ruin.View, u32) needs { rhi.Host } fails { ruin.Bad } {
     let r = ruin.Ruins.new(mut w, ruin.Options {})
     let plan = ruin.build("room stone from 0 0 to 5 4 high 2.4 thick 0.4\ndoor south at 2 wide 1 high 2")?   // or ruin.COTTAGE; ruin.help() lists the words
-    let _ = r.add(mut w, plan, math.Vec3.ZERO, math.Quat.IDENTITY)?
-    (r, b.add(plan.model([])))
+    let id = r.add(mut w, plan, math.Vec3.ZERO, math.Quat.IDENTITY)?
+    let view = ruin.View.new([plan], id, [])                           // what draws it, with the chips of what breaks
+    let model = b.add(view.model())
+    (r, view, model)
 }
-fn cottage_tick(mut r: ruin.Ruins, mut w: phys.World, mut b: gfx.Batch, model: u32, shot: math.Vec3, dir: math.Vec3) needs { std.tasks.Tasks } {
+fn cottage_tick(mut r: ruin.Ruins, mut w: phys.World, mut b: gfx.Batch, mut view: ruin.View, model: u32, shot: math.Vec3, dir: math.Vec3) needs { std.tasks.Tasks, rhi.Host } {
     let _ = r.hit(mut w, shot, dir, 60000.0)                           // joules; heavy bodies break it by themselves
     r.step(mut w)                                                      // instead of w.step(); then r.events for dust and sound, r.changed for nav
-    b.push_skinned(model, math.Mat4.IDENTITY, r.joints(w, 0, 1.0))
+    for f in view.update(r) { b.remesh(model, f.mesh, view.rubble[f.look], f.from, f.from_idx) }
+    b.push_skinned(model, math.Mat4.IDENTITY, view.joints(r, w, 1.0))
 }
 ```
 

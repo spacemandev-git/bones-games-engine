@@ -1,0 +1,330 @@
+namespace ruin
+
+/// The way a chimney takes through floors and roofs, seen from above.
+@derive(Copy) struct Shaft { lo: math.Vec2, hi: math.Vec2, from: f32, to: f32 }
+fn Recipe.shafts(r: Recipe) -> Vec<Shaft> {
+    let out: Vec<Shaft> = []
+    for k in r.items { if k.kind is .Chimney {
+        let h = v2(k.n[WIDE] * 0.5, k.n[DEEP] * 0.5)
+        let m = v2(k.from.x, k.from.z)
+        out.push(Shaft { lo: m.sub(h), hi: m.add(h), from: k.n[LIFT], to: k.n[LIFT] + k.n[HIGH] })
+    } }
+    out
+}
+
+/// One side of a roof. Places on it: `u` down from its upper edge, `y` out of it, `p` along it from its middle.
+@derive(Copy) struct Slope {
+    o: math.Vec3
+    down: math.Vec3
+    out: math.Vec3
+    /// Cosine and sine of its angle, its upper edge over the walls, its length down to the eaves.
+    c: f32
+    s: f32
+    top: f32
+    far: f32
+    /// How far it reaches along `p` at the height of the walls, how much less for each metre up, and never less than.
+    reach: f32
+    less: f32 = 0.0
+    least: f32 = 0.0
+}
+fn Slope.new(o: math.Vec3, way: math.Vec3, run: f32, top: f32, fall: f32, over: f32, reach: f32) -> Slope {
+    let l = std.f32.sqrt(run * run + fall * fall)
+    let (c, s) = (run / l, fall / l)
+    Slope { o, down: way.scale(c).sub(UP.scale(s)), out: way.scale(s).add(UP.scale(c)), c, s, top, far: l + over, reach }
+}
+/// To the right of `down`, seen from outside.
+fn Slope.along(l: Slope) -> math.Vec3 { l.out.cross(l.down) }
+fn Slope.at(l: Slope, u: f32, y: f32, p: f32) -> math.Vec3 { l.o.add(l.down.scale(u)).add(l.out.scale(y)).add(l.along().scale(p)) }
+/// Half its length along `p`: where the next side begins. Both lie `y` out, so that boards and tiles meet too.
+fn Slope.half(l: Slope, u: f32, y: f32) -> f32 { fmax(l.reach - (l.top - u * l.s + y * l.c) * l.less + y * std.f32.sqrt(1.0 + l.less * l.less), l.least) }
+/// Where a shaft goes through: from and to along `p`, and level metres out from the upper edge.
+fn Slope.through(l: Slope, h: Shaft) -> Option<(f32, f32, f32, f32)> {
+    if h.to < l.o.y - l.far * l.s { return .None }
+    let a = l.along()
+    let way = v3(l.down.x, 0.0, l.down.z).normalize_or_zero()
+    let (p0, p1, d0, d1): (f32, f32, f32, f32) = (1.0e9, -1.0e9, 1.0e9, -1.0e9)
+    for q in [v2(h.lo.x, h.lo.y), v2(h.hi.x, h.lo.y), v2(h.lo.x, h.hi.y), v2(h.hi.x, h.hi.y)] {
+        let r = v3(q.x, l.o.y, q.y).sub(l.o)
+        p0 = fmin(p0, r.dot(a))
+        p1 = fmax(p1, r.dot(a))
+        d0 = fmin(d0, r.dot(way))
+        d1 = fmax(d1, r.dot(way))
+    }
+    if d1 < 0.02 || d0 > l.far * l.c || p1 < -l.half(l.far, 0.0) || p0 > l.half(l.far, 0.0) { .None } else { .Some((p0, p1, d0, d1)) }
+}
+/// A joint across a slope; at a chimney it stands upright.
+@derive(Copy) struct Joint { u: f32, d: f32 = 0.0, upright: bool = false }
+fn Slope.joint(l: Slope, j: Joint, y: f32) -> f32 { if j.upright { (j.d - y * l.s) / l.c } else { j.u } }
+
+/// Thickness of the rafters.
+const RAFTER: f32 = 0.16
+const HALF: f32 = 0.055
+
+/// Rafters, tiles or thatch over them, caps along the edges where two sides meet. `hips` lets the ends slope too: 1 up to the ridge,
+/// less leaves a small gable over them.
+fn Builder.roof(mut b: Builder, r: Recipe, i: u64) {
+    let k = r.items[i]
+    let part = i.to_u32()
+    let (x0, x1, z0, z1) = (fmin(k.from.x, k.to.x), fmax(k.from.x, k.to.x), fmin(k.from.z, k.to.z), fmax(k.from.z, k.to.z))
+    let along_x = if k.along == 0 { x1 - x0 >= z1 - z0 } else { k.along == 1 }
+    // Half the thickness of the room below, so that the rafters lie on the outer edge of its walls.
+    let edge: f32 = 0.0
+    for o in r.items { if o.kind is .Room {
+        let level = (o.n[LIFT] + o.n[HIGH] - k.n[LIFT]).abs() < 0.05
+        if level && (fmin(o.from.x, o.to.x) - x0).abs() < 0.02 && (fmax(o.from.x, o.to.x) - x1).abs() < 0.02 { edge = o.thick() * 0.5 }
+    } else if o.kind is .Wall {
+        // Or of the walls that stand under its sides.
+        let level = (o.n[LIFT] + o.n[HIGH] - k.n[LIFT]).abs() < 0.05
+        let x = (o.from.x - o.to.x).abs() < 0.02 && ((o.from.x - x0).abs() < 0.02 || (o.from.x - x1).abs() < 0.02)
+        let z = (o.from.z - o.to.z).abs() < 0.02 && ((o.from.z - z0).abs() < 0.02 || (o.from.z - z1).abs() < 0.02)
+        if level && (x || z) { edge = fmax(edge, o.thick() * 0.5) }
+    } }
+    let (long, span) = if along_x { (x1 - x0, z1 - z0) } else { (z1 - z0, x1 - x0) }
+    let (half, high, over) = (span * 0.5 + edge, k.n[HIGH], k.n[OVER])
+    let reach = long * 0.5 + edge
+    // From the middle of the roof: x along the ridge, y up, z to one side.
+    let f = Frame { o: v3((x0 + x1) * 0.5, k.n[LIFT], (z0 + z1) * 0.5), x: if along_x { math.Vec3.X } else { v3(0.0, 0.0, -1.0) }, y: UP, z: if along_x { math.Vec3.Z } else { math.Vec3.X } }
+    let share = k.n[HIPS]
+    let hipped = share > 0.0
+    // The ends slope in over `run`, up to `knee`.
+    let (run, knee) = (fmin(half * share, reach - 0.02), high * share)
+    let ridge = if share >= 1.0 { reach - run } else if hipped { reach - run + 0.2 } else { reach + fmin(over, 0.35) }
+    let gables: Option<Stuff> = if share >= 1.0 { .None } else if hipped && k.gables is .None { .Some(Stuff.Wood) } else { k.gables }
+    if gables is .Some(g) {
+        for e in 0..2u32 {
+            let at = f.at(v3((reach - run - (if hipped { 0.0 } else { edge })) * (if e == 0 { -1.0f32 } else { 1.0f32 }), knee, 0.0))
+            let t = edge * 2.0
+            let thick = if hipped { 0.06f32 } else if k.gable_frame { fmax(t, 0.14) } else if g == .Wood { 0.06 } else if t > 0.0 { t } else { 0.2 }
+            let wide = half * (1.0 - share)
+            b.wall(Run { f: Frame { o: at.sub(f.z.scale(wide)), x: f.z, y: UP, z: f.x.neg() }, long: wide * 2.0, high: high - knee, thick, stuff: g, framed: k.gable_frame && !hipped, part, gable: true, cell: k.n[CELL] }, [])
+        }
+    }
+    let shafts = r.shafts()
+    let slopes: Vec<Slope> = []
+    for z in [1.0f32, -1.0f32] {
+        let l = Slope.new(f.at(v3(0.0, high, 0.0)), f.z.scale(z), half, high, high, over, if hipped { reach } else { ridge })
+        if hipped {
+            l.less = run / knee
+            l.least = ridge
+        }
+        slopes.push(l)
+    }
+    if hipped { for x in [1.0f32, -1.0f32] {
+        let l = Slope.new(f.at(v3((reach - run) * x, knee, 0.0)), f.x.scale(x), run, knee, knee, over, half)
+        l.less = half / high
+        slopes.push(l)
+    } }
+    let cover: f32 = if k.stuff == .Thatch { 0.22 } else { 0.08 }
+    for n in 0..slopes.len() {
+        let l = slopes[n]
+        let holes: Vec<(f32, f32, f32, f32)> = []
+        for h in shafts { if l.through(h) is .Some(q) { holes.push(q) } }
+        b.rafters(part, l, if n < 2 { ridge } else { 0.0 }, hipped, holes)
+        b.cover(k.stuff, part, l, cover, holes, n.to_u32() * 7919)
+    }
+    // Caps along the ridge, and down the hips.
+    let c = slopes[0].c
+    b.caps(k.stuff, part, f.at(v3(-ridge, high + (RAFTER + cover * 0.62) / c, 0.0)), f.x, ridge * 2.0, high / half, shafts)
+    if !hipped { return }
+    let (ke, kb) = (run / knee, half / high)
+    let flat_ = std.f32.sqrt(ke * ke + kb * kb)
+    let lean = flat_ / std.f32.sqrt(flat_ * flat_ + 1.0)
+    // How fast both sides fall away from the line where they meet.
+    let fall = 0.5 * (kb / (flat_ * ke) + ke / (flat_ * kb)) * lean
+    for x in [1.0f32, -1.0f32] { for z in [1.0f32, -1.0f32] {
+        let way = f.x.scale(ke * x).add(f.z.scale(kb * z)).sub(UP)
+        let from = f.at(v3((reach - run) * x, knee, half * (1.0 - share) * z))
+        let drop = knee + over * slopes[0].s
+        let line = frame(from, way, UP)
+        let l = drop * way.length()
+        b.stick(.Wood, part, line, 0.12, l, v2(0.0, fmax(RAFTER / c * lean - 0.06 * fall, 0.08)), v2(-0.06, 0.06))
+        b.caps(k.stuff, part, from.add(UP.scale((RAFTER + cover * 0.62) / c)), way, l, fall, shafts)
+    } }
+}
+/// A row of them, or two parts of one where a chimney stands between. `ridge` is half the length of the edge they lean on.
+fn Builder.rafters(mut b: Builder, part: u32, l: Slope, ridge: f32, hipped: bool, holes: [(f32, f32, f32, f32)]) {
+    let at: Vec<f32> = []
+    if hipped {
+        // Along the ridge, then shorter and shorter ones on both sides that lean on the hips.
+        let n = if ridge < 0.3 { 0u32 } else { (ridge * 2.0).round().max(1.0).to_u32() }
+        if n == 0 { at.push(0.0) } else { for j in 0..=n { at.push(-ridge + HALF + (ridge - HALF) * 2.0 * j.to_f32() / n.to_f32()) } }
+        let p = if n == 0 { 0.9f32 } else { ridge + 0.9 }
+        while p < l.reach + 0.1 {
+            at.push(p)
+            at.push(-p)
+            p += 0.95
+        }
+    } else {
+        let n = (ridge * 2.0).round().max(1.0).to_u32()
+        for j in 0..=n { at.push(-ridge + 0.06 + (ridge * 2.0 - 0.12) * j.to_f32() / n.to_f32()) }
+    }
+    let f = Frame { o: l.o, x: l.down, y: l.out, z: l.along().neg() }
+    // Cut upright at the ridge, both sides lean on each other there. Those of an end begin beside them.
+    let first = if hipped && ridge == 0.0 { 0.06 / l.c } else { RAFTER * l.s / l.c * 0.5 }
+    for p in at {
+        let from = first
+        if hipped && p.abs() + 0.14 > fmax(l.least, l.half(0.0, 0.0)) && p != 0.0 { from = fmax(first, (l.top - (l.reach - p.abs() - 0.14) / l.less) / l.s) }
+        let spans: Vec<(f32, f32)> = [(from, l.far)]
+        for h in holes { if p > h.0 - HALF && p < h.1 + HALF { cut_out(mut spans, (h.2 - RAFTER * l.s) / l.c, h.3 / l.c) } }
+        for s in spans { if s.1 - s.0 > 0.25 { b.stick(.Wood, part, f, s.0, s.1, v2(0.0, RAFTER), v2(-p - HALF, -p + HALF)) } }
+    }
+}
+/// The cover of one side, in panels that overlap like bricks.
+fn Builder.cover(mut b: Builder, stuff: Stuff, part: u32, l: Slope, cover: f32, holes: [(f32, f32, f32, f32)], salt: u32) {
+    let rows = (l.far / 0.8).round().max(1.0).to_u32()
+    let joints: Vec<Joint> = [Joint { u: l.far * j.to_f32() / rows.to_f32() } for j in 0..=rows]
+    for h in holes {
+        let (u0, u1) = ((h.2 - RAFTER * l.s) / l.c, (h.3 - RAFTER * l.s) / l.c)
+        let kept: Vec<Joint> = [j for j in joints if j.u < 0.01 || j.u > l.far - 0.01 || j.u < u0 - 0.3 || j.u > u1 + 0.3]
+        if u0 > 0.25 { kept.push(Joint { u: u0, d: h.2, upright: true }) }
+        if u1 < l.far - 0.2 { kept.push(Joint { u: u1, d: h.3, upright: true }) }
+        kept.sort_by { p, q => if p.u < q.u { .Less } else if p.u > q.u { .Greater } else { .Equal } }
+        joints = move kept
+    }
+    let wide = l.half(l.far, 0.0)
+    let cols = (wide * 2.0 / 0.9).round().max(1.0)
+    let first = b.plan.pieces.len()
+    let along = l.along()
+    for j in 0..joints.len() - 1 {
+        let (t0, t1) = (joints[j], joints[j + 1])
+        let shift = if j % 2 == 1 { 0.5f32 } else { 0.0f32 }
+        let spans: Vec<(f32, f32)> = [(-1.0e6, 1.0e6)]
+        for h in holes { let mid = (t0.u + t1.u) * 0.5 * l.c + RAFTER * l.s
+            if mid > h.2 && mid < h.3 { cut_out(mut spans, h.0, h.1) } }
+        // No narrow slips beside the edges.
+        let clear = fmin(l.half(t0.u, RAFTER), l.half(t1.u, RAFTER)) - 0.3
+        for s in spans {
+            let stops_: Vec<f32> = [s.0]
+            for q in 0..=cols.to_u32() + 1 {
+                let p = -wide + (q.to_f32() - shift) * wide * 2.0 / cols
+                if p.abs() < clear && p > s.0 + 0.25 && p < s.1 - 0.25 { stops_.push(p) }
+            }
+            stops_.push(s.1)
+            for q in 0..stops_.len() - 1 {
+                if b.full() { return }
+                // Upright only where it leans on the chimney.
+                let (a, e) = (t0, t1)
+                a.upright = false
+                e.upright = false
+                for h in holes { if stops_[q] < h.1 - 0.01 && stops_[q + 1] > h.0 + 0.01 {
+                    a.upright = t0.upright
+                    e.upright = t1.upright
+                } }
+                let c = [V0; 8]
+                for i in 0..8u64 {
+                    let y = if i & 2 != 0 { RAFTER + cover } else { RAFTER }
+                    let u = l.joint(if i & 4 != 0 { e } else { a }, y)
+                    let most = fmax(l.half(u, y), 0.015)
+                    c[i] = l.at(u, y, (if i & 1 != 0 { stops_[q + 1] } else { stops_[q] }).clamp(-most, most))
+                }
+                if c[4].distance(c[5]) < 0.05 { continue }
+                let p = Piece { stuff, at: V0, volume: 0.0, part }
+                let seed = mixed(b.seed, salt + j.to_u32() * 512 + q.to_u32())
+                if stuff == .Thatch { straw(mut p, c, seed) } else { tiles(mut p, c, seed) }
+                let square = !a.upright && !e.upright && (c[0].distance(c[1]) - c[4].distance(c[5])).abs() < 0.001 && (c[0].distance(c[1]) - c[2].distance(c[3])).abs() < 0.001
+                if square { b.keep(move p, hexa(c), .Some((Frame { o: l.o, x: along, y: l.out, z: l.down }, v3(c[0].distance(c[1]), cover, c[0].distance(c[4]))))) } else { b.keep(move p, hexa(c), .None) }
+            }
+        }
+        let _ = b.chance()
+    }
+    b.bears(first, SNOW / cover)
+}
+/// Half-round tiles or bundles over a line where two sides meet. `fall`: how steeply they fall away from it.
+fn Builder.caps(mut b: Builder, stuff: Stuff, part: u32, from: math.Vec3, way: math.Vec3, long: f32, fall: f32, shafts: [Shaft]) {
+    let l = frame(from, way, UP)
+    let cap: f32 = if stuff == .Thatch { 2.0 } else { 1.0 }
+    let spans: Vec<(f32, f32)> = [(0.0, long)]
+    for h in shafts {
+        // The part of the line over the shaft.
+        let (t0, t1): (f32, f32) = (0.0, long)
+        for a in [(l.o.x, l.x.x, h.lo.x, h.hi.x), (l.o.z, l.x.z, h.lo.y, h.hi.y)] {
+            let (lo, hi) = (a.2 - 0.1 * cap, a.3 + 0.1 * cap)
+            if a.1.abs() < 0.001 {
+                if a.0 < lo || a.0 > hi { t1 = -1.0 }
+                continue
+            }
+            let (p, q) = ((lo - a.0) / a.1, (hi - a.0) / a.1)
+            t0 = fmax(t0, fmin(p, q))
+            t1 = fmin(t1, fmax(p, q))
+        }
+        if t1 > t0 && h.to > l.o.y + l.x.y * t0 { cut_out(mut spans, t0, t1) }
+    }
+    let g = Frame { o: l.o, x: l.z, y: l.y, z: l.x.neg() }
+    let c = [Corner { p: v2(-0.17, -0.17 * fall).scale(cap) }, Corner { p: v2(0.17, -0.17 * fall).scale(cap) }, Corner { p: v2(0.05, 0.035).scale(cap) }, Corner { p: v2(-0.05, 0.035).scale(cap) }]
+    for s in spans {
+        if s.1 - s.0 < 0.1 { continue }
+        let n = ((s.1 - s.0) / 0.55).round().max(1.0).to_u32()
+        for j in 0..n {
+            if b.full() { return }
+            let (a, e) = (s.0 + (s.1 - s.0) * j.to_f32() / n.to_f32(), s.0 + (s.1 - s.0) * (j + 1).to_f32() / n.to_f32())
+            let q = Piece { stuff, at: V0, volume: 0.0, part }
+            let p = prism(c, g, -e + 0.004, -a - 0.004)
+            for i in 0..p.faces.len() { flat(mut q.skin, p.face(i), v2(b.chance(), b.chance()), 0.8 + 0.2 * b.chance()) }
+            b.keep(move q, move p, .None)
+        }
+    }
+}
+
+/// A stack with a flue, in courses whose joints take turns, a slab on it and pots on the slab. Floors and roofs leave room for it.
+fn Builder.chimney(mut b: Builder, k: Item, part: u32) {
+    let (w, d, high) = (k.n[WIDE] * 0.5, k.n[DEEP] * 0.5, k.n[HIGH])
+    let low = if k.n[LIFT] == 0.0 { -b.foot } else { 0.0 }
+    let f = Frame { o: k.from.add(v3(0.0, k.n[LIFT], 0.0)), x: math.Vec3.X, y: UP, z: math.Vec3.Z }
+    let t = fmin(if k.n[THICK] > 0.0 { k.n[THICK] } else if k.stuff == .Brick { 0.2 } else { 0.24 }, fmin(w, d) * 0.7)
+    let n = ((high - low) / (if k.stuff == .Brick { 0.3f32 } else { 0.34f32 })).round().max(1.0).to_u32()
+    for j in 0..n {
+        let (y0, y1) = (low + (high - low) * j.to_f32() / n.to_f32(), low + (high - low) * (j + 1).to_f32() / n.to_f32())
+        // Four stones, each against the end of the next, turning the other way in the next course.
+        for i in 0..4u32 {
+            if b.full() { return }
+            let (g, a, c) = match i {
+                0 => (Frame { o: f.o, x: f.x, y: UP, z: f.z }, w, d)
+                1 => (Frame { o: f.o, x: f.z.neg(), y: UP, z: f.x }, d, w)
+                2 => (Frame { o: f.o, x: f.x.neg(), y: UP, z: f.z.neg() }, w, d)
+                _ => (Frame { o: f.o, x: f.z, y: UP, z: f.x.neg() }, d, w)
+            }
+            let (l, r) = if j % 2 == 0 { (v3(-a, y0, c - t), v3(a - t, y1, c)) } else { (v3(-a + t, y0, c - t), v3(a, y1, c)) }
+            let q = Piece { stuff: k.stuff, at: V0, volume: 0.0, part }
+            let seed = mixed(b.seed, j * 4 + i)
+            if k.stuff == .Brick { bricks(mut q, g, l, r, (true, true), seed) } else { stone(mut q.skin, brick_of(g, l, r), seed, 0.02) }
+            b.block(move q, g, l, r)
+        }
+        let _ = b.chance()
+    }
+    // The slab in two halves, for one would be wider than anything near it.
+    for x in [-1.0f32, 1.0f32] {
+        let (l, r) = (v3(fmin(0.0, x * (w + 0.08)), high, -d - 0.08), v3(fmax(0.0, x * (w + 0.08)), high + 0.11, d + 0.08))
+        let q = Piece { stuff: .Stone, at: V0, volume: 0.0, part }
+        stone(mut q.skin, brick_of(f, l, r), mixed(b.seed, 77), 0.01)
+        let _ = b.chance()
+        b.block(move q, f, l, r)
+        let g = Frame { o: f.at(if w > d { v3(x * w * 0.5, high + 0.11, 0.0) } else { v3(0.0, high + 0.11, x * d * 0.5) }), x: f.x, y: f.z.neg(), z: UP }
+        let ring: Vec<Corner> = [Corner { p: v2((i.to_f32() * std.f32.TAU / 8.0).cos(), (i.to_f32() * std.f32.TAU / 8.0).sin()).scale(0.115) } for i in 0..8u32]
+        let p = prism(ring, g, 0.0, 0.34)
+        let pot = Piece { stuff: .Brick, at: V0, volume: 0.0, part }
+        drum(mut pot, p, g, 0.9 + 0.2 * b.chance())
+        // Its mouth is dark.
+        let mouth: Vec<math.Vec3> = [g.at(v3(c.p.x * 0.72, c.p.y * 0.72, 0.343)) for c in ring]
+        flat(mut pot.inside, mouth, v2(0.0, 0.0), 0.05)
+        b.keep(move pot, move p, .None)
+    }
+}
+
+/// A door that is shut: boards on three ledges. It hangs clear of the sill and the lintel, so that it carries nothing.
+fn Builder.leaf(mut b: Builder, part: u32, f: Frame, h: Hole) {
+    let (x0, x1, y0, y1) = (h.x0 + 0.01, h.x1 - 0.01, h.y0 + 0.04, h.y1 - 0.045)
+    if x1 - x0 < 0.2 || y1 - y0 < 0.4 { return }
+    let first = b.plan.pieces.len()
+    let n = ((x1 - x0) / 0.22).round().max(2.0).to_u32()
+    let up = Frame { o: f.o, x: f.y, y: f.x, z: f.z.neg() }
+    for i in 0..n {
+        let (a, e) = (x0 + (x1 - x0) * i.to_f32() / n.to_f32(), x0 + (x1 - x0) * (i + 1).to_f32() / n.to_f32())
+        b.stick(.Wood, part, up, y0, y1, v2(a + 0.002, e - 0.002), v2(-0.025, 0.025))
+    }
+    for t in [0.12f32, 0.5, 0.88] {
+        let y = y0 + (y1 - y0) * t
+        b.stick(.Wood, part, f, x0 + 0.03, x1 - 0.03, v2(y - 0.07, y + 0.07), v2(0.025, 0.06))
+    }
+    // Darker than the wall, or it would not be seen in one of boards.
+    for i in first..b.plan.pieces.len() { for v in 0..b.plan.pieces[i].skin.color.len() { if v % 4 != 3 { b.plan.pieces[i].skin.color[v] *= 0.6 } } }
+}

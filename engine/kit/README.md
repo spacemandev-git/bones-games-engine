@@ -107,14 +107,14 @@ land.draw(mut k, world); land.show(mut k)                // instead of k.show()
 let wrecks = kit.Wrecks.new(mut k, mut world, ruin.Options {})
 let inn = wrecks.house(mut k, mut world, town.House { kind: "inn", style: "timber", seed: 4 }, pos, yaw)?   // any house of `town`, in pieces
 let _ = wrecks.ruins.blast(mut world, at, 4.0, 2000000.0)   // metres, joules; a cannonball is a body with speed
-wrecks.step(mut k, mut world)                            // each tick instead of world.step()
+wrecks.step(mut k, mut world)                            // each tick instead of world.step(); or before(mut world), world.step(), after(mut k, mut world)
 wrecks.draw(mut k, world)                                // before k.show()
 ```
 `step` is `land.before(mut world, [me]); world.step(); land.after(mut world)`: write it out when something else has a part in the same tick. `burden`, `fires`, `flow` in its `MapDesc` make spans creak, wood burn and
 water run ([what each does](../voxel/README.md)); flames, smoke, light, dust and sound come by themselves, and pieces that come to rest straight are land again (`settle: false` leaves them lying); what comes to rest on a player's head breaks up there. Building is `land.map.set`.
 
-`kit.blueprint(house)` is the text `ruin` builds it from, to change before `wrecks.add`. Rooms, walls, openings, floors and stairs are those of the house; hipped and curved roofs become gables, and porches,
-chimneys, doors and furniture stay behind. A cottage has about 750 pieces and is ready in 40 ms, a house of three storeys 2,800 in 190 ms: make them while loading. `games/wreck_demo` is a street of five, 10,400 pieces: blowing up two costs at most 7.9 ms a tick.
+`kit.blueprint(house)` is the text `ruin` builds it from, to change before `wrecks.add`. Rooms, walls, windows, floors, stairs, hipped roofs and chimneys are those of the house. Its outer doors are shut
+until something breaks them in: three blows of 1,000 J or two of 2,000, `wrecks.ruins.hit(mut world, at, dir, joules)`. Curved and broken roofs become straight; porches, dormers and furniture stay behind. A cottage has about 750 pieces and is ready in 40 ms, a house of three storeys 2,800 in 190 ms: make them while loading. `games/wreck_demo` is a street of five, 10,400 pieces: blowing up two costs at most 7.9 ms a tick.
 
 ## Blocks added to scene files
 `model` (recipe or GLB), `material`, `decal` (recipe or PNG), `building`, `effect`, `sound`, `vehicle`, `npc`, `pickup`, `script` (bob, sway, spin, flicker, lift, slide), beside the standard `mesh`, `light`,
@@ -144,7 +144,7 @@ For [players who are programs](../../docs/PLAYERS.md) it also tells the camera, 
 | start_third in the browser | 6 MB with its files |
 
 ## Limits
-- `Wrecks` steps the world itself; with `Voxels` in the same game call `Voxels.before`, `Wrecks.step`, `Voxels.after`. Neither is a block in scene files, and a brick palace or castle is more than the 6,000 pieces `ruin` allows.
+- With `Voxels` and `Wrecks` in one game write the tick out: `land.before`, `wrecks.before`, `world.step`, `land.after`, `wrecks.after`. Neither is a block in scene files, and a brick palace or castle is more than the 6,000 pieces `ruin` allows.
 - Four players at one screen, and a game for several is not one over the network: that is `--kind coop`, and the two are not joined.
 - The first player's keys can be changed in the settings, the arrows' only by the game (`bind_right`). Aiming by tilting the gamepad works in games for one.
 - With a finger there is one player. The interface shows the pictures of three cameras at most, models of any number. A mirror seen in another mirror or on a monitor is dull glass.

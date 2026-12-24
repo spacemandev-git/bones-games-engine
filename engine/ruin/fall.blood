@@ -6,20 +6,32 @@ namespace ruin
 const SHRINK: f32 = 0.6
 const EASE: f32 = 0.18
 
-/// One tick of everything: call it instead of `w.step()`.
+/// One tick of everything: call it instead of `w.step()`. When something else has to go round a step of the same world too, call
+/// `before`, step the world once yourself, and call `after`.
 pub fn Ruins.step(mut r: Ruins, mut w: phys.World) needs { std.tasks.Tasks } {
+    r.before(mut w)
+    w.step()
+    r.after(mut w)
+}
+/// The part of a tick that comes before `w.step()`.
+pub fn Ruins.before(mut r: Ruins, mut w: phys.World) {
     r.fresh()
     r.settle(mut w)
     r.limit(mut w)
     r.remember(w)
-    w.step()
+}
+/// The part that comes after it: what was struck breaks, and what bears too much gives way.
+pub fn Ruins.after(mut r: Ruins, mut w: phys.World) {
     r.collide(mut w)
     r.settle(mut w)
+    r.press(w)
+    r.burn(mut w)
     for k in 0..r.sites.len() { if r.sites[k].busy { r.carry(k) } }
     r.tidy(mut w)
     for k in 0..r.sites.len() { if r.sites[k].easing { r.ease(k) } }
     r.vel.clear()
     r.spin.clear()
+    r.mass.clear()
     r.old = true
 }
 /// Where everything is and how it moves, before it moves on.
@@ -28,7 +40,9 @@ fn Ruins.remember(mut r: Ruins, w: phys.World) {
     r.was.clear()
     r.vel.clear()
     r.spin.clear()
+    r.mass.clear()
     for i in 0..n {
+        r.mass.push(if w.alive(i) { w.mass(i) } else { -1.0 })
         if !w.alive(i) || w.mass(i) <= 0.0 {
             r.was.push(Pose { p: V0, q: QI })
             r.vel.push(V0)
@@ -45,34 +59,46 @@ fn Ruins.wake_load(mut r: Ruins, k: u64) {
     r.sites[k].ticks = 0
 }
 
-/// Takes pieces out of what stands, or out of a group, and lets them fly. `off` has the joules each keeps.
-fn Ruins.part(mut r: Ruins, mut w: phys.World, k: u64, off: [(u32, f32)], dir: math.Vec3, fast: f32, slot: u32) {
-    let gone: Vec<u32> = [p.0 for p in off]
-    if slot == NOBODY { r.note(k, gone) }
+/// A piece that comes off: the joules it keeps, and which way it goes. `whole` ones leave nothing behind.
+@derive(Copy) struct Off { i: u32, e: f32, dir: math.Vec3, whole: bool = false }
+/// Takes pieces out of what stands, or out of a group, and lets them fly. Those at the rim of the hole may leave a part of themselves.
+fn Ruins.part(mut r: Ruins, mut w: phys.World, k: u64, off: [Off], fast: f32, slot: u32) {
+    let gone: Vec<bool> = Vec.filled(r.sites[k].count, false)
+    for p in off { gone[p.i.to_u64()] = true }
+    let all: Vec<u32> = [p.i for p in off]
+    if slot == NOBODY { r.note(k, all) }
+    r.coming = off.len().to_u32()
     for p in off {
-        let i = p.0.to_u64()
+        r.coming -= 1
+        let i = p.i.to_u64()
         let b = r.sites[k].bits[i]
         let pose = r.pose(w, k, i)
-        let luck = mixed(r.sites[k].seed ^ 0x5bd1e995, p.0)
+        let luck = mixed(r.sites[k].seed ^ 0x5bd1e995, p.i)
         let (v, s) = if slot == NOBODY { (V0, V0) } else {
             let body = r.slots[slot.to_u64()].body
             (r.vel_at(w, body, pose.p), if body.to_u64() < r.spin.len() { r.spin[body.to_u64()] } else { w.spin_of(body) })
         }
-        let quick = fmin(std.f32.sqrt(2.0 * p.1 / b.mass), fast)
-        let out = dir.add(v3(dice(mut luck) - 0.5, dice(mut luck) - 0.35, dice(mut luck) - 0.5).scale(0.5)).normalize_or_zero()
+        let quick = fmin(std.f32.sqrt(2.0 * p.e / b.mass), fast)
+        let out = p.dir.add(v3(dice(mut luck) - 0.5, dice(mut luck) - 0.35, dice(mut luck) - 0.5).scale(0.5)).normalize_or_zero()
         let turn = v3(dice(mut luck) - 0.5, dice(mut luck) - 0.5, dice(mut luck) - 0.5).scale(fmin(quick / fmax(b.reach, 0.15), 9.0))
-        r.tell(Event { what: .Break, id: k.to_u32(), piece: p.0, stuff: b.stuff, pos: pose.p, dir: if quick > 0.0 { out } else { v.normalize_or_zero() }, energy: p.1, volume: b.volume })
+        r.tell(Event { what: .Break, id: k.to_u32(), piece: p.i, stuff: b.stuff, pos: pose.p, dir: if quick > 0.0 { out } else { v.normalize_or_zero() }, energy: p.e, volume: b.volume })
         r.sites[k].touched = true
-        if slot == NOBODY { r.unhand(k, i) } else { r.slots[slot.to_u64()].pieces = [q for q in r.slots[slot.to_u64()].pieces if q != p.0] }
-        r.fly(mut w, k, i, pose, v.add(out.scale(quick)), s.add(turn))
-        if p.1 > b.mass * r.makes[b.stuff.at()].crumble && r.sites[k].state[i] == LOOSE { r.crumble(mut w, k, i, out, p.1) }
+        let hard = p.e / (b.mass * r.makes[b.stuff.at()].split)
+        if slot == NOBODY {
+            if !p.whole && dice(mut luck) < 0.7 && hard < 4.0 && r.bitten(mut w, k, i, gone, out.scale(quick)) { continue }
+            r.unhand(k, i)
+        } else { r.slots[slot.to_u64()].pieces = [q for q in r.slots[slot.to_u64()].pieces if q != p.i] }
+        let c = r.fly(mut w, k, i, pose, v.add(out.scale(quick)), s.add(turn))
+        if r.sites[k].state[c] != LOOSE { continue }
+        if p.e > b.mass * r.makes[b.stuff.at()].crumble { r.crumble(mut w, k, c, out, p.e) } else if hard > r.luck_of(k, i) { let _ = r.smash(mut w, k, c, v.add(out.scale(quick)), s.add(turn), hard, .None) }
     }
 }
 /// The speed a place on a body had before the step, or has now if the body is new.
-fn Ruins.vel_at(r: Ruins, w: phys.World, body: u32, p: math.Vec3) -> math.Vec3 { if body.to_u64() < r.vel.len() { r.before(w, body, p) } else { w.velocity_at(body, p) } }
+fn Ruins.vel_at(r: Ruins, w: phys.World, body: u32, p: math.Vec3) -> math.Vec3 { if body.to_u64() < r.vel.len() { r.moved(w, body, p) } else { w.velocity_at(body, p) } }
 /// A body made while collisions are read may have the number of one that is gone.
 fn Ruins.renew(mut r: Ruins, w: phys.World, body: u32) {
     if body.to_u64() >= r.vel.len() { return }
+    r.mass[body.to_u64()] = w.mass(body)
     r.vel[body.to_u64()] = w.velocity(body)
     r.spin[body.to_u64()] = w.spin_of(body)
     r.was[body.to_u64()] = Pose { p: w.position(body), q: w.rotation(body) }
@@ -86,17 +112,33 @@ fn Ruins.unhand(mut r: Ruins, k: u64, i: u64) {
     r.sites[k].torn = true
     r.sites[k].truss.out[i] = true
 }
-/// Makes a piece a body of its own, or dust if it is too small.
-fn Ruins.fly(mut r: Ruins, mut w: phys.World, k: u64, i: u64, at: Pose, v: math.Vec3, s: math.Vec3) {
+/// Makes a piece, or what fills a slot, a body of its own, or dust if it is too small. Returns which it is now: what was left of a bitten
+/// piece goes on as a chip.
+fn Ruins.fly(mut r: Ruins, mut w: phys.World, k: u64, i: u64, at: Pose, v: math.Vec3, s: math.Vec3) -> u64 {
     let b = r.sites[k].bits[i]
-    let own = r.sites[k].from[i].to_u64()..r.sites[k].from[i + 1].to_u64()
-    for t in own { r.sites[k].truss.health[r.sites[k].tie[t].to_u64()] = 0.0 }
+    if i < r.sites[k].count {
+        for t in r.sites[k].from[i].to_u64()..r.sites[k].from[i + 1].to_u64() { r.sites[k].truss.health[r.sites[k].tie[t].to_u64()] = 0.0 }
+        if r.sites[k].bite[i] > 0 {
+            let c = r.sites[k].count + r.sites[k].bite[i].to_u64() - 1
+            let q = r.sites[k].chips[c - r.sites[k].count]
+            r.heal(k, i)
+            r.sites[k].state[i] = GONE
+            r.sites[k].body[i] = NOBODY
+            r.sites[k].drift[i] = Drift { size: 0.0 }
+            r.sites[k].chips[c - r.sites[k].count] = q
+            r.sites[k].drift[c] = Drift {}
+            r.sites[k].heat[c] = r.sites[k].heat[i]
+            r.sites[k].fuel[c] = r.sites[k].fuel[i]
+            r.sites[k].heat[i] = 0.0
+            return r.fly(mut w, k, c, at, v, s)
+        }
+    }
     if b.volume < r.options.dust {
-        r.tell(Event { what: .Dust, id: k.to_u32(), piece: i.to_u32(), stuff: b.stuff, pos: at.p, dir: v.normalize_or_zero(), energy: 0.5 * b.mass * v.dot(v), volume: b.volume })
+        r.tell(Event { what: .Dust, id: k.to_u32(), piece: r.sites[k].piece(i), stuff: b.stuff, pos: at.p, dir: v.normalize_or_zero(), energy: 0.5 * b.mass * v.dot(v), volume: b.volume })
         r.sites[k].state[i] = GONE
         r.sites[k].body[i] = NOBODY
         r.sites[k].drift[i].size = 0.0
-        return
+        return i
     }
     let body = w.add(phys.BodyDesc {
         shape: b.shape, pos: at.p, rot: at.q, vel: v, spin: s, mass: b.mass, friction: 0.65, restitution: 0.05, ground: r.makes[b.stuff.at()].ground, spin_damping: 0.3, events: true
@@ -108,6 +150,7 @@ fn Ruins.fly(mut r: Ruins, mut w: phys.World, k: u64, i: u64, at: Pose, v: math.
     r.renew(w, body)
     r.loose.push(Loose { site: k.to_u32(), piece: i.to_u32(), body })
     r.sites[k].easing = true
+    i
 }
 /// A piece that is loose or frozen leaves the world: at once, or by shrinking away.
 fn Ruins.lose(mut r: Ruins, mut w: phys.World, k: u64, i: u64, slowly: bool) {
@@ -117,15 +160,17 @@ fn Ruins.lose(mut r: Ruins, mut w: phys.World, k: u64, i: u64, slowly: bool) {
     r.sites[k].body[i] = NOBODY
     r.sites[k].drift[i] = Drift { p: p.p, q: p.q.mul(r.sites[k].bits[i].rot.conjugate()), size: if slowly { 1.0 } else { 0.0 } }
     r.sites[k].easing = true
+    for l in r.loose { if l.site.to_u64() == k && l.piece.to_u64() == i { r.laden(l.on) } }
     r.loose = [l for l in r.loose if l.site.to_u64() != k || l.piece.to_u64() != i]
 }
 /// Scenery becomes a body again.
 fn Ruins.thaw(mut r: Ruins, mut w: phys.World, k: u64, i: u64) {
     let p = r.pose(w, k, i)
     r.drop_body(mut w, r.sites[k].body[i])
+    for l in r.loose { if l.site.to_u64() == k && l.piece.to_u64() == i { r.laden(l.on) } }
     r.loose = [l for l in r.loose if l.site.to_u64() != k || l.piece.to_u64() != i]
     r.sites[k].state[i] = GONE
-    r.fly(mut w, k, i, p, V0, V0)
+    let _ = r.fly(mut w, k, i, p, V0, V0)
 }
 
 /// Looks over what stands: shuts the gaps in the bodies, and lets go of whatever no longer hangs together with the ground.
@@ -142,6 +187,8 @@ fn Ruins.settle(mut r: Ruins, mut w: phys.World) {
         for c in 0..r.sites[k].cells.len() { r.refill(mut w, k, c) }
         for l in free { r.group(mut w, k, l, Pose { p: r.sites[k].pos, q: r.sites[k].rot }, V0, V0, true) }
         r.sites[k].truss.renew()
+        r.sum_up(w, k)
+        r.sites[k].laden = false
         r.sites[k].truss.start()
         r.wake_load(k)
     }
@@ -158,7 +205,8 @@ fn Ruins.refill(mut r: Ruins, mut w: phys.World, k: u64, c: u64) {
     }
     let _ = w.recompound(r.sites[k].cells[c].shape, r.sites[k].parts(l))
     r.sites[k].cells[c].made = move l
-    if r.sites[k].cells[c].body == NOBODY { r.stand(mut w, k, c) }
+    // Exactly in its place, whatever shape it had until now: after a snapshot went back that may have been another one.
+    if r.sites[k].cells[c].body == NOBODY { r.stand(mut w, k, c) } else { w.teleport(r.sites[k].cells[c].body, r.sites[k].pos, r.sites[k].rot) }
 }
 /// Rubble that lay still beside what changed can fall again, and what lay on that.
 fn Ruins.loosen(mut r: Ruins, mut w: phys.World) {
@@ -187,7 +235,7 @@ fn Ruins.loosen(mut r: Ruins, mut w: phys.World) {
 }
 /// The pieces that should stand but hang on to nothing that reaches the ground, in lots that hang together.
 fn Ruins.adrift(r: Ruins, k: u64) -> Vec<Vec<u32>> {
-    let n = r.sites[k].bits.len()
+    let n = r.sites[k].count
     let seen: Vec<bool> = [r.sites[k].state[i] != STAND || r.sites[k].truss.out[i] for i in 0..n]
     let todo: Vec<u32> = []
     for i in 0..n { if !seen[i] && r.sites[k].bits[i].ground {
@@ -196,7 +244,7 @@ fn Ruins.adrift(r: Ruins, k: u64) -> Vec<Vec<u32>> {
     } }
     let _ = r.flood(k, move todo, mut seen)
     let out: Vec<Vec<u32>> = []
-    let at: Vec<math.Vec3> = [b.at for b in r.sites[k].bits]
+    let at: Vec<math.Vec3> = [r.sites[k].bits[i].at for i in 0..n]
     for i in 0..n { if !seen[i] {
         seen[i] = true
         let l = r.flood(k, [i.to_u32()], mut seen)
@@ -243,7 +291,7 @@ fn Ruins.group(mut r: Ruins, mut w: phys.World, k: u64, l: [u32], at: Pose, v: m
         for i in l {
             let b = r.sites[k].bits[i.to_u64()]
             let p = at.p.add(at.q.mul_vec3(b.at))
-            r.fly(mut w, k, i.to_u64(), Pose { p, q: at.q.mul(b.rot) }, v.add(spin.cross(p.sub(here))), spin)
+            let _ = r.fly(mut w, k, i.to_u64(), Pose { p, q: at.q.mul(b.rot) }, v.add(spin.cross(p.sub(here))), spin)
         }
         return
     }
@@ -271,7 +319,7 @@ fn Ruins.regroup(mut r: Ruins, mut w: phys.World, slot: u64, struck: Option<u32>
         v = v.lerp(r.vel[body.to_u64()], 0.6)
         s = s.lerp(r.spin[body.to_u64()], 0.6)
     }
-    let seen: Vec<bool> = Vec.filled(r.sites[k].bits.len(), true)
+    let seen: Vec<bool> = Vec.filled(r.sites[k].count, true)
     for i in left { seen[i.to_u64()] = false }
     let lots: Vec<Vec<u32>> = []
     for i in left { if !seen[i.to_u64()] {
@@ -334,12 +382,7 @@ fn Ruins.carry(mut r: Ruins, k: u64) {
 
 /// Counts what lies about, and clears it away as the options say.
 fn Ruins.tidy(mut r: Ruins, mut w: phys.World) {
-    for i in 0..r.loose.len() {
-        let q = r.loose[i]
-        if q.frozen { continue }
-        let quiet = !w.is_awake(q.body) || (w.velocity(q.body).length() < 0.05 && w.spin_of(q.body).length() < 0.2)
-        r.loose[i].still = if quiet { q.still + TICK } else { 0.0 }
-    }
+    r.lie(w)
     let ripe: Vec<(u64, u64)> = []
     for q in r.loose {
         if q.frozen { continue }
@@ -395,7 +438,7 @@ fn Ruins.freeze(mut r: Ruins, mut w: phys.World, q: Loose) {
     r.sites[k].state[i] = FROZEN
     r.sites[k].body[i] = body
     r.own(body, Owner { role: .Single, site: q.site, k: q.piece })
-    for j in 0..r.loose.len() { if r.loose[j].site == q.site && r.loose[j].piece == q.piece { r.loose[j] = Loose { site: q.site, piece: q.piece, body, frozen: true, still: 0.0 } } }
+    for j in 0..r.loose.len() { if r.loose[j].site == q.site && r.loose[j].piece == q.piece { r.loose[j] = Loose { site: q.site, piece: q.piece, body, frozen: true, on: q.on, piece_on: q.piece_on } } }
     r.note_place(p, b.reach)
 }
 
@@ -404,6 +447,7 @@ fn Ruins.ease(mut r: Ruins, k: u64) {
     let more = r.sites[k].busy
     for i in 0..r.sites[k].bits.len() {
         let d = r.sites[k].drift[i]
+        if r.sites[k].state[i] == STUMP { continue }
         if r.sites[k].state[i] == GONE {
             if d.size > 0.0 {
                 more = true

@@ -1,10 +1,11 @@
 /// A corner of a hamlet that can be shot at, rolled over, blown up and built again.
 ///
-/// WASD, Q and E move, dragging looks, a click uses what 1 to 5 chose: cannon, boulder, powder, hammer, mason. R starts again, Tab plays the
-/// next take. `SCENE` is `hamlet` or the name of one structure, or a recipe with ; between its lines. `TAKE` plays one take by its name.
+/// WASD, Q and E move, dragging looks, a click uses what 1 to 7 chose: cannon, boulder, powder, hammer, mason, torch, bucket. R starts again, Tab plays the
+/// next take. `SCENE` is `hamlet` or the name of one structure, or a recipe with ; between its lines. `TAKE` plays one take by its name;
+/// `PLAY` and `VIEW` are one of your own, written as in `TAKES`, with ; between their lines. `FROM` starts so many seconds into it.
 namespace ruin_demo
 
-const TOOLS: [str; 5] = ["cannon", "boulder", "powder", "hammer", "mason"]
+const TOOLS: [str; 7] = ["cannon", "boulder", "powder", "hammer", "mason", "torch", "bucket"]
 pub struct Game {
     app: app.App
     film: film.Film
@@ -30,6 +31,7 @@ pub struct Game {
     w: phys.World
     ruins: ruin.Ruins
     plans: Vec<ruin.Plan> = []
+    view: ruin.View
     houses: Option<u32> = Option.None
     whole: Vec<u8> = []
     pieces: u32 = 0
@@ -37,6 +39,9 @@ pub struct Game {
     /// Props that were there at the start; the rest was shot.
     own: u64 = 0
     take: Option<u64> = Option.None
+    /// The script and the camera of a take from outside, which goes before the others.
+    script: str = ""
+    keys: str = ""
     tool: u32 = 0
     eye: math.Vec3 = math.Vec3 { x: 1.5, y: 1.9, z: 17.0 }
     yaw: f32 = 0.0
@@ -80,7 +85,7 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let w = phys.World.new()
     let ruins = ruin.Ruins.new(mut w, ruin.Options {})
     let look = sky.Look.parse("look afternoon\nof CLEAR\nsun height 27 bearing 226\npicture contrast 1.08 saturation 0.94 temperature 0.05 bloom 0.05").ok() ?? sky.Look {}
-    let g = Game { app: a, film: crew, frame: f, sky: heaven, look, batch: b, skins: s, land, turf, grass, forest, scatter, noise, scene: app.env("SCENE") ?? "hamlet", w, ruins }
+    let g = Game { app: a, film: crew, frame: f, sky: heaven, look, batch: b, skins: s, land, turf, grass, forest, scatter, noise, scene: app.env("SCENE") ?? "hamlet", w, ruins, view: ruin.View.new([], 0, []) }
     g.cask = g.skins.thing(mut g.batch, cask(false), "timber", v(0.55, 0.38, 0.27))
     g.hoops = g.skins.thing(mut g.batch, cask(true), "rust", v(0.35, 0.33, 0.32))
     g.crate = g.skins.thing(mut g.batch, crate(), "timber", v(0.62, 0.5, 0.4))
@@ -88,7 +93,15 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     g.ball = g.batch.add_mesh(geo.sphere(1.0, 32), geo.Material { albedo: v(0.05, 0.05, 0.055), rough: 0.45, metal: 0.8 })
     g.rock = g.skins.thing(mut g.batch, boulder(), "rock", v(1.1, 1.05, 0.95))
     g.open()
+    g.script = (app.env("PLAY") ?? "").replace(";", "\n")
+    g.keys = (app.env("VIEW") ?? "").replace(";", "\n")
     if app.env("TAKE") is .Some(t) { for i in 0..TAKES.len() { if TAKES[i].0 == t { g.take = .Some(i) } } }
+    // Without pictures and effects until then.
+    let from = (std.num.parse_f64(app.env("FROM") ?? "0") ?? 0.0) * 60.0
+    while g.w.tick.to_f64() < from {
+        g.act_out()
+        g.ruins.step(mut g.w)
+    }
     let wrong = rhi.take_error()
     if wrong != "" { app.log(wrong) }
     g
@@ -104,7 +117,8 @@ fn Game.open(mut g: Game) needs { rhi.Host, rhi.Plat } {
     // Shapes the player will throw, made before the snapshot so that it knows them.
     let _ = (g.w.sphere(0.09), g.w.sphere(0.55))
     g.own = g.props.len()
-    g.houses = .Some(g.skins.add(mut g.batch, g.plans))
+    g.view = ruin.View.new(g.plans, 0, g.skins.tiles)
+    g.houses = .Some(g.skins.add(mut g.batch, mut g.view))
     g.whole = g.ruins.snapshot(mut g.w)
     app.log("${g.pieces} pieces, snapshot ${g.whole.len()} bytes")
 }
@@ -139,20 +153,23 @@ fn Game.act(mut g: Game, from: math.Vec3, dir: math.Vec3) {
         let _ = g.noise.out.play(g.noise.shot, mixer.Play { gain: if g.tool == 0 { 0.8 } else { 0.25 } })
         return
     }
-    let .Some(h) = g.w.ray(from, dir, if g.tool == 3 { 5.0 } else { 200.0 }, phys.Filter {}) else { return }
+    let .Some(h) = g.w.ray(from, dir, if g.tool == 3 || g.tool > 4 { 7.0 } else { 200.0 }, phys.Filter {}) else { return }
     if g.tool == 2 { g.powder(h.pos.sub(dir.scale(0.3)), 4.0, 700000.0) }
+    if g.tool == 5 { let _ = g.ruins.ignite(g.w, h.pos, 0.35) }
+    if g.tool == 6 { let _ = g.ruins.douse(g.w, h.pos, 1.8) }
     if g.tool == 3 { let _ = g.ruins.hit(mut g.w, h.pos, dir, 500.0) }
 }
 fn Game.tick(mut g: Game) needs { std.tasks.Tasks, rhi.Plat } {
     g.keep()
     let now = g.w.tick.to_u32()
-    if g.take is .Some(t) { g.play(TAKES[t].1, now) }
+    g.act_out()
     let i = g.app.input
     if g.tool == 4 && i.button[1] && now % 2 == 0 { for k in 0..g.ruins.len() { let _ = g.ruins.mend(mut g.w, k, 3) } }
     let t0 = rhi.Plat.now_ms()
     g.ruins.step(mut g.w)
     let took = rhi.Plat.now_ms() - t0
     g.noise.hear(g.ruins.events)
+    g.noise.burn(g.ruins, g.w)
     let _ = g.noise.fx.tick()
     g.ms += took
     if took > g.worst { g.worst = took }
@@ -165,19 +182,20 @@ fn Game.tick(mut g: Game) needs { std.tasks.Tasks, rhi.Plat } {
         g.worst = 0.0
     }
 }
-/// The lines of a take that are due now: `hit X Y Z  DX DY DZ JOULES`, `ball` and `rock` `X Y Z  VX VY VZ`, `blast X Y Z RADIUS JOULES`,
-/// and `mend N`, which goes on.
+fn Game.act_out(mut g: Game) {
+    let now = g.w.tick.to_u32()
+    if !g.script.is_empty() { g.play(g.script.clone(), now) } else if g.take is .Some(t) { g.play(TAKES[t].1, now) }
+}
+/// Does what a take does now.
 fn Game.play(mut g: Game, script: str, now: u32) {
-    for line in script.lines() {
-        let l: Vec<str> = [q.clone() for q in line.trim().split(" ") if !q.is_empty()]
-        if l.len() < 3 { continue }
-        let at = (std.num.parse_u64(l[0]) ?? 0).to_u32()
-        let x: Vec<f32> = [(std.num.parse_f64(l[i]) ?? 0.0).to_f32() for i in 2..l.len()]
-        if l[1] == "mend" && now >= at && now % 2 == 0 { for k in 0..g.ruins.len() { let _ = g.ruins.mend(mut g.w, k, x[0].to_u32()) } }
-        if now != at { continue }
-        if l[1] == "hit" && x.len() == 7 { let _ = g.ruins.hit(mut g.w, v(x[0], x[1], x[2]), v(x[3], x[4], x[5]), x[6]) }
-        if l[1] == "blast" && x.len() == 5 { g.powder(v(x[0], x[1], x[2]), x[3], x[4]) }
-        if (l[1] == "ball" || l[1] == "rock") && x.len() == 6 { g.throw_ball(v(x[0], x[1], x[2]), v(x[3], x[4], x[5]), l[1] == "rock") }
+    for d in due(script, now) {
+        let x = d.x
+        if d.what == "mend" { for k in 0..g.ruins.len() { let _ = g.ruins.mend(mut g.w, k, x[0].to_u32()) } }
+        if d.what == "hit" { let _ = g.ruins.hit(mut g.w, v(x[0], x[1], x[2]), v(x[3], x[4], x[5]), x[6]) }
+        if d.what == "fire" { let _ = g.ruins.ignite(g.w, v(x[0], x[1], x[2]), x[3]) }
+        if d.what == "douse" { let _ = g.ruins.douse(g.w, v(x[0], x[1], x[2]), x[3]) }
+        if d.what == "blast" { g.powder(v(x[0], x[1], x[2]), x[3], x[4]) }
+        if d.what == "ball" || d.what == "rock" { g.throw_ball(v(x[0], x[1], x[2]), v(x[3], x[4], x[5]), d.what == "rock") }
     }
 }
 
@@ -185,7 +203,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     if !g.app.begin() { return }
     g.film.begin(mut g.app)
     let i = g.app.input
-    for k in 0..5u32 { if i.hit(app.KEY_1 + k) { g.tool = k } }
+    for k in 0..7u32 { if i.hit(app.KEY_1 + k) { g.tool = k } }
     if i.hit(app.KEY_R) {
         g.take = .None
         g.again()
@@ -205,7 +223,10 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let k = if g.app.headless { 1.0 } else { (g.left / phys.TICK).clamp(0.0, 1.0) }
     let cam = g.film.camera(mut g.frame, g.app, g.see(k))
     g.batch.clear()
-    if g.houses is .Some(m) { g.batch.push_skinned(m, math.Mat4.IDENTITY, g.ruins.all_joints(g.w, k)) }
+    if g.houses is .Some(m) {
+        for f in g.view.update(g.ruins) { g.batch.remesh(m, f.mesh, g.view.rubble[f.look], f.from, f.from_idx) }
+        g.batch.push_skinned(m, math.Mat4.IDENTITY, g.view.joints(g.ruins, g.w, k))
+    }
     for p in g.props {
         if !g.w.alive(p.body) { continue }
         let m = math.Mat4.from_scale_rotation_translation(math.Vec3.splat(p.scale), p.q.nlerp(g.w.rotation(p.body), k), p.p.lerp(g.w.position(p.body), k))
@@ -220,6 +241,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     air.shadow_distance = 70.0
     let lights: Vec<gfx.Light> = []
     g.noise.fx.lights(mut lights)
+    for l in g.noise.flames.lamps() { lights.push(gfx.Light { pos: l.pos, range: l.reach, color: v(1.0, 0.42, 0.14).scale(l.power.sqrt() * (50.0 + 9.0 * (g.app.time * 11.0).sin() * (g.app.time * 7.3).sin()).to_f32()) }) }
     g.frame.begin(g.app.w, g.app.h, g.app.time, gfx.Camera { eye: cam.eye.add(g.noise.fx.shake(cam.eye)), ..cam }, air, lights)
     g.draw()
     g.film.end(mut g.app)
@@ -264,6 +286,7 @@ fn Game.draw(mut g: Game) needs { rhi.Host } {
 /// The camera: a take has its own, otherwise the player flies.
 fn Game.see(mut g: Game, k: f32) -> gfx.Camera {
     let i = g.app.input
+    if !g.keys.is_empty() { return shot(g.keys, (g.w.tick.to_f32() - 1.0 + k) / 60.0) }
     if g.take is .Some(t) { return shot(TAKES[t].2, (g.w.tick.to_f32() - 1.0 + k) / 60.0) }
     if i.button[1] {
         g.drag += i.mouse_dx.abs() + i.mouse_dy.abs()
@@ -291,6 +314,10 @@ pub fn main() -> u8 {
     provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
         if app.env("HASH") is .Some(n) {
             app.log("${run((std.num.parse_u64(n) ?? 600).to_u32())}")
+            return 0
+        }
+        if app.env("TIME") is .Some(t) {
+            time_take(t, if t == "fire" { 6000 } else { 300 }, if t == "fire" { 2 } else { 5 })
             return 0
         }
         let g = init()

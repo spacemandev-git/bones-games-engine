@@ -6,8 +6,9 @@ namespace ruin
 /// The joints of one structure and what they carry. Everything is in the space of the structure.
 struct Truss {
     at: Vec<math.Vec3>
-    /// Newtons.
+    /// Newtons: of the piece itself, and of what lies on it.
     weight: Vec<f32>
+    load: Vec<f32>
     /// Down, in the space of the structure.
     down: math.Vec3 = math.Vec3 { x: 0.0, y: -1.0, z: 0.0 }
     /// On the ground: does not give.
@@ -64,6 +65,8 @@ struct Clumps {
 const EARTH: f32 = 9.81
 /// A joint carries this many times what it must at rest: made stronger where the material alone would not do.
 const SAFE: f32 = 2.4
+/// And this many times what it must when its floors are full.
+const SPARE: f32 = 1.25
 
 fn Truss.new(p: Plan, makes: [Make]) -> Truss {
     let (n, m) = (p.pieces.len(), p.bonds.len())
@@ -71,7 +74,7 @@ fn Truss.new(p: Plan, makes: [Make]) -> Truss {
     let at: Vec<math.Vec3> = [q.at for q in p.pieces]
     let clumps = Clumps.new(at)
     let s = Truss {
-        at, weight: [q.volume * makes[q.stuff.at()].density * EARTH for q in p.pieces], fixed: [q.fixed for q in p.pieces], out: Vec.filled(n, false), bonds: p.bonds.clone()
+        at, weight: [q.volume * makes[q.stuff.at()].density * EARTH for q in p.pieces], load: Vec.filled(n, 0.0), fixed: [q.fixed for q in p.pieces], out: Vec.filled(n, false), bonds: p.bonds.clone()
         health: Vec.filled(m, 1.0), strain: Vec.filled(m, 0.0), ratio: Vec.filled(m, 0.0), live: [i.to_u32() for i in 0..m]
         u: if known { p.sag.clone() } else { Vec.filled(n, V0) }, t: if known { p.lean.clone() } else { Vec.filled(n, V0) }
         ru: Vec.filled(n, V0), rt: Vec.filled(n, V0), pu: Vec.filled(n, V0), pt: Vec.filled(n, V0), yu: Vec.filled(n, V0), yt: Vec.filled(n, V0)
@@ -124,8 +127,14 @@ fn Truss.ready(mut s: Truss) {
 /// Starts the search again from the last solution. Call it after anything changed.
 fn Truss.start(mut s: Truss) {
     s.ready()
+    s.burden()
+}
+/// The same when only the loads changed.
+fn Truss.burden(mut s: Truss) {
+    // Nothing ever happened to it.
+    if s.clumps.d.len() == 0 { s.ready() }
     for i in 0..s.at.len() {
-        s.ru[i] = if s.du[i] > 0.0 { s.down.scale(s.weight[i]) } else { V0 }
+        s.ru[i] = if s.du[i] > 0.0 { s.down.scale(s.weight[i] + s.load[i]) } else { V0 }
         s.rt[i] = V0
     }
     // Good is what leaves a thousandth of the work the whole weight does.
@@ -316,11 +325,18 @@ fn Truss.weigh(mut s: Truss) -> bool {
 /// done it; `Ruins.add` does it for plans of your own.
 fn Plan.settle(mut p: Plan, makes: [Make]) {
     let s = Truss.new(p, makes)
-    s.start()
-    // A search ends after as many rounds as there are unknowns, and in practice long before.
-    for _i in 0..60u32 { if s.solve(100) { break } }
-    let _ = s.weigh()
-    for i in 0..p.bonds.len() { p.bonds[i].hold *= fmax(s.ratio[i] * SAFE, 1.0) }
+    // First with what its floors must carry.
+    for i in 0..p.pieces.len() { s.load[i] = p.pieces[i].bears }
+    let most: Vec<f32> = Vec.filled(p.bonds.len(), 1.0)
+    for laden in [true, false] {
+        if !laden { for i in 0..p.pieces.len() { s.load[i] = 0.0 } }
+        s.start()
+        // A search ends after as many rounds as there are unknowns, and in practice long before.
+        for _i in 0..60u32 { if s.solve(100) { break } }
+        let _ = s.weigh()
+        for i in 0..p.bonds.len() { most[i] = fmax(most[i], s.ratio[i] * (if laden { SPARE } else { SAFE })) }
+    }
+    for i in 0..p.bonds.len() { p.bonds[i].hold *= most[i] }
     p.sag = move s.u
     p.lean = move s.t
 }

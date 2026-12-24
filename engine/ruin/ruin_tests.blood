@@ -31,8 +31,8 @@ fn put_up(mut w: phys.World, text: str, o: Options) -> Ruins fails { Bad } {
     r
 }
 fn tally(r: Ruins) -> str {
-    let n = [0u32; 6]
-    for e in r.events { n[match e.what { .Crack => 0, .Creak => 1, .Break => 2, .Fall => 3, .Land => 4, .Dust => 5 }] += 1 }
+    let n = [0u32; 7]
+    for e in r.events { n[match e.what { .Crack => 0, .Creak => 1, .Break => 2, .Fall => 3, .Land => 4, .Dust | .Split => 5, .Catch | .Ash => 6 }] += 1 }
     "crack ${n[0]} creak ${n[1]} break ${n[2]} fall ${n[3]} land ${n[4]} dust ${n[5]}"
 }
 
@@ -51,12 +51,17 @@ fn sound(r: Ruins, w: phys.World) -> bool {
         for i in 0..r.sites[k].bits.len() {
             let s = r.sites[k].state[i]
             if s == GONE { continue }
+            if s == STUMP {
+                let c = r.sites[k].chips[i - r.sites[k].count]
+                if r.sites[k].bite[c.piece.to_u64()].to_u64() != i - r.sites[k].count + 1 || r.sites[k].state[c.piece.to_u64()] > GROUP { return false }
+                continue
+            }
+            if i < r.sites[k].count && r.sites[k].bite[i] > 0 && (s > GROUP || r.sites[k].state[r.sites[k].count + r.sites[k].bite[i].to_u64() - 1] != STUMP) { return false }
             let p = r.pose(w, k, i)
             if !p.p.is_finite() || p.p.y < -1.0 || p.p.length() > 300.0 { return false }
             if s == LOOSE || s == FROZEN { if !w.alive(r.sites[k].body[i]) { return false } }
             if s == GROUP { if !r.slots[r.sites[k].body[i].to_u64()].pieces.contains(i.to_u32()) { return false } }
         }
-        for m in r.joints(w, k.to_u32(), 0.5) { if !m.is_finite() { return false } }
     }
     true
 }
@@ -149,6 +154,28 @@ test "debris keeps to its budgets, and rests" {
             r.remove(mut w, 0)
             assert r.debris().0 == 0 && r.debris().1 == 0
         }
+    }
+}
+
+test "two sets of ruins share one step of a world" {
+    provide { std.tasks.PoolTasks } {
+        let w = phys.World.new()
+        let a = put_up(mut w, WALL, Options {}) catch { Bad { .. } => return }
+        let b = Ruins.new(mut w, Options {})
+        let p = build(WALL) catch { Bad { .. } => return }
+        let _ = b.add(mut w, p, v3(0.0, 0.0, -3.0), QI) catch { Bad { .. } => return }
+        // Through both walls: the second is hit by what flies out of the first, and by the ball.
+        let ball = w.add(phys.BodyDesc { shape: w.sphere(0.45), pos: v3(4.0, 1.2, 2.0), vel: v3(0.0, 1.0, -26.0), density: 5000.0, bullet: true })
+        for _t in 0..60u32 {
+            a.before(mut w)
+            b.before(mut w)
+            w.step()
+            a.after(mut w)
+            b.after(mut w)
+        }
+        assert w.tick == 60 && w.position(ball).z < -3.0
+        assert a.standing(0).0 + 3 < a.standing(0).1 && b.standing(0).0 + 3 < b.standing(0).1
+        assert sound(a, w) && sound(b, w)
     }
 }
 
@@ -251,7 +278,9 @@ test "pieces cut elsewhere stand, break and are refused when they cannot stand" 
         for i in 0..6u32 { ids.push(p.chunk(.Wood, geo.box(v3(1.0, 0.5, 1.0)), [], v3(0.0, 0.25 + i.to_f32() * 0.5, 0.0), 0.5, i == 0)) }
         for i in 0..5u64 { p.join(ids[i], ids[i + 1], 1.0, v3(0.0, 0.5 + i.to_f32() * 0.5, 0.0), UP) }
         let id = r.add(mut w, p, v3(3.0, 0.0, 2.0), math.Quat.from_rotation_y(0.5)) catch { Bad { .. } => return }
-        assert p.model([]).meshes.len() == 1 && r.joints(w, id, 1.0).len() == 6
+        let view = View.new([p.clone()], id, [])
+        // One mesh of what shows, for the crates have no inside, and rubble of both.
+        assert view.model().meshes.len() == 3 && view.update(r).len() == 2 && view.joints(r, w, 1.0).len() == 6
         assert r.hit(mut w, v3(3.0, 1.2, 2.0), math.Vec3.X, 30000.0) > 0
         let _ = wait_quiet(mut r, mut w, 600)
         assert r.standing(id).0 < 6 && sound(r, w)
@@ -315,4 +344,306 @@ fn volume(p: Plan, s: Stuff) -> f32 {
     let sum: f32 = 0.0
     for q in p.pieces { if q.stuff == s { sum += q.volume } }
     sum
+}
+/// Standing pieces that lost a part, and chips lying about.
+fn broken_up(r: Ruins, k: u64) -> (u32, u32) {
+    let (a, b): (u32, u32) = (0, 0)
+    for i in r.sites[k].count..r.sites[k].state.len() { if r.sites[k].state[i] == STUMP { a += if r.sites[k].state[r.sites[k].chips[i - r.sites[k].count].piece.to_u64()] == STAND { 1 } else { 0 } } else if r.sites[k].state[i] != GONE { b += 1 } }
+    (a, b)
+}
+test "pieces break into chips and leave parts of themselves in the wall, also after going back and on another machine" {
+    provide { std.tasks.PoolTasks } {
+        let text = "wall brick from 0 0 to 5 0 high 2.6\nwall stone from 0 3 to 5 3 high 2.6\nwall concrete from 0 6 to 5 6 high 2.6\nwall wood from 0 9 to 5 9 high 2.6"
+        let w = phys.World.new()
+        let r = put_up(mut w, text, Options {}) catch { Bad { .. } => return }
+        for z in [0.0f32, 3.0, 6.0, 9.0] { assert r.hit(mut w, v3(2.5, 1.6, z), math.Vec3.Z, 24000.0) > 0 }
+        let (stumps, chips) = broken_up(r, 0)
+        assert stumps >= 4 && chips >= 8 && sound(r, w)
+        for _t in 0..20 { r.step(mut w) }
+        assert sound(r, w)
+        let s = r.snapshot(mut w)
+        for _t in 0..60 { r.step(mut w) }
+        let end = print_of(mut r, mut w)
+        assert r.restore(mut w, s) == "" && r.snapshot(mut w) == s
+        for _t in 0..60 { r.step(mut w) }
+        assert print_of(mut r, mut w) == end
+        let w2 = phys.World.new()
+        let r2 = put_up(mut w2, text, Options {}) catch { Bad { .. } => return }
+        assert r2.restore(mut w2, s) == ""
+        for _t in 0..60 { r2.step(mut w2) }
+        assert print_of(mut r2, mut w2) == end && sound(r2, w2)
+        // The same holes with the same rims, told in a few bytes.
+        let news = r.damage(0)
+        let w3 = phys.World.new()
+        let r3 = put_up(mut w3, text, Options {}) catch { Bad { .. } => return }
+        assert r3.show_damage(mut w3, 0, news, false) == "" && r3.damage(0) == news
+        assert broken_up(r3, 0).0 == broken_up(r, 0).0 && sound(r3, w3)
+        assert r3.show_damage(mut w3, 0, news, true) == "" && r3.damage(0) == news
+        while r.mend(mut w, 0, 20) > 0 { r.step(mut w) }
+        assert r.standing(0).0 == r.standing(0).1 && broken_up(r, 0) == (0, 0) && sound(r, w)
+        let _ = wait_quiet(mut r, mut w, 600)
+        assert r.standing(0).0 == r.standing(0).1
+    }
+}
+test "no chips when there is no room for them" {
+    provide { std.tasks.PoolTasks } {
+        let w = phys.World.new()
+        let r = put_up(mut w, "wall brick from 0 0 to 5 0 high 2.6", Options { chips: 0 }) catch { Bad { .. } => return }
+        assert r.hit(mut w, v3(2.5, 1.6, 0.0), math.Vec3.Z, 24000.0) > 0
+        for _t in 0..60 { r.step(mut w) }
+        assert broken_up(r, 0) == (0, 0) && sound(r, w)
+    }
+}
+/// Cubic metres inside triangles.
+fn inside_of_all(l: [Vert]) -> f32 {
+    let sum: f32 = 0.0
+    for t in 0..l.len() / 3 { sum += l[t * 3].p.dot(l[t * 3 + 1].p.cross(l[t * 3 + 2].p)) / 6.0 }
+    sum
+}
+test "what is drawn of the chips of a piece fills the piece, and its chips weigh what it did" {
+    provide { std.tasks.PoolTasks } {
+        let w = phys.World.new()
+        let text = "wall stone from 0 0 to 5 0 high 2.6"
+        let r = put_up(mut w, text, Options {}) catch { Bad { .. } => return }
+        let p = build(text) catch { Bad { .. } => return }
+        for i in [3u64, 11, 20] {
+            let b = r.sites[0].bits[i]
+            let all = soup_of(p.pieces[i], b)
+            let whole = inside_of_all(all.skin)
+            for how in [ways(2, 1), ways(3, 5), ways(5, 7)] {
+                let (sum, mass) = (0.0f32, 0.0f32)
+                for c in 0..(how & 3) + 2 {
+                    let cut = chip_of(all, b, r.sites[0].seed_of(i.to_u32()), how, c.to_u64())
+                    let home: Vec<Vert> = []
+                    for t in cut.skin { home.push(Vert { p: t.p.sub(b.at), ..t }) }
+                    for t in cut.inside { home.push(Vert { p: t.p.sub(b.at), ..t }) }
+                    sum += inside_of_all(home)
+                    r.sites[0].chips[c.to_u64()] = Chip { piece: i.to_u32(), how, cell: c, was: b }
+                    if r.carve(mut w, 0, c.to_u64()) { mass += r.sites[0].bits[r.sites[0].count + c.to_u64()].mass }
+                }
+                assert (sum / whole - 1.0).abs() < 0.06
+                assert (mass / b.mass - 1.0).abs() < 0.05
+            }
+        }
+    }
+}
+/// Two storeys of thin concrete on columns, and a tower of blocks to fall on them from beside.
+const DECKS: str = "column concrete at 0 0 high 3 size 0.35
+column concrete at 4 0 high 3 size 0.35
+column concrete at 0 4 high 3 size 0.35
+column concrete at 4 4 high 3 size 0.35
+floor concrete from -0.3 -0.3 to 4.3 4.3 up 3.18 thick 0.18
+column concrete at 0 0 up 3.18 high 2.6 size 0.3
+column concrete at 4 0 up 3.18 high 2.6 size 0.3
+column concrete at 0 4 up 3.18 high 2.6 size 0.3
+column concrete at 4 4 up 3.18 high 2.6 size 0.3
+floor concrete from -0.3 -0.3 to 4.3 4.3 up 6.03 thick 0.25
+"
+test "rubble presses on what it lies on, until that gives way" {
+    provide { std.tasks.PoolTasks } {
+        // Stones are laid on a floor of boards, one after the other, as gently as can be.
+        let w = phys.World.new()
+        let r = put_up(mut w, "wall stone from 0 0 to 3 0 high 2 thick 0.4\nwall stone from 0 3 to 3 3 high 2 thick 0.4\nfloor wood from 0 0 to 3 3 up 2.2", Options { rest: .Keep }) catch { Bad { .. } => return }
+        let p = build("column stone at 0 0 high 6 size 0.9") catch { Bad { .. } => return }
+        let id = r.add(mut w, p, v3(1.5, 0.0, 20.0), QI) catch { Bad { .. } => return }
+        let whole = r.standing(0).0
+        let gone: u32 = 0
+        for i in 0..r.sites[id.to_u64()].count {
+            let b = r.sites[id.to_u64()].bits[i]
+            r.unhand(id.to_u64(), i)
+            let _ = r.fly(mut w, id.to_u64(), i, Pose { p: v3(1.0 + (i % 2).to_f32(), 2.25 + b.hi.y - b.lo.y, 0.9 + ((i / 2) % 2).to_f32() * 1.1), q: QI }, V0, V0)
+            for _t in 0..70 { r.step(mut w) }
+            if r.standing(0).0 < whole && gone == 0 { gone = i.to_u32() + 1 }
+        }
+        // It bears the first one, though not all of them.
+        assert gone > 1 && sound(r, w)
+        assert r.adrift(0).len() == 0
+        // What went through left a hole.
+        assert w.ray(v3(1.5, 2.6, 1.5), UP.neg(), 0.5, phys.Filter {}) is .None || r.standing(0).0 + 4 < whole
+    }
+}
+test "an upper storey that comes down takes the lower one with it" {
+    provide { std.tasks.PoolTasks } {
+        let w = phys.World.new()
+        let r = put_up(mut w, DECKS, Options {}) catch { Bad { .. } => return }
+        for _t in 0..30 { r.step(mut w) }
+        assert r.standing(0).0 == r.standing(0).1
+        for x in [0.0f32, 4.0] { for z in [0.0f32, 4.0] { for y in [3.8f32, 4.6, 5.4] { let _ = r.hit(mut w, v3(x, y, z), v3(1.0, 0.0, 0.3), 60000.0) } } }
+        for _t in 0..500 { r.step(mut w) }
+        let low: u32 = 0
+        for i in 0..r.sites[0].count { if r.sites[0].state[i] == STAND && r.sites[0].bits[i].at.y > 2.9 && r.sites[0].bits[i].at.y < 3.3 { low += 1 } }
+        assert low < 30 && sound(r, w)
+    }
+}
+/// A barn of boards on stone feet under thatch, with a loft.
+const BARN: str = "name barn
+room stone from 0 0 to 5 4 high 0.4 thick 0.4
+room wood from 0 0 to 5 4 up 0.4 high 2.4
+floor wood from 0 0 to 5 4 up 2.8
+roof thatch from 0 0 to 5 4 up 2.8 high 2 over 0.4 along x gables wood
+"
+test "fire climbs, eats what burns, and brings the roof down" {
+    provide { std.tasks.PoolTasks } {
+        let w = phys.World.new()
+        let r = put_up(mut w, BARN, Options {}) catch { Bad { .. } => return }
+        // Stone does not catch, and what is out of reach neither.
+        assert r.ignite(w, v3(2.5, 0.2, -0.1), 0.02) == 0 && r.ignite(w, v3(2.5, 9.0, 2.0), 1.0) == 0 && r.burning() == 0
+        let whole = r.standing(0).0
+        assert r.ignite(w, v3(0.0, 0.8, 2.0), 0.5) > 0
+        assert r.busy(w)
+        let (high, most, at): (f32, u32, u32) = (0.0, 0, 0)
+        let (caught, ash, fell): (u32, u32, u32) = (0, 0, 0)
+        for t in 0..60u32 * 150 {
+            r.step(mut w)
+            caught += count(r, .Catch)
+            ash += count(r, .Ash)
+            fell += count(r, .Fall)
+            most = std.num.max(most, r.burning())
+            if t < 60 * 20 { for i in 0..r.sites[0].count { if r.sites[0].heat[i] >= 1.0 { high = fmax(high, r.sites[0].bits[i].at.y) } } }
+            if r.burning() == 0 && at == 0 && t > 60 { at = t }
+        }
+        assert high > 2.0 && caught > 100 && ash > 60 && most > 30
+        // Nothing but its feet and some charred posts, and it is out.
+        assert r.standing(0).0 * 3 < whole && r.burning() == 0 && sound(r, w)
+        // Stone has soot on it and no more than that.
+        let soot_: u32 = 0
+        for i in 0..r.sites[0].count { if r.sites[0].bits[i].stuff == .Stone {
+            assert r.sites[0].fuel[i] >= BLACK && r.sites[0].heat[i] == 0.0
+            if r.sites[0].fuel[i] < 0.9 { soot_ += 1 }
+        } }
+        assert soot_ > 5
+    }
+}
+test "a burnt house keeps its posts and walls, but neither its roof nor its panes" {
+    provide { std.tasks.PoolTasks } {
+        let w = phys.World.new()
+        let r = put_up(mut w, "room frame from 0 0 to 4 4 high 2.6 thick 0.18\nwindow south at 2 wide 1 high 1 sill 1 glass\nroof tile from 0 0 to 4 4 up 2.6 high 2 over 0.3 along x gables frame", Options {}) catch { Bad { .. } => return }
+        assert r.ignite(w, v3(0.4, 0.8, 4.0), 0.5) > 0
+        for t in 0..60u32 * 240 {
+            r.step(mut w)
+            if t > 60 && r.burning() == 0 { break }
+        }
+        let (tiles_, panes, posts, black): (u32, u32, u32, u32) = (0, 0, 0, 0)
+        for i in 0..r.sites[0].count { if r.sites[0].state[i] == STAND { match r.sites[0].bits[i].stuff {
+            .Tile => { tiles_ += 1 }
+            .Glass => { panes += 1 }
+            .Wood => { posts += 1 }
+            .Plaster => { if r.sites[0].fuel[i] < 0.7 { black += 1 } }
+            _ => {}
+        } } }
+        assert r.burning() < 12 && tiles_ < 5 && panes == 0 && posts > 15 && black > 5
+        // Mended it is as good as new.
+        for _t in 0..80u32 { let _ = r.mend(mut w, 0, 50) }
+        for i in 0..r.sites[0].count { assert r.sites[0].fuel[i] == 1.0 }
+    }
+}
+test "water puts a fire out and keeps it away for a while" {
+    provide { std.tasks.PoolTasks } {
+        let w = phys.World.new()
+        let r = put_up(mut w, BARN, Options {}) catch { Bad { .. } => return }
+        let _ = r.ignite(w, v3(0.0, 0.8, 2.0), 0.5)
+        for _t in 0..400 { r.step(mut w) }
+        let n = r.burning()
+        assert n > 5 && r.douse(w, v3(2.5, 2.0, 2.0), 8.0) == n && r.burning() == 0
+        // Wet wood does not catch.
+        assert r.ignite(w, v3(5.0, 0.8, 2.0), 0.5) == 0
+        for _t in 0..1200 { r.step(mut w) }
+        assert r.burning() == 0 && r.ignite(w, v3(5.0, 0.8, 2.0), 0.5) > 0
+        // Built up again it is as new.
+        let _ = r.douse(w, v3(2.5, 2.0, 2.0), 8.0)
+        while r.mend(mut w, 0, 50) > 0 { r.step(mut w) }
+        assert r.standing(0).0 == r.standing(0).1 && !r.sites[0].scorched && r.damage(0).len() < 4
+    }
+}
+test "a fire goes on after a snapshot, and shows on a machine that joins" {
+    provide { std.tasks.PoolTasks } {
+        let w = phys.World.new()
+        let r = put_up(mut w, BARN, Options {}) catch { Bad { .. } => return }
+        let _ = r.ignite(w, v3(2.5, 2.9, 2.0), 0.6)
+        for _t in 0..900 { r.step(mut w) }
+        let _ = r.blast(mut w, v3(0.0, 1.5, 0.0), 1.2, 60000.0)
+        for _t in 0..60 { r.step(mut w) }
+        assert r.burning() > 10
+        let s = r.snapshot(mut w)
+        for _t in 0..300 { r.step(mut w) }
+        let end = print_of(mut r, mut w)
+        assert r.restore(mut w, s) == "" && r.snapshot(mut w) == s
+        for _t in 0..300 { r.step(mut w) }
+        assert print_of(mut r, mut w) == end
+        let w2 = phys.World.new()
+        let r2 = put_up(mut w2, BARN, Options {}) catch { Bad { .. } => return }
+        assert r2.restore(mut w2, s) == ""
+        for _t in 0..300 { r2.step(mut w2) }
+        assert print_of(mut r2, mut w2) == end
+        let w3 = phys.World.new()
+        let r3 = put_up(mut w3, BARN, Options {}) catch { Bad { .. } => return }
+        let d = r.damage(0)
+        assert r3.show_damage(mut w3, 0, d, false) == "" && r3.damage(0) == d
+        assert r3.burning() > 0 && r3.show_damage(mut w3, 0, d[0..d.len() - 1], false) != ""
+    }
+}
+
+fn width_at(p: Plan, from: f32, to: f32) -> (f32, f32) {
+    let (x, z): (f32, f32) = (0.0, 0.0)
+    for q in p.pieces { if q.stuff is .Tile && q.at.y > from && q.at.y < to {
+        x = fmax(x, q.at.x.abs())
+        z = fmax(z, q.at.z.abs())
+    } }
+    (x, z)
+}
+test "a hipped roof slopes on four sides, and a chimney goes through it" {
+    let walls = "room stone from -4 -3 to 4 3 high 2.6\n"
+    let roof = "roof tile from -4 -3 to 4 3 up 2.6 high 3 over 0.4"
+    let gable = build("$walls$roof gables stone")?
+    let hip = build("$walls$roof hips 1")?
+    let half = build("$walls$roof hips 0.5")?
+    let (low, high) = ((2.4f32, 3.3f32), (4.6f32, 5.4f32))
+    assert width_at(gable, high.0, high.1).0 > 3.6
+    // The ends lean in as fast as the sides do.
+    let (a, b) = (width_at(hip, low.0, low.1), width_at(hip, high.0, high.1))
+    assert ((a.0 - b.0) - (a.1 - b.1)).abs() < 0.5 && b.0 < 2.6
+    let c = width_at(half, high.0, high.1)
+    assert c.0 > b.0 && c.0 < 3.0
+    for p in [gable, hip, half] { for q in p.pieces { assert q.volume > 0.0 && q.at.y < 6.2 } }
+    // A square one comes to a point.
+    let _ = build("room brick from 0 0 to 4 4 high 3\nroof tile from 0 0 to 4 4 up 3 high 5 hips 1")?
+    // Through the ridge, a side, the end, two floors and thatch: nothing lies inside the stack.
+    for t in ["at 0 0", "at 1 1.6", "at -2.8 0.4"] { for how in ["hips 1", "gables stone", "hips 0.5"] { for of in ["tile", "thatch"] {
+        // A small gable stands in this place.
+        if how == "hips 0.5" && t == "at -2.8 0.4" { continue }
+        let p = build("${walls}floor wood from -4 -3 to 4 3 up 2.3\nroof $of from -4 -3 to 4 3 up 2.6 high 3 over 0.4 $how\nchimney brick $t high 7")?
+        let at: math.Vec3 = V0
+        let n: u32 = 0
+        for q in p.pieces { if q.part == 3 {
+            at = at.add(q.at)
+            n += 1
+        } }
+        at = at.scale(1.0 / n.to_f32())
+        assert n > 80
+        for q in p.pieces { if q.part == 1 || q.part == 2 { assert (q.at.x - at.x).abs() > 0.3 || (q.at.z - at.z).abs() > 0.4 } }
+    } } }
+}
+test "a house with a hipped roof, a chimney and a shut door stands, and the door can be broken in" {
+    provide { std.tasks.PoolTasks } {
+        let w = phys.World.new()
+        let r = put_up(mut w, "room stone from -4 -3 to 4 3 high 2.6\ndoor south at 4 wide 1.1 shut\nroof tile from -4 -3 to 4 3 up 2.6 high 3 over 0.4 hips 1\nchimney brick at 2.6 0.5 high 7", Options {}) catch { Bad { what, .. } => {
+            assert what == ""
+            return
+        } }
+        let whole = r.standing(0)
+        assert r.blast(mut w, v3(0.0, 1.0, 9.0), 1.0, 10.0) == 0
+        for _t in 0..120u32 { r.step(mut w) }
+        assert r.standing(0) == whole
+        assert w.ray(v3(0.1, 1.0, 5.0), v3(0.0, 0.0, -1.0), 3.0, phys.Filter {}) is .Some(_)
+        // Shoulders against the boards, at the height of a chest.
+        let kicks: u32 = 0
+        while kicks < 6 && w.ray(v3(0.1, 1.0, 5.0), v3(0.0, 0.0, -1.0), 3.0, phys.Filter {}) is .Some(_) {
+            let _ = r.hit(mut w, v3(0.1, 1.0, 3.03), v3(0.0, 0.0, -1.0), 1000.0)
+            for _t in 0..60u32 { r.step(mut w) }
+            kicks += 1
+        }
+        assert kicks >= 1 && kicks < 5
+        // The wall does not mind.
+        assert r.standing(0).0 + 30 > whole.0 && sound(r, w)
+    }
 }

@@ -2,11 +2,13 @@ namespace kit
 
 /// A house of `town` as a recipe for `ruin.build`: the same rooms, walls, doors, windows, floors and stairs, in pieces that break. Rubble and
 /// ashlar become stones, bricks bricks, boards and logs wood, clay and plaster plaster, between timbers where the style shows them.
-/// Every roof becomes a gable of the same height; porches, chimneys and furniture stay behind.
+/// Roofs keep their hips, chimneys their place, and doors to the outside are shut. Curved and broken slopes become straight ones of the same
+/// height; porches, dormers and furniture stay behind.
 pub fn blueprint(house: town.House) -> str {
     let k = house.kit()
     let s = k.structure()
     let out = "name ${if house.kind == "" { "house" } else { house.kind }}\nseed ${house.seed % 1000000}\n"
+    s.walls = joined(s.walls)
     for i in 0..s.walls.len() {
         let w = s.walls[i]
         let stuff = if w.beyond >= 0 { "plaster" } else { match w.finish {
@@ -22,7 +24,8 @@ pub fn blueprint(house: town.House) -> str {
         out.push("wall $stuff from ${flat(w.from)} to ${flat(w.to)} up ${cm(w.from.y)} high ${cm(high)} thick ${cm(w.thick)}\n")
         for o in w.openings { match o.fit {
             .Window => out.push("window at ${cm(o.at)} wide ${cm(o.w)} high ${cm(o.h)} sill ${cm(o.sill)} glass\n")
-            _ => out.push("door at ${cm(o.at)} wide ${cm(o.w)} high ${cm(o.h)}\n")
+            // Doors to the outside are shut, those between rooms stand open.
+            _ => out.push("door at ${cm(o.at)} wide ${cm(o.w)} high ${cm(o.h)}${if o.fit is .Door && w.beyond < 0 && o.w < 1.7 { " shut" } else { "" }}\n")
         } }
     }
     for d in s.floors {
@@ -36,6 +39,14 @@ pub fn blueprint(house: town.House) -> str {
     for r in s.roofs {
         let half = town.WALL * 0.5
         let (x0, z0, x1, z1) = (r.x0 + half, r.z0 + half, r.x1 - half, r.z1 - half)
+        if r.shape is .Flat {
+            // A floor on the inner half of the walls, a low wall on the outer half.
+            out.push("floor wood from ${cm(x0)} ${cm(z0)} to ${cm(x1)} ${cm(z1)} up ${cm(r.y + 0.22)} thick 0.22\n")
+            let q = half * 0.5
+            let c = [(x0 - q, z0 - q), (x1 + q, z0 - q), (x1 + q, z1 + q), (x0 - q, z1 + q)]
+            for i in 0..4u64 { out.push("wall plaster from ${cm(c[i].0)} ${cm(c[i].1)} to ${cm(c[(i + 1) % 4].0)} ${cm(c[(i + 1) % 4].1)} up ${cm(r.y)} high 0.8 thick ${cm(half)}\n") }
+            continue
+        }
         let span = if r.along_x { r.z1 - r.z0 } else { r.x1 - r.x0 }
         let high = (span * 0.5 * r.pitch * r.upto).max(0.4)
         let gables = "plaster"
@@ -49,8 +60,26 @@ pub fn blueprint(house: town.House) -> str {
                 out.push("column wood at ${cm(x)} ${cm(z)} high ${cm(r.y)} size 0.3 round\n")
             } }
         }
-        out.push("roof ${if r.cover is .Thatch { "wood" } else { "tile" }} from ${cm(x0)} ${cm(z0)} to ${cm(x1)} ${cm(z1)} up ${cm(r.y)} high ${cm(high)} over ${cm(r.eave)} along ${if r.along_x { "x" } else { "z" }} gables $gables\n")
+        out.push("roof ${if r.cover is .Thatch { "thatch" } else { "tile" }} from ${cm(x0)} ${cm(z0)} to ${cm(x1)} ${cm(z1)} up ${cm(r.y)} high ${cm(high)} over ${cm(r.eave)} along ${if r.along_x { "x" } else { "z" }} ${if r.shape is .Hip { "hips 1" } else if r.shape is .HipGable { "hips 0.6" } else { "gables $gables" }}\n")
     }
+    for p in k.extra.places { if p.kind == "chimney" {
+        let (x, top) = (p.pos.x, p.pos.y - 0.5)
+        let brick = k.style.name == "timber" || k.style.name == "colonial" || !(k.style.name == "alpine" || k.style.ground is .Rubble)
+        let west: f32 = 1.0e9
+        let east: f32 = -1.0e9
+        for c in k.cells {
+            west = west.min(c.x0)
+            east = east.max(c.x1)
+        }
+        if x > west && x < east { out.push("chimney ${if brick { "brick" } else { "stone" }} at ${cm(x)} ${cm(p.pos.z)} high ${cm(top)} wide 0.68 deep 0.9\n") } else {
+            // Outside the wall it stands on a wider foot.
+            let knee = (top * 0.4).min(3.2)
+            let face = if x < west { west - town.WALL * 0.5 - 0.01 } else { east + town.WALL * 0.5 + 0.01 }
+            let way: f32 = if x < west { -1.0 } else { 1.0 }
+            out.push("wall stone from ${cm(face + way * 0.27)} ${cm(p.pos.z - 0.75)} to ${cm(face + way * 0.27)} ${cm(p.pos.z + 0.75)} high ${cm(knee)} thick 0.54\n")
+            out.push("chimney stone at ${cm(face + way * 0.25)} ${cm(p.pos.z)} up ${cm(knee)} high ${cm(top - knee)} wide 0.5 deep 0.84\n")
+        }
+    } }
     for f in s.stairs {
         let (lo, hi) = (k.cells[f.from.to_u64()].y, k.cells[f.to.to_u64()].y)
         let n = f.climb.normal()
@@ -58,6 +87,32 @@ pub fn blueprint(house: town.House) -> str {
         out.push("stairs wood from ${flat(a)} to ${flat(a.add(n.scale(f.run)))} up ${cm(lo)} high ${cm(hi - lo)} wide ${cm(f.w)}\n")
     }
     out
+}
+/// Outer walls that go on in the same line as one, or there would be a seam where a room ends behind them.
+fn joined(l: [town.Wall]) -> Vec<town.Wall> {
+    let out: Vec<town.Wall> = []
+    for w in l {
+        let found = false
+        if w.beyond < 0 { for q in mut out {
+            let way = q.to.sub(q.from).normalize_or_zero()
+            let same = q.beyond < 0 && q.finish == w.finish && (q.high - w.high).abs() < 0.01 && (q.thick - w.thick).abs() < 0.01
+            if found || !same || way.dot(w.to.sub(w.from).normalize_or_zero()) < 0.999 { continue }
+            let long = q.from.distance(q.to)
+            if q.to.distance(w.from) < 0.02 {
+                for o in w.openings { q.openings.push(town.Cutout { at: o.at + long, ..o }) }
+                q.to = w.to
+                found = true
+            } else if q.from.distance(w.to) < 0.02 {
+                let more = w.from.distance(w.to)
+                for o in mut q.openings { o.at += more }
+                for o in w.openings { q.openings.push(o) }
+                q.from = w.from
+                found = true
+            }
+        } }
+        if !found { out.push(w.clone()) }
+    }
+    if out.len() == l.len() { out } else { joined(out) }
 }
 /// Metres with two digits.
 fn cm(x: f32) -> str { "${(x * 100.0).round() / 100.0}" }
