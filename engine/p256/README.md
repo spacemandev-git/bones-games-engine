@@ -14,7 +14,7 @@ let at = p256.cert_key(cert)?                            // where in a certifica
 `cert_key` looks at nothing but the key: not at names, dates or who signed. Use it only for a certificate whose fingerprint you know from elsewhere.
 
 ## Where it comes from
-All but `cert.blood`, its tests and `same_tests.blood` is copied word for word from `tls` of Blood 0.0.21 (MIT, Copyright (c) 2026 Anomaly), without P-384
+All but `cert.blood`, its tests and `same_tests.blood` is copied word for word from `tls` of Blood 0.0.22 (MIT, Copyright (c) 2026 Anomaly), without P-384
 and what else is not needed, together with 52 of its tests: RFC 6979, and vectors of Project Wycheproof (Apache-2.0). `tls` itself wants to read files (`.Fs`),
 for the certificates of the system, and everybody above would have had to allow that. Here it is needed only by the tests.
 

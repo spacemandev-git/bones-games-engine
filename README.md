@@ -125,7 +125,7 @@ Node and `lld` are often older there: [Linux](docs/LINUX.md) says where to get t
 
 ```sh
 # 1. The Blood compiler, in the version this engine is tested with
-curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh && sh install.sh --version 0.0.21
+curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh && sh install.sh --version 0.0.22
 export PATH="$HOME/.blood/bin:$PATH"
 
 # 2. The engine
@@ -168,11 +168,11 @@ blood pkg fetch        # the libraries of the new version
 tools/blood check
 ```
 
-- **The compiler comes by itself.** `workspace.blood` names Blood 0.0.21, and an older `blood` (0.0.19 or later) fetches it at the first command, into `~/.blood/toolchains` (about 230 MB). It is used in this folder only; your default stays. Tried on macOS and on Linux, x86-64 and arm64.
-- **Without that download**, set `BLOOD_TOOLCHAIN_AUTO=0`. `blood` then stops and names the version it lacks, and `blood toolchain install 0.0.21` fetches it when you want.
-- **One compiler takes one version of Bones.** A checkout of 0.3.0 needs Blood 0.0.20: `BLOOD_TOOLCHAIN=0.0.20 tools/blood check`, if 0.0.21 is your default.
+- **The compiler comes by itself.** `workspace.blood` names Blood 0.0.22, and an older `blood` (0.0.19 or later) fetches it at the first command, into `~/.blood/toolchains` (about 230 MB). It is used in this folder only; your default stays. Tried on macOS and on Linux, x86-64 and arm64.
+- **Without that download**, set `BLOOD_TOOLCHAIN_AUTO=0`. `blood` then stops and names the version it lacks, and `blood toolchain install 0.0.22` fetches it when you want.
+- **One compiler takes one version of Bones.** A checkout of 0.4.0 needs Blood 0.0.21: `BLOOD_TOOLCHAIN=0.0.21 tools/blood check`, if 0.0.22 is your default.
 - **Games made by `tools/bones new`** stand in `games/` and use the compiler and the lock of the checkout. Nothing to do.
-- **A project in a folder of its own** has a lock of its own: run `blood toolchain use 0.0.21` there, then `blood pkg lock`.
+- **A project in a folder of its own** has a lock of its own: run `blood toolchain use 0.0.22` there, then `blood pkg lock`.
 
 ## Use it with your agent
 
