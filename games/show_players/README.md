@@ -38,7 +38,7 @@ Time of play until the find, 96 seeds for each fault. All 480 were found and pro
 At 8x the longest takes three quarters of a minute.
 
 In Chromium on a Core Ultra 9 285K with an RTX 5090, 3024x1964 pixels, at 8x (`tools/profile-web.mjs`, on a quiet machine): 60 frames a second, 99 % within 16.7 ms, longest pause 33 ms, page thread 1.6 ms (95 % within 3.1, longest 14.8,
-when a player plays a long turn ahead). First picture after 1.5 s. With the processor slowed four times: 95 % within 17.4 ms, longest pause 42 ms, page thread 5.8 ms. Wasm 11.25 MB, 4.2 MB with `gzip`, 3.0 MB with brotli; all else 31 kB.
+when a player plays a long turn ahead). First picture after 1.5 s. With the processor slowed four times: 95 % within 17.4 ms, longest pause 42 ms, page thread 5.8 ms. Wasm 7.0 MB, 2.7 MB with `gzip`, 2.0 MB with brotli; all else 31 kB.
 
 ## Limits
 - Not measured on an M4, on a real phone, or in Safari and Firefox. WebGL2 was tried in Chromium.

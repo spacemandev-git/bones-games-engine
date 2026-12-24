@@ -86,6 +86,8 @@ const suites = {
   snippets: { run: ['node', 'tools/recipes.mjs', '--check'], of: ['recipes', 'docs/RECIPES.md', 'tools/recipes.mjs'], guess: 1 },
   playtest: { run: node('playtest'), of: played, guess: 150, card: true },
   same: { run: ['tools/same.sh'], of: ['same', 'tools/same.sh'], guess: 60, extra: true },
+  // The kits as browsers fetch them, against the sizes they had.
+  size: { run: ['node', 'tools/test/size.mjs'], of: ['engine/', 'games/start', 'games/show_players', 'games/show_cast', 'tools/wasm', 'tools/build-web.sh', 'tools/test/size.mjs'], guess: 45 },
   // Games on several threads in browsers: the same bits, and every way back to one thread.
   threads: { run: ['sh', '-c', 'for g in same phys_demo; do tools/build-web.sh $g || exit 1; done; node tools/test-threads.mjs && exec node tools/test-web-threads.mjs'], of: ['par', 'engine/rhi/web', 'tools/wasm'], guess: 60, extra: true, card: true, alone: true },
   // A guest in Chromium without the host's graft: turned away, gets it through the relay, and plays the same bits.
