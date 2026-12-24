@@ -26,6 +26,7 @@ paint.draw(mut b, sprite.Sky {}, mut cmd)
 - **Gliding** (`Camera.glide`, off by default) keeps the pixels as large and as sharp, but lets everything move by single pixels of the screen. Take it for far layers and for a camera that follows softly: without it they tremble by one art pixel against each other. Turned sprites then have finer edges than the grid of the art, and glows (`blob`) larger than 16 are smooth.
 - **Slow machines**: `camera.share = quality.scale` ([app.Quality](../app/README.md#quality)) draws gliding art with fewer pixels, for a third of the time at 4K. Its pixels stay as large and as sharp; things glide in halves or thirds of an art pixel, or in whole ones, and the camera as before.
 - **Tiles**: `Square`, `Diamond`, `Hex`. `auto` picks among 16 pictures by joined edges or 47 by edges and corners (`blob_masks()` lists them in order). `center`, `cell_at`, `path` work on all three.
+- **Land that stays the same**: `Batch.tiles` and the maps of [art](../art/README.md) put their tiles once, a quarter of the view further than it reaches, and draw them again from the graphics card until the map changes or the camera has gone that far. For other large parts of a picture: `if batch.begin_still(id, what) { … batch.end_still() }`, where `what` holds every number that decides how the part looks.
 - **Walker**: late and early jumps, short hops, one-way planks, moving platforms, corner slip, extra jumps. `landed`, `jumped`, `wall` are for effects.
 - **World**: balls and boxes with stacking, friction and bounce, against square tiles. `knock` is for sounds.
 - **Light**: `Sprite.glow` 0 is lit, 1 keeps its own colours, above 1 blooms. `Sky.haze` shows lit air. For the colours of the file: `Sky { open: ui.WHITE, bloom: 0.0 }` and no lamps give them exactly up to 231 of 255 in each channel; brighter ones bend softly, 255 becomes 247. There is no switch for that. `bloom` above 0 also lifts dark beside white.
@@ -50,7 +51,7 @@ Movement, physics and paths use no clock and no random numbers: the same input g
 | platformer 4K, gliding | 177 | 0.05 ms | 1.56 ms | 0.02 ms |
 | platformer + 20 000 at 4K, gliding | 20 137 | 0.57 ms | 12.3 ms | 0.02 ms |
 
-Enlarging to the screen adds 0.31 ms at 4K without gliding; the small bloom passes are not timed. All sprites are one draw. 200 stacked boxes take 1.5 ms a tick, a path across 116 x 32 cells 0.12 ms, a new `Field` for that map 7.6 ms. Timer slots 63 (lights) and 64 (sprites). Several pages of the sheet cost nothing that can be measured: sprites from 1, 3 and 5 pages take the same time and are still one draw.
+Enlarging to the screen adds 0.31 ms at 4K without gliding; the small bloom passes are not timed. All sprites are one draw, but for layers of a map that stay on the card. Two such layers with 16 000 tiles in view under a camera that moves take 0.06 ms a frame in Chromium on Linux instead of 0.73, and 0.007 instead of 0.32 natively; every 160th frame, when they are put anew, 2.3 and 0.9 ms. 200 stacked boxes take 1.5 ms a tick, a path across 116 x 32 cells 0.12 ms, a new `Field` for that map 7.6 ms. Timer slots 63 (lights) and 64 (sprites). Several pages of the sheet cost nothing that can be measured: sprites from 1, 3 and 5 pages take the same time and are still one draw.
 
 ## Limits
 

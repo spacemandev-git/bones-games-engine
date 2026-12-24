@@ -40,6 +40,9 @@ struct Finder {
     blocked: Set<u64>
     /// Those of them where this player got stuck itself: guesses, forgotten when they shut it in.
     guessed: Vec<u64> = []
+    /// Squares it hopped at without getting over, and the last one while that is not known yet.
+    hopped: Set<u64>
+    hop: Option<u64> = Option.None
     path: Vec<Spot> = []
     /// For which target, and when it was found.
     to: Spot = Spot {}
@@ -53,7 +56,7 @@ struct Finder {
     back_until: u64 = 0
     back_turn: bool = false
 }
-fn Finder.new(cell: f64) -> Finder { Finder { cell, blocked: Set.new<u64>() } }
+fn Finder.new(cell: f64) -> Finder { Finder { cell, blocked: Set.new<u64>(), hopped: Set.new<u64>() } }
 
 const SEARCH: u64 = 3000
 const AROUND: [(i64, i64); 8] = [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)]
@@ -134,20 +137,41 @@ fn Finder.clear(f: Finder, p: Spot, to: Spot) -> bool {
     }
     true
 }
-/// The square just ahead is remembered as blocked.
-fn Finder.wall(mut f: Finder, p: Spot, to: Spot) {
+/// The square just ahead.
+fn Finder.ahead(f: Finder, p: Spot, to: Spot) -> Option<u64> {
     let d = std.num.max(p.flat(to), 0.001)
     let here = id(square(p.x, p.z, f.cell))
-    let reach = f.cell * 0.5
-    for _ in 0..5u32 {
-        let q = square(p.x + (to.x - p.x) / d * reach, p.z + (to.z - p.z) / d * reach, f.cell)
-        if id(q) != here {
-            if f.blocked.insert(id(q)) { f.guessed.push(id(q)) }
-            break
-        }
-        reach += f.cell * 0.25
+    for i in 0..5u32 {
+        let reach = f.cell * (0.5 + i.to_f64() * 0.25)
+        let q = id(square(p.x + (to.x - p.x) / d * reach, p.z + (to.z - p.z) / d * reach, f.cell))
+        if q != here { return .Some(q) }
     }
+    .None
+}
+/// It is remembered as blocked.
+fn Finder.wall(mut f: Finder, p: Spot, to: Spot) {
+    if f.ahead(p, to) is .Some(q) { if f.blocked.insert(q) { f.guessed.push(q) } }
     f.path.clear()
+}
+/// Squares that are looked at to see how far an obstacle reaches.
+const PART: u64 = 64
+/// Whether what stands ahead is worth a hop, and remembers that it was tried: not where a hop at the same thing was in vain. A thing is all that hangs together.
+fn Finder.may_hop(mut f: Finder, p: Spot, to: Spot) -> bool {
+    let .Some(k) = f.ahead(p, to) else { return false }
+    let part: Vec<u64> = [k]
+    let i = 0u64
+    while i < part.len() && i < PART {
+        if f.hopped.contains(part[i]) { return false }
+        let q = square_of(part[i])
+        for a in AROUND {
+            let n = id((q.0 + a.0, q.1 + a.1))
+            if (f.blocked.contains(n) || f.hopped.contains(n)) && !part.contains(n) { part.push(n) }
+        }
+        i += 1
+    }
+    let _ = f.hopped.insert(k)
+    f.hop = .Some(k)
+    true
 }
 
 test "a way leads around what is blocked" {
@@ -175,6 +199,19 @@ test "who is shut in by walls of its own guessing forgets them, but not what is 
     let next = f.next(a, here, to, 0)
     assert here.flat(next) > 0.5 && f.path[f.path.len() - 1].x == 4.5
     assert !f.free((1, 0)) && f.free((-1, 0)) && f.guessed.is_empty()
+}
+fn at(x: f64, z: f64) -> Spot { Spot { x, z } }
+test "what one hop did not get over is not hopped at again, wherever one meets it" {
+    let f = Finder.new(1.0)
+    // A hedge from west to east at z -1, met further and further along.
+    assert f.may_hop(at(0.5, 0.5), at(0.5, -5.0)) && !f.may_hop(at(0.5, 0.5), at(0.5, -5.0))
+    for x in 0..6i64 {
+        let here = at(x.to_f64() + 0.5, 0.5)
+        assert !f.may_hop(here, at(here.x, -5.0))
+        f.wall(here, at(here.x, -5.0))
+    }
+    // Something else, far from it.
+    assert f.may_hop(at(9.5, 3.5), at(9.5, -5.0))
 }
 test "squares keep their numbers on both sides of zero" {
     for q in [(0i64, 0i64), (-1i64, 5i64), (1000i64, -70000i64)] {

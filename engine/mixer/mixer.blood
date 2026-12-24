@@ -109,6 +109,8 @@ struct Node {
     right: f32 = 0.0
     peak: f32 = 0.0
     stale: bool = false
+    /// Blocks since anything came in.
+    idle: u32 = 0
     l: Vec<f32>
     r: Vec<f32>
 }
@@ -491,8 +493,8 @@ pub fn Mixer.occlude(mut m: Mixer, f: |math.Vec3, math.Vec3| -> f32 from {}) {
 fn Mixer.arrange(mut m: Mixer) {
     m.scores.clear()
     for i in 0..SLOTS {
+        if !m.slots[i].on { continue }
         let s = m.slots[i]
-        if !s.on { continue }
         let ear = std.f32.max(s.now.gl, s.now.gr)
         let level = ear * std.f32.max(s.gain, s.gain_to) * s.loud
         s.score = to_db(level) + s.priority * 0.6
@@ -777,10 +779,10 @@ fn Mixer.nearest_ear(m: Mixer, i: u64) -> Listener {
 }
 /// Mixes one block into the master bus.
 fn Mixer.block(mut m: Mixer) {
-    for n in mut m.nodes { for k in 0..BLOCK {
-        n.l[k] = 0.0
-        n.r[k] = 0.0
-    } }
+    for n in mut m.nodes {
+        for x in mut n.l { x = 0.0 }
+        for x in mut n.r { x = 0.0 }
+    }
     m.mixed = 0
     let (l, head, ways) = (m.listener, m.head.clamp(0.0, 1.0), m.corners.ways.len() == SLOTS)
     for i in 0..SLOTS { if m.slots[i].on && m.slots[i].start < m.now + BLOCK { m.slots[i].listen(if m.others.is_empty() { l } else { m.nearest_ear(i) }, head, if ways { m.corners.ways[i] } else { Way {} }, m.corners.shade) } }
@@ -793,9 +795,19 @@ fn Mixer.block(mut m: Mixer) {
 }
 fn Mixer.mix_bus(mut m: Mixer, i: u64) {
     if i == ROOM_A || i == ROOM_A + 1 {
-        // A room nobody is in costs nothing, and starts empty when somebody comes back.
-        if m.nodes[i].now == 0.0 && m.nodes[i].gain == 0.0 {
+        // A room nobody is in costs nothing, and starts empty when somebody comes back. So does one that has rung out: nothing came in for longer
+        // than its longest echo, and what comes out is below -140 dB.
+        m.nodes[i].idle = if silent(m.nodes[i].l) && silent(m.nodes[i].r) { m.nodes[i].idle + 1 } else { 0 }
+        let out = m.nodes[i].idle > 64 && m.nodes[i].peak < 1.0e-7
+        if out || m.nodes[i].now == 0.0 && m.nodes[i].gain == 0.0 {
             m.nodes[i].stale = true
+            if out {
+                // The fader and the sway go on, so that the next sound rings as if nothing had rested.
+                m.nodes[i].now += (m.nodes[i].gain - m.nodes[i].now) * 0.03
+                m.nodes[i].fx[0].verb.settle()
+                let turned = m.nodes[i].fx[0].verb.lfo + BLOCK.to_f32() * 0.7 / SR
+                m.nodes[i].fx[0].verb.lfo = turned - turned.floor()
+            }
             return
         }
         if m.nodes[i].stale {
@@ -822,6 +834,15 @@ fn Mixer.mix_bus(mut m: Mixer, i: u64) {
     let g1 = g0 + (goal - g0) * slow
     if (goal - g1).abs() < 0.00002 { g1 = goal }
     m.nodes[i].now = g1
+    if i > 0 && m.nodes[i].fx.is_empty() && silent(m.nodes[i].l) && silent(m.nodes[i].r) {
+        // Nobody plays here: only the meters fall and the faders glide.
+        m.nodes[i].level -= m.nodes[i].level * 0.15
+        m.nodes[i].left -= m.nodes[i].left * 0.15
+        m.nodes[i].right -= m.nodes[i].right * 0.15
+        m.nodes[i].peak *= 0.985
+        for s in mut m.nodes[i].sends { s.now += (s.gain - s.now) * 0.25 }
+        return
+    }
     let d = (g1 - g0) / BLOCK.to_f32()
     let (peak, sl, sr, g) = (0.0f32, 0.0f32, 0.0f32, g0)
     let (l, r) = (std.mem.take(mut m.nodes[i].l), std.mem.take(mut m.nodes[i].r))
@@ -856,6 +877,12 @@ fn Mixer.mix_bus(mut m: Mixer, i: u64) {
     m.nodes[i].l = move l
     m.nodes[i].r = move r
 }
+/// Whether every sample is 0.
+fn silent(x: [f32]) -> bool {
+    let any: u32 = 0
+    for v in x { any |= v.to_bits() }
+    any << 1 == 0
+}
 /// Fills `out` with interleaved stereo. The result does not depend on how the time is cut into calls, only on what
 /// was changed between which blocks. The last thing before you is a limiter at -1 dB, so nothing clips.
 pub fn Mixer.render(mut m: Mixer, mut out: [f32]) {
@@ -863,7 +890,8 @@ pub fn Mixer.render(mut m: Mixer, mut out: [f32]) {
         m.nodes[0].fx.push(Fx.new(.Limiter {}))
         m.spare_used = BLOCK * 2
     }
-    for y in mut out {
+    let at: u64 = 0
+    while at < out.len() {
         if m.spare_used == BLOCK * 2 {
             m.block()
             for k in 0..BLOCK {
@@ -872,8 +900,10 @@ pub fn Mixer.render(mut m: Mixer, mut out: [f32]) {
             }
             m.spare_used = 0
         }
-        y = m.spare[m.spare_used]
-        m.spare_used += 1
+        let n = std.num.min(out.len() - at, BLOCK * 2 - m.spare_used)
+        copy(mut out[at..at + n], m.spare[m.spare_used..m.spare_used + n])
+        m.spare_used += n
+        at += n
     }
 }
 /// Renders `seconds` to a clip, for offline work.

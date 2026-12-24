@@ -26,6 +26,8 @@ pub struct Tiles {
     pub ch: f32 = 16.0
     pub kinds: Vec<Kind> = []
     ids: Vec<u8>
+    /// Differs between maps with different cells, whatever way they came about.
+    print: u64 = 0
 }
 pub fn Tiles.new(w: i32, h: i32, shape: Shape, cw: f32, ch: f32) -> Tiles { Tiles { w, h, shape, cw, ch, kinds: [Kind {}], ids: Vec.filled((w * h).to_u64(), 0u8) } }
 /// Reads a map from text, one character per cell; `legend` pairs a character with a kind number.
@@ -46,7 +48,35 @@ pub fn Tiles.add(mut t: Tiles, move k: Kind) -> u8 {
 pub fn Tiles.has(t: Tiles, x: i32, y: i32) -> bool { x >= 0 && y >= 0 && x < t.w && y < t.h }
 /// Kind at a cell. Outside the map it is the nearest cell inside.
 pub fn Tiles.get(t: Tiles, x: i32, y: i32) -> u8 { t.ids[(std.num.clamp(y, 0, t.h - 1) * t.w + std.num.clamp(x, 0, t.w - 1)).to_u64()] }
-pub fn Tiles.set(mut t: Tiles, x: i32, y: i32, id: u8) { if t.has(x, y) { t.ids[(y * t.w + x).to_u64()] = id } }
+pub fn Tiles.set(mut t: Tiles, x: i32, y: i32, id: u8) {
+    if !t.has(x, y) { return }
+    let k = (y * t.w + x).to_u64()
+    t.print ^= trace(k, t.ids[k]) ^ trace(k, id)
+    t.ids[k] = id
+}
+/// 64 mixed bits for a kind in a cell, 0 for an empty one.
+@overflow(wrap) fn trace(k: u64, id: u8) -> u64 {
+    if id == 0 { return 0 }
+    let h = (k << 8 | id.to_u64()) * 0x9e3779b97f4a7c15u64
+    h = (h ^ h >> 30) * 0xbf58476d1ce4e5b9u64
+    h = (h ^ h >> 27) * 0x94d049bb133111ebu64
+    h ^ h >> 31
+}
+@overflow(wrap) fn mixed(h: u32, x: u32) -> u32 {
+    let k = (h ^ x) * 0x9e3779b1u32
+    k ^ k >> 15
+}
+/// Every number that decides how the map looks: size, cells and kinds.
+fn Tiles.what(t: Tiles, sorted: bool) -> Vec<u32> {
+    let out: Vec<u32> = [if t.shape == Shape.Square { 0u32 } else if t.shape == Shape.Diamond { 1 } else { 2 }, t.w.to_u32(), t.h.to_u32(), t.cw.to_bits(), t.ch.to_bits(), (t.print & 0xffffffff).to_u32(), (t.print >> 32).to_u32(), if sorted { 1u32 } else { 0 }]
+    for k in t.kinds {
+        let h: u32 = if k.auto { 1 } else { 0 }
+        for c in k.cells { h = mixed(h, c) }
+        out.push(h)
+        out.push(k.glow.to_bits())
+    }
+    out
+}
 pub fn Tiles.solid(t: Tiles, x: i32, y: i32) -> Solid { t.kinds[t.get(x, y).to_u64()].solid }
 
 /// World position of a cell's middle.
@@ -123,6 +153,11 @@ fn blob_rank() -> Vec<u8> {
 /// Draws the cells in view. Pictures sit with their bottom middle on the cell's bottom middle, so tall ones stand up.
 /// With `sorted`, each row gets its own order (its world height), to mix with characters on the same layer.
 pub fn Batch.tiles(mut b: Batch, t: Tiles, layer: i32, sorted: bool) {
+    if !b.begin_still(0xffffffff << 32 | rhi.i32_bits(layer).to_u64(), t.what(sorted)) { return }
+    b.lay_tiles(t, layer, sorted)
+    b.end_still()
+}
+fn Batch.lay_tiles(mut b: Batch, t: Tiles, layer: i32, sorted: bool) {
     let rank = blob_rank()
     let v = b.view
     // Tall pictures reach up from below the view.

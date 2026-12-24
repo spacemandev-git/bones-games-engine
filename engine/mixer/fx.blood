@@ -349,62 +349,105 @@ fn Verb.silence(mut v: Verb) {
     for x in mut v.diff { x = 0.0 }
     v.z = [0.0; 8]
 }
-@overflow(wrap) fn Verb.run(mut v: Verb, mut l: [f32], mut r: [f32], mix0: f32, step: f32) {
-    let (g, p, z, lfo, level, mix) = (v.g, v.p, v.z, v.lfo, v.level, mix0)
-    let early: [u64; 6] = [0; 6]
-    for i in 0..6u64 { early[i] = (v.len[3] * EARLY[i]).to_u64() }
-    let first = (v.len[0] * 0.5).to_u64()
-    // Whole and fractional part of each delay; two lines sway a little, so long tails shimmer instead of ringing.
-    let whole: [u64; 8] = [0; 8]
-    let part: [f32; 8] = [0.0; 8]
+/// Samples worked on together: fewer than the shortest way through any of the rings, so nothing that is written is read in the same turn.
+const TURN: u64 = 32
+/// `out` samples of a ring from `at` on.
+@overflow(wrap) fn unroll(ring: [f32], at: u64, mut out: [f32]) {
+    let (n, k) = (out.len(), at & (ring.len() - 1))
+    if k + n <= ring.len() {
+        let from = ring[k..k + n]
+        for i in 0..n { out[i] = from[i] }
+    } else { for i in 0..n { out[i] = ring[(k + i) & (ring.len() - 1)] } }
+}
+@overflow(wrap) fn roll(mut ring: [f32], at: u64, from: [f32]) {
+    let size = ring.len()
+    let k = at & (size - 1)
+    let n = std.num.min(from.len(), size - k)
+    copy(mut ring[k..k + n], from[0..n])
+    copy(mut ring[0..from.len() - n], from[n..from.len()])
+}
+fn copy(mut to: [f32], from: [f32]) { for i in 0..std.num.min(to.len(), from.len()) { to[i] = from[i] } }
+fn Verb.run(mut v: Verb, mut l: [f32], mut r: [f32], mix0: f32, step: f32) {
+    let (n, mix, i) = (l.len(), mix0, 0u64)
+    while i < n {
+        let m = std.num.min(TURN, n - i)
+        v.turn(mut l[i..i + m], mut r[i..i + m], mut mix, step)
+        i += m
+    }
+}
+@overflow(wrap) fn Verb.turn(mut v: Verb, mut l: [f32], mut r: [f32], mut mix: f32, step: f32) {
+    let (n, at, level) = (l.len(), v.at, v.level)
+    if n > TURN || r.len() != n { return }
+    v.at += n
+    let x: [f32; 32] = [0.0; 32]
+    for k in 0..n { x[k] = (l[k] + r[k]) * 0.5 }
+    roll(mut v.pre, at, x[0..n])
+    let early: [[f32; 32]; 6] = [[0.0; 32]; 6]
+    for i in 0..6u64 { unroll(v.pre, at + LINE - (v.len[3] * EARLY[i]).to_u64(), mut early[i][0..n]) }
+    unroll(v.pre, at + LINE - (v.len[0] * 0.5).to_u64(), mut x[0..n])
+    let d: [f32; 33] = [0.0; 33]
+    for i in 0..4u64 {
+        unroll(v.diff[i * 512..i * 512 + 512], at + 512 - DIFFUSE[i], mut d[0..n])
+        let y: [f32; 32] = [0.0; 32]
+        for k in 0..32u64 {
+            y[k] = x[k] - 0.62 * d[k]
+            x[k] = d[k] + 0.62 * y[k]
+        }
+        roll(mut v.diff[i * 512..i * 512 + 512], at, y[0..n])
+    }
+    let s: [[f32; 32]; 8] = [[0.0; 32]; 8]
     for i in 0..8u64 {
-        whole[i] = v.len[i].to_u64()
-        part[i] = v.len[i] - whole[i].to_f32()
+        if i == 2 || i == 5 { continue }
+        // Whole and fractional part of the delay.
+        let whole = v.len[i].to_u64()
+        let (part, g) = (v.len[i] - whole.to_f32(), v.g[i])
+        unroll(v.line[i * LINE..i * LINE + LINE], at + LINE - whole - 1, mut d[0..n + 1])
+        for k in 0..32u64 { s[i][k] = (d[k + 1] + (d[k] - d[k + 1]) * part) * g }
     }
-    for n in 0..l.len() {
-        let at = v.at
-        v.at = at + 1
-        let m = (l[n] + r[n]) * 0.5
-        v.pre[at & MASK] = m
-        let el = v.pre[(at + LINE - early[0]) & MASK] + v.pre[(at + LINE - early[2]) & MASK] + v.pre[(at + LINE - early[4]) & MASK]
-        let er = v.pre[(at + LINE - early[1]) & MASK] + v.pre[(at + LINE - early[3]) & MASK] + v.pre[(at + LINE - early[5]) & MASK]
-        let x = v.pre[(at + LINE - first) & MASK]
-        for i in 0..4u64 {
-            let d = v.diff[i * 512 + ((at + 512 - DIFFUSE[i]) & 511)]
-            let y = x - 0.62 * d
-            v.diff[i * 512 + (at & 511)] = y
-            x = d + 0.62 * y
+    // Two lines sway a little, so long tails shimmer instead of ringing.
+    for k in 0..n {
+        v.lfo += 0.7 / SR
+        if v.lfo >= 1.0 { v.lfo -= 1.0 }
+        let sway = fast_sin(v.lfo) * 6.0
+        for i in [2u64, 5] {
+            let back = v.len[i] + 6.0 + (if i == 2 { sway } else { -sway })
+            let whole = back.to_u64()
+            let a = v.line[i * LINE + ((at + k + LINE - whole) & MASK)]
+            let b = v.line[i * LINE + ((at + k + LINE - whole - 1) & MASK)]
+            s[i][k] = (a + (b - a) * (back - whole.to_f32())) * v.g[i]
         }
-        lfo += 0.7 / SR
-        if lfo >= 1.0 { lfo -= 1.0 }
-        let sway = fast_sin(lfo) * 6.0
-        let s: [f32; 8] = [0.0; 8]
-        for i in 0..8u64 {
-            let (k, t) = (whole[i], part[i])
-            if i == 2 || i == 5 {
-                let d = v.len[i] + 6.0 + (if i == 2 { sway } else { -sway })
-                k = d.to_u64()
-                t = d - k.to_f32()
-            }
-            let a = v.line[i * LINE + ((at + LINE - k) & MASK)]
-            let b = v.line[i * LINE + ((at + LINE - k - 1) & MASK)]
-            let y = (a + (b - a) * t) * g[i]
-            z[i] = y + (z[i] - y) * p[i] + TINY
-            s[i] = z[i]
-        }
-        let (ol, or) = ((s[0] - s[2] + s[4] - s[6]) * level, (s[1] - s[3] + s[5] - s[7]) * level)
-        // Hadamard: three rounds of sums and differences, scaled by 1/sqrt 8.
-        let q = [s[0] + s[1], s[0] - s[1], s[2] + s[3], s[2] - s[3], s[4] + s[5], s[4] - s[5], s[6] + s[7], s[6] - s[7]]
-        let u = [q[0] + q[2], q[1] + q[3], q[0] - q[2], q[1] - q[3], q[4] + q[6], q[5] + q[7], q[4] - q[6], q[5] - q[7]]
-        let h = [u[0] + u[4], u[1] + u[5], u[2] + u[6], u[3] + u[7], u[0] - u[4], u[1] - u[5], u[2] - u[6], u[3] - u[7]]
-        let side = (l[n] - r[n]) * 0.35
-        for i in 0..8u64 { v.line[i * LINE + (at & MASK)] = h[i] * 0.35355338 + x * 0.7 + (if i % 2 == 0 { side } else { -side }) }
-        mix += step
-        l[n] += (ol + el * 0.16 - l[n]) * mix
-        r[n] += (or + er * 0.16 - r[n]) * mix
     }
+    let (z, p) = (v.z, v.p)
+    for k in 0..n { for i in 0..8u64 {
+        z[i] = s[i][k] + (z[i] - s[i][k]) * p[i] + TINY
+        s[i][k] = z[i]
+    } }
     v.z = z
-    v.lfo = lfo
+    let side: [f32; 32] = [0.0; 32]
+    for k in 0..n {
+        side[k] = (l[k] - r[k]) * 0.35
+        let (ol, or) = ((s[0][k] - s[2][k] + s[4][k] - s[6][k]) * level, (s[1][k] - s[3][k] + s[5][k] - s[7][k]) * level)
+        mix += step
+        l[k] += (ol + (early[0][k] + early[2][k] + early[4][k]) * 0.16 - l[k]) * mix
+        r[k] += (or + (early[1][k] + early[3][k] + early[5][k]) * 0.16 - r[k]) * mix
+    }
+    // Hadamard: three rounds of sums and differences, scaled by 1/sqrt 8.
+    for i in [0u64, 2, 4, 6] { both_ways(mut s, i, i + 1) }
+    for i in [0u64, 1, 4, 5] { both_ways(mut s, i, i + 2) }
+    for i in 0..4u64 { both_ways(mut s, i, i + 4) }
+    for i in 0..8u64 {
+        let turned: f32 = if i % 2 == 0 { 1.0 } else { -1.0 }
+        for k in 0..32u64 { s[i][k] = s[i][k] * 0.35355338 + x[k] * 0.7 + side[k] * turned }
+        roll(mut v.line[i * LINE..i * LINE + LINE], at, s[i][0..n])
+    }
+}
+/// The sums and the differences of two lines.
+@inline fn both_ways(mut s: [[f32; 32]; 8], i: u64, j: u64) {
+    let (a, b) = (s[i], s[j])
+    for k in 0..32u64 {
+        s[i][k] = a[k] + b[k]
+        s[j][k] = a[k] - b[k]
+    }
 }
 
 fn impulse_through(d: FxDesc, n: u64) -> Vec<f32> {
@@ -436,6 +479,25 @@ test "reverb decays in the time asked for" {
         let drop = 10.0 * std.f32.log10(energy(o[a..a + 2400]) / energy(o[b..b + 2400]))
         assert drop > 26.0 && drop < 34.0
     }
+}
+test "a reverb sounds the same however its time is cut, and a sample at a time" {
+    let g = Rng.new(3)
+    let x: Vec<f32> = [if i < 3000 { g.both() } else { 0.0 } for i in 0..20000u64]
+    let all: Vec<Vec<f32>> = []
+    for step in [1u64, 7, 97, 128, 20000] {
+        let (v, l, r) = (Verb.new(1.2, 0.6, 3.0), x.clone(), [q * 0.3 for q in x])
+        v.lfo = 0.9
+        let i: u64 = 0
+        while i < l.len() {
+            let n = std.num.min(step, l.len() - i)
+            v.run(mut l[i..i + n], mut r[i..i + n], 0.5, 0.0)
+            i += n
+        }
+        l.append_move(r)
+        all.push(l)
+    }
+    for a in all { assert a == all[0] }
+    assert energy(all[0][5000..6000]) > 0.01
 }
 test "the limiter never lets a sample over" {
     let f = Fx.new(.Limiter { ceiling_db: -1.0 })

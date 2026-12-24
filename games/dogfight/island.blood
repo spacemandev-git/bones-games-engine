@@ -1,0 +1,176 @@
+/// The heights of the island as 200 KB of text (150 KB over the wire), so that nobody waits while rain carves it: `island_text.blood` holds them, and
+/// `tools/blood run dogfight_land.main` writes that file again after a change to what `made` does.
+///
+/// How: a coarse grid first, then the points between, again and again. Each point is guessed from the four in line with it, and only what the guess misses
+/// is kept, in steps of 0.25 m (coarser between the finest points of the sea floor), as bits that an arithmetic coder squeezes by how likely they were near
+/// by. Whole numbers only, so that every machine reads the same island.
+namespace dogfight
+
+/// Points along one side: a border more than the map has samples, so that 32 divides what lies between.
+const ISLE: u64 = 961
+const COARSE: u64 = 32
+/// Parts of a metre in which all is reckoned.
+const PARTS: i32 = 64
+/// Steps of what is kept, from the coarse grid to the finest points, and below `DEEP`.
+const STEPS: [i32; 6] = [16, 16, 16, 16, 32, 64]
+const DEEP: i32 = -12 * PARTS
+const DEEP_STEP: i32 = 256
+/// Chances that a pen keeps for one kind of place, and kinds of places: by grid, sea or land, and how much the guesses missed near by.
+const CHANCES: u64 = 32
+const PLACES: u64 = 6 * 2 * 7
+/// A chance of one half; chances are parts of twice that.
+const EVEN: u32 = 1 << 14
+
+/// Reads or writes what the guesses miss: `chances` belong to the place, `want` is only known to who writes.
+trait Pen { fn number(mut p: Self, place: u64, want: i32) -> i32; }
+
+struct Reader { from: Vec<u8>, at: u64 = 0, span: u32 = std.u32.MAX, code: u32 = 0, chances: Vec<u16> }
+fn Reader.new(move from: Vec<u8>) -> Reader {
+    let r = Reader { from: move from, chances: Vec.filled(PLACES * CHANCES, EVEN.to_u16()) }
+    for _ in 0..4 { r.code = r.code << 8 | r.byte() }
+    r
+}
+fn Reader.byte(mut r: Reader) -> u32 {
+    r.at += 1
+    if r.at <= r.from.len() { r.from[r.at - 1].to_u32() } else { 0 }
+}
+fn Reader.bit(mut r: Reader, c: u64) -> bool {
+    let p = r.chances[c].to_u32()
+    let part = (r.span >> 15) * p
+    let yes = r.code < part
+    if yes {
+        r.span = part
+        r.chances[c] = (p + ((EVEN * 2 - p) >> 5)).to_u16()
+    } else {
+        r.span -= part
+        r.code -= part
+        r.chances[c] = (p - (p >> 5)).to_u16()
+    }
+    while r.span < 1 << 24 {
+        r.span = r.span << 8
+        r.code = r.code << 8 | r.byte()
+    }
+    yes
+}
+impl Pen for Reader {
+    fn number(mut p: Reader, place: u64, want: i32) -> i32 {
+        let c = place * CHANCES
+        if !p.bit(c) { return 0 }
+        let above = p.bit(c + 1)
+        // How many bits follow the first, then those: the highest by its own chance, the rest by one for all.
+        let long: u64 = 0
+        while long < 14 && p.bit(c + 2 + long) { long += 1 }
+        let v: i32 = 1
+        for k in 0..long { v = v * 2 + (if p.bit(if k == 0 { c + 17 + long } else { PLACES * CHANCES - 1 }) { 1 } else { 0 }) }
+        if above { v } else { -v }
+    }
+}
+
+struct Writer { to: Vec<u8> = [], low: u64 = 0, span: u32 = std.u32.MAX, held: u32 = 0, waits: u64 = 1, chances: Vec<u16> }
+fn Writer.new() -> Writer { Writer { chances: Vec.filled(PLACES * CHANCES, EVEN.to_u16()) } }
+/// Lets the highest byte go, once no carry can change it any more.
+fn Writer.shift(mut w: Writer) {
+    let carry = (w.low >> 32).to_u32()
+    if w.low < 0xff000000 || carry > 0 {
+        for k in 0..w.waits { w.to.push((((if k == 0 { w.held } else { 255 }) + carry) & 255).to_u8()) }
+        w.waits = 0
+        w.held = ((w.low >> 24) & 255).to_u32()
+    }
+    w.waits += 1
+    w.low = (w.low & 0xffffff) << 8
+}
+fn Writer.bit(mut w: Writer, c: u64, yes: bool) {
+    let p = w.chances[c].to_u32()
+    let part = (w.span >> 15) * p
+    if yes {
+        w.span = part
+        w.chances[c] = (p + ((EVEN * 2 - p) >> 5)).to_u16()
+    } else {
+        w.low += part.to_u64()
+        w.span -= part
+        w.chances[c] = (p - (p >> 5)).to_u16()
+    }
+    while w.span < 1 << 24 {
+        w.span = w.span << 8
+        w.shift()
+    }
+}
+impl Pen for Writer {
+    fn number(mut p: Writer, place: u64, want: i32) -> i32 {
+        let (c, v) = (place * CHANCES, std.num.min(want.abs(), 32767).to_u32())
+        p.bit(c, v > 0)
+        if v == 0 { return 0 }
+        p.bit(c + 1, want > 0)
+        let long = 31 - v.leading_zeros().to_u64()
+        for k in 0..long { p.bit(c + 2 + k, true) }
+        if long < 14 { p.bit(c + 2 + long, false) }
+        for k in 0..long { p.bit(if k == 0 { c + 17 + long } else { PLACES * CHANCES - 1 }, ((v >> (long - 1 - k).to_u32()) & 1) > 0) }
+        if want > 0 { v.to_i32() } else { -v.to_i32() }
+    }
+}
+
+/// Goes over all points in the one order that reading and writing share. `real` holds the heights that a writer aims at, or nothing.
+fn fill<P: Pen>(mut pen: P, real: [i32]) -> Vec<i32> {
+    let n = ISLE
+    let out: Vec<i32> = Vec.filled(n * n, 0)
+    for z in 0..(n - 1) / COARSE + 1 { for x in 0..(n - 1) / COARSE + 1 {
+        let i = (z * n + x) * COARSE
+        let guess = if x > 0 { out[i - COARSE] } else if z > 0 { out[i - COARSE * n] } else { 0 }
+        out[i] = guess + pen.number(0, if real.len() > 0 { nearest(real[i] - guess, STEPS[0]) } else { 0 }) * STEPS[0]
+    } }
+    // What the guesses missed, with room before the first row.
+    let room = (COARSE + 1) * n
+    let missed: Vec<u16> = Vec.filled(room + n * n, 0u16)
+    let gap = COARSE
+    for level in 1..6u64 {
+        let half = gap / 2
+        for down in [false, true] {
+            // First the points between two of a row, then the rows between.
+            let along = if down { n } else { 1 }
+            let across = if down { half } else { gap }
+            for z in 0..(n - 1) / gap + (if down { 0 } else { 1 }) { for x in 0..(if down { (n - 1) / half + 1 } else { (n - 1) / gap }) {
+                let (px, pz) = (if down { x * across } else { x * gap + half }, if down { z * gap + half } else { z * gap })
+                let (i, on) = (pz * n + px, if down { pz } else { px })
+                let (a, b) = (out[i - half * along], out[i + half * along])
+                let before = if on >= 3 * half { out[i - 3 * half * along] } else { 2 * a - b }
+                let after = if on + 3 * half < n { out[i + 3 * half * along] } else { 2 * b - a }
+                let guess = (9 * (a + b) - before - after) >> 4
+                let deep = guess < DEEP
+                let step = if deep { DEEP_STEP } else { STEPS[level] }
+                let m = room + i
+                let near = (missed[m - gap].to_u32() + missed[m - gap * n].to_u32()) * 2 + missed[m - gap * n - gap].to_u32() + missed[m - gap * n + gap].to_u32()
+                let kind = std.num.min(32 - near.leading_zeros(), 6).to_u64()
+                let v = pen.number((level * 2 + (if deep { 1 } else { 0 })) * 7 + kind, if real.len() > 0 { nearest(real[i] - guess, step) } else { 0 })
+                missed[m] = v.abs().to_u16()
+                out[i] = guess + v * step
+            } }
+        }
+        gap = half
+    }
+    out
+}
+/// Steps to go, a little lazy: nothing is the cheapest to write.
+fn nearest(d: i32, step: i32) -> i32 {
+    let v = (d.abs() + step * 27 / 64) / step
+    if d < 0 { -v } else { v }
+}
+
+/// The island as text, for `island_text.blood`.
+pub fn told(h: geo.Heights) -> Vec<u8> {
+    let n = h.n.to_u64()
+    let real: Vec<i32> = Vec.with_capacity(ISLE * ISLE)
+    for z in 0..ISLE { for x in 0..ISLE { real.push((h.h[std.num.min(z, n - 1) * n + std.num.min(x, n - 1)] * PARTS.to_f32()).round().to_i32()) } }
+    let pen = Writer.new()
+    fill(mut pen, real)
+    for _ in 0..5 { pen.shift() }
+    // The first byte held is none at all.
+    pen.to.slice(1, pen.to.len())
+}
+/// The island from its bytes: `n` by `n` heights in metres.
+fn read_island(move bytes: Vec<u8>, n: u64) -> Vec<f32> {
+    let pen = Reader.new(move bytes)
+    let all = fill(mut pen, [])
+    let out: Vec<f32> = Vec.with_capacity(n * n)
+    for z in 0..n { for x in 0..n { out.push(all[z * ISLE + x].to_f32() / PARTS.to_f32()) } }
+    out
+}

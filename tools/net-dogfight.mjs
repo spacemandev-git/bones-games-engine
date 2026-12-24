@@ -30,6 +30,8 @@ function stage(mode) {
       , picture: async n => { if (dir) await shoot(p, join(dir, `${mode}-${n}.png`)) } }
   }
   s.share = async more => { const port = 21000 + (process.pid * 4 + MODES.indexOf(mode)) % 20000, k = spawn('node', ['tools/bones', 'share', 'dogfight', '--built', '--fresh', '--port', String(port)], { env: { ...process.env, BONES_SESSION: `dogfight-${mode}-${process.pid}` } }); kids.push(k); let t = ''; for (const o of [k.stdout, k.stderr]) o.on('data', d => { t += d }); const m = await s.until(() => /on this machine: +(\S+\/#(\S+))/.exec(t), 20, 'bones share'); return { port, code: m[2], url: q => m[1].replace('/#', `/?${new URLSearchParams(q)}#`) } }
+  // What everybody saw when it went wrong.
+  s.look = async m => { mkdirSync('build/net-dogfight', { recursive: true }); let i = 0; for (const b of all) for (const p of b.contexts().flatMap(c => c.pages())) { const f = `build/net-dogfight/${m}-${++i}.png`; await shoot(p, f).then(() => why.push(`see ${f}`), () => {}) } }
   s.close = () => Promise.all(all.map(b => b.close())); return s
 }
 const turned = (a, b) => Math.abs(Math.atan2(Math.sin(a.way - b.way), Math.cos(a.way - b.way)))
@@ -77,5 +79,5 @@ const play = {
     await sleep(14000); await host.sound(); await guest.sound(); gone = 'host'; const before = all.map(n => s.results[n].length); await host.p.close(); await s.until(() => s.log.some(l => /(?<! host): net: hosting now$/.test(l)), 30, 'another host'); await s.until(() => all.every((n, i) => n === gone || s.results[n].length > before[i]), 60, 'the end of the second match'); s.must(out().size === 1, 'different ends after the host left', s.results)
   },
 }
-let bad = false; const one = async m => { const s = stage(m); try { await play[m](s) } catch (e) { s.why.unshift(e.message) } finally { await s.close() } if (s.why.length) bad = true; console.log(`${s.why.length ? 'FAIL' : 'ok'} ${m} ${((Date.now() - T0) / 1000).toFixed(0)} s${s.why.length ? `\n${[...new Set(s.why)].slice(0, 6).join('\n')}\n${s.log.slice(-25).join('\n')}` : ''}`) }
+let bad = false; const one = async m => { const s = stage(m); try { await play[m](s) } catch (e) { s.why.unshift(`${e.message} (${/net-dogfight\.mjs:\d+:\d+(?=\)?\n?$)/.exec(e.stack.trim())?.[0] ?? ''})`); await s.look(m) } finally { await s.close() } if (s.why.length) bad = true; console.log(`${s.why.length ? 'FAIL' : 'ok'} ${m} ${((Date.now() - T0) / 1000).toFixed(0)} s${s.why.length ? `\n${[...new Set(s.why)].slice(0, 9).join('\n')}\n${s.log.slice(-25).join('\n')}` : ''}`) }
 await Promise.all((picked.length ? picked : MODES).map(one)); srv.close(); kids.forEach(k => k.kill()); process.exit(bad ? 1 : 0)
