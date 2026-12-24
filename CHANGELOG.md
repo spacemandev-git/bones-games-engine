@@ -29,6 +29,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `tools/bones players`: a fall that began in the middle of a long step is proven now; the replay used to throw it away.
 - A demo of the web site drawn with fewer pixels than the screen has is made larger smoothly. Its lines and letters had uneven steps before, on phones too.
 - In a match of `lobby`, keys, buttons, sticks and touch buttons reached the game only while it was played alone, and effects stood still. Now `while lobby.tick(mut k) { step() }` hands them on, in a room and alone; `start_party` uses it, and dashes once for one press on fast screens too. **If your game has `for _ in 0..lobby.ticks(dt)`**, change it to this loop, or call the new `k.step()` first in each tick. `node tools/net-person.mjs` plays in a room with real keys and a thumb.
+- `Kit.loading` keeps a page's loading picture until the files are there. Last Post, `start_top` and `start_coop` showed their menu before a black or empty world for a moment.
+- `bones.busy()` of a page stays true while the first pictures of a game still lack something, such as trees whose shaders are not ready.
 - In a browser, a click was lost when the game had caught the mouse and the mouse lay still.
 - The web site shows the six new packages of 0.4 with pictures, and `tools/test.sh site` tells when its page lacks one.
 
