@@ -38,7 +38,9 @@ Apple's chips. Tried: Chromium on Linux.
 reaches the picture up to one frame later, if the page is idle.
 
 **A page of your own round the game** talks to it through `window.bones` and events on the canvas, as before. It cannot reach the game's memory or its
-graphics card. Whoever needs that puts `BONES_WORKER=0` into the address.
+graphics card. Whoever needs that puts `BONES_WORKER=0` into the address. While the game starts and builds its
+world, perhaps for seconds in one long frame, the page is free: show there that something is going on until `bones.frames` is 8 or so, as
+`engine/rhi/web/index.html` does.
 
 ## Helpers
 `par.chunks` runs on several threads in a browser too, with no change to the game and with the same bits. The game's own
@@ -146,7 +148,8 @@ A page may not sleep, so the game waits awake, in two places, and does the same 
 blocks of their own and seldom come for it, `calloc` clears outside it, and only a large `realloc` copies inside. **The end of a job**: when no
 chunk is left the page waits for helpers to finish their last. If the system takes the core from a helper at that moment, the page waits until
 it is given back; no program in a browser can prevent that. It is made rare by leaving a core free and by the rule above that
-sends slow places back to one thread. A helper that traps stops the game with the usual message, as the page itself would have.
+sends slow places back to one thread. A helper that traps stops the game with the usual message, as the page itself would have,
+and the console says `[bones] a helper stopped:` with the reason and the place.
 
 ## Tests
 - `node tools/test-threads.mjs`: 25 scenarios on 1, 2, 4 and 8 threads against one, tick by tick; a helper that traps; refusals of the link step;
