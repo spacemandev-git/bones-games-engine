@@ -63,6 +63,7 @@ frames; CPU times are from a busy M4.
 | Build | 0.2 s dunes, 1 s canyon, 1.6 to 3 s alpine; browser 0.6 to 3.4 s |
 | One fine tile, 128 m a side | 1.5 ms |
 | One brush dab, 16 m radius | 0.06 ms |
+| `terrain` in `games/same`, before and after the work on 0.5 (as wasm on one thread, NVIDIA GB10 (20 arm64 cores, Linux, shared with other work), Node 24, median of five) | 455 → 421 ms |
 | Triangles | 240 to 340 thousand seen, 0.1 to 1.2 million casting |
 
 `ViewDesc.detail` trades triangles for pixels. Full sunlight (`bones_light`) is worked out within 24 m, a cheaper one

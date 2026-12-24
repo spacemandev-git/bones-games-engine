@@ -10,6 +10,10 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ### Added
 - `show_sprites`: `MORE=n` puts so many moving, animated moths more on the screen, to see how many a machine can draw.
+- `par.spread`: `par.chunks` for functions that have no `Tasks` to hand on. Several threads in a browser, one natively.
+- `tools/profile-cpu.mjs GAME`: what the wasm of a game does in a frame and while its world is built, function by function, how often it asks for memory, and the same on a slower processor. `BONES_KEEP_NAMES=1 tools/build-web.sh` keeps the names it needs.
+- `foliage.mask_room`, `mask_row` and `Turf.from_mask`: what grows where, asked by several threads. `Turf.new` asks as before, on one.
+- `ui.Canvas.blank()`: holds the place of a canvas that a function has taken out of its struct. `Canvas.new()` there unpacks four fonts, in every frame.
 - `BONES_WORKER=0` in the address keeps a browser game on the page's own thread; `window.bones.worker` says where it runs.
 - `tools/bench-worker.mjs` and `tools/test/ways.mjs` measure and play a web build on the page and in a worker; `tools/test/webgl.mjs GAME 120 --ways` compares the pictures.
 - `games/show_players`: four playtesters in one garden, in the browser. Plant a fault, watch them look for it, and see the find proven by a replay; or run along and find it first.
@@ -54,6 +58,15 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `sprite`: an `Actor` looks first where its clip was the last time. With a dozen clips in a look, a tick and its sprite take 16 instead of 38 ns in Chromium.
 - `sprite`, `art`: the layers of a map are put once and stay on the graphics card until they change or the camera has gone a quarter of the view, without a change in your game: 0.06 instead of 0.73 ms a frame in Chromium for 16,000 tiles in view. `Batch.begin_still` and `end_still` do the same for other large parts of a picture. **If your 2D game goes back in time with `agent.rewind`**, also take the painter from the game as it was: `g.paint = now.paint`.
 - `sprite`: sprites are ordered by runs of the same layer and order, not one by one, and long runs go to the graphics card without a copy in between: 0.10 instead of 0.67 ms for 50,000 sprites when a few of them lie on another layer, a third to a fifth of the time when each has an order of its own.
+- Materials made of recipes on the processor (`mat.Program.run`, and with it every level of `kit` that names one) take a third less time, and in a browser the threads share them. The pixels are the same.
+- Sounds from recipes: in a browser the threads share the layers, and a layer that sounds alike on the left and the right is made once. The samples are the same.
+- Rocks (`terrain.Rock.build`): the threads of a browser share them. `foliage` asks a path of many points only about the stretches that can be nearest.
+- `water.Sea.tick`: the six transforms are shared among the threads of a browser.
+- `cloth` rules out most things a body could touch with three products each.
+- `model`: making a solid coarser (`reduce`, and with it every level of detail) no longer asks for memory at each edge it weighs, 27 times less in all for a level with a sculpted figure, and threads share the weighing.
+- `model.Kit.finish`, and with it every level and start kit made of recipes: the baked shade of all parts of a model is shared among the threads at once, not part by part. `Bake.refine` no longer asks again about edges it left whole.
+- `ui`: the fonts are unpacked faster when a game starts.
+- Building a world: `geo.Heights.height`, the flood that finds where water flows (`terrain`), the rounds in which plants find their places (`foliage`), paths and roads (`foliage`, `town`), walkable ground (`nav`) and the waves along a shore (`water.Shore.trace`) do less for the same result.
 - A browser page no longer stands still while a game starts, shows until its eighth picture that it is at work, and a busy page no longer holds up the game's pictures ([numbers](docs/PERFORMANCE.md)).
 - Games in the browser are a tenth to a third smaller, so they load sooner: `start_third` has 7.4 MB of wasm instead of 11.3, the starter 5.2 instead of 6.2. The build leaves out the parts of the engine that no file of the game names, such as castles, cars or FBX (`docs/PERFORMANCE.md`, Size). A level that names one later needs a new build; the log says so.
 - The colours of the clear sky are worked out again only when the sun, the haze or the height of the camera changed, not for every picture.
