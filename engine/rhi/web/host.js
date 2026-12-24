@@ -256,7 +256,7 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   const plat = {
     open: (p, n) => { document.title = str(p, n); return 0 },
     poll: (p, n) => { scripted.length = 0; look(); const k = Math.min(events.length, n / 6 | 0), o = u32(p, n); for (let i = 0; i < k; i++) o.set(events[i], i * 6); events.splice(0, k); return k },
-    size: (p, n) => u32(p, n).set([W, H]), now_ms: () => performance.now(), frame_ms: () => began,
+    size: (p, n) => u32(p, n).set([W, H]), now_ms: () => performance.now(), frame_ms: () => began, mark: (k, a, b, p, n) => perf?.mark(k, a, b, str(p, n)),
     present: () => { readTimers(); due = true },
     capture_mouse: on => { wanted = !!on; if (on) grab(); else document.exitPointerLock?.() },
     gamepad_set: (i, p, n) => { if (i < 8) scripted[i] = f32(p, n).slice() },
