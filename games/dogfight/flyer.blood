@@ -1,0 +1,199 @@
+/// How a plane flies, and the hand that flies it towards a point: for the mouse, for sticks and for bots.
+/// Speed is a number of its own here: thrust, drag, gravity along the path and hard turns change it, and the path follows the nose with a
+/// little slip. The sticks ask for turns, which the plane reaches softly. No trigonometry in `step`, so it is quick and the same everywhere.
+namespace dogfight
+
+/// Metres a second, level: with the lever closed, and what the lever adds in the first and second power. 0.75 gives 110, 1 gives 150.
+const IDLE: f32 = 40.0
+const LEVER: f32 = 43.3
+const LEVER2: f32 = 66.7
+const FAST: f32 = 190.0
+/// Nothing flies faster, or slower.
+const FASTEST: f32 = 240.0
+const SLOWEST: f32 = 14.0
+/// Drag of the air, for the square of the speed, and of turning, for the square of the radians a second.
+const DRAG: f32 = 0.0005
+const BITE: f32 = 4.6
+/// A little more than on earth, so that height is worth something.
+const FALL: f32 = 13.0
+/// Speed at which it turns best, and below which it stops flying.
+const BEST: f32 = 110.0
+const STALL: f32 = 48.0
+/// Radians a second at full stick: up, down, roll, yaw; and how fast turns, and the path, get to what is asked (parts a second).
+const PULL: f32 = 1.35
+const PUSH: f32 = 0.75
+const ROLL: f32 = 3.4
+const YAW: f32 = 0.35
+const QUICK: f32 = 7.0
+const GRIP: f32 = 6.0
+/// Seconds of boost, and to have all of it again.
+const BURN: f32 = 5.0
+const REFILL: f32 = 12.0
+/// How hard `steer` corrects: radians a second for a radian.
+const EAGER: f32 = 6.5
+
+fn smooth(lo: f32, hi: f32, x: f32) -> f32 {
+    let t = ((x - lo) / (hi - lo)).clamp(0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+/// How well the rudders bite, 0..1: best near `BEST`, half as much at 45 and 240, next to nothing when it hangs in the air.
+fn bite(speed: f32) -> f32 {
+    let d = (speed - BEST) / (if speed < BEST { 66.0 } else { 130.0 })
+    smooth(8.0, 50.0, speed) / (1.0 + d * d)
+}
+fn roll_bite(speed: f32) -> f32 { smooth(5.0, 70.0, speed) * (1.0 - 0.25 * smooth(150.0, 240.0, speed)) }
+/// Radians a second at which the plane can pull its nose up at this speed.
+pub fn Flyer.pull(f: Flyer) -> f32 { PULL * bite(f.speed()) }
+/// Metres from the middle of its circle in a hard turn at this speed.
+pub fn Flyer.radius(f: Flyer) -> f32 { f.speed() / f.pull().max(0.2) }
+/// Metres a second that the lever holds in level flight.
+pub fn cruise(power: f32) -> f32 { IDLE + LEVER * power + LEVER2 * power * power }
+/// A direction of the world in the plane's own space.
+pub fn Flyer.within(f: Flyer, dir: math.Vec3) -> math.Vec3 { f.rot.conjugate().mul_vec3(dir) }
+
+/// What the plane turns by itself, in the world, radians a second; `free` is how much of the pitch stick is left alone, 0..1.
+fn Flyer.drift(f: Flyer, free: f32) -> math.Vec3 {
+    let (nose, right) = (f.nose(), f.right())
+    let speed = f.speed()
+    // A bank turns it.
+    let w = v3(0.0, right.y * 0.32 * free * smooth(30.0, 70.0, speed), 0.0)
+    // The axis that lifts the nose straight up; upright planes have it at their right wing. A nose that points up or down has none.
+    let axis = v3(-nose.z, 0.0, nose.x)
+    // Too slow, it drops its nose. In thin air it must not point higher and higher. In a dive with free hands it comes out, almost.
+    let sag = 1.1 * ((STALL - speed) / 18.0).clamp(0.0, 1.0)
+    let over = nose.y - ((CEILING - 60.0 - f.pos.y) / 250.0).clamp(-0.5, 1.0)
+    let thin = 2.6 * (over * 3.0).clamp(0.0, 1.0)
+    let rise = 0.5 * (-nose.y - 0.17).max(0.0) * free
+    let turn = rise - sag.max(thin)
+    if turn == 0.0 { return w }
+    let flat = axis.length()
+    // Straight up or down any way out is right: over its own wing.
+    let a = if flat > 0.08 { axis.scale(1.0 / flat) } else { right }
+    w.add(a.scale(turn))
+}
+/// Beyond `AWAY` the plane flies itself back: how much of the sticks it takes, 0..1. It gives them back once it points inwards.
+fn Flyer.homing(f: Flyer) -> f32 {
+    let far = f.pos.x * f.pos.x + f.pos.z * f.pos.z
+    if far <= AWAY * AWAY { return 0.0 }
+    let r = far.sqrt()
+    let nose = f.nose()
+    let out = (nose.x * f.pos.x + nose.z * f.pos.z) / r
+    smooth(AWAY, AWAY + 150.0, r) * smooth(-0.97, -0.8, out)
+}
+
+/// Towards the middle in a flat turn, by the side the nose leans to already.
+fn Flyer.inwards(f: Flyer) -> math.Vec3 {
+    let home = v3(-f.pos.x, 0.0, -f.pos.z).normalize_or_zero()
+    let n = f.nose()
+    let side = if n.x * home.z - n.z * home.x > 0.0 { -1.0f32 } else { 1.0f32 }
+    let round = side * 1.6 * smooth(0.5, -0.3, n.dot(home))
+    v3(home.x - home.z * round, 0.0, home.z + home.x * round).normalize_or_zero()
+}
+
+impl net.Mover for Flyer {
+    fn step(mut f: Flyer, input: u64) {
+        let h = Hands.unpack(input)
+        let speed = f.speed().clamp(SLOWEST, FASTEST)
+        let (pitch, roll, yaw) = (h.pitch, h.roll, h.yaw)
+        let home = f.homing()
+        if home > 0.0 {
+            let s = f.steer(f.inwards())
+            pitch += (s.0 - pitch) * home
+            roll += (s.1 - roll) * home
+            yaw += (s.2 - yaw) * home
+        }
+        f.power = (f.power + h.power * TICK * 0.9).clamp(0.0, 1.0)
+        // An empty boost comes back only once the button is let go, and lights again from a tenth on.
+        f.burning = h.boost && f.boost > (if f.burning { 0.0 } else { 0.1 })
+        f.boost = (f.boost + if f.burning { -TICK / BURN } else if h.boost { 0.0 } else { TICK / REFILL }).clamp(0.0, 1.0)
+
+        let b = bite(speed)
+        let own = f.within(f.drift(1.0 - pitch.abs()))
+        let goal = v3(pitch * b * (if pitch > 0.0 { PULL } else { PUSH }), -yaw * b * YAW, -roll * ROLL * roll_bite(speed)).add(own)
+        f.spin = f.spin.add(goal.sub(f.spin).scale(QUICK * TICK))
+        let s = f.spin.scale(TICK * 0.5)
+        f.rot = f.rot.mul(math.Quat { x: s.x, y: s.y, z: s.z, w: 1.0 }).normalize_or_identity()
+
+        let air = 1.0 - smooth(CEILING - 200.0, CEILING + 200.0, f.pos.y) * 0.8
+        let level = if f.burning { FAST } else { cruise(f.power) }
+        // The path follows the nose; without speed, or in thin air, it sags.
+        let path = f.vel.scale(1.0 / f.speed().max(0.01))
+        let to = f.nose()
+        to.y -= 0.5 * smooth(STALL + 5.0, 15.0, speed) + 0.3 * smooth(CEILING, CEILING + 200.0, f.pos.y)
+        path = path.add(to.sub(path).scale(GRIP * TICK)).normalize_or_zero()
+        let turning = f.spin.x * f.spin.x + f.spin.y * f.spin.y
+        speed += (DRAG * (level * level * air - speed * speed) - BITE * turning - FALL * path.y) * TICK
+        f.vel = path.scale(speed.clamp(SLOWEST, FASTEST))
+        f.pos = f.pos.add(f.vel.scale(TICK))
+    }
+    /// From the first `FLYER` numbers of a seat, as `Flyer.numbers` made them.
+    fn correct(mut f: Flyer, n: [i32]) { if n.len() >= FLYER { f = flyer_of(n) } }
+}
+/// How many numbers a flyer takes on the wire, the first ones of a seat.
+pub const FLYER: u64 = 17
+const FINE: f32 = 0.02
+pub fn Flyer.numbers(f: Flyer) -> [i32; 17] {
+    let (p, v, q, s) = (f.pos, f.vel, f.rot, f.spin)
+    [net.quant(p.x, FINE), net.quant(p.y, FINE), net.quant(p.z, FINE), net.quant(v.x, 0.05), net.quant(v.y, 0.05), net.quant(v.z, 0.05), net.quant(q.x, 0.00005), net.quant(q.y, 0.00005), net.quant(q.z, 0.00005), net.quant(q.w, 0.00005), net.quant(s.x, 0.002), net.quant(s.y, 0.002), net.quant(s.z, 0.002), net.quant(f.power, 0.005), net.quant(f.boost, 0.002), if f.burning { 1 } else { 0 }, 0]
+}
+pub fn flyer_of(n: [i32]) -> Flyer {
+    let x: [f32; 17] = [0.0f32; 17]
+    for i in 0..FLYER { x[i] = n[i].to_f32() }
+    flyer_from(x)
+}
+/// The same from numbers that lie between two snapshots.
+pub fn flyer_from(n: [f32]) -> Flyer {
+    Flyer { pos: v3(n[0], n[1], n[2]).scale(FINE), vel: v3(n[3], n[4], n[5]).scale(0.05), rot: math.Quat { x: n[6], y: n[7], z: n[8], w: n[9] }.normalize_or_identity(), spin: v3(n[10], n[11], n[12]).scale(0.002), power: n[13] * 0.005, boost: n[14] * 0.002, burning: n[15] > 0.5 }
+}
+
+/// Sticks (pitch, roll, yaw) that turn the nose to the unit direction `want`, as a good pilot would: bank, then pull. Small corrections
+/// stay flat, and on target the wings come level.
+pub fn Flyer.steer(f: Flyer, want: math.Vec3) -> (f32, f32, f32) {
+    let l = f.within(want)
+    let up = f.within(math.Vec3.Y)
+    let side = l.x.hypot(l.y)
+    // How far off, and which way seen from the seat: `cx` to the right, `cy` up.
+    let off = side.atan2(-l.z)
+    let (cx, cy) = if side > 0.00001 { (l.x / side, l.y / side) } else { (0.0f32, 1.0f32) }
+    // What is a little below is pushed for; further below it rolls over and pulls.
+    let push = 1.0 - smooth(0.45, 0.9, off)
+    // Where the wings should lift to: towards the target, the more the further it is off, and else upwards.
+    let far = off.min(1.4)
+    let upright = up.x.hypot(up.y)
+    let high = if upright > 0.05 { (cx * up.x + cy * up.y) / upright } else { cy }
+    // The part of the way that goes down, in the world, counts less where it can be pushed.
+    let cut = if high < 0.0 && upright > 0.05 { high * push / upright } else { 0.0f32 }
+    let (gx, gy) = (cx - up.x * cut, cy - up.y * cut)
+    let gain = 5.0 * smooth(0.02, 0.12, off)
+    let calm = 1.0 - smooth(0.2, 0.6, off)
+    let (tx, ty) = (gx * far * gain + up.x * calm, gy * far * gain + up.y * calm)
+    let bank = tx.atan2(ty)
+    let much = tx.hypot(ty).min(1.0)
+    // Turned nearly all the way round, any way up is good.
+    let behind = smooth(2.2, 2.9, off)
+    let rolling = -f.spin.z
+    let roll = (4.8 * bank * much * (1.0 - 0.8 * behind) - 0.35 * rolling) / (ROLL * roll_bite(f.speed()).max(0.1))
+
+    let pull = if cy > 0.0 { cy } else { cy * push }
+    pull += (1.0 - pull) * behind
+    // What the plane does by itself is taken into account; part of it (`give`) gets less the more the stick asks.
+    let own = f.within(f.drift(1.0))
+    let give = own.x - f.within(f.drift(0.0)).x
+    let b = bite(f.speed()).max(0.1)
+    let wx = EAGER * (off * pull - f.spin.x / QUICK) - own.x
+    let wy = EAGER * (off * cx * (1.0 - behind) + f.spin.y / QUICK) + own.y
+    ((wx / (if wx > 0.0 { b * PULL - give } else { b * PUSH + give }).max(0.05)).clamp(-1.0, 1.0), roll.clamp(-1.0, 1.0), (wy / (b * YAW)).clamp(-1.0, 1.0))
+}
+/// The direction to shoot so that a bullet fired now meets something at `at` that moves with `vel`; None when it is out of reach.
+/// Bullets fly straight, with the shooter's speed added.
+pub fn Flyer.lead(f: Flyer, at: math.Vec3, vel: math.Vec3) -> Option<math.Vec3> {
+    let (r, w) = (at.sub(f.pos), vel.sub(f.vel))
+    // |r + w t| = SHELL_SPEED t, for the first t after now.
+    let a = SHELL_SPEED * SHELL_SPEED - w.length_sq()
+    let (b, c) = (r.dot(w), r.length_sq())
+    if a <= 1.0 { return .None }
+    if c < 0.01 { return .Some(f.nose()) }
+    let t = (b + (b * b + a * c).sqrt()) / a
+    if t > SHELL_LIFE.to_f32() * TICK { return .None }
+    .Some(r.add(w.scale(t)).normalize_or_zero())
+}

@@ -1,0 +1,587 @@
+/// What one sees and hears of a fight: tracers, smoke, fire, vapour, engines, guns. It watches the war and never changes it.
+///
+///     e.step(mut k, w, events, me, ground)     // after every tick of the war
+///     e.show(mut k, w, me, k.ease(), inside)   // every drawn frame, before the country is shown
+///
+/// Guests have no `War.shells`, so everybody's bullets are made here from `Seat.firing`. The looks and sounds themselves are texts in `effects_texts.blood`.
+namespace dogfight
+
+/// The most of each at once, so that phones and laptops keep up. What is beyond is left out, or takes the place of the oldest.
+pub const MOST_TRACERS: u64 = 500
+pub const MOST_LAMPS: u32 = 6
+pub const MOST_SEEKERS: u64 = 24
+/// Sparks of hits, and bullets that meet the ground, in one tick.
+pub const MOST_PUFFS: u32 = 3
+/// Engines and guns of others farther away are not heard, bullets that meet the ground farther away not seen.
+const EARSHOT: f32 = 1500.0
+const PUFFS_SEEN: f32 = 1300.0
+
+/// A tracer: metres long, metres thick, and the least it is thick at one metre from the eye, so that a far one is still seen.
+const STREAK: f32 = 14.0
+const STREAK_THICK: f32 = 0.085
+const STREAK_LEAST: f32 = 0.0016
+/// A bullet that passes us closer than so many metres within so many seconds is red.
+const MISS_NEAR: f32 = 24.0
+const MISS_SOON: f32 = 1.3
+/// Whoever moves farther in one tick has not flown there.
+const LEAP_FAR: f32 = 60.0
+/// Metres per second squared in a turn, and metres per second, from which wing ends draw vapour.
+const DAMP_PULL: f32 = 90.0
+const DAMP_FAST: f32 = 212.0
+/// Where an engine burns, seen from the plane. Its pipes end at `STACKS`.
+const ENGINE_AT: math.Vec3 = math.Vec3 { x: 0.35, y: 0.3, z: -2.0 }
+
+@derive(Copy) struct Tracer { owner: u64 = 0, pos: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, vel: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, rot: math.Quat = math.Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }, age: u32 = SHELL_LIFE, hot: bool = false }
+/// What is remembered of a seat, and what burns and sounds there.
+struct SeatTrail {
+    was: Flyer = Flyer {}
+    now: Flyer = Flyer {}
+    /// Ticks until the next bullet, and since the last tick with the trigger pulled.
+    cool: u32 = 0
+    idle: u32 = 255
+    /// 0 nothing, 1 thin smoke, 2 thick smoke and fire, 3 a wreck that falls.
+    burns: u32 = 0
+    smoke: vfx.Playing = vfx.Playing {}
+    /// A wreck has moved since it went down, and it lies.
+    fell: bool = false
+    lies: bool = false
+    vapour: f32 = 0.0
+    tips: [vfx.Playing; 2] = [vfx.Playing {}; 2]
+    motor: mixer.Voice = mixer.Voice {}
+    guns: mixer.Voice = mixer.Voice {}
+}
+@derive(Copy) struct SeekerTrail { id: u32, was: math.Vec3, pos: math.Vec3, vel: math.Vec3, smoke: vfx.Playing, seen: u32 = 0 }
+@derive(Copy) struct EffectLooks {
+    spark: vfx.Known, thin: vfx.Known, thick: vfx.Known, wreck: vfx.Known, boom: vfx.Known, crash: vfx.Known, splash: vfx.Known, burst: vfx.Known
+    vapour: vfx.Known, rocket: vfx.Known, flares: vfx.Known, pop: vfx.Known, puff: vfx.Known, drip: vfx.Known, jolt: vfx.Known
+}
+/// Models for `k.batch`: they shine by themselves and cast no shadow.
+@derive(Copy) struct EffectShapes { ours: u32, theirs: u32, danger: u32, flash: u32, flame: u32, heart: u32, rush: u32 }
+@derive(Copy) struct EffectLoops { guns: mixer.Sound, drone: mixer.Sound, motor: mixer.Voice, wind: mixer.Voice, seek: mixer.Voice, locked: mixer.Voice, warn: mixer.Voice, fire: mixer.Voice }
+
+pub struct Effects {
+    pub ready: bool = false
+    tracers: Vec<Tracer> = []
+    next: u64 = 0
+    seats: Vec<SeatTrail> = []
+    rockets: Vec<SeekerTrail> = []
+    looks: Option<EffectLooks> = Option.None
+    shapes: Option<EffectShapes> = Option.None
+    loops: Option<EffectLoops> = Option.None
+    guns_bus: mixer.Bus = mixer.EFFECTS
+    alarm_bus: mixer.Bus = mixer.EFFECTS
+    ours: mixer.Voice = mixer.Voice {}
+    /// `Kit.ticks` at the last step.
+    ticked: u64 = 0
+    /// Ticks since `clear`, and puffs left in this one.
+    age: u32 = 0
+    puffs: u32 = 0
+    /// Metres we have flown, for the streaks of speed.
+    way: f32 = 0.0
+    /// What `show` was told last: menus are silent.
+    inside: bool = false
+    begun: bool = false
+    ended: bool = false
+    jammed: bool = false
+    /// Ticks in which the same sound is not played again.
+    hush: u32 = 0
+    hiss: u32 = 0
+}
+
+fn teach_effect(mut k: kit.Kit, text: str) -> vfx.Known { k.fx.define(vfx.parse(text).effect) }
+/// The recipe in `text`; a beep stands in for one with a mistake, which the tests find.
+fn recipe_of(text: str) -> mixer.Recipe { match mixer.Recipe.parse(text) { .Ok(r) => r, .Err(_) => mixer.Sfx.describe("short beep") } }
+
+/// Teaches the kit all effects and sounds; the sounds are called `fight begin`, `fight pop` and so on. After `k.ready()`. Shaking the gamepad is left to the game.
+pub fn Effects.new(mut k: kit.Kit) -> Effects needs { rhi.Host } {
+    let looks = EffectLooks {
+        spark: teach_effect(mut k, FX_SPARK), thin: teach_effect(mut k, FX_THIN), thick: teach_effect(mut k, FX_THICK), wreck: teach_effect(mut k, FX_WRECK), boom: teach_effect(mut k, "effect boom\nduration 3\n$FX_BLAST"), crash: teach_effect(mut k, "effect crash\nduration 7\n$FX_BLAST\n$FX_EARTH")
+        splash: teach_effect(mut k, FX_SPLASH), burst: teach_effect(mut k, FX_BURST), vapour: teach_effect(mut k, FX_VAPOUR), rocket: teach_effect(mut k, FX_ROCKET), flares: teach_effect(mut k, FX_FLARES), pop: teach_effect(mut k, FX_POP), puff: teach_effect(mut k, FX_PUFF), drip: teach_effect(mut k, FX_DRIP), jolt: teach_effect(mut k, FX_JOLT)
+    }
+    let shapes = EffectShapes {
+        ours: glowing_model(mut k, spike(v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 1.0), 1.0), v3(16.0, 6.6, 0.5)), theirs: glowing_model(mut k, spike(v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 1.0), 1.0), v3(2.4, 9.0, 3.6)), danger: glowing_model(mut k, spike(v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 1.0), 1.0), v3(16.0, 0.3, 0.06))
+        flash: glowing_model(mut k, muzzle_star(), v3(70.0, 42.0, 14.0)), flame: glowing_model(mut k, spike(v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 1.0), 1.0), v3(12.0, 3.0, 0.4)), heart: glowing_model(mut k, spike(v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 1.0), 1.0), v3(16.0, 11.0, 6.0))
+        rush: k.batch.add_mesh(spike(v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 1.0), 1.0), geo.Material { albedo: v3(0.9, 0.95, 1.0), emissive: v3(0.5, 0.55, 0.6), opacity: 0.22, alpha: .Blend, casts: false })
+    }
+    for s in TONES { k.add_sound("fight ${s.0}", recipe_of(s.1)) }
+    let (guns_bus, alarm_bus) = (k.mix.bus("guns", mixer.EFFECTS), k.mix.bus("alarm", mixer.EFFECTS))
+    // A warning must be heard through one's own guns.
+    let _ = k.mix.duck(guns_bus, .Some(mixer.Duck { by: alarm_bus, amount_db: 5.0, threshold_db: -45.0, attack: 0.02, release: 0.2 }))
+    let looped = mixer.Play { looped: true, gain: 0.0, priority: 90.0 }
+    let alarm = mixer.Play { bus: alarm_bus, priority: 100.0, ..looped }
+    let (wind, seek, locked, warn, fire) = (k.mix.add_recipe(recipe_of(TONE_WIND)), k.mix.add_recipe(recipe_of(TONE_SEEK)), k.mix.add_recipe(recipe_of(TONE_LOCKED)), k.mix.add_recipe(recipe_of(TONE_WARN)), k.mix.add_recipe(recipe_of(TONE_FIRE)))
+    let loops = EffectLoops {
+        guns: k.mix.add(gun_loop()), drone: k.mix.add(engine_loop()), motor: k.mix.play_motor(engine_motor(), mixer.Play { gain: 0.0, priority: 95.0 })
+        wind: k.mix.play(wind, mixer.Play { bus: mixer.AMBIENCE, ..looped }), seek: k.mix.play(seek, alarm), locked: k.mix.play(locked, alarm), warn: k.mix.play(warn, alarm), fire: k.mix.play(fire, looped)
+    }
+    Effects { ready: true, tracers: Vec.filled(MOST_TRACERS, Tracer {}), seats: Vec.filled(SEATS, SeatTrail {}), looks: .Some(looks), shapes: .Some(shapes), loops: .Some(loops), guns_bus, alarm_bus }
+}
+fn glowing_model(mut k: kit.Kit, m: geo.Mesh, light: math.Vec3) -> u32 needs { rhi.Host } { k.batch.add_mesh(m, geo.Material { albedo: math.Vec3.ZERO, emissive: light, rough: 1.0, casts: false }) }
+/// A thin body from `a` to `b`, thickest a little behind `a`.
+fn spike(a: math.Vec3, b: math.Vec3, thick: f32) -> geo.Mesh {
+    let m = geo.Mesh {}
+    add_spike(mut m, a, b, thick)
+    m
+}
+fn add_spike(mut m: geo.Mesh, a: math.Vec3, b: math.Vec3, thick: f32) {
+    let way = b.sub(a).normalize_or_zero()
+    let side = way.cross(if way.y.abs() < 0.9 { math.Vec3.Y } else { math.Vec3.X }).normalize_or_zero()
+    let up = side.cross(way)
+    let (first, last) = (m.add(a, way.neg(), 0.0, 0.0), m.add(b, way, 0.0, 1.0))
+    let ring: Vec<u32> = []
+    for i in 0..5u32 {
+        let (s, c) = (i.to_f32() * std.f32.TAU / 5.0).sin_cos()
+        let n = side.scale(c).add(up.scale(s))
+        ring.push(m.add(a.lerp(b, 0.1).add(n.scale(thick)), n, 0.0, 0.1))
+    }
+    for i in 0..5u64 {
+        let (p, q) = (ring[i], ring[(i + 1) % 5])
+        m.tri(first, q, p)
+        m.tri(last, p, q)
+    }
+}
+/// The fire at a muzzle: one long tongue ahead and short ones round it. A metre long, towards -Z.
+fn muzzle_star() -> geo.Mesh {
+    let m = geo.Mesh {}
+    add_spike(mut m, v3(0.0, 0.0, 0.05), v3(0.0, 0.0, -1.0), 0.11)
+    for i in 0..5u32 {
+        let (s, c) = (i.to_f32() * std.f32.TAU / 5.0 + 0.3).sin_cos()
+        add_spike(mut m, v3(0.0, 0.0, 0.0), v3(c * 0.34, s * 0.34, -0.3), 0.05)
+    }
+    m
+}
+
+/// A V12 with a three-bladed propeller.
+fn engine_motor() -> mixer.MotorDesc { mixer.MotorDesc { order: "1-12-5-8-3-10-6-7-2-11-4-9", vee: true, pipe: 0.9, muffler: 0.2, rough: 0.3, intake: 0.5, whine: 0.12, blades: 3, gear: 0.48, tyres: false, idle: 700.0, redline: 3200.0 } }
+/// The same engine as a loop, for everybody else: a running motor costs ten times as much as a clip.
+fn engine_loop() -> mixer.Clip {
+    let m = mixer.Motor.new(engine_motor(), 5)
+    m.drive = mixer.Drive { rpm: 2500.0, load: 0.8, throttle: 0.8, speed: 60.0 }
+    let (out, part): (Vec<f32>, Vec<f32>) = ([], Vec.filled(64, 0.0f32))
+    for i in 0..1500u32 {
+        m.run(mut part)
+        // It needs a moment to come up to speed.
+        if i >= 300 { for x in part { out.push(x) } }
+    }
+    let c = mixer.Clip.mono("drone", move out)
+    c.scale(0.5 / c.peak().max(0.001))
+    c.looped(0.2)
+    c
+}
+/// Eight shots, each a little different, as long after each other as bullets are; the tail of the last runs into the first.
+fn gun_loop() -> mixer.Clip {
+    let every = SHELL_EVERY.to_u64() * 800
+    let out: Vec<f32> = Vec.filled(every * 8, 0.0f32)
+    for i in 0..8u64 {
+        let r = recipe_of(TONE_GUN)
+        r.seed = i.to_u32() * 17 + 3
+        for v in mut r.layers { v.freq *= 1.0 + 0.05 * (i.to_f32() * 2.4).sin() }
+        let shot = r.render()
+        let loud = 0.86 + 0.14 * (i.to_f32() * 1.9).cos()
+        // The second gun is never quite in time with the first.
+        for (late, part) in [(0u64, 1.0f32), (430 + i * 37 % 160, 0.72f32)] { for j in 0..shot.l.len() { out[(i * every + late + j) % out.len()] += shot.l[j] * loud * part } }
+    }
+    let c = mixer.Clip.mono("rattle", move out)
+    c.scale(0.8 / c.peak().max(0.001))
+    c.loop_end = c.l.len()
+    c
+}
+
+/// Another match begins: nothing burns any more. It ends everything in `k.fx`, not only what is from here.
+pub fn Effects.clear(mut e: Effects, mut k: kit.Kit) {
+    for s in mut e.seats {
+        for v in [s.smoke, s.tips[0], s.tips[1]] { k.fx.kill(v) }
+        for v in [s.motor, s.guns] { k.mix.stop(v, 0.1) }
+        s = SeatTrail {}
+    }
+    for r in e.rockets { k.fx.kill(r.smoke) }
+    e.rockets.clear()
+    for t in mut e.tracers { t.age = SHELL_LIFE }
+    k.mix.stop(e.ours, 0.05)
+    if e.ready { k.fx.clear() }
+    e.age = 0
+    e.begun = false
+    e.ended = false
+    e.jammed = false
+}
+
+/// Once a tick, after the war has moved, whether `Kit.tick` counts the ticks or not. `me` is our seat; `events` are of this tick; `ground` stops tracers.
+pub fn Effects.step(mut e: Effects, mut k: kit.Kit, w: War, events: [Event], me: u64, ground: geo.Heights) {
+    let .Some(q) = e.looks else { return }
+    if w.seats.len() < SEATS || me >= SEATS { return }
+    // Nobody but `Kit.tick` moves the kit's particles, and matches with friends and the title do without it.
+    if k.ticks == e.ticked { let _ = k.fx.tick() }
+    e.ticked = k.ticks
+    e.age += 1
+    e.puffs = MOST_PUFFS
+    e.hush = e.hush.saturating_sub(1)
+    e.hiss = e.hiss.saturating_sub(1)
+    e.way += w.seats[me].fly.speed() * TICK
+    for v in events { e.tell(mut k, w, q, v, me, ground) }
+    for i in 0..SEATS { e.follow(mut k, q, w.seats[i], i, me, ground) }
+    e.fly(mut k, w, q, me, ground)
+    e.chase(mut k, w, q)
+    if w.seats[me].jammed && !e.jammed { e.hear(mut k, "jam", 0.7) }
+    e.jammed = w.seats[me].jammed
+    if w.over == 0 { e.ended = false } else if !e.ended {
+        e.ended = true
+        e.hear(mut k, "end", 0.8)
+    }
+}
+/// A sound for our own ears.
+fn Effects.hear(e: Effects, mut k: kit.Kit, name: str, gain: f32) { if e.inside { k.play("fight $name", mixer.Play { gain, priority: 80.0 }) } }
+/// A sound somewhere: at full strength up to `near` metres. It comes late from afar, though sooner than it should.
+fn Effects.hear_at(e: Effects, mut k: kit.Kit, name: str, pos: math.Vec3, gain: f32, near: f32) {
+    let far = k.view.eye.distance(pos)
+    if e.inside && far < near * 60.0 { k.play("fight $name", mixer.Play { gain, delay: (far / 1400.0).min(0.9), place: .Some(mixer.Place { pos, near, far: near * 60.0 }) }) }
+}
+/// Keeps a loop going at a place, and starts it when it does not.
+fn keep_playing(mut k: kit.Kit, h: vfx.Playing, what: vfx.Known, at: vfx.Place) -> vfx.Playing {
+    if !k.fx.alive(h) { return k.fx.play(what, at) }
+    k.fx.move_to(h, at)
+    h
+}
+/// Plays an effect whose particles take along the speed `vel`.
+fn play_moving(mut k: kit.Kit, what: vfx.Known, at: vfx.Place, vel: math.Vec3) {
+    let h = k.fx.play(what, at)
+    k.fx.move_to(h, vfx.Place { pos: at.pos.add(vel.scale(TICK)), ..at })
+}
+fn over_sea(g: geo.Heights, p: math.Vec3) -> bool { g.height(p.x, p.z) < 0.0 }
+/// The same number for the same thing in the same tick, 0..1.
+fn Effects.chance(e: Effects, a: u64, b: u32) -> f32 { vfx.rand(e.age * 64 + a.to_u32(), b) }
+
+fn Effects.tell(mut e: Effects, mut k: kit.Kit, w: War, q: EffectLooks, v: Event, me: u64, ground: geo.Heights) {
+    let seed = e.age * 31 + 7
+    match v {
+        .Hit { seat, by } => {
+            let f = w.seats[seat].fly
+            let (at, shot) = e.struck(f, seat, by)
+            if shot is .Some(i) { e.tracers[i].age = SHELL_LIFE }
+            if e.puffs > 0 && k.view.eye.distance(at) < PUFFS_SEEN {
+                e.puffs -= 1
+                play_moving(mut k, q.spark, vfx.Place { pos: at, dir: at.sub(f.pos).add(f.up()).normalize_or_zero(), seed: seed + seat.to_u32() }, f.vel)
+            }
+            if seat == me && e.hush == 0 {
+                e.hush = 4
+                e.hear(mut k, "hurt", 0.85)
+                let _ = k.fx.play(q.jolt, vfx.Place { pos: k.view.eye, seed })
+            } else if by == me.to_u32() + 1 { e.hear(mut k, "tick", 0.5) } else if e.chance(seat, 5) < 0.3 { e.hear_at(mut k, "hurt", at, 0.5, 12.0) }
+        }
+        .Down { seat, by, at, .. } => {
+            let vel = w.seats[seat].fly.vel
+            if at.y - floor_at(ground, at.x, at.z) < 9.0 {
+                e.seats[seat].lies = true
+                e.crash(mut k, q, at, ground)
+            } else {
+                play_moving(mut k, q.boom, vfx.Place { pos: at, dir: math.Vec3.Y, seed }, vel)
+                e.bang(mut k, at, 1.7)
+            }
+            if seat != me && by == me.to_u32() + 1 { e.hear(mut k, "kill", 0.75) }
+        }
+        .Launch { seat, at } => if seat == me { e.hear(mut k, "launch", 0.75) } else { e.hear_at(mut k, "launch", at, 0.9, 40.0) }
+        .Burst { at } => {
+            let _ = k.fx.play(q.burst, vfx.Place { pos: at, seed })
+            e.hear_at(mut k, "blast", at, 0.7, 60.0)
+        }
+        .Flares { seat } => {
+            let f = w.seats[seat].fly
+            play_moving(mut k, q.flares, vfx.Place { pos: f.at(v3(0.0, -0.6, 1.0)), dir: f.up().neg().add(f.nose().scale(-0.6)).normalize_or_zero(), seed: seed + seat.to_u32() }, f.vel)
+            if seat == me { e.hear(mut k, "flares", 0.6) } else { e.hear_at(mut k, "flares", f.pos, 0.6, 25.0) }
+        }
+        .Pop { balloon, at } => {
+            let gift = if balloon < w.balloons.len() { w.balloons[balloon].gift } else { Gift.Repair }
+            let _ = k.fx.play(q.pop, vfx.Place { pos: at, tint: match gift { .Repair => v3(0.10, 0.80, 0.18), .Arms => v3(1.0, 0.25, 0.04), .Boost => v3(0.08, 0.38, 1.0) }, seed })
+            e.hear_at(mut k, "pop", at, 0.9, 90.0)
+        }
+        .Fresh { .. } => {}
+    }
+}
+/// Where a bullet of `by` has met the plane `f`: near the closest of its tracers, which ends there, or anywhere on it.
+fn Effects.struck(e: Effects, f: Flyer, seat: u64, by: u32) -> (math.Vec3, Option<u64>) {
+    let best: Option<u64> = .None
+    let near: f32 = 45.0
+    for i in 0..e.tracers.len() {
+        let t = e.tracers[i]
+        if t.age >= SHELL_LIFE || t.owner + 1 != by.to_u64() { continue }
+        let far = t.pos.distance(f.pos)
+        if far < near {
+            best = .Some(i)
+            near = far
+        }
+    }
+    let any = v3(e.chance(seat, 1) * 5.0 - 2.5, e.chance(seat, 2) * 0.8 - 0.4, e.chance(seat, 3) * 5.0 - 2.0)
+    (f.at(any), best)
+}
+/// Something heavy meets the ground or the sea.
+fn Effects.crash(e: Effects, mut k: kit.Kit, q: EffectLooks, at: math.Vec3, ground: geo.Heights) {
+    let p = v3(at.x, floor_at(ground, at.x, at.z), at.z)
+    let seed = e.age * 13 + 5
+    if over_sea(ground, p) {
+        let _ = k.fx.play(q.splash, vfx.Place { pos: p, seed })
+        e.hear_at(mut k, "splash", p, 1.6, 110.0)
+        return
+    }
+    let _ = k.fx.play(q.crash, vfx.Place { pos: p.add(v3(0.0, 1.0, 0.0)), dir: math.Vec3.Y, seed })
+    e.bang(mut k, p, 1.7)
+}
+fn Effects.bang(e: Effects, mut k: kit.Kit, at: math.Vec3, gain: f32) {
+    // From afar only the low end of it comes.
+    let far = k.view.eye.distance(at)
+    if far < 700.0 { e.hear_at(mut k, "boom", at, gain, 75.0) }
+    if far > 350.0 { e.hear_at(mut k, "rumble", at, gain * std.f32.smoothstep(350.0, 700.0, far), 180.0) }
+}
+
+/// One seat, one tick on: its guns, smoke and vapour.
+fn Effects.follow(mut e: Effects, mut k: kit.Kit, q: EffectLooks, s: Seat, i: u64, me: u64, ground: geo.Heights) {
+    let t = e.seats[i]
+    let f = s.fly
+    let leapt = !s.taken || f.pos.distance(t.now.pos) > LEAP_FAR
+    if leapt {
+        for h in [t.smoke, t.tips[0], t.tips[1]] { k.fx.stop(h) }
+        // Its guns, engine and whether it lies already stay as they are.
+        t = SeatTrail { cool: t.cool, idle: t.idle, lies: t.lies, motor: t.motor, guns: t.guns }
+    }
+    t.was = if leapt { f } else { t.now }
+    t.now = f
+    // The kit moves its particles before the war moves: what they get now is shown together with the next tick.
+    let ahead = Flyer { pos: f.pos.add(f.vel.scale(TICK)), ..f }
+    let flies = s.flies()
+    t.idle = std.num.min(t.idle + 1, 255)
+    t.cool = t.cool.saturating_sub(1)
+    if flies && s.firing {
+        t.idle = 0
+        if t.cool == 0 {
+            t.cool = SHELL_EVERY
+            for side in [-1.0f32, 1.0f32] { e.shoot(f, i, side) }
+        }
+    }
+    let moves = !leapt && f.pos.distance(t.was.pos) > 0.15
+    if flies {
+        t.fell = false
+        t.lies = false
+    } else if s.taken && !t.lies {
+        if moves { t.fell = true }
+        if t.fell && (!moves || f.pos.y - floor_at(ground, f.pos.x, f.pos.z) < 3.0) {
+            t.lies = true
+            e.crash(mut k, q, f.pos, ground)
+        }
+    }
+    let burns: u32 = if !s.taken { 0 } else if s.down > 0 { if t.fell && !t.lies { 3 } else { 0 } } else if s.health < 30.0 { 2 } else if s.health < 60.0 { 1 } else { 0 }
+    if burns != t.burns {
+        k.fx.stop(t.smoke)
+        t.smoke = vfx.Playing {}
+        t.burns = burns
+    }
+    // One must be able to see through one's own smoke.
+    if burns > 0 { t.smoke = keep_playing(mut k, t.smoke, if burns == 1 { q.thin } else if burns == 2 { q.thick } else { q.wreck }, vfx.Place { pos: ahead.at(ENGINE_AT), dir: f.nose().neg(), alpha: if i == me && burns < 3 { 0.45 } else { 1.0 }, seed: i.to_u32() }) }
+    let fast = f.speed()
+    let damp = flies && (f.spin.x.abs() * fast > DAMP_PULL || fast > DAMP_FAST)
+    t.vapour += if damp { (1.0 - t.vapour) * 0.16 } else { -t.vapour * 0.022 }
+    if t.vapour > 0.06 && flies {
+        for n in 0..2u64 { t.tips[n] = keep_playing(mut k, t.tips[n], q.vapour, vfx.Place { pos: ahead.at(v3(if n == 0 { -TIP.x } else { TIP.x }, TIP.y, TIP.z)), dir: f.nose().neg(), alpha: t.vapour * (if i == me { 0.3 } else { 1.0 }), seed: i.to_u32() * 2 + n.to_u32() }) }
+    } else {
+        for h in t.tips { k.fx.stop(h) }
+        t.tips = [vfx.Playing {}; 2]
+    }
+    e.seats[i] = t
+}
+fn Effects.shoot(mut e: Effects, f: Flyer, owner: u64, side: f32) {
+    let vel = f.nose().scale(SHELL_SPEED).add(f.vel)
+    // The oldest makes room.
+    e.tracers[e.next] = Tracer { owner, pos: f.at(v3(MUZZLE.x * side, MUZZLE.y, MUZZLE.z)), vel, rot: math.Quat.from_rotation_arc(math.Vec3.Z, vel.normalize_or_zero().neg()), age: 0 }
+    e.next = (e.next + 1) % e.tracers.len()
+}
+/// All tracers, one tick on: into the ground, or past us.
+fn Effects.fly(mut e: Effects, mut k: kit.Kit, w: War, q: EffectLooks, me: u64, ground: geo.Heights) {
+    let mine = w.seats[me].fly
+    let up = w.seats[me].flies()
+    let eye = k.view.eye
+    let seed = e.age * 17
+    for i in 0..e.tracers.len() {
+        let t = e.tracers[i]
+        if t.age >= SHELL_LIFE { continue }
+        t.age += 1
+        let from = t.pos
+        t.pos = from.add(t.vel.scale(TICK))
+        let over = t.pos.y - floor_at(ground, t.pos.x, t.pos.z)
+        if over <= 0.0 {
+            t.age = SHELL_LIFE
+            if e.puffs > 0 && eye.distance(t.pos) < PUFFS_SEEN {
+                e.puffs -= 1
+                let was = (from.y - floor_at(ground, from.x, from.z)).max(0.0)
+                let at = from.lerp(t.pos, was / (was - over).max(0.001))
+                let _ = k.fx.play(if over_sea(ground, at) { q.drip } else { q.puff }, vfx.Place { pos: at, seed: seed + i.to_u32() })
+            }
+        } else if up && t.owner != me {
+            let (rel, run) = (t.pos.sub(mine.pos), t.vel.sub(mine.vel))
+            let when = -(rel.dot(run)) / run.dot(run).max(1.0)
+            let miss = rel.add(run.scale(when)).length()
+            if when > 0.0 && when < MISS_SOON && miss < MISS_NEAR { t.hot = true }
+            // It has just passed.
+            if when <= 0.0 && when > -TICK && miss < 11.0 && e.hiss == 0 {
+                e.hiss = 5
+                if e.inside { k.play("fight whizz", mixer.Play { gain: 0.5, pitch: 0.85 + 0.4 * e.chance(i, 9), pan: (rel.dot(mine.right()) * 0.12).clamp(-0.9, 0.9) }) }
+            }
+        }
+        e.tracers[i] = t
+    }
+}
+/// Fire and smoke behind every seeker. The smoke of one that has ended stays where it is.
+fn Effects.chase(mut e: Effects, mut k: kit.Kit, w: War, q: EffectLooks) {
+    for s in w.seekers {
+        let at = vfx.Place { pos: s.pos.add(s.vel.scale(TICK)), dir: s.vel.normalize_or_zero().neg(), seed: s.id }
+        if e.rockets.find_index({ r => r.id == s.id }) is .Some(i) {
+            let r = e.rockets[i]
+            e.rockets[i] = SeekerTrail { was: r.pos, pos: s.pos, vel: s.vel, smoke: keep_playing(mut k, r.smoke, q.rocket, at), seen: e.age, ..r }
+        } else if e.rockets.len() < MOST_SEEKERS { e.rockets.push(SeekerTrail { id: s.id, was: s.pos, pos: s.pos, vel: s.vel, smoke: k.fx.play(q.rocket, at), seen: e.age }) }
+    }
+    for r in e.rockets { if r.seen != e.age { k.fx.stop(r.smoke) } }
+    e.rockets = [r for r in e.rockets if r.seen == e.age]
+}
+
+/// Once a frame, before the country is shown: tracers, flashes, trails, lights, and the loops that sound (engines, wind, our guns, the warning of a seeker).
+/// `ease` is how far the picture lies between the last two ticks, `inside` whether the match is what one sees and not a menu.
+pub fn Effects.show(mut e: Effects, mut k: kit.Kit, w: War, me: u64, ease: f32, inside: bool) needs { rhi.Host, rhi.Plat } {
+    e.inside = inside
+    let (.Some(m), .Some(l)) = (e.shapes, e.loops) else { return }
+    if w.seats.len() < SEATS || me >= SEATS { return }
+    if inside && !e.begun && w.over == 0 && e.age > 0 {
+        e.begun = true
+        e.hear(mut k, "begin", 0.7)
+    }
+    e.streaks(mut k, m, me, ease)
+    e.fires(mut k, w, m, ease)
+    e.rush(mut k, w.seats[me], m, ease)
+    e.engines(mut k, w, l, me)
+    e.alarms(mut k, w.seats[me], l, me)
+}
+fn streak_matrix(at: math.Vec3, rot: math.Quat, thick: f32, long: f32) -> math.Mat4 { math.Mat4.from_scale_rotation_translation(v3(thick, thick, long), rot, at) }
+fn Effects.streaks(e: Effects, mut k: kit.Kit, m: EffectShapes, me: u64, ease: f32) {
+    let eye = k.view.eye
+    for t in e.tracers {
+        if t.age >= SHELL_LIFE { continue }
+        let head = t.pos.sub(t.vel.scale(TICK * (1.0 - ease)))
+        let flown = (t.age.to_f32() + ease - 1.0).max(0.0) * TICK * SHELL_SPEED
+        let old = 1.0 - std.f32.smoothstep(0.8, 1.0, t.age.to_f32() / SHELL_LIFE.to_f32())
+        let thick = STREAK_THICK.max(eye.distance(head) * (if t.owner == me { STREAK_LEAST * 1.4 } else { STREAK_LEAST })) * (0.3 + 0.7 * old)
+        k.batch.push(if t.owner == me { m.ours } else if t.hot { m.danger } else { m.theirs }, streak_matrix(head, t.rot, if t.hot { thick * 1.5 } else { thick }, flown.clamp(1.0, STREAK)))
+    }
+}
+/// How a seat's plane lies in this picture.
+fn SeatTrail.between(t: SeatTrail, ease: f32) -> Flyer { Flyer { pos: t.was.pos.lerp(t.now.pos, ease), rot: t.was.rot.nlerp(t.now.rot, ease), ..t.now } }
+/// The fire at muzzles, out of the pipes under boost and behind seekers, with a few lamps for what is close.
+fn Effects.fires(e: Effects, mut k: kit.Kit, w: War, m: EffectShapes, ease: f32) {
+    let eye = k.view.eye
+    let lamps = MOST_LAMPS
+    for i in 0..SEATS {
+        if !w.seats[i].flies() { continue }
+        let t = e.seats[i]
+        let f = t.between(ease)
+        let far = eye.distance(f.pos)
+        // Two of four ticks: guns flicker.
+        if t.idle == 0 && t.cool + 1 >= SHELL_EVERY {
+            for n in 0..2u32 {
+                let at = f.at(v3(if n == 0 { -MUZZLE.x } else { MUZZLE.x }, MUZZLE.y, MUZZLE.z - 0.3))
+                let size = (0.8 + 0.8 * e.chance(i, n)) * (far / 250.0).max(1.0)
+                k.batch.push(m.flash, math.Mat4.from_scale_rotation_translation(math.Vec3.splat(size), f.rot.mul(math.Quat.from_rotation_z(e.chance(i, n + 4) * 6.0)), at))
+            }
+            if lamps > 0 && far < 160.0 {
+                lamps -= 1
+                k.light(gfx.Light { pos: f.at(v3(0.0, 0.9, -3.2)), range: 16.0, color: v3(150.0, 90.0, 34.0), shadow: false })
+            }
+        }
+        if t.now.burning {
+            let back = f.rot.mul(math.Quat.from_rotation_x(-0.04))
+            for n in 0..2u32 {
+                let at = f.at(v3(if n == 0 { -STACKS.x } else { STACKS.x }, STACKS.y, STACKS.z))
+                let long = 2.3 + 1.5 * e.chance(i, n + 8)
+                k.batch.push(m.flame, streak_matrix(at, back, 0.17, long))
+                k.batch.push(m.heart, streak_matrix(at, back, 0.09, long * 0.5))
+            }
+            if lamps > 0 && far < 160.0 {
+                lamps -= 1
+                k.light(gfx.Light { pos: f.at(v3(0.0, 1.1, -0.2)), range: 13.0, color: v3(70.0, 34.0, 12.0), shadow: false })
+            }
+        }
+    }
+    for r in e.rockets {
+        let (at, back) = (r.was.lerp(r.pos, ease), math.Quat.from_rotation_arc(math.Vec3.Z, r.vel.normalize_or_zero().neg()))
+        let big = (eye.distance(at) / 220.0).max(1.0)
+        let long = (2.2 + 1.4 * e.chance(r.id.to_u64(), 3)) * big
+        k.batch.push(m.flame, streak_matrix(at, back, 0.26 * big, long))
+        k.batch.push(m.heart, streak_matrix(at, back, 0.15 * big, long * 0.45))
+        if lamps > 0 && eye.distance(at) < 200.0 {
+            lamps -= 1
+            k.light(gfx.Light { pos: at, range: 24.0, color: v3(240.0, 130.0, 50.0), shadow: false })
+        }
+    }
+}
+/// Thin lines of air that stand still while we fly through them, from 165 metres a second on.
+fn Effects.rush(e: Effects, mut k: kit.Kit, s: Seat, m: EffectShapes, ease: f32) {
+    let fast = s.fly.speed()
+    let much = std.f32.smoothstep(165.0, 235.0, fast)
+    if much <= 0.0 || !e.inside || !s.flies() { return }
+    let way = s.fly.vel.normalize_or_zero()
+    let side = way.cross(math.Vec3.Y).normalize_or_zero()
+    let up = side.cross(way)
+    let back = math.Quat.from_rotation_arc(math.Vec3.Z, way.neg())
+    let flown = e.way - fast * TICK * (1.0 - ease)
+    for i in 0..26u32 {
+        let (sin, cos) = (vfx.rand(i, 1) * std.f32.TAU).sin_cos()
+        let out = 7.0 + 17.0 * vfx.rand(i, 2)
+        let along = 95.0 - std.f32.rem_euclid(flown + vfx.rand(i, 3) * 120.0, 120.0)
+        k.batch.push(m.rush, streak_matrix(k.view.eye.add(way.scale(along)).add(side.scale(cos * out)).add(up.scale(sin * out)), back, (0.018f32).max((along.abs() + out) * 0.0009) * much, 5.0 + 7.0 * much))
+    }
+}
+
+/// The speed a sound seems to have that moves with `vel` while we move with `own`: the mixer thinks that ears stand still.
+fn seeming_speed(at: math.Vec3, vel: math.Vec3, eye: math.Vec3, own: math.Vec3) -> math.Vec3 {
+    let dir = at.sub(eye).normalize_or_zero()
+    dir.scale(343.0 * (343.0 + vel.dot(dir)) / (343.0 + own.dot(dir)).max(60.0) - 343.0)
+}
+fn Effects.engines(mut e: Effects, mut k: kit.Kit, w: War, l: EffectLoops, me: u64) {
+    let s = w.seats[me]
+    let own = s.fly
+    let fast = own.speed()
+    let on = e.inside && s.flies()
+    k.mix.set_gain(l.motor, if on { 0.22 + 0.14 * own.power + (if own.burning { 0.12 } else { 0.0 }) } else { 0.0 }, 0.15)
+    k.mix.drive(l.motor, mixer.Drive { rpm: 1350.0 + own.power * 850.0 + fast * 3.2 + (if own.burning { 420.0 } else { 0.0 }), load: 0.35 + 0.65 * own.power, throttle: own.power, speed: fast * 0.4 })
+    // In a menu a little wind is left.
+    k.mix.set_gain(l.wind, if e.inside { (fast * fast / 62000.0).min(0.75) + 0.05 } else { 0.10 }, 0.3)
+    k.mix.set_pitch(l.wind, if e.inside { 0.65 + fast / 260.0 } else { 0.6 })
+    k.mix.set_gain(l.fire, if on && s.health < 30.0 { 0.35 } else { 0.0 }, 0.3)
+    let shoots = on && e.seats[me].idle < 3
+    if shoots && !k.mix.playing(e.ours) { e.ours = k.mix.play(l.guns, mixer.Play { bus: e.guns_bus, looped: true, gain: 0.85, priority: 92.0 }) } else if !shoots && k.mix.playing(e.ours) {
+        k.mix.stop(e.ours, 0.04)
+        if e.inside { k.play("fight tail", mixer.Play { bus: e.guns_bus, gain: 0.55 }) }
+    }
+    let eye = k.view.eye
+    for i in 0..SEATS {
+        let t = e.seats[i]
+        let near = i != me && e.inside && w.seats[i].flies() && eye.distance(t.now.pos) < EARSHOT
+        let place = mixer.Place { pos: t.now.pos, vel: seeming_speed(t.now.pos, t.now.vel, eye, own.vel), near: 16.0, far: EARSHOT, doppler: 0.8 }
+        if near {
+            if !k.mix.playing(t.motor) { t.motor = k.mix.play(l.drone, mixer.Play { looped: true, gain: 0.8, fade_in: 0.2, priority: 40.0, from: vfx.rand(i.to_u32(), 3), place: .Some(place) }) }
+            k.mix.set_place(t.motor, place)
+            k.mix.set_pitch(t.motor, 0.80 + 0.03 * (i % 5).to_f32() + 0.2 * t.now.power + (if t.now.burning { 0.15 } else { 0.0 }))
+        } else { k.mix.stop(t.motor, 0.3) }
+        if near && t.idle < 3 {
+            let from = mixer.Place { near: 34.0, ..place }
+            if !k.mix.playing(t.guns) { t.guns = k.mix.play(l.guns, mixer.Play { bus: e.guns_bus, looped: true, gain: 0.75, pitch: 0.92 + 0.015 * i.to_f32(), priority: 45.0, place: .Some(from) }) }
+            k.mix.set_place(t.guns, from)
+        } else { k.mix.stop(t.guns, 0.08) }
+        e.seats[i].motor = t.motor
+        e.seats[i].guns = t.guns
+    }
+}
+/// The eye of our seeker, and the warning of one that comes for us.
+fn Effects.alarms(e: Effects, mut k: kit.Kit, s: Seat, l: EffectLoops, me: u64) {
+    let on = e.inside && s.flies()
+    let full = s.lock >= 0.999
+    k.mix.set_gain(l.seek, if on && s.mark > 0 && s.lock > 0.02 && !full { 0.16 + 0.16 * s.lock } else { 0.0 }, 0.04)
+    k.mix.set_pitch(l.seek, 0.7 + 0.6 * s.lock)
+    k.mix.set_gain(l.locked, if on && s.mark > 0 && full { 0.32 } else { 0.0 }, 0.02)
+    k.mix.set_gain(l.warn, if on && s.hunted { 0.62 } else { 0.0 }, 0.02)
+}
+/// How much of everything there is, for tests and for whoever looks for a leak: tracers in the air, seekers followed.
+pub fn Effects.count(e: Effects) -> (u64, u64) { (e.tracers.count { t => t.age < SHELL_LIFE }, e.rockets.len()) }

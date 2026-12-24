@@ -1,0 +1,254 @@
+namespace dogfight
+
+/// Mountains of 400 metres with sea between them.
+fn hills() -> geo.Heights {
+    geo.Heights.from_fn(321, 32.0) { x, z =>
+        let a = ((x / 520.0).sin() * (z / 610.0).cos()).max(0.0)
+        let b = ((x + z) / 310.0).sin() * ((x - z) / 270.0).cos()
+        400.0 * a * a.sqrt() + 40.0 * b - 10.0
+    }
+}
+/// What a trial counts. The rules here are crude and only for bots to have something to do: whoever points at the right place hits.
+struct Tally { crashes: u32 = 0, rams: u32 = 0, kills: u32 = 0, shots: u32 = 0, struck: u32 = 0, launched: u32 = 0, flares: u32 = 0, jams: u32 = 0, sights: u32 = 0, ticks: u32 = 0, gifts: u32 = 0, far: f32 = 0.0, top: f32 = 0.0, low: f32 = 9999.0, slow: f32 = 9999.0, ns: u64 = 0 }
+fn place(i: u64) -> Flyer {
+    let a = i.to_f32() * 0.785
+    let f = Flyer { pos: v3(a.sin() * 2200.0, 800.0 + (i % 3).to_f32() * 60.0, a.cos() * 2200.0), rot: math.Quat.from_rotation_y(a), power: 0.9 }
+    f.vel = f.nose().scale(120.0)
+    f
+}
+fn field(seed: u64, skills: [f32]) -> War {
+    let w = War { seats: Vec.filled(SEATS, Seat {}), minds: Vec.filled(SEATS, Mind {}), seed }
+    for i in 0..skills.len() {
+        w.seats[i] = Seat { taken: true, fly: place(i) }
+        w.minds[i].skill = skills[i]
+    }
+    for k in 0..6u64 {
+        let g = k.to_f32() * 1.047
+        w.balloons.push(Balloon { pos: v3(g.sin() * 1500.0, 620.0, g.cos() * 1500.0), gift: Gift.from((k % 3).to_u32()) })
+    }
+    w
+}
+fn War.fall(mut w: War, i: u64) {
+    w.seats[i] = Seat { taken: true, uid: w.seats[i].uid, down: 180, health: 0.0, kills: w.seats[i].kills, hits: w.seats[i].hits, deaths: w.seats[i].deaths + 1, hurts: w.seats[i].hurts, fly: w.seats[i].fly }
+}
+/// One tick; who has a `uid` flies by `person`.
+fn War.play(mut w: War, ground: geo.Heights, person: Hands, mut t: Tally) {
+    w.tick += 1
+    t.ticks += 1
+    let from = std.perf.now_ns()
+    let hands: [u64; 16] = [0u64; 16]
+    for i in 0..SEATS { if w.seats[i].taken { hands[i] = if w.seats[i].uid == 0 { w.think(i, ground).pack() } else { person.pack() } } }
+    t.ns += std.perf.now_ns() - from
+    let sight = false
+    for i in 0..SEATS {
+        if !w.seats[i].taken { continue }
+        if w.seats[i].down > 0 {
+            w.seats[i].down -= 1
+            if w.seats[i].down == 0 {
+                w.seats[i].fly = place(i)
+                w.seats[i].health = 100.0
+            }
+            continue
+        }
+        let h = Hands.unpack(hands[i])
+        net.Mover.step(mut w.seats[i].fly, hands[i])
+        let f = w.seats[i].fly
+        let high = f.pos.y - floor_at(ground, f.pos.x, f.pos.z)
+        t.far = t.far.max(f.pos.x.hypot(f.pos.z))
+        t.top = t.top.max(f.pos.y)
+        t.low = t.low.min(high)
+        t.slow = t.slow.min(f.speed())
+        if high < 2.0 {
+            if w.seats[i].uid == 0 { t.crashes += 1 }
+            w.fall(i)
+            continue
+        }
+        let s = w.seats[i]
+        s.firing = h.fire && !s.jammed
+        s.heat = (s.heat + if s.firing { 0.006 } else { -0.005 }).clamp(0.0, 1.0)
+        if s.heat >= 1.0 && !s.jammed {
+            s.jammed = true
+            t.jams += 1
+        }
+        if s.heat < 0.3 { s.jammed = false }
+        if s.flared < 255 { s.flared += 1 }
+        if h.flare && s.flares > 0 {
+            s.flares -= 1
+            s.flared = 0
+            s.hunted = false
+            t.flares += 1
+        }
+        if s.hunted && w.dice(i, w.tick, 77) < 0.005 { s.hunted = false }
+        // The eye of the seeker, and the guns.
+        let (mark, best): (u32, f32) = (0, 0.97)
+        for j in 0..SEATS {
+            if j == i || !w.seats[j].flies() { continue }
+            let o = w.seats[j].fly
+            let r = o.pos.sub(f.pos)
+            let d = r.length()
+            if d < 9.0 && i < j { t.rams += 1 }
+            let on = f.nose().dot(r) / d.max(1.0)
+            if d < 1200.0 && on > best {
+                best = on
+                mark = j.to_u32() + 1
+            }
+            let .Some(a) = f.lead(o.pos, o.vel) else { continue }
+            let off = f.nose().distance(a)
+            if d < 700.0 && off < 0.07 { sight = true }
+            if s.firing && w.tick % SHELL_EVERY == 0 && off < 5.0 / d {
+                t.struck += 1
+                s.hits += 1
+                w.seats[j].hurts += 1
+                w.seats[j].by = i.to_u32() + 1
+                w.seats[j].health -= 6.0
+                if w.seats[j].health <= 0.0 {
+                    w.fall(j)
+                    s.kills += 1
+                    t.kills += 1
+                }
+            }
+        }
+        if s.firing && w.tick % SHELL_EVERY == 0 { t.shots += 1 }
+        s.lock = if mark > 0 && mark == s.mark { (s.lock + 1.0 / 72.0).min(1.0) } else { 0.0 }
+        s.mark = mark
+        if h.seeker && s.lock >= 1.0 && s.seekers > 0 {
+            s.seekers -= 1
+            t.launched += 1
+            w.seats[mark.to_u64() - 1].hunted = true
+        }
+        for k in 0..w.balloons.len() {
+            let b = w.balloons[k]
+            if b.gone > 0 { continue }
+            let r = b.pos.sub(f.pos)
+            let hit = s.firing && r.length() < 800.0 && f.nose().distance((f.lead(b.pos, math.Vec3.ZERO) ?? math.Vec3.Y)) < BALLOON / r.length().max(1.0)
+            if r.length() > BALLOON + 3.0 && !hit { continue }
+            w.balloons[k].gone = 1800
+            t.gifts += 1
+            match b.gift {
+                .Repair => { s.health = 100.0 }
+                .Arms => { s.seekers = 2; s.flares = 3 }
+                .Boost => { s.fly.boost = 1.0 }
+            }
+        }
+        w.seats[i] = s
+    }
+    for b in mut w.balloons { if b.gone > 0 { b.gone -= 1 } }
+    if sight { t.sights += 1 }
+}
+/// Five minutes of eight bots of all kinds.
+fn match_of(ground: geo.Heights, seed: u64) -> (Tally, War) {
+    let w = field(seed, [0.3, 0.45, 0.6, 0.75, 0.9, 1.0, 0.5, 0.35])
+    let t = Tally {}
+    for _ in 0..18000u32 { w.play(ground, Hands {}, mut t) }
+    dbg("crashes ${t.crashes} rams ${t.rams} kills ${t.kills} shots ${t.shots} struck ${t.struck} launched ${t.launched} flares ${t.flares} jams ${t.jams} gifts ${t.gifts} sights ${t.sights.to_f32() / t.ticks.to_f32()}")
+    dbg("far ${t.far} top ${t.top} low ${t.low} slow ${t.slow} us/tick ${t.ns.to_f32() / t.ticks.to_f32() / 1000.0}")
+    (t, w)
+}
+fn lively(t: Tally) {
+    assert t.crashes <= 1 && t.rams <= 4
+    assert t.kills >= 8 && t.shots > t.struck * 2 && t.launched > 5 && t.flares > 5
+    // Somebody has somebody in their sights, and nobody leaves the arena.
+    assert t.sights.to_f32() > t.ticks.to_f32() * 0.4 && t.far < AWAY && t.top < CEILING
+}
+test "eight bots fight for five minutes and stay alive over the hills" {
+    let r = match_of(hills(), 5)
+    lively(r.0)
+    // Well below 0.3 ms a tick for all of them, even in a build for development.
+    assert r.0.ns / r.0.ticks.to_u64() < 300000
+}
+test "the same war gives the same hands" {
+    let ground = hills()
+    let (a, b) = (field(8, [0.5, 0.9, 0.2, 1.0]), field(8, [0.5, 0.9, 0.2, 1.0]))
+    let (s, t) = (Tally {}, Tally {})
+    for _ in 0..3600u32 {
+        a.play(ground, Hands {}, mut s)
+        b.play(ground, Hands {}, mut t)
+    }
+    for i in 0..4u64 { assert a.seats[i].fly.pos == b.seats[i].fly.pos && a.seats[i].fly.rot == b.seats[i].fly.rot && a.minds[i].mood == b.minds[i].mood }
+}
+test "bots stay alive over mountains as the game has them" {
+    let m = try { provide { std.tasks.PoolTasks } { terrain.build(terrain.Recipe.parse("terrain name=arena seed=14 size=10240 samples=1024 sea=0\nlevel height=6\nmountains height=430 scale=1700 cover=0.75 sharp=0.5 seed=4\nisland radius=3500 height=26 depth=60 rough=0.45\n")?)? } } catch { terrain.Bad { .. } => { assert false } }
+    let r = reckless(m.heights, 60)
+    dbg("mountains: ${r.0} crashed, lowest ${r.1}, mean ${r.2}")
+    assert r.0 == 0
+    lively(match_of(m.heights, 6).0)
+}
+/// Somebody who only wants down, or anywhere, for a minute each: the look ahead has to keep them alive. (crashes, lowest, mean height)
+fn reckless(ground: geo.Heights, many: u64) -> (u32, f32, f32) {
+    let (crashed, low, sum, count): (u32, f32, f32, f32) = (0, 9999.0, 0.0, 0.0)
+    for n in 0..many {
+        let f = any_flyer(n + 300)
+        f.pos = v3(toss(n + 40) * 2500.0, 0.0, toss(n + 41) * 2500.0)
+        f.pos.y = floor_at(ground, f.pos.x, f.pos.z) + 450.0
+        for t in 0..3600u32 {
+            let k = (t / 240).to_u64()
+            let want = any_dir(n * 100 + k)
+            if n % 2 == 0 { want.y = -want.y.abs() }
+            let s = f.steer(f.heed(want, ground).0)
+            fly(mut f, Hands { pitch: s.0, roll: s.1, yaw: s.2, power: 1.0, boost: n % 3 == 0 }, 1)
+            let high = f.pos.y - floor_at(ground, f.pos.x, f.pos.z)
+            low = low.min(high)
+            sum += high
+            count += 1.0
+            if high < 2.0 {
+                crashed += 1
+                break
+            }
+        }
+    }
+    (crashed, low, sum / count)
+}
+test "looking ahead keeps even the reckless alive" {
+    let r = reckless(hills(), 120)
+    dbg("hills: ${r.0} crashed, lowest ${r.1}, mean ${r.2}")
+    assert r.0 == 0 && r.1 > 10.0
+}
+/// The hands of somebody who plays for the first time: sees things a third of a second late, aims roughly, never breaks away.
+fn beginner(w: War, i: u64, ground: geo.Heights, mut seen: Vec<math.Vec3>) -> Hands {
+    let f = w.seats[i].fly
+    let (best, to): (f32, math.Vec3) = (1.0e9, f.nose())
+    for j in 0..w.seats.len() {
+        if j == i || !w.seats[j].flies() { continue }
+        let o = w.seats[j].fly
+        let r = o.pos.sub(f.pos)
+        let cost = r.length() * (1.5 - f.nose().dot(r) / r.length().max(1.0))
+        if cost < best {
+            best = cost
+            to = (f.lead(o.pos, o.vel) ?? r.normalize_or_zero())
+        }
+    }
+    seen.push(to)
+    let late = seen[if seen.len() > 20 { seen.len() - 20 } else { 0 }]
+    let aim = late.add(f.right().scale(w.sway(i, 50, 35) * 0.05)).add(f.up().scale(w.sway(i, 51, 45) * 0.05)).normalize_or_zero()
+    let s = f.steer(f.heed(aim, ground).0)
+    Hands { pitch: s.0, roll: s.1, yaw: s.2, power: if f.power < 0.85 { 1.0 } else { 0.0 }, fire: best < 900.0 && f.nose().distance(aim) < 0.1 && !w.seats[i].jammed }
+}
+/// Kills and deaths of seat 0 in ten minutes against bots of these skills; seat 0 is a person if `person`, else a bot of the first skill.
+fn duel(skills: [f32], person: bool, seed: u64) -> (u32, u32) {
+    let ground = hills()
+    let w = field(seed, skills)
+    w.balloons.clear()
+    if person { w.seats[0].uid = 5 }
+    let t = Tally {}
+    let seen: Vec<math.Vec3> = []
+    for _ in 0..36000u32 {
+        let h = if person { beginner(w, 0, ground, mut seen) } else { Hands {} }
+        w.play(ground, h, mut t)
+    }
+    (w.seats[0].kills, w.seats[0].deaths)
+}
+test "a beginner beats a weak bot" {
+    let (up, down): (u32, u32) = (0, 0)
+    for seed in 0..3u64 {
+        let a = duel([0.0, 0.3], true, seed)
+        up += a.0
+        down += a.1
+    }
+    dbg("beginner against 0.3: $up to $down")
+    assert up >= 3 && up > down * 2
+}
+test "the able beat the weak, but not every time" {
+    let (a, b) = (duel([0.9, 0.3], false, 1), duel([1.0, 0.7], false, 2))
+    dbg("0.9 against 0.3 ${a.0}:${a.1}, 1.0 against 0.7 ${b.0}:${b.1}")
+    assert a.0 > a.1 * 3 && b.0 > b.1 && b.1 > 0
+}
