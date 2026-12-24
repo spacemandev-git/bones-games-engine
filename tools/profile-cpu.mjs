@@ -1,13 +1,13 @@
 // node tools/profile-cpu.mjs GAME [QUERY] [THREADS=1] [SLOW=1] [SECONDS=4] [TOP=10] [SIZE=1280x720] [SETTLE=4] [JSON=1]
 // What the wasm of a game does in Chromium: own time by function while the world is built and in the frames after it, and how often a
 // frame asks for memory. SLOW=4 slows the processor four times, as a weak laptop would be. The build must keep its names:
-//   BONES_NAMES=1 tools/build-web.sh GAME build/names/GAME && node tools/profile-cpu.mjs GAME
+//   BONES_KEEP_NAMES=1 tools/build-web.sh GAME build/names/GAME && node tools/profile-cpu.mjs GAME
 // It runs on the page (BONES_WORKER=0), where the profiler sees it. The game sees no input. Compare only runs from one machine, taken in turns, and see docs/PERFORMANCE.md.
 import { createServer } from 'node:http'; import { readFileSync, existsSync } from 'node:fs'; import { join, extname } from 'node:path'; import { launch, ISOLATED } from './browser.mjs'
 const args = process.argv.slice(2), game = args.shift(), set = { THREADS: 1, SLOW: 1, SECONDS: 4, TOP: 10, SIZE: '1280x720', SETTLE: 4 }; let query = ''
 for (const a of args) { const m = /^(THREADS|SLOW|SECONDS|TOP|SIZE|SETTLE|JSON|CALLERS|DIR)=(.*)$/.exec(a); if (m) set[m[1]] = m[2]; else query = a }
 const root = set.DIR ?? join(import.meta.dirname, '../build/names', game ?? '')
-if (!game || !existsSync(join(root, 'game.wasm'))) { console.error('usage: BONES_NAMES=1 tools/build-web.sh GAME build/names/GAME, then node tools/profile-cpu.mjs GAME [QUERY] [THREADS=1] [SLOW=1] [SECONDS=4] [TOP=10]'); process.exit(2) }
+if (!game || !existsSync(join(root, 'game.wasm'))) { console.error('usage: BONES_KEEP_NAMES=1 tools/build-web.sh GAME build/names/GAME, then node tools/profile-cpu.mjs GAME [QUERY] [THREADS=1] [SLOW=1] [SECONDS=4] [TOP=10]'); process.exit(2) }
 
 /** The same module, which counts the calls of the functions that hand out memory in globals of its own. */
 function counting(b) {

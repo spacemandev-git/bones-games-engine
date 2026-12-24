@@ -2,7 +2,7 @@
 # tools/build-web.sh GAME [DIR]: builds games/GAME for the browser into DIR (build/web/GAME).
 # game.wasm runs everywhere. game.threads.wasm is the same game for several threads, for pages that may share memory
 # (docs/WEB_THREADS.md); a game without parallel work has none. BONES_THREADS=0 leaves it out, which halves the time to build.
-# BONES_NAMES=1 keeps the names of functions in both, for tools/profile-cpu.mjs.
+# BONES_KEEP_NAMES=1 keeps the names of functions in both, for tools/profile-cpu.mjs.
 set -eu
 g=${1:-}; case $g in "" | *[!a-z0-9_]*) echo "a game name has small letters, digits and _" >&2; exit 2 ;; esac
 cd "$(dirname "$0")/.."; o=${2:-build/web/$g}; mkdir -p "$o" build/web; t=$o/game.threads.wasm; rm -f "$t"
@@ -11,7 +11,7 @@ grep -oE '"bones_(gpu|plat)_[a-z0-9_]+"' engine/rhi/host.blood | tr -d '"' | sor
 # What no file of the game names stays out; BONES_WITHOUT= (nothing after it) keeps everything.
 : "${BONES_WITHOUT=$(node tools/wasm/held.mjs "$g")}"; export BONES_WITHOUT
 build() { BLOOD_WASM_LD="$PWD/tools/$1" tools/blood build "$g" --target wasm32-unknown-unknown --emit cdylib -o "$2"; }
-names=${BONES_NAMES:+-names}; build "wasm-ld$names.sh" "$o/game.wasm"
+names=${BONES_KEEP_NAMES:+-names}; build "wasm-ld$names.sh" "$o/game.wasm"
 if [ "${BONES_THREADS:-1}" != 0 ]; then
   why=$(build wasm-ld-threads.sh "$t.names" 2>&1 && node tools/wasm/threads.mjs after "$t.names" "$t" $names 2>&1) || case $why in
     *"no parallel work"*) ;;
