@@ -1,0 +1,379 @@
+namespace dogfight
+
+fn flat() -> geo.Heights { geo.Heights.flat(65, 160.0) }
+/// Mountains up to 420 m and valleys below the sea.
+fn slopes() -> geo.Heights { geo.Heights.from_fn(129, 80.0, { x, z => (x * 0.0021).sin() * (z * 0.0017).cos() * 420.0 + (x * 0.011).sin() * 30.0 }) }
+/// A match of these people and nobody else.
+fn only(people: [u32], g: geo.Heights) -> War {
+    let w = War.new(5, g)
+    w.seat(people, g)
+    for s in mut w.seats { if s.uid == 0 { s = Seat {} } else { s.safe = 0 } }
+    w.balloons.clear()
+    w
+}
+/// Puts a plane somewhere, on its way in a direction (seen from above, 0 to -Z).
+fn War.set(mut w: War, i: u64, at: math.Vec3, yaw: f32) {
+    let rot = math.Quat.from_rotation_y(yaw)
+    // Whoever is put somewhere else has always been there.
+    if w.seats[i].fly.pos.distance(at) > 50.0 { for r in 0..ROWS { w.trail[r * SEATS + i] = at } }
+    w.seats[i].fly = Flyer { pos: at, rot, vel: rot.mul_vec3(v3(0.0, 0.0, -110.0)) }
+}
+/// All as they are, one tick with the same hands for one seat.
+fn War.tick_with(mut w: War, i: u64, h: Hands, g: geo.Heights) {
+    let l: Vec<u64> = Vec.filled(SEATS, 0u64)
+    l[i] = h.pack()
+    w.step(l, g)
+}
+/// Turns a plane by hand, whatever the flight model does.
+fn Flyer.bend(mut f: Flyer, want: math.Vec3, rate: f32) {
+    let to = turned(f.nose(), want, rate * TICK)
+    f.rot = math.Quat.from_rotation_arc(f.nose(), to).mul(f.rot).normalize_or_identity()
+    f.vel = to.scale(f.speed())
+}
+/// A hard fight without pilots: everybody turns after somebody, shoots at whoever is ahead, and uses all they have. Gives the hands of this tick.
+fn War.brawl(mut w: War, g: geo.Heights) -> Vec<u64> {
+    let out: Vec<u64> = Vec.filled(SEATS, 0u64)
+    for i in 0..SEATS {
+        let s = w.seats[i]
+        if !s.flies() { continue }
+        let n = w.tick.to_u64() / 200 * SEATS + i
+        let j = chance(3, n, 1) % SEATS
+        let want = if w.seats[j].flies() && j != i { w.seats[j].fly.pos.sub(s.fly.pos).normalize_or_zero() } else { v3(-(s.fly.pos.x), 0.0, -(s.fly.pos.z)).normalize_or_zero() }
+        if s.fly.pos.y < rim(g, s.fly.pos.x, s.fly.pos.z, 300.0) + 150.0 { want = v3(want.x, 0.8, want.z).normalize_or_zero() }
+        let (pitch, stick, yaw) = s.fly.steer(want)
+        out[i] = Hands { pitch, roll: stick, yaw, power: 1.0, fire: s.mark > 0 || roll(3, n, 5) < 0.3, seeker: s.lock >= 1.0, flare: s.hunted && w.tick % 50 == 0 }.pack()
+    }
+    out
+}
+/// Everything that counts, as one number.
+fn War.digest(w: War) -> u64 {
+    let h: u64 = 7
+    for s in w.seats { for v in [s.fly.pos.x, s.fly.pos.y, s.fly.pos.z, s.fly.rot.x, s.fly.rot.w, s.health, s.heat, s.lock, s.kills.to_f32(), s.deaths.to_f32(), s.hits.to_f32()] { h = std.hash.mix64(h ^ v.to_bits().to_u64()) } }
+    for q in w.seekers { h = std.hash.mix64(h ^ q.pos.x.to_bits().to_u64()) }
+    for q in w.shells { h = std.hash.mix64(h ^ q.pos.y.to_bits().to_u64()) }
+    for b in w.balloons { h = std.hash.mix64(h ^ b.gone.to_u64()) }
+    std.hash.mix64(h ^ w.serial.to_u64() ^ w.left.to_u64())
+}
+fn sixteen() -> Vec<u32> { [n * 70001 + 3 for n in 0..16u32] }
+
+test "the same seed and the same hands give the same bits, and a hard fight goes on to its end" {
+    let g = slopes()
+    let (a, b) = (War.new(11, g), War.new(11, g))
+    a.seat(sixteen(), g)
+    b.seat(sixteen(), g)
+    let (events, most): (u64, u64) = (0, 0)
+    for _ in 0..4000 {
+        let (x, y) = (a.brawl(g), b.brawl(g))
+        let m = a.marks()
+        a.step(x, g)
+        b.step(y, g)
+        events += a.events(m).len()
+        most = std.num.max(most, a.shells.len())
+    }
+    assert a.digest() == b.digest()
+    assert a.serial > 5 && a.serial == b.serial && events > 50 && most > 40
+    let kills = a.seats.fold(0u32) { n, s => n + s.kills }
+    assert kills > 0 && kills <= a.serial && a.seats.fold(0u32) { n, s => n + s.deaths } == a.serial
+    let c = War.new(12, g)
+    c.seat(sixteen(), g)
+    for _ in 0..100 { c.step(c.brawl(g), g) }
+    let d = War.new(11, g)
+    d.seat(sixteen(), g)
+    for _ in 0..100 { d.step(d.brawl(g), g) }
+    assert c.digest() != d.digest()
+}
+test "thirteen hits bring a plane down, and the kill counts" {
+    let g = flat()
+    let w = only([1, 2], g)
+    let (hits, downs): (u64, u64) = (0, 0)
+    for _ in 0..140 {
+        w.set(0, v3(0.0, 600.0, 0.0), 0.0)
+        if w.seats[1].flies() { w.set(1, v3(0.0, 600.0, -300.0), 0.0) }
+        let m = w.marks()
+        w.tick_with(0, Hands { fire: true }, g)
+        for e in w.events(m) { match e {
+            .Hit { seat, by } => {
+                assert seat == 1 && by == 1
+                hits += 1
+            }
+            .Down { seat, by, how, at } => {
+                assert seat == 1 && by == 1 && how == How.Guns && at.y > 500.0
+                downs += 1
+            }
+            _ => {}
+        } }
+        if downs > 0 { break }
+    }
+    assert downs == 1 && hits == 13 && w.seats[0].hits == 13 && w.seats[1].hurts == 13
+    assert w.seats[0].kills == 1 && w.seats[1].deaths == 1 && w.seats[1].down == DOWN && w.seats[1].health == 0.0
+    assert w.falls[0].serial == 1 && w.falls[0].killer == 1 && w.falls[0].victim == 2 && w.falls[0].how == How.Guns
+    assert w.ranks() == [0u64, 1]
+}
+test "guns jam after four seconds and are clear again after two" {
+    let g = flat()
+    let w = only([1], g)
+    let t: u32 = 0
+    let sent: u32 = 0
+    while !w.seats[0].jammed {
+        w.set(0, v3(0.0, 600.0, 0.0), 0.0)
+        w.tick_with(0, Hands { fire: true }, g)
+        t += 1
+        sent += w.shells.count({ s => s.age == 0 }).to_u32()
+    }
+    assert t >= 235 && t <= 245 && sent >= 58 && sent <= 62
+    t = 0
+    while w.seats[0].jammed {
+        w.set(0, v3(0.0, 600.0, 0.0), 0.0)
+        w.tick_with(0, Hands { fire: true }, g)
+        assert !w.seats[0].firing
+        t += 1
+    }
+    assert t >= 110 && t <= 125
+}
+/// Hits on somebody who crosses 400 m ahead, by a shooter who aims at where they are to be, but sees them `seen` ticks late and says `said`.
+fn crossing(seen: u32, said: u32) -> u32 {
+    let g = flat()
+    let w = only([1, 2], g)
+    for t in 0..200u32 {
+        let x = t.to_f32() * 2.0 - 200.0
+        w.set(1, v3(x, 600.0, -400.0), -std.f32.PI * 0.5)
+        // Half a second of flight for the shell.
+        let aim = v3(x + 2.0 * (30.0 - seen.to_f32()), 0.0, -400.0)
+        w.set(0, v3(0.0, 600.0, 0.0), std.f32.atan2(-(aim.x), 400.0))
+        w.seats[1].health = 100.0
+        w.tick_with(0, Hands { fire: t < 150, late: said }, g)
+    }
+    w.seats[0].hits
+}
+test "a shot counts where the shooter saw the other" {
+    assert crossing(0, 0) >= 30
+    assert crossing(14, 14) >= 30
+    assert crossing(14, 0) < 5
+    assert crossing(60, 63) >= 30
+}
+/// One seeker after somebody 500 m ahead who flies on and, once it is nearer than `when` metres, turns by `rate`: their health in the end.
+fn chased(rate: f32, when: f32) -> f32 {
+    let g = flat()
+    let w = only([1, 2], g)
+    w.set(0, v3(0.0, 800.0, 0.0), 0.0)
+    w.set(1, v3(0.0, 800.0, -500.0), 0.0)
+    let t: u32 = 0
+    while w.seats[0].lock < 1.0 {
+        // Pressed too early, nothing leaves.
+        w.tick_with(0, Hands { seeker: t < 60 }, g)
+        assert w.seekers.is_empty()
+        t += 1
+    }
+    assert t >= 70 && t <= 74 && w.seats[0].mark == 2
+    w.tick_with(0, Hands { seeker: true }, g)
+    assert w.seekers.len() == 1 && w.seats[0].seekers == 1 && w.seats[0].lock == 0.0
+    w.set(0, v3(3000.0, 800.0, 3000.0), 0.0)
+    let turning = false
+    for _ in 0..500u32 {
+        if w.seekers.is_empty() { break }
+        turning = turning || w.seekers[0].pos.distance(w.seats[1].fly.pos) < when
+        if turning { w.seats[1].fly.bend(w.seats[1].fly.nose().cross(math.Vec3.Y), rate) }
+        w.step([], g)
+        assert w.seats[1].hunted == w.seekers.any({ q => q.prey == 2 })
+    }
+    assert w.seekers.is_empty()
+    w.seats[1].health
+}
+test "a seeker hits who flies on, and a hard turn at the right time shakes it off" {
+    assert chased(0.0, 0.0) == 100.0 - BLAST
+    assert chased(0.3, 300.0) == 100.0 - BLAST
+    // Too early is no good, nor too late.
+    assert chased(1.1, 260.0) == 100.0
+    assert chased(1.1, 30.0) == 100.0 - BLAST
+}
+test "flares fool most seekers, and come back" {
+    let g = flat()
+    let fooled: u64 = 0
+    let w = only([1, 2], g)
+    for k in 0..200u32 {
+        w.set(1, v3(0.0, 800.0, -500.0), 0.0)
+        w.seekers = [Seeker { id: k, owner: 0, prey: 2, pos: v3(0.0, 800.0, 0.0), vel: v3(0.0, 0.0, -300.0) }]
+        w.seats[1].flares = 3
+        w.seats[1].flared = 255
+        let m = w.marks()
+        w.tick_with(1, Hands { flare: true }, g)
+        assert w.seats[1].flares == 2 && w.seats[1].flared == 0
+        assert w.events(m).any({ e => e is .Flares { seat: 1 } })
+        if w.seekers[0].prey == 0 { fooled += 1 }
+    }
+    assert fooled > 150 && fooled < 190
+    w.seekers.clear()
+    for t in 0..2500u32 {
+        w.set(1, v3(0.0, 800.0, -500.0), 0.0)
+        w.tick_with(1, Hands { flare: t < 200 }, g)
+        if t == 200 { assert w.seats[1].flares == 0 }
+    }
+    assert w.seats[1].flares == 2
+}
+test "seekers come back up to two" {
+    let g = flat()
+    let w = only([1], g)
+    w.seats[0].seekers = 0
+    for t in 1..=3000u32 {
+        w.set(0, v3(0.0, 800.0, 0.0), 0.0)
+        w.step([], g)
+        if t == 839 { assert w.seats[0].seekers == 0 }
+        if t == 841 { assert w.seats[0].seekers == 1 }
+    }
+    assert w.seats[0].seekers == 2
+}
+test "balloons hang clear of the mountains, give what they carry, and come back" {
+    let g = slopes()
+    for seed in 0..30u64 {
+        let w = War.new(seed * 977, g)
+        assert w.balloons.len() == 10
+        for i in 0..w.balloons.len() {
+            let p = w.balloons[i].pos
+            let over = p.y - floor_at(g, p.x, p.z)
+            assert over >= 179.0 && over <= 701.0 && std.f32.hypot(p.x, p.z) <= 2600.0
+            assert p.y > rim(g, p.x, p.z, 90.0) + 60.0
+            for j in 0..i { assert p.distance(w.balloons[j].pos) > 200.0 }
+        }
+        for n in [Gift.Repair, Gift.Arms, Gift.Boost] { assert w.balloons.count({ b => b.gift == n }) >= 3 }
+    }
+    let f = flat()
+    let w = only([1, 2], f)
+    for (n, gift) in [(0u32, Gift.Repair), (1, Gift.Arms), (2, Gift.Boost)] {
+        w.balloons = [Balloon { pos: v3(0.0, 600.0, -300.0), gift }]
+        w.set(0, v3(0.0, 600.0, -290.0), 0.0)
+        w.seats[0] = Seat { health: 30.0, seekers: 0, flares: 0, heat: 0.9, jammed: true, ..w.seats[0] }
+        w.seats[0].fly.boost = 0.1
+        let m = w.marks()
+        w.step([], f)
+        assert w.events(m).any({ e => e is .Pop { balloon: 0, .. } }) && w.balloons[0].gone > 1490
+        let s = w.seats[0]
+        assert (s.health == 100.0) == (n == 0) && (s.seekers == 4) == (n == 1) && (s.flares == 3 && !s.jammed) == (n == 1) && (s.fly.boost > 0.9) == (n == 2)
+        for _ in 0..1501 {
+            w.set(0, v3(0.0, 600.0, 900.0), 0.0)
+            w.step([], f)
+        }
+        assert w.balloons[0].gone == 0
+    }
+    // Three shells do it too.
+    for _ in 0..60 {
+        w.set(0, v3(0.0, 600.0, 0.0), 0.0)
+        w.set(1, v3(900.0, 600.0, 900.0), 0.0)
+        w.tick_with(0, Hands { fire: true }, f)
+    }
+    assert w.balloons[0].gone > 0 && w.seats[0].fly.boost > 0.9
+}
+/// Just above flat ground, on its way down at this angle.
+fn dive(angle: f32) -> Flyer {
+    let rot = math.Quat.from_rotation_x(-angle)
+    Flyer { pos: v3(0.0, 3.0, 0.0), rot, vel: rot.mul_vec3(v3(0.0, 0.0, -110.0)) }
+}
+test "a shallow touch throws a plane up, a dive ends it, and the ground works for who hit last" {
+    let g = flat()
+    let w = only([1, 2], g)
+    w.set(1, v3(900.0, 600.0, 900.0), 0.0)
+    w.seats[0].fly = dive(0.15)
+    for _ in 0..60 { w.step([], g) }
+    assert w.seats[0].health == 80.0 && w.seats[0].flies() && w.seats[0].fly.pos.y > 3.0
+    // Hit by the other a few seconds ago.
+    w.hurt(0, 1, SHOT, How.Guns)
+    for _ in 0..300 {
+        w.set(0, v3(0.0, 600.0, 0.0), 0.0)
+        w.step([], g)
+    }
+    w.seats[0].fly = dive(1.0)
+    for _ in 0..5 { w.step([], g) }
+    assert w.seats[0].down > 0 && w.seats[1].kills == 1 && w.falls[0].how == How.Ground && w.falls[0].killer == 2
+    // The wreck stays on the ground.
+    assert w.seats[0].fly.pos.y >= 0.0 && w.seats[0].fly.pos.y < 5.0
+    while w.seats[0].down > 0 { w.step([], g) }
+    // Alone it is nobody's.
+    w.seats[0].safe = 0
+    w.seats[0].fly = dive(1.0)
+    for _ in 0..5 { w.step([], g) }
+    assert w.seats[0].down > 0 && w.seats[1].kills == 1 && w.falls[0].killer == 0 && w.falls[0].serial == 2 && w.falls[1].serial == 1 && w.seats[0].deaths == 2
+}
+test "planes that ram each other both go down" {
+    let g = flat()
+    let w = only([1, 2], g)
+    w.set(0, v3(0.0, 600.0, 0.0), 0.0)
+    w.set(1, v3(2.0, 600.0, -40.0), std.f32.PI)
+    for _ in 0..20 { w.step([], g) }
+    assert w.seats[0].down > 0 && w.seats[1].down > 0 && w.falls[0].how == How.Rammed && w.serial == 2
+}
+test "whoever comes gets a plane that flies, whatever the bots' are like" {
+    let g = slopes()
+    for all in [false, true] {
+        let w = War.new(8, g)
+        w.seat([1u32], g)
+        for s in mut w.seats { s.safe = 0 }
+        for i in 1..LEAST { if all || i < 4 { w.hurt(i, 0, 200.0, How.Guns) } }
+        w.seat([1u32, 2], g)
+        let .Some(i) = w.seat_of(2) else { assert false }
+        let s = w.seats[i]
+        assert s.down == 0 && s.health >= 100.0 && s.safe == SAFE && s.fly.speed() > 50.0 && (all || i == 4)
+    }
+}
+test "a wreck falls where all can see it, then a new plane comes from far out and is safe until it fires" {
+    let g = slopes()
+    let w = War.new(8, g)
+    w.seat(sixteen(), g)
+    for s in mut w.seats { s.safe = 0 }
+    for round in 0..12u64 {
+        let i = round % SEATS
+        let y = w.seats[i].fly.pos.y
+        w.hurt(i, (i + 1) % SEATS, 200.0, How.Guns)
+        assert w.seats[i].down == DOWN
+        let last = y
+        for _ in 1..DOWN {
+            w.step([], g)
+            let p = w.seats[i].fly.pos
+            assert p.y >= floor_at(g, p.x, p.z) && w.seats[i].down > 0
+            last = p.y
+        }
+        assert last < y - 40.0
+        let m = w.marks()
+        w.step([], g)
+        assert w.events(m).any({ e => e is .Fresh { .. } })
+        let s = w.seats[i]
+        let far = std.f32.hypot(s.fly.pos.x, s.fly.pos.z)
+        assert s.flies() && s.safe == SAFE && s.health == 100.0 && s.deaths == 1
+        assert far > 1200.0 && far < 2600.0 && s.fly.pos.y > floor_at(g, s.fly.pos.x, s.fly.pos.z) + 200.0
+        assert s.fly.nose().dot(v3(-(s.fly.pos.x), 0.0, -(s.fly.pos.z)).normalize_or_zero()) > 0.99
+        for j in 0..SEATS { if j != i && w.seats[j].flies() { assert w.seats[j].fly.pos.distance(s.fly.pos) > 250.0 } }
+        w.hurt(i, (i + 1) % SEATS, 50.0, How.Guns)
+        assert w.seats[i].health == 100.0
+        w.tick_with(i, Hands { fire: true }, g)
+        assert w.seats[i].safe == 0
+    }
+}
+test "people take over from bots, sixteen fit, and bots go on for who leaves" {
+    let g = flat()
+    let w = War.new(3, g)
+    w.seat([], g)
+    assert w.seats.count({ s => s.taken }) == LEAST
+    w.seats[0].kills = 4
+    w.seat([41, 42], g)
+    assert w.seats.count({ s => s.taken }) == LEAST && w.seats[0].uid == 41 && w.seats[0].kills == 4
+    w.seat([42], g)
+    assert w.seat_of(41).is_none() && w.seats[0].taken && w.seat_of(42) == .Some(1)
+    let many: Vec<u32> = [n + 1 for n in 0..17u32]
+    w.seat(many, g)
+    assert w.seats.count({ s => s.taken && s.uid != 0 }) == SEATS && w.seat_of(17).is_none()
+    w.seat([5], g)
+    assert w.seats.count({ s => s.taken }) == LEAST && w.seat_of(5).is_some()
+    for m in w.minds { assert m.skill >= 0.25 && m.skill <= 0.75 }
+}
+test "a match ends by time or by kills, and then nobody shoots" {
+    let g = flat()
+    let w = only([1, 2], g)
+    w.left = 3
+    for _ in 0..3 { w.tick_with(0, Hands { fire: true }, g) }
+    assert w.left == 0 && w.over == 1
+    for _ in 0..600 { w.tick_with(0, Hands { fire: true, seeker: true, flare: true }, g) }
+    assert w.over == 601 && w.shells.is_empty() && !w.seats[0].firing && w.seats[0].flies() && w.seats[0].flares == 3
+    let v = only([1, 2], g)
+    v.seats[0].kills = GOAL - 1
+    v.hurt(1, 0, 200.0, How.Guns)
+    v.step([], g)
+    assert v.over == 1 && v.left > 0 && v.ranks()[0] == 0
+}

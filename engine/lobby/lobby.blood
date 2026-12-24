@@ -47,6 +47,15 @@ pub struct Lobby {
     credit: f32 = 0.0
     /// Ticks since the last frame that `tick` has not yet counted.
     owed: f32 = 0.0
+    /// What lies over the game, or over a page above.
+    card: Card = Card.None
+    /// The room is by invitation: no relay, and every guest needs a letter of their own.
+    hand: bool = false
+    /// Where "Invite a friend" stands in `KitDesc.more_paused`.
+    paused: u64 = 0
+    note_of: Letters = Letters {}
+    /// When it last looked for an answer that another tab may have left.
+    looked: f64 = 0.0
     /// For scripts: BONES_AUTO is always ready and begins with BONES_PLAYERS.
     auto: bool = false
     want: u64 = 0
@@ -73,14 +82,16 @@ fn tidy(text: str, most: u64) -> str {
 /// Call it once, between `Kit.open` and the first frame. `desc.name` is what somebody is called who has no name yet.
 pub fn Lobby.open(mut k: kit.Kit, move desc: net.RoomDesc) -> Lobby needs { rhi.Plat, rhi.Net } {
     let l = Lobby { online: net.Online.enter(desc.clone(), "", ""), desc, pauses: k.desc.pause_away, auto: number("BONES_AUTO") > 0, want: number("BONES_PLAYERS") }
-    // A browser has no network of its own.
-    if rhi.Plat.is_web() == 0 || app.env("BONES_RELAY").is_some() {
-        l.item = .Some(k.desc.more.len())
-        k.desc.more.push("Play together")
-    }
+    l.item = .Some(k.desc.more.len())
+    k.desc.more.push(if roomy() { "Play together" } else { "Invite a friend" })
+    l.paused = k.desc.more_paused.len()
+    k.desc.more_paused.push("Invite a friend")
     l.name = tidy(app.env("BONES_NAME") ?? stored("name"), NAME)
     let mode = app.env("BONES_NET") ?? ""
-    if mode.is_empty() { return l }
+    if mode.is_empty() {
+        l.read_link(mut k)
+        return l
+    }
     l.invited = app.env("BONES_ROOM") ?? ""
     if l.name.is_empty() && !l.auto && !k.app.headless { l.show(mut k, .Door) } else { l.enter(mut k, mode, l.invited.clone()) }
     l
@@ -95,24 +106,35 @@ fn Lobby.show(mut l: Lobby, mut k: kit.Kit, p: Page) {
 }
 /// Goes into a room. `mode` is as in BONES_NET.
 fn Lobby.enter(mut l: Lobby, mut k: kit.Kit, mode: str, code: str) needs { rhi.Plat, rhi.Net } {
+    l.online.leave()
+    l.online = net.Online.enter(l.named(), mode, code)
+    l.hand = mode.starts_with("hand")
+    l.anew(k)
+    l.show(mut k, .Room)
+}
+/// The room as this player describes it, whose name is kept for the next time.
+fn Lobby.named(l: Lobby) -> net.RoomDesc needs { rhi.Plat } {
     let d = l.desc.clone()
     if !l.name.is_empty() {
         d.name = l.name.clone()
         let _ = rhi.Plat.store_set("name", l.name)
     }
-    l.online.leave()
-    l.online = net.Online.enter(move d, mode, code)
+    d
+}
+fn Lobby.anew(mut l: Lobby, k: kit.Kit) {
     l.lines = []
     l.line = ""
     l.note = ""
     l.asks = 0
     l.since = k.app.time
-    l.show(mut k, .Room)
+    l.note_of = Letters {}
 }
 /// Leaves the room and goes back to the title.
 pub fn Lobby.leave(mut l: Lobby, mut k: kit.Kit) needs { rhi.Plat, rhi.Net } {
     l.online.leave()
     l.online = net.Online.enter(l.desc.clone(), "", "")
+    l.hand = false
+    l.card = .None
     l.show(mut k, .Away)
     k.menu = .Title
 }
@@ -131,10 +153,15 @@ pub fn Lobby.finish(mut l: Lobby, note: str) {
     l.online.room.stop()
 }
 /// True once for every 60th of a second to simulate, in a match and for one alone; false on the pages of the lobby. Keys, buttons and effects move along, as with
-/// `Kit.tick`. In a match a menu stops nothing, but nobody's hands are heard under it.
+/// `Kit.tick`. In a match with others a menu stops nothing, but nobody's hands are heard under it.
 pub fn Lobby.tick(mut l: Lobby, mut k: kit.Kit) -> bool {
-    if !l.inside() { return k.tick() }
+    if !l.inside() { return l.card == .None && k.tick() }
     if !l.playing() { return false }
+    if (l.card != .None || k.menu != .Play) && l.hosts() && l.online.room.present() <= 1 {
+        // Nobody else is here yet: time waits.
+        l.owed = 0.0
+        return false
+    }
     l.credit = (l.credit + std.mem.replace(mut l.owed, 0.0)).min(MOST_BEHIND * 60.0)
     if l.credit < 1.0 { return false }
     l.credit -= 1.0
@@ -166,12 +193,17 @@ fn at_home(link: str) -> bool {
 pub fn Lobby.begin(mut l: Lobby, mut k: kit.Kit) -> f32 needs { rhi.Host, rhi.Plat, rhi.Net } {
     let dt = l.online.begin()
     l.attend(mut k)
-    if l.page == .Away && k.picked.is_some() && k.picked == l.item { l.show(mut k, .Door) }
+    if l.page == .Away && k.picked.is_some() && k.picked == l.item { if roomy() { l.show(mut k, .Door) } else { l.ask(mut k) } }
+    if k.picked_paused == .Some(l.paused) { l.invite(mut k) }
     if l.page == .Match {
         // "Quit" leaves the match. "Restart" is the host's to choose, for everybody.
         if k.menu == .Title { l.leave(mut k) } else if k.restarts() != l.began {
             l.began = k.restarts()
-            if l.hosts() { l.finish("") } else { k.ui.toast("Only the host can start again", .Info, .Warn) }
+            if l.hosts() {
+                let alone = l.least <= 1 && l.online.room.present() <= 1
+                l.finish("")
+                if alone { l.start() }
+            } else { k.ui.toast("Only the host can start again", .Info, .Warn) }
         }
     }
     match l.page {
@@ -184,13 +216,15 @@ pub fn Lobby.begin(mut l: Lobby, mut k: kit.Kit) -> f32 needs { rhi.Host, rhi.Pl
         }
         .Room => {
             let link = l.link()
-            let c = l.list(mut k.ui, link, k.app.time - l.since)
+            let c = if l.hand && l.online.room.state == .Joining { l.answering(mut k) } else { l.list(mut k.ui, link, k.app.time - l.since) }
+            if c.invite { l.invite(mut k) }
             if c.copy { rhi.Host.clip_set(std.bytes.of_str(if link.is_empty() { l.online.room.code } else { link })) }
             if c.begin { l.start() }
             if c.back { l.leave(mut k) }
         }
         _ => {}
     }
+    l.cards(mut k)
     l.owed = dt * 60.0
     dt
 }
@@ -209,6 +243,7 @@ fn Lobby.attend(mut l: Lobby, mut k: kit.Kit) needs { rhi.Plat, rhi.Net } {
             .CaughtUp(_) => l.begins(mut k)
             .Joined(name) => {
                 app.log("net: $name joined")
+                l.arrived(name)
                 k.ui.toast("$name is here", .User, .Good)
             }
             .Left(name) => {

@@ -1,0 +1,223 @@
+/// What the host tells and what a guest makes of it.
+///
+/// Everything is a thing with 32 numbers. A seat has its `Flyer.numbers` first, then those below; the other kinds use what fits of the same places.
+/// Numbers between two snapshots are blended, all but the `rare` ones: those are the newest there are, a few ticks ahead of what is shown.
+/// The glue: `serving` and `publish` every `TOLD` ticks on the host; `watching`, `take`, `own` and `late` on a guest.
+namespace dogfight
+
+const SEAT: u8 = 0
+const SEEKER: u8 = 1
+const BALLOON_KIND: u8 = 2
+const FALL_KIND: u8 = 3
+const CLOCK: u8 = 4
+/// Numbers of things: seats from 1, then the clock, the last falls, balloons, and seekers by their number modulo `SKY`.
+const CLOCK_ID: u32 = 90
+const FALL_ID: u32 = 100
+const BALLOON_ID: u32 = 200
+const SEEKER_ID: u32 = 1000
+const SKY: u32 = 128
+
+/// A snapshot leaves every so many ticks.
+pub const TOLD: u32 = 3
+/// Ticks by which others are shown behind the newest snapshot, and metres (each way) from which a move is a jump.
+pub const BEHIND: f32 = 8.0
+const FAR: f32 = 100.0
+
+/// A seat's own numbers, from `FLYER` on.
+const HEALTH: u64 = FLYER
+/// Ticks until the next plane, or below 0 those in which a new one is safe.
+const WAIT: u64 = FLYER + 1
+const HEAT: u64 = FLYER + 2
+const LOCK: u64 = FLYER + 3
+const FIRING: u64 = FLYER + 4
+/// Which plane of this seat it is. Between two of them the numbers say nothing.
+const LIFE: u64 = FLYER + 5
+/// From here on they are rare. Seekers, flares, jammed, hunted, mark, by.
+const ARMS: u64 = FLYER + 6
+/// Kills, and deaths times 256.
+const SCORE: u64 = FLYER + 7
+/// The tick in which flares left last, 0 for long ago. Other kinds: the number that tells one from the next.
+const SINCE: u64 = FLYER + 8
+/// Other kinds: the tick in which it began.
+const HITS: u64 = FLYER + 9
+const HURTS: u64 = FLYER + 10
+/// Who has it, in two halves. Other kinds: what is packed.
+const LOW: u64 = FLYER + 11
+const HIGH: u64 = FLYER + 12
+/// So many numbers has everything; more than 32 cannot be, so `FLYER` has to stay below 20.
+const ALL: u64 = FLYER + 13
+
+pub fn shape() -> net.Shape {
+    let f: Vec<net.Field> = Vec.filled(ALL, net.Field {})
+    f[HEALTH] = net.Field { least: 0, most: 100 }
+    f[WAIT] = net.Field { least: -255, most: 255 }
+    f[HEAT] = net.Field { least: 0, most: 100 }
+    f[LOCK] = net.Field { least: 0, most: 50 }
+    f[FIRING] = net.Field { least: 0, most: 1 }
+    f[LIFE] = net.Field { least: 0, most: 255, soon: true }
+    for i in ARMS..ALL { f[i] = net.Field { rare: true } }
+    f[LOW] = net.Field { least: 0, most: 65535, rare: true }
+    f[HIGH] = net.Field { least: 0, most: 65535, rare: true }
+    net.Shape.of(f)
+}
+/// The server of a match: everybody sees everything.
+pub fn serving() -> net.Server { net.Server.new(net.ServerDesc { shape: shape(), radius: 60000.0, far_every: 1, most: 200, budget: 1100, presses: PRESSES }) }
+/// How a guest looks at it: `net.Client.new(watching())`.
+pub fn watching() -> net.ClientDesc { net.ClientDesc { delay: BEHIND, jump: (FAR / FINE).to_i32() } }
+/// The number under which a seat travels.
+pub fn seat_id(seat: u64) -> u32 { seat.to_u32() + 1 }
+/// `Hands.late` for a guest: how long ago for the host what is on this screen will be when it hears of the hands of this tick. Ask before `drive`.
+pub fn late(c: net.Client) -> u32 {
+    if c.tick == 0 { return 0 }
+    // The inputs that the host has not used yet tell how long the way is. They stand in the report behind packet, mask and first number.
+    let r = net.Reader.new(c.report())
+    let _ = (r.u32(), r.get(64), r.u32())
+    let n = r.varint()
+    (c.own.to_f64() - c.clock + n.to_f64() + 1.0).round().clamp(0.0, 62.0).to_u32()
+}
+
+/// Host: tells the server how everything stands. Then `push`, or a `snapshot` for each.
+pub fn War.publish(w: War, mut s: net.Server) {
+    for i in 0..SEATS { if w.seats[i].taken { s.put(seat_id(i), SEAT, w.seats[i].uid, 0.0, 0.0, w.numbers(i)) } else { s.remove(seat_id(i)) } }
+    // Seekers by the place their number gives them. Few places are taken; to clear one that is empty costs a look.
+    let here: [bool; 128] = [false; 128]
+    for q in w.seekers {
+        here[(q.id % SKY).to_u64()] = true
+        let n: [i32; 32] = [0i32; 32]
+        put3(mut n, 0, q.pos, FINE)
+        put3(mut n, 3, q.vel, 0.5)
+        n[6] = w.tick.to_i32()
+        n[SINCE] = q.id.to_i32()
+        n[HITS] = w.tick.to_i32() - q.age.to_i32()
+        n[LOW] = (q.owner.to_u32() | q.prey << 5).to_i32()
+        s.put(SEEKER_ID + q.id % SKY, SEEKER, 0, 0.0, 0.0, n)
+    }
+    for k in 0..SKY { if !here[k.to_u64()] { s.remove(SEEKER_ID + k) } }
+    for b in 0..w.balloons.len() {
+        let q = w.balloons[b]
+        let n: [i32; 32] = [0i32; 32]
+        put3(mut n, 0, q.pos, FINE)
+        n[LOW] = q.gift.code().to_i32()
+        // The tick in which it is back does not change while it is gone, so it travels once.
+        n[SINCE] = if q.gone > 0 { (w.tick + q.gone).to_i32() } else { 0 }
+        s.put(BALLOON_ID + b.to_u32(), BALLOON_KIND, 0, 0.0, 0.0, n)
+    }
+    for f in w.falls {
+        if f.serial == 0 { continue }
+        let n: [i32; 32] = [0i32; 32]
+        n[SINCE] = f.serial.to_i32()
+        n[LOW] = (f.killer | f.victim << 5 | f.how.code() << 10).to_i32()
+        s.put(FALL_ID + f.serial % FALLS.to_u32(), FALL_KIND, 0, 0.0, 0.0, n)
+    }
+    s.put(CLOCK_ID, CLOCK, 0, 0.0, 0.0, [w.left.to_i32(), w.over.to_i32(), w.tick.to_i32()])
+}
+fn put3(mut n: [i32], at: u64, v: math.Vec3, step: f32) {
+    n[at] = net.quant(v.x, step)
+    n[at + 1] = net.quant(v.y, step)
+    n[at + 2] = net.quant(v.z, step)
+}
+fn War.numbers(w: War, i: u64) -> [i32; 32] {
+    let s = w.seats[i]
+    let n: [i32; 32] = [0i32; 32]
+    let f = s.fly.numbers()
+    for k in 0..FLYER { n[k] = f[k] }
+    n[HEALTH] = if s.down > 0 { 0 } else { std.num.max(net.quant(s.health, 1.0), 1) }
+    n[WAIT] = if s.down > 0 { s.down.to_i32() } else { -(std.num.min(s.safe, 255).to_i32()) }
+    n[HEAT] = net.quant(s.heat, 0.01)
+    n[LOCK] = net.quant(s.lock, 0.02)
+    n[FIRING] = if s.firing { 1 } else { 0 }
+    n[LIFE] = ((s.deaths + (if s.down > 0 { 255 } else { 0 })) % 256).to_i32()
+    n[ARMS] = (std.num.min(s.seekers, 7) | std.num.min(s.flares, 7) << 3 | (if s.jammed { 64 } else { 0 }) | (if s.hunted { 128 } else { 0 }) | s.mark << 8 | s.by << 13).to_i32()
+    n[SCORE] = (std.num.min(s.kills, 255) | std.num.min(s.deaths, 60000) << 8).to_i32()
+    n[SINCE] = if s.flared < 255 { w.tick.to_i32() - s.flared.to_i32() } else { 0 }
+    n[HITS] = s.hits.to_i32()
+    n[HURTS] = s.hurts.to_i32()
+    n[LOW] = (s.uid & 65535).to_i32()
+    n[HIGH] = (s.uid >> 16).to_i32()
+    n
+}
+
+fn whole(f: f32) -> u32 { if f > 0.0 { f.min(16000000.0).round().to_u32() } else { 0 } }
+/// A seat from its numbers, in tick `now`.
+fn seat_from(n: [f32], now: u32) -> Seat {
+    let (arms, score, since) = (whole(n[ARMS]), whole(n[SCORE]), whole(n[SINCE]))
+    let down = whole(n[WAIT])
+    Seat {
+        taken: true, uid: std.num.min(whole(n[LOW]), 65535) | std.num.min(whole(n[HIGH]), 65535) << 16, fly: flyer_from(n[0..FLYER])
+        health: if down > 0 { 0.0 } else { n[HEALTH].clamp(0.0, 100.0) }, down, safe: whole(-n[WAIT])
+        heat: (n[HEAT] * 0.01).clamp(0.0, 1.0), jammed: arms & 64 != 0, firing: down == 0 && n[FIRING] > 0.5
+        seekers: arms & 7, flares: (arms >> 3) & 7, mark: std.num.min((arms >> 8) & 31, 16), lock: (n[LOCK] * 0.02).clamp(0.0, 1.0), hunted: arms & 128 != 0
+        // Flares that left after the moment shown have not left yet.
+        flared: if since == 0 || since > now { 255 } else { std.num.min(now - since, 255) }
+        kills: score & 255, deaths: score >> 8, hits: whole(n[HITS]), hurts: whole(n[HURTS]), by: std.num.min((arms >> 13) & 31, 16)
+    }
+}
+/// Guest: makes the war what the host says it was at the moment shown.
+pub fn War.take(mut w: War, seen: net.Seen) {
+    if seen.fields != ALL { return }
+    let clock = [k for k in 0..seen.ids.len() if seen.kinds[k] == CLOCK]
+    // Before the first news there is nothing to show.
+    if clock.is_empty() { return }
+    let c = seen.of(clock[0])
+    w.left = whole(c[0])
+    w.over = whole(c[1])
+    w.tick = whole(c[2])
+    let here: [bool; 16] = [false; 16]
+    w.seekers.clear()
+    w.falls = [Fall {}; 6]
+    for k in 0..seen.ids.len() {
+        let (id, n) = (seen.ids[k], seen.of(k))
+        let kind = seen.kinds[k]
+        if kind == SEAT && id >= 1 && id.to_u64() <= SEATS {
+            let i = id.to_u64() - 1
+            here[i] = true
+            // Between a wreck and the next plane lies nothing: the wreck stays for that moment.
+            if n[LIFE] != n[LIFE].round() {
+                here[i] = w.seats[i].taken
+                continue
+            }
+            w.seats[i] = seat_from(n, w.tick)
+        } else if kind == SEEKER {
+            let packed = whole(n[LOW])
+            let born = whole(n[HITS])
+            let vel = v3(n[3], n[4], n[5]).scale(0.5)
+            // The second news of a new thing comes only when the first has been confirmed. Until then it flies on by itself, for half a second.
+            let on = (c[2] - n[6]).clamp(0.0, 30.0) * TICK
+            w.seekers.push(Seeker { id: whole(n[SINCE]), owner: (packed & 15).to_u64(), prey: std.num.min((packed >> 5) & 31, 16), pos: v3(n[0], n[1], n[2]).scale(FINE).add(vel.scale(on)), vel, age: w.tick - std.num.min(born, w.tick) })
+        } else if kind == BALLOON_KIND && id >= BALLOON_ID && id < BALLOON_ID + BALLOONS.to_u32() {
+            let b = (id - BALLOON_ID).to_u64()
+            if w.balloons.len() != BALLOONS { w.balloons = Vec.filled(BALLOONS, Balloon { pos: math.Vec3.ZERO, gone: 1 }) }
+            let back = whole(n[SINCE])
+            w.balloons[b] = Balloon { pos: v3(n[0], n[1], n[2]).scale(FINE), gift: Gift.from(whole(n[LOW])), gone: if back == 0 { 0 } else { std.num.max(back, w.tick + 1) - w.tick } }
+        } else if kind == FALL_KIND {
+            // The newest first. Six at most, so they are put in by their number.
+            let packed = whole(n[LOW])
+            let f = Fall { serial: whole(n[SINCE]), killer: std.num.min(packed & 31, 16), victim: std.num.min((packed >> 5) & 31, 16), how: How.from((packed >> 10) & 3) }
+            for q in 0..FALLS { if f.serial > w.falls[q].serial { f = std.mem.replace(mut w.falls[q], f) } }
+        }
+    }
+    for i in 0..SEATS { if !here[i] { w.seats[i] = Seat {} } }
+    w.seekers.sort_by({ a, b => a.id.cmp(b.id) })
+}
+/// Guest, after `take` and `drive`: our own seat is not shown late but as the newest news has it, with the plane we steer ourselves (`me`) unless it is down.
+pub fn War.own(mut w: War, c: net.Client, seat: u64, me: Flyer) {
+    if seat >= SEATS || !w.seats[seat].taken { return }
+    let .Some(n) = c.latest(seat_id(seat)) else { return }
+    if n.len() != ALL { return }
+    let f: Vec<f32> = [x.to_f32() for x in n]
+    let s = seat_from(f, c.tick)
+    if s.down == 0 { s.fly = me }
+    w.seats[seat] = s
+}
+/// A guest whom the room makes the host in the middle of a match: fills in what only the host knows, so that `step` can go on.
+/// `War.seed` must be the match's. Begin with a new `serving()`.
+pub fn War.inherit(mut w: War, ground: geo.Heights) {
+    w.shells.clear()
+    if w.balloons.is_empty() { w.hang(ground) }
+    w.serial = w.falls[0].serial
+    w.next = w.seekers.fold(w.next) { n, q => std.num.max(n, q.id) }
+    w.trail = []
+    w.ready()
+    // Who was hit lately is not known: the last one to hit somebody keeps the claim.
+    for i in 0..SEATS { if w.seats[i].by > 0 { w.trail[NOTES + i].x = 0.0 } }
+}

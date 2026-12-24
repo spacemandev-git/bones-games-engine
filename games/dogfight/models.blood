@@ -1,0 +1,675 @@
+/// Planes, propellers, seekers, balloons: made from numbers.
+namespace dogfight
+
+/// Everything `Models.new` has put on the graphics card, as numbers for `k.batch.push`.
+pub struct Models {
+    /// One airframe for each seat, in its colour. The propeller is not part of it, the spinner is.
+    pub planes: Vec<u32>
+    /// Three blades that turn round z.
+    pub prop: u32
+    /// A propeller that turns too fast to see its blades: a see-through disc.
+    pub blur: u32
+    pub seeker: u32
+    /// One balloon for each `Gift`, by its code: envelope, rope and crate. Its middle is at 0.
+    pub balloons: Vec<u32>
+}
+pub fn Models.new(mut k: kit.Kit) -> Models needs { rhi.Host } {
+    // The shape is the same for all: only paint and number differ.
+    let shapes = [airframe(0), airframe(1), airframe(2)]
+    let planes: Vec<u32> = []
+    for i in 0..SEATS {
+        planes.push(k.batch.add_levels([
+            gfx.Level { model: painted(shapes[0], i, 0) }, gfx.Level { model: painted(shapes[1], i, 1), error: 0.10 }, gfx.Level { model: painted(shapes[2], i, 2), error: 0.45 }
+        ], gfx.Far.NONE))
+    }
+    let balloons: Vec<u32> = []
+    for g in [Gift.Repair, Gift.Arms, Gift.Boost] { balloons.push(k.batch.add_levels([gfx.Level { model: balloon_model(g, true) }, gfx.Level { model: balloon_model(g, false), error: 0.35 }], gfx.Far.NONE)) }
+    Models { planes, prop: k.batch.add(blades_model()), blur: k.batch.add(blur_model()), seeker: k.batch.add(seeker_model()), balloons }
+}
+/// Where the propeller turns, and the end of each wing, for vapour: in the plane's own space.
+pub const HUB: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: -3.52 }
+pub const TIP: math.Vec3 = math.Vec3 { x: 5.5, y: 0.29, z: -0.40 }
+/// Where the exhausts end, in the middle of each row, on both sides: for smoke and flames.
+pub const STACKS: math.Vec3 = math.Vec3 { x: 0.62, y: 0.20, z: -2.05 }
+/// Metres from the hub to the end of a blade.
+pub const BLADE: f32 = 1.62
+/// Pushes one plane. `turn` is how far the propeller has turned, in radians; single blades show only while `power` is low.
+pub fn Models.plane(m: Models, mut k: kit.Kit, seat: u64, at: math.Mat4, turn: f32, power: f32) {
+    k.batch.push(m.planes[seat % SEATS], at)
+    // The disc keeps a trace of the blades: it creeps round, as fast propellers seem to.
+    let (model, angle) = if power < 0.2 { (m.prop, turn) } else { (m.blur, turn * 0.07) }
+    k.batch.push(model, at.mul(math.Mat4.from_rotation_translation(math.Quat.from_rotation_z(-angle), HUB)))
+}
+/// Pushes a seeker, nose along its way, slowly rolling.
+pub fn Models.missile(m: Models, mut k: kit.Kit, s: Seeker) {
+    let way = s.vel.normalize_or_zero()
+    let turn = if way.length() < 0.5 { math.Quat.IDENTITY } else { math.Quat.from_rotation_arc(math.Vec3.NEG_Z, way) }
+    k.batch.push(m.seeker, math.Mat4.from_rotation_translation(turn.mul(math.Quat.from_rotation_z(s.age.to_f32() * 0.05)), s.pos))
+}
+/// Pushes a balloon that hangs there, slowly bobbing and turning; one that is gone is left out. `time` in seconds.
+pub fn Models.balloon(m: Models, mut k: kit.Kit, b: Balloon, time: f32) {
+    if b.gone > 0 { return }
+    // Each in its own beat, by where it hangs.
+    let beat = b.pos.x * 0.013 + b.pos.z * 0.021
+    let lean = math.Quat.from_rotation_z((time * 0.31 + beat).sin() * 0.03).mul(math.Quat.from_rotation_x((time * 0.23 + beat).cos() * 0.03))
+    let turn = lean.mul(math.Quat.from_rotation_y(time * 0.10 + beat))
+    k.batch.push(m.balloons[b.gift.code().to_u64()], math.Mat4.from_rotation_translation(turn, b.pos.add(v3(0.0, (time * 0.55 + beat).sin() * 0.8, 0.0))))
+}
+
+/// Builds a model by inks. In the end all inks of one finish become one mesh with vertex colours: a plane is a few draws, not fifteen.
+struct Bench { kit: vehicle.Kit }
+/// The inks of all models here. The first five are gloss paint.
+const Bench.SEAT: u32 = 0
+const Bench.SECOND: u32 = 1
+const Bench.UNDER: u32 = 2
+const Bench.SEAT_UNDER: u32 = 3
+const Bench.LINE: u32 = 4
+const Bench.BLACK: u32 = 5
+const Bench.LEATHER: u32 = 6
+const Bench.GLARE: u32 = 7
+const Bench.STEEL: u32 = 8
+const Bench.GLASS: u32 = 9
+const Bench.RED: u32 = 10
+const Bench.GREEN: u32 = 11
+/// The inner wings above: the second colour where that is bright, else the seat's own, so that a plane is always lighter above than below.
+const Bench.INNER: u32 = 12
+const Bench.HOLE: u32 = 255
+/// An ink's colour and its finish: 0 gloss, 1 matt, 2 metal, 3 glass, 4 light of its own.
+@derive(Copy) struct BenchInk { color: math.Vec3, finish: u32 = 0 }
+
+fn ink_hex(rgb: u32) -> math.Vec3 {
+    let c = ui.rgb(rgb)
+    v3(geo.from_srgb(c.r), geo.from_srgb(c.g), geo.from_srgb(c.b))
+}
+/// The second colour of a seat: cream or silver, and dark ink where the seat's own is pale.
+pub fn second_color(seat: u64) -> math.Vec3 {
+    let i = seat % SEATS
+    if i == 2 || i == 8 || i == 10 || i == 12 || i == 14 { ink_hex(0x1b2430) } else if i == 1 || i == 4 || i == 9 || i == 15 { ink_hex(0xc9d2da) } else { ink_hex(0xf3e6c4) }
+}
+fn plane_inks(seat: u64) -> Vec<BenchInk> {
+    let (own, second) = (paint(seat), second_color(seat))
+    let inner = if second.x + second.y + second.z < 0.3 { own } else { second }
+    let slate = v3(0.055, 0.066, 0.082)
+    [
+        BenchInk { color: own }, BenchInk { color: second }, BenchInk { color: slate }, BenchInk { color: own.scale(0.38).add(slate.scale(0.35)) }, BenchInk { color: own.scale(0.16).add(v3(0.012, 0.012, 0.014)) }
+        BenchInk { color: v3(0.012, 0.012, 0.014), finish: 1 }, BenchInk { color: v3(0.16, 0.075, 0.03), finish: 1 }, BenchInk { color: v3(0.020, 0.024, 0.022), finish: 1 }
+        BenchInk { color: v3(0.23, 0.21, 0.20), finish: 2 }, BenchInk { color: v3(0.22, 0.36, 0.46), finish: 3 }, BenchInk { color: v3(0.8, 0.01, 0.01) }, BenchInk { color: v3(0.01, 0.6, 0.08) }, BenchInk { color: inner }
+    ]
+}
+fn ink_finishes() -> Vec<geo.Material> {
+    let white = math.Vec3.ONE
+    [
+        geo.Material { albedo: white, rough: 0.52, clearcoat: 0.22 }, geo.Material { albedo: white, rough: 0.85 }, geo.Material { albedo: white, rough: 0.38, metal: 0.8 }
+        geo.Material { albedo: white, rough: 0.06, opacity: 0.34, alpha: .Blend, casts: false }, geo.Material { albedo: white, rough: 0.6, emissive: v3(3.2, 1.3, 0.35) }
+    ]
+}
+fn Bench.new(name: str) -> Bench {
+    let inks: Vec<geo.Material> = Vec.filled(13, geo.Material {})
+    Bench { kit: vehicle.Kit.new(name, inks, math.Vec3.ZERO) }
+}
+/// One mesh for each finish that occurs, coloured by the inks.
+fn Bench.finish(b: Bench, inks: [BenchInk]) -> geo.Model {
+    let out = geo.Model { name: b.kit.model.name.clone() }
+    let looks = ink_finishes()
+    for f in 0..looks.len() {
+        let all = geo.Mesh { name: ["gloss", "matt", "metal", "glass", "glow"][f].clone() }
+        for s in 0..inks.len() {
+            if inks[s].finish.to_u64() != f { continue }
+            let base = all.vertex_count().to_u32()
+            let c = inks[s].color
+            for v in 0..b.kit.model.meshes[s].vertex_count() {
+                let _ = all.add(b.kit.model.meshes[s].at(v), b.kit.model.meshes[s].normal_at(v), 0.0, 0.0)
+                for x in [c.x, c.y, c.z, 1.0] { all.color.push(x) }
+            }
+            for i in b.kit.model.meshes[s].idx { all.idx.push(base + i) }
+        }
+        if all.idx.len() == 0 { continue }
+        all.material = out.materials.len().to_u32()
+        out.materials.push(looks[f])
+        out.meshes.push(move all)
+    }
+    out
+}
+fn Bench.twin(b: Bench) -> Bench { Bench { kit: vehicle.Kit { model: geo.Model { name: b.kit.model.name.clone(), materials: b.kit.model.materials.clone(), meshes: [m.clone() for m in b.kit.model.meshes] } } } }
+/// Adds what `half` has on the right, there and mirrored on the left.
+fn Bench.both(mut b: Bench, half: Bench) {
+    for s in 0..half.kit.model.meshes.len() {
+        let m = half.kit.model.meshes[s].clone()
+        if m.idx.len() == 0 { continue }
+        b.kit.put(s.to_u32(), m, math.Mat4.IDENTITY)
+        for v in 0..m.vertex_count() {
+            m.pos[v * 3] = -m.pos[v * 3]
+            m.nrm[v * 3] = -m.nrm[v * 3]
+        }
+        for t in 0..m.triangle_count() {
+            let q = m.idx[t * 3 + 1]
+            m.idx[t * 3 + 1] = m.idx[t * 3 + 2]
+            m.idx[t * 3 + 2] = q
+        }
+        b.kit.put(s.to_u32(), m, math.Mat4.IDENTITY)
+    }
+}
+fn Bench.ball(mut b: Bench, ink: u32, at: math.Vec3, radii: math.Vec3, round: u32) {
+    let s = geo.sphere(1.0, round)
+    let m = geo.Mesh { idx: s.idx.clone() }
+    for v in 0..s.vertex_count() { let _ = m.add(s.at(v).mul(radii), s.at(v).div(radii).normalize_or_zero(), 0.0, 0.0) }
+    b.kit.put(ink, m, math.Mat4.from_translation(at))
+}
+/// A round pipe through points, closed at its ends. `aside` is any direction that the pipe never runs along.
+fn Bench.pipe(mut b: Bench, ink: u32, points: [math.Vec3], r: f32, sides: u32, aside: math.Vec3) {
+    let rings: Vec<Vec<math.Vec3>> = []
+    let n = points.len()
+    for i in 0..n {
+        let along = points[std.num.min(i + 1, n - 1)].sub(points[if i == 0 { 0 } else { i - 1 }]).normalize_or_zero()
+        let u = aside.cross(along).normalize_or_zero()
+        let w = along.cross(u)
+        let ring: Vec<math.Vec3> = []
+        for s in 0..sides {
+            let (sn, cs) = (s.to_f32() / sides.to_f32() * std.f32.TAU).sin_cos()
+            ring.push(points[i].add(u.scale(cs * r)).add(w.scale(sn * r)))
+        }
+        rings.push(move ring)
+    }
+    b.kit.loft(rings, true) { _i, _j => ink }
+    b.kit.cap(ink, rings[0], points[0].sub(points[1]).normalize_or_zero())
+    b.kit.cap(ink, rings[n - 1], points[n - 1].sub(points[n - 2]).normalize_or_zero())
+}
+/// A smooth round body along z: sections of (z, radius) from the nose to the tail, round a line at `at`.
+fn Bench.turned(mut b: Bench, ink: u32, sections: [(f32, f32)], at: math.Vec3, sides: u32) {
+    let rings: Vec<Vec<math.Vec3>> = []
+    for s in sections { rings.push([at.add(v3((i.to_f32() / sides.to_f32() * std.f32.TAU).cos() * s.1, (i.to_f32() / sides.to_f32() * std.f32.TAU).sin() * s.1, s.0)) for i in 0..sides]) }
+    b.kit.loft(rings, true) { _i, _j => ink }
+}
+
+/// A wing, a fin or a tailplane, from its root at 0 to its tip at 1.
+@derive(Copy) struct Foil {
+    root: math.Vec3
+    tip: math.Vec3
+    /// Depth at the root, how much of it a straight taper would leave at the tip, and how late the tip rounds off: 2 is an ellipse.
+    chord: f32
+    taper: f32
+    round: f32
+    /// Which part of the depth lies before the straight line from root to tip.
+    hang: f32
+    /// Thickness in parts of the depth at root and tip, and how much it is arched.
+    thick: (f32, f32)
+    arch: f32 = 0.0
+    /// Swells into the body over the first part of its length.
+    fillet: f32 = 0.0
+}
+const WING_FOIL: Foil = Foil { root: math.Vec3 { x: 0.0, y: -0.42, z: -0.58 }, tip: math.Vec3 { x: 5.5, y: 0.287, z: -0.40 }, chord: 2.45, taper: 0.82, round: 2.7, hang: 0.30, thick: (0.145, 0.085), arch: 0.022, fillet: 0.17 }
+const TAIL_FOIL: Foil = Foil { root: math.Vec3 { x: 0.0, y: 0.26, z: 3.98 }, tip: math.Vec3 { x: 2.05, y: 0.32, z: 4.28 }, chord: 1.20, taper: 0.72, round: 3.2, hang: 0.30, thick: (0.10, 0.08) }
+const TAIL_FIN: Foil = Foil { root: math.Vec3 { x: 0.0, y: 0.12, z: 3.98 }, tip: math.Vec3 { x: 0.0, y: 1.78, z: 4.62 }, chord: 1.62, taper: 0.60, round: 3.6, hang: 0.34, thick: (0.09, 0.07) }
+
+/// The same `k` times as thick, and still more towards the tip.
+fn Foil.fat(f: Foil, k: f32) -> Foil { Foil { thick: (f.thick.0 * k, f.thick.1 * k * k.sqrt()), ..f } }
+/// Which way its thickness lies: `side` 1 of `at`. For a wing to the right that is up, for a fin that stands it is left.
+fn Foil.up(f: Foil) -> math.Vec3 { math.Vec3.Z.cross(f.tip.sub(f.root)).normalize_or_zero() }
+fn Foil.depth(f: Foil, t: f32) -> f32 { std.f32.max(f.chord * (1.0 - (1.0 - f.taper) * t) * (1.0 - t.clamp(0.0, 1.0).pow(f.round)).max(0.0).sqrt(), 0.012) }
+/// How much of the fillet is left at `t`.
+fn Foil.flare(f: Foil, t: f32) -> f32 { if f.fillet <= 0.0 || t >= f.fillet { 0.0 } else { (1.0 - t / f.fillet) * (1.0 - t / f.fillet) } }
+/// A place on the skin, `u` from the leading edge 0 to the trailing edge 1; `side` 1 is above, -1 below.
+fn Foil.at(f: Foil, t: f32, u: f32, side: f32) -> math.Vec3 {
+    let flare = f.flare(t)
+    let c = f.depth(t)
+    let q = u.clamp(0.0, 1.0)
+    let half = 5.0 * (f.thick.0 + (f.thick.1 - f.thick.0) * t) * (0.2969 * q.sqrt() - 0.126 * q - 0.3516 * q * q + 0.2843 * q * q * q - 0.1036 * q * q * q * q)
+    let arch = f.arch * 4.0 * q * (1.0 - q)
+    f.root.add(f.tip.sub(f.root).scale(t)).add(v3(0.0, 0.0, (q - f.hang) * c + flare * 0.42 * q)).add(f.up().scale((arch + side * half * (1.0 + flare * 0.9)) * c))
+}
+/// Skins a foil. `cuts` are places from the trailing edge to near the leading edge, `spans` those from root to tip. The trailing edge stays sharp,
+/// all else is smooth. `pick` says the ink from the middle of a patch: span, depth, side.
+fn Bench.foil(mut b: Bench, f: Foil, spans: [f32], cuts: [f32], pick: |f32, f32, f32| -> u32 from {}) {
+    let rings: Vec<Vec<math.Vec3>> = []
+    let n = cuts.len()
+    for t in spans {
+        let ring: Vec<math.Vec3> = [f.at(t, u, -1.0) for u in cuts]
+        ring.push(f.at(t, 0.0, 1.0))
+        for i in 0..n { ring.push(f.at(t, cuts[n - 1 - i], 1.0)) }
+        rings.push(move ring)
+    }
+    b.kit.loft(rings, false) { i, j =>
+        let below = j < n
+        let near = if below { j } else { 2 * n - 1 - j }
+        let u = if near + 1 < n { (cuts[near] + cuts[near + 1]) * 0.5 } else { cuts[n - 1] * 0.5 }
+        pick((spans[i] + spans[i + 1]) * 0.5, u, if below { -1.0 } else { 1.0 })
+    }
+}
+
+/// The body's outline from the cowl to the tail: top, bottom and half the width over z.
+const HULL_TOP: [(f32, f32); 9] = [(-3.34, 0.385), (-3.15, 0.455), (-2.4, 0.535), (-1.0, 0.60), (0.4, 0.60), (1.4, 0.56), (2.8, 0.44), (4.2, 0.34), (5.0, 0.27)]
+const HULL_BOTTOM: [(f32, f32); 9] = [(-3.34, -0.39), (-3.15, -0.50), (-2.4, -0.62), (-1.0, -0.70), (0.4, -0.69), (1.4, -0.60), (2.8, -0.34), (4.2, -0.03), (5.0, 0.12)]
+const HULL_WIDE: [(f32, f32); 9] = [(-3.34, 0.385), (-3.15, 0.435), (-2.4, 0.48), (-1.0, 0.53), (0.4, 0.53), (1.4, 0.46), (2.8, 0.30), (4.2, 0.15), (5.0, 0.035)]
+/// How square the body is: 2 is an ellipse.
+const HULL_SQUARE: f32 = 2.35
+fn hull_at(z: f32, a: f32) -> math.Vec3 {
+    let (top, bottom, wide) = (vehicle.along(HULL_TOP, z), vehicle.along(HULL_BOTTOM, z), vehicle.along(HULL_WIDE, z))
+    let (sn, cs) = a.sin_cos()
+    v3(std.f32.signum(cs) * cs.abs().pow(2.0 / HULL_SQUARE) * wide, (top + bottom) * 0.5 + std.f32.signum(sn) * sn.abs().pow(2.0 / HULL_SQUARE) * (top - bottom) * 0.5, z)
+}
+/// Half the body's width at a height.
+fn hull_side(z: f32, y: f32) -> f32 {
+    let (top, bottom) = (vehicle.along(HULL_TOP, z), vehicle.along(HULL_BOTTOM, z))
+    let q = ((y - (top + bottom) * 0.5) / ((top - bottom) * 0.5)).abs().min(0.98)
+    vehicle.along(HULL_WIDE, z) * (1.0 - q.pow(HULL_SQUARE)).pow(1.0 / HULL_SQUARE)
+}
+/// The cockpit is open from here to there.
+const HULL_COCKPIT: (f32, f32) = (-0.72, 1.10)
+const HULL_STRIPE: (f32, f32) = (2.72, 3.10)
+fn hull_ink(z: f32, a: f32, level: u32) -> u32 {
+    let off = (a - std.f32.HALF_PI).abs()
+    if off < 0.78 && z > HULL_COCKPIT.0 && z < HULL_COCKPIT.1 && level < 2 { return Bench.HOLE }
+    if level == 0 && ((z > -3.02 && z < -2.99) || (z > -1.32 && z < -1.29)) { return Bench.LINE }
+    if a > 3.7 && a < 5.75 { return Bench.UNDER }
+    if off < 0.55 && z < HULL_COCKPIT.0 && z > -3.0 { return Bench.GLARE }
+    if z > HULL_STRIPE.0 && z < HULL_STRIPE.1 { return Bench.SECOND }
+    Bench.SEAT
+}
+
+/// The shape of the plane without a seat's number. `level` 0 is for near by, 1 from some hundred metres on, 2 a speck.
+fn airframe(level: u32) -> Bench {
+    let b = Bench.new("fighter")
+    let sides: u32 = [32u32, 16, 8][level.to_u64()]
+    let stations: Vec<f32> = match level {
+        0 => [-3.34, -3.27, -3.15, -3.02, -2.99, -2.7, -2.3, -1.9, -1.6, -1.32, -1.29, -1.0, HULL_COCKPIT.0, -0.4, 0.0, 0.4, 0.8, HULL_COCKPIT.1, 1.5, 1.9, 2.3, HULL_STRIPE.0, HULL_STRIPE.1, 3.6, 4.1, 4.6, 5.0]
+        1 => [-3.34, -3.15, -2.4, -1.4, HULL_COCKPIT.0, 0.2, HULL_COCKPIT.1, 1.9, HULL_STRIPE.0, HULL_STRIPE.1, 4.1, 5.0]
+        _ => [-3.34, -2.8, -0.9, 1.2, HULL_STRIPE.0, HULL_STRIPE.1, 5.0]
+    }
+    let rings: Vec<Vec<math.Vec3>> = []
+    for z in stations { rings.push([hull_at(z, i.to_f32() / sides.to_f32() * std.f32.TAU) for i in 0..sides]) }
+    b.kit.loft(rings, true) { i, j => hull_ink((stations[i] + stations[i + 1]) * 0.5, (j.to_f32() + 0.5) / sides.to_f32() * std.f32.TAU, level) }
+    b.kit.cap(Bench.BLACK, rings[0], math.Vec3.NEG_Z)
+    b.kit.cap(Bench.SEAT, rings[rings.len() - 1], math.Vec3.Z)
+    let spinner: Vec<(f32, f32)> = match level { 0 => [(-4.02, 0.004), (-4.0, 0.06), (-3.93, 0.135), (-3.82, 0.21), (-3.68, 0.285), (-3.54, 0.335), (-3.42, 0.36), (-3.37, 0.362)], 1 => [(-4.02, 0.004), (-3.88, 0.17), (-3.62, 0.31), (-3.37, 0.362)], _ => [(-4.02, 0.004), (-3.37, 0.362)] }
+    b.turned(Bench.SECOND, spinner, math.Vec3.ZERO, [24u32, 12, 8][level.to_u64()])
+    let half = Bench.new("half")
+    // Seen from behind, wings afar are thinner than a pixel and would break into dashes: then one could not tell the bank.
+    let fat = [1.0f32, 1.5, 2.8][level.to_u64()]
+    let spans: Vec<f32> = match level { 0 => [0.04, 0.085, 0.13, 0.17, 0.30, 0.42, 0.435, 0.55, 0.66, 0.77, 0.86, 0.92, 0.96, 0.985, 0.997], 1 => [0.05, 0.17, 0.42, 0.62, 0.80, 0.92, 0.98, 0.998], _ => [0.05, 0.42, 0.75, 0.93, 0.998] }
+    let cuts: Vec<f32> = match level { 0 => [1.0, 0.87, 0.752, 0.735, 0.58, 0.42, 0.27, 0.15, 0.07, 0.022], 1 => [1.0, 0.7, 0.35, 0.10], _ => [1.0, 0.35] }
+    half.foil(WING_FOIL.fat(fat), spans, cuts) { t, u, side =>
+        let outer = t > 0.435
+        if level == 0 && side > 0.0 && u > 0.735 && u < 0.752 && t > 0.13 && t < 0.92 { Bench.LINE } else if level == 0 && t > 0.42 && t < 0.435 { if side < 0.0 { Bench.LINE } else { Bench.SECOND } } else if side < 0.0 { if outer { Bench.SEAT_UNDER } else { Bench.UNDER } } else if outer { Bench.SEAT } else { Bench.INNER }
+    }
+    let tail: Vec<f32> = match level { 0 => [0.0, 0.25, 0.5, 0.7, 0.85, 0.94, 0.98, 0.997], 1 => [0.0, 0.5, 0.8, 0.95, 0.998], _ => [0.0, 0.5, 0.998] }
+    let thin: Vec<f32> = match level { 0 => [1.0, 0.66, 0.63, 0.35, 0.12, 0.03], 1 => [1.0, 0.4, 0.08], _ => [1.0, 0.35] }
+    half.foil(TAIL_FOIL.fat(fat), tail, thin) { t, u, side => if level == 0 && side > 0.0 && u > 0.63 && u < 0.66 && t > 0.05 && t < 0.94 { Bench.LINE } else if side < 0.0 { Bench.UNDER } else if t > 0.5 { Bench.SEAT } else { Bench.INNER } }
+    b.foil(TAIL_FIN.fat(fat), tail, thin) { t, u, _side => if level == 0 && u > 0.63 && u < 0.66 && t < 0.94 { Bench.LINE } else if t > 0.70 && t < 0.85 { Bench.SECOND } else { Bench.SEAT } }
+    if level < 2 { b.scoop([(0.60, 0.20, 0.10, -0.80), (0.20, 0.25, 0.13, -0.80), (0.17, 0.275, 0.155, -0.80), (0.24, 0.30, 0.18, -0.795), (0.8, 0.31, 0.20, -0.75), (1.5, 0.25, 0.20, -0.62), (2.3, 0.10, 0.14, -0.38)], if level == 0 { 20 } else { 10 }) }
+    if level == 0 { fittings(mut b, mut half) } else if level == 1 { half.pipe(Bench.STEEL, [v3(MUZZLE.x, MUZZLE.y, -1.0), MUZZLE], 0.045, 4, math.Vec3.Y) }
+    b.both(half)
+    b.canopy(level)
+    b
+}
+/// A mouth that takes in air: sections of (z, half the width, half the height, height of its middle), the first deep inside.
+fn Bench.scoop(mut b: Bench, sections: [(f32, f32, f32, f32)], sides: u32) {
+    let rings: Vec<Vec<math.Vec3>> = []
+    for s in sections {
+        let ring: Vec<math.Vec3> = []
+        for i in 0..sides {
+            let (sn, cs) = (i.to_f32() / sides.to_f32() * std.f32.TAU).sin_cos()
+            ring.push(v3(std.f32.signum(cs) * cs.abs().pow(0.65) * s.1, s.3 + std.f32.signum(sn) * sn.abs().pow(0.65) * s.2, s.0))
+        }
+        rings.push(move ring)
+    }
+    b.kit.loft(rings, true) { i, _j => if i == 0 { Bench.BLACK } else if i < 3 { Bench.SECOND } else { Bench.UNDER } }
+    b.kit.cap(Bench.BLACK, rings[0], math.Vec3.NEG_Z)
+}
+/// How far the canopy stands over the body's own back, over z.
+const BUBBLE: [(f32, f32); 8] = [(-1.10, 0.012), (-0.72, 0.22), (-0.40, 0.42), (0.0, 0.50), (0.45, 0.46), (0.95, 0.27), (1.30, 0.10), (1.60, 0.012)]
+/// Where its edge lies on the body, as an angle like that of `hull_at`: along the sills, then round before and behind the cockpit.
+fn bubble_edge(z: f32) -> f32 { 0.80 + 0.70 * std.f32.max((HULL_COCKPIT.0 - z) / 0.38, (z - HULL_COCKPIT.1) / 0.50).clamp(0.0, 1.0).pow(1.6) }
+/// A place on the glass, `e` from the right edge 0 over the top to the left edge 1. It never cuts into the body.
+fn bubble_at(z: f32, e: f32) -> math.Vec3 {
+    let edge = bubble_edge(z)
+    let p = hull_at(z, edge + (std.f32.PI - 2.0 * edge) * e)
+    let over = (e * std.f32.PI).sin().max(0.0).pow(0.62)
+    v3(p.x * (1.0 + 0.10 * over), p.y + 0.008 + vehicle.along(BUBBLE, z) * over, z)
+}
+fn Bench.canopy(mut b: Bench, level: u32) {
+    let zs: Vec<f32> = match level { 0 => [-1.10, -1.0, -0.88, -0.72, -0.56, -0.40, -0.2, 0.0, 0.22, 0.45, 0.70, 0.95, 1.12, 1.30, 1.46, 1.60], 1 => [-1.10, -0.72, -0.40, 0.0, 0.45, 0.95, 1.60], _ => [-1.10, -0.4, 0.45, 1.60] }
+    let steps: u32 = [16u32, 8, 4][level.to_u64()]
+    let rings: Vec<Vec<math.Vec3>> = []
+    for z in zs { rings.push([bubble_at(z, i.to_f32() / steps.to_f32()) for i in 0..=steps]) }
+    // From afar it is a dark, shiny drop: no see-through pass for specks.
+    let ink = if level == 0 { Bench.GLASS } else { Bench.UNDER }
+    b.kit.loft(rings, false) { _i, _j => ink }
+    if level > 0 { return }
+    // The frame: a bow behind the windscreen, one behind the head, struts to the front, a rail along the edge and one on top.
+    for z in [-0.40f32, 0.62] {
+        let bow: Vec<math.Vec3> = [bubble_at(z, i.to_f32() / 14.0) for i in 0..15u32]
+        b.pipe(Bench.LINE, bow, 0.024, 6, math.Vec3.Z)
+    }
+    for e in [0.30f32, 0.70] {
+        let strut: Vec<math.Vec3> = [bubble_at(-1.06 + i.to_f32() * 0.132, e) for i in 0..6u32]
+        b.pipe(Bench.LINE, strut, 0.018, 6, math.Vec3.Y)
+    }
+    for e in [(0.0f32, 0.026f32), (0.5, 0.012), (1.0, 0.026)] {
+        let rail: Vec<math.Vec3> = [bubble_at(z, e.0) for z in zs]
+        b.pipe(Bench.LINE, rail, e.1, 6, math.Vec3.X)
+    }
+    // Dark walls inside, seen from within.
+    let tub: Vec<Vec<math.Vec3>> = []
+    for z in [HULL_COCKPIT.1 + 0.04, 0.2, HULL_COCKPIT.0 - 0.04] {
+        let sill = hull_at(z, 0.76)
+        tub.push([v3(sill.x, sill.y, z), v3(sill.x * 0.92, 0.16, z), v3(-sill.x * 0.92, 0.16, z), v3(-sill.x, sill.y, z)])
+    }
+    b.kit.loft(tub, false) { _i, _j => Bench.BLACK }
+    b.kit.cap(Bench.BLACK, tub[0], math.Vec3.NEG_Z)
+    b.kit.cap(Bench.BLACK, tub[2], math.Vec3.Z)
+    // Whoever flies it: shoulders, scarf, head with goggles; a panel before them and a headrest behind.
+    b.ball(Bench.LEATHER, v3(0.0, 0.42, 0.10), v3(0.25, 0.23, 0.16), 14)
+    b.ball(Bench.SECOND, v3(0.0, 0.655, 0.09), v3(0.105, 0.06, 0.105), 12)
+    b.ball(Bench.LEATHER, v3(0.0, 0.80, 0.06), v3(0.118, 0.140, 0.135), 16)
+    b.ball(Bench.BLACK, v3(0.0, 0.815, -0.035), v3(0.105, 0.045, 0.06), 10)
+    for x in [-0.118f32, 0.118] { b.ball(Bench.BLACK, v3(x, 0.785, 0.07), v3(0.022, 0.045, 0.045), 6) }
+    b.kit.box(Bench.GLARE, v3(0.0, 0.52, -0.62), v3(0.62, 0.20, 0.16), 0.05)
+    b.kit.box(Bench.BLACK, v3(0.0, 0.62, 0.40), v3(0.30, 0.46, 0.07), 0.03)
+}
+/// What only shows near by: exhausts, guns, lamps, the small mouth under the nose, mast and pitot tube.
+fn fittings(mut b: Bench, mut half: Bench) {
+    for i in 0..6u32 {
+        let z = STACKS.z - 0.50 + i.to_f32() * 0.19
+        let x = hull_side(z, STACKS.y)
+        half.pipe(Bench.STEEL, [v3(x - 0.05, STACKS.y + 0.02, z - 0.06), v3(x + 0.055, STACKS.y + 0.01, z - 0.02), v3(x + 0.095, STACKS.y - 0.005, z + 0.09)], 0.043, 7, math.Vec3.Y)
+        half.ball(Bench.BLACK, v3(x + 0.097, STACKS.y - 0.005, z + 0.088), v3(0.030, 0.030, 0.012), 6)
+    }
+    // Soot and a plate where the exhausts leave the cowl.
+    let plate: Vec<Vec<math.Vec3>> = []
+    for i in 0..8u32 {
+        let z = STACKS.z - 0.68 + i.to_f32() * 0.19
+        plate.push([v3(hull_side(z, y) + 0.008, y, z) for y in [STACKS.y - 0.075, STACKS.y, STACKS.y + 0.075]])
+    }
+    half.kit.loft(plate, false) { _i, _j => Bench.GLARE }
+    for g in [(MUZZLE.x, MUZZLE.y, MUZZLE.z, 0.034f32), (MUZZLE.x + 0.34, MUZZLE.y + 0.044, MUZZLE.z + 0.14, 0.026f32)] {
+        half.pipe(Bench.STEEL, [v3(g.0, g.1, -0.9), v3(g.0, g.1, g.2)], g.3, 10, math.Vec3.Y)
+        half.pipe(Bench.SECOND, [v3(g.0, g.1, -0.9), v3(g.0, g.1, -1.34)], g.3 + 0.03, 10, math.Vec3.Y)
+        half.ball(Bench.BLACK, v3(g.0, g.1, g.2), v3(g.3 * 0.6, g.3 * 0.6, 0.006), 6)
+    }
+    // Red on the left, green on the right, as everywhere.
+    let lamp = WING_FOIL.at(0.955, 0.10, 1.0)
+    b.ball(Bench.GREEN, lamp, v3(0.05, 0.035, 0.10), 10)
+    b.ball(Bench.RED, v3(-lamp.x, lamp.y, lamp.z), v3(0.05, 0.035, 0.10), 10)
+    b.scoop([(-2.7, 0.12, 0.06, -0.60), (-2.98, 0.15, 0.075, -0.60), (-3.0, 0.17, 0.09, -0.60), (-2.94, 0.185, 0.105, -0.598), (-2.4, 0.19, 0.11, -0.60), (-1.6, 0.10, 0.05, -0.63)], 16)
+    b.pipe(Bench.BLACK, [v3(0.0, 0.50, 1.62), v3(0.0, 0.86, 1.72)], 0.018, 6, math.Vec3.X)
+    let nose = WING_FOIL.at(0.80, 0.0, 1.0)
+    b.pipe(Bench.STEEL, [v3(-nose.x, nose.y, nose.z + 0.1), v3(-nose.x, nose.y - 0.02, nose.z - 0.42)], 0.014, 6, math.Vec3.Y)
+}
+
+/// The strokes of the digits in a box 0.6 wide and 1 high, as lines through their middles. A line that ends where it began is closed.
+fn digit_strokes(digit: u64) -> Vec<Vec<(f32, f32)>> {
+    let (l, r, d, t, m, c, w) = (0.09f32, 0.51f32, 0.09f32, 0.91f32, 0.5f32, 0.13f32, 0.10f32)
+    let ring: Vec<(f32, f32)> = [(l, m), (l, t - c), (l + c, t), (r - c, t), (r, t - c), (r, d + c), (r - c, d), (l + c, d), (l, d + c), (l, m)]
+    let six: Vec<(f32, f32)> = [(r, t - c - 0.04), (r, t - c), (r - c, t), (l + c, t), (l, t - c), (l, d + c), (l + c, d), (r - c, d), (r, d + c), (r, m + 0.05 - c), (r - c, m + 0.05), (l, m + 0.05)]
+    match digit {
+        0 => [move ring]
+        1 => [[(0.10, t - 0.17), (0.33, t), (0.33, 0.0)], [(0.12, d), (0.54, d)]]
+        2 => [[(l, t - c - 0.05), (l, t - c), (l + c, t), (r - c, t), (r, t - c), (r, m + 0.10), (l + 0.04, d + 0.04)], [(0.0, d), (0.6, d)]]
+        3 => [[(l, t - c), (l + c, t), (r - c, t), (r, t - c), (r, m + c * 0.8), (r - c * 0.8, m), (0.22, m)], [(0.22, m), (r - c * 0.8, m), (r, m - c * 0.8), (r, d + c), (r - c, d), (l + c, d), (l, d + c)]]
+        4 => [[(0.42, 1.0), (0.42, 0.0)], [(0.36, 0.96), (l, 0.32)], [(0.01, 0.30), (0.6, 0.30)]]
+        5 => [[(0.57, t), (l, t), (l, m + 0.05), (r - c, m + 0.05), (r, m + 0.05 - c), (r, d + c), (r - c, d), (l + c, d), (l, d + c)]]
+        6 => [move six]
+        7 => [[(0.02, t), (r + 0.03, t), (r + 0.03, t - 0.12), (0.22, 0.0)]]
+        // Two rings with a waist between them, or it would pass for a 0 from afar.
+        8 => [
+            [(l, m + w), (l, t - c), (l + c, t), (r - c, t), (r, t - c), (r, m + w), (r - w, m), (l + w, m), (l, m + w)]
+            [(l, m - w), (l + w, m), (r - w, m), (r, m - w), (r, d + c), (r - c, d), (l + c, d), (l, d + c), (l, m - w)]
+        ]
+        _ => [[(0.6 - p.0, 1.0 - p.1) for p in six]]
+    }
+}
+/// Lays a stroke `wide` metres wide on a skin. `on` gives the place on the skin and its normal for metres to the right and up, as whoever looks at it sees them.
+fn Bench.stroke(mut b: Bench, ink: u32, line: [(f32, f32)], wide: f32, lift: f32, on: |f32, f32| -> (math.Vec3, math.Vec3) from {}) {
+    let n = line.len()
+    let closed = n > 3 && line[0] == line[n - 1]
+    let m = geo.Mesh { name: "stroke" }
+    // Broad strokes lie on balloons and need more rows to follow them.
+    let half: u32 = if wide > 1.0 { 3 } else { 1 }
+    let row = half * 2 + 1
+    // Along the bisector where two parts meet, so that both sides of the stroke stay parallel.
+    let away: Vec<(f32, f32)> = []
+    for i in 0..n {
+        let (x, y) = (line[i].0, line[i].1)
+        let before = if i > 0 { line[i - 1] } else if closed { line[n - 2] } else { (2.0 * x - line[1].0, 2.0 * y - line[1].1) }
+        let after = if i + 1 < n { line[i + 1] } else if closed { line[1] } else { (2.0 * x - line[n - 2].0, 2.0 * y - line[n - 2].1) }
+        let (p, q) = (way_of(x - before.0, y - before.1), way_of(after.0 - x, after.1 - y))
+        let s = way_of(-(p.1 + q.1), p.0 + q.0)
+        let k = wide * 0.5 / (s.1 * p.0 - s.0 * p.1).max(0.3)
+        away.push((s.0 * k, s.1 * k))
+    }
+    for i in 0..n - 1 {
+        let (p, q) = (line[i], line[i + 1])
+        let cuts = ((q.0 - p.0).hypot(q.1 - p.1) / (wide * 1.2).min(0.55)).ceil().max(1.0).to_u32()
+        for j in 0..=cuts {
+            let e = j.to_f32() / cuts.to_f32()
+            let (x, y) = (p.0 + (q.0 - p.0) * e, p.1 + (q.1 - p.1) * e)
+            let (ox, oy) = (away[i].0 + (away[i + 1].0 - away[i].0) * e, away[i].1 + (away[i + 1].1 - away[i].1) * e)
+            for c in 0..row {
+                let s = c.to_f32() / half.to_f32() - 1.0
+                let (at, up) = on(x + ox * s, y + oy * s)
+                let v = m.add(at.add(up.scale(lift)), up, 0.0, 0.0)
+                if j == 0 || c == 0 { continue }
+                m.tri(v - row - 1, v - 1, v)
+                m.tri(v - row - 1, v, v - row)
+            }
+        }
+    }
+    b.kit.put(ink, m, math.Mat4.IDENTITY)
+}
+fn way_of(x: f32, y: f32) -> (f32, f32) {
+    let l = x.hypot(y).max(0.000001)
+    (x / l, y / l)
+}
+/// A number with its middle at 0, `high` metres high.
+fn Bench.number(mut b: Bench, ink: u32, n: u64, high: f32, lift: f32, on: |f32, f32| -> (math.Vec3, math.Vec3) from {}) {
+    let digits: Vec<u64> = if n < 10 { [n] } else { [n / 10, n % 10] }
+    let left = -(digits.len().to_f32() * 0.72 - 0.12) * 0.5
+    for i in 0..digits.len() { for s in digit_strokes(digits[i]) {
+        let line: Vec<(f32, f32)> = [((left + i.to_f32() * 0.72 + p.0) * high, (p.1 - 0.5) * high) for p in s]
+        b.stroke(ink, line, high * 0.17, lift, on)
+    } }
+}
+/// The upper skin of either wing at a place seen from above.
+fn wing_top(f: Foil, x: f32, z: f32) -> math.Vec3 {
+    let t = x.abs() / f.tip.x
+    let c = f.depth(t)
+    let p = f.at(t, (z - f.root.z - (f.tip.z - f.root.z) * t) / c + f.hang, 1.0)
+    v3(x, p.y, p.z)
+}
+/// The upper skin and its normal for metres to the right of and before (`x`, `z`).
+fn on_wing(f: Foil, x: f32, z: f32, a: f32, c: f32) -> (math.Vec3, math.Vec3) {
+    let p = wing_top(f, x + a, z - c)
+    (p, wing_top(f, x + a + 0.02, z - c).sub(p).cross(wing_top(f, x + a, z - c - 0.02).sub(p)).normalize_or_zero())
+}
+/// The body's side, 1 on the right and -1 on the left, for metres to the right of and above (`z`, `y`) as one sees it from there.
+fn on_side(side: f32, z: f32, y: f32, a: f32, c: f32) -> (math.Vec3, math.Vec3) {
+    let along = z - a * side
+    let p = v3(hull_side(along, y + c) * side, y + c, along)
+    let q = v3(hull_side(along - 0.02 * side, y + c) * side, y + c, along - 0.02 * side)
+    let r = v3(hull_side(along, y + c + 0.02) * side, y + c + 0.02, along)
+    (p, q.sub(p).cross(r.sub(p)).normalize_or_zero())
+}
+/// The airframe of a seat: its colours, and its number on both wings and both sides.
+fn painted(shape: Bench, seat: u64, level: u32) -> geo.Model {
+    let b = shape.twin()
+    let n = seat % SEATS + 1
+    if level < 2 {
+        let lift: f32 = if level == 0 { 0.008 } else { 0.03 }
+        let wing = WING_FOIL.fat(if level == 0 { 1.0 } else { 1.5 })
+        for s in [-1.0f32, 1.0] {
+            b.number(Bench.SECOND, n, 1.16, lift) { a, c => on_wing(wing, 3.55 * s, 0.02, a, c) }
+            b.number(Bench.SECOND, n, 0.56, lift) { a, c => on_side(s, 1.96, 0.05, a, c) }
+        }
+    }
+    b.finish(plane_inks(seat))
+}
+
+/// Three twisted blades with yellow tips, turning round z.
+fn blades_model() -> geo.Model {
+    let b = Bench.new("propeller")
+    for i in 0..3u32 {
+        let turn = math.Quat.from_rotation_z(i.to_f32() / 3.0 * std.f32.TAU)
+        let at: Vec<f32> = [0.24, 0.40, 0.62, 0.85, 1.08, 1.28, 1.42, 1.54, 1.60, BLADE]
+        // Front and back apart, so that the edges stay sharp.
+        for half in [[(-0.5f32, 0.0f32), (-0.2, 0.42), (0.22, 0.5), (0.5, 0.0)], [(0.5, 0.0), (0.22, -0.5), (-0.2, -0.42), (-0.5, 0.0)]] {
+            let rings: Vec<Vec<math.Vec3>> = []
+            for r in at {
+                let e = (r - 0.24) / (BLADE - 0.24)
+                // Steep at the root and flat towards the tip, where a thin blade must not wring; broadest in the middle.
+                let (sn, cs) = (0.32 + 0.75 * (1.0 - e) * (1.0 - e)).sin_cos()
+                let wide = (0.10 + 0.16 * (e * 2.6).min(1.0)) * (1.0 - e.pow(7.0)).max(0.02).sqrt()
+                let thick = 0.05 * (1.0 - e) + 0.016
+                rings.push([turn.mul_vec3(v3(q.0 * wide * cs - q.1 * thick * sn, r, q.0 * wide * sn + q.1 * thick * cs)) for q in half])
+            }
+            b.kit.loft(rings, false) { j, _k => if j >= 6 { Bench.SECOND } else { Bench.BLACK } }
+        }
+    }
+    b.finish([BenchInk { color: math.Vec3.ONE }, BenchInk { color: v3(0.85, 0.52, 0.03) }, BenchInk { color: math.Vec3.ONE }, BenchInk { color: math.Vec3.ONE }, BenchInk { color: math.Vec3.ONE }, BenchInk { color: v3(0.02, 0.02, 0.022), finish: 1 }])
+}
+/// The disc of a fast propeller: barely there, a little denser at the hub, with three soft smears and the yellow ring of the tips.
+/// It has no colour that light could fall on, or the plane's shadow would cut it in two.
+fn blur_model() -> geo.Model {
+    let see = geo.Material { albedo: math.Vec3.ZERO, metal: 1.0, rough: 1.0, alpha: .Blend, double_sided: true, casts: false }
+    geo.Model { name: "propeller disc", meshes: [blur_disc([(0.30, 0.30), (0.55, 0.18), (1.0, 0.11), (1.36, 0.09), (1.48, 0.07), (BLADE, 0.0)], 0), blur_disc([(1.45, 0.0), (1.50, 0.08), (1.57, 0.08), (BLADE, 0.0)], 1)], materials: [see, geo.Material { emissive: v3(0.050, 0.034, 0.007), ..see }] }
+}
+/// Rings of (radius, density) in the plane z = 0.
+fn blur_disc(rows: [(f32, f32)], material: u32) -> geo.Mesh {
+    let m = geo.Mesh { name: "disc", material }
+    let n: u32 = 60
+    for i in 0..rows.len() { for j in 0..=n {
+        let a = j.to_f32() / n.to_f32() * std.f32.TAU
+        let _ = m.add(v3(a.cos() * rows[i].0, a.sin() * rows[i].0, 0.0), math.Vec3.Z, 0.0, 0.0)
+        let smear = 0.72 + 0.75 * (0.5 + 0.5 * (a * 3.0).cos()).pow(3.0)
+        for x in [1.0f32, 1.0, 1.0, rows[i].1 * smear] { m.color.push(x) }
+        if i == 0 || j == 0 { continue }
+        let v = i.to_u32() * (n + 1) + j
+        m.tri(v - n - 2, v - 1, v)
+        m.tri(v - n - 2, v, v - n - 1)
+    } }
+    m
+}
+
+/// A slim missile, 2.2 m long, nose to -z.
+fn seeker_model() -> geo.Model {
+    let b = Bench.new("seeker")
+    b.turned(Bench.GLASS, [(-1.13, 0.003), (-1.12, 0.03), (-1.09, 0.055), (-1.04, 0.075), (-0.98, 0.085)], math.Vec3.ZERO, 16)
+    b.turned(Bench.RED, [(-0.98, 0.086), (-0.90, 0.094), (-0.72, 0.095)], math.Vec3.ZERO, 16)
+    b.turned(Bench.SEAT, [(-0.72, 0.095), (0.42, 0.095)], math.Vec3.ZERO, 16)
+    b.turned(Bench.RED, [(0.42, 0.095), (0.56, 0.095)], math.Vec3.ZERO, 16)
+    b.turned(Bench.SEAT, [(0.56, 0.095), (0.98, 0.095), (1.07, 0.078)], math.Vec3.ZERO, 16)
+    let nozzle: Vec<math.Vec3> = [v3((i.to_f32() / 16.0 * std.f32.TAU).cos() * 0.078, (i.to_f32() / 16.0 * std.f32.TAU).sin() * 0.078, 1.07) for i in 0..16u32]
+    b.kit.cap(Bench.GREEN, nozzle, math.Vec3.Z)
+    for i in 0..4u32 {
+        let (sn, cs) = ((i.to_f32() + 0.5) * std.f32.HALF_PI).sin_cos()
+        let out = v3(cs, sn, 0.0)
+        for f in [(0.82f32, 0.34f32, 0.42f32, Bench.RED), (-0.42, 0.20, 0.22, Bench.SEAT)] {
+            let fin = Foil { root: out.scale(0.07).add(v3(0.0, 0.0, f.0 - 0.10)), tip: out.scale(0.07 + f.1).add(v3(0.0, 0.0, f.0 + 0.08)), chord: f.2, taper: 0.5, round: 14.0, hang: 0.4, thick: (0.07, 0.07) }
+            b.foil(fin, [0.0, 0.5, 0.95, 0.999], [1.0, 0.5, 0.1]) { _t, _u, _side => f.3 }
+        }
+    }
+    b.finish([BenchInk { color: v3(0.90, 0.90, 0.88) }, BenchInk { color: math.Vec3.ONE }, BenchInk { color: math.Vec3.ONE }, BenchInk { color: math.Vec3.ONE }, BenchInk { color: math.Vec3.ONE }, BenchInk { color: math.Vec3.ZERO }, BenchInk { color: math.Vec3.ZERO }, BenchInk { color: math.Vec3.ZERO }, BenchInk { color: math.Vec3.ONE }, BenchInk { color: v3(0.02, 0.02, 0.03) }, BenchInk { color: v3(0.95, 0.07, 0.02) }, BenchInk { color: v3(1.0, 0.75, 0.4), finish: 4 }])
+}
+
+/// The skin of a balloon in a direction from its middle. Repair hangs under a ball, Boost under a drop, Arms under a fish of a balloon that lies along z.
+fn envelope(gift: Gift, d: math.Vec3) -> math.Vec3 {
+    let r = match gift { .Repair => v3(9.0, 8.8, 9.0), .Arms => v3(7.3, 7.3, 10.6), .Boost => v3(8.6, 9.6, 8.6) }
+    let q = d.div(r)
+    let far = 1.0 / q.length()
+    // The gores swell between their seams.
+    let around = if gift == .Arms { d.y.atan2(d.x) } else { d.z.atan2(d.x) }
+    let level = if gift == .Arms { (1.0 - d.z * d.z).max(0.0).sqrt() } else { (1.0 - d.y * d.y).max(0.0).sqrt() }
+    let swell = 1.0 - 0.028 * level * (1.0 - (around * 8.0).sin().abs())
+    let drop = if gift == .Boost { 1.0 + 0.30 * (-d.y).max(0.0).pow(5.0) } else { 1.0 }
+    d.scale(far * swell * drop)
+}
+fn envelope_seen(gift: Gift, from: math.Vec3, a: f32, c: f32) -> math.Vec3 { envelope(gift, from.scale(9.0).add(math.Vec3.Y.cross(from).scale(a)).add(math.Vec3.Y.scale(c)).normalize_or_zero()) }
+/// The skin and its normal for metres to the right and up, as one sees it from the level direction `from`.
+fn on_envelope(gift: Gift, from: math.Vec3, a: f32, c: f32) -> (math.Vec3, math.Vec3) {
+    let p = envelope_seen(gift, from, a, c)
+    (p, envelope_seen(gift, from, a + 0.1, c).sub(p).cross(envelope_seen(gift, from, a, c + 0.1).sub(p)).normalize_or_zero())
+}
+fn balloon_inks(gift: Gift) -> Vec<BenchInk> {
+    let (own, sign) = match gift { .Repair => (ink_hex(0x18a04a), ink_hex(0xffffff)), .Arms => (ink_hex(0xd8261c), ink_hex(0xfff3dc)), .Boost => (ink_hex(0xffc414), ink_hex(0x17191f)) }
+    let none = BenchInk { color: math.Vec3.ZERO }
+    [BenchInk { color: own }, BenchInk { color: own.scale(0.66) }, BenchInk { color: own.scale(0.28) }, BenchInk { color: sign }, none, BenchInk { color: v3(0.20, 0.15, 0.09), finish: 1 }, BenchInk { color: v3(0.42, 0.24, 0.09), finish: 1 }, BenchInk { color: v3(0.24, 0.12, 0.04), finish: 1 }, none, none, none, none]
+}
+/// A balloon with what it carries, its middle at 0 and its rope down to 72 m below.
+fn balloon_model(gift: Gift, fine: bool) -> geo.Model {
+    let b = Bench.new(match gift { .Repair => "repair balloon", .Arms => "arms balloon", .Boost => "boost balloon" })
+    let rows: u32 = if fine { 24 } else { 10 }
+    // Each gore from its seam on; the first piece is the seam itself.
+    let gore: Vec<f32> = if fine { [-0.05, 0.05, 0.28, 0.5, 0.72] } else { [0.0, 0.5] }
+    let rings: Vec<Vec<math.Vec3>> = []
+    for i in 0..=rows {
+        // From the bottom up; the fish from its tail to its nose, turned so that it lies.
+        let (level, high) = ((i.to_f32() / rows.to_f32() - 0.5) * std.f32.PI).sin_cos()
+        let ring: Vec<math.Vec3> = []
+        for g in 0..16u32 { for e in gore {
+            let (sn, cs) = ((g.to_f32() + e) / 16.0 * std.f32.TAU).sin_cos()
+            let wide = high.max(0.002)
+            ring.push(envelope(gift, if gift == .Arms { v3(cs * wide, sn * wide, level) } else { v3(cs * wide, level, -sn * wide) }.normalize_or_zero()))
+        } }
+        rings.push(move ring)
+    }
+    let pieces = gore.len()
+    b.kit.loft(rings, true) { i, j => if fine && (j % pieces == 0 || i == 11) && i > 0 && i < 23 { 2 } else if (j / pieces) % 2 == 0 { 0 } else { 1 } }
+    let lift: f32 = if fine { 0.14 } else { 0.45 }
+    let ways: Vec<math.Vec3> = if gift == .Arms { [math.Vec3.X, math.Vec3.NEG_X] } else { [math.Vec3.X, math.Vec3.Z, math.Vec3.NEG_X, math.Vec3.NEG_Z] }
+    for w in ways {
+        match gift {
+            .Repair => {
+                b.stroke(3, [(-5.0, 0.0), (5.0, 0.0)], 3.0, lift) { a, c => on_envelope(gift, w, a, c) }
+                b.stroke(3, [(0.0, 1.5), (0.0, 5.0)], 3.0, lift) { a, c => on_envelope(gift, w, a, c) }
+                b.stroke(3, [(0.0, -5.0), (0.0, -1.5)], 3.0, lift) { a, c => on_envelope(gift, w, a, c) }
+            }
+            .Arms => {
+                let ring: Vec<(f32, f32)> = [((i.to_f32() / 20.0 * std.f32.TAU).cos() * 3.2, (i.to_f32() / 20.0 * std.f32.TAU).sin() * 3.2) for i in 0..20u32]
+                ring.push(ring[0])
+                b.stroke(3, ring, 1.2, lift) { a, c => on_envelope(gift, w, a, c) }
+                for q in [(1.0f32, 0.0f32), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)] { b.stroke(3, [(q.0 * 1.2, q.1 * 1.2), (q.0 * 5.2, q.1 * 5.2)], 1.1, lift + 0.03) { a, c => on_envelope(gift, w, a, c) } }
+            }
+            // Chevrons, one over the other: faster.
+            .Boost => for y in [-4.2f32, -0.8, 2.6] { b.stroke(3, [(-3.6, y - 1.2), (0.0, y + 1.6), (3.6, y - 1.2)], 1.6, lift) { a, c => on_envelope(gift, w, a, c) } }
+        }
+    }
+    let spans: Vec<f32> = if fine { [0.0, 0.3, 0.55, 0.75, 0.88, 0.96, 0.995] } else { [0.0, 0.6, 0.9, 0.99] }
+    let cuts: Vec<f32> = if fine { [1.0, 0.8, 0.55, 0.3, 0.12, 0.03] } else { [1.0, 0.5, 0.1] }
+    if gift == .Arms { for i in 0..3u32 {
+        // Fat fins at its tail: one up, two aslant below.
+        let (sn, cs) = (std.f32.HALF_PI + i.to_f32() / 3.0 * std.f32.TAU).sin_cos()
+        let out = v3(cs, sn, 0.0)
+        b.foil(Foil { root: out.scale(3.0).add(v3(0.0, 0.0, 6.6)), tip: out.scale(9.4).add(v3(0.0, 0.0, 9.6)), chord: 6.4, taper: 0.62, round: 3.0, hang: 0.4, thick: (0.24, 0.20) }, spans, cuts) { t, _u, _side => if t > 0.55 && t < 0.88 { 3 } else { 1 } }
+    } }
+    // The basket on its lines, and the rope to the ground.
+    let (floor, brim) = (-14.6f32, -12.6f32)
+    for i in 0..if fine { 8u32 } else { 4 } {
+        let (sn, cs) = ((i.to_f32() + 0.5) * std.f32.TAU / if fine { 8.0 } else { 4.0 }).sin_cos()
+        let from = envelope(gift, v3(cs * 0.80, -0.60, sn * 0.80).normalize_or_zero())
+        b.pipe(5, [from, v3(cs * 1.35, brim, sn * 1.35)], if fine { 0.045 } else { 0.10 }, if fine { 5 } else { 3 }, math.Vec3.Y.cross(v3(cs, 0.0, sn)))
+    }
+    let courses: u32 = if fine { 9 } else { 1 }
+    let sides: u32 = if fine { 32 } else { 8 }
+    let basket: Vec<Vec<math.Vec3>> = []
+    for i in 0..=courses {
+        let e = i.to_f32() / courses.to_f32()
+        let ring: Vec<math.Vec3> = []
+        for j in 0..sides {
+            let (sn, cs) = ((j.to_f32() + 0.5) / sides.to_f32() * std.f32.TAU).sin_cos()
+            let wide = (1.25 + 0.20 * e) * (1.0 + if fine { if (i + j / 2) % 2 == 0 { 0.025f32 } else { -0.025 } } else { 0.0 })
+            ring.push(v3(std.f32.signum(cs) * cs.abs().pow(0.35) * wide, floor + (brim - floor) * e, -std.f32.signum(sn) * sn.abs().pow(0.35) * wide))
+        }
+        basket.push(move ring)
+    }
+    b.kit.loft(basket, true) { i, j => if (i + j / 2) % 2 == 0 { 6 } else { 7 } }
+    b.kit.cap(7, basket[0], math.Vec3.NEG_Y)
+    if fine {
+        let rim: Vec<math.Vec3> = [p for p in basket[courses.to_u64()]]
+        rim.push(rim[0])
+        b.pipe(6, rim, 0.10, 6, math.Vec3.Y)
+        // What it brings stands in it under a cloth of its colour.
+        b.kit.box(0, v3(0.0, brim + 0.15, 0.0), v3(2.2, 1.1, 2.2), 0.18)
+        b.kit.box(3, v3(0.0, brim + 0.17, 0.0), v3(2.24, 1.12, 0.45), 0.05)
+    } else { b.kit.box(0, v3(0.0, brim + 0.15, 0.0), v3(2.2, 1.1, 2.2), 0.18) }
+    b.pipe(5, [v3(0.0, floor, 0.0), v3(0.0, -34.0, 0.0), v3(0.0, -53.0, 0.0), v3(0.0, -72.0, 0.0)], if fine { 0.06 } else { 0.12 }, if fine { 6 } else { 3 }, math.Vec3.X)
+    b.finish(balloon_inks(gift))
+}
