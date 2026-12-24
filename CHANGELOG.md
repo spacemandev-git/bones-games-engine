@@ -8,9 +8,16 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ## [Unreleased]
 
+### Added
+- `par.spread`: `par.chunks` for functions that have no `Tasks` to hand on. Several threads in a browser, one natively.
+- `tools/profile-cpu.mjs GAME`: what the wasm of a game does in a frame and while its world is built, function by function, how often it asks for memory, and the same on a slower processor. `BONES_NAMES=1 tools/build-web.sh` keeps the names it needs.
+
 ### Changed
 - This version is made for Blood 0.0.22. In your checkout: `git pull`, then `blood pkg fetch`; the compiler comes by itself. A project in a folder of its own: `blood toolchain use 0.0.22`, then `blood pkg lock`.
 - Blood 0.0.22 refuses to read a `priv` field of another package (`sealed_field_read`), which it let pass before. If your game does, call the function that package has for it, or keep the value yourself. No public field of Bones changed.
+
+### Faster
+- Materials made of recipes on the processor (`mat.Program.run`, and with it every level of `kit` that names one) take a third less time, and in a browser the threads share them. The pixels are the same.
 
 ### Fixed
 - The web site shows the six new packages of 0.4 with pictures, and `tools/test.sh site` tells when its page lacks one.
