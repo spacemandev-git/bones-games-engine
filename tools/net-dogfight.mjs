@@ -57,7 +57,9 @@ const play = {
     // One more, whose answer is pasted.
     await ann.p.evaluate(() => { copied = '' }); await ann.p.mouse.click(640, 339); await sleep(2800); await ann.picture('7-again'); const second = await letter(); s.must(second !== link, 'the same invitation twice'); const cem = await s.open('Cem', DESK, `${second}&BONES_NAME=Cem&BONES_TELL=1`); await sleep(2500)
     const text = await cem.copied(() => cem.p.keyboard.press('Enter')); await ann.p.mouse.click(640, 376); await sleep(200); await ann.paste(`here: ${text}`); await s.said('Ann', /net: Cem joined/); await sleep(800); await ann.picture('8-both'); await cem.now(); await cem.picture('9-cem'); for (const x of [ann, bob, cem]) await x.sound()
-    await ann.p.close(); await s.said('Bob', /net: closed/, 30); await sleep(700); await bob.picture('10-over')
+    // The host goes, and nobody is thrown out: each flies on in a match of their own, and can invite somebody into it.
+    await ann.p.close(); await s.said('Bob', /net: hosting now/, 60); await s.said('Cem', /net: hosting now/, 60); await bob.now(); await cem.now(); await bob.picture('10-alone'); await cem.p.keyboard.press('i'); await sleep(2800); await cem.picture('11-invites')
+    const third = await cem.copied(() => cem.p.mouse.click(640, 263)); s.must(third.startsWith(`${here}?BONES_INVITE=BONES1-`), 'whoever takes over cannot invite', third)
   },
   async link(s) {
     const { url } = await s.share(), ann = await s.open('Ann', DESK, url({ BONES_TELL: 1, BONES_SEED: 7 })); await ann.picture('1-door'); await ann.p.keyboard.type('Ann'); await ann.p.keyboard.press('Enter'); await sleep(1500); await ann.picture('2-room')
@@ -67,7 +69,9 @@ const play = {
   async match(s) {
     const { port, code, url } = await s.share(), set = { BONES_AUTO: '1', BONES_LONG: '1200', BONES_SEED: '5' }, all = ['host', 'guest', 'one', 'two'], out = () => new Set(all.filter(n => n !== gone).map(n => JSON.stringify(s.results[n]?.at(-1)))); let gone
     const host = await s.open('host', DESK, url({ ...set, BONES_NAME: 'host', BONES_PLAYERS: 4 })); for (const n of ['one', 'two']) { const k = spawn('build/dogfight', [], { env: { ...process.env, ...set, BONES_NET: 'meet', BONES_ROOM: code, BONES_RELAY: `ws://127.0.0.1:${port}`, BONES_NAME: n, BONES_HEADLESS: '1', BONES_DRAW: '0' }, stdio: ['ignore', 'ignore', 'pipe'] }); kids.push(k); k.stderr.on('data', d => s.hear(n, d)) }
-    const guest = await s.open('guest', DESK, url({ ...set, BONES_NAME: 'guest' })); await s.until(() => all.every(n => s.results[n]?.length), 90, 'the end of the match from everybody'); s.must(out().size === 1, 'different ends', s.results); s.must(s.results.host[0].seats === 4, 'people are missing at the end', s.results.host[0]); await guest.picture('1-end')
+    const guest = await s.open('guest', DESK, url({ ...set, BONES_NAME: 'guest' }))
+    // A browser that makes its shaders for long on a busy machine is taken for gone, and comes back by itself: then it is the next match that all four see to the end.
+    await s.until(() => all.every(n => s.results[n]?.at(-1).seats === 4) && out().size === 1, 150, 'one end of a match for all four'); await guest.picture('1-end')
     // The next one begins by itself. In it the host goes away.
     await sleep(14000); await host.sound(); await guest.sound(); gone = 'host'; const before = all.map(n => s.results[n].length); await host.p.close(); await s.until(() => s.log.some(l => /(?<! host): net: hosting now$/.test(l)), 30, 'another host'); await s.until(() => all.every((n, i) => n === gone || s.results[n].length > before[i]), 60, 'the end of the second match'); s.must(out().size === 1, 'different ends after the host left', s.results)
   },

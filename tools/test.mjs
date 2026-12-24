@@ -70,6 +70,8 @@ const suites = {
   world: { run: node('world'), of: ['tools/agent', 'start_world'], guess: 40 },
   // Sixteen players in one room by one link, through an HTTPS proxy: browsers and native games, late, hidden and gone. Then two people with real keys and a thumb.
   share: { run: ['sh', '-c', 'tools/blood build relay.main -o build/relay && tools/blood build start_party.main -o build/start_party && tools/build-web.sh start_party && node tools/net-share.mjs 16 && exec node tools/net-person.mjs'], of: ['lobby', 'net', 'rtc', 'start_party', 'relay', 'engine/rhi/web', 'tools/agent/share.mjs', 'tools/net-share.mjs', 'tools/net-person.mjs'], guess: 140, extra: true, card: true },
+  // The game for the web site, by real keys, mouse and thumb: alone, by a link carried by hand and without any server, by one link for all, and with native games.
+  dogfight: { run: ['sh', '-c', 'tools/blood build relay.main -o build/relay && tools/blood build dogfight.main -o build/dogfight && tools/build-web.sh dogfight && exec node tools/net-dogfight.mjs'], of: ['dogfight', 'lobby', 'net', 'rtc', 'relay', 'engine/rhi/web', 'tools/agent/share.mjs', 'tools/net-dogfight.mjs'], guess: 200, extra: true, card: true },
   // What a machine without a screen and a graphics card can do; then every kind of `bones new`, playtested as it is made.
   bare: { run: node('bare'), of: [...played, 'terrain_demo', 'town_demo', 'hotload', 'tools/dev.sh', 'tools/play.sh'], guess: 60 },
   kinds: { run: node('kinds'), of: [...played, 'engine/kit', 'games/start_'], guess: 170, extra: true },
