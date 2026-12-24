@@ -27,8 +27,8 @@ tools/net-two.sh flight                    # two pilots on this machine; or Form
 Touch shows a stick and buttons. The stick asks for a bank and a climb and the flaps look after themselves; "Direct controls" in the
 hangar moves the surfaces instead. Keys, volumes and quality are in the settings.
 
-Quality starts on Automatic: High natively, Medium in a browser, Low with `BONES_LIGHT=1` (phones: also fewer pixels, less smoke and
-plainer villages); it goes down a level when frames stay late. On an upright phone the dials stand below the mission card.
+Quality starts on Automatic, which finds out what the machine can do (`app.Quality`). `BONES_LIGHT=1` (phones) has less smoke and plainer
+villages. On an upright phone the dials stand below the mission card.
 
 ## How it is put together
 `Sim.step` (sim) turns one word of input per craft into the next state, 60 times a second. Tapes, rollback and the autopilot use only that.
@@ -43,7 +43,7 @@ plainer villages); it goes down a level when frames stay late. On an upright pho
 | loading | the start in 200 short steps (`terrain.Builder`, `foliage.Planter`, villages house by house) behind a moving picture |
 | flight, tools | menus, the race for two, agent (probes, goals, markers); flights and pictures for tests |
 
-For tests: `MISSION=canyon`, `SKIP=ticks`, `BONES_BOT=1` (autopilot), `QUALITY=0..2`, `PAGE=hangar`, `BONES_TIMES=1` (each step of the start), `TRIAL=all` (every mission without
+For tests: `MISSION=canyon`, `SKIP=ticks`, `BONES_BOT=1` (autopilot), `BONES_QUALITY=0..3`, `PAGE=hangar`, `BONES_TIMES=1` (each step of the start), `TRIAL=all` (every mission without
 pictures), `MOTION=mission:tick:pictures:step` (pictures for finding pops), `TOUR=x,z,height,yaw,pitch;…`.
 
 ## Numbers

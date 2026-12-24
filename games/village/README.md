@@ -31,7 +31,7 @@ replayed. `Live` holds physics (phys) and paths (nav), and is always built again
 
 Edit `assets/village.scene` while the game runs: things move at once and the story goes on. `EDIT=1` allows it on the web.
 
-Settings, in the environment or the page's address: `QUALITY=low|medium|high`, `LANG_=de`, `TOUCH=1` shows the stick and the buttons before the first touch, `BOT=1` plays by itself, `FAST=n` runs
+Settings, in the environment or the page's address: `BONES_QUALITY=0` to `3`, `LANG_=de`, `TOUCH=1` shows the stick and the buttons before the first touch, `BOT=1` plays by itself, `FAST=n` runs
 n ticks a frame, `SKIP=n` starts n seconds in (-1: at the film), `REEL=n` keeps a picture every n seconds, `SCREENS=1` checks and
 films every screen in both languages at nine sizes, `HEAR=1` measures the sound of an evening, `TYPE=file` writes the bot's
 evening down as keys for the playtester, `DRY=places` lists what stands where.
