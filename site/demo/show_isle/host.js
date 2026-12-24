@@ -21,7 +21,7 @@ const needs = (adapter, mode) => {
 }
 // tools/build-web.sh writes false here for a game that has no build for several threads.
 const FONTS = []
-const THREADS = true
+const THREADS = false
 // How many helper threads to use: none when the page may not share memory. BONES_THREADS=n in the address asks for n threads in all.
 export const helpers = () => { if (!THREADS || !globalThis.crossOriginIsolated || typeof Worker === 'undefined') return 0; const n = +(new URLSearchParams(location.search).get('BONES_THREADS') || NaN)
   // One core is left for the browser's own work, or a helper that waits for a core would hold up the frame. Seven gained little over three.
@@ -52,12 +52,21 @@ export const threaded = async (url, env, step = () => {}) => {
 // `stopped` is told, in a sentence for the player, when the game cannot go on: it trapped, or the GPU was reset.
 export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   const params = new URLSearchParams(location.search), mode = params.get('BONES_GPU') // low: only what every browser has. none: no GPU
+  // A relay that gives out the game says so in the page (`relay --serve`), and what friends open to get here. Behind such an address `#CODE` is a room:
+  // whoever comes first opens it, everybody else joins. The number of this tab keeps their place when the page is loaded anew.
+  const said = n => document.querySelector(`meta[name=bones-${n}]`)?.content, relay = said('relay'), code = relay && /^#([A-Za-z0-9-]{4,24})$/.exec(location.hash)?.[1], home = { BONES_PAGE: said('page') || location.origin + location.pathname }
+  if (relay) { home.BONES_RELAY = new URL(relay, location.origin + location.pathname).href.replace(/^http/, 'ws'); try { home.BONES_TOKEN = sessionStorage.bones ??= String(crypto.getRandomValues(new BigUint64Array(1))[0]) } catch { } }
+  // What stands before the code of a room in a link to it: BONES_SHARE. With a relay that only the address names, the link has to name it as well.
+  if (relay) home.BONES_SHARE = home.BONES_PAGE + '#'; else if (params.get('BONES_RELAY')) home.BONES_SHARE = home.BONES_PAGE + '?' + new URLSearchParams({ BONES_RELAY: params.get('BONES_RELAY'), BONES_NET: 'meet', BONES_ROOM: '' })
+  if (code) { home.BONES_ROOM = code; home.BONES_NET = 'meet' } if (relay) addEventListener('hashchange', () => location.reload())
   // `gpu=webgl2` in the address takes the way of browsers without WebGPU: webgl.js, which is fetched only then.
   const old = params.get('gpu') === 'webgl2' || !navigator.gpu; if (mode === 'none') throw Error('This browser has no WebGPU')
   // When each step of the start was last done, in seconds. A start of more than ten seconds writes them all to the console, in one line,
   // so that a rare long one names its step; one that has not ended after a minute does so then. Nothing is sent anywhere.
   const begun = performance.now(), secs = () => ((performance.now() - begun) / 1000).toFixed(1), steps = new Map(); let starting = true, slow = 0, slowest = ''
-  const step = n => { if (starting) { steps.delete(n); steps.set(n, secs()) } }, away = () => { if (document.hidden) step('page hidden') }
+  // Measurements: perf.js, fetched for BONES_PROFILE=1 or when somebody presses Ctrl+Alt+P. Else `perf` is null, and nothing is measured.
+  let perf = null; const watch = () => import('./perf.js').then(m => { perf = m.start({ early: [...steps], begun }) }).catch(e => console.warn('[bones] no measurements: ' + (e.message || e))); if (params.get('BONES_PROFILE') === '1') await watch()
+  const step = n => { if (starting) { perf?.step(n); steps.delete(n); steps.set(n, secs()) } }, away = () => { if (document.hidden) step('page hidden') }
   const started = whole => { if (!starting) return; starting = false; if (secs() > 10) console.info(`[bones] a long start, ${whole ? '' : 'not over after '}${secs()} s: ${[...steps].map(([n, t]) => n + ' ' + t).join(', ')}${slow ? `; slowest pipeline ${(slow / 1000).toFixed(1)} s, ${slowest}` : ''}`) }
   away(); document.addEventListener('visibilitychange', away); setTimeout(started, 60000)
   // Chrome starts its sound service only when a page needs it, and `new AudioContext` then stands still for it, half a second in
@@ -132,11 +141,13 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   // next frame until that picture is on the screen.
   // Timers of submits that waited belong to that frame, not to the next one's sum.
   let fresh = false, behind = false, due = false, calm
+  // At the next picture. A page that nobody sees gets none: there the clock below says when.
+  const next = new Set(), soonest = f => { const g = () => { if (next.delete(g)) f() }; next.add(g); requestAnimationFrame(g) }
   const settled = async () => { do { await flush(); fresh = false; await Q.onSubmittedWorkDone(); step('graphics card done') } while (late.length && !quit) }
-  const settle = () => { fresh = false; behind = true; ahead = 0; calm = new Promise(r => { const go = () => { qnow = new Set(); if (!quit) show(); requestAnimationFrame(() => { behind = false; r() }) }; settled().then(go, go) }) }
+  const settle = () => { fresh = false; behind = true; ahead = 0; calm = new Promise(r => { const go = () => { qnow = new Set(); if (!quit) show(); soonest(() => { behind = false; r() }) }; settled().then(go, go) }) }
   // A picture among what waits is shown in its turn, but not when another came a moment ago and one more follows. `state.frames`, by
   // which pages know that there is a picture, leaves out the frames that run ahead of it.
-  let pictures = 0, last = 0, ran = false; const hang = () => { let hung = false; due = false; pictures++; late.push(() => { if (hung) return; hung = true; if (--pictures && performance.now() - last < 200) return; coming = true; const put = () => new Promise(r => { if (!quit) { due = true; show(); last = performance.now(); state.frames++ } requestAnimationFrame(r) }); return Q.onSubmittedWorkDone().then(put, () => {}) }) }
+  let pictures = 0, last = 0, ran = false; const hang = () => { let hung = false; due = false; pictures++; late.push(() => { if (hung) return; hung = true; if (--pictures && performance.now() - last < 200) return; coming = true; const put = () => new Promise(r => { if (!quit) { due = true; show(); last = performance.now(); state.frames++ } soonest(r) }); return Q.onSubmittedWorkDone().then(put, () => {}) }) }
   // A game loads until three frames in a row were shown and have made nothing new. Up to 200 of its frames then run ahead of the picture. Only a first
   // picture that lacks few pipelines, as a loading screen does, is waited for, until it stands on the screen: the next frame may
   // build the world and hold the page for long.
@@ -158,12 +169,12 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   const fill = () => { while (making < crew + (performance.now() - seen) / 25) { const q = first.shift() ?? spare.shift(); if (!q) return; q.start?.() } }
   // The content of a mapped buffer would make the page wait in the same way.
   const mapped = b => b.mapAsync(1).then(() => calm)
-  const show = () => { if (!due) return; due = false; requestAnimationFrame(() => { shown = true }); step(steps.has('first picture') ? 'last picture' : 'first picture'); const E = D.createCommandEncoder(); E.copyTextureToTexture({ texture: T[TEX][1].t }, { texture: ctx.getCurrentTexture() }, [W, H]); Q.submit([E.finish()]) }
+  const show = () => { if (!due) return; due = false; soonest(() => { shown = true }); step(steps.has('first picture') ? 'last picture' : 'first picture'); const E = D.createCommandEncoder(); E.copyTextureToTexture({ texture: T[TEX][1].t }, { texture: ctx.getCurrentTexture() }, [W, H]); Q.submit([E.finish()]) }
   let fence = null, refusals = 0
   // Whether a name stays below the fence: first by its letters, then by what the browser makes of it, which drops tabs, line breaks and
   // leading spaces from an address. Words like `con` are devices on Windows, with any ending, and no game shall work on one system only.
   const DEVICE = /(^|\/)(con|prn|aux|nul|conin\$|conout\$|(com|lpt)[0-9¹²³]) *(\.[^/]*)?(\/|$)/i, address = n => new URL(n, document.baseURI).href
-  const below = name => { const rest = name.slice(fence.length); if (!name.startsWith(fence) || /^($|[ /])|[\x00-\x1f\x7f\\:%?#]|\.\.|\/\//.test(rest) || DEVICE.test(rest)) return false; try { return address(name).startsWith(address(fence || '.')) } catch { return false } }
+  const below = (name, root) => { const rest = name.slice(root.length); if (!name.startsWith(root) || /^($|[ /])|[\x00-\x1f\x7f\\:%?#]|\.\.|\/\//.test(rest) || DEVICE.test(rest)) return false; try { return address(name).startsWith(address(root || '.')) } catch { return false } }
   const reads = [], files = [], ready = new Map(), over = new Map(), drops = [], tried = new WeakMap(), link = params.has('BONES_LINK') ? { in: [], send: () => {}, fast: false, hold: false } : null
   const drop = (k, id) => { const v = get(k, id); if (k === BUF) v.destroy(); if (k === TEX) v.t.destroy(); const s = id & SLOT; T[k][s] = null; gen[k][s] = (gen[k][s] + 1) & 0x7ff; free[k].push(s) }
   // Sends the words of a submit, or gives a promise for the pipelines they still miss. With `look` it only asks for those.
@@ -245,7 +256,7 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   const plat = {
     open: (p, n) => { document.title = str(p, n); return 0 },
     poll: (p, n) => { scripted.length = 0; look(); const k = Math.min(events.length, n / 6 | 0), o = u32(p, n); for (let i = 0; i < k; i++) o.set(events[i], i * 6); events.splice(0, k); return k },
-    size: (p, n) => u32(p, n).set([W, H]), now_ms: () => performance.now(), frame_ms: () => began,
+    size: (p, n) => u32(p, n).set([W, H]), now_ms: () => performance.now(), frame_ms: () => began, mark: (k, a, b, p, n) => perf?.mark(k, a, b, str(p, n)),
     present: () => { readTimers(); due = true },
     capture_mouse: on => { wanted = !!on; if (on) grab(); else document.exitPointerLock?.() },
     gamepad_set: (i, p, n) => { if (i < 8) scripted[i] = f32(p, n).slice() },
@@ -268,7 +279,8 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
     log: (p, n) => console.log(str(p, n)),
     // A fence for names that stand in files of strangers: see file_fence in host.blood. The native host has the same rules.
     file_fence: (p, n, on) => { fence = on ? str(p, n) : null },
-    file_open: (p, n) => { const f = { n: -1 }, name = str(p, n); if (fence !== null && !below(name)) { if (refusals++ < 20) console.log("[bones] not opened, because it does not lie in the game's folder: " + name.slice(0, 200)); f.n = -2; return keep(files, f) } const r = over.get(name) ?? ready.get(name); if (r) return keep(files, { n: r.length, b: r }); fetch(name).then(r => r.ok ? r.arrayBuffer() : Promise.reject()).then(b => { f.b = new Uint8Array(b); f.n = f.b.length }).catch(() => f.n = -2); return keep(files, f) },
+    file_open: (p, n, local = false) => { const f = { n: -1 }, name = str(p, n); if (fence !== null && !below(name, fence) || local && !below(name, '')) { if (refusals++ < 20) console.log("[bones] not opened, because it does not lie in the game's folder: " + name.slice(0, 200)); f.n = -2; return keep(files, f) } const r = over.get(name) ?? ready.get(name); if (r) return keep(files, { n: r.length, b: r }); fetch(name, local || fence !== null ? { redirect: 'error' } : undefined).then(r => r.ok ? r.arrayBuffer() : Promise.reject()).then(b => { f.b = new Uint8Array(b); f.n = f.b.length }).catch(() => f.n = -2); return keep(files, f) },
+    asset_start: (p, n) => plat.file_open(p, n, true), asset_time: () => -1,
     file_start: (p, n) => plat.file_open(p, n), file_time: () => -1,
     file_put: (p, n, v, vn) => { if (vn) over.set(str(p, n), u8(v, vn).slice()); else over.delete(str(p, n)) }, dir_list: () => -1,
     dropped: (p, n) => drops.length ? out(drops.shift(), p, n) : -1,
@@ -276,11 +288,11 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
     file_write: (p, n, d, dn) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([u8(d, dn).slice()])); a.download = str(p, n).split('/').pop(); a.click(); return 0 },
     store_set: (k, kn, p, n) => { try { let s = ''; for (const b of u8(p, n)) s += String.fromCharCode(b); localStorage.setItem('bones:' + location.pathname + ':' + str(k, kn), btoa(s)); return 0 } catch { return -1 } },
     store_get: (k, kn, p, n) => { try { const s = localStorage.getItem('bones:' + location.pathname + ':' + str(k, kn)); if (s === null) return -1; const b = Uint8Array.from(atob(s), c => c.charCodeAt(0)); if (n >= b.length) u8(p, n).set(b); return b.length } catch { return -1 } },
-    env: (k, kn, p, n) => { const v = params.get(str(k, kn)); return v === null ? -1 : out(v, p, n) }, is_web: () => 1, headless: () => +(params.get('BONES_HEADLESS') === '1'),
+    env: (k, kn, p, n) => { const s = str(k, kn), v = s === 'BONES_PAGE' ? home.BONES_PAGE : params.get(s) ?? home[s] ?? null; return v === null ? -1 : out(v, p, n) }, is_web: () => 1, headless: () => +(params.get('BONES_HEADLESS') === '1'),
     // The development link: only the page itself (tools/agent/web-host.mjs) can reach `link`; `fast` runs many undrawn ticks per display frame, `hold` runs none.
     link_recv: (_wait, p, n) => { if (!link) return -1; if (!n) return 0; const l = link.in.shift(); return l === undefined ? 0 : out(l, p, n) }, link_send: (p, n) => link?.send(str(p, n))
   }
-  // Sockets: only WebSocket exists here. Handles start at 1.
+  // Sockets: WebSocket to servers, WebRTC to other browsers and games. Handles start at 1.
   const socks = [], sock = h => socks[h]
   Object.assign(plat, {
     // Fonts for `ui`: FONTS names the files in fonts/ (tools/build-web.sh fills it in), so that nothing is asked for in vain.
@@ -296,10 +308,28 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
     clip_set: (p, n) => { const s = str(p, n); navigator.clipboard?.writeText(s).catch(() => {}) }, clip_get: () => -1,
     typing_at: (x, y, w, h) => { const r = canvas.getBoundingClientRect(); spot = [x * r.width / W, y * r.height / H, w * r.width / W, h * r.height / H]; if (typing && !finger) place() },
     languages: (p, n) => { const s = (navigator.languages ?? [navigator.language]).join(','); return out(s, p, n) },
-    net_udp: () => -1, net_port: () => 0, net_wait: () => {}, net_nearby: () => 0, net_random: (p, n) => { u8(p, n).set(crypto.getRandomValues(new Uint8Array(n >>> 0))) },
+    net_udp: () => -1, net_port: () => 0, net_wait: () => {}, net_nearby: () => 0, net_addresses: () => 0, net_lookup: () => 0, net_random: (p, n) => { u8(p, n).set(crypto.getRandomValues(new Uint8Array(n >>> 0))) },
     net_ws: (p, n) => { const s = { q: [], state: 0 }; try { s.w = new WebSocket(str(p, n)) } catch { return -1 } s.w.binaryType = 'arraybuffer'; s.w.onopen = () => s.state = 1; s.w.onclose = s.w.onerror = () => s.state = 2; s.w.onmessage = e => { if (typeof e.data !== 'string' && s.q.length < 4096) s.q.push(new Uint8Array(e.data)) }; return keep(socks, s) },
-    net_state: h => sock(h)?.state ?? 2, net_close: h => { sock(h)?.w.close(); if (sock(h)) socks[h] = null },
-    net_send: (h, _ip, _port, p, n) => { const s = sock(h); if (s?.state !== 1 || s.w.bufferedAmount > 1 << 20) return -1; s.w.send(u8(p, n).slice()); return 0 },
+    // A direct line. What the two sides tell each other is a card (`engine/net/direct.blood`): "1 name password print", then a line for each address, "h" our own,
+    // "s" as a STUN server sees it. The rest of a session description is the same for all of them, so it is written here.
+    net_peer: (calls, p, n) => { const stun = str(p, n); let c; try { c = new RTCPeerConnection({ iceServers: stun ? [{ urls: stun }] : [] }) } catch { return -1 }
+      const s = { q: [], state: 0, c, calls, places: [], theirs: [] }; s.w = c.createDataChannel('bones', { negotiated: true, id: 0, ordered: false, maxRetransmits: 0 }); s.w.binaryType = 'arraybuffer'
+      s.w.onopen = () => s.state = 1; const over = () => s.state = 2; s.w.onclose = s.w.onerror = over; // Whoever answers a letter that people carry waits minutes for the other side. Until it stands a line that "failed" is tried again; whoever asked for it gives it up.
+      c.onconnectionstatechange = () => { if (c.connectionState === 'closed' || c.connectionState === 'failed' && s.state) over(); else if (c.connectionState === 'failed') setTimeout(() => { for (const l of s.theirs) s.try?.(l) }, 1000) }
+      s.w.onmessage = e => { if (typeof e.data !== 'string' && s.q.length < 4096) s.q.push(new Uint8Array(e.data)) }
+      c.onicecandidate = e => { const [, , proto, , ip, port, , typ] = (e.candidate?.candidate ?? '').split(' '); if (/^udp$/i.test(proto) && /^(host|srflx)$/.test(typ) && s.places.length < 12) s.places.push(`${typ[0]} ${ip} ${port}`) }
+      s.mine = () => c.setLocalDescription().then(() => { const t = c.localDescription.sdp, f = k => RegExp(`^a=${k}(.*)$`, 'm').exec(t)[1].trim(); s.card = `1 ${f('ice-ufrag:')} ${f('ice-pwd:')} ${f('fingerprint:sha-256 ').replaceAll(':', '').toLowerCase()}` })
+      s.after = calls ? s.mine().catch(over) : Promise.resolve(); s.over = over; return keep(socks, s) },
+    net_card: (h, p, n) => { const s = sock(h); return s?.card ? out([s.card, ...s.places].join('\n'), p, n) : 0 },
+    net_meet: (h, p, n) => { const s = sock(h); if (!s?.c) return -1; const [head, ...places] = str(p, n).split('\n'), m = /^1 ([\w+/-]{4,256}) ([\w+/-]{22,256}) ([0-9a-f]{64})$/.exec(head); if (!m) return -1
+      const line = l => { const [, k, ip, port] = /^([hs]) ([\w.:-]{1,64}) (\d{1,5})$/.exec(l) ?? []; return k && `candidate:${k === 'h' ? 1 : 2} 1 udp ${k === 'h' ? 2130706431 : 1694498815} ${ip} ${port} typ ${k === 'h' ? 'host' : 'srflx raddr 0.0.0.0 rport 0'}` }
+      const add = places.filter(l => !s.theirs.includes(l) && line(l)).slice(0, 12), first = !s.met; s.met = true; s.theirs.push(...add)
+      const sdp = ['v=0', 'o=- 1 1 IN IP4 127.0.0.1', 's=-', 't=0 0', 'a=group:BUNDLE 0', 'm=application 9 UDP/DTLS/SCTP webrtc-datachannel', 'c=IN IP4 0.0.0.0', 'a=mid:0', `a=ice-ufrag:${m[1]}`, `a=ice-pwd:${m[2]}`,
+        `a=fingerprint:sha-256 ${m[3].toUpperCase().match(/../g).join(':')}`, `a=setup:${s.calls ? 'active' : 'actpass'}`, 'a=sctp-port:5000', 'a=max-message-size:262144', ''].join('\r\n')
+      if (first) s.after = s.after.then(() => s.c.setRemoteDescription({ type: s.calls ? 'answer' : 'offer', sdp })).then(() => s.calls || s.mine()).catch(s.over)
+      s.try = l => s.after = s.after.then(() => s.c.addIceCandidate({ candidate: line(l), sdpMid: '0' })).catch(() => {}); add.forEach(s.try); return 0 },
+    net_state: h => sock(h)?.state ?? 2, net_close: h => { const s = sock(h); if (s) { s.w.close(); s.c?.close(); socks[h] = null } },
+    net_send: (h, _ip, _port, p, n) => { const s = sock(h); if (s?.state !== 1 || s.w.bufferedAmount > (s.c ? 1 << 16 : 1 << 20)) return -1; try { s.w.send(u8(p, n).slice()) } catch { return -1 } return 0 },
     net_recv: (h, f, fn, p, n) => { const b = sock(h)?.q.shift(); if (!b) return -1; u32(f, fn).fill(0); const k = Math.min(b.length, n >>> 0); u8(p, n).set(b.subarray(0, k)); return k }
   })
   const at = e => { const r = canvas.getBoundingClientRect(); return [(e.clientX - r.left) * W / r.width, (e.clientY - r.top) * H / r.height] }
@@ -333,10 +363,13 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   // Browsers report only the first button down and the last one up as such; the others come as moves with other `buttons`.
   let held = 0; const press = (now, x, y) => { for (const [bit, code] of [[1, 1], [4, 2], [2, 3], [8, 4], [16, 5]]) if ((now ^ held) & bit) ev(now & bit ? 5 : 6, code, x, y); held = now }
   canvas.addEventListener('pointermove', e => { const [x, y] = at(e); if (e.pointerType === 'touch') return ev(12, e.pointerId, x, y); finger = false; ev(3, 0, x, y); ev(4, 0, e.movementX, e.movementY); press(e.buttons, x, y) })
-  canvas.addEventListener('pointerdown', e => { wake(); finger = e.pointerType === 'touch'; if (!finger) grab(); else if (locked) { told = performance.now(); document.exitPointerLock(); return } const [x, y] = at(e); canvas.setPointerCapture?.(e.pointerId); if (finger) ev(11, e.pointerId, x, y); else press(e.buttons, x, y) })
+  canvas.addEventListener('pointerdown', e => { wake(); finger = e.pointerType === 'touch'; if (!finger) grab(); else if (locked) { told = performance.now(); document.exitPointerLock(); return } const [x, y] = at(e); if (finger) ev(11, e.pointerId, x, y); else press(e.buttons, x, y)
+    // A caught mouse cannot be captured as well: browsers throw then.
+    try { canvas.setPointerCapture?.(e.pointerId) } catch {} })
   for (const n of ['pointerup', 'pointercancel']) canvas.addEventListener(n, e => { const [x, y] = at(e); if (e.pointerType === 'touch') ev(13, e.pointerId, x, y); else press(n === 'pointerup' ? e.buttons : 0, x, y) })
   canvas.addEventListener('wheel', e => { ev(7, 0, -e.deltaX / 100, -e.deltaY / 100); e.preventDefault() }, { passive: false }); canvas.addEventListener('contextmenu', e => e.preventDefault())
   const env = {}; for (const [k, f] of Object.entries(gpu)) env['bones_gpu_' + k] = safe(f, k === 'submit' || k === 'read_poll' ? -1 : 0); for (const [k, f] of Object.entries(plat)) env['bones_plat_' + k] = safe(f)
+  perf?.functions(env)
   const threads = await threaded(wasmUrl.replace(/\.wasm$/, '.threads.wasm'), env, step)
   if (threads) {
     X = threads.X; mem = threads.memory; shared = true
@@ -354,6 +387,17 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   const picture = async () => { if (behind) await calm; const w = W, h = H, row = Math.ceil(w / 64) * 256, b = D.createBuffer({ size: row * h, usage: 9 }), E = D.createCommandEncoder(); E.copyTextureToBuffer({ texture: T[TEX][1].t }, { buffer: b, bytesPerRow: row }, [w, h]); Q.submit([E.finish()])
     await mapped(b); const p = new Uint8Array(b.getMappedRange()), rgba = new Uint8ClampedArray(w * h * 4); for (let y = 0, o = 0; y < h; y++) for (let i = y * row, end = i + w * 4; i < end; i += 4, o += 4) { rgba[o] = p[i + 2]; rgba[o + 1] = p[i + 1]; rgba[o + 2] = p[i]; rgba[o + 3] = 255 } b.destroy(); return { w, h, rgba } }
   const game = X.bones_start(); step('game started'); if (late.length) settle(); const state = { frames: 0, errors: () => errCount, text: () => errs, busy: () => behind, threads: () => 1 + (threads ? X.bones_helpers() : 0), device: D, link, picture }
-  const loop = t0 => { if (quit) return; seen = performance.now(); if (!ran) step('first frame'); if (starting && !behind && quiet > 2) started(true); if (link?.hold || behind && (quiet > 2 || soon() || ahead++ > 200)) return requestAnimationFrame(loop); if (!behind) fit(); began = t0; do { made = false; try { X.bones_frame(game) } catch (e) { quit = true; threads?.end(); stopped('The game stopped: ' + (e.message || e)); throw e } ran = true; if (!behind && due) state.frames++; if (quiet < 3) quiet = made || !due ? 0 : quiet + 1; if (late.length && due) hang(); if (!behind) { if (fresh) settle(); else show() } } while (!behind && link?.fast && performance.now() - t0 < 14); requestAnimationFrame(loop) }
+  const frame = () => X.bones_frame(game)
+  const measure = () => { if (!perf) return; X = perf.game(X); state.perf = perf.join({ device: D, adapter: D.adapterInfo ?? adapter?.info, size: () => [W, H], threads: state.threads, memory: () => mem.buffer.byteLength, late: () => late.length, loading: () => starting, errors: () => errCount }) }; measure()
+  addEventListener('keydown', e => { if (e.ctrlKey && e.altKey && e.code === 'KeyP' && !perf) { e.stopImmediatePropagation(); watch().then(measure) } }, true)
+  // Whoever plays with others goes on 20 times a second while the graphics card is busy with something new: they would take a longer silence for a farewell.
+  const talks = () => socks.some(s => s)
+  const round = t0 => { seen = performance.now(); if (!ran) step('first frame'); if (starting && !behind && quiet > 2) started(true); if (link?.hold || behind && (quiet > 2 && !(t0 - began > 45 && talks()) || soon() || ahead++ > 200)) return; if (!behind) fit(); began = t0; do { made = false; try { frame() } catch (e) { quit = true; threads?.end(); stopped('The game stopped: ' + (e.message || e)); throw e } ran = true; if (!behind && due) state.frames++; if (quiet < 3) quiet = made || !due ? 0 : quiet + 1; if (late.length && due) hang(); if (!behind) { if (fresh) settle(); else show() } } while (!behind && link?.fast && performance.now() - t0 < 14) }, loop = t0 => { if (quit) return; round(t0); requestAnimationFrame(loop) }
+  // Browsers draw nothing for a page that nobody sees, and its game would stand still while the others in the room wait for it. As long as it talks to somebody
+  // it goes on, 20 times a second, by the clock of a worker, which browsers do not slow down. A phone that puts the whole browser to sleep stops it all the same.
+  let beat = null; const unseen = () => { if (document.hidden && !quit && !link && talks()) { if (!beat) { beat = new Worker(URL.createObjectURL(new Blob(['setInterval(()=>postMessage(0),50)'], { type: 'text/javascript' }))); beat.onmessage = () => { if (quit) { beat?.terminate(); beat = null } else if (document.hidden) { for (const g of [...next]) g(); if (performance.now() - seen > 40) round(performance.now()) } } } } else { beat?.terminate(); beat = null } }
+  document.addEventListener('visibilitychange', unseen)
+  // Who closes the page says goodbye first, in one last frame, or the others would wait for them (Online.begin). Shown again from the browser's memory it starts anew.
+  let left = false; addEventListener('pagehide', () => { if (quit || !ran || !talks()) return; left = true; home.BONES_LEAVING = '1'; try { frame() } catch { } }); addEventListener('pageshow', e => { if (e.persisted && left) location.reload() })
   requestAnimationFrame(loop); return state
 }

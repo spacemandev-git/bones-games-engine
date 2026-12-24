@@ -10,18 +10,18 @@ cd "$(dirname "$0")/.."; here=$PWD
 want=; case "${1:-}" in --demos) want=all; shift ;; --demos=*) want=${1#--demos=}; shift ;; esac
 out=${1:?usage: tools/build-site.sh [--demos[=NAME,NAME]] OUT}
 if [ -n "$want" ]; then
-  w=build/site-demos; rm -rf "$w"; tools/small-ws.sh "$w"
+  w=build/site-demos; rm -rf "$w"; set --
+  for d in $(sed -e '/^#/d' -e 's/|.*//' site/demos.txt); do [ ! -f "$d/package.blood" ] || set -- "$@" "$d"; done; tools/small-ws.sh "$w" "$@"
   for d in $(sed -e '/^#/d' -e 's/|.*//' site/demos.txt); do
     g=${d##*/}; [ "$want" = all ] || case ",$want," in *",$g,"*) ;; *) continue ;; esac
     if [ ! -f "$d/package.blood" ]; then echo "$g: there is no $d yet"; continue; fi
-    cp -R "$d" "$w/games/"; [ ! -d "${d}_api" ] || cp -R "${d}_api" "$w/games/"; (cd "$w" && tools/build-web.sh "$g" "$here/build/site-demos/out/$g"); o=site/demo/$g; mkdir -p "$o"; find "$o" -type f ! -name 'film.*' -delete  # the film is made by tools/film-demo.sh
+    (cd "$w" && tools/build-web.sh "$g" "$here/build/site-demos/out/$g"); o=site/demo/$g; mkdir -p "$o"; find "$o" -type f ! -name 'film.*' -delete  # the film is made by tools/film-demo.sh
     cp -R "$w/out/$g/." "$o/"; gzip -9nc "$o/game.wasm" > "$o/game.wasm.gzip"; [ ! -f "$o/game.threads.wasm" ] || gzip -9nc "$o/game.threads.wasm" > "$o/game.threads.wasm.gzip"
     gzip -9nc "$o/wgsl.wasm" > site/demo/wgsl.wasm.gzip; cp "$o/webgl.js" site/demo/; chmod 644 site/demo/w*  # one copy for all demos
     rm -f "$o/game.wasm" "$o/game.threads.wasm" "$o/index.html" "$o/isolate.js" "$o"/perf*.js "$o/webgl.js" "$o/wgsl.wasm"; chmod 644 "$o"/*.wasm.gzip
     if [ ! -f "$d/still.webp" ]; then echo "$g: no $d/still.webp"
     elif command -v cwebp >/dev/null; then cwebp -quiet -q 74 -resize 960 0 "$d/still.webp" -o "$o/small.webp"
     else ffmpeg -v error -y -i "$d/still.webp" -vf scale=960:-2 -quality 74 "$o/small.webp"; fi
-    rm -rf "$w/games/$g"
   done
   rm -rf "$w"
 fi

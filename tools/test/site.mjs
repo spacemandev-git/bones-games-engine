@@ -2,7 +2,7 @@
 // Layout at phone, tablet and desk sizes in Chromium and WebKit (nothing cut off, touch targets, weight, layout jumps), then the
 // three ways to show a demo, and every failure that must end in the film. --serve only serves OUT, with the byte ranges that
 // Safari wants for films; there, ?try=NAME presses the button of a demo by itself, uses its stick, and prints what became of it,
-// for browsers that no tool can drive, such as the iPhone simulator: xcrun simctl openurl booted ADDRESS?try=voyage. WebKit: npx playwright-core install webkit
+// for browsers that no tool can drive, such as the iPhone simulator: xcrun simctl openurl booted ADDRESS?try=show_isle. WebKit: npx playwright-core install webkit
 import { createServer } from 'node:http'; import { readFileSync, existsSync, mkdirSync } from 'node:fs'; import { join, extname } from 'node:path'; import { gzipSync } from 'node:zlib'
 import { webkit } from 'playwright-core'; import { launch } from '../browser.mjs'
 const args = process.argv.slice(2), opt = n => args.find(a => a === '--' + n || a.startsWith(`--${n}=`))?.replace(/^[^=]*=?/, ''), root = args.find(a => !a.startsWith('--')), only = opt('only') || '', dir = opt('pictures')
@@ -78,13 +78,13 @@ const slow = () => { const own = window.requestAnimationFrame; if (window !== to
 const blank = () => { if (window === top) return; const own = GPUCommandEncoder.prototype.copyTextureToBuffer; GPUCommandEncoder.prototype.copyTextureToBuffer = function (s, d, z) { if (z[0] < 100) return own.call(this, s, d, z) } }
 const pocket = phone(390, 664), desk = { viewport: { width: 1280, height: 800 } }
 const cases = [
-  ['full on a desk', 'chromium', desk, 'voyage', '', null, 'live'], ['light, own fingers', 'chromium', pocket, 'voyage', '', null, 'live'], ['light on its side', 'chromium', phone(750, 342), 'voyage', '', null, 'live'],
-  ['film asked for', 'chromium', desk, 'voyage', '?demo=film', null, 'film'],
-  ['second visit, live', 'chromium', desk, 'voyage', '', null, 'live'], ['second visit, film asked for', 'chromium', desk, 'voyage', '?demo=film', null, 'film'], ['second visit, no adapter', 'chromium', pocket, 'voyage', '', noAdapter, 'film'], ['second visit, trapped', 'chromium', pocket, 'voyage', '', trap, 'film'],
-  ['no WebGPU, phone', 'chromium', pocket, 'voyage', '', strip, 'film'], ['no WebGPU, WebKit', 'webkit', pocket, 'voyage', '', null, 'film'], ['no WebGPU, WebKit, side', 'webkit', phone(750, 342), 'voyage', '', null, 'film'], ['no WebGPU, desk', 'webkit', desk, 'voyage', '', null, 'film'],
-  ['no adapter', 'chromium', pocket, 'voyage', '', noAdapter, 'film'], ['no device', 'chromium', pocket, 'voyage', '', noDevice, 'film'], ['device lost', 'chromium', pocket, 'voyage', '', lost, 'film'], ['trapped', 'chromium', pocket, 'voyage', '', trap, 'film'],
-  ['blank picture', 'chromium', pocket, 'voyage', '', blank, 'film'], ['start hangs', 'chromium', pocket, 'voyage', '', still, 'offer'], ['five frames a second', 'chromium', pocket, 'voyage', '', slow, 'offer']]
-const page = readFileSync(join(root, 'index.html'), 'utf8'); for (const id of new Set([...page.matchAll(/data-live="(\w+)"/g)].map(m => m[1]))) if (id !== 'voyage') cases.push([`${id} on a phone`, 'chromium', pocket, id, '', null, 'live'])
+  ['full on a desk', 'chromium', desk, 'show_isle', '', null, 'live'], ['light, own fingers', 'chromium', pocket, 'show_isle', '', null, 'live'], ['light on its side', 'chromium', phone(750, 342), 'show_isle', '', null, 'live'],
+  ['film asked for', 'chromium', desk, 'show_isle', '?demo=film', null, 'film'],
+  ['second visit, live', 'chromium', desk, 'show_isle', '', null, 'live'], ['second visit, film asked for', 'chromium', desk, 'show_isle', '?demo=film', null, 'film'], ['second visit, no adapter', 'chromium', pocket, 'show_isle', '', noAdapter, 'film'], ['second visit, trapped', 'chromium', pocket, 'show_isle', '', trap, 'film'],
+  ['no WebGPU, phone', 'chromium', pocket, 'show_isle', '', strip, 'film'], ['no WebGPU, WebKit', 'webkit', pocket, 'show_isle', '', null, 'film'], ['no WebGPU, WebKit, side', 'webkit', phone(750, 342), 'show_isle', '', null, 'film'], ['no WebGPU, desk', 'webkit', desk, 'show_isle', '', null, 'film'],
+  ['no adapter', 'chromium', pocket, 'show_isle', '', noAdapter, 'film'], ['no device', 'chromium', pocket, 'show_isle', '', noDevice, 'film'], ['device lost', 'chromium', pocket, 'show_isle', '', lost, 'film'], ['trapped', 'chromium', pocket, 'show_isle', '', trap, 'film'],
+  ['blank picture', 'chromium', pocket, 'show_isle', '', blank, 'film'], ['start hangs', 'chromium', pocket, 'show_isle', '', still, 'offer'], ['five frames a second', 'chromium', pocket, 'show_isle', '', slow, 'offer']]
+const page = readFileSync(join(root, 'index.html'), 'utf8'); for (const id of new Set([...page.matchAll(/data-live="(\w+)"/g)].map(m => m[1]))) if (id !== 'show_isle') cases.push([`${id} on a phone`, 'chromium', pocket, id, '', null, 'live'])
 // Demos without a 3D scene play without WebGPU too, and take the one copy of what that needs.
 for (const [, id] of page.matchAll(/data-live="(\w+)"[^>]*? data-flat/g)) cases.push([`${id} without WebGPU`, 'chromium', desk, id, '', strip, 'live'], [`${id} without WebGPU on a phone`, 'chromium', pocket, id, '', strip, 'live'], [`${id} without an adapter`, 'chromium', desk, id, '', noAdapter, 'live'])
 async function demo([name, engine, how, id, query, broken, want], b) {
