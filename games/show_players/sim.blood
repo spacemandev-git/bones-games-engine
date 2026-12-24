@@ -1,0 +1,161 @@
+/// The little game, as one player plays it: three coins open the gate, and behind it stands the crown. A plain value without any picture: a page holds
+/// one for each player, copies it, and plays it as fast as it likes. It answers the requests of the link, see `agent.Inside`.
+namespace show_players
+
+/// What a visitor may plant.
+@derive(Copy, Eq) enum Bug { None, Wall, Patch, Gate, Coins, Number }
+const BUGS: [Bug; 6] = [Bug.None, Bug.Wall, Bug.Patch, Bug.Gate, Bug.Coins, Bug.Number]
+const TICK: f32 = 0.016666668
+/// Metres per second.
+const PACE: f32 = 4.2
+/// Radians the view turns for each pixel of mouse travel.
+const TURN: f32 = 0.0025
+const NEAR: f32 = 0.9
+
+/// How a tick looked, for the picture. `stopped`: it wanted to walk to the north, and something stood there.
+@derive(Copy) struct Step { pos: math.Vec3, yaw: f32, coins: u8, gate: f32, grounded: bool, held: bool, up: f32, stopped: bool }
+@derive(Copy) struct Keys { ahead: bool = false, back: bool = false, left: bool = false, right: bool = false, jump: bool = false }
+
+struct Sim {
+    agent: agent.Inside
+    bug: Bug
+    world: phys.World
+    body: phys.Character
+    gate_body: u32
+    keys: Keys = Keys {}
+    /// Where the feet were in the last tick.
+    at: math.Vec3 = START
+    /// The jump key went down in this tick.
+    leaps: bool = false
+    yaw: f32 = 0.0
+    view: f32 = 0.0
+    nod: f32 = -0.25
+    /// A bit for each coin that has been taken, how many the game counts, and the most it has ever counted.
+    got: u8 = 0
+    coins: u32 = 0
+    most: u32 = 0
+    gate: f32 = 0.0
+    held: bool = false
+    crown: bool = false
+    /// Every tick since the start; not kept while the keys are learnt.
+    tape: Vec<Step> = []
+    taping: bool = true
+}
+/// A new game from the line of its episode; its variant is the fault.
+fn Sim.new(line: str) -> Sim {
+    let a = agent.Inside.new(line, 1280, 720)
+    let bug = BUGS[a.variant() % BUGS.len()]
+    let (w, gate) = garden(bug == .Wall)
+    let body = w.character(phys.CharacterDesc { pos: START, radius: 0.32, height: 1.7, jump_height: 0.9, coyote: 0.0 })
+    // Links what was just built: before that a ray hits nothing, and one would see through every wall.
+    body.step(mut w, phys.Walk {})
+    let s = Sim { agent: a, bug, world: w, body, gate_body: gate }
+    for c in [("ahead", app.KEY_W), ("left", app.KEY_A), ("back", app.KEY_S), ("right", app.KEY_D), ("jump", app.KEY_SPACE)] { s.agent.of.control(c.0, c.1) }
+    s.agent.of.mouse_look(TURN)
+    s.agent.of.bounds(math.Vec3.new(-WIDE - 1.0, -3.0, -DEEP - 1.0), math.Vec3.new(WIDE + 1.0, 12.0, DEEP + 1.0))
+    s.tell()
+    s
+}
+/// Answers a request of `pilot` and `tester`, playing as many ticks as it asks for.
+fn Sim.ask(mut s: Sim, request: str) -> std.json.Value {
+    s.agent.hear(request)
+    while s.agent.goes() {
+        for e in s.agent.inputs() { s.input(e) }
+        s.step()
+        s.tell()
+        s.agent.end()
+    }
+    std.json.Value.parse(s.agent.answer()) ?? std.json.Value.Null
+}
+fn Sim.input(mut s: Sim, e: app.Event) {
+    if e.kind == app.EV_MOUSE_DELTA {
+        s.view -= e.x * TURN
+        s.nod = (s.nod - e.y * TURN).clamp(-1.2, 0.3)
+    }
+    if e.kind != app.EV_KEY_DOWN && e.kind != app.EV_KEY_UP { return }
+    let on = e.kind == app.EV_KEY_DOWN
+    match e.code {
+        app.KEY_W => s.keys.ahead = on
+        app.KEY_S => s.keys.back = on
+        app.KEY_A => s.keys.left = on
+        app.KEY_D => s.keys.right = on
+        app.KEY_SPACE => {
+            s.leaps = on && !s.keys.jump
+            s.keys.jump = on
+        }
+        _ => {}
+    }
+}
+fn Sim.step(mut s: Sim) {
+    let k = s.keys
+    let (x, y) = ((if k.right { 1.0f32 } else { 0.0 }) - if k.left { 1.0 } else { 0.0 }, (if k.ahead { 1.0f32 } else { 0.0 }) - if k.back { 1.0 } else { 0.0 })
+    let go = seq.heading(s.view, 0.0).scale(y).add(math.Vec3.new(s.view.cos(), 0.0, -(s.view.sin())).scale(x))
+    if s.held { go = math.Vec3.ZERO }
+    s.body.step(mut s.world, phys.Walk { go: go.normalize_or_zero().scale(PACE), jump: s.leaps && !s.held })
+    s.leaps = false
+    if go.length_sq() > 0.01 { s.yaw += seq.wrap(seq.yaw_of(go) - s.yaw).clamp(-14.0 * TICK, 14.0 * TICK) }
+    let (was, feet) = (s.at, s.body.pos)
+    s.at = feet
+    for i in 0..3u64 { if s.got & (1u8 << i.to_u8()) == 0 && feet.distance(COINS[i]) < NEAR {
+        s.got |= 1u8 << i.to_u8()
+        s.coins += 1
+        s.agent.cue_at("coin", feet)
+    } }
+    // The faults. A garden without its rotten piece is made in `garden`.
+    if s.bug == .Patch && s.body.grounded && feet.distance(PATCH) < PATCH_WIDE { s.held = true }
+    if s.bug == .Coins && math.Vec3.new(feet.x - SPOUT.x, 0.0, feet.z - SPOUT.z).length() < 2.0 { s.coins = 0 }
+    s.most = std.num.max(s.most, s.coins)
+    if s.most >= 3 && s.bug != .Gate && s.gate < 1.0 {
+        if s.gate == 0.0 { s.agent.cue_at("gate", feet) }
+        s.gate = (s.gate + 0.012).min(1.0)
+        if s.gate >= 1.0 { s.world.remove(s.gate_body) }
+    }
+    if feet.distance(CROWN) < 1.3 && !s.crown {
+        s.crown = true
+        s.agent.of.done("found the crown")
+    }
+    if s.taping { s.tape.push(Step { pos: feet, yaw: s.yaw, coins: s.got, gate: s.gate, grounded: s.body.grounded, held: s.held, up: s.body.vel.y, stopped: go.z < -0.4 && was.z - feet.z < 0.01 }) }
+}
+/// The last tick at which the figure ran against the gate although all three coins had been its own for two seconds. Where the gate is open that cannot be.
+fn Sim.waits(s: Sim) -> Option<u64> {
+    let (out, since, ran) = (Option<u64>.None, 0u64, 0u64)
+    for i in 0..s.tape.len() {
+        let q = s.tape[i]
+        since = if q.coins == 7 { since + 1 } else { 0 }
+        ran = if q.stopped && (q.pos.x - GATE_AT.x).abs() < 0.7 && q.pos.z > GATE_AT.z && q.pos.z < GATE_AT.z + 0.6 { ran + 1 } else { 0 }
+        if since > 120 && ran >= 6 { out = .Some(i) }
+    }
+    out
+}
+/// Names what matters, as every game does.
+fn Sim.tell(mut s: Sim) {
+    let feet = s.body.pos
+    let t = s.agent
+    t.of.player(feet, s.yaw)
+    t.of.heading(s.view)
+    let rot = math.Quat.from_rotation_y(s.view).mul(math.Quat.from_rotation_x(s.nod))
+    let head = feet.add(math.Vec3.new(0.0, 1.5, 0.0))
+    t.eye(head.add(rot.mul_vec3(math.Vec3.new(0.0, 0.0, 4.0))), rot, 1.0, 1.7777778)
+    for i in 0..3u64 {
+        let got = s.got & (1u8 << i.to_u8()) != 0
+        if !got { t.of.marker(NAMES[i], COINS[i]) }
+        t.of.goal(NAMES[i], got)
+    }
+    t.secret("crown")
+    t.of.entity("crown", CROWN, "shining")
+    t.of.goal("crown", s.crown)
+    t.of.probe("coins", s.coins.to_f32())
+    t.of.probe("share", if s.bug == .Number { (s.coins.to_f32() - 1.0) / (s.coins.to_f32() - 1.0) } else { s.coins.to_f32() / 3.0 })
+    t.promise("coins are never lost", s.coins >= s.most)
+    look_about(mut t, s.world, s.body.body, s.gate_body)
+    s.agent = t
+}
+/// What stands between an eye and a thing. The gate has bars, and one sees through.
+fn look_about(mut a: agent.Inside, w: phys.World, me: u32, gate: u32) {
+    a.walls { _, from, to =>
+        let d = to.sub(from)
+        let far = d.length()
+        far > 0.2 && w.ray_if(from, d.scale(1.0 / far), far - 0.1, phys.Filter { skip: me }, { id => id != gate }) is .Some(_)
+    }
+}
+const NAMES: [str; 3] = ["coin 1", "coin 2", "coin 3"]

@@ -1,0 +1,169 @@
+/// Four programs at the table, each with a game of its own, and the proof of what they find. The players and what they are told are those of
+/// `tools/bones players`; only the games are here, in the page, and not in processes of their own.
+namespace show_players
+
+const WHO: [(str, tester.Kind); 4] = [("newcomer", tester.Kind.Newcomer), ("explorer", tester.Kind.Explorer), ("hurried", tester.Kind.Hurried), ("rule breaker", tester.Kind.RuleBreaker)]
+/// Ticks of a round.
+const ROUND: u64 = 5400
+
+/// What a player says it does, from a tick on, and how that went.
+struct Line { tick: u64, says: str, ok: bool = true, why: str = "" }
+/// One player, its round, and what the picture needs to show it.
+struct Player {
+    who: str
+    role: tester.Role
+    seat: tester.Seat
+    body: tester.Body
+    sim: Sim
+    episode: str
+    lines: Vec<Line> = []
+    /// Ticks of all rounds before this one.
+    before: u64 = 0
+}
+struct Table {
+    bug: Bug
+    seed: u64
+    model: pilot.Model
+    team: tester.Team = tester.Team {}
+    players: Vec<Player> = []
+    /// Findings already proven or thrown away, and tries already weighed.
+    judged: u64 = 0
+    weighed: u64 = 0
+    /// The first fault that a replay has shown again.
+    proven: Option<tester.Finding> = Option.None
+    unproven: u32 = 0
+    /// Ticks this had taken since the players began.
+    when: u64 = 0
+}
+
+/// Answers like `Sim.ask`, and keeps and brings back copies: the trial of the keys goes back after each.
+fn studied(mut s: Sim, mut kept: Vec<Sim>, request: str) -> std.json.Value {
+    if request.starts_with("save ") || request.starts_with("load ") {
+        let k = std.num.parse_u64(request[5..request.len()]) ?? 0
+        if request.starts_with("load ") { s = kept[k].clone() } else if k < kept.len() { kept[k] = s.clone() } else { kept.push(s.clone()) }
+        return std.json.Value.parse("{\"ok\":true}") ?? std.json.Value.Null
+    }
+    s.ask(request)
+}
+/// Tries the keys of the game, as the tool does before the first round.
+fn study() -> pilot.Model {
+    let s = Sim.new("1 0 senses=1 cut=1000000")
+    s.taping = false
+    let kept: Vec<Sim> = []
+    pilot.learn({ q => .Ok(studied(mut s, mut kept, q)) }, 1280.0, 720.0) catch { pilot.Gone { .. } => pilot.Model { controls: [] } }
+}
+/// The line that begins a round: seed, variant, senses.
+fn episode(seed: u64, bug: Bug) -> str { "$seed ${(BUGS.find_index({ b => b == bug }) ?? 0)} senses=1 cut=1000000" }
+
+fn Table.new(m: pilot.Model, bug: Bug, seed: u64) -> Table {
+    let t = Table { bug, seed, model: m.clone() }
+    for i in 0..4u64 {
+        let who = WHO[i].0
+        let seat = tester.Seat { who: "$who", score: tester.Score { who: "$who" } }
+        let (body, line) = (seat.sit(m, "near", seed, 1280.0, 720.0), episode(seed, bug))
+        let p = Player { who: "$who", role: tester.Role.new(WHO[i].1, seed * 31 + i), seat, body, sim: Sim.new(line), episode: line }
+        p.wake()
+        t.players.push(p)
+    }
+    t
+}
+fn Player.wake(mut p: Player) {
+    p.body.until = ROUND
+    // No scene ever holds the figure here: one turn through all keys is enough.
+    p.body.let_go = 600
+    let s = p.sim
+    p.body.wake({ q => .Ok(s.ask(q)) }) catch { pilot.Gone { .. } => {} }
+    p.sim = s
+}
+/// Lets a player answer once, and plays what it answered to the end. Its game is then ahead of the picture, which follows on the tape.
+/// False when its round is over.
+fn Table.turn(mut t: Table, i: u64) -> bool {
+    let p = std.mem.replace(mut t.players[i], Player { who: "", role: tester.Role.new(.Newcomer, 0), seat: tester.Seat { who: "", score: tester.Score { who: "" } }, body: tester.Body.new(t.model, "near", 0, 1.0, 1.0), sim: Sim.new("0 0"), episode: "" })
+    let s = p.sim
+    let broke = ""
+    let last = p.body.tick >= p.body.until
+    let on = true
+    let r = try {
+        let told = p.body.ready({ q => .Ok(s.ask(q)) }, mut p.seat, false)?
+        let line = t.team.tell(mut p.seat, p.body, told, if last { "the time of this round is up" } else { "" })
+        if p.body.over() || last { on = false } else {
+            let said = p.role.next(std.json.Value.parse(line) ?? std.json.Value.Null)
+            let verbs = said.pop() ?? ""
+            for l in said { t.team.side(mut p.seat, p.body, l) }
+            let (from, was) = (p.body.tick, p.body.said.len())
+            p.body.answer({ q => .Ok(s.ask(q)) }, verbs)?
+            for k in was..p.body.said.len() { p.lines.push(Line { tick: p.body.said[k].0, says: p.body.said[k].1.clone() }) }
+            if p.body.said.len() == was { p.lines.push(Line { tick: from, says: verbs }) }
+            // Whoever has seen a fault has done its work: what counts is told now and not at the end of the round.
+            if !p.body.saw.is_empty() { on = false }
+            if p.body.did is .Some(d) { if p.lines.len() > 0 {
+                p.lines[p.lines.len() - 1].ok = d.ok
+                p.lines[p.lines.len() - 1].why = d.why.clone()
+            } }
+        }
+    }
+    if r is .Err(e) {
+        broke = e.why.clone()
+        on = false
+    }
+    p.sim = s
+    if !on {
+        p.seat.rise(p.body)
+        t.team.close(mut p.seat, p.body, p.episode, broke)
+    }
+    t.players[i] = p
+    on
+}
+/// Whose turn it is: always the player whose game is behind, so that what happens hangs on nothing but the seed. Returns it, and the ticks it has played.
+fn Table.behind(t: Table) -> (u64, u64) {
+    let (k, least) = (0u64, t.players[0].played())
+    for i in 1..t.players.len() { if t.players[i].played() < least {
+        k = i
+        least = t.players[i].played()
+    } }
+    (k, least)
+}
+fn Player.played(p: Player) -> u64 { p.before + p.body.tick }
+/// The next round of a player, in a new game.
+fn Table.again(mut t: Table, i: u64) {
+    let p = t.players[i].clone()
+    p.before += p.body.tick
+    p.body = p.seat.sit(t.model, "near", t.seed, 1280.0, 720.0)
+    p.episode = episode(t.seed + p.seat.round - 1, t.bug)
+    p.sim = Sim.new(p.episode)
+    p.lines.clear()
+    p.wake()
+    t.players[i] = p
+}
+/// Judges what the last turn of a player has brought: a fault counts once a replay in a new game shows it again.
+fn Table.judge(mut t: Table, i: u64) {
+    if t.players[i].body.tick > 0 { t.weigh(i) }
+    while t.judged < t.team.finds.len() {
+        let f = t.team.finds[t.judged].clone()
+        t.judged += 1
+        if t.proven.is_some() { continue }
+        if shown(f).0 {
+            t.when = t.players[i].before + f.seen.tick
+            t.proven = .Some(f)
+        } else { t.unproven += 1 }
+    }
+}
+/// A gate that stays shut breaks no promise and no number. But when a player has run against it with every coin in hand, its try for the crown was in vain, and
+/// nobody has ever got in, that becomes a finding: a suspicion, as goals nobody reaches are for the tool.
+fn Table.weigh(mut t: Table, i: u64) {
+    while t.weighed < t.team.tries.len() {
+        let q = t.team.tries[t.weighed].clone()
+        t.weighed += 1
+        if q.goal != "crown" || q.who != t.players[i].who || t.team.finds.any({ f => f.seen.fault == .Goal }) || t.team.met.any({ m => m.goal == "crown" }) { continue }
+        let p = t.players[i].clone()
+        let .Some(at) = p.sim.waits() else { continue }
+        let (x, y, z) = (p.sim.tape[at].pos.x, p.sim.tape[at].pos.y, p.sim.tape[at].pos.z)
+        t.team.finds.push(tester.Finding { seen: tester.Seen { fault: .Goal, what: "crown", at: pilot.Spot { x: x.to_f64(), y: y.to_f64(), z: z.to_f64() }, tick: at + 1 }, who: q.who.clone(), round: q.round, line: p.episode.clone(), log: [e for e in p.body.log if e.tick < at + 1] })
+    }
+}
+/// Plays the inputs of a finding in a new game, and says whether they show it once more.
+fn shown(f: tester.Finding) -> (bool, Sim) {
+    let s = Sim.new(f.line)
+    let ok = tester.again({ q => .Ok(s.ask(q)) }, f) catch { pilot.Gone { .. } => false }
+    (ok, s)
+}
