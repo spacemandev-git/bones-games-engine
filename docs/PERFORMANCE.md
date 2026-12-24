@@ -35,8 +35,8 @@ screen of 1920x1080. The page saw a MacBook: 1512x982 at `devicePixelRatio` 2, s
 memory, as GitHub's pages do: a first visit has one thread, later ones up to four. Not measured: a real MacBook, a 120 Hz screen, heat, battery, a slow line.
 
     tools/build-site.sh OUT
-    node tools/test/site-lag.mjs OUT voyage visits=2 out=build/lag.jsonl         as it is; `head -18 tools/test/site-lag.mjs` tells the rest
-    node tools/test/site-lag.mjs OUT voyage pixels=2073600                       a cause taken away: fewer pixels; dpr=1, off=2,16,18 (passes)
+    node tools/test/site-lag.mjs OUT voyage visits=2 out=build/lag.jsonl         as it is; `head -12 tools/test/site-lag.mjs` tells the rest
+    node tools/test/site-lag.mjs OUT voyage pixels=0                             without the page's cap on pixels, as before 0.5; also pixels=N, dpr=1, off=2,16,18 (passes)
     node tools/test/site-lag.mjs OUT voyage uncapped=1 serial=1 hold=1           what the graphics card needs for a frame
 
 A first visit is only cold when macOS has forgotten its shaders as well (`forget=`, best with a copy of Chrome that has a bundle name of its own).

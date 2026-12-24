@@ -2,7 +2,7 @@
 //   dpr=2 size=1512x982 seconds=8 keys=KeyW   the screen, how long to look after the picture stands, and the key held down meanwhile
 //   visits=1    2: visit twice with one profile, the second time with everything cached
 //   tap=0.18:0.5,Enter   clicks (shares of the window) and keys that lead from a menu into the game
-//   q="A=1&B=2" more for the demo's address   pixels=N a cap on pixels, as on phones   off=1,24  draws nothing in these GPU timers' passes
+//   q="A=1&B=2" more for the demo's address   pixels=N a cap on pixels in place of the page's own, 0 for none   off=1,24  draws nothing in these GPU timers' passes
 //   demos=DIR   takes the demos' files from another folder (builds of tools/build-web.sh)      trace=FILE  a Chrome trace of the start and of the look
 //   before=NAME presses another demo first and lets it run for four seconds: does it stop when this one starts?
 //   forget=DIR  empties this folder before a first visit: macOS keeps finished shaders in $(getconf DARWIN_USER_CACHE_DIR)/BUNDLE.helper, whatever the profile
@@ -14,7 +14,7 @@ import { createServer } from 'node:http'; import { gzipSync } from 'node:zlib'; 
 const words = process.argv.slice(2), opt = Object.fromEntries(words.slice(1).filter(w => w.includes('=')).map(w => [w.slice(0, w.indexOf('=')), w.slice(w.indexOf('=') + 1)])), names = words.slice(1).filter(w => !w.includes('=')), site = words[0]
 if (!names.length) { console.error('usage: node tools/test/site-lag.mjs SITE NAME… [key=value…]'); process.exit(2) }
 const { dpr = 2, size = '1512x982', seconds = 8, keys = 'KeyW', visits = 1, pixels, off = '', demos, trace, headless, uncapped, out, shot, label = '', chrome = process.env.CHROME, full, serial = '', hold = '', settle = 3 } = opt
-const q = [opt.q, pixels && 'pixels=' + pixels].filter(Boolean).join('&'), [width, height] = size.split('x').map(Number), mime = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.mp4': 'video/mp4' }
+const q = [opt.q, pixels !== undefined && 'pixels=' + pixels].filter(Boolean).join('&'), [width, height] = size.split('x').map(Number), mime = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.mp4': 'video/mp4' }
 // No headers for shared memory, as on GitHub's pages: the first visit has one thread, later ones what isolate.js gives them.
 const files = p => { const m = /^\/demo\/([a-z0-9_]+)\/(.+)$/.exec(p); if (demos && m && m[2] !== 'index.html') { const d = join(demos, m[1], m[2].replace(/\.gzip$/, '')); if (existsSync(d)) return m[2].endsWith('.gzip') ? (zipped[d] ??= gzipSync(readFileSync(d), { level: 1 })) : readFileSync(d); if (existsSync(join(demos, m[1]))) throw 0 } return readFileSync(join(site, p)) }, zipped = {}
 let sent = 0
@@ -24,7 +24,7 @@ await new Promise(r => srv.once('listening', r))
 // Runs in the page and in the demo's frame, before their own scripts: the server writes it into both. (A browser tool's own way skips the frame, whose window is there before its page.)
 const spy = ({ q, off, serial, hold }) => {
   if (!location.pathname.includes('/demo/')) {
-    const d = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'src'); Object.defineProperty(HTMLIFrameElement.prototype, 'src', { ...d, set(v) { d.set.call(this, q && String(v).startsWith('demo/') ? v + '&' + q : v) } }); return }
+    const d = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'src'); Object.defineProperty(HTMLIFrameElement.prototype, 'src', { ...d, set(v) { if (q && String(v).startsWith('demo/')) { const [path, had] = v.split('?'), all = new URLSearchParams(had); for (const [k, x] of new URLSearchParams(q)) all.set(k, x); v = path + '?' + all } d.set.call(this, v) } }); return }
   const L = window.lag = { raf: [], gpu: [], pipes: [], long: [], subs: [], tex: [], bufs: 0, writes: [], maps: 0, ticks: 0 }, now = () => performance.now(), P = (o, k, f) => { const was = o.prototype[k]; o.prototype[k] = f(was) }
   const raf = window.requestAnimationFrame; window.requestAnimationFrame = f => { const go = () => raf.call(window, t => { const a = now(), h0 = L.host || 0; f(t); L.raf.push([t, a, now() - a, (L.host || 0) - h0, f.name === 'loop' ? 1 : 0]) }); if (serial && f.name === 'loop' && window.bones?.device) bones.device.queue.onSubmittedWorkDone().then(go); else return go() }
   for (const type of ['longtask', 'long-animation-frame']) try { new PerformanceObserver(l => { for (const e of l.getEntries()) L.long.push({ type, at: e.startTime, ms: e.duration, block: e.blockingDuration, scripts: e.scripts?.map(s => [s.invoker, s.sourceFunctionName, Math.round(s.duration)]) }) }).observe({ type, buffered: true }) } catch {}
