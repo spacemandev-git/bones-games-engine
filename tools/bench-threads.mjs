@@ -10,7 +10,7 @@ await new Promise(r => srv.once('listening', r)); const out = {}, med = a => { c
 for (let k = 0; k < +rounds; k++) for (const n of (k % 2 ? list.split(',').reverse() : list.split(','))) {
   const b = await launch(), p = await (await b.newContext({ viewport: { width: 960, height: 540 } })).newPage()
   await p.addInitScript(() => { const own = requestAnimationFrame; window.cost = []; window.requestAnimationFrame = f => own(t => { const a = performance.now(); f(t); cost.push([a, performance.now() - a]) }) })
-  await p.goto(`http://127.0.0.1:${srv.address().port}/${game}/?${query}&BONES_THREADS=${n}`); await p.waitForFunction(() => window.bones?.frames > 3 && !window.bones.busy(), null, { timeout: 30000 }); await p.waitForTimeout(+settle * 1000)
+  await p.goto(`http://127.0.0.1:${srv.address().port}/${game}/?${query}&BONES_WORKER=0&BONES_THREADS=${n}`); await p.waitForFunction(() => window.bones?.frames > 3 && !window.bones.busy(), null, { timeout: 30000 }); await p.waitForTimeout(+settle * 1000)
   const r = await p.evaluate(async ms => { cost.length = 0; const f = bones.frames, t = performance.now(); await new Promise(r => setTimeout(r, ms)); const w = performance.now() - t; return { fps: (bones.frames - f) * 1000 / w, cost: cost.map(c => c[1]), threads: bones.threads(), errors: bones.errors() } }, +measure * 1000)
   const [m, q] = med(r.cost); (out[n] ??= []).push({ m, q, fps: r.fps, threads: r.threads, errors: r.errors }); await b.close()
 }

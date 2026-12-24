@@ -43,10 +43,15 @@ Cloudflare (`stun` in `room()`), and only once a room is open; whoever plays alo
 | `war` | the match without window and network: seats, shells, seekers, scores |
 | `wire` | what travels between host and guests |
 | `land`, `models`, `effects` | the island, the planes, smoke, fire and sound |
+| `island`, `island_text` | the island's heights as 154 KB that are read at the start, and how they are written |
 | `hud` | marks, dials, help, scores |
 | `dogfight` | ties them together; `room()` names the room |
 
-Raise `version` in `room()` whenever the rules change: others are then turned away with a sentence.
+Raise `version` in `room()` whenever the rules or the island change: others are then turned away with a sentence.
+
+**The island** comes from a recipe and some drawing in `land` (`made`), which takes a second or two. So the game brings the finished heights along instead.
+After a change there, write them again with `tools/blood run --release dogfight_land.main`; a test fails until you do. Ground, fields and roads are laid at the start, from
+`COVER`, `FIELDS` and `WAYS`: a change to those needs nothing more. Trees and sounds come while the title already stands (`Game.later`).
 
 ```sh
 tools/blood test games/dogfight

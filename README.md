@@ -404,7 +404,7 @@ One Apple M4 with 10 cores, 1920 × 1080 unless a line says otherwise, **while m
 
 ## Limits
 
-- Browser builds run on one thread, or on up to four where the page may share memory ([how](docs/WEB_THREADS.md)): what takes 5 ms on many cores can take 40 ms there.
+- Browser builds run in a worker of their own, on one thread, or on up to four where the page may share memory ([how](docs/WEB_THREADS.md)): what takes 5 ms on many cores can take 40 ms there.
 - Ray tracing by the graphics card is an experiment for native games. Browsers have none.
 - Compressed textures are off by default, and not tried on a real phone yet. How much they save depends on the scene: at 1080p the jungle demo needs 404 instead of 756 MB of texture memory, the neon street as much as before. Details: [press](engine/press/README.md).
 - Audio has been checked by analysis, never by ear.

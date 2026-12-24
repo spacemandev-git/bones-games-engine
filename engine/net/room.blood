@@ -590,8 +590,11 @@ fn Room.take_roster(mut r: Room, from: u32, mut d: Reader) {
         r.round = round
         r.state = .Playing
         r.events.push(.CaughtUp(0))
+        r.trust_host()
     }
 }
+/// Guest: a match that was under way when we came needs no first pictures of the host's any more: from now on `timeout` counts for the host.
+fn Room.trust_host(mut r: Room) { if r.find(r.host) is .Some(i) { r.members[i].link.talked = std.num.max(r.members[i].link.talked, SETTLED) } }
 
 /// A packet from the transport address `from`.
 pub fn Room.receive(mut r: Room, now: u64, from: u64, packet: [u8]) {
@@ -932,6 +935,7 @@ fn Room.take_message(mut r: Room, from: u32, m: Message) {
         r.roll.me = NO_SLOT
         r.snapshot = .Some(data)
         r.events.push(.CaughtUp(seed))
+        r.trust_host()
     } else if kind == MSG_HASHES && r.state == .Playing {
         if r.members[i].traced { return }
         if r.roll.first_difference(d.blob(MAX_MESSAGE)) is .Some(at) {
@@ -948,7 +952,8 @@ fn Room.succeed(mut r: Room) {
     for m in r.members {
         if m.gone || !m.met || m.uid == r.host { continue }
         if m.uid != r.me {
-            if r.now < m.link.last_heard + r.silence(m) { return }
+            // Nobody waits for the first pictures of an heir, who may be out of our reach: `timeout` counts. Whoever is only slow finds the match under way.
+            if r.now < m.link.last_heard + r.desc.timeout { return }
             continue
         }
         let old = r.host
@@ -995,8 +1000,13 @@ pub fn Room.update(mut r: Room, now: u64) {
         }
         return
     }
-    // After a long pause of our own the silence is ours, not theirs.
-    if gap > 1000 { for m in mut r.members { m.link.last_heard = std.num.max(m.link.last_heard, r.now - std.num.min(r.now, r.desc.timeout / 2)) } }
+    // After a long pause of our own the silence is ours, not theirs. But a page whose every picture takes a second would wait for ever for
+    // somebody who is gone: from the second pause without a word of theirs, a second of each counts.
+    if gap > 1000 { for m in mut r.members {
+        let heard = m.link.last_heard
+        m.link.last_heard = if heard == m.link.spared { heard + gap - 1000 } else { std.num.max(heard, r.now - std.num.min(r.now, r.desc.timeout / 2)) }
+        m.link.spared = m.link.last_heard
+    } }
     if !r.is_host() { if r.find(r.host) is .Some(h) { if r.members[h].gone { r.succeed() } } }
     r.confirm_mail()
     if r.is_host() && r.state == .Playing && !r.desc.authoritative { r.lose_patience() }
