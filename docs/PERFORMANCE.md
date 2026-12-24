@@ -49,8 +49,8 @@ threads busy as the machine has cores, so read what differs widely, not the last
 
 | Game | Where | Gap, page calm | Gap, page held up | Input to picture, calm | Input to picture, held up | The page stood still at the start |
 | --- | --- | --- | --- | --- | --- | --- |
-| starter, 4 threads | worker | 16.5 / 21.1 | 16.7 / 22.7 | 18.3 | | 40 |
-| | page | 16.7 / 21.0 | 12.3 / 38.4 | 11.4 | | 876 |
+| starter, 4 threads | worker | 16.5 / 21.1 | 16.7 / 22.7 | 18.3 | – | 40 |
+| | page | 16.7 / 21.0 | 12.3 / 38.4 | 11.4 | – | 876 |
 | show_isle | worker | 16.7 / 23.4 | 16.8 / 23.5 | 12.2 / 21.8 | 14.1 / 40.0 | 74 |
 | | page | 16.7 / 22.9 | 8.2 / 45.8 | 12.2 / 19.6 | 10.6 / 44.2 | 321 |
 | show_sprites | worker | 16.7 / 21.0 | 16.7 / 20.8 | 11.2 / 20.9 | 15.1 / 41.0 | 55 |
