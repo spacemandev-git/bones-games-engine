@@ -10,6 +10,8 @@ esac; done
 [ -f "$d/list" ] || { echo "threads: Blood calls the linker in another way" >&2; exit 1; }
 for f in malloc calloc realloc posix_memalign free blood_alloc blood_free __blood_cell_alloc __blood_cell_free __blood_schedule_drop __blood_schedule_clone __blood_arena_foreign_exit; do set -- "$@" "--wrap=$f"; done
 for f in __stack_pointer __wasm_init_tls __tls_size __tls_align; do set -- "$@" "--export=$f"; done
+# As in wasm-ld.sh.
+for p in ${BONES_WITHOUT:-}; do set -- "$here/wasm/held/$p.o" "$@"; done
 # A cache of its own: the linker's own key does not see that the bitcode has changed.
-"${BONES_WASM_LD:-wasm-ld}" "$@" "$here/wasm/threads.o" --mllvm=-mattr=+atomics --extra-features=mutable-globals --thinlto-cache-dir="$here/../build/web/threads-cache" \
+"${BONES_WASM_LD:-wasm-ld}" "$@" "$here/wasm/threads.o" --allow-multiple-definition --mllvm=-import-instr-limit=40 --mllvm=-mattr=+atomics --extra-features=mutable-globals --thinlto-cache-dir="$here/../build/web/threads-cache" \
   --shared-memory --import-memory --max-memory=4294967296 --allow-undefined-file="$BONES_IMPORTS"
