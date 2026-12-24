@@ -36,17 +36,18 @@ m.pump(app.dt)                                                                  
 ## Numbers
 One thread, both machines busy; a 60 Hz frame carries 16.7 ms of sound.
 
-| per frame | M4 | Linux x86-64 |
+| per frame | M4, before 0.5 | Linux x86-64 |
 | --- | --- | --- |
-| empty mixer | 0.06 ms | 0.08 ms |
-| 64 placed voices, resampled, head model, room reverb | 0.60 ms | 0.61 ms |
+| empty mixer | 0.06 ms | 0.01 ms |
+| 64 placed voices, resampled, head model, room reverb | 0.60 ms | 0.60 ms |
 | `bend` with all 64 behind a wall: median, worst tenth | 0.07, 0.4 ms | 0.04, 0.2 ms |
-| 64 flat voices | 0.12 ms | 0.13 ms |
-| 8 engines | 0.14 ms | 0.32 ms |
+| 64 flat voices | 0.12 ms | 0.08 ms |
+| 8 engines | 0.14 ms | 0.11 ms |
 | 8 streams, Vorbis or ADPCM | | 0.30 ms |
-| full music | 0.09 ms | 0.27 ms |
+| full music | 0.09 ms | 0.04 ms |
 
 A line of speech takes 2 to 4 ms per second of it, on the calling thread; a band 0.1 to 0.6 s (`Player.prepare` spreads it over frames); an effect 10 to 80 ms, the crowd 0.2 to 0.6 s. No GPU.
+A room in which nothing sounds any more rests until the next sound, and a bus that is silent costs only its meters.
 Against ffmpeg: 56 Vorbis files within 4e-7 of full scale, 3 to 8 channels folded within 3e-7, ADPCM bit for bit, loudness and peak to 0.1 dB. Ears 0.81 ms apart at 90°, 22 dB at 5 kHz. Stingers and new songs start within 4 ms of the beat.
 
 ## Limits

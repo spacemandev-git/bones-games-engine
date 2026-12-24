@@ -3,7 +3,7 @@
 /// `hero.aseprite`, `fox.aseprite`, `toad.aseprite`, `letter.json` and `moth.clips`. Save one of them while the game runs and it changes.
 /// `games/show_sprites_art` paints them.
 ///
-/// Settings: BOT=1 (it plays itself), CALM=1 (toads do no harm and the water carries on to the other shore, for `tools/bones playtest`), PAGES=n (so many full pages of the sheet come before the art), COST=1 (says what a frame takes).
+/// Settings: BOT=1 (it plays itself), CALM=1 (toads do no harm and the water carries on to the other shore, for `tools/bones playtest`), PAGES=n (so many full pages of the sheet come before the art), COST=1 (says what a frame takes), MORE=n (so many moths more, to see how many a machine can draw).
 namespace show_sprites
 
 const TICK: f32 = kit.TICK
@@ -290,7 +290,7 @@ fn shade(mut b: sprite.Batch, m: art.Map, x: f32, y: f32, size: f32, layer: i32)
     }
 }
 
-pub struct Game { k: kit.Kit, files: Files, run: Run, batch: sprite.Batch, paint: sprite.Painter, camera: sprite.Camera, bot: bool = false, was: (f32, f32, f32, f32), told: str = "", fresh: bool = true, cost: bool = false, cpu_ns: u64 = 0xffffffff, gpu_ms: [f32; 3] = [1.0e9; 3] }
+pub struct Game { k: kit.Kit, files: Files, run: Run, more: Vec<Stray> = [], batch: sprite.Batch, paint: sprite.Painter, camera: sprite.Camera, bot: bool = false, was: (f32, f32, f32, f32), told: str = "", fresh: bool = true, cost: bool = false, cpu_ns: [u64; 2] = [0xffffffff; 2], gpu_ms: [f32; 2] = [1.0e9; 2] }
 pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     let k = kit.Kit.open(kit.KitDesc { title: "Last Post", tagline: "Gather $NEED letters and bring them to the last door", assets: "games/show_sprites/assets", sky: false, mouse_look: false, song: .Some(mixer.SongDesc { mood: .Calm, key: 5, seed: 12 }) })
     k.bind("jump", "Jump", app.KEY_SPACE, kit.PAD_A)
@@ -330,6 +330,7 @@ fn Game.step(mut g: Game) needs { rhi.Plat } {
     let s = g.k.move_stick()
     let (w, hit) = if g.bot { g.run.bot(g.files) } else { (sprite.Wish { move_x: s.x, jump: g.k.actions.pressed("jump"), hold: g.k.actions.held("jump"), down: s.y < -0.5 }, g.k.actions.pressed("strike")) }
     g.run.step(g.files, w, hit)
+    drift(mut g.more, g.files.shelf.looks[g.files.moth])
     for s in g.run.cues {
         g.k.hear(s)
         if s == "bonk" || s == "hurt" { g.camera.kick(0.35) }
@@ -378,6 +379,7 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
         g.paint.set_field(sprite.Field.new(m.rules, true))
         g.told = ""
         if g.k.ticks == 0 { g.restart() }
+        g.more = strays(std.num.min(std.num.parse_u64(app.env("MORE") ?? "") ?? 0, 1_000_000), g.files.shelf.looks[g.files.moth])
         app.log("show_sprites: files read, version ${g.files.seen}, ${g.batch.sheet.pages()} pages")
     }
     for e in g.files.shelf.errors() { if e != g.told {
@@ -398,18 +400,22 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     cam.share = g.k.quality.scale
     let start = std.perf.now_ns()
     g.batch.begin(cam.view(g.k.app.w, g.k.app.h))
-    if g.files.whole() { show(r, g.files, t, mut g.batch) }
-    if g.k.playing() { g.hud() }
+    if g.files.whole() {
+        show(r, g.files, t, mut g.batch)
+        show_strays(g.more, g.files.shelf.looks[g.files.moth], mut g.batch, (g.files.shelf.maps[g.files.village].layer("places") ?? 0).to_i32() + 4)
+    }
+    let filled = std.perf.now_ns()
     let cmd = rhi.Cmd.new()
     g.paint.draw(mut g.batch, DUSK, mut cmd)
-    if g.cost { g.price(std.perf.now_ns() - start) }
+    if g.cost && g.files.whole() { g.price(filled - start, std.perf.now_ns() - filled) }
+    if g.k.playing() { g.hud() }
     g.k.show_flat(mut cmd)
 }
-/// The least seen, every two seconds: the processor's time for the whole picture, and the card's for light and for sprites.
-fn Game.price(mut g: Game, ns: u64) needs { rhi.Host, rhi.Plat } {
-    g.cpu_ns = std.num.min(g.cpu_ns, ns)
+/// The least seen, every two seconds: the processor's time to put the sprites and to order and send them, and the card's for light and for sprites.
+fn Game.price(mut g: Game, put: u64, send: u64) needs { rhi.Host, rhi.Plat } {
+    g.cpu_ns = [std.num.min(g.cpu_ns[0], put), std.num.min(g.cpu_ns[1], send)]
     for k in 0..2u32 { if rhi.timing(63 + k) > 0.0 { g.gpu_ms[k.to_u64()] = g.gpu_ms[k.to_u64()].min(rhi.timing(63 + k)) } }
-    if g.k.app.frame % 120 == 0 { app.log("${g.batch.count()} sprites on ${g.batch.sheet.pages()} pages: processor ${g.cpu_ns / 1000} us, card ${g.gpu_ms[0]} ms light, ${g.gpu_ms[1]} ms sprites") }
+    if g.k.app.frame % 120 == 0 { app.log("${g.batch.count()} sprites on ${g.batch.sheet.pages()} pages: processor ${g.cpu_ns[0].to_f32() / 1000.0} us to put and ${g.cpu_ns[1].to_f32() / 1000.0} us to send, card ${g.gpu_ms[0]} ms light, ${g.gpu_ms[1]} ms sprites") }
 }
 pub fn main() -> u8 {
     provide { rhi.Host, rhi.Plat } {
@@ -417,7 +423,10 @@ pub fn main() -> u8 {
         let saves: Vec<Game> = []
         while !g.k.app.quit {
             frame(mut g)
-            if agent.rewind(g.k.agent.wish(), mut g, mut saves) is .Some(now) { g.k.keep(now.k) }
+            if agent.rewind(g.k.agent.wish(), mut g, mut saves) is .Some(now) {
+                g.k.keep(now.k)
+                g.paint = now.paint
+            }
         }
         0
     }
