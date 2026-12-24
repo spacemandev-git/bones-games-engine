@@ -11,6 +11,8 @@ fn setting(key: str) -> str needs { rhi.Plat } {
 /// (`tools/net-two.sh`) or by opening a link. Settings, from the environment or the URL:
 ///
 /// BONES_NET=host, join, or lan-host and lan-join to leave this machine. Unset: a room of one, offline.
+/// BONES_NET=meet with a relay and a code: whoever comes first is the host, everybody else joins. That is what a link `https://…/#CODE` does (`tools/bones share`).
+/// BONES_TOKEN=number, as `RoomDesc.token`; a browser's tab has one of its own.
 /// BONES_ROOM=code; leave it out when hosting to get one nobody can guess. BONES_RELAY=ws://address goes through a relay (always, in browsers). BONES_NAME=name.
 /// BONES_DIRECT=1 or 0: whether to look for direct lines beside the relay, instead of what `RoomDesc.direct` says; BONES_STUN as in `Wire.stun`.
 /// BONES_LAG="120 20 5 1": act out 120 ms round trip, up to 20 ms jitter, 5 % loss and 1 % repeats; give every machine the same.
@@ -27,13 +29,23 @@ pub struct Online {
     lines: u64 = 0
     last: f64 = 0.0
     frame_due: f64 = 0.0
+    /// Came by a link that all share: whether we host is for the relay to say, or for silence. How often it had let us in when we asked last, and
+    /// since when we have been looking for the host.
+    meets: bool = false
+    visits: u32 = 0
+    seeking: u64 = 0
 }
+/// How long who meets others looks for their host, at least, milliseconds: longer than a slow one needs to answer.
+const SEEK: u64 = 8000
+/// A frame this late means that this machine slept, and the others may have gone on.
+const SLEPT: f64 = 5000.0
 pub fn Online.open(move d: RoomDesc) -> Online needs { rhi.Net, rhi.Plat } { Online.enter(move d, setting("BONES_NET"), setting("BONES_ROOM")) }
 /// The same with the choice made in a menu: `mode` as in BONES_NET, and the code of the room, or "" for a new one.
 /// BONES_RELAY, BONES_NAME and BONES_LAG still count. Say `leave` to the old one first.
 pub fn Online.enter(move d: RoomDesc, mode: str, room_code: str) -> Online needs { rhi.Net, rhi.Plat } {
     let name = setting("BONES_NAME")
     if !name.is_empty() { d.name = name }
+    if d.token == 0 { d.token = std.num.parse_u64(setting("BONES_TOKEN")) ?? 0 }
     // In a browser a link can set it, so it stays short.
     let calm = std.num.min(std.num.parse_u64(setting("BONES_PATIENCE")) ?? 0, 120) * 1000
     if calm > 0 {
@@ -41,14 +53,16 @@ pub fn Online.enter(move d: RoomDesc, mode: str, room_code: str) -> Online needs
         d.patience = calm
     }
     let code = room_code.clone()
-    let hosting = !mode.contains("join")
+    let url = setting("BONES_RELAY")
+    // Without a relay nobody can say who came first.
+    let meets = mode == "meet" && !url.is_empty()
+    let hosting = !mode.contains("join") && !meets
     if code.is_empty() { code = Wire.new_code() }
     let ms = rhi.Plat.now_ms()
     let now = ms.to_u64()
     // The match takes its seed from here. A headless game with no network has the same one every time.
     let seed = if mode.is_empty() && rhi.Plat.headless() != 0 { 1u64 } else { entropy() }
     let room = if hosting { Room.host(move d, code, seed, now) } else { Room.join(move d, code, seed, now) }
-    let url = setting("BONES_RELAY")
     let wire: Option<Wire> = if mode.is_empty() { .None } else if mode.starts_with("hand") { .Some(Wire.by_hand(room.key)) } else if !url.is_empty() { .Some(Wire.relay(url, room.key)) } else if mode.starts_with("lan") { Wire.lan() } else { Wire.here() }
     if !mode.is_empty() && wire is .None { rhi.Plat.log("net: no network here. In a browser, set BONES_RELAY to a relay's address.") }
     let choice = setting("BONES_DIRECT")
@@ -73,7 +87,7 @@ pub fn Online.enter(move d: RoomDesc, mode: str, room_code: str) -> Online needs
     if wire is .Some(_) { rhi.Plat.log("net: ${if hosting { "hosting" } else { "looking for" }} room ${room.code}") }
     if (!url.is_empty() || mode.starts_with("lan")) && room.code.len() < 13 { rhi.Plat.log("net: this room code is short. Whoever records the traffic can find it by trying; let the host make one.") }
     let show = Show.new(room.key)
-    let o = Online { room, wire, now, show, last: ms }
+    let o = Online { room, wire, now, show, last: ms, meets, seeking: now }
     o.weather(sea)
     o
 }
@@ -86,6 +100,29 @@ pub fn Online.again(mut o: Online, move d: RoomDesc) needs { rhi.Net } {
     o.room = Room.join(move d, code, entropy(), o.now)
     o.room.out.append_move(move bye)
     o.files = []
+}
+/// Nobody else is in our room.
+fn Online.lonely(o: Online) -> bool { o.room.state == .Joining || o.room.state == .Lobby && o.room.members.len() <= 1 }
+/// Decides who hosts among those who came by the same link. Whoever the relay let in first does, and nobody else; so two who come at once cannot both do it.
+/// When the others say nothing for long, their host is gone and we do it: at a moment of chance, so that of several only one does.
+fn Online.settle(mut o: Online, before: Option<u64>, visits: u32, now: u64) {
+    if o.room.state != .Joining || visits == 0 { o.seeking = now }
+    let first = visits != o.visits && before == .Some(0)
+    let late = visits != o.visits && before.is_some() && before != .Some(0)
+    o.visits = visits
+    let waited = now > o.seeking + SEEK + o.room.me.to_u64() % SEEK
+    if o.room.state == .Joining && visits > 0 && (first || waited) { o.move_in(true, now) } else if late && o.room.state == .Lobby && o.lonely() {
+        // We were away, and others have opened the room meanwhile.
+        o.seeking = now
+        o.move_in(false, now)
+    }
+}
+/// Enters the same room anew, as its host or not.
+fn Online.move_in(mut o: Online, hosting: bool, now: u64) {
+    let (code, d) = (o.room.code.clone(), o.room.desc.clone())
+    // Who hosts is one of us; the seed is not a secret among friends, but nobody can guess it.
+    let seed = o.room.rng.next()
+    o.room = if hosting { Room.host(move d, code, seed, now) } else { Room.join(move d, code, seed, now) }
 }
 /// Changes the pretended connection.
 pub fn Online.weather(mut o: Online, sea: Weather) {
@@ -113,6 +150,10 @@ pub fn Online.begin(mut o: Online) -> f32 needs { rhi.Net, rhi.Plat } {
         x.drain(now) { from, data =>
             o.room.receive(now, from, data)
             for f in mut o.files { f.room.receive(now, from, data) }
+        }
+        if o.meets {
+            if ms > o.last + SLEPT && o.lonely() { x.redial(now) }
+            o.settle(x.before, x.visits, now)
         }
         o.room.update(now)
         for f in mut o.files {

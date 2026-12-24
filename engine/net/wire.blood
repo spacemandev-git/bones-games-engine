@@ -46,6 +46,9 @@ pub struct Wire {
     last_line: i32 = 0
     /// The port at which the relay answers such questions.
     stun_port: u64 = 0
+    /// How many players were in the room when the relay let us in, and how often it has; unknown with a relay from before 0.4.
+    before: Option<u64> = .None
+    visits: u32 = 0
     /// Neither relay nor network of our own: people carry the letters, see `Online.invite`.
     hand: bool = false
     invited: u32 = 0
@@ -209,7 +212,21 @@ pub fn Wire.lines_open(w: Wire) -> u64 { w.lines.paths.count { p => p.open } }
 fn Wire.heed(mut w: Wire, now: u64, size: u64) {
     if size < 8 { return }
     w.refused = if std.bytes.load_u32_le(w.buffer, 4) != 0 { "" } else { std.text.from_utf8_slice(w.buffer[8..size]) ?? "" }
-    if !w.refused.is_empty() { w.retry_at = now + 10000 } else if size >= 10 { w.stun_port = std.bytes.load_u16_le(w.buffer, 8).to_u64() }
+    if !w.refused.is_empty() {
+        w.retry_at = now + 10000
+        return
+    }
+    if size >= 10 { w.stun_port = std.bytes.load_u16_le(w.buffer, 8).to_u64() }
+    w.before = if size >= 11 { .Some(w.buffer[10].to_u64()) } else { .None }
+    w.visits += 1
+}
+/// Calls the relay anew, which then says again who is there.
+fn Wire.redial(mut w: Wire, now: u64) needs { rhi.Net } {
+    if w.handle > 0 { rhi.Net.close(w.handle) }
+    w.handle = rhi.Net.ws(w.url)
+    w.greeted = false
+    w.called_at = now
+    w.retry_at = now + 2000
 }
 fn Wire.keep_open(mut w: Wire, now: u64) needs { rhi.Net } {
     let s = if w.handle > 0 { rhi.Net.state(w.handle) } else { 2 }
@@ -224,13 +241,7 @@ fn Wire.keep_open(mut w: Wire, now: u64) needs { rhi.Net } {
     if s == 1 && !w.greeted {
         w.greeted = rhi.Net.send(w.handle, 0, 0, w.hello) == 0
     } else if s == 2 && now >= w.retry_at {
-        if w.retry_at > 0 {
-            if w.handle > 0 { rhi.Net.close(w.handle) }
-            w.handle = rhi.Net.ws(w.url)
-            w.greeted = false
-            w.called_at = now
-        }
-        w.retry_at = now + 2000
+        if w.retry_at > 0 { w.redial(now) } else { w.retry_at = now + 2000 }
     }
 }
 /// Sends what the room has to say.
