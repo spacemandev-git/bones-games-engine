@@ -65,7 +65,7 @@ const suites = {
   // It makes games and takes them away again, so it works in a copy, out of sight of the other compilers. Every step checks the whole
   // workspace anew: five minutes on a quiet machine, more than fifteen on a busy one.
   docs: { run: guides(''), of: ['*', 'docs/', 'skills/'], guess: 70, limit: 30, card: true, bare: guides('--no-draw') },
-  tools: { run: node('tools', 'tools/agent/test/start.test.mjs', 'tools/agent/test/share.test.mjs'), of: ['*'], guess: 15 },
+  tools: { run: node('tools', 'tools/agent/test/start.test.mjs', 'tools/agent/test/share.test.mjs', 'tools/agent/test/release.test.mjs'), of: ['*', 'README.md', '.github/'], guess: 15 },
   // The web site can be built: its page names every package, and what it is made of is there.
   site: { run: ['sh', '-c', 'o=build/site-test; rm -rf $o; tools/build-site.sh $o >$o.log 2>&1; r=$?; [ $r = 0 ] || cat $o.log; rm -rf $o; exit $r'], of: ['*', 'site/'], guess: 2 },
   mcp: { run: node('mcp'), of: [...played, 'games/starter', 'tools/bones', 'tools/browser.mjs', 'tools/build-web.sh'], guess: 45, card: true },

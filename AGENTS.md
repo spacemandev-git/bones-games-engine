@@ -30,7 +30,7 @@ Always use `tools/blood`, not `blood`: it caps how many compilers run at once on
 | Long runs, bad treatment, sanitizers | `tools/soak.sh` (a minute), or `long`, `abuse`, `web`, `asan`, each with games to pick |
 | Organs, modules that extend the engine: make, add, remove, list them | `tools/bones organ new NAME`, see `docs/ORGANS.md` |
 | Optional: a native library that can trace rays in hardware (needs Rust) | `tools/build-wgpu-rays.sh`, see `docs/RAY_TRACING.md` |
-| Version and changelog agree | `node tools/release.mjs check` |
+| Version, changelog and the entries in `changes/` are right; what the next version says | `node tools/release.mjs check` |
 | Everything as one tool or MCP server | `tools/bones help` (see `docs/AGENTS_GUIDE.md`) |
 | Picture every demo, several at once | `tools/check-all.sh native` or `web` (with `BONES_GPU=low`) |
 | The code in the guides still compiles | `node tools/test/docs.mjs` (half a minute); after a change to `games/starter`, `tools/bones new`, `tools/bones organ new` or a guide |
@@ -73,15 +73,16 @@ Each has a guide in `docs/uses` that goes from nothing to a result.
 3. You opened both pictures, looked critically, and fixed what was ugly or wrong. Several rounds. A picture that merely renders is not finished.
 4. Measured: GPU time by timer slot, CPU time by `std.perf.now_ns` (always 0 in a browser: there use `rhi.Plat.now_ms()`). Goals at 1080p on an M4: 16 ms for a whole game, so each system must stay small. Numbers go in the README.
 5. `engine/NAME/README.md`: what it does, the API by example, numbers, limits. One screen.
-6. `CHANGELOG.md` has a line under **Unreleased** for whatever a game maker will notice: a feature, a repair, more speed, a changed name and what to do about it.
-   One line each, under Added, Changed, Fixed, Faster or Removed, in the same commit as the change. Never touch the versions below it, nor the version number.
+6. A file of your own in `changes/`, such as `changes/quick-shadows.md`, has an entry for whatever a game maker will notice: a feature, a repair, more speed, a changed name and what to do about it.
+   One line each, `- …`, below `### Added`, `### Changed`, `### Removed`, `### Faster` or `### Fixed`, in the same commit as the change ([how](changes/README.md)); `node tools/release.mjs check` reads it.
+   Do not write into `CHANGELOG.md`, where branches would meet, and never touch its released versions or the version number.
 7. What you changed in one of the five uses stands in its guide in `docs/uses` too. Every command there has been run and every output is a real one: run yours again and paste what came.
 8. Everything committed on your branch. Do not push, merge or touch other worktrees.
 
 ## Releases
 Every update that reaches `main` for users is a version; maintainers only, when the user asks for it. `node tools/release.mjs check` first, then `patch` (only repairs and speed) or
-`minor` (anything added, changed or removed): it moves **Unreleased** under the new number, sets the version, commits and tags. Pushing the commit with its tag makes the release page.
-A new Blood compiler version is a `patch`, with a line under Fixed, when games need no change; else a `minor`, with a line under Changed. After merging an old branch, look that its lines stand under Unreleased; `check` finds those that do not.
+`minor` (anything added, changed or removed): it puts **Unreleased** and the files of `changes/` under the new number, removes those files, sets the version, commits and tags. Pushing the commit with its tag makes the release page.
+A new Blood compiler version is a `patch`, with a line under Fixed, when games need no change; else a `minor`, with a line under Changed. Lines of older branches under Unreleased in `CHANGELOG.md` stay valid; after merging one, look that they stand there and not in a released version; `check` finds those that do not.
 
 ## Blood, learned the hard way
 - One broken package blocks `check` for the whole workspace. Keep yours compiling. `tools/blood check GAME.main` looks only at what that `main` reaches: functions nobody calls yet stay unchecked, so the whole `check` is the one that counts.
