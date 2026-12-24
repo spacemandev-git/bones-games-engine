@@ -109,9 +109,12 @@ Before and after 0.5, at 1080p in the film of each demo, a frame: commands are p
 | meadow | 634 → 305 | 4 | 3.0 → 2.0 | 0.9 → 0.5 | 419 → 389 |
 | show_isle | 449 → 279 | 2 | 3.6 → 2.0 | 0.6 → 0.5 | 647 → 723 |
 | start_tiles | 35 → 35 | 0 | 2.8 → 1.0 | 0.5 → 0.2 | 718 → 686 |
+| puppet_demo | 34 → 34 | 0 | 2.9 → 1.0 | 0.4 → 0.35 | 718 → 741 |
 
 Where the frame rate stays, the graphics card itself is the limit (village, ruins, jungle, meadow). `show_isle` at 2560x1440 on the graphics card inside an Intel Arrow Lake processor, which cannot keep up: 87 to 135 frames
 were on their way and a picture came 1.5 to 3.8 s late; now three, and 0.06 to 0.18 s, with the card as busy as before.
+
+It holds in the worker and on the page alike. With a pass that takes the graphics card 60 ms (`tools/test/profile-web.mjs`), a picture was done 7 to 10.8 s after its frame began, and is now after 0.21 s, at the same 16.5 frames a second.
 
 Tried and dropped, for it gained nothing one could measure: gathering small writes into one or into mapped staging buffers (copies cost more than writes), comparing what is uploaded with the frame before
 (interface and materials, 5 to 30 KB), leaving out equal pipelines and vertex buffers, fewer timestamps. No game makes bind groups or buffers in a frame once it is loaded, apart from a handful in `show_ruins`.
