@@ -11,6 +11,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ### Added
 - `par.spread`: `par.chunks` for functions that have no `Tasks` to hand on. Several threads in a browser, one natively.
 - `tools/profile-cpu.mjs GAME`: what the wasm of a game does in a frame and while its world is built, function by function, how often it asks for memory, and the same on a slower processor. `BONES_NAMES=1 tools/build-web.sh` keeps the names it needs.
+- `foliage.mask_room`, `mask_row` and `Turf.from_mask`: what grows where, asked by several threads. `Turf.new` asks as before, on one.
 
 ### Changed
 - This version is made for Blood 0.0.22. In your checkout: `git pull`, then `blood pkg fetch`; the compiler comes by itself. A project in a folder of its own: `blood toolchain use 0.0.22`, then `blood pkg lock`.
