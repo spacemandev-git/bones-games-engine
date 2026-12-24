@@ -49,6 +49,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - The web site draws its 3D demos with at most the pixels of a full HD screen on fine displays such as a MacBook's, less than half of what it drew before: the meadow is smooth from its first second, and the title of The Last Lamps holds 60 pictures a second. A demo that stays under 45 gets a smaller picture, and has its pixels back when that does not help.
 
 ### Fixed
+- Rooms: whoever cannot reach the next host goes on alone after a few seconds. A guest who had just come waited 20 seconds for each of them, and for ever on a machine whose pictures took longer than a second.
 - `tools/bones players`: a fall that began in the middle of a long step is proven now; the replay used to throw it away.
 - `ui.field`: the words that say what belongs into an empty field stay until the first letter is typed; they went as soon as the field was chosen.
 - `sky`: clouds no longer come apart in teeth of 16 pixels while the camera turns fast.
