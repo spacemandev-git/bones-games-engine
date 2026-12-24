@@ -7,10 +7,13 @@ pub struct Land {
     pub country: kit.Country
     /// Models that never move, and where they stand.
     pub still: Vec<(u32, math.Mat4)> = []
+    /// The woods while they are being planted.
+    planter: Vec<foliage.Planter> = []
 }
 
 /// Metres along one side of the map, and samples of the drawing below that the recipe starts from.
 const MAP_SIDE: f32 = 9216.0
+const SAMPLES: u32 = 960
 const DRAFT: u64 = 257
 /// Heights that the draft's sixteen bits span.
 const DRAFT_LOW: f32 = -80.0
@@ -218,8 +221,8 @@ const FIELDS: [(f32, f32, f32, f32, f32, u32); 14] = [
     (-930.0, 2230.0, 90.0, 60.0, 0.25, 3), (-960.0, 2400.0, 80.0, 70.0, 0.25, 5), (-760.0, 2590.0, 110.0, 55.0, 0.1, 3), (-520.0, 2600.0, 90.0, 65.0, 0.1, 2), (-300.0, 2310.0, 90.0, 75.0, -0.2, 5), (-330.0, 2620.0, 70.0, 60.0, 0.1, 3), (-1130.0, 2270.0, 80.0, 70.0, 0.25, 2)
     (2960.0, 1660.0, 80.0, 70.0, 0.5, 3), (2560.0, 1390.0, 70.0, 60.0, 0.3, 5), (2920.0, 1330.0, 75.0, 55.0, 0.4, 3), (3080.0, 1500.0, 60.0, 70.0, 0.5, 2), (440.0, 2300.0, 100.0, 60.0, 0.0, 3), (420.0, 2650.0, 110.0, 70.0, 0.15, 5), (190.0, 2560.0, 85.0, 65.0, 0.1, 3)
 ]
-/// Only the ground, for rules and tests: the same bits on every machine.
-pub fn ground() -> terrain.Map needs { rhi.Plat, std.tasks.Tasks } {
+/// The island's heights as its recipe makes them, for `dogfight_land`, which writes them down; the game reads what was written.
+pub fn made() -> geo.Heights needs { rhi.Plat, std.tasks.Tasks } {
     let rows: Vec<f32> = Vec.filled(DRAFT * DRAFT, 0.0f32)
     par.chunks(mut rows, DRAFT * 8) { c, mut part =>
         for q in 0..part.len() { part[q] = draft(((q % DRAFT).to_f32() / (DRAFT - 1).to_f32() - 0.5) * MAP_SIDE, ((c * 8 + q / DRAFT).to_f32() / (DRAFT - 1).to_f32() - 0.5) * MAP_SIDE) }
@@ -230,12 +233,26 @@ pub fn ground() -> terrain.Map needs { rhi.Plat, std.tasks.Tasks } {
         bytes.push((v % 256).to_u8())
         bytes.push((v / 256).to_u8())
     }
-    let (m, cover) = try { (terrain.build_with(terrain.Recipe.parse(RECIPE.trim())?, [terrain.File { name: "draft", bytes: move bytes }])?, terrain.Recipe.parse(COVER.trim())?) } catch { terrain.Bad { why } => {
+    let m = try { terrain.build_with(terrain.Recipe.parse(RECIPE.trim())?, [terrain.File { name: "draft", bytes: move bytes }])? } catch { terrain.Bad { why } => {
         app.log("land: $why")
-        return kit.land_from("terrain size=9216 samples=128 sea=0\nlevel height=20\n")
+        return geo.Heights.flat(SAMPLES, MAP_SIDE / (SAMPLES - 1).to_f32())
     } }
     soften_meadows(mut m.heights)
     cut_water(mut m.heights)
+    m.heights
+}
+/// Only the ground, for rules and tests: the same bits on every machine.
+pub fn ground() -> terrain.Map needs { rhi.Plat, std.tasks.Tasks } {
+    let cover = terrain.Recipe.parse(COVER.trim()) catch { terrain.Bad { why } => {
+        app.log("land: $why")
+        terrain.Recipe {}
+    } }
+    let n = SAMPLES.to_u64() * SAMPLES.to_u64()
+    let half = MAP_SIDE * 0.5
+    let heights = geo.Heights { n: SAMPLES, cell: MAP_SIDE / (SAMPLES - 1).to_f32(), origin_x: -half, origin_z: -half, h: read_island(ui.base64(ISLAND), SAMPLES.to_u64()), ground: Vec.filled(n, 0u8) }
+    // No rain falls here, so no water runs or stands; the sea fills whatever lies below it.
+    let still: Vec<f32> = Vec.filled(n, 0.0f32)
+    let m = terrain.Map { recipe: terrain.Recipe { name: "arena", seed: 14, size: MAP_SIDE, samples: SAMPLES, sea: 0.0, rain: 0.0 }, heights, flow: still.clone(), pool: still.clone(), wet: still, splat_a: Vec.filled(n * 4, 0u8), splat_b: Vec.filled(n * 4, 0u8), water: terrain.Water { sea: 0.0 } }
     m.recipe.ground = cover.ground.clone()
     m.recipe.tints = cover.tints.clone()
     m.cover(terrain.Rect { x0: 0, z0: 0, x1: m.heights.n, z1: m.heights.n })
@@ -255,15 +272,32 @@ pub fn ground() -> terrain.Map needs { rhi.Plat, std.tasks.Tasks } {
 pub const VILLAGES: [(f32, f32); 2] = [(-650.0, 2350.0), (2750.0, 1500.0)]
 pub const LIGHTHOUSE: (f32, f32) = (-3250.0, 2790.0)
 pub const HARBOUR: (f32, f32) = (-2080.0, 1000.0)
+const QUAY: (f32, f32) = (-1985.0, 1000.0)
 pub const CARRIER: (f32, f32) = (-3050.0, 1650.0)
 const BRIDGES: [(u64, f32); 2] = [(99, 175.0), (242, 120.0)]
+/// Which trees stand where: conifers on the heights, oaks and birches in the lowland, none in fields, on roads and among houses.
+fn woods(move kinds: Vec<foliage.Kind>) -> foliage.Planting {
+    let clearings: Vec<foliage.Clearing> = [foliage.Clearing { x: c.0, z: c.1, radius: 135.0 } for c in [VILLAGES[0], VILLAGES[1], QUAY, LIGHTHOUSE]]
+    for f in FIELDS { clearings.push(foliage.Clearing { x: f.0, z: f.1, radius: f.2.min(f.3) + 12.0 }) }
+    for r in NEEDLES { if r.2 < 100.0 { clearings.push(foliage.Clearing { x: r.0, z: r.1, radius: r.2 }) } }
+    let paths: Vec<foliage.Path> = [foliage.Path { points: [(p.0, p.1) for p in w], width: 34.0 } for w in WAYS]
+    paths.push(foliage.Path { points: [(RUNWAY.x - 1000.0, RUNWAY.z), (RUNWAY.x + 1000.0, RUNWAY.z)], width: 330.0 })
+    let every: Vec<u32> = [geo.GRASS, geo.DIRT]
+    foliage.Planting {
+        seed: 5, kinds, clearings, paths
+        rules: [
+            foliage.Rule { species: [foliage.Share { species: 0, weight: 1.0 }, foliage.Share { species: 1, weight: 0.6 }], spacing: 12.0, grounds: every.clone(), height_min: 60.0, height_max: 480.0, slope_max: 0.75, patch: 380.0, bare: 0.45 }
+            foliage.Rule { species: [foliage.Share { species: 2, weight: 1.0 }, foliage.Share { species: 3, weight: 0.7 }], spacing: 12.5, grounds: every.clone(), height_min: 4.5, height_max: 130.0, patch: 260.0, bare: 0.62 }
+        ]
+    }
+}
 pub fn Land.new(mut k: kit.Kit, move map: terrain.Map) -> Land needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
     let still: Vec<(u32, math.Mat4)> = []
     for i in 0..VILLAGES.len() {
         let c = VILLAGES[i]
         still.push((k.batch.add(village(map, c, i.to_u32() * 40 + 3, if i == 0 { 4 } else { 3 }, true)), math.Mat4.from_translation(v3(c.0, map.surface(c.0, c.1), c.1))))
     }
-    let h = (HARBOUR.0 + 95.0, HARBOUR.1)
+    let h = QUAY
     still.push((k.batch.add(village(map, h, 91, 3, false)), math.Mat4.from_translation(v3(h.0, map.surface(h.0, h.1), h.1))))
     still.push((k.batch.add(harbour()), math.Mat4.from_translation(v3(HARBOUR.0, 0.0, HARBOUR.1))))
     still.push((k.batch.add(airfield()), math.Mat4.from_translation(v3(RUNWAY.x, map.heights.height(RUNWAY.x, RUNWAY.z) + 0.45, RUNWAY.z))))
@@ -276,22 +310,24 @@ pub fn Land.new(mut k: kit.Kit, move map: terrain.Map) -> Land needs { rhi.Host,
         let d = (-way.z, way.x)
         still.push((k.batch.add(bridge(map, (p.0, p.1), d, b.1)), math.Mat4.from_rotation_translation(math.Quat.from_rotation_y((-d.1).atan2(d.0)), v3(p.0, 0.0, p.1))))
     }
-    let clearings: Vec<foliage.Clearing> = [foliage.Clearing { x: c.0, z: c.1, radius: 135.0 } for c in [VILLAGES[0], VILLAGES[1], h, LIGHTHOUSE]]
-    for f in FIELDS { clearings.push(foliage.Clearing { x: f.0, z: f.1, radius: f.2.min(f.3) + 12.0 }) }
-    for r in NEEDLES { if r.2 < 100.0 { clearings.push(foliage.Clearing { x: r.0, z: r.1, radius: r.2 }) } }
-    let paths: Vec<foliage.Path> = [foliage.Path { points: [(p.0, p.1) for p in w], width: 34.0 } for w in WAYS]
-    paths.push(foliage.Path { points: [(RUNWAY.x - 1000.0, RUNWAY.z), (RUNWAY.x + 1000.0, RUNWAY.z)], width: 330.0 })
-    let every: Vec<u32> = [geo.GRASS, geo.DIRT]
+    let plants: Vec<foliage.Recipe> = [foliage.spruce(), foliage.pine(), foliage.oak(), foliage.birch()]
+    let planter = foliage.Planter.new(woods([p.kind() for p in plants]), map.heights)
     let country = kit.Country.new(mut k, move map, kit.CountryDesc {
-        plants: [foliage.spruce(), foliage.pine(), foliage.oak(), foliage.birch()], seed: 5, mirror: false, reach: 14000.0, sea: .Some(water.WaterDesc { weather: water.Weather.breeze(), mirror: false })
-        clearings, paths
-        rules: [
-            foliage.Rule { species: [foliage.Share { species: 0, weight: 1.0 }, foliage.Share { species: 1, weight: 0.6 }], spacing: 12.0, grounds: every.clone(), height_min: 60.0, height_max: 480.0, slope_max: 0.75, patch: 380.0, bare: 0.45 }
-            foliage.Rule { species: [foliage.Share { species: 2, weight: 1.0 }, foliage.Share { species: 3, weight: 0.7 }], spacing: 12.5, grounds: every.clone(), height_min: 4.5, height_max: 130.0, patch: 260.0, bare: 0.62 }
-        ]
+        plants, seed: 5, mirror: false, reach: 14000.0, sea: .Some(water.WaterDesc { weather: water.Weather.breeze(), mirror: false })
     })
     country.grades = kit.Grades { land: [0.25, 0.4, 0.55, 0.75], trees: [0.3, 0.5, 0.8, 1.1], tree_shade: [0.3, 0.4, 1.0, 1.0], sea: [0.4, 0.7, 1.0, 1.25], shade: [false, true, true, true], ..kit.Grades {} }
-    Land { country, still }
+    Land { country, still, planter: [move planter] }
+}
+/// Plants a little of the woods: call it once a frame until it is false. The title need not wait for 40000 trees.
+pub fn Land.plant(mut l: Land) -> bool needs { rhi.Host, std.tasks.Tasks } {
+    let .Some(p) = (try l.planter.pop()).ok() else { return false }
+    if !p.step(l.country.map.heights) {
+        l.planter.push(move p)
+        return true
+    }
+    l.country.woods = p.finish(l.country.map.heights)
+    for f in mut l.country.forest { f.place(mut l.country.woods) }
+    true
 }
 /// Weather and hour, for `kit.KitDesc`: (weather, sun, bearing).
 pub fn weather() -> (sky.Weather, f32, f32) {
