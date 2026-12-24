@@ -83,6 +83,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Pictures drawn at a `Post.scale` below 1 are enlarged with fewer reads, four in calm places and twelve elsewhere: 1.94 → 0.48 ms (M4, 1920x1080).
 - `Post.fine_edges: false` lets the GPU average the samples of a pixel itself, which saves an Apple GPU 0.5 to 0.7 ms at 1920x1080. The last pass of the scene no longer writes back depth that nobody reads.
 - - Occlusion is looked for once in 3 x 3 pixels instead of 2 x 2 in pictures of 1600 lines or more, whose pixels are small: 1 to 2 ms at 3024x1964 (M4). `Post.ao_step` sets it.
+- - Shaders have the code for bounce light only once a game attaches a volume of `gi`. Chrome on an M4 paid for it in every lit pixel: `show_beacons` 18.5 → 14.1 ms a frame, `start_third` 13.6 → 11.8, `starter` 13.2 → 11.8 (1920x1080). `rhi.part(name)` does the same for parts of your own shaders.
 
 ## [0.4.0] - 2026-12-23
 
