@@ -18,6 +18,10 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ### Faster
 - Materials made of recipes on the processor (`mat.Program.run`, and with it every level of `kit` that names one) take a third less time, and in a browser the threads share them. The pixels are the same.
+- Sounds from recipes: in a browser the threads share the layers, and a layer that sounds alike on the left and the right is made once. The samples are the same.
+- Rocks (`terrain.Rock.build`): the threads of a browser share them. `foliage` asks a path of many points only about the stretches that can be nearest.
+- `water.Sea.tick`: the six transforms are shared among the threads of a browser. `sky` works out the light of the clear sky again only when the sun, the moon, the haze or the height has changed (by a metre), not in every frame.
+- `cloth` rules out most things a body could touch with three products each.
 
 ### Fixed
 - The web site shows the six new packages of 0.4 with pictures, and `tools/test.sh site` tells when its page lacks one.
