@@ -1,11 +1,13 @@
 // `bones COMMAND …`: turns words into arguments of an operation and prints the answer. Exit codes: 0 fine, 1 no or a finding, 2 wrong usage.
 import { OPS, checked } from './ops.mjs'
 import { ROOT, VERSION, Session, Refusal, rel } from './core.mjs'
+import { USAGE as SHARE } from './share.mjs'
 
 const usage = (k, o) => `bones ${k}${Object.entries(o.args).filter(([, s]) => s.pos !== undefined).sort((a, b) => a[1].pos - b[1].pos).map(([n, s]) => s.required ? ` ${n.toUpperCase()}` : ` [${n.toUpperCase()}]`).join('')}${Object.entries(o.args).filter(([, s]) => s.pos === undefined).map(([n, s]) => ` [--${n}${s.type === 'boolean' ? '' : s.type === 'object' ? ' KEY=VALUE' : ' …'}]`).join('')}`
 function help(name) {
   if (name && Object.hasOwn(OPS, name)) return `${usage(name, OPS[name])}\n${OPS[name].about}\n` + Object.entries(OPS[name].args).map(([n, s]) => `  ${n}: ${s.about.split('\n').join('\n    ')}${s.choices ? ` (${s.choices.join(', ')})` : ''}`).join('\n')
-  return `bones COMMAND: build, see, play and test games. "bones help COMMAND" explains one; "bones mcp" serves the same over MCP; "bones version" tells the version.\n` + Object.entries(OPS).map(([k, o]) => `  ${k.padEnd(11)}${o.about.split(/(?<=\.) |: /)[0]}`).join('\n')
+  if (name === 'share') return SHARE
+  return `bones COMMAND: build, see, play and test games. "bones help COMMAND" explains one; "bones mcp" serves the same over MCP; "bones version" tells the version.\n` + Object.entries(OPS).map(([k, o]) => `  ${k.padEnd(11)}${o.about.split(/(?<=\.) |: /)[0]}`).join('\n') + '\n  share      Puts a game with its rooms on one port, for a tunnel of your choice: one link for all friends.'
 }
 function parse(name, words) {
   const op = OPS[name], pos = Object.entries(op.args).filter(([, s]) => s.pos !== undefined).sort((a, b) => a[1].pos - b[1].pos), out = {}; let p = 0
@@ -29,7 +31,7 @@ export async function main(words) {
   if (name === 'version' || name === '--version') { console.log(VERSION); return 0 }
   if (name === 'mcp') { const { serve } = await import('./mcp.mjs'); return serve(process.stdin, process.stdout) }
   // Sharing a game goes on until somebody ends it, and tells links on the way.
-  if (name === 'share') { const { main, USAGE } = await import('./share.mjs'); if (rest.includes('--help')) { console.log(USAGE); return 0 } try { return await main(rest) } catch (e) { if (!e.refusal) throw e; console.error(e.message); return 1 } }
+  if (name === 'share') { const { main } = await import('./share.mjs'); if (rest.includes('--help')) { console.log(SHARE); return 0 } try { return await main(rest) } catch (e) { if (!e.refusal) throw e; console.error(e.message); return 1 } }
   // Recording episodes, testing with players and playing tasks are programs of their own, written in Blood: tools/record, tools/players, tools/bench and tools/bench_models.
   const own = { record: 'record.main', players: 'players.main', bench: 'bench_run.main', bench_models: 'bench_models.main' }
   if (name === 'bench' && rest[0] === 'models') return main(['bench_models', ...rest.slice(1)])

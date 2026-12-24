@@ -55,7 +55,7 @@ The level is text in the code, a sign for each cell. Rules live in a struct with
 Your own art, from .png, .aseprite or Tiled maps: `bones sprite show FILE` pictures every clip, `bones sprite check GAME` says what is wrong; `art.Shelf` plays it and follows the files while the game runs.
 
 ## many
-packages: net
+packages: net, lobby
 about: worlds for many: two friends in a room, or strangers on a server
 `docs/uses/worlds-for-many.md` has both paths. First question: do the players trust each other?
 - **Friends who trust each other, 2 to 8, for a match**: a room of `net`. Everybody's machine plays the same game and only keys travel, so a changed game can cheat.
@@ -63,6 +63,8 @@ about: worlds for many: two friends in a room, or strangers on a server
 ```
 bones new my_coop --kind coop
 tools/net-two.sh my_coop "120 20 5"                                       two windows, 120 ms there and back, 5 % lost
+bones new my_party --kind party                                           up to sixteen on the host's machine, with a lobby
+bones share my_party                                                      the game with its rooms on one port: any tunnel in front, one link for all
 bones new my_world --kind world                                           a small world on a server, with accounts and saving
 bones run my_world                                                        its server and a player; again: another player; --window to play
 bones run my_world --crowd 100                                            simulated players

@@ -47,6 +47,26 @@ BONES_NET=lan-join BONES_ROOM=VKV7NY6Q837PH2AJ build/my_coop                    
 
 **3. Your own rules** go into `tick`, and every field it touches into `save` and `load`: [the recipe](../RECIPES.md#two-players-over-the-net). No clocks and no chance in `tick`, or the two games drift apart; the game says so when they do.
 
+## One link for all your friends
+Up to sixteen in browsers, with nothing to install and nothing to paste. The host's machine plays the match for everybody.
+```sh
+tools/bones new my_party --kind party
+tools/bones share my_party
+```
+```
+my_party is on port 47800: page, files and rooms.
+
+  on this machine:   http://localhost:47800/#8GPBJJ99YEY8ERCL
+  for your friends:  https://YOUR-ADDRESS/#8GPBJJ99YEY8ERCL
+```
+**The way in is yours to choose:** a tunnel to `http://localhost:47800` (Cloudflare, ngrok, Tailscale), a proxy on your own server, a forwarded port with `--lan`. It has to bring HTTPS and let WebSockets pass. A Cloudflare quick tunnel needs no account: `cloudflared tunnel --url http://localhost:47800` prints an address. If you know the address beforehand, add `--at https://…`, and "Copy the link" in the room gives the whole link.
+
+Open the link yourself first: whoever is first is the host. Keep that page open; it may be in the background. When the host closes it, somebody else's machine takes over. The port and the code stay the same the next time; `--fresh` makes a new code.
+Any game with rooms can be shared, `coop` too. What it needs: [the lobby](../../engine/lobby/README.md), and [how the page finds its room](../../engine/net/README.md#one-link-for-everybody).
+
+- **Who can come in?** Whoever has the link, and everybody they give it to. The host can lock the room and send people away. The page and files of the game are open to anybody who finds the address, so share nothing that has secrets in its `assets`.
+- **It is not a server.** When your machine sleeps or `bones share` ends, the room is gone.
+
 ## A shared world
 
 **1. Make it, and go in.** The first `run` starts a server on this machine and a player; the next one is a second player in the same world.

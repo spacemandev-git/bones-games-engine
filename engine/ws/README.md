@@ -29,6 +29,8 @@ if c.state() == .Open { let _ = c.send(data) }
   one call, for many connections on several threads. A server with ticks calls `cork()` after its `flush()`; then `wait` holds back until the next `flush()`.
 - What many get alike: `ws.frame` it once, and `Server.pass` it to each without a copy.
 - `Closed` comes exactly once for every `Opened`, also after your own `close`. After it, or after `close`, nothing more comes from that id.
+- Files on the same port: `ServerDesc { pages: [ws.Page.new("index.html", ws.kind_of("index.html"), bytes)] }`. They lie in memory, packed with gzip where that helps, and only these paths exist, so nobody asks their
+  way out of a folder. GET and HEAD, `ETag` and 304; `page_head` holds more header lines for all of them. Everything else is still greeted as a WebSocket.
 - UDP packets carry any sender's address that somebody wrote on them. Prove a sender before answering with more than was asked.
 - In the package: `Dep { name: "ws", caps: [.Net, .Clock, .Random, .Scheduler], allow_ffi: true }` and `ffi: Ffi {}`. A `main` provides
   `std.sys.Host, std.tasks.PoolTasks, std.os.Libc`.

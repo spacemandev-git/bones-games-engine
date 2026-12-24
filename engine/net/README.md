@@ -56,6 +56,7 @@ BONES_NET=lan-host build/net_demo               # then on the other machine: BON
 node tools/net-direct.mjs net_demo 900 --cut    # two browsers on a direct line, and the relay dies in the middle
 node tools/net-invite.mjs 70                    # two browsers and an invitation whose answer takes 70 s
 tools/test/net.sh                               # sockets against a hostile server, under address and undefined-behaviour sanitizers
+node tools/net-share.mjs 16                     # a full room by one link: late, hidden, gone
 node tools/test/relay.mjs                       # the relay against floods, slow readers, too many connections from one address; viewers
 node tools/relay-load.mjs 1024 16 60            # what 1,024 viewers cost the relay and its players (Linux)
 BONES_WATCH=code BONES_RELAY=ws://… build/net_demo   # watch a match; its host logs the watch code
@@ -68,10 +69,28 @@ Find nondeterminism first: `RollbackDesc { sync_test: 7 }` rolls back every tick
 |---|---|---|---|
 | `lan-host`, `lan-join` | none | the same home network, native games | the others' address there |
 | `BONES_RELAY` | the relay carries everything | everybody | nothing about the others |
+| one link to a page that a relay gives out (`tools/bones share`) | the same, on one port with the game | everybody | with `direct`, the others' internet address |
 | the relay and `RoomDesc { direct: true }` (or `BONES_DIRECT=1`) | the relay introduces them, and carries what finds no direct way | everybody | the others' internet address |
 | an invitation | none, or one that answers a question of 20 bytes | most pairs of networks | the same |
 
 Direct lines are WebRTC data channels, between browsers, native games, or one of each. They save the way over the relay, a lost packet holds up no later one, and a match goes on when the relay is gone. Each line is tried for 15 s, and again after 4 s, 8 s, up to a minute; until it stands, and when it falls silent for 0.6 s, packets take the relay. `Wire.lines_open` says how many stand.
+
+### One link for everybody
+```sh
+tools/bones share my_game                          # http://localhost:47800/#CODE
+```
+puts the game, its files and its rooms on one port. Lead people there as you like: with a tunnel, a proxy or a forwarded port. It has to bring HTTPS and let WebSockets pass, no more. `https://YOUR-ADDRESS/#CODE` then brings everybody into the same room, up to `RoomDesc.members`; nobody installs or pastes anything.
+- Whoever opens it first is the host. A second one who comes at the same moment joins them; a host who only lost the line comes back as a guest when somebody else has taken over. Closing the page says goodbye, so the next host takes over at once; a machine that vanishes is missed after 20 s.
+- The page finds the relay by `<meta name="bones-relay" content=".">`, which `relay --serve` writes into it, and so can any other server that passes `/` with a WebSocket on to a relay: `content` is an address, or a path on the same server. `--at ADDRESS` tells the page where friends come in, for "Copy the link".
+- A tunnel passes no UDP, so the relay cannot tell players how the internet sees them: for direct lines name a STUN server. Without one, or where no direct line is found, everything goes through the tunnel, and that works too.
+- The host's page may be hidden: it goes on 20 times a second. A phone that puts its browser to sleep stops hosting.
+
+| 16 players of `start_party` (`node tools/net-share.mjs`, M4, all on one machine) | direct lines | all over the relay |
+|---|---|---|
+| the host sends | 400 kbit/s, 310 packets/s | 400 kbit/s, 300 packets/s |
+| the host's frame on its main thread | 3 ms | 3 ms |
+| until all are in | 5.5 s | 5.2 s |
+| a new host after the old one closed the page | 0.05 s | 0.05 s |
 
 **Invitations** go through any chat. The guest's page answers with a second text, because both ends need to know something of the other.
 ```blood

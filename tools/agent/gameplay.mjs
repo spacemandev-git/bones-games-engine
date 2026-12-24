@@ -15,7 +15,7 @@ export function techniques() {
 
 // A requested genre suggests a starter. An explicit kind always wins. Never infer a server.
 const genres = [
-  ['split', 'split screen', 'couch co op'], ['coop', 'online co op', 'online coop'],
+  ['split', 'split screen', 'couch co op'], ['coop', 'online co op', 'online coop'], ['party', 'party game', 'friends by a link', 'game for sixteen'],
   ['first', 'first person'], ['third', 'third person'], ['tiles', 'isometric', 'tile based', 'pixel adventure'],
   ['side', 'side scroller', 'side scrolling', 'platformer', 'platform game'], ['top', 'top down'], ['flight', 'flight simulator'],
   ['blocks', 'voxel', 'voxels', 'block world', 'blocky world', 'digging game', 'sandbox building'], ['race', 'racing game', 'kart racer'], ['boat', 'sailing game'], ['click', 'point and click']
@@ -82,7 +82,7 @@ export function tuneStarter(source, values) {
 
 // These kit templates all have a sun in the main scene. A bake waits for the finished level.
 export function sceneSettings(kind, { hits, omit }) {
-  if (!['first', 'third', 'side', 'top', 'click', 'split', 'coop', 'world'].includes(kind)) return []
+  if (!['first', 'third', 'side', 'top', 'click', 'split', 'coop', 'party', 'world'].includes(kind)) return []
   const wants = name => hits.some(t => t.name === name)
   const values = []
   for (const [name, block, field, value] of [

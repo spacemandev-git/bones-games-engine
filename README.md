@@ -157,7 +157,7 @@ tools/bones preflight my_game          # everything at once before others play i
 tools/pack.sh my_game                  # an app, and a zip for any static web host
 ```
 
-13 kinds are there to copy, each a small complete game: `first` and `third` person, `side`, `top`, `boat`, `flight`, `race`, `tiles` (2D), `blocks` (voxels to dig and blow up), `click` (mouse), `split` (two to four at one screen), `coop` (two players over the network) and `world` (many, on a server).
+14 kinds are there to copy, each a small complete game: `first` and `third` person, `side`, `top`, `boat`, `flight`, `race`, `tiles` (2D), `blocks` (voxels to dig and blow up), `click` (mouse), `split` (two to four at one screen), `coop` (two players over the network), `party` (up to sixteen who come by one link) and `world` (many, on a server).
 Without `--kind` you get the starter, below.
 
 ### Updating from 0.2.0
@@ -312,6 +312,7 @@ build/model_demo guide recipes      # teaches the language
 ### Multiplayer
 - **[net](engine/net/README.md)**: rollback for 2 to 8 players, or a host that sends each client what is near it. Rooms by code, late joining, a new host when the old one leaves, and play across the internet: straight from one player to another by an invitation in any chat, or through a relay of your own.
 - **[rtc](engine/rtc/README.md)**: the other end of a browser's `RTCDataChannel`, so that a native game talks straight to a browser or to another native game, through most home routers. Nobody has audited its encryption, nor the curve in [p256](engine/p256/README.md). `net` uses it for direct lines.
+- **[lobby](engine/lobby/README.md)**: the pages before a match for up to sixteen: a link, who is ready, a chat. `tools/bones share GAME` puts a game with its rooms on one port; a tunnel of your choice in front of it, and one link brings everybody in.
 - **[realm](engine/realm/README.md)**: a world on a server of its own that hundreds or thousands share, for native games and browsers: encrypted, saved every second, with limits against strangers. [ws](engine/ws/README.md) has the sockets, [swarm](tools/swarm/README.md) the thousand test players.
 
 ### Life in a world

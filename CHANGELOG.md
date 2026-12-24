@@ -9,6 +9,13 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ## [Unreleased]
 
 ### Added
+- `tools/bones share GAME`: a game with its page, files and rooms on one port of your machine. Put any tunnel or HTTPS proxy in front of it, and one link brings all your friends into the same room.
+- `lobby`: the pages on which up to sixteen people meet before a match, with a link to copy, who is ready, a chat, and the host's switches.
+- `tools/bones new NAME --kind party`: “Petal Rush”, a match for up to sixteen on the host's machine, with bots, latecomers and a new host when the old one goes.
+- The relay gives out a game on its own port: `--serve FOLDER`, `--at ADDRESS`. `ws.Server` does the same with `ServerDesc.pages`.
+- `BONES_NET=meet`, or `/#CODE` on a page that a relay gave out: whoever comes first is the host, everybody else joins.
+- A game in a browser goes on, twenty times a second, while its page is hidden and it is in a room.
+- `tools/net-share.mjs` fills a room with sixteen players by one link and tells what hosting costs.
 - Direct lines between players (WebRTC), from browser to browser, native to native, or one of each: `RoomDesc.direct` or `BONES_DIRECT=1`. The relay introduces them and carries what finds no direct way; a match goes on when it is gone.
 - Play with no server at all: `Online.invite`, `link`, `accept`, `letter` and `reply` make a link for any chat and an answer to it. `start_coop` has the pages for it.
 - The relay tells players how the internet sees them (STUN), on its own port. `RoomDesc.stun` and `BONES_STUN` name another who does.

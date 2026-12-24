@@ -93,6 +93,7 @@ If Windows says that VCRUNTIME140.dll is missing, install https://aka.ms/vs/17/r
 | `blocks` | a land of blocks: dig, build, set charges, and get the crystals out of three vaults. Roofs without support come down, forests burn, lakes run into holes |
 | `split` | two to four players at one screen, with a monitor, a mirror and a map: catch the crown |
 | `coop` | two players over the network, see [Worlds for many](worlds-for-many.md) |
+| `party` | up to sixteen who come by one link and sow a meadow against each other, see [One link for all your friends](worlds-for-many.md#one-link-for-all-your-friends) |
 
 **Your own `third` game for two at one screen?** Set `players: 2` in its `KitDesc` and turn `hero` into `heroes: Vec<kit.Hero>`, one for each seat; then
 `for p in g.k.players() { … }` with `g.k.turn_to(p)` around the steps, the camera and the display, as in [the kit's guide](../../engine/kit/README.md#several-players-at-one-screen).

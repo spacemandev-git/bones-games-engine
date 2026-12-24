@@ -18,6 +18,7 @@ Run from the engine folder. `tools/bones help COMMAND` prints every option; an M
 | The browser build | `tools/bones screenshot NAME --web` |
 | Two pictures | `tools/bones compare build/a.png build/b.png` |
 | Play it to its goals | `tools/bones playtest NAME`; `--pad` on a gamepad alone |
+| A game for friends by one link, on one port, for a tunnel of the user's choice | `tools/bones share NAME` (goes on until it is stopped) |
 | Faults that programs find who play by what they see | `tools/bones players NAME --minutes 1` |
 | Who plays better, yours or ours | `tools/bones bench run start_third` |
 | A figure, from all sides | `tools/bones character sheet ranger` |
