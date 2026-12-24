@@ -68,8 +68,8 @@ const suites = {
   site: { run: ['sh', '-c', 'o=build/site-test; rm -rf $o; tools/build-site.sh $o >$o.log 2>&1; r=$?; [ $r = 0 ] || cat $o.log; rm -rf $o; exit $r'], of: ['*', 'site/'], guess: 2 },
   mcp: { run: node('mcp'), of: [...played, 'games/starter', 'tools/bones', 'tools/browser.mjs', 'tools/build-web.sh'], guess: 45, card: true },
   world: { run: node('world'), of: ['tools/agent', 'start_world'], guess: 40 },
-  // Sixteen players in one room by one link, through an HTTPS proxy: browsers and native games, late, hidden and gone.
-  share: { run: ['sh', '-c', 'tools/blood build relay.main -o build/relay && tools/blood build start_party.main -o build/start_party && tools/build-web.sh start_party && exec node tools/net-share.mjs 16'], of: ['lobby', 'net', 'rtc', 'start_party', 'relay', 'engine/rhi/web', 'tools/agent/share.mjs', 'tools/net-share.mjs'], guess: 90, extra: true, card: true },
+  // Sixteen players in one room by one link, through an HTTPS proxy: browsers and native games, late, hidden and gone. Then two people with real keys and a thumb.
+  share: { run: ['sh', '-c', 'tools/blood build relay.main -o build/relay && tools/blood build start_party.main -o build/start_party && tools/build-web.sh start_party && node tools/net-share.mjs 16 && exec node tools/net-person.mjs'], of: ['lobby', 'net', 'rtc', 'start_party', 'relay', 'engine/rhi/web', 'tools/agent/share.mjs', 'tools/net-share.mjs', 'tools/net-person.mjs'], guess: 140, extra: true, card: true },
   // What a machine without a screen and a graphics card can do; then every kind of `bones new`, playtested as it is made.
   bare: { run: node('bare'), of: [...played, 'terrain_demo', 'town_demo', 'hotload', 'tools/dev.sh', 'tools/play.sh'], guess: 60 },
   kinds: { run: node('kinds'), of: [...played, 'engine/kit', 'games/start_'], guess: 170, extra: true },

@@ -125,6 +125,10 @@ const cases = {
     await p.evaluate(() => { window.asked = 0; document.getElementById('c').requestPointerLock = () => { asked++; return Promise.resolve() } })
     const push = async type => { await p.evaluate(type => { const c = document.getElementById('c'); for (const n of ['pointerdown', 'pointerup']) c.dispatchEvent(new PointerEvent(n, { pointerId: 7, pointerType: type, buttons: n === 'pointerdown' ? 1 : 0, clientX: 40, clientY: 40 })) }, type); await g.evaluate(() => { H.bones_plat_capture_mouse(0); H.bones_plat_capture_mouse(1) }); await wait(30); return p.evaluate(() => asked) }
     const one = await push('touch'), two = await push('mouse'); return one === 0 && two > 0 || [one, two] },
+  'a click of a caught mouse that lies still is heard': async (g, p) => {
+    await p.evaluate(() => lend()); await g.evaluate(() => H.bones_plat_capture_mouse(1)); await wait(30); await p.mouse.move(50, 50); await p.mouse.down(); await p.mouse.up(); if (!await p.evaluate(() => until(() => !!document.pointerLockElement))) return 'the mouse was never caught'
+    const got = () => g.evaluate(async () => { await tick(100); return poll().filter(e => e[0] === 5 || e[0] === 6).map(e => e.join()).join(' ') }); await got()
+    await p.mouse.down(); const down = await got(); await p.mouse.up(); const up = await got(); return down === '5,1' && up === '6,1' || [down, up].join(' | ') },
   'a mouse the browser took back is an Escape, once': async (g, p) => {
     await p.evaluate(() => lend())
     const got = () => g.evaluate(async () => { await tick(100); return poll().filter(e => e[0] === 1 && e[1] === 41).length }), locked = on => p.evaluate(on => until(() => !!document.pointerLockElement === on), on)
