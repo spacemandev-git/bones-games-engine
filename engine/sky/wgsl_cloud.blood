@@ -140,7 +140,8 @@ fn sky_seen(eye_y: f32, d: vec3f) -> vec3f { return textureSampleLevel(view_tex,
   d = normalize(d); let r = march(bones.eye.xyz, d, 0.5, 64, 1.5); let c = vec4f(min(sky_seen(bones.eye.y, d) * r.t + r.l, vec3f(60.0)), 1.0); if (WEBGL2) { textureStore(dst_cube, id.xy, id.z, c); } else { textureStore(dst_cube, at, f, c); }
 }
 """
-/// Fills in the pixels this frame did not march from the last picture.
+/// Fills in the pixels this frame did not march from the last picture. What it did not march still holds rays of an earlier picture. Once the camera has turned
+/// they show another part of the sky, so they may neither mix with new ones nor say how bright a cloud can be: it would come out in teeth of 16 pixels.
 const RESOLVE: str = """
 @group(1) @binding(1) var fresh: texture_2d<f32>;
 @group(1) @binding(2) var fresh_depth: texture_2d<f32>;
@@ -152,15 +153,17 @@ const RESOLVE: str = """
 @group(1) @binding(8) var dst_tile: texture_storage_2d<rgba8unorm, write>;
 """
 const RESOLVE_PIXEL: str = """
-  let at = vec2f(id.xy); let c = vec2i(floor((at - k.step.xy) * 0.5 + 0.5)); let top = vec2i(k.size.xy) - 1; var lo = vec4f(1e9); var hi = vec4f(-1e9); var sum = vec4f(0); var sq = vec4f(0); var now = vec4f(0); var dep = vec2f(0); var dw = 0.0; var w = 0.0;
+  let at = vec2f(id.xy); let top = vec2i(k.size.xy) - 1; let c = vec2i(floor((at - k.step.xy) * 0.5 + 0.5)); let mid = clamp(c, vec2i(0), top); let own = marched(mid);
+  let uv = (at + 0.5) / k.size.zw; let r = screen_ray(uv); let far = bones.prev_vp * vec4f(bones.eye.xyz + r.xyz * 60000.0, 1.0); let turned = far.w > 0.0 && length((far.xy / far.w * vec2f(0.5, -0.5) + 0.5 - uv) * k.size.zw) > 1.0;
+  var lo = vec4f(1e9); var hi = vec4f(-1e9); var sum = vec4f(0); var sq = vec4f(0); var now = vec4f(0); var dep = vec2f(0); var dw = 0.0; var w = 0.0; var n = 0.0;
   for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) {
-    let q = clamp(c + vec2i(x, y), vec2i(0), top); let v = textureLoad(fresh, q, 0); let z = textureLoad(fresh_depth, q, 0).rg; let o = vec2f(q) * 2.0 + k.step.xy - at; let g = exp(-dot(o, o) * 0.55); now += v * g; let s = g * (1.0 - v.a) + 1e-6; if (z.y > 0.0) { dep += z * s; dw += s; } w += g; sum += v; sq += v * v; lo = min(lo, v); hi = max(hi, v);
+    let q = clamp(c + vec2i(x, y), vec2i(0), top); if (turned && any((q >> vec2u(3u)) != (mid >> vec2u(3u))) && marched(q) != own) { continue; } let v = textureLoad(fresh, q, 0); let z = textureLoad(fresh_depth, q, 0).rg; let o = vec2f(q) * 2.0 + k.step.xy - at; let g = exp(-dot(o, o) * 0.55); now += v * g; let s = g * (1.0 - v.a) + 1e-6; if (z.y > 0.0) { dep += z * s; dw += s; } w += g; n += 1.0; sum += v; sq += v * v; lo = min(lo, v); hi = max(hi, v);
   } }
-  now /= w; dep /= max(dw, 1e-9); let mean = sum / 9.0; let dev = sqrt(max(sq / 9.0 - mean * mean, vec4f(0))); let uv = (at + 0.5) / k.size.zw; let r = screen_ray(uv); let t = select(60000.0, dep.y * 1000.0, dep.y > 0.0);
+  now /= w; dep /= max(dw, 1e-9); let mean = sum / n; let dev = sqrt(max(sq / n - mean * mean, vec4f(0))); let t = select(60000.0, dep.y * 1000.0, dep.y > 0.0);
   let q = bones.prev_vp * vec4f(bones.eye.xyz + r.xyz * t - k.wind.xyz * step(1.0, t), 1.0); let p = q.xy / q.w * vec2f(0.5, -0.5) + 0.5; var a = 1.0; let old_ok = k.vol.w > 0.0 && q.w > 0.0 && all(p > vec2f(0.0)) && all(p < vec2f(1.0));
-  let hit = all(vec2i(vec2f(c) * 2.0 + k.step.xy) == vec2i(id.xy)); if (old_ok) { a = select(0.0, select(0.08, 0.24, hit) + min(length((p - uv) * k.size.zw) * 0.07, 0.3) + 0.35 * k.vol.z, marched(c)); }
-  let h = clamp(textureSampleLevel(old, clamped, p, 0.0), max(mean - dev * 2.0, lo) - 0.002, min(mean + dev * 2.0, hi) + 0.002); let hz = textureSampleLevel(old_depth, clamped, p, 0.0).rg;
-  let c1 = mix(h, now, a); textureStore(dst, id.xy, c1); textureStore(dst_depth, id.xy, vec4f(select(dep, mix(hz, dep, max(a, 0.1)), hz.y > 0.0 && dw > 0.0), 0, 0));
+  let hit = all(vec2i(vec2f(c) * 2.0 + k.step.xy) == vec2i(id.xy)); if (old_ok) { a = select(0.0, select(0.08, 0.24, hit) + min(length((p - uv) * k.size.zw) * 0.07, 0.3) + 0.35 * k.vol.z, own); }
+  let was = textureSampleLevel(old, clamped, p, 0.0); let h = select(was, clamp(was, max(mean - dev * 2.0, lo) - 0.002, min(mean + dev * 2.0, hi) + 0.002), own || !turned); let hz = textureSampleLevel(old_depth, clamped, p, 0.0).rg;
+  let c1 = mix(h, now, a); textureStore(dst, id.xy, c1); textureStore(dst_depth, id.xy, vec4f(select(dep, select(hz, mix(hz, dep, max(a, 0.1)), own || !turned), hz.y > 0.0 && dw > 0.0 || old_ok && turned && !own), 0, 0));
 """
 const RESOLVE_ALL: str = """
 var<workgroup> most: atomic<u32>;

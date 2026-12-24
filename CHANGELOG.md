@@ -20,6 +20,10 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - 2D: `sprite.Camera.share` takes `quality.scale`: gliding pixel art is then drawn with fewer pixels and stays as sharp. `Quality.flat()` sets a 2D game's quality up.
 - `Quality.fix(tier)` for films, bots and tests: nothing changes the tier afterwards, except `BONES_QUALITY`.
 - `BONES_QUALITY=0` to `3` holds a tier in every game, `auto` finds one also without a window.
+- `games/dogfight`: propeller planes over an island, one press and you fight seven bots. Friends drop into the fight that is on, up to sixteen, by one link or by an invitation without any server.
+- `lobby`: "Invite a friend" in the pause menu of every game that uses it, and in the title where the page lies on no server of its own. The friend's answer is a link too: opened in another tab, it reaches the game by itself. With `least` 1 a round played alone goes on and becomes the room's: handle `.Hosting` ([how](engine/lobby/README.md#invite-a-friend)). `Lobby.invite`, `lobby.pass_on`.
+- `kit`: `KitDesc.more_paused` and `Kit.picked_paused` add items to the pause menu, `Kit.lay_aside` puts a page of yours over a running round. `ui`: `Ui.pause_with`.
+- `tools/net-dogfight.mjs` plays with real keys, mouse and thumbs: alone, by invitation, by one link, and a whole match whose host goes away.
 
 ### Changed
 - `kit`: the quality of a new player is Automatic instead of High. Low and Medium chosen in 0.4 still count. `k.frame.post.scale` and `target_ms` belong to `k.quality` now: if your game set them, take that out, or call `k.quality.hold(tier)`. `k.shadows` is the distance on High.
@@ -30,6 +34,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Blood 0.0.22 refuses to read a `priv` field of another package (`sealed_field_read`), which it let pass before. If your game does, call the function that package has for it, or keep the value yourself. No public field of Bones changed.
 
 ### Fixed
+- `sky`: clouds no longer come apart in teeth of 16 pixels while the camera turns fast.
 - In a match of `lobby`, keys, buttons, sticks and touch buttons reached the game only while it was played alone, and effects stood still. Now `while lobby.tick(mut k) { step() }` hands them on, in a room and alone; `start_party` uses it, and dashes once for one press on fast screens too. **If your game has `for _ in 0..lobby.ticks(dt)`**, change it to this loop, or call the new `k.step()` first in each tick. `node tools/net-person.mjs` plays in a room with real keys and a thumb.
 - In a browser, a click was lost when the game had caught the mouse and the mouse lay still.
 - The web site shows the six new packages of 0.4 with pictures, and `tools/test.sh site` tells when its page lacks one.
