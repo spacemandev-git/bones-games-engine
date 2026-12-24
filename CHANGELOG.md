@@ -82,6 +82,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Sun shadows leave out half of their search where the first looks agree: 1 ms of `show_jungle`. `Post.soft_sun: false` leaves out all of it, 2.2 ms there, and `Post.shadow_rest` keeps the farther shadow maps for longer (M4, 1920x1080).
 - Pictures drawn at a `Post.scale` below 1 are enlarged with fewer reads, four in calm places and twelve elsewhere: 1.94 → 0.48 ms (M4, 1920x1080).
 - `Post.fine_edges: false` lets the GPU average the samples of a pixel itself, which saves an Apple GPU 0.5 to 0.7 ms at 1920x1080. The last pass of the scene no longer writes back depth that nobody reads.
+- - Occlusion is looked for once in 3 x 3 pixels instead of 2 x 2 in pictures of 1600 lines or more, whose pixels are small: 1 to 2 ms at 3024x1964 (M4). `Post.ao_step` sets it.
 
 ## [0.4.0] - 2026-12-23
 

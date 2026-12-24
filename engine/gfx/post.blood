@@ -32,6 +32,8 @@ namespace gfx
     /// Ambient occlusion strength 0..1 and reach in metres.
     pub ao: f32 = 0.85
     pub ao_radius: f32 = 0.9
+    /// Occlusion is looked for once in so many pixels across and down, 2 to 4. 0 takes 2, and 3 in pictures of 1600 lines or more, whose pixels are small.
+    pub ao_step: u32 = 0
     /// The sun's shadows are sharp near whatever throws them and soften with the distance, as wide as `Environment` says the sun is. False keeps every edge
     /// about two texels of the shadow map wide and saves a search in that map for every lit pixel.
     pub soft_sun: bool = true
@@ -105,7 +107,7 @@ const GRID_D: u32 = 16
 
 /// Prepended to every fullscreen pass and user effect. `src` is the picture so far.
 const POST_IO: str = """
-struct Look { size: vec4f, out: vec4f, meter: vec4f, local: vec4f, bloom: vec4f, white: vec4f, lift: vec4f, gamma: vec4f, gain: vec4f, lens: vec4f, ao: vec4f, reproject: mat4x4f };
+struct Look { size: vec4f, out: vec4f, meter: vec4f, local: vec4f, bloom: vec4f, white: vec4f, lift: vec4f, gamma: vec4f, gain: vec4f, lens: vec4f, ao: vec4f, reproject: mat4x4f, step: vec4f };
 @group(0) @binding(0) var<uniform> look: Look;
 @group(0) @binding(1) var lin: sampler;
 @group(0) @binding(2) var src: texture_2d<f32>;
@@ -142,10 +144,10 @@ fn half_texel() -> vec2f { return 0.5 / vec2f(textureDimensions(src)); }
 @fragment fn grow(i: O) -> @location(0) vec4f { let h = half_texel(); var c = src_at(i.uv + vec2f(-h.x * 2.0, 0)) + src_at(i.uv + vec2f(h.x * 2.0, 0)) + src_at(i.uv + vec2f(0, h.y * 2.0)) + src_at(i.uv + vec2f(0, -h.y * 2.0)); c += 2.0 * (src_at(i.uv + h) + src_at(i.uv - h) + src_at(i.uv + vec2f(h.x, -h.y)) + src_at(i.uv + vec2f(-h.x, h.y))); return vec4f(c / 12.0, look.bloom.y); }
 @fragment fn copy(i: O) -> @location(0) vec4f { return vec4f(src_at(i.uv), 1); }
 
-// Ambient occlusion by horizons (Jimenez and others 2016), at half size. Writes open fraction and view depth.
+// Ambient occlusion by horizons (Jimenez and others 2016), for one pixel in every `look.step` across and down. Writes open fraction and view depth.
 fn view_of(p: vec2f) -> vec3f { let d = vec2f(textureDimensions(depth_map)); let t = clamp(floor(p), vec2f(0), d - 1.0); let z = look.ao.w / max(textureLoad(depth_map, vec2i(t), 0).x, 1e-6); return vec3f(((t + 0.5) / d * vec2f(2, -2) + vec2f(-1, 1)) * look.lens.zw * z, -z); }
 @fragment fn occlude(i: O) -> @location(0) vec4f {
-  let at = floor(i.p.xy) * 2.0 + 0.5; let p = view_of(at); let z = -p.z; if (z > 300.0) { return vec4f(1, z, 0, 0); }
+  let at = floor(i.p.xy * look.step.xy - 0.25) + 0.5; let p = view_of(at); let z = -p.z; if (z > 300.0) { return vec4f(1, z, 0, 0); }
   let r = view_of(at + vec2f(1, 0)); let l = view_of(at - vec2f(1, 0)); let u = view_of(at - vec2f(0, 1)); let d = view_of(at + vec2f(0, 1));
   let dx = select(p - l, r - p, abs(r.z - p.z) < abs(l.z - p.z)); let dy = select(p - d, u - p, abs(u.z - p.z) < abs(d.z - p.z)); let n = normalize(cross(dx, dy)); let v = normalize(-p);
   let reach = min(look.ao.x / (z * look.lens.w * 2.0), 0.15) * f32(textureDimensions(depth_map).y); let turn = fract(noise(i.p.xy) + look.ao.z * 2.5); let jitter = fract(noise(i.p.yx + 37.0) + 0.5 + look.ao.z * 4.045); var open = 0.0;
@@ -321,6 +323,7 @@ struct Chain {
     ldr: Vec<rhi.Texture> = []
     ao: rhi.Texture = rhi.Texture {}
     ao_raw: rhi.Texture = rhi.Texture {}
+    ao_step: u32 = 0
     /// The occlusion of the frame before a resize. Shaders read it until the new one is drawn, or corners flash for a frame.
     ao_was: rhi.Texture = rhi.Texture {}
     /// The scene of the last frame at its old size, kept for one frame like `ao_was` when `bones_mirror` reads it.
@@ -419,7 +422,7 @@ fn Chain.readers(mut p: Chain, inputs: [rhi.Texture], depth: rhi.Texture, bloom:
 }
 /// `scene` needs 5 mips: the first is the resolved opaque pass, the rest are blurred here for rough glass. The scene is `sw` x `sh`, the
 /// picture `w` x `h`: only `taa` makes them differ. `mirrors`: the next frame still reads the last scene.
-fn Chain.resize(mut p: Chain, mirrors: bool, w: u32, h: u32, sw: u32, sh: u32, ms: rhi.Texture, ms_depth: rhi.Texture, scene: rhi.Texture, depth: rhi.Texture) needs { rhi.Host } {
+fn Chain.resize(mut p: Chain, mirrors: bool, ao_step: u32, w: u32, h: u32, sw: u32, sh: u32, ms: rhi.Texture, ms_depth: rhi.Texture, scene: rhi.Texture, depth: rhi.Texture) needs { rhi.Host } {
     for g in p.groups { rhi.destroy_group(g) }
     for v in p.views { rhi.destroy_view(v) }
     let seen = if !mirrors || p.hdr.len() == 0 { rhi.Texture {} } else if p.taa.now.id != 0 { p.taa.lend() } else { p.hdr[0] }
@@ -432,8 +435,9 @@ fn Chain.resize(mut p: Chain, mirrors: bool, w: u32, h: u32, sw: u32, sh: u32, m
     p.drop_old_ao()
     p.ao_was = p.ao
     p.seen_was = seen
-    p.ao = rhi.texture(rhi.TextureDesc { w: std.num.max(sw / 2, 1), h: std.num.max(sh / 2, 1), format: RG16F, usage: rhi.TEX_RENDER | rhi.TEX_BIND })
-    p.ao_raw = p.target(sw / 2, sh / 2, 1, RG16F)
+    p.ao = rhi.texture(rhi.TextureDesc { w: std.num.max(sw / ao_step, 1), h: std.num.max(sh / ao_step, 1), format: RG16F, usage: rhi.TEX_RENDER | rhi.TEX_BIND })
+    p.ao_raw = p.target(sw / ao_step, sh / ao_step, 1, RG16F)
+    p.ao_step = ao_step
     let levels: u32 = 1
     while levels < BLOOM_MIPS.to_u32() && (std.num.min(w, h) / 2) >> levels >= 2 { levels += 1 }
     let bloom = p.target(w / 2, h / 2, levels, HDR)
@@ -479,6 +483,8 @@ fn Chain.resize(mut p: Chain, mirrors: bool, w: u32, h: u32, sw: u32, sh: u32, m
         for g in p.twin_groups { p.groups.push(g) }
     }
 }
+/// Pixels of a scene of `h` lines between two looks for occlusion.
+fn Post.ao_apart(p: Post, h: u32) -> u32 { if p.ao_step != 0 { std.num.min(std.num.max(p.ao_step, 2), 4) } else if h >= 1600 { 3 } else { 2 } }
 /// Mips of the scene colour that late surfaces may read.
 fn scene_mips(w: u32, h: u32) -> u32 { if std.num.min(w, h) >= 32 { 5 } else { 1 } }
 
