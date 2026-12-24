@@ -43,6 +43,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Blood 0.0.22 refuses to read a `priv` field of another package (`sealed_field_read`), which it let pass before. If your game does, call the function that package has for it, or keep the value yourself. No public field of Bones changed.
 
 ### Faster
+- `mixer`: rooms and buses in which nothing sounds rest, and the reverb and the notes of a song take less. A song of its own takes 0.04 instead of 0.24 ms a frame on Linux, eight engines 0.11 instead of 0.33; in `show_sprites` in a browser all sound takes 0.13 instead of 0.28. What is heard is the same.
 - `sprite`: an `Actor` looks first where its clip was the last time. With a dozen clips in a look, a tick and its sprite take 16 instead of 38 ns in Chromium.
 - `sprite`, `art`: the layers of a map are put once and stay on the graphics card until they change or the camera has gone a quarter of the view, without a change in your game: 0.06 instead of 0.73 ms a frame in Chromium for 16,000 tiles in view. `Batch.begin_still` and `end_still` do the same for other large parts of a picture. **If your 2D game goes back in time with `agent.rewind`**, also take the painter from the game as it was: `g.paint = now.paint`.
 - `sprite`: sprites are ordered by runs of the same layer and order, not one by one, and long runs go to the graphics card without a copy in between: 0.10 instead of 0.67 ms for 50,000 sprites when a few of them lie on another layer, a third to a fifth of the time when each has an order of its own.
