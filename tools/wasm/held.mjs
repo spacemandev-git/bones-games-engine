@@ -16,6 +16,8 @@ const files = dir => existsSync(dir) ? readdirSync(dir).flatMap(n => { const p =
 /** The first file of the game that names each part; no entry for a part that none names. */
 export function named(game, base = root) {
   const seen = new Set(), all = [], why = {}
+  // Not a game of this checkout: nothing is known about it, so it holds everything.
+  if (!existsSync(join(base, 'games', game))) return Object.fromEntries(Object.keys(PARTS).map(p => [p, '?']))
   const add = dir => { if (seen.has(dir) || !existsSync(join(base, dir))) return; seen.add(dir)
     all.push(...files(join(base, dir)))
     for (const m of readFileSync(join(base, dir, 'package.blood'), 'utf8').matchAll(/name:\s*"([^"]+)"/g)) for (const d of ['games', 'organs']) add(`${d}/${m[1]}`) }
