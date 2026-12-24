@@ -24,7 +24,7 @@ export function start({ origin = performance.timeOrigin, early = [], begun = 0 }
   const close = () => {
     enter(state); const [, game, encode, upload, submit, present, host] = spent; spent.fill(0)
     Object.assign(rec, { n: frames.length + dropped + 1, game, encode, upload, submit, present, host, page: game + encode + upload + submit + present + host, late: ctx?.late() ?? 0, loading: ctx?.loading() ?? true, quality, heap: performance.memory?.usedJSHeapSize ?? 0, wasm: ctx?.memory() ?? 0 })
-    frames.push(rec); if (rec.gap > PAUSE) long.push(rec)
+    frames.push(rec); if (rec.gap > PAUSE && long.push(rec) > 1000) long.splice(0, 500)
     if (frames.length > KEEP * 1.2) { const n = frames.length - KEEP; frames.splice(0, n); dropped += n }
   }
   // Every call of a beat of the screen gets the same time. A beat in which the game did not run belongs to the frame before it.
@@ -80,7 +80,7 @@ export function start({ origin = performance.timeOrigin, early = [], begun = 0 }
 
   // Why a pause was as long as it was, the dearest first.
   const why = r => {
-    const i = r.n - dropped - 1; let from = i; while (from > 0 && !frames[from - 1].pictures) from--; const l = frames.slice(Math.max(0, from - 1), i + 1), sum = k => l.reduce((s, x) => s + (x[k] ?? 0), 0), all = k => l.reduce((s, x) => s + x.calls[k], 0), ms = r.gap, out = []
+    const i = r.n - dropped - 1; let from = Math.max(0, i); while (from > 0 && !frames[from - 1].pictures) from--; const l = frames.slice(Math.max(0, from - 1), i + 1), sum = k => l.reduce((s, x) => s + (x[k] ?? 0), 0), all = k => l.reduce((s, x) => s + x.calls[k], 0), ms = r.gap, out = []
     for (const [k, name] of [['game', 'the game'], ['encode', 'writing commands'], ['upload', 'uploads'], ['submit', 'submitting'], ['present', 'showing'], ['host', 'the host'], ['gpu', 'the GPU']]) if (sum(k) > 4 && sum(k) > ms / 10) out.push([sum(k), `${name} ${Math.round(sum(k))} ms`])
     out.sort((a, b) => b[0] - a[0]); const text = out.map(x => x[1]), known = Math.max(sum('page'), sum('gpu'))
     for (const [k, name] of [['pipelinesMade', 'pipelines'], ['shadersMade', 'shaders'], ['textures', 'textures'], ['buffers', 'buffers']]) if (all(k)) text.push(`${all(k)} ${name} made`)
@@ -93,11 +93,12 @@ export function start({ origin = performance.timeOrigin, early = [], begun = 0 }
   // The files that came over the line, by name and then together.
   const files = () => { const l = (performance.getEntriesByType?.('resource') ?? []).map(e => ({ name: e.name.split('/').pop().split('?')[0] || 'page', at: e.startTime + zero, end: e.responseEnd + zero })), big = l.filter(e => /\.(wasm|pack)$/.test(e.name)), rest = l.filter(e => !big.includes(e)); if (rest.length) big.push({ name: `${rest.length} other files`, at: Math.min(...rest.map(e => e.at)), end: Math.max(...rest.map(e => e.end)) }); return big.map(e => ({ ...e, name: 'fetch ' + e.name })) }
   const info = () => { const a = ctx?.adapter, [width, height] = ctx?.size() ?? [0, 0]; return { adapter: a ? [a.vendor, a.architecture, a.description].filter(Boolean).join(' ') : '', cores: G.navigator?.hardwareConcurrency ?? 0, dpr: ctx?.dpr?.() ?? G.devicePixelRatio ?? 1, width, height, threads: ctx?.threads() ?? 1, worker: typeof document === 'undefined', hz: hz() } }
+  const told = (frames, pauses) => ({ v: 1, info: info(), load: [...files(), ...[...load].map(([name, s]) => ({ name, at: s.at, end: s.end }))].map(s => ({ name: s.name, at: round(s.at), ms: round(s.end - s.at) })), slots: SLOTS, frames, long: pauses.map(why) }), whole = () => told([], long.slice(-50))
   /** Gives a function that gives what gathered since it was last called. Each has a place of its own. A frame whose GPU times are still on their way comes the next time. */
-  const reader = () => { let at = 0, paused = 0; return () => {
+  const reader = () => { let at = 0, before = 0; return () => {
     const end = frames.length + dropped, out = []; let hold = Math.max(at, dropped); while (hold < end && (!frames[hold - dropped].wait || end - hold > 600)) hold++
-    for (at = Math.max(at, dropped); at < hold; at++) out.push(frames[at - dropped]); const p = long.slice(paused).filter(r => r.n <= hold); paused += p.length
-    return { v: 1, info: info(), load: [...files(), ...[...load].map(([name, s]) => ({ name, at: s.at, end: s.end }))].map(s => ({ name: s.name, at: round(s.at), ms: round(s.end - s.at) })), slots: SLOTS, frames: out.map(plain), long: p.map(why) } } }
+    for (at = Math.max(at, dropped); at < hold; at++) out.push(frames[at - dropped]); const p = long.filter(r => r.n > before && r.n <= hold); before = hold
+    return told(out.map(plain), p) } }
   return {
     step, mark,
     /** Times the host's functions, before the game gets them. */
@@ -108,6 +109,8 @@ export function start({ origin = performance.timeOrigin, early = [], begun = 0 }
     join: c => { ctx = c; const D = device = c.device
       // webgl.js has a device of plain objects, whose commands run at `submit`.
       if (D.webgl) { devices(D); queues(D.queue); hook(D.context, 'getCurrentTexture', real => function () { picture(); return real.call(this) }); hook(D, 'createCommandEncoder', real => function (d) { const E = real.call(this, d); encoders(E); for (const f of ['beginRenderPass', 'beginComputePass']) hook(E, f, real => function (d) { const P = real.call(this, d); passes(P); return P }); return E }) }
+      // The panel, unless a tool measures: BONES_OVERLAY=0.
+      if (typeof document !== 'undefined' && !/[?&]BONES_OVERLAY=0/.test(location.search)) import('./perf-overlay.js').then(m => m.overlay({ recent: n => frames.slice(-n), info, all: whole, errors: c.errors, slots: SLOTS })).catch(e => console.warn('[bones] no panel: ' + (e.message || e)))
       return reader() }
   }
 }

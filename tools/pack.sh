@@ -125,7 +125,7 @@ TEXT
 esac
 
 tools/build-web.sh "$g" >&2
-mkdir "$out/web"; for f in game.wasm game.threads.wasm host.js perf.js isolate.js webgl.js wgsl.wasm; do [ ! -f "build/web/$g/$f" ] || cp "build/web/$g/$f" "$out/web/"; done; cp -R "$out/assets/." "$out/web/"; licences "$out/web/licences"
+mkdir "$out/web"; for f in game.wasm game.threads.wasm host.js perf.js perf-overlay.js isolate.js webgl.js wgsl.wasm; do [ ! -f "build/web/$g/$f" ] || cp "build/web/$g/$f" "$out/web/"; done; cp -R "$out/assets/." "$out/web/"; licences "$out/web/licences"
 # What the page fetches before it starts: name and size, so the bar is right even when the host compresses.
 parts="[\"game.wasm\",$(bytes "$out/web/game.wasm")]"
 [ ! -f "$out/web/game.threads.wasm" ] || parts="$parts,[\"game.threads.wasm\",$(bytes "$out/web/game.threads.wasm")]"
