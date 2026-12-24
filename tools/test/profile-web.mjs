@@ -1,6 +1,7 @@
 // node tools/test/profile-web.mjs [PART OF A NAME]: the profiler for browsers against loads that are known: a game slowed on purpose on the page thread, on the GPU,
 // by what it sends and by one long pause. Needs build/web/render_demo, a game on one thread.
 import { readFileSync } from 'node:fs'
+import { sum } from '../../engine/rhi/web/perf-overlay.js'
 import { measure, digest, verdict, report, compare, keep, trace, told } from '../agent/profile-web.mjs'
 const dir = 'build/web/render_demo', only = process.argv[2] ?? '', near = (x, a, b) => x >= a && x <= b
 const burn = 'const burn = ms => { const t = performance.now(); while (performance.now() - t < ms); };'
@@ -23,6 +24,7 @@ let bad = 0; const say = (name, ok, why) => { if (!ok) bad++; console.log(`${ok 
 const run = async (slow, o = {}) => { const m = await measure(dir, { seconds: 2, cold: true, slow, ...o }), d = digest(m); return { m, d, v: verdict(d), says: report(d, 'render_demo') } }
 const cases = {
   'the names of the timers are those of engine/agent': async () => { const text = readFileSync('engine/agent/profile.blood', 'utf8'), perf = readFileSync('engine/rhi/web/perf.js', 'utf8'), ours = Object.fromEntries([...text.matchAll(/\((\d+)u64, "([^"]+)"\)/g)].map(m => [m[1], m[2]])), theirs = Object.fromEntries([...perf.slice(0, perf.indexOf('for (let i')).matchAll(/(\d+): '([^']+)'/g)].map(m => [m[1], m[2]])); return Object.keys(ours).length > 30 && JSON.stringify(ours) === JSON.stringify(theirs) || JSON.stringify([ours, theirs]) },
+  'the panel says when a browser rounds GPU times, and only then': async () => { const say = step => sum(Array.from({ length: 30 }, (_, i) => { const v = .3 + i * .0137, p = step ? Math.round(Math.round(v / step) * step * 1000) / 1000 : Math.round(v * 1000) / 1000; return { gap: 16.7, game: 1, page: 2, gpu: p, passes: { 1: p }, calls: { draws: 1, bytes: 1, submits: 1 } } }), 60).rough; return say(.1) && say(.065536) && !say(0) || `${say(.1)} ${say(.065536)} ${say(0)}` },
   'a calm game is held up by nothing, its parts are its whole, and the browser counts the same': async () => {
     const { m, d, v, says } = await run(LOADS.calm, { traced: true }), t = told(m), sum = m.frames.every(f => Math.abs(['game', 'encode', 'upload', 'submit', 'present', 'host'].reduce((s, k) => s + f[k], 0) - f.page) < 0.02), l = JSON.parse(trace(m, 'x')).traceEvents, gpu = l.filter(e => e.pid === 1 && e.tid === 4 && e.ph === 'X').length
     calm = d; return sum && !m.gpuErrors && !m.errors.length && Math.abs(t - d.page.avg) < Math.max(0.4, d.page.avg * 0.35) && gpu > 100 && l.some(e => e.name === 'FireAnimationFrame') && d.fps > 20 && d.page.p50 < 8 && says.split('\n').length < 45 && ['nothing', 'pacing', 'loading'].includes(v.by) || `${sum} ${t} ${gpu}\n${says}` },
@@ -33,7 +35,7 @@ const cases = {
   'what grew is a regression, and the same run is none': async () => { if (!calm) return 'there was no calm run'; const old = keep(calm), worse = structuredClone(calm); worse.parts.encode.p50 += 3; worse.calls.draws.p50 = worse.calls.draws.p50 * 2 + 20; const r = compare(old, worse); return !compare(old, calm).bad && r.bad === 2 && /writing commands/.test(r.text) && /draws/.test(r.text) || r.text }
 }
 let calm
-const check = async n => { const r = await cases[n]().catch(e => e.stack); say(n, r === true, r) }, [names, still, slow, gpu, sent, pause, grew] = Object.keys(cases), one = async (...l) => { await Promise.all(l.filter(n => n.includes(only)).map(check)) }
+const check = async n => { const r = await cases[n]().catch(e => e.stack); say(n, r === true, r) }, [names, rounded, still, slow, gpu, sent, pause, grew] = Object.keys(cases), one = async (...l) => { await Promise.all(l.filter(n => n.includes(only)).map(check)) }
 // Those that load only the page thread run beside each other; a load on the GPU would be felt by all.
-await one(names, still); await one(slow, pause); await one(sent); await one(gpu); await one(grew)
+await one(names, rounded, still); await one(slow, pause); await one(sent); await one(gpu); await one(grew)
 process.exit(bad ? 1 : 0)

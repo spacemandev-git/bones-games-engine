@@ -10,8 +10,8 @@ const STYLE = `#bones-perf{position:fixed;left:8px;top:8px;z-index:9999;width:27
 /// What the panel shows, from frames of perf.js.
 export const sum = (l, hz) => {
   const gaps = sorted(l.filter(f => f.gap > 0).map(f => f.gap)), timed = l.filter(f => f.gpu !== null), passes = {}; for (const f of timed) for (const k in f.passes) passes[k] = (passes[k] ?? 0) + f.passes[k] / timed.length
-  // Without a flag Chrome rounds the GPU's clock to 0.1 ms. The mean of many frames is right all the same, a single one is not.
-  const each = timed.flatMap(f => Object.values(f.passes)), rough = each.length > 20 && each.every(v => Math.abs(v * 10 - Math.round(v * 10)) < 1e-6)
+  // Browsers may round the GPU's clock, to 0.1 ms or 2^16 ns. The mean of many frames is right all the same, a single one is not.
+  const each = timed.flatMap(f => Object.values(f.passes)), rough = each.length > 20 && [.1, .065536].some(step => each.every(v => Math.abs(v - Math.round(v / step) * step) < 6e-4))
   return { fps: gaps.length ? 1000 / mean(gaps) : 0, p50: at(gaps, .5), p95: at(gaps, .95), worst: gaps.at(-1) ?? 0, late: gaps.filter(g => g > 1500 / (hz || 60)).length, game: mean(l.map(f => f.game)), host: mean(l.map(f => f.page - f.game)), gpu: timed.length ? mean(timed.map(f => f.gpu)) : null, rough,
     passes: Object.entries(passes).sort((a, b) => b[1] - a[1]), draws: mean(l.map(f => f.calls.draws)), bytes: mean(l.map(f => f.calls.bytes)), submits: mean(l.map(f => f.calls.submits)), quality: l.at(-1)?.quality ?? null, memory: l.at(-1)?.wasm ?? 0 } }
 const kb = n => n > 1 << 20 ? (n / 1048576).toFixed(1) + ' MB' : (n / 1024).toFixed(0) + ' KB', scale = q => q ? `${TIER[q.tier] ?? q.tier} at ${q.scale.toFixed(2)}` : 'set by the game'
@@ -35,7 +35,7 @@ export function overlay(source) {
     gaps.forEach((f, i) => { g.fillStyle = f.gap > 50 ? '#ff6b5e' : f.gap > budget * 1.5 ? '#f2b04c' : '#79b8d6'; g.fillRect(i * 2, h - y(f.gap), 1.5, y(f.gap)) }); g.fillStyle = '#ffffff66'; g.fillRect(0, h - y(budget), w, 1)
     const top = s.passes.slice(0, 5), most = top[0]?.[1] || 1
     body.innerHTML = [`${line('game', s.game.toFixed(1))}  ${line('host', s.host.toFixed(1))}  ${line('GPU', s.gpu === null ? 'not told' : s.gpu.toFixed(1))} ms`, ...top.map(([k, v]) => `${v.toFixed(2).padStart(6)} ${safe((slots[k] ?? 'slot ' + k).slice(0, 18)).padEnd(18)} <u style="width:${Math.max(1, Math.round(v / most * 62))}px"></u>`),
-      `${line('draws', Math.round(s.draws))}  ${line('sent', kb(s.bytes))}  ${line('threads', info.threads)}`, line('quality', scale(s.quality)), line(`${info.width}x${info.height}`, `${info.hz} Hz`), ...(s.rough ? [`<i>GPU times are rounded to 0.1 ms. Whole ones:\n${FLAG}</i>`] : []), `<i>This panel: ${cost.toFixed(2)} ms, 4 times a second.\nCtrl+Alt+P hides it.</i>`].join('\n')
+      `${line('draws', Math.round(s.draws))}  ${line('sent', kb(s.bytes))}  ${line('threads', info.threads)}`, line('quality', scale(s.quality)), line(`${info.width}x${info.height}`, `${info.hz} Hz`), ...(s.rough ? [`<i>This browser rounds GPU times. Whole ones:\n${FLAG}</i>`] : []), `<i>This panel: ${cost.toFixed(2)} ms, 4 times a second.\nCtrl+Alt+P hides it.</i>`].join('\n')
     cost = cost ? cost * .8 + (performance.now() - t) * .2 : performance.now() - t }
   const show = on => { box.style.display = on ? '' : 'none'; clearInterval(timer); timer = on ? setInterval(() => { draw().catch(e => { clearInterval(timer); console.warn('[bones] the panel stopped: ' + e.message) }) }, 250) : 0 }
   const say = t => { button.textContent = t; clearTimeout(told); told = setTimeout(() => { button.textContent = 'Copy a report (Ctrl+Alt+C)' }, 2000) }

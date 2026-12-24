@@ -4,7 +4,7 @@
 //   --json FILE    keeps the numbers; --compare FILE finds what got slower since (exit 1)      --trace FILE    for ui.perfetto.dev: page thread, zones, GPU and the browser side by side
 //   --browser X    chrome, edge or a path, as CHROME does             --headed     in a window             --build     builds first, which otherwise happens only when there is no build
 // GAME is a game in games/, played from build/web/GAME, or a folder with a web build. Several games run one after the other and end in a table. With files for several, FILE is written once for each, as FILE-GAME.
-// Chrome rounds GPU times to 0.1 ms; this tool starts it with --enable-webgpu-developer-features, which gives them whole.
+// Chrome may round GPU times to about 0.1 ms; this tool starts it with --enable-webgpu-developer-features, which gives them whole.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { basename, dirname, extname, join } from 'node:path'
