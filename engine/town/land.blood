@@ -90,34 +90,47 @@ pub fn Edit.apply(e: Edit, mut g: geo.Heights) {
     }
 }
 /// Pulls the ground to a line's height within `half`, easing back over `blend`; a bed only ever digs.
-priv fn sweep(mut g: geo.Heights, points: Vec<math.Vec3>, half: f32, blend: f32, dig: bool) {
+/// First and last column and first and last row of the samples within `reach` of the box around `a` and `b`.
+priv fn box_of(g: geo.Heights, a: math.Vec3, b: math.Vec3, reach: f32) -> (i32, i32, i32, i32) {
     let n = g.n.to_i32()
-    let near: Vec<f32> = Vec.filled(g.h.len(), 1.0e9f32)
-    let level: Vec<f32> = Vec.filled(g.h.len(), 0.0f32)
+    let (i0, i1) = (clip(((a.x.min(b.x) - reach - g.origin_x) / g.cell).floor(), n), clip(((a.x.max(b.x) + reach - g.origin_x) / g.cell).ceil(), n))
+    (i0, i1, clip(((a.z.min(b.z) - reach - g.origin_z) / g.cell).floor(), n), clip(((a.z.max(b.z) + reach - g.origin_z) / g.cell).ceil(), n))
+}
+priv fn sweep(mut g: geo.Heights, points: Vec<math.Vec3>, half: f32, blend: f32, dig: bool) {
+    if points.len() < 2 { return }
+    let n = g.n.to_i32()
     let reach = half + blend
-    let touched: Vec<u64> = []
-    for s in 0..std.num.max(points.len(), 1) - 1 {
-        let one = Line { pts: [points[s], points[s + 1]], half }
+    let (lo, hi) = (points[0], points[0])
+    for p in points {
+        lo = lo.min(p)
+        hi = hi.max(p)
+    }
+    // Only the part of the map that the line runs through: how near the line comes to each sample, and its height there.
+    let (left, right, first, last) = box_of(g, lo, hi, reach)
+    let wide = (right - left + 1).to_u64()
+    let near: Vec<(f32, f32)> = Vec.filled(wide * (last - first + 1).to_u64(), (1.0e9, 0.0))
+    for s in 0..points.len() - 1 {
         let (a, b) = (points[s], points[s + 1])
-        let (i0, i1) = (clip(((a.x.min(b.x) - reach - g.origin_x) / g.cell).floor(), n), clip(((a.x.max(b.x) + reach - g.origin_x) / g.cell).ceil(), n))
-        let (j0, j1) = (clip(((a.z.min(b.z) - reach - g.origin_z) / g.cell).floor(), n), clip(((a.z.max(b.z) + reach - g.origin_z) / g.cell).ceil(), n))
-        for j in j0..j1 + 1 {
-            for i in i0..i1 + 1 {
-                let (d, y) = one.near(g.origin_x + i.to_f32() * g.cell, g.origin_z + j.to_f32() * g.cell)
-                let q = (j * n + i).to_u64()
-                if d < reach && d < near[q] {
-                    if near[q] > 1.0e8 { touched.push(q) }
-                    near[q] = d
-                    level[q] = y
-                }
-            }
-        }
+        let (dx, dz) = (b.x - a.x, b.z - a.z)
+        let long = (dx * dx + dz * dz).max(0.0001)
+        let (i0, i1, j0, j1) = box_of(g, a, b, reach)
+        for j in j0..j1 + 1 { for i in i0..i1 + 1 {
+            let (x, z) = (g.origin_x + i.to_f32() * g.cell, g.origin_z + j.to_f32() * g.cell)
+            let t = (((x - a.x) * dx + (z - a.z) * dz) / long).clamp(0.0, 1.0)
+            let (ex, ez) = (a.x + dx * t - x, a.z + dz * t - z)
+            let d = (ex * ex + ez * ez).sqrt()
+            let q = (j - first).to_u64() * wide + (i - left).to_u64()
+            if d < reach && d < near[q].0 { near[q] = (d, a.y + (b.y - a.y) * t) }
+        } }
     }
-    for q in touched {
-        let k = 1.0 - std.f32.smoothstep(half, reach, near[q])
-        let to = g.h[q] + (level[q] - g.h[q]) * k
+    for j in first..last + 1 { for i in left..right + 1 {
+        let (d, y) = near[(j - first).to_u64() * wide + (i - left).to_u64()]
+        if d > 1.0e8 { continue }
+        let q = (j * n + i).to_u64()
+        let k = 1.0 - std.f32.smoothstep(half, reach, d)
+        let to = g.h[q] + (y - g.h[q]) * k
         g.h[q] = if dig { g.h[q].min(to) } else { to }
-    }
+    } }
 }
 /// Shapes the ground to a settlement. Do this before making the ground's mesh and collider.
 pub fn Town.terrace(t: Town, mut g: geo.Heights) { for e in t.edits { e.apply(mut g) } }
