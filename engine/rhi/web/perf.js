@@ -16,7 +16,7 @@ export function start({ origin = performance.timeOrigin, early = [], begun = 0 }
   let state = IDLE, since = now(), dropped = 0, ctx = null, shown = 0, clock = null, open = null, last = zero + begun, quality = null; const deep = []
   const enter = k => { const t = now(), was = state; spent[was] += t - since; since = t; state = k; return was }
   const inside = (k, f) => function (...a) { const was = enter(k); try { return f.apply(this, a) } finally { enter(was); open = null } }
-  const fresh = at => ({ n: 0, at, ran: 0, pictures: 0, gap: 0, from: -Infinity, wait: false, zones: [], calls: blank(), gpu: null, passes: {}, spans: null })
+  const fresh = at => ({ n: 0, at, ran: 0, pictures: 0, gap: 0, wait: false, zones: [], calls: blank(), gpu: null, passes: {}, spans: null })
   let rec = fresh(now())
 
   // What the game tells of itself: `mark` in rhi/host.blood. Zones that were left open end with their frame.
@@ -57,9 +57,9 @@ export function start({ origin = performance.timeOrigin, early = [], begun = 0 }
   queues(kind('GPUQueue')); encoders(kind('GPUCommandEncoder')); devices(kind('GPUDevice')); hook(kind('GPUTexture'), 'createView', counted('viewsMade'))
   hook(kind('GPUCanvasContext'), 'getCurrentTexture', real => function () { picture(); return real.call(this) })
   // The GPU's own clock. The host reads its timers when the last reading has come, which may take many frames; here every frame has a buffer for
-  // its own, so that none is without. The clock's zero is unknown, but no pass runs before it was written down: `from` is the least that must be
-  // added to the GPU's time, and among the frames around the largest of these is nearest to the truth.
-  let set = null, used = new Set(), asked = 0, device = null, table = null, lost = false; const spare = []
+  // its own, so that none is without. The clock's zero is unknown, but no pass runs before it was written down: `shift` is the least that must be
+  // added to the GPU's time for that, and the frame that waited least brings it nearest to the truth.
+  let set = null, used = new Set(), asked = 0, shift = -Infinity, device = null, table = null, lost = false; const spare = []
   // Not while submits wait for their pipelines: passes were then written down and thrown away, and to read a timer that never ran stops the GPU for good.
   const timers = () => {
     const r = rec, slots = used, begun = asked; if (slots.size) used = new Set(); if (!set || !device || lost || !slots.size || ctx.late()) return; const size = set.count * 8
@@ -69,7 +69,7 @@ export function start({ origin = performance.timeOrigin, early = [], begun = 0 }
       for (const k of slots) { const a = t[k], z = t[k + 1]; if (z < a || !a) continue; clock ??= a; const s = [Number(a - clock) / 1e6, Number(z - clock) / 1e6]; r.spans ??= {}; r.spans[k / 2 + 1] = s; r.passes[k / 2 + 1] = round(s[1] - s[0]); l.push(s) }
       // Passes may overlap: what runs side by side counts once.
       let sum = 0, at = -Infinity; for (const [a, z] of l.sort((p, q) => p[0] - q[0])) if (z > at) { sum += z - Math.max(a, at); at = z }
-      if (l.length) { r.gpu = round(sum); r.from = begun - l[0][0] } b.unmap(); spare.push(b); r.wait = false }, () => { r.wait = false; lost = true })
+      if (l.length) { r.gpu = round(sum); shift = Math.max(shift, begun - l[0][0]) } b.unmap(); spare.push(b); r.wait = false }, () => { r.wait = false; lost = true })
   }
   // What the browser itself says of a long frame: which script ran in it.
   const frays = []; try { new PerformanceObserver(l => { for (const e of l.getEntries()) { if (frays.length > 400) frays.splice(0, 200); frays.push({ at: e.startTime, end: e.startTime + e.duration, ran: (e.scripts ?? []).filter(s => s.duration > 5).map(s => `${s.invoker || s.invokerType} ${Math.round(s.duration)} ms`) }) } }).observe({ type: 'long-animation-frame', buffered: true }) } catch { }
@@ -88,7 +88,7 @@ export function start({ origin = performance.timeOrigin, early = [], begun = 0 }
     const top = l.reduce((m, x) => Math.max(m, x.heap), 0); if (top - r.heap > 1 << 20) text.push(`memory cleared of ${((top - r.heap) / 1048576).toFixed(0)} MB`)
     if (known < ms / 2) { const f = frays.filter(f => f.at < r.at && f.end > r.at - ms).flatMap(f => f.ran); text.push(...f.slice(0, 3)); if (!f.length) text.push('neither the page nor its GPU work: the browser, or other programs') }
     return { at: round(r.at + zero), ms: round(ms), what: text.join(', '), loading: r.loading } }
-  const plain = r => { const i = r.n - dropped - 1; let shift = -Infinity; for (let k = Math.max(0, i - 60); k < Math.min(frames.length, i + 60); k++) shift = Math.max(shift, frames[k].from); const o = { n: r.n, at: round(r.at + zero), gap: round(r.gap) }; for (const k of ['game', 'encode', 'upload', 'submit', 'present', 'host', 'page']) o[k] = round(r[k]); o.gpu = r.gpu; o.passes = r.passes; o.late = r.late; o.calls = r.calls; o.quality = r.quality; o.heap = r.heap; o.wasm = r.wasm; o.loading = r.loading; o.pictures = r.pictures; if (r.zones.length) o.zones = r.zones.map(z => [z.name, round(z.at + zero), round(z.ms), z.depth]); if (r.spans) o.spans = Object.fromEntries(Object.entries(r.spans).map(([k, [a, b]]) => [k, [round(a + shift + zero), round(b - a)]])); return o }
+  const plain = r => { const o = { n: r.n, at: round(r.at + zero), gap: round(r.gap) }; for (const k of ['game', 'encode', 'upload', 'submit', 'present', 'host', 'page']) o[k] = round(r[k]); o.gpu = r.gpu; o.passes = r.passes; o.late = r.late; o.calls = r.calls; o.quality = r.quality; o.heap = r.heap; o.wasm = r.wasm; o.loading = r.loading; o.pictures = r.pictures; if (r.zones.length) o.zones = r.zones.map(z => [z.name, round(z.at + zero), round(z.ms), z.depth]); if (r.spans) o.spans = Object.fromEntries(Object.entries(r.spans).map(([k, [a, b]]) => [k, [round(a + shift + zero), round(b - a)]])); return o }
   const hz = () => { const d = beats.slice(1).map((t, i) => t - beats[i]).sort((a, b) => a - b); if (d.length < 20) return 0; const f = 1000 / d[d.length >> 2]; return HZ.find(h => Math.abs(h - f) < h * .04) ?? Math.round(f) }
   // The files that came over the line, by name and then together.
   const files = () => { const l = (performance.getEntriesByType?.('resource') ?? []).map(e => ({ name: e.name.split('/').pop().split('?')[0] || 'page', at: e.startTime + zero, end: e.responseEnd + zero })), big = l.filter(e => /\.(wasm|pack)$/.test(e.name)), rest = l.filter(e => !big.includes(e)); if (rest.length) big.push({ name: `${rest.length} other files`, at: Math.min(...rest.map(e => e.at)), end: Math.max(...rest.map(e => e.end)) }); return big.map(e => ({ ...e, name: 'fetch ' + e.name })) }

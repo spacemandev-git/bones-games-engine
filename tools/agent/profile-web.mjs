@@ -36,6 +36,7 @@ const PLAYER = ([events, length]) => {
     case 7: c.dispatchEvent(new WheelEvent('wheel', { deltaX: -e.x * 100, deltaY: -e.y * 100, cancelable: true })); break } }
   const go = () => { if (!events.length) return; const t = (performance.now() - t0) * .06; while (events[i].t + round * length <= t) { send(events[i++]); if (i === events.length) { i = 0; round++ } } }
   const timer = setInterval(go, 8); window.stopPlaying = () => { clearInterval(timer); for (const e of events) if (e.kind === 1) send({ ...e, kind: 2 }) }
+  return t0
 }
 
 /// Plays `dir` and gives { info, load, slots, frames, long, first, errors, gpuErrors, … }: `frames` those that were played after the start, `start` those before.
@@ -59,7 +60,7 @@ export async function measure(dir, { seconds = 10, size = '1280x720', dpr = 1, q
     for (let i = 0; i < wait * 2; i++) { await sleep(500); add(await take()); if (all.frames.length > 30 && all.frames.slice(-30).every(f => !f.loading && !f.late)) break }
     const cdp = traced ? await b.newBrowserCDPSession() : null
     if (cdp) { await cdp.send('Tracing.start', { transferMode: 'ReturnAsStream', traceConfig: { includedCategories: ['devtools.timeline', 'blink.user_timing', 'v8', 'loading', 'latencyInfo'], excludedCategories: ['*'] } }); await page.evaluate(() => { performance.mark('bones') }) }
-    const from = await page.evaluate(PLAYER, [kept, Math.max(input.frames, 60)]).then(() => page.evaluate(() => performance.now())), end = from + seconds * 1000
+    const from = await page.evaluate(PLAYER, [kept, Math.max(input.frames, 60)]), end = from + seconds * 1000
     for (let left = seconds; left > 0; left -= 1) { await sleep(Math.min(left, 1) * 1000); add(await take()) }
     await page.evaluate(() => stopPlaying()); let events = null
     if (cdp) { const done = new Promise(r => cdp.once('Tracing.tracingComplete', r)); await cdp.send('Tracing.end'); const { stream } = await done; let s = ''; for (;;) { const c = await cdp.send('IO.read', { handle: stream, size: 1 << 20 }); s += c.base64Encoded ? Buffer.from(c.data, 'base64').toString() : c.data; if (c.eof) break } await cdp.send('IO.close', { handle: stream }); events = JSON.parse(s).traceEvents ?? JSON.parse(s) }
