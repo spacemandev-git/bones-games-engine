@@ -1,4 +1,4 @@
-// What Blood 0.0.21 and wasm-ld cannot yet do for a browser build with threads; docs/WEB_THREADS.md says why. Called by tools/wasm-ld-threads.sh.
+// What Blood 0.0.22 and wasm-ld cannot yet do for a browser build with threads; docs/WEB_THREADS.md says why. Called by tools/wasm-ld-threads.sh.
 //   node threads.mjs before LIST DIR   copies the linker's inputs named in the response file LIST to DIR, with atomics allowed
 //   node threads.mjs after IN OUT      sends the work of par.team to all threads and drops the names of functions
 // Exit 3: the game has no parallel work. Exit 1, with one line: this is not what was expected, so better no threads.
