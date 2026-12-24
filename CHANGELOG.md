@@ -13,6 +13,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Blood 0.0.22 refuses to read a `priv` field of another package (`sealed_field_read`), which it let pass before. If your game does, call the function that package has for it, or keep the value yourself. No public field of Bones changed.
 
 ### Fixed
+- In a match of `lobby`, keys, buttons, sticks and touch buttons reached the game only while it was played alone, and effects stood still. Now `while lobby.tick(mut k) { step() }` hands them on, in a room and alone; `start_party` uses it, and dashes once for one press on fast screens too. **If your game has `for _ in 0..lobby.ticks(dt)`**, change it to this loop, or call the new `k.step()` first in each tick. `node tools/net-person.mjs` plays in a room with real keys and a thumb.
+- In a browser, a click was lost when the game had caught the mouse and the mouse lay still.
 - The web site shows the six new packages of 0.4 with pictures, and `tools/test.sh site` tells when its page lacks one.
 
 ## [0.4.0] - 2026-12-23
