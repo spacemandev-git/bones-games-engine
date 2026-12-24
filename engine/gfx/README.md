@@ -53,7 +53,7 @@ What costs no beauty is always on. The rest are fields of `f.post` and of the sy
 | `water.Water.mirror` | false | false | true | water mirrors the sky alone |
 | `foliage.ForestDesc.shade` | 0.4 | 0.7 | 1 | trees throw simpler shadows |
 
-On a plain M4 the four fields of `Post` at low take 13 to 16 % off a frame of `show_isle` and the start kits at 1920x1080 and 7 to 15 % at 3024x1964 (native), and 3 % or nothing off `show_worlds`. What 0.5 made faster without changing the picture, ms of GPU time for a whole frame, before → now, in Chrome with `scale` held at 1:
+On a plain M4 the four fields of `Post` at low take 13 to 16 % off a frame of `show_isle` and the start kits at 1920x1080 and 7 to 15 % at 3024x1964 (native), and 3 % or nothing off `show_worlds`. What 0.5 made faster with no difference to be seen in the pictures, ms of GPU time for a whole frame, before → now, in Chrome with `scale` held at 1:
 
 | | 1512x982 | 1920x1080 | 3024x1964 |
 |---|---|---|---|
@@ -62,6 +62,7 @@ On a plain M4 the four fields of `Post` at low take 13 to 16 % off a frame of `s
 | `start_third` | 11.1 → 10.0 | 12.9 → 11.7 | 26.3 → 22.7 |
 | `start_first` | 8.5 → 7.8 | 10.2 → 9.0 | 19.8 → 16.3 |
 | `start_race` | 11.4 → 10.5 | 12.8 → 12.9 | 25.5 → 24.6 |
+| `dogfight` | | 12.5 → 10.8 | 15.1 → 14.1 |
 
 **Code that never runs costs, most of all in Chrome.** Its compiler plans registers for the whole shader. Bounce light that no game had asked for made lit pixels of `show_beacons` cost 10.4 instead of 6.7 ms; it now waits behind `//#gi` (`rhi.part`). Give rare branches of your own a part, too.
 
