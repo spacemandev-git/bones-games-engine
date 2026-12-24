@@ -108,8 +108,8 @@ let _ = wrecks.ruins.blast(mut world, at, 4.0, 2000000.0)   // metres, joules; a
 wrecks.step(mut k, mut world)                            // each tick instead of world.step(); or before(mut world), world.step(), after(mut k, mut world)
 wrecks.draw(mut k, world)                                // before k.show()
 ```
-`kit.blueprint(house)` is the text `ruin` builds it from, to change before `wrecks.add`. Rooms, walls, openings, floors and stairs are those of the house; hipped and curved roofs become gables, and porches,
-chimneys, doors and furniture stay behind. A cottage has about 750 pieces and is ready in 40 ms, a house of three storeys 2,800 in 190 ms: make them while loading. `games/wreck_demo` is a street of five, 10,400 pieces: blowing up two costs at most 7.9 ms a tick.
+`kit.blueprint(house)` is the text `ruin` builds it from, to change before `wrecks.add`. Rooms, walls, windows, floors, stairs, hipped roofs and chimneys are those of the house. Its outer doors are shut
+until something breaks them in: three blows of 1,000 J or two of 2,000, `wrecks.ruins.hit(mut world, at, dir, joules)`. Curved and broken roofs become straight; porches, dormers and furniture stay behind. A cottage has about 750 pieces and is ready in 40 ms, a house of three storeys 2,800 in 190 ms: make them while loading. `games/wreck_demo` is a street of five, 10,400 pieces: blowing up two costs at most 7.9 ms a tick.
 
 ## Blocks added to scene files
 `model` (recipe or GLB), `material`, `decal` (recipe or PNG), `building`, `effect`, `sound`, `vehicle`, `npc`, `pickup`, `script` (bob, sway, spin, flicker, lift, slide), beside the standard `mesh`, `light`,

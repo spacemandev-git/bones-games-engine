@@ -170,6 +170,7 @@ fn Builder.item(mut b: Builder, r: Recipe, i: u64) fails { Bad } {
             b.stick(k.stuff, part, f, 0.0, long, v2(-tall * 0.5, tall * 0.5), v2(-s * 0.5, s * 0.5))
         }
         .Roof => b.roof(r, i)
+        .Chimney => b.chimney(k, part)
         .Stairs => b.stairs(k, part)
         .Tower => b.tower(k, part)?
         .Spire => b.spire(r, i)
@@ -226,7 +227,7 @@ fn Recipe.meets(r: Recipe, i: u64, p: math.Vec3, other: math.Vec3) -> math.Vec2 
 }
 fn Builder.wall(mut b: Builder, w: Run, gaps: [Gap]) {
     let holes: Vec<Hole> = []
-    for g in gaps { holes.push(Hole { x0: g.at - g.wide * 0.5, x1: g.at + g.wide * 0.5, y0: g.sill, y1: fmin(g.sill + g.high, w.high), glass: g.glass }) }
+    for g in gaps { holes.push(Hole { x0: g.at - g.wide * 0.5, x1: g.at + g.wide * 0.5, y0: g.sill, y1: fmin(g.sill + g.high, w.high), glass: g.glass, shut: g.shut }) }
     if w.framed { b.framed(w, holes) } else if w.stuff is .Stone | .Brick { b.courses(w, mut holes) } else if w.stuff is .Wood {
         // Boards stand upright: their x runs up.
         let up = Frame { o: w.f.o, x: w.f.y, y: w.f.x, z: w.f.z.neg() }
@@ -237,9 +238,9 @@ fn Builder.wall(mut b: Builder, w: Run, gaps: [Gap]) {
         let l: Vec<math.Vec2> = if w.gable { [v2(-e, 0.0), v2(w.long + g, 0.0), v2(w.long * 0.5, w.high)] } else { [v2(-e, low), v2(w.long + g, low), v2(w.long + g, w.high), v2(-e, w.high)] }
         b.plate(w.stuff, w.part, w.f, l, holes, v2(-w.thick * 0.5, w.thick * 0.5), w.cell)
     }
-    for h in holes { if h.glass { b.pane(w.part, w.f, h) } }
+    for h in holes { if h.glass { b.pane(w.part, w.f, h) } else if h.shut { b.leaf(w.part, w.f, h) } }
 }
-@derive(Copy) struct Hole { x0: f32, x1: f32, y0: f32, y1: f32, glass: bool = false }
+@derive(Copy) struct Hole { x0: f32, x1: f32, y0: f32, y1: f32, glass: bool = false, shut: bool = false }
 
 /// Stones and bricks. The holes move to the nearest joint between courses.
 fn Builder.courses(mut b: Builder, w: Run, mut holes: Vec<Hole>) {
@@ -661,6 +662,7 @@ fn Builder.floor(mut b: Builder, r: Recipe, i: u64) {
     // Seen from above: x east, y north, z up.
     let f = Frame { o: v3(0.0, k.n[LIFT], 0.0), x: math.Vec3.X, y: v3(0.0, 0.0, -1.0), z: UP }
     let holes: Vec<Hole> = [Hole { x0: g.at - g.wide * 0.5, x1: g.at + g.wide * 0.5, y0: -(g.z + g.deep * 0.5), y1: -(g.z - g.deep * 0.5) } for g in k.gaps]
+    for h in r.shafts() { if h.from < k.n[LIFT] - 0.05 && h.to > k.n[LIFT] + 0.05 { holes.push(Hole { x0: h.lo.x - 0.02, x1: h.hi.x + 0.02, y0: -h.hi.y - 0.02, y1: -h.lo.y + 0.02 }) } }
     if !(k.stuff is .Wood) {
         let t = if k.n[THICK] > 0.0 { k.n[THICK] } else { 0.2 }
         let first = b.plan.pieces.len()
@@ -757,90 +759,6 @@ fn drum(mut q: Piece, s: Solid, f: Frame, shade: f32) {
         }
         q.skin.tri(first, first + 1, first + 2)
         q.skin.tri(first, first + 2, first + 3)
-    }
-}
-
-fn Builder.roof(mut b: Builder, r: Recipe, i: u64) {
-    let k = r.items[i]
-    let part = i.to_u32()
-    let (x0, x1, z0, z1) = (fmin(k.from.x, k.to.x), fmax(k.from.x, k.to.x), fmin(k.from.z, k.to.z), fmax(k.from.z, k.to.z))
-    let along_x = if k.along == 0 { x1 - x0 >= z1 - z0 } else { k.along == 1 }
-    // Half the thickness of the room below, so that the rafters lie on the outer edge of its walls.
-    let edge: f32 = 0.0
-    for o in r.items { if o.kind is .Room {
-        let level = (o.n[LIFT] + o.n[HIGH] - k.n[LIFT]).abs() < 0.05
-        if level && (fmin(o.from.x, o.to.x) - x0).abs() < 0.02 && (fmax(o.from.x, o.to.x) - x1).abs() < 0.02 { edge = o.thick() * 0.5 }
-    } else if o.kind is .Wall {
-        // Or of the walls that stand under its sides.
-        let level = (o.n[LIFT] + o.n[HIGH] - k.n[LIFT]).abs() < 0.05
-        let on = [(o.from.x - x0).abs() < 0.02 && (o.to.x - x0).abs() < 0.02, (o.from.x - x1).abs() < 0.02 && (o.to.x - x1).abs() < 0.02, (o.from.z - z0).abs() < 0.02 && (o.to.z - z0).abs() < 0.02, (o.from.z - z1).abs() < 0.02 && (o.to.z - z1).abs() < 0.02]
-        if level && (on[0] || on[1] || on[2] || on[3]) { edge = fmax(edge, o.thick() * 0.5) }
-    } }
-    let (long, span) = if along_x { (x1 - x0, z1 - z0) } else { (z1 - z0, x1 - x0) }
-    // x along the ridge, y up, z to one side; the origin is under the middle of the ridge at its start.
-    let f = if along_x { Frame { o: v3(x0, k.n[LIFT], (z0 + z1) * 0.5), x: math.Vec3.X, y: UP, z: math.Vec3.Z } } else { Frame { o: v3((x0 + x1) * 0.5, k.n[LIFT], z1), x: v3(0.0, 0.0, -1.0), y: UP, z: math.Vec3.X } }
-    let (half, high, over) = (span * 0.5 + edge, k.n[HIGH], k.n[OVER])
-    let ends = edge + fmin(over, 0.35)
-    if k.gables is .Some(g) {
-        for e in 0..2u32 {
-            let at = if e == 0 { f.o } else { f.at(v3(long, 0.0, 0.0)) }
-            let t = if edge > 0.0 { edge * 2.0 } else { 0.0 }
-            let thick = if k.gable_frame { fmax(t, 0.14) } else if g == .Wood { 0.06 } else if t > 0.0 { t } else { 0.2 }
-            b.wall(Run { f: Frame { o: at.sub(f.z.scale(half)), x: f.z, y: UP, z: f.x.neg() }, long: half * 2.0, high, thick, stuff: g, framed: k.gable_frame, part, gable: true, cell: k.n[CELL] }, [])
-        }
-    }
-    let slope = std.f32.sqrt(half * half + high * high)
-    let (c, s) = (half / slope, high / slope)
-    let deep: f32 = 0.16
-    let (cover, cap) = if k.stuff == .Thatch { (0.22f32, 2.0f32) } else { (0.08f32, 1.0f32) }
-    let count = ((long + ends * 2.0) / 1.0).round().max(1.0).to_u32()
-    for side in 0..2u32 {
-        let z = if side == 0 { 1.0f32 } else { -1.0f32 }
-        // x down the slope, y out of the roof.
-        let down = f.z.scale(c * z).sub(UP.scale(s))
-        let out = f.z.scale(s * z).add(UP.scale(c))
-        let g = Frame { o: f.at(v3(0.0, high, 0.0)), x: down, y: out, z: down.cross(out) }
-        let far = slope + over
-        // Where a place along the ridge is on z of this frame.
-        let way = g.z.dot(f.x)
-        for j in 0..=count {
-            let x = -ends + 0.06 + (long + ends * 2.0 - 0.12) * j.to_f32() / count.to_f32()
-            // Cut upright at the ridge, both sides lean on each other there.
-            b.stick(.Wood, part, g, deep * s / c * 0.5, far, v2(0.0, deep), v2(x * way - 0.055, x * way + 0.055))
-        }
-        // The cover, in panels that overlap like bricks.
-        let rows = (far / 0.8).round().max(1.0).to_u32()
-        let wide = long + ends * 2.0
-        let cols = (wide / 0.9).round().max(1.0).to_u32()
-        for j in 0..rows { for q in 0..=cols {
-            if b.full() { return }
-            let shift = if j % 2 == 1 { 0.5f32 } else { 0.0f32 }
-            let (a, e) = (((q.to_f32() - shift) / cols.to_f32()).clamp(0.0, 1.0), ((q.to_f32() + 1.0 - shift) / cols.to_f32()).clamp(0.0, 1.0))
-            if e - a < 0.01 { continue }
-            let (u0, u1) = (far * j.to_f32() / rows.to_f32(), far * (j + 1).to_f32() / rows.to_f32())
-            let (p0, p1) = (-ends + wide * a, -ends + wide * e)
-            // Tiles want x across, y out, z down.
-            let t = Frame { o: g.o, x: down.cross(out).neg(), y: out, z: down }
-            let (m0, m1) = (fmin(-p0 * way, -p1 * way), fmax(-p0 * way, -p1 * way))
-            let (l, h) = (v3(m0, deep, u0), v3(m1, deep + cover, u1))
-            let p = Piece { stuff: k.stuff, at: V0, volume: 0.0, part }
-            if k.stuff == .Thatch { straw(mut p, brick_of(t, l, h), mixed(b.seed, j * 512 + q)) } else { tiles(mut p, brick_of(t, l, h), mixed(b.seed, j * 512 + q)) }
-            b.block(move p, t, l, h)
-            b.bears(b.plan.pieces.len() - 1, SNOW / cover)
-        } }
-        let _ = b.chance()
-    }
-    // Caps along the ridge.
-    let top = high + (deep + cover * 0.62) / c
-    let caps = ((long + ends * 2.0) / 0.55).round().max(1.0).to_u32()
-    for j in 0..caps {
-        let (a, e) = (-ends + (long + ends * 2.0) * j.to_f32() / caps.to_f32(), -ends + (long + ends * 2.0) * (j + 1).to_f32() / caps.to_f32())
-        let q = Piece { stuff: k.stuff, at: V0, volume: 0.0, part }
-        let l = [Corner { p: v2(-0.17, -0.17 * s / c).scale(cap) }, Corner { p: v2(0.17, -0.17 * s / c).scale(cap) }, Corner { p: v2(0.05, 0.035).scale(cap) }, Corner { p: v2(-0.05, 0.035).scale(cap) }]
-        let g = Frame { o: f.at(v3(0.0, top, 0.0)), x: f.z, y: UP, z: f.x.neg() }
-        let p = prism(l, g, -e + 0.004, -a - 0.004)
-        for n in 0..p.faces.len() { flat(mut q.skin, p.face(n), v2(b.chance(), b.chance()), 0.8 + 0.2 * b.chance()) }
-        b.keep(move q, move p, .None)
     }
 }
 

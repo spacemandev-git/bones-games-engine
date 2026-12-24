@@ -31,9 +31,10 @@ ruins.mend(mut world, id, 3)                                       // puts three
 ```
 name forge
 room brick from 0 0 to 3.8 3.2 high 2.3        wall, room, tower; stone brick concrete wood plaster frame
-door west at 1.6 wide 1.3 high 2               door and window go into the last wall, hole into the last floor
+door west at 1.6 wide 1.3 high 2 shut          door and window go into the last wall, hole into the last floor; shut: boards to break in
 window south at 1.9 wide 0.9 high 0.8 sill 1.1 glass
-roof wood from 0 0 to 3.8 3.2 up 2.3 high 1.3 over 0.3 along x gables brick      tile, thatch or wood
+roof wood from 0 0 to 3.8 3.2 up 2.3 high 1.3 over 0.3 along x gables brick      tile, thatch or wood; hips 1: the ends slope too
+chimney brick at 3 0.8 high 5                  floors and roofs leave room for it
 column brick at 4.3 1.6 high 4.6 size 0.75     also floor, beam, stairs, spire, bridge: ruin.help()
 ```
 
