@@ -11,9 +11,13 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ### Added
 - `BONES_WORKER=0` in the address keeps a browser game on the page's own thread; `window.bones.worker` says where it runs.
 - `tools/bench-worker.mjs` and `tools/test/ways.mjs` measure and play a web build on the page and in a worker; `tools/test/webgl.mjs GAME 120 --ways` compares the pictures.
+- Ctrl+Alt+P in any game in a browser, or `?BONES_PROFILE=1`: a panel with frames a second, the last gaps, game, host and GPU times, the dearest passes and the quality, and a button that copies a report for an issue.
+- `tools/bones profile GAME --web` plays a game in Chrome as a player does and says on one screen what held it up (the GPU, the page thread, loading or pacing) and what to try first. `node tools/profile-web.mjs` takes several games, finds regressions and writes traces for ui.perfetto.dev.
+- `window.bones.perf()`: every frame in numbers, for your own tools (`docs/PERFORMANCE.md`).
 
 ### Changed
 - In a browser a game runs in a worker of its own and draws from there, where the browser can do it, else on the page as before ([docs/WEB_THREADS.md](docs/WEB_THREADS.md)). Your game needs no change. A page of your own that reads `window.bones.device` or replaces `requestAnimationFrame` for the game: put `BONES_WORKER=0` into the address.
+- `tools/bones profile GAME --web` no longer steps the game tick by tick, so its numbers cannot be compared with older ones; its default size is 1280x720. It also works for games without `engine/agent`.
 - This version is made for Blood 0.0.22. In your checkout: `git pull`, then `blood pkg fetch`; the compiler comes by itself. A project in a folder of its own: `blood toolchain use 0.0.22`, then `blood pkg lock`.
 - Blood 0.0.22 refuses to read a `priv` field of another package (`sealed_field_read`), which it let pass before. If your game does, call the function that package has for it, or keep the value yourself. No public field of Bones changed.
 

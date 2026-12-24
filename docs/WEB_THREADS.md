@@ -24,7 +24,7 @@ and the canvas is handed to it (`transferControlToOffscreen`). `play` is the gam
 
 - `BONES_WORKER=0` in the address, or `gpu=webgl2`, or a browser without WebGPU
 - no `OffscreenCanvas`, no WebGPU in workers or on such a canvas, no `requestAnimationFrame` in workers
-- a page whose rules forbid workers from `blob:` addresses (`Content-Security-Policy: worker-src`), or a worker that does not answer in three seconds
+- a page whose rules forbid workers from `blob:` addresses (`Content-Security-Policy: worker-src`), or a worker that does not answer in five seconds
 
 The canvas can be handed over only once, so that comes last, when the worker has shown that it has everything.
 
