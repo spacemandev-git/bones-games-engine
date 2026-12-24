@@ -60,6 +60,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - The web site draws its 3D demos with at most the pixels of a full HD screen on fine displays such as a MacBook's, less than half of what it drew before: the meadow is smooth from its first second, and the title of The Last Lamps holds 60 pictures a second. A demo that stays under 45 gets a smaller picture, and has its pixels back when that does not help.
 
 ### Fixed
+- `show_players`: a garden without a fault, left open for hours, no longer keeps every input of every round: about 100 MB an hour at 8x.
 - `art`: the tiles of a layer that moves with the camera no longer part by a pixel here and there when a gliding camera draws with fewer pixels (`share`), and the layer stays in its place on every quality. `sprite.View.grain` and `middle` are open for layers of your own.
 - `sprite`: a still part may hold another one, such as `Batch.tiles` or the map of `art`. What came after the inner one was missing from the second picture on. The same part put twice in one frame, with another look or in another view, no longer changes what was put before.
 - `sprite`: a new `Actor` no longer drops the time of its first `tick`, so one made for a single picture shows its clip at that time. The letters and the moths at the lamps of `show_sprites` move now. Clips begun with `play` or `again` are as they were.
