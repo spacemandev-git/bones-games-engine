@@ -137,6 +137,7 @@ pub struct Sky {
     last_south: f64 = 0.0
     last_haze: f32 = -1.0
     last_flash: f32 = 0.0
+    dome: Dome = Dome {}
     redo_tables: bool = true
     /// The last frame's picture is of use to this one.
     kept: bool = false
@@ -366,7 +367,7 @@ fn CloudLayer.closes(l: CloudLayer) -> f32 { std.f32.smoothstep(0.35, 0.95, l.co
 
 /// Colours of the light for a view: what `gfx` needs to light the scene like this sky. Also usable without a GPU.
 struct Light { key: math.Vec3, key_e: math.Vec3, moon_e: math.Vec3, up: math.Vec3, down: math.Vec3, under: math.Vec3, shut: f32, closed: f32, env: gfx.Environment }
-fn Air.light(a: Air, d: SkyDesc, v: View, flash: Flash) -> Light {
+fn Air.light(a: Air, d: SkyDesc, v: View, flash: Flash, mut seen: Dome) -> Light {
     let w = v.weather
     let sun = v.heavens.sun.normalize_or_zero()
     let moon = v.heavens.moon.normalize_or_zero()
@@ -378,20 +379,9 @@ fn Air.light(a: Air, d: SkyDesc, v: View, flash: Flash) -> Light {
     let moon_e = d.moon_light.scale(moon_up * std.f32.smoothstep(0.02, -0.14, sun.y))
     let key_e = if sun.y > -0.105 { d.sun_light } else { d.moon_light.scale(moon_up * night) }
     let direct = sunlight(y, key.y, w.haze).mul(key_e)
-    let top = math.Vec3.ZERO
-    let low = math.Vec3.ZERO
+    a.look(mut seen, Dome { y: y.round(), sun, moon, sun_e: d.sun_light, moon_e, haze: w.haze })
     let glow = math.Vec3.new(0.0026, 0.0038, 0.0062)
-    for i in 0..5u32 {
-        let t = i.to_f32() * std.f32.TAU / 5.0
-        let s = if i == 0 { math.Vec3.Y } else { math.Vec3.new(t.cos() * 0.6, 0.8, t.sin() * 0.6) }
-        top = top.add(a.sky(y, s, sun, moon, d.sun_light, moon_e, w.haze).scale(0.2))
-    }
-    for i in 0..6u32 {
-        let t = i.to_f32() * std.f32.TAU / 6.0 + 0.3
-        low = low.add(a.sky(y, math.Vec3.new(t.cos() * 0.985, 0.17, t.sin() * 0.985), sun, moon, d.sun_light, moon_e, w.haze).scale(1.0 / 6.0))
-    }
-    top = top.add(glow)
-    low = low.add(glow)
+    let (top, low) = (seen.top.add(glow), seen.low.add(glow))
     let up = top.lerp(low, 0.2)
     let mu = std.f32.max(key.y, 0.0)
     // Under a closed ceiling the light is what the clouds let through, grey and even.
@@ -426,6 +416,23 @@ fn Air.light(a: Air, d: SkyDesc, v: View, flash: Flash) -> Light {
         env: gfx.Environment { sun_dir: key, sun_color: direct, zenith, horizon, ground, fog_density: w.fog, fog_falloff: w.fog_falloff, fog_base: w.fog_base, wind: w.wind, gust: w.gust, exposure: lerp(1.0, exposure, d.adapt) }
     }
 }
+/// The clear sky on average, high up and near the horizon, and what it was worked out for.
+@derive(Copy) struct Dome { y: f32 = 0.0, sun: math.Vec3 = math.Vec3.ZERO, moon: math.Vec3 = math.Vec3.ZERO, sun_e: math.Vec3 = math.Vec3.ZERO, moon_e: math.Vec3 = math.Vec3.ZERO, haze: f32 = 0.0, top: math.Vec3 = math.Vec3.ZERO, low: math.Vec3 = math.Vec3.ZERO }
+/// Looks around under the sky `d` tells of, unless `seen` is that one: eleven looks cost more than all else a quiet frame does.
+/// The height is given in whole metres, so walking about changes nothing.
+fn Air.look(a: Air, mut seen: Dome, d: Dome) {
+    if seen.y == d.y && seen.sun == d.sun && seen.moon == d.moon && seen.sun_e == d.sun_e && seen.moon_e == d.moon_e && seen.haze == d.haze { return }
+    seen = d
+    for i in 0..5u32 {
+        let t = i.to_f32() * std.f32.TAU / 5.0
+        let s = if i == 0 { math.Vec3.Y } else { math.Vec3.new(t.cos() * 0.6, 0.8, t.sin() * 0.6) }
+        seen.top = seen.top.add(a.sky(d.y, s, d.sun, d.moon, d.sun_e, d.moon_e, d.haze).scale(0.2))
+    }
+    for i in 0..6u32 {
+        let t = i.to_f32() * std.f32.TAU / 6.0 + 0.3
+        seen.low = seen.low.add(a.sky(d.y, math.Vec3.new(t.cos() * 0.985, 0.17, t.sin() * 0.985), d.sun, d.moon, d.sun_e, d.moon_e, d.haze).scale(1.0 / 6.0))
+    }
+}
 fn Air.sky(a: Air, y: f32, d: math.Vec3, sun: math.Vec3, moon: math.Vec3, sun_e: math.Vec3, moon_e: math.Vec3, haze: f32) -> math.Vec3 {
     let c = if sun.y > -0.35 { a.radiance(y, d, sun, haze).mul(sun_e) } else { math.Vec3.ZERO }
     if moon_e.y > 0.0 { c.add(a.radiance(y, d, moon, haze).mul(moon_e)) } else { c }
@@ -452,7 +459,7 @@ pub fn Sky.prepare(mut s: Sky, w: u32, h: u32, v: View) -> gfx.Environment needs
     let d = s.desc
     let e = v.weather
     s.flash = e.flash(v.time, s.storm_centre)
-    let l = s.air.light(d, v, s.flash)
+    let l = s.air.light(d, v, s.flash, mut s.dome)
     let dt = v.time - s.last_time
     // A jump in time or place: nothing of the last picture can be used.
     s.kept = s.index > 0 && dt >= 0.0 && dt < 0.5 && v.eye.add(math.Vec3.new((v.east - s.last_east).to_f32(), 0.0, (v.south - s.last_south).to_f32())).distance(s.last_eye) < 400.0
