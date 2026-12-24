@@ -84,6 +84,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - In `look painted`, `hair crop` is short, so its locks no longer hang over an eye, and `bob`, `quiff`, `curls`, `back` and `tousled` are broad locks instead of fine strands. `hair cut=bob` still gives the strands.
 
 ### Fixed
+- When more than eight people came to a room at the same moment, some could stand at the door for ever, or end up in a room of their own. A whole party can now follow the link at once.
+- A browser's match stood still while the graphics card was busy with something new, and for good if the page was hidden just then, so everybody else lost their host. Whoever is in a room now plays on meanwhile, 20 times a second.
 - `phys`: rolling resistance grew with the size of a body's box, so tall things froze at a lean. A pole falls now, a ball rolls as before.
 - `phys`: after `restore`, casts and characters saw bodies where they had been until the next step, so a rolled back game could play differently.
 - `phys`: a character sees lifts and walls added since the last step, also in its first tick.

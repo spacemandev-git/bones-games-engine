@@ -139,11 +139,13 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   // next frame until that picture is on the screen.
   // Timers of submits that waited belong to that frame, not to the next one's sum.
   let fresh = false, behind = false, due = false, calm
+  // At the next picture. A page that nobody sees gets none: there the clock below says when.
+  const next = new Set(), soonest = f => { const g = () => { if (next.delete(g)) f() }; next.add(g); requestAnimationFrame(g) }
   const settled = async () => { do { await flush(); fresh = false; await Q.onSubmittedWorkDone(); step('graphics card done') } while (late.length && !quit) }
-  const settle = () => { fresh = false; behind = true; ahead = 0; calm = new Promise(r => { const go = () => { qnow = new Set(); if (!quit) show(); requestAnimationFrame(() => { behind = false; r() }) }; settled().then(go, go) }) }
+  const settle = () => { fresh = false; behind = true; ahead = 0; calm = new Promise(r => { const go = () => { qnow = new Set(); if (!quit) show(); soonest(() => { behind = false; r() }) }; settled().then(go, go) }) }
   // A picture among what waits is shown in its turn, but not when another came a moment ago and one more follows. `state.frames`, by
   // which pages know that there is a picture, leaves out the frames that run ahead of it.
-  let pictures = 0, last = 0, ran = false; const hang = () => { let hung = false; due = false; pictures++; late.push(() => { if (hung) return; hung = true; if (--pictures && performance.now() - last < 200) return; coming = true; const put = () => new Promise(r => { if (!quit) { due = true; show(); last = performance.now(); state.frames++ } requestAnimationFrame(r) }); return Q.onSubmittedWorkDone().then(put, () => {}) }) }
+  let pictures = 0, last = 0, ran = false; const hang = () => { let hung = false; due = false; pictures++; late.push(() => { if (hung) return; hung = true; if (--pictures && performance.now() - last < 200) return; coming = true; const put = () => new Promise(r => { if (!quit) { due = true; show(); last = performance.now(); state.frames++ } soonest(r) }); return Q.onSubmittedWorkDone().then(put, () => {}) }) }
   // A game loads until three frames in a row were shown and have made nothing new. Up to 200 of its frames then run ahead of the picture. Only a first
   // picture that lacks few pipelines, as a loading screen does, is waited for, until it stands on the screen: the next frame may
   // build the world and hold the page for long.
@@ -165,7 +167,7 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   const fill = () => { while (making < crew + (performance.now() - seen) / 25) { const q = first.shift() ?? spare.shift(); if (!q) return; q.start?.() } }
   // The content of a mapped buffer would make the page wait in the same way.
   const mapped = b => b.mapAsync(1).then(() => calm)
-  const show = () => { if (!due) return; due = false; requestAnimationFrame(() => { shown = true }); step(steps.has('first picture') ? 'last picture' : 'first picture'); const E = D.createCommandEncoder(); E.copyTextureToTexture({ texture: T[TEX][1].t }, { texture: ctx.getCurrentTexture() }, [W, H]); Q.submit([E.finish()]) }
+  const show = () => { if (!due) return; due = false; soonest(() => { shown = true }); step(steps.has('first picture') ? 'last picture' : 'first picture'); const E = D.createCommandEncoder(); E.copyTextureToTexture({ texture: T[TEX][1].t }, { texture: ctx.getCurrentTexture() }, [W, H]); Q.submit([E.finish()]) }
   let fence = null, refusals = 0
   // Whether a name stays below the fence: first by its letters, then by what the browser makes of it, which drops tabs, line breaks and
   // leading spaces from an address. Words like `con` are devices on Windows, with any ending, and no game shall work on one system only.
@@ -380,12 +382,15 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   const picture = async () => { if (behind) await calm; const w = W, h = H, row = Math.ceil(w / 64) * 256, b = D.createBuffer({ size: row * h, usage: 9 }), E = D.createCommandEncoder(); E.copyTextureToBuffer({ texture: T[TEX][1].t }, { buffer: b, bytesPerRow: row }, [w, h]); Q.submit([E.finish()])
     await mapped(b); const p = new Uint8Array(b.getMappedRange()), rgba = new Uint8ClampedArray(w * h * 4); for (let y = 0, o = 0; y < h; y++) for (let i = y * row, end = i + w * 4; i < end; i += 4, o += 4) { rgba[o] = p[i + 2]; rgba[o + 1] = p[i + 1]; rgba[o + 2] = p[i]; rgba[o + 3] = 255 } b.destroy(); return { w, h, rgba } }
   const game = X.bones_start(); step('game started'); if (late.length) settle(); const state = { frames: 0, errors: () => errCount, text: () => errs, busy: () => behind, threads: () => 1 + (threads ? X.bones_helpers() : 0), device: D, link, picture }
-  const round = t0 => { seen = performance.now(); if (!ran) step('first frame'); if (starting && !behind && quiet > 2) started(true); if (link?.hold || behind && (quiet > 2 || soon() || ahead++ > 200)) return; if (!behind) fit(); began = t0; do { made = false; try { X.bones_frame(game) } catch (e) { quit = true; threads?.end(); stopped('The game stopped: ' + (e.message || e)); throw e } ran = true; if (!behind && due) state.frames++; if (quiet < 3) quiet = made || !due ? 0 : quiet + 1; if (late.length && due) hang(); if (!behind) { if (fresh) settle(); else show() } } while (!behind && link?.fast && performance.now() - t0 < 14) }, loop = t0 => { if (quit) return; round(t0); requestAnimationFrame(loop) }
+  const frame = () => X.bones_frame(game)
+  // Whoever plays with others goes on 20 times a second while the graphics card is busy with something new: they would take a longer silence for a farewell.
+  const talks = () => socks.some(s => s)
+  const round = t0 => { seen = performance.now(); if (!ran) step('first frame'); if (starting && !behind && quiet > 2) started(true); if (link?.hold || behind && (quiet > 2 && !(t0 - began > 45 && talks()) || soon() || ahead++ > 200)) return; if (!behind) fit(); began = t0; do { made = false; try { frame() } catch (e) { quit = true; threads?.end(); stopped('The game stopped: ' + (e.message || e)); throw e } ran = true; if (!behind && due) state.frames++; if (quiet < 3) quiet = made || !due ? 0 : quiet + 1; if (late.length && due) hang(); if (!behind) { if (fresh) settle(); else show() } } while (!behind && link?.fast && performance.now() - t0 < 14) }, loop = t0 => { if (quit) return; round(t0); requestAnimationFrame(loop) }
   // Browsers draw nothing for a page that nobody sees, and its game would stand still while the others in the room wait for it. As long as it talks to somebody
   // it goes on, 20 times a second, by the clock of a worker, which browsers do not slow down. A phone that puts the whole browser to sleep stops it all the same.
-  let beat = null; const unseen = () => { if (document.hidden && !quit && !link && socks.some(s => s)) { if (!beat) { beat = new Worker(URL.createObjectURL(new Blob(['setInterval(()=>postMessage(0),50)'], { type: 'text/javascript' }))); beat.onmessage = () => { if (quit) { beat?.terminate(); beat = null } else if (document.hidden && performance.now() - seen > 40) round(performance.now()) } } } else { beat?.terminate(); beat = null } }
+  let beat = null; const unseen = () => { if (document.hidden && !quit && !link && talks()) { if (!beat) { beat = new Worker(URL.createObjectURL(new Blob(['setInterval(()=>postMessage(0),50)'], { type: 'text/javascript' }))); beat.onmessage = () => { if (quit) { beat?.terminate(); beat = null } else if (document.hidden) { for (const g of [...next]) g(); if (performance.now() - seen > 40) round(performance.now()) } } } } else { beat?.terminate(); beat = null } }
   document.addEventListener('visibilitychange', unseen)
   // Who closes the page says goodbye first, in one last frame, or the others would wait for them (Online.begin). Shown again from the browser's memory it starts anew.
-  let left = false; addEventListener('pagehide', () => { if (quit || !ran || !socks.some(s => s)) return; left = true; home.BONES_LEAVING = '1'; try { X.bones_frame(game) } catch { } }); addEventListener('pageshow', e => { if (e.persisted && left) location.reload() })
+  let left = false; addEventListener('pagehide', () => { if (quit || !ran || !talks()) return; left = true; home.BONES_LEAVING = '1'; try { frame() } catch { } }); addEventListener('pageshow', e => { if (e.persisted && left) location.reload() })
   requestAnimationFrame(loop); return state
 }

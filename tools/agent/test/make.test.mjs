@@ -36,9 +36,10 @@ test('game descriptions reach the same guide through MCP', async () => {
   assert.match(r.text, /sprite.Feel.buffer/)
   assert.doesNotMatch(r.text, /Camera.kick/)
 })
+// `share` is for a shell alone: it goes on until somebody stops it.
 test('the commands in the guides exist', async () => {
   const { tools } = (await ask('tools/list')).result, text = Object.values(topics()).map(t => t.text).join('\n')
-  for (const [, name, action] of text.matchAll(/\bbones ([a-z]+) ([a-z]+)?/g)) { if (name === 'help') continue; const t = tools.find(t => t.name === name); assert.ok(t, name); const all = t.inputSchema.properties.do?.enum; if (all) assert.ok(all.includes(action), `${name} ${action}`) }
+  for (const [, name, action] of text.matchAll(/\bbones ([a-z]+) ([a-z]+)?/g)) { if (name === 'help' || name === 'share') continue; const t = tools.find(t => t.name === name); assert.ok(t, name); const all = t.inputSchema.properties.do?.enum; if (all) assert.ok(all.includes(action), `${name} ${action}`) }
 })
 test('recording is a tool, and says what it needs', async () => {
   const t = (await ask('tools/list')).result.tools.find(t => t.name === 'record'); assert.ok(t.inputSchema.properties.layers); assert.match((await tool('record', {})).text, /one of game, check and again/)

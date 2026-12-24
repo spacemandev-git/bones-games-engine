@@ -3,7 +3,7 @@
 import { createServer } from 'node:http'; import { readFileSync, readdirSync, existsSync } from 'node:fs'; import { join, extname } from 'node:path'
 import { execFile } from 'node:child_process'; import { promisify } from 'node:util'
 import { launch, ISOLATED } from '../browser.mjs'
-const NEED = ['start_boat', 'start_flight', 'start_race'], args = process.argv.slice(2), built = args.includes('--built'), some = args.filter(a => a !== '--built')
+const NEED = ['start_boat', 'start_flight', 'start_race', 'start_blocks'], args = process.argv.slice(2), built = args.includes('--built'), some = args.filter(a => a !== '--built')
 const all = readdirSync('games').filter(g => /^start_/.test(g) && existsSync(`games/${g}/${g}.blood`) && /"bones_frame"/.test(readFileSync(`games/${g}/package.blood`, 'utf8'))), games = some.length ? some : all
 for (const g of games) if (!all.includes(g)) { console.error(`${g} is no starter. There are: ${all.join(', ')}`); process.exit(2) }
 const mime = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm' }, dir = g => built ? `build/web/${g}` : `build/test/webgl/${g}`

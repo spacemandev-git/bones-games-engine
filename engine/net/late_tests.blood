@@ -1,0 +1,66 @@
+namespace net
+
+/// What is on its way, and when it comes.
+struct Way { at: u32, data: Vec<u8> }
+
+/// A guest who comes late over a line that loses, delays and turns round: ticks until everything it sees is right once nothing changes any more.
+fn catches_up(seed: u64, loss: u64, jitter: u64) -> u32 {
+    let s = Server.new(ServerDesc { shape: Shape.of([Field {}, Field {}, Field { rare: true }, Field { rare: true }]), radius: 200.0, far_every: 1, most: 600 })
+    let (c, r) = (Client.new(ClientDesc { delay: 8.0 }), Rng { state: seed })
+    let (there, back): (Vec<Way>, Vec<Way>) = ([], [])
+    let now: Vec<i32> = Vec.filled(340, 0i32)
+    let quiet: u32 = 400
+    for t in 1..=1000u32 {
+        s.tick = t
+        if t < quiet { for _ in 0..2u64 { now[r.below(320)] = 1 + r.below(16).to_i32() } }
+        for id in 1..=16u32 { s.put(id, 0, 0, 1.0, 1.0, [id.to_i32() * 9 + t.to_i32() * 13, t.to_i32(), id.to_i32(), 7]) }
+        for b in 0..320u64 { if now[b] != 0 { s.put(100 + b.to_u32(), 1, 0, (b % 20).to_f32(), (b / 20).to_f32(), [0, 0, now[b], 0]) } }
+        if t >= quiet - 20 {
+            for w in back { if w.at == t { assert s.hear(1, w.data) } }
+            s.look(1, 0.0, 0.0)
+            if t % 3 == 0 {
+                let data = s.snapshot(1)
+                if r.below(100) >= loss { there.push(Way { at: t + 1 + r.below(jitter).to_u32(), data }) }
+            }
+            for w in there { if w.at == t { let _ = c.read(w.data) } }
+            there.retain({ w => w.at > t })
+            back.retain({ w => w.at > t })
+            c.advance(1.0)
+            if r.below(100) >= loss { back.push(Way { at: t + 1 + r.below(jitter).to_u32(), data: c.report() }) }
+        }
+        if t >= quiet {
+            let wrong: u64 = 0
+            for b in 0..320u64 { if now[b] != 0 && (c.latest(100 + b.to_u32()) ?? [0, 0, -1, 0])[2] != now[b] { wrong += 1 } }
+            if wrong == 0 { return t - quiet }
+        }
+    }
+    9999
+}
+test "whoever comes late sees all of it in the end, also over a bad line" {
+    for (loss, jitter) in [(0u64, 1u64), (5, 4), (20, 8), (40, 12)] {
+        let worst: u32 = 0
+        for seed in 1..=15u64 { worst = std.num.max(worst, catches_up(seed * 7919, loss, jitter)) }
+        assert worst <= (if loss <= 5 { 30 } else if loss <= 20 { 90 } else { 240 })
+    }
+}
+/// Fifteen follow the same link at the same moment, and in a room for sixteen all of them are inside soon.
+test "a whole party knocks at once, and everybody comes in" (seed: u64) {
+    let p = party(1, Weather { latency: 120, jitter: 80, loss: 10.0 }, seed)
+    p.rooms[0].desc.members = 16
+    for i in 0..15u64 { p.enter(RoomDesc { members: 16, ..desc("n$i") }) }
+    p.run(300)
+    for r in p.rooms { assert r.state == .Lobby && r.members.len() == 16 }
+}
+test "whoever is pushed out at the door and says hello again comes in all the same" (seed: u64) {
+    let p = party(2, Weather { latency: 700, jitter: 100 }, seed)
+    let pushed = false
+    for _ in 0..600u32 {
+        p.run(1)
+        // As when many others knock: the host forgets them, while its first packets are on their way to them.
+        if !pushed && p.rooms[0].members.any({ m => !m.met && m.link.packets_out > 3 }) {
+            p.rooms[0].members.retain({ m => m.met })
+            pushed = true
+        }
+    }
+    assert pushed && p.rooms[1].state == .Lobby && p.rooms[1].members.len() == 2
+}
