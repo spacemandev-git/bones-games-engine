@@ -1,6 +1,6 @@
 // Finds Chromium and starts it without a window and with WebGPU, for every tool that needs a browser.
 import { readdirSync, existsSync } from 'node:fs'; import { join } from 'node:path'; import { homedir } from 'node:os'
-import { chromium } from 'playwright-core'
+import { chromium, firefox, webkit } from 'playwright-core'
 const mac = process.platform === 'darwin', win = process.platform === 'win32', cache = process.env.PLAYWRIGHT_BROWSERS_PATH || join(homedir(), mac ? 'Library/Caches/ms-playwright' : '.cache/ms-playwright')
 const places = ['chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing', 'chrome-mac/Chromium.app/Contents/MacOS/Chromium', 'chrome-linux/chrome', 'chrome-linux64/chrome', 'chrome-linux-arm64/chrome']
 // Windows: Edge is always there. Direct3D 12 needs no flags; those for Vulkan leave WebGPU without an adapter. The profile is a new folder in TEMP.
@@ -13,8 +13,11 @@ const nvidia = mac || process.env.VK_DRIVER_FILES ? undefined : ['/etc/vulkan/ic
 export const ISOLATED = { 'cross-origin-opener-policy': 'same-origin', 'cross-origin-embedder-policy': 'require-corp' }
 /** Where an installed browser lies: `chrome`, `edge`, or a path as it is. */
 export const find = name => { const at = { chrome: ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/opt/google/chrome/chrome', ...[process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.LOCALAPPDATA].filter(Boolean).map(d => join(d, 'Google/Chrome/Application/chrome.exe'))], edge: ['/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge', '/usr/bin/microsoft-edge', edge].filter(Boolean) }[name] ?? [name], f = at.find(existsSync); if (!f) { console.error(`no browser ${name} here; looked at ${at.join(', ')}`); process.exit(1) } return f }
+/** BROWSER=webkit or firefox: Playwright's build of that engine instead of Chromium, for tools that ask nothing of Chromium alone. */
+export const ENGINE = process.env.BROWSER || 'chromium'
 /** `more` goes to Chromium as it is, `headed` opens a window. With `old` a browser for pages that use WebGL2 instead of WebGPU: through Vulkan, Chromium without a window loses WebGL after half a second. */
 export async function launch(old = false, more = [], headed = false) {
+  if (ENGINE !== 'chromium') return { firefox, webkit }[ENGINE].launch({ headless: !headed })
   const hidden = headed ? [] : ['--headless=new']
   const exe = process.env.CHROME || (existsSync(cache) ? readdirSync(cache) : []).filter(d => /^chromium-\d+$/.test(d)).sort().reverse().flatMap(d => places.map(p => join(cache, d, p))).find(existsSync) || edge
   if (!exe) { console.error(`no Chromium in ${cache}. Do: npx playwright-core install chromium, or set CHROME to a browser with WebGPU`); process.exit(1) }

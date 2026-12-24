@@ -1,4 +1,5 @@
 // node tools/test-web-host.mjs [PART OF A NAME] [page|worker]: drives engine/rhi/web/host.js in headless Chromium the way no game should. The browser half of tools/test-host.sh.
+// BROWSER=webkit or firefox tries that engine instead; cases that only Chromium can be driven to are left out there.
 // A hand-made module stands in for the game; the tests call the functions the host would give it. Every case runs twice: with the game on the page's thread and
 // in a worker. A case gets `g`, where the game is, and `p`, the page with its keys and its document; without a worker both are the page.
 import { createServer } from 'node:http'; import { readFileSync } from 'node:fs'; import { join } from 'node:path'; import { execFileSync } from 'node:child_process'; import { createHash } from 'node:crypto'
@@ -193,7 +194,7 @@ const cases = {
     const show = d => p.evaluate(d => { document.getElementById('c').style.display = d }, d); await step(1, 1, '1x1', () => p.setViewportSize({ width: 1, height: 1 })); await step(0, 0, '1x1', () => show('none')); await step(1, 1, '1x1', () => show('')); await step(640, 480, '640x480', () => p.setViewportSize({ width: 640, height: 480 })); return !wrong.length && await g.evaluate(() => errors()) === 0 || wrong.join() },
   'a lost GPU stops the game and says so': async (g, p) => { await g.evaluate(() => { bones.device.destroy() }); return p.evaluate(async () => { const m = document.getElementById('m'); for (let i = 0; i < 300 && m.style.display !== 'grid'; i++) await tick(100); const n = bones.frames; await tick(200); return n === bones.frames && m.style.display === 'grid' && /GPU/.test(m.textContent) || m.textContent }) } }
 const starts = { 'BONES_SIZE=0x0': 'size', 'BONES_SIZE=abc': 'size', 'BONES_SIZE=99999x4': 'size', 'BONES_GPU=low': 'low', 'BONES_GPU=none': 'none' }
-let bad = 0, lent = false; const say = (name, r) => { if (r !== true) bad++; console.log(`${r === true ? 'ok  ' : 'FAIL'} ${name}${r === true ? '' : ': ' + r}`) }
+let bad = 0, lent = false; const say = (name, r) => { if (/CDP session is only available/.test(r)) return console.log(`skip ${name}: only Chromium can be told to do this`); if (r !== true) bad++; console.log(`${r === true ? 'ok  ' : 'FAIL'} ${name}${r === true ? '' : ': ' + r}`) }
 const WORKER = p => p.workers().find(w => w.url().startsWith('blob:')) // the game's is the first; the page's setup and the worker's are the same
 const enter = async (p, way, query, dir = '') => { await p.addInitScript(`{ const LOADS = location.pathname === '/loads/'; (${setup})() }`); await p.goto(`http://127.0.0.1:${srv.address().port}/${dir}?${query}${way === 'page' ? '&BONES_WORKER=0' : ''}`)
   await p.waitForFunction(() => window.bones || document.getElementById('m').textContent, null, { timeout: 60000 }); if (!await p.evaluate(() => window.bones)) return p
