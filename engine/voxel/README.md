@@ -59,16 +59,18 @@ M4, native, release, other programs running (load 11).
 | all 156 columns round the start, 10 threads | 57 to 89 ms |
 | one chunk: faces; light; search for loose cells after a blow; a dig of 4 m | 0.1; 0.5; 0.06; 0.04 ms |
 | the search with `balance`, 300,000 cells | 2.7 ms |
+| one look at what bears what, after a change: a floor of 10 x 10; of 62 x 62, the widest followed | 0.03; 0.9 ms |
+| a tick of a burning hut; of a lake that runs into a pit, 40 cells a tick | 0.03 ms, 19 of 20 under 0.2; 0.25, 19 of 20 under 2.3 ms |
 | land at 1080p: 460,000 faces in 527 chunks, 46 MB | 0.9 ms CPU, 10.6 ms GPU |
 | yard of 12 cm cells blown up, 170 loose pieces, with `phys` | 2.7 ms CPU; slowest tick 9.1 ms |
-| `voxel_demo` in a browser | 3.7 MB |
+| `voxel_demo` in a browser | 3.8 MB |
 
 ## Limits
 
 - A map is 256 kinds of blocks and one size of cell. A cell is a whole cube: no slopes, slabs or fences. They would need a second list of faces beside the merged ones, boxes in the grids of `phys`, and light that passes part of a cell.
 - `reach` of the view is 8 chunks by default, 256 m with cells of 1 m. There is no coarse picture of what lies further away: fog hides the edge.
 - Water fills whole cells: no currents, no slopes on its surface, and what a cave below the sea swallows is not missing from the lake. Lava stands still.
-- `burden` follows posts of cells over at most 4,000 hanging ones, a floor of 60 x 60; what is wider is taken for sound. It knows neither ropes nor beams of another stuff inside a wall: there take [ruin](../ruin/README.md).
+- `burden` follows posts of cells over at most 4,000 hanging ones, a floor of 60 x 60; what is wider is taken for sound, so of a house in cells of 12 cm only the parts that hang by themselves. It knows neither ropes nor beams of another stuff inside a wall: there take [ruin](../ruin/README.md).
 - Loose pieces do not burn; a fire on one goes out as it falls. Pieces that lie askew stay bodies, and `kit.Voxels` lets the oldest sink away.
 - Land is not made on several levels by hand: caves and overhangs come from the words, tunnels and vaults from sketches.
 - `.vox`: models, colours and places; no layers, animations or materials of the file. At most 4,096 models and 268 million cells.
