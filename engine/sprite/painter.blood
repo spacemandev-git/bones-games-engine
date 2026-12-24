@@ -116,6 +116,8 @@ pub fn shaders() -> Vec<(str, Vec<str>)> {
     [("$COMMON$LIGHTS", ["sky_vs", "sky_fs", "vs", "fs"]), ("$COMMON$SPRITES", ["vs", "fs"]), ("$COMMON$FINISH", ["vs", "first", "down", "up", "show"])]
 }
 
+/// A still on the graphics card: its mark, and where its first sprite is.
+@derive(Copy) struct Kept { mark: u64, from: u64 }
 /// Draws a `Batch` onto the screen: lights, then sprites, then bloom and enlargement.
 pub struct Painter {
     smooth: rhi.Sampler
@@ -123,6 +125,10 @@ pub struct Painter {
     uni: rhi.Buffer
     items: rhi.Buffer
     item_cap: u64 = 4096
+    /// The first `room` places of `items` are for stills, filled up to `full`.
+    room: u64 = 0
+    full: u64 = 0
+    kept: Vec<Kept> = []
     lamps: rhi.Buffer
     sheet: rhi.Texture
     pages: rhi.View
@@ -246,6 +252,55 @@ fn Painter.bind(mut p: Painter) needs { rhi.Host } {
 }
 fn decode(x: f32) -> f32 { if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).pow(2.4) } }
 fn into_linear(c: ui.Color) -> (f32, f32, f32) { (decode(c.r), decode(c.g), decode(c.b)) }
+/// Where a still lies on the card.
+fn Painter.place(p: Painter, mark: u64) -> Option<u64> {
+    for k in p.kept { if k.mark == mark { return .Some(k.from) } }
+    .None
+}
+/// Sends the sprites which the card has not got. Gives the pieces to draw in order: the first sprite of each and how many.
+fn Painter.store(mut p: Painter, mut b: Batch) -> Vec<(u64, u64)> needs { rhi.Host } {
+    b.rank()
+    let (still, new) = (0u64, 0u64)
+    for s in b.stills {
+        if !s.on_card() { continue }
+        still += s.count()
+        if p.place(s.mark) is .None { new += s.count() }
+    }
+    let moving = b.count() - still
+    if p.full + new > p.room {
+        p.kept = []
+        p.full = 0
+    }
+    if still > p.room || p.room + moving > p.item_cap {
+        // Room for a few places of the camera, so that a new one seldom begins at the front again.
+        if still > p.room { p.room = still * 4 }
+        rhi.destroy_buffer(p.items)
+        p.item_cap = p.room + std.num.max(moving * 2, 4096)
+        p.items = rhi.buffer(p.item_cap * INST * 4, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
+        p.kept = []
+        p.full = 0
+        p.stale = true
+    }
+    for s in b.stills {
+        if !s.on_card() || p.place(s.mark) is .Some(_) { continue }
+        rhi.write_u32(p.items, p.full * INST * 4, s.raw)
+        p.kept.push(Kept { mark: s.mark, from: p.full })
+        p.full += s.count()
+    }
+    b.send(p.items, p.room, moving)
+    let pieces: Vec<(u64, u64)> = []
+    let at = p.room
+    for k in b.keys {
+        let n = b.run(k).len() / INST
+        let from = at
+        if b.on_card(k) {
+            let r = b.runs[k & 0xfffffff]
+            from = p.place(b.stills[r.still.to_u64() - 1].mark).unwrap_or(0) + r.a.to_u64()
+        } else { at += n }
+        if pieces.len() > 0 && pieces[pieces.len() - 1].0 + pieces[pieces.len() - 1].1 == from { pieces[pieces.len() - 1].1 += n } else if n > 0 { pieces.push((from, n)) }
+    }
+    pieces
+}
 /// Records the whole picture for this frame. The screen is overwritten; draw interface after it.
 pub fn Painter.draw(mut p: Painter, mut b: Batch, sky: Sky, mut cmd: rhi.Cmd) needs { rhi.Host } {
     let v = b.view
@@ -253,13 +308,7 @@ pub fn Painter.draw(mut p: Painter, mut b: Batch, sky: Sky, mut cmd: rhi.Cmd) ne
     let (w, h) = ((v.w * grain).round().to_u32(), (v.h * grain).round().to_u32())
     let fine: u32 = if v.pixel { grain.to_u32() } else { 1 }
     if w != p.w || h != p.h || v.pixel != p.pixel || fine != p.fine { p.resize(std.num.max(w, 1), std.num.max(h, 1), v.pixel, fine) }
-    let n = b.keys.len()
-    if n > p.item_cap {
-        rhi.destroy_buffer(p.items)
-        p.item_cap = n * 2
-        p.items = rhi.buffer(p.item_cap * INST * 4, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
-        p.stale = true
-    }
+    let pieces = p.store(mut b)
     if b.sheet.pages() != p.page_count {
         // One more page means another texture, and every page goes there again.
         rhi.destroy_view(p.pages)
@@ -278,8 +327,6 @@ pub fn Painter.draw(mut p: Painter, mut b: Batch, sky: Sky, mut cmd: rhi.Cmd) ne
         rhi.write_texture(p.sheet, rhi.Region { y: y0, z, w: SHEET, h: y1 - y0 }, SHEET * 4, b.sheet.pixels[at + (y0 * SHEET * 4).to_u64()..at + (y1 * SHEET * 4).to_u64()])
         b.sheet.dirty[z.to_u64()] = (0, 0)
     }
-    b.sort()
-    if n > 0 { rhi.write_u32(p.items, 0, b.out) }
     let walls = p.grid[0] * p.grid[3] - p.grid[1] * p.grid[2] != 0.0
     // Without a map a cell is one unit, or every lamp would be a square of even light.
     let g: Vec<f32> = if walls { p.grid.clone() } else { [SUB.to_f32(), 0.0, 0.0, SUB.to_f32(), 0.0, 0.0] }
@@ -325,10 +372,10 @@ pub fn Painter.draw(mut p: Painter, mut b: Batch, sky: Sky, mut cmd: rhi.Cmd) ne
     }
     cmd.end()
     cmd.render([rhi.Color { view: p.scene.view(), clear: black }], .None, p.timer)
-    if n > 0 {
+    if pieces.len() > 0 {
         cmd.pipeline(p.sprite_pipe)
         cmd.group(0, p.sprite_group)
-        cmd.draw(6, n.to_u32())
+        for (from, n) in pieces { cmd.draw_range(6, n.to_u32(), 0, from.to_u32()) }
     }
     cmd.end()
     for i in 0..BLOOMS { p.pass(mut cmd, p.levels[i], if i == 0 { p.first } else { p.down }, i) }
@@ -346,3 +393,5 @@ fn Painter.pass(p: Painter, mut cmd: rhi.Cmd, to: rhi.Texture, pipe: rhi.Pipelin
     cmd.draw(3, 1)
     cmd.end()
 }
+/// How many sprites lie on the card for more than one frame.
+pub fn Painter.stays(p: Painter) -> u64 { p.full }

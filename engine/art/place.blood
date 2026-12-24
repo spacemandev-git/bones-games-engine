@@ -121,6 +121,8 @@ pub fn Map.place(mut m: Map, mut sheet: sprite.Sheet) {
     }
     m.slabs = []
     for k in 0..m.layers.len() {
+        m.layers[k].stamp = sheet.stamp()
+        m.layers[k].turning = m.turning(m.layers[k].cells)
         let list: Vec<Slab> = []
         if m.layers[k].picture is .Some(p) {
             let a = m.pictures[p]
@@ -139,6 +141,17 @@ pub fn Map.place(mut m: Map, mut sheet: sprite.Sheet) {
         }
         m.slabs.push(list)
     }
+}
+/// The tiles among these that show several pictures in turn.
+fn Map.turning(m: Map, cells: [u32]) -> Vec<(u64, u32)> {
+    let out: Vec<(u64, u32)> = []
+    let seen: std.Map<u32, bool> = std.Map.new()
+    for g in cells {
+        if g == 0 || seen.contains(g & TILE) { continue }
+        seen.insert(g & TILE, true)
+        if m.tile(g) is .Some((s, id)) && m.info(s, id) is .Some(t) && t.turns.len() > 0 { out.push((s, id)) }
+    }
+    out
 }
 /// Marks a tile and those it turns into as used.
 fn Map.want(m: Map, gid: u32, hexes: bool, mut used: Vec<u8>) {
@@ -191,35 +204,58 @@ pub fn Map.draw_layer(m: Map, mut b: sprite.Batch, which: u32, layer: i32, secon
             if o.layer == which && m.standing(o, l, dx, dy, seconds, base) is .Some(q) { b.put(q) }
         }
         .Tiles => {
-            let r = m.reach
-            let (vl, vt, vr, vb) = (v.left - dx - r, v.top - dy - r, v.left - dx + v.w + r, v.top - dy + v.h + r)
-            let (px, py) = match m.form {
-                .Square => (m.cw, m.ch)
-                .Rows => (m.cw, m.pitch())
-                .Columns => (m.pitch(), m.ch)
-                .Diamond => (m.cw * 0.5, m.ch * 0.5)
-            }
-            if m.form == Lay.Diamond {
-                for j in 0..m.h {
-                    // i - j lies between the left and right of the view, i + j between its top and bottom.
-                    let (a, z) = (std.num.max(lower(vl / px) + j, lower(vt / py) - j - 2), std.num.min(lower(vr / px) + j + 1, lower(vb / py) - j + 1))
-                    for i in std.num.max(a, 0)..std.num.max(std.num.min(z, m.w), std.num.max(a, 0)) { if m.cell(l, i, j, dx, dy, seconds, base) is .Some(q) { b.put(q) } }
-                }
-                return
-            }
-            let (x0, x1) = (std.num.clamp(lower(vl / px) - 1, 0, m.w), std.num.clamp(lower(vr / px) + 1, 0, m.w))
-            let (y0, y1) = (std.num.clamp(lower(vt / py) - 1, 0, m.h), std.num.clamp(lower(vb / py) + 1, 0, m.h))
-            for j in y0..y1 {
-                if m.form == Lay.Columns {
-                    // The columns that are moved down cover the others.
-                    for i in x0..x1 { if i & 1 == 0 { if m.cell(l, i, j, dx, dy, seconds, base) is .Some(q) { b.put(q) } } }
-                    for i in x0..x1 { if i & 1 == 1 { if m.cell(l, i, j, dx, dy, seconds, base) is .Some(q) { b.put(q) } } }
-                    continue
-                }
-                for i in x0..x1 { if m.cell(l, i, j, dx, dy, seconds, base) is .Some(q) { b.put(q) } }
+            // What the layer looks like, but for the camera: while that stays the same, the batch draws it again by itself.
+            let still: Vec<u32> = [m.cw.to_bits(), m.ch.to_bits(), if l.far_x == 1.0 { l.x.to_bits() } else { dx.to_bits() }, if l.far_y == 1.0 { l.y.to_bits() } else { dy.to_bits() }, l.tint.pack(), l.glow.to_bits(), if l.sorted { 1u32 } else { 0 }]
+            for q in l.turning { if m.info(q.0, q.1) is .Some(t) { still.push(t.now(q.1, seconds)) } }
+            if b.begin_still(l.stamp.to_u64() << 32 | rhi.i32_bits(layer).to_u64(), still) {
+                m.draw_tiles(mut b, l, dx, dy, seconds, base)
+                b.end_still()
             }
         }
     }
+}
+fn Map.draw_tiles(m: Map, mut b: sprite.Batch, l: MapLayer, dx: f32, dy: f32, seconds: f32, base: sprite.Sprite) {
+    let v = b.view
+    let r = m.reach
+    let (vl, vt, vr, vb) = (v.left - dx - r, v.top - dy - r, v.left - dx + v.w + r, v.top - dy + v.h + r)
+    let (px, py) = match m.form {
+        .Square => (m.cw, m.ch)
+        .Rows => (m.cw, m.pitch())
+        .Columns => (m.pitch(), m.ch)
+        .Diamond => (m.cw * 0.5, m.ch * 0.5)
+    }
+    if m.form == Lay.Diamond {
+        for j in 0..m.h {
+            // i - j lies between the left and right of the view, i + j between its top and bottom.
+            let (a, z) = (std.num.max(lower(vl / px) + j, lower(vt / py) - j - 2), std.num.min(lower(vr / px) + j + 1, lower(vb / py) - j + 1))
+            for i in std.num.max(a, 0)..std.num.max(std.num.min(z, m.w), std.num.max(a, 0)) { if m.cell(l, i, j, dx, dy, seconds, base) is .Some(q) { b.put(q) } }
+        }
+        return
+    }
+    let (x0, x1) = (std.num.clamp(lower(vl / px) - 1, 0, m.w), std.num.clamp(lower(vr / px) + 1, 0, m.w))
+    let (y0, y1) = (std.num.clamp(lower(vt / py) - 1, 0, m.h), std.num.clamp(lower(vb / py) + 1, 0, m.h))
+    for j in y0..y1 {
+        if m.form == Lay.Columns {
+            // The columns that are moved down cover the others.
+            for i in x0..x1 { if i & 1 == 0 { if m.cell(l, i, j, dx, dy, seconds, base) is .Some(q) { b.put(q) } } }
+            for i in x0..x1 { if i & 1 == 1 { if m.cell(l, i, j, dx, dy, seconds, base) is .Some(q) { b.put(q) } } }
+            continue
+        }
+        for i in x0..x1 { if m.cell(l, i, j, dx, dy, seconds, base) is .Some(q) { b.put(q) } }
+    }
+}
+/// The tile that a tile shows now.
+fn TileInfo.now(t: TileInfo, id: u32, seconds: f32) -> u32 {
+    let all: f32 = 0.0
+    for k in t.turns { all += k.1 }
+    let at = seconds.max(0.0) % all
+    let now = id
+    for k in t.turns {
+        now = k.0
+        if at < k.1 { break }
+        at -= k.1
+    }
+    now
 }
 /// A place on whole pixels, counted from the edge of the view. Rounded once for a whole layer: rounded one by one, two pictures or tiles
 /// side by side may part and leave a line between them.
@@ -283,14 +319,7 @@ fn Map.stamp(m: Map, set: u64, id: u32, g: u32, seconds: f32, q: sprite.Sprite) 
     let (now, glow) = (id, q.glow)
     if m.info(set, id) is .Some(t) {
         if t.turns.len() > 0 {
-            let all: f32 = 0.0
-            for k in t.turns { all += k.1 }
-            let at = seconds.max(0.0) % all
-            for k in t.turns {
-                now = k.0
-                if at < k.1 { break }
-                at -= k.1
-            }
+            now = t.now(id, seconds)
             if now >= m.sets[set].count { now = id }
         }
         glow = glow.max(t.props.number("glow", 0.0))

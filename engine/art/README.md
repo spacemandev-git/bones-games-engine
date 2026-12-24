@@ -41,6 +41,7 @@ jump 8-10 11 11 10 fps once next=run
 **Words on tiles and layers** (custom properties): `solid`, `plank` (carries from above only), `opaque` (stops light), `cost` (for paths; 0: nobody walks there), `glow`, `light` (reach in pixels) with `light_color` and `light_power`; on a layer also `sorted`. A collision shape over most of a tile counts as `solid`. Objects: `map.find("door")`, `map.of_class("coin")`, `object.foot()`, `object.props.number("speed", 1.0)`. One tile as a sprite of its own: `map.sprite_at(layer, x, y, seconds)`.
 
 - **Without a window**: `art.read(name, bytes, Options {})` and `read_map`; `depends` names the files they need. `Set.place` and `Map.place` put them into a sheet, `lift` takes them out again.
+- **Layers of a map** are put once and then drawn from the graphics card, as [sprite](../sprite/README.md) says, until their tint, place or a turning tile changes.
 - **Layers as variants**: `shelf.look_with(name, art.Options { without: ["hat"] })`; `split: true` gives each layer as a picture of its own.
 - **Clean edges**: pictures are cut to what can be seen, kept one pixel apart with their edges repeated, and multiplied by alpha once. `premultiplied: true` for files that already are.
 - **Writing**: `AseOut` writes `.aseprite` files, `pack` sheets, `png` pictures. `games/show_sprites_art` paints everything in `games/show_sprites` with them.

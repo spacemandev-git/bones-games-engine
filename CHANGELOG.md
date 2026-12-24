@@ -9,6 +9,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 ## [Unreleased]
 
 ### Added
+- `show_sprites`: `MORE=n` puts so many moving, animated moths more on the screen, to see how many a machine can draw.
 - `BONES_WORKER=0` in the address keeps a browser game on the page's own thread; `window.bones.worker` says where it runs.
 - `tools/bench-worker.mjs` and `tools/test/ways.mjs` measure and play a web build on the page and in a worker; `tools/test/webgl.mjs GAME 120 --ways` compares the pictures.
 - `games/show_players`: four playtesters in one garden, in the browser. Plant a fault, watch them look for it, and see the find proven by a replay; or run along and find it first.
@@ -49,12 +50,17 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Blood 0.0.22 refuses to read a `priv` field of another package (`sealed_field_read`), which it let pass before. If your game does, call the function that package has for it, or keep the value yourself. No public field of Bones changed.
 
 ### Faster
+- `mixer`: rooms and buses in which nothing sounds rest, and the reverb and the notes of a song take less. A song of its own takes 0.04 instead of 0.24 ms a frame on Linux, eight engines 0.11 instead of 0.33; in `show_sprites` in a browser all sound takes 0.13 instead of 0.28. What is heard is the same.
+- `sprite`: an `Actor` looks first where its clip was the last time. With a dozen clips in a look, a tick and its sprite take 16 instead of 38 ns in Chromium.
+- `sprite`, `art`: the layers of a map are put once and stay on the graphics card until they change or the camera has gone a quarter of the view, without a change in your game: 0.06 instead of 0.73 ms a frame in Chromium for 16,000 tiles in view. `Batch.begin_still` and `end_still` do the same for other large parts of a picture. **If your 2D game goes back in time with `agent.rewind`**, also take the painter from the game as it was: `g.paint = now.paint`.
+- `sprite`: sprites are ordered by runs of the same layer and order, not one by one, and long runs go to the graphics card without a copy in between: 0.10 instead of 0.67 ms for 50,000 sprites when a few of them lie on another layer, a third to a fifth of the time when each has an order of its own.
 - A browser page no longer stands still while a game starts, shows until its eighth picture that it is at work, and a busy page no longer holds up the game's pictures ([numbers](docs/PERFORMANCE.md)).
 - Games in the browser are a tenth to a third smaller, so they load sooner: `start_third` has 7.4 MB of wasm instead of 11.3, the starter 5.2 instead of 6.2. The build leaves out the parts of the engine that no file of the game names, such as castles, cars or FBX (`docs/PERFORMANCE.md`, Size). A level that names one later needs a new build; the log says so.
 - The colours of the clear sky are worked out again only when the sun, the haze or the height of the camera changed, not for every picture.
 - The web site draws its 3D demos with at most the pixels of a full HD screen on fine displays such as a MacBook's, less than half of what it drew before: the meadow is smooth from its first second, and the title of The Last Lamps holds 60 pictures a second. A demo that stays under 45 gets a smaller picture, and has its pixels back when that does not help.
 
 ### Fixed
+- `sprite`: a new `Actor` no longer drops the time of its first `tick`, so one made for a single picture shows its clip at that time. The letters and the moths at the lamps of `show_sprites` move now. Clips begun with `play` or `again` are as they were.
 - `pilot`, `tools/bones record` and `tools/bones players`: a key that jumps is learnt as one also where the try ends at a wall. It passed for a key that stops the game, and was never pressed again; in `games/show_players` nobody jumped.
 - `ui`: the check of a screen (`Ui.check`, `preflight`) no longer says of an empty line of text that it has no room.
 - Rooms: whoever cannot reach the next host goes on alone after a few seconds. A guest who had just come waited 20 seconds for each of them, and for ever on a machine whose pictures took longer than a second.
