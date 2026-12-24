@@ -12,6 +12,8 @@ for (let i = 0; i < 10; i++) HID['Digit' + i] = i ? 29 + i : 39
 for (let i = 0; i < 10; i++) HID['Numpad' + i] = i ? 88 + i : 98
 for (let i = 1; i <= 12; i++) HID['F' + i] = 57 + i
 
+// A number as the bits that stand for it, and back.
+const cvt = new DataView(new ArrayBuffer(4)), F = u => (cvt.setUint32(0, u), cvt.getFloat32(0)), U = f => (cvt.setFloat32(0, f), cvt.getUint32(0))
 // What to ask of a device: the few features the engine knows, and the adapter's own limits.
 const needs = (adapter, mode) => {
   const want = ['timestamp-query', 'float32-filterable', 'rg11b10ufloat-renderable', 'indirect-first-instance', 'texture-compression-bc', 'bgra8unorm-storage', 'texture-compression-astc', 'texture-compression-etc2'].filter(f => mode !== 'low' && adapter.features.has(f))
@@ -49,9 +51,11 @@ export const threaded = async (url, env, step = () => {}) => {
     return { X, memory, end }
   } catch (e) { late.abort(); end(); console.info('[bones] on one thread: ' + (e.message || e)) }
 }
-// `stopped` is told, in a sentence for the player, when the game cannot go on: it trapped, or the GPU was reset.
-export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
-  const params = new URLSearchParams(location.search), mode = params.get('BONES_GPU') // low: only what every browser has. none: no GPU
+// What only a page has: the box of the canvas, keys, mouse and fingers, the phone's keyboard, sound, saves, direct lines to other browsers. The game (`play`)
+// never touches the document itself: it asks this object, and `on` holds what it wants to be told. So the game can also run where there is no document.
+const CARD = /^1 ([\w+/-]{4,256}) ([\w+/-]{22,256}) ([0-9a-f]{64})$/ // the first line of what one side of a direct line tells the other
+const face = canvas => {
+  const params = new URLSearchParams(location.search), on = {}, events = []; let W = 1, H = 1, widest = 8192, started = false
   // A relay that gives out the game says so in the page (`relay --serve`), and what friends open to get here. Behind such an address `#CODE` is a room:
   // whoever comes first opens it, everybody else joins. The number of this tab keeps their place when the page is loaded anew.
   const said = n => document.querySelector(`meta[name=bones-${n}]`)?.content, relay = said('relay'), code = relay && /^#([A-Za-z0-9-]{4,24})$/.exec(location.hash)?.[1], home = { BONES_PAGE: said('page') || location.origin + location.pathname }
@@ -59,24 +63,111 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   // What stands before the code of a room in a link to it: BONES_SHARE. With a relay that only the address names, the link has to name it as well.
   if (relay) home.BONES_SHARE = home.BONES_PAGE + '#'; else if (params.get('BONES_RELAY')) home.BONES_SHARE = home.BONES_PAGE + '?' + new URLSearchParams({ BONES_RELAY: params.get('BONES_RELAY'), BONES_NET: 'meet', BONES_ROOM: '' })
   if (code) { home.BONES_ROOM = code; home.BONES_NET = 'meet' } if (relay) addEventListener('hashchange', () => location.reload())
+  // Chrome starts its sound service only when a page needs it, and `new AudioContext` then stands still for it, half a second in
+  // the middle of a frame. Asking which devices there are starts the service without waiting; the answer is not used, and
+  // nobody waits for it longer than two seconds.
+  const speakers = Promise.race([navigator.mediaDevices?.enumerateDevices?.().catch(() => {}), new Promise(r => setTimeout(r, 2000))])
+  const size = /^([1-9]\d*)x([1-9]\d*)$/.exec(params.get('BONES_SIZE') || ''), most = v => Math.min(widest, Math.max(1, Math.round(v)))
+  if (params.has('BONES_SIZE') && !size) console.warn('[bones] BONES_SIZE should look like 1280x720')
+  const ev = (k, c = 0, x = 0, y = 0) => { if (started) events.push([k, c, U(x), U(y), 0, performance.now() >>> 0]) }
+  // One pixel of the canvas is one of the screen, or pixel art goes soft. The browser says how many its box covers (`exact`), except Safari, and except where a tool
+  // only plays a finer screen: there it counts CSS pixels, so it is believed only when it is near. Otherwise the canvas has the nearest whole size, and the browser may not
+  // smooth away the part of a pixel that is left; ending the box on a whole pixel does not help, for Safari and Chromium lay it out in whole CSS pixels.
+  let exact = null; const smooth = canvas.style.imageRendering, near = (a, css) => Math.abs(a - css * (devicePixelRatio || 1)) <= (devicePixelRatio || 1) / 2 + 1
+  if (!size) try { new ResizeObserver(([e]) => { const b = e.devicePixelContentBoxSize[0]; exact = [b.inlineSize, b.blockSize] }).observe(canvas, { box: 'device-pixel-content-box' }) } catch {}
+  const box = () => {
+    const c = [canvas.clientWidth, canvas.clientHeight], d = devicePixelRatio || 1; if (size) return [+size[1], +size[2]]
+    const told = exact && near(exact[0], c[0]) && near(exact[1], c[1]), s = told || getComputedStyle(canvas), v = told ? exact : [s.width, s.height].map((v, i) => Math.ceil((Math.abs(parseFloat(v) - c[i]) < 0.51 ? parseFloat(v) : c[i]) * d - 0.5))
+    const how = told || most(v[0]) < v[0] || most(v[1]) < v[1] ? smooth : 'pixelated'; if (canvas.style.imageRendering !== how) canvas.style.imageRendering = how; return v }
+  const room = () => { const [w, h] = box().map(most); W = w; H = h; return [w, h] }
+  // Sound: `on.sound` gets the way to the ring of the worklet, `on.heard` whether the browser lets it sound.
+  let AC; const sound = () => { const src = `registerProcessor('bones',class extends AudioWorkletProcessor{constructor(){super();this.q=[];this.o=0;this.port.onmessage=e=>this.q.push(e.data)}process(_,[c]){let n=0;for(;n<c[0].length&&this.q.length;n++){const b=this.q[0];c[0][n]=b[this.o++];(c[1]||c[0])[n]=b[this.o++];if(this.o>=b.length){this.q.shift();this.o=0}}if(n)this.port.postMessage(n);return true}})`
+    speakers.then(() => { AC = new AudioContext({ sampleRate: 48000 }); return AC.audioWorklet.addModule(URL.createObjectURL(new Blob([src], { type: 'text/javascript' }))) }).then(() => { const node = new AudioWorkletNode(AC, 'bones', { outputChannelCount: [2] }), tell = () => on.heard?.(AC.state === 'running'); AC.onstatechange = tell; on.sound?.(node.port); tell(); node.connect(AC.destination) }) }
+  const wake = () => AC?.resume()
+  // Browsers only give the mouse after a press on the page, and take it back at Escape: while the game wants it, every press asks again.
+  // Never for a finger: while the mouse is caught, browsers report every touch at the place where it was caught.
+  let wanted = false, finger = matchMedia('(pointer: coarse)').matches; const grab = () => { if (wanted && !finger && document.pointerLockElement !== canvas) canvas.requestPointerLock?.()?.catch?.(() => {}) }
+  // Escape gives the mouse back and is mostly not told to the page. The game gets it as the key it was, unless the window went away.
+  let locked = false, told = -1e9; const recent = () => performance.now() - told < 300
+  document.addEventListener('pointerlockchange', () => { const was = locked; locked = document.pointerLockElement === canvas; if (was && !locked && wanted && document.hasFocus() && !recent()) { told = performance.now(); ev(1, 41); ev(2, 41) } })
+  // A direct line. What the two sides tell each other is a card (`engine/net/direct.blood`): "1 name password print", then a line for each address, "h" our own,
+  // "s" as a STUN server sees it. The rest of a session description is the same for all of them, so it is written here.
+  const peer = (calls, stun, say) => { let c; try { c = new RTCPeerConnection({ iceServers: stun ? [{ urls: stun }] : [] }) } catch { return null }
+      const s = { c, calls, places: 0, theirs: [], send: b => s.w.send(b), load: () => s.w.bufferedAmount, close: () => { s.w.close(); c.close() } }; s.w = c.createDataChannel('bones', { negotiated: true, id: 0, ordered: false, maxRetransmits: 0 }); s.w.binaryType = 'arraybuffer'
+      s.w.onopen = () => { s.open = true; say('state', 1) }; const over = () => { s.open = true; say('state', 2) }; s.w.onclose = s.w.onerror = over; // Whoever answers a letter that people carry waits minutes for the other side. Until it stands a line that "failed" is tried again; whoever asked for it gives it up.
+      c.onconnectionstatechange = () => { if (c.connectionState === 'closed' || c.connectionState === 'failed' && s.open) over(); else if (c.connectionState === 'failed') setTimeout(() => { for (const l of s.theirs) s.try?.(l) }, 1000) }
+      s.w.onmessage = e => { if (typeof e.data !== 'string') say('data', new Uint8Array(e.data)) }
+      c.onicecandidate = e => { const [, , proto, , ip, port, , typ] = (e.candidate?.candidate ?? '').split(' '); if (/^udp$/i.test(proto) && /^(host|srflx)$/.test(typ) && s.places++ < 12) say('place', `${typ[0]} ${ip} ${port}`) }
+      s.mine = () => c.setLocalDescription().then(() => { const t = c.localDescription.sdp, f = k => RegExp(`^a=${k}(.*)$`, 'm').exec(t)[1].trim(); say('card', `1 ${f('ice-ufrag:')} ${f('ice-pwd:')} ${f('fingerprint:sha-256 ').replaceAll(':', '').toLowerCase()}`) })
+      s.after = calls ? s.mine().catch(over) : Promise.resolve(); s.over = over
+      s.meet = t => { const [head, ...places] = t.split('\n'), m = CARD.exec(head)
+      const line = l => { const [, k, ip, port] = /^([hs]) ([\w.:-]{1,64}) (\d{1,5})$/.exec(l) ?? []; return k && `candidate:${k === 'h' ? 1 : 2} 1 udp ${k === 'h' ? 2130706431 : 1694498815} ${ip} ${port} typ ${k === 'h' ? 'host' : 'srflx raddr 0.0.0.0 rport 0'}` }
+      const add = places.filter(l => !s.theirs.includes(l) && line(l)).slice(0, 12), first = !s.met; s.met = true; s.theirs.push(...add)
+      const sdp = ['v=0', 'o=- 1 1 IN IP4 127.0.0.1', 's=-', 't=0 0', 'a=group:BUNDLE 0', 'm=application 9 UDP/DTLS/SCTP webrtc-datachannel', 'c=IN IP4 0.0.0.0', 'a=mid:0', `a=ice-ufrag:${m[1]}`, `a=ice-pwd:${m[2]}`,
+        `a=fingerprint:sha-256 ${m[3].toUpperCase().match(/../g).join(':')}`, `a=setup:${s.calls ? 'active' : 'actpass'}`, 'a=sctp-port:5000', 'a=max-message-size:262144', ''].join('\r\n')
+      if (first) s.after = s.after.then(() => s.c.setRemoteDescription({ type: s.calls ? 'answer' : 'offer', sdp })).then(() => s.calls || s.mine()).catch(s.over)
+      s.try = l => s.after = s.after.then(() => s.c.addIceCandidate({ candidate: line(l), sdpMid: '0' })).catch(() => {}); add.forEach(s.try) }; return s }
+  const at = e => { const r = canvas.getBoundingClientRect(); return [(e.clientX - r.left) * W / r.width, (e.clientY - r.top) * H / r.height] }
+  // A phone or tablet says so at once, as a finger lifted before the first: its title names no keys.
+  const start = () => { started = true; if (finger) ev(13) }
+  // A phone shows its keyboard only for a text field of the page that takes the focus during a tap: `typing` is one nobody sees. It is made at the first need.
+  // Such keyboards name no keys, so what changes in it is what was typed. The spaces are there to be deleted.
+  // With a mouse and real keys the same field has the focus only so that an input method can work in it (Chinese, Japanese, Korean): what it composes goes to the game as events 17 and 18, plain keys as ever.
+  let typing = null, asked = false, spot = [0, 0, 1, 20], composing = false; const place = () => { for (const [k, v] of [['left', spot[0]], ['top', spot[1]], ['width', Math.max(spot[2], 1)], ['height', spot[3]]]) typing.style[k] = v + 'px'; typing.style.fontSize = Math.max(spot[3] * .7, 8) + 'px' }
+  const compose = (s, at) => { const c = [...s]; ev(17, c.length, Math.min(at ?? c.length, c.length), 0); for (const x of c) ev(18, x.codePointAt(0)) }, say = s => { for (const c of s.replace(/\r\n?|\n/g, ' ')) ev(14, c.codePointAt(0)) }
+  const SPACES = ' '.repeat(40), key = k => { ev(1, k); ev(2, k) }, raise = () => { typing.value = SPACES; typing.blur(); typing.focus() }
+  const keyboard = on => {
+    asked = !!on; if (!asked) return typing && document.activeElement === typing && (typing.blur(), canvas.focus({ preventScroll: true }))
+    if (!typing) { typing = document.createElement('input'); for (const a of ['autocomplete', 'autocorrect', 'autocapitalize', 'spellcheck']) typing.setAttribute(a, a === 'spellcheck' ? 'false' : 'off'); typing.setAttribute('aria-label', 'Text'); typing.enterKeyHint = 'done'
+      // 16 px, or iOS zooms in. At the height of the tap, so that the browser moves it, and the game's field with it, out from under the keyboard.
+      typing.style.cssText = 'position:absolute;left:0;width:100%;height:32px;border:0;padding:0;font-size:16px;opacity:0;pointer-events:none'; canvas.after(typing); let was = SPACES
+      typing.addEventListener('focus', () => { was = typing.value }); typing.addEventListener('blur', () => { scrollTo(0, 0); if (composing) { composing = false; compose('') } })
+      typing.addEventListener('compositionstart', () => { if (!finger) composing = true }); typing.addEventListener('compositionupdate', e => { if (composing) compose(e.data) })
+      typing.addEventListener('compositionend', e => { if (!composing) return; composing = false; compose(''); say(e.data); setTimeout(() => { typing.value = was = SPACES }) })
+      typing.addEventListener('paste', e => { e.preventDefault(); say((e.clipboardData?.getData('text') ?? '').slice(0, 4000)) })
+      typing.addEventListener('input', e => { wake(); if (!finger && (composing || e.isComposing || typing.value === was)) return; const old = [...was], now = [...typing.value]; let k = 0; while (k < old.length && old[k] === now[k]) k++; for (let i = k; i < old.length; i++) key(42); for (const c of now.slice(k)) ev(14, c.codePointAt(0)); was = typing.value
+        if (now.length < 8) was = typing.value = SPACES }) }
+    if (finger) { typing.style.top = tapped + 'px'; raise() } else { place(); typing.value = SPACES; typing.focus({ preventScroll: true }) } }
+  let tapped = 0; canvas.addEventListener('click', e => { tapped = Math.max(e.clientY - 16, 0); if (asked && finger) { typing.style.top = tapped + 'px'; raise() } })
+  // A Mac sends no keyup for a letter while Command is down: such a letter is let go at once.
+  // Select all, copy and cut are the game's: Caps Lock and Russian or Arabic keys name their letters otherwise, and a hidden field all selected would lose what was typed.
+  addEventListener('keydown', e => { if (composing || e.isComposing && !finger || e.keyCode === 229 && !finger) return wake(); if (typing && e.target === typing && finger) { if (e.key === 'Enter') { key(40); typing.blur() } if (e.key === 'Enter' || e.key.length === 1 || e.key === 'Backspace' || e.key === 'Unidentified' || e.isComposing) return wake() } wake(); finger = false; if (e.repeat) return; const k = HID[e.code]; if (k === 41 && wanted) { if (recent()) return; told = performance.now() } if (k) { ev(1, k); if (e.metaKey && k < 224) ev(2, k); if (k >= 40 && k < 83 && !e.metaKey) e.preventDefault() } if ([...e.key].length === 1 && (!e.ctrlKey || e.getModifierState?.('AltGraph')) && !e.metaKey) { ev(14, e.key.codePointAt(0)); if (e.target === typing) e.preventDefault() } else if (typing && e.target === typing && (e.ctrlKey || e.metaKey) && (/^[acxzy]$/i.test(e.key) || e.key > '~' && /^Key[ACXZY]$/.test(e.code))) e.preventDefault() })
+  // A file dropped on the page reads like one of the game's own, as dropped/NAME.
+  addEventListener('dragover', e => e.preventDefault()); addEventListener('drop', e => { e.preventDefault(); for (const f of e.dataTransfer?.files ?? []) if (f.size < 64 << 20) f.arrayBuffer().then(b => { on.drop?.('dropped/' + f.name, new Uint8Array(b)) }) })
+  addEventListener('keyup', e => { if (typing && e.target === typing && finger) return; const k = HID[e.code]; if (k) ev(2, k) }); addEventListener('blur', () => { held = 0; on.blur?.(); told = performance.now(); ev(10) })
+  // Browsers report only the first button down and the last one up as such; the others come as moves with other `buttons`.
+  let held = 0; const press = (now, x, y) => { for (const [bit, code] of [[1, 1], [4, 2], [2, 3], [8, 4], [16, 5]]) if ((now ^ held) & bit) ev(now & bit ? 5 : 6, code, x, y); held = now }
+  canvas.addEventListener('pointermove', e => { const [x, y] = at(e); if (e.pointerType === 'touch') return ev(12, e.pointerId, x, y); finger = false; ev(3, 0, x, y); ev(4, 0, e.movementX, e.movementY); press(e.buttons, x, y) })
+  canvas.addEventListener('pointerdown', e => { wake(); finger = e.pointerType === 'touch'; if (!finger) grab(); else if (locked) { told = performance.now(); document.exitPointerLock(); return } const [x, y] = at(e); canvas.setPointerCapture?.(e.pointerId); if (finger) ev(11, e.pointerId, x, y); else press(e.buttons, x, y) })
+  for (const n of ['pointerup', 'pointercancel']) canvas.addEventListener(n, e => { const [x, y] = at(e); if (e.pointerType === 'touch') ev(13, e.pointerId, x, y); else press(n === 'pointerup' ? e.buttons : 0, x, y) })
+  canvas.addEventListener('wheel', e => { ev(7, 0, -e.deltaX / 100, -e.deltaY / 100); e.preventDefault() }, { passive: false }); canvas.addEventListener('contextmenu', e => e.preventDefault())
+  document.addEventListener('visibilitychange', () => on.hidden?.()); addEventListener('focus', () => on.focus?.())
+  // Who closes the page says goodbye first (`leave`). Shown again from the browser's memory it starts anew.
+  let left = false; addEventListener('pagehide', () => { left = !!on.leave?.() }); addEventListener('pageshow', e => { if (e.persisted && left) location.reload() })
+  const own = k => 'bones:' + location.pathname + ':' + k
+  return { on, events, home, params, room, start, sound, peer, keyboard, base: document.baseURI, hidden: () => document.hidden, limit: n => { widest = n }, title: t => { document.title = t },
+    capture: on => { wanted = on; if (on) grab(); else document.exitPointerLock?.() }, pads: () => Array.from(navigator.getGamepads?.() ?? []),
+    typing_at: (x, y, w, h) => { const r = canvas.getBoundingClientRect(); spot = [x * r.width / W, y * r.height / H, w * r.width / W, h * r.height / H]; if (typing && !finger) place() },
+    clip: t => { navigator.clipboard?.writeText(t).catch(() => {}) }, save: (name, bytes) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([bytes])); a.download = name; a.click() },
+    kept: k => localStorage.getItem(own(k)), keep: (k, t) => localStorage.setItem(own(k), t), fetch: (url, how) => fetch(url, how), compile: (url, how) => WebAssembly.compileStreaming(fetch(url, how)) }
+}
+// `stopped` is told, in a sentence for the player, when the game cannot go on: it trapped, or the GPU was reset.
+export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
+  const page = face(canvas), { params, home } = page, mode = params.get('BONES_GPU') // low: only what every browser has. none: no GPU
   // `gpu=webgl2` in the address takes the way of browsers without WebGPU: webgl.js, which is fetched only then.
   const old = params.get('gpu') === 'webgl2' || !navigator.gpu; if (mode === 'none') throw Error('This browser has no WebGPU')
   // When each step of the start was last done, in seconds. A start of more than ten seconds writes them all to the console, in one line,
   // so that a rare long one names its step; one that has not ended after a minute does so then. Nothing is sent anywhere.
   const begun = performance.now(), secs = () => ((performance.now() - begun) / 1000).toFixed(1), steps = new Map(); let starting = true, slow = 0, slowest = ''
-  const step = n => { if (starting) { steps.delete(n); steps.set(n, secs()) } }, away = () => { if (document.hidden) step('page hidden') }
+  const step = n => { if (starting) { steps.delete(n); steps.set(n, secs()) } }, away = () => { if (page.hidden()) step('page hidden') }
   const started = whole => { if (!starting) return; starting = false; if (secs() > 10) console.info(`[bones] a long start, ${whole ? '' : 'not over after '}${secs()} s: ${[...steps].map(([n, t]) => n + ' ' + t).join(', ')}${slow ? `; slowest pipeline ${(slow / 1000).toFixed(1)} s, ${slowest}` : ''}`) }
-  away(); document.addEventListener('visibilitychange', away); setTimeout(started, 60000)
-  // Chrome starts its sound service only when a page needs it, and `new AudioContext` then stands still for it, half a second in
-  // the middle of a frame. Asking which devices there are starts the service without waiting; the answer is not used, and
-  // nobody waits for it longer than two seconds.
-  const speakers = Promise.race([navigator.mediaDevices?.enumerateDevices?.().catch(() => {}), new Promise(r => setTimeout(r, 2000))])
+  away(); page.on.hidden = away; setTimeout(started, 60000)
   // Chrome on Linux with an NVIDIA card finds no adapter the first time it is asked, and may start its GPU process anew
   // between the adapter and the device. Asking again helps. After two refusals the way without WebGPU is fetched meanwhile.
   let adapter, D, why; const other = () => import('./webgl.js'); for (let i = 0; i < 10 && !D && !old; i++) { if (i) await new Promise(r => setTimeout(r, 50 * i)); adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }); step('adapter'); if (adapter) D = await adapter.requestDevice(needs(adapter, mode)).catch(e => { why = e }); if (!D && i === 1) other().catch(() => {}) }
   if (!D) D = await other().then(m => m.open(canvas)).catch(e => { console.warn('[bones] no WebGL2 either: ' + (e.message || e)) })
   if (!D) throw Error('This game needs WebGPU. A current Chrome, Edge or Safari has it.', { cause: why })
-  const Q = D.queue; step('device')
+  const Q = D.queue; step('device'); page.limit(D.limits.maxTextureDimension2D)
   let errs = '', errCount = 0, mem, X, quit = false
   const fail = m => { errCount++; if (errs.length < 4000) errs += m + '\n'; console.error('[bones gpu]', m) }
   D.addEventListener('uncapturederror', e => fail(e.error.message))
@@ -97,22 +188,10 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   // Text, random numbers and in some browsers the GPU take no shared memory: they get a copy.
   let shared = false, gpuCopies = false; const own = v => shared ? v.slice() : v, given = v => gpuCopies ? v.slice() : v
   const dec = new TextDecoder(), enc = new TextEncoder(), str = (p, n) => dec.decode(own(u8(p, n))), out = (s, p, n) => { const b = enc.encode(s).subarray(0, n >>> 0); u8(p, n).set(b); return b.length }
-  const cvt = new DataView(new ArrayBuffer(4)), F = u => (cvt.setUint32(0, u), cvt.getFloat32(0)), U = f => (cvt.setFloat32(0, f), cvt.getUint32(0))
   let W = 0, H = 0
   const target = () => { const o = T[TEX][1]; if (o) o.t.destroy(); const t = D.createTexture({ size: [W, H], format: 'bgra8unorm', usage: 0x17 }); T[TEX][1] = { t, v: t.createView() } }
-  const events = [], size = /^([1-9]\d*)x([1-9]\d*)$/.exec(params.get('BONES_SIZE') || ''), most = v => Math.min(D.limits.maxTextureDimension2D, Math.max(1, Math.round(v)))
-  if (params.has('BONES_SIZE') && !size) console.warn('[bones] BONES_SIZE should look like 1280x720')
-  const ev = (k, c = 0, x = 0, y = 0) => events.push([k, c, U(x), U(y), 0, performance.now() >>> 0])
-  // One pixel of the canvas is one of the screen, or pixel art goes soft. The browser says how many its box covers (`exact`), except Safari, and except where a tool
-  // only plays a finer screen: there it counts CSS pixels, so it is believed only when it is near. Otherwise the canvas has the nearest whole size, and the browser may not
-  // smooth away the part of a pixel that is left; ending the box on a whole pixel does not help, for Safari and Chromium lay it out in whole CSS pixels.
-  let exact = null; const smooth = canvas.style.imageRendering, near = (a, css) => Math.abs(a - css * (devicePixelRatio || 1)) <= (devicePixelRatio || 1) / 2 + 1
-  if (!size) try { new ResizeObserver(([e]) => { const b = e.devicePixelContentBoxSize[0]; exact = [b.inlineSize, b.blockSize] }).observe(canvas, { box: 'device-pixel-content-box' }) } catch {}
-  const room = () => {
-    const c = [canvas.clientWidth, canvas.clientHeight], d = devicePixelRatio || 1; if (size) return [+size[1], +size[2]]
-    const told = exact && near(exact[0], c[0]) && near(exact[1], c[1]), s = told || getComputedStyle(canvas), v = told ? exact : [s.width, s.height].map((v, i) => Math.ceil((Math.abs(parseFloat(v) - c[i]) < 0.51 ? parseFloat(v) : c[i]) * d - 0.5))
-    const how = told || most(v[0]) < v[0] || most(v[1]) < v[1] ? smooth : 'pixelated'; if (canvas.style.imageRendering !== how) canvas.style.imageRendering = how; return v }
-  const fit = () => { const [w, h] = room().map(most); if (w !== W || h !== H) { W = canvas.width = w; H = canvas.height = h; target(); events.push([8, 0, W, H, 0, 0]) } }
+  const events = page.events
+  const fit = () => { const [w, h] = page.room(); if (w !== W || h !== H) { W = canvas.width = w; H = canvas.height = h; target(); events.push([8, 0, W, H, 0, 0]) } }
   fit()
   const view = id => { id >>>= 0; if (!id) return undefined; if (id & 0x80000000) { const x = get(TEX, id & 0x7fffffff); return x.v ??= x.t.createView() } return get(VIEW, id) }
   // Timestamps, when the browser allows them.
@@ -171,7 +250,7 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   let fence = null, refusals = 0
   // Whether a name stays below the fence: first by its letters, then by what the browser makes of it, which drops tabs, line breaks and
   // leading spaces from an address. Words like `con` are devices on Windows, with any ending, and no game shall work on one system only.
-  const DEVICE = /(^|\/)(con|prn|aux|nul|conin\$|conout\$|(com|lpt)[0-9¹²³]) *(\.[^/]*)?(\/|$)/i, address = n => new URL(n, document.baseURI).href
+  const DEVICE = /(^|\/)(con|prn|aux|nul|conin\$|conout\$|(com|lpt)[0-9¹²³]) *(\.[^/]*)?(\/|$)/i, address = n => new URL(n, page.base).href
   const below = (name, root) => { const rest = name.slice(root.length); if (!name.startsWith(root) || /^($|[ /])|[\x00-\x1f\x7f\\:%?#]|\.\.|\/\//.test(rest) || DEVICE.test(rest)) return false; try { return address(name).startsWith(address(root || '.')) } catch { return false } }
   const reads = [], files = [], ready = new Map(), over = new Map(), drops = [], tried = new WeakMap(), link = params.has('BONES_LINK') ? { in: [], send: () => {}, fast: false, hold: false } : null
   const drop = (k, id) => { const v = get(k, id); if (k === BUF) v.destroy(); if (k === TEX) v.t.destroy(); const s = id & SLOT; T[k][s] = null; gen[k][s] = (gen[k][s] + 1) & 0x7ff; free[k].push(s) }
@@ -228,19 +307,12 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
     read: (b, off, size) => { size = ((size >>> 0) + 3) & ~3; get(BUF, b); const r = { s: 0 }, go = () => { const m = D.createBuffer({ size, usage: 9 }), E = D.createCommandEncoder(); E.copyBufferToBuffer(get(BUF, b), off >>> 0, m, 0, size); Q.submit([E.finish()]); r.m = m; mapped(m).then(() => { r.b = new Uint8Array(m.getMappedRange()).slice(); r.s = 1 }).catch(() => { r.s = -1 }) }; if (late.length) { turn++; late.push(go) } else go(); return keep(reads, r) },
     read_poll: (t, _wait, p, n) => { const r = reads[t]; if (!r) return -1; if (!r.s) return 0; if (r.s === 1) u8(p, n).set(r.b.subarray(0, n >>> 0)); r.m.destroy(); reads[t] = null; return r.s }
   }
-  // Audio: a worklet ring fed by audio_push.
-  let AC, node, queued = 0, sounding = false
-  const wake = () => AC?.resume()
-  // Browsers only give the mouse after a press on the page, and take it back at Escape: while the game wants it, every press asks again.
-  // Never for a finger: while the mouse is caught, browsers report every touch at the place where it was caught.
-  let wanted = false, finger = matchMedia('(pointer: coarse)').matches; const grab = () => { if (wanted && !finger && document.pointerLockElement !== canvas) canvas.requestPointerLock?.()?.catch?.(() => {}) }
-  // Escape gives the mouse back and is mostly not told to the page. The game gets it as the key it was, unless the window went away.
-  let locked = false, told = -1e9; const recent = () => performance.now() - told < 300
-  document.addEventListener('pointerlockchange', () => { const was = locked; locked = document.pointerLockElement === canvas; if (was && !locked && wanted && document.hasFocus() && !recent()) { told = performance.now(); ev(1, 41); ev(2, 41) } })
+  // Audio: a worklet ring fed by audio_push. `node` is the way to it, and `heard` whether the browser lets it sound.
+  let node, queued = 0, sounding = false, heard = false
   // Gamepads: eight places, with the numbers and rules of native/pads.c. A device that comes back finds the place it had. A browser shows a device only after
   // a press on it, and none to a page that may not have them: that throws. `gone`: the player is in another window, where the pad belongs to somebody else.
   const pads = Array.from({ length: 8 }, () => ({ key: '', at: -1, now: null, map: null, calm: 0, stamp: 0 })); let stamps = 0, gone = false
-  const look = () => { let l; try { l = Array.from(navigator.getGamepads?.() ?? []).filter(g => g && g.connected !== false) } catch { l = [] } if (!l.length && !stamps) return
+  const look = () => { let l; try { l = page.pads().filter(g => g && g.connected !== false) } catch { l = [] } if (!l.length && !stamps) return
     for (const s of pads) { s.now = l.find(g => g.index === s.at && g.id === s.key) ?? null; if (!s.now) { s.at = -1; s.map = null } }
     for (const g of l) { if (pads.some(s => s.now === g)) continue; const free = f => pads.find(s => !s.now && f(s)), s = free(s => s.key === g.id) ?? (pads.some(s => s.now) ? free(s => !s.key) : pads[0]) ?? free(() => true); if (s) Object.assign(s, { key: g.id, at: g.index, now: g, map: null, calm: 0, stamp: ++stamps }) } }
   const raw = g => [...g.axes, ...g.buttons.map(b => b.value)].slice(0, 96), clamp = (x, a, b) => Math.min(Math.max(x, a), b)
@@ -249,14 +321,14 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   const shake = (i, strongMagnitude, weakMagnitude, leftTrigger, rightTrigger, ms) => { const g = pads[i]?.now, a = g?.vibrationActuator, [lo, hi, lt, rt] = [strongMagnitude, weakMagnitude, leftTrigger, rightTrigger].map(x => clamp(x || 0, 0, 1)), duration = Math.min(ms, 5000); if (gone && lo + hi + lt + rt > 0) return
     try { const p = a?.playEffect ? lt + rt > 0 && a.effects?.includes('trigger-rumble') ? a.playEffect('trigger-rumble', { duration, strongMagnitude: lo, weakMagnitude: hi, leftTrigger: lt, rightTrigger: rt }) : a.playEffect('dual-rumble', { duration, strongMagnitude: lo, weakMagnitude: hi }) : g?.hapticActuators?.[0]?.pulse?.(Math.max(lo, hi), duration); p?.catch?.(() => {}) } catch {} }
   const still = () => { for (let i = 0; i < 8; i++) if (pads[i].now) shake(i, 0, 0, 0, 0, 1) }
-  document.addEventListener('visibilitychange', () => { if (document.hidden) still() }); addEventListener('focus', () => { gone = false })
+  page.on.blur = () => { still(); gone = true }; page.on.focus = () => { gone = false }; page.on.sound = p => { node = p; node.onmessage = e => { queued = Math.max(0, queued - e.data) } }; page.on.heard = yes => { heard = yes }
   const scripted = []; let began = performance.now() // the beat of the screen, from requestAnimationFrame
   const plat = {
-    open: (p, n) => { document.title = str(p, n); return 0 },
+    open: (p, n) => { page.title(str(p, n)); return 0 },
     poll: (p, n) => { scripted.length = 0; look(); const k = Math.min(events.length, n / 6 | 0), o = u32(p, n); for (let i = 0; i < k; i++) o.set(events[i], i * 6); events.splice(0, k); return k },
     size: (p, n) => u32(p, n).set([W, H]), now_ms: () => performance.now(), frame_ms: () => began,
     present: () => { readTimers(); due = true },
-    capture_mouse: on => { wanted = !!on; if (on) grab(); else document.exitPointerLock?.() },
+    capture_mouse: on => page.capture(!!on), keyboard: on => page.keyboard(on),
     gamepad_set: (i, p, n) => { if (i < 8) scripted[i] = f32(p, n).slice() },
     gamepad: (i, p, n) => { if (scripted[i] && n >= 21) { f32(p, 21).set(scripted[i]); return 1 } const s = pads[i], g = s?.now; if (!g || n < 21) return 0; const o = f32(p, 21); if (gone) { o.fill(0); return 1 }
       if (s.map) { const v = raw(g); for (let k = 0; k < 21; k++) o[k] = pick(v, s.map.subarray(k * 3), k); return 1 }
@@ -270,31 +342,31 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
     pad_map: (i, p, n) => { if (pads[i]?.now) pads[i].map = n >= 63 ? f32(p, 63).slice() : null },
     pad_motion: (i, p, n) => { const q = pads[i]?.now?.pose, w = q?.angularVelocity, a = q?.linearAcceleration; if (n < 9 || !w && !a) return 0; const o = f32(p, 9); o.fill(0); if (w) o.set(w); if (a) o.set(a, 3); return (w ? 16 : 0) | (a ? 32 : 0) },
     pad_rumble: (i, p, n, ms) => { if (n >= 4) shake(i, ...f32(p, 4), ms) }, pad_light: () => {}, rumble: (i, lo, hi, ms) => shake(i, lo, hi, 0, 0, ms),
-    audio_open: () => { if (sounding) return 48000; sounding = true; const src = `registerProcessor('bones',class extends AudioWorkletProcessor{constructor(){super();this.q=[];this.o=0;this.port.onmessage=e=>this.q.push(e.data)}process(_,[c]){let n=0;for(;n<c[0].length&&this.q.length;n++){const b=this.q[0];c[0][n]=b[this.o++];(c[1]||c[0])[n]=b[this.o++];if(this.o>=b.length){this.q.shift();this.o=0}}if(n)this.port.postMessage(n);return true}})`
-      speakers.then(() => { AC = new AudioContext({ sampleRate: 48000 }); return AC.audioWorklet.addModule(URL.createObjectURL(new Blob([src], { type: 'text/javascript' }))) }).then(() => { node = new AudioWorkletNode(AC, 'bones', { outputChannelCount: [2] }); node.port.onmessage = e => { queued = Math.max(0, queued - e.data) }; node.connect(AC.destination) }); return 48000 },
+    audio_open: () => { if (!sounding) { sounding = true; page.sound() } return 48000 },
     // Until the page has had a gesture the queue reports full, so games do not build up a backlog.
-    audio_queued: () => node && AC.state === 'running' ? queued : 48000, audio_push: (p, n) => { if (!node || AC.state !== 'running') return; const b = f32(p, n).slice(); queued += b.length / 2; node.port.postMessage(b, [b.buffer]) },
+    audio_queued: () => node && heard ? queued : 48000, audio_push: (p, n) => { if (!node || !heard) return; const b = f32(p, n).slice(); queued += b.length / 2; node.postMessage(b, [b.buffer]) },
     log: (p, n) => console.log(str(p, n)),
     // A fence for names that stand in files of strangers: see file_fence in host.blood. The native host has the same rules.
     file_fence: (p, n, on) => { fence = on ? str(p, n) : null },
-    file_open: (p, n, local = false) => { const f = { n: -1 }, name = str(p, n); if (fence !== null && !below(name, fence) || local && !below(name, '')) { if (refusals++ < 20) console.log("[bones] not opened, because it does not lie in the game's folder: " + name.slice(0, 200)); f.n = -2; return keep(files, f) } const r = over.get(name) ?? ready.get(name); if (r) return keep(files, { n: r.length, b: r }); fetch(name, local || fence !== null ? { redirect: 'error' } : undefined).then(r => r.ok ? r.arrayBuffer() : Promise.reject()).then(b => { f.b = new Uint8Array(b); f.n = f.b.length }).catch(() => f.n = -2); return keep(files, f) },
+    file_open: (p, n, local = false) => { const f = { n: -1 }, name = str(p, n); if (fence !== null && !below(name, fence) || local && !below(name, '')) { if (refusals++ < 20) console.log("[bones] not opened, because it does not lie in the game's folder: " + name.slice(0, 200)); f.n = -2; return keep(files, f) } const r = over.get(name) ?? ready.get(name); if (r) return keep(files, { n: r.length, b: r }); page.fetch(name, local || fence !== null ? { redirect: 'error' } : undefined).then(r => r.ok ? r.arrayBuffer() : Promise.reject()).then(b => { f.b = new Uint8Array(b); f.n = f.b.length }).catch(() => f.n = -2); return keep(files, f) },
     asset_start: (p, n) => plat.file_open(p, n, true), asset_time: () => -1,
     file_start: (p, n) => plat.file_open(p, n), file_time: () => -1,
     file_put: (p, n, v, vn) => { if (vn) over.set(str(p, n), u8(v, vn).slice()); else over.delete(str(p, n)) }, dir_list: () => -1,
     dropped: (p, n) => drops.length ? out(drops.shift(), p, n) : -1,
     file_size: t => files[t]?.n ?? -2, file_read: (t, p, n) => { const f = files[t]; if (!f) return 0; files[t] = null; if (!f.b) return 0; const b = f.b.subarray(0, n >>> 0); u8(p, n).set(b); return b.length },
-    file_write: (p, n, d, dn) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([u8(d, dn).slice()])); a.download = str(p, n).split('/').pop(); a.click(); return 0 },
-    store_set: (k, kn, p, n) => { try { let s = ''; for (const b of u8(p, n)) s += String.fromCharCode(b); localStorage.setItem('bones:' + location.pathname + ':' + str(k, kn), btoa(s)); return 0 } catch { return -1 } },
-    store_get: (k, kn, p, n) => { try { const s = localStorage.getItem('bones:' + location.pathname + ':' + str(k, kn)); if (s === null) return -1; const b = Uint8Array.from(atob(s), c => c.charCodeAt(0)); if (n >= b.length) u8(p, n).set(b); return b.length } catch { return -1 } },
+    file_write: (p, n, d, dn) => { page.save(str(p, n).split('/').pop(), u8(d, dn).slice()); return 0 },
+    store_set: (k, kn, p, n) => { try { let s = ''; for (const b of u8(p, n)) s += String.fromCharCode(b); page.keep(str(k, kn), btoa(s)); return 0 } catch { return -1 } },
+    store_get: (k, kn, p, n) => { try { const s = page.kept(str(k, kn)); if (s === null) return -1; const b = Uint8Array.from(atob(s), c => c.charCodeAt(0)); if (n >= b.length) u8(p, n).set(b); return b.length } catch { return -1 } },
     env: (k, kn, p, n) => { const s = str(k, kn), v = s === 'BONES_PAGE' ? home.BONES_PAGE : params.get(s) ?? home[s] ?? null; return v === null ? -1 : out(v, p, n) }, is_web: () => 1, headless: () => +(params.get('BONES_HEADLESS') === '1'),
     // The development link: only the page itself (tools/agent/web-host.mjs) can reach `link`; `fast` runs many undrawn ticks per display frame, `hold` runs none.
     link_recv: (_wait, p, n) => { if (!link) return -1; if (!n) return 0; const l = link.in.shift(); return l === undefined ? 0 : out(l, p, n) }, link_send: (p, n) => link?.send(str(p, n))
   }
   // Sockets: WebSocket to servers, WebRTC to other browsers and games. Handles start at 1.
-  const socks = [], sock = h => socks[h]
+  const socks = [], sock = h => socks[h]; let pen = null
+  page.on.drop = (name, bytes) => { over.set(name, bytes); drops.push(name) }
   Object.assign(plat, {
     // Fonts for `ui`: FONTS names the files in fonts/ (tools/build-web.sh fills it in), so that nothing is asked for in vain.
-    font_open: (p, n) => { const f = str(p, n); if (!FONTS.includes(f)) return 0; const t = { n: -1 }; fetch('fonts/' + f).then(r => r.ok ? r.arrayBuffer() : Promise.reject()).then(b => { t.b = new Uint8Array(b); t.n = t.b.length }).catch(() => t.n = -2); return keep(files, t) },
+    font_open: (p, n) => { const f = str(p, n); if (!FONTS.includes(f)) return 0; const t = { n: -1 }; page.fetch('fonts/' + f).then(r => r.ok ? r.arrayBuffer() : Promise.reject()).then(b => { t.b = new Uint8Array(b); t.n = t.b.length }).catch(() => t.n = -2); return keep(files, t) },
     font_size: t => files[t]?.n ?? -2, font_close: t => { files[t] = null }, font_png: () => -1,
     font_part: (t, at, p, n) => { const b = files[t]?.b?.subarray(at, at + n); if (!b) return 0; u8(p, n).set(b); return b.length },
     // The page's own fonts, for letters the game has none for: one cluster or word, drawn into a small canvas.
@@ -303,81 +375,33 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
       if (c.canvas.width < w || c.canvas.height < h) { c.canvas.width = Math.max(w, c.canvas.width); c.canvas.height = Math.max(h, c.canvas.height) } set(); c.clearRect(0, 0, w, h); c.fillText(s, l, t); const d = c.getImageData(0, 0, w, h).data; let hue = 0; for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 40 && d[i] + d[i + 1] + d[i + 2] > 24) { hue = 1; break }
       f32(f, 6).set([w, h, -l, -t, m.width, hue]); u8(o, d.length).set(d); return d.length },
     // A game draws after the key was pressed, which browsers still take for the player's own doing.
-    clip_set: (p, n) => { const s = str(p, n); navigator.clipboard?.writeText(s).catch(() => {}) }, clip_get: () => -1,
-    typing_at: (x, y, w, h) => { const r = canvas.getBoundingClientRect(); spot = [x * r.width / W, y * r.height / H, w * r.width / W, h * r.height / H]; if (typing && !finger) place() },
+    clip_set: (p, n) => { page.clip(str(p, n)) }, clip_get: () => -1,
+    typing_at: (x, y, w, h) => page.typing_at(x, y, w, h),
     languages: (p, n) => { const s = (navigator.languages ?? [navigator.language]).join(','); return out(s, p, n) },
     net_udp: () => -1, net_port: () => 0, net_wait: () => {}, net_nearby: () => 0, net_addresses: () => 0, net_lookup: () => 0, net_random: (p, n) => { u8(p, n).set(crypto.getRandomValues(new Uint8Array(n >>> 0))) },
     net_ws: (p, n) => { const s = { q: [], state: 0 }; try { s.w = new WebSocket(str(p, n)) } catch { return -1 } s.w.binaryType = 'arraybuffer'; s.w.onopen = () => s.state = 1; s.w.onclose = s.w.onerror = () => s.state = 2; s.w.onmessage = e => { if (typeof e.data !== 'string' && s.q.length < 4096) s.q.push(new Uint8Array(e.data)) }; return keep(socks, s) },
-    // A direct line. What the two sides tell each other is a card (`engine/net/direct.blood`): "1 name password print", then a line for each address, "h" our own,
-    // "s" as a STUN server sees it. The rest of a session description is the same for all of them, so it is written here.
-    net_peer: (calls, p, n) => { const stun = str(p, n); let c; try { c = new RTCPeerConnection({ iceServers: stun ? [{ urls: stun }] : [] }) } catch { return -1 }
-      const s = { q: [], state: 0, c, calls, places: [], theirs: [] }; s.w = c.createDataChannel('bones', { negotiated: true, id: 0, ordered: false, maxRetransmits: 0 }); s.w.binaryType = 'arraybuffer'
-      s.w.onopen = () => s.state = 1; const over = () => s.state = 2; s.w.onclose = s.w.onerror = over; // Whoever answers a letter that people carry waits minutes for the other side. Until it stands a line that "failed" is tried again; whoever asked for it gives it up.
-      c.onconnectionstatechange = () => { if (c.connectionState === 'closed' || c.connectionState === 'failed' && s.state) over(); else if (c.connectionState === 'failed') setTimeout(() => { for (const l of s.theirs) s.try?.(l) }, 1000) }
-      s.w.onmessage = e => { if (typeof e.data !== 'string' && s.q.length < 4096) s.q.push(new Uint8Array(e.data)) }
-      c.onicecandidate = e => { const [, , proto, , ip, port, , typ] = (e.candidate?.candidate ?? '').split(' '); if (/^udp$/i.test(proto) && /^(host|srflx)$/.test(typ) && s.places.length < 12) s.places.push(`${typ[0]} ${ip} ${port}`) }
-      s.mine = () => c.setLocalDescription().then(() => { const t = c.localDescription.sdp, f = k => RegExp(`^a=${k}(.*)$`, 'm').exec(t)[1].trim(); s.card = `1 ${f('ice-ufrag:')} ${f('ice-pwd:')} ${f('fingerprint:sha-256 ').replaceAll(':', '').toLowerCase()}` })
-      s.after = calls ? s.mine().catch(over) : Promise.resolve(); s.over = over; return keep(socks, s) },
+    net_peer: (calls, p, n) => { const s = { q: [], state: 0, places: [] }; s.w = page.peer(calls, str(p, n), (k, v) => { if (k === 'data') { if (s.q.length < 4096) s.q.push(v) } else if (k === 'place') s.places.push(v); else s[k] = v }); return s.w ? keep(socks, s) : -1 },
     net_card: (h, p, n) => { const s = sock(h); return s?.card ? out([s.card, ...s.places].join('\n'), p, n) : 0 },
-    net_meet: (h, p, n) => { const s = sock(h); if (!s?.c) return -1; const [head, ...places] = str(p, n).split('\n'), m = /^1 ([\w+/-]{4,256}) ([\w+/-]{22,256}) ([0-9a-f]{64})$/.exec(head); if (!m) return -1
-      const line = l => { const [, k, ip, port] = /^([hs]) ([\w.:-]{1,64}) (\d{1,5})$/.exec(l) ?? []; return k && `candidate:${k === 'h' ? 1 : 2} 1 udp ${k === 'h' ? 2130706431 : 1694498815} ${ip} ${port} typ ${k === 'h' ? 'host' : 'srflx raddr 0.0.0.0 rport 0'}` }
-      const add = places.filter(l => !s.theirs.includes(l) && line(l)).slice(0, 12), first = !s.met; s.met = true; s.theirs.push(...add)
-      const sdp = ['v=0', 'o=- 1 1 IN IP4 127.0.0.1', 's=-', 't=0 0', 'a=group:BUNDLE 0', 'm=application 9 UDP/DTLS/SCTP webrtc-datachannel', 'c=IN IP4 0.0.0.0', 'a=mid:0', `a=ice-ufrag:${m[1]}`, `a=ice-pwd:${m[2]}`,
-        `a=fingerprint:sha-256 ${m[3].toUpperCase().match(/../g).join(':')}`, `a=setup:${s.calls ? 'active' : 'actpass'}`, 'a=sctp-port:5000', 'a=max-message-size:262144', ''].join('\r\n')
-      if (first) s.after = s.after.then(() => s.c.setRemoteDescription({ type: s.calls ? 'answer' : 'offer', sdp })).then(() => s.calls || s.mine()).catch(s.over)
-      s.try = l => s.after = s.after.then(() => s.c.addIceCandidate({ candidate: line(l), sdpMid: '0' })).catch(() => {}); add.forEach(s.try); return 0 },
-    net_state: h => sock(h)?.state ?? 2, net_close: h => { const s = sock(h); if (s) { s.w.close(); s.c?.close(); socks[h] = null } },
-    net_send: (h, _ip, _port, p, n) => { const s = sock(h); if (s?.state !== 1 || s.w.bufferedAmount > (s.c ? 1 << 16 : 1 << 20)) return -1; try { s.w.send(u8(p, n).slice()) } catch { return -1 } return 0 },
+    net_meet: (h, p, n) => { const s = sock(h), t = str(p, n); if (!s?.places || !CARD.test(t.split('\n')[0])) return -1; s.w.meet(t); return 0 },
+    net_state: h => sock(h)?.state ?? 2, net_close: h => { const s = sock(h); if (s) { s.w.close(); socks[h] = null } },
+    net_send: (h, _ip, _port, p, n) => { const s = sock(h); if (s?.state !== 1 || (s.places ? s.w.load() > 1 << 16 : s.w.bufferedAmount > 1 << 20)) return -1; try { s.w.send(u8(p, n).slice()) } catch { return -1 } return 0 },
     net_recv: (h, f, fn, p, n) => { const b = sock(h)?.q.shift(); if (!b) return -1; u32(f, fn).fill(0); const k = Math.min(b.length, n >>> 0); u8(p, n).set(b.subarray(0, k)); return k }
   })
-  const at = e => { const r = canvas.getBoundingClientRect(); return [(e.clientX - r.left) * W / r.width, (e.clientY - r.top) * H / r.height] }
-  // A phone or tablet says so at once, as a finger lifted before the first: its title names no keys.
-  if (finger) ev(13)
-  // A phone shows its keyboard only for a text field of the page that takes the focus during a tap: `typing` is one nobody sees. It is made at the first need.
-  // Such keyboards name no keys, so what changes in it is what was typed. The spaces are there to be deleted.
-  // With a mouse and real keys the same field has the focus only so that an input method can work in it (Chinese, Japanese, Korean): what it composes goes to the game as events 17 and 18, plain keys as ever.
-  let typing = null, asked = false, spot = [0, 0, 1, 20], pen = null, composing = false; const place = () => { for (const [k, v] of [['left', spot[0]], ['top', spot[1]], ['width', Math.max(spot[2], 1)], ['height', spot[3]]]) typing.style[k] = v + 'px'; typing.style.fontSize = Math.max(spot[3] * .7, 8) + 'px' }
-  const compose = (s, at) => { const c = [...s]; ev(17, c.length, Math.min(at ?? c.length, c.length), 0); for (const x of c) ev(18, x.codePointAt(0)) }, say = s => { for (const c of s.replace(/\r\n?|\n/g, ' ')) ev(14, c.codePointAt(0)) }
-  const SPACES = ' '.repeat(40), key = k => { ev(1, k); ev(2, k) }, raise = () => { typing.value = SPACES; typing.blur(); typing.focus() }
-  Object.assign(plat, { keyboard: on => {
-    asked = !!on; if (!asked) return typing && document.activeElement === typing && (typing.blur(), canvas.focus({ preventScroll: true }))
-    if (!typing) { typing = document.createElement('input'); for (const a of ['autocomplete', 'autocorrect', 'autocapitalize', 'spellcheck']) typing.setAttribute(a, a === 'spellcheck' ? 'false' : 'off'); typing.setAttribute('aria-label', 'Text'); typing.enterKeyHint = 'done'
-      // 16 px, or iOS zooms in. At the height of the tap, so that the browser moves it, and the game's field with it, out from under the keyboard.
-      typing.style.cssText = 'position:absolute;left:0;width:100%;height:32px;border:0;padding:0;font-size:16px;opacity:0;pointer-events:none'; canvas.after(typing); let was = SPACES
-      typing.addEventListener('focus', () => { was = typing.value }); typing.addEventListener('blur', () => { scrollTo(0, 0); if (composing) { composing = false; compose('') } })
-      typing.addEventListener('compositionstart', () => { if (!finger) composing = true }); typing.addEventListener('compositionupdate', e => { if (composing) compose(e.data) })
-      typing.addEventListener('compositionend', e => { if (!composing) return; composing = false; compose(''); say(e.data); setTimeout(() => { typing.value = was = SPACES }) })
-      typing.addEventListener('paste', e => { e.preventDefault(); say((e.clipboardData?.getData('text') ?? '').slice(0, 4000)) })
-      typing.addEventListener('input', e => { wake(); if (!finger && (composing || e.isComposing || typing.value === was)) return; const old = [...was], now = [...typing.value]; let k = 0; while (k < old.length && old[k] === now[k]) k++; for (let i = k; i < old.length; i++) key(42); for (const c of now.slice(k)) ev(14, c.codePointAt(0)); was = typing.value
-        if (now.length < 8) was = typing.value = SPACES }) }
-    if (finger) { typing.style.top = tapped + 'px'; raise() } else { place(); typing.value = SPACES; typing.focus({ preventScroll: true }) } } })
-  let tapped = 0; canvas.addEventListener('click', e => { tapped = Math.max(e.clientY - 16, 0); if (asked && finger) { typing.style.top = tapped + 'px'; raise() } })
-  // A Mac sends no keyup for a letter while Command is down: such a letter is let go at once.
-  // Select all, copy and cut are the game's: Caps Lock and Russian or Arabic keys name their letters otherwise, and a hidden field all selected would lose what was typed.
-  addEventListener('keydown', e => { if (composing || e.isComposing && !finger || e.keyCode === 229 && !finger) return wake(); if (typing && e.target === typing && finger) { if (e.key === 'Enter') { key(40); typing.blur() } if (e.key === 'Enter' || e.key.length === 1 || e.key === 'Backspace' || e.key === 'Unidentified' || e.isComposing) return wake() } wake(); finger = false; if (e.repeat) return; const k = HID[e.code]; if (k === 41 && wanted) { if (recent()) return; told = performance.now() } if (k) { ev(1, k); if (e.metaKey && k < 224) ev(2, k); if (k >= 40 && k < 83 && !e.metaKey) e.preventDefault() } if ([...e.key].length === 1 && (!e.ctrlKey || e.getModifierState?.('AltGraph')) && !e.metaKey) { ev(14, e.key.codePointAt(0)); if (e.target === typing) e.preventDefault() } else if (typing && e.target === typing && (e.ctrlKey || e.metaKey) && (/^[acxzy]$/i.test(e.key) || e.key > '~' && /^Key[ACXZY]$/.test(e.code))) e.preventDefault() })
-  // A file dropped on the page reads like one of the game's own, as dropped/NAME.
-  addEventListener('dragover', e => e.preventDefault()); addEventListener('drop', e => { e.preventDefault(); for (const f of e.dataTransfer?.files ?? []) if (f.size < 64 << 20) f.arrayBuffer().then(b => { over.set('dropped/' + f.name, new Uint8Array(b)); drops.push('dropped/' + f.name) }) })
-  addEventListener('keyup', e => { if (typing && e.target === typing && finger) return; const k = HID[e.code]; if (k) ev(2, k) }); addEventListener('blur', () => { held = 0; still(); gone = true; told = performance.now(); ev(10) })
-  // Browsers report only the first button down and the last one up as such; the others come as moves with other `buttons`.
-  let held = 0; const press = (now, x, y) => { for (const [bit, code] of [[1, 1], [4, 2], [2, 3], [8, 4], [16, 5]]) if ((now ^ held) & bit) ev(now & bit ? 5 : 6, code, x, y); held = now }
-  canvas.addEventListener('pointermove', e => { const [x, y] = at(e); if (e.pointerType === 'touch') return ev(12, e.pointerId, x, y); finger = false; ev(3, 0, x, y); ev(4, 0, e.movementX, e.movementY); press(e.buttons, x, y) })
-  canvas.addEventListener('pointerdown', e => { wake(); finger = e.pointerType === 'touch'; if (!finger) grab(); else if (locked) { told = performance.now(); document.exitPointerLock(); return } const [x, y] = at(e); canvas.setPointerCapture?.(e.pointerId); if (finger) ev(11, e.pointerId, x, y); else press(e.buttons, x, y) })
-  for (const n of ['pointerup', 'pointercancel']) canvas.addEventListener(n, e => { const [x, y] = at(e); if (e.pointerType === 'touch') ev(13, e.pointerId, x, y); else press(n === 'pointerup' ? e.buttons : 0, x, y) })
-  canvas.addEventListener('wheel', e => { ev(7, 0, -e.deltaX / 100, -e.deltaY / 100); e.preventDefault() }, { passive: false }); canvas.addEventListener('contextmenu', e => e.preventDefault())
+  page.start()
   const env = {}; for (const [k, f] of Object.entries(gpu)) env['bones_gpu_' + k] = safe(f, k === 'submit' || k === 'read_poll' ? -1 : 0); for (const [k, f] of Object.entries(plat)) env['bones_plat_' + k] = safe(f)
   const threads = await threaded(wasmUrl.replace(/\.wasm$/, '.threads.wasm'), env, step)
   if (threads) {
     X = threads.X; mem = threads.memory; shared = true
     const b = D.createBuffer({ size: 4, usage: 8 }); try { Q.writeBuffer(b, 0, new Uint8Array(mem.buffer, 0, 4)) } catch { gpuCopies = true } b.destroy()
   } else {
-    const mod = await WebAssembly.compileStreaming(fetch(wasmUrl)); step('game file')
+    const mod = await page.compile(wasmUrl); step('game file')
     for (const i of WebAssembly.Module.imports(mod)) if (!env[i.name]) throw Error('The game imports an unknown host function: ' + i.name)
     X = (await WebAssembly.instantiate(mod, { env })).exports; mem = X.memory; X.__wasm_call_ctors?.()
     // From the next visit on this page may share memory. In a frame, that is for the page around it to do.
     const sw = navigator.serviceWorker; if (THREADS && !globalThis.crossOriginIsolated && top === self) sw?.getRegistration().then(r => r || sw.register('./isolate.js')).catch(() => {})
   }
   // The input script must be there before the first frame.
-  const script = params.get('BONES_SCRIPT'); if (script) { const r = await fetch(script); if (r.ok) ready.set(script, new Uint8Array(await r.arrayBuffer())) }
+  const script = params.get('BONES_SCRIPT'); if (script) { const r = await page.fetch(script); if (r.ok) ready.set(script, new Uint8Array(await r.arrayBuffer())) }
   // The last finished frame, for tools: { w, h, rgba }.
   const picture = async () => { if (behind) await calm; const w = W, h = H, row = Math.ceil(w / 64) * 256, b = D.createBuffer({ size: row * h, usage: 9 }), E = D.createCommandEncoder(); E.copyTextureToBuffer({ texture: T[TEX][1].t }, { buffer: b, bytesPerRow: row }, [w, h]); Q.submit([E.finish()])
     await mapped(b); const p = new Uint8Array(b.getMappedRange()), rgba = new Uint8ClampedArray(w * h * 4); for (let y = 0, o = 0; y < h; y++) for (let i = y * row, end = i + w * 4; i < end; i += 4, o += 4) { rgba[o] = p[i + 2]; rgba[o + 1] = p[i + 1]; rgba[o + 2] = p[i]; rgba[o + 3] = 255 } b.destroy(); return { w, h, rgba } }
@@ -388,9 +412,9 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   const round = t0 => { seen = performance.now(); if (!ran) step('first frame'); if (starting && !behind && quiet > 2) started(true); if (link?.hold || behind && (quiet > 2 && !(t0 - began > 45 && talks()) || soon() || ahead++ > 200)) return; if (!behind) fit(); began = t0; do { made = false; try { frame() } catch (e) { quit = true; threads?.end(); stopped('The game stopped: ' + (e.message || e)); throw e } ran = true; if (!behind && due) state.frames++; if (quiet < 3) quiet = made || !due ? 0 : quiet + 1; if (late.length && due) hang(); if (!behind) { if (fresh) settle(); else show() } } while (!behind && link?.fast && performance.now() - t0 < 14) }, loop = t0 => { if (quit) return; round(t0); requestAnimationFrame(loop) }
   // Browsers draw nothing for a page that nobody sees, and its game would stand still while the others in the room wait for it. As long as it talks to somebody
   // it goes on, 20 times a second, by the clock of a worker, which browsers do not slow down. A phone that puts the whole browser to sleep stops it all the same.
-  let beat = null; const unseen = () => { if (document.hidden && !quit && !link && talks()) { if (!beat) { beat = new Worker(URL.createObjectURL(new Blob(['setInterval(()=>postMessage(0),50)'], { type: 'text/javascript' }))); beat.onmessage = () => { if (quit) { beat?.terminate(); beat = null } else if (document.hidden) { for (const g of [...next]) g(); if (performance.now() - seen > 40) round(performance.now()) } } } } else { beat?.terminate(); beat = null } }
-  document.addEventListener('visibilitychange', unseen)
-  // Who closes the page says goodbye first, in one last frame, or the others would wait for them (Online.begin). Shown again from the browser's memory it starts anew.
-  let left = false; addEventListener('pagehide', () => { if (quit || !ran || !talks()) return; left = true; home.BONES_LEAVING = '1'; try { frame() } catch { } }); addEventListener('pageshow', e => { if (e.persisted && left) location.reload() })
+  let beat = null; const unseen = () => { if (page.hidden() && !quit && !link && talks()) { if (!beat) { beat = new Worker(URL.createObjectURL(new Blob(['setInterval(()=>postMessage(0),50)'], { type: 'text/javascript' }))); beat.onmessage = () => { if (quit) { beat?.terminate(); beat = null } else if (page.hidden()) { for (const g of [...next]) g(); if (performance.now() - seen > 40) round(performance.now()) } } } } else { beat?.terminate(); beat = null } }
+  page.on.hidden = () => { away(); if (page.hidden()) still(); unseen() }
+  // Who closes the page says goodbye first, in one last frame, or the others would wait for them (Online.begin).
+  page.on.leave = () => { if (quit || !ran || !talks()) return false; home.BONES_LEAVING = '1'; try { frame() } catch { } return true }
   requestAnimationFrame(loop); return state
 }
