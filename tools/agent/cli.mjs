@@ -28,6 +28,8 @@ export async function main(words) {
   if (!name || name === 'help' || name === '--help' || name === '-h') { console.log(help(rest[0])); return 0 }
   if (name === 'version' || name === '--version') { console.log(VERSION); return 0 }
   if (name === 'mcp') { const { serve } = await import('./mcp.mjs'); return serve(process.stdin, process.stdout) }
+  // Sharing a game goes on until somebody ends it, and tells links on the way.
+  if (name === 'share') { const { main, USAGE } = await import('./share.mjs'); if (rest.includes('--help')) { console.log(USAGE); return 0 } try { return await main(rest) } catch (e) { if (!e.refusal) throw e; console.error(e.message); return 1 } }
   // Recording episodes, testing with players and playing tasks are programs of their own, written in Blood: tools/record, tools/players, tools/bench and tools/bench_models.
   const own = { record: 'record.main', players: 'players.main', bench: 'bench_run.main', bench_models: 'bench_models.main' }
   if (name === 'bench' && rest[0] === 'models') return main(['bench_models', ...rest.slice(1)])

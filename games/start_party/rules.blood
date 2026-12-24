@@ -1,0 +1,276 @@
+/// The meadow and who runs on it. Knows no window and no network: the host plays it for everybody, a guest only fills it with what the host says.
+namespace start_party
+
+const TICK: f32 = 1.0 / 60.0
+/// Beds along each side, and metres of one.
+const SIDE: u64 = 20
+const BED: f32 = 1.35
+const HALF: f32 = 13.5
+pub const SEATS: u64 = 16
+/// People and bots who are there at least.
+const LEAST: u64 = 6
+/// Ticks of a match, and those after it in which everybody reads how it ended.
+const LONG: u32 = 4500
+const BOARD: u32 = 480
+const SPEED: f32 = 5.4
+const RUSH: f32 = 12.5
+/// Ticks of a dash, until the next, and that somebody stumbles who was run into.
+const DASH: u32 = 13
+const REST: u32 = 75
+const HIT: u32 = 36
+/// Stones to run round, in metres: x, z, radius. The scene has a rock at each.
+const STONES: [(f32, f32, f32); 4] = [(-5.2, -4.1, 0.9), (5.6, 3.4, 1.0), (4.7, -6.2, 0.8), (-6.1, 5.3, 0.9)]
+/// The numbers of somebody or something, as the host sends them: the step of a metre, and how many there are.
+const FINE: f32 = 0.004
+const FIELDS: u64 = 10
+const FOLK: u8 = 0
+const FLOWER: u8 = 1
+const CLOCK: u8 = 2
+
+/// What a player's hands say in one tick: a stick, and the dash.
+pub fn pack(x: f32, z: f32, dash: bool) -> u64 { axis(x) | (axis(z) << 8) | (if dash { DASHES } else { 0 }) }
+const DASHES: u64 = 65536
+fn axis(v: f32) -> u64 { (((v.clamp(-1.0, 1.0) * 100.0).round().to_i32() + 256) & 255).to_u64() }
+fn unpack(b: u64) -> f32 {
+    let v = (b & 255).to_f32()
+    (if v > 127.0 { v - 256.0 } else { v }) * 0.01
+}
+
+/// Somebody who runs. A guest moves their own one by the same steps as the host, so that it answers at once.
+@derive(Copy) pub struct Runner {
+    pub x: f32 = 0.0
+    pub z: f32 = 0.0
+    pub vx: f32 = 0.0
+    pub vz: f32 = 0.0
+    pub yaw: f32 = 0.0
+    /// Ticks left: of the dash, until the next one, of stumbling.
+    pub dash: u32 = 0
+    pub rest: u32 = 0
+    pub hit: u32 = 0
+}
+fn less(n: u32) -> u32 { if n > 0 { n - 1 } else { 0 } }
+impl net.Mover for Runner {
+    fn step(mut r: Runner, input: u64) {
+        let (x, z) = (unpack(input), unpack(input >> 8))
+        let long = std.f32.hypot(x, z)
+        if long > 1.0 {
+            x /= long
+            z /= long
+        }
+        r.dash = less(r.dash)
+        r.rest = less(r.rest)
+        r.hit = less(r.hit)
+        if r.hit == 0 && r.dash == 0 && long > 0.1 { r.yaw = std.f32.atan2(-x, -z) }
+        if input & DASHES != 0 && r.rest == 0 && r.hit == 0 {
+            r.dash = DASH
+            r.rest = REST
+        }
+        let (wx, wz, grip) = if r.hit > 0 { (0.0f32, 0.0f32, 0.06f32) } else if r.dash > 0 { (-(r.yaw.sin()) * RUSH, -(r.yaw.cos()) * RUSH, 0.5f32) } else { (x * SPEED, z * SPEED, 0.2f32) }
+        r.vx += (wx - r.vx) * grip
+        r.vz += (wz - r.vz) * grip
+        r.x = (r.x + r.vx * TICK).clamp(-HALF + 0.3, HALF - 0.3)
+        r.z = (r.z + r.vz * TICK).clamp(-HALF + 0.3, HALF - 0.3)
+        for s in STONES { r.leave(s.0, s.1, s.2 + 0.35) }
+    }
+    fn correct(mut r: Runner, f: [i32]) {
+        if f.len() < FIELDS { return }
+        r = Runner { x: net.unquant(f[0], FINE), z: net.unquant(f[1], FINE), vx: net.unquant(f[2], 0.02), vz: net.unquant(f[3], 0.02), yaw: net.unquant(f[4], 0.01), dash: ticks(f[5]), rest: ticks(f[6]), hit: ticks(f[7]) }
+    }
+}
+fn ticks(n: i32) -> u32 { std.num.clamp(n, 0, 1000).to_u32() }
+/// Stays `far` from a point.
+fn Runner.leave(mut r: Runner, x: f32, z: f32, far: f32) {
+    let (dx, dz) = (r.x - x, r.z - z)
+    let d = std.f32.hypot(dx, dz)
+    if d >= far { return }
+    if d < 0.001 { r.x += far } else {
+        r.x = x + dx * far / d
+        r.z = z + dz * far / d
+    }
+}
+/// The last two are who it is: shown numbers are `f32`, which are exact up to 16 million only.
+fn Runner.numbers(r: Runner, uid: u32) -> [i32; 10] { [net.quant(r.x, FINE), net.quant(r.z, FINE), net.quant(r.vx, 0.02), net.quant(r.vz, 0.02), net.quant(r.yaw, 0.01), r.dash.to_i32(), r.rest.to_i32(), r.hit.to_i32(), (uid & 65535).to_i32(), (uid >> 16).to_i32()] }
+
+/// A place in the match. `uid` is the room's number for who has it, 0 for a bot.
+@derive(Copy) pub struct Seat { pub taken: bool = false, pub uid: u32 = 0, pub who: Runner = Runner {} }
+pub struct Yard {
+    pub seats: Vec<Seat>
+    /// Whose flowers grow in each bed: seat + 1, or 0.
+    pub beds: Vec<u8>
+    /// Ticks left, and since the end.
+    pub left: u32 = LONG
+    pub over: u32 = 0
+    tick: u32 = 0
+    seed: u64 = 1
+    /// Who ran into whom in this tick, for sound and dust.
+    pub bumps: Vec<(u64, u64)> = []
+}
+pub fn Yard.new(seed: u64) -> Yard { Yard { seats: Vec.filled(SEATS, Seat {}), beds: Vec.filled(SIDE * SIDE, 0u8), seed } }
+/// The bed at a place, or none outside.
+fn bed_at(x: f32, z: f32) -> Option<u64> {
+    let (i, j) = (((x + HALF) / BED).floor(), ((z + HALF) / BED).floor())
+    if i < 0.0 || j < 0.0 || i >= SIDE.to_f32() || j >= SIDE.to_f32() { return .None }
+    .Some(j.to_u64() * SIDE + i.to_u64())
+}
+/// The middle of a bed.
+pub fn middle(b: u64) -> (f32, f32) { (((b % SIDE).to_f32() + 0.5) * BED - HALF, ((b / SIDE).to_f32() + 0.5) * BED - HALF) }
+/// Whether a stone lies there, so that nothing grows.
+fn stony(b: u64) -> bool {
+    let (x, z) = middle(b)
+    STONES.any({ s => std.f32.hypot(s.0 - x, s.1 - z) < s.2 + 0.1 })
+}
+/// Where somebody begins: round the middle, looking outwards.
+fn start(seat: u64) -> Runner {
+    let a = seat.to_f32() * 2.399963
+    let r = 3.0 + (seat % 4).to_f32() * 2.4
+    Runner { x: a.sin() * r, z: a.cos() * r, yaw: a + std.f32.PI }
+}
+
+/// Seats for exactly these people, and bots up to `LEAST`. A newcomer takes over from a bot, flowers and all; a bot goes on for who has left.
+pub fn Yard.seat(mut y: Yard, here: [u32]) {
+    for s in mut y.seats { if s.uid != 0 && !here.any({ u => u == s.uid }) { s.uid = 0 } }
+    for id in here {
+        if y.seats.any({ s => s.uid == id }) { continue }
+        let bot = y.seats.find_index({ s => s.taken && s.uid == 0 })
+        let seat = if bot is .Some(_) { bot } else { y.seats.find_index({ s => !s.taken }) }
+        let .Some(i) = seat else { continue }
+        if !y.seats[i].taken { y.seats[i] = Seat { taken: true, who: start(i) } }
+        y.seats[i].uid = id
+    }
+    let bots = std.num.max(LEAST, here.len()) - here.len()
+    let have: u64 = 0
+    for i in 0..SEATS {
+        let s = y.seats[i]
+        if s.uid != 0 { continue }
+        if s.taken && have >= bots { y.seats[i].taken = false }
+        if !s.taken && have < bots { y.seats[i] = Seat { taken: true, who: start(i) } }
+        if y.seats[i].taken { have += 1 }
+    }
+}
+pub fn Yard.seat_of(y: Yard, uid: u32) -> Option<u64> { if uid == 0 { .None } else { y.seats.find_index({ s => s.taken && s.uid == uid }) } }
+/// One tick. `inputs` has one for each seat; bots think for themselves.
+pub fn Yard.step(mut y: Yard, inputs: [u64]) {
+    y.tick += 1
+    y.bumps.clear()
+    if y.left == 0 {
+        y.over += 1
+        for s in mut y.seats { if s.taken { net.Mover.step(mut s.who, 0) } }
+        return
+    }
+    y.left -= 1
+    for i in 0..SEATS {
+        if !y.seats[i].taken { continue }
+        let input = if y.seats[i].uid == 0 { y.think(i) } else { inputs[i] }
+        net.Mover.step(mut y.seats[i].who, input)
+    }
+    for i in 0..SEATS { for j in 0..SEATS { if i != j && y.seats[i].taken && y.seats[j].taken { y.meet(i, j) } } }
+    for i in 0..SEATS {
+        let s = y.seats[i]
+        if !s.taken || s.who.hit > 0 { continue }
+        y.sow(i, s.who.x, s.who.z, if s.who.dash > 0 { 1.5 } else { 0.0 })
+    }
+}
+/// Flowers in every bed whose middle is this near, and in the one below.
+fn Yard.sow(mut y: Yard, seat: u64, x: f32, z: f32, far: f32) {
+    let mine = seat.to_u8() + 1
+    if bed_at(x, z) is .Some(b) { if !stony(b) { y.beds[b] = mine } }
+    if far <= 0.0 { return }
+    for b in 0..y.beds.len() {
+        let (bx, bz) = middle(b)
+        if std.f32.hypot(bx - x, bz - z) < far && !stony(b) { y.beds[b] = mine }
+    }
+}
+/// Two who are close: a dash throws the other one, who drops a patch of flowers of the one who dashed; else they only make room.
+fn Yard.meet(mut y: Yard, i: u64, j: u64) {
+    let (a, b) = (y.seats[i].who, y.seats[j].who)
+    let (dx, dz) = (b.x - a.x, b.z - a.z)
+    let d = std.f32.hypot(dx, dz)
+    if a.dash > 0 && b.hit == 0 && d < 1.25 {
+        let k = if d < 0.01 { 0.0 } else { 9.0 / d }
+        y.seats[j].who = Runner { vx: dx * k, vz: dz * k, dash: 0, hit: HIT, ..b }
+        y.sow(i, b.x, b.z, 2.1)
+        y.bumps.push((i, j))
+    } else if d < 0.7 && i < j {
+        let half = (0.7 - d) * 0.5 / d.max(0.05)
+        y.seats[i].who.x -= dx * half
+        y.seats[i].who.z -= dz * half
+        y.seats[j].who.x += dx * half
+        y.seats[j].who.z += dz * half
+    }
+}
+/// How a bot plays: it goes to one of a few beds picked by chance, the nearest that is not its own, for a second or so, and dashes now and then.
+fn Yard.think(y: Yard, i: u64) -> u64 {
+    let r = y.seats[i].who
+    let turn = (y.tick.to_u64() + i * 17) / 70
+    let (best, near) = (0u64, 1.0e9f32)
+    for k in 0..7u64 {
+        let b = std.hash.mix64(y.seed + turn * 64 + i * 7919 + k * 104729) % (SIDE * SIDE)
+        let (x, z) = middle(b)
+        let far = std.f32.hypot(x - r.x, z - r.z) + if y.beds[b] == i.to_u8() + 1 { 30.0 } else { 0.0 }
+        if far < near {
+            best = b
+            near = far
+        }
+    }
+    let (x, z) = middle(best)
+    let (dx, dz) = (x - r.x, z - r.z)
+    let d = std.f32.hypot(dx, dz).max(0.3)
+    pack(dx / d * 0.86, dz / d * 0.86, near > 4.0 && std.hash.mix64(y.seed + turn * 31 + i) % 5 == 0)
+}
+/// Beds of each seat.
+pub fn Yard.counts(y: Yard) -> Vec<u32> {
+    let n: Vec<u32> = Vec.filled(SEATS, 0u32)
+    for b in y.beds { if b > 0 && b.to_u64() <= SEATS { n[b.to_u64() - 1] += 1 } }
+    n
+}
+/// The seats that somebody has, most flowers first.
+pub fn Yard.ranks(y: Yard) -> Vec<(u32, u64)> {
+    let n = y.counts()
+    let l: Vec<(u32, u64)> = [(1000 - n[i], i) for i in 0..SEATS if y.seats[i].taken]
+    l.sort()
+    [(1000 - r.0, r.1) for r in l]
+}
+
+/// Numbers of things on the wire: seats from 1, the clock, beds.
+const CLOCK_ID: u32 = 99
+const BED_ID: u32 = 100
+/// How the numbers travel: the last two are a name or an owner, which seldom changes.
+pub fn shape() -> net.Shape {
+    let f: Vec<net.Field> = Vec.filled(FIELDS, net.Field {})
+    f[8] = net.Field { rare: true }
+    f[9] = net.Field { rare: true }
+    net.Shape.of(f)
+}
+/// Host: tells the server what has changed. `told` is what the beds were when it heard of them last.
+pub fn Yard.publish(y: Yard, mut s: net.Server, mut told: Vec<u8>) {
+    if told.len() != y.beds.len() { told = Vec.filled(y.beds.len(), 0u8) }
+    for i in 0..SEATS {
+        let (id, q) = (i.to_u32() + 1, y.seats[i])
+        if q.taken { s.put(id, FOLK, q.uid, q.who.x, q.who.z, q.who.numbers(q.uid)) } else { s.remove(id) }
+    }
+    for b in 0..y.beds.len() {
+        if y.beds[b] == told[b] { continue }
+        told[b] = y.beds[b]
+        let (x, z) = middle(b)
+        s.put(BED_ID + b.to_u32(), FLOWER, 0, x, z, [0, 0, 0, 0, 0, 0, 0, 0, y.beds[b].to_i32(), 0])
+    }
+    s.put(CLOCK_ID, CLOCK, 0, 0.0, 0.0, [y.left.to_i32(), y.over.to_i32()])
+}
+fn half(f: f32) -> u32 { f.clamp(0.0, 65535.0).to_u32() }
+/// Guest: makes the meadow what the host says it was at the moment shown.
+pub fn Yard.take(mut y: Yard, seen: net.Seen) {
+    for q in mut y.seats {
+        q.taken = false
+        q.uid = 0
+    }
+    for k in 0..seen.ids.len() {
+        let (id, f) = (seen.ids[k], seen.of(k))
+        if f.len() < FIELDS { return }
+        if seen.kinds[k] == FOLK && id >= 1 && id.to_u64() <= SEATS {
+            y.seats[id.to_u64() - 1] = Seat { taken: true, uid: half(f[8]) | half(f[9]) << 16, who: Runner { x: f[0] * FINE, z: f[1] * FINE, vx: f[2] * 0.02, vz: f[3] * 0.02, yaw: f[4] * 0.01, dash: ticks(f[5].to_i32()), rest: ticks(f[6].to_i32()), hit: ticks(f[7].to_i32()) } }
+        } else if seen.kinds[k] == FLOWER && id >= BED_ID && (id - BED_ID).to_u64() < y.beds.len() { y.beds[(id - BED_ID).to_u64()] = f[8].clamp(0.0, 16.0).to_u8() } else if seen.kinds[k] == CLOCK {
+            y.left = f[0].clamp(0.0, 1.0e6).to_u32()
+            y.over = f[1].clamp(0.0, 1.0e6).to_u32()
+        }
+    }
+}

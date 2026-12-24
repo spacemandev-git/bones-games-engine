@@ -385,5 +385,7 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) {
   // it goes on, 20 times a second, by the clock of a worker, which browsers do not slow down. A phone that puts the whole browser to sleep stops it all the same.
   let beat = null; const unseen = () => { if (document.hidden && !quit && !link && socks.some(s => s)) { if (!beat) { beat = new Worker(URL.createObjectURL(new Blob(['setInterval(()=>postMessage(0),50)'], { type: 'text/javascript' }))); beat.onmessage = () => { if (quit) { beat?.terminate(); beat = null } else if (document.hidden && performance.now() - seen > 40) round(performance.now()) } } } else { beat?.terminate(); beat = null } }
   document.addEventListener('visibilitychange', unseen)
+  // Who closes the page says goodbye first, in one last frame, or the others would wait for them (Online.begin). Shown again from the browser's memory it starts anew.
+  let left = false; addEventListener('pagehide', () => { if (quit || !ran || !socks.some(s => s)) return; left = true; home.BONES_LEAVING = '1'; try { X.bones_frame(game) } catch { } }); addEventListener('pageshow', e => { if (e.persisted && left) location.reload() })
   requestAnimationFrame(loop); return state
 }
