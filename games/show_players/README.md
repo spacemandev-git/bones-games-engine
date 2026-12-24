@@ -29,11 +29,11 @@ Time of play until the find, 96 seeds for each fault. All 480 were found and pro
 
 | Fault | half within | nine of ten within | longest |
 | --- | --- | --- | --- |
-| Number | 5 s | 10 s | 16 s |
-| Promise | 25 s | 53 s | 98 s |
-| Wall | 28 s | 53 s | 89 s |
-| Bog | 40 s | 115 s | 191 s |
-| Gate | 71 s | 170 s | 341 s |
+| Number | 6 s | 10 s | 14 s |
+| Promise | 31 s | 62 s | 89 s |
+| Wall | 38 s | 55 s | 78 s |
+| Bog | 48 s | 123 s | 220 s |
+| Gate | 78 s | 178 s | 309 s |
 
 At 8x the longest takes three quarters of a minute.
 
