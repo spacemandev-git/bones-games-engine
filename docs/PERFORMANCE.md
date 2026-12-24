@@ -13,7 +13,9 @@ machine allows, and a tool says where the time went when it is not.
 
 ## Words that everything shares
 **Quality** is `app.Quality` (`engine/app/quality.blood`): `tier` 0 low, 1 medium, 2 high, 3 ultra, and `scale`, the share of the pixels. It begins low
-in a browser and climbs. `BONES_QUALITY=0..3` holds a tier, `auto` lets it look for one. No game has a governor of its own.
+in a browser and climbs. `BONES_QUALITY=0..3` holds a tier, `auto` lets it look for one. No game measures by itself; `market` still has three qualities of its own, chosen on its settings page.
+
+[What the tiers cost, and how it gets on](#quality).
 
 **Measurements** in a browser come from `window.bones.perf()`, there when the address has `BONES_PROFILE=1` (without it nothing is measured and nothing
 costs time). It gives what gathered since the last call:
@@ -148,6 +150,49 @@ because every moment is booked to one of them; Chrome's own tracing counted 0.1 
 **What it costs.** Without `BONES_PROFILE` `perf.js` is not fetched; the host has one empty check at each step of the start and each `mark`. With it: the hooks took about 0.3 ms of the page thread in each frame of
 `render_demo` (308 draws): 0.71 ms without them, 1.06 with them, the medians of six runs each by Chrome's own count (`Performance.getMetrics`, 60 pictures a second, Linux, 24 cores that others used too; single runs lay between
 0.5 and 1.0, and 0.9 and 1.7). The panel writes itself four times a second, says what that takes (0.5 to 2 ms), and was lost in the noise of the same runs. On the GPU: one small copy a frame, and the timers that the game writes in any case.
+
+## Quality
+How it decides is in [app](../engine/app/README.md#quality). What the tiers cost on an NVIDIA GB10, natively, held one after the other: the least milliseconds of a whole picture on the graphics card,
+of 90 to 150 pictures, on a machine that other programs used too.
+
+| | Low | Medium | High | Ultra |
+| --- | --- | --- | --- | --- |
+| `starter`, 1920x1080 | 2.0 | 3.1 | 3.4 | 4.3 |
+| `show_isle`, 1920x1080 | 1.1 | 1.5 | 1.5 | 1.6 |
+| `show_worlds`, 1920x1080 | 3.8 | 5.0 | 5.1 | 5.2 |
+| `show_sprites`, 3840x2160 | 0.18 | 0.18 | 0.60 | 0.60 |
+
+Two things cost more than the smaller picture saved, so no tier has them by itself:
+- **Antialiasing over time** works at the size of the screen: 0.7 ms at 1080p, whatever the scale. Switched on in the middle of a game it also makes every pipeline a second time; Chromium showed nothing for 6.9 s.
+- **Enlarging along edges** reads sixteen pixels for each one: 0.8 ms. `Post.quick` takes 0.03, and pictures of two games side by side showed no loss.
+
+To see for yourself: `BONES_QUALITY=0 BONES_TIMES=1 BONES_HEADLESS=1 BONES_SIZE=1920x1080 BONES_FRAMES=120 build/GAME`, and in Chromium `tools/build-web.sh GAME`, then `node tools/quality-trial.mjs GAME`.
+In Chromium, `start_third` at 1920x1080 on the same machine, with other pages at work on the graphics card and the processor slowed six times by Chromium's own switch. Other programs took half of the
+processors in the first run and nearly all in the second, so the second shows what the quality does on a machine that is far too slow, not how fast the game is.
+
+| Second | Load | Tier | Scale | Frames a second |
+| --- | --- | --- | --- | --- |
+| 1 | none | Low | 0.88 | 59 |
+| 3 | none | Medium | 1.0 | 60 |
+| 4 to 38 | none, then a little on the card | High | 1.0 | 60 |
+| 39 | processor slowed | Medium | 1.0 | 29 |
+| 40 to 44 | the same | Low | 1.0 | 18 to 59 |
+| 45 to 53 | the same, then none | Low | 1.0 | 60 |
+| 54 | none | Medium | 1.0 | 60 |
+
+| Second | Load | Tier | Scale | Frames a second |
+| --- | --- | --- | --- | --- |
+| 1 | none | Low | 0.88 | 22 |
+| 2 to 3 | none | Medium | 0.88, 1.0 | 60, 54 |
+| 4 to 8 | other programs | Low | 0.88 down to 0.42 | 13 to 37 |
+| 11 to 24 | card loaded by six pages | Low | 0.42 | 11 to 47 |
+| 39 to 46 | processor slowed | Low | 0.42 | 16 to 42 |
+| 47 to 48 | none | Low | 0.42 | 60 |
+
+The first run is from before three later changes of the rules (stepping down again under 25 pictures a second, late pictures as the only proof, one quick second try at the start); the second from before the last two.
+Not measured: the load on the card alone with the rest of the machine quiet, and an Apple M4 with this version.
+
+**Watch the column `machine`**: where all processors are busy, the page waits for the browser's own graphics process, and the trial says more about the other programs than about the game.
 
 ## What was measured before 0.5
 24 December 2026. Mac mini, Apple M4 (10 processor cores, 10 graphics cores, 24 GB), macOS 26.2, Chrome for Testing 160.0.8195.19 in a real window on a 60 Hz
