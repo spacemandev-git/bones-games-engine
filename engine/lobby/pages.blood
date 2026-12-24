@@ -1,0 +1,118 @@
+namespace lobby
+
+/// The page before a room: the name, and which room.
+fn Lobby.door(mut l: Lobby, mut k: kit.Kit) needs { rhi.Plat, rhi.Net } {
+    let (mode, code) = ("", "")
+    let relay = app.env("BONES_RELAY").is_some()
+    let u = k.ui
+    let back = u.back
+    u.dialog("door", ui.Area { w: .Px(std.f32.min(u.w - 24.0, 420.0)), gap: 12.0 })
+    u.heading(if l.invited.is_empty() { "Play together" } else { "Your friends are here" })
+    let named = u.field("Your name", mut l.name, "Your name")
+    if std.text.char_count(l.name) > NAME { l.name = tidy(l.name, NAME) }
+    let nameless = tidy(l.name, NAME).is_empty()
+    if l.fresh && nameless && !u.touch { u.focus_last() }
+    l.fresh = false
+    if !l.invited.is_empty() {
+        if u.button_as("Join", ui.Button { tone: .Accent, off: nameless }) || named && !nameless {
+            mode = "meet"
+            code = l.invited.clone()
+        }
+        if !nameless { u.offer_last() }
+        u.rule()
+        if u.button_as("Open another room", ui.Button { tone: .Quiet, off: nameless }) { mode = if relay { "host" } else { "lan-host" } }
+    } else {
+        if u.button_as("Open a room", ui.Button { tone: .Accent, off: nameless }) { mode = if relay { "host" } else { "lan-host" } }
+        if !nameless { u.offer_last() }
+        u.text("Or enter the code of a friend's room:")
+        let entered = u.code_field("Room code", mut l.code, net.CODE_LETTERS, net.CODE_LEN)
+        if (u.button_as("Join", ui.Button { off: l.code.is_empty() || nameless }) || entered && !nameless) && !l.code.is_empty() {
+            mode = if relay { "join" } else { "lan-join" }
+            code = l.code.clone()
+        }
+    }
+    if u.button_as("@ui.back", ui.Button { tone: .Quiet }) { back = true }
+    u.close()
+    k.ui = u
+    if !mode.is_empty() {
+        l.name = tidy(l.name, NAME)
+        l.enter(mut k, mode, code)
+    } else if back { l.show(mut k, .Away) }
+}
+
+/// The room before a match: who is there, the link, the chat, and the host's buttons.
+fn Lobby.list(mut l: Lobby, mut k: kit.Kit) needs { rhi.Host, rhi.Plat, rhi.Net } {
+    let link = l.link()
+    let u = k.ui
+    let (back, begin) = (false, false)
+    let away: Option<u32> = .None
+    let r = l.online.room
+    let inside = r.state != .Joining
+    let host = r.is_host()
+    let wide = u.w >= 760.0
+    let room = u.h - u.safe.top - u.safe.bottom
+    u.dialog("room", ui.Area { w: .Px(std.f32.min(u.w - 24.0, 720.0)), max_h: room - 16.0, pad: if u.narrow() { 16.0 } else { 26.0 }, gap: if room < 520.0 { 8.0 } else { 12.0 } })
+    u.open("head", ui.Area { dir: .Row, gap: 10.0 })
+    u.heading(if !inside { "Looking for the room" } else if l.note.is_empty() { "Waiting for friends" } else { l.note.clone() })
+    u.spring()
+    if inside { u.small("${r.present()} of ${std.num.clamp(r.desc.members, 1, 16)}") }
+    u.close()
+    if !inside {
+        u.text(if k.app.time - l.since > LONG { "No answer yet. Is the host still there? If not, somebody else becomes it in a moment." } else { "One moment…" })
+    } else {
+        // Without a link only the code can be told, or typed in by who sits at the other machine.
+        u.open("share", ui.Area { dir: .Row, gap: 12.0 })
+        if u.button_as(if link.is_empty() { "Copy the code" } else { "Copy the link" }, ui.Button { tone: if host { ui.Tone.Normal } else { ui.Tone.Quiet }, icon: .Globe }) {
+            rhi.Host.clip_set(std.bytes.of_str(if link.is_empty() { r.code } else { link }))
+            u.toast("Copied", .Check, .Good)
+        }
+        u.open("share text", ui.Area { w: .Grow(1.0) })
+        u.small(if link.is_empty() { net.show_code(r.code) } else if at_home(link) { "Opens on this computer only. Friends need your public address: start the game with it." } else { "Everybody who opens it lands here." })
+        u.close()
+        u.close()
+        u.open("people", ui.Area { columns: if wide { 2 } else { 1 }, gap: 6.0, scroll: true, max_h: std.f32.max(room - 400.0, 96.0), look: .Well, pad: 10.0 })
+        for m in r.members {
+            if !m.met || m.gone { continue }
+            u.open("who ${m.uid}", ui.Area { dir: .Row, gap: 8.0, w: .Grow(1.0) })
+            let here = m.uid == r.host || m.ready
+            u.icon(if m.uid == r.host { .Star } else if !m.plays { .Eye } else if here { .Check } else { .Clock }, 18.0, if m.uid == r.host { u.theme.warn } else if here { u.theme.good } else { u.theme.dim })
+            u.styled(tidy(m.name, NAME), u.style(17.0, if m.uid == r.me { u.theme.strong } else { u.theme.body }, u.theme.text), false)
+            u.spring()
+            if host && m.uid != r.me {
+                if l.asks == m.uid { if u.button_as("Send away##${m.uid}", ui.Button { tone: .Danger, size: 0.7 }) { away = .Some(m.uid) } } else if u.button_as("##ask ${m.uid}", ui.Button { icon: .Close, tone: .Quiet, size: 0.7 }) { l.asks = m.uid }
+            }
+            u.close()
+        }
+        u.close()
+        for i in l.lines.len() - std.num.min(l.lines.len(), if room < 520.0 { 1 } else { 4 })..l.lines.len() { u.small("${l.lines[i].0}: ${l.lines[i].1}") }
+        if u.field("Say something", mut l.line, "Say something") {
+            let said = tidy(l.line, 200)
+            if !said.is_empty() { r.chat(said) }
+            l.line = ""
+        }
+    }
+    u.open("foot", ui.Area { dir: .Row, gap: 10.0 })
+    if inside && host {
+        let short = r.present() < l.least
+        if u.button_as(if short { "Waiting for somebody" } else if r.all_ready() { "Start" } else { "Start anyway" }, ui.Button { tone: .Accent, off: short, w: .Grow(1.0) }) { begin = true }
+        // Whoever has the link gets in for as long as this is off.
+        if u.button_as("##lock", ui.Button { icon: .Lock, tone: if r.locked { ui.Tone.Warn } else { ui.Tone.Normal } }) {
+            r.locked = !r.locked
+            u.toast(if r.locked { "Nobody new gets in now" } else { "Everybody with the link gets in" }, .Lock, .Normal)
+        }
+    } else if inside {
+        let ready = if r.mine() is .Some(i) { r.members[i].ready } else { false }
+        if u.button_as(if ready { "Ready. The host begins" } else { "I am ready" }, ui.Button { tone: if ready { ui.Tone.Good } else { ui.Tone.Accent }, w: .Grow(1.0) }) { r.set_ready(!ready) }
+    }
+    if u.button_as("Leave", ui.Button { tone: .Quiet }) { back = true }
+    u.close()
+    u.close()
+    if away is .Some(id) {
+        r.kick(id)
+        l.asks = 0
+    }
+    k.ui = u
+    l.online.room = r
+    if begin { l.start() }
+    if back { l.leave(mut k) }
+}

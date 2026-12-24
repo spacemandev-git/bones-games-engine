@@ -1,0 +1,229 @@
+namespace lobby
+
+/// Seconds that a match goes on without us after a long frame. What is more is not made up for.
+const MOST_BEHIND: f32 = 0.25
+/// Lines of the chat that are kept, and letters in a name.
+const LINES: u64 = 40
+const NAME: u64 = 20
+/// Seconds of looking for the room after which the page says so.
+const LONG: f64 = 6.0
+
+@derive(Copy, Eq) enum Page { Away, Door, Room, Match }
+
+/// Where people meet, and the network under it. It opens by itself for whoever comes by a link, and from "Play together" in the title.
+///
+///     let l = lobby.Lobby.open(mut k, net.RoomDesc { game: "party", members: 16, authoritative: true })
+///     // each frame, after `k.begin()`:
+///     let dt = l.begin(mut k)
+///     for e in l.news() { match e { .Started(seed) => fresh(seed), _ => {} } }
+///     if l.playing() { … }              // the match, with `l.online.room`; else the game behind the pages, for one alone
+///     l.end()
+pub struct Lobby {
+    pub online: net.Online
+    /// Players without whom the host's button does not begin a match. 1 lets the host begin alone, for others to come later.
+    pub least: u64 = 2
+    /// Stands above the list of people: how the last match ended.
+    pub note: str = ""
+    desc: net.RoomDesc
+    page: Page = Page.Away
+    /// The player's name, and the code that is being typed.
+    name: str = ""
+    code: str = ""
+    /// The code in the link we came by.
+    invited: str = ""
+    lines: Vec<(str, str)> = []
+    line: str = ""
+    news: Vec<net.RoomEvent> = []
+    /// Whom the host is about to send away.
+    asks: u32 = 0
+    since: f64 = 0.0
+    /// The page has not been drawn yet.
+    fresh: bool = false
+    /// `Kit.restarts` when the match began, and `KitDesc.pause_away` as the game has it.
+    began: u32 = 0
+    pauses: bool = true
+    /// Where "Play together" stands in `KitDesc.more`.
+    item: Option<u64> = Option.None
+    credit: f32 = 0.0
+    /// For scripts: BONES_AUTO is always ready and begins with BONES_PLAYERS.
+    auto: bool = false
+    want: u64 = 0
+}
+fn number(key: str) -> u64 needs { rhi.Plat } { std.num.parse_u64(app.env(key) ?? "") ?? 0 }
+fn stored(key: str) -> str needs { rhi.Plat } {
+    let v: Vec<u8> = Vec.filled(256, 0u8)
+    let n = rhi.Plat.store_get(key, mut v)
+    if n > 0 && n <= 256 { std.text.from_utf8_slice(v[0..n.to_u64()]) ?? "" } else { "" }
+}
+/// At most `most` letters, and none that could break a line.
+fn tidy(text: str, most: u64) -> str {
+    let s = ""
+    let n: u64 = 0
+    for c in text.chars() {
+        if n == most { break }
+        if c < 32 || c >= 127 && c < 160 || c >= 0x200e && c <= 0x200f || c >= 0x2028 && c <= 0x202e || c >= 0x2066 && c <= 0x2069 { continue }
+        ui.push_char(mut s, c)
+        n += 1
+    }
+    s.trim().clone()
+}
+
+/// Call it once, between `Kit.open` and the first frame. `desc.name` is what somebody is called who has no name yet.
+pub fn Lobby.open(mut k: kit.Kit, move desc: net.RoomDesc) -> Lobby needs { rhi.Plat, rhi.Net } {
+    let l = Lobby { online: net.Online.enter(desc.clone(), "", ""), desc, pauses: k.desc.pause_away, auto: number("BONES_AUTO") > 0, want: number("BONES_PLAYERS") }
+    // A browser has no network of its own.
+    if rhi.Plat.is_web() == 0 || app.env("BONES_RELAY").is_some() {
+        l.item = .Some(k.desc.more.len())
+        k.desc.more.push("Play together")
+    }
+    l.name = tidy(app.env("BONES_NAME") ?? stored("name"), NAME)
+    let mode = app.env("BONES_NET") ?? ""
+    if mode.is_empty() { return l }
+    l.invited = app.env("BONES_ROOM") ?? ""
+    if l.name.is_empty() && !l.auto && !k.app.headless { l.show(mut k, .Door) } else { l.enter(mut k, mode, l.invited.clone()) }
+    l
+}
+fn Lobby.show(mut l: Lobby, mut k: kit.Kit, p: Page) {
+    l.page = p
+    l.fresh = true
+    k.aside = p == .Door || p == .Room
+    // The match goes on while somebody looks elsewhere, and the menu of the title stays behind the pages.
+    k.desc.pause_away = l.pauses && p == .Away
+    if p == .Room || p == .Door { k.menu = .Title }
+}
+/// Goes into a room. `mode` is as in BONES_NET.
+fn Lobby.enter(mut l: Lobby, mut k: kit.Kit, mode: str, code: str) needs { rhi.Plat, rhi.Net } {
+    let d = l.desc.clone()
+    if !l.name.is_empty() {
+        d.name = l.name.clone()
+        let _ = rhi.Plat.store_set("name", l.name)
+    }
+    l.online.leave()
+    l.online = net.Online.enter(move d, mode, code)
+    l.lines = []
+    l.line = ""
+    l.note = ""
+    l.asks = 0
+    l.since = k.app.time
+    l.show(mut k, .Room)
+}
+/// Leaves the room and goes back to the title.
+pub fn Lobby.leave(mut l: Lobby, mut k: kit.Kit) needs { rhi.Plat, rhi.Net } {
+    l.online.leave()
+    l.online = net.Online.enter(l.desc.clone(), "", "")
+    l.show(mut k, .Away)
+    k.menu = .Title
+}
+/// A match with others is on.
+pub fn Lobby.playing(l: Lobby) -> bool { l.page == .Match && l.online.room.state == .Playing }
+/// We are in a room, or on the way into one.
+pub fn Lobby.inside(l: Lobby) -> bool { l.page != .Away }
+/// This machine decides: it began the match, or the one that did is gone.
+pub fn Lobby.hosts(l: Lobby) -> bool { l.online.room.is_host() }
+/// What happened in the room since the last call. Of a match the lobby itself needs no help from the game but with these: `.Started(seed)` and `.CaughtUp(seed)` begin
+/// it for us, `.Hosting` makes us the host in the middle of it.
+pub fn Lobby.news(mut l: Lobby) -> Vec<net.RoomEvent> { std.mem.take(mut l.news) }
+/// Host: ends the match. Everybody is back on the page with the list, `note` above it for us.
+pub fn Lobby.finish(mut l: Lobby, note: str) {
+    l.note = note.clone()
+    l.online.room.stop()
+}
+/// How many ticks of 1/60 s are due after `dt` seconds: for a game whose host simulates. A menu does not stop them.
+pub fn Lobby.ticks(mut l: Lobby, dt: f32) -> u32 {
+    l.credit = (l.credit + dt * 60.0).min(MOST_BEHIND * 60.0)
+    let n = l.credit.floor()
+    l.credit -= n
+    n.to_u32()
+}
+/// How far time is between the last tick and the next, 0 to 1.
+pub fn Lobby.between(l: Lobby) -> f32 { l.credit }
+/// The link that lets friends in, or "" where only the code can be told.
+pub fn Lobby.link(l: Lobby) -> str needs { rhi.Plat } {
+    let to = app.env("BONES_SHARE") ?? ""
+    if to.is_empty() { "" } else { "$to${l.online.room.code}" }
+}
+/// Whether an address means the machine that reads it, so that it is no use to anybody else.
+fn at_home(link: str) -> bool {
+    let at = (link.find("://") ?? return false) + 3
+    for own in ["localhost", "127.", "[::1]"] { if link[at..].starts_with(own) { return true } }
+    false
+}
+
+/// First in the frame, after `Kit.begin`: receives, and shows the pages. Gives the seconds since the last one.
+pub fn Lobby.begin(mut l: Lobby, mut k: kit.Kit) -> f32 needs { rhi.Host, rhi.Plat, rhi.Net } {
+    let dt = l.online.begin()
+    l.attend(mut k)
+    if l.page == .Away && k.picked.is_some() && k.picked == l.item { l.show(mut k, .Door) }
+    if l.page == .Match {
+        // "Quit" leaves the match. "Restart" is the host's to choose, for everybody.
+        if k.menu == .Title { l.leave(mut k) } else if k.restarts() != l.began {
+            l.began = k.restarts()
+            if l.hosts() { l.finish("") } else { k.ui.toast("Only the host can start again", .Info, .Warn) }
+        }
+    }
+    match l.page {
+        .Door => l.door(mut k)
+        .Room => l.list(mut k)
+        _ => {}
+    }
+    dt
+}
+/// Last in the frame: sends.
+pub fn Lobby.end(mut l: Lobby) needs { rhi.Net } { l.online.end() }
+
+/// Takes in what the room has to say.
+fn Lobby.attend(mut l: Lobby, mut k: kit.Kit) needs { rhi.Plat, rhi.Net } {
+    if l.page != .Room && l.page != .Match { return }
+    if l.auto { l.online.room.set_ready(true) }
+    if l.auto && l.online.room.state == .Lobby && l.hosts() && l.online.room.all_ready() && l.online.room.present() >= std.num.max(l.want, l.least) { l.start() }
+    let over: Option<str> = .None
+    for e in std.mem.take(mut l.online.room.events) {
+        match e {
+            .Started(_) => l.begins(mut k)
+            .CaughtUp(_) => l.begins(mut k)
+            .Joined(name) => {
+                app.log("net: $name joined")
+                k.ui.toast("$name is here", .User, .Good)
+            }
+            .Left(name) => {
+                app.log("net: $name left")
+                k.ui.toast("$name has gone", .User, .Quiet)
+            }
+            .Hosting => {
+                app.log("net: hosting now")
+                k.ui.toast("You are the host now", .Info, .Normal)
+            }
+            .Chat { from, text } => l.hear(tidy(from, NAME), tidy(text, 200))
+            .Closed(why) => over = .Some(why.clone())
+            .Desync { with, at } => app.log("net: DESYNC with $with at tick ${at.tick}")
+            .Dropped => app.log("net: dropped")
+        }
+        l.news.push(e.clone())
+    }
+    if l.page == .Match && l.online.room.state == .Lobby {
+        l.show(mut k, .Room)
+        l.since = k.app.time
+    }
+    if over is .Some(why) {
+        app.log("net: closed: $why")
+        l.leave(mut k)
+        k.ui.toast(why, .Info, .Warn)
+    }
+}
+fn Lobby.begins(mut l: Lobby, mut k: kit.Kit) {
+    l.show(mut k, .Match)
+    l.credit = 0.0
+    l.asks = 0
+    k.start()
+    l.began = k.restarts()
+}
+fn Lobby.hear(mut l: Lobby, move from: str, move text: str) {
+    if text.is_empty() { return }
+    if l.lines.len() >= LINES { l.lines.drop_front(1) }
+    l.lines.push((from, text))
+}
+/// Host: begins the match. The seed is chance, or BONES_SEED.
+fn Lobby.start(mut l: Lobby) needs { rhi.Plat } {
+    let seed = if app.env("BONES_SEED").is_some() { number("BONES_SEED") } else { std.hash.mix64(l.online.room.me.to_u64() + l.online.now) }
+    let _ = l.online.room.start(seed)
+}
