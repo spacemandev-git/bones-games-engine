@@ -32,6 +32,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ### Faster
 - Particles (`vfx`) in Chrome: their sort no longer lets the GPU choose the size of its sixteen steps, each of which Chrome checked with work of its own. In a scene with particles that halves what the browser spends on a frame's commands.
+- `vgeo` with a queue of at most 65,536 `nodes`: the walk down its hierarchy is dispatched directly, 12 checked dispatches a frame fewer in a browser.
 - `Cmd.group` and `group_at` leave out a group that is bound already, natively too: a village sends 1,700 commands a frame fewer.
 
 ## [0.4.0] - 2026-12-23
