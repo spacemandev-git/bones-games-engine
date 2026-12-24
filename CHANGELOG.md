@@ -8,6 +8,9 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ## [Unreleased]
 
+### Fixed
+- The web site shows the six new packages of 0.4 with pictures, and `tools/test.sh site` tells when its page lacks one.
+
 ## [0.4.0] - 2026-12-23
 
 ### Added

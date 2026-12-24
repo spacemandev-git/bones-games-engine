@@ -64,6 +64,8 @@ const suites = {
   // workspace anew: five minutes on a quiet machine, more than fifteen on a busy one.
   docs: { run: guides(''), of: ['*', 'docs/', 'skills/'], guess: 70, limit: 30, card: true, bare: guides('--no-draw') },
   tools: { run: node('tools', 'tools/agent/test/start.test.mjs', 'tools/agent/test/share.test.mjs'), of: ['*'], guess: 15 },
+  // The web site can be built: its page names every package, and what it is made of is there.
+  site: { run: ['sh', '-c', 'o=build/site-test; rm -rf $o; tools/build-site.sh $o >$o.log 2>&1; r=$?; [ $r = 0 ] || cat $o.log; rm -rf $o; exit $r'], of: ['*', 'site/'], guess: 2 },
   mcp: { run: node('mcp'), of: [...played, 'games/starter', 'tools/bones', 'tools/browser.mjs', 'tools/build-web.sh'], guess: 45, card: true },
   world: { run: node('world'), of: ['tools/agent', 'start_world'], guess: 40 },
   // Sixteen players in one room by one link, through an HTTPS proxy: browsers and native games, late, hidden and gone.
