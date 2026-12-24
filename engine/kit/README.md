@@ -114,7 +114,7 @@ an edit of the file builds only that house anew, and people find the way through
 Wood and thatch burn: `ignite` starts at one place, the fire climbs, eats the roof and goes out by itself, and leaves walls with soot, chimneys and black posts.
 Every material cracks, breaks and lands with a sound of its own, deeper for larger pieces and louder for harder blows; what bears too much groans, more rarely the longer nothing breaks. They were tuned by spectrum and loudness, not by ear.
 
-`kit.blueprint(house)` is the text `ruin` builds it from, to change before `wrecks.add`. Rooms, walls, windows, floors, stairs, hipped roofs and chimneys are those of the house. Its outer doors are shut
+`kit.blueprint(house)` is the text `ruin` builds it from, to change before `wrecks.add`. A castle is thirteen structures side by side (`kit.blueprints`): keep, walls, towers and gate, 15,800 pieces, each of which can fall without the others. Rooms, walls, windows, floors, stairs, hipped roofs and chimneys are those of the house. Its outer doors are shut
 until something breaks them in: three blows of 1,000 J or two of 2,000, `wrecks.ruins.hit(mut world, at, dir, joules)`. Curved and broken roofs become straight; porches, dormers and furniture stay behind. A cottage has about 750 pieces and is ready in 40 ms, a house of three storeys 2,800 in 190 ms: make them while loading. `games/wreck_demo` is a street of five, 10,400 pieces: blowing up two costs at most 7.9 ms a tick.
 
 ## Blocks added to scene files
@@ -146,7 +146,7 @@ For [players who are programs](../../docs/PLAYERS.md) it also tells the camera, 
 
 ## Limits
 - `Voxels` and `Wrecks` each step the world themselves: a game that has both uses their halves, `before` and `after`. Voxels are no block of scene files.
-- A brick palace or castle is more than the 6,000 pieces `ruin` allows; in a scene it then stands whole, and the log says so. A building with `breaks` has empty rooms and is not `ruined` or `worn`; over WebGL2 it has plain colours.
+- A palace stands on terraces and is too large to break; in a scene it stands whole, and the log says so. A castle breaks without its stairs, smithy and barn. A building with `breaks` has empty rooms and is not `ruined` or `worn`; over WebGL2 it has plain colours.
 - Four players at one screen, and a game for several is not one over the network: that is `--kind coop`, and the two are not joined.
 - The first player's keys can be changed in the settings, the arrows' only by the game (`bind_right`). Aiming by tilting the gamepad works in games for one.
 - With a finger there is one player. The interface shows the pictures of three cameras at most, models of any number. A mirror seen in another mirror or on a monitor is dull glass.
