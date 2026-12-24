@@ -1,0 +1,81 @@
+namespace gputest
+
+/// A floor of dirt over stone, 40 m wide, and what of it is firm.
+struct Plot { k: kit.Kit, land: kit.Voxels, wrecks: kit.Wrecks, w: phys.World, house: u32 }
+const YARD: str = "box stone at=-20,-8,-20 size=40,2,40\nbox dirt at=-20,-6,-20 size=40,6,40"
+fn plot(more: str, h: town.House) -> Plot needs { rhi.Host, rhi.Plat, std.tasks.Tasks } fails { voxel.Bad, ruin.Bad } {
+    let k = kit.Kit.open(kit.KitDesc { title: "t", sky: false, mouse_look: false, pause_away: false })
+    let land = kit.Voxels.new(mut k, kit.VoxelsDesc { map: voxel.MapDesc { fires: 60 } })
+    let w = phys.World.new()
+    let _ = land.map.sketch("$YARD\n$more", math.Vec3.ZERO)?
+    let wrecks = kit.Wrecks.new(mut k, mut w, ruin.Options {})
+    let house = wrecks.house(mut k, mut w, h, math.Vec3.ZERO, 0.0)?
+    let p = Plot { k, land, wrecks, w, house }
+    p.land.arrive(math.Vec3.ZERO)
+    p
+}
+fn Plot.run(mut p: Plot, ticks: u32) needs { std.tasks.Tasks } { for _ in 0..ticks { p.wrecks.step_on(mut p.land, mut p.k, mut p.w, [math.Vec3.new(0.0, 1.0, 18.0)]) } }
+fn Plot.stands(p: Plot) -> u32 { p.wrecks.ruins.standing(p.house).0 }
+
+test "a house on blocks stands until somebody digs the ground away, and then lies in the hole" {
+    provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
+        let p = plot("", town.House { kind: "cottage", style: "stone", seed: 3 })?
+        let all = p.stands()
+        p.run(60)
+        assert p.stands() == all
+        // One block less: it bridges that.
+        let _ = p.land.map.set(0, -1, 0, voxel.AIR)
+        p.run(40)
+        assert p.stands() > all * 9 / 10
+        let _ = p.land.map.edit([-12, -5, -12], [13, 0, 13]) { _x, _y, _z, _was => voxel.AIR }
+        p.run(16)
+        assert p.stands() < all / 20
+        p.run(240)
+        // Its rubble lies on the floor of the pit, not under it.
+        let deep = false
+        for i in 0..p.w.len() { if p.w.alive(i) && p.w.mass(i) > 0.0 {
+            let y = p.w.center(i).y
+            assert y > -6.5
+            if y < -3.0 { deep = true }
+        } }
+        assert deep
+    }
+}
+test "one blast takes blocks and walls, and powder in the ground does so by itself" {
+    provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
+        let p = plot("", town.House { kind: "cottage", style: "stone", seed: 3 })?
+        p.run(10)
+        let all = p.stands()
+        let b = p.wrecks.blast_on(mut p.land, mut p.w, math.Vec3.new(3.5, 0.0, 0.0), 3.5, 8.0)
+        assert b.0.count > 5 && b.1 > 5
+        p.run(120)
+        assert p.stands() < all
+        let q = plot("box powder at=0,-1,2 size=1,1,1", town.House { kind: "cottage", style: "stone", seed: 3 })?
+        q.run(10)
+        assert q.stands() == all
+        let _ = q.land.map.light_fuse([0, -1, 2], 5)
+        q.run(60)
+        assert q.stands() < all
+    }
+}
+test "ground that comes back holds the house again, and a snapshot knows who had none" {
+    provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
+        let p = plot("", town.House { kind: "cottage", style: "timber", seed: 1 })?
+        p.run(10)
+        let firm = true
+        let at = p.wrecks.ruins.footing(0.4) { _p => firm }
+        assert at == 0
+        let was = p.wrecks.ruins.snapshot(mut p.w)
+        let lost = p.wrecks.ruins.footing(0.4) { q => q.x > 0.0 }
+        assert lost > 0
+        let half = p.wrecks.ruins.snapshot(mut p.w)
+        let same = p.wrecks.ruins.footing(0.4) { q => q.x > 0.0 }
+        assert same == 0
+        assert p.wrecks.ruins.restore(mut p.w, was) == ""
+        assert p.wrecks.ruins.restore(mut p.w, half) == ""
+        let still = p.wrecks.ruins.footing(0.4) { q => q.x > 0.0 }
+        assert still == 0
+        let back = p.wrecks.ruins.footing(0.4) { _p => true }
+        assert back == lost
+    }
+}

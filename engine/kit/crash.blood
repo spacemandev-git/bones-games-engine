@@ -1,0 +1,76 @@
+namespace kit
+
+// Blocks and buildings in one world: houses of `Wrecks` that stand on land of `Voxels`.
+
+/// Joules that a blast of `power` 1 and a radius of a metre has for a building.
+const JOULES: f32 = 3500.0
+/// Ticks between two looks at what the houses stand on, and between two chances for a fire to cross over.
+const WATCH: u64 = 8
+const CROSS: u64 = 40
+
+/// One tick of both, in place of `World.step`, `Voxels.step` and `Wrecks.step`. A house whose ground is dug away hangs on to the rest of
+/// itself, cracks, and falls into the hole; powder in the land tears its walls; rubble that lands hard dents the land; and fire goes from
+/// one to the other. `who` as in `Voxels.step`.
+pub fn Wrecks.step_on(mut s: Wrecks, mut land: Voxels, mut k: Kit, mut w: phys.World, who: [math.Vec3]) needs { std.tasks.Tasks } {
+    land.before(mut w, who)
+    for b in land.booms { let _ = s.ruins.shatter(mut w, b.0, b.1, joules(b.1, b.2)) }
+    s.undermine(land, w)
+    s.ruins.before(mut w)
+    w.step()
+    land.after(mut w)
+    s.after(mut k, mut w)
+    s.dent(mut land)
+    s.cross_over(mut land, w)
+}
+/// One blast for both: `Voxels.blast`, and what it does to buildings. It throws every loose body once. Returns what it dug, and how many
+/// pieces of buildings came off.
+pub fn Wrecks.blast_on(mut s: Wrecks, mut land: Voxels, mut w: phys.World, at: math.Vec3, radius: f32, power: f32) -> (voxel.Dug, u32) needs { std.tasks.Tasks } {
+    let d = land.tear(mut w, at, radius, power)
+    let n = s.ruins.shatter(mut w, at, radius, joules(radius, power))
+    w.blast(at, radius * 2.0, std.f32.max(power * 60.0, joules(radius, power).sqrt() * 1.6))
+    (d, n)
+}
+fn joules(radius: f32, power: f32) -> f32 { JOULES * std.f32.max(power, 0.0) * radius * radius * radius }
+
+/// Tells the buildings where land went away.
+fn Wrecks.undermine(mut s: Wrecks, land: Voxels, w: phys.World) {
+    let c = land.map.cell
+    for d in land.broken { s.ruins.stir(math.Aabb { min: cell_corner(d.lo, c), max: cell_corner([d.hi[0] + 1, d.hi[1] + 1, d.hi[2] + 1], c) }) }
+    for p in land.loose { if p.born == land.ticks && p.going == 0 { s.ruins.stir(w.bounds(p.body)) } }
+    if land.ticks % WATCH != 0 { return }
+    let _ = s.ruins.footing(0.1 + c * 0.35) { p =>
+        let q = land.map.cell_at(p)
+        land.map.firm(q[0], q[1], q[2])
+    }
+}
+/// Rubble that comes down hard leaves its mark.
+fn Wrecks.dent(s: Wrecks, mut land: Voxels) {
+    if !land.desc.dents { return }
+    let c = land.map.cell
+    let left: u32 = 3
+    for e in s.ruins.events {
+        if left == 0 || !(e.what is .Land) || e.volume < 0.02 { continue }
+        let speed = (2.0 * e.energy / (e.volume * s.ruins.makes[e.stuff.at()].density)).sqrt()
+        let power = blow(speed, land.desc.brittle) * 0.6
+        if power <= 0.5 { continue }
+        let q = land.map.cell_at(e.pos.sub(math.Vec3.new(0.0, c * 0.25, 0.0)))
+        if !land.map.firm(q[0], q[1], q[2]) { continue }
+        left -= 1
+        let d = land.map.dent(e.pos, std.f32.max(e.volume.cbrt() * 0.7, c * 0.6), power)
+        if d.count > 0 { land.tell(d) }
+    }
+}
+/// Blocks that burn light the wood of houses beside them, and houses the blocks.
+fn Wrecks.cross_over(mut s: Wrecks, mut land: Voxels, w: phys.World) {
+    let c = land.map.cell
+    if s.ruins.len() == 0 { return }
+    let turn = land.ticks % CROSS
+    for i in 0..land.map.fires.len() { if i % CROSS == turn { let _ = s.ruins.ignite(w, land.map.middle_of(land.map.fires[i].cell), c * 0.5 + 0.4) } }
+    if land.map.most_fires == 0 { return }
+    for i in 0..s.flames.all.len() {
+        if i % CROSS != turn { continue }
+        let q = land.map.cell_at(s.flames.all[i].pos)
+        let near: [[i32; 3]; 7] = [[0, 0, 0], [0, -1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1], [0, 1, 0]]
+        for n in near { let _ = land.map.kindle([q[0] + n[0], q[1] + n[1], q[2] + n[2]]) }
+    }
+}

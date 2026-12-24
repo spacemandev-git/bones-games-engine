@@ -80,6 +80,8 @@ pub struct Voxels {
     sparks: Vec<math.Vec3> = []
     bangs: Vec<(math.Vec3, f32)> = []
     hisses: Vec<math.Vec3> = []
+    /// Powder that went off in this tick, with its power, for what else stands near.
+    booms: Vec<(math.Vec3, f32, f32)> = []
     /// Where water runs, and how much of it lately; its sound.
     spring: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
     water: f32 = 0.0
@@ -343,6 +345,7 @@ pub fn Voxels.step(mut v: Voxels, mut w: phys.World, who: [math.Vec3]) needs { s
 pub fn Voxels.before(mut v: Voxels, mut w: phys.World, who: [math.Vec3]) needs { std.tasks.Tasks } {
     v.ticks += 1
     v.broken.clear()
+    v.booms.clear()
     v.who = who.to_vec()
     if who.len() > 0 { v.missing = v.map.follow(who[0], v.desc.radius, 1) }
     v.map.tick()
@@ -462,6 +465,7 @@ fn Voxels.shrink(mut v: Voxels, mut w: phys.World, i: u64) {
 /// Powder goes off.
 fn Voxels.burst(mut v: Voxels, mut w: phys.World, at: math.Vec3, radius: f32, power: f32) needs { std.tasks.Tasks } {
     v.bangs.push((at, radius))
+    v.booms.push((at, radius, power))
     let _ = v.blast(mut w, at, radius, power)
 }
 /// Powder in pieces that lie about or fly.
@@ -577,10 +581,13 @@ fn Voxels.fall(mut v: Voxels, mut w: phys.World, p: voxel.Piece, vel: math.Vec3,
 fn Voxels.hold(mut v: Voxels, mut w: phys.World, who: [math.Vec3]) {
     let side = v.map.cell * 32.0
     let near: Vec<(math.Vec3, f32)> = [(p, std.f32.max(3.0, v.map.cell * 3.0)) for p in who]
-    for p in v.loose {
-        if p.going > 0 { continue }
-        let r = math.Vec3.new(p.piece.size[0].to_f32(), p.piece.size[1].to_f32(), p.piece.size[2].to_f32()).length() * 0.5 * v.map.cell
-        near.push((w.center(p.body), r + v.map.cell * 2.0 + w.velocity(p.body).length() * 0.1))
+    // Pieces of the land, and whatever else can move: rubble of a building, a ball, a cart.
+    for i in 0..w.len() {
+        if !w.alive(i) || w.mass(i) <= 0.0 { continue }
+        let b = w.bounds(i)
+        // No shape.
+        if b.min.x > b.max.x { continue }
+        near.push((b.min.add(b.max).scale(0.5), b.max.sub(b.min).length() * 0.5 + v.map.cell * 2.0 + w.velocity(i).length() * 0.1))
     }
     for n in near {
         let (lo, hi) = (n.0.sub(math.Vec3.splat(n.1)).scale(1.0 / side).floor(), n.0.add(math.Vec3.splat(n.1)).scale(1.0 / side).floor())
@@ -815,6 +822,12 @@ fn Voxels.blow_seen(mut v: Voxels, h: geo.Hit, c: voxel.Chip) -> bool {
 }
 /// A blast: a hole with cracks and soot round it, clods that fly, and everything loose near it is thrown outwards. `power` as in `dig`.
 pub fn Voxels.blast(mut v: Voxels, mut w: phys.World, at: math.Vec3, radius: f32, power: f32) -> voxel.Dug needs { std.tasks.Tasks } {
+    let d = v.tear(mut w, at, radius, power)
+    w.blast(at, radius * 2.5, power * 60.0)
+    d
+}
+/// The same without the push on loose bodies.
+fn Voxels.tear(mut v: Voxels, mut w: phys.World, at: math.Vec3, radius: f32, power: f32) -> voxel.Dug needs { std.tasks.Tasks } {
     let (d, clods) = v.map.dig_lumps(at, radius, power, v.desc.rubble)
     if d.count > 0 { v.tell(d) }
     v.dig_loose(mut w, at, radius, power)
@@ -831,7 +844,6 @@ pub fn Voxels.blast(mut v: Voxels, mut w: phys.World, at: math.Vec3, radius: f32
     }
     // What it cut free flies too, so it has to come away first.
     for p in v.map.loose() { v.fall(mut w, p, math.Vec3.ZERO, math.Vec3.ZERO, math.Mat4.from_translation(cell_corner(p.at, v.map.cell)), v.desc.crumbs) }
-    w.blast(at, radius * 2.5, power * 60.0)
     d
 }
 /// The first cell or loose piece a ray meets: a cell with its place, or the number of a piece in `loose`.

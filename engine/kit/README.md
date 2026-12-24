@@ -110,6 +110,8 @@ let _ = wrecks.ruins.blast(mut world, at, 4.0, 2000000.0)   // metres, joules; a
 wrecks.step(mut k, mut world)                            // each tick instead of world.step(); or before(mut world), world.step(), after(mut k, mut world)
 wrecks.draw(mut k, world)                                // before k.show()
 ```
+**Houses on blocks**: `wrecks.step_on(mut land, mut k, mut world, [me])` is the tick of both, `wrecks.blast_on(mut land, mut world, at, radius, power)` one blast for both. Dig the ground from under a house and it hangs on to
+the rest of itself, cracks, and tips into the hole; powder tears its walls, rubble dents the land, fire crosses over. `SCENE=village` of `games/voxel_demo` shows it.
 `step` is `land.before(mut world, [me]); world.step(); land.after(mut world)`: write it out when something else has a part in the same tick. `burden`, `fires`, `flow` in its `MapDesc` make spans creak, wood burn and
 water run ([what each does](../voxel/README.md)); flames, smoke, light, dust and sound come by themselves, and pieces that come to rest straight are land again (`settle: false` leaves them lying); what comes to rest on a player's head breaks up there. Building is `land.map.set`.
 
@@ -144,7 +146,7 @@ For [players who are programs](../../docs/PLAYERS.md) it also tells the camera, 
 | start_third in the browser | 6 MB with its files |
 
 ## Limits
-- With `Voxels` and `Wrecks` in one game write the tick out: `land.before`, `wrecks.before`, `world.step`, `land.after`, `wrecks.after`. Neither is a block in scene files, and a brick palace or castle is more than the 6,000 pieces `ruin` allows.
+- A house of `Wrecks` does not weigh on the blocks under it: a crust of turf over a cave carries it until the crust falls (`burden`). Neither is a block in scene files, and a brick palace or castle is more than the 6,000 pieces `ruin` allows.
 - Four players at one screen, and a game for several is not one over the network: that is `--kind coop`, and the two are not joined.
 - The first player's keys can be changed in the settings, the arrows' only by the game (`bind_right`). Aiming by tilting the gamepad works in games for one.
 - With a finger there is one player. The interface shows the pictures of three cameras at most, models of any number. A mirror seen in another mirror or on a monitor is dull glass.

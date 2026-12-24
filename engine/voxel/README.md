@@ -30,7 +30,7 @@ and noise. `tools/bones new my_game --kind blocks` copies a game made with it. `
 or `palette.paint(color)`. `hard` says what digs it, -1 nothing; `density` its weight; `falls` that it runs like sand;
 `reach=7` how many metres a slab a metre thick spans; `burns=0.45 ash=charcoal:0.25` how readily it catches fire and what is left, here in a quarter of the cells; `bursts=3.2:13` metres and power when it goes off.
 
-**Sketches**: `box tube ball roof stairs beam`, each with `n=` and `step=` for copies; `hollow=1` keeps what is inside, so write `box air` first where land or trees may be; `part NAME … end` and `use NAME turn=90`. Errors name the line.
+**Sketches**: `box tube ball roof stairs beam` (`at` is the lowest corner, of a ball its middle), each with `n=` and `step=` for copies; `hollow=1` keeps what is inside, so write `box air` first where land or trees may be; `part NAME … end` and `use NAME turn=90`. Errors name the line.
 `voxel.read_vox(bytes, palette)?` reads MagicaVoxel files, `voxel.from_model(model, 0.125, palette, [])` turns any mesh into cells, `piece.turned(1)` and `map.stamp(piece, at)` place both.
 
 **Cracks** stay on a block while it is worked on and heal after four seconds of peace; `map.shatter(at, radius, power)` leaves lasting ones and soot round a blast. The latest 8,192 are kept, and saved. They are drawn from numbers in the block shader.
