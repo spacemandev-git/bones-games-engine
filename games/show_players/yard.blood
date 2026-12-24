@@ -41,20 +41,90 @@ fn yard() -> Vec<Block> { [Block { look: p.0, x: p.1, z: p.2, size: math.Vec3.ne
 fn Block.high(b: Block) -> f32 { match b.look { .Parapet | .Wall | .Gate => 5.0, .Hedge => 2.6, _ => b.size.y } }
 fn Block.round(b: Block) -> bool { b.look == .Tree || b.look == .Fountain }
 
-/// The garden as something to walk in; without the rotten piece of the parapet, if `rotten`. Returns the gate too.
-fn garden(rotten: bool) -> (phys.World, u32) {
-    let w = phys.World.new()
-    let floor = w.box(math.Vec3.new(WIDE * 2.0 + 1.2, 1.0, DEEP * 2.0 + 1.2))
-    let _ = w.add(phys.BodyDesc { shape: floor, kind: .Static, pos: math.Vec3.new(0.0, -0.5, 0.0) })
-    let gate: u32 = 0
+/// The garden as something to walk in: boxes and round things on a flat floor. Simple, because five games of it run in one page, far ahead of the picture.
+struct Solid { x: f32, z: f32, half_x: f32, half_z: f32, high: f32, round: bool }
+/// Without the rotten piece of the parapet, if `rotten`. The gate is the last.
+fn garden(rotten: bool) -> Vec<Solid> {
     let all = yard()
-    for i in 0..all.len() {
-        if rotten && i == ROTTEN { continue }
-        let b = all[i]
-        let h = b.high()
-        let shape = if b.round() { w.cylinder(b.size.x * 0.5, h) } else { w.box(math.Vec3.new(b.size.x, h, b.size.z)) }
-        let id = w.add(phys.BodyDesc { shape, kind: .Static, pos: math.Vec3.new(b.x, h * 0.5, b.z) })
-        if i == GATE { gate = id }
+    let out = [all[i].solid() for i in 0..all.len() if i != GATE && !(rotten && i == ROTTEN)]
+    out.push(all[GATE].solid())
+    out
+}
+fn Block.solid(b: Block) -> Solid { Solid { x: b.x, z: b.z, half_x: b.size.x * 0.5, half_z: b.size.z * 0.5, high: b.high(), round: b.round() } }
+
+const BODY: f32 = 0.32
+const FALL: f32 = 9.81
+/// Metres one jumps, so that a crate can be climbed.
+const LEAP: f32 = 1.05
+/// The floor reaches a little beyond the parapet.
+const EDGE: f32 = 0.6
+/// Feet on the floor, on a crate, or in the air.
+@derive(Copy) struct Walker { pos: math.Vec3, vel: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, grounded: bool = true }
+/// One tick towards `go`, metres per second.
+fn Walker.step(mut w: Walker, solids: [Solid], go: math.Vec3, jump: bool) {
+    let k: f32 = 0.35
+    w.vel = math.Vec3.new(w.vel.x + (go.x - w.vel.x) * k, if jump && w.grounded { (2.0 * FALL * LEAP).sqrt() } else { w.vel.y - FALL * TICK }, w.vel.z + (go.z - w.vel.z) * k)
+    let was = w.pos.y
+    let p = w.pos.add(w.vel.scale(TICK))
+    let floor: f32 = if p.x.abs() < WIDE + EDGE && p.z.abs() < DEEP + EDGE && was > -0.01 { 0.0 } else { -1.0e9 }
+    for s in solids {
+        let (dx, dz) = (p.x - s.x, p.z - s.z)
+        if dx.abs() > s.half_x + BODY || dz.abs() > s.half_z + BODY { continue }
+        // The nearest point of the thing, and how far away that is.
+        let (nx, nz) = (dx - dx.clamp(-s.half_x, s.half_x), dz - dz.clamp(-s.half_z, s.half_z))
+        let far = if s.round { std.f32.hypot(dx, dz) - s.half_x } else { std.f32.hypot(nx, nz) }
+        if far >= BODY { continue }
+        if was >= s.high - 0.02 {
+            floor = floor.max(s.high)
+            continue
+        }
+        if s.round {
+            let out = (s.half_x + BODY) / (far + s.half_x).max(0.001)
+            p.x = s.x + dx * out
+            p.z = s.z + dz * out
+        } else if far > 0.0 {
+            p.x += nx * (BODY / far - 1.0)
+            p.z += nz * (BODY / far - 1.0)
+        } else if s.half_x - dx.abs() < s.half_z - dz.abs() { p.x = s.x + (s.half_x + BODY) * dx.signum() } else { p.z = s.z + (s.half_z + BODY) * dz.signum() }
     }
-    (w, gate)
+    w.grounded = p.y <= floor && w.vel.y <= 0.0
+    if w.grounded {
+        p.y = floor
+        w.vel.y = 0.0
+    }
+    w.pos = p
+}
+/// Whether something stands between two points.
+fn hidden(solids: [Solid], from: math.Vec3, to: math.Vec3) -> bool {
+    let d = to.sub(from)
+    solids.any({ s =>
+        let (near, far) = (0.0f32, 1.0f32)
+        for a in [(from.x, d.x, s.x - s.half_x, s.x + s.half_x), (from.y, d.y, 0.0, s.high), (from.z, d.z, s.z - s.half_z, s.z + s.half_z)] {
+            if a.1.abs() < 1.0e-6 {
+                if a.0 < a.2 || a.0 > a.3 { far = -1.0 }
+                continue
+            }
+            let (t0, t1) = ((a.2 - a.0) / a.1, (a.3 - a.0) / a.1)
+            near = near.max(t0.min(t1))
+            far = far.min(t0.max(t1))
+        }
+        near < far
+    })
+}
+/// Where two and a half seconds of walking lead, with a jump after five ticks.
+fn walked(from: math.Vec3, go: math.Vec3, rotten: bool, jump: bool) -> math.Vec3 {
+    let w = Walker { pos: from }
+    let all = garden(rotten)
+    for i in 0..150 { w.step(all.view_of(), go, jump && i == 5) }
+    w.pos
+}
+test "one walks round things, climbs a crate, and falls only where the parapet is rotten" {
+    let east = walked(math.Vec3.new(10.6, 0.0, 3.4), math.Vec3.new(PACE, 0.0, 0.0), false, false)
+    assert east.x < 11.7 && east.y == 0.0
+    assert walked(math.Vec3.new(10.6, 0.0, 3.4), math.Vec3.new(PACE, 0.0, 0.0), true, false).y < -5.0
+    // Against the crate at the west: without a jump one stays before it, with one one gets over it, or onto it.
+    assert walked(math.Vec3.new(-10.4, 0.0, 2.2), math.Vec3.new(0.0, 0.0, -PACE), false, false).z > 1.9
+    assert walked(math.Vec3.new(-10.4, 0.0, 2.6), math.Vec3.new(0.0, 0.0, -PACE), false, true).z < 1.2
+    // The fountain is round: one that comes a little beside its middle slides past.
+    assert walked(math.Vec3.new(-0.2, 0.0, 2.4), math.Vec3.new(0.0, 0.0, -PACE), false, false).z < -2.0
 }
