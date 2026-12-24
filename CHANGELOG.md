@@ -75,6 +75,14 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - A game packed with `tools/pack.sh` shows its loading screen until the eighth picture. It went after the third, and a game that then built its world stood there black.
 - The web site shows the six new packages of 0.4 with pictures, and `tools/test.sh site` tells when its page lacks one.
 
+### Faster
+- Particles (`vfx`) in Chrome: their sort no longer lets the GPU choose the size of its sixteen steps, each of which Chrome checked with work of its own. In a scene with particles that halves what the browser spends on a frame's commands.
+- In Chrome and Edge, passes that are the same from frame to frame, shadows and still scenery above all, are recorded once and then sent with a single call (render bundles). A village sends 560 draws and 290 bind groups a frame there instead of 1,950 and 2,500, and in most demos the browser reads a frame's commands in a third of the time or less.
+- A frame reaches a browser's GPU in one or two submits instead of three; two players on one screen take four instead of seven.
+- A browser on a weak graphics card no longer piles up frames: at most three are on their way once the card falls behind. Before, there were a hundred, and a press showed on the screen seconds later.
+- `vgeo` with a queue of at most 65,536 `nodes`: the walk down its hierarchy is dispatched directly, 12 checked dispatches a frame fewer in a browser.
+- `Cmd.group` and `group_at` leave out a group that is bound already, natively too: a village sends 1,700 commands a frame fewer.
+
 ## [0.4.0] - 2026-12-23
 
 ### Added
