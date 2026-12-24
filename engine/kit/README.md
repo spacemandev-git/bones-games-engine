@@ -112,6 +112,7 @@ Without code, a building of a scene file breaks when it says so: `building kind=
 an edit of the file builds only that house anew, and people find the way through a hole in its wall within half a second. Cars and whatever else is heavy and fast break it by themselves; for the rest there are
 `level.blast(at, 4.0, 2000000.0)`, `level.hit(at, dir, 1000.0)`, `level.ignite(at, 0.5)` and `level.douse(at, 2.5)`, which do nothing in a scene without such houses. More is in `level.wrecks[0]`.
 Wood and thatch burn: `ignite` starts at one place, the fire climbs, eats the roof and goes out by itself, and leaves walls with soot, chimneys and black posts.
+Every material cracks, breaks and lands with a sound of its own, deeper for larger pieces and louder for harder blows; what bears too much groans, more rarely the longer nothing breaks. They were tuned by spectrum and loudness, not by ear.
 
 `kit.blueprint(house)` is the text `ruin` builds it from, to change before `wrecks.add`. Rooms, walls, windows, floors, stairs, hipped roofs and chimneys are those of the house. Its outer doors are shut
 until something breaks them in: three blows of 1,000 J or two of 2,000, `wrecks.ruins.hit(mut world, at, dir, joules)`. Curved and broken roofs become straight; porches, dormers and furniture stay behind. A cottage has about 750 pieces and is ready in 40 ms, a house of three storeys 2,800 in 190 ms: make them while loading. `games/wreck_demo` is a street of five, 10,400 pieces: blowing up two costs at most 7.9 ms a tick.

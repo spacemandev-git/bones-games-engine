@@ -21,8 +21,7 @@ pub struct Wrecks {
     n: u32 = 0
     /// Where dust rose lately, and ticks until it may again.
     spots: Vec<(math.Vec3, u32)> = []
-    /// Ticks until the next groan.
-    hush: u32 = 0
+    crash: Crash = Crash {}
     /// The effect of each flame, by its number, and the noise of all of them.
     flames: ruin.Flames = ruin.Flames {}
     lit: Vec<(u32, vfx.Playing)> = []
@@ -51,13 +50,10 @@ const COATINGS: [(str, math.Vec3, f32); 17] = [
 /// Most flames drawn at a time: they stand farther apart and are larger when more burns.
 const FLAMES: u32 = 20
 const STRAW: math.Vec3 = math.Vec3 { x: 0.33, y: 0.25, z: 0.135 }
-const STRENGTHS: [f32; 3] = [0.25, 0.6, 1.0]
 
 pub fn Wrecks.new(mut k: Kit, mut w: phys.World, o: ruin.Options) -> Wrecks needs { rhi.Host } {
     for e in ["masonry_puff", "dust_billow", "splinters", "glass_shards", "house_fire"] { k.add_effect(e, vfx.preset(e) ?? vfx.Effect {}) }
-    for s in [("wreck creak", "slow wood creak"), ("wreck groan", "low stone grinding rumble"), ("wreck fall", "heavy stone landslide rumble"), ("wreck glass", "glass shatter"), ("wreck fire", "fire")] { k.sound(s.0, s.1) }
-    for m in [("stone", geo.ROCK), ("wood", geo.WOOD)] { for e in 0..3u64 { for take in 0..3u32 { k.add_sound("wreck ${m.0} $e $take", mixer.Sfx.impact(m.1, geo.ROCK, STRENGTHS[e], take * 7 + 3)) } } }
-    let s = Wrecks { ruins: ruin.Ruins.new(mut w, o) }
+    let s = Wrecks { ruins: ruin.Ruins.new(mut w, o), crash: Crash.new(mut k) }
     for q in COATINGS {
         s.skins.push(match s.bake(q.0) {
             .Some(b) => match b.map {
@@ -101,6 +97,7 @@ fn paint_of(h: town.House) -> Paint {
 }
 /// The same for a plan, such as one of your own meshes cut with `cloth.fracture`.
 pub fn Wrecks.put(mut s: Wrecks, mut k: Kit, mut w: phys.World, p: ruin.Plan, paint: Paint, pos: math.Vec3, yaw: f32) -> u32 needs { rhi.Host } fails { ruin.Bad } {
+    s.crash.learn(mut k, p)
     let id = s.ruins.add(mut w, p, pos, math.Quat.from_rotation_y(yaw))?
     let tiles: Vec<f32> = [c.tile for c in s.skins]
     let view = ruin.View.new([p.clone()], id, tiles)
@@ -158,8 +155,8 @@ pub fn Wrecks.draw(mut s: Wrecks, mut k: Kit, w: phys.World) needs { rhi.Host } 
 fn Wrecks.tell(mut s: Wrecks, mut k: Kit) {
     for q in mut s.spots { q.1 -= 1 }
     s.spots = [q for q in s.spots if q.1 > 0]
-    if s.hush > 0 { s.hush -= 1 }
-    let (clouds, sounds): (u32, u32) = (0, 0)
+    s.crash.hear(mut k, s.ruins.events)
+    let clouds: u32 = 0
     // When a house goes up there are hundreds: take them from all over it, and make fewer, larger clouds.
     let n = s.ruins.events.len()
     let (many, jump) = (n > 60, if n % 37 == 0 { 41u64 } else { 37 })
@@ -177,10 +174,6 @@ fn Wrecks.tell(mut s: Wrecks, mut k: Kit) {
                     let up = e.dir.scale(0.6).add(math.Vec3.new(0.0, 0.8, 0.0)).normalize_or_zero()
                     let _ = k.burst_as(if wood { "splinters" } else if e.stuff is .Glass { "glass_shards" } else if many { "dust_billow" } else { "masonry_puff" }, vfx.Place { pos: e.pos, dir: up, scale: (0.5 + size * 1.7).clamp(0.6, 1.7), tint, seed: s.n })
                 }
-                if sounds < 3 {
-                    sounds += 1
-                    if e.stuff is .Glass { k.play("wreck glass", mixer.Play { gain: 0.5, pitch: 0.9 + 0.05 * (s.n % 7).to_f32(), place: there }) } else { s.knock(mut k, e.pos, wood, 0.5) }
-                }
             }
             .Land => {
                 let loud = (e.energy.max(1.0).ln() / 11.0 - 0.15).clamp(0.0, 1.0)
@@ -188,23 +181,15 @@ fn Wrecks.tell(mut s: Wrecks, mut k: Kit) {
                     clouds += 1
                     let _ = k.burst_as(if e.energy > 9000.0 { "dust_billow" } else { "masonry_puff" }, vfx.Place { pos: e.pos, scale: (loud * 1.35).clamp(0.5, 1.5), tint, alpha: 0.85, seed: s.n })
                 }
-                if loud > 0.1 && sounds < 4 {
-                    sounds += 1
-                    s.knock(mut k, e.pos, wood, loud)
-                }
             }
-            .Creak => { if s.hush == 0 {
-                s.hush = 22
-                k.play(if wood { "wreck creak" } else { "wreck groan" }, mixer.Play { gain: 0.7, pitch: 0.75 + 0.06 * (s.n % 6).to_f32(), place: there })
-            } }
             .Fall => {
-                if e.volume > 0.3 { k.play("wreck fall", mixer.Play { gain: (e.volume * 0.25).clamp(0.3, 1.0), place: there }) }
+                if e.volume > 0.3 { k.play(if wood { "wreck give" } else { "wreck slide" }, mixer.Play { gain: (0.35 + 0.2 * size).clamp(0.4, 1.0), pitch: (1.25 - 0.22 * size).clamp(0.6, 1.2), place: there }) }
                 if clouds < 7 && s.free(e.pos, 1.0, 20) {
                     clouds += 1
                     let _ = k.burst_as("dust_billow", vfx.Place { pos: e.pos, scale: (0.4 + size * 0.5).clamp(0.5, 1.4), tint, alpha: 0.6, seed: s.n })
                 }
             }
-            .Crack | .Catch | .Ash => {}
+            .Creak | .Crack | .Catch | .Ash => {}
         }
     }
 }
@@ -243,7 +228,4 @@ fn Wrecks.free(mut s: Wrecks, p: math.Vec3, near: f32, ticks: u32) -> bool {
     for q in s.spots { if q.0.distance(p) < near { return false } }
     s.spots.push((p, ticks))
     true
-}
-fn Wrecks.knock(s: Wrecks, mut k: Kit, p: math.Vec3, wood: bool, loud: f32) {
-    k.play("wreck ${if wood { "wood" } else { "stone" }} ${(loud * 2.99).to_u32()} ${s.n % 3}", mixer.Play { gain: 0.35 + 0.65 * loud, pitch: (if wood { 0.95f32 } else { 0.7 }) + 0.05 * (s.n % 8).to_f32(), place: .Some(mixer.Place { pos: p, near: 5.0, far: 160.0 }) })
 }
