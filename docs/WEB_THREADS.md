@@ -12,7 +12,7 @@ and the canvas is handed to it (`transferControlToOffscreen`). `play` is the gam
 | | |
 | --- | --- |
 | Input | goes to the worker as it happens, by the page's clock. Moves of the mouse are taken from `pointerrawupdate` where a browser has it: the others tell them once a picture, which comes too late for the frame of a worker. |
-| Files | are fetched by the page and handed over, so a page that packs its files (`site/player.html`) sees every request. |
+| Files | are fetched by the page and handed over, so a page that packs its files (`site/player.html`) sees every request. The page compiles the game's file while it comes, from the first moment on, and hands the finished module over: the worker starts and gets its graphics card meanwhile. |
 | Sound | goes from the worker straight to the sound card's thread, past the page. |
 | Saves | are all read before the game starts. A write is there for the game at once and on its way to the page's `localStorage` in the same moment. |
 | Sockets | belong to the worker. Lines of WebRTC exist only on pages, so the page passes them on. |
@@ -39,8 +39,8 @@ reaches the picture up to one frame later, if the page is idle.
 
 **A page of your own round the game** talks to it through `window.bones` and events on the canvas, as before. It cannot reach the game's memory or its
 graphics card. Whoever needs that puts `BONES_WORKER=0` into the address. While the game starts and builds its
-world, perhaps for seconds in one long frame, the page is free: show there that something is going on until `bones.frames` is 8 or so, as
-`engine/rhi/web/index.html` does.
+world, perhaps for seconds in one long frame, the page is free: show there that something is going on until `bones.frames` is 8 or so and `bones.busy()` is false: while a game starts, that means nothing
+is missing from its picture any more. `engine/rhi/web/index.html` does so, and waits for `busy` 1.5 seconds at most.
 
 ## Helpers
 `par.chunks` runs on several threads in a browser too, with no change to the game and with the same bits. The game's own
