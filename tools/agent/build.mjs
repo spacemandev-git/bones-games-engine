@@ -63,7 +63,7 @@ export async function lint(ctx, pkg) {
 function stamp(g) {
   const h = createHash('sha256'), add = f => { const s = statSync(f); h.update(`${f}:${s.mtimeMs}:${s.size}\n`) }
   const walk = d => { for (const e of readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : 1)) if (e.isDirectory()) { if (e.name !== 'third_party') walk(join(d, e.name)) } else if (e.isFile()) add(join(d, e.name)) }
-  for (const d of ['engine', 'organs', join('games', g)]) if (existsSync(join(ROOT, d))) walk(join(ROOT, d)); for (const f of ['package.lock', 'workspace.blood', 'tools/build-web.sh']) add(join(ROOT, f)); return h.digest('hex')
+  for (const d of ['engine', 'organs', join('games', g)]) if (existsSync(join(ROOT, d))) walk(join(ROOT, d)); for (const f of ['package.lock', 'workspace.blood', 'tools/build-web.sh', 'tools/wasm-ld.sh', 'tools/wasm-ld-threads.sh', 'tools/wasm/held.mjs']) add(join(ROOT, f)); return h.digest('hex')
 }
 /// Where a program is started from. macOS keeps compiled shaders between runs only for programs with a bundle identity;
 /// all sessions share one name for a game, so they share its shaders.
