@@ -81,10 +81,9 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `water.Sea.tick`: the six transforms are shared among the threads of a browser.
 - `cloth` rules out most things a body could touch with three products each.
 - `model`: making a solid coarser (`reduce`, and with it every level of detail) no longer asks for memory at each edge it weighs, 27 times less in all for a level with a sculpted figure, and threads share the weighing.
-- `model.Kit.finish`, and with it every level and start kit made of recipes: the baked shade of all parts of a model is shared among the threads at once, not part by part. `Bake.refine` no longer asks again about edges it left whole.
+- `model.Kit.finish`, and with it every level and start kit made of recipes: the baked shade of all parts of a model is shared among the threads at once, not part by part: scenes of small things are built in two thirds of the time with four threads. `Bake.refine` no longer asks again about edges it left whole.
 - `ui`: the fonts are unpacked faster when a game starts.
 - Building a world: `geo.Heights.height`, the flood that finds where water flows (`terrain`), the rounds in which plants find their places (`foliage`), paths and roads (`foliage`, `town`), walkable ground (`nav`) and the waves along a shore (`water.Shore.trace`) do less for the same result.
-- A browser page no longer stands still while a game starts, shows until its eighth picture that it is at work, and a busy page no longer holds up the game's pictures ([numbers](docs/PERFORMANCE.md)).
 - Games in the browser are a tenth to a third smaller, so they load sooner: `start_third` has 7.4 MB of wasm instead of 11.3, the starter 5.2 instead of 6.2. The build leaves out the parts of the engine that no file of the game names, such as castles, cars or FBX (`docs/PERFORMANCE.md`, Size). A level that names one later needs a new build; the log says so.
 - The colours of the clear sky are worked out again only when the sun, the haze or the height of the camera changed, not for every picture.
 - The web site draws its 3D demos with at most the pixels of a full HD screen on fine displays such as a MacBook's, less than half of what it drew before: the meadow is smooth from its first second, and the title of The Last Lamps holds 60 pictures a second. A demo that stays under 45 gets a smaller picture, and has its pixels back when that does not help.
@@ -93,7 +92,6 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Shaders that nothing uses yet are not read before the first picture: a game brings one to three megabytes of them.
 - `kit.Kit.actor` and `cast.Actor.new` no longer copy the triangles and pictures of a character for every actor. Of actors with the same name and wishes only the first has `cast.models`.
 - `terrain`: `ViewDesc.fine` is a shader of its own, so land without it compiles about three times as fast.
-- `model.Kit.finish` shares the shade of a whole model out among the threads, where it took one part at a time: scenes of small things are built in two thirds of the time with four threads.
 - `terrain`: the noise under land and rocks takes four corners at once. Every bit is as before.
 - `terrain`: loose ground slides four samples at a time, and water finds its way with fewer checks. Rough land with `thermal` steps is ready sooner, bit for bit the same.
 - `mixer.Mixer.add_recipes` renders many sounds at once, on all threads. `add_recipe` stays as it was.
