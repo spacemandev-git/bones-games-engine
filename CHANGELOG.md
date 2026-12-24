@@ -58,6 +58,15 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Games in the browser are a tenth to a third smaller, so they load sooner: `start_third` has 7.4 MB of wasm instead of 11.3, the starter 5.2 instead of 6.2. The build leaves out the parts of the engine that no file of the game names, such as castles, cars or FBX (`docs/PERFORMANCE.md`, Size). A level that names one later needs a new build; the log says so.
 - The colours of the clear sky are worked out again only when the sun, the haze or the height of the camera changed, not for every picture.
 - The web site draws its 3D demos with at most the pixels of a full HD screen on fine displays such as a MacBook's, less than half of what it drew before: the meadow is smooth from its first second, and the title of The Last Lamps holds 60 pictures a second. A demo that stays under 45 gets a smaller picture, and has its pixels back when that does not help.
+- Surfaces under `gi` find their bounce light with six reads of the screen textures instead of eight: 0.6 to 0.9 ms of `village` and `show_ruins` (M4, 1920x1080).
+- The ground under `foliage` works out its relief from the slope of its noise instead of from three looks: 0.3 ms of a meadow (M4, 1920x1080).
+- `terrain` finds mip levels and shifts of its materials once for a pixel, not once for every read: 0.1 ms.
+- A sky that eases on spreads its reflections over three frames: 0.1 ms in a typical one, where every third took 0.8 (M4).
+- Sun shadows leave out half of their search where the first looks agree: 1 ms of `show_jungle`. `Post.soft_sun: false` leaves out all of it, 2.2 ms there, and `Post.shadow_rest` keeps the farther shadow maps for longer (M4, 1920x1080).
+- Pictures drawn at a `Post.scale` below 1 are enlarged with fewer reads, four in calm places and twelve elsewhere: 1.94 → 0.48 ms (M4, 1920x1080).
+- `Post.fine_edges: false` lets the GPU average the samples of a pixel itself, which saves an Apple GPU 0.5 to 0.7 ms at 1920x1080. The last pass of the scene no longer writes back depth that nobody reads.
+- Occlusion is looked for once in 3 x 3 pixels instead of 2 x 2 in pictures of 1600 lines or more, whose pixels are small: 1 to 2 ms at 3024x1964 (M4). `Post.ao_step` sets it.
+- Shaders have the code for bounce light only once a game attaches a volume of `gi`. Chrome on an M4 paid for it in every lit pixel: `show_beacons` 18.5 → 14.1 ms a frame, `start_third` 13.6 → 11.8, `starter` 13.2 → 11.8 (1920x1080). `rhi.part(name)` does the same for parts of your own shaders.
 
 ### Fixed
 - `sprite`: a new `Actor` no longer drops the time of its first `tick`, so one made for a single picture shows its clip at that time. The letters and the moths at the lamps of `show_sprites` move now. Clips begun with `play` or `again` are as they were.
@@ -73,17 +82,6 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - In a browser, a game stopped by one of its helper threads names the reason in the console. Before, only `unreachable` came from the thread that waited for it.
 - In a browser, a click was lost when the game had caught the mouse and the mouse lay still.
 - The web site shows the six new packages of 0.4 with pictures, and `tools/test.sh site` tells when its page lacks one.
-
-### Faster
-- Surfaces under `gi` find their bounce light with six reads of the screen textures instead of eight: 0.6 to 0.9 ms of `village` and `show_ruins` (M4, 1920x1080).
-- The ground under `foliage` works out its relief from the slope of its noise instead of from three looks: 0.3 ms of a meadow (M4, 1920x1080).
-- `terrain` finds mip levels and shifts of its materials once for a pixel, not once for every read: 0.1 ms.
-- A sky that eases on spreads its reflections over three frames: 0.1 ms in a typical one, where every third took 0.8 (M4).
-- Sun shadows leave out half of their search where the first looks agree: 1 ms of `show_jungle`. `Post.soft_sun: false` leaves out all of it, 2.2 ms there, and `Post.shadow_rest` keeps the farther shadow maps for longer (M4, 1920x1080).
-- Pictures drawn at a `Post.scale` below 1 are enlarged with fewer reads, four in calm places and twelve elsewhere: 1.94 → 0.48 ms (M4, 1920x1080).
-- `Post.fine_edges: false` lets the GPU average the samples of a pixel itself, which saves an Apple GPU 0.5 to 0.7 ms at 1920x1080. The last pass of the scene no longer writes back depth that nobody reads.
-- - Occlusion is looked for once in 3 x 3 pixels instead of 2 x 2 in pictures of 1600 lines or more, whose pixels are small: 1 to 2 ms at 3024x1964 (M4). `Post.ao_step` sets it.
-- - Shaders have the code for bounce light only once a game attaches a volume of `gi`. Chrome on an M4 paid for it in every lit pixel: `show_beacons` 18.5 → 14.1 ms a frame, `start_third` 13.6 → 11.8, `starter` 13.2 → 11.8 (1920x1080). `rhi.part(name)` does the same for parts of your own shaders.
 
 ## [0.4.0] - 2026-12-23
 
