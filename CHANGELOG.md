@@ -8,7 +8,12 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ## [Unreleased]
 
+### Added
+- `agent.Inside`: a game that another part of the same program plays, with senses and promises, natively and in a browser.
+- `pilot` and `tester`: the players of `tools/bones record` and `tools/bones players` without the processes around them. They learn the keys, find ways, look for faults and prove them in any game that answers a function, so also inside a page.
+
 ### Changed
+- For programs that used the packages behind the tools: `Spot`, `State`, `Player`, `Model` and what belongs to them moved from `record` to `pilot`; `Body`, `Role`, `Team`, `Finding` and what belongs to them from `players` to `tester`. They ask the game through a function now.
 - This version is made for Blood 0.0.22. In your checkout: `git pull`, then `blood pkg fetch`; the compiler comes by itself. A project in a folder of its own: `blood toolchain use 0.0.22`, then `blood pkg lock`.
 - Blood 0.0.22 refuses to read a `priv` field of another package (`sealed_field_read`), which it let pass before. If your game does, call the function that package has for it, or keep the value yourself. No public field of Bones changed.
 
