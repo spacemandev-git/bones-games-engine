@@ -1,0 +1,550 @@
+/// What a world model learns from, live. A rainy street to walk in; a line to drag, with the picture on one side and the truth behind every pixel on
+/// the other; a strip of pictures with the action between them; another street from every number; and four futures of one moment.
+namespace show_worlds
+
+pub struct Game {
+    k: kit.Kit
+    night: show_neon.Night
+    glass: Glass
+    wall: gfx.Wall = gfx.Wall {}
+    quality: app.Quality
+    /// What is built before the first picture: pipelines, the first street, sounds.
+    step: u32 = 0
+    /// Sounds made so far.
+    made: u32 = 0
+    ready: bool = false
+    play: Option<show_neon.Play> = Option.None
+    next: Next
+    strip: Strip = Strip {}
+    hands: Hands = Hands {}
+    futures: Option<Futures> = Option.None
+    /// The number of this world.
+    v: u64 = 0
+    /// Another world was asked for, and one is entered at the end of this frame.
+    wanted: bool = false
+    enter: bool = false
+    /// Seconds since the last world began to slide away.
+    swept: f32 = 10.0
+    /// Where the line stands, 0..1, and the layer beside it, the one before, and how far they have blended.
+    line: f32 = 0.55
+    layer: u32 = 1
+    before: u32 = 1
+    blend: f32 = 1.0
+    /// The visitor has walked or looked; and has moved the line or chosen a layer. Until then the demo shows itself.
+    walked: bool = false
+    chose: bool = false
+    age: f32 = 0.0
+    act: Act = Act {}
+    turned: f32 = 0.0
+    run: bool = false
+    /// Seconds in which the hint fades.
+    hint: f32 = 1.0
+    quality_was: u64 = 2
+    muted: bool = false
+    /// How often "Restart" was chosen in the menu, as far as it has been answered.
+    again: u32 = 0
+}
+
+pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
+    let k = kit.Kit.open(kit.KitDesc { title: "Worlds", tagline: "What a world model learns from", sky: false, mouse_look: false, touch_controls: false })
+    k.bind("run", "Run", app.KEY_LSHIFT, kit.PAD_L3)
+    k.bind("line_left", "Line to the left", app.KEY_Q, kit.PAD_L1)
+    k.bind("line_right", "Line to the right", app.KEY_E, kit.PAD_R1)
+    k.bind("layer", "Next layer", app.KEY_TAB, kit.PAD_X)
+    k.bind("world", "Another world", KEY_N, kit.PAD_Y)
+    k.bind("what", "What if", app.KEY_F, kit.PAD_B)
+    k.bind("choose", "Go on from there", app.KEY_ENTER, kit.PAD_A)
+    k.ready()
+    k.agent.loading(mut k.app)
+    if app.env("TOUCH") is .Some(_) { k.ui.touch = true }
+    // The demo is the menu: it begins at once.
+    if k.menu == .Title { k.start() }
+    let n = show_neon.Night.new()
+    k.frame.post = gfx.Post { auto_exposure: 0.25, min_ev: -1.0, max_ev: 1.2, bloom: 0.085, bloom_spread: 0.72, contrast: 1.06, saturation: 1.05, highlights: 0.62, shadows: 0.98, lift: v3(0.001, 0.0025, 0.002), vignette: 0.24, ao: 0.8, ao_radius: 0.7, sharpen: 0.25 }
+    let g = Game { night: n, glass: Glass.new(), next: Next.new(), quality: app.Quality.start(), v: number("WORLD", FIRST), quality_was: k.settings.quality, k }
+    g.next.begin(g.v)
+    if app.env("LAYER") is .Some(_) {
+        g.layer = number("LAYER", 1).to_u32() % 5
+        g.before = g.layer
+        g.chose = true
+    }
+    if app.env("LINE") is .Some(_) {
+        g.line = number("LINE", 55).to_f32() / 100.0
+        g.chose = true
+    }
+    g
+}
+/// The number of the world in which one begins.
+const FIRST: u64 = 4
+/// Seconds in which the courier only walks on, when a visitor has just come.
+const STROLL: f32 = 11.0
+const KEY_N: u32 = 17
+fn number(name: str, other: u64) -> u64 needs { rhi.Plat } { std.num.parse_u64(app.env(name) ?? "") ?? other }
+
+/// One piece of what must stand before the first picture. True when all of it does.
+fn build(mut g: Game) -> bool needs { rhi.Host, rhi.Plat } {
+    let i = g.step
+    g.step += 1
+    if i == 0 {
+        g.night.lend(mut g.k.frame)
+        g.k.frame.set_sky(gfx.Sky { wgsl: SKY })
+        return false
+    }
+    if i < 5 {
+        let _ = g.night.build(g.k.frame, i - 1)
+        return false
+    }
+    if g.next.stage != .Ready && g.next.stage != .Given {
+        g.next.work()
+        return false
+    }
+    if g.play is .None {
+        g.night.make_fish()
+        let town = show_neon.street_of(g.v)
+        // Models, figures and effects; the street itself comes with `give`.
+        town.goals = [show_neon.Goal { at: math.Vec3.ZERO, sign: math.Vec3.ZERO, door: math.Vec3.ZERO, color: math.Vec3.ONE, side: 1.0, group: 1 } for _ in 0..3]
+        let p = show_neon.Play.new(mut g.k.batch, g.k.frame, move town)
+        g.next.give(mut g.night, mut p)
+        g.play = .Some(move p)
+        settle(mut g)
+        return false
+    }
+    let p = g.play.take() ?? { return true }
+    let done = g.k.app.headless || sounds(mut g, mut p)
+    g.made += 1
+    g.play = .Some(move p)
+    if done { g.next.begin(g.v + 1) }
+    done
+}
+/// Makes one sound. They belong to the mixer of the kit, which the menu turns up and down.
+fn sounds(mut g: Game, mut p: show_neon.Play) -> bool {
+    std.mem.swap(mut g.k.mix, mut p.sounds.mix)
+    let done = p.sounds.prepare(g.made)
+    std.mem.swap(mut g.k.mix, mut p.sounds.mix)
+    done
+}
+/// What a world changes besides its street.
+fn settle(mut g: Game) {
+    g.night.marks = true
+    g.k.frame.cut()
+    let h = hours()[hour_of(g.v)]
+    let sky = gfx.Environment { sun_dir: v3(0.1, -1.0, 0.1), sun_color: math.Vec3.ZERO, zenith: h.zenith, horizon: h.horizon, shadow_distance: 30.0, wind: v3(0.6, 0.0, 0.3), exposure: h.exposure }
+    g.k.env = sky
+    for f in [("world", "${g.v}"), ("what", std.text.join(facts(g.v), ", "))] { g.k.agent.varied(f.0, f.1) }
+}
+pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    if !g.k.begin() { return }
+    if !g.ready {
+        let from = rhi.Plat.now_ms()
+        g.ready = build(mut g)
+        while !g.ready && (g.k.app.headless || g.step >= 5 && rhi.Plat.now_ms() - from < 12.0) { g.ready = build(mut g) }
+        if !g.ready {
+            g.k.agent.loading(mut g.k.app)
+            if !g.k.drawing() { return }
+            g.night.wait(g.k.app.w, g.k.app.h, 0.1 + 0.8 * g.next.done(), g.k.app.time.to_f32())
+            let c = rhi.Cmd.new()
+            return g.k.show_flat(mut c)
+        }
+    }
+    let p = g.play.take() ?? { return }
+    if g.k.agent.variant() is .Some(v) {
+        g.next.drop()
+        g.next.begin(v)
+        while g.next.stage != .Ready { g.next.work() }
+        arrive(mut g, mut p)
+    }
+    if g.k.restarts() != g.again { restart(mut g) }
+    ask(mut g, mut p)
+    simulate(mut g, mut p)
+    prepare(mut g)
+    if g.k.drawing() { draw(mut g, mut p) }
+    g.play = .Some(move p)
+    let e = rhi.take_error()
+    if e.len() > 0 { app.log("GPU: ${e}") }
+}
+/// The same world from its beginning.
+fn restart(mut g: Game) needs { rhi.Host } {
+    if g.futures.is_some() { return leave(mut g, 4) }
+    g.again = g.k.restarts()
+    g.next.drop()
+    g.next.begin(g.v)
+    g.wanted = true
+}
+/// The street that was built meanwhile takes the place of the old one, and the one after it is begun.
+fn arrive(mut g: Game, mut p: show_neon.Play) needs { rhi.Host } {
+    g.v = g.next.v
+    g.next.give(mut g.night, mut p)
+    settle(mut g)
+    g.strip.jump()
+    g.wanted = false
+    g.enter = false
+    g.swept = 0.0
+    g.next.begin(g.v + 1)
+}
+/// Builds a little of the next street, or as much as fits when somebody waits for it.
+fn prepare(mut g: Game) needs { rhi.Host, rhi.Plat } {
+    if g.wanted && g.next.stage != .Ready {
+        let from = rhi.Plat.now_ms()
+        // Without a window it is there at once, so that the same keys give the same game on every machine.
+        while g.next.stage != .Ready && (g.k.app.headless || rhi.Plat.now_ms() - from < 9.0) { g.next.work() }
+    } else if g.swept > 0.8 && g.futures.is_none() { g.next.work() }
+    if g.wanted && g.next.stage == .Ready { g.enter = true }
+}
+fn choose(mut g: Game, layer: u32) {
+    g.chose = true
+    if layer == g.layer { return }
+    g.before = g.layer
+    g.layer = layer
+    g.blend = 0.0
+}
+/// Reads keys, mouse, fingers and gamepad.
+fn ask(mut g: Game, mut p: show_neon.Play) needs { rhi.Plat } {
+    let dt = g.k.app.dt
+    g.blend = (g.blend + dt * 6.0).min(1.0)
+    g.swept += dt
+    if !g.k.playing() {
+        g.hands.held.clear()
+        g.act = Act {}
+        return
+    }
+    g.age += dt
+    let (w, h) = (g.k.app.w.to_f32(), g.k.app.h.to_f32())
+    let a = g.hands.read(g.k.app.input, w, 46.0 * g.k.ui.scale, g.k.ui.grabbed)
+    for id in a.pressed { press(mut g, mut p, id) }
+    if g.futures.is_some() { return }
+    let i = g.k.app.input
+    for l in 0..5u32 { if i.hit(app.KEY_1 + l) { choose(mut g, l) } }
+    if i.hit(app.KEY_M) {
+        g.muted = !g.muted
+        g.k.mix.mute(mixer.MASTER, g.muted)
+    }
+    if a.line is .Some(x) {
+        g.line = (x / w).clamp(0.0, 1.0)
+        g.chose = true
+    }
+    let slide = g.k.actions.value("line_right") - g.k.actions.value("line_left")
+    if slide != 0.0 {
+        g.line = (g.line + slide * dt * 0.6).clamp(0.0, 1.0)
+        g.chose = true
+    }
+    let speed = 0.3 + 1.4 * g.k.settings.sensitivity
+    let near = if g.k.ui.touch { 760.0 / h.min(w).max(1.0) } else { 1.0 }
+    let turn = (a.look_x * show_neon.TURN * near + g.k.actions.value("look_x") * 2.4 * dt) * speed
+    let tilt = (a.look_y * 0.0030 * near + g.k.actions.value("look_y") * 1.4 * dt) * speed * (if g.k.settings.invert_y { -1.0 } else { 1.0 })
+    p.yaw -= turn
+    p.pitch = (p.pitch + tilt).clamp(-0.25, 0.9)
+    g.turned += turn
+    let m = g.k.move_stick()
+    let act = Act { x: (m.x + a.x).clamp(-1.0, 1.0), y: (m.y + a.y).clamp(-1.0, 1.0) }
+    g.run = g.k.actions.held("run") || a.run
+    p.quiet += dt
+    if !act.none() || turn.abs() + tilt.abs() > 0.0005 {
+        p.quiet = 0.0
+        g.walked = true
+    }
+    if a.any { p.quiet = 0.0 }
+    // Until somebody comes, and when they have gone, the courier does the round alone.
+    let alone = if g.k.agent.recording() { false } else if g.walked { p.quiet > 25.0 } else { p.quiet > 2.0 }
+    if alone {
+        g.run = false
+        p.quiet = p.quiet.max(3.0)
+        // First a stroll down the street, where everything can be seen; then from door to door.
+        if !g.walked && g.age < STROLL { act = Act { y: 0.55 } } else {
+            let to = p.lead().scale(1.0 / 0.55)
+            act = Act { x: -to.dot(show_neon.left_of(p.yaw)), y: to.dot(show_neon.ahead_of(p.yaw)) }
+        }
+    }
+    g.act = Act { run: g.run, ..act }
+    // The line moves a little by itself until it is taken, and the layers take turns.
+    if !g.chose && !g.k.agent.recording() {
+        g.line = 0.50 - 0.10 * (g.age * 0.5).sin() + 0.50 * (1.0 - seq.smooth(g.age / 1.6))
+        let l = [1u32, 0, 3, 4, 2][(g.age / 4.5).to_u64() % 5]
+        if l != g.layer {
+            choose(mut g, l)
+            g.chose = false
+        }
+    }
+}
+/// A button, by mouse, finger, key or gamepad.
+fn press(mut g: Game, mut p: show_neon.Play, id: u32) {
+    if id < 5 { return choose(mut g, id) }
+    match id {
+        WORLD => g.wanted = true
+        WHAT_IF => if g.futures.is_none() && !g.wanted { g.futures = .Some(Futures.of(p)) }
+        MENU => g.k.go(.Pause)
+        RETURN => leave(mut g, 4)
+        _ => if id >= FUTURE && id < FUTURE + 4 { leave(mut g, (id - FUTURE).to_u64()) }
+    }
+}
+/// Goes on from a future, or with 4 from the moment before them.
+fn leave(mut g: Game, n: u64) {
+    let f = g.futures.take() ?? { return }
+    f.choose(n)
+    g.futures = .Some(move f)
+}
+fn simulate(mut g: Game, mut p: show_neon.Play) {
+    let first = true
+    std.mem.swap(mut g.k.mix, mut p.sounds.mix)
+    while g.k.tick() {
+        if first && g.futures.is_none() { p.was = p.walk.steady() }
+        first = false
+        if g.k.actions.pressed("what") { if g.futures.is_some() { leave(mut g, 4) } else { press(mut g, mut p, WHAT_IF) } }
+        if g.futures.take() is .Some(f0) {
+            let f = f0
+            // The keys that walk point at the future that walks their way.
+            let m = g.k.move_stick()
+            if pointed(m.x, m.y) is .Some(n) { f.point = .Some(n) }
+            if g.k.actions.pressed("choose") { if f.point is .Some(n) { f.choose(n) } }
+            f.step(p)
+            let _ = p.fx.tick()
+            g.futures = .Some(move f)
+            continue
+        }
+        if g.k.actions.pressed("world") { press(mut g, mut p, WORLD) }
+        if g.k.actions.pressed("layer") { choose(mut g, (g.layer + 1) % 5) }
+        p.step(wish_of(p.yaw, g.act), g.run, STEP)
+        g.strip.tick(Act { turn: g.turned, ..g.act })
+        g.turned = 0.0
+    }
+    std.mem.swap(mut g.k.mix, mut p.sounds.mix)
+    show_neon.tell(mut g.k.agent, mut p)
+}
+fn draw(mut g: Game, mut p: show_neon.Play) needs { rhi.Host, rhi.Plat } {
+    let (w, h) = (g.k.app.w, g.k.app.h)
+    let dt = if g.k.playing() { g.k.app.dt.min(0.1) } else { 0.0 }
+    g.glass.fit(w, h)
+    pick_quality(mut g)
+    p.ticks = if g.k.app.live { g.k.pace } else { app.Ticks {} }
+    p.shape = w.to_f32() / h.to_f32().max(1.0)
+    let plan = plan(w.to_f32(), h.to_f32(), g.k.ui.scale, g.k.ui.touch)
+    g.hands.spots.clear()
+    g.hands.line = ui.Rect {}
+    g.hands.knob = ui.Rect {}
+    let c = if g.futures.take() is .Some(f) { side_by_side(mut g, mut p, move f, plan, dt) } else { one(mut g, mut p, plan, dt) }
+    g.k.show_flat(mut c)
+    if g.enter { arrive(mut g, mut p) }
+}
+/// More pixels, rain and detail where the machine has time for them; or what the visitor chose in the settings.
+fn pick_quality(mut g: Game) needs { rhi.Plat } {
+    if g.k.settings.quality != g.quality_was {
+        g.quality_was = g.k.settings.quality
+        g.quality.hold(g.quality_was.to_u32())
+    }
+    if g.k.playing() && g.quality.tick(g.k.app) { app.log("quality: ${["low", "medium", "high", "ultra"][g.quality.tier.to_u64()]}") }
+    g.k.frame.post.scale = g.quality.scale
+    g.night.drops = (show_neon.drops_of(show_neon.rain_of(g.v)).to_f32() * g.quality.pick([0.5, 0.8, 1.0, 1.0])).to_u32()
+}
+/// The game with everything that is laid over it.
+fn one(mut g: Game, mut p: show_neon.Play, plan: Plan, dt: f32) -> rhi.Cmd needs { rhi.Host, rhi.Plat } {
+    let (w, h) = (g.k.app.w, g.k.app.h)
+    let cam = g.k.agent.view(p.look(dt))
+    listen_at(mut g, cam)
+    let (t, fresh) = p.ticks.between()
+    g.k.batch.between(t, fresh)
+    p.fx.look_back(p.ticks.back())
+    let x = (g.line * w.to_f32()).round()
+    let plain = g.k.agent.recording()
+    g.k.frame.truth = !plain && x < w.to_f32() - 1.0
+    g.k.agent.label(mut g.k.frame)
+    let c = g.night.picture(mut p, mut g.k.frame, mut g.k.batch, (w, h), cam, g.k.env)
+    if g.k.frame.truth { if g.k.frame.truth_maps() is .Some(m) { g.glass.show(mut c, m, x, (g.layer, g.before, g.blend), cam.near, g.k.app.dt) } }
+    if g.strip.due is .Some(slot) {
+        g.glass.keep(mut c, slot)
+        g.strip.due = .None
+    }
+    if g.enter { g.glass.remember(mut c) }
+    let sweep = g.swept / 0.75
+    if sweep < 1.0 { g.glass.sweep(mut c, sweep) }
+    if plain || !g.k.playing() { return c }
+    let (top, bottom) = plan.dim()
+    g.glass.dim(mut c, top, bottom)
+    let hung = page(mut g, p, cam, plan, x)
+    if hung.len() > 0 { g.wall.draw(mut c, w, h, hung, .None) }
+    c
+}
+fn listen_at(mut g: Game, cam: gfx.Camera) { g.k.view = seq.View { eye: cam.eye, rot: cam.pose(16, 9, 16.0 / 9.0).rot, fov: cam.fov } }
+
+/// The interface over the game. Gives the pictures of the strip.
+fn page(mut g: Game, p: show_neon.Play, cam: gfx.Camera, plan: Plan, x: f32) -> Vec<gfx.Hang> {
+    let (s, w, h, m) = (plan.s, plan.w, plan.h, plan.m)
+    let (px, py) = (g.k.app.input.mouse_x, g.k.app.input.mouse_y)
+    let hover = !plan.touch
+    let spots: Vec<Spot> = []
+    let hung = g.strip.lay(mut g.k.ui.canvas, plan, g.glass.cards, g.strip.slide(p.ticks.alpha), 1.0)
+    let keys = [g.k.keys("world"), g.k.keys("what"), g.k.keys("layer")]
+    let c = std.mem.replace(mut g.k.ui.canvas, ui.Canvas.new())
+    // The line, and what stands on either side of it.
+    draw_line(mut c, plan, x, g.hands.on_line())
+    let y = plan.top + (if plan.upright { 182.0 } else if plan.touch { 58.0 } else { 84.0 }) * s
+    name(mut c, plan, x, y, "Picture", "", .None)
+    name(mut c, plan, x, y, LAYERS[g.layer.to_u64()], SAYS[g.layer.to_u64()], .Some(g.layer))
+    // The number of the world and what it chose.
+    c.text("World ${g.v}", m, plan.top, soft(26.0 * s, INK, .Left), 0.0)
+    let words = std.text.join(facts(g.v), if plan.upright { " · " } else { "  ·  " })
+    c.text(words, m, plan.top + (if plan.upright { 54.0 } else { 32.0 }) * s, soft(13.5 * s, INK.alpha(0.9), .Left), 0.0)
+    // Buttons, from the right.
+    let bh = 36.0 * s
+    let bx = w - m
+    if !plan.touch {
+        let r = ui.rect(bx - 44.0 * s, plan.top, 44.0 * s, bh)
+        button(mut c, mut spots, MENU, r, s, "", "", false, hover && r.has(px, py))
+        for i in 0..3u32 { c.line(r.cx() - 7.0 * s, r.cy() + (i.to_f32() - 1.0) * 5.0 * s, r.cx() + 7.0 * s, r.cy() + (i.to_f32() - 1.0) * 5.0 * s, 1.8 * s, INK, INK) }
+        bx = r.x - 10.0 * s
+    }
+    // On an upright phone they lie at the bottom, a button wide apart from the thumbs.
+    let row = if plan.upright { h - 68.0 * s } else { plan.top }
+    if plan.upright { bx = w * 0.5 + 124.0 * s }
+    let label = if g.wanted { "Building …" } else { "Another world" }
+    for b in [(WHAT_IF, "What if?", if plan.touch { "" } else { keys[1].clone() }), (WORLD, label, if plan.touch { "" } else { keys[0].clone() })] {
+        let bw = width_of(mut c, s, b.1, b.2)
+        let r = ui.rect(bx - bw, row, bw, bh)
+        button(mut c, mut spots, b.0, r, s, b.1, b.2, b.0 == WORLD && g.wanted, hover && r.has(px, py))
+        bx = r.x - 10.0 * s
+    }
+    // The layers.
+    let gap = 6.0 * s
+    let pad = if plan.upright { (w - m * 2.0 - gap * 4.0) / 5.0 } else { 88.0 * s }
+    let all = pad * 5.0 + gap * 4.0
+    for i in 0..5u32 {
+        let r = ui.rect(plan.chips_x - all * 0.5 + i.to_f32() * (pad + gap), plan.chips_y, pad, plan.chip_h)
+        button(mut c, mut spots, i, r, s, LAYERS[i.to_u64()], if plan.touch { "" } else { "${i + 1}" }, g.layer == i, hover && r.has(px, py))
+    }
+    if !plan.touch && !plan.upright && plan.chips_x - all * 0.5 > m + 220.0 * s {
+        c.text("What a model learns from:\npicture, action, next picture.", m, plan.chips_y - 2.0 * s, soft(13.5 * s, INK.alpha(0.9), .Left), 0.0)
+        c.text("Made by the game engine.\nNo learned model runs here.", w - m, plan.chips_y - 2.0 * s, soft(13.5 * s, INK.alpha(0.9), .Right), 0.0)
+    }
+    // What to do, until it is done.
+    g.hint = (g.hint + (if g.walked { -0.03 } else { 0.03 })).clamp(0.0, 1.0)
+    if g.hint > 0.0 && g.age > 0.8 {
+        let how = if plan.touch { "Left thumb walks, right thumb looks. Drag the line." } else { "Walk with ${g.k.keys("forward")} ${g.k.keys("left")} ${g.k.keys("back")} ${g.k.keys("right")}, look by dragging. Drag the line." }
+        let size = (if plan.touch { 15.0 } else { 18.0 }) * s
+        let at = if plan.upright { h * 0.82 } else { plan.chips_y - 46.0 * s }
+        let wide = c.measure(how, ui.TextStyle { size }, 0.0).0 + 32.0 * s
+        c.rect(ui.rect(w * 0.5 - wide * 0.5, at - 8.0 * s, wide, size * 1.25 + 14.0 * s), ui.Paint { fill: NIGHT.fade(g.hint), radius: 18.0 * s })
+        c.text(how, w * 0.5, at, ui.TextStyle { size, color: INK.alpha(g.hint), align: .Center }, 0.0)
+    }
+    // The stick under the thumb.
+    for f in g.hands.held { if f.role == .Walk {
+        c.circle(f.x0, f.y0, 46.0 * s, ui.Paint { fill: NIGHT.fade(0.5), border: 1.5 * s, border_color: INK.alpha(0.4) })
+        let (dx, dy) = (f.x - f.x0, f.y - f.y0)
+        let k = (46.0 * s / std.f32.hypot(dx, dy).max(1.0)).min(1.0)
+        c.circle(f.x0 + dx * k, f.y0 + dy * k, 19.0 * s, ui.Paint { fill: INK.alpha(0.75) })
+    } }
+    g.k.ui.canvas = c
+    g.hands.spots = spots
+    g.hands.line = ui.rect(x - 11.0 * s, 0.0, 22.0 * s, h)
+    g.hands.knob = ui.rect(x - 34.0 * s, h * 0.5 - 40.0 * s, 68.0 * s, 80.0 * s)
+    hung
+}
+/// Four pictures of four copies of the same moment.
+fn side_by_side(mut g: Game, mut p: show_neon.Play, move f0: Futures, plan: Plan, dt: f32) -> rhi.Cmd needs { rhi.Host, rhi.Plat } {
+    let f = f0
+    let (w, h, s) = (plan.w, plan.h, plan.s)
+    f.open = (f.open + dt * (if f.chosen is .Some(_) { -2.6 } else { 1.8 })).clamp(0.0, 1.0)
+    let top = (if plan.upright { 154.0 } else if plan.touch { 68.0 } else { 78.0 }) * s
+    let bottom = (if plan.upright { 40.0 } else if plan.touch { 14.0 } else { 26.0 }) * s
+    let places = [pane(i, w, h, s, top, bottom) for i in 0..4u64]
+    g.k.frame.truth = false
+    g.k.batch.between(1.0, true)
+    // On a slow machine two of the four are drawn in a frame, the others in the next.
+    let many: u64 = if g.quality.tier == 0 && f.drawn > 0 && !g.k.app.headless { 2 } else { 4 }
+    for _ in 0..many {
+        let i = f.turn
+        f.turn = (f.turn + 1) % 4
+        f.eyes[i].w = places[0].w.round().to_u32()
+        f.eyes[i].h = places[0].h.round().to_u32()
+        g.k.frame.onto(mut f.eyes[i])
+        // The effects of the street belong to one moment; all four show those of the one they came from.
+        std.mem.swap(mut p.fx, mut f.all[i].fx)
+        f.all[i].shape = places[0].w / places[0].h
+        let cam = f.all[i].look(0.0)
+        let c = g.night.picture(mut f.all[i], mut g.k.frame, mut g.k.batch, (f.eyes[i].w, f.eyes[i].h), cam, g.k.env)
+        let _ = c.submit()
+        std.mem.swap(mut p.fx, mut f.all[i].fx)
+    }
+    g.k.frame.onto_window()
+    f.drawn += 1
+    let hung: Vec<gfx.Hang> = []
+    let last = f.chosen ?? 0
+    let order: Vec<u64> = [i for i in 0..4u64 if i != last]
+    order.push(std.num.min(last, 3))
+    let (px, py) = (g.k.app.input.mouse_x, g.k.app.input.mouse_y)
+    let ways = ways()
+    let k = seq.smooth(f.open)
+    let words = ((f.open - 0.75) * 4.0).clamp(0.0, 1.0)
+    for i in order {
+        let r = f.at(i, w, h, places[i])
+        let over = f.open >= 1.0 && (f.point == .Some(i) || !plan.touch && places[i].has(px, py))
+        hung.push(gfx.Hang { picture: f.eyes[i].picture, x: r.x, y: r.y, w: r.w, h: r.h, round: 12.0 * s * k, edge: if over { 2.5 * s } else { 1.0 }, color: if over { v3(WARM.r, WARM.g, WARM.b) } else { v3(0.30, 0.30, 0.32) } })
+    }
+    let c = rhi.Cmd.new()
+    g.wall.draw(mut c, g.k.app.w, g.k.app.h, hung, .Some(v3(0.028, 0.03, 0.04)))
+    if g.k.playing() {
+        let spots: Vec<Spot> = []
+        let back = g.k.keys("what")
+        let q = std.mem.replace(mut g.k.ui.canvas, ui.Canvas.new())
+        q.text("What if?", plan.m, plan.top, soft(26.0 * s, INK.alpha(words), .Left), 0.0)
+        let how = if plan.upright { "One moment, four actions, simulated from the same state.\nTap one to go on from there." } else if plan.touch { "Four actions, simulated from one state. Tap one to go on." } else { "One moment, four actions. The engine simulates each from the same state. Click one to go on, or choose with ${g.k.keys("forward")} ${g.k.keys("left")} ${g.k.keys("back")} ${g.k.keys("right")} and ${g.k.keys("choose")}." }
+        q.text(how, plan.m, plan.top + (if plan.upright { 54.0 } else { 32.0 }) * s, soft(13.5 * s, INK.alpha(0.9 * words), .Left), 0.0)
+        let word = if plan.touch { "" } else { back }
+        let bw = width_of(mut q, s, "Back to one", word)
+        let r = ui.rect(w - plan.m - bw, plan.top, bw, 36.0 * s)
+        if f.open >= 1.0 {
+            button(mut q, mut spots, RETURN, r, s, "Back to one", word, false, !plan.touch && r.has(px, py))
+            for i in 0..4u64 {
+                let r = places[i]
+                spots.push(Spot { id: FUTURE + i.to_u32(), r })
+                let a = Act { x: ways[i].x, y: ways[i].y }
+                let wide = q.measure(ways[i].name, ui.TextStyle { size: 18.0 * s }, 0.0).0.max(40.0 * s)
+                q.rect(ui.rect(r.x + 8.0 * s, r.y + 8.0 * s, wide + 70.0 * s, 48.0 * s), ui.Paint { fill: NIGHT.fade(0.85), radius: 8.0 * s })
+                action(mut q, r.x + 34.0 * s, r.y + 32.0 * s, s, a, plan.touch, 1.0)
+                q.text(ways[i].name, r.x + 66.0 * s, r.y + 14.0 * s, soft(18.0 * s, INK, .Left), 0.0)
+                if f.point == .Some(i) && !plan.touch { q.text("${g.k.keys("choose")}: go on from here", r.right() - 16.0 * s, r.y + 15.0 * s, soft(15.0 * s, WARM, .Right), 0.0) }
+                q.text("+${one_digit(std.num.min(f.tick, SPAN).to_f32() / 60.0)} s", r.x + 66.0 * s, r.y + 36.0 * s, soft(13.0 * s, INK.alpha(0.85), .Left), 0.0)
+                let t = std.num.min(f.tick, SPAN).to_f32() / SPAN.to_f32()
+                q.rect(ui.rect(r.x + 14.0 * s, r.bottom() - 13.0 * s, (r.w - 28.0 * s) * t, 3.0 * s), ui.Paint { fill: WARM.alpha(0.9), radius: 1.5 * s })
+            }
+        }
+        g.k.ui.canvas = q
+        g.hands.spots = spots
+    }
+    if f.chosen is .Some(n) { if f.open <= 0.0 {
+        if n < 4 { take_up(mut p, mut f.all[n]) }
+        // The commands draw these pictures, so they go first.
+        let _ = c.submit()
+        for e in mut f.eyes { g.k.frame.close_eye(mut e) }
+        g.k.frame.cut()
+        g.strip.jump()
+        return rhi.Cmd.new()
+    } }
+    g.futures = .Some(move f)
+    c
+}
+fn one_digit(x: f32) -> str {
+    let n = (x * 10.0).round().to_u32()
+    "${n / 10}.${n % 10}"
+}
+/// The game goes on in the state of a copy. Sound and effects stay the ones that are heard and seen.
+fn take_up(mut p: show_neon.Play, mut o: show_neon.Play) {
+    std.mem.swap(mut p.sounds, mut o.sounds)
+    std.mem.swap(mut p.fx, mut o.fx)
+    // The motes that called to a door which that future has reached.
+    for i in 0..3u64 { if o.tasks[i].done && !p.tasks[i].done { o.fx.stop(o.calls[i]) } }
+    std.mem.swap(mut p, mut o)
+}
+
+pub fn main() -> u8 {
+    provide { rhi.Host, rhi.Plat } {
+        let g = init()
+        while !g.k.app.quit { frame(mut g) }
+        0
+    }
+}
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat } { std.hot.box_new(init()) } }
+@export("bones_frame") pub fn web_frame(h: u64) {
+    provide { rhi.Host, rhi.Plat } {
+        let g: Game = std.hot.box_take(h)
+        frame(mut g)
+        std.hot.box_put(h, move g)
+    }
+}

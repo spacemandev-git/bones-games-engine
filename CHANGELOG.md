@@ -12,6 +12,9 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Ctrl+Alt+P in any game in a browser, or `?BONES_PROFILE=1`: a panel with frames a second, the last gaps, game, host and GPU times, the dearest passes and the quality, and a button that copies a report for an issue.
 - `tools/bones profile GAME --web` plays a game in Chrome as a player does and says on one screen what held it up (the GPU, the page thread, loading or pacing) and what to try first. `node tools/profile-web.mjs` takes several games, finds regressions and writes traces for ui.perfetto.dev.
 - `window.bones.perf()`: every frame in numbers, for your own tools (`docs/PERFORMANCE.md`).
+- `gfx.Frame.truth`: depth, things, classes, normals and motion of the running game as textures (`Frame.truth_maps`), live, at the size of the scene and in browsers too, for a pass of your own to show. Recording them stays with `Frame.labels`.
+- `show_worlds`: what a world model learns from, to walk about in. A line to drag, with the picture on one side and depth, things, classes, normals or motion on the other; the last pictures with the action between them; another street for every number; and “What if?”, four futures simulated from one moment.
+- `show_neon`: every house of the street is a thing with a number of its own in recordings (`ids`), no longer one building.
 
 ### Changed
 - `tools/bones profile GAME --web` no longer steps the game tick by tick, so its numbers cannot be compared with older ones; its default size is 1280x720. It also works for games without `engine/agent`.
