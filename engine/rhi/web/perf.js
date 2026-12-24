@@ -8,6 +8,11 @@ for (let i = 0; i < 4; i++) SLOTS[31 + i] = `sun shadow ${i + 1}`
 for (let i = 0; i < 12; i++) SLOTS[35 + i] = `lamp shadow ${i + 1}`
 const blank = () => ({ submits: 0, passes: 0, draws: 0, dispatches: 0, pipelines: 0, groups: 0, writes: 0, bytes: 0, buffers: 0, textures: 0, pipelinesMade: 0, groupsMade: 0, viewsMade: 0, shadersMade: 0 })
 const round = x => Math.round(x * 1000) / 1000, G = globalThis
+// The files that came over the line, by name and then together. A worker's page fetches them for it, so there the page asks for this itself.
+const came = () => { const l = (performance.getEntriesByType?.('resource') ?? []).map(e => ({ name: e.name.split('/').pop().split('?')[0] || 'page', at: e.startTime, end: e.responseEnd })), big = l.filter(e => /\.(wasm|pack)$/.test(e.name)), rest = l.filter(e => !big.includes(e)); if (rest.length) big.push({ name: `${rest.length} other files`, at: Math.min(...rest.map(e => e.at)), end: Math.max(...rest.map(e => e.end)) }); return big.map(e => ({ ...e, name: 'fetch ' + e.name })) }
+/** The panel over the game, for `source` (perf-overlay.js). */
+export const panel = source => import('./perf-overlay.js').then(m => m.overlay(source))
+export const files = () => came().map(s => ({ name: s.name, at: round(s.at), ms: round(s.end - s.at) }))
 
 /** Measures from now on. `origin` is the page's performance.timeOrigin, for a worker, so that all times count from the navigation. `early`: steps of the start that are over, name to seconds since `begun`. */
 export function start({ origin = performance.timeOrigin, early = [], begun = 0 } = {}) {
@@ -90,10 +95,8 @@ export function start({ origin = performance.timeOrigin, early = [], begun = 0 }
     return { at: round(r.at + zero), ms: round(ms), what: text.join(', '), loading: r.loading } }
   const plain = r => { const o = { n: r.n, at: round(r.at + zero), gap: round(r.gap) }; for (const k of ['game', 'encode', 'upload', 'submit', 'present', 'host', 'page']) o[k] = round(r[k]); o.gpu = r.gpu; o.passes = r.passes; o.late = r.late; o.calls = r.calls; o.quality = r.quality; o.heap = r.heap; o.wasm = r.wasm; o.loading = r.loading; o.pictures = r.pictures; if (r.zones.length) o.zones = r.zones.map(z => [z.name, round(z.at + zero), round(z.ms), z.depth]); if (r.spans) o.spans = Object.fromEntries(Object.entries(r.spans).map(([k, [a, b]]) => [k, [round(a + shift + zero), round(b - a)]])); return o }
   const hz = () => { const d = beats.slice(1).map((t, i) => t - beats[i]).sort((a, b) => a - b); if (d.length < 20) return 0; const f = 1000 / d[d.length >> 2]; return HZ.find(h => Math.abs(h - f) < h * .04) ?? Math.round(f) }
-  // The files that came over the line, by name and then together.
-  const files = () => { const l = (performance.getEntriesByType?.('resource') ?? []).map(e => ({ name: e.name.split('/').pop().split('?')[0] || 'page', at: e.startTime + zero, end: e.responseEnd + zero })), big = l.filter(e => /\.(wasm|pack)$/.test(e.name)), rest = l.filter(e => !big.includes(e)); if (rest.length) big.push({ name: `${rest.length} other files`, at: Math.min(...rest.map(e => e.at)), end: Math.max(...rest.map(e => e.end)) }); return big.map(e => ({ ...e, name: 'fetch ' + e.name })) }
   const info = () => { const a = ctx?.adapter, [width, height] = ctx?.size() ?? [0, 0]; return { adapter: a ? [a.vendor, a.architecture, a.description].filter(Boolean).join(' ') : '', cores: G.navigator?.hardwareConcurrency ?? 0, dpr: ctx?.dpr?.() ?? G.devicePixelRatio ?? 1, width, height, threads: ctx?.threads() ?? 1, worker: typeof document === 'undefined', hz: hz() } }
-  const told = (frames, pauses) => ({ v: 1, info: info(), load: [...files(), ...[...load].map(([name, s]) => ({ name, at: s.at, end: s.end }))].map(s => ({ name: s.name, at: round(s.at), ms: round(s.end - s.at) })), slots: SLOTS, frames, long: pauses.map(why) }), whole = () => told([], long.slice(-50))
+  const told = (frames, pauses) => ({ v: 1, info: info(), load: [...(typeof document === 'undefined' ? [] : came()), ...[...load].map(([name, s]) => ({ name, at: s.at, end: s.end }))].map(s => ({ name: s.name, at: round(s.at), ms: round(s.end - s.at) })), slots: SLOTS, frames, long: pauses.map(why) }), whole = () => told([], long.slice(-50))
   /** Gives a function that gives what gathered since it was last called. Each has a place of its own. A frame whose GPU times are still on their way comes the next time. */
   const reader = () => { let at = 0, before = 0; return () => {
     const end = frames.length + dropped, out = []; let hold = Math.max(at, dropped); while (hold < end && (!frames[hold - dropped].wait || end - hold > 600)) hold++
@@ -109,8 +112,9 @@ export function start({ origin = performance.timeOrigin, early = [], begun = 0 }
     join: c => { ctx = c; const D = device = c.device
       // webgl.js has a device of plain objects, whose commands run at `submit`.
       if (D.webgl) { devices(D); queues(D.queue); hook(D.context, 'getCurrentTexture', real => function () { picture(); return real.call(this) }); hook(D, 'createCommandEncoder', real => function (d) { const E = real.call(this, d); encoders(E); for (const f of ['beginRenderPass', 'beginComputePass']) hook(E, f, real => function (d) { const P = real.call(this, d); passes(P); return P }); return E }) }
-      // The panel, unless a tool measures: BONES_OVERLAY=0.
-      if (typeof document !== 'undefined' && !/[?&]BONES_OVERLAY=0/.test(location.search)) import('./perf-overlay.js').then(m => m.overlay({ recent: n => frames.slice(-n), info, all: whole, errors: c.errors, slots: SLOTS })).catch(e => console.warn('[bones] no panel: ' + (e.message || e)))
+      // The panel, unless a tool measures: BONES_OVERLAY=0. A game in a worker passes what it needs to the page, which shows it.
+      const source = { recent: n => frames.slice(-n), info, all: whole, errors: c.errors, slots: SLOTS }; if (c.source) c.source(source)
+      else if (typeof document !== 'undefined' && !/[?&]BONES_OVERLAY=0/.test(location.search)) panel(source).catch(e => console.warn('[bones] no panel: ' + (e.message || e)))
       return reader() }
   }
 }
