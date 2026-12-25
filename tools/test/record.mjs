@@ -25,7 +25,9 @@ clean()
 run('show_worlds', '--episodes', '2', '--length', '2', '--size', '128x128', '--layers', 'rgb,depth,ids,classes,normals,flow', '--jobs', '2', '--out', out)
 const list = d => readFileSync(`${d}/episodes.jsonl`, 'utf8').trim().split('\n').map(l => JSON.parse(l)).sort((a, b) => a.id < b.id ? -1 : 1)
 const first = list(out)
-if (first.length !== 2 || first.some(e => e.frames < 20)) fail(`not two whole episodes: ${JSON.stringify(first.map(e => [e.id, e.frames]))}`)
+// A player that asks for another world ends its episode there, and what it has until then must hold all the same.
+const whole = e => e.frames >= 20, left = e => e.frames >= 5 && e.end.why === 'the player was put elsewhere'
+if (first.length !== 2 || !first.some(whole) || !first.every(e => whole(e) || left(e))) fail(`not two episodes, one of them whole: ${JSON.stringify(first.map(e => [e.id, e.frames, e.end.why]))}`)
 run('--again', out, '--out', again)
 const second = list(again), last = e => JSON.stringify(e.hash)
 for (const [i, e] of first.entries()) if (!second[i] || second[i].id !== e.id || last(second[i]) !== last(e)) fail(`${e.id} went another way when it was played again`)
