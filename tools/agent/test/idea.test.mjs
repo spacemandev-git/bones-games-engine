@@ -10,6 +10,7 @@ import { plan, techniques } from '../gameplay.mjs'
 import { guide, recipe, topics } from '../guide.mjs'
 import { items } from '../docs.mjs'
 import { ROOT } from '../core.mjs'
+import { empty as blank } from '../empty.mjs'
 import { OPS } from '../ops.mjs'
 
 const text = f => readFileSync(join(ROOT, f), 'utf8'), ask = async a => (await guide.run({}, a)).text
@@ -54,6 +55,16 @@ test('what an idea rules out is left out, and what nobody knows is said by name'
   assert.match(answer('you are a dragon over a village').text, /cast\.creature\("dragon"/)
   assert.doesNotMatch(answer('you are a dragon in a pixel art maze').text, /cast\.|kit\.Hero|bones character/); assert.equal(answer('guess the flag').kind, 'click')
   for (const [a, b] of [['puppies', 'puppy'], ['racing', 'race'], ['zombies', 'zombie'], ['hopping', 'hop']]) assert.equal(stem(a), stem(b))
+})
+test('a plan with --empty names places that the empty game has', () => {
+  const ops = { new: { args: { empty: {} } } }
+  for (const kind of Object.keys(STARTERS)) {
+    const files = Object.fromEntries(blank('my_game', kind)), code = Object.entries(files).filter(([f]) => f.endsWith('.blood')).map(([, t]) => t).join('\n'), said = answer('gather things before the clock runs out', { ops, kind }).text
+    const [player, camera, place] = [/^Player: .*/m, /^Camera: .*/m, /^2\. The place: .*/m].map(r => r.exec(said)[0])
+    for (const [, type, name] of (player + camera).matchAll(/`(Game|Round|Land)\.(\w+)`/g)) assert.match(code, new RegExp(`fn ${type}\\.${name}\\b|fn ${name}\\(mut \\w: ${type}\\b|fn tick\\(mut r: ${type}\\b|^    ${name}: `, 'm'), `${kind}: ${type}.${name}`)
+    for (const [f] of place.matchAll(/assets\/\w+\.scene|\w+\.blood/g)) assert.ok(files[f], `${kind}: ${f}`)
+    for (const [, name] of place.matchAll(/`([A-Z]+)`/g)) assert.match(code, new RegExp(`const ${name}\\b`), `${kind}: ${name}`)
+  }
 })
 test('a plan names --empty only where it exists', () => {
   const now = answer('a knight in a castle', { ops: { new: { args: { empty: {} } } } }).text, before = answer('a knight in a castle').text

@@ -73,6 +73,18 @@ export const DOINGS = {
 export const THINGS = 'horse skateboard snowboard bike bicycle knight forest castle village dragon night story quest detective animal hero lava spike ledge gap platform zombie soldier monster alien farm restaurant bakery snake hive base army horde swarm diamond ore cube cave miner mine shop cafe garden pet doll hospital zoo aquarium piano customer clue card board car truck taxi tractor traffic motorbike motorcycle kart boat ship sea ocean pirate captain raft whale lake harbour submarine canoe kayak yacht fishing plane airplane aircraft jet helicopter drone rocket spaceship balloon bird sky wings glider museum gallery torch flashlight bunker maze labyrinth brick paddle fruit house tunnel friend'
 /// What comes after these is collected, met or shunned, and says nothing of what the player is or does.
 export const MEET = 'collect catch gather pick eat find look search seek avoid dodge evade meet see watch feed rescue save bring fetch deliver steal buy sell chase follow hunt spot count draw paint pass escape admire photograph deliver cross love hate'
+/// Where things are in the empty game of a kind (`bones new --empty`), as far as it is another place than in the whole starter.
+export const EMPTY = {
+  first: { player: '`kit.Hero.new(mut k, mut l.world, anim.HumanDesc {}, at, yaw)` with `h.hidden = true`, moved in `Game.step`' },
+  tiles: { player: 'a place on the map, `Game.at`, moved in `Game.step`; for jumps `sprite.Walker`' },
+  blocks: { player: '`kit.Hero` as in every walking game; dig and build are in `Game.hands`', place: 'the words in `LAND` and `THINGS` and the number in `SEED`, at the top of NAME.blood' },
+  race: { player: '`kit.Ride.new(mut k, vehicle.rally_car(), paint, at, heading)`, driven in `Game.step`', place: LEVEL },
+  boat: { player: '`vehicle.Boat.new(vehicle.speedboat())` and its `vehicle.Body`, steered in `Game.step`; `sailboat()` and `trawler()` too', place: LEVEL },
+  flight: { player: '`vehicle.Plane.new(vehicle.trainer_plane())` and its `vehicle.Body`, flown in `Game.step`', place: LEVEL },
+  coop: { player: 'a `Body` for each; the rules in rules.blood move them on both machines (`Round.tick`)', camera: '`k.view` in `frame`, above one’s own figure' },
+  party: { player: 'a `Body` for each; the rules in rules.blood move them on every machine (`Round.tick`), up to eight', camera: '`k.view` in `frame`, above one’s own figure' },
+  world: { player: 'a `Body` for each; the server says where everybody is (`Land.step` in rules.blood, server.blood)', camera: '`k.view` in `frame`, above one’s own figure' }
+}
 /// Which starters stand a figure in a kit.Level, which have a wide country instead, and so on: a need may have another text for each.
 export const FACE = { tiles: 'flat', blocks: 'cells', race: 'open', boat: 'open', flight: 'open' }
 

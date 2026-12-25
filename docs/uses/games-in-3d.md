@@ -108,6 +108,9 @@ The tester (`tools/bones playtest`) plays the first player and goes for the goal
 
 **More cameras**, such as a monitor, a mirror or a map: [a few lines each](../../engine/kit/README.md#further-cameras-a-monitor-a-mirror-a-map).
 
+**An idea of your own?** Add `--empty`: `tools/bones new my_idea --kind top --empty`. It takes every kind. You get the same camera, controls, menus, sound and ending, but nothing of the
+game above: plain ground, two blocks and five points to gather. Its main file is short, and its first ten lines say where your rules go, how to place a thing, how to change a screen and how to test it.
+
 Without `--kind` you get the bare starter: a landscape and a walking hero. To understand every line of a game instead, follow [Your first game](../FIRST_GAME.md).
 
 ## Lighting a room

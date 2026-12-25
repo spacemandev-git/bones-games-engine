@@ -117,16 +117,18 @@ export const OPS = {
   docs: { about: 'Offline documentation. A symbol (gfx.Batch.push, Camera, agent) answers with exact signatures, fields and methods; other words search guides and doc comments.', args: { query: { type: 'string', pos: 0, rest: true, required: true, about: 'symbol, package or words' } }, run: (ctx, a) => { const t = a.query.trim() && search(a.query.slice(0, 200)); if (!t) throw new Refusal(`nothing found for "${a.query}"`, 'try one word, a type name, or a package name from: bones list; for the standard library: blood guide std'); return { text: t } } },
   new: {
     about: 'Creates games/NAME: with a kind a small complete game on engine/kit (world in a scene file, menus, sound, goals), without one the starter: a landscape, a walking hero, something to do. Both are wired for tools.',
-    args: { name: { type: 'string', pos: 0, required: true, about: 'small letters, digits and _' }, idea: ideaArg, kind: { type: 'string', about: `game to begin from: ${Object.keys(blood.kinds()).join(', ')}` } },
+    args: { name: { type: 'string', pos: 0, required: true, about: 'small letters, digits and _' }, idea: ideaArg, kind: { type: 'string', about: `game to begin from: ${Object.keys(blood.kinds()).join(', ')}` }, empty: { type: 'boolean', about: 'for a game of your own: the same kind, wired and running, but with nothing of another game in it; third without a kind' } },
     run: (ctx, a) => lock('new', () => {
       const design = a.idea === undefined ? null : plan(a.idea)
-      const kind = a.kind === undefined ? design?.kind : blood.kindOf(a.kind)
-      const settings = design ? settingsFor(kind, design) : []
+      const kind = a.kind === undefined ? design?.kind ?? (a.empty ? 'third' : undefined) : blood.kindOf(a.kind)
+      const settings = design && !a.empty ? settingsFor(kind, design) : []
       const lighting = design ? sceneSettings(kind, design) : []
-      const to = blood.create(a.name, kind, settings, lighting)
+      const to = blood.create(a.name, kind, settings, lighting, a.empty)
       const applied = [...settings.map(([key, , value]) => key + ' = ' + value), ...lighting.map(([block, field, value]) => block + ' ' + field + '=' + value)].join(', ')
       const tips = design ? (applied ? '\nApplied  ' + applied : '') + '\n' + advice({ ...design, kind: undefined }) : ''
-      return { text: `made ${to}${design && kind ? ' from ' + kind : ''}${tips}\nnext: edit ${to}/${a.name}.blood${kind === undefined ? '' : ` and ${to}/assets/`}, then: bones check, bones screenshot ${a.name}, bones playtest ${a.name}${kind === 'world' ? `\nshared: bones run ${a.name} starts its server and a player, again another player, with --crowd 100 simulated ones` : ''}${blood.flat(a.name) ? `\nyour own art: put hero.png, hero.aseprite or level.tmx (Tiled) into ${to}/assets/, see it with: bones sprite show FILE, and play it with art.Shelf: bones guide art` : ''}` } })
+      const main = `${to}/${a.name}.blood`
+      const next = a.empty ? `next: read ${main} whole, ${readFileSync(join(ROOT, main), 'utf8').split('\n').length} lines: its head says where everything goes` : `next: edit ${main}${kind === undefined ? '' : ` and ${to}/assets/`}`
+      return { text: `made ${to}${a.empty ? `, an empty game of kind ${kind}` : design && kind ? ' from ' + kind : ''}${tips}\n${next}, then: bones check, bones screenshot ${a.name}, bones playtest ${a.name}${kind === 'world' ? `\nshared: bones run ${a.name} starts its server and a player, again another player, with --crowd 100 simulated ones` : ''}${blood.flat(a.name) ? `\nyour own art: put hero.png, hero.aseprite or level.tmx (Tiled) into ${to}/assets/, see it with: bones sprite show FILE, and play it with art.Shelf: bones guide art` : ''}${a.empty ? '' : `\na game of your own instead, with nothing of this one in it: bones new NAME --kind ${kind ?? 'KIND'} --empty`}` } })
   },
   check: { about: 'Type checks the whole workspace (about a second), or one game with what it uses, so that nobody else\'s fault is in the way. Errors come as file:line:col, reason, source line and fix.', args: { game: { ...GAME, required: false } }, run: async (ctx, a) => ({ text: await blood.check(ctx, a.game) }) },
   test: { about: 'Runs the tests of one package, or of all.', args: { package: { type: 'string', pos: 0, about: 'engine/NAME, games/NAME or just NAME' }, name: { type: 'string', about: 'only tests whose title contains this' } }, run: async (ctx, a) => ({ text: await blood.test(ctx, a.package && pkg(a.package), a.name) }) },

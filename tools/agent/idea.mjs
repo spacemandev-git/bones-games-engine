@@ -3,7 +3,8 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ROOT } from './core.mjs'
-import { STARTERS, FACE, NEEDS, MOODS, BEASTS, WILD, UNBUILT, SMALL, DULL, READY, TOLD, DRESSED, DEEDS, DOINGS, THINGS, MEET, KNOWN } from './needs.mjs'
+import { empty as blank } from './empty.mjs'
+import { STARTERS, EMPTY, FACE, NEEDS, MOODS, BEASTS, WILD, UNBUILT, SMALL, DULL, READY, TOLD, DRESSED, DEEDS, DOINGS, THINGS, MEET, KNOWN } from './needs.mjs'
 
 /// The longest answer, in characters.
 export const LIMIT = 2500
@@ -130,8 +131,8 @@ export function understand(idea) {
 
 /// Which packages the calls of a text come from, and the game's package.blood does not name yet, as lines to write there.
 const DEPS = { math: 'source: .Blood', plat: 'allow_ffi: true', rhi: 'allow_ffi: true', net: 'allow_ffi: true', asset: 'allow_ffi: true', art: 'allow_ffi: true' }, THREADS = new Set('kit logic phys cast anim nav foliage terrain voxel ruin model draw organ par city dungeon'.split(' '))
-export function missing(text, kind) {
-  const file = join(ROOT, 'games/start_' + kind, 'package.blood'), has = existsSync(file) ? readFileSync(file, 'utf8') : ''
+export function missing(text, kind, empty = false) {
+  const file = join(ROOT, 'games/start_' + kind, 'package.blood'), has = empty ? blank('my_game', kind)[0][1] : existsSync(file) ? readFileSync(file, 'utf8') : ''
   const names = new Set([...text.matchAll(/`[^`]*`/g)].flatMap(m => [...m[0].replace(/"[^"]*"/g, '').matchAll(/(?<![.\w])([a-z]+)\.[A-Za-z]/g)].map(x => x[1])).filter(p => existsSync(join(ROOT, 'engine', p, 'package.blood'))))
   return [...names].filter(p => !has.includes(`name: "${p}"`)).map(p => `Dep { name: "${p}"${DEPS[p] ? ', ' + DEPS[p] : ''}${THREADS.has(p) ? ', caps: [.Scheduler]' : ''} }`)
 }
@@ -145,7 +146,7 @@ const command = m => /^bones /.test(m) ? m : `bones guide ${/\W/.test(m) ? `"${m
 /// `ops`: the commands there are, for what newer ones offer. `feel`: techniques of gameplay.mjs that the idea names, `skip` those it rules out.
 export function answer(idea, { ops = {}, feel = [], skip = [], kind: asked } = {}) {
   const u = understand(idea), told = new Set(feel.flatMap(t => (t.phrases ?? []).flatMap(p => p.split(' ')).map(stem))); u.left = u.left.filter(w => !told.has(stem(w)))
-  const kind = asked ?? u.kind ?? (u.needs.some(n => n.id === 'bots' || TABLE.includes(n.id)) ? 'click' : 'third'), s = STARTERS[kind], face = FACE[kind], empty = ops.new?.args?.empty !== undefined, outs = new Set(u.out)
+  const kind = asked ?? u.kind ?? (u.needs.some(n => n.id === 'bots' || TABLE.includes(n.id)) ? 'click' : 'third'), empty = ops.new?.args?.empty !== undefined, s = { ...STARTERS[kind], ...empty && EMPTY[kind] }, face = FACE[kind], outs = new Set(u.out)
   const other = u.kinds.find(k => k.kind !== kind && k.score >= 4 && k.score > (u.kinds[0]?.score ?? 0) * 0.45), why = u.kinds.find(k => k.kind === kind)?.why ?? []
   const head = [`Suggested starter  --kind ${kind}`, `  ${s.is}${why.length ? `. You said: ${why.slice(0, 3).join(', ')}` : '. Your words do not say from where it is seen: choose another with bones help new'}${other ? `. Or --kind ${other.kind}: ${STARTERS[other.kind].is.split(':')[0]}` : ''}`]
   if (kind === 'side' && heard('pixel, 2d, sprite, 8 bit, 16 bit', u.said.yes).length) head.push('  It is modelled in 3D. For pixels copy: bones guide "A platform game in pixels"')
@@ -162,13 +163,13 @@ export function answer(idea, { ops = {}, feel = [], skip = [], kind: asked } = {
   const wild = u.wild.filter(w => w !== u.who?.name); if (wild.length) lacks.push(`${list(wild)}: make the model (\`bones guide models\`) or change one that is there`)
   if (u.unbuilt.length) lacks.push(`${list(u.unbuilt)} to drive: take the nearest of \`vehicle\`, with a model of your own`)
   const useful = u.needs.filter(n => textOf(n, kind) && !(n.id === 'animals' && u.who?.beast && face !== 'flat' && !hand && !wheels && n.heard.length < 2) && !(wheels && n.id === 'vehicle' && u.unbuilt.length === 0 && n.heard.length < 2))
-  const line = n => { const at = n.in?.[kind]; return `${n.name}: ${textOf(n, kind)}${at ? ` (in the starter: ${at})` : ''}` }
+  const line = n => { const at = n.in?.[kind]; return `${n.name}: ${textOf(n, kind)}${at ? ` (${empty ? 'see games/start_' + kind : 'in the starter'}: ${at})` : ''}` }
   const short = n => `${n.name} (${moreOf(n, kind) ? command(moreOf(n, kind)) : `bones docs ${/`(?:[a-z]+\.)?([A-Z]\w+)/.exec(textOf(n, kind))?.[1] ?? 'kit'}`})`
   const dir = join(ROOT, 'games/start_' + kind, 'assets'), scene = existsSync(dir) ? (readdirSync(dir).find(f => f.endsWith('.scene')) ?? 'NAME.scene').slice(0, -6) : 'my_game'
-  const order = first => ['Order of work', `1. bones new my_game --kind ${kind}${empty ? ' --empty' : ''}, bones screenshot my_game: it runs before you change it${empty ? '; without --empty you get the whole small game to learn from' : ''}`, `2. The place: ${(empty ? s.place.replace('assets/SCENE.scene', 'the .scene file in assets') : s.place).replaceAll('NAME', 'my_game').replace('SCENE', scene)}`,
+  const order = first => ['Order of work', `1. bones new my_game --kind ${kind}${empty ? ' --empty' : ''}, bones screenshot my_game: it runs before you change it${empty ? '; without --empty you get the whole small game to learn from' : ''}`, `2. The place: ${(empty ? s.place.replace('SCENE', 'world') : s.place).replaceAll('NAME', 'my_game').replace('SCENE', scene)}`,
     `3. The rule played most, alone${first ? `: ${first}` : ''}. In \`step\`, 60 times a second; then bones check, bones playtest my_game`, `4. ${u.needs.length > 2 ? 'The others, one at a time' : 'What makes it hard'}; then winning, losing, the counter in \`hud\`, sounds`, '5. bones screenshot my_game --web, bones preflight my_game']
   const build = (full, rows) => {
-    const shown = useful.slice(0, full), rest = useful.slice(full), used = [...base, ...shown.map(line)].join('\n'), deps = missing(used, kind), o = [...head]
+    const shown = useful.slice(0, full), rest = useful.slice(full), used = [...base, ...shown.map(line)].join('\n'), deps = missing(used, kind, empty), o = [...head]
     if (outs.size || skip.length) o.push('Leave out  ' + [...skip, ...[...outs].map(id => NEEDS[id].name)].join(', '))
     o.push(...base); if (shown.length) o.push('What you asked for', ...shown.map(n => '- ' + line(n)))
     if (rest.length) o.push(`- also ready: ${rest.map(short).join('; ')}`)
@@ -177,7 +178,7 @@ export function answer(idea, { ops = {}, feel = [], skip = [], kind: asked } = {
     if (u.left.length) o.push(`Not understood: ${u.left.join(', ')}. A thing? bones assets search ${u.left[0]}. A rule? Write it in \`step\``)
     o.push(...order((u.needs.find(n => DEEDS.split(' ').includes(n.id)) ?? (wheels ? { name: 'driving' } : null))?.name)); if (deps.length) o.push(`New in package.blood: ${deps.join(', ')}`)
     const reads = [...new Set(shown.map(n => moreOf(n, kind)).filter(Boolean))].slice(0, 3)
-    if (['open', 'cells'].includes(face) && /in the scene|`l\./.test(shown.map(line).join())) o.push('This starter has no scene: what says `l` or "in the scene" needs `kit.Level.open(k, "place")` on assets/place.scene')
+    if ((empty ? ['cells'] : ['open', 'cells']).includes(face) && /in the scene|`l\./.test(shown.map(line).join())) o.push('This starter has no scene: what says `l` or "in the scene" needs `kit.Level.open(k, "place")` on assets/place.scene')
     o.push(`k is the \`kit.Kit\`${face ? '' : ', l the `kit.Level`, h the `kit.Hero`'}, u \`k.ui\`. Read on: ${[...reads.map(command), 'bones docs kit.Kit'].join(', ')}`)
     return o.join('\n')
   }
