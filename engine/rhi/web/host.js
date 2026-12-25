@@ -318,7 +318,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   if (!D) D = await other().then(m => m.open(canvas)).catch(e => { console.warn('[bones] no WebGL2 either: ' + (e.message || e)) })
   if (!D) { unhosted(Error('no graphics card')); throw Error('This game needs WebGPU. A current Chrome, Edge or Safari has it.', { cause: why }) }
   const Q = D.queue; step('device'); page.limit(D.limits.maxTextureDimension2D)
-  let errs = '', errCount = 0, mem, X, quit = false
+  let errs = '', errCount = 0, mem, X, quit = false; const noted = new Set()
   const fail = m => { errCount++; if (errs.length < 4000) errs += m + '\n'; console.error('[bones gpu]', m); page.news?.() }
   D.addEventListener('uncapturederror', e => fail(e.error.message))
   D.lost.then(e => { quit = true; fail('the GPU went away: ' + e.message); stopped('The GPU was reset. Reload the page to go on.') })
@@ -544,7 +544,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   let reads_ = 0; const heed = t => { if (t.heeded) reads_ = 1 }
   const gpu = {
     caps: (p, n) => { const L = D.limits, v = [1, +ts, L.maxTextureDimension2D, L.maxStorageBuffersPerShaderStage, Math.min(L.maxStorageBufferBindingSize, 0xffffffff), L.minUniformBufferOffsetAlignment, L.maxComputeInvocationsPerWorkgroup, +D.features.has('float32-filterable'), +D.features.has('texture-compression-bc'), L.maxStorageTexturesPerShaderStage, L.maxSampledTexturesPerShaderStage, L.maxColorAttachments, 0, +D.features.has('texture-compression-astc'), +D.features.has('texture-compression-etc2'), +!!D.webgl, plain, covers, reads_]; u32(p, n).set(v.slice(0, n)); return v.length },
-    error: (p, n) => { const k = out(errs, p, n); errs = ''; return k }, error_count: () => errCount, note: () => 0, heed: (t, on) => { if (!t) reads_ = 1; else get(TEX, t).heeded = !!on },
+    error: (p, n) => { const k = out(errs, p, n); errs = ''; return k }, error_count: () => errCount, note: (p, n) => { const s = str(p, n); if (s.startsWith('without WebGPU ') && !noted.has(s)) { noted.add(s); console.info('[bones] ' + s) } return 0 }, heed: (t, on) => { if (!t) reads_ = 1; else get(TEX, t).heeded = !!on },
     buffer: (size, usage) => (made = true, rush(), put(BUF, born(D.createBuffer({ size: ((size >>> 0) + 3) & ~3, usage })))),
     write_buffer: (b, o, p, n) => writeBuf(b, o, u8(p, n)), write_buffer_f32: (b, o, p, n) => writeBuf(b, o, u8(p, n * 4)), write_buffer_u32: (b, o, p, n) => writeBuf(b, o, u8(p, n * 4)),
     texture: (p, n) => { made = true; rush(); stir(); const d = u32(p, n); return put(TEX, born({ t: D.createTexture({ dimension: d[0] === 3 ? '3d' : d[0] === 1 ? '1d' : '2d', size: [d[1], d[2], d[3]], mipLevelCount: d[4], sampleCount: d[5], format: form[d[6]], usage: d[7] }), turned: turned && (d[6] === 5 || d[6] === 6) })) },

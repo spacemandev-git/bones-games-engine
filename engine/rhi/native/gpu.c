@@ -20,6 +20,8 @@ void bones_fail(const char *fmt, ...);
 // Bit 31 marks the default view of a texture.
 typedef struct { void **p; uint16_t *g; uint32_t n, cap; uint32_t *fr; uint32_t nf, cf; } Tab;
 enum { SLOT_BITS = 20, SLOTS = 1 << SLOT_BITS };
+// BONES_GPU=webgl2: the engine then takes the ways that it takes in a browser without WebGPU, to look at them and test them here. The card still computes, for those ways are compute shaders that paint.
+static int without_compute(void) { const char *m = getenv("BONES_GPU"); return m && !strcmp(m, "webgl2"); }
 static Tab T[11]; // 1 buffer 2 texture 3 view 4 sampler 5 shader 6 layout 7 group 8 pipeline(render|compute) 9 mesh to trace 10 scene to trace
 enum { BUF = 1, TEX, VIEW, SAMP, SHAD, LAY, GRP, PIPE, BLAS, TLAS };
 // Hardware rays need a wgpu-native made by tools/build-wgpu-rays.sh, which brings this header. The released one cannot build structures.
@@ -132,10 +134,10 @@ static int32_t start(WGPUSurface surf, uint32_t w, uint32_t h) {
   wgpuAdapterGetLimits(A, &lim); lim.nextInChain = NULL; const char *mode = getenv("BONES_GPU");
 #ifdef RAYS
   const WGPUFeatureName rays = (WGPUFeatureName)WGPUNativeFeature_RayQuery, marks = (WGPUFeatureName)WGPUNativeFeature_TimestampQueryInsideEncoders; const char *no = getenv("BONES_RAYS");
-  has_rays = wgpuAdapterHasFeature(A, rays) && !(no && !strcmp(no, "0")) && !(mode && !strcmp(mode, "low")); has_marks = has_rays && has_ts && wgpuAdapterHasFeature(A, marks);
+  has_rays = wgpuAdapterHasFeature(A, rays) && !(no && !strcmp(no, "0")) && !(mode && (!strcmp(mode, "low") || without_compute())); has_marks = has_rays && has_ts && wgpuAdapterHasFeature(A, marks);
   if (has_rays) f[nf++] = rays; if (has_marks) f[nf++] = marks;
 #endif
-  if (mode && !strcmp(mode, "low")) { nf = 0; const char *t = getenv("BONES_TIMES"); if (!(t && *t == '1')) has_ts = 0; else if (has_ts) f[nf++] = WGPUFeatureName_TimestampQuery; lim = (WGPULimits)WGPU_LIMITS_INIT; } // what every browser has, and nothing more, but for a clock to measure with
+  if (mode && (!strcmp(mode, "low") || without_compute())) { nf = 0; const char *t = getenv("BONES_TIMES"); if (!(t && *t == '1')) has_ts = 0; else if (has_ts) f[nf++] = WGPUFeatureName_TimestampQuery; lim = (WGPULimits)WGPU_LIMITS_INIT; } // what every browser has, and nothing more, but for a clock to measure with
   WGPUDeviceDescriptor d = { .requiredFeatureCount = nf, .requiredFeatures = f, .requiredLimits = &lim, .uncapturedErrorCallbackInfo = { .callback = on_err }, .deviceLostCallbackInfo = { .mode = WGPUCallbackMode_AllowSpontaneous, .callback = on_lost } };
   wgpuAdapterRequestDevice(A, &d, (WGPURequestDeviceCallbackInfo){ .mode = WGPUCallbackMode_AllowSpontaneous, .callback = on_device }); if (!D) return -2; wgpuDeviceGetLimits(D, &lim); lim.nextInChain = NULL;
 #ifdef __GLIBC__
@@ -204,11 +206,12 @@ static uint32_t reads_scene;
 static void heed(uint32_t tex) { if (alive(TEX, tex) && ((TexRec *)T[TEX].p[tex & (SLOTS - 1)])->heeded) reads_scene = 1; }
 void bones_gpu_heed(uint32_t tex, uint32_t on) { if (!tex) reads_scene = 1; else if (alive(TEX, tex)) ((TexRec *)T[TEX].p[tex & (SLOTS - 1)])->heeded = on != 0; }
 uint32_t bones_gpu_caps(uint32_t *o, size_t n) { if (!D) lim = (WGPULimits){ .maxTextureDimension2D = 8192, .maxStorageBuffersPerShaderStage = 8, .maxStorageBufferBindingSize = 1 << 27, .minUniformBufferOffsetAlignment = 256, .maxComputeInvocationsPerWorkgroup = 256, .maxStorageTexturesPerShaderStage = 4, .maxSampledTexturesPerShaderStage = 16, .maxColorAttachments = 8 };
-  uint32_t v[] = { 0, has_ts, lim.maxTextureDimension2D, lim.maxStorageBuffersPerShaderStage, (uint32_t)(lim.maxStorageBufferBindingSize > 0xffffffffu ? 0xffffffffu : lim.maxStorageBufferBindingSize), lim.minUniformBufferOffsetAlignment, lim.maxComputeInvocationsPerWorkgroup, D && wgpuDeviceHasFeature(D, WGPUFeatureName_Float32Filterable), D && wgpuDeviceHasFeature(D, WGPUFeatureName_TextureCompressionBC), lim.maxStorageTexturesPerShaderStage, lim.maxSampledTexturesPerShaderStage, lim.maxColorAttachments, D && has_rays, D && wgpuDeviceHasFeature(D, WGPUFeatureName_TextureCompressionASTC), D && wgpuDeviceHasFeature(D, WGPUFeatureName_TextureCompressionETC2), 0, plain, covers, reads_scene };
+  uint32_t v[] = { 0, has_ts, lim.maxTextureDimension2D, lim.maxStorageBuffersPerShaderStage, (uint32_t)(lim.maxStorageBufferBindingSize > 0xffffffffu ? 0xffffffffu : lim.maxStorageBufferBindingSize), lim.minUniformBufferOffsetAlignment, lim.maxComputeInvocationsPerWorkgroup, D && wgpuDeviceHasFeature(D, WGPUFeatureName_Float32Filterable), D && wgpuDeviceHasFeature(D, WGPUFeatureName_TextureCompressionBC), lim.maxStorageTexturesPerShaderStage, lim.maxSampledTexturesPerShaderStage, lim.maxColorAttachments, D && has_rays, D && wgpuDeviceHasFeature(D, WGPUFeatureName_TextureCompressionASTC), D && wgpuDeviceHasFeature(D, WGPUFeatureName_TextureCompressionETC2), without_compute(), plain, covers, reads_scene };
   uint32_t k = sizeof v / 4; for (uint32_t i = 0; i < k && i < n; i++) o[i] = v[i]; return k; }
 uint32_t bones_gpu_error(uint8_t *o, size_t n) { uint32_t k = errn < n ? errn : (uint32_t)n; memcpy(o, err, k); errn = 0; return k; }
 uint32_t bones_gpu_error_count(void) { return errcount; }
-uint32_t bones_gpu_note(const uint8_t *p, size_t n) { const char *e = getenv("BONES_MODELS"); if (!e || *e != '1') return 0; if (n) fprintf(stderr, "[model] %.*s\n", (int)(n > 4000 ? 4000 : n), (const char *)p); return 1; }
+uint32_t bones_gpu_note(const uint8_t *p, size_t n) { if (n > 15 && !memcmp(p, "without WebGPU ", 15)) { static uint32_t said[64]; uint32_t h = 2166136261u, i = 0; for (size_t k = 0; k < n; k++) h = (h ^ p[k]) * 16777619u; h |= 1; while (i < 63 && said[i] && said[i] != h) i++; if (said[i] != h) { said[i] = h; fprintf(stderr, "[bones] %.*s\n", (int)n, (const char *)p); } return 0; }
+  const char *e = getenv("BONES_MODELS"); if (!e || *e != '1') return 0; if (n) fprintf(stderr, "[model] %.*s\n", (int)(n > 4000 ? 4000 : n), (const char *)p); return 1; }
 uint32_t bones_gpu_buffer(uint32_t size, uint32_t usage) { if (!D) return 0; if (size > 0xfffffffcu || !usage || usage >> 10) { bones_fail("buffer: %u bytes with usage %u make no sense", size, usage); return 0; } WGPUBufferDescriptor d = { .usage = usage, .size = (size + 3u) & ~3u }; uint32_t e = errcount;
 #ifdef RAYS
   if (has_rays && usage & (WGPUBufferUsage_Vertex | WGPUBufferUsage_Index)) d.usage |= WGPUBufferUsage_BlasInput | WGPUBufferUsage_CopySrc; // any mesh may be traced
@@ -266,8 +269,9 @@ static WGPUShaderModule module_of(const char *t, size_t n, uint32_t *parts) { co
 static WGPUShaderModule built(Whole *w, WGPUShaderModule m) { if (!w) return m; uint32_t want = w->parts & asked, all; if (want == w->first) return m;
   if (!w->now || w->with != want) { if (w->now) wgpuShaderModuleRelease(w->now); w->now = module_of(w->text, w->n, &all); w->with = want; } return w->now; }
 static uint32_t parts_of(const PipeRec *r) { return (r->mv ? r->mv->parts : 0) | (r->mf ? r->mf->parts : 0); }
-uint32_t bones_gpu_shader(const uint8_t *p, size_t n) { if (!D) return 0; uint32_t parts, id = put(SHAD, module_of((const char *)p, n, &parts)); message(id, NULL); if (!id) return 0; if (!(parts & ~asked)) { set_whole(id, NULL); return id; }
+static uint32_t shader_of(const uint8_t *p, size_t n) { uint32_t parts, id = put(SHAD, module_of((const char *)p, n, &parts)); message(id, NULL); if (!id) return 0; if (!(parts & ~asked)) { set_whole(id, NULL); return id; }
   Whole *w = malloc(sizeof *w + n); *w = (Whole){ .refs = 1, .parts = parts, .first = parts & asked, .n = n }; memcpy(w->text, p, n); set_whole(id, w); return id; }
+uint32_t bones_gpu_shader(const uint8_t *p, size_t n) { if (!D) return 0; if (!without_compute()) return shader_of(p, n); char *c = copy(p, n), *a = (char *)find(c, c + n, "const WEBGL2 = false;"); if (a) memcpy(a + 15, "true ", 5); uint32_t id = shader_of((const uint8_t *)c, n); free(c); return id; }
 uint32_t bones_gpu_try_shader(const uint8_t *p, size_t n) { trying = NULL; in_try = 1; uint32_t id = bones_gpu_shader(p, n); in_try = 0; if (!id) { free(trying); return 0; } message(id, trying); return id; }
 int32_t bones_gpu_shader_state(uint32_t id, uint8_t *o, size_t n) { static const char *none = "there is no such shader"; const char *m = get(SHAD, id) ? (id & (SLOTS - 1)) < smsgn ? smsg[id & (SLOTS - 1)] : NULL : none; if (!m) return 0; size_t k = strlen(m); if (k > n) k = n; memcpy(o, m, k); return (int32_t)k; }
 uint32_t bones_gpu_layout(const uint32_t *e, size_t n) { if (!D) return 0; if (n % 6) { bones_fail("layout: %zu words are no whole entries", n); return 0; } uint32_t e0 = errcount; WGPUBindGroupLayoutEntry b[32] = { 0 }; size_t k = n / 6; if (k > 32) { bones_fail("layout: more than 32 entries"); return 0; }
