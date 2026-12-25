@@ -174,8 +174,10 @@ void bones_gpu_present(void) { if (!D || lost) return; if (!drawn) bones_link_st
   // BONES_SYNC=1 and BONES_TIMES=1 wait after every picture: one at a time, so that a timer slot holds nothing of its neighbours.
   static unsigned k; static int sync = -1; if (sync < 0) { const char *e = getenv("BONES_SYNC"); sync = watch || (e && *e == '1'); } mark(); poll_gpu(!S && (sync || ++k % 4 == 0)); }
 
+// Some pipeline draws into a scene without weighing its light: the mask of its target has bit 256.
+static uint32_t plain;
 uint32_t bones_gpu_caps(uint32_t *o, size_t n) { if (!D) lim = (WGPULimits){ .maxTextureDimension2D = 8192, .maxStorageBuffersPerShaderStage = 8, .maxStorageBufferBindingSize = 1 << 27, .minUniformBufferOffsetAlignment = 256, .maxComputeInvocationsPerWorkgroup = 256, .maxStorageTexturesPerShaderStage = 4, .maxSampledTexturesPerShaderStage = 16, .maxColorAttachments = 8 };
-  uint32_t v[] = { 0, has_ts, lim.maxTextureDimension2D, lim.maxStorageBuffersPerShaderStage, (uint32_t)(lim.maxStorageBufferBindingSize > 0xffffffffu ? 0xffffffffu : lim.maxStorageBufferBindingSize), lim.minUniformBufferOffsetAlignment, lim.maxComputeInvocationsPerWorkgroup, D && wgpuDeviceHasFeature(D, WGPUFeatureName_Float32Filterable), D && wgpuDeviceHasFeature(D, WGPUFeatureName_TextureCompressionBC), lim.maxStorageTexturesPerShaderStage, lim.maxSampledTexturesPerShaderStage, lim.maxColorAttachments, D && has_rays, D && wgpuDeviceHasFeature(D, WGPUFeatureName_TextureCompressionASTC), D && wgpuDeviceHasFeature(D, WGPUFeatureName_TextureCompressionETC2) };
+  uint32_t v[] = { 0, has_ts, lim.maxTextureDimension2D, lim.maxStorageBuffersPerShaderStage, (uint32_t)(lim.maxStorageBufferBindingSize > 0xffffffffu ? 0xffffffffu : lim.maxStorageBufferBindingSize), lim.minUniformBufferOffsetAlignment, lim.maxComputeInvocationsPerWorkgroup, D && wgpuDeviceHasFeature(D, WGPUFeatureName_Float32Filterable), D && wgpuDeviceHasFeature(D, WGPUFeatureName_TextureCompressionBC), lim.maxStorageTexturesPerShaderStage, lim.maxSampledTexturesPerShaderStage, lim.maxColorAttachments, D && has_rays, D && wgpuDeviceHasFeature(D, WGPUFeatureName_TextureCompressionASTC), D && wgpuDeviceHasFeature(D, WGPUFeatureName_TextureCompressionETC2), 0, plain };
   uint32_t k = sizeof v / 4; for (uint32_t i = 0; i < k && i < n; i++) o[i] = v[i]; return k; }
 uint32_t bones_gpu_error(uint8_t *o, size_t n) { uint32_t k = errn < n ? errn : (uint32_t)n; memcpy(o, err, k); errn = 0; return k; }
 uint32_t bones_gpu_error_count(void) { return errcount; }
@@ -303,6 +305,7 @@ static PipeRec *pipe_of(uint32_t p) { PipeRec *r = get(PIPE, p); if (!r) return 
   if (!r->r && !r->c) { bones_fail("pipeline %u could not be compiled", p); return NULL; } return r; }
 uint32_t bones_gpu_render_pipeline(const uint32_t *d, size_t dn, const uint8_t *names, size_t nn) { if (!D) return 0; SHORT(dn, 3, "render_pipeline"); SHORT(dn - 3, d[2], "render_pipeline");
   WGPUShaderModule v = get(SHAD, d[0]), f = d[1] ? get(SHAD, d[1]) : NULL; if (!v || (d[1] && !f)) return 0; WGPUPipelineLayout L = players(d + 3, d[2]); if (d[2] && !L) return 0;
+  size_t m = 3 + (size_t)d[2] + 13; if (m < dn && d[m - 3] && d[m] & 256) plain = 1;
   return hold_pipe((PipeRec){ .d = copy(d, dn * 4), .names = copy(names, nn), .dn = dn, .nn = nn, .v = v, .f = f, .l = L }, whole_of(d[0]), whole_of(d[1])); }
 uint32_t bones_gpu_compute_pipeline(uint32_t sh, const uint32_t *l, size_t nl, const uint8_t *e, size_t n) { WGPUShaderModule m = get(SHAD, sh); if (!m) return 0; WGPUPipelineLayout L = players(l, (uint32_t)nl); if (nl && !L) return 0;
   return hold_pipe((PipeRec){ .names = copy(e, n), .nn = n, .v = m, .l = L }, whole_of(sh), NULL); }

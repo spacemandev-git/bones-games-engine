@@ -164,7 +164,7 @@ pub struct Frame {
     cells: rhi.Texture
     /// The cells hold lights, or nothing that was ever written.
     celled: bool = true
-    /// The exposure this frame's shaders weigh their light with; 0 while they do not. See `Post.weighed`.
+    /// The exposure this frame's shaders weigh their light with; 0 while they do not. See `Frame.weighs`.
     weight: f32 = 0.0
     cluster: rhi.Pipeline
     cluster_group: rhi.Group
@@ -262,6 +262,7 @@ pub fn Frame.new() -> Frame needs { rhi.Host } {
         rhi.Slot.uniform(18, all),
     ] { slots.push(s) }
     let layout = rhi.layout(slots)
+    layout.scene = true
     let cast_layout = rhi.layout([rhi.Slot.uniform_dynamic(0, vf)])
     let shadow = rhi.texture(rhi.TextureDesc { w: SHADOW_SIZE, h: SHADOW_SIZE, layers: CASCADES, format: DEPTH, usage: rhi.TEX_RENDER | rhi.TEX_BIND })
     let lamps = rhi.texture(rhi.TextureDesc { w: LAMP_SIZE, h: LAMP_SIZE, layers: LAMP_LAYERS + 1, format: DEPTH, usage: rhi.TEX_RENDER | rhi.TEX_BIND })
@@ -695,18 +696,21 @@ pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, camera: Camera, env:
         for j in 0..m.len() { casts[i * 64 + j] = m[j] }
     }
     rhi.write_f32(f.cast, 0, casts)
-    // Motion blur starts at the last frame's camera, or at the one it is given.
-    let from = if f.blur_from is .Some(o) { math.Mat4.perspective_infinite_reverse_rh(o.fov, aspect, o.near).mul(math.Mat4.look_at_rh(o.eye, o.target, o.up)) } else { prev }
-    f.send_look(proj, turn, from.mul(inv), (time - f.time).clamp(0.0, 0.25).to_f32())
     f.start_track(vp, time)
     let weight = f.weighs()
     if weight != f.weight || f.index == 0 {
         f.weight = weight
         rhi.write_f32(f.uni, WEIGHT_AT, [weight])
     }
+    let metered = weight > 0.0 && f.look().auto_exposure > 0.0
+    // Motion blur starts at the last frame's camera, or at the one it is given.
+    let from = if f.blur_from is .Some(o) { math.Mat4.perspective_infinite_reverse_rh(o.fov, aspect, o.near).mul(math.Mat4.look_at_rh(o.eye, o.target, o.up)) } else { prev }
+    f.send_look(proj, turn, from.mul(inv), (time - f.time).clamp(0.0, 0.25).to_f32())
     if f.chain.taa.on { f.send_taa(aspect, shift) }
     f.time = time
     let c = rhi.Cmd { untimed: f.guest }
+    // The exposure that the last picture was shown with.
+    if metered { c.copy_buffer(f.chain.meter, 0, f.uni, WEIGHT_AT, 4) }
     let key: Vec<f32> = [f.sky_turn]
     for v in [env.zenith, env.horizon, env.ground, env.sun_color, sun] { push4(mut key, v, 0.0) }
     if !f.guest { f.sky.update(mut c, f.build, key, f.uni, SH_AT) }
@@ -838,12 +842,13 @@ pub fn Frame.begin_shadow(f: Frame, mut c: rhi.Cmd, view: u32) {
     c.group_at(0, f.cast_group, view * 256)
     record_view(mut c, f.casts[i].vp, f.casts[i].eye, f.casts[i].least, if view < CASCADES || view == ROOF_VIEW { OF_SUN } else { OF_LAMP })
 }
-/// What `bones_weigh` weighs light with, or 0 where something reads the scene that wants it plain.
-fn Frame.weighs(f: Frame) -> f32 {
+/// What `bones_weigh` weighs light with, the exposure, or 0 where something reads the scene that wants it plain, or draws into it without weighing. Any other number
+/// while the exposure is metered: the graphics card has it then.
+fn Frame.weighs(f: Frame) -> f32 needs { rhi.Host } {
     let p = f.look()
-    if !p.weighed || !p.fine_edges || p.auto_exposure > 0.0 || p.lens > 0.0 || p.aperture > 0.0 || p.motion_blur > 0.0 || f.track.on || f.mirrors || f.chain.bare || f.lent is .Some(_) { return 0.0 }
+    if !p.fine_edges || p.lens > 0.0 || p.aperture > 0.0 || p.motion_blur > 0.0 || f.track.on || f.mirrors || f.chain.bare || rhi.caps().plain_scene { return 0.0 }
     if (f.chain.effects.any { e => e.hdr && e.on }) { return 0.0 }
-    f.env.exposure * (0.0f32).clamp(p.min_ev, p.max_ev).exp2()
+    if p.auto_exposure > 0.0 { 1.0 } else { f.env.exposure * (0.0f32).clamp(p.min_ev, p.max_ev).exp2() }
 }
 /// Starts the opaque pass with the sky already drawn and group 0 bound.
 pub fn Frame.begin_opaque(f: Frame, mut c: rhi.Cmd) {
@@ -898,6 +903,7 @@ pub fn Frame.finish(mut f: Frame, mut c: rhi.Cmd) needs { rhi.Host } {
     let look = f.look()
     // `taa` and labels read the samples and their depth afterwards.
     let resolved = !f.track.on && end_on_tile(mut c, f.ms_color.view().id, f.chain.hdr[0].view(), !look.fine_edges || f.weight > 0.0)
+    f.chain.pair(look)
     f.chain.settle(look, f.env.exposure, f.index <= 1)
     f.chain.finish(mut c, look, f.looks_back, resolved)
     // `labels` outlives frames without a request, so that the flow may lead back over them.

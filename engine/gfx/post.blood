@@ -53,12 +53,10 @@ namespace gfx
     /// Smooths edges that multisampling misses: alpha cut-outs, highlights, shader detail.
     pub fxaa: bool = true
     /// Averages the four samples of a pixel by how bright they will look, so that a dark edge before a bright sky stays smooth. False lets the GPU average the light
-    /// itself: such edges get a little harder, and an Apple GPU no longer writes all samples to memory and reads them back. `taa` always does it the fine way.
+    /// itself: such edges get a little harder. On Apple GPUs and phones true costs next to nothing where every shader that draws into the scene returns `bones_weigh(light)`,
+    /// as those of the engine do, and those that blend use `.Premul` or `.Additive`: the samples then need not be written to memory and read back. One pipeline without it, a
+    /// lens, motion blur, light effects, `taa`, screen space mirrors or labels, and they are averaged afterwards as before.
     pub fine_edges: bool = true
-    /// The scene's shaders weigh their light themselves: each returns `bones_weigh(light)`, blends with `WeighedOver` or `WeighedAdd`, and leaves alpha alone otherwise. The GPU
-    /// then averages the samples as `fine_edges` does, but without writing them to memory first. Counts only where nothing but bloom and the tone curve reads the picture:
-    /// without `taa`, lens, motion blur, light effects, mirrors, labels and automatic exposure, and with the frame's own sky. Elsewhere `bones_weigh` returns plain light.
-    pub weighed: bool = false
     /// Antialiasing over time: every frame looks at another part of each pixel and adds to the picture of the ones before, so thin things,
     /// leaves and highlights hold still in motion. Takes the place of `fxaa`, and fills up a `scale` below 1. Not while `Frame.blur_from` is set.
     /// Call `Frame.cut` where the picture jumps to another place. See the README for what it costs.
@@ -123,7 +121,7 @@ struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f };
 @vertex fn vs(@builtin(vertex_index) i: u32) -> O { let q = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); return O(vec4f(q * 2.0 - 1.0, 0.0, 1.0), vec2f(q.x, 1.0 - q.y)); }
 fn luma(c: vec3f) -> f32 { return dot(c, vec3f(0.2126, 0.7152, 0.0722)); }
 fn noise(p: vec2f) -> f32 { return fract(52.9829189 * fract(dot(p, vec2f(0.06711056, 0.00583715)))); }
-/// The light of the scene, which `Post.weighed` keeps times its weight.
+/// The light of the scene, which may be kept times its weight.
 fn light_at(uv: vec2f) -> vec3f { let s = textureSampleLevel(src, lin, uv, 0.0); return s.rgb / select(1.0, max(s.a, 1e-5), look.step.z > 0.5); }
 fn src_at(uv: vec2f) -> vec3f { return textureSampleLevel(src, lin, uv, 0.0).rgb; }
 /// Metres from the eye plane; the sky is very far.
@@ -342,6 +340,9 @@ struct Chain {
     groups: Vec<rhi.Group> = []
     hdr: Vec<rhi.Texture> = []
     ldr: Vec<rhi.Texture> = []
+    /// Glow and depth as the groups in `read` hold them.
+    glow: rhi.Texture = rhi.Texture {}
+    far: rhi.Texture = rhi.Texture {}
     ao: rhi.Texture = rhi.Texture {}
     ao_raw: rhi.Texture = rhi.Texture {}
     ao_step: u32 = 0
@@ -453,8 +454,9 @@ fn Chain.resize(mut p: Chain, mirrors: bool, ao_step: u32, w: u32, h: u32, sw: u
     p.groups.clear()
     p.views.clear()
     p.sized.clear()
-    p.hdr = [p.target(w, h, 1, HDR), p.target(w, h, 1, HDR)]
-    p.ldr = [p.target(w, h, 1, rhi.Format.RGBA8), p.target(w, h, 1, rhi.Format.RGBA8)]
+    // The second of each pair is made for the first pass that wants one, and few games blur or paint over their light. See `Chain.pair`.
+    p.hdr = [p.target(w, h, 1, HDR), p.blank]
+    p.ldr = [p.target(w, h, 1, rhi.Format.RGBA8), p.blank]
     p.drop_old_ao()
     p.ao_was = p.ao
     p.seen_was = seen
@@ -483,14 +485,10 @@ fn Chain.resize(mut p: Chain, mirrors: bool, ao_step: u32, w: u32, h: u32, sw: u
         p.haze_read.push(g)
     }
     let grid = p.grid
-    p.read = []
-    if p.taa.on {
-        p.taa.resize(sw, sh, w, h, ms, ms_depth, p.haze[0], depth, p.meter)
-        for k in 0..2u64 {
-            let (past, far) = (p.taa.color[k], p.taa.depth[k])
-            p.readers([p.hdr[0], p.hdr[1], p.ldr[0], p.ldr[1], p.hdr[0], p.hdr[1], past, past], far, bloom)
-        }
-    } else { p.readers([p.hdr[0], p.hdr[1], p.ldr[0], p.ldr[1], p.hdr[0], p.hdr[1]], depth, bloom) }
+    if p.taa.on { p.taa.resize(sw, sh, w, h, ms, ms_depth, p.haze[0], depth, p.meter) }
+    p.glow = bloom
+    p.far = depth
+    p.read_all()
     p.w = w
     p.h = h
     let raw = p.ao_raw.view()
@@ -505,6 +503,29 @@ fn Chain.resize(mut p: Chain, mirrors: bool, ao_step: u32, w: u32, h: u32, sw: u
         p.twin_groups = t.groups(p.uni, from, p.meter, grid)
         for g in p.twin_groups { p.groups.push(g) }
     }
+}
+/// Groups that read each picture of the chain. The old ones stay until the next `resize`, for passes recorded already.
+fn Chain.read_all(mut p: Chain) needs { rhi.Host } {
+    let (far, glow) = (p.far, p.glow)
+    p.read = []
+    if p.taa.on {
+        for k in 0..2u64 {
+            let (past, back) = (p.taa.color[k], p.taa.depth[k])
+            p.readers([p.hdr[0], p.hdr[1], p.ldr[0], p.ldr[1], p.hdr[0], p.hdr[1], past, past], back, glow)
+        }
+    } else { p.readers([p.hdr[0], p.hdr[1], p.ldr[0], p.ldr[1], p.hdr[0], p.hdr[1]], far, glow) }
+}
+/// Makes the second picture of a pair, for the first pass that reads the picture and writes it anew.
+fn Chain.pair(mut p: Chain, s: Post) needs { rhi.Host } {
+    let light = s.lens > 0.0 || s.aperture > 0.0 || s.motion_blur > 0.0
+    let shown = s.fxaa && !p.taa.on
+    for e in p.effects { if e.on { if e.hdr { light = true } else { shown = true } } }
+    light = light && p.hdr[1].id == p.blank.id
+    shown = shown && p.ldr[1].id == p.blank.id
+    if !light && !shown { return }
+    if light { p.hdr[1] = p.target(p.w, p.h, 1, HDR) }
+    if shown { p.ldr[1] = p.target(p.w, p.h, 1, rhi.Format.RGBA8) }
+    p.read_all()
 }
 /// Pixels of a scene of `h` lines between two looks for occlusion.
 fn Post.ao_apart(p: Post, h: u32) -> u32 { if p.ao_step != 0 { std.num.min(std.num.max(p.ao_step, 2), 4) } else if h >= 1600 { 3 } else { 2 } }
