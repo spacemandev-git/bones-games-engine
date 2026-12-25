@@ -360,16 +360,28 @@ fn Kit.sharing(k: Kit) -> Shared {
     s.tone = [if s.mats[s.of[i].to_u64()].albedo == math.Vec3.ONE { k.finishes[i].mat.albedo } else { math.Vec3.ONE } for i in 0..s.of.len()]
     s
 }
-/// Bakes the kit into a finished model: smooth normals, UVs, worn edges and shade in vertex colour, textures,
-/// nodes for moving parts, a skeleton with weights, and clips. Meshes that share node and material are joined.
-pub fn Kit.finish(k: Kit, b: Bake) -> geo.Model needs { std.tasks.Tasks } {
+/// What `finish` works out from the shapes alone, whatever their colours: corners, worn edges and the shade in gaps.
+pub struct Shade { parts: Vec<Shaded>, box: math.Aabb, size: f32 }
+/// True when two kits of one recipe differ in nothing but colours, so that one shade serves both.
+pub fn Kit.same_shapes(a: Kit, b: Kit) -> bool {
+    if a.parts.len() != b.parts.len() || a.finishes.len() != b.finishes.len() { return false }
+    for i in 0..a.finishes.len() {
+        let (f, g) = (a.finishes[i].clone(), b.finishes[i].clone())
+        if !f.alike(g) || f.wear != g.wear || f.uneven != g.uneven || (f.mat.alpha is .Blend) != (g.mat.alpha is .Blend) { return false }
+    }
+    let (w, v) = (a.world(), b.world())
+    for i in 0..a.parts.len() {
+        if w[i] != v[i] { return false }
+        if a.parts[i].body.p != b.parts[i].body.p || a.parts[i].body.idx != b.parts[i].body.idx || a.parts[i].body.mat != b.parts[i].body.mat || a.parts[i].body.tint != b.parts[i].body.tint { return false }
+    }
+    true
+}
+/// The costly half of `finish`; `finish_in` is the rest. Kits that differ in nothing but colours, see `same_shapes`, can share it.
+pub fn Kit.shade(k: Kit, b: Bake) -> Shade needs { std.tasks.Tasks } {
     let world = k.world()
     let whole = k.solid()
     let box = whole.bounds()
     let size = fmax(box.max.sub(box.min).length(), 0.0001)
-    let m = geo.Model { name: k.name.clone() }
-    let shared = k.sharing()
-    m.materials = shared.mats.clone()
     // Glass lets light through, so it casts no baked shade.
     let solid = Solid { p: whole.p.clone() }
     for f in 0..whole.faces() { if !(k.finishes[whole.mat[f].to_u64()].mat.alpha is .Blend) { solid.add(whole.face(f), 0) } }
@@ -377,6 +389,20 @@ pub fn Kit.finish(k: Kit, b: Bake) -> geo.Model needs { std.tasks.Tasks } {
     let tree = solid.tree()
     let rays = sky_rays(b.ao_rays)
     let floor = if b.ground { box.min.y } else { box.min.y - size * 100.0 }
+    let shaded = [Shaded { h: Hide.of(k.parts[i], k.finishes, hash3(i.to_i32(), 3, 1, 77)), at: world[i] } for i in 0..k.parts.len() if k.parts[i].body.faces() > 0]
+    if b.ao_rays > 0 { bake(mut shaded, tree, rays, size, floor, b.refine) } else { for s in mut shaded { s.h.ao = Vec.filled(s.h.pos.len(), 1.0f32) } }
+    Shade { parts: move shaded, box, size }
+}
+/// Bakes the kit into a finished model: smooth normals, UVs, worn edges and shade in vertex colour, textures,
+/// nodes for moving parts, a skeleton with weights, and clips. Meshes that share node and material are joined.
+pub fn Kit.finish(k: Kit, b: Bake) -> geo.Model needs { std.tasks.Tasks } { k.finish_in(k.shade(b), b) }
+/// `finish` with a shade that is there already, of this kit or of one with the same shapes.
+pub fn Kit.finish_in(k: Kit, done: Shade, b: Bake) -> geo.Model needs { std.tasks.Tasks } {
+    let world = k.world()
+    let (box, size) = (done.box, done.size)
+    let m = geo.Model { name: k.name.clone() }
+    let shared = k.sharing()
+    m.materials = shared.mats.clone()
     // Every moving part is a node; the rest rides on the nearest one that moves, or on the root.
     let node: Vec<u32> = []
     let frame: Vec<math.Transform> = [math.Transform.IDENTITY]
@@ -405,13 +431,11 @@ pub fn Kit.finish(k: Kit, b: Bake) -> geo.Model needs { std.tasks.Tasks } {
     let of: Vec<(u32, bool)> = []
     // The part that each mesh got its latest triangle from.
     let in_mesh: Vec<u32> = []
-    let shaded = [Shaded { h: Hide.of(k.parts[i], k.finishes, hash3(i.to_i32(), 3, 1, 77)), at: world[i] } for i in 0..k.parts.len() if k.parts[i].body.faces() > 0]
-    if b.ao_rays > 0 { bake(mut shaded, tree, rays, size, floor, b.refine) } else { for s in mut shaded { s.h.ao = Vec.filled(s.h.pos.len(), 1.0f32) } }
     let next: u64 = 0
     for i in 0..k.parts.len() {
         let p = k.parts[i]
         if p.body.faces() == 0 { continue }
-        let h = shaded[next].h
+        let h = done.parts[next].h
         next += 1
         let to = if p.skinned { world[i] } else { frame[node[i].to_u64()].inverse().mul(world[i]) }
         let w = if p.skinned { k.weights(h, world[i], size, p.hold) } else { Weights {} }
