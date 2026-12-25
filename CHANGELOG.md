@@ -72,7 +72,7 @@ The theme is speed on the web. A game that `tools/bones new` of 0.4 made compile
 - `ui`: the check of a screen (`Ui.check`, `preflight`) no longer says of an empty line of text that it has no room.
 - `tools/bones record` and `players`: a key that jumps is learnt as one also where the try ends at a wall; it passed for a key that stops the game and was never pressed again. The players hop once at a thing in their way and then walk round it.
 - `tools/bones players`: a fall that began in the middle of a long step is proven now; the replay used to throw it away.
-- Browser games: when the connection drops while a game loads, the page says so in plain words. Without `host.js` it showed its loading sky for ever, without the game file it said "Failed to fetch".
+- Browser games, packed ones too: when the connection drops while a game loads, or halfway through a file, the page says so in plain words. Without `host.js` it showed its loading sky for ever, without the game file it said "Failed to fetch".
 - `start_party`: who came back to a room after the end of a match read a winner counted from the few beds that had reached them. The meadow is counted again until all of it is there.
 
 ## [0.4.0] - 2026-12-23
