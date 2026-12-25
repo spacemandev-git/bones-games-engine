@@ -62,6 +62,7 @@ bones assets show crate                      size, triangles, picture, and how t
 bones assets use crate sheep_run             copies it into games/sheep_run/assets and prints the lines for the scene file and the code
 bones assets sheet sounds                    everything of a kind in one picture
 bones model export crate --save build/crate.glb --lods "1,0.4,0.15" --atlas     for other programs
+bones model export crate --list              the nodes, pivots and materials such a file has, by their names in the recipe
 ```
 To add one: put the file under `library/KIND/`, a line about it in `library/words/KIND.txt`, look at it, and run `bones assets index`.
 `bones assets check|info|convert|pack` read and write model files. **FBX:** versions 6000 to 7700, with skeletons and moves. `tools/bones assets info FILE` says what was left out. Ship .glb: it is smaller and loads faster.
