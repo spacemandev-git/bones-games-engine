@@ -22,6 +22,11 @@ struct Machine {
     /// ms that somebody else holds every picture up, whatever the game does.
     other: f32 = 0.0
     n: u32 = 0
+    /// ms from one reading of the timers to the next: until then they say the same. And whether pipelines are being made.
+    every: f32 = 0.0
+    read: f32 = -1000.0
+    told: f32 = 0.0
+    built: bool = false
     turned: bool = false
     changes: u32 = 0
     late: u32 = 0
@@ -48,7 +53,11 @@ fn Machine.frame(mut m: Machine, mut q: Quality) {
     m.n += 1
     if gap > 1000.0 / 60.0 * 1.3 { m.late += 1 }
     let (tier, scale) = (q.tier, q.scale)
-    q.step(Cost { gap, page, gpu: if m.timers { gpu * m.said } else { 0.0 }, beat, turned: m.turned }, m.w, m.h)
+    if m.at - m.read >= m.every {
+        m.read = m.at
+        m.told = gpu * m.said
+    }
+    q.step(Cost { gap, page, gpu: if m.timers { m.told } else { 0.0 }, beat, turned: m.turned, built: m.built }, m.w, m.h)
     if q.tier != tier { m.tiers.push(q.tier) }
     if q.scale != scale || q.tier != tier {
         m.changes += 1
@@ -68,8 +77,170 @@ fn Machine.play(mut m: Machine, mut q: Quality, seconds: f32) {
     let back = (m.at * m.hz / 1000.0).floor() * 1000.0 / m.hz
     m.at -= back
     m.done -= back
+    m.read -= back
     let end = m.at + seconds * 1000.0
     while m.at < end { m.frame(mut q) }
+}
+
+/// Seconds until High has all its pixels, at most `most`.
+fn Machine.climbs(mut m: Machine, mut q: Quality, most: f32) -> f32 {
+    let (s, pumps, late) = (0.0f32, 0u32, 0u32)
+    while s < most && !(q.tier == 2 && q.now() > std.f32.min(q.px, 4.2) * 0.96) {
+        m.play(mut q, 0.1)
+        s += 0.1
+        pumps += m.pumps
+        late += m.late
+    }
+    m.pumps = pumps
+    m.late = late
+    s
+}
+
+test "a strong card has the best picture in two seconds, however fast the screen is and however rarely its timers are read" {
+    for hz in [60.0f32, 120.0, 144.0] {
+        for every in [0.0f32, 40.0, 80.0] {
+            let (m, q) = (Machine { hz, every, slow: 0.25 }, Quality.at(0))
+            assert m.climbs(mut q, 9.0) < 2.0 && m.pumps == 0 && m.late == 0
+            // Later on it needs no more time, and leaves out Medium.
+            let q = Quality.at(0)
+            q.m.opening = false
+            m.tiers.clear()
+            assert m.climbs(mut q, 9.0) < 2.0 && m.pumps == 0 && m.late == 0
+        }
+    }
+}
+test "machines in the middle and weak ones find what fits without failing, however fast the screen is and however rarely the timers are read" {
+    for hz in [60.0f32, 120.0, 144.0] {
+        for every in [40.0f32, 80.0] {
+            for slow in [1.0f32, 2.0, 3.0, 4.0, 5.0] {
+                let (m, q) = (Machine { hz, every, slow }, Quality.at(0))
+                m.play(mut q, 300.0)
+                assert m.late <= 3 && m.pumps == 0 && m.cost(q).0 < 15.5
+            }
+        }
+    }
+}
+test "the screen of a weak laptop: it never takes more than the card has" {
+    // Five million pixels, and timers that count twice.
+    for said in [1.0f32, 1.6] {
+        let (m, q) = (Machine { w: 3024, h: 1704, slow: 2.2, said, every: 60.0 }, Quality.at(0))
+        m.frame(mut q)
+        m.play(mut q, 120.0)
+        assert m.late <= 3 && m.pumps == 0 && m.cost(q).0 < 15.5
+    }
+}
+test "late pictures while pipelines are made cost no quality" {
+    for hz in [60.0f32, 120.0, 144.0] {
+        for tier in [0u32, 2] {
+            // Three bursts, on the page and beside it, soon after the start and later.
+            let (m, q) = (Machine { hz, slow: 0.4, every: 60.0 }, Quality.at(tier))
+            for i in 0..3 {
+                m.play(mut q, 0.7)
+                m.built = true
+                m.slow_page = if i == 1 { 30.0 } else { 1.0 }
+                m.other = if i == 1 { 0.0 } else { 50.0 }
+                m.play(mut q, 0.8)
+                assert m.changes == 0
+                m.built = false
+                m.slow_page = 1.0
+                m.other = 0.0
+            }
+            assert m.climbs(mut q, 9.0) < 2.0 && m.pumps == 0
+        }
+    }
+}
+test "a machine that is late for longer than pipelines take is slow, also while they are made" {
+    let (m, q) = (Machine { slow: 8.0 }, Quality.at(2))
+    m.play(mut q, 15.0)
+    let (m, p) = (Machine { slow: 8.0, built: true }, Quality.at(2))
+    m.play(mut p, 18.0)
+    assert q.tier < 2 && p.tier == q.tier && p.scale < q.scale + 0.05
+}
+test "a third of a second of slow code costs no quality" {
+    for tier in [0u32, 2] {
+        let (m, q) = (Machine { slow: 0.4 }, Quality.at(tier))
+        q.drawn = 4.2
+        m.play(mut q, 2.0)
+        for _ in 0..9 {
+            m.slow_page = 30.0
+            m.play(mut q, 0.33)
+            assert m.changes == 0
+            m.slow_page = 1.0
+            m.play(mut q, 2.1)
+            assert m.changes == 0
+        }
+    }
+}
+test "several steps down are one failure, and it waits no longer for them" {
+    let (m, q) = (Machine { slow: 0.4 }, Quality.at(0))
+    m.play(mut q, 3.0)
+    m.slow_page = 12.0
+    m.play(mut q, 10.0)
+    assert q.tier == 0 && m.changes >= 3 && q.m.wait < 16.0 && q.m.patience < 7.0
+}
+test "a loading screen says nothing about the game after it" {
+    let q = Quality.at(0)
+    for _ in 0..600 { q.step(Cost { gap: 16.7, page: 1.0, gpu: 0.2, beat: 16.7, veiled: true }, 1920, 1080) }
+    assert q.tier == 0 && q.scale < 0.75
+}
+test "what the timers said of a loading screen or of the picture before does not count, however long they rest" {
+    for every in [60.0f32, 640.0, 1300.0] {
+        for slow in [3.0f32, 5.0] {
+            for k in 0..8 {
+                let (m, q) = (Machine { slow, every, read: k.to_f32() * -150.0, told: 0.3 }, Quality.at(0))
+                for _ in 0..60 { q.step(Cost { gap: 16.7, page: 1.0, gpu: 0.3, beat: 16.7, veiled: true }, m.w, m.h) }
+                m.play(mut q, 60.0)
+                assert m.late <= 3 && m.pumps == 0 && m.cost(q).0 < 15.5
+            }
+        }
+    }
+}
+test "timers that rest for long do not hold a strong card back" {
+    for every in [640.0f32, 1300.0] {
+        let (m, q) = (Machine { slow: 0.25, every }, Quality.at(0))
+        assert m.climbs(mut q, 9.0) < 3.5 && m.pumps == 0 && m.late == 0
+    }
+}
+test "after a passing disturbance the picture is back within seconds, in one step" {
+    // A strong card, and one in the middle, on which High has less than all its pixels.
+    for (hz, slow) in [(60.0f32, 0.6f32), (120.0, 0.6), (144.0, 0.6), (60.0, 2.2), (120.0, 1.2)] {
+        for page in [true, false] {
+            let (m, q) = (Machine { hz, slow, every: 60.0 }, Quality.at(0))
+            m.play(mut q, 60.0)
+            let fine = (q.tier, q.scale)
+            // Twenty seconds in which another program takes the processor or the card.
+            if page { m.slow_page = 12.0 } else { m.slow = 6.0 }
+            m.play(mut q, 20.0)
+            assert (q.tier, q.scale) != fine
+            m.slow_page = 1.0
+            m.slow = slow
+            m.play(mut q, 5.0)
+            assert (q.tier, q.scale) == fine && m.changes <= 2
+            m.play(mut q, 300.0)
+            assert m.changes == 0
+        }
+    }
+}
+test "a disturbance that comes again and again is followed ever more rarely" {
+    for page in [true, false] {
+        for (on, off) in [(2.0f32, 4.0f32), (5.0, 10.0), (20.0, 20.0)] {
+            let (m, q) = (Machine { slow: 0.6 }, Quality.at(0))
+            m.play(mut q, 60.0)
+            let (tiers, t) = (0u64, 0.0f32)
+            while t < 900.0 {
+                if page { m.slow_page = 12.0 } else { m.slow = 6.0 }
+                m.play(mut q, on)
+                m.slow_page = 1.0
+                m.slow = 0.6
+                if t > 300.0 { tiers += m.tiers.len() }
+                m.play(mut q, off)
+                if t > 300.0 { tiers += m.tiers.len() }
+                t += on + off
+            }
+            // Ten minutes with 15 to 100 disturbances.
+            assert tiers <= 6
+        }
+    }
 }
 
 test "a fast machine has a good picture within seconds, without a late frame or a step back" {
