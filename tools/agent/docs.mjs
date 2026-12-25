@@ -31,14 +31,16 @@ export function items(text, file) {
 function cut(s) {
   let d = 0; for (let i = 0; i < s.length; i++) { if ('(['.includes(s[i])) d++; else if (')]'.includes(s[i])) d--; else if (s[i] === '{' && !d) { if (/(needs|fails|from)\s*$/.test(s.slice(0, i))) i = s.indexOf('}', i); else return s.slice(0, i).trim() } } return s.trim()
 }
+/// A file's text; '' for one that somebody took away since the folder was read, as a test does with its game.
+const textOf = f => { try { return readFileSync(f, 'utf8') } catch (e) { if (e.code === 'ENOENT') return ''; throw e } }
 function build() {
   const all = []
-  for (const f of [...walk(join(ROOT, 'engine'), '.blood'), ...walk(join(ROOT, 'organs'), '.blood'), ...walk(join(ROOT, 'games'), '.blood')]) if (!f.endsWith('package.blood')) all.push(...items(readFileSync(f, 'utf8'), rel(f)))
-  const libs = join(ROOT, '.blood/pkgs'); if (existsSync(libs)) for (const d of readdirSync(libs)) for (const f of walk(join(libs, d), '.blood')) if (!f.endsWith('package.blood')) all.push(...items(readFileSync(f, 'utf8'), 'library').map(x => ({ ...x, lib: true })))
+  for (const f of [...walk(join(ROOT, 'engine'), '.blood'), ...walk(join(ROOT, 'organs'), '.blood'), ...walk(join(ROOT, 'games'), '.blood')]) if (!f.endsWith('package.blood')) all.push(...items(textOf(f), rel(f)))
+  const libs = join(ROOT, '.blood/pkgs'); if (existsSync(libs)) for (const d of readdirSync(libs)) for (const f of walk(join(libs, d), '.blood')) if (!f.endsWith('package.blood')) all.push(...items(textOf(f), 'library').map(x => ({ ...x, lib: true })))
   const text = []
   for (const f of [join(ROOT, 'AGENTS.md'), ...walk(join(ROOT, 'docs'), '.md'), ...walk(join(ROOT, 'engine'), '.md'), ...walk(join(ROOT, 'organs'), '.md'), ...walk(join(ROOT, 'games'), '.md')]) {
     let head = '', from = 1, buf = [], code = false; const flush = () => { const t = buf.join('\n').trim(); if (t) text.push({ head, text: t, file: rel(f), line: from }); buf = [] }
-    readFileSync(f, 'utf8').split('\n').forEach((l, i) => { if (l.startsWith('```')) code = !code; if (!code && /^#+ /.test(l)) { flush(); head = l.replace(/^#+ /, ''); from = i + 1 } else buf.push(l) }); flush()
+    textOf(f).split('\n').forEach((l, i) => { if (l.startsWith('```')) code = !code; if (!code && /^#+ /.test(l)) { flush(); head = l.replace(/^#+ /, ''); from = i + 1 } else buf.push(l) }); flush()
   }
   return { all, text }
 }
