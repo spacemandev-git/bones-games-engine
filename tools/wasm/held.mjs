@@ -12,7 +12,7 @@ const here = dirname(fileURLToPath(import.meta.url)), root = join(here, '../..')
 export const PARTS = {
   houses: /\bbuildings?\b/, castles: /\b(castles?|palaces?|kinds_of_house)\b/i, ruined: /\bruined\b/, wrecks: /\bbreaks\b|\bwrecks?\b/i, wheels: /\bvehicles?\b/, people: /\bnpc\b/, painted: /\b(painted|courier|falconer|ferryman)\b|\bcast\.(names|described)\b/,
   stuffs: /\b(materials?|decals?|worn)\b|\.mat\b/, models: /\.(glb|gltf|fbx|obj|stl|ply)\b/i, images: /\.(png|jpe?g|webp|bmp|gif)\b/i, sounds: /\.(wav|qoa|ogg)\b/i }
-const files = dir => existsSync(dir) ? readdirSync(dir).flatMap(n => { const p = join(dir, n); return statSync(p).isDirectory() ? files(p) : [p] }) : []
+const files = dir => existsSync(dir) ? readdirSync(dir).flatMap(n => { const p = `${dir}/${n}`; return statSync(p).isDirectory() ? files(p) : [p] }) : []
 /** The first file of the game that names each part; no entry for a part that none names. */
 export function named(game, base = root) {
   const seen = new Set(), all = [], why = {}
