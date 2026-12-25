@@ -328,7 +328,11 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   // A pipeline that cannot be made is made once more in the plain way, which reports why. A layout taken from the shader is asked for at once: no waiting there.
   // The parts of a shader between //#more and //#end are left out until `more`; then a pipeline of such shaders is made again when it is next used.
   let more = false; const wholes = new WeakMap(), marked = /\/\/#more[^]*?(?=\/\/#end|$)/g
-  const module = code => { if (more || !code.includes('//#more')) return D.createShaderModule({ code }); const m = D.createShaderModule({ code: code.replace(marked, t => t.replace(/[^\n]/g, ' ')) }); wholes.set(m, { code }); return m }
+  // Firefox on Windows (tried with 162) forgets the first instance where a vertex shader hands on, as a whole, the struct that brought `instance_index`: every
+  // model then stands at the places of the first ones, without an error. An index written into the shader's own copy once more is right. In one line, so that messages keep theirs.
+  const counted = code => { for (const [, S, inside] of code.matchAll(/\bstruct\s+(\w+)\s*\{([^}]*@builtin\((?:instance|vertex)_index\)[^}]*)\}/g)) { const own = [...inside.matchAll(/@builtin\((?:instance|vertex)_index\)\s*(\w+)/g)]
+    code = code.replace(new RegExp(`(@vertex\\s+fn\\s+\\w+\\s*\\([^{]*?\\b)(\\w+)(\\s*:\\s*${S}\\b[^{]*\\{)`, 'g'), (_, a, v, z) => `${a}${v}_${z} var ${v} = ${v}_; ${own.map(([, i]) => `${v}.${i} = ${v}_.${i};`).join(' ')}`) } return code }
+  const module = code => { if (!D.webgl) code = counted(code); if (more || !code.includes('//#more')) return D.createShaderModule({ code }); const m = D.createShaderModule({ code: code.replace(marked, t => t.replace(/[^\n]/g, ' ')) }); wholes.set(m, { code }); return m }
   const whole = s => { const w = s && wholes.get(s.module); return w ? { ...s, module: w.module ??= D.createShaderModule({ code: w.code }) } : s }
   // What waits for a pipeline that is made again before its turn came waits for the new one; the old one, if it comes late, counts for nothing.
   const build = (q, d, make, soon) => { fresh = made = true; const now = q.now = () => q.p ??= D[make](d); q.p = undefined; q.asked = false; if (d.layout === 'auto') { q.now(); q.done?.(); return }
