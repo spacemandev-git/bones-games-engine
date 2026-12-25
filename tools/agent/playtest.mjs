@@ -52,8 +52,11 @@ async function learn(w, base, controls) {
   const other = movers.find(c => c !== best && Math.abs(c.move[0] * best.move[0] + c.move[1] * best.move[1]) < 0.5 * speed(c) * speed(best)); if (other) runs.push((await watch(w, base, t => t < 48 ? [other.key] : [best.key], 96)).slice(8))
   const px = 60, looked = w.look ? await watch(w, base, () => [best.key], 90, [{ kind: EV.delta, x: px }]) : null; if (looked) runs.push(looked)
   // The mean over the way travelled, 0 to 2: where a boat drifts before it answers its helm says little.
-  const wrong = ref => { let e = 0, far = 0; for (const r of runs) for (let i = 3; i + 1 < r.length; i++) { const a = r[i].player, b = r[i + 1].player; if (!a || !b || a.includes(null) || b.includes(null)) continue; const [x, z] = toLocal(b[0] - a[0], b[2] - a[2], ref(r[i])), n = Math.hypot(x, z); if (n > 0.01) { far += n; e += Math.hypot(x - n * best.move[0] / speed(best), z - n * best.move[1] / speed(best)) } } return e / (far || 1) }
-  const errors = refs.map(wrong); yaw = refs[errors.findIndex(e => e <= Math.min(...errors) + 0.02)]
+  const wrong = (ref, runs) => { let e = 0, far = 0; for (const r of runs) for (let i = 3; i + 1 < r.length; i++) { const a = r[i].player, b = r[i + 1].player; if (!a || !b || a.includes(null) || b.includes(null)) continue; const [x, z] = toLocal(b[0] - a[0], b[2] - a[2], ref(r[i])), n = Math.hypot(x, z); if (n > 0.01) { far += n; e += Math.hypot(x - n * best.move[0] / speed(best), z - n * best.move[1] / speed(best)) } } return e / (far || 1) }
+  const follows = runs => { const errors = refs.map(ref => wrong(ref, runs)); return refs[errors.findIndex(e => e <= Math.min(...errors) + 0.02)] }; yaw = follows(runs)
+  // Along the axes of the world, though a key turns it on the way: what floats or slides first goes on as before and follows its bow later. Look for longer.
+  const swings = yaw === refs[2] && list.find(c => c.both && Math.abs(wrap(face(c.both[k]) - face(along[k]))) / HOLD > 0.002)
+  if (swings) yaw = follows([(await watch(w, base, t => t < 60 ? [best.key] : [best.key, swings.key], 240)).slice(15)])
   for (const c of list) { c.turn = wrap(yaw(c.seen[k]) - yaw(idle[k])) / HOLD; if (c.both) { const t = wrap(yaw(c.both[k]) - yaw(along[k])) / HOLD; if (Math.abs(t) > 0.002) c.turn = t } }
   const mouse = looked && yaw !== refs[2] ? wrap(yaw(looked[0]) - yaw(along[0])) / px : 0
   // What still gathers speed after a second and turns by keys is a vehicle: it is driven, not walked.
@@ -141,24 +144,30 @@ export class Pilot {
     return this.run.met.has(goal) ? { done: true } : { why: `the autopilot was not there after ${secs(limit)}` }
   }
   /// Follows a marker that keeps ahead, as on a road: holds the key that goes, and steers.
-  /// A marker that stands still is the goal itself: it goes slower the nearer it comes, and one inside its turning circle
-  /// it leaves behind for a while, or it would go round it for ever.
+  /// A marker that stands still is the goal itself: it goes slower the nearer it comes, but never below 4 m/s, for what
+  /// floats does not answer its helm then; and one inside its turning circle it leaves behind for a while, longer each time, or it would go round it for ever.
   async drive(goal, find, limit) {
-    const { w, m } = this, air = m.wings, go = air ? null : m.best, back = air ? air.slow : m.movers.find(c => c.move[0] * go.move[0] + c.move[1] * go.move[1] < 0), clock = checkpoints(limit), round = this.run.round; let last = this.run.state.player, since = this.run.t, was = null, before = null, fixed = false, yaw = m.yaw(this.run.state), turning = since, away = 0, due = 0, lift = 0
+    const { w, m } = this, air = m.wings, go = air ? null : m.best, back = air ? air.slow : m.movers.find(c => c.move[0] * go.move[0] + c.move[1] * go.move[1] < 0), clock = checkpoints(limit), round = this.run.round; let last = this.run.state.player, since = this.run.t, moved = false, astern = 0, stuck = 0, missed = 0, swing = 4, helm = null, was = null, before = null, fixed = false, yaw = m.yaw(this.run.state), turning = since, away = 0, due = 0, lift = 0
     while (clock(this.run, find(this.run.state), this.rest(goal))) {
-      await this.run.guide(goal); const s = this.run.state, p = s.player, to = find(s); if (this.run.met.has(goal)) return { done: true }; if (this.run.round !== round) return { why: 'the round was lost on the way' }
+      await this.run.guide(goal); const s = this.run.state, p = s.player, to = find(s); if (this.run.met.has(goal)) return { done: true }
+      // Lost, as at a rock or upside down: once more from some seconds earlier, a little later each time.
+      if (this.run.round !== round) { if (++this.lost > w.losses) return { why: 'the round was lost on the way' }; await this.back(this.run.t - 480 * this.lost); await this.run.step(12 * this.lost); last = this.run.state.player; since = turning = this.run.t; was = before = null; astern = away = due = lift = 0; yaw = m.yaw(this.run.state); continue }
       if (this.run.t - (this.run.kept ?? 0) > 240) await this.run.keep()
       const bad = hazard(w, s); if (bad) { w.report(bad.kind, bad.text, this.run.history, bad.hint, s); return { stop: true, why: bad.text } }
       if (!p || !to) { if (await this.anew(find)) { was = before = null; continue } return { why: 'its marker disappeared' } }
       const d = flat(p, to); if (d < w.closest.d) w.closest = { d, history: this.run.history, p, state: s }
-      if (flat(p, last) > 1) { last = p; since = this.run.t } else if (this.run.t - since > 600) return { why: go ? `holding "${go.name}" moves the player no more` : 'it moves no more' }
+      if (flat(p, last) > 1) { last = p; since = this.run.t; moved = true } else if (this.run.t - since > 600) return { why: go ? `holding "${go.name}" moves the player no more` : 'it moves no more' }
+      // It ran against something, as a boat ashore or a car at a wall: back from there with the wheel over, so that the nose swings towards the marker, longer each time.
+      if (moved && go && back && this.run.t - since > 120 && this.run.t >= astern) { const off = wrap(Math.atan2(p[0] - to[0], p[2] - to[2]) - m.yaw(s)); astern = this.run.t + 120 + 60 * Math.min(stuck++, 3); helm = m.turners.find(c => c !== go && Math.sign(c.turn) === -Math.sign(off)); away = due = 0; since = astern }
+      if (this.run.t < astern) { before = p; was = null; yaw = m.yaw(s); await this.run.step(EVERY, [back, helm].filter(Boolean).map(c => c.key)); continue }
       const way = before ? flat(p, before) : 0, rise = before ? p[1] - before[1] : 0, far = was ? flat(p, was.p) : 0; before = p; if (far > 4) fixed = flat(to, was.to) < far * 0.3; if (!was || far > 4) was = { p, to }   // over some metres: a marker may go from one point of a road to the next
       // As a person taps the keys: the further off, the longer the press, less while it already swings that way; `due` keeps what no step was long enough for.
       const now = m.yaw(s), off = wrap(Math.atan2(p[0] - to[0], p[2] - to[2]) - now), t = this.run.t; due += t < away ? -due : Math.max(-1, Math.min(1, off * 2.5 - wrap(now - yaw) / EVERY * 90)); yaw = now
-      if (!fixed || Math.abs(off) < 0.6) turning = t; else if (t - turning > 300) { away = t + 180; turning = away }
+      // A marker that stands and no longer swings in towards the bow lies inside the turning circle.
+      if (!fixed || Math.abs(off) < 0.6) { turning = t; swing = 4 } else if (Math.abs(off) < swing - 0.1) { turning = t; swing = Math.abs(off) } else if (t - turning > 180) { away = t + 180 + 60 * Math.min(missed++, 6); turning = away; swing = 4 }
       const side = Math.abs(due) > 0.5 ? m.turners.find(c => c !== go && Math.sign(c.turn) === Math.sign(due)) : null; due = side ? due - Math.sign(due) : Math.max(-1, Math.min(1, due))
       // Too fast for a marker that stands: it would overrun it. Too fast on a road: the bend towards the marker needs more than the 8 m/s2 that tyres hold.
-      const v = way * 60 / EVERY, fast = t < away ? 0 : fixed ? v * (Math.abs(off) > 0.7 ? 5 : 3.33) / d : Math.max(v * v * Math.sin(Math.min(Math.abs(off), 1.57)) / (d * 4), air || !s.way ? 0 : (v / bendSpeed(p, s.way)) ** 2)
+      const v = way * 60 / EVERY, fast = t < away ? air ? 0 : v / Math.max(d * 0.4, 5) : fixed ? v / Math.max(d * (Math.abs(off) > 0.7 ? 0.2 : 0.3), 4) : Math.max(v * v * Math.sin(Math.min(Math.abs(off), 1.57)) / (d * 4), air || !s.way ? 0 : (v / bendSpeed(p, s.way)) ** 2)
       // In the air also up and down, by the slope to the marker and the one it flies.
       let tilt = null; if (air) { lift = Math.max(-1, Math.min(1, lift + Math.max(-1, Math.min(1, ((to[1] - p[1]) / Math.max(d, 1) - rise / Math.max(way, 0.1)) * 6)))); if (Math.abs(lift) > 0.5) { tilt = lift > 0 ? air.up : air.down; lift -= Math.sign(lift) } }
       // Full power for climbing, and when it has lost a tenth of its speed, or it would stall; less on the way down, or it would float on for ever.

@@ -34,6 +34,32 @@ test('a marker that goes on to the next place while the hands are tried is follo
   assert.deepEqual(await meadow(true).seek('beds', s => s.markers.beds, 3600), { done: true })
   assert.match((await meadow(false).seek('beds', s => s.markers.beds, 3600)).why, /nothing the player can press completes it/, 'one that stays is still given up')
 })
+/// A boat on a flat sea: it answers its helm only while its screw turns, drifts on after a turn, and cannot leave the water, x -20 to 20.
+const sail = (buoy, reach = 3) => {
+  const p = [0, 0, 0, 0], v = [0, 0], keys = { 26: 'go', 22: 'back', 4: 'left', 7: 'right' }
+  const run = { t: 0, round: 0, met: new Set(), state: null, history: { events: [], t: 0 }, guide() { }, keep() { this.kept = this.t }, close() { }, aground: 0,
+    step(n, held = []) {
+      const on = Object.fromEntries(held.map(k => [keys[k], true])), power = on.go ? 6 : on.back ? -3 : 0
+      for (let i = 0; i < n; i++) {
+        const ahead = [-Math.sin(p[3]), -Math.cos(p[3])], along = v[0] * ahead[0] + v[1] * ahead[1]
+        p[3] += (on.left ? 1 : on.right ? -1 : 0) * Math.sign(power) * 0.3 / 60
+        for (const k of [0, 1]) v[k] += (ahead[k] * power - v[k] * 0.35 - (v[k] - ahead[k] * along) * 0.8) / 60
+        const x = p[0] + v[0] / 60; if (Math.abs(x) > 20) { v[0] = v[1] = 0; this.aground++ } else { p[0] = x; p[2] += v[1] / 60 }
+        if (Math.hypot(p[0] - buoy[0], p[2] - buoy[1]) < reach) this.met.add('buoy')
+      }
+      this.t += n; this.say()
+    }, say() { this.state = { tick: this.t, player: [...p], values: {}, notes: {}, goals: { buoy: false }, markers: { buoy: [buoy[0], 0, buoy[1]] } } } }; run.say()
+  const c = (key, move, turn) => ({ key, name: keys[key], move, turn }), movers = [c(26, [0, -0.027], 0), c(22, [0, 0.013], 0)], turners = [c(4, [0, 0], 0.005), c(7, [0, 0], -0.005)]
+  return new Pilot({ losses: 2, falls: 0, floor: -9, closest: { d: Infinity }, report() { } }, { speed: 0.027, yaw: s => s.player[3], mouse: 0, movers, turners, best: movers[0], drives: true, jumps: [], controls: [...movers, ...turners] }, run)
+}
+test('a boat reaches a buoy wherever it lies, and comes off the shore again', async () => {
+  let there = 0, aground = 0
+  for (let i = 0; i < 24; i++) for (const far of [7, 14]) {
+    const a = i / 24 * 2 * Math.PI, one = sail([Math.sin(a) * far, Math.cos(a) * far]), r = await one.seek('buoy', s => s.markers.buoy, 3600)
+    if (r.done) { there++; aground += one.run.aground > 0 } else assert.match(r.why, /not there after/)
+  }
+  assert.ok(there >= 46, `${there} of 48`); assert.ok(aground > 10, `${aground} ran ashore and still came there`)
+})
 // Three at once, more are no faster: each starts up to eight games together, and a graphics driver opens them one after the other.
 describe('playtest', { concurrency: 3 }, () => {
   test('a vehicle brakes for a bend before it is in it', () => {
