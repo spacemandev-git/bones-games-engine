@@ -1,6 +1,6 @@
 // The development link: one local client at a time, over a Unix socket only this user can open, speaking lines of text.
 // Off unless BONES_LINK (socket path) and BONES_LINK_TOKEN are set. The first line a client sends must be the token.
-#include "bones_host.h"
+#include "bones_plat.h"
 #ifndef _WIN32
 #include <errno.h>
 #include <fcntl.h>

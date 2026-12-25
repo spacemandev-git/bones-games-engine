@@ -1,0 +1,15 @@
+// What the C files of the platform tell each other, and what gpu.c, which belongs to another package and repeats these lines, asks of them.
+// The calls behind `Plat` and `Net` are declared in Blood; web/host.js answers the same ones in browsers. Keep both in step.
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+// Whoever has a graphics card gives five functions. `open`: 0 when it is ready for this window, else why not (-1 no card, -2 no device, -3 or -12 the
+// window is of no use to it). `resize` ignores a size of 0. `size`: what the picture measures now, never 0. `lost`: the card was reset or removed, and
+// nothing will be drawn any more. Without a card a window stays empty, and all else works.
+void bones_plat_card(int32_t (*open)(uint32_t kind, void *display, void *window, uint32_t w, uint32_t h), void (*resize)(uint32_t w, uint32_t h), void (*size)(uint32_t *w, uint32_t *h), int (*lost)(void), void (*present)(void));
+// Waits so many microseconds, exactly where the system can.
+void bones_plat_rest(uint32_t us);
+// Tells a tool that waits for the link how far the start has come.
+void bones_link_start(uint32_t pipelines, int drawn);
+// Says that something was made that takes time, such as a pipeline. `bones_plat_built` tells it on, once; reading a file counts too.
+void bones_plat_making(void);
