@@ -32,6 +32,7 @@ The remaining suggestions are implementation and testing steps for the agent. Th
 ```
 bones new sheep_run --kind third             a small complete game in games/sheep_run, on engine/kit; without --kind a copy of the starter
 bones guide scenes                           how to make things, by topic: "bones guide" lists the topics
+bones api kit                                 all a package offers: types, fields, defaults, functions; "api kit.KitDesc" in full; "api --find save the game"
 bones docs gfx.Batch                         exact signatures, fields, methods; "docs shadows" searches the guides
   … edit games/sheep_run/sheep_run.blood …
 bones check                                  errors as file:line, reason, source, fix

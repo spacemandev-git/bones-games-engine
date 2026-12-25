@@ -281,7 +281,7 @@ test('the first page and the skill are short, say the same, and lead somewhere',
   for (const f of ['AGENTS.md', 'docs/README.md', 'docs/ENGINE.md', 'skills/bones/SKILL.md', ...refs]) for (const [, l] of text(f).matchAll(/\]\(([^)\s]+)\)/g)) if (!l.startsWith('http')) {
     const [path, at] = l.split('#'), to = path ? join(dirname(f), path) : f; assert.ok(existsSync(join(ROOT, to)), `${f}: ${l}`); if (at) assert.ok([...text(to).matchAll(/^#+ (.*)/gm)].some(m => slug(m[1]) === at), `${f}: ${l}`)
   }
-  for (const f of ['AGENTS.md', 'skills/bones/SKILL.md', 'skills/bones/references/blood.md']) for (const [, c] of text(f).matchAll(/tools\/bones ([a-z]+)/g)) assert.ok(['mcp', 'help', 'api'].includes(c) || Object.hasOwn(OPS, c), `${f}: tools/bones ${c}`) // `api` comes with the branch v051/api: take it out of this list then
+  for (const f of ['AGENTS.md', 'skills/bones/SKILL.md', 'skills/bones/references/blood.md']) for (const [, c] of text(f).matchAll(/tools\/bones ([a-z]+)/g)) assert.ok(['mcp', 'help'].includes(c) || Object.hasOwn(OPS, c), `${f}: tools/bones ${c}`)
 })
 test('docs answer a symbol with its signature', () => {
   assert.match(search('gfx.Batch.push'), /fn Batch\.push\(mut b: Batch, model: u32, m: math\.Mat4\)/); assert.match(search('Agent.goal'), /walks\s+to the marker/); assert.match(search('gfx.Camera'), /fov: f32 = 0\.9/); assert.match(search('BONES_SCRIPT'), /docs\/ENGINE\.md/); assert.equal(search('zzzzqq'), '')
