@@ -227,8 +227,17 @@ fn open_sky(t: Bvh, rays: [math.Vec3], p: math.Vec3, n: math.Vec3, reach: f32, f
     1.0 - shade / rays.len().to_f32()
 }
 @derive(Copy) priv struct Ask { p: math.Vec3, n: math.Vec3, open: f32 }
+/// What casts baked shade, and its tree, made when the first ray needs it.
+priv struct Dark { whole: Solid, glass: Vec<bool>, tree: Vec<Bvh> = [] }
+fn Dark.solid(d: Dark) -> Solid {
+    // Glass lets light through, so it casts no baked shade.
+    let solid = Solid { p: d.whole.p.clone() }
+    for f in 0..d.whole.faces() { if !d.glass[d.whole.mat[f].to_u64()] { solid.add(d.whole.face(f), 0) } }
+    solid.triangulate()
+    solid
+}
 /// A place and a direction that several ask for, on both sides of a seam in the texture for instance, is looked at once.
-fn shade_all(mut q: Vec<Ask>, t: Bvh, rays: [math.Vec3], reach: f32, floor: f32) needs { std.tasks.Tasks } {
+fn shade_all(mut q: Vec<Ask>, mut dark: Dark, rays: [math.Vec3], reach: f32, floor: f32, mut tape: Tape) needs { std.tasks.Tasks } {
     let known = Keys.new(q.len())
     let own: Vec<Ask> = []
     let of: Vec<u32> = []
@@ -238,8 +247,16 @@ fn shade_all(mut q: Vec<Ask>, t: Bvh, rays: [math.Vec3], reach: f32, floor: f32)
         if i.to_u64() == own.len() { own.push(a) }
         of.push(i)
     }
-    par.chunks(mut own, 16) { _i, mut c => for a in mut c { a.open = open_sky(t, rays, a.p, a.n, reach, floor) } }
-    for i in 0..q.len() { q[i].open = own[of[i].to_u64()].open }
+    let told = tape.skies(own.len())
+    if told.is_empty() && own.len() > 0 {
+        let t0 = std.perf.now_ns()
+        if dark.tree.is_empty() { dark.tree.push(dark.solid().tree()) }
+        let t = dark.tree[0]
+        par.chunks(mut own, 16) { _i, mut c => for a in mut c { a.open = open_sky(t, rays, a.p, a.n, reach, floor) } }
+        told = [if tape.on { sky_of(sky_step(a.open)) } else { a.open } for a in own]
+        tape.look_up(told, std.perf.now_ns() - t0)
+    }
+    for i in 0..q.len() { q[i].open = told[of[i].to_u64()] }
 }
 /// Gives buried points the shade of the nearest visible ones, a little darker as in any crevice.
 fn Hide.dig_out(mut h: Hide) {
@@ -272,11 +289,11 @@ priv struct Shaded {
 }
 /// Bakes shade into `ao`, adding vertices in the middle of edges where shade is not a straight blend of the ends. The points
 /// of all parts are asked for together: most parts are too small to share out among threads.
-fn bake(mut parts: Vec<Shaded>, t: Bvh, rays: [math.Vec3], size: f32, floor: f32, refine: bool) needs { std.tasks.Tasks } {
+fn bake(mut parts: Vec<Shaded>, mut dark: Dark, rays: [math.Vec3], size: f32, floor: f32, refine: bool, mut tape: Tape) needs { std.tasks.Tasks } {
     let reach = size * 0.3
     let ask: Vec<Ask> = []
     for s in parts { for i in 0..s.h.pos.len() { ask.push(Ask { p: s.at.transform_point3(s.h.pos[i]), n: s.at.transform_vector3(s.h.nrm[i]), open: 1.0 }) } }
-    shade_all(mut ask, t, rays, reach, floor)
+    shade_all(mut ask, mut dark, rays, reach, floor, mut tape)
     let from: u64 = 0
     for s in mut parts {
         let to = from + s.h.pos.len()
@@ -288,7 +305,7 @@ fn bake(mut parts: Vec<Shaded>, t: Bvh, rays: [math.Vec3], size: f32, floor: f32
     for _pass in 0..3 {
         ask.clear()
         for s in mut parts { if s.open { s.middles(size, mut ask) } }
-        shade_all(mut ask, t, rays, reach, floor)
+        shade_all(mut ask, mut dark, rays, reach, floor, mut tape)
         from = 0
         for s in mut parts { if s.open {
             let to = from + s.new.len()
@@ -421,20 +438,22 @@ pub fn Kit.same_shapes(a: Kit, b: Kit) -> bool {
 }
 /// The costly half of `finish`; `finish_in` is the rest. Kits that differ in nothing but colours, see `same_shapes`, can share it.
 pub fn Kit.shade(k: Kit, b: Bake) -> Shade needs { std.tasks.Tasks } {
+    let t = Tape {}
+    k.shade_on(b, mut t)
+}
+fn Kit.shade_on(k: Kit, b: Bake, mut tape: Tape) -> Shade needs { std.tasks.Tasks } {
     let world = k.world()
     let whole = k.solid()
     let box = whole.bounds()
     let size = fmax(box.max.sub(box.min).length(), 0.0001)
-    // Glass lets light through, so it casts no baked shade.
-    let solid = Solid { p: whole.p.clone() }
-    for f in 0..whole.faces() { if !(k.finishes[whole.mat[f].to_u64()].mat.alpha is .Blend) { solid.add(whole.face(f), 0) } }
-    solid.triangulate()
-    let tree = solid.tree()
     let rays = sky_rays(b.ao_rays)
     let floor = if b.ground { box.min.y } else { box.min.y - size * 100.0 }
     let looks = if b.flat { [Finish { wear: 0.0, uneven: 0.0, ..f.clone() } for f in k.finishes] } else { k.finishes.clone() }
     let shaded = [Shaded { h: Hide.of(k.parts[i], looks, k.prints, hash3(i.to_i32(), 3, 1, 77)), at: world[i] } for i in 0..k.parts.len() if k.parts[i].body.faces() > 0]
-    if b.ao_rays > 0 && !b.flat { bake(mut shaded, tree, rays, size, floor, b.refine) } else { for s in mut shaded { s.h.ao = Vec.filled(s.h.pos.len(), 1.0f32) } }
+    if b.ao_rays > 0 && !b.flat {
+        let dark = Dark { whole: move whole, glass: [f.mat.alpha is .Blend for f in k.finishes] }
+        bake(mut shaded, mut dark, rays, size, floor, b.refine, mut tape)
+    } else { for s in mut shaded { s.h.ao = Vec.filled(s.h.pos.len(), 1.0f32) } }
     Shade { parts: move shaded, box, size }
 }
 /// Bakes the kit into a finished model: smooth normals, UVs, worn edges and shade in vertex colour, textures,
@@ -663,13 +682,23 @@ fn Kit.weights(k: Kit, h: Hide, w: math.Transform, size: f32, hold: i32) -> Weig
 
 /// One convex solid per part, in model space: enough for a compound collision body. `corners` limits each hull.
 pub fn Kit.hulls(k: Kit, corners: u32) -> Vec<geo.Mesh> {
+    let t = Tape {}
+    k.hulls_on(corners, mut t)
+}
+fn Kit.hulls_on(k: Kit, corners: u32, mut tape: Tape) -> Vec<geo.Mesh> {
     let w = k.world()
     let out: Vec<geo.Mesh> = []
     for i in 0..k.parts.len() {
         let p = k.parts[i]
         if p.body.faces() == 0 { continue }
         let q = [w[i].transform_point3(v) for v in p.body.p]
-        out.push(hull(q, corners).to_mesh(p.name, 1.0))
+        let s = tape.shape() ?? {
+            let t0 = std.perf.now_ns()
+            let h = hull(q, corners)
+            tape.note(h, std.perf.now_ns() - t0)
+            h
+        }
+        out.push(s.to_mesh(p.name, 1.0))
     }
     out
 }

@@ -1,0 +1,109 @@
+namespace model
+
+/// A blob with colours, a cut with a material of its own, glass, copies, a part that moves, and bones.
+const ODDS: str = """
+    model odds ground=yes
+    param high=1
+    material pane = glass color=#bfe0ff
+    blob rock cell=0.12 mat=stone bumps=(0.05,0.3)
+      a: ball (0.5,0.4,0.5) at=(0,0.4,0) color=#8899aa
+      b: ball 0.3 at=(0.4,0.6,0.1) color=#445566
+    wall: box (1,high,0.3) at=(1.4,0.5,0) mat=oak bevel=0.02
+    cut wall: cylinder 0.2 1 rot=(90,0,0) at=(1.4,0.5,0) mat=steel
+    window: box (0.5,0.5,0.02) at=(1.4,1.4,0) mat=pane
+    ring i 4 r=0.8
+      post: cylinder 0.05 0.6 at=(0,0.3,0) mat=oak
+    """
+fn from_tape(text: str, settings: str, b: Bake, before: [u8], price: f32) -> Made needs { std.tasks.Tasks } {
+    make("odds.txt", [File.of("odds.txt", text)], settings, b, 24, before, price) catch { Bad { text } => {
+        assert text == ""
+        Made { kit: Kit {}, model: geo.Model {} }
+    } }
+}
+fn same_mesh(a: geo.Mesh, b: geo.Mesh) -> bool { a.pos == b.pos && a.nrm == b.nrm && a.uv == b.uv && a.color == b.color && a.idx == b.idx && a.name == b.name && a.material == b.material && a.weights == b.weights }
+fn same_made(a: Made, b: Made) -> bool {
+    if a.model.meshes.len() != b.model.meshes.len() || a.hulls.len() != b.hulls.len() || a.model.textures.len() != b.model.textures.len() || a.model.nodes.len() != b.model.nodes.len() { return false }
+    for i in 0..a.model.meshes.len() { if !same_mesh(a.model.meshes[i], b.model.meshes[i]) { return false } }
+    for i in 0..a.hulls.len() { if !same_mesh(a.hulls[i], b.hulls[i]) { return false } }
+    for i in 0..a.model.textures.len() { if a.model.textures[i].pixels != b.model.textures[i].pixels { return false } }
+    a.kit.bounds() == b.kit.bounds()
+}
+const GAME: Bake = Bake { ao_rays: 12, refine: false, texture: 16 }
+test "a model from a tape is the same to the bit, whatever stands on it" {
+    provide { std.tasks.PoolTasks } {
+        for b in [GAME, Bake { ao_rays: 12, texture: 0 }, Bake { flat: true, texture: 0 }, Bake { ao_rays: 0, texture: 0 }] {
+            let first = from_tape(ODDS, "", b, [], 0.0)
+            let again = from_tape(ODDS, "", b, first.kept, 0.0)
+            assert !first.kept.is_empty() && again.kept.is_empty() && same_made(first, again)
+            // A price no answer is worth leaves a tape that says so, and the model is worked out.
+            let dear = from_tape(ODDS, "", b, [], 1.0e12)
+            assert dear.kept.len() < 40 && same_made(first, dear) && same_made(first, from_tape(ODDS, "", b, dear.kept, 0.0))
+        }
+        // Rounded to bytes, a colour is off by a five-hundredth of itself at most; all else is what `finish` gives.
+        let (a, m) = (from_tape(ODDS, "", GAME, [], 0.0), try_build(ODDS, "").0.finish(GAME))
+        for i in 0..m.meshes.len() {
+            assert a.model.meshes[i].pos == m.meshes[i].pos && a.model.meshes[i].idx == m.meshes[i].idx && a.model.meshes[i].uv == m.meshes[i].uv
+            for c in 0..m.meshes[i].color.len() { assert near(a.model.meshes[i].color[c], m.meshes[i].color[c], 0.0001 + m.meshes[i].color[c] / 500.0) }
+        }
+    }
+}
+test "what stands on a tape is taken from it" {
+    provide { std.tasks.PoolTasks } {
+        let a = from_tape(ODDS, "", GAME, [], 0.0)
+        let t = Tape.read(a.kept)
+        assert t.shapes.len() == 2 + a.hulls.len() && t.shapes[0] is .Some(_) && t.sky.len() > 200
+        // The blob gets a wrong point, and all corners a black sky: both show, so neither was worked out again.
+        let blob = std.mem.take(mut t.shapes[0]) ?? Solid {}
+        blob.p[0].y += 0.01
+        t.shapes[0] = .Some(blob)
+        t.sky = Vec.filled(t.sky.len(), 0u8)
+        let q = from_tape(ODDS, "", GAME, t.write(), 0.0)
+        assert !same_made(a, q) && q.model.meshes[0].color[0] < a.model.meshes[0].color[0] * 0.8
+    }
+}
+test "a tape costs less to fetch than what it saves" {
+    let s = ball(v3(1.0, 1.0, 1.0), 8)
+    let w = std.bytes.Bytes.new()
+    s.pack(mut w)
+    // On both sides of the limit: a shape one nanosecond too quick is left out.
+    let t = Tape { on: true, price: 100.0 }
+    let limit = w.len() * 100
+    t.note(s, limit - 1)
+    t.note(s, limit)
+    t.look_up(Vec.filled(50, 0.5f32), 4999)
+    let r = Tape.read(t.write())
+    assert r.shape() is .None && r.shape() is .Some(q) && q.p == s.p && q.idx == s.idx && q.at == s.at && q.mat == s.mat
+    assert r.shape() is .None && r.skies(50).is_empty()
+    t.look_up([], 1)
+    let r = Tape.read(t.write())
+    assert r.skies(50).len() == 50 && near(r.sky_of_last(), 0.5, 0.002) && r.skies(1).is_empty()
+}
+fn Tape.sky_of_last(t: Tape) -> f32 { sky_of(t.sky[t.sky.len() - 1]) }
+test "every step of the sky comes back as itself, and a corner inside stays inside" {
+    for b in 0..=255u32 { assert sky_step(sky_of(b.to_u8())) == b.to_u8() }
+    assert sky_step(-1.0) == 255 && sky_step(0.0) == 0 && sky_step(1.0) == 254 && sky_of(254) == 1.0
+}
+test "a tape that is cut off or wrong never traps" (seed: u64) {
+    provide { std.tasks.PoolTasks } {
+        let text = "model a\nblob r cell=0.3 mat=stone\n  a: ball 0.5\nb: box 0.5 at=(1,0,0) mat=oak\n"
+        let b = Bake { ao_rays: 4, refine: false, texture: 0 }
+        let good = from_tape(text, "", b, [], 0.0).kept
+        let at = seed
+        for i in 0..40u64 {
+            let t = good.clone()
+            at = hash64(at + i + 1)
+            if i % 2 == 0 { t.truncate(at % t.len()) } else { t[at % t.len()] = (at >> 40).to_u8() }
+            assert from_tape(text, "", b, t, 0.0).model.meshes.len() > 0
+        }
+    }
+}
+test "a key follows everything that changes a model" {
+    let f = [File.of("a.txt", "model a\na: box 1"), File.of("b.png", "x")]
+    let b = GAME
+    let k = key_of("a.txt", f, "", b, 24)
+    assert k == key_of("a.txt", f, "", b, 24)
+    let all: Vec<kept.Key> = [k, key_of("b.txt", f, "", b, 24), key_of("a.txt", f[0..1].to_vec(), "", b, 24), key_of("a.txt", [f[0].clone(), File.of("b.png", "y")], "", b, 24), key_of("a.txt", f, "x=1", b, 24), key_of("a.txt", f, "", b, 12)]
+    for q in [Bake { ao_rays: 13, ..b }, Bake { ao: 0.6, ..b }, Bake { refine: true, ..b }, Bake { ground: false, ..b }, Bake { texture: 32, ..b }, Bake { flat: true, ..b }] { all.push(key_of("a.txt", f, "", q, 24)) }
+    for c in [style.Choice { whole: style.Pick { id: "ink" } }, style.Choice { collection: style.Pick { id: "ink" } }, style.Choice { command: style.Pick { id: "ink", version: 2 } }, style.Choice { command: style.Pick { id: "ink", own: [("line", "2")] } }] { all.push(key_of("a.txt", f, "", b, 24, c)) }
+    for i in 0..all.len() { for j in 0..i { assert all[i] != all[j] } }
+}

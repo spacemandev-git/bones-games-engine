@@ -1,0 +1,197 @@
+namespace model
+
+// What costs most when a recipe is made again: how much sky the corners see, blobs, cuts and hulls. A game that finds them on a tape from an earlier
+// run asks for them in the same order and does the rest of the recipe as always, so a kept answer cannot change what the model is.
+
+/// Costly answers in the order in which a recipe asks for them.
+@derive(std.Default) struct Tape {
+    /// Off: nothing is kept, nothing is rounded.
+    on: bool = false
+    /// Nanoseconds that a byte of the tape has to save.
+    price: f32 = 0.0
+    /// It comes from an earlier run. What is not on it is worked out and not put on it.
+    played: bool = false
+    /// `.None`: quicker made than fetched.
+    shapes: Vec<Option<Solid>> = []
+    sky: Vec<u8> = []
+    at: u64 = 0
+    sky_at: u64 = 0
+    sky_ns: u64 = 0
+}
+/// The next shape, if it is there.
+fn Tape.shape(mut t: Tape) -> Option<Solid> {
+    if !t.played { return .None }
+    t.at += 1
+    if t.at > t.shapes.len() { return .None }
+    std.mem.take(mut t.shapes[t.at - 1])
+}
+/// Puts a shape on the tape that took `ns` to make.
+fn Tape.note(mut t: Tape, s: Solid, ns: u64) {
+    if !t.on || t.played { return }
+    let w = std.bytes.Bytes.new()
+    s.pack(mut w)
+    t.shapes.push(if ns.to_f32() >= w.len().to_f32() * t.price { .Some(s.clone()) } else { .None })
+}
+/// The next `n` answers of rays, or none.
+fn Tape.skies(mut t: Tape, n: u64) -> Vec<f32> {
+    if !t.played || t.sky.len() - t.sky_at < n { return [] }
+    t.sky_at += n
+    [sky_of(b) for b in t.sky.view_of()[t.sky_at - n..t.sky_at]]
+}
+/// How open a corner is as one byte, 255 for one inside of another part. Whoever keeps answers uses these steps for new ones too, so that
+/// both give the same bits.
+fn sky_step(open: f32) -> u8 { if open < 0.0 { 255 } else { (unit(open) * 254.0 + 0.5).to_u8() } }
+fn sky_of(b: u8) -> f32 { if b == 255 { -1.0 } else { b.to_f32() / 254.0 } }
+fn Tape.look_up(mut t: Tape, sky: [f32], ns: u64) {
+    if !t.on || t.played { return }
+    for f in sky { t.sky.push(sky_step(f)) }
+    t.sky_ns += ns
+}
+
+fn Tape.write(t: Tape) -> Vec<u8> {
+    let w = std.bytes.Bytes.new()
+    put_whole(mut w, t.shapes.len())
+    for i in 0..t.shapes.len() { if t.shapes[i] is .Some(s) {
+        w.push_byte(1)
+        s.pack(mut w)
+    } else { w.push_byte(0) } }
+    let worth = t.sky_ns.to_f32() >= t.sky.len().to_f32() * t.price
+    put_whole(mut w, if worth { t.sky.len() } else { 0 })
+    if worth { w.push_bytes(t.sky) }
+    w.into_vec()
+}
+/// Bytes that are no tape give one without answers.
+fn Tape.read(b: [u8]) -> Tape {
+    let t = Tape { on: true, played: true }
+    let r = Reel { b: b.to_vec() }
+    let n = r.whole()
+    if n > b.len() { return t }
+    for _i in 0..n { t.shapes.push(if r.byte() == 1 { r.solid() } else { .None }) }
+    let k = r.whole()
+    if r.bad || k > r.b.len() - r.at { return Tape { on: true, played: true } }
+    t.sky = r.b.view_of()[r.at..r.at + k].to_vec()
+    t
+}
+
+/// A whole number in groups of seven bits, the low ones first.
+fn put_whole(mut w: std.bytes.Bytes, n: u64) {
+    let x = n
+    while x >= 128 {
+        w.push_byte(((x & 127) | 128).to_u8())
+        x = x >> 7
+    }
+    w.push_byte(x.to_u8())
+}
+/// Points as they are, to the bit; then the corners of each face, its material where that changes, and each corner as a step from the one before.
+fn Solid.pack(s: Solid, mut w: std.bytes.Bytes) {
+    put_whole(mut w, s.p.len())
+    w.push_byte(if s.tint.is_empty() { 0 } else { 1 })
+    for l in [s.p.view_of(), s.tint.view_of()] { for q in l { for x in [q.x, q.y, q.z] { w.push_u32_le(x.to_bits()) } } }
+    put_whole(mut w, s.faces())
+    let (mat, last): (u32, u32) = (0, 0)
+    for f in 0..s.faces() {
+        let c = s.face(f)
+        put_whole(mut w, c.len() * 2 + if s.mat[f] == mat { 0 } else { 1 })
+        if s.mat[f] != mat {
+            mat = s.mat[f]
+            put_whole(mut w, mat.to_u64())
+        }
+        for i in c {
+            put_whole(mut w, if i >= last { (i - last).to_u64() * 2 } else { (last - i).to_u64() * 2 - 1 })
+            last = i
+        }
+    }
+}
+priv struct Reel { b: Vec<u8>, at: u64 = 0, bad: bool = false }
+fn Reel.byte(mut r: Reel) -> u8 {
+    if r.at >= r.b.len() {
+        r.bad = true
+        return 0
+    }
+    r.at += 1
+    r.b[r.at - 1]
+}
+fn Reel.whole(mut r: Reel) -> u64 {
+    let n: u64 = 0
+    for i in 0..9u64 {
+        let c = r.byte().to_u64()
+        n = n | (c & 127) << (i * 7)
+        if c < 128 { return n }
+    }
+    r.bad = true
+    0
+}
+fn Reel.points(mut r: Reel, n: u64) -> Vec<math.Vec3> {
+    if n > (r.b.len() - r.at) / 12 {
+        r.bad = true
+        return []
+    }
+    let at = r.at
+    r.at += n * 12
+    let f = [std.f32.from_bits(std.bytes.load_u32_le(r.b, at + i * 4)) for i in 0..n * 3]
+    for x in f { if !x.is_finite() { r.bad = true } }
+    [v3(f[i * 3], f[i * 3 + 1], f[i * 3 + 2]) for i in 0..n]
+}
+fn Reel.solid(mut r: Reel) -> Option<Solid> {
+    let n = r.whole()
+    let tinted = r.byte() == 1
+    let s = Solid { p: r.points(n) }
+    if tinted { s.tint = r.points(n) }
+    let faces = r.whole()
+    let (mat, last): (u32, u64) = (0, 0)
+    for _f in 0..faces {
+        let c = r.whole()
+        if c % 2 == 1 { mat = (r.whole() & 0xffffffff).to_u32() }
+        for _i in 0..c / 2 {
+            let d = r.whole()
+            let to = if d % 2 == 0 { last + d / 2 } else if d / 2 + 1 <= last { last - d / 2 - 1 } else { n }
+            if r.bad || to >= n {
+                r.bad = true
+                return .None
+            }
+            s.idx.push(to.to_u32())
+            last = to
+        }
+        if r.bad || c < 6 {
+            r.bad = true
+            return .None
+        }
+        s.at.push(s.idx.len().to_u32())
+        s.mat.push(mat)
+    }
+    if r.bad { .None } else { .Some(s) }
+}
+
+/// A recipe made for a game: the parts, the finished model, a convex solid for each part, and what the next start can keep.
+pub struct Made {
+    pub kit: Kit
+    pub model: geo.Model
+    pub hulls: Vec<geo.Mesh> = []
+    /// Hand it to `make` under the same `key_of` and it has little to work out. Empty when it was made from such bytes.
+    pub kept: Vec<u8> = []
+}
+/// Names what `make` gives for these arguments: the recipe, every file that it names, settings, style, bake and engine.
+pub fn key_of(name: str, files: [File], settings: str, b: Bake, corners: u32, choice: style.Choice = style.Choice {}) -> kept.Key {
+    let k = kept.key("model").text(name).text(settings).number(files.len())
+    for f in files { k = k.text(f.name).bytes(f.bytes) }
+    k = k.number(choice.styles.len())
+    for s in choice.styles { k = k.text(s.text()) }
+    for p in [choice.whole.clone(), choice.collection.clone(), choice.command.clone()] {
+        k = k.text(p.id).number(p.version.to_u64()).number(p.own.len())
+        for o in p.own { k = k.text(o.0).text(o.1) }
+    }
+    k.number(b.ao_rays.to_u64()).float(b.ao).number(if b.refine { 1 } else { 0 }).number(if b.ground { 1 } else { 0 }).number(b.texture.to_u64()).number(if b.flat { 1 } else { 0 }).number(corners.to_u64())
+}
+/// Builds the recipe `name` as `build_files` does, finishes it and gives it hulls of up to `corners` corners. `before` is what an earlier
+/// `Made` with the same key kept, or nothing: the model is the same to the bit. `price` is how many nanoseconds a byte of `Made.kept` has to save, so
+/// that what is fetched slower than it is made stays out: 0 keeps all.
+pub fn make(name: str, move files: Vec<File>, settings: str, b: Bake, corners: u32, before: [u8] = [], price: f32 = 0.0, choice: style.Choice = style.Choice {}) -> Made needs { std.tasks.Tasks } fails { Bad } {
+    let r = gather(name, files, Words {})?
+    if !settings.trim().is_empty() { r.set(settings)? }
+    let t = if before.is_empty() { Tape { on: true, price } } else { Tape.read(before) }
+    let (k, tape) = run_all(r, Builder { given: move files, asked_files: true, tape: move t }, choice)?
+    let s = k.shade_on(b, mut tape)
+    let m = k.finish_in(s, b)
+    let hulls = k.hulls_on(corners, mut tape)
+    Made { kit: move k, model: m, hulls, kept: if tape.played { [] } else { tape.write() } }
+}
