@@ -17,7 +17,7 @@ export function recipe(title) {
   return part?.trim()
 }
 // The table of commands imports this file, so it is asked for only when a plan is made.
-async function planned(idea, p) { const { OPS } = await import('./ops.mjs'); return { text: brief(idea, { ops: OPS }) ?? answer(idea, { ops: OPS, feel: p.hits, skip: p.omit, kind: p.kind }).text } }
+async function planned(idea, p) { const { OPS } = await import('./ops.mjs'); return { text: brief(idea) ?? answer(idea, { ops: OPS, feel: p.hits, skip: p.omit, kind: p.kind }).text } }
 export const guide = {
   about: 'How to make things, offline: a topic gives its loop of commands and the README of the package behind it. A game idea in your own words gives a plan: the starter, the calls for each need, what is missing, the order of work. Without a topic: the list. Package names and titles of recipes work too.',
   args: { topic: { type: 'string', pos: 0, rest: true, about: 'such as gameplay, lighting, scenes, models, effects, sounds, films, playing, speed, or a package; or a game idea, such as "two pirates look for gold on an island"' }, idea: ideaArg, short: { type: 'boolean', about: 'only the loop or matching names' } },

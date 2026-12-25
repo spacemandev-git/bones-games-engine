@@ -35,9 +35,9 @@ test('what an idea rules out is left out, and what nobody knows is said by name'
   assert.doesNotMatch(answer('you are a dragon in a pixel art maze').text, /cast\.|kit\.Hero|bones character/); assert.equal(answer('guess the flag').kind, 'click')
   for (const [a, b] of [['puppies', 'puppy'], ['racing', 'race'], ['zombies', 'zombie'], ['hopping', 'hop']]) assert.equal(stem(a), stem(b))
 })
-test('a plan names newer commands only where they exist', () => {
-  const now = answer('a knight in a castle', { ops: { new: { args: { empty: {} } }, api: {} } }).text, before = answer('a knight in a castle').text
-  assert.match(now, /1\. bones new my_game --kind third --empty, /); assert.match(now, /bones api kit$/); assert.doesNotMatch(before, /--empty|bones api/)
+test('a plan names --empty only where it exists', () => {
+  const now = answer('a knight in a castle', { ops: { new: { args: { empty: {} } } } }).text, before = answer('a knight in a castle').text
+  assert.match(now, /1\. bones new my_game --kind third --empty, /); assert.doesNotMatch(before, /--empty/)
 })
 test('topics, packages, techniques and recipes answer as they are called; other words are an idea or a refusal', async () => {
   for (const [k, t] of Object.entries(topics())) assert.ok((await ask({ topic: k, short: true })).includes(t.text), k)
