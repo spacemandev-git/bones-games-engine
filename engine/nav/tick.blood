@@ -179,7 +179,8 @@ fn step(c: Crowd, m: Mesh, g: Near, was: Agent, id: u64, mut h: Hands) -> Agent 
     }
     if a.doing == .Walking && wx * wx + wz * wz > 0.1 && speed < a.body.speed * 0.3 { a.slow += TICK } else { a.slow = (a.slow - TICK * 2.0).max(0.0) }
     if a.slow > 3.0 {
-        a.slow = 1.0
+        // With a new path, and on a shared route too, the jam is over for now: whoever goes on stepping aside may never get out of a corner.
+        a.slow = if a.aim == .Field { 0.0 } else { 1.0 }
         if a.aim != .Field { a.plan = true }
     }
     a
@@ -261,8 +262,10 @@ fn Agent.wish(mut a: Agent, c: Crowd, m: Mesh, g: Near, id: u64, look: bool, f: 
     let t = way.turns[a.turn.to_u64()]
     let last = a.turn.to_u64() + 1 == n
     if t.kind == WALK_LINK {
+        // Near a corner it goes on once it sees the next one or stands right there: from the wall just before a corner that is still hidden.
         let near = !last && (flat_near(t.pos, p, 0.3) || (a.round_for == a.turn && flat_near(a.round, p, 0.3)))
-        if near || (look && !last && m.raycast(a.on, way.turns[a.turn.to_u64() + 1].pos, f).t >= 1.0) {
+        let there = near && a.round_for == a.turn && flat_near(a.round, p, 0.1)
+        if there || ((near || (look && !last)) && m.raycast(a.on, way.turns[a.turn.to_u64() + 1].pos, f).t >= 1.0) {
             a.turn += 1
             a.hidden = 0
             t = way.turns[a.turn.to_u64()]
@@ -295,6 +298,8 @@ fn Agent.wish(mut a: Agent, c: Crowd, m: Mesh, g: Near, id: u64, look: bool, f: 
         let room = m.raycast(Spot { poly: t.poly, pos: t.pos }, t.pos.add(away.scale(3.0)), f).at.pos.distance(t.pos)
         let out = if left { (0.5 + a.lane.abs() * 0.4) * room } else { a.lane.abs() * 0.4 * room.min(2.0) }
         a.round = t.pos.add(away.scale(out))
+        // The room a corner offers may lie out of sight, behind the one just passed: then close by the corner itself.
+        if m.raycast(a.on, a.round, f).t < 1.0 { a.round = t.pos }
         a.round_for = a.turn
     }
     Wish { to: a.round }
@@ -332,7 +337,17 @@ fn Agent.follow_field(mut a: Agent, r: Route, m: Mesh, look: bool) -> Wish {
         q.z += dx * k
     }
     let to = through(p, q, l.a, l.b)
-    Wish { to: if flat_near(p, to, 0.25) { q } else { to } }
+    if !flat_near(p, to, 0.25) { return Wish { to } }
+    let e = l.b.sub(l.a)
+    let long = e.length().max(0.000001)
+    let at = to.sub(l.a).dot(e) / long
+    if at > 0.001 && at < long - 0.001 { return Wish { to: q } }
+    // At the end of a portal the corner may still lie behind the wall, and whoever makes straight for it can stand at the post for ever.
+    // So first round the end: 10 cm inwards and 10 cm beyond.
+    let within = (long * 0.5).min(0.1)
+    let on = l.a.mix(l.b, (if at < long * 0.5 { within } else { long - within }) / long)
+    let beyond = (if (p.x - l.a.x) * e.z - (p.z - l.a.z) * e.x > 0.0 { -0.1f32 } else { 0.1f32 }) / long
+    Wish { to: math.Vec3.new(on.x + e.z * beyond, on.y, on.z - e.x * beyond) }
 }
 fn flat_near(a: math.Vec3, b: math.Vec3, d: f32) -> bool { (a.x - b.x) * (a.x - b.x) + (a.z - b.z) * (a.z - b.z) < d * d }
 
@@ -405,10 +420,14 @@ fn Agent.avoid(a: Agent, m: Mesh, g: Near, horizon: f32, wx: f32, wz: f32, mut h
         for k in 0..q.n.to_u64() {
             if (wall >> k.to_u8()) & 1 == 0 { continue }
             let (u, v) = (t.vert[q.v[k].to_u64()], t.vert[q.v[(k + 1) % q.n.to_u64()].to_u64()])
+            // From the nearest point of the wall itself: past its end it does not hold up who walks through the opening beside it.
+            let to = nearest_on(p, u, v)
             let (dx, dz) = (v.x - u.x, v.z - u.z)
             let l = (dx * dx + dz * dz).sqrt()
-            let (nx, nz) = (dz / l, -dx / l)
-            let d = ((p.x - u.x) * nx + (p.z - u.z) * nz).max(0.0) / 0.25
+            let far = ((p.x - to.x) * (p.x - to.x) + (p.z - to.z) * (p.z - to.z)).sqrt()
+            let past = far > 0.01 && ((p.x - u.x) * dz - (p.z - u.z) * dx) / l < far * 0.999
+            let (nx, nz) = if past { ((p.x - to.x) / far, (p.z - to.z) / far) } else { (dz / l, -dx / l) }
+            let d = ((p.x - to.x) * nx + (p.z - to.z) * nz).max(0.0) / 0.25
             if d > a.body.speed { continue }
             h.lines[n] = Line { x: -nx * d, z: -nz * d, dx: nz, dz: -nx }
             n += 1
