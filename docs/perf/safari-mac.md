@@ -15,6 +15,26 @@ A script pressed the button of the demo and pushed the stick; nobody played.
 All ten visits: the game ran on the page, as it should in Safari ([why](../WEB_THREADS.md)), without a GPU error, a message or a film in its place. The first visit has one thread, for the page may share memory from the second on.
 The system keeps finished shaders of every program, so a stranger's first visit can take longer.
 
+## The release state, 7e5c75ef
+The same day and the same Mac, but **not the Safari app**: the engine of Safari 27.3 (22626.1.17.11.6) in a test window of 1280x720 with two pixels to one, 60 Hz. The seconds run until the world stands with nothing missing.
+"First visit" means a new store for the page. The Mac had made these shaders before and still had them, so a stranger's first visit takes longer. Do not compare these seconds with the table above.
+
+| Demo | World stands after, s: 1st / 2nd visit | Frames a second | Drawn at: 1st / 2nd visit |
+| --- | --- | --- | --- |
+| show_isle | 0.6 / 0.3 | 60 / 60 | 2560x1440 / 2150x1210 |
+| show_sprites | 0.2 / 0.2 | 60 / 60 | 2560x1440 |
+| dogfight | 1.2 / 0.8 | 58 / 59 | 1578x888 / 1322x744 |
+| show_worlds | 0.7 / 0.6 | 58 / 59 | 1706x960 |
+| show_players | 1.1 / 1.2 | 59 / 59 | 2150x1210 / 1706x960 |
+
+- The load of the Mac was about 8 for `dogfight` and `show_worlds`, and up to about 24 for the others. With more work beside them, `dogfight` and `show_worlds` fell to 38 to 54 frames a second.
+- `dogfight` goes down to Low by itself after 3 to 5 s.
+- No GPU error in the ten visits. Picture, sound, a change of the window's size, going away and coming back were good in all five.
+- `tools/test/site.mjs`: 45 of 45 in Chromium and in WebKit, six of them with a mended version of the test.
+- Started by the button of the site, a demo stood between 41 ms sooner and 64 ms later than on its own page, five starts each way.
+
+Not tested with this state: the Safari app itself, a phone, a match of two players.
+
 ## A hidden tab in a room
 Two tabs shared a match of `dogfight` by a link, and the second hid the first, which was the host. About two seconds after a tab is hidden, the system lets every clock in it tick only about four times a second: the
 page's, a worker's, and a worker that sleeps in `Atomics.wait`. Messages from the network still came 19 to 20 times a second. So a hidden game takes its turns from what the others send as well as from its clock.
