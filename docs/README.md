@@ -10,7 +10,9 @@
 | 4 | training data for a model that learns worlds | `tools/bones record my_game` | [Worlds to learn from](uses/worlds-to-learn-from.md) |
 | 5 | to change a game, or to let others change yours | `tools/bones graft new my_first start_top` | [Worlds that others change](uses/worlds-that-others-change.md) |
 
-You talk to a coding agent, and it does the work? Give it the [skill](../skills/bones/SKILL.md): [how to install it](../README.md#use-it-with-your-agent).
+You talk to a coding agent, and it does the work? Give it the [skill](../skills/bones/SKILL.md): [how to install it](../README.md#use-it-with-your-agent). In this folder it finds the skill and [AGENTS.md](../AGENTS.md) by itself.
+
+**Only one thing, and no game?** A model for another program, an icon, a sound, a material, a person, a land: the table at the top of [AGENTS.md](../AGENTS.md) has the command for each.
 
 ## Learn
 
@@ -26,7 +28,10 @@ You talk to a coding agent, and it does the work? Give it the [skill](../skills/
 | --- | --- |
 | [Architecture](ARCHITECTURE.md) | what stands on what, and why |
 | `engine/NAME/README.md` | one for each package: what it does, an example, numbers, limits. The [list](../README.md#packages) |
-| `tools/bones docs gfx.Batch` | exact signatures; `tools/bones docs shadows` searches everything |
+| `tools/bones api kit` | what a package offers, made from its source when you ask; `tools/bones api gfx.Batch` one thing in full, `tools/bones api --find WORDS` a name by what it does |
+| `tools/bones docs shadows` | searches all guides and sources |
+| [Blood for those who know Rust, Swift or TypeScript](../skills/bones/references/blood.md) | one screen of what differs, then the shapes a game needs and what the compiler's messages mean |
+| [What Bones cannot do](../skills/bones/references/limits.md) | read it before you promise something |
 | [Characters](CHARACTERS.md) | people and creatures from lines of text, from the first figure to a hero; [every word](CHARACTER_WORDS.md) |
 | [Your own 2D files](uses/games-in-2d.md#your-own-pictures-and-maps) | sprites, sheets and Tiled maps as they are; [art](../engine/art/README.md) has all formats and limits |
 | [2D pictures from text](../engine/draw/README.md) | cards, badges, icons and sheets of them from a recipe, with a card as the example |
@@ -59,7 +64,8 @@ You talk to a coding agent, and it does the work? Give it the [skill](../skills/
 | [The skill](../skills/bones/SKILL.md) | what an agent reads to make games with Bones |
 | [Agents guide](AGENTS_GUIDE.md) | `tools/bones` as commands and as MCP tools; how a game becomes testable |
 | [llms.txt](llms.txt) | the same map as this page, for programs |
-| [AGENTS.md](../AGENTS.md) | the rules of this repository |
+| [AGENTS.md](../AGENTS.md) | the first page for every agent: what to use for what, and when a game is done |
+| [Rules for work on the engine](ENGINE.md) | commands, tests, rules, releases, settings of a game, and Blood learned the hard way |
 | [CONTRIBUTING.md](../CONTRIBUTING.md) | bugs and ideas are welcome as issues |
 | [CHANGELOG.md](../CHANGELOG.md) | what changed, and what to do about it |
 | [The trailer](https://github.com/spacemandev-git/bones-games-engine/blob/v0.4.0/docs/trailer.md) | how the film was made, with its games, in v0.4.0 |

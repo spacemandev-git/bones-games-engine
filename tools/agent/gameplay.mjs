@@ -2,6 +2,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ROOT, Refusal } from './core.mjs'
+import { clearly } from './idea.mjs'
 
 export const ideaArg = { type: 'string', about: 'game description in everyday words, for example "a forgiving platformer with heavy hits but no camera shake"' }
 const words = s => s.toLowerCase().replaceAll('a*', 'a star ').replace(/['’]/g, '').replace(/[^a-z0-9]+/g, ' ').trim()
@@ -41,7 +42,7 @@ export function plan(idea) {
   // A moving beam alone needs a direct light. Add the mixed recipe only when the scene also uses a bake.
   const mixed = hits.findIndex(row => row.name === 'Mixed lighting')
   if (mixed >= 0 && (omit.includes('Baked lighting') || (!hits.some(row => row.name === 'Baked lighting') && !['mixed lighting', 'hybrid lighting'].some(p => has(yes, p))))) hits.splice(mixed, 1)
-  const kind = genres.find(([, ...terms]) => terms.some(t => has(yes, t) && !has(no, t)))?.[0]
+  const kind = genres.find(([, ...terms]) => terms.some(t => has(yes, t) && !has(no, t)))?.[0] ?? clearly(idea)
   return { kind, hits, omit }
 }
 

@@ -6,6 +6,8 @@
 set -eu
 g=${1:-}; case $g in "" | *[!a-z0-9_]*) echo "a game name has small letters, digits and _" >&2; exit 2 ;; esac
 cd "$(dirname "$0")/.."; o=${2:-build/web/$g}; mkdir -p "$o" build/web; t=$o/game.threads.wasm; rm -f "$t"
+# Whatever step fails, no old game stays where the new one should be.
+trap 'r=$?; [ "$r" -eq 0 ] || rm -f "$o/game.wasm" "$t"' EXIT; trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
 BONES_IMPORTS="$PWD/build/web/imports.txt"; export BONES_IMPORTS
 grep -ohE '"bones_(gpu|plat)_[a-z0-9_]+"' engine/rhi/host.blood engine/plat/plat.blood | tr -d '"' | sort -u > "$BONES_IMPORTS.$$" && mv "$BONES_IMPORTS.$$" "$BONES_IMPORTS"
 # What no file of the game names stays out; BONES_WITHOUT= (nothing after it) keeps everything.
