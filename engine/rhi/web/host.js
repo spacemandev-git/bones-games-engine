@@ -392,8 +392,8 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   const most = navigator.userAgentData?.platform === 'macOS' ? 10 : Infinity
   const fill = () => { while (chrome() ? making < most : making < crew + (performance.now() - seen) / 25) { const q = first.shift() ?? rest(); if (!q) return; q.start?.() } }
   // A game that asks for its pipelines and then builds its world in the same frame leaves the graphics card idle for seconds. After a tenth of one Chrome gets
-  // the others all the same. It would keep them to itself until the frame ends, if nothing were submitted.
-  const rush = () => { if (!chrome()) return fill(); if (!starting || !spare.length && !extra.length && !aside.length || performance.now() - seen < 100) return; for (const q of [...extra.splice(0), ...aside.splice(0), ...spare.splice(0)]) q.start?.(); Q.submit([]) }
+  // the others all the same, on a Mac as many as `most` allows: show_players sent 57 so and stood still for 3.2 s. It would keep them to itself until the frame ends, if nothing were submitted.
+  const rush = () => { if (!chrome()) return fill(); if (!starting || !spare.length && !extra.length && !aside.length || performance.now() - seen < 100) return; if (making >= most) return; for (let q; making < most && (q = extra.shift() ?? aside.shift() ?? spare.shift());) q.start?.(); Q.submit([]) }
   // The content of a mapped buffer would make the page wait in the same way.
   const mapped = b => b.mapAsync(1).then(() => calm)
   // A graphics card that falls behind would pile up frames without end, dozens on a weak one, and answer the player that much later. So no frame begins while
