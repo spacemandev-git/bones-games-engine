@@ -1,2 +1,2 @@
 ### Fixed
-- This version is made for Blood 0.0.23. In your checkout: `git pull`, then `blood pkg fetch`; the compiler comes by itself. A project in a folder of its own: `blood toolchain use 0.0.23`, then `blood pkg lock`.
+- This version is made for Blood 0.0.23. In your checkout: `git pull`, then `blood pkg fetch`; the compiler comes by itself. A project in a folder of its own: `blood toolchain use 0.0.23`, then `blood pkg lock`. If the new compiler then says ``no method `.look` on `art.Shelf` `` or calls a function ambiguous, the game uses a package that its `package.blood` does not name: add it to `deps`.
