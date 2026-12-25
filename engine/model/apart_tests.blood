@@ -1,0 +1,123 @@
+namespace model
+
+fn apart_of(text: str) -> geo.Model needs { std.tasks.Tasks } {
+    let (k, e) = try_build(text, "")
+    if !e.is_empty() { let _ = dbg(e.clone()) }
+    k.finish(Bake { apart: true })
+}
+fn stands(m: geo.Model, name: str) -> math.Vec3 {
+    let (at, w): (math.Vec3, Vec<math.Transform>) = (math.Vec3.splat(std.f32.NAN), [])
+    for n in m.nodes {
+        w.push(if n.parent < 0 { n.local } else { w[n.parent.to_u64()].mul(n.local) })
+        if n.name == name { at = w[w.len() - 1].translation }
+    }
+    at
+}
+fn near_to(a: math.Vec3, x: f32, y: f32, z: f32) -> bool { a.sub(math.Vec3.new(x, y, z)).length() < 0.0001 }
+fn under(m: geo.Model, name: str) -> str {
+    for n in m.nodes { if n.name == name { return if n.parent < 0 { "" } else { m.nodes[n.parent.to_u64()].name.clone() } } }
+    "gone"
+}
+/// Every corner of every triangle where it stands in the model, added up in a way that no two swap unseen.
+fn sum_of(m: geo.Model) -> (u64, math.Vec3, math.Vec3) {
+    let w: Vec<math.Transform> = []
+    let (n, lo, hi) = (0u64, math.Vec3.splat(std.f32.MAX), math.Vec3.splat(-std.f32.MAX))
+    for q in m.nodes {
+        w.push(if q.parent < 0 { q.local } else { w[q.parent.to_u64()].mul(q.local) })
+        if q.mesh < 0 { continue }
+        let g = m.meshes[q.mesh.to_u64()]
+        n += g.triangle_count()
+        for v in 0..g.vertex_count() {
+            let p = w[w.len() - 1].transform_point3(g.at(v))
+            lo = lo.min(p)
+            hi = hi.max(p)
+        }
+    }
+    (n, lo, hi)
+}
+const PRESS: str = """
+    model press
+    material frame iron
+    box: box (1, 0.1, 0.6) at=(0, 0.05, 0) mat=frame
+    mirror x
+      post: box (0.1, 1, 0.1) at=(0.4, 0.6, 0) mat=frame
+    group arm at=(0, 1.1, 0.2) rot=(0, 30, 0)
+      bar: box (0.6, 0.06, 0.06) at=(0.3, 0, 0) mat=oak
+      grip: ball 0.05 at=(0.6, 0, 0) color=red
+    repeat i 3
+      knob: ball 0.04 at=(i*0.2, 0.15, 0.3) mat=brass
+    lid: box (0.4, 0.02, 0.4) at=(0, 0.7, 0) mat=oak pivot=back
+    hose: pipe [(0.5, 0.2, 0), (0.7, 0.4, 0), (0.7, 0.9, 0)] r=0.02 mat=rubber
+    """
+
+test "apart, each part and group is a node by its name, where it turns" {
+    provide { std.tasks.PoolTasks } {
+        let m = apart_of(PRESS)
+        let names = [n.name.clone() for n in m.nodes if !n.name.contains(" part ")]
+        for q in ["box", "post_a", "post_b", "arm", "bar", "grip", "knob_0", "knob_1", "knob_2", "lid", "hose"] {
+            assert names.contains(q)
+        }
+        for i in 0..names.len() { assert !names[i + 1..names.len()].to_vec().contains(names[i]) }
+        assert under(m, "bar") == "arm" && under(m, "grip") == "arm"
+        assert near_to(stands(m, "arm"), 0.0, 1.1, 0.2)
+        // The hinge the recipe names, and the end that a hose hangs on.
+        assert near_to(stands(m, "lid"), 0.0, 0.7, 0.2) && near_to(stands(m, "hose"), 0.5, 0.2, 0.0)
+        for q in ["frame", "oak", "brass", "rubber"] { assert m.material_names.contains(q) }
+        assert m.material_names.len() == m.materials.len()
+    }
+}
+test "a number stands behind a name only where two would be the same" {
+    provide { std.tasks.PoolTasks } {
+        let m = apart_of("""
+            model stand
+            shape foot
+              pad: cylinder 0.1 0.04 mat=rubber
+              leg: cylinder 0.03 0.5 at=(0, 0.25, 0) mat=iron
+            left: foot at=(-0.3, 0, 0)
+            right: foot at=(0.3, 0, 0)
+            stand: box (0.8, 0.04, 0.3) at=(0, 0.5, 0) mat=oak
+            pad_2: box 0.1 at=(0, 0.6, 0) mat=oak
+            """)
+        let names = [n.name.clone() for n in m.nodes]
+        for q in ["left", "right", "pad", "pad_2", "pad_3", "leg", "leg_2", "stand"] { assert names.contains(q) }
+        // What the recipe itself calls pad_2 is not renamed for the second pad.
+        assert under(m, "pad_3") == "right" && under(m, "leg_2") == "right" && under(m, "pad_2") == names[0]
+    }
+}
+test "apart or joined, the same triangles stand in the same places, and joined is as it was" {
+    provide { std.tasks.PoolTasks } {
+        let (k, e) = try_build(PRESS, "")
+        assert e.is_empty()
+        let (a, b) = (k.finish(Bake { apart: true }), k.finish(Bake {}))
+        let (p, q) = (sum_of(a), sum_of(b))
+        assert p.0 == q.0 && p.1.sub(q.1).length() < 0.0001 && p.2.sub(q.2).length() < 0.0001
+        assert b.meshes.len() < a.meshes.len()
+        for g in a.meshes { assert g.problem() == "" }
+    }
+}
+test "a panel drawn far from its origin turns in place, one with a pivot where that is" {
+    provide { std.tasks.PoolTasks } {
+        let m = apart_of("""
+            model wall
+            group far
+              pane: box (0.4, 0.4, 0.02) at=(3, 1, 0) mat=glass
+            door: box (0.8, 2, 0.05) at=(0, 1, 0) mat=oak pivot=left
+            """)
+        assert near_to(stands(m, "far"), 3.0, 1.0, 0.0) && near_to(stands(m, "pane"), 3.0, 1.0, 0.0)
+        assert (stands(m, "door").x.abs() - 0.4).abs() < 0.0001
+    }
+}
+test "levels of a model apart keep every node, and what moves keeps moving" {
+    provide { std.tasks.PoolTasks } {
+        let m = apart_of("$PRESS\nanim shut lid rx=-80 time=1")
+        let l = lods_apart(m, [1.0, 0.3, 0.05])
+        assert l.len() == 3 && l[0].nodes.len() == m.nodes.len() && l[0].meshes[0].pos.view_of() == m.meshes[0].pos.view_of()
+        for q in l {
+            for n in m.nodes { if !n.name.contains(" part ") { assert under(q, n.name) == under(m, n.name) && stands(q, n.name) == stands(m, n.name) } }
+            for g in q.meshes { assert g.problem() == "" && g.idx.len() > 0 }
+            assert q.clips.len() == 1 && q.nodes[q.clips[0].tracks[0].node.to_u64()].name == "lid"
+        }
+        let (a, b, c) = (sum_of(l[0]).0, sum_of(l[1]).0, sum_of(l[2]).0)
+        assert a > b && b > c && c > 0
+    }
+}

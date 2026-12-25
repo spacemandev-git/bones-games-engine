@@ -29,7 +29,7 @@ test('every creation loop is a tool with an action', async () => {
 test('guides answer by topic, by package and by a common word', async () => {
   for (const [k, t] of Object.entries(topics())) { assert.ok(t.about && t.text.length > 60, k); for (const q of t.packages) assert.ok(existsSync(join(ROOT, 'engine', q)), `${k}: ${q}`) }
   assert.match((await tool('guide', {})).text, /scenes: /); assert.match((await tool('guide', { topic: 'particles' })).text, /bones vfx describe[\s\S]*vfx/); assert.match((await tool('guide', { topic: 'nav' })).text, /nav/)
-  const r = await tool('guide', { topic: 'cooking' }); assert.ok(r.bad); assert.match(r.text, /Do: pick a topic/)
+  const r = await tool('guide', { topic: 'taxes' }); assert.ok(r.bad); assert.match(r.text, /Do: pick a topic/)
 })
 test('game descriptions reach the same guide through MCP', async () => {
   const r = await tool('guide', { idea: 'heavy hits, no shake, jump just before landing' })
@@ -121,6 +121,17 @@ test('a recipe prints pictures of the project, and only those', async () => {
   writeFileSync(join(dir, 'deck.txt'), 'red art=deck.json#red\npink art=deck.json#pink\n'); assert.match((await tool('model', { do: 'export', what, variants: 'build/make-test/deck.txt', save: 'build/make-test/deck' })).text, /line 2, variant pink: .*no picture `pink`/)
   rmSync(join(dir, 'link.png'), { force: true }); symlinkSync('/etc/hostname', join(dir, 'link.png'))
   for (const [art, why] of [['../../../far.png', /line 3: .*outside the project/], ['link.png', /line 3: .*link/], ['none.png', /line 3: there is no file/]]) { const r = await tool('model', { do: 'check', what: recipe('bad.txt', `print=${art} face=top`) }); assert.ok(r.bad, art); assert.match(r.text, why) }
+})
+test('an exported model keeps what the recipe calls its parts, and says so', async () => {
+  writeFileSync(join(dir, 'shed.txt'), 'model shed\nmaterial trim brass\nhouse: box (1, 1, 1) at=(0, 0.5, 0) mat=oak\ngroup door at=(-0.4, 0.5, -0.52)\n  leaf: box (0.5, 0.9, 0.04) at=(0.25, 0, 0) mat=oak\n  knob: ball 0.03 at=(0.45, 0, -0.04) mat=trim\n')
+  const what = 'build/make-test/shed.txt', file = 'build/make-test/shed.glb', rows = t => t.split('\n').filter(l => /^ *(shed|house|door|leaf|knob) /.test(l)).map(l => l.trim().split(/ {2,}/))
+  const told = await tool('model', { do: 'export', what, list: true }); assert.ok(!told.bad, told.text); assert.equal(told.pictures, 0); assert.ok(!existsSync(join(ROOT, file)))
+  assert.deepEqual(rows(told.text).map(r => [r[0], r[1]]), [['shed', '0 0 0'], ['house', '0 0.5 0'], ['door', '0.4 0.5 0.52'], ['leaf', '0.15 0.5 0.52'], ['knob', '-0.05 0.5 0.56']]); assert.match(told.text, /2 materials: oak x2, trim x1/)
+  const e = await tool('model', { do: 'export', what, save: file }); assert.ok(!e.bad, e.text); assert.match(e.text, /reads back the same/); assert.doesNotMatch(e.text, /knob/)
+  const back = await tool('model', { do: 'export', what: file, list: true }); assert.ok(!back.bad, back.text); assert.deepEqual(rows(back.text), rows(told.text))
+  // Joined, as games that never touch a part want it, there is a mesh for each material and no part.
+  const few = await tool('model', { do: 'export', what, list: true, joined: true }); assert.ok(!few.bad, few.text); assert.deepEqual(rows(few.text).filter(r => r[0] === 'knob'), [])
+  for (const [a, re] of [[{ do: 'look', what, list: true }, /takes no --list/], [{ do: 'export', what: 'build/make-test/none.glb', list: true }, /there is no file/], [{ do: 'export', what, save: 'build/make-test/shed.obj', joined: true }, /need a \.glb/]]) { const r = await tool('model', a); assert.ok(r.bad); assert.match(r.text, re) }
 })
 test('a scene is checked, edited, and the edit taken back', async () => {
   const f = join(dir, 'a.scene'), text = 'scene a\nentity floor\n  mesh kind=box size=8,0.2,8\nentity crate at=1,0.2,1\n  mesh kind=box size=1,1,1\n'; writeFileSync(f, text); const what = 'build/make-test/a.scene'

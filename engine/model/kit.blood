@@ -39,6 +39,10 @@ pub struct Part {
     pub lift: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
     /// How much of its shape `lods` must leave: 0 what the level allows, 1 all of it, between them that share of its triangles.
     pub keep: f32 = 0.0
+    /// The recipe says where it turns, with `pivot=`, or for a group with its place: nobody moves the pivot.
+    pub fixed: bool = false
+    /// Where the shape itself has a joint, such as the end that a pipe begins at, in the part's frame. Only `Bake.apart` asks for it.
+    pub joint: Option<math.Vec3> = .None
     pub origin: Origin = Origin {}
 }
 /// A joint of a skeleton: from `head` to `tail` in model space.
@@ -81,6 +85,9 @@ pub struct Kit {
     /// Every colour just as the recipe has it, for `Ink` and other flat looks: no baked shade, no wear, nothing uneven.
     /// `ao_rays`, `ao` and `refine` then do nothing; patterns are up to `texture`.
     pub flat: bool = false
+    /// Every part and group is a node with its own name and pivot, and every look a material with its name: for other programs.
+    /// That is more to draw, so games leave it off. The shapes and colours are the same. See `Kit.pivots`.
+    pub apart: bool = false
 }
 
 pub fn Kit.world(k: Kit) -> Vec<math.Transform> {
@@ -411,18 +418,24 @@ struct Shared {
     /// The materials, and the first finish that uses each.
     mats: Vec<geo.Material> = []
     first: Vec<u32> = []
+    /// The names of all finishes that share it.
+    names: Vec<Vec<str>> = []
 }
-fn Kit.sharing(k: Kit) -> Shared {
+fn Kit.sharing(k: Kit, apart: bool = false) -> Shared {
     let s = Shared {}
     let ground = k.grounds()
     for i in 0..k.finishes.len() {
         let f = k.finishes[i]
         let at: u64 = 0
-        while at < s.first.len() && !(f.alike(k.finishes[s.first[at].to_u64()]) && k.same_print(ground, i, s.first[at].to_u64())) { at += 1 }
+        while at < s.first.len() && (apart || !(f.alike(k.finishes[s.first[at].to_u64()]) && k.same_print(ground, i, s.first[at].to_u64()))) { at += 1 }
         if at == s.first.len() {
             s.first.push(i.to_u32())
             s.mats.push(f.mat)
-        } else { s.mats[at].albedo = math.Vec3.ONE }
+            s.names.push([f.name.clone()])
+        } else {
+            if !s.names[at].contains(f.name) { s.names[at].push(f.name.clone()) }
+            s.mats[at].albedo = math.Vec3.ONE
+        }
         s.of.push(at.to_u32())
     }
     // The colour of what is printed on is in the texture already.
@@ -477,15 +490,32 @@ fn Kit.finish_with(k: Kit, done: Shade, b: Bake, mut woven: Weaves) -> geo.Model
     let world = k.world()
     let (box, size) = (done.box, done.size)
     let m = geo.Model { name: k.name.clone() }
-    let shared = k.sharing()
+    let shared = k.sharing(b.apart)
     m.materials = shared.mats.clone()
+    m.material_names = shared.called()
     // Every moving part is a node; the rest rides on the nearest one that moves, or on the root.
     let node: Vec<u32> = []
     let frame: Vec<math.Transform> = [math.Transform.IDENTITY]
     m.nodes.push(geo.Node { name: if k.name.is_empty() { "model" } else { k.name.clone() }, local: math.Transform.IDENTITY })
+    let called = if b.apart { k.names() } else { [] }
+    let turns = if b.apart { k.pivots() } else { [] }
+    if b.apart { m.nodes[0].name = called[k.parts.len()].clone() }
     for i in 0..k.parts.len() {
         let p = k.parts[i]
         let up: u32 = if p.parent < 0 { 0 } else { node[p.parent.to_u64()] }
+        if b.apart {
+            // An empty name is a part of which nothing is left, such as a block that melted into another.
+            if called[i].is_empty() {
+                node.push(up)
+                continue
+            }
+            let at = if p.skinned { math.Transform.IDENTITY } else { world[i] }
+            if !p.skinned { at.translation = at.transform_point3(turns[i]) }
+            node.push(m.nodes.len().to_u32())
+            m.nodes.push(geo.Node { name: called[i].clone(), parent: up.to_i32(), local: dusted(frame[up.to_u64()].inverse().mul(at), size) })
+            frame.push(at)
+            continue
+        }
         if p.moves && !p.skinned {
             node.push(m.nodes.len().to_u32())
             m.nodes.push(geo.Node { name: p.name.clone(), parent: up.to_i32(), local: frame[up.to_u64()].inverse().mul(world[i]) })
@@ -521,7 +551,7 @@ fn Kit.finish_with(k: Kit, done: Shade, b: Bake, mut woven: Weaves) -> geo.Model
         if p.body.faces() == 0 { continue }
         let h = done.parts[next].h
         next += 1
-        let to = if p.skinned { world[i] } else { frame[node[i].to_u64()].inverse().mul(world[i]) }
+        let to = if p.skinned { world[i] } else if b.apart { math.Transform.from_translation(turns[i].neg()) } else { frame[node[i].to_u64()].inverse().mul(world[i]) }
         let w = if p.skinned { k.weights(h, world[i], size, p.hold) } else { Weights {} }
         let used: Vec<u32> = Vec.filled(h.pos.len(), NONE)
         for f in 0..h.mat.len() {
@@ -530,7 +560,7 @@ fn Kit.finish_with(k: Kit, done: Shade, b: Bake, mut woven: Weaves) -> geo.Model
             let key = (node[i].to_u64() << 33) | (mat.to_u64() << 1) | if p.skinned { 1 } else { 0 }
             let g = slot.entry(key, m.meshes.len().to_u32()).to_u64()
             if g == m.meshes.len() {
-                m.meshes.push(geo.Mesh { name: "${p.name}", material: mat })
+                m.meshes.push(geo.Mesh { name: if b.apart { called[i].clone() } else { p.name.clone() }, material: mat })
                 of.push((node[i], p.skinned))
             }
             let last = m.meshes[g].pieces.len()
@@ -561,10 +591,10 @@ fn Kit.finish_with(k: Kit, done: Shade, b: Bake, mut woven: Weaves) -> geo.Model
     let taken: Vec<bool> = Vec.filled(m.nodes.len(), false)
     for g in 0..of.len() {
         let n = of[g].0.to_u64()
-        if !taken[n] && !of[g].1 {
+        if !taken[n] && (b.apart || !of[g].1) {
             taken[n] = true
             m.nodes[n].mesh = g.to_i32()
-        } else { m.nodes.push(geo.Node { name: "${m.meshes[g].name}_${g}", parent: n.to_i32(), local: math.Transform.IDENTITY, mesh: g.to_i32() }) }
+        } else { m.nodes.push(geo.Node { name: if b.apart { "${m.meshes[g].name} part ${g - m.nodes[n].mesh.to_u64() + 1}" } else { "${m.meshes[g].name}_${g}" }, parent: n.to_i32(), local: math.Transform.IDENTITY, mesh: g.to_i32() }) }
     }
     let beds: Vec<Bed> = []
     let ground = k.grounds()
@@ -574,7 +604,7 @@ fn Kit.finish_with(k: Kit, done: Shade, b: Bake, mut woven: Weaves) -> geo.Model
             k.draw_print(mut m, i, f, ground[shared.first[i].to_u64()], b.texture, mut beds, done.inks)
             continue
         }
-        if b.texture == 0 || f.pattern is .Plain { continue }
+        if b.texture == 0 || f.pattern is .Plain || (b.apart && !m.meshes.any({ g => g.material.to_u64() == i })) { continue }
         let (c, n, r) = woven.dye(f.pattern, b.texture, mut m.materials[i])
         m.materials[i].albedo_tex = m.textures.len().to_i32()
         m.materials[i].normal_tex = m.textures.len().to_i32() + 1
