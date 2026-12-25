@@ -1,1 +1,1 @@
-export default { run: ['tools/blood', 'check'], of: ['*'], reads: ['*.blood'], guess: 6 }
+export default { run: ['tools/blood', 'check'], of: ['*'], db: 'check', reads: ['*.blood'], guess: 9 }

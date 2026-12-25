@@ -59,7 +59,9 @@ export function packages(co) {
         if (!clock && [...body.matchAll(/\bprovide\b\s*(?:\{([^}]*)\})?/g)].every(p => SEALED.test(p[1] ?? ''))) pure.add(t)
       }
       for (const [, w] of whole.matchAll(/"((?:[^"\\\n]|\\.)*)"/g)) {
-        if (!w.includes('/')) continue
+        // Whoever puts together the path of a package file goes through the packages.
+        if (/\$.*\/package\.blood$/.test(w)) named.add('*package.blood')
+        if (!w.includes('/')) { if (/\.\w+$/.test(w) && co.known.has(w)) named.add(w); continue }
         let p = w.split('$')[0].replace(/^\.\//, ''); if (!/^[\w.-]+\/[\w./-]*$/.test(p)) continue
         p = p.replace(/\/$/, ''); while (p !== '.' && !co.known.has(p)) p = dirname(p)
         if (p !== '.' && p !== dir && !p.startsWith(dir + '/')) named.add(p); else if (p.endsWith('.md')) named.add(p)

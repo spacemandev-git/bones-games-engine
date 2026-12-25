@@ -4,7 +4,7 @@
 // those the run made itself: something left in build/ by an earlier run is no part of any digest. Exit 1 when it found any.
 import { spawnSync } from 'node:child_process'; import { mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'; import { join, normalize } from 'node:path'
 import * as rules from './rules.mjs'
-const ROOT = join(import.meta.dirname, '../..'), args = process.argv.slice(2), names = args.filter(a => a[0] !== '-'), log = join(ROOT, 'build/test/audit'); process.chdir(ROOT)
+const ROOT = join(import.meta.dirname, '../..'), args = process.argv.slice(2), names = args.filter(a => a[0] !== '-'), log = join(ROOT, `build/test/audit-${process.pid}`); process.chdir(ROOT)
 if (!names.length) { console.error(readFileSync(import.meta.filename, 'utf8').split('\n').slice(0, 5).map(l => l.slice(3)).join('\n')); process.exit(2) }
 const co = new rules.Checkout(ROOT), { pkgs, env } = rules.packages(co), host = rules.machine(co, env); let bad = 0
 for (const name of names) {
@@ -13,7 +13,7 @@ for (const name of names) {
   const run = s ? args.includes('--no-gpu') && s.bare || s.run : ['tools/blood', ...rules.RELEASE, ...p.tests.flatMap(t => ['-k', t])], known = new Set((s ? rules.ofSuite(co, pkgs, host, name, s) : rules.ofPackage(co, pkgs, host, p)).files)
   rmSync(log, { recursive: true, force: true }); mkdirSync(log, { recursive: true }); const began = Date.now() - 1000
   // One log for each process. Without --seccomp-bpf every call of every program would stop twice.
-  const r = spawnSync('strace', ['-ff', '-y', '--seccomp-bpf', '-qq', '-s', '4096', '-e', 'trace=open,openat,execve,chdir,clone,clone3,fork,vfork', '-o', join(log, 'p'), ...run], { env: { BONES_HEADLESS: '1', ...process.env, LSAN_OPTIONS: 'detect_leaks=0', ASAN_OPTIONS: 'detect_leaks=0', BLOOD_DB: join(ROOT, '.blood/test', 'audit'), BLOOD_NO_VERDICT_CACHE: '1' }, encoding: 'utf8', maxBuffer: 1 << 28 })
+  const r = spawnSync('strace', ['-ff', '-y', '--seccomp-bpf', '-qq', '-s', '4096', '-e', 'trace=open,openat,execve,chdir,clone,clone3,fork,vfork', '-o', join(log, 'p'), ...run], { env: { BONES_HEADLESS: '1', ...process.env, LSAN_OPTIONS: 'detect_leaks=0', ASAN_OPTIONS: 'detect_leaks=0', BLOOD_DB: process.env.BLOOD_DB ?? join(ROOT, '.blood/test/audit'), BLOOD_NO_VERDICT_CACHE: '1' }, encoding: 'utf8', maxBuffer: 1 << 28 })
   if (r.error) { console.error(`strace: ${r.error.message}`); process.exit(2) }
   // Who began where: a process has the folder and the program of the one that made it until it says otherwise.
   const texts = new Map(readdirSync(log).map(f => [f.slice(2), readFileSync(join(log, f), 'utf8').split('\n')])), parent = new Map(), folder = new Map([[null, ROOT]]), prog = new Map([[null, '']]), found = new Map(), done = new Set()

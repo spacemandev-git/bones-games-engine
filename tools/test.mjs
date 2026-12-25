@@ -68,7 +68,7 @@ if (!some.length && !others.length) { console.log('nothing to test'); process.ex
 
 // What has passed before with the same content is not run again. `kept`: those passes. `spared`: the cases of `cast` that a normal run leaves to `--fresh` and to the next change of a character.
 const kept = new Map(), left = Object.fromEntries(others.map(s => [s, suites[s]])); let spared = 0
-if (some.length) left.list = { run: ['tools/blood', 'test', '--list'], of: ['*.blood'], reads: [], guess: 5, judge: listed }
+if (some.length) left.list = { run: ['tools/blood', 'test', '--list'], of: ['*.blood'], db: 'check', reads: [], guess: 5, judge: listed }
 if (co.files) {
   for (const [n, s] of Object.entries(left)) if (!s.never) { s.dep = rules.ofSuite(co, pkgs, host, n, s); const p = !flags.fresh && store.get(s.dep.key).get(n); if (p) { kept.set(`suite ${n}`, p); delete left[n] } }
   for (const p of some) {
@@ -173,14 +173,14 @@ const run = j => new Promise(done => {
 })
 // Longest first, and never more than two that open a GPU: opening one takes the driver a third of a second, one program after the other,
 // and dozens at once make browsers and games miss their time. The pictures of all demos wait until nothing else runs.
-const queue = jobs.filter(j => !j.alone); let cards = 2, testing = width
+const queue = jobs.filter(j => !j.alone), busy = new Set(); let cards = 2, testing = width
 await new Promise(done => {
   const next = () => {
     for (let k = 0; k < queue.length && slots;) {
       const j = queue[k]
-      if (j.card && !cards || j.tests && !testing) { k++; continue }
-      queue.splice(k, 1); slots--; if (j.card) cards--; if (j.tests) testing--
-      run(j).then(() => { slots++; if (j.card) cards++; if (j.tests) testing++; next() })
+      if (j.card && !cards || j.tests && !testing || busy.has(j.db)) { k++; continue }
+      queue.splice(k, 1); slots--; if (j.card) cards--; if (j.tests) testing--; if (j.db) busy.add(j.db)
+      run(j).then(() => { slots++; busy.delete(j.db); if (j.card) cards++; if (j.tests) testing++; next() })
     }
     if (!queue.length && !running.size) done()
   }; next()
