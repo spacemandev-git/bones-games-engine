@@ -1,7 +1,7 @@
 # The site and its demos, tried out before the release
 
 SpaceTower, 25 December 2026, Core Ultra 9 285K, RTX 5090, load 90 to 170 from other work all the time: **no time here is a measurement of speed.**
-Chromium 1223 of Playwright, the installed Firefox 162 with WebGPU switched on, both without a window. State tried last: 94e833f8 (`join/0.5.1` 424f3324 with `v051/site`).
+Chromium 1223 of Playwright, the installed Firefox 162 with WebGPU switched on, both without a window.
 
 ## The steps of a release, with the time each took
 | Step | Time |
