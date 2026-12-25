@@ -82,7 +82,7 @@ combat, give it the way with `--play`, take the danger away with a setting of yo
 | the tester walks past its markers | `agent.player` got the figure's yaw while the keys follow the camera: give it the camera's |
 | `playwright-core, which drives the browser, is not installed` | `npm ci`, in the checkout. Only what opens a browser needs it |
 | the browser picture finds no Chromium | `npx playwright-core install chromium`, in the checkout |
-| a build stops with `superseded by a newer owner` | another build runs in the same checkout. Wait for it, or give each a store of its own: `BLOOD_DB=$PWD/.blood/NAME` before the command |
+| a build stops with `superseded by a newer owner` | another build runs in the same checkout. Wait for it, or give each a store of its own: `BONES_STORE=NAME` before the command |
 | `test` says "does not compile" and names a game that no longer exists | the compiler's memory is stale: `tools/bones check`, then test again |
 | `check` reports a package you did not touch | one broken package stops the whole workspace: fix or remove it first |
 

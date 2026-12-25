@@ -2,7 +2,7 @@
 # tools/check-all.sh [native|web] [GAME…]: builds and pictures every demo; one line each, pictures in build/all. Exit 1 if any failed.
 # The show_* demos have a loading screen, so their picture is taken late (frame 400); FRAMES= says otherwise.
 # In the browser only with what WebGPU promises everywhere, such as 16 sampled textures per stage; QUERY= asks for all the GPU has.
-# JOBS=n demos side by side (one for every six cores, at most four), each with its own store in .blood/all, so that builds do not cancel each other.
+# JOBS=n demos side by side (one for every six cores, at most four), each with its own store, so that builds do not cancel each other.
 cd "$(dirname "$0")/.." || exit 1; mkdir -p build/all; kind=${1:-native}; shift
 # A demo is a package with a window that is called like its folder. Two need more than a window:
 # graft_lab a file to run, realm_visitor a server and its key.
@@ -16,5 +16,5 @@ one() {
   if [ $r -eq 0 ]; then echo "ok   $kind $g"; else touch "$claim/failed"; printf '%s\n' "FAIL $kind $g" "$(echo "$log" | tail -8 | cut -c1-400)"; fi
 }
 for i in $(seq "$jobs"); do
-  (export BLOOD_DB="$PWD/.blood/all/$i"; for g in "${games[@]}"; do mkdir "$claim/$g" 2>/dev/null && one "$g"; done) &
+  (export BONES_STORE="all-$i"; for g in "${games[@]}"; do mkdir "$claim/$g" 2>/dev/null && one "$g"; done) &
 done; wait; [ ! -e "$claim/failed" ]

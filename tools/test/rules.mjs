@@ -91,7 +91,7 @@ const says = name => { try { return execFileSync(name, ['--version'], { encoding
 const once = f => { let v; return () => v ??= f() }
 const walk = (d, out = []) => { for (const e of existsSync(d) ? readdirSync(d, { withFileTypes: true }) : []) if (e.isDirectory()) walk(join(d, e.name), out); else out.push(join(d, e.name)); return out.sort() }
 /// Never part of a result: where things lie, who asks, and what the runner itself sets.
-const MUTE = /^(HOME|PATH|PWD|OLDPWD|USER|LOGNAME|SHELL|TERM|TMPDIR|LOCALAPPDATA|ProgramFiles|BONES_SLOTS|BONES_IN_SLOT|BONES_TEST_STORE|BLOOD_DB|BLOOD_NO_VERDICT_CACHE)$/
+const MUTE = /^(HOME|PATH|PWD|OLDPWD|USER|LOGNAME|SHELL|TERM|TMPDIR|LOCALAPPDATA|ProgramFiles|BONES_SLOTS|BONES_IN_SLOT|BONES_TEST_STORE|BONES_STORE|BLOOD_DB|BLOOD_NO_VERDICT_CACHE)$/
 const LOUD = /^(BONES|BLOOD|VK|GL|__GL|__NV|MESA|LIBGL|SDL|ASAN|UBSAN|LSAN|LD|LC|NODE|CUDA|PLAYWRIGHT)_|^(LANG|TZ|CC|CHROME|UNCAPPED|LD_PRELOAD)$/
 
 /** What a result depends on besides the files. `env`: names that the packages ask for. */

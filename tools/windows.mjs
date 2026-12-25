@@ -21,7 +21,9 @@ if (process.platform === 'win32') {
     const by = first(f); return by ? [by === 'node' ? process.execPath : by, f.replaceAll('\\', '/')] : [cmd] }
   for (const name of ['spawn', 'spawnSync', 'execFile', 'execFileSync']) { const own = child[name]
     child[name] = (cmd, args, ...rest) => { if (!Array.isArray(args)) { rest = args === undefined ? rest : [args, ...rest]; args = [] }
-      const how = rest[0] && typeof rest[0] === 'object' ? rest.shift() : {}, [by, ...before] = starter(String(cmd), how.cwd)
+      const how = rest[0] && typeof rest[0] === 'object' ? rest.shift() : {}, [by, ...before] = starter(String(cmd), how.cwd), its = how.env ?? E
+      // As tools/blood does: a store of its own.
+      if (by === 'blood' && its.BONES_STORE && !its.BLOOD_DB && /^(check|lint|test|build|run|show|map|bench|profile|load|rewrite)$/.test(args[0])) before.push('--slot', its.BONES_STORE)
       return own(by, [...before, ...args], { windowsHide: true, ...how }, ...rest) } }
   syncBuiltinESMExports()
 }

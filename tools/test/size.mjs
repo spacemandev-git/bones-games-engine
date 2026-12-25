@@ -28,7 +28,7 @@ const asked = process.argv.slice(2), odd = asked.filter(g => !WAS[g]); if (odd.l
 const left = asked.length ? asked : Object.keys(WAS)
 // Each lane has a store of its own: builds in one store cancel each other, and other suites build at the same time.
 const build = (g, out, env) => new Promise(done => { let said = ''; const p = spawn('tools/build-web.sh', [g, out], { env }); for (const s of [p.stdout, p.stderr]) s.on('data', d => said += d); p.on('close', code => done([code, said])) })
-const next = async lane => { const env = { ...process.env, BONES_THREADS: '0', BLOOD_DB: join(process.cwd(), '.blood', `size-${lane}`) }; delete env.BONES_WITHOUT
+const next = async lane => { const env = { ...process.env, BONES_THREADS: '0', BONES_STORE: `size-${lane}` }; delete env.BONES_WITHOUT
   for (let g; (g = left.shift());) {
   const out = `build/test/size/${g}`, [code, said] = await build(g, out, env)
   if (code) { fail(`${g} does not build:\n${said}`); continue }
@@ -39,7 +39,7 @@ const next = async lane => { const env = { ...process.env, BONES_THREADS: '0', B
 } }
 await Promise.all([1, 2, 3].map(next))
 // A scene that names its first house changes no code, only the list of parts. The game must be linked again for it.
-if (!asked.length) { const env = { ...process.env, BONES_THREADS: '0', BLOOD_DB: join(process.cwd(), '.blood', 'size-1') }, out = 'build/test/size/parts', sizes = []
+if (!asked.length) { const env = { ...process.env, BONES_THREADS: '0', BONES_STORE: 'size-1' }, out = 'build/test/size/parts', sizes = []
   for (const without of ['houses castles', '']) { const [code, said] = await build('start_side', out, { ...env, BONES_WITHOUT: without }); if (code) fail(`start_side does not build:\n${said}`); else sizes.push(statSync(`${out}/game.wasm`).size) }
   if (!(sizes[1] > sizes[0])) fail(`a build with houses has ${sizes[1]} bytes, one without them ${sizes[0]}: an old file came back`) }
 console.log(bad.length ? `size: ${bad.length} wrong` : 'size: ok'); process.exit(bad.length ? 1 : 0)

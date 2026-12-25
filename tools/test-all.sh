@@ -57,10 +57,10 @@ if [ "$jobs" -eq 1 ]; then work
 else
   c="cp -R"; [ "$(uname)" = Darwin ] && c="cp -Rc"
   for i in $(seq "$jobs"); do
-    d=$out/copy$i; mkdir -p "$d/.blood" "$d/engine/plat" "$d/engine/rhi"
+    d=$out/copy$i; mkdir -p "$d/engine/plat" "$d/engine/rhi"
     git ls-files -co --exclude-standard | while IFS= read -r f; do [ -f "$f" ] && echo "$f"; done | tar -cf - -T - | tar -xf - -C "$d" &&
       $c engine/plat/third_party "$d/engine/plat/third_party" && $c engine/rhi/third_party "$d/engine/rhi/third_party" || { echo "could not copy the checkout to $d" >&2; exit 1; }
-    (cd "$d" && work) &
+    (cd "$d" && BLOOD_DB="$d-db" && export BLOOD_DB && work) &
   done; wait
 fi
 [ ! -e "$out/failed" ]

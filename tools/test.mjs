@@ -9,7 +9,7 @@
 // Exit 0 when everything passed, 1 when something failed, 2 when it could not start. The whole output of every job is in build/test.
 // `blood test engine/geo` runs geo's tests and those of everything that uses geo; here `geo` means its own, and every test runs once.
 // Tests are built with optimisation: they then take a sixth of the time, which more than pays for the building, and still trap on overflow and bounds.
-// The packages are dealt to a few compilers. Each has its own store (BLOOD_DB) in .blood/test, for two builds in one store cancel each other.
+// The packages are dealt to a few compilers. Each has its own store (BONES_STORE), for two builds in one store cancel each other.
 // What a kept pass depends on stands in tools/test/rules.mjs. What only ran out of time beside the others is tried once more, alone, and the last line says so.
 // On Windows a command line holds 32,767 characters, so fewer tests go into one call. That makes many short lists, and a store is slow to fill: each compiler there takes the store that is free.
 import './windows.mjs'
@@ -166,7 +166,7 @@ for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => { end([...r
 let failed = 0, slots = width + 2
 const run = j => new Promise(done => {
   j.log = join(OUT, `${j.name}.log`); const fd = openSync(j.log, 'w'), at = Date.now()
-  const p = spawn(j.run[0], j.run.slice(1), { env: { BONES_HEADLESS: '1', ...process.env, BLOOD_DB: join(ROOT, '.blood/test', j.db ?? j.name), BLOOD_NO_VERDICT_CACHE: '1' }, stdio: ['ignore', fd, fd], detached: true }); closeSync(fd); j.pid = p.pid; running.add(j)
+  const p = spawn(j.run[0], j.run.slice(1), { env: { BONES_HEADLESS: '1', ...process.env, BLOOD_DB: undefined, BONES_STORE: `test-${j.db ?? j.name}`, BLOOD_NO_VERDICT_CACHE: '1' }, stdio: ['ignore', fd, fd], detached: true }); closeSync(fd); j.pid = p.pid; running.add(j)
   const timer = setTimeout(() => { j.late = true; end([p.pid]) }, minutes(j) * 60000)
   p.on('error', e => { j.code = 127; writeFileSync(j.log, String(e)) })
   p.on('close', code => {
