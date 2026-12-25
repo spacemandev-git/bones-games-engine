@@ -32,6 +32,17 @@ test "textures go with the samplers they are read with" {
     assert std.text.join(t.binds, "|") == "texture 0 1 0 2 t_a_s|texture 0 1 0 3 t_a_n|texture 0 4 0 5 t_d_c|texture 1 0 - - t_k_"
     for s in ["uniform highp sampler2DArrayShadow t_d_c;", "uniform highp usampler2D t_k_;", "#define t_a_ t_a_n", "textureGrad(t_d_c, vec4(w_p, float(2), 0.5), vec2(0.0), vec2(0.0))"] { assert t.glsl.contains(s) }
 }
+/// A shader that reads a shadow map with and without its comparison, a buffer, and `n` textures more.
+fn crowded(n: u32) -> Translated fails { Refused } {
+    let more = "@group(0) @binding(0) var d: texture_depth_2d_array; @group(0) @binding(1) var c: sampler_comparison; @group(0) @binding(2) var<storage, read> b: array<f32>; ${chain(n, { k => "@group(1) @binding($k) var t$k: texture_2d<f32>; " })}"
+    translate(around(more, "o.x = textureSampleCompareLevel(d, c, p, 2, 0.5) + textureLoad(d, vec2i(p), 1, 0) + b[3]; ${chain(n, { k => "o += textureLoad(t$k, vec2i(p), 0); " })}"), "main")?
+}
+test "a shadow map read both ways counts once where a stage would see too many textures" {
+    let (fits, full) = (crowded(13)?, crowded(14)?)
+    assert fits.glsl.contains("sampler2DArrayShadow t_d_c;") && !fits.glsl.contains("h_less")
+    assert !full.glsl.contains("Shadow t_") && full.glsl.contains("h_less(t_d_, vec4(w_p, float(2), 0.5), vec2(0.0), vec2(0.0))")
+    assert [1u32 for l in full.binds if l.starts_with("texture ")].len() == 15 && [1u32 for l in full.binds if l == "less 0 1"].len() == 1
+}
 test "stages hand over what they agreed on, and y is turned over" {
     let src = "struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f, @location(1) @interpolate(flat) i: u32 };\n@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32, @location(2) j: vec4u) -> O { return O(vec4f(f32(v), f32(j.x), 0, 1), vec2f(1), i); }\n@fragment fn fs(o: O) -> @location(0) vec4f { if (o.i > 2u) { discard; } return vec4f(o.uv, o.p.xy); }"
     let (v, f) = (translate(src, "vs")?, translate(src, "fs")?)
@@ -43,11 +54,16 @@ test "names, scopes and constants" {
     let t = made("const N = 4; const T = array<vec2f, 2>(vec2f(1, 2), vec2f(3, 4)); alias V = vec2f;\nfn half(input: f32) -> f32 { return input / 2; }", "var a: array<f32, N>; for (var i = 0; i < N; i++) { let i = f32(i); a[1] += i; } let sample = half(T[1].x); let q: V = p; switch (N) { case 1, 2: { o.x = 1; } default: { o.x = sample; } } if (q.x > 1) { let q = q.x; o.y = q; }")
     for s in ["float[4] w_a = float[4](0.0, 0.0, 0.0, 0.0);", "(w_i < 4)", "float w_i = float(w_i);", "f_half(c_T[1].x)", "case 1: case 2: { w_o.x = 1.0; } break;", "float w_q = w_q.x;"] { assert t.contains(s) }
 }
+test "a pointer to a variable goes in and comes out" {
+    let t = translate(around("struct S { a: f32, b: vec2f };\nfn more(h: ptr<function, f32>) { *h = *h + 1.0; }\nfn coat(s: ptr<function, S>) { (*s).a = 2.0; more(&(*s).a); }\nfn twice(h: ptr<function, f32>) { more(h); more(h); }", "var s: S; coat(&s); var q = s.a; twice(&q); o.x = q;"), "main")?.glsl.clone()
+    for s in ["void f_more(inout float w_h)", "w_h = (w_h + 1.0)", "void f_coat(inout S_S w_s)", "f_more(w_s.w_a);", "f_more(w_h); f_more(w_h);", "f_coat(w_s);", "f_twice(w_q);"] { assert t.contains(s) }
+    assert made("fn f(a: ptr<function, u32>) { }", "f(&o.x);").contains("a pointer to a variable of type `u32`")
+}
 test "what cannot be translated is refused, with its line" {
     let cases: [(str, str, str); 12] = [
         ("", "\n\nlet a = p.x + 1u;", "line 4"), ("", "let a = vec3f(p);", "`vec3f` is not made from 2 numbers"), ("", "let a = countOneBits(3u);", "`countOneBits` is not translated"),
         ("@group(0) @binding(0) var<storage, read_write> b: array<f32>;", "o.x = b[0];", "storage buffer that is written"), ("var<workgroup> w: u32;", "o.x = f32(w);", "do not exist in WebGL2"),
-        ("", "let a = nothing;", "`nothing` is not known"), ("", "if (1u) { }", "a bool belongs here"), ("fn f(a: ptr<function, f32>) { }", "f(&o.x);", "cannot be handed to a function"),
+        ("", "let a = nothing;", "`nothing` is not known"), ("", "if (1u) { }", "a bool belongs here"), ("fn f(a: ptr<private, f32>) { }", "f(&o.x);", "cannot be handed to a function"),
         ("", "loop { continuing { } }", "`continuing`"), ("", "let a = p.z;", "has no `z`"), ("", "o = vec4f(1, 2, 3);", "`vec4f` is not made from 3"), ("alias A = A;", "var a: A;", "holds itself")
     ]
     for c in cases { assert made(c.0, c.1).contains(c.2) }
