@@ -25,6 +25,7 @@ pub fn a_hill_with_a_roof() -> geo.Model {
 - **`Heights`**: a square map of the ground. `height`, `normal`, `kind` (grass, sand, ice, …), `ray`. `terrain` makes it; plants, houses, physics, paths and effects stand on it.
 - **`heaps`**: sorts places, copies or the triangles of a mesh (`Mesh.heaps`) into heaps of neighbours with a ball around each, so that a view can leave out those it does not see. `gfx.Batch` does it with every large mesh by itself; a painter with a pipeline of its own asks `gfx.View.rows` which heaps to draw.
 - **`Hit`**: what a ray met: `t`, `pos`, `nrm`, `id`, `ground`. Every package that can be asked answers with this.
+- **`a.mix(b, t)`**: the way from `a` to `b`, for `f32` and `math.Vec2`, `Vec3`, `Vec4`, in every package that names `geo` among its `deps`: `eye = eye.mix(goal, 0.2)`. `lerp` of Blood 0.0.23 does the same with more care for infinite numbers and takes many times as long.
 - **`from_srgb`, `to_srgb`**: the colours of materials are linear light. Turn a hex code round first.
 
 ## Limits

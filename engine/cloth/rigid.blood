@@ -4,6 +4,8 @@ const SUBSTEPS: u32 = 4
 /// Contacts are found this far ahead.
 const MARGIN: f32 = 0.02
 const GROUND: u32 = 0xffff0000u32
+/// Contacts at rest overlap by this much, metres.
+const SLOP: f32 = 0.002
 
 /// Advances 1/60 s: falls, collides, breaks, settles. Colliders with a mass are pushed back through `pushes`;
 /// the ones without stand firm.
@@ -252,6 +254,17 @@ fn meet_hulls(f: Found, placed: [Placed], pts: [math.Vec3], sides: [math.Vec3], 
     if db > margin { return o }
     // Prefer the first so that contacts do not flicker between two equal sides.
     let n = if db > da + 0.001 { nb.neg() } else { na }
+    // Sides alone call two hulls that touch edge to edge deep in each other, one tick yes and one tick no, and the push for that would never
+    // let them rest. So what seems deeper than contacts at rest are is looked at along the edges too.
+    if da.max(db) < -SLOP {
+        let (gap, m, at) = crossing(a, b, da.max(db) + 0.001, pts, hulls)
+        if gap > margin { return o }
+        if gap > std.f32.NEG_INFINITY {
+            o.c[0] = Contact { a: f.a, b: f.b, key: key + 1024, at, n: m, gap, rub: 0.6 }
+            o.n = 1
+            return o
+        }
+    }
     let got: Vec<Contact> = Vec.with_capacity(16)
     clip(a, b, n, margin, key, pts, sides, side_d, hulls, mut got)
     clip(b, a, n.neg(), margin, key + 2048, pts, sides, side_d, hulls, mut got)
@@ -298,6 +311,41 @@ fn widest(a: Placed, b: Placed, pts: [math.Vec3], sides: [math.Vec3], side_d: [f
     }
     (most, n)
 }
+/// Where an edge of `a` crosses one of `b` and nothing of either hull is beyond: the gap there, the way from `a` to `b` and the place.
+/// Only gaps wider than `least` count; `NEG_INFINITY` when there is none.
+fn crossing(a: Placed, b: Placed, least: f32, pts: [math.Vec3], hulls: [Hull]) -> (f32, math.Vec3, math.Vec3) {
+    let (most, way, at) = (std.f32.NEG_INFINITY, math.Vec3.Y, math.Vec3.ZERO)
+    let (ea, eb): ([u32], [u32]) = (hulls[a.hull.to_u64()].edges, hulls[b.hull.to_u64()].edges)
+    let middle = b.at.sub(a.at)
+    for i in 0..ea.len() / 2 {
+        let p = pts[(a.first_point + ea[i * 2]).to_u64()]
+        let u = pts[(a.first_point + ea[i * 2 + 1]).to_u64()].sub(p)
+        for j in 0..eb.len() / 2 {
+            let q = pts[(b.first_point + eb[j * 2]).to_u64()]
+            let v = pts[(b.first_point + eb[j * 2 + 1]).to_u64()].sub(q)
+            let c = u.cross(v)
+            let (uu, vv, uv, cc) = (u.length_sq(), v.length_sq(), u.dot(v), c.length_sq())
+            // Edges side by side cross nowhere.
+            if cc < 0.0004 * uu * vv { continue }
+            let n = c.scale((if c.dot(middle) < 0.0 { -1.0f32 } else { 1.0f32 }) / cc.sqrt())
+            let d = q.sub(p)
+            let gap = n.dot(d)
+            if gap <= least || gap <= most { continue }
+            let (x, y) = ((d.dot(u) * vv - d.dot(v) * uv) / cc, (d.dot(u) * uv - d.dot(v) * uu) / cc)
+            if x < 0.0 || x > 1.0 || y < 0.0 || y > 1.0 { continue }
+            let (far_a, near_b) = (n.dot(p) + 0.0005, n.dot(q) - 0.0005)
+            let clear = true
+            for k in a.first_point.to_u64()..(a.first_point + a.points).to_u64() { if n.dot(pts[k]) > far_a { clear = false; break } }
+            if !clear { continue }
+            for k in b.first_point.to_u64()..(b.first_point + b.points).to_u64() { if n.dot(pts[k]) < near_b { clear = false; break } }
+            if !clear { continue }
+            most = gap
+            way = n
+            at = p.add(u.scale(x)).add(q).add(v.scale(y)).scale(0.5)
+        }
+    }
+    (most, way, at)
+}
 /// Edges of `b`, cut to the outline of `a` seen along `n`, that come close to `a`'s side.
 fn clip(a: Placed, b: Placed, n: math.Vec3, margin: f32, key: u64, pts: [math.Vec3], sides: [math.Vec3], side_d: [f32], hulls: [Hull], mut out: Vec<Contact>) {
     let top = std.f32.NEG_INFINITY
@@ -318,7 +366,7 @@ fn clip(a: Placed, b: Placed, n: math.Vec3, margin: f32, key: u64, pts: [math.Ve
         }
         if t0 > t1 { continue }
         for s in 0..2u64 {
-            let x = p.lerp(q, if s == 0 { t0 } else { t1 })
+            let x = p.mix(q, if s == 0 { t0 } else { t1 })
             let gap = n.dot(x) - top
             if gap > margin { continue }
             // Always reported on the surface of `b`, with `n` towards it.
@@ -514,7 +562,7 @@ fn make_row(c: Contact, ia: u32, ib: u32, a: Mover, b: Mover) -> Row {
         let (p, q) = (b[x], b[y])
         let dv = q.v.add(q.w.cross(c.rb)).sub(p.v).sub(p.w.cross(c.ra))
         let gap = c.gap + q.slide.add(q.turn.cross(c.rb)).sub(p.slide).sub(p.turn.cross(c.ra)).dot(c.n)
-        let (bias, mass, back): (f32, f32, f32) = if gap > 0.0 { (gap / h, 1.0, 0.0) } else if lean { ((rate * (gap + 0.002).min(0.0)).max(-3.0), soft, keep) } else { (0.0, 1.0, 0.0) }
+        let (bias, mass, back): (f32, f32, f32) = if gap > 0.0 { (gap / h, 1.0, 0.0) } else if lean { ((rate * (gap + SLOP).min(0.0)).max(-3.0), soft, keep) } else { (0.0, 1.0, 0.0) }
         let jn = (c.jn - c.mn * mass * (dv.dot(c.n) + bias) - back * c.jn).max(0.0)
         if lean {
             push(mut b, c, jn - c.jn, 0.0, 0.0)
@@ -542,7 +590,16 @@ fn Rubble.rest_and_fade(mut r: Rubble) {
         loose += 1
         if !b.asleep {
             b.quiet = if b.vel.length_sq() < 0.01 && b.spin.length_sq() < 0.06 { b.quiet + 1 } else { 0 }
-            if b.quiet > 30 {
+            // One that rocks between its neighbours is never slow for that long, but it gets nowhere: that is rest as well.
+            let turned = b.rot.x * b.spot_rot.x + b.rot.y * b.spot_rot.y + b.rot.z * b.spot_rot.z + b.rot.w * b.spot_rot.w
+            if b.pos.distance_sq(b.spot) > 0.000004 || turned.abs() < 0.99995 {
+                b.spot = b.pos
+                b.spot_rot = b.rot
+                b.stay = 0
+            }
+            b.stay += 1
+            if b.quiet > 30 || b.stay > 90 {
+                b.stay = 0
                 b.asleep = true
                 b.vel = math.Vec3.ZERO
                 b.spin = math.Vec3.ZERO
