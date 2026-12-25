@@ -23,8 +23,8 @@ static void drop_add(const char *f) { if (f && dropped < 16 && (drops[dropped] =
 #define GET(x) __atomic_load_n(&(x), __ATOMIC_ACQUIRE)
 
 // The graphics card, when the program has one: `rhi` hands it over before anything opens. A second one comes with a game that was loaded anew, and is not wanted.
-static struct { int32_t (*open)(uint32_t, void *, void *, uint32_t, uint32_t); void (*resize)(uint32_t, uint32_t); void (*size)(uint32_t *, uint32_t *); int (*lost)(void); void (*present)(void); } card;
-void bones_plat_card(int32_t (*open)(uint32_t, void *, void *, uint32_t, uint32_t), void (*resize)(uint32_t, uint32_t), void (*size)(uint32_t *, uint32_t *), int (*lost)(void), void (*present)(void)) {
+static struct { int32_t (*open)(uint32_t, void *, void *, uint32_t, uint32_t); void (*resize)(uint32_t, uint32_t); void (*size)(uint32_t *, uint32_t *); int (*lost)(void); void (*present)(uint32_t beats); } card;
+void bones_plat_card(int32_t (*open)(uint32_t, void *, void *, uint32_t, uint32_t), void (*resize)(uint32_t, uint32_t), void (*size)(uint32_t *, uint32_t *), int (*lost)(void), void (*present)(uint32_t beats)) {
   if (card.open) return; card.open = open; card.resize = resize; card.size = size; card.lost = lost; card.present = present; }
 static uint32_t bare_w = 1, bare_h = 1; // the size of a window that nobody draws into
 static void card_resize(uint32_t w, uint32_t h) { if (card.resize) card.resize(w, h); else if (w && h) { bare_w = w; bare_h = h; } }
@@ -98,7 +98,12 @@ void bones_plat_mark(uint32_t kind, float a, float b, const uint8_t *p, size_t n
 static int built;
 void bones_plat_making(void) { built = 1; }
 uint32_t bones_plat_built(void) { int b = built; built = 0; return (uint32_t)b; }
-void bones_plat_present(void) { if (card.present) card.present(); }
+// So many beats of the screen each picture stands: as many as fit in the ms a game asked for. The picture is shown again on each of them, for only the row of
+// waiting pictures keeps to the screen's own clock; one that came at the right time by ours would now and then be a beat early or late.
+static float paced; uint32_t bones_plat_stands(float ms, float beat) { return ms > 0 && beat > 3 && ms < 1000 ? ms / beat < 2 ? 1 : (uint32_t)(ms / beat) : 1; }
+static float beat_ms(void) { if (!win) return 0; const SDL_DisplayMode *m = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(win)); return m && m->refresh_rate > 0 ? 1000 / m->refresh_rate : 0; }
+float bones_plat_pace(float ms) { paced = ms; return beat_ms(); }
+void bones_plat_present(void) { if (card.present) card.present(paced > 0 ? bones_plat_stands(paced, beat_ms()) : 1); }
 void bones_plat_rest(uint32_t us) { SDL_DelayNS(us * 1000ull); }
 void bones_plat_capture_mouse(uint32_t on) { if (win) SDL_SetWindowRelativeMouseMode(win, on); }
 void bones_plat_keyboard(uint32_t on) { if (win) { if (on) SDL_StartTextInput(win); else SDL_StopTextInput(win); } }
