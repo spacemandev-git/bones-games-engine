@@ -34,8 +34,8 @@ const users = n => [...pkgs.values()].filter(p => p.deps.includes(n)).map(p => p
 const suites = Object.fromEntries(await Promise.all(readdirSync('tools/test/suites').filter(f => f.endsWith('.mjs')).sort().map(async f => [f.slice(0, -4), (await import(`./test/suites/${f}`)).default])))
 // What Windows cannot run, and why (docs/WINDOWS.md). There these run only by name, and the last line says that they did not run.
 const UNIX = WIN ? { 'they steer a native game through a Unix socket': ['bare', 'hot-art', 'library', 'make', 'mcp', 'playtest', 'record', 'tiers', 'world'], 'the realm server needs the signals of Unix': ['realm', 'zones'], 'its test is made of fork and signals': ['net'] } : {}, here = s => !Object.values(UNIX).flat().includes(s)
-// The realm server also wants a folder that nobody else can read (`chmod 700`): these tests of its package open one.
-const CLOSED = /^realm\.(a first start makes its folder|a server ends in the middle of a game|a player logs out everywhere|a visitor (comes in over UDP|whose WebSocket breaks)|a world (on its saving thread|with ids of its own)|an account comes in, is still|notes are written beside|somebody turned away is told|the same account twice|what (a world wishes|is saved counts)|when the server stops and begins again)/
+// Single tests: the realm server wants a folder that nobody else can read (`chmod 700`), and these open one; and what somebody said right before a connection was reset is still heard on Unix, while Windows throws it away.
+const CLOSED = { 'realm (its folder needs the rights of Unix)': /^realm\.(a first start makes its folder|a server ends in the middle of a game|a player logs out everywhere|a visitor (comes in over UDP|whose WebSocket breaks)|a world (on its saving thread|with ids of its own)|an account comes in, is still|notes are written beside|somebody turned away is told|the same account twice|what (a world wishes|is saved counts)|when the server stops and begins again)/, 'ws (Windows forgets the last words before a reset)': /^ws\.(last words are heard behind|what somebody said before they went)/ }
 
 if ((flags.import || flags.export) && !co.files) stop('without Git no pass is kept')
 if (flags.import) {
@@ -83,7 +83,7 @@ if (co.files) {
     p.todo = p.tests.filter(t => { const was = own.get(t) ?? (pure.has(t) ? free.get(t) : undefined); if (was) kept.set(t, was); else if (rules.spare(t) && short.has(t)) spared++; else return true; return false })
   }
 }
-let closed = 0; for (const p of some) { p.todo ??= p.tests; if (WIN) { const n = p.todo.length; p.todo = p.todo.filter(t => !CLOSED.test(t)); closed += n - p.todo.length } }
+const closed = {}; for (const p of some) { p.todo ??= p.tests; if (WIN) for (const [why, re] of Object.entries(CLOSED)) { const n = p.todo.length; p.todo = p.todo.filter(t => !re.test(t)); if (n > p.todo.length) closed[why] = n - p.todo.length } }
 const asked = some; some = some.filter(p => p.todo.length); others = Object.keys(left).filter(n => n !== 'list')
 
 // How many compilers: each keeps about four cores busy and takes up to 2 GB.
@@ -109,7 +109,7 @@ const jobs = [...(width === 1 ? deal(some, 1, 'cpu') : [...deal(drawn, lanes, 'g
 /// After how many minutes a job is stopped. Others may hold the graphics card.
 const minutes = j => Math.max(j.limit ?? (j.tests ? 30 : 15), j.extra || j.card ? 40 : 0)
 /// What Windows left out, and why.
-const out = [...whole || flags.changed ? Object.entries(UNIX).map(([why, s]) => `${s.join(' ')} (${why})`) : [], ...closed ? [`${closed} tests of the package realm (its folder needs the rights of Unix)`] : []].join(', ')
+const out = [...whole || flags.changed ? Object.entries(UNIX).map(([why, s]) => `${s.join(' ')} (${why})`) : [], ...Object.entries(closed).map(([why, n]) => `${n} tests of the package ${why}`)].join(', ')
 /// What was not run, and since when that is known.
 const before = () => {
   const t = [...kept.keys()].filter(k => !k.startsWith('suite ') || pkgs.has(k)).length, all = [...kept.values()], when = all.map(p => p.when).sort(), far = all.filter(p => p.where !== 'here'), day = w => new Date(w + 'Z').toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
