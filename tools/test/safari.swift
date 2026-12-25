@@ -49,7 +49,7 @@ if (window.GPUAdapter) { const ask = GPUAdapter.prototype.requestDevice, next = 
   for (const n of ['createTexture', 'createRenderPipelineAsync', 'createComputePipelineAsync', 'createRenderPipeline', 'createComputePipeline']) { const f = GPUDevice.prototype[n]; GPUDevice.prototype[n] = function (d) { if (n !== 'createTexture' || now() - s.whole < 1e4) s.made = now(); return f.call(this, d) } } }
 // Smooth: since then no frame has kept the next one waiting for a quarter of a second, and no texture or pipeline was made: loading is over, and the game has found its resolution.
 // A game in a worker draws where this page cannot look: there its own count of pictures and `busy` tell.
-const look = () => { const b = window.bones, n = b?.frames ?? 0, t = now(); if (b?.worker && n) { s.first ||= t; if (b.busy() || !s.whole) s.whole = t } if (n !== last) { if (!last || t - at > 250) s.smooth = t; last = n; at = t } requestAnimationFrame(look) }; requestAnimationFrame(look)
+const look = () => { const b = window.bones, n = b?.frames ?? 0, t = now(); if ((b?.worker || b?.device?.webgl) && n) { s.first ||= t; if (b.busy() || !s.whole) s.whole = t } if (n !== last) { if (!last || t - at > 250) s.smooth = t; last = n; at = t } requestAnimationFrame(look) }; requestAnimationFrame(look)
 window.state = () => ({ now: now(), first: s.first, whole: s.whole, smooth: Math.max(s.smooth, s.made), still: now() - at, frames: last, errors: window.bones?.errors() ?? 0, text: s.said, threads: window.bones?.threads?.() ?? 1, worker: !!window.bones?.worker, problems: s.problems }) }
 """
 
