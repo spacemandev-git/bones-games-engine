@@ -29,7 +29,7 @@ Measured in Chromium on Linux x86-64 with an NVIDIA RTX 5090, at 3024x1964 (a wi
 | Page thread | 2 to 3.6 ms a picture (median), 95 % under 6 ms |
 | Another world, What if? | usually no pause; the longest in the three quietest runs was 33 ms, one missed picture. Fuller runs had single pauses up to 73 ms |
 | First picture of the game | 1.0 to 1.5 s after the page opens, from the same machine, with shaders the driver knew |
-| Download | 3.1 MB of wasm, 1.18 MB with gzip, and 98 KB of script. No other files |
+| Download | 3.1 MB of wasm, 1.18 MB with gzip, and about 100 KB of script. No other files |
 
 It begins low in a browser and climbs by the quality of `kit` (`k.quality`); these runs, made before 0.5 was done, reached "medium". A fast graphics card hides what the picture costs: an Apple M4, weaker laptops and real phones were **not** measured, nor was the time of the GPU.
 
