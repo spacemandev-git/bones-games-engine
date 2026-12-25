@@ -14,6 +14,7 @@ normals=smooth rough=(0.8,1) steps=3 line=3          # 3D, lines in pixels, thin
 ```
 
 - **Use it**: `style art=comic-ink` in a recipe, or `--style comic-ink` with `bones model` and `bones sprite draw`. Own settings stand behind the name: `style art=comic-ink@1 main=#bc3541 contour=2`. `@1` asks for that version; without it you get the newest.
+- **Letters**: `KitDesc.letters: "comic-ink"` gives titles and counters the display face of the style (`paper` for cut-paper, `block` for low-poly).
 - **Colours have roles**: `ground paper ink main second accent light dark`. A recipe that writes `fill=main` changes with the style. A colour of its own, such as a ruby suit, stays.
 - **Order**, the later counts, for the name and for each setting by itself: the style, the project, the collection, the recipe, the command line. `none` as the name means no style.
 - **A project's file**, `games/GAME/assets/styles.txt`:

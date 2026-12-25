@@ -214,7 +214,7 @@ const hire = async (wasmUrl, canvas, stopped, page) => {
   // The last words of a page that closes: the worker writes them here, for a page that goes hears no more messages.
   const last = globalThis.crossOriginIsolated ? new SharedArrayBuffer(1 << 18) : null
   try {
-    w = new Worker(src, { type: 'module' }); const ready = new Promise((yes, no) => { does.ready = yes; does.cannot = (why, tried) => { page.tried = tried; no(Error(why)) }; w.onerror = e => { e.preventDefault(); no(Error(e.message || 'a worker cannot start')) }; bell = setTimeout(no, 5000, Error('the worker does not answer')); does.here = () => { clearTimeout(bell); bell = setTimeout(no, 50000, Error('the worker does not get ready')) } }); ready.then(() => clearTimeout(bell), () => {})
+    w = new Worker(src, { type: 'module' }); const ready = new Promise((yes, no) => { does.ready = yes; does.cannot = (why, tried) => { page.tried = tried; no(Error(why)) }; w.onerror = e => { e.preventDefault(); no(Error(e.message || 'a worker cannot start')) }; bell = setTimeout(no, 5000, Error('the worker does not answer')); does.here = () => { clearTimeout(bell); bell = setTimeout(no, 5000, Error('the worker stopped while it made its helpers')) }; does.crewed = () => { clearTimeout(bell); bell = setTimeout(no, 50000, Error('the worker does not get ready')) } }); ready.then(() => clearTimeout(bell), () => {})
     w.onmessage = ({ data }) => { if (data) does[data[0]](...data.slice(1)) }
     const reply = (id, f) => f().then(v => post(['reply', id, v], v.bytes ? [v.bytes] : []), e => post(['reply', id, null, String(e?.message ?? e)]))
     does.fetch = (id, url, how) => reply(id, async () => { const r = await page.fetch(url, how); return { ok: r.ok, bytes: r.ok ? await r.arrayBuffer() : null } }); does.cap = n => { page.cap(n); post(['room', size = page.room()]) }; does.compile = (id, url) => reply(id, async () => page.compile(url, { signal: (stops[url] ??= new AbortController()).signal })); does.stop = url => { stops[url]?.abort(); delete stops[url] }
@@ -266,7 +266,7 @@ export const serve = () => {
       if (!hidden && !await Promise.race([new Promise(r => requestAnimationFrame(() => r(true))), new Promise(r => setTimeout(r, 2500))]) && !hidden) throw Error('a worker gets no frames here')
       return new Promise(r => { does.canvas = (c, size, h) => { room = size; hidden = h; staged = true; r(c) }; post(['ready', D.limits.maxTextureDimension2D]) }) },
     news: () => { if (!page.state) return; const s = page.state; const now = [s.frames, s.errors(), s.text(), s.busy(), s.threads(), !!on.talks?.(), s.stands()]; if (now.every((v, i) => v === was[i])) return; post(['news', now[0], now[1], now[2] === was[2] ? null : now[2], now[3], now[4], now[5], now[6]]); was = now } }
-  for (const k of ['start', 'sound', 'keyboard', 'isolate', 'title', 'capture', 'typing_at', 'clip', 'save']) page[k] = (...a) => post([k, ...a])
+  for (const k of ['crewed', 'start', 'sound', 'keyboard', 'isolate', 'title', 'capture', 'typing_at', 'clip', 'save']) page[k] = (...a) => post([k, ...a])
   // What perf.js gathers goes to the page by itself four times a second, and the panel there asks for more.
   page.source = s => { does.look = (id, what, x) => post(['seen', id, typeof s[what] === 'function' ? s[what](x) : s[what]]); setInterval(() => { const p = page.state?.perf?.(); if (p) post(['perf', p]) }, 250) }
   page.cap = n => { post(['cap', n]); if (!page.params.has('BONES_SIZE')) room = capped(room, n).map(Math.round) } // grows when the page answers
@@ -343,7 +343,8 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   // A worker asks three times, and the page goes on counting from there.
   // The game file and the helpers need no graphics card, so they do not wait for one.
   let hosted, unhosted; const hosts = new Promise((r, no) => { hosted = r; unhosted = no }), single = () => page.compile(wasmUrl).then(m => { step('game file'); return m })
-  const crowd = helpers(params) ? threaded(many(wasmUrl), hosts, step, page) : null, alone = crowd ? null : single(); hosts.catch(() => {}); alone?.catch(() => {})
+  // Firefox (162, Linux) once in some hundred times never comes back from `new Worker` in a worker. So the page is told when that is done, and starts the game itself if it hears nothing.
+  const crowd = helpers(params) ? threaded(many(wasmUrl), hosts, step, page) : null, alone = crowd ? null : single(); page.crewed?.(); hosts.catch(() => {}); alone?.catch(() => {})
   let adapter, D, why; const other = () => import('./webgl.js' + BUILD); if (page.tried > 1) other().catch(() => {}); for (let i = page.tried ?? 0; i < (page.stage ? 3 : 10) && !D && !old; page.tried = ++i) { if (i) await new Promise(r => setTimeout(r, 50 * i)); try { adapter = await within(navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })); step('adapter'); if (adapter) D = await within(adapter.requestDevice(needs(adapter, mode))) } catch (e) { why = e; if (/does not answer/.test(e.message)) { page.tried = 10; break } } if (!D && i === 1 && !page.stage) other().catch(() => {}) }
   if (page.stage) canvas = await page.stage(D).catch(e => { unhosted(e); throw e })
   if (!D) D = await other().then(m => m.open(canvas, params.get('gpu') === 'software')).catch(e => { console.warn('[bones] no WebGL2 either: ' + (e.message || e)) })

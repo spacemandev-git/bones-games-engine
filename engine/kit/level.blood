@@ -126,6 +126,13 @@ pub struct Level {
     ground_model: u32 = NONE
     ground_body: u32 = NONE
     ground_shape: u32 = NONE
+    /// Colour of the ground at each sample of its heights, and how much may grow there.
+    soil: Vec<f32> = []
+    cover_key: str = ""
+    /// How copies differ where the entity itself does not say.
+    habit: Habit = Habit {}
+    /// Models of the paths that are laid with something.
+    paved: Vec<u32> = []
     places: nav.World
     crowd: nav.Crowd
     /// What holds the buildings with `breaks=yes`: one when the scene has any, else none.
@@ -373,6 +380,9 @@ fn Level.rebuild(mut l: Level, mut k: Kit) needs { rhi.Host, plat.Plat, std.task
     }
     let b = e.doc.build(l.schemas, { m => box_of(boxes, m) }, { x, z => height_of(map, land, x, z) })
     for p in b.flat.problems { app.log(p.text()) }
+    let habit_was = l.habit
+    l.habit = Habit {}
+    for i in b.flat.items { if i.block("terrain").is_some() { if i.block("vary") is .Some(v) { l.habit = habit(v, l.schemas) } } }
     l.movers.clear()
     let carried = l.find_movers(b.flat)
     let kept: Vec<u32> = Vec.filled(b.flat.items.len(), NONE)
@@ -381,6 +391,7 @@ fn Level.rebuild(mut l: Level, mut k: Kit) needs { rhi.Host, plat.Plat, std.task
         let index: Vec<u32> = [i.to_u32() for i in 0..old.flat.items.len()]
         kept = d.carry(index, { _i => NONE })
         for c in d.changed { kept[c.new.to_u64()] = NONE }
+        if l.habit != habit_was { for q in mut kept { q = NONE } }
         for i in 0..kept.len() { if kept[i] != NONE && (l.things[kept[i].to_u64()].mover < 0) != (carried[i] < 0) { kept[i] = NONE } }
         app.log("live: ${d.text(old.flat, b.flat)}")
     }
@@ -406,6 +417,7 @@ fn Level.rebuild(mut l: Level, mut k: Kit) needs { rhi.Host, plat.Plat, std.task
     if made > 0 || ground_moved {
         if l.mesh is .None { l.recall_walks() } else { l.map_walks() }
     }
+    if held.greens() { l.sow(mut k, b.flat, made > 0 || ground_moved) }
     l.built = .Some(b)
     l.builds += 1
     l.editor = .Some(e)
@@ -419,6 +431,7 @@ fn box_of(all: [(str, math.Aabb)], file: str) -> Option<math.Aabb> {
 /// The ground for physics, for walking and for the eye. True when it changed.
 fn Level.shape_ground(mut l: Level, mut k: Kit, f: scene.Flat) -> bool needs { rhi.Host, plat.Plat } {
     let trails: Vec<Trail> = []
+    let laid: Vec<(Paver, math.Vec3, Vec<Trail>)> = []
     let basins: Vec<Basin> = []
     let (a, b) = (math.Vec3.ONE, math.Vec3.ONE)
     let key = ""
@@ -441,9 +454,11 @@ fn Level.shape_ground(mut l: Level, mut k: Kit, f: scene.Flat) -> bool needs { r
             basins.push(Basin { at: i.pos(), half: math.Vec2.new(q[0] * 0.5, q[1] * 0.5), depth: l.schemas.num(w, "depth") })
         }
         if i.block("path") is .Some(p) && !i.tags.contains("plan") {
-            key.push("${p.raw("points")} ${p.raw("width")}")
+            key.push("${p.raw("points")} ${p.raw("width")} ${p.raw("of")} ${p.raw("color")}")
             let pts = scene.parse_points(p.raw("points")) ?? []
+            let before = trails.len()
             for q in 1..std.num.max(pts.len(), 1) { trails.push(Trail { a: i.world.transform_point3(pts[q - 1]), b: i.world.transform_point3(pts[q]), width: l.schemas.num(p, "width") }) }
+            if paver(l.schemas.value(p, "of")) is .Some(w) { laid.push((w, if p.has("color") { l.schemas.color(p, "color") } else { w.color }, trails.slice(before, trails.len()))) }
         }
     }
     if key == l.ground_key { return false }
@@ -453,11 +468,13 @@ fn Level.shape_ground(mut l: Level, mut k: Kit, f: scene.Flat) -> bool needs { r
     l.ground_body = NONE
     l.ground_model = NONE
     l.ground = .None
+    l.paved = []
     if !l.land.on { return true }
     let g = l.land.map()
     // A sea is wider than the land and only fills what lies low.
     for b in basins { if b.half.x.max(b.half.y) < l.land.size * 0.4 { dig(mut g, b) } }
     let land = ground_mesh(g, a, b, trails)
+    l.soil = if (f.items.any { i => i.block("cover").is_some() }) { soil_of(g, land, trails, basins) } else { [] }
     l.ground_model = if worn is .Some(n) {
         // The texture gives the grain, the block's colours stay what they are.
         let (grain, lift) = l.skins[n].grain()
@@ -472,8 +489,53 @@ fn Level.shape_ground(mut l: Level, mut k: Kit, f: scene.Flat) -> bool needs { r
     k.batch.name(l.ground_model, "ground", "ground")
     l.ground_body = l.world.add(phys.BodyDesc { shape: l.world.heights(g), kind: .Static, ground: geo.GRASS, friction: 0.8 })
     k.fx.set_ground(g)
+    for i in 0..laid.len() {
+        let id = l.add_mesh(mut k, paving(g, laid[i].2, laid[i].0, laid[i].1, i.to_u32() + 1), geo.Material { albedo: math.Vec3.ONE, rough: 0.85 })
+        k.batch.name(id, "path", "ground")
+        l.paved.push(id)
+    }
     l.ground = .Some(g)
     true
+}
+/// Covers the ground with what the scene's `cover` block says, where nothing stands.
+fn Level.sow(mut l: Level, mut k: Kit, f: scene.Flat, moved: bool) needs { rhi.Host } {
+    let (s, key, said): (scene.Schemas, str, Option<scene.Block>) = (l.schemas.clone(), "", .None)
+    for i in f.items { if i.block("cover") is .Some(b) && i.block("terrain").is_some() {
+        for x in b.args { key.push("${x.key}=${x.value} ") }
+        if s.value(b, "kind") != "none" { said = .Some(b.to_owned()) }
+    } }
+    if !moved && key == l.cover_key { return }
+    l.cover_key = key
+    for g in mut k.cover { g.clear() }
+    let (.Some(b), .Some(land)) = (said, l.ground.clone()) else { return }
+    if l.soil.is_empty() { return }
+    let look = l.soil.clone()
+    for t in l.things { if t.mover < 0 { for q in t.fixed { l.keep_off(land, l.world.bounds(q.0), mut look) } } }
+    let w = growth(s.value(b, "kind"))
+    let thick = s.num(b, "thick")
+    if s.num(b, "height") > 0.0 { w.height = s.num(b, "height") }
+    if b.has("tips") { w.tip = s.color(b, "tips") }
+    w.thick = (w.thick * thick).min(1.0)
+    w.ferns *= thick
+    w.flowers *= s.num(b, "flowers")
+    w.stones *= s.num(b, "stones")
+    if k.cover.is_empty() { k.cover.push(Cover.new(k.frame)) }
+    k.cover[0].plant(land, look, w)
+    k.cover[0].reach = s.num(b, "reach")
+}
+/// The room that a plant needs: from the ground to a little over a metre.
+const STEM: phys.Convex = phys.Convex { core: phys.Core.Capsule, h: math.Vec3 { x: 0.0, y: 0.5, z: 0.0 }, r: 0.08 }
+/// Nothing grows where something stands on the ground or lies just over it.
+fn Level.keep_off(l: Level, g: geo.Heights, box: math.Aabb, mut look: Vec<f32>) {
+    let last = (g.n - 1).to_f32()
+    let (i0, i1) = (((box.min.x - g.origin_x) / g.cell).clamp(0.0, last).to_u32(), ((box.max.x - g.origin_x) / g.cell + 0.999).clamp(0.0, last).to_u32())
+    let (j0, j1) = (((box.min.z - g.origin_z) / g.cell).clamp(0.0, last).to_u32(), ((box.max.z - g.origin_z) / g.cell + 0.999).clamp(0.0, last).to_u32())
+    for j in j0..=j1 { for i in i0..=i1 {
+        let k = (j * g.n + i).to_u64()
+        if look[k * 4 + 3] <= 0.0 || box.min.y > g.h[k] + 1.2 || box.max.y < g.h[k] { continue }
+        let p = math.Vec3.new(g.origin_x + i.to_f32() * g.cell, g.h[k] + 0.62, g.origin_z + j.to_f32() * g.cell)
+        if !l.world.overlap(STEM, p, math.Quat.IDENTITY, phys.Filter { movers: false, skip: l.ground_body }).is_empty() { look[k * 4 + 3] = 0.0 }
+    } }
 }
 
 /// What a level needs of a recipe that has been built, as the next visit finds it.
@@ -567,6 +629,39 @@ fn class_of(file: str) -> str {
     let name = stem(file)
     for w in ["tree", "grass", "flower", "bush", "fern", "pine", "oak", "birch", "palm", "reed", "shrub", "plant", "hedge", "ivy"] { if name.starts_with(w) { return "plant" } }
     "thing"
+}
+/// How far copies of a model differ from each other, as shares. Nothing without a `vary` block.
+@derive(Copy, Eq) struct Habit { size: f32 = 0.0, turn: bool = false, tint: f32 = 0.0 }
+fn habit(b: scene.Block, s: scene.Schemas) -> Habit {
+    let how = s.value(b, "how")
+    if how == "none" { return Habit {} }
+    Habit { size: if how == "all" { s.num(b, "size") } else { 0.0 }, turn: how == "all", tint: s.num(b, "tint") }
+}
+/// Whether no two of a kind are the same size in nature: plants and rocks, but no house in a tree.
+fn grows(file: view str) -> bool {
+    let name = stem(file.to_owned())
+    if name.contains("house") { return false }
+    for w in ["tree", "grass", "flower", "bush", "fern", "pine", "oak", "birch", "palm", "reed", "shrub", "plant", "ivy", "cypress", "spruce", "fir", "maple", "willow", "rock", "boulder", "mushroom", "cactus", "log", "stump", "coral"] {
+        if !name.starts_with(w) { continue }
+        // The whole word, or several of them: tree, tree_2, trees, but not treetop.
+        let rest = name[w.len()..name.len()]
+        if rest.is_empty() || rest.starts_with("s") || rest.starts_with("_") || rest.starts_with("es") || rest.byte(0) <= '9' { return true }
+    }
+    false
+}
+/// What sets copy `n` apart: its own size, turn and lean, its colour, and the size once more. A thing that was turned keeps nearly the way it faces.
+fn varied(h: Habit, grown: bool, n: u32, block: u32, at: math.Mat4) -> (math.Mat4, math.Vec4, f32) {
+    if h.size == 0.0 && h.tint == 0.0 && !h.turn { return (math.Mat4.IDENTITY, math.Vec4.ONE, 1.0) }
+    let (a, b) = (scene.chance(n, block, 31), scene.chance(n, block, 32))
+    let (v, warm) = (1.0 + (2.0 * a - 1.0) * h.tint, 1.0 + (2.0 * b - 1.0) * h.tint * if grown { 0.7f32 } else { 0.25 })
+    let tint = math.Vec4.new(v * warm, v, v / warm, 1.0)
+    if !grown || !h.turn { return (math.Mat4.IDENTITY, tint, 1.0) }
+    // In steps, so that copies share the solids that physics takes for them.
+    let big = 1.0 + h.size * ((scene.chance(n, block, 33) * 8.999).floor() / 4.0 - 1.0)
+    let free = at.x_axis.z.abs() < 0.001 * at.x_axis.x
+    let yaw = if free { scene.chance(n, block, 34) * std.f32.TAU } else { (scene.chance(n, block, 34) - 0.5) * 0.5 }
+    let lean = math.Quat.from_rotation_x((scene.chance(n, block, 35) - 0.5) * 0.08).mul(math.Quat.from_rotation_z((scene.chance(n, block, 36) - 0.5) * 0.08))
+    (math.Mat4.from_scale_rotation_translation(math.Vec3.splat(big), lean.mul(math.Quat.from_rotation_y(yaw)), math.Vec3.ZERO), tint, big)
 }
 fn prop_key(b: scene.Block) -> str { if b.has("with") { "${b.raw("file")} ${b.raw("with")}" } else { b.raw("file").to_owned() } }
 
@@ -682,6 +777,8 @@ fn Level.spawn(mut l: Level, mut k: Kit, b: scene.Built, n: u32, carried: bool) 
     let ghost = pickup || b.flat.tagged(n, "ghost")
     let worn: Option<u64> = if i.block("material") is .Some(q) { l.skin(q) } else { .None }
     let range = b.solids.range(n)
+    // What is put together from several pieces has to keep fitting.
+    let alone = range.1 - range.0 == 1
     for q in range.0..range.1 {
         let o = b.solids.all[q]
         let g = i.blocks[o.block.to_u64()]
@@ -690,12 +787,14 @@ fn Level.spawn(mut l: Level, mut k: Kit, b: scene.Built, n: u32, carried: bool) 
             for p in 0..l.props.len() {
                 if l.props[p].key != key { continue }
                 let at = i.world.mul(scene.trs(s.vec(g, "offset"), s.vec(g, "rot"), math.Vec3.ONE))
-                t.draws.push(Draw { model: l.props[p].model, at, tint: math.Vec4.ONE, prop: p.to_u32() })
+                let own = varied(if i.block("vary") is .Some(v) { habit(v, s) } else { l.habit }, alone && grows(g.raw("file")), n, o.block, at)
+                at = at.mul(own.0)
+                t.draws.push(Draw { model: l.props[p].model, at, tint: own.1, prop: p.to_u32() })
                 if ghost { continue }
                 let (pos, rot, size) = split(at)
                 for h in 0..l.props[p].hulls.len() {
                     let name = "$key#$h ${scene.vec3_text(size)}"
-                    let shape = l.shapes.get_cloned(name) ?? l.world.hull_of(scaled(l.props[p].hulls[h], size)) ?? NONE
+                    let shape = l.shapes.get_cloned(name) ?? l.hull_for("$key#$h", l.props[p].hulls[h], size, own.2)
                     if shape == NONE { continue }
                     l.shapes.insert(name, shape)
                     parts.push((shape, pos, rot))
@@ -743,6 +842,14 @@ fn Level.spawn(mut l: Level, mut k: Kit, b: scene.Built, n: u32, carried: bool) 
     // Kept relative to the entity, so scripts and physics can carry them.
     for d in mut t.draws { d.at = home.mul(d.at) }
     t
+}
+/// The solid of a part of a model at `size`; `by` is what makes this copy larger than the others.
+fn Level.hull_for(mut l: Level, part: str, m: geo.Mesh, size: math.Vec3, by: f32) -> u32 {
+    let same = size.scale(1.0 / by)
+    let name = "$part ${scene.vec3_text(same)}"
+    let shape = l.shapes.get_cloned(name) ?? l.world.hull_of(scaled(m, same)) ?? return NONE
+    l.shapes.insert(name, shape)
+    l.world.grown(shape, by)
 }
 /// A sound for `name`: from a recipe or a recording, or from words when there is no file.
 fn Level.learn(l: Level, mut k: Kit, name: str, file: str, words: str) needs { plat.Plat } {
@@ -1147,6 +1254,7 @@ fn Npc.pace(mut n: Npc, want: anim.Move) {
 /// Draws everything, and puts lamps, sounds and effects where they are now.
 pub fn Level.draw(mut l: Level, mut k: Kit) needs { rhi.Host } {
     if l.ground_model != NONE { k.batch.push(l.ground_model, math.Mat4.IDENTITY) }
+    for m in l.paved { k.batch.push(m, math.Mat4.IDENTITY) }
     // Between the last two ticks, like the player and the camera.
     let ease = k.ease()
     let t = l.ticks.to_f32() * TICK - k.back()

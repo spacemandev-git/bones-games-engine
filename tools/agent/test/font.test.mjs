@@ -65,3 +65,8 @@ test('a font of the game stays when a pack has its name, and so does its licence
   writeFileSync(at('out/fonts/arabic.ttf'), 'broken'); const b = await exec('node', ['tools/web-fonts.mjs', 'gputest', `${dir}/out`]); assert.equal(b.code, 0, b.all); assert.match(b.all, /arabic\.ttf is no font, or cut off: the engine's pack takes its place/)
   assert.ok(readFileSync(at('out/fonts/arabic.ttf')).length > 1000)
 })
+test('the display face a game names goes into its build, with its licence, and no other', async () => {
+  rmSync(at('out'), { recursive: true, force: true }); mkdirSync(at('out'), { recursive: true }); writeFileSync(at('out/host.js'), 'const FONTS = []')
+  const r = await exec('node', ['tools/web-fonts.mjs', 'start_race', `${dir}/out`]); assert.equal(r.code, 0, r.all)
+  assert.deepEqual(readdirSync(at('out/fonts')).sort(), ['OFL-faces.txt', 'racing.ttf']); assert.equal(readFileSync(at('out/host.js'), 'utf8'), 'const FONTS = ["racing.ttf"]')
+})
