@@ -7,3 +7,4 @@
 - `model`: the shade in corners and gaps of every recipe is worked out sooner, with the same bits as before: rays look at two boxes and four triangles at a time, and a corner that several triangles share is asked for once.
 - A pattern such as wood or brick is drawn once for all models of a level, not once for each.
 - `gltf.write` and `bones model export`: files are smaller with nothing lost. A picture that several materials share lies in the file once, and opaque colours have no alpha.
+- `app.Quality`: a game that builds its world quickly is no longer judged by the pictures in which its shaders are still being made. It took a step to Medium there and another to High a second later, each with a hitch; now it goes up once.
