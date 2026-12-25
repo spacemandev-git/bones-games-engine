@@ -19,6 +19,7 @@ let cut = model.Scene.new(m, "", 0.0).render(model.View { yaw: 35.0, pitch: 18.0
 let icon = model.png_clear(cut)             // RGBA, only the model: no ground, backdrop or shadow; also turntable_clear(m, 420)
 let said = model.compare(m, reference, "auto")   // difference from a picture, in words
 let far = model.lods(m, [0.4, 0.15])        // also k.hulls(24), k.single_hull(32) for collision
+let cost = model.cost([m, far[0], far[1]], [0.4, 0.15])   // a table: triangles of every part in every level, bytes of its textures
 let one = model.atlas(m, 1024)              // unique unwrap: one material, its colour, bumps, roughness and glow painted
 let world = model.pose(m, "walk", t)        // then model.skin_matrices(m, world)
 ```
@@ -30,6 +31,12 @@ same with any number of threads.
 The same solids are there as functions: `box lathe loft boolean Solid.bevel .shell .subdivide .bend .decimate Clay …`.
 Command line and 31 example recipes: `games/model_demo` (`tools/blood build model_demo.main -o build/model_demo`, then
 `build/model_demo look FILE`; without arguments it opens the gallery).
+
+**Thin trim in levels of detail.** A level may move the surface by more than a rim is thick, so inlays, rings and flat studs can break in it.
+Mark them: `rail: torus 0.7 0.014 keep`. A kept part leaves out only triangles that change nothing visible (no corner or edge middle of its
+surface moves by more than 0.0002 of the mesh's size or 0.05 of the part's thickness). `keep=0.5` leaves at least half of its triangles and never
+moves it by more than 0.35 of its thickness, so it may keep more than you asked. What kept parts cost comes on top of the level's share; the table of
+`cost`, which `bones model look`, `check` and `lods` print, tells how much. A group or a shape of your own hands `keep` to its parts.
 
 Measured on an M-series laptop (10 cores) that was busy with other builds, so these are upper bounds:
 
@@ -48,7 +55,7 @@ Limits: booleans want closed solids and fall back to a 3D grid (rounded edges) w
 `finish` repeat, so painting details needs `atlas`; it projects along the axes, keeps no texture for skinned or glass
 meshes, and fills about half the square. Skin weights come from distance to bones, not heat. Clips are keyed turns, moves
 and scales; there is no IK. The picture renderer is a small ray tracer for judging shape, not a match for the engine's
-look. LODs under 10 % lose thin parts.
+look. LODs under 10 % lose thin parts that are not marked `keep`; `atlas` forgets the marks, so make the levels first.
 
 Methods: Wang et al. 2008 (rotation-minimising frames), Ju et al. 2002 (dual contouring), Garland and Heckbert 1997
 (quadric simplification), Taubin 1995 (smoothing), Van Oosterom and Strackee 1983 (solid angle, winding numbers), Catmull

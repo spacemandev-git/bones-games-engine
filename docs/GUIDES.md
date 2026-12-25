@@ -119,10 +119,10 @@ A recipe is a short text that becomes a mesh with materials. `bones model guide`
 bones model look games/NAME/assets/chair.txt    turntable and report: open seams, floating parts, triangles
 bones model view FILE --view "35 20" --zoom 2   one closer picture
 bones model compare FILE --ref photo.png        what differs, in words
-bones model lods FILE                           how it looks with fewer triangles
+bones model lods FILE --lods 0.3,0.1            how it looks with fewer triangles, and what every part costs
 bones model view FILE --variants LIST --save games/NAME/assets/all.png   one recipe, many versions in one sheet
 ```
-In a scene: `model file=chair.txt with="height=0.9"`. For other programs, or for levels of detail in a big world: `bones model export FILE --lods 1,0.3,0.08 --save build/chair.glb`.
+In a scene: `model file=chair.txt with="height=0.9"`. For other programs, or for levels of detail in a big world: `bones model export FILE --lods 1,0.3,0.08 --save build/chair.glb`. Rims, inlays and other thin trim that break in a level get the mark `keep` on their line.
 A list has one variant a line, `red-king body=#c02030 height=1.4`; `bones model guide variants` says more. `bones model export FILE --variants LIST --save FOLDER` writes a .glb of each.
 
 ## materials
