@@ -21,6 +21,8 @@ const needs = (adapter, mode) => {
   for (const k of ['maxTextureDimension2D', 'maxStorageBuffersPerShaderStage', 'maxStorageBufferBindingSize', 'maxBufferSize', 'maxStorageTexturesPerShaderStage', 'maxSampledTexturesPerShaderStage', 'maxComputeInvocationsPerWorkgroup', 'maxComputeWorkgroupSizeX', 'maxComputeWorkgroupSizeY', 'maxComputeWorkgroupStorageSize', 'maxColorAttachmentBytesPerSample', 'maxBindGroupsPlusVertexBuffers', 'maxVertexAttributes', 'maxInterStageShaderVariables']) if (mode !== 'low' && L[k] !== undefined) requiredLimits[k] = L[k]
   return { requiredFeatures: want, requiredLimits }
 }
+// A browser may never answer when it is asked for a graphics card. After ten seconds nobody waits any longer, and nobody asks it again.
+const within = (what, ms = 10000) => Promise.race([what, new Promise((_, no) => setTimeout(no, ms, Error('the graphics card does not answer')))])
 // tools/build-web.sh writes false here for a game that has no build for several threads.
 const FONTS = []
 const THREADS = true
@@ -190,7 +192,7 @@ const hire = async (wasmUrl, canvas, stopped, page) => {
   // The last words of a page that closes: the worker writes them here, for a page that goes hears no more messages.
   const last = globalThis.crossOriginIsolated ? new SharedArrayBuffer(1 << 18) : null
   try {
-    w = new Worker(src, { type: 'module' }); const ready = new Promise((yes, no) => { does.ready = yes; does.cannot = (why, tried) => { page.tried = tried; no(Error(why)) }; w.onerror = e => { e.preventDefault(); no(Error(e.message || 'a worker cannot start')) }; bell = setTimeout(no, 5000, Error('the worker does not answer')); does.here = () => clearTimeout(bell) })
+    w = new Worker(src, { type: 'module' }); const ready = new Promise((yes, no) => { does.ready = yes; does.cannot = (why, tried) => { page.tried = tried; no(Error(why)) }; w.onerror = e => { e.preventDefault(); no(Error(e.message || 'a worker cannot start')) }; bell = setTimeout(no, 5000, Error('the worker does not answer')); does.here = () => { clearTimeout(bell); bell = setTimeout(no, 25000, Error('the worker does not get ready')) } }); ready.then(() => clearTimeout(bell), () => {})
     w.onmessage = ({ data }) => { if (data) does[data[0]](...data.slice(1)) }
     const reply = (id, f) => f().then(v => post(['reply', id, v], v.bytes ? [v.bytes] : []), e => post(['reply', id, null, String(e?.message ?? e)]))
     does.fetch = (id, url, how) => reply(id, async () => { const r = await page.fetch(url, how); return { ok: r.ok, bytes: r.ok ? await r.arrayBuffer() : null } }); does.cap = n => { page.cap(n); post(['room', size = page.room()]) }; does.compile = (id, url) => reply(id, async () => page.compile(url, { signal: (stops[url] ??= new AbortController()).signal })); does.stop = url => { stops[url]?.abort(); delete stops[url] }
@@ -278,7 +280,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   // The game file and the helpers need no graphics card, so they do not wait for one.
   let hosted, unhosted; const hosts = new Promise((r, no) => { hosted = r; unhosted = no }), single = () => page.compile(wasmUrl).then(m => { step('game file'); return m })
   const crowd = helpers(params) ? threaded(many(wasmUrl), hosts, step, page) : null, alone = crowd ? null : single(); hosts.catch(() => {}); alone?.catch(() => {})
-  let adapter, D, why; const other = () => import('./webgl.js'); if (page.tried > 1) other().catch(() => {}); for (let i = page.tried ?? 0; i < (page.stage ? 3 : 10) && !D && !old; page.tried = ++i) { if (i) await new Promise(r => setTimeout(r, 50 * i)); adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }); step('adapter'); if (adapter) D = await adapter.requestDevice(needs(adapter, mode)).catch(e => { why = e }); if (!D && i === 1 && !page.stage) other().catch(() => {}) }
+  let adapter, D, why; const other = () => import('./webgl.js'); if (page.tried > 1) other().catch(() => {}); for (let i = page.tried ?? 0; i < (page.stage ? 3 : 10) && !D && !old; page.tried = ++i) { if (i) await new Promise(r => setTimeout(r, 50 * i)); try { adapter = await within(navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })); step('adapter'); if (adapter) D = await within(adapter.requestDevice(needs(adapter, mode))) } catch (e) { why = e; if (/does not answer/.test(e.message)) { page.tried = 10; break } } if (!D && i === 1 && !page.stage) other().catch(() => {}) }
   if (page.stage) canvas = await page.stage(D).catch(e => { unhosted(e); throw e })
   if (!D) D = await other().then(m => m.open(canvas)).catch(e => { console.warn('[bones] no WebGL2 either: ' + (e.message || e)) })
   if (!D) { unhosted(Error('no graphics card')); throw Error('This game needs WebGPU. A current Chrome, Edge or Safari has it.', { cause: why }) }
