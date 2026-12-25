@@ -5,3 +5,4 @@
 - In Chrome on Linux and Android the canvas has the order of colours the browser wants, which saves it another copy of every picture. `BGRA8` stays blue first for a game that reads or writes such a texture.
 - `sprite`: the glow of a 2D picture is worked out in one compute pass instead of seven drawn ones, half the time on an RTX 5090, and not at all where `Sky.bloom` is 0.
 - In a browser, passes that follow each other on the same picture without clearing it are one pass for the graphics card, such as the interface after the scene. Measuring (`BONES_PROFILE=1`) still shows each.
+- In a browser the page no longer looks at the size of the canvas and at the gamepads in every picture: the browser tells it of both, and it asks for gamepads only while there is one. 0.35 ms less work a picture on the page's side of a game in a worker, of 0.5 (`show_sprites` at 640x360, five runs on a busy Linux machine).

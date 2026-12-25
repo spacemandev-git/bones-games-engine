@@ -10,7 +10,7 @@ await new Promise(r => srv.once('listening', r))
 const standIn = () => {
   const list = [null, null, null, null], shakes = []; let seen = 0
   window.pads = { list, shakes, frames: () => seen,
-    plug: (i, id, mapping = 'standard', buttons = 17, axes = 4) => { list[i] = { id, index: i, connected: true, mapping, timestamp: 0, axes: Array(axes).fill(0), buttons: Array.from({ length: buttons }, () => ({ pressed: false, touched: false, value: 0 })), vibrationActuator: { effects: ['dual-rumble', 'trigger-rumble'], playEffect: async (kind, o) => { shakes.push({ kind, ...o }); return 'complete' } } } },
+    plug: (i, id, mapping = 'standard', buttons = 17, axes = 4) => { list[i] = { id, index: i, connected: true, mapping, timestamp: 0, axes: Array(axes).fill(0), buttons: Array.from({ length: buttons }, () => ({ pressed: false, touched: false, value: 0 })), vibrationActuator: { effects: ['dual-rumble', 'trigger-rumble'], playEffect: async (kind, o) => { shakes.push({ kind, ...o }); return 'complete' } } }; dispatchEvent(new Event('gamepadconnected')) },
     pull: i => { list[i] = null },
     set: (i, b, on) => { const x = list[i].buttons[b]; x.pressed = !!on; x.value = +on },
     press: async (i, b, ms = 90) => { pads.set(i, b, 1); await new Promise(r => setTimeout(r, ms)); pads.set(i, b, 0); await new Promise(r => setTimeout(r, 90)) } }
