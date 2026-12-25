@@ -227,19 +227,38 @@ fn Pattern.at(p: Pattern, u: f32, v: f32) -> (f32, f32, f32) {
 pub fn textures(p: Pattern, mut m: geo.Material, n: u32) -> (geo.Image, geo.Image, geo.Image) {
     let v: Vec<(f32, f32, f32)> = Vec.filled(n.to_u64() * n.to_u64(), (0.0f32, 0.0f32, 0.0f32))
     par.spread(mut v, n.to_u64()) { j, mut out => p.row(j, n, mut out) }
-    weave(v, mut m, n)
+    Woven.of(p, n, v).dye(mut m)
 }
 /// Tone, height and roughness along one row of pixels.
 fn Pattern.row(p: Pattern, j: u64, n: u32, mut out: [(f32, f32, f32)]) { for i in 0..out.len() { out[i] = p.at((i.to_f32() + 0.5) / n.to_f32(), (j.to_f32() + 0.5) / n.to_f32()) } }
-fn weave(v: [(f32, f32, f32)], mut m: geo.Material, n: u32) -> (geo.Image, geo.Image, geo.Image) {
+/// A pattern as pixels: what is the same for every material that has it. `rough` is added to the material's own.
+struct Woven { p: Pattern, n: u32, albedo: geo.Image, normal: geo.Image, rough: Vec<f32>, mean: f32 }
+/// Patterns that were drawn already, for models that are finished one after another: each is drawn once.
+pub struct Weaves { all: Vec<Woven> = [] }
+/// The three textures of `p` for `m`, as `textures` gives them.
+fn Weaves.dye(mut w: Weaves, p: Pattern, n: u32, mut m: geo.Material) -> (geo.Image, geo.Image, geo.Image) needs { std.tasks.Tasks } {
+    for q in w.all { if q.p == p && q.n == n { return q.dye(mut m) } }
+    let v: Vec<(f32, f32, f32)> = Vec.filled(n.to_u64() * n.to_u64(), (0.0f32, 0.0f32, 0.0f32))
+    par.chunks(mut v, n.to_u64()) { j, mut row => p.row(j, n, mut row) }
+    let q = Woven.of(p, n, v)
+    let r = q.dye(mut m)
+    w.all.push(move q)
+    r
+}
+fn Woven.dye(w: Woven, mut m: geo.Material) -> (geo.Image, geo.Image, geo.Image) {
+    m.albedo = m.albedo.scale(1.0 / fmax(w.mean, 0.1))
+    let top = m.rough + 0.1
+    let orm = geo.Image { w: w.n, h: w.n, srgb: false, pixels: Vec.with_capacity(w.rough.len() * 4) }
+    for r in w.rough { for b in [255u8, byte(unit((m.rough + r) / top)), 255u8, 255u8] { orm.pixels.push(b) } }
+    m.rough = fmin(top, 1.0)
+    (w.albedo.clone(), w.normal.clone(), move orm)
+}
+fn Woven.of(p: Pattern, n: u32, v: [(f32, f32, f32)]) -> Woven {
     let k = n.to_u64()
     let mean: f32 = 0.0
     for q in v { mean += unit(q.0) / v.len().to_f32() }
-    m.albedo = m.albedo.scale(1.0 / fmax(mean, 0.1))
-    let top = m.rough + 0.1
-    let albedo = geo.Image { w: n, h: n, pixels: [] }
-    let normal = geo.Image { w: n, h: n, srgb: false, pixels: [] }
-    let orm = geo.Image { w: n, h: n, srgb: false, pixels: [] }
+    let albedo = geo.Image { w: n, h: n, pixels: Vec.with_capacity(k * k * 4) }
+    let normal = geo.Image { w: n, h: n, srgb: false, pixels: Vec.with_capacity(k * k * 4) }
     let srgb = geo.Steps.new { x => byte(geo.to_srgb(x)) }
     for j in 0..k { for i in 0..k {
         let q = v[j * k + i]
@@ -249,9 +268,7 @@ fn weave(v: [(f32, f32, f32)], mut m: geo.Material, n: u32) -> (geo.Image, geo.I
         let dy = (v[(j + 1) % k * k + i].1 - v[(j + k - 1) % k * k + i].1) * n.to_f32() * 0.5
         let d = v3(-dx, -dy, 1.0).normalize_or_zero()
         for b in [byte(d.x * 0.5 + 0.5), byte(d.y * 0.5 + 0.5), byte(d.z * 0.5 + 0.5), 255u8] { normal.pixels.push(b) }
-        for b in [255u8, byte(unit((m.rough + q.2) / top)), 255u8, 255u8] { orm.pixels.push(b) }
     } }
-    m.rough = fmin(top, 1.0)
-    (move albedo, move normal, move orm)
+    Woven { p, n, albedo: move albedo, normal: move normal, rough: [q.2 for q in v], mean }
 }
 fn byte(x: f32) -> u8 { (unit(x) * 255.0 + 0.5).to_u8() }
