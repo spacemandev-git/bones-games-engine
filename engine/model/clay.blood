@@ -141,132 +141,222 @@ fn Clay.bounds(c: Clay) -> math.Aabb {
 }
 
 const BLOCK: u64 = 8
+/// Nanoseconds that one lump takes to say how far away it is, for sharing out work; see `STEP`.
+const ASKED: f32 = 32.0
 /// Meshes the clay with cells of `cell` metres. Sharp edges come out sharp (dual contouring, Ju et al. 2002).
 /// Cells grow when the grid would pass 160 a side.
-pub fn Clay.mesh(c: Clay, cell_: f32) -> Solid needs { std.tasks.Tasks } {
+pub fn Clay.mesh(c: Clay, cell: f32) -> Solid needs { std.tasks.Tasks } {
+    let m = Casting.of(c, cell)
+    while m.step(c, true) {}
+    move m.s
+}
+@derive(Copy, Eq) enum Caster { Field, Cells, Names, Points, Faces, Clean, Done }
+/// Clay on its way to a solid: distances on a grid, the cells that the surface passes through, a point in each, and a quad where it crosses an edge of the grid.
+struct Casting {
+    o: math.Vec3 = math.Vec3.ZERO
+    cell: f32 = 0.0
+    nx: u64 = 0
+    ny: u64 = 0
+    nz: u64 = 0
+    scale: Vec<f32> = []
+    all: Vec<u32> = []
+    g: Vec<f32> = []
+    cells: Vec<u32> = []
+    id: Keys
+    pts: Vec<(math.Vec3, math.Vec3)> = []
+    s: Solid = Solid {}
+    at: u64 = 0
+    next: Caster = Caster.Done
+}
+/// A cube of the grid. Far from the surface one value stands for all of it, else `own` has one for each of its places.
+struct Block { at: u64, value: f32 = 1.0, own: Vec<f32> = [], asked: u64 = 0 }
+fn Casting.of(c: Clay, cell_: f32) -> Casting {
     let b = c.bounds()
     let size = b.max.sub(b.min)
-    let s = Solid {}
     let big = fmax(size.x, fmax(size.y, size.z))
-    if c.lumps.len() == 0 || big <= 0.0 { return s }
+    if c.lumps.len() == 0 || big <= 0.0 { return Casting { id: Keys.new(0) } }
     let cell = fmax(cell_, big / 160.0)
-    let o = b.min.sub(math.Vec3.splat(cell * 1.5))
     let nx = (size.x / cell).ceil().to_u64() + 4
     let ny = (size.y / cell).ceil().to_u64() + 4
     let nz = (size.z / cell).ceil().to_u64() + 4
-    let scale = [c.shrink(i) for i in 0..c.lumps.len()]
-    let all = [i.to_u32() for i in 0..c.lumps.len()]
-    let g: Vec<f32> = Vec.filled(nx * ny * nz, 1.0f32)
-    let radius = cell * BLOCK.to_f32() * 0.87
-    par.chunks(mut g, nx * ny * BLOCK) { bz, mut out =>
-        let layers = out.len() / (nx * ny)
-        let near: Vec<u32> = []
-        let y0: u64 = 0
-        while y0 < ny {
-            let x0: u64 = 0
-            while x0 < nx {
-                let mid = o.add(v3(x0.to_f32() + 3.5, y0.to_f32() + 3.5, (bz * BLOCK).to_f32() + 3.5).scale(cell))
-                // Lumps that cannot matter in this block are left out.
-                let best = std.f32.MAX
-                for i in 0..c.lumps.len() { if c.lumps[i].mode is .Add { best = fmin(best, c.lump(i, mid) * scale[i]) } }
-                near.clear()
-                for i in 0..c.lumps.len() {
-                    let d = c.lump(i, mid) * scale[i]
-                    if d < best + radius * 3.0 + c.lumps[i].blend || c.lumps[i].form is .Ball || c.lumps[i].mode is .Keep { near.push(i.to_u32()) }
+    Casting { o: b.min.sub(math.Vec3.splat(cell * 1.5)), cell, nx, ny, nz, scale: [c.shrink(i) for i in 0..c.lumps.len()], all: [i.to_u32() for i in 0..c.lumps.len()], g: Vec.filled(nx * ny * nz, 1.0f32), id: Keys.new(0), next: Caster.Field }
+}
+/// The next step, or all of the same kind when `whole`. False once `s` is there.
+fn Casting.step(mut m: Casting, c: Clay, whole: bool) -> bool needs { std.tasks.Tasks } {
+    let wide = std.tasks.Tasks.width()
+    let lumps = c.lumps.len() + if c.rough != 0.0 { 4 } else { 0 }
+    match m.next {
+        .Field => {
+            let count = m.blocks(m.nx) * m.blocks(m.ny) * m.blocks(m.nz)
+            let asked: u64 = 0
+            while m.at < count && (whole || asked.to_f32() * ASKED < STEP * wide.to_f32()) {
+                let some = [Block { at: m.at + i } for i in 0..if whole { count - m.at } else { std.num.min(wide, count - m.at) }]
+                par.chunks(mut some, if whole { 4 } else { 1 }) { _i, mut out => for q in mut out { m.fill(c, mut q) } }
+                for q in some {
+                    asked += q.asked
+                    m.lay(q)
                 }
-                let d = c.field(mid, near, scale).0
-                let skip = d.abs() > radius * 2.0 + c.rough.abs()
-                for z in 0..layers { for y in y0..std.num.min(y0 + BLOCK, ny) { for x in x0..std.num.min(x0 + BLOCK, nx) {
-                    let v = if skip { d } else { c.field(o.add(v3(x.to_f32(), y.to_f32(), (bz * BLOCK + z).to_f32()).scale(cell)), near, scale).0 }
-                    out[(z * ny + y) * nx + x] = v
-                } } }
-                x0 += BLOCK
+                m.at += some.len()
             }
-            y0 += BLOCK
+            if m.at == count { m.go(.Cells) }
         }
-    }
-    // One point per cell the surface passes through.
-    let id = Keys.new(1024)
-    let cells: Vec<u32> = []
-    for z in 0..nz - 1 { for y in 0..ny - 1 { for x in 0..nx - 1 {
-        let k = (z * ny + y) * nx + x
-        let neg = g[k] < 0.0
-        if (g[k + 1] < 0.0) != neg || (g[k + nx] < 0.0) != neg || (g[k + nx + 1] < 0.0) != neg || (g[k + nx * ny] < 0.0) != neg || (g[k + nx * ny + 1] < 0.0) != neg || (g[k + nx * ny + nx] < 0.0) != neg || (g[k + nx * ny + nx + 1] < 0.0) != neg { cells.push(k.to_u32()) }
-    } } }
-    id = Keys.new(cells.len())
-    for i in 0..cells.len() { id.put(cells[i].to_u64(), i.to_u32()) }
-    let pts: Vec<(math.Vec3, math.Vec3)> = Vec.filled(cells.len(), (math.Vec3.ZERO, math.Vec3.ZERO))
-    par.chunks(mut pts, 256) { ci, mut out =>
-        for i in 0..out.len() {
-            let k = cells[ci * 256 + i].to_u64()
-            let (x, y, z) = (k % nx, k / nx % ny, k / (nx * ny))
-            let base = v3(x.to_f32(), y.to_f32(), z.to_f32())
-            // Planes at the edge crossings, solved for the point closest to all of them.
-            let hits: Vec<(math.Vec3, math.Vec3)> = []
-            let sum = math.Vec3.ZERO
-            for a in 0..8u64 { for ax in 0..3u32 {
-                if a & (1u64 << ax.to_u64()) != 0 { continue }
-                let q = a | (1u64 << ax.to_u64())
-                let (ga, gb) = (g[k + corner(a, nx, ny)], g[k + corner(q, nx, ny)])
-                if (ga < 0.0) == (gb < 0.0) { continue }
-                let p0 = o.add(base.add(v3((a & 1).to_f32(), (a >> 1 & 1).to_f32(), (a >> 2 & 1).to_f32())).scale(cell))
-                let (lo, hi, fa, fb) = (0.0f32, 1.0f32, ga, gb)
-                let t = fa / (fa - fb)
-                for _r in 0..3 {
-                    let f = c.field(p0.add(axis_unit(ax).scale(t * cell)), all, scale).0
-                    if (f < 0.0) == (fa < 0.0) {
-                        lo = t
-                        fa = f
-                    } else {
-                        hi = t
-                        fb = f
-                    }
-                    t = if fa == fb { (lo + hi) * 0.5 } else { lo + (hi - lo) * std.f32.clamp(fa / (fa - fb), 0.05, 0.95) }
-                }
-                let p = p0.add(axis_unit(ax).scale(t * cell))
-                let e = cell * 0.02
-                let n = v3(c.field(p.add(v3(e, 0.0, 0.0)), all, scale).0 - c.field(p.sub(v3(e, 0.0, 0.0)), all, scale).0, c.field(p.add(v3(0.0, e, 0.0)), all, scale).0 - c.field(p.sub(v3(0.0, e, 0.0)), all, scale).0, c.field(p.add(v3(0.0, 0.0, e)), all, scale).0 - c.field(p.sub(v3(0.0, 0.0, e)), all, scale).0).normalize_or_zero()
-                hits.push((p, n))
-                sum = sum.add(p)
-            } }
-            let m = sum.scale(1.0 / fmax(hits.len().to_f32(), 1.0))
-            let l: f32 = 0.03
-            let (r0, r1, r2, rb) = (v3(l, 0.0, 0.0), v3(0.0, l, 0.0), v3(0.0, 0.0, l), math.Vec3.ZERO)
-            for h in hits {
-                r0 = r0.add(h.1.scale(h.1.x))
-                r1 = r1.add(h.1.scale(h.1.y))
-                r2 = r2.add(h.1.scale(h.1.z))
-                rb = rb.add(h.1.scale(h.1.dot(h.0.sub(m))))
+        .Cells => {
+            // One point per cell the surface passes through.
+            let (nx, ny) = (m.nx, m.ny)
+            let to = if whole { m.nz - 1 } else { std.num.min(m.at + 1 + 40000 / (nx * ny), m.nz - 1) }
+            let g = m.g.view_of()
+            for z in m.at..to { for y in 0..ny - 1 { for x in 0..nx - 1 {
+                let k = (z * ny + y) * nx + x
+                let neg = g[k] < 0.0
+                if (g[k + 1] < 0.0) != neg || (g[k + nx] < 0.0) != neg || (g[k + nx + 1] < 0.0) != neg || (g[k + nx * ny] < 0.0) != neg || (g[k + nx * ny + 1] < 0.0) != neg || (g[k + nx * ny + nx] < 0.0) != neg || (g[k + nx * ny + nx + 1] < 0.0) != neg { m.cells.push(k.to_u32()) }
+            } } }
+            m.at = to
+            if to == m.nz - 1 {
+                m.id = Keys.new(m.cells.len())
+                m.pts = Vec.filled(m.cells.len(), (math.Vec3.ZERO, math.Vec3.ZERO))
+                m.go(.Names)
             }
-            let det = r0.dot(r1.cross(r2))
-            let q = r1.cross(r2).scale(rb.x).add(r2.cross(r0).scale(rb.y)).add(r0.cross(r1).scale(rb.z)).scale(1.0 / det)
-            let low = o.add(base.scale(cell))
-            let p = m.add(q).clamp(low, low.add(math.Vec3.splat(cell)))
-            out[i] = (p, c.field(p, all, scale).1)
         }
+        .Names => {
+            let to = if whole { m.cells.len() } else { std.num.min(m.at + 8192, m.cells.len()) }
+            for i in m.at..to { m.id.put(m.cells[i].to_u64(), i.to_u32()) }
+            m.at = to
+            if to == m.cells.len() { m.go(.Points) }
+        }
+        .Points => {
+            // A cell asks its lumps some 37 times.
+            let each = if whole { 256u64 } else { (STEP / (ASKED * 37.0 * lumps.to_f32())).to_u64() + 1 }
+            let from = m.at
+            let to = if whole { m.cells.len() } else { std.num.min(from + each * wide, m.cells.len()) }
+            let pts = std.mem.take(mut m.pts)
+            par.chunks(mut pts[from..to], each) { ci, mut out => for i in 0..out.len() { out[i] = m.corner_in(c, m.cells[from + ci * each + i].to_u64()) } }
+            m.pts = move pts
+            m.at = to
+            if to == m.cells.len() { m.go(.Faces) }
+        }
+        .Faces => {
+            if m.at == 0 {
+                m.s.p = [q.0 for q in m.pts]
+                m.s.tint = [q.1 for q in m.pts]
+            }
+            // One quad per grid edge the surface crosses.
+            let to = if whole { m.cells.len() } else { std.num.min(m.at + 2048, m.cells.len()) }
+            m.cover(m.at, to)
+            m.at = to
+            if to == m.cells.len() { m.go(.Clean) }
+        }
+        .Clean => {
+            m.s.clean()
+            m = Casting { s: std.mem.replace(mut m.s, Solid {}), id: Keys.new(0) }
+        }
+        .Done => {}
     }
-    for q in pts {
-        let _ = s.point(q.0)
-        s.tint.push(q.1)
+    m.next != .Done
+}
+fn Casting.go(mut m: Casting, next: Caster) {
+    m.at = 0
+    m.next = next
+}
+/// Blocks along a side of so many places.
+fn Casting.blocks(m: Casting, n: u64) -> u64 { (n + BLOCK - 1) / BLOCK }
+/// The first place of a block, and the one past its last.
+fn Casting.span(m: Casting, at: u64) -> ([u64; 3], [u64; 3]) {
+    let (bx, by) = (m.blocks(m.nx), m.blocks(m.ny))
+    let (x, y, z) = (at % bx * BLOCK, at / bx % by * BLOCK, at / (bx * by) * BLOCK)
+    ([x, y, z], [std.num.min(x + BLOCK, m.nx), std.num.min(y + BLOCK, m.ny), std.num.min(z + BLOCK, m.nz)])
+}
+fn Casting.fill(m: Casting, c: Clay, mut b: Block) {
+    let (lo, hi) = m.span(b.at)
+    let radius = m.cell * BLOCK.to_f32() * 0.87
+    let mid = m.o.add(v3(lo[0].to_f32() + 3.5, lo[1].to_f32() + 3.5, lo[2].to_f32() + 3.5).scale(m.cell))
+    // Lumps that cannot matter in this block are left out.
+    let far = [c.lump(i, mid) * m.scale[i] for i in 0..c.lumps.len()]
+    let best = std.f32.MAX
+    for i in 0..far.len() { if c.lumps[i].mode is .Add { best = fmin(best, far[i]) } }
+    let near = [i.to_u32() for i in 0..far.len() if far[i] < best + radius * 3.0 + c.lumps[i].blend || c.lumps[i].form is .Ball || c.lumps[i].mode is .Keep]
+    b.value = c.field(mid, near, m.scale).0
+    b.asked = far.len() + near.len()
+    if b.value.abs() > radius * 2.0 + c.rough.abs() { return }
+    for z in lo[2]..hi[2] { for y in lo[1]..hi[1] { for x in lo[0]..hi[0] { b.own.push(c.field(m.o.add(v3(x.to_f32(), y.to_f32(), z.to_f32()).scale(m.cell)), near, m.scale).0) } } }
+    b.asked += b.own.len() * (near.len() + if c.rough != 0.0 { 4 } else { 0 })
+}
+fn Casting.lay(mut m: Casting, b: Block) {
+    let (lo, hi) = m.span(b.at)
+    let i: u64 = 0
+    for z in lo[2]..hi[2] { for y in lo[1]..hi[1] {
+        let k = (z * m.ny + y) * m.nx
+        for x in lo[0]..hi[0] {
+            m.g[k + x] = if b.own.is_empty() { b.value } else { b.own[i] }
+            i += 1
+        }
+    } }
+}
+/// The point of cell `k` and its tint: planes at the edge crossings, solved for the point closest to all of them.
+fn Casting.corner_in(m: Casting, c: Clay, k: u64) -> (math.Vec3, math.Vec3) {
+    let (o, cell, nx, ny) = (m.o, m.cell, m.nx, m.ny)
+    let (g, all, scale) = (m.g.view_of(), m.all.view_of(), m.scale.view_of())
+    let (x, y, z) = (k % nx, k / nx % ny, k / (nx * ny))
+    let base = v3(x.to_f32(), y.to_f32(), z.to_f32())
+    let hits: Vec<(math.Vec3, math.Vec3)> = []
+    let sum = math.Vec3.ZERO
+    for a in 0..8u64 { for ax in 0..3u32 {
+        if a & (1u64 << ax.to_u64()) != 0 { continue }
+        let q = a | (1u64 << ax.to_u64())
+        let (ga, gb) = (g[k + corner(a, nx, ny)], g[k + corner(q, nx, ny)])
+        if (ga < 0.0) == (gb < 0.0) { continue }
+        let p0 = o.add(base.add(v3((a & 1).to_f32(), (a >> 1 & 1).to_f32(), (a >> 2 & 1).to_f32())).scale(cell))
+        let (lo, hi, fa, fb) = (0.0f32, 1.0f32, ga, gb)
+        let t = fa / (fa - fb)
+        for _r in 0..3 {
+            let f = c.field(p0.add(axis_unit(ax).scale(t * cell)), all, scale).0
+            if (f < 0.0) == (fa < 0.0) {
+                lo = t
+                fa = f
+            } else {
+                hi = t
+                fb = f
+            }
+            t = if fa == fb { (lo + hi) * 0.5 } else { lo + (hi - lo) * std.f32.clamp(fa / (fa - fb), 0.05, 0.95) }
+        }
+        let p = p0.add(axis_unit(ax).scale(t * cell))
+        let e = cell * 0.02
+        let n = v3(c.field(p.add(v3(e, 0.0, 0.0)), all, scale).0 - c.field(p.sub(v3(e, 0.0, 0.0)), all, scale).0, c.field(p.add(v3(0.0, e, 0.0)), all, scale).0 - c.field(p.sub(v3(0.0, e, 0.0)), all, scale).0, c.field(p.add(v3(0.0, 0.0, e)), all, scale).0 - c.field(p.sub(v3(0.0, 0.0, e)), all, scale).0).normalize_or_zero()
+        hits.push((p, n))
+        sum = sum.add(p)
+    } }
+    let mid = sum.scale(1.0 / fmax(hits.len().to_f32(), 1.0))
+    let l: f32 = 0.03
+    let (r0, r1, r2, rb) = (v3(l, 0.0, 0.0), v3(0.0, l, 0.0), v3(0.0, 0.0, l), math.Vec3.ZERO)
+    for h in hits {
+        r0 = r0.add(h.1.scale(h.1.x))
+        r1 = r1.add(h.1.scale(h.1.y))
+        r2 = r2.add(h.1.scale(h.1.z))
+        rb = rb.add(h.1.scale(h.1.dot(h.0.sub(mid))))
     }
-    // One quad per grid edge the surface crosses.
+    let det = r0.dot(r1.cross(r2))
+    let q = r1.cross(r2).scale(rb.x).add(r2.cross(r0).scale(rb.y)).add(r0.cross(r1).scale(rb.z)).scale(1.0 / det)
+    let low = o.add(base.scale(cell))
+    let p = mid.add(q).clamp(low, low.add(math.Vec3.splat(cell)))
+    (p, c.field(p, all, scale).1)
+}
+/// The faces that begin in the cells from `from` to `to`.
+fn Casting.cover(mut m: Casting, from: u64, to: u64) {
+    let (nx, ny) = (m.nx, m.ny)
     let steps = [1u64, nx, nx * ny]
-    for k0 in cells {
-        let k = k0.to_u64()
+    for i in from..to {
+        let k = m.cells[i].to_u64()
         let (x, y, z) = (k % nx, k / nx % ny, k / (nx * ny))
         for ax in 0..3u64 {
             let (u, w) = ((ax + 1) % 3, (ax + 2) % 3)
             let at = [x, y, z]
             if at[u] == 0 || at[w] == 0 { continue }
-            let (a, b) = (g[k] < 0.0, g[k + steps[ax]] < 0.0)
+            let (a, b) = (m.g[k] < 0.0, m.g[k + steps[ax]] < 0.0)
             if a == b { continue }
-            let (i0, i1, i2, i3) = (id.find(k), id.find(k - steps[u]), id.find(k - steps[u] - steps[w]), id.find(k - steps[w]))
+            let (i0, i1, i2, i3) = (m.id.find(k), m.id.find(k - steps[u]), m.id.find(k - steps[u] - steps[w]), m.id.find(k - steps[w]))
             if i0 == NONE || i1 == NONE || i2 == NONE || i3 == NONE { continue }
-            if a { s.quad(i0, i1, i2, i3, 0) } else { s.quad(i0, i3, i2, i1, 0) }
+            if a { m.s.quad(i0, i1, i2, i3, 0) } else { m.s.quad(i0, i3, i2, i1, 0) }
         }
     }
-    s.clean()
-    s
 }
 fn corner(a: u64, nx: u64, ny: u64) -> u64 { (a & 1) + (a >> 1 & 1) * nx + (a >> 2 & 1) * nx * ny }
 

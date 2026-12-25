@@ -1,7 +1,7 @@
 namespace model
 
 /// Triangles whose corners name a point and an attribute wedge (a vertex with its own normal and UV at that point).
-priv struct Net { p: Vec<math.Vec3>, tri: Vec<u32>, wedge: Vec<u32>, mat: Vec<u32>
+struct Net { p: Vec<math.Vec3>, tri: Vec<u32>, wedge: Vec<u32>, mat: Vec<u32>
     /// Points that stay where they are; empty when none do. No triangle may end up between them alone: it could lie on top of what they frame.
     held: Vec<bool> = []
     /// Per triangle the piece of the mesh it belongs to; empty when nobody asks.
@@ -11,7 +11,7 @@ priv struct Net { p: Vec<math.Vec3>, tri: Vec<u32>, wedge: Vec<u32>, mat: Vec<u3
     firm: bool = false
 }
 /// What a firm net remembers.
-priv struct Watch {
+struct Watch {
     /// Points of the old surface: its corners, then the middles of its edges.
     p: Vec<math.Vec3>
     /// Per triangle the first of the points that lie on it, and per point the next of that chain. A corner's own point joins one when the corner goes.
@@ -104,11 +104,127 @@ fn Net.holds(n: Net, w: Watch, round: [u32], u: u32, v: u32, far: f32, mut to: V
 }
 /// Collapses edges until `target` triangles are left or the shape would move by more than `limit` metres.
 fn Net.reduce(mut n: Net, target: u64, limit: f32) {
+    let t = Thinning.of(n, target, limit)
+    while t.step(mut n, true) {}
+}
+@derive(Copy, Eq) enum Thinner { Edges, Planes, Round, Ask, Sort, Fold, Pack, Done }
+/// A net on its way to fewer triangles.
+struct Thinning {
+    target: u64
+    limit: f32
+    /// How far the surface may move, as a square.
+    max: f64
+    /// Triangles that are left.
+    count: u64
+    /// Per point the planes round it, see `quad_error`.
+    q: Vec<f64>
+    edges: Keys
+    watch: Watch = Watch { p: [], head: [], next: [], no: [] }
+    pass: u32 = 0
+    /// Per point where its corners begin in `list`.
+    start: Vec<u32> = []
+    list: Vec<u32> = []
+    /// The cheapest edge of each point: error, point, and where it would go.
+    cand: Vec<(f64, u32, u32)> = []
+    locked: Vec<bool> = []
+    dead: Vec<bool> = []
+    mark: Vec<u32> = []
+    done: u64 = 0
+    turned: u64 = 0
+    at: u64 = 0
+    next: Thinner = Thinner.Edges
+}
+fn Thinning.of(n: Net, target: u64, limit: f32) -> Thinning { Thinning { target, limit, max: if n.firm { std.f64.MAX } else { (limit * limit).to_f64() }, count: n.mat.len(), q: Vec.filled(n.p.len() * QN, 0.0f64), edges: Keys.new(n.tri.len()) } }
+/// The next step, or all of the same kind when `whole`. False once the net is as thin as it may be. The net is the same one each time.
+fn Thinning.step(mut t: Thinning, mut n: Net, whole: bool) -> bool {
     let np = n.p.len()
-    let q: Vec<f64> = Vec.filled(np * QN, 0.0f64)
-    let edges = Keys.new(n.tri.len())
-    for c in 0..n.tri.len() { edges.put(pair(n.tri[c], n.tri[c - c % 3 + (c + 1) % 3]), c.to_u32()) }
-    for t in 0..n.mat.len() {
+    match t.next {
+        .Edges => {
+            let to = if whole { n.tri.len() } else { std.num.min(t.at + 8192, n.tri.len()) }
+            for c in t.at..to { t.edges.put(pair(n.tri[c], n.tri[c - c % 3 + (c + 1) % 3]), c.to_u32()) }
+            t.at = to
+            if to == n.tri.len() { t.go(.Planes) }
+        }
+        .Planes => {
+            let to = if whole { n.mat.len() } else { std.num.min(t.at + 1024, n.mat.len()) }
+            n.planes(t.at, to, t.edges, mut t.q)
+            t.at = to
+            if to < n.mat.len() { return true }
+            if n.firm {
+                for i in 0..np { t.q[i * QN + 10] = 0.5 }
+                t.watch = Watch.of(n, t.edges)
+            }
+            t.go(.Round)
+        }
+        .Round => {
+            if t.count <= t.target || t.pass == if n.firm { 400u32 } else { 60u32 } {
+                t.next = .Done
+                return false
+            }
+            t.pass += 1
+            let start: Vec<u32> = Vec.filled(np + 1, 0u32)
+            for i in n.tri { start[i.to_u64() + 1] += 1 }
+            for i in 0..np { start[i + 1] += start[i] }
+            let fill = start.clone()
+            let list: Vec<u32> = Vec.filled(n.tri.len(), 0u32)
+            for c in 0..n.tri.len() {
+                let i = n.tri[c].to_u64()
+                list[fill[i].to_u64()] = c.to_u32()
+                fill[i] += 1
+            }
+            t.start = move start
+            t.list = move list
+            t.cand = Vec.filled(np, (t.max, NONE, NONE))
+            t.go(.Ask)
+        }
+        .Ask => {
+            let to = if whole { np } else { std.num.min(t.at + 2048, np) }
+            n.ask(mut t, t.at, to)
+            t.at = to
+            if to == np { t.go(.Sort) }
+        }
+        .Sort => {
+            t.cand.retain() { e => e.1 != NONE }
+            t.cand.sort_by() { (a: (f64, u32, u32), b: (f64, u32, u32)) -> Ordering => if a.0 < b.0 { Ordering.Less } else if a.0 > b.0 { Ordering.Greater } else { a.1.cmp(b.1) } }
+            t.locked = Vec.filled(np, false)
+            t.mark = Vec.filled(np, NONE)
+            t.dead = Vec.filled(n.mat.len(), false)
+            t.done = 0
+            t.turned = 0
+            t.go(.Fold)
+        }
+        .Fold => if !n.fold(mut t, if whole { np } else { 1024 }) { t.go(if t.done == 0 && t.turned == 0 { .Done } else { .Pack }) }
+        .Pack => {
+            let k: u64 = 0
+            for i in 0..n.mat.len() {
+                if t.dead[i] { continue }
+                for j in 0..3u64 {
+                    n.tri[k * 3 + j] = n.tri[i * 3 + j]
+                    n.wedge[k * 3 + j] = n.wedge[i * 3 + j]
+                }
+                n.mat[k] = n.mat[i]
+                if n.piece.len() > 0 { n.piece[k] = n.piece[i] }
+                if n.firm { t.watch.head[k] = t.watch.head[i] }
+                k += 1
+            }
+            n.tri.truncate(k * 3)
+            n.wedge.truncate(k * 3)
+            n.mat.truncate(k)
+            if n.piece.len() > 0 { n.piece.truncate(k) }
+            t.count = k
+            t.go(.Round)
+        }
+        .Done => {}
+    }
+    t.next != .Done
+}
+fn Thinning.go(mut t: Thinning, next: Thinner) {
+    t.at = 0
+    t.next = next
+}
+/// Adds the planes of the triangles from `from` to `to` to their points.
+fn Net.planes(n: Net, from: u64, to: u64, edges: Keys, mut q: Vec<f64>) {
+    for t in from..to {
         let (a, b, c) = (n.p[n.tri[t * 3].to_u64()], n.p[n.tri[t * 3 + 1].to_u64()], n.p[n.tri[t * 3 + 2].to_u64()])
         let m = b.sub(a).cross(c.sub(a))
         let area = m.length().to_f64()
@@ -131,157 +247,145 @@ fn Net.reduce(mut n: Net, target: u64, limit: f32) {
             }
         }
     }
-    if n.firm { for i in 0..np { q[i * QN + 10] = 0.5 } }
-    let count = n.mat.len()
-    let max = if n.firm { std.f64.MAX } else { (limit * limit).to_f64() }
-    let watch = if n.firm { Watch.of(n, edges) } else { Watch { p: [], head: [], next: [], no: [] } }
-    let to: Vec<(u32, u32)> = []
-    let passes: u32 = if n.firm { 400 } else { 60 }
-    for _pass in 0..passes {
-        if count <= target { break }
-        let start: Vec<u32> = Vec.filled(np + 1, 0u32)
-        for i in n.tri { start[i.to_u64() + 1] += 1 }
-        for i in 0..np { start[i + 1] += start[i] }
-        let fill = start.clone()
-        let list: Vec<u32> = Vec.filled(n.tri.len(), 0u32)
-        for c in 0..n.tri.len() {
-            let i = n.tri[c].to_u64()
-            list[fill[i].to_u64()] = c.to_u32()
-            fill[i] += 1
-        }
-        // The cheapest edge of each point.
-        let cand: Vec<(f64, u32, u32)> = Vec.filled(np, (max, NONE, NONE))
-        par.spread(mut cand, 1024) { at, mut out =>
-            for i in 0..out.len() {
-                let u = at * 1024 + i
-                if n.held.len() > 0 && n.held[u] { continue }
-                let best = out[i]
-                for s in start[u]..start[u + 1] {
-                    let c = list[s.to_u64()].to_u64()
-                    for k in 1..3u64 {
-                        let v = n.tri[c - c % 3 + (c + k) % 3]
-                        if n.firm && watch.no[u].contains(v) { continue }
-                        let e = quad_error(q, u.to_u32(), v, n.p[v.to_u64()]) + n.p[u].distance_sq(n.p[v.to_u64()]).to_f64() * 0.000001
-                        if e < best.0 { best = (e, u.to_u32(), v) }
-                    }
-                }
-                out[i] = best
-            }
-        }
-        cand.retain() { e => e.1 != NONE }
-        cand.sort_by() { (a: (f64, u32, u32), b: (f64, u32, u32)) -> Ordering => if a.0 < b.0 { Ordering.Less } else if a.0 > b.0 { Ordering.Greater } else { a.1.cmp(b.1) } }
-        let locked: Vec<bool> = Vec.filled(np, false)
-        let dead: Vec<bool> = Vec.filled(n.mat.len(), false)
-        let (done, turned): (u64, u64) = (0, 0)
-        let mark: Vec<u32> = Vec.filled(np, NONE)
-        let seen: Vec<u32> = []
-        for e in cand {
-            if count <= target { break }
-            // Work from cheap to dear, but not far past the cheap ones before costs are measured again.
-            if done > 8 && done * 3 > cand.len() { break }
-            let (u, v) = (e.1.to_u64(), e.2.to_u64())
-            if locked[u] || locked[v] { continue }
-            let ok = true
-            let shared: u32 = 0
-            for s in start[v]..start[v + 1] {
-                let c = list[s.to_u64()].to_u64()
-                for k in 1..3u64 { mark[n.tri[c - c % 3 + (c + k) % 3].to_u64()] = u.to_u32() }
-            }
-            let faces: u32 = 0
-            for s in start[u]..start[u + 1] {
-                let c = list[s.to_u64()].to_u64()
-                let (ia, ib) = (n.tri[c - c % 3 + (c + 1) % 3].to_u64(), n.tri[c - c % 3 + (c + 2) % 3].to_u64())
-                if ia == v || ib == v {
-                    faces += 1
-                    continue
-                }
-                let (a, b) = (n.p[ia], n.p[ib])
-                let old = a.sub(n.p[u]).cross(b.sub(n.p[u]))
-                let new = a.sub(n.p[v]).cross(b.sub(n.p[v]))
-                if n.held.len() > 0 && n.held[v] && n.held[ia] && n.held[ib] { ok = false }
-                if new.dot(old) <= 0.25 * new.length() * old.length() || new.length() < 0.0000000001 { ok = false }
-            }
-            seen.clear()
+}
+/// Finds the cheapest edge of the points from `from` to `to`.
+fn Net.ask(n: Net, mut t: Thinning, from: u64, to: u64) {
+    let cand = std.mem.take(mut t.cand)
+    let (q, start, list, no) = (t.q.view_of(), t.start.view_of(), t.list.view_of(), t.watch.no.view_of())
+    par.spread(mut cand[from..to], 1024) { at, mut out =>
+        for i in 0..out.len() {
+            let u = from + at * 1024 + i
+            if n.held.len() > 0 && n.held[u] { continue }
+            let best = out[i]
             for s in start[u]..start[u + 1] {
                 let c = list[s.to_u64()].to_u64()
                 for k in 1..3u64 {
-                    let w = n.tri[c - c % 3 + (c + k) % 3]
-                    if w.to_u64() != v && mark[w.to_u64()] == u.to_u32() && !seen.contains(w) {
-                        seen.push(w)
-                        shared += 1
-                    }
+                    let v = n.tri[c - c % 3 + (c + k) % 3]
+                    if n.firm && no[u].contains(v) { continue }
+                    let e = quad_error(q, u.to_u32(), v, n.p[v.to_u64()]) + n.p[u].distance_sq(n.p[v.to_u64()]).to_f64() * 0.000001
+                    if e < best.0 { best = (e, u.to_u32(), v) }
                 }
             }
-            if n.firm && ok && shared <= faces { ok = n.holds(watch, list.view_of()[start[u].to_u64()..start[u + 1].to_u64()], e.1, e.2, limit, mut to) }
-            if !ok || shared > faces {
-                if n.firm {
-                    watch.no[u].push(e.2)
-                    turned += 1
-                }
+            out[i] = best
+        }
+    }
+    t.cand = cand
+}
+/// Collapses up to `most` of the edges, cheapest first. False when this round is over.
+fn Net.fold(mut n: Net, mut t: Thinning, most: u64) -> bool {
+    let (start, list, cand) = (std.mem.take(mut t.start), std.mem.take(mut t.list), std.mem.take(mut t.cand))
+    let (locked, dead, mark) = (std.mem.take(mut t.locked), std.mem.take(mut t.dead), std.mem.take(mut t.mark))
+    let (q, to): (Vec<f64>, Vec<(u32, u32)>) = (std.mem.take(mut t.q), [])
+    let (count, done, target, limit) = (t.count, t.done, t.target, t.limit)
+    let seen: Vec<u32> = []
+    let end = std.num.min(t.at + most, cand.len())
+    let more = end < cand.len()
+    for i in t.at..end {
+        let e = cand[i]
+        if count <= target {
+            more = false
+            break
+        }
+        // Work from cheap to dear, but not far past the cheap ones before costs are measured again.
+        if done > 8 && done * 3 > cand.len() {
+            more = false
+            break
+        }
+        let (u, v) = (e.1.to_u64(), e.2.to_u64())
+        if locked[u] || locked[v] { continue }
+        let ok = true
+        let shared: u32 = 0
+        for s in start[v]..start[v + 1] {
+            let c = list[s.to_u64()].to_u64()
+            for k in 1..3u64 { mark[n.tri[c - c % 3 + (c + k) % 3].to_u64()] = u.to_u32() }
+        }
+        let faces: u32 = 0
+        for s in start[u]..start[u + 1] {
+            let c = list[s.to_u64()].to_u64()
+            let (ia, ib) = (n.tri[c - c % 3 + (c + 1) % 3].to_u64(), n.tri[c - c % 3 + (c + 2) % 3].to_u64())
+            if ia == v || ib == v {
+                faces += 1
                 continue
             }
-            // Which wedge at v continues each wedge at u.
-            let map: Vec<(u32, u32)> = []
-            for s in start[u]..start[u + 1] {
-                let c = list[s.to_u64()].to_u64()
-                for k in 1..3u64 {
-                    let j = c - c % 3 + (c + k) % 3
-                    if n.tri[j].to_u64() == v { map.push((n.wedge[c], n.wedge[j])) }
+            let (a, b) = (n.p[ia], n.p[ib])
+            let old = a.sub(n.p[u]).cross(b.sub(n.p[u]))
+            let new = a.sub(n.p[v]).cross(b.sub(n.p[v]))
+            if n.held.len() > 0 && n.held[v] && n.held[ia] && n.held[ib] { ok = false }
+            if new.dot(old) <= 0.25 * new.length() * old.length() || new.length() < 0.0000000001 { ok = false }
+        }
+        seen.clear()
+        for s in start[u]..start[u + 1] {
+            let c = list[s.to_u64()].to_u64()
+            for k in 1..3u64 {
+                let w = n.tri[c - c % 3 + (c + k) % 3]
+                if w.to_u64() != v && mark[w.to_u64()] == u.to_u32() && !seen.contains(w) {
+                    seen.push(w)
+                    shared += 1
                 }
             }
-            for s in start[u]..start[u + 1] {
-                let c = list[s.to_u64()].to_u64()
-                let t = c / 3
-                let (j1, j2) = (t * 3 + (c + 1) % 3, t * 3 + (c + 2) % 3)
-                locked[n.tri[j1].to_u64()] = true
-                locked[n.tri[j2].to_u64()] = true
-                if n.tri[j1].to_u64() == v || n.tri[j2].to_u64() == v {
-                    dead[t] = true
-                    count -= 1
-                    continue
-                }
-                let w = map[0].1
-                for m in map { if m.0 == n.wedge[c] { w = m.1 } }
-                n.tri[c] = v.to_u32()
-                n.wedge[c] = w
-            }
-            locked[u] = true
-            locked[v] = true
-            for k in 0..QN { q[v * QN + k] += q[u * QN + k] }
+        }
+        if n.firm && ok && shared <= faces { ok = n.holds(t.watch, list.view_of()[start[u].to_u64()..start[u + 1].to_u64()], e.1, e.2, limit, mut to) }
+        if !ok || shared > faces {
             if n.firm {
-                q[v * QN + 10] = 0.5
-                for s in start[u]..start[u + 1] { watch.head[list[s.to_u64()].to_u64() / 3] = NONE }
-                for x in to {
-                    watch.next[x.0.to_u64()] = watch.head[x.1.to_u64()]
-                    watch.head[x.1.to_u64()] = x.0
-                }
-                // Things stand differently now.
-                for s in start[u]..start[u + 1] {
-                    let c = list[s.to_u64()].to_u64()
-                    for k in 1..3u64 { watch.no[n.tri[c - c % 3 + (c + k) % 3].to_u64()].clear() }
-                }
+                t.watch.no[u].push(e.2)
+                t.turned += 1
             }
-            done += 1
+            continue
         }
-        if done == 0 && turned == 0 { break }
-        let k: u64 = 0
-        for t in 0..n.mat.len() {
-            if dead[t] { continue }
-            for i in 0..3u64 {
-                n.tri[k * 3 + i] = n.tri[t * 3 + i]
-                n.wedge[k * 3 + i] = n.wedge[t * 3 + i]
+        // Which wedge at v continues each wedge at u.
+        let map: Vec<(u32, u32)> = []
+        for s in start[u]..start[u + 1] {
+            let c = list[s.to_u64()].to_u64()
+            for k in 1..3u64 {
+                let j = c - c % 3 + (c + k) % 3
+                if n.tri[j].to_u64() == v { map.push((n.wedge[c], n.wedge[j])) }
             }
-            n.mat[k] = n.mat[t]
-            if n.piece.len() > 0 { n.piece[k] = n.piece[t] }
-            if n.firm { watch.head[k] = watch.head[t] }
-            k += 1
         }
-        n.tri.truncate(k * 3)
-        n.wedge.truncate(k * 3)
-        n.mat.truncate(k)
-        if n.piece.len() > 0 { n.piece.truncate(k) }
-        count = k
+        for s in start[u]..start[u + 1] {
+            let c = list[s.to_u64()].to_u64()
+            let r = c / 3
+            let (j1, j2) = (r * 3 + (c + 1) % 3, r * 3 + (c + 2) % 3)
+            locked[n.tri[j1].to_u64()] = true
+            locked[n.tri[j2].to_u64()] = true
+            if n.tri[j1].to_u64() == v || n.tri[j2].to_u64() == v {
+                dead[r] = true
+                count -= 1
+                continue
+            }
+            let w = map[0].1
+            for m in map { if m.0 == n.wedge[c] { w = m.1 } }
+            n.tri[c] = v.to_u32()
+            n.wedge[c] = w
+        }
+        locked[u] = true
+        locked[v] = true
+        for k in 0..QN { q[v * QN + k] += q[u * QN + k] }
+        if n.firm {
+            q[v * QN + 10] = 0.5
+            for s in start[u]..start[u + 1] { t.watch.head[list[s.to_u64()].to_u64() / 3] = NONE }
+            for x in to {
+                t.watch.next[x.0.to_u64()] = t.watch.head[x.1.to_u64()]
+                t.watch.head[x.1.to_u64()] = x.0
+            }
+            // Things stand differently now.
+            for s in start[u]..start[u + 1] {
+                let c = list[s.to_u64()].to_u64()
+                for k in 1..3u64 { t.watch.no[n.tri[c - c % 3 + (c + k) % 3].to_u64()].clear() }
+            }
+        }
+        done += 1
     }
+    t.at = end
+    t.count = count
+    t.done = done
+    t.start = move start
+    t.list = move list
+    t.cand = move cand
+    t.locked = move locked
+    t.dead = move dead
+    t.mark = move mark
+    t.q = move q
+    more
 }
 /// How thick a run of triangles is in the middle: the height of a plate, the radius of a rod, two thirds of the radius of a ball.
 fn thickness(m: geo.Mesh, from: u64, end: u64) -> f32 {
@@ -298,9 +402,16 @@ fn thickness(m: geo.Mesh, from: u64, end: u64) -> f32 {
 
 /// Fewer triangles, same shape: stops at `target` triangles or before moving the surface by more than `limit` metres.
 pub fn Solid.decimate(mut s: Solid, target: u64, limit: f32) {
-    s.triangulate()
-    let n = Net { p: s.p.clone(), tri: s.idx.clone(), wedge: s.idx.clone(), mat: s.mat.clone() }
+    let n = s.net()
     n.reduce(target, limit)
+    s.thinned(move n)
+}
+/// The triangles of a solid as a net, and the solid that such a net has become.
+fn Solid.net(mut s: Solid) -> Net {
+    s.triangulate()
+    Net { p: s.p.clone(), tri: s.idx.clone(), wedge: s.idx.clone(), mat: s.mat.clone() }
+}
+fn Solid.thinned(mut s: Solid, move n: Net) {
     s.at = [(i * 3).to_u32() for i in 0..=n.mat.len()]
     s.idx = move n.tri
     s.mat = move n.mat

@@ -20,6 +20,9 @@ pub struct Making {
     settings: str = ""
     b: Bake
     corners: u32
+    /// None before the text is read, then one. `built` is what is known of its costly shapes.
+    recipe: Vec<Recipe> = []
+    built: Tape = Tape { slow: true }
     kit: Kit = Kit {}
     /// None before the kit is there, then one.
     shading: Vec<Shading> = []
@@ -40,21 +43,19 @@ pub fn Making.of(recipe: str, settings: str, move files: Vec<File>, b: Bake, cor
 }
 /// The same for a kit that is built already: what is left is its finish and its hulls. `coarse`: shade in the 255 steps that `make` has, so that both give the same bits.
 pub fn Making.kit(move k: Kit, b: Bake, corners: u32 = 0, coarse: bool = false) -> Making { Making { kit: move k, b, corners, tape: Tape { on: coarse }, next: Maker.Corners } }
-/// Does the next step: a fraction of a millisecond, but for building the parts, which is one step. Says what there is now; when that changes, `model` has more to
-/// show. `woven` is best the same for all. After `Whole` it does nothing.
-pub fn Making.step(mut m: Making, mut woven: Weaves) -> Ready needs { std.tasks.Tasks } fails { Bad } {
+/// Does the next step: a fraction of a millisecond for most, see the README for the longest. Says what there is now; when that changes, `model` has more to
+/// show. `woven` is best the same for all. After `Whole` it does nothing. `whole`: for one who waits for the end anyway; fewer and longer steps, all in all a
+/// little quicker.
+pub fn Making.step(mut m: Making, mut woven: Weaves, whole: bool = false) -> Ready needs { std.tasks.Tasks } fails { Bad } {
     match m.next {
-        .Build => {
-            m.kit = build_files("", std.mem.take(mut m.files), m.settings)?
-            m.next = .Corners
-        }
+        .Build => if m.build(whole)? { m.next = .Corners }
         .Corners => {
-            if m.shading.is_empty() { m.shading.push(Shading.of(m.kit, m.b)) } else if !m.shade() || m.shading[0].next != Shader.Corners {
+            if m.shading.is_empty() { m.shading.push(Shading.of(m.kit, m.b)) } else if !m.shade(whole) || m.shading[0].next != Shader.Corners {
                 m.finishing.push(Finishing.of(m.kit, m.b, m.shading[0].done.size))
                 m.next = .Shape
             }
         }
-        .Shape => if !m.finishing[0].step(m.kit, m.shading[0].done, mut woven, false) {
+        .Shape => if !m.finishing[0].step(m.kit, m.shading[0].done, mut woven, whole) {
             m.next = .Hulls
             m.ready = .Shape
         }
@@ -62,11 +63,11 @@ pub fn Making.step(mut m: Making, mut woven: Weaves) -> Ready needs { std.tasks.
             m.next = if m.shading[0].bakes() { .Shade } else { .Whole }
             if m.corners > 0 { m.ready = .Hulls }
         }
-        .Shade => if !m.shade() {
+        .Shade => if !m.shade(whole) {
             m.finishing[0].renew(m.kit)
             m.next = .Whole
         }
-        .Whole => if !m.shading[0].bakes() || !m.finishing[0].step(m.kit, m.shading[0].done, mut woven, false) {
+        .Whole => if !m.shading[0].bakes() || !m.finishing[0].step(m.kit, m.shading[0].done, mut woven, whole) {
             m.next = .Done
             m.ready = .Whole
         }
@@ -74,7 +75,31 @@ pub fn Making.step(mut m: Making, mut woven: Weaves) -> Ready needs { std.tasks.
     }
     m.ready
 }
-fn Making.shade(mut m: Making) -> bool needs { std.tasks.Tasks } { m.shading[0].step(m.kit, mut m.tape, false) }
+fn Making.shade(mut m: Making, whole: bool) -> bool needs { std.tasks.Tasks } { m.shading[0].step(m.kit, mut m.tape, whole) }
+/// Reads the recipe, or goes on with the blob that is missing, or builds it as far as what is known reaches. True once the parts are there.
+fn Making.build(mut m: Making, whole: bool) -> bool needs { std.tasks.Tasks } fails { Bad } {
+    if m.recipe.is_empty() {
+        let r = gather("", m.files, Words {})?
+        if !m.settings.trim().is_empty() { r.set(m.settings)? }
+        m.recipe.push(move r)
+        return false
+    }
+    if m.built.blob.len() > 0 {
+        if m.built.blob[0].step(whole) { return false }
+        if m.built.blob.try_pop() is .Some(b) { m.built.shapes.push(.Some(b.casting.s)) }
+        return false
+    }
+    m.built.slow = !whole || m.built.shapes.len() > 0
+    m.built.again()
+    let (kit, built) = run_all(m.recipe[0], Builder { given: m.files.clone(), asked_files: true, tape: std.mem.take(mut m.built) }, style.Choice {})?
+    if built.stopped {
+        m.built = move built
+        return false
+    }
+    m.kit = move kit
+    m.files = []
+    true
+}
 /// One more point of the hull of the part in work. False when all parts have theirs.
 fn Making.wrap(mut m: Making) -> bool {
     if m.corners == 0 || m.part == m.kit.parts.len() { return false }

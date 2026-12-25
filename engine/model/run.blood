@@ -501,17 +501,29 @@ fn Builder.instance(mut b: Builder, def: Line, name: str, mut a: Args) needs { s
     b.run(def.body)
 }
 /// The solid of a blob, from memory when the same clay was meshed before.
-fn Builder.fire(mut b: Builder, move c: Clay, cell: f32, loose: f32) -> Solid needs { std.tasks.Tasks } {
+fn Builder.fire(mut b: Builder, move c: Clay, cell: f32, loose: f32) -> Solid needs { std.tasks.Tasks } fails { Bad } {
     for f in b.fired { if f.cell == cell && f.loose == loose && f.clay.same(c) { return f.body.clone() } }
     let s = b.tape.shape() ?? {
-        let m = c.mesh(cell)
-        let work = blob_work(m.p.len(), c.lumps.len(), c.rough != 0.0)
-        if loose > 0.0 && m.faces() > 0 { m.decimate(200, cell * loose) }
-        b.tape.note(m, work)
+        let work = Blob.of(c.clone(), cell, cell * loose)
+        if b.tape.slow && !work.small() {
+            b.tape.blob.push(move work)
+            b.tape.stopped = true
+            fail b.stop()
+        }
+        while work.casting.step(c, true) {}
+        let cost = blob_work(work.casting.s.p.len(), c.lumps.len(), c.rough != 0.0)
+        while work.step(true) {}
+        let m = move work.casting.s
+        b.tape.note(m, cost)
         m
     }
     if b.fired.len() < 64 { b.fired.push(Fired { clay: c, cell, loose, body: s.clone() }) }
     s
+}
+/// Ends this round: no line after this one is run. What it leaves is not used.
+fn Builder.stop(mut b: Builder) -> Bad {
+    b.ran = MAX_RUN + 1
+    Bad { text: "" }
 }
 fn Builder.blob(mut b: Builder, l: Line) needs { std.tasks.Tasks } fails { Bad } {
     if l.body.len() == 0 { fail fault(l.no, "a blob needs indented lumps below it: ball, limb, box, cylinder or torus") }
@@ -540,7 +552,7 @@ fn Builder.blob(mut b: Builder, l: Line) needs { std.tasks.Tasks } fails { Bad }
     let cell = a.key("cell", fmax(d.x, fmax(d.y, d.z)) / (if b.v.sides > 0 { fmin(b.v.sides.to_f32() * 1.5, 44.0) } else { 44.0 } * b.detail))?
     if cell <= 0.0 { fail fault(l.no, "cell must be above 0") }
     let loose = a.key("simplify", 0.05)?
-    let s = b.fire(move c, cell, loose)
+    let s = b.fire(move c, cell, loose)?
     if s.faces() == 0 { fail fault(l.no, "blob `${brief(l.name)}` comes out empty; are its lumps bigger than cell=${digits(cell)}?") }
     s.paint(look)
     a.items.push(("smooth", .Num { v: a.key("smooth", 60.0)? }))
@@ -563,6 +575,7 @@ fn Builder.combine(mut b: Builder, l: Line) needs { std.tasks.Tasks } fails { Ba
     s.transform(b.frame[t].inverse().mul(b.pre).mul(logic))
     let was = b.kit.parts[t].body.open_edges()
     let r = b.tape.shape() ?? {
+        if b.tape.full(cut_work(b.kit.parts[t].body.triangles() + s.triangles())) { fail b.stop() }
         let m = boolean(b.kit.parts[t].body, s, if l.verb == "cut" { .Cut } else if l.verb == "join" { .Union } else { .Common })
         b.tape.note(m, cut_work(b.kit.parts[t].body.triangles() + s.triangles() + m.triangles()))
         m
@@ -715,6 +728,7 @@ fn assembled(r: Recipe, move b: Builder, choice: style.Choice) -> (Kit, Tape) ne
     }
     b.choose(r, choice)?
     if styled(r) { b.run([without_art(l) for l in r.lines]) } else { b.run(r.lines) }
+    if b.tape.stopped { return (Kit {}, std.mem.take(mut b.tape)) }
     // Copies repeat their lines, and so their faults.
     let once: Vec<str> = []
     // A list of all that is known is told once.

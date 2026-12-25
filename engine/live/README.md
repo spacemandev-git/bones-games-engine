@@ -25,6 +25,8 @@ what they need (sizes, bodies) comes from numbers of your own, or build the part
 A mistake in a recipe is named in the log, and a grey box stands in, or what `Models.new(model)` was given.
 
 ## Limits
-- Building the parts of a recipe is one step. That is a millisecond or two for most, but blobs and many cuts can take a tenth of a second.
+- The parts of a recipe are placed in one step, a millisecond or two for most. Its blobs are made in many small ones and each costly cut in one of its own, but
+  after each of them the lines are gone through once more. What makes this step long: hundreds of parts, and dozens of lines that ask a finely divided part
+  for a place on it, as `on=top.surface(…)` does. Such a recipe is better made before the game begins.
 - The first model with a new kind of surface (glass, skin) still makes the graphics card compile a shader.
 - A model that is first shown is uploaded twice: once without its shade.
