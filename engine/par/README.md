@@ -24,14 +24,21 @@ In a browser up to four threads share the work, from a player's second visit on,
 What is too long for one frame and not needed at once is a job in a row: something with a `step` that does a little and says whether there is more.
 
 ```blood
-let row: par.Later<Maze> = par.Later.new()
-let ticket = row.add(maze)                             // `row.hurry(ticket)`: somebody waits for it now. `row.drop(ticket)`: nobody does any more
-
-share.begin(2.0)                                       // each frame: milliseconds for all such work together. In a Kit it is `k.spare`, and begun already
-while row.turn(mut share, { => plat.Plat.now_ms() }, { ticket, mut maze => if maze.step() { par.Go.On } else { par.Go.Done } }) is .Some(done) {
-    show(done.1)                                       // done.0 is its ticket
+struct Maze { cells: Vec<u8>, at: u64 = 0 }
+fn Maze.step(mut m: Maze) -> bool {
+    m.cells[m.at] = 1
+    m.at += 1
+    m.at < m.cells.len()
+}
+struct Mazes { row: par.Later<Maze> = par.Later.new(), done: Vec<Maze> = [] }
+/// `add` gives a ticket. `row.hurry(ticket)`: somebody waits for it now. `row.drop(ticket)`: nobody does any more.
+fn Mazes.ask(mut l: Mazes) -> u32 { l.row.add(Maze { cells: Vec.filled(4000, 0) }) }
+/// Once in a frame, after `share.begin(2.0)`: so many milliseconds for all such work together. In a Kit it is `k.spare`, and begun already.
+fn Mazes.turn(mut l: Mazes, mut share: par.Share, now: () -> f64) {
+    while l.row.turn(mut share, now, { _ticket, mut maze => if maze.step() { par.Go.On } else { par.Go.Done } }) is .Some(done) { l.done.push(done.1) }
 }
 ```
+`now` is a clock in milliseconds, such as `{ => plat.Plat.now_ms() }`.
 
 `par.Go.After` lets the others go first, for a job that has something to show already. Nothing runs beside the frame, so it works in a browser with one thread, and a job gives the same result however many frames
 it takes; only when it is done depends on the clock, and rules must not ask for that. Keep a step well under a millisecond: one that is longer than the whole share is taken all the same, once in a frame. A step may use `chunks`.
