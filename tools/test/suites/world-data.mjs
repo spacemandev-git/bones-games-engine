@@ -1,0 +1,1 @@
+export default { run: ['node', 'tools/test/world_data.mjs'], of: ['tools/record_check', 'tools/bench_models', 'docs/WORLD_DATA.md', 'docs/BENCH.md', 'docs/world_data.py', 'tools/test/world_data.mjs'], reads: ['record_check', 'bench_models'], guess: 12 }
