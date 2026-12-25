@@ -24,21 +24,25 @@ opaque pass, and each sample of a pixel keeps its own background: outlines behin
 - `engine/voxel`: block glass looks straight through, so the same split is exact there. Its hard clear faces have runs of their own beside those of water. Block water keeps the late pass.
 - `Kit.sheer`: tells that a game's own late things read nothing of the scene. `kit.Voxels` uses it when no water is in view.
 
-## 2. A late pass gets the copies it reads, no more
+## 2. The copies of a late pass: left as they are
 
-Which pipelines the late pass uses stands in its commands, and `rhi` already looks through every shader's text. From that: the four smaller pictures of the scene are left out when no pipeline of
-that pass reads a level but the first. That works for every game, its own shaders included; a text that is not understood counts as reading them all. Whether the plain copy is worth cutting down to the part that
-water or glass covers is for a measurement to say.
+At 1080p on an M4 a late pass gets a plain picture of the scene (0.13 ms), its depth (0.21) and four smaller pictures (0.12). Looked into, and left out:
+
+- Depth is needed whole in every frame, late pass or not: occlusion, clouds and effects read it afterwards.
+- Water mirrors what stands anywhere on the screen, and reads the smaller pictures for it (`log2(wide)` in `surface_wgsl.blood`). A copy of only the part it covers would leave holes in its reflections; frosted glass and lenses look
+  beside themselves in the same way. `show_worlds` reads the smaller ones for its puddles too.
+- What is left are frames whose late pass is there for clouds, heat or drops alone: 0.12 to 0.25 ms for a rare frame, and `rhi` would have to know of every pipeline which level it reads.
 
 ## 3. Water that shows its bed keeps the late pass
 
-It needs the depth of what lies behind it *in this frame*, at every pixel: for the colour of the depth, the soft edge at the shore and foam. In one pass a shader cannot read depth in WebGPU. Water known to be deep everywhere
-in view would not need it, but a hull or a beach in view does, and those are what games put there.
+It needs the depth of what lies behind it *in this frame*, at every pixel: for the colour of the depth, the soft edge at the shore and foam. In one pass a WebGPU shader cannot read the depth it draws over. The depth of the frame before
+(`Frame.recalls`) is there, but has the water's own surface in it, or, kept without it, trails behind hulls and shores by a frame, just where the edge is softest. Blending alone would lose what the water bends. Water known to be deep everywhere in
+view needs none of that, but a hull or a beach in view does, and those are what games put there. So no gain for water in this version; the cost of its own shading is far above that of the pass.
 
 ## 4. The interface's blur
 
-- `Canvas` keeps the box round all shapes that ask for blur, and the painter cuts every step of the blur to it, wider by what the steps look around themselves.
-- While camera, canvas and world stand still, as behind a menu of a paused game, the blurred picture stays. Only `kit` can know that the world rests; whoever draws by themselves blurs in every frame as now.
+- `Canvas` keeps the box round all shapes that ask for blur, stretch by stretch, and the painter cuts every step to what the next one reads (`blur_parts`). The picture is the same to the bit (`games/gputest/blur_tests.blood`).
+- Not done: keeping the blurred picture while nothing moves. Only a paused game has such frames, no picture is late there, and grass, water and particles go on moving behind most menus. The whole blur is 0.14 ms by the audit.
 
 ## 5. The sun's shadow
 
