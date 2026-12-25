@@ -151,6 +151,6 @@ In Chrome the pipelines come in this order: what a submit cannot do without, at 
 [docs/WINDOWS.md](../../docs/WINDOWS.md) tells how a game is built for Windows, what a player needs, and what was tried. For work on this package:
 
 - wgpu-native is linked in, SDL is `SDL3.dll`, and `windows: Link` in `package.blood` names the libraries. The development link (`link.c`) is off there.
-- Vulkan only (`bones_gpu_instance` in `gpu.c`): on Direct3D 12 the older shader compiler refuses some of the engine's compute shaders. `BONES_BACKEND=dx12` tries it.
+- Vulkan only (`bones_gpu_instance` in `gpu.c`): Direct3D 12 refuses some of the engine's compute shaders. `BONES_BACKEND=dx12` asks for it, and gets Vulkan where two shaders of that kind are refused (docs/WINDOWS.md).
 - Blood gives every program a manifest that makes UTF-8 the code page, so names of files need no wide characters. Paths come with `/` and with `\`.
 - Not done: building on Windows itself (Visual Studio Build Tools, clang, and Git Bash for `tools/*.sh`), and `blood test engine/net` there.

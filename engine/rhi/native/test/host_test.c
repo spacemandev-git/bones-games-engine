@@ -160,6 +160,12 @@ static void not_drawn(void) { setenv("BONES_GPU", "none", 1); setenv("BONES_DRAW
 static void unopened(void) { for (int screen = 0; screen < 2; screen++) { pid_t p = fork(); int st = 0; if (!p) { setenv("BONES_GPU", "none", 1); setenv("BONES_HEADLESS", screen ? "1" : "0", 1); setenv("SDL_VIDEO_DRIVER", "nothing", 1); if (!bones_plat_open(S("test"), 64, 64, 0)) _exit(0); exit(0); }
   waitpid(p, &st, 0); CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 69); } }
 #endif
+#ifdef _WIN32
+// Whoever asks for Direct3D 12 gets a card that makes what the engine's shaders need, be it through Vulkan.
+static void direct3d(void) { open_gpu(); static const char *ask[] = { "@group(0) @binding(0) var<storage, read_write> o: array<vec4f>; @compute @workgroup_size(1) fn main() { var d = vec4f(9.0); for (var i = 0u; i < arrayLength(&o); i++) { let c = u32(o[i].y); d[c] = min(d[c], o[i].w); } o[0] = d; }",
+  "@group(0) @binding(0) var t: texture_storage_2d_array<rgba8unorm, write>; @compute @workgroup_size(1) fn main() { textureStore(t, vec2u(0u), textureNumLayers(t) - 1u, vec4f(1.0)); }" };
+  for (size_t i = 0; i < N(ask); i++) CHECK(bones_gpu_compute_pipeline(bones_gpu_shader(S(ask[i])), NULL, 0, S("main")) && !errors()); bones_plat_present(); CHECK(!errors()); }
+#endif
 static void only_defaults(void) { setenv("BONES_GPU", "low", 1); open_gpu(); uint32_t c[12]; bones_gpu_caps(c, 12); CHECK(!c[1] && c[3] == 8 && !c[7] && !c[8] && c[10] == 16); bones_plat_present(); CHECK(!errors()); }
 void bones_gpu_lose(void), bones_gpu_resize(uint32_t, uint32_t);
 static void lost_device(void) { open_gpu(); uint32_t b = bones_gpu_buffer(16, 4 | 8), q[60], n; uint32_t t = bones_gpu_read(b, 0, 16); uint8_t o[16]; bones_plat_present(); bones_gpu_lose(); bones_gpu_write_buffer(b, 0, S("abcd")); bones_gpu_buffer(16, 8); CHECK(bones_gpu_submit(WORDS(20, b, 0, 0)) != 0); bones_plat_present(); { uint8_t e[4097]; e[bones_gpu_error(e, 4096)] = 0; CHECK(strstr((char *)e, "went away") && !strstr((char *)e, "Validation")); } bones_gpu_read_poll(t, 1, o, 16); bones_gpu_read(b, 0, 16); bones_gpu_resize(32, 32); bones_gpu_destroy(1, b); float f[65]; bones_gpu_timings(f, 65); CHECK(errors()); n = bones_plat_poll(q, 60); CHECK(n == 1 && q[0] == 9); }
@@ -223,6 +229,9 @@ static const struct { const char *name; void (*run)(void); const char *env; } CA
 #endif
 #ifndef _WIN32 // These need fork, links between files, a Unix socket, or functions of SDL that its DLL keeps to itself.
   { "fingers", fingers }, { "files", files }, { "released", released }, { "unopened", unopened }, { "link_lines", link_lines },
+#endif
+#ifdef _WIN32
+  { "direct3d", direct3d, "BONES_BACKEND=dx12" },
 #endif
   { "pads", pads, "BONES_HEADLESS=0" }, { "pads_no_window", pads, "BONES_HEADLESS=1" }, { "frame_time", frame_time }, { "bad_descriptors", bad_descriptors }, { "ray_calls", ray_calls }, { "bad_layouts", bad_layouts }, { "bad_pipelines", bad_pipelines }, { "bad_streams", bad_streams }, { "handles", handles }, { "many_handles", many_handles }, { "shader_messages", shader_messages }, { "reads", reads }, { "later_parts", later_parts }, { "later_parts_lazy", later_parts, "BONES_LAZY=1" }, { "small_outputs", small_outputs }, { "size_zero", odd_sizes, "BONES_SIZE=0x0" }, { "size_one", odd_sizes, "BONES_SIZE=1x1" }, { "size_huge", odd_sizes, "BONES_SIZE=99999x3" }, { "size_overflow", odd_sizes, "BONES_SIZE=4294967297x7" }, { "size_words", odd_sizes, "BONES_SIZE=big" }, { "no_gpu", no_gpu }, { "resizing", resizing }, { "no_adapter", no_adapter }, { "not_drawn", not_drawn }, { "only_defaults", only_defaults }, { "lost_device", lost_device }, { "used_after_destroy", used_after_destroy }, { "timers", timers }, { "timers_lazy", timers, "BONES_LAZY=1" }, { "odd_numbers", odd_numbers } };
 int main(int argc, char **argv) { if (argc > 2 && !strcmp(argv[1], "--run")) { for (size_t i = 0; i < N(CASES); i++) if (!strcmp(argv[2], CASES[i].name)) { alarm(60); if (CASES[i].env) putenv((char *)CASES[i].env); CASES[i].run(); fflush(NULL); _exit(0); } return 2; }
