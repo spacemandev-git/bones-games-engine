@@ -64,8 +64,9 @@ Write a recipe, draw it, look, read the notes, change one line, draw again. `bon
 bones sprite guide recipes
 bones sprite draw build/card.draw --with "rank=7 size=512"
 bones sprite draw build/card.draw --save games/NAME/assets/card.png
+bones sprite draw build/card.draw --variants build/cards.txt --save games/NAME/assets/cards.png
 ```
-A block `frame NAME` makes a picture of its own; all of them come as one sheet with a `.json` that knows every name. Your game loads that with `art.Shelf`.
+A block `frame NAME` makes a picture of its own; all of them come as one sheet with a `.json` that knows every name. Your game loads that with `art.Shelf`. A list for `--variants` has one variant a line, `gold-7 rank=7 ruby=#c0a020`: `bones sprite guide variants`.
 
 ## many
 packages: net, lobby

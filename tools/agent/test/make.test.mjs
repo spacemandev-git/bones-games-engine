@@ -141,9 +141,15 @@ test('2D art is drawn from a recipe, as one picture and as a sheet of named fram
   const d = await tool('sprite', { do: 'draw', what: f, with: 'r=6 ruby=#1030c0', transparent: true, save: 'build/make-test/gems.png', out: 'build/make-test/bare.png' }); assert.ok(!d.bad, d.text); assert.equal(d.pictures, 1); assert.match(d.text, /3 pictures of 40 x 40: ruby-1, ruby-3, ruby-5/)
   assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(dir, 'gems.json'), 'utf8')).frames), ['ruby-1', 'ruby-3', 'ruby-5']); assert.ok(readFileSync(join(dir, 'gems.png')).equals(readFileSync(join(dir, 'bare.png'))))
   // Numbers at the end of a name do not make a clip of them.
-  assert.match((await tool('sprite', { do: 'show', what: 'build/make-test/gems.json' })).text, /clip ruby-1: 1 pictures[\s\S]*clip ruby-3: 1 pictures[\s\S]*clip ruby-5: 1 pictures/)
+  assert.match((await tool('sprite', { do: 'show', what: 'build/make-test/gems.json' })).text, /static, each a still of its own: ruby-1, ruby-3, ruby-5/)
   writeFileSync(join(ROOT, f), 'picture gem view=(20,20)\ng: polygn 5 8\n'); const r = await tool('sprite', { do: 'draw', what: f }); assert.ok(r.bad); assert.match(r.text, /line 2: there is no shape `polygn`; did you mean `polygon`/)
   assert.match((await tool('sprite', { do: 'guide', what: 'frames' })).text, /frame/)
+  // A list of variants: with their own settings, and with the frames of the recipe behind their names.
+  const list = 'build/make-test/gems.txt', all = a => tool('sprite', { do: 'draw', what: f, variants: list, save: 'build/make-test/many.png', ...a }); writeFileSync(join(ROOT, f), 'picture gem view=(20,20)\nparam sides=5 \ncolor ruby = #c01830\ng: polygon sides 8 at=(10,10) ruby\n')
+  writeFileSync(join(ROOT, list), '# gems\nred-1\nred-3 sides=3\nblue-3 sides=3 ruby=blue size=30\n'); const v = await all({ with: 'size=40' }); assert.ok(!v.bad, v.text); const j = JSON.parse(readFileSync(join(dir, 'many.json'), 'utf8')); assert.equal(j.meta.static, true); assert.deepEqual(Object.entries(j.frames).map(([k, x]) => k + x.sourceSize.w), ['red-140', 'red-340', 'blue-330'])
+  writeFileSync(join(ROOT, f), 'picture gem view=(20,20)\nparam sides=5\ncolor ruby = #c01830\nrepeat i 2\n  frame i\n    g: polygon sides 8 at=(10,10) ruby\n'); assert.match((await all({})).text, /3 variants: 6 pictures of several sizes: red-1-0, red-1-1, red-3-0/)
+  writeFileSync(join(ROOT, list), 'red-1\nred-3 sieds=3\n'); const w = await all({ save: 'build/make-test/none.png' }); assert.ok(w.bad); assert.match(w.text, /gems\.txt, line 2, variant red-3: .*did you mean sides/); assert.ok(!existsSync(join(dir, 'none.png')))
+  assert.match((await tool('sprite', { do: 'pack', what: f, variants: list, save: 'build/make-test/none.png' })).text, /takes no --variants/); assert.match((await all({ variants: 'build/none.txt' })).text, /no file build\/none\.txt/)
 })
 test('2D art is shown, checked and packed, and a wrong file says what to do', async () => {
   const hero = 'games/show_sprites/assets/hero.aseprite', s = await tool('sprite', { do: 'show', what: hero }); assert.ok(!s.bad, s.text); assert.equal(s.pictures, 1); assert.match(s.text, /clip run: 8 pictures[\s\S]*step@3/)

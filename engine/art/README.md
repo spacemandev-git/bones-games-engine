@@ -27,7 +27,7 @@ batch.put(sprite.Sprite { x, y, layer: 3, ..sprite.Actor.new("ruby-3").sprite(sh
 ```
 No two pictures may share a name. With `static`, `pack` also takes the other words, such as `pivot=0.5,0.5`. In code: `Options { static: true }`. `pack` and `check` hint at the word when the numbers in a clip have gaps.
 
-**Lists of variants.** `art.variants(file, bytes, keys)` reads the text behind `--variants FILE` of `bones model`: one variant a line, `NAME key=value …`. Values with spaces stand in quotes or brackets. Every wrong line is told with its number and its name.
+**Lists of variants.** `art.variants(file, bytes, keys)` reads the text behind `--variants FILE` of `bones model` and `bones sprite draw`: one variant a line, `NAME key=value …`. Values with spaces stand in quotes or brackets. Every wrong line is told with its number and its name.
 
 | File | What is taken from it |
 | --- | --- |
