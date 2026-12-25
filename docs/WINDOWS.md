@@ -146,7 +146,7 @@ black land, `show_worlds` loses its people. On Vulkan all five look right.
 
 ## The realm server does not run on Windows
 
-A server for many players (`engine/realm`, `market_server`) needs Linux or macOS. It waits for the signals of Unix, which Blood does not have on Windows (`signal unsupported on Windows`). It also
+A server for many players (`engine/realm`) needs Linux or macOS. It waits for the signals of Unix, which Blood does not have on Windows (`signal unsupported on Windows`). It also
 refuses a folder or a key that others on the machine can read, and Windows does not have the rights it asks for (`chmod 700`), so it refuses its own fresh folder too.
 
 ## Not tried
