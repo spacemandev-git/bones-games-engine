@@ -22,6 +22,8 @@ holds some of them, so `tools/pack.sh` puts this file and the licences beside ev
 | The four sample messages of RFC 5769 | `engine/rtc/stun_tests.blood` only; never in a game | code from an RFC, Simplified BSD |
 | Test vector of Noise_NK_25519_ChaChaPoly_SHA256 from the cacophony library | `engine/net/seal_tests.blood` only; never in a game | public domain (Unlicense) |
 | playwright-core 1.60.0 | development only, from npm; never in a game | Apache-2.0 |
+| three.js 0.180.0 | one test, `tools/test/viewers`, from npm; never in a game | MIT |
+| glTF-Validator 2.0.0-dev.3.10 by the Khronos Group | the same test, from npm; never in a game | Apache-2.0 |
 
 The fonts stay under the OFL: they may be used, changed and shipped inside any game, but not sold on their own.
 Models, scenes and tapes under `games/*/assets` were made for Bones and are under its MIT licence.

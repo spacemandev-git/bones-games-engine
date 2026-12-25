@@ -1,0 +1,80 @@
+namespace gltf
+
+/// A box on a hinge below a frame, in two finishes, the second of them on two boxes that are the same.
+priv fn hung() -> geo.Model {
+    let m = geo.Model { name: "shutter", meshes: [geo.sphere(1.0, 8), geo.sphere(0.5, 8), geo.sphere(1.0, 8)], material_names: ["oak", "trim"] }
+    m.materials = [geo.Material { rough: 0.7 }, geo.Material { metal: 1.0 }]
+    m.meshes[0].name = "frame"
+    m.meshes[1].name = "leaf"
+    m.meshes[2].name = "knob"
+    m.meshes[1].material = 1
+    m.meshes[2].material = 1
+    m.nodes = [
+        geo.Node { name: "frame", parent: -1, local: math.Transform.IDENTITY, mesh: 0 },
+        geo.Node { name: "leaf", parent: 0, local: math.Transform.from_translation(math.Vec3.new(0.5, 1.0, 0.0)), mesh: 1 },
+        geo.Node { name: "knob", parent: 1, local: math.Transform.from_translation(math.Vec3.new(0.25, 0.0, 0.0)), mesh: 2 },
+    ]
+    m
+}
+priv fn json_of(f: [u8]) -> str { std.text.from_utf8(f[20..20 + std.bytes.load_u32_le(f, 12).to_u64()].to_vec()) ?? "" }
+
+test "names of nodes and materials, the tree and its pivots survive a file" {
+    let m = hung()
+    for lean in [false, true] {
+        let f = write(m, false, lean)?
+        assert report(check(f, [])) == ""
+        let k = read(f, Options {})?.model
+        assert k.material_names == ["oak", "trim"] && k.material_name(1) == "trim"
+        assert [n.name.clone() for n in k.nodes] == ["frame", "leaf", "knob"]
+        assert k.nodes[2].parent == 1 && k.nodes[1].local.translation == m.nodes[1].local.translation
+        for i in 0..3u64 { assert k.meshes[i].pos.view_of() == m.meshes[i].pos.view_of() && k.meshes[i].idx.view_of() == m.meshes[i].idx.view_of() }
+    }
+    // A model whose materials nobody named has none in the file either.
+    m.material_names = []
+    assert read(write(m)?, Options {})?.model.material_name(1) == ""
+}
+test "what two meshes have in common is in the file once" {
+    let (m, other) = (hung(), hung())
+    for i in 0..other.meshes[2].pos.len() { other.meshes[2].pos[i] = other.meshes[2].pos[i] * 1.5 }
+    let (same, apart) = (write(m)?.len(), write(other)?.len())
+    assert apart - same >= m.meshes[2].pos.len() * 4
+}
+test "a node with several materials is one mesh in the file, and its parts come back" {
+    let m = hung()
+    // As the reader gives them: what a mesh has beyond its first material hangs below it.
+    m.nodes[2] = geo.Node { name: "leaf part 2", parent: 1, local: math.Transform.IDENTITY, mesh: 2 }
+    m.meshes[2].name = "leaf"
+    m.meshes[2].material = 0
+    let f = write(m)?
+    let t = json_of(f)
+    assert report(check(f, [])) == "" && !t.contains("part 2") && t.split("\"primitives\"").len() == 3
+    let k = read(f, Options {})?.model
+    assert k.nodes.len() == 3 && k.nodes[2].name == "leaf part 2" && k.nodes[2].parent == 1 && k.meshes[2].material == 0
+    // The reader makes normals exactly one long again, which can change their last bit; all else is the same.
+    assert json_of(write(k)?) == t
+}
+test "levels keep the names, and share their materials" {
+    let (fine, coarse) = (hung(), hung())
+    coarse.meshes[0].idx.truncate(30)
+    let f = write_lods([fine, coarse])?
+    assert !report(check(f, [])).contains("error") && json_of(f).split("\"oak\"").len() == 2
+    let k = read(f, Options { level: 1 })?.model
+    assert k.material_name(k.meshes[0].material.to_u64()) == "oak" && k.meshes[0].idx.len() == 30
+    // Two finishes that look the same and are called by two names stay two.
+    let two = hung()
+    two.materials[1] = two.materials[0]
+    assert read(write_lods([two.clone(), two])?, Options {})?.model.material_names == ["oak", "trim"]
+}
+test "the outline says what stands where, and how much it left out" {
+    let f = write(hung())?
+    let t = outline(f, [])?
+    let rows = t.split("\n")
+    assert rows[0].starts_with("node") && rows[2].starts_with("  leaf") && rows[2].contains("0.5 1 0") && rows[2].ends_with("trim")
+    // Places are those in the file, not those below the parent.
+    assert rows[3].starts_with("    knob") && rows[3].contains("0.75 1 0")
+    assert t.ends_with("3 nodes, 2 materials: oak x1, trim x2")
+    let short = outline(f, [], 1)?
+    assert short.contains("and 2 more nodes") && !short.contains("knob")
+    let bad = try { outline([1, 2, 3], [])? } catch { _ => "refused" }
+    assert bad == "refused"
+}
