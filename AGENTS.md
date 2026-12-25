@@ -16,7 +16,9 @@ Always use `tools/blood`, not `blood`: it caps how many compilers run at once on
 | After a new checkout, a merge or an update: the libraries in `package.lock` | `tools/blood pkg fetch` (a message about a "dependency path" that "cannot be verified" means this) |
 | Type check everything (1 s) | `tools/blood check` |
 | Lint | `tools/blood lint` (ignore lines from `.blood/pkgs`) |
-| Before a commit: tests of what you changed and of what uses it, check, lint, side by side | `tools/test.sh --changed` (20 to 60 s); without `--changed` everything (3 min) |
+| Before a commit: tests of what you changed and of what uses it, check, lint, side by side | `tools/test.sh --changed` (one game: 7 min); without `--changed` everything that has not passed yet with the same content (all of it, in a new checkout: 22 min; nothing: 2 s) |
+| Everything again, whatever passed before: for a release, or when you doubt a pass | `tools/test.sh --fresh` |
+| Hand over what you tested on another machine, with your branch | there `tools/test.sh --export FILE`, here `tools/test.sh --import FILE` |
 | Tests of some packages, or suites | `tools/test.sh geo net host`; `tools/blood test engine/NAME -k TEXT` for one test |
 | Broken input for every parser | `tools/blood test games/fuzz`; long runs: `node tools/fuzz.mjs NAME-PART COUNT` |
 | Every package's own tests, one line each | `tools/test-all.sh [--no-gpu] [--jobs N] [PACKAGE…]` |
@@ -37,6 +39,12 @@ Always use `tools/blood`, not `blood`: it caps how many compilers run at once on
 | Edit while it runs | `tools/dev.sh GAME [GRAFT…]` |
 | Grafts, which are mods for Bones games: make, build, play, test, pack | `tools/bones graft new NAME GAME`, `build`, `play`, `test`, `pack` (`docs/GRAFTS.md`) |
 | Play in a window | `build/GAME` after `tools/shot.sh` or `tools/blood build GAME.main -o build/GAME` |
+
+`tools/test.sh` keeps what passed, for all checkouts of a machine (`~/.cache/bones/tests`), and does not run it again until a file, a tool or a setting it depends on changes; the last line says how much that was and since when.
+The times above are from a Linux machine with 20 cores with others at work, load 35 to 70; of the 7 minutes the tests took half a one, the rest `docs` and `size`. A failure is never kept. After a merge, test the merged result once: only what neither side has tested with the same content runs. From a machine of another kind only tests count that reach no file, clock or driver.
+"Too slow" is not "wrong": what only measures time is tried once more, alone, and the last line names it. When another package changes, only a sample of `cast`'s characters and clothes runs; `cast` by name, `all` and `--fresh` run every one.
+At most two full runs at a time on one machine; a third goes to another machine or waits.
+A new suite is a file in `tools/test/suites` (its fields: `tools/test/suite.mjs`); `node tools/test/audit.mjs NAME` (Linux, `strace`) finds files that it reads and does not name.
 
 Games read settings from environment variables natively and URL parameters on the web: `BONES_HEADLESS=1`, `BONES_SIZE=WxH`, `BONES_FRAMES=n`,
 `BONES_SHOT=out.png`, `BONES_SCRIPT=file` (lines of `frame kind code x y`, played as input), `BONES_ASSETS=dir`, `BONES_SAVE=dir`,
@@ -79,7 +87,7 @@ Each has a guide in `docs/uses` that goes from nothing to a result.
 8. Everything committed on your branch. Do not push, merge or touch other worktrees.
 
 ## Releases
-Every update that reaches `main` for users is a version; maintainers only, when the user asks for it. `node tools/release.mjs check` first, then `patch` (only repairs and speed) or
+Every update that reaches `main` for users is a version; maintainers only, when the user asks for it. `tools/test.sh --fresh` first, on the very commit, for a release never rests on kept passes; then `node tools/release.mjs check`, then `patch` (only repairs and speed) or
 `minor` (anything added, changed or removed): it moves **Unreleased** under the new number, sets the version, commits and tags. Pushing the commit with its tag makes the release page.
 A new Blood compiler version is a `patch`, with a line under Fixed, when games need no change; else a `minor`, with a line under Changed. After merging an old branch, look that its lines stand under Unreleased; `check` finds those that do not.
 
