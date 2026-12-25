@@ -1,0 +1,102 @@
+namespace vgeo
+
+// What the shaders `CULL` and `TRIANGLES` choose, chosen on the processor for devices without compute shaders (`rhi.caps().compute` is false, as in WebGL2). One list
+// serves the camera and the shadows, so it holds what stands behind the eye as well, and nothing is left out because it is hidden.
+
+/// Triangles in the list, clusters, and pages on the graphics card, at most: every index is made here and sent again when the eye has moved.
+const HAND_TRIANGLES: u32 = 160000
+const HAND_CLUSTERS: u32 = 16384
+const HAND_PAGES: u32 = 192
+
+priv struct Hand {
+    /// The pages on the graphics card once more, by slot, for the triangles in them.
+    pages: Vec<Vec<u32>> = []
+    count: u32 = 0
+    /// Where the eye was when the list was made, and with what else.
+    eye: math.Vec3 = math.Vec3 { x: 1.0e9, y: 0.0, z: 0.0 }
+    loose: bool = true
+    /// Raises the error that is allowed until everything has room.
+    strain: f32 = 1.0
+}
+/// `weigh` of the shaders: the error in pixels over the error that is allowed.
+fn loudness(lod: math.Vec4, err: f32, at: math.Mat4, step: f32, eye: math.Vec3, near: f32, unit: f32) -> f32 {
+    let d = eye.distance(at.transform_point3(math.Vec3.new(lod.x, lod.y, lod.z))) - lod.w * step
+    err * step * unit / std.f32.max(d, near)
+}
+/// From the grid of a mesh to the world, for the copy in slot `i`.
+fn Vgeo.copy_at(v: Vgeo, i: u64) -> (math.Mat4, f32) {
+    let w = v.items[i * ITEM..i * ITEM + ITEM]
+    let step = std.f32.from_bits(w[3])
+    let s = math.Vec3.new((w[10] & 1023).to_f32(), (w[10] >> 10 & 1023).to_f32(), (w[10] >> 20 & 1023).to_f32()).scale(step / 1023.0)
+    let q = math.Quat { x: std.f32.from_bits(w[4]), y: std.f32.from_bits(w[5]), z: std.f32.from_bits(w[6]), w: std.f32.from_bits(w[7]) }
+    (math.Mat4.from_scale_rotation_translation(s, q, math.Vec3.new(std.f32.from_bits(w[0]), std.f32.from_bits(w[1]), std.f32.from_bits(w[2]))), step)
+}
+/// Makes the list for this frame, if anything has changed that it depends on. Returns the pages in use, as the counters of the shaders do.
+fn Vgeo.choose(mut v: Vgeo, f: gfx.Frame) -> Vec<u32> needs { rhi.Host } {
+    let eye = f.camera.eye
+    // A tenth of a metre changes no error that anyone could see, except right before the eye.
+    if !v.hand.loose && eye.distance(v.hand.eye) < 0.1 { return [] }
+    let unit = 1.0 / (f.camera.fov * 0.5).tan() * f.h.to_f32() * 0.5 / (v.desc.pixels * v.hand.strain)
+    let (uses, seen, index, total): (Vec<u32>, Vec<u32>, Vec<u32>, u32) = (Vec.filled(v.shelves.len(), 0u32), [], [], 0u32)
+    let near = std.f32.max(f.camera.near, 0.01)
+    for i in 0..v.owner.len() {
+        if v.owner[i] == NONE { continue }
+        let k = v.owner[i].to_u64()
+        let (at, step) = v.copy_at(i)
+        let first = v.parts[k].first_page
+        let todo: Vec<u32> = [(v.parts[k].asset.nodes.len() - 1).to_u32()]
+        while todo.len() > 0 {
+            let n = v.parts[k].asset.nodes[todo[todo.len() - 1].to_u64()]
+            todo.truncate(todo.len() - 1)
+            if !n.leaf {
+                for j in n.first..n.first + n.count {
+                    let m = v.parts[k].asset.nodes[j.to_u64()]
+                    let loud = loudness(m.lod, m.err, at, step, eye, near, unit)
+                    if loud <= 1.0 { continue }
+                    if m.leaf {
+                        let page = (m.page + first).to_u64()
+                        uses[page] = std.num.max(uses[page], (loud * 16.0).clamp(1.0, 1.0e6).to_u32())
+                        if v.shelves[page].slot == 0 { continue }
+                    }
+                    todo.push(j)
+                }
+                continue
+            }
+            for j in n.first..n.first + n.count {
+                let c = v.parts[k].asset.clusters[j.to_u64()]
+                if c.child != NONE {
+                    let m = v.parts[k].asset.nodes[c.child.to_u64()]
+                    if v.shelves[(m.page + first).to_u64()].slot != 0 && loudness(m.lod, m.err, at, step, eye, near, unit) > 1.0 { continue }
+                }
+                total += c.tris
+                let who = (seen.len() / 4).to_u32()
+                if total > v.most_by_hand() || who >= HAND_CLUSTERS { continue }
+                let slot = v.shelves[(n.page + first).to_u64()].slot - 1
+                let info = c.tris - 1 | (c.verts - 1) << 7 | c.material << 14 | c.level << 24 | (if v.parts[k].asset.materials[c.material.to_u64()].double_sided { 1u32 << 30 } else { 0u32 })
+                for w in [i.to_u32(), slot * PAGE_WORDS.to_u32() + c.base, info, j] { seen.push(w) }
+                let from = (c.base + c.verts * 3).to_u64()
+                for t in from..from + c.tris.to_u64() {
+                    let w = v.hand.pages[slot.to_u64()][t]
+                    for s in [0u32, 7, 14] { index.push(who << 7 | (w >> s & 127)) }
+                }
+            }
+        }
+    }
+    let full = total.to_f32() / v.most_by_hand().to_f32()
+    let strain = v.hand.strain
+    // Triangles fall off with the square of the error.
+    if full > 1.0 { v.hand.strain *= std.f32.min((full / 0.8).sqrt(), 2.0) } else if full < 0.5 { v.hand.strain = std.f32.max(v.hand.strain * std.f32.max((full / 0.7).sqrt(), 0.7), 1.0) }
+    v.hand.loose = v.hand.strain != strain
+    v.hand.eye = eye
+    v.hand.count = index.len().to_u32()
+    if index.len() > 0 {
+        rhi.write_u32(v.b.seen, 0, seen)
+        rhi.write_u32(v.b.index, 0, index)
+    }
+    v.stats.pressure = v.hand.strain
+    v.stats.clusters = seen.len() / 4
+    v.stats.triangles = index.len() / 3
+    v.stats.shadow_triangles = 0
+    uses
+}
+fn Vgeo.most_by_hand(v: Vgeo) -> u32 { std.num.min(v.desc.triangles, HAND_TRIANGLES) }

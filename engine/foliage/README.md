@@ -104,6 +104,7 @@ Growing and cutting an oak takes about 55 ms of CPU: do it once for a species, b
 
 ## Limits
 
+- Without WebGPU trees and bushes are chosen by the processor, one list for the camera and all shadows, and grass is left out: the ground keeps its colour.
 - 32 species; 15 rules (the sixteenth id range is for `add`); 8 grasses, 8 flowers, 32 movers.
 - Grass shadows come from every fourth blade, in the first shadow cascade only. Bushes under 3 m cast only nearby.
 - Trodden grass rises again over `GrassDesc.recover` seconds, remembered for 32 m around the camera.

@@ -26,6 +26,13 @@ A game begins on Low in a browser and climbs within seconds where the machine ha
 
 Rules give the same bits in both, so a replay recorded natively checks in the browser: `tools/play.sh NAME check FILE web`.
 
+## Browsers without WebGPU
+Bones then draws through WebGL2, by itself; this is experimental. All starters and show games play. Look at yours with `?gpu=webgl2` in the address, and with `?gpu=software` as on a machine without a graphics card.
+- **Left out by itself**, with one line in the log that begins "without WebGPU": grass and flowers, particles of `vfx` (their lights stay), spray, `fluid`, bounced light (`gi`).
+- **A game with compute shaders of its own** asks `rhi.caps().compute` first and does without them; if it draws what they would have made, it ends with "This game needs WebGPU".
+- **Without a graphics card** 3D starters show 4 to 13 pictures a second, the first after 8 to 22 seconds; only 2D games reach 30. Light, shadows, clouds, water and distant models get plainer there by themselves.
+- `node tools/web-paths.mjs GAME` measures a build all three ways. More: [engine/rhi](../../../engine/rhi/README.md#browsers-without-webgpu).
+
 ## Hosting
 
 Any static host will do. All paths are relative, so a sub-folder works. Requirements: https (or localhost), and compression, which more than halves the wasm. Let it send `.wasm` as `application/wasm`: with another name the game starts too, but Chrome compiles it anew at every visit.
