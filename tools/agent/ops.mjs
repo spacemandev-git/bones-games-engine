@@ -7,6 +7,7 @@ import { start, forget, Runs, Link, using, readLog, reason, progress, starting, 
 import { compile, EV, fromFile, isFile, toFile, keyName, HELP, PAD_NUMBERS, LOOK } from './script.mjs'
 import * as blood from './build.mjs'
 import { search } from './docs.mjs'
+import { apiOp } from './api.mjs'
 import { load, save, shrink, compare, sheet, suspicious } from './png.mjs'
 import { playtest } from './playtest.mjs'
 import { MAKE } from './make.mjs'
@@ -112,6 +113,7 @@ async function profileWeb(ctx, a) {
 
 export const OPS = {
   list: { about: 'Games and engine packages with one line each.', args: {}, run: () => ({ text: 'games\n' + games().map(g => `  ${g}: ${summary('games/' + g)}${hasAgent(g) ? ' [observable]' : ''}`).join('\n') + '\npackages\n' + packages().filter(p => p.startsWith('engine/')).map(p => `  ${p}: ${summary(p)}`).join('\n') + '\norgans, modules that extend the engine\n' + packages().filter(p => p.startsWith('organs/')).map(p => `  ${p}: ${summary(p)}`).join('\n') }) },
+  api: apiOp,
   docs: { about: 'Offline documentation. A symbol (gfx.Batch.push, Camera, agent) answers with exact signatures, fields and methods; other words search guides and doc comments.', args: { query: { type: 'string', pos: 0, rest: true, required: true, about: 'symbol, package or words' } }, run: (ctx, a) => { const t = a.query.trim() && search(a.query.slice(0, 200)); if (!t) throw new Refusal(`nothing found for "${a.query}"`, 'try one word, a type name, or a package name from: bones list; for the standard library: blood guide std'); return { text: t } } },
   new: {
     about: 'Creates games/NAME: with a kind a small complete game on engine/kit (world in a scene file, menus, sound, goals), without one the starter: a landscape, a walking hero, something to do. Both are wired for tools.',
