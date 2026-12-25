@@ -59,6 +59,10 @@ nothing is left. The settings count because they may name a picture. `model.gath
 at most 60 files, 8 deep, 1 MB. Languages with other `Words` (`draw`) share all this: run `Recipe.steps()` for the params, look names up in the
 file of the line that asks (`file_of(line.no)`, then what it `sees`), and pass faults through `Recipe.told`.
 
+**Again and again.** `model.make` builds and finishes a recipe and gives, in `Made.kept`, the answers that took longer than their bytes are worth: how open each corner
+is to the sky, and the shapes of blobs, cuts and hulls. Given back as `before`, the next build of the same recipe takes them and does the rest anew, to the same bits; what does
+not fit is worked out. `model.key_of` is the key to keep them under ([kept](../kept/README.md)). Levels do this by themselves.
+
 **What `check` says.** One entry for a fault, with the part as it is written and its line; copies are counted. `report(k).text(true)`, on the
 command line `--long`, lists every place.
 
