@@ -3,6 +3,62 @@
 Each entry: what it is for, its dependency line, and the smallest code that works. The functions below compile as they stand; the
 package's own `engine/NAME/README.md` has the rest, with measured costs and limits. `tools/bones docs NAME.Symbol` gives exact signatures.
 
+## Which package
+
+| Need | Package |
+| --- | --- |
+| A whole small game: window, camera, input, menus, heroes, levels | `kit` |
+| Meshes, light, shadows, materials, post effects | `gfx`, `geo` |
+| Any object, from a text recipe | `model` |
+| Surfaces from words | `mat` |
+| Sky, clouds, weather, fog, time of day | `sky` |
+| Bounce light and reflections | `gi` |
+| Scans with millions of triangles | `vgeo` |
+| Particle effects from words | `vfx` |
+| A finished valley to walk in, with a hero | `stage` |
+| Landscapes · forests and grass · villages · cities | `terrain` · `foliage` · `town` · `city` |
+| Dungeons, sewers, mines, bunkers, space stations with keys and doors | `dungeon` |
+| A house from a drawing of its floor plan | `floorplan`, `plans` |
+| A whole planet, from orbit to the ground | `globe` |
+| Sea, rivers, lakes, floating things | `water` |
+| Liquid, sand, smoke, fire you can pour | `fluid` |
+| Rigid bodies, joints, a walking character | `phys` |
+| Cars, boats, aircraft, tanks | `vehicle` |
+| Flags, ropes, soft and breaking things | `cloth` |
+| Buildings that break, collapse and burn | `ruin` |
+| Worlds of blocks | `voxel` |
+| People, animals, walking, clips | `anim` |
+| Finished characters with faces, clothes and gear: [characters.md](characters.md) | `cast` |
+| Paths and crowds | `nav` |
+| Saves, replays, actions, guards, quests | `logic` |
+| Sounds from words, engines, music | `mixer` |
+| Menus, bars, text, touch controls | `ui` |
+| Text in 34 scripts, from Arabic to Thai: only the call `k.speak()` before `k.show()`. Several languages with a choice in the settings: `k.texts(TABLE)`, `tools/bones words NAME --lang ar`, steps in `tools/bones guide interface` | `ui` (over `letters` and `lines`) |
+| A 2D game | `sprite` |
+| Cameras, cutscenes, films | `seq` |
+| Playing a film's sounds, voices, clips and effects | `theatre` |
+| A level as text | `scene` |
+| Files: models, pictures, packs | `asset`, `gltf` |
+| A match of 2 to 8 friends; encrypted sessions | `net` |
+| The pages before a match, a link and invitations, for up to sixteen | `lobby` |
+| A server for a world that strangers share: accounts, saving | `realm` (over `net` and `ws`) |
+| Recorded play as training data | `episode`, used by `tools/bones record` |
+| Tasks, runs and tables: who plays better | `bench`, used by `tools/bones bench` |
+| Programs that play your game or look for faults in it, inside the game too | `pilot`, `tester` |
+| Characters with habits and a memory; experimental | `residents` |
+| Mods in a closed box, which nobody independent has checked: hosting them · writing them | `graft` · `nerve` (over `wasm`) |
+| Modules that a game takes in: weather, fishing, your own | `organ`, and the folder `organs/` |
+| Experimental, native only: shadows and reflections traced by the graphics card | `rays` |
+| Figures of bones for a 2D game, from text or from DragonBones files: [figures.md](figures.md) | `puppet` (over `sprite`) |
+| Figures, moves and models from other programs: `.glb`, `.obj`. **FBX:** versions 6000 to 7700, with skeletons and moves. `tools/bones assets info FILE` says what was left out. Ship .glb: it is smaller and loads faster. | `gltf`, `asset`; "A figure from an FBX file that moves and holds things" in `docs/RECIPES.md` |
+| Your own 2D art from files: `.png`, `.gif`, `.webp`, `.jpg`, `.aseprite`, packed sheets, Tiled maps; one picture at most 2046 x 2046; look at it with `tools/bones sprite show FILE` | `art` |
+| 2D pictures you make yourself from text, with a clear ground: cards, badges, icons, tiles, whole sheets of them: `tools/bones guide drawings` | `draw` |
+| One look for all drawings and models of a game, or for a part of them (comic, cut paper, low poly, your own): `tools/bones guide styles` | `style` (over `draw`, `model`) |
+
+Never guess a signature: `tools/bones api gfx` lists what a package offers, `tools/bones api gfx.Batch` one thing in full. For some packages `games/NAME_demo` is a working scene.
+
+## Dependency lines
+
 **Dependency lines** go in `games/NAME/package.blood`. Most need only a name; these need more:
 
 | Package | Line |

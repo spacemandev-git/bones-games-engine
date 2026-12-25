@@ -20,7 +20,8 @@ pub fn walk_about() needs { rhi.Host, plat.Plat } {
 - **`Pads`**: `read()` once a frame, then `list[i]` for eight gamepads: `on`, `info` (name, family, what it can), `v` (six axes, then buttons, dead zones and curve applied), `lead` (the one used last), `came`, `gone`. A pad that comes back finds its number again.
 - **`Look`** turns a stick into a camera's radians, **`Gyro`** a turned pad; **`Shaker`** plays shakes by name (`tap hit land shot blast engine heartbeat`); **`Feel`** holds what a player set; **`Learn`** asks for the buttons of a device nobody knows. [All about controllers](../../docs/CONTROLLERS.md).
 - **`App.keyboard(on)`**: every frame, whether a text field waits for typing: `a.keyboard(ui.wants_keyboard())`. Phones show their keyboard then; typed characters come as `text`, corrections as Backspace.
-- **`app.env("NAME")`**: a setting, from the environment or from the address of the page. **`app.log`** writes a line to the terminal or console.
+- **`app.env("NAME")`**: a setting, from the environment or from the address of the page. **`app.log`** writes a line to the terminal or console. Both need `needs { plat.Plat }` in the signature, and so do all callers.
+- **`App.log`** needs nothing: `g.k.app.log("hit ${n}")` in any function that has the game as `mut`. The line comes out at the end of the frame. Read settings once, in `init`, and keep them in a field.
 - **`Quality`**: how much the game draws, found while it runs. [Below](#quality).
 - **Even pictures without `Quality`**, or with a tier that the player chose: a game that misses more than one beat in five of a screen of 115 Hz or more for two seconds is shown on every second one (see "Fast screens" below).
 - **`Pace`**: call `tick(a.dt)` once a frame; `level` falls while pictures come too slowly and climbs back after smooth seconds.

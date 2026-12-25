@@ -374,7 +374,7 @@ tools/bones docs gfx.Batch                           # exact signatures
 | fit | Searches the settings that come closest to a reference. | vfx |
 
 The playtester walks towards the goals that the game declares, tries every control, and reports crashes, soft locks, falls out of the world and slow frames, each with a script that replays it.
-From start to finish: [docs/AGENTS_GUIDE.md](docs/AGENTS_GUIDE.md). Rules of this repository for agents: [AGENTS.md](AGENTS.md).
+From start to finish: [docs/AGENTS_GUIDE.md](docs/AGENTS_GUIDE.md). The first page for agents: [AGENTS.md](AGENTS.md). Rules for work on the engine: [docs/ENGINE.md](docs/ENGINE.md).
 
 ## Where it runs
 
