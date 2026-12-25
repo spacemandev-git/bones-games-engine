@@ -2,6 +2,7 @@
 
 SpaceTower, 25 December 2026, Core Ultra 9 285K, RTX 5090, load 90 to 170 from other work all the time: **no time here is a measurement of speed.**
 Chromium 1223 of Playwright, the installed Firefox 162 with WebGPU switched on, both without a window.
+State tried whole: 94e833f8 (`join/0.5.1` 424f3324 with `v051/site`). After the later merge of 7b856308, which changes only texts and `tools/browser.mjs`: `show_isle`, `show_sprites` without WebGPU and the two tests of the small workspace again, all well.
 
 ## The steps of a release, with the time each took
 | Step | Time |
