@@ -73,7 +73,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - In a browser, a game stopped by one of its helper threads names the reason in the console. Before, only `unreachable` came from the thread that waited for it.
 - In a browser, a click was lost when the game had caught the mouse and the mouse lay still.
 - The web site shows the six new packages of 0.4 with pictures, and `tools/test.sh site` tells when its page lacks one.
-- Browser games: when `host.js` cannot be loaded, because the connection drops, the page says so. It showed its loading sky for ever.
+- Browser games: when the connection drops while a game loads, the page says so in plain words. Without `host.js` it showed its loading sky for ever, without the game file it said "Failed to fetch".
 
 ## [0.4.0] - 2026-12-23
 
