@@ -45,11 +45,15 @@ const apple = () => navigator.vendor === 'Apple Computer, Inc.'
 // What the page added to this file's address, `?v=…`, says which build this is (tools/web-version.mjs). Every file of the build is asked for with it.
 const BUILD = new URL(import.meta.url).search
 const many = url => url.replace(/\.wasm(?=\?|$)/, '.threads.wasm')
+// A game compiled while it comes. Chrome keeps the compiled code for the next visit if it gets the server's own answer, so that goes on untouched. Browsers compile only what is called
+// application/wasm: where a server calls it otherwise, a made answer with that name takes its place, and every visit compiles anew. Many servers send a page for a file they do not have.
+const WASM = 'application/wasm', compiled = async (url, got) => { const r = await got, type = (r.headers.get('content-type') ?? '').trim().toLowerCase(); if (!r.ok || type.startsWith('text/html')) throw Error(`The server has no file ${url.replace(/^.*\/|\?.*$/g, '')}.`)
+  return WebAssembly.compileStreaming(type === WASM ? r : new Response(r.body, { headers: { 'content-type': WASM } })) }
 // Whether helpers start here and see each other's memory: one is asked. For a page that must choose the file before the game starts (tools/pack.html).
 export const steady = () => new Promise(done => { if (!helpers()) return done(false); let w; const say = ok => { clearTimeout(bell); w?.terminate(); solo = !ok; done(ok) }, bell = setTimeout(say, 3000, false)
   try { const src = URL.createObjectURL(new Blob([HELPER], { type: 'text/javascript' })); w = new Worker(src); w.onmessage = ({ data }) => { if (data?.grow) { data.grow(1); w.postMessage(0) } else { URL.revokeObjectURL(src); say(data === true) } }; w.onerror = e => { e.preventDefault(); say(false) } } catch { say(false) } })
 // The game on several threads, or nothing when anything is in the way: then it runs on one, with the same results. `env` may be a promise: file and helpers come meanwhile.
-export const threaded = async (url, env, step = () => {}, page = { compile: (url, how) => WebAssembly.compileStreaming(fetch(url, how)) }) => {
+export const threaded = async (url, env, step = () => {}, page = { compile: (url, how) => compiled(url, fetch(url, how)) }) => {
   const n = helpers(page.params); if (!n) return
   const crew = [], late = new AbortController(), wait = ms => new Promise(r => setTimeout(r, ms)), end = () => { for (const w of crew) w.terminate() }
   try {
@@ -182,9 +186,10 @@ const face = canvas => {
   let padded = false; const pads = () => padded ? Array.from(navigator.getGamepads?.() ?? []) : []; addEventListener('gamepadconnected', () => { padded = true; on.pad?.() }); try { padded = !!navigator.getGamepads?.().some(g => g) } catch { }
   const own = k => 'bones:' + location.pathname + ':' + k
   // The game's file is compiled while it comes, once for all who ask: `boot` for the worker that is not there yet, the worker, and the page when the worker gives up.
+  // A page may have asked for it before this file was there (index.html): `bonesGame` is its address, the answer to come and what gives it up. Only the first who asks for that address gets it.
   // Safari 27.3 now and then crashes the page while it starts, when several threads run one compiled file: 15 of 790 starts, probably bugs.webkit.org/show_bug.cgi?id=336143.
   // So there each helper compiles a copy of the file for itself: 0 of 516.
-  const made = new Map(), compile = (url, how) => { let m = made.get(url); if (!m) { const stop = new AbortController(), got = fetch(url, { signal: stop.signal }); m = WebAssembly.compileStreaming(!apple() || !/\.threads\.wasm/.test(url) ? got : got.then(r => { m.copy = r.clone().arrayBuffer().catch(() => {}); return r })); m.stop = () => { made.delete(url); stop.abort() }; m.catch(() => made.delete(url)); made.set(url, m) } how?.signal?.addEventListener('abort', m.stop); return m }
+  const made = new Map(), compile = (url, how) => { let m = made.get(url); if (!m) { let early = globalThis.bonesGame; if (early?.url === url) delete globalThis.bonesGame; else early = null; const stop = early?.stop ?? new AbortController(), got = early?.got ?? fetch(url, { signal: stop.signal }); m = compiled(url, !apple() || !/\.threads\.wasm/.test(url) ? got : got.then(r => { m.copy = r.clone().arrayBuffer().catch(() => {}); return r })); m.stop = () => { made.delete(url); stop.abort() }; m.catch(() => made.delete(url)); made.set(url, m) } how?.signal?.addEventListener('abort', m.stop); return m }
   return { on, events, home, params, own, room, early, start, sound, peer, keyboard, isolate, base: document.baseURI, origin: performance.timeOrigin, hidden: () => document.hidden, limit: n => { widest = n }, cap: n => { cap = n }, title: t => { document.title = t },
     capture: on => { wanted = on; if (on) grab(); else document.exitPointerLock?.() }, pads,
     typing_at: (x, y, w, h) => { const r = canvas.getBoundingClientRect(); spot = [x * r.width / W, y * r.height / H, w * r.width / W, h * r.height / H]; if (typing && !finger) place() },

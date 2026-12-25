@@ -4,7 +4,7 @@
 // Pictures lie in memory as in WebGPU, first row on top: the vertex stage turns y over, so only the way to the screen turns them back.
 const words = 2048 // of four numbers in a row of a data texture, as engine/wgsl reads them
 const translator = async url => {
-  const e = (await WebAssembly.instantiateStreaming(fetch(url), {})).instance.exports, enc = new TextEncoder(), dec = new TextDecoder(); e.__wasm_call_ctors?.()
+  const r = await fetch(url), e = (await (r.headers.get('content-type') === 'application/wasm' ? WebAssembly.instantiateStreaming(r, {}) : WebAssembly.instantiate(await r.arrayBuffer(), {}))).instance.exports, enc = new TextEncoder(), dec = new TextDecoder(); e.__wasm_call_ctors?.()
   return (code, entry) => { const s = enc.encode(entry + '\n' + code), at = e.blood_alloc(s.length, 16) >>> 0; new Uint8Array(e.memory.buffer, at, s.length).set(s)
     const h = e.wgsl_run(at, s.length), n = Number(e.wgsl_len(h)), to = e.blood_alloc(n, 16) >>> 0; e.wgsl_take(h, to, n); const t = dec.decode(new Uint8Array(e.memory.buffer, to, n)); e.blood_free(at, s.length, 16); e.blood_free(to, n, 16)
     const [head, ...rest] = t.split('\n'); if (head !== 'ok') { const [, line, why] = /^no (\d+) ([^]*)$/.exec(t); throw Error(`${entry}, line ${line}: ${why}\n${code.split('\n')[line - 1]?.trim().slice(0, 200) ?? ''}`) }

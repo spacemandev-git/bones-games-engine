@@ -1,28 +1,33 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no"><title>@TITLE@</title>
+<link rel="modulepreload" href='./host.js'>
 <style>html,body{margin:0;height:100%;background:#0b0b10;overflow:hidden}canvas{width:100vw;height:100vh;height:100dvh;display:block;touch-action:none;outline:none}
 #load{position:fixed;inset:0;display:grid;place-content:center;gap:18px;background:#0b0b10;color:#e8e6e1;font:500 22px system-ui;text-align:center;transition:opacity .2s}
 #load.done{opacity:0;pointer-events:none}#bar{width:min(320px,70vw);height:3px;margin:auto;background:#2a2a33}#fill{height:100%;width:0;background:#e8a24a}#note{font-size:14px;color:#9a98a3;max-width:36em;padding:0 24px;box-sizing:border-box}</style>
 <canvas id="c" tabindex="0"></canvas><div id="load" role="status"><div>@TITLE@</div><div id="bar"><div id="fill"></div></div><div id="note"></div></div>
-<script>navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' }).catch(() => {}) // waking the graphics card takes a while, so it is asked first; the game asks again</script>
+<script>
+const parts = [@PARTS@], build = './game.wasm'.slice(11) // `?v=…`, which tools/web-version.mjs puts behind the name
+const $ = id => document.getElementById(id), real = window.fetch.bind(window), have = new Map(), part = name => parts.find(p => p[0] === name); let got = 0, total = 0
+// Asks for one of the parts and counts a copy of what comes. The answer itself goes on untouched, for only then Chrome keeps the compiled game for the next visit.
+const ask = ([name, size], how) => { total += size; return real('./' + name + build, how).then(r => { if (r.ok) count(r.clone().body.getReader()).catch(() => {}); return r }) }
+const count = async reader => { for (let r; !(r = await reader.read()).done;) { got += r.value.length; $('fill').style.width = Math.min(100, got / total * 100) + '%' } }
+// No file waits for another: the game's is asked for beside host.js, which takes it from here. Which of the two files it is: the rule of `helpers` in host.js. Safari 26.2 shares
+// memory and yet loses its size, so there `steady` asks a helper first.
+const early = many => { const [name] = part(many ? 'game.threads.wasm' : 'game.wasm'), stop = new AbortController(), got = ask(part(name), { signal: stop.signal }); got.catch(() => {}); window.bonesGame = { url: './' + name + build, stop, got } }
+const apple = navigator.vendor === 'Apple Computer, Inc.', n = +(new URLSearchParams(location.search).get('BONES_THREADS') || NaN), many = !!part('game.threads.wasm') && !!window.crossOriginIsolated && typeof Worker !== 'undefined' && (Number.isInteger(n) ? n > 1 : navigator.hardwareConcurrency > 2)
+if (!apple || !many) early(many)
+navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' }).catch(() => {}) // waking the graphics card takes a while, so it is asked first; the game asks again
+</script>
 <script type="module">
 // What Chromium, Firefox and Safari say when a file does not come, or not all of it, or an old one from a cache, in plain words: as in engine/rhi/web/index.html.
-const tell = e => { console.error(e); const why = String(e.message || e); document.getElementById('bar').style.display = 'none'; document.getElementById('note').textContent = /^(Failed to fetch|NetworkError|Load failed|error loading|Importing a module)|network error|input stream|connection was lost|operation was aborted|is not a function/i.test(why) ? 'The game could not be loaded. Look at the connection, then load the page again.' : why }
+const tell = e => { console.error(e); const why = String(e.message || e); $('bar').style.display = 'none'; $('note').textContent = /^(Failed to fetch|NetworkError|Load failed|error loading|Importing a module)|network error|input stream|connection was lost|operation was aborted|is not a function/i.test(why) ? 'The game could not be loaded. Look at the connection, then load the page again.' : why }
 // Not a plain import: when the line drops, that one says nothing and the empty bar would stay for ever.
 const { boot, steady } = await import('./host.js').catch(e => { tell(e); throw e })
-const have = new Map(), real = window.fetch.bind(window), $ = id => document.getElementById(id), build = './game.wasm'.slice(11) // `?v=…`, which tools/web-version.mjs puts behind the name
-let got = 0, total = 0
-const load = async ([name]) => {
-  const r = await real('./' + name + build); if (!r.ok) throw Error(`Could not load ${name}. Check the connection and reload the page.`)
-  const chunks = [], reader = r.body.getReader()
-  for (;;) { const { done, value } = await reader.read(); if (done) break; chunks.push(value); got += value.length; $('fill').style.width = Math.min(100, got / total * 100) + '%' }
-  have.set(name, new Blob(chunks, { type: name.endsWith('.wasm') ? 'application/wasm' : 'application/octet-stream' }))
-}
 try {
-  // Of the two games only one is needed: for several threads, or for one. Safari 26.2 shares memory and yet loses its size, so a helper is asked first.
-  const skip = await steady() ? 'game.wasm' : 'game.threads.wasm', parts = [@PARTS@].filter(p => p[0] !== skip); total = parts.reduce((n, p) => n + p[1], 0)
-  await Promise.all(parts.map(load))
-  // The game asks for its files as usual and gets the ones already here. Each is given once, then freed.
-  window.fetch = (url, how) => { const name = String(url).replace(/^\.\/|\?v=\w*$/g, ''), b = have.get(name); if (!b) return real(url, how); have.delete(name); return Promise.resolve(new Response(b, { headers: { 'content-type': b.type } })) }
+  if (apple && many) early(await steady())
+  // The game's own files are there before it starts, so that its first picture lacks nothing.
+  await Promise.all(parts.filter(p => !p[0].endsWith('.wasm')).map(async p => { const r = await ask(p); if (!r.ok) throw Error(`Could not load ${p[0]}. Check the connection and reload the page.`); have.set(p[0], await r.blob()) }))
+  // The game asks for them as usual and gets what is already here, once each; then they are freed. Should it need the other of its two files after all, the bar counts that one too.
+  window.fetch = (url, how) => { const name = String(url).replace(/^\.\/|\?v=\w*$/g, ''), b = have.get(name), p = part(name); if (!b) return p?.[0].endsWith('.wasm') ? ask(p, how) : real(url, how); have.delete(name); return Promise.resolve(new Response(b, { headers: { 'content-type': b.type } })) }
   window.bones = await boot('./game.wasm', $('c'), m => { $('load').classList.remove('done'); $('bar').style.display = 'none'; $('note').textContent = m }); document.title = '@TITLE@'
   const shown = () => { if (window.bones.stands()) { $('load').classList.add('done'); $('c').focus() } else requestAnimationFrame(shown) }; shown()
 } catch (e) { tell(e) }

@@ -3,6 +3,7 @@
 // small copy in site/img/small (tools/site-pictures.mjs) get a srcset.
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
+import { gunzipSync } from 'node:zlib'
 import { stamp, version } from './web-version.mjs'
 const out = process.argv[2], repo = 'https://github.com/spacemandev-git/bones-games-engine', page = join(out, 'index.html')
 const esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
@@ -23,7 +24,10 @@ for (const line of readFileSync('site/demos.txt', 'utf8').split('\n')) {
   // Every file of the demo is asked for with the mark of its build. An import map takes a name only as it is written, so it holds the two that lie beside the demos both ways.
   const v = version([...['host.js', 'game.wasm.gzip', 'game.threads.wasm.gzip'].map(f => join(build, f)), 'site/demo/webgl.js', 'site/demo/wgsl.wasm.gzip', 'engine/rhi/web/perf.js', 'engine/rhi/web/perf-overlay.js'])
   const map = JSON.stringify({ imports: Object.fromEntries(['webgl.js', 'perf.js'].flatMap(f => ['', v].map(q => [`./${f}${q}`, `../${f}${v}`]))) }), player = readFileSync('site/player.html', 'utf8')
-  if (!/<script type="importmap">.*<\/script>/.test(player)) throw Error('site/player.html has no import map'); mkdirSync(to, { recursive: true }); writeFileSync(join(to, 'index.html'), stamp(player.replace(/(<script type="importmap">).*(<\/script>)/, (_, a, z) => a + map + z), v))
+  if (!/<script type="importmap">.*<\/script>/.test(player)) throw Error('site/player.html has no import map')
+  // What the player must know of its files: how much of each is sent, and whether there is one for several threads.
+  const packed = { ...Object.fromEntries(['game.wasm', 'game.threads.wasm'].map(f => [f, join(build, f + '.gzip')])), 'wgsl.wasm': 'site/demo/wgsl.wasm.gzip' }, sent = Object.fromEntries(Object.entries(packed).filter(([, f]) => existsSync(f)).map(([n, f]) => [n, statSync(f).size / gunzipSync(readFileSync(f)).length]))
+  const mark = 'const SENT = {}, THREADS = true,'; if (!player.includes(mark)) throw Error('site/player.html does not say what is sent any more'); mkdirSync(to, { recursive: true }); writeFileSync(join(to, 'index.html'), stamp(player.replace(mark, `const SENT = ${JSON.stringify(sent)}, THREADS = ${!!sent['game.threads.wasm']},`).replace(/(<script type="importmap">).*(<\/script>)/, (_, a, z) => a + map + z), v))
   const d = { id, kind, folder, name, what, keys, touch, n, film, still: existsSync(still) }
   // "Run: ShiftLeft" is a button for the thumb; any other text says what fingers do in a demo that listens to them itself.
   const key = /^([^:]{1,12}): *([A-Z][A-Za-z0-9]+)$/.exec(touch); if (key) { d.button = `${key[1]}:${key[2]}`; d.touch = '' }

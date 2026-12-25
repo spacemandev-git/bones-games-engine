@@ -40,4 +40,7 @@ big=$(find "$out/img" -size +400k); [ -z "$big" ] || { echo "over 400 KB: $big" 
 # A generous limit: the page itself is light, and visitors load only the scenes and films they press.
 # Our own limit, a tenth above what all demos need: whoever only reads the page loads none of them.
 kb=$(du -sk "$out" | cut -f1); [ "$kb" -lt 58368 ] || { echo "the site is over 57 MB: $kb KB" >&2; exit 1; }
-echo "$out ($kb KB) for $a"
+# Hosts such as GitHub's pages pack .wasm on the way, and Chrome keeps the compiled game for the next visit only of a file that comes as it is. The packed ones stay beside them,
+# for a host that does not (site/player.html). They count for nobody: a visitor gets one of the two.
+find "$out/demo" -name '*.wasm.gzip' | while read -r f; do gzip -dc "$f" > "${f%.gzip}"; done
+echo "$out ($kb KB, and the unpacked games) for $a"
