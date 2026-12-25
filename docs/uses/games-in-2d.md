@@ -149,6 +149,26 @@ tools/bones check
 
 `tools/bones sprite check my_post` looks at all pictures and maps of the game at once, and says what is wrong and what to do.
 
+**Cards, icons, miniatures: stills, not clips.** Pictures whose names differ only in a number, `ruby-1.png` and `ruby-3.png`, become a clip `ruby`. The word `static` keeps each a picture of its own:
+`tools/bones sprite pack games/NAME/assets/ruby-1.png,games/NAME/assets/ruby-3.png --with static --save games/NAME/assets/cards.png`. Load `cards.json`; `sprite.Actor.new("ruby-3").sprite(look)` is the card.
+Many versions of one 3D recipe come into such a sheet from a list, one variant a line. This is `build/lanterns.txt`:
+```
+# name      what differs from the recipe
+iron-6      sides=6
+iron-4      sides=4                  # a square one
+red-6       frame=#a03028
+red-side    frame=#a03028 view="90 5"
+green-8     sides=8 frame=#2f6b45 trim=#c8ccd4
+```
+```sh
+tools/bones model view lantern --variants build/lanterns.txt --size 200x280 --save build/lanterns.png
+```
+```
+5 variants, 4 models built, 200 x 280 each, in a static sheet of 1024 x 282: iron-6, iron-4, red-6, red-side, green-8
+saved build/lanterns.png
+```
+`tools/bones model guide variants` says what may stand in a list.
+
 **4. Leave the game running and save.** Pictures and maps change in the open window a moment after you save them. A file that is broken or half written keeps the last good one, and the log says what is wrong with it.
 
 ## Flat play in a 3D world

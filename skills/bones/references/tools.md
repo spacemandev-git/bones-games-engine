@@ -23,6 +23,8 @@ Run from the engine folder. `tools/bones help COMMAND` prints every option; an M
 | Who plays better, yours or ours | `tools/bones bench run start_third` |
 | A figure, from all sides | `tools/bones character sheet ranger` |
 | The user's own sprites and maps | `tools/bones sprite show FILE`; `tools/bones sprite check NAME` says what is wrong with all of a game's, and what to do |
+| Cards, icons and other stills in one sheet | `tools/bones sprite pack A.png,B.png --with static --save games/NAME/assets/cards.png`; without `static`, `ruby-1` and `ruby-3` become a clip `ruby` |
+| One model recipe in many colours, sizes or views | `tools/bones model view RECIPE --variants LIST --save games/NAME/assets/all.png`, or `model export … --save FOLDER`; the list: `tools/bones model guide variants` |
 | Texts a language of the game lacks | `tools/bones words NAME --lang ar` |
 | What a model file holds, and what was left out | `tools/bones assets info FILE` |
 | Everything before others play it | `tools/bones preflight NAME` |
