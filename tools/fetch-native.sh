@@ -86,5 +86,5 @@ if [ "$d" = linux ]; then
   echo "SDL gets windows from:$video; sound from:$audio"
   case "$video" in *WAYLAND*) ;; *) echo "without Wayland: on a Wayland desktop games run through XWayland" ;; esac
 fi
-cmake --build "$tmp/b" -j "$(getconf _NPROCESSORS_ONLN)" >/dev/null && cmake --install "$tmp/b" >/dev/null
+cmake --build "$tmp/b" -j "$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >/dev/null && cmake --install "$tmp/b" >/dev/null
 echo "SDL $v ready in third_party/sdl3/$d"
