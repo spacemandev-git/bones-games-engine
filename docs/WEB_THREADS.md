@@ -125,6 +125,11 @@ supplies them (`tools/wasm-ld-threads.sh`, `tools/wasm/`), without touching the 
    starts no thread. `par.team` does one chunk per call;
    `threads.mjs after` finds it by name in the linked file and puts `bones_team` of `threads.c` in its place.
 
+**A fault of Safari** (WebKit 26.2 on macOS 26.2; not in the WebKit 26.4 of Playwright, nor in Firefox 150): when one thread makes shared memory larger, `memory.copy` and
+`memory.fill` in the others go on with the old size and trap with "Out of bounds memory access" beyond it. Plain reads and writes are right. Every helper tries for
+it at its birth, with a small memory of its own (`HELPER` in `host.js`). Where the fault is, the game runs on one thread and the console says `threads here lose the
+size of shared memory`; it ends by itself when the browser is mended. The worker is not touched by it.
+
 Each step refuses anything it does not know exactly: an object that is no bitcode, another list of features, `par.team` missing or with
 other arguments. Then the build says so in one line, `GAME runs on one thread in browsers: threads: …`, and ships `game.wasm` alone.
 Expect that after an update of Blood, and run `node tools/test-threads.mjs`.
@@ -155,7 +160,8 @@ and the console says `[bones] a helper stopped:` with the reason and the place.
 - `node tools/test-threads.mjs`: 25 scenarios on 1, 2, 4 and 8 threads against one, tick by tick; a helper that traps; refusals of the link step;
   `threads.o` against `threads.c`. With `tools/same.sh`, which compares native and wasm, that makes native = wasm = wasm with threads.
 - `node tools/test-web-threads.mjs`: every way back to one thread in Chromium, and the hashes in Chromium, Firefox and WebKit where
-  Playwright has them. Tried: Chromium, Firefox 150 and WebKit 26.4 on Linux. Not tried: Safari on a Mac or a phone.
+  Playwright has them. Tried: Chromium, Firefox 150 and WebKit 26.4 on Linux and on a Mac.
+  The WebKit of macOS 26.2 was tried by hand with voyage. Not tried: the Safari program itself, and a phone.
   Also every way back from the worker to the page.
 - `node tools/test-web-host.mjs [PART] [page|worker]`: what a browser gives a game, each case on the page and in a worker.
 - `node tools/test/webgl.mjs GAME 120 --ways`: the same frame on the page and in a worker, pixel by pixel. `node tools/test/ways.mjs`: plays the demos in both.

@@ -55,6 +55,9 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - The web site draws its 3D demos with at most the pixels of a full HD screen on fine displays such as a MacBook's, less than half of what it drew before: the meadow is smooth from its first second, and the title of The Last Lamps holds 60 pictures a second. A demo that stays under 45 gets a smaller picture, and has its pixels back when that does not help.
 
 ### Fixed
+- Safari 26.2 stopped games on several threads with "Unreachable code" while a world was built. It has a fault with shared memory that grows; where a browser has it, the game now runs on one thread (`docs/WEB_THREADS.md`).
+- When a helper thread stops, its reason reaches the console.
+- Safari: what a game copies (`Host.clip_set`, the link in the lobby) reaches the clipboard, as the key or button is let go. It was refused before, without a word.
 - `pilot`, `tools/bones record` and `tools/bones players`: a key that jumps is learnt as one also where the try ends at a wall. It passed for a key that stops the game, and was never pressed again; in `games/show_players` nobody jumped.
 - `ui`: the check of a screen (`Ui.check`, `preflight`) no longer says of an empty line of text that it has no room.
 - Rooms: whoever cannot reach the next host goes on alone after a few seconds. A guest who had just come waited 20 seconds for each of them, and for ever on a machine whose pictures took longer than a second.
