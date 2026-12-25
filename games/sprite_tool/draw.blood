@@ -1,0 +1,102 @@
+namespace sprite_tool
+
+// `sprite draw`: a drawing recipe as a picture or a sheet, and a preview to look at.
+
+/// Many pictures as one set. Each is a clip of its own, so that a game finds it by its name, also `ruby-1` beside `ruby-3`.
+fn drawn_set(d: draw.Drawing) -> art.Set {
+    let s = art.Set { name: d.name.clone() }
+    for i in 0..d.pictures.len() {
+        let p = d.pictures[i]
+        s.w = std.num.max(s.w, p.w)
+        s.h = std.num.max(s.h, p.h)
+        s.frames.push(art.Frame { name: p.name.clone(), picture: sprite.Art { w: p.w, h: p.h, px: p.px.clone() }, w: p.w, h: p.h, px: p.pivot_x, py: p.pivot_y })
+        s.clips.push(sprite.Clip { name: p.name.clone(), poses: [i.to_u32()] })
+    }
+    s
+}
+/// The sheet with its data; one picture stays exactly as large as it is.
+fn sheet_with(d: draw.Drawing, file: str) -> (sprite.Art, str) fails { Failed } {
+    if d.pictures.len() != 1 { return art.pack([drawn_set(d)], file) catch { e => fail Failed { why: "${e.message}; draw it with a smaller size, or fewer frames in one recipe" } } }
+    let p = d.pictures[0]
+    let name = std.json.encode<str>(p.name.clone())
+    let (w, h) = (p.w, p.h)
+    (sprite.Art { w, h, px: p.px.clone() }, "{ \"frames\": {\n  $name: { \"frame\": { \"x\": 0, \"y\": 0, \"w\": $w, \"h\": $h }, \"rotated\": false, \"trimmed\": false, \"spriteSourceSize\": { \"x\": 0, \"y\": 0, \"w\": $w, \"h\": $h }, \"sourceSize\": { \"w\": $w, \"h\": $h }, \"duration\": 100, \"pivot\": { \"x\": ${p.pivot_x / w.to_f32()}, \"y\": ${p.pivot_y / h.to_f32()} } }\n}, \"animations\": {\n  $name: [$name]\n}, \"meta\": { \"image\": ${std.json.encode<str>(file.clone())}, \"size\": { \"w\": $w, \"h\": $h }, \"scale\": \"1\" } }\n")
+}
+/// All pictures over squares that show what is clear, under their names.
+fn preview(d: draw.Drawing) -> sprite.Art {
+    let (w, h): (i32, i32) = (1, 1)
+    for p in d.pictures {
+        w = std.num.max(w, p.w)
+        h = std.num.max(h, p.h)
+    }
+    let n = d.pictures.len().to_i32()
+    // As many beside each other as gives the largest pictures in about 1800 x 1400 pixels.
+    let (across, best): (i32, f32) = (1, 0.0)
+    for c in 1..=n {
+        let rows = (n + c - 1) / c
+        let k = ((1800 / c - 8).to_f32() / w.to_f32()).min((1400 / rows - 22).to_f32() / h.to_f32())
+        if k > best {
+            best = k
+            across = c
+        }
+    }
+    let k = if best >= 1.0 { best.floor().min(8.0) } else { best.max(0.02) }
+    let rows = (n + across - 1) / across
+    let (cw, ch) = (std.num.max((w.to_f32() * k).round().to_i32(), 1), std.num.max((h.to_f32() * k).round().to_i32(), 1))
+    let a = sprite.Art.new(across * (cw + 8) + 8, rows * (ch + 22) + 8)
+    a.rect(0, 0, a.w, a.h, ui.rgb(PAPER))
+    for i in 0..n {
+        let p = d.pictures[i.to_u64()]
+        let (left, top) = (8 + i % across * (cw + 8), 8 + i / across * (ch + 22))
+        let (tw, th) = (std.num.max((p.w.to_f32() * k).round().to_i32(), 1), std.num.max((p.h.to_f32() * k).round().to_i32(), 1))
+        for y in 0..th { for x in 0..tw {
+            a.set(left + x, top + y, ui.rgb(if (x / 8 + y / 8) & 1 == 0 { 0x3a3546 } else { 0x433e50 }))
+            // The mean of all pixels that fall on this one, weighed by their alpha.
+            let (x0, y0) = (x * p.w / tw, y * p.h / th)
+            let (x1, y1) = (std.num.max((x + 1) * p.w / tw, x0 + 1), std.num.max((y + 1) * p.h / th, y0 + 1))
+            let (sum, count): ([u64; 4], u64) = ([0, 0, 0, 0], ((x1 - x0) * (y1 - y0)).to_u64())
+            for v in y0..y1 { for u in x0..x1 {
+                let o = ((v * p.w + u) * 4).to_u64()
+                let alpha = p.px[o + 3].to_u64()
+                for q in 0..3u64 { sum[q] += p.px[o + q].to_u64() * alpha }
+                sum[3] += alpha
+            } }
+            if sum[3] == 0 { continue }
+            let all = sum[3].to_f32() * 255.0
+            a.blend(left + x, top + y, ui.Color { r: sum[0].to_f32() / all, g: sum[1].to_f32() / all, b: sum[2].to_f32() / all, a: sum[3].to_f32() / (count.to_f32() * 255.0) })
+        } }
+        let words = p.name.clone()
+        while words.len() * 8 > cw.to_u64() && words.len() > 1 { words = words[0..words.floor_char_boundary(words.len() - 1)].clone() }
+        let _ = write(mut a, left, top + ch + 4, 2, words, ui.rgb(FAINT))
+    }
+    a
+}
+/// A few names: all of a short list, the first and last of a long one.
+fn some_names(d: draw.Drawing) -> str {
+    let names = [p.name.clone() for p in d.pictures]
+    if names.len() <= 60 { std.text.join(names, ", ") } else { "${std.text.join(names[0..40].to_vec(), ", ")}, … ${names[names.len() - 1]}" }
+}
+/// `draw RECIPE [SETTINGS] [out=FILE.png] [save=FILE.png] [bare]`: the settings are one word.
+fn draw_file(a: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { Failed } {
+    let (out, keep, settings, bare) = ("", "", "", false)
+    for w in a[2..a.len()] {
+        if w.starts_with("out=") { out = w[4..w.len()].clone() } else if w.starts_with("save=") { keep = w[5..w.len()].clone() } else if w == "bare" { bare = true } else { settings.push(" $w") }
+    }
+    if out.is_empty() && keep.is_empty() { fail Failed { why: "sprite draw RECIPE [\"key=value …\"] [bare] out=PICTURE.png save=SHEET.png: name one of the two files, or both" } }
+    if !keep.is_empty() && !keep.ends_with(".png") { fail Failed { why: "$keep must end with .png; its data goes beside it as .json" } }
+    let text = std.text.from_utf8_slice(load(a[1])?) catch { _ => fail Failed { why: "${a[1]} is not text; see: sprite guide" } }
+    let d = draw.pictures(text, settings) catch { e => fail Failed { why: "${a[1]}:\n${e.text}" } }
+    let one = d.pictures.len() == 1
+    let p = d.pictures[0]
+    say("${d.name}: ${if one { "one picture" } else { "${d.pictures.len()} pictures" }} of ${p.w} x ${p.h}${if one && p.name == d.name { "" } else { ": ${some_names(d)}" }}")
+    for n in d.notes { say("  note: $n") }
+    if !keep.is_empty() {
+        let name = std.path.normalize(keep).split("/")
+        let (picture, data) = sheet_with(d, name[name.len() - 1])?
+        let to = "${keep[0..keep.len() - 4]}.json"
+        save(keep, png(picture)?)?
+        save(to, std.bytes.of_str(data))?
+        say("$keep, ${picture.w} x ${picture.h} pixels with clear ground, and $to: where each picture lies")
+    }
+    if !out.is_empty() { save(out, png(if bare { sheet_with(d, "")?.0 } else { preview(d) })?)? }
+}
