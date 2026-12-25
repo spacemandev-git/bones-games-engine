@@ -2,6 +2,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import { spawnSync } from 'node:child_process'
+import { join } from 'node:path'
 import { started } from '../web-start.mjs'
 
 /// A page whose text and game are what `see` says.
@@ -16,3 +18,5 @@ test('a page that dies ends the wait', async () => {
   // The question that was on its way fails as well: what is told is the death.
   let dead; const q = page(() => { if (dead) throw Error('Target crashed'); return {} }); setTimeout(() => { dead = true; setTimeout(() => q.emit('crash'), 20) }, 50); assert.match(await quick(() => started(q)), /^the page has died/)
 })
+// The bench puts its marks into the text of host.js, so whoever changes that text there hears of it here and not in the middle of a measurement.
+test('the bench of the worker finds its marks in host.js', () => { const r = spawnSync('node', [join(import.meta.dirname, '../../bench-worker.mjs'), '--marks'], { encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr) })
