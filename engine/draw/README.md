@@ -49,8 +49,8 @@ All come into one static sheet, each under the name of its variant; a recipe wit
 
 **Shared parts**: `use parts/frame.draw` takes the shapes, params and colours of another recipe, and its other parts as one shape, `back: frame title="Lion"`. So a frame for a hundred cards is written once. `tools/bones sprite guide use` tells how. This package opens no files; whoever draws hands them over:
 ```blood
-let files = model.collect("cards/lion.draw", draw.language()) { name => read_text(name) }   // your |str| -> Option<str>
-let d = draw.paint(draw.read_files("cards/lion.draw", files)?, "size=256")?
+let (name, files) = model.read_recipe("cards/lion.draw", "", draw.language(), [""])   // from disk; model.collect takes a reader of your own
+let d = draw.paint(draw.read_files(name, files)?, "size=256")?
 ```
 
 In code:

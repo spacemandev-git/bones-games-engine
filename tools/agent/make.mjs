@@ -186,7 +186,7 @@ export const MAKE = {
       if (a.do === 'draw') {
         const w = need(a, 'what', 'a recipe file; bones sprite guide says how to write one'), f = source('sprite', /[/\\]/.test(w) ? w : './' + w), to = a.save && saving(a.save, '.png'), out = shot(ctx, 'draw', a.out)
         const list = a.variants === undefined ? [] : [`variants=${listOf(a.variants, 'bones sprite guide variants')}`]
-        const r = await program(ctx, 'sprite_tool', ['draw', f, a.with ?? '', ...a.transparent ? ['bare'] : [], ...list, `--choice=${choiceFile(ctx, { recipe: f, save: to, style: a.style })}`, `out=${out}`, ...to ? [`save=${to}`] : []]); return r.code ? answer(r) : answer(r, [out], to)
+        const r = await program(ctx, 'sprite_tool', ['draw', f, a.with ?? '', ...a.transparent ? ['bare'] : [], ...list, `--choice=${choiceFile(ctx, { recipe: f, save: to, style: a.style })}`, `out=${out}`, ...to ? [`save=${to}`] : []], home()); return r.code ? answer(r) : answer(r, [out], to)
       }
       if (a.variants !== undefined) throw new Refusal(`"${a.do}" takes no --variants`, 'bones sprite draw RECIPE --variants LIST draws a recipe once for each variant')
       const w = need(a, 'what', 'a file such as games/NAME/assets/hero.aseprite'), art = w => /^[\w-]+$/.test(w) && existsSync(join(ROOT, 'games', w)) ? artOf(w, a.do === 'check') : [source('sprite', /[/\\]/.test(w) ? w : './' + w)]
@@ -207,7 +207,7 @@ export const MAKE = {
       const own = `--choice=${choiceFile(ctx, { game: a.game && game(a.game) })}`; if (a.do === 'list') return answer(await program(ctx, 'style_tool', ['list', own]))
       if (a.do === 'show') return answer(await program(ctx, 'style_tool', ['show', need(a, 'what', 'a name; bones style list has them'), own]))
       const out = shot(ctx, 'styles', a.out), of = (k, f) => a[k] ? source('', /[/\\]/.test(a[k]) ? a[k] : './' + a[k]) : join(ROOT, 'library/styles/samples', f)
-      const r = await program(ctx, 'style_tool', ['sheet', out, of('map', 'map.draw'), of('card', 'card.draw'), of('figure', 'figure.txt'), ...a.what ? [a.what] : [], own]); return r.code ? answer(r) : answer(r, [out])
+      const r = await program(ctx, 'style_tool', ['sheet', out, of('map', 'map.draw'), of('card', 'card.draw'), of('figure', 'figure.txt'), ...a.what ? [a.what] : [], own], home()); return r.code ? answer(r) : answer(r, [out])
     }
   },
   sound: {

@@ -41,7 +41,7 @@ seat: cylinder 0.2 0.04 at=(0,0.5,0) round=0.012 mat=oak
 ring i 3 r=0.13
   leg: cylinder 0.018 from=(0,0,0) to=(-0.03,0.49,0) mat=walnut
 ```
-Several recipes with one body: put it as a `shape` with its params into a file of its own, and write `use parts/crest.txt`, `param value=3 field=red`, `it: crest` (`bones model guide use`; never copy the text). `use barrel` brings a library model as a shape. `bones model params FILE` lists what `--with` can set: numbers, words, colours, texts in quotes.
+Several recipes with one body: put it as a `shape` with its params into a file of its own, and write `use parts/crest.txt`, `param value=3 field=red`, `it: crest` (`bones model guide use`; never copy the text). `use barrel` brings a library model as a shape. `bones model params FILE` lists what `--with` can set: numbers, words, colours, texts in quotes. Drawings `use` each other the same way: `use parts/frame.draw`, `back: frame title="Lion"` (`bones sprite guide use`).
 
 For an icon, a sprite or a page: `tools/bones model view stool.txt --transparent --out build/stool.png` writes the model alone as RGBA, without ground, backdrop and shadow.
 For a drawn look: `tools/bones model view stool.txt --ink "steps=3 line=3 inner=1.5"`, or `--ink paper` for layers of paper; widths are in pixels of the picture, so give its `--size`. `guide ink` has the rest.
