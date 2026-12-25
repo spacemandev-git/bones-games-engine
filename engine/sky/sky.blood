@@ -56,6 +56,8 @@ const DROPS: f32 = 40000.0
 const BOLT: u32 = 128 + 9 * 14
 /// Metres after which cloud noise repeats exactly.
 const DRIFT: f64 = 213200.0
+/// Pictures between two of the sky around, where the processor draws.
+const SOFT_REST: u32 = 32
 const MAP_TILE: f64 = 96000.0
 
 /// Atmosphere, clouds, fog and stars. Each frame:
@@ -92,6 +94,8 @@ pub struct Sky {
     fine: rhi.Texture
     weather: rhi.Texture
     heaps: rhi.Texture
+    /// `rhi.Caps.software`.
+    soft: bool = false
     galaxy: rhi.Texture
     stars: rhi.Buffer
     star_count: u32
@@ -179,7 +183,7 @@ fn tex3(w: u32, h: u32, d: u32, mips: u32, format: rhi.Format) -> rhi.Texture ne
 fn level(t: rhi.Texture, dim: rhi.Dim, mip: u32) -> rhi.View needs { rhi.Host } { rhi.view(t, rhi.ViewDesc { dim, mip, mips: 1 }) }
 
 /// Fills the textures that never change. One submit, before the first frame.
-fn bake(shape: rhi.Texture, fine: rhi.Texture, weather: rhi.Texture, heaps: rhi.Texture, galaxy: rhi.Texture) needs { rhi.Host } {
+fn bake(shape: rhi.Texture, fine: rhi.Texture, weather: rhi.Texture, heaps: rhi.Texture, galaxy: rhi.Texture, less: u32) needs { rhi.Host } {
     let s = rhi.shader(BAKE)
     let c = rhi.Cmd.new()
     let blobs = rhi.buffer_f32(heap_data(), rhi.BUF_STORAGE)
@@ -189,27 +193,28 @@ fn bake(shape: rhi.Texture, fine: rhi.Texture, weather: rhi.Texture, heaps: rhi.
     let with_blobs = rhi.layout([rhi.Slot.image_write(0, rhi.COMPUTE, d3, rhi.Format.RGBA8), rhi.Slot.read(2, rhi.COMPUTE)])
     let from3 = rhi.layout([rhi.Slot.image_write(0, rhi.COMPUTE, d3, rhi.Format.RGBA8), rhi.Slot.texture(3, rhi.COMPUTE, d3)])
     c.compute(0)
-    for j in [(shape, SHAPE_SIZE, "shape_noise"), (fine, FINE_SIZE, "fine_noise")] {
+    let (shape_size, fine_size) = (SHAPE_SIZE / less, FINE_SIZE / less)
+    for j in [(shape, shape_size, "shape_noise"), (fine, fine_size, "fine_noise")] {
         c.pipeline(rhi.compute(s, j.2, [into3]))
         c.group(0, rhi.group(into3, [rhi.Bind.view(0, level(j.0, d3, 0))]))
         c.dispatch(j.1 / 4, j.1 / 4, j.1 / 4)
     }
     let halve = rhi.compute(s, "halve", [from3])
     c.pipeline(halve)
-    for j in [(shape, SHAPE_SIZE, SHAPE_LEVELS), (fine, FINE_SIZE, FINE_LEVELS)] { for m in 1..j.2 {
+    for j in [(shape, shape_size, SHAPE_LEVELS), (fine, fine_size, FINE_LEVELS)] { for m in 1..j.2 {
         let n = std.num.max((j.1 >> m) / 4, 1)
         c.group(0, rhi.group(from3, [rhi.Bind.view(0, level(j.0, d3, m)), rhi.Bind.view(3, level(j.0, d3, m - 1))]))
         c.dispatch(n, n, n)
     } }
     c.pipeline(rhi.compute(s, "heaps", [with_blobs]))
     c.group(0, rhi.group(with_blobs, [rhi.Bind.view(0, level(heaps, d3, 0)), rhi.Bind.buffer(2, blobs)]))
-    c.dispatch(SHAPE_SIZE / 4, SHAPE_SIZE / 4, SHAPE_SIZE / 4)
+    c.dispatch(shape_size / 4, shape_size / 4, shape_size / 4)
     c.pipeline(rhi.compute(s, "weather_map", [into2]))
     c.group(0, rhi.group(into2, [rhi.Bind.texture(1, weather)]))
-    c.dispatch(128, 128, 1)
+    c.dispatch(128 / less, 128 / less, 1)
     c.pipeline(rhi.compute(s, "milky_way", [into2]))
     c.group(0, rhi.group(into2, [rhi.Bind.texture(1, galaxy)]))
-    c.dispatch(128, 64, 1)
+    c.dispatch(128 / less, 64 / less, 1)
     c.end()
     let _ = c.submit()
 }
@@ -227,12 +232,16 @@ pub fn Sky.new(mut f: gfx.Frame, desc: SkyDesc) -> Sky needs { rhi.Host } {
     let trans = tex2(256, 64, hdr)
     let multi = tex2(32, 32, hdr)
     let view_tex = tex2(256, 144, hdr)
-    let shape = tex3(SHAPE_SIZE, SHAPE_SIZE, SHAPE_SIZE, SHAPE_LEVELS, rhi.Format.RGBA8)
-    let fine = tex3(FINE_SIZE, FINE_SIZE, FINE_SIZE, FINE_LEVELS, rhi.Format.RGBA8)
-    let weather = tex2(1024, 1024, rhi.Format.RGBA8)
-    let heaps = tex3(SHAPE_SIZE, SHAPE_SIZE, SHAPE_SIZE, 1, rhi.Format.RGBA8)
-    let galaxy = tex2(1024, 512, rhi.Format.RGBA8)
-    bake(shape, fine, weather, heaps, galaxy)
+    // A processor that draws would bake the full noise for six seconds.
+    let soft = rhi.caps().software
+    let less: u32 = if soft { 4 } else { 1 }
+    let desc = if soft { SkyDesc { shadow_size: std.num.max(desc.shadow_size / 2, 64), ..desc } } else { desc }
+    let shape = tex3(SHAPE_SIZE / less, SHAPE_SIZE / less, SHAPE_SIZE / less, SHAPE_LEVELS, rhi.Format.RGBA8)
+    let fine = tex3(FINE_SIZE / less, FINE_SIZE / less, FINE_SIZE / less, FINE_LEVELS, rhi.Format.RGBA8)
+    let weather = tex2(1024 / less, 1024 / less, rhi.Format.RGBA8)
+    let heaps = tex3(SHAPE_SIZE / less, SHAPE_SIZE / less, SHAPE_SIZE / less, 1, rhi.Format.RGBA8)
+    let galaxy = tex2(1024 / less, 512 / less, rhi.Format.RGBA8)
+    bake(shape, fine, weather, heaps, galaxy, less)
     let cube = rhi.texture(rhi.TextureDesc { w: CUBE, h: CUBE, layers: 6, format: hdr, usage: image })
     let shadow = tex2(desc.shadow_size, desc.shadow_size, hdr)
     let dummy = tex2(1, 1, hdr)
@@ -284,6 +293,7 @@ pub fn Sky.new(mut f: gfx.Frame, desc: SkyDesc) -> Sky needs { rhi.Host } {
         fine
         weather
         heaps
+        soft
         galaxy
         stars: rhi.buffer_f32(stars, rhi.BUF_STORAGE)
         star_count: (stars.len() / 8).to_u32()
@@ -644,7 +654,7 @@ fn Sky.pace(mut s: Sky, v: View, layers: [CloudLayer], dt: f32) {
     let busy = !s.kept || s.flash.strength > 0.0 || mood != s.mood || !alike(s.clear, s.cleared) || speed > (s.floor - v.eye.y) * DRIFT_MOST
     s.quiet = if busy { 0 } else { std.num.min(s.quiet + 1, QUIET) }
     s.mood = mood
-    s.facing_due = s.quiet < QUIET || s.moments % 4 == 0
+    s.facing_due = if s.soft { s.moments % SOFT_REST == 0 } else { s.quiet < QUIET || s.moments % 4 == 0 }
     s.face = if !s.kept { 0 } else if s.facing_due { (s.face + 1) % 6 } else { s.face }
 }
 /// The light is the same to the eye. Handing out the old one then spares gfx a new capture of the sky in every frame.
