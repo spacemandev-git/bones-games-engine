@@ -1,0 +1,69 @@
+namespace gfx
+
+// Clouds in front of things, water, glass and particles are drawn in a pass of their own, the late one, because some of them read the finished scene. That pass
+// begins by reading back every sample that the opaque one wrote: on GPUs that draw tile by tile, Apple's and those of phones, half a millisecond at 1080p on an M4.
+// Often nothing in a picture needs it. Whoever records a frame then goes back to where the opaque pass was left and draws what is left there:
+//
+//     let seam = f.seam(c)                              // before the opaque pass ends
+//     c.end()
+//     f.begin_late(mut c)
+//     let bare = c.words.len()
+//     …                                                 // whatever a game draws by itself
+//     if seam is .Some(at) && f.rejoins() && c.words.len() == bare {   // and all that follows can do without the finished scene
+//         f.rejoin(mut c, at)
+//         …                                             // blended things, over the solid ones
+//         c.end()
+//         f.skip_late(mut c)
+//     } else { …; c.end() }
+//     f.finish(mut c)
+
+/// For the last moment of the opaque pass: where the frame can come back to with `rejoin`. None when `c` is not in that pass, or when labels, motion or `Post.taa` need the
+/// late one for themselves.
+pub fn Frame.seam(f: Frame, c: rhi.Cmd) -> Option<u64> { if f.track.on { .None } else { opaque_end(c, f.ms_color.view().id) } }
+/// False while something reads the finished scene that whoever records the frame does not know of: a shader of a game's own effect or compute pass, or a group that holds
+/// `scene_color`. See `rhi.Caps.reads_scene`. The late pass then has to stay, for with it that picture is made.
+pub fn Frame.rejoins(f: Frame) -> bool needs { rhi.Host } { !f.track.on && !rhi.caps().reads_scene }
+/// The end of `c`, when that lies in the pass that began by clearing the scene.
+fn opaque_end(c: rhi.Cmd, scene: u32) -> Option<u64> {
+    let at = scene_pass(c, scene) ?? c.words.len()
+    if at == c.words.len() || c.words[at + 4] == 0 { return .None }
+    while at < c.words.len() {
+        if c.words[at] == 12 { return .None }
+        at = command_end(c.words, at)
+    }
+    .Some(at)
+}
+/// Takes back what was recorded since `seam`, and goes on in the opaque pass. What is drawn now may be blended. It finds no `bones_scene_color`, and `bones_scene_depth`
+/// only in the way that `recalls` says. End the pass, then `skip_late`.
+pub fn Frame.rejoin(f: Frame, mut c: rhi.Cmd, seam: u64) {
+    c.back_to(seam)
+    f.level_cover(mut c)
+    c.group(0, f.early)
+    f.watch(mut c)
+}
+/// Whether the opaque pass finds the depth of the last picture beside its occlusion, in `bones_ao_map`: not in the first one, after `cut` or another leap of the camera,
+/// after a change of size, nor when the last picture had neither occlusion nor anything else that asked for its depth. A shader for both passes tells them apart by the
+/// size of `bones_scene_depth`, which is that of the picture in the late pass only; `Environment.mirror` lends the opaque one another texture there, and this is false.
+pub fn Frame.recalls(f: Frame) -> bool { f.recall && !f.track.on && !f.mirrors }
+
+test "a frame can come back to its opaque pass while that is the one being recorded" {
+    let (scene, other) = (rhi.View { id: 7 }, rhi.View { id: 9 })
+    let c = rhi.Cmd.new()
+    assert opaque_end(c, 7) == .None
+    c.render([rhi.Color { view: other, clear: .Some((0.0f32, 0.0f32, 0.0f32, 1.0f32)) }], .None, 0)
+    assert opaque_end(c, 7) == .None
+    c.end()
+    c.render([rhi.Color { view: scene, resolve: other, clear: .Some((0.0f32, 0.0f32, 0.0f32, 1.0f32)) }], .Some(rhi.Depth { view: other, clear: .Some(0.0f32) }), 1)
+    c.draw(3, 1)
+    assert opaque_end(c, 7) == .Some(c.words.len())
+    c.end()
+    assert opaque_end(c, 7) == .None
+    // A second pass over the scene is not the opaque one.
+    c.render([rhi.Color { view: scene }], .Some(rhi.Depth { view: other }), 2)
+    c.draw(3, 1)
+    assert opaque_end(c, 7) == .None
+}
+test "the prelude names the scene only above the place from which shaders are looked through" {
+    let at = PRELUDE.rfind(rhi.PRELUDE_END) ?? 0
+    assert at > 0 && PRELUDE[0..at].contains("bones_scene_color") && !PRELUDE[at..PRELUDE.len()].contains("bones_scene_")
+}

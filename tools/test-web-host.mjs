@@ -131,6 +131,11 @@ const cases = {
   'a picture is taken in a tab that nobody sees': async (g, p) => {
     await g.evaluate(async () => { let k = 0; window.frame = () => { new Float32Array(M.buffer, 100, 1)[0] = ++k > 1e9 ? 1 : 0.4; H.bones_gpu_submit(...words(4000, [1, 1, 0x80000001, 0, 1, 1, new Uint32Array(M.buffer, 100, 1)[0], 0, 0, 0, 0, 0, 0, 0, 0, 0, 12])); H.bones_plat_present() }; const n = bones.frames; await until(() => bones.frames > n + 8 && !bones.busy()) })
     await hide(p, true); await wait(200); const red = await g.evaluate(async () => (await bones.picture()).rgba[0]); await hide(p, false); await p.evaluate(() => { delete document.hidden }); return await g.evaluate(() => { window.frame = null; return errors() }) === 0 && red === 102 || red },
+  'a marked picture is noticed when a group, a view or a copy reads it, not while it is only drawn into': g => g.evaluate(() => {
+    const cap = () => { H.bones_gpu_caps(0, 19); return new Uint32Array(M.buffer, 0, 19)[18] }, tex = () => H.bones_gpu_texture(...words(400, [2, 4, 4, 1, 1, 1, 5, 0x17])), t = tex(), o = tex(), up = x => (0x80000000 | x) >>> 0, L = H.bones_gpu_layout(...words(400, [0, 2, 3, 0, 0, 0])), group = x => H.bones_gpu_group(L, ...words(400, [0, 2, up(x), 0, 0]))
+    H.bones_gpu_heed(t, 1); group(o); H.bones_gpu_submit(...words(400, [1, 1, up(t), 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12])); const drawn = cap(); H.bones_gpu_heed(t, 0); group(t); const free = cap(); H.bones_gpu_heed(t, 1); group(t); const seen = cap()
+    return !drawn && !free && !!seen && bones.errors() === 0 || [drawn, free, seen, bones.errors()].join(' ')
+  }),
   'a pass that goes on where the last one ended is the same pass': async g => g.evaluate(async () => {
     const C = GPUCommandEncoder.prototype, real = C.beginRenderPass; let n = 0; C.beginRenderPass = function (d) { n++; return real.call(this, d) }
     const s = H.bones_gpu_shader(...text(4000, '@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return vec4f(vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 0, 1); } @fragment fn fs() -> @location(0) vec4f { return vec4f(0.2, 0, 0, 0); }')), pipe = H.bones_gpu_render_pipeline(...words(400, [s, s, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 5, 3, 15, 0]), ...text(600, 'vs fs'))

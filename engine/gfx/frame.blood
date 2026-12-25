@@ -48,6 +48,8 @@ pub const MAX_LIGHTS: u64 = 4096
     /// Reflections of the last picture in smooth surfaces (roughness under 0.45), 0..1: wet streets, polished floors. What the
     /// picture does not show comes from the sky or the GI volume as before.
     pub mirror: f32 = 0.0
+    /// Nothing but slow clouds moves in the sky of `Frame.use_sky`: it is captured at a quarter of the pace. A sky sets it itself.
+    pub calm: bool = false
 }
 @derive(Copy) pub struct Light {
     pub pos: math.Vec3
@@ -165,10 +167,18 @@ pub struct Frame {
     lent: Option<SkyViews> = Option.None
     lent_layout: rhi.Layout
     cells: rhi.Texture
-    /// The cells hold lights, or nothing that was ever written.
+    /// The cells are new and hold nothing yet.
     celled: bool = true
+    /// The lights and the camera they were last written for; empty when no light reached the picture.
+    sorted: Vec<f32> = []
     /// The exposure this frame's shaders weigh their light with; 0 while they do not. See `Frame.weighs`.
     weight: f32 = 0.0
+    /// The last picture shows this place from almost here, at this size, and its depth was kept. See `recalls`.
+    recall: bool = false
+    /// Whether the last picture kept its depth beside its occlusion; how often `cut` was called, and how often it had been then.
+    keeps_deep: bool = false
+    cuts: u32 = 0
+    cuts_then: u32 = 0
     /// Draws 1 into the alpha of every sample. See `Frame.level_cover`.
     level: rhi.Pipeline
     /// This frame's light is not weighed, and something may leave its cover in alpha.
@@ -406,7 +416,10 @@ fn Frame.shared_parts(f: Frame) -> Vec<u32> {
 fn Frame.gi_info(f: Frame, g: GiInput) -> rhi.Buffer { if f.inside != 0 && g.far.id != 0 { g.far } else { g.info } }
 fn Frame.group0(f: Frame, color: rhi.Texture, depth: rhi.Texture, cells: rhi.Texture, sky: SkyViews) -> rhi.Group needs { rhi.Host } {
     let gi = f.gi_input ?? f.gi_none
-    rhi.group(f.layout, [
+    // Its own groups are no sign that a game reads the scene.
+    let own = color.id == f.scene_color.id
+    if own { rhi.heed(color, false) }
+    let g = rhi.group(f.layout, [
         rhi.Bind.buffer(0, f.uni),
         rhi.Bind.view(1, f.shadow.view()),
         rhi.Bind.sampler(2, f.cmp),
@@ -425,6 +438,8 @@ fn Frame.group0(f: Frame, color: rhi.Texture, depth: rhi.Texture, cells: rhi.Tex
         rhi.Bind.view(17, sky.clouds),
         rhi.Bind.buffer(18, sky.data),
     ])
+    if own { rhi.heed(color, true) }
+    g
 }
 /// The size of the picture after a scene of `w` x `h`: with `taa` that of the screen, unless a film draws larger.
 fn Frame.shown(f: Frame, w: u32, h: u32) -> (u32, u32) { if f.chain.taa.on && w <= f.out_w && h <= f.out_h { (f.out_w, f.out_h) } else { (w, h) } }
@@ -440,7 +455,10 @@ fn Frame.resize(mut f: Frame, w: u32, h: u32) needs { rhi.Host } {
         f.scene_depth = rhi.texture(rhi.TextureDesc { w, h, format: rhi.Format.R32F, usage: rhi.TEX_RENDER | rhi.TEX_BIND | rhi.TEX_COPY_SRC })
     }
     let shown = f.shown(w, h)
+    // What the frame itself makes of it is no sign that somebody reads it.
+    rhi.heed(f.scene_color, false)
     f.chain.resize(f.mirrors, f.look().ao_apart(h), shown.0, shown.1, w, h, f.ms_color, f.ms_depth, f.scene_color, f.scene_depth)
+    rhi.heed(f.scene_color, true)
     f.regroup()
 }
 /// GPU milliseconds of the passes `gfx` times, from a recent frame. Where passes overlap, no more than the whole frame took.
@@ -599,6 +617,7 @@ pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, camera: Camera, env:
     }
     if rw != f.w || rh != f.h || swap || f.shown(rw, rh) != (f.chain.w, f.chain.h) || f.look().ao_apart(rh) != f.chain.ao_step {
         f.resize(rw, rh)
+        f.keeps_deep = false
     } else if f.chain.ao_was.id != 0 {
         f.chain.drop_old_ao()
         f.regroup()
@@ -606,6 +625,9 @@ pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, camera: Camera, env:
     if f.made_of != f.shared_parts() { f.regroup() }
     f.chain.prepare(f.look())
     f.fit_lens()
+    f.recall = f.index > 0 && f.keeps_deep && f.cuts == f.cuts_then && !is_cut(camera, f.camera)
+    f.keeps_deep = false
+    f.cuts_then = f.cuts
     f.camera = camera
     f.env = env
     let aspect = f.out_w.to_f32() / f.out_h.to_f32()
@@ -680,7 +702,7 @@ pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, camera: Camera, env:
     for c in f.cascades { u.push(c.depth) }
     rhi.write_f32(f.uni, 0, u)
     rhi.write_u32(f.uni, DECALS_AT, [marks, CLUSTER_H + f.store.rows])
-    f.send_lights(lights, n, lit)
+    let sent = f.send_lights(lights, n, lit)
     if env.contact > 0.0 || env.mirror > 0.0 || shaped > 0 {
         let past: Vec<f32> = []
         push_mat(mut past, prev.try_inverse() ?? math.Mat4.IDENTITY)
@@ -715,10 +737,15 @@ pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, camera: Camera, env:
     if metered { c.copy_buffer(f.chain.meter, 0, f.uni, WEIGHT_AT, 4) }
     let key: Vec<f32> = [f.sky_turn]
     for v in [env.zenith, env.horizon, env.ground, env.sun_color, sun] { push4(mut key, v, 0.0) }
-    if !f.guest { f.sky.update(mut c, f.build, key, f.uni, SH_AT) }
-    // Without lights the cells are written once and then rest until there are some again.
-    let lamps = n > 0 || f.celled
-    f.celled = n > 0
+    if !f.guest { f.sky.update(mut c, f.build, key, env.calm, f.uni, SH_AT) }
+    // The cells stay as they are while no light reaches the picture and none did when they were written, and while neither lights nor camera move.
+    let near = View.from(vp, camera.eye, 0.0, OF_CAMERA)
+    let some = lights[0..n].any { l => near.sees(l.pos, l.range * 1.05) }
+    push_mat(mut sent, vp)
+    sent.push(lit.len().to_f32())
+    let lamps = if some { f.celled || sent != f.sorted } else { f.celled || f.sorted.len() > 0 }
+    f.celled = false
+    f.sorted = if some { sent } else { [] }
     if lamps || marks > 0 {
         c.compute(TIMER_CLUSTERS)
         c.group(0, f.build)
@@ -757,7 +784,8 @@ fn Frame.plan_roof(mut f: Frame, fwd: math.Vec3) needs { rhi.Host } {
 }
 /// Plain lights with shadows go first, in slot order, so a shader finds a light's shadow by its index; then the other plain ones,
 /// then those of `shaped.blood`, which carry the number of their shadow.
-fn Frame.send_lights(f: Frame, lights: [Light], n: u64, lit: [u64]) needs { rhi.Host } {
+/// Returns what it wrote for them.
+fn Frame.send_lights(f: Frame, lights: [Light], n: u64, lit: [u64]) -> Vec<f32> needs { rhi.Host } {
     let l: Vec<f32> = Vec.with_capacity(n * 12)
     let first: Vec<bool> = Vec.filled(n, false)
     let shadow: Vec<u64> = []
@@ -792,10 +820,11 @@ fn Frame.send_lights(f: Frame, lights: [Light], n: u64, lit: [u64]) needs { rhi.
         for v in second { l.push(v) }
     }
     if l.len() > 0 { rhi.write_f32(f.lights, 0, l) }
-    if lit.len() == 0 { return }
+    if lit.len() == 0 { return l }
     for _ in info.len()..64 { info.push(0.0) }
     for i in CASCADES.to_u64()..ROOF_VIEW.to_u64() { push_mat(mut info, f.casts[i].vp) }
     rhi.write_f32(f.uni, LAMPS_AT, info)
+    l
 }
 fn push_light(mut l: Vec<f32>, g: Light) {
     push4(mut l, g.pos, std.f32.max(g.range, 0.01))
@@ -917,6 +946,7 @@ pub fn Frame.finish(mut f: Frame, mut c: rhi.Cmd) needs { rhi.Host } {
     f.chain.pair(look)
     f.chain.settle(look, f.env.exposure, f.index <= 1)
     f.chain.finish(mut c, look, f.looks_back, resolved)
+    f.keeps_deep = look.ao > 0.0 || f.looks_back
     // `labels` outlives frames without a request, so that the flow may lead back over them.
     if f.track.on && f.track.labels {
         if !f.book.asked { return }
