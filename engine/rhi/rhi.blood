@@ -7,8 +7,8 @@ namespace rhi
 @derive(Copy, Eq) pub struct Sampler { pub id: u32 = 0 }
 @derive(Copy, Eq) pub struct Shader {
     pub id: u32 = 0
-    /// It calls `bones_weigh`, so what it draws into a scene may be averaged by its weight.
-    pub weighs: bool = false
+    /// Fingerprints of the entry points that call `bones_weigh`: what they draw into a scene may be averaged by its weight. More than eight count as if they did not.
+    pub weighs: [u32; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
 }
 @derive(Copy, Eq) pub struct Layout {
     pub id: u32 = 0
@@ -223,12 +223,7 @@ pub fn sampler(d: SamplerDesc) -> Sampler needs { Host } {
     Sampler { id: Host.sampler([w, w, w, l, l, flag(d.mip_linear), d.compare.code(), d.aniso, zero.to_bits(), d.lod_max.to_bits()]) }
 }
 /// Compiles WGSL. Errors go to `take_error`.
-pub fn shader(wgsl: str) -> Shader needs { Host } { Shader { id: Host.shader(wgsl), weighs: weighs(wgsl) } }
-/// Whether a shader calls `bones_weigh`: the last place that names it is not where it is written down.
-fn weighs(wgsl: str) -> bool {
-    let at = wgsl.rfind("bones_weigh") ?? 0
-    at > 3 && !wgsl[0..at].ends_with("fn ")
-}
+pub fn shader(wgsl: str) -> Shader needs { Host } { Shader { id: Host.shader(wgsl), weighs: weighing(wgsl) } }
 /// Parts of a shader between a line `//#more` and a line `//#end` are left out until somebody calls this, once and for all. A large branch slows a
 /// shader even where it is never taken. Pipelines made before are made again when they are next used, which can cost a hitch: call it early if you can.
 pub fn more() needs { Host } { Host.more() }
@@ -238,7 +233,7 @@ pub fn part(name: str) needs { Host } { Host.part(name) }
 @derive(Eq) pub enum ShaderState { Pending, Ready, Failed { why: str } }
 /// Compiles WGSL written by someone else: mistakes do not reach `take_error`, they are answered by `shader_state`.
 /// Do not build pipelines from it before it is `Ready`.
-pub fn try_shader(wgsl: str) -> Shader needs { Host } { Shader { id: Host.try_shader(wgsl), weighs: weighs(wgsl) } }
+pub fn try_shader(wgsl: str) -> Shader needs { Host } { Shader { id: Host.try_shader(wgsl), weighs: weighing(wgsl) } }
 /// `Pending` lasts a frame or two in browsers. Messages hold `wgsl:LINE:COLUMN`.
 pub fn shader_state(s: Shader) -> ShaderState needs { Host } {
     let v: Vec<u8> = Vec.filled(4096, 0u8)
@@ -328,8 +323,9 @@ pub struct PipelineDesc {
     pub targets: Vec<Target> = []
     pub buffers: Vec<VertexBuffer> = []
 }
-/// For the host: from now on `Caps.plain_scene`.
+/// For the host: from now on `Caps.plain_scene`, or `Caps.cover_scene`.
 const PLAIN: u32 = 256
+const COVERS: u32 = 512
 /// How a pipeline draws into a scene whose alpha holds a weight, which is 1 everywhere while the scene is plain.
 fn in_scene(t: Target, weighs: bool) -> Target {
     match t.blend {
@@ -347,7 +343,6 @@ fn drawn(b: Blend, weighs: bool) -> Target { in_scene(Target { format: Format.RG
 test "blends in a scene leave its weights alone" {
     assert drawn(.Premul, false).blend == .WeighedOver && drawn(.Additive, false).blend == .WeighedAdd && drawn(.Multiply, false).mask == 7
     assert drawn(.None, true).mask == 15 && drawn(.None, false).mask == 7 | PLAIN && drawn(.Alpha, false).mask == 7 | PLAIN
-    assert weighs("fn bones_weigh(c: vec3f) -> vec4f {} fn fs() { return bones_weigh(c); }") && !weighs("fn bones_weigh(c: vec3f) -> vec4f {}") && !weighs("")
 }
 /// Creates a render pipeline. Slow: make them while loading, not while playing.
 pub fn pipeline(d: PipelineDesc) -> Pipeline needs { Host } {
@@ -356,8 +351,9 @@ pub fn pipeline(d: PipelineDesc) -> Pipeline needs { Host } {
     for v in [d.topology.code(), d.cull.code(), 0, d.depth_format.code, flag(d.depth_write), d.depth_cmp.code(), i32_bits(d.depth_bias), d.depth_slope.to_bits(), d.samples, flag(d.alpha_to_coverage), d.targets.len().to_u32()] { w.push(v) }
     let scene = d.samples > 1 && d.layouts.len() > 0 && d.layouts[0].scene && d.targets.len() > 0 && d.targets[0].format.code == Format.RGBA16F.code
     for i in 0..d.targets.len() {
-        let t = if scene && i == 0 { in_scene(d.targets[0], d.fs.weighs) } else { d.targets[i] }
-        for v in [t.format.code, t.blend.code(), t.mask] { w.push(v) }
+        let t = if scene && i == 0 { in_scene(d.targets[0], d.fs.weighs_in(d.fs_entry)) } else { d.targets[i] }
+        let covers = if scene && i == 0 && d.alpha_to_coverage && t.mask & 8 != 0 { COVERS } else { 0 }
+        for v in [t.format.code, t.blend.code(), t.mask | covers] { w.push(v) }
     }
     w.push(d.buffers.len().to_u32())
     for i in 0..d.buffers.len() {
@@ -410,14 +406,16 @@ pub fn destroy_pipeline(p: Pipeline) needs { Host } { Host.destroy(8, p.id) }
     pub compute: bool = true
     /// Some pipeline that draws into the scene of a `gfx.Frame` has a shader without `bones_weigh`. See `gfx.Post.fine_edges`.
     pub plain_scene: bool = false
+    /// Some pipeline with `alpha_to_coverage` draws into the scene of a `gfx.Frame`, and leaves its cover in alpha.
+    pub cover_scene: bool = false
 }
 /// Whether textures of this format can be made here.
 pub fn Caps.holds(c: Caps, f: Format) -> bool { if f.code < 40 { true } else if f.code < 49 { c.bc } else if f.code < 55 { c.astc } else { c.etc2 } }
 /// What this GPU can do.
 pub fn caps() -> Caps needs { Host } {
-    let v: Vec<u32> = Vec.filled(17, 0u32)
+    let v: Vec<u32> = Vec.filled(18, 0u32)
     let _ = Host.caps(mut v)
-    Caps { timestamps: v[1] != 0, max_texture: v[2], storage_buffers: v[3], max_storage_bytes: v[4], uniform_align: v[5], float32_filter: v[7] != 0, bc: v[8] != 0, storage_textures: v[9], sampled_textures: v[10], rays: v[12] != 0, astc: v[13] != 0, etc2: v[14] != 0, compute: v[15] == 0, plain_scene: v[16] != 0 }
+    Caps { timestamps: v[1] != 0, max_texture: v[2], storage_buffers: v[3], max_storage_bytes: v[4], uniform_align: v[5], float32_filter: v[7] != 0, bc: v[8] != 0, storage_textures: v[9], sampled_textures: v[10], rays: v[12] != 0, astc: v[13] != 0, etc2: v[14] != 0, compute: v[15] == 0, plain_scene: v[16] != 0, cover_scene: v[17] != 0 }
 }
 /// Whether this run was started to look through its models (`BONES_MODELS=1`, as `bones preflight` does), and a line about one of them.
 pub fn noting() -> bool needs { Host } { Host.note("") != 0 }

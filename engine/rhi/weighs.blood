@@ -1,0 +1,91 @@
+namespace rhi
+
+// Which entry points of a shader weigh the light they return, as `bones_weigh` in the prelude of `gfx` does. It is told from the text: from each call to the
+// function it stands in, and from there to whoever calls that one. What it does not understand counts as not weighing, which is slower and never wrong.
+
+/// Not found.
+const NOWHERE: u64 = 0xffff_ffff_ffff_ffff
+fn is_word(b: u8) -> bool { b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_' }
+/// A name in 32 bits (FNV-1a), never 0.
+fn fingerprint(name: str) -> u32 {
+    let h: u32 = 2166136261
+    for i in 0..name.len() { h = (h ^ name.byte(i).to_u32()).wrapping_mul(16777619) }
+    h | 1
+}
+fn Shader.weighs_in(s: Shader, entry: str) -> bool {
+    let h = fingerprint(entry)
+    for w in s.weighs { if w == h { return true } }
+    false
+}
+fn in_comment(text: str, at: u64) -> bool {
+    let before = text[0..at]
+    let line = before.rfind("\n") ?? 0
+    if before[line..at].contains("//") { return true }
+    let open = before.rfind("/*") ?? NOWHERE
+    open != NOWHERE && !before[open..at].contains("*/")
+}
+/// The function around `at`: where its name begins, and whether it is an entry point for fragments.
+fn around(text: str, at: u64) -> Option<(u64, bool)> {
+    let end = at
+    loop {
+        let f = text[0..end].rfind("fn ") ?? NOWHERE
+        if f == NOWHERE { return .None }
+        end = f
+        if f > 0 && is_word(text.byte(f - 1)) || in_comment(text, f) { continue }
+        let head = text[0..f]
+        let from = std.num.max(head.rfind("}") ?? 0, head.rfind(";") ?? 0)
+        let mark = head[from..f].rfind("@fragment") ?? NOWHERE
+        let entry = mark != NOWHERE && !in_comment(text, from + mark)
+        return .Some((f + 3, entry))
+    }
+}
+fn weighing(wgsl: str) -> [u32; 8] {
+    let found: [u32; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    let n: u64 = 0
+    let first = wgsl.find("fn bones_weigh(") ?? wgsl.len()
+    let text = wgsl[first..wgsl.len()]
+    let names: Vec<str> = ["bones_weigh("]
+    let k: u64 = 0
+    while k < names.len() {
+        let name = names[k].clone()
+        k += 1
+        let from: u64 = 0
+        loop {
+            let i = text[from..text.len()].find(name) ?? NOWHERE
+            if i == NOWHERE { break }
+            let at = from + i
+            from = at + name.len()
+            if at > 0 && is_word(text.byte(at - 1)) || text[0..at].ends_with("fn ") || in_comment(text, at) { continue }
+            if around(text, at) is .Some((begin, entry)) {
+                let end = begin
+                while end < at && is_word(text.byte(end)) { end += 1 }
+                let who = text[begin..end]
+                if entry {
+                    let h = fingerprint(who)
+                    let known = false
+                    for f in found { if f == h { known = true } }
+                    if !known && n < 8 {
+                        found[n] = h
+                        n += 1
+                    }
+                } else {
+                    let call = "$who("
+                    if !(names.any { q => q == call }) { names.push(call) }
+                }
+            }
+        }
+    }
+    found
+}
+
+const WEIGH: str = "fn bones_weigh(c: vec3f) -> vec4f { return vec4f(c, 1); }\n"
+fn told(wgsl: str, entry: str) -> bool { Shader { weighs: weighing("$WEIGH$wgsl") }.weighs_in(entry) }
+test "an entry point weighs its light itself or through what it calls" {
+    let two = "@fragment fn a() -> @location(0) vec4f { return bones_weigh(c); }\n@fragment fn b() -> @location(0) vec4f { return vec4f(c, 1); }"
+    assert told(two, "a") && !told(two, "b")
+    let through = "fn look(c: vec3f) -> vec4f { return bones_weigh(c); }\nfn on(c: vec3f) -> vec4f { return look(c); }\n@fragment\nfn a() -> @location(0) vec4f { return on(c); }\n@fragment fn b() -> @location(0) vec4f { return outlook(c); }"
+    assert told(through, "a") && !told(through, "b") && !told(through, "look")
+    for no in ["", "@fragment fn a() {}", "@fragment fn a() { // bones_weigh(c)\n}", "@fragment fn a() { /* not\nbones_weigh(c) */ }", "@fragment fn a() { my_bones_weigh(c); }"] { assert !told(no, "a") }
+    // Without the function there is nothing to call.
+    assert !Shader { weighs: weighing("@fragment fn a() { bones_weigh(c); }") }.weighs_in("a")
+}
