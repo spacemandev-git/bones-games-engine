@@ -158,9 +158,19 @@ pub struct Sky {
     /// What the picture of the clear sky depends on: as it is now, and as it was when that was last made. See `alike`.
     clear: Vec<f32> = []
     cleared: Vec<f32> = []
+    /// The weather but for its drift, and the pictures since something changed the sky by more than clouds do that pass by: see `Sky.pace`.
+    mood: Vec<f32> = []
+    quiet: u32 = 0
+    /// The face of the cube that is made next, and whether this picture makes one.
+    face: u32 = 0
+    facing_due: bool = true
 }
 /// So many pictures without cloud are still made before the passes for clouds rest: what the last ones left behind has faded by then.
 const FADE: u32 = 16
+/// After so many quiet pictures the light and the reflections of the sky have caught up, and are made at a quarter of the pace. Until then what clouds move is
+/// less than a texel of the cube in a round: `DRIFT_MOST` in radians a second.
+const QUIET: u32 = 90
+const DRIFT_MOST: f32 = 0.02
 
 /// Where the cloud shadow map lies: centre, width, and x / y and z / y of the light it was drawn for.
 @derive(Copy) struct MapPlace { cx: f32 = 0.0, cz: f32 = 0.0, width: f32 = 1.0, sx: f32 = 0.0, sz: f32 = 0.0 }
@@ -572,8 +582,9 @@ pub fn Sky.prepare(mut s: Sky, w: u32, h: u32, v: View) -> gfx.Environment needs
     put(mut u, s.mw.to_f32(), s.mh.to_f32(), (s.mw * 2).to_f32(), (s.mh * 2).to_f32())
     let phase = [(0.0f32, 0.0f32), (1.0f32, 1.0f32), (1.0f32, 0.0f32), (0.0f32, 1.0f32)][(s.index / 2 % 4).to_u64()]
     put(mut u, phase.0, phase.1, d.steps.to_f32(), (s.index % 1024).to_f32())
+    if !s.again { s.pace(v, layers, dt.to_f32()) }
     let move_by = if layers.len() > 0 { layers[0].wind.scale(dt.to_f32()) } else { math.Vec3.ZERO }
-    put3(mut u, move_by, if kept { (s.moments % 6).to_f32() } else { 0.0 })
+    put3(mut u, move_by, if kept { s.face.to_f32() } else { 0.0 })
     let struck = (s.flash.strength - s.last_flash).abs() > 0.002 * std.f32.max(s.flash.strength, s.last_flash)
     s.last_flash = s.flash.strength
     put(mut u, d.air_far, 10.0, if struck { 1.0 } else { 0.0 }, if kept { 1.0 } else { 0.0 })
@@ -599,7 +610,24 @@ pub fn Sky.prepare(mut s: Sky, w: u32, h: u32, v: View) -> gfx.Environment needs
     s.last_south = v.south
     if !s.again && (!kept || s.flash.strength > 0.0 || !steady(s.given, l.env)) { s.given = l.env }
     let g = s.given
-    gfx.Environment { sun_dir: g.sun_dir, sun_color: g.sun_color, zenith: g.zenith, horizon: g.horizon, ground: g.ground, ..l.env }
+    gfx.Environment { sun_dir: g.sun_dir, sun_color: g.sun_color, zenith: g.zenith, horizon: g.horizon, ground: g.ground, calm: s.quiet == QUIET, ..l.env }
+}
+/// Whether this picture makes a face of the cube, and which.
+fn Sky.pace(mut s: Sky, v: View, layers: [CloudLayer], dt: f32) {
+    let h = v.weather.high
+    let mood: Vec<f32> = [h.cover, h.height, h.density, h.angle]
+    let speed: f32 = 0.0
+    for x in layers {
+        for y in [x.cover, x.form, x.base, x.height, x.density] { mood.push(y) }
+        speed = std.f32.max(speed, x.wind.length())
+    }
+    for x in s.placed { for y in [x.pos.x, x.pos.y, x.pos.z, x.size.x, x.size.y, x.size.z, x.turn, x.density] { mood.push(y) } }
+    if dt > 0.0 { speed += v.eye.add(math.Vec3.new((v.east - s.last_east).to_f32(), 0.0, (v.south - s.last_south).to_f32())).distance(s.last_eye) / dt }
+    let busy = !s.kept || s.flash.strength > 0.0 || mood != s.mood || !alike(s.clear, s.cleared) || speed > (s.floor - v.eye.y) * DRIFT_MOST
+    s.quiet = if busy { 0 } else { std.num.min(s.quiet + 1, QUIET) }
+    s.mood = mood
+    s.facing_due = s.quiet < QUIET || s.moments % 4 == 0
+    s.face = if !s.kept { 0 } else if s.facing_due { (s.face + 1) % 6 } else { s.face }
 }
 /// The light is the same to the eye. Handing out the old one then spares gfx a new capture of the sky in every frame.
 fn steady(a: gfx.Environment, b: gfx.Environment) -> bool {
@@ -698,7 +726,7 @@ pub fn Sky.compute(mut s: Sky, f: gfx.Frame, mut c: rhi.Cmd) {
         c.dispatch((s.desc.air_w + 7) / 8, (s.desc.air_h + 7) / 8, 1)
     }
     c.end()
-    if s.again { return }
+    if s.again || !s.facing_due { return }
     c.compute(TIMER_CUBE)
     c.group(0, bind)
     c.group(1, s.shade_group)
