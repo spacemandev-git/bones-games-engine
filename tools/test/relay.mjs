@@ -9,7 +9,8 @@ const exe = process.argv[2] || 'build/relay', sleep = ms => new Promise(r => set
 /// Waits until `done()` holds; false when it does not within `ms`. Generous, for machines that do other work too: who passes never waits that long.
 const until = async (done, ms = 10000) => { for (const t = performance.now(); !done();) { if (performance.now() - t > ms) return false; await sleep(5) } return true }
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) bad++ }
-const usage = p => { const [rss, time] = execFileSync('ps', ['-o', 'rss=,time=', '-p', String(p.pid)], { encoding: 'utf8' }).trim().split(/\s+/), t = time.split(':').map(Number); return { mb: rss / 1024, cpu: t.reduce((a, b) => a * 60 + b, 0) } }
+const usage = p => { if (process.platform === 'win32') { const [mb, cpu] = execFileSync('powershell', ['-NoProfile', '-Command', `$p = Get-Process -Id ${p.pid}; $p.WorkingSet64 / 1MB; $p.TotalProcessorTime.TotalSeconds`], { encoding: 'utf8' }).trim().split(/\s+/).map(s => +s.replace(',', '.')); return { mb, cpu } }
+  const [rss, time] = execFileSync('ps', ['-o', 'rss=,time=', '-p', String(p.pid)], { encoding: 'utf8' }).trim().split(/\s+/), t = time.split(':').map(Number); return { mb: rss / 1024, cpu: t.reduce((a, b) => a * 60 + b, 0) } }
 /// Starts a relay; on another port when the first is taken.
 async function relay(limit, ...set) { for (let i = 0; ; i++) try { return await start(limit, set) } catch (e) { if (i === 20 || !/cannot listen/.test(e.message)) throw e } }
 async function start(limit, set) {

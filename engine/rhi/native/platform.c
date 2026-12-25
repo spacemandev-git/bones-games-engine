@@ -60,6 +60,7 @@ static int32_t open_all(const uint8_t *t, size_t tn, uint32_t w, uint32_t h, uin
   kind = 1; window = SDL_Metal_GetLayer(view);
 #elif defined(_WIN32)
   SDL_PropertiesID P = SDL_GetWindowProperties(win); kind = 2; display = SDL_GetPointerProperty(P, SDL_PROP_WINDOW_WIN32_INSTANCE_POINTER, NULL); window = SDL_GetPointerProperty(P, SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
+  if (!window) { fprintf(stderr, "[bones] window: none of Windows\n"); return -12; }
 #else
   SDL_PropertiesID P = SDL_GetWindowProperties(win); kind = 3; display = SDL_GetPointerProperty(P, SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER, NULL); window = SDL_GetPointerProperty(P, SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, NULL);
   if (!window) { kind = 4; display = SDL_GetPointerProperty(P, SDL_PROP_WINDOW_X11_DISPLAY_POINTER, NULL); window = (void *)(uintptr_t)SDL_GetNumberProperty(P, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0); if (!window) { fprintf(stderr, "[bones] window: neither Wayland nor X11\n"); return -12; } }

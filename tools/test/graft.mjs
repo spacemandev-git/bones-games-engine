@@ -18,7 +18,7 @@ say(print(good[0]) === first, 'the same source gives the same graft')
 { // Also for somebody else: in another folder, with a game of their own beside it and a store that remembers other things.
   // The runner sets BLOOD_DB to an absolute path. The two copies must not share its compiler store.
   const sh = (at, c) => new Promise(r => execFile('sh', ['-c', c], { cwd: at, env: { ...process.env, BLOOD_DB: join(process.cwd(), at, '.blood/test-twin'), BONES_TOOLS_READY: '1' }, maxBuffer: 1 << 26 }, (e, o, x) => r(e ? `failed: ${o}${x}` : o))), g = 'gusty_night'
-  const prints = await Promise.all([['b', ''], ['somebody_with_a_far_longer_name', 'mine']].map(async ([n, game]) => {
+  const prints = await Promise.all([['b', ''], [process.platform === 'win32' ? 'a_longer_name' : 'somebody_with_a_far_longer_name', 'mine']].map(async ([n, game]) => {
     const to = `build/test/twins/${n}`; rmSync(to, { recursive: true, force: true }); mkdirSync(`${to}/build`, { recursive: true }); mkdirSync(`${to}/.blood`)
     let out = await sh('.', `git ls-files -coz --exclude-standard -- engine games organs grafts tools package.lock workspace.blood ':!*/assets/*' | tar cf - --null -T - | tar xf - -C ${to} && cp -R .blood/pkgs ${to}/.blood/ && cp build/graft_tool ${to}/build/`)
     if (game) { mkdirSync(`${to}/games/${game}`); writeFileSync(`${to}/games/${game}/package.blood`, `Package {\n    name: "${game}"\n    src: "."\n}\n`); writeFileSync(`${to}/games/${game}/${game}.blood`, `namespace ${game}\npub fn one() -> u32 { 1 }\n`); out += await sh(to, `tools/blood check ${game}`) }

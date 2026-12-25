@@ -11,13 +11,15 @@
 // Tests are built with optimisation: they then take a sixth of the time, which more than pays for the building, and still trap on overflow and bounds.
 // The packages are dealt to a few compilers. Each has its own store (BLOOD_DB) in .blood/test, for two builds in one store cancel each other.
 // What a kept pass depends on stands in tools/test/rules.mjs. What only ran out of time beside the others is tried once more, alone, and the last line says so.
+// On Windows a command line holds 32,767 characters, so fewer tests go into one call. That makes many short lists, and a store is slow to fill: each compiler there takes the store that is free.
+import './windows.mjs'
 import { spawn, execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync, openSync, closeSync } from 'node:fs'
 import { availableParallelism, freemem, totalmem } from 'node:os'
 import { join, resolve } from 'node:path'
 import * as rules from './test/rules.mjs'; import * as store from './test/store.mjs'
 
-const ROOT = join(import.meta.dirname, '..'), OUT = join(ROOT, 'build/test'), t0 = Date.now(), GB = 2 ** 30, from = process.cwd(), { closure } = rules
+const WIN = process.platform === 'win32', ROOT = join(import.meta.dirname, '..'), OUT = join(ROOT, 'build/test'), t0 = Date.now(), GB = 2 ** 30, from = process.cwd(), { closure } = rules
 process.chdir(ROOT)
 const stop = (why, code = 2) => { console.error(why); process.exit(code) }
 const flags = {}, names = []
@@ -92,7 +94,7 @@ const blood = (how, tests) => ({ how, tests, run: ['tools/blood', ...how, ...tes
 function deal(list, n, label) {
   // Blood reports results at the end of the invocation. Give large suites separate logs and deadlines
   // even on a machine with room for only one compiler. Keep each package together.
-  const groups = Math.max(n, Math.ceil(list.reduce((sum, p) => sum + p.todo.length, 0) / 550))
+  const groups = Math.max(n, Math.ceil(list.reduce((sum, p) => sum + p.todo.length, 0) / (WIN ? 200 : 550)))
   const lanes = Array.from({ length: Math.min(groups, list.length) }, () => ({ ms: 0, list: [] }))
   for (const p of list.toSorted((a, b) => cost(b) - cost(a) || (a.name < b.name ? -1 : 1))) { const l = lanes.reduce((a, b) => b.ms < a.ms ? b : a); l.ms += cost(p); l.list.push(p) }
   return lanes.map((l, i) => { const tests = l.list.flatMap(p => p.todo); return { name: `${label}${i + 1}`, tests, guess: 6 + l.ms / 1000, says: l.list.map(p => p.name).join(' '),
@@ -118,7 +120,7 @@ mkdirSync(OUT, { recursive: true }); const lock = join(OUT, 'running'), alive = 
 try { const p = +readFileSync(lock, 'utf8'); if (p && alive(p)) stop(`process ${p} is testing in this checkout already`) } catch { }
 writeFileSync(lock, `${process.pid}`); process.on('exit', () => rmSync(lock, { force: true }))
 
-const read = j => { try { return readFileSync(j.log, 'utf8') } catch { return '' } }, passed = new Set(), tail = (s, n) => s.trim().split('\n').slice(-n).map(l => l.slice(0, 300)).join('\n')
+const read = j => { try { return readFileSync(j.log, 'utf8').replaceAll('\r\n', '\n') } catch { return '' } }, passed = new Set(), tail = (s, n) => s.trim().split('\n').slice(-n).map(l => l.slice(0, 300)).join('\n')
 /// Whoever fails without a word has failed all the same.
 const silent = j => `it ended with exit code ${j.code} and said nothing`
 const again = [], late = [], loose = new Set(), home = new Map(asked.flatMap(p => p.tests.map(t => [t, p])))
@@ -130,7 +132,7 @@ function judged(j) {
   const s = read(j), { ran, bad, late: over, turns, ok, sure } = rules.results(s), wrong = []; for (const [t, now] of ran) { const was = times[t]; if (!over.has(t) && (was === undefined || Math.abs(now - was) > 500 && (now > was * 3 || now < was / 3))) times[t] = now }
   const slow = j.second || !sure ? [] : [...bad.keys()].filter(t => over.has(t) || timed.has(t)); for (const [t, why] of bad) if (!slow.includes(t)) wrong.push(`${t}\n    ${why}`)
   if (slow.length) again.push({ ...blood(j.how, slow), name: `${j.name}-again`, db: j.db ?? j.name, says: slow.join('; '), guess: 0, second: true })
-  if (turns.size) queue.push({ ...blood(rules.TURNS, [...turns]), name: `${j.name}-vm`, db: j.name, says: 'steps in turn', guess: 60 })
+  if (turns.size) queue.push({ ...blood(rules.TURNS, [...turns]), name: `${j.name}-vm`, db: WIN ? undefined : j.name, says: 'steps in turn', guess: 60 })
   const good = new Map(); for (const [t, ms] of ran) if (sure && !bad.has(t)) { passed.add(t); const p = home.get(t); if (p) (good.get(p) ?? good.set(p, new Map()).get(p)).set(t, { when: new Date().toISOString().slice(0, 16), where: 'here', ms }) }
   for (const [p, passes] of good) { keep(p.dep, p.dir, passes); if (p.dep?.shapes && same(p.dep)) store.add(p.dep.shapes, 'every case of engine/cast', [...passes].filter(([t]) => rules.spare(t))) }
   // The compiler leaves out a name it does not know without a word.
@@ -147,6 +149,7 @@ function listed(j, s) {
 const running = new Set()
 /// Stops programs with everything they started; games and browsers lead process groups of their own.
 function end(pids) {
+  if (WIN) { for (const p of pids) try { execFileSync('taskkill', ['/T', '/F', '/PID', `${p}`], { stdio: 'ignore' }) } catch { } return }
   const kids = execFileSync('ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8' }).trim().split('\n').map(l => l.trim().split(/\s+/).map(Number))
   for (const p of closure(pids, p => kids.filter(k => k[1] === p).map(k => k[0]))) try { process.kill(p, 'SIGKILL') } catch { }
 }
@@ -179,6 +182,7 @@ await new Promise(done => {
     for (let k = 0; k < queue.length && slots;) {
       const j = queue[k]
       if (j.card && !cards || j.tests && !testing || busy.has(j.db)) { k++; continue }
+      if (WIN && j.tests) j.db ??= ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight'].find(d => !busy.has(d))
       queue.splice(k, 1); slots--; if (j.card) cards--; if (j.tests) testing--; if (j.db) busy.add(j.db)
       run(j).then(() => { slots++; busy.delete(j.db); if (j.card) cards++; if (j.tests) testing++; next() })
     }
