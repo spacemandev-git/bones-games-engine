@@ -162,6 +162,10 @@ pub struct Frame {
     lent: Option<SkyViews> = Option.None
     lent_layout: rhi.Layout
     cells: rhi.Texture
+    /// The cells hold lights, or nothing that was ever written.
+    celled: bool = true
+    /// The exposure this frame's shaders weigh their light with; 0 while they do not. See `Post.weighed`.
+    weight: f32 = 0.0
     cluster: rhi.Pipeline
     cluster_group: rhi.Group
     cluster_layout: rhi.Layout
@@ -220,6 +224,7 @@ pub struct Frame {
 const UNIFORM_BYTES: u64 = 2864
 const PAST_AT: u64 = 2784
 const DECALS_AT: u64 = 2848
+const WEIGHT_AT: u64 = 2856
 const SH_AT: u64 = 816
 const LAMPS_AT: u64 = 960
 const ROOF_AT: u64 = 2752
@@ -694,20 +699,32 @@ pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, camera: Camera, env:
     let from = if f.blur_from is .Some(o) { math.Mat4.perspective_infinite_reverse_rh(o.fov, aspect, o.near).mul(math.Mat4.look_at_rh(o.eye, o.target, o.up)) } else { prev }
     f.send_look(proj, turn, from.mul(inv), (time - f.time).clamp(0.0, 0.25).to_f32())
     f.start_track(vp, time)
+    let weight = f.weighs()
+    if weight != f.weight || f.index == 0 {
+        f.weight = weight
+        rhi.write_f32(f.uni, WEIGHT_AT, [weight])
+    }
     if f.chain.taa.on { f.send_taa(aspect, shift) }
     f.time = time
     let c = rhi.Cmd { untimed: f.guest }
     let key: Vec<f32> = [f.sky_turn]
     for v in [env.zenith, env.horizon, env.ground, env.sun_color, sun] { push4(mut key, v, 0.0) }
     if !f.guest { f.sky.update(mut c, f.build, key, f.uni, SH_AT) }
-    c.compute(TIMER_CLUSTERS)
-    c.pipeline(f.cluster)
-    c.group(0, f.build)
-    c.group(1, f.cluster_group)
-    if rhi.caps().compute { c.dispatch(2, 2, CLUSTER_H / 18) } else { c.dispatch(CLUSTER_W / 16, CLUSTER_H / 16, 1) }
-    f.decals.sort(mut c, marks, CLUSTER_H + f.store.rows)
-    c.end()
-    let _ = c.submit()
+    // Without lights the cells are written once and then rest until there are some again.
+    let lamps = n > 0 || f.celled
+    f.celled = n > 0
+    if lamps || marks > 0 {
+        c.compute(TIMER_CLUSTERS)
+        c.group(0, f.build)
+        if lamps {
+            c.pipeline(f.cluster)
+            c.group(1, f.cluster_group)
+            if rhi.caps().compute { c.dispatch(2, 2, CLUSTER_H / 18) } else { c.dispatch(CLUSTER_W / 16, CLUSTER_H / 16, 1) }
+        }
+        f.decals.sort(mut c, marks, CLUSTER_H + f.store.rows)
+        c.end()
+    }
+    if c.words.len() > 0 { let _ = c.submit() }
     f.view_proj = vp
     f.prev = vp
     f.index += 1
@@ -780,7 +797,7 @@ fn push_light(mut l: Vec<f32>, g: Light) {
     let (dir, cone) = if g.spot { (g.dir.normalize_or_zero(), g.angle.cos()) } else { pack_room(g) }
     push4(mut l, dir, cone)
 }
-fn Frame.send_look(f: Frame, proj: math.Mat4, turn: f32, back: math.Mat4, dt: f32) needs { rhi.Host } {
+fn Frame.send_look(mut f: Frame, proj: math.Mat4, turn: f32, back: math.Mat4, dt: f32) needs { rhi.Host } {
     let p = f.look()
     let (w, h) = (f.chain.w.to_f32(), f.chain.h.to_f32())
     let (t, g) = (p.temperature * 0.22, p.tint * 0.15)
@@ -792,8 +809,10 @@ fn Frame.send_look(f: Frame, proj: math.Mat4, turn: f32, back: math.Mat4, dt: f3
     for v in [p.aperture, std.f32.max(p.focus, 0.05), 1.0 / proj.x_axis.x, 1.0 / proj.y_axis.y, p.ao_radius, f.env.exposure, if f.index == 0 { 1.0 } else { std.f32.fract(turn) * 0.4 }, f.camera.near] { u.push(v) }
     push_mat(mut u, back)
     let step = f.chain.ao_step.to_f32()
-    for v in [step, step, 0.0, 0.0] { u.push(v) }
-    rhi.write_f32(f.chain.uni, 0, u)
+    for v in [step, step, if f.weight > 0.0 { 1.0 } else { 0.0 }, 0.0] { u.push(v) }
+    f.chain.sent.begin(LOOK_BYTES)
+    let _ = f.chain.sent.write_f32(u)
+    f.chain.dt = dt
 }
 /// The shadow views to draw this frame: sun cascades, some of them only now and then, and views of the lamps that
 /// matter most, and with `Environment.roofs` a view from above. Pass each to `begin_shadow` and draw every caster. Lamp shadows start one frame after the first call.
@@ -819,11 +838,18 @@ pub fn Frame.begin_shadow(f: Frame, mut c: rhi.Cmd, view: u32) {
     c.group_at(0, f.cast_group, view * 256)
     record_view(mut c, f.casts[i].vp, f.casts[i].eye, f.casts[i].least, if view < CASCADES || view == ROOF_VIEW { OF_SUN } else { OF_LAMP })
 }
+/// What `bones_weigh` weighs light with, or 0 where something reads the scene that wants it plain.
+fn Frame.weighs(f: Frame) -> f32 {
+    let p = f.look()
+    if !p.weighed || !p.fine_edges || p.auto_exposure > 0.0 || p.lens > 0.0 || p.aperture > 0.0 || p.motion_blur > 0.0 || f.track.on || f.mirrors || f.chain.bare || f.lent is .Some(_) { return 0.0 }
+    if (f.chain.effects.any { e => e.hdr && e.on }) { return 0.0 }
+    f.env.exposure * (0.0f32).clamp(p.min_ev, p.max_ev).exp2()
+}
 /// Starts the opaque pass with the sky already drawn and group 0 bound.
 pub fn Frame.begin_opaque(f: Frame, mut c: rhi.Cmd) {
     // `begin` captured a lent sky before the first `compute` had filled it: without this the first picture has no ambient light.
     if f.lent is .Some(_) && f.moment == 1 && !f.guest { f.sky.record(mut c, f.sky.capture, f.build, f.uni, SH_AT) }
-    c.render([rhi.Color { view: f.ms_color.view(), resolve: f.chain.haze[0], clear: .Some((0.0f32, 0.0f32, 0.0f32, 1.0f32)) }], .Some(rhi.Depth { view: f.ms_depth.view(), clear: .Some(0.0f32) }), TIMER_OPAQUE)
+    c.render([rhi.Color { view: f.ms_color.view(), resolve: f.scene_mean(), clear: .Some((0.0f32, 0.0f32, 0.0f32, 1.0f32)) }], .Some(rhi.Depth { view: f.ms_depth.view(), clear: .Some(0.0f32) }), TIMER_OPAQUE)
     c.group(0, f.early)
     if f.lent is .None {
         c.pipeline(f.sky.draw)
@@ -842,7 +868,17 @@ pub fn Frame.begin_late(f: Frame, mut c: rhi.Cmd) {
 }
 /// The two halves of `begin_late`, for passes of your own that read `bones_scene_depth` (`group(true)`) and whose
 /// result the late pass draws: resolve, your passes, then resume.
-pub fn Frame.resolve_scene(f: Frame, mut c: rhi.Cmd) { f.chain.before_late(mut c, f.scene_depth) }
+pub fn Frame.resolve_scene(f: Frame, mut c: rhi.Cmd) {
+    f.plain_scene(mut c)
+    f.chain.before_late(mut c, f.scene_depth)
+}
+/// Where the samples of the scene are averaged into before the late pass: weighed light goes where the finished scene will be, and is made plain from there.
+fn Frame.scene_mean(f: Frame) -> rhi.View { if f.weight > 0.0 { f.chain.hdr[0].view() } else { f.chain.haze[0] } }
+fn Frame.plain_scene(f: Frame, mut c: rhi.Cmd) {
+    if f.weight <= 0.0 { return }
+    f.chain.look_now(mut c)
+    draw_to(mut c, f.chain.haze[0], false, f.chain.copy, f.chain.read[0], 0)
+}
 pub fn Frame.resume_late(f: Frame, mut c: rhi.Cmd) {
     f.keep_plain(mut c)
     c.render([rhi.Color { view: f.ms_color.view() }], .Some(rhi.Depth { view: f.ms_depth.view(), store: f.track.on }), TIMER_LATE)
@@ -851,13 +887,18 @@ pub fn Frame.resume_late(f: Frame, mut c: rhi.Cmd) {
     f.ask_notes(mut c)
 }
 /// Instead of a late pass, for a game that blends inside its opaque pass: copies only the depth that ambient occlusion and effects read.
-pub fn Frame.skip_late(f: Frame, mut c: rhi.Cmd) { draw_to(mut c, f.scene_depth.view(), false, f.chain.depth, f.chain.resolve_group, 0) }
+pub fn Frame.skip_late(f: Frame, mut c: rhi.Cmd) {
+    // Nobody will read the mean of the samples that a late pass would have found in `bones_scene_color`.
+    if f.weight <= 0.0 && !f.track.on { drop_mean(mut c, f.ms_color.view().id) }
+    draw_to(mut c, f.scene_depth.view(), false, f.chain.depth, f.chain.resolve_group, 0)
+}
 /// Resolves the scene, then runs the post passes set in `post`, up to the screen.
 pub fn Frame.finish(mut f: Frame, mut c: rhi.Cmd) needs { rhi.Host } {
     if f.track.on { f.draw_again(mut c) }
     let look = f.look()
     // `taa` and labels read the samples and their depth afterwards.
-    let resolved = !f.track.on && end_on_tile(mut c, f.ms_color.view().id, f.chain.hdr[0].view(), !look.fine_edges)
+    let resolved = !f.track.on && end_on_tile(mut c, f.ms_color.view().id, f.chain.hdr[0].view(), !look.fine_edges || f.weight > 0.0)
+    f.chain.settle(look, f.env.exposure, f.index <= 1)
     f.chain.finish(mut c, look, f.looks_back, resolved)
     // `labels` outlives frames without a request, so that the flow may lead back over them.
     if f.track.on && f.track.labels {
