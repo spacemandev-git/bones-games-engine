@@ -89,6 +89,8 @@ const cases = [
   ['no adapter', 'chromium', pocket, 'show_isle', '', noAdapter, 'film'], ['no device', 'chromium', pocket, 'show_isle', '', noDevice, 'live'], ['device lost', 'chromium', pocket, 'show_isle', '', lost, 'film'], ['trapped', 'chromium', pocket, 'show_isle', '', trap, 'film'],
   ['blank picture', 'chromium', pocket, 'show_isle', '', blank, 'film'], ['start hangs', 'chromium', pocket, 'show_isle', '', still, 'offer'], ['five frames a second', 'chromium', pocket, 'show_isle', '', slow, 'offer']]
 const page = readFileSync(join(root, 'index.html'), 'utf8'); for (const id of new Set([...page.matchAll(/data-live="(\w+)"/g)].map(m => m[1]))) if (id !== 'show_isle') cases.push([`${id} on a phone`, 'chromium', pocket, id, '', null, 'live'])
+// A new page must not run with the script or the style of the last one, which a browser may still hold.
+if ('marks'.includes(only)) for (const f of ['site.css', 'site.js']) say(new RegExp(`"${f}\\?v=\\w{12}"`).test(page), `the page asks for ${f} with a mark`)
 // Demos without a 3D scene play without WebGPU too, and take the one copy of what that needs.
 for (const [, id] of page.matchAll(/data-live="(\w+)"[^>]*? data-flat/g)) cases.push([`${id} without WebGPU`, 'chromium', desk, id, '', strip, 'live'], [`${id} without WebGPU on a phone`, 'chromium', pocket, id, '', strip, 'live'], [`${id} without an adapter`, 'chromium', desk, id, '', noAdapter, 'live'])
 async function demo([name, engine, how, id, query, broken, want], b) {
