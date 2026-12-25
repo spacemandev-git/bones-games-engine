@@ -72,11 +72,11 @@ for a in $agents; do
     if [ -n "$project" ]; then : > "$new/$mark"; else echo "$here" > "$new/$mark"; fi
     if [ -L "$to" ]; then rm "$to"; elif there "$to"; then rm -r "$to"; fi
     mv "$new" "$to"; echo "$a: copied to $to"
-  elif [ -L "$to" ] && [ "$(readlink "$to")" = "$src" ]; then echo "$a: already installed ($to)"
+  elif [ -L "$to" ] && [ "$(cd "$to" 2>/dev/null && pwd -P)" = "$src" ]; then echo "$a: already installed ($to)"
   else
     if [ -L "$to" ]; then rm "$to"; elif there "$to"; then rm -r "$to"; fi
     ln -s "$src" "$to"; echo "$a: linked $to"
     [ -z "$project" ] || echo "   the link holds the path of your checkout: do not commit it, or use --copy"
   fi
 done
-[ -n "$remove" ] || echo "Start a new session and ask for a game, or call the skill by name: bones"
+[ -n "$remove" ] || echo "Start a new session and ask for a game, or call the skill by name: bones (installed as a plugin of Claude Code it is bones:bones)"
