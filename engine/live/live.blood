@@ -1,0 +1,66 @@
+namespace live
+
+/// Models on their way into a batch. `Kit` and `Stage` have one; a game without them holds its own, and calls `turn` once in a frame.
+pub struct Models {
+    row: par.Later<Job> = par.Later.new()
+    desk: Desk = Desk {}
+}
+/// What all jobs share: patterns, drawn once for all, hulls that nobody has taken yet, and what stands in for a recipe with a mistake.
+struct Desk { woven: model.Weaves = model.Weaves {}, hulls: Vec<Hulls> = [], wrong: geo.Model = geo.Model {} }
+/// `mark` tells it from a later model that got the same number, see `gfx.Batch.mark`.
+struct Job { model: u32, mark: u32, making: model.Making, ready: model.Ready = model.Ready.Nothing }
+struct Hulls { model: u32, mark: u32, all: Vec<geo.Mesh> }
+
+/// `wrong` stands in for a recipe with a mistake; without it a grey box does.
+pub fn Models.new(wrong: geo.Model = geo.Model {}) -> Models { Models { desk: Desk { wrong: wrong.clone() } } }
+/// The number of a model that is to be made. It can be shown, placed and named at once, as if `gfx.Batch.add` had given it. Nothing is drawn under it before its
+/// shape is there, often still in this frame; then it is shown without shade in its corners and gaps, and some frames later as `Kit.finish` makes it, to the bit.
+/// Who does not want it any more says `batch.remove(id)`, and no more work is done for it. A share of `par.Share.ALL` makes it all at once.
+/// A mistake in a recipe is named in the log.
+pub fn Models.ask(mut l: Models, mut b: gfx.Batch, mut s: par.Share, move m: model.Making) -> u32 needs { rhi.Host, plat.Plat, std.tasks.Tasks } {
+    let id = b.reserve()
+    let job = Job { model: id, mark: b.mark(id), making: m }
+    // Nobody has shown it yet, so it may change in the middle of a frame. The others wait for `turn`.
+    let whole = s.endless()
+    let _ = s.run({ => plat.Plat.now_ms() }, { => job.step(mut l.desk, mut b) && (whole || job.ready == .Nothing) })
+    if job.ready != .Whole { let _ = l.row.add(job) }
+    id
+}
+/// Goes on with all models that were asked for, for as long as the share lasts, and gives the batch what is ready: first the shapes of all, then the rest of each.
+/// Call it in every frame before anything is pushed.
+pub fn Models.turn(mut l: Models, mut b: gfx.Batch, mut s: par.Share) needs { rhi.Host, plat.Plat, std.tasks.Tasks } {
+    // Hulls that nobody took go with their model.
+    if l.desk.hulls.any({ h => b.mark(h.model) != h.mark }) { l.desk.hulls = [h.clone() for h in l.desk.hulls if b.mark(h.model) == h.mark] }
+    let row = std.mem.replace(mut l.row, par.Later.new())
+    while row.turn(mut s, { => plat.Plat.now_ms() }, { _t, mut job =>
+        let was = job.ready
+        if !job.step(mut l.desk, mut b) { par.Go.Done } else if job.ready == was { par.Go.On } else { par.Go.After }
+    }) is .Some(_) {}
+    l.row = row
+}
+/// How many are not finished yet.
+pub fn Models.len(l: Models) -> u64 { l.row.len() }
+/// Convex solids for the body of a model that was asked for with some, one for each part, once they are there: soon after the shape. Gives them once.
+pub fn Models.hulls(mut l: Models, b: gfx.Batch, id: u32) -> Option<Vec<geo.Mesh>> {
+    for i in 0..l.desk.hulls.len() { if l.desk.hulls[i].model == id && l.desk.hulls[i].mark == b.mark(id) { return .Some((l.desk.hulls.try_remove(i) ?? { return .None }).all) } }
+    .None
+}
+/// One step. False when there is no more to do.
+fn Job.step(mut j: Job, mut d: Desk, mut b: gfx.Batch) -> bool needs { rhi.Host, plat.Plat, std.tasks.Tasks } {
+    if b.mark(j.model) != j.mark { return false }
+    let ready = j.making.step(mut d.woven) catch { model.Bad { text } => {
+        app.log("recipe: $text")
+        let grey = geo.Model { meshes: [geo.box(math.Vec3.splat(0.5))], materials: [geo.Material { albedo: math.Vec3.splat(0.3) }] }
+        b.fill(j.model, if d.wrong.meshes.is_empty() { grey } else { d.wrong }, true)
+        j.ready = .Whole
+        return false
+    } }
+    if ready == j.ready { return true }
+    j.ready = ready
+    match ready {
+        .Hulls => d.hulls.push(Hulls { model: j.model, mark: j.mark, all: j.making.hulls() })
+        .Shape | .Whole => b.fill(j.model, j.making.model(), ready == .Whole)
+        .Nothing => {}
+    }
+    ready != .Whole
+}
