@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { ROOT } from '../core.mjs'
-import { named, flickering } from '../preflight.mjs'
+import { named, flickering, faulty } from '../preflight.mjs'
 import { topics } from '../guide.mjs'
 
 const dir = join(ROOT, 'build/make-test'), wait = new Map(); let p, id = 0
@@ -50,6 +50,14 @@ test('a model is checked with the settings it is asked for with', async () => {
   const check = (more, act = 'check') => tool('model', { do: act, what: f, ...more }), good = await check({}), bad = await check({ with: 'height=2' }), no = await check({ with: 'hight=2' })
   assert.ok(!good.bad, good.text); assert.match(good.text, /1\.05 x 1 m[^]*sound/); assert.ok(bad.bad, bad.text); assert.match(bad.text, /fit\.txt height=2\n.*2\.3 x 1 m[^]*floating.*peg/); assert.ok(no.bad); assert.match(no.text, /no parameter `hight`.*height/)
   const row = await check({ with: 'height=2' }, 'sheet'); assert.match(row.text, /floating.*peg/); assert.equal(row.pictures, 1); assert.ok((await check({ with: 'hight=2' }, 'sheet')).bad); assert.ok((await check({ with: 'height=2' }, 'print')).bad)
+})
+test('several models: one line when all are sound, else those with faults, and every place with --long', async () => {
+  const dir = 'build/make-test/', put = (n, t) => { writeFileSync(join(ROOT, dir, n + '.txt'), t); return dir + n + '.txt' }, base = 'base: box (1,0.5,1) at=(0,0.25,0) mat=oak\n'
+  const good = put('good', base), also = put('also', base), pegs = put('pegs', base + 'mirror x\n  peg: box 0.1 at=(0.3,0.8,0)\n'), torn = put('torn', 'a: bax 1\n'), check = (l, more) => tool('model', { do: 'check', what: l.join(','), ...more })
+  const all = await check([good, also]); assert.ok(!all.bad); assert.match(all.text, /^2 of 2 sound: closed, facing out, nothing floating, no flicker$/)
+  const some = await check([good, pegs, torn]); assert.ok(some.bad); assert.match(some.text, /^1 of 3 sound/m); assert.doesNotMatch(some.text, /good\.txt/); assert.equal(some.text.match(/floating: /g).length, 1); assert.match(some.text, /`peg` \(line 3\) x2, 0\.25 m above `base` \(line 1\); add \(0,-0\.25\d*,0\) to its at=/); assert.match(some.text, /== \S*torn\.txt\n! cannot be built\nline 1: /)
+  const long = await check([good, pegs], { long: true }); assert.match(long.text, /good\.txt\nsize/); assert.match(long.text, /peg_a at .*\n +peg_b at /)
+  assert.equal(faulty(all.text), ''); assert.equal(faulty((await check([good])).text), ''); const f = faulty(some.text); assert.match(f, /pegs\.txt\n! floating/); assert.match(f, /! cannot be built\nline 1: /); assert.doesNotMatch(f, /size|sound/)
 })
 test('a model, a material and a sound come back as pictures and words', async () => {
   const m = await tool('model', { do: 'look', what: 'games/start_third/assets/crate.txt' }); assert.ok(!m.bad, m.text); assert.match(m.text, /triangles/); assert.equal(m.pictures, 1)

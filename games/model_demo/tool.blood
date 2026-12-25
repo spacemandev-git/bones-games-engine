@@ -11,7 +11,8 @@ model_demo compare FILE REFERENCE.png [view]    differences with a picture, in w
 model_demo obj FILE OUT.obj [name=value …]      Wavefront export
 model_demo atlas FILE OUT.png [side]            unwraps the model into one texture; writes it and OUT_model.png
 model_demo lods FILE OUT.png [name=value …]     the model whole, then at 40, 15 and 5 percent of its triangles, and the cost of every part
-look, check and lods also take the shares of the levels: --lods=0.32,0.1
+look, lods and check also take the shares of the levels: --lods=0.32,0.1; only then does check tell what the parts cost
+look, check and sheet also take --long: every place of every fault. Without it, sound recipes among several are only counted
 model_demo print FILE                           the recipe, tidied
 model_demo guide [topic]                        how to write recipes
 """
@@ -60,27 +61,43 @@ fn parted(words: [str]) -> (Vec<str>, str) {
     for w in words { if w.contains("=") && !w.contains("/") { set.push(" ${w}") } else { files.push(w.clone()) } }
     (move files, move set)
 }
+/// What was found in several recipes: those with faults, then how many are sound. `--long` tells about each.
+struct Found { files: u64, long: bool, set: str, sound: u64 = 0, noted: u64 = 0 }
+fn Found.broken(f: Found, file: str, why: str) needs { std.sys.Stdio } { say("== $file${f.set}\n! cannot be built\n$why") }
+fn Found.tell(mut f: Found, file: str, r: model.Report) needs { std.sys.Stdio } {
+    if r.sound() {
+        f.sound += 1
+        if r.notes.len() > 0 { f.noted += 1 }
+    }
+    if f.files == 1 || f.long || !r.sound() { say("== $file${f.set}\n${r.text(f.long)}") }
+}
+fn Found.end(f: Found) needs { std.sys.Stdio } {
+    if f.files < 2 { return }
+    say("${f.sound} of ${f.files} sound${if f.sound > 0 { ": ${model.SOUND}" } else { "" }}${if f.noted > 0 && !f.long { "; notes on ${f.noted}, see --long" } else { "" }}")
+}
 /// Many models in one picture, a row each.
-fn sheet(out: str, words: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+fn sheet(out: str, words: [str], long: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
     let (files, set) = parted(words)
     let bad: u8 = 0
+    let found = Found { files: files.len(), long, set: set.clone() }
     let c: u64 = 360
     let img = geo.Image { w: (c * 5).to_u32(), h: (c * files.len()).to_u32(), pixels: Vec.filled(c * 5 * c * files.len() * 4, 40u8) }
     let views = [model.View { yaw: 35.0, pitch: 18.0 }, model.View { yaw: 90.0, pitch: 4.0 }, model.View { yaw: 215.0, pitch: 22.0 }, model.View { yaw: -8.0, pitch: 8.0 }, model.View { yaw: 28.0, pitch: 25.0, zoom: 2.6, focus: math.Vec3.new(0.3, 0.45, -0.3) }]
     for i in 0..files.len() {
         let k = model.build_text(std.text.from_utf8(read(files[i])) ?? "", set) catch { model.Bad { text: t } => {
-            say("== ${files[i]}${set}\n${t}")
+            found.broken(files[i], t)
             bad = 1
             continue
         } }
         let m = k.finish(model.Bake {})
-        say("== ${files[i]}${set}\n${model.check(k)}")
+        found.tell(files[i], model.report(k))
         let s = model.Scene.new(m, "", 0.0)
         for j in 0..5u64 {
             let r = s.render(views[j], c.to_u32(), c.to_u32())
             for y in 0..c { for x in 0..c * 4 { img.pixels[((i * c + y) * 5 + j) * c * 4 + x] = r.pixels[y * c * 4 + x] } }
         }
     }
+    found.end()
     save(out, model.png(img))
     bad
 }
@@ -90,6 +107,8 @@ fn tool(given: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks }
         say("--lods wants up to seven shares of the triangles between 0 and 1, such as --lods=0.4,0.15,0.05")
         return 1
     }
+    let long = a.contains("--long")
+    a = [w.clone() for w in a if w != "--long"]
     if a.len() == 0 { a.push("") }
     if a[0] == "guide" {
         say(model.guide(if a.len() > 1 { a[1] } else { "" }))
@@ -99,7 +118,7 @@ fn tool(given: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks }
         say(USAGE)
         return 1
     }
-    if a[0] == "sheet" { return sheet(a[1], a[2..a.len()]) }
+    if a[0] == "sheet" { return sheet(a[1], a[2..a.len()], long) }
     if a[0] == "time" {
         for f in a[1..a.len()] {
             let text = std.text.from_utf8(read(f)) ?? ""
@@ -120,16 +139,20 @@ fn tool(given: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks }
     if a[0] == "check" {
         let bad: u8 = 0
         let (files, set) = parted(a[1..a.len()])
+        let found = Found { files: files.len(), long, set: set.clone() }
+        let costs = given.any({ w => w.starts_with("--lods=") })
         for f in files {
             let k = model.build_text(std.text.from_utf8(read(f)) ?? "", set) catch { model.Bad { text } => {
-                say("== ${f}${set}\n${text}")
+                found.broken(f, text)
                 bad = 1
                 continue
             } }
-            let t = model.check(k)
-            if t.contains("\n!") { bad = 1 }
-            say("== ${f}${set}\n${t}\n${levels_of(k.finish(model.Bake {}), at).1}")
+            let r = model.report(k)
+            if !r.sound() { bad = 1 }
+            found.tell(f, r)
+            if costs { say("${if files.len() > 1 { "== $f, what its parts cost\n" } else { "" }}${levels_of(k.finish(model.Bake {}), at).1}") }
         }
+        found.end()
         return bad
     }
     let text = std.text.from_utf8(read(a[1])) ?? ""
@@ -157,7 +180,7 @@ fn tool(given: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks }
     let m = k.finish(model.Bake {})
     let t2 = std.perf.now_ns()
     if a[0] == "look" {
-        say(model.check(k))
+        say(model.report(k).text(long))
         say(levels_of(m, at).1)
         let t3 = std.perf.now_ns()
         let pic = model.turntable(m, 420)

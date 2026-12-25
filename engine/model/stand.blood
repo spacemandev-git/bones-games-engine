@@ -1,0 +1,390 @@
+namespace model
+
+// What holds what: which parts of a model touch, which hang in the air, and the shift that brings those to their support.
+
+/// The parts of a model as they stand in it, in triangles.
+struct Stand {
+    body: Vec<Solid> = []
+    tree: Vec<Bvh> = []
+    box: Vec<math.Aabb> = []
+    /// Per part: the part it moves with.
+    up: Vec<i32> = []
+}
+fn Stand.of(k: Kit) -> Stand {
+    let world = k.world()
+    let s = Stand {}
+    for i in 0..k.parts.len() {
+        let b = k.parts[i].body.clone()
+        b.triangulate()
+        b.transform(world[i])
+        s.box.push(b.bounds())
+        s.tree.push(b.tree())
+        s.body.push(move b)
+        // What is scattered over a part moves with that one.
+        s.up.push(if k.parts[i].origin.on >= 0 { k.parts[i].origin.on } else { k.parts[i].parent })
+    }
+    s
+}
+fn Stand.solid(s: Stand, i: u64) -> bool { s.body[i].faces() > 0 }
+/// Lowest and highest corner of all parts.
+fn Stand.bounds(s: Stand) -> math.Aabb {
+    let (lo, hi) = (math.Vec3.splat(std.f32.MAX), math.Vec3.splat(-std.f32.MAX))
+    for i in 0..s.body.len() { if s.solid(i) {
+        lo = lo.min(s.box[i].min)
+        hi = hi.max(s.box[i].max)
+    } }
+    if lo.x > hi.x { math.Aabb.new(math.Vec3.ZERO, math.Vec3.ZERO) } else { math.Aabb.new(lo, hi) }
+}
+/// Parts closer than this count as touching, for a model of that size.
+fn reach_of(b: math.Aabb) -> f32 { fmax(b.max.sub(b.min).length(), 0.000001) * 0.004 }
+fn Stand.touch(s: Stand, i: u64, j: u64, reach: f32) -> bool { touches(s.body[i], s.tree[i], s.box[i], s.body[j], s.tree[j], s.box[j], reach) }
+/// Per part the first part of those it hangs together with.
+fn Stand.groups(s: Stand, reach: f32) -> Vec<u64> {
+    let group = [i for i in 0..s.body.len()]
+    for i in 0..s.body.len() {
+        if !s.solid(i) { continue }
+        for j in 0..i {
+            if !s.solid(j) || root(group, i) == root(group, j) { continue }
+            if s.touch(i, j, reach) {
+                let (a, b) = (root(group, i), root(group, j))
+                group[std.num.max(a, b)] = std.num.min(a, b)
+            }
+        }
+    }
+    [root(group, i) for i in 0..group.len()]
+}
+/// Per part: whether it belongs to the group with the most surface, which is the model, however many small parts hang elsewhere, or to one that stands on the ground.
+fn Stand.held(s: Stand, group: [u64], reach: f32) -> Vec<bool> {
+    let n = group.len()
+    let area: Vec<f32> = Vec.filled(n, 0.0f32)
+    let low: Vec<f32> = Vec.filled(n, std.f32.MAX)
+    for i in 0..n { if s.solid(i) {
+        for f in 0..s.body[i].faces() { area[group[i]] += s.body[i].area_normal(f).length() }
+        low[group[i]] = fmin(low[group[i]], s.box[i].min.y)
+    } }
+    let floor = s.bounds().min.y
+    let main_: u64 = 0
+    for i in 0..n { if area[i] > area[main_] { main_ = i } }
+    [s.solid(i) && (group[i] == main_ || low[group[i]] - floor <= reach) for i in 0..n]
+}
+fn Stand.shift(mut s: Stand, i: u64, d: math.Vec3) {
+    s.body[i].translate(d)
+    s.tree[i].shift(d)
+    s.box[i] = math.Aabb.new(s.box[i].min.add(d), s.box[i].max.add(d))
+}
+fn Bvh.shift(mut t: Bvh, d: math.Vec3) {
+    for q in mut t.lo { q = q.add(d) }
+    for q in mut t.hi { q = q.add(d) }
+    for q in mut t.a { q = q.add(d) }
+}
+fn root(g: [u64], i0: u64) -> u64 {
+    let i = i0
+    while g[i] != i { i = g[i] }
+    i
+}
+fn touches(a: Solid, ta: Bvh, ba: math.Aabb, b: Solid, tb: Bvh, bb: math.Aabb, reach: f32) -> bool {
+    let r = math.Vec3.splat(reach)
+    if !math.Aabb.new(ba.min.sub(r), ba.max.add(r)).intersects(bb) { return false }
+    for p in a.p { if near_box(p, bb, reach) && (tb.nearest(p, reach).1 != NONE || tb.inside(p)) { return true } }
+    for p in b.p { if near_box(p, ba, reach) && (ta.nearest(p, reach).1 != NONE || ta.inside(p)) { return true } }
+    // Crossing without any corner near: edges through faces.
+    for i in 0..a.idx.len() {
+        let (p, e) = (a.p[a.idx[i].to_u64()], a.p[a.idx[i - i % 3 + (i + 1) % 3].to_u64()])
+        let len = p.distance(e)
+        if len > reach && tb.ray(p, e.sub(p).scale(1.0 / len), len, true).0 >= 0.0 { return true }
+    }
+    for i in 0..b.idx.len() {
+        let (p, e) = (b.p[b.idx[i].to_u64()], b.p[b.idx[i - i % 3 + (i + 1) % 3].to_u64()])
+        let len = p.distance(e)
+        if len > reach && ta.ray(p, e.sub(p).scale(1.0 / len), len, true).0 >= 0.0 { return true }
+    }
+    false
+}
+fn near_box(p: math.Vec3, b: math.Aabb, r: f32) -> bool { p.x >= b.min.x - r && p.y >= b.min.y - r && p.z >= b.min.z - r && p.x <= b.max.x + r && p.y <= b.max.y + r && p.z <= b.max.z + r }
+
+/// The nearest points of two surfaces, `from` on the first: stepping from one to the nearest of the other and back.
+fn nearest_points(a: Solid, ta: Bvh, b: Solid, tb: Bvh, far: f32) -> (f32, math.Vec3, math.Vec3) {
+    let best = (far, math.Vec3.ZERO, math.Vec3.ZERO)
+    let seeds: Vec<math.Vec3> = []
+    for i in 0..a.p.len() { if i % (a.p.len() / 48 + 1) == 0 { seeds.push(a.p[i]) } }
+    // Those of the other part count from its side.
+    for i in 0..b.p.len() { if i % (b.p.len() / 48 + 1) == 0 { seeds.push(ta.nearest(b.p[i], std.f32.MAX.sqrt()).2) } }
+    for s in seeds {
+        let p = s
+        for _i in 0..5 { p = ta.nearest(tb.nearest(p, std.f32.MAX.sqrt()).2, std.f32.MAX.sqrt()).2 }
+        let q = tb.nearest(p, std.f32.MAX.sqrt()).2
+        if p.distance(q) < best.0 { best = (p.distance(q), p, q) }
+    }
+    if best.0 >= far { return best }
+    for _i in 0..40 {
+        let p = ta.nearest(best.2, std.f32.MAX.sqrt()).2
+        let q = tb.nearest(p, std.f32.MAX.sqrt()).2
+        if p.distance(q) >= best.0 { break }
+        best = (p.distance(q), p, q)
+    }
+    best
+}
+fn box_gap(a: math.Aabb, b: math.Aabb) -> f32 { a.min.sub(b.max).max(b.min.sub(a.max)).max(math.Vec3.ZERO).length() }
+
+/// The way from a loose piece to what could hold it.
+@derive(Copy) struct Way { gap: f32, d: math.Vec3
+    /// The part at its end; `NONE` is the ground.
+    to: u32
+    /// How far the piece may sink in.
+    bite: f32
+}
+fn Stand.way(s: Stand, piece: [u64], held: [bool]) -> Option<Way> {
+    let all = s.bounds()
+    let reach = reach_of(all)
+    let best = Way { gap: std.f32.MAX, d: math.Vec3.ZERO, to: NONE, bite: 0.0 }
+    let low = std.f32.MAX
+    for i in piece { low = fmin(low, s.box[i].min.y) }
+    for i in piece {
+        let near: Vec<(f32, u64)> = [(box_gap(s.box[i], s.box[j]), j) for j in 0..s.body.len() if held[j]]
+        near.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { a.1.cmp(b.1) } }
+        for q in near {
+            if q.0 >= best.gap { break }
+            let (gap, from, to) = nearest_points(s.body[i], s.tree[i], s.body[q.1], s.tree[q.1], best.gap)
+            if gap < best.gap { best = Way { gap, d: to.sub(from), to: q.1.to_u32(), bite: fmin(reach, fmin(thinnest(s.box[i]), thinnest(s.box[q.1])) * 0.1) } }
+        }
+    }
+    // Models that stand elsewhere than on 0 fly, or hang: their lowest point is no ground.
+    if all.min.y.abs() <= reach && low - all.min.y < best.gap * 0.999 { best = Way { gap: low - all.min.y, d: v3(0.0, all.min.y - low, 0.0), to: NONE, bite: reach * 0.5 } }
+    if best.gap < std.f32.MAX && best.gap > 0.0 && best.d.is_finite() { .Some(best) } else { .None }
+}
+fn thinnest(b: math.Aabb) -> f32 {
+    let d = b.max.sub(b.min)
+    d.x.min(d.y).min(d.z)
+}
+
+/// Pieces that hang in the air because of the same lines: copies of one another.
+struct Loose {
+    /// For each piece its parts, and those of them that carry all others: what has to be moved.
+    pieces: Vec<Vec<u64>> = []
+    tops: Vec<Vec<u64>> = []
+    ways: Vec<Option<Way>> = []
+    /// What to add to the `at=` of these lines, so that all of their copies are held. None when no one shift does that.
+    add: Option<math.Vec3> = .None
+    /// How often the first of the lines was drawn, and how many of these hang.
+    copies: u64 = 0
+    hang: u64 = 0
+    /// The support that is told of is itself one that has to be moved first.
+    after: bool = false
+}
+/// More pieces than this are not measured one by one.
+const MOST_WAYS: u64 = 100
+/// The loose pieces of a model, by the lines that made them, with what to do. Every shift was tried.
+fn Stand.loose(s: Stand, k: Kit, group: [u64], held: [bool]) -> Vec<Loose> {
+    let out: Vec<Loose> = []
+    let n = group.len()
+    // Parts with a surface that a part carries, itself among them.
+    let all: Vec<u32> = Vec.filled(n, 0u32)
+    let i0 = n
+    while i0 > 0 {
+        i0 -= 1
+        if s.solid(i0) { all[i0] += 1 }
+        if s.up[i0] >= 0 { all[s.up[i0].to_u64()] += all[i0] }
+    }
+    for g in 0..n {
+        if group[g] != g || !s.solid(g) || held[g] { continue }
+        let piece = [i for i in g..n if group[i] == g && s.solid(i)]
+        let mine: Map<u64, u32> = Map.new()
+        for i in piece {
+            let j = i.to_i32()
+            while j >= 0 {
+                mine.insert(j.to_u64(), (mine.get(j.to_u64()) ?? 0) + 1)
+                j = s.up[j.to_u64()]
+            }
+        }
+        let tops: Vec<u64> = []
+        for i in piece {
+            let top = i
+            let j = s.up[i]
+            while j >= 0 {
+                if (mine.get(j.to_u64()) ?? 0) == all[j.to_u64()] { top = j.to_u64() }
+                j = s.up[j.to_u64()]
+            }
+            if !tops.contains(top) { tops.push(top) }
+        }
+        // What rides on another of them comes along.
+        let first = [t for t in tops if !s.rides(t, tops)]
+        let at = out.len()
+        for c in 0..out.len() { if at == out.len() && same_lines(k, out[c].tops[0], first) { at = c } }
+        if at == out.len() { out.push(Loose {}) }
+        out[at].pieces.push(piece)
+        out[at].tops.push(first)
+    }
+    let sim = s.clone()
+    let safe = held.to_vec()
+    let done: Vec<bool> = Vec.filled(out.len(), false)
+    for c in 0..out.len() { out[c].measure(sim, safe) }
+    let moved: Vec<bool> = Vec.filled(n, false)
+    for _round in 0..std.num.min(out.len(), MOST_FAULTS) {
+        // The nearest first, but nothing before what carries it.
+        let next = out.len()
+        for c in 0..out.len() {
+            if done[c] { continue }
+            let waits = false
+            for o in 0..out.len() { if !done[o] && o != c { for t in out[c].tops[0] { for u in out[o].tops { if s.rides(t, u) { waits = true } } } } }
+            if !waits && (next == out.len() || out[c].least() < out[next].least()) { next = c }
+        }
+        if next == out.len() { break }
+        done[next] = true
+        let (add, moves) = out[next].solve(sim, k, safe)
+        out[next].add = add
+        for w in out[next].ways { if w is .Some(q) { if q.to != NONE && moved[q.to.to_u64()] && !s.rides(out[next].pieces[0][0], [q.to.to_u64()]) { out[next].after = true } } }
+        if add is .None { continue }
+        for m in moves {
+            sim.shift(m.0, m.1)
+            moved[m.0] = true
+            safe[m.0] = false
+        }
+        for m in moves { if held[m.0] || out[next].holds(m.0) { safe[m.0] = true } }
+        for c in 0..out.len() { if !done[c] { out[c].measure(sim, safe) } }
+    }
+    // All of it at once must leave nothing in the air but what no shift was found for.
+    let reach = reach_of(sim.bounds())
+    let stands = sim.held(sim.groups(reach), reach)
+    let broke = false
+    for i in 0..n { if held[i] && !stands[i] { broke = true } }
+    for l in mut out {
+        if broke || !l.all_in(stands) { l.add = .None }
+    }
+    out
+}
+/// Whether a part rides on one of these, other than itself.
+fn Stand.rides(s: Stand, i: u64, on: [u64]) -> bool {
+    let j = s.up[i]
+    while j >= 0 {
+        for q in on { if q.to_i32() == j { return true } }
+        j = s.up[j.to_u64()]
+    }
+    false
+}
+fn same_line(a: Origin, b: Origin) -> bool { a.line == b.line && a.name == b.name && a.line > 0 }
+fn same_lines(k: Kit, a: [u64], b: [u64]) -> bool {
+    for (x, y) in [(a, b), (b, a)] { for i in x {
+        let found = false
+        for j in y { if same_line(k.parts[i].origin, k.parts[j].origin) { found = true } }
+        if !found { return false }
+    } }
+    true
+}
+fn Loose.holds(l: Loose, i: u64) -> bool {
+    for p in l.pieces { if p.contains(i) { return true } }
+    false
+}
+fn Loose.all_in(l: Loose, stands: [bool]) -> bool {
+    for p in l.pieces { for i in p { if !stands[i] { return false } } }
+    true
+}
+fn Loose.least(l: Loose) -> f32 {
+    let m = std.f32.MAX
+    for w in l.ways { if w is .Some(q) { m = fmin(m, q.gap) } }
+    m
+}
+fn Loose.measure(mut l: Loose, s: Stand, held: [bool]) { l.ways = [s.way(l.pieces[i], held) for i in 0..std.num.min(l.pieces.len(), MOST_WAYS)] }
+/// The shift for the lines of these pieces, and how far it moves which parts.
+fn Loose.solve(mut l: Loose, s: Stand, k: Kit, held: [bool]) -> (Option<math.Vec3>, Vec<(u64, math.Vec3)>) {
+    // Every copy of the lines moves with them.
+    let tops: Vec<u64> = []
+    for i in 0..k.parts.len() { for t in l.tops[0] { if i == t || same_line(k.parts[i].origin, k.parts[t].origin) { if !tops.contains(i) { tops.push(i) } } } }
+    for i in tops { if i == l.tops[0][0] || same_line(k.parts[i].origin, k.parts[l.tops[0][0]].origin) {
+        l.copies += 1
+        for t in l.tops { if t.contains(i) { l.hang += 1 } }
+    } }
+    let order = [i for i in 0..l.ways.len() if l.ways[i] is .Some(_)]
+    order.sort_by { a, b => if l.gap(a) > l.gap(b) { .Less } else if l.gap(a) < l.gap(b) { .Greater } else { a.cmp(b) } }
+    // The longest way holds the others too when they may sink in; else the shortest or one between.
+    let tries: Vec<u64> = []
+    for x in [0u64, order.len() / 2, order.len() - std.num.min(order.len(), 1)] { if x < order.len() && !tries.contains(order[x]) { tries.push(order[x]) } }
+    for i in tries {
+        let .Some(w) = l.ways[i] else { continue }
+        let .Some(add) = shift_for(w, [k.parts[t].origin.frame for t in l.tops[i]]) else { continue }
+        let moves: Vec<(u64, math.Vec3)> = []
+        for p in 0..k.parts.len() {
+            if !s.solid(p) { continue }
+            let d = math.Vec3.ZERO
+            let j = p.to_i32()
+            while j >= 0 {
+                if tops.contains(j.to_u64()) { d = d.add(k.parts[j.to_u64()].origin.frame.transform_vector3(add)) }
+                j = s.up[j.to_u64()]
+            }
+            if d.length() > 0.0 { moves.push((p, d)) }
+        }
+        if (l.copies < 2 || gentle(s, moves, held)) && l.holds_after(s, moves, held) { return (.Some(add), moves) }
+    }
+    (.None, [])
+}
+fn Loose.gap(l: Loose, i: u64) -> f32 { if l.ways[i] is .Some(w) { w.gap } else { 0.0 } }
+/// Whether a shift hides no copy inside of something, and puts none below the ground.
+fn gentle(s: Stand, moves: [(u64, math.Vec3)], held: [bool]) -> bool {
+    let all = s.bounds()
+    let reach = reach_of(all)
+    let moved = [false for _ in held]
+    for m in moves { moved[m.0] = true }
+    for m in moves {
+        let (b, d) = (s.box[m.0], m.1)
+        if b.min.y + d.y < all.min.y - reach { return false }
+        for j in 0..held.len() {
+            if !held[j] || moved[j] || !math.Aabb.new(b.min.add(d), b.max.add(d)).intersects(s.box[j]) { continue }
+            let out = false
+            let p = s.body[m.0].p
+            for i in 0..p.len() { if !out && i % (p.len() / 24 + 1) == 0 && !s.tree[j].inside(p[i].add(d)) { out = true } }
+            if !out { return false }
+        }
+    }
+    true
+}
+/// Tries a shift: do all pieces, and the parts that were held and move along, touch something that is held?
+fn Loose.holds_after(l: Loose, s: Stand, moves: [(u64, math.Vec3)], held: [bool]) -> bool {
+    let t = Stand {}
+    let must: Vec<bool> = []
+    let free = held.to_vec()
+    for m in moves {
+        let b = s.body[m.0].clone()
+        b.translate(m.1)
+        t.tree.push(b.tree())
+        t.box.push(b.bounds())
+        t.body.push(move b)
+        must.push(held[m.0] || l.holds(m.0))
+        free[m.0] = false
+    }
+    let floor = s.bounds().min.y
+    let still = [j for j in 0..held.len() if free[j]]
+    let ok: Vec<bool> = Vec.filled(moves.len(), false)
+    let reach = reach_of(s.bounds())
+    for i in 0..moves.len() {
+        // Half the usual distance, so that it holds when the model gets smaller by the shift.
+        ok[i] = t.box[i].min.y - floor <= reach * 0.5 && floor.abs() <= reach
+        for j in still { if !ok[i] && touches(t.body[i], t.tree[i], t.box[i], s.body[j], s.tree[j], s.box[j], reach * 0.1) { ok[i] = true } }
+    }
+    let more = true
+    while more {
+        more = false
+        for i in 0..moves.len() { if !ok[i] { for j in 0..moves.len() { if ok[j] && !ok[i] && t.touch(i, j, reach) {
+            ok[i] = true
+            more = true
+        } } } }
+    }
+    for i in 0..moves.len() { if must[i] && !ok[i] { return false } }
+    true
+}
+/// A way as what to add to `at=`, in few digits, a little into the support. None when the lines count in different frames.
+fn shift_for(w: Way, frames: [math.Transform]) -> Option<math.Vec3> {
+    let into = if w.to == NONE { w.d } else { w.d.add(w.d.normalize_or_zero().scale(w.bite * 0.5)) }
+    let out: Option<math.Vec3> = .None
+    for f in frames {
+        let d = f.inverse().transform_vector3(into)
+        if !d.is_finite() || d.x.abs().max(d.y.abs()).max(d.z.abs()) > 100000.0 { return .None }
+        let r = d
+        let unit_: f32 = 100.0
+        for _i in 0..5 {
+            r = v3((d.x * unit_).round() / unit_ + 0.0, (d.y * unit_).round() / unit_ + 0.0, (d.z * unit_).round() / unit_ + 0.0)
+            if f.transform_vector3(r).distance(into) <= w.bite * 0.45 { break }
+            unit_ *= 10.0
+        }
+        if out is .Some(o) { if o.distance(r) > w.bite * 0.1 { return .None } } else { out = .Some(r) }
+    }
+    out
+}
