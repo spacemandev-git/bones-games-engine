@@ -1,0 +1,272 @@
+namespace draw
+
+// Loops of points, and the strokes around them. All places are in the recipe's own units, y down.
+
+/// Moves, turns, scales and mirrors: x' = a x + c y + x0, y' = b x + d y + y0.
+@derive(Copy) struct Form { a: f64 = 1.0, b: f64 = 0.0, c: f64 = 0.0, d: f64 = 1.0, x: f64 = 0.0, y: f64 = 0.0 }
+/// First `o`, then `m`.
+fn Form.mul(m: Form, o: Form) -> Form { Form { a: m.a * o.a + m.c * o.b, b: m.b * o.a + m.d * o.b, c: m.a * o.c + m.c * o.d, d: m.b * o.c + m.d * o.d, x: m.a * o.x + m.c * o.y + m.x, y: m.b * o.x + m.d * o.y + m.y } }
+fn Form.at(m: Form, x: f64, y: f64) -> (f64, f64) { (m.a * x + m.c * y + m.x, m.b * x + m.d * y + m.y) }
+fn shift(x: f64, y: f64) -> Form { Form { x, y } }
+/// A turn in degrees, clockwise as seen on the screen. Quarter turns are exact.
+fn turned(degrees: f64) -> Form {
+    let t = std.f64.rem_euclid(degrees, 360.0)
+    let (s, c) = if t == 0.0 { (0.0f64, 1.0f64) } else if t == 90.0 { (1.0f64, 0.0f64) } else if t == 180.0 { (0.0f64, -1.0f64) } else if t == 270.0 { (-1.0f64, 0.0f64) } else { std.f64.sin_cos(t * std.f64.PI / 180.0) }
+    Form { a: c, b: s, c: -s, d: c }
+}
+/// The largest factor by which it makes things longer along its two axes.
+fn Form.size(m: Form) -> f64 { std.f64.max((m.a * m.a + m.b * m.b).sqrt(), (m.c * m.c + m.d * m.d).sqrt()) }
+
+/// Loops of points as x, y, x, y; loop `i` ends before point `ends[i]`.
+struct Loops { pts: Vec<f64> = [], ends: Vec<u32> = [] }
+fn Loops.point(mut l: Loops, x: f64, y: f64) {
+    l.pts.push(x)
+    l.pts.push(y)
+}
+fn Loops.count(l: Loops) -> u64 { l.pts.len() / 2 }
+fn Loops.end(mut l: Loops) {
+    let n = l.count().to_u32()
+    if n > if l.ends.len() > 0 { l.ends[l.ends.len() - 1] } else { 0 } { l.ends.push(n) }
+}
+/// Left, top, right, bottom; all 0 without points.
+fn Loops.box(l: Loops) -> [f64; 4] {
+    if l.pts.len() == 0 { return [0.0, 0.0, 0.0, 0.0] }
+    let b: [f64; 4] = [l.pts[0], l.pts[1], l.pts[0], l.pts[1]]
+    for i in 0..l.count() {
+        let (x, y) = (l.pts[i * 2], l.pts[i * 2 + 1])
+        b = [std.f64.min(b[0], x), std.f64.min(b[1], y), std.f64.max(b[2], x), std.f64.max(b[3], y)]
+    }
+    b
+}
+fn Loops.through(mut l: Loops, m: Form) {
+    for i in 0..l.count() {
+        let (x, y) = m.at(l.pts[i * 2], l.pts[i * 2 + 1])
+        l.pts[i * 2] = x
+        l.pts[i * 2 + 1] = y
+    }
+}
+
+/// A quarter of an ellipse around `x`, `y`, from quarter turn `q` to the next one, in `n` pieces without the last point. All quarters use the same
+/// numbers, so round things are the same on all sides.
+fn Loops.quarter(mut l: Loops, x: f64, y: f64, rx: f64, ry: f64, q: u32, n: u32) {
+    for i in 0..n {
+        let (s, c) = if i == 0 { (0.0f64, 1.0f64) } else if i * 2 > n {
+            // The second half is the first one with sine and cosine changed.
+            let (u, v) = std.f64.sin_cos((n - i).to_f64() / n.to_f64() * std.f64.PI * 0.5)
+            (v, u)
+        } else { std.f64.sin_cos(i.to_f64() / n.to_f64() * std.f64.PI * 0.5) }
+        let (u, v) = if q == 0 { (c, s) } else if q == 1 { (-s, c) } else if q == 2 { (-c, -s) } else { (s, -c) }
+        l.point(x + u * rx, y + v * ry)
+    }
+}
+fn oval(rx: f64, ry: f64, n: u32) -> Loops {
+    let l = Loops {}
+    for q in 0..4u32 { l.quarter(0.0, 0.0, rx, ry, q, n) }
+    l.end()
+    l
+}
+/// A rectangle around the middle; `r` are the corners from the top left on, clockwise, round or cut straight.
+fn block(w: f64, h: f64, r: [f64; 4], cut: bool, n: u32) -> Loops {
+    let (x, y, most) = (w * 0.5, h * 0.5, std.f64.min(w, h) * 0.5)
+    let l = Loops {}
+    // Clockwise from the lower right corner: the quarters follow each other.
+    for q in 0..4u32 {
+        let k = std.f64.clamp(r[((q + 2) % 4).to_u64()], 0.0, most)
+        let (sx, sy): (f64, f64) = if q == 0 { (1.0, 1.0) } else if q == 1 { (-1.0, 1.0) } else if q == 2 { (-1.0, -1.0) } else { (1.0, -1.0) }
+        let (cx, cy) = (sx * (x - k), sy * (y - k))
+        if k <= 0.0 {
+            l.point(sx * x, sy * y)
+            continue
+        }
+        l.quarter(cx, cy, k, k, q, if cut { 1 } else { n })
+        let (u, v): (f64, f64) = if q == 0 { (0.0, k) } else if q == 1 { (-k, 0.0) } else if q == 2 { (0.0, -k) } else { (k, 0.0) }
+        l.point(cx + u, cy + v)
+    }
+    l.end()
+    l
+}
+/// Corners of a closed loop made round, as far as half of the shorter side beside them allows.
+fn soften(p: [f64], r: f64, n: u32) -> Loops {
+    let l = Loops {}
+    let k = p.len() / 2
+    for i in 0..k {
+        let (a, b, c) = ((i + k - 1) % k * 2, i * 2, (i + 1) % k * 2)
+        let (ux, uy, vx, vy) = (p[a] - p[b], p[a + 1] - p[b + 1], p[c] - p[b], p[c + 1] - p[b + 1])
+        let (u, v) = (std.f64.hypot(ux, uy), std.f64.hypot(vx, vy))
+        let dot = if u > 0.0 && v > 0.0 { std.f64.clamp((ux * vx + uy * vy) / (u * v), -1.0, 1.0) } else { -1.0 }
+        // Half of the angle between the sides: a circle of radius r touches them at r / tan of it.
+        let half = std.f64.acos(dot) * 0.5
+        if r <= 0.0 || half > 1.5 || half < 0.001 {
+            l.point(p[b], p[b + 1])
+            continue
+        }
+        let d = std.f64.min(r / std.f64.tan(half), std.f64.min(u, v) * 0.5)
+        let (x0, y0, x1, y1) = (p[b] + ux / u * d, p[b + 1] + uy / u * d, p[b] + vx / v * d, p[b + 1] + vy / v * d)
+        // A curve of the second degree with a weight is an exact arc.
+        let w = std.f64.sin(half)
+        for s in 0..=n {
+            let t = s.to_f64() / n.to_f64()
+            let (e, f, g) = ((1.0 - t) * (1.0 - t), 2.0 * t * (1.0 - t) * w, t * t)
+            l.point((e * x0 + f * p[b] + g * x1) / (e + f + g), (e * y0 + f * p[b + 1] + g * y1) / (e + f + g))
+        }
+    }
+    l.end()
+    l
+}
+
+@derive(Copy, Eq) enum Join { Miter, Round, Bevel }
+@derive(Copy, Eq) enum Cap { Butt, Round, Square }
+/// A line to stroke.
+struct Track { pts: Vec<f64> = [], closed: bool = false }
+
+/// Adds a piece, always the same way round, so that pieces that overlap never cancel each other.
+fn Loops.piece(mut l: Loops, p: [f64]) {
+    let n = p.len() / 2
+    let area: f64 = 0.0
+    for i in 0..n {
+        let j = (i + 1) % n
+        area += p[i * 2] * p[j * 2 + 1] - p[j * 2] * p[i * 2 + 1]
+    }
+    for i in 0..n {
+        let k = if area < 0.0 { n - 1 - i } else { i }
+        l.point(p[k * 2], p[k * 2 + 1])
+    }
+    l.end()
+}
+/// The part of a disc around `x`, `y` between two directions, the short way from the first to the second.
+fn Loops.pie(mut l: Loops, x: f64, y: f64, ux: f64, uy: f64, vx: f64, vy: f64, quarter: u32) {
+    let turn = std.f64.atan2(ux * vy - uy * vx, ux * vx + uy * vy)
+    // Half a turn goes clockwise, whatever the sign of its zero.
+    if turn < -3.14159265 { turn = -turn }
+    let n = std.num.max((turn.abs() / (std.f64.PI * 0.5) * quarter.to_f64()).ceil().to_u32(), 1)
+    let p: Vec<f64> = [x, y, x + ux, y + uy]
+    for i in 1..n {
+        let (s, c) = std.f64.sin_cos(turn * i.to_f64() / n.to_f64())
+        p.push(x + ux * c - uy * s)
+        p.push(y + ux * s + uy * c)
+    }
+    p.push(x + vx)
+    p.push(y + vy)
+    l.piece(p)
+}
+/// The area that a pen `width` wide covers along a line.
+fn Loops.pen(mut l: Loops, t: Track, width: f64, join: Join, cap: Cap, quarter: u32) {
+    let h = width * 0.5
+    let p: Vec<f64> = []
+    for i in 0..t.pts.len() / 2 {
+        let (x, y) = (t.pts[i * 2], t.pts[i * 2 + 1])
+        if p.len() > 0 && p[p.len() - 2] == x && p[p.len() - 1] == y { continue }
+        p.push(x)
+        p.push(y)
+    }
+    let closed = t.closed
+    if closed && p.len() > 4 && p[0] == p[p.len() - 2] && p[1] == p[p.len() - 1] { p.truncate(p.len() - 2) }
+    let n = p.len() / 2
+    if n == 0 { return }
+    if n == 1 {
+        // A line without length: a dot, when its ends reach out.
+        if cap is .Round {
+            l.pie(p[0], p[1], h, 0.0, -h, 0.0, quarter)
+            l.pie(p[0], p[1], -h, 0.0, h, 0.0, quarter)
+        }
+        if cap is .Square { l.piece([p[0] - h, p[1] - h, p[0] + h, p[1] - h, p[0] + h, p[1] + h, p[0] - h, p[1] + h]) }
+        return
+    }
+    if n < 3 { closed = false }
+    let sides = if closed { n } else { n - 1 }
+    // The way of each side, h long.
+    let way: Vec<f64> = []
+    for i in 0..sides {
+        let (a, b) = (i * 2, (i + 1) % n * 2)
+        let (x, y) = (p[b] - p[a], p[b + 1] - p[a + 1])
+        let k = h / std.f64.hypot(x, y)
+        way.push(x * k)
+        way.push(y * k)
+    }
+    for i in 0..sides {
+        let (a, b) = (i * 2, (i + 1) % n * 2)
+        let (ux, uy) = (way[a], way[a + 1])
+        let (x0, y0, x1, y1) = (p[a], p[a + 1], p[b], p[b + 1])
+        if cap is .Square && !closed {
+            if i == 0 {
+                x0 -= ux
+                y0 -= uy
+            }
+            if i + 1 == sides {
+                x1 += ux
+                y1 += uy
+            }
+        }
+        l.piece([x0 - uy, y0 + ux, x1 - uy, y1 + ux, x1 + uy, y1 - ux, x0 + uy, y0 - ux])
+        if i + 1 == sides && !closed { break }
+        let (vx, vy) = (way[(i + 1) % sides * 2], way[(i + 1) % sides * 2 + 1])
+        let (cross, dot) = (ux * vy - uy * vx, ux * vx + uy * vy)
+        if cross == 0.0 && dot > 0.0 { continue }
+        // The gap is on the outer side of the bend.
+        let s: f64 = if cross >= 0.0 { 1.0 } else { -1.0 }
+        let (ax, ay, bx, by) = (uy * s, -ux * s, vy * s, -vx * s)
+        // Below about ten degrees a bend belongs to a curve, and a straight piece fills it.
+        let small = dot > 0.985 * h * h
+        if join is .Round && !small { l.pie(p[b], p[b + 1], ax, ay, bx, by, quarter) } else {
+            let corner: Vec<f64> = [p[b], p[b + 1], p[b] + ax, p[b + 1] + ay]
+            // The tip lies h / cos(half the bend) away; beyond four times h it is cut off.
+            let k = 1.0 + dot / (h * h)
+            if (join is .Miter || small) && k > 0.125 {
+                corner.push(p[b] + (ax + bx) / k)
+                corner.push(p[b + 1] + (ay + by) / k)
+            }
+            corner.push(p[b] + bx)
+            corner.push(p[b + 1] + by)
+            l.piece(corner)
+        }
+    }
+    if cap is .Round && !closed {
+        let (ux, uy, vx, vy) = (way[0], way[1], way[way.len() - 2], way[way.len() - 1])
+        let e = n * 2 - 2
+        l.pie(p[0], p[1], -uy, ux, -ux, -uy, quarter)
+        l.pie(p[0], p[1], -ux, -uy, uy, -ux, quarter)
+        l.pie(p[e], p[e + 1], vy, -vx, vx, vy, quarter)
+        l.pie(p[e], p[e + 1], vx, vy, -vy, vx, quarter)
+    }
+}
+/// How long a line is.
+fn Track.length(t: Track) -> f64 {
+    let sum: f64 = 0.0
+    let n = t.pts.len() / 2
+    for i in 1..n { sum += std.f64.hypot(t.pts[i * 2] - t.pts[i * 2 - 2], t.pts[i * 2 + 1] - t.pts[i * 2 - 1]) }
+    if t.closed && n > 1 { sum += std.f64.hypot(t.pts[0] - t.pts[n * 2 - 2], t.pts[1] - t.pts[n * 2 - 1]) }
+    sum
+}
+/// Cuts a line into dashes: drawn, left out, drawn, and so on over again.
+fn Track.dashes(t: Track, lengths: [f64]) -> Vec<Track> {
+    let out: Vec<Track> = []
+    let n = t.pts.len() / 2
+    if n < 2 { return out }
+    let k: u64 = 0
+    let left = lengths[0]
+    let now = Track { pts: [t.pts[0], t.pts[1]] }
+    for i in 0..if t.closed { n } else { n - 1 } {
+        let j = (i + 1) % n
+        let (x0, y0, x1, y1) = (t.pts[i * 2], t.pts[i * 2 + 1], t.pts[j * 2], t.pts[j * 2 + 1])
+        let long = std.f64.hypot(x1 - x0, y1 - y0)
+        let gone: f64 = 0.0
+        while long - gone > left {
+            gone += left
+            let (x, y) = (x0 + (x1 - x0) * gone / long, y0 + (y1 - y0) * gone / long)
+            if k % 2 == 0 {
+                now.pts.push(x)
+                now.pts.push(y)
+                out.push(std.mem.replace(mut now, Track {}))
+            } else { now.pts = [x, y] }
+            k += 1
+            left = lengths[k % lengths.len()]
+        }
+        left -= long - gone
+        if k % 2 == 0 {
+            now.pts.push(x1)
+            now.pts.push(y1)
+        }
+    }
+    if k % 2 == 0 && now.pts.len() > 2 { out.push(now) }
+    out
+}

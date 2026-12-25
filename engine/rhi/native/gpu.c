@@ -222,9 +222,11 @@ static uint32_t part_bit(const char *p, const char *end) { static char names[32]
   for (uint32_t i = 0; i < n; i++) if (strlen(names[i]) == k && !memcmp(names[i], p, k)) return 1u << i; if (n == 32) { bones_fail("shaders name more than 32 parts"); return 0; } memcpy(names[n], p, k); return 1u << n++; }
 void bones_gpu_part(const uint8_t *p, size_t n) { asked |= part_bit((const char *)p, (const char *)p + n); }
 void bones_gpu_more(void) { bones_gpu_part((const uint8_t *)"more", 4); }
+// The next part in a text. `//#later` begins none: it is a word to browsers, which draw without such a shader until it is made (engine/rhi/README.md).
+static const char *next_part(const char *p, const char *end) { while ((p = find(p, end, "//#")) && end - p >= 8 && !memcmp(p + 3, "later", 5) && !(end - p > 8 && p[8] >= 'a' && p[8] <= 'z')) p += 8; return p; }
 // Compiles a text without the parts nobody asked for, and tells which it names. Spaces take their place, so that messages name the right line.
-static WGPUShaderModule module_of(const char *t, size_t n, uint32_t *parts) { const char *end = t + n, *a = find(t, end, "//#"); *parts = 0; if (!a) return module(t, n); char *c = copy(t, n);
-  while (a) { const char *b = find(a, end, "//#end"); if (!b) b = end; uint32_t bit = part_bit(a + 3, end); *parts |= bit; if (!(bit & asked)) for (const char *q = a; q < b; q++) if (*q != '\n') c[q - t] = ' '; a = b == end ? NULL : find(b + 6, end, "//#"); }
+static WGPUShaderModule module_of(const char *t, size_t n, uint32_t *parts) { const char *end = t + n, *a = next_part(t, end); *parts = 0; if (!a) return module(t, n); char *c = copy(t, n);
+  while (a) { const char *b = find(a, end, "//#end"); if (!b) b = end; uint32_t bit = part_bit(a + 3, end); *parts |= bit; if (!(bit & asked)) for (const char *q = a; q < b; q++) if (*q != '\n') c[q - t] = ' '; a = b == end ? NULL : next_part(b + 6, end); }
   WGPUShaderModule m = module(c, n); free(c); return m; }
 // The module to build with now; it belongs to the shader.
 static WGPUShaderModule built(Whole *w, WGPUShaderModule m) { if (!w) return m; uint32_t want = w->parts & asked, all; if (want == w->first) return m;

@@ -1,7 +1,22 @@
 namespace model
 
 /// Triangles whose corners name a point and an attribute wedge (a vertex with its own normal and UV at that point).
-priv struct Net { p: Vec<math.Vec3>, tri: Vec<u32>, wedge: Vec<u32>, mat: Vec<u32> }
+priv struct Net { p: Vec<math.Vec3>, tri: Vec<u32>, wedge: Vec<u32>, mat: Vec<u32>
+    /// Per triangle the piece of the mesh it belongs to; empty when nobody asks.
+    piece: Vec<u32> = []
+    /// For thin things. A narrow rim counts as much as the wide face beside it, and `limit` is a promise: no corner of the old surface and no
+    /// middle of an edge ends up further from the new one.
+    firm: bool = false
+}
+/// What a firm net remembers.
+priv struct Watch {
+    /// Points of the old surface: its corners, then the middles of its edges.
+    p: Vec<math.Vec3>
+    /// Per triangle the first of the points that lie on it, and per point the next of that chain. A corner's own point joins one when the corner goes.
+    head: Vec<u32>, next: Vec<u32>
+    /// Per corner the neighbours it cannot move to as things stand.
+    no: Vec<Vec<u32>>
+}
 
 const QN: u64 = 11
 fn add_plane(mut q: Vec<f64>, v: u32, n: math.Vec3, o: math.Vec3, w: f64) {
@@ -20,6 +35,71 @@ fn quad_error(q: [f64], u: u32, v: u32, p: math.Vec3) -> f64 {
     let e = at[0] * x * x + 2.0 * at[1] * x * y + 2.0 * at[2] * x * z + 2.0 * at[3] * x + at[4] * y * y + 2.0 * at[5] * y * z + 2.0 * at[6] * y + at[7] * z * z + 2.0 * at[8] * z + at[9]
     e.abs() / at[10].max(0.000000000000001)
 }
+/// Makes a net firm. Triangles with two corners at one place have no surface; they go, for each corner of a firm net meets a triangle once.
+fn Net.stiffen(mut n: Net) {
+    n.firm = true
+    let k: u64 = 0
+    for t in 0..n.mat.len() {
+        let (a, b, c) = (n.tri[t * 3], n.tri[t * 3 + 1], n.tri[t * 3 + 2])
+        if a == b || b == c || c == a { continue }
+        for i in 0..3u64 {
+            n.tri[k * 3 + i] = n.tri[t * 3 + i]
+            n.wedge[k * 3 + i] = n.wedge[t * 3 + i]
+        }
+        n.piece[k] = n.piece[t]
+        k += 1
+    }
+    n.tri.truncate(k * 3)
+    n.wedge.truncate(k * 3)
+    n.piece.truncate(k)
+    n.mat.truncate(k)
+}
+/// `edges` finds the edges of the net by their two ends.
+fn Watch.of(n: Net, edges: Keys) -> Watch {
+    let w = Watch { p: n.p.clone(), head: Vec.filled(n.mat.len(), NONE), next: Vec.filled(n.p.len(), NONE), no: [[] for _i in 0..n.p.len()] }
+    for c in 0..n.tri.len() {
+        let (a, b) = (n.tri[c], n.tri[c - c % 3 + (c + 1) % 3])
+        // Each edge once: from its lower end, or from the only side it has.
+        if a > b && edges.find(pair(b, a)) != NONE { continue }
+        let k = w.p.len().to_u32()
+        w.p.push(n.p[a.to_u64()].add(n.p[b.to_u64()]).scale(0.5))
+        w.next.push(w.head[c / 3])
+        w.head[c / 3] = k
+    }
+    w
+}
+/// Whether every point on the triangles round u, `round`, stays within `far` of them when u moves to v. `to` gets each point with the triangle it then lies on.
+fn Net.holds(n: Net, w: Watch, round: [u32], u: u32, v: u32, far: f32, mut to: Vec<(u32, u32)>) -> bool {
+    to.clear()
+    // The triangles that stay: number, corner and two edges.
+    let new: Vec<(u32, math.Vec3, math.Vec3)> = []
+    let at = n.p[v.to_u64()]
+    for s in round {
+        let c = s.to_u64()
+        let (a, b) = (n.tri[c - c % 3 + (c + 1) % 3], n.tri[c - c % 3 + (c + 2) % 3])
+        if a != v && b != v { new.push(((c / 3).to_u32(), n.p[a.to_u64()].sub(at), n.p[b.to_u64()].sub(at))) }
+    }
+    for i in 0..=round.len() {
+        // The corner that moves is the likeliest to end up too far.
+        let q = if i == 0 { u } else { w.head[round[i - 1].to_u64() / 3] }
+        while q != NONE {
+            let p = w.p[q.to_u64()]
+            let best = far * far
+            let who = NONE
+            for t in new {
+                let d = on_triangle(at, t.1, t.2, p).distance_sq(p)
+                if d <= best {
+                    best = d
+                    who = t.0
+                }
+            }
+            if who == NONE { return false }
+            to.push((q, who))
+            q = if i == 0 { NONE } else { w.next[q.to_u64()] }
+        }
+    }
+    true
+}
 /// Collapses edges until `target` triangles are left or the shape would move by more than `limit` metres.
 fn Net.reduce(mut n: Net, target: u64, limit: f32) {
     let np = n.p.len()
@@ -31,7 +111,7 @@ fn Net.reduce(mut n: Net, target: u64, limit: f32) {
         let m = b.sub(a).cross(c.sub(a))
         let area = m.length().to_f64()
         let u = m.normalize_or_zero()
-        for k in 0..3u64 { add_plane(mut q, n.tri[t * 3 + k], u, a, area) }
+        for k in 0..3u64 { add_plane(mut q, n.tri[t * 3 + k], u, a, if n.firm { 1.0 } else { area }) }
         for k in 0..3u64 {
             // Rims, material borders and seams between smooth areas are held by an extra wall.
             let (i, j) = (t * 3 + k, t * 3 + (k + 1) % 3)
@@ -42,16 +122,20 @@ fn Net.reduce(mut n: Net, target: u64, limit: f32) {
             }
             if seam {
                 let d = n.p[n.tri[j].to_u64()].sub(n.p[n.tri[i].to_u64()])
-                let w = d.length_sq().to_f64() * if o == NONE { 10.0 } else { 1.0 }
+                let w = if n.firm { 1.0 } else { d.length_sq().to_f64() * if o == NONE { 10.0 } else { 1.0 } }
                 let wall = d.cross(u).normalize_or_zero()
                 add_plane(mut q, n.tri[i], wall, n.p[n.tri[i].to_u64()], w)
                 add_plane(mut q, n.tri[j], wall, n.p[n.tri[i].to_u64()], w)
             }
         }
     }
+    if n.firm { for i in 0..np { q[i * QN + 10] = 0.5 } }
     let count = n.mat.len()
-    let max = (limit * limit).to_f64()
-    for _pass in 0..60 {
+    let max = if n.firm { std.f64.MAX } else { (limit * limit).to_f64() }
+    let watch = if n.firm { Watch.of(n, edges) } else { Watch { p: [], head: [], next: [], no: [] } }
+    let to: Vec<(u32, u32)> = []
+    let passes: u32 = if n.firm { 400 } else { 60 }
+    for _pass in 0..passes {
         if count <= target { break }
         let start: Vec<u32> = Vec.filled(np + 1, 0u32)
         for i in n.tri { start[i.to_u64() + 1] += 1 }
@@ -73,6 +157,7 @@ fn Net.reduce(mut n: Net, target: u64, limit: f32) {
                     let c = list[s.to_u64()].to_u64()
                     for k in 1..3u64 {
                         let v = n.tri[c - c % 3 + (c + k) % 3]
+                        if n.firm && watch.no[u].contains(v) { continue }
                         let e = quad_error(q, u.to_u32(), v, n.p[v.to_u64()]) + n.p[u].distance_sq(n.p[v.to_u64()]).to_f64() * 0.000001
                         if e < best.0 { best = (e, u.to_u32(), v) }
                     }
@@ -84,7 +169,7 @@ fn Net.reduce(mut n: Net, target: u64, limit: f32) {
         cand.sort_by() { (a: (f64, u32, u32), b: (f64, u32, u32)) -> Ordering => if a.0 < b.0 { Ordering.Less } else if a.0 > b.0 { Ordering.Greater } else { a.1.cmp(b.1) } }
         let locked: Vec<bool> = Vec.filled(np, false)
         let dead: Vec<bool> = Vec.filled(n.mat.len(), false)
-        let done: u64 = 0
+        let (done, turned): (u64, u64) = (0, 0)
         let mark: Vec<u32> = Vec.filled(np, NONE)
         let seen: Vec<u32> = []
         for e in cand {
@@ -123,7 +208,14 @@ fn Net.reduce(mut n: Net, target: u64, limit: f32) {
                     }
                 }
             }
-            if !ok || shared > faces { continue }
+            if n.firm && ok && shared <= faces { ok = n.holds(watch, list.view_of()[start[u].to_u64()..start[u + 1].to_u64()], e.1, e.2, limit, mut to) }
+            if !ok || shared > faces {
+                if n.firm {
+                    watch.no[u].push(e.2)
+                    turned += 1
+                }
+                continue
+            }
             // Which wedge at v continues each wedge at u.
             let map: Vec<(u32, u32)> = []
             for s in start[u]..start[u + 1] {
@@ -152,9 +244,22 @@ fn Net.reduce(mut n: Net, target: u64, limit: f32) {
             locked[u] = true
             locked[v] = true
             for k in 0..QN { q[v * QN + k] += q[u * QN + k] }
+            if n.firm {
+                q[v * QN + 10] = 0.5
+                for s in start[u]..start[u + 1] { watch.head[list[s.to_u64()].to_u64() / 3] = NONE }
+                for x in to {
+                    watch.next[x.0.to_u64()] = watch.head[x.1.to_u64()]
+                    watch.head[x.1.to_u64()] = x.0
+                }
+                // Things stand differently now.
+                for s in start[u]..start[u + 1] {
+                    let c = list[s.to_u64()].to_u64()
+                    for k in 1..3u64 { watch.no[n.tri[c - c % 3 + (c + k) % 3].to_u64()].clear() }
+                }
+            }
             done += 1
         }
-        if done == 0 { break }
+        if done == 0 && turned == 0 { break }
         let k: u64 = 0
         for t in 0..n.mat.len() {
             if dead[t] { continue }
@@ -163,13 +268,28 @@ fn Net.reduce(mut n: Net, target: u64, limit: f32) {
                 n.wedge[k * 3 + i] = n.wedge[t * 3 + i]
             }
             n.mat[k] = n.mat[t]
+            if n.piece.len() > 0 { n.piece[k] = n.piece[t] }
+            if n.firm { watch.head[k] = watch.head[t] }
             k += 1
         }
         n.tri.truncate(k * 3)
         n.wedge.truncate(k * 3)
         n.mat.truncate(k)
+        if n.piece.len() > 0 { n.piece.truncate(k) }
         count = k
     }
+}
+/// How thick the net is in the middle: the height of a plate, the radius of a rod, two thirds of the radius of a ball.
+fn thickness(n: Net) -> f32 {
+    if n.tri.len() == 0 { return 0.0 }
+    let o = n.p[n.tri[0].to_u64()]
+    let (area, room): (f32, f32) = (0.0, 0.0)
+    for t in 0..n.mat.len() {
+        let (a, b, c) = (n.p[n.tri[t * 3].to_u64()].sub(o), n.p[n.tri[t * 3 + 1].to_u64()].sub(o), n.p[n.tri[t * 3 + 2].to_u64()].sub(o))
+        area += b.sub(a).cross(c.sub(a)).length() * 0.5
+        room += a.dot(b.cross(c)) / 6.0
+    }
+    if area > 0.0 { 2.0 * room.abs() / area } else { 0.0 }
 }
 
 /// Fewer triangles, same shape: stops at `target` triangles or before moving the surface by more than `limit` metres.
@@ -182,21 +302,87 @@ pub fn Solid.decimate(mut s: Solid, target: u64, limit: f32) {
     s.mat = move n.mat
     s.clean()
 }
-/// A coarser copy of a finished mesh with about `ratio` of its triangles. UVs, colours, skin weights and fitting normals stay.
-pub fn reduce_mesh(m: geo.Mesh, ratio: f32, limit: f32) -> geo.Mesh {
-    let s = Solid { p: [m.at(i) for i in 0..m.vertex_count()] }
-    let ids = Keys.new(m.vertex_count())
-    let to: Vec<u32> = []
-    let p: Vec<math.Vec3> = []
-    for i in 0..m.vertex_count() {
-        let q = s.p[i]
-        let k = hash64(pair(q.x.to_bits(), q.y.to_bits())) ^ q.z.to_bits().to_u64()
-        let id = ids.entry(k, p.len().to_u32())
-        if id.to_u64() == p.len() { p.push(q) }
-        to.push(id)
+/// The triangles of the marked pieces of a mesh, with the vertices at one place joined to one point.
+fn net_of(m: geo.Mesh, runs: [geo.Piece], want: [bool]) -> Net {
+    let whole = want.all({ w => w })
+    let n = Net { p: [], tri: [], wedge: [], mat: [] }
+    let (lo, hi) = (m.vertex_count(), 0u64)
+    for r in 0..runs.len() {
+        if !want[r] { continue }
+        let end = if r + 1 < runs.len() { runs[r + 1].from.to_u64() } else { m.triangle_count() }
+        for _t in runs[r].from.to_u64()..end { n.piece.push(r.to_u32()) }
+        for c in runs[r].from.to_u64() * 3..end * 3 {
+            n.wedge.push(m.idx[c])
+            lo = std.num.min(lo, m.idx[c].to_u64())
+            hi = std.num.max(hi, m.idx[c].to_u64() + 1)
+        }
     }
-    let n = Net { p: move p, tri: [to[i.to_u64()] for i in m.idx], wedge: m.idx.clone(), mat: Vec.filled(m.idx.len() / 3, 0u32) }
-    n.reduce((m.triangle_count().to_f32() * ratio).to_u64(), limit)
+    if whole {
+        lo = 0
+        hi = m.vertex_count()
+    }
+    if lo >= hi { return n }
+    let asked: Vec<bool> = Vec.filled(hi - lo, whole)
+    if !whole { for i in n.wedge { asked[i.to_u64() - lo] = true } }
+    let ids = Keys.new(hi - lo)
+    let to: Vec<u32> = Vec.filled(hi - lo, NONE)
+    for i in lo..hi {
+        if !asked[i - lo] { continue }
+        let q = m.at(i)
+        let k = hash64(pair(q.x.to_bits(), q.y.to_bits())) ^ q.z.to_bits().to_u64()
+        let id = ids.entry(k, n.p.len().to_u32())
+        if id.to_u64() == n.p.len() { n.p.push(q) }
+        to[i - lo] = id
+    }
+    n.tri = [to[i.to_u64() - lo] for i in n.wedge]
+    n.mat = Vec.filled(n.piece.len(), 0u32)
+    n
+}
+/// The pieces of a mesh, ready to count with: the first begins at triangle 0, none begins past the end. A mesh without any is one piece.
+fn runs_of(m: geo.Mesh) -> Vec<geo.Piece> {
+    let v: Vec<geo.Piece> = []
+    for p in m.pieces { if p.from.to_u64() < m.triangle_count() && (v.len() == 0 || p.from >= v[v.len() - 1].from) { v.push(p.clone()) } }
+    if v.len() == 0 { v.push(geo.Piece { name: m.name.clone() }) }
+    v[0].from = 0
+    v
+}
+/// A kept piece gives up only what moves its surface by less than this share of the mesh's size, and of its own thickness.
+const KEEP_SIZE: f32 = 0.0002
+const KEEP_THICK: f32 = 0.05
+/// The most of its thickness that a piece may lose anywhere when only a share of it is kept.
+const KEEP_PART: f32 = 0.35
+/// A coarser copy of a finished mesh with about `ratio` of its triangles. UVs, colours, skin weights and fitting normals stay.
+/// Pieces marked `keep` are thinned out by themselves, and what they keep comes on top: the rest looks as if they were not there.
+pub fn reduce_mesh(m: geo.Mesh, ratio: f32, limit: f32) -> geo.Mesh {
+    let runs = runs_of(m)
+    let loose = [!(r.keep > 0.0) for r in runs]
+    let n = net_of(m, runs, loose)
+    n.reduce((n.mat.len().to_f32() * ratio).to_u64(), limit)
+    if !loose.all({ l => l }) {
+        let (wedge, piece): (Vec<u32>, Vec<u32>) = ([], [])
+        let b = m.bounds()
+        let size = b.max.sub(b.min).length()
+        let at: u64 = 0
+        let want: Vec<bool> = Vec.filled(runs.len(), false)
+        for r in 0..runs.len() {
+            let from = at
+            while at < n.piece.len() && n.piece[at].to_u64() == r { at += 1 }
+            if loose[r] {
+                for c in from * 3..at * 3 { wedge.push(n.wedge[c]) }
+                for _t in from..at { piece.push(r.to_u32()) }
+                continue
+            }
+            want[r] = true
+            let k = net_of(m, runs, want)
+            want[r] = false
+            k.stiffen()
+            if runs[r].keep >= 1.0 { k.reduce(0, fmin(size * KEEP_SIZE, thickness(k) * KEEP_THICK)) } else { k.reduce((k.mat.len().to_f32() * fmax(ratio, runs[r].keep)).ceil().to_u64(), fmin(limit, thickness(k) * KEEP_PART)) }
+            for i in k.wedge { wedge.push(i) }
+            for i in k.piece { piece.push(i) }
+        }
+        n.wedge = move wedge
+        n.piece = move piece
+    }
     let o = geo.Mesh { name: m.name.clone(), material: m.material }
     let used: Vec<u32> = Vec.filled(m.vertex_count(), NONE)
     for c in 0..n.wedge.len() {
@@ -219,6 +405,10 @@ pub fn reduce_mesh(m: geo.Mesh, ratio: f32, limit: f32) -> geo.Mesh {
         }
         o.idx.push(if stray { (o.vertex_count() - 1).to_u32() } else { used[i] })
     }
+    if m.pieces.len() > 0 { for t in 0..n.piece.len() { if t == 0 || n.piece[t] != n.piece[t - 1] {
+        let r = runs[n.piece[t].to_u64()]
+        o.pieces.push(geo.Piece { name: r.name.clone(), from: t.to_u32(), keep: r.keep })
+    } } }
     o
 }
 /// Levels of detail: the model at each ratio of its triangle count, keeping nodes, materials and clips.

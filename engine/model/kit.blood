@@ -24,6 +24,8 @@ pub struct Part {
     pub hold: i32 = -1
     /// For a layer of a `stack`: the way, in the model at rest, down to the layer it lies on. Zero for all else, which has to touch something.
     pub lift: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// How much of its shape `lods` must leave: 0 what the level allows, 1 all of it, between them that share of its triangles.
+    pub keep: f32 = 0.0
 }
 /// A joint of a skeleton: from `head` to `tail` in model space.
 pub struct Bone { pub name: str, pub parent: i32 = -1, pub head: math.Vec3, pub tail: math.Vec3, pub reach: f32 = 0.0 }
@@ -201,7 +203,7 @@ fn open_sky(t: Bvh, rays: [math.Vec3], p: math.Vec3, n: math.Vec3, reach: f32, f
 }
 @derive(Copy) priv struct Ask { p: math.Vec3, n: math.Vec3, open: f32 }
 fn shade_all(mut q: Vec<Ask>, t: Bvh, rays: [math.Vec3], reach: f32, floor: f32) needs { std.tasks.Tasks } {
-    par.chunks(mut q, 64) { _i, mut c => for a in mut c { a.open = open_sky(t, rays, a.p, a.n, reach, floor) } }
+    par.chunks(mut q, 16) { _i, mut c => for a in mut c { a.open = open_sky(t, rays, a.p, a.n, reach, floor) } }
 }
 /// Gives buried points the shade of the nearest visible ones, a little darker as in any crevice.
 fn Hide.dig_out(mut h: Hide) {
@@ -221,86 +223,104 @@ fn Hide.dig_out(mut h: Hide) {
     }
     for i in 0..h.ao.len() { if h.ao[i] < 0.0 { h.ao[i] = 0.5 } }
 }
-/// Bakes shade into the `ao` of all parts. They are asked together: many models have hundreds of parts, each too small to share among threads.
-fn bake(mut all: Vec<Hide>, world: [math.Transform], t: Bvh, rays: [math.Vec3], size: f32, floor: f32, refine: bool) needs { std.tasks.Tasks } {
+/// One part of a model whose shade is baked: `edges` are those of the last pass, by pairs of vertices, and `mids` their ends.
+priv struct Shaded {
+    h: Hide
+    at: math.Transform
+    known: Keys = Keys.new(1)
+    mids: Vec<(u32, u32)> = []
+    // How open the sky is over each of `mids`, and which of them were asked for anew: an edge that stayed whole keeps its answer.
+    told: Vec<f32> = []
+    new: Vec<u32> = []
+    open: bool = true
+}
+/// Bakes shade into `ao`, adding vertices in the middle of edges where shade is not a straight blend of the ends. The points
+/// of all parts are asked for together: most parts are too small to share out among threads.
+fn bake(mut parts: Vec<Shaded>, t: Bvh, rays: [math.Vec3], size: f32, floor: f32, refine: bool) needs { std.tasks.Tasks } {
     let reach = size * 0.3
     let ask: Vec<Ask> = []
-    for i in 0..all.len() { for j in 0..all[i].pos.len() { ask.push(Ask { p: world[i].transform_point3(all[i].pos[j]), n: world[i].transform_vector3(all[i].nrm[j]), open: 1.0 }) } }
+    for s in parts { for i in 0..s.h.pos.len() { ask.push(Ask { p: s.at.transform_point3(s.h.pos[i]), n: s.at.transform_vector3(s.h.nrm[i]), open: 1.0 }) } }
     shade_all(mut ask, t, rays, reach, floor)
-    let at: u64 = 0
-    for i in 0..all.len() {
-        for _ in all[i].pos { all[i].ao.push(ask[at].open); at += 1 }
-        all[i].dig_out()
-        if refine { all[i].refine(world[i], t, rays, size, reach, floor) }
+    let from: u64 = 0
+    for s in mut parts {
+        let to = from + s.h.pos.len()
+        s.h.ao = [ask[i].open for i in from..to]
+        s.h.dig_out()
+        from = to
+    }
+    if !refine { return }
+    for _pass in 0..3 {
+        ask.clear()
+        for s in mut parts { if s.open { s.middles(size, mut ask) } }
+        shade_all(mut ask, t, rays, reach, floor)
+        from = 0
+        for s in mut parts { if s.open {
+            let to = from + s.new.len()
+            for i in 0..s.new.len() { s.told[s.new[i].to_u64()] = ask[from + i].open }
+            s.open = s.split()
+            from = to
+        } }
     }
 }
-/// Adds vertices in the middle of edges where shade is not a straight blend of the ends.
-fn Hide.refine(mut h: Hide, w: math.Transform, t: Bvh, rays: [math.Vec3], size: f32, reach: f32, floor: f32) needs { std.tasks.Tasks } {
-    let ask: Vec<Ask> = []
-    // What the pass before was told: an edge that stayed whole has the same answer.
-    let asked = Keys.new(0)
-    let told: Vec<f32> = []
-    for _pass in 0..3 {
-        // Edges long enough to matter, asked once per pair of vertices.
-        let known = Keys.new(h.tri.len())
-        let mids: Vec<(u32, u32)> = []
-        let open: Vec<f32> = []
-        let new: Vec<u32> = []
-        ask.clear()
-        for c in 0..h.tri.len() {
-            let (a, b) = (h.tri[c], h.tri[c - c % 3 + (c + 1) % 3])
-            let (i, j) = (a.to_u64(), b.to_u64())
-            if h.pos[i].distance(h.pos[j]) < size * 0.05 || known.find(edge_key(a, b)) != NONE { continue }
-            known.put(edge_key(a, b), mids.len().to_u32())
-            mids.push((std.num.min(a, b), std.num.max(a, b)))
-            let was = asked.find(edge_key(a, b))
-            open.push(if was == NONE { 1.0 } else { told[was.to_u64()] })
-            if was != NONE { continue }
-            new.push(open.len().to_u32() - 1)
-            ask.push(Ask { p: w.transform_point3(h.pos[i].add(h.pos[j]).scale(0.5)), n: w.transform_vector3(h.nrm[i].add(h.nrm[j]).normalize_or_zero()), open: 1.0 })
-        }
-        shade_all(mut ask, t, rays, reach, floor)
-        for i in 0..new.len() { open[new[i].to_u64()] = ask[i].open }
-        told = open.clone()
-        // The choice belongs to the pair of points, so both sides of a hard edge split together.
-        let cut = Keys.new(mids.len())
-        let next = h.points
-        for i in 0..mids.len() {
-            let (a, b) = (mids[i].0.to_u64(), mids[i].1.to_u64())
-            if open[i] < 0.0 { open[i] = (h.ao[a] + h.ao[b]) * 0.5 }
-            if (open[i] - (h.ao[a] + h.ao[b]) * 0.5).abs() > 0.07 && cut.entry(edge_key(h.point[a], h.point[b]), next) == next { next += 1 }
-        }
-        if next == h.points { return }
-        let made: Vec<u32> = Vec.filled(mids.len(), NONE)
-        let tri: Vec<u32> = []
-        let mat: Vec<u32> = []
-        for f in 0..h.mat.len() {
-            let m: [u32; 3] = [NONE, NONE, NONE]
-            for k in 0..3u64 {
-                let (a, b) = (h.tri[f * 3 + k], h.tri[f * 3 + (k + 1) % 3])
-                let (i, j) = (a.to_u64(), b.to_u64())
-                let pt = cut.find(edge_key(h.point[i], h.point[j]))
-                if pt == NONE { continue }
-                let e = known.find(edge_key(a, b)).to_u64()
-                if made[e] == NONE {
-                    made[e] = h.pos.len().to_u32()
-                    h.pos.push(h.pos[i].add(h.pos[j]).scale(0.5))
-                    h.nrm.push(h.nrm[i].add(h.nrm[j]).normalize_or_zero())
-                    h.uv.push(h.uv[i].add(h.uv[j]).scale(0.5))
-                    h.col.push(h.col[i].add(h.col[j]).scale(0.5))
-                    h.ao.push(open[e])
-                    h.point.push(pt)
-                }
-                m[k] = made[e]
-            }
-            split_tri([h.tri[f * 3], h.tri[f * 3 + 1], h.tri[f * 3 + 2]], m, h.pos, mut tri)
-            while mat.len() < tri.len() / 3 { mat.push(h.mat[f]) }
-        }
-        asked = move known
-        h.points = next
-        h.tri = move tri
-        h.mat = move mat
+/// Asks for the middles of edges long enough to matter, once per pair of vertices.
+fn Shaded.middles(mut s: Shaded, size: f32, mut ask: Vec<Ask>) {
+    let was = std.mem.replace(mut s.known, Keys.new(s.h.tri.len()))
+    let told = std.mem.take(mut s.told)
+    s.mids.clear()
+    s.new.clear()
+    for c in 0..s.h.tri.len() {
+        let (a, b) = (s.h.tri[c], s.h.tri[c - c % 3 + (c + 1) % 3])
+        let (i, j) = (a.to_u64(), b.to_u64())
+        if s.h.pos[i].distance(s.h.pos[j]) < size * 0.05 || s.known.find(edge_key(a, b)) != NONE { continue }
+        s.known.put(edge_key(a, b), s.mids.len().to_u32())
+        s.mids.push((std.num.min(a, b), std.num.max(a, b)))
+        let before = was.find(edge_key(a, b))
+        s.told.push(if before == NONE { 1.0 } else { told[before.to_u64()] })
+        if before != NONE { continue }
+        s.new.push(s.told.len().to_u32() - 1)
+        ask.push(Ask { p: s.at.transform_point3(s.h.pos[i].add(s.h.pos[j]).scale(0.5)), n: s.at.transform_vector3(s.h.nrm[i].add(s.h.nrm[j]).normalize_or_zero()), open: 1.0 })
     }
+}
+/// Cuts the edges whose middles are lighter or darker than their ends say. False when there were none.
+fn Shaded.split(mut s: Shaded) -> bool {
+    // The choice belongs to the pair of points, so both sides of a hard edge split together.
+    let cut = Keys.new(s.mids.len())
+    let next = s.h.points
+    for i in 0..s.mids.len() {
+        let (a, b) = (s.mids[i].0.to_u64(), s.mids[i].1.to_u64())
+        if s.told[i] < 0.0 { s.told[i] = (s.h.ao[a] + s.h.ao[b]) * 0.5 }
+        if (s.told[i] - (s.h.ao[a] + s.h.ao[b]) * 0.5).abs() > 0.07 && cut.entry(edge_key(s.h.point[a], s.h.point[b]), next) == next { next += 1 }
+    }
+    if next == s.h.points { return false }
+    let made: Vec<u32> = Vec.filled(s.mids.len(), NONE)
+    let tri: Vec<u32> = []
+    let mat: Vec<u32> = []
+    for f in 0..s.h.mat.len() {
+        let m: [u32; 3] = [NONE, NONE, NONE]
+        for k in 0..3u64 {
+            let (a, b) = (s.h.tri[f * 3 + k], s.h.tri[f * 3 + (k + 1) % 3])
+            let (i, j) = (a.to_u64(), b.to_u64())
+            let pt = cut.find(edge_key(s.h.point[i], s.h.point[j]))
+            if pt == NONE { continue }
+            let e = s.known.find(edge_key(a, b)).to_u64()
+            if made[e] == NONE {
+                made[e] = s.h.pos.len().to_u32()
+                s.h.pos.push(s.h.pos[i].add(s.h.pos[j]).scale(0.5))
+                s.h.nrm.push(s.h.nrm[i].add(s.h.nrm[j]).normalize_or_zero())
+                s.h.uv.push(s.h.uv[i].add(s.h.uv[j]).scale(0.5))
+                s.h.col.push(s.h.col[i].add(s.h.col[j]).scale(0.5))
+                s.h.ao.push(s.told[e])
+                s.h.point.push(pt)
+            }
+            m[k] = made[e]
+        }
+        split_tri([s.h.tri[f * 3], s.h.tri[f * 3 + 1], s.h.tri[f * 3 + 2]], m, s.h.pos, mut tri)
+        while mat.len() < tri.len() / 3 { mat.push(s.h.mat[f]) }
+    }
+    s.h.points = next
+    s.h.tri = move tri
+    s.h.mat = move mat
+    true
 }
 /// Cuts a triangle at the given edge middles (`NONE` leaves an edge whole).
 fn split_tri(v: [u32], m: [u32], pos: [math.Vec3], mut out: Vec<u32>) {
@@ -389,12 +409,16 @@ pub fn Kit.finish(k: Kit, b: Bake) -> geo.Model needs { std.tasks.Tasks } {
     let slot = Keys.new(k.parts.len() * k.finishes.len() + 16)
     let of: Vec<(u32, bool)> = []
     let looks = if b.flat { [Finish { wear: 0.0, uneven: 0.0, ..f.clone() } for f in k.finishes] } else { k.finishes.clone() }
-    let hides = [if k.parts[i].body.faces() == 0 { Hide {} } else { Hide.of(k.parts[i], looks, hash3(i.to_i32(), 3, 1, 77)) } for i in 0..k.parts.len()]
-    if b.ao_rays > 0 && !b.flat { bake(mut hides, world, tree, rays, size, floor, b.refine) } else { for h in mut hides { h.ao = Vec.filled(h.pos.len(), 1.0f32) } }
+    // The part that each mesh got its latest triangle from.
+    let in_mesh: Vec<u32> = []
+    let shaded = [Shaded { h: Hide.of(k.parts[i], looks, hash3(i.to_i32(), 3, 1, 77)), at: world[i] } for i in 0..k.parts.len() if k.parts[i].body.faces() > 0]
+    if b.ao_rays > 0 && !b.flat { bake(mut shaded, tree, rays, size, floor, b.refine) } else { for s in mut shaded { s.h.ao = Vec.filled(s.h.pos.len(), 1.0f32) } }
+    let next: u64 = 0
     for i in 0..k.parts.len() {
         let p = k.parts[i]
         if p.body.faces() == 0 { continue }
-        let h = std.mem.take(mut hides[i])
+        let h = shaded[next].h
+        next += 1
         let to = if p.skinned { world[i] } else { frame[node[i].to_u64()].inverse().mul(world[i]) }
         let w = if p.skinned { k.weights(h, world[i], size, p.hold) } else { Weights {} }
         let used: Vec<u32> = Vec.filled(h.pos.len(), NONE)
@@ -406,6 +430,11 @@ pub fn Kit.finish(k: Kit, b: Bake) -> geo.Model needs { std.tasks.Tasks } {
             if g == m.meshes.len() {
                 m.meshes.push(geo.Mesh { name: "${p.name}", material: mat })
                 of.push((node[i], p.skinned))
+            }
+            let last = m.meshes[g].pieces.len()
+            if last == 0 || in_mesh[g] != i.to_u32() {
+                if last == 0 { in_mesh.push(i.to_u32()) } else { in_mesh[g] = i.to_u32() }
+                m.meshes[g].pieces.push(geo.Piece { name: p.name.clone(), from: m.meshes[g].triangle_count().to_u32(), keep: p.keep })
             }
             for c in 0..3u64 {
                 let v = h.tri[f * 3 + c].to_u64()
@@ -437,7 +466,10 @@ pub fn Kit.finish(k: Kit, b: Bake) -> geo.Model needs { std.tasks.Tasks } {
     if b.texture > 0 { for i in 0..shared.first.len() {
         let f = k.finishes[shared.first[i].to_u64()]
         if f.pattern is .Plain { continue }
-        let (c, n, r) = textures(f.pattern, mut m.materials[i], b.texture)
+        let (at, side) = (f.pattern, b.texture)
+        let v: Vec<(f32, f32, f32)> = Vec.filled(side.to_u64() * side.to_u64(), (0.0f32, 0.0f32, 0.0f32))
+        par.chunks(mut v, side.to_u64()) { j, mut row => at.row(j, side, mut row) }
+        let (c, n, r) = weave(v, mut m.materials[i], side)
         m.materials[i].albedo_tex = m.textures.len().to_i32()
         m.materials[i].normal_tex = m.textures.len().to_i32() + 1
         m.materials[i].orm_tex = m.textures.len().to_i32() + 2

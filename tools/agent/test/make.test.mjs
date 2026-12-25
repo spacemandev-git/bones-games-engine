@@ -2,7 +2,7 @@
 import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { ROOT } from '../core.mjs'
@@ -45,6 +45,12 @@ test('the commands in the guides exist', async () => {
 test('recording is a tool, and says what it needs', async () => {
   const t = (await ask('tools/list')).result.tools.find(t => t.name === 'record'); assert.ok(t.inputSchema.properties.layers); assert.match((await tool('record', {})).text, /one of game, check and again/)
   assert.ok((await tool('record', { game: 'no_such_game' })).bad); assert.ok((await tool('record', { check: '/etc' })).bad)
+})
+test('a model is checked with the settings it is asked for with', async () => {
+  const f = 'build/make-test/fit.txt'; writeFileSync(join(ROOT, f), 'model fit ground=yes\nparam height=0.75\nbase: box (1,0.5,1) at=(0,0.25,0) mat=oak\npeg: box (0.3,0.6,0.3) at=(0,height,0) mat=brass\n')
+  const check = (more, act = 'check') => tool('model', { do: act, what: f, ...more }), good = await check({}), bad = await check({ with: 'height=2' }), no = await check({ with: 'hight=2' })
+  assert.ok(!good.bad, good.text); assert.match(good.text, /1\.05 x 1 m[^]*sound/); assert.ok(bad.bad, bad.text); assert.match(bad.text, /fit\.txt height=2\n.*2\.3 x 1 m[^]*floating.*peg/); assert.ok(no.bad); assert.match(no.text, /no parameter `hight`.*height/)
+  const row = await check({ with: 'height=2' }, 'sheet'); assert.match(row.text, /floating.*peg/); assert.equal(row.pictures, 1); assert.ok((await check({ with: 'hight=2' }, 'sheet')).bad); assert.ok((await check({ with: 'height=2' }, 'print')).bad)
 })
 test('a model, a material and a sound come back as pictures and words', async () => {
   const m = await tool('model', { do: 'look', what: 'games/start_third/assets/crate.txt' }); assert.ok(!m.bad, m.text); assert.match(m.text, /triangles/); assert.equal(m.pictures, 1)
@@ -130,6 +136,21 @@ test('scenes may hold the blocks of the organs a game uses', async () => {
 test('organs are listed with what they may touch, and refusals say what to do', async () => {
   assert.match((await tool('organ', { do: 'list' })).text, /weather[\s\S]*used by[\s\S]*may touch/); const r = await tool('organ', { do: 'remove', what: 'nothing_like_it' }); assert.ok(r.bad); assert.match(r.text, /Do: bones organ list/)
 })
+test('2D art is drawn from a recipe, as one picture and as a sheet of named frames', async () => {
+  const f = 'build/make-test/gem.draw'; writeFileSync(join(ROOT, f), 'picture gem view=(20,20) size=40\nparam r=8\ncolor ruby = #c01f34\nrepeat i 1..4\n  frame ruby i*2-1\n    g: polygon i+2 r ruby at=(10,10)\n')
+  const d = await tool('sprite', { do: 'draw', what: f, with: 'r=6 ruby=#1030c0', transparent: true, save: 'build/make-test/gems.png', out: 'build/make-test/bare.png' }); assert.ok(!d.bad, d.text); assert.equal(d.pictures, 1); assert.match(d.text, /3 pictures of 40 x 40: ruby-1, ruby-3, ruby-5/)
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(dir, 'gems.json'), 'utf8')).frames), ['ruby-1', 'ruby-3', 'ruby-5']); assert.ok(readFileSync(join(dir, 'gems.png')).equals(readFileSync(join(dir, 'bare.png'))))
+  // Numbers at the end of a name do not make a clip of them.
+  assert.match((await tool('sprite', { do: 'show', what: 'build/make-test/gems.json' })).text, /static, each a still of its own: ruby-1, ruby-3, ruby-5/)
+  writeFileSync(join(ROOT, f), 'picture gem view=(20,20)\ng: polygn 5 8\n'); const r = await tool('sprite', { do: 'draw', what: f }); assert.ok(r.bad); assert.match(r.text, /line 2: there is no shape `polygn`; did you mean `polygon`/)
+  assert.match((await tool('sprite', { do: 'guide', what: 'frames' })).text, /frame/)
+  // A list of variants: with their own settings, and with the frames of the recipe behind their names.
+  const list = 'build/make-test/gems.txt', all = a => tool('sprite', { do: 'draw', what: f, variants: list, save: 'build/make-test/many.png', ...a }); writeFileSync(join(ROOT, f), 'picture gem view=(20,20)\nparam sides=5 \ncolor ruby = #c01830\ng: polygon sides 8 at=(10,10) ruby\n')
+  writeFileSync(join(ROOT, list), '# gems\nred-1\nred-3 sides=3\nblue-3 sides=3 ruby=blue size=30\n'); const v = await all({ with: 'size=40' }); assert.ok(!v.bad, v.text); const j = JSON.parse(readFileSync(join(dir, 'many.json'), 'utf8')); assert.equal(j.meta.static, true); assert.deepEqual(Object.entries(j.frames).map(([k, x]) => k + x.sourceSize.w), ['red-140', 'red-340', 'blue-330'])
+  writeFileSync(join(ROOT, f), 'picture gem view=(20,20)\nparam sides=5\ncolor ruby = #c01830\nrepeat i 2\n  frame i\n    g: polygon sides 8 at=(10,10) ruby\n'); assert.match((await all({})).text, /3 variants: 6 pictures of several sizes: red-1-0, red-1-1, red-3-0/)
+  writeFileSync(join(ROOT, list), 'red-1\nred-3 sieds=3\n'); const w = await all({ save: 'build/make-test/none.png' }); assert.ok(w.bad); assert.match(w.text, /gems\.txt, line 2, variant red-3: .*did you mean sides/); assert.ok(!existsSync(join(dir, 'none.png')))
+  assert.match((await tool('sprite', { do: 'pack', what: f, variants: list, save: 'build/make-test/none.png' })).text, /takes no --variants/); assert.match((await all({ variants: 'build/none.txt' })).text, /no file build\/none\.txt/)
+})
 test('2D art is shown, checked and packed, and a wrong file says what to do', async () => {
   const hero = 'games/show_sprites/assets/hero.aseprite', s = await tool('sprite', { do: 'show', what: hero }); assert.ok(!s.bad, s.text); assert.equal(s.pictures, 1); assert.match(s.text, /clip run: 8 pictures[\s\S]*step@3/)
   const c = await tool('sprite', { do: 'check', what: 'show_sprites' }); assert.ok(!c.bad, c.text); assert.match(c.text, /village\.tmx: 120 x 17 cells/); assert.match(c.text, /moth\.clips/)
@@ -137,4 +158,17 @@ test('2D art is shown, checked and packed, and a wrong file says what to do', as
   assert.ok(!(await tool('sprite', { do: 'show', what: 'build/make-test/all.json' })).bad)
   writeFileSync(join(dir, 'a.aseprite'), 'no'); const r = await tool('sprite', { do: 'check', what: 'build/make-test/a.aseprite' }); assert.ok(r.bad); assert.match(r.text, /a\.aseprite/)
   assert.match((await tool('sprite', { do: 'show', what: 'build/none.png' })).text, /no file/); assert.match((await tool('sprite', { do: 'pack', what: hero, save: 'games/a.png' })).text, /not a place/)
+})
+test('stills are packed as stills, and one model recipe gives a sheet or files of all variants', async () => {
+  const fox = 'games/show_sprites/assets/', pack = await tool('sprite', { do: 'pack', what: `${fox}house_a.png,${fox}house_b.png`, with: 'static pivot=0.5,0.5', save: 'build/make-test/houses.png' }); assert.ok(!pack.bad, pack.text)
+  const j = JSON.parse(readFileSync(join(dir, 'houses.json'), 'utf8')); assert.equal(j.meta.static, true); assert.deepEqual(Object.keys(j.frames), ['house_a', 'house_b']); assert.equal(j.frames.house_a.pivot.y, 0.5)
+  assert.match((await tool('sprite', { do: 'check', what: 'build/make-test/houses.json' })).text, /static, each a still of its own: house_a, house_b/)
+  const list = 'build/make-test/crates.txt', model = a => tool('model', { what: 'crate', variants: list, ...a }); writeFileSync(join(dir, 'crates.txt'), '# crates\n\nsmall size=0.5\nfew planks=3   # wide ones\nside planks=3 view="90 5"\n')
+  const v = await model({ do: 'view', size: '64x48', save: 'build/make-test/crates.png' }); assert.ok(!v.bad, v.text); assert.equal(v.pictures, 1); assert.match(v.text, /3 variants, 2 models built, 64 x 48/)
+  const k = JSON.parse(readFileSync(join(dir, 'crates.json'), 'utf8')); assert.deepEqual(Object.keys(k.frames), ['small', 'few', 'side']); assert.equal(k.meta.image, 'crates.png')
+  assert.ok(!(await model({ do: 'view', size: '64x48', transparent: true, save: 'build/make-test/clear.png' })).bad); assert.ok(JSON.parse(readFileSync(join(dir, 'clear.json'), 'utf8')).frames.small.trimmed)
+  const e = await model({ do: 'export', save: 'build/make-test/crates' }); assert.ok(!e.bad, e.text); assert.deepEqual(readdirSync(join(dir, 'crates')).sort(), ['few.glb', 'side.glb', 'small.glb'])
+  writeFileSync(join(dir, 'crates.txt'), 'small size=0.5\nfew plancks=3\n')
+  for (const a of [{ do: 'view', save: 'build/make-test/none.png' }, { do: 'export', save: 'build/make-test/none' }]) { const r = await model(a); assert.ok(r.bad); assert.match(r.text, /crates\.txt, line 2, variant few: .*did you mean planks/) }
+  assert.ok(!readdirSync(dir).some(f => f.startsWith('none'))); assert.match((await model({ do: 'look' })).text, /takes no --variants/); assert.match((await model({ do: 'export', save: 'engine/art' })).text, /not a place/)
 })
