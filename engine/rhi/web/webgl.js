@@ -11,7 +11,7 @@ const translator = async url => {
     return { glsl: t.slice(t.indexOf('#version')), binds: rest.slice(0, rest.indexOf('')).map(l => l.split(' ')) } }
 }
 // Fetched as soon as this file is, so that a page which expects to need both has them early.
-const translating = translator(new URL('./wgsl.wasm', import.meta.url)); translating.catch(() => {})
+const translating = translator(new URL('./wgsl.wasm' + new URL(import.meta.url).search, import.meta.url)); translating.catch(() => {})
 // In Safari each call is a message to another process, and a frame has about a thousand draws that share nearly everything: a call that would change nothing is
 // left out. What is bound is known here, so nothing may reach the context around this; deleted things need no care, as they are never bound again.
 const quiet = (gl, G) => {

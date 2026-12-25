@@ -11,7 +11,7 @@ const round = x => Math.round(x * 1000) / 1000, G = globalThis
 // The files that came over the line, by name and then together. A worker's page fetches them for it, so there the page asks for this itself.
 const came = () => { const l = (performance.getEntriesByType?.('resource') ?? []).map(e => ({ name: e.name.split('/').pop().split('?')[0] || 'page', at: e.startTime, end: e.responseEnd })), big = l.filter(e => /\.(wasm|pack)$/.test(e.name)), rest = l.filter(e => !big.includes(e)); if (rest.length) big.push({ name: `${rest.length} other files`, at: Math.min(...rest.map(e => e.at)), end: Math.max(...rest.map(e => e.end)) }); return big.map(e => ({ ...e, name: 'fetch ' + e.name })) }
 /** The panel over the game, for `source` (perf-overlay.js). */
-export const panel = source => import('./perf-overlay.js').then(m => m.overlay(source))
+export const panel = source => import('./perf-overlay.js' + new URL(import.meta.url).search).then(m => m.overlay(source))
 export const files = () => came().map(s => ({ name: s.name, at: round(s.at), ms: round(s.end - s.at) }))
 
 /** Measures from now on. `origin` is the page's performance.timeOrigin, for a worker, so that all times count from the navigation. `early`: steps of the start that are over, name to seconds since `begun`. */

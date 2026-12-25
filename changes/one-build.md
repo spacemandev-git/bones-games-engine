@@ -1,0 +1,3 @@
+### Fixed
+- Whoever played a game before no longer gets a page that does not start after you publish a new build at the same address. Browsers keep files for a while, so the new page met the old `host.js`, and said "bones.stands is not a function" or showed an empty loading bar. `tools/build-web.sh` and `tools/pack.sh` now write a mark of the build into the page, and it is asked for with every file of the program: `host.js?v=…`, `game.wasm?v=…` and what they load. Files of your own, such as pictures and loose assets, are asked for as before. A page made from `index.html` by hand can get the mark with `node tools/web-version.mjs DIR`.
+- A packed game says so in plain words when it cannot start before its loading bar moves.
