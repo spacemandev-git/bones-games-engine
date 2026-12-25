@@ -19,7 +19,7 @@ function stage(mode) {
   s.open = async (name, options, url) => {
     // Chromium without a window cannot look up the names behind which it hides its own address, so it does not hide it.
     const b = await launch(false, ['--disable-features=WebRtcHideLocalIpsWithMdns']); all.push(b); const c = await b.newContext(options); await c.addInitScript(() => { globalThis.copied = ''; Object.defineProperty(navigator, 'clipboard', { value: { writeText: async t => { copied = t } } }) })
-    const p = await c.newPage(), told = []; p.on('pageerror', e => why.push(`${name}: ${e.message}`)); p.on('console', m => { const t = m.text(), r = /pilot (\{.*\})/.exec(t); if (r) told.push(JSON.parse(r[1])); s.hear(name, t) }); await p.goto(url); await s.until(() => p.evaluate(() => globalThis.bones?.frames > 20), 80, `${name}'s page`); await sleep(700)
+    const p = await c.newPage(), told = []; p.on('pageerror', e => why.push(`${name}: ${e.message}`)); p.on('console', m => { const t = m.text(), r = /pilot (\{.*\})/.exec(t); if (r) told.push(JSON.parse(r[1])); s.hear(name, t) }); await p.goto(url); await s.until(() => p.evaluate(() => !!globalThis.bones), 120, `${name}'s graphics card`); await s.until(() => p.evaluate(() => bones.frames > 20), 80, `${name}'s page`); await sleep(700)
     const cdp = options.hasTouch && await c.newCDPSession(p), fingers = (type, l) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: l.map(([x, y], id) => ({ x, y, id })) })
     return { p, c, told, fingers, tap: async (x, y) => { await fingers('touchStart', [[x, y]]); await sleep(80); await fingers('touchEnd', []); await sleep(400) }
       // How the plane is by the second word from now on: the first may have been on its way.
