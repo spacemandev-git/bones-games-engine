@@ -20,7 +20,7 @@ let bytes = map.save()                                             // only what 
 
 let view = voxel.View.new(frame, map, voxel.ViewDesc {})
 view.update(map, eye, 8)                                           // makes the faces of at most 8 chunks a frame
-view.cast(mut c); view.draw(mut c); view.draw_late(mut c)          // in your shadow, opaque and late passes
+view.cast(mut c); view.draw(mut c); view.draw_late(mut c)          // in your shadow, opaque and late passes; only water reads the scene there: view.looks_through(c)
 ```
 
 **In a game** take [`kit.Voxels`](../kit/README.md): it draws, collides, turns loose pieces into bodies that break again where they land, and makes dust

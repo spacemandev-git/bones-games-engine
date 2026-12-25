@@ -159,6 +159,13 @@ fn shade(i: O, front: bool) -> Shade {
 @fragment fn fs_blend(i: O, @builtin(front_facing) front: bool) -> @location(0) vec4f {
   let q = shade(i, front); var s = q.s; let haze = bones_haze(i.w); s.albedo *= q.alpha; let c = bones_light(s, i.w, i.p.xy); return vec4f(mix(c, haze.rgb * q.alpha, haze.w), q.alpha);
 }
+/// How much of what is behind comes through, `far` as the light goes from face to face, in thicknesses.
+fn through_of(s: BonesSurface, clear: f32, nv: f32, far: f32) -> vec3f { let r = (s.ior - 1.0) / (s.ior + 1.0); return clear * (1.0 - r * r) * (1.0 - pow(1.0 - nv, 5.0)) * pow(max(s.albedo, vec3f(0.002)), vec3f(far)); }
+/// A flat clear pane (`Part.pane`) colours what lies in the target and adds its own light, so it needs no picture of the scene and every sample keeps its own background.
+@fragment fn fs_pane_tint(i: O, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  let s = shade(i, front).s; let v = normalize(bones.eye.xyz - i.w); let into = refract(-v, s.normal, 1.0 / max(s.ior, 1.001)); return vec4f(through_of(s, materials[i.k.x].f.z, saturate(dot(s.normal, v)), 1.0 / max(-dot(into, s.normal), 0.05)), 1);
+}
+@fragment fn fs_pane_add(i: O, @builtin(front_facing) front: bool) -> @location(0) vec4f { var s = shade(i, front).s; s.albedo *= 1.0 - materials[i.k.x].f.z; return vec4f(bones_light(s, i.w, i.p.xy) * (1.0 - bones_haze(i.w).w), 0); }
 struct Glass { light: vec3f, scale: vec3f };
 /// Whether an opaque outline crosses this pixel. Its samples then differ, and only the glass's own colour suits them all.
 fn on_edge(p: vec2i) -> bool {
@@ -177,7 +184,7 @@ fn glass(i: O, s: BonesSurface) -> Glass {
   let p = bones.vp * vec4f(exit + onward * select(0.5, 3.0, solid), 1); var uv = p.xy / max(p.w, 1e-3) * vec2f(0.5, -0.5) + 0.5; let fit = select(0.0, saturate(min(min(uv.x, uv.y), min(1.0 - uv.x, 1.0 - uv.y)) * 10.0), p.w > 0.0);
   if (!solid && textureLoad(bones_scene_depth, vec2i(clamp(uv, vec2f(0), vec2f(0.999)) * bones.screen.xy), 0).x > i.p.z) { uv = i.p.xy * bones.screen.zw; }  // something in front of the glass: look straight through instead
   let level = min(sqrt(s.rough) * 5.5 * saturate(far * 0.6 + select(0.1, 0.6, solid)), f32(textureNumLevels(bones_scene_color)) - 1.0); let seen = mix(textureSampleLevel(bones_env, bones_linear, onward, s.rough * 5.0).rgb, textureSampleLevel(bones_scene_color, bones_linear, uv, level).rgb, fit);
-  let r = (s.ior - 1.0) / (s.ior + 1.0); let through = clear * (1.0 - r * r) * (1.0 - pow(1.0 - nv, 5.0)) * pow(max(s.albedo, vec3f(0.002)), vec3f(len / size)); let light = seen * through; let base = max(textureLoad(bones_scene_color, here, 0).rgb, vec3f(1e-4)); let keep = select(1.0 - smoothstep(0.1, 0.4, s.rough), 0.0, solid);
+  let through = through_of(s, clear, nv, len / size); let light = seen * through; let base = max(textureLoad(bones_scene_color, here, 0).rgb, vec3f(1e-4)); let keep = select(1.0 - smoothstep(0.1, 0.4, s.rough), 0.0, solid);
   return Glass(light, min(light / base, select(vec3f(6.0), through, on_edge(here))) * keep);  // lenses and frost replace what is straight behind
 }
 @fragment fn fs_glass_tint(i: O, @builtin(front_facing) front: bool) -> @location(0) vec4f { return vec4f(glass(i, shade(i, front).s).scale, 1); }
@@ -206,7 +213,7 @@ const CHUNK: u64 = 32
 /// So many triangles take a graphics card about as long as one more draw call takes to record and send in a browser. Fewer are drawn unseen rather than left out by a call
 /// more; a mesh with twice as many is sorted into heaps of so many, and a view draws those that it sees. Measured: see "Numbers" in the README.
 pub const DRAW_WORTH: u32 = 3000
-const PIPES: u64 = 12
+const PIPES: u64 = 14
 /// The look of a part that shows pictures of a model.
 const LOOK_FAR: u32 = 4
 const NONE: u32 = 0xffffffff
@@ -215,6 +222,8 @@ const SHAPE: u64 = 9
 /// What draws painted parts (`geo.Material.paint`) in place of the solid pipeline, and their contours.
 const PAINT: u64 = 10
 const INK: u64 = 11
+/// What draws a clear pane: its colour, then its light. Its far side is drawn as that of other glass.
+const PANE: u64 = 12
 
 /// A mesh on the GPU with one material. `look`: 0 solid, 1 cut-out, 2 blended, 3 glass.
 struct Part {
@@ -238,6 +247,8 @@ struct Part {
     half: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
     /// Packed thickness for refraction; see `glass_bits`.
     glass: u32
+    /// Glass that needs no picture of what is behind it, see `clear_pane`.
+    pane: bool = false
     vertices: u32
     /// Which change of the batch gave it its present mesh, 0 when its place is free. See `Batch.changes`.
     stamp: u32
@@ -334,7 +345,7 @@ pub struct Batch {
     painted: rhi.Shader = rhi.Shader {}
     alive: rhi.Shader = rhi.Shader {}
     /// PIPES rigid ones, then as many skinned and as many bent: solid, cut-out, shadow, cut-out shadow, blended far side and near
-    /// side, glass far side, glass colour, glass light, shape of a cut-out, painted, contour. Then the same again for skin, eyes and hair,
+    /// side, glass far side, glass colour, glass light, shape of a cut-out, painted, contour, colour and light of a clear pane. Then the same again for skin, eyes and hair,
     /// without shadows. Id 0 until `prepare` is asked for one.
     pipes: Vec<rhi.Pipeline>
     /// Error in pixels that levels of detail may show. Below 1 is finer, 2 is twice as coarse.
@@ -408,14 +419,14 @@ pub fn Batch.free(move b: Batch) needs { rhi.Host } {
     rhi.destroy_texture(b.shelf.blank)
 }
 /// A picture can do without glass until its pipelines are made.
-const SEE_THROUGH: str = "//#later fs_blend fs_glass_far fs_glass_tint fs_glass_add\n"
+const SEE_THROUGH: str = "//#later fs_blend fs_glass_far fs_glass_tint fs_glass_add fs_pane_tint fs_pane_add\n"
 /// Where the pipelines of a kind of part begin.
 fn pipe_row(kind: u64, living: bool) -> u64 { (kind + if living { 3 } else { 0 }) * PIPES }
 /// Builds the pipelines one kind of part needs, the first time a model brings such a part. A game without glass or
 /// skinned meshes never waits for theirs.
-fn Batch.prepare(mut b: Batch, look: u32, kind: u64, living: bool) needs { rhi.Host } {
+fn Batch.prepare(mut b: Batch, look: u32, kind: u64, living: bool, pane: bool) needs { rhi.Host } {
     let row = pipe_row(kind, living)
-    let first = row + [0u64, 1u64, 4u64, 6u64][look.to_u64()]
+    let first = row + if pane { PANE } else { [0u64, 1u64, 4u64, 7u64][look.to_u64()] }
     if b.pipes[first].id != 0 { return }
     let whole = if b.extra.is_some() { b.prelude } else { PRELUDE }
     if living && b.alive.id == 0 { b.alive = rhi.shader("${SEE_THROUGH}${whole}${BATCH_IO}${ALIVE}${BATCH_DRAW}") }
@@ -436,9 +447,9 @@ fn Batch.prepare(mut b: Batch, look: u32, kind: u64, living: bool) needs { rhi.H
         b.pipes[first + 1] = late_pipe(s, kind, "fs_blend", b.scene, .Back, over)
     } else {
         let plus = rhi.Target { format: HDR, blend: .Additive }
-        b.pipes[first] = late_pipe(s, kind, "fs_glass_far", b.scene, .Front, plus)
-        b.pipes[first + 1] = late_pipe(s, kind, "fs_glass_tint", b.scene, .Back, rhi.Target { format: HDR, blend: .Multiply })
-        b.pipes[first + 2] = late_pipe(s, kind, "fs_glass_add", b.scene, .Back, plus)
+        if b.pipes[row + 6].id == 0 { b.pipes[row + 6] = late_pipe(s, kind, "fs_glass_far", b.scene, .Front, plus) }
+        b.pipes[first] = late_pipe(s, kind, if pane { "fs_pane_tint" } else { "fs_glass_tint" }, b.scene, .Back, rhi.Target { format: HDR, blend: .Multiply })
+        b.pipes[first + 1] = late_pipe(s, kind, if pane { "fs_pane_add" } else { "fs_glass_add" }, b.scene, .Back, plus)
     }
 }
 /// The two pipelines of painted parts, in a shader of their own.
@@ -733,7 +744,16 @@ pub fn Batch.add_mapped(mut b: Batch, m: geo.Model, maps: [Maps]) -> u32 needs {
             b.set_layer(first.to_u64() * 20 + i * 20, w.0, layer)
             b.owned[id.to_u64()].layers.push((size, w.3, layer))
         }
-        for p in parts { if b.parts[p.to_u64()].material == first + i.to_u32() { b.parts[p.to_u64()].shelf = size } }
+        for id in parts {
+            let p = id.to_u64()
+            if b.parts[p].material != first + i.to_u32() { continue }
+            b.parts[p].shelf = size
+            // These textures may bring bumps and rough places.
+            if b.parts[p].pane && (t.normal.id != 0 || t.orm.id != 0) {
+                b.parts[p].pane = false
+                b.prepare(3, b.parts[p].kind, b.parts[p].living, false)
+            }
+        }
     }
     id
 }
@@ -751,6 +771,18 @@ fn glass_bits(size: math.Vec3) -> u32 {
     let least = std.f32.min(size.x, std.f32.min(size.y, size.z))
     let most = std.f32.max(size.x, std.f32.max(size.y, size.z))
     half2(std.f32.max(least, 0.0001), 0.0) | if least > most * 0.4 { 0x8000 } else { 0 }
+}
+/// How rough glass may be to count as clear: what is behind it is then blurred by less than two pixels.
+const CLEAR_ROUGH: f32 = 0.05
+/// What a pane shifts the picture behind it by is at most a third of its thickness where one looks through it, and may be so small a part of the pane's own width.
+const PANE_SHIFT: f32 = 0.01
+/// Whether glass of this size shows what is behind it as it is but for its colour. Lenses, frost, bumps and thick pieces bend or blur it.
+fn clear_pane(k: geo.Material, size: math.Vec3) -> bool {
+    if k.transmission <= 0.0 || k.rough > CLEAR_ROUGH || k.normal_tex >= 0 || k.orm_tex >= 0 { return false }
+    let least = std.f32.min(size.x, std.f32.min(size.y, size.z))
+    let wide = size.x + size.y + size.z - least - std.f32.max(size.x, std.f32.max(size.y, size.z))
+    // Hollow glass has walls of 3 % of its least size: thin enough in every shape.
+    k.alpha is .Blend || least <= wide * PANE_SHIFT * 3.0
 }
 /// Sends new places, normals and colours for a model already added, for example one repainted by its player. Every mesh
 /// must have as many vertices as before; one that does not is left alone. Materials and textures stay as they are.
@@ -842,7 +874,8 @@ fn Batch.part(mut b: Batch, m: geo.Mesh, mats: [geo.Material], shelves: [u64], b
     let (sorted, heaps): (Vec<u32>, Vec<geo.Heap>) = if heaped { m.heaps(DRAW_WORTH.to_u64()) } else { ([], []) }
     let ib = index_buffer(m.idx, short)
     let living = k.paint is .Off && (k.skin != 0.0 || k.strands > 0.0)
-    b.prepare(look, kind, living)
+    let pane = look == 3 && n > 0 && clear_pane(k, box.max.sub(box.min).mul(math.Vec3.new(local.x_axis.truncate().length(), local.y_axis.truncate().length(), local.z_axis.truncate().length())))
+    b.prepare(look, kind, living, pane)
     let paint = look == 0 && !(k.paint is .Off)
     if paint { b.prepare_paint(kind) }
     let morph = if kind == BENT { b.keep_morphs(m) } else { NONE }
@@ -851,7 +884,7 @@ fn Batch.part(mut b: Batch, m: geo.Mesh, mats: [geo.Material], shelves: [u64], b
     if rhi.caps().software && look < 2 { for q in thinned(m, centre, shelves[which] != 0) { thin.push(Thin { ib: index_buffer(q.0, short), count: q.0.len().to_u32(), cell: q.1 }) } }
     let scale = largest_scale(local)
     let glass = if n == 0 { 0 } else if k.alpha is .Blend { half2(0.03 * scale * std.f32.min(box.max.x - box.min.x, std.f32.min(box.max.y - box.min.y, box.max.z - box.min.z)) + 0.0001, 0.0) } else { glass_bits(box.max.sub(box.min).scale(scale)) }
-    let id = b.keep_part(Part { vb: rhi.buffer_u32(v, rhi.BUF_VERTEX), words: v.len(), skin, ib, outline, count: m.idx.len().to_u32(), short, look, casts: k.casts, material: base + which.to_u32(), shelf: shelves[which], local, centre, radius, half: if n == 0 { math.Vec3.ZERO } else { box.max.sub(box.min).scale(0.5) }, glass, vertices: n.to_u32(), heaped, heap_ib: if heaped { index_buffer(sorted, short) } else { rhi.Buffer {} }, thin, stamp: b.changed + 1, kind, morph, lit: k.emissive_tex < 0 && std.num.max(k.emissive.x, std.num.max(k.emissive.y, k.emissive.z)) >= 0.5, paint, ink: paint && k.contour > 0.0, living })
+    let id = b.keep_part(Part { vb: rhi.buffer_u32(v, rhi.BUF_VERTEX), words: v.len(), skin, ib, outline, count: m.idx.len().to_u32(), short, look, casts: k.casts, material: base + which.to_u32(), shelf: shelves[which], local, centre, radius, half: if n == 0 { math.Vec3.ZERO } else { box.max.sub(box.min).scale(0.5) }, glass, pane, vertices: n.to_u32(), heaped, heap_ib: if heaped { index_buffer(sorted, short) } else { rhi.Buffer {} }, thin, stamp: b.changed + 1, kind, morph, lit: k.emissive_tex < 0 && std.num.max(k.emissive.x, std.num.max(k.emissive.y, k.emissive.z)) >= 0.5, paint, ink: paint && k.contour > 0.0, living })
     if heaped {
         while b.heaps.len() <= id.to_u64() { b.heaps.push([]) }
         b.heaps[id.to_u64()] = heaps
@@ -1611,14 +1644,15 @@ fn Batch.height(b: Batch) -> f32 {
 }
 /// How high the box of the mesh reaches, by the second row of the matrix it stands with.
 fn Part.top(p: Part, y: math.Vec4) -> f32 { y.x * p.centre.x + y.y * p.centre.y + y.z * p.centre.z + y.w + y.x.abs() * p.half.x + y.y.abs() * p.half.y + y.z.abs() * p.half.z }
-/// Whether `draw_late` would draw glass that shows the scene through itself, with the view of the pass that `c` records. What is only blended does without.
+/// Whether `draw_late` would draw glass that shows a picture of the scene through itself, with the view of the pass that `c` records. What is only blended does without, and so do
+/// flat clear panes.
 pub fn Batch.looks_through(b: Batch, c: rhi.Cmd) -> bool {
     // What a game added to the shaders may read anything.
     let least: u32 = if b.reads_scene { 2 } else { 3 }
     let view = view_of(c)
     for l in b.lots { for p in l.glass {
         let q = b.parts[p.part.to_u64()]
-        if q.look < least || q.hidden { continue }
+        if q.look < least || q.hidden || (q.pane && !b.reads_scene) { continue }
         if view is .Some(v) { if !v.sees(p.ball.at, p.ball.radius) { continue } }
         return true
     } }
@@ -1653,8 +1687,8 @@ pub fn Batch.draw_late(b: Batch, mut c: rhi.Cmd) {
         let g = b.lots[o.1.to_u64()].glass[o.2.to_u64()]
         let p = b.parts[g.part.to_u64()]
         if p.hidden { continue }
-        let (from, to) = if p.look == 3 { (6u64, 9u64) } else { (4u64, 6u64) }
-        for pipe in from..to {
+        let with: Vec<u64> = if p.pane { [6, PANE, PANE + 1] } else if p.look == 3 { [6, 7, 8] } else { [4, 5] }
+        for pipe in with {
             b.ink(mut c, mut pen, o.1.to_u64(), g.part, b.pipe_for(p, pipe))
             c.draw_indexed(p.count, 1, 0, 0, g.slot)
         }
@@ -1666,6 +1700,15 @@ test "instances of one place share a chunk" {
     for i in 0..64u64 { at.push(math.Vec3.new(if i % 2 == 0 { 0.0 } else { 100.0 }, 0.0, i.to_f32() * 0.01)) }
     let o = near_order(at)
     for i in 0..32u64 { assert o[i] % 2 == 0 && o[i + 32] % 2 == 1 }
+}
+test "flat clear glass is a pane, lenses, frost and slabs are not" {
+    let k = geo.Material { rough: 0.05, transmission: 1.0 }
+    let window = math.Vec3.new(1.2, 0.02, 0.8)
+    assert clear_pane(k, window) && clear_pane(k, window.scale(0.01)) && clear_pane(geo.Material { albedo_tex: 0, ..k }, window)
+    for no in [geo.Material { rough: 0.2, ..k }, geo.Material { normal_tex: 0, ..k }, geo.Material { orm_tex: 0, ..k }, geo.Material { transmission: 0.0, ..k }] { assert !clear_pane(no, window) }
+    assert !clear_pane(k, math.Vec3.new(1.0, 1.0, 1.0)) && !clear_pane(k, math.Vec3.new(2.0, 2.0, 0.1))
+    // Hollow glass with thin walls, whatever its shape.
+    assert clear_pane(geo.Material { alpha: .Blend, ..k }, math.Vec3.new(0.1, 0.3, 0.1))
 }
 test "normals and indices survive packing" {
     assert fold(math.Vec3.Z) == 0 && fold(math.Vec3.X) == 0x7fff
