@@ -1,0 +1,121 @@
+namespace model
+
+// One camera for the pictures of many models: their sizes compare, and all stand on one line and in one place.
+//
+//     let all = [s.extent(view) for s in scenes]
+//     let q = stand(all, w / h)
+//     let picture = scenes[0].render(View { stand: .Some(q), ..view }, w, h)
+
+/// How a picture shows a model that shares its camera with others. `View.stand` takes it; zoom works from the middle of the picture.
+@derive(Copy) pub struct Stand {
+    /// Metres from the middle of the model's base to the camera.
+    pub far: f32
+    /// Half the height of the picture in metres at the base, and how far its middle lies to the right of the base and above it.
+    pub half: f32
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+}
+/// A model as a view sees it, from the middle of its base: only the points that can be the outermost, from whatever distance.
+pub struct Extent {
+    /// Half its diagonal.
+    r: f32
+    /// Places to the right, or up, each with how far behind the base it lies; and those of the base alone.
+    wide: Vec<(f32, f32)> = []
+    tall: Vec<(f32, f32)> = []
+    base: Vec<(f32, f32)> = []
+}
+/// The lowest twentieth of a model is its base.
+const BASE: f32 = 0.05
+
+/// The middle of the base, on the ground: where the model stands.
+pub fn Scene.foot(s: Scene) -> math.Vec3 {
+    let top = s.lo.y + (s.hi.y - s.lo.y) * BASE
+    let (x0, x1, z0, z1) = (std.f32.MAX, -std.f32.MAX, std.f32.MAX, -std.f32.MAX)
+    for p in s.pos { if p.y <= top {
+        x0 = fmin(x0, p.x)
+        x1 = fmax(x1, p.x)
+        z0 = fmin(z0, p.z)
+        z1 = fmax(z1, p.z)
+    } }
+    if x0 > x1 { return math.Vec3.ZERO }
+    v3((x0 + x1) * 0.5, s.lo.y, (z0 + z1) * 0.5)
+}
+/// Measures a model for a view; its zoom does not count.
+pub fn Scene.extent(s: Scene, v: View) -> Extent {
+    let e = facing(v)
+    let foot = s.foot()
+    let top = s.lo.y + (s.hi.y - s.lo.y) * BASE
+    let (wide, tall, base): (Vec<(f32, f32)>, Vec<(f32, f32)>, Vec<(f32, f32)>) = ([], [], [])
+    for p in s.pos {
+        let d = p.sub(foot)
+        let z = d.dot(e.2)
+        wide.push((d.dot(e.0), z))
+        tall.push((d.dot(e.1), z))
+        if p.y <= top { base.push((d.dot(e.0), z)) }
+    }
+    Extent { r: fmax(s.hi.sub(s.lo).length() * 0.5, 0.0001), wide: rim(wide), tall: rim(tall), base: rim(base) }
+}
+/// The corners of the smallest hull around all points.
+fn rim(p: [(f32, f32)]) -> Vec<(f32, f32)> {
+    let all = p.to_vec()
+    all.sort_by({ a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else if a.1 < b.1 { .Less } else if a.1 > b.1 { .Greater } else { .Equal } })
+    let out: Vec<(f32, f32)> = []
+    for side in 0..2u32 {
+        let from = out.len()
+        for i in 0..all.len() {
+            let q = all[if side == 0 { i } else { all.len() - 1 - i }]
+            while out.len() >= from + 2 {
+                let (a, b) = (out[out.len() - 2], out[out.len() - 1])
+                let turn = (b.0 - a.0).to_f64() * (q.1 - a.1).to_f64() - (b.1 - a.1).to_f64() * (q.0 - a.0).to_f64()
+                if turn > 0.0 { break }
+                out.truncate(out.len() - 1)
+            }
+            out.push(q)
+        }
+    }
+    out
+}
+fn span(all: [(f32, f32)], far: f32) -> (f32, f32) {
+    let (a, b) = (std.f32.MAX, -std.f32.MAX)
+    for q in all {
+        let x = q.0 * far / (far + q.1)
+        a = fmin(a, x)
+        b = fmax(b, x)
+    }
+    if a > b { (0.0, 0.0) } else { (a, b) }
+}
+/// How far it reaches to the left, the right, down and up, in metres at its base, with the camera that far away.
+pub fn Extent.reach(o: Extent, far: f32) -> [f32; 4] {
+    let (x, y) = (span(o.wide, far), span(o.tall, far))
+    [x.0, x.1, y.0, y.1]
+}
+/// The same of the base: its width in the picture, in metres.
+pub fn Extent.base_width(o: Extent, far: f32) -> f32 {
+    let x = span(o.base, far)
+    x.1 - x.0
+}
+/// A distance from which the lens sees all of them.
+pub fn far_from(all: [Extent]) -> f32 {
+    let r: f32 = 0.0001
+    for o in all { r = fmax(r, o.r) }
+    r * LENS
+}
+/// What all of them together fill, as `reach` tells it.
+pub fn reach_of(all: [Extent], far: f32) -> [f32; 4] {
+    let q = [0.0f32, 0.0, 0.0, 0.0]
+    for o in all {
+        let p = o.reach(far)
+        q = [fmin(q[0], p[0]), fmax(q[1], p[1]), fmin(q[2], p[2]), fmax(q[3], p[3])]
+    }
+    q
+}
+/// The closest camera that shows each of them whole, with a little room around; `aspect` is width by height.
+pub fn stand(all: [Extent], aspect: f32) -> Stand {
+    let far = far_from(all)
+    let q = reach_of(all, far)
+    Stand { far, half: fmax((q[1] - q[0]) * 0.5 / aspect, (q[3] - q[2]) * 0.5) * ROOM, x: (q[0] + q[1]) * 0.5, y: (q[2] + q[3]) * 0.5 }
+}
+/// Where the base stands in the picture, as parts of its width and height from the top left: the pivot of a sprite.
+pub fn Stand.place(q: Stand, zoom: f32, aspect: f32) -> (f32, f32) { (0.5 - q.x * zoom / (q.half * aspect) * 0.5, 0.5 + q.y * zoom / q.half * 0.5) }
+/// Corners of all its triangles, for telling how much memory it takes.
+pub fn Scene.corners(s: Scene) -> u64 { s.pos.len() }

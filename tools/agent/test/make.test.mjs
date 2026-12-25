@@ -192,10 +192,15 @@ test('stills are packed as stills, and one model recipe gives a sheet or files o
   const j = JSON.parse(readFileSync(join(dir, 'houses.json'), 'utf8')); assert.equal(j.meta.static, true); assert.deepEqual(Object.keys(j.frames), ['house_a', 'house_b']); assert.equal(j.frames.house_a.pivot.y, 0.5)
   assert.match((await tool('sprite', { do: 'check', what: 'build/make-test/houses.json' })).text, /static, each a still of its own: house_a, house_b/)
   const list = 'build/make-test/crates.txt', model = a => tool('model', { what: 'crate', variants: list, ...a }); writeFileSync(join(dir, 'crates.txt'), '# crates\n\nsmall size=0.5\nfew planks=3   # wide ones\nside planks=3 view="90 5"\n')
-  const v = await model({ do: 'view', size: '64x48', save: 'build/make-test/crates.png' }); assert.ok(!v.bad, v.text); assert.equal(v.pictures, 1); assert.match(v.text, /3 variants, 2 models built, 64 x 48/)
+  const v = await model({ do: 'view', size: '64x48', save: 'build/make-test/crates.png' }); assert.ok(!v.bad, v.text); assert.equal(v.pictures, 1); assert.match(v.text, /3 variants, 2 models built from 2 shapes, 64 x 48 each, all in one scale/)
   const k = JSON.parse(readFileSync(join(dir, 'crates.json'), 'utf8')); assert.deepEqual(Object.keys(k.frames), ['small', 'few', 'side']); assert.equal(k.meta.image, 'crates.png')
   assert.ok(!(await model({ do: 'view', size: '64x48', transparent: true, save: 'build/make-test/clear.png' })).bad); assert.ok(JSON.parse(readFileSync(join(dir, 'clear.json'), 'utf8')).frames.small.trimmed)
   const e = await model({ do: 'export', save: 'build/make-test/crates' }); assert.ok(!e.bad, e.text); assert.deepEqual(readdirSync(join(dir, 'crates')).sort(), ['few.glb', 'side.glb', 'small.glb'])
+  // The same list is checked, and seen from two sides at the size of a board.
+  const c = await model({ do: 'check' }); assert.ok(!c.bad, c.text); assert.match(c.text, /3 of 3 variants sound, 2 shapes built: small, few, side/)
+  const b = await model({ do: 'view', view: '35 11; map=35 54', base: 38, transparent: true, save: 'build/make-test/board.png' }); assert.ok(!b.bad, b.text); assert.equal(b.pictures, 2); assert.match(b.text, /the widest base 38 pixels/); assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(dir, 'board.json'), 'utf8')).frames), ['small-35-11', 'small-map', 'few-35-11', 'few-map', 'side'])
+  const o = await tool('model', { do: 'view', what: 'crate', view: 'front; back' }); assert.ok(!o.bad, o.text); assert.equal(o.pictures, 1); assert.match(o.text, /crate-front, crate-back/)
+  assert.match((await model({ do: 'view', base: 60, size: '40x30' })).text, /note: cut off by the edge of the picture: small/); assert.ok((await tool('model', { do: 'look', what: 'crate', base: 38 })).bad); assert.ok((await model({ do: 'view', base: 38, fit: 'each' })).bad)
   writeFileSync(join(dir, 'crates.txt'), 'small size=0.5\nfew plancks=3\n')
   for (const a of [{ do: 'view', save: 'build/make-test/none.png' }, { do: 'export', save: 'build/make-test/none' }]) { const r = await model(a); assert.ok(r.bad); assert.match(r.text, /crates\.txt, line 2, variant few: .*did you mean planks/) }
   assert.ok(!readdirSync(dir).some(f => f.startsWith('none'))); assert.match((await model({ do: 'look' })).text, /takes no --variants/); assert.match((await model({ do: 'export', save: 'engine/art' })).text, /not a place/)

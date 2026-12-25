@@ -164,9 +164,10 @@ green-8     sides=8 frame=#2f6b45 trim=#c8ccd4
 tools/bones model view lantern --variants build/lanterns.txt --size 200x280 --save build/lanterns.png
 ```
 ```
-5 variants, 4 models built, 200 x 280 each, in a static sheet of 1024 x 282: iron-6, iron-4, red-6, red-side, green-8
+5 variants, 4 models built from 3 shapes, 200 x 280 each, all in one scale, in a static sheet of 1024 x 282: iron-6, iron-4, red-6, red-side, green-8
 saved build/lanterns.png
 ```
+All pictures have one scale and one ground line, so a tall figure is taller than a small one; `--fit each` fits every picture to its own model. For pieces on a board: `--base 38 --transparent --view "35 11; map=35 54" --out build/board.png` makes the widest base 38 pixels wide, gives two views of each, and shows them on light and dark ground. `tools/bones model check lantern --variants build/lanterns.txt` says which are sound.
 `tools/bones model guide variants` says what may stand in a list.
 
 **4. Leave the game running and save.** Pictures and maps change in the open window a moment after you save them. A file that is broken or half written keeps the last good one, and the log says what is wrong with it.

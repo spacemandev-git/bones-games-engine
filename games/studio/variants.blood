@@ -1,16 +1,24 @@
 namespace studio
 
-// Lists of variants: one recipe of a model, many pictures in one sheet or many files. `art.variants` says how a list is written.
+// Lists of variants: one recipe of a model, many pictures in one sheet, many files, or one check. `art.variants` says how a list is written.
+//
+// Three stages, each on all threads: the shapes, with their shade; the colours on them; the pictures. Variants that differ in nothing
+// but colours share the first, those that differ in nothing but the view the second too.
 
-/// What a list and a recipe come to: the same settings are built and baked once, however many views they are seen from.
-struct Order { recipe: model.Recipe, who: Vec<u64> }
-/// What one order gave: a picture for every one of its variants, or one file.
-struct Done { shots: Vec<sprite.Art> = [], bytes: Vec<u8> = [], text: str = "", fault: str = "" }
-/// Pictures of `w` x `h` with a view for every variant, or files with levels of detail.
-struct Job { files: bool = false, views: Vec<model.View> = [], w: u32 = 0, h: u32 = 0, ratios: str = "", atlas: str = "" }
-/// `own_view`: the recipe has a parameter named `view`, which then goes to the recipe.
-struct Plan { list: Vec<art.Variant>, orders: Vec<Order>, views: Vec<model.View>, own_view: bool }
+/// The recipe with the settings of some variants, and which of the shapes it has.
+struct Order { recipe: model.Recipe, who: Vec<u64>, shape: u64, shots: Vec<u64> = [] }
+/// One picture: its name in the sheet, its variant, and from where.
+struct Shot { name: str, who: u64, view: model.View }
+struct Plan { list: Vec<art.Variant>, orders: Vec<Order>, shapes: Vec<Vec<u64>>, shots: Vec<Shot>, set: str, own_view: bool }
+/// How the pictures are made. `w` 0: as large as needed.
+struct Look { w: u32 = 0, h: u32 = 0, zoom: f32 = 1.0, each: bool = false, base: f32 = 0.0, clear: bool = false }
+/// A shape: its kit, its shade, and what is wrong with it.
+struct Cast { kit: Vec<model.Kit> = [], shade: Vec<model.Shade> = [], report: str = "", fault: str = "" }
+/// A model in its colours, with its outline from every side that is asked for; or its file.
+struct Ready { scene: Vec<model.Scene> = [], extents: Vec<model.Extent> = [], bytes: Vec<u8> = [], text: str = "", fault: str = "" }
 const FAULTS: u64 = 12
+/// Corners of triangles that all models together keep in memory. The others are built once more for their pictures: slower, and the same.
+const KEPT: u64 = 12_000_000
 
 fn params_of(r: model.Recipe) -> Vec<str> { [p.0.clone() for p in r.params()] }
 /// Names of the recipe's own materials, which are its palette.
@@ -29,26 +37,53 @@ fn paint(mut lines: [model.Line], name: str, color: str) {
         paint(mut l.body, name, color)
     }
 }
-/// The recipe with the settings of one variant.
-fn dressed(r: model.Recipe, v: art.Variant, file: str, params: [str]) -> model.Recipe fails { art.Error } {
-    let out = r.clone()
+/// The recipe with the settings of one variant, first without and then with its colours.
+fn dressed(r: model.Recipe, v: art.Variant, file: str, params: [str]) -> (model.Recipe, model.Recipe) fails { art.Error } {
+    let bare = r.clone()
+    let paints: Vec<(str, str)> = []
     for s in v.settings {
         let known = false
         for p in params { if p == s.key { known = true } }
         if known {
-            out.set("${s.key}=${s.raw}") catch { model.Bad { text } => fail v.fault(file, "${s.key}: ${if text.contains("``") { "write several numbers in brackets, such as (1,2)" } else { text.replace("line 0: ", "") }}") }
+            bare.set("${s.key}=${s.raw}") catch { model.Bad { text } => fail v.fault(file, "${s.key}: ${if text.contains("``") { "write several numbers in brackets, such as (1,2)" } else { text.replace("line 0: ", "") }}") }
         } else if s.key != "view" {
             if model.colour(s.value).is_none() { fail v.fault(file, "${s.key}: \"${s.value}\" is no colour; use a word such as red, teal, cream or a code such as #c04020") }
-            paint(mut out.lines, s.key, s.value)
+            paints.push((s.key.clone(), s.value.clone()))
         }
     }
-    out
+    let out = bare.clone()
+    for p in paints { paint(mut out.lines, p.0, p.1) }
+    (bare, out)
 }
 fn view_of(text: str) -> Option<model.View> {
     let v = model.view_named(text)?
     if v.yaw.is_finite() && v.pitch.is_finite() { .Some(v) } else { .None }
 }
-/// Reads the recipe and the list. Everything that is wrong with the list is told at once.
+fn name_of(text: str) -> bool {
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if !((c | 32) >= 'a' && (c | 32) <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '-' || c == '.') { return false }
+    }
+    text.len() > 0 && text.len() <= 100
+}
+/// `35 18`, or several as in `35 11; map=35 54; front`. A view alone and without a name of its own gives none to its picture.
+fn views_of(text: str) -> Option<Vec<(str, model.View)>> {
+    let out: Vec<(str, model.View)> = []
+    let parts = [p.trim() for p in text.split(";") if !p.trim().is_empty()]
+    if parts.len() > 64 { return .None }
+    for p in parts {
+        let at: Option<u64> = .None
+        for i in 0..p.len() { if at.is_none() && p.byte(i) == '=' { at = .Some(i) } }
+        let (name, words) = if at is .Some(i) { (p[0..i].trim().clone(), p[i + 1..p.len()].trim().clone()) } else { ("", p.clone()) }
+        if at.is_some() && !name_of(name) { return .None }
+        let v = view_of(words)?
+        out.push((if at.is_some() { name.clone() } else if parts.len() > 1 { std.text.join([w.clone() for w in words.split(" ") if !w.is_empty()], "-") } else { "" }, v))
+    }
+    if out.len() == 0 { return .None }
+    .Some(out)
+}
+const VIEWS: str = "write degrees around and above, such as \"35 18\", or front, back, left, right, top; several with ; between them, each with a name if you like: \"35 11; map=35 54\""
+/// Reads the recipe and the list; without a list there is one variant, named after the recipe. Everything that is wrong is told at once.
 fn plan(from: str, file: str, set: str, view: str) -> Plan needs { std.sys.Fs } fails { art.Error } {
     let r = try {
         let (name, files) = recipe(from, "")
@@ -56,135 +91,357 @@ fn plan(from: str, file: str, set: str, view: str) -> Plan needs { std.sys.Fs } 
         if !set.trim().is_empty() { r.set(set)? }
         r
     } catch { model.Bad { text } => fail art.Error { message: "$from: $text" } }
-    let .Some(usual) = view_of(view) else { fail art.Error { message: "\"$view\" is no view; write degrees around and above, such as \"35 18\", or front, back, left, right, top" } }
+    let .Some(usual) = views_of(view) else { fail art.Error { message: "\"$view\" is no view; $VIEWS" } }
     let params = params_of(r)
     let keys = params.clone()
     palette_of(r.lines, mut keys)
     if !keys.contains("view") { keys.push("view") }
-    let bytes = std.sys.Fs.read(file) catch { std.sys.IoError { .. } => fail art.Error { message: "cannot read $file" } }
-    let list = art.variants(file, bytes, keys)?
-    let (orders, views, wrong): (Vec<Order>, Vec<model.View>, Vec<str>) = ([], [], [])
-    let same: std.Map<str, u64> = std.Map.new()
+    let list: Vec<art.Variant> = []
+    if file.is_empty() { list.push(art.Variant { name: if name_of(r.name) { r.name.clone() } else { "model" }, line: 0 }) } else {
+        let bytes = std.sys.Fs.read(file) catch { std.sys.IoError { .. } => fail art.Error { message: "cannot read $file" } }
+        list = art.variants(file, bytes, keys)?
+    }
+    let p = Plan { list: [], orders: [], shapes: [], shots: [], set: set.clone(), own_view: params.contains("view") }
+    let wrong: Vec<str> = []
+    let (same, cast, names): (std.Map<str, u64>, std.Map<str, u64>, std.Map<str, u64>) = (std.Map.new(), std.Map.new(), std.Map.new())
     for i in 0..list.len() {
         if wrong.len() >= FAULTS { break }
         let v = list[i]
-        let own = if params.contains("view") { Option<str>.None } else { v.get("view") }
-        let seen = if own is .Some(t) { view_of(t) } else { Option<model.View>.Some(usual) }
-        if seen is .None { wrong.push(v.fault(file, "view: write degrees around and above, such as view=\"35 18\", or front, back, left, right, top").message.clone()) }
-        views.push(seen ?? usual)
-        let q = dressed(r, v, file, params) catch { e => {
+        let own = if p.own_view { Option<str>.None } else { v.get("view") }
+        let seen = if own is .Some(t) { views_of(t) } else { Option<Vec<(str, model.View)>>.Some(usual.clone()) }
+        if seen is .None { wrong.push(v.fault(file, "view: $VIEWS").message.clone()) }
+        let (bare, q) = dressed(r, v, file, params) catch { e => {
             wrong.push(e.message.clone())
             continue
         } }
         let key = q.print()
-        if same.lookup(key) is .Some(k) { orders[k].who.push(i) } else {
-            same.insert(key, orders.len())
-            orders.push(Order { recipe: q, who: [i] })
+        let at = same.lookup(key) ?? p.orders.len()
+        if at == p.orders.len() {
+            same.insert(key, at)
+            let form = bare.print()
+            let shape = cast.lookup(form) ?? p.shapes.len()
+            if shape == p.shapes.len() {
+                cast.insert(form, shape)
+                p.shapes.push([])
+            }
+            p.shapes[shape].push(at)
+            p.orders.push(Order { recipe: q, who: [], shape })
+        }
+        p.orders[at].who.push(i)
+        for s in seen ?? [] {
+            let name = if s.0.is_empty() { v.name.clone() } else { "${v.name}-${s.0}" }
+            if names.lookup(name) is .Some(k) {
+                wrong.push(if k == i { v.fault(file, "two of its views are named $name; give one a name of its own, such as map=35 54").message.clone() } else { v.fault(file, "its picture $name has the name of a picture of variant ${list[k].name}, line ${list[k].line}; rename one of the two").message.clone() })
+                continue
+            }
+            names.insert(name.clone(), i)
+            p.orders[at].shots.push(p.shots.len())
+            p.shots.push(Shot { name, who: i, view: s.1 })
         }
     }
-    if wrong.len() > 0 { fail art.Error { message: std.text.join(wrong, "\n") } }
-    Plan { list, orders, views, own_view: params.contains("view") }
+    if wrong.len() > 0 { fail art.Error { message: std.text.join(wrong[0..std.num.min(wrong.len(), FAULTS)].to_vec(), "\n") } }
+    p.list = list
+    p
 }
-/// One order from the recipe to its pictures or its file.
-fn serve(o: Order, j: Job, mut d: Done) needs { std.tasks.Tasks } {
-    let k = model.build(o.recipe) catch { model.Bad { text } => {
-        d.fault = "the recipe, ${text.replace("\n", "; ")}"
+/// With enough items each has a thread of its own; a few take turns, and each uses all threads. The bytes are the same.
+fn each_its_own(n: u64) -> bool needs { std.tasks.Tasks } { n * 2 >= std.tasks.Tasks.width() }
+/// Builds a shape. `check`: only to say what is wrong with it.
+fn cast(p: Plan, i: u64, check: bool, mut c: Cast) needs { std.tasks.Tasks } {
+    let k = model.build(p.orders[p.shapes[i][0]].recipe) catch { model.Bad { text } => {
+        c.fault = "the recipe, ${text.replace("\n", "; ")}"
         return
     } }
-    if j.files {
-        let f = file_of(k, j.ratios, j.atlas)
+    if check { c.report = model.check(k) } else { c.shade.push(k.shade(model.Bake {})) }
+    c.kit.push(move k)
+}
+fn cast_all(p: Plan, check: bool) -> Vec<Cast> needs { std.tasks.Tasks } {
+    let all: Vec<Cast> = [Cast {} for _ in p.shapes]
+    if each_its_own(all.len()) { par.chunks(mut all, 1) { i, mut c => provide { par.Web } { cast(p, i, check, mut c[0]) } } } else { for i in 0..all.len() { cast(p, i, check, mut all[i]) } }
+    all
+}
+/// The finished model of an order, on the shade of its shape.
+fn finished(p: Plan, at: u64, c: Cast) -> geo.Model needs { std.tasks.Tasks } fails { model.Bad } {
+    if p.shapes[p.orders[at].shape][0] == at { return c.kit[0].finish_in(c.shade[0], model.Bake {}) }
+    let k = model.build(p.orders[at].recipe)?
+    if k.same_shapes(c.kit[0]) { k.finish_in(c.shade[0], model.Bake {}) } else { k.finish(model.Bake {}) }
+}
+/// What is wrong, once for all variants that share it: line and name of the first, the others, and the settings it was built with.
+fn told(p: Plan, file: str, who: [u64], why: str) -> str {
+    let v = p.list[who[0]]
+    let more = if who.len() == 1 { "" } else { "also ${std.text.join([p.list[i].name.clone() for i in who[1..std.num.min(who.len(), 9)]], ", ")}${if who.len() > 9 { " and ${who.len() - 9} more" } else { "" }}; " }
+    if file.is_empty() { "${v.name}: with ${v.over(p.set)}:${why_of(why)}" } else { v.fault(file, "${more}with ${v.over(p.set)}:${why_of(why)}").message.clone() }
+}
+fn why_of(t: str) -> str { if t.starts_with("\n") { t.clone() } else { " $t" } }
+fn who_has(p: Plan, shape: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for o in p.shapes[shape] { for i in p.orders[o].who { out.push(i) } }
+    out.sort()
+    out
+}
+/// What becomes of the models: pictures, or files with levels of detail.
+struct Aim { files: bool = false, ratios: str = "", atlas: str = "", room: u64 = 0 }
+/// A model in its colours: the outlines of its pictures, or its file.
+fn ready(p: Plan, i: u64, c: Cast, t: Aim, mut d: Ready) needs { std.tasks.Tasks } {
+    let m = finished(p, i, c) catch { model.Bad { text } => {
+        d.fault = text.clone()
+        return
+    } }
+    let s: Vec<model.Scene> = []
+    if t.files {
+        let f = file_of(move m, t.ratios, t.atlas)
         if !f.good { d.fault = f.text.replace("\n", "; ") }
         d.text = f.text
         d.bytes = f.bytes
-        if f.good { d.shots.push(shot(f.back[0], model.View { yaw: 35.0, pitch: 18.0 }, j.w, j.h)) }
-        return
-    }
-    let s = model.Scene.new(k.finish(model.Bake {}), "", 0.0)
-    for i in o.who { d.shots.push(framed(s.render(j.views[i], j.w, j.h), j.views[i].back is .Clear)) }
+        if f.good { s.push(model.Scene.new(f.back[0], "", 0.0)) }
+    } else { s.push(model.Scene.new(m, "", 0.0)) }
+    if s.len() == 0 { return }
+    for k in p.orders[i].shots { d.extents.push(s[0].extent(p.shots[k].view)) }
+    // Only as many files as a picture can show are looked at again.
+    if if t.files { p.orders[i].who[0] < SHOWN } else { s[0].corners() <= t.room } { d.scene = move s }
 }
-fn shot(m: geo.Model, v: model.View, w: u32, h: u32) -> sprite.Art needs { std.tasks.Tasks } { framed(model.Scene.new(m, "", 0.0).render(v, w, h), false) }
+fn ready_all(p: Plan, file: str, aim: Aim) -> (Vec<Cast>, Vec<Ready>) needs { std.tasks.Tasks } fails { art.Error } {
+    let casts = cast_all(p, false)
+    let wrong: Vec<str> = []
+    for i in 0..casts.len() { if !casts[i].fault.is_empty() && wrong.len() < FAULTS { wrong.push(told(p, file, who_has(p, i), casts[i].fault)) } }
+    if wrong.len() > 0 { fail art.Error { message: std.text.join(wrong, "\n") } }
+    let t = Aim { files: aim.files, ratios: aim.ratios.clone(), atlas: aim.atlas.clone(), room: KEPT / p.orders.len() }
+    let all: Vec<Ready> = [Ready {} for _ in p.orders]
+    if each_its_own(all.len()) { par.chunks(mut all, 1) { i, mut c => provide { par.Web } { ready(p, i, casts[p.orders[i].shape], t, mut c[0]) } } } else { for i in 0..all.len() { ready(p, i, casts[p.orders[i].shape], t, mut all[i]) } }
+    for i in 0..all.len() { if !all[i].fault.is_empty() && wrong.len() < FAULTS { wrong.push(told(p, file, p.orders[i].who, all[i].fault)) } }
+    if wrong.len() > 0 { fail art.Error { message: std.text.join(wrong, "\n") } }
+    (casts, all)
+}
+/// Size and views of the pictures: one camera for all, or for each its own.
+struct Studio { w: u32, h: u32, views: Vec<model.View>, pivots: Vec<(f32, f32)>, notes: Vec<str> = [] }
+fn set_up(p: Plan, all: [Ready], look: Look) -> Studio fails { art.Error } {
+    let (w, h) = (look.w, look.h)
+    let seen: Vec<Option<model.Extent>> = [.None for _ in p.shots]
+    for i in 0..all.len() { for k in 0..all[i].extents.len() { seen[p.orders[i].shots[k]] = .Some(all[i].extents[k].clone()) } }
+    let list: Vec<model.Extent> = []
+    for s in move seen { if s is .Some(e) { list.push(e) } }
+    let notes: Vec<str> = []
+    let stand: Option<model.Stand> = .None
+    if look.base > 0.0 {
+        let far = model.far_from(list)
+        let q = model.reach_of(list, far)
+        let widest: f32 = 0.0
+        for e in list { widest = std.f32.max(widest, e.base_width(far)) }
+        if !(widest > 0.0) { fail art.Error { message: "the models have no width at their base; leave --base out" } }
+        let metre = look.base / widest
+        // Two empty pixels on every side.
+        if w == 0 {
+            let (a, b) = (((q[1] - q[0]) * metre).ceil() + 4.0, ((q[3] - q[2]) * metre).ceil() + 4.0)
+            if a > 2046.0 || b > 2046.0 { fail art.Error { message: "a base of ${look.base.round().to_u32()} pixels makes pictures of ${a.to_u32()} x ${b.to_u32()}, and 2046 is the most; use a smaller --base" } }
+            w = std.num.max(a.to_u32(), 8)
+            h = std.num.max(b.to_u32(), 8)
+        }
+        let (wide, high) = (w.to_f32() / metre, h.to_f32() / metre)
+        // What does not fit is cut at the top, and keeps its base in the middle.
+        let x = if q[1] - q[0] <= wide { (q[0] + q[1]) * 0.5 } else { 0.0 }
+        let y = if q[3] - q[2] <= high { (q[2] + q[3]) * 0.5 } else { q[2] - 2.0 / metre + high * 0.5 }
+        stand = .Some(model.Stand { far, half: high * 0.5, x, y })
+    } else {
+        if w == 0 {
+            w = 256
+            h = 256
+        }
+        if !look.each {
+            let c = model.stand(list, w.to_f32() / h.to_f32())
+            stand = .Some(c)
+            // One giant makes dwarfs of all others.
+            let (least, who): (f32, u64) = (1.0, 0)
+            for i in 0..list.len() {
+                let q = list[i].reach(c.far)
+                let part = std.f32.max((q[1] - q[0]) * h.to_f32() / w.to_f32(), q[3] - q[2]) / (c.half * 2.0)
+                if part < least {
+                    least = part
+                    who = i
+                }
+            }
+            if least < 0.2 { notes.push("${p.shots[who].name} fills only ${(least * 100.0).round().to_u32()} % of its picture, since all have one scale; --fit each fits every picture to its own model") }
+        }
+    }
+    let views: Vec<model.View> = []
+    let pivots: Vec<(f32, f32)> = []
+    for s in p.shots {
+        let v = s.view
+        v.zoom = look.zoom
+        v.fine = 3
+        v.stand = stand
+        if look.clear { v.back = .Clear }
+        views.push(v)
+        pivots.push(if stand is .Some(q) { q.place(look.zoom, w.to_f32() / h.to_f32()) } else { (0.5, 1.0) })
+    }
+    Studio { w, h, views, pivots, notes }
+}
+/// The pictures of one model.
+fn shoot_one(p: Plan, i: u64, casts: [Cast], r: Ready, s: Studio, clear: bool, mut d: Vec<geo.Image>) needs { std.tasks.Tasks } {
+    if p.orders[i].shots.len() == 0 { return }
+    let again: Vec<model.Scene> = []
+    if r.scene.len() == 0 { again.push(model.Scene.new(finished(p, i, casts[p.orders[i].shape]) catch { model.Bad { .. } => return }, "", 0.0)) }
+    for k in p.orders[i].shots {
+        let v = if clear { model.View { back: .Clear, ..s.views[k] } } else { s.views[k] }
+        d.push(if again.len() > 0 { again[0].render(v, s.w, s.h) } else { r.scene[0].render(v, s.w, s.h) })
+    }
+}
+/// All pictures, in the order of the list; `clear`: as cut-outs, whatever the views say.
+fn shoot(p: Plan, casts: [Cast], all: [Ready], s: Studio, clear: bool) -> Vec<geo.Image> needs { std.tasks.Tasks } {
+    let done: Vec<Vec<geo.Image>> = [[] for _ in p.orders]
+    if each_its_own(done.len()) { par.chunks(mut done, 1) { i, mut c => provide { par.Web } { shoot_one(p, i, casts, all[i], s, clear, mut c[0]) } } } else { for i in 0..done.len() { shoot_one(p, i, casts, all[i], s, clear, mut done[i]) } }
+    let out: Vec<geo.Image> = [geo.Image { w: s.w, h: s.h, pixels: [] } for _ in p.shots]
+    for i in 0..done.len() { for k in 0..done[i].len() { out[p.orders[i].shots[k]] = done[i][k].clone() } }
+    out
+}
+/// Pictures whose model reaches the edge: something of it may be cut off. `alpha` is how much of a pixel it covers.
+fn cut_off(p: Plan, all: [geo.Image]) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..all.len() {
+        let (w, h) = (all[i].w.to_u64(), all[i].h.to_u64())
+        let sides: Vec<str> = []
+        for q in [("top", 0u64, 1u64, w), ("bottom", (h - 1) * w, 1, w), ("left", 0, w, h), ("right", w - 1, w, h)] {
+            let hit = false
+            for k in 0..q.3 { if all[i].pixels[(q.1 + k * q.2) * 4 + 3] > 0 { hit = true } }
+            if hit { sides.push(q.0.clone()) }
+        }
+        if sides.len() > 0 { out.push("${p.shots[i].name} (${std.text.join(sides, ", ")})") }
+    }
+    if out.len() == 0 { return [] }
+    ["cut off by the edge of the picture: ${std.text.join(out[0..std.num.min(out.len(), FAULTS)].to_vec(), ", ")}${if out.len() > FAULTS { " and ${out.len() - FAULTS} more" } else { "" }}; make --size larger${if all.len() > 0 { ", or --base or --zoom smaller" } else { "" }}"]
+}
+/// Pictures of all variants as one static sheet: the picture and its text.
+fn sheet_of(p: Plan, file: str, name: str, look: Look) -> (sprite.Art, str) needs { std.tasks.Tasks } fails { art.Error } {
+    let (casts, all) = ready_all(p, file, Aim {})?
+    let s = set_up(p, all, look)?
+    pack_all(p, s, shoot(p, casts, all, s, look.clear), look.clear, name)?
+}
+fn pack_all(p: Plan, s: Studio, shots: [geo.Image], clear: bool, name: str) -> (sprite.Art, str) fails { art.Error } { art.pack([art.still(p.shots[i].name, framed(shots[i], clear), s.pivots[i].0, s.pivots[i].1) for i in 0..shots.len()], name)? }
 /// A picture for a sheet: solid, or with the alpha of a cut-out.
 fn framed(m: geo.Image, clear: bool) -> sprite.Art {
     let a = sprite.Art { w: m.w.to_i32(), h: m.h.to_i32(), px: m.pixels.clone() }
     if !clear { for i in 0..a.px.len() / 4 { a.px[i * 4 + 3] = 255 } }
     a
 }
-/// All orders. With enough of them each has a thread of its own; a few take turns, and each uses all threads. The bytes are the same.
-fn serve_all(p: Plan, file: str, j: Job) -> Vec<Done> needs { std.tasks.Tasks } fails { art.Error } {
-    let done: Vec<Done> = [Done {} for _ in p.orders]
-    if p.orders.len() * 2 < std.tasks.Tasks.width() { for i in 0..done.len() { serve(p.orders[i], j, mut done[i]) } } else {
-        par.chunks(mut done, 1) { i, mut c => provide { par.Web } { serve(p.orders[i], j, mut c[0]) } }
+/// All cut-outs standing in rows on light and on dark ground, as large as they are, and small ones three times as large again.
+fn table(p: Plan, shots: [geo.Image], wide: u32, tall: u32) -> geo.Image {
+    let (n, w, h) = (shots.len(), wide.to_u64(), tall.to_u64())
+    let sizes: Vec<u64> = if w <= 128 && h <= 192 { [1, 3] } else { [1] }
+    let most = sizes[sizes.len() - 1]
+    let cell = std.num.max(w * most + 6, 60)
+    let cols = std.num.max(std.num.min(n, 1600 / cell), 1)
+    let rows = (n + cols - 1) / cols
+    let high: u64 = 16
+    for k in sizes { high += (h * k + 8) * 2 }
+    let o = geo.Image { w: (cols * cell).to_u32(), h: (rows * high).to_u32(), pixels: Vec.filled(cols * cell * rows * high * 4, 255u8) }
+    for r in 0..rows {
+        let y = r * high
+        for k in sizes { for ground in [[216u32, 207, 184], [42, 47, 56]] {
+            for b in y..y + h * k + 8 { for a in 0..cols * cell { for q in 0..3u64 { o.pixels[(b * cols * cell + a) * 4 + q] = ground[q].to_u8() } } }
+            for c in 0..cols {
+                let i = r * cols + c
+                if i >= n { break }
+                // Side by side at their own size, so that they compare at a glance; the large ones over their names.
+                let left = if k == most { c * cell + (cell - w * k) / 2 } else { c * (w + 6) + 3 }
+                for b in 0..h * k { for a in 0..w * k {
+                    let from = (b / k * w + a / k) * 4
+                    let to = ((y + 4 + b) * cols * cell + left + a) * 4
+                    let alpha = shots[i].pixels[from + 3].to_u32()
+                    for q in 0..3u64 { o.pixels[to + q] = ((shots[i].pixels[from + q].to_u32() * alpha + ground[q] * (255 - alpha) + 127) / 255).to_u8() }
+                } }
+            }
+            y += h * k + 8
+        } }
+        for b in y..y + 16 { for a in 0..cols * cell { for q in 0..3u64 { o.pixels[(b * cols * cell + a) * 4 + q] = 20 } } }
+        for c in 0..cols { if r * cols + c < n {
+            let t = p.shots[r * cols + c].name
+            let _ = model.write_text(mut o, t[0..std.num.min(t.len(), (cell - 4) / 6)], (c * cell).to_f32() + 4.0, y.to_f32() + 4.0, 7.0, math.Vec3.ONE)
+        } }
     }
-    let wrong: Vec<str> = []
-    for i in 0..done.len() { if !done[i].fault.is_empty() && wrong.len() < FAULTS { wrong.push(p.list[p.orders[i].who[0]].fault(file, done[i].fault).message.clone()) } }
-    if wrong.len() > 0 { fail art.Error { message: std.text.join(wrong, "\n") } }
-    done
-}
-/// Pictures of all variants as one static sheet: the picture and its text.
-fn sheet_of(p: Plan, file: str, name: str, j: Job) -> (sprite.Art, str) needs { std.tasks.Tasks } fails { art.Error } {
-    // Told before the work and not after it.
-    let (across, down) = (2048 / (j.w + 2).to_u64(), 16384 / (j.h + 2).to_u64())
-    if p.list.len() > across * down { fail art.Error { message: "${p.list.len()} pictures of ${j.w} x ${j.h} do not fit into one sheet, which holds ${across * down}; use a smaller --size or split $file" } }
-    let done = serve_all(p, file, j)?
-    let sets: Vec<Option<art.Set>> = [.None for _ in p.list]
-    for i in 0..done.len() { for k in 0..done[i].shots.len() {
-        let at = p.orders[i].who[k]
-        sets[at] = .Some(art.still(p.list[at].name, done[i].shots[k], 0.5, 1.0))
-    } }
-    let all: Vec<art.Set> = []
-    for s in move sets { if s is .Some(q) { all.push(q) } }
-    art.pack(all, name)?
+    o
 }
 fn size_of(t: str) -> (u32, u32) fails { art.Error } {
-    let s = (if t.is_empty() { "256" } else { t }).split("x")
+    if t.is_empty() { return (0, 0) }
+    let s = t.split("x")
     let w = std.num.parse_u64(s[0]) ?? 0
     let h = if s.len() > 1 { std.num.parse_u64(s[1]) ?? 0 } else { w }
     if s.len() > 2 || w < 8 || h < 8 || w > 2046 || h > 2046 { fail art.Error { message: "\"$t\" is no size; write 8 to 2046 pixels, such as 256 or 200x300" } }
     (w.to_u32(), h.to_u32())
 }
 fn at_or(a: [str], i: u64, other: str) -> str { if i < a.len() && !a[i].is_empty() { a[i].clone() } else { other.clone() } }
+fn number_of(n: u64, one: str, many: str) -> str { "$n ${if n == 1 { one } else { many }}" }
+fn list_of(names: [str]) -> str { if names.len() <= 60 { std.text.join(names.to_vec(), ", ") } else { "${std.text.join(names[0..40].to_vec(), ", ")}, … ${names[names.len() - 1]}" } }
 
-/// `model variants RECIPE LIST SHEET.png "name=value …" VIEW ZOOM SIZE [clear]`: `clear` leaves ground and backdrop out. It writes nothing unless every variant is good.
+/// `model variants RECIPE LIST SHEET.png "name=value …" VIEWS ZOOM SIZE [clear] [each] [base=PIXELS] [table=PICTURE.png]`: LIST and SHEET may
+/// be empty. `clear` leaves ground and backdrop out, `each` fits every picture to its own model, `base` is the width of the widest base,
+/// `table` a picture to look at. It writes nothing unless every variant is good.
 fn variant_sheet(a: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
     try {
         let p = plan(a[2], a[3], a[5], at_or(a, 6, "35 18"))?
         let (w, h) = size_of(at_or(a, 8, ""))?
-        let views = p.views.clone()
-        for v in mut views {
-            v.zoom = number(at_or(a, 7, "1"), 1.0).clamp(0.05, 100.0)
-            v.fine = 3
-            if at_or(a, 9, "") == "clear" { v.back = .Clear }
+        let look = Look { w, h, zoom: number(at_or(a, 7, "1"), 1.0).clamp(0.05, 100.0) }
+        let shown = ""
+        for t in a[std.num.min(a.len(), 9)..a.len()] {
+            if t == "clear" { look.clear = true } else if t == "each" { look.each = true } else if t.starts_with("base=") {
+                look.base = number(t[5..t.len()], 0.0)
+                if !(look.base >= 4.0 && look.base <= 2000.0) { fail art.Error { message: "--base is the width of the models' base in pixels, 4 to 2000" } }
+            } else if t.starts_with("table=") { shown = t[6..t.len()].clone() }
         }
-        let name = a[4].split("/")
-        let (picture, text) = sheet_of(p, a[3], name[name.len() - 1], Job { views, w, h })?
-        let bytes = art.png(picture)?
-        save(a[4], bytes)
-        save("${a[4][0..a[4].len() - 4]}.json", std.bytes.of_str(text))
-        say("${p.list.len()} variants, ${p.orders.len()} ${if p.orders.len() == 1 { "model" } else { "models" }} built, $w x $h each, in a static sheet of ${picture.w} x ${picture.h}: ${std.text.join([v.name.clone() for v in p.list], ", ")}")
+        if look.base > 0.0 && (look.each || look.zoom != 1.0) { fail art.Error { message: "--base sets the scale of all pictures; leave ${if look.each { "--fit each" } else { "--zoom" }} out" } }
+        // Told before the work where it can be, and not after it.
+        if w > 0 { fits(p, w, h, a[3])? }
+        let (casts, all) = ready_all(p, a[3], Aim {})?
+        let s = set_up(p, all, look)?
+        fits(p, s.w, s.h, a[3])?
+        let shots = shoot(p, casts, all, s, look.clear)
+        let notes = s.notes.clone()
+        notes.append_move(cut_off(p, shots))
+        let what = "${number_of(p.list.len(), "variant", "variants")}, ${number_of(p.orders.len(), "model", "models")} built from ${number_of(p.shapes.len(), "shape", "shapes")}, ${s.w} x ${s.h} each${if look.base > 0.0 { ", the widest base ${look.base.round().to_u32()} pixels" } else if look.each { ", each fitted to its own model" } else { ", all in one scale" }}"
+        if !a[4].is_empty() {
+            let name = a[4].split("/")
+            let (picture, text) = pack_all(p, s, shots, look.clear, name[name.len() - 1])?
+            let bytes = art.png(picture)?
+            save(a[4], bytes)
+            save("${a[4][0..a[4].len() - 4]}.json", std.bytes.of_str(text))
+            say("$what, in a static sheet of ${picture.w} x ${picture.h}: ${list_of([q.name.clone() for q in p.shots])}")
+        } else { say("$what: ${list_of([q.name.clone() for q in p.shots])}") }
+        if !shown.is_empty() { save(shown, model.png(table(p, if look.clear { shots } else { shoot(p, casts, all, s, true) }, s.w, s.h))) }
+        for n in notes { say("note: $n") }
     } catch { art.Error { message } => {
         say(message)
         return 1
     } }
     0
 }
+fn fits(p: Plan, w: u32, h: u32, file: str) fails { art.Error } {
+    let (across, down) = (2048 / (w + 2).to_u64(), 16384 / (h + 2).to_u64())
+    if p.shots.len() > across * down { fail art.Error { message: "${p.shots.len()} pictures of $w x $h do not fit into one sheet, which holds ${across * down}; use a smaller --size, or split ${if file.is_empty() { "the views" } else { file }}" } }
+}
+/// The most files whose pictures can be told apart.
+const SHOWN: u64 = 48
 /// `model exports RECIPE LIST FOLDER "name=value …" "1,0.4" ATLAS PICTURE.png`: a file NAME.glb for every variant, or none, and a
 /// picture of them as the files give them back.
 fn variant_files(a: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
     try {
         let p = plan(a[2], a[3], a[5], "35 18")?
+        // A file has no view, so there is one picture of each.
+        for o in mut p.orders { o.shots.clear() }
+        p.shots = [Shot { name: v.name.clone(), who: 0, view: model.View { yaw: 35.0, pitch: 18.0 } } for v in p.list]
+        for o in mut p.orders { o.shots.push(o.who[0]) }
         let side: u64 = 240
-        let done = serve_all(p, a[3], Job { files: true, w: side.to_u32(), h: side.to_u32(), ratios: at_or(a, 6, ""), atlas: at_or(a, 7, "") })?
-        // The picture shows as many as can be told apart.
-        let n = std.num.min(p.list.len(), 48)
+        let (casts, all) = ready_all(p, a[3], Aim { files: true, ratios: at_or(a, 6, ""), atlas: at_or(a, 7, "") })?
+        let n = std.num.min(p.list.len(), SHOWN)
         let cols = std.num.min(n, 6)
         let o = geo.Image { w: (cols * side).to_u32(), h: ((n + cols - 1) / cols * side).to_u32(), pixels: Vec.filled(cols * side * ((n + cols - 1) / cols) * side * 4, 34u8) }
-        for i in 0..done.len() { for at in p.orders[i].who {
-            save("${a[4]}/${p.list[at].name}.glb", done[i].bytes)
-            say("${p.list[at].name}.glb: ${done[i].text.replace("\n", "; ")}")
-            if at >= n { continue }
-            let q = done[i].shots[0]
+        let s = set_up(p, all, Look { w: side.to_u32(), h: side.to_u32() })?
+        // Orders that show nothing take no picture.
+        let first = p.clone()
+        for q in mut first.orders { if q.who[0] >= n { q.shots.clear() } }
+        let shots = shoot(first, casts, all, s, false)
+        for i in 0..all.len() { for at in p.orders[i].who {
+            save("${a[4]}/${p.list[at].name}.glb", all[i].bytes)
+            say("${p.list[at].name}.glb: ${all[i].text.replace("\n", "; ")}")
+            if at >= n || p.orders[i].who[0] >= n { continue }
             let (x, y) = (at % cols * side, at / cols * side)
-            paste(mut o, geo.Image { w: q.w.to_u32(), h: q.h.to_u32(), pixels: q.px.clone() }, x, y, side)
+            paste(mut o, shots[p.orders[i].who[0]], x, y, side)
             let _ = model.write_text(mut o, p.list[at].name, x.to_f32() + 6.0, y.to_f32() + 6.0, 11.0, math.Vec3.ONE)
         } }
         for v in p.list { if v.get("view").is_some() && !p.own_view {
@@ -192,6 +449,31 @@ fn variant_files(a: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Ta
             break
         } }
         if a.len() > 8 && !a[8].is_empty() { save(a[8], model.png(o)) }
+    } catch { art.Error { message } => {
+        say(message)
+        return 1
+    } }
+    0
+}
+/// `model checks RECIPE LIST "" "name=value …"`: builds every shape of the list once and says which variants are sound, and what is wrong with the others.
+fn variant_checks(a: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    try {
+        let p = plan(a[2], a[3], a[5], "35 18")?
+        let casts = cast_all(p, true)
+        let good: Vec<u64> = []
+        let bad: Vec<str> = []
+        for i in 0..casts.len() {
+            let who = who_has(p, i)
+            if casts[i].fault.is_empty() && !casts[i].report.contains("\n!") {
+                for k in who { good.push(k) }
+                continue
+            }
+            bad.push(told(p, a[3], who, if casts[i].fault.is_empty() { "\n  ${casts[i].report.trim().replace("\n", "\n  ")}" } else { casts[i].fault }))
+        }
+        good.sort()
+        say("${good.len()} of ${p.list.len()} variants sound, ${number_of(p.shapes.len(), "shape", "shapes")} built${if good.len() > 0 { ": ${list_of([p.list[i].name.clone() for i in good])}" } else { "" }}")
+        for b in bad { say(b) }
+        if bad.len() > 0 { return 1 }
     } catch { art.Error { message } => {
         say(message)
         return 1
