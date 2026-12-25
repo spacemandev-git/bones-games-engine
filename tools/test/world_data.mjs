@@ -37,9 +37,12 @@ const given = kind => { const f = ask('fake', kind, set, `${set}/${kind}`), r = 
 const [truth, late] = [given('truth'), given('late')]; tell(truth === 100 && late < 90, 'the truth gets 100, a second too late does not', `${truth} and ${late}`)
 const proof = ask('proof', set); tell(proof.ok && /\nno verdict, for there are too few worlds/.test(proof.text) && !/WRONG/.test(proof.text), 'proof finds nothing wrong, and gives no verdict from one world', proof.text)
 const none = ask('score', set, 'docs'); tell(!none.ok && /holds no answer/.test(none.text), 'a folder without answers is refused', none.text)
-mkdirSync(join(root, `${set}/odd`)); run('mkfifo', `${set}/odd/a.tar`); run('ln', '-s', '/dev/zero', `${set}/odd/b.tar`)
-const odd = within(20000, 'build/bench_models', 'score', set, `${set}/odd`)
-tell(!odd.ok && /a.tar is no ordinary file/.test(odd.text) && /b.tar is a link/.test(odd.text), 'a pipe and a link are refused and do not hang', odd.text)
+if (process.platform === 'win32') console.log('skip a pipe and a link are refused: Windows has no pipes in folders, and links to files only with special rights')
+else {
+  mkdirSync(join(root, `${set}/odd`)); run('mkfifo', `${set}/odd/a.tar`); run('ln', '-s', '/dev/zero', `${set}/odd/b.tar`)
+  const odd = within(20000, 'build/bench_models', 'score', set, `${set}/odd`)
+  tell(!odd.ok && /a.tar is no ordinary file/.test(odd.text) && /b.tar is a link/.test(odd.text), 'a pipe and a link are refused and do not hang', odd.text)
+}
 const example = existsSync(join(root, 'docs/BENCH.md')) && read('docs/BENCH.md').match(/^```python\n([\s\S]*?)^```/m)?.[1]
 if (!example || !run('python3', '-c', 'import PIL').ok) console.log('skip the program in docs/BENCH.md: no guide, or no Pillow')
 else { const r = run('python3', '-c', example, `${set}/questions`, `${set}/mine`), s = ask('score', set, `${set}/mine`); tell(r.ok && s.ok && !/missing/.test(s.text), 'the program in docs/BENCH.md answers', r.text + s.text) }
