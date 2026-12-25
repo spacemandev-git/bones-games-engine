@@ -21,7 +21,7 @@ if (step === 'before') {
     const b = readFileSync(f); if (b.readUInt32BE(0) !== 0x4243c0de) stop(`${f.slice(-20)} is not LLVM bitcode`)
     const found = olds(b); if (found.length !== lists(b).length) stop('this Blood compiler describes its functions in another way')
     for (const s of found) for (let k = 0; k < put.length; k++) { const i = s + skip + k; b[i >> 3] = b[i >> 3] & ~(1 << (i & 7)) | put[k] << (i & 7) }
-    hits += found.length; const out = join(to, n++ + '.o'); writeFileSync(out, b); return out })
+    hits += found.length; const out = join(to, n++ + '.o').replaceAll('\\', '/'); writeFileSync(out, b); return out })  // the linker would take a backslash away
   if (!hits) stop('found no bitcode to change')
   writeFileSync(join(to, 'list'), list)
 } else {
