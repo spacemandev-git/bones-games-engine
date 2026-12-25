@@ -123,7 +123,7 @@ bones model lods FILE --lods 0.3,0.1            how it looks with fewer triangle
 bones model view FILE --variants LIST --save games/NAME/assets/all.png   one recipe, many versions in one sheet
 ```
 In a scene: `model file=chair.txt with="height=0.9"`. For other programs, or for levels of detail in a big world: `bones model export FILE --lods 1,0.3,0.08 --save build/chair.glb`. Rims, inlays and other thin trim that break in a level get the mark `keep` on their line.
-A list has one variant a line, `red-king body=#c02030 height=1.4`; `bones model guide variants` says more. `bones model export FILE --variants LIST --save FOLDER` writes a .glb of each.
+A list has one variant a line, `red-king body=#c02030 height=1.4`; `bones model guide variants` says more. `bones model export FILE --variants LIST --save FOLDER` writes a .glb of each, and `bones model check FILE --variants LIST` says which are sound. All pictures have one scale; `--base 38` makes them for a board on which a base is 38 pixels wide.
 
 ## materials
 packages: mat
