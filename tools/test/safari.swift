@@ -6,7 +6,8 @@
 // The system keeps finished shaders, so only the first visit of all is a stranger's. --cold changes every shader by a hair, and no visit is helped.
 // It is for times only: numbers that must agree between shaders no longer do, so land may show holes. Judge pictures without it.
 // --visits=2 loads each scene twice; --plain leaves out the headers for threads, as GitHub Pages does: the second visit then has them from isolate.js.
-// --visits=2 --plain is also the test that such a second visit keeps the worker of the first: Safari 27 is strict about a worker's files there.
+// Games run on the page in Safari, and in a worker with --query=BONES_WORKER=1: a scene that does otherwise fails. With --visits=2 --plain too, for
+// Safari 27 is strict about a worker's files on such a second visit.
 import Cocoa
 import Network
 import WebKit
@@ -77,7 +78,7 @@ let server = try! NWListener(using: .tcp, on: .any)
 server.newConnectionHandler = { $0.start(queue: .global()); answer($0, Data()) }
 
 final class Runner: NSObject, NSApplicationDelegate, WKNavigationDelegate {
-    var window: NSWindow!, view: WKWebView!, scene = 0, visit = 1, bad = 0, from: (now: Double, frames: Double)?, dead = false, began = Date(), worked = false
+    var window: NSWindow!, view: WKWebView!, scene = 0, visit = 1, bad = 0, from: (now: Double, frames: Double)?, dead = false, began = Date()
     func applicationDidFinishLaunching(_: Notification) {
         window = NSWindow(contentRect: NSRect(x: 40, y: 40, width: 1280, height: 720), styleMask: [.titled], backing: .buffered, defer: false); window.level = .floating
         server.stateUpdateHandler = { if case .ready = $0 { DispatchQueue.main.async { self.open() } } }; server.start(queue: .global())
@@ -119,11 +120,10 @@ final class Runner: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         return true
     }
     func say(_ s: [String: Any]?, _ what: String, _ ok: Bool) {
-        // Where the first visit had a worker, the later ones, with shared memory, must have it too.
-        let home = s?["worker"] as? Bool ?? false, lost = s != nil && visit > 1 && worked && !home, ok = ok && !lost; if visit == 1 { worked = home }
+        let home = s?["worker"] as? Bool ?? false, asked = (option("query") ?? "").split(separator: "&").contains("BONES_WORKER=1"), astray = s != nil && home != asked, ok = ok && !astray
         let t = { (k: String) in s?[k] as? Double ?? 0 }, first = t("first"), text = (s?["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines); bad += ok ? 0 : 1
         print("\(ok ? "ok  " : "FAIL") \(scenes[scene].lastPathComponent)\(visits > 1 ? ", visit \(visit)" : ""): " + (first > 0 ? String(format: "first picture after %.1f s, whole after %.1f s, ", first / 1000, t("whole") / 1000) : "no picture, ")
-            + "\(what), \(home ? "in a worker" : lost ? "ON THE PAGE, though the first visit had a worker" : "on the page"), \(Int(t("threads"))) thread\(t("threads") == 1 ? "" : "s"), \(Int(t("errors"))) GPU errors" + (text.isEmpty ? "" : "\n     " + text))
+            + "\(what), \(home ? "in a worker" : "on the page")\(astray ? asked ? ", THOUGH A WORKER WAS ASKED FOR" : ", THOUGH NOBODY ASKED FOR IT" : ""), \(Int(t("threads"))) thread\(t("threads") == 1 ? "" : "s"), \(Int(t("errors"))) GPU errors" + (text.isEmpty ? "" : "\n     " + text))
         visit += 1; if visit > visits { visit = 1; scene += 1 }
         if scene == scenes.count { exit(bad > 0 ? 1 : 0) }
         open()

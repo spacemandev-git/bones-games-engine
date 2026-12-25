@@ -40,7 +40,7 @@ export async function launch(old = false, more = [], headed = false, home = '') 
  *  False when that frame is one flat colour. */
 export async function shoot(page, path) {
   const drawn = mac || win || await page.evaluate(async () => { if (!window.bones?.picture) return false; const { w, h, rgba } = await window.bones.picture(), all = new Uint32Array(rgba.buffer), s = document.createElement('canvas'); s.id = 'still'; s.width = w; s.height = h; s.style.cssText = 'position:fixed;inset:0'; s.getContext('2d').putImageData(new ImageData(rgba, w, h), 0, 0); document.getElementById('c').after(s); return all.some(x => x !== all[0]) })
-  await page.evaluate(() => document.getElementById('w')?.remove())  // the painted sky of rhi/web/index.html fades for 0.6 s after the first frame
+  await page.evaluate(() => document.getElementById('w')?.remove())  // the painted sky of rhi/web/index.html fades for 0.15 s after the first frame
   await page.screenshot({ path }); if (!mac && !win) await page.evaluate(() => document.getElementById('still')?.remove())
   return drawn
 }

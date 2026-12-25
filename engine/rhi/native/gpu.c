@@ -174,8 +174,10 @@ void bones_gpu_present(void) { if (!D || lost) return; if (!drawn) bones_link_st
   // BONES_SYNC=1 and BONES_TIMES=1 wait after every picture: one at a time, so that a timer slot holds nothing of its neighbours.
   static unsigned k; static int sync = -1; if (sync < 0) { const char *e = getenv("BONES_SYNC"); sync = watch || (e && *e == '1'); } mark(); poll_gpu(!S && (sync || ++k % 4 == 0)); }
 
+// Some pipeline draws into a scene without weighing its light: the mask of its target has bit 256. Bit 512: it leaves its cover in alpha.
+static uint32_t plain, covers;
 uint32_t bones_gpu_caps(uint32_t *o, size_t n) { if (!D) lim = (WGPULimits){ .maxTextureDimension2D = 8192, .maxStorageBuffersPerShaderStage = 8, .maxStorageBufferBindingSize = 1 << 27, .minUniformBufferOffsetAlignment = 256, .maxComputeInvocationsPerWorkgroup = 256, .maxStorageTexturesPerShaderStage = 4, .maxSampledTexturesPerShaderStage = 16, .maxColorAttachments = 8 };
-  uint32_t v[] = { 0, has_ts, lim.maxTextureDimension2D, lim.maxStorageBuffersPerShaderStage, (uint32_t)(lim.maxStorageBufferBindingSize > 0xffffffffu ? 0xffffffffu : lim.maxStorageBufferBindingSize), lim.minUniformBufferOffsetAlignment, lim.maxComputeInvocationsPerWorkgroup, D && wgpuDeviceHasFeature(D, WGPUFeatureName_Float32Filterable), D && wgpuDeviceHasFeature(D, WGPUFeatureName_TextureCompressionBC), lim.maxStorageTexturesPerShaderStage, lim.maxSampledTexturesPerShaderStage, lim.maxColorAttachments, D && has_rays, D && wgpuDeviceHasFeature(D, WGPUFeatureName_TextureCompressionASTC), D && wgpuDeviceHasFeature(D, WGPUFeatureName_TextureCompressionETC2) };
+  uint32_t v[] = { 0, has_ts, lim.maxTextureDimension2D, lim.maxStorageBuffersPerShaderStage, (uint32_t)(lim.maxStorageBufferBindingSize > 0xffffffffu ? 0xffffffffu : lim.maxStorageBufferBindingSize), lim.minUniformBufferOffsetAlignment, lim.maxComputeInvocationsPerWorkgroup, D && wgpuDeviceHasFeature(D, WGPUFeatureName_Float32Filterable), D && wgpuDeviceHasFeature(D, WGPUFeatureName_TextureCompressionBC), lim.maxStorageTexturesPerShaderStage, lim.maxSampledTexturesPerShaderStage, lim.maxColorAttachments, D && has_rays, D && wgpuDeviceHasFeature(D, WGPUFeatureName_TextureCompressionASTC), D && wgpuDeviceHasFeature(D, WGPUFeatureName_TextureCompressionETC2), 0, plain, covers };
   uint32_t k = sizeof v / 4; for (uint32_t i = 0; i < k && i < n; i++) o[i] = v[i]; return k; }
 uint32_t bones_gpu_error(uint8_t *o, size_t n) { uint32_t k = errn < n ? errn : (uint32_t)n; memcpy(o, err, k); errn = 0; return k; }
 uint32_t bones_gpu_error_count(void) { return errcount; }
@@ -218,15 +220,20 @@ static void set_whole(uint32_t id, Whole *w) { uint32_t i = id & (SLOTS - 1); if
 static Whole *whole_of(uint32_t id) { uint32_t i = id & (SLOTS - 1); return id && i < wholen ? wholes[i] : NULL; }
 static const char *find(const char *p, const char *end, const char *what) { size_t n = strlen(what); for (; (size_t)(end - p) >= n; p++) if (!memcmp(p, what, n)) return p; return NULL; }
 static void *copy(const void *p, size_t n) { void *q = malloc(n ? n : 1); memcpy(q, p, n); return q; }
-static uint32_t part_bit(const char *p, const char *end) { static char names[32][16]; static uint32_t n; size_t k = 0; while (p + k < end && p[k] >= 'a' && p[k] <= 'z') k++; if (!k || k > 15) return 0;
+static uint32_t part_bit(const char *p, const char *end) { static char names[32][16]; static uint32_t n; size_t k = 0; while (p + k < end && p[k] >= 'a' && p[k] <= 'z') k++; if (!k) return 0; if (k > 15) { bones_fail("the name of a shader's part has more than 15 letters"); return 0; }
   for (uint32_t i = 0; i < n; i++) if (strlen(names[i]) == k && !memcmp(names[i], p, k)) return 1u << i; if (n == 32) { bones_fail("shaders name more than 32 parts"); return 0; } memcpy(names[n], p, k); return 1u << n++; }
 void bones_gpu_part(const uint8_t *p, size_t n) { asked |= part_bit((const char *)p, (const char *)p + n); }
 void bones_gpu_more(void) { bones_gpu_part((const uint8_t *)"more", 4); }
-// The next part in a text. `//#later` begins none: it is a word to browsers, which draw without such a shader until it is made (engine/rhi/README.md).
-static const char *next_part(const char *p, const char *end) { while ((p = find(p, end, "//#")) && end - p >= 8 && !memcmp(p + 3, "later", 5) && !(end - p > 8 && p[8] >= 'a' && p[8] <= 'z')) p += 8; return p; }
-// Compiles a text without the parts nobody asked for, and tells which it names. Spaces take their place, so that messages name the right line.
-static WGPUShaderModule module_of(const char *t, size_t n, uint32_t *parts) { const char *end = t + n, *a = next_part(t, end); *parts = 0; if (!a) return module(t, n); char *c = copy(t, n);
-  while (a) { const char *b = find(a, end, "//#end"); if (!b) b = end; uint32_t bit = part_bit(a + 3, end); *parts |= bit; if (!(bit & asked)) for (const char *q = a; q < b; q++) if (*q != '\n') c[q - t] = ' '; a = b == end ? NULL : next_part(b + 6, end); }
+// The next mark in a text, alone on its line: `*k` letters behind //#. Any other comment that begins so is none.
+static const char *next_mark(const char *t, const char *p, const char *end, size_t *k) {
+  for (; (p = find(p, end, "//#")); p += 3) { const char *a = p, *z = p + 3; while (a > t && (a[-1] == ' ' || a[-1] == '\t')) a--; if (a > t && a[-1] != '\n') continue;
+    while (z < end && *z >= 'a' && *z <= 'z') z++; *k = (size_t)(z - p) - 3; while (z < end && (*z == ' ' || *z == '\t')) z++; if (z < end && *z == '\r') z++; if (*k && (z == end || *z == '\n')) return p; }
+  return NULL; }
+// Compiles a text without the parts nobody asked for, and tells which it names. Spaces take their place, so that messages name the right line. A name without
+// an //#end before the next name begins no part, nor does `//#later`: it is a word to browsers, which draw without such a shader until it is made (engine/rhi/README.md).
+static WGPUShaderModule module_of(const char *t, size_t n, uint32_t *parts) { const char *end = t + n, *open = NULL, *a; size_t k; *parts = 0; if (!find(t, end, "//#")) return module(t, n); char *c = copy(t, n);
+  for (a = t; (a = next_mark(t, a, end, &k)); a += 3) { if (k == 5 && !memcmp(a + 3, "later", 5)) continue; if (k != 3 || memcmp(a + 3, "end", 3)) { open = a; continue; } if (!open) continue;
+    uint32_t bit = part_bit(open + 3, end); *parts |= bit; if (!(bit & asked)) for (const char *q = open; q < a; q++) if (*q != '\n') c[q - t] = ' '; open = NULL; }
   WGPUShaderModule m = module(c, n); free(c); return m; }
 // The module to build with now; it belongs to the shader.
 static WGPUShaderModule built(Whole *w, WGPUShaderModule m) { if (!w) return m; uint32_t want = w->parts & asked, all; if (want == w->first) return m;
@@ -268,7 +275,9 @@ static const WGPUBlendState BL[] = { { { 0 } },
   { { WGPUBlendOperation_Add, WGPUBlendFactor_Dst, WGPUBlendFactor_Zero }, { WGPUBlendOperation_Add, WGPUBlendFactor_DstAlpha, WGPUBlendFactor_Zero } },
   { { WGPUBlendOperation_Min, WGPUBlendFactor_One, WGPUBlendFactor_One }, { WGPUBlendOperation_Min, WGPUBlendFactor_One, WGPUBlendFactor_One } },
   { { WGPUBlendOperation_Max, WGPUBlendFactor_One, WGPUBlendFactor_One }, { WGPUBlendOperation_Max, WGPUBlendFactor_One, WGPUBlendFactor_One } },
-  { { WGPUBlendOperation_Add, WGPUBlendFactor_Zero, WGPUBlendFactor_OneMinusSrc }, { WGPUBlendOperation_Add, WGPUBlendFactor_Zero, WGPUBlendFactor_OneMinusSrcAlpha } } };
+  { { WGPUBlendOperation_Add, WGPUBlendFactor_Zero, WGPUBlendFactor_OneMinusSrc }, { WGPUBlendOperation_Add, WGPUBlendFactor_Zero, WGPUBlendFactor_OneMinusSrcAlpha } },
+  { { WGPUBlendOperation_Add, WGPUBlendFactor_DstAlpha, WGPUBlendFactor_OneMinusSrcAlpha }, { WGPUBlendOperation_Add, WGPUBlendFactor_Zero, WGPUBlendFactor_One } },
+  { { WGPUBlendOperation_Add, WGPUBlendFactor_DstAlpha, WGPUBlendFactor_One }, { WGPUBlendOperation_Add, WGPUBlendFactor_Zero, WGPUBlendFactor_One } } };
 // Tells tools how far a start has come.
 static void count_pipe(void) { if (!drawn) bones_link_start(++compiled, 0); }
 static WGPURenderPipeline render_pipe(const uint32_t *d, size_t dn, const uint8_t *names, size_t nn, WGPUShaderModule v, WGPUShaderModule f, WGPUPipelineLayout L) { const uint32_t *p = d, *end = d + dn; uint32_t e0 = errcount;
@@ -301,6 +310,7 @@ static PipeRec *pipe_of(uint32_t p) { PipeRec *r = get(PIPE, p); if (!r) return 
   if (!r->r && !r->c) { bones_fail("pipeline %u could not be compiled", p); return NULL; } return r; }
 uint32_t bones_gpu_render_pipeline(const uint32_t *d, size_t dn, const uint8_t *names, size_t nn) { if (!D) return 0; SHORT(dn, 3, "render_pipeline"); SHORT(dn - 3, d[2], "render_pipeline");
   WGPUShaderModule v = get(SHAD, d[0]), f = d[1] ? get(SHAD, d[1]) : NULL; if (!v || (d[1] && !f)) return 0; WGPUPipelineLayout L = players(d + 3, d[2]); if (d[2] && !L) return 0;
+  size_t m = 3 + (size_t)d[2] + 13; if (m < dn && d[m - 3]) { if (d[m] & 256) plain = 1; if (d[m] & 512) covers = 1; }
   return hold_pipe((PipeRec){ .d = copy(d, dn * 4), .names = copy(names, nn), .dn = dn, .nn = nn, .v = v, .f = f, .l = L }, whole_of(d[0]), whole_of(d[1])); }
 uint32_t bones_gpu_compute_pipeline(uint32_t sh, const uint32_t *l, size_t nl, const uint8_t *e, size_t n) { WGPUShaderModule m = get(SHAD, sh); if (!m) return 0; WGPUPipelineLayout L = players(l, (uint32_t)nl); if (nl && !L) return 0;
   return hold_pipe((PipeRec){ .names = copy(e, n), .nn = n, .v = m, .l = L }, whole_of(sh), NULL); }

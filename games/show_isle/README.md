@@ -31,7 +31,7 @@ The game takes grafts ([docs/GRAFTS.md](../../docs/GRAFTS.md)); `games/show_isle
 Begin your own with `tools/bones graft new NAME show_isle`.
 
 ## What it costs
-650 KB compressed, one draw call per shape, no textures of its own, no late pass, the sky captured only when the hour has moved on.
+3.2 MB of wasm, 1.2 MB with `gzip`; one draw call per shape, no textures of its own, no late pass, the sky captured only when the hour has moved on.
 On the machine it was built on (a desktop NVIDIA GPU) 1920x1080 takes 1.3 to 1.8 ms of GPU time, day or night, and about 1 ms of script time.
 Up to 410,000 triangles stand in the world; far grass is thinned. Resolution follows the measured time.
 

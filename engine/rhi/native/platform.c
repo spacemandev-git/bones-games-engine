@@ -137,11 +137,13 @@ static size_t in_games(const uint8_t *p, size_t n) { if (n < 6 || memcmp(p, "gam
 // Assets come from $BONES_ASSETS, or the working folder, or beside the program (Contents/Resources in an app folder). A release holds them there
 // without the folder they have in the repository, while a game goes on asking for `games/NAME/assets/FILE`. Gives how many letters of `p` were left out so.
 static size_t asset_path(char *o, size_t cap, const uint8_t *p, size_t n, int local) {
-  const char *r = getenv("BONES_ASSETS"), *base; char root[1024]; struct stat st; snprintf(root, sizeof root, "%s/", r ? r : "."); path_of(o, cap, root, p, n);
+  const char *r = getenv("BONES_ASSETS"), *base; char root[1024]; struct stat st; size_t k = r ? 0 : in_games(p, n);
+  static int release; if (release && k && k < n && (base = SDL_GetBasePath())) { path_of(o, cap, base, p + k, n - k); if (!stat(o, &st)) return k; } // found so before: files are looked at many times a second
+  snprintf(root, sizeof root, "%s/", r ? r : "."); path_of(o, cap, root, p, n);
   const char *s = getenv("BONES_SCRIPT"); if (!local && r && s && strlen(s) == n && !memcmp(s, p, n) && !stat(s, &st)) { snprintf(o, cap, "%s", s); return 0; } // named by whoever starts the game, from where they are
   if (r || !n || full_path(p, n) || !stat(o, &st) || !(base = SDL_GetBasePath())) return 0;
-  size_t k = in_games(p, n); path_of(o, cap, base, p, n); if (!k || !stat(o, &st)) return 0; if (k == n) { snprintf(o, cap, "%s", base); return k; }
-  path_of(o, cap, base, p + k, n - k); if (!stat(o, &st)) return k; path_of(o, cap, base, p, n); return 0; }
+  path_of(o, cap, base, p, n); if (!k || !stat(o, &st)) return 0; if (k == n) { snprintf(o, cap, "%s", base); return k; }
+  path_of(o, cap, base, p + k, n - k); if (!stat(o, &st)) { release = 1; return k; } path_of(o, cap, base, p, n); return 0; }
 // How many letters of a name behind the fence must stay below the folder that is asked.
 static size_t fenced(size_t n, size_t left_out) { size_t k = fence.on ? fence.n : 0; return n - (left_out > k ? left_out : k); }
 static int64_t slurp(int i) { struct stat st; if (stat(files[i].path, &st) || (st.st_mode & S_IFMT) != S_IFREG || st.st_size > INT32_MAX) return -2; FILE *h = fopen(files[i].path, "rb"); if (!h) return -2;
