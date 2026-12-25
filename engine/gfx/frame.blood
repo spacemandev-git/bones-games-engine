@@ -137,6 +137,8 @@ pub struct Frame {
     tier: u32 = 9
     lamp_size: u32 = LAMP_SIZE
     lamps: rhi.Texture
+    /// Stands for either until it is needed, see `maps.blood`.
+    no_maps: rhi.Texture
     /// Four cascades, then the lamp layers.
     shadow_views: Vec<rhi.View>
     casts: Vec<Cast>
@@ -288,11 +290,9 @@ pub fn Frame.bare() -> Frame needs { rhi.Host } {
     let layout = rhi.layout(slots)
     layout.scene = true
     let cast_layout = rhi.layout([rhi.Slot.uniform_dynamic(0, vf)])
-    let shadow = rhi.texture(rhi.TextureDesc { w: SHADOW_SIZE, h: SHADOW_SIZE, layers: CASCADES, format: DEPTH, usage: rhi.TEX_RENDER | rhi.TEX_BIND })
-    let lamps = rhi.texture(rhi.TextureDesc { w: LAMP_SIZE, h: LAMP_SIZE, layers: LAMP_LAYERS + 1, format: DEPTH, usage: rhi.TEX_RENDER | rhi.TEX_BIND })
-    let views: Vec<rhi.View> = []
-    for i in 0..CASCADES { views.push(rhi.view(shadow, rhi.ViewDesc { dim: .D2, layer: i, layers: 1 })) }
-    for i in 0..=LAMP_LAYERS { views.push(rhi.view(lamps, rhi.ViewDesc { dim: .D2, layer: i, layers: 1 })) }
+    let no_maps = shadow_layers(1, LAMP_LAYERS + 1)
+    let views = layer_views(no_maps, CASCADES)
+    for v in layer_views(no_maps, LAMP_LAYERS + 1) { views.push(v) }
     let cast = rhi.buffer(256 * SHADOW_VIEWS.to_u64(), rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
     let blank = rhi.texture(rhi.TextureDesc { w: 1, h: 1, format: HDR, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
     let blank3 = rhi.texture(rhi.TextureDesc { w: 1, h: 1, d3: true, format: HDR, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
@@ -308,12 +308,13 @@ pub fn Frame.bare() -> Frame needs { rhi.Host } {
         layout
         cast_layout
         lean_layout
-        lean: lean_of(lean_layout, uni, shadow, cmp, lights, linear)
+        lean: lean_of(lean_layout, uni, no_maps, cmp, lights, linear)
         uni
         cast
         lights
-        shadow
-        lamps
+        shadow: no_maps
+        lamps: no_maps
+        no_maps
         shadow_views: views
         casts: Vec.filled(SHADOW_VIEWS.to_u64(), Cast {})
         cascades: Vec.filled(CASCADES.to_u64(), Cascade {})
@@ -383,31 +384,17 @@ pub fn Frame.refresh_sky(mut f: Frame) { f.sky_turn += 1.0 }
 /// 4 bytes a texel. Call it when the game starts.
 pub fn Frame.set_shadow_size(mut f: Frame, size: u32) needs { rhi.Host } {
     if size == f.shadow_size { return }
-    let old = f.shadow
-    for i in 0..CASCADES.to_u64() { rhi.destroy_view(f.shadow_views[i]) }
-    f.shadow = rhi.texture(rhi.TextureDesc { w: size, h: size, layers: CASCADES, format: DEPTH, usage: rhi.TEX_RENDER | rhi.TEX_BIND })
-    for i in 0..CASCADES { f.shadow_views[i.to_u64()] = rhi.view(f.shadow, rhi.ViewDesc { dim: .D2, layer: i, layers: 1 }) }
     f.shadow_size = size
     f.cascades = Vec.filled(CASCADES.to_u64(), Cascade {})
-    rhi.destroy_group(f.lean)
-    f.lean = lean_of(f.lean_layout, f.uni, f.shadow, f.cmp, f.lights, f.linear)
-    if f.w != 0 { f.regroup() }
-    rhi.destroy_texture(old)
+    if f.shadow.id != f.no_maps.id { f.make_sun() }
 }
 /// The same for the shadow maps of lamps, `LAMP_SIZE` unless set: 24 maps, 4 bytes a texel.
 pub fn Frame.set_lamp_size(mut f: Frame, size: u32) needs { rhi.Host } {
     if size == f.lamp_size { return }
-    let old = f.lamps
-    let first = CASCADES.to_u64()
-    let layers = f.shadow_views.len().to_u32() - CASCADES
-    for i in 0..layers.to_u64() { rhi.destroy_view(f.shadow_views[first + i]) }
-    f.lamps = rhi.texture(rhi.TextureDesc { w: size, h: size, layers, format: DEPTH, usage: rhi.TEX_RENDER | rhi.TEX_BIND })
-    for i in 0..layers { f.shadow_views[first + i.to_u64()] = rhi.view(f.lamps, rhi.ViewDesc { dim: .D2, layer: i, layers: 1 }) }
     f.lamp_size = size
     for i in 0..f.slots.len() { f.slots[i].drawn = 0 }
     f.roof_drawn = 0
-    if f.w != 0 { f.regroup() }
-    rhi.destroy_texture(old)
+    if f.lamps.id != f.no_maps.id { f.make_lamps() }
 }
 /// Lends the frame the textures of a sky system: call once, when the game starts. `Sky` then draws the background itself.
 pub fn Frame.use_sky(mut f: Frame, v: SkyViews) needs { rhi.Host } {
@@ -635,11 +622,11 @@ pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, camera: Camera, env:
     f.send_for()
     f.guest = f.begun > 0 && f.begun < f.eyes.len()
     if !f.guest { f.begun = 0 }
+    if f.shadow.id == f.no_maps.id { f.make_sun() }
     f.pick_scale(time)
     f.out_w = std.num.max(w, 1)
     f.out_h = std.num.max(h, 1)
-    let rw = std.num.max((f.out_w.to_f32() * f.scale).round().to_u32(), 1)
-    let rh = std.num.max((f.out_h.to_f32() * f.scale).round().to_u32(), 1)
+    let (rw, rh) = steady_size((share_of(f.out_w, f.scale), share_of(f.out_h, f.scale)), (f.w, f.h), (f.out_w, f.out_h))
     let swap = f.look().taa != f.chain.taa.on
     if swap {
         if f.chain.taa.on { f.chain.taa.free() } else { f.chain.taa.on = true }
@@ -711,6 +698,7 @@ pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, camera: Camera, env:
     }
     let lit = f.plan_lamps(lights, n, fwd, View.from(vp, camera.eye, 0.0, OF_CAMERA))
     f.plan_roof(fwd)
+    if f.lamps.id == f.no_maps.id && (f.due.any { v => v >= CASCADES }) { f.make_lamps() }
     let marks = f.lay_decals(View.from(vp, camera.eye, (camera.fov * 0.5).tan() / rh.to_f32(), OF_CAMERA), time)
     let u: Vec<f32> = Vec.with_capacity(256)
     for m in [seen, unseen, view, lens, prev] { push_mat(mut u, m) }
