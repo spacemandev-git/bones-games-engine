@@ -8,8 +8,8 @@ Models, land, towns, surfaces, effects, sounds and shots all start as words or a
   With `sky`, judge clouds on `tools/shot.sh NAME build/a.png 60`: `tools/bones screenshot` films the first drawn frame, and clouds sharpen over the next ones.
 - Scale: is something of known size in view, a person, a door, a crate? Do the sizes agree?
 - Contact: does everything stand on the ground, with a shadow under it? Look for floating, sinking and flickering.
-- Repetition: does the eye find a tile, a grid, or the same tree five times?
-- Edges: a horizon with nothing on it, the end of the ground, a default grey material.
+- Repetition: does the eye find a tile, a grid, or the same tree five times? In a scene `vary` makes copies differ.
+- Edges: a horizon with nothing on it, the end of the ground, a default grey material, bare ground (`cover meadow`, `path … of=stones` in a scene), a title in the default letters (`KitDesc.letters`).
 - Motion: one picture cannot show it. Use `tools/bones sheet NAME --times 0.5,1,2`.
 
 Name the worst fault, fix that one, look again. Several rounds are normal. `tools/bones compare A B` says whether a change did anything.
