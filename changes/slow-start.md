@@ -1,2 +1,0 @@
-### Fixed
-- In a browser with a slow graphics card a game no longer gets up to 200 whole frames ahead of its first pictures while shaders are made or the card catches up. The card had to draw all of them unseen, so the picture stood still for that long; with a card drawn by the processor `dogfight` was still at its first one after 15 minutes, and has now shown 11 after 145 seconds. 20 frames with a picture run ahead at the most, and a game that builds its world without showing one goes on as before.
