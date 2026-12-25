@@ -31,6 +31,8 @@ const srv = createServer((q, r) => {
   let p = decodeURIComponent(new URL(q.url, 'http://x').pathname); if (p.endsWith('/')) p += 'index.html'; const f = join(root, p); let b
   try { if (p.includes('..')) throw 0; b = readFileSync(f) } catch { r.statusCode = 404; return r.end() }
   const id = opt('serve') !== undefined && new URL(q.url, 'http://x').searchParams.get('try'); if (id !== null && id !== false && p.endsWith('index.html')) b = Buffer.from(String(b).replace('</body>', `<script>addEventListener('load', () => (${drive})(${JSON.stringify(id.replace(/\W/g, ''))}))</script></body>`))
+  // A game runs in a worker, where no script that Playwright puts into a page arrives. So the same breakage stands before the worker's host.js; the cookie of the visit names it.
+  const ill = p.endsWith('/host.js') && /\bbroken=(\w+)/.exec(q.headers.cookie || ''); if (ill) b = Buffer.from(`if (typeof document === 'undefined') (${ills[ill[1]]})()\n${b}`)
   const type = mime[extname(f)] || 'application/octet-stream', m = /^bytes=(\d+)-(\d*)$/.exec(q.headers.range || ''); r.setHeader('content-type', type); r.setHeader('accept-ranges', 'bytes')
   if (m) { const from = +m[1], to = m[2] ? Math.min(+m[2], b.length - 1) : b.length - 1; r.statusCode = 206; r.setHeader('content-range', `bytes ${from}-${to}/${b.length}`); b = b.subarray(from, to + 1) } else if (/text|javascript/.test(type)) { b = gzipSync(b); r.setHeader('content-encoding', 'gzip') }
   r.setHeader('content-length', b.length); r.end(q.method === 'HEAD' ? undefined : b)
@@ -67,15 +69,16 @@ async function speed(b) {
   await p.addInitScript(() => { new PerformanceObserver(l => { const e = l.getEntries().at(-1); window.text = Math.round(e.startTime) }).observe({ type: 'largest-contentful-paint', buffered: true }); window.jumps = 0; new PerformanceObserver(l => l.getEntries().forEach(e => { window.jumps += e.value })).observe({ type: 'layout-shift', buffered: true }) })
   await p.goto(home); await p.waitForTimeout(2500); const r = await p.evaluate(async () => { const i = document.querySelector('.hero img'); await i.decode(); const e = performance.getEntriesByName(i.currentSrc)[0]; return { text, jumps, picture: Math.round(e.responseEnd), name: i.currentSrc.split('/').pop() } }); say(r.picture < 2300 && sum < 1e6 && r.jumps < .02, 'speed on slow 4G', `text after ${r.text} ms, ${r.name} all there after ${r.picture} ms, ${Math.round(sum / 1000)} KB before the first tap, layout jumps ${r.jumps.toFixed(3)}`); await c.close()
 }
-// How a demo ends up: [name, browser, size, address, what to break before the page starts, what must come].
-const strip = () => { delete Navigator.prototype.gpu }
+// How a demo ends up: [name, browser, size, address, what to break before the page and the worker of its game start, what must come].
+const strip = () => { delete Object.getPrototypeOf(navigator).gpu }
 const noAdapter = () => { navigator.gpu.requestAdapter = async () => null }
 const noDevice = () => { GPUAdapter.prototype.requestDevice = async () => { throw Error('no device for you') } }
 const lost = () => { const own = GPUAdapter.prototype.requestDevice; GPUAdapter.prototype.requestDevice = async function (...a) { const d = await own.apply(this, a); setTimeout(() => d.destroy(), 5000); return d } }
 const trap = () => { const own = WebAssembly.instantiate; WebAssembly.instantiate = async (...a) => { const i = await own(...a); let n = 0; return { exports: { ...i.exports, bones_frame: g => { if (n++ > 40) throw new WebAssembly.RuntimeError('memory access out of bounds'); return i.exports.bones_frame(g) } } } } }
 const still = () => { const own = WebAssembly.instantiate; WebAssembly.instantiate = async (...a) => { const i = await own(...a); return new Promise(r => setTimeout(() => r(i), 3e5)) } }
-const slow = () => { const own = window.requestAnimationFrame; if (window !== top) window.requestAnimationFrame = f => setTimeout(() => own(f), 200) }
-const blank = () => { if (window === top) return; const own = GPUCommandEncoder.prototype.copyTextureToBuffer; GPUCommandEncoder.prototype.copyTextureToBuffer = function (s, d, z) { if (z[0] < 100) return own.call(this, s, d, z) } }
+const slow = () => { const own = globalThis.requestAnimationFrame; if (globalThis !== globalThis.top) globalThis.requestAnimationFrame = f => setTimeout(() => own(f), 200) }
+const blank = () => { if (globalThis === globalThis.top) return; const own = GPUCommandEncoder.prototype.copyTextureToBuffer; GPUCommandEncoder.prototype.copyTextureToBuffer = function (s, d, z) { if (z[0] < 100) return own.call(this, s, d, z) } }
+const ills = { strip, noAdapter, noDevice, lost, trap, still, slow, blank }
 const pocket = phone(390, 664), desk = { viewport: { width: 1280, height: 800 } }
 const cases = [
   ['full on a desk', 'chromium', desk, 'show_isle', '', null, 'live'], ['light, own fingers', 'chromium', pocket, 'show_isle', '', null, 'live'], ['light on its side', 'chromium', phone(750, 342), 'show_isle', '', null, 'live'],
@@ -88,7 +91,7 @@ const page = readFileSync(join(root, 'index.html'), 'utf8'); for (const id of ne
 // Demos without a 3D scene play without WebGPU too, and take the one copy of what that needs.
 for (const [, id] of page.matchAll(/data-live="(\w+)"[^>]*? data-flat/g)) cases.push([`${id} without WebGPU`, 'chromium', desk, id, '', strip, 'live'], [`${id} without WebGPU on a phone`, 'chromium', pocket, id, '', strip, 'live'], [`${id} without an adapter`, 'chromium', desk, id, '', noAdapter, 'live'])
 async function demo([name, engine, how, id, query, broken, want], b) {
-  const c = await b.newContext(how), p = await c.newPage(); let note = ''; p.on('pageerror', e => { if (!/out of bounds/.test(e.message)) note += ' ' + e.message }); if (broken) await p.addInitScript(broken)
+  const c = await b.newContext(how), p = await c.newPage(); let note = ''; p.on('pageerror', e => { if (!/out of bounds/.test(e.message)) note += ' ' + e.message }); if (broken) { await p.addInitScript(broken); await c.addCookies([{ name: 'broken', value: broken.name, url: home }]) }
   try {
     // On a second visit the service worker of the page (isolate.js) is there, and demos may use several threads.
     if (/second visit/.test(name)) { await p.goto(home); await p.evaluate(() => navigator.serviceWorker.ready); await p.goto(home + query); if (!await p.evaluate(() => crossOriginIsolated)) note += ' NOT isolated' } else await p.goto(home + query); await p.locator(`[data-live="${id}"][data-into="stage"]`).click()
