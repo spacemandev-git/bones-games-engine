@@ -12,8 +12,7 @@ priv struct Net { p: Vec<math.Vec3>, tri: Vec<u32>, wedge: Vec<u32>, mat: Vec<u3
 priv struct Watch {
     /// Points of the old surface: its corners, then the middles of its edges.
     p: Vec<math.Vec3>
-    /// Per corner of the net the first of the points that lie on a triangle round it, and per point the next of that chain.
-    /// A corner's own point joins a chain when the corner goes.
+    /// Per triangle the first of the points that lie on it, and per point the next of that chain. A corner's own point joins one when the corner goes.
     head: Vec<u32>, next: Vec<u32>
     /// Per corner the neighbours it cannot move to as things stand.
     no: Vec<Vec<u32>>
@@ -36,65 +35,66 @@ fn quad_error(q: [f64], u: u32, v: u32, p: math.Vec3) -> f64 {
     let e = at[0] * x * x + 2.0 * at[1] * x * y + 2.0 * at[2] * x * z + 2.0 * at[3] * x + at[4] * y * y + 2.0 * at[5] * y * z + 2.0 * at[6] * y + at[7] * z * z + 2.0 * at[8] * z + at[9]
     e.abs() / at[10].max(0.000000000000001)
 }
+/// Makes a net firm. Triangles with two corners at one place have no surface; they go, for each corner of a firm net meets a triangle once.
+fn Net.stiffen(mut n: Net) {
+    n.firm = true
+    let k: u64 = 0
+    for t in 0..n.mat.len() {
+        let (a, b, c) = (n.tri[t * 3], n.tri[t * 3 + 1], n.tri[t * 3 + 2])
+        if a == b || b == c || c == a { continue }
+        for i in 0..3u64 {
+            n.tri[k * 3 + i] = n.tri[t * 3 + i]
+            n.wedge[k * 3 + i] = n.wedge[t * 3 + i]
+        }
+        n.piece[k] = n.piece[t]
+        k += 1
+    }
+    n.tri.truncate(k * 3)
+    n.wedge.truncate(k * 3)
+    n.piece.truncate(k)
+    n.mat.truncate(k)
+}
 fn Watch.of(n: Net) -> Watch {
-    let w = Watch { p: n.p.clone(), head: Vec.filled(n.p.len(), NONE), next: Vec.filled(n.p.len(), NONE), no: [[] for _i in 0..n.p.len()] }
+    let w = Watch { p: n.p.clone(), head: Vec.filled(n.mat.len(), NONE), next: Vec.filled(n.p.len(), NONE), no: [[] for _i in 0..n.p.len()] }
     let seen = Keys.new(n.tri.len())
     for c in 0..n.tri.len() {
         let (a, b) = (n.tri[c], n.tri[c - c % 3 + (c + 1) % 3])
         let k = w.p.len().to_u32()
         if seen.entry(edge_key(a, b), k) != k { continue }
         w.p.push(n.p[a.to_u64()].add(n.p[b.to_u64()]).scale(0.5))
-        w.next.push(w.head[a.to_u64()])
-        w.head[a.to_u64()] = k
+        w.next.push(w.head[c / 3])
+        w.head[c / 3] = k
     }
     w
 }
-/// Whether every point watched round u stays within `far` of the surface when u moves to v; `to` gets each of them with the corner it then belongs to.
-/// `start` and `list` are the triangles round each corner, `near` the corners round u.
-fn Net.holds(n: Net, w: Watch, start: [u32], list: [u32], dead: [bool], u: u32, v: u32, near: [u32], far: f32, mut to: Vec<(u32, u32)>) -> bool {
+/// Whether every point on the triangles round u, `round`, stays within `far` of them when u moves to v. `to` gets each point with the triangle it then lies on.
+fn Net.holds(n: Net, w: Watch, round: [u32], u: u32, v: u32, far: f32, mut to: Vec<(u32, u32)>) -> bool {
     to.clear()
-    // The corner and two edges of each triangle that u leaves behind.
-    let new: Vec<(math.Vec3, math.Vec3, math.Vec3)> = []
+    // The triangles that stay: number, corner and two edges.
+    let new: Vec<(u32, math.Vec3, math.Vec3)> = []
     let at = n.p[v.to_u64()]
-    for s in start[u.to_u64()]..start[u.to_u64() + 1] {
-        let c = list[s.to_u64()].to_u64()
+    for s in round {
+        let c = s.to_u64()
         let (a, b) = (n.tri[c - c % 3 + (c + 1) % 3], n.tri[c - c % 3 + (c + 2) % 3])
-        if a != v && b != v { new.push((at, n.p[a.to_u64()].sub(at), n.p[b.to_u64()].sub(at))) }
+        if a != v && b != v { new.push(((c / 3).to_u32(), n.p[a.to_u64()].sub(at), n.p[b.to_u64()].sub(at))) }
     }
-    let old: Vec<(math.Vec3, math.Vec3, math.Vec3)> = []
-    for i in 0..near.len() + 1 {
-        let x = if i == near.len() { u } else { near[i] }
-        let q = if x == u { x } else { w.head[x.to_u64()] }
-        if q == NONE { continue }
-        old.clear()
-        let o = n.p[x.to_u64()]
-        if x != u { for s in start[x.to_u64()]..start[x.to_u64() + 1] {
-            let c = list[s.to_u64()].to_u64()
-            let (a, b) = (n.tri[c - c % 3 + (c + 1) % 3], n.tri[c - c % 3 + (c + 2) % 3])
-            if !dead[c / 3] && a != u && b != u { old.push((o, n.p[a.to_u64()].sub(o), n.p[b.to_u64()].sub(o))) }
-        } }
+    for i in 0..=round.len() {
+        // The corner that moves is the likeliest to end up too far.
+        let q = if i == 0 { u } else { w.head[round[i - 1].to_u64() / 3] }
         while q != NONE {
             let p = w.p[q.to_u64()]
             let best = far * far
             let who = NONE
-            for t in old {
-                let d = on_triangle(t.0, t.1, t.2, p).distance_sq(p)
+            for t in new {
+                let d = on_triangle(at, t.1, t.2, p).distance_sq(p)
                 if d <= best {
                     best = d
-                    who = x
-                }
-            }
-            for t in new {
-                let d = on_triangle(t.0, t.1, t.2, p).distance_sq(p)
-                if d < best || (d <= best && who == NONE) {
-                    best = d
-                    who = v
+                    who = t.0
                 }
             }
             if who == NONE { return false }
             to.push((q, who))
-            // The corner u itself is in no chain yet.
-            q = if x == u && q == u { w.head[x.to_u64()] } else { w.next[q.to_u64()] }
+            q = if i == 0 { NONE } else { w.next[q.to_u64()] }
         }
     }
     true
@@ -207,14 +207,7 @@ fn Net.reduce(mut n: Net, target: u64, limit: f32) {
                     }
                 }
             }
-            if n.firm && ok && shared <= faces {
-                seen.clear()
-                for s in start[u]..start[u + 1] {
-                    let c = list[s.to_u64()].to_u64()
-                    for k in 1..3u64 { if !seen.contains(n.tri[c - c % 3 + (c + k) % 3]) { seen.push(n.tri[c - c % 3 + (c + k) % 3]) } }
-                }
-                ok = n.holds(watch, start, list, dead, e.1, e.2, seen, limit, mut to)
-            }
+            if n.firm && ok && shared <= faces { ok = n.holds(watch, list.view_of()[start[u].to_u64()..start[u + 1].to_u64()], e.1, e.2, limit, mut to) }
             if !ok || shared > faces {
                 if n.firm {
                     watch.no[u].push(e.2)
@@ -252,14 +245,15 @@ fn Net.reduce(mut n: Net, target: u64, limit: f32) {
             for k in 0..QN { q[v * QN + k] += q[u * QN + k] }
             if n.firm {
                 q[v * QN + 10] = 0.5
-                // Things stand differently now.
-                for x in seen {
-                    watch.no[x.to_u64()].clear()
-                    watch.head[x.to_u64()] = NONE
-                }
+                for s in start[u]..start[u + 1] { watch.head[list[s.to_u64()].to_u64() / 3] = NONE }
                 for x in to {
                     watch.next[x.0.to_u64()] = watch.head[x.1.to_u64()]
                     watch.head[x.1.to_u64()] = x.0
+                }
+                // Things stand differently now.
+                for s in start[u]..start[u + 1] {
+                    let c = list[s.to_u64()].to_u64()
+                    for k in 1..3u64 { watch.no[n.tri[c - c % 3 + (c + k) % 3].to_u64()].clear() }
                 }
             }
             done += 1
@@ -274,6 +268,7 @@ fn Net.reduce(mut n: Net, target: u64, limit: f32) {
             }
             n.mat[k] = n.mat[t]
             if n.piece.len() > 0 { n.piece[k] = n.piece[t] }
+            if n.firm { watch.head[k] = watch.head[t] }
             k += 1
         }
         n.tri.truncate(k * 3)
@@ -379,7 +374,7 @@ pub fn reduce_mesh(m: geo.Mesh, ratio: f32, limit: f32) -> geo.Mesh {
             want[r] = true
             let k = net_of(m, runs, want)
             want[r] = false
-            k.firm = true
+            k.stiffen()
             if runs[r].keep >= 1.0 { k.reduce(0, fmin(size * KEEP_SIZE, thickness(k) * KEEP_THICK)) } else { k.reduce((k.mat.len().to_f32() * fmax(ratio, runs[r].keep)).ceil().to_u64(), fmin(limit, thickness(k) * KEEP_PART)) }
             for i in k.wedge { wedge.push(i) }
             for i in k.piece { piece.push(i) }
