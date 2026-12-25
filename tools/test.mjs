@@ -32,6 +32,8 @@ for (const p of pkgs.values()) p.gpu = p.tests.some(t => drawing.has(t))
 const users = n => [...pkgs.values()].filter(p => p.deps.includes(n)).map(p => p.name)
 // The other suites, each in a file of its own: tools/test/suite.mjs says what stands in them.
 const suites = Object.fromEntries(await Promise.all(readdirSync('tools/test/suites').filter(f => f.endsWith('.mjs')).sort().map(async f => [f.slice(0, -4), (await import(`./test/suites/${f}`)).default])))
+// What Windows cannot run, and why (docs/WINDOWS.md). There these run only by name, and the last line says that they did not.
+const UNIX = WIN ? { 'they steer a native game through a Unix socket': ['bare', 'library', 'make', 'mcp', 'playtest', 'record', 'tiers', 'world'], 'the realm server needs the signals of Unix': ['realm', 'zones'], 'its test is made of fork and signals': ['net'] } : {}, here = s => !Object.values(UNIX).flat().includes(s)
 
 if ((flags.import || flags.export) && !co.files) stop('without Git no pass is kept')
 if (flags.import) {
@@ -49,13 +51,13 @@ const deps = new Map(), depends = p => deps.get(p.name) ?? deps.set(p.name, rule
 if (alone && (flags.import || flags.export)) { if (flags.export) hand(); process.exit(0) }
 
 // What to run.
-let some = [...pkgs.values()].filter(p => p.tests.length), others = Object.keys(suites).filter(s => !suites[s].extra)
+let some = [...pkgs.values()].filter(p => p.tests.length), others = Object.keys(suites).filter(s => !suites[s].extra && here(s))
 if (names.length && !names.includes('all')) {
   const known = n => suites[n] || pkgs.has(n.split('/').pop()) && (!n.includes('/') || pkgs.get(n.split('/').pop()).dir === n), odd = names.filter(n => !known(n))
   if (odd.length) stop(`no package or suite "${odd.join('", "')}". Suites: ${Object.keys(suites).join(', ')}, all`)
   others = names.filter(n => suites[n]); some = names.filter(n => pkgs.get(n.split('/').pop())?.tests.length || !suites[n]).map(n => pkgs.get(n.split('/').pop())); some = [...new Set(some)]   // a package and a suite may share a name
   const empty = some.filter(p => !p.tests.length); if (empty.length && !flags['no-gpu']) stop(`no tests in ${empty.map(p => p.dir).join(', ')}`); some = some.filter(p => p.tests.length)
-} else if (names.includes('all')) others = Object.keys(suites)
+} else if (names.includes('all')) others = Object.keys(suites).filter(here)
 let whole = !names.length || names.includes('all')
 if (flags.changed) {
   const git = (...a) => execFileSync('git', a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).split('\n').filter(Boolean)
@@ -198,5 +200,5 @@ if (some.length) {
 }
 if (flags.export) hand()
 const longest = jobs.reduce((a, b) => (b.s ?? 0) > (a.s ?? 0) ? b : a), notes = jobs.map(j => j.note).filter(Boolean)
-console.log(`${failed ? `FAILED (${failed})` : 'ok'}: ${passed.size} of ${some.reduce((n, p) => n + p.todo.length, 0)} tests in ${some.length} packages, ${others.length} other suites${others.length ? ` (${others.join(' ')})` : ''}, ${((Date.now() - t0) / 1000).toFixed(0)} s, longest ${longest.name}${notes.length ? `; ${notes.join(', ')}` : ''}${late.length ? `; too slow beside the others, passed alone: ${late.join('; ')}` : ''}${loose.size ? `; passed, but not kept, for files changed meanwhile: ${[...loose].join(', ')}` : ''}${before()}`)
+console.log(`${failed ? `FAILED (${failed})` : 'ok'}: ${passed.size} of ${some.reduce((n, p) => n + p.todo.length, 0)} tests in ${some.length} packages, ${others.length} other suites${others.length ? ` (${others.join(' ')})` : ''}, ${((Date.now() - t0) / 1000).toFixed(0)} s, longest ${longest.name}${notes.length ? `; ${notes.join(', ')}` : ''}${late.length ? `; too slow beside the others, passed alone: ${late.join('; ')}` : ''}${loose.size ? `; passed, but not kept, for files changed meanwhile: ${[...loose].join(', ')}` : ''}${WIN && whole ? `; NOT RUN on Windows: ${Object.entries(UNIX).map(([why, s]) => `${s.join(' ')} (${why})`).join(', ')}` : ''}${before()}`)
 process.exit(failed ? 1 : 0)
