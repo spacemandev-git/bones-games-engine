@@ -30,8 +30,12 @@ export const helpers = (ask = new URLSearchParams(location.search)) => { if (!TH
   return Number.isInteger(n) ? Math.min(15, Math.max(0, n - 1)) : Math.max(0, Math.min(3, (navigator.hardwareConcurrency || 1) - 2)) }
 // A helper runs the page's own module on the page's own memory, with a stack and thread-local data of its own. Its life is one call. What stops it, it
 // tells itself: no `error` event comes of a promise.
+// Before that it tries for a fault of WebKit 26.2: memory.copy and memory.fill of one thread do not see that another has made the memory larger, and trap. So it
+// gives the page a small memory of its own to enlarge, and fills beyond the old end (FILL: a module whose only function does that, 50 bytes).
+const FILL = 'AGFzbQEAAAABBAFgAAACBwEAAAIDAQIDAgEABwQBAAAACg8BDQBBgIAEQQBBAfwLAAs='
 const HELPER = `const run=async({mod,memory,stack,tls})=>{const env={memory,bones_now:()=>performance.now()};for(const i of WebAssembly.Module.imports(mod))env[i.name]??=()=>{throw Error(i.name+' in a helper')}
-const X=(await WebAssembly.instantiate(mod,{env})).exports;X.__stack_pointer.value=stack;X.__wasm_init_tls(tls);try{X.bones_help()}catch(e){X.bones_broken();throw e}};onmessage=e=>run(e.data).catch(e=>{postMessage(e+' '+(e.stack||''));throw e});postMessage(0)`
+const X=(await WebAssembly.instantiate(mod,{env})).exports;X.__stack_pointer.value=stack;X.__wasm_init_tls(tls);try{X.bones_help()}catch(e){X.bones_broken();throw e}};onmessage=e=>e.data?run(e.data).catch(e=>{postMessage(e+' '+(e.stack||''));throw e}):look();
+const small=new WebAssembly.Memory({initial:1,maximum:2,shared:true}),fill=new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.from(atob('${FILL}'),c=>c.charCodeAt(0))),{'':{'':small}}).exports[''],look=()=>{let ok=true;try{fill()}catch{ok=false}postMessage(ok)};postMessage(small)`
 // The game on several threads, or nothing when anything is in the way: then it runs on one, with the same results.
 export const threaded = async (url, env, step = () => {}, page = { compile: (url, how) => WebAssembly.compileStreaming(fetch(url, how)) }) => {
   const n = helpers(page.params); if (!n) return
@@ -39,7 +43,7 @@ export const threaded = async (url, env, step = () => {}, page = { compile: (url
   try {
     const src = URL.createObjectURL(new Blob([HELPER], { type: 'text/javascript' })); for (let i = 0; i < n; i++) crew.push(new Worker(src))
     // Helpers start while the game loads. When none can, the load is given up at once.
-    const first = Promise.any(crew.map((w, i) => new Promise((r, no) => { w.onmessage = e => { if (e.data) return console.error('[bones] a helper stopped: ' + e.data); step('helper ' + (i + 1)); r() }; w.onerror = e => { e.preventDefault(); no() } }))).catch(() => { late.abort(); throw Error('no helper can start') })
+    const first = Promise.any(crew.map((w, i) => new Promise((r, no) => { w.onmessage = ({ data }) => { if (typeof data === 'string') console.error('[bones] a helper stopped: ' + data); else if (data?.grow) { data.grow(1); w.postMessage(0) } else if (typeof data === 'boolean') { step('helper ' + (i + 1)); r(data) } }; w.onerror = e => { e.preventDefault(); no() } }))).catch(() => { throw Error('no helper can start') }).then(ok => { if (!ok) throw Error('threads here lose the size of shared memory') }).catch(e => { late.abort(); throw e })
     const load = page.compile(url, { signal: late.signal }).then(m => { step('game file'); return m }), [mod] = await Promise.all([load, Promise.race([first, load.then(() => wait(500)).then(() => { throw Error('no helper started in time') })])]); URL.revokeObjectURL(src)
     for (const i of WebAssembly.Module.imports(mod)) if (!env[i.name] && i.name !== 'memory' && i.name !== 'bones_now') throw Error('unknown host function ' + i.name)
     // Phones may refuse to set aside all that a game could ever ask for.
@@ -89,6 +93,10 @@ const face = canvas => {
   const wake = () => AC?.resume()
   // Browsers only give the mouse after a press on the page, and take it back at Escape: while the game wants it, every press asks again.
   // Never for a finger: while the mouse is caught, browsers report every touch at the place where it was caught.
+  // Safari lets a page copy only within the event of a key or a button, and a game copies a frame later. What was refused is copied with the next one:
+  // mostly the same key or button being let go.
+  let copy = null; const clip = t => { copy = null; navigator.clipboard?.writeText(t).catch(() => { copy = [t, performance.now()] }) }, again = () => { if (copy && performance.now() - copy[1] < 5000) clip(copy[0]); copy = null }
+  for (const n of ['keydown', 'keyup', 'pointerdown', 'pointerup']) addEventListener(n, again, true)
   let wanted = false, finger = matchMedia('(pointer: coarse)').matches; const grab = () => { if (wanted && !finger && document.pointerLockElement !== canvas) canvas.requestPointerLock?.()?.catch?.(() => {}) }
   // Escape gives the mouse back and is mostly not told to the page. The game gets it as the key it was, unless the window went away.
   let locked = false, told = -1e9; const recent = () => performance.now() - told < 300
@@ -159,7 +167,7 @@ const face = canvas => {
   return { on, events, home, params, own, room, early, start, sound, peer, keyboard, isolate, base: document.baseURI, origin: performance.timeOrigin, hidden: () => document.hidden, limit: n => { widest = n }, cap: n => { cap = n }, title: t => { document.title = t },
     capture: on => { wanted = on; if (on) grab(); else document.exitPointerLock?.() }, pads: () => Array.from(navigator.getGamepads?.() ?? []),
     typing_at: (x, y, w, h) => { const r = canvas.getBoundingClientRect(); spot = [x * r.width / W, y * r.height / H, w * r.width / W, h * r.height / H]; if (typing && !finger) place() },
-    clip: t => { navigator.clipboard?.writeText(t).catch(() => {}) }, save: (name, bytes) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([bytes])); a.download = name; a.click() },
+    clip, save: (name, bytes) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([bytes])); a.download = name; a.click() },
     kept: k => localStorage.getItem(own(k)), keep: (k, t) => localStorage.setItem(own(k), t), fetch: (url, how) => fetch(url, how), compile: (url, how) => WebAssembly.compileStreaming(fetch(url, how)) }
 }
 // `stopped` is told, in a sentence for the player, when the game cannot go on: it trapped, or the GPU was reset.
@@ -530,7 +538,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   page.on.watch = () => { if (perf) return false; watch().then(measure); return true }
   // Whoever plays with others goes on 20 times a second while the graphics card is busy with something new: they would take a longer silence for a farewell.
   const talks = () => socks.some(s => s)
-  const round = t0 => { seen = performance.now(); if (!ran) step('first frame'); if (starting && !behind && quiet > 2) started(true); const idle = !(t0 - began > 45 && talks()); if (link?.hold || idle && crowded() && !link?.fast || behind && (quiet > 2 && idle || soon() || ahead++ > 200)) return; if (!behind) fit(); began = t0; do { made = false; try { frame() } catch (e) { quit = true; threads?.end(); stopped('The game stopped: ' + (e.message || e)); throw e } ran = true; if (!behind && due) state.frames++; if (quiet < 3) quiet = made || !due ? 0 : quiet + 1; if (late.length && due) hang(); if (!behind) { if (fresh) settle(); else show() } send() } while (!behind && link?.fast && performance.now() - t0 < 14); page.news?.() }, loop = t0 => { if (quit) return; round(t0); requestAnimationFrame(loop) }
+  const round = t0 => { seen = performance.now(); if (!ran) step('first frame'); if (starting && !behind && quiet > 2) started(true); const idle = !(t0 - began > 45 && talks()); if (link?.hold || idle && crowded() && !link?.fast || behind && (quiet > 2 && idle || soon() || ahead++ > 200)) return; if (!behind) fit(); began = t0; do { made = false; try { frame() } catch (e) { quit = true; setTimeout(() => threads?.end(), 500) /* a helper that trapped first still says why */; stopped('The game stopped: ' + (e.message || e)); throw e } ran = true; if (!behind && due) state.frames++; if (quiet < 3) quiet = made || !due ? 0 : quiet + 1; if (late.length && due) hang(); if (!behind) { if (fresh) settle(); else show() } send() } while (!behind && link?.fast && performance.now() - t0 < 14); page.news?.() }, loop = t0 => { if (quit) return; round(t0); requestAnimationFrame(loop) }
   // Browsers draw nothing for a page that nobody sees, and its game would stand still while the others in the room wait for it. As long as it talks to somebody
   // it goes on, 20 times a second, by the clock of a worker, which browsers do not slow down. A phone that puts the whole browser to sleep stops it all the same.
   let beat = null; const unseen = () => { if (page.hidden() && !quit && !link && talks()) { if (!beat) { beat = new Worker(URL.createObjectURL(new Blob(['setInterval(()=>postMessage(0),50)'], { type: 'text/javascript' }))); beat.onmessage = () => { if (quit) { beat?.terminate(); beat = null } else if (page.hidden()) { for (const g of [...next]) g(); if (performance.now() - seen > 40) round(performance.now()) } } } } else { beat?.terminate(); beat = null } }
