@@ -28,6 +28,11 @@ test('the main file is short enough to read whole, and its head says where every
   }
 })
 test('a game plays without the story of a starter', () => { for (const k of all) for (const [n, t] of Object.entries(files[k])) none(t, /lantern|jelly|jellies|village|ruin|owlet|feast/i, k + ' ' + n) })
+test('who walks off the ground falls and comes back before the world ends', () => {
+  for (const k of all) { const t = files[k]['assets/world.scene']; if (!t || k === 'flight') continue; const edge = +/max=(\d+)/.exec(t)[1], ground = +/terrain size=(\d+)/.exec(t)[1] / 2; assert.ok(edge >= ground + 20, `${k}: ground to ${ground}, world to ${edge}`) }
+  // An aeroplane does not fall: it is turned back.
+  assert.match(files.flight['my_game.blood'], /> 1450\.0 \{ g\.k\.start\(\) \}/); assert.match(files.flight['assets/world.scene'], /max=1500,/)
+})
 test('parts of a text are for the kinds they name', () => { assert.equal(pick('a\n//? x y\nb\n//? z\nc\n//?\nd', 'y'), 'a\nb\nd'); assert.equal(pick('a\n//? x y\nb\n//? z\nc\n//?\nd', 'z'), 'a\nc\nd') })
 test('the command says what to read, tells of itself in one line, and takes light from an idea', () => {
   const plain = bones('new', name, '--kind', 'race'); assert.equal(plain.status, 0, plain.stderr); assert.equal(plain.stdout.match(/^.*--empty.*$/gm).length, 1); assert.match(plain.stdout, /bones new NAME --kind race --empty/); rmSync(dir, { recursive: true })
