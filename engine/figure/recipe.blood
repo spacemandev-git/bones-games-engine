@@ -119,8 +119,14 @@ pub struct Job {
     closing: u64 = 0
     hat: Canopy = Canopy {}
     locks: Vec<Piece> = []
+    /// The near level comes last, see `far_first`.
+    far: bool = false
+    /// The levels built so far.
     done: Vec<Vec<geo.Mesh>> = []
     pieces: Vec<Vec<Piece>> = []
+    /// What `sketch` has given away already: materials that its levels wear, and whether they have hair.
+    worn: Vec<bool> = []
+    haired: bool = false
     scale: f32 = 1.0
     grip: [f32; 2] = [-1.0; 2]
     glows: Vec<math.Vec3> = []
@@ -553,9 +559,40 @@ pub fn Job.step_with(mut j: Job, own: |mut Job, mut Sculpt, Line| -> bool from {
         return false
     }
     if !j.close()? { return false }
-    j.level += 1
+    j.level = if !j.far { j.level + 1 } else if j.level == 0 { j.sculpt.len() } else { (j.level + 1) % j.sculpt.len() }
     j.at = 0
     j.level >= j.sculpt.len()
+}
+/// Builds the two further levels first, which are a third of the work: then `sketch` gives a character that stands, walks and falls like
+/// the finished one while its near level is still being made. To be called before the first step. False where that cannot be: the shading
+/// of `look painted` begins with the near level.
+pub fn Job.far_first(mut j: Job) -> bool {
+    if j.painted && held.painted() || j.level > 0 || j.at > 0 { return false }
+    j.far = true
+    j.level = 1
+    true
+}
+/// Whether only the near level is left, after `far_first`.
+pub fn Job.sketched(j: Job) -> bool { j.far && j.level == 0 && j.done.len() == 2 }
+/// The character but for its near level: `models[0]` is empty, all else and all measures are final. Once, when `sketched` says so.
+/// Then go on with `step`, and `near` gives what is missing.
+pub fn Job.sketch(mut j: Job, mut kept: Swatches) -> Cast fails { Bad } {
+    // The near level needs only to know what is worn.
+    j.worn = Vec.filled(MATERIALS, false)
+    for l in j.done { for m in l { j.worn[m.material.to_u64()] = true } }
+    j.haired = hairy(j.done)
+    let (done, pieces) = (std.mem.take(mut j.done), std.mem.take(mut j.pieces))
+    let q = j.clone()
+    q.done = [[]]
+    q.pieces = [[]]
+    for l in move done { q.done.push(move l) }
+    for l in move pieces { q.pieces.push(move l) }
+    q.finish_with(mut kept)?
+}
+/// The near level of a character that `sketch` gave without, when `step` has said that all is done.
+pub fn Job.near(move j: Job, mut kept: Swatches) -> geo.Model fails { Bad } {
+    let c = j.finish_with(mut kept)?
+    std.mem.replace(mut c.models[0], geo.Model {})
 }
 /// Finishes the level in hand, a piece at a time: hair under the hat, then one material after another. True when that is done.
 fn Job.close(mut j: Job) -> bool fails { Bad } {
@@ -607,7 +644,7 @@ fn Job.close(mut j: Job) -> bool fails { Bad } {
 /// How many heads tall it stands, chin to crown without hair.
 pub fn Job.heads(j: Job) -> f32 { (j.body.neck_y() / j.body.head + 0.228) / 0.263 }
 /// Share of the work done, 0..1.
-pub fn Job.progress(j: Job) -> f32 { (j.level.to_f32() + j.at.to_f32() / (j.lines.len() + 1).to_f32()) / LEVELS.len().to_f32() }
+pub fn Job.progress(j: Job) -> f32 { ((if !j.far { j.level } else if j.level < j.sculpt.len() { (j.level + 2) % j.sculpt.len() } else { j.level }).to_f32() + j.at.to_f32() / (j.lines.len() + 1).to_f32()) / LEVELS.len().to_f32() }
 
 /// A finished character: models for three distances and the skeleton they share. Plain data.
 pub struct Cast {
@@ -717,9 +754,9 @@ pub fn Job.finish_with(move j: Job, mut kept: Swatches) -> Cast fails { Bad } {
     let coily = j.coily
     // The strands' picture is then the upper half of one twice as high.
     if coily { for l in mut j.done { for m in mut l { if m.material == STRANDS { for i in 0..m.uv.len() / 2 { m.uv[i * 2 + 1] = m.uv[i * 2 + 1] * 0.5 } } } } }
-    let strands: Vec<geo.Image> = if hairy(j.done) { kept.hair(coily) } else { [] }
+    let strands: Vec<geo.Image> = if j.haired || hairy(j.done) { kept.hair(coily) } else { [] }
     // The two nearer levels wear the same weaves, which a batch keeps only once. Far away none would show.
-    let worn: Vec<bool> = Vec.filled(MATERIALS, false)
+    let worn: Vec<bool> = if j.worn.is_empty() { Vec.filled(MATERIALS, false) } else { j.worn.clone() }
     for l in j.done { for m in l { worn[m.material.to_u64()] = true } }
     let woven = materials(!j.facet && !j.painted, j.glows, strands, worn, mut kept)
     for k in 0..j.done.len() {
