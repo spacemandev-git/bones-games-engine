@@ -40,4 +40,4 @@ An empty lit game is about 0.6 MB of wasm; every package adds to it. The game in
 1. `tools/bones screenshot NAME --web` beside the native picture: same light, same colours, same things in it.
 2. `gpuErrors` is 0.
 3. Load it once with an empty cache: how long is the first picture away? Browsers compile shaders on first use.
-4. Only Chromium has been tried by this project. Say so, and ask the user to try other browsers and phones.
+4. This project has tried games in Chromium, and little in Safari on a Mac; none in Firefox or on a real phone. Say so, and ask the user to try them.

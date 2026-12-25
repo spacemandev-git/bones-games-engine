@@ -1,11 +1,12 @@
 // swift tools/test/safari.swift FOLDER [--only=NAME,NAME] [--pictures=DIR] [--cold] [--visits=2] [--plain] [--seconds=4] [--query=TEXT]
 // Runs games in the WebKit that Safari uses, in a window of its own: all scenes of a site made by tools/build-site.sh, or one web build
-// such as build/web/starter. Says for each when its first picture stood (it may be a loading screen),
+// such as build/web/starter. Says for each whether it runs in a worker, when its first picture stood (it may be a loading screen),
 // when the whole one did (no pipeline is drawn with for the first time after it), frame rate, threads and GPU errors. Ends with 1 when a
 // scene has errors, no first picture, or a picture of one colour. macOS only; keep the screen on and the window in sight.
 // The system keeps finished shaders, so only the first visit of all is a stranger's. --cold changes every shader by a hair, and no visit is helped.
 // It is for times only: numbers that must agree between shaders no longer do, so land may show holes. Judge pictures without it.
 // --visits=2 loads each scene twice; --plain leaves out the headers for threads, as GitHub Pages does: the second visit then has them from isolate.js.
+// --visits=2 --plain is also the test that such a second visit keeps the worker of the first: Safari 27 is strict about a worker's files there.
 import Cocoa
 import Network
 import WebKit
@@ -28,24 +29,27 @@ let page = """
 <!doctype html><meta charset="utf-8"><title>Bones</title><style>html,body{margin:0;height:100%;background:#000;overflow:hidden}canvas{width:100vw;height:100vh;display:block}</style><canvas id="c" tabindex="0"></canvas>
 <script type="module">import{boot}from'./host.js';try{window.bones=await boot('./game.wasm',document.getElementById('c'),t=>seen.problems.push(t))}catch(e){seen.problems.push(String(e.message||e))}</script>
 """
+// For --cold, on the page and in the game's worker. A comment would not do: WebKit's own translation drops it, and the cache behind sees the same text.
+let chill = option("cold") == nil ? "" : """
+if (globalThis.GPUDevice) { const make = GPUDevice.prototype.createShaderModule; GPUDevice.prototype.createShaderModule = function (d) { return make.call(this, { ...d, code: d.code.replace(/(?<![\\w.])(\\d+\\.\\d+)(?=[^\\w.]|f\\b)/g, x => +x ? (+x * (1 - 1e-6 * (1 + 8 * Math.random()))).toPrecision(9).replace(/^(\\d+)$/, '$1.0') : x) }) } }
+"""
 // Runs in the page before anything else.
 let watch = """
-{ const s = window.seen = { problems: [], said: '', first: 0, whole: 0, smooth: 0, made: 0 }, now = () => performance.now(), cold = \(option("cold") != nil); let device, last = 0, at = 0, fresh = false; const used = new WeakSet()
+{ const s = window.seen = { problems: [], said: '', first: 0, whole: 0, smooth: 0, made: 0 }, now = () => performance.now(); let device, last = 0, at = 0, fresh = false; const used = new WeakSet()
 addEventListener('error', e => s.problems.push(e.message)); addEventListener('unhandledrejection', e => s.problems.push(String(e.reason)))
-for (const n of ['error', 'info']) { const f = console[n]; console[n] = (...a) => { if (s.said.length < 600 && (n === 'error' || /a long start/.test(a[0]))) s.said += a.join(' ') + '\\n'; f(...a) } }
-if (window.GPUAdapter) { const ask = GPUAdapter.prototype.requestDevice, next = GPUCanvasContext.prototype.getCurrentTexture, make = GPUDevice.prototype.createShaderModule
+for (const n of ['error', 'info']) { const f = console[n]; console[n] = (...a) => { if (s.said.length < 600 && (n === 'error' || /a long start|own thread/.test(a[0]))) s.said += a.join(' ') + '\\n'; f(...a) } }
+if (window.GPUAdapter) { const ask = GPUAdapter.prototype.requestDevice, next = GPUCanvasContext.prototype.getCurrentTexture
   GPUAdapter.prototype.requestDevice = async function (d) { return device = await ask.call(this, d) }
   GPUCanvasContext.prototype.getCurrentTexture = function () { if (!s.asked || fresh) { s.asked = true; fresh = false; setTimeout(() => device.queue.onSubmittedWorkDone().then(() => { s.whole = now(); s.first ||= s.whole })) } return next.call(this) }
   // The host also writes commands that it does not send, to see which pipelines they need: only finished ones count.
   const E = GPUCommandEncoder.prototype, end = E.finish; E.finish = function (d) { for (const x of this.uses ?? []) if (!used.has(x)) { used.add(x); fresh = true } return end.call(this, d) }
   for (const n of ['beginRenderPass', 'beginComputePass']) { const f = E[n]; E[n] = function (d) { const p = f.call(this, d); p.uses = this.uses ??= []; return p } }
   for (const p of [GPURenderPassEncoder.prototype, GPUComputePassEncoder.prototype]) { const f = p.setPipeline; p.setPipeline = function (x) { this.uses.push(x); return f.call(this, x) } }
-  for (const n of ['createTexture', 'createRenderPipelineAsync', 'createComputePipelineAsync', 'createRenderPipeline', 'createComputePipeline']) { const f = GPUDevice.prototype[n]; GPUDevice.prototype[n] = function (d) { if (n !== 'createTexture' || now() - s.whole < 1e4) s.made = now(); return f.call(this, d) } }
-  // A comment would not do: WebKit's own translation drops it, and the cache behind sees the same text.
-  if (cold) GPUDevice.prototype.createShaderModule = function (d) { return make.call(this, { ...d, code: d.code.replace(/(?<![\\w.])(\\d+\\.\\d+)(?=[^\\w.]|f\\b)/g, x => +x ? (+x * (1 - 1e-6 * (1 + 8 * Math.random()))).toPrecision(9).replace(/^(\\d+)$/, '$1.0') : x) }) } }
+  for (const n of ['createTexture', 'createRenderPipelineAsync', 'createComputePipelineAsync', 'createRenderPipeline', 'createComputePipeline']) { const f = GPUDevice.prototype[n]; GPUDevice.prototype[n] = function (d) { if (n !== 'createTexture' || now() - s.whole < 1e4) s.made = now(); return f.call(this, d) } } }
 // Smooth: since then no frame has kept the next one waiting for a quarter of a second, and no texture or pipeline was made: loading is over, and the game has found its resolution.
-const look = () => { const n = window.bones?.frames ?? 0, t = now(); if (n !== last) { if (!last || t - at > 250) s.smooth = t; last = n; at = t } requestAnimationFrame(look) }; requestAnimationFrame(look)
-window.state = () => ({ now: now(), first: s.first, whole: s.whole, smooth: Math.max(s.smooth, s.made), still: now() - at, frames: last, errors: window.bones?.errors() ?? 0, text: s.said, threads: window.bones?.threads?.() ?? 1, problems: s.problems }) }
+// A game in a worker draws where this page cannot look: there its own count of pictures and `busy` tell.
+const look = () => { const b = window.bones, n = b?.frames ?? 0, t = now(); if (b?.worker && n) { s.first ||= t; if (b.busy() || !s.whole) s.whole = t } if (n !== last) { if (!last || t - at > 250) s.smooth = t; last = n; at = t } requestAnimationFrame(look) }; requestAnimationFrame(look)
+window.state = () => ({ now: now(), first: s.first, whole: s.whole, smooth: Math.max(s.smooth, s.made), still: now() - at, frames: last, errors: window.bones?.errors() ?? 0, text: s.said, threads: window.bones?.threads?.() ?? 1, worker: !!window.bones?.worker, problems: s.problems }) }
 """
 
 func gunzip(_ u: URL) -> Data? { let p = Process(), o = Pipe(); p.executableURL = URL(fileURLWithPath: "/usr/bin/gunzip"); p.arguments = ["-c", u.path]; p.standardOutput = o; try? p.run(); let d = o.fileHandleForReading.readDataToEndOfFile(); p.waitUntilExit(); return p.terminationStatus == 0 ? d : nil }
@@ -55,7 +59,7 @@ func content(_ path: String) -> Data? {
     guard part.count > 2, let k = Int(part[1]), scenes.indices.contains(k), !part.contains("..") else { return nil }
     let name = part[2...].joined(separator: "/"), u = scenes[k].appendingPathComponent(name)
     if name.isEmpty { return page.data(using: .utf8) }
-    if let d = try? Data(contentsOf: u) { return d }
+    if let d = try? Data(contentsOf: u) { return name == "host.js" && !chill.isEmpty ? Data("if (typeof document === 'undefined') { \(chill) }\n".utf8) + d : d }
     if name == "isolate.js" { return try? Data(contentsOf: root.appendingPathComponent(name)) }
     return files.fileExists(atPath: u.path + ".gzip") ? gunzip(URL(fileURLWithPath: u.path + ".gzip")) : nil
 }
@@ -73,7 +77,7 @@ let server = try! NWListener(using: .tcp, on: .any)
 server.newConnectionHandler = { $0.start(queue: .global()); answer($0, Data()) }
 
 final class Runner: NSObject, NSApplicationDelegate, WKNavigationDelegate {
-    var window: NSWindow!, view: WKWebView!, scene = 0, visit = 1, bad = 0, from: (now: Double, frames: Double)?, dead = false, began = Date()
+    var window: NSWindow!, view: WKWebView!, scene = 0, visit = 1, bad = 0, from: (now: Double, frames: Double)?, dead = false, began = Date(), worked = false
     func applicationDidFinishLaunching(_: Notification) {
         window = NSWindow(contentRect: NSRect(x: 40, y: 40, width: 1280, height: 720), styleMask: [.titled], backing: .buffered, defer: false); window.level = .floating
         server.stateUpdateHandler = { if case .ready = $0 { DispatchQueue.main.async { self.open() } } }; server.start(queue: .global())
@@ -81,7 +85,7 @@ final class Runner: NSObject, NSApplicationDelegate, WKNavigationDelegate {
     /// A new visitor for every scene: nothing is left of the one before but the shaders the system keeps.
     func open() {
         if visit == 1 {
-            let c = WKWebViewConfiguration(); c.websiteDataStore = .nonPersistent(); c.userContentController.addUserScript(WKUserScript(source: watch, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            let c = WKWebViewConfiguration(); c.websiteDataStore = .nonPersistent(); c.userContentController.addUserScript(WKUserScript(source: watch + chill, injectionTime: .atDocumentStart, forMainFrameOnly: true))
             view = WKWebView(frame: NSRect(x: 0, y: 0, width: 1280, height: 720), configuration: c); view.navigationDelegate = self; window.contentView = view; window.orderFrontRegardless()
         }
         from = nil; dead = false; began = Date(); let q = option("query") ?? ""
@@ -115,9 +119,11 @@ final class Runner: NSObject, NSApplicationDelegate, WKNavigationDelegate {
         return true
     }
     func say(_ s: [String: Any]?, _ what: String, _ ok: Bool) {
+        // Where the first visit had a worker, the later ones, with shared memory, must have it too.
+        let home = s?["worker"] as? Bool ?? false, lost = s != nil && visit > 1 && worked && !home, ok = ok && !lost; if visit == 1 { worked = home }
         let t = { (k: String) in s?[k] as? Double ?? 0 }, first = t("first"), text = (s?["text"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines); bad += ok ? 0 : 1
         print("\(ok ? "ok  " : "FAIL") \(scenes[scene].lastPathComponent)\(visits > 1 ? ", visit \(visit)" : ""): " + (first > 0 ? String(format: "first picture after %.1f s, whole after %.1f s, ", first / 1000, t("whole") / 1000) : "no picture, ")
-            + "\(what), \(Int(t("threads"))) thread\(t("threads") == 1 ? "" : "s"), \(Int(t("errors"))) GPU errors" + (text.isEmpty ? "" : "\n     " + text))
+            + "\(what), \(home ? "in a worker" : lost ? "ON THE PAGE, though the first visit had a worker" : "on the page"), \(Int(t("threads"))) thread\(t("threads") == 1 ? "" : "s"), \(Int(t("errors"))) GPU errors" + (text.isEmpty ? "" : "\n     " + text))
         visit += 1; if visit > visits { visit = 1; scene += 1 }
         if scene == scenes.count { exit(bad > 0 ? 1 : 0) }
         open()

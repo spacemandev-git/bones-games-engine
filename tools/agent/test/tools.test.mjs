@@ -5,7 +5,7 @@ import { messages } from '../mcp.mjs'
 import { start, Runs } from '../link.mjs'
 import { spawnSync } from 'node:child_process'
 import assert from 'node:assert/strict'
-import { symlinkSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync, existsSync } from 'node:fs'
+import { cpSync, symlinkSync, mkdirSync,mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ROOT, inside, output, settings, game, lock, Session, sleep, exec } from '../core.mjs'
@@ -57,6 +57,17 @@ test('ideas map player language to several techniques and respect exclusions', (
   assert.ok(!names('no hit-stop or camera shake').length)
   no(() => plan('  '), /empty/)
   no(() => plan('x'.repeat(4097)), /too long/)
+})
+test('before `npm ci` every command works that needs no browser, and the others name it', () => {
+  // A copy outside the checkout, for Node looks for node_modules in every folder above.
+  const dir = mkdtempSync(join(tmpdir(), 'bones-no-npm-')), bones = (...a) => spawnSync(join(dir, 'tools/bones'), a, { encoding: 'utf8', env: { ...process.env, NODE_PATH: '' } })
+  try {
+    for (const f of ['tools/bones', 'tools/browser.mjs', 'tools/agent', 'games/starter', 'games/start_tiles', 'package.json', 'workspace.blood']) cpSync(join(ROOT, f), join(dir, f), { recursive: true })
+    const help = bones('help'); assert.equal(help.status, 0, help.stderr); assert.match(help.stdout, /\n  profile +Measures a game/)
+    const plain = bones('new', 'first_try'); assert.equal(plain.status, 0, plain.stderr); assert.ok(existsSync(join(dir, 'games/first_try/first_try.blood')))
+    const kind = bones('new', 'second_try', '--kind', 'tiles'); assert.equal(kind.status, 0, kind.stderr); assert.ok(existsSync(join(dir, 'games/second_try/second_try.blood')))
+    for (const a of ['screenshot', 'run', 'profile', 'playtest']) { const r = bones(a, 'second_try', '--web'); assert.equal(r.status, 1, a + r.stdout); assert.equal(r.stderr.trim(), 'playwright-core, which drives the browser, is not installed\nDo: npm ci', a) }
+  } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 test('lighting settings in generated scenes leave a bake for the finished layout', () => {
   const name = 'test_light_' + process.pid, dir = join(ROOT, 'games', name)
@@ -279,7 +290,7 @@ test('every checkpoint reached gets as much time as the first', () => {
   const far = checkpoints(100), jump = (t, mark) => far({ t, state: { player: [0, 0, 0, 0] } }, [mark, 0, 0]); jump(0, 500); jump(50, 560); assert.ok(!jump(100, 500), 'a marker that jumps about far away buys no time')
 })
 test('the demos of the site type check in the small workspace they are built in', async () => {
-  const to = join(ROOT, 'build/test/site-ws'), demos = readFileSync(join(ROOT, 'site/demos.txt'), 'utf8').split('\n').filter(l => l.trim() && !l.startsWith('#')).map(l => l.split('|')[0].trim()); assert.ok(demos.length > 9)
+  const to = join(ROOT, 'build/test/site-ws'), demos = readFileSync(join(ROOT, 'site/demos.txt'), 'utf8').split('\n').filter(l => l.trim() && !l.startsWith('#')).map(l => l.split('|')[0].trim()); assert.equal(demos.length, 5)
   const made = await exec('tools/small-ws.sh', [to, ...demos]); assert.equal(made.code, 0, made.all)
   const r = await exec('tools/blood', ['check'], { cwd: to, env: { BLOOD_DB: join(to, '.blood/db') } }); assert.equal(r.code, 0, r.all)
   const web = await exec('tools/wgsl-wasm.sh', [], { cwd: to, env: { BLOOD_DB: join(to, '.blood/db') } }); assert.equal(web.code, 0, web.all)
@@ -303,6 +314,8 @@ test('the copy of P-256 is what the tls of the locked Blood has, and a change in
     for (const f of ['package.lock', 'tools/p256.mjs', ...readdirSync(join(ROOT, 'engine/p256')).map(f => `engine/p256/${f}`)]) copy(f)
     symlinkSync(join(ROOT, '.blood'), join(at, '.blood')); const p = join(at, 'engine/p256/p256.blood'), was = readFileSync(p, 'utf8'), now = was.replace(/(fn p256_fe_add\([^]*?)mont_adc/, '$1mont_sbb'); assert.notEqual(now, was); writeFileSync(p, now)
     const bad = await exec('node', ['tools/p256.mjs'], { cwd: at }); assert.equal(bad.code, 1); assert.match(bad.all, /engine\/p256\/p256\.blood is not what Blood's tls v[\d.]+ has: `p256_fe_add`\./)
+    writeFileSync(p, was); const page = join(at, 'engine/p256/README.md'); writeFileSync(page, readFileSync(page, 'utf8').replace(/(`tls` of Blood )\S+/, '$10.0.1'))
+    const old = await exec('node', ['tools/p256.mjs'], { cwd: at }); assert.equal(old.code, 1); assert.match(old.all, /README\.md says that the copy is from Blood 0\.0\.1, but it was compared with/)
   } finally { rmSync(at, { recursive: true, force: true }) }
 })
 test('a model that is missing, white or without bones is a problem; a remark about one is not', () => {

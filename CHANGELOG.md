@@ -8,105 +8,70 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ## [Unreleased]
 
-### Added
-- `show_sprites`: `MORE=n` puts so many moving, animated moths more on the screen, to see how many a machine can draw.
-- `par.spread`: `par.chunks` for functions that have no `Tasks` to hand on. Several threads in a browser, one natively.
-- `tools/profile-cpu.mjs GAME`: what the wasm of a game does in a frame and while its world is built, function by function, how often it asks for memory, and the same on a slower processor. `BONES_KEEP_NAMES=1 tools/build-web.sh` keeps the names it needs.
-- `foliage.mask_room`, `mask_row` and `Turf.from_mask`: what grows where, asked by several threads. `Turf.new` asks as before, on one.
-- `ui.Canvas.blank()`: holds the place of a canvas that a function has taken out of its struct. `Canvas.new()` there unpacks four fonts, in every frame.
-- `BONES_WORKER=0` in the address keeps a browser game on the page's own thread; `window.bones.worker` says where it runs.
-- `tools/bench-worker.mjs` and `tools/test/ways.mjs` measure and play a web build on the page and in a worker; `tools/test/webgl.mjs GAME 120 --ways` compares the pictures.
-- `games/show_players`: four playtesters in one garden, in the browser. Plant a fault, watch them look for it, and see the find proven by a replay; or run along and find it first.
-- `agent.Inside`: a game that another part of the same program plays, with senses and promises, natively and in a browser.
-- `pilot` and `tester`: the players of `tools/bones record` and `tools/bones players` without the processes around them. They learn the keys, find ways, look for faults and prove them in any game that answers a function, so also inside a page.
-- `app.Quality` finds out how much a game can draw while it runs: low, medium, high or ultra, and the share of the pixels. In a browser it begins low and reaches a good picture within seconds; it tells a slow graphics card from slow code, knows screens of 90 to 240 Hz, does not count loading, hidden pages or a new window size as slow, and begins the next visit one tier below the one it found.
-- `kit` and `stage` have it built in: `k.quality`, `world.quality`. Ask `quality.pick([low, medium, high, ultra])` for what else your game can do with less of.
-- The settings page of `kit` offers Automatic, Low, Medium, High and Ultra. `ui.QUALITIES`, `ui.AUTOMATIC` and `Settings.steer` give the same to a game with its own menus.
-- `gfx.Frame.grade` and `sky.Sky.grade` fit pixels, shadow maps, sky captures, clouds and air to a tier, and soft shadow edges, occlusion and edges before the sky (`Post.soft_sun`, `ao_step`, `fine_edges`, `shadow_rest`); `Frame.capture_every` sets how often a sky is captured.
-- `kit.Country.grades`: what land, trees, grass and sea do on each tier, with shadows and mirrors in the water or without; its `view`, `forest` and `grass` are open.
-- `Post.scale` goes down to 0.15, and `sharpen` 0 is a plain stretch that costs next to nothing.
-- `rhi.Plat.canvas(lines)`: the page's canvas keeps to so many lines and the browser enlarges it.
-- `Post.quick` enlarges a smaller `scale` in 0.03 ms instead of 0.8. All tiers but Ultra have it.
-- 2D: `sprite.Camera.share` takes `quality.scale`: gliding pixel art is then drawn with fewer pixels and stays as sharp. `Quality.flat()` sets a 2D game's quality up.
-- `Quality.fix(tier)` for films, bots and tests: nothing changes the tier afterwards, except `BONES_QUALITY`.
-- `BONES_QUALITY=0` to `3` holds a tier in every game, `auto` finds one also without a window.
-- `games/dogfight`: propeller planes over an island, one press and you fight seven bots. Friends drop into the fight that is on, up to sixteen, by one link or by an invitation without any server.
-- `lobby`: "Invite a friend" in the pause menu of every game that uses it, and in the title where the page lies on no server of its own. The friend's answer is a link too: opened in another tab, it reaches the game by itself. With `least` 1 a round played alone goes on and becomes the room's: handle `.Hosting` ([how](engine/lobby/README.md#invite-a-friend)). `Lobby.invite`, `lobby.pass_on`.
-- `kit`: `KitDesc.more_paused` and `Kit.picked_paused` add items to the pause menu, `Kit.lay_aside` puts a page of yours over a running round. `ui`: `Ui.pause_with`.
-- `tools/net-dogfight.mjs` plays with real keys, mouse and thumbs: alone, by invitation, by one link, and a whole match whose host goes away.
-- Ctrl+Alt+P in any game in a browser, or `?BONES_PROFILE=1`: a panel with frames a second, the last gaps, game, host and GPU times, the dearest passes and the quality, and a button that copies a report for an issue.
-- `tools/bones profile GAME --web` plays a game in Chrome as a player does and says on one screen what held it up (the GPU, the page thread, loading or pacing) and what to try first. `node tools/profile-web.mjs` takes several games, finds regressions and writes traces for ui.perfetto.dev.
-- `window.bones.perf()`: every frame in numbers, for your own tools (`docs/PERFORMANCE.md`).
-- `gfx.Frame.truth`: depth, things, classes, normals and motion of the running game as textures (`Frame.truth_maps`), live, at the size of the scene and in browsers too, for a pass of your own to show. Recording them stays with `Frame.labels`.
-- `show_worlds`: what a world model learns from, to walk about in. A line to drag, with the picture on one side and depth, things, classes, normals or motion on the other; the last pictures with the action between them; another street for every number; and “What if?”, four futures simulated from one moment.
-- `show_neon`: every house of the street is a thing with a number of its own in recordings (`ids`), no longer one building.
+The theme is speed on the web. A game that `tools/bones new` of 0.4 made compiles as it is: the starter and all 14 kinds were tried. What a game that went its own way has to change stands first, in **bold**.
 
 ### Changed
-- In a browser a game runs in a worker of its own and draws from there, where the browser can do it, else on the page as before ([docs/WEB_THREADS.md](docs/WEB_THREADS.md)). Your game needs no change. A page of your own that reads `window.bones.device` or replaces `requestAnimationFrame` for the game: put `BONES_WORKER=0` into the address.
-- For programs that used the packages behind the tools: `Spot`, `State`, `Player`, `Model` and what belongs to them moved from `record` to `pilot`; `Body`, `Role`, `Team`, `Finding` and what belongs to them from `players` to `tester`. They ask the game through a function now.
-- `kit`: the quality of a new player is Automatic instead of High. Low and Medium chosen in 0.4 still count. `k.frame.post.scale` and `target_ms` belong to `k.quality` now: if your game set them, take that out, or call `k.quality.hold(tier)`. `k.shadows` is the distance on High.
-- `stage`: `world.quality` is an `app.Quality` instead of a number from 0 to 1. Where you read it, use `world.quality.pick([…])`; where you set it, `world.quality.hold(tier)`. `world.shadows` is the distance on High.
-- All games of this repository use `app.Quality`. `BONES_QUALITY=0` to `3` takes the place of `QUALITY`, `SCALE` and `TARGET_MS`; in `show_jungle` keys 1 to 4 hold a tier and 5 is automatic.
-- `kit`: Low and Medium no longer switch on antialiasing over time, which cost more than their smaller picture saved. `KitDesc.taa` still gives it on every quality.
+- **`k.settings.quality` counts otherwise.** It goes from 0 to 3 now, low to ultra, and is 4 (`ui.AUTOMATIC`) for a new player. Old code compiles and is wrong: a list of three that you index with it stops the game in its first frame, and `match … { 0 => …, 1 => …, _ => … }` draws its best on the weakest machine. Ask `k.quality.pick([low, medium, high, ultra])` for a number, or `k.quality.tier`, which is always 0 to 3.
+- **`kit` sets the size of the picture itself.** `k.frame.post.scale` and `target_ms` are written over in every frame: take them out. For another beginning than Automatic set `k.settings.quality` between `Kit.open` and `ready`; `k.quality.hold(tier)` lasts only until the next frame, where the settings count again; `k.quality.fix(tier)` holds in a window and in a browser whatever they say, and pictures without a window are drawn on High unless `BONES_QUALITY` says otherwise. `k.shadows` is the distance on High. Low and Medium no longer switch on antialiasing over time, which cost more than their smaller picture saved; `KitDesc.taa` still gives it on every quality. What a player of 0.4 chose, Low or Medium, still counts.
+- **`stage`: `world.quality` is an `app.Quality`**, no longer a number from 0 to 1, so the compiler stops there. Where you read it, write `world.quality.pick([low, medium, high, ultra])` for a number and `world.quality.tier` for a yes or no; where you set it, `world.quality.hold(tier)`. `world.shadows` is the distance on High.
+- **A match of `lobby` hears its keys in `while lobby.tick(mut k) { step() }`**, in a room and alone. A game that still has `for _ in 0..lobby.ticks(dt)`, as those of `--kind party` from 0.4 have, goes on as in 0.4: keys, buttons, sticks and touch buttons reach it only while it is played alone, and effects stand still in a room. Change it to the new loop, or call `k.step()` first in each tick.
+- **A 2D game that goes back in time with `agent.rewind`** also takes the painter from the game as it was: `g.paint = now.paint`, beside `g.k.keep(now.k)`. Layers of a map stay on the graphics card now, and an older game does not know what lies there. `--kind tiles` of 0.4 made games without that line.
+- **A page of your own that reaches into the game.** In a browser a game runs in a worker of its own now and draws from there, where the browser can do it, else on the page as before ([docs/WEB_THREADS.md](docs/WEB_THREADS.md)). The game needs no change. A page that reads `window.bones.device` or replaces `requestAnimationFrame` for the game puts `BONES_WORKER=0` into the address.
+- **A browser build holds only what a file of the game names.** A level that names a castle, a car or an FBX model later needs a new build, and the log says so. A game that puts such words together while it runs is built with `BONES_WITHOUT= tools/build-web.sh GAME`, which leaves nothing out.
+- This version is made for Blood 0.0.22. In your checkout: `git pull`, then `blood pkg fetch`; the compiler comes by itself. A project in a folder of its own: `blood toolchain use 0.0.22`, then `blood pkg lock`. This Blood refuses to read a `priv` field of another package (`sealed_field_read`): call the function that package has for it, or keep the value yourself.
+- **Programs that used the packages behind the tools**: `Spot`, `State`, `Player`, `Model` and what belongs to them moved from `record` to `pilot`; `Body`, `Role`, `Team`, `Finding` and what belongs to them from `players` to `tester`. They ask the game through a function now.
+- Every game with `lobby` has "Invite a friend" in its pause menu, and in the title where the page lies on no server of its own.
 - `ui.Settings.text` writes the quality as `tier`; `load` still reads the `quality` of 0.4. A save of 0.5 read by 0.4 falls back to High.
-- `tools/bones profile GAME --web` no longer steps the game tick by tick, so its numbers cannot be compared with older ones; its default size is 1280x720. It also works for games without `engine/agent`.
-- This version is made for Blood 0.0.22. In your checkout: `git pull`, then `blood pkg fetch`; the compiler comes by itself. A project in a folder of its own: `blood toolchain use 0.0.22`, then `blood pkg lock`.
-- Blood 0.0.22 refuses to read a `priv` field of another package (`sealed_field_read`), which it let pass before. If your game does, call the function that package has for it, or keep the value yourself. No public field of Bones changed.
+- `BONES_QUALITY=0` to `3` takes the place of `QUALITY`, `SCALE` and `TARGET_MS` in the games of this repository; `market` keeps its own three.
+- `tools/bones profile GAME --web` plays in real time instead of stepping the game tick by tick, so its numbers cannot be compared with older ones; its default size is 1280x720. It also works for games without `engine/agent`.
 
 ### Faster
-- `mixer`: rooms and buses in which nothing sounds rest, and the reverb and the notes of a song take less. A song of its own takes 0.04 instead of 0.24 ms a frame on Linux, eight engines 0.11 instead of 0.33; in `show_sprites` in a browser all sound takes 0.13 instead of 0.28. What is heard is the same.
-- `sprite`: an `Actor` looks first where its clip was the last time. With a dozen clips in a look, a tick and its sprite take 16 instead of 38 ns in Chromium.
-- `sprite`, `art`: the layers of a map are put once and stay on the graphics card until they change or the camera has gone a quarter of the view, without a change in your game: 0.06 instead of 0.73 ms a frame in Chromium for 16,000 tiles in view. `Batch.begin_still` and `end_still` do the same for other large parts of a picture. **If your 2D game goes back in time with `agent.rewind`**, also take the painter from the game as it was: `g.paint = now.paint`.
-- `sprite`: sprites are ordered by runs of the same layer and order, not one by one, and long runs go to the graphics card without a copy in between: 0.10 instead of 0.67 ms for 50,000 sprites when a few of them lie on another layer, a third to a fifth of the time when each has an order of its own.
-- Materials made of recipes on the processor (`mat.Program.run`, and with it every level of `kit` that names one) take a third less time, and in a browser the threads share them. The pixels are the same.
-- Sounds from recipes: in a browser the threads share the layers, and a layer that sounds alike on the left and the right is made once. The samples are the same.
-- Rocks (`terrain.Rock.build`): the threads of a browser share them. `foliage` asks a path of many points only about the stretches that can be nearest.
-- `water.Sea.tick`: the six transforms are shared among the threads of a browser.
-- `cloth` rules out most things a body could touch with three products each.
-- `model`: making a solid coarser (`reduce`, and with it every level of detail) no longer asks for memory at each edge it weighs, 27 times less in all for a level with a sculpted figure, and threads share the weighing.
-- `model.Kit.finish`, and with it every level and start kit made of recipes: the baked shade of all parts of a model is shared among the threads at once, not part by part. `Bake.refine` no longer asks again about edges it left whole.
-- `ui`: the fonts are unpacked faster when a game starts.
-- Building a world: `geo.Heights.height`, the flood that finds where water flows (`terrain`), the rounds in which plants find their places (`foliage`), paths and roads (`foliage`, `town`), walkable ground (`nav`) and the waves along a shore (`water.Shore.trace`) do less for the same result.
-- A browser page no longer stands still while a game starts, shows until its eighth picture that it is at work, and a busy page no longer holds up the game's pictures ([numbers](docs/PERFORMANCE.md)).
-- Games in the browser are a tenth to a third smaller, so they load sooner: `start_third` has 7.4 MB of wasm instead of 11.3, the starter 5.2 instead of 6.2. The build leaves out the parts of the engine that no file of the game names, such as castles, cars or FBX (`docs/PERFORMANCE.md`, Size). A level that names one later needs a new build; the log says so.
-- The colours of the clear sky are worked out again only when the sun, the haze or the height of the camera changed, not for every picture.
-- The web site draws its 3D demos with at most the pixels of a full HD screen on fine displays such as a MacBook's, less than half of what it drew before: the meadow is smooth from its first second, and the title of The Last Lamps holds 60 pictures a second. A demo that stays under 45 gets a smaller picture, and has its pixels back when that does not help.
-- Surfaces under `gi` find their bounce light with six reads of the screen textures instead of eight: 0.6 to 0.9 ms of `village` and `show_ruins` (M4, 1920x1080).
-- The ground under `foliage` works out its relief from the slope of its noise instead of from three looks: 0.3 ms of a meadow (M4, 1920x1080).
-- `terrain` finds mip levels and shifts of its materials once for a pixel, not once for every read: 0.1 ms.
-- A sky that eases on spreads its reflections over three frames: 0.1 ms in a typical one, where every third took 0.8 (M4).
-- Sun shadows leave out half of their search where the first looks agree: 1 ms of `show_jungle`. `Post.soft_sun: false` leaves out all of it, 2.2 ms there, and `Post.shadow_rest` keeps the farther shadow maps for longer (M4, 1920x1080).
-- Pictures drawn at a `Post.scale` below 1 are enlarged with fewer reads, four in calm places and twelve elsewhere: 1.94 → 0.48 ms (M4, 1920x1080).
-- `Post.fine_edges: false` lets the GPU average the samples of a pixel itself, which saves an Apple GPU 0.5 to 0.7 ms at 1920x1080. The last pass of the scene no longer writes back depth that nobody reads.
-- Occlusion is looked for once in 3 x 3 pixels instead of 2 x 2 in pictures of 1600 lines or more, whose pixels are small: 1 to 2 ms at 3024x1964 (M4). `Post.ao_step` sets it.
-- Shaders have the code for bounce light only once a game attaches a volume of `gi`. Chrome on an M4 paid for it in every lit pixel: `show_beacons` 18.5 → 14.1 ms a frame, `start_third` 13.6 → 11.8, `starter` 13.2 → 11.8 (1920x1080). `rhi.part(name)` does the same for parts of your own shaders.
+- **Games in a browser are smooth from their first seconds**: they begin with a small picture and climb to a good one, see `app.Quality` below.
+- **The page stays awake.** While the starter began, its page stood still for 0.04 instead of 0.9 seconds, and a page that is busy with something else no longer holds up the game's pictures (Chromium, Linux arm64, 20 cores; [all numbers](docs/PERFORMANCE.md#the-game-in-a-worker)). It shows that it is at work until the game's picture is whole.
+- **Browser builds are a tenth to a third smaller**: `start_third` has 7.4 MB of wasm instead of 11.3, the starter 5.2 instead of 6.2 ([how](docs/PERFORMANCE.md#size)).
 - Particles (`vfx`) in Chrome: their sort no longer lets the GPU choose the size of its sixteen steps, each of which Chrome checked with work of its own. In a scene with particles that halves what the browser spends on a frame's commands.
 - In Chrome and Edge, passes that are the same from frame to frame, shadows and still scenery above all, are recorded once and then sent with a single call (render bundles). A village sends 560 draws and 290 bind groups a frame there instead of 1,950 and 2,500, and in most demos the browser reads a frame's commands in a third of the time or less.
 - A frame reaches a browser's GPU in one or two submits instead of three; two players on one screen take four instead of seven.
 - A browser on a weak graphics card no longer piles up frames: at most three are on their way once the card falls behind. Before, there were a hundred, and a press showed on the screen seconds later.
 - `vgeo` with a queue of at most 65,536 `nodes`: the walk down its hierarchy is dispatched directly, 12 checked dispatches a frame fewer in a browser.
 - `Cmd.group` and `group_at` leave out a group that is bound already, natively too: a village sends 1,700 commands a frame fewer.
+- 2D: the layers of a map are put once and stay on the graphics card until they change or the camera has gone a quarter of the view: 0.06 instead of 0.73 ms a frame for 16,000 tiles in view (Chromium, Linux). `Batch.begin_still` and `end_still` do the same for other large parts of a picture.
+- 2D: 50,000 sprites, a few of them on another layer, are put in order in 0.10 instead of 0.67 ms, and in a third to a fifth of the time when each has an order of its own. An `Actor` with a dozen clips takes 16 instead of 38 ns for a tick and its sprite (Chromium, Linux).
+- `mixer`: rooms and buses in which nothing sounds rest, and the reverb and the notes of a song take less, with the same sound. A song takes 0.04 instead of 0.24 ms a frame, eight engines 0.11 instead of 0.33 (native, Linux x86-64); all sound of `show_sprites` 0.13 instead of 0.28 (Chromium).
+- `sky`: the colours of the clear sky are worked out again only when the sun, the haze or the height of the camera changed.
+- The demos of the web site begin with a small picture and few details and climb as far as the machine has time to spare, by `app.Quality`. On fine displays such as a MacBook's the 3D ones draw at most the pixels of a full HD screen, less than half of what they drew before.
+
+### Added
+- **`app.Quality`** finds out how much a game can draw while it runs: low, medium, high or ultra, and the share of the pixels. In a browser it begins low and reaches a good picture within seconds. It tells a slow graphics card from slow code, knows screens of 90 to 240 Hz, does not take loading, hidden pages or a new window size for slowness, and begins the next visit one tier below the one it found ([how it decides](engine/app/README.md#quality)).
+  - `kit` and `stage` have it built in (`k.quality`, `world.quality`), and the settings of `kit` offer Automatic, Low, Medium, High and Ultra. `quality.pick([low, medium, high, ultra])` is for what else your game can do with less of.
+  - A game with a frame of its own calls `gfx.Frame.grade` and `sky.Sky.grade`, one with its own menus `ui.QUALITIES`, `ui.AUTOMATIC` and `Settings.steer`. `kit.Country.grades` says what land, trees, grass and sea do on each tier; its `view`, `forest` and `grass` are open.
+  - In 2D, `Quality.flat()` sets it up, and `sprite.Camera.share` takes `quality.scale`: gliding pixel art is drawn with fewer pixels and stays as sharp.
+  - `BONES_QUALITY=0` to `3` holds a tier in every game that has it, `auto` finds one also without a window. `Quality.fix(tier)` is for films, bots and tests.
+- **`tools/bones profile GAME --web`** plays a game in Chrome as a player does and says on one screen what held it up (the GPU, the page thread, loading or pacing) and what to try first. `node tools/profile-web.mjs` takes several games, finds regressions and writes traces for ui.perfetto.dev.
+- Ctrl+Alt+P in any game in a browser, or `?BONES_PROFILE=1`: a panel with frames a second, the last gaps, the times of game, host and GPU, the dearest passes and the quality, and a button that copies a report for an issue. `window.bones.perf()` gives every frame in numbers ([docs/PERFORMANCE.md](docs/PERFORMANCE.md)).
+- **"Invite a friend"** in `lobby`: a room without any server. The friend's answer is a link too: opened in another tab, it reaches the game by itself. With `least` 1 a round played alone goes on and becomes the room's: handle `.Hosting` ([how](engine/lobby/README.md#invite-a-friend)). `Lobby.invite`, `lobby.pass_on`.
+- `games/dogfight`: propeller planes over an island, one press and you fight seven bots. Friends drop into the fight that is on, up to sixteen, by one link or by an invitation.
+- `games/show_players`: four playtesters in one garden, in the browser. Plant a fault, watch them look for it, and see the find proven by a replay; or run along and find it first.
+- `games/show_worlds`: what a world model learns from, to walk about in: the picture on one side of a line and depth, things, classes, normals or motion on the other, and “What if?”, four futures simulated from one moment.
+- `pilot` and `tester`: the players of `tools/bones record` and `tools/bones players` without the processes around them. They learn the keys, find ways, look for faults and prove them in any game that answers a function, so also inside a page. `agent.Inside` is such a game: played by another part of the same program, natively and in a browser.
+- `gfx.Frame.truth`: depth, things, classes, normals and motion of the running game as textures (`Frame.truth_maps`), live and in browsers too, for a pass of your own to show. Recording them stays with `Frame.labels`.
+- `kit`: `KitDesc.more_paused` and `Kit.picked_paused` add items to the pause menu, `Kit.lay_aside` puts a page of yours over a running round. `ui`: `Ui.pause_with`.
+- `gfx`: `Post.quick` enlarges a smaller `scale` in 0.03 instead of 0.8 ms (1920x1080, NVIDIA GB10); all tiers but Ultra have it. `Post.scale` goes down to 0.15, `sharpen` 0 is a plain stretch, and `Frame.capture_every` sets how often a sky is captured.
+- `rhi.Plat.canvas(lines)`: the page's canvas keeps to so many lines and the browser enlarges it.
+- `BONES_WORKER=0` in the address keeps a browser game on the page's own thread; `window.bones.worker` says where it runs.
+- `show_neon`: every house of the street is a thing with a number of its own in recordings (`ids`), no longer one building.
 
 ### Fixed
-- `show_worlds`: another world is entered in the same tick whether pictures are drawn or not. A run without pictures never got there.
-- `tools/bones players GAME --replay FILE`: a file whose finding asks for more than ten hours of play is refused, as a kept round is, instead of playing on for ever.
-- `show_players`: a garden without a fault, left open for hours, no longer keeps every input of every round: about 100 MB an hour at 8x.
-- `art`: the tiles of a layer that moves with the camera no longer part by a pixel here and there when a gliding camera draws with fewer pixels (`share`), and the layer stays in its place on every quality. `sprite.View.grain` and `middle` are open for layers of your own.
-- `sprite`: a still part may hold another one, such as `Batch.tiles` or the map of `art`. What came after the inner one was missing from the second picture on. The same part put twice in one frame, with another look or in another view, no longer changes what was put before.
-- `sprite`: a new `Actor` no longer drops the time of its first `tick`, so one made for a single picture shows its clip at that time. The letters and the moths at the lamps of `show_sprites` move now. Clips begun with `play` or `again` are as they were.
-- `pilot`, `tools/bones record` and `tools/bones players`: a key that jumps is learnt as one also where the try ends at a wall. It passed for a key that stops the game, and was never pressed again; in `games/show_players` nobody jumped.
-- `ui`: the check of a screen (`Ui.check`, `preflight`) no longer says of an empty line of text that it has no room.
 - Rooms: whoever cannot reach the next host goes on alone after a few seconds. A guest who had just come waited 20 seconds for each of them, and for ever on a machine whose pictures took longer than a second.
-- The players of `pilot` hop once at a thing in their way. Where that was in vain they walk round it, in the next round too, instead of hopping at every second bump.
-- `tools/bones players`: a fall that began in the middle of a long step is proven now; the replay used to throw it away.
-- `ui.field`: the words that say what belongs into an empty field stay until the first letter is typed; they went as soon as the field was chosen.
-- `sky`: clouds no longer come apart in teeth of 16 pixels while the camera turns fast.
-- A demo of the web site drawn with fewer pixels than the screen has is made larger smoothly. Its lines and letters had uneven steps before, on phones too.
-- In a match of `lobby`, keys, buttons, sticks and touch buttons reached the game only while it was played alone, and effects stood still. Now `while lobby.tick(mut k) { step() }` hands them on, in a room and alone; `start_party` uses it, and dashes once for one press on fast screens too. **If your game has `for _ in 0..lobby.ticks(dt)`**, change it to this loop, or call the new `k.step()` first in each tick. `node tools/net-person.mjs` plays in a room with real keys and a thumb.
-- In a browser, a game stopped by one of its helper threads names the reason in the console. Before, only `unreachable` came from the thread that waited for it.
+- `lobby`: keys, buttons, sticks and touch buttons reach a match in a room, see `lobby.tick` above. One press is one dash in `start_party`, on fast screens too.
 - In a browser, a click was lost when the game had caught the mouse and the mouse lay still.
-- A game packed with `tools/pack.sh` shows its loading screen until the eighth picture. It went after the third, and a game that then built its world stood there black.
-- The web site shows the six new packages of 0.4 with pictures, and `tools/test.sh site` tells when its page lacks one.
+- In a browser, a game stopped by one of its helper threads names the reason in the console. Before, only `unreachable` came from the thread that waited for it.
+- `sky`: clouds no longer come apart in teeth of 16 pixels while the camera turns fast.
+- `sprite`: a new `Actor` no longer drops the time of its first `tick`, so one made for a single picture shows its clip at that time.
+- `ui.field`: the words that say what belongs into an empty field stay until the first letter is typed; they went as soon as the field was chosen.
+- `ui`: the check of a screen (`Ui.check`, `preflight`) no longer says of an empty line of text that it has no room.
+- `tools/bones record` and `players`: a key that jumps is learnt as one also where the try ends at a wall; it passed for a key that stops the game and was never pressed again. The players hop once at a thing in their way and then walk round it.
+- `tools/bones players`: a fall that began in the middle of a long step is proven now; the replay used to throw it away.
 
 ## [0.4.0] - 2026-12-23
 

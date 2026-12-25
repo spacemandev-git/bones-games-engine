@@ -15,4 +15,4 @@ export const played = ['tools/agent', 'engine/agent', 'engine/app', 'engine/rhi'
 /// What makes a browser build, and what plays a game from outside.
 export const web = ['engine/rhi/', 'wgsl_lab', 'tools/build-web.sh', 'tools/wasm', 'tools/wgsl-wasm.sh', 'tools/web-fonts.mjs', 'tools/browser.mjs', 'engine/ui/packs/', 'package.json'], bones = [...web, 'tools/agent/', 'tools/bones', '*package.blood']
 /// The tools for agents search all sources and all texts.
-export const whole = ['*', '!site/', '!CHANGELOG.md', '!README.md', '!.github/']
+export const whole = ['*', '!site/', '!CHANGELOG.md', '!changes/', '!README.md', '!.github/']
