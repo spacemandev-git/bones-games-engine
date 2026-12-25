@@ -206,13 +206,14 @@ fn sky_rays(n: u32) -> Vec<math.Vec3> {
     }
     out
 }
-fn open_sky(t: Bvh, rays: [math.Vec3], p: math.Vec3, n: math.Vec3, reach: f32, floor: f32) -> f32 {
+/// How much of the sky a corner sees, and the steps that its rays took through the tree.
+fn open_sky(t: Bvh, rays: [math.Vec3], p: math.Vec3, n: math.Vec3, reach: f32, floor: f32) -> (f32, u32) {
     let u = side(n)
     let w = n.cross(u)
     let o = p.add(n.scale(reach * 0.004))
     // Nobody sees a point inside another part; the caller blends it from its neighbours.
     let open = Open {}
-    if t.inside_with(mut open, o) { return -1.0 }
+    if t.inside_with(mut open, o) { return (-1.0, open.seen) }
     let shade: f32 = 0.0
     for r in rays {
         let d = u.scale(r.x).add(w.scale(r.y)).add(n.scale(r.z))
@@ -224,9 +225,9 @@ fn open_sky(t: Bvh, rays: [math.Vec3], p: math.Vec3, n: math.Vec3, reach: f32, f
         }
         shade += k
     }
-    1.0 - shade / rays.len().to_f32()
+    (1.0 - shade / rays.len().to_f32(), open.seen)
 }
-@derive(Copy) priv struct Ask { p: math.Vec3, n: math.Vec3, open: f32 }
+@derive(Copy) priv struct Ask { p: math.Vec3, n: math.Vec3, open: f32, seen: u32 }
 /// What casts baked shade, and its tree, made when the first ray needs it.
 priv struct Dark { whole: Solid, glass: Vec<bool>, tree: Vec<Bvh> = [] }
 fn Dark.solid(d: Dark) -> Solid {
@@ -249,12 +250,20 @@ fn shade_all(mut q: Vec<Ask>, mut dark: Dark, rays: [math.Vec3], reach: f32, flo
     }
     let told = tape.skies(own.len())
     if told.is_empty() && own.len() > 0 {
-        let t0 = std.perf.now_ns()
-        if dark.tree.is_empty() { dark.tree.push(dark.solid().tree()) }
+        let (steps, grown): (u64, u64) = (0, 0)
+        if dark.tree.is_empty() {
+            dark.tree.push(dark.solid().tree())
+            grown = dark.tree[0].a.len()
+        }
         let t = dark.tree[0]
-        par.chunks(mut own, 16) { _i, mut c => for a in mut c { a.open = open_sky(t, rays, a.p, a.n, reach, floor) } }
+        par.chunks(mut own, 16) { _i, mut c => for a in mut c {
+            let (open, seen) = open_sky(t, rays, a.p, a.n, reach, floor)
+            a.open = open
+            a.seen = seen
+        } }
+        for a in own { steps += a.seen.to_u64() }
         told = [if tape.on { sky_of(sky_step(a.open)) } else { a.open } for a in own]
-        tape.look_up(told, std.perf.now_ns() - t0)
+        tape.look_up(told, sky_work(steps, own.len(), grown))
     }
     for i in 0..q.len() { q[i].open = told[of[i].to_u64()] }
 }
@@ -292,7 +301,7 @@ priv struct Shaded {
 fn bake(mut parts: Vec<Shaded>, mut dark: Dark, rays: [math.Vec3], size: f32, floor: f32, refine: bool, mut tape: Tape) needs { std.tasks.Tasks } {
     let reach = size * 0.3
     let ask: Vec<Ask> = []
-    for s in parts { for i in 0..s.h.pos.len() { ask.push(Ask { p: s.at.transform_point3(s.h.pos[i]), n: s.at.transform_vector3(s.h.nrm[i]), open: 1.0 }) } }
+    for s in parts { for i in 0..s.h.pos.len() { ask.push(Ask { p: s.at.transform_point3(s.h.pos[i]), n: s.at.transform_vector3(s.h.nrm[i]), open: 1.0, seen: 0 }) } }
     shade_all(mut ask, mut dark, rays, reach, floor, mut tape)
     let from: u64 = 0
     for s in mut parts {
@@ -331,7 +340,7 @@ fn Shaded.middles(mut s: Shaded, size: f32, mut ask: Vec<Ask>) {
         s.told.push(if before == NONE { 1.0 } else { told[before.to_u64()] })
         if before != NONE { continue }
         s.new.push(s.told.len().to_u32() - 1)
-        ask.push(Ask { p: s.at.transform_point3(s.h.pos[i].add(s.h.pos[j]).scale(0.5)), n: s.at.transform_vector3(s.h.nrm[i].add(s.h.nrm[j]).normalize_or_zero()), open: 1.0 })
+        ask.push(Ask { p: s.at.transform_point3(s.h.pos[i].add(s.h.pos[j]).scale(0.5)), n: s.at.transform_vector3(s.h.nrm[i].add(s.h.nrm[j]).normalize_or_zero()), open: 1.0, seen: 0 })
     }
 }
 /// Cuts the edges whose middles are lighter or darker than their ends say. False when there were none.
@@ -694,9 +703,8 @@ fn Kit.hulls_on(k: Kit, corners: u32, mut tape: Tape) -> Vec<geo.Mesh> {
         if p.body.faces() == 0 { continue }
         let q = [w[i].transform_point3(v) for v in p.body.p]
         let s = tape.shape() ?? {
-            let t0 = std.perf.now_ns()
             let h = hull(q, corners)
-            tape.note(h, std.perf.now_ns() - t0)
+            tape.note(h, hull_work(q.len(), h.p.len()))
             h
         }
         out.push(s.to_mesh(p.name, 1.0))
