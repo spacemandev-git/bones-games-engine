@@ -1,0 +1,80 @@
+namespace model
+
+// Building a model in an art style: which faces and edges it gets, what its materials keep, and how our own pictures of it are drawn. Light steps
+// and lines belong to a picture; a model file cannot hold them.
+
+/// The parts of a recipe in an art style. `choice` holds the styles there are and what project, collection and command line ask for; the recipe may
+/// ask for one too, with `style art=low-poly`. When nobody does, the model is the same as from `build`. `Kit.art` says what it became.
+pub fn build_in(r: Recipe, choice: style.Choice) -> Kit needs { std.tasks.Tasks } fails { Bad } { build_with(r, choice)? }
+/// Recipe text to parts in an art style; `settings` as in `build_text`.
+pub fn build_text_in(text: str, settings: str, choice: style.Choice) -> Kit needs { std.tasks.Tasks } fails { Bad } {
+    let r = parse_recipe(text)?
+    if !settings.trim().is_empty() { r.set(settings)? }
+    build_with(r, choice)?
+}
+fn of_art(key: str) -> bool { key == "art" || style.keys().contains(key) }
+/// The lines that are run: a style's own settings were read before the first of them.
+fn without_art(l: Line) -> Line {
+    let q = l.clone()
+    if q.verb == "style" { q.args.retain({ a => !of_art(a.key) }) }
+    q
+}
+fn styled(r: Recipe) -> bool {
+    for l in r.lines { if l.verb == "style" { for a in l.args { if of_art(a.key) { return true } } } }
+    false
+}
+/// Settles which style counts, after the params are known and before anything is built.
+fn Builder.choose(mut b: Builder, r: Recipe, choice: style.Choice) fails { Bad } {
+    let pick = style.Pick {}
+    let no: u32 = 0
+    for l in r.lines { if l.verb == "style" { for a in l.args { if of_art(a.key) {
+        no = l.no
+        let v = b.eval(a.value, l.no)?
+        let t = if v is .Text { v: x } { x.clone() } else if v is .Word { v: x } { x.clone() } else if v is .Num { v: x } { digits(x) } else if numbers(v) is .Some(n) { "(${std.text.join([digits(x) for x in n], ",")})" } else { "" }
+        if a.key == "art" { pick.call(t) catch { style.Bad { text } => fail fault(l.no, text) } } else {
+            if style.ROLES.split(" ").contains(a.key) {
+                let .Some(c) = colour(t) else { fail fault(l.no, "`${brief(t)}` is no colour; use a word such as red, teal, cream or a code such as #c04020") }
+                t = style.hex(byte(geo.to_srgb(c.x)).to_u32() << 16 | byte(geo.to_srgb(c.y)).to_u32() << 8 | byte(geo.to_srgb(c.z)).to_u32())
+            }
+            pick.own.push((a.key.clone(), t))
+        }
+    } } } }
+    let got = choice.settle(pick) catch { style.Bad { text } => fail if no > 0 && choice.command.is_empty() { fault(no, text) } else { Bad { text } } }
+    let .Some(art) = got else { return }
+    b.v = art.v.clone()
+    b.kit.art = .Some(art)
+}
+/// A colour word, code, or in a style a role such as `main`.
+fn Builder.colour_of(b: Builder, word: str) -> Option<math.Vec3> {
+    if b.kit.art is .Some(a) { if a.role(word) is .Some(c) { return colour(style.hex(c)) } }
+    colour(word)
+}
+fn unstyled(role: str) -> str { "`$role` is a colour that an art style gives, and no style is named; write `style art=low-poly` at the top, or a code such as #c04020" }
+fn no_colour(b: Builder, word: str) -> str {
+    if b.kit.art is .None && style.ROLES.split(" ").contains(word) { return unstyled(word) }
+    "`${word}` is no colour; use a word such as red, teal, cream or a code such as #c04020"
+}
+/// As many sides of a whole circle as the style allows, where the recipe names none.
+fn Builder.few(b: Builder, n: u32) -> u32 { if b.v.sides > 0 { std.num.min(n, b.v.sides) } else { n } }
+/// What a style does to a model that is built: flat faces, and materials within its limits.
+fn Builder.dress(mut b: Builder) {
+    if b.kit.art is .None { return }
+    let v = b.v.clone()
+    if !v.smooth { for p in mut b.kit.parts { p.smooth = 0.0 } }
+    for f in mut b.kit.finishes {
+        let was = f.mat.rough
+        f.mat.rough = std.f32.clamp(was, v.rough_low, v.rough_high)
+        f.mat.metal = std.f32.clamp(f.mat.metal, v.metal_low, v.metal_high)
+        // A coat of lacquer shines, whatever lies under it.
+        if f.mat.rough > was + 0.2 { f.mat.clearcoat = 0.0 }
+        if v.pattern < 0.5 { f.pattern = .Plain }
+        f.wear *= v.pattern
+        f.uneven *= v.pattern
+    }
+}
+/// How our pictures draw a model of this style; nothing when it asks for no steps and no lines.
+pub fn ink_of(a: style.Art) -> Option<Ink> {
+    let v = a.v
+    if v.steps == 0 && v.line <= 0.0 && v.inner <= 0.0 { return .None }
+    .Some(Ink { steps: v.steps, shade: v.shade, line: v.line, inner: v.inner, color: colour(style.hex(v.ink)) ?? math.Vec3.ZERO, hatch: if v.hatch > 0.0 { 10.0 - 6.0 * v.hatch } else { 0.0 } })
+}

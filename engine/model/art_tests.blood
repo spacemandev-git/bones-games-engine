@@ -1,0 +1,69 @@
+namespace model
+
+const TONES: str = "ground=#808080 paper=#ffffff ink=#101010 main=#e03030 second=#3060d0 accent=#ffcc30 light=#ffffff dark=#000040"
+fn art_shelf(command: str) -> style.Choice {
+    let c = style.Choice {}
+    for t in ["style folded version=1\nfor 3d\n$TONES\nnormals=flat bevel=0 sides=8 rough=(0.7,1) metal=(0,0.1) pattern=0", "style inked version=1\nfor 3d\n$TONES\nsteps=3 line=2 inner=1 shade=0.5", "style sheets version=1\nfor 3d\n$TONES\nlayer=5"] {
+        c.add(style.parse(t) catch { style.Bad { text } => {
+            assert text.is_empty()
+            continue
+        } })
+    }
+    c.command = style.pick(command) catch { style.Bad { .. } => style.Pick {} }
+    c
+}
+fn made(text: str, command: str) -> Kit needs { std.tasks.Tasks } {
+    build_text_in(text, "", art_shelf(command)) catch { Bad { text: why } => {
+        assert why.is_empty()
+        Kit {}
+    } }
+}
+const POST: str = "post: cylinder 0.3 1 mat=oak\ncap: ball 0.3 on=post color=#208040"
+
+test "a model without a style is the same, whatever styles there are" { provide { std.tasks.PoolTasks } {
+    let (a, b) = (build_text(POST, "")?, made(POST, ""))
+    assert b.art is .None && a.solid().p.view_of() == b.solid().p.view_of() && a.finishes[0].mat.rough == b.finishes[0].mat.rough
+    assert made("$POST\nstyle art=folded", "none").solid().p.view_of() == a.solid().p.view_of()
+} }
+test "a style changes faces, edges and materials, and leaves a colour of the recipe's own" { provide { std.tasks.PoolTasks } {
+    let (a, b) = (made(POST, ""), made("style art=folded\n$POST", ""))
+    assert b.solid().faces() < a.solid().faces() / 2 && b.parts[0].smooth == 0.0
+    assert b.finishes[0].mat.rough >= 0.7 && b.finishes[0].pattern is .Plain && b.finishes[0].wear == 0.0
+    let (x, y) = (b.finishes[1].mat.albedo, colour("#208040") ?? math.Vec3.ZERO)
+    assert x.distance(y) < 0.0001
+    // Sides that a recipe names stay.
+    assert made("style art=folded\na: cylinder 0.3 1 sides=24", "").solid().p.len() == 48
+} }
+test "roles are colours, what has no look gets the first of them, and settings count last on the command line" { provide { std.tasks.PoolTasks } {
+    let k = made("style art=inked main=#00ff00\na: box 1\nb: box 1 color=accent\nc: box 1 color=main\nd: box 1 mat=oak", "")
+    let green = colour("#00ff00") ?? math.Vec3.ZERO
+    assert k.finishes[0].mat.albedo.distance(green) < 0.0001 && k.finishes[1].mat.albedo.distance(colour("#ffcc30") ?? green) < 0.0001
+    let .Some(oak) = finish("oak") else { assert false }
+    assert k.finishes[2].mat.albedo.distance(oak.mat.albedo) < 0.0001
+    let q = made("style art=inked main=#00ff00\na: box 1", "main=#0000ff")
+    assert q.finishes[0].mat.albedo.distance(colour("#0000ff") ?? green) < 0.0001
+} }
+test "a style with steps or lines gives ink for pictures, others none" { provide { std.tasks.PoolTasks } {
+    let .Some(a) = made("style art=inked line=3\na: box 1", "").art else { assert false }
+    let .Some(i) = ink_of(a) else { assert false }
+    assert i.steps == 3 && i.line == 3.0 && i.inner == 1.0 && i.hatch == 0.0
+    let .Some(b) = made("style art=folded\na: box 1", "").art else { assert false }
+    assert ink_of(b) is .None
+} }
+test "sheets of a style with layers lie apart" { provide { std.tasks.PoolTasks } {
+    let t = "a: box (1,0.1,1) bevel=0\nb: box (0.5,0.1,0.5) on=a bevel=0"
+    let (p, q) = (made(t, "").bounds(), made(t, "sheets").bounds())
+    assert (q.max.y - p.max.y - 0.05).abs() < 0.0001
+} }
+test "mistakes with the style of a model say what to do" { provide { std.tasks.PoolTasks } {
+    for q in [("a: box 1 color=main", "line 1: `main` is a colour that an art style gives"), ("style art=foldet\na: box 1", "line 1: there is no style `foldet`; did you mean `folded`?"), ("style art=folded sides=2\na: box 1", "line 1: sides is 0 or 3 to 128"), ("style main=red\na: box 1", "no style is named")] {
+        let t = try { build_text_in(q.0, "", art_shelf(""))?.name } catch { Bad { text } => text }
+        assert t.contains(q.1)
+    }
+} }
+test "a style's name with a hyphen and a version is one word, and prints as such" {
+    let r = parse_recipe("style art=cut-paper@2 seed=3\na: box 1")?
+    assert r.print().contains("art=\"cut-paper@2\" seed=3") && parse_recipe(r.print())?.print() == r.print()
+    // Elsewhere it is still a calculation.
+    assert parse_recipe("a: box 1 at=(3-2,0,0)")?.print().contains("3-2") || parse_recipe("a: box 1 at=(3-2,0,0)")?.print().contains("3 - 2")
+}
