@@ -8,12 +8,15 @@
 // `blood test engine/geo` runs geo's tests and those of everything that uses geo; here `geo` means its own, and every test runs once.
 // Tests are built with optimisation: they then take a sixth of the time, which more than pays for the building, and still trap on overflow and bounds.
 // The packages are dealt to a few compilers. Each has its own store (BLOOD_DB) in .blood/test, for two builds in one store cancel each other.
+// On Windows the packages make many short lists and a store is slow to fill, so each compiler there takes the store that is free.
+import './windows.mjs'
 import { spawn, execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync, openSync, closeSync } from 'node:fs'
 import { availableParallelism, freemem, totalmem } from 'node:os'
 import { join } from 'node:path'
 
-const ROOT = join(import.meta.dirname, '..'), OUT = join(ROOT, 'build/test'), t0 = Date.now(), GB = 2 ** 30
+// Windows: see tools/windows.mjs. A command line there holds 32,767 characters, so fewer tests go into one call.
+const WIN = process.platform === 'win32', ROOT = join(import.meta.dirname, '..'), OUT = join(ROOT, 'build/test'), t0 = Date.now(), GB = 2 ** 30
 process.chdir(ROOT)
 const stop = (why, code = 2) => { console.error(why); process.exit(code) }
 const flags = {}, names = []
@@ -128,7 +131,7 @@ const cost = p => { const t = p.tests.map(n => times[n] ?? (drawing.has(n) ? 200
 function deal(list, n, label) {
   // Blood reports results at the end of the invocation. Give large suites separate logs and deadlines
   // even on a machine with room for only one compiler. Keep each package together.
-  const groups = Math.max(n, Math.ceil(list.reduce((sum, p) => sum + p.tests.length, 0) / 550))
+  const groups = Math.max(n, Math.ceil(list.reduce((sum, p) => sum + p.tests.length, 0) / (WIN ? 200 : 550)))
   const lanes = Array.from({ length: Math.min(groups, list.length) }, () => ({ ms: 0, list: [] }))
   for (const p of list.toSorted((a, b) => cost(b) - cost(a) || (a.name < b.name ? -1 : 1))) { const l = lanes.reduce((a, b) => b.ms < a.ms ? b : a); l.ms += cost(p); l.list.push(p) }
   return lanes.map((l, i) => { const tests = l.list.flatMap(p => p.tests); return { name: `${label}${i + 1}`, tests, guess: 6 + l.ms / 1000, says: l.list.map(p => p.name).join(' '),
@@ -146,7 +149,7 @@ mkdirSync(OUT, { recursive: true }); const lock = join(OUT, 'running'), alive = 
 try { const p = +readFileSync(lock, 'utf8'); if (p && alive(p)) stop(`process ${p} is testing in this checkout already`) } catch { }
 writeFileSync(lock, `${process.pid}`); process.on('exit', () => rmSync(lock, { force: true }))
 
-const read = j => { try { return readFileSync(j.log, 'utf8') } catch { return '' } }, passed = new Set(), tail = (s, n) => s.trim().split('\n').slice(-n).map(l => l.slice(0, 300)).join('\n')
+const read = j => { try { return readFileSync(j.log, 'utf8').replaceAll('\r\n', '\n') } catch { return '' } }, passed = new Set(), tail = (s, n) => s.trim().split('\n').slice(-n).map(l => l.slice(0, 300)).join('\n')
 /// What is wrong with a run of `blood test`, or ''. Every test must have been run and passed.
 function judged(j) {
   // A few tests pretend several threads and take their steps in turn, which only Blood's virtual machine can do. It refuses them here and names them, so they get a run of their own.
@@ -160,7 +163,7 @@ function judged(j) {
   for (const n of ran) passed.add(n)
   // The compiler leaves out a name it does not know without a word.
   const fine = turns.size ? !new RegExp(`refused=(?!${turns.size}$)`, 'm').test(s) && /^listed=.* failed=0 /m.test(s) : !j.code && /^ok listed=/m.test(s)
-  if (turns.size) { const tests = [...turns]; queue.push({ name: `${j.name}-vm`, db: j.name, says: 'steps in turn', tests, guess: 60, run: ['tools/blood', 'test', '--engine', 'vm', '--exact', '--timeout', '120', '--slowest', '9999', ...tests.flatMap(t => ['-k', t])], judge: judged }) }
+  if (turns.size) { const tests = [...turns]; queue.push({ name: `${j.name}-vm`, db: WIN ? undefined : j.name, says: 'steps in turn', tests, guess: 60, run: ['tools/blood', 'test', '--engine', 'vm', '--exact', '--timeout', '120', '--slowest', '9999', ...tests.flatMap(t => ['-k', t])], judge: judged }) }
   const lost = bad.length || !fine ? [] : j.tests.filter(t => !ran.has(t) && !turns.has(t)); if (lost.length) return `these did not run: ${lost.join('; ')}`
   return bad.length ? bad.join('\n') : fine ? '' : tail(s, 12)
 }
@@ -170,6 +173,7 @@ function lint(j) { const s = read(j).split('\n').filter(l => /: (error|warning|a
 const running = new Set()
 /// Stops programs with everything they started; games and browsers lead process groups of their own.
 function end(pids) {
+  if (WIN) { for (const p of pids) try { execFileSync('taskkill', ['/T', '/F', '/PID', `${p}`], { stdio: 'ignore' }) } catch { } return }
   const kids = execFileSync('ps', ['-A', '-o', 'pid=,ppid='], { encoding: 'utf8' }).trim().split('\n').map(l => l.trim().split(/\s+/).map(Number))
   for (const p of closure(pids, p => kids.filter(k => k[1] === p).map(k => k[0]))) try { process.kill(p, 'SIGKILL') } catch { }
 }
@@ -195,6 +199,7 @@ await new Promise(done => {
     for (let k = 0; k < queue.length && slots;) {
       const j = queue[k]
       if (j.card && !cards || j.tests && !testing) { k++; continue }
+      if (WIN && j.tests) j.db ??= ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight'].find(d => ![...running].some(r => r.db === d))
       queue.splice(k, 1); slots--; if (j.card) cards--; if (j.tests) testing--
       run(j).then(() => { slots++; if (j.card) cards++; if (j.tests) testing++; next() })
     }
