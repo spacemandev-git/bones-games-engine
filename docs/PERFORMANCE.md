@@ -7,7 +7,7 @@ What a game should reach, how to find out what holds it up, and what to do about
 3. [What is usually slow, and what to do](#what-is-usually-slow-and-what-to-do). Change one thing, then measure again.
 4. [Quality](#quality), [loading](#loading), [size](#size) and [the worker](#the-game-in-a-worker): what the engine does by itself, and what it costs.
 
-[0.5.1 beside 0.5.0](#051-beside-050) says what an update brings, and what it costs. [The five demos in 0.5](#the-five-demos-in-05) has the numbers of the web site's demos, and those [beside three.js](#beside-threejs).
+[0.6.0 beside 0.5.0](#060-beside-050) says what an update brings, and what it costs. [The five demos in 0.5](#the-five-demos-in-05) has the numbers of the web site's demos, and those [beside three.js](#beside-threejs).
 At the end: [what was measured before 0.5](#what-was-measured-before-05), and [the format of `perf()`](#the-format-of-perf) for programs that read it.
 
 Games named here that are not in `games/` are in [v0.4.0](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games).
@@ -22,9 +22,9 @@ Aims, not measurements: a game in Chrome on an Apple M4.
 | Page thread | under 4 ms of a frame |
 | Climbing | no pause over 33 ms when the quality changes |
 
-## 0.5.1 beside 0.5.0
+## 0.6.0 beside 0.5.0
 The twelve games that `tools/bones new` makes for one machine, not touched, each built with both versions. 25 December 2026, a DGX Spark (Linux arm64, 20 cores, NVIDIA GB10), Chromium, 1280x720. The middle of three; 0.5.0 (5338247d) stands left of the arrow and
-0.5.1 right of it, as it was at 507f187d, before its last pieces were joined. **Bold** is worse than before. A difference of a few hundredths of a millisecond may be chance.
+0.6.0 right of it, as it was at 507f187d, before its last pieces were joined. **Bold** is worse than before. A difference of a few hundredths of a millisecond may be chance.
 
 | Game | First picture, second visit, s | The thread that draws, ms a frame | The graphics card, ms a frame |
 | --- | --- | --- | --- |
@@ -48,7 +48,7 @@ The twelve games that `tools/bones new` makes for one machine, not touched, each
 
 Other machines, with the finished version:
 
-- TO MEASURE: MacBook (M4 Max), Chrome, Safari's engine and Firefox: five starters and the five demos, 0.5.0 beside 0.5.1.
+- TO MEASURE: MacBook (M4 Max), Chrome, Safari's engine and Firefox: five starters and the five demos, 0.5.0 beside 0.6.0.
 - TO MEASURE: Windows 10, RTX 5080: the same in Chrome, Edge and Firefox. Browsers there compile shaders the longest, so there the start matters most.
 - TO MEASURE: Firefox on Linux with everything joined. [What its new order of shaders brings](#firefox-first-what-is-drawn) was measured alone.
 - TO MEASURE: a screen of 120 Hz, with a game that cannot draw every picture there. Its even pace was tried with made-up clocks so far.
@@ -77,7 +77,7 @@ Recorded for a minute after the climb, `show_isle`, `dogfight` and `show_players
 Safari itself was tried with an earlier build (9d8475a8) at an address it had never seen, while other programs used the Mac: the five demos were live after 2.8 to 8.0 s at the first visit, `show_isle` and `dogfight` the slowest,
 and after 1.5 to 2.9 s at the second. There too the system may have had some of the shaders. In Safari's engine `dogfight` goes down to Low by itself after 3 to 5 s.
 
-TO MEASURE: this table with 0.5.1, on the same two machines.
+TO MEASURE: this table with 0.6.0, on the same two machines.
 
 All that was seen: [Windows](perf/windows-browsers.md), [Safari](perf/safari-mac.md).
 
@@ -118,7 +118,7 @@ Bones is held at High here, so that both draw the same. As people get it, it beg
 6. The mean of four moments of the fight that both sides hold still, so not the ten seconds beside it.
 7. No verdict: left to itself, one side is about three seconds further in the fight than the other, so the two do not do the same work.
 
-TO MEASURE: these tables with 0.5.1 beside the same three.js games.
+TO MEASURE: these tables with 0.6.0 beside the same three.js games.
 
 **Bytes and memory**, in MB:
 
@@ -260,7 +260,7 @@ So it is the frames that pile up which make a write wait, and Bones [holds those
 **Quality** is `app.Quality` (`engine/app/quality.blood`): `tier` 0 low, 1 medium, 2 high, 3 ultra, and `scale`, the share of the pixels. It begins low
 in a browser and climbs. `BONES_QUALITY=0..3` holds a tier, `auto` lets it look for one. No game measures by itself.
 
-How it decides is in [app](../engine/app/README.md#quality). Since 0.5.1 it also tries a better picture after some calm seconds, whatever the timers say, and goes back in one step; everything measured below is from before that. What the tiers cost on an NVIDIA GB10, natively, held one after the other: the least milliseconds of a whole picture on the graphics card,
+How it decides is in [app](../engine/app/README.md#quality). Since 0.6.0 it also tries a better picture after some calm seconds, whatever the timers say, and goes back in one step; everything measured below is from before that. What the tiers cost on an NVIDIA GB10, natively, held one after the other: the least milliseconds of a whole picture on the graphics card,
 of 90 to 150 pictures, on a machine that other programs used too.
 
 | | Low | Medium | High | Ultra |
@@ -343,9 +343,9 @@ With the first picture of dogfight, starter and village trees, grass or rocks ma
 
 <a id="firefox-first-what-is-drawn"></a>
 
-**Firefox, first what is drawn.** Firefox makes pipelines one after the other. Since 0.5.1 a game there makes first what something is drawn with. Two rounds of trials on Linux with an RTX 5090 and Firefox 162, without a window, a new profile for every visit.
+**Firefox, first what is drawn.** Firefox makes pipelines one after the other. Since 0.6.0 a game there makes first what something is drawn with. Two rounds of trials on Linux with an RTX 5090 and Firefox 162, without a window, a new profile for every visit.
 
-The untouched starters and `dogfight` with the way that is in 0.5.1, first visit, seconds to the first picture:
+The untouched starters and `dogfight` with the way that is in 0.6.0, first visit, seconds to the first picture:
 
 | | start_tiles | start_side | start_blocks | starter | dogfight |
 | --- | --- | --- | --- | --- | --- |
@@ -371,8 +371,8 @@ Now pictures run for 0.15 s between two such stops, and what only computes is ma
   just because that code runs once, it runs in Chrome's first, plain translation unless a better one was kept. A second visit with the code kept instead of not: `show_players` shows its first picture after 0.87 instead of 1.01 s and `dogfight` after 0.78 instead of 0.94
   (0.5.0, Chrome 148, Linux, RTX 5090, three pairs in turns). Now the page hands on the answer itself and counts the bytes on a copy ([a page of your own](../engine/rhi/README.md#a-page-of-your-own)).
 - **The graphics card.** Adapter and device take 0.3 s here, and the game file comes in beside them.
-- **Shaders** are the largest part of a first visit. dogfight has 130 pipelines in 68 shaders of 2.5 MB, of which the browser gets 1.25 since 0.5.1. Their compile times add up to 12.6 s, shared out among the browser's threads.
-- **The world**, built in one go on the page thread: 1.8 s for dogfight with four threads, 0.4 s and a frame of 0.4 s for the players, nothing worth naming in the other three. Since 0.5.1 no sound is made before the first picture, and a level brings along what its model recipes had to work out for longest (`tools/build-web.sh` writes it beside the scene).
+- **Shaders** are the largest part of a first visit. dogfight has 130 pipelines in 68 shaders of 2.5 MB, of which the browser gets 1.25 since 0.6.0. Their compile times add up to 12.6 s, shared out among the browser's threads.
+- **The world**, built in one go on the page thread: 1.8 s for dogfight with four threads, 0.4 s and a frame of 0.4 s for the players, nothing worth naming in the other three. Since 0.6.0 no sound is made before the first picture, and a level brings along what its model recipes had to work out for longest (`tools/build-web.sh` writes it beside the scene).
 
 ### What was done
 1. Pipelines are asked for as soon as the game names them, and made beside the building of the world instead of after it. Chrome holds such requests back until a frame ends, unless something is submitted.
@@ -383,7 +383,7 @@ Now pictures run for 0.15 s between two such stops, and what only computes is ma
 5. `terrain`: fine ground is a shader of its own, for the plain one had to carry it.
 6. Building worlds: shade of all parts of a model shared out at once, four corners of noise at a time, `thermal` and rivers with fewer checks, sounds on all threads, no fonts read twice, no characters copied.
    All of it gives the same bits as before.
-7. The game's file is asked for and compiled by the page from the first moment on, while the worker starts and gets its graphics card, and then handed over. Since 0.5.1 it is asked for beside `host.js`, no longer after it: 0.08 to 0.09 s sooner on a first visit with 50 Mbit/s and 20 ms to the server.
+7. The game's file is asked for and compiled by the page from the first moment on, while the worker starts and gets its graphics card, and then handed over. Since 0.6.0 it is asked for beside `host.js`, no longer after it: 0.08 to 0.09 s sooner on a first visit with 50 Mbit/s and 20 ms to the server.
 8. Firefox makes pipelines strictly one after the other, and its pictures stand still meanwhile. So there only those are made that something is drawn with ([above](#firefox-first-what-is-drawn)). Once the game runs, what is marked
    `//#later` is left out there too, and made one at a time with pauses, and so is what computes.
 9. A game that opens no scene in any of its files does not compile what draws scenes, effects and ponds: `start_tiles` makes 10 pipelines instead of 66. A game with a sky of its own compiles four fewer.
@@ -402,7 +402,7 @@ Other systems have no such limit, and whether it would help them was not measure
 
 ### What did not help
 - Dropping unused functions from shaders in `host.js` helped little: 2.5 MB of WGSL became 1.25 MB, and the first picture came no sooner (dogfight, Chrome on Linux with an empty driver store: 2.20 and 2.16 s; the last pipeline 3.8 and 3.6 s). The compilers do that well themselves.
-  A later trial on 0.5.0 saw 1.99 and 1.82 s. `host.js` does it all the same since 0.5.1, as it costs next to nothing (4 to 20 ms for all shaders of a game) and shows equal pipelines: a second `vfx.Vfx` makes none.
+  A later trial on 0.5.0 saw 1.99 and 1.82 s. `host.js` does it all the same since 0.6.0, as it costs next to nothing (4 to 20 ms for all shaders of a game) and shows equal pipelines: a second `vfx.Vfx` makes none.
 - More than four threads: 4.25 s for voyage's world with four, 3.9 to 4.0 with eight.
 - A small pipeline made while the file still comes, to wake the compiler: nothing.
 - Four, eight or sixteen spare pipelines at a time beside a loading screen: no difference in show_sprites and show_worlds.
@@ -421,7 +421,7 @@ A browser fetches and compiles all of `game.wasm` before the first picture. `too
    Small maths in the inmost loops says `@inline(always)`, which is copied at any limit. `@inline` is not enough.
 3. **No tools of the workshop.** What only runs natively (recordings, reloading a changed level) stands behind `std.os.target() is .Wasm`.
 
-The files at 9f0e2142. At 653907f4 `start_third` had 7.5 MB, the starter 5.3 and `show_isle` 3.2; at 98fd6e48, on the way to 0.5.1, `start_third` 7.8 (3.0 with gzip), the starter 5.5 (2.1) and `start_tiles` 2.1 (0.8).
+The files at 9f0e2142. At 653907f4 `start_third` had 7.5 MB, the starter 5.3 and `show_isle` 3.2; at 98fd6e48, on the way to 0.6.0, `start_third` 7.8 (3.0 with gzip), the starter 5.5 (2.1) and `start_tiles` 2.1 (0.8).
 
 | `game.wasm`, MB | Before | Now |
 | --- | --- | --- |

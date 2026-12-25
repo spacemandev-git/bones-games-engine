@@ -8,7 +8,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ## [Unreleased]
 
-0.5.1 makes games faster without a change to them, and gives you more to make them with. Build your game again and it has the first part:
+0.6.0 makes games faster without a change to them, and gives you more to make them with. Build your game again and it has the first part:
 
 * in a browser the first picture comes sooner in eleven of the twelve games that `tools/bones new` makes, by 6 to 32 % at a second visit, and on a first visit in all twelve;
 * nine of the twelve need less of the graphics card, by 2 to 17 %, and nine less of the thread that draws, by 1 to 20 %;
@@ -16,7 +16,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 New to work with: a game of your own from an empty beginning (`bones new NAME --kind third --empty`), a plan from an idea in your own words (`bones guide "…"`), what a package offers in one page (`bones api kit`), cards and icons from text, art styles, and models whose parts keep their names in other programs.
 
-What it costs: the files that a browser loads are 1 to 5 % larger. `start_blocks` shows its first picture 0.05 s later at a second visit, and the thread that draws needs 0.01 to 0.06 ms a frame more in `start_blocks`, `start_first` and `start_top`; the graphics card needs 0.01 ms more in `start_tiles`. `start_world` still stands for about 0.28 s when its land comes in. [All twelve, before and after](docs/PERFORMANCE.md#051-beside-050): one Linux machine with an NVIDIA GB10, in Chromium.
+What it costs: the files that a browser loads are 1 to 5 % larger. `start_blocks` shows its first picture 0.05 s later at a second visit, and the thread that draws needs 0.01 to 0.06 ms a frame more in `start_blocks`, `start_first` and `start_top`; the graphics card needs 0.01 ms more in `start_tiles`. `start_world` still stands for about 0.28 s when its land comes in. [All twelve, before and after](docs/PERFORMANCE.md#060-beside-050): one Linux machine with an NVIDIA GB10, in Chromium.
 
 A game written for 0.5.0 needs no change, but for the rare cases that the new Blood refuses. They stand first, with how to update and what comes out differently.
 
@@ -66,7 +66,7 @@ A game written for 0.5.0 needs no change, but for the rare cases that the new Bl
   - `gfx.Frame.shadow_mb`: how many MB the shadow maps hold now. `kept`: results that took long, kept in a file under a key of all that they were made from.
 
 ### Faster
-Nothing to do for any of it but to build again. Times are of one machine, named beside them; each was measured alone, before all was joined. The joined version is in [docs/PERFORMANCE.md](docs/PERFORMANCE.md#051-beside-050).
+Nothing to do for any of it but to build again. Times are of one machine, named beside them; each was measured alone, before all was joined. The joined version is in [docs/PERFORMANCE.md](docs/PERFORMANCE.md#060-beside-050).
 
 - **Starting in a browser**
   - Chrome keeps the compiled game from one visit to the next, on the site and in every release that `tools/pack.sh` makes: `show_players` shows its first picture 0.1 s sooner at a second visit.
