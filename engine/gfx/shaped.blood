@@ -295,28 +295,64 @@ fn Frame.fill_store(mut f: Frame) needs { rhi.Host } {
     f.store.sent_profiles = f.store.profiles.len()
     f.store.sent_pictures = f.store.pictures.len()
 }
-/// `AREA_TABLE` as the shader reads it: three texels hold the four corners of a cell, six half floats each.
-fn lobe_texels() -> Vec<u8> {
-    let words: Vec<u32> = Vec.with_capacity(3072)
+/// The half floats of `AREA_TABLE`, 32 rows of 32 cells of six.
+fn area_halves() -> Vec<u32> {
+    let out: Vec<u32> = Vec.with_capacity(6144)
     let half: u32 = 0
     let n: u32 = 0
-    let low: u32 = 0
     for i in 0..AREA_TABLE.len() {
         let c = AREA_TABLE.byte(i).to_u32()
         let d: u32 = if c >= 48 && c < 58 { c - 48 } else if c >= 97 && c < 103 { c - 87 } else { continue }
         half = half * 16 + d
         n += 1
         if n % 4 == 0 {
-            if n % 8 == 0 { words.push(low | (half << 16)) } else { low = half }
+            out.push(half)
             half = 0
         }
     }
+    out
+}
+/// What a half float of the table is expected to be, from the cells to the left, above and between them.
+fn area_guess(h: [u32], i: u64) -> u32 {
+    let (left, up) = (i / 6 % 32 > 0, i >= 192)
+    if left && up { (h[i - 6] + h[i - 192] + 65536 - h[i - 198]) & 0xffff } else if left { h[i - 6] } else if up { h[i - 192] } else { 0 }
+}
+/// The table as a game carries it, worked out while Blood compiles: how far each half float is from its guess, high bytes and low bytes apart. Half as long as
+/// the text, and gzip makes 5.5 kB of it instead of 12.6.
+const AREA_BYTES: Vec<u8> = area_bytes()
+fn area_bytes() -> Vec<u8> {
+    let h = area_halves()
+    let out: Vec<u8> = Vec.filled(h.len() * 2, 0u8)
+    for i in 0..h.len() {
+        let d = (h[i] + 65536 - area_guess(h, i)) & 0xffff
+        let z = if d >= 32768 { (65536 - d) * 2 - 1 } else { d * 2 }
+        let at = i % 6 * 2048 + i / 6
+        out[at] = (z >> 8).to_u8()
+        out[at + 1024] = (z & 255).to_u8()
+    }
+    out
+}
+fn area_read() -> Vec<u32> {
+    let h: Vec<u32> = Vec.with_capacity(6144)
+    for i in 0..6144u64 {
+        let at = i % 6 * 2048 + i / 6
+        let z = AREA_BYTES[at].to_u32() << 8 | AREA_BYTES[at + 1024].to_u32()
+        let d = if z & 1 == 1 { 65536 - (z + 1) / 2 } else { z / 2 }
+        h.push((d + area_guess(h, i)) & 0xffff)
+    }
+    h
+}
+/// `AREA_TABLE` as the shader reads it: three texels hold the four corners of a cell, six half floats each.
+fn lobe_texels() -> Vec<u8> {
+    let h = area_read()
+    let words = [h[i * 2] | h[i * 2 + 1] << 16 for i in 0..h.len() / 2]
     let out = std.bytes.Bytes.with_capacity(31 * 93 * 16)
     for y in 0..31u64 { for x in 0..31u64 { for k in 0..4u64 { for j in 0..3u64 { out.push_u32_le(words[((y + k / 2) * 32 + x + k % 2) * 3 + j]) } } } }
     std.bytes.Bytes.into_vec(move out)
 }
 
 test "the table of highlights is whole" {
+    assert area_halves().len() == 6144 && area_read() == area_halves()
     let b = lobe_texels()
     assert b.len() == 31 * 93 * 16
     // The first entry is a mirror seen from straight above: 1, 0, 0, twice the square of the least roughness, and all light sent on.
