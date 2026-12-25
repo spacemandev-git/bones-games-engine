@@ -1,0 +1,197 @@
+namespace studio
+
+// Lists of variants: one recipe of a model, many pictures in one sheet or many files. `art.variants` says how a list is written.
+
+/// What a list and a recipe come to: the same settings are built and baked once, however many views they are seen from.
+struct Order { recipe: model.Recipe, who: Vec<u64> }
+/// What one order gave: a picture for every one of its variants, or one file.
+struct Done { shots: Vec<sprite.Art> = [], bytes: Vec<u8> = [], text: str = "", fault: str = "" }
+/// Pictures of `w` x `h` with a view for every variant, or files with levels of detail.
+struct Job { files: bool = false, views: Vec<model.View> = [], w: u32 = 0, h: u32 = 0, ratios: str = "", atlas: str = "" }
+/// `own_view`: the recipe has a parameter named `view`, which then goes to the recipe.
+struct Plan { list: Vec<art.Variant>, orders: Vec<Order>, views: Vec<model.View>, own_view: bool }
+const FAULTS: u64 = 12
+
+fn params_of(r: model.Recipe) -> Vec<str> { [p.0.clone() for p in r.params()] }
+/// Names of the recipe's own materials, which are its palette.
+fn palette_of(lines: [model.Line], mut out: Vec<str>) {
+    for l in lines {
+        if l.verb == "material" && !out.contains(l.name) { out.push(l.name.clone()) }
+        palette_of(l.body, mut out)
+    }
+}
+fn paint(mut lines: [model.Line], name: str, color: str) {
+    for l in mut lines {
+        if l.verb == "material" && l.name == name {
+            l.args.retain({ a => a.key != "color" })
+            l.args.push(model.Arg { key: "color", value: model.Expr.Text { v: color.clone() } })
+        }
+        paint(mut l.body, name, color)
+    }
+}
+/// The recipe with the settings of one variant.
+fn dressed(r: model.Recipe, v: art.Variant, file: str, params: [str]) -> model.Recipe fails { art.Error } {
+    let out = r.clone()
+    for s in v.settings {
+        let known = false
+        for p in params { if p == s.key { known = true } }
+        if known {
+            out.set("${s.key}=${s.raw}") catch { model.Bad { text } => fail v.fault(file, "${s.key}: ${if text.contains("``") { "write several numbers in brackets, such as (1,2)" } else { text.replace("line 0: ", "") }}") }
+        } else if s.key != "view" {
+            if model.colour(s.value).is_none() { fail v.fault(file, "${s.key}: \"${s.value}\" is no colour; use a word such as red, teal, cream or a code such as #c04020") }
+            paint(mut out.lines, s.key, s.value)
+        }
+    }
+    out
+}
+fn view_of(text: str) -> Option<model.View> {
+    let v = model.view_named(text)?
+    if v.yaw.is_finite() && v.pitch.is_finite() { .Some(v) } else { .None }
+}
+/// Reads the recipe and the list. Everything that is wrong with the list is told at once.
+fn plan(recipe: str, file: str, set: str, view: str) -> Plan needs { std.sys.Fs } fails { art.Error } {
+    let r = try {
+        let r = model.parse_recipe(read(recipe))?
+        if !set.trim().is_empty() { r.set(set)? }
+        r
+    } catch { model.Bad { text } => fail art.Error { message: "$recipe: $text" } }
+    let .Some(usual) = view_of(view) else { fail art.Error { message: "\"$view\" is no view; write degrees around and above, such as \"35 18\", or front, back, left, right, top" } }
+    let params = params_of(r)
+    let keys = params.clone()
+    palette_of(r.lines, mut keys)
+    if !keys.contains("view") { keys.push("view") }
+    let bytes = std.sys.Fs.read(file) catch { std.sys.IoError { .. } => fail art.Error { message: "cannot read $file" } }
+    let list = art.variants(file, bytes, keys)?
+    let (orders, views, wrong): (Vec<Order>, Vec<model.View>, Vec<str>) = ([], [], [])
+    let same: std.Map<str, u64> = std.Map.new()
+    for i in 0..list.len() {
+        if wrong.len() >= FAULTS { break }
+        let v = list[i]
+        let own = if params.contains("view") { Option<str>.None } else { v.get("view") }
+        let seen = if own is .Some(t) { view_of(t) } else { Option<model.View>.Some(usual) }
+        if seen is .None { wrong.push(v.fault(file, "view: write degrees around and above, such as view=\"35 18\", or front, back, left, right, top").message.clone()) }
+        views.push(seen ?? usual)
+        let q = dressed(r, v, file, params) catch { e => {
+            wrong.push(e.message.clone())
+            continue
+        } }
+        let key = q.print()
+        if same.lookup(key) is .Some(k) { orders[k].who.push(i) } else {
+            same.insert(key, orders.len())
+            orders.push(Order { recipe: q, who: [i] })
+        }
+    }
+    if wrong.len() > 0 { fail art.Error { message: std.text.join(wrong, "\n") } }
+    Plan { list, orders, views, own_view: params.contains("view") }
+}
+/// One order from the recipe to its pictures or its file.
+fn serve(o: Order, j: Job, mut d: Done) needs { std.tasks.Tasks } {
+    let k = model.build(o.recipe) catch { model.Bad { text } => {
+        d.fault = "the recipe, ${text.replace("\n", "; ")}"
+        return
+    } }
+    if j.files {
+        let f = file_of(k, j.ratios, j.atlas)
+        if !f.good { d.fault = f.text.replace("\n", "; ") }
+        d.text = f.text
+        d.bytes = f.bytes
+        if f.good { d.shots.push(shot(f.back[0], model.View { yaw: 35.0, pitch: 18.0 }, j.w, j.h)) }
+        return
+    }
+    let s = model.Scene.new(k.finish(model.Bake {}), "", 0.0)
+    for i in o.who { d.shots.push(framed(s.render(j.views[i], j.w, j.h))) }
+}
+fn shot(m: geo.Model, v: model.View, w: u32, h: u32) -> sprite.Art needs { std.tasks.Tasks } { framed(model.Scene.new(m, "", 0.0).render(v, w, h)) }
+fn framed(m: geo.Image) -> sprite.Art {
+    let a = sprite.Art { w: m.w.to_i32(), h: m.h.to_i32(), px: m.pixels.clone() }
+    for i in 0..a.px.len() / 4 { a.px[i * 4 + 3] = 255 }
+    a
+}
+/// All orders. With enough of them each has a thread of its own; a few take turns, and each uses all threads. The bytes are the same.
+fn serve_all(p: Plan, file: str, j: Job) -> Vec<Done> needs { std.tasks.Tasks } fails { art.Error } {
+    let done: Vec<Done> = [Done {} for _ in p.orders]
+    if p.orders.len() * 2 < std.tasks.Tasks.width() { for i in 0..done.len() { serve(p.orders[i], j, mut done[i]) } } else {
+        par.chunks(mut done, 1) { i, mut c => provide { par.Web } { serve(p.orders[i], j, mut c[0]) } }
+    }
+    let wrong: Vec<str> = []
+    for i in 0..done.len() { if !done[i].fault.is_empty() && wrong.len() < FAULTS { wrong.push(p.list[p.orders[i].who[0]].fault(file, done[i].fault).message.clone()) } }
+    if wrong.len() > 0 { fail art.Error { message: std.text.join(wrong, "\n") } }
+    done
+}
+/// Pictures of all variants as one static sheet: the picture and its text.
+fn sheet_of(p: Plan, file: str, name: str, j: Job) -> (sprite.Art, str) needs { std.tasks.Tasks } fails { art.Error } {
+    // Told before the work and not after it.
+    let (across, down) = (2048 / (j.w + 2).to_u64(), 16384 / (j.h + 2).to_u64())
+    if p.list.len() > across * down { fail art.Error { message: "${p.list.len()} pictures of ${j.w} x ${j.h} do not fit into one sheet, which holds ${across * down}; use a smaller --size or split $file" } }
+    let done = serve_all(p, file, j)?
+    let sets: Vec<Option<art.Set>> = [.None for _ in p.list]
+    for i in 0..done.len() { for k in 0..done[i].shots.len() {
+        let at = p.orders[i].who[k]
+        sets[at] = .Some(art.still(p.list[at].name, done[i].shots[k], 0.5, 1.0))
+    } }
+    let all: Vec<art.Set> = []
+    for s in move sets { if s is .Some(q) { all.push(q) } }
+    art.pack(all, name)?
+}
+fn size_of(t: str) -> (u32, u32) fails { art.Error } {
+    let s = (if t.is_empty() { "256" } else { t }).split("x")
+    let w = std.num.parse_u64(s[0]) ?? 0
+    let h = if s.len() > 1 { std.num.parse_u64(s[1]) ?? 0 } else { w }
+    if s.len() > 2 || w < 8 || h < 8 || w > 2046 || h > 2046 { fail art.Error { message: "\"$t\" is no size; write 8 to 2046 pixels, such as 256 or 200x300" } }
+    (w.to_u32(), h.to_u32())
+}
+fn at_or(a: [str], i: u64, other: str) -> str { if i < a.len() && !a[i].is_empty() { a[i].clone() } else { other.clone() } }
+
+/// `model variants RECIPE LIST SHEET.png "name=value …" VIEW ZOOM SIZE`: writes nothing unless every variant is good.
+fn variant_sheet(a: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    try {
+        let p = plan(a[2], a[3], a[5], at_or(a, 6, "35 18"))?
+        let (w, h) = size_of(at_or(a, 8, ""))?
+        let views = p.views.clone()
+        for v in mut views {
+            v.zoom = number(at_or(a, 7, "1"), 1.0).clamp(0.05, 100.0)
+            v.fine = 3
+        }
+        let name = a[4].split("/")
+        let (picture, text) = sheet_of(p, a[3], name[name.len() - 1], Job { views, w, h })?
+        let bytes = art.png(picture)?
+        save(a[4], bytes)
+        save("${a[4][0..a[4].len() - 4]}.json", std.bytes.of_str(text))
+        say("${p.list.len()} variants, ${p.orders.len()} ${if p.orders.len() == 1 { "model" } else { "models" }} built, $w x $h each, in a static sheet of ${picture.w} x ${picture.h}: ${std.text.join([v.name.clone() for v in p.list], ", ")}")
+    } catch { art.Error { message } => {
+        say(message)
+        return 1
+    } }
+    0
+}
+/// `model exports RECIPE LIST FOLDER "name=value …" "1,0.4" ATLAS PICTURE.png`: a file NAME.glb for every variant, or none, and a
+/// picture of them as the files give them back.
+fn variant_files(a: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    try {
+        let p = plan(a[2], a[3], a[5], "35 18")?
+        let side: u64 = 240
+        let done = serve_all(p, a[3], Job { files: true, w: side.to_u32(), h: side.to_u32(), ratios: at_or(a, 6, ""), atlas: at_or(a, 7, "") })?
+        // The picture shows as many as can be told apart.
+        let n = std.num.min(p.list.len(), 48)
+        let cols = std.num.min(n, 6)
+        let o = geo.Image { w: (cols * side).to_u32(), h: ((n + cols - 1) / cols * side).to_u32(), pixels: Vec.filled(cols * side * ((n + cols - 1) / cols) * side * 4, 34u8) }
+        for i in 0..done.len() { for at in p.orders[i].who {
+            save("${a[4]}/${p.list[at].name}.glb", done[i].bytes.clone())
+            say("${p.list[at].name}.glb: ${done[i].text.replace("\n", "; ")}")
+            if at >= n { continue }
+            let q = done[i].shots[0]
+            let (x, y) = (at % cols * side, at / cols * side)
+            paste(mut o, geo.Image { w: q.w.to_u32(), h: q.h.to_u32(), pixels: q.px.clone() }, x, y, side)
+            let _ = model.write_text(mut o, p.list[at].name, x.to_f32() + 6.0, y.to_f32() + 6.0, 11.0, math.Vec3.ONE)
+        } }
+        for v in p.list { if v.get("view").is_some() && !p.own_view {
+            say("note: view is for pictures; the files of variants that differ only in it are the same")
+            break
+        } }
+        if a.len() > 8 && !a[8].is_empty() { save(a[8], model.png(o)) }
+    } catch { art.Error { message } => {
+        say(message)
+        return 1
+    } }
+    0
+}
