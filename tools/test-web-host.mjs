@@ -131,10 +131,12 @@ const cases = {
     const pipe = f => { const s = H.bones_gpu_shader(...text(4000, T(f))); return H.bones_gpu_render_pipeline(...words(400, [s, s, 1, L, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 5, 0, 15, 0]), ...text(600, 'vs ' + f)) }
     const first = pipe('first'), second = pipe('second'), long = Array(12).fill([3, 0, g, 0]).flat(); let use = first
     window.frame = () => { H.bones_gpu_submit(...words(400, [1, 1, view, 0, 1, 1, 0, 0, one, one, 0, 0, 0, 0, 0, 0, ...long, 2, use, 3, 0, g, 0, 8, 3, 1, 0, 0, 12])); H.bones_plat_present() }
-    const colour = async () => { const n = bones.frames, on = await until(() => bones.frames > n + 40); if (!on) return 'no pictures'; const d = (await bones.picture()).rgba; return [d[0], d[1], d[2]].join('-') }
+    const colour = async () => { const n = bones.frames, on = await until(() => bones.frames > n + 40); if (!on) return bones.frames > n ? 'few pictures' : 'no pictures'; const d = (await bones.picture()).rgba; return [d[0], d[1], d[2]].join('-') }
     const becomes = async c => { let now; free(); for (let i = 0; i < 10 && (now = await colour()) !== c; i++); return now }
     const none = await colour(), plain = await becomes('255-0-0'); H.bones_gpu_part(...text(600, 'tint')); const tinted = await becomes('255-255-0'); holds = true; use = second; const without = await colour(), all = await becomes('255-255-0'); window.frame = null
-    return none === '0-0-255' && plain === '255-0-0' && tinted === '255-255-0' && without === '0-0-255' && all === tinted && errors() === 0 || [none, plain, tinted, without, all, bones.text()].join(' ') }),
+    // Some pictures in a minute, but not the forty it waits for, is a busy machine. None at all is a fault.
+    const got = [none, plain, tinted, without, all], want = ['0-0-255', '255-0-0', '255-255-0', '0-0-255', '255-255-0'], good = got.every((c, i) => c === want[i] || c === 'few pictures') && errors() === 0
+    return good && !got.includes('few pictures') || (good ? 'too slow: ' : '') + [...got, bones.text()].join(' ') }),
   '?loads: Chrome makes what a picture needs, then the others, and those for later when the game runs; in a long frame the others at once': async p => p.evaluate(async () => {
     const D = bones.device, real = D.createComputePipelineAsync, order = []; D.createComputePipelineAsync = d => { order.push(d.compute.entryPoint); return real.call(D, d) }; const l = H.bones_gpu_layout(...words(4000, [0, 4, 1, 0, 0, 0]))
     const make = (t, name, n) => { const s = H.bones_gpu_shader(...text(0, t + Array.from({ length: n }, (_, i) => `@compute @workgroup_size(1) fn ${name}${i}() {}`).join('\n'))); return Array.from({ length: n }, (_, i) => H.bones_gpu_compute_pipeline(s, ...words(4000, [l]), ...text(4100, name + i))) }
