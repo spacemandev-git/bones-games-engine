@@ -11,6 +11,6 @@ Name the file after your change or branch: `changes/quick-shadows.md`. Several e
 - `kit`: what went wrong before, and that it no longer does.
 ```
 
-- The headings are Added, Changed, Removed, Faster, Fixed, Security and Known limits. What asks something of people stands under Changed or Removed and says what to do.
+- The headings are Changed, Removed, Added, Faster, Fixed, Security and Known limits, in this order. What asks something of people stands under Changed or Removed, at the top, and says what to do.
 - `node tools/release.mjs check` says what is wrong with a file, and shows the next version in short; `node tools/release.mjs notes Unreleased` shows it in full.
 - A release puts all files into `CHANGELOG.md` and removes them. Entries that already stand there under Unreleased are kept and come first.

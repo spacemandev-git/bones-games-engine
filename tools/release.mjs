@@ -7,8 +7,8 @@
 //   node tools/release.mjs notes [X.Y.Z]  the text of one version, for its release page; `notes Unreleased` is the next one in full
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'; import { execFileSync } from 'node:child_process'; import { join } from 'node:path'
 const root = join(import.meta.dirname, '..'), REPO = 'https://github.com/spacemandev-git/bones-games-engine', LOG = 'CHANGELOG.md', DIR = 'changes'
-// In the order in which the next version gets them.
-const KINDS = ['Added', 'Changed', 'Removed', 'Faster', 'Fixed', 'Security', 'Known limits']
+// In the order in which the next version gets them: what asks something of people first.
+const KINDS = ['Changed', 'Removed', 'Added', 'Faster', 'Fixed', 'Security', 'Known limits']
 // Changes to these reach nobody who makes a game, so they need no entry.
 const QUIET = [LOG, DIR, 'package.json', 'package-lock.json', 'AGENTS.md', 'CONTRIBUTING.md', '.github', 'site', 'tools/test', 'tools/release.mjs', 'tools/blood-version.mjs']
 const git = (...a) => execFileSync('git', a, { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'pipe'] }).trim(), read = f => readFileSync(join(root, f), 'utf8'), version = () => JSON.parse(read('package.json')).version
