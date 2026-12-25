@@ -102,8 +102,12 @@ uint32_t bones_plat_built(void) { int b = built; built = 0; return (uint32_t)b; 
 // waiting pictures keeps to the screen's own clock; one that came at the right time by ours would now and then be a beat early or late.
 static float paced; uint32_t bones_plat_stands(float ms, float beat) { return ms > 0 && beat > 3 && ms < 1000 ? ms / beat < 2 ? 1 : (uint32_t)(ms / beat) : 1; }
 static float beat_ms(void) { if (!win) return 0; const SDL_DisplayMode *m = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(win)); return m && m->refresh_rate > 0 ? 1000 / m->refresh_rate : 0; }
-float bones_plat_pace(float ms) { paced = ms; return beat_ms(); }
-void bones_plat_present(void) { if (card.present) card.present(paced > 0 ? bones_plat_stands(paced, beat_ms()) : 1); }
+// The rate that the system names may be more than what the window gets, as with two screens under X11: shown twice, a picture would then stand twice too long. When beats
+// come at two thirds of that rate or less for half a second, the game is too slow for this to matter or the rate is wrong: every picture is shown once, for ever longer.
+uint32_t bones_plat_guard(uint32_t n, double now, float beat) { static double from, until, rest = 5000; static uint32_t shown; if (n < 2 || now < until) { from = 0; return 1; }
+  if (!from) { from = now; shown = 0; } else if (now - from > 500) { double each = (now - from) / shown; from = 0; if (each > beat * 1.6) { until = now + rest; rest = rest < 300000 ? rest * 4 : rest; return 1; } from = now; shown = 0; } shown += n; return n; }
+static uint32_t stood = 1; float bones_plat_pace(float ms) { paced = ms; return stood > 1 ? -beat_ms() : beat_ms(); }
+void bones_plat_present(void) { float beat = paced > 0 ? beat_ms() : 0; stood = bones_plat_guard(bones_plat_stands(paced, beat), bones_plat_now_ms(), beat); if (card.present) card.present(stood); }
 void bones_plat_rest(uint32_t us) { SDL_DelayNS(us * 1000ull); }
 void bones_plat_capture_mouse(uint32_t on) { if (win) SDL_SetWindowRelativeMouseMode(win, on); }
 void bones_plat_keyboard(uint32_t on) { if (win) { if (on) SDL_StartTextInput(win); else SDL_StopTextInput(win); } }
