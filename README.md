@@ -166,7 +166,8 @@ Without `--kind` you get the starter, below.
 
 ```sh
 git pull
-blood pkg fetch        # the libraries of the new version
+sh tools/fetch-native.sh   # from 0.4 to 0.5: moves SDL3 to its new place
+blood pkg fetch            # the libraries of the new version
 tools/blood check
 ```
 
