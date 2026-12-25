@@ -39,28 +39,115 @@ fn refused(list: str) -> str needs { std.sys.Fs } {
     let _ = planned(list) catch { e => return e.message.clone() }
     ""
 }
+/// The sheet of a plan as a game reads it, checked to be the same with one thread and with many.
+fn sheet_read(p: Plan, look: Look) -> art.Set needs { std.tasks.Tasks } fails { art.Error } {
+    let (a, text) = sheet_of(p, "/list.txt", "pawns.png", look)?
+    let (b, same) = provide { par.Web } { sheet_of(p, "/list.txt", "pawns.png", look)? }
+    assert a.px == b.px && text == same
+    art.read("pawns.json", std.bytes.of_str(text), art.Options { files: [art.File { name: "pawns.png", bytes: art.png(a)? }] })?
+}
 test "twelve variants of a model come into one static sheet, each name once, the same with any threads" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
         let p = planned(PAWNS)?
-        assert p.list.len() == 12 && p.orders.len() == 9 && p.orders[0].who.len() == 2
-        let j = Job { views: p.views.clone(), w: 40, h: 52 }
-        let (a, text, _) = provide { std.tasks.PoolTasks } { sheet_of(p, "/list.txt", "pawns.png", j)? }
-        let (b, same, _) = provide { par.Web } { sheet_of(p, "/list.txt", "pawns.png", j)? }
-        assert a.px == b.px && text == same
-        let s = art.read("pawns.json", std.bytes.of_str(text), art.Options { files: [art.File { name: "pawns.png", bytes: art.png(a)? }] })?
+        // Three shapes and three colours: nine models, twelve pictures.
+        assert p.list.len() == 12 && p.orders.len() == 9 && p.shapes.len() == 3 && p.orders[0].who.len() == 2
+        let s = sheet_read(p, Look { w: 40, h: 52 })?
         assert s.static && s.frames.len() == 12 && s.clips.len() == 12 && s.worries().len() == 0
         for i in 0..12u64 { assert s.frames[i].name == p.list[i].name && s.frames[i].w == 40 && s.frames[i].h == 52 }
         // Colour, number, word and view each make another picture.
         for i in 1..12u64 { assert s.frames[i].picture.px != s.frames[0].picture.px }
         // Cut out, each is trimmed to what can be seen and keeps its place in the whole.
-        let clear = [model.View { back: .Clear, ..v } for v in p.views]
-        let (c, told, _) = provide { std.tasks.PoolTasks } { sheet_of(p, "/list.txt", "pawns.png", Job { views: clear, w: 40, h: 52 })? }
-        let q = art.read("pawns.json", std.bytes.of_str(told), art.Options { files: [art.File { name: "pawns.png", bytes: art.png(c)? }] })?
+        let q = sheet_read(p, Look { w: 40, h: 52, clear: true })?
         assert q.frames[0].picture.w < 40 && q.frames[0].w == 40 && q.frames[0].x > 0 && q.frames[0].picture.get(0, 0).a == 0.0
     }
 }
+test "a model that shares its shape with others is the model that is built alone" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let p = planned(PAWNS)?
+        let (casts, _) = ready_all(p, "/list.txt", Aim {})?
+        for i in 0..p.orders.len() {
+            let a = finished(p, i, casts[p.orders[i].shape]) catch { model.Bad { .. } => fail art.Error { message: "no model" } }
+            let k = model.build(p.orders[i].recipe) catch { model.Bad { .. } => fail art.Error { message: "no model" } }
+            assert k.same_shapes(casts[p.orders[i].shape].kit[0]) && file_of(a, "1,0.4", "", .None).bytes == file_of(k.finish(model.Bake {}), "1,0.4", "", .None).bytes
+        }
+        assert !casts[0].kit[0].same_shapes(casts[1].kit[0])
+        // What is not kept in memory is built again, and the same.
+        let (_, all) = ready_all(p, "/list.txt", Aim {})?
+        let s = set_up(p, all, Look { w: 30, h: 40 })?
+        let one = shoot(p, casts, all, s, true)
+        for r in mut all { r.scene.clear() }
+        let two = shoot(p, casts, all, s, true)
+        for i in 0..one.len() { assert one[i].pixels == two[i].pixels }
+    }
+}
+fn seen_height(f: art.Frame) -> i32 { f.picture.h }
+test "all pictures of a list have one scale and one ground line, and each fits its own model when asked" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let p = planned("low\nhigh height=2")?
+        let s = sheet_read(p, Look { w: 60, h: 100, clear: true })?
+        let (low, high) = (s.frames[0].clone(), s.frames[1].clone())
+        // The same foot at the same place: its lowest rows are the same pixels but for shade.
+        assert low.y + low.picture.h == high.y + high.picture.h && low.x == high.x && low.picture.w == high.picture.w
+        assert low.px == high.px && low.py == high.py && (low.py - (low.y + low.picture.h).to_f32()).abs() < 8.0
+        for x in 0..low.picture.w { assert low.picture.get(x, low.picture.h - 1).a == high.picture.get(x, high.picture.h - 1).a }
+        assert seen_height(low) * 10 < seen_height(high) * 7
+        let e = sheet_read(p, Look { w: 60, h: 100, clear: true, each: true })?
+        // Each alone is what `bones model view` shows of it.
+        assert (seen_height(e.frames[0]) - seen_height(e.frames[1])).abs() < 20 && e.frames[0].py == 100.0
+        let alone = provide { std.tasks.PoolTasks } { model.Scene.new((model.build(p.orders[0].recipe) catch { model.Bad { .. } => fail art.Error { message: "no model" } }).finish(model.Bake {}), "", 0.0).render(model.View { yaw: 35.0, pitch: 18.0, fine: 3, back: .Clear }, 60, 100) }
+        assert e.frames[0].picture.px == art.still("low", framed(alone, true), 0.5, 1.0).frames[0].picture.px
+    }
+}
+test "the widest base is as wide as asked for, and a tip that is cut off is told" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        let p = planned("low\nhigh height=2\nhigh-up height=2 view=\"35 54\"")?
+        let (casts, all) = ready_all(p, "/list.txt", Aim {})?
+        for base in [38.0f32, 90.0] {
+            let s = set_up(p, all, Look { base, clear: true })?
+            let shots = shoot(p, casts, all, s, true)
+            assert cut_off(p, shots).len() == 0
+            // The foot is the widest part of a pawn.
+            let wide = art.still("low", framed(shots[0], true), 0.5, 1.0).frames[0].picture.w.to_f32()
+            assert (wide - base).abs() <= 2.0
+            let few = set_up(p, all, Look { base, w: base.to_u32() + 10, h: (base * 2.6).to_u32(), clear: true })?
+            let cut = cut_off(p, shoot(p, casts, all, few, true))
+            assert cut.len() == 1 && cut[0].contains("high (top)") && !cut[0].contains("low") && !cut[0].contains("bottom")
+        }
+        let s = set_up(p, all, Look { base: 38.0 })?
+        let t = table(p, shoot(p, casts, all, s, true), s.w, s.h)
+        assert t.pixels[0] == 216 && t.w >= s.w * 9
+    }
+}
+test "several views come from one build, each with a name" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
+        std.sys.write_text("/pawn.txt", PAWN) catch { _ => fail art.Error { message: "no file" } }
+        std.sys.write_text("/list.txt", "red\nblue body=blue\nside view=\"90 5\"\ntwo view=\"front; up=0 90\"") catch { _ => fail art.Error { message: "no file" } }
+        let p = plan("/pawn.txt", "/list.txt", "", "35 11; map=35 54")?
+        assert [s.name.clone() for s in p.shots] == ["red-35-11", "red-map", "blue-35-11", "blue-map", "side", "two-front", "two-up"] && p.orders.len() == 2 && p.shapes.len() == 1
+        let s = sheet_read(p, Look { w: 30, h: 40, clear: true })?
+        assert s.frames.len() == 7 && s.frames[0].picture.px != s.frames[1].picture.px
+        // Without a list the model itself is the one variant.
+        assert [s.name.clone() for s in plan("/pawn.txt", "", "", "front; back")?.shots] == ["pawn-front", "pawn-back"] && plan("/pawn.txt", "", "", "front")?.shots[0].name == "pawn"
+        let twice = plan("/pawn.txt", "/list.txt", "", "front; front") catch { e => plan("/pawn.txt", "", "", "a=front")? }
+        assert twice.shots[0].name == "pawn-a"
+        assert refused("a view=\"b-c=front; d=back\"\na-b view=\"c=front; d=back\"").contains("line 2, variant a-b: its picture a-b-c has the name of a picture of variant a, line 1")
+    }
+}
+test "check builds each shape once, calls the good ones good, and names a bad one with its settings" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, std.sys.SystemStdio } {
+        std.sys.write_text("/peg.txt", "model peg ground=yes\nparam height=0.75 wide=1\nmaterial wood = oak\nbase: box (wide,0.5,1) at=(0,0.25,0) mat=wood\npeg: box (0.3,0.6,0.3) at=(0,height,0) mat=brass\n") catch { _ => fail art.Error { message: "no file" } }
+        std.sys.write_text("/list.txt", "good\nred wood=red\nloose height=2\nloose-red height=2 wood=red\nbroken wide=(1,2)") catch { _ => fail art.Error { message: "no file" } }
+        let p = plan("/peg.txt", "/list.txt", "height=0.7 wide=2", "35 18")?
+        let casts = cast_all(p, true)
+        assert p.shapes.len() == 3 && !casts[0].report.contains("\n!") && casts[1].report.contains("\n!") && casts[1].report.contains("peg") && !casts[2].fault.is_empty()
+        assert told(p, "/list.txt", who_has(p, 1), "why") == "/list.txt, line 3, variant loose: also loose-red; with wide=2 height=2: why"
+        assert variant_checks(["model", "checks", "/peg.txt", "/list.txt", "", ""]) == 1
+        std.sys.write_text("/list.txt", "good\nred wood=red") catch { _ => fail art.Error { message: "no file" } }
+        assert variant_checks(["model", "checks", "/peg.txt", "/list.txt", "", ""]) == 0
+    }
+}
 test "a wrong variant is told with its line and its name" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, std.tasks.PoolTasks } {
         assert refused("a height=1\nb hight=2").contains("line 2, variant b: there is no \"hight\" to set; did you mean height?")
         assert refused("a body=blu").contains("line 1, variant a: body: \"blu\" is no colour")
         assert refused("a view=\"9 b\"").contains("line 1, variant a: view: write degrees")
@@ -70,8 +157,8 @@ test "a wrong variant is told with its line and its name" {
         assert two.lines().len() == 2 && two.contains("variant a") && two.contains("variant c")
         // What only shows when the model is built.
         let p = planned("a\nb height=(1,2)")?
-        let why = provide { std.tasks.PoolTasks } { try { "${serve_all(p, "/list.txt", Job { views: p.views.clone(), w: 8, h: 8 })?.len()} done" } catch { e => e.message } }
-        assert why.contains("line 2, variant b: the recipe, line ")
+        let why = provide { std.tasks.PoolTasks } { try { "${ready_all(p, "/list.txt", Aim {})?.1.len()} done" } catch { e => e.message } }
+        assert why.contains("line 2, variant b: with height=(1,2): the recipe, line ")
         // Nothing was written.
         let a = ["model", "variants", "/pawn.txt", "/list.txt", "/out.png", "", "", "", "32"]
         let code = provide { std.tasks.PoolTasks, std.sys.SystemStdio } { variant_sheet(a) }
@@ -83,8 +170,9 @@ test "a style holds for every variant of a model, and the data of the sheet name
     provide { std.sys.MemFs } {
         let p = planned("a height=1\nb height=1.4")?
         let c = style.gather("=== style lines.style\n$lines\n=== command\nlines") catch { e => fail art.Error { message: e.text.clone() } }
-        let (bare, no, _) = provide { std.tasks.PoolTasks } { sheet_of(p, "/list.txt", "pawns.png", Job { views: p.views.clone(), w: 40, h: 52 })? }
-        let (a, text, told) = provide { std.tasks.PoolTasks } { sheet_of(p, "/list.txt", "pawns.png", Job { views: p.views.clone(), w: 40, h: 52, choice: c })? }
-        assert told.is_some() && a.px != bare.px && text.contains("\"style\": {") && !no.contains("\"style\"")
+        let (bare, no) = provide { std.tasks.PoolTasks } { sheet_of(p, "/list.txt", "pawns.png", Look { w: 40, h: 52 })? }
+        p.choice = c
+        let (a, text) = provide { std.tasks.PoolTasks } { sheet_of(p, "/list.txt", "pawns.png", Look { w: 40, h: 52 })? }
+        assert a.px != bare.px && text.contains("\"style\": {") && !no.contains("\"style\"")
     }
 }
