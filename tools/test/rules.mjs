@@ -51,8 +51,10 @@ export function packages(co) {
       // Functions of this file that look at a clock: a test that calls one of them measures time too.
       const slow = clock ? [...s.matchAll(/^\s*(?:pub )?fn (?:\w+\.)?(\w+)/gm)].filter(m => CLOCK.test(s.slice(m.index, s.indexOf('\n}', m.index)))).map(m => m[1]) : []
       for (const m of s.matchAll(/^\s*test\s+"((?:[^"\\]|\\.)*)"/gm)) {
-        const t = `${ns}.${m[1]}`, body = s.slice(m.index, s.indexOf('\n}', m.index)); tests.push(t)
-        if (/provide \{[^}]*rhi\.Host/.test(body)) drawing.add(t)
+        const t = `${ns}.${m[1]}`, from = m.index + m[0].search(/\S/), line = s.slice(from, (s.indexOf('\n', from) + 1 || s.length + 1) - 1), long = s.slice(from, s.indexOf('\n}', from)); tests.push(t)
+        // A test on one line ends there. Where that is in doubt the text goes on to the next `}` at the start of a line, which can only make a test less free.
+        const body = line.trimEnd().endsWith('}') && line.split('{').length === line.split('}').length ? line : long
+        if (/provide \{[^}]*rhi\.Host/.test(long)) drawing.add(t)
         if (clock && (CLOCK.test(body) || slow.some(f => new RegExp(`\\b${f}\\(`).test(body)))) timed.add(t)
         if (!clock && [...body.matchAll(/\bprovide\b\s*(?:\{([^}]*)\})?/g)].every(p => SEALED.test(p[1] ?? ''))) pure.add(t)
       }
@@ -139,7 +141,8 @@ export function ofShapes(co, pkgs, m) { const dirs = SHAPES.filter(n => pkgs.has
  */
 export function results(s) {
   const ran = new Map([...s.matchAll(/^ *(\d+) ms  (.+)$/gm)].map(m => [m[2], +m[1]])), turns = new Set([...s.matchAll(/^refused (.+): the test runs VM fibers .*--engine vm/gm)].map(m => m[1])), bad = new Map(), late = new Set()
-  for (const b of s.split(/^(?=.+ \(depth \d+, \w+\) \w+$)/m).slice(1)) {
+  for (const b of s.split(/^(?=.+ \(depth \d+, \w+\) \w+$)/m)) {
+    if (!/^.+ \(depth \d+, \w+\) \w+$/m.test(b.split('\n')[0])) continue
     const name = b.slice(0, b.indexOf(' (depth ')), body = b.slice(b.indexOf('\n') + 1).split(/^(?:ok )?listed=/m)[0].trim(); if (/^pass\b/.test(body) || turns.has(name)) continue
     bad.set(name, body.split('\n').filter(l => l.trim() && !/^\s*(#\d+ |backtrace:)/.test(l)).slice(0, 8).map(l => l.trim().slice(0, 300)).join('\n    ')); if (/^timeout\b/.test(body)) late.add(name)
   }

@@ -119,6 +119,8 @@ try { const p = +readFileSync(lock, 'utf8'); if (p && alive(p)) stop(`process ${
 writeFileSync(lock, `${process.pid}`); process.on('exit', () => rmSync(lock, { force: true }))
 
 const read = j => { try { return readFileSync(j.log, 'utf8') } catch { return '' } }, passed = new Set(), tail = (s, n) => s.trim().split('\n').slice(-n).map(l => l.slice(0, 300)).join('\n')
+/// Whoever fails without a word has failed all the same.
+const silent = j => `it ended with exit code ${j.code} and said nothing`
 const again = [], late = [], loose = new Set(), home = new Map(asked.flatMap(p => p.tests.map(t => [t, p])))
 /// Whether the files of a result are still those that its digest was made of. Asked when a job ends, for somebody may edit meanwhile.
 const same = dep => { const now = new rules.Checkout(ROOT); return !!now.files && rules.pick(now, pkgs, dep.words).join('\n') === dep.files.join('\n') && co.still(dep.files) }
@@ -129,17 +131,17 @@ function judged(j) {
   const slow = j.second || !sure ? [] : [...bad.keys()].filter(t => over.has(t) || timed.has(t)); for (const [t, why] of bad) if (!slow.includes(t)) wrong.push(`${t}\n    ${why}`)
   if (slow.length) again.push({ ...blood(j.how, slow), name: `${j.name}-again`, db: j.db ?? j.name, says: slow.join('; '), guess: 0, second: true })
   if (turns.size) queue.push({ ...blood(rules.TURNS, [...turns]), name: `${j.name}-vm`, db: j.name, says: 'steps in turn', guess: 60 })
-  const good = new Map(); for (const [t, ms] of ran) if (!bad.has(t)) { passed.add(t); const p = home.get(t); if (p) (good.get(p) ?? good.set(p, new Map()).get(p)).set(t, { when: new Date().toISOString().slice(0, 16), where: 'here', ms }) }
-  if (sure) for (const [p, passes] of good) { keep(p.dep, p.dir, passes); if (p.dep?.shapes && same(p.dep)) store.add(p.dep.shapes, 'every case of engine/cast', [...passes].filter(([t]) => rules.spare(t))) }
+  const good = new Map(); for (const [t, ms] of ran) if (sure && !bad.has(t)) { passed.add(t); const p = home.get(t); if (p) (good.get(p) ?? good.set(p, new Map()).get(p)).set(t, { when: new Date().toISOString().slice(0, 16), where: 'here', ms }) }
+  for (const [p, passes] of good) { keep(p.dep, p.dir, passes); if (p.dep?.shapes && same(p.dep)) store.add(p.dep.shapes, 'every case of engine/cast', [...passes].filter(([t]) => rules.spare(t))) }
   // The compiler leaves out a name it does not know without a word.
   const fine = bad.size ? sure : turns.size ? sure : !j.code && ok, lost = bad.size || !fine ? [] : j.tests.filter(t => !ran.has(t) && !turns.has(t)); if (lost.length) return `these did not run: ${lost.join('; ')}`
-  return wrong.length ? wrong.join('\n') : fine ? '' : tail(s, 12)
+  return wrong.length ? wrong.join('\n') : fine ? '' : tail(s, 12) || silent(j)
 }
 /// The compiler's own list, against tests that were overlooked in rules.mjs. It is kept only when none is missing anywhere.
 function listed(j, s) {
   const want = [...s.matchAll(/^(.+) \(depth \d+, \w+\) \w+$/gm)].map(m => m[1]), mine = new Set(asked.map(p => p.name)), seen = new Set([...pkgs.values()].flatMap(p => p.tests)), lost = want.filter(n => !seen.has(n) && !(flags['no-gpu'] && drawing.has(n))), here = lost.filter(n => whole || mine.has(n.split('.')[0]))
   if (lost.length) j.dep = null
-  return here.length ? `these tests did not run: ${here.join('; ')}` : j.code || !want.length ? tail(s, 12) : ''
+  return here.length ? `these tests did not run: ${here.join('; ')}` : j.code || !want.length ? tail(s, 12) || silent(j) : ''
 }
 
 const running = new Set()
@@ -158,7 +160,7 @@ const run = j => new Promise(done => {
   p.on('close', code => {
     clearTimeout(timer); running.delete(j); j.code ??= code ?? 128; j.s = (Date.now() - at) / 1000
     // 75: only what measures time was at fault. So is whoever was stopped.
-    const slow = (j.late || j.code === 75 && !j.tests) && !j.second, why = j.late ? `stopped after ${Math.round(j.s)} s\n${tail(read(j), 12)}` : j.judge ? j.judge(j, read(j)) : j.code ? tail(read(j), 25) : ''
+    const slow = (j.late || j.code === 75 && !j.tests) && !j.second, why = j.late ? `stopped after ${Math.round(j.s)} s\n${tail(read(j), 12)}` : j.judge ? j.judge(j, read(j)) : j.code ? tail(read(j), 25) || silent(j) : ''
     if (slow) { again.push({ ...j, name: `${j.name}-again`, db: j.db ?? j.name, of: j.name, second: true, late: undefined, code: undefined }); if (flags.v) console.log(`slow ${j.name} ${j.s.toFixed(0)} s, once more at the end`) }
     else if (why) { failed++; console.log(`FAIL ${j.name}${j.second ? ', also alone' : ''} (all of it in build/test/${j.name}.log)\n${why}`) }
     else {
