@@ -122,4 +122,4 @@ for (const e of ['chromium', 'webkit']) for (const [n, how] of sizes) if (`${e} 
 if ('speed'.includes(only)) jobs.push(async () => speed(await of('chromium')))
 for (const c of cases) if (`demo ${c[0]}`.includes(only)) jobs.push(async () => demo(c, await of(c[1])))
 await Promise.all(Array.from({ length: 4 }, async () => { for (let j; (j = jobs.shift());) { let late; await Promise.race([j().catch(e => say(false, 'a check', e.message.split('\n')[0])), new Promise(r => { late = setTimeout(() => r(say(false, 'a check', 'took over 70 s')), 70000) })]); clearTimeout(late) } }))
-for (const b of Object.values(open)) await (await b).close(); srv.close(); console.log(bad ? `${bad} failed` : 'all good'); process.exit(bad ? 1 : 0)
+for (const b of Object.values(open)) await b.then(b => b.close(), () => {}); srv.close(); console.log(bad ? `${bad} failed` : 'all good'); process.exit(bad ? 1 : 0)
