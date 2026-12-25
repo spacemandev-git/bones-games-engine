@@ -131,3 +131,56 @@ test "a picture of the scene that a game takes for itself is found when it is ma
         assert rhi.take_error() == ""
     }
 }
+
+test "a change of quality and a change between one pass and two come in any order, and the first picture after each is right" {
+    provide { rhi.Host, plat.Plat, std.tasks.PoolTasks } {
+        assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
+        // Tier, scale, and whether glass reads the finished scene: the way changes alone, the quality alone, and both at once, each forth and back.
+        let steps: [(u32, f32, bool); 9] = [(2, 1.0, false), (2, 1.0, true), (0, 1.0, true), (0, 1.0, false), (2, 1.0, true), (0, 0.6, false), (2, 1.0, false), (0, 0.6, true), (2, 0.8, false)]
+        let going = Pane.open()
+        let _ = going.shows(2, 1.0, false, 8)
+        let ids: Vec<u32> = []
+        for (tier, scale, glass) in steps {
+            let (first, _) = going.shows(tier, scale, glass, 1)
+            let (later, passes) = going.shows(tier, scale, glass, 6)
+            let anew = Pane.open()
+            let (fresh, own) = anew.shows(tier, scale, glass, 8)
+            app.log("tier $tier, scale $scale, glass $glass: $passes passes, $own in a new game; ${apart(first, fresh, 12)} pixels of the first picture differ, ${apart(later, fresh, 6)} later")
+            assert passes == own && apart(first, fresh, 12) * 100 < SIDE * SIDE && apart(later, fresh, 6) * 200 < SIDE * SIDE
+            ids.push(going.k.frame.scene_color.id)
+            assert rhi.take_error() == ""
+        }
+        // As long as the size stays, so do the scene's targets, whichever way it is drawn.
+        for i in ids[0..5] { assert i == ids[0] }
+    }
+}
+/// A game of the kit without clouds, which begin anew at every tier, but with a floor, a tower and a pane of glass that comes and goes.
+struct Pane { k: kit.Kit, floor: u32, tower: u32, pane: u32 }
+fn Pane.open() -> Pane needs { rhi.Host, plat.Plat } {
+    let k = kit.Kit.open(kit.KitDesc { title: "t", camera: "orbit distance 9", sky: false, mouse_look: false, pause_away: false })
+    let floor = k.batch.add_mesh(geo.box(math.Vec3.new(60.0, 1.0, 60.0)), geo.Material { rough: 1.0, albedo: math.Vec3.new(0.2, 0.25, 0.15) })
+    let tower = k.batch.add_mesh(geo.box(math.Vec3.new(2.0, 1.0, 2.0)), geo.Material { rough: 0.7, albedo: math.Vec3.new(0.5, 0.2, 0.1) })
+    let pane = k.batch.add_mesh(geo.box(math.Vec3.new(2.0, 2.0, 0.1)), geo.Material { rough: 0.1, transmission: 1.0 })
+    k.ready()
+    k.menu = .Play
+    k.agent.prof.on = true
+    Pane { k, floor, tower, pane }
+}
+/// So many frames of it: the last picture, and the fewest passes that one took.
+fn Pane.shows(mut p: Pane, tier: u32, scale: f32, glass: bool, frames: u32) -> (Vec<u8>, u32) needs { rhi.Host, plat.Plat } {
+    let n: u32 = 999
+    for _ in 0..frames {
+        if p.k.quality.tier != tier { p.k.quality.hold(tier) }
+        p.k.quality.scale = scale
+        let before = p.k.agent.prof.passes()
+        assert p.k.begin()
+        while p.k.tick() {}
+        p.k.batch.push(p.floor, math.Mat4.from_translation(math.Vec3.new(0.0, -0.5, 0.0)))
+        p.k.batch.push(p.tower, math.Mat4.from_translation(math.Vec3.new(0.0, 0.5, 0.0)))
+        if glass { p.k.batch.push(p.pane, math.Mat4.from_translation(math.Vec3.new(0.0, 1.0, 3.0))) }
+        p.k.follow([seq.Subject { pos: math.Vec3.ZERO }]) { _, _, _ => .None }
+        p.k.show()
+        n = std.num.min(n, p.k.agent.prof.passes() - before)
+    }
+    (rhi.read_pixels(rhi.SCREEN, SIDE, SIDE, true), n)
+}
