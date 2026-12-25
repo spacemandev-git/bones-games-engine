@@ -32,7 +32,7 @@ The two headers below are **not** needed for it, and it pays without them too. O
 (WebRTC) and a save made in the very last frame need shared memory. Without it the others in the room notice a little later that somebody has left.
 
 By their documentation these browsers can do it: Chrome and Edge 113 (Linux 144, Android 121), Safari 26, Firefox 141 on Windows and 145 on Macs with
-Apple's chips. Tried: Chromium on Linux.
+Apple's chips. Tried: Chromium on Linux and on a Mac, and Safari 27.3's engine, on the first visit and with shared memory on the second.
 
 **What it gives**: `docs/PERFORMANCE.md`. **What it costs**: the start of a worker, which hides beside the loading (at most 0.1 seconds left), and input that
 reaches the picture up to one frame later, if the page is idle.
@@ -114,7 +114,7 @@ helpers are asked once it takes longer. A place where the page was slower with h
 100 turns, unless a turn takes over 4 ms. Both only move work about; they cannot change a result.
 
 ## What is patched, and why
-Blood 0.0.21 has atomics and thread-local state, but cannot build wasm for shared memory. Three things are missing, and the link step
+Blood 0.0.22 has atomics and thread-local state, but cannot build wasm for shared memory. Three things are missing, and the link step
 supplies them (`tools/wasm-ld-threads.sh`, `tools/wasm/`), without touching the compiler:
 
 1. **Atomics in the list of features.** Every function in Blood's bitcode carries `"target-features"="…,+mutable-globals,…"`, without
