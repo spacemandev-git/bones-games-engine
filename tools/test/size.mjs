@@ -4,7 +4,7 @@
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, statSync, rmSync } from 'node:fs'; import { spawn } from 'node:child_process'; import { tmpdir } from 'node:os'; import { join, dirname } from 'node:path'
 import { PARTS, named } from '../wasm/held.mjs'; import { shader, lean, seeks } from '../wasm/lean.mjs'
 /** Thousands of bytes of game.wasm. */
-const WAS = { start_third: 7406, start_first: 6575, start_side: 6574, start_top: 10745, start_party: 8158, starter: 5196, show_players: 6976, start_tiles: 2045 }
+const WAS = { start_third: 7368, start_first: 6554, start_side: 6558, start_top: 10511, start_party: 8153, starter: 5165, show_players: 6888, start_tiles: 1930 }
 const bad = [], fail = s => { bad.push(s); console.error(`size: ${s}`) }
 
 const home = mkdtempSync(join(tmpdir(), 'bones-size-'))
@@ -25,7 +25,11 @@ try {
   for (const [i, way] of ['k.show()', 'kit.Kit.show(mut k)', 'let c = k.open_view(v)', 'let c = k.open_scene()', 'land.show(mut k)', 'let f = k.frame', 'gfx.Frame.new()'].entries()) { game(`scene${i}`, { 'main.blood': way }); expect(`scene${i}`, 'scenes') }
   for (const [g, has] of [['start_tiles', false], ['show_sprites', false], ['start_side', true], ['start_top', true], ['show_worlds', true]]) if (!!named(g).scenes !== has) fail(`held.mjs ${has ? 'takes' : 'does not take'} ${g} for a 2D game: ${named(g).scenes}`)
   expect('elsewhere', Object.keys(PARTS).join(' '))
-  game('mods', { 'assets/grafts/list.txt': '' }); expect('mods', Object.keys(PARTS).join(' '))
+  game('mods', { 'assets/grafts/list.txt': '' }); expect('mods', Object.keys(PARTS).filter(p => p !== 'serif' && p !== 'heavy').join(' '))
+  // Letters come as files when they are drawn after all; these are the ways to have them in the game from the start.
+  for (const [i, [code, parts]] of [['font: ui.BOLD, size: 3.0', ''], ['font: 1', ''], ['font: ui.SERIF', 'serif'], ['theme: "Parchment"', 'serif'], ['theme: "Redline"', 'heavy'], ['font: 2', 'heavy'], ['font: pick(k)', 'serif heavy'], ['ui.themes()', 'serif heavy'],
+    ['let c = style.Choice {}', 'styles'], ['style.gather(t)', 'styles'], ['model.build(r) // art=x', '']].entries()) { game(`word${i}`, { 'main.blood': code }); expect(`word${i}`, parts) }
+  game('theme', { 'main.blood': '', 'assets/own.txt': 'theme Mine\nstrong 3\ndisplay 1\n' }); expect('theme', 'serif')
 } finally { rmSync(home, { recursive: true }) }
 
 // Comments: what goes, what stays, and nothing moves.
