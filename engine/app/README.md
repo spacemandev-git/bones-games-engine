@@ -50,7 +50,7 @@ fn Game.adapt(mut g: Game) needs { rhi.Host, plat.Plat } {                      
 - **What it ignores.** A loading screen (`agent.loading`, or `App.loading` set on every frame of it), a hidden or resized window, single long frames, and late frames in which pipelines were made or a file was read. Of those only three seconds in a row: a machine that is late for longer is slow.
 - **Fast screens.** 90 Hz and more get all their pictures while at least Medium has time for that. Otherwise it aims for 60 a second and draws better.
 - **Players and tools.** `hold(tier)` when a player chooses, `release()` for automatic; `ui.Settings.steer` does both. `fix(tier)` for films and bots. Without a window it holds High, so pictures and tests repeat. `BONES_QUALITY=0` to `3` holds a tier anywhere, `auto` lets it look.
-- **Your own numbers**: `fewest` and `finest` (millions of pixels per tier), `lines` (what the page's canvas keeps to), `most`. `flat()` sets it up for a 2D game.
+- **Your own numbers**: `fewest` and `finest` (millions of pixels per tier), `lines` (what the page's canvas keeps to), `most`. `flat()` sets it up for a 2D game; in a kit without a sky it also says that no scene will be drawn, see [kit](../kit/README.md).
 - **Rules never ask for it.** The same input gives the same game on every tier: `node tools/test/tiers.mjs GAME` checks that.
 
 `node tools/quality-trial.mjs GAME` shows how it gets on in Chromium while the card and the processor are kept busy. What it did there: [Performance](../../docs/PERFORMANCE.md#quality).

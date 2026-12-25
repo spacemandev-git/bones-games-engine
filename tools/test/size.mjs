@@ -20,8 +20,9 @@ try {
   game('parts', { 'main.blood': '' }, 'Dep { name: "code" }'); expect('parts', 'castles ruined wheels models')
   game('folder', { 'package.blood': 'Package { name: "inside" }', 'main.blood': 'let s = "npc"' }); game('named', { 'main.blood': '' }, 'Dep { name: "inside" }'); expect('named', 'people')
   game('sport', { 'contest.blood': 'let s = "vehicle name=truck"', 'tests.blood': 'let s = "npc"' }); expect('sport', 'wheels')
-  expect('elsewhere', Object.keys(PARTS).join(' '))
-  game('mods', { 'assets/grafts/list.txt': '' }); expect('mods', Object.keys(PARTS).join(' '))
+  game('tiles', { 'main.blood': 'k.quality.flat()' }); expect('tiles', 'flat')
+  const rest = Object.keys(PARTS).filter(p => p !== 'flat').join(' '); expect('elsewhere', rest)
+  game('mods', { 'assets/grafts/list.txt': '' }); expect('mods', rest)
 } finally { rmSync(home, { recursive: true }) }
 
 const asked = process.argv.slice(2), odd = asked.filter(g => !WAS[g]); if (odd.length) { console.error(`size: no number for ${odd.join(', ')}; there are ${Object.keys(WAS).join(', ')}`); process.exit(2) }
