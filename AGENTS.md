@@ -14,7 +14,7 @@ Always use `tools/blood`, not `blood`: it caps how many compilers run at once on
 | Do | Command |
 | --- | --- |
 | After a new checkout, a merge or an update: the libraries in `package.lock` | `tools/blood pkg fetch` (a message about a "dependency path" that "cannot be verified" means this) |
-| Type check everything (1 s) | `tools/blood check` |
+| Type check everything (1 s; a minute or two the first time) | `tools/blood check` |
 | Lint | `tools/blood lint` (ignore lines from `.blood/pkgs`) |
 | Before a commit: tests of what you changed and of what uses it, check, lint, side by side | `tools/test.sh --changed` (one game: 7 min); without `--changed` everything that has not passed yet with the same content (all of it, in a new checkout: 22 min; nothing: 2 s) |
 | Everything again, whatever passed before: for a release, or when you doubt a pass | `tools/test.sh --fresh` |
