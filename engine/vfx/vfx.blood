@@ -14,35 +14,50 @@ pub const TIMER: u32 = 13
 }
 @derive(Copy) struct Solid { vb: rhi.Buffer, ib: rhi.Buffer, count: u32 }
 struct Pipes {
-    sim: rhi.Pipeline
-    count: rhi.Pipeline
-    write: rhi.Pipeline
-    clear: rhi.Pipeline
-    extent: rhi.Pipeline
-    splat: rhi.Pipeline
-    resolve: rhi.Pipeline
-    up: rhi.Pipeline
-    mid: rhi.Pipeline
-    down: rhi.Pipeline
-    args: rhi.Pipeline
-    sort_count: rhi.Pipeline
-    sort_move: rhi.Pipeline
+    sim: rhi.Pipeline = rhi.Pipeline {}
+    count: rhi.Pipeline = rhi.Pipeline {}
+    write: rhi.Pipeline = rhi.Pipeline {}
+    clear: rhi.Pipeline = rhi.Pipeline {}
+    extent: rhi.Pipeline = rhi.Pipeline {}
+    splat: rhi.Pipeline = rhi.Pipeline {}
+    resolve: rhi.Pipeline = rhi.Pipeline {}
+    up: rhi.Pipeline = rhi.Pipeline {}
+    mid: rhi.Pipeline = rhi.Pipeline {}
+    down: rhi.Pipeline = rhi.Pipeline {}
+    args: rhi.Pipeline = rhi.Pipeline {}
+    sort_count: rhi.Pipeline = rhi.Pipeline {}
+    sort_move: rhi.Pipeline = rhi.Pipeline {}
     /// The same with 8 bits a round instead of 4.
-    sort_count_wide: rhi.Pipeline
-    sort_move_wide: rhi.Pipeline
-    sort_few: rhi.Pipeline
-    late: Late
-    mesh: rhi.Pipeline
-    cast: rhi.Pipeline
-    veil: rhi.Pipeline
-    flash: rhi.Pipeline
+    sort_count_wide: rhi.Pipeline = rhi.Pipeline {}
+    sort_move_wide: rhi.Pipeline = rhi.Pipeline {}
+    sort_few: rhi.Pipeline = rhi.Pipeline {}
+    late: Late = Late {}
+    mesh: rhi.Pipeline = rhi.Pipeline {}
+    cast: rhi.Pipeline = rhi.Pipeline {}
+    veil: rhi.Pipeline = rhi.Pipeline {}
+    flash: rhi.Pipeline = rhi.Pipeline {}
 }
 /// The see-through pipelines, for one side of the glass.
 @derive(Copy) struct Late {
-    sprite: rhi.Pipeline
-    trail: rhi.Pipeline
-    strip: rhi.Pipeline
-    decal: rhi.Pipeline
+    sprite: rhi.Pipeline = rhi.Pipeline {}
+    trail: rhi.Pipeline = rhi.Pipeline {}
+    strip: rhi.Pipeline = rhi.Pipeline {}
+    decal: rhi.Pipeline = rhi.Pipeline {}
+}
+/// The groups its pipelines take: `scene` and `casts` are the frame's.
+@derive(Copy) struct Layouts {
+    scene: rhi.Layout
+    casts: rhi.Layout
+    sim: rhi.Layout
+    gather: rhi.Layout
+    shade: rhi.Layout
+    scan: rhi.Layout
+    args: rhi.Layout
+    sort: rhi.Layout
+    draw: rhi.Layout
+    mesh: rhi.Layout
+    veil: rhi.Layout
+    flash: rhi.Layout
 }
 @derive(Copy) struct Groups {
     sim: rhi.Group = rhi.Group {}
@@ -127,17 +142,19 @@ pub struct Vfx {
     mark_count: u32 = 0
     flash: math.Vec4 = math.Vec4 { x: 0.0, y: 0.0, z: 0.0, w: 0.0 }
     b: Buffers
-    p: Pipes
+    p: Pipes = Pipes {}
+    /// `p` is made and the noise is baked, see `equip`.
+    equipped: bool = false
     g: Groups
-    sim_layout: rhi.Layout
-    late_layout: rhi.Layout
-    mesh_layout: rhi.Layout
+    l: Layouts
     /// `p.late` for what is behind glass and before it. Made when first needed.
     back: Option<Late> = .None
     fore: Option<Late> = .None
     /// Glass has parted this frame's particles.
     parted: bool = false
+    noise: rhi.Texture
     curl: rhi.Texture
+    puffs: [rhi.Texture; 2]
     tile: rhi.Sampler
 }
 
@@ -183,6 +200,12 @@ fn hash_only() -> str {
 }
 
 pub fn Vfx.new(f: gfx.Frame, d: VfxDesc) -> Vfx needs { rhi.Host } {
+    let v = Vfx.bare(f, d)
+    v.equip()
+    v
+}
+/// `new` without the pipelines and the noise, which `equip` makes: for a game that may never play an effect.
+pub fn Vfx.bare(f: gfx.Frame, d: VfxDesc) -> Vfx needs { rhi.Host } {
     let n = (std.num.clamp(d.particles, 1024, 1048576) + BLOCK - 1) / BLOCK * BLOCK
     let trails = std.num.clamp(d.trails, 64, 65536) / BLOCK * BLOCK
     let c = rhi.COMPUTE
@@ -194,7 +217,6 @@ pub fn Vfx.new(f: gfx.Frame, d: VfxDesc) -> Vfx needs { rhi.Host } {
     let puff_b = rhi.texture(rhi.TextureDesc { w: 128, h: 128, layers: 64, format: rhi.Format.RGBA8, usage: rhi.TEX_BIND | rhi.TEX_STORAGE })
     let shade = rhi.texture(rhi.TextureDesc { w: 16, h: 16, layers: 16 * SHADE_SLOTS, d3: true, format: gfx.HDR, usage: rhi.TEX_BIND | rhi.TEX_STORAGE })
     let tile = rhi.sampler(rhi.SamplerDesc { wrap: .Repeat })
-    bake(noise, curl, puff_a, puff_b, tile)
     let d3 = rhi.ViewDesc { dim: .D3 }
     let shade_view = rhi.view(shade, d3)
     let b = Buffers {
@@ -233,40 +255,6 @@ pub fn Vfx.new(f: gfx.Frame, d: VfxDesc) -> Vfx needs { rhi.Host } {
     let veil_l = rhi.layout([rhi.Slot.read(0, VF), rhi.Slot.texture(1, rhi.FRAGMENT, .D3), rhi.Slot.sampler(2, rhi.FRAGMENT)])
     let flash_l = rhi.layout([rhi.Slot.uniform(0, rhi.FRAGMENT)])
 
-    let sim_s = rhi.shader("${gfx.PRELUDE}${COMMON}${SIM}")
-    let gather_s = rhi.shader("${gfx.PRELUDE}${COMMON}${LIVING}${GATHER}")
-    let shade_s = rhi.shader("${gfx.PRELUDE}${COMMON}${LIVING}${SHADE}")
-    let scan_s = rhi.shader(SCAN)
-    let sort_s = rhi.shader("const DIGITS = 16u;\n${SORT}")
-    let wide_s = rhi.shader("const DIGITS = 256u;\n${SORT}")
-    let mesh_s = rhi.shader("//#later\n${gfx.PRELUDE}${COMMON}${MESH_IO}${MESH}")
-    let cast_s = rhi.shader("//#later\n${gfx.SHADOW_PRELUDE}${COMMON}${MESH_IO}${MESH_CAST}")
-    let veil_s = rhi.shader("//#later\n${gfx.SHADOW_PRELUDE}${VEIL}")
-    let flash_s = rhi.shader("//#later\n${gfx.PRELUDE}${FLASH}")
-    let verts = mesh_vertices()
-    let p = Pipes {
-        sim: rhi.compute(sim_s, "sim", [f.layout, sim_l])
-        count: rhi.compute(gather_s, "count", [f.layout, gather_l])
-        write: rhi.compute(gather_s, "write", [f.layout, gather_l])
-        clear: rhi.compute(shade_s, "clear", [f.layout, shade_l])
-        extent: rhi.compute(shade_s, "extent", [f.layout, shade_l])
-        splat: rhi.compute(shade_s, "splat", [f.layout, shade_l])
-        resolve: rhi.compute(shade_s, "resolve", [f.layout, shade_l])
-        up: rhi.compute(scan_s, "up", [scan_l])
-        mid: rhi.compute(scan_s, "mid", [scan_l])
-        down: rhi.compute(scan_s, "down", [scan_l])
-        args: rhi.compute(rhi.shader(ARGS), "main", [args_l])
-        sort_count: rhi.compute(sort_s, "count", [sort_l])
-        sort_move: rhi.compute(sort_s, "scatter", [sort_l])
-        sort_count_wide: rhi.compute(wide_s, "count", [sort_l])
-        sort_move_wide: rhi.compute(wide_s, "scatter", [sort_l])
-        sort_few: rhi.compute(sort_s, "few", [sort_l])
-        late: Late.new(f, draw_l, WHOLE)
-        mesh: rhi.pipeline(rhi.PipelineDesc { vs: mesh_s, fs: mesh_s, layouts: [f.layout, mesh_l], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }], buffers: verts.clone() })
-        cast: rhi.pipeline(rhi.PipelineDesc { vs: cast_s, layouts: [f.cast_layout, mesh_l], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0, buffers: verts })
-        veil: rhi.pipeline(rhi.PipelineDesc { vs: veil_s, fs: veil_s, layouts: [f.cast_layout, veil_l], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less })
-        flash: late_pipe(f, flash_l, flash_s, .Triangles, .Always, .None)
-    }
     let look = [rhi.Bind.buffer(0, b.defs), rhi.Bind.view(1, rhi.view(noise, d3)), rhi.Bind.sampler(2, tile), rhi.Bind.view(3, rhi.view(puff_a, rhi.ViewDesc { dim: .D2Array })), rhi.Bind.view(4, rhi.view(puff_b, rhi.ViewDesc { dim: .D2Array })), rhi.Bind.range(8, b.small, 512, 16)]
     let step = rhi.Bind.range(0, b.steps, 32 * 256, 16)
     let small = rhi.Bind.range(0, b.small, 0, 16)
@@ -295,25 +283,68 @@ pub fn Vfx.new(f: gfx.Frame, d: VfxDesc) -> Vfx needs { rhi.Host } {
         run_free: [MAX_RUNS - 1 - i for i in 0..MAX_RUNS]
         shade_free: [(SHADE_SLOTS - 1 - i).to_i32() for i in 0..SHADE_SLOTS]
         solids: [solid_mesh(rock_mesh()), solid_mesh(shard_mesh()), solid_mesh(petal_mesh())]
-        b, p, g
-        sim_layout: sim_l
-        late_layout: draw_l
-        mesh_layout: mesh_l
+        b, g
+        l: Layouts { scene: f.layout, casts: f.cast_layout, sim: sim_l, gather: gather_l, shade: shade_l, scan: scan_l, args: args_l, sort: sort_l, draw: draw_l, mesh: mesh_l, veil: veil_l, flash: flash_l }
+        noise
         curl
+        puffs: [puff_a, puff_b]
         tile
     }
 }
-fn Late.new(f: gfx.Frame, own: rhi.Layout, side: str) -> Late needs { rhi.Host } {
-    let s = "${gfx.PRELUDE}${COMMON}${LOOK}${side}"
-    Late {
-        sprite: late_pipe(f, own, rhi.shader("//#later\n$s${SPRITE}"), .TriangleStrip, .GreaterEqual, .None)
-        trail: late_pipe(f, own, rhi.shader("//#later\n$s${TRAIL}"), .TriangleStrip, .GreaterEqual, .None)
-        strip: late_pipe(f, own, rhi.shader("//#later\n$s${STRIP}"), .TriangleStrip, .GreaterEqual, .None)
-        decal: late_pipe(f, own, rhi.shader("//#later\n$s${DECAL}"), .Triangles, .Always, .Front)
+/// Makes the pipelines of `bare` and bakes the noise, once. The first `upload` with an effect to play does it too, but the picture then waits for them.
+pub fn Vfx.equip(mut v: Vfx) needs { rhi.Host } {
+    if v.equipped { return }
+    v.equipped = true
+    let l = v.l
+    bake(v.noise, v.curl, v.puffs[0], v.puffs[1], v.tile)
+    let sim_s = rhi.shader("${gfx.PRELUDE}${COMMON}${SIM}")
+    let gather_s = rhi.shader("${gfx.PRELUDE}${COMMON}${LIVING}${GATHER}")
+    let shade_s = rhi.shader("${gfx.PRELUDE}${COMMON}${LIVING}${SHADE}")
+    let scan_s = rhi.shader(SCAN)
+    let sort_s = rhi.shader("const DIGITS = 16u;\n${SORT}")
+    let wide_s = rhi.shader("const DIGITS = 256u;\n${SORT}")
+    let mesh_s = rhi.shader("//#later\n${gfx.PRELUDE}${COMMON}${MESH_IO}${MESH}")
+    let cast_s = rhi.shader("//#later\n${gfx.SHADOW_PRELUDE}${COMMON}${MESH_IO}${MESH_CAST}")
+    let veil_s = rhi.shader("//#later\n${gfx.SHADOW_PRELUDE}${VEIL}")
+    let flash_s = rhi.shader("//#later\n${gfx.PRELUDE}${FLASH}")
+    let verts = mesh_vertices()
+    v.p = Pipes {
+        sim: rhi.compute(sim_s, "sim", [l.scene, l.sim])
+        count: rhi.compute(gather_s, "count", [l.scene, l.gather])
+        write: rhi.compute(gather_s, "write", [l.scene, l.gather])
+        clear: rhi.compute(shade_s, "clear", [l.scene, l.shade])
+        extent: rhi.compute(shade_s, "extent", [l.scene, l.shade])
+        splat: rhi.compute(shade_s, "splat", [l.scene, l.shade])
+        resolve: rhi.compute(shade_s, "resolve", [l.scene, l.shade])
+        up: rhi.compute(scan_s, "up", [l.scan])
+        mid: rhi.compute(scan_s, "mid", [l.scan])
+        down: rhi.compute(scan_s, "down", [l.scan])
+        args: rhi.compute(rhi.shader(ARGS), "main", [l.args])
+        sort_count: rhi.compute(sort_s, "count", [l.sort])
+        sort_move: rhi.compute(sort_s, "scatter", [l.sort])
+        sort_count_wide: rhi.compute(wide_s, "count", [l.sort])
+        sort_move_wide: rhi.compute(wide_s, "scatter", [l.sort])
+        sort_few: rhi.compute(sort_s, "few", [l.sort])
+        late: Late.new(l.scene, l.draw, WHOLE)
+        mesh: rhi.pipeline(rhi.PipelineDesc { vs: mesh_s, fs: mesh_s, layouts: [l.scene, l.mesh], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }], buffers: verts.clone() })
+        cast: rhi.pipeline(rhi.PipelineDesc { vs: cast_s, layouts: [l.casts, l.mesh], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0, buffers: verts })
+        veil: rhi.pipeline(rhi.PipelineDesc { vs: veil_s, fs: veil_s, layouts: [l.casts, l.veil], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less })
+        flash: late_pipe(l.scene, l.flash, flash_s, .Triangles, .Always, .None)
     }
 }
-fn late_pipe(f: gfx.Frame, own: rhi.Layout, s: rhi.Shader, topology: rhi.Topology, depth_cmp: rhi.Cmp, cull: rhi.Cull) -> rhi.Pipeline needs { rhi.Host } {
-    rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [f.layout, own], topology, cull, depth_format: gfx.DEPTH, depth_write: false, depth_cmp, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend: .Premul }] })
+/// Whether any effect is defined.
+pub fn Vfx.knows(v: Vfx) -> bool { v.def_count > 0 }
+fn Late.new(scene: rhi.Layout, own: rhi.Layout, side: str) -> Late needs { rhi.Host } {
+    let s = "${gfx.PRELUDE}${COMMON}${LOOK}${side}"
+    Late {
+        sprite: late_pipe(scene, own, rhi.shader("//#later\n$s${SPRITE}"), .TriangleStrip, .GreaterEqual, .None)
+        trail: late_pipe(scene, own, rhi.shader("//#later\n$s${TRAIL}"), .TriangleStrip, .GreaterEqual, .None)
+        strip: late_pipe(scene, own, rhi.shader("//#later\n$s${STRIP}"), .TriangleStrip, .GreaterEqual, .None)
+        decal: late_pipe(scene, own, rhi.shader("//#later\n$s${DECAL}"), .Triangles, .Always, .Front)
+    }
+}
+fn late_pipe(scene: rhi.Layout, own: rhi.Layout, s: rhi.Shader, topology: rhi.Topology, depth_cmp: rhi.Cmp, cull: rhi.Cull) -> rhi.Pipeline needs { rhi.Host } {
+    rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [scene, own], topology, cull, depth_format: gfx.DEPTH, depth_write: false, depth_cmp, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend: .Premul }] })
 }
 fn draw_group(l: rhi.Layout, look: [rhi.Bind], a: rhi.Buffer, b: rhi.Buffer, c: rhi.Buffer) -> rhi.Group needs { rhi.Host } {
     let all: Vec<rhi.Bind> = [x for x in look]
@@ -368,6 +399,7 @@ pub fn Vfx.keep(mut v: Vfx, move now: Vfx) {
     v.b = now.b
     v.g = now.g
     v.p = now.p
+    v.equipped = now.equipped
     v.back = now.back
     v.fore = now.fore
     v.solids = now.solids
@@ -696,6 +728,7 @@ pub fn Vfx.look_back(mut v: Vfx, seconds: f32) needs { rhi.Host } {
 /// Sends everything the GPU needs for the pending ticks. Call once a frame, before `compute`.
 pub fn Vfx.upload(mut v: Vfx) needs { rhi.Host } {
     v.parted = false
+    if v.def_count > 0 { v.equip() }
     if v.def_sent < v.def_count {
         rhi.write_f32(v.b.defs, 0, v.def_words)
         v.def_sent = v.def_count
@@ -753,7 +786,7 @@ fn Vfx.send_land(mut v: Vfx) needs { rhi.Host } {
     if v.b.land.id != 0 { rhi.destroy_buffer(v.b.land) }
     if v.g.sim.id != 0 { rhi.destroy_group(v.g.sim) }
     v.b.land = rhi.buffer_f32(o, rhi.BUF_STORAGE)
-    v.g.sim = rhi.group(v.sim_layout, [rhi.Bind.range(0, v.b.steps, 0, 16), rhi.Bind.buffer(1, v.b.pool), rhi.Bind.buffer(2, v.b.runs), rhi.Bind.buffer(3, v.b.defs), rhi.Bind.buffer(4, v.b.blocks), rhi.Bind.buffer(5, v.b.hist), rhi.Bind.buffer(6, v.b.land), rhi.Bind.view(7, v.curl.view()), rhi.Bind.sampler(8, v.tile)])
+    v.g.sim = rhi.group(v.l.sim, [rhi.Bind.range(0, v.b.steps, 0, 16), rhi.Bind.buffer(1, v.b.pool), rhi.Bind.buffer(2, v.b.runs), rhi.Bind.buffer(3, v.b.defs), rhi.Bind.buffer(4, v.b.blocks), rhi.Bind.buffer(5, v.b.hist), rhi.Bind.buffer(6, v.b.land), rhi.Bind.view(7, v.curl.view()), rhi.Bind.sampler(8, v.tile)])
     v.land_stale = false
 }
 /// How many sprites are seen, only the GPU knows; how many there can be, the births of the last seconds tell. Sizes that the GPU writes would fit better, but
@@ -864,7 +897,7 @@ fn Vfx.solids_of(v: Vfx, mut c: rhi.Cmd, p: rhi.Pipeline, told: bool) {
             if !(l.kind is .Meshes) || r.gone { continue }
             if !bound {
                 c.pipeline(p)
-                if told { gfx.twin(mut c, p) { rhi.Twin { still: true, wgsl: "${COMMON}${MESH_IO}${MESH}${MESH_LABEL}", desc: rhi.PipelineDesc { vs: rhi.Shader {}, fs_entry: "known_fs", layouts: [v.mesh_layout], cull: .None, buffers: mesh_vertices() } } } }
+                if told { gfx.twin(mut c, p) { rhi.Twin { still: true, wgsl: "${COMMON}${MESH_IO}${MESH}${MESH_LABEL}", desc: rhi.PipelineDesc { vs: rhi.Shader {}, fs_entry: "known_fs", layouts: [v.l.mesh], cull: .None, buffers: mesh_vertices() } } } }
                 c.group(1, v.g.mesh)
             }
             bound = true
@@ -892,7 +925,7 @@ pub fn Vfx.draw(v: Vfx, mut c: rhi.Cmd) { v.solids_of(mut c, v.p.mesh, true) }
 pub fn Vfx.draw_behind(mut v: Vfx, mut f: gfx.Frame, b: gfx.Batch, mut c: rhi.Cmd) needs { rhi.Host } {
     if v.idle() || !f.begin_behind(mut c, b) { return }
     v.finish_behind(mut f, mut c)
-    if v.fore is .None { v.fore = .Some(Late.new(f, v.late_layout, BEFORE)) }
+    if v.fore is .None { v.fore = .Some(Late.new(f.layout, v.l.draw, BEFORE)) }
     v.parted = true
 }
 /// The same for water whose still surface is at height `level`: bubbles seen from above. Call it before the water is drawn.
@@ -902,7 +935,7 @@ pub fn Vfx.draw_under(mut v: Vfx, mut f: gfx.Frame, level: f32, mut c: rhi.Cmd) 
     v.finish_behind(mut f, mut c)
 }
 fn Vfx.finish_behind(mut v: Vfx, mut f: gfx.Frame, mut c: rhi.Cmd) needs { rhi.Host } {
-    let p = v.back ?? Late.new(f, v.late_layout, BEHIND)
+    let p = v.back ?? Late.new(f.layout, v.l.draw, BEHIND)
     v.back = .Some(p)
     v.record(mut c, p)
     f.end_behind(mut c)
