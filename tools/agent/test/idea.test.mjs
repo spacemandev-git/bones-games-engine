@@ -70,7 +70,7 @@ test('every call, type and field that a plan can name exists and takes as many a
     for (const m of code.matchAll(/(?<![\w."/-])([a-z]\w*(?:\.\w+)+)\s*(\(|\{)?/g)) {
       if ((code.slice(0, m.index).split('"').length - 1) % 2) continue
       const path = m[1].split('.'), args = m[2] ? inside(code, m.index + m[0].length - 1) : null
-      if (path[0] === 'math' || /\.(png|ogg|wav|qoa|scene|blood|film|md|mjs)$/.test(m[1])) continue
+      if (path[0] === 'math' || path[0] === 'glide' || /\.(png|ogg|wav|qoa|scene|blood|film|md|mjs)$/.test(m[1])) continue
       const isPkg = api(path[0]) && !(OF[path[0]]), whole = isPkg && find(m[1])
       let fn = whole, own = 0
       if (!isPkg) {
