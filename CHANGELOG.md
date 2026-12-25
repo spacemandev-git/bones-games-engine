@@ -8,13 +8,14 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ## [Unreleased]
 
-0.5 is for the browser: games start sooner there, stay smooth on weaker machines, and were tried in Safari on a Mac and in Edge and Firefox on Windows, not only in Chrome. A game now finds out by itself how much it can draw while it runs, and `tools/bones profile GAME --web` says what holds it up. Games that `tools/bones new` of 0.4 made compile as they are; what others have to change stands first, in **bold**.
+0.5 is for the browser: games start sooner there, stay smooth on weaker machines, and were tried in Safari on a Mac and in Edge and Firefox on Windows, not only in Chrome. A game now finds out by itself how much it can draw while it runs, and `tools/bones profile GAME --web` says what holds it up. Games that `tools/bones new` of 0.4 made compile as they are after an update; how to update, and what others have to change, stands first, in **bold**.
 
 ### Changed
-- **Your checkout of Bones needs one command**, `sh tools/fetch-native.sh`: SDL3 now lies under `engine/plat/third_party`. If you have it already, this only moves it.
-- `cast.Actor.repaint` no longer asks for `rhi.Host`; the new colours come with the `upload` of the batch in the same frame.
-- Servers and tools that need `net`, `realm` or `mixer` but no picture link neither the graphics library nor, on macOS, its frameworks: `market_server` of v0.4.0 is 2.2 MB instead of 2.7 on Linux.
-- This version is made for Blood 0.0.22. In your checkout: `git pull`, then `blood pkg fetch`; the compiler comes by itself. A project in a folder of its own: `blood toolchain use 0.0.22`, then `blood pkg lock`. This Blood refuses to read a `priv` field of another package (`sealed_field_read`): call the function that package has for it, or keep the value yourself.
+- **How to update your checkout**, in this order: `git pull`, `sh tools/fetch-native.sh`, `blood pkg fetch`, `tools/blood check`.
+  - `fetch-native.sh` is new in this list: the library SDL3 has moved to `engine/plat/third_party`. If you have it already, the command only moves it, in a moment. Without it a native build stops with `'SDL3/SDL.h' file not found`; browser builds do not need it.
+- This version is made for Blood 0.0.22, which comes by itself. A project in a folder of its own: `blood toolchain use 0.0.22` there, then `blood pkg lock`.
+  - This Blood refuses to read a `priv` field of another package (`sealed_field_read`): call the function that package has for it, or keep the value yourself.
+- **Window, input, files, saves, sound output, clock and network have moved out of `rhi`** into a package of their own, `plat`; `rhi` is the graphics card alone. There is nothing to change in your game: `rhi.Plat` and `rhi.Net` are other names for `plat.Plat` and `plat.Net` now, and your `package.blood` stays as it is. In new code write `plat.Plat` and `plat.Net`, with `Dep { name: "plat", allow_ffi: true }`.
 - **`k.settings.quality` counts otherwise.** It goes from 0 to 3 now, low to ultra, and is 4 (`ui.AUTOMATIC`) for a new player. Old code compiles and is wrong: a list of three that you index with it stops the game in its first frame, and `match … { 0 => …, 1 => …, _ => … }` draws its best on the weakest machine. Ask `k.quality.pick([low, medium, high, ultra])` for a number, or `k.quality.tier`, which is always 0 to 3.
 - **`kit` sets the size of the picture itself.** `k.frame.post.scale` and `target_ms` are written over in every frame: take them out. For another beginning than Automatic set `k.settings.quality` between `Kit.open` and `ready`. `k.quality.fix(tier)` holds a tier whatever the settings say; `hold(tier)` lasts only until the next frame. `k.shadows` is the distance on High. Low and Medium no longer switch on antialiasing over time, which cost more than their smaller picture saved; `KitDesc.taa` still gives it on every quality. A picture without a window is drawn on High unless `BONES_QUALITY` says otherwise. What a player of 0.4 chose, Low or Medium, still counts.
 - **`stage`: `world.quality` is an `app.Quality`**, no longer a number from 0 to 1, so the compiler stops there. Where you read it, write `world.quality.pick([low, medium, high, ultra])` for a number and `world.quality.tier` for a yes or no; where you set it, `world.quality.hold(tier)`. `world.shadows` is the distance on High.
@@ -31,6 +32,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - **A browser build holds only what a file of the game names.** A level that names a castle, a car or an FBX model later needs a new build, and the log says so. A game that puts such words together while it runs is built with `BONES_WITHOUT= tools/build-web.sh GAME`, which leaves nothing out.
 - **Programs that used the packages behind the tools**: `Spot`, `State`, `Player`, `Model` and what belongs to them moved from `record` to `pilot`; `Body`, `Role`, `Team`, `Finding` and what belongs to them from `players` to `tester`. They ask the game through a function now.
 - **`cast.Drape.tick` can no longer be called from outside `cast`.** `Actor.tick` hangs the cloth of a character, as ever. For cloth of your own take `cloth.Body.woven` with `cloth.CAPE` ([cloth](engine/cloth/README.md)). Nothing takes its place for the `drapes` of a character that you pose without an `Actor`.
+- **`cast.Actor.repaint`** no longer asks for `rhi.Host`, and the new colours come with the next `upload` of the batch: call it before that in a frame.
 - **Code that reads `cast.models` of an actor**: when `cast.Actor.new` or `Kit.actor` makes several with the same name and wishes, only the first has them, for the triangles and pictures are no longer copied for each. Ask the first.
 - `BONES_QUALITY=0` to `3` takes the place of `QUALITY`, `SCALE` and `TARGET_MS` in the games of this repository.
 - `ui.Settings.text` writes the quality as `tier`; `load` still reads the `quality` of 0.4. A save of 0.5 read by 0.4 falls back to High.
@@ -45,7 +47,6 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - The tools that made the trailer (`tools/trailer.sh`, `tools/film.sh` and what they call), also in v0.4.0.
 
 ### Added
-- `plat`: window, input, files, saves, sound output, clock and network have a package of their own, `rhi` is the graphics card alone. **Your game stays as it is**: `rhi.Plat` and `rhi.Net` still work. In new code write `plat.Plat` and `plat.Net`, with `Dep { name: "plat", allow_ffi: true }`.
 - `input` and `figure`: what `app` and `cast` have that needs no graphics card, under the same names, for packages that draw nothing. `geo.Crowd` is what draws a character: your own renderer can be one.
 - **`app.Quality`** finds out how much a game can draw while it runs: low, medium, high or ultra, and the share of the pixels. In a browser it begins low and reaches a good picture within seconds. It tells a slow graphics card from slow code, knows screens of 90 to 240 Hz, does not take loading, hidden pages or a new window size for slowness, and begins the next visit one tier below the one it found ([how it decides](engine/app/README.md#quality)).
   - `kit` and `stage` have it built in (`k.quality`, `world.quality`), and the settings of `kit` offer Automatic, Low, Medium, High and Ultra. `quality.pick([low, medium, high, ultra])` is for what else your game can do with less of.
@@ -67,7 +68,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
   - `soft_sun: false` leaves out the search for soft shadow edges, `shadow_rest` keeps the farther shadow maps for longer, `ao_step` says in how many pixels occlusion is looked for once, and `fine_edges: false` lets the GPU average the samples of a pixel.
   - `Frame.capture_every` sets how often a sky is captured.
 - Shaders of your own: a line `//#later` marks what the first picture can do without, and `rhi.part(name)` leaves out code until a game asks for it ([engine/rhi/README.md](engine/rhi/README.md)). `rhi.Relay` hands numbers to a pass without holding up the next frame, and `gfx.shared_corners` finds the corners that the triangles of a shape share.
-- `rhi.Plat.canvas(lines)`: the page's canvas keeps to so many lines and the browser enlarges it.
+- `plat.Plat.canvas(lines)`: the page's canvas keeps to so many lines and the browser enlarges it.
 - `sprite.Batch.begin_still` and `end_still` keep a large part of a picture on the graphics card until it changes. `Batch.put_all`: several threads make thousands of sprites at once, where the page may use threads. `sprite.View.grain` and `middle` are open for layers of your own.
 - `Online.waits`: what a room is waiting for, as a sentence for the player: the relay does not answer yet, turned us away, or the line broke. The pages of `lobby` and `start_coop` show it.
 - `kit`: `KitDesc.more_paused` and `Kit.picked_paused` add items to the pause menu, `Kit.lay_aside` puts a page of yours over a running round. `ui`: `Ui.pause_with`.
@@ -100,6 +101,7 @@ Numbers are times of one machine, named beside them; [docs/PERFORMANCE.md](docs/
 - **2D**: the layers of a map are put once and stay on the graphics card until they change or the camera has gone a quarter of the view: 0.06 instead of 0.73 ms a frame for 16,000 tiles in view. 50,000 sprites, a few of them on another layer, are put in order in 0.10 instead of 0.67 ms, and an `Actor` with a dozen clips takes 16 instead of 38 ns for a tick and its sprite (Chromium, Linux). The glow of a 2D picture takes one pass instead of seven, half the time on an RTX 5090, and none where `Sky.bloom` is 0.
 - `mixer`: rooms and buses in which nothing sounds rest. A song takes 0.04 instead of 0.24 ms a frame, eight engines 0.11 instead of 0.33 (native, Linux x86-64), with the same sound.
 - `cast`, `anim`, `cloth`: cloth looks closely only at what it may touch, and a stride works out once what a step decides. The bits are the same.
+- Servers and tools that need `net`, `realm` or `mixer` but no picture link no graphics library any more: `market_server` of v0.4.0 is 2.2 MB instead of 2.7 on Linux.
 - **Building a world** takes less time for the same result, and in a browser its threads share more of it: `terrain` (noise, loose ground, rivers, rocks), `foliage`, `town`, `nav`, `mat` (a third less), sounds from recipes, the waves of `water`, and the baked shade and the levels of detail of `model`. A level of small things is built in two thirds of the time with four threads.
 
 ### Fixed
