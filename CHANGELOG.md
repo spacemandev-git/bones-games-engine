@@ -65,6 +65,7 @@ The theme is speed on the web. A game that `tools/bones new` of 0.4 made compile
 - Rooms: whoever cannot reach the next host goes on alone after a few seconds. A guest who had just come waited 20 seconds for each of them, and for ever on a machine whose pictures took longer than a second.
 - `lobby`: keys, buttons, sticks and touch buttons reach a match in a room, see `lobby.tick` above. One press is one dash in `start_party`, on fast screens too.
 - In a browser, a click was lost when the game had caught the mouse and the mouse lay still.
+- In a browser, a game nobody sees rests once it stands, unless it has a line to others. In a room it goes on twenty times a second, now also in a tab that was opened hidden, as an invitation often is.
 - In a browser, a game stopped by one of its helper threads names the reason in the console. Before, only `unreachable` came from the thread that waited for it.
 - `sky`: clouds no longer come apart in teeth of 16 pixels while the camera turns fast.
 - `sprite`: a new `Actor` no longer drops the time of its first `tick`, so one made for a single picture shows its clip at that time.
