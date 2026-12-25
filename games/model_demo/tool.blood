@@ -5,6 +5,8 @@ model_demo                                      the gallery
 model_demo look FILE [OUT.png] [name=value …]   turntable picture and report
 model_demo view FILE OUT.png "35 20" [zoom]     one picture
                                                 --transparent with look or view: the model alone, on nothing
+                                                --ink "steps=2 line=2 …" with view: ink on flat colour; "" takes what is usual
+                                                --size=N with view: the picture's side in pixels, 1000 if not said
 model_demo sheet OUT.png FILE FILE …          one row of five views for each recipe
 model_demo check FILE FILE …                   the reports alone
 model_demo time FILE FILE …                    build and bake times, triangles
@@ -46,6 +48,28 @@ fn sheet(out: str, files: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.ta
     }
     save(out, model.png(img))
     0
+}
+/// Reads ink from words such as `steps=3 line=2.5 color=#201820`; what is not said stays as usual.
+fn ink_of(text: str) -> model.Ink fails { model.Bad } {
+    let k = model.Ink {}
+    for w in text.split(" ") {
+        if w.is_empty() { continue }
+        if w == "paper" {
+            k = model.PAPER
+            continue
+        }
+        let at = w.find("=") catch { NotFound => fail model.Bad { text: "--ink wants name=value, not `${w}`" } }
+        let (name, value) = (w[0..at].clone(), w[at + 1..w.len()].clone())
+        if name == "color" {
+            let .Some(c) = model.colour(value) else { fail model.Bad { text: "--ink: `${value}` is no colour; use a word such as navy or a code such as #201820" } }
+            k.color = c
+            continue
+        }
+        let v = (std.num.parse_f64(value) catch { std.Malformed { .. } => fail model.Bad { text: "--ink: ${name} needs a number, not `${value}`" } }).to_f32()
+        if !(v >= 0.0 && v <= 1000.0) { fail model.Bad { text: "--ink: ${name} goes from 0 to 1000" } }
+        if name == "steps" { k.steps = v.to_u32() } else if name == "shade" { k.shade = v } else if name == "line" { k.line = v } else if name == "inner" { k.inner = v } else if name == "crease" { k.crease = v } else if name == "hatch" { k.hatch = v } else if name == "soft" { k.soft = v } else { fail model.Bad { text: "--ink has no setting `${name}`; it has steps, shade, line, inner, crease, color, hatch, soft, or start with the word paper" } }
+    }
+    k
 }
 /// Runs one command; the exit status says whether it worked.
 fn tool(a: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
@@ -96,7 +120,12 @@ fn tool(a: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
     let set = ""
     let names: Vec<str> = []
     let clear = false
-    for i in 2..a.len() { if a[i] == "--transparent" { clear = true } else if a[i].contains("=") { set.push(" ${a[i]}") } else { names.push(a[i].clone()) } }
+    let side: u32 = 1000
+    let ink: Option<model.Ink> = .None
+    for i in 2..a.len() { if a[i - 1] == "--ink" { ink = .Some(ink_of(a[i]) catch { model.Bad { text: t } => {
+        say(t)
+        return 1
+    } }) } else if a[i] == "--ink" { ink = .Some(model.Ink {}) } else if a[i].starts_with("--size=") { side = std.num.clamp(std.num.parse_u64(a[i][7..a[i].len()]) ?? 0, 16, 4096).to_u32() } else if a[i] == "--transparent" { clear = true } else if a[i].contains("=") { set.push(" ${a[i]}") } else { names.push(a[i].clone()) } }
     if a[0] == "print" {
         let r = model.parse_recipe(text) catch { model.Bad { text: t } => {
             say(t)
@@ -109,13 +138,19 @@ fn tool(a: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
         say("--transparent goes with look and view")
         return 1
     }
+    if ink.is_some() && a[0] != "view" {
+        say("--ink goes with view")
+        return 1
+    }
     let t0 = std.perf.now_ns()
     let k = model.build_text(text, set) catch { model.Bad { text: t } => {
         say(t)
         return 1
     } }
     let t1 = std.perf.now_ns()
-    let m = k.finish(model.Bake {})
+    // Steps of light want plain colours below them.
+    let flat = if ink is .Some(i) { i.steps > 0 } else { false }
+    let m = k.finish(if flat { model.Bake { flat: true, texture: 0 } } else { model.Bake {} })
     let t2 = std.perf.now_ns()
     if a[0] == "look" {
         say(model.check(k))
@@ -131,7 +166,8 @@ fn tool(a: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
         if names.len() > 2 { v.zoom = (std.num.parse_f64(names[2]) ?? 1.0).to_f32() }
         v.fine = 3
         if clear { v.back = .Clear }
-        let pic = model.Scene.new(m, "", 0.0).render(v, 1000, 1000)
+        v.ink = ink
+        let pic = model.Scene.new(m, "", 0.0).render(v, side, side)
         save(names[0], if clear { model.png_clear(pic) } else { model.png(pic) })
         return 0
     }
