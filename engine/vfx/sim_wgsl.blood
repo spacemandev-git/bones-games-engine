@@ -15,6 +15,8 @@ fn unit(h: u32) -> f32 { return f32(h >> 8u) / 16777216.0; }
 fn hash01(a: u32, b: u32) -> f32 { return unit(mixed(a, b)); }
 fn size_of(def: u32, seed: u32) -> f32 { let r = defs[def * DEF].zw; return mix(r.x, r.y, hash01(seed, 91u)); }
 fn lut(def: u32, row: u32, t: f32) -> vec4f { let x = saturate(t) * 31.0; let i = u32(x); let b = def * DEF + 16u + row * 32u; return mix(defs[b + i], defs[b + min(i + 1u, 31u)], x - f32(i)); }
+// Where a particle was `ago` seconds before the last tick. One that rides along went with its effect; it does so from its second tick on.
+fn was_at(p: P, r: Run, ago: f32) -> vec3f { let rides = select(0.0, defs[r.i.x * DEF + 8u].w * 60.0, p.a.w >= 1.0 / 60.0 && (p.c.w & REST) == 0u); return p.a.xyz - (p.b.xyz + (vec3f(r.x.w, r.y.w, r.z.w) - r.q.xyz) * rides) * min(ago, p.a.w); }
 """
 
 const SIM: str = """
@@ -138,7 +140,7 @@ var<workgroup> near: array<atomic<u32>, 144>;
 var<workgroup> spots: array<vec4f, 64>;
 var<workgroup> low: vec3f;
 var<workgroup> high: vec3f;
-fn back(p: P) -> vec3f { return p.a.xyz - p.b.xyz * min(bitcast<f32>(room.w), p.a.w); }
+fn back(p: P) -> vec3f { return was_at(p, runs[p.c.z], bitcast<f32>(room.w)); }
 @compute @workgroup_size(64) fn write(@builtin(workgroup_id) g: vec3u, @builtin(local_invocation_index) l: u32) {
   let p = pool[g.x * 64u + l]; seen[l] = visible(p); spots[l] = vec4f(back(p), select(0.0, 1.0, seen[l] == 1u && defs[runs[p.c.z].i.x * DEF + 11u].y > 0.0)); for (var i = l; i < 144u; i += 64u) { atomicStore(&near[i], 0u); }
   workgroupBarrier(); if (l == 0u) { var lo = vec3f(1e9); var hi = vec3f(-1e9); for (var i = 0u; i < 64u; i++) { if (spots[i].w > 0.0) { lo = min(lo, spots[i].xyz); hi = max(hi, spots[i].xyz); } } low = lo; high = hi; }
@@ -218,11 +220,11 @@ fn through(slot: u32, at: vec3f, dir: vec3f, cell: vec3f) -> f32 { let len = max
 
 /// Running totals over up to 65536 counters, in blocks of 256. Then the sizes of the work that follows.
 const SCAN: str = """
-@group(0) @binding(0) var<uniform> k: vec4u;  // counters (0: 16 per sort block, from args), room for sprites
+@group(0) @binding(0) var<uniform> k: vec4u;  // counters (0: z per sort block, from args), room for sprites
 @group(0) @binding(1) var<storage, read_write> v: array<u32>;
 @group(0) @binding(2) var<storage, read_write> sums: array<u32>;
 @group(0) @binding(3) var<storage, read> args: array<u32>;
-fn n() -> u32 { return select(k.x, args[4] * 16u, k.x == 0u); }
+fn n() -> u32 { return select(k.x, args[4] * k.z, k.x == 0u); }
 @compute @workgroup_size(1) fn up(@builtin(workgroup_id) g: vec3u) { var s = 0u; let e = min(g.x * 256u + 256u, n()); for (var i = g.x * 256u; i < e; i++) { s += v[i]; } sums[g.x] = s; }
 @compute @workgroup_size(1) fn mid() { var s = 0u; let e = (n() + 255u) / 256u; for (var i = 0u; i < e; i++) { let x = sums[i]; sums[i] = s; s += x; } sums[256] = s; }
 @compute @workgroup_size(1) fn down(@builtin(workgroup_id) g: vec3u) { var s = sums[g.x]; let e = min(g.x * 256u + 256u, n()); for (var i = g.x * 256u; i < e; i++) { let x = v[i]; v[i] = s; s += x; } }
@@ -235,7 +237,7 @@ const ARGS: str = """
 @compute @workgroup_size(1) fn main() { let n = min(sums[256], k.y); let b = (n + 255u) / 256u; let a = array<u32, 12>(4u, n, 0u, 0u, b, 1u, 1u, 0u, (b + 15u) / 16u, 1u, 1u, 0u); for (var i = 0u; i < 12u; i++) { args[i] = a[i]; } }
 """
 
-/// Stable radix sort, 4 bits a pass, 256 keys a block (Merrill and Grimshaw's reduce-then-scan). Ranks come from bit masks per digit.
+/// Stable radix sort, 4 or 8 bits a round (`DIGITS`), 256 keys a block (Merrill and Grimshaw's reduce-then-scan). Ranks come from bit masks per digit.
 /// More blocks may be started than there are: those after the last do nothing, see `Vfx.compute`.
 const SORT: str = """
 @group(0) @binding(0) var<uniform> k: vec4u;  // shift
@@ -243,18 +245,24 @@ const SORT: str = """
 @group(0) @binding(2) var<storage, read_write> dst: array<vec2u>;
 @group(0) @binding(3) var<storage, read_write> counts: array<u32>;
 @group(0) @binding(4) var<storage, read> args: array<u32>;
-var<workgroup> bits: array<atomic<u32>, 128>;
+var<workgroup> bits: array<atomic<u32>, DIGITS * 8u>;
 @compute @workgroup_size(256) fn count(@builtin(workgroup_id) g: vec3u, @builtin(local_invocation_index) l: u32) {
   if (g.x >= args[4]) { return; }
-  if (l < 128u) { atomicStore(&bits[l], 0u); } workgroupBarrier();
-  let i = g.x * 256u + l; if (i < args[1]) { let d = (src[i].x >> k.x) & 15u; atomicOr(&bits[d * 8u + l / 32u], 1u << (l % 32u)); } workgroupBarrier();
-  if (l < 16u) { var c = 0u; for (var w = 0u; w < 8u; w++) { c += countOneBits(atomicLoad(&bits[l * 8u + w])); } counts[l * args[4] + g.x] = c; }
+  for (var i = l; i < DIGITS * 8u; i += 256u) { atomicStore(&bits[i], 0u); } workgroupBarrier();
+  let i = g.x * 256u + l; if (i < args[1]) { let d = (src[i].x >> k.x) & (DIGITS - 1u); atomicOr(&bits[d * 8u + l / 32u], 1u << (l % 32u)); } workgroupBarrier();
+  if (l < DIGITS) { var c = 0u; for (var w = 0u; w < 8u; w++) { c += countOneBits(atomicLoad(&bits[l * 8u + w])); } counts[l * args[4] + g.x] = c; }
 }
 @compute @workgroup_size(256) fn scatter(@builtin(workgroup_id) g: vec3u, @builtin(local_invocation_index) l: u32) {
   if (g.x >= args[4]) { return; }
-  if (l < 128u) { atomicStore(&bits[l], 0u); } workgroupBarrier();
-  let i = g.x * 256u + l; var e = vec2u(0); var d = 0u; let on = i < args[1]; if (on) { e = src[i]; d = (e.x >> k.x) & 15u; atomicOr(&bits[d * 8u + l / 32u], 1u << (l % 32u)); } workgroupBarrier();
+  for (var i = l; i < DIGITS * 8u; i += 256u) { atomicStore(&bits[i], 0u); } workgroupBarrier();
+  let i = g.x * 256u + l; var e = vec2u(0); var d = 0u; let on = i < args[1]; if (on) { e = src[i]; d = (e.x >> k.x) & (DIGITS - 1u); atomicOr(&bits[d * 8u + l / 32u], 1u << (l % 32u)); } workgroupBarrier();
   if (on) { var c = counts[d * args[4] + g.x]; for (var w = 0u; w < l / 32u; w++) { c += countOneBits(atomicLoad(&bits[d * 8u + w])); } c += countOneBits(atomicLoad(&bits[d * 8u + l / 32u]) & ((1u << (l % 32u)) - 1u)); dst[c] = e; }
+}
+// One block is sorted at once and in its place: each key counts those that come before it.
+var<workgroup> held: array<vec2u, 256>;
+@compute @workgroup_size(256) fn few(@builtin(local_invocation_index) l: u32) {
+  let n = min(args[1], 256u); if (l < n) { held[l] = dst[l]; } workgroupBarrier(); if (l >= n) { return; }
+  let e = held[l]; var at = 0u; for (var i = 0u; i < n; i++) { let x = held[i].x; if (x < e.x || (x == e.x && i < l)) { at++; } } dst[at] = e;
 }
 """
 

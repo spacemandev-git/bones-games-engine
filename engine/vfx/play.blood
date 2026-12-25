@@ -90,7 +90,7 @@ struct Instance {
     blade: Vec<Edge> = []
 }
 
-/// First-fit ranges, kept sorted.
+/// First-fit ranges, kept sorted. `top` is where the last range in use ends.
 struct Pool { free: Vec<(u32, u32)>, top: u32 = 0 }
 fn Pool.take(mut p: Pool, n: u32) -> Option<u32> {
     for i in 0..p.free.len() {
@@ -114,7 +114,9 @@ fn Pool.give(mut p: Pool, at: u32, n: u32) {
         let k = out.len()
         if k > 0 && out[k - 1].0 + out[k - 1].1 == r.0 { out[k - 1] = (out[k - 1].0, out[k - 1].1 + r.1) } else { out.push(r) }
     }
+    let last = out[out.len() - 1]
     p.free = out
+    if last.0 + last.1 >= p.top { p.top = std.num.min(p.top, last.0) }
 }
 
 /// How many particles a run has given birth to `t` seconds after the effect started, if emission ends at `end`.
@@ -134,6 +136,8 @@ fn born_by(l: Layer, steady: bool, t: f64, end: f64) -> u32 {
     let part = if l.over > 0.0 { (l.burst.to_f64() * std.num.min(s / l.over.to_f64(), 1.0)).ceil().to_u32() } else { l.burst }
     cycle.to_u32() * l.burst + part
 }
+/// How many of them can still be alive then. A particle may outlast its life by a tick or two, for its age is a sum of ticks.
+fn alive_by(l: Layer, steady: bool, t: f64, end: f64) -> u32 { born_by(l, steady, t, end) - born_by(l, steady, t - l.life.hi.to_f64() - 3.0 * DT, end) }
 /// Slots a run needs so that nobody is overwritten while alive. `hold` is how long a slot stays busy.
 fn room_for(l: Layer, steady: bool, hold: f32, end: f64) -> u32 {
     let most = 1048576.0f64
@@ -200,12 +204,24 @@ test "births add up over ticks, bursts and repeats" {
     assert born_by(b, false, 0.05, 9.0) == 5 && born_by(b, false, 1.5, 9.0) == 20 && born_by(b, false, 50.0, 99.0) == 30
     assert room_for(b, false, 0.5, 99.0) == 20
 }
+test "what a run has alive goes up, stays and goes back to nothing" {
+    let l = Layer { name: "a", rate: 60.0, life: Range { lo: 0.5, hi: 1.0 } }
+    assert alive_by(l, true, 0.5, 5.0) == 30
+    assert alive_by(l, true, 4.0, 5.0) >= 60 && alive_by(l, true, 4.0, 5.0) <= 64
+    assert alive_by(l, true, 6.1, 5.0) == 0
+    let b = Layer { name: "b", burst: 10, life: Range { lo: 1.0, hi: 2.0 } }
+    assert alive_by(b, false, 2.0, 9.0) == 10 && alive_by(b, false, 2.1, 9.0) == 0
+}
 test "pool ranges merge when given back" {
     let p = Pool { free: [(0, 100)] }
     let (a, b) = (p.take(10) ?? 999, p.take(20) ?? 999)
     assert a == 0 && b == 10
     p.give(a, 10)
+    assert p.top == 30
+    let c = p.take(5) ?? 999
     p.give(b, 20)
-    assert p.free.len() == 1 && p.free[0].1 == 100 && p.top == 30
+    assert c == 0 && p.top == 5
+    p.give(c, 5)
+    assert p.free.len() == 1 && p.free[0].1 == 100 && p.top == 0
     assert p.take(101).is_none()
 }

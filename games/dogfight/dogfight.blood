@@ -50,6 +50,9 @@ pub struct Game {
     turns: Vec<f32>
     /// Where the player looks and wants to fly, and the same as a rotation whose up is the camera's.
     gaze: math.Quat = math.Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+    /// The gaze when nobody holds the stick, a tick ago and now: it follows the plane.
+    led_was: math.Quat = math.Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
+    led: math.Quat = math.Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 }
     seeker: bool = false
     flare: bool = false
     /// 0..1: how far the camera has gone back while boosting, and how much it shakes.
@@ -145,7 +148,12 @@ fn Game.settle(mut g: Game) {
         g.now[i] = Pose { pos: g.war.seats[i].fly.pos, rot: g.war.seats[i].fly.rot }
         g.was[i] = g.now[i]
     }
-    g.gaze = g.war.seats[g.me()].fly.rot
+    g.look_ahead(g.me())
+}
+fn Game.look_ahead(mut g: Game, seat: u64) {
+    g.gaze = g.war.seats[seat].fly.rot
+    g.led_was = g.gaze
+    g.led = g.gaze
 }
 
 /// Remembers the keys that count once, until a tick takes them along.
@@ -253,7 +261,7 @@ fn Game.step(mut g: Game) needs { rhi.Plat } {
     }
     for e in events { match e {
         .Fresh { seat } => if seat == me {
-            g.gaze = g.war.seats[me].fly.rot
+            g.look_ahead(me)
             g.was[me] = g.now[me]
         }
         .Hit { seat, by: _ } => if seat == me {
@@ -267,6 +275,10 @@ fn Game.step(mut g: Game) needs { rhi.Plat } {
         _ => {}
     } }
     g.shake *= 0.9
+    if g.auto {
+        g.led_was = g.led
+        g.led = upright(g.led.slerp(g.war.seats[me].fly.rot, catch_up(5.0, TICK)), TICK)
+    }
     let high = g.land.country.map.heights
     // Where three seconds straight on would end, also in between.
     let f = g.war.seats[me].fly
@@ -338,8 +350,7 @@ fn Game.tell(mut g: Game) needs { rhi.Plat } {
 
 /// The mouse, sticks and keys move the aim; it is what the camera looks along and what the plane flies to.
 fn Game.look(mut g: Game, dt: f32) {
-    if g.auto { g.gaze = g.gaze.slerp(g.war.seats[g.me()].fly.rot, (dt * 5.0).min(1.0)).normalize_or_identity() }
-    if !g.k.playing() || g.k.aside { return }
+    if g.auto || !g.k.playing() || g.k.aside { return }
     let i = g.k.app.input
     let speed = 0.4 + 1.2 * g.k.settings.sensitivity
     let up: f32 = if g.k.settings.invert_y { -1.0 } else { 1.0 }
@@ -348,12 +359,8 @@ fn Game.look(mut g: Game, dt: f32) {
     let push = (sx.abs() + sy.abs()) > 0.01
     let (dx, dy) = if g.k.ui.touch { (0.0f32, 0.0f32) } else { (i.mouse_dx * MOUSE * speed, i.mouse_dy * MOUSE * speed) }
     g.gaze = g.gaze.mul(math.Quat.from_rotation_y(-dx - sx * AIM * dt)).mul(math.Quat.from_rotation_x((-dy + sy * AIM * dt) * up)).normalize_or_identity()
-    let (ahead, side) = (g.gaze.mul_vec3(math.Vec3.NEG_Z), g.gaze.mul_vec3(math.Vec3.X))
-    // The horizon comes level by itself, but not while one looks straight up or down.
-    let flat = std.f32.hypot(ahead.x, ahead.z)
-    let upright = g.gaze.mul_vec3(math.Vec3.Y).y
-    let tilt = side.y.atan2(upright)
-    g.gaze = g.gaze.mul(math.Quat.from_rotation_z(-tilt * (dt * 2.2 * flat * flat).min(1.0))).normalize_or_identity()
+    let ahead = g.gaze.mul_vec3(math.Vec3.NEG_Z)
+    g.gaze = upright(g.gaze, dt)
     // Sticks and keys lead the plane on a leash, so that it stops turning when they rest.
     let nose = g.war.seats[g.me()].fly.nose()
     let off = nose.dot(ahead).clamp(-1.0, 1.0).acos()
@@ -387,7 +394,8 @@ fn Game.film(mut g: Game, dt: f32) needs { rhi.Plat } {
     let me = g.me()
     let s = g.war.seats[me]
     let p = g.pose(me, t)
-    g.rush += ((if s.fly.burning { 1.0f32 } else { 0.0 }) - g.rush) * (dt * 3.0).min(1.0)
+    if g.auto { g.gaze = g.led_was.slerp(g.led, t) }
+    g.rush += ((if s.fly.burning { 1.0f32 } else { 0.0 }) - g.rush) * catch_up(3.0, dt)
     let look = if g.k.actions.held("behind") { g.gaze.mul(math.Quat.from_rotation_y(std.f32.PI)) } else { g.gaze }
     // An upright phone sees little to the sides.
     let tall = g.k.app.h > g.k.app.w

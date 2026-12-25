@@ -43,6 +43,13 @@ const CELL: f32 = 0.25
 const WAKE_SIDE: f32 = 128.0
 const UNIFORM_WORDS: u64 = 72 + 64 + 64 + 4
 const DROPS_MAX: u32 = 16384
+/// The last of them belong to the mist of falls.
+const DROPS_MIST: u32 = 1024
+/// Seconds after which every drop has fallen: none in `CLIP` or `Water.mist` lives as long.
+const DROPS_FALL: f32 = 2.4
+/// How far from the middle spray leaves the water, and how far the shore keeps a film: rings 1 and 2 of the camera-centred maps.
+const SPRAY_REACH: f32 = 256.0
+const FILM_REACH: f32 = 1024.0
 const LEVELS: u32 = 15
 /// Ground this far above still water never sees the sea: `CLIP` looks for its edge below that.
 const DRY: f32 = 6.0
@@ -164,6 +171,11 @@ pub struct Water {
     feet: Vec<math.Vec4> = []
     /// Seconds the wake patch still has something to show.
     stirred: f32 = 0.0
+    /// Seconds spray, and the mist of falls, may still be in the air.
+    spraying: f32 = 0.0
+    misting: f32 = 0.0
+    /// Is there a shore in view that the sea can have left wet?
+    strand: bool = false
 }
 
 fn wgsl(parts: [str]) -> str {
@@ -396,7 +408,7 @@ fn Water.mist(w: Water) needs { rhi.Host } {
             push4(mut d, (a - 0.5) * 2.5, 1.0 + 2.6 * e, (b - 0.5) * 2.5, 0.10 + 0.35 * c * e)
         }
         let slot = (w.frame.to_u64() % (128 / n)) * n + i
-        rhi.write_f32(w.drops, (DROPS_MAX.to_u64() - 1024 + slot * 8) * 32, d)
+        rhi.write_f32(w.drops, ((DROPS_MAX - DROPS_MIST).to_u64() + slot * 8) * 32, d)
     }
 }
 /// Changes the weather; call every tick with `Weather.mix` for a gradual change.
@@ -440,6 +452,17 @@ pub fn Water.spray(w: Water, near: math.Vec3, reach: f32, tries: u32, mut out: V
     }
 }
 
+/// Can the sea throw up spray round this place? The conditions of `CLIP`, each a little wider: a wind that tears crests, a hull that moves, or waves
+/// high enough to break over ground as deep as they are high.
+fn throws(s: Sea, hulls: [Wake], x: f32, z: f32) -> bool {
+    for h in hulls {
+        let far = SPRAY_REACH + 2.0 * h.half_length + 3.0 * h.half_beam
+        if h.speed.abs() > 1.5 && (h.x - x).abs() < far && (h.z - z).abs() < far { return true }
+    }
+    let (low, high) = s.shore.span(x - SPRAY_REACH, z - SPRAY_REACH, 2.0 * SPRAY_REACH)
+    let tall = s.weather.height() * 2.4
+    low < 0.0 && (s.weather.wind > 9.0 || tall > 0.35 && high > -1.8 * tall)
+}
 /// Does an eye `above` metres over the sea see it from below, or through the waterline? Never where there is no sea: land may lie lower.
 fn touches(ocean: bool, above: f32) -> bool { ocean && above < 1.5 }
 /// Sends this frame's state to the GPU. `cam` is the camera the frame will be drawn with.
@@ -514,10 +537,13 @@ fn Water.send(mut w: Water, cam: gfx.Camera, width: u32, height: u32) needs { rh
     rhi.write_f32(w.uni, 0, u)
     w.nodes.clear()
     w.rims.clear()
+    w.strand = false
     if w.ocean { w.choose_nodes(cam, width.to_f32() / height.to_f32()) }
     if w.nodes.len() > 0 { rhi.write_f32(w.node_buf, 0, w.nodes) }
     if w.rims.len() > 0 { rhi.write_f32(w.node_buf, w.nodes.len() * 4, w.rims) }
     if w.again { return }
+    w.spraying = if w.ocean && throws(w.sea, w.hulls, here.0, here.1) { DROPS_FALL } else { w.spraying - dt }
+    w.misting = if w.feet.len() > 0 { DROPS_FALL } else { w.misting - dt }
     w.stirred = if w.hulls.len() + w.splashes.len() > 0 { 60.0 } else { w.stirred - dt }
     w.centre = here
     w.drawn = w.sea.time
@@ -571,6 +597,7 @@ fn Water.node(mut w: Water, v: Sides, x: f32, z: f32, size: f32, level: u32, swe
             let reach = h.half_length + h.half_beam + swell
             h.x > x - reach && h.x < x + size + reach && h.z > z - reach && h.z < z + size + reach
         } }
+        w.strand = w.strand || high > -3.0 && (w.again || std.f32.max(gx, gz) < FILM_REACH)
         // Near the lens one shader does both.
         let rim = !w.near && (high > -3.0 || boat)
         if w.nodes.len() + w.rims.len() == 0 { w.rim_near = rim }
@@ -611,9 +638,11 @@ pub fn Water.compute(mut w: Water, mut c: rhi.Cmd) {
             c.dispatch(256, 1, 1)
         }
     }
-    c.pipeline(w.drop_step)
-    c.group(0, w.drop_group)
-    c.dispatch(DROPS_MAX / 64, 1, 1)
+    if w.spraying > 0.0 || w.misting > 0.0 {
+        c.pipeline(w.drop_step)
+        c.group(0, w.drop_group)
+        c.dispatch(DROPS_MAX / 64, 1, 1)
+    }
     if w.ocean {
         c.pipeline(w.clip)
         c.group(0, w.clip_group)
@@ -674,7 +703,7 @@ pub fn Water.draw_late(w: Water, mut c: rhi.Cmd) {
         c.group(2, w.seen_group)
         c.draw(3, 1)
     }
-    if w.sea.shore.n > 0 && w.ocean {
+    if w.strand {
         c.pipeline(w.wet)
         c.draw(3, 1)
     }
@@ -702,10 +731,11 @@ pub fn Water.draw_late(w: Water, mut c: rhi.Cmd) {
         c.indices(w.inland_ib)
         c.draw_indexed(w.inland_count, 1, 0, 0, 0)
     }
-    if w.ocean || w.feet.len() > 0 {
+    if w.spraying > 0.0 || w.misting > 0.0 {
         c.pipeline(w.drop_draw)
         c.group(1, w.drops_group)
-        c.draw(6, DROPS_MAX)
+        let from = if w.spraying > 0.0 { 0 } else { DROPS_MAX - DROPS_MIST }
+        c.draw_range(6, (if w.misting > 0.0 { DROPS_MAX } else { DROPS_MAX - DROPS_MIST }) - from, 0, from)
     }
     if w.near {
         c.pipeline(w.line)

@@ -27,6 +27,10 @@ struct Pipes {
     args: rhi.Pipeline
     sort_count: rhi.Pipeline
     sort_move: rhi.Pipeline
+    /// The same with 8 bits a round instead of 4.
+    sort_count_wide: rhi.Pipeline
+    sort_move_wide: rhi.Pipeline
+    sort_few: rhi.Pipeline
     late: Late
     mesh: rhi.Pipeline
     cast: rhi.Pipeline
@@ -96,7 +100,10 @@ pub struct Vfx {
     blocks: Pool
     trails: Pool
     run_free: Vec<u32>
+    /// Runs in use lie below this.
     run_top: u32 = 0
+    /// Sprites that can be alive after the last tick, at most.
+    most: u32 = 0
     shade_free: Vec<i32>
     /// How many smoke grids the last `compute` filled.
     veils: u32 = 0
@@ -195,7 +202,7 @@ pub fn Vfx.new(f: gfx.Frame, d: VfxDesc) -> Vfx needs { rhi.Host } {
         blocks: rhi.buffer((n / BLOCK * (MAX_TICKS + 1)).to_u64() * 4, st | dst)
         hist: rhi.buffer((trails * TRAIL_POINTS).to_u64() * 16, st | dst)
         steps: rhi.buffer(256 * 33, rhi.BUF_UNIFORM | dst)
-        small: rhi.buffer(256 * 6, rhi.BUF_UNIFORM | dst)
+        small: rhi.buffer(256 * 7, rhi.BUF_UNIFORM | dst)
         args: rhi.buffer(48, st | dst | if rhi.caps().compute { rhi.BUF_INDIRECT } else { 0 })
         grid: rhi.buffer(SHADE_SLOTS.to_u64() * 16384, st | dst)
         strips: rhi.buffer(MAX_STRIPS * 48, st | dst)
@@ -204,7 +211,8 @@ pub fn Vfx.new(f: gfx.Frame, d: VfxDesc) -> Vfx needs { rhi.Host } {
         flash: rhi.buffer(16, rhi.BUF_UNIFORM | dst)
     }
     for i in 0..4u64 { rhi.write_u32(b.small, (i + 2) * 256, [i.to_u32() * 4, 0, 0, 0]) }
-    rhi.write_u32(b.small, 256, [0, n, 0, 0])
+    rhi.write_u32(b.small, 256, [0, 0, 16, 0])
+    rhi.write_u32(b.small, 256 * 6, [0, 0, 256, 0])
     let sprites = rhi.buffer(n.to_u64() * 64, st)
     let (ka, kb) = (rhi.buffer(n.to_u64() * 8, st), rhi.buffer(n.to_u64() * 8, st))
     let offsets = rhi.buffer(65536 * 4, st)
@@ -218,7 +226,7 @@ pub fn Vfx.new(f: gfx.Frame, d: VfxDesc) -> Vfx needs { rhi.Host } {
     let scan_l = rhi.layout([rhi.Slot.uniform_dynamic(0, c), rhi.Slot.storage(1, c), rhi.Slot.storage(2, c), rhi.Slot.read(3, c)])
     let args_l = rhi.layout([rhi.Slot.uniform_dynamic(0, c), rhi.Slot.read(2, c), rhi.Slot.storage(4, c)])
     let sort_l = rhi.layout([rhi.Slot.uniform_dynamic(0, c), rhi.Slot.read(1, c), rhi.Slot.storage(2, c), rhi.Slot.storage(3, c), rhi.Slot.read(4, c)])
-    let draw_l = rhi.layout([rhi.Slot.read(0, VF), rhi.Slot.texture(1, VF, .D3), rhi.Slot.sampler(2, VF), rhi.Slot.texture(3, VF, .D2Array), rhi.Slot.texture(4, VF, .D2Array), rhi.Slot.read(5, VF), rhi.Slot.read(6, VF), rhi.Slot.read(7, VF)])
+    let draw_l = rhi.layout([rhi.Slot.read(0, VF), rhi.Slot.texture(1, VF, .D3), rhi.Slot.sampler(2, VF), rhi.Slot.texture(3, VF, .D2Array), rhi.Slot.texture(4, VF, .D2Array), rhi.Slot.read(5, VF), rhi.Slot.read(6, VF), rhi.Slot.read(7, VF), rhi.Slot.uniform(8, VF)])
     let mesh_l = rhi.layout([rhi.Slot.read(0, VF), rhi.Slot.read(5, VF), rhi.Slot.read(6, VF)])
     let veil_l = rhi.layout([rhi.Slot.read(0, VF), rhi.Slot.texture(1, rhi.FRAGMENT, .D3), rhi.Slot.sampler(2, rhi.FRAGMENT)])
     let flash_l = rhi.layout([rhi.Slot.uniform(0, rhi.FRAGMENT)])
@@ -227,7 +235,8 @@ pub fn Vfx.new(f: gfx.Frame, d: VfxDesc) -> Vfx needs { rhi.Host } {
     let gather_s = rhi.shader("${gfx.PRELUDE}${COMMON}${GATHER}")
     let shade_s = rhi.shader("${gfx.PRELUDE}${COMMON}${SHADE}")
     let scan_s = rhi.shader(SCAN)
-    let sort_s = rhi.shader(SORT)
+    let sort_s = rhi.shader("const DIGITS = 16u;\n${SORT}")
+    let wide_s = rhi.shader("const DIGITS = 256u;\n${SORT}")
     let mesh_s = rhi.shader("//#later\n${gfx.PRELUDE}${COMMON}${MESH_IO}${MESH}")
     let cast_s = rhi.shader("//#later\n${gfx.SHADOW_PRELUDE}${COMMON}${MESH_IO}${MESH_CAST}")
     let veil_s = rhi.shader("//#later\n${gfx.SHADOW_PRELUDE}${VEIL}")
@@ -247,13 +256,16 @@ pub fn Vfx.new(f: gfx.Frame, d: VfxDesc) -> Vfx needs { rhi.Host } {
         args: rhi.compute(rhi.shader(ARGS), "main", [args_l])
         sort_count: rhi.compute(sort_s, "count", [sort_l])
         sort_move: rhi.compute(sort_s, "scatter", [sort_l])
+        sort_count_wide: rhi.compute(wide_s, "count", [sort_l])
+        sort_move_wide: rhi.compute(wide_s, "scatter", [sort_l])
+        sort_few: rhi.compute(sort_s, "few", [sort_l])
         late: Late.new(f, draw_l, WHOLE)
         mesh: rhi.pipeline(rhi.PipelineDesc { vs: mesh_s, fs: mesh_s, layouts: [f.layout, mesh_l], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }], buffers: verts.clone() })
         cast: rhi.pipeline(rhi.PipelineDesc { vs: cast_s, layouts: [f.cast_layout, mesh_l], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0, buffers: verts })
         veil: rhi.pipeline(rhi.PipelineDesc { vs: veil_s, fs: veil_s, layouts: [f.cast_layout, veil_l], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less })
         flash: late_pipe(f, flash_l, flash_s, .Triangles, .Always, .None)
     }
-    let look = [rhi.Bind.buffer(0, b.defs), rhi.Bind.view(1, rhi.view(noise, d3)), rhi.Bind.sampler(2, tile), rhi.Bind.view(3, rhi.view(puff_a, rhi.ViewDesc { dim: .D2Array })), rhi.Bind.view(4, rhi.view(puff_b, rhi.ViewDesc { dim: .D2Array }))]
+    let look = [rhi.Bind.buffer(0, b.defs), rhi.Bind.view(1, rhi.view(noise, d3)), rhi.Bind.sampler(2, tile), rhi.Bind.view(3, rhi.view(puff_a, rhi.ViewDesc { dim: .D2Array })), rhi.Bind.view(4, rhi.view(puff_b, rhi.ViewDesc { dim: .D2Array })), rhi.Bind.range(8, b.small, 512, 16)]
     let step = rhi.Bind.range(0, b.steps, 32 * 256, 16)
     let small = rhi.Bind.range(0, b.small, 0, 16)
     let g = Groups {
@@ -333,7 +345,7 @@ pub fn Vfx.clear(mut v: Vfx) {
     let trails: u32 = v.trail_room()
     v.trails = Pool { free: [(0, trails)] }
     v.run_free = [MAX_RUNS - 1 - i for i in 0..MAX_RUNS]
-    v.run_top = 0
+    v.most = 0
     v.shade_free = [(SHADE_SLOTS - 1 - i).to_i32() for i in 0..SHADE_SLOTS]
     v.changed = true
     v.ticks.clear()
@@ -464,7 +476,6 @@ pub fn Vfx.play(mut v: Vfx, k: Known, place: Place) -> Playing {
                 v.dropped += 1
                 continue
             }
-            v.run_top = std.num.max(v.run_top, slot + 1)
             if run_of[i] < 0 { run_of[i] = it.runs.len().to_i64() }
             let own = if e.looping { 1000000000.0f64 } else { l.ends(e.duration).to_f64() + 0.1 }
             it.runs.push(Run { slot, layer: i, steady, base: (base ?? 0) * BLOCK, blocks, cap, parent, level, trail: trail ?? 0, ends: if parent >= 0 { it.runs[parent.to_u64()].ends + l.life.hi.to_f64() } else { own } })
@@ -552,6 +563,7 @@ pub fn Vfx.tick(mut v: Vfx) -> bool {
     }
     if v.changed { v.relist() }
     let words: Vec<f32> = Vec.filled(v.run_top.to_u64() * RUN_FLOATS, 0.0f32)
+    v.most = 0
     let clouds: u32 = 0
     for i in v.all { if i.live && i.smoky { clouds += 1 } }
     for i in 0..v.all.len() { if v.all[i].live {
@@ -586,6 +598,8 @@ fn Vfx.release(mut v: Vfx, i: u64) {
 /// Rebuilds the list of blocks to simulate, parents before children.
 fn Vfx.relist(mut v: Vfx) {
     let list: Vec<u32> = []
+    v.run_top = 0
+    for it in v.all { if it.live { for r in it.runs { if !r.gone { v.run_top = std.num.max(v.run_top, r.slot + 1) } } } }
     for level in 0..LEVELS {
         v.level[level] = list.len().to_u32()
         for it in v.all {
@@ -627,6 +641,9 @@ fn Vfx.emit(mut v: Vfx, i: u64, mut words: Vec<f32>) {
         if r.gone { continue }
         let l = v.known[known].effect.layers[r.layer]
         let born = if r.parent >= 0 || v.all[i].dying { r.born } else { std.num.max(born_by(l, r.steady, t, end), r.born) }
+        if l.kind is .Sprites {
+            v.most += std.num.min(if r.parent >= 0 || v.all[i].dying { r.cap } else { alive_by(l, r.steady, t, end) }, r.cap)
+        }
         // Older births than slots would only overwrite each other.
         let from = if born - r.born > r.cap { born - r.cap } else { r.born }
         let up: u32 = if r.parent >= 0 { v.all[i].runs[r.parent.to_u64()].slot + 1 } else { 0 }
@@ -655,7 +672,7 @@ fn Vfx.emit(mut v: Vfx, i: u64, mut words: Vec<f32>) {
 /// Seeds depend on the place of the run in its effect, not on where it landed in memory.
 fn Run.slot_seed(r: Run, k: u64) -> u32 { (k * 64 + r.layer).to_u32() + 1 }
 
-/// For pictures between ticks (`app.Ticks.back`) and films: draws sprites where they were `seconds` before the last tick, until it is called again.
+/// For pictures between ticks (`app.Ticks.back`) and films: draws sprites and trails where they were `seconds` before the last tick, until it is called again.
 pub fn Vfx.look_back(mut v: Vfx, seconds: f32) needs { rhi.Host } {
     v.ago = seconds
     rhi.write_u32(v.b.small, 524, [seconds.to_bits()])
@@ -683,8 +700,10 @@ pub fn Vfx.upload(mut v: Vfx) needs { rhi.Host } {
     let slots: u32 = 0
     if v.blocks.top > 0 { for i in v.all { if i.live && i.shade >= 0 && (i.smoky || i.shining) { slots = std.num.max(slots, i.shade.to_u32() + 1) } } }
     v.veils = slots
-    rhi.write_u32(v.b.small, 0, [std.num.max(v.blocks.top, 1), v.particles, 0, 0])
-    rhi.write_u32(v.b.small, 512, [0, v.particles, slots, v.ago.to_bits()])
+    // No more sprites than the sort is started for.
+    let room = v.sort_blocks() * 256
+    rhi.write_u32(v.b.small, 0, [std.num.max(v.blocks.top, 1), room, 0, 0])
+    rhi.write_u32(v.b.small, 512, [0, room, slots, v.ago.to_bits()])
     v.records.clear()
     v.send_strips()
     v.send_marks()
@@ -715,6 +734,9 @@ fn Vfx.send_land(mut v: Vfx) needs { rhi.Host } {
     v.g.sim = rhi.group(v.sim_layout, [rhi.Bind.range(0, v.b.steps, 0, 16), rhi.Bind.buffer(1, v.b.pool), rhi.Bind.buffer(2, v.b.runs), rhi.Bind.buffer(3, v.b.defs), rhi.Bind.buffer(4, v.b.blocks), rhi.Bind.buffer(5, v.b.hist), rhi.Bind.buffer(6, v.b.land), rhi.Bind.view(7, v.curl.view()), rhi.Bind.sampler(8, v.tile)])
     v.land_stale = false
 }
+/// How many sprites are seen, only the GPU knows; how many there can be, the births of the last seconds tell. Sizes that the GPU writes would fit better, but
+/// Chrome checks each such dispatch with a pass and a buffer of its own: 16 of them took longer than all the rest of a frame's commands.
+fn Vfx.sort_blocks(v: Vfx) -> u32 { (std.num.min(v.most, v.particles) + 255) / 256 }
 fn slot_of(timer: u32, k: u32) -> u32 { if timer == 0 { 0 } else { timer + k } }
 /// Simulates the pending ticks, then lights and sorts what is on screen. After `Frame.begin`, outside any pass.
 /// `draw: false` only simulates, for skipping ahead.
@@ -746,7 +768,7 @@ pub fn Vfx.compute(mut v: Vfx, f: gfx.Frame, mut c: rhi.Cmd, draw: bool) {
     let top = v.blocks.top
     if !draw { return }
     let slots = if top > 0 { v.veils } else { 0 }
-    if top == 0 { return }
+    if top == 0 || slots == 0 && v.most == 0 { return }
     if slots > 0 { c.clear_buffer(v.b.grid) }
     c.compute(slot_of(v.timer, 1))
     c.group(0, f.group(false))
@@ -761,6 +783,7 @@ pub fn Vfx.compute(mut v: Vfx, f: gfx.Frame, mut c: rhi.Cmd, draw: bool) {
         c.pipeline(v.p.resolve)
         c.dispatch(4, 4, slots * 4)
     }
+    if v.most == 0 { return c.end() }
     c.group(1, v.g.gather)
     c.pipeline(v.p.count)
     c.dispatch(top, 1, 1)
@@ -781,25 +804,34 @@ pub fn Vfx.compute(mut v: Vfx, f: gfx.Frame, mut c: rhi.Cmd, draw: bool) {
     c.group(1, v.g.gather)
     c.dispatch(top, 1, 1)
     c.end()
-    // How many sprites are seen, only the GPU knows; how many there can be, the blocks in use tell. Sizes that the GPU writes would fit better, but Chrome checks
-    // each such dispatch with a pass and a buffer of its own: 16 of them took longer than all the rest of a frame's commands.
-    let blocks = (std.num.min(top * BLOCK, v.particles) + 255) / 256
-    let sums = (blocks + 15) / 16
     c.compute(slot_of(v.timer, 2))
-    for i in 0..4u32 {
-        c.pipeline(v.p.sort_count)
-        c.group_at(0, if i % 2 == 0 { v.g.sort_ab } else { v.g.sort_ba }, (i + 2) * 256)
-        c.dispatch(blocks, 1, 1)
-        c.group_at(0, v.g.scan_sort, 256)
-        c.pipeline(v.p.up)
-        c.dispatch(sums, 1, 1)
-        c.pipeline(v.p.mid)
+    let blocks = v.sort_blocks()
+    if blocks == 1 {
+        c.pipeline(v.p.sort_few)
+        c.group_at(0, v.g.sort_ba, 512)
         c.dispatch(1, 1, 1)
-        c.pipeline(v.p.down)
-        c.dispatch(sums, 1, 1)
-        c.pipeline(v.p.sort_move)
-        c.group_at(0, if i % 2 == 0 { v.g.sort_ab } else { v.g.sort_ba }, (i + 2) * 256)
-        c.dispatch(blocks, 1, 1)
+    } else {
+        // 8 bits a round as long as the counters have room for that.
+        let wide = blocks <= 256
+        let sums = if wide { blocks } else { (blocks + 15) / 16 }
+        let (count, move_) = if wide { (v.p.sort_count_wide, v.p.sort_move_wide) } else { (v.p.sort_count, v.p.sort_move) }
+        for i in 0..(if wide { 2u32 } else { 4 }) {
+            let g = if i % 2 == 0 { v.g.sort_ab } else { v.g.sort_ba }
+            let shift = (if wide { 2 * i } else { i } + 2) * 256
+            c.pipeline(count)
+            c.group_at(0, g, shift)
+            c.dispatch(blocks, 1, 1)
+            c.group_at(0, v.g.scan_sort, if wide { 256 * 6 } else { 256 })
+            c.pipeline(v.p.up)
+            c.dispatch(sums, 1, 1)
+            c.pipeline(v.p.mid)
+            c.dispatch(1, 1, 1)
+            c.pipeline(v.p.down)
+            c.dispatch(sums, 1, 1)
+            c.pipeline(move_)
+            c.group_at(0, g, shift)
+            c.dispatch(blocks, 1, 1)
+        }
     }
     c.end()
 }
@@ -859,7 +891,7 @@ fn Vfx.finish_behind(mut v: Vfx, mut f: gfx.Frame, mut c: rhi.Cmd) needs { rhi.H
 fn Vfx.idle(v: Vfx) -> bool { v.mark_count == 0 && v.blocks.top == 0 && v.strip_list.len() == 0 }
 /// False when `draw_late` has nothing to draw in this frame.
 pub fn Vfx.late(v: Vfx) -> bool {
-    if v.mark_count > 0 || v.blocks.top > 0 || v.strip_list.len() > 0 || v.flash.w > 0.001 || v.flash.x + v.flash.y + v.flash.z > 0.001 { return true }
+    if v.mark_count > 0 || v.most > 0 || v.strip_list.len() > 0 || v.flash.w > 0.001 || v.flash.x + v.flash.y + v.flash.z > 0.001 { return true }
     for it in v.all { if it.live && it.ticks > 0 { for r in it.runs { if r.trail != 0xffffffffu32 && !r.gone { return true } } } }
     false
 }
@@ -878,7 +910,7 @@ fn Vfx.record(v: Vfx, mut c: rhi.Cmd, p: Late) {
         c.group(1, v.g.decal)
         c.draw(36, v.mark_count)
     }
-    if v.blocks.top > 0 {
+    if v.most > 0 {
         c.pipeline(p.sprite)
         c.group(1, v.g.sprite)
         c.draw_indirect(v.b.args, 0)
