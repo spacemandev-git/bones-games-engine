@@ -80,10 +80,10 @@ scripts with the shell of Git. Both do nothing on other systems. A browser build
 | The C host, and the web host in Chrome with WebGPU, with WebGL2 and in a worker | all passed |
 | `check` `lint` `docs` `tools` `graft` `rtc` `relay` `site` `snippets` `workgroup` `list` | all passed |
 | Tests of packages that draw nothing: 2573 | 2542 passed; the other 31 are named below |
-| `web-profile`, which measures time | failed while the PC had much else to do |
+| `web-profile`, which measures time | too slow while the PC had much else to do, passed when it had less |
 
 Of the 31, 25 are left out now, see below. Four, of `sky_whales` and `frost_night`, did not link; one of `organs` compared a path as Unix writes it, and one of `residents` did not know two names that the shell of Git
-always gives: these six are mended. Mended too: `size` (browser builds made on Windows lost files that a game names), `font` and `world-data`.
+always gives: these six are mended, and pass. Mended too: `size` (browser builds made on Windows lost files that a game names), `font` and `world-data`.
 
 Left out, and why:
 
