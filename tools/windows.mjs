@@ -24,6 +24,7 @@ if (process.platform === 'win32') {
       const how = rest[0] && typeof rest[0] === 'object' ? rest.shift() : {}, [by, ...before] = starter(String(cmd), how.cwd), its = how.env ?? E
       // As tools/blood does: a store of its own.
       if (by === 'blood' && its.BONES_STORE && !its.BLOOD_DB && /^(check|lint|test|build|run|show|map|bench|profile|load|rewrite)$/.test(args[0])) before.push('--slot', its.BONES_STORE)
-      return own(by, [...before, ...args], { windowsHide: true, ...how }, ...rest) } }
+      // A detached program has no console at all, so the first one that it starts itself opens one, in front of everything. test.mjs ends a job with all it started, detached or not.
+      return own(by, [...before, ...args], { windowsHide: true, ...how, detached: false }, ...rest) } }
   syncBuiltinESMExports()
 }
