@@ -3,19 +3,20 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ROOT } from './core.mjs'
-import { STARTERS, FACE, NEEDS, MOODS, BEASTS, WILD, UNBUILT, SMALL, DULL, READY, TOLD, DRESSED, DEEDS, DOINGS, THINGS, MEET } from './needs.mjs'
+import { STARTERS, FACE, NEEDS, MOODS, BEASTS, WILD, UNBUILT, SMALL, DULL, READY, TOLD, DRESSED, DEEDS, DOINGS, THINGS, MEET, KNOWN } from './needs.mjs'
 
 /// The longest answer, in characters.
 export const LIMIT = 2500
 /// A word without its ending: puppies, puppy; racing, race.
 export function stem(w) {
-  if (w.length > 4 && w.endsWith('ies')) w = w.slice(0, -2); else if (w.length > 3 && w.endsWith('s') && !/(ss|us|is)$/.test(w)) w = w.slice(0, -1)
   // The buildings, the paintings: names of things, and no more what somebody does.
   if (/[aeiouy].*ings$/.test(w)) return w.slice(0, -1)
-  for (const e of ['ing', 'ed']) { const s = w.slice(0, -e.length); if (w.endsWith(e) && s.length > 2 && /[aeiouy]/.test(s)) { w = s; break } }
+  if (w.length > 4 && w.endsWith('ies')) w = w.slice(0, -2); else if (w.length > 3 && w.endsWith('s') && !/(ss|us|is)$/.test(w)) w = w.slice(0, -1)
+  // Hopping is hop: a letter doubled for the ending goes with it. Tall stays tall.
+  for (const e of ['ing', 'ed']) { const s = w.slice(0, -e.length); if (w.endsWith(e) && s.length > 2 && /[aeiouy]/.test(s)) { w = s.length > 3 && s.at(-1) === s.at(-2) && !/[lsz]$/.test(s) ? s.slice(0, -1) : s; break } }
   if (w.length > 3 && w.endsWith('e')) w = w.slice(0, -1)
   if (w.length > 3 && w.endsWith('y')) w = w.slice(0, -1) + 'i'
-  return w.length > 3 && w.at(-1) === w.at(-2) ? w.slice(0, -1) : w
+  return w
 }
 const ARTICLE = /^(a|an|the)$/
 const split = t => t.toLowerCase().replace(/['’]/g, '').split(/[^a-z0-9]+/).filter(w => w && !ARTICLE.test(w))
@@ -69,25 +70,28 @@ export function heard(list, clauses, whole = clauses) {
   }
   return out.filter(a => !out.some(b => b !== a && b.words.length > a.words.length && a.words.every(x => b.words.includes(x))))
 }
+/// The games by name: [{ kind, needs, hit }].
+export const known = said => KNOWN.flatMap(([kind, needs, names]) => heard(names, said.yes).slice(0, 1).map(hit => ({ kind, needs: needs.split(' '), hit: { ...hit, weight: 12, name: true } })))
 const sum = hits => hits.reduce((s, h) => s + h.weight, 0)
 const things = new Set(THINGS.split(' ').map(stem)), meet = new Set(MEET.split(' ').map(stem)), ENDS = /^(and|with|from|in|on|at|by|to|then|while|but|or|who|that|which|must|can|through|over|under|across|around|before|until|when)$/
 // Before a deed of the player stands nobody else: the start, a pronoun, a helping word.
-const LATER = /^(until|when|if|because|before|after)$/, OWN = /^(you|i|we|and|must|can|could|will|to|then|or|who|that|it|he|she|they|just|only|also|while|have|should|may|by|for|where|game|about|like|down|up|them|cannot)$/, STEER = /^(drive|driving|fly|flying|sail|sailing|ride|riding|steer|steering|control|pilot|am|are|as|be|my|race|racing|with|own)$/
+const LATER = /^(until|when|if|because|before|after)$/, OWN = /^(you|i|we|and|must|can|could|will|to|then|or|who|that|it|he|she|they|just|only|also|while|have|should|may|by|for|where|game|about|like|down|up|them|cannot)$/, STEER = /^(drive|driving|fly|flying|sail|sailing|ride|riding|steer|steering|control|pilot|am|are|as|be|my|race|racing|with|own|in|on|by|aboard)$/
 /// What is collected, met or shunned: the words after such a verb, or after `over`, `past`, `at`, up to the end of the phrase.
 function met(clause) { const out = new Set(); for (const [i, x] of clause.entries()) if (meet.has(x.s) || /^(over|past|under|at|after|between|beside|behind)$/.test(x.w)) for (let k = i + 1; k < clause.length && k <= i + 4 && !ENDS.test(clause[k].w); k++) out.add(clause[k]); return out }
 /// The starters that fit, best first: [{ kind, score, why }]. What the player does counts first, then what lies about; what is only collected or met
 /// says nothing, and one weak word is no choice. None when the idea says nothing about it.
 export function starters(said) {
-  const passed = new Map(said.yes.map(c => [c, met(c)])), away = h => h.words.length === 1 && passed.get(h.clause)?.has(h.words[0]) && (things.has(h.words[0].s) || meet.has(h.words[0].s) || h.deed)
+  const passed = new Map(said.yes.map(c => [c, met(c)])), away = h => h.words.length === 1 && !h.name && passed.get(h.clause)?.has(h.words[0]) && (things.has(h.words[0].s) || meet.has(h.words[0].s) || h.deed)
   // In "zombies climb over the wall" the player does nothing: such a deed counts half.
   const deed = h => { const c = h.clause, i = c.indexOf(h.words[0]), before = c[i - 1]?.w; return !c.slice(0, i).some(x => LATER.test(x.w)) && (c === said.yes[0] && i < 5 || !before || OWN.test(before)) ? h.weight : h.weight / 2 }
   const rows = Object.entries(STARTERS).map(([kind, s]) => {
-    const does = heard(DOINGS[kind] ?? '', said.yes, said.all).filter(h => !away({ ...h, deed: true })).map(h => ({ ...h, weight: deed(h) })), has = heard(s.words, said.yes, said.all).filter(h => !away(h))
+    const does = heard(DOINGS[kind] ?? '', said.yes, said.all).filter(h => !away({ ...h, deed: true })).map(h => ({ ...h, weight: deed(h) })), has = [...heard(s.words, said.yes, said.all).filter(h => !away(h)), ...known(said).filter(g => g.kind === kind).map(g => g.hit)]
     return { kind, does, has, against: sum(heard(s.words, said.no)) }
   }), acts = Math.max(0, ...rows.map(r => sum(r.does)))
+  // What carries the player is no thing by the way: in a canoe, on a train.
   const own = h => { const c = h.clause, i = c.indexOf(h.words[0]); return h.words[0].at < 3 || c.slice(Math.max(0, i - 2), i).some(x => STEER.test(x.w)) }
   return rows.map(({ kind, does, has, against }) => {
-    const hits = [...does, ...has.map(h => acts >= 4 && h.words.length === 1 && things.has(h.words[0].s) && !own(h) ? { ...h, weight: h.weight / 2 } : h)].sort((a, b) => b.weight - a.weight)
+    const hits = [...does, ...has.map(h => acts >= 4 && h.words.length === 1 && !h.name && things.has(h.words[0].s) && !own(h) ? { ...h, weight: h.weight / 2 } : h)].sort((a, b) => b.weight - a.weight)
     return { kind, most: hits[0]?.weight, score: sum(hits) - 2 * against, why: [...new Set(hits.map(h => h.words.map(x => x.w).join(' ')))] }
   }).filter(s => s.score >= WEAK && (s.most >= WEAK || s.score > WEAK)).sort((a, b) => b.score - a.score)
 }
@@ -110,12 +114,14 @@ export function understand(idea) {
     const hits = heard(n.words, said.yes, said.all)
     if (hits.length) { needs.push({ id, ...n, found: hits, heard: hits.map(h => h.text), at: Math.min(...hits.flatMap(h => h.words.map(x => x.at))) }); for (const h of hits) for (const x of h.words) used.add(x) } else if (heard(n.words, said.no).length) out.push(id)
   }
+  // A game by name brings what everybody knows it for.
+  for (const g of known(said)) for (const id of g.needs) { for (const x of g.hit.words) used.add(x); if (!needs.some(n => n.id === id) && !out.includes(id)) needs.push({ id, ...NEEDS[id], found: [g.hit], heard: [g.hit.text], at: g.hit.words[0].at }) }
   // Cars that somebody dodges are not driven: they keep to a road.
-  const drive = needs.find(n => n.id === 'vehicle'); if (drive && drive.found.every(h => met(h.clause).has(h.words[0]))) { needs.splice(needs.indexOf(drive), 1); if (!needs.some(n => n.id === 'road')) needs.push({ ...NEEDS.road, id: 'road', heard: drive.heard, at: drive.at }) }
+  const drive = needs.find(n => n.id === 'vehicle'); if (drive && !drive.found.some(h => h.name) && drive.found.every(h => met(h.clause).has(h.words[0]))) { needs.splice(needs.indexOf(drive), 1); if (!needs.some(n => n.id === 'road')) needs.push({ ...NEEDS.road, id: 'road', heard: drive.heard, at: drive.at }) }
   const gone = new Set(needs.flatMap(n => n.first ?? [])); needs.sort((a, b) => a.at - b.at)
   for (const words of [...Object.values(STARTERS).map(s => s.words), ...Object.values(DOINGS)]) for (const h of heard(words, said.yes, said.all)) for (const x of h.words) used.add(x)
   const mood = MOODS.find(([, words]) => heard(words, said.yes).length)?.[0], small = new Set((SMALL + ' ' + DULL).split(/\s+/).flatMap(w => [w, stem(w)]))
-  const who = figure(idea, said), named = said.named, plain = x => used.has(x) || small.has(x.w) || small.has(x.s) || who?.name.split(' ').some(w => stem(w) === x.s) || x.w.length < 3 || /^\d/.test(x.w) || /.(ly|ful|less|ous|ible)$/.test(x.w) || /(er|est)$/.test(x.w) && small.has(stem(x.w.replace(/(er|est)$/, '')))
+  const who = figure(idea, said), named = said.named, heardOf = new Set([...used].map(x => x.s)), plain = x => heardOf.has(x.s) || small.has(x.w) || small.has(x.s) || who?.name.split(' ').some(w => stem(w) === x.s) || x.w.length < 3 || /^\d/.test(x.w) || /.(ly|ful|less|ous|ible)$/.test(x.w) || /(er|est)$/.test(x.w) && small.has(stem(x.w.replace(/(er|est)$/, '')))
   // Three at most, and first what stands where a thing stands: after a, the, my, of, a number.
   const rare = said.yes.flatMap(c => c.map((x, i) => ({ x, thing: named.has(x.at) || /^(my|your|his|her|their|our|of|with|and|\d+|two|three|four|five|some|all|many)$/.test(c[i - 1]?.w ?? '') || /[^s]s$/.test(x.w) }))).filter(({ x }) => !plain(x))
   const left = [...new Set(rare.sort((a, b) => b.thing - a.thing).map(({ x }) => x.w))].slice(0, 3)
@@ -193,4 +199,4 @@ export function brief(idea) {
     `k is the \`kit.Kit\`, l the \`kit.Level\`, h the \`kit.Hero\`, u \`k.ui\` of a starter. Read on: ${[...reads.map(command), 'bones docs kit.Kit'].join(', ')}`, 'For the plan of a whole game say who the player is and what the player does'].join('\n')
 }
 /// Whether an idea says enough for a plan.
-export const speaks = idea => { const u = understand(idea); return u.kinds.length > 0 || u.needs.length > 0 }
+export const speaks = idea => { const u = understand(idea); return u.kinds.length > 0 || u.needs.length > 0 || Object.values(DOINGS).some(words => heard(words, u.said.yes).length) }

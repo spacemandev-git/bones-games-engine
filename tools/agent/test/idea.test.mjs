@@ -13,7 +13,7 @@ import { ROOT } from '../core.mjs'
 import { OPS } from '../ops.mjs'
 
 const text = f => readFileSync(join(ROOT, f), 'utf8'), ask = async a => (await guide.run({}, a)).text
-/// The rows of a list: idea | starters that would do | needs that the plan must name | what is missing.
+/// The rows of a list: idea | starters that would do | needs that the plan must name | needs that would be a misunderstanding.
 const rows = f => text('tools/agent/test/ideas/' + f + '.txt').split('\n').filter(l => l && !l.startsWith('#')).map(l => { const [idea, kinds, needs = ''] = l.split(' | '); return { idea, kinds: kinds.trim().split(' '), needs: needs.trim().split(' ').filter(Boolean).map(n => n === 'rain' ? 'weather' : n) } })
 for (const [list, least] of [['practice', 30], ['aside', 30]]) test(`${list}: every idea gets a starter that would do, its needs by name, player, camera, screens and sound`, async () => {
   const all = rows(list); assert.equal(all.length, least)
