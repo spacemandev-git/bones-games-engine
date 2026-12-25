@@ -1,0 +1,400 @@
+namespace draw
+
+// What the expressions of a recipe come to. The grammar is that of model recipes, read by `model.parse_with`; here numbers have double precision
+// and colours can be mixed.
+
+/// One colour of a gradient and where it lies, from 0 to 1.
+@derive(Copy) struct Stop { t: f64, color: ui.Color }
+enum Value {
+    Num { v: f64 }
+    Text { v: str }
+    Word { v: str }
+    List { items: Vec<Value> }
+    /// A gradient: `angle` in degrees, or from a place in the shape's box outwards.
+    Blend { stops: Vec<Stop>, angle: f64, round: Option<[f64; 2]> }
+}
+/// Values of one line, picked up by name or by position. Anything left over is reported.
+struct Args { no: u32, what: str, items: Vec<(str, Value)>, used: Vec<bool>, asked: Vec<str> = []
+    /// Of a shape made of lines: it does not close; of a path, the same for each of its loops.
+    open: bool = false
+    loose: Vec<bool> = []
+}
+
+/// A number as somebody would type it: seven digits, without `.0`.
+fn digits(v: f64) -> str {
+    let t = "${v.to_f32()}"
+    if t.ends_with(".0") { t[0..t.len() - 2].clone() } else { t }
+}
+/// Recipes hold numbers in single precision. This is the number that was typed, not its nearest neighbour.
+fn typed(v: f32) -> f64 { std.num.parse_f64("$v") ?? v.to_f64() }
+
+fn Value.size(v: Value) -> u64 {
+    match v {
+        Value.List { items } => {
+            let n: u64 = 1
+            for i in items { n += i.size() }
+            n
+        }
+        Value.Text { v: t } => 1 + t.len() / 16
+        Value.Blend { stops, .. } => 1 + stops.len()
+        _ => 1
+    }
+}
+fn numbers(v: Value) -> Option<Vec<f64>> {
+    match v {
+        Value.Num { v: x } => .Some([x])
+        Value.List { items } => {
+            let o: Vec<f64> = []
+            for i in items { if numbers(i) is .Some(q) { for x in q { o.push(x) } } else { return .None } }
+            .Some(o)
+        }
+        _ => .None
+    }
+}
+fn describe(v: Value) -> str {
+    match v {
+        Value.Num { v: x } => digits(x)
+        Value.Text { v: x } => "\"${model.brief(x)}\""
+        Value.Word { v: x } => "the word `${model.brief(x)}`"
+        Value.List { items } => "a list of ${items.len()}"
+        Value.Blend { .. } => "a gradient"
+    }
+}
+/// A number, word or text as text.
+fn plain(v: Value) -> Option<str> {
+    match v {
+        Value.Num { v: x } => .Some(digits(x))
+        Value.Text { v: x } => .Some(x.clone())
+        Value.Word { v: x } => .Some(x.clone())
+        _ => .None
+    }
+}
+
+fn Args.find(mut a: Args, key: str) -> Option<u64> {
+    a.asked.push(key.clone())
+    // The last one counts: what stands further right wins.
+    let i = a.items.len()
+    let got: Option<u64> = .None
+    while i > 0 {
+        i -= 1
+        if a.items[i].0 != key { continue }
+        a.used[i] = true
+        if got is .None { got = .Some(i) }
+    }
+    got
+}
+fn Args.has(mut a: Args, key: str) -> bool { a.find(key) is .Some(_) }
+/// The value named `key`, or else the next one without a name that is a number or a list.
+fn Args.pick(mut a: Args, key: str) -> Option<u64> {
+    if a.find(key) is .Some(i) { return .Some(i) }
+    for i in 0..a.items.len() { if !a.used[i] && a.items[i].0.is_empty() && (a.items[i].1 is .Num { .. } || a.items[i].1 is .List { .. }) {
+        a.used[i] = true
+        return .Some(i)
+    } }
+    .None
+}
+/// The same with a value of any kind, for the settings of a shape of the recipe's own.
+fn Args.next(mut a: Args, key: str) -> Option<u64> {
+    if a.find(key) is .Some(i) { return .Some(i) }
+    for i in 0..a.items.len() { if !a.used[i] && a.items[i].0.is_empty() {
+        a.used[i] = true
+        return .Some(i)
+    } }
+    .None
+}
+fn Args.wrong(a: Args, i: u64, want: str) -> model.Bad {
+    let k = a.items[i].0
+    model.fault(a.no, "${if k.is_empty() { a.what } else { k }} needs ${want}, not ${describe(a.items[i].1)}")
+}
+fn Args.num(mut a: Args, key: str, none: f64) -> f64 fails { model.Bad } {
+    let .Some(i) = a.pick(key) else { return none }
+    if a.items[i].1 is .Num { v } { return v }
+    fail a.wrong(i, "a number")
+}
+/// Like `num`, but only by name. `yes` is 1 and `no` is 0.
+fn Args.key(mut a: Args, key: str, none: f64) -> f64 fails { model.Bad } {
+    let .Some(i) = a.find(key) else { return none }
+    if a.items[i].1 is .Num { v } { return v }
+    if a.items[i].1 is .Word { v } { if v == "yes" || v == "true" || v == "on" { return 1.0 } else if v == "no" || v == "false" || v == "off" { return 0.0 } }
+    fail a.wrong(i, "a number")
+}
+fn Args.nums(mut a: Args, key: str) -> Vec<f64> fails { model.Bad } {
+    let .Some(i) = a.find(key) else { return [] }
+    if numbers(a.items[i].1) is .Some(v) { return v }
+    fail a.wrong(i, "a number or a list of numbers")
+}
+/// Two numbers, or one for both.
+fn Args.two(mut a: Args, key: str, none: [f64; 2]) -> [f64; 2] fails { model.Bad } {
+    let v = a.nums(key)?
+    if v.len() == 0 { return none }
+    if v.len() == 1 { return [v[0], v[0]] }
+    if v.len() == 2 { return [v[0], v[1]] }
+    fail model.fault(a.no, "${key} needs one number or two, such as ${key}=(10, 20)")
+}
+/// Two sizes: (w,h), one number for both, or two numbers in a row.
+fn Args.sizes(mut a: Args, key: str) -> Option<[f64; 2]> fails { model.Bad } {
+    let .Some(i) = a.pick(key) else { return .None }
+    let .Some(v) = numbers(a.items[i].1) else { fail a.wrong(i, "sizes such as (20, 10)") }
+    if v.len() == 1 && i + 1 < a.items.len() && a.items[i + 1].0.is_empty() && !a.used[i + 1] { if a.items[i + 1].1 is .Num { v: x } {
+        a.used[i + 1] = true
+        v.push(x)
+    } }
+    if v.len() == 1 { v.push(v[0]) }
+    if v.len() != 2 { fail model.fault(a.no, "${a.what} needs one size or two, such as (20, 10)") }
+    if v[0] < 0.0 || v[1] < 0.0 { fail model.fault(a.no, "sizes cannot be negative") }
+    .Some([v[0], v[1]])
+}
+/// A word, text or number as text.
+fn Args.word(mut a: Args, key: str) -> Option<str> {
+    let .Some(i) = a.find(key) else { return .None }
+    plain(a.items[i].1)
+}
+/// Points as x, y, x, y.
+fn Args.points(mut a: Args, key: str) -> Option<Vec<f64>> fails { model.Bad } {
+    let .Some(i) = a.pick(key) else { return .None }
+    if a.items[i].1 is .List { items } {
+        let flat = true
+        for q in items { if !(q is .Num { .. }) { flat = false } }
+        let o: Vec<f64> = []
+        for q in items {
+            let n = numbers(q) ?? []
+            if !flat && n.len() != 2 { fail a.wrong(i, "points such as [(0,0), (10,0), (10,10)]") }
+            for x in n { o.push(x) }
+        }
+        if o.len() % 2 == 0 { return .Some(o) }
+    }
+    fail a.wrong(i, "points such as [(0,0), (10,0), (10,10)]")
+}
+/// Complains about anything no one asked for.
+fn Args.finish(a: Args) fails { model.Bad } {
+    for i in 0..a.items.len() {
+        if a.used[i] { continue }
+        let k = a.items[i].0
+        if k.is_empty() { fail model.fault(a.no, "${a.what} does not know what to do with ${describe(a.items[i].1)}") }
+        let known: Vec<str> = []
+        for q in a.asked { if !known.contains(q) { known.push(q.clone()) } }
+        fail model.fault(a.no, "${a.what} has no setting `${model.brief(k)}`${model.meant(k, known)}")
+    }
+}
+
+const FUNCTIONS: str = "sin cos tan asin acos atan sqrt abs floor ceil round sign min max lerp clamp mod rand if at len join fade mix lighter darker linear radial"
+/// Limits that keep a slip such as `repeat i 1000000` from running for hours.
+const MAX_RUN: u32 = 200000
+const MAX_COPIED: u64 = 5000000
+const MAX_TEXT: u64 = 2000
+
+fn Builder.eval(mut b: Builder, e: model.Expr, no: u32) -> Value fails { model.Bad } {
+    match e {
+        model.Expr.Num { v } => .Num { v: typed(v) }
+        model.Expr.Text { v } => .Text { v: v.clone() }
+        model.Expr.Name { v } => {
+            let i = b.vars.len()
+            while i > 0 {
+                i -= 1
+                if b.vars[i].0 != v { continue }
+                b.copied += b.vars[i].1.size()
+                if b.copied > MAX_COPIED { fail model.fault(no, "lists hold more than ${MAX_COPIED} values in all; a list made of itself doubles every time") }
+                return b.vars[i].1.clone()
+            }
+            if v == "pi" { return .Num { v: std.f64.PI } }
+            .Word { v: v.clone() }
+        }
+        model.Expr.List { items } => {
+            let o: Vec<Value> = []
+            for i in items { o.push(b.eval(i, no)?) }
+            .List { items: move o }
+        }
+        model.Expr.Neg { of } => {
+            let v = b.eval(of[0], no)?
+            reckon(.Num { v: 0.0 }, v, "-", no)?
+        }
+        model.Expr.Bin { op, sides } => {
+            let (x, y) = (b.eval(sides[0], no)?, b.eval(sides[1], no)?)
+            reckon(x, y, op, no)?
+        }
+        model.Expr.Call { name, args } => {
+            let v: Vec<Value> = []
+            for i in args { v.push(b.eval(i, no)?) }
+            b.call(name, v, no)?
+        }
+    }
+}
+fn reckon(x: Value, y: Value, op: str, no: u32) -> Value fails { model.Bad } {
+    if x is .Num { v: a } { if y is .Num { v: c } {
+        let t = if op == "+" { a + c } else if op == "-" { a - c } else if op == "*" { a * c } else if op == "/" {
+            if c == 0.0 { fail model.fault(no, "division by zero") }
+            a / c
+        } else if op == "%" { if c == 0.0 { 0.0 } else { std.f64.rem_euclid(a, c.abs()) } } else if op == "^" { std.f64.pow(a, c) } else {
+            let yes = if op == "<" { a < c } else if op == ">" { a > c } else if op == "<=" { a <= c } else if op == ">=" { a >= c } else if op == "==" { a == c } else { a != c }
+            if yes { 1.0 } else { 0.0 }
+        }
+        if !t.is_finite() || t.abs() > 1.0e30 { fail model.fault(no, "a calculation has no finite result") }
+        return .Num { v: t }
+    } }
+    if x is .List { items: p } {
+        let o: Vec<Value> = []
+        if y is .List { items: q } {
+            if p.len() != q.len() { fail model.fault(no, "lists of ${p.len()} and ${q.len()} cannot be combined with ${op}") }
+            for i in 0..p.len() { o.push(reckon(p[i], q[i], op, no)?) }
+        } else { for i in p { o.push(reckon(i, y, op, no)?) } }
+        return .List { items: move o }
+    }
+    if y is .List { items: q } {
+        let o: Vec<Value> = []
+        for i in q { o.push(reckon(x, i, op, no)?) }
+        return .List { items: move o }
+    }
+    if op == "==" || op == "!=" { if plain(x) is .Some(p) { if plain(y) is .Some(q) { return .Num { v: if (p == q) == (op == "==") { 1.0 } else { 0.0 } } } } }
+    let bad = if x is .Num { .. } { describe(y) } else { describe(x) }
+    fail model.fault(no, "cannot calculate with ${bad}; define it first with `let` or `param`, or put words together with join(a, b)")
+}
+@overflow(wrap) fn hash(n: u32, seed: u32) -> f64 {
+    let h = n * 0x9e3779b1u32 ^ seed * 0x85ebca77u32
+    h = (h ^ h >> 15) * 0x2c1b3c6du32
+    h = (h ^ h >> 12) * 0x297a2d39u32
+    ((h ^ h >> 15) & 0xffffff).to_f64() / 16777216.0
+}
+/// How many values a function takes, from and to.
+fn taken(name: str) -> (u64, u64) {
+    match name {
+        "rand" => (0, 2)
+        "min" | "max" => (1, 1000)
+        "lerp" | "clamp" => (3, 3)
+        "mod" => (2, 2)
+        _ => (1, 1)
+    }
+}
+fn Builder.call(mut b: Builder, name: str, v: [Value], no: u32) -> Value fails { model.Bad } {
+    if name == "at" && v.len() == 2 { if v[0] is .List { items } { if v[1] is .Num { v: i } { if items.len() > 0 { return items[std.num.min(std.f64.rem_euclid(i, items.len().to_f64()).to_u64(), items.len() - 1)].clone() } } } }
+    if name == "at" { fail model.fault(no, "at() needs a list and a number, such as at([red, blue], i)") }
+    if name == "len" && v.len() == 1 { if v[0] is .List { items } { return .Num { v: items.len().to_f64() } } }
+    if name == "if" && v.len() == 3 { if v[0] is .Num { v: c } { return if c != 0.0 { v[1].clone() } else { v[2].clone() } } }
+    if name == "len" || name == "if" { fail model.fault(no, if name == "len" { "len() needs a list" } else { "if() needs a condition and two values, such as if(i > 2, red, blue)" }) }
+    if name == "join" {
+        let t = ""
+        for q in v {
+            let .Some(w) = plain(q) else { fail model.fault(no, "join() puts numbers, words and texts together, not ${describe(q)}") }
+            t.push(w)
+            if t.len() > MAX_TEXT { fail model.fault(no, "a text has more than ${MAX_TEXT} letters") }
+        }
+        return .Text { v: t }
+    }
+    if name == "fade" || name == "lighter" || name == "darker" || name == "mix" {
+        let many: u64 = if name == "mix" { 3 } else { 2 }
+        if v.len() != many { fail model.fault(no, "write ${if name == "mix" { "mix(red, blue, 0.5)" } else { "${name}(red, 0.5)" }}") }
+        let .Num { v: t } = v[many - 1] else { fail model.fault(no, "${name}() needs a number from 0 to 1 at its end, not ${describe(v[many - 1])}") }
+        let k = std.f64.clamp(t, 0.0, 1.0).to_f32()
+        let c = b.tone(v[0], no)?
+        let o = if name == "fade" { c.fade(k) } else if name == "lighter" { c.lighter(k) } else if name == "darker" { c.darker(k) } else { c.mix(b.tone(v[1], no)?, k) }
+        return .Text { v: o.hex() }
+    }
+    if name == "linear" || name == "radial" { return b.blend(name, v, no)? }
+    if !FUNCTIONS.split(" ").contains(name) { fail model.fault(no, "there is no function `${model.brief(name)}`${model.meant(name, FUNCTIONS.split(" "))}") }
+    let n: Vec<f64> = []
+    for q in v { if q is .Num { v: x } { n.push(x) } else { fail model.fault(no, "${name}() needs numbers, not ${describe(q)}") } }
+    let (least, most) = taken(name)
+    if n.len() < least || n.len() > most { fail model.fault(no, "${name}() needs ${if least == most { "${least} value(s)" } else { "${least} to ${most} values" }}") }
+    let one = std.f64.PI / 180.0
+    let r = match name {
+        "sin" => turned(n[0]).b
+        "cos" => turned(n[0]).a
+        "tan" => std.f64.tan(n[0] * one)
+        "asin" => std.f64.asin(std.f64.clamp(n[0], -1.0, 1.0)) / one
+        "acos" => std.f64.acos(std.f64.clamp(n[0], -1.0, 1.0)) / one
+        "atan" => std.f64.atan(n[0]) / one
+        "sqrt" => std.f64.max(n[0], 0.0).sqrt()
+        "abs" => n[0].abs()
+        "floor" => n[0].floor()
+        "ceil" => n[0].ceil()
+        "round" => std.f64.round(n[0])
+        "sign" => if n[0] > 0.0 { 1.0 } else if n[0] < 0.0 { -1.0 } else { 0.0 }
+        "lerp" => n[0] + (n[1] - n[0]) * n[2]
+        "clamp" => std.f64.min(std.f64.max(n[0], n[1]), n[2])
+        "mod" => if n[1] == 0.0 { 0.0 } else { std.f64.rem_euclid(n[0], n[1].abs()) }
+        "rand" => {
+            b.draws += 1
+            let t = hash(b.draws, b.seed)
+            if n.len() == 0 { t } else if n.len() == 1 { t * n[0] } else { n[0] + (n[1] - n[0]) * t }
+        }
+        _ => {
+            let t = n[0]
+            for x in n { t = if name == "min" { std.f64.min(t, x) } else { std.f64.max(t, x) } }
+            t
+        }
+    }
+    if !r.is_finite() || r.abs() > 1.0e30 { fail model.fault(no, "${name}() has no finite result here") }
+    .Num { v: r }
+}
+/// `linear(90, red, (gold, 0.3), blue)`, `radial((0.4, 0.3), white, blue)`.
+fn Builder.blend(mut b: Builder, name: str, v: [Value], no: u32) -> Value fails { model.Bad } {
+    let how = if name == "linear" { "write linear(ANGLE, COLOUR, COLOUR), such as linear(90, white, blue); 0 runs to the right, 90 down" } else { "write radial(COLOUR, COLOUR), from the middle outwards; radial((0.3,0.3), white, blue) moves the middle" }
+    let from: u64 = 0
+    let angle: f64 = 0.0
+    let round: Option<[f64; 2]> = .None
+    if name == "linear" {
+        if v.len() == 0 { fail model.fault(no, how) }
+        let .Num { v: x } = v[0] else { fail model.fault(no, how) }
+        angle = x
+        from = 1
+    } else {
+        round = .Some([0.5, 0.5])
+        if v.len() > 0 { if numbers(v[0]) is .Some(p) { if p.len() == 2 {
+            round = .Some([p[0], p[1]])
+            from = 1
+        } } }
+    }
+    let n = v.len() - from
+    if n < 2 || n > 64 { fail model.fault(no, "$how; it takes 2 to 64 colours") }
+    let stops: Vec<Stop> = []
+    for i in 0..n {
+        let t = i.to_f64() / (n - 1).to_f64()
+        let q = v[from + i]
+        if q is .List { items } {
+            if items.len() != 2 { fail model.fault(no, "a colour with its place is written (gold, 0.3)") }
+            let .Num { v: x } = items[1] else { fail model.fault(no, "a colour with its place is written (gold, 0.3)") }
+            t = std.f64.clamp(x, 0.0, 1.0)
+            if stops.len() > 0 && t < stops[stops.len() - 1].t { fail model.fault(no, "the places of a gradient's colours must go up") }
+            stops.push(Stop { t, color: b.tone(items[0], no)? })
+            continue
+        }
+        // A colour without a place lies evenly between its neighbours, but never before the last one.
+        if stops.len() > 0 { t = std.f64.max(t, stops[stops.len() - 1].t) }
+        stops.push(Stop { t, color: b.tone(q, no)? })
+    }
+    .Blend { stops, angle, round }
+}
+/// The colour that a value means: `#rgb`, `#rrggbb`, `"#rrggbbaa"`, a name of the palette, or one of the words that models know too.
+fn Builder.tone(b: Builder, v: Value, no: u32) -> ui.Color fails { model.Bad } {
+    if v is .Text { v: t } {
+        if ui.Color.parse(t) is .Some(c) { return c }
+        // A param may hold the name of a colour as a text.
+        return b.named_tone(t, no)?
+    }
+    if v is .Word { v: w } { return b.named_tone(w, no)? }
+    fail model.fault(no, "a colour is needed, such as red or #c04020, not ${describe(v)}")
+}
+fn shown(x: f32) -> f32 { (geo.to_srgb(x) * 255.0).round() / 255.0 }
+fn Builder.named_tone(b: Builder, word: str, no: u32) -> ui.Color fails { model.Bad } {
+    let w = word.clone()
+    // A param may name a colour that the palette names after another one.
+    for _ in 0..8u32 {
+        if w == "none" { return ui.CLEAR }
+        let next: Option<str> = .None
+        let i = b.vars.len()
+        while i > 0 && next is .None {
+            i -= 1
+            if b.vars[i].0 == w { next = plain(b.vars[i].1) }
+        }
+        let .Some(t) = next else { break }
+        if ui.Color.parse(t) is .Some(c) { return c }
+        if t == w { break }
+        w = t
+    }
+    if model.colour(w) is .Some(c) {
+        // Models keep linear light; the words stand for whole display values.
+        return ui.Color { r: shown(c.x), g: shown(c.y), b: shown(c.z), a: 1.0 }
+    }
+    let known: Vec<str> = b.palette.clone()
+    for k in "white black grey red orange yellow gold green teal blue navy purple pink brown cream none".split(" ") { known.push(k.clone()) }
+    fail model.fault(no, "`${model.brief(word)}` is no colour${model.meant(word, known)}; a colour is a name of the palette, a word such as red, teal or cream, or a code such as #c04020")
+}

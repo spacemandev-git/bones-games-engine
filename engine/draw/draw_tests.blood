@@ -1,0 +1,181 @@
+namespace draw
+
+const HEART: str = "M0 40 C-12 24 -42 6 -42 -16 C-42 -32 -31 -40 -21 -40 C-11 -40 -3 -34 0 -25 C3 -34 11 -40 21 -40 C31 -40 42 -32 42 -16 C42 6 12 24 0 40 Z"
+
+fn drawn(text: str, settings: str) -> Drawing {
+    pictures(text, settings) catch { model.Bad { text: why } => {
+        assert why.is_empty()
+        Drawing { name: "", pictures: [], notes: [] }
+    } }
+}
+/// What a recipe is refused with.
+fn refused(text: str) -> str { refused_with(text, "") }
+fn refused_with(text: str, settings: str) -> str {
+    let _ = pictures(text, settings) catch { model.Bad { text: why } => return why.clone() }
+    "it was drawn"
+}
+fn Picture.at(p: Picture, x: i32, y: i32) -> [u8; 4] {
+    let o = ((y * p.w + x) * 4).to_u64()
+    [p.px[o], p.px[o + 1], p.px[o + 2], p.px[o + 3]]
+}
+/// The same picture, turned by half.
+fn half_turned(p: Picture) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(p.px.len())
+    let n = p.px.len() / 4
+    for i in 0..n { for q in 0..4u64 { out.push(p.px[(n - 1 - i) * 4 + q]) } }
+    out
+}
+fn covered(p: Picture) -> f64 {
+    let sum: f64 = 0.0
+    for i in 0..p.px.len() / 4 { sum += p.px[i * 4 + 3].to_f64() }
+    sum / 255.0 / (p.w * p.h).to_f64()
+}
+
+test "a heart is clear at the corner, whole in the middle and smooth at its edge, at any size" {
+    let shares: Vec<f64> = []
+    for size in [32i32, 128, 512] {
+        let d = drawn("picture pip view=(-50,-50,100,100)\nh: path \"${HEART}\" fill=#c01f34", "size=$size")
+        let p = d.pictures[0]
+        assert p.w == size && p.h == size && d.notes.len() == 0
+        assert p.at(0, 0) == [0u8, 0, 0, 0] && p.at(size - 1, size - 1) == [0u8, 0, 0, 0]
+        assert p.at(size / 2, size / 2) == [0xc0u8, 0x1f, 0x34, 255]
+        let (levels, jumps): (Vec<u8>, u32) = ([], 0)
+        for y in 0..size { for x in 0..size {
+            let c = p.at(x, y)
+            if c[3] == 0 || c[3] == 255 {
+                // Straight from clear to whole happens only where the edge lies on a border of pixels.
+                if x > 0 && c[3] == 255 && p.at(x - 1, y)[3] == 0 { jumps += 1 }
+                continue
+            }
+            // Straight alpha: the edge has the whole colour, not a dark one.
+            assert (c[0].to_i32() - 0xc0).abs() <= if c[3] > 8 { 1 } else { 40 }
+            if !levels.contains(c[3]) { levels.push(c[3]) }
+        } }
+        assert levels.len() > 20 && jumps < 4
+        shares.push(covered(p))
+    }
+    // The same shape in all three.
+    assert (shares[0] - shares[2]).abs() < 0.001 && (shares[1] - shares[2]).abs() < 0.0002
+}
+
+test "a corner of a card and its half turn in the other corner are the same pixels" {
+    let text = "picture card view=(250,350)\nshape corner\n  t: text \"Q\" at=(25,34) size=36 font=bold\n  p: path \"${HEART}\" at=(25,68) scale=0.27 fill=linear(30, #c01f34, #401020)\n  s: star 5 9 at=(41,90) turn=11 stroke=#203040 width=1.3 dash=(3,2) cap=round\n"
+    for size in [101i32, 250, 333, 640] {
+        let one = drawn("${text}a: corner", "size=$size").pictures[0]
+        let other = drawn("${text}b: corner turn=180 about=(125,175)", "size=$size").pictures[0]
+        let both = drawn("${text}a: corner\nb: corner turn=180 about=(125,175)", "size=$size").pictures[0]
+        assert covered(one) > 0.005
+        assert half_turned(one) == other.px
+        assert half_turned(both) == both.px
+        let same = true
+        for y in 0..both.h / 2 - 1 { for x in 0..both.w { if both.at(x, y) != one.at(x, y) { same = false } } }
+        assert same
+    }
+}
+
+test "a mirrored half is the same pixels too" {
+    let p = drawn("picture m view=(-50,-50,100,100) size=77\nmirror x\n  a: path \"${HEART}\" at=(20,3) scale=0.6 turn=17 red", "").pictures[0]
+    let same = true
+    for y in 0..p.h { for x in 0..p.w { if p.at(x, y) != p.at(p.w - 1 - x, y) { same = false } } }
+    assert same && covered(p) > 0.1
+}
+
+test "52 cards are 52 frames with names of their own, each with its pips" {
+    let d = drawn(guide("example"), "size=100")
+    assert d.pictures.len() == 52 && d.notes.len() == 0 && d.name == "cards"
+    let names: Vec<str> = []
+    for p in d.pictures {
+        assert !names.contains(p.name) && p.w == 100 && p.h == 140 && p.pivot_x == 50.0 && p.pivot_y == 70.0
+        names.push(p.name.clone())
+    }
+    assert names[0] == "hearts-1" && names[25] == "diamonds-13" && names[51] == "spades-13"
+    // Each frame is the card that is drawn alone with the same settings.
+    for i in [0u64, 6, 20, 38, 50] {
+        let w = names[i].split("-")
+        let one = drawn(guide("example"), "only=1 size=100 suit=${w[0]} rank=${w[1]}")
+        assert one.pictures.len() == 1 && one.pictures[0].px == d.pictures[i].px
+    }
+    for i in 0..52u64 { for j in 0..i { assert d.pictures[i].px != d.pictures[j].px } }
+}
+
+test "a clip shows only its inside and a cut takes an area away" {
+    let p = drawn("picture c view=(40,40)\nclip circle 10 at=(20,20)\n  a: rect (40,40) at=(20,20) red\nb: rect (6,6) at=(36,36) blue", "").pictures[0]
+    assert p.at(20, 20)[3] == 255 && p.at(11, 11)[3] == 0 && p.at(20, 8)[3] == 0 && p.at(36, 36)[3] == 255
+    let q = drawn("picture c view=(40,40)\nclip rect (20,20) at=(10,10)\n  clip rect (20,20) at=(20,20)\n    a: rect (40,40) at=(20,20) red", "").pictures[0]
+    assert (covered(q) - 0.0625).abs() < 0.0001 && q.at(15, 15)[3] == 255 && q.at(25, 15)[3] == 0
+    let r = drawn("picture c view=(40,40)\ngroup g\n  a: rect (40,40) at=(20,20) red\n  b: circle 12 at=(20,20) blue\ncut g: circle 5 at=(20,20)\nd: rect (2,2) at=(20,20) green", "").pictures[0]
+    assert r.at(20, 20)[3] == 255 && r.at(20, 17)[3] == 0 && r.at(20, 10)[3] == 255 && r.at(2, 2)[3] == 255
+}
+
+test "a gradient runs from its first colour to its last over the shape's box" {
+    let p = drawn("picture g view=(100,20)\na: rect (100,20) at=(50,10) linear(0, #000000, #ff0000)", "").pictures[0]
+    assert p.at(0, 5)[0] <= 2 && p.at(99, 5)[0] >= 253 && (p.at(50, 5)[0].to_i32() - 128).abs() <= 2 && p.at(50, 0) == p.at(50, 19)
+    let q = drawn("picture g view=(100,20)\na: rect (100,20) at=(50,10) linear(0, #000000, #ff0000) turn=180", "").pictures[0]
+    assert half_turned(p) == q.px
+    let r = drawn("picture g view=(41,41)\na: circle 20 at=(20.5,20.5) radial(#ffffff, fade(#ffffff,0))", "").pictures[0]
+    assert r.at(20, 20)[3] > 240 && r.at(20, 2)[3] < 30 && r.at(20, 2)[0] == 255
+}
+
+test "text that is too long is drawn, with a note, and fit makes it smaller" {
+    let long = "picture t view=(100,30)\nt: text \"far too long for this\" at=(50,15) size=20"
+    let d = drawn(long, "")
+    assert d.notes.len() == 1 && d.notes[0].starts_with("line 2: this text reaches ") && d.notes[0].contains("fit=WIDTH")
+    let f = drawn("$long fit=90", "")
+    assert f.notes.len() == 0 && f.pictures[0].at(2, 15)[3] == 0 && covered(f.pictures[0]) > 0.02
+    assert drawn("$long wrap=60 fit=(90,28)", "").notes.len() == 0
+    // The words may be a calculation, and stand for the text even when they name a colour.
+    assert drawn("picture t view=(100,30)\nt: text join(1+1, red) at=(50,15) size=20", "").pictures[0].px == drawn("picture t view=(100,30)\nt: text \"2red\" at=(50,15) size=20", "").pictures[0].px
+}
+
+test "mistakes come back with their line and what to do" {
+    let p = "picture x view=(10,10)\n"
+    assert refused("${p}a: hart 5").starts_with("line 2: there is no shape `hart`")
+    assert refused("${p}shape heart\n  h: circle 5\na: haert").contains("did you mean `heart`")
+    // Symbols that use themselves, one or two of them.
+    assert refused("${p}shape s\n  a: s\nb: s").contains("line 3: `s` is built from itself without end")
+    assert refused("${p}shape s\n  a: t\n  c: t\nshape t\n  a: s\n  c: s\nb: s").contains("is built from itself without end")
+    assert refused("a: circle 5").contains("needs a line such as `picture")
+    assert refused("picture x\na: circle 5").contains("line 1: a picture needs its view")
+    assert refused(p).contains("draws nothing")
+    assert refused("${p}a: circle").contains("circle needs its radius")
+    assert refused("${p}a: circle 5 colour=red").contains("line 2: ")
+    assert refused("${p}a: circle 5 fill=rud").contains("line 2: ")
+    assert refused("${p}a: path \"M0 0 L\"").contains("line 2: ")
+    assert refused("${p}cut b: circle 5").contains("line 2: there is no part `b`")
+    assert refused("${p}clip star\n  a: circle 5").contains("line 2: star needs")
+    assert refused("${p}frame a\n  a: circle 5\nframe a\n  a: circle 5").contains("line 4: there are two frames `a`, the first from line 2")
+    assert refused("${p}frame a\n  frame b\n    a: circle 5").contains("a frame cannot stand in another frame")
+    assert refused_with("${p}param r=2\na: circle r", "rr=3").contains("no param or colour `rr`; did you mean `r`")
+    // Two mistakes at once.
+    let two = refused("${p}a: hart 5\nb: circle")
+    assert two.contains("line 2: ") && two.contains("line 3: ")
+}
+
+test "a recipe that runs away is refused and not painted for hours" {
+    let p = "picture x view=(10,10) size=100\n"
+    assert refused("picture x view=(10,10) size=90000\na: circle 5").contains("1 to 4096 pixels")
+    assert refused("picture x view=(1,1000000) size=100\na: circle 5").contains("pixels on each side")
+    assert refused("${p}repeat i 1e9\n  a: circle 5").contains("0 to 2000 copies")
+    assert refused("${p}repeat i 2000\n  repeat j 2000\n    a: circle 0.1").contains("line ")
+    assert refused("${p}repeat i 2000\n  repeat j 2000\n    let q = i").contains("line ")
+    assert refused("picture x view=(10,10) size=4096\nrepeat i 2000\n  a: rect (10,10) at=(5,5)").contains("takes too long to paint")
+    assert refused("${p}a: circle 5 at=(1e6,0)").contains("beyond the picture")
+    assert refused("${p}a: line from=(0,0) to=(1000,1000) dash=(0.0001,0.0001) width=1").contains("dash")
+    assert refused("picture x view=(10,10) size=4000\nrepeat i 50\n  frame a i\n    a: circle 5").contains("pixels; make them smaller or fewer")
+    // Odd numbers are no trap.
+    for s in ["circle 0", "rect (0,0)", "circle 1e-30", "rect (5,5) round=1e9", "star 5 0 0", "line from=(1,1) to=(1,1) cap=round", "circle 5 stroke=red width=0", "text \"\" size=5", "polygon [(1,1),(1,1),(1,1)]", "circle 5 scale=(1e-20,1)", "ellipse (3,0) stroke=red", "circle 5 linear(1e30, red, blue)", "circle 5/0", "circle sqrt(0-1)", "rect (3,3) dash=(0,0) stroke=red"] { let _ = refused("${p}a: $s at=(5,5)") }
+}
+
+test "settings change params, the palette and the size" {
+    let text = "picture s view=(20,10) size=40\nparam r=2\ncolor ruby = #c01f34\na: circle r at=(10,5) ruby"
+    let p = drawn(text, "r=4 ruby=#102030 size=80").pictures[0]
+    assert p.w == 80 && p.h == 40 && p.at(40, 20) == [0x10u8, 0x20, 0x30, 255] && p.at(40 + 14, 20)[3] == 255
+    assert drawn(text, "").pictures[0].at(20, 10) == [0xc0u8, 0x1f, 0x34, 255]
+}
+
+test "what stands outside of frames lies under the frames after it" {
+    let d = drawn("picture s view=(10,10) pivot=(5,10)\na: rect (10,10) at=(5,5) red\nframe one\n  b: circle 2 at=(5,5) blue\nframe two size=20 pivot=(0,0)\n  b: circle 1 at=(1,1) blue", "")
+    assert d.pictures.len() == 2 && d.pictures[0].at(0, 9)[3] == 255 && d.pictures[0].at(5, 5) != d.pictures[0].at(0, 0)
+    assert d.pictures[0].pivot_y == 10.0 && d.pictures[1].w == 20 && d.pictures[1].pivot_x == 0.0 && d.pictures[1].at(10, 10) == d.pictures[0].at(0, 0)
+}
+test "the guide names its topics" { assert guide("").contains("Topics") && guide("shape").contains("did you mean `shapes`") && guide("looks").contains("stroke") }
