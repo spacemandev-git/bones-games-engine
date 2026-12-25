@@ -1,0 +1,105 @@
+namespace style
+
+const INK: str = """
+style bold version=2
+about Thick lines   # a remark
+for 2d 3d
+needs shader
+ground=#ffcf33 paper=#ffffff ink=#111 main=#e5383b second=#1f6fd6 accent=#ffcf33 light=#fff dark=#222244
+contour=1.5 shadow=soft shadow_at=(1, 2) line=3 rough=(0.8,1) contrast=7
+"""
+const PLAIN: str = "style plain\nfor 2d\nground=#111111 paper=#222222 ink=#eeeeee main=#444444 second=#555555 accent=#666666 light=#777777 dark=#000000"
+
+fn read(text: str) -> Style {
+    parse(text) catch { Bad { text: why } => {
+        assert why == ""
+        Style { id: "" }
+    } }
+}
+fn asked(text: str) -> Pick { pick(text) catch { _ => { assert text == "a pick"; Pick {} } } }
+fn refused(text: str) -> str {
+    let _ = parse(text) catch { Bad { text: why } => return why.clone() }
+    "it was read"
+}
+fn shelf() -> Choice {
+    let c = Choice {}
+    c.add(read(INK))
+    c.add(read(INK.replace("version=2", "version=1").replace("line=3", "line=1")))
+    c.add(read(PLAIN))
+    c
+}
+fn settled(c: Choice, recipe: str) -> Art {
+    let a = c.settle(asked(recipe)) catch { Bad { text: why } => {
+        assert why == ""
+        .None
+    } }
+    let .Some(x) = a else { assert recipe == "a style"; return Art { id: "", version: 0, v: Values {} } }
+    x
+}
+fn unsettled(c: Choice, recipe: str) -> str {
+    let _ = c.settle(asked(recipe)) catch { Bad { text: why } => return why.clone() }
+    "it was settled"
+}
+
+test "a style file is read, written and read again" {
+    let s = read(INK)
+    let v = s.values()
+    assert s.id == "bold" && s.version == 2 && s.about == "Thick lines" && s.flat && s.solid && s.shader && !s.shape
+    assert v.ink == 0x111111 && v.main == 0xe5383b && v.shadow == Shadow.Soft && v.shadow_y == 2.0 && v.line == 3.0 && v.rough_low == 0.8 && v.sides == 0
+    let again = read(s.text())
+    assert again.text() == s.text() && again.set.len() == s.set.len()
+}
+test "mistakes in a style file come back with their line" {
+    let bad = refused("style Bold\n${INK.replace("style bold version=2\n", "").replace("contour=1.5", "contuor=1.5").replace("#e5383b", "red")}")
+    assert bad.contains("line 1: a style begins with") && bad.contains("no setting `contuor`; did you mean `contour`?") && bad.contains("main is a colour such as #c04020, not `red`")
+    assert refused("") == "a style begins with `style NAME version=1`"
+    assert refused("style a").contains("for 2d 3d") && refused("style a\nfor 2d").contains("colour for `ground`")
+    assert refused(INK.replace("(1, 2)", "1")).contains("shadow_at takes two numbers") && refused(INK.replace("rough=(0.8,1)", "rough=(1,0.8)")).contains("lowest first")
+    assert refused(INK.replace("contour=1.5", "contour=99")).contains("from 0 to 10") && refused(INK.replace("contour=1.5", "contour=nan")).contains("is a number")
+    assert refused("$INK\nline=2").contains("set twice") && refused(INK.replace("for 2d 3d", "for 4d")).contains("for takes 2d and 3d")
+}
+test "the later word counts, for the name and for each setting by itself" {
+    let c = shelf()
+    c.whole = asked("plain main=#000001 line=5")
+    assert settled(c, "").id == "plain"
+    c.collection = asked("bold second=#000002")
+    let a = settled(c, "main=#000003")
+    assert a.id == "bold" && a.version == 2 && a.v.main == 3 && a.v.second == 2 && a.v.line == 5.0
+    c.command = asked("bold@1 main=#000004")
+    let b = settled(c, "plain main=#000003 inner=1")
+    assert b.id == "bold" && b.version == 1 && b.v.main == 4 && b.v.inner == 1.0 && b.v.line == 5.0
+    assert b.own.len() == 4 && b.says(.File).contains("main=#000004 (command)") && b.says(.File).contains("line=5 (project)")
+    assert settled(shelf(), "bold@1").v.line == 1.0
+    c.command = asked("none")
+    assert (c.settle(asked("bold"))?) is .None
+}
+test "without a name there is no style, and settings alone say so" {
+    let c = shelf()
+    assert (c.settle(Pick {})?) is .None
+    c.whole = asked("main=#123456")
+    assert (c.settle(Pick {})?) is .None
+    assert unsettled(c, "main=#123456").contains("no style is named")
+    assert unsettled(c, "bolt").contains("no style `bolt`; did you mean `bold`?") && unsettled(c, "bold@7").contains("no version 7")
+    assert unsettled(Choice {}, "bold").contains("no styles were given")
+}
+test "a project gives a default and a line for each collection" {
+    let p = project("# all of it\ndefault plain\ncards/* bold\nunits/red/* bold main=#bc3541\nunits/*/king.glb plain\n") catch { _ => Project {} }
+    assert p.whole.id == "plain" && p.of("cards/deck/ace.png").id == "bold" && p.of("units/red/three.glb").own.len() == 1
+    assert p.of("units/red/king.glb").id == "plain" && p.of("units/blue/one.glb").is_empty() && p.of("card.png").is_empty()
+    let _ = project("cards/*\nunits/* bold@x\ndefault bold colour=1") catch { Bad { text: why } => {
+        assert why.contains("line 1: write") && why.contains("line 2: `bold@x`") && why.contains("line 3: a style has no setting `colour`")
+        return
+    } }
+    assert false
+}
+test "a pattern with many stars ends soon" { assert !fits("*a*a*a*a*a*a*a*a*b", "${"a".repeat(3000)}c") && fits("*", "") && fits("a*c*", "abcd") && !fits("", "a") }
+test "contrast is that of the rules for web pages, and too little is said" {
+    assert (contrast(0, 0xffffff) - 21.0).abs() < 0.01 && (contrast(0x777777, 0xffffff) - 4.48).abs() < 0.01
+    assert settled(shelf(), "bold").worries().len() == 0 && settled(shelf(), "bold ink=#cccccc").worries()[0].contains("contrast of 1.6")
+}
+test "what a file cannot hold is named" {
+    let a = settled(shelf(), "bold hatch=0.5")
+    assert a.says(.File).contains("needs a shader: silhouette line, hatching") && !a.says(.Picture).contains("needs a shader") && a.says(.Drawing).contains("contour, shadow, hatching")
+    let v = std.json.Value.parse(a.json(.File)) catch { _ => { assert false; std.json.Value.Null } }
+    assert v.is_object()
+}
