@@ -1,8 +1,9 @@
 // tools/site-cards.mjs OUT: makes the gallery of the page in OUT/index.html from site/demos.txt, and copies what each demo needs.
 // Called by tools/build-site.sh. A demo without a build is not copied; one without a still gets no card. Pictures that have a
 // small copy in site/img/small (tools/site-pictures.mjs) get a srcset.
-import { cpSync, existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
+import { stamp, version } from './web-version.mjs'
 const out = process.argv[2], repo = 'https://github.com/spacemandev-git/bones-games-engine', page = join(out, 'index.html')
 const esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
 const bytes = d => readdirSync(d, { recursive: true }).map(f => join(d, f)).filter(f => statSync(f).isFile()).reduce((n, f) => n + statSync(f).size, 0)
@@ -19,7 +20,10 @@ for (const line of readFileSync('site/demos.txt', 'utf8').split('\n')) {
   // A visitor loads the game for one thread or the one for several, not both.
   const n = bytes(build) - part('small.webp') - part('game.threads.wasm.gzip') - film - part('film.webp'), to = join(out, 'demo', id)
   if (film > 2.5e6) throw Error(`the film of ${id} is over 2.5 MB`)
-  cpSync('site/player.html', join(to, 'index.html'))
+  // Every file of the demo is asked for with the mark of its build. An import map takes a name only as it is written, so it holds the two that lie beside the demos both ways.
+  const v = version([...['host.js', 'game.wasm.gzip', 'game.threads.wasm.gzip'].map(f => join(build, f)), 'site/demo/webgl.js', 'site/demo/wgsl.wasm.gzip', 'engine/rhi/web/perf.js', 'engine/rhi/web/perf-overlay.js'])
+  const map = JSON.stringify({ imports: Object.fromEntries(['webgl.js', 'perf.js'].flatMap(f => ['', v].map(q => [`./${f}${q}`, `../${f}${v}`]))) }), player = readFileSync('site/player.html', 'utf8')
+  if (!/<script type="importmap">.*<\/script>/.test(player)) throw Error('site/player.html has no import map'); mkdirSync(to, { recursive: true }); writeFileSync(join(to, 'index.html'), stamp(player.replace(/(<script type="importmap">).*(<\/script>)/, (_, a, z) => a + map + z), v))
   const d = { id, kind, folder, name, what, keys, touch, n, film, still: existsSync(still) }
   // "Run: ShiftLeft" is a button for the thumb; any other text says what fingers do in a demo that listens to them itself.
   const key = /^([^:]{1,12}): *([A-Z][A-Za-z0-9]+)$/.exec(touch); if (key) { d.button = `${key[1]}:${key[2]}`; d.touch = '' }

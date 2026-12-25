@@ -48,7 +48,7 @@ function own(profile) {
   const node = new Map(profile.nodes.map(n => [n.id, n])), up = new Map(); for (const n of profile.nodes) for (const c of n.children ?? []) up.set(c, n)
   const by = {}, sort = { wasm: 0, host: 0, browser: 0, garbage: 0 }, callers = {}
   profile.samples.forEach((id, i) => { const n = node.get(id), f = n.callFrame, ms = Math.max(profile.timeDeltas[i + 1] ?? 0, 0) / 1000; if (f.functionName === '(idle)' || f.functionName === '(root)') return
-    const wasm = /^wasm:|\.wasm$/.test(f.url), kind = wasm ? 'wasm' : f.functionName === '(garbage collector)' ? 'garbage' : f.url ? 'host' : 'browser'; sort[kind] += ms; if (!wasm) return
+    const wasm = /^wasm:|\.wasm(\?|$)/.test(f.url), kind = wasm ? 'wasm' : f.functionName === '(garbage collector)' ? 'garbage' : f.url ? 'host' : 'browser'; sort[kind] += ms; if (!wasm) return
     const name = short(f.functionName); by[name] = (by[name] ?? 0) + ms
     if (set.CALLERS && name.includes(set.CALLERS)) { let s = '', q = up.get(id); for (let k = 0; k < 4 && q; k++, q = up.get(q.id)) s += ' < ' + short(q.callFrame.functionName); callers[s] = (callers[s] ?? 0) + ms } })
   return { by: Object.entries(by).sort((a, b) => b[1] - a[1]), sort, callers: Object.entries(callers).sort((a, b) => b[1] - a[1]) }
