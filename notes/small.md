@@ -1,29 +1,29 @@
 # small: smaller browser games, fewer pipelines before the first picture
 
-`game.wasm` for one thread in kB, as it is / with gzip -9. No game's sources were touched.
+`game.wasm` for one thread in kB, as it is / with gzip -9. This piece touched no game. "Now" is with `looks` joined (c9a39a81), whose features and whose changes to the starters add 0 to 64 kB (and a display face of 20 to 55 kB beside the game, fetched at the start where one is named); before it (d94d05e6) all fifteen starters were smaller than in 0.5.0 with gzip too, by 0.2 to 8.7 %.
 
 | Game | 0.5.0 | join at 98fd6e48 | now | against 0.5.0 |
 | --- | --- | --- | --- | --- |
-| starter | 5,281 / 2,038 | 5,494 / 2,139 | 5,165 / 2,024 | −2.2 % / −0.7 % |
-| start_blocks | 4,760 / 1,834 | 5,001 / 1,933 | 4,667 / 1,817 | −1.9 % / −0.9 % |
-| start_tiles | 2,090 / 811 | 2,120 / 820 | 1,930 / 740 | −7.7 % / −8.7 % |
-| start_boat | 3,707 / 1,406 | 3,760 / 1,423 | 3,553 / 1,333 | −4.1 % / −5.2 % |
-| start_flight | 3,713 / 1,411 | 3,765 / 1,427 | 3,559 / 1,337 | −4.1 % / −5.3 % |
-| start_race | 3,787 / 1,434 | 3,839 / 1,451 | 3,629 / 1,360 | −4.2 % / −5.2 % |
-| start_click | 7,125 / 2,748 | 7,370 / 2,865 | 6,959 / 2,742 | −2.3 % / −0.2 % |
-| start_first | 6,705 / 2,589 | 6,959 / 2,709 | 6,554 / 2,584 | −2.2 % / −0.2 % |
-| start_side | 6,703 / 2,595 | 6,964 / 2,713 | 6,558 / 2,588 | −2.2 % / −0.3 % |
-| start_third | 7,544 / 2,912 | 7,795 / 3,027 | 7,368 / 2,903 | −2.3 % / −0.3 % |
-| start_split | 7,443 / 2,876 | 7,692 / 2,989 | 7,271 / 2,865 | −2.3 % / −0.4 % |
-| start_party | 8,368 / 3,211 | 8,607 / 3,321 | 8,153 / 3,193 | −2.6 % / −0.6 % |
-| start_coop | 11,717 / 4,443 | 11,809 / 4,520 | 11,273 / 4,393 | −3.8 % / −1.1 % |
-| start_top | 10,895 / 4,161 | 11,031 / 4,253 | 10,511 / 4,126 | −3.5 % / −0.8 % |
-| start_world | 10,588 / 4,073 | 10,737 / 4,157 | 10,230 / 4,029 | −3.4 % / −1.1 % |
-| show_players | 7,111 / 2,731 | not built | 6,888 / 2,706 | −3.1 % / −0.9 % |
-| show_sprites | 3,384 / 1,308 | not built | 3,165 / 1,227 | −6.5 % / −6.2 % |
-| show_worlds | 3,131 / 1,201 | not built | 2,927 / 1,117 | −6.5 % / −7.0 % |
-| dogfight | 4,947 / 1,953 | not built | 4,744 / 1,875 | −4.1 % / −4.0 % |
-| lakeside | 7,592 / 2,933 | not built | 7,413 / 2,920 | −2.4 % / −0.4 % |
+| starter | 5,281 / 2,038 | 5,494 / 2,139 | 5,166 / 2,024 | −2.2 % / −0.7 % |
+| start_blocks | 4,760 / 1,834 | 5,001 / 1,933 | 4,674 / 1,820 | −1.8 % / −0.7 % |
+| start_tiles | 2,090 / 811 | 2,120 / 820 | 1,937 / 743 | −7.3 % / −8.3 % |
+| start_boat | 3,707 / 1,406 | 3,760 / 1,423 | 3,575 / 1,341 | −3.6 % / −4.7 % |
+| start_flight | 3,713 / 1,411 | 3,765 / 1,427 | 3,581 / 1,346 | −3.5 % / −4.6 % |
+| start_race | 3,787 / 1,434 | 3,839 / 1,451 | 3,651 / 1,368 | −3.6 % / −4.6 % |
+| start_click | 7,125 / 2,748 | 7,370 / 2,865 | 6,986 / 2,754 | −2.0 % / 0.2 % |
+| start_first | 6,705 / 2,589 | 6,959 / 2,709 | 6,610 / 2,606 | −1.4 % / 0.7 % |
+| start_side | 6,703 / 2,595 | 6,964 / 2,713 | 6,585 / 2,600 | −1.8 % / 0.2 % |
+| start_third | 7,544 / 2,912 | 7,795 / 3,027 | 7,423 / 2,925 | −1.6 % / 0.4 % |
+| start_split | 7,443 / 2,876 | 7,692 / 2,989 | 7,327 / 2,888 | −1.6 % / 0.4 % |
+| start_party | 8,368 / 3,211 | 8,607 / 3,321 | 8,216 / 3,221 | −1.8 % / 0.3 % |
+| start_coop | 11,717 / 4,443 | 11,809 / 4,520 | 11,328 / 4,416 | −3.3 % / −0.6 % |
+| start_top | 10,895 / 4,161 | 11,031 / 4,253 | 10,566 / 4,149 | −3.0 % / −0.3 % |
+| start_world | 10,588 / 4,073 | 10,737 / 4,157 | 10,281 / 4,052 | −2.9 % / −0.5 % |
+| show_players | 7,111 / 2,731 | not built | 6,915 / 2,718 | −2.8 % / −0.5 % |
+| show_sprites | 3,384 / 1,308 | not built | 3,172 / 1,230 | −6.3 % / −6.0 % |
+| show_worlds | 3,131 / 1,201 | not built | 2,937 / 1,120 | −6.2 % / −6.7 % |
+| dogfight | 4,947 / 1,953 | not built | 4,766 / 1,883 | −3.7 % / −3.6 % |
+| lakeside | 7,592 / 2,933 | not built | 7,469 / 2,944 | −1.6 % / 0.4 % |
 
 What brought it, in `starter`: shorter addresses and no comments in shaders 183 / 42 kB, letters nobody names 131 / 62, art styles 27 / 11, the table of lights 12 / 8.
 
