@@ -45,6 +45,31 @@ pub fn View.sees(v: View, centre: math.Vec3, radius: f32) -> bool {
         far <= 0.0 || radius >= far * v.least
     }
 }
+/// How much of a sphere a view holds.
+@derive(Copy, Eq) pub enum Held { Out, Partly, Whole }
+/// Whether a sphere is in view, however small it is. What is `Out` can be left out of the picture without a trace, which is not so for
+/// something small that belongs to something large.
+pub fn View.holds(v: View, centre: math.Vec3, radius: f32) -> Held {
+    let whole = true
+    for i in 0..5u64 {
+        let p = v.planes[i]
+        let far = p.x * centre.x + p.y * centre.y + p.z * centre.z + p.w
+        if far < -radius { return .Out }
+        if far < radius { whole = false }
+    }
+    if whole { .Whole } else { .Partly }
+}
+/// Which heaps a view sees, as rows of things from `.0` up to `.1`, for `Cmd.draw_indexed`. Neighbours make one row, and so do those with fewer than `gap` unseen
+/// things between them: `DRAW_WORTH` triangles are a good measure. `reach` is how far the things may stray from where they were sorted, such as in the wind.
+pub fn View.rows(v: View, heaps: [geo.Heap], gap: u32, reach: f32) -> Vec<(u32, u32)> {
+    let out: Vec<(u32, u32)> = []
+    for h in heaps {
+        if v.holds(h.at, h.radius + reach) is .Out { continue }
+        let n = out.len()
+        if n > 0 && h.first - out[n - 1].1 <= gap { out[n - 1].1 = h.first + h.count } else { out.push((h.first, h.first + h.count)) }
+    }
+    out
+}
 /// Metres that one pixel, or one texel of a shadow map, covers on the near side of a sphere. Detail smaller than this is lost.
 pub fn View.pixel(v: View, centre: math.Vec3, radius: f32) -> f32 {
     if v.ortho { v.least / 0.75 } else { std.f32.max(centre.distance(v.eye) - radius, 0.0) * v.least * if v.lamp { 1.0 } else { 2.0 } }
@@ -58,4 +83,20 @@ test "views keep what is in front and drop the rest" {
     assert !v.sees(math.Vec3.new(0.0, 0.0, 5.0), 1.0)
     assert !v.sees(math.Vec3.new(20.0, 0.0, -10.0), 1.0)
     assert !v.sees(math.Vec3.new(0.0, 0.0, -1000.0), 0.1)
+    // Small as it is, it is there.
+    assert v.holds(math.Vec3.new(0.0, 0.0, -1000.0), 0.1) is .Whole
+    assert v.holds(math.Vec3.new(0.0, 0.0, 0.5), 1.0) is .Partly && v.holds(math.Vec3.new(0.0, 0.0, 5.0), 1.0) is .Out
+}
+test "rows of heaps leave out what is unseen, unless that is little" {
+    let v = View.from(math.Mat4.perspective_infinite_reverse_rh(1.0, 1.5, 0.1).mul(math.Mat4.look_at_rh(math.Vec3.ZERO, math.Vec3.NEG_Z, math.Vec3.Y)), math.Vec3.ZERO, 0.0005, OF_CAMERA)
+    // Before the eye and behind it in turns, the fourth behind it twice as long.
+    let heaps: Vec<geo.Heap> = []
+    let first: u32 = 0
+    for (z, count) in [(-9.0f32, 30u32), (9.0f32, 30u32), (-9.0f32, 30u32), (9.0f32, 60u32), (-9.0f32, 30u32), (-12.0f32, 30u32)] {
+        heaps.push(geo.Heap { first, count, at: math.Vec3.new(0.0, 0.0, z), radius: 1.0 })
+        first += count
+    }
+    assert v.rows(heaps, 0, 0.0) == [(0, 30), (60, 90), (150, 210)]
+    assert v.rows(heaps, 30, 0.0) == [(0, 90), (150, 210)]
+    assert v.rows(heaps, 0, 9.0) == [(0, 210)]
 }

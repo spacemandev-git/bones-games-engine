@@ -1,0 +1,136 @@
+/// Sorting what a level is made of into heaps that lie close together, so that a view can leave out those it does not see: the triangles of a large
+/// mesh, or many copies of a small one. `gfx.Batch` does it by itself; this is for painters with a pipeline of their own.
+namespace geo
+
+/// Some of many things in a row, `count` from `first`, and a ball that holds them.
+@derive(Copy) pub struct Heap { pub first: u32, pub count: u32, pub at: math.Vec3, pub radius: f32 }
+
+/// The heap of the things from number `from` up to `to`. `at` is where they stand and `reach` how far each goes from there; none for points.
+pub fn Heap.around(at: [math.Vec3], reach: [f32], from: u64, to: u64) -> Heap {
+    let lo = at[from]
+    let hi = lo
+    for i in from..to {
+        lo = lo.min(at[i])
+        hi = hi.max(at[i])
+    }
+    let mid = lo.add(hi).scale(0.5)
+    let far: f32 = 0.0
+    for i in from..to { far = std.f32.max(far, at[i].distance(mid) + if reach.len() > 0 { reach[i] } else { 0.0 }) }
+    Heap { first: from.to_u32(), count: (to - from).to_u32(), at: mid, radius: far }
+}
+/// Sorts things into heaps of at most `most` that lie close together. `at` is where they stand and `reach` how far each goes from there; none for points.
+/// Gives the order in which to put them, neighbours one after the other, and the heaps in it. In a heap things keep the order they had. More than `most`
+/// share one only where they are in one and the same place.
+pub fn heaps(at: [math.Vec3], reach: [f32], most: u64) -> (Vec<u32>, Vec<Heap>) {
+    let (order, ends) = sorted(at, most)
+    let places = [at[i.to_u64()] for i in order]
+    let far: Vec<f32> = if reach.len() > 0 { [reach[i.to_u64()] for i in order] } else { [] }
+    let out: Vec<Heap> = Vec.with_capacity(ends.len())
+    let from: u64 = 0
+    for e in ends {
+        out.push(Heap.around(places, far, from, e.to_u64()))
+        from = e.to_u64()
+    }
+    (order, out)
+}
+/// The order, and where each heap ends in it.
+fn sorted(at: [math.Vec3], most: u64) -> (Vec<u32>, Vec<u32>) {
+    let order: Vec<u32> = [i.to_u32() for i in 0..at.len()]
+    let ends: Vec<u32> = []
+    let todo: Vec<(u64, u64)> = if at.len() > 0 { [(0u64, at.len())] } else { [] }
+    let rest: Vec<u32> = Vec.with_capacity(at.len())
+    while (try todo.pop()).ok() is .Some(e) {
+        let k = if e.1 - e.0 <= most { e.0 } else { cut(at, mut order, mut rest, e.0, e.1) }
+        if k == e.0 { ends.push(e.1.to_u32()) } else {
+            todo.push((k, e.1))
+            todo.push((e.0, k))
+        }
+    }
+    (order, ends)
+}
+/// Parts what stands from `from` to `to` in the middle of its longest side. Gives where the second half begins: at `from` when all are in one place.
+fn cut(at: [math.Vec3], mut order: [u32], mut rest: Vec<u32>, from: u64, to: u64) -> u64 {
+    let lo = at[order[from].to_u64()]
+    let hi = lo
+    for i in from..to {
+        let p = at[order[i].to_u64()]
+        lo = lo.min(p)
+        hi = hi.max(p)
+    }
+    let d = hi.sub(lo)
+    let side = if d.x >= d.y && d.x >= d.z { math.Vec3.X } else if d.y >= d.z { math.Vec3.Y } else { math.Vec3.Z }
+    let half = lo.add(hi).scale(0.5).dot(side)
+    rest.clear()
+    let k = from
+    for i in from..to {
+        let o = order[i]
+        if at[o.to_u64()].dot(side) < half {
+            order[k] = o
+            k += 1
+        } else { rest.push(o) }
+    }
+    for i in 0..rest.len() { order[k + i] = rest[i] }
+    k
+}
+/// Sorts the triangles of a mesh into heaps of at most `most`. Gives the corners in their new order, for the index buffer, and the heaps, counted in corners:
+/// `Cmd.draw_indexed(heap.count, 1, heap.first, 0, …)` draws one. The mesh stays as it is, and drawn whole it looks the same.
+pub fn Mesh.heaps(m: Mesh, most: u64) -> (Vec<u32>, Vec<Heap>) {
+    let n = m.triangle_count()
+    let (order, ends) = sorted([m.at(m.idx[t * 3].to_u64()).add(m.at(m.idx[t * 3 + 1].to_u64())).add(m.at(m.idx[t * 3 + 2].to_u64())) for t in 0..n], most)
+    let idx: Vec<u32> = Vec.filled(n * 3, 0u32)
+    for i in 0..n { for k in 0..3u64 { idx[i * 3 + k] = m.idx[order[i].to_u64() * 3 + k] } }
+    let out: Vec<Heap> = Vec.with_capacity(ends.len())
+    let corners = [m.at(i.to_u64()) for i in idx]
+    let from: u64 = 0
+    for e in ends {
+        out.push(Heap.around(corners, [], from, e.to_u64() * 3))
+        from = e.to_u64() * 3
+    }
+    (idx, out)
+}
+
+test "heaps hold neighbours, each thing once and in its order" {
+    // Two crowds far apart, mixed.
+    let at = [math.Vec3.new(if i % 2 == 0 { 0.0 } else { 500.0 } + (i % 7).to_f32(), 0.0, (i % 11).to_f32()) for i in 0..200u64]
+    let reach = [(i % 5).to_f32() for i in 0..200u64]
+    let (order, all) = heaps(at, reach, 30)
+    let seen: Vec<bool> = Vec.filled(200, false)
+    for o in order {
+        assert !seen[o.to_u64()]
+        seen[o.to_u64()] = true
+    }
+    let sum: u32 = 0
+    for h in all {
+        assert h.first == sum && h.count > 0 && h.count <= 30 && h.radius < 20.0
+        for i in h.first.to_u64()..(h.first + h.count).to_u64() {
+            assert i == h.first.to_u64() || order[i - 1] < order[i]
+            assert at[order[i].to_u64()].distance(h.at) + reach[order[i].to_u64()] <= h.radius * 1.0001
+        }
+        sum += h.count
+    }
+    assert order.len() == 200 && sum == 200
+}
+test "heaps end where nothing tells things apart" {
+    assert heaps([], [], 4).1.len() == 0
+    assert sorted(Vec.filled(50, math.Vec3.ONE), 4) == ([i for i in 0..50u32], [50])
+    // Two neighbouring numbers have no middle between them, and what is no number has no place.
+    let near = [math.Vec3.new(std.f32.from_bits(0x3f800000 + i % 2), 0.0, 0.0) for i in 0..50u32]
+    assert sorted(near, 4).0.len() == 50
+    assert sorted(Vec.filled(9, math.Vec3.splat(std.f32.NAN)), 4).0.len() == 9
+}
+test "a mesh in heaps has the same triangles, and each heap holds its own" {
+    let m = sphere(3.0, 40)
+    let (idx, all) = m.heaps(100)
+    let sum: u32 = 0
+    for h in all {
+        assert h.first == sum && h.count <= 300 && h.count % 3 == 0
+        for i in h.first..h.first + h.count { assert m.at(idx[i.to_u64()].to_u64()).distance(h.at) <= h.radius * 1.0001 }
+        sum += h.count
+    }
+    assert sum.to_u64() == m.idx.len() && all.len() >= 16
+    let (old, new) = (corner_triples(m.idx), corner_triples(idx))
+    old.sort()
+    new.sort()
+    assert old == new
+}
+fn corner_triples(v: [u32]) -> Vec<u64> { [(v[t * 3].to_u64() << 40) | (v[t * 3 + 1].to_u64() << 20) | v[t * 3 + 2].to_u64() for t in 0..v.len() / 3] }

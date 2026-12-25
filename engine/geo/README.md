@@ -23,6 +23,7 @@ pub fn a_hill_with_a_roof() -> geo.Model {
 - **`Mesh`**: flat arrays. `box`, `sphere`, `add`, `tri`, `bounds`, `smooth_normals`, `problem`; `morphs` for faces and other shapes to blend; `firm: true` keeps the thickness of skinned limbs where they bend and twist, and `loose` lets single vertices of it off (0..1), for hollows such as an armpit. `pieces` tells which triangles came from which part of a model, and which part keeps its shape in coarser levels.
 - **`Material`**: colour, `rough`, `metal`, `clearcoat`, `sheen`, `translucency` (leaves, skin), `strands` (hair), `transmission` (glass), light of its own, textures.
 - **`Heights`**: a square map of the ground. `height`, `normal`, `kind` (grass, sand, ice, …), `ray`. `terrain` makes it; plants, houses, physics, paths and effects stand on it.
+- **`heaps`**: sorts places, copies or the triangles of a mesh (`Mesh.heaps`) into heaps of neighbours with a ball around each, so that a view can leave out those it does not see. `gfx.Batch` does it with every large mesh by itself; a painter with a pipeline of its own asks `gfx.View.rows` which heaps to draw.
 - **`Hit`**: what a ray met: `t`, `pos`, `nrm`, `id`, `ground`. Every package that can be asked answers with this.
 - **`from_srgb`, `to_srgb`**: the colours of materials are linear light. Turn a hex code round first.
 

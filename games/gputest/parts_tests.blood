@@ -1,0 +1,153 @@
+namespace gputest
+
+/// What a batch draws from word `from` of the commands on: draw calls, and triangles of all copies.
+fn drawn(c: rhi.Cmd, from: u64) -> (u64, u64) {
+    let i = from
+    let (calls, triangles): (u64, u64) = (0, 0)
+    while i < c.words.len() {
+        let op = c.words[i]
+        if op == 9 {
+            calls += 1
+            triangles += c.words[i + 1].to_u64() / 3 * c.words[i + 2].to_u64()
+        }
+        // Pipeline, group, vertices, indices, draw.
+        i += if op == 2 { 2 } else if op == 3 { 4 + c.words[i + 3].to_u64() } else if op == 4 { 5 } else if op == 5 { 4 } else { 6 }
+    }
+    (calls, triangles)
+}
+/// What the picture costs, and what the nearest shadow of the sun does.
+fn costs(mut f: gfx.Frame, b: gfx.Batch, camera: gfx.Camera, env: gfx.Environment) -> ((u64, u64), (u64, u64)) needs { rhi.Host } {
+    f.begin(SIDE, SIDE, 9.0, camera, env, [])
+    let c = rhi.Cmd.new()
+    f.begin_opaque(mut c)
+    let at = c.words.len()
+    b.draw(mut c)
+    let seen = drawn(c, at)
+    c.end()
+    f.begin_shadow(mut c, 0)
+    at = c.words.len()
+    b.cast(mut c)
+    (seen, drawn(c, at))
+}
+/// A ground of `n` by `n` squares, `size` metres wide, with bumps, each corner in a colour of its own.
+fn field(n: u32, size: f32) -> geo.Mesh {
+    let m = geo.Mesh {}
+    for z in 0..=n { for x in 0..=n {
+        let (u, v) = (x.to_f32() / n.to_f32() - 0.5, z.to_f32() / n.to_f32() - 0.5)
+        let _ = m.add(math.Vec3.new(u * size, (u * 40.0).sin() * (v * 40.0).cos() * 0.4, v * size), math.Vec3.Y, u, v)
+        for k in [0.5 + 0.5 * (u * 60.0).sin(), 0.5 + 0.5 * (v * 60.0).sin(), 0.4, 1.0] { m.color.push(k) }
+    } }
+    for z in 0..n { for x in 0..n {
+        let i = z * (n + 1) + x
+        m.tri(i, i + n + 1, i + 1)
+        m.tri(i + 1, i + n + 1, i + n + 2)
+    } }
+    m
+}
+fn day() -> gfx.Environment { gfx.Environment { sun_dir: math.Vec3.new(0.4, 0.5, 0.3), fog_density: 0.0 } }
+const MATT: geo.Material = geo.Material { rough: 0.9 }
+fn walker() -> gfx.Camera { gfx.Camera { eye: math.Vec3.new(3.0, 1.7, 4.0), target: math.Vec3.new(9.0, 0.6, -12.0) } }
+
+test "of a large mesh a view draws what it sees, and the picture stays the same to the bit" {
+    provide { rhi.Host, plat.Plat } {
+        assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let land = field(120, 160.0)
+        let whole = land.triangle_count()
+        let m = geo.Model { meshes: [land], materials: [MATT] }
+        let post = geo.box(math.Vec3.new(0.4, 3.0, 0.4))
+        // As it is, turned and grown, placed for good, and with levels.
+        for way in 0..4u32 {
+            let b = gfx.Batch.new(f)
+            let id = if way == 3 { b.add_levels([gfx.Level { model: m.clone() }, gfx.Level { model: m.clone(), error: 1000.0 }], gfx.Far.NONE) } else { b.add(m) }
+            let at = if way == 0 { math.Mat4.IDENTITY } else { math.Mat4.from_translation(math.Vec3.new(5.0, -0.5, 2.0)).mul(math.Mat4.from_rotation_y(0.7)).mul(math.Mat4.from_scale(math.Vec3.new(1.5, 1.0, 0.8))) }
+            if way == 2 { let _ = b.place(id, [at], []) } else { b.push(id, at) }
+            b.push(b.add_mesh(post, MATT), math.Mat4.from_translation(math.Vec3.new(7.0, 1.0, -5.0)))
+            let parts = shoot_from(mut f, mut b, walker(), day(), [])
+            let ((calls, seen), (cast_calls, cast)) = costs(mut f, b, walker(), day())
+            assert seen > 100 && seen < whole / 2 && calls <= 12
+            assert cast > 100 && cast < whole / 2 && cast_calls <= 12
+            // New corners put an end to its heaps: from now on it is drawn whole.
+            if way < 3 {
+                b.repaint(id, m)
+                assert costs(mut f, b, walker(), day()).0.1 >= whole
+                assert shoot_from(mut f, mut b, walker(), day(), []) == parts
+            }
+        }
+    }
+}
+test "a mesh that is not worth two draw calls stays in one piece" {
+    provide { rhi.Host, plat.Plat } {
+        assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        // Over one half of the field, with the back to the other.
+        let aside = gfx.Camera { eye: math.Vec3.new(30.0, 1.7, 0.0), target: math.Vec3.new(80.0, 0.6, 0.0) }
+        // Both sides of the limit: 2 n n triangles, less those left out of the first.
+        let n: u32 = 1
+        while n * n < gfx.DRAW_WORTH { n += 1 }
+        let small = field(n, 160.0)
+        small.idx = small.idx[0..(gfx.DRAW_WORTH * 2 - 1).to_u64() * 3].to_vec()
+        let large = field(n, 160.0)
+        let b = gfx.Batch.new(f)
+        b.push(b.add_mesh(small, MATT), math.Mat4.IDENTITY)
+        b.upload()
+        assert costs(mut f, b, aside, day()).0 == (1, small.triangle_count())
+        let c = gfx.Batch.new(f)
+        c.push(c.add_mesh(large, MATT), math.Mat4.IDENTITY)
+        c.upload()
+        assert costs(mut f, c, aside, day()).0.1 < large.triangle_count()
+    }
+}
+test "each copy of a heavy model is looked at, those of a light one share a call" {
+    provide { rhi.Host, plat.Plat } {
+        assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        // Thirty in a ring around the eye, pushed one after the other. The view holds a few.
+        let ring = [math.Mat4.from_translation(math.Vec3.new((i.to_f32() * 0.21).sin() * 12.0, 0.0, (i.to_f32() * 0.21).cos() * 12.0)) for i in 0..30u32]
+        let camera = gfx.Camera { eye: math.Vec3.new(0.0, 0.5, 0.0), target: math.Vec3.new(0.0, 0.0, -12.0) }
+        let heavy = geo.sphere(0.8, 40)
+        let light = geo.box(math.Vec3.ONE)
+        for pushed in [true, false] {
+            let b = gfx.Batch.new(f)
+            let (ball, crate) = (b.add_mesh(heavy, MATT), b.add_mesh(light, MATT))
+            if pushed { b.push_many(ball, ring) } else { let _ = b.place(ball, ring, []) }
+            b.upload()
+            let ((calls, seen), _) = costs(mut f, b, camera, day())
+            assert seen >= heavy.triangle_count() * 4 && seen <= heavy.triangle_count() * 14 && calls <= 3
+            if pushed { b.clear() } else { b.unplace(1) }
+            // In view and behind the eye in turns.
+            b.push_many(crate, [ring[if i % 2 == 0 { 15u64 } else { 0u64 }] for i in 0..200u64])
+            b.upload()
+            assert costs(mut f, b, camera, day()).0.0 == 1
+        }
+    }
+}
+test "a large mesh given other corners is seen where it is now" {
+    provide { rhi.Host, plat.Plat } {
+        assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        // Behind the eye at first, then before it.
+        let away = field(60, 3.0)
+        for i in 0..away.vertex_count() { away.pos[i * 3 + 2] += 30.0 }
+        let near = field(60, 3.0)
+        for i in 0..near.vertex_count() {
+            near.pos[i * 3 + 1] = near.pos[i * 3 + 2]
+            near.pos[i * 3 + 2] = 0.0
+        }
+        let id = b.add_mesh(away, glowing(math.Vec3.new(0.0, 1.0, 0.0)))
+        b.push(id, math.Mat4.IDENTITY)
+        assert middle(shoot(mut f, mut b, dim(), [])).g < 80
+        b.remesh(id, 0, near, 0, 0)
+        b.clear()
+        b.push(id, math.Mat4.IDENTITY)
+        assert middle(shoot(mut f, mut b, dim(), [])).g > 80
+        // A handle used again brings heaps of its own.
+        b.remove(id)
+        let again = b.add_mesh(field(60, 3.0), glowing(math.Vec3.new(0.0, 1.0, 0.0)))
+        assert again == id
+        b.clear()
+        b.push(again, math.Mat4.from_rotation_x(1.5))
+        assert middle(shoot(mut f, mut b, dim(), [])).g > 80
+    }
+}
