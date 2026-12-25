@@ -56,7 +56,7 @@ Against ffmpeg: 56 Vorbis files within 4e-7 of full scale, 3 to 8 channels folde
 
 - **Sounds are made behind the pictures**, from the second `pump` on, in small steps: those that somebody plays first, then the song's next notes, then the rest. The share of a frame that goes into it, 1/32 to 1/4, follows from whether the frames keep their beat, and is half a frame while somebody who can hear waits for a sound. `m.text()` tells how many are still to be made.
 - **A sound that is played before it is there** comes as soon as it is made, from its beginning, and is never lost. A song begins when its first bar can be heard as written; a note that is not ready by its turn is made at once.
-- **Before the first click** a browser lets nobody hear, so nothing is mixed. Time passes all the same: what began meanwhile is, at the click, where it would have been. A game that asks for `level`, `meter` or `spectrum` has everything mixed as if somebody listened.
+- **Before the first click** a browser lets nobody hear. Time passes all the same: what began meanwhile is, at the click, where it would have been. Of each frame's sound only the last 5 ms are mixed, so that `level`, `meter` and `spectrum` go on, the spectrum a little coarser. Streams are read as ever.
 - **`render`, `record`, tests, films and games without a window** wait for every sound, so their sound is the same to the bit in every run.
 
 ## Limits

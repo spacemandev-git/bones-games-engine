@@ -159,7 +159,8 @@ fn worst(a: [f32], b: [f32]) -> f32 {
 /// The next `blocks` blocks as a running game gets them.
 fn run_on(mut m: Mixer, unheard: bool, blocks: u64) -> Vec<f32> {
     let v: Vec<f32> = Vec.filled(blocks * BLOCK * 2, 0.0f32)
-    m.listen(unheard)
+    m.patient = true
+    m.unheard = unheard
     m.mix(mut v)
     v
 }
@@ -212,8 +213,11 @@ test "what began before anybody could hear is where it would have been" {
         }
         while a.go(9000) {}
         let bars: u64 = 3000
-        let quiet = run_on(mut a, true, bars)
-        for x in quiet { assert x.abs() < 1.0e-9 }
+        // Of six blocks between two pictures four only pass.
+        for _ in 0..bars / 6 {
+            let _ = run_on(mut a, true, 6)
+            assert !a.hush && a.stands_for == 6
+        }
         let y: Vec<f32> = Vec.filled(bars * BLOCK * 2, 0.0f32)
         b.render(mut y)
         // What ended has ended, and the song has gone on, note for note.
@@ -229,14 +233,27 @@ test "what began before anybody could hear is where it would have been" {
         assert rms_of(q) > 0.03 && worst(p, q) < (if song { 0.06 } else { 0.001 })
     }
 }
-test "a game that asks how loud a voice is gets its answer before anybody can hear" {
-    let m = Mixer.new()
-    let s = m.add(hum(300.0, 0.3, 3.0))
-    let v = m.play(s, Play { looped: true })
-    let _ = run_on(mut m, true, 20)
-    assert m.hush && m.level(v) == 0.0
-    let _ = run_on(mut m, true, 40)
-    assert !m.hush && m.level(v) > 0.1 && m.meter(EFFECTS).rms_db > -30.0
+test "the meters tell how loud it is also while nobody can hear" {
+    let (a, b) = (Mixer.new(), Mixer.new())
+    for m in 0..2u64 {
+        let q = if m == 0 { std.mem.replace(mut a, Mixer.new()) } else { std.mem.replace(mut b, Mixer.new()) }
+        let v = q.play(q.add(hum(300.0, 0.3, 3.0)), Play { looped: true })
+        let w = q.play(q.add(hum(900.0, 0.2, 3.0)), Play { looped: true, bus: SPEECH, place: .Some(Place { pos: math.Vec3 { x: 2.0, y: 0.0, z: -2.0 } }) })
+        for _ in 0..80u64 { let _ = run_on(mut q, m == 0, 6) }
+        assert q.stands_for == (if m == 0 { 6 } else { 1 }) && q.level(v) > 0.1 && q.level(w) > 0.05
+        if m == 0 { a = move q } else { b = move q }
+    }
+    for i in 0..2u64 { assert (a.slots[i].vu - b.slots[i].vu).abs() < 0.01 }
+    for x in [MASTER, EFFECTS, SPEECH] {
+        let (p, q) = (a.meter(x), b.meter(x))
+        assert (p.rms_db - q.rms_db).abs() < 1.5 && (p.peak_db - q.peak_db).abs() < 1.5 && (p.left - q.left).abs() < 0.02
+    }
+    // The spectrum is a little coarser, but has its peak at the same pitch.
+    let top = 0u64
+    let (p, q) = (a.spectrum(24), b.spectrum(24))
+    for i in 0..24u64 { if q[i] > q[top] { top = i } }
+    for x in p { assert x <= p[top] + 0.5 }
+    assert (p[top] - q[top]).abs() < 3.0
 }
 test "making sounds takes less of a frame after one that was late" {
     let p = Pace {}

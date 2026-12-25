@@ -3,5 +3,5 @@
 
 ### Faster
 - A game with sounds or music shows its first picture sooner, without a change to it: none of its sounds is computed before that picture any more.
-- `mixer`: before the first click or key in a browser nobody can hear, and nothing is mixed; what began by then is where it would have been. A mix also costs less, bit for bit the same.
+- `mixer`: before the first click or key in a browser nobody can hear, and only a third or less is mixed, for the meters; what began by then is where it would have been. A mix also costs less, bit for bit the same.
 - Browsers: sound goes to the loudspeakers without a message for every frame, on pages that may share memory.
