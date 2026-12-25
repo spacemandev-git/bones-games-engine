@@ -1,0 +1,77 @@
+namespace sprite_tool
+
+const GEM: str = "picture gem view=(20,20) size=40\nparam sides=5 title=\"\"\ncolor ruby = #c01830\ng: polygon sides 8 at=(10,10) ruby\n"
+const PAIR: str = "picture pair view=(20,20) size=40\nparam r=5\nframe front\n  g: circle r at=(10,10) red\nframe back\n  g: circle r at=(10,10) blue\n"
+fn drawn(recipe: str, settings: str, list: str) -> draw.Drawing needs { std.tasks.Tasks } fails { Failed } { draw_all("gem.draw", draw.read(recipe) catch { model.Bad { text } => fail Failed { why: "gem.draw:\n$text" } }, settings, "list.txt", std.bytes.of_str(list), style.Choice {})? }
+fn refused(recipe: str, settings: str, list: str) -> str needs { std.tasks.Tasks } {
+    let _ = drawn(recipe, settings, list) catch { e => return e.why.clone() }
+    ""
+}
+/// The sheet as a game gets it.
+fn read_back(d: draw.Drawing) -> art.Set fails { Failed } {
+    let (a, text) = sheet_with(d, "sheet.png")?
+    let bytes = png(a)?
+    art.read("sheet.json", std.bytes.of_str(text), art.Options { files: [art.File { name: "sheet.png", bytes }] }) catch { e => fail Failed { why: e.message.clone() } }
+}
+test "52 cards from a list are 52 stills, each name once, the same as from frames and with any threads" {
+    let recipe = draw.guide("example")
+    let list = "# a pack\n"
+    for s in ["hearts", "diamonds", "clubs", "spades"] { for r in 1..14 { list.push("$s-$r suit=$s rank=$r\n") } }
+    let d = provide { std.tasks.PoolTasks } { drawn(recipe, "only=1 size=60", list)? }
+    let one = provide { par.Web } { drawn(recipe, "only=1 size=60", list)? }
+    let frames = draw.pictures(recipe, "size=60") catch { model.Bad { .. } => fail Failed { why: "the example is wrong" } }
+    assert d.pictures.len() == 52 && d.notes.len() == 0 && frames.pictures.len() == 52
+    for i in 0..52u64 { assert d.pictures[i].name == frames.pictures[i].name && d.pictures[i].px == frames.pictures[i].px && d.pictures[i].px == one.pictures[i].px }
+    let s = read_back(d)?
+    assert s.static && s.frames.len() == 52 && s.clips.len() == 52 && s.worries().len() == 0
+    // A reader cuts off what is clear.
+    for i in 0..52u64 {
+        let p = d.pictures[i]
+        let cut = art.still(p.name, sprite.Art { w: p.w, h: p.h, px: p.px.clone() }, 0.5, 0.5).frames[0]
+        assert s.frames[i].name == p.name && s.frames[i].w == 60 && s.frames[i].x == cut.x && s.frames[i].picture.px == cut.picture.px
+    }
+}
+test "a recipe with frames gives VARIANT-FRAME, and no name twice" {
+    provide { std.tasks.PoolTasks } {
+        let d = drawn(PAIR, "", "small r=2\nlarge r=9 size=80")?
+        assert [p.name.clone() for p in d.pictures] == ["small-front", "small-back", "large-front", "large-back"]
+        assert d.pictures[0].w == 40 && d.pictures[2].w == 80
+        let s = read_back(d)?
+        assert s.static && s.frames.len() == 4 && s.clips.len() == 4
+        // `a` with a frame `b-1` and `a-b` with a frame `1`.
+        let why = refused("picture p view=(9,9)\nparam n=1\nframe if(n==1, \"b-1\", \"1\")\n  c: circle 3 at=(4,4) red", "", "a n=1\n\na-b n=2")
+        assert why.contains("list.txt, line 3, variant a-b: its picture a-b-1 has the name of a picture of variant a, line 1")
+    }
+}
+test "one picture alone is a still too" {
+    let s = read_back(draw.pictures(GEM, "") catch { model.Bad { .. } => fail Failed { why: "the recipe is wrong" } })?
+    assert s.static && s.frames.len() == 1 && s.frames[0].name == "gem" && s.clips.len() == 1 && s.clips[0].name == "gem"
+}
+test "the settings of a variant win over those for all, and wrong ones are told with line and name" {
+    provide { std.tasks.PoolTasks } {
+        let d = drawn(GEM, "sides=3 ruby=blue size=20", "a\nb sides=7 ruby=#00ff00 title='a b'")?
+        let alone = draw.pictures(GEM, "sides=7 ruby=#00ff00 size=20") catch { model.Bad { .. } => fail Failed { why: "the recipe is wrong" } }
+        assert d.pictures[1].px == alone.pictures[0].px && d.pictures[0].px != d.pictures[1].px && d.pictures[1].w == 20
+        assert refused(GEM, "", "a sides=3\nb sied=2").contains("list.txt, line 2, variant b: there is no \"sied\" to set; did you mean sides?")
+        let why = refused(GEM, "size=30", "good\nbad ruby=rad\nworse ruby=rad sides=4\nodd sides=1,2")
+        assert why.contains("list.txt, line 2, variant bad: ") && why.contains("with size=30 ruby=rad") && why.contains("variant odd") && !why.contains("variant good")
+        // What is wrong with the recipe or the settings for all is told once.
+        assert refused(GEM, "sieds=3", "a\nb\nc").contains("variant a: and 2 more, with sieds=3") && refused(GEM, "sieds=3", "a\nb\nc").lines().len() == 2
+        assert refused("picture x view=(9,9)\nc: circel 3", "", "a\nb").contains("circel")
+        // Notes too.
+        let far = drawn("picture p view=(9,9)\nparam x=4\nc: circle 3 at=(4,4) red\nd: circle 2 at=(x,4) blue", "", "a\nb x=40\nc x=50")?
+        assert far.notes.len() == 1 && far.notes[0].starts_with("b and 1 more: line 4: ")
+        assert refused("picture x view=(9,9) size=2000\nparam r=1\nc: circle r red at=(4,4)", "", std.text.join(["v$i r=${i % 4 + 1}" for i in 0..40], "\n")).contains("do not fit into one sheet")
+    }
+}
+const LINES: str = "style lines version=2\nabout Lines.\nfor 2d\nground=#808080 paper=#ffffff ink=#101010 main=#e03030 second=#3060d0 accent=#ffcc30 light=#ffffff dark=#000040\ncontour=2"
+test "a style holds for every variant of a list, and the data of the sheet names it" {
+    let c = style.gather("=== style lines.style\n$LINES\n=== command\nlines main=#20a040") catch { e => fail Failed { why: e.text.clone() } }
+    let recipe = GEM.replace("8 at=(10,10) ruby", "7 at=(10,10) main")
+    let d = provide { std.tasks.PoolTasks } { draw_all("gem.draw", draw.read(recipe) catch { model.Bad { text } => fail Failed { why: text } }, "", "list.txt", std.bytes.of_str("a sides=5\nb sides=6"), c)? }
+    assert d.pictures.len() == 2 && d.art.is_some()
+    for p in d.pictures { let m = (20 * p.w + 20).to_u64() * 4; assert p.px[m + 1] == 160 && p.px[m] == 32 }
+    let (_, text) = sheet_with(d, "sheet.png")?
+    let v = std.json.Value.parse(text) catch { _ => fail Failed { why: text.clone() } }
+    assert v.is_object() && text.contains("\"style\": {") && text.contains("lines") && read_back(d)?.static
+}

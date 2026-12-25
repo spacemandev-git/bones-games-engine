@@ -1,0 +1,508 @@
+namespace draw
+
+// Drawing in an art style: outlines, shadows, facets, dots and grain, added to the shapes of a recipe while they are painted. Everything works on
+// what a shape covers after clips and cuts, so a style needs no help from the recipe. Lengths of a style are hundredths of the view's shorter side.
+
+/// The settings of a style that a drawing takes, or nothing when nobody names one. A used file does not say so: one drawing has one style.
+fn Builder.choose(mut b: Builder, r: model.Recipe, choice: style.Choice) fails { model.Bad } {
+    let pick = style.Pick {}
+    let no: u32 = 0
+    for l in r.lines { if l.verb == "style" && model.file_of(l.no) == 0 { for a in l.args { if of_art(a.key) {
+        no = l.no
+        let v = b.eval(a.value, l.no)?
+        let t = plain(v) ?? ""
+        if a.key == "art" { pick.call(t) catch { style.Bad { text } => fail model.fault(l.no, text) } } else {
+            if style.ROLES.split(" ").contains(a.key) {
+                let c = b.tone(v, l.no) catch { model.Bad { text } => fail model.Bad { text: "$text; a style is read before the recipe's own colours, so it takes a code, a word or a param" } }
+                t = c.hex()[0..7].clone()
+            } else if numbers(v) is .Some(n) { t = if n.len() == 1 { digits(n[0]) } else { "(${std.text.join([digits(x) for x in n], ",")})" } }
+            pick.own.push((a.key.clone(), t))
+        }
+    } } } }
+    let got = choice.settle(pick) catch { style.Bad { text } => fail if no > 0 && choice.command.is_empty() { model.fault(no, text) } else { model.Bad { text } } }
+    let .Some(art) = got else { return }
+    b.v = art.v.clone()
+    for name in style.ROLES.split(" ") { if art.role(name) is .Some(c) { b.palette.push((name.clone(), .Text { v: style.hex(c) }, EVERY)) } }
+    let fonts = FONTS.split(" ")
+    for i in 0..fonts.len() { if fonts[i] == art.v.font { b.look.font = i.to_u32() } }
+    b.art = .Some(art)
+}
+/// `font` stays a word of the drawing: it says the same.
+fn of_art(key: str) -> bool { key == "art" || key != "font" && style.keys().contains(key) }
+fn without_art(l: model.Line) -> model.Line {
+    let q = l.clone()
+    if q.verb == "style" { q.args.retain({ a => !of_art(a.key) }) }
+    q
+}
+/// What is painted with no colour named: nearly black, or the ink of the style.
+fn Builder.inkling(b: Builder) -> str { if b.art is .Some(_) { style.hex(b.v.ink) } else { "#17171a" } }
+/// Whether the style may round this shape's corners: the recipe says nothing of them, and it is not the ground behind everything.
+fn Builder.rounds(b: Builder, mut a: Args, l: Loops, m: Form) -> bool {
+    if a.what != "rect" && a.what != "box" && a.what != "polygon" && a.what != "star" || a.has("round") { return false }
+    if (a.what == "rect" || a.what == "box") && a.has("bevel") || l.ends.len() != 1 { return false }
+    let q = Loops { pts: l.pts.clone(), ends: l.ends.clone() }
+    q.through(m)
+    let (x, v) = (q.box(), b.view)
+    !(x[0] <= v[0] + 1.0e-6 * v[2] && x[1] <= v[1] + 1.0e-6 * v[3] && x[2] >= v[0] + v[2] * 0.999999 && x[3] >= v[1] + v[3] * 0.999999)
+}
+
+/// One number for each pixel, and the pixels where it is not 0.
+struct Mass { w: i64, h: i64, v: Vec<f32>, box: [i64; 4] = [0, 0, 0, 0] }
+fn Mass.new(w: i64, h: i64) -> Mass { Mass { w, h, v: Vec.filled((w * h).to_u64(), 0.0f32) } }
+fn Mass.empty(m: Mass) -> bool { m.box[2] <= m.box[0] || m.box[3] <= m.box[1] }
+fn Mass.clear(mut m: Mass) {
+    for y in m.box[1]..m.box[3] { for x in m.box[0]..m.box[2] { m.v[(y * m.w + x).to_u64()] = 0.0 } }
+    m.box = [0, 0, 0, 0]
+}
+fn Mass.grow(mut m: Mass, q: [i64; 4]) {
+    m.box = if m.empty() { q } else { [std.num.min(m.box[0], q[0]), std.num.min(m.box[1], q[1]), std.num.max(m.box[2], q[2]), std.num.max(m.box[3], q[3])] }
+}
+/// A box larger on all sides, but not larger than the picture.
+fn Mass.wide(m: Mass, by: i64) -> [i64; 4] { [std.num.max(m.box[0] - by, 0), std.num.max(m.box[1] - by, 0), std.num.min(m.box[2] + by, m.w), std.num.min(m.box[3] + by, m.h)] }
+fn Mass.at(m: Mass, x: i64, y: i64) -> f32 { if x < 0 || y < 0 || x >= m.w || y >= m.h { 0.0 } else { m.v[(y * m.w + x).to_u64()] } }
+/// Beyond the picture's edge it goes on as at the edge.
+fn Mass.on(m: Mass, x: i64, y: i64) -> f32 { m.v[(std.num.clamp(y, 0, m.h - 1) * m.w + std.num.clamp(x, 0, m.w - 1)).to_u64()] }
+/// Between four pixels.
+fn Mass.mid(m: Mass, x: f32, y: f32, on: bool) -> f32 {
+    let (a, b) = (x.floor(), y.floor())
+    let (u, v) = (x - a, y - b)
+    let (i, j) = (a.to_i64(), b.to_i64())
+    let q: [f32; 4] = if on { [m.on(i, j), m.on(i + 1, j), m.on(i, j + 1), m.on(i + 1, j + 1)] } else { [m.at(i, j), m.at(i + 1, j), m.at(i, j + 1), m.at(i + 1, j + 1)] }
+    (q[0] * (1.0 - u) + q[1] * u) * (1.0 - v) + (q[2] * (1.0 - u) + q[3] * u) * v
+}
+/// Area and twice the area over the length of the edge: the radius of a disc, the width of a stripe.
+fn Mass.thick(m: Mass) -> (f32, f32) {
+    let (area, edge): (f32, f32) = (0.0, 0.0)
+    for y in m.box[1]..m.box[3] {
+        let (a, e): (f32, f32) = (0.0, 0.0)
+        for x in m.box[0]..m.box[2] {
+            a += m.at(x, y)
+            let (dx, dy) = (m.at(x + 1, y) - m.at(x - 1, y), m.at(x, y + 1) - m.at(x, y - 1))
+            if dx != 0.0 || dy != 0.0 { e += (dx * dx + dy * dy).sqrt() * 0.5 }
+        }
+        area += a
+        edge += e
+    }
+    (area, if edge > 0.0 { area * 2.0 / edge } else { 0.0 })
+}
+/// Everything within `r` pixels of `m`, or for `inside`, of what is not `m`; the far lower right of it is a little heavier, as from a pen.
+fn Mass.swell(m: Mass, r: f32, heavy: f32, inside: bool, mut out: Mass) -> u64 {
+    out.clear()
+    let n = (r + heavy + 1.0).ceil().to_i64()
+    out.box = if inside { m.box } else { m.wide(n) }
+    let pen: Vec<(i64, i64, f32)> = []
+    for y in -n..=n { for x in -n..=n {
+        let (fx, fy) = (x.to_f32(), y.to_f32())
+        let (d, e) = ((fx * fx + fy * fy).sqrt(), ((fx - heavy) * (fx - heavy) + (fy - heavy) * (fy - heavy)).sqrt())
+        // At the lower right edge the inner line reaches up and left.
+        if inside { e = ((fx + heavy) * (fx + heavy) + (fy + heavy) * (fy + heavy)).sqrt() }
+        let k = std.f32.clamp(r + 1.0 - d.min(e), 0.0, 1.0)
+        if k > 0.0 { pen.push((x, y, k)) }
+    } }
+    let from = if inside { [m.box[0] - 1, m.box[1] - 1, m.box[2] + 1, m.box[3] + 1] } else { m.box }
+    let work: u64 = 0
+    for y in from[1]..from[3] { for x in from[0]..from[2] {
+        let v = if inside { 1.0 - m.at(x, y) } else { m.at(x, y) }
+        if v <= 0.0 { continue }
+        if x >= out.box[0] && x < out.box[2] && y >= out.box[1] && y < out.box[3] {
+            let o = (y * m.w + x).to_u64()
+            out.v[o] = out.v[o].max(v)
+        }
+        // Only the edge can reach further than the thing itself.
+        let deep = v >= 1.0
+        if deep { for q in [(-1i64, 0i64), (1, 0), (0, -1), (0, 1), (-1, -1), (1, 1), (-1, 1), (1, -1)] { if (if inside { 1.0 - m.at(x + q.0, y + q.1) } else { m.at(x + q.0, y + q.1) }) < 1.0 { deep = false } } }
+        if deep { continue }
+        work += pen.len()
+        for q in pen {
+            let (px, py) = (x + q.0, y + q.1)
+            if px < out.box[0] || py < out.box[1] || px >= out.box[2] || py >= out.box[3] { continue }
+            let o = (py * m.w + px).to_u64()
+            let k = v * q.2
+            if k > out.v[o] { out.v[o] = k }
+        }
+    } }
+    work
+}
+/// Three means over a square one after the other: as good as a bell.
+fn Mass.blur(mut m: Mass, r: i64) {
+    let q = m.wide(r * 3 + 1)
+    m.box = q
+    let part = 1.0 / (r * 2 + 1).to_f32()
+    let long = std.num.max(q[2] - q[0], q[3] - q[1])
+    let keep: Vec<i64> = Vec.filled(long.to_u64(), 0i64)
+    for way in 0..6u32 {
+        let flat = way % 2 == 0
+        let (from, to, a, b) = if flat { (q[1], q[3], q[0], q[2]) } else { (q[0], q[2], q[1], q[3]) }
+        for j in from..to {
+            // Whole numbers, so that what goes in comes out again exactly.
+            for i in a..b { keep[(i - a).to_u64()] = (m.v[(if flat { j * m.w + i } else { i * m.w + j }).to_u64()] * 65536.0 + 0.5).to_i64() }
+            let sum: i64 = 0
+            for i in 0..std.num.min(r, b - a) { sum += keep[i.to_u64()] }
+            for i in 0..b - a {
+                if i + r < b - a { sum += keep[(i + r).to_u64()] }
+                if i - r - 1 >= 0 { sum -= keep[(i - r - 1).to_u64()] }
+                let o = (if flat { j * m.w + i + a } else { (i + a) * m.w + j }).to_u64()
+                m.v[o] = sum.to_f32() * part / 65536.0
+            }
+        }
+    }
+}
+/// Paints a colour only where something is already.
+fn Brush.tint(mut p: Brush, x: i64, y: i64, c: [f32; 3], k: f32) {
+    if k <= 0.0 { return }
+    let o = ((y * p.w + x) * 4).to_u64()
+    let a = p.px[o + 3] * k
+    for q in 0..3u64 { p.px[o + q] = c[q] * a + p.px[o + q] * (1.0 - k) }
+}
+fn rgb(c: u32) -> [f32; 3] { [(c >> 16 & 255).to_f32() / 255.0, (c >> 8 & 255).to_f32() / 255.0, (c & 255).to_f32() / 255.0] }
+fn code(c: ui.Color) -> u32 { (c.r * 255.0 + 0.5).to_u32() << 16 | (c.g * 255.0 + 0.5).to_u32() << 8 | (c.b * 255.0 + 0.5).to_u32() }
+
+/// Mixes numbers so that neighbours have nothing in common.
+fn dice(x: i64, y: i64, z: u32) -> u32 {
+    let v = (x & 0xffffffff).to_u32().wrapping_mul(0x9e3779b1) ^ (y & 0xffffffff).to_u32().wrapping_mul(0x85ebca77) ^ z.wrapping_mul(0xc2b2ae3d)
+    v = (v ^ v >> 15).wrapping_mul(0x2c1b3c6d)
+    v = (v ^ v >> 12).wrapping_mul(0x297a2d39)
+    v ^ v >> 15
+}
+fn luck(x: i64, y: i64, z: u32) -> f32 { (dice(x, y, z) >> 8).to_f32() / 16777216.0 }
+/// Smooth chance between the corners of squares.
+fn cloud(x: f32, y: f32, z: u32) -> f32 {
+    let (a, b) = (x.floor(), y.floor())
+    let (u, v) = (x - a, y - b)
+    let (i, j) = (a.to_i64(), b.to_i64())
+    u = u * u * (3.0 - 2.0 * u)
+    v = v * v * (3.0 - 2.0 * v)
+    (luck(i, j, z) * (1.0 - u) + luck(i + 1, j, z) * u) * (1.0 - v) + (luck(i, j + 1, z) * (1.0 - u) + luck(i + 1, j + 1, z) * u) * v
+}
+
+/// Paints the shapes of a picture in its style. Neighbours of one colour on one sheet are one piece: a club has one outline, not four.
+fn Builder.dressed(mut b: Builder, mut p: Brush, all: [u32]) fails { model.Bad } {
+    let at: u64 = 0
+    let (m, s) = (Mass.new(p.w, p.h), Mass.new(p.w, p.h))
+    while at < all.len() {
+        let run: Vec<u64> = [all[at].to_u64()]
+        at += 1
+        while at < all.len() && b.same(run[0], all[at].to_u64()) {
+            run.push(all[at].to_u64())
+            at += 1
+        }
+        b.piece(mut p, run, mut m, mut s)?
+    }
+}
+fn Builder.same(b: Builder, i: u64, j: u64) -> bool { b.shapes[i].joins(b.shapes[j]) }
+fn Shape.joins(p: Shape, q: Shape) -> bool {
+    if p.sheet != q.sheet || p.kind != q.kind || p.plain != q.plain || p.opacity != q.opacity || p.ink.kind != 0 || q.ink.kind != 0 || p.kind is .Stroke || p.kind is .Text { return false }
+    let (c, d) = (p.ink.stops[0].color, q.ink.stops[0].color)
+    if c.r != d.r || c.g != d.g || c.b != d.b || c.a != d.a || p.masks.len() != q.masks.len() { return false }
+    for k in 0..p.masks.len() { if p.masks[k] != q.masks[k] { return false } }
+    true
+}
+/// The box of the shapes in pixels, also what lies outside of the picture.
+fn Builder.reach(b: Builder, p: Brush, run: [u64]) -> [f64; 4] {
+    let q: [f64; 4] = [1.0e30, 1.0e30, -1.0e30, -1.0e30]
+    for i in run {
+        let x = b.shapes[i].loops.box()
+        q = [std.f64.min(q[0], x[0]), std.f64.min(q[1], x[1]), std.f64.max(q[2], x[2]), std.f64.max(q[3], x[3])]
+    }
+    let (mx, my) = (p.w.to_f64() * 0.5, p.h.to_f64() * 0.5)
+    [(q[0] - p.cx) * p.k + mx, (q[1] - p.cy) * p.k + my, (q[2] - p.cx) * p.k + mx, (q[3] - p.cy) * p.k + my]
+}
+
+fn Builder.piece(mut b: Builder, mut p: Brush, run: [u64], mut m: Mass, mut s: Mass) fails { model.Bad } {
+    let v = b.v.clone()
+    m.clear()
+    let seen: Vec<u64> = []
+    for i in run {
+        let .Some(r) = b.begin(mut p, i)? else { continue }
+        seen.push(i)
+        m.grow(r.box)
+        for y in r.box[1]..r.box[3] {
+            b.row(mut p, mut r, y)
+            for x in r.box[0]..r.box[2] {
+                let c = p.cover[x.to_u64()]
+                if c == 0 { continue }
+                let o = (y * p.w + x).to_u64()
+                m.v[o] += (1.0 - m.v[o]) * (c.to_f32() / FULL.to_f32())
+            }
+        }
+    }
+    if seen.len() == 0 { return }
+    let first = seen[0]
+    let kind = b.shapes[first].kind
+    let color = b.shapes[first].ink.stops[0].color
+    let dense: f32 = 1.0
+    for q in b.shapes[first].ink.stops { dense = dense.min(q.color.a) }
+    dense *= b.shapes[first].opacity
+    let bare = b.shapes[first].plain
+    // Pixels of a hundredth of the view.
+    let unit = (std.f64.min(p.g.view[2], p.g.view[3]) * p.k * 0.01).to_f32()
+    let (area, thick) = if bare { (0.0f32, 0.0f32) } else { m.thick() }
+    let whole = area > 0.992 * (p.w * p.h).to_f32() && m.at(0, 0) + m.at(p.w - 1, 0) + m.at(0, p.h - 1) + m.at(p.w - 1, p.h - 1) > 3.0
+    let stands = !bare && !whole && dense > 0.7 && !(kind is .Stroke) && thick > 0.0
+    // Letters are read, not looked at: only large ones take part.
+    if kind is .Text && thick < 4.0 * unit { stands = false }
+
+    let line = if stands { (v.contour * unit).min(thick * 0.2) } else { 0.0 }
+    if style.contrast(code(color), v.ink) < 1.35 || line < 0.3 { line = 0.0 }
+    let q = b.reach(p, seen)
+    let near = (line * 1.4).to_f64()
+    let (w, h) = (p.w.to_f64(), p.h.to_f64())
+    // A card that fills its picture has its line inside, else nobody would see it.
+    let inner = line > 0.0 && (q[0] > -1.5 && q[0] < near || q[1] > -1.5 && q[1] < near || q[2] < w + 1.5 && q[2] > w - near || q[3] < h + 1.5 && q[3] > h - near)
+    if stands && !(v.shadow is .None) && !(kind is .Text) { b.shadow(mut p, m, mut s, first, unit, thick, if inner { 0.0 } else { line })? }
+    if line > 0.0 && !inner {
+        p.spent += m.swell(line, line * 0.35, false, mut s) / 4
+        b.clipped(mut p, first, mut s)
+        let c = rgb(v.ink)
+        for y in s.box[1]..s.box[3] { for x in s.box[0]..s.box[2] {
+            let k = s.v[(y * p.w + x).to_u64()] * dense
+            if k <= 0.0 { continue }
+            let o = ((y * p.w + x) * 4).to_u64()
+            for i in 0..3u64 { p.px[o + i] = c[i] * k + p.px[o + i] * (1.0 - k) }
+            p.px[o + 3] = k + p.px[o + 3] * (1.0 - k)
+        } }
+    }
+    // The things themselves; of those cut like a gem, each with its facets.
+    let gem = stands && v.facets > 0 && v.facets < 13 && v.shade > 0.0 && !(kind is .Text) || whole && !bare && v.facets > 0 && v.facets < 13 && v.shade > 0.0
+    for i in seen {
+        let .Some(r) = b.begin(mut p, i)? else { continue }
+        let table = b.shapes[i].ink.table(b.shapes[i].opacity)
+        for y in r.box[1]..r.box[3] {
+            b.row(mut p, mut r, y)
+            p.paint(b.shapes[i].ink, table, r.box, y)
+        }
+        if gem && kind is .Area && !whole { b.facets(mut p, i, mut s, unit)? }
+    }
+    if gem && (whole || area > 0.25 * (p.w * p.h).to_f32()) { b.folds(mut p, m, unit)? }
+    if bare { return }
+    let big = whole || area > 0.4 * (p.w * p.h).to_f32()
+    if v.shade > 0.0 && stands && !gem && !(kind is .Text) {
+        if v.hatch > 0.0 { if !big { dots(mut p, m, v, unit, thick) } } else { rim(mut p, m, v, unit, thick) }
+    }
+    if v.grain > 0.0 && !(kind is .Text) && !(kind is .Stroke) { grained(mut p, m, v.grain, unit, first.to_u32()) }
+    if inner {
+        p.spent += m.swell(line, line * 0.35, true, mut s) / 4
+        let c = rgb(v.ink)
+        for y in m.box[1]..m.box[3] { for x in m.box[0]..m.box[2] {
+            let o = (y * p.w + x).to_u64()
+            if m.v[o] > 0.0 { p.tint(x, y, c, s.v[o]) }
+        } }
+    }
+    p.spent += ((m.box[2] - m.box[0]) * (m.box[3] - m.box[1])).to_u64() * 4
+}
+/// Keeps of `s` what the clips around a shape let through. What was cut out of it does not count: a line goes round a hole.
+fn Builder.clipped(mut b: Builder, mut p: Brush, i: u64, mut s: Mass) {
+    for m in b.shapes[i].masks {
+        if b.areas[m.to_u64()].out { continue }
+        let .Some(j) = p.ready.lookup(m) else { continue }
+        p.scans[j].again()
+        for y in s.box[1]..s.box[3] {
+            p.scans[j].row(y, p.w, p.h, mut p.line, mut p.part)
+            for x in s.box[0]..s.box[2] { s.v[(y * p.w + x).to_u64()] *= p.part[x.to_u64()].to_f32() / FULL.to_f32() }
+        }
+    }
+}
+/// The shadow falls only on what is there already: what stands alone keeps a clean edge.
+fn Builder.shadow(mut b: Builder, mut p: Brush, m: Mass, mut s: Mass, first: u64, unit: f32, thick: f32, line: f32) fails { model.Bad } {
+    let v = b.v.clone()
+    let (dx, dy) = (v.shadow_x * unit, v.shadow_y * unit)
+    let far = (dx * dx + dy * dy).sqrt()
+    // Small things lie closer.
+    let k = if far > 0.0 { ((thick * 0.6 + line) / far).min(1.0) } else { 1.0 }
+    dx *= k
+    dy *= k
+    // With an outline the shadow begins at it.
+    dx += line * 0.6
+    dy += line * 0.6
+    far = (dx * dx + dy * dy).sqrt()
+    let soft = if v.shadow is .Soft { std.num.max((far * 0.55).round().to_i64(), 1) } else { 0 }
+    s.clear()
+    s.box = m.wide(far.ceil().to_i64() + 2)
+    for y in s.box[1]..s.box[3] { for x in s.box[0]..s.box[2] { s.v[(y * p.w + x).to_u64()] = m.mid(x.to_f32() - dx, y.to_f32() - dy, false) } }
+    if soft > 0 { s.blur(soft) }
+    b.clipped(mut p, first, mut s)
+    let c = rgb(v.dark)
+    for y in s.box[1]..s.box[3] { for x in s.box[0]..s.box[2] { p.tint(x, y, c, s.v[(y * p.w + x).to_u64()] * v.shadow_dark) } }
+}
+/// Darker on the side away from the light, and before that dots, small ones first, as in old print.
+fn dots(mut p: Brush, m: Mass, v: style.Values, unit: f32, thick: f32) {
+    let far = (thick * 0.5).min(unit * 9.0)
+    let step = (unit * 1.7).max(2.6)
+    if far < 1.5 { return }
+    let c = rgb(v.dark)
+    let edge = far * 0.24
+    let half: f32 = 0.70710678
+    for y in m.box[1]..m.box[3] { for x in m.box[0]..m.box[2] {
+        let k = m.v[(y * p.w + x).to_u64()]
+        if k <= 0.0 { continue }
+        let (fx, fy) = (x.to_f32(), y.to_f32())
+        let side = 1.0 - m.mid(fx + edge * half, fy + edge * half, true)
+        // How far it is to the edge, looking away from the light.
+        let deep: f32 = 0.0
+        for i in 1..9u32 { let d = far * i.to_f32() * 0.125 * half
+            deep += 1.0 - m.on((fx + d + 0.5).to_i64(), (fy + d + 0.5).to_i64()) }
+        deep *= 0.125
+        let dot: f32 = 0.0
+        if deep > 0.0 && step >= 2.6 && far > step {
+            let (a, d) = ((fx + fy) * half / step, (fx - fy) * half / step)
+            let (e, f) = (a - a.floor() - 0.5, d - d.floor() - 0.5)
+            dot = std.f32.clamp(((deep * v.hatch).sqrt() * 0.62 - (e * e + f * f).sqrt()) * step + 0.5, 0.0, 1.0)
+        }
+        p.tint(x, y, c, k * v.shade * dot.max(side))
+    } }
+}
+/// The cut edge of a sheet: light at the upper left, dark at the lower right.
+fn rim(mut p: Brush, m: Mass, v: style.Values, unit: f32, thick: f32) {
+    let e = (unit * 0.3).max(0.7).min(thick * 0.12)
+    if e < 0.25 { return }
+    let (a, c) = (rgb(v.light), rgb(v.dark))
+    for y in m.box[1]..m.box[3] { for x in m.box[0]..m.box[2] {
+        let k = m.v[(y * p.w + x).to_u64()]
+        if k <= 0.0 { continue }
+        let (fx, fy) = (x.to_f32(), y.to_f32())
+        p.tint(x, y, a, k * (v.shade * 3.0).min(1.0) * (1.0 - m.mid(fx - e, fy - e, true)))
+        p.tint(x, y, c, k * (v.shade * 1.6).min(1.0) * (1.0 - m.mid(fx + e, fy + e, true)))
+    } }
+}
+/// Paper is never quite even: specks, and longer fibres.
+fn grained(mut p: Brush, m: Mass, strength: f32, unit: f32, seed: u32) {
+    let fine = 1.0 / (unit * 0.45).max(1.0)
+    let (white, black): ([f32; 3], [f32; 3]) = ([1.0, 1.0, 1.0], [0.0, 0.0, 0.0])
+    for y in m.box[1]..m.box[3] { for x in m.box[0]..m.box[2] {
+        let k = m.v[(y * p.w + x).to_u64()]
+        if k <= 0.0 { continue }
+        let (fx, fy) = (x.to_f32() * fine, y.to_f32() * fine)
+        let n = cloud(fx, fy, seed) * 0.5 + cloud((fx + fy) * 0.12, (fx - fy) * 0.55, seed + 77) * 0.3 + cloud(fx * 0.11, fy * 0.11, seed + 311) * 0.2 - 0.5
+        if n > 0.0 { p.tint(x, y, white, k * strength * n * 0.42) } else { p.tint(x, y, black, -k * strength * n * 0.3) }
+    } }
+}
+/// Lays light (above 0) or dark on a loop of points in pixels from the middle, as far as `s` covers it.
+fn Brush.facet(mut p: Brush, pts: [f64], s: Mass, v: style.Values, tone: f32) {
+    let k = Scan.new(pts, [(pts.len() / 2).to_u32()], false, p.w, p.h)
+    p.spent += k.cost(p.h) * 6
+    let c = rgb(if tone > 0.0 { v.light } else { v.dark })
+    for y in k.box[1]..k.box[3] {
+        k.row(y, p.w, p.h, mut p.line, mut p.part)
+        for x in k.box[0]..k.box[2] { if p.part[x.to_u64()] > 0 { p.tint(x, y, c, s.v[(y * p.w + x).to_u64()] * (p.part[x.to_u64()].to_f32() / FULL.to_f32()) * tone.abs()) } }
+    }
+}
+/// A ring of slanted faces along the edge of a shape, each lit by where it looks.
+fn Builder.facets(mut b: Builder, mut p: Brush, i: u64, mut s: Mass, unit: f32) fails { model.Bad } {
+    let l = Loops { pts: b.shapes[i].loops.pts.clone(), ends: b.shapes[i].loops.ends.clone() }
+    if l.count() > 400 { return }
+    for q in 0..l.pts.len() { l.pts[q] = (l.pts[q] - if q % 2 == 0 { p.cx } else { p.cy }) * p.k }
+    // The largest loop says on which side the thing is, also for the holes in it.
+    let (most, long, from): (f64, f64, u64) = (0.0, 0.0, 0)
+    for e in l.ends {
+        let (sum, edge): (f64, f64) = (0.0, 0.0)
+        let n = e.to_u64() - from
+        for q in 0..n {
+            let (a, c) = ((from + q) * 2, (from + (q + 1) % n) * 2)
+            sum += l.pts[a] * l.pts[c + 1] - l.pts[c] * l.pts[a + 1]
+            edge += std.f64.hypot(l.pts[c] - l.pts[a], l.pts[c + 1] - l.pts[a + 1])
+        }
+        if sum.abs() > most.abs() {
+            most = sum
+            long = edge
+        }
+        from = e.to_u64()
+    }
+    if long <= 0.0 { return }
+    // Large plates have a narrow edge, small things are cut like a stone. Long plates carry names and windows, so their edge is narrow too.
+    let large = most.abs() * 0.5 > 0.12 * (p.w * p.h).to_f64()
+    let (x0, y0, x1, y1) = (l.pts[0], l.pts[1], l.pts[0], l.pts[1])
+    for q in 0..l.pts.len() / 2 {
+        x0 = std.f64.min(x0, l.pts[q * 2])
+        x1 = std.f64.max(x1, l.pts[q * 2])
+        y0 = std.f64.min(y0, l.pts[q * 2 + 1])
+        y1 = std.f64.max(y1, l.pts[q * 2 + 1])
+    }
+    let slim = std.f64.max(x1 - x0, y1 - y0) > 2.2 * std.f64.min(x1 - x0, y1 - y0)
+    let deep = std.f64.min(most.abs() / long * if slim { 0.22 } else { 0.5 }, unit.to_f64() * if large { 2.2 } else { 9.0 })
+    if deep < 1.2 { return }
+    s.clear()
+    let .Some(r) = b.begin(mut p, i)? else { return }
+    s.box = r.box
+    for y in r.box[1]..r.box[3] {
+        b.row(mut p, mut r, y)
+        for x in r.box[0]..r.box[2] { s.v[(y * p.w + x).to_u64()] = p.cover[x.to_u64()].to_f32() / FULL.to_f32() }
+    }
+    let v = b.v.clone()
+    let see = b.shapes[i].opacity
+    let side: f64 = if most > 0.0 { 1.0 } else { -1.0 }
+    from = 0
+    for e in l.ends {
+        let c: Vec<f64> = []
+        for q in from..e.to_u64() {
+            let (x, y) = (l.pts[q * 2], l.pts[q * 2 + 1])
+            if c.len() == 0 || std.f64.hypot(c[c.len() - 2] - x, c[c.len() - 1] - y) > 0.05 {
+                c.push(x)
+                c.push(y)
+            }
+        }
+        from = e.to_u64()
+        cornered(mut c, deep * 0.6)
+        let n = c.len() / 2
+        if n < 3 { continue }
+        // Each corner moved inwards by `deep`, along the middle between its two sides.
+        let inner: Vec<f64> = []
+        for q in 0..n {
+            let (a, k, d) = ((q + n - 1) % n * 2, q * 2, (q + 1) % n * 2)
+            let (u, w) = (std.f64.hypot(c[k] - c[a], c[k + 1] - c[a + 1]), std.f64.hypot(c[d] - c[k], c[d + 1] - c[k + 1]))
+            if u <= 0.0 || w <= 0.0 {
+                inner.push(c[k])
+                inner.push(c[k + 1])
+                continue
+            }
+            let (ax, ay, bx, by) = (-(c[k + 1] - c[a + 1]) / u * side, (c[k] - c[a]) / u * side, -(c[d + 1] - c[k + 1]) / w * side, (c[d] - c[k]) / w * side)
+            let f = deep / std.f64.max(1.0 + ax * bx + ay * by, 0.4)
+            inner.push(c[k] + (ax + bx) * f)
+            inner.push(c[k + 1] + (ay + by) * f)
+        }
+        for q in 0..n {
+            let (k, d) = (q * 2, (q + 1) % n * 2)
+            let w = std.f64.hypot(c[d] - c[k], c[d + 1] - c[k + 1])
+            if w <= 0.0 { continue }
+            // Outwards, against the light from the upper left.
+            let (ox, oy) = ((c[d + 1] - c[k + 1]) / w * side, -(c[d] - c[k]) / w * side)
+            let lit = (ox * -0.52 + oy * -0.854).to_f32()
+            p.facet([c[k], c[k + 1], c[d], c[d + 1], inner[d], inner[d + 1], inner[k], inner[k + 1]], s, v, see * v.shade * if lit > 0.0 { lit * 1.1 } else { lit * 0.9 })
+        }
+    }
+    if p.spent > MAX_WORK { fail over(b.shapes[i].no) }
+}
+/// Sides much shorter than the ring is wide would fold over: both their ends become one corner.
+fn cornered(mut c: Vec<f64>, least: f64) {
+    let i: u64 = 0
+    while c.len() > 6 && i < c.len() / 2 {
+        let n = c.len() / 2
+        let j = (i + 1) % n
+        if std.f64.hypot(c[j * 2] - c[i * 2], c[j * 2 + 1] - c[i * 2 + 1]) >= least {
+            i += 1
+            continue
+        }
+        c[i * 2] = (c[i * 2] + c[j * 2]) * 0.5
+        c[i * 2 + 1] = (c[i * 2 + 1] + c[j * 2 + 1]) * 0.5
+        let _ = c.remove(j * 2 + 1) ?? 0.0
+        let _ = c.remove(j * 2) ?? 0.0
+        if j < i { i -= 1 }
+    }
+}
+/// Large faces are folded into triangles that differ a little.
+fn Builder.folds(mut b: Builder, mut p: Brush, m: Mass, unit: f32) fails { model.Bad } {
+    let cell = (unit * 17.0).to_f64()
+    if cell < 4.0 { return }
+    let v = b.v.clone()
+    let (nx, ny) = ((p.w.to_f64() * 0.5 / cell).ceil().to_i64() + 1, (p.h.to_f64() * 0.5 / cell).ceil().to_i64() + 1)
+    for j in -ny..ny { for i in -nx..nx {
+        let q: Vec<f64> = []
+        for c in [(0i64, 0i64), (1, 0), (1, 1), (0, 1)] {
+            let (x, y) = (i + c.0, j + c.1)
+            q.push((x.to_f64() + (luck(x, y, 5).to_f64() - 0.5) * 0.7) * cell)
+            q.push((y.to_f64() + (luck(x, y, 9).to_f64() - 0.5) * 0.7) * cell)
+        }
+        let a: Vec<f64> = if dice(i, j, 3) & 1 == 0 { [q[0], q[1], q[2], q[3], q[4], q[5], q[0], q[1], q[4], q[5], q[6], q[7]] } else { [q[0], q[1], q[2], q[3], q[6], q[7], q[2], q[3], q[4], q[5], q[6], q[7]] }
+        for t in 0..2u64 { p.facet(a[t * 6..t * 6 + 6].to_vec(), m, v, (luck(i, j, 21 + t.to_u32()) - 0.5) * v.shade * 0.55) }
+    } }
+    if p.spent > MAX_WORK { fail over(p.g.no) }
+}

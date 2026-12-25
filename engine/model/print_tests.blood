@@ -1,0 +1,420 @@
+namespace model
+
+// A picture with a colour in every corner: red and green on top, blue and white below, and grey between them.
+fn marked(w: u32, h: u32) -> geo.Image {
+    let m = geo.Image { w, h, pixels: Vec.filled((w * h * 4).to_u64(), 255u8) }
+    for y in 0..h { for x in 0..w {
+        let (left, right, top, low) = (x * 3 < w, x * 3 >= w * 2, y * 3 < h, y * 3 >= h * 2)
+        let c = if top && left { [230u8, 20, 20] } else if top && right { [20u8, 180, 20] } else if low && left { [20u8, 40, 230] } else if low && right { [250u8, 250, 250] } else { [90u8, 90, 90] }
+        for k in 0..3u64 { m.pixels[(y * w + x).to_u64() * 4 + k] = c[k] }
+    } }
+    m
+}
+fn as_file(name: str, m: geo.Image) -> File { File { name: name.clone(), bytes: png_clear(m) } }
+fn printed(text: str, files: [File]) -> (Kit, str) needs { std.tasks.Tasks } {
+    try { (build_text_with(text, "", files.to_vec())?, "") } catch { Bad { text: t } => (Kit {}, t) }
+}
+fn hue(r: f32, g: f32, b: f32) -> str {
+    let top = fmax(r, fmax(g, b))
+    if fmin(r, fmin(g, b)) > 0.75 * top { return if top > 0.5 { "W" } else { "-" } }
+    if r == top && g < 0.75 * r && b < 0.75 * r { "R" } else if g == top && r < 0.8 * g && b < 0.8 * g { "G" } else if b == top && r < 0.75 * b { "B" } else { "-" }
+}
+/// The colours in the corners of what a camera sees: top left, top right, bottom left, bottom right; then `wide`, `tall` or `even`.
+fn seen(m: geo.Model, yaw: f32, pitch: f32) -> str needs { std.tasks.Tasks } {
+    let n: u64 = 160
+    let p = Scene.new(m, "", 0.0).render(View { yaw, pitch, fine: 2, back: .Clear }, n.to_u32(), n.to_u32())
+    let (x0, y0, x1, y1) = (n, n, 0u64, 0u64)
+    for y in 0..n { for x in 0..n { if p.pixels[(y * n + x) * 4 + 3] == 255 {
+        x0 = std.num.min(x0, x)
+        x1 = std.num.max(x1, x)
+        y0 = std.num.min(y0, y)
+        y1 = std.num.max(y1, y)
+    } } }
+    if x1 < x0 + 8 || y1 < y0 + 8 { return "nothing" }
+    let o = ""
+    for q in 0..4u64 {
+        let (x, y) = (x0 + (x1 - x0) * (if q % 2 == 1 { 85 } else { 15 }) / 100, y0 + (y1 - y0) * (if q / 2 == 1 { 85 } else { 15 }) / 100)
+        let i = (y * n + x) * 4
+        o.push(hue(p.pixels[i].to_f32() / 255.0, p.pixels[i + 1].to_f32() / 255.0, p.pixels[i + 2].to_f32() / 255.0))
+    }
+    let (w, h) = ((x1 - x0).to_f32(), (y1 - y0).to_f32())
+    "$o ${if w > h * 1.15 { "wide" } else if h > w * 1.15 { "tall" } else { "even" }}"
+}
+const PLAIN: Bake = Bake { ao_rays: 0, refine: false, texture: 0 }
+
+test "prints: a card has two sides, each upright and readable when it is turned over" {
+    provide { std.tasks.PoolTasks } {
+        // The back of the card is the same picture the other way up in colour, so that the sides cannot be mixed up.
+        let other = marked(60, 84)
+        for i in 0..other.pixels.len() / 4 { if other.pixels[i * 4] == 90 { other.pixels[i * 4] = 250 } }
+        let files = [as_file("king.png", marked(60, 84)), as_file("rear.png", other)]
+        let (k, e) = printed("model card\ncard: box (0.06, 0.084, 0.002) at=(0,0.05,0) mat=ivory print=king.png face=front print=rear.png face=back", files)
+        assert e == ""
+        let m = k.finish(PLAIN)
+        assert m.textures.len() == 2
+        for g in m.meshes { assert g.problem() == "" }
+        assert seen(m, 0.0, 0.0) == "RGBW tall" && seen(m, 180.0, 0.0) == "RGBW tall"
+        // Lying on a table: read from the south, then rolled over away from the reader, about its east-west axis.
+        let lying = "model card\ncard: box (0.06, 0.002, 0.084) mat=ivory print=king.png face=top print=rear.png face=bottom"
+        for turn in ["", " rot=(180,0,0)"] {
+            let (k, e) = printed("$lying$turn", files)
+            assert e == ""
+            assert seen(k.finish(PLAIN), 180.0, 89.9) == "RGBW tall"
+        }
+        // Turned like the page of a book it needs its lower side the other way round.
+        let (k, e) = printed("$lying turn=180 rot=(0,0,180)", files)
+        assert e == "" && seen(k.finish(PLAIN), 180.0, 89.9) == "RGBW tall"
+    }
+}
+test "prints: a board in landscape has its north-west corner in the north-west" {
+    provide { std.tasks.PoolTasks } {
+        let (k, e) = printed("model board\nboard: box (0.9, 0.03, 0.6) mat=oak print=map.png face=top", [as_file("map.png", marked(90, 60))])
+        assert e == ""
+        let m = k.finish(PLAIN)
+        // North, -Z, is up in this view and east, +X, is right.
+        assert seen(m, 180.0, 89.9) == "RGBW wide"
+        // The corner of the texture coordinates that is the picture's top left lies at -X and -Z.
+        let found = false
+        for g in m.meshes { if m.materials[g.material.to_u64()].albedo_tex >= 0 {
+            let (best, at) = (9.0f32, math.Vec3.ZERO)
+            for v in 0..g.pos.len() / 3 {
+                let s = g.uv[v * 2] + g.uv[v * 2 + 1]
+                if s < best {
+                    best = s
+                    at = v3(g.pos[v * 3], g.pos[v * 3 + 1], g.pos[v * 3 + 2])
+                }
+            }
+            found = at.x < -0.4 && at.z < -0.25
+        } }
+        assert found
+    }
+}
+test "prints: every face has the up that the guide tells" {
+    provide { std.tasks.PoolTasks } {
+        let files = [as_file("a.png", marked(60, 60))]
+        for q in [("front", 0.0f32, 0.0f32), ("back", 180.0, 0.0), ("right", 90.0, 0.0), ("left", 270.0, 0.0), ("top", 180.0, 89.9), ("bottom", 180.0, -89.9)] {
+            let (k, e) = printed("a: box 1 mat=oak print=a.png face=${q.0}", files)
+            assert e == ""
+            let got = seen(k.finish(PLAIN), q.1, q.2)
+            // From straight below, a camera that has south behind it sees south on top.
+            if got != "RGBW even" { let _ = dbg("${q.0}: $got") }
+            assert got == "RGBW even"
+        }
+    }
+}
+test "prints: turn is clockwise, flip mirrors, and uv shows a piece" {
+    provide { std.tasks.PoolTasks } {
+        let files = [as_file("a.png", marked(60, 60))]
+        for q in [("turn=90", "BRWG"), ("turn=180", "WBGR"), ("turn=270", "GWRB"), ("flip=x", "GRWB"), ("flip=y", "BWRG"), ("flip=x turn=90", "WGBR"), ("uv=(0,0,0.33,0.33)", "RRRR"), ("uv=(0,0,1,0.33)", "RGRG")] {
+            let (k, e) = printed("a: box 1 mat=oak print=a.png face=front ${q.0}", files)
+            assert e == ""
+            let got = seen(k.finish(PLAIN), 0.0, 0.0)
+            if got != "${q.1} even" { let _ = dbg("${q.0}: $got, not ${q.1}") }
+            assert got == "${q.1} even"
+        }
+    }
+}
+test "prints: mirrors, copies, cuts, scaling and edits keep a print readable and in its place" {
+    provide { std.tasks.PoolTasks } {
+        let files = [as_file("a.png", marked(60, 60)), as_file("b.png", marked(30, 30))]
+        for t in [
+            "a: box (1,1,0.1) mat=oak print=a.png face=front scale=(-1,1,1)",
+            "a: box (1,1,0.1) mat=oak print=a.png face=front\nb: copy a at=(0,0,-1) scale=1.5",
+            "a: box (1,1,0.1) mat=oak print=a.png face=front\ncut a: box (0.2,0.2,1)",
+            "a: box (1,1,0.1) mat=oak print=a.png face=front\nedit a: taper=0.9 mat=pine",
+            "a: box (1,1,0.1) mat=oak\nedit a: print=a.png face=front",
+            "a: box (1,1,0.1) mat=oak print=b.png face=front turn=90\nedit a: print=a.png face=front",
+        ] {
+            let (k, e) = printed(t, files)
+            let got = if e.is_empty() { seen(k.finish(PLAIN), 0.0, 0.0) } else { e }
+            if got != "RGBW even" { let _ = dbg("$t\n$got") }
+            assert got == "RGBW even"
+        }
+        // Either half of a mirrored pair, looked at alone.
+        for one in 0..2u64 {
+            let (k, e) = printed("mirror x\n  a: box (1,1,0.1) at=(2,0,0) mat=oak print=a.png face=front", files)
+            assert e == "" && k.parts.len() == 2
+            k.parts[one].body = Solid {}
+            assert seen(k.finish(PLAIN), 0.0, 0.0) == "RGBW even"
+        }
+    }
+}
+test "prints: clear places show the material, in the colour it has beside the print" {
+    provide { std.tasks.PoolTasks } {
+        let clear = marked(60, 60)
+        for i in 0..3600u64 { clear.pixels[i * 4 + 3] = if clear.pixels[i * 4] == 90 { 0 } else { 255 } }
+        let bake = Bake { ao_rays: 0, refine: false, texture: 128 }
+        for mat in ["oak", "gold", "brick", "red"] {
+            let (k, e) = printed("a: box (1,1,0.1) mat=$mat print=a.png face=front", [as_file("a.png", clear)])
+            assert e == ""
+            let (bare, _) = printed("a: box (1,1,0.1) mat=$mat", [])
+            let (p, q) = (Scene.new(k.finish(bake), "", 0.0).render(View { yaw: 0.0, pitch: 0.0 }, 120, 120), Scene.new(bare.finish(bake), "", 0.0).render(View { yaw: 0.0, pitch: 0.0 }, 120, 120))
+            let (sum, n): (f32, f32) = (0.0, 0.0)
+            for y in 52..68u64 { for x in 52..68u64 { for c in 0..3u64 {
+                sum += (p.pixels[(y * 120 + x) * 4 + c].to_f32() - q.pixels[(y * 120 + x) * 4 + c].to_f32()).abs()
+                n += 1.0
+            } } }
+            if sum / n > 9.0 { let _ = dbg("$mat ${sum / n}") }
+            assert sum / n <= 9.0
+        }
+    }
+}
+test "prints: a frame of a sheet comes back upright and whole" {
+    provide { std.tasks.PoolTasks } {
+        // The marked picture, 30 x 42, once as it is and once turned clockwise, as packers do.
+        let (pic, page) = (marked(30, 42), geo.Image { w: 100, h: 60, pixels: Vec.filled(24000, 0u8) })
+        for y in 0..42u64 { for x in 0..30u64 { for k in 0..4u64 {
+            page.pixels[((y + 2) * 100 + x + 1) * 4 + k] = pic.pixels[(y * 30 + x) * 4 + k]
+            page.pixels[((x + 5) * 100 + 40 + 41 - y) * 4 + k] = pic.pixels[(y * 30 + x) * 4 + k]
+        } } }
+        let hash = "{\"frames\":{\"king\":{\"frame\":{\"x\":1,\"y\":2,\"w\":30,\"h\":42}},\"rear.png\":{\"frame\":{\"x\":40,\"y\":5,\"w\":30,\"h\":42},\"rotated\":true}},\"meta\":{\"image\":\"cards.png\"}}"
+        let list = "{\"textures\":[{\"image\":\"cards.png\",\"frames\":[{\"filename\":\"king\",\"frame\":{\"x\":1,\"y\":2,\"w\":30,\"h\":42}},{\"filename\":\"rear.png\",\"rotated\":true,\"frame\":{\"x\":40,\"y\":5,\"w\":30,\"h\":42}}]}]}"
+        for sheet in [hash, list] {
+            let files = [File { name: "art/cards.json", bytes: std.bytes.of_str(sheet) }, as_file("art/cards.png", page)]
+            assert files[0].depends() == ["art/cards.png"]
+            for name in ["king", "rear", "rear.png"] {
+                let (k, e) = printed("a: box (0.3,0.42,0.01) print=art/cards.json#$name face=front", files)
+                assert e == "" && k.pictures[0].w == 30 && k.pictures[0].h == 42
+                assert k.pictures[0].pixels == pic.pixels
+            }
+            let (_, e) = printed("a: box 1\nb: box 1 print=art/cards.json#kong face=front", files)
+            assert e.contains("line 2") && e.contains("no picture `kong`") && e.contains("king")
+        }
+        assert pictures_of("param art=x.png\na: box 1 print=art face=top print=\"my art/c.json#a b\" face=left", Words {}) == ["x.png", "my art/c.json"]
+    }
+}
+test "prints: what is wrong with a print is told with its line" {
+    provide { std.tasks.PoolTasks } {
+        let files = [as_file("a.png", marked(8, 8)), File { name: "bad.png", bytes: [1u8, 2, 3] }, File { name: "out.png", why: "lies outside the project" }]
+        for q in [
+            ("box 1 print=no.png face=top", "no file `no.png`"),
+            ("box 1 print=bad.png face=top", "`bad.png`"),
+            ("box 1 print=out.png face=top", "outside the project"),
+            ("box 1 print=a.png", "face="),
+            ("box 1 print=a.png face=tpo", "`top`"),
+            ("box 1 print=a.png face=north", "no face `north`"),
+            ("box 1 print=a.png face=top turn=45", "90"),
+            ("box 1 print=a.png face=top flip=z", "flip"),
+            ("box 1 print=a.png face=top uv=(1,0,0,1)", "flip"),
+            ("box 1 print=a.png face=top uv=(0,0,1)", "four"),
+            ("box 1 print=a.png face=top print=a.png face=top", "two prints"),
+            ("box 1 print=a.png face=top face=left", "print="),
+            ("box 1 print=5 face=top", "picture"),
+            ("box 1 print=cards.json face=top", "#NAME"),
+            ("box 1 face=top", "print=king.png"),
+        ] {
+            let (_, e) = printed("model x\nb: ${q.0}", files)
+            if !(e.contains("line 2") && e.contains(q.1)) { let _ = dbg("${q.0} -> $e") }
+            assert e.contains("line 2") && e.contains(q.1)
+        }
+        let (_, e) = printed("a: box 1\ncut a: box 0.5 print=a.png face=top", files)
+        assert e.contains("line 2") && e.contains("print")
+        // Pictures count from the folder of the recipe. What leads out of the project is not even asked for, and told with its line.
+        let m = File.of("games/x/m.txt", "a: box 1 print=../y/a.png face=top\n")
+        assert wants("games/x/m.txt", [m.clone()], Words {}, []) == ["games/y/a.png"]
+        for n in ["../../../a.png", "/etc/a.png", "..\\..\\..\\a.png", "C:\\a.png"] {
+            let bad = File.of("games/x/m.txt", "param art=\"$n\"\na: box 1 print=art face=top\n")
+            assert wants("games/x/m.txt", [bad.clone()], Words {}, ["art=\"$n\""]).len() == 0
+            assert (try { build_files("games/x/m.txt", [bad.clone()], "")?.name } catch { Bad { text } => text }).contains("line 2: the picture `")
+        }
+        let why = try { build_files("m.txt", [File.of("m.txt", "a: box 1 print=../a.png face=top\n")], "")?.name } catch { Bad { text } => text }
+        assert why == "line 1: the picture `../a.png` lies outside the project; copy it into the project and name it from there"
+        assert (try { build_text("a: box 1 print=a.png face=top\n", "")?.name } catch { Bad { text } => text }).contains("was not given to the modeller")
+    }
+}
+test "prints: an atlas and coarser levels keep a print whole and in its place" {
+    provide { std.tasks.PoolTasks } {
+        let files = [as_file("a.png", marked(60, 60)), as_file("blue.png", geo.Image { w: 1, h: 1, pixels: [20u8, 40, 230, 255] }), as_file("red.png", geo.Image { w: 1, h: 1, pixels: [230u8, 20, 20, 255] })]
+        // A hole through the print, a rounded rim, and a ball that takes triangles of its own.
+        let (k, e) = printed("board: box (1,1,0.1) mat=oak round=0.02 print=a.png face=front\nball: ball 0.1 at=(0,0,0.3)\ncut board: cylinder 0.12 1 rot=(90,0,0)", files)
+        assert e == ""
+        let m = k.finish(PLAIN)
+        assert seen(atlas(m, 512), 0.0, 0.0) == "RGBW even"
+        for f in lods(m, [1.0, 0.4, 0.15, 0.05]) { assert seen(f, 0.0, 0.0) == "RGBW even" && steady(m, f) }
+        assert seen(atlas(lods(m, [0.05])[0], 256), 0.0, 0.0) == "RGBW even"
+        // The sides of a thin board are drawn in at coarse levels; they must not end up over its print.
+        let (k, e) = printed("board: box (0.45,0.01,0.3) mat=oak print=a.png face=top", files)
+        assert e == ""
+        let m = k.finish(PLAIN)
+        for f in lods(m, [0.4, 0.15, 0.05, 0.01]) { assert seen(f, 180.0, 89.9) == "RGBW wide" && steady(m, f) }
+        // Tiles that touch and share their material: the same picture begins again at every joint.
+        let (k, e) = printed("repeat i 4\n  repeat j 4\n    t: box (0.25,0.25,0.05) at=(i*0.25,j*0.25,0) mat=oak print=a.png face=front", files)
+        assert e == ""
+        let m = k.finish(PLAIN)
+        assert m.materials.len() == 2
+        for f in lods(m, [0.4, 0.15, 0.05]) { assert steady(m, f) }
+        // Sides of different colours on a body with many triangles: none reaches into another.
+        let (k, e) = printed("a: ball 0.5 mat=ivory print=red.png face=front print=blue.png face=right", files)
+        assert e == ""
+        let m = k.finish(PLAIN)
+        for f in lods(m, [0.4, 0.15, 0.05]) { assert steady(m, f) }
+    }
+}
+/// Whether every place of a print shows the same spot of its picture as it did, and nothing else lies over it or beside it.
+fn steady(a: geo.Model, b: geo.Model) -> bool {
+    for q in 0..a.meshes.len() {
+        if a.meshes[q].held.len() == 0 || a.materials[a.meshes[q].material.to_u64()].albedo_tex < 0 { continue }
+        let g = a.meshes[q]
+        let h = b.meshes[q]
+        // The middle of every coarse triangle, looked up in the nearest fine one that faces the same way.
+        for t in 0..h.triangle_count() {
+            let (i, j, k) = (h.idx[t * 3].to_u64(), h.idx[t * 3 + 1].to_u64(), h.idx[t * 3 + 2].to_u64())
+            let mid = h.at(i).add(h.at(j)).add(h.at(k)).scale(1.0 / 3.0)
+            let uv = v2(h.uv[i * 2] + h.uv[j * 2] + h.uv[k * 2], h.uv[i * 2 + 1] + h.uv[j * 2 + 1] + h.uv[k * 2 + 1]).scale(1.0 / 3.0)
+            let (near, off) = (std.f32.MAX, 0.0f32)
+            for f in 0..g.triangle_count() {
+                let (x, y, z) = (g.idx[f * 3].to_u64(), g.idx[f * 3 + 1].to_u64(), g.idx[f * 3 + 2].to_u64())
+                let (e1, e2, d) = (g.at(y).sub(g.at(x)), g.at(z).sub(g.at(x)), mid.sub(g.at(x)))
+                let n = e1.cross(e2)
+                let s = fmax(n.length_sq(), 0.00000000000001)
+                let (u0, v0) = (unit(d.cross(e2).dot(n) / s), unit(e1.cross(d).dot(n) / s))
+                let (u, v) = (u0 / fmax(u0 + v0, 1.0), v0 / fmax(u0 + v0, 1.0))
+                let far = e1.scale(u).add(e2.scale(v)).distance(d)
+                if far < near {
+                    near = far
+                    let w = 1.0 - u - v
+                    off = v2(g.uv[x * 2] * w + g.uv[y * 2] * u + g.uv[z * 2] * v, g.uv[x * 2 + 1] * w + g.uv[y * 2 + 1] * u + g.uv[z * 2 + 1] * v).distance(uv)
+                }
+            }
+            if off > 0.04 {
+                let _ = dbg("mesh $q triangle $t: the picture slid by $off")
+                return false
+            }
+        }
+        // No less and no more of it than there was, seen from its own side.
+        let (p, r) = (area_seen(g), area_seen(h))
+        if p.distance(r) > 0.06 * p.length() {
+            let _ = dbg("mesh $q: its print covered ${p.length()}, now ${r.length()}")
+            return false
+        }
+    }
+    true
+}
+fn area_seen(g: geo.Mesh) -> math.Vec3 {
+    let o = math.Vec3.ZERO
+    for t in 0..g.triangle_count() {
+        let a = g.at(g.idx[t * 3].to_u64())
+        o = o.add(g.at(g.idx[t * 3 + 1].to_u64()).sub(a).cross(g.at(g.idx[t * 3 + 2].to_u64()).sub(a)).scale(0.5))
+    }
+    o
+}
+fn way(v: math.Vec3) -> str { if v.x.abs() > 0.5 { if v.x > 0.0 { "+X" } else { "-X" } } else if v.y.abs() > 0.5 { if v.y > 0.0 { "+Y" } else { "-Y" } } else if v.z > 0.0 { "+Z" } else { "-Z" } }
+test "prints: the guide's table of faces is what happens, and its examples build" {
+    provide { std.tasks.PoolTasks } {
+        let lines = guide("prints").split("\n")
+        for name in FACES.split(" ") {
+            let (n, up) = face_frame(name)
+            let found = false
+            for l in lines { if l.starts_with("  $name ") {
+                found = true
+                assert l.contains(", ${way(up)} ") && l.ends_with(way(up.cross(n)))
+            } }
+            assert found
+        }
+        let sheet = File { name: "tiles.json", bytes: std.bytes.of_str("{\"frames\":{\"grass\":{\"frame\":{\"x\":0,\"y\":0,\"w\":9,\"h\":9}}},\"meta\":{\"image\":\"map.png\"}}") }
+        let files = [as_file("king.png", marked(9, 9)), as_file("back.png", marked(9, 9)), as_file("map.png", marked(9, 9)), sheet]
+        let tried: u64 = 0
+        for l in lines { if l.starts_with("  ") && l.contains(": box") {
+            let (_, e) = printed(l.trim().split("     ")[0], files)
+            if e != "" { let _ = dbg(e.clone()) }
+            assert e == ""
+            tried += 1
+        } }
+        assert tried == 3
+    }
+}
+test "prints: on kept and on thin parts the picture stays whole, and the part stays as thick as it was" {
+    provide { std.tasks.PoolTasks } {
+        let files = [as_file("a.png", marked(60, 84)), as_file("b.png", marked(60, 84)), as_file("m.png", marked(90, 60))]
+        // Something large beside them makes the limits of the levels far larger than the card is thick.
+        let far = "\nbig: ball 1 at=(0,-1.2,0) mat=stone"
+        for q in [
+            ("card: box (0.063,0.001,0.088) mat=ivory print=a.png face=top print=b.png face=bottom", "tall"),
+            ("card: box (0.063,0.001,0.088) mat=ivory print=a.png face=top", "tall"),
+            ("card: box (0.063,0.001,0.088) round=0.0004 mat=ivory print=a.png face=top print=b.png face=bottom keep", "tall"),
+            ("board: box (0.9,0.03,0.6) round=0.01 mat=oak print=m.png face=top keep", "wide"),
+            ("board: box (0.9,0.03,0.6) round=0.01 mat=oak print=m.png face=top keep=0.5", "wide"),
+            ("board: box (0.9,0.03,0.6) round=0.01 mat=oak print=m.png face=top\ncut board: cylinder 0.05 1 at=(0,0,0)", "wide"),
+            ("chip: cylinder 0.02 0.003 mat=ivory print=a.png face=top print=b.png face=bottom keep", ""),
+        ] {
+            for more in ["", far.clone()] {
+                let (k, e) = printed("${q.0}$more", files)
+                assert e == ""
+                let m = k.finish(PLAIN)
+                let old = own_size(m)
+                for f in lods(m, [0.4, 0.15, 0.05]) {
+                    let size = own_size(f)
+                    let ok = steady(m, f) && size.y > 0.6 * old.y && size.x > 0.97 * old.x && size.z > 0.97 * old.z
+                    let got = if more.is_empty() && !q.1.is_empty() { seen(f, 180.0, 89.9) } else { "RGBW ${q.1}" }
+                    if !ok || got != "RGBW ${q.1}" { let _ = dbg("${q.0}: $got, ${size.x} ${size.y} ${size.z} of ${old.x} ${old.y} ${old.z}") }
+                    assert ok && got == "RGBW ${q.1}"
+                }
+            }
+        }
+    }
+}
+/// Size of everything but the part `big`.
+fn own_size(m: geo.Model) -> math.Vec3 {
+    let (lo, hi) = (math.Vec3.splat(std.f32.MAX), math.Vec3.splat(-std.f32.MAX))
+    for g in m.meshes { for r in 0..g.pieces.len() {
+        if g.pieces[r].name == "big" { continue }
+        let end = if r + 1 < g.pieces.len() { g.pieces[r + 1].from.to_u64() } else { g.triangle_count() }
+        for c in g.pieces[r].from.to_u64() * 3..end * 3 {
+            lo = lo.min(g.at(g.idx[c].to_u64()))
+            hi = hi.max(g.at(g.idx[c].to_u64()))
+        }
+    } }
+    hi.sub(lo)
+}
+fn two_sides(look: str, c: str, pic: str) -> str { "material body = $look color=$c\na: box (1,1,0.1) mat=body print=$pic face=front print=b.png face=back turn=90" }
+test "prints: kits that differ only in colours share the prints with the shade, and get the same as alone" {
+    provide { std.tasks.PoolTasks } {
+        let clear = marked(40, 40)
+        for i in 0..1600u64 { if clear.pixels[i * 4] == 90 { clear.pixels[i * 4 + 3] = (i % 256).to_u8() } }
+        let files = [as_file("a.png", clear), as_file("b.png", marked(40, 40))]
+        let b = Bake { ao_rays: 4, texture: 32 }
+        for look in ["oak", "gold", "glass"] {
+            let (one, e) = printed(two_sides(look, "red", "a.png"), files)
+            let (two, _) = printed(two_sides(look, "blue", "a.png"), files)
+            let (other, _) = printed(two_sides(look, "red", "b.png"), files)
+            assert e == ""
+            assert one.same_shapes(two) && !one.same_shapes(other)
+            let s = one.shade(b)
+            one.ink(mut s, b)
+            assert s.inks.len() == 2
+            for k in [one.clone(), two.clone()] {
+                let (m, n) = (k.finish_in(s, b), k.finish(b))
+                assert m.textures.len() == n.textures.len() && m.meshes.len() == n.meshes.len()
+                for i in 0..m.textures.len() { assert m.textures[i].pixels == n.textures[i].pixels }
+                for i in 0..m.meshes.len() { assert m.meshes[i].pos == n.meshes[i].pos && m.meshes[i].uv == n.meshes[i].uv && m.meshes[i].color == n.meshes[i].color && m.meshes[i].held == n.meshes[i].held }
+            }
+            // Where the picture is clear each shows its own colour, and where it is full both show the ink.
+            let (g, h) = (one.finish_in(s, b), two.finish_in(s, b))
+            let (front, back) = (g.materials[1].albedo_tex.to_u64(), g.materials[2].albedo_tex.to_u64())
+            assert g.textures[front].pixels != h.textures[front].pixels
+            assert g.textures[back].pixels == h.textures[back].pixels
+        }
+    }
+}
+fn on_disk(disk: [File], name: str) -> File {
+    for f in disk { if f.name == name { return f.clone() } }
+    File { name: name.clone() }
+}
+fn king(files: [File], set: str) -> str needs { std.tasks.Tasks } { try { seen(build_files("cards/king.txt", files.to_vec(), set)?.finish(PLAIN), 0.0, 0.0) } catch { Bad { text } => text } }
+test "prints: a used file finds its pictures beside itself, and those that are handed to it" {
+    provide { std.tasks.PoolTasks } {
+        let frame = "param art=own.png\nshape card face_=own.png\n  c: box (0.6,0.9,0.02) at=(0,0.45,0) print=face_ face=front\n"
+        let other = geo.Image { w: 30, h: 45, pixels: [if i % 4 == 0 || i % 4 == 3 { 255u8 } else { 20u8 } for i in 0..30 * 45 * 4u64] }
+        let disk = [File.of("cards/king.txt", "use parts/frame.txt\nparam art=king.png\nk: card face_=art\n"), File.of("cards/parts/frame.txt", frame), as_file("cards/king.png", other), as_file("cards/parts/own.png", marked(60, 90)), as_file("cards/own.png", other)]
+        // Everything that can be needed is read, and nothing else: also what a setting names.
+        let files = collect("cards/king.txt", Words {}, ["art=\"deck/a.png\""]) { name => on_disk(disk, name) }
+        let names = [f.name.clone() for f in files]
+        for n in ["cards/king.txt", "cards/parts/frame.txt", "cards/king.png", "cards/parts/own.png", "cards/deck/a.png"] { assert names.contains(n) }
+        assert names.len() == 5
+        assert king(files, "") == "RRRR tall"
+        // The name in the used file means the picture beside that, not the one beside the recipe.
+        let own = [if f.name == "cards/king.txt" { File.of("cards/king.txt", "use parts/frame.txt\nk: card\n") } else { f.clone() } for f in disk]
+        assert seen((build_files("cards/king.txt", own, "") catch { Bad { .. } => Kit {} }).finish(PLAIN), 0.0, 0.0) == "RGBW tall"
+        assert king(files, "art=\"deck/a.png\"") == "parts/frame.txt line 3: there is no file `deck/a.png`; its path counts from the folder of the recipe"
+    }
+}

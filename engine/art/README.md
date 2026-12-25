@@ -20,6 +20,15 @@ batch.put(sprite.Sprite { x: walker.x, y: walker.y, layer: 5, ..me.sprite(shelf.
 
 `tools/bones sprite show FILE` pictures every clip with its events, or a map with what is solid; `check GAME` says what is wrong with any of its files, also with the pictures and sheets they name; `pack A,B --save games/NAME/assets/all.png` makes one sheet that keeps clips, events and slices, of several files as `hero/run`.
 
+**Stills.** Files whose names differ only in a number, `ruby-1.png` and `ruby-3.png`, become a clip `ruby`. When they are cards, icons or tiles, say so: `pack ruby-1.png,ruby-3.png --with static --save games/NAME/assets/cards.png`. The sheet's JSON then says `"static": true`, and every picture is a still under its full name:
+```blood
+let cards = shelf.look(k.path("cards.json"))
+batch.put(sprite.Sprite { x, y, layer: 3, ..sprite.Actor.new("ruby-3").sprite(shelf.looks[cards]) })
+```
+No two pictures may share a name. With `static`, `pack` also takes the other words, such as `pivot=0.5,0.5`. In code: `Options { static: true }`. `pack` and `check` hint at the word when the numbers in a clip have gaps.
+
+**Lists of variants.** `art.variants(file, bytes, keys)` reads the text behind `--variants FILE` of `bones model` and `bones sprite draw`: one variant a line, `NAME key=value …`. Values with spaces stand in quotes or brackets. Every wrong line is told with its number and its name.
+
 | File | What is taken from it |
 | --- | --- |
 | `.png` `.webp` `.jpg` `.gif` `.bmp` `.qoi` | one picture, or a grid: from the name (`hero_32x48.png`, `walk_strip8.png`), from `Options { w, h, gap, margin }`, or guessed from empty rows and columns, which it says. GIFs keep their times |

@@ -1,0 +1,150 @@
+namespace draw
+
+// Which part of every pixel a shape covers, in whole numbers. Places count from the middle of the picture, so a shape turned by 180 degrees or
+// mirrored has exactly the negative places and exactly the same cover, turned or mirrored.
+
+/// Steps of one pixel. A pixel has 32 rows of samples, 66 steps apart; corners lie on even steps and rows on odd ones, so that no corner ever
+/// lies on a row and no rule is needed for which side it belongs to.
+const STEP: i64 = 2112
+const ROW: i64 = 66
+/// The cover of a full pixel.
+const FULL: i32 = 67584
+
+/// A line between two corners, the upper one first. `way` is 1 when it was drawn downwards.
+@derive(Copy) struct Edge { x0: i64, y0: i64, x1: i64, y1: i64, way: i32 }
+/// The edges of one shape, read row by row from the top.
+struct Scan {
+    edges: Vec<Edge> = []
+    /// Where loops cross, every second area is a hole.
+    holes: bool = false
+    /// The pixels it may touch: left, top, right and bottom, the last two not included.
+    box: [i64; 4] = [0, 0, 0, 0]
+    next: u64 = 0
+    live: Vec<u64> = []
+}
+
+/// A place in pixels from the middle, as steps. The odd 0.4998 keeps round numbers away from the point where rounding turns.
+fn steps(v: f64) -> i64 {
+    let n = (v.abs() * 1056.0 + 0.4998).floor().to_i64() * 2
+    if v < 0.0 { -n } else { n }
+}
+/// Places further out than this many pixels are refused before they come here.
+const FAR: f64 = 400000.0
+
+/// Takes loops of points in pixels from the middle of a picture of `w` by `h`.
+fn Scan.new(pts: [f64], ends: [u32], holes: bool, w: i64, h: i64) -> Scan {
+    let s = Scan { holes }
+    let (x0, y0, x1, y1): (i64, i64, i64, i64) = (std.i64.MAX, std.i64.MAX, std.i64.MIN, std.i64.MIN)
+    let from: u64 = 0
+    for e in ends {
+        let to = e.to_u64()
+        if to < from + 3 {
+            from = to
+            continue
+        }
+        let (ax, ay) = (steps(pts[to * 2 - 2]), steps(pts[to * 2 - 1]))
+        for i in from..to {
+            let (bx, by) = (steps(pts[i * 2]), steps(pts[i * 2 + 1]))
+            x0 = std.num.min(x0, bx)
+            x1 = std.num.max(x1, bx)
+            y0 = std.num.min(y0, by)
+            y1 = std.num.max(y1, by)
+            if ay < by { s.edges.push(Edge { x0: ax, y0: ay, x1: bx, y1: by, way: 1 }) } else if by < ay { s.edges.push(Edge { x0: bx, y0: by, x1: ax, y1: ay, way: -1 }) }
+            ax = bx
+            ay = by
+        }
+        from = to
+    }
+    if s.edges.len() == 0 { return s }
+    s.edges.sort_by({ a, b => a.y0.cmp(b.y0) })
+    let (mx, my) = (w * STEP / 2, h * STEP / 2)
+    s.box = [std.num.clamp(x0 + mx, 0, w * STEP) / STEP, std.num.clamp(y0 + my, 0, h * STEP) / STEP, (std.num.clamp(x1 + mx, 0, w * STEP) + STEP - 1) / STEP, (std.num.clamp(y1 + my, 0, h * STEP) + STEP - 1) / STEP]
+    s
+}
+/// Back to the top, for a shape that is read again.
+fn Scan.again(mut s: Scan) {
+    s.next = 0
+    s.live.clear()
+}
+/// How much work reading the whole shape is, in crossings.
+fn Scan.cost(s: Scan, h: i64) -> u64 {
+    let n: i64 = 0
+    let (top, end) = (-h * STEP / 2, h * STEP / 2)
+    for e in s.edges { n += std.num.max(std.num.min(e.y1, end) - std.num.max(e.y0, top), 0) / ROW + 1 }
+    n.to_u64()
+}
+/// The buffers of one row, kept from row to row.
+struct Line { part: Vec<i32>, run: Vec<i32>, hits: Vec<(i64, i32)> = [] }
+fn Line.new(w: i64) -> Line { Line { part: Vec.filled(w.to_u64() + 2, 0i32), run: Vec.filled(w.to_u64() + 2, 0i32) } }
+
+/// Puts the cover of pixel row `y` into `out`, from 0 to `FULL`. Rows must be asked for from the top down.
+fn Scan.row(mut s: Scan, y: i64, w: i64, h: i64, mut l: Line, mut out: Vec<i32>) {
+    let n = w.to_u64()
+    for i in 0..n {
+        l.part[i] = 0
+        l.run[i] = 0
+        out[i] = 0
+    }
+    if y < s.box[1] || y >= s.box[3] { return }
+    let top = y * STEP - h * STEP / 2
+    let (mid, wide) = (w * STEP / 2, w * STEP)
+    while s.next < s.edges.len() && s.edges[s.next].y0 < top + STEP {
+        s.live.push(s.next)
+        s.next += 1
+    }
+    let keep: u64 = 0
+    for k in 0..s.live.len() {
+        let i = s.live[k]
+        if s.edges[i].y1 > top {
+            s.live[keep] = i
+            keep += 1
+        }
+    }
+    s.live.truncate(keep)
+    if keep == 0 { return }
+    for k in 0..32i64 {
+        let v = top + ROW / 2 + ROW * k
+        l.hits.clear()
+        for i in s.live {
+            let e = s.edges[i]
+            if e.y0 > v || e.y1 < v { continue }
+            // One fraction, rounded towards the middle: the same for the shape turned or mirrored.
+            let x = if e.x0 == e.x1 { e.x0 } else { (e.x0 * (e.y1 - v) + e.x1 * (v - e.y0)) / (e.y1 - e.y0) }
+            let q = (x + mid, e.way)
+            l.hits.push(q)
+            let j = l.hits.len() - 1
+            while j > 0 && l.hits[j - 1].0 > q.0 {
+                l.hits[j] = l.hits[j - 1]
+                j -= 1
+            }
+            l.hits[j] = q
+        }
+        let wind: i32 = 0
+        for i in 0..l.hits.len() {
+            wind += l.hits[i].1
+            let inside = if s.holes { i % 2 == 0 } else { wind != 0 }
+            if !inside || i + 1 == l.hits.len() { continue }
+            let (a, b) = (std.num.clamp(l.hits[i].0, 0, wide), std.num.clamp(l.hits[i + 1].0, 0, wide))
+            if b <= a { continue }
+            let (p, q) = (a / STEP, b / STEP)
+            if p == q {
+                l.part[p.to_u64()] += (b - a).to_i32()
+                continue
+            }
+            l.part[p.to_u64()] += ((p + 1) * STEP - a).to_i32()
+            l.run[p.to_u64() + 1] += STEP.to_i32()
+            l.run[q.to_u64()] -= STEP.to_i32()
+            l.part[q.to_u64()] += (b - q * STEP).to_i32()
+        }
+    }
+    let sum: i32 = 0
+    for i in 0..n {
+        sum += l.run[i]
+        out[i] = sum + l.part[i]
+    }
+    // What a row touching the right edge left behind the last pixel.
+    for i in n..n + 2 {
+        l.part[i] = 0
+        l.run[i] = 0
+    }
+}

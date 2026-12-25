@@ -1,0 +1,450 @@
+namespace model
+
+// Ink on flat colour, for the picture renderer. Every pixel is cut into samples. Each sample first learns only which triangle it sees
+// and how far away; where neighbours see different things, a few more rays find the border between them to a small part of a sample.
+// A line is then what lies within its width of a border, always on the surface behind, so thin things in front keep all of their colour.
+
+/// Which triangles belong together. A finished model has joined the parts that share a material, so they are found again: what belongs to
+/// one part, hangs together by its edges and has one colour is a zone, and what hangs together without a hard edge is a patch of it.
+struct Zones {
+    /// Per triangle.
+    zone: Vec<u32> = []
+    patch: Vec<u32> = []
+    /// Per zone (a zone's number is that of one of its vertices): the longer side of the box round it in the picture, in pixels.
+    reach: Vec<f32> = []
+}
+fn top_of(mut up: Vec<u32>, i0: u32) -> u32 {
+    let i = i0
+    while up[i.to_u64()] != i {
+        up[i.to_u64()] = up[up[i.to_u64()].to_u64()]
+        i = up[i.to_u64()]
+    }
+    i
+}
+fn unite(mut up: Vec<u32>, a: u32, b: u32) {
+    let (x, y) = (top_of(mut up, a), top_of(mut up, b))
+    if x < y { up[y.to_u64()] = x } else { up[x.to_u64()] = y }
+}
+fn turn_corner(c: u64) -> u64 { c - c % 3 + (c + 1) % 3 }
+/// Whether two mean vertex colours are one finish. Baked shade and wear change how bright a face is, hardly ever its hue.
+fn one_finish(a: math.Vec3, b: math.Vec3) -> bool {
+    let (lo, hi) = (std.f32.MAX, 0.0f32)
+    for k in 0..3u32 {
+        let r = (axis_of(a, k) + 0.004) / (axis_of(b, k) + 0.004)
+        lo = fmin(lo, r)
+        hi = fmax(hi, r)
+    }
+    hi < lo * 1.2 && hi < 2.6 && lo > 0.38
+}
+fn Scene.zones(s: Scene) -> Zones {
+    let up = [i.to_u32() for i in 0..s.rest.len()]
+    let tris = s.own.len() / 3
+    for t in 0..tris {
+        unite(mut up, s.own[t * 3], s.own[t * 3 + 1])
+        unite(mut up, s.own[t * 3], s.own[t * 3 + 2])
+    }
+    let z = Zones { patch: [top_of(mut up, s.own[t * 3]) for t in 0..tris] }
+    // Vertices at one place of one part share a point.
+    let places = Keys.new(s.rest.len())
+    let point: Vec<u32> = []
+    for i in 0..s.rest.len() {
+        let p = s.rest[i].add(math.Vec3.ZERO)
+        let key = hash64(pair(p.x.to_bits(), p.y.to_bits())) ^ hash64(pair(p.z.to_bits(), s.from[i]) ^ 0x55)
+        point.push(places.entry(key & 0x7fffffffffffffff, i.to_u32()))
+    }
+    // An edge joins two triangles that run along it in opposite ways. Models from files do not say which part is which; their
+    // parts come one after the other, so where two share an edge each still finds its own pair.
+    let open = Keys.new(s.own.len())
+    let known = Keys.new(s.own.len())
+    let seams: Vec<(u32, u32, math.Vec3, math.Vec3)> = []
+    for c in 0..s.own.len() {
+        let n = turn_corner(c)
+        let (a, b) = (point[s.own[c].to_u64()], point[s.own[n].to_u64()])
+        if a == b { continue }
+        let was = open.find(edge_key(a, b))
+        if was == NONE || point[s.own[was.to_u64()].to_u64()] != b {
+            open.put(edge_key(a, b), c.to_u32())
+            continue
+        }
+        open.put(edge_key(a, b), NONE)
+        let w = was.to_u64()
+        let swap = z.patch[w / 3] > z.patch[c / 3]
+        let (i, j) = if swap { (c, w) } else { (w, c) }
+        let (p, q) = (z.patch[i / 3], z.patch[j / 3])
+        if p == q { continue }
+        let at = known.entry(pair(p, q), seams.len().to_u32()).to_u64()
+        if at == seams.len() { seams.push((p, q, math.Vec3.ZERO, math.Vec3.ZERO)) }
+        seams[at] = (p, q, seams[at].2.add(s.col[i]).add(s.col[turn_corner(i)]), seams[at].3.add(s.col[j]).add(s.col[turn_corner(j)]))
+    }
+    for q in seams { if one_finish(q.2, q.3) { unite(mut up, q.0, q.1) } }
+    z.zone = [top_of(mut up, s.own[t * 3]) for t in 0..tris]
+    z
+}
+
+/// A place where what is seen changes, in samples from the strip's corner.
+@derive(Copy) priv struct Rim {
+    x: f32
+    y: f32
+    /// Zones before and behind; `NONE` is the empty picture.
+    a: u32
+    b: u32
+    /// How far away the one before is.
+    z: f32
+    /// Both surfaces meet here: the line lies half on each.
+    level: bool
+    /// Half or whole width of the line, in samples.
+    wide: f32
+}
+/// What one ray sees: how far, and which triangle or `NONE`.
+@derive(Copy) priv struct Seen { z: f32, tri: u32 }
+/// Everything that is the same for the whole picture.
+struct Desk {
+    e: Eye
+    key: math.Vec3
+    v: View
+    ink: Ink
+    zones: Zones
+    w: u32
+    h: u32
+    /// Samples per pixel side.
+    n: u32
+    far: f32
+    tiny: f32
+    /// The size of a pixel at a distance of 1.
+    px: f32
+    size: f32
+}
+/// Direction through a place of the picture, in samples from its top left corner.
+fn Desk.ray(k: Desk, x: f32, y: f32) -> math.Vec3 {
+    let sx = x / (k.w * k.n).to_f32() * 2.0 - 1.0
+    let sy = 1.0 - y / (k.h * k.n).to_f32() * 2.0
+    k.e.ahead.add(k.e.right.scale(k.e.cx + sx * k.e.half * k.w.to_f32() / k.h.to_f32())).add(k.e.up.scale(k.e.cy + sy * k.e.half)).normalize_or_zero()
+}
+fn Scene.seen(s: Scene, k: Desk, x: f32, y: f32) -> Seen {
+    let d = k.ray(x, y)
+    let h = s.tree.ray(k.e.at, d, k.far, false)
+    if h.0 < 0.0 { return Seen { z: k.far, tri: NONE } }
+    Seen { z: h.0, tri: s.tree.top(k.e.at, d, h.0, k.tiny, h.1) }
+}
+fn Desk.zone(k: Desk, q: Seen) -> u32 { if q.tri == NONE { NONE } else { k.zones.zone[q.tri.to_u64()] } }
+fn Desk.patch(k: Desk, q: Seen) -> u32 { if q.tri == NONE { NONE } else { k.zones.patch[q.tri.to_u64()] } }
+/// Depth between two places of one part from which on one of them stands before the other.
+fn Desk.jump(k: Desk, z: f32) -> f32 { fmax(k.px * z * 2.5, k.size * 0.006) }
+fn Scene.facing(s: Scene, tri: u32) -> math.Vec3 {
+    let i = tri.to_u64() * 3
+    s.pos[i + 1].sub(s.pos[i]).cross(s.pos[i + 2].sub(s.pos[i])).normalize_or_zero()
+}
+/// The border between two neighbouring samples, if a line belongs there. `x` and `y` are in samples of the whole picture.
+fn Scene.rim(s: Scene, k: Desk, x: f32, y: f32, dx: f32, dy: f32, p0: Seen, q0: Seen) -> Option<Rim> {
+    let (p, q) = (p0, q0)
+    let apart = k.zone(p) != k.zone(q)
+    let ink = k.ink
+    if apart && (if p.tri == NONE || q.tri == NONE { ink.line } else { ink.inner }) <= 0.0 { return .None }
+    let deep = !apart && ink.inner > 0.0 && (p.z - q.z).abs() > k.jump(p.z)
+    let bent = !apart && ink.crease > 0.0 && k.patch(p) != k.patch(q)
+    if !apart && !deep && !bent { return .None }
+    let (t0, t1) = (0.0f32, 1.0f32)
+    for _i in 0..5 {
+        let t = (t0 + t1) * 0.5
+        let m = s.seen(k, x + dx * t, y + dy * t)
+        if q.tri != NONE && m.z > fmax(p.z, q.z) + k.jump(p.z) * 0.5 {
+            // Behind both: the ray slipped through the very seam that is looked for.
+            t1 = t
+            continue
+        }
+        let near = if apart { k.zone(m) == k.zone(p) } else if deep { (m.z - p.z).abs() < (m.z - q.z).abs() } else { k.patch(m) == k.patch(p) }
+        if near {
+            p = m
+            t0 = t
+        } else {
+            q = m
+            t1 = t
+        }
+    }
+    let t = (t0 + t1) * 0.5
+    let n = k.n.to_f32()
+    if q.z < p.z {
+        let far = p
+        p = q
+        q = far
+    }
+    let r = Rim { x: x + dx * t, y: y + dy * t, a: k.zone(p), b: k.zone(q), z: p.z, level: false, wide: ink.line * n }
+    if q.tri == NONE { return .Some(r) }
+    // A line round something tiny would bury it.
+    let small = if r.a == r.b { std.f32.MAX } else { k.zones.reach[r.a.to_u64()] * 0.35 }
+    r.wide = fmin(ink.inner, small) * n
+    if r.a != r.b {
+        if q.z - p.z < k.px * p.z {
+            r.level = true
+            r.wide = fmin(ink.inner, fmin(small, k.zones.reach[r.b.to_u64()] * 0.35)) * n * 0.5
+        }
+        return .Some(r)
+    }
+    if q.z - p.z > k.jump(p.z) * 0.8 { return if ink.inner > 0.0 { .Some(r) } else { .None } }
+    if ink.crease <= 0.0 || k.patch(p) == k.patch(q) || s.facing(p.tri).dot(s.facing(q.tri)) > 0.8 { return .None }
+    r.level = true
+    r.wide = ink.crease * n * 0.5
+    .Some(r)
+}
+/// Whether the line at a border may cover a sample that sees `zone` at depth `z`.
+fn Rim.covers(r: Rim, zone: u32, z: f32, slack: f32) -> bool {
+    if zone == NONE || r.b == NONE && r.a == zone { return r.b == NONE && zone == NONE }
+    if r.level { return zone == r.a || zone == r.b }
+    if zone == r.a { return r.a == r.b && z > r.z + slack }
+    zone == r.b || z > r.z + slack
+}
+
+/// The step of light for a surface that faces the lamp by `nl`, 0 being the darkest.
+fn light_step(nl: f32, steps: u32) -> u32 {
+    let level: u32 = 0
+    while level + 1 < steps && nl > 0.3 + level.to_f32() * 0.5 / (steps - 1).to_f32() { level += 1 }
+    level
+}
+/// A lit place: colour as if in full light, the step of light it is in, and how much of a soft shadow lies on it.
+@derive(Copy) priv struct Flat { col: math.Vec3, alpha: f32, level: u32, glows: bool, dusk: f32 }
+fn Scene.flat(s: Scene, k: Desk, o: math.Vec3, d: math.Vec3, q: Seen, steps: u32, jitter: u32) -> Flat {
+    let i = q.tri.to_u64() * 3
+    let p = o.add(d.scale(q.z))
+    let (a, b, c) = (s.pos[i], s.pos[i + 1], s.pos[i + 2])
+    let g = b.sub(a).cross(c.sub(a))
+    let gg = fmax(g.length_sq(), 0.00000000000000000001)
+    let w1 = p.sub(a).cross(c.sub(a)).dot(g) / gg
+    let w2 = b.sub(a).cross(p.sub(a)).dot(g) / gg
+    let w0 = 1.0 - w1 - w2
+    let m = s.looks[s.mat[q.tri.to_u64()].to_u64()]
+    let flat = g.normalize_or_zero()
+    let n = s.nrm[i].scale(w0).add(s.nrm[i + 1].scale(w1)).add(s.nrm[i + 2].scale(w2)).normalize_or_zero()
+    if n.length_sq() < 0.5 { n = flat }
+    if flat.dot(d) > 0.0 {
+        flat = flat.neg()
+        n = n.neg()
+    }
+    let uv = s.uv[i].scale(w0).add(s.uv[i + 1].scale(w1)).add(s.uv[i + 2].scale(w2))
+    let col = s.col[i].scale(w0).add(s.col[i + 1].scale(w1)).add(s.col[i + 2].scale(w2)).mul(m.albedo)
+    if m.albedo_tex >= 0 {
+        let t = texel(s.images[m.albedo_tex.to_u64()], uv.x, uv.y)
+        col = col.mul(v3(geo.from_srgb(t.x), geo.from_srgb(t.y), geo.from_srgb(t.z)))
+    }
+    let glow = m.emissive
+    if m.emissive_tex >= 0 {
+        let t = texel(s.images[m.emissive_tex.to_u64()], uv.x, uv.y)
+        glow = glow.mul(v3(geo.from_srgb(t.x), geo.from_srgb(t.y), geo.from_srgb(t.z)))
+    }
+    let alpha = if s.veiled[s.mat[q.tri.to_u64()].to_u64()] { m.opacity * veil(s.images[m.albedo_tex.to_u64()], uv.x, uv.y) } else if m.alpha is .Blend { m.opacity } else { 1.0 }
+    if fmax(glow.x, fmax(glow.y, glow.z)) > 0.02 {
+        // What shines has its own colour, as bright as a picture can show it, and no shade.
+        let c2 = col.add(glow)
+        return Flat { col: c2.scale(1.0 / fmax(1.0, fmax(c2.x, fmax(c2.y, c2.z)))), alpha, level: steps - 1, glows: true, dusk: 0.0 }
+    }
+    let level: u32 = 0
+    let dusk: f32 = 0.0
+    let nl = n.dot(k.key)
+    if k.ink.soft > 0.0 {
+        level = light_step(nl, steps)
+        // Four rays to a wide lamp and four into the open air close by; those of one pixel share both evenly. The lamp gives the shadow
+        // its place, the air a little shade along every edge that stands in front, wherever the light comes from.
+        if flat.dot(k.key) > 0.0 {
+            let (e1, e2, all) = (side(k.key), side(flat), (k.n * k.n * 4).to_f32())
+            for r in 0..4u32 {
+                let i = (jitter & 255).to_f32() * 4.0 + r.to_f32()
+                let (js, jc) = (i * 2.3999632 + (jitter >> 8).to_f32() * 0.0245).sin_cos()
+                let out = k.ink.soft * 0.4 * ((i + 0.5) / all).sqrt()
+                let lamp = k.key.add(e1.scale(js * out)).add(k.key.cross(e1).scale(jc * out)).normalize_or_zero()
+                if s.tree.ray(p.add(flat.scale(k.tiny * 4.0)), lamp, k.far, true).0 >= 0.0 { dusk += 0.17 }
+                let wide = ((i + 0.5) / all).sqrt()
+                let air = e2.scale(js * wide).add(flat.cross(e2).scale(jc * wide)).add(flat.scale(fmax(1.0 - wide * wide, 0.01).sqrt()))
+                if s.tree.ray(p.add(flat.scale(k.tiny * 4.0)), air, k.size * 0.1, true).0 >= 0.0 { dusk += 0.17 }
+            }
+        }
+    } else if steps > 1 && nl > 0.3 {
+        // Off the facets of a rounded body, which would shade their neighbours.
+        let hop = if n.dot(flat) > 0.9995 { 0.0 } else { k.size * 0.004 }
+        if s.tree.ray(p.add(flat.scale(k.tiny * 4.0 + hop)), k.key, k.far, true).0 < 0.0 {
+            level = light_step(nl, steps)
+        }
+    }
+    Flat { col, alpha, level, glows: false, dusk: fmin(dusk, 1.0) }
+}
+/// How much of a sample a stroke of the hatching covers. `x` and `y` are in pixels from the middle of the picture.
+fn Desk.stroke(k: Desk, x: f32, y: f32, f: Flat, steps: u32) -> f32 {
+    if k.ink.hatch <= 0.0 || f.glows || f.level + 1 >= steps { return 0.0 }
+    let half = fmin(fmax(k.ink.inner, 0.7), k.ink.hatch * 0.45) * 0.5
+    let best: f32 = 0.0
+    for way in 0..2u32 {
+        // Strokes across the first ones only in the darkest of three or more steps.
+        if way == 1 && (steps < 3 || f.level > 0) { break }
+        let u = (if way == 0 { x + y } else { x - y }) * 0.70710678 / k.ink.hatch
+        let off = (u - (u + 0.5).floor()).abs() * k.ink.hatch
+        best = fmax(best, unit((half - off) * k.n.to_f32() + 0.5))
+    }
+    best
+}
+/// The colour of one sample without its lines, ready for the picture, and how much of it the model covers.
+fn Scene.colour_at(s: Scene, k: Desk, x: f32, y: f32, q0: Seen, jitter: u32) -> (math.Vec3, f32) {
+    let d = k.ray(x, y)
+    let plain = View { fine: k.n, ink: .None, ..k.v }
+    let studio = k.v.back is .Studio
+    if q0.tri == NONE {
+        if !studio { return (math.Vec3.ZERO, 0.0) }
+        let c = s.trace(k.e, k.e.at, d, k.key, plain, k.px, jitter, 0).0
+        return (v3(tone(c.x), tone(c.y), tone(c.z)), 0.0)
+    }
+    let n = k.n.to_f32()
+    let steps = if k.ink.steps == 0 { 2 } else { k.ink.steps }
+    let (mx, my) = (x / n - k.w.to_f32() * 0.5, y / n - k.h.to_f32() * 0.5)
+    if k.ink.steps == 0 {
+        let c = s.trace(k.e, k.e.at, d, k.key, plain, k.px, jitter, 0)
+        let l = if studio || c.1 <= 0.0 { c.0 } else { c.0.scale(1.0 / c.1) }
+        let o = v3(tone(l.x), tone(l.y), tone(l.z))
+        if k.ink.hatch > 0.0 { o = o.lerp(k.ink.color, k.stroke(mx, my, s.flat(k, k.e.at, d, q0, steps, jitter), steps)) }
+        return (o, c.1)
+    }
+    let light = math.Vec3.ZERO
+    let through: f32 = 1.0
+    let q = q0
+    let o = k.e.at
+    for _layer in 0..6 {
+        let f = s.flat(k, o, d, q, steps, jitter)
+        let shade = if steps < 2 || f.glows { 0.0 } else { 1.0 - f.level.to_f32() / (steps - 1).to_f32() }
+        let dim = 1.0 - unit(k.ink.shade) * fmax(shade, f.dusk)
+        light = light.add(f.col.scale(dim).lerp(k.ink.color, k.stroke(mx, my, f, steps)).scale(through * f.alpha))
+        through *= 1.0 - f.alpha
+        if through < 0.01 { break }
+        o = o.add(d.scale(q.z + k.tiny * 4.0))
+        let h = s.tree.ray(o, d, k.far, false)
+        if h.0 < 0.0 { break }
+        q = Seen { z: h.0, tri: h.1 }
+    }
+    if through < 0.01 { return (light, 1.0) }
+    if !studio { return (light.scale(1.0 / (1.0 - through)), 1.0 - through) }
+    // Behind glass stands the studio.
+    let c = s.backdrop(k.e, k.e.at, d, k.key, plain, jitter)
+    (light.add(v3(tone(c.x), tone(c.y), tone(c.z)).scale(through)), 1.0 - through)
+}
+
+/// Rows of pixels drawn in one go. What they show does not depend on how many there are: a strip looks as far over its edges as a line reaches.
+const STRIP: u64 = 16
+fn Scene.drawn(s: Scene, v: View, ink: Ink, w: u32, h: u32) -> geo.Image needs { std.tasks.Tasks } {
+    let img = geo.Image { w, h, pixels: Vec.filled(w.to_u64() * h.to_u64() * 4, 0u8) }
+    let least = std.num.min(w, h).to_f32()
+    let most = least / 8.0
+    let k = Ink { steps: std.num.min(ink.steps, 16), line: std.f32.clamp(ink.line, 0.0, most), inner: std.f32.clamp(ink.inner, 0.0, most), crease: std.f32.clamp(ink.crease, 0.0, most), soft: unit(ink.soft), hatch: if ink.hatch > 0.0 { fmax(ink.hatch, 1.0) } else { 0.0 }, ..ink }
+    let e = s.eye(v, w.to_f32() / h.to_f32())
+    // The contour lies outside the model, so it needs its own room. A camera for many models has some to spare, and keeps its scale.
+    if v.zoom <= 1.001 && v.stand is .None { e.half = fmax(e.half, e.half / 1.13 / (1.0 - (k.line + 1.0) * 2.0 / fmax(least, 8.0))) }
+    let size = fmax(s.hi.sub(s.lo).length(), 0.0001)
+    // Small pictures get more rays: there a spear is a fraction of a pixel wide.
+    let n = std.num.max(std.num.clamp((1200 + h - 1) / h, 4u32, 12u32), v.fine)
+    let px = e.half * 2.0 / h.to_f32()
+    let zones = s.zones()
+    let box: Vec<(math.Vec2, math.Vec2)> = Vec.filled(s.rest.len(), (v2(std.f32.MAX, std.f32.MAX), v2(-std.f32.MAX, -std.f32.MAX)))
+    for i in 0..s.pos.len() {
+        let d = s.pos[i].sub(e.at)
+        let p = v2(d.dot(e.right), d.dot(e.up)).scale(1.0 / (d.dot(e.ahead) * px))
+        let z = zones.zone[i / 3].to_u64()
+        box[z] = (box[z].0.min(p), box[z].1.max(p))
+    }
+    zones.reach = [fmax(b.1.x - b.0.x, b.1.y - b.0.y) for b in box]
+    let desk = Desk { e, key: e.lamp(), v, ink: k, zones: move zones, w, h, n, far: size * 20.0, tiny: size * 0.00005, px, size }
+    par.chunks(mut img.pixels, w.to_u64() * 4 * STRIP) { i, mut part => s.strip(desk, (i * STRIP).to_i32(), mut part) }
+    if v.back is .Clear { spread_edge(mut img) }
+    img
+}
+/// Draws the rows from `y0` on.
+fn Scene.strip(s: Scene, k: Desk, y0: i32, mut out: [u8]) {
+    let n = k.n.to_i32()
+    let rows = (out.len() / (k.w.to_u64() * 4)).to_i32()
+    let wide = fmax(k.ink.line, fmax(k.ink.inner, k.ink.crease))
+    // Samples beyond the strip on every side: a line's width, and the width of the gap it may have to spare.
+    let edge = ((wide * 2.0).ceil().to_i32() + 1) * n
+    let (cols, lines) = ((k.w.to_i32() * n + edge * 2).to_u64(), (rows * n + edge * 2).to_u64())
+    let (fx, fy) = (0.5 - edge.to_f32(), (y0 * n - edge).to_f32() + 0.5)
+    let seen: Vec<Seen> = Vec.with_capacity(cols * lines)
+    for y in 0..lines { for x in 0..cols { seen.push(s.seen(k, fx + x.to_f32(), fy + y.to_f32())) } }
+    // A ray can slip through the seam of two triangles. Such a hole is one sample wide and lies deeper than all four neighbours.
+    for y in 1..lines - 1 { for x in 1..cols - 1 {
+        let i = y * cols + x
+        let l = seen[i - 1]
+        if l.tri == NONE || seen[i].z <= l.z + k.tiny { continue }
+        let z = k.zone(l)
+        if k.zone(seen[i + 1]) == z && k.zone(seen[i - cols]) == z && k.zone(seen[i + cols]) == z && seen[i].z > fmax(seen[i + 1].z, fmax(seen[i - cols].z, seen[i + cols].z)) + k.jump(l.z) * 0.5 { seen[i] = l }
+    } }
+    let rims: Vec<Rim> = []
+    for y in 0..lines { for x in 0..cols {
+        let i = y * cols + x
+        let (gx, gy) = (fx + x.to_f32(), fy + y.to_f32())
+        if x + 1 < cols { if s.rim(k, gx, gy, 1.0, 0.0, seen[i], seen[i + 1]) is .Some(r) { rims.push(r) } }
+        if y + 1 < lines { if s.rim(k, gx, gy, 0.0, 1.0, seen[i], seen[i + cols]) is .Some(r) { rims.push(r) } }
+    } }
+    // The borders sorted into square cells as wide as the widest line, so that a sample asks only those nearby.
+    let cell = fmax(wide * n.to_f32(), 2.0)
+    let (cw, ch) = ((cols.to_f32() / cell).to_u64() + 1, (lines.to_f32() / cell).to_u64() + 1)
+    let first: Vec<u32> = Vec.filled(cw * ch + 1, 0u32)
+    let home = [((r.y - fy + 0.5) / cell).to_u64() * cw + ((r.x - fx + 0.5) / cell).to_u64() for r in rims]
+    for c in home { first[c + 1] += 1 }
+    for c in 0..cw * ch { first[c + 1] += first[c] }
+    let next = first.clone()
+    let order: Vec<u32> = Vec.filled(rims.len(), 0u32)
+    for i in 0..rims.len() {
+        order[next[home[i]].to_u64()] = i.to_u32()
+        next[home[i]] += 1
+    }
+    let m = (n * n).to_u32()
+    for py in 0..rows { for px in 0..k.w.to_i32() {
+        let sum = math.Vec3.ZERO
+        let cover: f32 = 0.0
+        for j in 0..m {
+            let (sx, sy) = (edge + px * n + (j % k.n).to_i32(), edge + py * n + (j / k.n).to_i32())
+            let q = seen[sy.to_u64() * cols + sx.to_u64()]
+            let (x, y) = (fx + sx.to_f32(), fy + sy.to_f32())
+            let (cx, cy) = (((sx.to_f32() + 0.5) / cell).to_u64(), ((sy.to_f32() + 0.5) / cell).to_u64())
+            let f = k.lines_at(rims, first, order, cw, ch, cx, cy, x, y, q)
+            let c: (math.Vec3, f32) = if f >= 1.0 { (k.ink.color, 1.0) } else { s.colour_at(k, x, y, q, ((hash64(pair(px.to_u32(), (y0 + py).to_u32())) & 0xff).to_u32() << 8) + j) }
+            // The line lies over whatever the sample shows.
+            let share = if k.v.back is .Studio { 1.0 } else { c.1 }
+            sum = sum.add(c.0.scale(share * (1.0 - f))).add(k.ink.color.scale(f))
+            cover += c.1 * (1.0 - f) + f
+        }
+        let z = 1.0 / m.to_f32()
+        if k.v.back is .Plain { color } { sum = sum.add(color.scale(fmax(m.to_f32() - cover, 0.0))) } else if k.v.back is .Clear { sum = sum.scale(m.to_f32() / fmax(cover, 0.0001)) }
+        let i = (py.to_u64() * k.w.to_u64() + px.to_u64()) * 4
+        out[i] = byte(geo.to_srgb(sum.x * z))
+        out[i + 1] = byte(geo.to_srgb(sum.y * z))
+        out[i + 2] = byte(geo.to_srgb(sum.z * z))
+        out[i + 3] = byte(cover * z)
+    } }
+}
+/// How much of a sample is ink.
+fn Desk.lines_at(k: Desk, rims: [Rim], first: [u32], order: [u32], cw: u64, ch: u64, cx: u64, cy: u64, x: f32, y: f32, q: Seen) -> f32 {
+    let zone = k.zone(q)
+    let slack = k.jump(q.z) * 0.4
+    // The border whose line reaches furthest over this sample.
+    let (over, dist, ux, uy, wide) = (-1.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    for b in (if cy > 0 { cy - 1 } else { 0 })..std.num.min(cy + 2, ch) { for a in (if cx > 0 { cx - 1 } else { 0 })..std.num.min(cx + 2, cw) {
+        for i in first[b * cw + a]..first[b * cw + a + 1] {
+            let r = rims[order[i.to_u64()].to_u64()]
+            let d = v2(r.x - x, r.y - y).length()
+            // Where the contour turns into a line before another part, only that line goes on.
+            let reach = if zone == NONE { r.wide } else { fmin(r.wide, fmax(k.ink.inner, k.ink.crease) * k.n.to_f32()) }
+            if reach - d <= over || !r.covers(zone, q.z, slack) { continue }
+            over = reach - d
+            dist = d
+            wide = reach
+            ux = (r.x - x) / fmax(d, 0.0001)
+            uy = (r.y - y) / fmax(d, 0.0001)
+        }
+    } }
+    if over <= -0.5 { return 0.0 }
+    // The other side of what is seen here: a line takes at most a third of a gap or a strip, so that it stays open.
+    let across = std.f32.MAX
+    for b in (if cy > 1 { cy - 2 } else { 0 })..std.num.min(cy + 3, ch) { for a in (if cx > 1 { cx - 2 } else { 0 })..std.num.min(cx + 3, cw) {
+        for i in first[b * cw + a]..first[b * cw + a + 1] {
+            let r = rims[order[i.to_u64()].to_u64()]
+            if r.a != zone && r.b != zone { continue }
+            let (dx, dy) = (r.x - x, r.y - y)
+            let d = v2(dx, dy).length()
+            if d < across && dx * ux + dy * uy < d * -0.5 { across = d }
+        }
+    } }
+    unit(fmin(wide, across * 0.5) - dist + 0.5)
+}

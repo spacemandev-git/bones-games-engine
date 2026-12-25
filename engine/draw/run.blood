@@ -1,0 +1,896 @@
+namespace draw
+
+// Runs the lines of a recipe and collects what is to be painted, picture by picture.
+
+const VERBS: str = "picture param let color style shape group frame clip repeat row grid ring mirror if else cut use"
+const SHAPES: str = "rect circle ellipse line polygon star path text"
+const FONTS: str = "sans bold heavy serif"
+/// The largest picture, and all pictures together, in pixels.
+const MAX_SIDE: f64 = 4096.0
+const MAX_PIXELS: f64 = 67108864.0
+const MAX_FRAMES: u64 = 2000
+const MAX_SHAPES: u64 = 50000
+const MAX_POINTS: u64 = 3000000
+const MAX_ERRORS: u64 = 12
+/// The file of names that every file sees: the colours of the style.
+const EVERY: u32 = 0xffffffff
+
+/// What a shape is painted with: one colour, or a gradient in the recipe's own units.
+struct Ink {
+    stops: Vec<Stop>
+    /// 0: one colour, 1: along a line, 2: outwards.
+    kind: u32 = 0
+    /// From a place, less its origin, to a place of the gradient.
+    m: Form = Form {}
+    x: f64 = 0.0
+    y: f64 = 0.0
+}
+/// An area that limits others: they are seen in it, or, for `out`, outside of it.
+struct Mask { loops: Loops, holes: bool, out: bool }
+/// One thing to paint.
+struct Shape { no: u32, loops: Loops, holes: bool, ink: Ink, opacity: f32, masks: Vec<u32>, text: bool = false
+    /// For styles: what kind of thing it is, which sheet it belongs to, and whether the style leaves it alone.
+    kind: Kind = Kind.Area
+    sheet: u32 = 0
+    plain: bool = false
+}
+/// An area with an outline of its own, a line, the stroke around an area, or letters.
+@derive(Copy, Eq) enum Kind { Area, Line, Stroke, Text }
+
+/// What parts have when their line does not say it.
+struct Look {
+    fill: Option<Value> = Option.None
+    stroke: Option<Value> = Option.None
+    width: f64 = 1.0
+    join: Join = Join.Miter
+    cap: Cap = Cap.Butt
+    dash: Vec<f64> = []
+    /// Where a stroke lies: 0 on the edge, 1 inside, 2 outside.
+    edge: u32 = 0
+    opacity: f64 = 1.0
+    font: u32 = ui.SANS
+    size: f64 = 12.0
+    /// `art=none`: the style leaves these alone.
+    plain: bool = false
+}
+/// One picture to paint: its shapes by number.
+struct Page { name: str, no: u32, w: f64, h: f64, view: [f64; 4], pivot: [f64; 2], shapes: Vec<u32> }
+
+struct Builder {
+    name: str = ""
+    /// The files of the recipe. Each name below stands with the number of its file: a line sees those of its own and of the files that it uses.
+    from: model.Recipe = model.Recipe {}
+    vars: Vec<(str, Value, u32)> = []
+    palette: Vec<(str, Value, u32)> = []
+    /// Words that a file gave to a param of another: the word, from which file, to which.
+    lent: Vec<(str, u32, u32)> = []
+    /// Lines `color` of used files whose colour was set from outside.
+    fixed: Vec<u32> = []
+    /// The look that a recipe starts with, and with their seeds those that the `style` lines of used files made for their shapes.
+    fresh: Look = Look {}
+    looks: Vec<(u32, Look, u32)> = []
+    symbols: Vec<model.Line> = []
+    errors: Vec<str> = []
+    notes: Vec<str> = []
+    /// Lines that a note was made for, each kind once.
+    noted: Vec<(u32, u32)> = []
+    fonts: ui.Fonts
+    draws: u32 = 0
+    seed: u32 = 1
+    // Where new parts go.
+    form: Form = Form {}
+    look: Look = Look {}
+    masks: Vec<u32> = []
+    /// Pixels of one unit, and of one unit of the shape that is being made.
+    scale: f64 = 1.0
+    grain: f64 = 1.0
+    // What there is so far.
+    shapes: Vec<Shape> = []
+    areas: Vec<Mask> = []
+    /// Names of parts and the shapes they made, for `cut`.
+    names: Vec<(str, u64, u64)> = []
+    /// Where the names of this picture begin.
+    own: u64 = 0
+    pages: Vec<Page> = []
+    /// Shapes outside of frames: they lie under what the frames after them hold.
+    under: Vec<u32> = []
+    /// In a frame, the first shape of it.
+    inside: bool = false
+    /// What the line `picture` says.
+    base: Page
+    /// Pixels of `--with size=…`, which count before those of the recipe.
+    forced: Option<[f64; 2]> = Option.None
+    pixels: f64 = 0.0
+    points: u64 = 0
+    depth: u32 = 0
+    ran: u32 = 0
+    copied: u64 = 0
+    // The style, and the sheet that new shapes belong to: those of one sheet and colour have one outline.
+    art: Option<style.Art> = Option.None
+    v: style.Values = style.Values {}
+    sheet: u32 = 0
+    sheets: u32 = 0
+    /// What the picture shows, of the frame that is being made.
+    view: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+}
+/// What a block puts back at its end.
+struct Place { form: Form, look: Look, masks: u64, vars: u64, palette: u64, sheet: u32 }
+fn Builder.save(b: Builder) -> Place { Place { form: b.form, look: b.look.clone(), masks: b.masks.len(), vars: b.vars.len(), palette: b.palette.len(), sheet: b.sheet } }
+fn Builder.back(mut b: Builder, move p: Place) {
+    b.form = p.form
+    b.look = move p.look
+    b.masks.truncate(p.masks)
+    b.vars.truncate(p.vars)
+    b.palette.truncate(p.palette)
+    b.sheet = p.sheet
+}
+fn Builder.note(mut b: Builder, no: u32, kind: u32, text: str) {
+    if b.noted.contains((no, kind)) || b.notes.len() >= 40 { return }
+    b.noted.push((no, kind))
+    b.notes.push(if no > 0 { "${model.place(no)}: ${text}" } else { text.clone() })
+}
+
+fn Builder.run(mut b: Builder, lines: [model.Line]) {
+    let taken = true
+    for l in lines {
+        if b.errors.len() >= MAX_ERRORS || b.ran > MAX_RUN { return }
+        b.ran += 1
+        if b.ran > MAX_RUN {
+            b.errors.push("${model.place(l.no)}: the recipe has run ${MAX_RUN} lines and is not done; use fewer copies inside copies")
+            return
+        }
+        if l.verb == "else" {
+            if !taken { b.run(l.body) }
+            continue
+        }
+        if l.verb == "if" {
+            let v = try { b.eval(l.args[0].value, l.no)? } catch { model.Bad { text } => {
+                b.errors.push(text.clone())
+                Value.Num { v: 0.0 }
+            } }
+            taken = if v is .Num { v: x } { x != 0.0 } else { true }
+            if taken { b.run(l.body) }
+            continue
+        }
+        b.line(l) catch { model.Bad { text } => b.errors.push(text.clone()) }
+    }
+}
+fn Builder.args(mut b: Builder, l: model.Line) -> Args fails { model.Bad } {
+    let a = Args { no: l.no, what: if l.shape.is_empty() { l.verb.clone() } else { l.shape.clone() }, items: [], used: [] }
+    for x in l.args {
+        // x and y name an axis there, even when the recipe has variables of that name.
+        let axis = x.key == "flip" || x.key.is_empty() && l.verb == "mirror"
+        if axis { if x.value is .Name { v } { if v == "x" || v == "y" {
+            a.items.push((x.key.clone(), .Word { v: v.clone() }))
+            a.used.push(false)
+            continue
+        } } }
+        a.items.push((x.key.clone(), b.eval(x.value, l.no)?))
+        a.used.push(false)
+    }
+    a
+}
+fn Builder.line(mut b: Builder, l: model.Line) fails { model.Bad } {
+    let v = l.verb
+    if v == "picture" || v == "param" || v == "bad" { return }
+    if v == "let" || v == "color" {
+        if l.args.len() != 1 { fail model.fault(l.no, "write `${v} NAME = VALUE`, with the whole calculation in brackets if it has spaces") }
+        if b.fixed.contains(l.no) { return }
+        let x = b.eval(l.args[0].value, l.no)?
+        let file = model.file_of(l.no)
+        if v == "color" { b.palette.push((l.name.clone(), b.pigment(x, l.no)?, file)) } else { b.vars.push((l.name.clone(), move x, file)) }
+        return
+    }
+    if v == "shape" {
+        b.symbols.push(l.clone())
+        return
+    }
+    if v == "style" {
+        let a = b.args(l)?
+        // That of a used file is for the shapes of that file.
+        let far = model.file_of(l.no) > 0 && b.depth == 0
+        let was = (b.look.clone(), b.seed)
+        if far {
+            b.look = b.fresh.clone()
+            b.seed = 1
+            let _ = b.wear(model.file_of(l.no))
+        }
+        b.seed = std.f64.clamp(a.key("seed", b.seed.to_f64())?, 0.0, 4.0e9).to_u32()
+        let k = b.dress(mut a, true)?
+        k.size = tall(mut a, k.size)?
+        a.finish()?
+        b.look = move k
+        if far {
+            b.looks.push((model.file_of(l.no), b.look.clone(), b.seed))
+            b.look = move was.0
+            b.seed = was.1
+        }
+        return
+    }
+    if v == "part" { return b.part(l)? }
+    if v == "cut" { return b.punch(l)? }
+    let keep = b.save()
+    let r = try { b.copies(l)? }
+    b.back(move keep)
+    if r is .Err(e) { fail e }
+}
+
+/// Takes the look and the seed that the `style` lines of this file made; false when it has none.
+fn Builder.wear(mut b: Builder, file: u32) -> bool {
+    let i = b.looks.len()
+    while i > 0 {
+        i -= 1
+        if b.looks[i].0 != file { continue }
+        b.look = b.looks[i].1.clone()
+        b.seed = b.looks[i].2
+        return true
+    }
+    false
+}
+/// Reads at, turn, scale, flip and about.
+fn placed(mut a: Args) -> Form fails { model.Bad } {
+    let at = a.two("at", [0.0, 0.0])?
+    let about = a.two("about", [0.0, 0.0])?
+    let turn = a.key("rot", 0.0)?
+    turn = a.key("turn", turn)?
+    let k = a.two("scale", [1.0, 1.0])?
+    if k[0] == 0.0 || k[1] == 0.0 { fail model.fault(a.no, "scale cannot be 0") }
+    if a.word("flip") is .Some(w) { if w == "x" { k[0] = -k[0] } else if w == "y" { k[1] = -k[1] } else { fail model.fault(a.no, "flip is x (left and right change places) or y (up and down)") } }
+    let m = shift(at[0], at[1])
+    if about[0] != 0.0 || about[1] != 0.0 { m = m.mul(shift(about[0], about[1])) }
+    m = m.mul(turned(turn)).mul(Form { a: k[0], d: k[1] })
+    if about[0] != 0.0 || about[1] != 0.0 { m = m.mul(shift(-about[0], -about[1])) }
+    if !(m.a.is_finite() && m.b.is_finite() && m.c.is_finite() && m.d.is_finite() && m.x.is_finite() && m.y.is_finite()) { fail model.fault(a.no, "this place is far too large a number") }
+    m
+}
+fn is_ink(b: Builder, v: Value, no: u32) -> bool {
+    match v {
+        Value.Blend { .. } => true
+        Value.Text { v: t } => t.starts_with("#")
+        Value.Word { v: w } => b.painted(w, no).is_some() || (try { b.tone(v, no)? }) is .Ok(_)
+        _ => false
+    }
+}
+/// A colour or gradient; nothing for `none`.
+fn Builder.ink_of(b: Builder, v: Value, no: u32) -> Option<Value> fails { model.Bad } {
+    if v is .Blend { .. } { return .Some(v.clone()) }
+    if b.blend_of(v, no) is .Some(p) { return .Some(p) }
+    let c = b.tone(v, no)?
+    if c.a <= 0.0 { .None } else { .Some(.Text { v: c.hex() }) }
+}
+/// The look of a line: what it says, and else what the lines around it say. `keep`: a fill stays when only a stroke is named.
+fn Builder.dress(mut b: Builder, mut a: Args, keep: bool) -> Look fails { model.Bad } {
+    let k = b.look.clone()
+    if a.word("art") is .Some(w) {
+        if w != "none" { fail model.fault(a.no, "a drawing has one style, named at its top level with `style art=${model.brief(w)}`; here only art=none can stand, which leaves these shapes as they are") }
+        k.plain = true
+    }
+    let fill = a.find("fill")
+    // A bare colour is the fill, that of a line its stroke.
+    for i in 0..a.items.len() { if !a.used[i] && a.items[i].0.is_empty() && is_ink(b, a.items[i].1, a.no) {
+        a.used[i] = true
+        if fill is .None { fill = .Some(i) }
+    } }
+    let stroke = a.find("stroke")
+    if a.what == "line" && stroke is .None && fill is .Some(i) && a.items[i].0.is_empty() {
+        stroke = fill
+        fill = .None
+    }
+    if stroke is .Some(i) {
+        k.stroke = b.ink_of(a.items[i].1, a.no)?
+        if !keep { k.fill = .None }
+    }
+    if fill is .Some(i) { k.fill = b.ink_of(a.items[i].1, a.no)? } else if !keep && k.fill is .None && k.stroke is .None && a.what != "line" { k.fill = .Some(.Text { v: b.inkling() }) }
+    if a.what == "line" && !keep {
+        if fill is .None { k.fill = .None }
+        if k.stroke is .None { k.stroke = .Some(.Text { v: b.inkling() }) }
+    }
+    k.width = a.key("width", k.width)?
+    if k.width < 0.0 { fail model.fault(a.no, "width cannot be negative") }
+    if a.word("join") is .Some(w) { k.join = if w == "miter" || w == "sharp" { .Miter } else if w == "round" { .Round } else if w == "bevel" { .Bevel } else { fail model.fault(a.no, "join is miter, round or bevel") } }
+    if a.word("cap") is .Some(w) { k.cap = if w == "butt" { .Butt } else if w == "round" { .Round } else if w == "square" { .Square } else { fail model.fault(a.no, "cap is butt, round or square") } }
+    if a.word("edge") is .Some(w) { k.edge = if w == "middle" { 0 } else if w == "inside" { 1 } else if w == "outside" { 2 } else { fail model.fault(a.no, "edge is middle, inside or outside: where the stroke lies") } }
+    if a.has("dash") {
+        k.dash = a.nums("dash")?
+        let sum: f64 = 0.0
+        for d in k.dash { sum += if d < 0.0 { -1.0e40 } else { d } }
+        if k.dash.len() > 16 || sum < 0.0 { fail model.fault(a.no, "dash is up to 16 lengths, drawn and left out in turn, such as dash=(6, 3)") }
+        if sum == 0.0 { k.dash = [] }
+        if k.dash.len() % 2 == 1 { for i in 0..k.dash.len() { k.dash.push(k.dash[i]) } }
+    }
+    k.opacity = k.opacity * std.f64.clamp(a.key("opacity", 1.0)?, 0.0, 1.0)
+    if a.word("font") is .Some(w) {
+        let all = FONTS.split(" ")
+        let at = [i.to_u32() for i in 0..all.len() if all[i] == w]
+        if at.len() == 0 { fail model.fault(a.no, "there is no font `${model.brief(w)}`${model.meant(w, all)}") }
+        k.font = at[0]
+    }
+    k
+}
+
+/// One round of a block: its own names, its own place.
+fn Builder.once(mut b: Builder, l: model.Line, m: Form, vars: [(str, f64)]) {
+    let keep = b.save()
+    b.form = b.form.mul(m)
+    for v in vars { if !v.0.is_empty() { b.vars.push((v.0.clone(), .Num { v: v.1 }, model.file_of(l.no))) } }
+    b.run(l.body)
+    b.back(move keep)
+}
+fn Builder.copies(mut b: Builder, l: model.Line) fails { model.Bad } {
+    let v = l.verb
+    if l.body.len() == 0 { fail model.fault(l.no, "`${v}` needs indented lines below it") }
+    let a = b.args(l)?
+    if v == "frame" { return b.frame(l, mut a)? }
+    if v == "group" {
+        let m = placed(mut a)?
+        let k = b.dress(mut a, true)?
+        k.size = tall(mut a, k.size)?
+        a.finish()?
+        b.form = b.form.mul(m)
+        b.look = move k
+        b.sheets += 1
+        b.sheet = b.sheets
+        let first = b.shapes.len()
+        b.run(l.body)
+        b.names.push((l.name.clone(), first, b.shapes.len()))
+        return
+    }
+    if v == "clip" {
+        // `clip circle 20`: the first word is the shape.
+        if a.items.len() == 0 || !(a.items[0].1 is .Word { .. }) { fail model.fault(l.no, "write `clip SHAPE …` with the lines that it cuts off below it, such as `clip circle 20 at=(30,30)`") }
+        a.what = plain(a.items[0].1) ?? ""
+        a.used[0] = true
+        let (loops, holes) = b.border(mut a)?
+        b.masks.push(b.area(l.no, loops, holes, false)?)
+        b.run(l.body)
+        return
+    }
+    if v == "mirror" {
+        let ax = ""
+        for i in 0..a.items.len() { if ax.is_empty() && a.items[i].0.is_empty() { if a.items[i].1 is .Word { v: w } {
+            a.used[i] = true
+            ax = w.clone()
+        } } }
+        if ax != "x" && ax != "y" { fail model.fault(l.no, "write `mirror x at=50`: the lines, and once more with left and right changed around x=50; or `mirror y`") }
+        let at = a.key("at", 0.0)?
+        a.finish()?
+        b.once(l, Form {}, [])
+        b.once(l, if ax == "x" { Form { a: -1.0, x: at * 2.0 } } else { Form { d: -1.0, y: at * 2.0 } }, [])
+        return
+    }
+    let count = whole(a.num("count", 0.0)?, l)?
+    if v == "repeat" {
+        let end = a.num("to", -1.0)?
+        let from: f64 = 0.0
+        if a.has("to") || l.args.len() > 1 && l.args[1].key.is_empty() {
+            from = count
+            count = std.f64.max(whole(end, l)? - from, 0.0)
+        }
+        a.finish()?
+        for i in 0..count.to_u32() { b.once(l, Form {}, [(l.name.clone(), i.to_f64() + from)]) }
+        return
+    }
+    let at = a.two("at", [0.0, 0.0])?
+    if v == "ring" {
+        let r = a.key("r", 0.0)?
+        let turn = a.key("turn", 360.0)?
+        let start = a.key("start", 0.0)?
+        let stand = a.key("upright", 0.0)? != 0.0
+        a.finish()?
+        let gaps = if turn.abs() >= 359.9 { count } else { std.f64.max(count - 1.0, 1.0) }
+        for i in 0..count.to_u32() {
+            let q = turned(start + turn * i.to_f64() / gaps)
+            // The first copy lies above the middle.
+            let m = shift(at[0], at[1]).mul(q).mul(shift(0.0, -r))
+            if stand { m = shift(m.x, m.y) }
+            b.once(l, m, [(l.name.clone(), i.to_f64())])
+        }
+        return
+    }
+    // A row, or a grid of rows.
+    let high: f64 = 1.0
+    if v == "grid" { high = whole(a.num("rows", count)?, l)? }
+    let step = a.nums("step")?
+    if step.len() == 0 || step.len() > 2 { fail model.fault(l.no, if v == "row" { "a row needs the way from one copy to the next: `row i 5 step=20` or step=(20, 5)" } else { "a grid needs the way from one copy to the next: `grid i 4 3 step=(20, 30)`" }) }
+    if step.len() == 1 { step.push(if v == "grid" { step[0] } else { 0.0 }) }
+    let middle = a.key("center", 0.0)? != 0.0
+    a.finish()?
+    if v == "row" {
+        let off = if middle { (count - 1.0) * 0.5 } else { 0.0 }
+        for i in 0..count.to_u32() {
+            let k = i.to_f64() - off
+            b.once(l, shift(at[0] + step[0] * k, at[1] + step[1] * k), [(l.name.clone(), i.to_f64())])
+        }
+        return
+    }
+    let (ox, oy) = if middle { ((count - 1.0) * 0.5, (high - 1.0) * 0.5) } else { (0.0f64, 0.0f64) }
+    for j in 0..high.to_u32() { for i in 0..count.to_u32() {
+        let (x, y) = (i.to_f64(), j.to_f64())
+        b.once(l, shift(at[0] + step[0] * (x - ox), at[1] + step[1] * (y - oy)), [(l.name.clone(), y * count + x), ("col", x), ("row", y)])
+    } }
+}
+fn whole(v: f64, l: model.Line) -> f64 fails { model.Bad } {
+    if v < 0.0 || v > 2000.0 { fail model.fault(l.no, "${l.verb} can make 0 to 2000 copies, not ${digits(v)}") }
+    v.floor()
+}
+
+/// Reads size, view and pivot of a picture over those of `p`.
+fn Builder.canvas(mut b: Builder, mut a: Args, p: Page, name: str) -> Page fails { model.Bad } {
+    let g = Page { name: name.clone(), no: a.no, w: p.w, h: p.h, view: p.view, pivot: p.pivot, shapes: [] }
+    let v = a.nums("view")?
+    if v.len() > 0 {
+        if v.len() == 1 { v.push(v[0]) }
+        if v.len() == 2 { v = [0.0, 0.0, v[0], v[1]] }
+        if v.len() != 4 { fail model.fault(a.no, "view is (WIDTH, HEIGHT) or (LEFT, TOP, WIDTH, HEIGHT), in the recipe's own units") }
+        if !(v[2] > 0.0 && v[3] > 0.0) || v[2] > 1.0e6 || v[3] > 1.0e6 || v[2] < 0.001 || v[3] < 0.001 || v[0].abs() > 1.0e6 || v[1].abs() > 1.0e6 { fail model.fault(a.no, "the width and height of a view are from 0.001 to 1000000 units") }
+        g.view = [v[0], v[1], v[2], v[3]]
+        g.pivot = [v[0] + v[2] * 0.5, v[1] + v[3] * 0.5]
+        g.w = v[2]
+        g.h = v[3]
+    }
+    let s = a.nums("size")?
+    // One number is the width; the height follows from the view.
+    if b.forced is .Some(f) { s = if f[1] == 0.0 { [f[0]] } else { [f[0], f[1]] } }
+    if s.len() > 2 { fail model.fault(a.no, "size is the picture's width in pixels, or (WIDTH, HEIGHT)") }
+    if s.len() > 0 {
+        g.w = s[0]
+        g.h = if s.len() > 1 { s[1] } else { s[0] * g.view[3] / g.view[2] }
+    }
+    g.w = std.f64.max(std.f64.round(g.w), 0.0)
+    g.h = std.f64.max(std.f64.round(g.h), if g.w > 0.0 && s.len() == 1 { 1.0 } else { 0.0 })
+    if g.w < 1.0 || g.h < 1.0 || g.w > MAX_SIDE || g.h > MAX_SIDE { fail model.fault(a.no, "a picture has 1 to ${digits(MAX_SIDE)} pixels on each side, not ${digits(g.w)} x ${digits(g.h)}; write size=WIDTH") }
+    let at = a.two("pivot", g.pivot)?
+    g.pivot = at
+    g
+}
+fn Page.scale(p: Page) -> f64 { std.f64.min(p.w / p.view[2], p.h / p.view[3]) }
+fn Builder.frame(mut b: Builder, l: model.Line, mut a: Args) fails { model.Bad } {
+    if b.inside { fail model.fault(l.no, "a frame cannot stand in another frame") }
+    let parts: Vec<str> = []
+    for i in 0..a.items.len() { if a.items[i].0.is_empty() {
+        a.used[i] = true
+        let .Some(w) = plain(a.items[i].1) else { fail model.fault(l.no, "a frame's name is made of words, numbers and texts, not of ${describe(a.items[i].1)}") }
+        parts.push(w)
+    } }
+    let name = std.text.join(parts, "-")
+    if name.is_empty() { fail model.fault(l.no, "a frame needs a name, such as `frame back` or `frame suit rank`") }
+    if name.len() > 200 { fail model.fault(l.no, "a frame's name has more than 200 letters") }
+    for c in name.chars() {
+        let k: u32 = c
+        if k < 32 || k == 127 { fail model.fault(l.no, "a frame's name must be one line of plain letters") }
+    }
+    for p in b.pages { if p.name == name { fail model.fault(l.no, "there are two frames `${model.brief(name)}`, the first from ${model.place(p.no)}; each needs a name of its own, such as `frame suit rank` in repeats") } }
+    if b.pages.len() >= MAX_FRAMES { fail model.fault(l.no, "a recipe has at most ${MAX_FRAMES} frames") }
+    let g = b.canvas(mut a, b.base, name)?
+    a.finish()?
+    b.room(g, l.no)?
+    // A frame is a picture of its own: nothing around it moves or clips it.
+    b.form = Form {}
+    let around = std.mem.take(mut b.masks)
+    let (first, scale) = (b.shapes.len(), b.scale)
+    b.scale = g.scale()
+    b.inside = true
+    b.view = g.view
+    b.own = b.names.len()
+    g.shapes = b.under.clone()
+    b.run(l.body)
+    for i in first..b.shapes.len() { g.shapes.push(i.to_u32()) }
+    b.names.truncate(b.own)
+    b.own = 0
+    b.inside = false
+    b.view = b.base.view
+    b.scale = scale
+    b.masks = move around
+    b.pages.push(move g)
+}
+fn Builder.room(mut b: Builder, g: Page, no: u32) fails { model.Bad } {
+    b.pixels += g.w * g.h
+    if b.pixels > MAX_PIXELS { fail model.fault(no, "all pictures together have more than ${digits(MAX_PIXELS)} pixels; make them smaller or fewer") }
+}
+
+priv fn Builder.area(mut b: Builder, no: u32, move loops: Loops, holes: bool, out: bool) -> u32 fails { model.Bad } {
+    b.weigh(no, loops)?
+    b.areas.push(Mask { loops, holes, out })
+    (b.areas.len() - 1).to_u32()
+}
+fn Builder.weigh(mut b: Builder, no: u32, l: Loops) fails { model.Bad } {
+    b.points += l.count()
+    if b.points > MAX_POINTS { fail model.fault(no, "the recipe has more than ${MAX_POINTS} corners; use fewer copies, or longer dashes") }
+}
+/// The outline that a clip or cut names, at its place.
+fn Builder.border(mut b: Builder, mut a: Args) -> (Loops, bool) fails { model.Bad } {
+    for w in b.symbols { if w.name == a.what { fail model.fault(a.no, "`${model.brief(a.what)}` is a shape of your own; clip and cut take one of ${SHAPES.replace(" ", ", ")}") } }
+    let m = b.form.mul(placed(mut a)?)
+    b.grain = b.scale * m.size()
+    let (loops, holes) = if a.what == "text" {
+        let t = b.words(mut a)?
+        let k = b.look.clone()
+        (b.written(mut a, k, t)?, false)
+    } else { b.shape(mut a)? }
+    a.finish()?
+    loops.through(m)
+    (loops, holes)
+}
+/// `cut badge: circle 5 at=(3,0)`: takes an area away from a part or group that is there already.
+fn Builder.punch(mut b: Builder, l: model.Line) fails { model.Bad } {
+    let i = b.names.len()
+    let found: Option<u64> = .None
+    while i > b.own && found is .None {
+        i -= 1
+        if b.names[i].0 == l.name { found = .Some(i) }
+    }
+    let .Some(k) = found else {
+        let known: Vec<str> = []
+        for q in b.names[b.own..b.names.len()] { if !known.contains(q.0) { known.push(q.0.clone()) } }
+        fail model.fault(l.no, "there is no part `${model.brief(l.name)}`${if known.len() == 0 { " yet; parts must come before the lines that cut them" } else { model.meant(l.name, known) }}")
+    }
+    let a = b.args(l)?
+    let (loops, holes) = b.border(mut a)?
+    let area = b.area(l.no, loops, holes, true)?
+    for s in b.names[k].1..b.names[k].2 { b.shapes[s].masks.push(area) }
+}
+fn Builder.part(mut b: Builder, l: model.Line) fails { model.Bad } {
+    let a = b.args(l)?
+    let first = b.shapes.len()
+    for i in 0..b.symbols.len() {
+        // The one defined last counts.
+        let k = b.symbols.len() - 1 - i
+        if b.symbols[k].name != l.shape || !b.from.sees(model.file_of(l.no), model.file_of(b.symbols[k].no)) { continue }
+        // A shape of the recipe's own: a group with its settings as variables.
+        b.depth += 1
+        if b.depth > 12 {
+            b.depth -= 1
+            fail model.fault(l.no, "`${model.brief(l.shape)}` is built from itself without end")
+        }
+        let def = b.symbols[k].clone()
+        let keep = b.save()
+        let seed = b.seed
+        if model.file_of(def.no) != model.file_of(l.no) {
+            let (opacity, plain) = (b.look.opacity, b.look.plain)
+            if b.wear(model.file_of(def.no)) {
+                b.look.opacity *= opacity
+                b.look.plain = b.look.plain || plain
+            }
+        }
+        let r = try { b.instance(def, mut a)? }
+        b.depth -= 1
+        b.seed = seed
+        b.back(move keep)
+        if r is .Err(e) { fail e }
+        b.names.push((l.name.clone(), first, b.shapes.len()))
+        return
+    }
+    let words = l.shape == "text"
+    let m = b.form.mul(placed(mut a)?)
+    b.grain = b.scale * m.size()
+    let k = Look {}
+    let plain = b.look.plain
+    if a.word("art") is .Some(_) { b.look.plain = true }
+    let (loops, holes) = if words {
+        // Its text comes first and is no colour, even when it is the word `red`.
+        let t = b.words(mut a)?
+        k = b.dress(mut a, false)?
+        (b.written(mut a, k, t)?, false)
+    } else {
+        let s = b.shape(mut a)?
+        k = b.dress(mut a, false)?
+        if b.v.corner > 0.0 && !k.plain && b.rounds(mut a, s.0, m) {
+            let q = s.0.box()
+            let r = std.f64.min(q[2] - q[0], q[3] - q[1]) * b.v.corner.to_f64()
+            s.0 = soften(s.0.pts, r, b.round(r))
+        }
+        s
+    }
+    b.look.plain = plain
+    a.finish()?
+    if b.shapes.len() + 2 > MAX_SHAPES { fail model.fault(l.no, "the recipe has more than ${MAX_SHAPES} shapes; use fewer copies") }
+    let box = loops.box()
+    let place = Loops { pts: loops.pts.clone(), ends: loops.ends.clone() }
+    place.through(m)
+    let own: Option<u32> = .None
+    if k.stroke is .Some(_) && k.edge > 0 && a.what != "line" { own = .Some(b.area(l.no, Loops { pts: place.pts.clone(), ends: place.ends.clone() }, holes, k.edge == 2)?) }
+    if k.fill is .Some(f) {
+        b.push(l.no, place, holes, inked(f, box, m), k.opacity, b.masks.clone(), words)?
+        b.mark(if words { .Text } else { .Area }, k.plain)
+    }
+    if k.stroke is .Some(f) && k.width > 0.0 {
+        let q = b.stroke(l.no, loops, k, a)?
+        q.through(m)
+        let masks = b.masks.clone()
+        if own is .Some(i) { masks.push(i) }
+        b.push(l.no, q, false, inked(f, box, m), k.opacity, masks, words)?
+        b.mark(if words { .Text } else if k.fill is .Some(_) { .Stroke } else { .Line }, k.plain)
+    }
+    b.names.push((l.name.clone(), first, b.shapes.len()))
+}
+fn Builder.push(mut b: Builder, no: u32, move loops: Loops, holes: bool, move ink: Ink, opacity: f64, move masks: Vec<u32>, text: bool) fails { model.Bad } {
+    b.weigh(no, loops)?
+    if !b.inside { b.under.push(b.shapes.len().to_u32()) }
+    b.shapes.push(Shape { no, loops, holes, ink, opacity: opacity.to_f32(), masks, text })
+}
+/// What a style wants to know of the shape made last.
+fn Builder.mark(mut b: Builder, kind: Kind, plain: bool) {
+    let i = b.shapes.len() - 1
+    b.shapes[i].kind = kind
+    b.shapes[i].plain = plain
+    b.shapes[i].sheet = b.sheet
+}
+fn Builder.instance(mut b: Builder, def: model.Line, mut a: Args) fails { model.Bad } {
+    let set: Vec<(str, Value)> = []
+    let words: Vec<(str, u32, u32)> = []
+    let (here, there) = (model.file_of(a.no), model.file_of(def.no))
+    for d in def.args {
+        if d.key.is_empty() { fail model.fault(def.no, "write the settings of a shape as NAME=VALUE, such as `shape ${model.brief(def.name)} r=10`") }
+        // By name, else the next value without one.
+        let v = if a.next(d.key) is .Some(i) {
+            if here != there { words_in(a.items[i].1, here, there, mut words) }
+            a.items[i].1.clone()
+        } else { b.eval(d.value, def.no)? }
+        set.push((d.key.clone(), move v))
+    }
+    let m = placed(mut a)?
+    let k = b.dress(mut a, true)?
+    a.finish()?
+    b.form = b.form.mul(m)
+    b.look = move k
+    b.sheets += 1
+    b.sheet = b.sheets
+    for v in move set { b.vars.push((v.0.clone(), v.1.clone(), there)) }
+    // A colour of the caller keeps its meaning in the other file.
+    for w in words { if b.painted(w.0, a.no) is .Some(v) { b.palette.push((w.0.clone(), v, there)) } }
+    b.run(def.body)
+}
+/// Colour or gradient of a shape with this box, at this place.
+fn inked(v: Value, box: [f64; 4], m: Form) -> Ink {
+    let .Blend { stops, angle, round } = v else {
+        let c = if v is .Text { v: t } { ui.Color.parse(t) ?? ui.BLACK } else { ui.BLACK }
+        return Ink { stops: [Stop { t: 0.0, color: c }] }
+    }
+    let (w, h) = (std.f64.max((box[2] - box[0]) * 0.5, 1.0e-9), std.f64.max((box[3] - box[1]) * 0.5, 1.0e-9))
+    let (cx, cy) = (box[0] + w, box[1] + h)
+    // From the recipe's units back into those of the shape.
+    let det = m.a * m.d - m.b * m.c
+    let (a, c, k, d) = (m.d / det, -m.c / det, -m.b / det, m.a / det)
+    if round is .Some(p) {
+        let (x, y) = m.at(box[0] + w * 2.0 * p[0], box[1] + h * 2.0 * p[1])
+        return Ink { stops: stops.clone(), kind: 2, m: Form { a: a / w, c: c / w, b: k / h, d: d / h }, x, y }
+    }
+    let q = turned(angle)
+    let far = (q.a.abs() * w + q.b.abs() * h) * 2.0
+    let (x, y) = m.at(cx, cy)
+    Ink { stops: stops.clone(), kind: 1, m: Form { a: (q.a * a + q.b * k) / far, c: (q.a * c + q.b * d) / far }, x, y }
+}
+/// Pieces for a quarter of a circle of this radius, so that its corners cannot be seen.
+fn Builder.round(b: Builder, r: f64) -> u32 {
+    let n = std.f64.clamp(((r * b.grain).sqrt() * 4.0).ceil(), 3.0, 160.0).to_u32()
+    if b.v.facets == 0 || b.look.plain { n } else { std.num.min(n, std.num.max((b.v.facets + 1) / 4, 1)) }
+}
+
+/// The outline of a built-in shape around its own middle, and whether crossing loops leave holes.
+fn Builder.shape(mut b: Builder, mut a: Args) -> (Loops, bool) fails { model.Bad } {
+    let s = a.what.clone()
+    let soft = a.nums("round")?
+    let flat = if s == "rect" || s == "box" { a.nums("bevel")? } else { [] }
+    if [x for x in soft if x < 0.0].len() + [x for x in flat if x < 0.0].len() > 0 { fail model.fault(a.no, "round and bevel cannot be negative") }
+    if s == "rect" || s == "box" {
+        let cut = flat.len() > 0
+        let r = if cut { flat } else { soft }
+        if r.len() == 0 { r = [0.0] }
+        if r.len() == 1 { r = [r[0], r[0], r[0], r[0]] }
+        if r.len() != 4 { fail model.fault(a.no, "round takes one number, or four from the top left on clockwise") }
+        let n = b.round(std.f64.max(std.f64.max(r[0], r[1]), std.f64.max(r[2], r[3])))
+        if a.has("from") || a.has("to") {
+            // Corner to corner instead of a size and a middle.
+            let (p, q) = (a.two("from", [0.0, 0.0])?, a.two("to", [0.0, 0.0])?)
+            let l = block((q[0] - p[0]).abs(), (q[1] - p[1]).abs(), [r[0], r[1], r[2], r[3]], cut, n)
+            l.through(shift((p[0] + q[0]) * 0.5, (p[1] + q[1]) * 0.5))
+            return (l, false)
+        }
+        let .Some(z) = a.sizes("size")? else { fail model.fault(a.no, "${s} needs its size, such as `${s} (20, 10)`, or two corners, from=(0,0) to=(20,10)") }
+        return (block(z[0], z[1], [r[0], r[1], r[2], r[3]], cut, n), false)
+    }
+    if s == "circle" || s == "ellipse" {
+        let z: [f64; 2] = [0.0, 0.0]
+        if s == "circle" {
+            let r = a.num("r", -1.0)?
+            z = [r, r]
+        } else { z = a.sizes("r")? ?? [-1.0, -1.0] }
+        if z[0] < 0.0 { fail model.fault(a.no, if s == "circle" { "circle needs its radius, such as `circle 5`" } else { "ellipse needs its two radii, such as `ellipse (8, 5)`" }) }
+        return (oval(z[0], z[1], b.round(std.f64.max(z[0], z[1]))), false)
+    }
+    let r = if soft.len() > 0 { soft[0] } else { 0.0 }
+    if s == "line" {
+        let p: Vec<f64> = []
+        if a.has("from") || a.has("to") {
+            let (f, t) = (a.two("from", [0.0, 0.0])?, a.two("to", [0.0, 0.0])?)
+            p = [f[0], f[1], t[0], t[1]]
+        } else { p = a.points("points")? ?? [] }
+        if p.len() < 4 { fail model.fault(a.no, "line needs from=(0,0) to=(10,0), or points=[(0,0), (5,5), (10,0)]") }
+        let l = Loops { pts: p }
+        a.open = a.key("closed", 0.0)? == 0.0
+        if a.key("smooth", 0.0)? != 0.0 { l.pts = curve(l.pts, !a.open, b.round(reach(l.pts))) }
+        l.end()
+        return (l, false)
+    }
+    if s == "polygon" {
+        if a.find("points") is .Some(_) || [true for q in a.items if q.0.is_empty() && q.1 is .List { .. }].len() > 0 {
+            let p = a.points("points")? ?? []
+            if p.len() < 6 { fail model.fault(a.no, "polygon needs three points or more") }
+            return (soften(p, r, b.round(r)), false)
+        }
+        let n = a.num("sides", 0.0)?
+        let z = a.num("r", -1.0)?
+        if n < 3.0 || n > 1000.0 || z < 0.0 { fail model.fault(a.no, "polygon needs 3 to 1000 sides and a radius, such as `polygon 6 10`, or points, `polygon [(0,0), (10,0), (5,8)]`") }
+        return (soften(spokes(n.floor(), z, z), r, b.round(r)), false)
+    }
+    if s == "star" {
+        let n = a.num("points", 0.0)?
+        let z = a.num("r", -1.0)?
+        let i = a.num("inner", z * 0.45)?
+        if n < 2.0 || n > 1000.0 || z < 0.0 || i < 0.0 { fail model.fault(a.no, "star needs 2 to 1000 points and a radius, such as `star 5 10`, and the inner radius if you like: `star 5 10 4`") }
+        return (soften(spokes(n.floor() * 2.0, z, i), r, b.round(r)), false)
+    }
+    if s == "path" {
+        let text = a.word("path")
+        for i in 0..a.items.len() { if text is .None && !a.used[i] && a.items[i].0.is_empty() { if a.items[i].1 is .Text { v } { if !v.starts_with("#") {
+            a.used[i] = true
+            text = .Some(v.clone())
+        } } } }
+        let .Some(d) = text else { fail model.fault(a.no, "path needs its drawing, such as `path \"M0 0 L10 0 Q10 10 0 10 Z\"`; the letters are those of SVG") }
+        let holes = a.key("holes", 0.0)? != 0.0
+        if d.len() > 100000 { fail model.fault(a.no, "a path has more than 100000 letters") }
+        // First roughly, to see how large it is, then as fine as the picture needs.
+        let rough = strokes(d, 4, a.no)?
+        let l = Loops {}
+        a.open = false
+        for t in strokes(d, std.num.max(b.round(spread(rough) * 0.5), if b.v.facets == 0 || b.look.plain { 6 } else { 2 }), a.no)? {
+            if !t.closed { a.open = true }
+            for p in t.pts { l.point(p.x.to_f64(), p.y.to_f64()) }
+            l.end()
+            a.loose.push(!t.closed)
+        }
+        if l.count() < 2 { fail model.fault(a.no, "the path draws nothing") }
+        return (l, holes)
+    }
+    let known = [w.name.clone() for w in b.symbols if b.from.sees(model.file_of(a.no), model.file_of(w.no))]
+    for w in SHAPES.split(" ") { known.push(w.clone()) }
+    fail model.fault(a.no, "there is no shape `${model.brief(s)}`${model.meant(s, known)}")
+}
+/// Reads a path. A stroke without a second point is left out.
+fn strokes(d: str, detail: u32, no: u32) -> Vec<model.Stroke> fails { model.Bad } {
+    let all = model.parse_path(d, detail) catch { model.Bad { text } => fail model.fault(no, text) }
+    all.retain({ t => t.pts.len() > 1 })
+    all
+}
+/// Half of the longer side of the box around points.
+fn reach(p: [f64]) -> f64 {
+    let b = (Loops { pts: p.to_vec() }).box()
+    std.f64.max(b[2] - b[0], b[3] - b[1]) * 0.5
+}
+/// Corners around the middle, the first one above it, in turn at the distances `r` and `i`.
+fn spokes(n: f64, r: f64, i: f64) -> Vec<f64> {
+    let p: Vec<f64> = []
+    for k in 0..n.to_u32() {
+        let q = turned(k.to_f64() * 360.0 / n)
+        let d = if k % 2 == 0 { r } else { i }
+        p.push(q.b * d)
+        p.push(-q.a * d)
+    }
+    p
+}
+/// A smooth line through points.
+fn curve(p: [f64], closed: bool, n: u32) -> Vec<f64> {
+    let k = p.len() / 2
+    if k < 3 { return p.to_vec() }
+    let out: Vec<f64> = []
+    for i in 0..if closed { k } else { k - 1 } {
+        let (b, c) = (i, (i + 1) % k)
+        let a = if i > 0 { i - 1 } else if closed { k - 1 } else { i }
+        let d = if i + 2 < k { i + 2 } else if closed { (i + 2) % k } else { c }
+        for s in 0..n {
+            let t = s.to_f64() / n.to_f64()
+            for q in 0..2u64 {
+                let (m0, m1) = ((p[c * 2 + q] - p[a * 2 + q]) * 0.5, (p[d * 2 + q] - p[b * 2 + q]) * 0.5)
+                let (t2, t3) = (t * t, t * t * t)
+                out.push(p[b * 2 + q] * (2.0 * t3 - 3.0 * t2 + 1.0) + m0 * (t3 - 2.0 * t2 + t) + p[c * 2 + q] * (3.0 * t2 - 2.0 * t3) + m1 * (t3 - t2))
+            }
+        }
+    }
+    if !closed {
+        out.push(p[k * 2 - 2])
+        out.push(p[k * 2 - 1])
+    }
+    out
+}
+
+fn spread(l: [model.Stroke]) -> f64 {
+    let all: Vec<f64> = []
+    for t in l { for p in t.pts {
+        all.push(p.x.to_f64())
+        all.push(p.y.to_f64())
+    } }
+    if all.len() == 0 { 0.0 } else { reach(all) }
+}
+/// The size of letters that a line or block names.
+fn tall(mut a: Args, none: f64) -> f64 fails { model.Bad } {
+    let v = a.key("size", none)?
+    if !(v > 0.0) || v > 100000.0 { fail model.fault(a.no, "the size of letters is above 0") }
+    v
+}
+/// The words of a text: the first value without a name.
+fn Builder.words(b: Builder, mut a: Args) -> str fails { model.Bad } {
+    for i in 0..a.items.len() { if !a.used[i] && a.items[i].0.is_empty() {
+        a.used[i] = true
+        let .Some(t) = plain(a.items[i].1) else { break }
+        if t.len() > MAX_TEXT { fail model.fault(a.no, "a text has more than ${MAX_TEXT} letters") }
+        return t.replace("\\n", "\n")
+    } }
+    fail model.fault(a.no, "text needs its words first, such as `text \"A\" size=20`")
+}
+/// The outlines of a text around its place.
+fn Builder.written(mut b: Builder, mut a: Args, k: Look, t: str) -> Loops fails { model.Bad } {
+    let size = tall(mut a, k.size)?
+    let pitch = std.f64.clamp(a.key("line", 1.3)?, 0.1, 20.0)
+    let spacing = std.f64.clamp(a.key("spacing", 0.0)?, -1.0, 100.0)
+    let wrap = a.key("wrap", 0.0)?
+    if wrap < 0.0 { fail model.fault(a.no, "wrap is the width at which lines end, above 0") }
+    let align = a.word("align") ?? "center"
+    if align != "left" && align != "center" && align != "right" { fail model.fault(a.no, "align is left, center or right: where the text stands from its place on") }
+    let stand = a.word("valign") ?? "middle"
+    if stand != "top" && stand != "middle" && stand != "base" { fail model.fault(a.no, "valign is top, middle or base: what of the text lies at its place") }
+    let fit = a.nums("fit")?
+    if fit.len() > 2 || [x for x in fit if x <= 0.0].len() > 0 { fail model.fault(a.no, "fit is the most width that the text may take, or (WIDTH, HEIGHT)") }
+    let face = b.fonts.faces[k.font.to_u64()].cap.to_f64()
+    b.fonts.missing.clear()
+    let lay = ui.Layout {}
+    let tries: u32 = 0
+    loop {
+        let s = ui.TextStyle { font: k.font, size: size.to_f32(), line: pitch.to_f32(), spacing: spacing.to_f32(), align: if align == "left" { .Left } else if align == "right" { .Right } else { .Center } }
+        lay = b.fonts.layout(t, s, wrap.to_f32(), .None)
+        if fit.len() == 0 { break }
+        // Without lines to break, one step hits it; else smaller letters may need fewer lines.
+        let over = std.f64.max(lay.w.to_f64() / fit[0], if fit.len() > 1 { lay.lines.to_f64() * size * pitch / fit[1] } else { 0.0 })
+        if over <= 1.00001 || tries >= 60 { break }
+        tries += 1
+        size = size / if wrap > 0.0 { std.f64.min(over, 1.05) } else { over }
+    }
+    for c in b.fonts.missing { b.note(a.no, 1, "no font of the engine has the letter `${std.text.from_scalar(c)}`; draw it as a path") }
+    let rows = lay.lines.to_f64()
+    let first = (pitch + face) * size * 0.5
+    let wide = if wrap > 0.0 { wrap } else { lay.w.to_f64() }
+    let x0 = if align == "left" { 0.0 } else if align == "right" { -wide } else { -wide * 0.5 }
+    let y0 = if stand == "top" { face * size - first } else if stand == "base" { -first - (rows - 1.0) * pitch * size } else { -rows * pitch * size * 0.5 }
+    let l = Loops {}
+    for g in lay.glyphs {
+        let o = b.fonts.faces[g.face.to_u64()].outline(g.glyph)
+        let from: u64 = 0
+        for e in o.ends {
+            for i in from..e.to_u64() { l.point(x0 + g.x.to_f64() + o.pts[i * 2].to_f64() * size, y0 + g.y.to_f64() - o.pts[i * 2 + 1].to_f64() * size) }
+            l.end()
+            from = e.to_u64()
+        }
+    }
+    l
+}
+/// What the pen of a look covers around the loops of a shape.
+fn Builder.stroke(b: Builder, no: u32, loops: Loops, k: Look, a: Args) -> Loops fails { model.Bad } {
+    let line = a.what == "line"
+    // Inside and outside are halves of a stroke twice as wide; a mask takes the other half away.
+    let width = if k.edge > 0 && !line { k.width * 2.0 } else { k.width }
+    let out = Loops {}
+    let n = b.round(width * 0.5)
+    let from: u64 = 0
+    for i in 0..loops.ends.len() {
+        let to = loops.ends[i].to_u64()
+        let t = Track { pts: loops.pts[from * 2..to * 2].to_vec(), closed: !(if a.what == "path" { a.loose[i] } else { a.open }) }
+        from = to
+        if k.dash.len() == 0 { out.pen(t, width, k.join, k.cap, n) } else {
+            let sum: f64 = 0.0
+            for d in k.dash { sum += d }
+            if t.length() / sum > 5000.0 { fail model.fault(no, "this dash is so short that it repeats more than 5000 times") }
+            for q in t.dashes(k.dash) { out.pen(q, width, k.join, k.cap, n) }
+        }
+        if out.count() > MAX_POINTS { fail model.fault(no, "this stroke has more than ${MAX_POINTS} corners") }
+    }
+    out
+}

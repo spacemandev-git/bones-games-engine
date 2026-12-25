@@ -29,6 +29,8 @@ You talk to a coding agent, and it does the work? Give it the [skill](../skills/
 | `tools/bones docs gfx.Batch` | exact signatures; `tools/bones docs shadows` searches everything |
 | [Characters](CHARACTERS.md) | people and creatures from lines of text, from the first figure to a hero; [every word](CHARACTER_WORDS.md) |
 | [Your own 2D files](uses/games-in-2d.md#your-own-pictures-and-maps) | sprites, sheets and Tiled maps as they are; [art](../engine/art/README.md) has all formats and limits |
+| [2D pictures from text](../engine/draw/README.md) | cards, badges, icons and sheets of them from a recipe, with a card as the example |
+| [Art styles](../engine/style/README.md) | one look for drawings and models, for a whole game or a part of it; how to make your own |
 | [Controllers](CONTROLLERS.md) | gamepads: signs, feel, shakes, motion, unknown devices, what works natively and in browsers, and what was not tried yet |
 | [Grafts](GRAFTS.md) | mods for finished games: writing one, and opening your game to them. Nobody independent has checked their box yet: switch on only grafts from authors you trust |
 | [Organs](ORGANS.md) | modules that extend the engine: adding, writing and publishing one. They are code in your game: add only organs from authors you trust |

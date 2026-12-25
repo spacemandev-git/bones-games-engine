@@ -29,7 +29,7 @@ tools/bones assets sheet models               # all of a kind in one picture
 ## Models
 
 ```sh
-build/model_demo guide recipes                # the language; topics: recipes shapes changes place materials blobs rig drawing quality example
+build/model_demo guide recipes                # the language; topics: recipes shapes changes place materials prints blobs rig drawing quality example variants ink
 build/model_demo look stool.txt               # checks it and writes build/look.png: four or more sides
 build/model_demo look stool.txt out.png size=2   # with a parameter changed
 build/model_demo compare stool.txt photo.png  # says where the picture differs, in words
@@ -41,7 +41,14 @@ seat: cylinder 0.2 0.04 at=(0,0.5,0) round=0.012 mat=oak
 ring i 3 r=0.13
   leg: cylinder 0.018 from=(0,0,0) to=(-0.03,0.49,0) mat=walnut
 ```
-`look` also checks: `sound: closed, facing out, nothing floating`. Metres and degrees, +Y up, front is -Z. Read `guide example` before the first model. Work in this order:
+Several recipes with one body: put it as a `shape` with its params into a file of its own, and write `use parts/crest.txt`, `param value=3 field=red`, `it: crest` (`bones model guide use`; never copy the text). `use barrel` brings a library model as a shape. `bones model params FILE` lists what `--with` can set: numbers, words, colours, texts in quotes. Drawings `use` each other the same way: `use parts/frame.draw`, `back: frame title="Lion"` (`bones sprite guide use`).
+
+For an icon, a sprite or a page: `tools/bones model view stool.txt --transparent --out build/stool.png` writes the model alone as RGBA, without ground, backdrop and shadow.
+For a drawn look: `tools/bones model view stool.txt --ink "steps=3 line=3 inner=1.5"`, or `--ink paper` for layers of paper; widths are in pixels of the picture, so give its `--size`. `guide ink` has the rest.
+
+Cards, boards, signs and labels carry your own pictures: `card: box (0.063,0.001,0.088) mat=ivory print=cards.json#king face=top print=back.png face=bottom`. Read `guide prints`: it tells which way is up on each side. Look with `--view above`, where north is up.
+
+`look` also checks: `sound: closed, facing out, nothing floating, no flicker`, or each fault with its line and what to add to `at=`, and lists the triangles of every part in every level of detail and the bytes of its textures. Rims, rings and inlays that break in a coarse level get the mark `keep` on their line. Metres and degrees, +Y up, front is -Z. Read `guide example` before the first model. Work in this order:
 big shapes and proportions, silhouette from every side, second shapes, edges and materials, small detail. Look after each. 31 finished recipes are in `games/model_demo/assets`.
 
 The entries of a `loft` are `(place along axis, width, height, lift, square)`, not points in space; `pipe` follows points. A mistake is answered with its line and a way out. Look at the picture after every new part.

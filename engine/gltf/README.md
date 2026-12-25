@@ -10,6 +10,8 @@ print(gltf.report(gltf.check(glb, [])))                        // "" when it fol
 let hills = gltf.read_heights(png, 2.0, 0.0, 300.0)?           // cell size, height of black, height of white
 ```
 
+**A note of your own** goes into the file as `asset.extras.NAME`, for tools and shaders that ask for it: `gltf.noted(glb, "style", json)`.
+
 **Levels of detail** share one file the way the extension MSFT_lod has them: `gltf.write_lods([fine, coarse, far])` puts the finest into the scene and names the others from it (top nodes `NAME_LOD0`, `NAME_LOD1`, …), so other programs show the finest.
 `gltf.levels(bytes)` counts them, `gltf.Options { level: 2 }` reads one alone, with only its own meshes, materials and textures. `gltf.turn(mut m)` turns a model half round, between recipes (-Z) and files (+Z).
 `tools/bones model export NAME --save x.glb --lods "1,0.4,0.15" --atlas` does all of it for a recipe, reads the file back and compares.

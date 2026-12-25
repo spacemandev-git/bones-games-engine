@@ -1,7 +1,7 @@
 namespace model
 
-priv struct Place { pre: math.Transform, parent: i32, suffix: str, mat: str, tone: Option<str>, vars: u64 }
-fn Builder.save(b: Builder) -> Place { Place { pre: b.pre, parent: b.parent, suffix: b.suffix.clone(), mat: b.mat.clone(), tone: b.tone.clone(), vars: b.vars.len() } }
+priv struct Place { pre: math.Transform, parent: i32, suffix: str, mat: str, tone: Option<str>, vars: u64, keep: f32, over: i32, over_in: i32, no: u32 }
+fn Builder.save(b: Builder) -> Place { Place { pre: b.pre, parent: b.parent, suffix: b.suffix.clone(), mat: b.mat.clone(), tone: b.tone.clone(), vars: b.vars.len(), keep: b.keep, over: b.over, over_in: b.over_in, no: b.no } }
 fn Builder.back(mut b: Builder, move p: Place) {
     b.vars.truncate(p.vars)
     b.pre = p.pre
@@ -9,6 +9,10 @@ fn Builder.back(mut b: Builder, move p: Place) {
     b.suffix = move p.suffix
     b.mat = move p.mat
     b.tone = move p.tone
+    b.keep = p.keep
+    b.over = p.over
+    b.over_in = p.over_in
+    b.no = p.no
 }
 /// The frame new parts are measured in, before copies move it.
 fn Builder.here(b: Builder) -> math.Transform { if b.parent >= 0 { b.logic[b.parent.to_u64()] } else { math.Transform.IDENTITY } }
@@ -19,7 +23,7 @@ fn Builder.run(mut b: Builder, lines: [Line]) needs { std.tasks.Tasks } {
         if b.errors.len() >= 12 || b.ran > MAX_RUN { return }
         b.ran += 1
         if b.ran > MAX_RUN {
-            b.errors.push("line ${l.no}: the recipe has run ${MAX_RUN} lines and is not done; use fewer copies inside copies")
+            b.errors.push("${place(l.no)}: the recipe has run ${MAX_RUN} lines and is not done; use fewer copies inside copies")
             return
         }
         if l.verb == "else" {
@@ -31,7 +35,7 @@ fn Builder.run(mut b: Builder, lines: [Line]) needs { std.tasks.Tasks } {
                 b.errors.push(text.clone())
                 Value.Num { v: 0.0 }
             } }
-            taken = if v is .Num { v: x } { x != 0.0 } else { true }
+            taken = if v is .Num { v: x } { x != 0.0 } else if v is .Word { v: w } { !among("no off false", w) } else { true }
             if taken { b.run(l.body) }
             continue
         }
@@ -42,10 +46,11 @@ fn Builder.line(mut b: Builder, l: Line) needs { std.tasks.Tasks } fails { Bad }
     let v = l.verb
     if b.kit.parts.len() > MAX_PARTS || b.faces > MAX_FACES { fail fault(l.no, "the model has grown past ${MAX_PARTS} parts or ${MAX_FACES} faces; use fewer copies or less detail") }
     if v == "model" || v == "param" { return }
+    b.no = l.no
     if v == "let" {
         if l.args.len() != 1 { fail fault(l.no, "write `let NAME = VALUE`, with the whole calculation in brackets if it has spaces") }
         let x = b.eval(l.args[0].value, l.no)?
-        b.vars.push((l.name.clone(), move x))
+        b.vars.push((l.name.clone(), move x, file_of(l.no)))
         return
     }
     if v == "shape" {
@@ -54,15 +59,23 @@ fn Builder.line(mut b: Builder, l: Line) needs { std.tasks.Tasks } fails { Bad }
     }
     if v == "style" {
         let a = b.args(l)?
+        // That of a used file is for the shapes of that file.
+        let far = file_of(l.no) > 0 && b.depth == 0
+        let was = b.style()
+        if far { for q in b.styles { if q.0 == file_of(l.no) { b.wear(q.1) } } }
         b.soft = a.key("soft", b.soft)?
         b.detail = std.f32.clamp(a.key("detail", b.detail)?, 0.2, 4.0)
         b.seed = a.key("seed", b.seed.to_f32())?.to_u32()
         if a.word("mat") is .Some(m) {
-            if b.finish_of(m) is .None { fail fault(l.no, "there is no material `${m}`${meant(m, finish_names())}") }
+            if b.finish_of(m) is .None { fail fault(l.no, "there is no material `${brief(m)}`${meant(m, finish_names())}") }
             b.mat = m.clone()
         }
         if a.word("color") is .Some(c) { b.tone = .Some(c.clone()) }
         a.finish()?
+        if far {
+            b.styles.push((file_of(l.no), b.style()))
+            b.wear(was)
+        }
         return
     }
     if v == "material" {
@@ -89,13 +102,21 @@ fn Builder.line(mut b: Builder, l: Line) needs { std.tasks.Tasks } fails { Bad }
     b.back(move keep)
     if r is .Err(e) { fail e }
 }
+fn Builder.style(b: Builder) -> Style { Style { soft: b.soft, detail: b.detail, seed: b.seed, mat: b.mat.clone(), tone: b.tone.clone() } }
+fn Builder.wear(mut b: Builder, s: Style) {
+    b.soft = s.soft
+    b.detail = s.detail
+    b.seed = s.seed
+    b.mat = s.mat.clone()
+    b.tone = s.tone.clone()
+}
 /// One round of a block: its own names, its own place.
 fn Builder.once(mut b: Builder, l: Line, m: math.Transform, tag: str, vars: [(str, f32)]) needs { std.tasks.Tasks } {
     let keep = b.save()
     let g = b.here()
     b.pre = b.pre.mul(g).mul(m).mul(g.inverse())
     b.suffix = "${tag}${b.suffix}"
-    for v in vars { if !v.0.is_empty() { b.vars.push((v.0.clone(), .Num { v: v.1 })) } }
+    for v in vars { if !v.0.is_empty() { b.vars.push((v.0.clone(), .Num { v: v.1 }, file_of(l.no))) } }
     b.run(l.body)
     b.back(move keep)
 }
@@ -103,17 +124,30 @@ fn Builder.copies(mut b: Builder, l: Line) needs { std.tasks.Tasks } fails { Bad
     let v = l.verb
     if l.body.len() == 0 { fail fault(l.no, "`${v}` needs indented lines below it") }
     let a = b.args(l)?
-    if v == "group" {
+    if v == "group" || v == "stack" || v == "blocks" {
         if b.in_clay { fail fault(l.no, "a blob cannot hold groups") }
+        let gap = if v == "stack" { a.key("gap", b.layer)? } else { 0.0 }
+        let dir = math.Vec3.Y
+        if v == "stack" { if a.word("to") is .Some(w) {
+            dir = side_dir(w)
+            if dir.length_sq() < 0.5 { fail fault(l.no, "a stack grows to the top, bottom, left, right, front or back, not `${w}`") }
+        } }
         let i = b.empty(l.name, mut a)?
         if a.word("mat") is .Some(m) {
-            if b.finish_of(m) is .None { fail fault(l.no, "there is no material `${m}`${meant(m, finish_names())}") }
+            if b.finish_of(m) is .None { fail fault(l.no, "there is no material `${brief(m)}`${meant(m, finish_names())}") }
             b.mat = m.clone()
         }
         if a.word("color") is .Some(c) { b.tone = .Some(c.clone()) }
+        b.keep = a.keep(b.keep)?
         a.finish()?
         b.parent = i.to_i32()
-        b.run(l.body)
+        if v == "stack" { b.stack(l.body, dir, gap) } else if v == "blocks" {
+            let soft = b.soft
+            b.soft = 0.0
+            b.run(l.body)
+            b.soft = soft
+            b.fuse(i.to_u64() + 1)
+        } else { b.run(l.body) }
         return
     }
     if v == "mirror" {
@@ -144,7 +178,13 @@ fn Builder.copies(mut b: Builder, l: Line) needs { std.tasks.Tasks } fails { Bad
     let n = count.to_u32()
     if v == "repeat" {
         a.finish()?
-        for i in 0..n { b.once(l, math.Transform.IDENTITY, "_${i}", [(l.name.clone(), i.to_f32() + from)]) }
+        let pile = std.mem.take(mut b.pile)
+        for i in 0..n {
+            let first = b.kit.parts.len()
+            b.once(l, math.Transform.IDENTITY, "_${i}", [(l.name.clone(), i.to_f32() + from)])
+            if pile is .Some(q) { pile = .Some(b.lay(q, first)) }
+        }
+        if pile is .Some(q) { b.pile = .Some(q) }
         return
     }
     if v == "ring" {
@@ -225,9 +265,144 @@ fn Builder.copies(mut b: Builder, l: Line) needs { std.tasks.Tasks } fails { Bad
         if clear { spots.push((at, s.normal(lo))) }
         if tries % 200 == 0 { far *= 0.9 }
     }
+    b.over = t.to_i32()
+    b.over_in = b.parent
     for i in 0..spots.len() {
         let q = math.Quat.from_rotation_arc(math.Vec3.Y, spots[i].1).mul(math.Quat.from_rotation_y(hash3(i.to_i32(), 4, 7, seed) * std.f32.PI))
         b.once(l, g.mul(math.Transform.from_rotation_translation(q, spots[i].0)), "_${i}", [(l.name.clone(), i.to_f32())])
+    }
+}
+
+/// Runs the lines of a stack, each a layer on the one before. Each round of a `repeat` is a layer of its own.
+fn Builder.stack(mut b: Builder, lines: [Line], dir: math.Vec3, gap: f32) needs { std.tasks.Tasks } {
+    let outer = std.mem.take(mut b.pile)
+    // A stack in a scaled group has scaled gaps.
+    let way = b.here().transform_vector3(dir)
+    let q = Pile { dir: way.normalize_or_zero(), gap: gap * way.length(), top: .None }
+    let i: u64 = 0
+    while i < lines.len() {
+        let end = i + 1
+        while end < lines.len() && lines[end].verb == "else" { end += 1 }
+        let first = b.kit.parts.len()
+        if lines[i].verb == "repeat" {
+            b.pile = .Some(q)
+            b.run(lines[i..end])
+            if b.pile is .Some(r) { q = r }
+            b.pile = .None
+        } else {
+            b.run(lines[i..end])
+            q = b.lay(q, first)
+        }
+        i = end
+    }
+    b.pile = move outer
+}
+/// Moves the parts from `first` on so that they lie on the stack, and gives the stack with them on it.
+fn Builder.lay(mut b: Builder, q: Pile, first: u64) -> Pile {
+    let back = b.pre.inverse()
+    let (lo, hi) = (std.f32.MAX, -std.f32.MAX)
+    for i in first..b.kit.parts.len() {
+        let m = back.mul(b.frame[i])
+        for p in b.kit.parts[i].body.p {
+            let h = m.transform_point3(p).dot(q.dir)
+            lo = fmin(lo, h)
+            hi = fmax(hi, h)
+        }
+    }
+    if lo > hi { return q }
+    // The first layer stays where its line puts it.
+    let .Some(top) = q.top else { return Pile { top: .Some(hi), ..q } }
+    let up = q.dir.scale(top + q.gap - lo)
+    let move_ = b.pre.transform_vector3(up)
+    let down = b.pre.transform_vector3(q.dir.scale(-q.gap))
+    for i in first..b.kit.parts.len() {
+        b.logic[i].translation = b.logic[i].translation.add(up)
+        b.frame[i].translation = b.frame[i].translation.add(move_)
+        let on = b.kit.parts[i].parent
+        // Parts that ride on another of this layer go with it.
+        if on < first.to_i32() { b.kit.parts[i].place = if on >= 0 { b.frame[on.to_u64()].inverse().mul(b.frame[i]) } else { b.frame[i] } }
+        if b.kit.parts[i].lift.length_sq() == 0.0 { b.kit.parts[i].lift = down }
+    }
+    Pile { top: .Some(hi + top + q.gap - lo), ..q }
+}
+/// Makes one body of all blocks from part `first` on that share a whole face, and drops those faces. A block that shares none stays a part
+/// of its own, so that `check` still finds one that floats.
+fn Builder.fuse(mut b: Builder, first: u64) {
+    let all = Solid {}
+    let owner: Vec<u64> = []
+    for i in first..b.kit.parts.len() {
+        let part = b.kit.parts[i]
+        if part.skinned || part.body.faces() == 0 { continue }
+        let s = part.body.clone()
+        s.transform(b.frame[i])
+        for _f in 0..s.faces() { owner.push(i) }
+        all.append(s)
+    }
+    if owner.len() == 0 { return }
+    let box = all.bounds()
+    let grain = fmax(box.max.sub(box.min).length() * 0.00001, 0.0000001)
+    // Places that differ by a rounding error are one: along each axis, a number for every value that stands apart.
+    let line: Vec<Vec<u32>> = []
+    for a in 0..3u32 {
+        let v = [(axis_of(all.p[i], a), i) for i in 0..all.p.len()]
+        v.sort_by() { x, y => if x.0 < y.0 { .Less } else if x.0 > y.0 { .Greater } else { .Equal } }
+        let to: Vec<u32> = Vec.filled(v.len(), 0u32)
+        let n: u32 = 0
+        for i in 1..v.len() {
+            if v[i].0 - v[i - 1].0 > grain { n += 1 }
+            to[v[i].1] = n
+        }
+        line.push(move to)
+    }
+    let spots = Keys.new(all.p.len())
+    let spot = [spots.entry((hash64(pair(line[0][i], line[1][i])) ^ hash64(line[2][i].to_u64() ^ 0x5555555555)) & 0x7fffffffffffffff, i.to_u32()) for i in 0..all.p.len()]
+    let faces = Keys.new(all.faces())
+    let gone = Vec.filled(all.faces(), false)
+    let up = [i for i in 0..b.kit.parts.len()]
+    for f in 0..all.faces() {
+        // Blocks of two shades keep the faces between them, else their shades would run into each other.
+        let v = [pair(spot[c.to_u64()], if all.tint.len() > 0 { all.tint[c.to_u64()].x.to_bits() } else { 0 }) for c in all.face(f)]
+        v.sort()
+        let key: u64 = v.len()
+        for c in v { key = hash64(key ^ c) }
+        key = key & 0x7fffffffffffffff
+        let was = faces.find(key)
+        if was == NONE || all.normal(was.to_u64()).dot(all.normal(f)) > -0.99 || owner[was.to_u64()] == owner[f] {
+            faces.put(key, f.to_u32())
+            continue
+        }
+        gone[f] = true
+        gone[was.to_u64()] = true
+        faces.put(key, NONE)
+        let (x, y) = (root(up, owner[f]), root(up, owner[was.to_u64()]))
+        up[std.num.max(x, y)] = std.num.min(x, y)
+    }
+    for i in first..b.kit.parts.len() {
+        if root(up, i) != i { continue }
+        let mates = [j for j in i + 1..b.kit.parts.len() if root(up, j) == i]
+        if mates.len() == 0 { continue }
+        let s = Solid {}
+        let own = Keys.new(all.p.len())
+        if all.tint.len() > 0 { s.full_tint() }
+        for f in 0..all.faces() {
+            if gone[f] || root(up, owner[f]) != i { continue }
+            let v: Vec<u32> = []
+            for c in all.face(f) {
+                let at = own.entry(spot[c.to_u64()].to_u64(), s.p.len().to_u32())
+                if at.to_u64() == s.p.len() {
+                    s.p.push(all.p[c.to_u64()])
+                    if all.tint.len() > 0 { s.tint.push(all.tint[c.to_u64()]) }
+                }
+                v.push(at)
+            }
+            s.add(v, all.mat[f])
+        }
+        s.transform(b.frame[i].inverse())
+        b.kit.parts[i].body = move s
+        for j in mates {
+            b.kit.parts[i].keep = fmax(b.kit.parts[i].keep, b.kit.parts[j].keep)
+            b.kit.parts[j].body = Solid {}
+        }
     }
 }
 
@@ -243,14 +418,18 @@ fn Builder.empty(mut b: Builder, name: str, mut a: Args) -> u32 fails { Bad } {
 fn Builder.part(mut b: Builder, l: Line) needs { std.tasks.Tasks } fails { Bad } {
     let a = b.args(l)?
     for i in 0..b.shapes.len() {
-        if b.shapes[i].name != l.shape { continue }
+        if b.shapes[i].name != l.shape || !sees(b.files, file_of(l.no), file_of(b.shapes[i].no)) { continue }
         // A shape of the recipe's own: a group with its settings as variables.
         b.depth += 1
         if b.depth > 12 { fail fault(l.no, "`${brief(l.shape)}` is built from itself without end") }
         let def = b.shapes[i].clone()
         let keep = b.save()
+        let was = b.style()
+        let far = file_of(def.no) != file_of(l.no)
+        if far { for q in b.styles { if q.0 == file_of(def.no) { b.wear(q.1) } } }
         let r = try { b.instance(def, l.name, mut a)? }
         b.depth -= 1
+        if far { b.wear(was) }
         b.back(move keep)
         if r is .Err(e) { fail e }
         return
@@ -258,7 +437,7 @@ fn Builder.part(mut b: Builder, l: Line) needs { std.tasks.Tasks } fails { Bad }
     let own = l.shape == "copy" && !a.has("mat") && !a.has("color")
     let look: u32 = if own { 0 } else { b.look(mut a)? }
     let (s, line_up) = b.make(mut a)?
-    if !own { s.paint(look) }
+    if !own { b.repaint(mut s, look) }
     b.settle(l.name, mut a, move s, line_up)?
 }
 /// What every new body goes through: changes, place, pivot, surface settings.
@@ -270,6 +449,8 @@ fn Builder.settle(mut b: Builder, name: str, mut a: Args, move s: Solid, line_up
         s.full_tint()
         for t in mut s.tint { t = t.scale(light) }
     }
+    let prints = std.mem.take(mut a.prints)
+    b.stamp(mut s, prints, a.no)?
     let (parent, logic) = b.placed(mut a, mut s, line_up)?
     let pivot = math.Vec3.ZERO
     if a.find("pivot") is .Some(i) {
@@ -286,6 +467,7 @@ fn Builder.settle(mut b: Builder, name: str, mut a: Args, move s: Solid, line_up
     if a.word("uv") is .Some(w) { p.unwrap = if w == "box" { .Box } else if w == "cylinder" { .Cylinder } else if w == "planar" { .Planar } else { fail fault(a.no, "uv is box, cylinder or planar") } }
     if a.word("grain") is .Some(w) { p.grain = (axis_word(w) ?? 1).to_i32() }
     if a.key("skin", 0.0)? != 0.0 { p.skinned = true }
+    p.keep = a.keep(b.keep)?
     let hold: i32 = -1
     if a.word("bone") is .Some(w) {
         hold = b.bone_named(w, a.no)?.to_i32()
@@ -304,9 +486,10 @@ fn Builder.instance(mut b: Builder, def: Line, name: str, mut a: Args) needs { s
     let i = b.empty(name, mut a)?
     if a.word("mat") is .Some(m) { b.mat = m.clone() }
     if a.word("color") is .Some(c) { b.tone = .Some(c.clone()) }
+    b.keep = a.keep(b.keep)?
     a.finish()?
     b.parent = i.to_i32()
-    for v in move set { b.vars.push(v.clone()) }
+    for v in move set { b.vars.push((v.0.clone(), v.1.clone(), file_of(def.no))) }
     b.run(def.body)
 }
 /// The solid of a blob, from memory when the same clay was meshed before.
@@ -336,11 +519,12 @@ fn Builder.blob(mut b: Builder, l: Line) needs { std.tasks.Tasks } fails { Bad }
     b.run(l.body)
     b.in_clay = false
     b.back(move keep)
+    b.no = l.no
     let c = std.mem.replace(mut b.clay, Clay {})
     if c.lumps.len() == 0 { fail fault(l.no, "blob `${brief(l.name)}` has no lumps") }
     let box = c.bounds()
     let d = box.max.sub(box.min)
-    let cell = a.key("cell", fmax(d.x, fmax(d.y, d.z)) / (44.0 * b.detail))?
+    let cell = a.key("cell", fmax(d.x, fmax(d.y, d.z)) / (if b.v.sides > 0 { fmin(b.v.sides.to_f32() * 1.5, 44.0) } else { 44.0 } * b.detail))?
     if cell <= 0.0 { fail fault(l.no, "cell must be above 0") }
     let loose = a.key("simplify", 0.05)?
     let s = b.fire(move c, cell, loose)
@@ -355,8 +539,8 @@ fn Builder.combine(mut b: Builder, l: Line) needs { std.tasks.Tasks } fails { Ba
     let t = b.latest(l.name, l.no)?
     if b.kit.parts[t].body.faces() == 0 { fail fault(l.no, "`${brief(l.name)}` is a group; ${l.verb} works on one part") }
     let given = a.has("mat") || a.has("color")
-    for i in a.items { if i.0.is_empty() { if i.1 is .Word { v } { if b.finish_of(v) is .Some(_) || colour(v) is .Some(_) { given = true } } } }
-    let look = if given { b.look(mut a)? } else { b.kit.parts[t].body.mat[0] }
+    for i in a.items { if i.0.is_empty() { if i.1 is .Word { v } { if b.finish_of(v) is .Some(_) || b.colour_of(v) is .Some(_) { given = true } } } }
+    let look = if given { b.look(mut a)? } else { b.plain(b.kit.parts[t].body.mat[0]) }
     let (s, line_up) = b.make(mut a)?
     s.paint(look)
     let smooth: f32 = 0.0
@@ -373,7 +557,7 @@ fn Builder.combine(mut b: Builder, l: Line) needs { std.tasks.Tasks } fails { Ba
         let c = Clay {}
         c.add_solid(b.kit.parts[t].body, Lump {})
         c.add_solid(s, Lump { mode: if l.verb == "cut" { .Carve } else if l.verb == "join" { .Add } else { .Keep } })
-        let m = b.kit.parts[t].body.mat[0]
+        let m = b.plain(b.kit.parts[t].body.mat[0])
         r = c.mesh(box.max.sub(box.min).length() / 90.0)
         r.paint(m)
     }
@@ -386,11 +570,21 @@ fn Builder.edit(mut b: Builder, l: Line) needs { std.tasks.Tasks } fails { Bad }
         let a = b.args(l)?
         let i = t.to_u64()
         let s = b.kit.parts[i].body.clone()
+        b.carry(s, b.to_logic[i])
         s.transform(b.to_logic[i])
         let smooth = b.kit.parts[i].smooth
+        if a.has("remesh") && b.print_slots(s).len() > 0 { fail fault(l.no, "remesh melts the surface away under the print; print after it") }
         b.change(mut a, mut s, mut smooth)?
-        if a.has("mat") || a.has("color") { s.paint(b.look(mut a)?) }
+        b.refit(s)
+        if a.has("mat") || a.has("color") {
+            let look = b.look(mut a)?
+            b.repaint(mut s, look)
+        }
+        let prints = std.mem.take(mut a.prints)
+        b.stamp(mut s, prints, a.no)?
+        b.kit.parts[i].keep = a.keep(b.kit.parts[i].keep)?
         a.finish()?
+        b.carry(s, b.to_logic[i].inverse())
         s.transform(b.to_logic[i].inverse())
         b.kit.parts[i].body = move s
         b.kit.parts[i].smooth = smooth
@@ -485,21 +679,40 @@ fn Builder.anim(mut b: Builder, l: Line) fails { Bad } {
     }
 }
 
-/// Builds the parts of a recipe. All mistakes found come back together, one sentence per line, each with its line number.
-pub fn build(r: Recipe) -> Kit needs { std.tasks.Tasks } fails { Bad } {
-    let b = Builder {}
+/// Builds the parts of a recipe. All mistakes found come back together, one sentence per line, each with its line number, and with its file when that is a used one.
+/// A recipe with prints needs their files too: see `build_with`.
+pub fn build(r: Recipe) -> Kit needs { std.tasks.Tasks } fails { Bad } { run_all(r, Builder {}, style.Choice {})? }
+/// The same with the files that its prints name, as `collect` reads them, and in an art style: `choice` holds the styles there are and what project,
+/// collection and command line ask for; the recipe may ask for one too, with `style art=low-poly`, which then holds for the files that it uses as
+/// well. When nobody does, the model is the same as from `build`. `Kit.art` says what it became.
+pub fn build_with(r: Recipe, move files: Vec<File>, choice: style.Choice = style.Choice {}) -> Kit needs { std.tasks.Tasks } fails { Bad } { run_all(r, Builder { given: move files, asked_files: true }, choice)? }
+fn run_all(r: Recipe, move b: Builder, choice: style.Choice) -> Kit needs { std.tasks.Tasks } fails { Bad } { assembled(r, move b, choice) catch { Bad { text } => fail Bad { text: r.told(text) } } }
+fn assembled(r: Recipe, move b: Builder, choice: style.Choice) -> Kit needs { std.tasks.Tasks } fails { Bad } {
+    b.files = r.files.clone()
     b.kit.name = r.name.clone()
     // Parameters come first so that the whole recipe sees them.
-    for l in r.lines { if l.verb == "param" { for a in l.args {
-        if a.key.is_empty() { fail fault(l.no, "write parameters as `param NAME=VALUE`") }
-        let v = b.eval(a.value, l.no)?
-        b.vars.push((a.key.clone(), move v))
-    } } }
-    b.run(r.lines)
+    for s in r.steps()? {
+        let v = b.eval(s.value, s.no)?
+        b.vars.push((s.name.clone(), move v, s.file))
+    }
+    b.choose(r, choice)?
+    if styled(r) { b.run([without_art(l) for l in r.lines]) } else { b.run(r.lines) }
     // Copies repeat their lines, and so their faults.
     let once: Vec<str> = []
-    for e in b.errors { if !once.contains(e) { once.push(e.clone()) } }
+    // A list of all that is known is told once.
+    let lists: Vec<str> = []
+    for e in b.errors {
+        let at = e.find("; it can be ") ?? e.len()
+        let list = e[at..e.len()].clone()
+        let t = if lists.contains(list) { e[0..at].clone() } else { e.clone() }
+        if !list.is_empty() { lists.push(list) }
+        if !once.contains(t) { once.push(t) }
+    }
     if once.len() > 0 { fail Bad { text: std.text.join(once, "\n") } }
+    if b.kit.parts.len() == 0 && b.shapes.len() > 0 {
+        let s = b.shapes[b.shapes.len() - 1].name.clone()
+        fail Bad { text: "the recipe makes no parts, only shapes that it or a recipe which uses it can place; add a line such as `a: $s`" }
+    }
     if b.kit.parts.len() == 0 { fail Bad { text: "the recipe makes no parts; start with a line such as `body: box (1, 1, 1) mat=oak`" } }
     // `model NAME ground=yes` stands the finished model on y = 0.
     for l in r.lines { if l.verb == "model" { for a in l.args {
@@ -512,11 +725,23 @@ pub fn build(r: Recipe) -> Kit needs { std.tasks.Tasks } fails { Bad } {
         for i in 0..b.kit.parts.len() { if b.kit.parts[i].parent < 0 { b.kit.parts[i].place.translation = b.kit.parts[i].place.translation.add(down) } }
         for q in mut b.kit.bones { q.head = q.head.add(down) }
     } } }
+    b.dress()
     move b.kit
 }
-/// Recipe text to parts. `settings` overrides parameters, as in `size=2 planks=5`.
+/// Recipe text to parts. `settings` overrides parameters, as in `size=2 planks=5`. A line `use` or a print needs `build_files`.
 pub fn build_text(text: str, settings: str) -> Kit needs { std.tasks.Tasks } fails { Bad } {
-    let r = parse_recipe(text)?
+    let r = gather("", [File.of("", text)], Words {})?
     if !settings.trim().is_empty() { r.set(settings)? }
     build(r)?
+}
+/// The same with the files that it names, counted from the folder of the recipe, and in an art style as `build_with` has it.
+pub fn build_text_with(text: str, settings: str, move files: Vec<File>, choice: style.Choice = style.Choice {}) -> Kit needs { std.tasks.Tasks } fails { Bad } {
+    files.push(File.of("", text))
+    build_files("", move files, settings, choice)?
+}
+/// The recipe `name` with the files that it uses and prints, as `read_recipe` or `collect` read them.
+pub fn build_files(name: str, move files: Vec<File>, settings: str, choice: style.Choice = style.Choice {}) -> Kit needs { std.tasks.Tasks } fails { Bad } {
+    let r = gather(name, files, Words {})?
+    if !settings.trim().is_empty() { r.set(settings)? }
+    build_with(r, move files, choice)?
 }

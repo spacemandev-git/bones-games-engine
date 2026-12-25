@@ -50,6 +50,10 @@ test('use copies into a game once and never over changes', async () => {
   assert.match((await assetsOp('use', { what: 'barrel agent_demo' })).text, /already there/); writeFileSync(f, 'mine'); const c = await assetsOp('use', { what: 'barrel agent_demo' }); assert.ok(c.bad); assert.match(c.text, /differs/); assert.equal(readFileSync(f, 'utf8'), 'mine'); rmSync(f)
   for (const [what, re] of [['barrel', /a name and a game/], ['barrel nope', /no game "nope"/], ['../../etc/passwd agent_demo', /the library has no/]]) { const r = await assetsOp('use', { what }); assert.ok(r.bad); assert.match(r.text, re) }
 })
+test('the cost of a model is told by part, at the levels asked for', async () => {
+  const r = await tool('model', { do: 'check', what: 'stool', lods: '1,0.2' }); assert.ok(!r.bad, r.text); assert.match(r.text, /part +triangles +at 0\.2 +textures\n/); assert.match(r.text, /^leg x4 +\d+ +\d+ +\d+ KB/m); assert.match(r.text, /^all +\d+/m)
+  assert.ok((await tool('model', { do: 'lods', what: 'stool', lods: '0.2,5' })).bad)
+})
 test('a model leaves as a file with levels and one texture, and the file verbs read it', async () => {
   const e = await tool('model', { do: 'export', what: 'stool', save: 'build/library-test/stool.glb', lods: '1,0.4', atlas: true }); assert.ok(!e.bad, e.text); assert.equal(e.pictures, 1); assert.equal(e.text.match(/1 materials.*reads back the same/g).length, 2, e.text)
   const f = 'build/library-test/stool.glb'; assert.match((await assetsOp('check', { what: f })).text, /correct/); assert.match((await assetsOp('info', { what: f })).text, /triangles/)

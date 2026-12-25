@@ -2,12 +2,14 @@
 import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { ROOT } from '../core.mjs'
-import { named, flickering } from '../preflight.mjs'
+import { named, flickering, faulty } from '../preflight.mjs'
+import { usedBy } from '../library.mjs'
 import { topics } from '../guide.mjs'
+import { decode, encode } from '../png.mjs'
 
 const dir = join(ROOT, 'build/make-test'), wait = new Map(); let p, id = 0
 const ask = (method, params) => new Promise(ok => { wait.set(++id, ok); p.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n') })
@@ -51,11 +53,59 @@ test('a model is checked with the settings it is asked for with', async () => {
   assert.ok(!good.bad, good.text); assert.match(good.text, /1\.05 x 1 m[^]*sound/); assert.ok(bad.bad, bad.text); assert.match(bad.text, /fit\.txt height=2\n.*2\.3 x 1 m[^]*floating.*peg/); assert.ok(no.bad); assert.match(no.text, /no parameter `hight`.*height/)
   const row = await check({ with: 'height=2' }, 'sheet'); assert.match(row.text, /floating.*peg/); assert.equal(row.pictures, 1); assert.ok((await check({ with: 'hight=2' }, 'sheet')).bad); assert.ok((await check({ with: 'height=2' }, 'print')).bad)
 })
+test('several models: one line when all are sound, else those with faults, and every place with --long', async () => {
+  const dir = 'build/make-test/', put = (n, t) => { writeFileSync(join(ROOT, dir, n + '.txt'), t); return dir + n + '.txt' }, base = 'base: box (1,0.5,1) at=(0,0.25,0) mat=oak\n'
+  const good = put('good', base), also = put('also', base), pegs = put('pegs', base + 'mirror x\n  peg: box 0.1 at=(0.3,0.8,0)\n'), torn = put('torn', 'a: bax 1\n'), check = (l, more) => tool('model', { do: 'check', what: l.join(','), ...more })
+  const all = await check([good, also]); assert.ok(!all.bad); assert.match(all.text, /^2 of 2 sound: closed, facing out, nothing floating, no flicker$/)
+  const some = await check([good, pegs, torn]); assert.ok(some.bad); assert.match(some.text, /^1 of 3 sound/m); assert.doesNotMatch(some.text, /good\.txt/); assert.equal(some.text.match(/floating: /g).length, 1); assert.match(some.text, /`peg` \(line 3\) x2, 0\.25 m above `base` \(line 1\); add \(0,-0\.25\d*,0\) to its at=/); assert.match(some.text, /== \S*torn\.txt\n! cannot be built\nline 1: /)
+  const long = await check([good, pegs], { long: true }); assert.match(long.text, /good\.txt\nsize/); assert.match(long.text, /peg_a at .*\n +peg_b at /)
+  assert.equal(faulty(all.text), ''); assert.equal(faulty((await check([good])).text), ''); const f = faulty(some.text); assert.match(f, /pegs\.txt\n! floating/); assert.match(f, /! cannot be built\nline 1: /); assert.doesNotMatch(f, /size|sound/)
+})
+test('recipes share a body with use, and one value names the file', async () => {
+  const dir = 'build/make-test/crests/', put = (n, t) => { mkdirSync(join(ROOT, dir, 'parts'), { recursive: true }); writeFileSync(join(ROOT, dir, n), t) }, model = (what, a) => tool('model', { what, ...a })
+  put('parts/crest.txt', 'param value=1 field=navy name="CREST"\nshape crest\n  plate: box (1, 1.2, 0.06+value*0.02) color=field\n  repeat i value\n    band: box (0.8, 0.03, 0.035) on=plate.front(0, 0.85-i*0.2) sink=0.01 mat=gold\n  title: text name+" "+value 0.1 0.03 on=plate.front(0,-0.4) sink=0.01 mat=gold\n')
+  const six = []; for (const [n, c] of [['lion', 'red'], ['oak', 'green'], ['ship', 'teal']]) for (const v of [1, 3]) { put(`${n}${v}.txt`, `use parts/crest.txt\nparam value=${v} field=${c} name="${n}"\nit: crest\n`); six.push(`${dir}${n}${v}.txt`) }
+  const all = await model(six.join(','), { do: 'check' }); assert.ok(!all.bad, all.text); assert.match(all.text, /^6 of 6 sound/)
+  assert.match((await model(six[1], { do: 'params' })).text, /^value=3\nfield=red\nname="lion"/); assert.match((await model(six[1], { do: 'print' })).text, /^use parts\/crest\.txt\n/)
+  const e = await model(six[0], { do: 'export', with: 'value=2 name="Old Tom"', save: dir + 'crest_{value}_{name}_{field}.obj' }); assert.ok(!e.bad, e.text); assert.match(readFileSync(join(ROOT, dir, 'crest_2_Old_Tom_red.obj'), 'utf8'), /^o /m)
+  assert.match((await model(six[0], { do: 'export', save: dir + '{worth}.obj' })).text, /names \{worth\}.*\n?.*it has: value, field, name/)
+  assert.ok(!(await model(six[0], { do: 'export', save: dir + 'crest_{value}.glb' })).bad); assert.ok(existsSync(join(ROOT, dir, 'crest_1.glb')))
+  put('list.txt', 'one value=1\nthree value=3 field=#203040\n'); const v = await model(six[0], { do: 'view', variants: dir + 'list.txt', size: '64x64', save: dir + 'list.png' }); assert.ok(!v.bad, v.text); assert.match(v.text, /2 variants, 2 models built/)
+  put('parts/crest.txt', 'shape crest\n  plate: bax 1\n'); put('plain.txt', 'use parts/crest.txt\nit: crest\n'); assert.match((await model(dir + 'plain.txt', { do: 'check' })).text, /\nparts\/crest\.txt line 2: there is no shape `bax`/)
+  put('out.txt', 'use ../../../../secret.txt\na: box 1\n'); assert.match((await model(dir + 'out.txt', { do: 'check' })).text, /line 1: `use .*leads out of the project/)
+  put('leak.txt', 'use parts/link.txt\na: box 1\n'); const link = join(ROOT, dir, 'parts/link.txt'); if (!existsSync(link)) symlinkSync('/etc/hostname', link); assert.match((await model(dir + 'leak.txt', { do: 'check' })).text, /line 1: there is no file .*link\.txt/)
+  put('keg.txt', 'use barrel\na: barrel\nb: barrel at=(1,0,0)\n'); const keg = await model(dir + 'keg.txt', { do: 'check' }); assert.ok(!keg.bad, keg.text)
+})
+test('a library recipe brings the files it uses into a game', () => {
+  const home = join(dir, 'lib'), at = n => join(home, 'models', n); mkdirSync(at('parts'), { recursive: true }); for (const [n, t] of [['cart.txt', 'use parts/wheel\nuse keg # round\n'], ['parts/wheel.txt', 'use "../keg.txt"\nuse rim\n'], ['keg.txt', 'a: box 1\n'], ['rim.txt', 'a: box 1\n'], ['bad.txt', 'use ../../../x.txt\n'], ['ring.txt', 'use ring\n']]) writeFileSync(at(n), t)
+  assert.deepEqual(usedBy(at('cart.txt'), home).map(f => f.slice(at('').length + 1)), ['cart.txt', 'parts/wheel.txt', 'keg.txt', 'rim.txt']); assert.throws(() => usedBy(at('bad.txt'), home), /no such file/); assert.equal(usedBy(at('ring.txt'), home).length, 1)
+})
 test('a model, a material and a sound come back as pictures and words', async () => {
   const m = await tool('model', { do: 'look', what: 'games/start_third/assets/crate.txt' }); assert.ok(!m.bad, m.text); assert.match(m.text, /triangles/); assert.equal(m.pictures, 1)
+  const c = await tool('model', { do: 'view', what: 'crate', transparent: true, out: 'build/make-test/clear.png' }); assert.ok(!c.bad, c.text); const px = decode(readFileSync(join(dir, 'clear.png'))); assert.equal(px.px[3], 0); assert.equal(px.px[(px.h / 2 * px.w + px.w / 2) * 4 + 3], 255)
+  assert.match((await tool('model', { do: 'lods', what: 'crate', transparent: true })).text, /no transparent picture/)
   const a = await tool('mat', { do: 'show', what: 'old mossy brick', size: 64, save: 'build/make-test/a.mat' }); assert.ok(!a.bad, a.text); assert.equal(a.pictures, 1)
   assert.ok(!(await tool('mat', { do: 'show', what: 'build/make-test/a.mat', size: 64 })).bad)
   const s = await tool('sound', { do: 'render', what: 'heavy wooden door slams', save: 'build/make-test/a.wav' }); assert.match(s.text, /LUFS/); assert.equal(s.pictures, 1); assert.match((await tool('sound', { do: 'analyse', what: 'build/make-test/a.wav' })).text, /problems/)
+})
+test('a recipe prints pictures of the project, and only those', async () => {
+  const mark = (name, w, h, middle) => writeFileSync(join(dir, name), encode({ w, h, px: Buffer.from(Array.from({ length: w * h }, (_, i) => { const x = i % w / w, y = Math.floor(i / w) / h; return [...(x < .3 && y < .3 ? [230, 20, 20] : middle), 255] }).flat()) }))
+  mark('north.png', 90, 60, [240, 240, 240]); mark('back.png', 90, 60, [20, 40, 230])
+  const recipe = (name, line) => (writeFileSync(join(dir, name), `model board\nparam art=north.png\nboard: box (0.9,0.03,0.6) mat=oak ${line}\n`), `build/make-test/${name}`), what = recipe('board.txt', 'print=art face=top print=back.png face=bottom')
+  // Red is the north-west corner: top left in a picture with north up.
+  const seen = async args => { const r = await tool('model', { do: 'view', what, view: 'above', transparent: true, out: 'build/make-test/board.png', ...args }); assert.ok(!r.bad, r.text); const p = decode(readFileSync(join(dir, 'board.png'))), full = []; for (let i = 0; i < p.w * p.h; i++) if (p.px[i * 4 + 3] === 255) full.push([i % p.w, Math.floor(i / p.w)]); const xs = full.map(q => q[0]), ys = full.map(q => q[1]), [x0, x1, y0, y1] = [xs.reduce((a, b) => Math.min(a, b)), xs.reduce((a, b) => Math.max(a, b)), ys.reduce((a, b) => Math.min(a, b)), ys.reduce((a, b) => Math.max(a, b))]
+    const hue = (u, v) => { const i = (Math.round(y0 + (y1 - y0) * v) * p.w + Math.round(x0 + (x1 - x0) * u)) * 4, [r, g, b] = p.px.subarray(i, i + 3); return r > 1.5 * b ? 'red' : b > 1.5 * r ? 'blue' : 'white' }; assert.ok(x1 - x0 > 1.3 * (y1 - y0)); return [hue(.12, .12), hue(.88, .12), hue(.12, .88), hue(.88, .88)].join(' ') }
+  assert.equal(await seen({}), 'red white white white'); assert.equal(await seen({ with: 'art=back.png' }), 'red blue blue blue')
+  const g = await tool('model', { do: 'export', what, save: 'build/make-test/board.glb', lods: '1,0.15' }); assert.ok(!g.bad, g.text); assert.match(g.text, /2 textures|[3-9] textures/); assert.doesNotMatch(g.text, /CHANGED/)
+  const one = await tool('model', { do: 'export', what, save: 'build/make-test/board1.glb', atlas: true }); assert.ok(!one.bad, one.text); assert.match(one.text, /1 materials/)
+  assert.match((await tool('model', { do: 'export', what, save: 'build/make-test/board.obj' })).text, /prints are missing/)
+  // A deck: one recipe, one sheet of pictures, a line for each card.
+  mark('deck.png', 60, 30, [20, 40, 230]); writeFileSync(join(dir, 'deck.json'), JSON.stringify({ frames: { red: { frame: { x: 0, y: 0, w: 15, h: 8 } }, blue: { frame: { x: 30, y: 10, w: 15, h: 8 } } }, meta: { image: 'deck.png' } }))
+  writeFileSync(join(dir, 'deck.txt'), 'red art=deck.json#red\nblue art=deck.json#blue   # a remark\n'); const d = await tool('model', { do: 'view', what, variants: 'build/make-test/deck.txt', view: 'above', size: '40x40', save: 'build/make-test/cards.png' }); assert.ok(!d.bad, d.text); assert.match(d.text, /2 variants, 2 models/)
+  const cards = decode(readFileSync(join(dir, 'cards.png'))), of = JSON.parse(readFileSync(join(dir, 'cards.json'), 'utf8')).frames, middle = n => { const f = (Array.isArray(of) ? of.find(q => q.filename === n) : of[n]).frame, i = ((f.y + (f.h >> 1)) * cards.w + f.x + (f.w >> 1)) * 4; return cards.px[i] > cards.px[i + 2] ? 'red' : 'blue' }; assert.deepEqual(['red', 'blue'].map(middle), ['red', 'blue'])
+  writeFileSync(join(dir, 'deck.txt'), 'red art=deck.json#red\npink art=deck.json#pink\n'); assert.match((await tool('model', { do: 'export', what, variants: 'build/make-test/deck.txt', save: 'build/make-test/deck' })).text, /line 2, variant pink: .*no picture `pink`/)
+  rmSync(join(dir, 'link.png'), { force: true }); symlinkSync('/etc/hostname', join(dir, 'link.png'))
+  for (const [art, why] of [['../../../far.png', /line 3: .*outside the project/], ['link.png', /line 3: .*link/], ['none.png', /line 3: there is no file/]]) { const r = await tool('model', { do: 'check', what: recipe('bad.txt', `print=${art} face=top`) }); assert.ok(r.bad, art); assert.match(r.text, why) }
 })
 test('a scene is checked, edited, and the edit taken back', async () => {
   const f = join(dir, 'a.scene'), text = 'scene a\nentity floor\n  mesh kind=box size=8,0.2,8\nentity crate at=1,0.2,1\n  mesh kind=box size=1,1,1\n'; writeFileSync(f, text); const what = 'build/make-test/a.scene'
@@ -133,6 +183,21 @@ test('scenes may hold the blocks of the organs a game uses', async () => {
 test('organs are listed with what they may touch, and refusals say what to do', async () => {
   assert.match((await tool('organ', { do: 'list' })).text, /weather[\s\S]*used by[\s\S]*may touch/); const r = await tool('organ', { do: 'remove', what: 'nothing_like_it' }); assert.ok(r.bad); assert.match(r.text, /Do: bones organ list/)
 })
+test('2D art is drawn from a recipe, as one picture and as a sheet of named frames', async () => {
+  const f = 'build/make-test/gem.draw'; writeFileSync(join(ROOT, f), 'picture gem view=(20,20) size=40\nparam r=8\ncolor ruby = #c01f34\nrepeat i 1..4\n  frame ruby i*2-1\n    g: polygon i+2 r ruby at=(10,10)\n')
+  const d = await tool('sprite', { do: 'draw', what: f, with: 'r=6 ruby=#1030c0', transparent: true, save: 'build/make-test/gems.png', out: 'build/make-test/bare.png' }); assert.ok(!d.bad, d.text); assert.equal(d.pictures, 1); assert.match(d.text, /3 pictures of 40 x 40: ruby-1, ruby-3, ruby-5/)
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(dir, 'gems.json'), 'utf8')).frames), ['ruby-1', 'ruby-3', 'ruby-5']); assert.ok(readFileSync(join(dir, 'gems.png')).equals(readFileSync(join(dir, 'bare.png'))))
+  // Numbers at the end of a name do not make a clip of them.
+  assert.match((await tool('sprite', { do: 'show', what: 'build/make-test/gems.json' })).text, /static, each a still of its own: ruby-1, ruby-3, ruby-5/)
+  writeFileSync(join(ROOT, f), 'picture gem view=(20,20)\ng: polygn 5 8\n'); const r = await tool('sprite', { do: 'draw', what: f }); assert.ok(r.bad); assert.match(r.text, /line 2: there is no shape `polygn`; did you mean `polygon`/)
+  assert.match((await tool('sprite', { do: 'guide', what: 'frames' })).text, /frame/)
+  // A list of variants: with their own settings, and with the frames of the recipe behind their names.
+  const list = 'build/make-test/gems.txt', all = a => tool('sprite', { do: 'draw', what: f, variants: list, save: 'build/make-test/many.png', ...a }); writeFileSync(join(ROOT, f), 'picture gem view=(20,20)\nparam sides=5 \ncolor ruby = #c01830\ng: polygon sides 8 at=(10,10) ruby\n')
+  writeFileSync(join(ROOT, list), '# gems\nred-1\nred-3 sides=3\nblue-3 sides=3 ruby=blue size=30\n'); const v = await all({ with: 'size=40' }); assert.ok(!v.bad, v.text); const j = JSON.parse(readFileSync(join(dir, 'many.json'), 'utf8')); assert.equal(j.meta.static, true); assert.deepEqual(Object.entries(j.frames).map(([k, x]) => k + x.sourceSize.w), ['red-140', 'red-340', 'blue-330'])
+  writeFileSync(join(ROOT, f), 'picture gem view=(20,20)\nparam sides=5\ncolor ruby = #c01830\nrepeat i 2\n  frame i\n    g: polygon sides 8 at=(10,10) ruby\n'); assert.match((await all({})).text, /3 variants: 6 pictures of several sizes: red-1-0, red-1-1, red-3-0/)
+  writeFileSync(join(ROOT, list), 'red-1\nred-3 sieds=3\n'); const w = await all({ save: 'build/make-test/none.png' }); assert.ok(w.bad); assert.match(w.text, /gems\.txt, line 2, variant red-3: .*did you mean sides/); assert.ok(!existsSync(join(dir, 'none.png')))
+  assert.match((await tool('sprite', { do: 'pack', what: f, variants: list, save: 'build/make-test/none.png' })).text, /takes no --variants/); assert.match((await all({ variants: 'build/none.txt' })).text, /no file build\/none\.txt/)
+})
 test('2D art is shown, checked and packed, and a wrong file says what to do', async () => {
   const hero = 'games/show_sprites/assets/hero.aseprite', s = await tool('sprite', { do: 'show', what: hero }); assert.ok(!s.bad, s.text); assert.equal(s.pictures, 1); assert.match(s.text, /clip run: 8 pictures[\s\S]*step@3/)
   const c = await tool('sprite', { do: 'check', what: 'show_sprites' }); assert.ok(!c.bad, c.text); assert.match(c.text, /village\.tmx: 120 x 17 cells/); assert.match(c.text, /moth\.clips/)
@@ -140,4 +205,22 @@ test('2D art is shown, checked and packed, and a wrong file says what to do', as
   assert.ok(!(await tool('sprite', { do: 'show', what: 'build/make-test/all.json' })).bad)
   writeFileSync(join(dir, 'a.aseprite'), 'no'); const r = await tool('sprite', { do: 'check', what: 'build/make-test/a.aseprite' }); assert.ok(r.bad); assert.match(r.text, /a\.aseprite/)
   assert.match((await tool('sprite', { do: 'show', what: 'build/none.png' })).text, /no file/); assert.match((await tool('sprite', { do: 'pack', what: hero, save: 'games/a.png' })).text, /not a place/)
+})
+test('stills are packed as stills, and one model recipe gives a sheet or files of all variants', async () => {
+  const fox = 'games/show_sprites/assets/', pack = await tool('sprite', { do: 'pack', what: `${fox}house_a.png,${fox}house_b.png`, with: 'static pivot=0.5,0.5', save: 'build/make-test/houses.png' }); assert.ok(!pack.bad, pack.text)
+  const j = JSON.parse(readFileSync(join(dir, 'houses.json'), 'utf8')); assert.equal(j.meta.static, true); assert.deepEqual(Object.keys(j.frames), ['house_a', 'house_b']); assert.equal(j.frames.house_a.pivot.y, 0.5)
+  assert.match((await tool('sprite', { do: 'check', what: 'build/make-test/houses.json' })).text, /static, each a still of its own: house_a, house_b/)
+  const list = 'build/make-test/crates.txt', model = a => tool('model', { what: 'crate', variants: list, ...a }); writeFileSync(join(dir, 'crates.txt'), '# crates\n\nsmall size=0.5\nfew planks=3   # wide ones\nside planks=3 view="90 5"\n')
+  const v = await model({ do: 'view', size: '64x48', save: 'build/make-test/crates.png' }); assert.ok(!v.bad, v.text); assert.equal(v.pictures, 1); assert.match(v.text, /3 variants, 2 models built from 2 shapes, 64 x 48 each, all in one scale/)
+  const k = JSON.parse(readFileSync(join(dir, 'crates.json'), 'utf8')); assert.deepEqual(Object.keys(k.frames), ['small', 'few', 'side']); assert.equal(k.meta.image, 'crates.png')
+  assert.ok(!(await model({ do: 'view', size: '64x48', transparent: true, save: 'build/make-test/clear.png' })).bad); assert.ok(JSON.parse(readFileSync(join(dir, 'clear.json'), 'utf8')).frames.small.trimmed)
+  const e = await model({ do: 'export', save: 'build/make-test/crates' }); assert.ok(!e.bad, e.text); assert.deepEqual(readdirSync(join(dir, 'crates')).sort(), ['few.glb', 'side.glb', 'small.glb'])
+  // The same list is checked, and seen from two sides at the size of a board.
+  const c = await model({ do: 'check' }); assert.ok(!c.bad, c.text); assert.match(c.text, /3 of 3 variants sound, 2 shapes built: small, few, side/)
+  const b = await model({ do: 'view', view: '35 11; map=35 54', base: 38, transparent: true, save: 'build/make-test/board.png' }); assert.ok(!b.bad, b.text); assert.equal(b.pictures, 2); assert.match(b.text, /the widest base 38 pixels/); assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(dir, 'board.json'), 'utf8')).frames), ['small-35-11', 'small-map', 'few-35-11', 'few-map', 'side'])
+  const o = await tool('model', { do: 'view', what: 'crate', view: 'front; back' }); assert.ok(!o.bad, o.text); assert.equal(o.pictures, 1); assert.match(o.text, /crate-front, crate-back/)
+  assert.match((await model({ do: 'view', base: 60, size: '40x30' })).text, /note: cut off by the edge of the picture: small/); assert.ok((await tool('model', { do: 'look', what: 'crate', base: 38 })).bad); assert.ok((await model({ do: 'view', base: 38, fit: 'each' })).bad)
+  writeFileSync(join(dir, 'crates.txt'), 'small size=0.5\nfew plancks=3\n')
+  for (const a of [{ do: 'view', save: 'build/make-test/none.png' }, { do: 'export', save: 'build/make-test/none' }]) { const r = await model(a); assert.ok(r.bad); assert.match(r.text, /crates\.txt, line 2, variant few: .*did you mean planks/) }
+  assert.ok(!readdirSync(dir).some(f => f.startsWith('none'))); assert.match((await model({ do: 'look' })).text, /takes no --variants/); assert.match((await model({ do: 'export', save: 'engine/art' })).text, /not a place/)
 })

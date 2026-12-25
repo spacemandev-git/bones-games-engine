@@ -1,0 +1,173 @@
+namespace model
+
+/// Pure green ink on red, yellow and blue: every pixel says by itself what it shows.
+const GREEN: Ink = Ink { line: 2.0, inner: 2.0, shade: 0.0, color: math.Vec3 { x: 0.0, y: 1.0, z: 0.0 } }
+const EVEN: Bake = Bake { flat: true, texture: 0 }
+fn scene(text: str) -> Scene needs { std.tasks.Tasks } {
+    let (k, why) = try_build(text, "")
+    assert why.is_empty()
+    Scene.new(k.finish(EVEN), "", 0.0)
+}
+fn guard() -> str {
+    """
+model guard
+body: box (0.4,0.6,0.24) at=(0,0.6,0) color=#0000a0
+base: cylinder 0.34 0.06 color=#0000a0
+arm: cylinder 0.05 from=(0.29,0.8,0) to=(0.29,0.42,0) color=#0000a0
+shield: cylinder 0.2 0.035 at=(-0.1,0.6,-0.24) rot=(90,0,0) color=#ffff00
+spear: cylinder 0.006 from=(0.42,0.05,-0.08) to=(0.42,1.6,-0.08) color=#ff0000
+"""
+}
+/// The pixel's colour: 0 ink, 1 yellow, 2 red, 3 blue, 4 a mixture or nothing.
+fn kind(m: geo.Image, x: u64, y: u64) -> u32 {
+    let i = (y * m.w.to_u64() + x) * 4
+    let (r, g, b, a) = (m.pixels[i], m.pixels[i + 1], m.pixels[i + 2], m.pixels[i + 3])
+    if a < 250 { 4 } else if g > 240 && r < 90 && b < 90 { 0 } else if r > 240 && g > 240 { 1 } else if r > 240 && g < 90 { 2 } else if b > 100 && r < 60 && g < 60 { 3 } else { 4 }
+}
+fn count(m: geo.Image, what: u32) -> u64 {
+    let n: u64 = 0
+    for y in 0..m.h.to_u64() { for x in 0..m.w.to_u64() { if kind(m, x, y) == what { n += 1 } } }
+    n
+}
+test "ink parts a yellow shield from dark armour and takes nothing from the shield" {
+    provide { std.tasks.PoolTasks } {
+        let s = scene(guard())
+        for pitch in [11.0f32, 54.0] {
+            let look = View { yaw: 20.0, pitch, back: .Clear }
+            let m = s.render(View { ink: .Some(GREEN), ..look }, 48, 48)
+            let bare = s.render(View { ink: .Some(Ink { line: 2.0, inner: 0.0, ..GREEN }), ..look }, 48, 48)
+            assert count(m, 1) > 40 && count(m, 1) + 3 >= count(bare, 1)
+            // From every shield pixel, two steps lead to ink before they lead to armour.
+            for y in 2..46u64 { for x in 2..46u64 { if kind(m, x, y) == 1 { for q in [(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)] { assert kind(m, q.0, q.1) != 3 } } } }
+        }
+    }
+}
+test "a spear thinner than a pixel stays whole and keeps its colour" {
+    provide { std.tasks.PoolTasks } {
+        let s = scene(guard())
+        for pitch in [11.0f32, 54.0] {
+            let m = s.render(View { yaw: 20.0, pitch, back: .Clear, ink: .Some(Ink { line: 1.0, inner: 0.7, ..GREEN }) }, 38, 38)
+            let (rows, red) = (0u64, 0u64)
+            let (first, last) = (99u64, 0u64)
+            for y in 0..38u64 {
+                let here = false
+                for x in 0..16u64 {
+                    let i = (y * 38 + x) * 4
+                    if m.pixels[i + 3] > 60 && m.pixels[i].to_u32() > m.pixels[i + 2].to_u32() + 40 { here = true }
+                }
+                if here {
+                    rows += 1
+                    first = std.num.min(first, y)
+                    last = y
+                }
+            }
+            // No row in between is without its red.
+            assert rows >= 12 && rows == last - first + 1
+        }
+    }
+}
+test "lines are as wide as they say, at every size of the picture" {
+    provide { std.tasks.PoolTasks } {
+        let s = scene("model bar\nbar: box (0.2,1,0.2) color=#ff0000")
+        for n in [32u32, 64] { for line in [1.0f32, 2.5] {
+            let look = View { yaw: 0.0, pitch: 0.0, back: .Clear }
+            let wide = [0.0f32, 0.0f32]
+            for q in 0..2u64 {
+                let m = s.render(View { ink: .Some(if q == 0 { Ink { line, ..GREEN } } else { Ink { line, color: v3(1.0, 0.0, 0.0), ..GREEN } }), ..look }, n, n)
+                let row = (n / 2 * n).to_u64()
+                for x in 0..n.to_u64() { wide[q] += (if q == 0 { m.pixels[(row + x) * 4 + 3].to_f32() * geo.from_srgb(m.pixels[(row + x) * 4 + 1].to_f32() / 255.0) } else { m.pixels[(row + x) * 4 + 3].to_f32() }) / 255.0 }
+            }
+            // Left and right of the bar, and the bar keeps its width. (The camera makes room for a wide
+            // contour, so the bar is a little smaller then: at least 0.15 of the picture.)
+            assert near(wide[0], line * 2.0, 0.3) && wide[1] - wide[0] > n.to_f32() * 0.15
+        } }
+    }
+}
+test "the gap beside an arm stays open under a wide contour" {
+    provide { std.tasks.PoolTasks } {
+        // Four hundredths between two blocks, about two pixels.
+        let s = scene("model gap\nbody: box (0.4,1,0.2) color=#0000a0\narm: box (0.1,1,0.2) at=(0.29,0,0) color=#0000a0")
+        let open = [0.0f32, 0.0f32]
+        for q in 0..2u64 {
+            let m = s.render(View { yaw: 0.0, pitch: 0.0, back: .Clear, ink: .Some(Ink { line: if q == 0 { 0.0 } else { 2.0 }, ..GREEN }) }, 60, 60)
+            for x in 20..41u64 { open[q] += 1.0 - m.pixels[(30 * 60 + x) * 4 + 3].to_f32() / 255.0 }
+        }
+        // A third of it, though two pixels of ink on each side would fill it twice.
+        assert open[0] > 1.5 && open[0] < 3.0 && near(open[1], open[0] / 3.0, 0.2)
+    }
+}
+test "the contour belongs to a cut-out, and corners stay empty" {
+    provide { std.tasks.PoolTasks } {
+        let s = scene(guard())
+        let look = View { yaw: 20.0, pitch: 20.0, back: .Clear }
+        let sum = [0u64, 0u64]
+        for q in 0..2u64 {
+            let m = s.render(View { ink: .Some(Ink { line: if q == 0 { 0.0 } else { 3.0 }, ..GREEN }), ..look }, 48, 48)
+            for i in 0..(48 * 48u64) { sum[q] += m.pixels[i * 4 + 3].to_u64() }
+            for i in [0u64, 47, 47 * 48, 48 * 48 - 1] { assert m.pixels[i * 4 + 3] == 0 }
+            // Nothing is cut off at the edge.
+            for i in 0..48u64 { assert m.pixels[i * 4 + 3] == 0 && m.pixels[(47 * 48 + i) * 4 + 3] == 0 && m.pixels[i * 48 * 4 + 3] == 0 && m.pixels[(i * 48 + 47) * 4 + 3] == 0 }
+        }
+        assert sum[1] > sum[0] + 255 * 150
+    }
+}
+test "grazing and round surfaces have no specks of ink" {
+    provide { std.tasks.PoolTasks } {
+        for text in ["model plate\nplate: box (1,0.02,1) color=#ff0000", "model globe\nglobe: ball 0.5 color=#ff0000", "model twice\na: box 1 color=#ff0000\nb: box (0.5,1,0.5) color=#ff0000"] {
+            let s = scene(text)
+            for pitch in [0.6f32, 40.0] {
+                let one = s.render(View { yaw: 33.0, pitch, back: .Clear, ink: .Some(Ink { line: 0.0, inner: 2.0, ..GREEN }) }, 32, 32)
+                // The two boxes of the last model lie in one plane on top: there is a square, and nothing else.
+                let ink = count(one, 0)
+                assert if text.contains("twice") { ink < 110 } else { ink == 0 }
+            }
+        }
+    }
+}
+fn zones(text: str) -> u64 needs { std.tasks.Tasks } {
+    let seen: Vec<u32> = []
+    for z in scene(text).zones().zone { if !seen.contains(z) { seen.push(z) } }
+    seen.len()
+}
+test "parts and colours are told apart after their meshes were joined" {
+    provide { std.tasks.PoolTasks } {
+        assert zones("model a\na: box 1 bevel=0.05 color=red") == 1
+        // Two blocks that share a whole face, and so its edges.
+        assert zones("model b\na: box 1 color=red\nb: box 1 at=(1,0,0) color=red") == 2
+        assert zones("model c\na: box 1 color=red panel=(front, 0.1, -0.05, steel)") == 2
+    }
+}
+test "ink is the same on one thread as on many, and pictures without it are those of before" {
+    let k = GREEN
+    let look = View { yaw: 30.0, pitch: 20.0, ink: .Some(Ink { steps: 3, hatch: 5.0, crease: 1.0, ..k }) }
+    let many = provide { std.tasks.PoolTasks } { scene(guard()).render(look, 24, 20) }
+    let one = provide { par.Web } { scene(guard()).render(look, 24, 20) }
+    assert many.pixels == one.pixels
+    let soft = View { yaw: 30.0, pitch: 20.0, ink: .Some(PAPER) }
+    let (a, b) = (provide { std.tasks.PoolTasks } { scene(guard()).render(soft, 24, 24) }, provide { par.Web } { scene(guard()).render(soft, 24, 24) })
+    assert a.pixels == b.pixels
+    let bare = provide { std.tasks.PoolTasks } { scene(guard()).render(View { yaw: 30.0, pitch: 20.0 }, 40, 30) }
+    let sum: u64 = 0
+    for p in bare.pixels { sum = hash64(sum ^ p.to_u64()) }
+    assert sum == 6039062563003359066
+}
+test "prints keep their colours in ink, and glass stays clear where nothing is printed" {
+    provide { std.tasks.PoolTasks } {
+        // Red on the left, nothing on the right.
+        let half = geo.Image { w: 32, h: 32, pixels: Vec.filled(32 * 32 * 4, 0u8) }
+        for i in 0..32 * 32u64 { if i % 32 < 16 {
+            half.pixels[i * 4] = 230
+            half.pixels[i * 4 + 3] = 255
+        } }
+        let files = [as_file("half.png", half)]
+        for mat in ["color=#2040c0", "mat=glass"] {
+            let (k, bad) = printed("model pane\npane: box (1,1,0.05) ${mat} print=half.png face=front", files)
+            assert bad == ""
+            let s = Scene.new(k.finish(EVEN), "", 0.0)
+            let m = s.render(View { yaw: 0.0, pitch: 0.0, back: .Clear, ink: .Some(Ink { steps: 1, line: 1.0, inner: 0.0, ..GREEN }) }, 48, 48)
+            let (l, r) = ((24 * 48 + 14) * 4u64, (24 * 48 + 34) * 4u64)
+            assert m.pixels[l] >= 228 && m.pixels[l] <= 232 && m.pixels[l + 1] < 4 && m.pixels[l + 2] < 4 && m.pixels[l + 3] == 255
+            if mat == "mat=glass" { assert m.pixels[r + 3] < 200 } else { assert m.pixels[r] == 0x20 && m.pixels[r + 1] == 0x40 && m.pixels[r + 2] == 0xc0 && m.pixels[r + 3] == 255 }
+        }
+    }
+}

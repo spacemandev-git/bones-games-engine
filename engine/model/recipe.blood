@@ -17,7 +17,7 @@ pub enum Expr {
 pub struct Arg { pub key: str = "", pub value: Expr }
 pub struct Line {
     pub no: u32
-    /// Keyword that starts the line: part, cut, join, common, edit, repeat, ring, mirror, along, scatter, group, blob,
+    /// Keyword that starts the line: part, cut, join, common, edit, repeat, ring, mirror, along, scatter, group, stack, blocks, blob,
     /// shape, if, else, model, param, let, material, style, bone, anim.
     pub verb: str
     /// What the line names: the part, the loop variable, the clip.
@@ -27,17 +27,50 @@ pub struct Line {
     pub args: Vec<Arg> = []
     pub body: Vec<Line> = []
 }
-pub struct Recipe { pub name: str = "", pub lines: Vec<Line> = [] }
+/// `files` names the recipe and those that it uses, when `gather` put it together.
+pub struct Recipe { pub name: str = "", pub lines: Vec<Line> = [], pub files: Vec<Source> = [] }
 
-const VERBS: str = "model param let material style shape group blob repeat ring mirror along scatter if else cut join common edit bone anim"
+/// The words of a language that shares this grammar. The defaults are those of models; `draw` has its own for pictures.
+pub struct Words {
+    /// What may start a line, besides the name of a part.
+    pub verbs: str = "model param let material style shape group stack blocks blob repeat ring mirror along scatter if else cut join common edit bone anim use"
+    /// Those of them with a name behind them, as in `group lid`.
+    pub named: str = "repeat along scatter group stack blocks blob shape model material bone anim let"
+    /// Those that take indented lines.
+    pub blocks: str = "group stack blocks blob repeat ring mirror along scatter if else shape"
+    /// For messages: a shape with its sizes, and some names of shapes.
+    pub sample: str = "box (1,1,1)"
+    pub shapes: str = "box, cylinder or lathe"
+    /// For `use`: the ending of recipes, where the library keeps them, the names of built-in shapes, and what sets a name besides `param`.
+    pub ending: str = ".txt"
+    pub home: str = "library/models/"
+    pub taken: str = "box cube ball sphere ellipsoid cylinder disc disk cone capsule torus tube wedge prism pyramid poly rock text extrude star gear lathe revolve pipe sweep loft sheet hull mesh copy"
+    pub sets: str = "let material"
+    /// Whether pictures that a line names are read too.
+    pub prints: bool = true
+}
+fn among(list: str, word: str) -> bool {
+    for w in list.split(" ") { if w == word { return true } }
+    false
+}
 
-@derive(Copy, Eq) priv enum Kind { Num, Word, Text, Sign, End }
+@derive(Copy, Eq) priv enum Kind { Num, Word, Text, File, Sign, End }
 @derive(Copy) priv struct Tok { kind: Kind, from: u64, to: u64, gap: bool }
 priv struct Reader { text: str, no: u32, toks: Vec<Tok> = [], at: u64 = 0, deep: u32 = 0 }
 
+/// The length of a file name with its ending, written without quotes after `=`: `king.png`, `cards.json#king`. 0 when there is none.
+fn bare_file(text: str, from: u64) -> u64 {
+    let i = from
+    while i < text.len() {
+        let c = text.byte(i)
+        if !(letter(c) || digit(c) || c == '.' || c == '/' || c == '-' || c == '#') { break }
+        i += 1
+    }
+    if i > from && is_picture(text[from..i]) { i - from } else { 0 }
+}
 /// A word quoted in a message, cut when it is very long.
-fn brief(s: str) -> str { if s.len() <= 80 { s.clone() } else { "${s[0..s.floor_char_boundary(76)]}..." } }
-fn fault(no: u32, text: str) -> Bad { Bad { text: "line ${no}: ${text}" } }
+pub fn brief(s: str) -> str { if s.len() <= 80 { s.clone() } else { "${s[0..s.floor_char_boundary(76)]}..." } }
+pub fn fault(no: u32, text: str) -> Bad { Bad { text: "${place(no)}: ${text}" } }
 fn letter(c: u8) -> bool { (c | 32) >= 'a' && (c | 32) <= 'z' || c == '_' }
 fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
 
@@ -52,6 +85,12 @@ fn scan(text: str, no: u32) -> Reader fails { Bad } {
         if c == ' ' || c == 9 {
             i += 1
             gap = true
+            continue
+        }
+        if i > 0 && b[i - 1] == '=' && bare_file(text, i) > 0 {
+            i += bare_file(text, i)
+            r.toks.push(Tok { kind: .File, from: s, to: i, gap })
+            gap = false
             continue
         }
         if c == '#' {
@@ -167,6 +206,7 @@ fn Reader.value(mut r: Reader) -> Expr fails { Bad } {
         }
         return Expr.Num { v: v.to_f32() }
     }
+    if t.kind is .File { return Expr.Text { v: move w } }
     if t.kind is .Text { return Expr.Text { v: if w.starts_with("#") { move w } else { w[1..w.len() - 1].clone() } } }
     if t.kind is .Word {
         if r.is("(") && !r.peek().gap {
@@ -194,7 +234,8 @@ fn Reader.args(mut r: Reader) -> Vec<Arg> fails { Bad } {
             let k = r.word(t)
             r.at += 1
             if r.eat("=") {
-                v.push(Arg { key: move k, value: r.expr(0, false)? })
+                let value = if k == "art" && r.word(r.toks[0]) == "style" { r.art()? } else { r.expr(0, false)? }
+                v.push(Arg { key: move k, value: move value })
                 continue
             }
             r.at -= 1
@@ -202,6 +243,19 @@ fn Reader.args(mut r: Reader) -> Vec<Arg> fails { Bad } {
         v.push(Arg { value: r.expr(0, false)? })
     }
     v
+}
+/// The name of a style, such as `comic-ink@2`: there `-` is no calculation. A single word may be a param.
+fn Reader.art(mut r: Reader) -> Expr fails { Bad } {
+    let from = r.at
+    let to = from
+    while true {
+        let t = r.toks[to]
+        if t.kind is .End || to > from && t.gap || t.kind is .Text || t.kind is .Sign && r.word(t) != "-" && r.word(t) != "@" { break }
+        to += 1
+    }
+    if to < from + 2 || !(r.toks[from].kind is .Word) { return r.expr(0, false)? }
+    r.at = to
+    Expr.Text { v: r.text[r.toks[from].from..r.toks[to - 1].to].clone() }
 }
 fn Reader.name(mut r: Reader, what: str) -> str fails { Bad } {
     let t = r.peek()
@@ -221,12 +275,13 @@ fn Reader.names_loop(r: Reader) -> bool {
     }
     r.word(a) == "("
 }
-fn read_line(text: str, no: u32) -> Line fails { Bad } {
+fn read_line(text: str, no: u32, words: Words) -> Line fails { Bad } {
+    // Paths are no expressions.
+    if (text == "use" || text.starts_with("use ")) && among(words.verbs, "use") && !text[3..text.len()].trim().starts_with("=") { return Line { no, verb: "use", name: used(text[3..text.len()], no, words)? } }
     let r = scan(text, no)?
     let first = r.name("a part name or a keyword at the start of the line")?
     let next = r.peek()
-    let keyword = false
-    for v in VERBS.split(" ") { if v == first { keyword = true } }
+    let keyword = among(words.verbs, first)
     if first == "for" {
         first = "repeat"
         keyword = true
@@ -235,8 +290,8 @@ fn read_line(text: str, no: u32) -> Line fails { Bad } {
         // NAME: SHAPE …   or   NAME on PLACE: SHAPE …
         let l = Line { no, verb: "part", name: move first }
         if r.eat("on") { l.args.push(Arg { key: "on", value: r.expr(0, false)? }) }
-        if !r.eat(":") && !r.eat("=") { fail fault(no, "write `NAME: SHAPE …`, for example `${brief(l.name)}: box (1,1,1)`") }
-        l.shape = r.name("a shape such as box, cylinder or lathe after `${brief(l.name)}:`")?
+        if !r.eat(":") && !r.eat("=") { fail fault(no, "write `NAME: SHAPE …`, for example `${brief(l.name)}: ${words.sample}`") }
+        l.shape = r.name("a shape such as ${words.shapes} after `${brief(l.name)}:`")?
         for a in move r.args()? { l.args.push(move a) }
         return l
     }
@@ -246,10 +301,10 @@ fn read_line(text: str, no: u32) -> Line fails { Bad } {
         let colon = r.eat(":")
         if !colon { let _ = r.eat("with") }
         if l.verb != "edit" { l.shape = r.name("a shape after `${l.verb} ${l.name}:`")? }
-    } else if l.verb == "repeat" || l.verb == "along" || l.verb == "scatter" || l.verb == "group" || l.verb == "blob" || l.verb == "shape" || l.verb == "model" || l.verb == "material" || l.verb == "bone" || l.verb == "anim" || l.verb == "let" {
+    } else if among(words.named, l.verb) {
         l.name = r.name("a name after `${l.verb}`")?
         let _ = r.eat("in")
-        if l.verb == "let" || l.verb == "material" { if !r.eat("=") && l.verb == "let" { fail fault(no, "write `let NAME = VALUE`") } }
+        if l.verb == "let" || l.verb == "material" || l.verb == "color" { if !r.eat("=") && l.verb == "let" { fail fault(no, "write `let NAME = VALUE`") } }
         if l.verb == "repeat" {
             // `repeat i 5`, `repeat i 2..8`.
             let a = r.expr(0, false)?
@@ -266,7 +321,9 @@ fn read_line(text: str, no: u32) -> Line fails { Bad } {
 }
 
 /// Reads a recipe. Every mistake found is reported at once, one per line of the message.
-pub fn parse_recipe(text: str) -> Recipe fails { Bad } {
+pub fn parse_recipe(text: str) -> Recipe fails { Bad } { parse_with(text, Words {})? }
+/// The same for a language with other words.
+pub fn parse_with(text: str, words: Words) -> Recipe fails { Bad } {
     let rows: Vec<(u32, u32, str)> = []
     let no: u32 = 0
     let depth: i32 = 0
@@ -299,7 +356,7 @@ pub fn parse_recipe(text: str) -> Recipe fails { Bad } {
     let errors: Vec<str> = []
     let out = Recipe {}
     let at: u64 = 0
-    out.lines = block(rows, mut at, 0, mut errors)
+    out.lines = block(rows, mut at, 0, words, mut errors)
     if errors.len() > 0 { fail Bad { text: std.text.join(errors, "\n") } }
     for l in out.lines { if l.verb == "model" { out.name = l.name.clone() } }
     out
@@ -312,7 +369,7 @@ fn strip_comment(s: str) -> str {
     }
     s.clone()
 }
-fn block(rows: [(u32, u32, str)], mut at: u64, indent: u32, mut errors: Vec<str>) -> Vec<Line> {
+fn block(rows: [(u32, u32, str)], mut at: u64, indent: u32, words: Words, mut errors: Vec<str>) -> Vec<Line> {
     let v: Vec<Line> = []
     while at < rows.len() {
         let no = rows[at].0
@@ -321,16 +378,16 @@ fn block(rows: [(u32, u32, str)], mut at: u64, indent: u32, mut errors: Vec<str>
         if ind > indent && errors.len() < 12 {
             errors.push("line ${no}: this line is indented but nothing above it opens a block")
         }
-        let l = read_line(rows[at].2, no) catch { Bad { text } => {
+        let l = read_line(rows[at].2, no, words) catch { Bad { text } => {
             if errors.len() < 12 { errors.push(text.clone()) }
             Line { no, verb: "bad" }
         } }
         at += 1
         if at < rows.len() && rows[at].1 > ind {
-            let opens = l.verb == "group" || l.verb == "blob" || l.verb == "repeat" || l.verb == "ring" || l.verb == "mirror" || l.verb == "along" || l.verb == "scatter" || l.verb == "if" || l.verb == "else" || l.verb == "shape" || l.verb == "bad"
-            if !opens && errors.len() < 12 { errors.push("line ${rows[at].0}: only group, blob, repeat, ring, mirror, along, scatter, if, else and shape take indented lines") }
+            let opens = among(words.blocks, l.verb) || l.verb == "bad"
+            if !opens && errors.len() < 12 { errors.push("line ${rows[at].0}: only ${words.blocks.replace(" ", ", ").replace(", else, shape", ", else and shape")} take indented lines") }
             let inner = rows[at].1
-            l.body = block(rows, mut at, inner, mut errors)
+            l.body = block(rows, mut at, inner, words, mut errors)
         }
         v.push(move l)
     }
@@ -383,6 +440,7 @@ fn show_list(v: [Expr], mut o: str) {
 }
 fn show_line(l: Line, depth: u64, mut o: str) {
     for _i in 0..depth { o.push("  ") }
+    if l.verb == "use" { return o.push(if l.name.contains(" ") { "use \"${l.name}\"\n" } else { "use ${l.name}\n" }) }
     let skip: u64 = 0
     if l.verb == "part" { o.push("${l.name}: ${l.shape}") } else {
         o.push(l.verb)
@@ -415,25 +473,37 @@ pub fn Recipe.print(r: Recipe) -> str {
 /// Names and default texts of the recipe's parameters.
 pub fn Recipe.params(r: Recipe) -> Vec<(str, str)> {
     let v: Vec<(str, str)> = []
+    let from: Vec<u32> = []
     for l in r.lines { if l.verb == "param" { for a in l.args {
         let t = ""
         show_expr(a.value, 0, mut t)
-        v.push((a.key.clone(), t))
+        // That of the recipe itself stands for those of the same name in files that it uses.
+        let k = [i for i in 0..v.len() if v[i].0 == a.key]
+        if k.is_empty() {
+            v.push((a.key.clone(), t))
+            from.push(file_of(l.no))
+        } else if file_of(l.no) < from[k[0]] {
+            v[k[0]] = (a.key.clone(), t)
+            from[k[0]] = file_of(l.no)
+        }
     } } }
     v
 }
 /// Replaces parameter defaults with `name=value` words, as in `size=2 planks=5`. Unknown names are an error.
 pub fn Recipe.set(mut r: Recipe, words: str) fails { Bad } {
-    let s = scan(words, 0)?
-    for a in s.args()? {
+    let s = scan(words.replace("\n", " "), 0) catch { Bad { text } => fail Bad { text: text.replace("line 0: ", "") } }
+    let given = s.args() catch { Bad { text } => fail Bad { text: text.replace("line 0: ", "") } }
+    let names = [p.0.clone() for p in r.params()]
+    for a in given {
+        if a.key.is_empty() { fail Bad { text: "write settings as NAME=VALUE, such as size=2 wood=oak label=\"No. 4\"" } }
         let found = false
         let known: Vec<str> = []
         for l in 0..r.lines.len() {
             if r.lines[l].verb != "param" { continue }
             for k in 0..r.lines[l].args.len() {
-                known.push(r.lines[l].args[k].key.clone())
+                if !known.contains(r.lines[l].args[k].key) { known.push(r.lines[l].args[k].key.clone()) }
                 if r.lines[l].args[k].key == a.key {
-                    r.lines[l].args[k].value = a.value.clone()
+                    r.lines[l].args[k].value = fitting(a, r.lines[l].args[k].value, names)?
                     found = true
                 }
             }
@@ -441,8 +511,31 @@ pub fn Recipe.set(mut r: Recipe, words: str) fails { Bad } {
         if !found { fail Bad { text: "this recipe has no parameter `${brief(a.key)}`${meant(a.key, known)}" } }
     }
 }
+/// A value given from outside in place of `was`: a number for a number, a word, colour or text for the like.
+fn fitting(a: Arg, was: Expr, names: Vec<str>) -> Expr fails { Bad } {
+    let yes = a.value is .Name { v: w } && among("yes on true", w)
+    let no = a.value is .Name { v: w } && among("no off false", w)
+    if was is .Num { v: x } {
+        if yes || no { return .Num { v: if yes { 1.0 } else { 0.0 } } }
+        let word = if a.value is .Text { .. } { true } else if a.value is .Name { v: w } { w != "pi" && !names.contains(w) } else { false }
+        if !word { return a.value.clone() }
+        let t = ""
+        show_expr(a.value, 0, mut t)
+        fail Bad { text: "`${brief(a.key)}` is a number in this recipe, such as ${brief(a.key)}=${digits(x)}, not `${brief(t)}`" }
+    }
+    // Text stays text: label=4 and label=Tom need no quotes.
+    if was is .Text { v: old } { if colour(old) is .None {
+        if a.value is .Num { v: x } { return .Text { v: digits(x) } }
+        if a.value is .Name { v: w } { if !names.contains(w) { return .Text { v: w.clone() } } }
+    } }
+    if was is .Name { v: old } { if a.value is .Num { v: x } {
+        if among("yes on true no off false", old) { return a.value.clone() }
+        if !names.contains(old) && old != "pi" { fail Bad { text: "`${brief(a.key)}` is a word in this recipe, such as ${brief(a.key)}=${brief(old)}, not the number ${digits(x)}" } }
+    } }
+    a.value.clone()
+}
 /// `; did you mean …` for the closest known word, or the list of known words when none is close.
-fn meant(word: str, known: [str]) -> str {
+pub fn meant(word: str, known: [str]) -> str {
     let best = ""
     let score: u64 = 3
     for k in known {
@@ -452,9 +545,9 @@ fn meant(word: str, known: [str]) -> str {
             best = k.clone()
         }
     }
-    if !best.is_empty() { return "; did you mean `${best}`?" }
+    if !best.is_empty() { return "; did you mean `${brief(best)}`?" }
     if known.len() == 0 { return "" }
     let t = "; it can be"
-    for i in 0..std.num.min(known.len(), 40) { t.push(if i == 0 { " ${known[i]}" } else { ", ${known[i]}" }) }
+    for i in 0..std.num.min(known.len(), 40) { t.push(if i == 0 { " ${brief(known[i])}" } else { ", ${brief(known[i])}" }) }
     t
 }

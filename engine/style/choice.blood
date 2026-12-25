@@ -1,0 +1,252 @@
+namespace style
+
+/// A style as somebody asks for it: its name, perhaps a version, and own settings. An empty name keeps the style and changes settings only.
+pub struct Pick {
+    pub id: str = ""
+    pub version: u32 = 0
+    pub own: Vec<(str, str)> = []
+}
+/// Reads `comic-ink@2 main=#bc3541 line=2`; the name may be left out.
+pub fn pick(text: str) -> Pick fails { Bad } {
+    let p = Pick {}
+    let v = Values {}
+    for w in words(text.replace("\n", " ")) {
+        let (key, value) = halves(w)
+        if value.is_empty() {
+            if !p.id.is_empty() || p.own.len() > 0 { fail Bad { text: "`${brief(w)}` is out of place; write a style as NAME KEY=VALUE …, such as `comic-ink main=#bc3541`" } }
+            p.call(w)?
+            continue
+        }
+        v.put(key, value)?
+        p.own.push((key, value))
+    }
+    p
+}
+/// Takes `comic-ink` or `comic-ink@2` as the name.
+pub fn Pick.call(mut p: Pick, name: str) fails { Bad } {
+    let w = name.split("@")
+    let n = if w.len() == 2 { std.num.parse_u64(w[1]) ?? 0 } else { 0 }
+    if !name_fits(w[0]) || w.len() > 2 || w.len() == 2 && (n < 1 || n > 1000000) { fail Bad { text: "`${brief(name)}` is no name of a style; write NAME or NAME@VERSION, such as comic-ink@2" } }
+    p.id = w[0].clone()
+    p.version = n.to_u32()
+}
+pub fn Pick.is_empty(p: Pick) -> bool { p.id.is_empty() && p.own.len() == 0 }
+
+/// The file `assets/styles.txt` of a game: `default STYLE …`, and a line `PATTERN STYLE …` for each collection of files.
+pub struct Project {
+    pub whole: Pick = Pick {}
+    pub lines: Vec<(str, Pick)> = []
+}
+pub fn project(text: str) -> Project fails { Bad } {
+    let p = Project {}
+    let errors: Vec<str> = []
+    let (no, seen): (u32, bool) = (0, false)
+    for l in text.lines() {
+        no += 1
+        let w = words(l)
+        if w.len() == 0 || errors.len() >= TOLD { continue }
+        let q = pick(std.text.join(w[1..w.len()].to_vec(), " ")) catch { Bad { text: why } => {
+            errors.push("line ${no}: ${why}")
+            continue
+        } }
+        if q.is_empty() {
+            errors.push("line ${no}: write `default STYLE` or `FOLDER/* STYLE`, with settings after it if you like")
+            continue
+        }
+        if w[0] == "default" {
+            if seen { errors.push("line ${no}: there are two lines `default`") }
+            seen = true
+            p.whole = move q
+        } else { p.lines.push((w[0].clone(), move q)) }
+    }
+    if errors.len() > 0 { fail Bad { text: std.text.join(errors, "\n") } }
+    p
+}
+/// What the project says about a file, by its path inside of `assets`, such as `units/red/three.glb`. The last line that fits counts.
+pub fn Project.of(p: Project, path: str) -> Pick {
+    let i = p.lines.len()
+    while i > 0 {
+        i -= 1
+        if fits(p.lines[i].0, path) { return p.lines[i].1.clone() }
+    }
+    Pick {}
+}
+/// `*` stands for any letters, also none and also `/`.
+fn fits(pattern: str, path: str) -> bool {
+    let (i, k): (u64, u64) = (0, 0)
+    let (star, back): (Option<u64>, u64) = (.None, 0)
+    while k < path.len() {
+        if i < pattern.len() && pattern.byte(i) == '*' {
+            star = .Some(i)
+            back = k
+            i += 1
+        } else if i < pattern.len() && pattern.byte(i) == path.byte(k) {
+            i += 1
+            k += 1
+        } else {
+            let .Some(s) = star else { return false }
+            back += 1
+            i = s + 1
+            k = back
+        }
+    }
+    while i < pattern.len() && pattern.byte(i) == '*' { i += 1 }
+    i == pattern.len()
+}
+
+/// Everything that is known before a recipe is read: the styles there are, and what project, collection and command line ask for.
+pub struct Choice {
+    pub styles: Vec<Style> = []
+    pub whole: Pick = Pick {}
+    pub collection: Pick = Pick {}
+    pub command: Pick = Pick {}
+}
+/// A style with every change made to it, ready to be used.
+pub struct Art {
+    pub id: str
+    pub version: u32
+    pub shape: bool = false
+    pub shader: bool = false
+    /// Settings that are not those of the style's file: name, value, and who said so.
+    pub own: Vec<(str, str, str)> = []
+    pub v: Values
+}
+/// Adds a style. A game's own come last and hide those of the library with the same name and version.
+pub fn Choice.add(mut c: Choice, move s: Style) {
+    c.styles.retain({ q => q.id != s.id || q.version != s.version })
+    c.styles.push(s)
+}
+/// A choice from one text, the way `bones` hands it to its programs. A line `=== style FILE` stands before the text of a style, `=== project FILE
+/// PATH` before that of a project's `styles.txt` with the path of the file that is made, and `=== command` before what the command line says.
+/// Files are named in the messages.
+pub fn gather(text: str) -> Choice fails { Bad } {
+    let c = Choice {}
+    let head: Vec<str> = []
+    let body = ""
+    for l in "${text}\n=== end".lines() {
+        if !l.starts_with("=== ") {
+            body.push("${l}\n")
+            continue
+        }
+        if head.len() > 0 {
+            let file = if head.len() > 1 { "${if head[1].len() > 240 { brief(head[1]) } else { head[1].clone() }}: " } else { "" }
+            try {
+                if head[0] == "style" { c.add(parse(body)?) } else if head[0] == "command" { c.command = pick(body)? } else if head[0] == "project" {
+                    let p = project(body)?
+                    if head.len() > 2 { c.collection = p.of(std.text.join(head[2..head.len()].to_vec(), " ")) }
+                    c.whole = move p.whole
+                }
+            } catch { Bad { text: why } => fail Bad { text: "$file$why" } }
+        }
+        let words = l.clone().split(" ")
+        head = [w.clone() for w in words[1..words.len()]]
+        body = ""
+    }
+    c
+}
+fn Choice.find(c: Choice, id: str, version: u32) -> Style fails { Bad } {
+    let best: Option<u64> = .None
+    let versions: Vec<str> = []
+    for i in 0..c.styles.len() { if c.styles[i].id == id {
+        versions.push("${c.styles[i].version}")
+        if version > 0 && c.styles[i].version != version { continue }
+        if best is .Some(k) { if c.styles[k].version > c.styles[i].version { continue } }
+        best = .Some(i)
+    } }
+    if best is .Some(i) { return c.styles[i].clone() }
+    if versions.len() > 0 { fail Bad { text: "there is no version ${version} of the style ${id}, only ${std.text.join(versions, ", ")}; write ${id} alone for the newest" } }
+    let known: Vec<str> = []
+    for s in c.styles { if !known.contains(s.id) { known.push(s.id.clone()) } }
+    if known.len() == 0 { fail Bad { text: "the style `${id}` is not here: no styles were given; `bones` reads them from library/styles, code gives them in a style.Choice" } }
+    fail Bad { text: "there is no style `${id}`${meant(id, known)}" }
+}
+/// Whose word counts: the style, then the project, the collection, the recipe, the command line, the later before the earlier. That goes for
+/// the name of the style, and for each setting by itself. Nothing when nobody names a style, or the last name is `none`.
+pub fn Choice.settle(c: Choice, recipe: Pick) -> Option<Art> fails { Bad } {
+    let layers = [(c.whole.clone(), "project"), (c.collection.clone(), "collection"), (recipe.clone(), "recipe"), (c.command.clone(), "command")]
+    let (id, version, only) = ("", 0u32, "")
+    for l in layers {
+        if !l.0.id.is_empty() {
+            id = l.0.id.clone()
+            version = l.0.version
+        }
+        // Settings of a project wait for a style; whoever writes a recipe or a command means them now.
+        if l.0.own.len() > 0 && (l.1 == "recipe" || l.1 == "command") { only = l.0.own[0].0.clone() }
+    }
+    if id == "none" { return .None }
+    if id.is_empty() {
+        if !only.is_empty() { fail Bad { text: "${only} is a setting of a style, but no style is named; write `style art=NAME`, or --style \"NAME ${only}=…\"" } }
+        return .None
+    }
+    let s = c.find(id, version)?
+    let a = Art { id, version: s.version, shape: s.shape, shader: s.shader, v: s.values() }
+    for l in layers { for q in l.0.own {
+        a.v.put(q.0, q.1)?
+        a.own.retain({ o => o.0 != q.0 })
+        a.own.push((q.0.clone(), q.1.clone(), l.1.clone()))
+    } }
+    .Some(a)
+}
+/// What a style does to what is made, and where that ends up.
+@derive(Copy, Eq) pub enum Use { Drawing, Picture, File }
+fn Values.does(v: Values, u: Use) -> (Vec<str>, Vec<str>) {
+    let (baked, shader): (Vec<str>, Vec<str>) = (["colours"], [])
+    if u is .Drawing {
+        if v.contour > 0.0 { baked.push("contour") }
+        if v.corner > 0.0 { baked.push("corners") }
+        if v.facets > 0 { baked.push("facets") }
+        if v.shadow != Shadow.None { baked.push("shadow") }
+        if v.hatch > 0.0 { baked.push("hatching") }
+        if v.grain > 0.0 { baked.push("grain") }
+        return (baked, shader)
+    }
+    if !v.smooth { baked.push("flat faces") }
+    if v.bevel != 1.0 { baked.push("bevels") }
+    if v.sides > 0 { baked.push("sides") }
+    if v.rough_low > 0.0 || v.rough_high < 1.0 || v.metal_low > 0.0 || v.metal_high < 1.0 { baked.push("roughness") }
+    if v.pattern < 1.0 { baked.push("plain materials") }
+    let light: Vec<str> = []
+    if v.steps > 0 { light.push("light steps") }
+    if v.line > 0.0 { light.push("silhouette line") }
+    if v.inner > 0.0 { light.push("inner lines") }
+    if v.strokes > 0.0 { light.push("pen strokes") }
+    if v.steps > 0 && v.shadow is .Soft { light.push("soft shadows") }
+    // Light and lines belong to a picture; a model file has no place for them.
+    for q in light { if u is .Picture { baked.push(q.clone()) } else { shader.push(q.clone()) } }
+    (baked, shader)
+}
+/// One or two sentences: which style, what was changed, what is in the file and what is not.
+pub fn Art.says(a: Art, u: Use) -> str {
+    let (baked, shader) = a.v.does(u)
+    let own = [ "${q.0}=${q.1} (${q.2})" for q in a.own ]
+    "style ${a.id}@${a.version}${if own.len() > 0 { " with ${std.text.join(own, ", ")}" } else { "" }}; in the ${if u is .File { "file" } else { "picture" }}: ${std.text.join(baked, ", ")}${if shader.len() > 0 { "; not in the file, needs a shader: ${std.text.join(shader, ", ")}" } else { "" }}"
+}
+/// The same as JSON, for the data beside a sheet and the `extras` of a .glb.
+pub fn Art.json(a: Art, u: Use) -> str {
+    let (baked, shader) = a.v.does(u)
+    let own = ["${std.json.encode<str>(q.0.clone())}: ${std.json.encode<str>(q.1.clone())}" for q in a.own]
+    "{ \"id\": ${std.json.encode<str>(a.id.clone())}, \"version\": ${a.version}, \"own\": { ${std.text.join(own, ", ")} }, \"baked\": [${quoted(baked)}], \"shader\": [${quoted(shader)}] }"
+}
+fn quoted(v: [str]) -> str { std.text.join([std.json.encode<str>(q.clone()) for q in v], ", ") }
+/// The data beside a sheet, `{ "frames": …, "meta": { … } }`, with the style as `meta.style`.
+pub fn Art.beside(a: Art, sheet: str, u: Use) -> str {
+    let from = sheet.rfind("\"meta\": {") ?? sheet.len()
+    if from == sheet.len() { return sheet.clone() }
+    "${sheet[0..from + 9]} \"style\": ${a.json(u)},${sheet[from + 9..sheet.len()]}"
+}
+/// What makes the result hard to read.
+pub fn Art.worries(a: Art) -> Vec<str> {
+    let out: Vec<str> = []
+    let k = contrast(a.v.ink, a.v.paper)
+    if k + 0.01 < a.v.contrast { out.push("ink ${hex(a.v.ink)} on paper ${hex(a.v.paper)} has a contrast of ${tenth(k)}, and ${a.id} asks for ${tenth(a.v.contrast)}; letters may be hard to read") }
+    out
+}
+fn tenth(v: f32) -> str {
+    let n = (v * 10.0).round().to_u32()
+    "${n / 10}.${n % 10}"
+}
+/// The colour of a role, or nothing.
+pub fn Art.role(a: Art, name: str) -> Option<u32> {
+    let v = a.v
+    if name == "ground" { .Some(v.ground) } else if name == "paper" { .Some(v.paper) } else if name == "ink" { .Some(v.ink) } else if name == "main" { .Some(v.main) } else if name == "second" { .Some(v.second) } else if name == "accent" { .Some(v.accent) } else if name == "light" { .Some(v.light) } else if name == "dark" { .Some(v.dark) } else { .None }
+}

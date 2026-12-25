@@ -1,0 +1,109 @@
+namespace draw
+
+const COLOURS_HERE: str = "ground=#808080 paper=#ffffff ink=#101010 main=#e03030 second=#3060d0 accent=#ffcc30 light=#ffffff dark=#000040"
+fn shelf() -> style.Choice {
+    let c = style.Choice {}
+    for t in ["style line version=1\nfor 2d\n$COLOURS_HERE\ncontour=3", "style layer version=2\nfor 2d\n$COLOURS_HERE\nshadow=soft shadow_at=(2,2) shadow_dark=0.5 grain=0.5 corner=0.2", "style gem version=1\nfor 2d\n$COLOURS_HERE\nfacets=8 shade=0.5", "style print version=1\nfor 2d\n$COLOURS_HERE\ncontour=2 shade=0.4 hatch=0.6 shadow=hard shadow_at=(1,1)"] {
+        c.add(style.parse(t) catch { style.Bad { text } => {
+            assert text.is_empty()
+            continue
+        } })
+    }
+    c
+}
+fn shown_in(text: str, settings: str, command: str) -> Drawing {
+    let c = shelf()
+    c.command = style.pick(command) catch { style.Bad { .. } => style.Pick {} }
+    try { paint_in(read(text)?, settings, c)? } catch { model.Bad { text: why } => {
+        assert why.is_empty()
+        Drawing { name: "", pictures: [], notes: [] }
+    } }
+}
+fn refused_in(text: str) -> str {
+    let _ = try { paint_in(read(text)?, "", shelf())? } catch { model.Bad { text: why } => return why.clone() }
+    "it was drawn"
+}
+const DOT: str = "picture p view=(100,100)\nback: rect (100,100) at=(50,50) #ffffff\ndot: circle 20 at=(50,50) main"
+
+test "without a style nothing changes, whatever styles there are" {
+    let t = "picture p view=(100,100)\na: rect (60,40) at=(50,50) red\nb: star 5 20 at=(50,50) gold stroke=black"
+    assert shown_in(t, "", "").pictures[0].px == drawn(t, "").pictures[0].px && shown_in(t, "", "").art is .None
+    assert shown_in("$t\nstyle art=line", "", "none").pictures[0].px == drawn(t, "").pictures[0].px
+}
+test "a recipe asks for a style, by name, version and with settings of its own" {
+    let d = shown_in("style art=line@1 main=#0000ff contour=5\n$DOT", "", "")
+    let .Some(a) = d.art else { assert false }
+    assert a.id == "line" && a.own.len() == 2 && a.v.contour == 5.0 && d.pictures[0].at(50, 50) == [0, 0, 255, 255]
+    // The contour lies around the dot, not on it.
+    assert d.pictures[0].at(50, 28) == [16, 16, 16, 255] && d.pictures[0].at(50, 33) == [0, 0, 255, 255] && d.pictures[0].at(50, 20) == [255, 255, 255, 255]
+    // The command line counts last, for the name and for each setting.
+    let e = shown_in("style art=line main=#0000ff\n$DOT", "", "layer main=#00ff00")
+    let .Some(q) = e.art else { assert false }
+    assert q.id == "layer" && q.v.main == 0x00ff00
+    // A param may choose, and colour.
+    let f = shown_in("param look=line team=#123456\nstyle art=look main=team\n$DOT", "team=#654321", "")
+    assert f.pictures[0].at(50, 50) == [0x65, 0x43, 0x21, 255]
+}
+test "the recipe's own colours stay" {
+    let d = shown_in("color main = #00aa00\nstyle art=line\n$DOT", "", "")
+    assert d.pictures[0].at(50, 50) == [0, 0xaa, 0, 255]
+}
+test "pieces of one colour on one sheet have one outline" {
+    let two = "picture p view=(100,100)\nstyle art=line\na: circle 20 at=(40,50) main\nb: circle 20 at=(60,50) main"
+    let p = shown_in(two, "", "").pictures[0].clone()
+    assert p.at(50, 50) == [0xe0, 0x30, 0x30, 255] && p.at(58, 50) == [0xe0, 0x30, 0x30, 255]
+    // As shapes of their own they are two, one upon the other.
+    let q = shown_in("shape disc\n  c: circle 20 main\npicture p view=(100,100)\nstyle art=line\na: disc at=(40,50)\nb: disc at=(60,50)", "", "").pictures[0].clone()
+    assert q.at(38, 50) == [16, 16, 16, 255]
+}
+test "a line goes round a hole, stops at a clip, and lies inside of a card that fills its picture" {
+    let p = shown_in("picture p view=(100,100)\nstyle art=line\na: circle 40 at=(50,50) main\ncut a: circle 20 at=(50,50)", "", "").pictures[0].clone()
+    assert p.at(50, 50)[3] == 0 && p.at(50, 32) == [16, 16, 16, 255]
+    let q = shown_in("picture p view=(100,100)\nstyle art=line\nclip rect from=(0,0) to=(50,100)\n  a: circle 20 at=(50,50) main", "", "").pictures[0].clone()
+    assert q.at(28, 50) == [16, 16, 16, 255] && q.at(51, 50)[3] == 0 && q.at(48, 50) == [0xe0, 0x30, 0x30, 255]
+    let card = shown_in("picture p view=(100,100)\nstyle art=line\na: rect (100,100) at=(50,50) round=10 main", "", "").pictures[0].clone()
+    assert card.at(1, 50) == [16, 16, 16, 255] && card.at(0, 0)[3] == 0 && card.at(50, 50) == [0xe0, 0x30, 0x30, 255]
+}
+test "a shadow falls on what is there, and never makes the picture larger" {
+    let alone = shown_in("picture p view=(100,100)\nstyle art=layer grain=0\na: circle 20 at=(50,50) main", "", "").pictures[0].clone()
+    assert covered(alone) == covered(drawn("picture p view=(100,100)\na: circle 20 at=(50,50) red", "").pictures[0])
+    let on = shown_in("style art=layer grain=0\n$DOT", "", "").pictures[0].clone()
+    assert on.at(66, 66)[0] < 250 && on.at(33, 33)[0] > on.at(67, 67)[0] && on.at(5, 5) == [255, 255, 255, 255]
+}
+test "a style rounds corners that a recipe leaves sharp, but not the ground and not what says otherwise" {
+    let t = "picture p view=(100,100)\nstyle art=layer grain=0\n"
+    assert shown_in("${t}a: rect (60,60) at=(50,50) main", "", "").pictures[0].at(20, 20)[3] < 128
+    assert shown_in("${t}a: rect (60,60) at=(50,50) main round=0", "", "").pictures[0].at(20, 20)[3] == 255
+    assert shown_in("${t}a: rect (60,60) at=(50,50) main art=none", "", "").pictures[0].at(20, 20)[3] == 255
+    assert shown_in("${t}a: rect (100,100) at=(50,50) main", "", "").pictures[0].at(0, 0)[3] == 255
+}
+test "facets catch the light of the upper left" {
+    let p = shown_in("picture p view=(100,100)\nstyle art=gem\na: rect (30,30) at=(50,50) main", "", "").pictures[0].clone()
+    assert p.at(50, 37)[1] > p.at(50, 50)[1] && p.at(50, 62)[0] < p.at(50, 50)[0]
+    // A large plate has only a narrow edge, so that there is room on it; its face is folded a little.
+    let q = shown_in("picture p view=(100,100)\nstyle art=gem\na: rect (60,60) at=(50,50) main", "", "").pictures[0].clone()
+    assert q.at(50, 21)[1] > q.at(50, 50)[1] + 10 && q.at(50, 21)[1] > q.at(50, 26)[1] + 10
+}
+test "art=none leaves a part or a group as it is" {
+    let bare = drawn("picture p view=(100,100)\na: circle 20 at=(50,50) #e03030", "").pictures[0].px.clone()
+    assert shown_in("picture p view=(100,100)\nstyle art=print\na: circle 20 at=(50,50) main art=none", "", "").pictures[0].px == bare
+    assert shown_in("picture p view=(100,100)\nstyle art=print\ngroup g art=none\n  a: circle 20 at=(50,50) main", "", "").pictures[0].px == bare
+}
+test "the same recipe in a style gives the same bytes again, at every size a picture that looks alike" {
+    let t = "style art=print\n$DOT"
+    assert shown_in(t, "", "").pictures[0].px == shown_in(t, "", "").pictures[0].px
+    let (a, b) = (shown_in(t, "", "").pictures[0].clone(), shown_in(t, "size=300", "").pictures[0].clone())
+    assert a.at(50, 29)[0] < 40 && b.at(150, 87)[0] < 40 && a.at(50, 50)[0] > 150 && b.at(150, 150)[0] > 150
+}
+test "mistakes with styles say what to do" {
+    assert refused("picture p view=(9,9)\na: circle 3 main").contains("line 2: `main` is a colour that an art style gives")
+    assert refused_in("picture p view=(9,9)\nstyle art=lin\na: circle 3 main").contains("line 2: there is no style `lin`; did you mean `line`?")
+    assert refused_in("picture p view=(9,9)\nstyle art=line contour=99\na: circle 3").contains("line 2: contour is a number from 0 to 10")
+    assert refused_in("picture p view=(9,9)\nstyle art=line@7\na: circle 3").contains("no version 7")
+    assert refused_in("picture p view=(9,9)\nstyle contour=2\na: circle 3").contains("no style is named")
+    assert refused_in("picture p view=(9,9)\nstyle art=line\na: circle 3 art=layer").contains("line 3") 
+    assert refused("picture p view=(9,9)\nstyle art=line\na: circle 3").contains("no styles were given")
+}
+test "ink that can hardly be read on its paper is noted" {
+    assert shown_in("style art=line ink=#eeeeee\n$DOT", "", "").notes.len() == 1
+}

@@ -1,0 +1,48 @@
+namespace model
+
+// Recipes from the disk, with all that they name. The only place here that opens files.
+
+/// Larger files are no picture for a side of a part, and no recipe.
+const MOST_FILE: u64 = 64 << 20
+
+/// Reads the recipe at `path` and every file that it needs with any of these settings: those that it uses, and the pictures it prints. Gives its
+/// name, counted from the project, and the files, for `build_files`. `root` is the folder of the project: nothing outside of it is read, nor
+/// anything behind a link in it. When `root` is empty or the recipe lies elsewhere, that is the folder above the recipe which holds
+/// `workspace.blood`, or else its own. What cannot be read is told when the recipe is built, with the line that names it.
+pub fn read_recipe(path: str, root: str, words: Words, settings: [str]) -> (str, Vec<File>) needs { std.sys.Fs } {
+    let file = std.sys.Fs.resolve(path) ?? path.clone()
+    let top = if root.is_empty() { "" } else { slashed(std.sys.Fs.resolve(root) ?? root.clone()) }
+    if top.is_empty() || !file.starts_with(top) { top = slashed(workspace(file)) }
+    let name = file[top.len()..file.len()].clone()
+    let files = collect(name, words, settings) { f => read_inside(top, f) }
+    (name, files)
+}
+fn slashed(folder: str) -> str { if folder.is_empty() || folder.ends_with("/") { folder.clone() } else { "$folder/" } }
+/// The folder above a file that holds `workspace.blood`, or else that of the file.
+fn workspace(file: str) -> str needs { std.sys.Fs } {
+    let own = std.path.parent(file) ?? ""
+    let at = own.clone()
+    while at.len() > 1 {
+        if std.sys.Fs.exists("$at/workspace.blood") ?? false { return at }
+        at = std.path.parent(at) ?? ""
+    }
+    own
+}
+/// A file by its path from the folder `top`. No path that leads out of it comes here, see `wants`.
+fn read_inside(top: str, name: str) -> File needs { std.sys.Fs } {
+    let steps = name.split("/")
+    let at = top.clone()
+    for i in 0..steps.len() {
+        at.push(if i > 0 { "/${steps[i]}" } else { steps[i].clone() })
+        let s = std.sys.Fs.stat_os(std.path.OsPath.from_str(at)) catch { std.sys.IoError { .. } => return File { name: name.clone() } }
+        let kind = s.mode & 0o170000
+        if kind == 0o120000 { return File { name: name.clone(), why: "goes through the link `${steps[i]}`; put the file itself there" } }
+        if i + 1 < steps.len() { continue }
+        // Files in memory have no kind.
+        if kind != 0o100000 && kind != 0 { return File { name: name.clone(), why: "is no file" } }
+        if s.len > MOST_FILE { return File { name: name.clone(), why: "is larger than 64 MB" } }
+    }
+    let bytes = std.sys.Fs.read(at) catch { std.sys.IoError { .. } => return File { name: name.clone(), why: "cannot be read" } }
+    if bytes.is_empty() { return File { name: name.clone(), why: "is empty" } }
+    File { name: name.clone(), bytes }
+}

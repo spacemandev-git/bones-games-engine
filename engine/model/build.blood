@@ -13,6 +13,7 @@ enum Value {
 struct Args { no: u32, shape: str, items: Vec<(str, Value)>, used: Vec<bool>, asked: Vec<str> = []
     /// Names of materials and colours that the recipe's own values hide on this line, each with its fault.
     hidden: Vec<str> = []
+    prints: Vec<Wish> = []
 }
 
 /// Limits that keep a slip such as `repeat i 1000000` from running for hours.
@@ -23,6 +24,10 @@ const MAX_COPIED: u64 = 5000000
 
 /// The clay of a blob, the cell size and looseness it was meshed with, and what came out.
 struct Fired { clay: Clay, cell: f32, loose: f32, body: Solid }
+/// Layers laid so far: direction in the recipe's coordinates, gap, and how high the last one reaches.
+@derive(Copy) struct Pile { dir: math.Vec3, gap: f32, top: Option<f32> }
+/// What `style` sets.
+struct Style { soft: f32, detail: f32, seed: u32, mat: str, tone: Option<str> }
 struct Builder {
     kit: Kit = Kit {}
     /// Per part: frame in the recipe's own coordinates, before mirror and ring copies move it.
@@ -34,7 +39,11 @@ struct Builder {
     base: Vec<str> = []
     looks: Vec<(str, u32)> = []
     customs: Vec<Finish> = []
-    vars: Vec<(str, Value)> = []
+    /// Names with their values, and the file whose lines gave them.
+    vars: Vec<(str, Value, u32)> = []
+    files: Vec<Source> = []
+    /// The `style` of used files, for their own shapes.
+    styles: Vec<(u32, Style)> = []
     shapes: Vec<Line> = []
     errors: Vec<str> = []
     draws: u32 = 0
@@ -48,17 +57,37 @@ struct Builder {
     suffix: str = ""
     mat: str = "paint"
     tone: Option<str> = .None
+    keep: f32 = 0.0
     in_clay: bool = false
+    /// The stack whose rounds are being laid.
+    pile: Option<Pile> = .None
+    /// Gap of stacks that name none.
+    layer: f32 = 0.0
     clay: Clay = Clay {}
     clay_blend: f32 = 0.0
     clay_base: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 1.0 }
     /// Blobs made so far: a shape used often is modelled once.
     fired: Vec<Fired> = []
     depth: u32 = 0
+    /// The line that runs now, and the frame that its `at=` counts in.
+    no: u32 = 0
+    grip: math.Transform = math.Transform.IDENTITY
+    /// Inside `scatter`: the part below the copies, and what the block itself is in.
+    over: i32 = -1
+    over_in: i32 = -1
     /// Lines run so far.
     ran: u32 = 0
     /// Values copied out of variables so far.
     copied: u64 = 0
+    /// What an art style decides; without one these change nothing.
+    v: style.Values = style.Values {}
+    /// What prints may name, and whether anybody looked for it; pages decoded so far, and the name of each of `kit.pictures`.
+    given: Vec<File> = []
+    asked_files: bool = false
+    pages: Vec<(str, geo.Image)> = []
+    pictured: Vec<str> = []
+    /// Where each of them lies: two files may give the same name to different pictures.
+    lies: Vec<str> = []
 }
 
 fn Value.size(v: Value) -> u64 {
@@ -77,11 +106,20 @@ fn numbers(v: Value) -> Option<Vec<f32>> {
         _ => .None
     }
 }
+/// A single value as letters.
+fn written(v: Value) -> Option<str> {
+    match v {
+        Value.Num { v: x } => .Some(digits(x))
+        Value.Text { v: x } => .Some(x.clone())
+        Value.Word { v: x } => .Some(x.clone())
+        _ => .None
+    }
+}
 fn describe(v: Value) -> str {
     match v {
         Value.Num { v: x } => digits(x)
-        Value.Text { v: x } => "\"${x}\""
-        Value.Word { v: x } => "the word `${x}`"
+        Value.Text { v: x } => "\"${brief(x)}\""
+        Value.Word { v: x } => "the word `${brief(x)}`"
         Value.List { items } => "a list of ${items.len()}"
         Value.Spot { name, .. } => "the place `${name}`"
     }
@@ -119,6 +157,16 @@ fn Args.key(mut a: Args, key: str, none: f32) -> f32 fails { Bad } {
     if a.items[i].1 is .Num { v } { return v }
     if a.items[i].1 is .Word { v } { if v == "yes" || v == "true" || v == "on" { return 1.0 } else if v == "no" || v == "false" || v == "off" { return 0.0 } }
     fail a.wrong(i, "a number")
+}
+/// The mark `keep`, or `keep=0.5`: how much of a part's shape `lods` must leave.
+fn Args.keep(mut a: Args, none: f32) -> f32 fails { Bad } {
+    for i in 0..a.items.len() { if !a.used[i] && a.items[i].0.is_empty() { if a.items[i].1 is .Word { v } { if v == "keep" {
+        a.used[i] = true
+        return 1.0
+    } } } }
+    let v = a.key("keep", none)?
+    if v < 0.0 || v > 1.0 { fail fault(a.no, "keep=${digits(v)} is not from 0 to 1: write `keep` for a part that keeps its whole shape in levels of detail, or the share of its triangles that must stay, such as keep=0.5") }
+    v
 }
 fn Args.nums(mut a: Args, key: str) -> Vec<f32> fails { Bad } {
     let .Some(i) = a.find(key) else { return [] }
@@ -184,11 +232,13 @@ fn Args.points(mut a: Args, key: str) -> Vec<math.Vec3> fails { Bad } {
 }
 /// Complains about anything no one asked for.
 fn Args.finish(a: Args) fails { Bad } {
+    if a.prints.len() > 0 { fail fault(a.no, "${a.shape} takes no print; write it on the line of a part, or on `edit PART: print=…`") }
     for i in 0..a.items.len() {
         if a.used[i] { continue }
         let k = a.items[i].0
         if k.is_empty() {
             if a.hidden.len() > 0 { fail fault(a.no, a.hidden[0]) }
+            if a.items[i].1 is .Word { v } { if style.ROLES.split(" ").contains(v) { fail fault(a.no, unstyled(v)) } }
             let ends = [true for q in a.items if q.0 == "from" || q.0 == "to"].len()
             fail fault(a.no, "${a.shape} does not know what to do with ${describe(a.items[i].1)}${if ends == 2 { "; its length is the way between `from` and `to`" } else { "" }}")
         }
@@ -204,10 +254,7 @@ fn Builder.eval(mut b: Builder, e: Expr, no: u32) -> Value fails { Bad } {
         Expr.Num { v } => .Num { v }
         Expr.Text { v } => .Text { v: v.clone() }
         Expr.Name { v } => {
-            let i = b.vars.len()
-            while i > 0 {
-                i -= 1
-                if b.vars[i].0 != v { continue }
+            if b.known(v, file_of(no)) is .Some(i) {
                 b.copied += b.vars[i].1.size()
                 if b.copied > MAX_COPIED { fail fault(no, "lists hold more than ${MAX_COPIED} values in all; a list made of itself doubles every time") }
                 return b.vars[i].1.clone()
@@ -239,6 +286,18 @@ fn Builder.eval(mut b: Builder, e: Expr, no: u32) -> Value fails { Bad } {
         }
     }
 }
+/// Where the value of a name is, seen from a line of `file`: its own latest first, then that of a file it uses.
+fn Builder.known(b: Builder, name: str, file: u32) -> Option<u64> {
+    let i = b.vars.len()
+    let far: Option<u64> = .None
+    while i > 0 {
+        i -= 1
+        if b.vars[i].0 != name { continue }
+        if b.vars[i].2 == file { return .Some(i) }
+        if far is .None && sees(b.files, file, b.vars[i].2) { far = .Some(i) }
+    }
+    far
+}
 fn math2(x: Value, y: Value, op: str, no: u32) -> Value fails { Bad } {
     if x is .Num { v: a } { if y is .Num { v: c } {
         let t = if op == "+" { a + c } else if op == "-" { a - c } else if op == "*" { a * c } else if op == "/" {
@@ -265,9 +324,14 @@ fn math2(x: Value, y: Value, op: str, no: u32) -> Value fails { Bad } {
         return .List { items: move o }
     }
     if op == "==" || op == "!=" {
-        let same = describe(x).replace("\"", "") == describe(y).replace("\"", "") || (x is .Word { .. } && y is .Text { .. } && describe(x) == "the word `${describe(y).replace("\"", "")}`")
+        let same = if written(x) is .Some(p) { if written(y) is .Some(q) { p == q } else { false } } else { describe(x) == describe(y) }
         return .Num { v: if same == (op == "==") { 1.0 } else { 0.0 } }
     }
+    // Text grows: "No. "+value.
+    if op == "+" && (x is .Text { .. } || y is .Text { .. }) { if written(x) is .Some(p) { if written(y) is .Some(q) {
+        if p.len() + q.len() > 200 { fail fault(no, "this text grows past 200 letters") }
+        return .Text { v: "$p$q" }
+    } } }
     let bad = if x is .Num { .. } { describe(y) } else { describe(x) }
     fail fault(no, "cannot calculate with ${bad}; define it first with `let` or `param`")
 }
@@ -299,7 +363,7 @@ fn Builder.call(mut b: Builder, name: str, v: [Value], no: u32) -> Value fails {
 /// Settings that name an axis: there x, y and z are axes even when the recipe has variables of that name.
 fn turns(verb: str, key: str) -> bool {
     if key.is_empty() { return verb == "mirror" }
-    for k in "axis spin swing bend taper twist slices mirror".split(" ") { if k == key { return true } }
+    for k in "axis spin swing bend taper twist slices mirror flip".split(" ") { if k == key { return true } }
     false
 }
 fn Builder.eval_axis(mut b: Builder, e: Expr, no: u32) -> Value fails { Bad } {
@@ -324,6 +388,8 @@ fn Builder.args(mut b: Builder, l: Line) -> Args fails { Bad } {
         a.items.push((x.key.clone(), move v))
         a.used.push(false)
     }
+    // A shape of the recipe's own may have a setting called print.
+    if [true for q in b.shapes if q.name == l.shape].len() == 0 { a.lift_prints(l.shape == "torus" || l.shape == "lathe" || l.shape == "revolve")? }
     a
 }
 
@@ -356,16 +422,36 @@ fn Builder.latest(b: Builder, name: str, no: u32) -> u64 fails { Bad } {
 /// Body of a part, or of everything that rides on it when it is a group, in the part's recipe coordinates.
 fn Builder.shape_of(b: Builder, i: u64) -> Solid {
     let s = Solid {}
+    for r in b.riders(i) {
+        let q = b.kit.parts[r.0].body.clone()
+        q.transform(r.1)
+        s.append(q)
+    }
+    s
+}
+/// The same as a new body, with prints of its own.
+fn Builder.copied_shape(mut b: Builder, i: u64) -> Solid {
+    let s = Solid {}
+    for r in b.riders(i) {
+        let q = b.kit.parts[r.0].body.clone()
+        b.own_prints(mut q)
+        b.carry(q, r.1)
+        q.transform(r.1)
+        s.append(q)
+    }
+    s
+}
+/// The parts that make up `i`, each with the way from its body to the recipe coordinates of `i`.
+fn Builder.riders(b: Builder, i: u64) -> Vec<(u64, math.Transform)> {
+    let out: Vec<(u64, math.Transform)> = []
     let back = b.logic[i].inverse()
     for k in i..b.kit.parts.len() {
         let up = k.to_i32()
         while up >= 0 && up != i.to_i32() { up = b.kit.parts[up.to_u64()].parent }
         if up < 0 || (k != i && b.kit.parts[i].body.faces() > 0) || b.kit.parts[k].body.faces() == 0 { continue }
-        let q = b.kit.parts[k].body.clone()
-        q.transform(back.mul(b.logic[k]).mul(b.to_logic[k]))
-        s.append(q)
+        out.push((k, back.mul(b.logic[k]).mul(b.to_logic[k])))
     }
-    s
+    out
 }
 const SIDES: str = "top bottom left right front back center middle side origin surface point"
 /// The frame at a place on a part: +Y points out of the surface.
@@ -437,9 +523,11 @@ fn Builder.placed(mut b: Builder, mut a: Args, mut s: Solid, line_up: Option<mat
         parent = k.to_i32()
         up = b.logic[k]
     }
+    b.grip = b.pre.mul(up).mul(anchor)
     let size = a.nums("scale")?
     if size.len() > 0 {
         let k = if size.len() == 1 { math.Vec3.splat(size[0]) } else if size.len() == 3 { v3(size[0], size[1], size[2]) } else { fail fault(a.no, "scale needs one number or three") }
+        b.carry(s, math.Transform.from_scale(k))
         s.scale(k)
     }
     let at = a.vec("at", math.Vec3.ZERO)?
@@ -450,6 +538,12 @@ fn Builder.placed(mut b: Builder, mut a: Args, mut s: Solid, line_up: Option<mat
     let local = anchor.mul(math.Transform.from_rotation_translation(q, at))
     if line_up is .Some(t) { local = local.mul(t) }
     let sink = a.key("sink", 0.0)?
+    // Sheets of a style with layers lie a little apart.
+    if rest && b.v.layer > 0.0 && parent >= 0 {
+        let q = b.shape_of(parent.to_u64()).bounds()
+        let d = q.max.sub(q.min)
+        sink -= fmax(d.x, fmax(d.y, d.z)) * b.v.layer * 0.01
+    }
     if rest && s.p.len() > 0 { local = local.mul(math.Transform.from_translation(v3(0.0, -s.bounds().min.y - sink, 0.0))) } else if sink != 0.0 { local = local.mul(math.Transform.from_translation(v3(0.0, -sink, 0.0))) }
     (parent, up.mul(local))
 }
@@ -466,10 +560,11 @@ fn Builder.push(mut b: Builder, name: str, parent: i32, logic: math.Transform, p
     let world = b.pre.mul(logic).mul(math.Transform.from_translation(pivot))
     let (r, left) = rigid(world)
     let into = left.mul(math.Transform.from_translation(pivot.neg()))
+    b.carry(s, into)
     s.transform(into)
     b.faces += s.faces()
     let place = if parent >= 0 { b.frame[parent.to_u64()].inverse().mul(r) } else { r }
-    b.kit.parts.push(Part { name: "${name}${b.suffix}", parent, place, body: move s, smooth: p.smooth, unwrap: p.unwrap, grain: p.grain, skinned: p.skinned })
+    b.kit.parts.push(Part { name: "${name}${b.suffix}", parent, place, body: move s, smooth: p.smooth, unwrap: p.unwrap, grain: p.grain, skinned: p.skinned, keep: p.keep, origin: Origin { name: name.clone(), line: line_of(b.no), file: if file_of(b.no) > 0 { b.files[file_of(b.no).to_u64()].name.clone() } else { "" }, frame: b.grip, on: if parent == b.over_in { b.over } else { -1 } } })
     b.logic.push(logic)
     b.to_logic.push(into.inverse())
     b.frame.push(r)
@@ -485,7 +580,7 @@ fn Builder.look(mut b: Builder, mut a: Args) -> u32 fails { Bad } {
     let tone = b.tone.clone()
     if a.word("mat") is .Some(m) {
         // `mat=black` means paint of that colour.
-        let plain = b.finish_of(m) is .None && colour(m) is .Some(_)
+        let plain = b.finish_of(m) is .None && b.colour_of(m) is .Some(_)
         mat = if plain { "paint" } else { m.clone() }
         tone = if plain { .Some(m.clone()) } else { .None }
     }
@@ -496,7 +591,7 @@ fn Builder.look(mut b: Builder, mut a: Args) -> u32 fails { Bad } {
                 mat = v.clone()
                 tone = .None
                 a.used[i] = true
-            } else if colour(v) is .Some(_) {
+            } else if b.colour_of(v) is .Some(_) {
                 tone = .Some(v.clone())
                 a.used[i] = true
             }
@@ -508,12 +603,14 @@ fn Builder.look(mut b: Builder, mut a: Args) -> u32 fails { Bad } {
     let .Some(f) = b.finish_of(mat) else {
         let known = finish_names()
         for c in b.customs { known.push(c.name.clone()) }
-        fail fault(a.no, "there is no material `${mat}`${meant(mat, known)}")
+        fail fault(a.no, "there is no material `${brief(mat)}`${meant(mat, known)}")
     }
     let key = mat.clone()
     if a.word("color") is .Some(c) { tone = .Some(c.clone()) }
+    // What nobody gave a look has the first colour of the style.
+    if tone is .None && mat == "paint" && b.kit.art is .Some(_) { tone = .Some("main") }
     if tone is .Some(c) {
-        let .Some(v) = colour(c) else { fail fault(a.no, "`${c}` is no colour; use a word such as red, teal, cream or a code such as #c04020") }
+        let .Some(v) = b.colour_of(c) else { fail fault(a.no, no_colour(b, c)) }
         if f.mat.emissive.length() > 0.0 { f.mat.emissive = v.scale(fmax(f.mat.emissive.x, fmax(f.mat.emissive.y, f.mat.emissive.z))) }
         f.mat.albedo = v
         key.push("/${c}")
