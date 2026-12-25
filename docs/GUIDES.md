@@ -67,6 +67,27 @@ bones sprite draw build/card.draw --save games/NAME/assets/card.png
 bones sprite draw build/card.draw --variants build/cards.txt --save games/NAME/assets/cards.png
 ```
 A block `frame NAME` makes a picture of its own; all of them come as one sheet with a `.json` that knows every name. Your game loads that with `art.Shelf`. A list for `--variants` has one variant a line, `gold-7 rank=7 ruby=#c0a020`: `bones sprite guide variants`.
+The same pictures in another look: `bones guide styles`.
+
+## styles
+packages: style
+about: one look for drawings and models: outlines, colours, shadows, light; changed in one place
+A style is a small text file. See what there is, try one, then say it once for the game.
+```
+bones style list
+bones style sheet --out build/styles.png
+bones sprite draw games/NAME/art/card.draw --style cut-paper
+bones model look games/NAME/art/guard.txt --style "comic-ink main=#2f6fd0"
+```
+In your recipes, name colours by their role: `ground paper ink main second accent light dark`. What must stay, such as the red of hearts, keeps a colour of its own.
+For the game, write `games/NAME/assets/styles.txt`, then draw and export again with `--save`:
+```
+default low-poly
+cards/* cut-paper
+units/red/* comic-ink main=#bc3541
+units/blue/* comic-ink main=#2f6fd0
+```
+Look at small things at the size they have in the game: `--with size=38`. A .glb cannot hold outlines and steps of light; the command says what your game needs a shader for. `bones style guide make` leads to a style of your own.
 
 ## many
 packages: net, lobby

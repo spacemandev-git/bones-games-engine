@@ -441,3 +441,15 @@ pub fn badge(n: u32) -> sprite.Art fails { model.Bad } {
     sprite.Art { w: d.pictures[0].w, h: d.pictures[0].h, px: d.pictures[0].px.clone() }
 }
 ```
+
+### style: one look for drawings and models
+`Dep { name: "style" }`. Mostly you need no code: `style art=comic-ink` in a recipe, `--style NAME` on `tools/bones sprite draw` and `tools/bones model`, or `games/NAME/assets/styles.txt` for a whole game. In code, for a tool or an editor of yours; `lines` is the text of a .style file:
+```blood
+pub fn card_in(lines: str, recipe: str) -> draw.Drawing fails { model.Bad, style.Bad } {
+    let c = style.Choice {}
+    c.add(style.parse(lines)?)
+    c.command = style.pick("comic-ink main=#bc3541")?
+    draw.paint_in(draw.read(recipe)?, "size=512", c)?
+}
+```
+`model.build_text_in(recipe, "", c)?` does the same for a model, and `model.ink_of(art)` gives the lines and steps of light for `model.View { ink }`.

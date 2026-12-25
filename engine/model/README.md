@@ -28,6 +28,9 @@ let world = model.pose(m, "walk", t)        // then model.skin_matrices(m, world
 One recipe in many versions: `bones model view RECIPE --variants LIST --save SHEET.png` packs a picture of each into one static
 sheet, `export … --save FOLDER` writes a .glb file of each. Variants with the same settings are built once, and the bytes are the
 same with any number of threads.
+In an art style: `bones model look RECIPE --style comic-ink`, or `style art=comic-ink` as a line of the recipe. The [style](../style/README.md)
+gives colours by their role (`color=main`), how round and how rough things are, and the lines of our pictures: `model.build_text_in`, `model.ink_of`.
+A .glb holds the shape and the colours, not the lines; its `asset.extras.style` names what a game needs a shader for.
 The same solids are there as functions: `box lathe loft boolean Solid.bevel .shell .subdivide .bend .decimate Clay …`.
 Command line and 31 example recipes: `games/model_demo` (`tools/blood build model_demo.main -o build/model_demo`, then
 `build/model_demo look FILE`; without arguments it opens the gallery).

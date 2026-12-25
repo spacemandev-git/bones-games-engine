@@ -26,6 +26,8 @@ tools/bones sprite draw seven.draw                                      # a prev
 tools/bones sprite draw seven.draw --with "rank=8 ruby=#1040a0 size=1000" --save games/NAME/assets/card.png
 tools/bones sprite guide                                                # the language: recipes shapes looks text place frames variants example
 ```
+In another look: `--style comic-ink`, or `style art=comic-ink` as a line of the recipe. Then outline, shadow, facets, dots and grain come from the [style](../style/README.md), and `paper`, `ink`, `main` and the other roles are its colours. `art=none` on a shape or group keeps that part as it is.
+
 `--save` writes the clear picture and `card.json` beside it. `--out` names the preview; with `--transparent` that is the bare picture too.
 
 **A sheet**: each `frame NAME` block is a picture of its own. `tools/bones sprite guide example` prints a recipe for 52 playing cards:

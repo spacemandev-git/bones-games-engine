@@ -26,6 +26,7 @@ Run from the engine folder. `tools/bones help COMMAND` prints every option; an M
 | Cards, icons and other stills in one sheet | `tools/bones sprite pack A.png,B.png --with static --save games/NAME/assets/cards.png`; without `static`, `ruby-1` and `ruby-3` become a clip `ruby` |
 | One model recipe in many colours, sizes or views | `tools/bones model view RECIPE --variants LIST --save games/NAME/assets/all.png`, or `model export … --save FOLDER`; the list: `tools/bones model guide variants` |
 | A card, badge or icon from a text recipe, or a sheet of them | `tools/bones sprite draw FILE --with "rank=7 size=512"`; `--save games/NAME/assets/cards.png`; one recipe with many settings: `--variants LIST`, one variant a line; the language: `tools/bones sprite guide` |
+| Another look for drawings and models | `tools/bones style list`; `tools/bones style sheet --out build/styles.png`; then `--style NAME` on `sprite draw` and `model`, or `games/NAME/assets/styles.txt` for the whole game |
 | Texts a language of the game lacks | `tools/bones words NAME --lang ar` |
 | What a model file holds, and what was left out | `tools/bones assets info FILE` |
 | Everything before others play it | `tools/bones preflight NAME` |

@@ -1,0 +1,4 @@
+### Added
+- Art styles: one look for drawings and models as a small text file. `bones style list`, `show`, `sheet`, `check` and `guide`; `low-poly`, `comic-ink` and `cut-paper` come with the engine, your own go into `games/NAME/assets/styles`. Use one with `style art=comic-ink` in a recipe or `--style NAME` on `bones sprite draw` and `bones model`.
+- `games/NAME/assets/styles.txt` gives a game its style, and each folder of its assets another one if you like: `cards/* cut-paper`. Recipes name colours by their role, such as `main` and `paper`, and follow it. Without a style every picture and model is the same as before.
+- Package `style`, with `draw.paint_in`, `model.build_text_in` and `model.ink_of` for your own tools. The `.json` beside a sheet and the `extras` of a .glb say which style it is and what still needs a shader; `gltf.noted` puts such a note into a file.
