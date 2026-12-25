@@ -115,37 +115,52 @@ pub struct Report {
 
 /// K-weighted loudness blocks of 400 ms, 100 ms apart, as mean squares. Coefficients are the standard's, for 48 kHz.
 fn k_blocks(c: Clip) -> Vec<f64> {
-    let n = c.l.len()
-    let hop: u64 = 4800
-    let parts: Vec<f64> = Vec.filled(n / hop + 1, 0.0f64)
-    k_add(mut parts, c.l, hop)
-    if c.is_stereo() { k_add(mut parts, c.r, hop) }
-    if n < hop * 4 {
-        let s: f64 = 0.0
-        for x in parts { s += x }
-        return [s / std.num.max(n, 1u64).to_f64()]
-    }
-    let out: Vec<f64> = []
-    for i in 0..n / hop - 3 { out.push((parts[i] + parts[i + 1] + parts[i + 2] + parts[i + 3]) / (hop * 4).to_f64()) }
-    out
+    let s = Loudness {}
+    while !s.go(c, std.u64.MAX) {}
+    s.blocks(c.l.len())
 }
-/// Adds the K-weighted squares of one side to `parts`, `hop` samples to each.
-fn k_add(mut parts: [f64], side: [f32], hop: u64) {
-    let (a1, a2, b1, b2) = (0.0f64, 0.0f64, 0.0f64, 0.0f64)
-    for b in 0..parts.len() {
-        let sum = parts[b]
-        for v in side[b * hop..std.num.min((b + 1) * hop, side.len())] {
-            let x = v.to_f64()
-            let y = 1.53512485958697 * x + a1
-            a1 = -2.69169618940638 * x + 1.69065929318241 * y + a2
-            a2 = 1.19839281085285 * x - 0.73248077421585 * y
-            let z = y + b1
-            b1 = -2.0 * y + 1.99004745483398 * z + b2
-            b2 = y - 0.99007225036621 * z
-            sum += z * z
-        }
-        parts[b] = sum
+const HOP: u64 = 4800
+/// The same in steps: the squares of `HOP` samples in each of `parts`, the left side first; `at` counts through both.
+struct Loudness { parts: Vec<f64> = [], at: u64 = 0, z: [f64; 4] = [0.0; 4] }
+fn Loudness.go(mut s: Loudness, c: Clip, most: u64) -> bool {
+    let n = c.l.len()
+    if s.parts.is_empty() { s.parts = Vec.filled(n / HOP + 1, 0.0f64) }
+    let (count, left) = (s.parts.len(), most)
+    let all = if c.is_stereo() { count * 2 } else { count }
+    while s.at < all && left > 0 {
+        let b = s.at % count
+        if b == 0 { s.z = [0.0; 4] }
+        let (from, to) = (b * HOP, std.num.min((b + 1) * HOP, n))
+        s.parts[b] = k_add(s.parts[b], mut s.z, if s.at < count { c.l[from..to] } else { c.r[from..to] })
+        s.at += 1
+        left -= std.num.min(left, HOP)
     }
+    s.at == all
+}
+fn Loudness.blocks(s: Loudness, n: u64) -> Vec<f64> {
+    if n < HOP * 4 {
+        let t: f64 = 0.0
+        for x in s.parts { t += x }
+        return [t / std.num.max(n, 1u64).to_f64()]
+    }
+    [(s.parts[i] + s.parts[i + 1] + s.parts[i + 2] + s.parts[i + 3]) / (HOP * 4).to_f64() for i in 0..n / HOP - 3]
+}
+/// Adds the K-weighted squares of some samples to `from`. `z` is what the two filters remember.
+fn k_add(from: f64, mut z: [f64; 4], side: [f32]) -> f64 {
+    let (a1, a2, b1, b2) = (z[0], z[1], z[2], z[3])
+    let sum = from
+    for v in side {
+        let x = v.to_f64()
+        let y = 1.53512485958697 * x + a1
+        a1 = -2.69169618940638 * x + 1.69065929318241 * y + a2
+        a2 = 1.19839281085285 * x - 0.73248077421585 * y
+        let w = y + b1
+        b1 = -2.0 * y + 1.99004745483398 * w + b2
+        b2 = y - 0.99007225036621 * w
+        sum += w * w
+    }
+    z = [a1, a2, b1, b2]
+    sum
 }
 fn lufs_of(ms: f64) -> f32 { (-0.691 + 10.0 * std.f64.log10(std.num.max(ms, 1.0e-18))).to_f32() }
 /// Averages the blocks above -70 LUFS, then only those within 10 dB of that average.

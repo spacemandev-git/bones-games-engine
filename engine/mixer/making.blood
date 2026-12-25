@@ -1,0 +1,199 @@
+namespace mixer
+
+// Recipes become samples in steps: a game that asks for a sound waits for none of them. However large the steps are, the samples are the same.
+
+/// Samples that are kept at once until they are added up: 16 MB of them.
+const TOGETHER: u64 = 4194304
+/// Passes worked on at once in one step, for as many threads as a browser gives; more while they are short.
+const BESIDE: u64 = 4
+@derive(Copy, Eq) enum Stage { Layers, Shape, Space, Ends, Loud, Done }
+/// One side of the sound, with drive, retro reduction and overall filters on their way through it.
+struct Side { x: Vec<f32> = [], i: u64 = 0, g: f32 = 0.0, hp: Biquad, lp: Biquad, held: f32 = 0.0 }
+/// A recipe on its way to a clip.
+struct Making { r: Recipe, stage: Stage = Stage.Layers, seam: f32, n: u64, all: Vec<Pass>, from: u64 = 0, sides: Vec<Side>, chain: Vec<Fx> = [], i: u64 = 0, loud: Loudness = Loudness {}, c: Clip = Clip {} }
+
+/// Lays out the work; nothing sounds yet. A recipe shorter than a sample has `n` 0.
+fn Making.new(move r: Recipe) -> Making {
+    let dry: f32 = 0.05
+    for l in r.layers { if !(r.loops && l.sustain > 0.0 && l.length == 0.0) { dry = std.f32.max(dry, l.at + l.span() + l.every * std.f32.max(l.repeat - 1.0, 0.0) * (1.0 + l.jitter)) } }
+    if r.seconds > 0.0 { dry = r.seconds }
+    dry = std.f32.min(dry, 120.0)
+    let seam = if r.loops { std.f32.min(dry * 0.25, 1.0) } else { 0.0 }
+    let echoes: f32 = if r.echo > 0.0 { r.echo * std.f32.max(-50.0 / std.f32.min(to_db(r.echo_gain.clamp(0.01, 0.95)), -0.5), 1.0) } else { 0.0 }
+    let total = dry + seam + (if r.loops { 0.0 } else { std.f32.min(echoes + r.reverb * 1.1, 14.0) })
+    let n = (total * SR).to_u64()
+    let all: Vec<Pass> = []
+    let i: u32 = 0
+    for l in r.layers {
+        let m = l
+        if m.sustain > 0.0 && m.length == 0.0 { m.length = std.f32.max(dry + seam - m.at, 0.05) }
+        let a = (m.pan.clamp(-1.0, 1.0) + 1.0) * 0.7853982
+        let gain: [f32; 2] = if r.stereo { [m.gain * (a.cos() * 1.41421356), m.gain * (a.sin() * 1.41421356)] } else { [m.gain, 0.0] }
+        // Noise and clouds differ between the sides, which is what makes them wide; tones are only panned.
+        if r.stereo && (m.kind == .Noise || m.kind == .Bursts || m.kind == .Tones || m.kind == .Babble) {
+            m.passes(stir(r.seed, i * 2), [gain[0], 0.0], n, mut all)
+            m.passes(stir(r.seed, i * 2 + 1), [0.0, gain[1]], n, mut all)
+        } else { m.passes(stir(r.seed, i * 2), gain, n, mut all) }
+        i += 1
+    }
+    let (hp, lp) = (Biquad.new(.HighPass, std.f32.max(r.high, 18.0), 0.707, 0.0), Biquad.new(.LowPass, std.f32.max(r.low, 20.0), 0.707, 0.0))
+    let sides: Vec<Side> = [Side { hp, lp } for _ in 0..(if r.stereo { 2u64 } else { 1u64 })]
+    Making { r, seam, n, all, sides }
+}
+/// Works on it for about `most` samples of one layer, or of what follows the layers; true once `c` is the clip.
+fn Making.go(mut m: Making, most: u64) -> bool {
+    match m.stage {
+        .Layers => m.layers(most)
+        .Shape => {
+            let r = m.r.head()
+            par.spread(mut m.sides, 1) { _, mut x => r.shape(mut x[0], most) }
+            for s in m.sides { if s.i < s.x.len() { return false } }
+            let right = if m.r.stereo { m.sides.pop() ?? Side { hp: Biquad {}, lp: Biquad {} } } else { Side { hp: Biquad {}, lp: Biquad {} } }
+            let left = m.sides.pop() ?? Side { hp: Biquad {}, lp: Biquad {} }
+            m.c = Clip { name: m.r.name.clone(), l: std.mem.take(mut left.x), r: std.mem.take(mut right.x), origin: Origin { kind: "recipe", source: m.r.text() } }
+            if m.r.echo > 0.0 { m.chain.push(Fx.new(.Delay { seconds: m.r.echo, feedback: m.r.echo_gain, mix: m.r.echo_gain, tone_hz: 3500.0, ping_pong: m.r.stereo })) }
+            if m.r.reverb > 0.0 { m.chain.push(Fx.new(.Reverb { seconds: m.r.reverb, high_seconds: m.r.reverb * 0.5, size: m.r.room, mix: m.r.reverb_mix })) }
+            m.stage = .Space
+        }
+        .Space => if m.space(most) { m.stage = .Ends }
+        .Ends => {
+            m.chain = []
+            if m.r.loops { m.c.looped(m.seam) } else {
+                let end = m.c.l.len()
+                while end > 480 && m.c.l[end - 1].abs() < 0.0003 && (!m.r.stereo || m.c.r[end - 1].abs() < 0.0003) { end -= 1 }
+                m.c.l.truncate(end)
+                m.c.r.truncate(end)
+                m.c.fade(0.0, 0.004)
+            }
+            m.stage = .Loud
+        }
+        .Loud => if m.loud.go(m.c, most) {
+            let p = m.c.peak()
+            if p > 1.0e-6 {
+                // Peaks reach `gain`, but steady sounds are held to an even loudness: a whistle must not shout over an explosion.
+                let g = m.r.gain.clamp(0.0, 1.0)
+                let top: f32 = -180.0
+                for b in m.loud.blocks(m.c.l.len()) { top = std.f32.max(top, lufs_of(b)) }
+                m.c.scale(std.f32.min(g / p, db((if m.r.loops { -21.0 } else { -14.0 }) - top) * g / (if m.r.loops { 0.5 } else { 0.7 })))
+            }
+            m.stage = .Done
+        }
+        .Done => {}
+    }
+    m.stage == .Done
+}
+/// Several threads make the passes, but they are always added in their order.
+fn Making.layers(mut m: Making, most: u64) {
+    if m.from == 0 { for s in mut m.sides { if s.x.is_empty() { s.x = Vec.filled(m.n, 0.0f32) } } }
+    if m.from == m.all.len() {
+        m.stage = .Shape
+        return
+    }
+    let to = m.from + 1
+    let sum = m.all[m.from].n
+    while to < m.all.len() && (to - m.from < BESIDE || sum < most) && sum + m.all[to].n <= TOGETHER {
+        sum += m.all[to].n
+        to += 1
+    }
+    par.spread(mut m.all[m.from..to], 1) { _, mut p => { let _ = p[0].go(most) } }
+    while m.from < to && m.all[m.from].done {
+        let k = m.from
+        for side in 0..m.sides.len() {
+            let g = m.all[k].gain[side]
+            if g != 0.0 { add_to(m.all[k].x, g, mut m.sides[side].x[m.all[k].first..m.all[k].first + m.all[k].n]) }
+        }
+        m.all[k].x = []
+        m.from += 1
+    }
+}
+/// Echo and reverb.
+fn Making.space(mut m: Making, most: u64) -> bool {
+    let n = m.c.l.len()
+    if m.chain.is_empty() { return true }
+    let stop = m.i + std.num.min(most, n - m.i)
+    let spare: Vec<f32> = Vec.filled(BLOCK, 0.0f32)
+    while m.i < stop {
+        let (i, k) = (m.i, std.num.min(BLOCK, n - m.i))
+        if m.r.stereo { for f in mut m.chain { f.run(mut m.c.l[i..i + k], mut m.c.r[i..i + k]) } } else {
+            copy(mut spare[0..k], m.c.l[i..i + k])
+            for f in mut m.chain { f.run(mut m.c.l[i..i + k], mut spare[0..k]) }
+        }
+        m.i += k
+    }
+    m.i >= n
+}
+/// Drive, retro reduction and overall filters, one channel.
+fn Recipe.shape(r: Recipe, mut s: Side, most: u64) {
+    if s.i == 0 {
+        let top: f32 = 1.0e-6
+        for v in s.x { top = std.f32.max(top, v.abs()) }
+        s.g = (1.0 + r.drive * 10.0) / top
+    }
+    let steps = std.f32.exp2(r.bits.clamp(1.0, 24.0) - 1.0)
+    let hold = std.f32.max(r.hold, 1.0).to_u64()
+    let (g, hp, lp, held) = (s.g, s.hp, s.lp, s.held)
+    let end = s.i + std.num.min(most, s.x.len() - s.i)
+    for i in s.i..end {
+        let y = s.x[i] * g
+        if r.drive > 0.0 { y = soft(y) }
+        y = hp.run(y)
+        if r.low > 0.0 { y = lp.run(y) }
+        if r.bits > 0.0 || r.hold > 1.0 {
+            if i % hold == 0 { held = if r.bits > 0.0 { (y * steps).round() / steps } else { y } }
+            y = held
+        }
+        s.x[i] = y
+    }
+    s.hp = hp
+    s.lp = lp
+    s.held = held
+    s.i = end
+}
+/// Does what is left at once and gives the clip away.
+fn Making.finish(move m: Making) -> Clip {
+    while !m.go(std.u64.MAX) {}
+    std.mem.replace(mut m.c, Clip {})
+}
+/// Renders the recipe. Deterministic: same recipe, same samples, on every machine.
+pub fn Recipe.render(r: Recipe) -> Clip { Making.new(r.clone()).finish() }
+/// The recipe as an instrument: one note at `hz`, held for `seconds`. Layers are written for 440 Hz.
+pub fn Recipe.note(r: Recipe, hz: f32, seconds: f32) -> Clip { Making.new(r.tuned(hz, seconds)).finish() }
+fn Recipe.tuned(r: Recipe, hz: f32, seconds: f32) -> Recipe {
+    let q = r.head()
+    let k = hz / 440.0
+    let soft_k = k.sqrt()
+    for l in r.layers {
+        let m = l
+        if m.fixed == 0.0 {
+            m.freq *= k
+            m.freq_end *= k
+            m.low = std.f32.min(m.low * soft_k, 20000.0)
+            m.low_end *= soft_k
+            // Low strings and bars ring longer than high ones.
+            if m.sustain == 0.0 { m.decay /= soft_k }
+        }
+        if m.sustain > 0.0 { m.length = seconds }
+        q.layers.push(m)
+    }
+    q
+}
+@overflow(wrap) fn stir(a: u32, b: u32) -> u32 { (a ^ (b * 0x9e3779b1u32)) * 0x85ebca6bu32 + b }
+
+test "a sound made in small steps is the same to the bit" {
+    let texts = ["sound a seed 5 stereo echo 0.05 reverb 0.4\nnoise decay 0.2 drift 0.4 drift_hz 7 low 900\ntones freq 500 freq_end 2000 decay 0.3 pan 0.4", "sound b seed 6 drive 0.4 bits 5 hold 3\nsaw unison 5 decay 0.2 repeat 7 every 0.03 jitter 0.3 climb 1.1\nsquare vibrato 0.1 decay 0.1", "sound c seed 7 loops seconds 0.6\nbabble count 3 sustain 1\nbursts freq 300 freq_end 4000 sustain 1 trem 0.4 trem_hz 5", "sound d seed 8 reverb 0.3\nmodal bell freq 400 freq_end 300 decay 0.4\npluck freq 180 decay 0.5\nfm ratio 1.4 index 3 feedback 0.3 decay 0.3\ntriangle decay 0.1 at 0.2"]
+    for t in texts {
+        let q = Recipe.parse(t)
+        assert q is .Ok(_)
+        let .Ok(r) = move q else { return }
+        let whole = r.render()
+        for most in [1u64, 700, 4096, 30000] {
+            // One sample at a time takes long: only for the last, which has the strings and the bells.
+            if most == 1 && r.name != "d" { continue }
+            let m = Making.new(r.clone())
+            while !m.go(most) {}
+            assert m.c.l.len() == whole.l.len() && m.c.r.len() == whole.r.len() && m.c.loop_end == whole.loop_end
+            for i in 0..whole.l.len() { assert m.c.l[i].to_bits() == whole.l[i].to_bits() }
+            for i in 0..whole.r.len() { assert m.c.r[i].to_bits() == whole.r[i].to_bits() }
+        }
+    }
+}

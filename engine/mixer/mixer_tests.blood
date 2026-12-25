@@ -151,27 +151,104 @@ test "music plays, follows intensity and has no faults" {
     assert quiet.problems() == "" && full.problems() == ""
     assert full.lufs > quiet.lufs + 4.0 && full.onsets.len() > quiet.onsets.len()
 }
-test "a song waits for its instruments, holds nobody up and misses nothing" {
+fn worst(a: [f32], b: [f32]) -> f32 {
+    let off: f32 = 0.0
+    for i in 0..a.len() { off = std.f32.max(off, (a[i] - b[i]).abs()) }
+    off
+}
+/// The next `blocks` blocks as a running game gets them.
+fn run_on(mut m: Mixer, unheard: bool, blocks: u64) -> Vec<f32> {
+    let v: Vec<f32> = Vec.filled(blocks * BLOCK * 2, 0.0f32)
+    m.listen(unheard)
+    m.mix(mut v)
+    v
+}
+fn song_of(seed: u32) -> Player { Player.new(compose(SongDesc { mood: .Happy, seed })) }
+test "a song waits for its first bar, holds nobody up and misses nothing" {
     let (a, b) = (Mixer.new(), Mixer.new())
-    let v = a.play_music(Player.new(compose(SongDesc { mood: .Happy, seed: 2 })))
+    let v = a.play_music(song_of(2))
     assert a.playing(v) && a.players[0].left > 3
-    let quiet: Vec<f32> = Vec.filled(BLOCK * 40, 0.0f32)
-    let _ = a.prepare()
-    a.mix(mut quiet)
-    for x in quiet { assert x.abs() < 0.000001 }
-    let notes: u64 = 1
-    while a.prepare() { notes += 1 }
-    assert a.players[0].left == 0 && notes == a.players[0].zones.len()
-    let _ = b.play_music(Player.new(compose(SongDesc { mood: .Happy, seed: 2 })))
-    let (x, y): (Vec<f32>, Vec<f32>) = (Vec.filled(96000, 0.0f32), Vec.filled(96000, 0.0f32))
-    a.mix(mut x)
+    for x in run_on(mut a, false, 40) { assert x.abs() < 0.000001 }
+    while a.players[0].waits() { assert a.go(4000) }
+    // The rest comes while it plays; a note whose turn it is before that is made at once.
+    assert a.players[0].left > 0
+    let _ = b.play_music(song_of(2))
+    let y: Vec<f32> = Vec.filled(400 * BLOCK * 2, 0.0f32)
     b.render(mut y)
-    let (loud, off) = (0.0f32, 0.0f32)
-    for i in 0..x.len() {
-        loud = std.f32.max(loud, y[i].abs())
-        off = std.f32.max(off, (x[i] - y[i]).abs())
+    assert worst(run_on(mut a, false, 400), y) < 0.0001 && analyse(Clip.from_interleaved("song", y)).peak_db > -30.0
+    while a.go(4000) {}
+    assert a.players[0].left == 0
+}
+test "a sound is made when it is played, and comes late rather than never" {
+    let r = Sfx.preset("fire", 1) ?? Recipe {}
+    let (a, b) = (Mixer.new(), Mixer.new())
+    let other = a.add_recipe(Sfx.describe("wooden knock"))
+    let (s, t) = (a.add_recipe(r), b.add_recipe(r))
+    assert a.todo.len() == 2 && a.credits().contains("fire: recipe")
+    let v = a.play(s, Play {})
+    // Until it is there it holds nobody up and stays silent; then it begins at its beginning.
+    for x in run_on(mut a, false, 30) { assert x.abs() < 0.000001 }
+    assert a.playing(v)
+    while a.unmade(s.id.to_u64()) { assert a.go(3000) && a.unmade(other.id.to_u64()) }
+    let _ = b.play(t, Play {})
+    let y: Vec<f32> = Vec.filled(200 * BLOCK * 2, 0.0f32)
+    b.render(mut y)
+    assert !b.unmade(t.id.to_u64()) && worst(run_on(mut a, false, 200), y) < 0.0001
+    assert rms_of(y) > 0.01
+}
+test "what began before anybody could hear is where it would have been" {
+    let c = hum(300.0, 0.3, 3.0)
+    for song in [false, true] {
+        let (a, b) = (Mixer.new(), Mixer.new())
+        for m in 0..2u64 {
+            let q = if m == 0 { std.mem.replace(mut a, Mixer.new()) } else { std.mem.replace(mut b, Mixer.new()) }
+            let s = q.add(c.clone())
+            let _ = q.play(s, Play { looped: true, pitch: 1.3, gain: 0.5 })
+            if q.add_stream("t.qoa", qoa_encode(c)) is .Ok(t) { let _ = q.play(t, Play { looped: true, pan: -1.0 }) }
+            let short = q.play(s, Play { bus: SPEECH, gain: 0.0 })
+            assert q.playing(short)
+            if song { let _ = q.play_music(song_of(3)) }
+            if m == 0 { a = move q } else { b = move q }
+        }
+        while a.go(9000) {}
+        let bars: u64 = 3000
+        let quiet = run_on(mut a, true, bars)
+        for x in quiet { assert x.abs() < 1.0e-9 }
+        let y: Vec<f32> = Vec.filled(bars * BLOCK * 2, 0.0f32)
+        b.render(mut y)
+        // What ended has ended, and the song has gone on, note for note.
+        assert a.now == b.now && a.counts().0 == b.counts().0 && a.counts().0 == (if song { 3 } else { 2 })
+        if song { assert a.players[0].at == b.players[0].at && a.players[0].cursor == b.players[0].cursor && a.players[0].live.len() == b.players[0].live.len() }
+        // A short fade, and the halls have yet to fill.
+        let _ = run_on(mut a, false, if song { 1600 } else { 10 })
+        let z: Vec<f32> = Vec.filled((if song { 1600u64 } else { 10 }) * BLOCK * 2, 0.0f32)
+        b.render(mut z)
+        let (p, q) = (run_on(mut a, false, 200), Vec.filled(200 * BLOCK * 2, 0.0f32))
+        b.render(mut q)
+        // The hall of a song sways a little, and is at another point of that.
+        assert rms_of(q) > 0.03 && worst(p, q) < (if song { 0.06 } else { 0.001 })
     }
-    assert loud > 0.05 && off < 0.0001
+}
+test "a game that asks how loud a voice is gets its answer before anybody can hear" {
+    let m = Mixer.new()
+    let s = m.add(hum(300.0, 0.3, 3.0))
+    let v = m.play(s, Play { looped: true })
+    let _ = run_on(mut m, true, 20)
+    assert m.hush && m.level(v) == 0.0
+    let _ = run_on(mut m, true, 40)
+    assert !m.hush && m.level(v) > 0.1 && m.meter(EFFECTS).rms_db > -30.0
+}
+test "making sounds takes less of a frame after one that was late" {
+    let p = Pace {}
+    assert p.frame(1000.0, false) == 0.0
+    let t: f64 = 1000.0
+    for _ in 0..40u64 {
+        t += 8.0
+        let _ = p.frame(t, false)
+    }
+    let calm = p.frame(t + 8.0, false)
+    assert calm > 1.9 && calm < 2.1 && p.frame(t + 16.0, true) > 3.9
+    assert p.frame(t + 60.0, false) < calm * 0.6
 }
 test "level and spectrum show what is playing" {
     let m = Mixer.new()
