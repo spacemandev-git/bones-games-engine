@@ -8,3 +8,4 @@
 - A pattern such as wood or brick is drawn once for all models of a level, not once for each.
 - `gltf.write` and `bones model export`: files are smaller with nothing lost. A picture that several materials share lies in the file once, and opaque colours have no alpha.
 - `app.Quality`: a game that builds its world quickly is no longer judged by the pictures in which its shaders are still being made. It took a step to Medium there and another to High a second later, each with a hitch; now it goes up once.
+- Browsers: a game that has built its world before its shaders are ready no longer drags the pictures of those frames along: once nothing is missing, the page catches up with them and takes its cover away sooner.
