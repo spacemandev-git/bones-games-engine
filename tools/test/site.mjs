@@ -7,7 +7,7 @@ import { createServer } from 'node:http'; import { readFileSync, existsSync, mkd
 import { webkit } from 'playwright-core'; import { launch } from '../browser.mjs'
 const args = process.argv.slice(2), opt = n => args.find(a => a === '--' + n || a.startsWith(`--${n}=`))?.replace(/^[^=]*=?/, ''), root = args.find(a => !a.startsWith('--')), only = opt('only') || '', dir = opt('pictures')
 if (!root || !existsSync(join(root, 'index.html'))) { console.error('usage: node tools/test/site.mjs OUT [--pictures=DIR] [--only=TEXT] | --serve[=PORT] OUT'); process.exit(2) }
-const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.webp': 'image/webp', '.png': 'image/png', '.jpg': 'image/jpeg', '.mp4': 'video/mp4', '.m4a': 'audio/mp4', '.woff2': 'font/woff2' }
+const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.webp': 'image/webp', '.png': 'image/png', '.jpg': 'image/jpeg', '.mp4': 'video/mp4', '.m4a': 'audio/mp4', '.woff2': 'font/woff2', '.wasm': 'application/wasm' }
 /** Runs in the page: presses, waits, pushes the stick, tells. A press by a script is no finger: full screen and sound stay shut. */
 const drive = async id => {
   const wait = ms => new Promise(r => setTimeout(r, ms)), tell = o => fetch('/told', { method: 'POST', body: JSON.stringify(o) }), t0 = Date.now(), live = () => document.querySelector('.live'), css = getComputedStyle(document.documentElement)
@@ -34,7 +34,7 @@ const srv = createServer((q, r) => {
   // A game runs in a worker, where no script that Playwright puts into a page arrives. So the same breakage stands before the worker's host.js; the cookie of the visit names it.
   const ill = p.endsWith('/host.js') && /\bbroken=(\w+)/.exec(q.headers.cookie || ''); if (ill) b = Buffer.from(`if (typeof document === 'undefined') (${ills[ill[1]]})()\n${b}`)
   const type = mime[extname(f)] || 'application/octet-stream', m = /^bytes=(\d+)-(\d*)$/.exec(q.headers.range || ''); r.setHeader('content-type', type); r.setHeader('accept-ranges', 'bytes')
-  if (m) { const from = +m[1], to = m[2] ? Math.min(+m[2], b.length - 1) : b.length - 1; r.statusCode = 206; r.setHeader('content-range', `bytes ${from}-${to}/${b.length}`); b = b.subarray(from, to + 1) } else if (/text|javascript/.test(type)) { b = gzipSync(b); r.setHeader('content-encoding', 'gzip') }
+  if (m) { const from = +m[1], to = m[2] ? Math.min(+m[2], b.length - 1) : b.length - 1; r.statusCode = 206; r.setHeader('content-range', `bytes ${from}-${to}/${b.length}`); b = b.subarray(from, to + 1) } else if (/text|javascript|wasm/.test(type)) { b = gzipSync(b); r.setHeader('content-encoding', 'gzip') }
   r.setHeader('content-length', b.length); r.end(q.method === 'HEAD' ? undefined : b)
 }).listen(+opt('serve') || 0, '127.0.0.1'); await new Promise(r => srv.once('listening', r)); const home = `http://127.0.0.1:${srv.address().port}/`
 if (opt('serve') !== undefined) { console.log(home); await new Promise(() => {}) }
