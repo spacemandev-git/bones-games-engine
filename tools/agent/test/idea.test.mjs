@@ -32,6 +32,7 @@ test('what an idea rules out is left out, and what nobody knows is said by name'
   assert.match(answer('a ninja collects frobnicators in a village').text, /Not understood: frobnicators/)
   assert.match(answer('you are a penguin, slide down a mountain').text, /Nothing ready for\n- a penguin as the player/)
   assert.match(answer('you are a dragon over a village').text, /cast\.creature\("dragon"/)
+  assert.doesNotMatch(answer('you are a dragon in a pixel art maze').text, /cast\.|kit\.Hero|bones character/); assert.equal(answer('guess the flag').kind, 'click')
   for (const [a, b] of [['puppies', 'puppy'], ['racing', 'race'], ['zombies', 'zombie'], ['hopping', 'hop']]) assert.equal(stem(a), stem(b))
 })
 test('a plan names newer commands only where they exist', () => {
