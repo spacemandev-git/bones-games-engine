@@ -38,6 +38,7 @@ g.k.show()
 **Languages**: `k.texts(MY_WORDS)` after `open` takes your table (`[en]`, `[ar]` …, see [ui](../ui/README.md#every-language)), starts in the player's language and, when there are several, puts a choice into the settings that is remembered. Labels and titles may be `"@key"`. `k.speak()` before `k.show()` draws every script. The menus speak English until your table has their texts: `tools/bones words GAME --lang ar` lists them.
 **Settings** show only what does something: `k.settings.speaks`, `subtitled` and `shakes` add the volume of voices, subtitles and vibration. Voices play on `mixer.SPEECH`.
 **Text fields** in play: while one has the focus, letters are no controls, for whoever shares that keyboard. Before you read `k.app.input` yourself, ask `k.writing()`.
+**Letters**: `KitDesc.letters: "carved"` puts titles and counters in a display face; [ui](../ui/README.md) lists the eight that come with the engine. Choose one that suits the game: without it every title looks like the default.
 **Gamepads** play everything from the title to the results. `k.shake("hit", 1.0)` shakes by name, `k.pads.list` has all eight, `k.mine = .Some(1)` ties the kit to one, `KitDesc.stick_points` lets the left stick move a pointer in games for the mouse. In browsers `k.pads_page()` once a frame adds the settings' page for them. [More](../../docs/CONTROLLERS.md).
 **Leaving the window** pauses, except under `tools/dev.sh`, for tools, and with `KitDesc.pause_away: false`, for a match that goes on.
 **Own passes**: instead of `show`, call `open_scene`, `cast_shadows`, `solids`, `clear_things`, `close_scene` with yours between them. What you draw between `clear_things` and `close_scene` finds the finished scene in `bones_scene_color` and `bones_scene_depth`. If you draw nothing there and nothing else reads the scene (glass, pools, heat, drops, marks, clouds that may stand before a thing, a shader or group of yours), `close_scene` leaves that pass out by itself, and particles go straight into the opaque one: 1.0 to 1.3 ms less of the card at 1080p on an M4, more with several views.
@@ -127,12 +128,27 @@ water run ([what each does](../voxel/README.md)); flames, smoke, light, dust and
 until something breaks them in: three blows of 1,000 J or two of 2,000, `wrecks.ruins.hit(mut world, at, dir, joules)`. Curved and broken roofs become straight; porches, dormers and furniture stay behind. A cottage has about 800 pieces and is ready in 0.1 s, a house of three storeys 3,000 in 0.3 s, a castle in 1 s: make them while loading. [`wreck_demo`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/wreck_demo) of v0.4.0 is a street of five, 11,000 pieces: blowing up two in the same tick costs 12 ms in that tick on an M4, a tower of the castle 11 to 14. All houses share one copy of each material. It adds 0.6 MB to the wasm of every game with `kit.Level`, before packing.
 
 ## Blocks added to scene files
-`model` (recipe or GLB), `material`, `decal` (recipe or PNG), `building`, `effect`, `sound`, `vehicle`, `npc`, `pickup`, `script` (bob, sway, spin, flicker, lift, slide), beside the standard `mesh`, `light`,
+`model` (recipe or GLB), `material`, `decal` (recipe or PNG), `building`, `effect`, `sound`, `vehicle`, `npc`, `pickup`, `cover`, `vary`, `script` (bob, sway, spin, flicker, lift, slide), beside the standard `mesh`, `light`,
 `terrain`, `water`, `path`, `body`, `spawn`, `trigger`, `goal`, `sun`, `sky`. `tools/bones scene blocks` prints every field.
 `npc who=witch color=#2c4a63 does=wander say="Good morning!"` is a character of `cast` who lives there; without `who` the seed chooses one.
 A recipe brings the recipes that it uses and the pictures that it prints; they lie in the assets of the game too.
 `tools/build-web.sh` and `tools/pack.sh` work out beforehand what recipes of a scene take longest for, and lay it beside the scene as SCENE.scene.baked ([kept](../kept/README.md)): nothing to do or to look after, and the same picture without it. Recipes that a game's own code builds are not in it.
 A GLB with levels of detail (`tools/bones model export X --lods 1,0.3,0.08`) changes level with distance, where the difference is about a pixel.
+### Ground that is not bare
+Three words, all in the scene, and off without them:
+```
+entity ground
+  terrain size=130 color=#55752f second=#74703c
+  cover meadow                                     // meadow, grass, lawn, dry, forest, sand, snow, stones
+  vary                                             // no two trees and rocks are alike
+entity street
+  path points=0,22;0,9;1,-10 width=3 of=cobbles    // stones, cobbles, planks
+```
+- **`cover`** grows grass that bends in the wind and round whoever walks through it, with flowers, ferns and stones. At the foot it has the colour of the ground, so it fits every ground; `tips` names another colour for the top, and `thick`, `height`, `flowers`, `stones` and `reach` change the rest. Nothing grows on paths, in water, on steep ground, or where something stands or lies less than a metre above.
+  It is one pipeline without compute shaders, so it also grows over WebGL2. It throws no shadows. `engine/foliage` has grass for whole countries, with more of everything.
+- **`vary`** gives every copy of a plant or rock its own size, turn, lean and tint, with its collision. Other models differ in tint only, for a fence has to fit, and so do models that stand in one entity with others. `vary tint` leaves sizes alone, `vary none` beside one thing leaves it as it is.
+- **`path … of=…`** lays stones, cobbles or planks along the points. They are to look at: feet stand on the ground between them, 3 to 6 cm lower.
+
 An edit, in the file or through `Level.edit`, rebuilds only the entities it changed; a problem leaves the last good world standing and is printed.
 
 ## For tools

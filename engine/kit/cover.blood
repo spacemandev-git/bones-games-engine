@@ -1,0 +1,209 @@
+/// What grows on the ground of a scene, by its `cover` block: grass that moves, flowers, ferns, small stones.
+namespace kit
+
+/// What a word of `cover` sows. Shares are 0..1 of the places there are: 83 blades and 4 others a square metre.
+@derive(Copy) struct Growth {
+    height: f32 = 0.24
+    /// Half the width of a blade at its foot, metres.
+    width: f32 = 0.018
+    thick: f32 = 1.0
+    /// 0 grows everywhere alike, 1 in patches.
+    patchy: f32 = 0.25
+    /// The colour the tips turn to, and how far.
+    tip: math.Vec3 = math.Vec3 { x: 0.22, y: 0.36, z: 0.07 }
+    turns: f32 = 0.45
+    flowers: f32 = 0.0
+    ferns: f32 = 0.0
+    stones: f32 = 0.012
+}
+const HAY: math.Vec3 = math.Vec3 { x: 0.46, y: 0.35, z: 0.14 }
+/// The flowers of a meadow: white, yellow, blue.
+const BLOOM: [math.Vec3; 3] = [math.Vec3 { x: 0.86, y: 0.84, z: 0.78 }, math.Vec3 { x: 0.90, y: 0.62, z: 0.06 }, math.Vec3 { x: 0.36, y: 0.28, z: 0.82 }]
+fn growth(kind: view str) -> Growth {
+    match kind {
+        "grass" => Growth {}
+        "lawn" => Growth { height: 0.09, patchy: 0.0, turns: 0.3, stones: 0.0 }
+        "dry" => Growth { height: 0.30, width: 0.009, thick: 0.5, patchy: 0.7, tip: HAY, turns: 0.75, stones: 0.04, ferns: 0.012 }
+        "forest" => Growth { height: 0.17, thick: 0.95, patchy: 0.8, turns: 0.3, ferns: 0.14, flowers: 0.02, stones: 0.03 }
+        "sand" => Growth { height: 0.42, width: 0.011, thick: 0.20, patchy: 1.0, tip: HAY, turns: 0.8, stones: 0.04 }
+        "snow" => Growth { height: 0.24, width: 0.011, thick: 0.20, patchy: 1.0, tip: HAY, turns: 0.7, stones: 0.02 }
+        "stones" => Growth { thick: 0.0, stones: 0.22 }
+        _ => Growth { height: 0.27, flowers: 0.20, ferns: 0.015 }
+    }
+}
+
+const COVER: str = """
+struct CMade { land: vec4f, blade: vec4f, tip: vec4f, odds: vec4f, more: vec4f, bloom: array<vec4f, 3>, walkers: array<vec4f, 8> };  // land: corner x and z, metres a sample, samples; blade: height, half width, share, patchy; tip.w how far; odds: flowers, ferns, stones; more: metres to the last blade, share of this tier, walkers
+@group(1) @binding(0) var<uniform> C: CMade;
+@group(1) @binding(1) var<storage, read> c_tiles: array<vec4f>;  // first place x and z, what it holds: 0, 1, 2 blades near to far, 3 the rest
+@group(1) @binding(2) var c_high: texture_2d<f32>;
+@group(1) @binding(3) var c_look: texture_2d<f32>;  // the root of the ground's colour, and how much grows
+struct O { @builtin(position) p: vec4f, @location(0) @interpolate(perspective, centroid) c: vec4f, @location(1) n: vec3f, @location(2) a: vec3f, @location(3) w: vec3f };  // c: light with haze, and how much of the light behind the haze is left
+fn c_out() -> O { return O(vec4f(0, 0, 2, 1), vec4f(0), vec3f(0, 1, 0), vec3f(0), vec3f(0)); }
+struct CGround { p: vec3f, n: vec3f, color: vec3f, grows: f32 };
+fn c_ground(xz: vec2f) -> CGround {
+  let last = i32(C.land.w) - 1; let q = clamp((xz - C.land.xy) / C.land.z, vec2f(0), vec2f(f32(last) - 0.001)); let i = vec2i(q); let f = q - floor(q); var h: vec4f; var k: array<vec4f, 4>;
+  for (var j = 0; j < 4; j++) { let at = i + vec2i(j & 1, j >> 1); h[j] = textureLoad(c_high, at, 0).r; k[j] = textureLoad(c_look, at, 0); }
+  let l = mix(mix(k[0], k[1], f.x), mix(k[2], k[3], f.x), f.y); let dx = mix(h.y - h.x, h.w - h.z, f.y); let dz = mix(h.z - h.x, h.w - h.y, f.x);
+  return CGround(vec3f(xz.x, mix(mix(h.x, h.y, f.x), mix(h.z, h.w, f.x), f.y), xz.y), normalize(vec3f(-dx, C.land.z, -dz)), l.rgb * l.rgb, l.a);
+}
+fn c_dice(h: ptr<function, u32>) -> f32 { *h = *h * 747796405u + 2891336453u; var x = ((*h >> ((*h >> 28u) + 4u)) ^ *h) * 277803737u; x = (x >> 22u) ^ x; return f32(x >> 8u) / 16777216.0; }
+// Sun and sky at a corner: things this small need no more, and what falls on the ground falls on them. Lamps are left to the pixels.
+fn c_lit(color: vec3f, w: vec3f, root: vec3f, n: vec3f, ao: f32) -> O {
+  let p = bones.vp * vec4f(w, 1.0); bones_pixel = (p.xy / p.w * vec2f(0.5, -0.5) + 0.5) * bones.screen.xy; let v = normalize(bones.eye.xyz - w); let sun = bones.sun_dir.xyz; var s = bones_surface(color, n, 0.95, 0.0);
+  if (bones.look.x > 0.0) { s.albedo *= mix(vec3f(1), 0.35 + 0.45 * color, bones.look.x); } var c = s.albedo * ao * bones_irradiance(n, w);
+  if (bones.sun_dir.w > 0.0) { let k = bones_cascade(root); var lit = 1.0;
+    if (k.x < 4.0) { let i = u32(k.x); let texel = bones.cascade_size[i] / f32(textureDimensions(bones_shadow_map).x); let q = bones.cascade_vp[i] * vec4f(root + vec3f(0, texel, 0), 1.0); lit = textureSampleCompareLevel(bones_shadow_map, bones_shadow_cmp, q.xy * vec2f(0.5, -0.5) + 0.5, i, q.z - texel * 1.5 / bones.cascade_depth[i]); }
+    if (lit > 0.0) { c += bones_brdf_front(s, v, sun) * lit * mix(ao, 1.0, 0.5) * bones.sun_color.rgb * bones.sun_dir.w * bones_cloud_shadow(root); } }
+  let h = bones_haze(w); return O(p, vec4f(mix(c, h.rgb, h.a), 1.0 - h.a), n, s.albedo * ao, w);
+}
+// How far a plant gives way: the wind, and whoever walks through.
+fn c_push(p: vec3f, r: f32) -> vec3f {
+  let a = fw_wind(p.xz, bones.eye.w, bones.wind.xz, bones.wind.y); let q = bones.eye.w * (4.0 + 3.0 * r) + r * 40.0; var push = a.dir * a.speed * 0.055 + (0.05 + 0.10 * a.gust) * vec2f(sin(q), cos(q * 0.83)); var down = 0.0;
+  for (var i = 0; i < i32(C.more.z); i++) { let m = C.walkers[i]; let d = p.xz - m.xz; let far = length(d); if (far < m.w && abs(m.y - p.y) < 1.0) { let k = 1.0 - far / m.w; push += d / max(far, 0.05) * k * 1.6; down = max(down, k); } }
+  return vec3f(push, down);
+}
+fn c_blade(v: u32, cell: vec2f, ring: u32) -> O {
+  let row = array<vec3f, 3>(vec3f(0.11, 0.0, 10.0), vec3f(0.2, 8.0, 26.0), vec3f(0.42, 21.0, 1.0))[ring]; var h = (bitcast<u32>(i32(cell.x)) * 0x9E3779B1u) ^ (bitcast<u32>(i32(cell.y)) * 0x85EBCA77u) ^ (ring * 0x27D4EB2Fu); c_dice(&h);
+  let xz = (cell + vec2f(c_dice(&h), c_dice(&h))) * row.x; if (any(xz <= C.land.xy) || any(xz >= C.land.xy + (C.land.w - 1.0) * C.land.z)) { return c_out(); }
+  let r1 = c_dice(&h); let r2 = c_dice(&h); let r3 = c_dice(&h); let g = c_ground(xz); let far = distance(g.p, bones.eye.xyz); let end = select(row.z, C.more.x, ring == 2u);
+  var here = 1.0 - smoothstep(end * 0.8, end, far); if (ring > 0u) { here *= smoothstep(row.y, row.y * 1.25, far); }
+  let clump = fw_noise(xz * 0.55) * 0.55 + fw_noise(xz * 1.9 + 9.0) * 0.45; let alive = C.blade.z * C.more.y * smoothstep(0.15, 0.6, g.grows) * mix(1.0, smoothstep(0.42, 0.62, clump), C.blade.w); if (r1 >= alive || here <= 0.0) { return c_out(); }
+  let push = c_push(g.p, r2); let tall = C.blade.x * (0.55 + 0.75 * clump) * (0.7 + 0.6 * r3) * smoothstep(0.0, 0.25, (alive - r1) / alive + 0.05) * here * (1.0 - 0.65 * push.z) * mix(0.6, 1.0, g.grows);
+  let steps = array<vec2f, 9>(vec2f(-1, 0), vec2f(1, 0), vec2f(-1, 1), vec2f(-1, 1), vec2f(1, 0), vec2f(1, 1), vec2f(-1, 1), vec2f(1, 1), vec2f(0, 2)); let e = select(array<vec2f, 3>(vec2f(-1, 0), vec2f(1, 0), vec2f(0, 2))[v % 3u], steps[v % 9u], ring == 0u); let t = e.y * 0.5;
+  let turn = r2 * 6.2831853; let face = vec2f(cos(turn), sin(turn)); let lean = face * (0.20 + 0.35 * r3) + push.xy; let much = length(lean); let over = lean / max(much, 1e-4) * min(much, 1.6) / sqrt(1.0 + much * much);
+  let away = normalize(g.p - bones.eye.xyz + vec3f(1e-4, 0, 0)); let across = normalize(vec3f(-away.z, 0, away.x) + vec3f(-face.y, 0, face.x) * 0.6 * sign(dot(vec2f(-away.z, away.x), vec2f(-face.y, face.x)) + 1e-4));
+  let px = far * 2.0 / (bones.proj[1][1] * bones.screen.y); let wide = max(C.blade.y * row.x / 0.11 * mix(1.0, 0.75, f32(ring) * 0.5) * (0.7 + 0.6 * r1 / max(alive, 0.01)) / sqrt(C.more.y), px * 0.6) * (1.0 - 0.35 * t);
+  let w = g.p + vec3f(0, -0.02, 0) + vec3f(over.x * t * t, t * sqrt(max(1.0 - dot(over, over) * 0.8, 0.05)), over.y * t * t) * tall + across * e.x * wide;
+  let hue = mix(0.82, 1.22, fw_noise(xz * 0.35 + 31.0) * 0.5 + r2 * 0.5); let bright = max(g.color.r, max(g.color.g, g.color.b)); let ripe = C.tip.rgb * mix(1.0, bright / 0.3, 0.6); let color = mix(g.color, mix(g.color * 1.25, ripe, C.tip.w), t * mix(1.0, 0.5, f32(ring) * 0.5)) * mix(1.0, hue, t);
+  return c_lit(color, w, g.p, normalize(mix(g.n, vec3f(face.x, 0.6, face.y), 0.35 * t)), mix(0.62, 1.0, t));
+}
+fn c_other(v: u32, cell: vec2f) -> O {
+  var h = (bitcast<u32>(i32(cell.x)) * 0x85EBCA77u) ^ (bitcast<u32>(i32(cell.y)) * 0x9E3779B1u) ^ 77u; c_dice(&h); let xz = (cell + vec2f(c_dice(&h), c_dice(&h))) * 0.5; if (any(xz <= C.land.xy) || any(xz >= C.land.xy + (C.land.w - 1.0) * C.land.z)) { return c_out(); }
+  let r0 = c_dice(&h); let r1 = c_dice(&h); let r2 = c_dice(&h); let r3 = c_dice(&h); let g = c_ground(xz); let far = distance(g.p, bones.eye.xyz); let end = C.more.x * 0.65; let here = (1.0 - smoothstep(end * 0.7, end, far)) * smoothstep(0.3, 0.8, g.grows); if (here <= 0.0) { return c_out(); }
+  let field = fw_noise(xz * 0.16 + 5.0); let bloom = C.odds.x * smoothstep(0.38, 0.68, field) * 2.0; let fern = bloom + C.odds.y * smoothstep(0.35, 0.6, fw_noise(xz * 0.22 + 60.0)) * 2.0; let stone = fern + C.odds.z; if (r0 >= stone) { return c_out(); }
+  let tri = v / 3u; let e = v % 3u; let turn = r1 * 6.2831853; let push = c_push(g.p, r2);
+  if (r0 >= fern) {
+    // A stone: eight sides that meet off the middle, lit as if it were round.
+    let size = (0.035 + 0.12 * r3 * r3 * r3) * here; let top = vec3f((r2 - 0.5) * size * 0.8, size * (0.35 + 0.25 * r1), (r1 - 0.5) * size * 0.8); var a: array<vec3f, 2>;
+    for (var j = 0u; j < 2u; j++) { let k = (tri + j) % 8u; let ang = turn + f32(k) * 0.7853982; let r = size * (0.75 + 0.5 * fract(r2 * 37.0 + f32(k) * 0.618)); a[j] = vec3f(cos(ang) * r, -0.03, sin(ang) * r); }
+    let q = select(select(a[0], a[1], e == 1u), top, e == 2u); let n = normalize(vec3f(q.x, size * 0.8, q.z)); let grey = dot(g.color, vec3f(0.3, 0.6, 0.1));
+    return c_lit(mix(vec3f(0.30, 0.29, 0.27), vec3f(grey) + g.color * 0.4, 0.45) * (0.7 + 0.6 * r2), g.p + q, g.p, n, select(0.7, 1.0, e == 2u));
+  }
+  if (r0 >= bloom) {
+    // A fern: eight fronds round one foot.
+    let size = (0.17 + 0.18 * r3) * here * (1.0 - 0.5 * push.z); let ang = turn + f32(tri) * 0.7853982 + (fract(r2 * 53.0 + f32(tri) * 0.618) - 0.5) * 0.5; let d = vec3f(cos(ang), 0, sin(ang)); let s = vec3f(-d.z, 0, d.x); let up = 0.55 + 0.35 * fract(r1 * 17.0 + f32(tri) * 0.382);
+    let q = select(s * (f32(e) * 2.0 - 1.0) * size * 0.15 - vec3f(0, 0.02, 0), d * size + vec3f(push.x, 0, push.y) * size * 0.4 + vec3f(0, up * size * 0.62, 0), e == 2u);
+    return c_lit(mix(g.color * 0.75, mix(g.color, C.tip.rgb, 0.5) * 1.1, f32(e) * 0.5), g.p + q, g.p, normalize(vec3f(d.x * 0.5, 1.0, d.z * 0.5)), 0.55 + 0.225 * f32(e));
+  }
+  // A flower: a stem, six petals and an eye.
+  let tall = C.blade.x * (0.95 + 0.5 * r3) * here * (1.0 - 0.6 * push.z); let head = g.p + vec3f(push.x * 0.5 * tall, tall, push.y * 0.5 * tall); let size = (0.035 + 0.022 * r2) * here; let px = far * 2.0 / (bones.proj[1][1] * bones.screen.y); let kind = u32(fw_noise(xz * 0.11 + 80.0) * 5.9 + r1 * 0.8) % 3u; let n = normalize(vec3f(push.x * 0.5 + (r1 - 0.5) * 0.6, 1.0, push.y * 0.5 + (r2 - 0.5) * 0.6));
+  let across = normalize(vec3f(-(head.z - bones.eye.z), 0, head.x - bones.eye.x) + vec3f(1e-4, 0, 0)); if (tri == 0u) { return c_lit(g.color * 0.9, select(g.p + across * (f32(e) - 0.5) * max(0.010, px), head, e == 2u), g.p, n, 0.8); }
+  let x = normalize(cross(n, vec3f(sin(turn), 0, cos(turn)))); let z = cross(n, x); if (tri == 7u) { let a = f32(e) * 2.0943951 + turn; return c_lit(C.bloom[kind].rgb * vec3f(0.6, 0.35, 0.1) + vec3f(0.35, 0.2, 0.01), head + n * 0.008 + (x * cos(a) + z * sin(a)) * size * 0.42, g.p, n, 1.0); }
+  let a = f32(tri) * 1.0471976 + (f32(e) - 1.0) * 0.42; let reach = select(size, 0.0, e == 1u); return c_lit(C.bloom[kind].rgb * (0.85 + 0.3 * r3), head + (x * cos(a) + z * sin(a)) * reach + n * reach * 0.25, g.p, n, select(1.0, 0.7, e == 1u));
+}
+@vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> O {
+  let t = c_tiles[i]; let ring = u32(t.z); if (ring == 3u) { let k = v / 24u; return c_other(v % 24u, t.xy + vec2f(f32(k & 7u), f32(k >> 3u))); }
+  let n = select(3u, 9u, ring == 0u); let k = v / n; return c_blade(v % n, t.xy + vec2f(f32(k & 15u), f32(k >> 4u)), ring);
+}
+@fragment fn fs(i: O) -> @location(0) vec4f {
+  if (bones.counts.x == 0u) { return bones_weigh(i.c.rgb); } bones_pixel = i.p.xy; return bones_weigh(i.c.rgb + bones_lamps(bones_surface(i.a, normalize(i.n), 0.95, 0.0), normalize(bones.eye.xyz - i.w), i.w) * i.c.a);
+}
+"""
+const COVER_LABEL: str = """
+@fragment fn known_fs(i: O) -> BonesLabel { return bones_label(i.p, i.n + vec3f(0, 1e-6, 0), BONES_PLANT, BONES_PLANT, vec4f(0)); }
+"""
+const TILES: u64 = 2048
+/// Metres between two places, metres from and to, places along a tile, corners of each. The numbers of the shader.
+const RINGS: [(f32, f32, f32, f32, u32); 4] = [(0.11, 0.0, 10.0, 16.0, 9), (0.2, 8.0, 26.0, 16.0, 3), (0.42, 21.0, 1.0, 16.0, 3), (0.5, 0.0, 0.65, 8.0, 24)]
+
+/// What a scene's ground is covered with, in one pipeline and without compute shaders, so that it runs wherever the kit does. The vertex shader makes
+/// each blade from the number of its place; only squares of ground that the camera sees are drawn.
+pub struct Cover {
+    /// Metres from the eye to the last blade, on High.
+    pub reach: f32 = 60.0
+    grows: Growth = Growth {}
+    land: geo.Heights = geo.Heights { n: 0, cell: 1.0, h: [] }
+    pipe: rhi.Pipeline
+    layout: rhi.Layout
+    group: rhi.Group = rhi.Group {}
+    made: rhi.Buffer
+    tiles: rhi.Buffer
+    high: rhi.Texture = rhi.Texture {}
+    look: rhi.Texture = rhi.Texture {}
+    /// First tile of each ring for the view that `prepare` was called for, and the end.
+    first: [u32; 5] = [0, 0, 0, 0, 0]
+    /// Who walks through in this frame: place and radius.
+    walkers: Vec<math.Vec4> = []
+}
+fn Cover.new(f: gfx.Frame) -> Cover needs { rhi.Host } {
+    let layout = rhi.layout([rhi.Slot.uniform(0, rhi.VERTEX), rhi.Slot.read(1, rhi.VERTEX), rhi.Slot.texture_raw(2, rhi.VERTEX, .D2), rhi.Slot.texture(3, rhi.VERTEX, .D2)])
+    let s = rhi.shader("${gfx.PRELUDE}${foliage.WIND}${COVER}")
+    let pipe = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [f.layout, layout], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }] })
+    Cover { pipe, layout, made: rhi.buffer(256, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST), tiles: rhi.buffer(TILES * 16, rhi.BUF_STORAGE | rhi.BUF_COPY_DST) }
+}
+/// Sows it anew. `look` holds four numbers a sample of `land`: colour, and how much grows there.
+fn Cover.plant(mut g: Cover, land: geo.Heights, look: [f32], grows: Growth) needs { rhi.Host } {
+    g.clear()
+    let (n, use_) = (land.n, rhi.TEX_BIND | rhi.TEX_COPY_DST)
+    g.high = rhi.texture(rhi.TextureDesc { w: n, h: n, format: rhi.Format.R32F, usage: use_ })
+    g.look = rhi.texture(rhi.TextureDesc { w: n, h: n, format: rhi.Format.RGBA8, usage: use_ })
+    rhi.write_texture_f32(g.high, rhi.Region { w: n, h: n }, n * 4, land.h)
+    let px: Vec<u8> = Vec.with_capacity(look.len())
+    for i in 0..look.len() { px.push(((if i % 4 == 3 { look[i] } else { look[i].max(0.0).sqrt() }) * 255.0 + 0.5).clamp(0.0, 255.0).to_u8()) }
+    rhi.write_texture(g.look, rhi.Region { w: n, h: n }, n * 4, px)
+    g.group = rhi.group(g.layout, [rhi.Bind.buffer(0, g.made), rhi.Bind.buffer(1, g.tiles), rhi.Bind.texture(2, g.high), rhi.Bind.texture(3, g.look)])
+    g.land = land.clone()
+    g.grows = grows
+}
+/// Nothing grows until the next `plant`.
+fn Cover.clear(mut g: Cover) needs { rhi.Host } {
+    if g.group.id != 0 {
+        rhi.destroy_group(g.group)
+        for t in [g.high, g.look] { rhi.destroy_texture(t) }
+    }
+    g.group = rhi.Group {}
+}
+/// Chooses the squares that the pass recorded in `c` sees. `share` of the blades are drawn, wider ones.
+fn Cover.prepare(mut g: Cover, c: rhi.Cmd, share: f32) needs { rhi.Host } {
+    g.first = [0, 0, 0, 0, 0]
+    if g.group.id == 0 { return }
+    let .Some(v) = gfx.view_of(c) else { return }
+    let far = g.reach * (0.6 + 0.4 * share)
+    let wide = (g.land.n - 1).to_f32() * g.land.cell
+    let out: Vec<f32> = []
+    for k in 0..4u64 {
+        g.first[k] = (out.len() / 4).to_u32()
+        if k < 3 && g.grows.thick <= 0.0 || k == 3 && g.grows.flowers + g.grows.ferns + g.grows.stones <= 0.0 { continue }
+        let r = RINGS[k]
+        let (w, end) = (r.0 * r.3, if k >= 2 { r.2 * far } else { r.2 })
+        let (i0, i1) = (((v.eye.x - end).max(g.land.origin_x) / w).floor().to_i32(), ((v.eye.x + end).min(g.land.origin_x + wide) / w).floor().to_i32())
+        let (j0, j1) = (((v.eye.z - end).max(g.land.origin_z) / w).floor().to_i32(), ((v.eye.z + end).min(g.land.origin_z + wide) / w).floor().to_i32())
+        for j in j0..=j1 { for i in i0..=i1 {
+            let (x, z) = ((i.to_f32() + 0.5) * w, (j.to_f32() + 0.5) * w)
+            let at = math.Vec3.new(x, g.land.height(x, z), z)
+            let d = at.distance(v.eye)
+            if d > end + w || d < r.1 - w || !v.sees(at, w * 0.75 + 0.5) || out.len() >= TILES * 4 { continue }
+            for q in [i.to_f32() * r.3, j.to_f32() * r.3, k.to_f32(), 0.0f32] { out.push(q) }
+        } }
+    }
+    g.first[4] = (out.len() / 4).to_u32()
+    if g.first[4] == 0 { return }
+    rhi.write_f32(g.tiles, 0, out)
+    let w = g.grows
+    let u: Vec<f32> = [g.land.origin_x, g.land.origin_z, g.land.cell, g.land.n.to_f32(), w.height, w.width, w.thick, w.patchy, w.tip.x, w.tip.y, w.tip.z, w.turns, w.flowers, w.ferns, w.stones, 0.0, far, share.clamp(0.1, 1.0), std.num.min(g.walkers.len(), 8).to_f32(), 0.0]
+    for b in BLOOM { for q in [b.x, b.y, b.z, 0.0f32] { u.push(q) } }
+    for i in 0..std.num.min(g.walkers.len(), 8) { for q in [g.walkers[i].x, g.walkers[i].y, g.walkers[i].z, g.walkers[i].w] { u.push(q) } }
+    rhi.write_f32(g.made, 0, u)
+}
+/// Inside the opaque pass, after `prepare`.
+fn Cover.draw(g: Cover, mut c: rhi.Cmd) {
+    if g.first[4] == 0 { return }
+    c.pipeline(g.pipe)
+    gfx.twin(mut c, g.pipe) { rhi.Twin { still: true, wgsl: "${foliage.WIND}${COVER}${COVER_LABEL}", desc: rhi.PipelineDesc { vs: rhi.Shader {}, fs_entry: "known_fs", layouts: [g.layout], cull: .None } } }
+    c.group(1, g.group)
+    for k in 0..4u64 {
+        let n = g.first[k + 1] - g.first[k]
+        if n > 0 { c.draw_range((RINGS[k].3 * RINGS[k].3).to_u32() * RINGS[k].4, n, 0, g.first[k]) }
+    }
+}

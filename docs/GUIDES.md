@@ -118,6 +118,8 @@ bones scene near GAME --name well               what stands around it
 bones scene edit GAME --say "move well by 2,0,0; set lamp light.power=8"
 bones scene undo GAME
 ```
+Bare ground and the same tree twenty times look unfinished. Beside `terrain` write `cover meadow` (or grass, lawn, dry, forest, sand, snow, stones) and `vary`; give a `path` something to be laid with: `path points=0,20;0,-8 width=2 of=stones` (cobbles, planks).
+
 Every block at work: `games/scene_view/assets/yard.scene`. `bones scene guide` prints the edit and place commands. Give places as relations ("place along the street, every 6 m"), not as numbers: the rules keep them true.
 
 ## library
