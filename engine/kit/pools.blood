@@ -14,9 +14,9 @@ fn slope(p: vec2f) -> vec2f { let i = floor(p); let f = fract(p); let u = f * f 
   let z0 = textureLoad(bones_scene_depth, vec2i(i.p.xy), 0).r; let deep0 = length(bones_world_from_depth(uv, z0) - i.w);
   let uv2 = clamp(uv + n.xz * 0.06 * min(deep0, 1.0), vec2f(0.001), vec2f(0.999)); let z = textureLoad(bones_scene_depth, vec2i(uv2 * bones.screen.xy), 0).r;
   let ok = z < i.p.z; let deep = select(deep0, length(bones_world_from_depth(uv2, z) - i.w), ok); let under = textureSampleLevel(bones_scene_color, bones_linear, select(uv, uv2, ok), 0).rgb;
-  let clear = exp(-deep * vec3f(0.9, 0.45, 0.4)); let lit = 0.25 + 0.12 * bones.sun_color.rgb * max(bones.sun_dir.y, 0.0) * bones_shadow(i.w, vec3f(0, 1, 0));
+  let clear = exp(-deep * vec3f(0.9, 0.45, 0.4)); let sunny = bones_shadow(i.w, vec3f(0, 1, 0)); let lit = 0.25 + 0.12 * bones.sun_color.rgb * max(bones.sun_dir.y, 0.0) * sunny;
   let body = under * clear + g.color.rgb * lit * (1.0 - clear); let f = 0.02 + 0.98 * pow(1.0 - max(dot(n, v), 0.0), 5.0);
-  let r = reflect(-v, n); let glint = pow(max(dot(r, bones.sun_dir.xyz), 0.0), 350.0) * 6.0 * bones_shadow(i.w, vec3f(0, 1, 0));
+  let r = reflect(-v, n); let glint = pow(max(dot(r, bones.sun_dir.xyz), 0.0), 350.0) * 6.0 * sunny;
   // Foam where the water runs out, more of it the higher the waves, lit like anything else that is white. The last centimetres fade, so that the waterline is no hard edge.
   let edge = smoothstep(0.0, 0.06, deep0); let froth = slope(d * 2.3 + t * 0.25).x * 0.6 + slope(d * 7.1 - t * 0.35).y * 0.4;
   let foam = smoothstep(0.30, 0.04, deep0) * edge * smoothstep(-0.15, 0.55, froth) * min(g.size.w * 7.0, 0.7);
@@ -33,14 +33,23 @@ const WATER_LABEL: str = """
 /// Flat rippled water: ponds, canals, a calm bay. For waves that carry boats use `engine/water`.
 @derive(Copy) pub struct Pool { pub at: math.Vec3, pub size: math.Vec2, pub depth: f32 = 3.0, pub waves: f32 = 0.05, pub color: math.Vec3 = math.Vec3 { x: 0.012, y: 0.07, z: 0.09 } }
 /// All pools of a game, in one draw.
-@derive(Copy) pub struct Pools { pipe: rhi.Pipeline, layout: rhi.Layout, buf: rhi.Buffer, group: rhi.Group, count: u32 = 0, mid: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, wide: f32 = 0.0 }
+@derive(Copy) pub struct Pools { pipe: rhi.Pipeline = rhi.Pipeline {}, scene: rhi.Layout, layout: rhi.Layout, buf: rhi.Buffer, group: rhi.Group, count: u32 = 0, mid: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, wide: f32 = 0.0 }
 const MAX_POOLS: u64 = 64
 pub fn Pools.new(f: gfx.Frame) -> Pools needs { rhi.Host } {
+    let w = Pools.bare(f)
+    w.equip()
+    w
+}
+/// `new` without the pipeline, which `equip` makes, or the first pool.
+pub fn Pools.bare(f: gfx.Frame) -> Pools needs { rhi.Host } {
     let layout = rhi.layout([rhi.Slot.read(0, rhi.VERTEX | rhi.FRAGMENT)])
-    let s = rhi.shader("${gfx.PRELUDE}${WATER}")
     let buf = rhi.buffer(MAX_POOLS * 48, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
-    let pipe = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [f.layout, layout], cull: .None, depth_format: gfx.DEPTH, depth_write: false, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }] })
-    Pools { pipe, layout, buf, group: rhi.group(layout, [rhi.Bind.buffer(0, buf)]) }
+    Pools { scene: f.layout, layout, buf, group: rhi.group(layout, [rhi.Bind.buffer(0, buf)]) }
+}
+pub fn Pools.equip(mut w: Pools) needs { rhi.Host } {
+    if w.pipe.id != 0 { return }
+    let s = rhi.shader("${gfx.PRELUDE}${WATER}")
+    w.pipe = rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [w.scene, w.layout], cull: .None, depth_format: gfx.DEPTH, depth_write: false, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }] })
 }
 /// Replaces the pools: centre, size x and z, depth, waves, colour.
 pub fn Pools.set(mut w: Pools, all: [Pool]) needs { rhi.Host } {
@@ -59,7 +68,10 @@ pub fn Pools.set(mut w: Pools, all: [Pool]) needs { rhi.Host } {
     }
     w.mid = lo.add(hi).scale(0.5)
     w.wide = hi.distance(lo) * 0.5
-    if w.count > 0 { rhi.write_f32(w.buf, 0, v) }
+    if w.count > 0 {
+        w.equip()
+        rhi.write_f32(w.buf, 0, v)
+    }
 }
 /// Whether the view of the pass that `c` records can show any.
 fn Pools.shows(w: Pools, c: rhi.Cmd) -> bool {

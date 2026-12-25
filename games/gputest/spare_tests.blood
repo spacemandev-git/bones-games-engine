@@ -1,0 +1,164 @@
+namespace gputest
+
+// What is made and never drawn with costs every game its compile time.
+
+/// The number of a new place for a pipeline, and how many old ones were free again and are filled now. All pipelines made between two calls lie between their numbers.
+fn places() -> (u32, u32) needs { rhi.Host } {
+    let s = rhi.shader("@compute @workgroup_size(1) fn main() {}")
+    let filled: u32 = 0
+    while true {
+        let p = rhi.compute(s, "main", []).id
+        if p >> 20 == 0 { return (p, filled) }
+        filled += 1
+    }
+    (0, 0)
+}
+/// By how many pipelines there are more than at `from`, and how many places of pipelines that were thrown away nobody has filled.
+fn more_since(from: (u32, u32)) -> (i32, u32) needs { rhi.Host } {
+    let now = places()
+    (now.0.to_i32() - from.0.to_i32() - 1 - now.1.to_i32(), now.1)
+}
+test "the background of a lent sky, which the frame never draws, gets no pipeline" {
+    provide { rhi.Host, plat.Plat } {
+        assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = gfx.Frame.new()
+        let blank = rhi.texture(rhi.TextureDesc { w: 1, h: 1, layers: 6, format: gfx.HDR, usage: rhi.TEX_BIND })
+        let flat = rhi.texture(rhi.TextureDesc { w: 1, h: 1, format: gfx.HDR, usage: rhi.TEX_BIND })
+        let air = rhi.texture(rhi.TextureDesc { w: 1, h: 1, d3: true, format: gfx.HDR, usage: rhi.TEX_BIND })
+        let views = gfx.SkyViews { env: rhi.view(blank, rhi.ViewDesc { dim: .Cube }), air: air.view(), clouds: flat.view(), data: rhi.buffer(48, rhi.BUF_UNIFORM) }
+        let from = places()
+        f.set_sky(gfx.Sky { wgsl: gfx.SKY_PAINTED })
+        // The background and two that capture it, in the place of three such.
+        assert more_since(from).0 == 0
+        from = places()
+        f.use_sky(views)
+        assert more_since(from).0 == -1
+        from = places()
+        f.set_sky(gfx.Sky { wgsl: gfx.SKY_PAINTED })
+        assert more_since(from).0 == 0
+        let b = gfx.Batch.new(f)
+        let _ = shoot(mut f, mut b, dim(), [])
+        assert rhi.take_error() == ""
+    }
+}
+test "a bare frame compiles no plain sky for a game that brings its own, and draws the same" {
+    provide { rhi.Host, plat.Plat } {
+        assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
+        let own = gfx.Sky { wgsl: "fn sky(d: vec3f) -> vec3f { return vec3f(0.0, 0.6, 0.0); }" }
+        let from = places()
+        let f = gfx.Frame.new()
+        f.set_sky(own.clone())
+        let usual = more_since(from)
+        from = places()
+        let g = gfx.Frame.bare()
+        g.set_sky(own.clone())
+        g.equip()
+        g.equip()
+        assert more_since(from) == (usual.0, 0)
+        let (b, d) = (gfx.Batch.new(f), gfx.Batch.new(g))
+        let ball = geo.Material { albedo: math.Vec3.ONE, rough: 0.9 }
+        b.push(b.add_mesh(geo.sphere(0.5, 24), ball), math.Mat4.IDENTITY)
+        d.push(d.add_mesh(geo.sphere(0.5, 24), ball), math.Mat4.IDENTITY)
+        assert shoot(mut f, mut b, dim(), []) == shoot(mut g, mut d, dim(), [])
+        assert rhi.take_error() == ""
+    }
+}
+test "a frame nobody equipped makes its pipelines at the first picture, also when that goes to an eye" {
+    provide { rhi.Host, plat.Plat } {
+        assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
+        let from = places()
+        let f = gfx.Frame.bare()
+        assert more_since(from).0 == 0
+        let b = gfx.Batch.new(f)
+        let e = gfx.Eye.new(SIDE, SIDE)
+        f.trade(mut e)
+        let _ = shoot(mut f, mut b, dim(), [])
+        f.trade(mut e)
+        let sky = pixel(rhi.read_pixels(e.picture, SIDE, SIDE, false), 6, 6)
+        assert rhi.take_error() == ""
+        assert sky.b > 60
+    }
+}
+/// The first and the tenth picture of a scene with a box, smoke and a pool.
+fn bare_scene(mut f: gfx.Frame, mut fx: vfx.Vfx, mut w: kit.Pools) -> (Vec<u8>, Vec<u8>) needs { rhi.Host } {
+    let b = gfx.Batch.new(f)
+    b.push(b.add_mesh(geo.box(math.Vec3.ONE), glowing(math.Vec3.new(1.0, 0.0, 0.0))), at(-0.6, 0.0, 0.0))
+    let smoke = fx.define(vfx.parse("effect smoke\nlayer a sprites\n burst 1\n look smoke\n lit 0\n speed 0\n life 9\n size 1.5\n alpha 1\n cover 1\n color #00ff00\n").effect)
+    let _ = fx.play(smoke, vfx.Place { pos: math.Vec3.new(1.3, 0.0, 0.0) })
+    w.set([kit.Pool { at: math.Vec3.new(0.0, -1.0, 0.0), size: math.Vec2.new(40.0, 40.0), color: math.Vec3.new(0.0, 0.0, 0.8) }])
+    b.upload()
+    let shown: Vec<Vec<u8>> = []
+    for i in 0..10u32 {
+        let _ = fx.tick()
+        fx.upload()
+        f.begin(SIDE, SIDE, i.to_f64() * 0.016, gfx.Camera { eye: math.Vec3.new(0.0, 0.0, 4.0) }, dim(), [])
+        let c = rhi.Cmd.new()
+        fx.compute(f, mut c, true)
+        f.begin_opaque(mut c)
+        b.draw(mut c)
+        fx.draw(mut c)
+        c.end()
+        f.begin_late(mut c)
+        w.draw_late(mut c)
+        b.draw_late(mut c)
+        fx.draw_late(mut c)
+        c.end()
+        f.finish(mut c)
+        assert c.submit()
+        shown.push(rhi.read_pixels(rhi.SCREEN, SIDE, SIDE, true))
+    }
+    (shown[0].clone(), shown[9].clone())
+}
+test "what is bare compiles nothing, and its first scene has everything in its first picture" {
+    provide { rhi.Host, plat.Plat } {
+        assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
+        let from = places()
+        let (f, d) = (gfx.Frame.bare(), vfx.VfxDesc {})
+        let (fx, w) = (vfx.Vfx.bare(f, d), kit.Pools.bare(f))
+        fx.upload()
+        w.set([])
+        assert more_since(from).0 == 0
+        let (first, late) = bare_scene(mut f, mut fx, mut w)
+        let g = gfx.Frame.new()
+        let (gx, q) = (vfx.Vfx.new(g, d), kit.Pools.new(g))
+        assert (first.clone(), late.clone()) == bare_scene(mut g, mut gx, mut q)
+        assert rhi.take_error() == ""
+        // The box, the smoke and the pool are really there.
+        let sharp = pixel(first, SIDE / 2 - 16, SIDE / 2)
+        assert sharp.r > sharp.g + 60
+        let (box, smoke, pool) = (pixel(late, SIDE / 2 - 16, SIDE / 2), pixel(late, SIDE / 2 + 18, SIDE / 2), pixel(late, SIDE / 2, SIDE - 4))
+        assert box.r > box.g + 60 && smoke.g > smoke.r + 60 && pool.b > pool.r + 20
+    }
+}
+test "a running game that goes from one scene pass to two and back makes no pipeline for it" {
+    provide { rhi.Host, plat.Plat, std.tasks.PoolTasks } {
+        assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
+        let k = kit.Kit.open(kit.KitDesc { title: "t", camera: "orbit distance 9", weather: sky.Weather { low: sky.CloudLayer { cover: 0.7, base: 600.0, height: 400.0 }, ..sky.Weather.CLEAR }, mouse_look: false, pause_away: false })
+        k.effect("it", "big puff of brown dust")
+        let floor = k.batch.add_mesh(geo.box(math.Vec3.new(60.0, 1.0, 60.0)), geo.Material { rough: 1.0 })
+        let pane = k.batch.add_mesh(geo.box(math.Vec3.new(2.0, 2.0, 0.1)), geo.Material { rough: 0.1, transmission: 1.0 })
+        k.ready()
+        k.menu = .Play
+        k.agent.prof.on = true
+        let passes: Vec<u32> = []
+        let from = (0u32, 0u32)
+        for i in 0..15u32 {
+            // The first pictures have made what a game with this in it needs, whichever way it takes.
+            if i == 3 { from = places() }
+            let before = k.agent.prof.passes()
+            assert k.begin()
+            while k.tick() {}
+            // One that hangs in the air to the end, for each burst brings passes of its own.
+            if i == 1 { let _ = k.burst("it", math.Vec3.new(0.0, 0.3, 2.0)) }
+            k.batch.push(floor, math.Mat4.from_translation(math.Vec3.new(0.0, -0.5, 0.0)))
+            if i >= 6 && i < 10 { k.batch.push(pane, math.Mat4.from_translation(math.Vec3.new(0.0, 1.0, 3.0))) }
+            k.follow([seq.Subject { pos: math.Vec3.ZERO }]) { _, _, _ => .None }
+            k.show()
+            passes.push(k.agent.prof.passes() - before)
+        }
+        app.log("passes $passes")
+        assert passes[5] < passes[8] && passes[14] < passes[8]
+        assert more_since(from) == (0, 0)
+        assert rhi.take_error() == ""
+    }
+}

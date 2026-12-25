@@ -18,13 +18,15 @@ if held.wheels() { … } else { app.log("level: $name: ${held.missing("cars")}")
 | `models` | `gltf`: glTF, FBX, OBJ, STL, PLY | 644 | a name that ends like one |
 | `images`, `sounds` | PNG, JPEG, WebP as decals and as prints on models; WAV, QOA, Ogg | 6, 80 | a name that ends like one |
 | `stuffs` | materials and decals from words, `mat` | 62 | `material`, `decal`, `worn`, `.mat` |
+| `scenes` | no code: without it the kit compiles nothing for scenes, effects and pools when it starts | 0 | `.show(`, `open_scene`, `open_view`, `gfx`, `.frame` |
 
 Each number is what leaves when that part alone does; all of them together are 3.1 MB, for they share code. The words are in `tools/wasm/held.mjs`; `node tools/wasm/held.mjs --why GAME` shows which file asks for what. How it works, what it brings and what to
 do after a new Blood: [docs/PERFORMANCE.md](../../docs/PERFORMANCE.md#size).
 
 ## A new part
 Something large that only words in a file lead to. A function here, a pattern in `PARTS`, `if held.PART()` in front of **every** way into it (one left
-over keeps all of it), then `node tools/wasm/held.mjs --make`, and the new numbers in `tools/test/size.mjs`.
+over keeps all of it), then `node tools/wasm/held.mjs --make`, and the new numbers in `tools/test/size.mjs`. Ask in two packages at least: a function
+that a single object calls never reaches the linker, and the part stays (`tools/test/size.mjs` tells).
 
 ## Limits
 - Code of a game that calls `gltf`, `vehicle` or `ruin` itself keeps them in any case: only what `kit`, `town` and `cast` reach is asked for.
