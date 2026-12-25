@@ -35,6 +35,12 @@ test('two branches with an entry each merge without a clash, and the release has
   assert.deepEqual(readdirSync(join(r.at, 'changes')), ['README.md']); assert.equal(r.git('status', '--porcelain'), ''); assert.equal(r.git('describe'), 'v0.2.0')
   const after = r.tool('check'); assert.equal(after.out, 'ok: 0.2.0\n', after.all)
 }))
+test('the version that stands in the keys of kept results goes along with a release, and one left behind is named', () => released(r => {
+  r.put('engine/kept/kept.blood', 'namespace kept\n\npub const ENGINE: str = "0.0.9"\n'); r.put('changes/x.md', '### Fixed\n- A.\n'); r.commit('two')
+  const c = r.tool('check'); assert.equal(c.code, 1); assert.match(c.all, /engine\/kept\/kept\.blood says 0\.0\.9, package\.json 0\.1\.0/)
+  r.put('engine/kept/kept.blood', r.get('engine/kept/kept.blood').replace('0.0.9', '0.1.0')); r.commit('three'); const p = r.tool('patch'); assert.equal(p.code, 0, p.all)
+  assert.equal(r.get('engine/kept/kept.blood'), 'namespace kept\n\npub const ENGINE: str = "0.1.1"\n'); assert.equal(r.git('status', '--porcelain'), '')
+}))
 test('what git would refuse is said before anything is written', () => released(r => {
   r.put('changes/one.md', '### Fixed\n- One.\n'); r.commit('two'); const at = r.git('rev-parse', 'HEAD'), whole = () => { assert.equal(r.git('status', '--porcelain'), ''); assert.equal(r.git('rev-parse', 'HEAD'), at) }
   r.git('config', 'user.useConfigOnly', 'true'); const nobody = r.run('env', ...Object.keys(me).filter(k => /NAME|EMAIL/.test(k)).flatMap(k => ['-u', k]), 'node', 'tools/release.mjs', 'patch')
