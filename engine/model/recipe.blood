@@ -29,7 +29,22 @@ pub struct Line {
 }
 pub struct Recipe { pub name: str = "", pub lines: Vec<Line> = [] }
 
-const VERBS: str = "model param let material style shape group blob repeat ring mirror along scatter if else cut join common edit bone anim"
+/// The words of a language that shares this grammar. The defaults are those of models; `draw` has its own for pictures.
+pub struct Words {
+    /// What may start a line, besides the name of a part.
+    pub verbs: str = "model param let material style shape group blob repeat ring mirror along scatter if else cut join common edit bone anim"
+    /// Those of them with a name behind them, as in `group lid`.
+    pub named: str = "repeat along scatter group blob shape model material bone anim let"
+    /// Those that take indented lines.
+    pub blocks: str = "group blob repeat ring mirror along scatter if else shape"
+    /// For messages: a shape with its sizes, and some names of shapes.
+    pub sample: str = "box (1,1,1)"
+    pub shapes: str = "box, cylinder or lathe"
+}
+fn among(list: str, word: str) -> bool {
+    for w in list.split(" ") { if w == word { return true } }
+    false
+}
 
 @derive(Copy, Eq) priv enum Kind { Num, Word, Text, File, Sign, End }
 @derive(Copy) priv struct Tok { kind: Kind, from: u64, to: u64, gap: bool }
@@ -46,8 +61,8 @@ fn bare_file(text: str, from: u64) -> u64 {
     if i > from && is_picture(text[from..i]) { i - from } else { 0 }
 }
 /// A word quoted in a message, cut when it is very long.
-fn brief(s: str) -> str { if s.len() <= 80 { s.clone() } else { "${s[0..s.floor_char_boundary(76)]}..." } }
-fn fault(no: u32, text: str) -> Bad { Bad { text: "line ${no}: ${text}" } }
+pub fn brief(s: str) -> str { if s.len() <= 80 { s.clone() } else { "${s[0..s.floor_char_boundary(76)]}..." } }
+pub fn fault(no: u32, text: str) -> Bad { Bad { text: "line ${no}: ${text}" } }
 fn letter(c: u8) -> bool { (c | 32) >= 'a' && (c | 32) <= 'z' || c == '_' }
 fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
 
@@ -238,12 +253,11 @@ fn Reader.names_loop(r: Reader) -> bool {
     }
     r.word(a) == "("
 }
-fn read_line(text: str, no: u32) -> Line fails { Bad } {
+fn read_line(text: str, no: u32, words: Words) -> Line fails { Bad } {
     let r = scan(text, no)?
     let first = r.name("a part name or a keyword at the start of the line")?
     let next = r.peek()
-    let keyword = false
-    for v in VERBS.split(" ") { if v == first { keyword = true } }
+    let keyword = among(words.verbs, first)
     if first == "for" {
         first = "repeat"
         keyword = true
@@ -252,8 +266,8 @@ fn read_line(text: str, no: u32) -> Line fails { Bad } {
         // NAME: SHAPE …   or   NAME on PLACE: SHAPE …
         let l = Line { no, verb: "part", name: move first }
         if r.eat("on") { l.args.push(Arg { key: "on", value: r.expr(0, false)? }) }
-        if !r.eat(":") && !r.eat("=") { fail fault(no, "write `NAME: SHAPE …`, for example `${brief(l.name)}: box (1,1,1)`") }
-        l.shape = r.name("a shape such as box, cylinder or lathe after `${brief(l.name)}:`")?
+        if !r.eat(":") && !r.eat("=") { fail fault(no, "write `NAME: SHAPE …`, for example `${brief(l.name)}: ${words.sample}`") }
+        l.shape = r.name("a shape such as ${words.shapes} after `${brief(l.name)}:`")?
         for a in move r.args()? { l.args.push(move a) }
         return l
     }
@@ -263,10 +277,10 @@ fn read_line(text: str, no: u32) -> Line fails { Bad } {
         let colon = r.eat(":")
         if !colon { let _ = r.eat("with") }
         if l.verb != "edit" { l.shape = r.name("a shape after `${l.verb} ${l.name}:`")? }
-    } else if l.verb == "repeat" || l.verb == "along" || l.verb == "scatter" || l.verb == "group" || l.verb == "blob" || l.verb == "shape" || l.verb == "model" || l.verb == "material" || l.verb == "bone" || l.verb == "anim" || l.verb == "let" {
+    } else if among(words.named, l.verb) {
         l.name = r.name("a name after `${l.verb}`")?
         let _ = r.eat("in")
-        if l.verb == "let" || l.verb == "material" { if !r.eat("=") && l.verb == "let" { fail fault(no, "write `let NAME = VALUE`") } }
+        if l.verb == "let" || l.verb == "material" || l.verb == "color" { if !r.eat("=") && l.verb == "let" { fail fault(no, "write `let NAME = VALUE`") } }
         if l.verb == "repeat" {
             // `repeat i 5`, `repeat i 2..8`.
             let a = r.expr(0, false)?
@@ -283,7 +297,9 @@ fn read_line(text: str, no: u32) -> Line fails { Bad } {
 }
 
 /// Reads a recipe. Every mistake found is reported at once, one per line of the message.
-pub fn parse_recipe(text: str) -> Recipe fails { Bad } {
+pub fn parse_recipe(text: str) -> Recipe fails { Bad } { parse_with(text, Words {})? }
+/// The same for a language with other words.
+pub fn parse_with(text: str, words: Words) -> Recipe fails { Bad } {
     let rows: Vec<(u32, u32, str)> = []
     let no: u32 = 0
     let depth: i32 = 0
@@ -316,7 +332,7 @@ pub fn parse_recipe(text: str) -> Recipe fails { Bad } {
     let errors: Vec<str> = []
     let out = Recipe {}
     let at: u64 = 0
-    out.lines = block(rows, mut at, 0, mut errors)
+    out.lines = block(rows, mut at, 0, words, mut errors)
     if errors.len() > 0 { fail Bad { text: std.text.join(errors, "\n") } }
     for l in out.lines { if l.verb == "model" { out.name = l.name.clone() } }
     out
@@ -329,7 +345,7 @@ fn strip_comment(s: str) -> str {
     }
     s.clone()
 }
-fn block(rows: [(u32, u32, str)], mut at: u64, indent: u32, mut errors: Vec<str>) -> Vec<Line> {
+fn block(rows: [(u32, u32, str)], mut at: u64, indent: u32, words: Words, mut errors: Vec<str>) -> Vec<Line> {
     let v: Vec<Line> = []
     while at < rows.len() {
         let no = rows[at].0
@@ -338,16 +354,16 @@ fn block(rows: [(u32, u32, str)], mut at: u64, indent: u32, mut errors: Vec<str>
         if ind > indent && errors.len() < 12 {
             errors.push("line ${no}: this line is indented but nothing above it opens a block")
         }
-        let l = read_line(rows[at].2, no) catch { Bad { text } => {
+        let l = read_line(rows[at].2, no, words) catch { Bad { text } => {
             if errors.len() < 12 { errors.push(text.clone()) }
             Line { no, verb: "bad" }
         } }
         at += 1
         if at < rows.len() && rows[at].1 > ind {
-            let opens = l.verb == "group" || l.verb == "blob" || l.verb == "repeat" || l.verb == "ring" || l.verb == "mirror" || l.verb == "along" || l.verb == "scatter" || l.verb == "if" || l.verb == "else" || l.verb == "shape" || l.verb == "bad"
-            if !opens && errors.len() < 12 { errors.push("line ${rows[at].0}: only group, blob, repeat, ring, mirror, along, scatter, if, else and shape take indented lines") }
+            let opens = among(words.blocks, l.verb) || l.verb == "bad"
+            if !opens && errors.len() < 12 { errors.push("line ${rows[at].0}: only ${words.blocks.replace(" ", ", ").replace(", else, shape", ", else and shape")} take indented lines") }
             let inner = rows[at].1
-            l.body = block(rows, mut at, inner, mut errors)
+            l.body = block(rows, mut at, inner, words, mut errors)
         }
         v.push(move l)
     }
@@ -459,7 +475,7 @@ pub fn Recipe.set(mut r: Recipe, words: str) fails { Bad } {
     }
 }
 /// `; did you mean …` for the closest known word, or the list of known words when none is close.
-fn meant(word: str, known: [str]) -> str {
+pub fn meant(word: str, known: [str]) -> str {
     let best = ""
     let score: u64 = 3
     for k in known {

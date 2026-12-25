@@ -53,6 +53,20 @@ bones check
 ```
 The level is text in the code, a sign for each cell. Rules live in a struct without graphics: test them with `tools/blood test games/my_tiles`. `bones scene` is for 3D worlds only.
 Your own art, from .png, .aseprite or Tiled maps: `bones sprite show FILE` pictures every clip, `bones sprite check GAME` says what is wrong; `art.Shelf` plays it and follows the files while the game runs.
+Cards, icons and other stills in one sheet: `bones sprite pack A.png,B.png --with static --save games/NAME/assets/cards.png`. Without `static`, `ruby-1` and `ruby-3` become a clip `ruby`.
+Cards, badges, icons and tiles from a text recipe: `bones guide drawings`.
+
+## drawings
+packages: draw
+about: transparent 2D pictures and sheets from text recipes: cards, badges, icons
+Write a recipe, draw it, look, read the notes, change one line, draw again. `bones sprite guide example` prints a pack of 52 cards to begin with.
+```
+bones sprite guide recipes
+bones sprite draw build/card.draw --with "rank=7 size=512"
+bones sprite draw build/card.draw --save games/NAME/assets/card.png
+bones sprite draw build/card.draw --variants build/cards.txt --save games/NAME/assets/cards.png
+```
+A block `frame NAME` makes a picture of its own; all of them come as one sheet with a `.json` that knows every name. Your game loads that with `art.Shelf`. A list for `--variants` has one variant a line, `gold-7 rank=7 ruby=#c0a020`: `bones sprite guide variants`.
 
 ## many
 packages: net, lobby
@@ -106,8 +120,10 @@ bones model look games/NAME/assets/chair.txt    turntable and report: open seams
 bones model view FILE --view "35 20" --zoom 2   one closer picture
 bones model compare FILE --ref photo.png        what differs, in words
 bones model lods FILE --lods 0.3,0.1            how it looks with fewer triangles, and what every part costs
+bones model view FILE --variants LIST --save games/NAME/assets/all.png   one recipe, many versions in one sheet
 ```
 In a scene: `model file=chair.txt with="height=0.9"`. For other programs, or for levels of detail in a big world: `bones model export FILE --lods 1,0.3,0.08 --save build/chair.glb`. Rims, inlays and other thin trim that break in a level get the mark `keep` on their line.
+A list has one variant a line, `red-king body=#c02030 height=1.4`; `bones model guide variants` says more. `bones model export FILE --variants LIST --save FOLDER` writes a .glb of each, and `bones model check FILE --variants LIST` says which are sound. All pictures have one scale; `--base 38` makes them for a board on which a base is 38 pixels wide.
 
 ## materials
 packages: mat

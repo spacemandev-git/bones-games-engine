@@ -64,7 +64,7 @@ threads busy as the machine has cores, so read what differs widely, not the last
 Without shared memory the starter does the same: with the page held up 18.1 against 46.6 in the slowest twentieth, and 15 against 751 at the start.
 
 - **What it gains**: a busy page no longer holds up pictures, and the page answers while a game starts. The first picture comes no sooner: the graphics card and
-  the shaders decide that, and the worker's own start adds 0.1 to 0.4 seconds.
+  the shaders decide that, and the worker's own start hides behind them: at most 0.1 seconds, either way ([Loading](#loading)).
 - **What it does not gain**: a frame costs the same. Where the graphics card or the game itself is too slow, it is too slow in both.
 - **What it costs**: on a calm page a move of the mouse is in the picture up to half a frame later, for it changes threads once.
 - What is left of the page standing still, on a first visit of some games, is Chrome waiting for its own graphics process (`EstablishGpuChannelSync`).
@@ -223,6 +223,64 @@ The first run is from before three later changes of the rules (stepping down aga
 Not measured: the load on the card alone with the rest of the machine quiet, and an Apple M4 with this version.
 
 **Watch the column `machine`**: where all processors are busy, the page waits for the browser's own graphics process, and the trial says more about the other programs than about the game.
+
+## Loading
+From the click until the game runs smoothly. `tools/bench-loading.mjs GAME…` measures it as a visitor meets it, `tools/bench-start.mjs FILE.wasm` the game's own code alone.
+Before is `perf-0.5` at fabf71d5, after the same with the branch `perf/loading`; neither has the smaller files, the quality governor or the worker of 0.5. Chromium 148, 1280x720, Linux, RTX 5090,
+24 cores, up to four threads where a game has them, files as GitHub's pages send them. The middle of three visits, both in turns; a first visit has a new profile and an empty shader cache.
+Other programs used the machine at the same time, so that a browser waited 0.3 to 5 s only for its graphics device. The times are therefore **from the device to the first picture, in seconds**; about 0.35 s come before.
+
+| Demo | First visit | Second visit | First, 50 Mbit/s and a processor 4 times slower | Second, the same |
+| --- | --- | --- | --- | --- |
+| show_isle | 0.14 → 0.04 | 0.06 → 0.05 | 0.60 → 0.15 | 0.29 → 0.16 |
+| show_sprites | 0.68 → 0.07 | 0.30 → 0.05 | 2.14 → 1.31 | 0.93 → 0.70 |
+| show_worlds, its loading sign | 1.22 → 0.12 | 0.75 → 0.07 | 1.85 → 0.53 | 0.97 → 0.31 |
+| show_players | 5.48 → 2.77 | 3.48 → 2.81 | 7.00 → 4.90 | 4.55 → 3.34 |
+| dogfight | 10.45 → 4.66 | 4.22 → 2.65 | 11.52 → 8.29 | 8.53 → 7.16 |
+| starter | 3.46 → 2.00 | 1.61 → 0.95 | | |
+| start_side | 4.83 → 2.28 | 2.95 → 2.10 | | |
+| village | 16.31 → 7.69 | 5.82 → 4.85 | | |
+
+The first picture of show_sprites was a menu before a black stage then, on both sides; now the page keeps its cover until the stage is there (`Kit.loading`), and that takes no longer than the old black one.
+With the first picture of dogfight, starter and village trees, grass or rocks may still be missing. `bones.busy()` is true until they are there.
+
+**In the worker or on the page** (`BONES_WORKER=0`), with the smaller files, the quality governor and the worker of 0.5, before render bundles. Seconds from the click, read from films of the page, the middle of three visits, both in turns:
+
+| Demo | First visit, page | worker | Second visit, page | worker |
+| --- | --- | --- | --- | --- |
+| show_isle, game ready | 0.78 | 0.77 | 0.67 | 0.59 |
+| show_sprites, whole picture | 0.66 | 0.74 | 0.62 | 0.66 |
+| show_worlds, the street stands | 1.69 | 1.74 | 1.00 | 1.04 |
+
+### What a start consists of
+- **Bytes.** GitHub's pages send `game.wasm` as `application/wasm` and gzip it on the way, also text: 1.4 MB for a small demo, 2 MB for dogfight, 4.2 MB for a game with whole characters. Brotli
+  would save about a quarter more, but these pages do not send it, and a page that unpacks brotli itself would need the unpacker first. `wasm-opt` saves 3.6 % of what is sent. Neither is done.
+- **Compiling the wasm** goes on while it arrives and never was what one waits for. Chrome keeps the compiled code only for `compileStreaming` of a response straight from the network; the site's `player.html` hands
+  it one made by hand, to show progress, so every visit compiles anew. Letting Chrome keep it would hardly help: the time goes into code that runs once.
+- **The graphics card.** Adapter and device take 0.3 s here, and the game file comes in beside them.
+- **Shaders** are the largest part of a first visit. dogfight has 130 pipelines in 68 shaders of 2.5 MB. Their compile times add up to 12.6 s, shared out among the browser's threads.
+- **The world**, built in one go on the page thread: 1.8 s for dogfight with four threads, 0.4 s and a frame of 0.4 s for the players, nothing worth naming in the other three.
+
+### What was done
+1. Pipelines are asked for as soon as the game names them, and made beside the building of the world instead of after it. Chrome holds such requests back until a frame ends, unless something is submitted.
+2. The first picture waits only for the pipelines it cannot do without. The others come when it stands. What is marked `//#later` is left out until its pipelines are made
+   ([engine/rhi/README.md](../engine/rhi/README.md)): leaves, grass, rocks, glass, effects. Ground, figures and words never are. The same goes for what appears for the first time in play; that was a pause.
+3. `vfx` asks for nothing before there is an effect. Its three bakes and its simulation were two thirds of what show_sprites waited for, and nine tenths of show_worlds.
+4. A shader is handed to the browser with its first pipeline. Chrome reads them one after the other on the main thread of its graphics process, 8 ms for each 80 KB, and pictures wait for that thread too.
+5. `terrain`: fine ground is a shader of its own, for the plain one had to carry it.
+6. Building worlds: shade of all parts of a model shared out at once, four corners of noise at a time, `thermal` and rivers with fewer checks, sounds on all threads, no fonts read twice, no characters copied.
+   All of it gives the same bits as before.
+7. The game's file is asked for and compiled by the page from the first moment on, while the worker starts and gets its graphics card, and then handed over.
+
+### What did not help
+- Dropping unused functions from shaders in `host.js`: 2.5 MB of WGSL became 1 MB, and the first picture came no sooner. The compilers do that well themselves.
+- More than four threads: 4.25 s for voyage's world with four, 3.9 to 4.0 with eight.
+- A small pipeline made while the file still comes, to wake the compiler: nothing.
+- Four, eight or sixteen spare pipelines at a time beside a loading screen: no difference in show_sprites and show_worlds.
+- Limiting rays of shade by the ground, flat nodes for `model.Bvh`: 1 % at the most.
+
+### How to find what a start waits for
+`tools/bench-loading.mjs --detail GAME` lists every pipeline with its time and every long frame. In a profile of a build with names, small copies look dearer than they are: measure the change itself with `bench-start`.
 
 ## What was measured before 0.5
 24 December 2026. Mac mini, Apple M4 (10 processor cores, 10 graphics cores, 24 GB), macOS 26.2, Chrome for Testing 160.0.8195.19 in a real window on a 60 Hz

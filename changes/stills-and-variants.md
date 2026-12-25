@@ -1,0 +1,8 @@
+### Added
+- `bones sprite pack … --with static`: every picture of the sheet is a still under its own name, so `ruby-1` and `ruby-3` are two cards and not a clip `ruby`. The sheet's JSON says so, and games, `show` and `check` follow it. In code: `art.Options { static: true }`. `pack` and `check` hint at the word when the numbers in a clip have gaps.
+- `bones model view RECIPE --variants LIST --save SHEET.png`: one recipe in many colours, sizes and views, as one static sheet, with `--transparent` as cut-outs; `bones model export RECIPE --variants LIST --save FOLDER` writes a .glb file of each. A list has one variant a line, `red-king body=#c02030 height=1.4`; see `bones model guide variants`.
+- `bones model check RECIPE --variants LIST`: builds each shape of the list once, names the sound variants, and says what is wrong with the others and with which settings.
+- Several views of a model from one build: `bones model view RECIPE --view "35 11; map=35 54" --save SHEET.png`, with a list or without.
+- Pictures of a list have one scale and one ground line; `--fit each` fits every picture to its own model. `--base 38` makes the widest base 38 pixels wide, for pieces on a board; `--out` shows them on light and dark ground, and a tip that the edge cuts off is told. In code: `model.stand` and `View.stand`.
+- `bones sprite draw RECIPE --variants LIST --save SHEET.png`: the same for drawings: 52 cards from one recipe and a list of 52 lines. A recipe with frames gives VARIANT-FRAME, such as `gold-7-front`. See `bones sprite guide variants`.
+- `art.variants` reads such a list for your own tools, and `art.still` makes a picture drawn in code ready for `art.pack`.

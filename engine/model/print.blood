@@ -521,10 +521,47 @@ fn hold_borders(mut m: geo.Model, of: [u32], printed: [bool]) {
 /// The pattern of a material once drawn, for all prints that lie on it.
 struct Bed { on: u32, mat: geo.Material, color: geo.Image, bump: geo.Image, orm: geo.Image }
 
-/// Draws the textures of a printed finish into the model and sets its material.
-fn Kit.draw_print(k: Kit, mut m: geo.Model, slot: u64, f: Finish, g: Ground, texture: u32, mut beds: Vec<Bed>) needs { std.tasks.Tasks } {
+/// A print alone, as it lies in its texture: colours in linear light, multiplied with their alpha. It is the same whatever is beneath.
+struct Inked { print: u32, w: u32, h: u32, px: Vec<u16> }
+fn Kit.inked(k: Kit, f: Finish, texture: u32) -> Inked needs { std.tasks.Tasks } {
     let p = k.prints[f.print.to_u64()]
     let pic = k.pictures[p.picture.to_u64()]
+    let (w, h) = k.print_size(f, texture)
+    let o = Inked { print: f.print.to_u32(), w: (w + RIM * 2.0).to_u32(), h: (h + RIM * 2.0).to_u32(), px: [] }
+    o.px = Vec.filled((o.w * o.h).to_u64() * 4, 0u16)
+    let light = [geo.from_srgb(i.to_f32() / 255.0) for i in 0..256u32]
+    par.chunks(mut o.px, o.w.to_u64() * 4) { y, mut row => for x in 0..row.len() / 4 {
+        let q = p.ink(pic, light, (x.to_f32() + 0.5 - RIM) / w, (y.to_f32() + 0.5 - RIM) / h, v2(1.0 / w, 1.0 / h))
+        row[x * 4] = fine(q.x)
+        row[x * 4 + 1] = fine(q.y)
+        row[x * 4 + 2] = fine(q.z)
+        row[x * 4 + 3] = fine(q.w)
+    } }
+    o
+}
+fn fine(x: f32) -> u16 { (unit(x) * 65535.0 + 0.5).to_u16() }
+fn Inked.at(o: Inked, x: u64, y: u64) -> math.Vec4 {
+    let i = (y * o.w.to_u64() + x) * 4
+    math.Vec4.new(o.px[i].to_f32(), o.px[i + 1].to_f32(), o.px[i + 2].to_f32(), o.px[i + 3].to_f32()).scale(1.0 / 65535.0)
+}
+/// Works out the prints of a kit once and keeps them with its shade. Worth its memory where several kits of the same shapes, but with other
+/// colours, are finished with that shade; without it `finish_in` does the same work for each of them.
+pub fn Kit.ink(k: Kit, mut s: Shade, b: Bake) needs { std.tasks.Tasks } { for i in k.sharing().first {
+    let f = k.finishes[i.to_u64()]
+    if f.print >= 0 { s.inks.push(k.inked(f, b.texture)) }
+} }
+fn Kit.same_prints(a: Kit, b: Kit) -> bool {
+    if a.prints.len() != b.prints.len() || a.pictures.len() != b.pictures.len() { return false }
+    for i in 0..a.prints.len() {
+        let (p, q) = (a.prints[i].clone(), b.prints[i].clone())
+        if p.picture != q.picture || p.turn != q.turn || p.flip_x != q.flip_x || p.flip_y != q.flip_y || p.uv != q.uv || p.at != q.at || p.across != q.across || p.down != q.down || p.on != q.on { return false }
+    }
+    for i in 0..a.pictures.len() { if a.pictures[i].w != b.pictures[i].w || a.pictures[i].h != b.pictures[i].h || a.pictures[i].pixels != b.pictures[i].pixels { return false } }
+    true
+}
+/// Draws the textures of a printed finish into the model and sets its material.
+fn Kit.draw_print(k: Kit, mut m: geo.Model, slot: u64, f: Finish, g: Ground, texture: u32, mut beds: Vec<Bed>, inks: [Inked]) needs { std.tasks.Tasks } {
+    let p = k.prints[f.print.to_u64()]
     let drawn = texture > 0 && !(f.pattern is .Plain)
     let at = beds.len()
     for i in 0..beds.len() { if beds[i].on == p.on { at = i } }
@@ -538,7 +575,11 @@ fn Kit.draw_print(k: Kit, mut m: geo.Model, slot: u64, f: Finish, g: Ground, tex
     let base = bed.mat
     let (w, h) = k.print_size(f, texture)
     let (tw, th) = ((w + RIM * 2.0).to_u32(), (h + RIM * 2.0).to_u32())
-    let light = [geo.from_srgb(i.to_f32() / 255.0) for i in 0..256u32]
+    let own: Vec<Inked> = []
+    let there = inks.len()
+    for i in 0..inks.len() { if inks[i].print == f.print.to_u32() && inks[i].w == tw && inks[i].h == th { there = i } }
+    if there == inks.len() { own.push(k.inked(f, texture)) }
+    let ink = if own.len() > 0 { own[0] } else { inks[there] }
     let normal = p.across.cross(p.down).normalize_or_zero().neg()
     let (r, d) = (p.across.normalize_or_zero(), p.down.normalize_or_zero())
     // Place on the pattern of a spot of the side.
@@ -546,7 +587,7 @@ fn Kit.draw_print(k: Kit, mut m: geo.Model, slot: u64, f: Finish, g: Ground, tex
     let color = geo.Image { w: tw, h: th, pixels: Vec.filled((tw * th).to_u64() * 4, 255u8) }
     par.chunks(mut color.pixels, tw.to_u64() * 4) { y, mut row => for x in 0..tw {
         let (s, t) = ((x.to_f32() + 0.5 - RIM) / w, (y.to_f32() + 0.5 - RIM) / h)
-        let q = p.ink(pic, light, s, t, v2(1.0 / w, 1.0 / h))
+        let q = ink.at(x.to_u64(), y)
         let under = base.albedo
         if drawn {
             let u = texture_at(g.unwrap, g.grain, p.at.add(p.across.scale(s)).add(p.down.scale(t)), normal, g.middle).scale(1.0 / f.metres)
@@ -606,7 +647,7 @@ fn Kit.draw_print(k: Kit, mut m: geo.Model, slot: u64, f: Finish, g: Ground, tex
                 let u = texture_at(g.unwrap, g.grain, p.at.add(p.across.scale(s)).add(p.down.scale(t)), normal, g.middle).scale(1.0 / f.metres)
                 orm.pixels[i + 1] = byte(texel(bed.orm, u.x, u.y).y)
             }
-            if base.metal > 0.0 { orm.pixels[i + 2] = byte(1.0 - p.ink(pic, light, s, t, v2(1.0 / w, 1.0 / h)).w) }
+            if base.metal > 0.0 { orm.pixels[i + 2] = byte(1.0 - ink.at(x.to_u64(), y.to_u64()).w) }
         } }
         mat.orm_tex = m.textures.len().to_i32()
         m.textures.push(move orm)

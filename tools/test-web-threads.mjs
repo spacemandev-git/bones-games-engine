@@ -38,6 +38,7 @@ const cases = {
   'no shared memory': ['a/', () => { const M = WebAssembly.Memory; WebAssembly.Memory = function (d) { if (d.shared) throw RangeError('no'); return new M(d) } }, page(1), 'BONES_THREADS=4&BONES_WORKER=0'],
   'no shared memory in a worker': ['noshare/'],
   'little shared memory': ['a/', () => { const M = WebAssembly.Memory; WebAssembly.Memory = function (d) { if (d.maximum > 16384) throw RangeError('no'); return new M(d) } }, page(4), 'BONES_THREADS=4&BONES_WORKER=0'],
+  'threads that lose the size of shared memory (Safari 26.2)': ['a/', () => { WebAssembly.Memory.prototype.grow = () => 0 }, async (s, p) => s.threads === 1 && !s.worker && p.heard.some(t => /on one thread: threads here lose the size/.test(t)) || [s.threads, ...p.heard].join(), 'BONES_THREADS=4&BONES_WORKER=0'],
   'no file for threads': ['gone/'],
   'the GPU takes no shared memory': ['a/', () => { for (const k of ['writeBuffer', 'writeTexture']) { const f = GPUQueue.prototype[k]; GPUQueue.prototype[k] = function (...a) { if (a.some(x => x?.buffer instanceof SharedArrayBuffer)) throw TypeError('shared'); return f.apply(this, a) } } }, page(4), 'BONES_THREADS=4&BONES_WORKER=0'],
   'no headers: one thread, and from the second visit on four': ['plain/', null, async (s, p, go) => { if (s.threads !== 1 || !s.worker) return 'threads at once, or no worker?'; await p.evaluate(() => navigator.serviceWorker.ready); let loads = 0; p.on('framenavigated', () => loads++); await p.waitForTimeout(1500); if (loads) return 'the page loaded itself again'
