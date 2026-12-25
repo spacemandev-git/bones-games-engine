@@ -85,8 +85,8 @@ render_demo         0.52 s  60.0      16.7    16.7    0.80    0.94  nothing
 ## Read the verdict
 
 Read it from the end. *Held up by* is one of
-- **the GPU**: pictures are late and it needs most of the frame. The line names the dearest pass. Browsers may go on asking for frames while the GPU falls behind, so look at *picture done after* too:
-  over a tenth of a second is a queue;
+- **the GPU**: pictures are late and it needs most of the frame. The line names the dearest pass. A browser goes on asking for frames while the GPU falls behind, so look at *picture done after* too:
+  over a tenth of a second is a queue. It ends at three pictures, since the engine leaves out a turn then;
 - **the page thread**: the game, or the host writing commands, uploading, submitting. Zones say which part of the game (`agent.zone_start`; `engine/kit` has five);
 - **loading**: it is smooth, but the first picture came late (over 4 s, on a first visit 10);
 - **pacing**: the usual frame is fast enough and some are not. The pauses say what ran in them;
@@ -111,7 +111,7 @@ The numbers here are from a Mac mini with an M4, Chrome and the engine before 0.
 | **the GPU**, pass `late` | Water, glass and particles: 6.1 of the 18.9 ms | Less of them on the screen, and fewer on Low |
 | **the GPU**, shadow passes | 3.8 of the 16.6 ms of `meadow` | A shorter `shadow_distance` on low tiers, fewer things that cast |
 | **the page thread**, the game | One zone of it. `agent.zone_start` and `zone_end` say which | Do less there, or spread it over frames. A long loop over thousands of things goes to `par.chunks`; it has [several threads only on some pages](WEB_THREADS.md#what-a-host-must-send), so plan for one |
-| **the page thread**, writing commands | Many draws | Draw equal things through one `gfx.Batch`, and leave out what the camera does not see |
+| **the page thread**, writing commands | Many draws | Draw equal things through one `gfx.Batch`, and leave out what the camera does not see. Passes that make the same calls in every frame are recorded once by themselves in Chrome and Edge ([what each thing costs there](../engine/rhi/README.md#what-a-browser-is-sent)) |
 | **the page thread**, uploads | Things sent anew in every frame that did not change | Send what changed. In 2D put what stands still between `sprite.Batch.begin_still` and `end_still` |
 | **pacing**, the game | Work in bursts: `flight` built its land in frames of 50 to 110 ms | A share of it in every frame |
 | **pacing**, pipelines or textures | Something seen for the first time in the middle of play | Make it while the game loads |
