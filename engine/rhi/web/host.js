@@ -146,7 +146,7 @@ const face = canvas => {
   // Browsers keep moves back until the page's next picture. A game in a worker would then miss its own by a moment, and be a picture late: `early` takes them as they come, where the browser tells (Chrome).
   let raw = false; const early = () => { if ('onpointerrawupdate' in canvas) { raw = true; canvas.addEventListener('pointerrawupdate', moved) } }
   const moved = e => { const [x, y] = at(e); if (e.pointerType === 'touch') return ev(12, e.pointerId, x, y); finger = false; ev(3, 0, x, y); ev(4, 0, e.movementX, e.movementY); press(e.buttons, x, y) }
-  canvas.addEventListener('pointermove', e => { if (!raw) moved(e); else if (e.pointerType !== 'touch') press(e.buttons, ...at(e)) })
+  canvas.addEventListener('pointermove', e => { if (!raw || !e.isTrusted) moved(e); /* a page's own thumbs send only these */ else if (e.pointerType !== 'touch') press(e.buttons, ...at(e)) })
   canvas.addEventListener('pointerdown', e => { wake(); finger = e.pointerType === 'touch'; if (!finger) grab(); else if (locked) { told = performance.now(); document.exitPointerLock(); return } const [x, y] = at(e); if (finger) ev(11, e.pointerId, x, y); else press(e.buttons, x, y)
     // A caught mouse cannot be captured as well: browsers throw then.
     try { canvas.setPointerCapture?.(e.pointerId) } catch {} })
@@ -183,6 +183,7 @@ const hire = async (wasmUrl, canvas, stopped, page) => {
     const reply = (id, f) => f().then(v => post(['reply', id, v], v.bytes ? [v.bytes] : []), e => post(['reply', id, null, String(e?.message ?? e)]))
     does.fetch = (id, url, how) => reply(id, async () => { const r = await page.fetch(url, how); return { ok: r.ok, bytes: r.ok ? await r.arrayBuffer() : null } }); does.cap = n => { page.cap(n); post(['room', size = page.room()]) }; does.compile = (id, url) => reply(id, async () => page.compile(url))
     const kept = []; try { const p = page.own(''); for (const k of Object.keys(localStorage)) if (k.startsWith(p)) kept.push([k.slice(p.length), localStorage.getItem(k)]) } catch { }
+    on.hidden = () => post(['hidden', page.hidden()]) // from now on: a worker gets no frames while nobody sees the page
     post(['work', { url: wasmUrl, search: location.search, home: page.home, base: page.base, kept, hidden: page.hidden(), last, began: performance.timeOrigin, perf: import.meta.resolve?.('./perf.js') }] /* a page's import map does not hold in a worker */); page.limit(await ready)
   } catch (e) { clearTimeout(bell); w?.terminate(); console.info("[bones] on the page's own thread: " + (e?.message || e)); return } finally { URL.revokeObjectURL(src) }
   const state = { frames: 0, count: 0, said: '', waits: false, crew: 1, talks: false, worker: true, link: null, errors: () => state.count, text: () => state.said, busy: () => state.waits, threads: () => state.crew, picture: () => new Promise(r => { asked.push(r); post(['picture']) }) }
@@ -190,17 +191,18 @@ const hire = async (wasmUrl, canvas, stopped, page) => {
   const measure = async () => { on.watch = null; let n = 0, got = { v: 1, info: {}, load: [], slots: {}, frames: [], long: [] }; const looks = new Map(), look = (what, x) => new Promise(r => { looks.set(++n, r); post(['look', n, what, x]) })
     let files = () => []; const info = i => ({ ...i, dpr: devicePixelRatio }), whole = p => ({ ...p, info: info(p.info), load: [...files(), ...p.load] }); does.seen = (id, v) => { looks.get(id)(v); looks.delete(id) }
     state.perf = () => { const p = got; got = { ...p, frames: [], long: [] }; return whole(p) }
-    const first = new Promise(r => { does.perf = p => { got = { ...p, frames: [...got.frames, ...p.frames], long: [...got.long, ...p.long] }; r() } })
+    const first = new Promise(r => { does.perf = p => { got = { ...p, frames: [...got.frames, ...p.frames].slice(-18000), long: [...got.long, ...p.long].slice(-1000) }; r() } })
     const m = await import('./perf.js'); files = m.files; await first; if (!/[?&]BONES_OVERLAY=0/.test(location.search)) await m.panel({ recent: n => look('recent', n), info: async () => info(await look('info')), all: async () => whole(await look('all')), errors: state.errors, slots: look('slots') }) }
   const line = (id, act, x) => { const l = lines.get(id); if (!l) return; try { l[act](x) } catch { } if (act === 'send') post(['line', id, 'sent', x.length, l.load()]); if (act === 'close') lines.delete(id) }
-  const keep = (k, t) => { try { page.keep(k, t) } catch { post(['full']) } }
-  Object.assign(does, { stopped, line, news: (frames, count, said, waits, crew, talks) => { Object.assign(state, { frames, count, waits, crew, talks }); if (said !== null) state.said = said }, keep: (n, k, t) => { keep(k, t); post(['kept', n]) }, picture: p => asked.shift()(p), link: t => state.link.send(t),
-    peer: (id, calls, stun) => { const say = (k, v) => post(['line', id, k, v]), l = page.peer(calls, stun, say); if (l) lines.set(id, l); else say('state', 2) },
+  const keep = (k, t, n) => { try { page.keep(k, t) } catch { let was; try { was = page.kept(k) } catch { } post(['full', n, was]) } }
+  Object.assign(does, { stopped, line, news: (frames, count, said, waits, crew, talks) => { Object.assign(state, { frames, count, waits, crew, talks }); if (said !== null) state.said = said }, keep: (n, k, t) => { keep(k, t, n); post(['kept', n]) }, picture: p => asked.shift()(p), link: t => state.link.send(t),
+    peer: (id, calls, stun) => { const say = (...a) => post(['line', id, ...a]), l = page.peer(calls, stun, say); if (!l) return say('state', 2); lines.set(id, l)
+      l.w.bufferedAmountLowThreshold = 1 << 14; l.w.onbufferedamountlow = () => say('sent', 0, l.load()) }, // a game that found the line full sends nothing, so nothing else would tell it
     shake: (i, kind, how) => { try { const g = page.pads().find(g => g?.index === i), p = kind ? g?.vibrationActuator?.playEffect(kind, how) : g?.hapticActuators?.[0]?.pulse(...how); p?.catch?.(() => {}) } catch { } } })
   for (const k of ['start', 'sound', 'keyboard', 'isolate', 'title', 'capture', 'typing_at', 'clip', 'save']) does[k] = page[k]
   // What the worker is told of the page: events as they come, the size of the canvas and the pads once a picture, the rest when it changes.
   let batch = null; page.early(); events.push = e => { if (!batch) { batch = []; queueMicrotask(() => { post(['events', batch]); batch = null }) } batch.push(e) }
-  on.hidden = () => post(['hidden', page.hidden()]); on.blur = () => post(['on', 'blur']); on.focus = () => post(['on', 'focus']); on.heard = yes => post(['on', 'heard', yes]); on.drop = (name, b) => post(['on', 'drop', name, b], [b.buffer])
+  on.blur = () => post(['on', 'blur']); on.focus = () => post(['on', 'focus']); on.heard = yes => post(['on', 'heard', yes]); on.drop = (name, b) => post(['on', 'drop', name, b], [b.buffer])
   on.sound = p => { const c = new MessageChannel(); p.postMessage(null, [c.port1]); post(['on', 'sound', c.port2], [c.port2]) } // straight from the worker to the sound, past this thread
   addEventListener('storage', e => { const p = page.own(''); if (e.key?.startsWith(p)) post(['other', e.key.slice(p.length), e.newValue]) })
   const plain = v => v && [...v], pad = g => g && { index: g.index, id: g.id, connected: g.connected, mapping: g.mapping, axes: [...g.axes], buttons: g.buttons.map(b => ({ value: b.value })), pose: g.pose && { angularVelocity: plain(g.pose.angularVelocity), linearAcceleration: plain(g.pose.linearAcceleration) },
@@ -209,30 +211,31 @@ const hire = async (wasmUrl, canvas, stopped, page) => {
     let l = []; try { l = page.pads().map(pad) } catch { } const t = l.some(g => g) ? JSON.stringify(l) : ''; if (t !== pads) { pads = t; post(['pads', l]) } }
   // A page that goes waits for the game's last frame and until its sockets are shut, a sixth of a second at most, or the worker's end would swallow the last message.
   // Then it sends what is written there: 12 bytes (length, line, length of a name) and the words. Without shared memory it can only wait blindly, if the game talks to somebody.
-  on.leave = () => { post(['leave']); const t = performance.now(); if (!last) { while (state.talks && performance.now() - t < 100) { } return true }
+  on.leave = () => { post(['leave']); const t = performance.now(); if (!last) { while (state.talks && performance.now() - t < 100) { } return state.talks }
     const s = new Int32Array(last, 0, 2); while (Atomics.load(s, 0) < 4 && performance.now() - t < 160) { } const talked = !!(Atomics.exchange(s, 0, 0) & 2), all = new Uint8Array(last, 8).slice(0, s[1]); s[1] = 0
-    for (let i = 0; i < all.length;) { const [n, id, k] = new Uint32Array(all.buffer, i, 3), b = all.slice(i + 12, i + 12 + n); i += 12 + n + 3 & ~3; if (id) line(id, 'send', b); else { const t = new TextDecoder().decode(b); keep(t.slice(0, k), t.slice(k)) } } return talked }
+    for (let i = 0; i < all.length;) { const [n, id, k] = new Uint32Array(all.buffer, i, 3), b = all.slice(i + 12, i + 12 + n); i += 12 + n + 3 & ~3; if (id) line(id, 'send', b); else { const t = new TextDecoder().decode(b); keep(t.slice(0, k), t.slice(k)) } } return talked || state.talks }
   if (params.has('BONES_LINK')) { const l = { hold: false, fast: false }; state.link = { in: { push: t => post(['link', 'in', t]) }, send: () => {}, get hold() { return l.hold }, set hold(v) { post(['link', 'hold', l.hold = v]) }, get fast() { return l.fast }, set fast(v) { post(['link', 'fast', l.fast = v]) } } }
   const off = canvas.transferControlToOffscreen(); await new Promise((yes, no) => { does.begun = yes; does.failed = m => no(Error(m)); w.onerror = e => { e.preventDefault(); no(Error(e.message)) }; post(['canvas', off, size, page.hidden()], [off]); requestAnimationFrame(watch) }); w.onerror = null
   on.watch = () => { measure().catch(e => console.warn('[bones] no measurements: ' + (e.message || e))); post(['on', 'watch']); return true }; if (params.get('BONES_PROFILE') === '1') on.watch(); return state
 }
 // The other end, in the worker: an object like the one of `face`, and the game with it.
 export const serve = () => {
-  const calls = new Map(), lines = new Map(), owed = new Map(), on = {}, events = [], post = (m, give = []) => postMessage(m, give); let n = 0, room, hidden, pads = [], kept, full = false, staged = false, words = null, state, was = []
+  const calls = new Map(), lines = new Map(), owed = new Map(), on = {}, events = [], post = (m, give = []) => postMessage(m, give); let n = 0, room, hidden, pads = [], kept, full = Infinity, staged = false, words = null, state, was = []
   const ask = (name, ...a) => new Promise((yes, no) => { calls.set(++n, [yes, no]); post([name, n, ...a]) })
   const page = { on, events, hidden: () => hidden, room: () => room, pads: () => pads, limit: () => {}, compile: url => ask('compile', url), fetch: async (url, how) => { const r = await ask('fetch', url, how && { redirect: how.redirect }); return { ok: r.ok, arrayBuffer: async () => r.bytes } },
-    kept: k => kept.get(k) ?? null, keep: (k, t) => { if (full) throw Error('the browser keeps no more'); kept.set(k, t); owed.set(++n, [k, t]); post(['keep', n, k, t]) },
+    kept: k => kept.get(k) ?? null, keep: (k, t) => { const more = t.length - (kept.get(k)?.length ?? 0); if (more >= full) throw Error('the browser keeps no more'); if (more < 0) full -= more; kept.set(k, t); owed.set(++n, [k, t]); post(['keep', n, k, t]) },
     peer: (calls, stun, say) => { const id = ++n; let going = 0, load = 0; lines.set(id, (k, v, l) => { if (k === 'sent') { going -= v; load = l } else say(k, v) }); post(['peer', id, calls, stun])
       return { send: b => { if (words) return words(id, 0, b); going += b.length; post(['line', id, 'send', b], [b.buffer]) }, load: () => going + load, meet: t => post(['line', id, 'meet', t]), close: () => { lines.delete(id); post(['line', id, 'close']) } } },
     stage: async D => { if (!D) throw Error('a worker has no graphics card here'); const c = new OffscreenCanvas(1, 1).getContext('webgpu'); if (!c) throw Error('no WebGPU on an OffscreenCanvas'); c.configure({ device: D, format: 'bgra8unorm' }); c.unconfigure()
-      if (!hidden && !await Promise.race([new Promise(r => requestAnimationFrame(() => r(true))), new Promise(r => setTimeout(r, 2500))])) throw Error('a worker gets no frames here')
+      if (!hidden && !await Promise.race([new Promise(r => requestAnimationFrame(() => r(true))), new Promise(r => setTimeout(r, 2500))]) && !hidden) throw Error('a worker gets no frames here')
       return new Promise(r => { does.canvas = (c, size, h) => { room = size; hidden = h; staged = true; r(c) }; post(['ready', D.limits.maxTextureDimension2D]) }) },
     news: () => { if (!page.state) return; const s = page.state; const now = [s.frames, s.errors(), s.text(), s.busy(), s.threads(), !!on.talks?.()]; if (now.every((v, i) => v === was[i])) return; post(['news', now[0], now[1], now[2] === was[2] ? null : now[2], now[3], now[4], now[5]]); was = now } }
   for (const k of ['start', 'sound', 'keyboard', 'isolate', 'title', 'capture', 'typing_at', 'clip', 'save']) page[k] = (...a) => post([k, ...a])
   // What perf.js gathers goes to the page by itself four times a second, and the panel there asks for more.
   page.source = s => { does.look = (id, what, x) => post(['seen', id, typeof s[what] === 'function' ? s[what](x) : s[what]]); setInterval(() => { const p = page.state?.perf?.(); if (p) post(['perf', p]) }, 250) }
   page.cap = n => { post(['cap', n]); if (!page.params.has('BONES_SIZE')) room = capped(room, n).map(Math.round) } // grows when the page answers
-  const does = { reply: (id, v, why) => { const [yes, no] = calls.get(id); calls.delete(id); if (v === null) no(Error(why)); else yes(v) }, on: (name, ...a) => on[name]?.(...a), hidden: h => { hidden = h; on.hidden?.() }, room: r => { room = r }, kept: n => { owed.delete(n) }, full: () => { full = true },
+  const does = { reply: (id, v, why) => { const [yes, no] = calls.get(id); calls.delete(id); if (v === null) no(Error(why)); else yes(v) }, on: (name, ...a) => on[name]?.(...a), hidden: h => { hidden = h; on.hidden?.() }, room: r => { room = r }, kept: n => { owed.delete(n) }, // So many letters more were too many: fewer may still fit. What was there before is there still. Nothing fits where the page may not even look.
+    full: (n, was) => { const [k, t] = owed.get(n) ?? []; if (was === undefined) full = -Infinity; else if (k) { full = Math.min(full, Math.max(1, t.length - (was?.length ?? 0))); if (kept.get(k) === t) was === null ? kept.delete(k) : kept.set(k, was) } },
     other: (k, t) => { if (t === null) kept.delete(k); else kept.set(k, t) }, line: (id, ...a) => lines.get(id)?.(...a), picture: async () => { const p = await state.picture(); post(['picture', p], [p.rgba.buffer]) }, link: (k, v) => { if (k === 'in') state.link.in.push(v); else state.link[k] = v },
     pads: l => { pads = l.map(g => g && { ...g, vibrationActuator: g.shakes ? { effects: g.shakes, playEffect: (kind, how) => post(['shake', g.index, kind, how]) } : undefined, hapticActuators: g.pulses ? [{ pulse: (...how) => post(['shake', g.index, '', how]) }] : undefined }) },
     work: async o => { page.params = new URLSearchParams(o.search); page.home = o.home; page.base = o.base; kept = new Map(o.kept); hidden = o.hidden; page.origin = o.began; page.perf = o.perf; const late = performance.timeOrigin - o.began; does.events = l => { for (const e of l) { e[5] = e[5] - late >>> 0; const m = events.length, p = events[m - 2]
@@ -333,22 +336,23 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   // build the world and hold the page for long.
   let made = false, short = false, quiet = 0, ahead = 0, lacking = 0, shown = false, coming = false; const soon = () => !shown && (coming || pictures > 0 && lacking <= 6)
   // A pipeline that cannot be made is made once more in the plain way, which reports why. A layout taken from the shader is asked for at once: no waiting there.
-  // The parts of a shader between //#more and //#end are left out until `more`; then a pipeline of such shaders is made again when it is next used.
-  let more = false; const wholes = new WeakMap(), marked = /\/\/#more[^]*?(?=\/\/#end|$)/g
+  // The parts of a shader between //#NAME and //#end are left out until `part` asks for NAME; then a pipeline of shaders that have it is made again when it is next used.
+  const joined = new Set(), wholes = new WeakMap(); let asks = 0; const part = name => { if (!joined.has(name)) { joined.add(name); asks++; unpack() } }
+  const cut = code => ({ code: code.replace(/\/\/#(?!(?:end|later)\b)([a-z]+)[^]*?(?=\/\/#end|$)/g, (t, name) => joined.has(name) ? t : t.replace(/[^\n]/g, ' ')) })
   // A line `//#later` says that a picture can do without the pipelines of this shader, or of the entry points it names, until they are made: they are made last,
   // and what is drawn with one before is left out, until all marked ones of that shader are there:
   // plants fill the depth with one and are lit with another. Not where making them holds up the page all the same, and not with BONES_WHOLE=1, for pictures to compare.
   const laters = new WeakMap(), later = s => { const l = s && laters.get(s.module); return l && (!l.names[0] || l.names.includes(s.entryPoint)) ? l.pipes : null }
-  const module = code => { const cut = !more && code.includes('//#more'), m = { code: cut ? code.replace(marked, t => t.replace(/[^\n]/g, ' ')) : code }, l = /^\/\/#later(.*)$/m.exec(code); if (cut) wholes.set(m, { code }); if (l) laters.set(m, { names: l[1].trim().split(/\s+/), pipes: [] }); return m }
+  const module = code => { const names = [...new Set(Array.from(code.matchAll(/\/\/#(?!(?:end|later)\b)([a-z]+)/g), m => m[1]))], has = () => names.filter(n => joined.has(n)).join(), m = cut(code), first = has(), l = /^\/\/#later(.*)$/m.exec(code); if (first !== names.join()) wholes.set(m, { code, has, first }); if (l) laters.set(m, { names: l[1].trim().split(/\s+/), pipes: [] }); return m }
   // Browsers read a shader when its module is made, one after the other, and a game brings a megabyte of them. So each is made with its first pipeline.
   const read = m => m.made ??= D.createShaderModule({ code: m.code }), real = d => { const e = { ...d }; for (const k of ['vertex', 'fragment', 'compute']) if (d[k]) e[k] = { ...d[k], module: read(d[k].module) }; return e }
-  const whole = s => { const w = s && wholes.get(s.module); return w ? { ...s, module: w.module ??= { code: w.code } } : s }
+  const whole = s => { const w = wholes.get(s.module), has = w?.has(); if (!w || has === w.first) return s; if (w.with !== has) { w.with = has; w.module = cut(w.code); if (laters.has(s.module)) laters.set(w.module, laters.get(s.module)) } return { ...s, module: w.module } }
   // What waits for a pipeline that is made again before its turn came waits for the new one; the old one, if it comes late, counts for nothing.
   const build = (q, d, make, soon) => { const last = q.last = later(d.fragment ?? d.compute ?? d.vertex); if (last && !last.includes(q)) last.push(q); fresh = made = true; const now = q.now = () => q.p ??= D[make](real(d)); q.p = undefined; q.asked = false; if (d.layout === 'auto') { q.now(); q.done?.(); return }
     q.wait = new Promise(r => { const before = q.done, done = q.done = () => { before?.(); r() }
       q.start = () => { q.start = null; making++; const t = performance.now(); D[soon](real(d)).then(p => { if (q.now === now) q.p ??= p }, () => { if (q.now === now) q.now() }).then(() => { making--; seen = performance.now(); if (starting) { step('pipelines'); if (seen - t > slow) { slow = seen - t; slowest = d.compute?.entryPoint ?? d.vertex.entryPoint + ' ' + (d.fragment?.entryPoint ?? '') } } done(); fill() }) } }); (last ? idle : spare).push(q); fill() }
-  const pipeline = (d, make, soon) => { const q = {}, parts = ['vertex', 'fragment', 'compute'].filter(k => d[k] && wholes.has(d[k].module)), all = () => build(q, { ...d, ...Object.fromEntries(parts.map(k => [k, whole(d[k])])) }, make, soon)
-    if (more) all(); else { build(q, d, make, soon); if (parts.length) q.more = all } return put(PIPE, q) }
+  const pipeline = (d, make, soon) => { const q = {}, parts = ['vertex', 'fragment', 'compute'].filter(k => d[k] && wholes.has(d[k].module)), has = () => parts.map(k => wholes.get(d[k].module).has()).join(';')
+    const all = () => { const now = has(); q.asks = asks; if (q.has === now) return; q.has = now; build(q, { ...d, ...Object.fromEntries(parts.map(k => [k, whole(d[k])])) }, make, soon) }; all(); if (parts.length) q.again = all; return put(PIPE, q) }
   // Those a submit needs go first, in their order: the others may never be drawn with. Some at a time, or Safari's engine starts them all and each waits for all;
   // and all belong to the loading there, because pictures stand still meanwhile. Chrome (only it has `userAgentData`) shares them out well by itself and
   // makes them beside the pictures. So it gets all that is needed at once, and the others when the first picture stands, those for later when the game runs.
@@ -384,7 +388,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   // The end of the pass whose first command stands at `i`, or 0 for one that no bundle can hold or that is too short to gain. Leaves its hash in `mark`.
   let mark = 0, calls = 0; const body = (w, i) => { let h = 7, n = 0; while (i < w.length && w[i] !== 12) { const op = w[i], e = i + 1 + (op === 3 ? 3 + w[i + 3] : sizes[op]); if (op < 2 || op > 11 || op === 6 || op === 7) return 0; for (; i < e; i++) h = Math.imul(h ^ w[i], 0x9e3779b1) + (h >>> 15) | 0; n++ } mark = h; calls = n; return n < PACK ? 0 : i }
   // The formats of a pass, as a bundle wants them. `from` is where its colours stand in the words.
-  const cut = new WeakMap(), kindOf = id => id & 0x80000000 ? get(TEX, id & 0x7fffffff).t : cut.get(get(VIEW, id))
+  const seenIn = new WeakMap(), kindOf = id => id & 0x80000000 ? get(TEX, id & 0x7fffffff).t : seenIn.get(get(VIEW, id))
   const shape = (w, from, n) => { const z = from + n * 8, c = Array.from({ length: n }, (_, k) => kindOf(w[from + k * 8])), d = w[z] ? kindOf(w[z]) : undefined; return { colorFormats: c.map(t => t.format), depthStencilFormat: d?.format, sampleCount: (c[0] ?? d).sampleCount, depthReadOnly: !!w[z + 4] } }
   const equal = (w, i, v) => { for (let k = 0; k < v.length; k++) if (w[i + k] !== v[k]) return false; return true }
   // Sends the words of a submit, or gives a promise for the pipelines they still miss. With `look` it only asks for those. Draws whose pipeline is marked `//#later`
@@ -397,7 +401,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
         case 1: { drawn = true; skip = lacks = false; const from = i; const colorAttachments = Array.from({ length: x() }, () => ({ view: view(x()), resolveTarget: view(x()), loadOp: x() ? 'clear' : 'load', storeOp: x() ? 'store' : 'discard', clearValue: [F(x()), F(x()), F(x()), F(x())] })), dv = x(), dl = x(), ds = x(), dc = F(x()), ro = x(), t = x(); P = E.beginRenderPass({ colorAttachments, depthStencilAttachment: dv ? { view: view(dv), depthReadOnly: !!ro, ...(ro ? {} : { depthLoadOp: dl ? 'clear' : 'load', depthStoreOp: ds ? 'store' : 'discard', depthClearValue: dc }) } : undefined, timestampWrites: tw(t) })
           const e = packing && !look ? body(w, i) : 0; if (e) { const n = w[from], to = [ro]; for (let k = 0; k <= n; k++) to.push(w[from + 1 + k * 8]); for (const v of to) mark = Math.imul(mark ^ v, 0x9e3779b1) + n | 0
             const was = packs.get(mark); if (!was) packs.set(mark, { at: clock, calls, b: null }); else if (was.b) { if (was.w.length === e - i && equal(w, i, was.w) && was.to.length === to.length && equal(to, 0, was.to)) { was.at = clock; P.executeBundles(was.b); i = e } } else if (was.at = clock, (was.calls += calls) > WORTH) { pack = { w: w.slice(i, e), to, b: null, at: clock, calls: 0, mark }; whole = P; P = D.createRenderBundleEncoder(shape(w, from + 1, n)) } } break }
-        case 2: { const q = get(PIPE, x()); if (more && q.more) { q.more(); q.more = null } skip = bare && !q.used && !!q.last?.some(o => !o.p); if (skip) { made = short = lacks = true; for (const o of q.last) if (!o.p) apart.push(o); break } if (!q.used) q.used = fresh = true; if (q.p) P.setPipeline(q.p); else wait.push(want(q)); break }
+        case 2: { const q = get(PIPE, x()); if (q.again && q.asks !== asks) q.again(); skip = bare && !q.used && !!q.last?.some(o => !o.p); if (skip) { made = short = lacks = true; for (const o of q.last) if (!o.p) apart.push(o); break } if (!q.used) q.used = fresh = true; if (q.p) P.setPipeline(q.p); else wait.push(want(q)); break }
         case 3: { const s = x(), g = get(GRP, x()), n = x(); if (n) P.setBindGroup(s, g, Array.from({ length: n }, x)); else P.setBindGroup(s, g); break }
         case 4: { const s = x(), b = get(BUF, x()), o = x(), n = x(); P.setVertexBuffer(s, b, o, n || undefined); break }
         case 5: { const b = get(BUF, x()), f = x(); P.setIndexBuffer(b, f ? 'uint32' : 'uint16', x()); break }
@@ -427,9 +431,9 @@ const play = async (wasmUrl, canvas, stopped, page) => {
     write_buffer: (b, o, p, n) => writeBuf(b, o, u8(p, n)), write_buffer_f32: (b, o, p, n) => writeBuf(b, o, u8(p, n * 4)), write_buffer_u32: (b, o, p, n) => writeBuf(b, o, u8(p, n * 4)),
     texture: (p, n) => { made = true; rush(); const d = u32(p, n); return put(TEX, born({ t: D.createTexture({ dimension: d[0] === 3 ? '3d' : d[0] === 1 ? '1d' : '2d', size: [d[1], d[2], d[3]], mipLevelCount: d[4], sampleCount: d[5], format: FMT[d[6]], usage: d[7] }) })) },
     write_texture: (t, r, rn, p, n) => writeTex(t, [...u32(r, rn)], u8(p, n)), write_texture_f32: (t, r, rn, p, n) => writeTex(t, [...u32(r, rn)], u8(p, n * 4)),
-    view: (p, n) => { const d = u32(p, n), t = get(TEX, d[0]).t, v = t.createView({ dimension: VD[d[1]], baseMipLevel: d[2], mipLevelCount: d[3] || undefined, baseArrayLayer: d[4], arrayLayerCount: d[5] || undefined, aspect: ['all', 'stencil-only', 'depth-only'][d[6]], format: FMT[d[7]] }); cut.set(v, t); return put(VIEW, v) },
+    view: (p, n) => { const d = u32(p, n), t = get(TEX, d[0]).t, v = t.createView({ dimension: VD[d[1]], baseMipLevel: d[2], mipLevelCount: d[3] || undefined, baseArrayLayer: d[4], arrayLayerCount: d[5] || undefined, aspect: ['all', 'stencil-only', 'depth-only'][d[6]], format: FMT[d[7]] }); seenIn.set(v, t); return put(VIEW, v) },
     sampler: (p, n) => { const d = u32(p, n); return put(SAMP, D.createSampler({ addressModeU: WRAP[d[0]], addressModeV: WRAP[d[1]], addressModeW: WRAP[d[2]], magFilter: LN[d[3]], minFilter: LN[d[4]], mipmapFilter: LN[d[5]], compare: CMP[d[6]], maxAnisotropy: d[7] || 1, lodMinClamp: F(d[8]), lodMaxClamp: F(d[9]) })) },
-    shader: (p, n) => (fresh = true, put(SHAD, module(str(p, n)))), more: () => { more = true; unpack() },
+    shader: (p, n) => (fresh = true, put(SHAD, module(str(p, n)))), more: () => part('more'), part: (p, n) => part(str(p, n)),
     try_shader: (p, n) => { D.pushErrorScope('validation'); const m = module(str(p, n)), s = { t: null }; read(m); tried.set(m, s); D.popErrorScope()
       m.made.getCompilationInfo().then(i => { s.t = i.messages.filter(x => x.type === 'error').map(x => `wgsl:${x.lineNum}:${x.linePos} ${x.message}`).join('\n') }, e => { s.t = String(e) }); return put(SHAD, m) },
     shader_state: (id, p, n) => { const m = T[SHAD][id & SLOT], s = m && gen[SHAD][id & SLOT] === id >>> 20 ? tried.get(m) : { t: 'there is no such shader' }; return !s ? 0 : s.t === null ? -1 : out(s.t, p, n) },

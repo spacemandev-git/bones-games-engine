@@ -18,12 +18,14 @@ export function named(game, base = root) {
   const seen = new Set(), all = [], why = {}
   // Not a game of this checkout: nothing is known about it, so it holds everything.
   if (!existsSync(join(base, 'games', game))) return Object.fromEntries(Object.keys(PARTS).map(p => [p, '?']))
+  // A package may have another name than its folder: games/show_isle_api is `isles`.
+  const homes = {}, name = /name:\s*"([^"]+)"/; for (const d of ['games', 'organs']) for (const n of existsSync(join(base, d)) ? readdirSync(join(base, d)) : []) { const f = join(base, d, n, 'package.blood'); if (existsSync(f)) homes[name.exec(readFileSync(f, 'utf8'))?.[1]] ??= `${d}/${n}` }
   const add = dir => { if (seen.has(dir) || !existsSync(join(base, dir))) return; seen.add(dir)
     all.push(...files(join(base, dir)))
-    for (const m of readFileSync(join(base, dir, 'package.blood'), 'utf8').matchAll(/name:\s*"([^"]+)"/g)) for (const d of ['games', 'organs']) add(`${d}/${m[1]}`) }
+    for (const m of readFileSync(join(base, dir, 'package.blood'), 'utf8').matchAll(/name:\s*"([^"]+)"/g)) if (homes[m[1]]) add(homes[m[1]]) }
   add(`games/${game}`)
   for (const f of all) {
-    const text = /\.(blood|scene|add)$/.test(f) && !/tests?\.blood$/.test(f) ? readFileSync(f, 'utf8').replace(/(^|\s)\/\/.*$/gm, '') : '', name = f.slice(base.length + 1)
+    const text = /\.(blood|scene|add)$/.test(f) && !/[/_]tests?\.blood$/.test(f) ? readFileSync(f, 'utf8').replace(/(^|\s)\/\/.*$/gm, '') : '', name = f.slice(base.length + 1)
     // What players add later may name anything.
     const open = /\/assets\/grafts\//.test(f) || /\bgraft\.|\brealm\./.test(text)
     for (const [part, words] of Object.entries(PARTS)) if (!why[part] && (open || words.test(text) || /\/assets\//.test(f) && words.test(name))) why[part] = name

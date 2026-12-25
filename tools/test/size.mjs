@@ -18,6 +18,8 @@ try {
   game('code', { 'main.blood': 'let s = "entity b\\n  vehicle name=truck"; let m = "tower.glb"; let h = town.House { kind: "castle", ruined: 0.5 }' })
   expect('code', 'castles ruined wheels models')
   game('parts', { 'main.blood': '' }, 'Dep { name: "code" }'); expect('parts', 'castles ruined wheels models')
+  game('folder', { 'package.blood': 'Package { name: "inside" }', 'main.blood': 'let s = "npc"' }); game('named', { 'main.blood': '' }, 'Dep { name: "inside" }'); expect('named', 'people')
+  game('sport', { 'contest.blood': 'let s = "vehicle name=truck"', 'tests.blood': 'let s = "npc"' }); expect('sport', 'wheels')
   expect('elsewhere', Object.keys(PARTS).join(' '))
   game('mods', { 'assets/grafts/list.txt': '' }); expect('mods', Object.keys(PARTS).join(' '))
 } finally { rmSync(home, { recursive: true }) }
