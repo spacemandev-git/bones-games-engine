@@ -81,6 +81,45 @@ test "sprites can be drawn where they were before the last tick" {
         assert rhi.take_error() == ""
     }
 }
+/// The mean column of what is green.
+fn green_column() -> f32 needs { rhi.Host } {
+    let p = rhi.read_pixels(rhi.SCREEN, W, H, true)
+    let (sum, n) = (0.0f32, 0.0f32)
+    for i in 0..(W * H).to_u64() {
+        let g = p[i * 4 + 1].to_f32() - p[i * 4].to_f32()
+        if g < 60.0 { continue }
+        sum += (i.to_u32() % W).to_f32() * g
+        n += g
+    }
+    assert n > 0.0
+    sum / n
+}
+test "a trail that rides along moves evenly between the ticks" {
+    provide { rhi.Host, rhi.Plat } {
+        let s = studio()
+        let (day, cam) = (vfx.stage_env("day"), vfx.aimed(5.0, 1.0))
+        let h = play(mut s, "effect ribbon\nloop yes\nlayer a trails\n burst 1\n life 1000\n ride 1\n size 0.4\n trail 1.5\n alpha 1\n cover 1\n lit 0\n color #00ff00\n")
+        let seen: Vec<f32> = []
+        for i in 0..62u32 {
+            s.fx.move_to(h, vfx.Place { pos: math.Vec3.new(-3.0 + 0.06 * i.to_f32(), 1.0, 0.0) })
+            assert s.fx.tick()
+            if i < 50 {
+                if i % 6 == 0 { s.render(day, cam, W, H, true) }
+                continue
+            }
+            // A quarter of a tick from picture to picture.
+            for back in [0.75f32, 0.5, 0.25, 0.0] {
+                s.fx.look_back(back / 60.0)
+                s.render(day, cam, W, H, true)
+                seen.push(green_column())
+            }
+        }
+        let step = (seen[seen.len() - 1] - seen[0]) / (seen.len() - 1).to_f32()
+        assert step > 0.1
+        for i in 1..seen.len() { assert (seen[i] - seen[i - 1] - step).abs() < step * 0.7 }
+        assert rhi.take_error() == ""
+    }
+}
 test "near sprites cover far ones, whichever was born first" {
     provide { rhi.Host, rhi.Plat } {
         let s = studio()
@@ -234,6 +273,51 @@ test "an effect keeps its time in frames that are not drawn" {
             assert rhi.take_error() == ""
         }
         assert felt[0].length() > 0.0 && felt[0] == felt[1]
+    }
+}
+/// How many pixels are clearly green.
+fn green_seen() -> u32 needs { rhi.Host } {
+    let p = rhi.read_pixels(rhi.SCREEN, W, H, true)
+    let n: u32 = 0
+    for i in 0..(W * H).to_u64() { if p[i * 4 + 1].to_u32() > p[i * 4].to_u32() + 40 && p[i * 4 + 1].to_u32() > p[i * 4 + 2].to_u32() + 40 { n += 1 } }
+    n
+}
+test "what has burnt out while nothing was drawn is not seen afterwards" {
+    provide { rhi.Host, rhi.Plat } {
+        let (day, cam) = (vfx.stage_env("day"), vfx.aimed(5.0, 1.0))
+        let puffs = "\nlayer a sprites\n burst 200\n shape sphere 0.5\n look smoke\n lit 0\n offset 0 1 0\n life 1\n size 0.6\n alpha 1\n color #00ff00\n"
+        // Drawn ticks before, ticks at once (a match in a lobby makes up for 15), and what comes in the middle of them: nothing, one that takes the same place, one that
+        // takes a part of it. Those are born far away, but whatever they find in their place would be drawn green.
+        for (before, at_once, then) in [(30u32, 120u32, ""), (40, 15, ""), (30, 120, puffs.replace("offset 0 1 0", "offset 0 900 0").replace("life 1\n", "life 9\n")), (30, 120, "\nlayer b sprites\n burst 1\n lit 0\n offset 0 900 0\n life 9\n size 0.6\n alpha 1\n color #00ff00\n")] {
+            let s = studio()
+            s.fx.forget()
+            // Something brief comes first, so that the endless one gets the first record but room behind the puffs.
+            let brief = s.fx.define(vfx.parse("effect brief\nlayer x sprites\n burst 1\n offset 0 900 0\n life 0.05\n").effect)
+            let endless = s.fx.define(vfx.parse("effect on\nloop yes\nlayer x sprites\n rate 100\n lit 0\n offset 0 900 0\n life 1\n color #ff0000\n").effect)
+            let short = s.fx.define(vfx.parse("effect puffs$puffs").effect)
+            let _ = s.fx.play(brief, vfx.Place {})
+            let _ = s.fx.play(short, vfx.Place {})
+            for _i in 0..15 {
+                let _ = s.fx.tick()
+                s.render(day, cam, W, H, true)
+            }
+            let _ = s.fx.play(endless, vfx.Place {})
+            for _i in 0..before {
+                let _ = s.fx.tick()
+                s.render(day, cam, W, H, true)
+            }
+            assert green_seen() > 100
+            for i in 0..at_once {
+                if i == 100 && then != "" { let _ = s.fx.play(s.fx.define(vfx.parse("effect next$then").effect), vfx.Place {}) }
+                let _ = s.fx.tick()
+            }
+            for i in 0..41u32 {
+                let _ = s.fx.tick()
+                s.render(day, cam, W, H, true)
+                if i % 20 == 0 { assert green_seen() == 0 }
+            }
+        }
+        assert rhi.take_error() == ""
     }
 }
 test "fit finds its way back to an effect it has not seen" {

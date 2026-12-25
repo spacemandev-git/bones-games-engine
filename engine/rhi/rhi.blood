@@ -5,12 +5,21 @@ namespace rhi
 @derive(Copy, Eq) pub struct Texture { pub id: u32 = 0 }
 @derive(Copy, Eq) pub struct View { pub id: u32 = 0 }
 @derive(Copy, Eq) pub struct Sampler { pub id: u32 = 0 }
-@derive(Copy, Eq) pub struct Shader { pub id: u32 = 0 }
-@derive(Copy, Eq) pub struct Layout { pub id: u32 = 0 }
+@derive(Copy, Eq) pub struct Shader {
+    pub id: u32 = 0
+    /// Fingerprints of the entry points that call `bones_weigh`: what they draw into a scene may be averaged by its weight. More than eight count as if they did not.
+    pub weighs: [u32; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+}
+@derive(Copy, Eq) pub struct Layout {
+    pub id: u32 = 0
+    /// That of a `gfx.Frame`. See `Caps.plain_scene`.
+    pub scene: bool = false
+}
 @derive(Copy, Eq) pub struct Group { pub id: u32 = 0 }
 @derive(Copy, Eq) pub struct Pipeline { pub id: u32 = 0 }
 
 /// The frame target: BGRA8 non-srgb, window sized, recreated on resize. Write display-encoded colour.
+/// Clear it with your first pass: a browser then draws into its canvas itself. A game that reads the last picture here, or draws over it, pays for a copy in every frame.
 pub const SCREEN: Texture = Texture { id: 1 }
 pub const SCREEN_VIEW: View = View { id: 0x80000001u32 }
 
@@ -127,14 +136,16 @@ pub const FRAGMENT: u32 = 2
 pub const COMPUTE: u32 = 4
 
 @derive(Copy, Eq) pub enum Cmp { None, Never, Less, Equal, LessEqual, Greater, NotEqual, GreaterEqual, Always }
-@derive(Copy, Eq) pub enum Blend { None, Alpha, Premul, Additive, Multiply, Min, Max, Revealage }
+/// The last two are for pictures that hold colour times weight, and the weight in alpha, as the scene of a `gfx.Frame` does: the source, for `WeighedOver` with its colour
+/// times its alpha, takes the weight that is there and leaves it as it is. In a scene `Premul` and `Additive` become these two by themselves.
+@derive(Copy, Eq) pub enum Blend { None, Alpha, Premul, Additive, Multiply, Min, Max, Revealage, WeighedOver, WeighedAdd }
 @derive(Copy, Eq) pub enum Cull { None, Back, Front }
 @derive(Copy, Eq) pub enum Topology { Triangles, TriangleStrip, Lines, LineStrip, Points }
 @derive(Copy, Eq) pub enum Dim { None, D1, D2, D2Array, Cube, CubeArray, D3 }
 @derive(Copy, Eq) pub enum Wrap { Clamp, Repeat, Mirror }
 
 pub fn Cmp.code(c: Cmp) -> u32 { match c { .None => 0, .Never => 1, .Less => 2, .Equal => 3, .LessEqual => 4, .Greater => 5, .NotEqual => 6, .GreaterEqual => 7, .Always => 8 } }
-pub fn Blend.code(b: Blend) -> u32 { match b { .None => 0, .Alpha => 1, .Premul => 2, .Additive => 3, .Multiply => 4, .Min => 5, .Max => 6, .Revealage => 7 } }
+pub fn Blend.code(b: Blend) -> u32 { match b { .None => 0, .Alpha => 1, .Premul => 2, .Additive => 3, .Multiply => 4, .Min => 5, .Max => 6, .Revealage => 7, .WeighedOver => 8, .WeighedAdd => 9 } }
 pub fn Cull.code(c: Cull) -> u32 { match c { .None => 0, .Back => 1, .Front => 2 } }
 pub fn Topology.code(t: Topology) -> u32 { match t { .Triangles => 0, .TriangleStrip => 1, .Lines => 2, .LineStrip => 3, .Points => 4 } }
 pub fn Dim.code(d: Dim) -> u32 { match d { .None => 0, .D1 => 1, .D2 => 2, .D2Array => 3, .Cube => 4, .CubeArray => 5, .D3 => 6 } }
@@ -212,7 +223,7 @@ pub fn sampler(d: SamplerDesc) -> Sampler needs { Host } {
     Sampler { id: Host.sampler([w, w, w, l, l, flag(d.mip_linear), d.compare.code(), d.aniso, zero.to_bits(), d.lod_max.to_bits()]) }
 }
 /// Compiles WGSL. Errors go to `take_error`.
-pub fn shader(wgsl: str) -> Shader needs { Host } { Shader { id: Host.shader(wgsl) } }
+pub fn shader(wgsl: str) -> Shader needs { Host } { Shader { id: Host.shader(wgsl), weighs: weighing(wgsl) } }
 /// Parts of a shader between a line `//#more` and a line `//#end` are left out until somebody calls this, once and for all. A large branch slows a
 /// shader even where it is never taken. Pipelines made before are made again when they are next used, which can cost a hitch: call it early if you can.
 pub fn more() needs { Host } { Host.more() }
@@ -222,7 +233,7 @@ pub fn part(name: str) needs { Host } { Host.part(name) }
 @derive(Eq) pub enum ShaderState { Pending, Ready, Failed { why: str } }
 /// Compiles WGSL written by someone else: mistakes do not reach `take_error`, they are answered by `shader_state`.
 /// Do not build pipelines from it before it is `Ready`.
-pub fn try_shader(wgsl: str) -> Shader needs { Host } { Shader { id: Host.try_shader(wgsl) } }
+pub fn try_shader(wgsl: str) -> Shader needs { Host } { Shader { id: Host.try_shader(wgsl), weighs: weighing(wgsl) } }
 /// `Pending` lasts a frame or two in browsers. Messages hold `wgsl:LINE:COLUMN`.
 pub fn shader_state(s: Shader) -> ShaderState needs { Host } {
     let v: Vec<u8> = Vec.filled(4096, 0u8)
@@ -312,13 +323,37 @@ pub struct PipelineDesc {
     pub targets: Vec<Target> = []
     pub buffers: Vec<VertexBuffer> = []
 }
+/// For the host: from now on `Caps.plain_scene`, or `Caps.cover_scene`.
+const PLAIN: u32 = 256
+const COVERS: u32 = 512
+/// How a pipeline draws into a scene whose alpha holds a weight, which is 1 everywhere while the scene is plain.
+fn in_scene(t: Target, weighs: bool) -> Target {
+    match t.blend {
+        .Premul => Target { blend: .WeighedOver, ..t }
+        .Additive => Target { blend: .WeighedAdd, ..t }
+        .WeighedOver => t
+        .WeighedAdd => t
+        // They scale the light that is there, whatever it weighs.
+        .Multiply => Target { mask: t.mask & 7, ..t }
+        .Revealage => Target { mask: t.mask & 7, ..t }
+        _ => if weighs || t.mask & 7 == 0 { t } else { Target { mask: t.mask & 7 | PLAIN, ..t } }
+    }
+}
+fn drawn(b: Blend, weighs: bool) -> Target { in_scene(Target { format: Format.RGBA16F, blend: b }, weighs) }
+test "blends in a scene leave its weights alone" {
+    assert drawn(.Premul, false).blend == .WeighedOver && drawn(.Additive, false).blend == .WeighedAdd && drawn(.Multiply, false).mask == 7
+    assert drawn(.None, true).mask == 15 && drawn(.None, false).mask == 7 | PLAIN && drawn(.Alpha, false).mask == 7 | PLAIN
+}
 /// Creates a render pipeline. Slow: make them while loading, not while playing.
 pub fn pipeline(d: PipelineDesc) -> Pipeline needs { Host } {
     let w: Vec<u32> = [d.vs.id, d.fs.id, d.layouts.len().to_u32()]
     for l in d.layouts { w.push(l.id) }
     for v in [d.topology.code(), d.cull.code(), 0, d.depth_format.code, flag(d.depth_write), d.depth_cmp.code(), i32_bits(d.depth_bias), d.depth_slope.to_bits(), d.samples, flag(d.alpha_to_coverage), d.targets.len().to_u32()] { w.push(v) }
-    for t in d.targets {
-        for v in [t.format.code, t.blend.code(), t.mask] { w.push(v) }
+    let scene = d.samples > 1 && d.layouts.len() > 0 && d.layouts[0].scene && d.targets.len() > 0 && d.targets[0].format.code == Format.RGBA16F.code
+    for i in 0..d.targets.len() {
+        let t = if scene && i == 0 { in_scene(d.targets[0], d.fs.weighs_in(d.fs_entry)) } else { d.targets[i] }
+        let covers = if scene && i == 0 && d.alpha_to_coverage && t.mask & 8 != 0 { COVERS } else { 0 }
+        for v in [t.format.code, t.blend.code(), t.mask | covers] { w.push(v) }
     }
     w.push(d.buffers.len().to_u32())
     for i in 0..d.buffers.len() {
@@ -369,14 +404,18 @@ pub fn destroy_pipeline(p: Pipeline) needs { Host } { Host.destroy(8, p.id) }
     /// False only in a browser that has WebGL2 instead of WebGPU: compute shaders and storage that shaders write to do not exist there. `gfx` and everything
     /// built on it needs them; `sprite` and `ui` do not. A game that sends such work all the same ends with a sentence for the player.
     pub compute: bool = true
+    /// Some pipeline that draws into the scene of a `gfx.Frame` has a shader without `bones_weigh`. See `gfx.Post.fine_edges`.
+    pub plain_scene: bool = false
+    /// Some pipeline with `alpha_to_coverage` draws into the scene of a `gfx.Frame`, and leaves its cover in alpha.
+    pub cover_scene: bool = false
 }
 /// Whether textures of this format can be made here.
 pub fn Caps.holds(c: Caps, f: Format) -> bool { if f.code < 40 { true } else if f.code < 49 { c.bc } else if f.code < 55 { c.astc } else { c.etc2 } }
 /// What this GPU can do.
 pub fn caps() -> Caps needs { Host } {
-    let v: Vec<u32> = Vec.filled(16, 0u32)
+    let v: Vec<u32> = Vec.filled(18, 0u32)
     let _ = Host.caps(mut v)
-    Caps { timestamps: v[1] != 0, max_texture: v[2], storage_buffers: v[3], max_storage_bytes: v[4], uniform_align: v[5], float32_filter: v[7] != 0, bc: v[8] != 0, storage_textures: v[9], sampled_textures: v[10], rays: v[12] != 0, astc: v[13] != 0, etc2: v[14] != 0, compute: v[15] == 0 }
+    Caps { timestamps: v[1] != 0, max_texture: v[2], storage_buffers: v[3], max_storage_bytes: v[4], uniform_align: v[5], float32_filter: v[7] != 0, bc: v[8] != 0, storage_textures: v[9], sampled_textures: v[10], rays: v[12] != 0, astc: v[13] != 0, etc2: v[14] != 0, compute: v[15] == 0, plain_scene: v[16] != 0, cover_scene: v[17] != 0 }
 }
 /// Whether this run was started to look through its models (`BONES_MODELS=1`, as `bones preflight` does), and a line about one of them.
 pub fn noting() -> bool needs { Host } { Host.note("") != 0 }
