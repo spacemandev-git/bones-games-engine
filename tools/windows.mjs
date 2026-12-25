@@ -7,7 +7,8 @@ if (process.platform === 'win32') {
   // Every native program needs SDL3.dll beside it or in PATH.
   const path = Object.keys(E).find(k => k.toUpperCase() === 'PATH') ?? 'PATH'; if (!E[path]?.includes(dll)) E[path] = dll + delimiter + E[path]
   // Blood starts a test that may not read the environment without one, so also without PATH. None of those calls SDL: linked like this, a program looks for the DLL at its first call.
-  if (!E.LINK?.includes('SDL3.dll')) E.LINK = `${E.LINK ?? ''} /DELAYLOAD:SDL3.dll delayimp.lib`.trim()
+  // The two doors of `engine/nerve` exist only while a game runs a graft. No native test goes through them, but this linker asks for every name: whoever did would end there.
+  if (!E.LINK?.includes('SDL3.dll')) E.LINK = `${E.LINK ?? ''} /DELAYLOAD:SDL3.dll delayimp.lib /ALTERNATENAME:bones_graft_ask=abort /ALTERNATENAME:bones_graft_take=abort`.trim()
   if (!E.NODE_OPTIONS?.includes(me)) E.NODE_OPTIONS = `${E.NODE_OPTIONS ?? ''} ${me}`.trim()
   const first = f => { const fd = openSync(f, 'r'), b = Buffer.alloc(80), n = readSync(fd, b); closeSync(fd); return /^#!\s*(?:\S*\/env\s+)?(?:\S*\/)?(\w+)/.exec(b.toString('latin1', 0, n))?.[1] }
   /** The program that starts `cmd`, and what goes before its arguments. */
