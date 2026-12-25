@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path'
 import { ROOT, exec } from '../core.mjs'
 
 const dir = 'build/font-test', at = f => join(ROOT, dir, f), bones = (...a) => exec(join(ROOT, 'tools/bones'), ['font', ...a])
+const OPEN = process.platform === 'win32' ? 0o666 : 0o644 // Windows knows only "read-only" or not
 mkdirSync(at(''), { recursive: true })
 const face = /pub const OUTLINES: str = """\n([^"]*)"""/.exec(readFileSync(join(ROOT, 'engine/letters/samples.blood'), 'utf8'))[1]
 writeFileSync(at('whole.ttf'), Buffer.from(face, 'base64')); writeFileSync(at('a.json'), '{"a":"a"}'); writeFileSync(at('b.txt'), '\u4e2d')
@@ -13,7 +14,7 @@ writeFileSync(at('whole.ttf'), Buffer.from(face, 'base64')); writeFileSync(at('a
 test('a font is cut to the letters of several texts and says so', async () => {
   const r = await bones('cut', `${dir}/whole.ttf`, `${dir}/cut.ttf`, '--text', `${dir}/a.json`, `${dir}/b.txt`, '--range', '20', '--name', 'My Text')
   assert.equal(r.code, 0, r.all); assert.match(r.out, /cut\.ttf: [\d,]+ bytes instead of 2,756 bytes/); assert.match(r.out, /U\+4E2D/, 'the letter that no font of ours has'); assert.match(r.out, /Open Font License/)
-  assert.equal(statSync(at('cut.ttf')).mode & 0o777, 0o644, 'a web server is another user'); assert.ok(readFileSync(at('cut.ttf')).length < 2756); const s = await bones('show', `${dir}/cut.ttf`); assert.match(s.out, /name: My Text/)
+  assert.equal(statSync(at('cut.ttf')).mode & 0o777, OPEN, 'a web server is another user'); assert.ok(readFileSync(at('cut.ttf')).length < 2756); const s = await bones('show', `${dir}/cut.ttf`); assert.match(s.out, /name: My Text/)
 })
 test('only characters that no font of the game has are told', async () => {
   const d = 'build/font-test/lands'; mkdirSync(at('lands'), { recursive: true }); writeFileSync(at('lands/a.txt'), 'aП\u0628\u4e2d')
@@ -41,9 +42,9 @@ test('a release has the fonts of a game once, and their licences where a player 
   const run = async deps => { rmSync(out, { recursive: true, force: true }); writeFileSync(join(d, 'package.blood'), deps); const r = await exec('tools/pack-assets.sh', [`../${dir}/game`, out]); assert.equal(r.code, 0, r.all); return r.all }
   rmSync(d, { recursive: true, force: true }); put('Text.ttf', readFileSync(at('whole.ttf'))); put('OFL.txt', 'of Text'); put('fonts/thai.ttf', readFileSync(at('whole.ttf'))); put('fonts/OFL.txt', 'of thai'); put('old/Runes.OTF', 'x'); put('rocks/LICENSE.txt', 'of rocks, no font'); put('two/a.ttf', 'x'); put('two/LICENCE', 'of a')
   const check = said => {
-    assert.match(said, /no licence beside [^ ]*old\/Runes\.OTF: put its text there as OFL\.txt/); assert.doesNotMatch(said, /beside.*(Text|thai|a)\.ttf/)
+    assert.match(said, /no licence beside [^ ]*old[/\\]Runes\.OTF: put its text there as OFL\.txt/); assert.doesNotMatch(said, /beside.*(Text|thai|a)\.ttf/)
     assert.deepEqual(readdirSync(join(out, 'licences')).sort(), ['font-OFL.txt', 'font-fonts-OFL.txt', 'font-two-LICENCE']); for (const [f, t] of [['font-OFL.txt', 'of Text'], ['font-fonts-OFL.txt', 'of thai'], ['font-two-LICENCE', 'of a']]) assert.equal(readFileSync(join(out, 'licences', f), 'utf8'), t)
-    assert.deepEqual(readdirSync(join(out, 'assets/fonts')).sort(), ['OFL.txt', 'thai.ttf']); for (const f of ['licences/font-OFL.txt', 'assets/fonts/thai.ttf']) assert.equal(statSync(join(out, f)).mode & 0o777, 0o644, f)
+    assert.deepEqual(readdirSync(join(out, 'assets/fonts')).sort(), ['OFL.txt', 'thai.ttf']); for (const f of ['licences/font-OFL.txt', 'assets/fonts/thai.ttf']) assert.equal(statSync(join(out, f)).mode & 0o777, OPEN, f)
   }
   check(await run('deps: [Dep { name: "asset" }]')); const packed = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8')).assets.map(a => a.name); assert.ok(packed.includes('Text.ttf')); assert.deepEqual(packed.filter(n => n.startsWith('fonts/')), []); assert.ok(!existsSync(join(out, 'assets/Text.ttf')))
   check(await run('deps: []')); assert.ok(existsSync(join(out, 'assets/Text.ttf')) && !existsSync(join(out, 'assets/game.pack')))
