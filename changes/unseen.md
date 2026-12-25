@@ -3,3 +3,8 @@
 - `water`: the pass that darkens wet sand is left out when no shore within 1 km is in view.
 - `vfx`: particles are sorted in 5 or 10 steps instead of 20, by how many can be alive. With 20,000 of them the sort takes 0.17 ms instead of 0.30 (NVIDIA GB10). Without sprites there is no sort at all.
 - `vfx`: the particle passes get short again after a big effect. They used to stay as long as the biggest moment since the start had made them.
+
+### Fixed
+- `vfx`: a trail begins where its particle is drawn, also between two ticks, and no longer creeps back and jumps forward every few ticks. Sprites with `ride` move evenly too.
+- `dogfight`: the camera of a plane that flies by itself, the horizon that comes level and the step back while boosting take the same time at every frame rate.
+- `dogfight`: the ring of a crash runs over the ground, whatever its slope, and its dirt flies away from the slope. Before, a level disc cut into the hill.
