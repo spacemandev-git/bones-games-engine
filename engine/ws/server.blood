@@ -72,7 +72,7 @@ const SWEEP_MS: u64 = 250
 /// Most taken from one connection at a time; and from one whose messages are small, because each of them costs memory of its own.
 const GULP: u64 = 16384
 const SIP: u64 = 2048
-/// How many times that is read of somebody who has gone.
+/// How many times that is read of somebody who has gone, and on Windows of somebody who is about to be told something.
 const LAST_READS: u64 = 8
 /// Connections read before what they said is looked at, and the fewest worth a thread of their own.
 const ROUND: u64 = 256
@@ -126,6 +126,8 @@ pub struct Server {
     late: Vec<Event> = []
     gulp: std.bytes.Bytes
     sweep_at: u64 = 0
+    /// The time at the last `wait` or `flush`.
+    now: u64 = 0
     /// The listener is not watched while the system has no file handles left.
     shut_until: u64 = 0
     /// Turned away so far: no place at all, or none for that address.
@@ -143,6 +145,10 @@ pub struct Server {
 }
 
 fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1000000 }
+
+/// To write to somebody who has gone breaks the connection off for good, and Windows then throws away what they said before and nobody has read yet;
+/// other systems still hand it out. So there everybody is heard before they are told something.
+fn hears_first() -> bool { std.os.target() is .Windows }
 
 // Sockets are kept as numbers, so that a server is an ordinary value; each call borrows one.
 fn receive(fd: i32, mut into: std.bytes.Bytes, most: u64) -> u64 needs { std.sys.Net } fails { std.sys.IoError } {
@@ -253,6 +259,13 @@ fn Server.put(mut s: Server, id: u64, op: u8, data: [u8]) -> bool {
 pub fn Server.pass(mut s: Server, id: u64, all: std.bytes.Bytes, from: u64) -> u64 needs { std.sys.Net } {
     let .Some(i) = s.at(id) else { return 0 }
     if !s.conns[i].tx.is_empty() || from >= all.len() { return 0 }
+    if hears_first() {
+        s.conns[i].hear_out(mut s.gulp, mut s.late, s.now, s.d.text, s.d.max_waiting, s.d.rate)
+        if s.conns[i].paused || s.conns[i].broken || !s.conns[i].tx.is_empty() {
+            s.wake(i)
+            return 0
+        }
+    }
     let f = std.os.from_raw(s.conns[i].fd)
     // Who is gone is found by reading.
     let n = std.sys.Net.send_from(f, all, from) ?? 0
@@ -314,6 +327,7 @@ fn Server.dismiss(mut s: Server, i: u64, why: str) needs { std.sys.Net, std.sys.
 /// Says goodbye. Nothing more comes from this connection but its `Closed`, with this code and reason. For your own codes, take 4000 to 4999.
 pub fn Server.close(mut s: Server, id: u64, code: u16, why: str) needs { std.sys.Clock } {
     let .Some(i) = s.at(id) else { return }
+    s.late.retain({ e => match e { .Message { id: from, .. } => from != id, .Text { id: from, .. } => from != id, _ => true } })
     s.conns[i].end(code, why, why, mut s.late, now_ms())
     s.wake(i)
 }
@@ -407,6 +421,7 @@ pub fn Server.flush(mut s: Server) needs { std.sys.Net, std.sys.Poll, std.sys.Cl
     s.post()
     if s.due.is_empty() { return }
     let now = now_ms()
+    s.now = now
     let due = std.mem.take(mut s.due)
     // Those who are to be told something, and take it.
     let n: u64 = 0
@@ -419,6 +434,7 @@ pub fn Server.flush(mut s: Server) needs { std.sys.Net, std.sys.Poll, std.sys.Cl
     }
     due.truncate(n)
     s.together(due, true, now)
+    for l in mut s.lanes { s.late.append_move(std.mem.take(mut l.out)) }
     for i in due { s.wrote(i, now) }
     s.relieve()
     if s.due.is_empty() {
@@ -426,7 +442,8 @@ pub fn Server.flush(mut s: Server) needs { std.sys.Net, std.sys.Poll, std.sys.Cl
         s.due = due
     }
 }
-fn Server.write(mut s: Server, i: u64, now: u64) needs { std.sys.Net, std.sys.Poll } {
+fn Server.write(mut s: Server, i: u64, mut events: Vec<Event>, now: u64) needs { std.sys.Net, std.sys.Poll } {
+    if hears_first() { s.conns[i].hear_out(mut s.gulp, mut events, now, s.d.text, s.d.max_waiting, s.d.rate) }
     s.conns[i].write(now, s.d.pages)
     s.wrote(i, now)
 }
@@ -510,12 +527,13 @@ pub fn Server.wait(mut s: Server, ms: u64, mut events: Vec<Event>) needs { std.s
             let _ = std.sys.Poll.wait(mut s.poll, mut s.ready, .Some(most * 1000000))?
             now = now_ms()
         }
+        s.now = now
         while s.ready_at < s.ready.len() && events.len() < CROWD {
             let e = s.ready[s.ready_at]
             s.ready_at += 1
             if e.token.raw == LISTENER { s.accept(now)? } else if e.token.raw == UDP { s.packets(mut events) } else {
                 let i = e.token.raw
-                if e.writable && s.conns[i].blocked { s.write(i, now) }
+                if e.writable && s.conns[i].blocked { s.write(i, mut events, now) }
                 if (e.readable || e.hangup || e.error) && s.conns[i].stage != .Free { speak.push(i) }
             }
             if speak.len() == ROUND || s.ready_at == s.ready.len() {
@@ -642,8 +660,9 @@ fn Server.together(mut s: Server, who: [u64], write: bool, now: u64) needs { std
     }
     let texts = s.d.text
     let waiting = s.d.max_waiting
+    let rate = s.d.rate
     let pages: [Page] = s.d.pages
-    if most == 1 { s.lanes[0].run(write, now, texts, waiting, pages) } else { par.chunks(mut s.lanes[0..most], 1) { _, mut l => l[0].run(write, now, texts, waiting, pages) } }
+    if most == 1 { s.lanes[0].run(write, now, texts, waiting, rate, pages) } else { par.chunks(mut s.lanes[0..most], 1) { _, mut l => l[0].run(write, now, texts, waiting, rate, pages) } }
     // Back to their places, last ones first.
     let k = who.len()
     while k > 0 {
@@ -660,23 +679,40 @@ fn Server.heard(mut s: Server, i: u64, mut events: Vec<Event>, now: u64) needs {
         return
     }
     if s.conns[i].stage == .Greeting { s.greet(i, mut events, now) }
-    s.conns[i].owed = std.num.max(s.conns[i].owed, now * 1000) + s.conns[i].toll * 1000000 / std.num.max(s.d.rate, 1)
-    s.conns[i].toll = 0
-    if s.conns[i].owed > now * 1000 + 1000000 {
-        s.conns[i].paused = true
-        if !s.watch(i) { return }
-    }
+    s.conns[i].charge(now, s.d.rate)
+    if s.conns[i].paused && !s.watch(i) { return }
     s.weigh(i)
     if !s.conns[i].tx.is_empty() || s.conns[i].stage == .Closing { s.wake(i) }
 }
 
 /// The work of one thread: connections that are read or written, and the one buffer they all read into.
 struct Lane { work: Vec<Conn> = [], out: Vec<Event> = [], gulp: std.bytes.Bytes }
-fn Lane.run(mut l: Lane, write: bool, now: u64, texts: bool, waiting: u64, pages: [Page]) needs { std.sys.Net } {
-    for k in 0..l.work.len() { if write { l.work[k].write(now, pages) } else { l.work[k].read(mut l.gulp, mut l.out, now, texts, waiting) } }
+fn Lane.run(mut l: Lane, write: bool, now: u64, texts: bool, waiting: u64, rate: u64, pages: [Page]) needs { std.sys.Net } {
+    for k in 0..l.work.len() { if write {
+        if hears_first() { l.work[k].hear_out(mut l.gulp, mut l.out, now, texts, waiting, rate) }
+        l.work[k].write(now, pages)
+    } else { l.work[k].read(mut l.gulp, mut l.out, now, texts, waiting) } }
+}
+/// Counts what was read against what may be read in a second.
+fn Conn.charge(mut c: Conn, now: u64, rate: u64) {
+    c.owed = std.num.max(c.owed, now * 1000) + c.toll * 1000000 / std.num.max(rate, 1)
+    c.toll = 0
+    if c.owed > now * 1000 + 1000000 { c.paused = true }
+}
+/// Reads what lies there, before a write. Whoever is not to be read for a while is not read here either.
+fn Conn.hear_out(mut c: Conn, mut gulp: std.bytes.Bytes, mut out: Vec<Event>, now: u64, texts: bool, waiting: u64, rate: u64) needs { std.sys.Net } {
+    for _ in 0..LAST_READS {
+        if c.stage != .Open || c.paused || c.broken { return }
+        c.read(mut gulp, mut out, now, texts, waiting)
+        // Fewer than were asked for: that was all.
+        let all = c.toll < SIP
+        c.charge(now, rate)
+        if all { return }
+    }
 }
 /// Sends what the socket takes.
 fn Conn.write(mut c: Conn, now: u64, pages: [Page]) needs { std.sys.Net } {
+    if c.broken { return }
     if !c.tx.is_empty() {
         let n = transmit(c.fd, c.tx) catch { std.sys.IoError { kind, .. } => {
             c.broken = kind != .WouldBlock

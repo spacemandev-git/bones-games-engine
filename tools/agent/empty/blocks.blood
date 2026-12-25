@@ -1,0 +1,158 @@
+/// NAME: an empty game, wired and running. In a world of blocks one digs, builds and gathers points before the time is up. Make it yours, from the top down.
+/// - Its name, its music: `init`. Title, pause and settings are there already.
+/// - The rules: `Round.tick`. They draw nothing, so a test can play them. What they call won or lost ends the game.
+/// - The land: the words in `LAND`. `bones guide voxel` tells which there are, and all about blocks.
+/// - A thing in the world: `THINGS`, boxes of blocks by name. In the game: `vox.map.set(x, y, z, block)` and `vox.map.get(x, y, z)`.
+/// - What happens: `Game.step`, 60 times a second.
+/// - A button: `k.bind` in `init`, then `k.actions.pressed("name")`. A sound: `k.sound` from words, then `k.hear`.
+/// - What stands on the picture: `Game.hud`. The last screen: `k.over(title, stars, rows)`.
+/// - Try it: `bones test NAME` plays the rules, `bones playtest NAME` the game, `bones screenshot NAME` shows it.
+namespace NAME
+
+const LAND: str = "flat meadow with few trees"
+const SEED: u32 = 3
+/// Counted from the start: x to the right, y up from the ground, z towards you.
+const THINGS: str = """
+box brick at=-6,-3,-9 size=3,5,3
+box planks at=4,-3,-12 size=4,4,4
+"""
+/// The points, on x and z from the start. Each is a block of its own that one takes by going there.
+const POINTS: [(i32, i32); 5] = [(0, -6), (-9, -4), (-4, -16), (8, -9), (10, 3)]
+const POINT: str = "lamp"
+
+@derive(Copy, Eq) pub enum End { Open, Won, Lost }
+/// The rules: `need` points within `left` seconds.
+@derive(Copy) pub struct Round { pub need: u32, pub left: f32 = 90.0, pub points: u32 = 0 }
+/// One tick of 1/60 second in which the player found this many points.
+pub fn Round.tick(mut r: Round, found: u32) -> End {
+    r.points += found
+    r.left = (r.left - kit.TICK).max(0.0)
+    if r.points >= r.need { .Won } else if r.left == 0.0 { .Lost } else { .Open }
+}
+
+pub struct Game {
+    pub k: kit.Kit
+    world: phys.World
+    vox: kit.Voxels
+    hero: kit.Hero
+    /// Where the hero begins, and the cells of the points.
+    home: math.Vec3
+    points: Vec<[i32; 3]> = []
+    round: Round = Round { need: 1 }
+}
+
+pub fn init() -> Game needs { rhi.Host, plat.Plat, std.tasks.Tasks } {
+    let k = kit.Kit.open(kit.KitDesc { title: "TITLE", tagline: "Gather all points before the time is up", assets: "games/NAME/assets", theme: "Meadow", camera: "first" })
+    k.bind("jump", "Jump", app.KEY_SPACE, kit.PAD_A)
+    k.bind("dig", "Dig", app.KEY_Q, kit.PAD_R1)
+    k.bind("build", "Build", app.KEY_E, kit.PAD_L1)
+    k.ready()
+    // The mouse does the same.
+    let _ = k.actions.add("dig_too", "Mouse1")
+    let _ = k.actions.add("build_too", "Mouse3")
+    k.sound("point", "coin")
+    k.sound("dig", "short soft wooden knock")
+    let recipe = voxel.describe(LAND, SEED).0
+    let vox = kit.Voxels.new(mut k, kit.VoxelsDesc { map: voxel.MapDesc { recipe: .Some(recipe) }, radius: 6 })
+    let foot = recipe.start(vox.map.palette, 0, 0)
+    let home = math.Vec3.new(foot[0].to_f32() + 0.5, foot[1].to_f32() + 1.0, foot[2].to_f32() + 0.5)
+    let world = phys.World.new()
+    let hero = kit.Hero.new(mut k, mut world, anim.HumanDesc {}, home, 0.0)
+    hero.hidden = true
+    // High enough for a block.
+    hero.body.d.jump_height = 1.25
+    vox.arrive(home)
+    let _ = vox.map.sketch(THINGS, home.floor()) catch { voxel.Bad { why } => {
+        app.log("THINGS: $why")
+        0u64
+    } }
+    let g = Game { k, world, vox, hero, home }
+    g.restart()
+    g
+}
+/// A new round: the hero back, the points too. What was dug and built stays.
+fn Game.restart(mut g: Game) {
+    g.hero.place(mut g.world, g.home, 0.0)
+    // Down a little, so that a block is within reach.
+    g.k.rig.face(0.0, -0.36)
+    let block = g.vox.map.palette.find(POINT) ?? 1
+    for p in g.points { let _ = g.vox.map.set(p[0], p[1], p[2], 0) }
+    g.points = []
+    for p in POINTS {
+        let (x, z) = (g.home.x.floor().to_i32() + p.0, g.home.z.floor().to_i32() + p.1)
+        let y = g.home.y.floor().to_i32()
+        // On top of what is there.
+        while y < 200 && g.vox.map.get(x, y, z) != 0 { y += 1 }
+        while y > -60 && g.vox.map.get(x, y - 1, z) == 0 { y -= 1 }
+        let _ = g.vox.map.set(x, y, z, block)
+        g.points.push([x, y, z])
+    }
+    g.round = Round { need: g.points.len().to_u32() }
+}
+fn Game.step(mut g: Game) needs { plat.Plat, std.tasks.Tasks } {
+    if g.k.ticks == 1 { g.restart() }
+    g.hero.yaw = g.k.rig.heading()
+    g.hero.step(mut g.world, g.k.move_world(), true, g.k.actions.pressed("jump"), false)
+    let feet = g.hero.body.pos
+    if feet.y < -80.0 { g.hero.place(mut g.world, g.home, 0.0) }
+    g.hands()
+    g.vox.step(mut g.world, [feet])
+    let found: u32 = 0
+    for i in 0..g.points.len() {
+        let p = g.points[i]
+        let at = g.vox.map.middle_of(p)
+        let gone = g.vox.map.get(p[0], p[1], p[2]) == 0
+        if !gone && at.distance(feet.add(math.Vec3.new(0.0, 0.8, 0.0))) < 1.6 {
+            let _ = g.vox.map.set(p[0], p[1], p[2], 0)
+            found += 1
+            g.k.hear_at("point", at)
+        }
+        // What tools and the playtester see: where to go, and whether that is done.
+        g.k.agent.marker("point_${i + 1}", at)
+        g.k.agent.goal("point_${i + 1}", gone)
+    }
+    let rows = [ui.Score { label: "Points", value: "${g.round.points + found} / ${g.round.need}" }, ui.Score { label: "Time left", value: "${g.round.left.to_u32()} s" }]
+    match g.round.tick(found) {
+        .Won => g.k.over("You found them all", if g.round.left > 45.0 { 3 } else { 2 }, rows)
+        .Lost => g.k.over("The time is up", 0, rows)
+        .Open => {}
+    }
+}
+/// Digs out what one looks at, within 5 metres, or puts planks against it.
+fn Game.hands(mut g: Game) {
+    let v = g.k.view
+    if g.k.actions.pressed("dig") || g.k.actions.pressed("dig_too") {
+        if g.vox.strike(mut g.world, v.eye, v.forward(), 5.0, 10.0) is .Some(_) { g.k.hear("dig") }
+    }
+    if g.k.actions.pressed("build") || g.k.actions.pressed("build_too") {
+        if g.vox.map.ray(v.eye, v.forward(), 5.0, false) is .Some(a) {
+            let at = g.vox.map.middle_of(a.before)
+            // Not where one stands.
+            if at.distance(g.hero.body.pos.add(math.Vec3.new(0.0, 0.9, 0.0))) > 1.3 {
+                let _ = g.vox.map.set(a.before[0], a.before[1], a.before[2], g.vox.map.palette.find("planks") ?? 1)
+                g.k.hear("dig")
+            }
+        }
+    }
+}
+/// What stands on the picture while one plays.
+fn Game.hud(mut g: Game) {
+    g.k.ui.open("count", ui.Area { anchor: .TopLeft, dx: 22.0, dy: g.k.corner(), gap: 4.0 })
+    g.k.ui.scene_text("${g.round.points} / ${g.round.need}", 30.0)
+    g.k.ui.scene_text("${g.round.left.ceil().to_u32()} s", 20.0)
+    g.k.ui.close()
+    g.k.ui.open("cross", ui.Area { anchor: .Center })
+    g.k.ui.scene_text("+", 26.0)
+    g.k.ui.close()
+}
+
+pub fn frame(mut g: Game) needs { rhi.Host, plat.Plat, std.tasks.Tasks } {
+    if !g.k.begin() { return }
+    g.k.pads_page()
+    while g.k.tick() { g.step() }
+    g.hero.film(mut g.k, g.world)
+    if !g.k.drawing() { return }
+    g.vox.draw(mut g.k, g.world)
+    if g.k.playing() { g.hud() }
+    g.vox.show(mut g.k)
+}

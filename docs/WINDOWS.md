@@ -6,7 +6,7 @@ Games run on 64-bit Windows through Vulkan (wgpu-native) and SDL3. This is new a
 | --- | --- | --- | --- |
 | RTX 5080 | Ryzen 7 5800X | NVIDIA 617.42 and 621.47 | Windows 10 22H2, 64 GB |
 
-There is no Bones for Windows to install yet: games are built for it on Linux. Bones can also be built and tested on Windows itself, by hand: see below. Live editing and the tools that play a game do not work there.
+There is no Bones for Windows to install yet: games are built for it on Linux. Bones can also be built and tested on Windows itself, by hand: see below. Live editing and the tools that play a game do not work there; those that make pictures, sprites and models do, since 0.5.1.
 
 ## What a player needs
 
@@ -50,6 +50,7 @@ In PowerShell, in a clone made with `git clone -c core.autocrlf=false`:
     $env:Path = "BLOOD\bin;LLVM\bin;NODE;GIT\cmd;GIT\usr\bin;$env:Path"                  # full paths in place of the big words
     $env:INCLUDE = "SDK\crt\include;SDK\sdk\include\ucrt;SDK\sdk\include\um;SDK\sdk\include\shared"
     $env:LIB = "SDK\crt\lib\x86_64;SDK\sdk\lib\ucrt\x86_64;SDK\sdk\lib\um\x86_64"
+    $env:BLOOD_CACHE_MAX_GB = 40                                                          # above 10, its own limit, Blood deletes libraries that are still needed
     sh tools/fetch-native.sh                                                              # wgpu-native and SDL3, 21 s
     blood pkg fetch
     blood check starter.main
@@ -57,7 +58,7 @@ In PowerShell, in a clone made with `git clone -c core.autocrlf=false`:
     sh tools/build-web.sh starter                                                         # the same game for browsers
     sh tools/test.sh                                                                      # the tests, see below
 
-| On the PC above, with 10 of its 16 threads | |
+| On the PC above, with 10 of its 16 threads and Blood 0.0.22 | |
 | --- | --- |
 | `blood pkg fetch` | 25 s |
 | `blood check starter.main`, the first time | 45 s |
@@ -72,7 +73,7 @@ scripts with the shell of Git. Both do nothing on other systems. A browser build
 
 ### The tests on Windows
 
-`sh tools/test.sh` runs what Windows can do and names the rest in its last line. **What it names there was left out; it has not passed.** On the PC above, on 24 December 2026, natively on the graphics card with Vulkan:
+`sh tools/test.sh` runs what Windows can do and names the rest in its last line. **What it names there was left out; it has not passed.** On the PC above, on 24 December 2026, before 0.5.0 and with Blood 0.0.22, natively on the graphics card with Vulkan:
 
 | What | Result |
 | --- | --- |
@@ -82,7 +83,9 @@ scripts with the shell of Git. Both do nothing on other systems. A browser build
 | Tests of packages that draw nothing: 2573 | 2542 passed; the other 31 are named below |
 | `web-profile`, which measures time | too slow while the PC had much else to do, passed when it had less |
 
-Of the 31, 25 are left out now, see below. Four, of `sky_whales` and `frost_night`, did not link; one of `organs` compared a path as Unix writes it, and one of `residents` did not know two names that the shell of Git
+TO MEASURE: the same with 0.5.1 and Blood 0.0.23.
+
+Of the 31, 25 were left out then; two of them, about the times of files, run again since 0.5.1, and 23 are left out now, see below. Four, of `sky_whales` and `frost_night`, did not link; one of `organs` compared a path as Unix writes it, and one of `residents` did not know two names that the shell of Git
 always gives: these six are mended, and pass. Mended too: `size` (browser builds made on Windows lost files that a game names), `font` and `world-data`.
 
 Left out, and why:
@@ -91,10 +94,9 @@ Left out, and why:
 | --- | --- |
 | `bare` `hot-art` `library` `make` `mcp` `playtest` `record` `tiers` `world` | They steer a native game through a Unix socket. Games for Windows do not have that door, so `tools/bones` cannot play, watch or test them |
 | `realm` `zones`, and 14 tests of the package `realm` | The realm server does not run on Windows, see below |
-| 2 tests of the package `ws` | When a connection is reset, Windows throws away what arrived and was not read yet; Unix still hands it out. A server on Windows (`tools/relay`) may so miss the last words of somebody whose connection breaks. Those who close it in order are heard to the end |
+| 2 tests of the package `ws` | When the other side resets a connection, Windows throws away what arrived and was not read yet; Unix still hands it out. A server on Windows (`tools/relay`) reads before it writes, so whoever hangs up is heard to the end. Whoever is reset is not always: of 300 members who broke off right behind their last word, about 220 were heard, and about 120 when words for them still lay unread on their side |
 | 1 test of `realm_data` | It opens the folder of the realm server |
 | 5 tests of `bench_run`, 1 of `record` | They start programs of others as on Unix and end them with its signals. `tools/bench` and `tools/record` do not run on Windows |
-| 2 tests of `assettest` | A file that is edited twice within one second is loaded again only once: a game sees whole seconds in the time of a file there. Edits further apart are seen |
 | `net` | Its test is made of `fork` and signals. The suites `relay` and `rtc`, which use the same sockets, do run |
 
 Smaller pieces inside suites that do run: the C tests of the native host leave out 5 of 35 cases (`fork`, links between files, that same socket, functions that the SDL3 of Windows does not
@@ -139,10 +141,13 @@ Whole frames at 1920x1080 without a window, so without waiting for the screen; 6
 
 The first start of `dogfight` took 40 s, the next one 2 s: the driver compiles its shaders once and keeps them.
 
-## Direct3D 12 does not work
+## Direct3D 12 is not used
 
-Vulkan is the default, and the way to play. `BONES_BACKEND=dx12` starts a game on Direct3D 12, only to try it: wgpu-native hands the shaders to the old compiler that comes with Windows, which
-refuses compute shaders of the engine (`error X3511`, `X3500`). Of the five demos of the web
+Vulkan is the default, and the way to play. `BONES_BACKEND=dx12` asks for Direct3D 12. The game first tries two small shaders there that need what the engine's own need. When they are refused, as with wgpu-native 29,
+it says "Direct3D 12 cannot make some of the engine's shaders here: the game uses Vulkan instead", and does so. Only without Vulkan it stays with Direct3D 12, and says that parts of the picture will be missing.
+
+What is refused: writing to one part of a vector whose number comes from data (`X3500`, `X3511`), by the old compiler that comes with Windows; and asking a texture that is written to how many layers it has (`X3013`),
+which wgpu-native translates wrongly. Microsoft's newer compiler, `dxcompiler.dll` with 20.6 MB, makes the first and not the second (tried on 25 December 2026 with the one of Edge), so it is not shipped. Drawn with Direct3D 12 all the same, of the five demos of the web
 site only the one in 2D, `show_sprites`, looked right there on 24 December 2026, and it too reported the error. In `show_isle` the hero and most of the village are missing, `dogfight` has a black sky and
 black land, `show_worlds` loses its people. On Vulkan all five look right.
 `BONES_BACKEND`, also as `vulkan`, names the card and its driver at the start.

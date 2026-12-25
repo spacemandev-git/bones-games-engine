@@ -301,6 +301,56 @@ test "what somebody said before they went is heard, also when the server was jus
         s.stop()
     }
 }
+test "who says something and hangs up is heard, though the server writes to them before it reads" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } {
+        for passed in [false, true] {
+            let s = Server.open(ServerDesc {})?
+            let all: Vec<Event> = []
+            let t = member(mut s, mut all)?
+            let id = s.conns[0].id
+            // Nothing lies unread at their side, so this is an end in order; what is written to them after it breaks it off.
+            t.listen()
+            let bye = std.bytes.Bytes.new()
+            for _ in 0..40u32 { put_frame(mut bye, BINARY, letters(100), .Some(77)) }
+            let _ = t.tell(bye.view_of())
+            shut(t.fd)
+            std.sys.Clock.sleep(std.time.millis(20))
+            all.clear()
+            if passed {
+                let news = std.bytes.Bytes.new()
+                frame(mut news, b"news")
+                let _ = s.pass(id, news, 0)
+            } else {
+                assert s.send(id, b"news")
+                s.flush()
+            }
+            std.sys.Clock.sleep(std.time.millis(20))
+            pass(mut s, 1000, mut all) { all => codes(all).len() > 0 }
+            assert messages(all) == 40 && codes(all) == [1006u16] && s.count() == 0
+            s.stop()
+        }
+    }
+}
+test "nothing more is heard of somebody after `close`, also of what was read before a write" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } {
+        let s = Server.open(ServerDesc {})?
+        let all: Vec<Event> = []
+        let t = member(mut s, mut all)?
+        let id = s.conns[0].id
+        let word = std.bytes.Bytes.new()
+        put_frame(mut word, BINARY, b"wait", .Some(77))
+        let _ = t.tell(word.view_of())
+        std.sys.Clock.sleep(std.time.millis(20))
+        all.clear()
+        assert s.send(id, b"news")
+        s.flush()
+        s.close(id, 4000, "enough")
+        pass(mut s, 1000, mut all) { all => codes(all).len() > 0 }
+        assert messages(all) == 0 && codes(all) == [4000u16]
+        shut(t.fd)
+        s.stop()
+    }
+}
 test "last words are heard behind much else, and only so much of it is read" {
     provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } {
         // Before the last word: a second's worth of a player's messages, and a flood.

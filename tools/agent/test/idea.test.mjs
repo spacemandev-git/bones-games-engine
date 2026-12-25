@@ -1,29 +1,50 @@
-// A game idea in anybody's words: what the plan names, and that all it names exists. Two lists of ideas: `practice` was there while the rules were
-// written; `aside` was written before them and looked at once, at the end.
+// A game idea in anybody's words: what the plan names, and that all it names exists. Four lists of ideas: `practice` is there to work with, now `fifty` too;
+// `aside` and `fresh` were written before the rules they were counted with, and looked at once, at the end.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { answer, LIMIT, read, stem, understand } from '../idea.mjs'
-import { STARTERS, FACE, NEEDS, BEASTS, READY, TOLD, DEEDS } from '../needs.mjs'
+import { STARTERS, FACE, NEEDS, BEASTS, READY, TOLD, DEEDS, KNOWN } from '../needs.mjs'
 import { plan, techniques } from '../gameplay.mjs'
 import { guide, recipe, topics } from '../guide.mjs'
 import { items } from '../docs.mjs'
 import { ROOT } from '../core.mjs'
+import { empty as blank } from '../empty.mjs'
 import { OPS } from '../ops.mjs'
 
 const text = f => readFileSync(join(ROOT, f), 'utf8'), ask = async a => (await guide.run({}, a)).text
-/// The rows of a list: idea | starters that would do | needs that the plan must name | what is missing.
-const rows = f => text('tools/agent/test/ideas/' + f + '.txt').split('\n').filter(l => l && !l.startsWith('#')).map(l => { const [idea, kinds, needs = ''] = l.split(' | '); return { idea, kinds: kinds.trim().split(' '), needs: needs.trim().split(' ').filter(Boolean).map(n => n === 'rain' ? 'weather' : n) } })
-for (const [list, least] of [['practice', 30], ['aside', 30]]) test(`${list}: every idea gets a starter that would do, its needs by name, player, camera, screens and sound`, async () => {
+/// The rows of a list: idea | starters that would do | needs that the plan must name | needs that would be a misunderstanding.
+const rows = f => text('tools/agent/test/ideas/' + f + '.txt').split('\n').filter(l => l && !l.startsWith('#')).map(l => { const [idea, kinds, needs = '', not = ''] = l.split(/\s*\|\s*/); return { not: not.trim().split(' ').filter(n => NEEDS[n]), idea, kinds: kinds.trim().split(' '), needs: needs.trim().split(' ').filter(Boolean).map(n => n === 'rain' ? 'weather' : n) } })
+for (const [list, least] of [['practice', 67], ['aside', 30]]) test(`${list}: every idea gets a starter that would do, its needs by name, player, camera, screens and sound`, async () => {
   const all = rows(list); assert.equal(all.length, least)
   for (const r of all) {
     const p = plan(r.idea), a = answer(r.idea, { ops: OPS, feel: p.hits, skip: p.omit, kind: p.kind }), said = await ask({ topic: r.idea })
     assert.equal(said, a.text, r.idea); assert.ok(r.kinds.includes(a.kind), `${r.idea}: ${a.kind}, not ${r.kinds}`)
     for (const n of r.needs) { assert.ok(NEEDS[n], `no need is called ${n}`); assert.ok(a.needs.includes(n), `${r.idea}: ${n} is lost`) }
+    if (list === 'practice') for (const n of r.not) assert.ok(!a.needs.includes(n), `${r.idea}: ${n} is a misunderstanding`)
     for (const line of ['Suggested starter  --kind ' + a.kind, 'Player: ', 'Camera: ', 'Screens: ', 'Sound: ', 'Order of work', 'k is the `kit.Kit`']) assert.ok(('\n' + said).includes('\n' + line), `${r.idea}: ${line}`)
     assert.ok(said.length <= LIMIT, `${r.idea}: ${said.length}`); assert.doesNotMatch(said, /undefined|null|NAME|SCENE|\[object/)
   }
+})
+// Written before the rules they were counted with, so not all are right: what was reached once stays.
+for (const [list, ...least] of [['fifty', 50, 49, 50, 49], ['fresh', 48, 42, 47, 38]]) test(`${list}: as many ideas are understood as on the day they were counted`, () => {
+  const got = [0, 0, 0, 0], all = rows(list); assert.equal(all.length, 50)
+  for (const r of all) {
+    const p = plan(r.idea), a = answer(r.idea, { ops: OPS, feel: p.hits, skip: p.omit, kind: p.kind }); assert.ok(a.text.length <= LIMIT, `${r.idea}: ${a.text.length}`); assert.ok(a.left.length <= 3, r.idea)
+    // Enemies and what comes after you are one text.
+    const own = [r.kinds.includes(a.kind), r.needs.every(n => a.needs.includes(n) || n === 'chase' && a.needs.includes('enemies')), !r.not.some(n => a.needs.includes(n))]
+    for (const [i, ok] of [...own, own.every(Boolean)].entries()) got[i] += ok
+  }
+  for (const [i, n] of got.entries()) assert.ok(n >= least[i], `${got}, not ${least}`)
+})
+test('deeds before things, neighbours before single words, and no noise among what was not understood', () => {
+  const kind = i => answer(i).kind, needs = i => understand(i).needs.map(n => n.id)
+  assert.equal(kind('ski through the woods and collect fish'), 'third'); assert.equal(kind('a boat that collects fish'), 'boat'); assert.equal(kind('a fox looks for a boat'), 'third')
+  assert.ok(needs('play the piano keys').includes('instrument') && !needs('play the piano keys').includes('puzzle')); assert.ok(!needs('a fish tank to look at').includes('vehicle')); assert.ok(needs('a tank drives through mud').includes('vehicle'))
+  assert.ok(!needs('tall trees and nothing else').includes('talk')); assert.ok(needs('you must not wake the guard').includes('stealth')); assert.ok(!understand('no guards please, a calm garden').needs.some(n => n.id === 'stealth'))
+  assert.deepEqual(understand('run home and bring the bigger zorgle quietly below the wibbet').left.sort(), ['wibbet', 'zorgle'])
+  for (const [k, ids, names] of KNOWN) { assert.ok(STARTERS[k], k); for (const n of ids.split(' ')) assert.ok(NEEDS[n], `${names}: ${n}`) }
 })
 test('what an idea rules out is left out, and what nobody knows is said by name', () => {
   assert.deepEqual(read('a race, but no guns and without blood').no.flat().map(x => x.w), ['guns', 'blood'])
@@ -34,6 +55,16 @@ test('what an idea rules out is left out, and what nobody knows is said by name'
   assert.match(answer('you are a dragon over a village').text, /cast\.creature\("dragon"/)
   assert.doesNotMatch(answer('you are a dragon in a pixel art maze').text, /cast\.|kit\.Hero|bones character/); assert.equal(answer('guess the flag').kind, 'click')
   for (const [a, b] of [['puppies', 'puppy'], ['racing', 'race'], ['zombies', 'zombie'], ['hopping', 'hop']]) assert.equal(stem(a), stem(b))
+})
+test('a plan with --empty names places that the empty game has', () => {
+  const ops = { new: { args: { empty: {} } } }
+  for (const kind of Object.keys(STARTERS)) {
+    const files = Object.fromEntries(blank('my_game', kind)), code = Object.entries(files).filter(([f]) => f.endsWith('.blood')).map(([, t]) => t).join('\n'), said = answer('gather things before the clock runs out', { ops, kind }).text
+    const [player, camera, place] = [/^Player: .*/m, /^Camera: .*/m, /^2\. The place: .*/m].map(r => r.exec(said)[0])
+    for (const [, type, name] of (player + camera).matchAll(/`(Game|Round|Land)\.(\w+)`/g)) assert.match(code, new RegExp(`fn ${type}\\.${name}\\b|fn ${name}\\(mut \\w: ${type}\\b|fn tick\\(mut r: ${type}\\b|^    ${name}: `, 'm'), `${kind}: ${type}.${name}`)
+    for (const [f] of place.matchAll(/assets\/\w+\.scene|\w+\.blood/g)) assert.ok(files[f], `${kind}: ${f}`)
+    for (const [, name] of place.matchAll(/`([A-Z]+)`/g)) assert.match(code, new RegExp(`const ${name}\\b`), `${kind}: ${name}`)
+  }
 })
 test('a plan names --empty only where it exists', () => {
   const now = answer('a knight in a castle', { ops: { new: { args: { empty: {} } } } }).text, before = answer('a knight in a castle').text
@@ -70,7 +101,7 @@ test('every call, type and field that a plan can name exists and takes as many a
     for (const m of code.matchAll(/(?<![\w."/-])([a-z]\w*(?:\.\w+)+)\s*(\(|\{)?/g)) {
       if ((code.slice(0, m.index).split('"').length - 1) % 2) continue
       const path = m[1].split('.'), args = m[2] ? inside(code, m.index + m[0].length - 1) : null
-      if (path[0] === 'math' || /\.(png|ogg|wav|qoa|scene|blood|film|md|mjs)$/.test(m[1])) continue
+      if (path[0] === 'math' || path[0] === 'glide' || /\.(png|ogg|wav|qoa|scene|blood|film|md|mjs)$/.test(m[1])) continue
       const isPkg = api(path[0]) && !(OF[path[0]]), whole = isPkg && find(m[1])
       let fn = whole, own = 0
       if (!isPkg) {
