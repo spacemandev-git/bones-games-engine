@@ -103,8 +103,14 @@ fn Builder.copies(mut b: Builder, l: Line) needs { std.tasks.Tasks } fails { Bad
     let v = l.verb
     if l.body.len() == 0 { fail fault(l.no, "`${v}` needs indented lines below it") }
     let a = b.args(l)?
-    if v == "group" {
+    if v == "group" || v == "stack" || v == "blocks" {
         if b.in_clay { fail fault(l.no, "a blob cannot hold groups") }
+        let gap = if v == "stack" { a.key("gap", b.layer)? } else { 0.0 }
+        let dir = math.Vec3.Y
+        if v == "stack" { if a.word("to") is .Some(w) {
+            dir = side_dir(w)
+            if dir.length_sq() < 0.5 { fail fault(l.no, "a stack grows to the top, bottom, left, right, front or back, not `${w}`") }
+        } }
         let i = b.empty(l.name, mut a)?
         if a.word("mat") is .Some(m) {
             if b.finish_of(m) is .None { fail fault(l.no, "there is no material `${m}`${meant(m, finish_names())}") }
@@ -113,7 +119,13 @@ fn Builder.copies(mut b: Builder, l: Line) needs { std.tasks.Tasks } fails { Bad
         if a.word("color") is .Some(c) { b.tone = .Some(c.clone()) }
         a.finish()?
         b.parent = i.to_i32()
-        b.run(l.body)
+        if v == "stack" { b.stack(l.body, dir, gap) } else if v == "blocks" {
+            let soft = b.soft
+            b.soft = 0.0
+            b.run(l.body)
+            b.soft = soft
+            b.fuse(i.to_u64() + 1)
+        } else { b.run(l.body) }
         return
     }
     if v == "mirror" {
@@ -144,7 +156,13 @@ fn Builder.copies(mut b: Builder, l: Line) needs { std.tasks.Tasks } fails { Bad
     let n = count.to_u32()
     if v == "repeat" {
         a.finish()?
-        for i in 0..n { b.once(l, math.Transform.IDENTITY, "_${i}", [(l.name.clone(), i.to_f32() + from)]) }
+        let pile = std.mem.take(mut b.pile)
+        for i in 0..n {
+            let first = b.kit.parts.len()
+            b.once(l, math.Transform.IDENTITY, "_${i}", [(l.name.clone(), i.to_f32() + from)])
+            if pile is .Some(q) { pile = .Some(b.lay(q, first)) }
+        }
+        if pile is .Some(q) { b.pile = .Some(q) }
         return
     }
     if v == "ring" {
@@ -228,6 +246,136 @@ fn Builder.copies(mut b: Builder, l: Line) needs { std.tasks.Tasks } fails { Bad
     for i in 0..spots.len() {
         let q = math.Quat.from_rotation_arc(math.Vec3.Y, spots[i].1).mul(math.Quat.from_rotation_y(hash3(i.to_i32(), 4, 7, seed) * std.f32.PI))
         b.once(l, g.mul(math.Transform.from_rotation_translation(q, spots[i].0)), "_${i}", [(l.name.clone(), i.to_f32())])
+    }
+}
+
+/// Runs the lines of a stack, each a layer on the one before. Each round of a `repeat` is a layer of its own.
+fn Builder.stack(mut b: Builder, lines: [Line], dir: math.Vec3, gap: f32) needs { std.tasks.Tasks } {
+    let outer = std.mem.take(mut b.pile)
+    // A stack in a scaled group has scaled gaps.
+    let way = b.here().transform_vector3(dir)
+    let q = Pile { dir: way.normalize_or_zero(), gap: gap * way.length(), top: .None }
+    let i: u64 = 0
+    while i < lines.len() {
+        let end = i + 1
+        while end < lines.len() && lines[end].verb == "else" { end += 1 }
+        let first = b.kit.parts.len()
+        if lines[i].verb == "repeat" {
+            b.pile = .Some(q)
+            b.run(lines[i..end])
+            if b.pile is .Some(r) { q = r }
+            b.pile = .None
+        } else {
+            b.run(lines[i..end])
+            q = b.lay(q, first)
+        }
+        i = end
+    }
+    b.pile = move outer
+}
+/// Moves the parts from `first` on so that they lie on the stack, and gives the stack with them on it.
+fn Builder.lay(mut b: Builder, q: Pile, first: u64) -> Pile {
+    let back = b.pre.inverse()
+    let (lo, hi) = (std.f32.MAX, -std.f32.MAX)
+    for i in first..b.kit.parts.len() {
+        let m = back.mul(b.frame[i])
+        for p in b.kit.parts[i].body.p {
+            let h = m.transform_point3(p).dot(q.dir)
+            lo = fmin(lo, h)
+            hi = fmax(hi, h)
+        }
+    }
+    if lo > hi { return q }
+    // The first layer stays where its line puts it.
+    let .Some(top) = q.top else { return Pile { top: .Some(hi), ..q } }
+    let up = q.dir.scale(top + q.gap - lo)
+    let move_ = b.pre.transform_vector3(up)
+    let down = b.pre.transform_vector3(q.dir.scale(-q.gap))
+    for i in first..b.kit.parts.len() {
+        b.logic[i].translation = b.logic[i].translation.add(up)
+        b.frame[i].translation = b.frame[i].translation.add(move_)
+        let on = b.kit.parts[i].parent
+        // Parts that ride on another of this layer go with it.
+        if on < first.to_i32() { b.kit.parts[i].place = if on >= 0 { b.frame[on.to_u64()].inverse().mul(b.frame[i]) } else { b.frame[i] } }
+        if b.kit.parts[i].lift.length_sq() == 0.0 { b.kit.parts[i].lift = down }
+    }
+    Pile { top: .Some(hi + top + q.gap - lo), ..q }
+}
+/// Makes one body of all blocks from part `first` on that share a whole face, and drops those faces. A block that shares none stays a part
+/// of its own, so that `check` still finds one that floats.
+fn Builder.fuse(mut b: Builder, first: u64) {
+    let all = Solid {}
+    let owner: Vec<u64> = []
+    for i in first..b.kit.parts.len() {
+        let part = b.kit.parts[i]
+        if part.skinned || part.body.faces() == 0 { continue }
+        let s = part.body.clone()
+        s.transform(b.frame[i])
+        for _f in 0..s.faces() { owner.push(i) }
+        all.append(s)
+    }
+    if owner.len() == 0 { return }
+    let box = all.bounds()
+    let grain = fmax(box.max.sub(box.min).length() * 0.00001, 0.0000001)
+    // Places that differ by a rounding error are one: along each axis, a number for every value that stands apart.
+    let line: Vec<Vec<u32>> = []
+    for a in 0..3u32 {
+        let v = [(axis_of(all.p[i], a), i) for i in 0..all.p.len()]
+        v.sort_by() { x, y => if x.0 < y.0 { .Less } else if x.0 > y.0 { .Greater } else { .Equal } }
+        let to: Vec<u32> = Vec.filled(v.len(), 0u32)
+        let n: u32 = 0
+        for i in 1..v.len() {
+            if v[i].0 - v[i - 1].0 > grain { n += 1 }
+            to[v[i].1] = n
+        }
+        line.push(move to)
+    }
+    let spots = Keys.new(all.p.len())
+    let spot = [spots.entry((hash64(pair(line[0][i], line[1][i])) ^ hash64(line[2][i].to_u64() ^ 0x5555555555)) & 0x7fffffffffffffff, i.to_u32()) for i in 0..all.p.len()]
+    let faces = Keys.new(all.faces())
+    let gone = Vec.filled(all.faces(), false)
+    let up = [i for i in 0..b.kit.parts.len()]
+    for f in 0..all.faces() {
+        // Blocks of two shades keep the faces between them, else their shades would run into each other.
+        let v = [pair(spot[c.to_u64()], if all.tint.len() > 0 { all.tint[c.to_u64()].x.to_bits() } else { 0 }) for c in all.face(f)]
+        v.sort()
+        let key: u64 = v.len()
+        for c in v { key = hash64(key ^ c) }
+        key = key & 0x7fffffffffffffff
+        let was = faces.find(key)
+        if was == NONE || all.normal(was.to_u64()).dot(all.normal(f)) > -0.99 || owner[was.to_u64()] == owner[f] {
+            faces.put(key, f.to_u32())
+            continue
+        }
+        gone[f] = true
+        gone[was.to_u64()] = true
+        faces.put(key, NONE)
+        let (x, y) = (root(up, owner[f]), root(up, owner[was.to_u64()]))
+        up[std.num.max(x, y)] = std.num.min(x, y)
+    }
+    for i in first..b.kit.parts.len() {
+        if root(up, i) != i { continue }
+        let mates = [j for j in i + 1..b.kit.parts.len() if root(up, j) == i]
+        if mates.len() == 0 { continue }
+        let s = Solid {}
+        let own = Keys.new(all.p.len())
+        if all.tint.len() > 0 { s.full_tint() }
+        for f in 0..all.faces() {
+            if gone[f] || root(up, owner[f]) != i { continue }
+            let v: Vec<u32> = []
+            for c in all.face(f) {
+                let at = own.entry(spot[c.to_u64()].to_u64(), s.p.len().to_u32())
+                if at.to_u64() == s.p.len() {
+                    s.p.push(all.p[c.to_u64()])
+                    if all.tint.len() > 0 { s.tint.push(all.tint[c.to_u64()]) }
+                }
+                v.push(at)
+            }
+            s.add(v, all.mat[f])
+        }
+        s.transform(b.frame[i].inverse())
+        b.kit.parts[i].body = move s
+        for j in mates { b.kit.parts[j].body = Solid {} }
     }
 }
 
