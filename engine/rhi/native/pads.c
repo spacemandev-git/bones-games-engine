@@ -1,5 +1,5 @@
 // Gamepads, joysticks and wheels: eight places. A device that comes back finds the place it had. web/host.js does the same with the same numbers.
-#include "bones_host.h"
+#include "bones_plat.h"
 #include <SDL3/SDL.h>
 #include <math.h>
 #include <string.h>

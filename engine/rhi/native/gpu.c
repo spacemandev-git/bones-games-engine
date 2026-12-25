@@ -1,12 +1,20 @@
-#include "bones_host.h"
-#include <SDL3/SDL.h>
+// The graphics card behind `rhi.Host`, with wgpu-native. web/host.js does the same with WebGPU: a call added to one is added to both.
+#include <webgpu/webgpu.h>
+#include <webgpu/wgpu.h>
 #include <stdarg.h>
+#include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #ifdef __GLIBC__
 #include <unistd.h>
 #endif
+
+// From the platform's side, see bones_plat.h there. The two know each other only by these.
+void bones_plat_card(int32_t (*open)(uint32_t, void *, void *, uint32_t, uint32_t), void (*resize)(uint32_t, uint32_t), void (*size)(uint32_t *, uint32_t *), int (*lost)(void), void (*present)(void));
+void bones_plat_rest(uint32_t us), bones_link_start(uint32_t pipelines, int drawn); double bones_plat_now_ms(void);
+void bones_fail(const char *fmt, ...);
 
 // An id is a slot, and above it (bit 20 to 30) how often the slot was used before, so that a freed id does not reach what came after it.
 // Bit 31 marks the default view of a texture.
@@ -86,7 +94,7 @@ static int tells_loss(WGPUStringView m) { static const char w[] = "device is los
 static void on_err(WGPUDevice const *d, WGPUErrorType t, WGPUStringView m, void *u, void *v) { if (!lost && tells_loss(m)) on_lost(d, 0, sv("device lost", 11), u, v); if (lost) { errcount++; return; } if (in_try) { if (!trying) { if ((trying = calloc(1, m.length + 1))) memcpy(trying, m.data, m.length); } return; } bones_fail("%.*s", (int)m.length, m.data); }
 
 // On Linux only Vulkan will do: OpenGL cannot draw what the engine asks for, and offered in its place it would only hide what is missing.
-WGPUInstance bones_gpu_instance(void) { if (I) return I;
+static WGPUInstance instance(void) { if (I) return I;
 #if defined(__linux__)
   WGPUInstanceExtras x = { .chain = { .sType = (WGPUSType)WGPUSType_InstanceExtras }, .backends = WGPUInstanceBackend_Vulkan }; WGPUInstanceDescriptor d = { .nextInChain = &x.chain }; return I = wgpuCreateInstance(&d); }
 #elif defined(_WIN32)
@@ -109,8 +117,8 @@ static uint32_t fit(uint32_t v) { return v < 1 ? 1 : v > lim.maxTextureDimension
 // This handler is newer than the driver's, so it comes first, and it ends the program there.
 static void leave(int status, void *u) { (void)u; fflush(NULL); _exit(status); }
 #endif
-int32_t bones_gpu_start(WGPUInstance inst, WGPUSurface surf, uint32_t w, uint32_t h) {
-  if (D) return 0; I = inst; S = surf; SF = WGPUTextureFormat_BGRA8Unorm;
+static int32_t start(WGPUSurface surf, uint32_t w, uint32_t h) {
+  if (D) return 0; S = surf; SF = WGPUTextureFormat_BGRA8Unorm;
   // A game that is only simulated needs no graphics card, nor a driver: every call then answers quietly with nothing.
   const char *draw = getenv("BONES_DRAW"); if (!S && draw && !strcmp(draw, "0")) { W = w; H = h; return 0; }
   WGPURequestAdapterOptions o = { .compatibleSurface = S, .powerPreference = WGPUPowerPreference_HighPerformance, .featureLevel = WGPUFeatureLevel_Core };
@@ -141,6 +149,16 @@ int32_t bones_gpu_start(WGPUInstance inst, WGPUSurface surf, uint32_t w, uint32_
   if (has_ts) { WGPUQuerySetDescriptor q = { .type = WGPUQueryType_Timestamp, .count = slots * 2 }; qs = wgpuDeviceCreateQuerySet(D, &q);
     WGPUBufferDescriptor b = { .usage = WGPUBufferUsage_QueryResolve | WGPUBufferUsage_CopySrc, .size = slots * 256 }; qres = wgpuDeviceCreateBuffer(D, &b); b.usage = WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst; qmap = wgpuDeviceCreateBuffer(D, &b); }
   return 0; }
+// Opens the card for a window, or without one (kind 0): 1 a Metal layer, 2 Windows (instance and window), 3 Wayland (display and surface), 4 X11 (display and the window's number).
+static int32_t open_card(uint32_t kind, void *display, void *window, uint32_t w, uint32_t h) {
+  WGPUInstance i = instance(); if (!kind) return start(NULL, w, h);
+  if (!wgpuInstanceEnumerateAdapters(i, NULL, NULL)) return -1; // asked for a surface now, wgpu would end the program
+  WGPUSurfaceSourceMetalLayer me = { .chain = { .sType = WGPUSType_SurfaceSourceMetalLayer }, .layer = window };
+  WGPUSurfaceSourceWindowsHWND hw = { .chain = { .sType = WGPUSType_SurfaceSourceWindowsHWND }, .hinstance = display, .hwnd = window };
+  WGPUSurfaceSourceWaylandSurface wl = { .chain = { .sType = WGPUSType_SurfaceSourceWaylandSurface }, .display = display, .surface = window };
+  WGPUSurfaceSourceXlibWindow xl = { .chain = { .sType = WGPUSType_SurfaceSourceXlibWindow }, .display = display, .window = (uint64_t)(uintptr_t)window };
+  const WGPUChainedStruct *of[] = { &me.chain, &hw.chain, &wl.chain, &xl.chain }; WGPUSurfaceDescriptor d = { .nextInChain = (void *)of[(kind - 1) & 3] }; WGPUSurface s = wgpuInstanceCreateSurface(i, &d);
+  if (!s) { fprintf(stderr, "[bones] window: the GPU cannot draw into it\n"); return -12; } return start(s, w, h); }
 // A size of nothing (a window rolled up) keeps the last one.
 void bones_gpu_resize(uint32_t w, uint32_t h) { if (!D || !w || !h || (fit(w) == W && fit(h) == H)) return; W = fit(w); H = fit(h); config_surface(); make_target(); }
 void bones_gpu_size(uint32_t *w, uint32_t *h) { *w = W ? W : 1; *h = H ? H : 1; }
@@ -155,10 +173,10 @@ enum { WAIT_MS = 120000 };
 static uint64_t marks, reached;
 static void on_mark(WGPUQueueWorkDoneStatus s, WGPUStringView m, void *u, void *v) { uint64_t k = (uint64_t)(uintptr_t)u; if (k > reached) reached = k; }
 static void mark(void) { wgpuQueueOnSubmittedWorkDone(Q, (WGPUQueueWorkDoneCallbackInfo){ .mode = WGPUCallbackMode_AllowSpontaneous, .callback = on_mark, .userdata1 = (void *)(uintptr_t)++marks }); }
-static void poll_gpu(int wait) { static uint64_t seen, since; for (;;) { wgpuDevicePoll(D, 0, NULL); if (lost) return; uint64_t t = SDL_GetTicks();
+static void poll_gpu(int wait) { static uint64_t seen, since; for (;;) { wgpuDevicePoll(D, 0, NULL); if (lost) return; uint64_t t = (uint64_t)bones_plat_now_ms();
     if (reached != seen || reached == marks) { seen = reached; since = t; }
     else if (t - since > WAIT_MS) { fprintf(stderr, "[bones gpu] the GPU has finished nothing for %d seconds: its driver has stopped. The game ends here. On Linux `journalctl -k` may say why.\n", WAIT_MS / 1000); fflush(NULL); _Exit(1); }
-    if (!wait || reached == marks) return; SDL_DelayNS(50000); } }
+    if (!wait || reached == marks) return; bones_plat_rest(50); } }
 static void read_timers(void);
 // BONES_COUNT=600 writes every 600 frames how many objects of each kind are alive: numbers that keep growing are a leak.
 static void count_objects(void) { static uint32_t every = ~0u; if (every == ~0u) { const char *e = getenv("BONES_COUNT"); every = e ? (uint32_t)atoi(e) : 0; } if (!every || presents % every) return; char o[200]; size_t k = 0; static const char *name[] = { "", "buffers", "textures", "views", "samplers", "shaders", "layouts", "groups", "pipelines", "traced meshes", "traced scenes" };
@@ -418,3 +436,5 @@ int32_t bones_gpu_read_poll(uint32_t t, uint32_t wait, uint8_t *o, size_t n) { i
 void bones_gpu_write_buffer_f32(uint32_t b, uint32_t off, const float *p, size_t n) { bones_gpu_write_buffer(b, off, (const uint8_t *)p, n * 4); }
 void bones_gpu_write_buffer_u32(uint32_t b, uint32_t off, const uint32_t *p, size_t n) { bones_gpu_write_buffer(b, off, (const uint8_t *)p, n * 4); }
 void bones_gpu_write_texture_f32(uint32_t t, const uint32_t *r, size_t rn, const float *p, size_t n) { bones_gpu_write_texture(t, r, rn, (const uint8_t *)p, n * 4); }
+// Before anything opens a window, so that the platform has a card to open it for.
+__attribute__((constructor)) static void hand_over(void) { bones_plat_card(open_card, bones_gpu_resize, bones_gpu_size, bones_gpu_lost, bones_gpu_present); }
