@@ -5,7 +5,7 @@
 ## start
 packages: kit
 about: a new game, and the loop of making it
-New game: `bones new NAME --kind third` copies a small complete game; `bones help new` lists the kinds (`bones new NAME` alone gives the bare starter). It holds a `kit.Kit` (window, sky, camera,
+New game: `bones new NAME --kind third` copies a small complete game; `bones help new` lists the kinds (`bones new NAME` alone gives the bare starter). For an idea of your own add `--empty`: the same kind with nothing in it yet, short enough to read whole. It holds a `kit.Kit` (window, sky, camera,
 input, sound, menus) and a `kit.Level` read from `assets/NAME.scene`.
 1. Change the world in the scene file (`bones guide scenes`); a running game follows it.
 2. Change the rules in `NAME.blood`: `step` runs 60 times a second, `hud` draws the interface.

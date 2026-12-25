@@ -19,6 +19,7 @@ Stop games with the version that started them before upgrading. Cleanup leaves o
 The offline phrase list lives in [the Bones skill](../skills/bones/references/gameplay.md). Use the player's intent to resolve ambiguity or missing matches.
 
 `tools/bones new NAME --idea "..."` picks a matching starter, falling back to the bare starter. An explicit `--kind` takes precedence.
+`--empty` gives the same kind without the starter's own game: wired, running and winnable, with a main file of about 90 to 170 lines whose head says where rules, things, screens and tests go. For an idea that is not one of the starters.
 For `side`, the generator adjusts early and late jump windows independently. For `tiles`, it adjusts dash hit stop. Both recognise requests to disable shake.
 Starters with a sun can adjust shadow softness, contact shadows, ambient occlusion, roof darkening and screen reflections. For example, `tools/bones new museum --idea "first person, soft shadows, contact shadows, no ambient occlusion"`.
 For a baked room use `tools/bones guide lighting --short`. The `scene` tool accepts `do: "bake"` with `what`, `save` and optional `center`, `spacing`, `cascades`. Bake after building the actual level.
