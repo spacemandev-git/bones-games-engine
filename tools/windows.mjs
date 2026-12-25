@@ -14,7 +14,7 @@ if (process.platform === 'win32') {
   const starter = (cmd, cwd = '.') => {
     const f = isAbsolute(cmd) ? cmd : resolve(String(cwd), cmd)
     // Straight to the compiler: names of tests hold signs that a shell would have to be told about, and tools/blood has no slots to count here.
-    if (/(^|[\\/])tools[\\/]blood$/.test(cmd)) return ['blood']
+    if (f === join(import.meta.dirname, 'blood') && first(f) === 'sh') return ['blood']
     if (/^(\/usr)?\/bin\/(sh|bash|env)$/.test(cmd)) return [cmd.split('/').pop()]
     if (!/[\\/]/.test(cmd) || /\.(exe|com)$/i.test(cmd) || existsSync(f + '.exe') || !existsSync(f)) return [cmd]
     const by = first(f); return by ? [by === 'node' ? process.execPath : by, f.replaceAll('\\', '/')] : [cmd] }
