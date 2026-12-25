@@ -9,6 +9,8 @@ namespace rhi
     pub id: u32 = 0
     /// Fingerprints of the entry points that call `bones_weigh`: what they draw into a scene may be averaged by its weight. More than eight count as if they did not.
     pub weighs: [u32; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    /// Its text names `bones_scene_color` below the prelude. See `Caps.reads_scene`.
+    pub reads: bool = false
 }
 @derive(Copy, Eq) pub struct Layout {
     pub id: u32 = 0
@@ -223,7 +225,7 @@ pub fn sampler(d: SamplerDesc) -> Sampler needs { Host } {
     Sampler { id: Host.sampler([w, w, w, l, l, flag(d.mip_linear), d.compare.code(), d.aniso, zero.to_bits(), d.lod_max.to_bits()]) }
 }
 /// Compiles WGSL. Errors go to `take_error`.
-pub fn shader(wgsl: str) -> Shader needs { Host } { Shader { id: Host.shader(wgsl), weighs: weighing(wgsl) } }
+pub fn shader(wgsl: str) -> Shader needs { Host } { Shader { id: Host.shader(wgsl), weighs: weighing(wgsl), reads: reads_scene(wgsl) } }
 /// Parts of a shader between a line `//#more` and a line `//#end` are left out until somebody calls this, once and for all. A large branch slows a
 /// shader even where it is never taken. Pipelines made before are made again when they are next used, which can cost a hitch: call it early if you can.
 pub fn more() needs { Host } { Host.more() }
@@ -233,7 +235,7 @@ pub fn part(name: str) needs { Host } { Host.part(name) }
 @derive(Eq) pub enum ShaderState { Pending, Ready, Failed { why: str } }
 /// Compiles WGSL written by someone else: mistakes do not reach `take_error`, they are answered by `shader_state`.
 /// Do not build pipelines from it before it is `Ready`.
-pub fn try_shader(wgsl: str) -> Shader needs { Host } { Shader { id: Host.try_shader(wgsl), weighs: weighing(wgsl) } }
+pub fn try_shader(wgsl: str) -> Shader needs { Host } { Shader { id: Host.try_shader(wgsl), weighs: weighing(wgsl), reads: reads_scene(wgsl) } }
 /// `Pending` lasts a frame or two in browsers. Messages hold `wgsl:LINE:COLUMN`.
 pub fn shader_state(s: Shader) -> ShaderState needs { Host } {
     let v: Vec<u8> = Vec.filled(4096, 0u8)
@@ -350,6 +352,8 @@ pub fn pipeline(d: PipelineDesc) -> Pipeline needs { Host } {
     for l in d.layouts { w.push(l.id) }
     for v in [d.topology.code(), d.cull.code(), 0, d.depth_format.code, flag(d.depth_write), d.depth_cmp.code(), i32_bits(d.depth_bias), d.depth_slope.to_bits(), d.samples, flag(d.alpha_to_coverage), d.targets.len().to_u32()] { w.push(v) }
     let scene = d.samples > 1 && d.layouts.len() > 0 && d.layouts[0].scene && d.targets.len() > 0 && d.targets[0].format.code == Format.RGBA16F.code
+    // What draws into the scene reads it in the late pass, and that is known from what is recorded there.
+    if d.fs.reads && !scene { Host.heed(0, 1) }
     for i in 0..d.targets.len() {
         let t = if scene && i == 0 { in_scene(d.targets[0], d.fs.weighs_in(d.fs_entry)) } else { d.targets[i] }
         let covers = if scene && i == 0 && d.alpha_to_coverage && t.mask & 8 != 0 { COVERS } else { 0 }
@@ -370,6 +374,7 @@ pub fn pipeline(d: PipelineDesc) -> Pipeline needs { Host } {
 /// Creates a compute pipeline from the function `entry`. No layouts: WebGPU derives them, see `auto_layout`.
 pub fn compute(s: Shader, entry: str, layouts: [Layout]) -> Pipeline needs { Host } {
     let w: Vec<u32> = [l.id for l in layouts]
+    if s.reads { Host.heed(0, 1) }
     Pipeline { id: Host.compute_pipeline(s.id, w, entry) }
 }
 
@@ -408,14 +413,19 @@ pub fn destroy_pipeline(p: Pipeline) needs { Host } { Host.destroy(8, p.id) }
     pub plain_scene: bool = false
     /// Some pipeline with `alpha_to_coverage` draws into the scene of a `gfx.Frame`, and leaves its cover in alpha.
     pub cover_scene: bool = false
+    /// Something may read the finished scene of a `gfx.Frame` outside its late pass: a shader of a pass after or before the scene, or a group, view or copy made of
+    /// `Frame.scene_color`. The scene is then always there to be read, whatever else could be spared.
+    pub reads_scene: bool = false
 }
 /// Whether textures of this format can be made here.
 pub fn Caps.holds(c: Caps, f: Format) -> bool { if f.code < 40 { true } else if f.code < 49 { c.bc } else if f.code < 55 { c.astc } else { c.etc2 } }
+/// `Caps.reads_scene` from now on also tells of groups, views and copies made of `t`, or no longer.
+pub fn heed(t: Texture, on: bool) needs { Host } { if t.id != 0 { Host.heed(t.id, flag(on)) } }
 /// What this GPU can do.
 pub fn caps() -> Caps needs { Host } {
-    let v: Vec<u32> = Vec.filled(18, 0u32)
+    let v: Vec<u32> = Vec.filled(19, 0u32)
     let _ = Host.caps(mut v)
-    Caps { timestamps: v[1] != 0, max_texture: v[2], storage_buffers: v[3], max_storage_bytes: v[4], uniform_align: v[5], float32_filter: v[7] != 0, bc: v[8] != 0, storage_textures: v[9], sampled_textures: v[10], rays: v[12] != 0, astc: v[13] != 0, etc2: v[14] != 0, compute: v[15] == 0, plain_scene: v[16] != 0, cover_scene: v[17] != 0 }
+    Caps { timestamps: v[1] != 0, max_texture: v[2], storage_buffers: v[3], max_storage_bytes: v[4], uniform_align: v[5], float32_filter: v[7] != 0, bc: v[8] != 0, storage_textures: v[9], sampled_textures: v[10], rays: v[12] != 0, astc: v[13] != 0, etc2: v[14] != 0, compute: v[15] == 0, plain_scene: v[16] != 0, cover_scene: v[17] != 0, reads_scene: v[18] != 0 }
 }
 /// Whether this run was started to look through its models (`BONES_MODELS=1`, as `bones preflight` does), and a line about one of them.
 pub fn noting() -> bool needs { Host } { Host.note("") != 0 }
