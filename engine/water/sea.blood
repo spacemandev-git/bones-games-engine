@@ -47,24 +47,21 @@ pub struct Sea {
     grid: Grid
     /// Does `grid` hold the waves of `time`?
     fresh: bool = false
-    /// So many more ticks work out the waves. Every question sets it to `AWAKE`; at 0 nobody has asked for a while, and the sea rests.
-    awake: std.sync.Atomic<u32>
+    /// Nothing floats here: `tick` works out no waves, and a question costs as much as a tick. The answers are the same.
+    pub rests: bool = false
 }
-const AWAKE: u32 = 120
 
 /// The waves of one moment.
 priv struct Grid {
     /// Per cascade three packed transforms (height + i east, south + i rise, east' + i south'), re and im planes.
     freq: Vec<Vec<f32>>
     /// The transforms done, three for each cascade in turn.
-    field: Vec<Lines>
+    field: Vec<Vec<f32>>
 }
-/// One transform, and the room to work it out.
-priv struct Lines { out: Vec<f32>, mid: Vec<f32>, a: Vec<f32>, b: Vec<f32> }
 fn Grid.new() -> Grid {
     Grid {
         freq: [Vec.filled(M * M * 6, 0.0f32) for _c in 0..CPU_CASCADES]
-        field: [Lines { out: Vec.filled(M * M * 2, 0.0f32), mid: Vec.filled(M * M * 2, 0.0f32), a: Vec.filled(M * 16, 0.0f32), b: Vec.filled(M * 16, 0.0f32) } for _c in 0..CPU_CASCADES * 3]
+        field: [Vec.filled(M * M * 2, 0.0f32) for _c in 0..CPU_CASCADES * 3]
     }
 }
 
@@ -99,7 +96,6 @@ pub fn Sea.new(weather: Weather, seed: u32, level: f32) -> Sea {
         shore: Shore.none()
         twiddle: tw
         grid: Grid.new()
-        awake: std.sync.Atomic.new(AWAKE)
     }
     s.set_weather(weather)
     s.tick(0.0)
@@ -132,21 +128,22 @@ fn loop_part(t: f64) -> f32 {
     let q = t / LOOP
     (q - q.floor()).to_f32()
 }
-/// Computes the waves at time `t` in seconds. The result depends on `t` alone, not on earlier ticks. A sea that nobody has asked anything
-/// for two seconds of ticks rests: the first question then costs as much as a tick, and changes no answer.
+/// Computes the waves at time `t` in seconds. The result depends on `t` alone, not on earlier ticks.
 pub fn Sea.tick(mut s: Sea, t: f64) {
     s.time = t
-    let left = s.awake.load(.Relaxed)
-    s.fresh = left > 0
-    if !s.fresh { return }
-    s.awake.store(left - 1, .Relaxed)
+    s.fresh = false
+    if !s.rests { s.wake() }
+}
+/// Works out the waves of now, if they are not there yet.
+fn Sea.wake(mut s: Sea) {
+    if s.fresh { return }
     let grid = std.mem.replace(mut s.grid, Grid { freq: [], field: [] })
     s.fill(mut grid)
     s.grid = grid
+    s.fresh = true
 }
 /// Answers a question from the waves of now.
-fn Sea.ask<T>(s: Sea, f: ([Lines]) -> T) -> T {
-    if s.awake.load(.Relaxed) != AWAKE { s.awake.store(AWAKE, .Relaxed) }
+fn Sea.ask<T>(s: Sea, f: ([Vec<f32>]) -> T) -> T {
     if s.fresh { return f(s.grid.field) }
     let grid = Grid.new()
     s.fill(mut grid)
@@ -187,29 +184,32 @@ fn Sea.fill(s: Sea, mut g: Grid) {
     f[o + M * M + j] = br - ai
 }
 /// Inverse 2D transform of M x M complex numbers, eight lines at a time. The result is indexed [x * M + z].
-@overflow(wrap) fn transform(src: [f32], tw: [f32], mut w: Lines) {
+@overflow(wrap) fn transform(src: [f32], tw: [f32], mut out: [f32]) {
+    // Asked for anew each time: the allocator hands out the block of the transform before, which is still in the cache. Six kept ones are a sixth slower.
+    let mid: Vec<f32> = Vec.filled(M * M * 2, 0.0f32)
+    let (a, b): ([f32; 2048], [f32; 2048]) = ([0.0; 2048], [0.0; 2048])
     for g in 0..M / 8 {
         // Columns above the band are empty.
         if g >= 6 && g < 10 { continue }
         for i in 0..M {
-            std.simd.f32x8.load_slice(src, i * M + g * 8).store_slice(mut w.a, i * 16)
-            std.simd.f32x8.load_slice(src, M * M + i * M + g * 8).store_slice(mut w.a, i * 16 + 8)
+            std.simd.f32x8.load_slice(src, i * M + g * 8).store_slice(mut a, i * 16)
+            std.simd.f32x8.load_slice(src, M * M + i * M + g * 8).store_slice(mut a, i * 16 + 8)
         }
-        lines(mut w.a, mut w.b, tw)
+        lines(mut a, mut b, tw)
         for z in 0..M { for l in 0..8u64 {
-            w.mid[(g * 8 + l) * M + z] = w.a[z * 16 + l]
-            w.mid[M * M + (g * 8 + l) * M + z] = w.a[z * 16 + 8 + l]
+            mid[(g * 8 + l) * M + z] = a[z * 16 + l]
+            mid[M * M + (g * 8 + l) * M + z] = a[z * 16 + 8 + l]
         } }
     }
     for g in 0..M / 8 {
         for i in 0..M {
-            std.simd.f32x8.load_slice(w.mid, i * M + g * 8).store_slice(mut w.a, i * 16)
-            std.simd.f32x8.load_slice(w.mid, M * M + i * M + g * 8).store_slice(mut w.a, i * 16 + 8)
+            std.simd.f32x8.load_slice(mid, i * M + g * 8).store_slice(mut a, i * 16)
+            std.simd.f32x8.load_slice(mid, M * M + i * M + g * 8).store_slice(mut a, i * 16 + 8)
         }
-        lines(mut w.a, mut w.b, tw)
+        lines(mut a, mut b, tw)
         for x in 0..M {
-            std.simd.f32x8.load_slice(w.a, x * 16).store_slice(mut w.out, x * M + g * 8)
-            std.simd.f32x8.load_slice(w.a, x * 16 + 8).store_slice(mut w.out, M * M + x * M + g * 8)
+            std.simd.f32x8.load_slice(a, x * 16).store_slice(mut out, x * M + g * 8)
+            std.simd.f32x8.load_slice(a, x * 16 + 8).store_slice(mut out, M * M + x * M + g * 8)
         }
     }
 }
@@ -264,7 +264,7 @@ fn cubic(t: f32) -> simd<f32, 4> {
     let (t2, t3) = (t * t, t * t * t)
     std.simd.f32x4.from_array([-0.5 * t3 + t2 - 0.5 * t, 1.5 * t3 - 2.5 * t2 + 1.0, -1.5 * t3 + 2.0 * t2 + 0.5 * t, 0.5 * t3 - 0.5 * t2])
 }
-@overflow(wrap) fn Sea.waves(s: Sea, field: [Lines], x: f32, z: f32, depth: f32, calm: f32, all: bool) -> Motion {
+@overflow(wrap) fn Sea.waves(s: Sea, field: [Vec<f32>], x: f32, z: f32, depth: f32, calm: f32, all: bool) -> Motion {
     let sum: [f32; 6] = [0.0; 6]
     for c in 0..CPU_CASCADES {
         let k = calm * fade(c, depth, s.shore.deep)
@@ -280,7 +280,7 @@ fn cubic(t: f32) -> simd<f32, 4> {
         let whole = j0 % M <= M - 4
         for p in 0..(if all { 6u64 } else { 3u64 }) {
             let r: f32 = 0.0
-            let f: [f32] = field[c * 3 + p / 2].out
+            let f: [f32] = field[c * 3 + p / 2]
             for i in 0..4u64 {
                 let row = p % 2 * M * M + (i0 + i) % M * M
                 let t = if whole { std.simd.f32x4.load_slice(f, row + j0 % M) } else { std.simd.f32x4.from_array([f[row + j0 % M], f[row + (j0 + 1) % M], f[row + (j0 + 2) % M], f[row + (j0 + 3) % M]]) }
@@ -293,7 +293,7 @@ fn cubic(t: f32) -> simd<f32, 4> {
 }
 
 /// Where the water that rests at (x, z) is now, relative to there, `dt` seconds after the tick.
-fn Sea.motion(s: Sea, field: [Lines], x: f32, z: f32, dt: f32, all: bool) -> Motion {
+fn Sea.motion(s: Sea, field: [Vec<f32>], x: f32, z: f32, dt: f32, all: bool) -> Motion {
     let g = s.shore.at(x, z)
     let o = s.waves(field, x, z, -g.ground, g.calm, all || dt != 0.0)
     if s.shore.n == 0 { return o.after(dt) }
@@ -307,7 +307,7 @@ fn Sea.motion(s: Sea, field: [Lines], x: f32, z: f32, dt: f32, all: bool) -> Mot
 }
 fn Motion.after(m: Motion, dt: f32) -> Motion { Motion { dx: m.dx + m.vx * dt, dy: m.dy + m.vy * dt, dz: m.dz + m.vz * dt, ..m } }
 /// The resting place of the water now at (x, z).
-fn Sea.source(s: Sea, field: [Lines], x: f32, z: f32, dt: f32) -> (f32, f32) {
+fn Sea.source(s: Sea, field: [Vec<f32>], x: f32, z: f32, dt: f32) -> (f32, f32) {
     let (u, v) = (x, z)
     for _i in 0..5 {
         let m = s.motion(field, u, v, dt, false)
