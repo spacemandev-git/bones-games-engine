@@ -140,6 +140,13 @@ The two are the same idea at the same places, where a handle is made and where a
 in `host.js`), but answer different needs: tools that draw one thing want nothing compiled that is not used, a visitor wants everything soon. So `BONES_LAZY` does
 nothing in a browser, and natively nothing is compiled in the background. In a browser a tool's `link.hold` stops the frames too, apart from `settle`.
 
+## What a browser gets of a shader
+Nearly every shader begins with the 64 KB of `gfx.PRELUDE`, and a pipeline reaches a few of them. So `host.js` hands the browser, for each pipeline, only the functions, types and bindings that its entry points reach
+(`reached`), without comments: dogfight hands over 1.25 MB and not 2.55. Finding out takes 4 to 20 ms for all shaders of a game. Every line and column stays where it was, so messages name your own.
+What no entry point reaches is not looked at in a browser, so a mistake there shows natively and in `rhi.try_shader`, which hands over the whole text. A text with brackets that do not close, or with two things of one name, goes out whole.
+
+Equal shaders, layouts and pipelines are made once, however often a game asks: two `vfx.Vfx` share their two dozen pipelines. Each id still wants its own `destroy`.
+
 ## Parts of a shader for later
 A branch that is never taken still slows a large shader: the compiler plans its registers for the whole. What stands between a line `//#more` and a line `//#end` is therefore left out (blank lines take its place) until somebody calls `rhi.more()`, once and for all. Parts with names of their own, `//#NAME` to `//#end`, wait for `rhi.part("NAME")` in the same way. Each of these marks stands alone on its line, and a name needs its `//#end` before the next name; any other comment, `//#region` or `//#ffcc00`, is only a comment. From then on new shaders have everything, and each older pipeline is made again when it is next used. `gfx` does this for lights with a shape and decals, and with `//#gi` for bounce light: without a volume that part alone made the lit pixels of `show_beacons` cost 10.4 instead of 6.7 ms in Chrome on an M4.
 
