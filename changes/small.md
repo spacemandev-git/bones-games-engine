@@ -1,3 +1,4 @@
 ### Faster
 - Browser games are 3 to 4 % smaller, and 2 % over the line: the build writes addresses no longer than they have to be, and takes the comments out of shaders, your own too. Lines and columns in messages stay. A comment that your code looks for, as in `wgsl.replace("// my glow", …)`, stays; `BONES_COMMENTS=1 tools/build-web.sh GAME` keeps all of them.
+- Browser games are another 65 kB smaller over the line (gzip) when they use neither `ui.SERIF`, `ui.HEAVY` nor the themes Parchment and Redline: those letters now lie beside the game in `fonts/` and are fetched when they are first drawn, as when a player picks such a theme. Publish `fonts/` with the game, as `tools/pack.sh` does.
 - In Chrome a game's second and later visits start sooner, most of all when it builds its world in one long frame: the page remembers which pipelines the first picture needed, makes those first, and leaves the others until the picture stands.

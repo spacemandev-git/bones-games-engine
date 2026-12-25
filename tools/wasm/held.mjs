@@ -12,7 +12,11 @@ const here = dirname(fileURLToPath(import.meta.url)), root = join(here, '../..')
 export const PARTS = {
   houses: /\bbuildings?\b/, castles: /\b(castles?|palaces?|kinds_of_house)\b/i, ruined: /\bruined\b/, wrecks: /\bbreaks\b|\bwrecks?\b/i, wheels: /\bvehicles?\b/, people: /\bnpc\b/, painted: /\b(painted|courier|falconer|ferryman)\b|\bcast\.(names|described)\b/,
   stuffs: /\b(materials?|decals?|worn)\b|\.mat\b/, models: /\.(glb|gltf|fbx|obj|stl|ply)\b/i, images: /\.(png|jpe?g|webp|bmp|gif)\b/i, sounds: /\.(wav|qoa|ogg)\b/i,
+  // Letters by their name, by a theme that has them, or by a number: a `font:` that is worked out may be either.
+  serif: /\b(SERIF|Parchment)\b|\bthemes\s*\(|\b(body|strong|display|font)\b\s*[:=]?\s*3\b|\bfont:(?!\s*(\d|(ui\.)?(SANS|BOLD|HEAVY)\b))/, heavy: /\b(HEAVY|Redline)\b|\bthemes\s*\(|\b(body|strong|display|font)\b\s*[:=]?\s*2\b|\bfont:(?!\s*(\d|(ui\.)?(SANS|BOLD|SERIF)\b))/,
   scenes: /\.show\s*\(|\bopen_(scene|view)\b|\bgfx\b|(?<!\bapp)\.frame\b/ }
+/** These come as files when they are drawn all the same, so what is added later brings none of them. */
+const LETTERS = ['serif', 'heavy']
 const files = dir => existsSync(dir) ? readdirSync(dir).flatMap(n => { const p = `${dir}/${n}`; return statSync(p).isDirectory() ? files(p) : [p] }) : []
 /** Every file of the game, of the games and organs it is built from, and of their assets, or null for a game that is not in this checkout. */
 export function sources(game, base = root) {
@@ -35,7 +39,10 @@ export function named(game, base = root) {
     const text = /\.(blood|scene|add)$/.test(f) && !/[/_]tests?\.blood$/.test(f) ? readFileSync(f, 'utf8').replace(/(^|\s)\/\/.*$/gm, '') : '', name = f.slice(base.length + 1)
     // What players add later may name anything.
     const open = /\/assets\/grafts\//.test(f) || /\bgraft\.|\brealm\./.test(text)
-    for (const [part, words] of Object.entries(PARTS)) if (!why[part] && (open || words.test(text) || /\/assets\//.test(f) && words.test(name))) why[part] = name
+    // A theme may lie in a text file.
+    const theme = /\/assets\/.*\.(txt|theme|json)$/.test(f) && statSync(f).size < 1e6 ? readFileSync(f, 'utf8') : ''
+    if (theme) for (const p of LETTERS) if (!why[p] && PARTS[p].test(theme)) why[p] = name
+    for (const [part, words] of Object.entries(PARTS)) if (!why[part] && (open && !LETTERS.includes(part) || words.test(text) || /\/assets\//.test(f) && words.test(name))) why[part] = name
   }
   return why
 }

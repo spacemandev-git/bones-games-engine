@@ -42,6 +42,10 @@ pub struct Fonts {
     missed: bool = false
     uni: Option<lines.Tables> = Option.None
     chain: Chain = Chain {}
+    /// Built-in faces that this build holds no letters for, and those of them that were drawn: `Painter` fetches these. Bits, by face.
+    absent: u32 = 0
+    due: u32 = 0
+    tickets: [u32; 2] = [0, 0]
 }
 // Text only in the source: as bytes they are a quarter smaller in every game.
 const SANS_FILE: Vec<u8> = base64(FONT_SANS)
@@ -52,9 +56,45 @@ pub fn Fonts.new() -> Fonts {
     let f = Fonts { pixels: Vec.filled((ATLAS * ATLAS).to_u64(), 0u8), slots: [Slot {}, Slot {}] }
     let _ = f.add("Bones Sans", SANS_FILE.clone())
     let _ = f.add("Bones Sans Bold", BOLD_FILE.clone())
-    let _ = f.add("Bones Heavy", HEAVY_FILE.clone())
-    let _ = f.add("Bones Serif", SERIF_FILE.clone())
+    // A game in a browser whose files name neither holds neither (tools/wasm/held.mjs). A player can still choose a theme that has them.
+    if held.heavy() { let _ = f.add("Bones Heavy", HEAVY_FILE.clone()) } else { f.stand_in("Bones Heavy") }
+    if held.serif() { let _ = f.add("Bones Serif", SERIF_FILE.clone()) } else { f.stand_in("Bones Serif") }
     f
+}
+/// The next face gets the bold letters until its own are there.
+fn Fonts.stand_in(mut f: Fonts, name: str) {
+    f.absent |= 1u32 << f.faces.len().to_u32()
+    let _ = f.add(name, BOLD_FILE.clone())
+}
+/// Fetches the built-in faces that were drawn and are not in this build. True when one came, and texts have to be laid out anew.
+fn Fonts.arrive(mut f: Fonts) -> bool needs { rhi.Host } {
+    if f.due == 0 { return false }
+    let news = false
+    for face in [HEAVY, SERIF] {
+        if f.due >> face & 1 == 0 { continue }
+        let i = (face - HEAVY).to_u64()
+        if f.tickets[i] == 0 { f.tickets[i] = open_font(if face == SERIF { "bones-serif.ttf" } else { "bones-heavy.ttf" }) }
+        let t = f.tickets[i]
+        let size = if t == 0 { -2 } else { rhi.Host.font_size(t) }
+        if size == -1 { continue }
+        // One that does not come is not asked for again: the bold letters stay.
+        f.due &= ~(1u32 << face)
+        f.absent &= ~(1u32 << face)
+        f.tickets[i] = 0
+        if size > 0 { news = f.become(face, part(t, 0, size.to_u64())) || news }
+        if t != 0 { rhi.Host.font_close(t) }
+    }
+    news
+}
+/// Face `k` takes the letters of `data`; what the atlas holds of the old ones goes with the next time it is emptied.
+fn Fonts.become(mut f: Fonts, k: u32, move data: Vec<u8>) -> bool {
+    let i = k.to_u64()
+    let .Ok(x) = Font.read(f.faces[i].name.clone(), move data, false) else { return false }
+    for l in 0..3u64 { f.table[i * 3 + l] = Vec.filled(x.glyphs.to_u64() + 52, 0u32) }
+    f.faces[i] = move x
+    if i < f.chain.shapers.len() { f.chain.shapers[i] = .None }
+    f.missing.clear()
+    true
 }
 /// Adds a .ttf or .otf to the end of the fallback chain and returns its number, for `TextStyle.font`.
 /// Fonts for other scripts come by themselves when the game calls `Canvas.speak`; a font added here goes before them.
@@ -85,6 +125,8 @@ pub fn Fonts.find(mut f: Fonts, face: u32, cp: u32) -> (u32, u32) {
         }
     }
     f.missed = true
+    // The serifs have a few signs of their own, such as U+FFFD.
+    if cp > 32 && !f.guess { f.due |= f.absent & 1u32 << SERIF }
     if cp > 32 && !f.guess && f.missing.len() < 1000 && !f.missing.contains(cp) { f.missing.push(cp) }
     (first, 0)
 }
@@ -95,6 +137,7 @@ fn Fonts.slot(mut f: Fonts, face: u32, g: u32, px: f32) -> u32 {
     if g.to_u64() >= f.table[row].len() { return 1 }
     let known = f.table[row][g.to_u64()]
     if known != 0 { return known }
+    f.due |= f.absent & 1u32 << face
     // The next frame starts with an empty atlas; until then no more shapes are drawn for nothing.
     if f.full { return 1 }
     let em: f32 = if level == 0 { 36.0 } else if level == 1 { 84.0 } else { 200.0 }
