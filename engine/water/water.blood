@@ -177,8 +177,16 @@ pub struct Water {
     misting: f32 = 0.0
     /// Is there a shore in view that the sea can have left wet?
     strand: bool = false
+    /// The other way to move the sea, where there are no compute shaders. What it does without is then not even made.
+    twin: Option<Twin> = Option.None
+    /// Which of its two foams was written last.
+    foamed: u64 = 0
 }
 
+/// Bytes for what only compute shaders write.
+fn room(whole: bool, n: u64) -> u64 { if whole { n } else { 32 } }
+/// A step of `compute`, or nothing where it would never run.
+fn step(whole: bool, s: rhi.Shader, entry: str, layouts: [rhi.Layout]) -> rhi.Pipeline needs { rhi.Host } { if whole { rhi.compute(s, entry, layouts) } else { rhi.Pipeline {} } }
 fn wgsl(parts: [str]) -> str {
     let s = ""
     for p in parts { s.push(p) }
@@ -190,6 +198,8 @@ fn common(at: str) -> str { COMMON.replace("GRP", at) }
 fn array_view(t: rhi.Texture, mip: u32) -> rhi.View needs { rhi.Host } { rhi.view(t, rhi.ViewDesc { dim: .D2Array, mip, mips: 1 }) }
 
 pub fn Water.new(f: gfx.Frame, d: WaterDesc) -> Water needs { rhi.Host } {
+    let whole = rhi.caps().compute
+    if !whole { rhi.without("water throws no spray") }
     let sto = rhi.BUF_STORAGE | rhi.BUF_COPY_DST
     let tex = rhi.TEX_BIND | rhi.TEX_STORAGE
     let uni = rhi.buffer(UNIFORM_WORDS * 4, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
@@ -199,14 +209,14 @@ pub fn Water.new(f: gfx.Frame, d: WaterDesc) -> Water needs { rhi.Host } {
     let rings = rhi.texture(maps)
     let ring_views = [rhi.view(rings, rhi.ViewDesc { dim: .D2Array, layer, layers: 3 }) for layer in [0u32, 3, 6]]
     let pattern = rhi.texture(rhi.TextureDesc { w: 1024, h: 1024, mips: 11, format: rhi.Format.RGBA8, usage: tex })
-    let wakes = rhi.texture(rhi.TextureDesc { w: 256, h: 256, layers: 3, format: gfx.HDR, usage: tex })
+    let wakes = rhi.texture(rhi.TextureDesc { w: 256, h: 256, layers: 3, format: gfx.HDR, usage: tex | if whole { 0 } else { rhi.TEX_COPY_DST } })
     let wrap = rhi.sampler(rhi.SamplerDesc { wrap: .Repeat, aniso: 2 })
     let trilinear = rhi.sampler(rhi.SamplerDesc { wrap: .Repeat })
-    let h0 = rhi.buffer(4 * 65536 * 16, sto)
-    let work = rhi.buffer(4 * 65536 * 32, sto)
-    let foam = rhi.buffer(3 * 262144 * 4, sto)
+    let h0 = rhi.buffer(room(whole, 4 * 65536 * 16), sto)
+    let work = rhi.buffer(room(whole, 4 * 65536 * 32), sto)
+    let foam = rhi.buffer(room(whole, 3 * 262144 * 4), sto)
     let head = rhi.buffer(16, sto)
-    let drops = rhi.buffer(DROPS_MAX.to_u64() * 32, sto)
+    let drops = rhi.buffer(room(whole, DROPS_MAX.to_u64() * 32), sto)
     let shore_buf = rhi.buffer(128, sto)
     let node_buf = rhi.buffer(4096 * 16, sto)
     let (seen, tops) = (rhi.buffer(128 * 4, sto), rhi.buffer(128 * 4, sto))
@@ -238,7 +248,7 @@ pub fn Water.new(f: gfx.Frame, d: WaterDesc) -> Water needs { rhi.Host } {
     let wake_steps: Vec<rhi.Pipeline> = []
     for size in ["128.0", "512.0"] {
         let wake = rhi.shader(wgsl([common("0"), FFT.replace("LANES", "1u").replace("DIR", "way"), WAKE.replace("WAKE_SIZE", size)]))
-        for e in ["rows_in", "columns_in", "rows_out", "columns_out"] { wake_steps.push(rhi.compute(wake, e, [wake_layout])) }
+        for e in ["rows_in", "columns_in", "rows_out", "columns_out"] { wake_steps.push(step(whole, wake, e, [wake_layout])) }
     }
     let screen = rhi.shader(wgsl([gfx.PRELUDE, common("1"), kind(true, true), "//#later below line\n", fine(close), FIELD, LOOK, SCREEN]))
     let hdr = rhi.Target { format: gfx.HDR }
@@ -253,6 +263,8 @@ pub fn Water.new(f: gfx.Frame, d: WaterDesc) -> Water needs { rhi.Host } {
         inland_draw.push(rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [f.layout, draw_layout], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [hdr], buffers: inland_vertices() }))
     }
     paint_pattern(pattern)
+    let omega = rhi.buffer_f32(periods(d.weather.depth), rhi.BUF_STORAGE)
+    let twin: Option<Twin> = if whole { .None } else { .Some(Twin.new(uni, omega, array_view(moves, 0), array_view(slopes, 0), wakes)) }
     let w = Water {
         centre: (0.0, 0.0)
         sea: Sea.new(d.weather, d.seed, d.level)
@@ -261,20 +273,20 @@ pub fn Water.new(f: gfx.Frame, d: WaterDesc) -> Water needs { rhi.Host } {
         index: rhi.buffer_u32(patch_indices(), rhi.BUF_INDEX)
         clip_group: rhi.Group {}
         spectrum_group: rhi.group(spectrum_layout, [rhi.Bind.buffer(0, uni), rhi.Bind.buffer(1, h0)])
-        ocean_group: rhi.group(ocean_layout, [rhi.Bind.buffer(0, uni), rhi.Bind.buffer(1, h0), rhi.Bind.buffer(2, rhi.buffer_f32(periods(d.weather.depth), rhi.BUF_STORAGE)), rhi.Bind.buffer(3, work), rhi.Bind.view(4, array_view(moves, 0)), rhi.Bind.view(5, array_view(slopes, 0))])
+        ocean_group: rhi.group(ocean_layout, [rhi.Bind.buffer(0, uni), rhi.Bind.buffer(1, h0), rhi.Bind.buffer(2, omega), rhi.Bind.buffer(3, work), rhi.Bind.view(4, array_view(moves, 0)), rhi.Bind.view(5, array_view(slopes, 0))])
         mip_groups: [rhi.group(mip_layout, [rhi.Bind.view(0, array_view(moves, i)), rhi.Bind.view(1, array_view(slopes, i)), rhi.Bind.view(2, array_view(moves, i + 1)), rhi.Bind.view(3, array_view(slopes, i + 1))]) for i in 0..8u32]
         drop_group: rhi.group(drop_layout, [rhi.Bind.buffer(0, uni), rhi.Bind.buffer(1, drops)])
         draw_group: rhi.Group {}
         drops_group: rhi.Group {}
         wake_groups: [rhi.group(wake_layout, [rhi.Bind.buffer(0, uni), rhi.Bind.buffer(1, rhi.buffer(65536 * 16, sto)), rhi.Bind.buffer(2, rhi.buffer(65536 * 16, sto)), rhi.Bind.view(3, rhi.view(wakes, rhi.ViewDesc { dim: .D2, layer, layers: 1 }))]) for layer in [0u32, 1]]
-        glass_out: rhi.group(glass_layout, [rhi.Bind.view(0, rhi.view(wakes, rhi.ViewDesc { dim: .D2, layer: 2, layers: 1 }))])
+        glass_out: rhi.group(glass_layout, [rhi.Bind.view(0, rhi.view(if twin is .Some(t) { t.glass } else { wakes }, rhi.ViewDesc { dim: .D2, layer: 2, layers: 1 }))])
         glass_group: rhi.Group {}
         glass_step: rhi.compute(rhi.shader(wgsl([common("1"), FIELD, GLASS])), "main", [glass_layout, draw_layout])
         tops
         seen_group: rhi.group(seen_layout, [rhi.Bind.buffer(0, seen)])
         tops_group: rhi.group(tops_layout, [rhi.Bind.buffer(0, seen), rhi.Bind.buffer(1, tops)])
         survey: rhi.pipeline(rhi.PipelineDesc { vs: screen, vs_entry: "survey_vs", fs: screen, fs_entry: "survey", layouts: [f.layout, draw_layout, seen_layout], depth_format: gfx.DEPTH, depth_write: false, depth_cmp: .Always, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend: .Premul }] })
-        tops_step: rhi.compute(rhi.shader(TOPS), "main", [tops_layout])
+        tops_step: step(whole, rhi.shader(TOPS), "main", [tops_layout])
         wake_steps
         kinds: rhi.buffer(32 * 32, sto)
         kinds_group: rhi.Group {}
@@ -283,13 +295,14 @@ pub fn Water.new(f: gfx.Frame, d: WaterDesc) -> Water needs { rhi.Host } {
         below: rhi.pipeline(rhi.PipelineDesc { vs: screen, vs_entry: "screen", fs: screen, fs_entry: "below", layouts: [f.layout, draw_layout], depth_format: gfx.DEPTH, depth_write: false, depth_cmp: .Always, samples: gfx.SAMPLES, targets: [hdr] })
         line: rhi.pipeline(rhi.PipelineDesc { vs: screen, vs_entry: "screen", fs: screen, fs_entry: "line", layouts: [f.layout, draw_layout], depth_format: gfx.DEPTH, depth_write: false, depth_cmp: .Always, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend: .Premul }] })
         drop_draw: rhi.pipeline(rhi.PipelineDesc { vs: screen, vs_entry: "drop_vs", fs: screen, fs_entry: "drop_fs", layouts: [f.layout, draw_layout], cull: .None, depth_format: gfx.DEPTH, depth_write: false, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend: .Premul }] })
-        spectrum: rhi.compute(rhi.shader(wgsl([common("0"), SPECTRUM])), "main", [spectrum_layout])
-        rows: rhi.compute(ocean, "rows", [ocean_layout])
-        columns: rhi.compute(ocean, "columns", [ocean_layout])
+        spectrum: step(whole, rhi.shader(wgsl([common("0"), SPECTRUM])), "main", [spectrum_layout])
+        rows: step(whole, ocean, "rows", [ocean_layout])
+        columns: step(whole, ocean, "columns", [ocean_layout])
         mips: rhi.compute(rhi.shader(MIPS), "main", [mip_layout])
-        clip: rhi.compute(rhi.shader(wgsl([common("0"), SHORE, CLIP])), "main", [clip_layout])
-        drop_step: rhi.compute(rhi.shader(wgsl([common("0"), DROPS])), "main", [drop_layout])
+        clip: step(whole, rhi.shader(wgsl([common("0"), SHORE, CLIP])), "main", [clip_layout])
+        drop_step: step(whole, rhi.shader(wgsl([common("0"), DROPS])), "main", [drop_layout])
         sea_draw
+        twin
     }
     w.sea.rests = !d.floats || !d.ocean
     w.bind()
@@ -306,6 +319,17 @@ fn Water.bind(mut w: Water) needs { rhi.Host } {
         rhi.Bind.buffer(0, w.uni), rhi.Bind.buffer(1, w.shore_buf), rhi.Bind.buffer(2, w.foam), rhi.Bind.texture(3, w.moves), rhi.Bind.texture(4, w.slopes), rhi.Bind.sampler(5, w.trilinear),
         rhi.Bind.view(6, w.ring_views[0]), rhi.Bind.view(7, w.ring_views[1]), rhi.Bind.buffer(8, w.drops), rhi.Bind.buffer(9, w.head), rhi.Bind.view(10, w.ring_views[2]),
     ])
+    if std.mem.replace(mut w.twin, .None) is .Some(t) {
+        let u = t
+        for i in 0..2u64 {
+            if u.clip_groups[i].id != 0 { rhi.destroy_group(u.clip_groups[i]) }
+            u.clip_groups[i] = rhi.group(u.clip_layout, [
+                rhi.Bind.buffer(0, w.uni), rhi.Bind.buffer(1, w.shore_buf), rhi.Bind.texture(2, u.foam[i]), rhi.Bind.texture(3, w.moves), rhi.Bind.texture(4, w.slopes), rhi.Bind.sampler(5, w.trilinear),
+                rhi.Bind.view(6, w.ring_views[0]), rhi.Bind.view(7, w.ring_views[1]), rhi.Bind.texture(8, u.foam[1 - i]), rhi.Bind.view(10, w.ring_views[2]),
+            ])
+        }
+        w.twin = .Some(u)
+    }
 }
 fn Water.draw_binds(w: Water, instances: rhi.Buffer, wakes: rhi.Bind) -> rhi.Group needs { rhi.Host } {
     let binds: Vec<rhi.Bind> = [
@@ -493,7 +517,7 @@ fn Water.send(mut w: Water, cam: gfx.Camera, width: u32, height: u32) needs { rh
         w.sea.wake()
         above = cam.eye.y - w.sea.height(cam.eye.x, cam.eye.z, w.sea.time)
     }
-    if !w.again { w.mist() }
+    if !w.again && w.twin is .None { w.mist() }
     let pool = w.inland.pool(cam.eye)
     let look = if pool is .Some(q) { q.1 } else { w.look }
     w.near = pool is .Some(_) || touches(w.ocean, above)
@@ -543,13 +567,14 @@ fn Water.send(mut w: Water, cam: gfx.Camera, width: u32, height: u32) needs { rh
     if w.nodes.len() > 0 { rhi.write_f32(w.node_buf, 0, w.nodes) }
     if w.rims.len() > 0 { rhi.write_f32(w.node_buf, w.nodes.len() * 4, w.rims) }
     if w.again { return }
-    w.spraying = if w.ocean && throws(w.sea, w.hulls, here.0, here.1) { DROPS_FALL } else { w.spraying - dt }
-    w.misting = if w.feet.len() > 0 { DROPS_FALL } else { w.misting - dt }
     w.stirred = if w.hulls.len() + w.splashes.len() > 0 { 60.0 } else { w.stirred - dt }
     w.centre = here
     w.drawn = w.sea.time
     w.started = true
     w.frame = (w.frame + 1) % 65536
+    if w.twin is .Some(_) { return }
+    w.spraying = if w.ocean && throws(w.sea, w.hulls, here.0, here.1) { DROPS_FALL } else { w.spraying - dt }
+    w.misting = if w.feet.len() > 0 { DROPS_FALL } else { w.misting - dt }
 }
 fn push4(mut u: Vec<f32>, a: f32, b: f32, c: f32, d: f32) {
     u.push(a)
@@ -612,9 +637,14 @@ pub fn Water.compute(mut w: Water, mut c: rhi.Cmd) {
         if !w.near { return }
         c.compute(0)
         w.wet_glass(mut c)
-        return c.end()
+        c.end()
+        return w.keep_glass(mut c)
     }
     c.compute(w.timer)
+    if w.twin is .Some(t) {
+        w.paint(mut c, t)
+        return
+    }
     if w.dirty {
         c.pipeline(w.spectrum)
         c.group(0, w.spectrum_group)
@@ -626,12 +656,7 @@ pub fn Water.compute(mut w: Water, mut c: rhi.Cmd) {
     c.dispatch(256, 4, 1)
     c.pipeline(w.columns)
     c.dispatch(256, 4, 1)
-    c.pipeline(w.mips)
-    for i in 0..8u32 {
-        c.group(0, w.mip_groups[i.to_u64()])
-        let n = (128u32 >> i) / 8 + (if i > 4 { 1 } else { 0 })
-        c.dispatch(n, n, 1)
-    }
+    w.smaller(mut c)
     if w.stirred > 0.0 {
         for k in 0..8u64 {
             c.pipeline(w.wake_steps[k])
@@ -657,6 +682,34 @@ pub fn Water.compute(mut w: Water, mut c: rhi.Cmd) {
     if w.near { w.wet_glass(mut c) }
     c.end()
 }
+/// `compute` by the shaders of `Twin`, inside the pass, which ends here.
+fn Water.paint(mut w: Water, mut c: rhi.Cmd, t: Twin) {
+    if w.dirty { play(mut c, [t.spectrum]) }
+    w.dirty = false
+    play(mut c, t.sea)
+    w.smaller(mut c)
+    if w.stirred > 0.0 { play(mut c, t.wake) }
+    if w.ocean {
+        c.pipeline(t.clip)
+        c.group(0, t.clip_groups[w.foamed])
+        c.dispatch(64, 64, 1)
+        w.foamed = 1 - w.foamed
+    }
+    if w.near { w.wet_glass(mut c) }
+    c.end()
+    if w.near { w.keep_glass(mut c) }
+}
+/// The smaller copies of `moves` and `slopes`.
+fn Water.smaller(w: Water, mut c: rhi.Cmd) {
+    c.pipeline(w.mips)
+    for i in 0..8u32 {
+        c.group(0, w.mip_groups[i.to_u64()])
+        let n = (128u32 >> i) / 8 + (if i > 4 { 1 } else { 0 })
+        c.dispatch(n, n, 1)
+    }
+}
+/// WebGL2 may not write a layer of a texture while it reads the others, so there the glass is painted apart and copied.
+fn Water.keep_glass(w: Water, mut c: rhi.Cmd) { if w.twin is .Some(t) { c.copy_texture(t.glass, w.wakes, rhi.Region { z: 2, w: 64, h: 36 }) } }
 fn Water.wet_glass(w: Water, mut c: rhi.Cmd) {
     c.pipeline(w.glass_step)
     c.group(0, w.glass_out)
@@ -699,7 +752,7 @@ fn water_label(sea: bool, lens: bool, coast: bool) -> str {
 /// Inside `Frame.begin_late`, before other transparent things. Writes depth, so waves hide each other and what floats behind them.
 pub fn Water.draw_late(w: Water, mut c: rhi.Cmd) {
     c.group(1, w.draw_group)
-    if w.mirror {
+    if w.mirror && w.twin is .None {
         c.pipeline(w.survey)
         c.group(2, w.seen_group)
         c.draw(3, 1)
