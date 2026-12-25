@@ -147,6 +147,11 @@ What no entry point reaches is not looked at in a browser, so a mistake there sh
 
 Equal shaders, layouts and pipelines are made once, however often a game asks: two `vfx.Vfx` share their two dozen pipelines. Each id still wants its own `destroy`.
 
+## A page of your own
+`index.html` asks for the game's file beside `host.js` and leaves the answer in `window.bonesGame = { url, stop, got }`; `boot` takes it when `url` is the file it wants, and else asks for its own. A page without it works as before, one trip to
+the server later. Two things keep Chrome from ever storing the compiled game for the next visit (tried with 148): a `<link rel=preload>` for the file, and handing the game an answer made anew, such as `new Response(r.body)`. To count bytes for a
+loading bar read `r.clone()` and hand on `r` itself, as `tools/pack.html` does.
+
 ## Parts of a shader for later
 A branch that is never taken still slows a large shader: the compiler plans its registers for the whole. What stands between a line `//#more` and a line `//#end` is therefore left out (blank lines take its place) until somebody calls `rhi.more()`, once and for all. Parts with names of their own, `//#NAME` to `//#end`, wait for `rhi.part("NAME")` in the same way. Each of these marks stands alone on its line, and a name needs its `//#end` before the next name; any other comment, `//#region` or `//#ffcc00`, is only a comment. From then on new shaders have everything, and each older pipeline is made again when it is next used. `gfx` does this for lights with a shape and decals, and with `//#gi` for bounce light: without a volume that part alone made the lit pixels of `show_beacons` cost 10.4 instead of 6.7 ms in Chrome on an M4.
 
