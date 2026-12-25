@@ -303,6 +303,8 @@ test('the copy of P-256 is what the tls of the locked Blood has, and a change in
     for (const f of ['package.lock', 'tools/p256.mjs', ...readdirSync(join(ROOT, 'engine/p256')).map(f => `engine/p256/${f}`)]) copy(f)
     symlinkSync(join(ROOT, '.blood'), join(at, '.blood')); const p = join(at, 'engine/p256/p256.blood'), was = readFileSync(p, 'utf8'), now = was.replace(/(fn p256_fe_add\([^]*?)mont_adc/, '$1mont_sbb'); assert.notEqual(now, was); writeFileSync(p, now)
     const bad = await exec('node', ['tools/p256.mjs'], { cwd: at }); assert.equal(bad.code, 1); assert.match(bad.all, /engine\/p256\/p256\.blood is not what Blood's tls v[\d.]+ has: `p256_fe_add`\./)
+    writeFileSync(p, was); const page = join(at, 'engine/p256/README.md'); writeFileSync(page, readFileSync(page, 'utf8').replace(/(`tls` of Blood )\S+/, '$10.0.1'))
+    const old = await exec('node', ['tools/p256.mjs'], { cwd: at }); assert.equal(old.code, 1); assert.match(old.all, /README\.md says that the copy is from Blood 0\.0\.1, but it was compared with/)
   } finally { rmSync(at, { recursive: true, force: true }) }
 })
 test('a model that is missing, white or without bones is a problem; a remark about one is not', () => {

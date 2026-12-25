@@ -8,7 +8,7 @@ await new Promise(r => srv.once('listening', r))
 const b = await launch(query.includes('gpu=webgl2'))
 let bad = 0
 try { const p = await b.newPage({ viewport: { width: 1280, height: 720 } }); p.on('console', m => { if (m.type() === 'error' && !m.text().includes('404')) { bad++; console.error('[page]', m.text()) } else if (process.env.LOG) console.log('[page]', m.text()) }); p.on('pageerror', e => { bad++; console.error('[page]', e.message) })
-  await p.goto(`http://127.0.0.1:${srv.address().port}/?${query}`); // The page says so itself when the game cannot start or go on: no use in waiting then.
+  await p.goto(`http://127.0.0.1:${srv.address().port}/?BONES_WHOLE=1&${query}`); // The page says so itself when the game cannot start or go on: no use in waiting then.
   await p.waitForFunction(n => window.bones?.frames >= n || document.getElementById('m')?.style.display === 'grid', +frames, { timeout: 45000 })
   if (!await p.evaluate(n => window.bones?.frames >= n, +frames)) throw Error('stopped: ' + await p.evaluate(() => document.getElementById('m').textContent))
   if (!await shoot(p, out)) { bad++; console.error('the picture is one flat colour') } console.log(JSON.stringify({ frames: await p.evaluate(() => bones.frames), gpuErrors: await p.evaluate(() => bones.errors()), threads: await p.evaluate(() => bones.threads()) })) } catch (e) { bad++; console.error(String(e.message)) } finally { await b.close(); srv.close() }

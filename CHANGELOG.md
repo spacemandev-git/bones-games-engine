@@ -53,13 +53,32 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - This version is made for Blood 0.0.22. In your checkout: `git pull`, then `blood pkg fetch`; the compiler comes by itself. A project in a folder of its own: `blood toolchain use 0.0.22`, then `blood pkg lock`.
 - Blood 0.0.22 refuses to read a `priv` field of another package (`sealed_field_read`), which it let pass before. If your game does, call the function that package has for it, or keep the value yourself. No public field of Bones changed.
 
+### Fixed
+- `show_worlds`, `show_neon`: the camera, also when it swings by itself, and the opening of "What if?" move in ticks, not with the pictures drawn. The same keys give the same game with every picture, the last one or none, also when nobody plays; `tools/bones play show_worlds "wait 2s, press F, wait 4s"` shows the four pictures open.
+- `net`: a guest whose line broke for so long that the others went on without them, and whose host then left as well, no longer waits at the door for ever (`dogfight`: "The line broke. Coming back…"). After 8 to 16 s without an answer the match goes on where they left it, with them as the host (`.Hosting`), also in a room by invitation. By a link for all it went on too, but back in the lobby, without the match.
+- `show_worlds`: another world is entered in the same tick whether pictures are drawn or not. A run without pictures never got there.
+- `tools/bones players GAME --replay FILE`: a file whose finding asks for more than ten hours of play is refused, as a kept round is, instead of playing on for ever.
+- `show_players`: a garden without a fault, left open for hours, no longer keeps every input of every round: about 100 MB an hour at 8x.
+- `art`: the tiles of a layer that moves with the camera no longer part by a pixel here and there when a gliding camera draws with fewer pixels (`share`), and the layer stays in its place on every quality. `sprite.View.grain` and `middle` are open for layers of your own.
+- `sprite`: a still part may hold another one, such as `Batch.tiles` or the map of `art`. What came after the inner one was missing from the second picture on. The same part put twice in one frame, with another look or in another view, no longer changes what was put before.
+- `sprite`: a new `Actor` no longer drops the time of its first `tick`, so one made for a single picture shows its clip at that time. The letters and the moths at the lamps of `show_sprites` move now. Clips begun with `play` or `again` are as they were.
+- `pilot`, `tools/bones record` and `tools/bones players`: a key that jumps is learnt as one also where the try ends at a wall. It passed for a key that stops the game, and was never pressed again; in `games/show_players` nobody jumped.
+- `ui`: the check of a screen (`Ui.check`, `preflight`) no longer says of an empty line of text that it has no room.
+- Rooms: whoever cannot reach the next host goes on alone after a few seconds. A guest who had just come waited 20 seconds for each of them, and for ever on a machine whose pictures took longer than a second.
+- The players of `pilot` hop once at a thing in their way. Where that was in vain they walk round it, in the next round too, instead of hopping at every second bump.
+- `tools/bones players`: a fall that began in the middle of a long step is proven now; the replay used to throw it away.
+- `ui.field`: the words that say what belongs into an empty field stay until the first letter is typed; they went as soon as the field was chosen.
+- `sky`: clouds no longer come apart in teeth of 16 pixels while the camera turns fast.
+- A demo of the web site drawn with fewer pixels than the screen has is made larger smoothly. Its lines and letters had uneven steps before, on phones too.
+- In a match of `lobby`, keys, buttons, sticks and touch buttons reached the game only while it was played alone, and effects stood still. Now `while lobby.tick(mut k) { step() }` hands them on, in a room and alone; `start_party` uses it, and dashes once for one press on fast screens too. **If your game has `for _ in 0..lobby.ticks(dt)`**, change it to this loop, or call the new `k.step()` first in each tick. `node tools/net-person.mjs` plays in a room with real keys and a thumb.
+- `Kit.loading` keeps a page's loading picture until the files are there. Last Post, `start_top` and `start_coop` showed their menu before a black or empty world for a moment.
+- `bones.busy()` of a page stays true while the first pictures of a game still lack something, such as trees whose shaders are not ready.
+- In a browser, a game stopped by one of its helper threads names the reason in the console. Before, only `unreachable` came from the thread that waited for it.
+- In a browser, a click was lost when the game had caught the mouse and the mouse lay still.
+- A game packed with `tools/pack.sh` shows its loading screen until the eighth picture. It went after the third, and a game that then built its world stood there black.
+- The web site shows the six new packages of 0.4 with pictures, and `tools/test.sh site` tells when its page lacks one.
+
 ### Faster
-- On Apple GPUs a frame no longer waits until the one before is quite finished: what its last passes read (`gfx` look, `ui`) travels with the frame. `rhi.Relay` does the same for passes of your own.
-- `gfx.Post.weighed`, with `bones_weigh` in the scene's shaders: the fine edges before a bright sky without writing all samples to memory first. `Frame.skip_late` leaves out a mean that nobody reads.
-- `gfx`: exposure is metered only while it follows the picture or has some way to go, local exposure only where it is on, and lights are sorted into cells only while there are any.
-- In a browser the GPU timers run a dozen times a second instead of in every frame: a frame with timers cannot overlap with the one before it, which took half a millisecond of four in `show_isle` (M4).
-- `gfx.shared_corners` finds the corners that the triangles of a shape of your own share, for the picture and, where far fewer count, for shadows.
-- `show_isle`: a fifth less for the graphics card with the same picture (see its README); its shaders carry snow and northern lights only once a mod asks for them.
 - `mixer`: rooms and buses in which nothing sounds rest, and the reverb and the notes of a song take less. A song of its own takes 0.04 instead of 0.24 ms a frame on Linux, eight engines 0.11 instead of 0.33; in `show_sprites` in a browser all sound takes 0.13 instead of 0.28. What is heard is the same.
 - `sprite`: an `Actor` looks first where its clip was the last time. With a dozen clips in a look, a tick and its sprite take 16 instead of 38 ns in Chromium.
 - `sprite`, `art`: the layers of a map are put once and stay on the graphics card until they change or the camera has gone a quarter of the view, without a change in your game: 0.06 instead of 0.73 ms a frame in Chromium for 16,000 tiles in view. `Batch.begin_still` and `end_still` do the same for other large parts of a picture. **If your 2D game goes back in time with `agent.rewind`**, also take the painter from the game as it was: `g.paint = now.paint`.
@@ -70,10 +89,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `water.Sea.tick`: the six transforms are shared among the threads of a browser.
 - `cloth` rules out most things a body could touch with three products each.
 - `model`: making a solid coarser (`reduce`, and with it every level of detail) no longer asks for memory at each edge it weighs, 27 times less in all for a level with a sculpted figure, and threads share the weighing.
-- `model.Kit.finish`, and with it every level and start kit made of recipes: the baked shade of all parts of a model is shared among the threads at once, not part by part. `Bake.refine` no longer asks again about edges it left whole.
 - `ui`: the fonts are unpacked faster when a game starts.
 - Building a world: `geo.Heights.height`, the flood that finds where water flows (`terrain`), the rounds in which plants find their places (`foliage`), paths and roads (`foliage`, `town`), walkable ground (`nav`) and the waves along a shore (`water.Shore.trace`) do less for the same result.
-- A browser page no longer stands still while a game starts, shows until its eighth picture that it is at work, and a busy page no longer holds up the game's pictures ([numbers](docs/PERFORMANCE.md)).
 - Games in the browser are a tenth to a third smaller, so they load sooner: `start_third` has 7.4 MB of wasm instead of 11.3, the starter 5.2 instead of 6.2. The build leaves out the parts of the engine that no file of the game names, such as castles, cars or FBX (`docs/PERFORMANCE.md`, Size). A level that names one later needs a new build; the log says so.
 - The colours of the clear sky are worked out again only when the sun, the haze or the height of the camera changed, not for every picture.
 - The web site draws its 3D demos with at most the pixels of a full HD screen on fine displays such as a MacBook's, less than half of what it drew before: the meadow is smooth from its first second, and the title of The Last Lamps holds 60 pictures a second. A demo that stays under 45 gets a smaller picture, and has its pixels back when that does not help.
@@ -92,27 +109,16 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - A browser on a weak graphics card no longer piles up frames: at most three are on their way once the card falls behind. Before, there were a hundred, and a press showed on the screen seconds later.
 - `vgeo` with a queue of at most 65,536 `nodes`: the walk down its hierarchy is dispatched directly, 12 checked dispatches a frame fewer in a browser.
 - `Cmd.group` and `group_at` leave out a group that is bound already, natively too: a village sends 1,700 commands a frame fewer.
-
-### Fixed
-- `show_worlds`: another world is entered in the same tick whether pictures are drawn or not. A run without pictures never got there.
-- `tools/bones players GAME --replay FILE`: a file whose finding asks for more than ten hours of play is refused, as a kept round is, instead of playing on for ever.
-- `show_players`: a garden without a fault, left open for hours, no longer keeps every input of every round: about 100 MB an hour at 8x.
-- `art`: the tiles of a layer that moves with the camera no longer part by a pixel here and there when a gliding camera draws with fewer pixels (`share`), and the layer stays in its place on every quality. `sprite.View.grain` and `middle` are open for layers of your own.
-- `sprite`: a still part may hold another one, such as `Batch.tiles` or the map of `art`. What came after the inner one was missing from the second picture on. The same part put twice in one frame, with another look or in another view, no longer changes what was put before.
-- `sprite`: a new `Actor` no longer drops the time of its first `tick`, so one made for a single picture shows its clip at that time. The letters and the moths at the lamps of `show_sprites` move now. Clips begun with `play` or `again` are as they were.
-- `pilot`, `tools/bones record` and `tools/bones players`: a key that jumps is learnt as one also where the try ends at a wall. It passed for a key that stops the game, and was never pressed again; in `games/show_players` nobody jumped.
-- `ui`: the check of a screen (`Ui.check`, `preflight`) no longer says of an empty line of text that it has no room.
-- Rooms: whoever cannot reach the next host goes on alone after a few seconds. A guest who had just come waited 20 seconds for each of them, and for ever on a machine whose pictures took longer than a second.
-- The players of `pilot` hop once at a thing in their way. Where that was in vain they walk round it, in the next round too, instead of hopping at every second bump.
-- `tools/bones players`: a fall that began in the middle of a long step is proven now; the replay used to throw it away.
-- `ui.field`: the words that say what belongs into an empty field stay until the first letter is typed; they went as soon as the field was chosen.
-- `sky`: clouds no longer come apart in teeth of 16 pixels while the camera turns fast.
-- A demo of the web site drawn with fewer pixels than the screen has is made larger smoothly. Its lines and letters had uneven steps before, on phones too.
-- In a match of `lobby`, keys, buttons, sticks and touch buttons reached the game only while it was played alone, and effects stood still. Now `while lobby.tick(mut k) { step() }` hands them on, in a room and alone; `start_party` uses it, and dashes once for one press on fast screens too. **If your game has `for _ in 0..lobby.ticks(dt)`**, change it to this loop, or call the new `k.step()` first in each tick. `node tools/net-person.mjs` plays in a room with real keys and a thumb.
-- In a browser, a game stopped by one of its helper threads names the reason in the console. Before, only `unreachable` came from the thread that waited for it.
-- In a browser, a click was lost when the game had caught the mouse and the mouse lay still.
-- A game packed with `tools/pack.sh` shows its loading screen until the eighth picture. It went after the third, and a game that then built its world stood there black.
-- The web site shows the six new packages of 0.4 with pictures, and `tools/test.sh site` tells when its page lacks one.
+- `model.Kit.finish`, and with it every level and start kit made of recipes: the baked shade of all parts of a model is shared among the threads at once, not part by part: scenes of small things are built in two thirds of the time with four threads. `Bake.refine` no longer asks again about edges it left whole.
+- Games in a browser start sooner. The file and the helper threads load while the graphics card gets ready, and shaders are compiled while the game still builds its world instead of after it.
+- In Chrome the first picture of a game waits only for the shaders it cannot do without. Leaves, grass, rocks, glass and effects are left out until theirs are ready, and so is an effect that appears for the first time in the middle of play, which used to stop the picture. A line `//#later` in a shader of your own does the same for it, and `BONES_WHOLE=1` in the address waits for everything, for pictures to compare (`engine/rhi/README.md`). A game without effects no longer waits for the shaders of `vfx`.
+- Shaders that nothing uses yet are not read before the first picture: a game brings one to three megabytes of them.
+- `kit.Kit.actor` and `cast.Actor.new` no longer copy the triangles and pictures of a character for every actor. Of actors with the same name and wishes only the first has `cast.models`.
+- `terrain`: `ViewDesc.fine` is a shader of its own, so land without it compiles about three times as fast.
+- `terrain`: the noise under land and rocks takes four corners at once. Every bit is as before.
+- `terrain`: loose ground slides four samples at a time, and water finds its way with fewer checks. Rough land with `thermal` steps is ready sooner, bit for bit the same.
+- `mixer.Mixer.add_recipes` renders many sounds at once, on all threads. `add_recipe` stays as it was.
+- A browser page no longer stands still while a game starts, shows that it is at work until the game's picture is whole, and a busy page no longer holds up the game's pictures ([numbers](docs/PERFORMANCE.md)).
 
 ## [0.4.0] - 2026-12-23
 

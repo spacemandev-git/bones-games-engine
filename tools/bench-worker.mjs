@@ -4,13 +4,14 @@
 // Build the game first with tools/build-web.sh.   node tools/bench-worker.mjs phys_demo "SCENE=heap&N=3000"
 import { createServer } from 'node:http'; import { readFileSync, existsSync } from 'node:fs'; import { join, extname } from 'node:path'; import { launch, ISOLATED } from './browser.mjs'
 const [game, query = '', rounds = 3, measure = 4, ways = 'page,worker', loads = '0,30'] = process.argv.slice(2), root = join(import.meta.dirname, '../build/web')
-if (!game || !existsSync(join(root, game, 'game.wasm'))) { console.error('usage: node tools/bench-worker.mjs GAME "QUERY" [ROUNDS] [MEASURE] [WAYS] [LOADS], after tools/build-web.sh GAME'); process.exit(2) }
+if (!game || game !== '--marks' && !existsSync(join(root, game, 'game.wasm'))) { console.error('usage: node tools/bench-worker.mjs GAME "QUERY" [ROUNDS] [MEASURE] [WAYS] [LOADS], after tools/build-web.sh GAME'); process.exit(2) }
 // Marks in host.js: when an input happened, which frame took it, what a frame and the host's calls in it cost, and when its picture was handed over.
 const marks = [['U(y), 0, performance.now() >>> 0]', 'U(y), 0, (globalThis.event?.timeStamp ?? performance.now()) >>> 0]'], ['events.splice(0, k); return k }', 'if (k && events[0][0] === 3) B.took ??= events[0][5]; events.splice(0, k); return k }'],
   ['const frame = () => X.bones_frame(game)', 'const frame = () => { const t = performance.now(); B.host = 0; X.bones_frame(game); B.code.push(performance.now() - t); B.gpu.push(B.host) }'],
   ["env['bones_gpu_' + k] = safe(f, ", "env['bones_gpu_' + k] = safe((...a) => { const t = performance.now(); try { return f(...a) } finally { B.host += performance.now() - t } }, "],
-  ['Q.submit([E.finish()]) }\n  let fence', 'Q.submit([E.finish()]); const t = performance.now(); B.shown.push(t); if (B.took !== null) { B.input.push(t - B.took); B.took = null } }\n  let fence']]
+  ['post(E) } send(); fly() }', 'post(E) } send(); fly(); const t = performance.now(); B.shown.push(t); if (B.took !== null) { B.input.push(t - B.took); B.took = null } }']]
 const marked = s => { for (const [a, b] of marks) { if (s.split(a).length !== 2) throw Error('host.js has changed: this bench does not find ' + a); s = s.replace(a, () => b) } return 'const B = globalThis.B = { shown: [], input: [], code: [], gpu: [], host: 0, took: null }\n' + s }
+if (game === '--marks') { marked(readFileSync(join(import.meta.dirname, '../engine/rhi/web/host.js'), 'utf8')); process.exit() } // for the tests: are they all still there?
 const mime = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm' }
 const srv = createServer((q, r) => { try { const p = decodeURIComponent(new URL(q.url, 'http://x').pathname); if (p.includes('..')) throw 0; const f = p.endsWith('/') ? p + 'index.html' : p, b = readFileSync(join(root, f)); r.setHeader('content-type', mime[extname(f)] || 'application/octet-stream'); if (!process.env.PLAIN) for (const k in ISOLATED) r.setHeader(k, ISOLATED[k]); r.end(f.endsWith('/host.js') ? marked(b.toString()) : b) } catch (e) { if (e.message?.includes('bench')) console.error(e.message); r.statusCode = 404; r.end() } }).listen(0, '127.0.0.1')
 await new Promise(r => srv.once('listening', r)); const at = (a, q) => { const s = [...a].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(s.length * q))] ?? NaN }, out = {}

@@ -137,6 +137,8 @@ pub struct View {
     group: rhi.Group
     cast_group: rhi.Group
     draw_pipe: rhi.Pipeline
+    /// Whether `draw_pipe` and that of the rocks know `ViewDesc.fine`.
+    finely: bool
     cast_pipe: rhi.Pipeline
     grid: rhi.Buffer
     index: rhi.Buffer
@@ -210,7 +212,6 @@ fn View.build(f: gfx.Frame, m: Map, d: ViewDesc, fine: bool) -> View needs { rhi
     let cast_group = rhi.group(cast_layout, binds)
     for b in [rhi.Bind.view(5, pages_of(slopes)), rhi.Bind.texture(6, sun), rhi.Bind.view(7, pages_of(paint)), rhi.Bind.sampler(9, tiled)] { binds.push(b) }
     let group = rhi.group(layout, binds)
-    let draw = rhi.shader("${gfx.PRELUDE}${GROUND_WGSL}${DRAW_WGSL}")
     let cast = rhi.shader("${gfx.SHADOW_PRELUDE}${GROUND_WGSL}${CAST_WGSL}")
     let (verts, idx) = grid_mesh()
     let job = rhi.buffer(1024, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
@@ -223,11 +224,11 @@ fn View.build(f: gfx.Frame, m: Map, d: ViewDesc, fine: bool) -> View needs { rhi
     halving(slopes, rhi.Format.RGBA16F, "rgba16float", n, layers, false, mut halves)
     halving(splat_a, rhi.Format.RGBA8, "rgba8unorm", n, layers, false, mut halves)
     halving(splat_b, rhi.Format.RGBA8, "rgba8unorm", n, layers, false, mut halves)
-    let hdr = rhi.Target { format: gfx.HDR }
     let v = View {
         desc: d, n, cell: m.heights.cell, origin: m.heights.origin_x, bounds: Bounds.of(m.heights.h, n), tints: m.recipe.tints.clone(), sea: m.recipe.sea
         uni, heights, splat_a, splat_b, slopes, sun, paint, press: f.press, layout, binds, pages: d.page, group, cast_group
-        draw_pipe: rhi.pipeline(rhi.PipelineDesc { vs: draw, fs: draw, layouts: [f.layout, layout], depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [hdr], buffers: tile_vertices() })
+        draw_pipe: land_pipe(f, layout, d.fine > 0.0)
+        finely: d.fine > 0.0
         cast_pipe: rhi.pipeline(rhi.PipelineDesc { vs: cast, layouts: [f.cast_layout, cast_layout], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0, buffers: tile_vertices() })
         grid: rhi.buffer_f32(verts, rhi.BUF_VERTEX)
         index: rhi.buffer_u32(idx, rhi.BUF_INDEX)
@@ -241,10 +242,15 @@ fn View.build(f: gfx.Frame, m: Map, d: ViewDesc, fine: bool) -> View needs { rhi
         bake_pipe: rhi.compute(rhi.shader(BAKE_WGSL), "bake", [bake_layout])
         bake_group: rhi.group(bake_layout, [rhi.Bind.view(0, rhi.view(paint, rhi.ViewDesc { layers: PAGES, ..one })), rhi.Bind.view(1, rhi.view(paint, rhi.ViewDesc { layer: PAGES, layers: PAGES, ..one }))])
         halves
-        rocks: Rocks.new(f, layout, cast_layout)
+        rocks: Rocks.new(f, layout, cast_layout, d.fine > 0.0)
     }
     v.send(m, Rect { x0: 0, z0: 0, x1: n, z1: n })
     v
+}
+fn look_of(fine: bool) -> str { if fine { FINE_WGSL } else { PLAIN_WGSL } }
+fn land_pipe(f: gfx.Frame, layout: rhi.Layout, fine: bool) -> rhi.Pipeline needs { rhi.Host } {
+    let s = rhi.shader("${gfx.PRELUDE}${GROUND_WGSL}${DRAW_WGSL}${look_of(fine)}")
+    rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [f.layout, layout], depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }], buffers: tile_vertices() })
 }
 fn pages_of(t: rhi.Texture) -> rhi.View needs { rhi.Host } { rhi.view(t, rhi.ViewDesc { dim: .D2Array }) }
 const MAX_TILES: u64 = 4096
@@ -400,6 +406,13 @@ pub fn View.update(mut v: View, mut m: Map, f: gfx.Frame) needs { rhi.Host } {
     if m.dirty is .Some(r) {
         v.send(m, r)
         m.dirty = .None
+    }
+    if v.desc.fine > 0.0 && !v.finely {
+        rhi.destroy_pipeline(v.draw_pipe)
+        rhi.destroy_pipeline(v.rocks.draw_pipe)
+        v.draw_pipe = land_pipe(f, v.layout, true)
+        v.rocks.draw_pipe = rock_pipe(f, v.layout, true)
+        v.finely = true
     }
     let sun = f.env.sun_dir.normalize_or_zero()
     if sun.dot(v.lit_for) < 0.99999 {
