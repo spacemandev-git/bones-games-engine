@@ -21,7 +21,10 @@ let one = model.atlas(m, 1024)              // unique unwrap: one material, its 
 let world = model.pose(m, "walk", t)        // then model.skin_matrices(m, world)
 ```
 
-`model.guide(topic)` teaches the language: recipes shapes changes place materials blobs rig drawing quality example.
+`model.guide(topic)` teaches the language: recipes shapes changes place materials blobs rig drawing quality example variants.
+One recipe in many versions: `bones model view RECIPE --variants LIST --save SHEET.png` packs a picture of each into one static
+sheet, `export … --save FOLDER` writes a .glb file of each. Variants with the same settings are built once, and the bytes are the
+same with any number of threads.
 The same solids are there as functions: `box lathe loft boolean Solid.bevel .shell .subdivide .bend .decimate Clay …`.
 Command line and 31 example recipes: `games/model_demo` (`tools/blood build model_demo.main -o build/model_demo`, then
 `build/model_demo look FILE`; without arguments it opens the gallery).
