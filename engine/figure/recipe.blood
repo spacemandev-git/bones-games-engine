@@ -115,6 +115,10 @@ pub struct Job {
     whole: bool = false
     /// Next line to build.
     at: u64 = 0
+    /// How far `close` is with the level, and what it needs meanwhile.
+    closing: u64 = 0
+    hat: Canopy = Canopy {}
+    locks: Vec<Piece> = []
     done: Vec<Vec<geo.Mesh>> = []
     pieces: Vec<Vec<Piece>> = []
     scale: f32 = 1.0
@@ -533,6 +537,14 @@ pub fn Job.step_with(mut j: Job, own: |mut Job, mut Sculpt, Line| -> bool from {
         let on = line.word("on", "trunk")
         let clings = line.part == "strap" || line.part == "belt" || line.part == "fur" && (on == "trunk" || on == "arms" || on == "legs")
         s.veil = if j.body.over.len() > 0 && (clings || j.facet && is_gown(line.part) || j.painted && (line.part == "tunic" || line.part == "bodice")) { .Some(j.body.clone()) } else { .None }
+        // Longer than all else is a near head: that goes in several steps.
+        if j.level == 0 && line.part == "face" && !j.facet && !(j.painted && held.painted()) {
+            let all = try { s.start_head(j.body, j.looks_of(line)?) } catch { Bad { .. } => true }
+            if !all {
+                j.sculpt[j.level] = s
+                return false
+            }
+        }
         let mine = j.lost(j.at)? || own(mut j, mut s, line)? || j.of_look(mut s, line)?
         j.sculpt[j.level] = s
         if !mine { j.build(line)? }
@@ -540,13 +552,38 @@ pub fn Job.step_with(mut j: Job, own: |mut Job, mut Sculpt, Line| -> bool from {
         j.at += 1
         return false
     }
+    if !j.close()? { return false }
+    j.level += 1
+    j.at = 0
+    j.level >= j.sculpt.len()
+}
+/// Finishes the level in hand, a piece at a time: hair under the hat, then one material after another. True when that is done.
+fn Job.close(mut j: Job) -> bool fails { Bad } {
     let s = std.mem.replace(mut j.sculpt[j.level], Sculpt.new(1.0))
-    j.tuck(mut s)?
-    if j.look == .Facet {
-        let (meshes, pieces) = s.facets(j.scale, j.level == 0, j.whole)
-        j.pieces.push(pieces)
-        j.done.push(meshes)
-    } else {
+    let n = j.closing
+    j.closing += 1
+    if n == 0 {
+        let (hat, locks) = j.canopy(mut s)?
+        j.hat = hat
+        j.locks = locks
+        j.sculpt[j.level] = s
+        return false
+    }
+    if n <= j.locks.len() {
+        j.tuck(mut s, j.hat, j.locks[n - 1])
+        j.sculpt[j.level] = s
+        return false
+    }
+    let g = n - 1 - j.locks.len()
+    if g == 0 {
+        j.hat = Canopy {}
+        if j.look == .Facet {
+            let (meshes, pieces) = s.facets(j.scale, j.level == 0, j.whole)
+            j.pieces.push(pieces)
+            j.done.push(meshes)
+            j.closing = 0
+            return true
+        }
         if s.coily { j.coily = true }
         if j.painted && held.painted() {
             s.tidy()
@@ -554,15 +591,18 @@ pub fn Job.step_with(mut j: Job, own: |mut Job, mut Sculpt, Line| -> bool from {
             s.glaze(j.gloom)
             s.fair = true
         }
-        let pieces = s.pieces.clone()
-        let meshes = s.finish(j.scale)
-        if !j.whole { strip(mut meshes, mut pieces) }
-        j.pieces.push(pieces)
-        j.done.push(meshes)
+        j.pieces.push(s.pieces.clone())
+        j.done.push([])
     }
-    j.level += 1
-    j.at = 0
-    j.level >= j.sculpt.len()
+    let k = j.done.len() - 1
+    if s.finish_one(g, j.scale) is .Some(m) { j.done[k].push(m) }
+    if g + 1 < s.meshes.len() {
+        j.sculpt[j.level] = s
+        return false
+    }
+    if !j.whole { strip(mut j.done[k], mut j.pieces[k]) }
+    j.closing = 0
+    true
 }
 /// How many heads tall it stands, chin to crown without hair.
 pub fn Job.heads(j: Job) -> f32 { (j.body.neck_y() / j.body.head + 0.228) / 0.263 }
@@ -668,18 +708,20 @@ fn hairy(done: [Vec<geo.Mesh>]) -> bool {
     for l in done { for m in l { if m.material == STRANDS { return true } } }
     false
 }
-pub fn Job.finish(move j: Job) -> Cast fails { Bad } {
+pub fn Job.finish(move j: Job) -> Cast fails { Bad } { j.finish_with(mut Swatches {})? }
+/// The same for one of many: what is painted for the first serves all who come later.
+pub fn Job.finish_with(move j: Job, mut kept: Swatches) -> Cast fails { Bad } {
     for q in mut j.joints { q.at = q.at.scale(j.scale) }
     let rig = anim.Rig.build(j.joints) catch { anim.Bad { why } => { fail Bad { why } } }
     let models: Vec<geo.Model> = []
     let coily = j.coily
     // The strands' picture is then the upper half of one twice as high.
     if coily { for l in mut j.done { for m in mut l { if m.material == STRANDS { for i in 0..m.uv.len() / 2 { m.uv[i * 2 + 1] = m.uv[i * 2 + 1] * 0.5 } } } } }
-    let strands: Vec<geo.Image> = if hairy(j.done) { strand_maps(coily) } else { [] }
+    let strands: Vec<geo.Image> = if hairy(j.done) { kept.hair(coily) } else { [] }
     // The two nearer levels wear the same weaves, which a batch keeps only once. Far away none would show.
     let worn: Vec<bool> = Vec.filled(MATERIALS, false)
     for l in j.done { for m in l { worn[m.material.to_u64()] = true } }
-    let woven = materials(!j.facet && !j.painted, j.glows, strands, worn)
+    let woven = materials(!j.facet && !j.painted, j.glows, strands, worn, mut kept)
     for k in 0..j.done.len() {
         let (mats, tex) = materials_of(j.look, k < 2, j.glows, woven, strands, worn)
         let meshes = std.mem.take(mut j.done[k])
@@ -1141,6 +1183,30 @@ fn pouch_way(b: Body, l: Line) -> ([math.Vec3; 2], math.Vec3) fails { Bad } {
     }
     ([top, top.add(v3(0.0, -size.y * 1.7, 0.0))], size)
 }
+/// What the line `face` says.
+fn Job.looks_of(j: Job, l: Line) -> Looks fails { Bad } {
+    let k = Looks {
+        skin: j.col(l, "skin", "skin")?, eyes: j.col(l, "eyes", "eyes")?, hair: j.col(l, "hair", "hair")?, lips: j.col(l, "lips", "lips")?
+        eye: l.num("eye", 1.12)?, nose: l.num("nose", 1.0)?, broad: l.num("broad", 1.0)?, hump: l.num("hump", 0.0)?, jaw: l.num("jaw", 1.0)?, chin: l.num("chin", 1.0)?, cheeks: l.num("cheeks", 1.0)?, brow: l.num("brow", 1.0)?
+        lip: l.num("lip", 1.0)?, lash: l.num("lash", 0.5)?, freckles: l.num("freckles", 0.0)?, stubble: l.num("stubble", 0.0)?, point: l.num("point", 0.0)?, iris: l.num("iris", 1.0)?, age: l.num("age", 0.0)?
+        snout: l.num("snout", 0.0)?, snout_wide: l.num("snout_wide", 0.026)?, pale: j.col(l, "pale", "skin")?, mat: cloth_of(l.word("of", "skin"))?
+        mouth: l.num("mouth", 1.0)?, open: l.num("open", 1.0)?, slant: l.num("slant", 1.0)?, wide: l.num("wide", 1.0)?, odd: l.num("odd", 1.0)?, corners: l.num("corners", 0.0)?, real: l.num("real", 0.0)?
+    }
+    // Skin shows the shadow of the hair that grows on it.
+    for q in j.lines { if q.part == "hair" && !j.facet && (!j.painted || q.word("cut", "") != "") {
+        let cut = j.cut_of(q)?
+        k.line = cut.line
+        k.scalp = if cut.shaved && cut.long > 0.0 { 0.92 } else if cut.shaved { 0.80 } else if cut.puff > 0.0 || cut.ring > 0.0 { 0.95 } else { 0.70 }
+    } }
+    for q in j.lines { if q.part == "fur" && !j.facet {
+        let on = q.word("on", "")
+        if on != "beard" && on != "goatee" && on != "moustache" { continue }
+        k.whisker_wide = whisker_wide(on)
+        k.whisker = j.col(q, "color", "skin")?.scale(0.55)
+        k.whiskers = if q.num("long", 0.06)? > 0.012 { 0.72 } else { 0.55 }
+    } }
+    k
+}
 /// Builds one line at the level in hand.
 fn Job.build(mut j: Job, l: Line) fails { Bad } {
     let b = j.body
@@ -1148,26 +1214,7 @@ fn Job.build(mut j: Job, l: Line) fails { Bad } {
     let p = l.part
     if p == "body" || p == "look" || p == "gait" { return }
     if p == "face" {
-        let k = Looks {
-            skin: j.col(l, "skin", "skin")?, eyes: j.col(l, "eyes", "eyes")?, hair: j.col(l, "hair", "hair")?, lips: j.col(l, "lips", "lips")?
-            eye: l.num("eye", 1.12)?, nose: l.num("nose", 1.0)?, broad: l.num("broad", 1.0)?, hump: l.num("hump", 0.0)?, jaw: l.num("jaw", 1.0)?, chin: l.num("chin", 1.0)?, cheeks: l.num("cheeks", 1.0)?, brow: l.num("brow", 1.0)?
-            lip: l.num("lip", 1.0)?, lash: l.num("lash", 0.5)?, freckles: l.num("freckles", 0.0)?, stubble: l.num("stubble", 0.0)?, point: l.num("point", 0.0)?, iris: l.num("iris", 1.0)?, age: l.num("age", 0.0)?
-            snout: l.num("snout", 0.0)?, snout_wide: l.num("snout_wide", 0.026)?, pale: j.col(l, "pale", "skin")?, mat: cloth_of(l.word("of", "skin"))?
-            mouth: l.num("mouth", 1.0)?, open: l.num("open", 1.0)?, slant: l.num("slant", 1.0)?, wide: l.num("wide", 1.0)?, odd: l.num("odd", 1.0)?, corners: l.num("corners", 0.0)?, real: l.num("real", 0.0)?
-        }
-        // Skin shows the shadow of the hair that grows on it.
-        for q in j.lines { if q.part == "hair" && !j.facet && (!j.painted || q.word("cut", "") != "") {
-            let cut = j.cut_of(q)?
-            k.line = cut.line
-            k.scalp = if cut.shaved && cut.long > 0.0 { 0.92 } else if cut.shaved { 0.80 } else if cut.puff > 0.0 || cut.ring > 0.0 { 0.95 } else { 0.70 }
-        } }
-        for q in j.lines { if q.part == "fur" && !j.facet {
-            let on = q.word("on", "")
-            if on != "beard" && on != "goatee" && on != "moustache" { continue }
-            k.whisker_wide = whisker_wide(on)
-            k.whisker = j.col(q, "color", "skin")?.scale(0.55)
-            k.whiskers = if q.num("long", 0.06)? > 0.012 { 0.72 } else { 0.55 }
-        } }
+        let k = j.looks_of(l)?
         j.looks = k.clone()
         j.smile = v3(l.num("grin", 1.0)?, l.num("curl", 1.0)?, l.num("bare", 1.0)?)
         if j.painted && held.painted() { j.sculpt[g].portrait(b, k, l.word("ears", "yes") == "yes" && !j.has("helmet")) } else { j.sculpt[g].head(b, k, l.word("ears", "yes") == "yes" && !j.has("helmet")) }
