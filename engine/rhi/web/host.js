@@ -194,6 +194,9 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) { c
 // card: until then anything in the way means that the game runs on the page's thread, as it does where browsers cannot do this. So does BONES_WORKER=0 in the address.
 const hire = async (wasmUrl, canvas, stopped, page) => {
   const { params, on, events } = page; if (params.get('BONES_WORKER') === '0' || params.get('gpu') === 'webgl2' || params.get('BONES_GPU') === 'none' || !navigator.gpu || !canvas.transferControlToOffscreen || typeof Worker === 'undefined') return
+  // WebKit (Safari, and every browser on an iPhone) gives a worker its frames by a timer and not by the screen: games are slower and less even there. A page could see that only
+  // by comparing a dozen frames, a fifth of a second at every start, so the engine's name decides. BONES_WORKER=1 asks for the worker all the same.
+  if (params.get('BONES_WORKER') !== '1' && navigator.vendor === 'Apple Computer, Inc.') { console.info("[bones] on the page's own thread: this browser draws more evenly there"); return }
   // Not `import{serve}from`: on a page that may share memory Safari 27 refuses that in a worker unless the file has the page's headers too. What comes before `serve` listens is kept.
   const src = URL.createObjectURL(new Blob([`const q=[];onmessage=e=>q.push(e);import(${JSON.stringify(import.meta.url)}).then(m=>{m.serve();q.forEach(e=>onmessage(e))}).catch(e=>postMessage(['cannot',String(e)]))`], { type: 'text/javascript' })), does = {}, stops = {}, lines = new Map(), asked = []; let w, bell; const post = (m, give = []) => w.postMessage(m, give)
   // The last words of a page that closes: the worker writes them here, for a page that goes hears no more messages.
@@ -412,10 +415,12 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   let patience = false, stood = 0; setTimeout(() => { patience = true; fill() }, 2000)
   const rest = () => { if (!chrome()) return extra.shift() ?? aside.shift() ?? spare.shift() ?? idle.shift(); if (lacking) return; if (extra.length && (shown || !starting || patience)) return extra.shift()
     if ((shown || !starting) && performance.now() - stood > 700 || patience && !shown && aside.length) return making < 4 && (aside.shift() ?? spare.shift()) || !starting && making < 2 && idle.shift() }
-  const fill = () => { while (chrome() || making < crew + (performance.now() - seen) / 25) { const q = first.shift() ?? rest(); if (!q) return; q.start?.() } }
+  // On a Mac Chrome gets ten at a time: 47 at once held up the screen for as long as 2.5 s, ten for 0.6 s, and the whole picture came just as soon.
+  const most = navigator.userAgentData?.platform === 'macOS' ? 10 : Infinity
+  const fill = () => { while (chrome() ? making < most : making < crew + (performance.now() - seen) / 25) { const q = first.shift() ?? rest(); if (!q) return; q.start?.() } }
   // A game that asks for its pipelines and then builds its world in the same frame leaves the graphics card idle for seconds. After a tenth of one Chrome gets
-  // the others all the same. It would keep them to itself until the frame ends, if nothing were submitted.
-  const rush = () => { if (!chrome()) return fill(); if (!starting || !spare.length && !extra.length && !aside.length || performance.now() - seen < 100) return; for (const q of [...extra.splice(0), ...aside.splice(0), ...spare.splice(0)]) q.start?.(); Q.submit([]) }
+  // the others all the same, on a Mac as many as `most` allows: show_players sent 57 so and stood still for 3.2 s. It would keep them to itself until the frame ends, if nothing were submitted.
+  const rush = () => { if (!chrome()) return fill(); if (!starting || !spare.length && !extra.length && !aside.length || performance.now() - seen < 100) return; if (making >= most) return; for (let q; making < most && (q = extra.shift() ?? aside.shift() ?? spare.shift());) q.start?.(); Q.submit([]) }
   // The content of a mapped buffer would make the page wait in the same way.
   const mapped = b => b.mapAsync(1).then(() => calm)
   // A graphics card that falls behind would pile up frames without end, dozens on a weak one, and answer the player that much later. So no frame begins while
@@ -492,8 +497,10 @@ const play = async (wasmUrl, canvas, stopped, page) => {
       if (still && (wait.length || drawn)) { for (const q of apart) wait.push(want(q)) } else { const alone = still && !look && !wait.length, all = apart.map(q => want(q, alone ? 2 : true)); if (alone) { const c = w.slice(); asides++; Promise.all(all).then(() => { if (!quit) { encode(c); send() } }).catch(e => { if (e !== 0) fail(String(e)) }).then(() => { if (!--asides) for (const f of kept.splice(0)) f() }); return } }
       if (wait.length) return Promise.all(wait); if (look) return
       if (w.length) post(E) }
+  // Some pipeline draws into a scene without weighing its light: the mask of its target has bit 256. Bit 512: it leaves its cover in alpha.
+  let plain = 0, covers = 0; const masked = m => { if (m & 256) plain = 1; if (m & 512) covers = 1; return m & 15 }
   const gpu = {
-    caps: (p, n) => { const L = D.limits, v = [1, +ts, L.maxTextureDimension2D, L.maxStorageBuffersPerShaderStage, Math.min(L.maxStorageBufferBindingSize, 0xffffffff), L.minUniformBufferOffsetAlignment, L.maxComputeInvocationsPerWorkgroup, +D.features.has('float32-filterable'), +D.features.has('texture-compression-bc'), L.maxStorageTexturesPerShaderStage, L.maxSampledTexturesPerShaderStage, L.maxColorAttachments, 0, +D.features.has('texture-compression-astc'), +D.features.has('texture-compression-etc2'), +!!D.webgl]; u32(p, n).set(v.slice(0, n)); return v.length },
+    caps: (p, n) => { const L = D.limits, v = [1, +ts, L.maxTextureDimension2D, L.maxStorageBuffersPerShaderStage, Math.min(L.maxStorageBufferBindingSize, 0xffffffff), L.minUniformBufferOffsetAlignment, L.maxComputeInvocationsPerWorkgroup, +D.features.has('float32-filterable'), +D.features.has('texture-compression-bc'), L.maxStorageTexturesPerShaderStage, L.maxSampledTexturesPerShaderStage, L.maxColorAttachments, 0, +D.features.has('texture-compression-astc'), +D.features.has('texture-compression-etc2'), +!!D.webgl, plain, covers]; u32(p, n).set(v.slice(0, n)); return v.length },
     error: (p, n) => { const k = out(errs, p, n); errs = ''; return k }, error_count: () => errCount, note: () => 0,
     buffer: (size, usage) => (made = true, rush(), put(BUF, born(D.createBuffer({ size: ((size >>> 0) + 3) & ~3, usage })))),
     write_buffer: (b, o, p, n) => writeBuf(b, o, u8(p, n)), write_buffer_f32: (b, o, p, n) => writeBuf(b, o, u8(p, n * 4)), write_buffer_u32: (b, o, p, n) => writeBuf(b, o, u8(p, n * 4)),
@@ -510,7 +517,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
     pipeline_layout: (p, i) => put(LAY, get(PIPE, p).now().getBindGroupLayout(i)),
     group: (l, p, n) => { const e = u32(p, n), entries = [], own = []; for (let i = 0; i < e.length; i += 5) { const [binding, k, id, offset, size] = e.subarray(i, i + 5); if (k > 1 && id === SEEN) own.push(entries.length); entries.push({ binding, resource: k === 0 ? { buffer: get(BUF, id), offset, size: size || undefined } : k === 1 ? get(SAMP, id) : view(id) }) } const d = { layout: get(LAY, l), entries }, g = put(GRP, D.createBindGroup(d)); if (own.length) seers.set(g, { ...d, own: own.map(i => entries[i]), v: T[TEX][1].v }); if (writes.has(d.layout)) writers.add(g); return g },
     render_pipeline: (p, n, sp, sn) => { const d = u32(p, n); let i = 0; const x = () => d[i++], vs = x(), fs = x(), ls = Array.from({ length: x() }, x), topo = x(), cull = x(), front = x(), df = x(), dw = x(), dc = x(), bias = x() | 0, slope = F(x()), count = x(), a2c = x()
-      const targets = Array.from({ length: x() }, () => ({ format: form[x()], blend: BLEND[x()], writeMask: x() })), buffers = Array.from({ length: x() }, () => ({ arrayStride: x(), stepMode: x() ? 'instance' : 'vertex', attributes: Array.from({ length: x() }, () => ({ format: VF[x()], offset: x(), shaderLocation: x() })) })), [ve, fe] = str(sp, sn).split(' ')
+      const targets = Array.from({ length: x() }, () => ({ format: form[x()], blend: BLEND[x()], writeMask: masked(x()) })), buffers = Array.from({ length: x() }, () => ({ arrayStride: x(), stepMode: x() ? 'instance' : 'vertex', attributes: Array.from({ length: x() }, () => ({ format: VF[x()], offset: x(), shaderLocation: x() })) })), [ve, fe] = str(sp, sn).split(' ')
       return pipeline({ layout: stage(ls), vertex: { module: get(SHAD, vs), entryPoint: ve, buffers }, fragment: fs ? { module: get(SHAD, fs), entryPoint: fe, targets } : undefined, primitive: { topology: ['triangle-list', 'triangle-strip', 'line-list', 'line-strip', 'point-list'][topo], cullMode: ['none', 'back', 'front'][cull], frontFace: front ? 'cw' : 'ccw' }, depthStencil: df ? { format: form[df], depthWriteEnabled: !!dw, depthCompare: CMP[dc] || 'always', depthBias: bias, depthBiasSlopeScale: slope } : undefined, multisample: { count, alphaToCoverageEnabled: !!a2c } }, 'createRenderPipeline', 'createRenderPipelineAsync') },
     compute_pipeline: (s, lp, ln, p, n) => pipeline({ layout: stage([...u32(lp, ln)]), compute: { module: get(SHAD, s), entryPoint: str(p, n) } }, 'createComputePipeline', 'createComputePipelineAsync'),
     destroy: (k, id) => { if (k === TEX && id === 1) return; if (late.length) { get(k, id); late.push(() => { drop(k, id) }) } else drop(k, id) },
@@ -575,7 +582,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   }
   // Sockets: WebSocket to servers, WebRTC to other browsers and games. Handles start at 1.
   // `unseen` looks whether a hidden game needs a clock; a line may open long before the game stands, and the page may be hidden long before that.
-  const socks = [], sock = h => socks[h], lined = s => { const h = keep(socks, s); unseen(); return h }; let pen = null, unseen = () => {}
+  const socks = [], sock = h => socks[h], lined = s => { const h = keep(socks, s); unseen(); return h }; let pen = null, unseen = () => {}, came = unseen
   page.on.drop = (name, bytes) => { over.set(name, bytes); drops.push(name) }
   Object.assign(plat, {
     // Fonts for `ui`: FONTS names the files in fonts/ (tools/build-web.sh fills it in), so that nothing is asked for in vain.
@@ -592,8 +599,8 @@ const play = async (wasmUrl, canvas, stopped, page) => {
     typing_at: (x, y, w, h) => page.typing_at(x, y, w, h),
     languages: (p, n) => { const s = (navigator.languages ?? [navigator.language]).join(','); return out(s, p, n) },
     net_udp: () => -1, net_port: () => 0, net_wait: () => {}, net_nearby: () => 0, net_addresses: () => 0, net_lookup: () => 0, net_random: (p, n) => { u8(p, n).set(crypto.getRandomValues(new Uint8Array(n >>> 0))) },
-    net_ws: (p, n) => { const s = { q: [], state: 0 }; try { s.w = new WebSocket(str(p, n)) } catch { return -1 } s.w.binaryType = 'arraybuffer'; s.w.onopen = () => s.state = 1; s.w.onclose = s.w.onerror = () => s.state = 2; s.w.onmessage = e => { if (typeof e.data !== 'string' && s.q.length < 4096) s.q.push(new Uint8Array(e.data)) }; return lined(s) },
-    net_peer: (calls, p, n) => { const s = { q: [], state: 0, places: [] }; s.w = page.peer(calls, str(p, n), (k, v) => { if (k === 'data') { if (s.q.length < 4096) s.q.push(v) } else if (k === 'place') s.places.push(v); else s[k] = v }); return s.w ? lined(s) : -1 },
+    net_ws: (p, n) => { const s = { q: [], state: 0 }; try { s.w = new WebSocket(str(p, n)) } catch { return -1 } s.w.binaryType = 'arraybuffer'; s.w.onopen = () => s.state = 1; s.w.onclose = s.w.onerror = () => s.state = 2; s.w.onmessage = e => { if (typeof e.data !== 'string' && s.q.length < 4096) s.q.push(new Uint8Array(e.data)); came() }; return lined(s) },
+    net_peer: (calls, p, n) => { const s = { q: [], state: 0, places: [] }; s.w = page.peer(calls, str(p, n), (k, v) => { if (k === 'data') { if (s.q.length < 4096) s.q.push(v); came() } else if (k === 'place') s.places.push(v); else s[k] = v }); return s.w ? lined(s) : -1 },
     net_card: (h, p, n) => { const s = sock(h); return s?.card ? out([s.card, ...s.places].join('\n'), p, n) : 0 },
     net_meet: (h, p, n) => { const s = sock(h), t = str(p, n); if (!s?.places || !CARD.test(t.split('\n')[0])) return -1; s.w.meet(t); return 0 },
     net_state: h => sock(h)?.state ?? 2, net_close: h => { const s = sock(h); if (s) { s.w.close(); socks[h] = null } },
@@ -629,7 +636,8 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   // game would play, sound and heat the machine in a hidden tab. A game would stand still while the others in the room wait for it. As long as it talks to somebody
   // it goes on, 20 times a second, by the clock of a worker, which browsers do not slow down. So does its start, for many a game opens its line in the first frame:
   // Firefox, and a page's own thread anywhere, get no frame at all in a tab that was opened hidden. A phone that puts the whole browser to sleep stops it all the same.
-  let beat = null; unseen = () => { if (page.hidden() && !quit && !link && (talks() || quiet < 3)) { if (!beat) { beat = new Worker(URL.createObjectURL(new Blob(['setInterval(()=>postMessage(0),50)'], { type: 'text/javascript' }))); beat.onmessage = () => { if (quit || quiet > 2 && !socks.length) { beat?.terminate(); beat = null } else if (page.hidden()) { for (const g of [...next]) g(); if (performance.now() - seen > 40) round(performance.now()) } } } } else { beat?.terminate(); beat = null } }
+  // Safari lets every clock of a hidden tab, a worker's too, tick only four times a second, but what the others send comes in time: it gives the game its turn as well.
+  let beat = null; came = () => { if (beat && page.hidden() && !quit && performance.now() - seen > 40) { for (const g of [...next]) g(); round(performance.now()) } }; unseen = () => { if (page.hidden() && !quit && !link && (talks() || quiet < 3)) { if (!beat) { beat = new Worker(URL.createObjectURL(new Blob(['setInterval(()=>postMessage(0),50)'], { type: 'text/javascript' }))); beat.onmessage = () => { if (quit || quiet > 2 && !socks.length) { beat?.terminate(); beat = null } else if (page.hidden()) { for (const g of [...next]) g(); if (performance.now() - seen > 40) round(performance.now()) } } } } else { beat?.terminate(); beat = null } }
   page.on.hidden = () => { away(); if (page.hidden()) still(); unseen() }
   // Who closes the page says goodbye first, in one last frame, or the others would wait for them (Online.begin).
   page.on.talks = talks

@@ -49,7 +49,10 @@ if [ "$(uname -s)" = Linux ]; then
   # relocations Blood likes need glibc 2.36, so they are off.
   root=$PWD/engine/rhi/third_party/sysroot
   gcc=$(clang --rtlib=libgcc -print-libgcc-file-name); cc=$PWD/build/cc-release.sh
-  printf '#!/bin/sh\nexec clang -fuse-ld=lld --sysroot="%s" --gcc-install-dir="%s" "$@"\n' "$root" "$(dirname "$gcc")" > "$cc"; chmod +x "$cc"
+  # Debian and Ubuntu keep libgcc_s.so.1 beside the new C library, where the sysroot hides it. So the linker gets it alone, in a folder of its own,
+  # and does not ask whether the old C library has what that file needs: a player has a libgcc_s of their own. What the game itself needs is still checked.
+  own=$PWD/build/cc-release-lib; rm -rf "$own"; mkdir -p "$own"; s=$(clang --rtlib=libgcc -print-file-name=libgcc_s.so.1); [ ! -f "$s" ] || cp -L "$s" "$own/"
+  printf '#!/bin/sh\nexec clang -fuse-ld=lld --sysroot="%s" --gcc-install-dir="%s" -L"%s" -Wl,--allow-shlib-undefined "$@"\n' "$root" "$(dirname "$gcc")" "$own" > "$cc"; chmod +x "$cc"
   BLOOD_CC=$cc BLOOD_NO_RELR=1 tools/blood build "$g.main" -o "$out/$g" >&2
   for lib in $(readelf -d "$out/$g" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p'); do
     case "$lib" in libc.so.6|libm.so.6|libdl.so.2|libpthread.so.0|librt.so.1|libgcc_s.so.1|ld-linux*) ;; *) echo "the game needs $lib, which a player may not have" >&2; exit 1 ;; esac

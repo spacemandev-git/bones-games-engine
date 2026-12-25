@@ -168,8 +168,12 @@ pub struct Frame {
     celled: bool = true
     /// The lights and the camera they were last written for; empty when no light reached the picture.
     sorted: Vec<f32> = []
-    /// The exposure this frame's shaders weigh their light with; 0 while they do not. See `Post.weighed`.
+    /// The exposure this frame's shaders weigh their light with; 0 while they do not. See `Frame.weighs`.
     weight: f32 = 0.0
+    /// Draws 1 into the alpha of every sample. See `Frame.level_cover`.
+    level: rhi.Pipeline
+    /// This frame's light is not weighed, and something may leave its cover in alpha.
+    covered: bool = false
     cluster: rhi.Pipeline
     cluster_group: rhi.Group
     cluster_layout: rhi.Layout
@@ -266,6 +270,7 @@ pub fn Frame.new() -> Frame needs { rhi.Host } {
         rhi.Slot.uniform(18, all),
     ] { slots.push(s) }
     let layout = rhi.layout(slots)
+    layout.scene = true
     let cast_layout = rhi.layout([rhi.Slot.uniform_dynamic(0, vf)])
     let shadow = rhi.texture(rhi.TextureDesc { w: SHADOW_SIZE, h: SHADOW_SIZE, layers: CASCADES, format: DEPTH, usage: rhi.TEX_RENDER | rhi.TEX_BIND })
     let lamps = rhi.texture(rhi.TextureDesc { w: LAMP_SIZE, h: LAMP_SIZE, layers: LAMP_LAYERS + 1, format: DEPTH, usage: rhi.TEX_RENDER | rhi.TEX_BIND })
@@ -317,7 +322,12 @@ pub fn Frame.new() -> Frame needs { rhi.Host } {
         chain: Chain.new()
         book: LabelBook { keyed: Map.new(), seals: Map.new(), kinds: Map.new() }
         cast_group: rhi.group(cast_layout, [rhi.Bind.range(0, cast, 0, 96)])
+        level: level_pipe()
     }
+}
+fn level_pipe() -> rhi.Pipeline needs { rhi.Host } {
+    let s = rhi.shader("@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return vec4f(vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 0, 1); }\n@fragment fn fs() -> @location(0) vec4f { return vec4f(0, 0, 0, 1); }")
+    rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, cull: .None, depth_format: DEPTH, depth_write: false, depth_cmp: .Always, samples: SAMPLES, targets: [rhi.Target { format: HDR, mask: 8 }] })
 }
 fn lean_of(layout: rhi.Layout, uni: rhi.Buffer, shadow: rhi.Texture, cmp: rhi.Sampler, lights: rhi.Buffer, linear: rhi.Sampler) -> rhi.Group needs { rhi.Host } {
     rhi.group(layout, [rhi.Bind.buffer(0, uni), rhi.Bind.view(1, shadow.view()), rhi.Bind.sampler(2, cmp), rhi.Bind.buffer(3, lights), rhi.Bind.sampler(4, linear)])
@@ -702,18 +712,22 @@ pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, camera: Camera, env:
         for j in 0..m.len() { casts[i * 64 + j] = m[j] }
     }
     rhi.write_f32(f.cast, 0, casts)
-    // Motion blur starts at the last frame's camera, or at the one it is given.
-    let from = if f.blur_from is .Some(o) { math.Mat4.perspective_infinite_reverse_rh(o.fov, aspect, o.near).mul(math.Mat4.look_at_rh(o.eye, o.target, o.up)) } else { prev }
-    f.send_look(proj, turn, from.mul(inv), (time - f.time).clamp(0.0, 0.25).to_f32())
     f.start_track(vp, time)
     let weight = f.weighs()
     if weight != f.weight || f.index == 0 {
         f.weight = weight
         rhi.write_f32(f.uni, WEIGHT_AT, [weight])
     }
+    f.covered = weight <= 0.0 && rhi.caps().cover_scene
+    let metered = weight > 0.0 && f.look().auto_exposure > 0.0
+    // Motion blur starts at the last frame's camera, or at the one it is given.
+    let from = if f.blur_from is .Some(o) { math.Mat4.perspective_infinite_reverse_rh(o.fov, aspect, o.near).mul(math.Mat4.look_at_rh(o.eye, o.target, o.up)) } else { prev }
+    f.send_look(proj, turn, from.mul(inv), (time - f.time).clamp(0.0, 0.25).to_f32())
     if f.chain.taa.on { f.send_taa(aspect, shift) }
     f.time = time
     let c = rhi.Cmd { untimed: f.guest }
+    // The exposure that the last picture was shown with.
+    if metered { c.copy_buffer(f.chain.meter, 0, f.uni, WEIGHT_AT, 4) }
     let key: Vec<f32> = [f.sky_turn]
     for v in [env.zenith, env.horizon, env.ground, env.sun_color, sun] { push4(mut key, v, 0.0) }
     if !f.guest { f.sky.update(mut c, f.build, key, env.calm, f.uni, SH_AT) }
@@ -852,12 +866,13 @@ pub fn Frame.begin_shadow(f: Frame, mut c: rhi.Cmd, view: u32) {
     c.group_at(0, f.cast_group, view * 256)
     record_view(mut c, f.casts[i].vp, f.casts[i].eye, f.casts[i].least, if view < CASCADES || view == ROOF_VIEW { OF_SUN } else { OF_LAMP })
 }
-/// What `bones_weigh` weighs light with, or 0 where something reads the scene that wants it plain.
-fn Frame.weighs(f: Frame) -> f32 {
+/// What `bones_weigh` weighs light with, the exposure, or 0 where something reads the scene that wants it plain, or draws into it without weighing. Any other number
+/// while the exposure is metered: the graphics card has it then. WebGL2 would have to wait for its card to hand the exposure on, so there metered light stays plain.
+fn Frame.weighs(f: Frame) -> f32 needs { rhi.Host } {
     let p = f.look()
-    if !p.weighed || !p.fine_edges || p.auto_exposure > 0.0 || p.lens > 0.0 || p.aperture > 0.0 || p.motion_blur > 0.0 || f.track.on || f.mirrors || f.chain.bare || f.lent is .Some(_) { return 0.0 }
+    if !p.fine_edges || p.lens > 0.0 || p.aperture > 0.0 || p.motion_blur > 0.0 || f.track.on || f.mirrors || f.chain.bare || rhi.caps().plain_scene { return 0.0 }
     if (f.chain.effects.any { e => e.hdr && e.on }) { return 0.0 }
-    f.env.exposure * (0.0f32).clamp(p.min_ev, p.max_ev).exp2()
+    if p.auto_exposure > 0.0 { if rhi.caps().compute { 1.0 } else { 0.0 } } else { f.env.exposure * (0.0f32).clamp(p.min_ev, p.max_ev).exp2() }
 }
 /// Starts the opaque pass with the sky already drawn and group 0 bound.
 pub fn Frame.begin_opaque(f: Frame, mut c: rhi.Cmd) {
@@ -896,9 +911,17 @@ fn Frame.plain_scene(f: Frame, mut c: rhi.Cmd) {
 pub fn Frame.resume_late(f: Frame, mut c: rhi.Cmd) {
     f.keep_plain(mut c)
     c.render([rhi.Color { view: f.ms_color.view() }], .Some(rhi.Depth { view: f.ms_depth.view(), store: f.track.on }), TIMER_LATE)
+    f.level_cover(mut c)
     c.group(0, f.late)
     f.watch(mut c)
     f.ask_notes(mut c)
+}
+/// What is blended over a scene takes the weight it finds in alpha. In a plain one that is 1, but for the edges of leaves and hair, where `alpha_to_coverage` left
+/// their cover: smoke in front of them would come out too dark.
+fn Frame.level_cover(f: Frame, mut c: rhi.Cmd) {
+    if !f.covered { return }
+    c.pipeline(f.level)
+    c.draw(3, 1)
 }
 /// Instead of a late pass, for a game that blends inside its opaque pass: copies only the depth that ambient occlusion and effects read.
 pub fn Frame.skip_late(f: Frame, mut c: rhi.Cmd) {
@@ -909,9 +932,11 @@ pub fn Frame.skip_late(f: Frame, mut c: rhi.Cmd) {
 /// Resolves the scene, then runs the post passes set in `post`, up to the screen.
 pub fn Frame.finish(mut f: Frame, mut c: rhi.Cmd) needs { rhi.Host } {
     if f.track.on { f.draw_again(mut c) }
+    f.keep_right(c)
     let look = f.look()
     // `taa` and labels read the samples and their depth afterwards.
     let resolved = !f.track.on && end_on_tile(mut c, f.ms_color.view().id, f.chain.hdr[0].view(), !look.fine_edges || f.weight > 0.0)
+    f.chain.pair(look)
     f.chain.settle(look, f.env.exposure, f.index <= 1)
     f.chain.finish(mut c, look, f.looks_back, resolved)
     // `labels` outlives frames without a request, so that the flow may lead back over them.
@@ -923,6 +948,13 @@ pub fn Frame.finish(mut f: Frame, mut c: rhi.Cmd) needs { rhi.Host } {
         }
         f.book.asked = false
     }
+}
+/// Since `begin`, something may have come that cannot do with weighed light: a pipeline whose shader does not weigh, an effect switched on. As long as the scene
+/// waits in `c`, its shaders can still be told to leave their light plain.
+fn Frame.keep_right(f: Frame, c: rhi.Cmd) needs { rhi.Host } {
+    if f.weight <= 0.0 || f.weighs() > 0.0 || scene_pass(c, f.ms_color.view().id) is .None { return }
+    rhi.write_f32(f.uni, WEIGHT_AT, [0.0f32])
+    f.chain.sent.rewrite_f32(WEIGHED_AT, [0.0f32])
 }
 /// Group 0 for compute work that wants the frame data. Set it yourself inside a compute pass.
 pub fn Frame.group(f: Frame, late: bool) -> rhi.Group { if late { f.late } else { f.early } }

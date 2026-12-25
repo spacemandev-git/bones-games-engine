@@ -149,7 +149,7 @@ fn shade(i: O, front: bool) -> Shade {
   if (m.b.z > 0.0) { bones_coat_normal = base; if (s.metal > 0.05) { s.normal = flakes(n, i.local, max(length(px), length(py)), s.metal); } }
   return Shade(s, c.a * m.a.a);
 }
-@fragment fn fs(i: O, @builtin(front_facing) front: bool) -> @location(0) vec4f { let q = shade(i, front); return vec4f(bones_fog(bones_light(q.s, i.w, i.p.xy), i.w), 1); }
+@fragment fn fs(i: O, @builtin(front_facing) front: bool) -> @location(0) vec4f { let q = shade(i, front); return bones_weigh(bones_fog(bones_light(q.s, i.w, i.p.xy), i.w)); }
 /// Cut-outs come twice: first only their shape, as depth and coverage; then `fs` lights what is still in front, once a pixel.
 @fragment fn fs_shape(i: O) -> @location(0) vec4f {
   let m = materials[i.k.x]; let uv = vec2f(i.mid.w, i.lay.w); let dx = dpdx(uv) * bones.ground.w; let dy = dpdy(uv) * bones.ground.w; var a = i.spot.w * m.a.a; if (layers_of(m).x >= 0) { a *= textureSampleGrad(colours, wrap, uv, layers_of(m).x, dx, dy).a; }
@@ -219,6 +219,8 @@ struct Part {
     words: u64
     skin: rhi.Buffer = rhi.Buffer {}
     ib: rhi.Buffer
+    /// The same triangles for shadows: corners that lie in one place, however many normals and colours meet there, are one corner. None where that saves little.
+    outline: rhi.Buffer = rhi.Buffer {}
     count: u32
     short: bool
     look: u32
@@ -362,7 +364,7 @@ pub fn Batch.new(f: Frame) -> Batch needs { rhi.Host } {
 }
 /// Gives back all GPU memory of a batch: models, textures, instances. For viewers and tools that change what they show.
 pub fn Batch.free(move b: Batch) needs { rhi.Host } {
-    for p in b.parts { for x in [p.vb, p.skin, p.ib] { if x.id != 0 { rhi.destroy_buffer(x) } } }
+    for p in b.parts { for x in [p.vb, p.skin, p.ib, p.outline] { if x.id != 0 { rhi.destroy_buffer(x) } } }
     for l in b.lots {
         if l.buf.id != 0 { rhi.destroy_buffer(l.buf) }
         if l.group.id != 0 { rhi.destroy_group(l.group) }
@@ -599,6 +601,7 @@ pub fn Batch.remove(mut b: Batch, model: u32) needs { rhi.Host } {
             give(mut b.spare_shifts, first, n)
             b.spare_morphs.push(morph)
         }
+        b.drop_outline(q)
         for x in [b.parts[q].vb, b.parts[q].skin, b.parts[q].ib] { if x.id != 0 { rhi.destroy_buffer(x) } }
         b.parts[q].vb = rhi.Buffer {}
         b.parts[q].skin = rhi.Buffer {}
@@ -735,6 +738,7 @@ pub fn Batch.repaint(mut b: Batch, model: u32, m: geo.Model) needs { rhi.Host } 
         let v = vertex_words(m.meshes[order[i]])
         let p = parts[i].to_u64()
         if v.len() != b.parts[p].words { continue }
+        b.drop_outline(p)
         rhi.write_u32(b.parts[p].vb, 0, v)
         b.parts[p].stamp = b.changed
     }
@@ -781,9 +785,10 @@ fn Batch.part(mut b: Batch, m: geo.Mesh, mats: [geo.Material], shelves: [u64], b
     let v = vertex_words(m)
     let skin = rhi.Buffer {}
     let kind = if m.morphs.len() > 0 { BENT } else if m.joints.len() > 0 { SKINNED } else { RIGID }
-    if kind != RIGID { skin = rhi.buffer_u32(skin_from(m, 0), rhi.BUF_VERTEX) }
+    let joints: Vec<u32> = if kind != RIGID { skin_from(m, 0) } else { [] }
+    if kind != RIGID { skin = rhi.buffer_u32(joints, rhi.BUF_VERTEX) }
     let short = n < 65536
-    let ib = if short { rhi.buffer_u32(pack_short(m.idx), rhi.BUF_INDEX) } else { rhi.buffer_u32(m.idx, rhi.BUF_INDEX) }
+    let ib = index_buffer(m.idx, short)
     let which = std.num.min(m.material.to_u64(), mats.len() - 1)
     let k = mats[which]
     let box = m.bounds()
@@ -796,9 +801,15 @@ fn Batch.part(mut b: Batch, m: geo.Mesh, mats: [geo.Material], shelves: [u64], b
     let paint = look == 0 && !(k.paint is .Off)
     if paint { b.prepare_paint(kind) }
     let morph = if kind == BENT { b.keep_morphs(m) } else { NONE }
+    let outline = if look == 0 && k.casts && kind != BENT { if outline_of(m.idx, v, joints) is .Some(o) { index_buffer(o, short) } else { rhi.Buffer {} } } else { rhi.Buffer {} }
     let scale = largest_scale(local)
     let glass = if n == 0 { 0 } else if k.alpha is .Blend { half2(0.03 * scale * std.f32.min(box.max.x - box.min.x, std.f32.min(box.max.y - box.min.y, box.max.z - box.min.z)) + 0.0001, 0.0) } else { glass_bits(box.max.sub(box.min).scale(scale)) }
-    b.keep_part(Part { vb: rhi.buffer_u32(v, rhi.BUF_VERTEX), words: v.len(), skin, ib, count: m.idx.len().to_u32(), short, look, casts: k.casts, material: base + which.to_u32(), shelf: shelves[which], local, centre, radius, glass, vertices: n.to_u32(), stamp: b.changed + 1, kind, morph, lit: k.emissive_tex < 0 && std.num.max(k.emissive.x, std.num.max(k.emissive.y, k.emissive.z)) >= 0.5, paint, ink: paint && k.contour > 0.0, living })
+    b.keep_part(Part { vb: rhi.buffer_u32(v, rhi.BUF_VERTEX), words: v.len(), skin, ib, outline, count: m.idx.len().to_u32(), short, look, casts: k.casts, material: base + which.to_u32(), shelf: shelves[which], local, centre, radius, glass, vertices: n.to_u32(), stamp: b.changed + 1, kind, morph, lit: k.emissive_tex < 0 && std.num.max(k.emissive.x, std.num.max(k.emissive.y, k.emissive.z)) >= 0.5, paint, ink: paint && k.contour > 0.0, living })
+}
+fn index_buffer(idx: [u32], short: bool) -> rhi.Buffer needs { rhi.Host } { if short { rhi.buffer_u32(pack_short(idx), rhi.BUF_INDEX) } else { rhi.buffer_u32(idx, rhi.BUF_INDEX) } }
+fn Batch.drop_outline(mut b: Batch, part: u64) needs { rhi.Host } {
+    if b.parts[part].outline.id != 0 { rhi.destroy_buffer(b.parts[part].outline) }
+    b.parts[part].outline = rhi.Buffer {}
 }
 fn eleven(x: f32, most: f32) -> u32 { ((x.clamp(-2.0, 2.0) + 2.0) * 0.25 * most).round().to_u32() }
 fn Batch.keep_morphs(mut b: Batch, m: geo.Mesh) -> u32 {
@@ -1290,15 +1301,16 @@ fn Batch.sync(mut b: Batch) needs { rhi.Host } {
 }
 
 /// Binds the mesh and textures of a part.
-fn Batch.bind(b: Batch, mut c: rhi.Cmd, p: Part) {
+fn Batch.bind(b: Batch, mut c: rhi.Cmd, p: Part, outline: bool) {
     c.group(2, b.shelf.groups[p.shelf])
     if p.vb.id == 0 { return }
     c.vertices(0, p.vb, 0)
     if p.skin.id != 0 { c.vertices(1, p.skin, 0) }
-    if p.short { c.indices_u16(p.ib) } else { c.indices(p.ib) }
+    let ib = if outline { p.outline } else { p.ib }
+    if p.short { c.indices_u16(ib) } else { c.indices(ib) }
 }
 /// What the pass being recorded has bound.
-struct Pen { pipe: u32 = 0, lot: u32 = NONE, part: u32 = NONE }
+struct Pen { pipe: u32 = 0, lot: u32 = NONE, part: u32 = NONE, casting: bool = false }
 fn Batch.ink(b: Batch, mut c: rhi.Cmd, mut pen: Pen, lot: u64, part: u32, pipe: rhi.Pipeline) {
     if pipe.id != pen.pipe {
         c.pipeline(pipe)
@@ -1314,7 +1326,8 @@ fn Batch.ink(b: Batch, mut c: rhi.Cmd, mut pen: Pen, lot: u64, part: u32, pipe: 
         pen.lot = lot.to_u32()
     }
     if part != pen.part {
-        b.bind(mut c, b.parts[part.to_u64()])
+        let p = b.parts[part.to_u64()]
+        b.bind(mut c, p, pen.casting && p.outline.id != 0)
         pen.part = part
     }
 }
@@ -1333,6 +1346,7 @@ fn Batch.record(b: Batch, mut c: rhi.Cmd, work: [(u32, u64)], far: rhi.Pipeline)
     for q in work {
         let (look, pipe) = q
         let casting = pipe == 2 || pipe == 3
+        pen.casting = pipe == 2
         for l in 0..b.lots.len() {
             if b.lots[l].group.id == 0 { continue }
             for r in 0..b.lots[l].runs.len() {
