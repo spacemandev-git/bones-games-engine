@@ -90,6 +90,8 @@ So:
 - **The canvas** is `SCREEN` itself in every frame that clears `SCREEN` before anything else (`touch` in `host.js`). Drawing into a texture and copying it takes an RTX 5090 0.009 ms more at 1920x1080 and 0.022 at 3840x2160. What comes from that pass on is held back until `present`, for a frame may stay unseen (`App.veiled`) or need a pipeline that is still being made, and then the last picture must stay in the canvas. The copy stays for a game that reads the last picture or draws over it, for tools (`BONES_HEADLESS`, `BONES_FRAMES`, `BONES_LINK`) and with WebGL2. `bones.picture()` waits for a frame that is copied.
   The canvas has the format the browser prefers, or Chrome copies every picture once more. Where that is RGBA (Linux, Android) all `BGRA8` textures are RGBA on the card, and `write_texture` and the copies from and to buffers turn the colours round, so a game notices nothing.
 - **Passes that follow each other on one picture**, without clearing it and without depth, go on as one (`follows` in `host.js`): the interface after the last pass of the scene, for one. Not while passes are measured (`BONES_PROFILE`), and not where one keeps to a part of the picture or writes into a buffer.
+- **The page's side of a game in a worker** is told of the canvas's size and of gamepads by the browser and does nothing in a quiet picture: 0.02 instead of 0.22 ms on its own thread and none instead of 0.13 on the browser's for it (`show_sprites`, 640x360, Linux, five runs). While there is a gamepad it is read in every picture. The browser goes on looking for new ones, 0.13 ms on a thread of its own.
+- **Sound** is counted by the worklet in shared memory, or told every four blocks where the page has none. Worker and sound thread together take 0.35 ms a picture so, 0.43 with a message every four blocks and 0.48 with one for each.
 - **Frames on their way**: three at most once the first of them is 40 ms old (`crowded`). The page never waits for the graphics card, it skips a turn. Whoever plays with others keeps up 20 frames a second all the same.
 
 Before and after 0.5, at 1080p in the film of each demo, a frame: commands are pipelines, bind groups, vertex and index buffers and draws. The milliseconds are what Chrome's GPU process takes to read them
@@ -116,6 +118,9 @@ Before and after 0.5, at 1080p in the film of each demo, a frame: commands are p
 
 Where the frame rate stays, the graphics card itself is the limit (village, ruins, jungle, meadow). `show_isle` at 2560x1440 on the graphics card inside an Intel Arrow Lake processor, which cannot keep up: 87 to 135 frames
 were on their way and a picture came 1.5 to 3.8 s late; now three, and 0.06 to 0.18 s, with the card as busy as before.
+
+An engine that does not hold back is still called 60 times a second, but fewer of its pictures arrive. `show_sprites` on a machine with 50 to 90 programs at work, five runs by turns: 40 new pictures a second reach the screen with the hold-back and
+42 without, one in twenty more than 0.06 s after its submit with it and 0.25 s without. The same game in three.js, which has none: 27, and 0.9 s, at 60 calls a second. Count what `onSubmittedWorkDone` finishes, not the calls of `requestAnimationFrame`.
 
 It holds in the worker and on the page alike. With a pass that takes the graphics card 60 ms (`tools/test/profile-web.mjs`), a picture was done 7 to 10.8 s after its frame began, and is now after 0.21 s, at the same 16.5 frames a second.
 
