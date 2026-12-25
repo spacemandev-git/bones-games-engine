@@ -54,11 +54,11 @@ export function report(r) { const j = judge(r), f = r.samples.at(0), l = r.sampl
 const storm = n => { const s = ['1x1', '4096x4096', '1x700', '900x1', '3x2', '1921x1081', '3840x2160', '640x360', '15x16'], o = []; for (let f = 20, i = 0; f < n - 20; f += 9, i++) o.push(`${f}:${s[i % s.length]}`); return [...o, `${n - 10}:${size}`].join(',') }
 if (kind !== 'web') { smi(); setInterval(smi, 1500).unref() }
 if (kind === 'long') { console.log('                                                    memory: first, second quarter, last                 per frame: second > last quarter'); await pool(games, async g => report(await run(g, '', { BONES_FRAMES: frames, BONES_SHOT: `${out}/${g}.png` }))) }
-// Bad days: each has its own environment, messages that belong to it (`fine`), and one that explains an exit with 1 (`excuse`).
+// Bad days: each has its own environment, messages that belong to it (`fine`), and one that explains an exit with 1 (`excuse`) or the status it must end with (`ends`; 69: no screen or card).
 const spoil = dir => { let n = 0; for (const f of existsSync(dir) ? readdirSync(dir) : []) { const b = readFileSync(`${dir}/${f}`); writeFileSync(`${dir}/${f}`, b.subarray(0, b.length >> 1)); n++ } return n }
 const days = {
   '-lost': { env: { BONES_FRAMES: 200, BONES_LOSE: 60 }, fine: /the GPU went away/ },
-  '-nogpu': { env: { BONES_FRAMES: 60, BONES_GPU: 'none' }, fine: /cannot open the GPU/ },
+  '-nogpu': { env: { BONES_FRAMES: 60, BONES_GPU: 'none' }, fine: /cannot open the GPU/, ends: 69 },
   '-low': { env: { BONES_FRAMES: 120, BONES_GPU: 'low', BONES_RESIZE: storm(120) } },
   '-one': { env: { BONES_FRAMES: 1, BONES_SHOT: `${out}/one.png` } },
   '-closed': { env: { BONES_FRAMES: 60 }, script: '0 9\n' },
@@ -67,7 +67,7 @@ const days = {
   '-tiny': { env: { BONES_FRAMES: 300, BONES_SIZE: '1x1' } },
   '-huge': { env: { BONES_FRAMES: 20, BONES_SIZE: '7680x4320' } } }
 // F5 (62) saves and F9 (66) loads in the demos that can.
-async function bad(name) { for (const [tag, d] of Object.entries(days)) { const r = await run(name, tag, d.env, 240, d.script); r.bad = r.bad.filter(l => !d.fine?.test(l)); if (r.code === 1 && r.log.some(l => d.excuse?.test(l))) r.code = 0; report(r) }
+async function bad(name) { for (const [tag, d] of Object.entries(days)) { const r = await run(name, tag, d.env, 240, d.script); r.bad = r.bad.filter(l => !d.fine?.test(l)); if (r.code === 1 && r.log.some(l => d.excuse?.test(l))) r.code = 0; if (d.ends) r.code = r.code === d.ends ? 0 : r.code || `0, not ${d.ends}`; report(r) }
   const a = await run(name, '-half', { BONES_FRAMES: 600 }, 240, '60 1 62\n62 2 62\n120 1 66\n122 2 66\n' + monkey(name, 600).split('\n').filter(l => +l.split(' ')[0] > 130).join('\n')); const n = spoil(`${a.dir}/save`); if (!n) return; const r = await run(name, '-half2', { BONES_FRAMES: 600, BONES_SAVE: `${a.dir}/save` }, 240, '60 1 66\n62 2 66\n'); report(r) }
 if (kind === 'abuse') { mkdirSync(`${out}/nothing`, { recursive: true }); await pool(games, bad) }
 if (kind === 'short') await pool(games, async g => report(await run(g, '-resize', { BONES_FRAMES: frames, BONES_RESIZE: storm(frames), BONES_SHOT: `${out}/${g}-resize.png` }, 300)))
