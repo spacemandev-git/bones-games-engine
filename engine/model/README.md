@@ -20,10 +20,16 @@ let icon = model.png_clear(cut)             // RGBA, only the model: no ground, 
 let said = model.compare(m, reference, "auto")   // difference from a picture, in words
 let far = model.lods(m, [0.4, 0.15])        // also k.hulls(24), k.single_hull(32) for collision
 let one = model.atlas(m, 1024)              // unique unwrap: one material, its colour, bumps, roughness and glow painted
+let card = model.build_text_with(text, "", model.read_files(path, root, text, ""))?   // a recipe with prints
 let world = model.pose(m, "walk", t)        // then model.skin_matrices(m, world)
 ```
 
-`model.guide(topic)` teaches the language: recipes shapes changes place materials blobs rig drawing quality example.
+`print=king.png face=top` puts a picture, or one of a sheet (`cards.json#king`), on a side of a part; `guide prints` tells which way is
+up on each side. A recipe names its pictures by paths from its own folder, and whoever builds it reads them: `model.read_files` from disk,
+inside one folder and behind no links, or `model.gather` with a reader of your own. `build_text` alone says which picture it misses.
+The borders of a print stay where they are in `lods`, so a model with prints keeps a few more triangles there.
+
+`model.guide(topic)` teaches the language: recipes shapes changes place materials prints blobs rig drawing quality example.
 The same solids are there as functions: `box lathe loft boolean Solid.bevel .shell .subdivide .bend .decimate Clay …`.
 Command line and 31 example recipes: `games/model_demo` (`tools/blood build model_demo.main -o build/model_demo`, then
 `build/model_demo look FILE`; without arguments it opens the gallery).

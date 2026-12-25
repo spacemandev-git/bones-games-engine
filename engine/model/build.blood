@@ -13,6 +13,7 @@ enum Value {
 struct Args { no: u32, shape: str, items: Vec<(str, Value)>, used: Vec<bool>, asked: Vec<str> = []
     /// Names of materials and colours that the recipe's own values hide on this line, each with its fault.
     hidden: Vec<str> = []
+    prints: Vec<Wish> = []
 }
 
 /// Limits that keep a slip such as `repeat i 1000000` from running for hours.
@@ -59,6 +60,11 @@ struct Builder {
     ran: u32 = 0
     /// Values copied out of variables so far.
     copied: u64 = 0
+    /// What prints may name, and whether anybody looked for it; pages decoded so far, and the name of each of `kit.pictures`.
+    files: Vec<File> = []
+    asked_files: bool = false
+    pages: Vec<(str, geo.Image)> = []
+    pictured: Vec<str> = []
 }
 
 fn Value.size(v: Value) -> u64 {
@@ -184,6 +190,7 @@ fn Args.points(mut a: Args, key: str) -> Vec<math.Vec3> fails { Bad } {
 }
 /// Complains about anything no one asked for.
 fn Args.finish(a: Args) fails { Bad } {
+    if a.prints.len() > 0 { fail fault(a.no, "${a.shape} takes no print; write it on the line of a part, or on `edit PART: print=…`") }
     for i in 0..a.items.len() {
         if a.used[i] { continue }
         let k = a.items[i].0
@@ -299,7 +306,7 @@ fn Builder.call(mut b: Builder, name: str, v: [Value], no: u32) -> Value fails {
 /// Settings that name an axis: there x, y and z are axes even when the recipe has variables of that name.
 fn turns(verb: str, key: str) -> bool {
     if key.is_empty() { return verb == "mirror" }
-    for k in "axis spin swing bend taper twist slices mirror".split(" ") { if k == key { return true } }
+    for k in "axis spin swing bend taper twist slices mirror flip".split(" ") { if k == key { return true } }
     false
 }
 fn Builder.eval_axis(mut b: Builder, e: Expr, no: u32) -> Value fails { Bad } {
@@ -324,6 +331,8 @@ fn Builder.args(mut b: Builder, l: Line) -> Args fails { Bad } {
         a.items.push((x.key.clone(), move v))
         a.used.push(false)
     }
+    // A shape of the recipe's own may have a setting called print.
+    if [true for q in b.shapes if q.name == l.shape].len() == 0 { a.lift_prints(l.shape == "torus" || l.shape == "lathe" || l.shape == "revolve")? }
     a
 }
 
@@ -356,16 +365,36 @@ fn Builder.latest(b: Builder, name: str, no: u32) -> u64 fails { Bad } {
 /// Body of a part, or of everything that rides on it when it is a group, in the part's recipe coordinates.
 fn Builder.shape_of(b: Builder, i: u64) -> Solid {
     let s = Solid {}
+    for r in b.riders(i) {
+        let q = b.kit.parts[r.0].body.clone()
+        q.transform(r.1)
+        s.append(q)
+    }
+    s
+}
+/// The same as a new body, with prints of its own.
+fn Builder.copied_shape(mut b: Builder, i: u64) -> Solid {
+    let s = Solid {}
+    for r in b.riders(i) {
+        let q = b.kit.parts[r.0].body.clone()
+        b.own_prints(mut q)
+        b.carry(q, r.1)
+        q.transform(r.1)
+        s.append(q)
+    }
+    s
+}
+/// The parts that make up `i`, each with the way from its body to the recipe coordinates of `i`.
+fn Builder.riders(b: Builder, i: u64) -> Vec<(u64, math.Transform)> {
+    let out: Vec<(u64, math.Transform)> = []
     let back = b.logic[i].inverse()
     for k in i..b.kit.parts.len() {
         let up = k.to_i32()
         while up >= 0 && up != i.to_i32() { up = b.kit.parts[up.to_u64()].parent }
         if up < 0 || (k != i && b.kit.parts[i].body.faces() > 0) || b.kit.parts[k].body.faces() == 0 { continue }
-        let q = b.kit.parts[k].body.clone()
-        q.transform(back.mul(b.logic[k]).mul(b.to_logic[k]))
-        s.append(q)
+        out.push((k, back.mul(b.logic[k]).mul(b.to_logic[k])))
     }
-    s
+    out
 }
 const SIDES: str = "top bottom left right front back center middle side origin surface point"
 /// The frame at a place on a part: +Y points out of the surface.
@@ -440,6 +469,7 @@ fn Builder.placed(mut b: Builder, mut a: Args, mut s: Solid, line_up: Option<mat
     let size = a.nums("scale")?
     if size.len() > 0 {
         let k = if size.len() == 1 { math.Vec3.splat(size[0]) } else if size.len() == 3 { v3(size[0], size[1], size[2]) } else { fail fault(a.no, "scale needs one number or three") }
+        b.carry(s, math.Transform.from_scale(k))
         s.scale(k)
     }
     let at = a.vec("at", math.Vec3.ZERO)?
@@ -466,6 +496,7 @@ fn Builder.push(mut b: Builder, name: str, parent: i32, logic: math.Transform, p
     let world = b.pre.mul(logic).mul(math.Transform.from_translation(pivot))
     let (r, left) = rigid(world)
     let into = left.mul(math.Transform.from_translation(pivot.neg()))
+    b.carry(s, into)
     s.transform(into)
     b.faces += s.faces()
     let place = if parent >= 0 { b.frame[parent.to_u64()].inverse().mul(r) } else { r }
