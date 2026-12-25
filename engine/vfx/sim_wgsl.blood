@@ -274,6 +274,7 @@ var<workgroup> held: array<vec2u, 256>;
 }
 """
 
+/// What is needed several times is asked for in one loop, for a driver writes a function out again wherever it is called.
 /// Runs once at start: tiling noise, its curl, and a flipbook of smoke puffs lit from six sides (4 kinds, 16 stages from billow to wisp).
 const BAKE: str = """
 @group(0) @binding(0) var noise_out: texture_storage_3d<rgba16float, write>;
@@ -293,11 +294,11 @@ fn worley(p: vec3f, n: i32, s: u32) -> f32 { let i = vec3i(floor(p)); let f = p 
 @compute @workgroup_size(4, 4, 4) fn volume(@builtin(global_invocation_id) g: vec3u) { let p = (vec3f(g) + 0.5) / 64.0;
   var f = 0.0; var a = 0.5; for (var o = 0; o < 4; o++) { let n = 4 << u32(o); f += perlin(p * f32(n), n, u32(o)) * a; a *= 0.5; }
   var w = 0.0; a = 0.6; for (var o = 0; o < 3; o++) { let n = 4 << u32(o); w += (1.0 - worley(p * f32(n), n, 20u + u32(o))) * a; a *= 0.45; }
-  let ridge = 1.0 - abs(perlin(p * 6.0, 6, 9u) * 1.6 + perlin(p * 12.0, 12, 10u) * 0.6); let fine = perlin(p * 16.0, 16, 11u) * 0.7 + perlin(p * 32.0, 32, 12u) * 0.35;
+  var b = vec4f(0); for (var i = 0; i < 4; i++) { let n = vec4i(6, 12, 16, 32)[i]; b[i] = perlin(p * f32(n), n, 9u + u32(i)); } let ridge = 1.0 - abs(b.x * 1.6 + b.y * 0.6); let fine = b.z * 0.7 + b.w * 0.35;
   textureStore(noise_out, g, vec4f(saturate(f * 1.1 + 0.5), saturate(w), saturate(ridge), saturate(fine + 0.5))); }
-fn pot(p: vec3f) -> vec3f { return vec3f(perlin(p * 4.0, 4, 31u), perlin(p * 4.0, 4, 32u), perlin(p * 4.0, 4, 33u)); }
+fn pot(p: vec3f) -> vec3f { var v = vec3f(0); for (var i = 0; i < 3; i++) { v[i] = perlin(p * 4.0, 4, 31u + u32(i)); } return v; }
 @compute @workgroup_size(4, 4, 4) fn swirl(@builtin(global_invocation_id) g: vec3u) { let p = (vec3f(g) + 0.5) / 32.0; let e = 1.0 / 64.0;
-  let x = pot(p + vec3f(e, 0, 0)) - pot(p - vec3f(e, 0, 0)); let y = pot(p + vec3f(0, e, 0)) - pot(p - vec3f(0, e, 0)); let z = pot(p + vec3f(0, 0, e)) - pot(p - vec3f(0, 0, e));
+  var d: array<vec3f, 3>; for (var i = 0; i < 6; i++) { var o = vec3f(0); let up = (i & 1) == 0; o[i >> 1] = select(-e, e, up); let v = pot(p + o); d[i >> 1] += select(-v, v, up); } let x = d[0]; let y = d[1]; let z = d[2];
   textureStore(curl_out, g, vec4f(vec3f(y.z - z.y, z.x - x.z, x.y - y.x) / (2.0 * e) * 0.25, 0)); }
 fn dens(p: vec3f, kind: f32, age: f32) -> f32 { let r = length(p); if (r > 1.0) { return 0.0; } let q = p * 0.23 + vec3f(kind * 0.27, kind * 0.61 - age * 0.05, kind * 0.43);
   let warp = textureSampleLevel(noise, tile, q * 0.7 + 0.3, 0).rga - 0.5; let n = textureSampleLevel(noise, tile, q + warp * (0.05 + 0.11 * age), 0);
@@ -307,7 +308,7 @@ fn trace(p: vec3f, d: vec3f, kind: f32, age: f32) -> f32 { var tau = 0.0; for (v
 @compute @workgroup_size(8, 8) fn puffs(@builtin(global_invocation_id) g: vec3u) { let layer = g.z + k.x; let kind = f32(layer / 16u); let age = f32(layer % 16u) / 15.0; let uv = (vec2f(g.xy) + 0.5) / 64.0 - 1.0; let xy = vec2f(uv.x, -uv.y) * 1.03;
   var t = 1.0; var six = array<f32, 6>(0, 0, 0, 0, 0, 0); let d = 2.0 / 24.0;
   for (var i = 0; i < 24; i++) { let p = vec3f(xy, 1.0 - (f32(i) + 0.5) * d); let s = dens(p, kind, age); if (s < 0.004) { continue; } let a = 1.0 - exp(-s * d * 7.0); let w = t * a;
-    six[0] += w * trace(p, vec3f(1, 0, 0), kind, age); six[1] += w * trace(p, vec3f(-1, 0, 0), kind, age); six[2] += w * trace(p, vec3f(0, 1, 0), kind, age); six[3] += w * trace(p, vec3f(0, -1, 0), kind, age); six[4] += w * trace(p, vec3f(0, 0, 1), kind, age); six[5] += w * trace(p, vec3f(0, 0, -1), kind, age);
+    for (var j = 0; j < 6; j++) { var o = vec3f(0); o[j >> 1] = select(-1.0, 1.0, (j & 1) == 0); six[j] += w * trace(p, o, kind, age); }
     t *= 1.0 - a; if (t < 0.01) { break; } }
   let c = 1.0 - t; let n = 1.0 / max(c, 0.02); textureStore(puff_a, g.xy, layer, vec4f(six[0], six[1], six[2], six[3]) * n); textureStore(puff_b, g.xy, layer, vec4f(six[4] * n, six[5] * n, c, textureSampleLevel(noise, tile, vec3f(xy * 0.3, kind * 0.37 + age * 0.1), 0).a)); }
 """
