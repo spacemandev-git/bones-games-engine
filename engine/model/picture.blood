@@ -48,8 +48,13 @@ pub const PAPER: Ink = Ink { steps: 1, shade: 0.55, line: 0.0, inner: 0.0, soft:
     pub ink: Option<Ink> = .None
     /// One camera for the pictures of several models, see `stand`; `focus` does not count then.
     pub stand: Option<Stand> = Option.None
+    /// Without perspective: what is upright stays a line from above, and what is high is no larger. For maps, boards, cards and sprites.
+    pub flat: bool = false
 }
-/// Named views: front, right, back, left, top, bottom, above (from the top like a map: north, -Z, is up), or a yaw and pitch such as `35 20`.
+/// Straight down and without perspective, like a map: north, -Z, is up.
+const ABOVE: View = View { yaw: 180.0, pitch: 90.0, flat: true }
+/// Named views: front, right, back, left, top or above (straight down like a map: north, -Z, is up), bottom, or a yaw and pitch such as
+/// `35 20`. Those from above and below have no perspective, and a print on that side stands upright in them.
 pub fn view_named(name: str) -> Option<View> {
     let w = [p.clone() for p in name.trim().split(" ") if !p.is_empty()]
     if w.len() == 2 {
@@ -57,7 +62,7 @@ pub fn view_named(name: str) -> Option<View> {
         let p = std.num.parse_f64(w[1]) catch { std.Malformed { .. } => return .None }
         return .Some(View { yaw: y.to_f32(), pitch: p.to_f32() })
     }
-    if name == "front" { .Some(View { yaw: 0.0, pitch: 0.0 }) } else if name == "right" { .Some(View { yaw: 90.0, pitch: 0.0 }) } else if name == "back" { .Some(View { yaw: 180.0, pitch: 0.0 }) } else if name == "left" { .Some(View { yaw: 270.0, pitch: 0.0 }) } else if name == "top" { .Some(View { yaw: 0.0, pitch: 89.9 }) } else if name == "above" { .Some(View { yaw: 180.0, pitch: 89.9 }) } else if name == "bottom" { .Some(View { yaw: 0.0, pitch: -89.9 }) } else { .None }
+    if name == "front" { .Some(View { yaw: 0.0, pitch: 0.0 }) } else if name == "right" { .Some(View { yaw: 90.0, pitch: 0.0 }) } else if name == "back" { .Some(View { yaw: 180.0, pitch: 0.0 }) } else if name == "left" { .Some(View { yaw: 270.0, pitch: 0.0 }) } else if name == "top" || name == "above" { .Some(ABOVE) } else if name == "bottom" { .Some(View { pitch: -90.0, ..ABOVE }) } else { .None }
 }
 
 /// A posed model ready for rays.
@@ -156,7 +161,16 @@ pub fn Scene.new(m: geo.Model, clip: str, t: f32) -> Scene {
     Scene { tree: move tree, veiled: move veiled, nrm: move nrm, uv: move uv, col: move col, mat: move mat, looks: if m.materials.len() > 0 { m.materials.clone() } else { [geo.Material {}] }, images: m.textures.clone(), lo, hi, pos: move pos, own: move own, from: move from, rest: move rest }
 }
 
-@derive(Copy) struct Eye { at: math.Vec3, right: math.Vec3, up: math.Vec3, ahead: math.Vec3, half: f32, cx: f32, cy: f32 }
+/// `half`, `cx` and `cy` are slopes: metres on the picture plane at a distance of one. Without perspective all rays run ahead, and `flat` is
+/// the distance at which those slopes hold; else it is 0.
+@derive(Copy) struct Eye { at: math.Vec3, right: math.Vec3, up: math.Vec3, ahead: math.Vec3, half: f32, cx: f32, cy: f32, flat: f32 = 0.0 }
+/// The distance that counts for the size of something `z` metres away.
+fn Eye.depth(e: Eye, z: f32) -> f32 { if e.flat > 0.0 { e.flat } else { z } }
+/// The ray through a place of the picture, given as slopes to the right and up: where it starts and where it goes.
+fn Eye.ray(e: Eye, x: f32, y: f32) -> (math.Vec3, math.Vec3) {
+    if e.flat > 0.0 { return (e.at.add(e.right.scale(x * e.flat)).add(e.up.scale(y * e.flat)), e.ahead) }
+    (e.at, e.ahead.add(e.right.scale(x)).add(e.up.scale(y)).normalize_or_zero())
+}
 /// The camera's distance in halves of the model's diagonal, and how much more than the model a picture shows.
 const LENS: f32 = 5.2
 const ROOM: f32 = 1.13
@@ -173,16 +187,18 @@ fn facing(v: View) -> (math.Vec3, math.Vec3, math.Vec3) {
 fn Scene.eye(s: Scene, v: View, aspect: f32) -> Eye {
     let (right, up, ahead) = facing(v)
     let back = ahead.neg()
-    if v.stand is .Some(q) { return Eye { at: s.foot().add(back.scale(q.far)), right, up, ahead, half: q.half / q.far / v.zoom, cx: q.x / q.far, cy: q.y / q.far } }
+    if v.stand is .Some(q) { return Eye { at: s.foot().add(back.scale(q.far)), right, up, ahead, half: q.half / q.far / v.zoom, cx: q.x / q.far, cy: q.y / q.far, flat: if v.flat { q.far } else { 0.0 } } }
     let mid = s.lo.add(s.hi).scale(0.5)
     let size = s.hi.sub(s.lo)
     let r = fmax(size.length() * 0.5, 0.0001)
     let at = mid.add(back.scale(r * LENS))
+    let flat = if v.flat { r * LENS } else { 0.0 }
+    let e = Eye { at, right, up, ahead, half: 1.0, cx: 0.0, cy: 0.0, flat }
     // Bounds on the picture plane, so that the model fills the frame from every side.
     let (x0, x1, y0, y1) = (std.f32.MAX, -std.f32.MAX, std.f32.MAX, -std.f32.MAX)
     for p in s.pos {
         let d = p.sub(at)
-        let z = d.dot(ahead)
+        let z = e.depth(d.dot(ahead))
         let (x, y) = (d.dot(right) / z, d.dot(up) / z)
         x0 = fmin(x0, x)
         x1 = fmax(x1, x)
@@ -191,13 +207,18 @@ fn Scene.eye(s: Scene, v: View, aspect: f32) -> Eye {
     }
     let half = fmax((x1 - x0) * 0.5 / aspect, (y1 - y0) * 0.5) * ROOM
     let f = v.focus.mul(size.scale(0.5))
-    if v.zoom <= 1.001 && v.focus.length_sq() == 0.0 { return Eye { at, right, up, ahead, half, cx: (x0 + x1) * 0.5, cy: (y0 + y1) * 0.5 } }
+    if v.zoom <= 1.001 && v.focus.length_sq() == 0.0 { return Eye { half, cx: (x0 + x1) * 0.5, cy: (y0 + y1) * 0.5, ..e } }
     let d = mid.add(f).sub(at)
-    let z = d.dot(ahead)
-    Eye { at, right, up, ahead, half: half / v.zoom, cx: d.dot(right) / z, cy: d.dot(up) / z }
+    let z = e.depth(d.dot(ahead))
+    Eye { half: half / v.zoom, cx: d.dot(right) / z, cy: d.dot(up) / z, ..e }
 }
 /// Where the key light comes from: above, behind the viewer's left shoulder.
-fn Eye.lamp(e: Eye) -> math.Vec3 { e.right.scale(-0.55).add(math.Vec3.Y.scale(0.95)).sub(v3(e.ahead.x, 0.0, e.ahead.z).normalize_or_zero().scale(0.6)).normalize_or_zero() }
+fn Eye.lamp(e: Eye) -> math.Vec3 {
+    let level = v3(e.ahead.x, 0.0, e.ahead.z)
+    // Straight down no way is ahead; the top of the picture is.
+    if level.length_sq() < 0.000001 { level = v3(e.right.z, 0.0, -e.right.x) }
+    e.right.scale(-0.55).add(math.Vec3.Y.scale(0.95)).sub(level.normalize_or_zero().scale(0.6)).normalize_or_zero()
+}
 /// Smoothly filtered, repeating texture lookup.
 fn texel(m: geo.Image, u: f32, v: f32) -> math.Vec3 {
     let (w, h) = (m.w.to_u64(), m.h.to_u64())
@@ -405,8 +426,8 @@ pub fn Scene.render(s: Scene, v: View, w: u32, h: u32) -> geo.Image needs { std.
         for k in 0..n * n {
             let sx = (x.to_f32() + ((k % n).to_f32() + 0.5) / n.to_f32()) / w.to_f32() * 2.0 - 1.0
             let sy = 1.0 - (y.to_f32() + ((k / n).to_f32() + 0.5) / n.to_f32()) / h.to_f32() * 2.0
-            let d = e.ahead.add(e.right.scale(e.cx + sx * e.half * aspect)).add(e.up.scale(e.cy + sy * e.half)).normalize_or_zero()
-            let q = s.trace(e, e.at, d, key, v, px, ((hash64(pair(x, y.to_u32())) & 0xff).to_u32() << 8) + k, 0)
+            let (o, d) = e.ray(e.cx + sx * e.half * aspect, e.cy + sy * e.half)
+            let q = s.trace(e, o, d, key, v, px, ((hash64(pair(x, y.to_u32())) & 0xff).to_u32() << 8) + k, 0)
             // Tone each ray by itself: bright lamps then have smooth edges.
             if v.back is .Studio { sum = sum.add(v3(tone(q.0.x), tone(q.0.y), tone(q.0.z))) } else if q.1 > 0.0 {
                 // Light of the model alone, as strong as if it covered the whole ray, and then its share.
@@ -498,7 +519,9 @@ pub fn turntable(m: geo.Model, cell: u32) -> geo.Image needs { std.tasks.Tasks }
 /// The same twelve cells as cut-outs, for `png_clear`: no backdrop, no names, no line of facts, so that every cell can be used as it is.
 pub fn turntable_clear(m: geo.Model, cell: u32) -> geo.Image needs { std.tasks.Tasks } { turntable_inked(m, cell, true, .None) }
 /// The same, on nothing when `clear`, drawn with `ink` when there is some.
-pub fn turntable_inked(m: geo.Model, cell: u32, clear: bool, ink: Option<Ink>) -> geo.Image needs { std.tasks.Tasks } {
+pub fn turntable_inked(m: geo.Model, cell: u32, clear: bool, ink: Option<Ink>) -> geo.Image needs { std.tasks.Tasks } { turntable_fine(m, cell, clear, ink, (View {}).fine) }
+/// The same with `fine` rays per pixel side: 1 is a draft in a quarter of the time.
+pub fn turntable_fine(m: geo.Model, cell: u32, clear: bool, ink: Option<Ink>, fine: u32) -> geo.Image needs { std.tasks.Tasks } {
     let foot = if clear { 0 } else { cell / 10 }
     let out = geo.Image { w: cell * 4, h: cell * 3 + foot, pixels: Vec.filled((cell * 4).to_u64() * (cell * 3 + foot).to_u64() * 4, if clear { 0u8 } else { 24u8 }) }
     if !clear { for i in 0..out.pixels.len() / 4 { out.pixels[i * 4 + 3] = 255 } }
@@ -511,7 +534,7 @@ pub fn turntable_inked(m: geo.Model, cell: u32, clear: bool, ink: Option<Ink>) -
         ("front left", View { yaw: -40.0, pitch: 10.0 }),
         ("back", View { yaw: 180.0, pitch: 4.0 }),
         ("left", View { yaw: 270.0, pitch: 4.0 }),
-        ("top", View { yaw: 0.0, pitch: 89.9 }),
+        ("top", ABOVE),
         ("close up", View { yaw: 30.0, pitch: 14.0, zoom: 2.4, focus: v3(0.1, 0.45, -0.1) }),
         ("close low", View { yaw: -30.0, pitch: 16.0, zoom: 2.4, focus: v3(-0.1, -0.4, -0.1) }),
         ("wires", View { yaw: 35.0, pitch: 18.0, wire: true }),
@@ -522,8 +545,8 @@ pub fn turntable_inked(m: geo.Model, cell: u32, clear: bool, ink: Option<Ink>) -
         let name = views[i].0.clone()
         let pic = if i == 11 && m.clips.len() > 0 {
             name = "clip ${m.clips[0].name}"
-            Scene.new(m, m.clips[0].name, m.clips[0].duration * 0.6).render(View { yaw: 35.0, pitch: 18.0, back, ink }, cell - 2, cell - 2)
-        } else { s.render(View { back, ink: if views[i].1.wire { .None } else { ink }, ..views[i].1 }, cell - 2, cell - 2) }
+            Scene.new(m, m.clips[0].name, m.clips[0].duration * 0.6).render(View { yaw: 35.0, pitch: 18.0, back, ink, fine }, cell - 2, cell - 2)
+        } else { s.render(View { back, fine, ink: if views[i].1.wire { .None } else { ink }, ..views[i].1 }, cell - 2, cell - 2) }
         let (x, y) = ((i % 4).to_u32() * cell, (i / 4).to_u32() * cell)
         paste(mut out, pic, x + 1, y + 1, clear)
         if clear { continue }

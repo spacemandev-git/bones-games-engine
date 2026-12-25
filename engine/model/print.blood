@@ -21,7 +21,18 @@ pub struct Print {
     pub on: u32 = 0
 }
 /// What a line asks for, before the side is found.
-struct Wish { file: str, face: str = "", turn: u32 = 0, flip_x: bool = false, flip_y: bool = false, uv: [f32; 4] = [0.0, 0.0, 1.0, 1.0] }
+struct Wish { file: str, face: str = "", turn: u32 = 0, flip_x: bool = false, flip_y: bool = false, uv: [f32; 4] = [0.0, 0.0, 1.0, 1.0]
+    /// The picture keeps its shape: all of it is seen, or it covers the whole side.
+    whole: bool = false
+    fill: bool = false
+}
+/// The piece of a picture `w` times as wide as high that lies on a side `side_` times as wide as high without being stretched.
+fn kept_shape(side_: f32, w: f32, fill: bool) -> [f32; 4] {
+    let k = side_ / w
+    // Beyond the picture there is no print.
+    let (x, y) = if (k > 1.0) != fill { (k, 1.0f32) } else { (1.0f32, 1.0 / k) }
+    [0.5 - x * 0.5, 0.5 - y * 0.5, 0.5 + x * 0.5, 0.5 + y * 0.5]
+}
 
 const FACES: str = "top bottom left right front back"
 /// Where a side looks, and which way is up on it for somebody who faces it.
@@ -83,7 +94,7 @@ fn Args.lift_prints(mut a: Args, spins: bool) fails { Bad } {
             if a.prints.len() == 1 { for e in early { a.prints[0].set(e.0, e.1, a.no)? } }
             continue
         }
-        let mine = q.0 == "face" || q.0 == "turn" || (q.0 == "flip" && q.1 is .Word { .. }) || (q.0 == "uv" && q.1 is .List { .. })
+        let mine = q.0 == "face" || q.0 == "turn" || (q.0 == "flip" && q.1 is .Word { .. }) || (q.0 == "uv" && (q.1 is .List { .. } || word_in(q.1, "whole fill")))
         let n = a.prints.len()
         if mine && n > 0 { a.prints[n - 1].set(q.0, q.1, a.no)? } else if mine && !(spins && q.0 == "turn") { early.push(q.clone()) } else { keep.push(q.clone()) }
     }
@@ -106,15 +117,20 @@ fn Wish.set(mut q: Wish, key: str, v: Value, no: u32) fails { Bad } {
         q.turn = (x / 90.0).to_u32()
     } else if key == "flip" {
         if w == "x" { q.flip_x = true } else if w == "y" { q.flip_y = true } else { fail fault(no, "flip=x swaps left and right of a print, flip=y top and bottom; not ${describe(v)}") }
+    } else if word_in(v, "whole fill") {
+        q.whole = w == "whole"
+        q.fill = w == "fill"
     } else {
         let n = numbers(v) ?? []
-        if n.len() != 4 { fail fault(no, "the uv of a print is four numbers, left, top, right and bottom of the piece to show, such as uv=(0, 0, 0.5, 1)") }
+        if n.len() != 4 { fail fault(no, "the uv of a print is four numbers, left, top, right and bottom of the piece to show, such as uv=(0, 0, 0.5, 1); or uv=whole, uv=fill for a picture that keeps its shape") }
         if !(n[2] > n[0] && n[3] > n[1]) { fail fault(no, "uv=(left, top, right, bottom): right must be more than left and bottom more than top; to swap sides use flip=x or flip=y") }
         for x in n { if x.abs() > 16.0 { fail fault(no, "uv goes from 0 to 1 across the picture; ${digits(x)} is too far away") } }
         if (n[2] - n[0]) < 0.0001 || (n[3] - n[1]) < 0.0001 { fail fault(no, "this piece of the picture has no size; uv goes from 0 to 1 across the whole picture") }
         q.uv = [n[0], n[1], n[2], n[3]]
     }
 }
+
+fn word_in(v: Value, words: str) -> bool { if v is .Word { v: w } { words.split(" ").contains(w) } else { false } }
 
 // Files.
 
@@ -348,7 +364,14 @@ fn Builder.stamp(mut b: Builder, mut s: Solid, asks: [Wish], no: u32) fails { Ba
             for w in FACES.split(" ") { if [true for f in 0..s.faces() if s.normal(f).dot(side_dir(w)) > 0.866].len() > 0 { have.push(w.clone()) } }
             fail fault(no, "nothing of this part looks to the ${q.face}, so the print has no place${if have.len() > 0 { "; it has ${std.text.join(have, ", ")}" } else { "" }}")
         }
-        let p = Print { picture, turn: q.turn, flip_x: q.flip_x, flip_y: q.flip_y, uv: q.uv, at: right.scale(lo.x).add(up.scale(hi.y)).add(n.scale(s.p[s.face(hit[0])[0].to_u64()].dot(n))), across: right.scale(hi.x - lo.x), down: up.scale(lo.y - hi.y) }
+        let uv = q.uv
+        if q.whole || q.fill {
+            let m = b.kit.pictures[picture.to_u64()]
+            let wide = (hi.x - lo.x) / (hi.y - lo.y)
+            uv = kept_shape(if q.turn % 2 == 1 { 1.0 / wide } else { wide }, m.w.to_f32() / m.h.to_f32(), q.fill)
+            if fmax(uv[2], uv[3]) > 16.0 { fail fault(no, "this side is so much longer than its picture that uv=whole leaves nearly all of it bare; use uv=fill, or a box of its own for the picture") }
+        }
+        let p = Print { picture, turn: q.turn, flip_x: q.flip_x, flip_y: q.flip_y, uv, at: right.scale(lo.x).add(up.scale(hi.y)).add(n.scale(s.p[s.face(hit[0])[0].to_u64()].dot(n))), across: right.scale(hi.x - lo.x), down: up.scale(lo.y - hi.y) }
         let made: Vec<(u32, u32)> = []
         for f in hit {
             let on = b.plain(s.mat[f])

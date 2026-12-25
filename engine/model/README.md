@@ -80,7 +80,7 @@ its limit) may break, and so may meshes that do not know their parts, such as im
 To be sure, mark a part: `rail: torus 0.7 0.014 keep`. A kept part leaves out only triangles that change nothing visible (no corner or edge middle of its
 surface moves by more than 0.0002 of the mesh's size or 0.05 of the part's thickness). `keep=0.5` leaves at least half of its triangles and never
 moves it by more than 0.35 of its thickness, so it may keep more than you asked. What kept parts cost comes on top of the level's share; the table of
-`cost`, which `bones model look`, `lods` and `check --lods 0.4,0.15` print, tells how much. A group or a shape of your own hands `keep` to its parts.
+`cost`, which `bones model lods`, `look --lods 0.4,0.15` and `check --lods 0.4,0.15` print, tells how much. A group or a shape of your own hands `keep` to its parts.
 
 Measured on an M-series laptop (10 cores) that was busy with other builds, so these are upper bounds:
 

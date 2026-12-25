@@ -2,9 +2,20 @@ namespace model
 
 const SHAPES: str = "box ball cylinder cone capsule torus tube wedge prism pyramid poly rock text extrude star gear lathe pipe loft sheet hull mesh copy"
 
+/// Fewer would bend by more than the 45 degrees up to which edges are drawn smooth.
+const LEAST: u32 = 9
+/// How many sides keep a circle of this radius within `style curve=`: the middle of a side lies r - r cos(180/n) inside of it.
+fn Builder.fine(b: Builder, a: Args, r: f32) -> f32 {
+    // Groups and the part itself make it larger or smaller.
+    let k = if b.parent >= 0 { b.logic[b.parent.to_u64()].transform_vector3(math.Vec3.X).length() } else { 1.0f32 }
+    for q in a.items { if q.0 == "scale" { if numbers(q.1) is .Some(v) { k *= fmax(v[0], fmax(if v.len() > 1 { v[1] } else { 0.0 }, if v.len() > 2 { v[2] } else { 0.0 })) } } }
+    let gap = b.curve / fmax(r * k, 0.000001)
+    std.f32.PI / fmax(std.f32.acos(fmax(1.0 - gap, 0.0)), 0.001)
+}
 fn Builder.sides(b: Builder, mut a: Args, r: f32) -> u32 fails { Bad } {
     let n = a.key("sides", 0.0)?
     if n > 0.0 { return std.num.clamp(n.to_u32(), 3u32, 256u32) }
+    if b.curve > 0.0 { return b.few(std.num.clamp((b.fine(a, r) * b.detail).ceil().to_u32(), LEAST, 128u32)) }
     let base: f32 = if r < 0.02 { 10.0 } else if r < 0.06 { 14.0 } else if r < 0.2 { 20.0 } else if r < 0.6 { 28.0 } else { 36.0 }
     b.few(std.num.clamp((base * b.detail).to_u32(), 6u32, 128u32))
 }
@@ -90,6 +101,8 @@ fn Builder.make(mut b: Builder, mut a: Args) -> (Solid, Option<math.Transform>) 
         let n = a.key("detail", 0.0)?
         let r = fmax(v.x, fmax(v.y, v.z))
         let d = if n > 0.0 { n.to_u32() } else { std.num.clamp(((if r < 0.03 { 4.0 } else if r < 0.12 { 6.0 } else if r < 0.5 { 8.0 } else { 12.0 }) * b.detail).to_u32(), 2u32, 48u32) }
+        // A ball has eight sides for every two of these, and with only eight its corners show.
+        if n <= 0.0 && b.curve > 0.0 { d = std.num.clamp((b.fine(a, r) * b.detail * 0.125).ceil().to_u32(), 2u32, 16u32) * 2 }
         if n <= 0.0 && b.v.sides > 0 { d = std.num.min(d, std.num.max(b.v.sides / 4, 1)) }
         return (ball(v, d), line_up)
     }
@@ -121,7 +134,7 @@ fn Builder.make(mut b: Builder, mut a: Args) -> (Solid, Option<math.Transform>) 
         let t = a.num("tube", r * 0.2)?
         let ring = a.key("ring", 0.0)?
         let turn = a.key("turn", 360.0)?
-        return (torus(r, t, b.sides(mut a, r)?, if ring >= 3.0 { ring.to_u32() } else { b.few(std.num.clamp((10.0 * b.detail).to_u32(), 6u32, 48u32)) }, turn), line_up)
+        return (torus(r, t, b.sides(mut a, if b.curve > 0.0 { r + t } else { r })?, if ring >= 3.0 { ring.to_u32() } else if b.curve > 0.0 { b.few(std.num.clamp((b.fine(a, t) * b.detail).ceil().to_u32(), 7u32, 48u32)) } else { b.few(std.num.clamp((10.0 * b.detail).to_u32(), 6u32, 48u32)) }, turn), line_up)
     }
     if k == "tube" {
         let r = a.num("r", 0.5)?
@@ -225,7 +238,7 @@ fn Builder.make(mut b: Builder, mut a: Args) -> (Solid, Option<math.Transform>) 
         let steps = a.key("smooth", if q.len() > 2 { 5.0 } else { 0.0 })?
         if steps >= 2.0 { q = spline(q, closed, std.num.min(steps.to_u32(), 32)) }
         let flat = a.nums("flat")?
-        let n = b.sides(mut a, fmin(r, 0.05))?
+        let n = b.sides(mut a, if b.curve > 0.0 { r } else { fmin(r, 0.05) })?
         let o = if flat.len() == 2 { rect(flat[0], flat[1], a.key("round", fmin(flat[0], flat[1]) * 0.15 * b.soft)?, 1) } else { circle(r, n) }
         let up = a.vec("up", math.Vec3.Y)?
         return (sweep(o.loops[0], q, closed, a.nums("size")?, a.key("spin", 0.0)?, up), .None)
@@ -262,7 +275,9 @@ fn Builder.make(mut b: Builder, mut a: Args) -> (Solid, Option<math.Transform>) 
         let w = a.word("axis") ?? "z"
         let ax = axis_word(w) ?? 3
         if ax == 3 { fail fault(a.no, "axis is x, y or z") }
-        let n = std.num.max(b.sides(mut a, 0.3)?, 8u32) / 4 * 4
+        let wide: f32 = 0.0
+        for q in flat { wide = fmax(wide, fmax(q.y, q.z) * 0.5) }
+        let n = std.num.max(b.sides(mut a, if b.curve > 0.0 { wide } else { 0.3 })? + if b.curve > 0.0 { 3 } else { 0 }, 8u32) / 4 * 4
         let rings: Vec<Vec<math.Vec3>> = []
         for j in 0..flat.len() {
             let e = more[j].y
@@ -392,7 +407,7 @@ fn Builder.tint_of(mut b: Builder, mut a: Args) -> Option<math.Vec3> fails { Bad
     if w is .Some(c) {
         if b.colour_of(c) is .Some(v) { return .Some(v) }
         if b.finish_of(c) is .Some(f) { return .Some(f.mat.albedo) }
-        fail fault(a.no, "`${c}` is no colour or material")
+        fail fault(a.no, if c.starts_with("#") { no_code(c) } else { "`${c}` is no colour or material" })
     }
     .None
 }

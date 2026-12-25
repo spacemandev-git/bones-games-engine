@@ -2,10 +2,11 @@
 import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync, symlinkSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync, symlinkSync, statSync, utimesSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
-import { ROOT } from '../core.mjs'
+import { ROOT, Session } from '../core.mjs'
+import { build } from '../build.mjs'
 import { named, flickering, faulty } from '../preflight.mjs'
 import { usedBy } from '../library.mjs'
 import { topics } from '../guide.mjs'
@@ -46,6 +47,20 @@ test('the commands in the guides exist', async () => {
 test('recording is a tool, and says what it needs', async () => {
   const t = (await ask('tools/list')).result.tools.find(t => t.name === 'record'); assert.ok(t.inputSchema.properties.layers); assert.match((await tool('record', {})).text, /one of game, check and again/)
   assert.ok((await tool('record', { game: 'no_such_game' })).bad); assert.ok((await tool('record', { check: '/etc' })).bad)
+})
+test('a file with another time and the same content builds no program again', async () => {
+  const ctx = { session: new Session('test-stamp') }, f = join(ROOT, 'games/model_demo/package.blood'), was = statSync(f); let said = 0; ctx.progress = () => said++
+  try {
+    const exe = await build(ctx, 'model_demo', false), made = statSync(exe).mtimeMs; said = 0
+    utimesSync(f, new Date(), new Date()); assert.equal(await build(ctx, 'model_demo', false), exe); assert.equal(statSync(exe).mtimeMs, made); assert.equal(said, 0)
+    // What it was built from is not what is there: it is built.
+    writeFileSync(ctx.session.path('stamps', 'model_demo-native'), 'older\nother'); await build(ctx, 'model_demo', false); assert.ok(said > 0)
+  } finally { utimesSync(f, was.atime, was.mtime); rmSync(ctx.session.dir, { recursive: true, force: true }) }
+})
+test('look tells what every part costs only when it is asked, and draws a draft', async () => {
+  const f = 'games/start_third/assets/crate.txt', look = more => tool('model', { do: 'look', what: f, ...more }), plain = await look({}), asked = await look({ lods: '0.4' }), draft = await look({ draft: true })
+  assert.doesNotMatch(plain.text, /textures/); assert.match(asked.text, /part +triangles +at 0\.4 +textures/); const wide = r => decode(readFileSync(join(ROOT, /\S+\.png/.exec(r.text)[0]))).w
+  assert.equal(wide(plain), 1680); assert.equal(wide(draft), 1120); assert.match((await tool('model', { do: 'check', what: f, draft: true })).text, /makes no draft/)
 })
 test('a model is checked with the settings it is asked for with', async () => {
   const f = 'build/make-test/fit.txt'; writeFileSync(join(ROOT, f), 'model fit ground=yes\nparam height=0.75\nbase: box (1,0.5,1) at=(0,0.25,0) mat=oak\npeg: box (0.3,0.6,0.3) at=(0,height,0) mat=brass\n')
