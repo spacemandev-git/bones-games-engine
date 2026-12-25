@@ -28,6 +28,7 @@ Read this screen before your first line; each row is a mistake that agents made.
 A build looks only at what `main` reaches, `tools/bones check my_game` at everything. The result of a function is its last line, without `return`.
 
 For more, ask the compiler: `blood guide` (one page), `blood guide std` (library signatures), `blood guide list` (topics).
+For the engine's own types ask `tools/bones api NAME`: `tools/blood show NAME --sig` leaves out the fields of a struct.
 Rules and traps for engine code are in the checkout's `docs/ENGINE.md`, "Blood, learned the hard way".
 
 ## The shapes you need
