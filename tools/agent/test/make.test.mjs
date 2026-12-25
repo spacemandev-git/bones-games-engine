@@ -29,7 +29,7 @@ test('every creation loop is a tool with an action', async () => {
 test('guides answer by topic, by package and by a common word', async () => {
   for (const [k, t] of Object.entries(topics())) { assert.ok(t.about && t.text.length > 60, k); for (const q of t.packages) assert.ok(existsSync(join(ROOT, 'engine', q)), `${k}: ${q}`) }
   assert.match((await tool('guide', {})).text, /scenes: /); assert.match((await tool('guide', { topic: 'particles' })).text, /bones vfx describe[\s\S]*vfx/); assert.match((await tool('guide', { topic: 'nav' })).text, /nav/)
-  const r = await tool('guide', { topic: 'cooking' }); assert.ok(r.bad); assert.match(r.text, /Do: pick a topic/)
+  const r = await tool('guide', { topic: 'taxes' }); assert.ok(r.bad); assert.match(r.text, /Do: pick a topic/)
 })
 test('game descriptions reach the same guide through MCP', async () => {
   const r = await tool('guide', { idea: 'heavy hits, no shake, jump just before landing' })

@@ -17,10 +17,12 @@ export function stem(w) {
 }
 const split = t => t.toLowerCase().replace(/['’]/g, '').split(/[^a-z0-9]+/).filter(w => w && !/^(a|an|the)$/.test(w))
 const token = w => ({ w, s: stem(w) }), NO = /^(no|not|without|never|dont|nothing|isnt|arent)$/, GO_ON = /^(but|and|just|only|instead|so|then|with)$/
+// The space of a keyboard is no journey to the stars.
+const KEYS = /\bspace ?bar\b|\b(press|hit|tap|hold)(es|ing|ping|ting)? space\b/gi
 /// The words of an idea in clauses: what is wanted, what is not, and all of it as it was said.
 export function read(idea) {
   const all = [], yes = [], no = []; let at = 0
-  for (const clause of idea.split(/[.,;:!?()\n]|\s[-–—]\s/)) {
+  for (const clause of idea.replace(KEYS, 'press').split(/[.,;:!?()\n]|\s[-–—]\s/)) {
     const words = split(clause).map(w => ({ ...token(w), at: at++ })); if (!words.length) continue
     all.push(words); let now = [], bad = false; const put = () => { if (now.length) (bad ? no : yes).push(now); now = [] }
     for (const [i, x] of words.entries()) {
@@ -59,7 +61,7 @@ export function heard(list, clauses, whole = clauses) {
 const sum = hits => hits.reduce((s, h) => s + h.weight, 0)
 /// The starters that fit, best first: [{ kind, score, why }]. None when the idea says nothing about it.
 export function starters(said) {
-  return Object.entries(STARTERS).map(([kind, s]) => { const hits = heard(s.words, said.yes, said.all); return { kind, score: sum(hits) - 2 * sum(heard(s.words, said.no)), why: hits.sort((a, b) => b.weight - a.weight).map(h => h.words.map(x => x.w).join(' ')) } })
+  return Object.entries(STARTERS).map(([kind, s]) => { const hits = heard(s.words, said.yes, said.all); return { kind, score: sum(hits) - 2 * sum(heard(s.words, said.no)), why: [...new Set(hits.sort((a, b) => b.weight - a.weight).map(h => h.words.map(x => x.w).join(' ')))] } })
     .filter(s => s.score > 0).sort((a, b) => b.score - a.score)
 }
 const FIGURE = /\b(?:you are|you're|youre|you play(?: as)?|play(?:ing)? as|i am|i'm|be|as) (?:a|an|the) ([a-z]+(?: (?!who|that|which|and|in|on|at|with|from|to|of|is|has)[a-z]+)?)/i
@@ -81,8 +83,8 @@ export function understand(idea) {
   const gone = new Set(needs.flatMap(n => n.first ?? [])); needs.sort((a, b) => a.at - b.at)
   for (const s of Object.values(STARTERS)) for (const h of heard(s.words, said.yes, said.all)) for (const x of h.words) used.add(x)
   const mood = MOODS.find(([, words]) => heard(words, said.yes).length)?.[0], small = new Set(SMALL.split(' ').flatMap(w => [w, stem(w)]))
-  const left = [...new Set(said.yes.flat().filter(x => !used.has(x) && !small.has(x.w) && !small.has(x.s) && x.w.length > 2 && !/^\d/.test(x.w)).map(x => x.w))]
-  return { said, kinds, kind: kinds[0]?.kind, who: figure(idea, said), needs: needs.filter(n => !gone.has(n.id)), out, mood, wild: heard(WILD, said.yes).map(h => h.text), unbuilt: heard(UNBUILT, said.yes).map(h => h.text), left }
+  const who = figure(idea, said), left = [...new Set(said.yes.flat().filter(x => !used.has(x) && !small.has(x.w) && !small.has(x.s) && !who?.name.split(' ').includes(x.w) && x.w.length > 2 && !/^\d/.test(x.w)).map(x => x.w))]
+  return { said, kinds, kind: kinds[0]?.kind, who, needs: needs.filter(n => !gone.has(n.id)), out, mood, wild: heard(WILD, said.yes).map(h => h.text), unbuilt: heard(UNBUILT, said.yes).map(h => h.text), left }
 }
 
 /// Which packages the calls of a text come from, and the game's package.blood does not name yet, as lines to write there.
@@ -99,7 +101,8 @@ const moreOf = (n, kind) => typeof n.more === 'object' ? n.more[FACE[kind]] : n.
 const command = m => /^bones /.test(m) ? m : `bones guide ${/\W/.test(m) ? `"${m}"` : m}`
 /// `ops`: the commands there are, for what newer ones offer. `feel`: techniques of gameplay.mjs that the idea names, `skip` those it rules out.
 export function answer(idea, { ops = {}, feel = [], skip = [], kind: asked } = {}) {
-  const u = understand(idea), kind = asked ?? u.kind ?? 'third', s = STARTERS[kind], face = FACE[kind], empty = ops.new?.args?.empty !== undefined, outs = new Set(u.out)
+  const u = understand(idea), told = new Set(feel.flatMap(t => (t.phrases ?? []).flatMap(p => p.split(' ')).map(stem))); u.left = u.left.filter(w => !told.has(stem(w)))
+  const kind = asked ?? u.kind ?? 'third', s = STARTERS[kind], face = FACE[kind], empty = ops.new?.args?.empty !== undefined, outs = new Set(u.out)
   const other = u.kinds.find(k => k.kind !== kind && k.score >= 4 && k.score > (u.kinds[0]?.score ?? 0) * 0.45), why = u.kinds.find(k => k.kind === kind)?.why ?? []
   const head = [`Suggested starter  --kind ${kind}`, `  ${s.is}${why.length ? `. You said: ${why.slice(0, 3).join(', ')}` : '. Your words do not say from where it is seen: choose another with bones help new'}${other ? `. Or --kind ${other.kind}: ${STARTERS[other.kind].is.split(':')[0]}` : ''}`]
   if (kind === 'side' && heard('pixel, 2d, sprite, 8 bit, 16 bit', u.said.yes).length) head.push('  It is modelled in 3D. For pixels copy: bones guide "A platform game in pixels"')
@@ -120,12 +123,12 @@ export function answer(idea, { ops = {}, feel = [], skip = [], kind: asked } = {
   const short = n => `${n.name} (${moreOf(n, kind) ? command(moreOf(n, kind)) : `bones docs ${/`(?:[a-z]+\.)?([A-Z]\w+)/.exec(textOf(n, kind))?.[1] ?? 'kit'}`})`
   const order = first => ['Order of work', `1. bones new my_game --kind ${kind}${empty ? ' --empty' : ''}, bones screenshot my_game: it runs before you change it${empty ? '; without --empty you get the whole small game to learn from' : ''}`, `2. The place: ${s.place.replaceAll('NAME', 'my_game')}`,
     `3. The rule played most, alone: ${first ?? 'what the player does every second'}. In \`step\`, 60 times a second; then bones check, bones playtest my_game`, `4. ${u.needs.length > 2 ? 'The others, one at a time' : 'What makes it hard'}; then winning, losing, the counter in \`hud\`, sounds`, '5. bones screenshot my_game --web, bones preflight my_game']
-  const build = full => {
+  const build = (full, rows) => {
     const shown = useful.slice(0, full), rest = useful.slice(full), used = [...base, ...shown.map(line)].join('\n'), deps = missing(used, kind), o = [...head]
     if (outs.size || skip.length) o.push('Leave out  ' + [...skip, ...[...outs].map(id => NEEDS[id].name)].join(', '))
     o.push(...base); if (shown.length) o.push('What you asked for', ...shown.map(n => '- ' + line(n)))
     if (rest.length) o.push(`- also ready: ${rest.map(short).join('; ')}`)
-    if (feel.length) o.push(`How it feels: ${feel.slice(0, 5).map(t => `${t.name} (\`${/`([a-z]+\.[^`]+)`/.exec(t.how)?.[1]}\`)`).join(', ')}: bones guide "${feel[0].name.toLowerCase()}" says how`)
+    if (feel.length) o.push('How it feels', ...feel.slice(0, rows).map(t => `${t.name} — ${t.how}`), ...(rows < feel.length ? [`${rows ? 'also ' : ''}${feel.slice(rows).map(t => t.name).join(', ')}: bones guide "${feel[rows].name.toLowerCase()}" says how`] : []))
     if (lacks.length) o.push('Nothing ready for', ...lacks.map(l => '- ' + l))
     if (u.left.length) o.push(`Not understood: ${u.left.slice(0, 6).join(', ')}. A thing? bones assets search ${u.left[0]}. A rule? Write it in \`step\``)
     o.push(...order(useful[0]?.name)); if (deps.length) o.push(`New in package.blood: ${deps.join(', ')}`)
@@ -134,7 +137,22 @@ export function answer(idea, { ops = {}, feel = [], skip = [], kind: asked } = {
     o.push(`k is the \`kit.Kit\`${face ? '' : ', l the `kit.Level`, h the `kit.Hero`'}, u \`k.ui\`. Read on: ${[...reads.map(command), ops.api ? 'bones api kit' : 'bones docs kit.Kit'].join(', ')}`)
     return o.join('\n')
   }
-  for (let n = Math.min(useful.length, 8); ; n--) { const t = build(n); if (t.length <= LIMIT || n === 0) return { text: t, kind, needs: u.needs.map(x => x.id), lacks, left: u.left } }
+  // As much as fits: first fewer needs in full, down to three, then fewer techniques, then the rest.
+  const most = Math.min(useful.length, 8), least = Math.min(3, most), sizes = []
+  for (let f = feel.length; f >= 0; f--) for (let n = most; n >= least; n--) sizes.push([n, f])
+  for (let n = least - 1; n >= 0; n--) sizes.push([n, 0])
+  let text; for (const [n, f] of sizes) { text = build(n, f); if (text.length <= LIMIT) break }
+  return { text, kind, needs: u.needs.map(x => x.id), lacks, left: u.left }
+}
+/// The starter an idea asks for clearly enough to begin with it unasked.
+export const clearly = idea => starters(read(idea)).find(s => s.score >= 5)?.kind
+const ASKS = /^(how (do|can|to|does|would|should)|what is|what are|where (is|do|are)|can i|can bones|is there|does bones)\b/i
+/// A question, or a bare word that is no kind of game, wants the calls for one need and no plan: that answer, or null.
+export function brief(idea, { ops = {} } = {}) {
+  const u = understand(idea); if (!u.needs.length || !ASKS.test(idea.trim()) && (u.kinds.length || u.said.all.flat().length > 1)) return null
+  const kind = u.kind ?? 'third', needs = u.needs.slice(0, 4), reads = [...new Set(needs.map(n => moreOf(n, kind)).filter(Boolean))].slice(0, 3), lacks = needs.filter(n => n.lacks).map(n => n.lacks)
+  return [...needs.filter(n => textOf(n, kind)).map(n => `${n.name}: ${textOf(n, kind)}`), ...(lacks.length ? ['Nothing ready for', ...lacks.map(l => '- ' + l)] : []),
+    `k is the \`kit.Kit\`, l the \`kit.Level\`, h the \`kit.Hero\`, u \`k.ui\` of a starter. Read on: ${[...reads.map(command), ops.api ? 'bones api kit' : 'bones docs kit.Kit'].join(', ')}`, 'For the plan of a whole game say who the player is and what the player does'].join('\n')
 }
 /// Whether an idea says enough for a plan.
 export const speaks = idea => { const u = understand(idea); return u.kinds.length > 0 || u.needs.length > 0 }
