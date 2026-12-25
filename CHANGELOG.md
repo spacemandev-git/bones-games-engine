@@ -88,6 +88,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `Cmd.group` and `group_at` leave out a group that is bound already, natively too: a village sends 1,700 commands a frame fewer.
 
 ### Fixed
+- `show_worlds`, `show_neon`: the camera, also when it swings by itself, and the opening of "What if?" move in ticks, not with the pictures drawn. The same keys give the same game with every picture, the last one or none, also when nobody plays; `tools/bones play show_worlds "wait 2s, press F, wait 4s"` shows the four pictures open.
+- `net`: a guest whose line broke for so long that the others went on without them, and whose host then left as well, no longer waits at the door for ever (`dogfight`: "The line broke. Coming back…"). After 8 to 16 s without an answer the match goes on where they left it, with them as the host (`.Hosting`), also in a room by invitation. By a link for all it went on too, but back in the lobby, without the match.
 - `show_worlds`: another world is entered in the same tick whether pictures are drawn or not. A run without pictures never got there.
 - `tools/bones players GAME --replay FILE`: a file whose finding asks for more than ten hours of play is refused, as a kept round is, instead of playing on for ever.
 - `show_players`: a garden without a fault, left open for hours, no longer keeps every input of every round: about 100 MB an hour at 8x.

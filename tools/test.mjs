@@ -51,7 +51,7 @@ const suites = {
   // A browser and a program of ours talk over WebRTC.
   rtc: { run: ['sh', '-c', 'tools/blood build rtc_echo.main -o build/rtc_echo && exec node tools/test/rtc.mjs'], of: ['rtc', 'p256', 'rtc_echo', 'ws', 'tools/browser.mjs', 'tools/test/rtc'], guess: 19, card: true },
   'world-data': { run: ['node', 'tools/test/world_data.mjs'], of: ['tools/record_check', 'tools/bench_models', 'docs/WORLD_DATA.md', 'docs/BENCH.md', 'docs/world_data.py', 'tools/test/world_data.mjs'], guess: 12 },
-  record: { run: ['node', 'tools/test/record.mjs'], of: [...played, 'episode', 'record', 'record_check', 'show_neon', 'tools/test/record.mjs'], guess: 20, card: true },
+  record: { run: ['node', 'tools/test/record.mjs'], of: [...played, 'episode', 'record', 'record_check', 'show_neon', 'show_worlds', 'tools/test/record.mjs'], guess: 35, card: true },
   // Hundreds of players and some villains against a world server, all in Blood.
   realm: { run: ['tools/test/realm.sh'], of: ['swarm', 'realm', 'ws', 'net', 'tools/test/realm.sh'], guess: 18 },
   // One world in five processes: players cross its borders, first in peace, then while one zone after the other is killed. It measures time, so nothing runs beside it.
