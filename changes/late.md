@@ -7,7 +7,6 @@
 
 ### Faster
 - Flat clear glass and glass blocks no longer ask for a second pass over the scene. Every game that draws with `Kit.show` or `stage` has it without a change, as long as nothing else in view needs that pass (water, frosted or bent glass, heat).
-- Panels that blur what is behind them (`ui.Paint.blur`, the look `.Panel` of most themes) blur only the part of the screen they cover, and nothing when they are out of view. The picture is the same to the bit.
 
 ### Fixed
 - Glass blocks show other glass blocks and water behind them, which vanished before. No bright outlines any more where a dark edge lies behind coloured flat glass.

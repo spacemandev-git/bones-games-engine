@@ -72,7 +72,7 @@ On a plain M4 the four fields of `Post` at low take 13 to 16 % off a frame of `s
 
 **Code that never runs costs, most of all in Chrome.** Its compiler plans registers for the whole shader. Bounce light that no game had asked for made lit pixels of `show_beacons` cost 10.4 instead of 6.7 ms; it now waits behind `//#gi` (`rhi.part`). Give rare branches of your own a part, too.
 
-Tried on an M4 and not worth it: the scene in RG11B10 (0.3 ms, bands in skies), fewer taps of the sun's shadow (0.1), four probes instead of eight for bounce light (under 0.1).
+Tried on an M4 and not worth it: the scene in RG11B10 (0.3 ms, bands in skies), fewer taps of the sun's shadow (0.1), four probes instead of eight for bounce light (under 0.1), blurring only what lies behind the panels that ask for it (under 0.1).
 
 ## Lights with a shape, a pattern, a group
 

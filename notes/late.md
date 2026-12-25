@@ -39,15 +39,29 @@ It needs the depth of what lies behind it *in this frame*, at every pixel: for t
 (`Frame.recalls`) is there, but has the water's own surface in it, or, kept without it, trails behind hulls and shores by a frame, just where the edge is softest. Blending alone would lose what the water bends. Water known to be deep everywhere in
 view needs none of that, but a hull or a beach in view does, and those are what games put there. So no gain for water in this version; the cost of its own shading is far above that of the pass.
 
-## 4. The interface's blur
+## 4. The interface's blur: built, measured, left out
 
-- `Canvas` keeps the box round all shapes that ask for blur, stretch by stretch, and the painter cuts every step to what the next one reads (`blur_parts`). The picture is the same to the bit (`games/gputest/blur_tests.blood`).
-- Not done: keeping the blurred picture while nothing moves. Only a paused game has such frames, no picture is late there, and grass, water and particles go on moving behind most menus. The whole blur is 0.14 ms by the audit.
+Every step of the blur was cut to the box round the panels that ask for it, the same picture to the bit (commit 478773b2, taken back after it). On an M4 it wins nothing: the nine passes cost what they cost for being passes. Keeping the
+blurred picture while nothing moves was not built: only a paused game has such frames, and no picture is late there.
 
-## 5. The sun's shadow
+## 5. The sun's shadow: tried, left out
 
-`bones_cascade_tap` takes 4 looks for what casts, then 4 taps, and 4 + 12 more at an edge. Tried: one filtered tap in place of the second four where the first four agree with it; fewer taps beyond the
-second map. The README says fewer taps won 0.1 ms once, the audit measured 0.7 for the whole lookup. It goes in only if a measurement on 0.5.1 shows a gain and the pictures hold.
+Where the first four looks for what casts agree, one tap in the middle in place of four. It wins nothing, as the README said of fewer taps before.
+
+## Measured
+
+Chrome, 1920x1080, Mac mini M4, tier High, ms from frame to frame with at most three on their way to the card; the middle of five turns, least and most in brackets, sides in turn, the machine 90 to 98 % idle. Before: `origin/v051/all`.
+
+| | before | after |
+| --- | --- | --- |
+| a scene of five clear panes, a bottle, smoke | 4.74 [4.72..4.74] | **4.15** [4.14..4.18] |
+| `start_blocks`, untouched, with glass blocks built | 7.23 [7.07..7.34] | **6.77** [6.57..6.85] |
+| `start_split`: only the box of the blur | 8.53 [8.47..8.71] | 8.46 [8.43..8.55] |
+| `show_players`: only the box of the blur | 5.80 [5.72..5.81] | 5.81 [5.80..5.82] |
+| `start_split`: and one tap of the sun's shadow first | 8.53 | 8.57 [8.42..8.69] |
+| `show_players`: and one tap of the sun's shadow first | 5.80 | 5.82 [5.79..5.87] |
+
+`start_blocks` is the only starter that has clear glass at all. `show_worlds` and `dogfight` have water, puddles or frames of their own that read the scene, and gain nothing.
 
 ## How packages work together
 
