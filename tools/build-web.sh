@@ -15,7 +15,7 @@ grep -oE '"bones_(gpu|plat)_[a-z0-9_]+"' engine/rhi/host.blood | tr -d '"' | sor
 build() {
   l="$PWD/build/web/ld/$({ echo "$1 $BONES_WITHOUT ${BONES_NAMES:-} ${BONES_KEEP_NAMES:-}"; cat tools/wasm-ld*.sh tools/wasm/*.mjs tools/wasm/*.o tools/wasm/held/*.o "$BONES_IMPORTS"; } | cksum | tr ' ' -).sh"; mkdir -p "${l%/*}"
   printf '#!/bin/sh\nexec "%s" "$@"\n' "$PWD/tools/$1" > "$l.$$" && chmod +x "$l.$$" && mv "$l.$$" "$l"
-  BLOOD_WASM_LD="$l" tools/blood build "$g" --target wasm32-unknown-unknown --emit cdylib -o "$2"; }
+  BLOOD_WASM_LD="$(tools/linker.sh "$l")" tools/blood build "$g" --target wasm32-unknown-unknown --emit cdylib -o "$2"; }
 names=${BONES_KEEP_NAMES:+-names}; build "wasm-ld$names.sh" "$o/game.wasm"
 if [ "${BONES_THREADS:-1}" != 0 ]; then
   why=$(build wasm-ld-threads.sh "$t.names" 2>&1 && node tools/wasm/threads.mjs after "$t.names" "$t" $names 2>&1) || case $why in

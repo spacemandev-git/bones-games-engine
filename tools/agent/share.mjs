@@ -31,7 +31,9 @@ function address(s) {
   if (u.search || u.hash || u.username) throw new Refusal(`"${s}" says more than where`, `leave everything after ${u.origin} away`); return u.origin + u.pathname.replace(/\/+$/, '')
 }
 const free = (port, lan) => new Promise(done => { const s = createServer(); s.once('error', () => done(false)); s.listen(port, lan ? '0.0.0.0' : '127.0.0.1', () => s.close(() => done(true))) })
-const command = pid => { try { return execFileSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }) } catch { return '' } }
+const WIN = process.platform === 'win32', RELAY = WIN ? 'build/relay.exe' : 'build/relay'
+const command = pid => { try { if (WIN) return execFileSync('powershell', ['-NoProfile', '-Command', `(Get-CimInstance Win32_Process -Filter ProcessId=${pid}).CommandLine`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).replaceAll('\\', '/')
+  return execFileSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }) } catch { return '' } }
 /// Whether players of this game can meet at all: it uses the lobby, or rooms.
 const together = g => /name: "(lobby|net)"/.test(readFileSync(join(ROOT, 'games', g, 'package.blood'), 'utf8'))
 
@@ -42,7 +44,7 @@ export async function main(words) {
   if (m.pid > 0 && command(m.pid).includes('share')) throw new Refusal(`${g} is being shared already, by process ${m.pid}, on port ${m.port}`, 'end that one first')
   if (m.relay > 0 && command(m.relay).includes('build/relay')) { process.kill(m.relay); for (let i = 0; i < 50 && command(m.relay); i++) await new Promise(r => setTimeout(r, 40)) }
   const run = (cmd, args) => { const r = spawnSync(cmd, args, { cwd: ROOT, encoding: 'utf8' }); if (r.status !== 0) throw new Refusal(`${cmd} ${args.join(' ')} failed:\n${((r.stdout ?? '') + (r.stderr ?? r.error)).trim().split('\n').slice(-30).join('\n')}`, 'bones check') }
-  if (o.built) { for (const f of [`build/web/${g}/index.html`, 'build/relay']) if (!existsSync(join(ROOT, f))) throw new Refusal(`${f} does not exist yet`, 'leave --built away') }
+  if (o.built) { for (const f of [`build/web/${g}/index.html`, RELAY]) if (!existsSync(join(ROOT, f))) throw new Refusal(`${f} does not exist yet`, 'leave --built away') }
   else { console.log(`building ${g} for browsers`); run('tools/build-web.sh', [g]); run('tools/blood', ['build', 'relay.main', '-o', 'build/relay']) }
   let port = o.port ?? m.port ?? FIRST
   if (!await free(port, o.lan)) {
@@ -51,7 +53,7 @@ export async function main(words) {
   }
   const code = !o.fresh && /^[A-Z2-9]{16}$/.test(m.code) ? m.code : Array.from({ length: 16 }, () => LETTERS[randomInt(32)]).join('')
   // Everybody in a household or a school comes from one address, so it may have more connections than the relay would give it by itself.
-  const p = spawn(join(ROOT, 'build/relay'), [String(port), '--serve', join(ROOT, 'build/web', g), '--per-address', '256', '--proxy', 'X-Forwarded-For', ...(o.lan ? ['--lan'] : []), ...(o.at ? ['--at', o.at] : [])], { cwd: ROOT, stdio: ['ignore', 'ignore', 'pipe'] })
+  const p = spawn(join(ROOT, RELAY), [String(port), '--serve', join(ROOT, 'build/web', g), '--per-address', '256', '--proxy', 'X-Forwarded-For', ...(o.lan ? ['--lan'] : []), ...(o.at ? ['--at', o.at] : [])], { cwd: ROOT, stdio: ['ignore', 'ignore', 'pipe'] })
   writeFileSync(file, JSON.stringify({ code, port, pid: process.pid, relay: p.pid }) + '\n', { mode: 0o600 })
   let over = false; for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, () => { over = true; p.kill() }); process.on('exit', () => p.kill())
   const hash = rooms ? '#' + code : '', ended = new Promise(done => { p.on('error', e => { console.error(e.message); done(1) }); p.on('close', c => { if (!over) console.error(`the server stopped (${c})`); done(over ? 0 : 1) }) })

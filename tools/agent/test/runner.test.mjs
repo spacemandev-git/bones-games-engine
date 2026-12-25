@@ -25,7 +25,7 @@ const run = (args = [], env = {}) => { const r = spawnSync(process.execPath, ['t
 const say = (t, how) => put(`say/${t}`, how), quiet = () => rmSync(join(at, 'say'), { recursive: true, force: true }), ALL = ['high.up', 'low.disk', 'low.pure', 'other.alone', 'other.reads']
 
 before(() => {
-  put('tools/blood', BLOOD, 0o755); for (const f of ['test.mjs', 'test/rules.mjs', 'test/store.mjs', 'test/suite.mjs']) { mkdirSync(join(at, 'tools/test'), { recursive: true }); cpSync(join(ROOT, 'tools', f), join(at, 'tools', f)) }
+  put('tools/blood', BLOOD, 0o755); for (const f of ['test.mjs', 'windows.mjs', 'test/rules.mjs', 'test/store.mjs', 'test/suite.mjs']) { mkdirSync(join(at, 'tools/test'), { recursive: true }); cpSync(join(ROOT, 'tools', f), join(at, 'tools', f)) }
   put('tools/test/suites/words.mjs', `export default { run: ['sh', '-c', 'echo words >> ran; exit $(cat say/words 2>/dev/null || echo 0)'], of: ['docs/'], reads: [], guess: 1 }\n`)
   pack('low', [], 'test "pure" { assert 1 == 1 }\n\ntest "disk" {\n    provide { std.sys.Host } { }\n}\n'); pack('high', ['low'], 'test "up" { }\n'); pack('other', [], 'test "alone" { }\n\ntest "reads" { provide { std.sys.Host } { open("docs/table.txt") } }\n')
   put('docs/table.txt', '1'); put('docs/word.txt', '1'); put('engine/low/README.md', 'low'); put('package.lock', ''); put('workspace.blood', ''); put('.gitignore', 'ran\nsay/\nstore/\nbuild/\n.blood/\n.cache/\n*.passes\n'); git('init', '-q'); git('add', '-A'); git('commit', '-qm', 'one')

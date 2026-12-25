@@ -2,7 +2,7 @@
 // The digest of this file is part of every kept result, so a change here makes all of them void. Keep out of it what decides nothing.
 import { createHash } from 'node:crypto'; import { execFileSync } from 'node:child_process'
 import { existsSync, lstatSync, readFileSync, readdirSync, readlinkSync, realpathSync, statSync } from 'node:fs'
-import { homedir, release } from 'node:os'; import { basename, dirname, join } from 'node:path'
+import { homedir, release } from 'node:os'; import { basename, delimiter, dirname, join, sep } from 'node:path'
 
 export const sha = (...parts) => { const h = createHash('sha256'); for (const p of parts) h.update(p); return h.digest('hex') }
 export const closure = (from, next) => { const all = new Set(from); for (const n of all) for (const m of next(n)) all.add(m); return all }
@@ -45,7 +45,7 @@ export function packages(co) {
     const dir = `${top}/${d}`; if (!existsSync(at(`${dir}/package.blood`))) continue
     const text = readFileSync(at(`${dir}/package.blood`), 'utf8'), name = /name:\s*"([^"]+)"/.exec(text)[1], tests = [], named = new Set()
     for (const full of bloods(at(dir))) {
-      const whole = readFileSync(full, 'utf8'); all.add(full.slice(co.root.length + 1))
+      const whole = readFileSync(full, 'utf8'); all.add(full.slice(co.root.length + 1).replaceAll(sep, '/'))
       // A test inside a text, as in the template of a new organ, is none: long strings are left out.
       const s = whole.replace(/"""[^]*?"""/g, '""'), ns = /^namespace\s+([\w.]+)/m.exec(s)?.[1] ?? name, clock = CLOCK.test(s)
       // Functions of this file that look at a clock: a test that calls one of them measures time too.
@@ -86,7 +86,7 @@ export function pick(co, pkgs, words) {
 }
 
 /// A program as this machine has it. Its age is left out where the maker's version is in the path or the size: two machines with the same system agree.
-const program = name => { for (const d of (process.env.PATH ?? '').split(':').concat('/usr/bin')) { const p = join(d, name); try { const r = realpathSync(p); return `${name} ${basename(r)} ${statSync(r).size}` } catch { } } return `${name} none` }
+const program = name => { for (const d of (process.env.PATH ?? '').split(delimiter).concat('/usr/bin')) { const p = join(d, process.platform === 'win32' ? name + '.exe' : name); try { const r = realpathSync(p); return `${name} ${basename(r)} ${statSync(r).size}` } catch { } } return `${name} none` }
 const says = name => { try { return execFileSync(name, ['--version'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).split('\n')[0] } catch { return `${name} none` } }
 const once = f => { let v; return () => v ??= f() }
 const walk = (d, out = []) => { for (const e of existsSync(d) ? readdirSync(d, { withFileTypes: true }) : []) if (e.isDirectory()) walk(join(d, e.name), out); else out.push(join(d, e.name)); return out.sort() }
@@ -105,9 +105,9 @@ export function machine(co, env) {
     /// The compiler with everything that makes and runs a native program.
     base: once(() => [`${process.platform} ${process.arch} ${release()}`, version() , says(process.env.BLOOD_CC || 'clang')].join('\n')),
     /// The libraries under third_party of the engine's packages, which Git does not hold.
-    libraries: once(() => sha(...readdirSync(engine).sort().flatMap(p => walk(join(engine, p, 'third_party'))).filter(f => f.includes(`/${own}/`) || f.includes('/sysroot/')).flatMap(f => [f.slice(engine.length), lstatSync(f).isFile() ? readFileSync(f) : readlinkSync(f)]))),
+    libraries: once(() => sha(...readdirSync(engine).sort().flatMap(p => walk(join(engine, p, 'third_party'))).filter(f => f.includes(`${sep}${own}${sep}`) || f.includes(`${sep}sysroot${sep}`)).flatMap(f => [f.slice(engine.length).replaceAll(sep, '/'), lstatSync(f).isFile() ? readFileSync(f) : readlinkSync(f)]))),
     /// What draws: the driver and how it is found.
-    card: once(() => sha(read('/proc/driver/nvidia/version'), ...['/etc/vulkan/icd.d', '/usr/share/vulkan/icd.d'].flatMap(d => walk(d)).flatMap(f => [f, read(f)]), ...['/dev/dri', '/dev/nvidia0', '/dev/nvidiactl'].map(f => `${f} ${existsSync(f)}`), process.env.DISPLAY || process.env.WAYLAND_DISPLAY ? 'screen' : '')),
+    card: once(() => sha(process.platform === 'win32' ? execFileSync('powershell', ['-NoProfile', '-Command', 'Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name + " " + $_.DriverVersion }'], { encoding: 'utf8' }) : '', read('/proc/driver/nvidia/version'), ...['/etc/vulkan/icd.d', '/usr/share/vulkan/icd.d'].flatMap(d => walk(d)).flatMap(f => [f, read(f)]), ...['/dev/dri', '/dev/nvidia0', '/dev/nvidiactl'].map(f => `${f} ${existsSync(f)}`), process.env.DISPLAY || process.env.WAYLAND_DISPLAY ? 'screen' : '')),
     /// What scripts call. `package-lock.json` is a file of the checkout; here stands what is really installed.
     tools: once(() => { const cache = process.env.PLAYWRIGHT_BROWSERS_PATH || join(homedir(), process.platform === 'darwin' ? 'Library/Caches/ms-playwright' : '.cache/ms-playwright'), chrome = process.env.CHROME
       return [`node ${process.version}`, says('wasm-ld'), ...['python3', 'ffmpeg', 'cwebp', 'git', 'zip', 'readelf', 'sh'].map(program), existsSync(cache) ? readdirSync(cache).filter(d => d.startsWith('chromium')).sort().join() : 'no browser', chrome && existsSync(chrome) ? `${chrome} ${statSync(chrome).size} ${statSync(chrome).mtimeMs}` : '', sha(read(join(root, 'node_modules/playwright-core/package.json')))].join('\n') })
