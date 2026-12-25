@@ -36,6 +36,7 @@ licences() { mkdir -p "$1"; cp LICENSE "$1/bones.txt"; cp THIRD_PARTY.md "$1/thi
 row() { printf '%-34s %9s KB\n' "$1" "$(( ($2 + 512) / 1024 ))"; }
 
 tools/pack-assets.sh "$g" "$out" # the assets and, in $out/licences, those of the game's own fonts
+tools/bake.sh "$src/assets" "$out/assets" # what the recipes of its levels cost most, for the native game and the page
 list() { (cd "$out/assets" && find . -type f ! -name '.*' | sed 's|^\./||' | sort); }
 
 if [ "${3:-}" = windows ]; then

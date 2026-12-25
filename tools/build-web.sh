@@ -28,6 +28,7 @@ cp "$(tools/wgsl-wasm.sh)" engine/rhi/web/webgl.js "$o/"
 cp engine/rhi/web/host.js engine/rhi/web/perf.js engine/rhi/web/perf-overlay.js engine/rhi/web/isolate.js engine/rhi/web/index.html "$o/"
 [ -f "$t" ] || { sed 's/^const THREADS = true/const THREADS = false/' engine/rhi/web/host.js > "$o/host.js"; rm "$o/isolate.js"; }
 [ -d "games/$g/assets" ] && cp -R "games/$g/assets/." "$o/" || true
+tools/bake.sh "games/$g/assets" "$o"
 rm -f "$o"/fonts/*.ttf; [ -d "games/$g/assets/fonts" ] && cp -R "games/$g/assets/fonts" "$o/" || true
 node tools/web-fonts.mjs "$g" "$o"
 node tools/web-version.mjs "$o" # last, for it counts what the lines above wrote
