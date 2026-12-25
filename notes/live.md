@@ -89,3 +89,6 @@ No starter gains as it is: none makes a model during play but people, and those 
 ## Found on the way
 - In 0.5.1 and before: a blob with small cells could get false surfaces inside (told by the comparison with Bloodshot, mended here with a test).
 - Nothing tries the recipes inside the examples of our guides: `docs` only compiles the code round them. An example of mine named a param like a material and passed.
+- **What a browser fetches.** Calling `Models.turn` from `Kit.begin` put the whole modeller into every kit game: `start_tiles` grew from 2.1 to 3.2 MB. `held.scenes()` before it did not help (why is open), and a stored
+  function may not be part of a game's state. So the turn stands at the end of `Kit.close_scene`, where a flat game never comes by. `start_tiles` has 9 kB more than before, games with scenes 65 to 80 kB. **Whoever moves
+  that line back to `begin` loses the megabyte**; `tools/test.sh size` tells.
