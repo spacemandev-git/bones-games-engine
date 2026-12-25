@@ -76,7 +76,9 @@ combat, give it the way with `--play`, take the danger away with a setting of yo
 | a menu or an end screen is half transparent in `tools/bones screenshot` | it fades in over drawn frames, and tools skip most of them. Use `tools/shot.sh NAME build/a.png 800` |
 | the figure is missing or the camera lags in `sheet` or `screenshot --play` | tools skip most drawn frames. Ease the camera before `if !agent.drawing()`, not after it |
 | the tester walks past its markers | `agent.player` got the figure's yaw while the keys follow the camera: give it the camera's |
+| `playwright-core, which drives the browser, is not installed` | `npm ci`, in the checkout. Only what opens a browser needs it |
 | the browser picture finds no Chromium | `npx playwright-core install chromium`, in the checkout |
+| a build stops with `superseded by a newer owner` | another build runs in the same checkout. Wait for it, or give each a store of its own: `BLOOD_DB=$PWD/.blood/NAME` before the command |
 | `test` says "does not compile" and names a game that no longer exists | the compiler's memory is stale: `tools/bones check`, then test again |
 | `check` reports a package you did not touch | one broken package stops the whole workspace: fix or remove it first |
 

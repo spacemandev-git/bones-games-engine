@@ -51,7 +51,7 @@ const suites = {
   // A browser and a program of ours talk over WebRTC.
   rtc: { run: ['sh', '-c', 'tools/blood build rtc_echo.main -o build/rtc_echo && exec node tools/test/rtc.mjs'], of: ['rtc', 'p256', 'rtc_echo', 'ws', 'tools/browser.mjs', 'tools/test/rtc'], guess: 19, card: true },
   'world-data': { run: ['node', 'tools/test/world_data.mjs'], of: ['tools/record_check', 'tools/bench_models', 'docs/WORLD_DATA.md', 'docs/BENCH.md', 'docs/world_data.py', 'tools/test/world_data.mjs'], guess: 12 },
-  record: { run: ['node', 'tools/test/record.mjs'], of: [...played, 'episode', 'record', 'record_check', 'show_neon', 'tools/test/record.mjs'], guess: 20, card: true },
+  record: { run: ['node', 'tools/test/record.mjs'], of: [...played, 'episode', 'record', 'record_check', 'show_neon', 'show_worlds', 'tools/test/record.mjs'], guess: 35, card: true },
   // Hundreds of players and some villains against a world server, all in Blood.
   realm: { run: ['tools/test/realm.sh'], of: ['swarm', 'realm', 'ws', 'net', 'tools/test/realm.sh'], guess: 18 },
   // One world in five processes: players cross its borders, first in peace, then while one zone after the other is killed. It measures time, so nothing runs beside it.
@@ -65,7 +65,7 @@ const suites = {
   // It makes games and takes them away again, so it works in a copy, out of sight of the other compilers. Every step checks the whole
   // workspace anew: five minutes on a quiet machine, more than fifteen on a busy one.
   docs: { run: guides(''), of: ['*', 'docs/', 'skills/'], guess: 70, limit: 30, card: true, bare: guides('--no-draw') },
-  tools: { run: node('tools', 'tools/agent/test/start.test.mjs', 'tools/agent/test/share.test.mjs'), of: ['*'], guess: 15 },
+  tools: { run: node('tools', 'tools/agent/test/start.test.mjs', 'tools/agent/test/share.test.mjs', 'tools/agent/test/release.test.mjs'), of: ['*', 'README.md', '.github/'], guess: 15 },
   // The web site can be built: its page names every package, and what it is made of is there.
   site: { run: ['sh', '-c', 'o=build/site-test; rm -rf $o; tools/build-site.sh $o >$o.log 2>&1; r=$?; [ $r = 0 ] || cat $o.log; rm -rf $o; exit $r'], of: ['*', 'site/'], guess: 2 },
   mcp: { run: node('mcp'), of: [...played, 'games/starter', 'tools/bones', 'tools/browser.mjs', 'tools/build-web.sh'], guess: 45, card: true },

@@ -18,6 +18,8 @@ try {
   game('code', { 'main.blood': 'let s = "entity b\\n  vehicle name=truck"; let m = "tower.glb"; let h = town.House { kind: "castle", ruined: 0.5 }' })
   expect('code', 'castles ruined wheels models')
   game('parts', { 'main.blood': '' }, 'Dep { name: "code" }'); expect('parts', 'castles ruined wheels models')
+  game('folder', { 'package.blood': 'Package { name: "inside" }', 'main.blood': 'let s = "npc"' }); game('named', { 'main.blood': '' }, 'Dep { name: "inside" }'); expect('named', 'people')
+  game('sport', { 'contest.blood': 'let s = "vehicle name=truck"', 'tests.blood': 'let s = "npc"' }); expect('sport', 'wheels')
   expect('elsewhere', Object.keys(PARTS).join(' '))
   game('mods', { 'assets/grafts/list.txt': '' }); expect('mods', Object.keys(PARTS).join(' '))
 } finally { rmSync(home, { recursive: true }) }
@@ -25,10 +27,10 @@ try {
 const asked = process.argv.slice(2), odd = asked.filter(g => !WAS[g]); if (odd.length) { console.error(`size: no number for ${odd.join(', ')}; there are ${Object.keys(WAS).join(', ')}`); process.exit(2) }
 const left = asked.length ? asked : Object.keys(WAS)
 // Each lane has a store of its own: builds in one store cancel each other, and other suites build at the same time.
+const build = (g, out, env) => new Promise(done => { let said = ''; const p = spawn('tools/build-web.sh', [g, out], { env }); for (const s of [p.stdout, p.stderr]) s.on('data', d => said += d); p.on('close', code => done([code, said])) })
 const next = async lane => { const env = { ...process.env, BONES_THREADS: '0', BLOOD_DB: join(process.cwd(), '.blood', `size-${lane}`) }; delete env.BONES_WITHOUT
   for (let g; (g = left.shift());) {
-  const out = `build/test/size/${g}`; let said = ''
-  const code = await new Promise(done => { const p = spawn('tools/build-web.sh', [g, out], { env }); for (const s of [p.stdout, p.stderr]) s.on('data', d => said += d); p.on('close', done) })
+  const out = `build/test/size/${g}`, [code, said] = await build(g, out, env)
   if (code) { fail(`${g} does not build:\n${said}`); continue }
   const now = Math.round(statSync(`${out}/game.wasm`).size / 1000), by = now / WAS[g] - 1, sum = `${g} has ${now} kB of wasm, ${Math.abs(by * 100).toFixed(1)} % ${by < 0 ? 'less' : 'more'} than the ${WAS[g]} kB in tools/test/size.mjs`
   if (by > 0.1) fail(`${sum}. If Blood is a new one, "node tools/wasm/held.mjs --make" comes first; else see docs/PERFORMANCE.md, Size`)
@@ -36,4 +38,8 @@ const next = async lane => { const env = { ...process.env, BONES_THREADS: '0', B
   else console.log(sum)
 } }
 await Promise.all([1, 2, 3].map(next))
+// A scene that names its first house changes no code, only the list of parts. The game must be linked again for it.
+if (!asked.length) { const env = { ...process.env, BONES_THREADS: '0', BLOOD_DB: join(process.cwd(), '.blood', 'size-1') }, out = 'build/test/size/parts', sizes = []
+  for (const without of ['houses castles', '']) { const [code, said] = await build('start_side', out, { ...env, BONES_WITHOUT: without }); if (code) fail(`start_side does not build:\n${said}`); else sizes.push(statSync(`${out}/game.wasm`).size) }
+  if (!(sizes[1] > sizes[0])) fail(`a build with houses has ${sizes[1]} bytes, one without them ${sizes[0]}: an old file came back`) }
 console.log(bad.length ? `size: ${bad.length} wrong` : 'size: ok'); process.exit(bad.length ? 1 : 0)

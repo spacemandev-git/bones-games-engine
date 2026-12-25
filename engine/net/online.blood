@@ -30,12 +30,12 @@ pub struct Online {
     last: f64 = 0.0
     frame_due: f64 = 0.0
     /// Came by a link that all share: whether we host is for the relay to say, or for silence. How often it had let us in when we asked last, and
-    /// since when we have been looking for the host.
+    /// since when we have been looking for the host, or last heard them.
     meets: bool = false
     visits: u32 = 0
     seeking: u64 = 0
 }
-/// How long who meets others looks for their host, at least, milliseconds: longer than a slow one needs to answer.
+/// How long who meets others, or was in the room before, looks for the host, at least, milliseconds: longer than a slow one needs to answer.
 const SEEK: u64 = 8000
 /// A frame this late means that this machine slept, and the others may have gone on.
 const SLEPT: f64 = 5000.0
@@ -105,13 +105,18 @@ pub fn Online.again(mut o: Online, move d: RoomDesc) needs { rhi.Net } {
 fn Online.lonely(o: Online) -> bool { o.room.state == .Joining || o.room.state == .Lobby && o.room.members.len() <= 1 }
 /// Decides who hosts among those who came by the same link. Whoever the relay let in first does, and nobody else; so two who come at once cannot both do it.
 /// When the others say nothing for long, their host is gone and we do it: at a moment of chance, so that of several only one does.
+/// In other rooms only somebody who was in already does that, and lost the line; on a first visit one waits for the host. What they had goes on.
 fn Online.settle(mut o: Online, before: Option<u64>, visits: u32, now: u64) {
-    if o.room.state != .Joining || visits == 0 { o.seeking = now }
+    if o.room.state != .Joining || o.meets && visits == 0 { o.seeking = now }
+    // A host who is there, and only slow to let us in, is heard meanwhile.
+    for m in o.room.members { o.seeking = std.num.max(o.seeking, m.link.last_heard) }
     let first = visits != o.visits && before == .Some(0)
     let late = visits != o.visits && before.is_some() && before != .Some(0)
     o.visits = visits
     let waited = now > o.seeking + SEEK + o.room.me.to_u64() % SEEK
-    if o.room.state == .Joining && visits > 0 && (first || waited) { o.move_in(true, now) } else if late && o.room.state == .Lobby && o.lonely() {
+    if o.room.state == .Joining && (if o.meets { visits > 0 && (first || waited) } else { waited && o.room.kept.is_some() }) {
+        if !o.room.go_on() { o.move_in(true, now) }
+    } else if o.meets && late && o.room.state == .Lobby && o.lonely() {
         // We were away, and others have opened the room meanwhile.
         o.seeking = now
         o.move_in(false, now)
@@ -153,10 +158,12 @@ pub fn Online.begin(mut o: Online) -> f32 needs { rhi.Net, rhi.Plat } {
             o.room.receive(now, from, data)
             for f in mut o.files { f.room.receive(now, from, data) }
         }
-        if o.meets {
-            if ms > o.last + SLEPT && o.lonely() { x.redial(now) }
-            o.settle(x.before, x.visits, now)
+        if ms > o.last + SLEPT {
+            // The silence was ours.
+            o.seeking = now
+            if o.meets && o.lonely() { x.redial(now) }
         }
+        o.settle(x.before, x.visits, now)
         o.room.update(now)
         for f in mut o.files {
             f.room.update(now)

@@ -104,7 +104,7 @@ export const checkpoints = limit => {
 }
 
 /// Steers with a learned model over a map it draws by walking into things.
-class Pilot {
+export class Pilot {
   constructor(w, model, run) { this.w = w; this.m = model; this.run = run; this.deadly = new Set(); this.luck = rng(11); this.combos = [[], ...model.movers.map(c => [c]), ...model.turners.filter(c => !model.movers.includes(c)).map(c => [c]), ...pairs([...new Set([...model.movers, ...model.turners])])].map(l => ({ keys: l.map(c => c.key), move: clamp(l.reduce((s, c) => [s[0] + c.move[0], s[1] + c.move[1]], [0, 0]), model.speed), turn: l.reduce((s, c) => s + c.turn, 0) })) }
   /// The keys that bring the player nearest to a point a moment from now, when it faces `now`.
   choose(p, to, now) {
@@ -187,7 +187,8 @@ class Pilot {
       if (JSON.stringify(s.goals) !== seenGoals) { seenGoals = JSON.stringify(s.goals); blocked.clear(); cleared = 0 }
       const d = flat(p, target); near = Math.min(near, d); if (d < this.w.closest.d) this.w.closest = { d, history: run().history, p, state: s }
       const under = s.way?.length > 1 && Math.abs(p[1] - target[1]) > 1.5   // a storey away: the way there is longer than it looks
-      if (!under && (d < cell * 0.45 || d < cell * 1.6 && bumps.length && bumps.at(-1).t === run().t)) { if (await this.act(goal)) return { done: true }; if (hazard(this.w, run().state) || run().round !== round) continue; if (this.fight(goal)) continue; const still = flat(run().state.player, target) < cell * 2; if (still) return { why: `at the marker (${d.toFixed(1)} m away) nothing the player can press completes it` } }
+      // A marker that has gone elsewhere meanwhile, as to the next of many beds to sow, is followed there.
+      if (!under && (d < cell * 0.45 || d < cell * 1.6 && bumps.length && bumps.at(-1).t === run().t)) { if (await this.act(goal)) return { done: true }; if (hazard(this.w, run().state) || run().round !== round) continue; if (this.fight(goal)) continue; const next = find(run().state); if (next && flat(next, target) > cell * 0.5) { trail = []; bumps = []; continue } const still = flat(run().state.player, target) < cell * 2; if (still) return { why: `at the marker (${d.toFixed(1)} m away) nothing the player can press completes it` } }
       // The game's own way first, unless it has just led into something.
       const way = run().t >= off && s.way?.length > 1 ? s.way.slice(1).find((c, i, l) => i === l.length - 1 || Math.hypot(c[0] - p[0], c[2] - p[2]) > Math.max(0.5, this.m.speed * 5)) : null
       const path = way ? [] : route(p, target, cell, key, blocked, deadly, this.w.bounds)

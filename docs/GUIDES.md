@@ -247,14 +247,14 @@ bones organ demo glow                           games/glow_demo, to play it
 ## speed
 packages: gfx
 about: measuring, and the budget
-`bones profile GAME --save` measures CPU zones and GPU passes and names the worst; the next run compares. Goal: 16 ms for a whole frame at 1080p on an M4.
+`bones profile GAME --save` measures CPU zones and GPU passes and names the worst; the next run compares. `bones profile GAME --web` does it in Chrome, as a player has it (`docs/PERFORMANCE.md`). Goal: 16 ms for a whole frame at 1080p on an M4.
 Measure only while the machine is quiet; the report says when it is not.
 
 ## browser
 packages: rhi
 about: what the web build needs
 `bones screenshot GAME --web` builds and films the browser version and fails on any GPU error. Browsers allow 8 storage buffers per stage and 4 bind groups, want
-`(a & b) << c` with its parentheses, and may run only one thread, always so on a first visit: keep loading light.
+`(a & b) << c` with its parentheses, and may run only one thread, on hosts like GitHub Pages always so on a first visit: keep loading light.
 
 ## puppets
 packages: puppet, sprite

@@ -37,9 +37,36 @@ f.finish(mut c); let _ = c.submit()
 - **Film focus**: `f.post.lens` (focal length over f-number, in metres) with `focus` blurs what lies before and behind the focus apart, so sharp things keep clean edges. At 1080p it makes a frame 1.1 to 2.2 ms longer on an M4 Max; on a busy M4 its passes add up to 2.2 ms (close-up) and 3.6 ms (large blurred foreground) at best. Blur stops at 6 % of the picture's height; nothing is built while it is 0. `f.blur_from` sets the camera that `motion_blur` starts at. Glass and particles blur with what is behind them.
 - **Your own effect**: `f.add_effect("fn effect(uv: vec2f, color: vec3f) -> vec3f {...}", hdr)`, then `f.set_effect(id, on, params)`.
 - **Culling for your own draws**: `gfx.view_of(c)` in any pass gives a `View`; ask `view.sees(centre, radius)`.
-- **Timers**: 4..12 are yours (`terrain` takes the one you pass; the `kit` and the demos pass 4). No two systems share a slot: `gfx` has 1..3, 24..46 (`gfx.TIMER_...`: all sun cascades, the first 12 lamp views of a frame), 59 for copies, 60 for the roof view, and 16 and 18 once a late pass is split; `vfx` 13..15, `fluid` coats 17, `sky` 19..23, `gi` 47..51, `vgeo` 52..55, `water` 56, `foliage` 57 and 58, `ui` 61 and 62, `sprite` 63 and 64. Read them by name (`water.TIMER`). Two passes with one slot in a frame show the time of the later one only, so give a second `Vfx` or `Water` a slot of its own. `rhi.TIMER_FRAME` is the whole frame with overlapping passes counted once; `post.target_ms` steers by it. `BONES_TIMES=1` makes a native game print the least and middle time of every pass when it ends, and of "any pass", which is what the frame costs, since passes overlap. It waits for the GPU after each frame, so frames do not overlap; numbers taken without that are up to several times too high.
+- **Timers**: 4..12 are yours (`terrain` takes the one you pass; the `kit` and the demos pass 4). No two systems share a slot: `gfx` has 1..3, 24..46 (`gfx.TIMER_...`: all sun cascades, the first 12 lamp views of a frame), 59 for copies, 60 for the roof view, and 16 and 18 once a late pass is split; `vfx` 13..15, `fluid` coats 17, `sky` 19..23, `gi` 47..51, `vgeo` 52..55, `water` 56, `foliage` 57 and 58, `ui` 61 and 62, `sprite` 63 and 64. Read them by name (`water.TIMER`). Two passes with one slot in a frame show the time of the later one only, so give a second `Vfx` or `Water` a slot of its own. `rhi.TIMER_FRAME` is the whole frame with overlapping passes counted once; `post.target_ms` steers by it. `BONES_TIMES=1` makes a native game print the least and middle time of every pass when it ends, and of "any pass", which is what the frame costs, since passes overlap. The last column, *own*, is how much later the frame ended because of a pass: those add up to the frame, so sort by them. It waits for the GPU after each frame, so frames do not overlap; numbers taken without that are up to several times too high.
 - **Behind glass**: inside the late pass and before `b.draw_late`, `if f.begin_behind(mut c, b) { …; f.end_behind(mut c) }` draws things that glass then tints, bends and blurs. Their shader keeps fragments with `p.z < bones_scene_depth.y`, the nearest glass; whatever you draw after the glass drops those. `begin_under(mut c, level)` is the same for water. `engine/vfx` does this for you.
 - **Call `bones_light` once in a shader.** Branches should fill in the surface and meet at one call. A large shader with a second call ran ten times slower on Apple GPUs, for every pixel, even where the second was never reached.
+
+## Beauty and speed
+What costs no beauty is always on. The rest are fields of `f.post` and of the systems, which may change while the game runs; `app.Quality.tier` can choose them:
+
+| Field | low | medium | high, ultra | What the cheap value does |
+|---|---|---|---|---|
+| `Post.soft_sun` | false | true | true | edges of sun shadows are equally soft everywhere, not sharper near what throws them |
+| `Post.fine_edges` | false | false | true | the GPU averages the samples of a pixel itself; a dark edge before a bright sky is a little harder |
+| `Post.shadow_rest` | 2 | 1 | 1 | sun shadow maps beyond the nearest are drawn half as often; what runs far away drags its shadow by a few frames |
+| `Post.ao_step` | 3 | 0 | 0 | occlusion once in 3 x 3 pixels; 0 does that only from 1600 lines on |
+| `water.Water.mirror` | false | false | true | water mirrors the sky alone |
+| `foliage.ForestDesc.shade` | 0.4 | 0.7 | 1 | trees throw simpler shadows |
+
+On a plain M4 the four fields of `Post` at low take 13 to 16 % off a frame of `show_isle` and the start kits at 1920x1080 and 7 to 15 % at 3024x1964 (native), and 3 % or nothing off `show_worlds`. What 0.5 made faster with no difference to be seen in the pictures, ms of GPU time for a whole frame, before → now, in Chrome with `scale` held at 1:
+
+| | 1512x982 | 1920x1080 | 3024x1964 |
+|---|---|---|---|
+| `show_isle` | 4.2 → 4.3 | 5.1 → 5.0 | 9.0 → 8.3 |
+| `show_worlds` | 4.3 → 4.0 | 5.1 → 4.7 | 9.2 → 8.6 |
+| `start_third` | 11.1 → 10.0 | 12.9 → 11.7 | 26.3 → 22.7 |
+| `start_first` | 8.5 → 7.8 | 10.2 → 9.0 | 19.8 → 16.3 |
+| `start_race` | 11.4 → 10.5 | 12.8 → 12.9 | 25.5 → 24.6 |
+| `dogfight` | | 12.5 → 10.8 | 15.1 → 14.1 |
+
+**Code that never runs costs, most of all in Chrome.** Its compiler plans registers for the whole shader. Bounce light that no game had asked for made lit pixels of `show_beacons` cost 10.4 instead of 6.7 ms; it now waits behind `//#gi` (`rhi.part`). Give rare branches of your own a part, too.
+
+Tried on an M4 and not worth it: the scene in RG11B10 (0.3 ms, bands in skies), fewer taps of the sun's shadow (0.1), four probes instead of eight for bounce light (under 0.1).
 
 ## Lights with a shape, a pattern, a group
 

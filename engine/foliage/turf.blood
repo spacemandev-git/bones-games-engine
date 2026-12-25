@@ -56,11 +56,16 @@ fn pebbles(q: vec2f, scale: f32, fill: f32) -> vec4f {
   } }
   if (top == 0.0) { out_.w = smoothstep(0.95, 1.5, near); } return out_;
 }
-fn rough_at(q: vec2f) -> f32 { return 0.35 * fw_noise(q * 7.0 + 2.0 * fw_noise(q * 3.0)) + 0.4 * fw_noise(q * 19.0) + 0.25 * fw_noise(q * 41.0); }
+// How much rough earth rises over a step of `e` metres along x and along y. Grain finer than the step counts less, as it
+// would between two looks a step apart.
+fn rise_of(q: vec2f, e: f32) -> vec2f {
+  let far = e * vec3f(7.0, 19.0, 41.0); let k = vec3f(0.35, 0.4, 0.25) * far * inverseSqrt(1.0 + far * far / 0.75); let bend = fw_slope(q * 3.0); let a = fw_slope(q * 7.0 + 2.0 * bend.z).xy;
+  return k.x * (a + (a.x + a.y) * bend.xy * (6.0 / 7.0)) + k.y * fw_slope(q * 19.0).xy + k.z * fw_slope(q * 41.0).xy;
+}
 @fragment fn fs(i: O) -> @location(0) vec4f {
   let d = distance(i.w, bones.eye.xyz); let px = d * 2.0 / (bones.proj[1][1] * bones.screen.y); let q = i.w.xz; let off = max(abs(q.x - turf.origin.x - turf.size * 0.5), abs(q.y - turf.origin.y - turf.size * 0.5)) - turf.size * 0.5;
   var m = turf_mask(q); if (off > 0.0) { m = mix(turf_mask(turf_mirror(q)), vec4f(turf.n.zw, 0, 0), smoothstep(0.2, 1.5, off / turf.size)); } var c = turf_albedo(q, m, px);
-  let fine = saturate(0.06 / px - 1.0); var bump = vec2f(0); if (fine > 0.0) { let e = 0.03 + px; let at = rough_at(q); bump = 2.0 * fine * (vec2f(rough_at(q + vec2f(e, 0)), rough_at(q + vec2f(0, e))) - at); }
+  let fine = saturate(0.06 / px - 1.0); var bump = vec2f(0); if (fine > 0.0) { bump = 2.0 * fine * rise_of(q, 0.03 + px); }
   let trod = turf.dirt.a * smoothstep(0.45, 0.75, m.b);
   if (trod > 0.0) {
     // A trodden path: packed smooth in the middle, stones pushed to its sides, weeds where fewer feet go.
@@ -114,13 +119,30 @@ pub struct Turf {
     bounds: Vec<(f32, f32)>
 }
 
-/// `mask(x, z)` answers (grass, crown cover, bare earth, flowers), each 0..1.
+/// `mask(x, z)` answers (grass, crown cover, bare earth, flowers), each 0..1. It is asked a million times on this thread; `Turf.from_mask` takes
+/// answers that several threads gave.
 pub fn Turf.new(f: gfx.Frame, land: geo.Heights, d: TurfDesc, mask: |f32, f32| -> (f32, f32, f32, f32) from {}) -> Turf needs { rhi.Host } {
+    let px = mask_room()
+    for j in 0..MASK.to_u64() { mask_row(land, j, mut px[j * MASK_ROW..(j + 1) * MASK_ROW], mask) }
+    Turf.from_mask(f, land, d, px)
+}
+/// Bytes in a row of a mask.
+pub const MASK_ROW: u64 = 4096
+/// An empty mask, whose rows several threads can fill:
+///   let px = foliage.mask_room()
+///   par.chunks(mut px, foliage.MASK_ROW) { j, mut row => foliage.mask_row(land, j, mut row) { x, z => … } }
+///   let turf = foliage.Turf.from_mask(frame, land, desc, px)
+pub fn mask_room() -> Vec<u8> { Vec.filled(MASK.to_u64() * MASK_ROW, 0u8) }
+/// Fills row `j` of the mask of `land` with what `Turf.new` would ask for there.
+pub fn mask_row(land: geo.Heights, j: u64, mut row: [u8], mask: |f32, f32| -> (f32, f32, f32, f32) from {}) {
+    row_of(land.origin_x, land.origin_z, (land.n - 1).to_f32() * land.cell, 0, j.to_u32(), mut row, mask)
+}
+/// `Turf.new` with a mask that `mask_row` filled.
+pub fn Turf.from_mask(f: gfx.Frame, land: geo.Heights, d: TurfDesc, px: [u8]) -> Turf needs { rhi.Host } {
     let use_ = rhi.TEX_BIND | rhi.TEX_COPY_DST
     let heights = rhi.texture(rhi.TextureDesc { w: land.n, h: land.n, format: rhi.Format.R32F, usage: use_ })
     rhi.write_texture_f32(heights, rhi.Region { w: land.n, h: land.n }, land.n * 4, land.h)
     let size = (land.n - 1).to_f32() * land.cell
-    let px = mask_pixels(land.origin_x, land.origin_z, size, 0, 0, MASK, MASK, mask)
     let (grass, crowns): (f32, f32) = (0.0, 0.0)
     for i in 0..px.len() / 4 {
         grass += px[i * 4].to_f32()
@@ -171,18 +193,16 @@ fn ground(f: gfx.Frame, s: rhi.Shader, layout: rhi.Layout, entry: str) -> rhi.Pi
     rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, fs_entry: entry.clone(), layouts: [f.layout, layout], depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }], buffers: slot_layout() })
 }
 const MASK: u32 = 1024
-/// Texels of the mask from (i0, j0), `w` by `h` of them.
-fn mask_pixels(x0: f32, z0: f32, size: f32, i0: u32, j0: u32, w: u32, h: u32, mask: |f32, f32| -> (f32, f32, f32, f32) from {}) -> Vec<u8> {
-    let px: Vec<u8> = Vec.filled((w * h * 4).to_u64(), 0u8)
-    for j in 0..h { for i in 0..w {
-        let m = mask(x0 + ((i0 + i).to_f32() + 0.5) / MASK.to_f32() * size, z0 + ((j0 + j).to_f32() + 0.5) / MASK.to_f32() * size)
-        let o = ((j * w + i) * 4).to_u64()
-        px[o] = unorm8(m.0)
-        px[o + 1] = unorm8(m.1)
-        px[o + 2] = unorm8(m.2)
-        px[o + 3] = unorm8(m.3)
-    } }
-    px
+/// Texels of row `j` of the mask from column `i0` on, as many as `row` has room for.
+fn row_of(x0: f32, z0: f32, size: f32, i0: u32, j: u32, mut row: [u8], mask: |f32, f32| -> (f32, f32, f32, f32) from {}) {
+    let z = z0 + (j.to_f32() + 0.5) / MASK.to_f32() * size
+    for i in 0..row.len() / 4 {
+        let m = mask(x0 + ((i0 + i.to_u32()).to_f32() + 0.5) / MASK.to_f32() * size, z)
+        row[i * 4] = unorm8(m.0)
+        row[i * 4 + 1] = unorm8(m.1)
+        row[i * 4 + 2] = unorm8(m.2)
+        row[i * 4 + 3] = unorm8(m.3)
+    }
 }
 fn texel(v: f32) -> u32 { v.clamp(0.0, MASK.to_f32()).to_u32() }
 /// Asks `mask` again around a place, after plants were added or erased there or a path was trodden: ground colour, grass
@@ -193,7 +213,10 @@ pub fn Turf.repaint(t: Turf, x: f32, z: f32, radius: f32, mask: |f32, f32| -> (f
     let (i0, i1) = (texel((x - radius - t.x0) * k), texel((x + radius - t.x0) * k + 1.0))
     let (j0, j1) = (texel((z - radius - t.z0) * k), texel((z + radius - t.z0) * k + 1.0))
     if i1 <= i0 || j1 <= j0 { return }
-    rhi.write_texture(t.masks, rhi.Region { x: i0, y: j0, w: i1 - i0, h: j1 - j0 }, (i1 - i0) * 4, mask_pixels(t.x0, t.z0, size, i0, j0, i1 - i0, j1 - j0, mask))
+    let w = (i1 - i0).to_u64() * 4
+    let px: Vec<u8> = Vec.filled(w * (j1 - j0).to_u64(), 0u8)
+    for j in j0..j1 { row_of(t.x0, t.z0, size, i0, j, mut px[(j - j0).to_u64() * w..(j - j0 + 1).to_u64() * w], mask) }
+    rhi.write_texture(t.masks, rhi.Region { x: i0, y: j0, w: i1 - i0, h: j1 - j0 }, (i1 - i0) * 4, px)
 }
 fn behind(p: [f32], c: math.Vec3, r: f32) -> bool {
     for i in 0..5u64 { if p[i * 4] * c.x + p[i * 4 + 1] * c.y + p[i * 4 + 2] * c.z + p[i * 4 + 3] < -r { return true } }

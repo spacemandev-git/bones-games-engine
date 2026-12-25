@@ -16,6 +16,8 @@ To add something up, give each piece a place for its own sum and add those after
 **Who brings the threads**: a function that uses `chunks` says `needs { std.tasks.Tasks }`. `main` and tests say `provide { std.tasks.PoolTasks }`, `bones_start` and `bones_frame` say `provide { par.Web }`.
 The package that calls it needs `Dep { name: "par", caps: [.Scheduler] }` and `caps: [.Scheduler]` for itself.
 
+**An old function without `Tasks`** can call `spread`, the same with no need of its own: several threads in a browser, one natively. It asks nothing new of whoever calls the function.
+
 In a browser up to four threads share the work, from a player's second visit on, where the page may share memory; else it runs on one. The game does not change: [docs/WEB_THREADS.md](../../docs/WEB_THREADS.md).
 
 ## Numbers (Chromium on an M4, 960x540)

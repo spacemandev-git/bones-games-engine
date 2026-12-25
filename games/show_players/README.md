@@ -10,7 +10,7 @@ The game: three coins open a gate, and behind it stands a crown. The players are
 | | |
 | --- | --- |
 | Plant a fault | the buttons below, or 1 to 5: a wall one falls through, a bog that never lets go, a gate that stays shut, a broken promise, a number that is none. Mend takes it out |
-| Follow a player | click its card, or Tab. Over its head stands what it tries, or why that failed; dots show where it has been |
+| Follow a player | click its card, or V. Over its head stands what it tries, or why that failed; dots show where it has been |
 | Time | 1x to 8x. Before a find it slows down by itself |
 | Show me again | R. The same inputs in a new game: quickly at first, the last seconds at the pace they were played |
 | Run along | E, then WASD and Space, or two thumbs. You are checked like the four, and what you find is proven the same way |
