@@ -72,3 +72,5 @@ Chrome, 1920x1080, Mac mini M4, tier High, ms from frame to frame with at most t
 ## Found in the base, not mine
 
 - `tools/test/webgl-starters.mjs` fails on `origin/v051/all` for `start_boat`, `start_flight` and `start_race`: they now draw through WebGL2, and the list `NEED` still says that they must refuse. The test is out of date, not the games.
+- `games/gputest`, "a covered field has grass, and none on its path" (piece `looks`) fails on this Mac on `origin/join/0.5.1` (c9a39a81) alone: 86 to 100 pixels of the field change where more than 5000 should, after 4 pictures and after 90.
+  So the ground cover does not show here at all, and that is not a matter of time. Not looked into further.
