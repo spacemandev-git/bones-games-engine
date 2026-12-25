@@ -81,6 +81,7 @@ export function packages(co) {
 export function pick(co, pkgs, words) {
   const starts = [], ends = [], not = [], names = []; for (const w of words) if (w[0] === '!') not.push(w.slice(1)); else if (w === '*') starts.push(''); else if (w[0] === '*') ends.push(w.slice(1)); else if (pkgs.has(w)) names.push(w); else starts.push(w)
   const used = closure(names, n => (pkgs.get(n)?.deps ?? []).filter(d => pkgs.has(d))), dirs = new Set([...used].map(n => pkgs.get(n).dir)), more = [...used].flatMap(n => [...pkgs.get(n).named])
+  for (const m of more) if (m[0] === '*') ends.push(m.slice(1))
   return co.files.filter(f => !not.some(n => f.startsWith(n)) && (starts.some(s => f.startsWith(s)) || ends.some(e => f.endsWith(e)) || !f.endsWith('.md') && !f.startsWith('engine/rhi/web/') && dirs.has(f.split('/').slice(0, 2).join('/')) || more.some(m => f === m || f.startsWith(m + '/'))))
 }
 

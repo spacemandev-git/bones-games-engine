@@ -1,11 +1,12 @@
 // node tools/test/audit.mjs NAME… [--no-gpu]: does the digest of a kept pass cover what its test really reads? Linux, with strace.
 // Runs each suite or package once under strace and names every file of this checkout that some program opened or started, and that a change of would not make the
 // test run again. What the compiler itself opens does not count: it reads the whole workspace whatever it builds. Files that Git ignores are named too, but for
-// those the run made itself: something left in build/ by an earlier run is no part of any digest. Exit 1 when it found any.
+// those the run made itself: something left in build/ by an earlier run is no part of any digest (but in build/cache, where a file has the digest of its source for a name).
+// Exit 1 when it found any.
 import { spawnSync } from 'node:child_process'; import { mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'; import { join, normalize } from 'node:path'
 import * as rules from './rules.mjs'
 const ROOT = join(import.meta.dirname, '../..'), args = process.argv.slice(2), names = args.filter(a => a[0] !== '-'), log = join(ROOT, `build/test/audit-${process.pid}`); process.chdir(ROOT)
-if (!names.length) { console.error(readFileSync(import.meta.filename, 'utf8').split('\n').slice(0, 5).map(l => l.slice(3)).join('\n')); process.exit(2) }
+if (!names.length) { console.error(readFileSync(import.meta.filename, 'utf8').split('\n').slice(0, 6).map(l => l.slice(3)).join('\n')); process.exit(2) }
 const co = new rules.Checkout(ROOT), { pkgs, env } = rules.packages(co), host = rules.machine(co, env); let bad = 0
 for (const name of names) {
   const p = pkgs.get(name); let s; try { s = (await import(`./suites/${name}.mjs`)).default } catch { }
@@ -26,7 +27,7 @@ for (const name of names) {
       let m, dir = at; if (m = /^chdir\("(.*)"\) += 0/.exec(l)) { at = normalize(m[1][0] === '/' ? m[1] : join(at, m[1])); continue }
       if (m = /^execve\("(.*?)", .* = 0$/.exec(l)) exe = m[1]; else if ((m = /^open(?:at)?\((?:\w+(?:<(.*?)>)?, )?"(.*?)", ([A-Z_|]+).* = \d+/.exec(l)) && !/O_DIRECTORY|O_WRONLY|O_CREAT|O_TRUNC/.test(m[3])) { dir = m[1] ?? at; m[1] = m[2] } else continue
       const f = inside(normalize(m[1][0] === '/' ? m[1] : join(dir, m[1]))); if (!f || known.has(f) || /\/blood(-dev)?$/.test(exe) && f !== 'tools/blood') continue
-      if (/^(\.git(ignore)?|node_modules|engine\/rhi\/third_party|\.blood)(\/|$)|^build\/test\/copy\//.test(f)) continue
+      if (/^(\.git(ignore)?|node_modules|engine\/rhi\/third_party|\.blood)(\/|$)|^build\/(test\/copy|cache)\//.test(f)) continue
       try { const t = statSync(f); if (t.isDirectory() || !co.known.has(f) && Math.max(t.ctimeMs, t.birthtimeMs) >= began) continue } catch { continue }
       (found.get(f) ?? found.set(f, new Set()).get(f)).add(exe.split('/').pop())
     }

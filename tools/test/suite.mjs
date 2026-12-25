@@ -13,4 +13,4 @@ export const node = (f, ...a) => ['node', '--test', '--test-force-exit', `tools/
 /// Not every package under agent_demo: those two test the tools, which only these can break.
 export const played = ['tools/agent', 'engine/agent', 'engine/app', 'engine/rhi', 'games/agent_demo']
 /// What makes a browser build, and what plays a game from outside.
-export const web = ['engine/rhi/', 'wgsl_lab', 'tools/build-web.sh', 'tools/wasm', 'tools/wgsl-wasm.sh', 'tools/web-fonts.mjs', 'tools/browser.mjs'], bones = [...web, 'tools/agent/', 'tools/bones', 'package.json', '*package.blood']
+export const web = ['engine/rhi/', 'wgsl_lab', 'tools/build-web.sh', 'tools/wasm', 'tools/wgsl-wasm.sh', 'tools/web-fonts.mjs', 'tools/browser.mjs', 'package.json'], bones = [...web, 'tools/agent/', 'tools/bones', '*package.blood']
