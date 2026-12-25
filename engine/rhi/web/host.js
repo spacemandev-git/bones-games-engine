@@ -380,24 +380,25 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   // Those a submit needs go first, in their order: the others may never be drawn with. Some at a time, or Safari's engine starts them all and each waits for all;
   // and all belong to the loading there, because pictures stand still meanwhile. Chrome (only it has `userAgentData`) shares them out well by itself and
   // makes them beside the pictures. So it gets all that is needed at once, and the others when the first picture stands, those for later when the game runs.
-  const first = [], extra = [], spare = [], idle = [], crew = Math.min(16, 2 * (navigator.hardwareConcurrency || 8)), chrome = () => !!navigator.userAgentData && !old, bare = params.get('BONES_WHOLE') !== '1' && chrome(); let making = 0, seen = performance.now()
-  const want = (q, without) => { if (!q.asked) { q.asked = true; if (!without) { lacking++; q.wait.then(() => { lacking--; queueMicrotask(fill) }) } if (q.start) { (without ? extra : first).push(q); queueMicrotask(fill) } } return q.wait }
-  // What a picture does without waits until the first one stands, or it would be made before what that one needs: vfx asks for its clouds before the game has drawn
-  // anything. Two seconds at most, for a game that shows nothing.
-  let patience = false; setTimeout(() => { patience = true; fill() }, 2000)
-  // Never more than four of those nobody asked for: a flat game has all of the engine's lights and shadows among them, and fifty at once held up the screen for half a second on a Mac.
-  const rest = () => { if (!chrome()) return spare.shift() ?? idle.shift(); if (lacking) return; if (extra.length && (shown || !starting || patience)) return extra.shift(); if (shown || !starting) return making < 4 && spare.shift() || !starting && making < 2 && idle.shift() }
+  const first = [], extra = [], aside = [], spare = [], idle = [], crew = Math.min(16, 2 * (navigator.hardwareConcurrency || 8)), chrome = () => !!navigator.userAgentData && !old, bare = params.get('BONES_WHOLE') !== '1' && chrome(); let making = 0, seen = performance.now()
+  const want = (q, without) => { if (!q.asked) { q.asked = true; if (!without) { lacking++; q.wait.then(() => { lacking--; queueMicrotask(fill) }) } if (q.start) { (without === 2 ? aside : without ? extra : first).push(q); queueMicrotask(fill) } } return q.wait }
+  // What a picture does without waits until the first one stands, two seconds at most, for a game may show none. Work of its own that nothing is drawn from yet, such as
+  // the clouds of vfx, and what nobody asked for wait 0.7 s longer: the browser makes shaders of its own when the page takes its cover away, and stood behind ours for 0.2 s.
+  // And of these never more than four at once: a flat game has all of the engine's lights and shadows among them, and fifty held up the screen for half a second on a Mac.
+  let patience = false, stood = 0; setTimeout(() => { patience = true; fill() }, 2000)
+  const rest = () => { if (!chrome()) return extra.shift() ?? aside.shift() ?? spare.shift() ?? idle.shift(); if (lacking) return; if (extra.length && (shown || !starting || patience)) return extra.shift()
+    if ((shown || !starting) && performance.now() - stood > 700 || patience && !shown && aside.length) return making < 4 && (aside.shift() ?? spare.shift()) || !starting && making < 2 && idle.shift() }
   const fill = () => { while (chrome() || making < crew + (performance.now() - seen) / 25) { const q = first.shift() ?? rest(); if (!q) return; q.start?.() } }
   // A game that asks for its pipelines and then builds its world in the same frame leaves the graphics card idle for seconds. After a tenth of one Chrome gets
   // the others all the same. It would keep them to itself until the frame ends, if nothing were submitted.
-  const rush = () => { if (!chrome()) return fill(); if (!starting || !spare.length && !extra.length || performance.now() - seen < 100) return; for (const q of [...extra.splice(0), ...spare.splice(0)]) q.start?.(); Q.submit([]) }
+  const rush = () => { if (!chrome()) return fill(); if (!starting || !spare.length && !extra.length && !aside.length || performance.now() - seen < 100) return; for (const q of [...extra.splice(0), ...aside.splice(0), ...spare.splice(0)]) q.start?.(); Q.submit([]) }
   // The content of a mapped buffer would make the page wait in the same way.
   const mapped = b => b.mapAsync(1).then(() => calm)
   // A graphics card that falls behind would pile up frames without end, dozens on a weak one, and answer the player that much later. So no frame begins while
   // three are unfinished, one drawn and two that wait, enough that the card never stands idle, and the first of them is 40 ms old: at a thousand frames a second
   // three are always on their way. Frames that still build something at the start are not held back. Nothing here waits: the next picture of the page asks again. Browsers hold back WebGL2 themselves.
   const flown = [], landed = () => { flown.shift() }, fly = () => { if (D.webgl) return; flown.push(performance.now()); Q.onSubmittedWorkDone().then(landed, landed) }, crowded = () => flown.length > 2 && performance.now() - flown[0] > 40
-  const show = () => { if (!due) return; due = false; soonest(() => { shown = true; fill() }); step(steps.has('first picture') ? 'last picture' : 'first picture'); const E = D.createCommandEncoder(); E.copyTextureToTexture({ texture: T[TEX][1].t }, { texture: ctx.getCurrentTexture() }, [W, H]); post(E); send(); fly() }
+  const show = () => { if (!due) return; due = false; soonest(() => { if (!shown) { shown = true; stood = performance.now(); setTimeout(fill, 710) } fill() }); step(steps.has('first picture') ? 'last picture' : 'first picture'); const E = D.createCommandEncoder(); E.copyTextureToTexture({ texture: T[TEX][1].t }, { texture: ctx.getCurrentTexture() }, [W, H]); post(E); send(); fly() }
   let fence = null, refusals = 0
   // Whether a name stays below the fence: first by its letters, then by what the browser makes of it, which drops tabs, line breaks and
   // leading spaces from an address. Words like `con` are devices on Windows, with any ending, and no game shall work on one system only.
@@ -449,7 +450,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
         case 19: E.copyTextureToTexture({ texture: get(TEX, x()).t, mipLevel: x(), origin: [x(), x(), x()] }, { texture: get(TEX, x()).t, mipLevel: x(), origin: [x(), x(), x()] }, [x(), x(), x()]); break
         case 20: { const b = get(BUF, x()), o = x(); E.clearBuffer(b, o, x() || undefined); break }
         default: throw Error('submit: bad opcode ' + op) } }
-      if (still && (wait.length || drawn)) { for (const q of apart) wait.push(want(q)) } else { const all = apart.map(q => want(q, true)); if (still && !look && !wait.length) { const c = w.slice(); asides++; Promise.all(all).then(() => { if (!quit) { encode(c); send() } }).catch(e => { if (e !== 0) fail(String(e)) }).then(() => { if (!--asides) for (const f of kept.splice(0)) f() }); return } }
+      if (still && (wait.length || drawn)) { for (const q of apart) wait.push(want(q)) } else { const alone = still && !look && !wait.length, all = apart.map(q => want(q, alone ? 2 : true)); if (alone) { const c = w.slice(); asides++; Promise.all(all).then(() => { if (!quit) { encode(c); send() } }).catch(e => { if (e !== 0) fail(String(e)) }).then(() => { if (!--asides) for (const f of kept.splice(0)) f() }); return } }
       if (wait.length) return Promise.all(wait); if (look) return
       post(E) }
   const gpu = {
