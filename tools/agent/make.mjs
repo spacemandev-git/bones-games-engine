@@ -85,7 +85,7 @@ const restOf = g => { const d = join(ROOT, 'games', g, 'assets'); return /^[\w-]
 export const MAKE = {
   model: {
     about: 'Models from text recipes: look (turntable, report and the cost of every part), view, check, sheet, compare with a reference picture, print, export (.glb or .obj), atlas, lods, list, guide. WHAT is a recipe file or a name from the library.',
-    args: { do: act(['look', 'view', 'check', 'sheet', 'compare', 'print', 'export', 'atlas', 'lods', 'list', 'guide'], 'what to do'), what: what('recipe file or library name; several, separated by commas, for check and sheet; a topic for guide'), with: { type: 'string', about: 'parameters of the recipe, such as "height=2 wood=dark"' }, view: { type: 'string', about: '"yaw pitch" in degrees, or front, back, left, right, top; for view and compare' }, zoom: { type: 'number', about: 'for view' }, ref: { type: 'string', about: 'reference PNG for compare' }, lods: { type: 'string', about: 'the share of triangles of each level of detail, such as "1,0.4,0.15,0.05": what look, check and lods show, and what export puts into one .glb file' }, atlas: { type: 'boolean', about: 'for export to .glb: paint everything into one texture and one material' }, save: SAVE, out: OUT },
+    args: { do: act(['look', 'view', 'check', 'sheet', 'compare', 'print', 'export', 'atlas', 'lods', 'list', 'guide'], 'what to do'), what: what('recipe file or library name; several, separated by commas, for check and sheet; a topic for guide'), with: { type: 'string', about: 'parameters of the recipe, such as "height=2 wood=dark"; for check and sheet they hold for every file' }, view: { type: 'string', about: '"yaw pitch" in degrees, or front, back, left, right, top; for view and compare' }, zoom: { type: 'number', about: 'for view' }, ref: { type: 'string', about: 'reference PNG for compare' }, lods: { type: 'string', about: 'the share of triangles of each level of detail, such as "1,0.4,0.15,0.05": what look, check and lods show, and what export puts into one .glb file' }, atlas: { type: 'boolean', about: 'for export to .glb: paint everything into one texture and one material' }, save: SAVE, out: OUT },
     run: async (ctx, a) => {
       if (a.do === 'list') return { text: list('model').join(', ') || 'the library has no models yet' }
       if (a.do === 'guide') return answer(await program(ctx, 'model_demo', ['guide', a.what ?? '']))
@@ -94,9 +94,9 @@ export const MAKE = {
       // The tools show the whole model beside the coarser ones anyway.
       const go = (...x) => program(ctx, 'model_demo', x), at = levels.some(x => x < 1) ? [`--lods=${levels.filter(x => x < 1).slice(0, 7).join(',')}`] : []
       switch (a.do) {
-        case 'check': return answer(await go('check', ...files, ...at))
-        case 'sheet': return answer(await go('sheet', out, ...files), [out])
-        case 'print': return answer(await go('print', f))
+        case 'check': return answer(await go('check', ...files, ...set, ...at))
+        case 'sheet': return answer(await go('sheet', out, ...files, ...set), [out])
+        case 'print': if (set.length) throw new Refusal('print shows the recipe as it is written, without --with', 'see the model with these settings: bones model look'); return answer(await go('print', f))
         case 'view': return answer(await go('view', f, out, a.view ?? '35 18', String(a.zoom ?? 1), ...set), [out])
         case 'atlas': return answer(await go('atlas', f, out, ...set), [out, out.replace('.png', '_model.png')])
         case 'lods': return answer(await go('lods', f, out, ...set, ...at), [out])

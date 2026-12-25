@@ -61,7 +61,7 @@ const play = {
     await ann.p.evaluate(() => { copied = '' }); await key.press('i'); await sleep(300); await ann.p.mouse.click(640, 339); await sleep(2800); await ann.picture('7-again'); const second = await letter(); s.must(second !== link, 'the same invitation twice'); const cem = await s.open('Cem', DESK, `${second}&BONES_NAME=Cem&BONES_TELL=1`); await sleep(2500)
     const text = await cem.copied(() => cem.p.keyboard.press('Enter')); await ann.p.mouse.click(640, 376); await sleep(200); await ann.paste(`here: ${text}`); await s.said('Ann', /net: Cem joined/); await sleep(800); await ann.picture('8-both'); await cem.now(); await cem.picture('9-cem'); for (const x of [ann, bob, cem]) await x.sound()
     // The host goes, and nobody is thrown out: each flies on in a match of their own, and can invite somebody into it.
-    await ann.p.close(); await s.said('Bob', /net: hosting now/, 60); await s.said('Cem', /net: hosting now/, 60); await bob.now(); await cem.now(); await bob.picture('10-alone'); await cem.p.keyboard.press('i'); await sleep(2800); await cem.picture('11-invites')
+    await ann.p.close(); await s.said('Bob', /net: hosting now/, 60); await s.said('Cem', /net: hosting now/, 60); await bob.now(); await cem.now(); await bob.picture('10-alone'); await cem.p.evaluate(() => { copied = '' }); await cem.p.keyboard.press('i'); await sleep(2800); await cem.picture('11-invites')
     const third = await cem.copied(() => cem.p.mouse.click(640, 263)); s.must(third.startsWith(`${here}?BONES_INVITE=BONES1-`), 'whoever takes over cannot invite', third)
   },
   async link(s) {
