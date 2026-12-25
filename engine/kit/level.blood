@@ -3,6 +3,8 @@ namespace kit
 const NONE: u32 = 0xffffffff
 /// How levels finish model recipes: a tenth of the work of `model.Bake {}`, so that a browser opens a level in seconds.
 pub const BAKE: model.Bake = model.Bake { ao_rays: 12, refine: false, texture: 128 }
+/// Corners of the convex solids that physics takes for the parts of a recipe.
+const HULL: u32 = 24
 
 /// One mesh of a thing. `body` carries it when physics does.
 @derive(Copy) struct Draw { model: u32, at: math.Mat4, tint: math.Vec4, prop: u32 = NONE }
@@ -135,6 +137,8 @@ pub struct Level {
     told: bool = false
     /// Edits made to the scene before it is first built.
     first: str = ""
+    /// What its recipes had worked out when the game was built.
+    shelf: kept.Shelf = kept.Shelf {}
 }
 /// Opens `assets/NAME.scene` of the game.
 pub fn Level.open(k: Kit, name: str) -> Level needs { plat.Plat } {
@@ -228,6 +232,7 @@ fn Level.fetch(mut l: Level, k: Kit, d: scene.Doc) -> bool needs { plat.Plat } {
     let want: Vec<str> = []
     let flat = d.flatten(l.schemas)
     for i in flat.items { for b in i.blocks {
+        if b.word == "model" && b.raw("file").ends_with(".txt") { want.push(baked_file(l.path)) }
         if b.word == "model" || b.word == "sound" || b.word == "material" || b.word == "decal" || b.word == "effect" {
             if !b.raw("file").is_empty() { want.push(b.raw("file").to_owned()) }
         }
@@ -237,7 +242,10 @@ fn Level.fetch(mut l: Level, k: Kit, d: scene.Doc) -> bool needs { plat.Plat } {
         }
         if b.word == "building" && l.schemas.num(b, "worn") > 0.0 { for w in town.WEAR { want.push("$w.mat") } }
     } }
-    for w in want { if !l.has(w) { l.assets.push(Asset { name: w.clone(), ticket: plat.Plat.file_open(k.path(w)) }) } }
+    for w in want { if !l.has(w) {
+        let ours = w == baked_file(l.path)
+        l.assets.push(Asset { name: w.clone(), ticket: plat.Plat.file_open(if ours { w.clone() } else { k.path(w) }), quiet: ours })
+    } }
     let all = true
     let sides: Vec<Asset> = []
     for a in mut l.assets {
@@ -258,6 +266,10 @@ fn Level.fetch(mut l: Level, k: Kit, d: scene.Doc) -> bool needs { plat.Plat } {
             continue
         }
         a.state = if n < 0 { 2 } else { 1 }
+        if n > 0 && a.name == baked_file(l.path) {
+            l.shelf = kept.Shelf.read(a.bytes)
+            a.bytes = []
+        }
         if n == 0 { app.log("level: ${a.name} cannot be read: it is empty; fetch or export it again") }
         if n < 0 && !a.quiet { app.log("level: ${a.name} is missing") }
         // An FBX names its pictures, which seldom lie where it says.
@@ -266,17 +278,52 @@ fn Level.fetch(mut l: Level, k: Kit, d: scene.Doc) -> bool needs { plat.Plat } {
             sides.push(Asset { name: at, ticket: 0, else_at: [beside(a.name, p) for p in gltf.other_places(a.name, w)] })
         } }
     }
-    // Recipes name others and pictures, and those may name more: asked for when all that is known has come.
-    if all { for n in l.recipe_wants(flat) { sides.push(Asset { name: n.clone(), ticket: 0, quiet: true }) } }
+    // Recipes name others and pictures, and those may name more: asked for when all that can name one has come. The baked file names none, and it is the
+    // largest: on a slow line these go beside it.
+    if l.all_named() { for n in l.recipe_wants(flat) { sides.push(Asset { name: n.clone(), ticket: 0, quiet: true }) } }
     for q in sides { if !l.has(q.name) {
         all = false
         l.assets.push(Asset { name: q.name.clone(), ticket: plat.Plat.file_open(k.path(q.name)), else_at: q.else_at.clone(), quiet: q.quiet })
     } }
     all
 }
+/// Everything has come, or is known to be missing, that could name another file.
+fn Level.all_named(l: Level) -> bool { !l.assets.any { a => a.state == 0 && a.name != baked_file(l.path) } }
 /// The recipe that a block names, with all that it uses and prints. What has not come yet has no bytes.
-fn Level.recipe_files(l: Level, b: scene.Block) -> Vec<model.File> {
-    model.collect(b.raw("file").to_owned(), model.Words {}, [b.raw("with").to_owned()]) { n => model.File { name: n.clone(), bytes: l.bytes(n) } }
+fn Level.recipe_files(l: Level, b: scene.Block) -> Vec<model.File> { recipe_files(b) { n => l.bytes(n) } }
+fn recipe_files(b: scene.Block, read: |str| -> Vec<u8> from {}) -> Vec<model.File> {
+    model.collect(b.raw("file").to_owned(), model.Words {}, [b.raw("with").to_owned()]) { n => model.File { name: n.clone(), bytes: read(n) } }
+}
+/// A recipe for a level, with what `shelf` holds of it.
+fn make_prop(b: scene.Block, files: Vec<model.File>, shelf: kept.Shelf, mut woven: model.Weaves, price: f32) -> (kept.Key, model.Made) needs { std.tasks.Tasks } fails { model.Bad } {
+    let (file, with) = (b.raw("file").to_owned(), b.raw("with").to_owned())
+    let key = model.key_of(file, files, with, BAKE, HULL)
+    (key, model.make(file, files.clone(), with, BAKE, HULL, mut woven, shelf.find(key), price)?)
+}
+/// Where a level looks for what its recipes had worked out when the game was built, beside the scene.
+fn baked_file(scene: str) -> str { "$scene.baked" }
+/// Nanoseconds that a byte has to save to be worth its way: at 50 Mbit/s it is under way for 160, and half of the work may be done on other
+/// threads meanwhile or by a processor twice as fast.
+pub const PRICE: f32 = 320.0
+/// What `Level` finds beside the scene `text` as SCENE.baked: the costly answers of every recipe that the scene names, `libs` being the scenes it
+/// includes and `read` giving the files of the game. `tools/build-web.sh` and `tools/pack.sh` do this for every game. An answer is kept when
+/// the work counted for it comes to `price` nanoseconds for each of its bytes: no clock, so the same scene gives the same bytes. Also the number
+/// of recipes.
+pub fn bake(text: str, libs: [str], price: f32, read: |str| -> Vec<u8> from {}) -> (Vec<u8>, u64) needs { std.tasks.Tasks } {
+    let s = schemas()
+    let d = scene.parse(text, s)
+    for t in libs { d.link(scene.parse(t, s)) }
+    let (shelf, n): (kept.Shelf, u64) = (kept.Shelf {}, 0)
+    let (seen, woven): (Vec<str>, model.Weaves) = ([], model.Weaves {})
+    for i in d.flatten(s).items { for b in i.blocks {
+        if b.word != "model" || !b.raw("file").ends_with(".txt") || seen.contains(prop_key(b)) { continue }
+        seen.push(prop_key(b))
+        // One that cannot be built says so when the level loads.
+        let (key, made) = make_prop(b, recipe_files(b, read), kept.Shelf {}, mut woven, price) catch { model.Bad { .. } => continue }
+        shelf.add(key, made.kept)
+        n += 1
+    } }
+    (shelf.write(), n)
 }
 /// The files that the recipes of a scene need and nobody has asked for yet.
 fn Level.recipe_wants(l: Level, f: scene.Flat) -> Vec<str> {
@@ -312,7 +359,8 @@ fn Level.rebuild(mut l: Level, mut k: Kit) needs { rhi.Host, plat.Plat, std.task
     let before = e.doc.flatten(l.schemas)
     let ground_moved = l.shape_ground(mut k, before)
     let t1 = std.perf.now_ns()
-    for i in before.items { for b in i.blocks { if b.word == "model" { l.load_prop(mut k, b) } } }
+    let woven = model.Weaves {}
+    for i in before.items { for b in i.blocks { if b.word == "model" { l.load_prop(mut k, b, mut woven) } } }
     let t2 = std.perf.now_ns()
     let (land, map) = (l.land, l.ground.clone())
     let boxes: Vec<(str, math.Aabb)> = [(p.key.clone(), p.box) for p in l.props]
@@ -427,21 +475,20 @@ fn Level.shape_ground(mut l: Level, mut k: Kit, f: scene.Flat) -> bool needs { r
 }
 
 /// Loads the model a block names, once for each set of parameters.
-fn Level.load_prop(mut l: Level, mut k: Kit, b: scene.Block) needs { rhi.Host, plat.Plat, std.tasks.Tasks } {
+fn Level.load_prop(mut l: Level, mut k: Kit, b: scene.Block, mut woven: model.Weaves) needs { rhi.Host, plat.Plat, std.tasks.Tasks } {
     let file = b.raw("file").to_owned()
     let key = prop_key(b)
     for p in l.props { if p.key == key { return } }
     let bytes = l.bytes(file)
     if bytes.is_empty() { return }
     if file.ends_with(".txt") {
-        let made = try { model.build_files(file, l.recipe_files(b), b.raw("with").to_owned())? } catch { model.Bad { .. } => {
+        let (_, made) = make_prop(b, l.recipe_files(b), l.shelf, mut woven, std.f32.MAX) catch { model.Bad { .. } => {
             app.log("level: $file cannot be built; try: tools/bones model check $file")
             return
         } }
-        let m = made.finish(BAKE)
-        let id = l.add_model(mut k, still(move m))
+        let id = l.add_model(mut k, still(made.model.clone()))
         k.batch.name(id, stem(file), class_of(file))
-        l.props.push(Prop { key, model: id, hulls: made.hulls(24), box: made.bounds() })
+        l.props.push(Prop { key, model: id, hulls: made.hulls.clone(), box: made.kit.bounds() })
         return
     }
     if !held.models() { return app.log("level: $file: ${held.missing("models of other programs")}") }

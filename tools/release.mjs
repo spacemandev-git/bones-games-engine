@@ -7,6 +7,8 @@
 //   node tools/release.mjs notes [X.Y.Z]  the text of one version, for its release page; `notes Unreleased` is the next one in full
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'; import { execFileSync } from 'node:child_process'; import { join } from 'node:path'
 const root = join(import.meta.dirname, '..'), REPO = 'https://github.com/spacemandev-git/bones-games-engine', LOG = 'CHANGELOG.md', DIR = 'changes'
+// The version once more, for games: it stands in the key of every result that is kept from an earlier run.
+const KEPT = 'engine/kept/kept.blood', KEPT_LINE = /^(pub const ENGINE: str = ")([^"]*)(")$/m
 // In the order in which the next version gets them: what asks something of people first.
 const KINDS = ['Changed', 'Removed', 'Added', 'Faster', 'Fixed', 'Security', 'Known limits']
 // Changes to these reach nobody who makes a game, so they need no entry.
@@ -55,6 +57,7 @@ function check() {
   done.slice(1).forEach((p, i) => { if (!newer(done[i].name, p.name)) wrong.push(`${LOG}: ${p.name} must stand above ${done[i].name}`) })
   if (done[0]?.name !== v) wrong.push(`package.json says ${v}, the newest version in ${LOG} is ${done[0]?.name}. Do: let "node tools/release.mjs patch" (or minor) change both`)
   if (lock.version !== v || lock.packages[''].version !== v) wrong.push(`package-lock.json does not say ${v}. Do: npm install --package-lock-only`)
+  const kept = existsSync(join(root, KEPT)) ? KEPT_LINE.exec(read(KEPT))?.[2] : v; if (kept !== v) wrong.push(`${KEPT} says ${kept}, package.json ${v}, so a game would take results that another version made. Do: write ${v} there`)
   for (const p of all) for (const [, k] of p.text.matchAll(/^### (.*)$/gm)) if (!KINDS.includes(k)) wrong.push(`${LOG}: ${p.name} has a part "${k}". Use one of ${KINDS.join(', ')}`)
   for (const p of all) if (!read(LOG).includes(`\n[${p.name}]: ${REPO}/`)) wrong.push(`${LOG}: the link of [${p.name}] is missing at the end`)
   const tags = git('tag', '--list', 'v*', '--merged', 'HEAD').split('\n').filter(t => /^v\d+\.\d+\.\d+$/.test(t)).map(t => t.slice(1)).sort((a, b) => newer(a, b) ? -1 : 1)
@@ -81,9 +84,10 @@ function release(step, date) {
   const from = log.indexOf('## [Unreleased]\n'), end = log.indexOf('\n## [', from) + 1
   writeFileSync(join(root, LOG), (log.slice(0, from) + `## [Unreleased]\n\n## [${to}] - ${date}\n\n${text}\n\n` + log.slice(end)).replace(/^\[Unreleased\]: .*$/m, () => `[Unreleased]: ${REPO}/compare/v${to}...main\n[${to}]: ${REPO}/compare/v${v}...v${to}`))
   for (const f of ['package.json', 'package-lock.json']) { const j = JSON.parse(read(f)); j.version = to; if (j.packages) j.packages[''].version = to; writeFileSync(join(root, f), JSON.stringify(j, null, 2) + '\n') }
+  if (existsSync(join(root, KEPT))) writeFileSync(join(root, KEPT), read(KEPT).replace(KEPT_LINE, `$1${to}$3`))
   for (const f of files) rmSync(join(root, f.file))
   const bad = check(); if (bad.length) fail(...bad)
-  git('commit', '-qm', `Bones ${to}`, '--', LOG, 'package.json', 'package-lock.json', ...files.map(f => f.file)); git('tag', '-a', `v${to}`, '-m', `Bones ${to}`)
+  git('commit', '-qm', `Bones ${to}`, '--', LOG, 'package.json', 'package-lock.json', ...existsSync(join(root, KEPT)) ? [KEPT] : [], ...files.map(f => f.file)); git('tag', '-a', `v${to}`, '-m', `Bones ${to}`)
   console.log(`Bones ${to} is committed and tagged. Publish it with: git push origin HEAD:main v${to}`)
 }
 const [what, more] = process.argv.slice(2).filter(a => !a.startsWith('--')), now = new Date(), today = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map(n => String(n).padStart(2, '0')).join('-')

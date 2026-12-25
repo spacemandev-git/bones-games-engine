@@ -1,0 +1,98 @@
+namespace kept
+
+/// The version of the engine, which stands in every key: another engine may make something else from the same words.
+/// `node tools/release.mjs` writes it, and `check` says when it differs from package.json.
+pub const ENGINE: str = "0.5.0"
+
+/// Stands for all that a result was made from. Two keys are equal only when everything told to them was, in the same order.
+/// Not a safeguard against people who want two things to share a key.
+@derive(Copy, Eq) pub struct Key { a: u64, b: u64 }
+/// Begins a key for one kind of result: `kept.key("person").text(recipe).number(seed)`. Tell it everything that can change the result.
+pub fn key(kind: str) -> Key { Key { a: 0x9e3779b97f4a7c15, b: 0xc2b2ae3d27d4eb4f }.text(ENGINE).text(kind) }
+@overflow(wrap) pub fn Key.number(k: Key, n: u64) -> Key {
+    let a = (k.a ^ n) * 0xff51afd7ed558ccd
+    let b = (k.b + n) * 0xc4ceb9fe1a85ec53
+    Key { a: a ^ (a >> 32) ^ k.b, b: b ^ (b >> 29) ^ (a << 7) }
+}
+/// A piece of data, however long. Where it ends counts too: "ab" and "c" are not "a" and "bc".
+pub fn Key.bytes(k: Key, b: [u8]) -> Key {
+    let r = k.number(b.len())
+    let i: u64 = 0
+    while i + 8 <= b.len() {
+        r = r.number(std.bytes.load_u64_le(b, i))
+        i += 8
+    }
+    let rest: u64 = 0
+    while i < b.len() {
+        rest = rest << 8 | b[i].to_u64()
+        i += 1
+    }
+    r.number(rest)
+}
+pub fn Key.text(k: Key, s: str) -> Key { k.bytes(std.bytes.of_str(s)) }
+/// By its bits: every other number is another key.
+pub fn Key.float(k: Key, f: f32) -> Key { k.number(f.to_bits().to_u64()) }
+/// 32 letters and digits, for the name of a file or of an entry in a store.
+pub fn Key.name(k: Key) -> str {
+    let s = ""
+    for n in [k.a, k.b] { for i in 0..16u64 {
+        let d = (n >> (60 - i * 4)) & 15
+        s.push("0123456789abcdef"[d..d + 1])
+    } }
+    s
+}
+
+/// Results with their keys, in one file.
+pub struct Shelf { keys: Vec<Key> = [], from: Vec<u64> = [], to: Vec<u64> = [], sums: Vec<u64> = [], data: Vec<u8> = [] }
+const MARK: u64 = 0x3130_5450_454b_4e42
+const HEAD: u64 = 32
+/// Anything that is no such file, or a piece of one, gives an empty shelf.
+pub fn Shelf.read(file: [u8]) -> Shelf {
+    let none = Shelf {}
+    if file.len() < 16 || std.bytes.load_u64_le(file, 0) != MARK { return none }
+    let n = std.bytes.load_u64_le(file, 8)
+    if n > (file.len() - 16) / HEAD { return none }
+    let s = Shelf {}
+    let at: u64 = 0
+    let room = file.len() - 16 - n * HEAD
+    for i in 0..n {
+        let h = 16 + i * HEAD
+        let len = std.bytes.load_u64_le(file, h + 16)
+        if len > room - at { return none }
+        s.keys.push(Key { a: std.bytes.load_u64_le(file, h), b: std.bytes.load_u64_le(file, h + 8) })
+        s.sums.push(std.bytes.load_u64_le(file, h + 24))
+        s.from.push(at)
+        at += len
+        s.to.push(at)
+    }
+    s.data = file[16 + n * HEAD..16 + n * HEAD + at].to_vec()
+    s
+}
+pub fn Shelf.len(s: Shelf) -> u64 { s.keys.len() }
+/// What was kept under this key, or nothing: when it is not there, or damaged.
+pub fn Shelf.find(s: Shelf, k: Key) -> Vec<u8> {
+    for i in 0..s.keys.len() { if s.keys[i] == k {
+        let b = s.data.view_of()[s.from[i]..s.to[i]]
+        return if sum(b) == s.sums[i] { b.to_vec() } else { [] }
+    } }
+    []
+}
+fn sum(b: [u8]) -> u64 { Key { a: 1, b: 2 }.bytes(b).a }
+/// Puts a result on the shelf, unless there is one under this key.
+pub fn Shelf.add(mut s: Shelf, k: Key, bytes: [u8]) {
+    if s.keys.contains(k) { return }
+    s.keys.push(k)
+    s.sums.push(sum(bytes))
+    s.from.push(s.data.len())
+    s.data.append_copy(bytes.to_vec())
+    s.to.push(s.data.len())
+}
+/// The shelf as a file for `Shelf.read`.
+pub fn Shelf.write(s: Shelf) -> Vec<u8> {
+    let o = std.bytes.Bytes.with_capacity(16 + s.keys.len() * HEAD + s.data.len())
+    o.push_u64_le(MARK)
+    o.push_u64_le(s.keys.len())
+    for i in 0..s.keys.len() { for n in [s.keys[i].a, s.keys[i].b, s.to[i] - s.from[i], s.sums[i]] { o.push_u64_le(n) } }
+    o.push_bytes(s.data)
+    o.into_vec()
+}

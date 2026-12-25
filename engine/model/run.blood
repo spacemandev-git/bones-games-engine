@@ -498,8 +498,13 @@ fn Builder.instance(mut b: Builder, def: Line, name: str, mut a: Args) needs { s
 /// The solid of a blob, from memory when the same clay was meshed before.
 fn Builder.fire(mut b: Builder, move c: Clay, cell: f32, loose: f32) -> Solid needs { std.tasks.Tasks } {
     for f in b.fired { if f.cell == cell && f.loose == loose && f.clay.same(c) { return f.body.clone() } }
-    let s = c.mesh(cell)
-    if loose > 0.0 && s.faces() > 0 { s.decimate(200, cell * loose) }
+    let s = b.tape.shape() ?? {
+        let m = c.mesh(cell)
+        let work = blob_work(m.p.len(), c.lumps.len(), c.rough != 0.0)
+        if loose > 0.0 && m.faces() > 0 { m.decimate(200, cell * loose) }
+        b.tape.note(m, work)
+        m
+    }
     if b.fired.len() < 64 { b.fired.push(Fired { clay: c, cell, loose, body: s.clone() }) }
     s
 }
@@ -552,7 +557,11 @@ fn Builder.combine(mut b: Builder, l: Line) needs { std.tasks.Tasks } fails { Ba
     a.finish()?
     s.transform(b.frame[t].inverse().mul(b.pre).mul(logic))
     let was = b.kit.parts[t].body.open_edges()
-    let r = boolean(b.kit.parts[t].body, s, if l.verb == "cut" { .Cut } else if l.verb == "join" { .Union } else { .Common })
+    let r = b.tape.shape() ?? {
+        let m = boolean(b.kit.parts[t].body, s, if l.verb == "cut" { .Cut } else if l.verb == "join" { .Union } else { .Common })
+        b.tape.note(m, cut_work(b.kit.parts[t].body.triangles() + s.triangles() + m.triangles()))
+        m
+    }
     if r.faces() == 0 { fail fault(l.no, "nothing of `${brief(l.name)}` is left after this ${l.verb}") }
     if was == 0 && s.open_edges() == 0 && r.open_edges() > 0 {
         // Exact cutting left a crack: rebuild the shape from distance fields instead.
@@ -684,13 +693,13 @@ fn Builder.anim(mut b: Builder, l: Line) fails { Bad } {
 
 /// Builds the parts of a recipe. All mistakes found come back together, one sentence per line, each with its line number, and with its file when that is a used one.
 /// A recipe with prints needs their files too: see `build_with`.
-pub fn build(r: Recipe) -> Kit needs { std.tasks.Tasks } fails { Bad } { run_all(r, Builder {}, style.Choice {})? }
+pub fn build(r: Recipe) -> Kit needs { std.tasks.Tasks } fails { Bad } { run_all(r, Builder {}, style.Choice {})?.0 }
 /// The same with the files that its prints name, as `collect` reads them, and in an art style: `choice` holds the styles there are and what project,
 /// collection and command line ask for; the recipe may ask for one too, with `style art=low-poly`, which then holds for the files that it uses as
 /// well. When nobody does, the model is the same as from `build`. `Kit.art` says what it became.
-pub fn build_with(r: Recipe, move files: Vec<File>, choice: style.Choice = style.Choice {}) -> Kit needs { std.tasks.Tasks } fails { Bad } { run_all(r, Builder { given: move files, asked_files: true }, choice)? }
-fn run_all(r: Recipe, move b: Builder, choice: style.Choice) -> Kit needs { std.tasks.Tasks } fails { Bad } { assembled(r, move b, choice) catch { Bad { text } => fail Bad { text: r.told(text) } } }
-fn assembled(r: Recipe, move b: Builder, choice: style.Choice) -> Kit needs { std.tasks.Tasks } fails { Bad } {
+pub fn build_with(r: Recipe, move files: Vec<File>, choice: style.Choice = style.Choice {}) -> Kit needs { std.tasks.Tasks } fails { Bad } { run_all(r, Builder { given: move files, asked_files: true }, choice)?.0 }
+fn run_all(r: Recipe, move b: Builder, choice: style.Choice) -> (Kit, Tape) needs { std.tasks.Tasks } fails { Bad } { assembled(r, move b, choice) catch { Bad { text } => fail Bad { text: r.told(text) } } }
+fn assembled(r: Recipe, move b: Builder, choice: style.Choice) -> (Kit, Tape) needs { std.tasks.Tasks } fails { Bad } {
     b.files = r.files.clone()
     b.kit.name = r.name.clone()
     // Parameters come first so that the whole recipe sees them.
@@ -729,7 +738,7 @@ fn assembled(r: Recipe, move b: Builder, choice: style.Choice) -> Kit needs { st
         for q in mut b.kit.bones { q.head = q.head.add(down) }
     } } }
     b.dress()
-    move b.kit
+    (std.mem.replace(mut b.kit, Kit {}), std.mem.take(mut b.tape))
 }
 /// Recipe text to parts. `settings` overrides parameters, as in `size=2 planks=5`. A line `use` or a print needs `build_files`.
 pub fn build_text(text: str, settings: str) -> Kit needs { std.tasks.Tasks } fails { Bad } {

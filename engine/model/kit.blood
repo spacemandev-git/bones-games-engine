@@ -206,16 +206,18 @@ fn sky_rays(n: u32) -> Vec<math.Vec3> {
     }
     out
 }
-fn open_sky(t: Bvh, rays: [math.Vec3], p: math.Vec3, n: math.Vec3, reach: f32, floor: f32) -> f32 {
+/// How much of the sky a corner sees, and the steps that its rays took through the tree.
+fn open_sky(t: Bvh, rays: [math.Vec3], p: math.Vec3, n: math.Vec3, reach: f32, floor: f32) -> (f32, u32) {
     let u = side(n)
     let w = n.cross(u)
     let o = p.add(n.scale(reach * 0.004))
     // Nobody sees a point inside another part; the caller blends it from its neighbours.
-    if t.inside(o) { return -1.0 }
+    let open = Open {}
+    if t.inside_with(mut open, o) { return (-1.0, open.seen) }
     let shade: f32 = 0.0
     for r in rays {
         let d = u.scale(r.x).add(w.scale(r.y)).add(n.scale(r.z))
-        let h = t.ray(o, d, reach, false).0
+        let h = t.ray_with(mut open, o, d, reach, false).0
         let k: f32 = if h >= 0.0 { 1.0 - h / reach } else { 0.0 }
         if d.y < -0.01 {
             let g = (o.y - floor) / -d.y
@@ -223,11 +225,47 @@ fn open_sky(t: Bvh, rays: [math.Vec3], p: math.Vec3, n: math.Vec3, reach: f32, f
         }
         shade += k
     }
-    1.0 - shade / rays.len().to_f32()
+    (1.0 - shade / rays.len().to_f32(), open.seen)
 }
-@derive(Copy) priv struct Ask { p: math.Vec3, n: math.Vec3, open: f32 }
-fn shade_all(mut q: Vec<Ask>, t: Bvh, rays: [math.Vec3], reach: f32, floor: f32) needs { std.tasks.Tasks } {
-    par.chunks(mut q, 16) { _i, mut c => for a in mut c { a.open = open_sky(t, rays, a.p, a.n, reach, floor) } }
+@derive(Copy) priv struct Ask { p: math.Vec3, n: math.Vec3, open: f32, seen: u32 }
+/// What casts baked shade, and its tree, made when the first ray needs it.
+priv struct Dark { whole: Solid, glass: Vec<bool>, tree: Vec<Bvh> = [] }
+fn Dark.solid(d: Dark) -> Solid {
+    // Glass lets light through, so it casts no baked shade.
+    let solid = Solid { p: d.whole.p.clone() }
+    for f in 0..d.whole.faces() { if !d.glass[d.whole.mat[f].to_u64()] { solid.add(d.whole.face(f), 0) } }
+    solid.triangulate()
+    solid
+}
+/// A place and a direction that several ask for, on both sides of a seam in the texture for instance, is looked at once.
+fn shade_all(mut q: Vec<Ask>, mut dark: Dark, rays: [math.Vec3], reach: f32, floor: f32, mut tape: Tape) needs { std.tasks.Tasks } {
+    let known = Keys.new(q.len())
+    let own: Vec<Ask> = []
+    let of: Vec<u32> = []
+    for a in q {
+        let key = hash64(pair(a.p.x.to_bits(), a.p.y.to_bits())) ^ hash64(pair(a.p.z.to_bits(), a.n.x.to_bits()) ^ 0x55) ^ hash64(pair(a.n.y.to_bits(), a.n.z.to_bits()) ^ 0x1234)
+        let i = known.entry(key & 0x7fffffffffffffff, own.len().to_u32())
+        if i.to_u64() == own.len() { own.push(a) }
+        of.push(i)
+    }
+    let told = tape.skies(own.len())
+    if told.is_empty() && own.len() > 0 {
+        let (steps, grown): (u64, u64) = (0, 0)
+        if dark.tree.is_empty() {
+            dark.tree.push(dark.solid().tree())
+            grown = dark.tree[0].a.len()
+        }
+        let t = dark.tree[0]
+        par.chunks(mut own, 16) { _i, mut c => for a in mut c {
+            let (open, seen) = open_sky(t, rays, a.p, a.n, reach, floor)
+            a.open = open
+            a.seen = seen
+        } }
+        for a in own { steps += a.seen.to_u64() }
+        told = [if tape.on { sky_of(sky_step(a.open)) } else { a.open } for a in own]
+        tape.look_up(told, sky_work(steps, own.len(), grown))
+    }
+    for i in 0..q.len() { q[i].open = told[of[i].to_u64()] }
 }
 /// Gives buried points the shade of the nearest visible ones, a little darker as in any crevice.
 fn Hide.dig_out(mut h: Hide) {
@@ -260,11 +298,11 @@ priv struct Shaded {
 }
 /// Bakes shade into `ao`, adding vertices in the middle of edges where shade is not a straight blend of the ends. The points
 /// of all parts are asked for together: most parts are too small to share out among threads.
-fn bake(mut parts: Vec<Shaded>, t: Bvh, rays: [math.Vec3], size: f32, floor: f32, refine: bool) needs { std.tasks.Tasks } {
+fn bake(mut parts: Vec<Shaded>, mut dark: Dark, rays: [math.Vec3], size: f32, floor: f32, refine: bool, mut tape: Tape) needs { std.tasks.Tasks } {
     let reach = size * 0.3
     let ask: Vec<Ask> = []
-    for s in parts { for i in 0..s.h.pos.len() { ask.push(Ask { p: s.at.transform_point3(s.h.pos[i]), n: s.at.transform_vector3(s.h.nrm[i]), open: 1.0 }) } }
-    shade_all(mut ask, t, rays, reach, floor)
+    for s in parts { for i in 0..s.h.pos.len() { ask.push(Ask { p: s.at.transform_point3(s.h.pos[i]), n: s.at.transform_vector3(s.h.nrm[i]), open: 1.0, seen: 0 }) } }
+    shade_all(mut ask, mut dark, rays, reach, floor, mut tape)
     let from: u64 = 0
     for s in mut parts {
         let to = from + s.h.pos.len()
@@ -276,7 +314,7 @@ fn bake(mut parts: Vec<Shaded>, t: Bvh, rays: [math.Vec3], size: f32, floor: f32
     for _pass in 0..3 {
         ask.clear()
         for s in mut parts { if s.open { s.middles(size, mut ask) } }
-        shade_all(mut ask, t, rays, reach, floor)
+        shade_all(mut ask, mut dark, rays, reach, floor, mut tape)
         from = 0
         for s in mut parts { if s.open {
             let to = from + s.new.len()
@@ -302,7 +340,7 @@ fn Shaded.middles(mut s: Shaded, size: f32, mut ask: Vec<Ask>) {
         s.told.push(if before == NONE { 1.0 } else { told[before.to_u64()] })
         if before != NONE { continue }
         s.new.push(s.told.len().to_u32() - 1)
-        ask.push(Ask { p: s.at.transform_point3(s.h.pos[i].add(s.h.pos[j]).scale(0.5)), n: s.at.transform_vector3(s.h.nrm[i].add(s.h.nrm[j]).normalize_or_zero()), open: 1.0 })
+        ask.push(Ask { p: s.at.transform_point3(s.h.pos[i].add(s.h.pos[j]).scale(0.5)), n: s.at.transform_vector3(s.h.nrm[i].add(s.h.nrm[j]).normalize_or_zero()), open: 1.0, seen: 0 })
     }
 }
 /// Cuts the edges whose middles are lighter or darker than their ends say. False when there were none.
@@ -409,20 +447,22 @@ pub fn Kit.same_shapes(a: Kit, b: Kit) -> bool {
 }
 /// The costly half of `finish`; `finish_in` is the rest. Kits that differ in nothing but colours, see `same_shapes`, can share it.
 pub fn Kit.shade(k: Kit, b: Bake) -> Shade needs { std.tasks.Tasks } {
+    let t = Tape {}
+    k.shade_on(b, mut t)
+}
+fn Kit.shade_on(k: Kit, b: Bake, mut tape: Tape) -> Shade needs { std.tasks.Tasks } {
     let world = k.world()
     let whole = k.solid()
     let box = whole.bounds()
     let size = fmax(box.max.sub(box.min).length(), 0.0001)
-    // Glass lets light through, so it casts no baked shade.
-    let solid = Solid { p: whole.p.clone() }
-    for f in 0..whole.faces() { if !(k.finishes[whole.mat[f].to_u64()].mat.alpha is .Blend) { solid.add(whole.face(f), 0) } }
-    solid.triangulate()
-    let tree = solid.tree()
     let rays = sky_rays(b.ao_rays)
     let floor = if b.ground { box.min.y } else { box.min.y - size * 100.0 }
     let looks = if b.flat { [Finish { wear: 0.0, uneven: 0.0, ..f.clone() } for f in k.finishes] } else { k.finishes.clone() }
     let shaded = [Shaded { h: Hide.of(k.parts[i], looks, k.prints, hash3(i.to_i32(), 3, 1, 77)), at: world[i] } for i in 0..k.parts.len() if k.parts[i].body.faces() > 0]
-    if b.ao_rays > 0 && !b.flat { bake(mut shaded, tree, rays, size, floor, b.refine) } else { for s in mut shaded { s.h.ao = Vec.filled(s.h.pos.len(), 1.0f32) } }
+    if b.ao_rays > 0 && !b.flat {
+        let dark = Dark { whole: move whole, glass: [f.mat.alpha is .Blend for f in k.finishes] }
+        bake(mut shaded, mut dark, rays, size, floor, b.refine, mut tape)
+    } else { for s in mut shaded { s.h.ao = Vec.filled(s.h.pos.len(), 1.0f32) } }
     Shade { parts: move shaded, box, size }
 }
 /// Bakes the kit into a finished model: smooth normals, UVs, worn edges and shade in vertex colour, textures,
@@ -430,6 +470,10 @@ pub fn Kit.shade(k: Kit, b: Bake) -> Shade needs { std.tasks.Tasks } {
 pub fn Kit.finish(k: Kit, b: Bake) -> geo.Model needs { std.tasks.Tasks } { k.finish_in(k.shade(b), b) }
 /// `finish` with a shade that is there already, of this kit or of one with the same shapes.
 pub fn Kit.finish_in(k: Kit, done: Shade, b: Bake) -> geo.Model needs { std.tasks.Tasks } {
+    let w = Weaves {}
+    k.finish_with(done, b, mut w)
+}
+fn Kit.finish_with(k: Kit, done: Shade, b: Bake, mut woven: Weaves) -> geo.Model needs { std.tasks.Tasks } {
     let world = k.world()
     let (box, size) = (done.box, done.size)
     let m = geo.Model { name: k.name.clone() }
@@ -531,10 +575,7 @@ pub fn Kit.finish_in(k: Kit, done: Shade, b: Bake) -> geo.Model needs { std.task
             continue
         }
         if b.texture == 0 || f.pattern is .Plain { continue }
-        let (at, side) = (f.pattern, b.texture)
-        let v: Vec<(f32, f32, f32)> = Vec.filled(side.to_u64() * side.to_u64(), (0.0f32, 0.0f32, 0.0f32))
-        par.chunks(mut v, side.to_u64()) { j, mut row => at.row(j, side, mut row) }
-        let (c, n, r) = weave(v, mut m.materials[i], side)
+        let (c, n, r) = woven.dye(f.pattern, b.texture, mut m.materials[i])
         m.materials[i].albedo_tex = m.textures.len().to_i32()
         m.materials[i].normal_tex = m.textures.len().to_i32() + 1
         m.materials[i].orm_tex = m.textures.len().to_i32() + 2
@@ -651,13 +692,22 @@ fn Kit.weights(k: Kit, h: Hide, w: math.Transform, size: f32, hold: i32) -> Weig
 
 /// One convex solid per part, in model space: enough for a compound collision body. `corners` limits each hull.
 pub fn Kit.hulls(k: Kit, corners: u32) -> Vec<geo.Mesh> {
+    let t = Tape {}
+    k.hulls_on(corners, mut t)
+}
+fn Kit.hulls_on(k: Kit, corners: u32, mut tape: Tape) -> Vec<geo.Mesh> {
     let w = k.world()
     let out: Vec<geo.Mesh> = []
     for i in 0..k.parts.len() {
         let p = k.parts[i]
         if p.body.faces() == 0 { continue }
         let q = [w[i].transform_point3(v) for v in p.body.p]
-        out.push(hull(q, corners).to_mesh(p.name, 1.0))
+        let s = tape.shape() ?? {
+            let h = hull(q, corners)
+            tape.note(h, hull_work(q.len(), h.p.len()))
+            h
+        }
+        out.push(s.to_mesh(p.name, 1.0))
     }
     out
 }

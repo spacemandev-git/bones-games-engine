@@ -130,6 +130,7 @@ until something breaks them in: three blows of 1,000 J or two of 2,000, `wrecks.
 `terrain`, `water`, `path`, `body`, `spawn`, `trigger`, `goal`, `sun`, `sky`. `tools/bones scene blocks` prints every field.
 `npc who=witch color=#2c4a63 does=wander say="Good morning!"` is a character of `cast` who lives there; without `who` the seed chooses one.
 A recipe brings the recipes that it uses and the pictures that it prints; they lie in the assets of the game too.
+`tools/build-web.sh` and `tools/pack.sh` work out beforehand what recipes of a scene take longest for, and lay it beside the scene as SCENE.scene.baked ([kept](../kept/README.md)): nothing to do or to look after, and the same picture without it. Recipes that a game's own code builds are not in it.
 A GLB with levels of detail (`tools/bones model export X --lods 1,0.3,0.08`) changes level with distance, where the difference is about a pixel.
 An edit, in the file or through `Level.edit`, rebuilds only the entities it changed; a problem leaves the last good world standing and is printed.
 

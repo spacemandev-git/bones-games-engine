@@ -14,10 +14,14 @@ struct Writer {
     views: List
     accessors: List
     used: Vec<str> = []
+    /// Normals, colours and texture coordinates in as few bytes as show.
+    small: bool = false
 }
-fn Writer.view(mut w: Writer, start: u64, target: u32) -> u64 {
+/// `stride`: bytes from one element to the next, for those that are filled up to four.
+fn Writer.view(mut w: Writer, start: u64, target: u32, stride: u32 = 0) -> u64 {
     let n = w.bin.len() - start
     let t = if target == 0 { "" } else { ",\"target\":$target" }
+    if stride > 0 { t.push(",\"byteStride\":$stride") }
     let v = w.views.add("{\"buffer\":0,\"byteOffset\":$start,\"byteLength\":$n$t}")
     while w.bin.len() % 4 != 0 { w.bin.push_byte(0) }
     v
@@ -38,6 +42,47 @@ fn Writer.floats(mut w: Writer, v: [f32], width: u64, kind: str, target: u32, bo
     }
     w.accessors.add("{\"bufferView\":$view,\"componentType\":5126,\"count\":${v.len() / width},\"type\":\"$kind\"$extra}")
 }
+/// Numbers from 0 to 1 in 16 bits each, `width` per element and an even number of them.
+fn Writer.shorts(mut w: Writer, v: [f32], width: u64) -> u64 {
+    let start = w.bin.len()
+    for f in v { w.bin.push_u16_le((f * 65535.0).round().to_u16()) }
+    let view = w.view(start, 34962)
+    w.accessors.add("{\"bufferView\":$view,\"componentType\":5123,\"normalized\":true,\"count\":${v.len() / width},\"type\":\"VEC$width\"}")
+}
+/// Normals: three floats, or in a small file a byte each, which is right to half a degree and needs an extension.
+fn Writer.normals(mut w: Writer, v: [f32]) -> u64 {
+    if !w.small { return w.floats(v, 3, "VEC3", 34962, false) }
+    w.uses(QUANTIZED)
+    let start = w.bin.len()
+    for i in 0..v.len() {
+        w.bin.push_byte((((v[i] * 127.0).round() + 256.0).to_u32() & 0xff).to_u8())
+        if i % 3 == 2 { w.bin.push_byte(0) }
+    }
+    let view = w.view(start, 34962, 4)
+    w.accessors.add("{\"bufferView\":$view,\"componentType\":5120,\"normalized\":true,\"count\":${v.len() / 3},\"type\":\"VEC3\"}")
+}
+/// Colours from 0 to 1. Opaque ones have no fourth number. A small file has 16 bits for each, or 8 where that is within a hundredth of every colour:
+/// the steps of 8 bits are even, so dark colours would show them.
+fn Writer.colours(mut w: Writer, c: [f32]) -> u64 {
+    if w.small {
+        let near = true
+        for f in c { if ((f * 255.0).round() / 255.0 - f).abs() > f * 0.01 { near = false } }
+        if !near { return w.shorts(c, 4) }
+        let start = w.bin.len()
+        for f in c { w.bin.push_byte((f * 255.0).round().to_u8()) }
+        let view = w.view(start, 34962)
+        return w.accessors.add("{\"bufferView\":$view,\"componentType\":5121,\"normalized\":true,\"count\":${c.len() / 4},\"type\":\"VEC4\"}")
+    }
+    for i in 0..c.len() { if i % 4 == 3 && c[i] != 1.0 { return w.floats(c, 4, "VEC4", 34962, false) } }
+    w.floats([c[i] for i in 0..c.len() if i % 4 != 3], 3, "VEC3", 34962, false)
+}
+/// Texture coordinates: two floats, or in a small file 16 bits each where they stay inside of the picture.
+fn Writer.coords(mut w: Writer, uv: [f32]) -> u64 {
+    let inside = w.small
+    for f in uv { if !(f >= 0.0 && f <= 1.0) { inside = false } }
+    if inside { w.shorts(uv, 2) } else { w.floats(uv, 2, "VEC2", 34962, false) }
+}
+const QUANTIZED: str = "KHR_mesh_quantization"
 priv fn exact(v: [f32]) -> str {
     let s = "["
     for i in 0..v.len() {
@@ -72,10 +117,12 @@ priv fn section(mut out: std.bytes.Bytes, key: str, l: List) {
 
 /// Writes a model as a binary glTF 2.0 file that `check` finds no error in. Textures are stored as PNG.
 /// Fails with what to fix when the model itself is broken.
-pub fn write(m: geo.Model) -> Vec<u8> fails { Error } { emit(m, [])? }
+/// `small`: a third fewer bytes for each corner, for games. Places stay exact; normals, colours and texture coordinates are rounded by less than shows.
+/// Programs that read the file must know KHR_mesh_quantization, as this package and most others do.
+pub fn write(m: geo.Model, small: bool = false) -> Vec<u8> fails { Error } { emit(m, [], small)? }
 /// `far` are the top nodes of coarser versions of node 0: outside the scene, named by its MSFT_lod.
-fn emit(m: geo.Model, far: Vec<u64>) -> Vec<u8> fails { Error } {
-    let w = Writer { bin: std.bytes.Bytes.new(), views: list(), accessors: list() }
+fn emit(m: geo.Model, far: Vec<u64>, small: bool) -> Vec<u8> fails { Error } {
+    let w = Writer { bin: std.bytes.Bytes.new(), views: list(), accessors: list(), small }
     for g in m.meshes {
         let why = g.problem()
         if !why.is_empty() { fail Error { message: "mesh \"${g.name}\": $why" } }
@@ -83,6 +130,8 @@ fn emit(m: geo.Model, far: Vec<u64>) -> Vec<u8> fails { Error } {
     let materials = list()
     for k in m.materials { materials.add(w.material(m, k)) }
     let (images, textures) = (list(), list())
+    // Where the pixels of each texture lie. Two materials with the same pattern have them once.
+    let pictures: Vec<Option<u64>> = []
     for t in m.textures {
         let ready = ""
         if t.ktx.len() > 0 {
@@ -94,16 +143,25 @@ fn emit(m: geo.Model, far: Vec<u64>) -> Vec<u8> fails { Error } {
             ready = ",\"extensions\":{\"KHR_texture_basisu\":{\"source\":$i}}"
             if t.pixels.is_empty() {
                 textures.add("{\"sampler\":0$ready}")
+                pictures.push(.None)
                 continue
             }
         }
         if t.w == 0 || t.h == 0 || t.pixels.len() != t.w.to_u64() * t.h.to_u64() * 4 { fail Error { message: "texture ${images.n} must hold w * h * 4 bytes" } }
+        let same: Option<u64> = .None
+        for i in 0..pictures.len() { if same is .None && pictures[i] is .Some(at) && m.textures[i].w == t.w && m.textures[i].pixels.view_of() == t.pixels.view_of() { same = .Some(at) } }
+        if same is .Some(i) {
+            textures.add("{\"sampler\":0,\"source\":$i$ready}")
+            pictures.push(same)
+            continue
+        }
         let png = image.png_encode(image.Image { w: t.w, h: t.h, pixels: t.pixels.clone() }) catch { _ => fail Error { message: "texture ${images.n} is too large to write" } }
         let start = w.bin.len()
         w.bin.push_bytes(png)
         let v = w.view(start, 0)
         let i = images.add("{\"bufferView\":$v,\"mimeType\":\"image/png\"}")
         textures.add("{\"sampler\":0,\"source\":$i$ready}")
+        pictures.push(.Some(i))
     }
     let meshes = list()
     for g in m.meshes {
@@ -166,6 +224,7 @@ fn emit(m: geo.Model, far: Vec<u64>) -> Vec<u8> fails { Error } {
     let used = list()
     for u in w.used { used.add("\"$u\"") }
     section(mut j, "extensionsUsed", used)
+    if w.used.contains(QUANTIZED) { j.push_str(",\"extensionsRequired\":[\"$QUANTIZED\"]") }
     j.push_str("}")
     glb(move j, w.bin)
 }
@@ -241,11 +300,11 @@ fn Writer.mesh(mut w: Writer, m: geo.Model, g: geo.Mesh) -> str {
         nrm[i * 3 + 1] = v.y
         nrm[i * 3 + 2] = v.z
     }
-    a.push(",\"NORMAL\":${w.floats(nrm, 3, "VEC3", 34962, false)}")
-    if g.uv.len() > 0 { a.push(",\"TEXCOORD_0\":${w.floats(g.uv, 2, "VEC2", 34962, false)}") }
+    a.push(",\"NORMAL\":${w.normals(nrm)}")
+    if g.uv.len() > 0 { a.push(",\"TEXCOORD_0\":${w.coords(g.uv)}") }
     if g.color.len() > 0 {
         let c = [unit(f) for f in g.color]
-        a.push(",\"COLOR_0\":${w.floats(c, 4, "VEC4", 34962, false)}")
+        a.push(",\"COLOR_0\":${w.colours(c)}")
     }
     if g.joints.len() > 0 && m.skeletons.len() > 0 {
         let (js, ws) = (g.joints.clone(), g.weights.clone())
