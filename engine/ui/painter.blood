@@ -121,6 +121,8 @@ pub struct Painter {
     pts: rhi.Buffer
     pts_cap: u64 = 4096
     uni: rhi.Buffer
+    /// What the buffers above will hold when the canvas is drawn: the interface is the last thing of a picture.
+    sent: rhi.Relay
     smooth: rhi.Sampler
     glyphs: rhi.Texture
     pictures: rhi.Texture
@@ -166,6 +168,7 @@ pub fn Painter.new() -> Painter needs { rhi.Host } {
         items: rhi.buffer(WORDS * 4 * 1024, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
         pts: rhi.buffer(4096 * 4, rhi.BUF_STORAGE | rhi.BUF_COPY_DST)
         uni: rhi.buffer(16, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+        sent: rhi.Relay.new(16 + 1024 * WORDS * 4 + 4096 * 4)
         smooth: rhi.sampler(rhi.SamplerDesc {})
         glyphs: rhi.texture(sampled(ATLAS, ATLAS, rhi.Format.R8, 0))
         pictures: rhi.texture(sampled(IMAGES, IMAGES, rhi.Format.RGBA8, 0))
@@ -203,7 +206,7 @@ fn Painter.resize(mut p: Painter, w: f32, h: f32) needs { rhi.Host } {
     p.h = h
     p.stale = true
 }
-fn Painter.upload(mut p: Painter, mut c: Canvas) needs { rhi.Host } {
+fn Painter.upload(mut p: Painter, mut c: Canvas, mut cmd: rhi.Cmd) needs { rhi.Host } {
     if c.w != p.w || c.h != p.h { p.resize(c.w, c.h) }
     if c.n > p.item_cap {
         rhi.destroy_buffer(p.items)
@@ -233,9 +236,18 @@ fn Painter.upload(mut p: Painter, mut c: Canvas) needs { rhi.Host } {
         ])
         p.stale = false
     }
-    rhi.write_f32(p.uni, 0, [c.w, c.h, 1.0 / c.w, 1.0 / c.h])
-    if c.n > 0 { rhi.write_u32(p.items, 0, c.items[0..c.n * WORDS]) }
-    if c.pts.len() > 0 { rhi.write_f32(p.pts, 0, c.pts) }
+    let (items, pts) = (c.n * WORDS * 4, c.pts.len() * 4)
+    p.sent.begin(16 + items + pts)
+    let at = p.sent.write_f32([c.w, c.h, 1.0 / c.w, 1.0 / c.h])
+    p.sent.hand(mut cmd, at, p.uni, 16)
+    if items > 0 {
+        let at = p.sent.write_u32(c.items[0..c.n * WORDS])
+        p.sent.hand(mut cmd, at, p.items, items)
+    }
+    if pts > 0 {
+        let at = p.sent.write_f32(c.pts)
+        p.sent.hand(mut cmd, at, p.pts, pts)
+    }
     let (y0, y1) = (c.fonts.dirty0, c.fonts.dirty1)
     if y1 > y0 {
         rhi.write_texture(p.glyphs, rhi.Region { y: y0, w: ATLAS, h: y1 - y0 }, ATLAS, c.fonts.pixels[(y0 * ATLAS).to_u64()..(y1 * ATLAS).to_u64()])
@@ -269,7 +281,7 @@ fn Painter.capture(p: Painter, mut c: rhi.Cmd) {
 }
 /// Records the canvas over what is on the screen, or over `clear` when given.
 pub fn Painter.draw(mut p: Painter, mut c: Canvas, mut cmd: rhi.Cmd, clear: Option<Color>) needs { rhi.Host } {
-    p.upload(mut c)
+    p.upload(mut c, mut cmd)
     if c.copied is .Some(t) { rhi.Host.clip_set(std.bytes.of_str(t)) }
     c.copied = .None
     if c.typed_at is .Some(r) { rhi.Host.typing_at(r.x, r.y, r.w, r.h) }

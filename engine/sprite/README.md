@@ -53,6 +53,8 @@ Movement, physics and paths use no clock and no random numbers: the same input g
 
 Enlarging to the screen adds 0.31 ms at 4K without gliding; the small bloom passes are not timed. All sprites are one draw, but for layers of a map that stay on the card. Two such layers with 16 000 tiles in view under a camera that moves take 0.06 ms a frame in Chromium on Linux instead of 0.73, and 0.007 instead of 0.32 natively; every 160th frame, when they are put anew, 2.3 and 0.9 ms. 200 stacked boxes take 1.5 ms a tick, a path across 116 x 32 cells 0.12 ms, a new `Field` for that map 7.6 ms. Timer slots 63 (lights) and 64 (sprites). Several pages of the sheet cost nothing that can be measured: sprites from 1, 3 and 5 pages take the same time and are still one draw.
 
+The glow (seven small steps down and up again) is one compute pass, 0.011 instead of 0.021 ms at 1920x1080 on an RTX 5090 in Chromium, and is left out where `Sky.bloom` is 0. WebGL2 has no compute passes and draws the steps one by one.
+
 ## Limits
 
 - Pictures of at most 2046 x 2046, on up to 8 pages of 2048 x 2048 (`sheet.most`; 16 MB each on the card and as much beside it; `sheet.full` tells), 255 kinds of tile, 256 lights on the screen.

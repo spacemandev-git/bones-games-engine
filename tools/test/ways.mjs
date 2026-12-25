@@ -14,7 +14,7 @@ const loud = p => p.evaluate(() => { let top = 0; for (const e of window.ears ??
 const play = async (game, way) => {
   const b = await launch(), wrong = []; try {
     const p = await b.newPage({ viewport: { width: 960, height: 540 } }); p.on('console', m => { if (m.type() === 'error' && !m.text().includes('404')) wrong.push(m.text().slice(0, 300)) }); p.on('pageerror', e => wrong.push(e.message)); await everywhere(p, listen)
-    await p.goto(`http://127.0.0.1:${srv.address().port}/${game}/?${way === 'page' ? 'BONES_WORKER=0' : ''}`); await p.waitForFunction(() => window.bones?.frames > 30 && !bones.busy() || document.getElementById('m')?.style.display === 'grid', null, { timeout: 60000, polling: 100 })
+    await p.goto(`http://127.0.0.1:${srv.address().port}/${game}/?BONES_WORKER=${way === 'page' ? 0 : 1}`); await p.waitForFunction(() => window.bones?.frames > 30 && !bones.busy() || document.getElementById('m')?.style.display === 'grid', null, { timeout: 60000, polling: 100 })
     const says = await p.evaluate(() => document.getElementById('m')?.style.display === 'grid' && document.getElementById('m').textContent); if (says) throw Error(says); if ((await home(p) !== p) !== (way === 'worker')) wrong.push('it runs elsewhere')
     const n = await p.evaluate(() => bones.frames), t = Date.now(); let top = 0; await p.mouse.move(480, 270); await p.mouse.down(); await p.mouse.move(560, 280, { steps: 5 }); await p.mouse.up()
     for (const k of ['Enter', 'KeyD', 'Space', 'KeyW', 'KeyE', 'KeyF', 'KeyW', 'KeyD']) { await p.keyboard.down(k); await p.waitForTimeout(500); await p.keyboard.up(k); top = Math.max(top, await loud(p)) }
