@@ -1,0 +1,147 @@
+namespace gputest
+
+// Light weighed on the tile (`gfx.Post.fine_edges`) must show what plain light shows, and in the first picture already.
+
+const COVER_VS: str = "@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return vec4f(vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 0.5, 1); }\n"
+/// Paints over the whole scene. `fs` is WGSL that defines the fragment entry point `fs`.
+fn over(f: gfx.Frame, fs: str, blend: rhi.Blend, cover: bool) -> rhi.Pipeline needs { rhi.Host } {
+    let s = rhi.shader("${gfx.PRELUDE}$COVER_VS$fs")
+    rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [f.layout], cull: .None, depth_format: gfx.DEPTH, depth_write: false, depth_cmp: .Always, samples: gfx.SAMPLES, alpha_to_coverage: cover, targets: [rhi.Target { format: gfx.HDR, blend }] })
+}
+/// What one picture has besides its batch: made while it is drawn, or before.
+struct Extra { solid: str = "", early: Vec<rhi.Pipeline> = [], late: Vec<rhi.Pipeline> = [], effect: i32 = -1 }
+fn one(mut f: gfx.Frame, mut b: gfx.Batch, env: gfx.Environment, x: Extra) -> Vec<u8> needs { rhi.Host } {
+    b.upload()
+    f.begin(SIDE, SIDE, 0.0, gfx.Camera { eye: math.Vec3.new(0.0, 0.0, 4.0) }, env, [])
+    let c = rhi.Cmd.new()
+    f.begin_opaque(mut c)
+    b.draw(mut c)
+    for p in x.early {
+        c.pipeline(p)
+        c.draw(3, 1)
+    }
+    if x.solid != "" {
+        c.pipeline(over(f, x.solid, .None, false))
+        c.draw(3, 1)
+    }
+    c.end()
+    f.begin_late(mut c)
+    for p in x.late {
+        c.pipeline(p)
+        c.draw(3, 1)
+    }
+    c.end()
+    if x.effect >= 0 { f.set_effect(x.effect.to_u32(), true, math.Vec4.splat(0.0)) }
+    f.finish(mut c)
+    assert c.submit()
+    assert rhi.take_error() == ""
+    rhi.read_pixels(rhi.SCREEN, SIDE, SIDE, true)
+}
+fn near(a: [u8], b: [u8], most: i32) -> bool needs { rhi.Host } {
+    let (p, q) = (middle(a), middle(b))
+    let off = std.num.max(std.num.max((p.r - q.r).abs(), (p.g - q.g).abs()), (p.b - q.b).abs())
+    if off > most { rhi.Host.say("${p.r} ${p.g} ${p.b} beside ${q.r} ${q.g} ${q.b}") }
+    off <= most
+}
+fn glow_box(mut f: gfx.Frame) -> gfx.Batch needs { rhi.Host } {
+    let b = gfx.Batch.new(f)
+    b.push(b.add_mesh(geo.box(math.Vec3.ONE), glowing(math.Vec3.new(1.6, 1.2, 0.5))), math.Mat4.IDENTITY)
+    b
+}
+
+test "weighed light is as bright as plain light, in the first picture too" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        for auto in [0.0f32, 1.0] { for exposure in [0.5f32, 2.0] {
+            let seen: Vec<Vec<u8>> = []
+            for fine in [false, true] {
+                let f = plain()
+                f.post.fine_edges = fine
+                f.post.auto_exposure = auto
+                let b = glow_box(mut f)
+                for _i in 0..3u32 { seen.push(one(mut f, mut b, gfx.Environment { exposure, ..dim() }, Extra {})) }
+            }
+            for i in 0..3u64 { assert near(seen[i], seen[i + 3], 2) }
+            assert auto > 0.0 || near(seen[3], seen[5], 1)
+        } }
+    }
+}
+test "an effect switched on between begin and finish finds plain light" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = glow_box(mut f)
+        let id = f.add_effect("fn effect(uv: vec2f, color: vec3f) -> vec3f { return color; }", true)
+        f.set_effect(id, false, math.Vec4.splat(0.0))
+        let before = one(mut f, mut b, dim(), Extra {})
+        assert near(one(mut f, mut b, dim(), Extra { effect: id.to_i32() }), before, 1)
+        assert near(one(mut f, mut b, dim(), Extra { effect: id.to_i32() }), before, 1)
+    }
+}
+test "smoke before leaves is as bright as before a wall" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        for fine in [false, true] {
+            let f = plain()
+            f.post.fine_edges = fine
+            let b = gfx.Batch.new(f)
+            let env = gfx.Environment { zenith: math.Vec3.ZERO, horizon: math.Vec3.ZERO, ground: math.Vec3.ZERO, ..dim() }
+            let smoke = over(f, "@fragment fn fs() -> @location(0) vec4f { return vec4f(vec3f(0.3), 0.3); }", .Premul, false)
+            let seen: Vec<Vec<u8>> = []
+            for cover in ["1.0", "0.5"] {
+                let leaf = over(f, "@fragment fn fs() -> @location(0) vec4f { return bones_weigh_cover(vec3f(0), $cover); }", .None, true)
+                let _ = one(mut f, mut b, env, Extra { early: [leaf], late: [smoke] })
+                seen.push(one(mut f, mut b, env, Extra { early: [leaf], late: [smoke] }))
+            }
+            assert middle(seen[0]).r > 60 && near(seen[0], seen[1], 2)
+        }
+    }
+}
+test "a shader that does not weigh its light is right in the picture it first appears in" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        // The second names the function where it does not count: in a comment, and in an entry point that is not drawn with.
+        for own in ["@fragment fn fs() -> @location(0) vec4f { return vec4f(vec3f(0.18), 1); }",
+            "// Like bones_weigh(c).\n@fragment fn other() -> @location(0) vec4f { return bones_weigh(vec3f(0.18)); }\n@fragment fn fs() -> @location(0) vec4f { return vec4f(vec3f(0.18), 1); }"] {
+            for auto in [0.0f32, 1.0] {
+                let f = plain()
+                f.post.auto_exposure = auto
+                let b = glow_box(mut f)
+                let _ = one(mut f, mut b, dim(), Extra {})
+                let first = one(mut f, mut b, dim(), Extra { solid: own.clone() })
+                let second = one(mut f, mut b, dim(), Extra { solid: own.clone() })
+                assert near(first, second, 2)
+            }
+        }
+        assert rhi.caps().plain_scene
+    }
+}
+test "an eye that no longer gives plain light takes up a fixed exposure" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = glow_box(mut f)
+        b.upload()
+        let e = gfx.Eye.new(SIDE, SIDE)
+        e.post = f.post.clone()
+        let seen: Vec<Vec<u8>> = []
+        for i in 0..110u32 {
+            e.light = i < 104
+            f.trade(mut e)
+            f.begin(SIDE, SIDE, i.to_f64() * 0.25, gfx.Camera { eye: math.Vec3.new(0.0, 0.0, 4.0) }, gfx.Environment { exposure: 0.2, ..dim() }, [])
+            let c = rhi.Cmd.new()
+            f.begin_opaque(mut c)
+            b.draw(mut c)
+            c.end()
+            f.begin_late(mut c)
+            c.end()
+            f.finish(mut c)
+            assert c.submit()
+            if i >= 104 { seen.push(rhi.read_pixels(e.picture, SIDE, SIDE, true)) }
+            f.trade(mut e)
+        }
+        assert rhi.take_error() == ""
+        let own = one(mut f, mut b, gfx.Environment { exposure: 0.2, ..dim() }, Extra {})
+        assert near(seen[5], own, 2)
+    }
+}

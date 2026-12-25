@@ -465,10 +465,10 @@ const play = async (wasmUrl, canvas, stopped, page) => {
       if (still && (wait.length || drawn)) { for (const q of apart) wait.push(want(q)) } else { const all = apart.map(q => want(q, true)); if (still && !look && !wait.length) { const c = w.slice(); asides++; Promise.all(all).then(() => { if (!quit) { encode(c); send() } }).catch(e => { if (e !== 0) fail(String(e)) }).then(() => { if (!--asides) for (const f of kept.splice(0)) f() }); return } }
       if (wait.length) return Promise.all(wait); if (look) return
       if (w.length) post(E) }
-  // Some pipeline draws into a scene without weighing its light: the mask of its target has bit 256.
-  let plain = 0; const masked = m => { if (m & 256) plain = 1; return m & 15 }
+  // Some pipeline draws into a scene without weighing its light: the mask of its target has bit 256. Bit 512: it leaves its cover in alpha.
+  let plain = 0, covers = 0; const masked = m => { if (m & 256) plain = 1; if (m & 512) covers = 1; return m & 15 }
   const gpu = {
-    caps: (p, n) => { const L = D.limits, v = [1, +ts, L.maxTextureDimension2D, L.maxStorageBuffersPerShaderStage, Math.min(L.maxStorageBufferBindingSize, 0xffffffff), L.minUniformBufferOffsetAlignment, L.maxComputeInvocationsPerWorkgroup, +D.features.has('float32-filterable'), +D.features.has('texture-compression-bc'), L.maxStorageTexturesPerShaderStage, L.maxSampledTexturesPerShaderStage, L.maxColorAttachments, 0, +D.features.has('texture-compression-astc'), +D.features.has('texture-compression-etc2'), +!!D.webgl, plain]; u32(p, n).set(v.slice(0, n)); return v.length },
+    caps: (p, n) => { const L = D.limits, v = [1, +ts, L.maxTextureDimension2D, L.maxStorageBuffersPerShaderStage, Math.min(L.maxStorageBufferBindingSize, 0xffffffff), L.minUniformBufferOffsetAlignment, L.maxComputeInvocationsPerWorkgroup, +D.features.has('float32-filterable'), +D.features.has('texture-compression-bc'), L.maxStorageTexturesPerShaderStage, L.maxSampledTexturesPerShaderStage, L.maxColorAttachments, 0, +D.features.has('texture-compression-astc'), +D.features.has('texture-compression-etc2'), +!!D.webgl, plain, covers]; u32(p, n).set(v.slice(0, n)); return v.length },
     error: (p, n) => { const k = out(errs, p, n); errs = ''; return k }, error_count: () => errCount, note: () => 0,
     buffer: (size, usage) => (made = true, rush(), put(BUF, born(D.createBuffer({ size: ((size >>> 0) + 3) & ~3, usage })))),
     write_buffer: (b, o, p, n) => writeBuf(b, o, u8(p, n)), write_buffer_f32: (b, o, p, n) => writeBuf(b, o, u8(p, n * 4)), write_buffer_u32: (b, o, p, n) => writeBuf(b, o, u8(p, n * 4)),
