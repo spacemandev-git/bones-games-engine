@@ -87,7 +87,8 @@ export async function open(canvas) {
       // The question waits for the graphics card, so it is asked once for each set of formats.
       const like = all.map(v => v ? v.t.format + (v.t.many ?? '') : '-').join(); if (!whole.has(like)) { whole.add(like); const s = gl.checkFramebufferStatus(G.FRAMEBUFFER); if (s !== G.FRAMEBUFFER_COMPLETE) fail(`WebGL2 cannot draw into ${all.filter(Boolean).map(v => v.t.format).join(', ')} (${s})`) } }
     gl.bindFramebuffer(G.FRAMEBUFFER, x.f); return x.f }
-  const blit = (from, to, [x0, y0, x1, y1], [u0, v0, u1, v1], depth) => { gl.bindFramebuffer(G.READ_FRAMEBUFFER, from); gl.bindFramebuffer(G.DRAW_FRAMEBUFFER, to); gl.disable(G.SCISSOR_TEST); gl.blitFramebuffer(x0, y0, x1, y1, u0, v0, u1, v1, depth ? G.DEPTH_BUFFER_BIT : G.COLOR_BUFFER_BIT, G.NEAREST) }
+  // Chrome on a Mac forgets that the canvas is drawn into when it changes its size, says nothing, and the page stays black.
+  const blit = (from, to, [x0, y0, x1, y1], [u0, v0, u1, v1], depth) => { gl.bindFramebuffer(G.READ_FRAMEBUFFER, from); gl.bindFramebuffer(G.DRAW_FRAMEBUFFER, to); if (!to) gl.drawBuffers([G.BACK]); gl.disable(G.SCISSOR_TEST); gl.blitFramebuffer(x0, y0, x1, y1, u0, v0, u1, v1, depth ? G.DEPTH_BUFFER_BIT : G.COLOR_BUFFER_BIT, G.NEAREST) }
   const only = v => v.t.f[4] === 'd' ? frame([], v) : frame([v], null)
   // The view as a texture of the kind a shader reads. One layer of an array, or a picture of several samples, is copied first, again whenever it has changed.
   const fit = (v, kind, back) => { const t = v.t; if (!t.many && ((t.t ? t.kind : bind(t)) === kind || (kind === G.TEXTURE_CUBE_MAP && t.cube)) && !(v.layer && kind === G.TEXTURE_2D)) return v
