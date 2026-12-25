@@ -6,7 +6,7 @@ Games run on 64-bit Windows through Vulkan (wgpu-native) and SDL3. This is new a
 | --- | --- | --- | --- |
 | RTX 5080 | Ryzen 7 5800X | NVIDIA 617.42 and 621.47 | Windows 10 22H2, 64 GB |
 
-There is no Bones for Windows to install yet: games are built for it on Linux. Building on Windows itself works for a first game, by hand: see below.
+There is no Bones for Windows to install yet: games are built for it on Linux. Bones can also be built and tested on Windows itself, by hand: see below. Live editing and the tools that play a game do not work there.
 
 ## What a player needs
 
@@ -38,7 +38,7 @@ Settings from the environment work as elsewhere; in PowerShell: `$env:BONES_HEAD
 
 ## Build on Windows itself
 
-Tried with `starter` alone, on a PC without Visual Studio and without administrator rights. Everything is a folder that you unpack:
+Tried on a PC without Visual Studio and without administrator rights. Everything is a folder that you unpack:
 
 - Blood 0.0.22, the Windows archive of its [release](https://github.com/anomalyco/blood/releases). Blood calls its Windows version experimental.
 - Clang, `lld-link` and `wasm-ld`: `clang+llvm-23.1.7-x86_64-pc-windows-msvc.tar.xz` from [LLVM](https://github.com/llvm/llvm-project/releases). The `tar` of Windows 10 cannot open it; we unpacked it on Linux.
@@ -50,24 +50,52 @@ In PowerShell, in a clone made with `git clone -c core.autocrlf=false`:
     $env:Path = "BLOOD\bin;LLVM\bin;NODE;GIT\cmd;GIT\usr\bin;$env:Path"                  # full paths in place of the big words
     $env:INCLUDE = "SDK\crt\include;SDK\sdk\include\ucrt;SDK\sdk\include\um;SDK\sdk\include\shared"
     $env:LIB = "SDK\crt\lib\x86_64;SDK\sdk\lib\ucrt\x86_64;SDK\sdk\lib\um\x86_64"
-    sh tools/fetch-native.sh windows                                                      # wgpu-native and SDL3, 21 s
+    sh tools/fetch-native.sh                                                              # wgpu-native and SDL3, 21 s
     blood pkg fetch
     blood check starter.main
     blood build starter.main --release -o build/starter.exe
-
-For the browser, `sh tools/build-web.sh starter` stops at the linker: Blood gets `tools/wasm-ld.sh` as its linker, and Windows starts programs only, no scripts. With a small
-program in its place, made for this trial and not part of Bones, that starts `sh` with the script, the build went to its end. It has no `game.threads.wasm`, so the game runs on one thread:
-`tools/wasm-ld-threads.sh` did not understand how Blood calls the linker there. We did not open that game in a browser.
+    sh tools/build-web.sh starter                                                         # the same game for browsers
+    sh tools/test.sh                                                                      # the tests, see below
 
 | On the PC above, with 10 of its 16 threads | |
 | --- | --- |
 | `blood pkg fetch` | 25 s |
 | `blood check starter.main`, the first time | 45 s |
 | `blood build starter.main --release`, the first time | 29 s |
-| `sh tools/build-web.sh starter`, with that program, the second time, on 6 threads | 38 s |
+| `sh tools/build-web.sh starter`: the first time, while the tests ran beside it, and the second time | 3 min, 23 s |
 
 Frame 180 of that `starter.exe` is the same picture, bit for bit, as from the program built on Linux.
-There is no `flock` here, so `tools/blood` does not limit how many compilers run at once. The tests and the other tools were not tried.
+There is no `flock` here, so `tools/blood` does not limit how many compilers run at once.
+
+Windows starts programs only, no scripts. For the linker of browser builds `tools/linker.sh` makes a small program that starts the script; for the tests `tools/windows.mjs` lets Node start
+scripts with the shell of Git. Both do nothing on other systems. A browser build has everything there, `game.threads.wasm` for several threads too.
+
+### The tests on Windows
+
+`sh tools/test.sh` runs what Windows can do and names the rest in its last line. **What it names there was left out; it has not passed.** On the PC above, on 24 December 2026, natively on the graphics card with Vulkan:
+
+| What | Result |
+| --- | --- |
+| Tests of packages that draw: 48 of `recipes` `gi_test` `press_test` `fluid_tests`, 161 of `gputest` `vfx_test` `vgeo_test` | all passed |
+| The C host, and the web host in Chrome with WebGPU, with WebGL2 and in a worker | all passed |
+| `check` `lint` `docs` `tools` `graft` `rtc` `relay` `site` `snippets` `workgroup` `list` | all passed |
+| Tests of packages that draw nothing: 1682 had run when this was written | 1661 passed; the other 21 are named below |
+| The rest of those packages, and `web-profile` | not finished when this was written |
+
+Of the 21, 14 belong to the realm server and 2 to `ws`: they are left out now, see below. One takes steps in turn, and its turn comes later. Three of `sky_whales` did not link, and one of `organs` compared a path
+as Unix writes it; these four are mended and pass. Mended too: `size` (browser builds made on Windows lost files that a game names), `font` and `world-data`.
+
+Left out, and why:
+
+| Suites | Why Windows cannot run them |
+| --- | --- |
+| `bare` `hot-art` `library` `make` `mcp` `playtest` `record` `tiers` `world` | They steer a native game through a Unix socket. Games for Windows do not have that door, so `tools/bones` cannot play, watch or test them |
+| `realm` `zones`, and 14 tests of the package `realm` | The realm server does not run on Windows, see below |
+| 2 tests of the package `ws` | When a connection is reset, Windows throws away what arrived and was not read yet; Unix still hands it out. A server on Windows (`tools/relay`) may so miss the last words of somebody whose connection breaks. Those who close it in order are heard to the end |
+| `net` | Its test is made of `fork` and signals. The suites `relay` and `rtc`, which use the same sockets, do run |
+
+Smaller pieces inside suites that do run: the C tests of the native host leave out 5 of 35 cases (`fork`, links between files, that same socket, functions that the SDL3 of Windows does not
+hand out), and the test of the plugin does not try a checkout of somebody else, for links to files need special rights there.
 
 ## What was tried
 
@@ -108,11 +136,18 @@ Whole frames at 1920x1080 without a window, so without waiting for the screen; 6
 
 The first start of `dogfight` took 40 s, the next one 2 s: the driver compiles its shaders once and keeps them.
 
-## Direct3D 12
+## Direct3D 12 does not work
 
-`BONES_BACKEND=dx12` starts a game on Direct3D 12, only to try it: the two games tried there showed no picture. wgpu-native hands the shaders to the
-old compiler that comes with Windows, which refuses some of the engine's compute shaders (`error X3511`,
-`X3500`). `BONES_BACKEND=vulkan` is the normal way; both settings name the card and its driver at the start.
+Vulkan is the default, and the way to play. `BONES_BACKEND=dx12` starts a game on Direct3D 12, only to try it: wgpu-native hands the shaders to the old compiler that comes with Windows, which
+refuses compute shaders of the engine (`error X3511`, `X3500`). Of the five demos of the web
+site only the one in 2D, `show_sprites`, looked right there on 24 December 2026, and it too reported the error. In `show_isle` the hero and most of the village are missing, `dogfight` has a black sky and
+black land, `show_worlds` loses its people. On Vulkan all five look right.
+`BONES_BACKEND`, also as `vulkan`, names the card and its driver at the start.
+
+## The realm server does not run on Windows
+
+A server for many players (`engine/realm`, `market_server`) needs Linux or macOS. It waits for the signals of Unix, which Blood does not have on Windows (`signal unsupported on Windows`). It also
+refuses a folder or a key that others on the machine can read, and Windows does not have the rights it asks for (`chmod 700`), so it refuses its own fresh folder too.
 
 ## Not tried
 
@@ -120,7 +155,6 @@ old compiler that comes with Windows, which refuses some of the engine's compute
 - What Windows says when the Visual C++ runtime is missing.
 - Gamepads, several screens, and what a loudspeaker sounds like: the sound output of the PC opened (WASAPI, 48000 Hz) and played silence at the right pace.
 - The default folder for saves.
-- A server for many. `market_server` stops at its start with `signal unsupported on Windows`: `realm` waits for the signals of the system, which Blood does not have there.
 - Cards from AMD and Intel, laptops with two cards, and Windows 11.
 - Playing between two computers.
-- On Windows itself: the tests, `tools/pack.sh`, `tools/dev.sh`, `tools/bones` and live editing.
+- On Windows itself: `tools/pack.sh`, `tools/dev.sh` and live editing.
