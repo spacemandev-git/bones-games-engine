@@ -346,8 +346,10 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   let made = false, short = false, quiet = 0, ahead = 0, lacking = 0, shown = false, coming = false; const soon = () => !shown && (coming || pictures > 0 && lacking <= 6)
   // A pipeline that cannot be made is made once more in the plain way, which reports why. A layout taken from the shader is asked for at once: no waiting there.
   // The parts of a shader between //#NAME and //#end are left out until `part` asks for NAME; then a pipeline of shaders that have it is made again when it is next used.
+  // Each mark stands alone on its line, and a name without an //#end before the next name is a comment like any other: `//#region`, `//#ffcc00`.
+  const parts = code => { const l = []; let open = null; for (const m of code.matchAll(/^[ \t]*\/\/#([a-z]+)[ \t]*\r?$/gm)) if (m[1] === 'end') { if (open) l.push([open[1], open.index, m.index]); open = null } else if (m[1] !== 'later') open = m; return l }
   const joined = new Set(), wholes = new WeakMap(); let asks = 0; const part = name => { if (!joined.has(name)) { joined.add(name); asks++; unpack() } }
-  const cut = code => ({ code: code.replace(/\/\/#(?!(?:end|later)\b)([a-z]+)[^]*?(?=\/\/#end|$)/g, (t, name) => joined.has(name) ? t : t.replace(/[^\n]/g, ' ')) })
+  const cut = (code, all = parts(code)) => { let t = '', at = 0; for (const [name, a, z] of all) if (!joined.has(name)) { t += code.slice(at, a) + code.slice(a, z).replace(/[^\n]/g, ' '); at = z } return { code: t + code.slice(at) } }
   // Firefox on Windows (tried with 162) forgets the first instance where a vertex shader hands on, as a whole, the struct that brought `instance_index`: every
   // model then stands at the places of the first ones, without an error. An index written into the shader's own copy once more is right. In one line, so that messages keep theirs.
   const counted = code => { for (const [, S, inside] of code.matchAll(/\bstruct\s+(\w+)\s*\{([^}]*@builtin\((?:instance|vertex)_index\)[^}]*)\}/g)) { const own = [...inside.matchAll(/@builtin\((?:instance|vertex)_index\)\s*(\w+)/g)]
@@ -356,7 +358,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   // and what is drawn with one before is left out, until all marked ones of that shader are there:
   // plants fill the depth with one and are lit with another. Not where making them holds up the page all the same, and not with BONES_WHOLE=1, for pictures to compare.
   const laters = new WeakMap(), later = s => { const l = s && laters.get(s.module); return l && (!l.names[0] || l.names.includes(s.entryPoint)) ? l.pipes : null }
-  const module = code => { if (!D.webgl) code = counted(code); const names = [...new Set(Array.from(code.matchAll(/\/\/#(?!(?:end|later)\b)([a-z]+)/g), m => m[1]))], has = () => names.filter(n => joined.has(n)).join(), m = cut(code), first = has(), l = /^\/\/#later(.*)$/m.exec(code); if (first !== names.join()) wholes.set(m, { code, has, first }); if (l) laters.set(m, { names: l[1].trim().split(/\s+/), pipes: [] }); return m }
+  const module = code => { if (!D.webgl) code = counted(code); const all = parts(code), names = [...new Set(all.map(p => p[0]))], has = () => names.filter(n => joined.has(n)).join(), m = cut(code, all), first = has(), l = /^\/\/#later(.*)$/m.exec(code); if (first !== names.join()) wholes.set(m, { code, has, first }); if (l) laters.set(m, { names: l[1].trim().split(/\s+/), pipes: [] }); return m }
   // Browsers read a shader when its module is made, one after the other, and a game brings a megabyte of them. So each is made with its first pipeline.
   const read = m => m.made ??= D.createShaderModule({ code: m.code }), real = d => { const e = { ...d }; for (const k of ['vertex', 'fragment', 'compute']) if (d[k]) e[k] = { ...d[k], module: read(d[k].module) }; return e }
   const whole = s => { const w = wholes.get(s.module), has = w?.has(); if (!w || has === w.first) return s; if (w.with !== has) { w.with = has; w.module = cut(w.code); if (laters.has(s.module)) laters.set(w.module, laters.get(s.module)) } return { ...s, module: w.module } }
