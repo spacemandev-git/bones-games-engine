@@ -108,6 +108,8 @@ swap('tools/fetch-native.sh', ['builds pinned SDL3 as static libraries under eng
   ['rm -rf sdl3/windows; mkdir -p sdl3/windows/lib;', 'rm -rf "$sdl/windows"; mkdir -p "$sdl/windows/lib";'], ['/include" sdl3/windows/;', '/include" "$sdl/windows/";'], ['SDL3.lib" sdl3/windows/lib/', 'SDL3.lib" "$sdl/windows/lib/"'], ['="$PWD/sdl3/$d"', '="$sdl/$d"'], ['ready in third_party/sdl3', 'ready in engine/plat/third_party/sdl3'], ['ready in third_party/wgpu', 'ready in engine/rhi/third_party/wgpu'])
 // The lists of files of the suites. The runner itself goes by package.blood.
 swap('tools/test/suite.mjs', ["'engine/app', 'engine/rhi', 'games", "'engine/app', 'engine/input', 'engine/plat', 'engine/rhi', 'games"], ["web = ['engine/rhi/',", "web = ['engine/plat/', 'engine/rhi/',"])
+swap('tools/test/rules.mjs', ['`cast` is named', '`figure` is named'], ['`figure`: the part of `cast` that needs no graphics card, once it has a package of its own. The cases keep their names.', '`figure` holds these cases; their names begin with `cast.` all the same.'])
+swap('AGENTS.md', ['`cast` by name, `all`', '`figure` by name, `all`'])
 swap('tools/test/suites/net.mjs', ["of: ['engine/rhi'", "of: ['engine/plat'"])
 for (const n of ['host', 'web-host']) swap(`tools/test/suites/${n}.mjs`, ["of: ['engine/rhi'", "of: ['engine/plat', 'engine/rhi'"])
 swap('tools/test/suites/tiers.mjs', ["of: ['engine/app',", "of: ['engine/app', 'engine/input',"])
