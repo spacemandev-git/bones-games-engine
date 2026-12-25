@@ -76,7 +76,7 @@ test('every call, type and field that a plan can name exists and takes as many a
       if (!fn) { if (isPkg && path.length === 3 && find(path.slice(0, 2).join('.'))?.body.concat(find(path.slice(0, 2).join('.')).sig).includes(path[2])) continue; wrong.add(m[1]); continue }
       if (m[2] === '{' && args) for (const f of parts(args)) { const name = /^\w+/.exec(f)?.[0]; if (name && !/^\.\./.test(f) && !new RegExp(`\\b${name}:`).test(fn.body + fn.sig)) wrong.add(`${m[1]} has no field ${name}`) }
       if (m[2] === '(' && fn.kind === 'fn' && args !== '..') {
-        const wants = parts(inside(fn.sig, fn.sig.indexOf('(')) ?? ''), least = wants.filter(p => !/ = /.test(p)).length - own, n = parts(args).length + /^\s*\{/.test(code.slice(m.index + m[0].length + args.length + 1))
+        const wants = parts((inside(fn.sig, fn.sig.indexOf('(')) ?? '').replace(/\|[^|]*\|/g, '')), least = wants.filter(p => !/ = /.test(p)).length - own, n = parts(args).length + /^\s*\{/.test(code.slice(m.index + m[0].length + args.length + 1))
         if (n < least || n > wants.length - own) wrong.add(`${m[1]}(${args}) wants ${fn.sig}`)
       }
     }

@@ -14,7 +14,11 @@ Stop games with the version that started them before upgrading. Cleanup leaves o
 
 ## From a description
 
-`tools/bones guide --idea "a forgiving platformer with heavy hits but no shake"` gives a starter suggestion, matching techniques, engine calls and a check for each.
+`tools/bones guide "two pirates look for gold on an island, with my brother online"` turns a game idea in anybody's words into a plan of at most 2,500 characters:
+the starter to take, the player, the camera, the screens, the sound, the calls for each thing the idea asks for, what the engine has nothing ready for, the order of work, and what to read next.
+It uses word lists in the tool, no model and no network; words that it does not know are named. `--idea "..."` does the same.
+An idea that speaks only of feel or light, such as `--idea "coyote time, no shake"`, gives the matching techniques with a check for each.
+A question or a single thing (`tools/bones guide how do I make a door`) gives the calls for it alone. Titles of recipes and names of techniques work as topics.
 `tools/bones guide gameplay --short` lists the techniques. The same `idea` argument works over MCP for `guide` and `new`.
 The offline phrase list lives in [the Bones skill](../skills/bones/references/gameplay.md). Use the player's intent to resolve ambiguity or missing matches.
 

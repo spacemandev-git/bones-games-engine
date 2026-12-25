@@ -27,7 +27,7 @@ export const guide = {
       // Words about feel or light alone ask for techniques, not for a whole game.
       const p = plan(a.idea); return a.short || (p.hits.length || p.omit.length) && !p.kind && !speaks(a.idea) ? { text: advice(p, a.short) } : planned(a.idea, p)
     }
-    const all = topics(), names = packages().filter(p => /^(engine|organs)\//.test(p)).map(p => p.replace(/^\w+\//, '')); if (!a.topic) return { text: 'topics\n' + Object.entries(all).map(([k, t]) => `  ${k}: ${t.about}`).join('\n') + '\npackages\n' + names.map(n => `  ${n}: ${summary('engine/' + n).slice(0, 110)}`).join('\n') }
+    const all = topics(), names = packages().filter(p => /^(engine|organs)\//.test(p)).map(p => p.replace(/^\w+\//, '')); if (!a.topic) return { text: 'topics\n' + Object.entries(all).map(([k, t]) => `  ${k}: ${t.about}`).join('\n') + '\npackages\n' + names.map(n => `  ${n}: ${summary('engine/' + n).slice(0, 110)}`).join('\n') + '\nor a game idea in your own words, for a plan: bones guide "two pirates look for gold on an island"' }
     const q = a.topic.trim().toLowerCase(), key = all[q] ? q : SAME[q], t = all[key]
     if (key === 'gameplay') return { text: t.text + '\n\n' + advice({ hits: techniques(), omit: [] }, a.short) }
     if (t) return { text: [`${key}\n${t.text}`, ...(a.short ? [] : t.packages.map(readme))].filter(Boolean).join('\n\n') }
