@@ -54,6 +54,12 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - Blood 0.0.22 refuses to read a `priv` field of another package (`sealed_field_read`), which it let pass before. If your game does, call the function that package has for it, or keep the value yourself. No public field of Bones changed.
 
 ### Faster
+- On Apple GPUs a frame no longer waits until the one before is quite finished: what its last passes read (`gfx` look, `ui`) travels with the frame. `rhi.Relay` does the same for passes of your own.
+- `gfx.Post.weighed`, with `bones_weigh` in the scene's shaders: the fine edges before a bright sky without writing all samples to memory first. `Frame.skip_late` leaves out a mean that nobody reads.
+- `gfx`: exposure is metered only while it follows the picture or has some way to go, local exposure only where it is on, and lights are sorted into cells only while there are any.
+- In a browser the GPU timers run a dozen times a second instead of in every frame: a frame with timers cannot overlap with the one before it, which took half a millisecond of four in `show_isle` (M4).
+- `gfx.shared_corners` finds the corners that the triangles of a shape of your own share, for the picture and, where far fewer count, for shadows.
+- `show_isle`: a fifth less for the graphics card with the same picture (see its README); its shaders carry snow and northern lights only once a mod asks for them.
 - `mixer`: rooms and buses in which nothing sounds rest, and the reverb and the notes of a song take less. A song of its own takes 0.04 instead of 0.24 ms a frame on Linux, eight engines 0.11 instead of 0.33; in `show_sprites` in a browser all sound takes 0.13 instead of 0.28. What is heard is the same.
 - `sprite`: an `Actor` looks first where its clip was the last time. With a dozen clips in a look, a tick and its sprite take 16 instead of 38 ns in Chromium.
 - `sprite`, `art`: the layers of a map are put once and stay on the graphics card until they change or the camera has gone a quarter of the view, without a change in your game: 0.06 instead of 0.73 ms a frame in Chromium for 16,000 tiles in view. `Batch.begin_still` and `end_still` do the same for other large parts of a picture. **If your 2D game goes back in time with `agent.rewind`**, also take the painter from the game as it was: `g.paint = now.paint`.
