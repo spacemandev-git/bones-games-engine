@@ -43,7 +43,7 @@ if c.state() == .Open { let _ = c.send(data) }
 - IPv6 on the server's side. The client takes both.
 - Many UDP packets in one call to the system. Tried with Linux's `sendmmsg` and `recvmmsg`, 64 at a time over loopback, load average 50 to 60: 1,046 ns
   a packet instead of 1,078 to send, 174 instead of 179 to receive. The system's work for each packet is what costs, so they go out one by one on several threads.
-- Windows compiles and is untried. macOS passes all tests here and carried 300 players of `realm`; how it does with thousands nobody has measured. There one thread sends all datagrams, because the system refuses the others while one sends through the same socket.
+- Windows passes all tests but two: whoever resets a connection there is not always heard to the end (docs/WINDOWS.md). macOS passes all tests here and carried 300 players of `realm`; how it does with thousands nobody has measured. There one thread sends all datagrams, because the system refuses the others while one sends through the same socket.
 
 ## Limits
 Each has a test that reaches it: `hostile_tests.blood`, `socket_tests.blood`, `rfc_tests.blood`, and `tools/test/relay.mjs` for the last. The names are fields of `ServerDesc`.
