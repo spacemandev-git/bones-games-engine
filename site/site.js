@@ -252,7 +252,9 @@ all('.copy').forEach(c => { const b = $('button', c), t = $('code', c).textConte
           if (n > 3) { first = seenAt = now; seen = n; inset(); hush(); return }
           if (p.got > got) { got = p.got; gotAt = now }
           if (!p.whole) { bar.value = got; told = say.textContent = `Loading ${name}: ${mb(got)} of ${mb(bytes)} MB`; if (now - gotAt > 10000) offer.hidden = false; if (now - gotAt > 30000) roll('The demo did not arrive, so here is a film of it.', true); return }
-          loaded ??= now; bar.removeAttribute('value'); tell(`Starting ${name}. The first start takes a few seconds.`)
+          // A bar without a value moves, and at every step of it Firefox asks the game's worker for a copy of its canvas: no time is left there to start the game.
+          if (CSS.supports('-moz-appearance', 'none')) bar.value = bar.max; else bar.removeAttribute('value')
+          loaded ??= now; tell(`Starting ${name}. The first start takes a few seconds.`)
           if (now - loaded > 8000) { offer.hidden = false; tell(p.busy() ? LONG : 'This is taking long.') } if (now - loaded > (p.busy() ? 120000 : 45000)) roll('The demo did not start here, so here is a film of it.', true)
           return
         }
