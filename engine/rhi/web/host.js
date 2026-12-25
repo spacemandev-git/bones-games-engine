@@ -388,7 +388,9 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   let patience = false, stood = 0; setTimeout(() => { patience = true; fill() }, 2000)
   const rest = () => { if (!chrome()) return extra.shift() ?? aside.shift() ?? spare.shift() ?? idle.shift(); if (lacking) return; if (extra.length && (shown || !starting || patience)) return extra.shift()
     if ((shown || !starting) && performance.now() - stood > 700 || patience && !shown && aside.length) return making < 4 && (aside.shift() ?? spare.shift()) || !starting && making < 2 && idle.shift() }
-  const fill = () => { while (chrome() || making < crew + (performance.now() - seen) / 25) { const q = first.shift() ?? rest(); if (!q) return; q.start?.() } }
+  // On a Mac Chrome gets ten at a time: 47 at once held up the screen for as long as 2.5 s, ten for 0.6 s, and the whole picture came just as soon.
+  const most = navigator.userAgentData?.platform === 'macOS' ? 10 : Infinity
+  const fill = () => { while (chrome() ? making < most : making < crew + (performance.now() - seen) / 25) { const q = first.shift() ?? rest(); if (!q) return; q.start?.() } }
   // A game that asks for its pipelines and then builds its world in the same frame leaves the graphics card idle for seconds. After a tenth of one Chrome gets
   // the others all the same. It would keep them to itself until the frame ends, if nothing were submitted.
   const rush = () => { if (!chrome()) return fill(); if (!starting || !spare.length && !extra.length && !aside.length || performance.now() - seen < 100) return; for (const q of [...extra.splice(0), ...aside.splice(0), ...spare.splice(0)]) q.start?.(); Q.submit([]) }
