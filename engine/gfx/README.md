@@ -172,6 +172,10 @@ On a plain M4 with yardstick passes in the same program, lighting a full screen 
 
 These older figures are from a loaded M4. Extra load: 300,000 placed instances cost 0.3 + 1.7 ms in the shadow passes. 100,000 instances pushed every frame cost 5.4 ms of CPU in all and 3.4 + 3.7 ms in the shadow passes. 4000 lights in one courtyard take 1.3 ms to sort and 32 ms (loaded) to shade. CPU without extras: about 1 ms a frame.
 
+**A draw call against triangles** (`DRAW_WORTH`), natively on a DGX Spark (GB10), five runs each: 4000 more draw calls a frame took 0.39 ms of the processor and 0.03 ms of the GPU, 4 million more triangles 0.30 ms of the GPU. So a call is worth about 1400 triangles there. On a plain M4 `show_isle` won 0.81 ms by 690,000 triangles fewer, about 1.2 ns each; what a call costs there is not measured. In Chrome on the Spark a call more took about 0.8 µs of the page thread.
+
+In Chrome a pass that repeats word for word is replayed from a bundle (see [rhi](../rhi/README.md)). While the camera stands, that is so as before. While it turns, the parts in view change nearly every frame, and more calls are written anew: `start_first` 199 a frame instead of 26, the page thread 1.28 instead of 1.14 ms, the GPU 2.03 instead of 2.14 ms; `start_top` 1.46 and 1.38 ms of the page.
+
 ## Labels and motion
 
 Matching 10,000 unkeyed instances of the same model took 0.39 ms on an Apple M4 with Blood 0.0.20 in release mode. This is the median of 16 runs after two warmups with unchanged positions and draw order. It covers CPU matching alone.
