@@ -5,7 +5,7 @@ A finished landscape from a few settings: a valley with a path, trees, grass, fl
 ```blood
 let world = stage.Stage.new(stage.Scene { path: [(0.0, 60.0), (4.0, 0.0), (-6.0, -80.0)], hills: 5.0 })   // once
 let hero = stage.Hero.new(mut world, "ranger", cast.Options { colours: [("cloak", red)] }, 0.0, 9.0, 0.0)
-let lamp = world.build(LAMP_TEXT, "lit=1")       // a model from a text recipe (`model`)
+let lamp = world.build(LAMP_TEXT, "lit=1")       // a model from a text recipe (`model`); a third argument holds the files that it uses or prints
 let sparks = world.effect(SPARKS_TEXT)           // an effect from a text recipe (`vfx`)
 
 // Each frame

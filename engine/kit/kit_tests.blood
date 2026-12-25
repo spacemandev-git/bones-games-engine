@@ -437,3 +437,52 @@ test "every material of a wreck cracks, breaks and lands with a sound of its own
     // Ten times the blow is louder, never beyond full.
     assert loudness(100.0) < loudness(1000.0) * 0.6 && loudness(1000000.0) == 1.0
 }
+
+/// Lets a scene ask for files until it wants no more, as `Level.fetch` does, and gives the level and the scene.
+fn arrived(text: str, all: [model.File]) -> (Level, scene.Flat) {
+    let l = Level { world: phys.World.new(), schemas: schemas(), file: scene.Watch.new(""), path: "", places: nav.World.new(), crowd: nav.Crowd.new(), search: nav.Search.new() }
+    let d = scene.parse(text, l.schemas)
+    assert d.problems.is_empty()
+    let f = d.flatten(l.schemas)
+    for _ in 0..20 {
+        let more = l.recipe_wants(f)
+        if more.is_empty() { break }
+        for n in more {
+            assert !l.has(n)
+            let bytes: Vec<u8> = []
+            for q in all { if q.name == n { bytes = q.bytes.clone() } }
+            l.assets.push(Asset { name: n.clone(), ticket: 0, state: if bytes.is_empty() { 2 } else { 1 }, bytes })
+        }
+    }
+    assert l.recipe_wants(f).is_empty()
+    (l, f)
+}
+fn made_of(l: Level, f: scene.Flat, at: u64) -> str {
+    let .Some(b) = f.items[at].block("model") else { return "no model" }
+    let k = provide { std.tasks.PoolTasks } { model.build_files(b.raw("file").to_owned(), l.recipe_files(b), b.raw("with").to_owned()) catch { model.Bad { text } => return text.clone() } }
+    let v = k.bounds()
+    let side = k.finish(model.Bake { ao_rays: 0, texture: 0 })
+    "${((v.max.y - v.min.y) * 100.0).round().to_i32()} cm, ${side.textures.len()} pictures"
+}
+test "a scene loads recipes with the pictures that they print and the recipes that they use" {
+    let px = geo.Image { w: 4, h: 4, pixels: Vec.filled(64, 255u8) }
+    let all = [
+        model.File.of("cards/king.txt", "model king\nparam face=\"king.png\"\na: box (0.6,1,0.02) print=face face=front")
+        model.File { name: "cards/king.png", bytes: model.png(px) }
+        model.File { name: "cards/ace.png", bytes: model.png(px) }
+        model.File.of("shield.txt", "model shield\nuse parts/crest.txt\nuse barrel\nparam high=2\nc: crest")
+        model.File.of("parts/crest.txt", "param high=1\nshape crest\n  b: box (0.5,high,0.1) print=\"../cards/king.png\" face=front")
+        model.File.of("library/models/barrel.txt", "model barrel\na: cylinder 0.4 1")
+        model.File.of("plain.txt", "model plain\na: box 0.5")
+    ]
+    let (l, f) = arrived("scene all min=-9,-1,-9 max=9,9,9\nentity a\n  model file=cards/king.txt\nentity b\n  model file=cards/king.txt with=\"face=ace.png\"\nentity c\n  model file=shield.txt with=\"high=3\"\nentity d\n  model file=plain.txt\nentity e\n  model file=lost.txt\n", all)
+    assert made_of(l, f, 0) == "100 cm, 1 pictures"
+    assert made_of(l, f, 1) == "100 cm, 1 pictures"
+    assert made_of(l, f, 2) == "300 cm, 1 pictures"
+    assert made_of(l, f, 3) == "50 cm, 0 pictures"
+    for n in ["cards/king.png", "cards/ace.png", "parts/crest.txt", "library/models/barrel.txt"] { assert !l.bytes(n).is_empty() }
+    assert !l.has("king.png") && !l.has("../cards/king.png")
+    // What is not there is told when the recipe is built.
+    let (l, f) = arrived("scene all min=-9,-1,-9 max=9,9,9\nentity a\n  model file=shield.txt\n", all[3..4])
+    assert made_of(l, f, 0).contains("line 2") && made_of(l, f, 0).contains("parts/crest.txt")
+}

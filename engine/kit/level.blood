@@ -66,7 +66,8 @@ struct Zone { event: str, back: math.Mat4, half: math.Vec3, inside: bool }
 pub struct Goal { pub name: str, pub pos: math.Vec3 }
 /// A file on its way: asked for once, kept when it arrives.
 /// `else_at` are further places to look when it is not there.
-struct Asset { name: str, ticket: u32, state: u32 = 0, bytes: Vec<u8> = [], else_at: Vec<str> = [] }
+/// `quiet`: a recipe asked for it, and what builds the recipe says whether it is missed.
+struct Asset { name: str, ticket: u32, state: u32 = 0, bytes: Vec<u8> = [], else_at: Vec<str> = [], quiet: bool = false }
 /// A model with the shape it has for physics.
 struct Prop { key: str, model: u32, hulls: Vec<geo.Mesh>, box: math.Aabb, coarse: Vec<Coarse> = [] }
 /// A model with fewer triangles, and how many metres away it takes over.
@@ -256,18 +257,34 @@ fn Level.fetch(mut l: Level, k: Kit, d: scene.Doc) -> bool needs { rhi.Plat } {
         }
         a.state = if n < 0 { 2 } else { 1 }
         if n == 0 { app.log("level: ${a.name} cannot be read: it is empty; fetch or export it again") }
-        if n < 0 { app.log("level: ${a.name} is missing") }
+        if n < 0 && !a.quiet { app.log("level: ${a.name} is missing") }
         // An FBX names its pictures, which seldom lie where it says.
         if n > 0 && held.models() && fbx(a.name) { for w in gltf.depends_any(a.name, a.bytes) ?? [] {
             let at = beside(a.name, w)
             sides.push(Asset { name: at, ticket: 0, else_at: [beside(a.name, p) for p in gltf.other_places(a.name, w)] })
         } }
     }
+    // Recipes name others and pictures, and those may name more: asked for when all that is known has come.
+    if all { for n in l.recipe_wants(flat) { sides.push(Asset { name: n.clone(), ticket: 0, quiet: true }) } }
     for q in sides { if !l.has(q.name) {
         all = false
-        l.assets.push(Asset { name: q.name.clone(), ticket: rhi.Plat.file_open(k.path(q.name)), else_at: q.else_at.clone() })
+        l.assets.push(Asset { name: q.name.clone(), ticket: rhi.Plat.file_open(k.path(q.name)), else_at: q.else_at.clone(), quiet: q.quiet })
     } }
     all
+}
+/// The recipe that a block names, with all that it uses and prints. What has not come yet has no bytes.
+fn Level.recipe_files(l: Level, b: scene.Block) -> Vec<model.File> {
+    model.collect(b.raw("file").to_owned(), model.Words {}, [b.raw("with").to_owned()]) { n => model.File { name: n.to_owned(), bytes: l.bytes(n) } }
+}
+/// The files that the recipes of a scene need and nobody has asked for yet.
+fn Level.recipe_wants(l: Level, f: scene.Flat) -> Vec<str> {
+    let (out, seen): (Vec<str>, Vec<str>) = ([], [])
+    for i in f.items { for b in i.blocks {
+        if b.word != "model" || !b.raw("file").ends_with(".txt") || seen.contains(prop_key(b)) { continue }
+        seen.push(prop_key(b))
+        for q in l.recipe_files(b) { if !l.has(q.name) && !out.contains(q.name) { out.push(q.name.clone()) } }
+    } }
+    out
 }
 fn Level.has(l: Level, name: str) -> bool {
     for a in l.assets { if a.name == name { return true } }
@@ -415,7 +432,7 @@ fn Level.load_prop(mut l: Level, mut k: Kit, b: scene.Block) needs { rhi.Host, r
     let bytes = l.bytes(file)
     if bytes.is_empty() { return }
     if file.ends_with(".txt") {
-        let made = try { model.build_text(std.text.from_utf8_slice(bytes) ?? "", b.raw("with").to_owned())? } catch { model.Bad { .. } => {
+        let made = try { model.build_files(file, l.recipe_files(b), b.raw("with").to_owned())? } catch { model.Bad { .. } => {
             app.log("level: $file cannot be built; try: tools/bones model check $file")
             return
         } }
