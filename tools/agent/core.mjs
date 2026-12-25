@@ -27,12 +27,13 @@ export const rel = p => relative(ROOT, p)
 /// Resolves a path from an argument and refuses anything outside `base`, also through symbolic links.
 export function inside(p, base = ROOT, what = 'path') {
   if (typeof p !== 'string' || !p || p.includes('\0')) throw new Refusal(`${what} is empty or malformed`, 'give a path inside the workspace')
-  const full = resolve(ROOT, p), there = f => { try { lstatSync(f); return true } catch { return false } }; let top = full; const tail = []
-  while (!there(top)) { tail.unshift(top.slice(dirname(top).length).replace(/^[/\\]/, '')); top = dirname(top) }
+  const full = resolve(ROOT, p), there = f => { try { lstatSync(f); return true } catch { return false } }; let top = full; const tail = [], out = () => { throw new Refusal(`${what} "${p}" is outside ${rel(base) || 'the workspace'}`, `use a path under ${rel(base) || ROOT}`) }
+  // On Windows a path may begin with a drive that is not there: nothing is above it.
+  while (!there(top)) { if (dirname(top) === top) out(); tail.unshift(top.slice(dirname(top).length).replace(/^[/\\]/, '')); top = dirname(top) }
   // A link to something that does not exist yet would be followed by whoever writes it.
   if (!existsSync(top)) throw new Refusal(`${what} "${p}" goes through a link that leads nowhere`, `remove ${rel(top)}`)
   const real = join(realpathSync(top), ...tail), r = relative(existsSync(base) ? realpathSync(base) : base, real)
-  if (r === '..' || r.startsWith('..' + sep) || isAbsolute(r)) throw new Refusal(`${what} "${p}" is outside ${rel(base) || 'the workspace'}`, `use a path under ${rel(base) || ROOT}`)
+  if (r === '..' || r.startsWith('..' + sep) || isAbsolute(r)) out()
   return real
 }
 /// Where a tool may write a file an assistant names: under build/, with the right ending.
@@ -64,7 +65,7 @@ export function pkg(name) {
 export const hasAgent = g => /name:\s*"(agent|kit)"/.test(readFileSync(join(ROOT, 'games', g, 'package.blood'), 'utf8'))
 
 /// The file names a value may hold: all of it, and its parts, since a game may split a list where it likes ("a.vfx,b.vfx").
-const names = s => [s, ...s.replaceAll(ROOT + sep, '').split(/[\s,;|=]+|:(?!\/\/)/).filter(p => p && !/^[/\\]+$/.test(p))]
+const names = s => [s, ...s.replaceAll(ROOT + sep, '').replaceAll(ROOT + '/', '').split(/[\s,;|=]+|:(?!\/\/)/).filter(p => p && !/^[/\\]+$/.test(p))]
 /// Does a file of the game itself ask for this setting?
 export const reads = (g, name) => readdirSync(join(ROOT, 'games', g), { recursive: true }).some(f => f.endsWith('.blood') && readFileSync(join(ROOT, 'games', g, f), 'utf8').includes(`env("${name}")`))
 /// Settings a caller may pass to a game: only names some source file asks for, so a typo is caught and nothing else gets through.

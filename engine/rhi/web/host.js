@@ -541,11 +541,12 @@ const play = async (wasmUrl, canvas, stopped, page) => {
     try { const p = a?.playEffect ? lt + rt > 0 && a.effects?.includes('trigger-rumble') ? a.playEffect('trigger-rumble', { duration, strongMagnitude: lo, weakMagnitude: hi, leftTrigger: lt, rightTrigger: rt }) : a.playEffect('dual-rumble', { duration, strongMagnitude: lo, weakMagnitude: hi }) : g?.hapticActuators?.[0]?.pulse?.(Math.max(lo, hi), duration); p?.catch?.(() => {}) } catch {} }
   const still = () => { for (let i = 0; i < 8; i++) if (pads[i].now) shake(i, 0, 0, 0, 0, 1) }
   page.on.blur = () => { still(); gone = true }; page.on.focus = () => { gone = false }; page.on.sound = p => { node = p; node.onmessage = e => { Atomics.add(played, 0, e.data) }; if (globalThis.crossOriginIsolated) node.postMessage(played) }; page.on.heard = yes => { heard = yes }
-  const scripted = []; let began = performance.now() // the beat of the screen, from requestAnimationFrame
+  const scripted = []; let taken = false, began = performance.now() // the beat of the screen, from requestAnimationFrame
   const plat = {
     open: (p, n) => { page.title(str(p, n)); return 0 },
     poll: (p, n) => { scripted.length = 0; look(); const k = Math.min(events.length, n / 6 | 0), o = u32(p, n); for (let i = 0; i < k; i++) o.set(events[i], i * 6); events.splice(0, k); return k },
     size: (p, n) => u32(p, n).set([W, H]), canvas: n => { page.cap(n >>> 0); if (!ran) fit() }, now_ms: () => performance.now(), frame_ms: () => began, mark: (k, a, b, p, n) => perf?.mark(k, a, b, str(p, n)),
+    built: () => { const b = taken || starting || making > 0; taken = false; return +b },
     present: () => { due = true; release(true); readTimers() },
     capture_mouse: on => page.capture(!!on), keyboard: on => page.keyboard(on),
     gamepad_set: (i, p, n) => { if (i < 8) scripted[i] = f32(p, n).slice() },
@@ -572,7 +573,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
     file_start: (p, n) => plat.file_open(p, n), file_time: () => -1,
     file_put: (p, n, v, vn) => { if (vn) over.set(str(p, n), u8(v, vn).slice()); else over.delete(str(p, n)) }, dir_list: () => -1,
     dropped: (p, n) => drops.length ? out(drops.shift(), p, n) : -1,
-    file_size: t => files[t]?.n ?? -2, file_read: (t, p, n) => { const f = files[t]; if (!f) return 0; files[t] = null; if (!f.b) return 0; const b = f.b.subarray(0, n >>> 0); u8(p, n).set(b); return b.length },
+    file_size: t => files[t]?.n ?? -2, file_read: (t, p, n) => { const f = files[t]; if (!f) return 0; files[t] = null; if (!f.b) return 0; taken = true; const b = f.b.subarray(0, n >>> 0); u8(p, n).set(b); return b.length },
     file_write: (p, n, d, dn) => { page.save(str(p, n).split('/').pop(), u8(d, dn).slice()); return 0 },
     store_set: (k, kn, p, n) => { try { let s = ''; for (const b of u8(p, n)) s += String.fromCharCode(b); page.keep(str(k, kn), btoa(s)); return 0 } catch { return -1 } },
     store_get: (k, kn, p, n) => { try { const s = page.kept(str(k, kn)); if (s === null) return -1; const b = Uint8Array.from(atob(s), c => c.charCodeAt(0)); if (n >= b.length) u8(p, n).set(b); return b.length } catch { return -1 } },
@@ -582,7 +583,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   }
   // Sockets: WebSocket to servers, WebRTC to other browsers and games. Handles start at 1.
   // `unseen` looks whether a hidden game needs a clock; a line may open long before the game stands, and the page may be hidden long before that.
-  const socks = [], sock = h => socks[h], lined = s => { const h = keep(socks, s); unseen(); return h }; let pen = null, unseen = () => {}, came = unseen
+  const socks = [], shut = new Map, sock = h => socks[h], lined = s => { const h = keep(socks, s); unseen(); return h }; let pen = null, unseen = () => {}, came = unseen
   page.on.drop = (name, bytes) => { over.set(name, bytes); drops.push(name) }
   Object.assign(plat, {
     // Fonts for `ui`: FONTS names the files in fonts/ (tools/build-web.sh fills it in), so that nothing is asked for in vain.
@@ -599,11 +600,17 @@ const play = async (wasmUrl, canvas, stopped, page) => {
     typing_at: (x, y, w, h) => page.typing_at(x, y, w, h),
     languages: (p, n) => { const s = (navigator.languages ?? [navigator.language]).join(','); return out(s, p, n) },
     net_udp: () => -1, net_port: () => 0, net_wait: () => {}, net_nearby: () => 0, net_addresses: () => 0, net_lookup: () => 0, net_random: (p, n) => { u8(p, n).set(crypto.getRandomValues(new Uint8Array(n >>> 0))) },
-    net_ws: (p, n) => { const s = { q: [], state: 0 }; try { s.w = new WebSocket(str(p, n)) } catch { return -1 } s.w.binaryType = 'arraybuffer'; s.w.onopen = () => s.state = 1; s.w.onclose = s.w.onerror = () => s.state = 2; s.w.onmessage = e => { if (typeof e.data !== 'string' && s.q.length < 4096) s.q.push(new Uint8Array(e.data)); came() }; return lined(s) },
+    // Firefox holds back every new WebSocket to an address that failed, for up to a minute. So after a failure a plain request asks first whether anybody is there. Where
+    // that is not allowed, or a proxy answers for a relay that is away, a WebSocket tries by itself, less and less often.
+    net_ws: (p, n) => { const url = str(p, n), s = { q: [], state: 0 }, was = shut.get(url), late = !was || performance.now() >= was.next
+      const dial = asked => { if (s.off) return; const w = s.w = new WebSocket(url), over = () => { if (!s.state) { const wait = Math.min((was?.wait ?? 2700) * 1.5, 75000); shut.set(url, { wait, next: performance.now() + wait, asked: asked || was?.asked }) } s.state = 2 }; w.binaryType = 'arraybuffer'; w.onopen = () => { s.state = 1; shut.delete(url) }; w.onclose = w.onerror = over
+        w.onmessage = e => { if (typeof e.data !== 'string' && s.q.length < 4096) s.q.push(new Uint8Array(e.data)); came() } }
+      if (late) try { dial(false) } catch { return -1 } else if (was.asked) s.state = 2; else { const c = new AbortController, no = () => { s.state = 2 }; setTimeout(() => c.abort(), 4000); s.w = { close: () => { s.off = true; c.abort() } }; fetch(url.replace(/^ws/i, 'http'), { mode: 'no-cors', cache: 'no-store', credentials: 'omit', signal: c.signal }).then(r => r.ok || r.type === 'opaque' ? dial(true) : no()).catch(no) }
+      return lined(s) },
     net_peer: (calls, p, n) => { const s = { q: [], state: 0, places: [] }; s.w = page.peer(calls, str(p, n), (k, v) => { if (k === 'data') { if (s.q.length < 4096) s.q.push(v); came() } else if (k === 'place') s.places.push(v); else s[k] = v }); return s.w ? lined(s) : -1 },
     net_card: (h, p, n) => { const s = sock(h); return s?.card ? out([s.card, ...s.places].join('\n'), p, n) : 0 },
     net_meet: (h, p, n) => { const s = sock(h), t = str(p, n); if (!s?.places || !CARD.test(t.split('\n')[0])) return -1; s.w.meet(t); return 0 },
-    net_state: h => sock(h)?.state ?? 2, net_close: h => { const s = sock(h); if (s) { s.w.close(); socks[h] = null } },
+    net_state: h => sock(h)?.state ?? 2, net_close: h => { const s = sock(h); if (s) { s.w?.close(); socks[h] = null } },
     net_send: (h, _ip, _port, p, n) => { const s = sock(h); if (s?.state !== 1 || (s.places ? s.w.load() > 1 << 16 : s.w.bufferedAmount > 1 << 20)) return -1; try { s.w.send(u8(p, n).slice()) } catch { return -1 } return 0 },
     net_recv: (h, f, fn, p, n) => { const b = sock(h)?.q.shift(); if (!b) return -1; u32(f, fn).fill(0); const k = Math.min(b.length, n >>> 0); u8(p, n).set(b.subarray(0, k)); return k }
   })

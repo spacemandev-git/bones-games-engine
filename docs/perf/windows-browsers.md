@@ -45,7 +45,7 @@ Earlier the same evening Firefox had the machine to itself, with an older build.
 ## Quality
 
 - Every visit reached High, mostly within 4 s, and did not swing. `show_worlds` at a first visit in Chrome and Edge took 35 s: the pause for its shaders 1 s after the first picture
-  passed for slow code, so it went down to 0.54 of the width and climbed back in small steps.
+  passed for slow code, so it went down to 0.54 of the width and climbed back in small steps. Mended since: 3.9 and 4.6 s ([Quality](../PERFORMANCE.md#quality)).
 - Firefox's first visit to `dogfight` ended at 0.7 of the width, after a pause of 575 ms at 56 s, in which the game itself worked for 84 ms.
 - The processor four times slower for 20 s (`show_players` in Edge, on the page's thread, since DevTools cannot slow a worker): High to Low within 4 s, then fewer pixels, 0.42 of the width
   at the lowest, and no swinging. After the slow time it stayed there for 36 s, though a frame needed a quarter of its time, and was back at High after 67 s.

@@ -20,6 +20,9 @@ import { difference } from '../browser.mjs'
 import { tables, lacks } from '../words.mjs'
 import { calm, checkpoints, lostText } from '../playtest.mjs'
 
+// Windows lets everybody make junctions, links from folder to folder, but links to files only with special rights. Elsewhere the word says nothing.
+const WIN = process.platform === 'win32', AWAY = WIN ? tmpdir() : '/etc', link = (to, at) => symlinkSync(to, at, 'junction')
+
 const no = (f, re) => assert.throws(f, e => { assert.ok(e.refusal, `not a refusal: ${e.stack}`); assert.match(e.message, re); return true })
 
 test('each technique is searchable and the named APIs still exist', () => {
@@ -203,11 +206,11 @@ test('a suite that takes long on a busy machine has the time for it', () => {
 test('paths stay inside the workspace', () => {
   for (const p of ['../../etc/passwd', '/etc/passwd', 'build/../../x', '', 'a\0b']) no(() => inside(p), /outside|empty/)
   no(() => output('AGENTS.md', '.png'), /outside build/); no(() => output('engine/x.png', '.png'), /outside build/); no(() => output('build/x.txt', '.png'), /must end in/)
-  const d = join(ROOT, 'build/agent/test-links'); rmSync(d, { recursive: true, force: true }); mkdirSync(d, { recursive: true }); symlinkSync('/etc', join(d, 'out')); no(() => inside('build/agent/test-links/out/passwd'), /outside/); no(() => output('build/agent/test-links/out/new/x.png', '.png'), /outside/); rmSync(d, { recursive: true })
+  const d = join(ROOT, 'build/agent/test-links'); rmSync(d, { recursive: true, force: true }); mkdirSync(d, { recursive: true }); link(AWAY, join(d, 'out')); no(() => inside('build/agent/test-links/out/passwd'), /outside/); no(() => output('build/agent/test-links/out/new/x.png', '.png'), /outside/); rmSync(d, { recursive: true })
   no(() => new Session('../x'), /session name/); no(() => game('demo; rm -rf /'), /there is no game/); no(() => game('../engine/app'), /there is no game/)
 })
 test('a link that leads nowhere is not a way out', () => {
-  const d = join(ROOT, 'build/agent/test-dangle'); rmSync(d, { recursive: true, force: true }); mkdirSync(d, { recursive: true }); symlinkSync('/tmp/bones-not-there.png', join(d, 'x.png'))
+  const d = join(ROOT, 'build/agent/test-dangle'); rmSync(d, { recursive: true, force: true }); mkdirSync(d, { recursive: true }); link('/tmp/bones-not-there.png', join(d, 'x.png'))
   try { no(() => output('build/agent/test-dangle/x.png', '.png'), /leads nowhere/); no(() => inside('build/agent/test-dangle/x.png/y'), /leads nowhere/); assert.ok(output('build/agent/test-dangle/new.png', '.png')) } finally { rmSync(d, { recursive: true, force: true }) }
 })
 test('long waits are cut to what a game takes, bad script files are refused', () => {
@@ -222,12 +225,12 @@ test('only settings the game reads get through', () => {
   for (const k of ['PATH', 'DYLD_INSERT_LIBRARIES', 'LD_PRELOAD', 'NODE_OPTIONS']) no(() => settings('agent_demo', { [k]: 'x' }), /reads no setting/); for (const k of ['BONES_LINK', 'BONES_SAVE', 'BONES_SHOT']) no(() => settings('agent_demo', { [k]: 'x' }), /set by the tools/)
 })
 test('settings cannot name files outside the workspace', () => {
-  const d = join(ROOT, 'build/agent/test-env'); rmSync(d, { recursive: true, force: true }); mkdirSync(d, { recursive: true }); symlinkSync('/etc', join(d, 'out'))
+  const d = join(ROOT, 'build/agent/test-env'); rmSync(d, { recursive: true, force: true }); mkdirSync(d, { recursive: true }); link(AWAY, join(d, 'out'))
   try { for (const p of ['/etc/passwd', '../../x.tape', 'build/../../x', 'build/agent/test-env/out/x']) no(() => settings('agent_demo', { BONES_RECORD: p }), /BONES_RECORD "[^"]*" is outside/) } finally { rmSync(d, { recursive: true, force: true }) }
   assert.deepEqual(settings('agent_demo', { BONES_RECORD: 'build/a.tape' }), { BONES_RECORD: 'build/a.tape' })
 })
 test('no part of a list in a setting names a file outside the workspace', () => {
-  const d = join(ROOT, 'build/agent/test-list'); rmSync(d, { recursive: true, force: true }); mkdirSync(d, { recursive: true }); symlinkSync('/etc', join(d, 'out'))
+  const d = join(ROOT, 'build/agent/test-list'); rmSync(d, { recursive: true, force: true }); mkdirSync(d, { recursive: true }); link(AWAY, join(d, 'out'))
   // Taken as one path, "fire,../../x" stays inside: its first ".." only leaves the folder "fire,..".
   try { for (const p of ['fire,../../x.vfx', 'fire,/etc/passwd', 'fire, /etc/passwd', 'a;../../x', 'a|../../x', 'a\n../../x', 'a=../../x', 'a:/etc/passwd', 'fire,build/agent/test-list/out/x', `${ROOT}/a,/etc/passwd`]) no(() => settings('vfx_demo', { VFX: p }), /the value of VFX "[^"]*" is outside/) } finally { rmSync(d, { recursive: true, force: true }) }
   for (const p of ['fire,build/a.vfx', `${ROOT}/build/a.vfx,${ROOT}/build/b.vfx`, '1.5,-2,3', '0..4 / 2', 'blue fire: slower, and more sparks', 'ws://127.0.0.1:8080/room']) assert.equal(settings('vfx_demo', { VFX: p }).VFX, p)
@@ -239,7 +242,7 @@ test('the plugin starts only a checkout of this user', async () => {
   const d = mkdtempSync(join(tmpdir(), 'bones-plugin-')), run = () => exec('sh', [join(ROOT, '.claude-plugin/mcp.sh')], { env: { CLAUDE_PROJECT_DIR: join(d, 'sub'), BONES_HOME: '' }, timeout: 5000 })
   try {
     mkdirSync(join(d, 'sub')); mkdirSync(join(d, 'tools')); mkdirSync(join(d, 'engine/gfx'), { recursive: true }); writeFileSync(join(d, 'tools/bones'), '#!/bin/sh\necho "started $1"\n', { mode: 0o755 }); assert.equal((await run()).out, 'started mcp\n')
-    if (process.getuid() === 0) return; rmSync(join(d, 'tools/bones')); symlinkSync('/bin/echo', join(d, 'tools/bones')); const r = await run(); assert.equal(r.code, 1); assert.match(r.err, /no engine checkout of yours/)
+    if (WIN || process.getuid() === 0) return; rmSync(join(d, 'tools/bones')); symlinkSync('/bin/echo', join(d, 'tools/bones')); const r = await run(); assert.equal(r.code, 1); assert.match(r.err, /no engine checkout of yours/)
   } finally { rmSync(d, { recursive: true, force: true }) }
 })
 test('arguments are checked against the table', () => {
@@ -300,7 +303,7 @@ test('the small workspace is never made over a folder with something in it', asy
   const at = mkdtempSync(join(tmpdir(), 'bones-ws-')), put = (...f) => { for (const x of f) { mkdirSync(join(at, x, '..'), { recursive: true }); writeFileSync(join(at, x), 'here') } }, all = ['ws/engine/a', 'ws/games/wgsl_lab/a', 'ws/tools/a', 'ws/package.lock', 'other/engine/mine']; put(...all)
   try {
     writeFileSync(join(at, 'ws/tools/small-ws.sh'), readFileSync(join(ROOT, 'tools/small-ws.sh'))); const make = to => exec('sh', ['tools/small-ws.sh', to], { cwd: join(at, 'ws') })
-    symlinkSync(join(at, 'ws'), join(at, 'link')); writeFileSync(join(at, 'ws/workspace.blood'), 'Workspace { toolchain: "1.2.3", members: [] }')
+    link(join(at, 'ws'), join(at, 'link')); writeFileSync(join(at, 'ws/workspace.blood'), 'Workspace { toolchain: "1.2.3", members: [] }')
     for (const [to, why] of [['.', /holds it/], ['..', /holds it/], ['/', /holds it/], ['../link', /holds it/], ['games', /to be copied/], ['engine/new', /to be copied/], ['../other', /not empty/]]) { const r = await make(to); assert.equal(r.code, 1, `${to}: ${r.all}`); assert.match(r.all, why); for (const f of all) assert.equal(readFileSync(join(at, f), 'utf8'), 'here', `${f} after ${to}`) }
     for (let k = 0; k < 2; k++) { const r = await make('build/new'); assert.equal(r.code, 0, r.all); assert.ok(existsSync(join(at, 'ws/build/new/engine/a'))) }
     assert.match(readFileSync(join(at, 'ws/build/new/workspace.blood'), 'utf8'), /toolchain: "1\.2\.3", members: \["engine/, 'the same compiler')
@@ -312,7 +315,7 @@ test('the copy of P-256 is what the tls of the locked Blood has, and a change in
   try {
     for (const d of ['tools', 'engine/p256']) mkdirSync(join(at, d), { recursive: true })
     for (const f of ['package.lock', 'tools/p256.mjs', ...readdirSync(join(ROOT, 'engine/p256')).map(f => `engine/p256/${f}`)]) copy(f)
-    symlinkSync(join(ROOT, '.blood'), join(at, '.blood')); const p = join(at, 'engine/p256/p256.blood'), was = readFileSync(p, 'utf8'), now = was.replace(/(fn p256_fe_add\([^]*?)mont_adc/, '$1mont_sbb'); assert.notEqual(now, was); writeFileSync(p, now)
+    link(join(ROOT, '.blood'), join(at, '.blood')); const p = join(at, 'engine/p256/p256.blood'), was = readFileSync(p, 'utf8'), now = was.replace(/(fn p256_fe_add\([^]*?)mont_adc/, '$1mont_sbb'); assert.notEqual(now, was); writeFileSync(p, now)
     const bad = await exec('node', ['tools/p256.mjs'], { cwd: at }); assert.equal(bad.code, 1); assert.match(bad.all, /engine\/p256\/p256\.blood is not what Blood's tls v[\d.]+ has: `p256_fe_add`\./)
     writeFileSync(p, was); const page = join(at, 'engine/p256/README.md'); writeFileSync(page, readFileSync(page, 'utf8').replace(/(`tls` of Blood )\S+/, '$10.0.1'))
     const old = await exec('node', ['tools/p256.mjs'], { cwd: at }); assert.equal(old.code, 1); assert.match(old.all, /README\.md says that the copy is from Blood 0\.0\.1, but it was compared with/)

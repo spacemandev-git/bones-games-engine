@@ -183,6 +183,16 @@ Two things cost more than the smaller picture saved, so no tier has them by itse
 - **Antialiasing over time** works at the size of the screen: 0.7 ms at 1080p, whatever the scale. Switched on in the middle of a game it also makes every pipeline a second time; Chromium showed nothing for 6.9 s.
 - **Enlarging along edges** reads sixteen pixels for each one: 0.8 ms. `Post.quick` takes 0.03, and pictures of two games side by side showed no loss.
 
+How soon the best quality stands, in seconds after the first picture: Windows 10, RTX 5080, Ryzen 7 5800X, 1920x1080 at 60 Hz, one run each, before and after `app.Quality` learnt what loading looks like.
+
+| | Chrome, first visit | Chrome, second | Edge, first visit | Edge, second |
+| --- | --- | --- | --- | --- |
+| `show_isle` | 1.5, now 1.2 | 1.5, now 0.8 | 1.5, now 1.7 | 1.5, now 0.8 |
+| `show_sprites` | 1.6, now 0.7 | 1.2, now 0.8 | 1.6, now 0.7 | 1.3, now 0.8 |
+| `dogfight` | 3.6, now 3.3 | 1.4, now 2.6 | 33.3, now 1.1 | 3.9, now 1.0 |
+| `show_worlds` | 35.1, now 3.9 | 1.6, now 1.4 | 35.0, now 4.6 | 1.6, now 1.4 |
+| `show_players` | 1.1, now 0.7 | 1.0, now 0.6 | 1.1, now 0.6 | 1.1, now 0.6 |
+
 To see for yourself: `BONES_QUALITY=0 BONES_TIMES=1 BONES_HEADLESS=1 BONES_SIZE=1920x1080 BONES_FRAMES=120 build/GAME`, and in Chromium `tools/build-web.sh GAME`, then `node tools/quality-trial.mjs GAME`.
 In Chromium, `start_third` at 1920x1080 on the same machine, with other pages at work on the graphics card and the processor slowed six times by Chromium's own switch. Other programs took half of the
 processors in the first run and nearly all in the second, so the second shows what the quality does on a machine that is far too slow, not how fast the game is.

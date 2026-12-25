@@ -2,24 +2,28 @@
 // which builds it with the address and undefined-behaviour sanitizers. Each case runs in a process of its own.
 #include <SDL3/SDL.h>
 #include <math.h>
-#include <spawn.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/socket.h>
 #include <sys/stat.h>
+#include <time.h>
+#ifdef _WIN32
+#include "host_windows.h"
+#else
+#include <spawn.h>
+#include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/wait.h>
-#include <time.h>
 #include <unistd.h>
 extern char **environ;
+#endif
 typedef const uint8_t *B;
 int32_t bones_plat_open(B, size_t, uint32_t, uint32_t, uint32_t); void bones_plat_present(void); void bones_plat_size(uint32_t *, size_t); uint32_t bones_plat_poll(uint32_t *, size_t);
 double bones_plat_asset_time(B, size_t); uint32_t bones_plat_asset_start(B, size_t);
 uint32_t bones_plat_file_open(B, size_t), bones_plat_file_start(B, size_t); int32_t bones_plat_file_size(uint32_t); uint32_t bones_plat_file_read(uint32_t, uint8_t *, size_t); double bones_plat_file_time(B, size_t); int32_t bones_plat_file_write(B, size_t, B, size_t); void bones_plat_file_put(B, size_t, B, size_t), bones_plat_file_fence(B, size_t, uint32_t); int32_t bones_plat_dir_list(B, size_t, uint8_t *, size_t), bones_plat_dropped(uint8_t *, size_t);
 int32_t bones_plat_store_set(B, size_t, B, size_t), bones_plat_store_get(B, size_t, uint8_t *, size_t); int32_t bones_plat_link_recv(uint32_t, uint8_t *, size_t); void bones_plat_link_send(B, size_t); void bones_plat_rumble(uint32_t, float, float, uint32_t);
-uint32_t bones_plat_audio_open(void), bones_plat_audio_queued(void); void bones_plat_audio_push(const float *, size_t); double bones_plat_now_ms(void), bones_plat_frame_ms(void);
+uint32_t bones_plat_audio_open(void), bones_plat_audio_queued(void); void bones_plat_audio_push(const float *, size_t); double bones_plat_now_ms(void), bones_plat_frame_ms(void); uint32_t bones_plat_built(void);
 uint32_t bones_gpu_caps(uint32_t *, size_t), bones_gpu_error(uint8_t *, size_t), bones_gpu_error_count(void), bones_gpu_buffer(uint32_t, uint32_t), bones_gpu_texture(const uint32_t *, size_t), bones_gpu_view(const uint32_t *, size_t), bones_gpu_sampler(const uint32_t *, size_t);
 void bones_gpu_write_buffer(uint32_t, uint32_t, B, size_t), bones_gpu_write_texture(uint32_t, const uint32_t *, size_t, B, size_t), bones_gpu_destroy(uint32_t, uint32_t);
 void bones_gpu_more(void), bones_gpu_part(B, size_t); uint32_t bones_gpu_shader(B, size_t), bones_gpu_try_shader(B, size_t); int32_t bones_gpu_shader_state(uint32_t, uint8_t *, size_t); uint32_t bones_gpu_layout(const uint32_t *, size_t), bones_gpu_pipeline_layout(uint32_t, uint32_t), bones_gpu_group(uint32_t, const uint32_t *, size_t);
@@ -49,7 +53,7 @@ static void bad_layouts(void) { open_gpu();
   CHECK(!bones_gpu_layout(WORDS(0, 4, 3, 9, 2, 0)) && errors()); CHECK(!bones_gpu_layout(WORDS(0, 4, 3, 0, 9, 0)) && errors()); CHECK(!bones_gpu_layout(WORDS(0, 4, 5, 0, 9, 3)) && errors()); CHECK(!bones_gpu_layout(WORDS(0, 4, 5, 0, 2, 99)) && errors()); CHECK(!bones_gpu_layout(WORDS(0, 4, 1)) && errors());
   uint32_t l = bones_gpu_layout(WORDS(0, 4, 1, 0, 0, 0)), b = bones_gpu_buffer(16, 128), s = bones_gpu_shader(S(CS)); CHECK(l && b && s && !errors());
   CHECK(!bones_gpu_group(l, WORDS(0, 0)) && errors()); CHECK(!bones_gpu_group(l, WORDS(0, 0, b, 512, 64)) && errors()); CHECK(!bones_gpu_group(l, WORDS(0, 9, b, 0, 0)) && errors()); uint32_t *many = calloc(33 * 5, 4); for (int i = 0; i < 33; i++) many[i * 5 + 2] = b; CHECK(!bones_gpu_group(l, many, 33 * 5) && errors());
-  CHECK(!bones_gpu_compute_pipeline(s, WORDS(l, l, l, l, l, l, l, l), S("main")) && errors()); uint32_t p = bones_gpu_compute_pipeline(s, NULL, 0, S("main")); CHECK(p && !errors());
+  CHECK(!bones_gpu_compute_pipeline(s, WORDS(l, l, l, l, l, l, l, l), S("main")) && errors()); uint32_t p = bones_gpu_compute_pipeline(s, NULL, 0, S("main")); CHECK(p && !errors()); CHECK(bones_plat_built() && !bones_plat_built());
   CHECK(!bones_gpu_pipeline_layout(p, 50) && errors()); CHECK(bones_gpu_pipeline_layout(p, 0) && !errors()); CHECK(!bones_gpu_compute_pipeline(s, NULL, 0, S("nothing")) && errors()); }
 static void bad_pipelines(void) { open_gpu(); uint32_t s = bones_gpu_shader(S(VF)); CHECK(s && !errors());
   uint32_t good[] = { s, s, 0, 0, 0, 0, 0, 0, 0, 0, F(0), 1, 0, 1, 5, 0, 15, 0 }; size_t n = N(good); CHECK(bones_gpu_render_pipeline(good, n, S("vs fs")) && !errors());
@@ -89,6 +93,7 @@ static void odd_sizes(void) { const char *s = getenv("BONES_SIZE"); CHECK(s); CH
 // Everything a game does while it starts, on a machine without a GPU: nothing may crash.
 static void no_gpu(void) { uint8_t o[64]; uint32_t c[12]; float f[32]; uint32_t s = bones_gpu_shader(S(VF)); CHECK(!s); CHECK(!bones_gpu_try_shader(S(VF))); uint32_t b = bones_gpu_buffer(16, 8); CHECK(!b); bones_gpu_write_buffer(b, 0, S("abcd")); CHECK(!bones_gpu_texture(WORDS(2, 4, 4, 1, 1, 1, 3, 6))); bones_gpu_write_texture(0, WORDS(0, 0, 0, 0, 4, 4, 1, 16, 4), S("abcd")); CHECK(!bones_gpu_view(WORDS(0x80000001u, 2, 0, 0, 0, 0, 0, 0))); CHECK(!bones_gpu_sampler(WORDS(0, 0, 0, 1, 1, 1, 0, 1, 0, 0))); CHECK(!bones_gpu_layout(WORDS(0, 4, 1, 0, 0, 0))); CHECK(!bones_gpu_group(0, WORDS(0, 0, b, 0, 0))); CHECK(!bones_gpu_pipeline_layout(0, 0)); CHECK(!bones_gpu_compute_pipeline(0, NULL, 0, S("main")));
   CHECK(!bones_gpu_render_pipeline(WORDS(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 5, 0, 15, 0), S("vs fs"))); CHECK(bones_gpu_submit(WORDS(13, 0, 12)) != 0); CHECK(!bones_gpu_read(0, 0, 4)); CHECK(bones_gpu_read_poll(0, 1, o, 4) == -1); bones_gpu_timings(f, 32); bones_gpu_caps(c, 12); bones_gpu_destroy(1, 0); bones_plat_present(); }
+#ifndef _WIN32 // needs links between files
 // A release: the assets lie beside the program, and the game asks for them as it does in the repository.
 static void released(void) { unsetenv("BONES_ASSETS"); const char *base = SDL_GetBasePath(); CHECK(base); uint8_t o[4096]; char f[1200], in[1200]; snprintf(f, sizeof f, "%sreleased.txt", base); snprintf(in, sizeof in, "%sreleased", base); mkdir(in, 0700); snprintf(in, sizeof in, "%sreleased/b", base);
   CHECK(!bones_plat_file_write(S(f), S("hello")) && !bones_plat_file_write(S(in), S("box"))); static const char *there[] = { "released.txt", "games/any/assets/released.txt" }, *not[] = { "games/any/released.txt", "games//assets/released.txt", "games/a/b/assets/released.txt", "game/any/assets/released.txt", "games/any/assetsreleased.txt", "games/any/assets/none", "games/any/assets", "games/any/assets/" }; uint32_t t;
@@ -101,7 +106,7 @@ static void released(void) { unsetenv("BONES_ASSETS"); const char *base = SDL_Ge
   CHECK(bones_plat_dir_list(S("games/any/assets/released/"), o, sizeof o) > 0); bones_plat_file_fence(S(""), 1); t = bones_plat_file_open(S("games/any/assets/released.txt")); CHECK(bones_plat_file_size(t) == 5); bones_plat_file_read(t, o, 0); bones_plat_file_fence(S(""), 0);
   unlink(out); unlink(in); unlink(f); snprintf(in, sizeof in, "%sreleased", base); rmdir(in); }
 static void files(void) { char dir[] = "/tmp/bones-host-XXXXXX"; CHECK(mkdtemp(dir)); char f[256], none[256]; setenv("BONES_ASSETS", dir, 1); setenv("BONES_SAVE", dir, 1); snprintf(f, sizeof f, "%s/a", dir); snprintf(none, sizeof none, "%s/none", dir); uint8_t o[8] = { 0 };
-  CHECK(!bones_plat_file_write(S(f), S("hello"))); uint32_t t = bones_plat_file_open(S("a")); CHECK(t && bones_plat_file_size(t) == 5 && bones_plat_file_read(t, o, 3) == 3 && !memcmp(o, "hel", 3) && bones_plat_file_size(t) == -2); CHECK(bones_plat_file_time(S("a")) > 0 && bones_plat_file_time(S("none")) == -1);
+  CHECK(!bones_plat_file_write(S(f), S("hello"))); uint32_t t = bones_plat_file_open(S("a")); (void)bones_plat_built(); CHECK(t && bones_plat_file_size(t) == 5 && !bones_plat_built() && bones_plat_file_read(t, o, 3) == 3 && bones_plat_built() && !bones_plat_built() && !memcmp(o, "hel", 3) && bones_plat_file_size(t) == -2); CHECK(bones_plat_file_time(S("a")) > 0 && bones_plat_file_time(S("none")) == -1);
   t = bones_plat_file_open(S("none")); CHECK(bones_plat_file_size(t) == -2); bones_plat_file_read(t, o, 0); t = bones_plat_file_open(S("")); CHECK(bones_plat_file_size(t) == -2); bones_plat_file_read(t, o, 0); // the folder itself is no file
   // A file put in the place of another one is read instead, until it is taken away; the disk keeps its own.
   bones_plat_file_put(S("a"), S("other!")); t = bones_plat_file_open(S("a")); CHECK(bones_plat_file_size(t) == 6 && bones_plat_file_read(t, o, 6) == 6 && !memcmp(o, "other!", 6)); double put = bones_plat_file_time(S("a")); bones_plat_file_put(S("a"), S("more")); CHECK(bones_plat_file_time(S("a")) > put); t = bones_plat_file_start(S("a")); CHECK(bones_plat_file_size(t) == 4); bones_plat_file_read(t, o, 0);
@@ -134,7 +139,9 @@ extern int SDL_AddTouch(SDL_TouchID, SDL_TouchDeviceType, const char *); extern 
 static void fingers(void) { setenv("BONES_HEADLESS", "0", 1); setenv("SDL_VIDEO_DRIVER", "dummy", 1); setenv("BONES_GPU", "none", 1); bones_plat_open(S("test"), 64, 64, 0); int n = 0; SDL_Window **w = SDL_GetWindows(&n); CHECK(n == 1); uint32_t q[384]; bones_plat_poll(q, N(q)); SDL_AddTouch(5, SDL_TOUCH_DEVICE_DIRECT, "glass");
   const SDL_EventType say[] = { SDL_EVENT_FINGER_DOWN, SDL_EVENT_FINGER_UP, SDL_EVENT_FINGER_DOWN, SDL_EVENT_FINGER_CANCELED }; for (size_t i = 0; i < N(say); i++) SDL_SendTouch(0, 5, 7, w[0], say[i], 0.5f, 0.5f, 1);
   uint32_t k = bones_plat_poll(q, N(q)); CHECK(k == 4); for (uint32_t i = 0; i < k; i++) CHECK(q[i * 6] == (i % 2 ? 13u : 11u) && q[i * 6 + 1] == 7); }
+#endif
 static void odd_numbers(void) { bones_plat_rumble(0, 9.0f, NAN, 10); bones_plat_rumble(9, -1.0f, 1.0f, 10); }
+#ifndef _WIN32
 static int dial(const char *p) { struct sockaddr_un a = { .sun_family = AF_UNIX }; snprintf(a.sun_path, sizeof a.sun_path, "%s", p); int s = socket(AF_UNIX, SOCK_STREAM, 0); CHECK(!connect(s, (struct sockaddr *)&a, sizeof a)); return s; }
 static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
 static void link_lines(void) { char p[64]; snprintf(p, sizeof p, "/tmp/bones-link-%d", getpid()); setenv("BONES_LINK", p, 1); setenv("BONES_LINK_TOKEN", "0123456789abcdef", 1); uint8_t o[64]; CHECK(bones_plat_link_recv(0, o, 64) == 0);
@@ -144,13 +151,15 @@ static void link_lines(void) { char p[64]; snprintf(p, sizeof p, "/tmp/bones-lin
   if (!fork()) { for (int i = 0; i < 200; i++) { if (write(s, "x", 1) != 1) break; usleep(10000); } _exit(0); } double t = now(); CHECK(bones_plat_link_recv(100, o, 64) == 0); CHECK(now() - t < 0.5); close(s); wait(NULL); while (bones_plat_link_recv(0, o, 64) > 0) {}
   // Nor somebody who asks and never reads.
   s = dial(p); write(s, "0123456789abcdef\ngo\n", 20); int32_t n; while ((n = bones_plat_link_recv(100, o, 64)) != 2) CHECK(n >= 0); t = now(); static uint8_t big[1 << 20]; memset(big, 'z', sizeof big); for (int i = 0; i < 8; i++) bones_plat_link_send(big, sizeof big); CHECK(now() - t < 8); close(s); unlink(p); }
-
+#endif
 static void no_adapter(void) { setenv("BONES_GPU", "none", 1); CHECK(bones_plat_open(S("test"), 64, 64, 1) != 0); no_gpu(); }
 // Where nothing is drawn, that same machine runs the game.
 static void not_drawn(void) { setenv("BONES_GPU", "none", 1); setenv("BONES_DRAW", "0", 1); CHECK(bones_plat_open(S("test"), 64, 64, 1) == 0); no_gpu(); }
+#ifndef _WIN32
 // Whoever starts a game learns from its status that it could not open: without a graphics card, and without a screen.
 static void unopened(void) { for (int screen = 0; screen < 2; screen++) { pid_t p = fork(); int st = 0; if (!p) { setenv("BONES_GPU", "none", 1); setenv("BONES_HEADLESS", screen ? "1" : "0", 1); setenv("SDL_VIDEO_DRIVER", "nothing", 1); if (!bones_plat_open(S("test"), 64, 64, 0)) _exit(0); exit(0); }
   waitpid(p, &st, 0); CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 69); } }
+#endif
 static void only_defaults(void) { setenv("BONES_GPU", "low", 1); open_gpu(); uint32_t c[12]; bones_gpu_caps(c, 12); CHECK(!c[1] && c[3] == 8 && !c[7] && !c[8] && c[10] == 16); bones_plat_present(); CHECK(!errors()); }
 void bones_gpu_lose(void), bones_gpu_resize(uint32_t, uint32_t);
 static void lost_device(void) { open_gpu(); uint32_t b = bones_gpu_buffer(16, 4 | 8), q[60], n; uint32_t t = bones_gpu_read(b, 0, 16); uint8_t o[16]; bones_plat_present(); bones_gpu_lose(); bones_gpu_write_buffer(b, 0, S("abcd")); bones_gpu_buffer(16, 8); CHECK(bones_gpu_submit(WORDS(20, b, 0, 0)) != 0); bones_plat_present(); { uint8_t e[4097]; e[bones_gpu_error(e, 4096)] = 0; CHECK(strstr((char *)e, "went away") && !strstr((char *)e, "Validation")); } bones_gpu_read_poll(t, 1, o, 16); bones_gpu_read(b, 0, 16); bones_gpu_resize(32, 32); bones_gpu_destroy(1, b); float f[65]; bones_gpu_timings(f, 65); CHECK(errors()); n = bones_plat_poll(q, 60); CHECK(n == 1 && q[0] == 9); }
@@ -212,7 +221,10 @@ static const struct { const char *name; void (*run)(void); const char *env; } CA
 #ifdef __GLIBC__
   { "leaving", leaving },
 #endif
-  { "fingers", fingers }, { "pads", pads, "BONES_HEADLESS=0" }, { "pads_no_window", pads, "BONES_HEADLESS=1" }, { "frame_time", frame_time }, { "bad_descriptors", bad_descriptors }, { "ray_calls", ray_calls }, { "bad_layouts", bad_layouts }, { "bad_pipelines", bad_pipelines }, { "bad_streams", bad_streams }, { "handles", handles }, { "many_handles", many_handles }, { "shader_messages", shader_messages }, { "reads", reads }, { "later_parts", later_parts }, { "later_parts_lazy", later_parts, "BONES_LAZY=1" }, { "small_outputs", small_outputs }, { "size_zero", odd_sizes, "BONES_SIZE=0x0" }, { "size_one", odd_sizes, "BONES_SIZE=1x1" }, { "size_huge", odd_sizes, "BONES_SIZE=99999x3" }, { "size_overflow", odd_sizes, "BONES_SIZE=4294967297x7" }, { "size_words", odd_sizes, "BONES_SIZE=big" }, { "no_gpu", no_gpu }, { "resizing", resizing }, { "no_adapter", no_adapter }, { "not_drawn", not_drawn }, { "only_defaults", only_defaults }, { "lost_device", lost_device }, { "used_after_destroy", used_after_destroy }, { "timers", timers }, { "timers_lazy", timers, "BONES_LAZY=1" }, { "files", files }, { "released", released }, { "odd_numbers", odd_numbers }, { "unopened", unopened }, { "link_lines", link_lines } };
+#ifndef _WIN32 // These need fork, links between files, a Unix socket, or functions of SDL that its DLL keeps to itself.
+  { "fingers", fingers }, { "files", files }, { "released", released }, { "unopened", unopened }, { "link_lines", link_lines },
+#endif
+  { "pads", pads, "BONES_HEADLESS=0" }, { "pads_no_window", pads, "BONES_HEADLESS=1" }, { "frame_time", frame_time }, { "bad_descriptors", bad_descriptors }, { "ray_calls", ray_calls }, { "bad_layouts", bad_layouts }, { "bad_pipelines", bad_pipelines }, { "bad_streams", bad_streams }, { "handles", handles }, { "many_handles", many_handles }, { "shader_messages", shader_messages }, { "reads", reads }, { "later_parts", later_parts }, { "later_parts_lazy", later_parts, "BONES_LAZY=1" }, { "small_outputs", small_outputs }, { "size_zero", odd_sizes, "BONES_SIZE=0x0" }, { "size_one", odd_sizes, "BONES_SIZE=1x1" }, { "size_huge", odd_sizes, "BONES_SIZE=99999x3" }, { "size_overflow", odd_sizes, "BONES_SIZE=4294967297x7" }, { "size_words", odd_sizes, "BONES_SIZE=big" }, { "no_gpu", no_gpu }, { "resizing", resizing }, { "no_adapter", no_adapter }, { "not_drawn", not_drawn }, { "only_defaults", only_defaults }, { "lost_device", lost_device }, { "used_after_destroy", used_after_destroy }, { "timers", timers }, { "timers_lazy", timers, "BONES_LAZY=1" }, { "odd_numbers", odd_numbers } };
 int main(int argc, char **argv) { if (argc > 2 && !strcmp(argv[1], "--run")) { for (size_t i = 0; i < N(CASES); i++) if (!strcmp(argv[2], CASES[i].name)) { alarm(60); if (CASES[i].env) putenv((char *)CASES[i].env); CASES[i].run(); fflush(NULL); _exit(0); } return 2; }
   int bad = 0, st; pid_t p[N(CASES)] = { 0 }, q; size_t next = 0, busy = 0; // eight at a time
   while (next < N(CASES) || busy) { while (next < N(CASES) && busy < 8) { size_t i = next++; if (argc > 1 && strcmp(argv[1], CASES[i].name)) continue; char *a[] = { argv[0], "--run", (char *)CASES[i].name, NULL }; if (posix_spawn(&p[i], argv[0], NULL, NULL, a, environ)) return 2; busy++; }

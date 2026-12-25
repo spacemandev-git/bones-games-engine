@@ -49,6 +49,10 @@ pub struct Wire {
     /// How many players were in the room when the relay let us in, and how often it has; unknown with a relay from before 0.4.
     before: Option<u64> = .None
     visits: u32 = 0
+    /// Our number at the relay, 0 until it lets us in.
+    me: u32 = 0
+    /// Since when the relay has not let us in; 0 while it has.
+    down_at: u64 = 0
     /// Neither relay nor network of our own: people carry the letters, see `Online.invite`.
     hand: bool = false
     invited: u32 = 0
@@ -131,7 +135,16 @@ fn Wire.drain(mut w: Wire, now: u64, hear: |u64, [u8]| -> () from {}) needs { rh
             if id == 0 { w.heed(now, size) } else if !w.direct || !w.lines.hear(now, id.to_u64(), w.buffer[4..size]) { hear(id.to_u64(), w.buffer[4..size]) }
         }
     }
+    if w.me != 0 { w.down_at = 0 } else if w.down_at == 0 { w.down_at = std.num.max(now, 1) }
     if w.direct { w.drain_lines(now, hear) }
+}
+/// What we are waiting for, in words for the player, or "" while the relay has us in the room.
+fn Wire.waits(w: Wire, now: u64) -> str {
+    if w.url.is_empty() || w.hand || w.me != 0 { return "" }
+    if !w.refused.is_empty() { return "The room's server says: ${w.refused}" }
+    if w.down_at == 0 { return "" }
+    if w.visits > 0 { return if w.lines_open() > 0 { "" } else { "The line to the room is broken. The game keeps calling." } }
+    if now < w.down_at + 3000 { "" } else { "The room's server does not answer yet. The game keeps calling, and goes on by itself as soon as it is there." }
 }
 /// Makes and breaks direct lines as `lines` wants it, and takes what came on them.
 fn Wire.drain_lines(mut w: Wire, now: u64, hear: |u64, [u8]| -> () from {}) needs { rhi.Net } {
@@ -216,6 +229,7 @@ fn Wire.heed(mut w: Wire, now: u64, size: u64) {
         w.retry_at = now + 10000
         return
     }
+    w.me = std.bytes.load_u32_le(w.buffer, 4)
     if size >= 10 { w.stun_port = std.bytes.load_u16_le(w.buffer, 8).to_u64() }
     w.before = if size >= 11 { .Some(w.buffer[10].to_u64()) } else { .None }
     w.visits += 1
@@ -225,6 +239,7 @@ fn Wire.redial(mut w: Wire, now: u64) needs { rhi.Net } {
     if w.handle > 0 { rhi.Net.close(w.handle) }
     w.handle = rhi.Net.ws(w.url)
     w.greeted = false
+    w.me = 0
     w.called_at = now
     w.retry_at = now + 2000
 }
@@ -240,7 +255,10 @@ fn Wire.keep_open(mut w: Wire, now: u64) needs { rhi.Net } {
     }
     if s == 1 && !w.greeted {
         w.greeted = rhi.Net.send(w.handle, 0, 0, w.hello) == 0
-    } else if s == 2 && now >= w.retry_at {
+    } else if s == 2 {
+        w.me = 0
+        w.greeted = false
+        if now < w.retry_at { return }
         if w.retry_at > 0 { w.redial(now) } else { w.retry_at = now + 2000 }
     }
 }
