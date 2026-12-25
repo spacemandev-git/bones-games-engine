@@ -90,8 +90,9 @@ const face = canvas => {
     const told = exact && near(exact[0], c[0]) && near(exact[1], c[1]), s = told || getComputedStyle(canvas), v = told ? exact : [s.width, s.height].map((v, i) => Math.ceil((Math.abs(parseFloat(v) - c[i]) < 0.51 ? parseFloat(v) : c[i]) * d - 0.5))
     const how = told || capped(v, cap) !== v || most(v[0]) < v[0] || most(v[1]) < v[1] ? smooth : 'pixelated'; if (canvas.style.imageRendering !== how) canvas.style.imageRendering = how; return v }
   let cap = 0; const room = () => { const [w, h] = (size ? box() : capped(box(), cap)).map(most); W = w; H = h; return [w, h] }
-  // Sound: `on.sound` gets the way to the ring of the worklet, `on.heard` whether the browser lets it sound.
-  let AC; const sound = () => { const src = `registerProcessor('bones',class extends AudioWorkletProcessor{constructor(){super();this.q=[];this.o=0;const from=p=>{this.to=p;p.onmessage=e=>e.ports[0]?from(e.ports[0]):this.q.push(e.data)};from(this.port)}process(_,[c]){let n=0;for(;n<c[0].length&&this.q.length;n++){const b=this.q[0];c[0][n]=b[this.o++];(c[1]||c[0])[n]=b[this.o++];if(this.o>=b.length){this.q.shift();this.o=0}}if(n)this.to.postMessage(n);return true}})`
+  // Sound: `on.sound` gets the way to the ring of the worklet, `on.heard` whether the browser lets it sound. The ring counts what it played in shared memory when it is
+  // given some, else it tells it every four blocks, 11 ms, and at once when it runs dry: a message for each block costs more time than the block itself.
+  let AC; const sound = () => { const src = `registerProcessor('bones',class extends AudioWorkletProcessor{constructor(){super();this.q=[];this.o=this.n=0;const from=p=>{this.to=p;p.onmessage=({ports:[p],data:d})=>{if(p)from(p);else if(d instanceof Int32Array)this.c=d;else this.q.push(d)}};from(this.port)}process(_,[c]){let n=0;for(;n<c[0].length&&this.q.length;n++){const b=this.q[0];c[0][n]=b[this.o++];(c[1]||c[0])[n]=b[this.o++];if(this.o>=b.length){this.q.shift();this.o=0}}if(this.c)Atomics.add(this.c,0,n);else if((this.n+=n)>=512||this.n&&!this.q.length){this.to.postMessage(this.n);this.n=0}return true}})`
     speakers.then(() => { AC = new AudioContext({ sampleRate: 48000 }); return AC.audioWorklet.addModule(URL.createObjectURL(new Blob([src], { type: 'text/javascript' }))) }).then(() => { const node = new AudioWorkletNode(AC, 'bones', { outputChannelCount: [2] }), tell = () => on.heard?.(AC.state === 'running'); AC.onstatechange = tell; on.sound?.(node.port); tell(); node.connect(AC.destination) }) }
   const wake = () => AC?.resume()
   // Browsers only give the mouse after a press on the page, and take it back at Escape: while the game wants it, every press asks again.
@@ -497,8 +498,8 @@ const play = async (wasmUrl, canvas, stopped, page) => {
     read: (b, off, size) => { size = ((size >>> 0) + 3) & ~3; get(BUF, b); const r = { s: 0 }, go = () => { const m = D.createBuffer({ size, usage: 9 }), E = D.createCommandEncoder(); E.copyBufferToBuffer(get(BUF, b), off >>> 0, m, 0, size); post(E); send(); r.m = m; mapped(m).then(() => { r.b = new Uint8Array(m.getMappedRange()).slice(); r.s = 1 }).catch(() => { r.s = -1 }) }; if (late.length) { turn++; late.push(go) } else go(); return keep(reads, r) },
     read_poll: (t, _wait, p, n) => { const r = reads[t]; if (!r) return -1; if (!r.s) return 0; if (r.s === 1) u8(p, n).set(r.b.subarray(0, n >>> 0)); r.m.destroy(); reads[t] = null; return r.s }
   }
-  // Audio: a worklet ring fed by audio_push. `node` is the way to it, and `heard` whether the browser lets it sound.
-  let node, queued = 0, sounding = false, heard = false
+  // Audio: a worklet ring fed by audio_push. `node` is the way to it, `heard` whether the browser lets it sound, `played` how much it did, which turns over after half a day.
+  let node, pushed = 0, sounding = false, heard = false; const played = new Int32Array(globalThis.crossOriginIsolated ? new SharedArrayBuffer(4) : 1)
   // Gamepads: eight places, with the numbers and rules of native/pads.c. A device that comes back finds the place it had. A browser shows a device only after
   // a press on it, and none to a page that may not have them: that throws. `gone`: the player is in another window, where the pad belongs to somebody else.
   const pads = Array.from({ length: 8 }, () => ({ key: '', at: -1, now: null, map: null, calm: 0, stamp: 0 })); let stamps = 0, gone = false
@@ -511,7 +512,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   const shake = (i, strongMagnitude, weakMagnitude, leftTrigger, rightTrigger, ms) => { const g = pads[i]?.now, a = g?.vibrationActuator, [lo, hi, lt, rt] = [strongMagnitude, weakMagnitude, leftTrigger, rightTrigger].map(x => clamp(x || 0, 0, 1)), duration = Math.min(ms, 5000); if (gone && lo + hi + lt + rt > 0) return
     try { const p = a?.playEffect ? lt + rt > 0 && a.effects?.includes('trigger-rumble') ? a.playEffect('trigger-rumble', { duration, strongMagnitude: lo, weakMagnitude: hi, leftTrigger: lt, rightTrigger: rt }) : a.playEffect('dual-rumble', { duration, strongMagnitude: lo, weakMagnitude: hi }) : g?.hapticActuators?.[0]?.pulse?.(Math.max(lo, hi), duration); p?.catch?.(() => {}) } catch {} }
   const still = () => { for (let i = 0; i < 8; i++) if (pads[i].now) shake(i, 0, 0, 0, 0, 1) }
-  page.on.blur = () => { still(); gone = true }; page.on.focus = () => { gone = false }; page.on.sound = p => { node = p; node.onmessage = e => { queued = Math.max(0, queued - e.data) } }; page.on.heard = yes => { heard = yes }
+  page.on.blur = () => { still(); gone = true }; page.on.focus = () => { gone = false }; page.on.sound = p => { node = p; node.onmessage = e => { Atomics.add(played, 0, e.data) }; if (globalThis.crossOriginIsolated) node.postMessage(played) }; page.on.heard = yes => { heard = yes }
   const scripted = []; let began = performance.now() // the beat of the screen, from requestAnimationFrame
   const plat = {
     open: (p, n) => { page.title(str(p, n)); return 0 },
@@ -534,7 +535,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
     pad_rumble: (i, p, n, ms) => { if (n >= 4) shake(i, ...f32(p, 4), ms) }, pad_light: () => {}, rumble: (i, lo, hi, ms) => shake(i, lo, hi, 0, 0, ms),
     audio_open: () => { if (!sounding) { sounding = true; page.sound() } return 48000 },
     // Until the page has had a gesture the queue reports full, so games do not build up a backlog.
-    audio_queued: () => node && heard ? queued : 48000, audio_push: (p, n) => { if (!node || !heard) return; const b = f32(p, n).slice(); queued += b.length / 2; node.postMessage(b, [b.buffer]) },
+    audio_queued: () => node && heard ? pushed - Atomics.load(played, 0) | 0 : 48000, audio_push: (p, n) => { if (!node || !heard) return; const b = f32(p, n).slice(); pushed += b.length / 2; node.postMessage(b, [b.buffer]) },
     log: (p, n) => console.log(str(p, n)),
     // A fence for names that stand in files of strangers: see file_fence in host.blood. The native host has the same rules.
     file_fence: (p, n, on) => { fence = on ? str(p, n) : null },
