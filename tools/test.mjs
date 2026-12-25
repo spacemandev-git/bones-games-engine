@@ -39,8 +39,7 @@ const UNIX = WIN ? { 'they steer a native game through a Unix socket': ['bare', 
 // Single tests: the realm server wants a folder that nobody else can read (`chmod 700`), and these open one; and what somebody said right before a connection was reset is still heard on Unix, while Windows throws it away.
 const CLOSED = { 'realm (its folder needs the rights of Unix)': /^realm\.(a first start makes its folder|a server ends in the middle of a game|a player logs out everywhere|a visitor (comes in over UDP|whose WebSocket breaks)|a world (on its saving thread|with ids of its own)|an account comes in, is still|notes are written beside|somebody turned away is told|the same account twice|what (a world wishes|is saved counts)|when the server stops and begins again)/, 'ws (Windows forgets the last words before a reset)': /^ws\.(last words are heard behind|what somebody said before they went)/,
   'realm_data (it opens the folder of the realm server)': /^realm_data\.an account is kept out/, 'record (it plays through a program of somebody else, started as on Unix)': /^record\.a program that plays and never reads/,
-  'bench_run (they end programs of others with the signals of Unix)': /^bench_run\.(a helper that the first round|a hostile program is left|an answer in JSON is refused|one line answers each turn|what thinking cost is added)/,
-  'assettest (a file changed twice within a second is loaded once)': /^assettest\.(an FBX finds its pictures|models arrive with their files)/ }
+  'bench_run (they end programs of others with the signals of Unix)': /^bench_run\.(a helper that the first round|a hostile program is left|an answer in JSON is refused|one line answers each turn|what thinking cost is added)/ }
 
 if ((flags.import || flags.export) && !co.files) stop('without Git no pass is kept')
 if (flags.import) {

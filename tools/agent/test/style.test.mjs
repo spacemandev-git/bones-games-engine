@@ -15,7 +15,7 @@ const ask = (method, params) => new Promise(ok => { wait.set(++id, ok); p.stdin.
 const tool = async (name, args) => { const r = (await ask('tools/call', { name, arguments: args })).result; return { bad: r.isError, text: r.content[0].text, pictures: r.content.filter(c => c.type === 'image').length } }
 const good = async (name, args) => { const r = await tool(name, args); assert.ok(!r.bad, r.text); return r }
 const project = lines => writeFileSync(join(assets, 'styles.txt'), lines.join('\n') + '\n')
-const sums = () => Object.fromEntries(readdirSync(assets, { recursive: true }).filter(f => /\.(png|json|glb)$/.test(f)).sort().map(f => [f, createHash('sha256').update(readFileSync(join(assets, f))).digest('hex')]))
+const sums = () => Object.fromEntries(readdirSync(assets, { recursive: true }).filter(f => /\.(png|json|glb)$/.test(f)).sort().map(f => [f.replaceAll('\\', '/'), createHash('sha256').update(readFileSync(join(assets, f))).digest('hex')]))
 const changed = (a, b) => Object.keys(b).filter(f => a[f] !== b[f])
 const extras = f => { const b = readFileSync(f); return JSON.parse(b.subarray(20, 20 + b.readUInt32LE(12))).asset.extras }
 /// Makes every picture and model of the game again, each into its own collection.
@@ -44,6 +44,7 @@ after(() => { p.stdin.end(); rmSync(home, { recursive: true, force: true }); rmS
 test('one collection takes another style, and nothing else changes by a byte', async () => {
   project(COMIC); const comic = await make(); assert.ok(Object.keys(comic).length >= 10, Object.keys(comic).join())
   assert.deepEqual(await make(), comic, 'the same files again')
+  assert.equal(JSON.parse(readFileSync(join(assets, 'units/red/troops.json'))).meta.image, 'troops.png')
   const card = n => cut(join(assets, 'cards/deck.png'), n), before = card('cross-3').px
   project([COMIC[0], 'cards/* cut-paper', ...COMIC.slice(1)]); const paper = await make()
   assert.deepEqual(changed(comic, paper), ['cards/deck.json', 'cards/deck.png']); assert.ok(!card('cross-3').px.equals(before)); assert.ok(!card('back-battle').px.equals(card('back-fate').px))

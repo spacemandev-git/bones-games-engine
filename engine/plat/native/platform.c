@@ -205,7 +205,7 @@ static double file_time(const uint8_t *p, size_t n, int local) {
   char f[2048]; struct stat st; if (!file_path(f, sizeof f, p, n, local)) return -1;
   struct over *o = over_of(p, n); if (o) return o->stamp; if (stat(f, &st)) return -1;
 #if defined(_WIN32)
-  return st.st_mtime * 1e3; }
+  SDL_PathInfo s; return SDL_GetPathInfo(f, &s) ? s.modify_time / 1e6 : -1; } // stat knows whole seconds only here
 #elif defined(__APPLE__)
   return st.st_mtimespec.tv_sec * 1e3 + st.st_mtimespec.tv_nsec / 1e6; }
 #else

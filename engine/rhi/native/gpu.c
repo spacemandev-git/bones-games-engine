@@ -94,14 +94,33 @@ static int tells_loss(WGPUStringView m) { static const char w[] = "device is los
 static void on_err(WGPUDevice const *d, WGPUErrorType t, WGPUStringView m, void *u, void *v) { if (!lost && tells_loss(m)) on_lost(d, 0, sv("device lost", 11), u, v); if (lost) { errcount++; return; } if (in_try) { if (!trying) { if ((trying = calloc(1, m.length + 1))) memcpy(trying, m.data, m.length); } return; } bones_fail("%.*s", (int)m.length, m.data); }
 
 // On Linux only Vulkan will do: OpenGL cannot draw what the engine asks for, and offered in its place it would only hide what is missing.
+#if defined(_WIN32)
+static WGPUInstance instance_for(WGPUInstanceBackend b) { WGPUInstanceExtras x = { .chain = { .sType = (WGPUSType)WGPUSType_InstanceExtras }, .backends = b }; WGPUInstanceDescriptor d = { .nextInChain = &x.chain }; return wgpuCreateInstance(&d); }
+static void give_adapter(WGPURequestAdapterStatus s, WGPUAdapter a, WGPUStringView m, void *u, void *v) { if (s == WGPURequestAdapterStatus_Success) *(WGPUAdapter *)u = a; }
+static void give_device(WGPURequestDeviceStatus s, WGPUDevice d, WGPUStringView m, void *u, void *v) { if (s == WGPURequestDeviceStatus_Success) *(WGPUDevice *)u = d; }
+static void refused(WGPUDevice const *d, WGPUErrorType t, WGPUStringView m, void *u, void *v) { *(int *)u = 1; }
+// What shaders of the engine do and Direct3D 12 refuses with wgpu 29: write to one part of a vector in a loop (X3500, X3511, the old compiler of Windows), and ask a texture that is written to how many layers it has (X3013).
+static const char *const HARD[] = { "@group(0) @binding(0) var<storage, read_write> o: array<vec4f>; @compute @workgroup_size(1) fn main() { var d = vec4f(9.0); for (var i = 0u; i < arrayLength(&o); i++) { let c = u32(o[i].y); d[c] = min(d[c], o[i].w); } o[0] = d; }",
+  "@group(0) @binding(0) var t: texture_storage_2d_array<rgba8unorm, write>; @compute @workgroup_size(1) fn main() { textureStore(t, vec2u(0u), textureNumLayers(t) - 1u, vec4f(1.0)); }" };
+/// Whether an instance has a card that makes them all.
+static int makes_all(WGPUInstance i) { if (!i) return 0; WGPUAdapter a = NULL; WGPUDevice d = NULL; int no = 0; WGPURequestAdapterOptions o = { .powerPreference = WGPUPowerPreference_HighPerformance, .featureLevel = WGPUFeatureLevel_Core };
+  wgpuInstanceRequestAdapter(i, &o, (WGPURequestAdapterCallbackInfo){ .mode = WGPUCallbackMode_AllowSpontaneous, .callback = give_adapter, .userdata1 = &a }); if (!a) return 0;
+  WGPUDeviceDescriptor e = { .uncapturedErrorCallbackInfo = { .callback = refused, .userdata1 = &no } }; wgpuAdapterRequestDevice(a, &e, (WGPURequestDeviceCallbackInfo){ .mode = WGPUCallbackMode_AllowSpontaneous, .callback = give_device, .userdata1 = &d });
+  for (size_t k = 0; d && !no && k < sizeof HARD / sizeof *HARD; k++) { WGPUShaderSourceWGSL w = { .chain = { .sType = WGPUSType_ShaderSourceWGSL }, .code = sv(HARD[k], strlen(HARD[k])) }; WGPUShaderModuleDescriptor m = { .nextInChain = &w.chain }; WGPUShaderModule s = wgpuDeviceCreateShaderModule(d, &m);
+    WGPUComputePipelineDescriptor c = { .compute = { .module = s, .entryPoint = sv("main", 4) } }; WGPUComputePipeline p = s && !no ? wgpuDeviceCreateComputePipeline(d, &c) : NULL; if (p) wgpuComputePipelineRelease(p); if (s) wgpuShaderModuleRelease(s); }
+  no |= !d; if (d) wgpuDeviceRelease(d); wgpuAdapterRelease(a); return !no; }
+#endif
 static WGPUInstance instance(void) { if (I) return I;
 #if defined(__linux__)
   WGPUInstanceExtras x = { .chain = { .sType = (WGPUSType)WGPUSType_InstanceExtras }, .backends = WGPUInstanceBackend_Vulkan }; WGPUInstanceDescriptor d = { .nextInChain = &x.chain }; return I = wgpuCreateInstance(&d); }
 #elif defined(_WIN32)
-  // Direct3D 12 would only hide that Vulkan is missing: its older shader compiler refuses some of the engine's compute shaders, and no picture comes.
-  // BONES_BACKEND=dx12 tries it all the same. That setting, also as `vulkan`, names the card on stderr.
-  const char *b = getenv("BONES_BACKEND"); int dx = b && !strcmp(b, "dx12");
-  WGPUInstanceExtras x = { .chain = { .sType = (WGPUSType)WGPUSType_InstanceExtras }, .backends = dx ? WGPUInstanceBackend_DX12 : WGPUInstanceBackend_Vulkan }; WGPUInstanceDescriptor d = { .nextInChain = &x.chain }; return I = wgpuCreateInstance(&d); }
+  // Direct3D 12 would only hide that Vulkan is missing: things would be missing in the picture. BONES_BACKEND=dx12 asks for it all the same, and gets it
+  // where it makes the engine's shaders, or where there is no Vulkan. That setting, also as `vulkan`, names the card on stderr.
+  const char *b = getenv("BONES_BACKEND"); if (!b || strcmp(b, "dx12")) return I = instance_for(WGPUInstanceBackend_Vulkan);
+  WGPUInstance dx = instance_for(WGPUInstanceBackend_DX12); if (makes_all(dx)) return I = dx;
+  WGPUInstance vk = instance_for(WGPUInstanceBackend_Vulkan); int have = vk && wgpuInstanceEnumerateAdapters(vk, NULL, NULL) > 0;
+  fprintf(stderr, "[bones gpu] Direct3D 12 cannot make some of the engine's shaders here: %s\n", have ? "the game uses Vulkan instead" : "there is no Vulkan either, so parts of the picture will be missing. A newer graphics driver brings it");
+  if (have) { if (dx) wgpuInstanceRelease(dx); return I = vk; } if (vk) wgpuInstanceRelease(vk); return I = dx; }
 static void name_adapter(void) { WGPUAdapterInfo i = { 0 }; if (!getenv("BONES_BACKEND") || wgpuAdapterGetInfo(A, &i) != WGPUStatus_Success) return;
   fprintf(stderr, "[bones gpu] %.*s, %s, driver %.*s\n", (int)i.device.length, i.device.data, i.backendType == WGPUBackendType_D3D12 ? "Direct3D 12" : i.backendType == WGPUBackendType_Vulkan ? "Vulkan" : "another backend", (int)i.description.length, i.description.data); wgpuAdapterInfoFreeMembers(i); }
 #else

@@ -22,7 +22,12 @@ export class Session {
   }
   path(...p) { const f = join(this.dir, ...p); mkdirSync(dirname(f), { recursive: true }); return f }
 }
-export const rel = p => relative(ROOT, p)
+/** A path as it is written in messages and compared with patterns: from the workspace, with slashes on Windows too. */
+export const rel = p => relative(ROOT, p).replaceAll(sep, '/')
+/** An argument for a program of ours, which takes the name of a file from behind the last slash: paths of the workspace have slashes on Windows too. */
+export const slashed = a => sep === '\\' && a.includes(ROOT) ? a.replaceAll(sep, '/') : a
+/** What such a program said, with paths from the workspace. */
+export const bare = text => text.replaceAll(ROOT + sep, '').replaceAll(ROOT.replaceAll(sep, '/') + '/', '')
 
 /// Resolves a path from an argument and refuses anything outside `base`, also through symbolic links.
 export function inside(p, base = ROOT, what = 'path') {
