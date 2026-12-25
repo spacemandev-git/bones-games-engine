@@ -4,42 +4,49 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ROOT } from './core.mjs'
 import { empty as blank } from './empty.mjs'
-import { STARTERS, EMPTY, FACE, NEEDS, MOODS, BEASTS, WILD, UNBUILT, SMALL, READY, TOLD, DRESSED, DEEDS } from './needs.mjs'
+import { STARTERS, EMPTY, FACE, NEEDS, MOODS, BEASTS, WILD, UNBUILT, SMALL, DULL, READY, TOLD, DRESSED, DEEDS, DOINGS, THINGS, MEET, KNOWN } from './needs.mjs'
 
 /// The longest answer, in characters.
 export const LIMIT = 2500
 /// A word without its ending: puppies, puppy; racing, race.
 export function stem(w) {
+  // The buildings, the paintings: names of things, and no more what somebody does.
+  if (/[aeiouy].*ings$/.test(w)) return w.slice(0, -1)
   if (w.length > 4 && w.endsWith('ies')) w = w.slice(0, -2); else if (w.length > 3 && w.endsWith('s') && !/(ss|us|is)$/.test(w)) w = w.slice(0, -1)
-  for (const e of ['ing', 'ed']) { const s = w.slice(0, -e.length); if (w.endsWith(e) && s.length > 2 && /[aeiouy]/.test(s)) { w = s; break } }
+  // Hopping is hop: a letter doubled for the ending goes with it. Tall stays tall.
+  for (const e of ['ing', 'ed']) { const s = w.slice(0, -e.length); if (w.endsWith(e) && s.length > 2 && /[aeiouy]/.test(s)) { w = s.length > 3 && s.at(-1) === s.at(-2) && !/[lsz]$/.test(s) ? s.slice(0, -1) : s; break } }
   if (w.length > 3 && w.endsWith('e')) w = w.slice(0, -1)
   if (w.length > 3 && w.endsWith('y')) w = w.slice(0, -1) + 'i'
-  return w.length > 3 && w.at(-1) === w.at(-2) ? w.slice(0, -1) : w
+  return w
 }
-const split = t => t.toLowerCase().replace(/['’]/g, '').split(/[^a-z0-9]+/).filter(w => w && !/^(a|an|the)$/.test(w))
+const ARTICLE = /^(a|an|the)$/
+const split = t => t.toLowerCase().replace(/['’]/g, '').split(/[^a-z0-9]+/).filter(w => w && !ARTICLE.test(w))
 const token = w => ({ w, s: stem(w) }), NO = /^(no|not|without|never|dont|nothing|isnt|arent)$/, GO_ON = /^(but|and|just|only|instead|so|then|with)$/
 // The space of a keyboard is no journey to the stars.
 const KEYS = /\bspace ?bar\b|\b(press|hit|tap|hold)(es|ing|ping|ting)? space\b/gi
 /// The words of an idea in clauses: what is wanted, what is not, and all of it as it was said.
 export function read(idea) {
-  const all = [], yes = [], no = []; let at = 0
+  const all = [], yes = [], no = [], named = new Set(); let at = 0
   for (const clause of idea.replace(KEYS, 'press').split(/[.,;:!?()\n]|\s[-–—]\s/)) {
-    const words = split(clause).map(w => ({ ...token(w), at: at++ })); if (!words.length) continue
+    // The articles go, but what stood behind one is a thing.
+    const words = []; let the = false; for (const w of clause.toLowerCase().replace(/['’]/g, '').split(/[^a-z0-9]+/).filter(Boolean)) if (ARTICLE.test(w)) the = true; else { if (the) named.add(at); the = false; words.push({ ...token(w), at: at++ }) }
+    if (!words.length) continue
     all.push(words); let now = [], bad = false; const put = () => { if (now.length) (bad ? no : yes).push(now); now = [] }
     for (const [i, x] of words.entries()) {
-      // "never the same" and "not only" take nothing away.
-      if (NO.test(x.w) && !/^(only|same|just)$/.test(words[i + 1]?.w)) { put(); bad = true } else if (bad && GO_ON.test(x.w)) { put(); bad = false } else now.push(x)
+      // "never the same" and "not only" take nothing away; what one must not do, or does without waking somebody, is in the game all the same.
+      if (NO.test(x.w) && !/^(must|should|may)$/.test(words[i - 1]?.w) && !(x.w === 'without' && /ing$/.test(words[i + 1]?.w) && !/^(fight|shoot|kill|jump|rac|hurry|driv|talk|dy)/.test(words[i + 1].w)) && !/^(only|same|just)$/.test(words[i + 1]?.w)) { put(); bad = true } else if (bad && GO_ON.test(x.w)) { put(); bad = false } else now.push(x)
     }
     put()
   }
-  return { all, yes, no }
+  return { all, yes, no, named }
 }
 const lists = new Map()
-/// A list of words made ready: [{ parts, weight, text }]; a part is a stem, "=word" as it stands, or null for up to three words between.
+/// A list of words made ready: [{ parts, weight, text, not, only }]; a part is a stem, "=word" as it stands (so is a lone word in -ing: rowing is no row), or null for up to three words between.
+/// `not`: neighbours that give the word another meaning; `only`: words of which the idea must have one.
 function made(text) {
   if (!lists.has(text)) lists.set(text, text.split(',').map(t => t.trim()).filter(Boolean).map(t => {
-    const [words, weight] = t.split('*'), exact = words.startsWith('='), parts = words.replace(/^=/, '').split('..').flatMap((p, i) => [...(i ? [null] : []), ...split(p).map(w => exact ? '=' + w : stem(w))])
-    return { parts, weight: weight === undefined ? 2 : +weight, text: words.replace(/^=/, ''), denies: parts.some(p => p && NO.test(p.replace('=', ''))) }
+    const [, bare, sign, circle] = /^([^!?]*)(?:([!?])(.*))?$/.exec(t), near = new Set(circle?.split('|').map(stem)), [words, weight] = bare.split('*'), exact = /^=|^\w{2,}ing$/.test(words), parts = words.replace(/^=/, '').split('..').flatMap((p, i) => [...(i ? [null] : []), ...split(p).map(w => exact ? '=' + w : stem(w))])
+    return { parts, weight: weight === undefined ? 2 : +weight, text: words.replace(/^=/, ''), not: sign === '!' ? near : null, only: sign === '?' ? near : null, denies: parts.some(p => p && NO.test(p.replace('=', ''))) }
   }))
   return lists.get(text)
 }
@@ -53,18 +60,44 @@ function from(words, i, parts) {
   }
   return hit
 }
+/// Whether the words at `i` of a clause mean what the list means: its neighbours decide, two before and three after.
+const meant = (e, c, i, hit) => !e.not || !c.some((x, k) => k >= i - 2 && k < i + hit.length + 3 && !hit.includes(x) && e.not.has(x.s))
 /// Where the words of a list stand in the clauses: [{ text, weight, words }]. A phrase that lies in a longer one of the same list counts once.
 export function heard(list, clauses, whole = clauses) {
   const out = []
-  for (const e of made(list)) for (const c of e.denies ? whole : clauses) { let hit = null; for (let i = 0; i < c.length && !hit; i++) hit = from(c, i, e.parts); if (hit) { out.push({ text: e.text, weight: e.weight, words: hit }); break } }
+  for (const e of made(list)) {
+    if (e.only && !whole.some(c => c.some(x => e.only.has(x.s)))) continue
+    for (const c of e.denies ? whole : clauses) { let hit = null; for (let i = 0; i < c.length && !hit; i++) { hit = from(c, i, e.parts); if (hit && !meant(e, c, i, hit)) hit = null } if (hit) { out.push({ text: e.text, weight: e.weight, words: hit, clause: c }); break } }
+  }
   return out.filter(a => !out.some(b => b !== a && b.words.length > a.words.length && a.words.every(x => b.words.includes(x))))
 }
+/// The games by name: [{ kind, needs, hit }].
+export const known = said => KNOWN.flatMap(([kind, needs, names]) => heard(names, said.yes).slice(0, 1).map(hit => ({ kind, needs: needs.split(' '), hit: { ...hit, weight: 12, name: true } })))
 const sum = hits => hits.reduce((s, h) => s + h.weight, 0)
-/// The starters that fit, best first: [{ kind, score, why }]. None when the idea says nothing about it.
+const things = new Set(THINGS.split(' ').map(stem)), meet = new Set(MEET.split(' ').map(stem)), ENDS = /^(and|with|from|in|on|at|by|to|then|while|but|or|who|that|which|must|can|through|over|under|across|around|before|until|when)$/
+// Before a deed of the player stands nobody else: the start, a pronoun, a helping word.
+const LATER = /^(until|when|if|because|before|after)$/, OWN = /^(you|i|we|and|must|can|could|will|to|then|or|who|that|it|he|she|they|just|only|also|while|have|should|may|by|for|where|game|about|like|down|up|them|cannot)$/, STEER = /^(drive|driving|fly|flying|sail|sailing|ride|riding|steer|steering|control|pilot|am|are|as|be|my|race|racing|with|own|in|on|by|aboard)$/
+/// What is collected, met or shunned: the words after such a verb, or after `over`, `past`, `at`, up to the end of the phrase.
+function met(clause) { const out = new Set(); for (const [i, x] of clause.entries()) if (meet.has(x.s) || /^(over|past|under|at|after|between|beside|behind)$/.test(x.w)) for (let k = i + 1; k < clause.length && k <= i + 4 && !ENDS.test(clause[k].w); k++) out.add(clause[k]); return out }
+/// The starters that fit, best first: [{ kind, score, why }]. What the player does counts first, then what lies about; what is only collected or met
+/// says nothing, and one weak word is no choice. None when the idea says nothing about it.
 export function starters(said) {
-  return Object.entries(STARTERS).map(([kind, s]) => { const hits = heard(s.words, said.yes, said.all); return { kind, score: sum(hits) - 2 * sum(heard(s.words, said.no)), why: [...new Set(hits.sort((a, b) => b.weight - a.weight).map(h => h.words.map(x => x.w).join(' ')))] } })
-    .filter(s => s.score > 0).sort((a, b) => b.score - a.score)
+  const passed = new Map(said.yes.map(c => [c, met(c)])), away = h => h.words.length === 1 && !h.name && passed.get(h.clause)?.has(h.words[0]) && (things.has(h.words[0].s) || meet.has(h.words[0].s) || h.deed)
+  // In "zombies climb over the wall" the player does nothing: such a deed counts half.
+  const deed = h => { const c = h.clause, i = c.indexOf(h.words[0]), before = c[i - 1]?.w; return !c.slice(0, i).some(x => LATER.test(x.w)) && (c === said.yes[0] && i < 5 || !before || OWN.test(before)) ? h.weight : h.weight / 2 }
+  const rows = Object.entries(STARTERS).map(([kind, s]) => {
+    const does = heard(DOINGS[kind] ?? '', said.yes, said.all).filter(h => !away({ ...h, deed: true })).map(h => ({ ...h, weight: deed(h) })), has = [...heard(s.words, said.yes, said.all).filter(h => !away(h)), ...known(said).filter(g => g.kind === kind).map(g => g.hit)]
+    return { kind, does, has, against: sum(heard(s.words, said.no)) }
+  }), acts = Math.max(0, ...rows.map(r => sum(r.does)))
+  // What carries the player is no thing by the way: in a canoe, on a train.
+  const own = h => { const c = h.clause, i = c.indexOf(h.words[0]); return h.words[0].at < 3 || c.slice(Math.max(0, i - 2), i).some(x => STEER.test(x.w)) }
+  return rows.map(({ kind, does, has, against }) => {
+    const hits = [...does, ...has.map(h => acts >= 4 && h.words.length === 1 && !h.name && things.has(h.words[0].s) && !own(h) ? { ...h, weight: h.weight / 2 } : h)].sort((a, b) => b.weight - a.weight)
+    return { kind, most: hits[0]?.weight, score: sum(hits) - 2 * against, why: [...new Set(hits.map(h => h.words.map(x => x.w).join(' ')))] }
+  }).filter(s => s.score >= WEAK && (s.most >= WEAK || s.score > WEAK)).sort((a, b) => b.score - a.score)
 }
+/// Below this a starter is not said, only touched.
+const WEAK = 4
 const FIGURE = /\b(?:you are|you're|youre|you play(?: as)?|play(?:ing)? as|i am|i'm|be|as) (?:a|an|the) ([a-z]+(?: (?!who|that|which|and|in|on|at|with|from|to|of|is|has)[a-z]+)?)/i
 /// Who the player is, if the idea says it: { name, beast?, wild?, ready?, told? }.
 export function figure(idea, said) {
@@ -80,12 +113,19 @@ export function understand(idea) {
   const said = read(idea), kinds = starters(said), used = new Set(), needs = [], out = []
   for (const [id, n] of Object.entries(NEEDS)) {
     const hits = heard(n.words, said.yes, said.all)
-    if (hits.length) { needs.push({ id, ...n, heard: hits.map(h => h.text), at: Math.min(...hits.flatMap(h => h.words.map(x => x.at))) }); for (const h of hits) for (const x of h.words) used.add(x) } else if (heard(n.words, said.no).length) out.push(id)
+    if (hits.length) { needs.push({ id, ...n, found: hits, heard: hits.map(h => h.text), at: Math.min(...hits.flatMap(h => h.words.map(x => x.at))) }); for (const h of hits) for (const x of h.words) used.add(x) } else if (heard(n.words, said.no).length) out.push(id)
   }
+  // A game by name brings what everybody knows it for.
+  for (const g of known(said)) for (const id of g.needs) { for (const x of g.hit.words) used.add(x); if (!needs.some(n => n.id === id) && !out.includes(id)) needs.push({ id, ...NEEDS[id], found: [g.hit], heard: [g.hit.text], at: g.hit.words[0].at }) }
+  // Cars that somebody dodges are not driven: they keep to a road.
+  const drive = needs.find(n => n.id === 'vehicle'); if (drive && !drive.found.some(h => h.name) && drive.found.every(h => met(h.clause).has(h.words[0]))) { needs.splice(needs.indexOf(drive), 1); if (!needs.some(n => n.id === 'road')) needs.push({ ...NEEDS.road, id: 'road', heard: drive.heard, at: drive.at }) }
   const gone = new Set(needs.flatMap(n => n.first ?? [])); needs.sort((a, b) => a.at - b.at)
-  for (const s of Object.values(STARTERS)) for (const h of heard(s.words, said.yes, said.all)) for (const x of h.words) used.add(x)
-  const mood = MOODS.find(([, words]) => heard(words, said.yes).length)?.[0], small = new Set(SMALL.split(' ').flatMap(w => [w, stem(w)]))
-  const who = figure(idea, said), left = [...new Set(said.yes.flat().filter(x => !used.has(x) && !small.has(x.w) && !small.has(x.s) && !who?.name.split(' ').some(w => stem(w) === x.s) && x.w.length > 2 && !/^\d/.test(x.w)).map(x => x.w))]
+  for (const words of [...Object.values(STARTERS).map(s => s.words), ...Object.values(DOINGS)]) for (const h of heard(words, said.yes, said.all)) for (const x of h.words) used.add(x)
+  const mood = MOODS.find(([, words]) => heard(words, said.yes).length)?.[0], small = new Set((SMALL + ' ' + DULL).split(/\s+/).flatMap(w => [w, stem(w)]))
+  const who = figure(idea, said), named = said.named, heardOf = new Set([...used].map(x => x.s)), plain = x => heardOf.has(x.s) || small.has(x.w) || small.has(x.s) || who?.name.split(' ').some(w => stem(w) === x.s) || x.w.length < 3 || /^\d/.test(x.w) || /.(ly|ful|less|ous|ible)$/.test(x.w) || /(er|est)$/.test(x.w) && small.has(stem(x.w.replace(/(er|est)$/, '')))
+  // Three at most, and first what stands where a thing stands: after a, the, my, of, a number.
+  const rare = said.yes.flatMap(c => c.map((x, i) => ({ x, thing: named.has(x.at) || /^(my|your|his|her|their|our|of|with|and|\d+|two|three|four|five|some|all|many)$/.test(c[i - 1]?.w ?? '') || /[^s]s$/.test(x.w) }))).filter(({ x }) => !plain(x))
+  const left = [...new Set(rare.sort((a, b) => b.thing - a.thing).map(({ x }) => x.w))].slice(0, 3)
   return { said, kinds, kind: kinds[0]?.kind, who, needs: needs.filter(n => !gone.has(n.id)), out, mood, wild: heard(WILD, said.yes).map(h => h.text), unbuilt: heard(UNBUILT, said.yes).map(h => h.text), left }
 }
 
@@ -97,7 +137,7 @@ export function missing(text, kind, empty = false) {
   return [...names].filter(p => !has.includes(`name: "${p}"`)).map(p => `Dep { name: "${p}"${DEPS[p] ? ', ' + DEPS[p] : ''}${THREADS.has(p) ? ', caps: [.Scheduler]' : ''} }`)
 }
 // What is played with a hand and no figure.
-const TABLE = ['board', 'cards', 'quiz', 'words', 'bricks']
+const TABLE = ['board', 'cards', 'quiz', 'words', 'bricks', 'tap']
 const list = (a, and = 'and') => a.length < 2 ? a.join('') : a.slice(0, -1).join(', ') + ` ${and} ` + a.at(-1)
 const textOf = (n, kind) => { const t = n.says?.[kind] ?? n[FACE[kind]] ?? n.use, own = n.id === 'animals' && Object.entries(BEASTS).filter(([, w]) => n.heard.some(h => made(w).some(e => e.text === h))).map(([b]) => b); return own?.length ? t?.replace('"wolf"', `"${own[0]}"`) : t }
 const moreOf = (n, kind) => typeof n.more === 'object' ? n.more[FACE[kind]] : n.more
@@ -106,7 +146,7 @@ const command = m => /^bones /.test(m) ? m : `bones guide ${/\W/.test(m) ? `"${m
 /// `ops`: the commands there are, for what newer ones offer. `feel`: techniques of gameplay.mjs that the idea names, `skip` those it rules out.
 export function answer(idea, { ops = {}, feel = [], skip = [], kind: asked } = {}) {
   const u = understand(idea), told = new Set(feel.flatMap(t => (t.phrases ?? []).flatMap(p => p.split(' ')).map(stem))); u.left = u.left.filter(w => !told.has(stem(w)))
-  const kind = asked ?? u.kind ?? (u.needs.some(n => TABLE.includes(n.id)) ? 'click' : 'third'), empty = ops.new?.args?.empty !== undefined, s = { ...STARTERS[kind], ...empty && EMPTY[kind] }, face = FACE[kind], outs = new Set(u.out)
+  const kind = asked ?? u.kind ?? (u.needs.some(n => n.id === 'bots' || TABLE.includes(n.id)) ? 'click' : 'third'), empty = ops.new?.args?.empty !== undefined, s = { ...STARTERS[kind], ...empty && EMPTY[kind] }, face = FACE[kind], outs = new Set(u.out)
   const other = u.kinds.find(k => k.kind !== kind && k.score >= 4 && k.score > (u.kinds[0]?.score ?? 0) * 0.45), why = u.kinds.find(k => k.kind === kind)?.why ?? []
   const head = [`Suggested starter  --kind ${kind}`, `  ${s.is}${why.length ? `. You said: ${why.slice(0, 3).join(', ')}` : '. Your words do not say from where it is seen: choose another with bones help new'}${other ? `. Or --kind ${other.kind}: ${STARTERS[other.kind].is.split(':')[0]}` : ''}`]
   if (kind === 'side' && heard('pixel, 2d, sprite, 8 bit, 16 bit', u.said.yes).length) head.push('  It is modelled in 3D. For pixels copy: bones guide "A platform game in pixels"')
@@ -135,7 +175,7 @@ export function answer(idea, { ops = {}, feel = [], skip = [], kind: asked } = {
     if (rest.length) o.push(`- also ready: ${rest.map(short).join('; ')}`)
     if (feel.length) o.push('How it feels', ...feel.slice(0, rows).map(t => `${t.name} — ${t.how}`), ...(rows < feel.length ? [`${rows ? 'also ' : ''}${feel.slice(rows).map(t => t.name).join(', ')}: bones guide "${feel[rows].name.toLowerCase()}" says how`] : []))
     if (lacks.length) o.push('Nothing ready for', ...lacks.map(l => '- ' + l))
-    if (u.left.length) o.push(`Not understood: ${u.left.slice(0, 6).join(', ')}. A thing? bones assets search ${u.left[0]}. A rule? Write it in \`step\``)
+    if (u.left.length) o.push(`Not understood: ${u.left.join(', ')}. A thing? bones assets search ${u.left[0]}. A rule? Write it in \`step\``)
     o.push(...order((u.needs.find(n => DEEDS.split(' ').includes(n.id)) ?? (wheels ? { name: 'driving' } : null))?.name)); if (deps.length) o.push(`New in package.blood: ${deps.join(', ')}`)
     const reads = [...new Set(shown.map(n => moreOf(n, kind)).filter(Boolean))].slice(0, 3)
     if ((empty ? ['cells'] : ['open', 'cells']).includes(face) && /in the scene|`l\./.test(shown.map(line).join())) o.push('This starter has no scene: what says `l` or "in the scene" needs `kit.Level.open(k, "place")` on assets/place.scene')
@@ -160,4 +200,4 @@ export function brief(idea) {
     `k is the \`kit.Kit\`, l the \`kit.Level\`, h the \`kit.Hero\`, u \`k.ui\` of a starter. Read on: ${[...reads.map(command), 'bones docs kit.Kit'].join(', ')}`, 'For the plan of a whole game say who the player is and what the player does'].join('\n')
 }
 /// Whether an idea says enough for a plan.
-export const speaks = idea => { const u = understand(idea); return u.kinds.length > 0 || u.needs.length > 0 }
+export const speaks = idea => { const u = understand(idea); return u.kinds.length > 0 || u.needs.length > 0 || Object.values(DOINGS).some(words => heard(words, u.said.yes).length) }
