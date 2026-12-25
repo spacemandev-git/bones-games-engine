@@ -9,8 +9,11 @@ namespace studio
 struct Order { recipe: model.Recipe, who: Vec<u64>, shape: u64, shots: Vec<u64> = [] }
 /// One picture: its name in the sheet, its variant, and from where.
 struct Shot { name: str, who: u64, view: model.View }
-/// `choice`: the styles that hold for all, `files`: models are made for files and not for pictures.
-struct Plan { list: Vec<art.Variant>, orders: Vec<Order>, shapes: Vec<Vec<u64>>, shots: Vec<Shot>, set: str, own_view: bool, choice: style.Choice = style.Choice {}, files: bool = false }
+/// `choice`: the styles that hold for all, `export`: models are made for files and not for pictures.
+struct Plan { list: Vec<art.Variant>, orders: Vec<Order>, shapes: Vec<Vec<u64>>, shots: Vec<Shot>, set: str, own_view: bool, choice: style.Choice = style.Choice {}, export: bool = false
+    /// What the recipes print, each file once.
+    files: Vec<model.File> = []
+}
 /// How the pictures are made. `w` 0: as large as needed. `line`: the contour of the style in pixels, which needs room outside the model.
 struct Look { w: u32 = 0, h: u32 = 0, zoom: f32 = 1.0, each: bool = false, base: f32 = 0.0, clear: bool = false, line: f32 = 0.0 }
 /// A shape: its kit, its shade, and what is wrong with it.
@@ -83,7 +86,7 @@ fn views_of(text: str) -> Option<Vec<(str, model.View)>> {
     if out.len() == 0 { return .None }
     .Some(out)
 }
-const VIEWS: str = "write degrees around and above, such as \"35 18\", or front, back, left, right, top; several with ; between them, each with a name if you like: \"35 11; map=35 54\""
+const VIEWS: str = "write degrees around and above, such as \"35 18\", or front, back, left, right, top, above (north up); several with ; between them, each with a name if you like: \"35 11; map=35 54\""
 /// Reads the recipe and the list; without a list there is one variant, named after the recipe. Everything that is wrong is told at once.
 fn plan(recipe: str, file: str, set: str, view: str) -> Plan needs { std.sys.Fs } fails { art.Error } {
     let r = try {
@@ -143,21 +146,31 @@ fn plan(recipe: str, file: str, set: str, view: str) -> Plan needs { std.sys.Fs 
     p.list = list
     p
 }
+/// Reads the pictures that the recipes print. What is missing is told when a recipe is built.
+fn Plan.fetch(mut p: Plan, recipe: str) needs { std.sys.Fs, std.sys.Env } {
+    let root = std.sys.Env.var("BONES_PROJECT") ?? ""
+    for s in p.shapes { for f in model.read_files(recipe, root, p.orders[s[0]].recipe.print(), "") { if [true for q in p.files if q.name == f.name].len() == 0 { p.files.push(f.clone()) } } }
+}
 /// With enough items each has a thread of its own; a few take turns, and each uses all threads. The bytes are the same.
 fn each_its_own(n: u64) -> bool needs { std.tasks.Tasks } { n * 2 >= std.tasks.Tasks.width() }
 /// The lines and steps of light that the style of a model asks for.
 fn inked(k: model.Kit, side: u32) -> Option<model.Ink> { if k.art is .Some(a) { model.ink_of(a, side) } else { .None } }
 /// Steps of light in a picture want plain colours; a file keeps its shade.
 fn Plan.bake(p: Plan, k: model.Kit) -> model.Bake {
-    if !p.files && inked(k, 256) is .Some(q) && q.steps > 0 { model.Bake { flat: true, texture: 0 } } else { model.Bake {} }
+    if !p.export && inked(k, 256) is .Some(q) && q.steps > 0 { model.Bake { flat: true, texture: 0 } } else { model.Bake {} }
 }
 /// Builds a shape. `check`: only to say what is wrong with it.
 fn cast(p: Plan, i: u64, check: bool, mut c: Cast) needs { std.tasks.Tasks } {
-    let k = model.build_in(p.orders[p.shapes[i][0]].recipe, p.choice) catch { model.Bad { text } => {
+    let k = model.build_with(p.orders[p.shapes[i][0]].recipe, p.files.clone(), p.choice) catch { model.Bad { text } => {
         c.fault = "the recipe, ${text.replace("\n", "; ")}"
         return
     } }
-    if check { c.report = model.check(k) } else { c.shade.push(k.shade(p.bake(k))) }
+    if check { c.report = model.check(k) } else {
+        let s = k.shade(p.bake(k))
+        // Other colours of the same shape print the same pictures.
+        if p.shapes[i].len() > 1 { k.ink(mut s, p.bake(k)) }
+        c.shade.push(move s)
+    }
     c.kit.push(move k)
 }
 fn cast_all(p: Plan, check: bool) -> Vec<Cast> needs { std.tasks.Tasks } {
@@ -168,7 +181,7 @@ fn cast_all(p: Plan, check: bool) -> Vec<Cast> needs { std.tasks.Tasks } {
 /// The finished model of an order, on the shade of its shape.
 fn finished(p: Plan, at: u64, c: Cast) -> geo.Model needs { std.tasks.Tasks } fails { model.Bad } {
     if p.shapes[p.orders[at].shape][0] == at { return c.kit[0].finish_in(c.shade[0], p.bake(c.kit[0])) }
-    let k = model.build_in(p.orders[at].recipe, p.choice)?
+    let k = model.build_with(p.orders[at].recipe, p.files.clone(), p.choice)?
     if k.same_shapes(c.kit[0]) { k.finish_in(c.shade[0], p.bake(k)) } else { k.finish(p.bake(k)) }
 }
 /// What is wrong, once for all variants that share it: line and name of the first, the others, and the settings it was built with.
@@ -288,7 +301,7 @@ fn shoot_one(p: Plan, i: u64, casts: [Cast], r: Ready, s: Studio, clear: bool, m
     if p.orders[i].shots.len() == 0 { return }
     let again: Vec<model.Scene> = []
     if r.scene.len() == 0 { again.push(model.Scene.new(finished(p, i, casts[p.orders[i].shape]) catch { model.Bad { .. } => return }, "", 0.0)) }
-    let ink = if p.files { Option<model.Ink>.None } else { inked(casts[p.orders[i].shape].kit[0], std.num.min(s.w, s.h)) }
+    let ink = if p.export { Option<model.Ink>.None } else { inked(casts[p.orders[i].shape].kit[0], std.num.min(s.w, s.h)) }
     for k in p.orders[i].shots {
         let v = if clear { model.View { back: .Clear, ink, ..s.views[k] } } else { model.View { ink, ..s.views[k] } }
         d.push(if again.len() > 0 { again[0].render(v, s.w, s.h) } else { r.scene[0].render(v, s.w, s.h) })
@@ -396,12 +409,13 @@ fn list_of(names: [str]) -> str { if names.len() <= 60 { std.text.join(names.to_
 /// `model variants RECIPE LIST SHEET.png "name=value …" VIEWS ZOOM SIZE [clear] [each] [base=PIXELS] [table=PICTURE.png] [--choice=FILE]`: LIST and SHEET may
 /// be empty. `clear` leaves ground and backdrop out, `each` fits every picture to its own model, `base` is the width of the widest base,
 /// `table` a picture to look at. It writes nothing unless every variant is good.
-fn variant_sheet(given: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+fn variant_sheet(given: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.tasks.Tasks } {
     try {
         let a = given.to_vec()
         let choice = styles_in(mut a)?
         let p = plan(a[2], a[3], a[5], at_or(a, 6, "35 18"))?
         p.choice = choice
+        p.fetch(a[2])
         let (w, h) = size_of(at_or(a, 8, ""))?
         let look = Look { w, h, zoom: number(at_or(a, 7, "1"), 1.0).clamp(0.05, 100.0) }
         let shown = ""
@@ -447,13 +461,14 @@ fn fits(p: Plan, w: u32, h: u32, file: str) fails { art.Error } {
 const SHOWN: u64 = 48
 /// `model exports RECIPE LIST FOLDER "name=value …" "1,0.4" ATLAS PICTURE.png [--choice=FILE]`: a file NAME.glb for every variant, or none, and a
 /// picture of them as the files give them back.
-fn variant_files(given: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+fn variant_files(given: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.tasks.Tasks } {
     try {
         let a = given.to_vec()
         let choice = styles_in(mut a)?
         let p = plan(a[2], a[3], a[5], "35 18")?
         p.choice = choice
-        p.files = true
+        p.export = true
+        p.fetch(a[2])
         // A file has no view, so there is one picture of each.
         for o in mut p.orders { o.shots.clear() }
         p.shots = [Shot { name: v.name.clone(), who: 0, view: model.View { yaw: 35.0, pitch: 18.0 } } for v in p.list]
@@ -489,12 +504,13 @@ fn variant_files(given: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.task
     0
 }
 /// `model checks RECIPE LIST "" "name=value …" [--choice=FILE]`: builds every shape of the list once and says which variants are sound, and what is wrong with the others.
-fn variant_checks(given: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+fn variant_checks(given: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.tasks.Tasks } {
     try {
         let a = given.to_vec()
         let choice = styles_in(mut a)?
         let p = plan(a[2], a[3], a[5], "35 18")?
         p.choice = choice
+        p.fetch(a[2])
         let casts = cast_all(p, true)
         let good: Vec<u64> = []
         let bad: Vec<str> = []

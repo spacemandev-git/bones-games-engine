@@ -46,6 +46,9 @@ pub struct Kit {
     pub motions: Vec<Motion> = []
     /// The art style it was built in, with all that was changed of it.
     pub art: Option<style.Art> = .None
+    /// Pictures on sides of parts: a finish whose `print` names one shows it. Every one belongs to one part.
+    pub prints: Vec<Print> = []
+    pub pictures: Vec<geo.Image> = []
 }
 /// What `finish` adds to the bare shapes.
 @derive(Copy) pub struct Bake {
@@ -57,7 +60,7 @@ pub struct Kit {
     pub refine: bool = true
     /// The model stands on ground at its lowest point, which shades its underside.
     pub ground: bool = true
-    /// Pixels a side of pattern textures; 0 makes none.
+    /// Pixels a side of pattern textures; 0 makes none. Prints keep their own size.
     pub texture: u32 = 256
     /// Every colour just as the recipe has it, for `Ink` and other flat looks: no baked shade, no wear, nothing uneven.
     /// `ao_rays`, `ao` and `refine` then do nothing; patterns are up to `texture`.
@@ -95,15 +98,20 @@ pub fn Kit.bounds(k: Kit) -> math.Aabb { k.solid().bounds() }
     mat: Vec<u32> = []
     points: u32 = 0
 }
-fn Hide.of(p: Part, finishes: [Finish], tone: f32) -> Hide {
+/// The axis the pattern runs along, and the middle it is wound around.
+fn Part.grain_of(p: Part) -> (u32, math.Vec3) {
+    let b = p.body.bounds()
+    let d = b.max.sub(b.min)
+    (if p.grain >= 0 { p.grain.to_u32() } else if d.x >= d.y && d.x >= d.z { 0 } else if d.y >= d.z { 1 } else { 2 }, b.min.add(b.max).scale(0.5))
+}
+fn Hide.of(p: Part, finishes: [Finish], prints: [Print], tone: f32) -> Hide {
     let s = p.body
     let h = Hide { points: s.p.len().to_u32() }
     let normals = s.corner_normals(p.smooth)
     let edge = s.edge_faces()
     let b = s.bounds()
     let d = b.max.sub(b.min)
-    let grain: u32 = if p.grain >= 0 { p.grain.to_u32() } else if d.x >= d.y && d.x >= d.z { 0 } else if d.y >= d.z { 1 } else { 2 }
-    let middle = b.min.add(b.max).scale(0.5)
+    let (grain, middle) = p.grain_of()
     let made = Keys.new(s.idx.len())
     for f in 0..s.faces() {
         let n = s.normal(f)
@@ -113,7 +121,7 @@ fn Hide.of(p: Part, finishes: [Finish], tone: f32) -> Hide {
         for i in 0..v.len() {
             let c = s.at[f].to_u64() + i
             let q = s.p[v[i].to_u64()]
-            let t = texture_at(p.unwrap, grain, q, n, middle).scale(1.0 / look.metres)
+            let t = if look.print >= 0 { prints[look.print.to_u64()].spot(q) } else { texture_at(p.unwrap, grain, q, n, middle).scale(1.0 / look.metres) }
             let m = normals[c]
             let worn = edge[f]
             let key = hash64(pair(v[i], m.x.to_bits())) ^ hash64(pair(m.y.to_bits(), m.z.to_bits()) ^ 0x55) ^ hash64(pair(t.x.to_bits(), t.y.to_bits()) ^ 0x1234) ^ hash64(pair(worn.to_bits(), s.mat[f]))
@@ -352,27 +360,29 @@ struct Shared {
 }
 fn Kit.sharing(k: Kit) -> Shared {
     let s = Shared {}
+    let ground = k.grounds()
     for i in 0..k.finishes.len() {
         let f = k.finishes[i]
         let at: u64 = 0
-        while at < s.first.len() && !f.alike(k.finishes[s.first[at].to_u64()]) { at += 1 }
+        while at < s.first.len() && !(f.alike(k.finishes[s.first[at].to_u64()]) && k.same_print(ground, i, s.first[at].to_u64())) { at += 1 }
         if at == s.first.len() {
             s.first.push(i.to_u32())
             s.mats.push(f.mat)
         } else { s.mats[at].albedo = math.Vec3.ONE }
         s.of.push(at.to_u32())
     }
-    s.tone = [if s.mats[s.of[i].to_u64()].albedo == math.Vec3.ONE { k.finishes[i].mat.albedo } else { math.Vec3.ONE } for i in 0..s.of.len()]
+    // The colour of what is printed on is in the texture already.
+    s.tone = [if k.finishes[i].print < 0 && s.mats[s.of[i].to_u64()].albedo == math.Vec3.ONE { k.finishes[i].mat.albedo } else { math.Vec3.ONE } for i in 0..s.of.len()]
     s
 }
 /// What `finish` works out from the shapes alone, whatever their colours: corners, worn edges and the shade in gaps.
-pub struct Shade { parts: Vec<Shaded>, box: math.Aabb, size: f32 }
+pub struct Shade { parts: Vec<Shaded>, box: math.Aabb, size: f32, inks: Vec<Inked> = [] }
 /// True when two kits of one recipe differ in nothing but colours, so that one shade serves both.
 pub fn Kit.same_shapes(a: Kit, b: Kit) -> bool {
-    if a.parts.len() != b.parts.len() || a.finishes.len() != b.finishes.len() { return false }
+    if a.parts.len() != b.parts.len() || a.finishes.len() != b.finishes.len() || !a.same_prints(b) { return false }
     for i in 0..a.finishes.len() {
         let (f, g) = (a.finishes[i].clone(), b.finishes[i].clone())
-        if !f.alike(g) || f.wear != g.wear || f.uneven != g.uneven || (f.mat.alpha is .Blend) != (g.mat.alpha is .Blend) { return false }
+        if !f.alike(g) || f.print != g.print || f.wear != g.wear || f.uneven != g.uneven || (f.mat.alpha is .Blend) != (g.mat.alpha is .Blend) { return false }
     }
     let (w, v) = (a.world(), b.world())
     for i in 0..a.parts.len() {
@@ -395,7 +405,7 @@ pub fn Kit.shade(k: Kit, b: Bake) -> Shade needs { std.tasks.Tasks } {
     let rays = sky_rays(b.ao_rays)
     let floor = if b.ground { box.min.y } else { box.min.y - size * 100.0 }
     let looks = if b.flat { [Finish { wear: 0.0, uneven: 0.0, ..f.clone() } for f in k.finishes] } else { k.finishes.clone() }
-    let shaded = [Shaded { h: Hide.of(k.parts[i], looks, hash3(i.to_i32(), 3, 1, 77)), at: world[i] } for i in 0..k.parts.len() if k.parts[i].body.faces() > 0]
+    let shaded = [Shaded { h: Hide.of(k.parts[i], looks, k.prints, hash3(i.to_i32(), 3, 1, 77)), at: world[i] } for i in 0..k.parts.len() if k.parts[i].body.faces() > 0]
     if b.ao_rays > 0 && !b.flat { bake(mut shaded, tree, rays, size, floor, b.refine) } else { for s in mut shaded { s.h.ao = Vec.filled(s.h.pos.len(), 1.0f32) } }
     Shade { parts: move shaded, box, size }
 }
@@ -432,6 +442,14 @@ pub fn Kit.finish_in(k: Kit, done: Shade, b: Bake) -> geo.Model needs { std.task
         m.nodes.push(geo.Node { name: q.name.clone(), parent: if q.parent < 0 { 0 } else { bone0.to_i32() + q.parent }, local: up.inverse().mul(rest) })
     }
     if k.bones.len() > 0 { m.skeletons.push(move skel) }
+    // How the side of a print lies in its texture, which has a rim.
+    let fit: Vec<math.Vec4> = Vec.filled(shared.first.len(), math.Vec4.new(0.0, 0.0, 1.0, 1.0))
+    if k.prints.len() > 0 { for i in 0..fit.len() {
+        let f = k.finishes[shared.first[i].to_u64()]
+        if f.print < 0 { continue }
+        let (w, h) = k.print_size(f, b.texture)
+        fit[i] = math.Vec4.new(RIM / (w + RIM * 2.0), RIM / (h + RIM * 2.0), w / (w + RIM * 2.0), h / (h + RIM * 2.0))
+    } }
     // One mesh per node, material and skinning.
     let slot = Keys.new(k.parts.len() * k.finishes.len() + 16)
     let of: Vec<(u32, bool)> = []
@@ -466,7 +484,7 @@ pub fn Kit.finish_in(k: Kit, done: Shade, b: Bake) -> geo.Model needs { std.task
                 if used[v] == NONE {
                     let q = to.transform_point3(h.pos[v])
                     let n = to.transform_vector3(h.nrm[v])
-                    used[v] = m.meshes[g].add(q, n, h.uv[v].x, h.uv[v].y)
+                    used[v] = if k.finishes[own].print < 0 { m.meshes[g].add(q, n, h.uv[v].x, h.uv[v].y) } else { m.meshes[g].add(q, n, fit[mat.to_u64()].x + h.uv[v].x * fit[mat.to_u64()].z, fit[mat.to_u64()].y + h.uv[v].y * fit[mat.to_u64()].w) }
                     let up = unit((world[i].transform_point3(h.pos[v]).y - box.min.y) / fmax(box.max.y - box.min.y, 0.0001))
                     let shade = if b.flat { 1.0 } else { (1.0 - b.ao * (1.0 - h.ao[v])) * mix(0.9, 1.04, up) }
                     for x in [h.col[v].x * shade * shared.tone[own].x, h.col[v].y * shade * shared.tone[own].y, h.col[v].z * shade * shared.tone[own].z, 1.0f32] { m.meshes[g].color.push(fmax(x, 0.0)) }
@@ -479,6 +497,7 @@ pub fn Kit.finish_in(k: Kit, done: Shade, b: Bake) -> geo.Model needs { std.task
             }
         }
     }
+    if k.prints.len() > 0 { hold_borders(mut m, [o.0 * 2 + if o.1 { 1 } else { 0 } for o in of], [k.finishes[i.to_u64()].print >= 0 for i in shared.first]) }
     let taken: Vec<bool> = Vec.filled(m.nodes.len(), false)
     for g in 0..of.len() {
         let n = of[g].0.to_u64()
@@ -487,9 +506,15 @@ pub fn Kit.finish_in(k: Kit, done: Shade, b: Bake) -> geo.Model needs { std.task
             m.nodes[n].mesh = g.to_i32()
         } else { m.nodes.push(geo.Node { name: "${m.meshes[g].name}_${g}", parent: n.to_i32(), local: math.Transform.IDENTITY, mesh: g.to_i32() }) }
     }
-    if b.texture > 0 { for i in 0..shared.first.len() {
+    let beds: Vec<Bed> = []
+    let ground = k.grounds()
+    if b.texture > 0 || k.prints.len() > 0 { for i in 0..shared.first.len() {
         let f = k.finishes[shared.first[i].to_u64()]
-        if f.pattern is .Plain { continue }
+        if f.print >= 0 {
+            k.draw_print(mut m, i, f, ground[shared.first[i].to_u64()], b.texture, mut beds, done.inks)
+            continue
+        }
+        if b.texture == 0 || f.pattern is .Plain { continue }
         let (at, side) = (f.pattern, b.texture)
         let v: Vec<(f32, f32, f32)> = Vec.filled(side.to_u64() * side.to_u64(), (0.0f32, 0.0f32, 0.0f32))
         par.chunks(mut v, side.to_u64()) { j, mut row => at.row(j, side, mut row) }
@@ -630,7 +655,7 @@ pub fn Solid.to_mesh(s: Solid, name: str, smooth: f32) -> geo.Mesh {
     let plain = s.clone()
     plain.paint(0)
     let look = [Finish { name: "plain", mat: geo.Material {}, metres: 1.0, wear: 0.0, uneven: 0.0 }]
-    let h = Hide.of(Part { name: name.clone(), body: move plain, smooth }, look, 0.0)
+    let h = Hide.of(Part { name: name.clone(), body: move plain, smooth }, look, [], 0.0)
     let m = geo.Mesh { name: name.clone() }
     for i in 0..h.pos.len() {
         let _ = m.add(h.pos[i], h.nrm[i], h.uv[i].x, h.uv[i].y)

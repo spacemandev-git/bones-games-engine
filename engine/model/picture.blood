@@ -49,7 +49,7 @@ pub const PAPER: Ink = Ink { steps: 1, shade: 0.55, line: 0.0, inner: 0.0, soft:
     /// One camera for the pictures of several models, see `stand`; `focus` does not count then.
     pub stand: Option<Stand> = Option.None
 }
-/// Named views: front, right, back, left, top, bottom, or a yaw and pitch such as `35 20`.
+/// Named views: front, right, back, left, top, bottom, above (from the top like a map: north, -Z, is up), or a yaw and pitch such as `35 20`.
 pub fn view_named(name: str) -> Option<View> {
     let w = [p.clone() for p in name.trim().split(" ") if !p.is_empty()]
     if w.len() == 2 {
@@ -57,7 +57,7 @@ pub fn view_named(name: str) -> Option<View> {
         let p = std.num.parse_f64(w[1]) catch { std.Malformed { .. } => return .None }
         return .Some(View { yaw: y.to_f32(), pitch: p.to_f32() })
     }
-    if name == "front" { .Some(View { yaw: 0.0, pitch: 0.0 }) } else if name == "right" { .Some(View { yaw: 90.0, pitch: 0.0 }) } else if name == "back" { .Some(View { yaw: 180.0, pitch: 0.0 }) } else if name == "left" { .Some(View { yaw: 270.0, pitch: 0.0 }) } else if name == "top" { .Some(View { yaw: 0.0, pitch: 89.9 }) } else if name == "bottom" { .Some(View { yaw: 0.0, pitch: -89.9 }) } else { .None }
+    if name == "front" { .Some(View { yaw: 0.0, pitch: 0.0 }) } else if name == "right" { .Some(View { yaw: 90.0, pitch: 0.0 }) } else if name == "back" { .Some(View { yaw: 180.0, pitch: 0.0 }) } else if name == "left" { .Some(View { yaw: 270.0, pitch: 0.0 }) } else if name == "top" { .Some(View { yaw: 0.0, pitch: 89.9 }) } else if name == "above" { .Some(View { yaw: 180.0, pitch: 89.9 }) } else if name == "bottom" { .Some(View { yaw: 0.0, pitch: -89.9 }) } else { .None }
 }
 
 /// A posed model ready for rays.
@@ -70,6 +70,8 @@ pub struct Scene {
     mat: Vec<u32> = []
     looks: Vec<geo.Material> = []
     images: Vec<geo.Image> = []
+    /// Per material: a see-through one whose texture says how much, as glass with a print on it.
+    veiled: Vec<bool> = []
     lo: math.Vec3
     hi: math.Vec3
     /// All corner positions, for fitting the camera.
@@ -140,7 +142,9 @@ pub fn Scene.new(m: geo.Model, clip: str, t: f32) -> Scene {
         hi = hi.max(p)
     }
     let tree = Bvh.new(pos, ids)
-    Scene { tree: move tree, nrm: move nrm, uv: move uv, col: move col, mat: move mat, looks: if m.materials.len() > 0 { m.materials.clone() } else { [geo.Material {}] }, images: m.textures.clone(), lo, hi, pos: move pos, own: move own, from: move from, rest: move rest }
+    let veiled = [k.alpha is .Blend && k.albedo_tex >= 0 && see_through(m.textures[k.albedo_tex.to_u64()]) for k in m.materials]
+    if veiled.len() == 0 { veiled.push(false) }
+    Scene { tree: move tree, veiled: move veiled, nrm: move nrm, uv: move uv, col: move col, mat: move mat, looks: if m.materials.len() > 0 { m.materials.clone() } else { [geo.Material {}] }, images: m.textures.clone(), lo, hi, pos: move pos, own: move own, from: move from, rest: move rest }
 }
 
 @derive(Copy) struct Eye { at: math.Vec3, right: math.Vec3, up: math.Vec3, ahead: math.Vec3, half: f32, cx: f32, cy: f32 }
@@ -198,6 +202,23 @@ fn texel(m: geo.Image, u: f32, v: f32) -> math.Vec3 {
         o = o.add(v3(m.pixels[k].to_f32(), m.pixels[k + 1].to_f32(), m.pixels[k + 2].to_f32()).scale(t / 255.0))
     }
     o
+}
+/// Alpha of a picture at a point, 0..1.
+fn veil(m: geo.Image, u: f32, v: f32) -> f32 {
+    let (w, h) = (m.w.to_u64(), m.h.to_u64())
+    let (x, y) = ((u - u.floor()) * m.w.to_f32() - 0.5, (v - v.floor()) * m.h.to_f32() - 0.5)
+    let (i, j) = ((x.floor() + m.w.to_f32()).to_u64(), (y.floor() + m.h.to_f32()).to_u64())
+    let (fx, fy) = (x - x.floor(), y - y.floor())
+    let o: f32 = 0.0
+    for q in 0..4u64 {
+        let t = (if q % 2 == 1 { fx } else { 1.0 - fx }) * if q / 2 == 1 { fy } else { 1.0 - fy }
+        o += m.pixels[((j + q / 2) % h * w + (i + q % 2) % w) * 4 + 3].to_f32() * t / 255.0
+    }
+    o
+}
+fn see_through(m: geo.Image) -> bool {
+    for i in 0..m.pixels.len() / 4 { if m.pixels[i * 4 + 3] < 255 { return true } }
+    false
 }
 /// The studio: a bright ceiling, a dim floor, a large lamp behind the viewer's left shoulder and a strip on the right.
 fn studio(d: math.Vec3, key: math.Vec3, e: Eye, rough: f32) -> math.Vec3 {
@@ -271,6 +292,7 @@ fn Scene.trace(s: Scene, e: Eye, o0: math.Vec3, d: math.Vec3, key: math.Vec3, v:
             let t = texel(s.images[m.albedo_tex.to_u64()], uv.x, uv.y)
             col = col.mul(v3(geo.from_srgb(t.x), geo.from_srgb(t.y), geo.from_srgb(t.z)))
         }
+        let opacity = if s.veiled[s.mat[h.1.to_u64()].to_u64()] { m.opacity * veil(s.images[m.albedo_tex.to_u64()], uv.x, uv.y) } else { m.opacity }
         let metal = m.metal
         let glow = m.emissive
         if m.orm_tex >= 0 {
@@ -337,7 +359,7 @@ fn Scene.trace(s: Scene, e: Eye, o0: math.Vec3, d: math.Vec3, key: math.Vec3, v:
             let coat = if rough < 0.3 { mirror } else { studio(r, key, e, 0.05) }
             c2 = c2.scale(1.0 - fc).add(coat.scale(fc))
         }
-        let alpha = if m.alpha is .Blend { fmin(m.opacity + fr, 1.0) } else { 1.0 }
+        let alpha = if m.alpha is .Blend { fmin(opacity + fr, 1.0) } else { 1.0 }
         if v.wire {
             let dist = h.0 * px * 0.75
             let (l0, l1, l2) = (c.sub(b).length(), c.sub(a).length(), b.sub(a).length())

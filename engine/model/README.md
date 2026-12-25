@@ -21,10 +21,16 @@ let said = model.compare(m, reference, "auto")   // difference from a picture, i
 let far = model.lods(m, [0.4, 0.15])        // also k.hulls(24), k.single_hull(32) for collision
 let cost = model.cost([m, far[0], far[1]], [0.4, 0.15])   // a table: triangles of every part in every level, bytes of its textures
 let one = model.atlas(m, 1024)              // unique unwrap: one material, its colour, bumps, roughness and glow painted
+let card = model.build_text_with(text, "", model.read_files(path, root, text, ""))?   // a recipe with prints
 let world = model.pose(m, "walk", t)        // then model.skin_matrices(m, world)
 ```
 
-`model.guide(topic)` teaches the language: recipes shapes changes place materials blobs rig drawing quality example variants.
+`print=king.png face=top` puts a picture, or one of a sheet (`cards.json#king`), on a side of a part; `guide prints` tells which way is
+up on each side. A recipe names its pictures by paths from its own folder, and whoever builds it reads them: `model.read_files` from disk,
+inside one folder and behind no links, or `model.gather` with a reader of your own. `build_text` alone says which picture it misses.
+The borders of a print stay where they are in `lods`, so a model with prints keeps a few more triangles there.
+
+`model.guide(topic)` teaches the language: recipes shapes changes place materials prints blobs rig drawing quality example variants.
 One recipe in many versions: `bones model view RECIPE --variants LIST --save SHEET.png` packs a picture of each into one static
 sheet, `export … --save FOLDER` writes a .glb file of each, `check` says which are sound. Each shape is built and shaded once, however
 many colours and views (`--view "35 11; map=35 54"`) there are of it, and the bytes are the same with any number of threads.
@@ -32,7 +38,7 @@ All pictures of a list have one scale and one ground line, so their sizes compar
 for pieces on a board, and `--fit each` fits every picture to its own model. In code: `Scene.extent`, `stand` and `View.stand`
 for one camera, `Kit.shade` and `Kit.finish_in` for one shade under many colours.
 In an art style: `bones model look RECIPE --style comic-ink`, or `style art=comic-ink` as a line of the recipe. The [style](../style/README.md)
-gives colours by their role (`color=main`), how round and how rough things are, and the lines of our pictures: `model.build_text_in`, `model.ink_of`.
+gives colours by their role (`color=main`), how round and how rough things are, and the lines of our pictures: `model.build_text_with`, `model.ink_of`.
 A .glb holds the shape and the colours, not the lines; its `asset.extras.style` names what a game needs a shader for.
 The same solids are there as functions: `box lathe loft boolean Solid.bevel .shell .subdivide .bend .decimate Clay …`.
 Command line and 31 example recipes: `games/model_demo` (`tools/blood build model_demo.main -o build/model_demo`, then

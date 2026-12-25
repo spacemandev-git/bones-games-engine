@@ -452,4 +452,4 @@ pub fn card_in(lines: str, recipe: str) -> draw.Drawing fails { model.Bad, style
     draw.paint_in(draw.read(recipe)?, "size=512", c)?
 }
 ```
-`model.build_text_in(recipe, "", c)?` does the same for a model, and `model.ink_of(art, 512)` gives the lines and steps of light for `model.View { ink }`.
+`model.build_text_with(recipe, "", [], c)?` does the same for a model, and `model.ink_of(art, 512)` gives the lines and steps of light for `model.View { ink }`.

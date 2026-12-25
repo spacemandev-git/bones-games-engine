@@ -2,6 +2,8 @@ namespace model
 
 /// Triangles whose corners name a point and an attribute wedge (a vertex with its own normal and UV at that point).
 priv struct Net { p: Vec<math.Vec3>, tri: Vec<u32>, wedge: Vec<u32>, mat: Vec<u32>
+    /// Points that stay where they are; empty when none do. No triangle may end up between them alone: it could lie on top of what they frame.
+    held: Vec<bool> = []
     /// Per triangle the piece of the mesh it belongs to; empty when nobody asks.
     piece: Vec<u32> = []
     /// For thin things. A narrow rim counts as much as the wide face beside it, and `limit` is a promise: no corner of the old surface and no
@@ -152,6 +154,7 @@ fn Net.reduce(mut n: Net, target: u64, limit: f32) {
         par.spread(mut cand, 1024) { at, mut out =>
             for i in 0..out.len() {
                 let u = at * 1024 + i
+                if n.held.len() > 0 && n.held[u] { continue }
                 let best = out[i]
                 for s in start[u]..start[u + 1] {
                     let c = list[s.to_u64()].to_u64()
@@ -195,6 +198,7 @@ fn Net.reduce(mut n: Net, target: u64, limit: f32) {
                 let (a, b) = (n.p[ia], n.p[ib])
                 let old = a.sub(n.p[u]).cross(b.sub(n.p[u]))
                 let new = a.sub(n.p[v]).cross(b.sub(n.p[v]))
+                if n.held.len() > 0 && n.held[v] && n.held[ia] && n.held[ib] { ok = false }
                 if new.dot(old) <= 0.25 * new.length() * old.length() || new.length() < 0.0000000001 { ok = false }
             }
             seen.clear()
@@ -336,7 +340,17 @@ fn net_of(m: geo.Mesh, runs: [geo.Piece], want: [bool]) -> Net {
     }
     n.tri = [to[i.to_u64() - lo] for i in n.wedge]
     n.mat = Vec.filled(n.piece.len(), 0u32)
+    if m.held.len() > 0 {
+        n.held = Vec.filled(n.p.len(), false)
+        for i in m.held { if i.to_u64() >= lo && i.to_u64() < hi && to[i.to_u64() - lo] != NONE { n.held[to[i.to_u64() - lo].to_u64()] = true } }
+    }
     n
+}
+/// How many triangles `ratio` leaves. Those along held borders have to stay; they come on top of the share, or the rest would pay for them.
+fn Net.share(n: Net, ratio: f32) -> u64 {
+    let bound: u64 = 0
+    if n.held.len() > 0 { for t in 0..n.mat.len() { if [true for k in 0..3u64 if n.held[n.tri[t * 3 + k].to_u64()]].len() > 1 { bound += 1 } } }
+    bound + ((n.mat.len() - bound).to_f32() * ratio).to_u64()
 }
 /// The pieces of a mesh, ready to count with: the first begins at triangle 0, none begins past the end. A mesh without any is one piece.
 fn runs_of(m: geo.Mesh) -> Vec<geo.Piece> {
@@ -361,7 +375,7 @@ pub fn reduce_mesh(m: geo.Mesh, ratio: f32, limit: f32) -> geo.Mesh {
     // Pieces that somebody marked, and those that this limit would ruin although one still sees them.
     let loose = [!(runs[r].keep > 0.0 || (m.pieces.len() > 0 && thick[r] * KEEP_PART < limit && thick[r] * KEEP_PART > limit * SPECK)) for r in 0..runs.len()]
     let n = net_of(m, runs, loose)
-    n.reduce((n.mat.len().to_f32() * ratio).to_u64(), limit)
+    n.reduce(n.share(ratio), limit)
     if !loose.all({ l => l }) {
         let (wedge, piece): (Vec<u32>, Vec<u32>) = ([], [])
         let b = m.bounds()
@@ -380,7 +394,7 @@ pub fn reduce_mesh(m: geo.Mesh, ratio: f32, limit: f32) -> geo.Mesh {
             let k = net_of(m, runs, want)
             want[r] = false
             k.stiffen()
-            let few = (k.mat.len().to_f32() * fmax(ratio, runs[r].keep)).ceil().to_u64()
+            let few = if k.held.len() > 0 { k.share(fmax(ratio, runs[r].keep)) } else { (k.mat.len().to_f32() * fmax(ratio, runs[r].keep)).ceil().to_u64() }
             if runs[r].keep >= 1.0 { k.reduce(0, fmin(size * KEEP_SIZE, thick[r] * KEEP_THICK)) } else { k.reduce(few, fmin(limit, thick[r] * KEEP_PART)) }
             for i in k.wedge { wedge.push(i) }
             for i in k.piece { piece.push(i) }
