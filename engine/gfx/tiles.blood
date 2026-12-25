@@ -1,0 +1,48 @@
+namespace gfx
+
+// Apple's GPUs, and those of phones, draw a pass tile by tile in memory of their own. What a pass keeps is written to the memory it shares with the CPU,
+// and what the next one goes on with is read back: at four samples a pixel that is most of what such a pass costs. The last scene pass is therefore told
+// at the end of the frame, when it is known to be the last, what nobody will read.
+
+/// Changes the last pass in `c` that draws into the scene. It no longer keeps its depth, and with `quick` neither its samples: their mean goes to `to`
+/// while they are still in the tile. True when it did the latter.
+fn end_on_tile(mut c: rhi.Cmd, scene: u32, to: rhi.View, quick: bool) -> bool {
+    let last: u64 = 0
+    let found = false
+    let at: u64 = 0
+    while at < c.words.len() {
+        if c.words[at] == 1 && c.words[at + 1] == 1 && c.words[at + 2] == scene {
+            last = at
+            found = true
+        }
+        at = command_end(c.words, at)
+    }
+    // A pass that begins with a clear is the opaque one: its depth has been copied from since.
+    if !found { return false }
+    if c.words[last + 4] == 0 { c.words[last + 12] = 0 }
+    if quick {
+        c.words[last + 3] = to.id
+        c.words[last + 5] = 0
+    }
+    quick
+}
+
+test "the last scene pass alone gives up its samples and depth" {
+    let (scene, other) = (rhi.View { id: 7 }, rhi.View { id: 9 })
+    let c = rhi.Cmd.new()
+    c.render([rhi.Color { view: scene, resolve: other, clear: .Some((0.0f32, 0.0f32, 0.0f32, 1.0f32)) }], .Some(rhi.Depth { view: other, clear: .Some(0.0f32) }), 1)
+    c.draw(3, 1)
+    c.end()
+    c.render([rhi.Color { view: scene }], .Some(rhi.Depth { view: other }), 2)
+    c.end()
+    c.render([rhi.Color { view: other }], .None, 3)
+    c.end()
+    let was = c.words.clone()
+    assert !end_on_tile(mut c, 7, other, false)
+    // One word: whether depth is kept.
+    let changed = [i for i in 0..was.len() if was[i] != c.words[i]]
+    assert changed.len() == 1 && was[changed[0]] == 1
+    assert end_on_tile(mut c, 7, other, true)
+    assert [i for i in 0..was.len() if was[i] != c.words[i]].len() == 3
+    assert !end_on_tile(mut c, 8, other, true)
+}

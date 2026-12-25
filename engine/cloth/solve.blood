@@ -93,15 +93,7 @@ fn Body.step(mut b: Body, air: Air, time: f32, hits: [Collider], ground: [geo.He
     let drag = if solid { 1.0 } else { 1.0 / (1.0 + b.fabric.damping * h) }
     for s in 0..count {
         if s % 4 == 0 { b.blow_wind(air, time) }
-        for i in 0..n {
-            b.work.prev[i] = b.x[i]
-            let w = b.w[i]
-            if w > 0.0 {
-                let v = b.v[i].add(g.add(b.work.force[i].scale(w)).scale(h))
-                b.v[i] = v
-                b.x[i] = b.x[i].add(v.scale(h))
-            }
-        }
+        fall(mut b.x, mut b.v, mut b.work.prev, b.w, b.work.force, g, h)
         let t = (s + 1).to_f32() / count.to_f32()
         for k in 0..b.pins.len() {
             let p = b.pins[k]
@@ -120,13 +112,7 @@ fn Body.step(mut b: Body, air: Air, time: f32, hits: [Collider], ground: [geo.He
         if selfish { b.part_layers(meets) }
         b.meet(ghosts, meets, h, (s + 1).to_f32() * h)
         b.touch(ground, h, DT - (s + 1).to_f32() * h)
-        let ih = 1.0 / h
-        for i in 0..n {
-            let v = b.x[i].sub(b.work.prev[i]).scale(ih * drag)
-            let r = v.sub(drift)
-            let l = r.length_sq()
-            b.v[i] = if l > cap * cap { drift.add(r.scale(cap / l.sqrt())) } else { v }
-        }
+        hasten(mut b.v, b.x, b.work.prev, 1.0 / h * drag, drift, cap)
         // Loose shreds would rattle for ever: few neighbours, almost no weight, stiff threads.
         let calm = std.f32.max(std.f32.min(b.fabric.calm, 0.5), if b.torn > 0 { 0.3 } else { 0.0 })
         if calm > 0.0 { b.calm_down(calm) }
@@ -141,7 +127,29 @@ fn Body.step(mut b: Body, air: Air, time: f32, hits: [Collider], ground: [geo.He
     b.still = if far < 0.0025 * DT * DT { b.still + 1 } else { 0 }
 }
 
-@inline(never) fn solve_links(mut x: [math.Vec3], w: [f32], links: [Link], inv_h2: f32, back: bool) {
+/// Lets the particles fly on for `h` seconds and remembers where they were. Here and below the lists come one by one, not in their `Body`,
+/// so that the loop need not look up where each lies for every particle.
+@inline(never) fn fall(mut x: [math.Vec3], mut v: [math.Vec3], mut prev: [math.Vec3], w: [f32], force: [math.Vec3], g: math.Vec3, h: f32) {
+    for i in 0..x.len() {
+        let p = x[i]
+        prev[i] = p
+        if w[i] > 0.0 {
+            let u = v[i].add(g.add(force[i].scale(w[i])).scale(h))
+            v[i] = u
+            x[i] = p.add(u.scale(h))
+        }
+    }
+}
+/// The speeds that took the particles from `prev` to `x`, `share` for each metre, at most `cap` from the `drift` of all.
+@inline(never) fn hasten(mut v: [math.Vec3], x: [math.Vec3], prev: [math.Vec3], share: f32, drift: math.Vec3, cap: f32) {
+    for i in 0..x.len() {
+        let u = x[i].sub(prev[i]).scale(share)
+        let r = u.sub(drift)
+        let l = r.length_sq()
+        v[i] = if l > cap * cap { drift.add(r.scale(cap / l.sqrt())) } else { u }
+    }
+}
+@inline(never) @overflow(wrap) fn solve_links(mut x: [math.Vec3], w: [f32], links: [Link], inv_h2: f32, back: bool) {
     let n = links.len()
     for s in 0..n {
         let l = links[if back { n - 1 - s } else { s }]
@@ -260,7 +268,15 @@ fn Body.find_touches(mut b: Body, hits: [Collider], ground: [geo.Heights]) {
         let slot = b.work.near.len().to_u32()
         b.work.near.push(c)
         let far = reach + (c.vel.length() + c.spin.length() * c.reach()) * DT
-        for i in 0..b.points() { if c.gap(b.point(i)).0 < far { b.work.touch.push(Touch { p: i.to_u32(), hit: slot }) } }
+        // A box around the shape, a little too wide: most points are outside it, and `gap` is dear.
+        let (ax, ay, az) = (c.rot.mul_vec3(math.Vec3.X), c.rot.mul_vec3(math.Vec3.Y), c.rot.mul_vec3(math.Vec3.Z))
+        let room = (if c.shape == .Box { c.size } else { math.Vec3.splat(c.reach()) }).scale(1.0001).add(math.Vec3.splat(far + 0.001))
+        for i in 0..b.points() {
+            let p = b.point(i)
+            let d = p.sub(c.pos)
+            if d.dot(ax).abs() > room.x || d.dot(ay).abs() > room.y || d.dot(az).abs() > room.z { continue }
+            if c.gap(p).0 < far { b.work.touch.push(Touch { p: i.to_u32(), hit: slot }) }
+        }
     }
     for k in 0..ground.len() {
         for i in 0..b.points() {
@@ -426,15 +442,17 @@ fn Body.part_layers(mut b: Body, from: u64) {
 }
 
 /// Slows wobble only: a share of the speed at which linked points part or close. Falling and turning are left alone.
-fn Body.calm_down(mut b: Body, share: f32) {
-    for l in b.links {
+fn Body.calm_down(mut b: Body, share: f32) { calm_links(mut b.v, b.x, b.w, b.links, share) }
+@inline(never) fn calm_links(mut v: [math.Vec3], x: [math.Vec3], w: [f32], links: [Link], share: f32) {
+    for l in links {
         let (i, j) = (l.a.to_u64(), l.b.to_u64())
-        let (w, d) = (b.w[i] + b.w[j], b.x[j].sub(b.x[i]))
+        let (wi, wj, d) = (w[i], w[j], x[j].sub(x[i]))
         let len2 = d.length_sq()
-        if w <= 0.0 || len2 < 0.0000000001 { continue }
-        let pull = d.scale(share * d.dot(b.v[j].sub(b.v[i])) / (len2 * w))
-        b.v[i] = b.v[i].add(pull.scale(b.w[i]))
-        b.v[j] = b.v[j].sub(pull.scale(b.w[j]))
+        if wi + wj <= 0.0 || len2 < 0.0000000001 { continue }
+        let (p, q) = (v[i], v[j])
+        let pull = d.scale(share * d.dot(q.sub(p)) / (len2 * (wi + wj)))
+        v[i] = p.add(pull.scale(wi))
+        v[j] = q.sub(pull.scale(wj))
     }
 }
 

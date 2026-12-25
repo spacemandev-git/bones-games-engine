@@ -10,7 +10,7 @@
 //   hold=1      the game reads no GPU times, so that its render scale stays at the top: to compare off=… with nothing off
 //   headless=1  uncapped=1   out=FILE  adds one line of JSON a visit       shot=FILE.png
 // It measures from outside, with its own hooks on WebGPU, so it also works with old builds. GPU times come from the demo's own timestamps.
-import { createServer } from 'node:http'; import { gzipSync } from 'node:zlib'; import { readFileSync, existsSync, readdirSync, appendFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'; import { join, extname } from 'node:path'; import { tmpdir, homedir } from 'node:os'; import { chromium } from 'playwright-core'
+import { createServer } from 'node:http'; import { gzipSync } from 'node:zlib'; import { readFileSync, existsSync, readdirSync, appendFileSync, rmSync, writeFileSync } from 'node:fs'; import { join, extname } from 'node:path'; import { homedir } from 'node:os'; import { chromium } from 'playwright-core'; import { profile as fresh } from '../browser.mjs'
 const words = process.argv.slice(2), opt = Object.fromEntries(words.slice(1).filter(w => w.includes('=')).map(w => [w.slice(0, w.indexOf('=')), w.slice(w.indexOf('=') + 1)])), names = words.slice(1).filter(w => !w.includes('=')), site = words[0]
 if (!names.length) { console.error('usage: node tools/test/site-lag.mjs SITE NAME… [key=value…]'); process.exit(2) }
 const { dpr = 2, size = '1512x982', seconds = 8, keys = 'KeyW', visits = 1, pixels, off = '', demos, trace, headless, uncapped, out, shot, label = '', chrome = process.env.CHROME, full, serial = '', hold = '', settle = 3 } = opt
@@ -61,7 +61,7 @@ if (!exe) { console.error('no Chromium found: set CHROME to a browser with WebGP
 const base = `http://127.0.0.1:${srv.address().port}/`
 for (const name of names) {
   for (const f of ['game.wasm.gzip', 'game.threads.wasm.gzip']) try { files(`/demo/${name}/${f}`) } catch {} // packed before the clock runs
-  const profile = mkdtempSync(join(tmpdir(), 'lag-')); if (opt.forget) { if (!/\/C\/+com\.[\w.]+\.helper\/?$/.test(opt.forget)) throw Error('not the cache of a browser: ' + opt.forget); rmSync(opt.forget, { recursive: true, force: true }) }
+  const profile = fresh(); if (opt.forget) { if (!/\/C\/+com\.[\w.]+\.helper\/?$/.test(opt.forget)) throw Error('not the cache of a browser: ' + opt.forget); rmSync(opt.forget, { recursive: true, force: true }) }
   for (let visit = 1; visit <= +visits; visit++) {
     const args = ['--window-position=0,25', `--window-size=${width},${height + 90}`, '--no-first-run', '--disable-dawn-features=timestamp_quantization', '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding', '--disable-features=CalculateNativeWinOcclusion', ...(uncapped ? ['--disable-gpu-vsync', '--disable-frame-rate-limit'] : []), ...(headless ? ['--headless=new', '--enable-gpu'] : [])]
     const b = await chromium.launchPersistentContext(profile, { executablePath: exe, headless: false, args, viewport: { width, height }, deviceScaleFactor: +dpr }), p = b.pages()[0]

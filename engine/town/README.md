@@ -118,6 +118,7 @@ let k = town.Kit.from_plan("Lodge", drawing.plan, style, 7)?   // rooms, doors a
 Textures make a room's opaque pass dearer; the engine's lamp shadows (`Frame.shadows`) add the rest. The last column also skips sun
 cascades that did not change. M4, shared with many builds, so an upper bound: the street took 16.2 ms in all passes, now 9.8 to 10.3.
 CPU to update and record a frame: 0.4 to 0.7 ms. Building the 25-house village: 0.3 s.
+`town` in `games/same`, before and after the work on 0.5: 446 → 375 ms (as wasm on one thread, NVIDIA GB10 (20 arm64 cores, Linux, shared with other work), Node 24, median of five).
 
 ## Limits
 

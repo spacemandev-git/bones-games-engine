@@ -239,7 +239,7 @@ all('.copy').forEach(c => { const b = $('button', c), t = $('code', c).textConte
       else if (devicePixelRatio > 1 && !('flat' in b.dataset)) q.set('pixels', '2073600')
       f = document.createElement('iframe'); f.title = name; f.allow = 'autoplay; fullscreen; gamepad'; f.src = `demo/${id}/index.html?${q}`; screen.append(f); hush(); tell(`Loading ${name}`)
       const inset = () => { const s = getComputedStyle(box), n = k => s.getPropertyValue(k).trim() || '0px'; player()?.safe?.(n('--sl'), n('--sr'), n('--sb')) }
-      let t0 = performance.now(), got = 0, gotAt = t0, loaded, last = t0, first, seen = 0, seenAt, slow = 0, checked = false, moving = 0, before = 0, low = 0, cut, enough = light, busy, hint
+      let t0 = performance.now(), got = 0, gotAt = t0, loaded, last = t0, first, seen = 0, seenAt, slow = 0, checked = false, moving = 0, before = 0, busy, hint
       const here = f
       t = setInterval(() => {
         const p = player(), now = performance.now(); if (f !== here) return
@@ -267,11 +267,7 @@ all('.copy').forEach(c => { const b = $('button', c), t = $('code', c).textConte
         if (document.hidden || now - seenAt > 9000) { seen = n; seenAt = now; return }
         if (now - seenAt < 3000) return
         const rate = (n - seen) * 1000 / (now - seenAt); seen = n; seenAt = now
-        if (light && rate < 25 && p.smaller()) return
-        // On computers a rate that stays low gets a smaller picture. When that does not help, something else is slow, and the pixels come back.
-        if (cut) { if (rate < cut.rate * 1.08) { cut.back(); enough = true } cut = undefined }
-        low = rate < 45 ? low + 1 : 0
-        if (!enough && (low > 1 || rate < 10)) { const back = p.smaller(rate < 20 ? .35 : .6); if (back) { cut = { rate, back }; return } }
+        // How much a demo draws it finds out itself (app.Quality).
         slow = rate < 10 ? slow + 1 : 0
         if (slow > 1 && offer.hidden) { offer.hidden = false; tell('This runs slowly here.') } else if (!slow && !offer.hidden) { offer.hidden = true; tell('') }
       }, 200)

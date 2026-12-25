@@ -100,14 +100,14 @@ This server lets everybody in, because it is for trying. One that you run yourse
 
 **3. Change a rule.** They are all in `games/my_world/rules.blood`, and server and game use the same file. Let people run instead of walk, and count the version up, so that older games are told they do not fit:
 ```blood
-pub const VERSION: u32 = 2                // was 1
+pub const VERSION: u32 = 5                // was 4
 const STRIDE: f32 = 0.4                   // was 0.24: metres in a tick, and 20 ticks are a second
 ```
 ```sh
 tools/bones test my_world
 ```
 ```
-ok: 6 tests pass in games/my_world
+ok: 25 tests pass in games/my_world
 ```
 Change the numbers as you like, `WORK` for example, how heavy a stone is: the tests still hold. When you add a rule, add a test that says what must always be true of it.
 A world that is kept remembers the old rules too: stones that lay half raised still do. To begin again, use another `--data` folder in step 5.

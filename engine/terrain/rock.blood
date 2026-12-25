@@ -40,12 +40,24 @@ fn noise3(x: f32, y: f32, z: f32, seed: u32) -> f32 {
     let (fx, fy, fz) = (x.floor(), y.floor(), z.floor())
     let (u, v, w) = (x - fx, y - fy, z - fz)
     let (su, sv, sw) = (u * u * (3.0 - 2.0 * u), v * v * (3.0 - 2.0 * v), w * w * (3.0 - 2.0 * w))
+    let (ix, iy, iz) = (fx.to_i32(), fy.to_i32(), fz.to_i32())
+    let (low, high) = (hash(iy, 77, seed), hash(iy + 1, 77, seed))
+    let seeds = std.simd.u32x4.from_array([low, low, high, high])
+    let (ru, rv, rw) = (1.0 - su, 1.0 - sv, 1.0 - sw)
+    // Four corners of the cell at once, then the four behind them. Added up one by one, in the order of old: the same bits.
     let sum: f32 = 0.0
-    for k in 0..8i32 {
-        let (i, j, l) = (k & 1, (k >> 1) & 1, k >> 2)
-        let h = hash(fx.to_i32() + i, fz.to_i32() + l, hash(fy.to_i32() + j, 77, seed))
-        let g = ((h & 0x3ffu32).to_f32() / 511.5 - 1.0) * (u - i.to_f32()) + (((h >> 10u32) & 0x3ffu32).to_f32() / 511.5 - 1.0) * (v - j.to_f32()) + ((h >> 21u32).to_f32() / 1023.5 - 1.0) * (w - l.to_f32())
-        sum += g * (if i == 1 { su } else { 1.0 - su }) * (if j == 1 { sv } else { 1.0 - sv }) * (if l == 1 { sw } else { 1.0 - sw })
+    for l in 0..2i32 {
+        let h = hash4([ix, ix + 1, ix, ix + 1], [iz + l, iz + l, iz + l, iz + l], seeds)
+        let (one, ten) = (std.simd.f32x4.splat(1.0), std.simd.u32x4.splat(0x3ff))
+        let gx = std.simd.u32x4.to_f32(h & ten) / std.simd.f32x4.splat(511.5) - one
+        let gy = std.simd.u32x4.to_f32((h >> std.simd.u32x4.splat(10)) & ten) / std.simd.f32x4.splat(511.5) - one
+        let gz = std.simd.u32x4.to_f32(h >> std.simd.u32x4.splat(21)) / std.simd.f32x4.splat(1023.5) - one
+        let g = gx * std.simd.f32x4.from_array([u, u - 1.0, u, u - 1.0]) + gy * std.simd.f32x4.from_array([v, v, v - 1.0, v - 1.0]) + gz * std.simd.f32x4.splat(w - l.to_f32())
+        let part = std.simd.f32x4.to_array(g * std.simd.f32x4.from_array([ru, su, ru, su]) * std.simd.f32x4.from_array([rv, rv, sv, sv]) * std.simd.f32x4.splat(if l == 1 { sw } else { rw }))
+        sum += part[0]
+        sum += part[1]
+        sum += part[2]
+        sum += part[3]
     }
     sum * 1.5
 }
@@ -151,10 +163,10 @@ fn Rock.skin(r: Rock, cells: u32, ox: f32, oz: f32, yaw: f32, ground: |f32, f32|
     let bottom = std.f32.min(lo, foot) - step * 2.0
     let ny = std.num.min(((foot + r.height * 1.25 - bottom) / step).ceil().to_u64() + 2, 400)
     let d: Vec<f32> = Vec.filled(nx * nz * ny, 0.0f32)
-    for k in 0..ny { for j in 0..nz { for i in 0..nx {
+    par.spread(mut d, nx * nz) { k, mut layer => for j in 0..nz { for i in 0..nx {
         let (px, py, pz) = (i.to_f32() * step - wide * 0.5, bottom + k.to_f32() * step, j.to_f32() * step - wide * 0.5)
         let rock = r.solid(px * c - pz * s, py - foot, px * s + pz * c)
-        d[(k * nz + j) * nx + i] = melt(rock, py - floor[j * nx + i], r.foot)
+        layer[j * nx + i] = melt(rock, py - floor[j * nx + i], r.foot)
     } } }
     let m = geo.Mesh { name: "rock" }
     let slot: Vec<u32> = Vec.filled(nx * nz * ny, NONE)
@@ -240,5 +252,22 @@ test "rocks are sound, face outwards and grow from the ground" {
         }
         assert agree * 100 > count * 95
         assert b.mesh.bounds().max.y > 6.0
+    }
+}
+
+test "noise in space, four corners at once, is what it was" {
+    for t in 0..3000i32 {
+        let (x, y, z, seed) = ((t * 7919 % 1601 - 800).to_f32() * 0.0731, (t * 104729 % 2003 - 1000).to_f32() * 0.0317, (t * 3571 % 907 - 450).to_f32() * 0.0513, t.to_u32() * 31)
+        let (fx, fy, fz) = (x.floor(), y.floor(), z.floor())
+        let (u, v, w) = (x - fx, y - fy, z - fz)
+        let (su, sv, sw) = (u * u * (3.0 - 2.0 * u), v * v * (3.0 - 2.0 * v), w * w * (3.0 - 2.0 * w))
+        let sum: f32 = 0.0
+        for k in 0..8i32 {
+            let (i, j, l) = (k & 1, (k >> 1) & 1, k >> 2)
+            let h = hash(fx.to_i32() + i, fz.to_i32() + l, hash(fy.to_i32() + j, 77, seed))
+            let g = ((h & 0x3ffu32).to_f32() / 511.5 - 1.0) * (u - i.to_f32()) + (((h >> 10u32) & 0x3ffu32).to_f32() / 511.5 - 1.0) * (v - j.to_f32()) + ((h >> 21u32).to_f32() / 1023.5 - 1.0) * (w - l.to_f32())
+            sum += g * (if i == 1 { su } else { 1.0 - su }) * (if j == 1 { sv } else { 1.0 - sv }) * (if l == 1 { sw } else { 1.0 - sw })
+        }
+        assert noise3(x, y, z, seed).to_bits() == (sum * 1.5).to_bits()
     }
 }

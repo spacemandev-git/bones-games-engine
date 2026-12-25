@@ -189,20 +189,43 @@ fn Work.thermal(mut w: Work, k: Thermal) needs { std.tasks.Tasks } {
     for _p in 0..k.passes {
         old = std.mem.replace(mut w.h, old)
         par.chunks(mut w.h, n * 16) { c, mut rows =>
-            for q in 0..rows.len() {
-                let (x, z) = ((q % n).to_i32(), (c * 16 + q / n).to_i32())
-                let here = old[(z * ni + x).to_u64()]
-                let sum: f32 = 0.0
-                for d in 0..8u32 {
-                    let (dx, dz, inv) = dir(d)
-                    let (px, pz) = (x + dx, z + dz)
-                    if px < 0 || pz < 0 || px >= ni || pz >= ni { continue }
-                    let gap = old[(pz * ni + px).to_u64()] - here
-                    let limit = rest / inv
-                    if gap > limit { sum += gap - limit } else if gap < -limit { sum += gap + limit }
+            let q: u64 = 0
+            while q < rows.len() {
+                let (x, z) = (q % n, c * 16 + q / n)
+                if x > 0 && z > 0 && z + 1 < n && x + 4 < n {
+                    slide4(old, n, z * n + x, rest).store_slice(mut rows, q)
+                    q += 4
+                } else {
+                    rows[q] = slide(old, ni, x.to_i32(), z.to_i32(), rest)
+                    q += 1
                 }
-                rows[q] = here + sum * 0.11
             }
         }
     }
+}
+/// Height of a sample after one pass; `rest` is the step to a side neighbour at which ground still lies.
+fn slide(old: [f32], n: i32, x: i32, z: i32, rest: f32) -> f32 {
+    let here = old[(z * n + x).to_u64()]
+    let sum: f32 = 0.0
+    for d in 0..8u32 {
+        let (dx, dz, inv) = dir(d)
+        let (px, pz) = (x + dx, z + dz)
+        if px < 0 || pz < 0 || px >= n || pz >= n { continue }
+        let gap = old[(pz * n + px).to_u64()] - here
+        let limit = rest / inv
+        if gap > limit { sum += gap - limit } else if gap < -limit { sum += gap + limit }
+    }
+    here + sum * 0.11
+}
+/// `slide` for the four samples from `at`, none of them on the rim.
+@inline fn slide4(old: [f32], n: u64, at: u64, rest: f32) -> simd<f32, 4> {
+    let (here, none) = (std.simd.f32x4.load_slice(old, at), std.simd.f32x4.splat(0.0))
+    let sum = none
+    for d in 0..8u32 {
+        let (dx, dz, inv) = dir(d)
+        let gap = std.simd.f32x4.load_slice(old, (at.to_i64() + dz.to_i64() * n.to_i64() + dx.to_i64()).to_u64()) - here
+        let (up, down) = (std.simd.f32x4.splat(rest / inv), std.simd.f32x4.splat(-(rest / inv)))
+        sum = sum + std.simd.f32x4.select(gap > up, gap - up, std.simd.f32x4.select(gap < down, gap + up, none))
+    }
+    here + sum * std.simd.f32x4.splat(0.11)
 }

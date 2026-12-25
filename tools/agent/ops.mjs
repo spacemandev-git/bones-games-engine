@@ -23,6 +23,7 @@ import { guide } from './guide.mjs'
 import { advice, ideaArg, plan, sceneSettings, settingsFor } from './gameplay.mjs'
 import { digest, report, trace, regressions, saveBaseline } from './profile.mjs'
 import * as browser from './profile-web.mjs'
+import { driver, NO_DRIVER } from '../browser.mjs'
 
 const GAME = { type: 'string', pos: 0, required: true, about: 'game name, a folder in games/' }, LIVE = { type: 'string', pos: 0, about: 'running game; may be left out when only one runs' }
 const DRAW = { type: 'boolean', about: 'no: draw nothing, for a machine without a graphics chip; default yes' }
@@ -41,7 +42,9 @@ const range = (v, lo, hi, what) => { if (v < lo || v > hi) throw new Refusal(`${
 /// Input from `play` or `script`: { events, frames }.
 function input(a, look) { if (a.play !== undefined && a.script !== undefined) throw new Refusal('give play or script, not both'); const t = a.script !== undefined ? readText(a.script) : a.play; return t === undefined ? null : isFile(t) ? fromFile(t) : compile(t, { look: look || LOOK }) }
 const readText = f => { try { return readFileSync(inside(f, ROOT, 'script'), 'utf8') } catch (e) { if (e.refusal) throw e; throw new Refusal(`cannot read ${f}`, 'check the path') } }
-const target = async (ctx, g, web) => web ? { web: await blood.build(ctx, g, true) } : { exe: await blood.build(ctx, g, false) }
+/// The browser build of a game that is about to be opened in a browser.
+const page = (ctx, g) => { if (!driver()) throw new Refusal(...NO_DRIVER); return blood.build(ctx, g, true) }
+const target = async (ctx, g, web) => web ? { web: await page(ctx, g) } : { exe: await blood.build(ctx, g, false) }
 /// What a log says that must not be overlooked: GPU errors, traps, page errors, and models that are missing or white.
 export const TROUBLE = /\[bones gpu\]|^blood (trap|failure)|page error|^bones: cannot|^film: |^level: .*(cannot be|is missing)|^asset: .*\.(fbx|glb|gltf|obj|stl|ply): (?!warning: )|^asset: .*: warning: texture .*(was not found|save it as)/i
 const complaints = r => [...new Set(readLog(r, 400).split('\n').filter(l => TROUBLE.test(l)))].slice(0, 6)
@@ -101,7 +104,7 @@ const liveShot = async (ctx, l, g, out) => { const f = shotFile(ctx, g, out); aw
 /// `profile` with `web`: the game runs as fast as the screen asks, with a player's keys, not tick by tick over the link.
 async function profileWeb(ctx, a) {
   game(a.game); const size = sized(a.size, '1280x720'), dpr = range(a.dpr ?? 1, 0.5, 4, 'dpr'), seconds = range(a.seconds ?? 10, 1, 100, 'seconds'), query = new URLSearchParams(settings(a.game, a.env)).toString(); if (a.play !== undefined && a.script !== undefined) throw new Refusal('give play or script, not both')
-  const dir = await blood.build(ctx, a.game, true), crowded = gpuBusy(), m = await browser.measure(dir, { seconds, size, dpr, query, cold: a.cold, traced: true, play: a.script !== undefined ? readText(a.script) : a.play, signal: ctx.signal }), d = browser.digest(m), load = busy()
+  const dir = await page(ctx, a.game), crowded = gpuBusy(), m = await browser.measure(dir, { seconds, size, dpr, query, cold: a.cold, traced: true, play: a.script !== undefined ? readText(a.script) : a.play, signal: ctx.signal }), d = browser.digest(m), load = busy()
   const key = `${a.game}-${size}${dpr === 1 ? '' : '@' + dpr}-chrome${a.cold ? '-cold' : ''}`, base = join(ROOT, 'build/agent/baselines', key + '.json'), r = existsSync(base) ? browser.compare(JSON.parse(readFileSync(base, 'utf8')), d, !crowded, !load) : { bad: 0, text: 'no baseline yet; keep this one with --save' }, file = ctx.session.path('profile', key + '.json'); writeFileSync(file, browser.trace(m, a.game))
   if (a.save) { mkdirSync(join(base, '..'), { recursive: true }); writeFileSync(base, JSON.stringify(browser.keep(d))) }
   return { ok: !m.gpuErrors && !m.errors.length && (!r.bad || !!a.save), text: `${browser.report(d, a.game)}\n${r.text}${a.save ? `\nbaseline saved: ${rel(base)}` : ''}${[load, crowded].filter(Boolean).map(n => '\nnote: ' + n).join('')}\ntrace: ${rel(file)} (open in ui.perfetto.dev)` }
@@ -200,7 +203,7 @@ export const OPS = {
   log: { about: 'What a running game has printed.', args: { game: LIVE, lines: { type: 'number', about: 'how many from the end, default 40' }, filter: { type: 'string', about: 'only lines that contain this text' } }, run: (ctx, a) => { const t = readLog(live(ctx, a), a.filter ? 1e6 : range(Math.round(a.lines ?? 40), 1, 2000, 'lines')).split('\n').filter(l => !a.filter || l.includes(a.filter)).slice(-(a.lines ?? 40)).join('\n'); return { text: t.slice(-20000) || 'the log is empty' } } },
   profile: {
     about: 'Measures a game: CPU zones, GPU passes, percentiles, draws, allocations, memory; names the worst offender, compares with a saved baseline and writes a Chrome trace. With web it plays the browser build in Chrome as a player has it, and adds loading, pauses and what ran in them, uploads, objects made while playing, and a verdict: held up by the GPU, the page thread, loading or pacing, with the first thing to try.',
-    args: { game: GAME, seconds: { type: 'number', about: 'game time to measure, default 5' }, size: { ...SIZE, about: 'default 1920x1080' }, play: PLAY, script: SCRIPT, web: WEB, env: ENV, cold: { type: 'boolean', about: 'with web: as on a first visit, with nothing cached' }, dpr: { type: 'number', about: 'with web: pixels of the screen to one of the page, 2 on most laptops; default 1' }, save: { type: 'boolean', about: 'keep this measurement as the new baseline' } },
+    args: { game: GAME, seconds: { type: 'number', about: 'game time to measure, default 5; with web 10' }, size: { ...SIZE, about: 'default 1920x1080; with web 1280x720' }, play: PLAY, script: SCRIPT, web: WEB, env: ENV, cold: { type: 'boolean', about: 'with web: as on a first visit, with nothing cached' }, dpr: { type: 'number', about: 'with web: pixels of the screen to one of the page, 2 on most laptops; default 1' }, save: { type: 'boolean', about: 'keep this measurement as the new baseline' } },
     run: async (ctx, a) => {
       if (a.web) return profileWeb(ctx, a); if (a.cold || a.dpr !== undefined) throw new Refusal('cold and dpr are for browsers', 'add --web')
       game(a.game); if (!hasAgent(a.game)) throw new Refusal(`${a.game} cannot be measured: it has no engine/agent`, 'add it, with zone_start and zone_end around the parts of a frame: docs/AGENTS_GUIDE.md'); const size = sized(a.size, '1920x1080'), secs = range(a.seconds ?? 5, 0.5, 100, 'seconds'), env = settings(a.game, a.env), t = await target(ctx, a.game, false), i = await prepare(ctx, a.game, a, { ...t, env }), warm = 60, crowded = gpuBusy()
@@ -214,7 +217,7 @@ export const OPS = {
     args: { game: GAME, strategy: { type: 'string', choices: ['all', 'seek', 'climb', 'monkey', 'scripted'], about: 'all (default); seek walks to markers, climb searches at random for shorter distances, monkey presses anything, scripted only plays the input' }, play: PLAY, script: SCRIPT, seconds: { type: 'number', about: 'game time to try each goal for, default 60' }, spike: { type: 'number', about: 'a frame slower than this many ms is a spike, default 25' }, web: { type: 'boolean', about: 'also check the browser build: real key presses, the pad, the best run, page and GPU errors' }, draw: DRAW, pad: { type: 'boolean', about: 'plays on a gamepad instead of the keys: is it enough to win?' }, paths: { type: 'boolean', about: 'also write where the player went in every run, as text' }, env: ENV },
     run: async (ctx, a) => {
       game(a.game); if (!hasAgent(a.game)) throw new Refusal(`${a.game} cannot be playtested: it has no engine/agent`, 'add it, with player, control, goal and marker: docs/AGENTS_GUIDE.md, "Make it observable"'); if (a.strategy === 'scripted' && a.play === undefined && a.script === undefined) throw new Refusal('the scripted strategy needs play or script'); const env = settings(a.game, a.env); if (a.play !== undefined && a.script !== undefined) throw new Refusal('give play or script, not both')
-      const { exe } = await target(ctx, a.game, false), { web } = a.web ? await target(ctx, a.game, true) : {}, r = await playtest(ctx, a.game, { exe, web, draw: a.draw, pad: a.pad, paths: a.paths, env, strategy: a.strategy, seconds: range(a.seconds ?? 60, 5, 600, 'seconds'), spike: a.spike, script: a.script !== undefined ? readText(a.script) : a.play }); return { ok: r.ok, text: r.text, images: r.images.slice(0, 6) }
+      const { web } = a.web ? await target(ctx, a.game, true) : {}, { exe } = await target(ctx, a.game, false), r = await playtest(ctx, a.game, { exe, web, draw: a.draw, pad: a.pad, paths: a.paths, env, strategy: a.strategy, seconds: range(a.seconds ?? 60, 5, 600, 'seconds'), spike: a.spike, script: a.script !== undefined ? readText(a.script) : a.play }); return { ok: r.ok, text: r.text, images: r.images.slice(0, 6) }
     }
   },
   record: {

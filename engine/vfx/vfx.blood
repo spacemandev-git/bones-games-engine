@@ -135,7 +135,7 @@ pub struct Vfx {
 const VF: u32 = rhi.VERTEX | rhi.FRAGMENT
 fn bake(noise: rhi.Texture, curl: rhi.Texture, puff_a: rhi.Texture, puff_b: rhi.Texture, tile: rhi.Sampler) needs { rhi.Host } {
     let c = rhi.COMPUTE
-    let sh = rhi.shader("${hash_only()}${BAKE}")
+    let sh = rhi.shader("//#later\n${hash_only()}${BAKE}")
     let first = rhi.layout([rhi.Slot.image_write(0, c, .D3, gfx.HDR), rhi.Slot.image_write(1, c, .D3, gfx.HDR)])
     let second = rhi.layout([rhi.Slot.image_write(2, c, .D2Array, rhi.Format.RGBA8), rhi.Slot.image_write(3, c, .D2Array, rhi.Format.RGBA8), rhi.Slot.texture(4, c, .D3), rhi.Slot.sampler(5, c), rhi.Slot.uniform_dynamic(6, c)])
     let ks: Vec<u32> = Vec.filled(256, 0u32)
@@ -228,10 +228,10 @@ pub fn Vfx.new(f: gfx.Frame, d: VfxDesc) -> Vfx needs { rhi.Host } {
     let shade_s = rhi.shader("${gfx.PRELUDE}${COMMON}${SHADE}")
     let scan_s = rhi.shader(SCAN)
     let sort_s = rhi.shader(SORT)
-    let mesh_s = rhi.shader("${gfx.PRELUDE}${COMMON}${MESH_IO}${MESH}")
-    let cast_s = rhi.shader("${gfx.SHADOW_PRELUDE}${COMMON}${MESH_IO}${MESH_CAST}")
-    let veil_s = rhi.shader("${gfx.SHADOW_PRELUDE}${VEIL}")
-    let flash_s = rhi.shader("${gfx.PRELUDE}${FLASH}")
+    let mesh_s = rhi.shader("//#later\n${gfx.PRELUDE}${COMMON}${MESH_IO}${MESH}")
+    let cast_s = rhi.shader("//#later\n${gfx.SHADOW_PRELUDE}${COMMON}${MESH_IO}${MESH_CAST}")
+    let veil_s = rhi.shader("//#later\n${gfx.SHADOW_PRELUDE}${VEIL}")
+    let flash_s = rhi.shader("//#later\n${gfx.PRELUDE}${FLASH}")
     let verts = mesh_vertices()
     let p = Pipes {
         sim: rhi.compute(sim_s, "sim", [f.layout, sim_l])
@@ -292,10 +292,10 @@ pub fn Vfx.new(f: gfx.Frame, d: VfxDesc) -> Vfx needs { rhi.Host } {
 fn Late.new(f: gfx.Frame, own: rhi.Layout, side: str) -> Late needs { rhi.Host } {
     let s = "${gfx.PRELUDE}${COMMON}${LOOK}${side}"
     Late {
-        sprite: late_pipe(f, own, rhi.shader("$s${SPRITE}"), .TriangleStrip, .GreaterEqual, .None)
-        trail: late_pipe(f, own, rhi.shader("$s${TRAIL}"), .TriangleStrip, .GreaterEqual, .None)
-        strip: late_pipe(f, own, rhi.shader("$s${STRIP}"), .TriangleStrip, .GreaterEqual, .None)
-        decal: late_pipe(f, own, rhi.shader("$s${DECAL}"), .Triangles, .Always, .Front)
+        sprite: late_pipe(f, own, rhi.shader("//#later\n$s${SPRITE}"), .TriangleStrip, .GreaterEqual, .None)
+        trail: late_pipe(f, own, rhi.shader("//#later\n$s${TRAIL}"), .TriangleStrip, .GreaterEqual, .None)
+        strip: late_pipe(f, own, rhi.shader("//#later\n$s${STRIP}"), .TriangleStrip, .GreaterEqual, .None)
+        decal: late_pipe(f, own, rhi.shader("//#later\n$s${DECAL}"), .Triangles, .Always, .Front)
     }
 }
 fn late_pipe(f: gfx.Frame, own: rhi.Layout, s: rhi.Shader, topology: rhi.Topology, depth_cmp: rhi.Cmp, cull: rhi.Cull) -> rhi.Pipeline needs { rhi.Host } {
@@ -725,12 +725,17 @@ pub fn Vfx.compute(mut v: Vfx, f: gfx.Frame, mut c: rhi.Cmd, draw: bool) {
     let n = v.ticks.len()
     if n > 0 {
         c.compute(slot_of(v.timer, 0))
-        c.pipeline(v.p.sim)
-        c.group(0, f.group(true))
+        let bound = false
         for i in 0..n {
             for level in 0..LEVELS {
                 let count = v.ticks[i].level[level + 1] - v.ticks[i].level[level]
                 if count == 0 { continue }
+                // Not before there is something to move: a browser makes a pipeline first that is asked for, and the first picture would wait for it.
+                if !bound {
+                    c.pipeline(v.p.sim)
+                    c.group(0, f.group(true))
+                    bound = true
+                }
                 c.group_at(1, v.g.sim, ((i * LEVELS + level) * 256).to_u32())
                 c.dispatch(count, 1, 1)
             }
@@ -776,21 +781,25 @@ pub fn Vfx.compute(mut v: Vfx, f: gfx.Frame, mut c: rhi.Cmd, draw: bool) {
     c.group(1, v.g.gather)
     c.dispatch(top, 1, 1)
     c.end()
+    // How many sprites are seen, only the GPU knows; how many there can be, the blocks in use tell. Sizes that the GPU writes would fit better, but Chrome checks
+    // each such dispatch with a pass and a buffer of its own: 16 of them took longer than all the rest of a frame's commands.
+    let blocks = (std.num.min(top * BLOCK, v.particles) + 255) / 256
+    let sums = (blocks + 15) / 16
     c.compute(slot_of(v.timer, 2))
     for i in 0..4u32 {
         c.pipeline(v.p.sort_count)
         c.group_at(0, if i % 2 == 0 { v.g.sort_ab } else { v.g.sort_ba }, (i + 2) * 256)
-        c.dispatch_indirect(v.b.args, 16)
+        c.dispatch(blocks, 1, 1)
         c.group_at(0, v.g.scan_sort, 256)
         c.pipeline(v.p.up)
-        c.dispatch_indirect(v.b.args, 32)
+        c.dispatch(sums, 1, 1)
         c.pipeline(v.p.mid)
         c.dispatch(1, 1, 1)
         c.pipeline(v.p.down)
-        c.dispatch_indirect(v.b.args, 32)
+        c.dispatch(sums, 1, 1)
         c.pipeline(v.p.sort_move)
         c.group_at(0, if i % 2 == 0 { v.g.sort_ab } else { v.g.sort_ba }, (i + 2) * 256)
-        c.dispatch_indirect(v.b.args, 16)
+        c.dispatch(blocks, 1, 1)
     }
     c.end()
 }

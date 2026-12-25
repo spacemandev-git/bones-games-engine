@@ -1,7 +1,8 @@
 // node tools/p256.mjs [--write]: is `engine/p256` still what Blood's `tls` has?
 // The package is a copy, because `tls` as a whole wants to read files and everybody above it would have to allow that. This makes the copy
 // anew from the version in package.lock: what ROOTS need, each item word for word but for CUTS, and those of its tests that fit. Then it
-// compares, and names what differs. --write puts it there instead; read `git diff engine/p256` afterwards.
+// compares, and names what differs. --write puts it there instead; read `git diff engine/p256` afterwards. The version stands once, in README.md
+// of the package, and is compared like the rest.
 import { readFileSync, readdirSync, writeFileSync, existsSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -26,7 +27,7 @@ const RENAMED = ['tls.internal.disarm_wipe_guard', 'disarm_wipe_guard']
 /// Small things from files that are about something else.
 const SOURCES = ['p256.blood', 'mont.blood', 'ecdsa.blood', 'sign.blood', 'der.blood'], TOGETHER = ['ct.blood', 'bytes.blood', 'types.blood', 'sha2.blood', 'handshake.blood']
 const TESTS = ['ecdsa', 'p256', 'mont', 'sign', 'der', 'ct', 'bytes'].map(f => `${f}_tests.blood`), HELPERS = ['vectors_tests.blood', 'ecdsa_rcb_tests.blood']
-const NOTE = vectors => `// Copied from \`tls\` of Blood VERSION by tools/p256.mjs, which also compares it. Do not edit.
+const NOTE = vectors => `// Copied from \`tls\` of Blood by tools/p256.mjs, which also compares it; README.md names the version. Do not edit.
 // Copyright (c) 2026 Anomaly, under the MIT licence: see THIRD_PARTY.md.${vectors ? '\n// Vectors that name Wycheproof: Copyright (c) Google LLC and Project Wycheproof contributors, under the Apache License 2.0, same file.' : ''}
 // P-384 and whatever else is not used here was left out, so a comment may speak of things that are not there.
 `
@@ -91,13 +92,17 @@ const out = {}, put = (set, name) => { for (const [f, { head, items }] of Object
 put(core, f => TOGETHER.includes(f) ? 'parts.blood' : f); put(tests, f => f.endsWith('_tests.blood') ? f : 'parts_tests.blood')
 let bad = 0; const own = new Set(['package.blood', 'cert.blood', 'cert_tests.blood', 'same_tests.blood'])
 for (const [f, { head, body }] of Object.entries(out)) {
-  const text = NOTE(/Wycheproof/.test(body)).replace('VERSION', version) + head + 'namespace p256\n' + body, path = join(ROOT, HOME, f)
+  const text = NOTE(/Wycheproof/.test(body)) + head + 'namespace p256\n' + body, path = join(ROOT, HOME, f)
   if (write) { writeFileSync(path, text); continue }
   const here = existsSync(path) ? readFileSync(path, 'utf8') : ''; if (here === text) continue
   const gone = [...core, ...tests].filter(i => body.includes(i.text) && !here.includes(i.text)).map(i => `\`${i.name}\``)
   bad++; console.error(`${HOME}/${f} is not what Blood's tls ${version} has${gone.length ? `: ${gone.slice(0, 8).join(', ')}${gone.length > 8 ? ` and ${gone.length - 8} more` : ''}` : ', but for its functions'}.`)
 }
 for (const f of readdirSync(join(ROOT, HOME))) if (f.endsWith('.blood') && !out[f] && !own.has(f)) { if (write) rmSync(join(ROOT, HOME, f)); else { bad++; console.error(`${HOME}/${f} is no part of the copy.`) } }
+// Whoever reads the copy learns from README.md what it is a copy of: that has to be the version compared above.
+const SAYS = /(`tls` of Blood )(\S+)/g, page = join(ROOT, HOME, 'README.md'), about = readFileSync(page, 'utf8'), said = [...about.matchAll(SAYS)].map(m => m[2]), number = version.replace(/^v/, '')
+if (said.length !== 1) stop(`${HOME}/README.md must say once "\`tls\` of Blood ${number}", the version that the copy is from; it does so ${said.length} times`)
+if (write) writeFileSync(page, about.replace(SAYS, `$1${number}`)); else if (said[0] !== number) { bad++; console.error(`${HOME}/README.md says that the copy is from Blood ${said[0]}, but it was compared with ${number}.`) }
 if (bad) stop('Nobody edits the copy by hand. If Blood moved on: read what changed in its tls, then node tools/p256.mjs --write, and run the tests of p256 and rtc.')
 console.log(`${core.size} items and ${kept.length} tests ${write ? 'copied from' : 'are those of'} Blood's tls ${version}`)
 if (process.argv.includes('--list')) console.log([...core].map(i => `${i.file} ${i.name}`).join('\n'), '\n', kept.map(t => t.file + ' ' + t.name).join('\n'))
