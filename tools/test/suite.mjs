@@ -1,0 +1,18 @@
+// What the suites in tools/test/suites share. Each file there is one suite of tools/test.mjs, under the name of the file, and says:
+//   run     the command. Exit 0: passed. 75: only what measures time was too slow, so it is tried once more, alone. Anything else: wrong
+//   of      what it tests, for `--changed`: packages, how paths begin, or `*` for everything
+//   reads   what else its result depends on: the same, `*.blood` for every file with that ending, and `!` before the beginning of a path that does not count.
+//           A pass is kept until one of these files changes. Without `reads` that is any file at all. `node tools/test/audit.mjs NAME` finds what is missing here
+//   guess   seconds, for the order; `limit` the minutes after which it is stopped
+//   card    it opens a graphics card or a browser; `bare` is what it can do without one
+//   db      the store of the compiler, where suites share one: they go one after another then, and what one worked out the next need not
+//   extra   only by name or with `all`; `alone` after everything else, with nothing beside it
+//   never   why its passes are not kept
+//   judge   (job, text) => what is wrong, or '', where the exit code does not say it
+export const node = (f, ...a) => ['node', '--test', '--test-force-exit', `tools/agent/test/${f}.test.mjs`, ...a]
+/// Not every package under agent_demo: those two test the tools, which only these can break.
+export const played = ['tools/agent', 'engine/agent', 'engine/app', 'engine/rhi', 'games/agent_demo']
+/// What makes a browser build, and what plays a game from outside.
+export const web = ['engine/rhi/', 'wgsl_lab', 'tools/build-web.sh', 'tools/wasm', 'tools/wgsl-wasm.sh', 'tools/web-fonts.mjs', 'tools/browser.mjs', 'engine/ui/packs/', 'package.json'], bones = [...web, 'tools/agent/', 'tools/bones', '*package.blood']
+/// The tools for agents search all sources and all texts.
+export const whole = ['*', '!site/', '!CHANGELOG.md', '!changes/', '!README.md', '!.github/']

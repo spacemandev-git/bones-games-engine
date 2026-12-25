@@ -14,9 +14,11 @@ Always use `tools/blood`, not `blood`: it caps how many compilers run at once on
 | Do | Command |
 | --- | --- |
 | After a new checkout, a merge or an update: the libraries in `package.lock` | `tools/blood pkg fetch` (a message about a "dependency path" that "cannot be verified" means this) |
-| Type check everything (1 s) | `tools/blood check` |
+| Type check everything (1 s; a minute or two the first time) | `tools/blood check` |
 | Lint | `tools/blood lint` (ignore lines from `.blood/pkgs`) |
-| Before a commit: tests of what you changed and of what uses it, check, lint, side by side | `tools/test.sh --changed` (20 to 60 s); without `--changed` everything (3 min) |
+| Before a commit: tests of what you changed and of what uses it, check, lint, side by side | `tools/test.sh --changed` (one game: 7 min); without `--changed` everything that has not passed yet with the same content (all of it, in a new checkout: 22 min; nothing: 2 s) |
+| Everything again, whatever passed before: for a release, or when you doubt a pass | `tools/test.sh --fresh` |
+| Hand over what you tested on another machine, with your branch | there `tools/test.sh --export FILE`, here `tools/test.sh --import FILE` (new, not yet tried between two real machines) |
 | Tests of some packages, or suites | `tools/test.sh geo net host`; `tools/blood test engine/NAME -k TEXT` for one test |
 | Broken input for every parser | `tools/blood test games/fuzz`; long runs: `node tools/fuzz.mjs NAME-PART COUNT` |
 | Every package's own tests, one line each | `tools/test-all.sh [--no-gpu] [--jobs N] [PACKAGE…]` |
@@ -37,6 +39,12 @@ Always use `tools/blood`, not `blood`: it caps how many compilers run at once on
 | Edit while it runs | `tools/dev.sh GAME [GRAFT…]` |
 | Grafts, which are mods for Bones games: make, build, play, test, pack | `tools/bones graft new NAME GAME`, `build`, `play`, `test`, `pack` (`docs/GRAFTS.md`) |
 | Play in a window | `build/GAME` after `tools/shot.sh` or `tools/blood build GAME.main -o build/GAME` |
+
+`tools/test.sh` keeps what passed, for all checkouts of a machine (`~/.cache/bones/tests`), and does not run it again until a file, a tool or a setting it depends on changes; the last line says how much that was and since when.
+The times above are from a Linux machine with 20 cores with others at work, load 35 to 70; of the 7 minutes the tests took half a one, the rest `docs` and `size`. A failure is never kept. After a merge, test the merged result once: only what neither side has tested with the same content runs. From a machine of another kind only tests count that reach no file, clock or driver.
+"Too slow" is not "wrong": what only measures time is tried once more, alone, and the last line names it. When another package changes, only a sample of `cast`'s characters and clothes runs; `cast` by name, `all` and `--fresh` run every one.
+At most two full runs at a time on one machine; a third goes to another machine or waits.
+A new suite is a file in `tools/test/suites` (its fields: `tools/test/suite.mjs`); `node tools/test/audit.mjs NAME` (Linux, `strace`) finds files that it reads and does not name.
 
 Games read settings from environment variables natively and URL parameters on the web: `BONES_HEADLESS=1`, `BONES_SIZE=WxH`, `BONES_FRAMES=n`,
 `BONES_SHOT=out.png`, `BONES_SCRIPT=file` (lines of `frame kind code x y`, played as input), `BONES_ASSETS=dir`, `BONES_SAVE=dir`,
@@ -80,7 +88,7 @@ Each has a guide in `docs/uses` that goes from nothing to a result.
 8. Everything committed on your branch. Do not push, merge or touch other worktrees.
 
 ## Releases
-Every update that reaches `main` for users is a version; maintainers only, when the user asks for it. `node tools/release.mjs check` first, then `patch` (only repairs and speed) or
+Every update that reaches `main` for users is a version; maintainers only, when the user asks for it. `tools/test.sh --fresh` first, on the very commit, for a release never rests on kept passes; then `node tools/release.mjs check`, then `patch` (only repairs and speed) or
 `minor` (anything added, changed or removed): it puts **Unreleased** and the files of `changes/` under the new number, removes those files, sets the version, commits and tags. Pushing the commit with its tag makes the release page.
 A new Blood compiler version is a `patch`, with a line under Fixed, when games need no change; else a `minor`, with a line under Changed. Lines of older branches under Unreleased in `CHANGELOG.md` stay valid; after merging one, look that they stand there and not in a released version; `check` finds those that do not.
 
@@ -104,7 +112,7 @@ A new Blood compiler version is a `patch`, with a line under Fixed, when games n
 - `%` of a negative `i32` is wrong natively on NVIDIA (`-1 % 6` gives 3): wrap with `let r = a - a / n * n; select(r, r + n, r < 0)`.
 - A shader's own global must not carry the name of a WGSL function (`step`, `mix`, `sign`): the prelude uses them.
 - The `image` library's JPEG encoder and `image.resample` do not compile for wasm (`LLVM ERROR: Cannot select`, tried with LLD 23.1). Keep them out of code a browser build reaches.
-- Builds side by side in one checkout cancel each other on macOS ("superseded by a newer owner"). Give each a store of its own: `BLOOD_DB=$PWD/.blood/NAME tools/blood build …`, as `tools/test.mjs` does. On Linux four native ones with one store all finished (Blood 0.0.20).
+- Builds side by side in one checkout cancel each other on macOS ("superseded by a newer owner"). Give each a store of its own: `BLOOD_DB=$PWD/.blood/NAME tools/blood build …`, as `tools/test.mjs` does. Four native builds with one store all finished on Linux (Blood 0.0.20), but of two `tools/blood check` at once one was cancelled there too (0.0.22).
 - What `is` binds is a copy, and since 0.0.21 changing it is refused: `if g.o is .Some(v) { v.push(2) }` never reached `g.o`. Take the value out with `std.mem.take(mut g.o)`, change it and put it back; or make your own copy, `let x = v`.
 - Since 0.0.22 a `priv` field of another package cannot be read (`sealed_field_read`). `image.GifReader` hides its picture and has no function for it, so `engine/art/gif.blood` lays the pictures of a GIF together itself. The first Blood with `GifReader.frame()` makes that file needless: go back to `image.gif_open` and `gif_next`.
 - Since 0.0.20 a `view Vec<T>`, such as `map.get_view(k)` gives, is refused where a generic function takes `[T]`: pass `v.view_of()`.

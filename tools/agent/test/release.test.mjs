@@ -35,6 +35,12 @@ test('two branches with an entry each merge without a clash, and the release has
   assert.deepEqual(readdirSync(join(r.at, 'changes')), ['README.md']); assert.equal(r.git('status', '--porcelain'), ''); assert.equal(r.git('describe'), 'v0.2.0')
   const after = r.tool('check'); assert.equal(after.out, 'ok: 0.2.0\n', after.all)
 }))
+test('what git would refuse is said before anything is written', () => released(r => {
+  r.put('changes/one.md', '### Fixed\n- One.\n'); r.commit('two'); const at = r.git('rev-parse', 'HEAD'), whole = () => { assert.equal(r.git('status', '--porcelain'), ''); assert.equal(r.git('rev-parse', 'HEAD'), at) }
+  r.git('config', 'user.useConfigOnly', 'true'); const nobody = r.run('env', ...Object.keys(me).filter(k => /NAME|EMAIL/.test(k)).flatMap(k => ['-u', k]), 'node', 'tools/release.mjs', 'patch')
+  assert.equal(nobody.code, 1); assert.match(nobody.all, /^git does not know who you are/); whole()
+  r.git('tag', 'v0.1.1', r.git('commit-tree', 'HEAD^{tree}', '-m', 'a trial')); const twice = r.tool('patch'); assert.equal(twice.code, 1); assert.match(twice.all, /^the tag v0\.1\.1 is there already/); whole()
+}))
 test('an entry that is missing, misplaced or already released is named', () => released(r => {
   const bad = why => { const c = r.tool('check'); assert.equal(c.code, 1, c.all); assert.match(c.all, why) }
   r.put('engine/a', '2'); r.commit('two'); bad(/1 file changed since v0\.1\.0 \(engine\/a\), but no file in changes\/ says so/)

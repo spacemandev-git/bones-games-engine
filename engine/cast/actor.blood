@@ -247,7 +247,8 @@ fn swing_beside(s: anim.Shell, r: anim.Rig, drapes: [Drape], mut pose: [anim.Xf]
         if !d.h.ring || d.fresh { continue }
         // Most points are nowhere near it.
         let (low, high, wide): (f32, f32, f32) = (9.0e9, -9.0e9, 0.0)
-        let mid = d.at[0].add(d.at[d.h.cols.to_u64() / 2 * (d.h.rows.to_u64() + 1)]).scale(0.5)
+        let hem = Hem.of(d)
+        let mid = hem.mid
         for q in d.at {
             low = std.f32.min(low, q.y)
             high = std.f32.max(high, q.y)
@@ -256,7 +257,7 @@ fn swing_beside(s: anim.Shell, r: anim.Rig, drapes: [Drape], mut pose: [anim.Xf]
         wide = wide.sqrt() + 0.1 * r.hip_height
         wide *= wide
         return s.part(r, mut pose, mut world, free) { p =>
-            if p.y > high || p.y < low || (p.x - mid.x) * (p.x - mid.x) + (p.z - mid.z) * (p.z - mid.z) > wide { -9.0 } else { within(d.at, d.h.cols.to_u64(), d.h.rows.to_u64(), p) }
+            if p.y > high || p.y < low || (p.x - mid.x) * (p.x - mid.x) + (p.z - mid.z) * (p.z - mid.z) > wide { -9.0 } else { hem.depth(p) }
         }
     }
     s.part(r, mut pose, mut world, free) { _p => -9.0 }
@@ -425,13 +426,13 @@ pub fn Actor.finish(mut a: Actor, act: Act, dt: f32) {
     let ring = a.ring()
     let air = a.gust(at)
     for d in mut a.cast.drapes { d.air = air }
-    if ring >= 0 { a.hang(ring.to_u64(), at, dt, [], 0, 0) }
-    if ring < 0 { clear_arms(r, mut a.pose, mut a.world, a.cast.limbs, mut a.aside, a.new, [], 0, 0, 0.0, lamp) } else {
+    if ring >= 0 { a.hang(ring.to_u64(), at, dt, Hem {}) }
+    if ring < 0 { clear_arms(r, mut a.pose, mut a.world, a.cast.limbs, mut a.aside, a.new, Hem {}, 0.0, lamp) } else {
         let d = a.cast.drapes[ring.to_u64()]
         let (first, n) = (d.h.first.to_u64(), (d.h.cols * d.h.rows).to_u64())
         // Turning an arm puts all later joints where the pose has them.
         let hung = a.world[first..first + n].to_vec()
-        clear_arms(r, mut a.pose, mut a.world, a.cast.limbs, mut a.aside, a.new, d.at, d.h.cols.to_u64(), d.h.rows.to_u64(), d.h.pad, lamp)
+        clear_arms(r, mut a.pose, mut a.world, a.cast.limbs, mut a.aside, a.new, Hem.of(d), d.h.pad, lamp)
         a.hung = hung
     }
     a.new = false
@@ -586,32 +587,32 @@ fn Actor.swing(mut a: Actor, at: anim.Xf, dt: f32) {
     // From the body outwards: the skirt hangs already, then what hangs at the belt, then the cloak over both.
     let under = a.ring()
     if under >= 0 { for i in 0..a.hung.len() { a.world[a.cast.drapes[under.to_u64()].h.first.to_u64() + i] = a.hung[i] } }
-    let (skirt, cols, rows) = a.skirt()
+    let skirt = a.skirt()
     a.loose(at, dt, false)
-    for i in 0..a.cast.drapes.len() { if !a.cast.drapes[i].h.ring { a.hang(i, at, dt, skirt, cols, rows) } }
+    for i in 0..a.cast.drapes.len() { if !a.cast.drapes[i].h.ring { a.hang(i, at, dt, skirt) } }
 }
 /// The skirt among the drapes, or -1.
 fn Actor.ring(a: Actor) -> i32 {
     for i in 0..a.cast.drapes.len() { if a.cast.drapes[i].h.ring { return i.to_i32() } }
     -1
 }
-/// The joints of the skirt as they were hung last, with its columns and rows.
-fn Actor.skirt(a: Actor) -> (Vec<math.Vec3>, u64, u64) {
-    for d in a.cast.drapes { if d.h.ring { return (d.at.clone(), d.h.cols.to_u64(), d.h.rows.to_u64()) } }
-    ([], 0, 0)
+/// The skirt as it was hung last.
+fn Actor.skirt(a: Actor) -> Hem {
+    let i = a.ring()
+    if i < 0 { Hem {} } else { Hem.of(a.cast.drapes[i.to_u64()]) }
 }
 /// Moves what dangles: scabbards (`held`), or all the rest.
 fn Actor.loose(mut a: Actor, at: anim.Xf, dt: f32, held: bool) {
     if !(a.cast.dangles.any() { d => d.swing.held == held }) { return }
     let r = a.cast.rig
-    let (skirt, cols, rows) = a.skirt()
+    let skirt = a.skirt()
     let limbs = posed(a.cast.limbs, a.world, 0.0)
     let pleat = if a.ring() >= 0 { a.cast.drapes[a.ring().to_u64()].h.pad * 0.6 } else { 0.0 }
     // Chains that are held have one link; what hangs on it goes along.
     let first = a.pose.len()
     for d in mut a.cast.dangles {
         if d.swing.held != held { continue }
-        d.tick(r, mut a.world, at, dt, limbs, skirt, cols, rows, pleat)
+        d.tick(r, mut a.world, at, dt, limbs, skirt, pleat)
         if held {
             let j = d.first.to_u64()
             a.pose[j] = a.world[r.parent[j].to_u64()].inverse().mul(a.world[j])
@@ -620,10 +621,10 @@ fn Actor.loose(mut a: Actor, at: anim.Xf, dt: f32, held: bool) {
     }
     a.settle(first)
 }
-fn Actor.hang(mut a: Actor, i: u64, at: anim.Xf, dt: f32, skirt: [math.Vec3], cols: u64, rows: u64) {
+fn Actor.hang(mut a: Actor, i: u64, at: anim.Xf, dt: f32, skirt: Hem) {
     let d = std.mem.replace(mut a.cast.drapes[i], Drape { h: Hang { base: 0, first: 0, cols: 0, rows: 0, ring: false, pad: 0.0, hertz: 0.0, light: 0.0 } })
-    d.tick(a.cast.rig, mut a.world, at, a.time, dt, skirt, cols, rows)
-    a.cast.drapes[i] = d
+    d.tick(a.cast.rig, mut a.world, at, a.time, dt, skirt)
+    a.cast.drapes[i] = move d
 }
 /// How far `eye` is, in heights of the character.
 fn Actor.distance(a: Actor, eye: math.Vec3) -> f32 { eye.distance(a.walker.at.add(v3(0.0, a.cast.height * 0.6, 0.0))) / a.cast.height }
