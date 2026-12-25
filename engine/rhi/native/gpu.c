@@ -137,7 +137,7 @@ static int32_t start(WGPUSurface surf, uint32_t w, uint32_t h) {
   has_rays = wgpuAdapterHasFeature(A, rays) && !(no && !strcmp(no, "0")) && !(mode && (!strcmp(mode, "low") || without_compute())); has_marks = has_rays && has_ts && wgpuAdapterHasFeature(A, marks);
   if (has_rays) f[nf++] = rays; if (has_marks) f[nf++] = marks;
 #endif
-  if (mode && (!strcmp(mode, "low") || without_compute())) { nf = 0; const char *t = getenv("BONES_TIMES"); if (!(t && *t == '1')) has_ts = 0; else if (has_ts) f[nf++] = WGPUFeatureName_TimestampQuery; lim = (WGPULimits)WGPU_LIMITS_INIT; } // what every browser has, and nothing more, but for a clock to measure with
+  if (mode && (!strcmp(mode, "low") || without_compute())) { nf = 0; const char *t = getenv("BONES_TIMES"); if (!(t && *t == '1')) has_ts = 0; else if (has_ts) f[nf++] = WGPUFeatureName_TimestampQuery; if (without_compute() && wgpuAdapterHasFeature(A, WGPUFeatureName_IndirectFirstInstance)) f[nf++] = WGPUFeatureName_IndirectFirstInstance; lim = (WGPULimits)WGPU_LIMITS_INIT; } // what every browser has, and nothing more, but for a clock to measure with
   WGPUDeviceDescriptor d = { .requiredFeatureCount = nf, .requiredFeatures = f, .requiredLimits = &lim, .uncapturedErrorCallbackInfo = { .callback = on_err }, .deviceLostCallbackInfo = { .mode = WGPUCallbackMode_AllowSpontaneous, .callback = on_lost } };
   wgpuAdapterRequestDevice(A, &d, (WGPURequestDeviceCallbackInfo){ .mode = WGPUCallbackMode_AllowSpontaneous, .callback = on_device }); if (!D) return -2; wgpuDeviceGetLimits(D, &lim); lim.nextInChain = NULL;
 #ifdef __GLIBC__
