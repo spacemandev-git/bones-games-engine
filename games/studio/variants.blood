@@ -11,7 +11,7 @@ struct Order { recipe: model.Recipe, who: Vec<u64>, shape: u64, shots: Vec<u64> 
 struct Shot { name: str, who: u64, view: model.View }
 /// `choice`: the styles that hold for all, `export`: models are made for files and not for pictures.
 struct Plan { list: Vec<art.Variant>, orders: Vec<Order>, shapes: Vec<Vec<u64>>, shots: Vec<Shot>, set: str, own_view: bool, choice: style.Choice = style.Choice {}, export: bool = false
-    /// What the recipes print, each file once.
+    /// The recipe, those that it uses, and what they print.
     files: Vec<model.File> = []
 }
 /// How the pictures are made. `w` 0: as large as needed. `line`: the contour of the style in pixels, which needs room outside the model.
@@ -49,7 +49,7 @@ fn dressed(r: model.Recipe, v: art.Variant, file: str, params: [str]) -> (model.
         let known = false
         for p in params { if p == s.key { known = true } }
         if known {
-            bare.set("${s.key}=${s.raw}") catch { model.Bad { text } => fail v.fault(file, "${s.key}: ${if text.contains("``") { "write several numbers in brackets, such as (1,2)" } else { text.replace("line 0: ", "") }}") }
+            bare.set("${s.key}=${s.raw}") catch { model.Bad { text } => fail v.fault(file, "${s.key}: ${if text.contains("NAME=VALUE") { "write several numbers in brackets, such as (1,2)" } else { text }}") }
         } else if s.key != "view" {
             if model.colour(s.value).is_none() { fail v.fault(file, "${s.key}: \"${s.value}\" is no colour; use a word such as red, teal, cream or a code such as #c04020") }
             paints.push((s.key.clone(), s.value.clone()))
@@ -88,12 +88,13 @@ fn views_of(text: str) -> Option<Vec<(str, model.View)>> {
 }
 const VIEWS: str = "write degrees around and above, such as \"35 18\", or front, back, left, right, top, above (north up); several with ; between them, each with a name if you like: \"35 11; map=35 54\""
 /// Reads the recipe and the list; without a list there is one variant, named after the recipe. Everything that is wrong is told at once.
-fn plan(recipe: str, file: str, set: str, view: str) -> Plan needs { std.sys.Fs } fails { art.Error } {
+fn plan(from: str, file: str, set: str, view: str, root: str = "") -> Plan needs { std.sys.Fs } fails { art.Error } {
     let r = try {
-        let r = model.parse_recipe(read(recipe))?
+        let (name, files) = model.read_recipe(from, root, model.Words {}, [set.clone()])
+        let r = model.gather(name, files, model.Words {})?
         if !set.trim().is_empty() { r.set(set)? }
         r
-    } catch { model.Bad { text } => fail art.Error { message: "$recipe: $text" } }
+    } catch { model.Bad { text } => fail art.Error { message: "$from: $text" } }
     let .Some(usual) = views_of(view) else { fail art.Error { message: "\"$view\" is no view; $VIEWS" } }
     let params = params_of(r)
     let keys = params.clone()
@@ -104,7 +105,9 @@ fn plan(recipe: str, file: str, set: str, view: str) -> Plan needs { std.sys.Fs 
         let bytes = std.sys.Fs.read(file) catch { std.sys.IoError { .. } => fail art.Error { message: "cannot read $file" } }
         list = art.variants(file, bytes, keys)?
     }
-    let p = Plan { list: [], orders: [], shapes: [], shots: [], set: set.clone(), own_view: params.contains("view") }
+    let words = [v.words([]) for v in list]
+    words.push(set.clone())
+    let p = Plan { files: model.read_recipe(from, root, model.Words {}, words).1, list: [], orders: [], shapes: [], shots: [], set: set.clone(), own_view: params.contains("view") }
     let wrong: Vec<str> = []
     let (same, cast, names): (std.Map<str, u64>, std.Map<str, u64>, std.Map<str, u64>) = (std.Map.new(), std.Map.new(), std.Map.new())
     for i in 0..list.len() {
@@ -145,11 +148,6 @@ fn plan(recipe: str, file: str, set: str, view: str) -> Plan needs { std.sys.Fs 
     if wrong.len() > 0 { fail art.Error { message: std.text.join(wrong[0..std.num.min(wrong.len(), FAULTS)].to_vec(), "\n") } }
     p.list = list
     p
-}
-/// Reads the pictures that the recipes print. What is missing is told when a recipe is built.
-fn Plan.fetch(mut p: Plan, recipe: str) needs { std.sys.Fs, std.sys.Env } {
-    let root = std.sys.Env.var("BONES_PROJECT") ?? ""
-    for s in p.shapes { for f in model.read_files(recipe, root, p.orders[s[0]].recipe.print(), "") { if [true for q in p.files if q.name == f.name].len() == 0 { p.files.push(f.clone()) } } }
 }
 /// With enough items each has a thread of its own; a few take turns, and each uses all threads. The bytes are the same.
 fn each_its_own(n: u64) -> bool needs { std.tasks.Tasks } { n * 2 >= std.tasks.Tasks.width() }
@@ -413,9 +411,8 @@ fn variant_sheet(given: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.
     try {
         let a = given.to_vec()
         let choice = styles_in(mut a)?
-        let p = plan(a[2], a[3], a[5], at_or(a, 6, "35 18"))?
+        let p = plan(a[2], a[3], a[5], at_or(a, 6, "35 18"), home())?
         p.choice = choice
-        p.fetch(a[2])
         let (w, h) = size_of(at_or(a, 8, ""))?
         let look = Look { w, h, zoom: number(at_or(a, 7, "1"), 1.0).clamp(0.05, 100.0) }
         let shown = ""
@@ -465,10 +462,9 @@ fn variant_files(given: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.
     try {
         let a = given.to_vec()
         let choice = styles_in(mut a)?
-        let p = plan(a[2], a[3], a[5], "35 18")?
+        let p = plan(a[2], a[3], a[5], "35 18", home())?
         p.choice = choice
         p.export = true
-        p.fetch(a[2])
         // A file has no view, so there is one picture of each.
         for o in mut p.orders { o.shots.clear() }
         p.shots = [Shot { name: v.name.clone(), who: 0, view: model.View { yaw: 35.0, pitch: 18.0 } } for v in p.list]
@@ -508,9 +504,8 @@ fn variant_checks(given: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys
     try {
         let a = given.to_vec()
         let choice = styles_in(mut a)?
-        let p = plan(a[2], a[3], a[5], "35 18")?
+        let p = plan(a[2], a[3], a[5], "35 18", home())?
         p.choice = choice
-        p.fetch(a[2])
         let casts = cast_all(p, true)
         let good: Vec<u64> = []
         let bad: Vec<str> = []

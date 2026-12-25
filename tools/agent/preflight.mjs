@@ -24,6 +24,9 @@ export function named(g) {
 /// What a run with BONES_MODELS=1 says of its models: those with two colours in one plane, each once.
 export const flickering = log => { const l = [...new Set(log.split('\n').filter(x => /^\[model\] .* flickers: /.test(x)).map(x => x.slice(8)))]; return l.length > 12 ? [...l.slice(0, 12), `and ${l.length - 12} more models`] : l }
 
+/// The recipes with faults in what `model_demo check` says of one or several, without sizes, notes and what is sound.
+export const faulty = text => text.split('\n').filter(l => !/^(size |- |sound: |\d+ of \d+ sound)/.test(l)).join('\n').split(/^(?=== )/m).filter(t => t.includes('\n!')).join('').trim()
+
 export const preflight = ({ session, target, complaints, shotFile }) => ({
   preflight: {
     about: 'Checks a whole game before others play it: code, scene layout, missing and broken assets, silent sounds, shaders natively and in the browser, every screen of the interface at five sizes, and download weight. One report with PASS, WARN and FAIL, and pictures.',
@@ -42,8 +45,10 @@ export const preflight = ({ session, target, complaints, shotFile }) => ({
       })
       await part('assets', async () => {
         const lost = want.files.filter(f => !existsSync(join(dir, f))); for (const f of lost) say('FAIL', 'assets', `${f} is named in a scene but is not in ${rel(dir)}`)
+        // Scenes load a recipe alone, without the files that it uses.
+        for (const f of want.files) if (f.endsWith('.txt') && !lost.includes(f) && /^use\s/m.test(readFileSync(join(dir, f), 'utf8'))) say('FAIL', 'assets', `${f} uses other files, which games do not load with it\nDo: bones model export games/${g}/assets/${f} --save games/${g}/assets/${f.replace(/\.txt$/, '.glb')}, and name that`)
         const recipes = want.files.filter(f => f.endsWith('.txt') && !lost.includes(f)).map(f => join(dir, f)), models = walk(dir).filter(f => /\.(glb|gltf|fbx)$/i.test(f))
-        if (recipes.length) { const r = await program(ctx, 'model_demo', ['check', ...recipes]), notes = r.text.split('\n').filter(l => /^!|^== /.test(l)).join('\n').split('== ').filter(t => t.includes('\n!')); say(r.sig ? 'FAIL' : notes.length ? 'WARN' : 'PASS', 'assets', notes.length ? notes.join('\n') : `${recipes.length} model recipes are sound`) }
+        if (recipes.length) { const r = await program(ctx, 'model_demo', ['check', ...recipes, '--in=' + dir]), found = faulty(r.text); const gone = /nor library\/models\/([\w-]+)\.txt/.exec(found)?.[1]; say(r.sig || r.code && !found || /^! cannot be built/m.test(found) ? 'FAIL' : found ? 'WARN' : 'PASS', 'assets', found && gone ? `${found}\nDo: a game takes its files from its assets alone: bones assets use "${gone} ${g}"` : found || (r.sig || r.code ? r.text : `${recipes.length} model recipes are sound`)) }
         if (models.length) { const r = await program(ctx, 'assets_tool', ['check', ...models]); say(r.code ? 'FAIL' : 'PASS', 'assets', r.code ? r.text : `${models.length} model files are correct`) }
         if (!lost.length && !recipes.length && !models.length) say('PASS', 'assets', 'nothing to check')
       })

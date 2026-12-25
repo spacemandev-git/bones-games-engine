@@ -6,7 +6,8 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { ROOT } from '../core.mjs'
-import { named, flickering } from '../preflight.mjs'
+import { named, flickering, faulty } from '../preflight.mjs'
+import { usedBy } from '../library.mjs'
 import { topics } from '../guide.mjs'
 import { decode, encode } from '../png.mjs'
 
@@ -51,6 +52,33 @@ test('a model is checked with the settings it is asked for with', async () => {
   const check = (more, act = 'check') => tool('model', { do: act, what: f, ...more }), good = await check({}), bad = await check({ with: 'height=2' }), no = await check({ with: 'hight=2' })
   assert.ok(!good.bad, good.text); assert.match(good.text, /1\.05 x 1 m[^]*sound/); assert.ok(bad.bad, bad.text); assert.match(bad.text, /fit\.txt height=2\n.*2\.3 x 1 m[^]*floating.*peg/); assert.ok(no.bad); assert.match(no.text, /no parameter `hight`.*height/)
   const row = await check({ with: 'height=2' }, 'sheet'); assert.match(row.text, /floating.*peg/); assert.equal(row.pictures, 1); assert.ok((await check({ with: 'hight=2' }, 'sheet')).bad); assert.ok((await check({ with: 'height=2' }, 'print')).bad)
+})
+test('several models: one line when all are sound, else those with faults, and every place with --long', async () => {
+  const dir = 'build/make-test/', put = (n, t) => { writeFileSync(join(ROOT, dir, n + '.txt'), t); return dir + n + '.txt' }, base = 'base: box (1,0.5,1) at=(0,0.25,0) mat=oak\n'
+  const good = put('good', base), also = put('also', base), pegs = put('pegs', base + 'mirror x\n  peg: box 0.1 at=(0.3,0.8,0)\n'), torn = put('torn', 'a: bax 1\n'), check = (l, more) => tool('model', { do: 'check', what: l.join(','), ...more })
+  const all = await check([good, also]); assert.ok(!all.bad); assert.match(all.text, /^2 of 2 sound: closed, facing out, nothing floating, no flicker$/)
+  const some = await check([good, pegs, torn]); assert.ok(some.bad); assert.match(some.text, /^1 of 3 sound/m); assert.doesNotMatch(some.text, /good\.txt/); assert.equal(some.text.match(/floating: /g).length, 1); assert.match(some.text, /`peg` \(line 3\) x2, 0\.25 m above `base` \(line 1\); add \(0,-0\.25\d*,0\) to its at=/); assert.match(some.text, /== \S*torn\.txt\n! cannot be built\nline 1: /)
+  const long = await check([good, pegs], { long: true }); assert.match(long.text, /good\.txt\nsize/); assert.match(long.text, /peg_a at .*\n +peg_b at /)
+  assert.equal(faulty(all.text), ''); assert.equal(faulty((await check([good])).text), ''); const f = faulty(some.text); assert.match(f, /pegs\.txt\n! floating/); assert.match(f, /! cannot be built\nline 1: /); assert.doesNotMatch(f, /size|sound/)
+})
+test('recipes share a body with use, and one value names the file', async () => {
+  const dir = 'build/make-test/crests/', put = (n, t) => { mkdirSync(join(ROOT, dir, 'parts'), { recursive: true }); writeFileSync(join(ROOT, dir, n), t) }, model = (what, a) => tool('model', { what, ...a })
+  put('parts/crest.txt', 'param value=1 field=navy name="CREST"\nshape crest\n  plate: box (1, 1.2, 0.06+value*0.02) color=field\n  repeat i value\n    band: box (0.8, 0.03, 0.035) on=plate.front(0, 0.85-i*0.2) sink=0.01 mat=gold\n  title: text name+" "+value 0.1 0.03 on=plate.front(0,-0.4) sink=0.01 mat=gold\n')
+  const six = []; for (const [n, c] of [['lion', 'red'], ['oak', 'green'], ['ship', 'teal']]) for (const v of [1, 3]) { put(`${n}${v}.txt`, `use parts/crest.txt\nparam value=${v} field=${c} name="${n}"\nit: crest\n`); six.push(`${dir}${n}${v}.txt`) }
+  const all = await model(six.join(','), { do: 'check' }); assert.ok(!all.bad, all.text); assert.match(all.text, /^6 of 6 sound/)
+  assert.match((await model(six[1], { do: 'params' })).text, /^value=3\nfield=red\nname="lion"/); assert.match((await model(six[1], { do: 'print' })).text, /^use parts\/crest\.txt\n/)
+  const e = await model(six[0], { do: 'export', with: 'value=2 name="Old Tom"', save: dir + 'crest_{value}_{name}_{field}.obj' }); assert.ok(!e.bad, e.text); assert.match(readFileSync(join(ROOT, dir, 'crest_2_Old_Tom_red.obj'), 'utf8'), /^o /m)
+  assert.match((await model(six[0], { do: 'export', save: dir + '{worth}.obj' })).text, /names \{worth\}.*\n?.*it has: value, field, name/)
+  assert.ok(!(await model(six[0], { do: 'export', save: dir + 'crest_{value}.glb' })).bad); assert.ok(existsSync(join(ROOT, dir, 'crest_1.glb')))
+  put('list.txt', 'one value=1\nthree value=3 field=#203040\n'); const v = await model(six[0], { do: 'view', variants: dir + 'list.txt', size: '64x64', save: dir + 'list.png' }); assert.ok(!v.bad, v.text); assert.match(v.text, /2 variants, 2 models built/)
+  put('parts/crest.txt', 'shape crest\n  plate: bax 1\n'); put('plain.txt', 'use parts/crest.txt\nit: crest\n'); assert.match((await model(dir + 'plain.txt', { do: 'check' })).text, /\nparts\/crest\.txt line 2: there is no shape `bax`/)
+  put('out.txt', 'use ../../../../secret.txt\na: box 1\n'); assert.match((await model(dir + 'out.txt', { do: 'check' })).text, /line 1: `use .*leads out of the project/)
+  put('leak.txt', 'use parts/link.txt\na: box 1\n'); const link = join(ROOT, dir, 'parts/link.txt'); if (!existsSync(link)) symlinkSync('/etc/hostname', link); assert.match((await model(dir + 'leak.txt', { do: 'check' })).text, /line 1: there is no file .*link\.txt/)
+  put('keg.txt', 'use barrel\na: barrel\nb: barrel at=(1,0,0)\n'); const keg = await model(dir + 'keg.txt', { do: 'check' }); assert.ok(!keg.bad, keg.text)
+})
+test('a library recipe brings the files it uses into a game', () => {
+  const home = join(dir, 'lib'), at = n => join(home, 'models', n); mkdirSync(at('parts'), { recursive: true }); for (const [n, t] of [['cart.txt', 'use parts/wheel\nuse keg # round\n'], ['parts/wheel.txt', 'use "../keg.txt"\nuse rim\n'], ['keg.txt', 'a: box 1\n'], ['rim.txt', 'a: box 1\n'], ['bad.txt', 'use ../../../x.txt\n'], ['ring.txt', 'use ring\n']]) writeFileSync(at(n), t)
+  assert.deepEqual(usedBy(at('cart.txt'), home).map(f => f.slice(at('').length + 1)), ['cart.txt', 'parts/wheel.txt', 'keg.txt', 'rim.txt']); assert.throws(() => usedBy(at('bad.txt'), home), /no such file/); assert.equal(usedBy(at('ring.txt'), home).length, 1)
 })
 test('a model, a material and a sound come back as pictures and words', async () => {
   const m = await tool('model', { do: 'look', what: 'games/start_third/assets/crate.txt' }); assert.ok(!m.bad, m.text); assert.match(m.text, /triangles/); assert.equal(m.pictures, 1)

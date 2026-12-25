@@ -180,7 +180,7 @@ test "prints: a frame of a sheet comes back upright and whole" {
             let (_, e) = printed("a: box 1\nb: box 1 print=art/cards.json#kong face=front", files)
             assert e.contains("line 2") && e.contains("no picture `kong`") && e.contains("king")
         }
-        assert depends("param art=x.png\na: box 1 print=art face=top print=\"my art/c.json#a b\" face=left", "") == ["x.png", "my art/c.json"]
+        assert pictures_of("param art=x.png\na: box 1 print=art face=top print=\"my art/c.json#a b\" face=left", Words {}) == ["x.png", "my art/c.json"]
     }
 }
 test "prints: what is wrong with a print is told with its line" {
@@ -209,9 +209,17 @@ test "prints: what is wrong with a print is told with its line" {
         }
         let (_, e) = printed("a: box 1\ncut a: box 0.5 print=a.png face=top", files)
         assert e.contains("line 2") && e.contains("print")
-        assert path_inside("/p", "/p/games/x/m.model", "../y/a.png") == "/p/games/y/a.png"
-        for n in ["../../../a.png", "/etc/a.png", "..\\..\\..\\a.png", "C:\\a.png"] { assert path_inside("/p", "/p/games/x/m.model", n) == "" }
-        assert path_inside("/p", "/pq/m.model", "a.png") == "" && path_inside("", "m.model", "a.png") == "a.png" && path_inside("", "m.model", "../a.png") == ""
+        // Pictures count from the folder of the recipe. What leads out of the project is not even asked for, and told with its line.
+        let m = File.of("games/x/m.txt", "a: box 1 print=../y/a.png face=top\n")
+        assert wants("games/x/m.txt", [m.clone()], Words {}, []) == ["games/y/a.png"]
+        for n in ["../../../a.png", "/etc/a.png", "..\\..\\..\\a.png", "C:\\a.png"] {
+            let bad = File.of("games/x/m.txt", "param art=\"$n\"\na: box 1 print=art face=top\n")
+            assert wants("games/x/m.txt", [bad.clone()], Words {}, ["art=\"$n\""]).len() == 0
+            assert (try { build_files("games/x/m.txt", [bad.clone()], "")?.name } catch { Bad { text } => text }).contains("line 2: the picture `")
+        }
+        let why = try { build_files("m.txt", [File.of("m.txt", "a: box 1 print=../a.png face=top\n")], "")?.name } catch { Bad { text } => text }
+        assert why == "line 1: the picture `../a.png` lies outside the project; copy it into the project and name it from there"
+        assert (try { build_text("a: box 1 print=a.png face=top\n", "")?.name } catch { Bad { text } => text }).contains("was not given to the modeller")
     }
 }
 test "prints: an atlas and coarser levels keep a print whole and in its place" {
@@ -386,5 +394,27 @@ test "prints: kits that differ only in colours share the prints with the shade, 
             assert g.textures[front].pixels != h.textures[front].pixels
             assert g.textures[back].pixels == h.textures[back].pixels
         }
+    }
+}
+fn on_disk(disk: [File], name: str) -> File {
+    for f in disk { if f.name == name { return f.clone() } }
+    File { name: name.clone() }
+}
+fn king(files: [File], set: str) -> str needs { std.tasks.Tasks } { try { seen(build_files("cards/king.txt", files.to_vec(), set)?.finish(PLAIN), 0.0, 0.0) } catch { Bad { text } => text } }
+test "prints: a used file finds its pictures beside itself, and those that are handed to it" {
+    provide { std.tasks.PoolTasks } {
+        let frame = "param art=own.png\nshape card face_=own.png\n  c: box (0.6,0.9,0.02) at=(0,0.45,0) print=face_ face=front\n"
+        let other = geo.Image { w: 30, h: 45, pixels: [if i % 4 == 0 || i % 4 == 3 { 255u8 } else { 20u8 } for i in 0..30 * 45 * 4u64] }
+        let disk = [File.of("cards/king.txt", "use parts/frame.txt\nparam art=king.png\nk: card face_=art\n"), File.of("cards/parts/frame.txt", frame), as_file("cards/king.png", other), as_file("cards/parts/own.png", marked(60, 90)), as_file("cards/own.png", other)]
+        // Everything that can be needed is read, and nothing else: also what a setting names.
+        let files = collect("cards/king.txt", Words {}, ["art=\"deck/a.png\""]) { name => on_disk(disk, name) }
+        let names = [f.name.clone() for f in files]
+        for n in ["cards/king.txt", "cards/parts/frame.txt", "cards/king.png", "cards/parts/own.png", "cards/deck/a.png"] { assert names.contains(n) }
+        assert names.len() == 5
+        assert king(files, "") == "RRRR tall"
+        // The name in the used file means the picture beside that, not the one beside the recipe.
+        let own = [if f.name == "cards/king.txt" { File.of("cards/king.txt", "use parts/frame.txt\nk: card\n") } else { f.clone() } for f in disk]
+        assert seen((build_files("cards/king.txt", own, "") catch { Bad { .. } => Kit {} }).finish(PLAIN), 0.0, 0.0) == "RGBW tall"
+        assert king(files, "art=\"deck/a.png\"") == "parts/frame.txt line 3: there is no file `deck/a.png`; its path counts from the folder of the recipe"
     }
 }

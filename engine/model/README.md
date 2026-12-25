@@ -12,23 +12,24 @@ let k = model.build_text("""
     ring i legs r=0.13
       leg: cylinder 0.018 from=(0,0,0) to=(-0.03,0.49,0) mat=walnut
     """, "legs=4")?                         // fails { model.Bad }: the line and how to fix it
-let report = model.check(k)                 // floating, open, inside-out, z-fighting or tiny parts, triangle count
+let said = model.check(k)                   // in words: floating, open, inside-out, z-fighting or tiny parts; model.report(k) in pieces
 let m = k.finish(model.Bake {})             // geo.Model, for any renderer
 let png = model.png(model.turntable(m, 420))
 let cut = model.Scene.new(m, "", 0.0).render(model.View { yaw: 35.0, pitch: 18.0, back: .Clear }, 512, 512)
 let drawn = model.View { yaw: 35.0, ink: .Some(model.Ink { steps: 3, line: 3.0, inner: 1.5 }) }   // ink on flat colour; model.PAPER for paper
 let icon = model.png_clear(cut)             // RGBA, only the model: no ground, backdrop or shadow; also turntable_clear(m, 420)
-let said = model.compare(m, reference, "auto")   // difference from a picture, in words
+let apart = model.compare(m, reference, "auto")   // difference from a picture, in words
 let far = model.lods(m, [0.4, 0.15])        // also k.hulls(24), k.single_hull(32) for collision
 let cost = model.cost([m, far[0], far[1]], [0.4, 0.15])   // a table: triangles of every part in every level, bytes of its textures
 let one = model.atlas(m, 1024)              // unique unwrap: one material, its colour, bumps, roughness and glow painted
-let card = model.build_text_with(text, "", model.read_files(path, root, text, ""))?   // a recipe with prints
+let (name, files) = model.read_recipe(path, root, model.Words {}, [""])   // a recipe with prints, or one that uses others
+let card = model.build_files(name, files, "value=3")?
 let world = model.pose(m, "walk", t)        // then model.skin_matrices(m, world)
 ```
 
 `print=king.png face=top` puts a picture, or one of a sheet (`cards.json#king`), on a side of a part; `guide prints` tells which way is
-up on each side. A recipe names its pictures by paths from its own folder, and whoever builds it reads them: `model.read_files` from disk,
-inside one folder and behind no links, or `model.gather` with a reader of your own. `build_text` alone says which picture it misses.
+up on each side. A recipe names its pictures by paths from its own folder, and whoever builds it reads them: `model.read_recipe` from disk,
+inside the project and behind no links, or `model.collect` with a reader of your own. `build_text` alone says which picture it misses.
 The borders of a print stay where they are in `lods`, so a model with prints keeps a few more triangles there.
 
 `model.guide(topic)` teaches the language: recipes shapes changes place materials prints blobs rig drawing quality example variants ink.
@@ -45,6 +46,33 @@ The same solids are there as functions: `box lathe loft boolean Solid.bevel .she
 Command line and 31 example recipes: `games/model_demo` (`tools/blood build model_demo.main -o build/model_demo`, then
 `build/model_demo look FILE`; without arguments it opens the gallery).
 
+**Shared parts.** `use parts/crest.txt` takes the shapes, params, lets and materials of another recipe, and `use barrel` a model of the library;
+`guide use` tells how. `model.read_recipe` reads them from disk together with all pictures; a program with files of another kind gives a reader:
+
+```blood
+let files = model.collect("crests/lion_3.txt", model.Words {}, ["value=3"]) { path => model.File { name: path, bytes: my_bytes(path) } }   // no bytes: no such file
+let k = model.build_files("crests/lion_3.txt", files, "value=3")?
+```
+
+A program that loads in the background asks `model.wants(name, files, words, settings)` what is still to be read, adds it, and asks again until
+nothing is left. The settings count because they may name a picture. `model.gather` gives one `Recipe` out of all files, for `set`, `params` and `build_with(r, files)`. Paths count from the project and cannot leave it;
+at most 60 files, 8 deep, 1 MB. Languages with other `Words` (`draw`) share all this: run `Recipe.steps()` for the params, look names up in the
+file of the line that asks (`file_of(line.no)`, then what it `sees`), and pass faults through `Recipe.told`.
+
+**What `check` says.** One entry for a fault, with the part as it is written and its line; copies are counted. `report(k).text(true)`, on the
+command line `--long`, lists every place.
+
+```
+size 1.7 x 0.5 x 1 m (x y z), 7 parts, 308 triangles, 3 materials
+! floating: `arm` (line 4) x2, 0.24 m from `panel` (line 5); add (-0.241,0,0) to its at=
+! flicker, two colours in one plane: `panel` (line 5) and `stripe` (line 6) x2 at (-0.51,0.23,0.086) -x and (0.51,0.23,-0.086) +x; move one 1 mm out, or cut it
+```
+
+The shift counts as `at=` does on that line, inside `mirror`, `group rot=…` or `on=` too: `at=(0.8,0.3,0)` becomes `at=(-0.241,0,0)+(0.8,0.3,0)`.
+It was tried on all copies of the line before it is told. Where no one shift holds them all, `--long` has one for each. Several files that are all
+sound give one line, `7 of 7 sound: closed, facing out, nothing floating, no flicker`. The largest group of parts that touch, by surface, is the
+model; what touches neither it nor the ground floats.
+
 **Thin trim in levels of detail.** A level may move the surface by more than a rim is thick. Thin parts that this would ruin are thinned out by
 themselves: none of their corners or edge middles moves by more than 0.35 of the part's thickness. So they stay whole in usual levels, for a few
 triangles more (1 to 2 % at a share of 0.4 to 0.32, 8 to 10 % at 0.15 to 0.05). Specks far below what a level still shows (a rod whose radius is under a fifth of
@@ -52,7 +80,7 @@ its limit) may break, and so may meshes that do not know their parts, such as im
 To be sure, mark a part: `rail: torus 0.7 0.014 keep`. A kept part leaves out only triangles that change nothing visible (no corner or edge middle of its
 surface moves by more than 0.0002 of the mesh's size or 0.05 of the part's thickness). `keep=0.5` leaves at least half of its triangles and never
 moves it by more than 0.35 of its thickness, so it may keep more than you asked. What kept parts cost comes on top of the level's share; the table of
-`cost`, which `bones model look`, `check` and `lods` print, tells how much. A group or a shape of your own hands `keep` to its parts.
+`cost`, which `bones model look`, `lods` and `check --lods 0.4,0.15` print, tells how much. A group or a shape of your own hands `keep` to its parts.
 
 Measured on an M-series laptop (10 cores) that was busy with other builds, so these are upper bounds:
 

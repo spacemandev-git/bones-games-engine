@@ -1,0 +1,103 @@
+namespace model
+
+fn found_in(text: str) -> (Kit, Report) needs { std.tasks.Tasks } {
+    let k = build_text(text, "") catch { Bad { text: t } => {
+        dbg(t)
+        assert false
+        Kit {}
+    } }
+    let r = report(k)
+    (k, r)
+}
+/// The recipe after someone did what the report says about floating parts: `add (x,y,z) to its at=`.
+fn obeyed(text: str, r: Report) -> str {
+    let rows = text.lines()
+    for f in r.faults {
+        let a = f.text.find("; add (") catch { _ => continue }
+        let b = f.text.find_from(")", a) catch { _ => continue }
+        let add = f.text[a + 6..b + 1].clone()
+        // One line, or several that move together: `(line 3)`, `(lines 3, 4)`.
+        let i = f.text.find("(line") ?? 0
+        let list = f.text[i..f.text.find_from(")", i) ?? i].clone()
+        for w in list.replace("(lines", "").replace("(line", "").split(",") {
+            let n = (std.num.parse_u64(w.trim()) ?? 1) - 1
+            rows[n] = if rows[n].contains(" at=") { rows[n].replace(" at=", " at=${add}+") } else { "${rows[n]} at=${add}" }
+        }
+    }
+    std.text.join(rows, "\n")
+}
+test "two colours in one plane under a mirror are one fault that names both places" {
+    provide { std.tasks.PoolTasks } {
+        let text = "body: box 1 at=(0,0.5,0) mat=oak\nmirror x\n  panel: box (0.02,0.3,0.3) at=(0.5,0.5,0) mat=red\n  stripe: box (0.02,0.1,0.5) at=(0.5,0.5,0) mat=blue"
+        let (_, r) = found_in(text)
+        assert r.faults.len() == 1 && r.faults[0].places.len() == 2
+        let t = r.faults[0].text
+        assert t.contains("`panel` (line 3) and `stripe` (line 4)") || t.contains("`stripe` (line 4) and `panel` (line 3)")
+        if !t.contains("(0.51,") { dbg(t.clone()) }
+        assert t.contains(" x2 at (") && t.contains("(0.51,") && t.contains(" +x") && t.contains("(-0.51,") && t.contains(" -x")
+        assert r.text(false).lines().len() == 2 && r.text(true).lines().len() == 4 && r.text(true).contains("panel_b #")
+        let (_, better) = found_in(text.replace("(0.02,0.1,0.5)", "(0.022,0.1,0.5)"))
+        assert better.sound()
+    }
+}
+test "a floating part is told with its line, its support and a shift that is true" {
+    provide { std.tasks.PoolTasks } {
+        let (_, r) = found_in("base: box 1 at=(0,0.5,0)\n\npeg: box 0.2 at=(0,1.5,0)")
+        assert r.faults.len() == 1 && r.faults[0].text.starts_with("floating: `peg` (line 3), 0.4 m above `base` (line 1); add (0,-0.4")
+        for q in [
+            // Mirrored, turned, scaled, ringed, on a side, of one's own shape: the shift counts as the line's own `at=` does.
+            "base: box 1 at=(0,0.5,0)\nmirror x\n  arm: box 0.1 at=(0.8,0.4,0)",
+            "base: box 1 at=(0,0.5,0)\ngroup g at=(0,0.5,0) rot=(0,30,40) scale=0.5\n  arm: box 0.1 at=(2.4,0,0)",
+            "base: box 1 at=(0,0.5,0)\nring i 5 r=1\n  arm: ball 0.1 at=(0,0.4,0)",
+            "base: box 1 at=(0,0.5,0)\nknob on base.right: ball 0.1 at=(0.1,0.3,0.2)\nplate on base.front: star 5 0.2 0.1 0.02 at=(0,0.2,0)",
+            "shape lamp r=0.1\n  pole: cylinder 0.02 0.5\n  head: ball r at=(0,0.25,0)\nbase: box 1 at=(0,0.5,0)\nfoot: box (1.2,0.1,1.2) at=(0,0.05,0)\nrim: box (1.1,0.1,1.1) at=(0,0.1,0)\nmirror z\n  l: lamp r=0.08 at=(0,2,0.3) rot=(20,0,0)",
+            // Bars that cross: the nearest places are no corners.
+            "base: box (2,0.1,0.1) at=(0,0.05,0)\nbar: box (0.1,0.1,2) at=(0,0.4,0)",
+            // One hangs over the other, one rides on the other, and copies that hang at different heights.
+            "base: box 1 at=(0,0.5,0)\nupper: box 0.2 at=(0,2,0)\nlower: box 0.2 at=(0,1.4,0)",
+            "base: box 1 at=(0,0.5,0)\nstep: box 0.3 at=(0,1.5,0)\nhat on step.top: ball 0.1 at=(0,0.2,0)",
+            "base: box 1 at=(0,0.5,0)\nrepeat i 4\n  stud: ball 0.1 at=(i*0.2-0.3,1.12+i*0.02,0)",
+            // Two lines that hold on to each other and to nothing else.
+            "base: box 1 at=(0,0.5,0)\na: box 0.2 at=(0,1.5,0)\nb: box 0.2 at=(0.15,1.5,0)",
+            // Something scattered moves with what it lies on, and a line may be in one piece twice.
+            "base: box 1 at=(0,0.5,0)\nplate: box (0.4,0.05,0.4) at=(0,1.6,0)\nscatter i 5 on=plate up=0.5\n  pea: ball 0.02 at=(0,0.05,0)",
+            "base: box 1 at=(0,0.5,0)\nring i 4\n  rung: box (0.5,0.05,0.05) at=(0.2,1.4,0)",
+            // Nearer to the ground than to anything else.
+            "base: box 1 at=(0,0.5,0)\nstone: ball 0.1 at=(4,0.3,0)"] {
+            let (_, r) = found_in(q)
+            assert !r.sound()
+            for f in r.faults {
+                if !f.text.contains("; add (") { dbg(f.text.clone()) }
+                assert f.text.contains("; add (")
+            }
+            let after = obeyed(q, r)
+            let (_, s) = found_in(after)
+            if !s.sound() { dbg((r.text(false), after, s.text(false))) }
+            assert s.sound()
+        }
+    }
+}
+test "copies are counted, and no shift is given that does not hold them all" {
+    provide { std.tasks.PoolTasks } {
+        let (_, r) = found_in("base: box 1 at=(0,0.5,0)\nrepeat i 9\n  stud: ball 0.02 at=(i*0.05,if(i>5,1.2+i*0.3,1),0)")
+        assert r.faults.len() == 1 && r.faults[0].text.contains("`stud` (line 3), 3 of its 9 copies, ") && r.faults[0].text.contains("no one shift")
+        assert r.faults[0].places.len() == 3 && r.faults[0].places[0].contains("stud_") && r.faults[0].places[0].contains(", add (")
+        let (_, h) = found_in("repeat i 3\n  sail: sheet [[(0,0,i),(1,0,i)],[(0,1,i),(1,1,i)]] thick=0.02\n  hole: mesh points=[(0,0,i),(1,0,i),(0,1,i)] faces=[(0,1,2)]")
+        assert h.faults.len() == 1 && h.text(false).contains("open edges, so light and physics leak: `hole` (line 3) x3, 3 of them")
+    }
+}
+test "the report stays short, and parts without a recipe have their names" {
+    provide { std.tasks.PoolTasks } {
+        let t = "base: box 1 at=(0,0.5,0)"
+        for i in 0..20 { t.push("\np$i: box 0.05 at=(${i.to_f32() * 0.05 - 0.4},${1.5 + i.to_f32() * 0.1},0)") }
+        let (_, r) = found_in(t)
+        assert r.faults.len() == 20
+        assert r.text(false).lines().len() == 14 && r.text(false).contains("! and 8 more, see --long") && r.text(true).lines().len() == 41
+        let k = Kit {}
+        if finish("oak") is .Some(f) { k.finishes.push(f.clone()) }
+        k.parts.push(Part { name: "seat", body: box(v3(1.0, 1.0, 1.0), 0.0, 0) })
+        k.parts.push(Part { name: "lost", body: box(v3(0.2, 0.2, 0.2), 0.0, 0), place: math.Transform.from_translation(v3(0.0, 3.0, 0.0)) })
+        assert report(k).text(false).contains("floating: `lost`, 2.4 m above `seat`; move it by (0,-2.4")
+        assert check(Kit {}).contains("0 parts")
+    }
+}

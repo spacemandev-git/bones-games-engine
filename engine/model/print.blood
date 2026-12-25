@@ -3,9 +3,6 @@ namespace model
 // Pictures printed on the sides of parts. A print lies flat on its side like a slide thrown onto it: its place in the picture follows
 // from the place in space alone, so cuts, copies and fewer triangles cannot make it slide.
 
-/// A file that a recipe names: a picture, or the JSON of a sheet. `why` says why it could not be read, for the message.
-pub struct File { pub name: str, pub bytes: Vec<u8> = [], pub why: str = "" }
-
 /// A picture on one side of a part, in the coordinates of its body.
 pub struct Print {
     /// Index into `Kit.pictures`.
@@ -135,26 +132,21 @@ fn folder_of(path: str) -> str {
     let _ = parts.try_pop()
     std.text.join(parts, "/")
 }
-fn beside(from: str, name: str) -> str {
+fn next_to(from: str, name: str) -> str {
     let f = folder_of(from)
     tidy(if f.is_empty() || name.starts_with("/") { name.clone() } else { "$f/$name" })
 }
-/// The path of a file that the recipe at `recipe` names, when it lies inside the folder `root`; empty when it does not.
-pub fn path_inside(root: str, recipe: str, name: str) -> str {
-    let (r, p) = (tidy(root), beside(recipe.replace("\\", "/"), name.replace("\\", "/")))
-    if name.contains(":") || name.starts_with("/") || name.starts_with("\\") { return "" }
-    let ok = if r.is_empty() || r == "." { !p.starts_with("/") && p != ".." && !p.starts_with("../") } else { p.starts_with("$r/") }
-    if ok { p } else { "" }
-}
-fn names_in(e: Expr, mut out: Vec<str>) {
+/// Whether a path leads out of the folder that it counts from.
+fn outside(path: str) -> bool { path.contains(":") || path.starts_with("/") || path == ".." || path.starts_with("../") }
+fn pictures_in(e: Expr, mut out: Vec<str>) {
     let add = "";
     match e {
         Expr.Text { v } => add = v.clone()
         Expr.Name { v } => add = v.clone()
-        Expr.List { items } => for i in items { names_in(i, mut out) }
-        Expr.Neg { of } => for i in of { names_in(i, mut out) }
-        Expr.Bin { sides, .. } => for i in sides { names_in(i, mut out) }
-        Expr.Call { args, .. } => for i in args { names_in(i, mut out) }
+        Expr.List { items } => for i in items { pictures_in(i, mut out) }
+        Expr.Neg { of } => for i in of { pictures_in(i, mut out) }
+        Expr.Bin { sides, .. } => for i in sides { pictures_in(i, mut out) }
+        Expr.Call { args, .. } => for i in args { pictures_in(i, mut out) }
         _ => {}
     }
     if !is_picture(add) { return }
@@ -162,14 +154,12 @@ fn names_in(e: Expr, mut out: Vec<str>) {
     if !out.contains(f) { out.push(f) }
 }
 fn files_in(lines: [Line], mut out: Vec<str>) { for l in lines {
-    for a in l.args { names_in(a.value, mut out) }
+    for a in l.args { pictures_in(a.value, mut out) }
     files_in(l.body, mut out)
 } }
-/// The pictures and sheets a recipe may need for its prints, by the names `build_text_with` looks for: paths from the folder of the
-/// recipe. A sheet names its own picture: ask `File.depends` for it. `gather` does all of it. A broken recipe needs nothing.
-pub fn depends(text: str, settings: str) -> Vec<str> {
-    let r = parse_recipe(text) catch { Bad { .. } => return [] }
-    if !settings.trim().is_empty() { r.set(settings) catch { Bad { .. } => return [] } }
+/// The pictures and sheets that the text of a recipe may need for its prints. A broken recipe needs nothing.
+fn pictures_of(text: str, words: Words) -> Vec<str> {
+    let r = parse_with(text, words) catch { Bad { .. } => return [] }
     let out: Vec<str> = []
     files_in(r.lines, mut out)
     out
@@ -178,23 +168,8 @@ pub fn depends(text: str, settings: str) -> Vec<str> {
 pub fn File.depends(f: File) -> Vec<str> {
     if !std.text.ascii_lower_str(f.name).ends_with(".json") || f.bytes.is_empty() { return [] }
     let v = std.json.Value.parse_bytes(f.bytes) catch { std.json.Bad { .. } => return [] }
-    [beside(f.name, p.0) for p in pages_of(v) if !p.0.is_empty()]
+    [next_to(f.name, p.0) for p in pages_of(v) if !p.0.is_empty()]
 }
-/// Everything that `build_text_with` needs, read by `read`, which is given a path from the folder of the recipe. For a file that is not
-/// there `read` gives one without bytes; the message then names the line that wants it.
-pub fn gather(text: str, settings: str, read: |str| -> File from {}) -> Vec<File> {
-    let want = depends(text, settings)
-    let out: Vec<File> = []
-    let at: u64 = 0
-    while at < want.len() && at < 1024 {
-        let f = File { name: want[at].clone(), ..read(want[at]) }
-        for p in f.depends() { if !want.contains(p) { want.push(p.clone()) } }
-        out.push(move f)
-        at += 1
-    }
-    out
-}
-
 fn text_at(v: std.json.Value, key: str) -> str { if v.get_view(key) is .Some(x) { x.as_str() ?? "" } else { "" } }
 fn whole_at(v: std.json.Value, key: str, none: i64) -> i64 {
     if v.get_view(key) is .Some(x) && x.as_f64() is .Some(f) && f.is_finite() && f.abs() < 1.0e6 { f.round().to_i64() } else { none }
@@ -270,45 +245,59 @@ fn cut_cell(page: geo.Image, c: Cell) -> Option<geo.Image> {
     } }
     .Some(o)
 }
+/// The file that a line means: beside its own recipe, or else beside one that uses it and may have handed it over.
 fn Builder.file(b: Builder, name: str, no: u32) -> u64 fails { Bad } {
-    for i in 0..b.files.len() { if b.files[i].name == name {
-        if !b.files[i].why.is_empty() { fail fault(no, "the picture `${brief(name)}` ${b.files[i].why}") }
-        if b.files[i].bytes.len() > 0 { return i }
-    } }
-    if b.files.len() == 0 && !b.asked_files { fail fault(no, "the picture `${brief(name)}` was not given to the modeller; whoever builds this recipe must read it: model.gather and model.build_text_with") }
+    let folders: Vec<str> = if b.files.len() == 0 { [""] } else { [b.files[file_of(no).to_u64()].folder.clone()] }
+    for f in b.files { if !folders.contains(f.folder) { folders.push(f.folder.clone()) } }
+    let (why, inside) = ("", false)
+    for f in folders {
+        let path = next_to("$f/x", name)
+        if outside(path) { continue }
+        inside = true
+        let k = find_file(b.given, path)
+        if k < 0 { continue }
+        if !b.given[k.to_u64()].bytes.is_empty() { return k.to_u64() }
+        if why.is_empty() { why = b.given[k.to_u64()].why.clone() }
+    }
+    if !why.is_empty() { fail fault(no, "the picture `${brief(name)}` $why") }
+    if !b.asked_files { fail fault(no, "the picture `${brief(name)}` was not given to the modeller; whoever builds this recipe must read it: model.read_recipe and model.build_files") }
+    if !inside { fail fault(no, "the picture `${brief(name)}` lies outside the project; copy it into the project and name it from there") }
     fail fault(no, "there is no file `${brief(name)}`; its path counts from the folder of the recipe")
 }
-fn Builder.page(mut b: Builder, name: str, no: u32) -> u64 fails { Bad } {
-    for i in 0..b.pages.len() { if b.pages[i].0 == name { return i } }
-    let f = b.file(name, no)?
-    let m = image.decode(b.files[f].bytes, image.Caps {}) catch { e => fail fault(no, "`${brief(name)}` ${if e is .PixelLimit { w, h } { "is $w x $h pixels, which is too large" } else if e is .Unsupported { "is no picture that can be read; save it as PNG" } else { "is broken or cut short; save it again as PNG" }}") }
-    b.pages.push((name.clone(), geo.Image { w: m.w, h: m.h, pixels: m.pixels.clone() }))
+/// The pixels of a file, decoded once.
+fn Builder.page(mut b: Builder, at: u64, name: str, no: u32) -> u64 fails { Bad } {
+    for i in 0..b.pages.len() { if b.pages[i].0 == b.given[at].name { return i } }
+    let m = image.decode(b.given[at].bytes, image.Caps {}) catch { e => fail fault(no, "`${brief(name)}` ${if e is .PixelLimit { w, h } { "is $w x $h pixels, which is too large" } else if e is .Unsupported { "is no picture that can be read; save it as PNG" } else { "is broken or cut short; save it again as PNG" }}") }
+    b.pages.push((b.given[at].name.clone(), geo.Image { w: m.w, h: m.h, pixels: m.pixels.clone() }))
     b.pages.len() - 1
 }
 /// The picture a print names, decoded once.
 fn Builder.picture(mut b: Builder, name: str, no: u32) -> u32 fails { Bad } {
-    for i in 0..b.pictured.len() { if b.pictured[i] == name { return i.to_u32() } }
     let cut = name.find("#") ?? 0
+    let words = name.split("#")
+    let file = tidy(words[0])
+    let frame = std.text.join(words[1..words.len()].to_vec(), "#")
+    let f = b.file(file, no)?
+    let lies = "${b.given[f].name}#$frame"
+    for i in 0..b.lies.len() { if b.lies[i] == lies { return i.to_u32() } }
     let pic = if cut == 0 {
-        let p = b.page(tidy(name), no)?
+        let p = b.page(f, file, no)?
         b.pages[p].1.clone()
     } else {
-        let words = name.split("#")
-        let file = tidy(words[0])
-        let frame = std.text.join(words[1..words.len()].to_vec(), "#")
-        let f = b.file(file, no)?
-        let v = std.json.Value.parse_bytes(b.files[f].bytes) catch { e => fail fault(no, "`${brief(file)}` cannot be read as JSON: ${e.format_in(b.files[f].bytes)}") }
+        let v = std.json.Value.parse_bytes(b.given[f].bytes) catch { e => fail fault(no, "`${brief(file)}` cannot be read as JSON: ${e.format_in(b.given[f].bytes)}") }
         let known: Vec<str> = []
         let .Some((page, cell)) = find_cell(v, frame, mut known) else {
             if known.len() == 0 { fail fault(no, "`${brief(file)}` names no pictures; a sheet has them under \"frames\"") }
             fail fault(no, "the sheet `${brief(file)}` has no picture `${brief(frame)}`${meant(frame, known)}")
         }
         if page.is_empty() { fail fault(no, "`${brief(file)}` does not say on which picture its frames lie; that stands under \"meta\", \"image\"") }
-        let p = b.page(beside(file, page), no)?
+        let on = next_to(file, page)
+        let p = b.page(b.file(on, no)?, on, no)?
         let .Some(m) = cut_cell(b.pages[p].1, cell) else { fail fault(no, "`${brief(frame)}` lies outside the picture of `${brief(file)}`; sheet and picture do not belong together") }
         m
     }
     b.pictured.push(name.clone())
+    b.lies.push(lies)
     b.kit.pictures.push(pic)
     (b.pictured.len() - 1).to_u32()
 }
@@ -532,14 +521,14 @@ fn Kit.inked(k: Kit, f: Finish, texture: u32) -> Inked needs { std.tasks.Tasks }
     let light = [geo.from_srgb(i.to_f32() / 255.0) for i in 0..256u32]
     par.chunks(mut o.px, o.w.to_u64() * 4) { y, mut row => for x in 0..row.len() / 4 {
         let q = p.ink(pic, light, (x.to_f32() + 0.5 - RIM) / w, (y.to_f32() + 0.5 - RIM) / h, v2(1.0 / w, 1.0 / h))
-        row[x * 4] = fine(q.x)
-        row[x * 4 + 1] = fine(q.y)
-        row[x * 4 + 2] = fine(q.z)
-        row[x * 4 + 3] = fine(q.w)
+        row[x * 4] = deep(q.x)
+        row[x * 4 + 1] = deep(q.y)
+        row[x * 4 + 2] = deep(q.z)
+        row[x * 4 + 3] = deep(q.w)
     } }
     o
 }
-fn fine(x: f32) -> u16 { (unit(x) * 65535.0 + 0.5).to_u16() }
+fn deep(x: f32) -> u16 { (unit(x) * 65535.0 + 0.5).to_u16() }
 fn Inked.at(o: Inked, x: u64, y: u64) -> math.Vec4 {
     let i = (y * o.w.to_u64() + x) * 4
     math.Vec4.new(o.px[i].to_f32(), o.px[i + 1].to_f32(), o.px[i + 2].to_f32(), o.px[i + 3].to_f32()).scale(1.0 / 65535.0)

@@ -1,0 +1,329 @@
+namespace model
+
+// `use FILE` in a recipe: shapes, params and the like from another one. Nothing here opens a file: whoever builds hands
+// them over, `disk.blood` or a program of its own. This holds for every language that shares the grammar, so `Words` says where its library is.
+
+/// A file that a recipe names, by its path, counted from the project: another recipe, a picture, or the JSON of a sheet. Without bytes there is no
+/// such file, and `why` may say more: "is a folder".
+pub struct File { pub name: str, pub bytes: Vec<u8> = [], pub why: str = "" }
+/// A recipe that is at hand as a text.
+pub fn File.of(name: str, text: str) -> File { File { name: name.clone(), bytes: std.bytes.of_str(text) } }
+fn File.text(f: File) -> Option<str> { if f.bytes.is_empty() { .None } else { .Some(std.text.from_utf8_lossy(f.bytes)) } }
+/// One recipe of a model made of several, the folder it lies in, and which others its lines may take names from.
+pub struct Source { pub name: str, pub folder: str = "", pub sees: Vec<u32> = [] }
+/// A parameter to work out: `value` holds in the file of line `no`, the result is `name` in `file`.
+pub struct Step { pub name: str, pub value: Expr, pub no: u32, pub file: u32 }
+
+const USE_DEEP: u64 = 8
+const USE_FILES: u64 = 60
+const USE_BYTES: u64 = 1000000
+/// Recipes and pictures together.
+const MOST_FILES: u64 = 1200
+/// `Line.no` holds the file above so many bits of the line, so that every fault knows its file.
+const NO_BITS: u32 = 26
+
+/// Which file of the recipe a line is in, 0 for the recipe itself, and its number there.
+pub fn file_of(no: u32) -> u32 { no >> NO_BITS }
+pub fn line_of(no: u32) -> u32 { no & ((1u32 << NO_BITS) - 1) }
+/// `line 7`, with a mark for the file when it is another; `Recipe.told` turns marks into names.
+pub fn place(no: u32) -> str { if file_of(no) == 0 { "line ${no}" } else { place_in(no) } }
+fn place_in(no: u32) -> str { "\u{1}${file_of(no)}\u{1}line ${line_of(no)}" }
+/// A message with the names of its files in place of the marks.
+pub fn Recipe.told(r: Recipe, text: str) -> str { told(r.files, text) }
+fn told(files: [Source], text: str) -> str {
+    if !text.contains("\u{1}") { return text.clone() }
+    let o = text.clone()
+    for i in 0..files.len() { o = o.replace("\u{1}${i}\u{1}", if files[i].name.is_empty() { "" } else { "${files[i].name} " }) }
+    o
+}
+/// The files as messages name them: those beside the recipe or below without the way there.
+fn shortly(files: [Source]) -> Vec<Source> {
+    let way = files[0].name.split("/")
+    let _ = way.try_pop()
+    let at = for_path(way)
+    [Source { name: if at.len() > 0 && f.name.starts_with(at) { f.name[at.len()..f.name.len()].clone() } else { f.name.clone() }, folder: f.folder.clone(), sees: f.sees.clone() } for f in files]
+}
+/// Whether lines of file `a` may take names from file `b`.
+pub fn Recipe.sees(r: Recipe, a: u32, b: u32) -> bool { sees(r.files, a, b) }
+fn sees(files: [Source], a: u32, b: u32) -> bool { a == b || (a.to_u64() < files.len() && files[a.to_u64()].sees.contains(b)) }
+
+fn plain_name(t: str) -> bool {
+    for i in 0..t.len() {
+        let c = t.byte(i)
+        if !letter(c) && !digit(c) && c != '-' { return false }
+    }
+    !t.is_empty()
+}
+/// What stands behind `use`, without quotes and remarks.
+fn used(rest: str, no: u32) -> str fails { Bad } {
+    let t = strip_comment(rest).trim()
+    let n = t.len()
+    if n > 1 && (t.byte(0) == '"' || t.byte(0) == 39) && t.byte(n - 1) == t.byte(0) { t = t[1..n - 1].clone() } else if t.contains("=") {
+        fail fault(no, "`use` takes a file and nothing else; set its parameters with a line such as `param size=2`")
+    } else if t.contains(" ") { fail fault(no, "write one file for each `use`, and quotes around a name with spaces") }
+    if t.trim().is_empty() { fail fault(no, "write `use FILE`, such as `use parts/wheel.txt`, or `use barrel` for one of the library") }
+    if t.len() > 200 { fail fault(no, "the path after `use` is longer than 200 letters") }
+    t
+}
+/// Where the file may lie that `use what` in the file `from` means, the best place first.
+fn places(from: str, what: str, words: Words) -> Vec<str> fails { Bad } {
+    let at = from.split("/")
+    let _ = at.try_pop()
+    if plain_name(what) { return ["${for_path(at)}$what${words.ending}", "${words.home}$what${words.ending}"] }
+    let odd = what.starts_with("/") || what.starts_with("~")
+    for i in 0..what.len() {
+        let c = what.byte(i)
+        if c < 32 || c == 92 || c == ':' { odd = true }
+    }
+    if odd { fail Bad { text: "`use ${brief(what)}` is no path inside the project; write one that counts from this file, with `/`, such as `use ../parts/wheel${words.ending}`" } }
+    for s in what.split("/") {
+        if s.is_empty() || s == "." { continue }
+        if s != ".." {
+            at.push(s.clone())
+            continue
+        }
+        if at.is_empty() { fail Bad { text: "`use ${brief(what)}` leads out of the project; only files inside it and names from the library can be used" } }
+        let _ = at.try_pop()
+    }
+    let last = if at.is_empty() { "" } else { at[at.len() - 1].clone() }
+    if !last.contains(".") { return ["${std.text.join(at, "/")}${words.ending}"] }
+    if !last.ends_with(words.ending) { fail Bad { text: "`use ${brief(what)}`: recipes end in ${words.ending}" } }
+    [std.text.join(at, "/")]
+}
+fn for_path(at: Vec<str>) -> str { if at.is_empty() { "" } else { "${std.text.join(at, "/")}/" } }
+
+/// Which files are still to be read before the recipe `name` can be built with any of these settings: the recipes that it uses and the
+/// pictures of all of them. Read those, add them to `files` (without bytes when there is no such file) and ask again, until none is left.
+/// `collect` does so for programs that can read at once. No path leads out of the project.
+pub fn wants(name: str, files: [File], words: Words, settings: [str]) -> Vec<str> {
+    let pics: Vec<str> = []
+    for s in settings { if words.prints && s.contains("=") { for p in pictures_of("param ${s.replace("\n", " ")}", words) { pics.push(next_to(name, p)) } } }
+    let out: Vec<str> = []
+    let seen: Vec<str> = [name.clone()]
+    let i: u64 = 0
+    while i < seen.len() && seen.len() + out.len() <= USE_FILES {
+        let from = seen[i].clone()
+        i += 1
+        let k = find_file(files, from)
+        if k < 0 {
+            out.push(from)
+            continue
+        }
+        let .Some(text) = files[k.to_u64()].text() else { continue }
+        if words.prints { for p in pictures_of(text, words) { pics.push(next_to(from, p)) } }
+        for raw in text.lines() {
+            if !raw.starts_with("use ") { continue }
+            let all = try { places(from, used(raw[4..raw.len()], 1)?, words)? } catch { Bad { .. } => [] }
+            for p in all {
+                let q = find_file(files, p)
+                if q < 0 {
+                    if !out.contains(p) { out.push(p.clone()) }
+                    break
+                }
+                if files[q.to_u64()].bytes.is_empty() { continue }
+                if !seen.contains(p) { seen.push(p.clone()) }
+                break
+            }
+        }
+    }
+    for f in files { for p in f.depends() { pics.push(p.clone()) } }
+    for p in pics { if out.len() < MOST_FILES && !outside(p) && find_file(files, p) < 0 && !out.contains(p) { out.push(p.clone()) } }
+    out
+}
+fn find_file(files: [File], name: str) -> i64 {
+    for i in 0..files.len() { if files[i].name == name { return i.to_i64() } }
+    -1
+}
+/// The recipe `name` and every file that it needs with any of these settings, read with `read`, which gives a file without bytes where there is none.
+pub fn collect(name: str, words: Words, settings: [str], read: |str| -> File from {}) -> Vec<File> {
+    let files: Vec<File> = []
+    while files.len() < MOST_FILES {
+        let more = wants(name, files, words, settings)
+        if more.is_empty() { break }
+        for m in more { files.push(File { name: m.clone(), ..read(m) }) }
+    }
+    files
+}
+
+priv struct Gather {
+    files: Vec<File>
+    words: Words
+    out: Vec<Source> = []
+    lines: Vec<Line> = []
+    open: Vec<u32> = []
+    bytes: u64 = 0
+}
+/// One recipe out of the file `name` and those that it uses. A used file gives its params, lets, materials and shapes, its
+/// `style` for its own shapes, and its parts together as one shape with the name of the file.
+pub fn gather(name: str, files: Vec<File>, words: Words) -> Recipe fails { Bad } {
+    let g = Gather { files: files.clone(), words: words.clone() }
+    g.take(name, 0) catch { Bad { text } => fail Bad { text: told(shortly(g.out), text) } }
+    let r = Recipe { lines: move g.lines }
+    for l in r.lines { if l.verb == "model" && file_of(l.no) == 0 { r.name = l.name.clone() } }
+    if g.out.len() > 1 || !name.is_empty() { r.files = shortly(g.out) }
+    r
+}
+fn number_lines(mut v: Vec<Line>, add: u32) { for l in mut v {
+    l.no += add
+    number_lines(mut l.body, add)
+} }
+fn defines(verb: str, words: Words) -> bool { among("param shape style if else", verb) || among(words.sets, verb) }
+/// Only what sets names, also below `if` and `else`.
+fn only_names(v: [Line], words: Words) -> Vec<Line> {
+    let o: Vec<Line> = []
+    for l in v {
+        if !defines(l.verb, words) { continue }
+        let q = l.clone()
+        if l.verb == "if" || l.verb == "else" { q.body = only_names(l.body, words) }
+        o.push(q)
+    }
+    o
+}
+fn uses_below(v: [Line]) -> u32 {
+    for l in v {
+        if l.verb == "use" { return l.no }
+        let n = uses_below(l.body)
+        if n > 0 { return n }
+    }
+    0
+}
+fn Gather.take(mut g: Gather, name: str, by: u32) -> u32 fails { Bad } {
+    let me = g.out.len().to_u32()
+    let k = find_file(g.files, name)
+    let text = if k < 0 { "" } else { g.files[k.to_u64()].text() ?? "" }
+    if me > 0 { g.bytes += text.len() }
+    if g.open.len() > USE_DEEP { fail fault(by, "files use each other more than ${USE_DEEP} deep") }
+    if g.out.len() >= USE_FILES { fail fault(by, "the recipe uses more than ${USE_FILES} files") }
+    if g.bytes > USE_BYTES { fail fault(by, "the used files hold more than ${USE_BYTES / 1000000} MB of text") }
+    g.out.push(Source { name: name.clone(), folder: folder_of(name) })
+    g.open.push(me)
+    let r = parse_with(text, g.words) catch { Bad { text: t } => {
+        fail Bad { text: std.text.join([if me > 0 && l.starts_with("line ") { "\u{1}${me}\u{1}$l" } else { l.clone() } for l in t.lines()], "\n") }
+    } }
+    let lines = move r.lines
+    number_lines(mut lines, me << NO_BITS)
+    let steps = name.split("/")
+    let whole = Line { no: me << NO_BITS | 1, verb: "shape", shape: "whole", name: steps[steps.len() - 1].split(".")[0].clone() }
+    let gives = false
+    for l in lines {
+        if l.verb == "use" {
+            g.fetch(name, me, l)?
+            gives = true
+            continue
+        }
+        let deep = uses_below(l.body)
+        if deep > 0 { fail fault(deep, "`use` stands at the start of a line of its own, not inside a block") }
+        if l.verb == "shape" || l.verb == "material" { g.clash(l)? }
+        if me == 0 {
+            g.lines.push(l.clone())
+            continue
+        }
+        if l.verb == "param" { for a in l.args { if !a.key.is_empty() { whole.args.push(Arg { key: a.key.clone(), value: .Name { v: a.key.clone() } }) } } }
+        if l.verb != "param" && l.verb != "shape" && l.verb != "style" && l.verb != "model" && l.verb != "picture" { whole.body.push(l.clone()) }
+        if defines(l.verb, g.words) {
+            gives = true
+            for q in only_names([l.clone()], g.words) { g.lines.push(q.clone()) }
+        }
+    }
+    if me > 0 && whole.body.any({ l => !defines(l.verb, g.words) }) && plain_name(whole.name) && !digit(whole.name.byte(0)) && !whole.name.contains("-") && !among(g.words.taken, whole.name) {
+        let own = g.lines.any({ l => l.verb == "shape" && l.name == whole.name && file_of(l.no) == me })
+        gives = true
+        if !own {
+            g.clash(whole)?
+            g.lines.push(whole)
+        }
+    }
+    if me > 0 && !gives { fail fault(by, "$name has nothing to use: no param, let, material or shape, and no parts") }
+    let _ = g.open.try_pop()
+    me
+}
+/// Follows a `use` line of file `me`.
+fn Gather.fetch(mut g: Gather, from: str, me: u32, l: Line) fails { Bad } {
+    let all = places(from, l.name, g.words) catch { Bad { text } => fail fault(l.no, text) }
+    let (to, why) = ("", "")
+    for p in all { if to.is_empty() { 
+        let k = find_file(g.files, p)
+        if k >= 0 { if !g.files[k.to_u64()].bytes.is_empty() { to = p.clone() } else if why.is_empty() { why = g.files[k.to_u64()].why.clone() } }
+     } }
+    if to.is_empty() {
+        if g.files.len() < 2 { fail fault(l.no, "`use ${brief(l.name)}` needs another file, and this program handed over one text alone: it should read the recipe with `model.read_recipe` or `model.collect` and build it with `model.build_files`") }
+        if !why.is_empty() { fail fault(l.no, "the file `${brief(l.name)}` $why") }
+        fail fault(l.no, "there is no file ${std.text.join(all, ", nor ")}")
+    }
+    let at: i32 = -1
+    for i in 0..g.out.len() { if g.out[i].name == to { at = i.to_i32() } }
+    for i in 0..g.open.len() { if g.open[i].to_i32() == at {
+        let ring = [g.out[k.to_u64()].name.clone() for k in g.open[i..g.open.len()]]
+        ring.push(to)
+        fail fault(l.no, "`use ${brief(l.name)}` goes round in a circle: ${std.text.join(ring, " uses ")}")
+    } }
+    if at < 0 { at = g.take(to, l.no)?.to_i32() }
+    let more = g.out[at.to_u64()].sees.clone()
+    more.push(at.to_u32())
+    for m in more { if !g.out[me.to_u64()].sees.contains(m) { g.out[me.to_u64()].sees.push(m) } }
+}
+/// Two files must not give the same name to two shapes or two materials. The parts of a file as one shape give way.
+fn Gather.clash(mut g: Gather, l: Line) fails { Bad } {
+    let mine = file_of(l.no)
+    if mine > 0 && l.verb == "shape" && among(g.words.taken, l.name) { fail fault(l.no, "`${l.name}` is the name of a built-in shape; a file for others to use needs another name here") }
+    for i in 0..g.lines.len() {
+        let q = g.lines[i]
+        if q.verb != l.verb || q.name != l.name || file_of(q.no) == mine { continue }
+        if q.shape == "whole" && l.shape != "whole" {
+            g.lines = [g.lines[k].clone() for k in 0..g.lines.len() if k != i]
+            return
+        }
+        if l.shape == "whole" && q.shape != "whole" { return }
+        fail fault(l.no, "the ${l.verb} `${brief(l.name)}` is already in ${place_in(q.no)}; give one of them another name")
+    }
+}
+
+fn names_in(e: Expr, mut o: Vec<str>) {
+    match e {
+        Expr.Num { .. } => {}
+        Expr.Text { .. } => {}
+        Expr.Name { v } => o.push(v.clone())
+        Expr.List { items } => { for i in items { names_in(i, mut o) } }
+        Expr.Neg { of } => { for i in of { names_in(i, mut o) } }
+        Expr.Bin { sides, .. } => { for i in sides { names_in(i, mut o) } }
+        Expr.Call { args, .. } => { for i in args { names_in(i, mut o) } }
+    }
+}
+/// The parameters in the order to work them out. A param of the same name in a recipe that uses a file sets that of the file.
+pub fn Recipe.steps(r: Recipe) -> Vec<Step> fails { Bad } {
+    let all: Vec<Step> = []
+    for l in r.lines { if l.verb == "param" { for a in l.args {
+        if a.key.is_empty() { fail fault(l.no, "write parameters as `param NAME=VALUE`") }
+        all.push(Step { name: a.key.clone(), value: a.value.clone(), no: l.no, file: file_of(l.no) })
+    } } }
+    if r.files.len() < 2 { return all }
+    // What each waits for: its setter, or the names in its value.
+    let waits: Vec<Vec<u64>> = []
+    for i in 0..all.len() {
+        let s = all[i].clone()
+        let by = i
+        for j in 0..all.len() { if all[j].name == s.name && all[j].file != s.file && r.sees(all[j].file, s.file) && (by == i || all[j].file < all[by].file) { by = j } }
+        if by != i {
+            all[i].value = .Name { v: s.name.clone() }
+            all[i].no = all[by].no
+            waits.push([by])
+            continue
+        }
+        let used: Vec<str> = []
+        names_in(s.value, mut used)
+        waits.push([j for j in 0..all.len() if j != i && used.contains(all[j].name) && r.sees(s.file, all[j].file)])
+    }
+    let out: Vec<Step> = []
+    let done: Vec<bool> = Vec.filled(all.len(), false)
+    while out.len() < all.len() {
+        let next: i32 = -1
+        for i in 0..all.len() { if next < 0 && !done[i] && !waits[i].any({ w => !done[w] }) { next = i.to_i32() } }
+        if next < 0 {
+            let left = [s for s in 0..all.len() if !done[s]]
+            fail fault(all[left[0]].no, "the params ${std.text.join(["`${all[i].name}`" for i in left], ", ")} wait for each other; give one of them a plain value")
+        }
+        done[next.to_u64()] = true
+        out.push(all[next.to_u64()].clone())
+    }
+    out
+}

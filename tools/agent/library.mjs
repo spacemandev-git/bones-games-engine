@@ -2,7 +2,7 @@
 // library/words/KIND.txt holds what people say about each ("name | words | one line"); library/index.json and the pictures are made from it and the files.
 import { existsSync, readFileSync, writeFileSync, readdirSync, mkdirSync, copyFileSync, rmSync } from 'node:fs'
 import { createHash } from 'node:crypto'
-import { join, basename } from 'node:path'
+import { join, basename, dirname, relative } from 'node:path'
 import { ROOT, Refusal, exec, inside, output, rel, game } from './core.mjs'
 import { build } from './build.mjs'
 import { program, saving } from './make.mjs'
@@ -29,6 +29,15 @@ function named(text) {
   const all = index(), w = text.trim().split(/[\s/]+/), kind = w.length > 1 ? kindOf(w[0].toLowerCase()) : undefined, name = w.at(-1).replace(/\.(txt|mat|vfx|sfx)$/, ''), l = all.filter(e => e.name === name && (!kind || e.kind === kind))
   if (!l.length) { const near = find(all, name).slice(0, 5).map(h => h.entry.name); throw new Refusal(`the library has no "${text}"`, near.length ? `did you mean ${near.join(', ')}? Or search: bones assets search WORDS` : 'search with: bones assets search WORDS') }
   if (l.length > 1) throw new Refusal(`"${name}" is ${l.map(e => `${e.kind === 'effects' ? 'an' : 'a'} ${KINDS[e.kind].one}`).join(' and ')}`, `say which: "${KINDS[l[0].kind].one} ${name}"`); return l[0]
+}
+/// A model recipe and the files that its lines `use` name, each once: a bare word is another model of the library.
+export function usedBy(f, home = HOME, seen = []) {
+  if (seen.includes(f)) return seen; seen.push(f)
+  for (const m of readFileSync(f, 'utf8').matchAll(/^use\s+(?:"([^"]+)"|'([^']+)'|(\S+))/gm)) {
+    const n = m[1] ?? m[2] ?? m[3], bare = /^[\w-]+$/.test(n), at = [join(dirname(f), bare || !/\.\w+$/.test(n) ? n + '.txt' : n), ...bare ? [join(home, 'models', n + '.txt')] : []].find(p => existsSync(p) && !relative(home, p).startsWith('..'))
+    if (!at) throw new Refusal(`${rel(f)} uses ${n}, and there is no such file in the library`); usedBy(at, home, seen)
+  }
+  return seen
 }
 /// How a game uses a copied entry, in a scene file and in code.
 const advice = e => { const f = e.name + KINDS[e.kind].end; return {
@@ -117,9 +126,11 @@ export const LIBRARY = {
         case 'show': { must('a name from the library'); const e = named(w), t = thumb(e.kind, e.name); return { text: [line(e), `words: ${e.words.join(', ')}`, rel(file(e.kind, e.name)), advice(e), rel(t)].join('\n'), images: existsSync(t) ? [t] : [] } }
         case 'use': {
           must('a name from the library and a game, such as "barrel my_game"'); const l = w.split(/\s+/); if (l.length < 2) throw new Refusal('"use" needs a name and a game', `write: bones assets use ${w} GAME`); const g = game(l.pop()), e = named(l.join(' '))
-          const from = file(e.kind, e.name), to = join(ROOT, 'games', g, 'assets', basename(from)); mkdirSync(join(to, '..'), { recursive: true }); const have = existsSync(to), same = have && readFileSync(to).equals(readFileSync(from))
-          if (have && !same) throw new Refusal(`${rel(to)} exists and differs from the library's`, 'it was changed for this game: keep it, or delete it first'); if (!same) copyFileSync(from, to)
-          return { text: `${same ? 'already there' : 'copied'}: ${rel(to)}\n${advice(e)}` }
+          // What a recipe uses comes along, to the same places beside it.
+          const from = file(e.kind, e.name), all = (e.kind === 'models' ? usedBy(from) : [from]).map(f => { const to = join(ROOT, 'games', g, 'assets', e.kind === 'models' ? relative(dirname(from), f) : basename(f)), have = existsSync(to); inside(to, join(ROOT, 'games', g, 'assets'), 'file to copy'); return { f, to, have, same: have && readFileSync(to).equals(readFileSync(f)) } })
+          for (const { to, have, same } of all) if (have && !same) throw new Refusal(`${rel(to)} exists and differs from the library's`, 'it was changed for this game: keep it, or delete it first')
+          for (const { f, to, same } of all) { mkdirSync(dirname(to), { recursive: true }); if (!same) copyFileSync(f, to) }
+          return { text: `${all.map(({ to, same }) => `${same ? 'already there' : 'copied'}: ${rel(to)}`).join('\n')}\n${advice(e)}` }
         }
         case 'sheet': { const k = kindOf(w.toLowerCase()); if (!k) throw new Refusal(`"${w}" is not a kind`, `pick one of: ${Object.keys(KINDS).join(', ')}`); const f = join(HOME, 'thumbs', k + '.png'); if (!existsSync(f)) throw new Refusal(`there is no ${rel(f)} yet`, 'make it with: bones assets index'); return { text: `${index().filter(e => e.kind === k).map(e => e.name).join(', ')}\n${rel(f)}`, images: [f] } }
         case 'index': { const k = w ? kindOf(w.toLowerCase()) : undefined; if (w && !k) throw new Refusal(`"${w}" is not a kind`, `pick one of: ${Object.keys(KINDS).join(', ')}, or none for all`); return reindex(ctx, k) }
