@@ -362,6 +362,8 @@ pub struct Batch {
     keys: Vec<(u64, u32)> = []
     /// New colours for the next `upload`, see `painted`.
     dyed: Vec<Vec<(u32, u32, Vec<u32>)>> = []
+    /// Models that are still being made, see `reserve`.
+    awaited: Vec<Awaited> = []
 }
 
 fn at(format: u32, offset: u32, location: u32) -> rhi.Attr { rhi.Attr { format, offset, location } }
@@ -594,6 +596,7 @@ fn Batch.rows_for(mut b: Batch, n: u32) -> u32 {
 pub fn Batch.remove(mut b: Batch, model: u32) needs { rhi.Host } {
     let m = model.to_u64()
     if m >= b.owned.len() || !b.owned[m].live { return }
+    if b.waiting(model) is .Some(i) { let _ = b.awaited.try_remove(i) }
     for i in 1..b.lots.len() { if b.lots[i].live && b.lots[i].model == model { b.unplace(i.to_u32()) } }
     if m * 2 + 1 < b.names.len() {
         b.names[m * 2] = ""
@@ -1079,6 +1082,17 @@ fn pack_item(mut w: [u32], o: u64, m: math.Mat4, palette: u32, surface: u32, tin
 /// Puts instances down for good, uploaded once: fences, trees, crowds of props, by the hundred thousand. They are
 /// drawn by `cast`, `draw` and `draw_late` like the others. `tint` may be empty. Returns a handle for `unplace`.
 pub fn Batch.place(mut b: Batch, model: u32, at: [math.Mat4], tint: [math.Vec4]) -> u32 needs { rhi.Host } {
+    let lot = b.lot_of(model, at, tint)
+    b.changed += 1
+    // A handle freed by `unplace` is used again, so streaming parts of a world in and out does not grow the list.
+    let slot = b.lots.len()
+    for i in 1..b.lots.len() { if !b.lots[i].live { slot = i } }
+    if slot == b.lots.len() { b.lots.push(lot) } else { b.lots[slot] = lot }
+    b.sync()
+    b.await_lot(model, slot.to_u32(), at, tint)
+    slot.to_u32()
+}
+fn Batch.lot_of(b: Batch, model: u32, at: [math.Mat4], tint: [math.Vec4]) -> Lot needs { rhi.Host } {
     let n = at.len()
     let spots: Vec<math.Vec3> = [m.w_axis.truncate() for m in at]
     let order = near_order(spots)
@@ -1107,13 +1121,7 @@ pub fn Batch.place(mut b: Batch, model: u32, at: [math.Mat4], tint: [math.Vec4])
     lot.buf = rhi.buffer_u32(words, rhi.BUF_STORAGE)
     // Where a copy stands tells where its heaps are.
     if b.traced || parts.any({ p => b.parts[p.to_u64()].heaped }) { lot.words = words }
-    b.changed += 1
-    // A handle freed by `unplace` is used again, so streaming parts of a world in and out does not grow the list.
-    let slot = b.lots.len()
-    for i in 1..b.lots.len() { if !b.lots[i].live { slot = i } }
-    if slot == b.lots.len() { b.lots.push(lot) } else { b.lots[slot] = lot }
-    b.sync()
-    slot.to_u32()
+    lot
 }
 /// Removes what `place` put down.
 pub fn Batch.unplace(mut b: Batch, handle: u32) needs { rhi.Host } {
@@ -1122,6 +1130,10 @@ pub fn Batch.unplace(mut b: Batch, handle: u32) needs { rhi.Host } {
     rhi.destroy_buffer(b.lots[i].buf)
     rhi.destroy_group(b.lots[i].group)
     b.lots[i] = Lot { live: false }
+    for k in 0..b.awaited.len() {
+        let kept = [l.clone() for l in b.awaited[k].lots if l.0 != handle]
+        b.awaited[k].lots = kept
+    }
     b.changed += 1
 }
 /// Instance order along a space-filling curve, so that neighbours share a chunk.
@@ -1582,7 +1594,10 @@ pub fn Batch.looks_through(b: Batch, c: rhi.Cmd) -> bool {
     false
 }
 /// Leaves a model out of the pictures drawn from now on, not out of shadows, until it is shown again: for one of several cameras.
-pub fn Batch.hide(mut b: Batch, model: u32, hidden: bool) { for p in b.models[model.to_u64()] { b.parts[p.to_u64()].hidden = hidden } }
+pub fn Batch.hide(mut b: Batch, model: u32, hidden: bool) {
+    for p in b.models[model.to_u64()] { b.parts[p.to_u64()].hidden = hidden }
+    if b.waiting(model) is .Some(i) { b.awaited[i].hidden = hidden }
+}
 /// Inside `Frame.begin_late`: blended and transmitting materials, farthest first, far sides before near sides.
 pub fn Batch.draw_late(b: Batch, mut c: rhi.Cmd) {
     let view = view_of(c)
