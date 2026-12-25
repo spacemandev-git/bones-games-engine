@@ -1,0 +1,230 @@
+namespace model
+
+// A kit and its shade become one model. In steps like the shade: `Finishing.step` does one, and `Kit.finish` all.
+
+/// Bakes the kit into a finished model: smooth normals, UVs, worn edges and shade in vertex colour, textures,
+/// nodes for moving parts, a skeleton with weights, and clips. Meshes that share node and material are joined.
+pub fn Kit.finish(k: Kit, b: Bake) -> geo.Model needs { std.tasks.Tasks } { k.finish_in(k.shade(b), b) }
+/// `finish` with a shade that is there already, of this kit or of one with the same shapes.
+pub fn Kit.finish_in(k: Kit, done: Shade, b: Bake) -> geo.Model needs { std.tasks.Tasks } {
+    let w = Weaves {}
+    k.finish_with(done, b, mut w)
+}
+fn Kit.finish_with(k: Kit, done: Shade, b: Bake, mut woven: Weaves) -> geo.Model needs { std.tasks.Tasks } {
+    let f = Finishing.of(k, b, done.size)
+    while f.step(k, done, mut woven, true) {}
+    f.m
+}
+
+@derive(Copy, Eq) enum Finisher { Parts, Nodes, Looks }
+/// A model on its way from a kit whose shade is there.
+struct Finishing {
+    b: Bake
+    m: geo.Model
+    world: Vec<math.Transform>
+    shared: Shared
+    /// The node of each part, and the frame of each node of a part.
+    node: Vec<u32> = []
+    frame: Vec<math.Transform> = [math.Transform.IDENTITY]
+    bone0: u32 = 0
+    // With `Bake.apart`: names and pivots.
+    called: Vec<str> = []
+    turns: Vec<math.Vec3> = []
+    /// How the side of a print lies in its texture, which has a rim.
+    fit: Vec<math.Vec4> = []
+    /// One mesh per node, material and skinning: its number for the three, and node and skinning of each.
+    slot: Keys
+    of: Vec<(u32, bool)> = []
+    /// The part that each mesh got its latest triangle from.
+    in_mesh: Vec<u32> = []
+    next: Finisher = Finisher.Parts
+    /// Part or material that is next, how many parts with a shade are done, and the triangle that is next in this one.
+    at: u64 = 0
+    shaded: u64 = 0
+    face: u64 = 0
+    // Of the part in work: which vertices are in the model, and its weights.
+    used: Vec<u32> = []
+    bent: Weights = Weights {}
+    /// Nodes and looks are there from the first time.
+    again: bool = false
+    beds: Vec<Bed> = []
+}
+/// Triangles of a part that one step takes over.
+const TAKEN: u64 = 2048
+fn Finishing.of(k: Kit, b: Bake, size: f32) -> Finishing {
+    let shared = k.sharing(b.apart)
+    let f = Finishing { b, m: geo.Model { name: k.name.clone(), materials: shared.mats.clone(), material_names: shared.called() }, world: k.world(), shared, slot: Keys.new(k.parts.len() * k.finishes.len() + 16) }
+    // Every moving part is a node; the rest rides on the nearest one that moves, or on the root.
+    f.m.nodes.push(geo.Node { name: if k.name.is_empty() { "model" } else { k.name.clone() }, local: math.Transform.IDENTITY })
+    if b.apart {
+        f.called = k.names()
+        f.turns = k.pivots()
+        f.m.nodes[0].name = f.called[k.parts.len()].clone()
+    }
+    for i in 0..k.parts.len() {
+        let p = k.parts[i]
+        let up: u32 = if p.parent < 0 { 0 } else { f.node[p.parent.to_u64()] }
+        if b.apart {
+            // An empty name is a part of which nothing is left, such as a block that melted into another.
+            if f.called[i].is_empty() {
+                f.node.push(up)
+                continue
+            }
+            let at = if p.skinned { math.Transform.IDENTITY } else { f.world[i] }
+            if !p.skinned { at.translation = at.transform_point3(f.turns[i]) }
+            f.node.push(f.m.nodes.len().to_u32())
+            f.m.nodes.push(geo.Node { name: f.called[i].clone(), parent: up.to_i32(), local: dusted(f.frame[up.to_u64()].inverse().mul(at), size) })
+            f.frame.push(at)
+            continue
+        }
+        if p.moves && !p.skinned {
+            f.node.push(f.m.nodes.len().to_u32())
+            f.m.nodes.push(geo.Node { name: p.name.clone(), parent: up.to_i32(), local: f.frame[up.to_u64()].inverse().mul(f.world[i]) })
+            f.frame.push(f.world[i])
+        } else { f.node.push(up) }
+    }
+    f.bone0 = f.m.nodes.len().to_u32()
+    let skel = geo.Skeleton {}
+    for q in k.bones {
+        let rest = math.Transform.from_translation(q.head)
+        let up = if q.parent < 0 { math.Transform.IDENTITY } else { math.Transform.from_translation(k.bones[q.parent.to_u64()].head) }
+        skel.joints.push(f.m.nodes.len().to_u32())
+        skel.inverse_bind.push(rest.inverse().to_mat4())
+        f.m.nodes.push(geo.Node { name: q.name.clone(), parent: if q.parent < 0 { 0 } else { f.bone0.to_i32() + q.parent }, local: up.inverse().mul(rest) })
+    }
+    if k.bones.len() > 0 { f.m.skeletons.push(move skel) }
+    f.fit = Vec.filled(f.shared.first.len(), math.Vec4.new(0.0, 0.0, 1.0, 1.0))
+    if k.prints.len() > 0 { for i in 0..f.fit.len() {
+        let q = k.finishes[f.shared.first[i].to_u64()]
+        if q.print < 0 { continue }
+        let (w, h) = k.print_size(q, b.texture)
+        f.fit[i] = math.Vec4.new(RIM / (w + RIM * 2.0), RIM / (h + RIM * 2.0), w / (w + RIM * 2.0), h / (h + RIM * 2.0))
+    } }
+    f
+}
+/// Makes the meshes anew from a shade that came later. Nodes, materials, textures and clips stay: a shade has no part in them.
+fn Finishing.renew(mut f: Finishing, k: Kit) {
+    f.m.meshes.clear()
+    f.of.clear()
+    f.in_mesh.clear()
+    f.slot = Keys.new(k.parts.len() * k.finishes.len() + 16)
+    f.next = .Parts
+    f.at = 0
+    f.shaded = 0
+    f.again = true
+}
+/// False when the model is done. `whole`: each part and each pattern in one go.
+fn Finishing.step(mut f: Finishing, k: Kit, done: Shade, mut woven: Weaves, whole: bool) -> bool needs { std.tasks.Tasks } {
+    match f.next {
+        .Parts => {
+            if f.at == k.parts.len() {
+                f.next = .Nodes
+                return true
+            }
+            if k.parts[f.at].body.faces() == 0 {
+                f.at += 1
+                return true
+            }
+            let h = done.parts[f.shaded].h
+            if f.face == 0 {
+                f.used = Vec.filled(h.pos.len(), NONE)
+                f.bent = if k.parts[f.at].skinned { k.weights(h, f.world[f.at], done.size, k.parts[f.at].hold) } else { Weights {} }
+            }
+            let to = if whole { h.mat.len() } else { std.num.min(f.face + TAKEN, h.mat.len()) }
+            f.take(k, done, to)
+            f.face = to
+            if to == h.mat.len() {
+                f.face = 0
+                f.at += 1
+                f.shaded += 1
+            }
+        }
+        .Nodes => {
+            if k.prints.len() > 0 { hold_borders(mut f.m, [o.0 * 2 + if o.1 { 1 } else { 0 } for o in f.of], [k.finishes[i.to_u64()].print >= 0 for i in f.shared.first]) }
+            if f.again { return false }
+            let taken: Vec<bool> = Vec.filled(f.m.nodes.len(), false)
+            for g in 0..f.of.len() {
+                let n = f.of[g].0.to_u64()
+                if !taken[n] && (f.b.apart || !f.of[g].1) {
+                    taken[n] = true
+                    f.m.nodes[n].mesh = g.to_i32()
+                } else { f.m.nodes.push(geo.Node { name: if f.b.apart { "${f.m.meshes[g].name} part ${g - f.m.nodes[n].mesh.to_u64() + 1}" } else { "${f.m.meshes[g].name}_${g}" }, parent: n.to_i32(), local: math.Transform.IDENTITY, mesh: g.to_i32() }) }
+            }
+            f.next = .Looks
+            f.at = 0
+        }
+        .Looks => {
+            if f.at == f.shared.first.len() || (f.b.texture == 0 && k.prints.len() == 0) {
+                k.animate(mut f.m, f.node, f.bone0)
+                return false
+            }
+            if !f.look(k, done, mut woven, whole) { f.at += 1 }
+        }
+    }
+    true
+}
+/// Takes over the triangles of the part in work up to `to`.
+fn Finishing.take(mut f: Finishing, k: Kit, done: Shade, to: u64) {
+    let i = f.at
+    let p = k.parts[i]
+    let h = done.parts[f.shaded].h
+    let box = done.box
+    let b = f.b
+    let place = if p.skinned { f.world[i] } else if b.apart { math.Transform.from_translation(f.turns[i].neg()) } else { f.frame[f.node[i].to_u64()].inverse().mul(f.world[i]) }
+    let world = f.world[i]
+    let used = std.mem.take(mut f.used)
+    for t in f.face..to {
+        let own = h.mat[t].to_u64()
+        let mat = f.shared.of[own]
+        let key = (f.node[i].to_u64() << 33) | (mat.to_u64() << 1) | if p.skinned { 1 } else { 0 }
+        let g = f.slot.entry(key, f.m.meshes.len().to_u32()).to_u64()
+        if g == f.m.meshes.len() {
+            f.m.meshes.push(geo.Mesh { name: if b.apart { f.called[i].clone() } else { p.name.clone() }, material: mat })
+            f.of.push((f.node[i], p.skinned))
+        }
+        let last = f.m.meshes[g].pieces.len()
+        if last == 0 || f.in_mesh[g] != i.to_u32() {
+            if last == 0 { f.in_mesh.push(i.to_u32()) } else { f.in_mesh[g] = i.to_u32() }
+            f.m.meshes[g].pieces.push(geo.Piece { name: p.name.clone(), from: f.m.meshes[g].triangle_count().to_u32(), keep: p.keep })
+        }
+        let (fit, tone, printed) = (f.fit[mat.to_u64()], f.shared.tone[own], k.finishes[own].print >= 0)
+        for c in 0..3u64 {
+            let v = h.tri[t * 3 + c].to_u64()
+            // Materials never share a vertex, so one number per vertex is enough.
+            if used[v] == NONE {
+                let q = place.transform_point3(h.pos[v])
+                let n = place.transform_vector3(h.nrm[v])
+                used[v] = if printed { f.m.meshes[g].add(q, n, fit.x + h.uv[v].x * fit.z, fit.y + h.uv[v].y * fit.w) } else { f.m.meshes[g].add(q, n, h.uv[v].x, h.uv[v].y) }
+                let up = unit((world.transform_point3(h.pos[v]).y - box.min.y) / fmax(box.max.y - box.min.y, 0.0001))
+                let shade = if b.flat { 1.0 } else { (1.0 - b.ao * (1.0 - h.ao[v])) * mix(0.9, 1.04, up) }
+                for x in [h.col[v].x * shade * tone.x, h.col[v].y * shade * tone.y, h.col[v].z * shade * tone.z, 1.0f32] { f.m.meshes[g].color.push(fmax(x, 0.0)) }
+                if p.skinned { for x in 0..4u64 {
+                    f.m.meshes[g].joints.push(f.bent.joint[v * 4 + x])
+                    f.m.meshes[g].weights.push(f.bent.weight[v * 4 + x])
+                } }
+            }
+            f.m.meshes[g].idx.push(used[v])
+        }
+    }
+    f.used = used
+}
+/// Goes on with the textures of the material that is next. True when there is more to do for it.
+fn Finishing.look(mut f: Finishing, k: Kit, done: Shade, mut woven: Weaves, whole: bool) -> bool needs { std.tasks.Tasks } {
+    let i = f.at
+    let first = f.shared.first[i].to_u64()
+    let q = k.finishes[first]
+    if q.print >= 0 {
+        k.draw_print(mut f.m, i, q, k.grounds()[first], f.b.texture, mut f.beds, done.inks)
+        return false
+    }
+    if f.b.texture == 0 || q.pattern is .Plain || (f.b.apart && !f.m.meshes.any({ g => g.material.to_u64() == i })) { return false }
+    if woven.draw(q.pattern, f.b.texture, whole) { return true }
+    let (c, n, r) = woven.dye(q.pattern, f.b.texture, mut f.m.materials[i])
+    f.m.materials[i].albedo_tex = f.m.textures.len().to_i32()
+    f.m.materials[i].normal_tex = f.m.textures.len().to_i32() + 1
+    f.m.materials[i].orm_tex = f.m.textures.len().to_i32() + 2
+    f.m.textures.push(move c)
+    f.m.textures.push(move n)
+    f.m.textures.push(move r)
+    false
+}

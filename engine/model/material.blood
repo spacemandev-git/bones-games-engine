@@ -233,17 +233,37 @@ pub fn textures(p: Pattern, mut m: geo.Material, n: u32) -> (geo.Image, geo.Imag
 fn Pattern.row(p: Pattern, j: u64, n: u32, mut out: [(f32, f32, f32)]) { for i in 0..out.len() { out[i] = p.at((i.to_f32() + 0.5) / n.to_f32(), (j.to_f32() + 0.5) / n.to_f32()) } }
 /// A pattern as pixels: what is the same for every material that has it. `rough` is added to the material's own.
 struct Woven { p: Pattern, n: u32, albedo: geo.Image, normal: geo.Image, rough: Vec<f32>, mean: f32 }
-/// Patterns that were drawn already, for models that are finished one after another: each is drawn once.
-pub struct Weaves { all: Vec<Woven> = [] }
+/// Patterns that were drawn already, for models that are finished one after another: each is drawn once. `half` is one on its way, row by row.
+pub struct Weaves { all: Vec<Woven> = [], half: Vec<Pattern> = [], n: u32 = 0, rows: Vec<(f32, f32, f32)> = [], at: u64 = 0 }
+/// Rows of a pattern that one thread draws in a step.
+const ROWS: u64 = 4
+/// Goes on with a pattern that is not there yet, to its end when `whole`. False when it is there.
+fn Weaves.draw(mut w: Weaves, p: Pattern, n: u32, whole: bool) -> bool needs { std.tasks.Tasks } {
+    if w.all.any({ q => q.p == p && q.n == n }) { return false }
+    let k = n.to_u64()
+    if w.half.is_empty() || w.half[0] != p || w.n != n {
+        w.half = [p]
+        w.n = n
+        w.at = 0
+        w.rows = Vec.filled(k * k, (0.0f32, 0.0f32, 0.0f32))
+    }
+    if w.at == k {
+        w.all.push(Woven.of(p, n, w.rows))
+        w.half = []
+        w.rows = []
+        return false
+    }
+    let from = w.at
+    w.at = if whole { k } else { std.num.min(from + ROWS * std.tasks.Tasks.width(), k) }
+    par.chunks(mut w.rows[from * k..w.at * k], k) { j, mut row => p.row(from + j, n, mut row) }
+    true
+}
 /// The three textures of `p` for `m`, as `textures` gives them.
 fn Weaves.dye(mut w: Weaves, p: Pattern, n: u32, mut m: geo.Material) -> (geo.Image, geo.Image, geo.Image) needs { std.tasks.Tasks } {
-    for q in w.all { if q.p == p && q.n == n { return q.dye(mut m) } }
-    let v: Vec<(f32, f32, f32)> = Vec.filled(n.to_u64() * n.to_u64(), (0.0f32, 0.0f32, 0.0f32))
-    par.chunks(mut v, n.to_u64()) { j, mut row => p.row(j, n, mut row) }
-    let q = Woven.of(p, n, v)
-    let r = q.dye(mut m)
-    w.all.push(move q)
-    r
+    while w.draw(p, n, true) {}
+    let i: u64 = 0
+    while w.all[i].p != p || w.all[i].n != n { i += 1 }
+    w.all[i].dye(mut m)
 }
 fn Woven.dye(w: Woven, mut m: geo.Material) -> (geo.Image, geo.Image, geo.Image) {
     m.albedo = m.albedo.scale(1.0 / fmax(w.mean, 0.1))

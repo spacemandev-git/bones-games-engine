@@ -1,0 +1,306 @@
+namespace model
+
+// Baked shade: how much of the sky each corner sees. It is most of the work of a model, so it goes in steps: `Shading.step` does one, and `Kit.shade` all.
+
+/// What `finish` works out from the shapes alone, whatever their colours: corners, worn edges and the shade in gaps.
+pub struct Shade { parts: Vec<Shaded>, box: math.Aabb, size: f32, inks: Vec<Inked> = [] }
+/// The costly half of `finish`; `finish_in` is the rest. Kits that differ in nothing but colours, see `same_shapes`, can share it.
+pub fn Kit.shade(k: Kit, b: Bake) -> Shade needs { std.tasks.Tasks } {
+    let t = Tape {}
+    k.shade_on(b, mut t)
+}
+fn Kit.shade_on(k: Kit, b: Bake, mut tape: Tape) -> Shade needs { std.tasks.Tasks } {
+    let s = Shading.of(k, b)
+    while s.step(k, mut tape, true) {}
+    s.done
+}
+
+@derive(Copy, Eq) enum Shader { Corners, Ask, Solid, Tree, Rays, Told }
+/// The shade of a kit on its way. What `whole` steps do in one go, others share out: the answers are the same.
+struct Shading {
+    b: Bake
+    done: Shade
+    world: Vec<math.Transform>
+    looks: Vec<Finish>
+    /// All parts as one. What casts shade is made of it when the first ray needs it, and the tree over that.
+    all: Solid
+    solid: Solid = Solid {}
+    tree: Growing = Growing {}
+    rays: Vec<math.Vec3>
+    floor: f32
+    next: Shader = Shader.Corners
+    /// Part, or point, that is next.
+    at: u64 = 0
+    /// 0: the corners. Then up to three times the middles of edges.
+    pass: u32 = 0
+    /// Points that ask, those of them that differ, which of these each is, and the answers.
+    ask: Vec<Ask> = []
+    own: Vec<Ask> = []
+    of: Vec<u32> = []
+    told: Vec<f32> = []
+    seen: u64 = 0
+    /// The part whose corners are in work.
+    hide: Vec<Hiding> = []
+}
+/// Nanoseconds of rays that one thread does in a step.
+const STEP: f32 = 250000.0
+/// Faces that a step cuts into triangles.
+const CUT: u64 = 1024
+/// How open the sky is over all corners of a model that has no shade yet: about what it is on average, so that it does not get darker when the shade comes.
+const UNSEEN: f32 = 0.8
+fn Shading.of(k: Kit, b: Bake) -> Shading {
+    let all = k.solid()
+    let box = all.bounds()
+    let size = fmax(box.max.sub(box.min).length(), 0.0001)
+    let looks = if b.flat { [Finish { wear: 0.0, uneven: 0.0, ..f.clone() } for f in k.finishes] } else { k.finishes.clone() }
+    Shading { b, done: Shade { parts: [], box, size }, world: k.world(), looks, all: move all, rays: sky_rays(b.ao_rays), floor: if b.ground { box.min.y } else { box.min.y - size * 100.0 } }
+}
+/// Whether there is any shade to bake.
+fn Shading.bakes(s: Shading) -> bool { s.b.ao_rays > 0 && !s.b.flat }
+/// False when all is done.
+fn Shading.step(mut s: Shading, k: Kit, mut tape: Tape, whole: bool) -> bool needs { std.tasks.Tasks } {
+    match s.next {
+        .Corners => {
+            if s.at < k.parts.len() {
+                let i = s.at
+                if s.hide.is_empty() && k.parts[i].body.faces() > 0 {
+                    s.hide.push(Hiding.of(k.parts[i], hash3(i.to_i32(), 3, 1, 77)))
+                    if !whole { return true }
+                }
+                if s.hide.try_pop() is .Some(h) {
+                    if h.step(k.parts[i], s.looks, k.prints, whole) { s.hide.push(h) } else { s.done.parts.push(Shaded { h: h.h, at: s.world[i] }) }
+                }
+                if s.hide.is_empty() { s.at += 1 }
+                return true
+            }
+            let baked = s.bakes()
+            for p in mut s.done.parts { p.h.ao = Vec.filled(p.h.pos.len(), if baked { UNSEEN } else { 1.0f32 }) }
+            s.next = .Ask
+            return baked
+        }
+        .Ask => {
+            s.collect()
+            s.told = tape.skies(s.own.len())
+            s.at = 0
+            s.seen = 0
+            s.next = if s.told.len() > 0 || s.own.is_empty() { .Told } else if s.tree.stage == 0 { .Solid } else { .Rays }
+        }
+        .Solid => {
+            // Glass lets light through, so it casts no baked shade.
+            let glass = [f.mat.alpha is .Blend for f in k.finishes]
+            if s.at == 0 { s.solid.p = s.all.p.clone() }
+            let to = if whole { s.all.faces() } else { std.num.min(s.at + CUT, s.all.faces()) }
+            for f in s.at..to { if !glass[s.all.mat[f].to_u64()] { s.all.cut_into(f, 0, mut s.solid) } }
+            s.at = to
+            if to < s.all.faces() { return true }
+            s.at = 0
+            s.next = .Tree
+        }
+        .Tree => if !s.tree.step(s.solid.p, s.solid.idx, whole) { s.next = .Rays }
+        .Rays => {
+            // Most parts are too small to share out among threads, so the points of all are looked at together.
+            let (seen, from) = (s.seen, s.at)
+            let t = s.tree.t
+            let rays = s.rays.view_of()
+            let (reach, floor) = (s.done.size * 0.3, s.floor)
+            while s.at < s.own.len() && (whole || sky_work(s.seen - seen, s.at - from, 0) < STEP * std.tasks.Tasks.width().to_f32()) {
+                let to = if whole { s.own.len() } else { std.num.min(s.at + 4 * std.tasks.Tasks.width(), s.own.len()) }
+                par.chunks(mut s.own[s.at..to], if whole { 16 } else { 4 }) { _i, mut c => for a in mut c {
+                    let (open, seen) = open_sky(t, rays, a.p, a.n, reach, floor)
+                    a.open = open
+                    a.seen = seen
+                } }
+                for i in s.at..to { s.seen += s.own[i].seen.to_u64() }
+                s.at = to
+            }
+            if s.at < s.own.len() { return true }
+            s.told = [if tape.on { sky_of(sky_step(a.open)) } else { a.open } for a in s.own]
+            tape.look_up(s.told, sky_work(s.seen, s.own.len(), if s.pass == 0 { t.a.len() } else { 0 }))
+            s.next = .Told
+        }
+        .Told => {
+            for i in 0..s.ask.len() { s.ask[i].open = s.told[s.of[i].to_u64()] }
+            if !s.hear() { return false }
+            s.pass += 1
+            s.next = .Ask
+        }
+    }
+    true
+}
+/// The points of this pass. A place and a direction that several ask for, on both sides of a seam in the texture for instance, is looked at once.
+fn Shading.collect(mut s: Shading) {
+    s.ask.clear()
+    for p in mut s.done.parts {
+        if s.pass > 0 {
+            if p.open { p.middles(s.done.size, mut s.ask) }
+        } else { for i in 0..p.h.pos.len() { s.ask.push(Ask { p: p.at.transform_point3(p.h.pos[i]), n: p.at.transform_vector3(p.h.nrm[i]), open: 1.0, seen: 0 }) } }
+    }
+    let known = Keys.new(s.ask.len())
+    s.own.clear()
+    s.of.clear()
+    for a in s.ask {
+        let key = hash64(pair(a.p.x.to_bits(), a.p.y.to_bits())) ^ hash64(pair(a.p.z.to_bits(), a.n.x.to_bits()) ^ 0x55) ^ hash64(pair(a.n.y.to_bits(), a.n.z.to_bits()) ^ 0x1234)
+        let i = known.entry(key & 0x7fffffffffffffff, s.own.len().to_u32())
+        if i.to_u64() == s.own.len() { s.own.push(a) }
+        s.of.push(i)
+    }
+}
+/// Gives the parts their answers, and adds vertices in the middle of edges where shade is not a straight blend of the ends. False after the last pass.
+fn Shading.hear(mut s: Shading) -> bool {
+    let from: u64 = 0
+    let more = false
+    for p in mut s.done.parts {
+        if s.pass == 0 {
+            let to = from + p.h.pos.len()
+            p.h.ao = [s.ask[i].open for i in from..to]
+            from = to
+            p.h.dig_out()
+        } else if p.open {
+            for i in 0..p.new.len() { p.told[p.new[i].to_u64()] = s.ask[from + i].open }
+            from += p.new.len()
+            p.open = p.split()
+        }
+        more = more || p.open
+    }
+    more && s.b.refine && s.pass < 3
+}
+
+/// Unit directions over the half ball around +Z, denser towards the pole.
+fn sky_rays(n: u32) -> Vec<math.Vec3> {
+    let out: Vec<math.Vec3> = []
+    for i in 0..n {
+        let t = (i.to_f32() + 0.5) / n.to_f32()
+        let (s, c) = (i.to_f32() * 2.3999632).sin_cos()
+        out.push(v3(c * t.sqrt(), s * t.sqrt(), (1.0 - t).sqrt()))
+    }
+    out
+}
+/// How much of the sky a corner sees, and the steps that its rays took through the tree.
+fn open_sky(t: Bvh, rays: [math.Vec3], p: math.Vec3, n: math.Vec3, reach: f32, floor: f32) -> (f32, u32) {
+    let u = side(n)
+    let w = n.cross(u)
+    let o = p.add(n.scale(reach * 0.004))
+    // Nobody sees a point inside another part; the caller blends it from its neighbours.
+    let open = Open {}
+    if t.inside_with(mut open, o) { return (-1.0, open.seen) }
+    let shade: f32 = 0.0
+    for r in rays {
+        let d = u.scale(r.x).add(w.scale(r.y)).add(n.scale(r.z))
+        let h = t.ray_with(mut open, o, d, reach, false).0
+        let k: f32 = if h >= 0.0 { 1.0 - h / reach } else { 0.0 }
+        if d.y < -0.01 {
+            let g = (o.y - floor) / -d.y
+            if g < reach { k = fmax(k, (1.0 - g / reach) * 0.7) }
+        }
+        shade += k
+    }
+    (1.0 - shade / rays.len().to_f32(), open.seen)
+}
+@derive(Copy) priv struct Ask { p: math.Vec3, n: math.Vec3, open: f32, seen: u32 }
+/// Gives buried points the shade of the nearest visible ones, a little darker as in any crevice.
+fn Hide.dig_out(mut h: Hide) {
+    for _pass in 0..4 {
+        let sum: Vec<math.Vec2> = Vec.filled(h.points.to_u64(), math.Vec2.ZERO)
+        let open = false
+        for c in 0..h.tri.len() {
+            let (a, b) = (h.tri[c].to_u64(), h.tri[c - c % 3 + (c + 1) % 3].to_u64())
+            if h.ao[a] < 0.0 && h.ao[b] >= 0.0 { sum[h.point[a].to_u64()] = sum[h.point[a].to_u64()].add(v2(h.ao[b], 1.0)) }
+            if h.ao[b] < 0.0 && h.ao[a] >= 0.0 { sum[h.point[b].to_u64()] = sum[h.point[b].to_u64()].add(v2(h.ao[a], 1.0)) }
+        }
+        for i in 0..h.ao.len() { if h.ao[i] < 0.0 {
+            let q = sum[h.point[i].to_u64()]
+            if q.y > 0.0 { h.ao[i] = q.x / q.y * 0.7 } else { open = true }
+        } }
+        if !open { return }
+    }
+    for i in 0..h.ao.len() { if h.ao[i] < 0.0 { h.ao[i] = 0.5 } }
+}
+/// One part of a model whose shade is baked: `edges` are those of the last pass, by pairs of vertices, and `mids` their ends.
+priv struct Shaded {
+    h: Hide
+    at: math.Transform
+    known: Keys = Keys.new(1)
+    mids: Vec<(u32, u32)> = []
+    // How open the sky is over each of `mids`, and which of them were asked for anew: an edge that stayed whole keeps its answer.
+    told: Vec<f32> = []
+    new: Vec<u32> = []
+    open: bool = true
+}
+/// Asks for the middles of edges long enough to matter, once per pair of vertices.
+fn Shaded.middles(mut s: Shaded, size: f32, mut ask: Vec<Ask>) {
+    let was = std.mem.replace(mut s.known, Keys.new(s.h.tri.len()))
+    let told = std.mem.take(mut s.told)
+    s.mids.clear()
+    s.new.clear()
+    for c in 0..s.h.tri.len() {
+        let (a, b) = (s.h.tri[c], s.h.tri[c - c % 3 + (c + 1) % 3])
+        let (i, j) = (a.to_u64(), b.to_u64())
+        if s.h.pos[i].distance(s.h.pos[j]) < size * 0.05 || s.known.find(edge_key(a, b)) != NONE { continue }
+        s.known.put(edge_key(a, b), s.mids.len().to_u32())
+        s.mids.push((std.num.min(a, b), std.num.max(a, b)))
+        let before = was.find(edge_key(a, b))
+        s.told.push(if before == NONE { 1.0 } else { told[before.to_u64()] })
+        if before != NONE { continue }
+        s.new.push(s.told.len().to_u32() - 1)
+        ask.push(Ask { p: s.at.transform_point3(s.h.pos[i].add(s.h.pos[j]).scale(0.5)), n: s.at.transform_vector3(s.h.nrm[i].add(s.h.nrm[j]).normalize_or_zero()), open: 1.0, seen: 0 })
+    }
+}
+/// Cuts the edges whose middles are lighter or darker than their ends say. False when there were none.
+fn Shaded.split(mut s: Shaded) -> bool {
+    // The choice belongs to the pair of points, so both sides of a hard edge split together.
+    let cut = Keys.new(s.mids.len())
+    let next = s.h.points
+    for i in 0..s.mids.len() {
+        let (a, b) = (s.mids[i].0.to_u64(), s.mids[i].1.to_u64())
+        if s.told[i] < 0.0 { s.told[i] = (s.h.ao[a] + s.h.ao[b]) * 0.5 }
+        if (s.told[i] - (s.h.ao[a] + s.h.ao[b]) * 0.5).abs() > 0.07 && cut.entry(edge_key(s.h.point[a], s.h.point[b]), next) == next { next += 1 }
+    }
+    if next == s.h.points { return false }
+    let made: Vec<u32> = Vec.filled(s.mids.len(), NONE)
+    let tri: Vec<u32> = []
+    let mat: Vec<u32> = []
+    for f in 0..s.h.mat.len() {
+        let m: [u32; 3] = [NONE, NONE, NONE]
+        for k in 0..3u64 {
+            let (a, b) = (s.h.tri[f * 3 + k], s.h.tri[f * 3 + (k + 1) % 3])
+            let (i, j) = (a.to_u64(), b.to_u64())
+            let pt = cut.find(edge_key(s.h.point[i], s.h.point[j]))
+            if pt == NONE { continue }
+            let e = s.known.find(edge_key(a, b)).to_u64()
+            if made[e] == NONE {
+                made[e] = s.h.pos.len().to_u32()
+                s.h.pos.push(s.h.pos[i].add(s.h.pos[j]).scale(0.5))
+                s.h.nrm.push(s.h.nrm[i].add(s.h.nrm[j]).normalize_or_zero())
+                s.h.uv.push(s.h.uv[i].add(s.h.uv[j]).scale(0.5))
+                s.h.col.push(s.h.col[i].add(s.h.col[j]).scale(0.5))
+                s.h.ao.push(s.told[e])
+                s.h.point.push(pt)
+            }
+            m[k] = made[e]
+        }
+        split_tri([s.h.tri[f * 3], s.h.tri[f * 3 + 1], s.h.tri[f * 3 + 2]], m, s.h.pos, mut tri)
+        while mat.len() < tri.len() / 3 { mat.push(s.h.mat[f]) }
+    }
+    s.h.points = next
+    s.h.tri = move tri
+    s.h.mat = move mat
+    true
+}
+/// Cuts a triangle at the given edge middles (`NONE` leaves an edge whole).
+fn split_tri(v: [u32], m: [u32], pos: [math.Vec3], mut out: Vec<u32>) {
+    let n: u32 = 0
+    for k in m { if k != NONE { n += 1 } }
+    if n == 0 {
+        for k in v { out.push(k) }
+        return
+    }
+    if n == 3 {
+        for k in [v[0], m[0], m[2], m[0], v[1], m[1], m[2], m[1], v[2], m[0], m[1], m[2]] { out.push(k) }
+        return
+    }
+    // Turn the triangle so that edge 0 is cut, and with two cuts, edges 0 and 1.
+    let r: u64 = if n == 1 { if m[0] != NONE { 0 } else if m[1] != NONE { 1 } else { 2 } } else if m[2] == NONE { 0 } else if m[0] == NONE { 1 } else { 2 }
+    let (a, b, c) = (v[r], v[(r + 1) % 3], v[(r + 2) % 3])
+    let (x, y) = (m[r], m[(r + 1) % 3])
+    if n == 1 { for k in [a, x, c, x, b, c] { out.push(k) } } else if pos[a.to_u64()].distance_sq(pos[y.to_u64()]) < pos[x.to_u64()].distance_sq(pos[c.to_u64()]) { for k in [x, b, y, a, x, y, a, y, c] { out.push(k) } } else { for k in [x, b, y, a, x, c, x, y, c] { out.push(k) } }
+}

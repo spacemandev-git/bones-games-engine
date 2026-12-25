@@ -1,0 +1,86 @@
+namespace model
+
+/// Bones, a clip, a part that turns, a print and a pattern under it.
+const SIGN: str = """
+    model sign
+    param high=1.6
+    blob body blend=0.1 mat=skin skin=yes cell=0.1
+      torso: ball (0.3,0.5,0.25) at=(0,1,0)
+      head: ball 0.2 at=(0,high,0) color=red
+    bone hips from=(0,0.7,0) to=(0,1.2,0)
+    bone neck to=(0,high,0) in=hips
+    board: box (0.5,0.4,0.05) at=(0.8,1.2,0) mat=oak print=mark.png face=front
+    wheel: cylinder 0.2 0.05 at=(-0.8,0.3,0) rot=(90,0,0) mat=steel
+    anim turn wheel swing=(y,30)
+    anim turn neck swing=(x,20)
+    """
+fn same_model(a: geo.Model, b: geo.Model) -> bool {
+    if a.meshes.len() != b.meshes.len() || a.nodes.len() != b.nodes.len() || a.textures.len() != b.textures.len() || a.materials.len() != b.materials.len() || a.clips.len() != b.clips.len() || a.skeletons.len() != b.skeletons.len() { return false }
+    for i in 0..a.meshes.len() { if !same_mesh(a.meshes[i], b.meshes[i]) || a.meshes[i].joints != b.meshes[i].joints || a.meshes[i].held != b.meshes[i].held { return false } }
+    for i in 0..a.nodes.len() { if a.nodes[i].name != b.nodes[i].name || a.nodes[i].parent != b.nodes[i].parent || a.nodes[i].mesh != b.nodes[i].mesh || a.nodes[i].local != b.nodes[i].local { return false } }
+    for i in 0..a.textures.len() { if a.textures[i].pixels != b.textures[i].pixels { return false } }
+    for i in 0..a.materials.len() {
+        let (p, q) = (a.materials[i], b.materials[i])
+        if p.albedo != q.albedo || p.rough != q.rough || p.metal != q.metal || p.albedo_tex != q.albedo_tex || p.normal_tex != q.normal_tex || p.orm_tex != q.orm_tex { return false }
+    }
+    true
+}
+/// Makes it step by step and gives the first shape, the finished model and its hulls, and the number of steps.
+fn step_by_step(move m: Making) -> (geo.Model, geo.Model, Vec<geo.Mesh>, u32) needs { std.tasks.Tasks } {
+    let (w, first, n): (Weaves, geo.Model, u32) = (Weaves {}, geo.Model {}, 0)
+    let was = Ready.Nothing
+    while was != .Whole {
+        let now = m.step(mut w) catch { Bad { text } => {
+            assert text == ""
+            break
+        } }
+        n += 1
+        if was == .Nothing && now != was { first = m.model() }
+        was = now
+    }
+    (first, m.model(), m.hulls(), n)
+}
+test "a model made step by step is the one made at once, to the bit, with one thread and with many" {
+    let files: Vec<File> = [as_file("mark.png", marked(30, 24))]
+    for (text, bakes) in [(ODDS, [Bake { ao_rays: 12, texture: 32 }, Bake { ao_rays: 6, refine: false, texture: 16 }, Bake { ao_rays: 6, texture: 0, apart: true }, Bake { flat: true, texture: 16 }]), (SIGN, [Bake { ao_rays: 8, texture: 32 }, Bake { ao_rays: 0, texture: 16 }, Bake { ao_rays: 6, texture: 16, apart: true }, Bake { flat: true, texture: 0 }])] { for b in bakes {
+        let (want, solid): (geo.Model, Vec<geo.Mesh>) = (geo.Model {}, [])
+        provide { std.tasks.PoolTasks } {
+            let (k, e) = printed(text, files)
+            assert e == ""
+            want = k.finish(b)
+            solid = k.hulls(24)
+            let (first, whole, hulls, n) = step_by_step(Making.of(text, "", files.clone(), b, 24))
+            assert same_model(whole, want) && hulls.len() == solid.len() && n > 20
+            for i in 0..hulls.len() { assert same_mesh(hulls[i], solid[i]) }
+            // The first shape has the same meshes, nodes, looks and textures: only the shade is missing, and the corners that come for it.
+            assert first.meshes.len() == want.meshes.len() && first.nodes.len() == want.nodes.len() && first.textures.len() == want.textures.len()
+            for i in 0..first.meshes.len() { assert first.meshes[i].bounds() == want.meshes[i].bounds() && first.meshes[i].material == want.meshes[i].material && first.meshes[i].triangle_count() <= want.meshes[i].triangle_count() }
+            assert same_model(first, want) == (b.flat || b.ao_rays == 0)
+            assert same_model(step_by_step(Making.kit(k, b)).1, want)
+        }
+        provide { par.Web } { assert same_model(step_by_step(Making.of(text, "", files.clone(), b)).1, want) }
+    } }
+}
+test "shade in the steps of a level is that of a level" {
+    provide { std.tasks.PoolTasks } {
+        let k = try_build(ODDS, "").0
+        let made = from_tape(ODDS, "", GAME, [], 0.0)
+        assert same_model(step_by_step(Making.kit(k.clone(), GAME, 0, true)).1, made.model)
+        assert !same_model(step_by_step(Making.kit(k, GAME)).1, made.model)
+    }
+}
+test "a recipe with a mistake says so, and a settled one does nothing more" {
+    provide { std.tasks.PoolTasks } {
+        let w = Weaves {}
+        let m = Making.of("model a\nbax 1\n", "", [], GAME)
+        let said = try {
+            let _ = m.step(mut w)?
+            ""
+        } catch { Bad { text } => text }
+        assert said.contains("line 2")
+        let m = Making.of("model a\nb: box 1\n", "", [], Bake { ao_rays: 0, texture: 0 })
+        assert m.ready == .Nothing && m.model().meshes.is_empty()
+        for _i in 0..60 { let _ = m.step(mut w) catch { _ => .Nothing } }
+        assert m.ready == .Whole && m.model().meshes.len() == 1 && m.hulls().is_empty()
+    }
+}

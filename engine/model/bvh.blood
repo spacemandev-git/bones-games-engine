@@ -19,109 +19,132 @@ struct Bvh {
     leaf: Vec<u32> = []
 }
 fn Bvh.new(p: [math.Vec3], tri: [u32]) -> Bvh {
+    let g = Growing {}
+    while g.step(p, tri, true) {}
+    g.t
+}
+/// A tree on its way. `step` wants the same points and triangles every time.
+struct Growing { t: Bvh = Bvh {}, mid: Vec<math.Vec3> = [], order: Vec<u32> = [], todo: Vec<u32> = [], stage: u32 = 0 }
+/// Triangles that one step looks at.
+const GROWN: u64 = 1024
+/// Goes on with the tree, to its end when `whole`. False when it is done.
+fn Growing.step(mut g: Growing, p: [math.Vec3], tri: [u32], whole: bool) -> bool {
     let n = tri.len() / 3
-    let t = Bvh {}
-    if n == 0 { return t }
-    let mid = [p[tri[i * 3].to_u64()].add(p[tri[i * 3 + 1].to_u64()]).add(p[tri[i * 3 + 2].to_u64()]) for i in 0..n]
-    let order = [i.to_u32() for i in 0..n]
-    t.lo.push(math.Vec3.ZERO)
-    t.hi.push(math.Vec3.ZERO)
-    t.first.push(0)
-    t.count.push(n.to_u32())
-    let todo: Vec<u32> = [0]
-    while todo.try_pop() is .Some(k0) {
-        let k = k0.to_u64()
-        let (s, e) = (t.first[k].to_u64(), (t.first[k] + t.count[k]).to_u64())
-        let (lo, hi) = (p[tri[order[s].to_u64() * 3].to_u64()], p[tri[order[s].to_u64() * 3].to_u64()])
-        let (ml, mh) = (mid[order[s].to_u64()], mid[order[s].to_u64()])
+    if g.stage == 0 {
+        if n == 0 { return false }
+        g.mid = [p[tri[i * 3].to_u64()].add(p[tri[i * 3 + 1].to_u64()]).add(p[tri[i * 3 + 2].to_u64()]) for i in 0..n]
+        g.order = [i.to_u32() for i in 0..n]
+        g.t.lo.push(math.Vec3.ZERO)
+        g.t.hi.push(math.Vec3.ZERO)
+        g.t.first.push(0)
+        g.t.count.push(n.to_u32())
+        g.todo.push(0)
+        g.stage = 1
+        return true
+    }
+    if g.stage == 1 {
+        let seen: u64 = 0
+        while g.todo.try_pop() is .Some(k) {
+            seen += g.t.count[k.to_u64()].to_u64()
+            g.divide(p, tri, k.to_u64())
+            if !whole && seen >= GROWN { return true }
+        }
+        g.stage = 2
+        return true
+    }
+    for q in g.order {
+        let a = p[tri[q.to_u64() * 3].to_u64()]
+        g.t.a.push(a)
+        g.t.e1.push(p[tri[q.to_u64() * 3 + 1].to_u64()].sub(a))
+        g.t.e2.push(p[tri[q.to_u64() * 3 + 2].to_u64()].sub(a))
+        g.t.id.push(q)
+    }
+    g.t.lay_out()
+    false
+}
+/// Finds the box of node `k`, and cuts it in two when it holds more than four triangles.
+fn Growing.divide(mut g: Growing, p: [math.Vec3], tri: [u32], k: u64) {
+    let (s, e) = (g.t.first[k].to_u64(), (g.t.first[k] + g.t.count[k]).to_u64())
+    let (lo, hi) = (p[tri[g.order[s].to_u64() * 3].to_u64()], p[tri[g.order[s].to_u64() * 3].to_u64()])
+    let (ml, mh) = (g.mid[g.order[s].to_u64()], g.mid[g.order[s].to_u64()])
+    for i in s..e {
+        let q = g.order[i].to_u64()
+        for j in 0..3u64 {
+            let v = p[tri[q * 3 + j].to_u64()]
+            lo = low(lo, v)
+            hi = high(hi, v)
+        }
+        ml = low(ml, g.mid[q])
+        mh = high(mh, g.mid[q])
+    }
+    g.t.lo[k] = lo
+    g.t.hi[k] = hi
+    if e - s <= 4 { return }
+    let d = mh.sub(ml)
+    let ax: u32 = if d.x >= d.y && d.x >= d.z { 0 } else if d.y >= d.z { 1 } else { 2 }
+    // Sixteen bins and the surface area rule; falls back to the middle of the list.
+    let w = axis_of(d, ax)
+    let cut = s
+    if w > 0.0 {
+        let bl: [math.Vec3; 16] = [v3(std.f32.MAX, std.f32.MAX, std.f32.MAX); 16]
+        let bh: [math.Vec3; 16] = [v3(-std.f32.MAX, -std.f32.MAX, -std.f32.MAX); 16]
+        let bn: [f32; 16] = [0.0f32; 16]
         for i in s..e {
-            let q = order[i].to_u64()
+            let q = g.order[i].to_u64()
+            let b = fmin((axis_of(g.mid[q], ax) - axis_of(ml, ax)) / w * 16.0, 15.0).to_u64()
+            bn[b] += 1.0
             for j in 0..3u64 {
                 let v = p[tri[q * 3 + j].to_u64()]
-                lo = low(lo, v)
-                hi = high(hi, v)
-            }
-            ml = low(ml, mid[q])
-            mh = high(mh, mid[q])
-        }
-        t.lo[k] = lo
-        t.hi[k] = hi
-        if e - s <= 4 { continue }
-        let d = mh.sub(ml)
-        let ax: u32 = if d.x >= d.y && d.x >= d.z { 0 } else if d.y >= d.z { 1 } else { 2 }
-        // Sixteen bins and the surface area rule; falls back to the middle of the list.
-        let w = axis_of(d, ax)
-        let cut = s
-        if w > 0.0 {
-            let bl: [math.Vec3; 16] = [v3(std.f32.MAX, std.f32.MAX, std.f32.MAX); 16]
-            let bh: [math.Vec3; 16] = [v3(-std.f32.MAX, -std.f32.MAX, -std.f32.MAX); 16]
-            let bn: [f32; 16] = [0.0f32; 16]
-            for i in s..e {
-                let q = order[i].to_u64()
-                let b = fmin((axis_of(mid[q], ax) - axis_of(ml, ax)) / w * 16.0, 15.0).to_u64()
-                bn[b] += 1.0
-                for j in 0..3u64 {
-                    let v = p[tri[q * 3 + j].to_u64()]
-                    bl[b] = low(bl[b], v)
-                    bh[b] = high(bh[b], v)
-                }
-            }
-            let right: [f32; 16] = [0.0f32; 16]
-            let (l, h, c) = (bl[15], bh[15], bn[15])
-            for b in 1..16u64 {
-                let r = 16 - b
-                right[r] = if c > 0.0 { c * half_area(l, h) } else { 0.0 }
-                l = l.min(bl[r - 1])
-                h = h.max(bh[r - 1])
-                c += bn[r - 1]
-            }
-            let (l2, h2, c2) = (bl[0], bh[0], bn[0])
-            let best = std.f32.MAX
-            let at: u64 = 0
-            for b in 1..16u64 {
-                let cost = right[b] + if c2 > 0.0 { c2 * half_area(l2, h2) } else { 0.0 }
-                if c2 > 0.0 && right[b] > 0.0 && cost < best {
-                    best = cost
-                    at = b
-                }
-                l2 = l2.min(bl[b])
-                h2 = h2.max(bh[b])
-                c2 += bn[b]
-            }
-            if at > 0 {
-                let i = s
-                let j = e
-                while i < j {
-                    if fmin((axis_of(mid[order[i].to_u64()], ax) - axis_of(ml, ax)) / w * 16.0, 15.0).to_u64() < at { i += 1 } else {
-                        j -= 1
-                        order.swap(i, j)
-                    }
-                }
-                cut = i
+                bl[b] = low(bl[b], v)
+                bh[b] = high(bh[b], v)
             }
         }
-        if cut == s || cut == e { cut = (s + e) / 2 }
-        let child = t.lo.len().to_u32()
-        for q in [(s, cut), (cut, e)] {
-            t.lo.push(math.Vec3.ZERO)
-            t.hi.push(math.Vec3.ZERO)
-            t.first.push(q.0.to_u32())
-            t.count.push((q.1 - q.0).to_u32())
+        let right: [f32; 16] = [0.0f32; 16]
+        let (l, h, c) = (bl[15], bh[15], bn[15])
+        for b in 1..16u64 {
+            let r = 16 - b
+            right[r] = if c > 0.0 { c * half_area(l, h) } else { 0.0 }
+            l = l.min(bl[r - 1])
+            h = h.max(bh[r - 1])
+            c += bn[r - 1]
         }
-        t.first[k] = child
-        t.count[k] = 0
-        todo.push(child)
-        todo.push(child + 1)
+        let (l2, h2, c2) = (bl[0], bh[0], bn[0])
+        let best = std.f32.MAX
+        let at: u64 = 0
+        for b in 1..16u64 {
+            let cost = right[b] + if c2 > 0.0 { c2 * half_area(l2, h2) } else { 0.0 }
+            if c2 > 0.0 && right[b] > 0.0 && cost < best {
+                best = cost
+                at = b
+            }
+            l2 = l2.min(bl[b])
+            h2 = h2.max(bh[b])
+            c2 += bn[b]
+        }
+        if at > 0 {
+            let i = s
+            let j = e
+            while i < j {
+                if fmin((axis_of(g.mid[g.order[i].to_u64()], ax) - axis_of(ml, ax)) / w * 16.0, 15.0).to_u64() < at { i += 1 } else {
+                    j -= 1
+                    g.order.swap(i, j)
+                }
+            }
+            cut = i
+        }
     }
-    for q in order {
-        let a = p[tri[q.to_u64() * 3].to_u64()]
-        t.a.push(a)
-        t.e1.push(p[tri[q.to_u64() * 3 + 1].to_u64()].sub(a))
-        t.e2.push(p[tri[q.to_u64() * 3 + 2].to_u64()].sub(a))
-        t.id.push(q)
+    if cut == s || cut == e { cut = (s + e) / 2 }
+    let child = g.t.lo.len().to_u32()
+    for q in [(s, cut), (cut, e)] {
+        g.t.lo.push(math.Vec3.ZERO)
+        g.t.hi.push(math.Vec3.ZERO)
+        g.t.first.push(q.0.to_u32())
+        g.t.count.push((q.1 - q.0).to_u32())
     }
-    t.lay_out()
-    t
+    g.t.first[k] = child
+    g.t.count[k] = 0
+    g.todo.push(child)
+    g.todo.push(child + 1)
 }
 fn Bvh.lay_out(mut t: Bvh) {
     for c in 0..t.lo.len() / 2 { for ax in 0..3u32 { for l in [t.lo.view_of(), t.hi.view_of()] { for k in 1..3u64 { t.sisters.push(axis_of(l[c * 2 + k], ax)) } } } }
