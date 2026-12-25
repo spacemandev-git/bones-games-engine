@@ -21,13 +21,15 @@ const needs = (adapter, mode) => {
   for (const k of ['maxTextureDimension2D', 'maxStorageBuffersPerShaderStage', 'maxStorageBufferBindingSize', 'maxBufferSize', 'maxStorageTexturesPerShaderStage', 'maxSampledTexturesPerShaderStage', 'maxComputeInvocationsPerWorkgroup', 'maxComputeWorkgroupSizeX', 'maxComputeWorkgroupSizeY', 'maxComputeWorkgroupStorageSize', 'maxColorAttachmentBytesPerSample', 'maxBindGroupsPlusVertexBuffers', 'maxVertexAttributes', 'maxInterStageShaderVariables']) if (mode !== 'low' && L[k] !== undefined) requiredLimits[k] = L[k]
   return { requiredFeatures: want, requiredLimits }
 }
-// A browser may never answer when it is asked for a graphics card. After ten seconds nobody waits any longer, and nobody asks it again.
-const within = (what, ms = 10000) => Promise.race([what, new Promise((_, no) => setTimeout(no, ms, Error('the graphics card does not answer')))])
+// A browser may never answer when it is asked for a graphics card. After forty seconds nobody waits any longer, and nobody asks it again. Not sooner: on a machine
+// crowded with other work answers came after 16 to 26 seconds, and all was well then.
+const within = (what, ms = 40000) => Promise.race([what, new Promise((_, no) => setTimeout(no, ms, Error('the graphics card does not answer')))])
 // tools/build-web.sh writes false here for a game that has no build for several threads.
 const FONTS = []
 const THREADS = true
 // How many helper threads to use: none when the page may not share memory. BONES_THREADS=n in the address asks for n threads in all.
-export const helpers = (ask = new URLSearchParams(location.search)) => { if (!THREADS || !globalThis.crossOriginIsolated || typeof Worker === 'undefined') return 0; const n = +(ask.get('BONES_THREADS') || NaN)
+let solo = false // `steady` found that helpers are of no use here
+export const helpers = (ask = new URLSearchParams(location.search)) => { if (!THREADS || solo || !globalThis.crossOriginIsolated || typeof Worker === 'undefined') return 0; const n = +(ask.get('BONES_THREADS') || NaN)
   // One core is left for the browser's own work, or a helper that waits for a core would hold up the frame. Seven gained little over three.
   return Number.isInteger(n) ? Math.min(15, Math.max(0, n - 1)) : Math.max(0, Math.min(3, (navigator.hardwareConcurrency || 1) - 2)) }
 // A helper runs the page's own module on the page's own memory, with a stack and thread-local data of its own. Its life is one call. What stops it, it
@@ -41,7 +43,7 @@ const small=new WebAssembly.Memory({initial:1,maximum:2,shared:true}),fill=new W
 // The file of the game for several threads.
 const many = url => url.replace(/\.wasm$/, '.threads.wasm')
 // Whether helpers start here and see each other's memory: one is asked. For a page that must choose the file before the game starts (tools/pack.html).
-export const steady = () => new Promise(done => { if (!helpers()) return done(false); let w; const say = ok => { clearTimeout(bell); w?.terminate(); done(ok) }, bell = setTimeout(say, 3000, false)
+export const steady = () => new Promise(done => { if (!helpers()) return done(false); let w; const say = ok => { clearTimeout(bell); w?.terminate(); solo = !ok; done(ok) }, bell = setTimeout(say, 3000, false)
   try { const src = URL.createObjectURL(new Blob([HELPER], { type: 'text/javascript' })); w = new Worker(src); w.onmessage = ({ data }) => { if (data?.grow) { data.grow(1); w.postMessage(0) } else { URL.revokeObjectURL(src); say(data === true) } }; w.onerror = e => { e.preventDefault(); say(false) } } catch { say(false) } })
 // The game on several threads, or nothing when anything is in the way: then it runs on one, with the same results. `env` may be a promise: file and helpers come meanwhile.
 export const threaded = async (url, env, step = () => {}, page = { compile: (url, how) => WebAssembly.compileStreaming(fetch(url, how)) }) => {
@@ -180,9 +182,8 @@ const face = canvas => {
     clip, save: (name, bytes) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([bytes])); a.download = name; a.click() },
     kept: k => localStorage.getItem(own(k)), keep: (k, t) => localStorage.setItem(own(k), t), fetch: (url, how) => fetch(url, how), compile }
 }
-// `stopped` is told, in a sentence for the player, when the game cannot go on: it trapped, or the GPU was reset. `painted` may be a promise: starting the graphics
-// card holds up painting, so it waits until the page has shown its own picture. File, worker and helpers do not wait.
-export async function boot(wasmUrl, canvas, stopped = m => console.error(m), painted) { const page = face(canvas); page.painted = painted; page.compile(helpers(page.params) ? many(wasmUrl) : wasmUrl); return await hire(wasmUrl, canvas, stopped, page) ?? play(wasmUrl, canvas, stopped, page) }
+// `stopped` is told, in a sentence for the player, when the game cannot go on: it trapped, or the GPU was reset.
+export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) { const page = face(canvas); page.compile(helpers(page.params) ? many(wasmUrl) : wasmUrl); return await hire(wasmUrl, canvas, stopped, page) ?? play(wasmUrl, canvas, stopped, page) }
 // The worker way. The page's thread keeps `face`; the game, its memory and the graphics card go to a worker of their own, which draws to the canvas through an
 // OffscreenCanvas. What holds up the page then holds up no picture, and a heavy frame does not hold up the page. All between the two are messages, [name, …];
 // what a game asks for and must have at once is sent before it asks. A canvas can be given away only once, so that comes last, when the worker has its graphics
@@ -194,13 +195,13 @@ const hire = async (wasmUrl, canvas, stopped, page) => {
   // The last words of a page that closes: the worker writes them here, for a page that goes hears no more messages.
   const last = globalThis.crossOriginIsolated ? new SharedArrayBuffer(1 << 18) : null
   try {
-    w = new Worker(src, { type: 'module' }); const ready = new Promise((yes, no) => { does.ready = yes; does.cannot = (why, tried) => { page.tried = tried; no(Error(why)) }; w.onerror = e => { e.preventDefault(); no(Error(e.message || 'a worker cannot start')) }; bell = setTimeout(no, 5000, Error('the worker does not answer')); does.here = () => { clearTimeout(bell); bell = setTimeout(no, 25000, Error('the worker does not get ready')) } }); ready.then(() => clearTimeout(bell), () => {})
+    w = new Worker(src, { type: 'module' }); const ready = new Promise((yes, no) => { does.ready = yes; does.cannot = (why, tried) => { page.tried = tried; no(Error(why)) }; w.onerror = e => { e.preventDefault(); no(Error(e.message || 'a worker cannot start')) }; bell = setTimeout(no, 5000, Error('the worker does not answer')); does.here = () => { clearTimeout(bell); bell = setTimeout(no, 50000, Error('the worker does not get ready')) } }); ready.then(() => clearTimeout(bell), () => {})
     w.onmessage = ({ data }) => { if (data) does[data[0]](...data.slice(1)) }
     const reply = (id, f) => f().then(v => post(['reply', id, v], v.bytes ? [v.bytes] : []), e => post(['reply', id, null, String(e?.message ?? e)]))
     does.fetch = (id, url, how) => reply(id, async () => { const r = await page.fetch(url, how); return { ok: r.ok, bytes: r.ok ? await r.arrayBuffer() : null } }); does.cap = n => { page.cap(n); post(['room', size = page.room()]) }; does.compile = (id, url) => reply(id, async () => page.compile(url, { signal: (stops[url] ??= new AbortController()).signal })); does.stop = url => { stops[url]?.abort(); delete stops[url] }
     const kept = []; try { const p = page.own(''); for (const k of Object.keys(localStorage)) if (k.startsWith(p)) kept.push([k.slice(p.length), localStorage.getItem(k)]) } catch { }
     on.hidden = () => post(['hidden', page.hidden()]) // from now on: a worker gets no frames while nobody sees the page
-    await page.painted; post(['work', { url: wasmUrl, search: location.search, home: page.home, base: page.base, kept, hidden: page.hidden(), last, began: performance.timeOrigin, perf: import.meta.resolve?.('./perf.js') }] /* a page's import map does not hold in a worker */); page.limit(await ready)
+    post(['work', { url: wasmUrl, search: location.search, home: page.home, base: page.base, kept, hidden: page.hidden(), last, solo, began: performance.timeOrigin, perf: import.meta.resolve?.('./perf.js') }] /* a page's import map does not hold in a worker */); page.limit(await ready)
   } catch (e) { clearTimeout(bell); w?.terminate(); console.info("[bones] on the page's own thread: " + (e?.message || e)); return } finally { URL.revokeObjectURL(src) }
   const state = { frames: 0, count: 0, stood: false, stands: () => state.stood, said: '', waits: false, crew: 1, talks: false, worker: true, link: null, errors: () => state.count, text: () => state.said, busy: () => state.waits, threads: () => state.crew, picture: () => new Promise(r => { asked.push(r); post(['picture']) }) }
   // What the game measures (perf.js) comes four times a second and is put together here. Only the page knows its files and its screen. The panel asks the worker for what it shows.
@@ -254,7 +255,7 @@ export const serve = () => {
     full: (n, was) => { const [k, t] = owed.get(n) ?? []; if (was === undefined) full = -Infinity; else if (k) { full = Math.min(full, Math.max(1, t.length - (was?.length ?? 0))); if (kept.get(k) === t) was === null ? kept.delete(k) : kept.set(k, was) } },
     other: (k, t) => { if (t === null) kept.delete(k); else kept.set(k, t) }, line: (id, ...a) => lines.get(id)?.(...a), picture: async () => { const p = await state.picture(); post(['picture', p], [p.rgba.buffer]) }, link: (k, v) => { if (k === 'in') state.link.in.push(v); else state.link[k] = v },
     pads: l => { pads = l.map(g => g && { ...g, vibrationActuator: g.shakes ? { effects: g.shakes, playEffect: (kind, how) => post(['shake', g.index, kind, how]) } : undefined, hapticActuators: g.pulses ? [{ pulse: (...how) => post(['shake', g.index, '', how]) }] : undefined }) },
-    work: async o => { page.params = new URLSearchParams(o.search); page.home = o.home; page.base = o.base; kept = new Map(o.kept); hidden = o.hidden; page.origin = o.began; page.perf = o.perf; const late = performance.timeOrigin - o.began; does.events = l => { for (const e of l) { e[5] = e[5] - late >>> 0; const m = events.length, p = events[m - 2]
+    work: async o => { solo = o.solo; page.params = new URLSearchParams(o.search); page.home = o.home; page.base = o.base; kept = new Map(o.kept); hidden = o.hidden; page.origin = o.began; page.perf = o.perf; const late = performance.timeOrigin - o.began; does.events = l => { for (const e of l) { e[5] = e[5] - late >>> 0; const m = events.length, p = events[m - 2]
           // A quick mouse moves a thousand times in a second: moves that follow each other become one, with its place and the sum of the ways.
           if (e[0] === 3 && p?.[0] === 3 && events[m - 1][0] === 4) events[m - 2] = e; else if (e[0] === 4 && p?.[0] === 3 && events[m - 1][0] === 4) { const q = events[m - 1]; for (const i of [2, 3]) q[i] = U(F(q[i]) + F(e[i])) } else events.push(e) } }
       does.leave = async () => { const at = o.last && new Uint8Array(o.last, 8); let i = 0; words = (id, k, b) => { if (!at || i + 16 + b.length > at.length) return; at.set(new Uint8Array(new Uint32Array([b.length, id, k]).buffer), i); at.set(b, i + 12); i += 12 + b.length + 3 & ~3 }
@@ -282,7 +283,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   // The game file and the helpers need no graphics card, so they do not wait for one.
   let hosted, unhosted; const hosts = new Promise((r, no) => { hosted = r; unhosted = no }), single = () => page.compile(wasmUrl).then(m => { step('game file'); return m })
   const crowd = helpers(params) ? threaded(many(wasmUrl), hosts, step, page) : null, alone = crowd ? null : single(); hosts.catch(() => {}); alone?.catch(() => {})
-  let adapter, D, why; const other = () => import('./webgl.js'); if (page.tried > 1) other().catch(() => {}); await page.painted; for (let i = page.tried ?? 0; i < (page.stage ? 3 : 10) && !D && !old; page.tried = ++i) { if (i) await new Promise(r => setTimeout(r, 50 * i)); try { adapter = await within(navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })); step('adapter'); if (adapter) D = await within(adapter.requestDevice(needs(adapter, mode))) } catch (e) { why = e; if (/does not answer/.test(e.message)) { page.tried = 10; break } } if (!D && i === 1 && !page.stage) other().catch(() => {}) }
+  let adapter, D, why; const other = () => import('./webgl.js'); if (page.tried > 1) other().catch(() => {}); for (let i = page.tried ?? 0; i < (page.stage ? 3 : 10) && !D && !old; page.tried = ++i) { if (i) await new Promise(r => setTimeout(r, 50 * i)); try { adapter = await within(navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })); step('adapter'); if (adapter) D = await within(adapter.requestDevice(needs(adapter, mode))) } catch (e) { why = e; if (/does not answer/.test(e.message)) { page.tried = 10; break } } if (!D && i === 1 && !page.stage) other().catch(() => {}) }
   if (page.stage) canvas = await page.stage(D).catch(e => { unhosted(e); throw e })
   if (!D) D = await other().then(m => m.open(canvas)).catch(e => { console.warn('[bones] no WebGL2 either: ' + (e.message || e)) })
   if (!D) { unhosted(Error('no graphics card')); throw Error('This game needs WebGPU. A current Chrome, Edge or Safari has it.', { cause: why }) }
@@ -381,12 +382,15 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   // makes them beside the pictures. So it gets all that is needed at once, and the others when the first picture stands, those for later when the game runs.
   const first = [], extra = [], spare = [], idle = [], crew = Math.min(16, 2 * (navigator.hardwareConcurrency || 8)), chrome = () => !!navigator.userAgentData && !old, bare = params.get('BONES_WHOLE') !== '1' && chrome(); let making = 0, seen = performance.now()
   const want = (q, without) => { if (!q.asked) { q.asked = true; if (!without) { lacking++; q.wait.then(() => { lacking--; queueMicrotask(fill) }) } if (q.start) { (without ? extra : first).push(q); queueMicrotask(fill) } } return q.wait }
+  // What a picture does without waits until the first one stands, or it would be made before what that one needs: vfx asks for its clouds before the game has drawn
+  // anything. Two seconds at most, for a game that shows nothing.
+  let patience = false; setTimeout(() => { patience = true; fill() }, 2000)
   // Never more than four of those nobody asked for: a flat game has all of the engine's lights and shadows among them, and fifty at once held up the screen for half a second on a Mac.
-  const rest = () => { if (!chrome()) return spare.shift() ?? idle.shift(); if (lacking) return; if (extra.length) return extra.shift(); if (shown || !starting) return making < 4 && spare.shift() || !starting && making < 2 && idle.shift() }
+  const rest = () => { if (!chrome()) return spare.shift() ?? idle.shift(); if (lacking) return; if (extra.length && (shown || !starting || patience)) return extra.shift(); if (shown || !starting) return making < 4 && spare.shift() || !starting && making < 2 && idle.shift() }
   const fill = () => { while (chrome() || making < crew + (performance.now() - seen) / 25) { const q = first.shift() ?? rest(); if (!q) return; q.start?.() } }
   // A game that asks for its pipelines and then builds its world in the same frame leaves the graphics card idle for seconds. After a tenth of one Chrome gets
   // the others all the same. It would keep them to itself until the frame ends, if nothing were submitted.
-  const rush = () => { if (!chrome()) return fill(); if (!starting || !spare.length || performance.now() - seen < 100) return; for (const q of spare.splice(0)) q.start?.(); Q.submit([]) }
+  const rush = () => { if (!chrome()) return fill(); if (!starting || !spare.length && !extra.length || performance.now() - seen < 100) return; for (const q of [...extra.splice(0), ...spare.splice(0)]) q.start?.(); Q.submit([]) }
   // The content of a mapped buffer would make the page wait in the same way.
   const mapped = b => b.mapAsync(1).then(() => calm)
   // A graphics card that falls behind would pile up frames without end, dozens on a weak one, and answer the player that much later. So no frame begins while
