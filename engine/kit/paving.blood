@@ -1,0 +1,97 @@
+/// Paths one can see: stones, cobbles or planks along the points of a `path of=…`, as one mesh that lies on the ground.
+namespace kit
+
+/// Metres of a piece along the path and across it, how high it stands out, corners, how uneven, and the share that is missing at the rims.
+@derive(Copy) struct Paver { long: f32, wide: f32, high: f32, corners: u32, rough: f32, gone: f32, color: math.Vec3 }
+fn paver(of: view str) -> Option<Paver> {
+    match of {
+        "stones" => .Some(Paver { long: 0.62, wide: 0.74, high: 0.045, corners: 7, rough: 0.26, gone: 0.45, color: math.Vec3 { x: 0.24, y: 0.22, z: 0.195 } })
+        "cobbles" => .Some(Paver { long: 0.27, wide: 0.30, high: 0.035, corners: 6, rough: 0.15, gone: 0.30, color: math.Vec3 { x: 0.17, y: 0.16, z: 0.15 } })
+        "planks" => .Some(Paver { long: 0.26, wide: 0.0, high: 0.06, corners: 4, rough: 0.05, gone: 0.0, color: math.Vec3 { x: 0.27, y: 0.17, z: 0.09 } })
+        _ => .None
+    }
+}
+/// More pieces than this and they get larger.
+const PAVERS: f32 = 6000.0
+
+/// Lays `w` along stretches that follow each other. The same path gives the same stones.
+fn paving(g: geo.Heights, trails: [Trail], w: Paver, color: math.Vec3, seed: u32) -> geo.Mesh {
+    let m = geo.Mesh {}
+    let area: f32 = 0.0
+    for t in trails { area += t.a.distance(t.b) * t.width / (w.long * if w.wide > 0.0 { w.wide } else { t.width }) }
+    let grow = (area / PAVERS).max(1.0).sqrt()
+    let n: u32 = seed * 4096
+    for q in 0..trails.len() {
+        let t = trails[q]
+        let run = math.Vec3.new(t.b.x - t.a.x, 0.0, t.b.z - t.a.z)
+        let far = run.length()
+        if far < 0.05 { continue }
+        let (along, side) = (run.scale(1.0 / far), math.Vec3.new(-run.z / far, 0.0, run.x / far))
+        let rows = (far / (w.long * grow)).round().max(1.0)
+        let across = if w.wide > 0.0 { (t.width / (w.wide * grow)).round().max(1.0) } else { 1.0f32 }
+        let (deep, broad) = (far / rows, t.width / across)
+        for r in 0..rows.to_u32() { for c in 0..=across.to_u32() {
+            n += 1
+            // Every other row is moved by half a stone, and has one more.
+            let odd = w.wide > 0.0 && r % 2 == 1
+            if c == across.to_u32() && !odd { continue }
+            let off = (c.to_f32() + if odd { 0.0f32 } else { 0.5 }) * broad - t.width * 0.5
+            let p = t.a.add(along.scale((r.to_f32() + 0.5) * deep)).add(side.scale(off))
+            let rim = off.abs() > t.width * 0.5 - broad * 0.75
+            if rim && scene.chance(n, 1, 41) < w.gone { continue }
+            // At a bend the stretch before has been here.
+            if q > 0 && trails[q - 1].b.distance(t.a) < 0.01 && trails[q - 1].off(p) < t.width * 0.5 && p.sub(t.a).dot(trails[q - 1].b.sub(trails[q - 1].a)) < 0.0 { continue }
+            lay_paver(mut m, g, p, along.scale(deep * 0.5), side.scale(broad * 0.5), w, color.scale(0.78 + 0.44 * scene.chance(n, 2, 41)), n)
+        } }
+    }
+    m
+}
+/// One piece: a flat top, and sides that go into the ground.
+fn lay_paver(mut m: geo.Mesh, g: geo.Heights, at: math.Vec3, a: math.Vec3, b: math.Vec3, w: Paver, color: math.Vec3, n: u32) {
+    let first = m.vertex_count().to_u32()
+    let turn = (scene.chance(n, 3, 41) - 0.5) * w.rough
+    let up = w.high * (0.6 + 0.8 * scene.chance(n, 4, 41))
+    let warm = 0.96 + 0.08 * scene.chance(n, 5, 41)
+    for i in 0..w.corners {
+        let k = turn + if w.corners == 4 { (i.to_f32() + 0.5) * std.f32.HALF_PI } else { i.to_f32() * std.f32.TAU / w.corners.to_f32() }
+        let r = (0.97 - w.rough * scene.chance(n, 10 + i, 41)) * if w.corners == 4 { 1.37f32 } else { 1.12 }
+        let d = a.scale(k.sin() * r).add(b.scale(k.cos() * r))
+        for top in [false, true] {
+            let p = at.add(d.scale(if top { 0.86f32 } else { 1.0 }))
+            let y = g.height(p.x, p.z)
+            let out = d.normalize_or_zero().scale(if top { 0.35f32 } else { 0.9 }).add(math.Vec3.Y.scale(0.8)).normalize_or_zero()
+            let _ = m.add(math.Vec3.new(p.x, y + if top { up } else { -0.05f32 }, p.z), out, p.x, p.z)
+            let c = color.scale(if top { 1.0f32 } else { 0.5 })
+            for v in [c.x * warm, c.y, c.z / warm, 1.0f32] { m.color.push(v) }
+        }
+    }
+    let c = w.corners
+    for i in 0..c {
+        let (l, r) = (first + i * 2, first + (i + 1) % c * 2)
+        m.tri(l, r, r + 1)
+        m.tri(l, r + 1, l + 1)
+        if i >= 2 { m.tri(first + 1, first + (i - 1) * 2 + 1, l + 1) }
+    }
+}
+
+test "a path of stones lies on the ground, faces up and is the same each time" {
+    let g = geo.Heights.from_fn(65, 0.5) { x, _z => x * 0.1 }
+    let way = [Trail { a: math.Vec3.new(4.0, 0.0, 4.0), b: math.Vec3.new(16.0, 0.0, 4.0), width: 2.0 }, Trail { a: math.Vec3.new(16.0, 0.0, 4.0), b: math.Vec3.new(16.0, 0.0, 14.0), width: 2.0 }]
+    for of in ["stones", "cobbles", "planks"] {
+        let .Some(w) = paver(of) else { continue }
+        let m = paving(g, way, w, w.color, 1)
+        assert m.problem() == ""
+        assert m.triangle_count() > 100
+        for i in 0..m.vertex_count() {
+            let p = m.at(i)
+            assert (p.y - g.height(p.x, p.z)).abs() < 0.12
+            assert way[0].off(p).min(way[1].off(p)) < 1.7
+        }
+        for t in 0..m.triangle_count() {
+            let (a, b, c) = (m.at(m.idx[t * 3].to_u64()), m.at(m.idx[t * 3 + 1].to_u64()), m.at(m.idx[t * 3 + 2].to_u64()))
+            assert b.sub(a).cross(c.sub(a)).y > -0.0005
+        }
+        assert paving(g, way, w, w.color, 1).pos == m.pos
+    }
+    assert paver("earth").is_none()
+}

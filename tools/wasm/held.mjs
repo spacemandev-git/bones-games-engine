@@ -11,7 +11,7 @@ const here = dirname(fileURLToPath(import.meta.url)), root = join(here, '../..')
 /** The words that ask for a part. One anywhere in a scene or in the code of the game is enough, comments aside: too much costs only size. */
 export const PARTS = {
   houses: /\bbuildings?\b/, castles: /\b(castles?|palaces?|kinds_of_house)\b/i, ruined: /\bruined\b/, wrecks: /\bbreaks\b|\bwrecks?\b/i, wheels: /\bvehicles?\b/, people: /\bnpc\b/, painted: /\b(painted|courier|falconer|ferryman)\b|\bcast\.(names|described)\b/,
-  stuffs: /\b(materials?|decals?|worn)\b|\.mat\b/, models: /\.(glb|gltf|fbx|obj|stl|ply)\b/i, images: /\.(png|jpe?g|webp|bmp|gif)\b/i, sounds: /\.(wav|qoa|ogg)\b/i,
+  stuffs: /\b(materials?|decals?|worn)\b|\.mat\b/, models: /\.(glb|gltf|fbx|obj|stl|ply)\b/i, images: /\.(png|jpe?g|webp|bmp|gif)\b/i, sounds: /\.(wav|qoa|ogg)\b/i, greens: /\bcover\b/,
   // A model takes a style when the code hands it one, so the code names the package.
   styles: /\bstyle\.[a-z]*(Choice|Style|gather|pick)\b|\bart=/i,
   // Letters by their name, by a theme that has them, or by a number: a `font:` that is worked out may be either.
@@ -41,10 +41,12 @@ export function named(game, base = root) {
     const text = /\.(blood|scene|add)$/.test(f) && !/[/_]tests?\.blood$/.test(f) ? readFileSync(f, 'utf8').replace(/(^|\s)\/\/.*$/gm, '') : '', name = f.slice(base.length + 1)
     // What players add later may name anything.
     const open = /\/assets\/grafts\//.test(f) || /\bgraft\.|\brealm\./.test(text)
+    // The display face of a game may be called by the name of a theme (engine/ui/faces.blood), and is another file.
+    const plain = text.replace(/(\bletters:\s*|\.wear\()"[^"]*"/g, '')
     // A theme and a recipe may lie in a text file.
     const theme = /\/assets\/.*\.(txt|theme|json)$/.test(f) && statSync(f).size < 1e6 ? readFileSync(f, 'utf8') : ''
     if (theme) for (const p of ['styles', ...LETTERS]) if (!why[p] && PARTS[p].test(theme)) why[p] = name
-    for (const [part, words] of Object.entries(PARTS)) if (!why[part] && (open && !LETTERS.includes(part) || words.test(text) || /\/assets\//.test(f) && words.test(name))) why[part] = name
+    for (const [part, words] of Object.entries(PARTS)) if (!why[part] && (open && !LETTERS.includes(part) || words.test(LETTERS.includes(part) ? plain : text) || /\/assets\//.test(f) && words.test(name))) why[part] = name
   }
   return why
 }
