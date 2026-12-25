@@ -12,14 +12,19 @@ let hills = gltf.read_heights(png, 2.0, 0.0, 300.0)?           // cell size, hei
 
 **A note of your own** goes into the file as `asset.extras.NAME`, for tools and shaders that ask for it: `gltf.noted(glb, "style", json)`.
 
+**Names**: nodes and meshes keep theirs, materials those in `geo.Model.material_names`. A node whose mesh has several materials comes in as a node and children `NAME part 2`, …, and goes out as one mesh again.
+`gltf.outline(glb, [])` prints the tree with pivots in the file's own metres, triangles and materials: `bones model export FILE.glb --list`.
+
 **Levels of detail** share one file the way the extension MSFT_lod has them: `gltf.write_lods([fine, coarse, far])` puts the finest into the scene and names the others from it (top nodes `NAME_LOD0`, `NAME_LOD1`, …), so other programs show the finest.
 `gltf.levels(bytes)` counts them, `gltf.Options { level: 2 }` reads one alone, with only its own meshes, materials and textures. `gltf.turn(mut m)` turns a model half round, between recipes (-Z) and files (+Z).
 `tools/bones model export NAME --save x.glb --lods "1,0.4,0.15" --atlas` does all of it for a recipe, reads the file back and compares.
 
 **Small files**: `gltf.write(m, true)`, or `--light` on the command line, which also bakes the model as a level would. Places stay exact; normals take 4 bytes instead of 12, colours 4 or 8 instead of 12, texture
-coordinates 4 instead of 8 where they stay inside of the picture. Other programs must know KHR_mesh_quantization for it. The same picture lies in any file once.
+coordinates 4 instead of 8 where they stay inside of the picture. Other programs must know KHR_mesh_quantization for it. The same picture, and the same corners of two meshes, lie in any file once.
+`gltf.write(m, false, true)` is what `bones model export` uses: normals stay whole, colours and coordinates take 16 bits, and every program reads it without an extension.
 
 `write_obj`, `write_stl` and `write_ply` export too; `walker()` (skinned, morphing, two clips) and `swatches()` (every material feature) are models to test with.
+`tools/test.sh viewers` opens exported files in three.js and in the validator of Khronos (first `npm ci --prefix tools/test/viewers`).
 Load through `engine/asset` in a game. From a terminal: `tools/assets.sh check|info|time|convert`.
 
 **glTF covers** all component types, normalised, interleaved and sparse accessors; strips and fans; node trees; skins with up to 16 influences (the strongest 4 are kept);
