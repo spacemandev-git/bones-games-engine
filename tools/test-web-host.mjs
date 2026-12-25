@@ -61,6 +61,20 @@ const cases = {
     out.push(await until(() => go), H.bones_plat_built() === 1, H.bones_plat_built() === 1); go(); D.createComputePipelineAsync = real; out.push(await quiet()); return out.every(x => x) || out.join() }),
   'a frame has the time of its picture': async p => p.evaluate(async () => { const n = []; for (let i = 0; i < 5; i++) await new Promise(r => requestAnimationFrame(t => { n.push([t, H.bones_plat_frame_ms(), H.bones_plat_now_ms()]); r() }))
     const on = await until(() => H.bones_plat_frame_ms() > n[4][1]); return on && n.every(([t, f, now], i) => f <= now && Math.abs(t - f) < 500 && (!i || f >= n[i - 1][1])) || n }),
+  // The clock is made up: `turn` is one beat of the screen, and each frame writes down the time of its picture.
+  'pictures of a game that aims for 60 stand for whole beats, on every screen and however uneven its beat': async g => g.evaluate(async () => {
+    const real = requestAnimationFrame, bad = [], at = []; let next = [], t = 0; await until(() => !bones.busy()); window.requestAnimationFrame = f => { next.push(f); return 0 }; await tick(200); window.frame = () => { at.push(H.bones_plat_frame_ms()) }
+    let seed = 7; const luck = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648, turn = off => { for (const f of next.splice(0)) f(t + off) }
+    // So many beats of `hz`, each up to `noise` of one early or late, and a share of `miss` left out. The gaps between the frames, in beats.
+    const play = (n, hz, aim, noise = 0, miss = 0) => { at.length = 0; for (let i = 0; i < n; i++) { t += 1000 / hz; H.bones_plat_pace(aim); if (luck() >= miss) turn((luck() - .5) * 2 * noise * 1000 / hz) } return at.slice(1).map((x, i) => (x - at[i]) * hz / 1000) }
+    t = performance.now() + 1000; const off = (l, n) => l.filter(x => Math.abs(x - n) > .7).length / l.length
+    for (const [hz, n] of [[60, 1], [75, 1], [90, 1], [120, 2], [144, 2], [165, 2], [240, 4]]) {
+      play(40, hz, 0); const all = play(200, hz, 0), even = play(400, hz, 17.4), rough = play(400, hz, 17.4, .3), gaps = play(400, hz, 17.4, .1, 1 / 7), beat = H.bones_plat_pace(17.4) * (n > 1 ? -1 : 1)
+      if (all.length !== 199 || off(all, 1)) bad.push(`${hz}: ${all.length} frames unasked`); if (even.length !== 400 / n - 1 && even.length !== 400 / n || off(even, n)) bad.push(`${hz}: ${even.length} even ones, ${off(even, n)}`)
+      if (off(rough, n) > .02 || Math.abs(rough.length * n / 400 - 1) > .03) bad.push(`${hz}: uneven beat, ${rough.length}, ${off(rough, n)}`); if (gaps.some(x => x < n - .5)) bad.push(`${hz}: too soon after a beat that was missed`); const longer = gaps.filter(x => x > n + .5).length / gaps.length; if (longer > .23) bad.push(`${hz}: ${longer} wait for a beat that was missed`); if (Math.abs(beat * hz / 1000 - 1) > .1) bad.push(`${hz}: a beat of ${beat} ms`) }
+    // The window goes to another screen while pictures are held: within a third of a second they are even again, and never fewer than 60.
+    for (const [hz, n] of [[120, 2], [60, 1], [120, 2], [90, 1], [144, 2], [75, 1], [165, 2]]) { play(Math.ceil(hz / 3), hz, 17.4); const l = play(200, hz, 17.4); if (off(l, n)) bad.push(`to ${hz}: ${off(l, n)}`) }
+    window.requestAnimationFrame = real; for (const f of next) real(f); return bad.join('; ') || true }),
   'the game waits while a new pipeline is made': async p => p.evaluate(async () => {
     const Q = bones.device.queue; let done, asked = 0; Q.onSubmittedWorkDone = () => { if (!bones.busy()) return Promise.resolve(); asked++; return new Promise(r => { done = r }) }
     const s = H.bones_gpu_shader(...text(0, '@compute @workgroup_size(1) fn a() {}')), pipe = H.bones_gpu_compute_pipeline(s, 400, 0, ...text(200, 'a')), draw = () => H.bones_gpu_submit(...words(400, [13, 0, 2, pipe, 14, 1, 1, 1, 12]))

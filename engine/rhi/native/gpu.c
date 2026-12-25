@@ -12,7 +12,7 @@
 #endif
 
 // From the platform's side, see bones_plat.h there. The two know each other only by these.
-void bones_plat_card(int32_t (*open)(uint32_t, void *, void *, uint32_t, uint32_t), void (*resize)(uint32_t, uint32_t), void (*size)(uint32_t *, uint32_t *), int (*lost)(void), void (*present)(void));
+void bones_plat_card(int32_t (*open)(uint32_t, void *, void *, uint32_t, uint32_t), void (*resize)(uint32_t, uint32_t), void (*size)(uint32_t *, uint32_t *), int (*lost)(void), void (*present)(uint32_t beats));
 void bones_plat_rest(uint32_t us), bones_plat_making(void), bones_link_start(uint32_t pipelines, int drawn); double bones_plat_now_ms(void);
 void bones_fail(const char *fmt, ...);
 
@@ -183,11 +183,16 @@ static void count_objects(void) { static uint32_t every = ~0u; if (every == ~0u)
   for (int i = BUF; i <= TLAS; i++) k += (size_t)snprintf(o + k, sizeof o - k, " %s %u", name[i], T[i].n ? T[i].n - 1 - T[i].nf : 0); fprintf(stderr, "[bones] frame %u:%s\n", presents, o); }
 // BONES_LOSE=60 takes the GPU away after the 60th frame, as a driver reset or a pulled cable does.
 static int losing(void) { static uint32_t at = ~0u; if (at == ~0u) { const char *e = getenv("BONES_LOSE"); at = e ? (uint32_t)atoi(e) : 0; } if (!at || presents != at) return 0; wgpuDeviceDestroy(D); wgpuDevicePoll(D, 0, NULL); return 1; }
-void bones_gpu_present(void) { if (!D || lost) return; if (!drawn) bones_link_start(compiled, drawn = 1); presents++; if (losing()) return; count_objects(); read_timers(); if (S) { WGPUSurfaceTexture st = { 0 }; wgpuSurfaceGetCurrentTexture(S, &st);
+// Puts the finished picture into the window's row, which moves on by one with every beat of the screen. 0 when there is no place for it now.
+static int show(void) { WGPUSurfaceTexture st = { 0 }; wgpuSurfaceGetCurrentTexture(S, &st);
     if (st.status == WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal || st.status == WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal) {
       WGPUCommandEncoder e = wgpuDeviceCreateCommandEncoder(D, NULL); WGPUTexelCopyTextureInfo a = { .texture = ((TexRec *)T[TEX].p[1])->t }, b = { .texture = st.texture }; WGPUExtent3D x = { W, H, 1 };
-      wgpuCommandEncoderCopyTextureToTexture(e, &a, &b, &x); WGPUCommandBuffer c = wgpuCommandEncoderFinish(e, NULL); wgpuQueueSubmit(Q, 1, &c); wgpuCommandBufferRelease(c); wgpuCommandEncoderRelease(e); wgpuSurfacePresent(S); wgpuTextureRelease(st.texture); }
-    else { if (st.texture) wgpuTextureRelease(st.texture); if (st.status != WGPUSurfaceGetCurrentTextureStatus_Timeout) config_surface(); } }
+      wgpuCommandEncoderCopyTextureToTexture(e, &a, &b, &x); WGPUCommandBuffer c = wgpuCommandEncoderFinish(e, NULL); wgpuQueueSubmit(Q, 1, &c); wgpuCommandBufferRelease(c); wgpuCommandEncoderRelease(e); wgpuSurfacePresent(S); wgpuTextureRelease(st.texture); return 1; }
+    if (st.texture) wgpuTextureRelease(st.texture);
+    if (st.status != WGPUSurfaceGetCurrentTextureStatus_Timeout) config_surface();
+    return 0; }
+// `beats`: so many beats of the screen it stands (see bones_plat_pace).
+void bones_gpu_present(uint32_t beats) { if (!D || lost) return; if (!drawn) bones_link_start(compiled, drawn = 1); presents++; if (losing()) return; count_objects(); read_timers(); if (S) while (show() && beats-- > 1) { }
   // Without a window nothing paces the game: wait now and then, or a gigabyte of unfinished frames piles up.
   // BONES_SYNC=1 and BONES_TIMES=1 wait after every picture: one at a time, so that a timer slot holds nothing of its neighbours.
   static unsigned k; static int sync = -1; if (sync < 0) { const char *e = getenv("BONES_SYNC"); sync = watch || (e && *e == '1'); } mark(); poll_gpu(!S && (sync || ++k % 4 == 0)); }
