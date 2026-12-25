@@ -148,6 +148,8 @@ pub fn Style.mix(a: Style, b: Style, t: f32) -> Style {
     rate: [f32; 2]
     /// From hip joint to ankle as a foot lands, metres.
     landing: [f32; 2]
+    /// When a swinging foot is highest.
+    peak: Hump
 }
 /// What the plan has to know of the rig: hips, hip joints against them, soles, thigh and shin; rig metres.
 @derive(Copy) struct Legs { hips: math.Vec3, joint: [math.Vec3; 2], sole: [Sole; 2], thigh: f32, shin: f32 }
@@ -246,7 +248,7 @@ fn plan_as(r: Rig, go: Move, run: f32, slope: f32, bank: f32, ahead: f32) -> Str
     let period = std.f32.min(lerp(lerp(1.7, std.f32.max(1.5 / std.f32.max(go.turn.abs(), 0.1), 0.42), smooth(0.4, 1.5, go.turn.abs())), 1.7, smooth(0.3, 1.2, std.f32.hypot(go.forward, go.right))), (length / v).clamp(0.38, 1.7))
     let sprint = smooth(4.0, 8.0, v / k.sqrt())
     let duty = lerp(lerp(0.640, 0.585, smooth(0.05, 0.35, froude)), lerp(lerp(0.40, 0.285, haste), 0.215, sprint), run)
-    let s = Stride { go, period, duty, run, haste, sprint, speed, ahead: lerp(1.0, go.forward / std.f32.max(speed, 0.001), smooth(0.0, 0.3, speed)), base: 0.0, rise_c: 0.0, rise_s: 0.0, k, bank, fore: (slope * 0.50).clamp(-0.13, 0.15) + ahead, home: [math.Vec2 { x: 0.0, y: 0.0 }; 2], room: [0.0; 3], leg: Legs.of(r), push: [0.0; 2], rate: [0.0; 2], landing: [0.0; 2] }
+    let s = Stride { go, period, duty, run, haste, sprint, speed, ahead: lerp(1.0, go.forward / std.f32.max(speed, 0.001), smooth(0.0, 0.3, speed)), base: 0.0, rise_c: 0.0, rise_s: 0.0, k, bank, fore: (slope * 0.50).clamp(-0.13, 0.15) + ahead, home: [math.Vec2 { x: 0.0, y: 0.0 }; 2], room: [0.0; 3], leg: Legs.of(r), push: [0.0; 2], rate: [0.0; 2], landing: [0.0; 2], peak: Hump.at(lerp(0.42, 0.30, run), RISE) }
     s.ride(slope)
     s
 }
@@ -456,19 +458,19 @@ fn Stride.steps(s: Stride, ph: f32) -> Controls {
         } else {
             let w = (p - s.duty) / (1.0 - s.duty)
             pos = swing_path(s.go, home, w, stance, (1.0 - s.duty) * s.period, lerp(1.0, 0.85, s.run), lerp(2.0, 4.0, s.run))
-            pos.x += out * 0.045 * stiff * bump(w, 0.45) * s.k
+            if stiff > 0.0 { pos.x += out * 0.045 * stiff * bump(w, 0.45) * s.k }
+            let rise = w.pow(RISE)
             // Passing legs give each other room when crossing.
             pos.x += out * 0.03 * sideways * (w * std.f32.PI).sin() * s.k
             // In a tight curve the outer foot is left behind on the inner side, and comes round the standing leg.
-            if curve > 0.0 { pos.x += out * curve * (1.0 + 0.4 * s.run) * bump(w, 0.40) * std.f32.max(out * (home.x - ground_path(s.go, home, stance * 0.5).x), 0.0) }
-            let peak = lerp(0.42, 0.30, s.run)
-            up = lift * (1.0 - 0.5 * curve * (1.0 - s.run)) * (1.0 - 0.45 * stiff) * bump(w, peak)
+            if curve > 0.0 { pos.x += out * curve * (1.0 + 0.4 * s.run) * AT_40.of(w, rise) * std.f32.max(out * (home.x - ground_path(s.go, home, stance * 0.5).x), 0.0) }
+            up = lift * (1.0 - 0.5 * curve * (1.0 - s.run)) * (1.0 - 0.45 * stiff) * s.peak.of(w, rise)
             yaw = s.go.turn * stance * (smooth(0.0, 1.0, w) - 0.5)
             let curl = lerp(5.0, lerp(lerp(10.0, 28.0, s.haste), 56.0, s.sprint), s.run) * fore * still
             // The heel goes on rising as fast as it left the ground.
             let end = lerp(0.80, 0.94, s.run)
             let t = std.f32.min(w / end, 1.0)
-            roll = lerp(s.push[side], -strike, smooth(0.0, 1.0, t)) + s.rate[side] * end * t * (1.0 - t) * (1.0 - t) + curl * bump(w, 0.35)
+            roll = lerp(s.push[side], -strike, smooth(0.0, 1.0, t)) + s.rate[side] * end * t * (1.0 - t) * (1.0 - t) + curl * AT_35.of(w, rise)
         }
         c.c[leg(side, FOOT_X)] = out * (pos.x - sx) / s.k
         c.c[leg(side, FOOT_Y)] = up
@@ -495,12 +497,19 @@ fn Stride.steps(s: Stride, ph: f32) -> Controls {
 }
 fn wave(ph: f32, at: f32) -> f32 { ((ph - at) * std.f32.TAU).cos() }
 /// Rises from 0 to 1 at `peak` and back to 0 over 0..1, smooth at both ends.
-fn bump(x: f32, peak: f32) -> f32 { bump_by(x, peak, 1.35) }
-fn bump_by(x: f32, peak: f32, a: f32) -> f32 {
+fn bump(x: f32, peak: f32) -> f32 { bump_by(x, peak, RISE) }
+fn bump_by(x: f32, peak: f32, a: f32) -> f32 { if x <= 0.0 || x >= 1.0 { 0.0 } else { Hump.at(peak, a).of(x, x.pow(a)) } }
+const RISE: f32 = 1.35
+/// A `bump` that is asked many times: what its peak alone decides is worked out once.
+@derive(Copy) struct Hump { b: f32, top: f32 }
+fn Hump.at(peak: f32, a: f32) -> Hump {
     let b = a * (1.0 - peak) / peak
-    if x <= 0.0 || x >= 1.0 { return 0.0 }
-    x.pow(a) * (1.0 - x).pow(b) / (peak.pow(a) * (1.0 - peak).pow(b))
+    Hump { b, top: peak.pow(a) * (1.0 - peak).pow(b) }
 }
+const AT_35: Hump = Hump.at(0.35, RISE)
+const AT_40: Hump = Hump.at(0.40, RISE)
+/// `up` is `x` to the power of `a`.
+fn Hump.of(h: Hump, x: f32, up: f32) -> f32 { if x <= 0.0 || x >= 1.0 { 0.0 } else { up * (1.0 - x).pow(h.b) / h.top } }
 /// The whole body at phase `ph` (0..1, 0 as the left foot lands).
 pub fn Stride.pose(s: Stride, ph: f32) -> Controls {
     let c = s.steps(ph)
