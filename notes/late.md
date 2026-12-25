@@ -18,11 +18,11 @@ every second frame would halve the mean, but leave the longest frame as it is, a
 Light through a flat pane is `what is there * tint + the pane's own light`. What is there lies in the tile. So the pane is drawn with two blends, `Multiply` and `Additive`, at the end of the
 opaque pass, and each sample of a pixel keeps its own background: outlines behind glass are right, where the late way had to guess.
 
-- `gfx.Batch`: a part of glass is a *pane* when it is no lens (`glass_bits`), smooth, has no normal map, and is so thin and so far away that the shift of what is behind it is below what an
-  eye can find; the shift is known on the processor from thickness, distance and field of view. A pane is drawn by shaders that never name the scene (`fs_pane_tint`, `fs_pane_add`), in frames of
-  one pass and of two, so a second glass coming into view changes nothing on the first.
-- Frosted glass, lenses, bottles and thick or bumpy glass read the scene as before and keep the late pass while they are in view.
-- `engine/voxel`: block glass looks straight through (`bend` 0), so the same split is exact there. Block water keeps the late pass.
+- `gfx.Batch`: a part of glass is a *pane* when it is smooth (`rough` up to 0.05), has no normal or ORM map, and is no thicker than 3 % of its width, or hollow (`alpha: .Blend`): then what is behind it shifts by at most 1 % of
+  its width. Decided once, when the model is added, so that nothing changes while one walks. A pane is drawn by shaders that never name the scene (`fs_pane_tint`, `fs_pane_add`), in frames of one pass and of two alike.
+- Frosted glass, lenses and thick or bumpy glass read the scene as before and keep the late pass while they are in view.
+- `engine/voxel`: block glass looks straight through, so the same split is exact there. Its hard clear faces have runs of their own beside those of water. Block water keeps the late pass.
+- `Kit.sheer`: tells that a game's own late things read nothing of the scene. `kit.Voxels` uses it when no water is in view.
 
 ## 2. A late pass gets the copies it reads, no more
 
@@ -48,5 +48,9 @@ second map. The README says fewer taps won 0.1 ms once, the audit measured 0.7 f
 ## How packages work together
 
 - `gfx.Batch.looks_through(c)` answers false for panes; nothing else changes for `kit` and `stage`.
-- `voxel.View.draw_panes(c)` in the opaque pass or the late one; `draw_late` calls it when nobody did.
+- `voxel.View.looks_through(c)` is true while its water is in view; else `kit.Voxels` calls `Kit.sheer`, and its glass goes along into the one pass.
 - No public name goes away. What a game does with `begin_late`, `scene_color` and `scene_depth` by itself stays as documented; `scene_color`'s smaller levels are made whenever something of the game may read them.
+
+## Found in the base, not mine
+
+- `tools/test/webgl-starters.mjs` fails on `origin/v051/all` for `start_boat`, `start_flight` and `start_race`: they now draw through WebGL2, and the list `NEED` still says that they must refuse. The test is out of date, not the games.
