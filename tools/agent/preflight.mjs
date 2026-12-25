@@ -45,8 +45,10 @@ export const preflight = ({ session, target, complaints, shotFile }) => ({
       })
       await part('assets', async () => {
         const lost = want.files.filter(f => !existsSync(join(dir, f))); for (const f of lost) say('FAIL', 'assets', `${f} is named in a scene but is not in ${rel(dir)}`)
+        // Scenes load a recipe alone, without the files that it uses.
+        for (const f of want.files) if (f.endsWith('.txt') && !lost.includes(f) && /^use\s/m.test(readFileSync(join(dir, f), 'utf8'))) say('FAIL', 'assets', `${f} uses other files, which games do not load with it\nDo: bones model export games/${g}/assets/${f} --save games/${g}/assets/${f.replace(/\.txt$/, '.glb')}, and name that`)
         const recipes = want.files.filter(f => f.endsWith('.txt') && !lost.includes(f)).map(f => join(dir, f)), models = walk(dir).filter(f => /\.(glb|gltf|fbx)$/i.test(f))
-        if (recipes.length) { const r = await program(ctx, 'model_demo', ['check', ...recipes]), found = faulty(r.text); say(r.sig || r.code && !found || /^! cannot be built/m.test(found) ? 'FAIL' : found ? 'WARN' : 'PASS', 'assets', found || (r.sig || r.code ? r.text : `${recipes.length} model recipes are sound`)) }
+        if (recipes.length) { const r = await program(ctx, 'model_demo', ['check', ...recipes, '--in=' + dir]), found = faulty(r.text); const gone = /nor library\/models\/([\w-]+)\.txt/.exec(found)?.[1]; say(r.sig || r.code && !found || /^! cannot be built/m.test(found) ? 'FAIL' : found ? 'WARN' : 'PASS', 'assets', found && gone ? `${found}\nDo: a game takes its files from its assets alone: bones assets use "${gone} ${g}"` : found || (r.sig || r.code ? r.text : `${recipes.length} model recipes are sound`)) }
         if (models.length) { const r = await program(ctx, 'assets_tool', ['check', ...models]); say(r.code ? 'FAIL' : 'PASS', 'assets', r.code ? r.text : `${models.length} model files are correct`) }
         if (!lost.length && !recipes.length && !models.length) say('PASS', 'assets', 'nothing to check')
       })
