@@ -34,9 +34,11 @@ export function refusals(text) {
 }
 const json = t => { try { return JSON.parse(t.slice(t.indexOf('{'))) } catch { return null } }
 
-export async function check(ctx) {
-  const t0 = Date.now(), r = await exec(BLOOD, ['--json', 'check', '--all-errors'], ctx), j = json(r.out)
-  if (r.code === 0 && j?.ok !== false) return `ok: everything type checks (${((Date.now() - t0) / 1000).toFixed(1)} s)`
+/// The whole workspace, or one game with what it uses.
+export async function check(ctx, g) {
+  if (g) game(g)
+  const t0 = Date.now(), r = await exec(BLOOD, ['--json', 'check', '--all-errors', ...(g ? [`games/${g}`] : [])], ctx), j = json(r.out)
+  if (r.code === 0 && j?.ok !== false) return `ok: ${g || 'everything'} type checks (${((Date.now() - t0) / 1000).toFixed(1)} s)`
   const all = j?.diagnostics?.length ? j.diagnostics.map(shorten) : refusals(r.all), syntax = all.filter(x => x.includes(' syntax_error: '))
   // A file that does not parse makes everything that uses it fail too.
   const list = syntax.length ? syntax : all, rest = all.length - list.length
