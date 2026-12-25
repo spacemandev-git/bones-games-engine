@@ -26,7 +26,14 @@ struct Ink {
 /// An area that limits others: they are seen in it, or, for `out`, outside of it.
 struct Mask { loops: Loops, holes: bool, out: bool }
 /// One thing to paint.
-struct Shape { no: u32, loops: Loops, holes: bool, ink: Ink, opacity: f32, masks: Vec<u32>, text: bool = false }
+struct Shape { no: u32, loops: Loops, holes: bool, ink: Ink, opacity: f32, masks: Vec<u32>, text: bool = false
+    /// For styles: what kind of thing it is, which sheet it belongs to, and whether the style leaves it alone.
+    kind: Kind = Kind.Area
+    sheet: u32 = 0
+    plain: bool = false
+}
+/// An area with an outline of its own, a line, the stroke around an area, or letters.
+@derive(Copy, Eq) enum Kind { Area, Line, Stroke, Text }
 
 /// What parts have when their line does not say it.
 struct Look {
@@ -41,6 +48,8 @@ struct Look {
     opacity: f64 = 1.0
     font: u32 = ui.SANS
     size: f64 = 12.0
+    /// `art=none`: the style leaves these alone.
+    plain: bool = false
 }
 /// One picture to paint: its shapes by number.
 struct Page { name: str, no: u32, w: f64, h: f64, view: [f64; 4], pivot: [f64; 2], shapes: Vec<u32> }
@@ -85,16 +94,24 @@ struct Builder {
     depth: u32 = 0
     ran: u32 = 0
     copied: u64 = 0
+    // The style, and the sheet that new shapes belong to: those of one sheet and colour have one outline.
+    art: Option<style.Art> = Option.None
+    v: style.Values = style.Values {}
+    sheet: u32 = 0
+    sheets: u32 = 0
+    /// What the picture shows, of the frame that is being made.
+    view: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
 }
 /// What a block puts back at its end.
-struct Place { form: Form, look: Look, masks: u64, vars: u64, palette: u64 }
-fn Builder.save(b: Builder) -> Place { Place { form: b.form, look: b.look.clone(), masks: b.masks.len(), vars: b.vars.len(), palette: b.palette.len() } }
+struct Place { form: Form, look: Look, masks: u64, vars: u64, palette: u64, sheet: u32 }
+fn Builder.save(b: Builder) -> Place { Place { form: b.form, look: b.look.clone(), masks: b.masks.len(), vars: b.vars.len(), palette: b.palette.len(), sheet: b.sheet } }
 fn Builder.back(mut b: Builder, move p: Place) {
     b.form = p.form
     b.look = move p.look
     b.masks.truncate(p.masks)
     b.vars.truncate(p.vars)
     b.palette.truncate(p.palette)
+    b.sheet = p.sheet
 }
 fn Builder.note(mut b: Builder, no: u32, kind: u32, text: str) {
     if b.noted.contains((no, kind)) || b.notes.len() >= 40 { return }
@@ -209,6 +226,10 @@ fn Builder.ink_of(b: Builder, v: Value, no: u32) -> Option<Value> fails { model.
 /// The look of a line: what it says, and else what the lines around it say. `keep`: a fill stays when only a stroke is named.
 fn Builder.dress(mut b: Builder, mut a: Args, keep: bool) -> Look fails { model.Bad } {
     let k = b.look.clone()
+    if a.word("art") is .Some(w) {
+        if w != "none" { fail model.fault(a.no, "a drawing has one style, named at its top level with `style art=${model.brief(w)}`; here only art=none can stand, which leaves these shapes as they are") }
+        k.plain = true
+    }
     let fill = a.find("fill")
     // A bare colour is the fill, that of a line its stroke.
     for i in 0..a.items.len() { if !a.used[i] && a.items[i].0.is_empty() && is_ink(b, a.items[i].1) {
@@ -224,10 +245,10 @@ fn Builder.dress(mut b: Builder, mut a: Args, keep: bool) -> Look fails { model.
         k.stroke = b.ink_of(a.items[i].1, a.no)?
         if !keep { k.fill = .None }
     }
-    if fill is .Some(i) { k.fill = b.ink_of(a.items[i].1, a.no)? } else if !keep && k.fill is .None && k.stroke is .None && a.what != "line" { k.fill = .Some(.Text { v: "#17171a" }) }
+    if fill is .Some(i) { k.fill = b.ink_of(a.items[i].1, a.no)? } else if !keep && k.fill is .None && k.stroke is .None && a.what != "line" { k.fill = .Some(.Text { v: b.inkling() }) }
     if a.what == "line" && !keep {
         if fill is .None { k.fill = .None }
-        if k.stroke is .None { k.stroke = .Some(.Text { v: "#17171a" }) }
+        if k.stroke is .None { k.stroke = .Some(.Text { v: b.inkling() }) }
     }
     k.width = a.key("width", k.width)?
     if k.width < 0.0 { fail model.fault(a.no, "width cannot be negative") }
@@ -272,6 +293,8 @@ fn Builder.copies(mut b: Builder, l: model.Line) fails { model.Bad } {
         a.finish()?
         b.form = b.form.mul(m)
         b.look = move k
+        b.sheets += 1
+        b.sheet = b.sheets
         let first = b.shapes.len()
         b.run(l.body)
         b.names.push((l.name.clone(), first, b.shapes.len()))
@@ -412,6 +435,7 @@ fn Builder.frame(mut b: Builder, l: model.Line, mut a: Args) fails { model.Bad }
     let (first, scale) = (b.shapes.len(), b.scale)
     b.scale = g.scale()
     b.inside = true
+    b.view = g.view
     b.own = b.names.len()
     g.shapes = b.under.clone()
     b.run(l.body)
@@ -419,6 +443,7 @@ fn Builder.frame(mut b: Builder, l: model.Line, mut a: Args) fails { model.Bad }
     b.names.truncate(b.own)
     b.own = 0
     b.inside = false
+    b.view = b.base.view
     b.scale = scale
     b.masks = move around
     b.pages.push(move g)
@@ -495,6 +520,8 @@ fn Builder.part(mut b: Builder, l: model.Line) fails { model.Bad } {
     let m = b.form.mul(placed(mut a)?)
     b.grain = b.scale * m.size()
     let k = Look {}
+    let plain = b.look.plain
+    if a.word("art") is .Some(_) { b.look.plain = true }
     let (loops, holes) = if words {
         // Its text comes first and is no colour, even when it is the word `red`.
         let t = b.words(mut a)?
@@ -503,8 +530,14 @@ fn Builder.part(mut b: Builder, l: model.Line) fails { model.Bad } {
     } else {
         let s = b.shape(mut a)?
         k = b.dress(mut a, false)?
+        if b.v.corner > 0.0 && !k.plain && b.rounds(mut a, s.0, m) {
+            let q = s.0.box()
+            let r = std.f64.min(q[2] - q[0], q[3] - q[1]) * b.v.corner.to_f64()
+            s.0 = soften(s.0.pts, r, b.round(r))
+        }
         s
     }
+    b.look.plain = plain
     a.finish()?
     if b.shapes.len() + 2 > MAX_SHAPES { fail model.fault(l.no, "the recipe has more than ${MAX_SHAPES} shapes; use fewer copies") }
     let box = loops.box()
@@ -512,13 +545,17 @@ fn Builder.part(mut b: Builder, l: model.Line) fails { model.Bad } {
     place.through(m)
     let own: Option<u32> = .None
     if k.stroke is .Some(_) && k.edge > 0 && a.what != "line" { own = .Some(b.area(l.no, Loops { pts: place.pts.clone(), ends: place.ends.clone() }, holes, k.edge == 2)?) }
-    if k.fill is .Some(f) { b.push(l.no, place, holes, inked(f, box, m), k.opacity, b.masks.clone(), words)? }
+    if k.fill is .Some(f) {
+        b.push(l.no, place, holes, inked(f, box, m), k.opacity, b.masks.clone(), words)?
+        b.mark(if words { .Text } else { .Area }, k.plain)
+    }
     if k.stroke is .Some(f) && k.width > 0.0 {
         let q = b.stroke(l.no, loops, k, a)?
         q.through(m)
         let masks = b.masks.clone()
         if own is .Some(i) { masks.push(i) }
         b.push(l.no, q, false, inked(f, box, m), k.opacity, masks, words)?
+        b.mark(if words { .Text } else if k.fill is .Some(_) { .Stroke } else { .Line }, k.plain)
     }
     b.names.push((l.name.clone(), first, b.shapes.len()))
 }
@@ -526,6 +563,13 @@ fn Builder.push(mut b: Builder, no: u32, move loops: Loops, holes: bool, move in
     b.weigh(no, loops)?
     if !b.inside { b.under.push(b.shapes.len().to_u32()) }
     b.shapes.push(Shape { no, loops, holes, ink, opacity: opacity.to_f32(), masks, text })
+}
+/// What a style wants to know of the shape made last.
+fn Builder.mark(mut b: Builder, kind: Kind, plain: bool) {
+    let i = b.shapes.len() - 1
+    b.shapes[i].kind = kind
+    b.shapes[i].plain = plain
+    b.shapes[i].sheet = b.sheet
 }
 fn Builder.instance(mut b: Builder, def: model.Line, mut a: Args) fails { model.Bad } {
     let set: Vec<(str, Value)> = []
@@ -540,6 +584,8 @@ fn Builder.instance(mut b: Builder, def: model.Line, mut a: Args) fails { model.
     a.finish()?
     b.form = b.form.mul(m)
     b.look = move k
+    b.sheets += 1
+    b.sheet = b.sheets
     for v in move set { b.vars.push(v) }
     b.run(def.body)
 }
@@ -564,7 +610,10 @@ fn inked(v: Value, box: [f64; 4], m: Form) -> Ink {
     Ink { stops: stops.clone(), kind: 1, m: Form { a: (q.a * a + q.b * k) / far, c: (q.a * c + q.b * d) / far }, x, y }
 }
 /// Pieces for a quarter of a circle of this radius, so that its corners cannot be seen.
-fn Builder.round(b: Builder, r: f64) -> u32 { std.f64.clamp(((r * b.grain).sqrt() * 4.0).ceil(), 3.0, 160.0).to_u32() }
+fn Builder.round(b: Builder, r: f64) -> u32 {
+    let n = std.f64.clamp(((r * b.grain).sqrt() * 4.0).ceil(), 3.0, 160.0).to_u32()
+    if b.v.facets == 0 || b.look.plain { n } else { std.num.min(n, std.num.max((b.v.facets + 1) / 4, 1)) }
+}
 
 /// The outline of a built-in shape around its own middle, and whether crossing loops leave holes.
 fn Builder.shape(mut b: Builder, mut a: Args) -> (Loops, bool) fails { model.Bad } {
@@ -643,7 +692,7 @@ fn Builder.shape(mut b: Builder, mut a: Args) -> (Loops, bool) fails { model.Bad
         let rough = strokes(d, 4, a.no)?
         let l = Loops {}
         a.open = false
-        for t in strokes(d, std.num.max(b.round(spread(rough) * 0.5), 6), a.no)? {
+        for t in strokes(d, std.num.max(b.round(spread(rough) * 0.5), if b.v.facets == 0 || b.look.plain { 6 } else { 2 }), a.no)? {
             if !t.closed { a.open = true }
             for p in t.pts { l.point(p.x.to_f64(), p.y.to_f64()) }
             l.end()

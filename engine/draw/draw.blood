@@ -18,6 +18,8 @@ pub struct Drawing {
     pub pictures: Vec<Picture>
     /// What is surely not meant, as sentences with the line: a shape outside of the view, a text that leaves it.
     pub notes: Vec<str>
+    /// The style it is drawn in, with all that was changed of it. `art.says(.Drawing)` is a sentence for a log.
+    pub art: Option<style.Art> = Option.None
 }
 /// Work before a recipe is refused, about one for each pixel that is painted and six for each crossing: about ten seconds.
 const MAX_WORK: u64 = 3000000000
@@ -30,11 +32,14 @@ pub fn read(text: str) -> model.Recipe fails { model.Bad } { model.parse_with(te
 /// The same text gives the same bytes on every machine. All mistakes come back together, one sentence a line, each with the line of the recipe.
 pub fn pictures(text: str, settings: str) -> Drawing fails { model.Bad } { paint(read(text)?, settings)? }
 /// The same for a recipe that was read before, for drawing it with many settings.
-pub fn paint(r: model.Recipe, settings: str) -> Drawing fails { model.Bad } {
+pub fn paint(r: model.Recipe, settings: str) -> Drawing fails { model.Bad } { paint_in(r, settings, style.Choice {})? }
+/// The same in an art style. `choice` holds the styles there are and what project, collection and command line ask for; the recipe may ask for one
+/// too, with `style art=comic-ink`. When nobody does, the picture is the same as without this.
+pub fn paint_in(r: model.Recipe, settings: str, choice: style.Choice) -> Drawing fails { model.Bad } {
     let b = Builder { fonts: ui.Fonts.new(), base: Page { name: "picture", no: 0, w: 0.0, h: 0.0, view: [0.0, 0.0, 0.0, 0.0], pivot: [0.0, 0.0], shapes: [] } }
-    b.prepare(r, settings)?
+    b.prepare(r, settings, choice)?
     // Those two are known already; settings may have changed the colours.
-    b.run([l.clone() for l in r.lines if l.verb != "color" && l.verb != "shape"])
+    b.run([without_art(l) for l in r.lines if l.verb != "color" && l.verb != "shape"])
     let once: Vec<str> = []
     // Copies repeat their lines, and so their faults.
     for e in b.errors { if !once.contains(e) { once.push(e.clone()) } }
@@ -49,11 +54,13 @@ pub fn paint(r: model.Recipe, settings: str) -> Drawing fails { model.Bad } {
     let out = Drawing { name: b.name.clone(), pictures: [], notes: [] }
     let spent = b.pixels_painted()?
     for i in 0..b.pages.len() { out.pictures.push(b.page(i, mut spent)?) }
+    if b.art is .Some(a) { for t in a.worries() { b.note(0, 5, t) } }
     out.notes = b.notes.clone()
+    out.art = std.mem.take(mut b.art)
     out
 }
 /// Params, palette and shapes come first, wherever they stand, so that the whole recipe sees them. Then the line `picture`.
-fn Builder.prepare(mut b: Builder, r: model.Recipe, settings: str) fails { model.Bad } {
+fn Builder.prepare(mut b: Builder, r: model.Recipe, settings: str, choice: style.Choice) fails { model.Bad } {
     let given: Vec<model.Arg> = []
     if !settings.trim().is_empty() {
         let said = model.parse_with("param ${settings.replace("\n", " ")}", language()) catch { model.Bad { text } => fail model.Bad { text: "the settings `${model.brief(settings)}` cannot be read: ${text.replace("line 1: ", "")}" } }
@@ -67,7 +74,9 @@ fn Builder.prepare(mut b: Builder, r: model.Recipe, settings: str) fails { model
         if l.verb == "color" && l.args.len() != 1 { fail model.fault(l.no, "write `color NAME = VALUE`, such as `color ruby = #c01830`") }
         known.push(name)
     } } }
-    for first in [true, false] { for l in r.lines { if l.verb == if first { "param" } else { "color" } { for a in l.args {
+    for first in [true, false] {
+        if !first { b.choose(r, choice)? }
+        for l in r.lines { if l.verb == if first { "param" } else { "color" } { for a in l.args {
         let name = if first { a.key.clone() } else { l.name.clone() }
         let v = b.eval(a.value, l.no)?
         for i in 0..given.len() { if given[i].key == name {
@@ -103,6 +112,7 @@ fn Builder.prepare(mut b: Builder, r: model.Recipe, settings: str) fails { model
         let g = b.canvas(mut a, b.base, l.name)?
         a.finish()?
         b.scale = g.scale()
+        b.view = g.view
         if ink is .Some(v) {
             // Larger than the view, for sizes of another shape.
             let (w, h) = (g.w / b.scale, g.h / b.scale)
@@ -144,7 +154,8 @@ fn Builder.pixels_painted(b: Builder) -> u64 fails { model.Bad } {
             let q = s.loops.box()
             let w = std.f64.min((q[2] - cx) * k, g.w * 0.5) - std.f64.max((q[0] - cx) * k, -g.w * 0.5)
             let h = std.f64.min((q[3] - cy) * k, g.h * 0.5) - std.f64.max((q[1] - cy) * k, -g.h * 0.5)
-            if w > 0.0 && h > 0.0 { sum += w * h * (1.0 + s.masks.len().to_f64()) }
+            // A style paints each shape a few times over.
+            if w > 0.0 && h > 0.0 { sum += w * h * ((if b.art is .Some(_) { 5.0 } else { 1.0 }) + s.masks.len().to_f64()) }
             if sum > MAX_WORK.to_f64() { fail over(s.no) }
         }
     }
@@ -165,93 +176,128 @@ fn Ink.table(k: Ink, opacity: f32) -> Vec<[f32; 4]> {
     }
     out
 }
+/// One picture while it is painted.
+struct Brush {
+    g: Page
+    w: i64
+    h: i64
+    /// Pixels of a unit, and the middle of the view.
+    k: f64
+    cx: f64
+    cy: f64
+    /// Premultiplied colours.
+    px: Vec<f32>
+    line: Line
+    cover: Vec<i32>
+    part: Vec<i32>
+    /// Masks that are ready for this picture, by their number.
+    ready: std.Map<u32, u64>
+    scans: Vec<Scan> = []
+    spent: u64
+    drawn: bool = false
+}
+/// A shape of a picture, to be read row by row from the top.
+struct Reading { i: u64, s: Scan, use: Vec<u64>, box: [i64; 4] }
+
+/// Nothing when the shape is not seen at all.
+fn Builder.begin(mut b: Builder, mut p: Brush, i: u64) -> Option<Reading> fails { model.Bad } {
+    let no = b.shapes[i].no
+    let s = p.g.scan(no, b.shapes[i].loops, b.shapes[i].holes, mut p.spent)?
+    if b.shapes[i].text {
+        let q = b.shapes[i].loops.box()
+        let v = p.g.view
+        let out = std.f64.max(std.f64.max(v[0] - q[0], q[2] - v[0] - v[2]), std.f64.max(v[1] - q[1], q[3] - v[1] - v[3]))
+        if b.shapes[i].loops.pts.len() > 0 && out * p.k > 1.0 { b.note(no, 2, "this text reaches ${digits(std.f64.round(out * 10.0) / 10.0)} units beyond the picture; make it smaller with fit=WIDTH, or break its lines with wrap=WIDTH") }
+    }
+    let box = s.box
+    let use: Vec<u64> = []
+    for m in b.shapes[i].masks {
+        let j = if p.ready.lookup(m) is .Some(j) { j } else {
+            let q = b.areas[m.to_u64()]
+            p.scans.push(p.g.scan(no, q.loops, q.holes, mut p.spent)?)
+            p.ready.insert(m, p.scans.len() - 1)
+            p.scans.len() - 1
+        }
+        p.scans[j].again()
+        use.push(j)
+        p.spent += p.scans[j].cost(p.h) * 6
+        if b.areas[m.to_u64()].out { continue }
+        let c = p.scans[j].box
+        box = [std.num.max(box[0], c[0]), std.num.max(box[1], c[1]), std.num.min(box[2], c[2]), std.num.min(box[3], c[3])]
+    }
+    if box[2] <= box[0] || box[3] <= box[1] {
+        if b.shapes[i].loops.count() > 2 { b.note(no, 3, "this shape lies outside of the picture or of its clip and is not seen") }
+        return .None
+    }
+    p.drawn = true
+    if p.spent > MAX_WORK { fail over(no) }
+    .Some(Reading { i, s, use, box })
+}
+/// Puts what the shape covers of row `y`, less its masks, into `p.cover`.
+fn Builder.row(b: Builder, mut p: Brush, mut r: Reading, y: i64) {
+    r.s.row(y, p.w, p.h, mut p.line, mut p.cover)
+    for q in 0..r.use.len() {
+        p.scans[r.use[q]].row(y, p.w, p.h, mut p.line, mut p.part)
+        let out = b.areas[b.shapes[r.i].masks[q].to_u64()].out
+        for x in r.box[0].to_u64()..r.box[2].to_u64() {
+            let c = if out { FULL - p.part[x] } else { p.part[x] }
+            p.cover[x] = if c == FULL { p.cover[x] } else if c == 0 { 0 } else { (p.cover[x].to_i64() * c.to_i64() / FULL.to_i64()).to_i32() }
+        }
+    }
+}
+/// Paints row `y` as far as `p.cover` says.
+fn Brush.paint(mut p: Brush, ink: Ink, table: [[f32; 4]], box: [i64; 4], y: i64) {
+    let (w, h, k) = (p.w, p.h, p.k)
+    // Places count from the middle of the picture, as everywhere.
+    let v = ((y * 2 + 1 - h).to_f64() * 0.5) / k + p.cy - ink.y
+    for x in box[0]..box[2] {
+        let c = p.cover[x.to_u64()]
+        if c == 0 { continue }
+        let color = table[0]
+        if ink.kind > 0 {
+            let u = ((x * 2 + 1 - w).to_f64() * 0.5) / k + p.cx - ink.x
+            let t = ink.m.a * u + ink.m.c * v
+            if ink.kind == 1 { t += 0.5 } else { t = std.f64.hypot(t, ink.m.b * u + ink.m.d * v) }
+            // The odd half keeps round numbers away from the point where rounding turns.
+            color = table[(std.f64.clamp(t, 0.0, 1.0) * 1024.0 + 0.4998).floor().to_u64()]
+        }
+        let o = ((y * w + x) * 4).to_u64()
+        if c == FULL && color[3] == 1.0 {
+            for q in 0..4u64 { p.px[o + q] = color[q] }
+            continue
+        }
+        let f = c.to_f32() / FULL.to_f32()
+        let rest = 1.0 - color[3] * f
+        for q in 0..4u64 { p.px[o + q] = color[q] * f + p.px[o + q] * rest }
+    }
+}
 /// Paints one picture.
 fn Builder.page(mut b: Builder, at: u64, mut spent: u64) -> Picture fails { model.Bad } {
     let g = std.mem.replace(mut b.pages[at], Page { name: "", no: 0, w: 1.0, h: 1.0, view: [0.0, 0.0, 1.0, 1.0], pivot: [0.0, 0.0], shapes: [] })
     let (w, h) = (g.w.to_i64(), g.h.to_i64())
     let k = g.scale()
     let (cx, cy) = (g.view[0] + g.view[2] * 0.5, g.view[1] + g.view[3] * 0.5)
-    let px: Vec<f32> = Vec.filled((w * h * 4).to_u64(), 0.0f32)
-    let (line, cover, part) = (Line.new(w), Vec.filled(w.to_u64() + 2, 0i32), Vec.filled(w.to_u64() + 2, 0i32))
-    // Masks that are ready for this picture, by their number.
-    let ready: std.Map<u32, u64> = std.Map.new()
-    let scans: Vec<Scan> = []
-    let drawn = false
-    for n in g.shapes {
-        let i = n.to_u64()
-        let no = b.shapes[i].no
-        let s = g.scan(no, b.shapes[i].loops, b.shapes[i].holes, mut spent)?
-        if b.shapes[i].text {
-            let q = b.shapes[i].loops.box()
-            let out = std.f64.max(std.f64.max(g.view[0] - q[0], q[2] - g.view[0] - g.view[2]), std.f64.max(g.view[1] - q[1], q[3] - g.view[1] - g.view[3]))
-            if b.shapes[i].loops.pts.len() > 0 && out * k > 1.0 { b.note(no, 2, "this text reaches ${digits(std.f64.round(out * 10.0) / 10.0)} units beyond the picture; make it smaller with fit=WIDTH, or break its lines with wrap=WIDTH") }
-        }
-        let box = s.box
-        let use: Vec<u64> = []
-        for m in b.shapes[i].masks {
-            let j = if ready.lookup(m) is .Some(j) { j } else {
-                let q = b.areas[m.to_u64()]
-                scans.push(g.scan(no, q.loops, q.holes, mut spent)?)
-                ready.insert(m, scans.len() - 1)
-                scans.len() - 1
-            }
-            scans[j].again()
-            use.push(j)
-            spent += scans[j].cost(h) * 6
-            if b.areas[m.to_u64()].out { continue }
-            let c = scans[j].box
-            box = [std.num.max(box[0], c[0]), std.num.max(box[1], c[1]), std.num.min(box[2], c[2]), std.num.min(box[3], c[3])]
-        }
-        if box[2] <= box[0] || box[3] <= box[1] {
-            if b.shapes[i].loops.count() > 2 { b.note(no, 3, "this shape lies outside of the picture or of its clip and is not seen") }
-            continue
-        }
-        drawn = true
-        if spent > MAX_WORK { fail over(no) }
-        let ink = b.shapes[i].ink
-        let table = ink.table(b.shapes[i].opacity)
-        for y in box[1]..box[3] {
-            s.row(y, w, h, mut line, mut cover)
-            for q in 0..use.len() {
-                scans[use[q]].row(y, w, h, mut line, mut part)
-                let out = b.areas[b.shapes[i].masks[q].to_u64()].out
-                for x in box[0].to_u64()..box[2].to_u64() {
-                    let c = if out { FULL - part[x] } else { part[x] }
-                    cover[x] = if c == FULL { cover[x] } else if c == 0 { 0 } else { (cover[x].to_i64() * c.to_i64() / FULL.to_i64()).to_i32() }
-                }
-            }
-            // Places count from the middle of the picture, as everywhere.
-            let v = ((y * 2 + 1 - h).to_f64() * 0.5) / k + cy - ink.y
-            for x in box[0]..box[2] {
-                let c = cover[x.to_u64()]
-                if c == 0 { continue }
-                let color = table[0]
-                if ink.kind > 0 {
-                    let u = ((x * 2 + 1 - w).to_f64() * 0.5) / k + cx - ink.x
-                    let t = ink.m.a * u + ink.m.c * v
-                    if ink.kind == 1 { t += 0.5 } else { t = std.f64.hypot(t, ink.m.b * u + ink.m.d * v) }
-                    // The odd half keeps round numbers away from the point where rounding turns.
-                    color = table[(std.f64.clamp(t, 0.0, 1.0) * 1024.0 + 0.4998).floor().to_u64()]
-                }
-                let o = ((y * w + x) * 4).to_u64()
-                if c == FULL && color[3] == 1.0 {
-                    for q in 0..4u64 { px[o + q] = color[q] }
-                    continue
-                }
-                let f = c.to_f32() / FULL.to_f32()
-                let rest = 1.0 - color[3] * f
-                for q in 0..4u64 { px[o + q] = color[q] * f + px[o + q] * rest }
+    let all = g.shapes.clone()
+    let p = Brush { g, w, h, k, cx, cy, px: Vec.filled((w * h * 4).to_u64(), 0.0f32), line: Line.new(w), cover: Vec.filled(w.to_u64() + 2, 0i32), part: Vec.filled(w.to_u64() + 2, 0i32), ready: std.Map.new(), spent }
+    if b.art is .Some(_) { b.dressed(mut p, all)? } else {
+        for n in all {
+            let .Some(r) = b.begin(mut p, n.to_u64())? else { continue }
+            let table = b.shapes[r.i].ink.table(b.shapes[r.i].opacity)
+            for y in r.box[1]..r.box[3] {
+                b.row(mut p, mut r, y)
+                p.paint(b.shapes[r.i].ink, table, r.box, y)
             }
         }
     }
-    if !drawn { b.note(g.no, 4, "nothing is seen in the picture `${model.brief(g.name)}`") }
-    let out: Vec<u8> = Vec.filled(px.len(), 0u8)
-    for i in 0..px.len() / 4 {
-        let a = px[i * 4 + 3]
+    spent = p.spent
+    if !p.drawn { b.note(p.g.no, 4, "nothing is seen in the picture `${model.brief(p.g.name)}`") }
+    let out: Vec<u8> = Vec.filled(p.px.len(), 0u8)
+    for i in 0..p.px.len() / 4 {
+        let a = p.px[i * 4 + 3]
         let alpha = (std.f32.clamp(a, 0.0, 1.0) * 255.0 + 0.5).to_u8()
         if alpha == 0 { continue }
-        for q in 0..3u64 { out[i * 4 + q] = (std.f32.clamp(px[i * 4 + q] / a, 0.0, 1.0) * 255.0 + 0.5).to_u8() }
+        for q in 0..3u64 { out[i * 4 + q] = (std.f32.clamp(p.px[i * 4 + q] / a, 0.0, 1.0) * 255.0 + 0.5).to_u8() }
         out[i * 4 + 3] = alpha
     }
-    Picture { name: g.name.clone(), w: w.to_i32(), h: h.to_i32(), px: out, pivot_x: (w.to_f64() * 0.5 + (g.pivot[0] - cx) * k).to_f32(), pivot_y: (h.to_f64() * 0.5 + (g.pivot[1] - cy) * k).to_f32() }
+    Picture { name: p.g.name.clone(), w: w.to_i32(), h: h.to_i32(), px: out, pivot_x: (w.to_f64() * 0.5 + (p.g.pivot[0] - cx) * k).to_f32(), pivot_y: (h.to_f64() * 0.5 + (p.g.pivot[1] - cy) * k).to_f32() }
 }
