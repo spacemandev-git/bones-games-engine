@@ -1,6 +1,6 @@
 // Finds Chromium and starts it without a window and with WebGPU, for every tool that needs a browser.
 import { readdirSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'; import { join } from 'node:path'; import { homedir, tmpdir } from 'node:os'
-import { chromium } from 'playwright-core'
+import { chromium, firefox, webkit } from 'playwright-core'
 const mac = process.platform === 'darwin', win = process.platform === 'win32', cache = process.env.PLAYWRIGHT_BROWSERS_PATH || join(homedir(), mac ? 'Library/Caches/ms-playwright' : '.cache/ms-playwright')
 const places = ['chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing', 'chrome-mac/Chromium.app/Contents/MacOS/Chromium', 'chrome-linux/chrome', 'chrome-linux64/chrome', 'chrome-linux-arm64/chrome']
 // Windows: Edge is always there. Direct3D 12 needs no flags; those for Vulkan leave WebGPU without an adapter. The profile is a new folder in TEMP.
@@ -19,9 +19,12 @@ const calm = dir => { if (win && !existsSync(join(dir, 'Local State'))) { mkdirS
   writeFileSync(join(dir, 'Local State'), JSON.stringify({ password_manager: { os_password_blank: false, os_password_last_changed: String((Date.now() + 11644473600000) * 1000) } })) } return dir }  // microseconds since 1601
 /** A new one in TEMP, gone when this program ends. */
 export const profile = () => { const dir = mkdtempSync(join(tmpdir(), 'bones-browser-')); process.on('exit', () => { try { rmSync(dir, { recursive: true, force: true, maxRetries: 5 }) } catch { /* the browser still holds it */ } }); return calm(dir) }
+/** BROWSER=webkit or firefox: Playwright's build of that engine instead of Chromium, for tools that ask nothing of Chromium alone. */
+export const ENGINE = process.env.BROWSER || 'chromium'
 /** `more` goes to Chromium as it is, `headed` opens a window. With `old` a browser for pages that use WebGL2 instead of WebGPU: through Vulkan, Chromium without a window loses WebGL after half a second.
  *  `home` is a folder in which the browser and the graphics driver keep what they stored, for a second visit; then a context comes back. */
 export async function launch(old = false, more = [], headed = false, home = '') {
+  if (ENGINE !== 'chromium') { const e = { firefox, webkit }[ENGINE], how = { headless: !headed }; return home ? e.launchPersistentContext(join(home, 'profile'), { ...how, viewport: { width: 1280, height: 800 } }) : e.launch(how) }
   const hidden = headed ? [] : ['--headless=new']
   const exe = process.env.CHROME || (existsSync(cache) ? readdirSync(cache) : []).filter(d => /^chromium-\d+$/.test(d)).sort().reverse().flatMap(d => places.map(p => join(cache, d, p))).find(existsSync) || edge
   if (!exe) { console.error(`no Chromium in ${cache}. Do: npx playwright-core install chromium, or set CHROME to a browser with WebGPU`); process.exit(1) }
