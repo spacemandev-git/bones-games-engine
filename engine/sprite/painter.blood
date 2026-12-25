@@ -83,6 +83,32 @@ struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f, @location(1) lig
   return vec4f(mix(t.rgb, vec3f(1.0), o.more.y) * light * t.a, t.a);
 }
 """
+/// The glow: what is brighter than white, made smaller three times and larger again. Every step looks at the picture before it.
+const GLOW: str = """
+fn less(uv: vec2f) -> vec3f { let c = min(s(uv), vec3f(8.0)); let m = max(c.r, max(c.g, c.b)); return c * max(m - 0.9, 0.0) / max(m, 1e-3); }
+fn first_at(uv: vec2f) -> vec4f { let e = 0.75 * view.field.w / vec2f(textureDimensions(src));
+  return vec4f((less(uv + e) + less(uv - e) + less(uv + vec2f(e.x, -e.y)) + less(uv - vec2f(e.x, -e.y))) * 0.25, 1.0); }
+fn down_at(uv: vec2f) -> vec4f { let e = 1.0 / vec2f(textureDimensions(src));
+  return vec4f((s(uv) * 4.0 + s(uv + e) + s(uv - e) + s(uv + vec2f(e.x, -e.y)) + s(uv - vec2f(e.x, -e.y))) / 8.0, 1.0); }
+fn up_at(uv: vec2f) -> vec4f { let e = 0.5 / vec2f(textureDimensions(src));
+  let a = s(uv + vec2f(-2.0 * e.x, 0.0)) + s(uv + vec2f(2.0 * e.x, 0.0)) + s(uv + vec2f(0.0, -2.0 * e.y)) + s(uv + vec2f(0.0, 2.0 * e.y));
+  return vec4f((a + 2.0 * (s(uv + e) + s(uv - e) + s(uv + vec2f(e.x, -e.y)) + s(uv - vec2f(e.x, -e.y)))) / 12.0, 1.0); }
+"""
+// Seven small passes cost more to begin and end than their pixels do, so they are one compute pass where there are any.
+const GLOW_COMPUTED: str = """
+@group(0) @binding(2) var src: texture_2d<f32>;
+@group(0) @binding(3) var into: texture_storage_2d<rgba16float, write>;
+fn s(uv: vec2f) -> vec3f { return textureSampleLevel(src, smooth_, uv, 0.0).rgb; }
+fn place(id: vec3u) -> vec2f { return (vec2f(id.xy) + 0.5) / vec2f(textureDimensions(into)); }
+@compute @workgroup_size(8, 8) fn first(@builtin(global_invocation_id) id: vec3u) { textureStore(into, id.xy, first_at(place(id))); }
+@compute @workgroup_size(8, 8) fn down(@builtin(global_invocation_id) id: vec3u) { textureStore(into, id.xy, down_at(place(id))); }
+@compute @workgroup_size(8, 8) fn up(@builtin(global_invocation_id) id: vec3u) { textureStore(into, id.xy, up_at(place(id))); }
+"""
+const GLOW_DRAWN: str = """
+@fragment fn first(o: O) -> @location(0) vec4f { return first_at(o.uv); }
+@fragment fn down(o: O) -> @location(0) vec4f { return down_at(o.uv); }
+@fragment fn up(o: O) -> @location(0) vec4f { return up_at(o.uv); }
+"""
 const FINISH: str = """
 @group(0) @binding(2) var src: texture_2d<f32>;
 @group(0) @binding(3) var glow: texture_2d<f32>;
@@ -90,14 +116,6 @@ const FINISH: str = """
 struct O { @builtin(position) p: vec4f, @location(0) uv: vec2f };
 @vertex fn vs(@builtin(vertex_index) i: u32) -> O { let q = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); return O(vec4f(q.x * 2.0 - 1.0, 1.0 - q.y * 2.0, 0.0, 1.0), q); }
 fn s(uv: vec2f) -> vec3f { return textureSampleLevel(src, smooth_, uv, 0.0).rgb; }
-fn less(uv: vec2f) -> vec3f { let c = min(s(uv), vec3f(8.0)); let m = max(c.r, max(c.g, c.b)); return c * max(m - 0.9, 0.0) / max(m, 1e-3); }
-@fragment fn first(o: O) -> @location(0) vec4f { let e = 0.75 * view.field.w / vec2f(textureDimensions(src));
-  return vec4f((less(o.uv + e) + less(o.uv - e) + less(o.uv + vec2f(e.x, -e.y)) + less(o.uv - vec2f(e.x, -e.y))) * 0.25, 1.0); }
-@fragment fn down(o: O) -> @location(0) vec4f { let e = 1.0 / vec2f(textureDimensions(src));
-  return vec4f((s(o.uv) * 4.0 + s(o.uv + e) + s(o.uv - e) + s(o.uv + vec2f(e.x, -e.y)) + s(o.uv - vec2f(e.x, -e.y))) / 8.0, 1.0); }
-@fragment fn up(o: O) -> @location(0) vec4f { let e = 0.5 / vec2f(textureDimensions(src));
-  let a = s(o.uv + vec2f(-2.0 * e.x, 0.0)) + s(o.uv + vec2f(2.0 * e.x, 0.0)) + s(o.uv + vec2f(0.0, -2.0 * e.y)) + s(o.uv + vec2f(0.0, 2.0 * e.y));
-  return vec4f((a + 2.0 * (s(o.uv + e) + s(o.uv - e) + s(o.uv + vec2f(e.x, -e.y)) + s(o.uv - vec2f(e.x, -e.y)))) / 12.0, 1.0); }
 // The air shows only the colour of lamps, not the grey of the sky. Colours stay as drawn up to 0.8; what is brighter bends softly towards white.
 fn bend(x: vec3f) -> vec3f { return select(1.0 - 0.2 * exp((0.8 - x) / 0.2), x, x < vec3f(0.8)); }
 @fragment fn show(o: O) -> @location(0) vec4f {
@@ -113,7 +131,7 @@ fn bend(x: vec3f) -> vec3f { return select(1.0 - 0.2 * exp((0.8 - x) / 0.2), x, 
 
 /// Every shader text of this package with its entry points, for tools that read shaders.
 pub fn shaders() -> Vec<(str, Vec<str>)> {
-    [("$COMMON$LIGHTS", ["sky_vs", "sky_fs", "vs", "fs"]), ("$COMMON$SPRITES", ["vs", "fs"]), ("$COMMON$FINISH", ["vs", "first", "down", "up", "show"])]
+    [("$COMMON$LIGHTS", ["sky_vs", "sky_fs", "vs", "fs"]), ("$COMMON$SPRITES", ["vs", "fs"]), ("$COMMON$FINISH$GLOW$GLOW_DRAWN", ["vs", "first", "down", "up", "show"]), ("$COMMON$GLOW_COMPUTED$GLOW", ["first", "down", "up"])]
 }
 
 /// A still on the graphics card: its mark, and where its first sprite is.
@@ -142,6 +160,7 @@ pub struct Painter {
     light_layout: rhi.Layout
     sprite_layout: rhi.Layout
     finish_layout: rhi.Layout
+    glow_layout: rhi.Layout
     sky_pipe: rhi.Pipeline
     lamp_pipe: rhi.Pipeline
     sprite_pipe: rhi.Pipeline
@@ -153,6 +172,9 @@ pub struct Painter {
     sprite_group: rhi.Group = rhi.Group {}
     /// Reads the scene, then each level; the last one is for `show`.
     reads: Vec<rhi.Group> = []
+    /// The steps of the glow in their order, where the graphics card computes: what each reads and writes.
+    steps: Vec<rhi.Group> = []
+    computes: bool
     w: u32 = 0
     h: u32 = 0
     pixel: bool = true
@@ -169,6 +191,10 @@ const LAMPS: u64 = 256
 const BLOOMS: u64 = 4
 fn target(w: u32, h: u32, f: rhi.Format) -> rhi.TextureDesc { rhi.TextureDesc { w, h, format: f, usage: rhi.TEX_BIND | rhi.TEX_RENDER } }
 fn paged(n: u32) -> rhi.Texture needs { rhi.Host } { rhi.texture(rhi.TextureDesc { w: SHEET, h: SHEET, layers: n, format: rhi.Format.RGBA8_SRGB, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST }) }
+fn glow_step(computes: bool, s: rhi.Shader, layout: rhi.Layout, entry: str) -> rhi.Pipeline needs { rhi.Host } {
+    if computes { return rhi.compute(s, entry, [layout]) }
+    rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, fs_entry: entry.clone(), cull: .None, layouts: [layout], targets: [rhi.Target { format: rhi.Format.RGBA16F }] })
+}
 pub fn Painter.new() -> Painter needs { rhi.Host } {
     let f = rhi.FRAGMENT
     let both = rhi.VERTEX | f
@@ -178,7 +204,10 @@ pub fn Painter.new() -> Painter needs { rhi.Host } {
     let finish_layout = rhi.layout([rhi.Slot.uniform(0, both), rhi.Slot.sampler(1, f), rhi.Slot.texture(2, f, .D2), rhi.Slot.texture(3, f, .D2), rhi.Slot.texture(4, f, .D2)])
     let l = rhi.shader("$COMMON$LIGHTS")
     let s = rhi.shader("$COMMON$SPRITES")
-    let e = rhi.shader("$COMMON$FINISH")
+    let computes = rhi.caps().compute
+    let e = rhi.shader(if computes { "$COMMON$FINISH" } else { "$COMMON$FINISH$GLOW$GLOW_DRAWN" })
+    let g = if computes { rhi.shader("$COMMON$GLOW_COMPUTED$GLOW") } else { e }
+    let glow_layout = if computes { rhi.layout([rhi.Slot.uniform(0, rhi.COMPUTE), rhi.Slot.sampler(1, rhi.COMPUTE), rhi.Slot.texture(2, rhi.COMPUTE, .D2), rhi.Slot.image_write(3, rhi.COMPUTE, .D2, hdr)]) } else { finish_layout }
     let field = rhi.texture(rhi.TextureDesc { w: 1, h: 1, format: rhi.Format.RG8, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
     rhi.write_texture(field, rhi.Region { w: 1, h: 1 }, 2, [255u8, 255])
     let sheet = paged(1)
@@ -194,12 +223,14 @@ pub fn Painter.new() -> Painter needs { rhi.Host } {
         light_layout
         sprite_layout
         finish_layout
+        glow_layout
+        computes
         sky_pipe: rhi.pipeline(rhi.PipelineDesc { vs: l, fs: l, vs_entry: "sky_vs", fs_entry: "sky_fs", cull: .None, layouts: [light_layout], targets: [rhi.Target { format: hdr }] })
         lamp_pipe: rhi.pipeline(rhi.PipelineDesc { vs: l, fs: l, cull: .None, layouts: [light_layout], targets: [rhi.Target { format: hdr, blend: .Additive }] })
         sprite_pipe: rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, cull: .None, layouts: [sprite_layout], targets: [rhi.Target { format: hdr, blend: .Premul }] })
-        first: rhi.pipeline(rhi.PipelineDesc { vs: e, fs: e, fs_entry: "first", cull: .None, layouts: [finish_layout], targets: [rhi.Target { format: hdr }] })
-        down: rhi.pipeline(rhi.PipelineDesc { vs: e, fs: e, fs_entry: "down", cull: .None, layouts: [finish_layout], targets: [rhi.Target { format: hdr }] })
-        up: rhi.pipeline(rhi.PipelineDesc { vs: e, fs: e, fs_entry: "up", cull: .None, layouts: [finish_layout], targets: [rhi.Target { format: hdr }] })
+        first: glow_step(computes, g, glow_layout, "first")
+        down: glow_step(computes, g, glow_layout, "down")
+        up: glow_step(computes, g, glow_layout, "up")
         show: rhi.pipeline(rhi.PipelineDesc { vs: e, fs: e, fs_entry: "show", cull: .None, layouts: [finish_layout], targets: [rhi.Target { format: rhi.Format.BGRA8 }] })
     }
 }
@@ -230,7 +261,8 @@ fn Painter.resize(mut p: Painter, w: u32, h: u32, pixel: bool, fine: u32) needs 
     // Light changes slowly: a quarter of the size is enough for smooth art.
     let k: u32 = if pixel { fine } else { 4 }
     p.lit = rhi.texture(target((w + k - 1) / k, (h + k - 1) / k, rhi.Format.RGBA16F))
-    p.levels = [rhi.texture(target(std.num.max(w / fine >> i.to_u32() + 1, 1), std.num.max(h / fine >> i.to_u32() + 1, 1), rhi.Format.RGBA16F)) for i in 0..BLOOMS]
+    let more = if p.computes { rhi.TEX_STORAGE } else { 0 }
+    p.levels = [rhi.texture(rhi.TextureDesc { usage: rhi.TEX_BIND | rhi.TEX_RENDER | more, ..target(std.num.max(w / fine >> i.to_u32() + 1, 1), std.num.max(h / fine >> i.to_u32() + 1, 1), rhi.Format.RGBA16F) }) for i in 0..BLOOMS]
     p.stale = true
 }
 fn Painter.bind(mut p: Painter) needs { rhi.Host } {
@@ -238,6 +270,7 @@ fn Painter.bind(mut p: Painter) needs { rhi.Host } {
         rhi.destroy_group(p.light_group)
         rhi.destroy_group(p.sprite_group)
         for g in p.reads { rhi.destroy_group(g) }
+        for g in p.steps { rhi.destroy_group(g) }
     }
     p.light_group = rhi.group(p.light_layout, [rhi.Bind.buffer(0, p.uni), rhi.Bind.sampler(1, p.smooth), rhi.Bind.texture(2, p.field), rhi.Bind.buffer(3, p.lamps)])
     p.sprite_group = rhi.group(p.sprite_layout, [rhi.Bind.buffer(0, p.uni), rhi.Bind.sampler(1, p.smooth), rhi.Bind.view(2, p.pages), rhi.Bind.buffer(3, p.items), rhi.Bind.texture(4, p.lit), rhi.Bind.sampler(5, if p.pixel { p.nearest } else { p.smooth })])
@@ -248,8 +281,21 @@ fn Painter.bind(mut p: Painter) needs { rhi.Host } {
         let glow = if i == BLOOMS + 1 { p.levels[0] } else { src }
         p.reads.push(rhi.group(p.finish_layout, [rhi.Bind.buffer(0, p.uni), rhi.Bind.sampler(1, p.smooth), rhi.Bind.texture(2, src), rhi.Bind.texture(3, glow), rhi.Bind.texture(4, p.lit)]))
     }
+    p.steps = []
+    if p.computes {
+        for i in 0..BLOOMS * 2 - 1 {
+            let (from, to) = p.step(i)
+            p.steps.push(rhi.group(p.glow_layout, [rhi.Bind.buffer(0, p.uni), rhi.Bind.sampler(1, p.smooth), rhi.Bind.texture(2, from), rhi.Bind.texture(3, to)]))
+        }
+    }
     p.stale = false
 }
+/// What step `i` of the glow reads and what it writes: the scene into the first level, down to the last, and up again.
+fn Painter.step(p: Painter, i: u64) -> (rhi.Texture, rhi.Texture) {
+    if i == 0 { return (p.scene, p.levels[0]) }
+    if i < BLOOMS { (p.levels[i - 1], p.levels[i]) } else { (p.levels[BLOOMS * 2 - 1 - i], p.levels[BLOOMS * 2 - 2 - i]) }
+}
+
 fn decode(x: f32) -> f32 { if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).pow(2.4) } }
 fn into_linear(c: ui.Color) -> (f32, f32, f32) { (decode(c.r), decode(c.g), decode(c.b)) }
 /// Where a still lies on the card.
@@ -378,20 +424,32 @@ pub fn Painter.draw(mut p: Painter, mut b: Batch, sky: Sky, mut cmd: rhi.Cmd) ne
         for (from, n) in pieces { cmd.draw_range(6, n.to_u32(), 0, from.to_u32()) }
     }
     cmd.end()
-    for i in 0..BLOOMS { p.pass(mut cmd, p.levels[i], if i == 0 { p.first } else { p.down }, i) }
-    for k in 1..BLOOMS { p.pass(mut cmd, p.levels[BLOOMS - 1 - k], p.up, BLOOMS - k + 1) }
+    if sky.bloom > 0.0 { p.glow(mut cmd) }
     cmd.render([rhi.Color { view: rhi.SCREEN_VIEW, clear: black }], .None, 0)
     cmd.pipeline(p.show)
     cmd.group(0, p.reads[BLOOMS + 1])
     cmd.draw(3, 1)
     cmd.end()
 }
-fn Painter.pass(p: Painter, mut cmd: rhi.Cmd, to: rhi.Texture, pipe: rhi.Pipeline, from: u64) {
-    cmd.render([rhi.Color { view: to.view(), clear: .Some((0.0, 0.0, 0.0, 1.0)) }], .None, 0)
-    cmd.pipeline(pipe)
-    cmd.group(0, p.reads[from])
-    cmd.draw(3, 1)
-    cmd.end()
+/// Fills the first level with the glow of the scene.
+fn Painter.glow(p: Painter, mut cmd: rhi.Cmd) {
+    if p.computes { cmd.compute(0) }
+    for i in 0..BLOOMS * 2 - 1 {
+        let pipe = if i == 0 { p.first } else if i < BLOOMS { p.down } else { p.up }
+        if p.computes {
+            cmd.pipeline(pipe)
+            cmd.group(0, p.steps[i])
+            let k = if i < BLOOMS { i } else { BLOOMS * 2 - 2 - i }
+            cmd.dispatch((p.w / p.fine >> k.to_u32() + 4) + 1, (p.h / p.fine >> k.to_u32() + 4) + 1, 1)
+        } else {
+            cmd.render([rhi.Color { view: p.step(i).1.view(), clear: .Some((0.0, 0.0, 0.0, 1.0)) }], .None, 0)
+            cmd.pipeline(pipe)
+            cmd.group(0, p.reads[if i < BLOOMS { i } else { BLOOMS * 2 - i }])
+            cmd.draw(3, 1)
+            cmd.end()
+        }
+    }
+    if p.computes { cmd.end() }
 }
 /// How many sprites lie on the card for more than one frame.
 pub fn Painter.stays(p: Painter) -> u64 { p.full }
