@@ -24,7 +24,7 @@ group face ruby
 ```sh
 tools/bones sprite draw seven.draw                                      # a preview to look at, and notes on what is surely not meant
 tools/bones sprite draw seven.draw --with "rank=8 ruby=#1040a0 size=1000" --save games/NAME/assets/card.png
-tools/bones sprite guide                                                # the language: recipes shapes looks text place frames variants example
+tools/bones sprite guide                                                # the language: recipes use shapes looks text place frames variants example
 ```
 In another look: `--style comic-ink`, or `style art=comic-ink` as a line of the recipe. Then outline, shadow, facets, dots and grain come from the [style](../style/README.md), and `paper`, `ink`, `main` and the other roles are its colours. `art=none` on a shape or group keeps that part as it is.
 
@@ -46,6 +46,12 @@ batch.put(sprite.Sprite { x, y, ..sprite.Actor.new("hearts-7").sprite(shelf.look
 tools/bones sprite draw card.draw --variants cards.txt --with "size=300" --save games/NAME/assets/cards.png
 ```
 All come into one static sheet, each under the name of its variant; a recipe with frames gives VARIANT-FRAME, such as `gold-7-front`. `--with` holds for all, and a variant's own settings win. A wrong line stops all, with its number and its name. `tools/bones sprite guide variants` says how a list is written; [`bones model`](../model/README.md) reads the same lists.
+
+**Shared parts**: `use parts/frame.draw` takes the shapes, params and colours of another recipe, and its other parts as one shape, `back: frame title="Lion"`. So a frame for a hundred cards is written once. `tools/bones sprite guide use` tells how. This package opens no files; whoever draws hands them over:
+```blood
+let files = model.collect("cards/lion.draw", draw.language()) { name => read_text(name) }   // your |str| -> Option<str>
+let d = draw.paint(draw.read_files("cards/lion.draw", files)?, "size=256")?
+```
 
 In code:
 ```blood

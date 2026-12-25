@@ -26,9 +26,12 @@ pub struct Drawing {
 /// Work before a recipe is refused, about one for each pixel that is painted and six for each crossing: about ten seconds.
 const MAX_WORK: u64 = 3000000000
 
-fn language() -> model.Words { model.Words { verbs: VERBS.clone(), named: "let color picture shape group repeat row grid", blocks: "group frame clip repeat row grid ring mirror if else shape", sample: "rect (20,10)", shapes: "rect, circle or path" } }
+/// The words of drawings, for `model.collect` and `model.wants`: they read a recipe with the files that it uses.
+pub fn language() -> model.Words { model.Words { verbs: VERBS.clone(), named: "let color picture shape group repeat row grid", blocks: "group frame clip repeat row grid ring mirror if else shape", sample: "rect (20,10)", shapes: "rect, circle or path", ending: ".draw", home: "", taken: SHAPES.clone(), sets: "let color" } }
 /// Reads a recipe without running it. All mistakes of its form come back at once, each with its line.
-pub fn read(text: str) -> model.Recipe fails { model.Bad } { model.parse_with(text, language())? }
+pub fn read(text: str) -> model.Recipe fails { model.Bad } { read_files("", [model.File { name: "", text: .Some(text.clone()) }])? }
+/// The same for the recipe `name` with the files that it uses, as `model.collect` reads them.
+pub fn read_files(name: str, files: Vec<model.File>) -> model.Recipe fails { model.Bad } { model.gather(name, files, language())? }
 
 /// Draws a recipe. `settings` changes its params and the colours of its palette, as in `rank=7 ruby=#b01030`, and `size=128` its width in pixels.
 /// The same text gives the same bytes on every machine. All mistakes come back together, one sentence a line, each with the line of the recipe.
@@ -38,7 +41,12 @@ pub fn paint(r: model.Recipe, settings: str) -> Drawing fails { model.Bad } { pa
 /// The same in an art style. `choice` holds the styles there are and what project, collection and command line ask for; the recipe may ask for one
 /// too, with `style art=comic-ink`. When nobody does, the picture is the same as without this.
 pub fn paint_in(r: model.Recipe, settings: str, choice: style.Choice) -> Drawing fails { model.Bad } {
-    let b = Builder { fonts: ui.Fonts.new(), base: Page { name: "picture", no: 0, w: 0.0, h: 0.0, view: [0.0, 0.0, 0.0, 0.0], pivot: [0.0, 0.0], shapes: [] } }
+    let d = painting(r, settings, choice) catch { model.Bad { text } => fail model.Bad { text: r.told(text) } }
+    d.notes = [r.told(n) for n in d.notes]
+    d
+}
+fn painting(r: model.Recipe, settings: str, choice: style.Choice) -> Drawing fails { model.Bad } {
+    let b = Builder { from: model.Recipe { files: r.files.clone() }, fonts: ui.Fonts.new(), base: Page { name: "picture", no: 0, w: 0.0, h: 0.0, view: [0.0, 0.0, 0.0, 0.0], pivot: [0.0, 0.0], shapes: [] } }
     b.prepare(r, settings, choice)?
     // Those two are known already; settings may have changed the colours.
     b.run([without_art(l) for l in r.lines if l.verb != "color" && l.verb != "shape"])
@@ -71,24 +79,28 @@ fn Builder.prepare(mut b: Builder, r: model.Recipe, settings: str, choice: style
     }
     let used: Vec<bool> = [false for _ in given]
     let known: Vec<str> = []
-    for l in r.lines { if l.verb == "param" || l.verb == "color" { for a in l.args {
+    for l in r.lines { if l.verb == "param" || l.verb == "color" {
+        if l.verb == "color" && l.args.len() != 1 { fail model.fault(l.no, "write `color NAME = VALUE`, such as `color ruby = #c01830`") }
+        for a in l.args {
         let name = if l.verb == "color" { l.name.clone() } else { a.key.clone() }
         if name.is_empty() { fail model.fault(l.no, "write parameters as `param NAME=VALUE`") }
-        if l.verb == "color" && l.args.len() != 1 { fail model.fault(l.no, "write `color NAME = VALUE`, such as `color ruby = #c01830`") }
         known.push(name)
     } } }
-    for first in [true, false] {
-        if !first { b.choose(r, choice)? }
-        for l in r.lines { if l.verb == if first { "param" } else { "color" } { for a in l.args {
-        let name = if first { a.key.clone() } else { l.name.clone() }
-        let v = b.eval(a.value, l.no)?
-        for i in 0..given.len() { if given[i].key == name {
+    for s in r.steps()? {
+        let v = b.eval(s.value, s.no)?
+        let no = s.no
+        for i in 0..given.len() { if given[i].key == s.name {
             used[i] = true
+            no = 0
             v = b.eval(given[i].value, 0)?
         } }
-        if !first && !(v is .Blend { .. }) { v = .Text { v: b.tone(v, l.no)?.hex() } }
-        if first { b.vars.push((name, move v)) } else { b.palette.push((name, move v)) }
-    } } } }
+        // A word from another file may be a colour there.
+        if model.file_of(no) != s.file { words_in(v, model.file_of(no), s.file, mut b.lent) }
+        b.vars.push((s.name.clone(), move v, s.file))
+    }
+    b.choose(r, choice)?
+    b.fresh = b.look.clone()
+    b.mix_palette(r, given, mut used)?
     for i in 0..given.len() {
         if used[i] { continue }
         // The size in pixels can always be set.
@@ -105,7 +117,7 @@ fn Builder.prepare(mut b: Builder, r: model.Recipe, settings: str, choice: style
     for l in r.lines { if l.verb == "shape" { b.symbols.push(l.clone()) } }
     let seen: u32 = 0
     for l in r.lines { if l.verb == "picture" {
-        if seen > 0 { fail model.fault(l.no, "there is a second `picture` line, the first is line ${seen}; several pictures of one recipe are `frame NAME` with indented lines") }
+        if seen > 0 { fail model.fault(l.no, "there is a second `picture` line, the first is ${model.place(seen)}; several pictures of one recipe are `frame NAME` with indented lines") }
         seen = l.no
         b.name = l.name.clone()
         let a = b.args(l)?
@@ -127,6 +139,46 @@ fn Builder.prepare(mut b: Builder, r: model.Recipe, settings: str, choice: style
         b.base = move g
     } }
     if seen == 0 { fail model.Bad { text: "a recipe needs a line such as `picture card view=(250,350) size=500`: a name, its width and height in units of your own, and its width in pixels" } }
+}
+
+/// The colours of the recipe and its files. As with params, a colour in a recipe sets that of the same name in the files that it uses.
+fn Builder.mix_palette(mut b: Builder, r: model.Recipe, given: [model.Arg], mut used: Vec<bool>) fails { model.Bad } {
+    let only = model.Recipe { files: r.files.clone(), lines: [model.Line { no: l.no, verb: "param", args: [model.Arg { key: l.name.clone(), value: l.args[0].value.clone() }] } for l in r.lines if l.verb == "color"] }
+    let steps = only.steps() catch { model.Bad { text } => fail model.Bad { text: text.replace("the params", "the colours") } }
+    // A colour that is lent to a used file may come after those that need it there: then all are worked out again.
+    let rounds: u32 = if b.lent.is_empty() { 1 } else { 3 }
+    let first = b.palette.len()
+    for round in 1..=rounds {
+        let loans: Vec<(str, Value, u32)> = []
+        for s in steps {
+            let (value, no) = (s.value.clone(), s.no)
+            for i in 0..given.len() { if given[i].key == s.name {
+                used[i] = true
+                value = given[i].value.clone()
+                no = 0
+            } }
+            if s.file > 0 && model.file_of(no) != s.file { for l in only.lines { if l.args[0].key == s.name && model.file_of(l.no) == s.file { b.fixed.push(l.no) } } }
+            let v = try {
+                let x = b.eval(value, no)?
+                b.pigment(x, no)?
+            } catch { model.Bad { text } => {
+                if round < rounds { continue }
+                fail model.Bad { text }
+            } }
+            b.palette.push((s.name.clone(), v.clone(), s.file))
+            for q in b.lent { if q.0 == s.name && b.from.sees(q.1, s.file) { loans.push((s.name.clone(), v.clone(), q.2)) } }
+        }
+        if round < rounds { b.palette.truncate(first) }
+        for q in loans { b.palette.push(q.clone()) }
+    }
+}
+/// The words in a value of file `from` that goes to the file `to`.
+fn words_in(v: Value, from: u32, to: u32, mut out: Vec<(str, u32, u32)>) {
+    match v {
+        Value.Word { v: w } => out.push((w.clone(), from, to))
+        Value.List { items } => { for i in items { words_in(i, from, to, mut out) } }
+        _ => {}
+    }
 }
 
 /// The shape as edges of a picture; its cost goes to `spent`.

@@ -2,7 +2,7 @@ namespace draw
 
 // Runs the lines of a recipe and collects what is to be painted, picture by picture.
 
-const VERBS: str = "picture param let color style shape group frame clip repeat row grid ring mirror if else cut"
+const VERBS: str = "picture param let color style shape group frame clip repeat row grid ring mirror if else cut use"
 const SHAPES: str = "rect circle ellipse line polygon star path text"
 const FONTS: str = "sans bold heavy serif"
 /// The largest picture, and all pictures together, in pixels.
@@ -12,6 +12,8 @@ const MAX_FRAMES: u64 = 2000
 const MAX_SHAPES: u64 = 50000
 const MAX_POINTS: u64 = 3000000
 const MAX_ERRORS: u64 = 12
+/// The file of names that every file sees: the colours of the style.
+const EVERY: u32 = 0xffffffff
 
 /// What a shape is painted with: one colour, or a gradient in the recipe's own units.
 struct Ink {
@@ -56,8 +58,17 @@ struct Page { name: str, no: u32, w: f64, h: f64, view: [f64; 4], pivot: [f64; 2
 
 struct Builder {
     name: str = ""
-    vars: Vec<(str, Value)> = []
-    palette: Vec<(str, Value)> = []
+    /// The files of the recipe. Each name below stands with the number of its file: a line sees those of its own and of the files that it uses.
+    from: model.Recipe = model.Recipe {}
+    vars: Vec<(str, Value, u32)> = []
+    palette: Vec<(str, Value, u32)> = []
+    /// Words that a file gave to a param of another: the word, from which file, to which.
+    lent: Vec<(str, u32, u32)> = []
+    /// Lines `color` of used files whose colour was set from outside.
+    fixed: Vec<u32> = []
+    /// The look that a recipe starts with, and with their seeds those that the `style` lines of used files made for their shapes.
+    fresh: Look = Look {}
+    looks: Vec<(u32, Look, u32)> = []
     symbols: Vec<model.Line> = []
     errors: Vec<str> = []
     notes: Vec<str> = []
@@ -116,7 +127,7 @@ fn Builder.back(mut b: Builder, move p: Place) {
 fn Builder.note(mut b: Builder, no: u32, kind: u32, text: str) {
     if b.noted.contains((no, kind)) || b.notes.len() >= 40 { return }
     b.noted.push((no, kind))
-    b.notes.push(if no > 0 { "line ${no}: ${text}" } else { text.clone() })
+    b.notes.push(if no > 0 { "${model.place(no)}: ${text}" } else { text.clone() })
 }
 
 fn Builder.run(mut b: Builder, lines: [model.Line]) {
@@ -125,7 +136,7 @@ fn Builder.run(mut b: Builder, lines: [model.Line]) {
         if b.errors.len() >= MAX_ERRORS || b.ran > MAX_RUN { return }
         b.ran += 1
         if b.ran > MAX_RUN {
-            b.errors.push("line ${l.no}: the recipe has run ${MAX_RUN} lines and is not done; use fewer copies inside copies")
+            b.errors.push("${model.place(l.no)}: the recipe has run ${MAX_RUN} lines and is not done; use fewer copies inside copies")
             return
         }
         if l.verb == "else" {
@@ -164,11 +175,10 @@ fn Builder.line(mut b: Builder, l: model.Line) fails { model.Bad } {
     if v == "picture" || v == "param" || v == "bad" { return }
     if v == "let" || v == "color" {
         if l.args.len() != 1 { fail model.fault(l.no, "write `${v} NAME = VALUE`, with the whole calculation in brackets if it has spaces") }
+        if b.fixed.contains(l.no) { return }
         let x = b.eval(l.args[0].value, l.no)?
-        if v == "color" {
-            if !(x is .Blend { .. }) { x = .Text { v: b.tone(x, l.no)?.hex() } }
-            b.palette.push((l.name.clone(), move x))
-        } else { b.vars.push((l.name.clone(), move x)) }
+        let file = model.file_of(l.no)
+        if v == "color" { b.palette.push((l.name.clone(), b.pigment(x, l.no)?, file)) } else { b.vars.push((l.name.clone(), move x, file)) }
         return
     }
     if v == "shape" {
@@ -177,11 +187,24 @@ fn Builder.line(mut b: Builder, l: model.Line) fails { model.Bad } {
     }
     if v == "style" {
         let a = b.args(l)?
+        // That of a used file is for the shapes of that file.
+        let far = model.file_of(l.no) > 0 && b.depth == 0
+        let was = (b.look.clone(), b.seed)
+        if far {
+            b.look = b.fresh.clone()
+            b.seed = 1
+            let _ = b.wear(model.file_of(l.no))
+        }
         b.seed = std.f64.clamp(a.key("seed", b.seed.to_f64())?, 0.0, 4.0e9).to_u32()
         let k = b.dress(mut a, true)?
         k.size = tall(mut a, k.size)?
         a.finish()?
         b.look = move k
+        if far {
+            b.looks.push((model.file_of(l.no), b.look.clone(), b.seed))
+            b.look = move was.0
+            b.seed = was.1
+        }
         return
     }
     if v == "part" { return b.part(l)? }
@@ -192,6 +215,18 @@ fn Builder.line(mut b: Builder, l: model.Line) fails { model.Bad } {
     if r is .Err(e) { fail e }
 }
 
+/// Takes the look and the seed that the `style` lines of this file made; false when it has none.
+fn Builder.wear(mut b: Builder, file: u32) -> bool {
+    let i = b.looks.len()
+    while i > 0 {
+        i -= 1
+        if b.looks[i].0 != file { continue }
+        b.look = b.looks[i].1.clone()
+        b.seed = b.looks[i].2
+        return true
+    }
+    false
+}
 /// Reads at, turn, scale, flip and about.
 fn placed(mut a: Args) -> Form fails { model.Bad } {
     let at = a.two("at", [0.0, 0.0])?
@@ -208,18 +243,18 @@ fn placed(mut a: Args) -> Form fails { model.Bad } {
     if !(m.a.is_finite() && m.b.is_finite() && m.c.is_finite() && m.d.is_finite() && m.x.is_finite() && m.y.is_finite()) { fail model.fault(a.no, "this place is far too large a number") }
     m
 }
-fn is_ink(b: Builder, v: Value) -> bool {
+fn is_ink(b: Builder, v: Value, no: u32) -> bool {
     match v {
         Value.Blend { .. } => true
         Value.Text { v: t } => t.starts_with("#")
-        Value.Word { v: w } => b.painted(w).is_some() || (try { b.tone(v, 0)? }) is .Ok(_)
+        Value.Word { v: w } => b.painted(w, no).is_some() || (try { b.tone(v, no)? }) is .Ok(_)
         _ => false
     }
 }
 /// A colour or gradient; nothing for `none`.
 fn Builder.ink_of(b: Builder, v: Value, no: u32) -> Option<Value> fails { model.Bad } {
     if v is .Blend { .. } { return .Some(v.clone()) }
-    if v is .Word { v: w } { if b.painted(w) is .Some(p) { if p is .Blend { .. } { return .Some(p) } } }
+    if b.blend_of(v, no) is .Some(p) { return .Some(p) }
     let c = b.tone(v, no)?
     if c.a <= 0.0 { .None } else { .Some(.Text { v: c.hex() }) }
 }
@@ -232,7 +267,7 @@ fn Builder.dress(mut b: Builder, mut a: Args, keep: bool) -> Look fails { model.
     }
     let fill = a.find("fill")
     // A bare colour is the fill, that of a line its stroke.
-    for i in 0..a.items.len() { if !a.used[i] && a.items[i].0.is_empty() && is_ink(b, a.items[i].1) {
+    for i in 0..a.items.len() { if !a.used[i] && a.items[i].0.is_empty() && is_ink(b, a.items[i].1, a.no) {
         a.used[i] = true
         if fill is .None { fill = .Some(i) }
     } }
@@ -277,7 +312,7 @@ fn Builder.dress(mut b: Builder, mut a: Args, keep: bool) -> Look fails { model.
 fn Builder.once(mut b: Builder, l: model.Line, m: Form, vars: [(str, f64)]) {
     let keep = b.save()
     b.form = b.form.mul(m)
-    for v in vars { if !v.0.is_empty() { b.vars.push((v.0.clone(), .Num { v: v.1 })) } }
+    for v in vars { if !v.0.is_empty() { b.vars.push((v.0.clone(), .Num { v: v.1 }, model.file_of(l.no))) } }
     b.run(l.body)
     b.back(move keep)
 }
@@ -424,7 +459,7 @@ fn Builder.frame(mut b: Builder, l: model.Line, mut a: Args) fails { model.Bad }
         let k: u32 = c
         if k < 32 || k == 127 { fail model.fault(l.no, "a frame's name must be one line of plain letters") }
     }
-    for p in b.pages { if p.name == name { fail model.fault(l.no, "there are two frames `${model.brief(name)}`, the first from line ${p.no}; each needs a name of its own, such as `frame suit rank` in repeats") } }
+    for p in b.pages { if p.name == name { fail model.fault(l.no, "there are two frames `${model.brief(name)}`, the first from ${model.place(p.no)}; each needs a name of its own, such as `frame suit rank` in repeats") } }
     if b.pages.len() >= MAX_FRAMES { fail model.fault(l.no, "a recipe has at most ${MAX_FRAMES} frames") }
     let g = b.canvas(mut a, b.base, name)?
     a.finish()?
@@ -500,7 +535,7 @@ fn Builder.part(mut b: Builder, l: model.Line) fails { model.Bad } {
     for i in 0..b.symbols.len() {
         // The one defined last counts.
         let k = b.symbols.len() - 1 - i
-        if b.symbols[k].name != l.shape { continue }
+        if b.symbols[k].name != l.shape || !b.from.sees(model.file_of(l.no), model.file_of(b.symbols[k].no)) { continue }
         // A shape of the recipe's own: a group with its settings as variables.
         b.depth += 1
         if b.depth > 12 {
@@ -509,8 +544,17 @@ fn Builder.part(mut b: Builder, l: model.Line) fails { model.Bad } {
         }
         let def = b.symbols[k].clone()
         let keep = b.save()
+        let seed = b.seed
+        if model.file_of(def.no) != model.file_of(l.no) {
+            let (opacity, plain) = (b.look.opacity, b.look.plain)
+            if b.wear(model.file_of(def.no)) {
+                b.look.opacity *= opacity
+                b.look.plain = b.look.plain || plain
+            }
+        }
         let r = try { b.instance(def, mut a)? }
         b.depth -= 1
+        b.seed = seed
         b.back(move keep)
         if r is .Err(e) { fail e }
         b.names.push((l.name.clone(), first, b.shapes.len()))
@@ -573,10 +617,15 @@ fn Builder.mark(mut b: Builder, kind: Kind, plain: bool) {
 }
 fn Builder.instance(mut b: Builder, def: model.Line, mut a: Args) fails { model.Bad } {
     let set: Vec<(str, Value)> = []
+    let words: Vec<(str, u32, u32)> = []
+    let (here, there) = (model.file_of(a.no), model.file_of(def.no))
     for d in def.args {
         if d.key.is_empty() { fail model.fault(def.no, "write the settings of a shape as NAME=VALUE, such as `shape ${model.brief(def.name)} r=10`") }
         // By name, else the next value without one.
-        let v = if a.next(d.key) is .Some(i) { a.items[i].1.clone() } else { b.eval(d.value, def.no)? }
+        let v = if a.next(d.key) is .Some(i) {
+            if here != there { words_in(a.items[i].1, here, there, mut words) }
+            a.items[i].1.clone()
+        } else { b.eval(d.value, def.no)? }
         set.push((d.key.clone(), move v))
     }
     let m = placed(mut a)?
@@ -586,7 +635,9 @@ fn Builder.instance(mut b: Builder, def: model.Line, mut a: Args) fails { model.
     b.look = move k
     b.sheets += 1
     b.sheet = b.sheets
-    for v in move set { b.vars.push(v) }
+    for v in move set { b.vars.push((v.0.clone(), v.1.clone(), there)) }
+    // A colour of the caller keeps its meaning in the other file.
+    for w in words { if b.painted(w.0, a.no) is .Some(v) { b.palette.push((w.0.clone(), v, there)) } }
     b.run(def.body)
 }
 /// Colour or gradient of a shape with this box, at this place.
@@ -701,7 +752,7 @@ fn Builder.shape(mut b: Builder, mut a: Args) -> (Loops, bool) fails { model.Bad
         if l.count() < 2 { fail model.fault(a.no, "the path draws nothing") }
         return (l, holes)
     }
-    let known = [w.name.clone() for w in b.symbols]
+    let known = [w.name.clone() for w in b.symbols if b.from.sees(model.file_of(a.no), model.file_of(w.no))]
     for w in SHAPES.split(" ") { known.push(w.clone()) }
     fail model.fault(a.no, "there is no shape `${model.brief(s)}`${model.meant(s, known)}")
 }
