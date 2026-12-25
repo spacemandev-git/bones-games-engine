@@ -15,7 +15,7 @@ Always use `tools/blood`, not `blood`: it caps how many compilers run at once on
 | --- | --- |
 | After a new checkout, a merge or an update: the libraries in `package.lock` | `tools/blood pkg fetch` (a message about a "dependency path" that "cannot be verified" means this) |
 | Type check everything (1 s; a minute or two the first time) | `tools/blood check` |
-| Lint | `tools/blood lint` (ignore lines from `.blood/pkgs`) |
+| Lint | `tools/blood lint` (ignore lines from `blood/v1/pkgs`) |
 | Before a commit: tests of what you changed and of what uses it, check, lint, side by side | `tools/test.sh --changed` (one game: 7 min); without `--changed` everything that has not passed yet with the same content (all of it, in a new checkout: 22 min; nothing: 2 s) |
 | Everything again, whatever passed before: for a release, or when you doubt a pass | `tools/test.sh --fresh` |
 | Hand over what you tested on another machine, with your branch | there `tools/test.sh --export FILE`, here `tools/test.sh --import FILE` (new, not yet tried between two real machines) |
@@ -117,7 +117,9 @@ A new Blood compiler version is a `patch`, with a line under Fixed, when games n
 - The `image` library's JPEG encoder and `image.resample` do not compile for wasm (`LLVM ERROR: Cannot select`, tried with LLD 23.1). Keep them out of code a browser build reaches.
 - Builds side by side in one checkout cancel each other on macOS ("superseded by a newer owner"). Give each a store of its own: `BLOOD_DB=$PWD/.blood/NAME tools/blood build …`, as `tools/test.mjs` does. Four native builds with one store all finished on Linux (Blood 0.0.20), but of two `tools/blood check` at once one was cancelled there too (0.0.22).
 - What `is` binds is a copy, and since 0.0.21 changing it is refused: `if g.o is .Some(v) { v.push(2) }` never reached `g.o`. Take the value out with `std.mem.take(mut g.o)`, change it and put it back; or make your own copy, `let x = v`.
-- Since 0.0.22 a `priv` field of another package cannot be read (`sealed_field_read`). `image.GifReader` hides its picture and has no function for it, so `engine/art/gif.blood` lays the pictures of a GIF together itself. The first Blood with `GifReader.frame()` makes that file needless: go back to `image.gif_open` and `gif_next`.
+- Since 0.0.22 a `priv` field of another package cannot be read (`sealed_field_read`): call the function it has for it, as `image.GifReader.frame()`.
+- Since 0.0.23 compiler stores without a `BLOOD_DB` and all fetched libraries lie in `~/.cache/blood/v1`, not in the checkout. Removing a worktree does not free its store there: `blood cache prune`. `tools/libs.mjs` finds the libraries.
+- Since 0.0.23 a `mut` argument must be a place: bind a call's result with `let` first.
 - Since 0.0.20 a `view Vec<T>`, such as `map.get_view(k)` gives, is refused where a generic function takes `[T]`: pass `v.view_of()`.
 - The next version of Blood: `node tools/blood-version.mjs X.Y.Z` changes every place that names it, the lock, the checksums and `engine/p256`, and says what is left to do, such as trying the claims of this section again. `node tools/blood-version.mjs check` finds a place that disagrees. A compiler takes only a lock that names its own version.
 - zsh does not split `$VAR` into words, and macOS has no `timeout`.

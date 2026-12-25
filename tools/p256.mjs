@@ -5,6 +5,7 @@
 // of the package, and is compared like the rest.
 import { readFileSync, readdirSync, writeFileSync, existsSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
+import { libs } from './libs.mjs'
 
 const ROOT = join(import.meta.dirname, '..'), HOME = 'engine/p256', write = process.argv.includes('--write'), stop = why => { console.error(why); process.exit(1) }
 /// What `rtc` calls, and what `cert.blood` reads a certificate with.
@@ -52,9 +53,8 @@ function read(dir, file) {
   return { head, items }
 }
 
-const lock = readFileSync(join(ROOT, 'package.lock'), 'utf8').split('LockedDep {').find(d => /name: "tls"/.test(d)) ?? stop('package.lock has no `tls` of Blood to compare engine/p256 with; it belongs into `test_deps` of engine/p256/package.blood')
-const version = /ref: "refs\/tags\/([^"]+)"/.exec(lock)[1], dir = join(ROOT, '.blood/pkgs', /blake3:(\w+)/.exec(lock)[1])
-if (!existsSync(dir)) stop(`Blood's tls ${version} is not here to compare engine/p256 with: do tools/blood pkg fetch`)
+const { version, dir, here } = libs(ROOT).find(l => l.name === 'tls') ?? stop('package.lock has no `tls` of Blood to compare engine/p256 with; it belongs into `test_deps` of engine/p256/package.blood')
+if (!here) stop(`Blood's tls ${version} is not here to compare engine/p256 with: do tools/blood pkg fetch`)
 const files = Object.fromEntries([...SOURCES, ...TOGETHER, ...TESTS, ...HELPERS].map(f => [f, read(dir, f)])), all = Object.values(files).flatMap(f => f.items)
 for (const [name, from, to] of CUTS) {
   const i = all.find(i => i.name === name && !i.impl)

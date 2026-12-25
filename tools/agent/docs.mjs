@@ -2,6 +2,7 @@
 import { readFileSync, readdirSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { ROOT, rel } from './core.mjs'
+import { libs } from '../libs.mjs'
 
 let index
 const walk = (d, ext, out = []) => { if (existsSync(d)) for (const e of readdirSync(d, { withFileTypes: true })) { if (e.isDirectory()) { if (!/^(third_party|assets|node_modules|build|target|\.git)$/.test(e.name)) walk(join(d, e.name), ext, out) } else if (e.name.endsWith(ext) && !e.name.endsWith('_tests.blood')) out.push(join(d, e.name)) } return out }
@@ -36,7 +37,7 @@ const textOf = f => { try { return readFileSync(f, 'utf8') } catch (e) { if (e.c
 function build() {
   const all = []
   for (const f of [...walk(join(ROOT, 'engine'), '.blood'), ...walk(join(ROOT, 'organs'), '.blood'), ...walk(join(ROOT, 'games'), '.blood')]) if (!f.endsWith('package.blood')) all.push(...items(textOf(f), rel(f)))
-  const libs = join(ROOT, '.blood/pkgs'); if (existsSync(libs)) for (const d of readdirSync(libs)) for (const f of walk(join(libs, d), '.blood')) if (!f.endsWith('package.blood')) all.push(...items(textOf(f), 'library').map(x => ({ ...x, lib: true })))
+  for (const l of libs(ROOT)) if (l.here) for (const f of walk(l.dir, '.blood')) if (!f.endsWith('package.blood')) all.push(...items(textOf(f), 'library').map(x => ({ ...x, lib: true })))
   const text = []
   for (const f of [join(ROOT, 'AGENTS.md'), ...walk(join(ROOT, 'docs'), '.md'), ...walk(join(ROOT, 'engine'), '.md'), ...walk(join(ROOT, 'organs'), '.md'), ...walk(join(ROOT, 'games'), '.md')]) {
     let head = '', from = 1, buf = [], code = false; const flush = () => { const t = buf.join('\n').trim(); if (t) text.push({ head, text: t, file: rel(f), line: from }); buf = [] }

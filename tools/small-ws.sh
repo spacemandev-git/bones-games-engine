@@ -10,7 +10,7 @@ cd "$(dirname "$0")/.."; here=$(pwd -P); mkdir -p "${1:?usage: tools/small-ws.sh
 case "$here/" in "${to%/}/"*) echo "$to is this workspace or holds it" >&2; exit 1 ;; esac
 case "$to/" in "$here/engine/"* | "$here/tools/"* | "$here/games/"*) echo "$to lies in what is to be copied" >&2; exit 1 ;; esac
 [ -f "$to/.small-ws" ] || [ -z "$(ls -A "$to")" ] || { echo "$to is not empty, and tools/small-ws.sh did not make it" >&2; exit 1; }
-: > "$to/.small-ws"; mkdir -p "$to/build"; rm -rf "$to/engine" "$to/tools" "$to/games" "$to/.blood/pkgs"
+: > "$to/.small-ws"; mkdir -p "$to/build"; rm -rf "$to/engine" "$to/tools" "$to/games"
 tar cf - --exclude '*_tests.blood' engine tools games/wgsl_lab package.lock | tar xf - -C "$to"
 bring() {
   [ ! -d "$to/games/${1##*/}" ] || return 0
@@ -20,4 +20,3 @@ bring() {
 for d in "$@"; do bring "${d%/}"; done
 pin=$(sed -n 's/.*\(toolchain: "[0-9.]*", \).*/\1/p' workspace.blood)  # the same compiler
 echo "Workspace { ${pin}members: [\"engine/*\", \"games/*\"] }" > "$to/workspace.blood"
-[ ! -d .blood/pkgs ] || { mkdir -p "$to/.blood"; cp -R .blood/pkgs "$to/.blood/"; }

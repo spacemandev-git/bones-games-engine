@@ -20,7 +20,7 @@ say(print(good[0]) === first, 'the same source gives the same graft')
   const sh = (at, c) => new Promise(r => execFile('sh', ['-c', c], { cwd: at, env: { ...process.env, BLOOD_DB: join(process.cwd(), at, '.blood/test-twin'), BONES_TOOLS_READY: '1' }, maxBuffer: 1 << 26 }, (e, o, x) => r(e ? `failed: ${o}${x}` : o))), g = 'gusty_night'
   const prints = await Promise.all([['b', ''], [process.platform === 'win32' ? 'a_longer_name' : 'somebody_with_a_far_longer_name', 'mine']].map(async ([n, game]) => {
     const to = `build/test/twins/${n}`; rmSync(to, { recursive: true, force: true }); mkdirSync(`${to}/build`, { recursive: true }); mkdirSync(`${to}/.blood`)
-    let out = await sh('.', `git ls-files -coz --exclude-standard -- engine games organs grafts tools package.lock workspace.blood ':!*/assets/*' | tar cf - --null -T - | tar xf - -C ${to} && cp -R .blood/pkgs ${to}/.blood/ && cp build/graft_tool ${to}/build/`)
+    let out = await sh('.', `git ls-files -coz --exclude-standard -- engine games organs grafts tools package.lock workspace.blood ':!*/assets/*' | tar cf - --null -T - | tar xf - -C ${to} && cp build/graft_tool ${to}/build/`)
     if (game) { mkdirSync(`${to}/games/${game}`); writeFileSync(`${to}/games/${game}/package.blood`, `Package {\n    name: "${game}"\n    src: "."\n}\n`); writeFileSync(`${to}/games/${game}/${game}.blood`, `namespace ${game}\npub fn one() -> u32 { 1 }\n`); out += await sh(to, `tools/blood check ${game}`) }
     out += await sh(to, `tools/graft.sh build ${g}`); const p = /print \w+/.exec(out)?.[0] ?? out.slice(-400); rmSync(to, { recursive: true, force: true }); return p
   }))

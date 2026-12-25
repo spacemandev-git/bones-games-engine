@@ -59,7 +59,7 @@ else
   for i in $(seq "$jobs"); do
     d=$out/copy$i; mkdir -p "$d/.blood" "$d/engine/plat" "$d/engine/rhi"
     git ls-files -co --exclude-standard | while IFS= read -r f; do [ -f "$f" ] && echo "$f"; done | tar -cf - -T - | tar -xf - -C "$d" &&
-      $c .blood/pkgs "$d/.blood/pkgs" && $c engine/plat/third_party "$d/engine/plat/third_party" && $c engine/rhi/third_party "$d/engine/rhi/third_party" || { echo "could not copy the checkout to $d" >&2; exit 1; }
+      $c engine/plat/third_party "$d/engine/plat/third_party" && $c engine/rhi/third_party "$d/engine/rhi/third_party" || { echo "could not copy the checkout to $d" >&2; exit 1; }
     (cd "$d" && work) &
   done; wait
 fi
