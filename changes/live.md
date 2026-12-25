@@ -9,3 +9,4 @@
 
 ### Fixed
 - A blob with small cells could come out too large, with surfaces inside that nobody sees: `mushroom_house` with half its `cell` by 1.5 %. All library recipes and all recipes of the starters keep their shape to the bit at the cells they have.
+- `tree_stump` in the library: its bark runs up the trunk, not sideways round it.
