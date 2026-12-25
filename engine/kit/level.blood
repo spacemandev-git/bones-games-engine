@@ -414,7 +414,9 @@ fn Level.rebuild(mut l: Level, mut k: Kit) needs { rhi.Host, plat.Plat, std.task
     l.waters(mut k, b.flat)
     l.weather(mut k, b.flat)
     l.world.refresh()
-    if made > 0 || ground_moved { l.map_walks() }
+    if made > 0 || ground_moved {
+        if l.mesh is .None { l.recall_walks() } else { l.map_walks() }
+    }
     if held.greens() { l.sow(mut k, b.flat, made > 0 || ground_moved) }
     l.built = .Some(b)
     l.builds += 1
@@ -551,6 +553,8 @@ fn Level.shade_later(mut l: Level, mut k: Kit, b: scene.Block, file: str, key: s
     l.props.push(Prop { key: key.clone(), model: id, hulls, box })
     true
 }
+/// What a level needs of a recipe that has been built, as the next visit finds it.
+@derive(kept.Data) struct Ready { model: geo.Model, hulls: Vec<geo.Mesh>, lo: math.Vec3, hi: math.Vec3 }
 /// Loads the model a block names, once for each set of parameters.
 fn Level.load_prop(mut l: Level, mut k: Kit, b: scene.Block, mut woven: model.Weaves) needs { rhi.Host, plat.Plat, std.tasks.Tasks } {
     let file = b.raw("file").to_owned()
@@ -560,13 +564,22 @@ fn Level.load_prop(mut l: Level, mut k: Kit, b: scene.Block, mut woven: model.We
     if bytes.is_empty() { return }
     if file.ends_with(".txt") {
         if l.shade_later(mut k, b, file, key) { return }
-        let (_, made) = make_prop(b, l.recipe_files(b), l.shelf, mut woven, std.f32.MAX) catch { model.Bad { .. } => {
-            app.log("level: $file cannot be built; try: tools/bones model check $file")
-            return
-        } }
-        let id = l.add_model(mut k, still(made.model.clone()))
+        let files = l.recipe_files(b)
+        let (kept_as, t) = (model.key_of(file, files, b.raw("with"), BAKE, HULL).text("ready"), plat.Plat.now_ms())
+        let made = app.recall<Ready>(kept_as) ?? {
+            let (_, m) = make_prop(b, files, l.shelf, mut woven, std.f32.MAX) catch { model.Bad { .. } => {
+                app.log("level: $file cannot be built; try: tools/bones model check $file")
+                return
+            } }
+            let box = m.kit.bounds()
+            let new = Ready { model: still(m.model.clone()), hulls: m.hulls.clone(), lo: box.min, hi: box.max }
+            app.keep(kept_as, new, plat.Plat.now_ms() - t)
+            new
+        }
+        let Ready { model, hulls, lo, hi } = move made
+        let id = l.add_model(mut k, model)
         k.batch.name(id, stem(file), class_of(file))
-        l.props.push(Prop { key, model: id, hulls: made.hulls.clone(), box: made.kit.bounds() })
+        l.props.push(Prop { key, model: id, hulls: move hulls, box: math.Aabb { min: lo, max: hi } })
         return
     }
     if !held.models() { return app.log("level: $file: ${held.missing("models of other programs")}") }
@@ -1131,6 +1144,20 @@ fn Level.weather(l: Level, mut k: Kit, f: scene.Flat) needs { rhi.Host, plat.Pla
     }
     if !l.baking { l.lighting(mut k, path, strength) }
 }
+/// The first bake of a level, or what an earlier visit made of the very same places.
+fn Level.recall_walks(mut l: Level) needs { plat.Plat, std.tasks.Tasks } {
+    if l.ground is .Some(g) { l.places.ground(g) }
+    let (key, t) = (kept.key("walks").bytes(kept.write(l.places)).bytes(kept.write(WALKS)), plat.Plat.now_ms())
+    let old = app.recall<nav.Mesh>(key)
+    if old is .None {
+        let m = nav.Mesh.bake(l.places, WALKS)
+        app.keep(key, m, plat.Plat.now_ms() - t)
+        old = .Some(m)
+    }
+    l.mesh = old
+    l.join_walks()
+}
+const WALKS: nav.Bake = nav.Bake { cell: 0.25 }
 /// Bakes or refreshes the walkable mesh.
 fn Level.map_walks(mut l: Level) needs { std.tasks.Tasks } {
     l.broke = 0
@@ -1141,8 +1168,12 @@ fn Level.map_walks(mut l: Level) needs { std.tasks.Tasks } {
         l.mesh = .Some(m)
     } else {
         if l.ground is .Some(g) { l.places.ground(g) }
-        l.mesh = .Some(nav.Mesh.bake(l.places, nav.Bake { cell: 0.25 }))
+        l.mesh = .Some(nav.Mesh.bake(l.places, WALKS))
     }
+    l.join_walks()
+}
+/// Those who wander walk on it.
+fn Level.join_walks(mut l: Level) {
     let .Some(m) = l.mesh else { return }
     for t in mut l.things { for n in mut t.folk { if n.agent == NONE && n.wander { n.agent = l.crowd.add(m, n.pos, nav.Body { radius: 0.3 }) } } }
 }

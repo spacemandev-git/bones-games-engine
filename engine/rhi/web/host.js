@@ -195,7 +195,7 @@ const face = canvas => {
   return { on, events, home, params, own, room, early, start, sound, peer, keyboard, isolate, base: document.baseURI, origin: performance.timeOrigin, hidden: () => document.hidden, limit: n => { widest = n }, cap: n => { cap = n }, title: t => { document.title = t },
     capture: on => { wanted = on; if (on) grab(); else document.exitPointerLock?.() }, pads,
     typing_at: (x, y, w, h) => { const r = canvas.getBoundingClientRect(); spot = [x * r.width / W, y * r.height / H, w * r.width / W, h * r.height / H]; if (typing && !finger) place() },
-    clip, save: (name, bytes) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([bytes])); a.download = name; a.click() },
+    stow: clerk(), clip, save: (name, bytes) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([bytes])); a.download = name; a.click() },
     kept: k => localStorage.getItem(own(k)), keep: (k, t) => localStorage.setItem(own(k), t), fetch: (url, how) => fetch(url, how), compile }
 }
 // `stopped` is told, in a sentence for the player, when the game cannot go on: it trapped, or the GPU was reset.
@@ -235,7 +235,7 @@ const hire = async (wasmUrl, canvas, stopped, page) => {
     peer: (id, calls, stun) => { const say = (...a) => post(['line', id, ...a]), l = page.peer(calls, stun, say); if (!l) return say('state', 2); lines.set(id, l)
       l.w.bufferedAmountLowThreshold = 1 << 14; l.w.onbufferedamountlow = () => say('sent', 0, l.load()) }, // a game that found the line full sends nothing, so nothing else would tell it
     shake: (i, kind, how) => { try { const g = page.pads().find(g => g?.index === i), p = kind ? g?.vibrationActuator?.playEffect(kind, how) : g?.hapticActuators?.[0]?.pulse(...how); p?.catch?.(() => {}) } catch { } } })
-  for (const k of ['start', 'sound', 'keyboard', 'isolate', 'title', 'capture', 'typing_at', 'clip', 'save']) does[k] = page[k]
+  for (const k of ['start', 'sound', 'keyboard', 'isolate', 'title', 'capture', 'typing_at', 'clip', 'save', 'stow']) does[k] = page[k]
   // What the worker is told of the page: events as they come, the pads once a picture while there are any, the rest when it changes.
   let batch = null; page.early(); events.push = e => { if (!batch) { batch = []; queueMicrotask(() => { post(['events', batch]); batch = null }) } batch.push(e) }
   on.blur = () => post(['on', 'blur']); on.focus = () => post(['on', 'focus']); on.heard = yes => post(['on', 'heard', yes]); on.drop = (name, b) => post(['on', 'drop', name, b], [b.buffer])
@@ -267,6 +267,7 @@ export const serve = () => {
       return new Promise(r => { does.canvas = (c, size, h) => { room = size; hidden = h; staged = true; r(c) }; post(['ready', D.limits.maxTextureDimension2D]) }) },
     news: () => { if (!page.state) return; const s = page.state; const now = [s.frames, s.errors(), s.text(), s.busy(), s.threads(), !!on.talks?.(), s.stands()]; if (now.every((v, i) => v === was[i])) return; post(['news', now[0], now[1], now[2] === was[2] ? null : now[2], now[3], now[4], now[5], now[6]]); was = now } }
   for (const k of ['crewed', 'start', 'sound', 'keyboard', 'isolate', 'title', 'capture', 'typing_at', 'clip', 'save']) page[k] = (...a) => post([k, ...a])
+  page.stow = job => post(['stow', job], job.put.map(p => p[1]))
   // What perf.js gathers goes to the page by itself four times a second, and the panel there asks for more.
   page.source = s => { does.look = (id, what, x) => post(['seen', id, typeof s[what] === 'function' ? s[what](x) : s[what]]); setInterval(() => { const p = page.state?.perf?.(); if (p) post(['perf', p]) }, 250) }
   page.cap = n => { post(['cap', n]); if (!page.params.has('BONES_SIZE')) room = capped(room, n).map(Math.round) } // grows when the page answers
@@ -294,6 +295,37 @@ const pieces = (() => { const start = { next: [] }, MARK = /\/\/[^\n]*|\/\*|[{};
     const by = new Map(l.filter(p => p.name).map(p => [p.name, p])), end = code.slice(at); return { l, by, whole: by.size < l.filter(p => p.name).length || !/^\s*(\/\/[^\n]*\s*)*$/.test(end) } } })()
 const reached = (code, names, { l, by, whole } = pieces(code)) => { if (whole || names.some(n => !by.get(n)?.entry)) return code
   const live = new Set(l.filter(p => p.entry ? names.includes(p.name) : !p.name && p.t.trim() !== ';')); for (const p of live) for (const w of p.words) { const q = by.get(w); if (q && !q.entry) live.add(q) } return l.map(p => live.has(p) ? p.t : p.gap).join('') }
+// Results that took long to make, for the next visit (`kept_get`, `kept_put` in plat/plat.blood): a cache for each page and build, so that a new build never reads what an old one made.
+// Read while the page waits for its graphics card; written after the start, by a worker of its own (`stow`). A game is never stopped by it: whatever a browser refuses, as private
+// windows and full disks do, only means that nothing is kept. Not where tools and tests run (BONES_HEADLESS), nor with BONES_KEPT=0 in the address.
+const larder = (page, step) => { const none = { ready: Promise.resolve(), take: () => -2, put: () => {}, rest: () => {} }, { params } = page
+  try { if (!BUILD || params.get('BONES_KEPT') === '0' || params.get('BONES_HEADLESS') === '1' || !globalThis.caches || !/^http/.test(page.base)) return none } catch { return none }
+  const dir = new URL('kept/', page.base).href, mine = `bones ${new URL('.', page.base).pathname} `, name = mine + BUILD, have = new Map(), known = new Set(), used = new Set(); let visit = 1, wait = [], going = false, bell
+  const ready = (async () => { if (!await caches.has(name)) return; const c = await caches.open(name), r = await c.match(dir + 'index'), x = r && await r.json(); if (!x) return; visit = x.visit + 1
+    await Promise.all(Object.entries(x.all).map(async ([k, [n]]) => { const r = await c.match(dir + k), b = r && new Uint8Array(await r.arrayBuffer()); if (b?.length === n && !known.has(k)) { known.add(k); have.set(k, b) } })); step('kept results') })().catch(() => {})
+  const soon = () => { if (going) bell ||= setTimeout(() => { bell = 0; try { page.stow({ name, mine, dir, visit, used: [...used], put: wait }) } catch { } wait = [] }, 1000) }
+  // A result is given out once, and its memory is free. -1: not there, and wanted; -2: not wanted. An empty one is forgotten: it was damaged.
+  return { ready, take: (k, room) => { const b = have.get(k); if (!b) return known.has(k) ? -2 : -1; if (room >= b.length) { have.delete(k); used.add(k) } return b },
+    put: (k, b) => { if (!b.length) { have.delete(k); known.delete(k); return } if (known.has(k)) return; known.add(k); used.add(k); wait.push([k, b.buffer]); soon() },
+    rest: () => { going = true; soon(); setTimeout(() => have.clear(), 120000) } } }
+// Starts that worker and ends it when all is written. Always on the page, also for a game in a worker: there Firefox now and then never comes back from `new Worker`.
+const clerk = () => { let w, owed = 0, broken = false; return job => { if (broken) return; try { if (!w) { const u = URL.createObjectURL(new Blob([`(${stow})()`], { type: 'text/javascript' })); w = new Worker(u); w.onmessage = () => { URL.revokeObjectURL(u); if (!--owed) { w.terminate(); w = null } }; w.onerror = e => { e.preventDefault(); broken = true } }
+  owed++; w.postMessage(job, job.put.map(p => p[1])) } catch { broken = true } } }
+// In a worker of its own, one page after the other: puts results into the cache, and throws out what lies there for nothing: other builds of this page, what three visits did not ask
+// for, and beyond 64 MB for a page or 256 for all, or a tenth and a fifth of what the browser has, first what was used longest ago.
+const stow = () => { const load = async (c, at) => { try { return await (await c.match(at)).json() } catch { } }, weigh = x => Object.values(x.all).reduce((a, [n]) => a + n, 0)
+  const work = async ({ name, mine, dir, visit, used, put }) => { const others = []; for (const n of await caches.keys()) if (n.startsWith(mine)) { if (n !== name) await caches.delete(n) } else if (n.startsWith('bones /')) others.push(n)
+    const quota = (await navigator.storage?.estimate?.().catch(() => {}))?.quota ?? Infinity, most = Math.min(64 << 20, quota / 10), c = await caches.open(name), x = await load(c, dir + 'index') ?? { visit: 0, all: {} }, there = new Set()
+    const lose = async k => { delete x.all[k]; await c.delete(dir + k) }
+    // Without a line in the index, or without an entry for its line: a page that was closed while it wrote.
+    for (const r of await c.keys()) { const k = r.url.slice(dir.length); if (k !== 'index') { there.add(k); if (!x.all[k]) await lose(k) } } for (const k in x.all) if (!there.has(k)) delete x.all[k]
+    x.visit = Math.max(x.visit, visit); x.when = Date.now(); for (const k of used) if (x.all[k]) x.all[k][1] = x.visit; for (const k in x.all) if (x.visit - x.all[k][1] >= 3) await lose(k)
+    try { for (const [k, b] of put) { const n = b.byteLength; if (n > most / 2) continue; if (x.all[k]) await lose(k)
+        const old = Object.entries(x.all).filter(e => e[1][1] < x.visit).sort((a, b) => a[1][1] - b[1][1]); if (weigh(x) - weigh({ all: Object.fromEntries(old) }) + n <= most) { for (const [o] of old) if (weigh(x) + n > most) await lose(o)
+          await c.put(dir + k, new Response(b)); x.all[k] = [n, x.visit] } } } finally { await c.put(dir + 'index', new Response(JSON.stringify(x))) }
+    const all = []; for (const n of others) { const y = await load(await caches.open(n), new URL(n.split(' ')[1] + 'kept/index', dir).href); all.push([y?.when ?? 0, y ? weigh(y) : 0, n]) }
+    let sum = weigh(x) + all.reduce((a, e) => a + e[1], 0); for (const [t, n, o] of all.sort((a, b) => a[0] - b[0])) if (!t || sum > Math.min(256 << 20, quota / 5)) { sum -= n; await caches.delete(o) } }
+  onmessage = async ({ data }) => { try { await (navigator.locks ? navigator.locks.request('bones kept', () => work(data)) : work(data)) } catch { } postMessage(0) } }
 // The game: the graphics card, the game's file and its frames. `page` is what `face` made, or stands for it in a worker.
 const play = async (wasmUrl, canvas, stopped, page) => {
   const { params, home } = page, mode = params.get('BONES_GPU') // low: only what every browser has. none: no GPU
@@ -305,8 +337,9 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   // Measurements: perf.js, fetched for BONES_PROFILE=1 or when somebody presses Ctrl+Alt+P. Else `perf` is null, and nothing is measured.
   let perf = null; const watch = () => import(page.perf ?? './perf.js' + BUILD).then(m => { perf = m.start({ origin: page.origin, early: [...steps], begun }) }).catch(e => console.warn('[bones] no measurements: ' + (e.message || e))); if (params.get('BONES_PROFILE') === '1') await watch()
   const step = n => { if (starting) { perf?.step(n); steps.delete(n); steps.set(n, secs()) } }, away = () => { if (page.hidden()) step('page hidden') }
-  const started = whole => { if (!starting) return; starting = false; if (whole) remember(); fill(); if (secs() > 10) console.info(`[bones] a long start, ${whole ? '' : 'not over after '}${secs()} s: ${[...steps].map(([n, t]) => n + ' ' + t).join(', ')}${slow ? `; longest wait for a pipeline, with those before it, ${(slow / 1000).toFixed(1)} s, ${slowest}` : ''}`) }
+  const started = whole => { if (!starting) return; starting = false; if (whole) remember(); fill(); shelf.rest(); if (secs() > 10) console.info(`[bones] a long start, ${whole ? '' : 'not over after '}${secs()} s: ${[...steps].map(([n, t]) => n + ' ' + t).join(', ')}${slow ? `; longest wait for a pipeline, with those before it, ${(slow / 1000).toFixed(1)} s, ${slowest}` : ''}`) }
   away(); page.on.hidden = away; setTimeout(started, 60000)
+  const shelf = larder(page, step)
   // Chrome on Linux with an NVIDIA card finds no adapter the first time it is asked, and may start its GPU process anew
   // between the adapter and the device. Asking again helps. After two refusals the way without WebGPU is fetched meanwhile.
   // A worker asks three times, and the page goes on counting from there.
@@ -638,6 +671,8 @@ const play = async (wasmUrl, canvas, stopped, page) => {
     file_write: (p, n, d, dn) => { page.save(str(p, n).split('/').pop(), u8(d, dn).slice()); return 0 },
     store_set: (k, kn, p, n) => { try { let s = ''; for (const b of u8(p, n)) s += String.fromCharCode(b); page.keep(str(k, kn), btoa(s)); return 0 } catch { return -1 } },
     store_get: (k, kn, p, n) => { try { const s = page.kept(str(k, kn)); if (s === null) return -1; const b = Uint8Array.from(atob(s), c => c.charCodeAt(0)); if (n >= b.length) u8(p, n).set(b); return b.length } catch { return -1 } },
+    kept_get: (k, kn, p, n) => { const b = shelf.take(str(k, kn), n); if (typeof b === 'number') return b; if (n >= b.length) u8(p, n).set(b); return b.length },
+    kept_put: (k, kn, p, n) => { try { shelf.put(str(k, kn), u8(p, n).slice()) } catch { } }, // no memory for a copy: then not
     env: (k, kn, p, n) => { const s = str(k, kn), v = s === 'BONES_PAGE' ? home.BONES_PAGE : params.get(s) ?? home[s] ?? null; return v === null ? -1 : out(v, p, n) }, is_web: () => 1, headless: () => +(params.get('BONES_HEADLESS') === '1'),
     // The development link: only the page itself (tools/agent/web-host.mjs) can reach `link`; `fast` runs many undrawn ticks per display frame, `hold` runs none.
     link_recv: (_wait, p, n) => { if (!link) return -1; if (!n) return 0; const l = link.in.shift(); return l === undefined ? 0 : out(l, p, n) }, link_send: (p, n) => link?.send(str(p, n))
@@ -693,6 +728,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   // The last finished frame, for tools: { w, h, rgba }. After one that was drawn into the canvas itself it is the next, which a page without pictures draws for this.
   const picture = async () => { wants++; for (let n = 1; stale && !quit && n < 150; n++) { await new Promise(r => setTimeout(r, 20)); if (stale && n % 25 === 0) round(performance.now()) } if (behind) await calm; const w = W, h = H, row = Math.ceil(w / 64) * 256, b = D.createBuffer({ size: row * h, usage: 9 }), E = D.createCommandEncoder(); E.copyTextureToBuffer({ texture: T[TEX][1].t }, { buffer: b, bytesPerRow: row }, [w, h]); post(E); send(); wants--
     await mapped(b); const red = turned ? 0 : 2, p = new Uint8Array(b.getMappedRange()), rgba = new Uint8ClampedArray(w * h * 4); for (let y = 0, o = 0; y < h; y++) for (let i = y * row, end = i + w * 4; i < end; i += 4, o += 4) { rgba[o] = p[i + red]; rgba[o + 1] = p[i + 1]; rgba[o + 2] = p[i + 2 - red]; rgba[o + 3] = 255 } b.destroy(); return { w, h, rgba } }
+  await Promise.race([shelf.ready, new Promise(r => setTimeout(r, 400))]) // a store that hangs holds up nobody
   const game = X.bones_start(); step('game started'); if (late.length) settle(); const state = { frames: 0, stands: () => state.frames > (veiled ? 1 : 7), errors: () => errCount, text: () => errs, busy: () => behind || starting && short, threads: () => 1 + (threads ? X.bones_helpers() : 0), device: D, link, picture }; page.state = state
   const frame = () => X.bones_frame(game)
   const measure = () => { if (!perf) return; X = perf.game(X); state.perf = perf.join({ device: D, adapter: D.adapterInfo ?? adapter?.info, size: () => [W, H], threads: state.threads, memory: () => mem.buffer.byteLength, late: () => late.length, loading: () => starting, errors: () => errCount, source: page.source }) }; measure()

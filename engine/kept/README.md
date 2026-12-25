@@ -15,5 +15,23 @@ let file = shelf.write()                                   // and kept.Shelf.rea
 
 **A shelf** is one file with many results. Each has a sum of its bytes; a file that is cut off, damaged or something else gives an empty shelf or no result, never a wrong one or a trap. It is no safeguard against people who want two things to share a key.
 
-**Who uses it**: `kit.Level` looks for SCENE.scene.baked beside a scene. `tools/build-web.sh` and `tools/pack.sh` write it: what the recipes of the scene had to work out for longest (`model.make`), as far as that takes longer than its bytes at 50 Mbit/s. Without the file, or after a change to a recipe, the level works it out as before, with the same picture.
+**Who uses a shelf**: `kit.Level` looks for SCENE.scene.baked beside a scene. `tools/build-web.sh` and `tools/pack.sh` write it: what the recipes of the scene had to work out for longest (`model.make`), as far as that takes longer than its bytes at 50 Mbit/s. Without the file, or after a change to a recipe, the level works it out as before, with the same picture.
 `BONES_BAKE=0` leaves the files out of a build.
+
+## The next visit
+In browsers a game finds again what it made on an earlier visit: the store holds results for one page and one build of it. `kit` and `stage` use it by themselves for people (`Kit.actor`, `Hero.new`), land (`kit.land_from`, up to about 1024 samples a side), models built from recipes, ground materials, where people of a level can walk, and where the grass of a `Stage` grows. For work of your own:
+
+```blood
+@derive(kept.Data) struct Maze { cells: Vec<u8>, way: Vec<math.Vec2> }          // and so on for each struct and enum inside
+
+let (key, t) = (kept.key("maze").number(seed), plat.Plat.now_ms())             // everything that can change the result
+let maze = app.recall<Maze>(key) ?? { dig(seed) }
+app.keep(key, maze, plat.Plat.now_ms() - t)                                     // does nothing when it came from the store
+```
+
+- **What is kept**: what took longer to make than to bring back, 10 ns for each byte. Both ways give the same bits, so nothing else depends on it.
+- **`@derive(kept.Data)`** writes all fields of a struct or enum as bytes and reads them back, private ones too; a field that cannot be written does not compile. Variants need names for their fields. `kept.write(x)` and `kept.read<T>(bytes)` do it by hand; `read` gives `.None` for bytes that are damaged or cut off.
+- **A new build finds nothing of an old one**: the store carries the mark that `tools/build-web.sh` puts behind `host.js`. A page without that mark has no store.
+- **Never in the way**: it is read while the page waits for its graphics card, and written after the start by a worker of its own. A private window, a full disk or a browser that refuses only means that everything is made again.
+- **Limits**: 64 MB for a page, 256 MB for all pages of an address, and never more than a tenth and a fifth of what the browser allows. What three visits did not ask for goes, and then what was used longest ago.
+- `BONES_KEPT=0` in the address switches it off, and `BONES_HEADLESS=1` too. Programs outside a browser keep nothing yet.

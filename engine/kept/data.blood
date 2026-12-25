@@ -1,0 +1,267 @@
+/// Results as bytes and back: `@derive(kept.Data)` on every struct and enum a result is made of, then `kept.write(x)` and `kept.read(bytes)`.
+/// The bits come back as they were. Nothing says which field is which, so another build may read something else: the key has to tell builds apart.
+namespace kept
+
+/// Plain data that can be kept. The derive goes through all fields, private ones too, so a field added later cannot be forgotten.
+@deriver(kept.derive_data)
+pub trait Data {
+    fn put(x: Self, mut o: Out)
+    fn get(mut i: In) -> Self
+    /// A list, which numbers write and read in one go.
+    fn put_all(x: [Self], mut o: Out) { for i in 0..x.len() { Data.put(x[i], mut o) } }
+    fn get_all(n: u64, mut i: In) -> Vec<Self> {
+        let v: Vec<Self> = []
+        for _k in 0..n {
+            v.push(Data.get(mut i))
+            if i.odd { break }
+        }
+        v
+    }
+}
+/// Where `Data.put` writes. `dry`: it only counts.
+pub struct Out { bytes: Vec<u8> = [], dry: bool = false, n: u64 = 0 }
+@inline fn Out.wet(mut o: Out, n: u64) -> bool {
+    if o.dry { o.n += n }
+    !o.dry
+}
+@inline pub fn Out.byte(mut o: Out, b: u8) { if o.wet(1) { o.bytes.push(b) } }
+@inline pub fn Out.word(mut o: Out, w: u32) { if o.wet(4) { o.bytes.push_u32_le(w) } }
+/// Where `Data.get` reads. It never traps: when the bytes end too early, or make no sense, it says so in `odd` and gives zeros.
+pub struct In { bytes: Vec<u8>, at: u64 = 0, odd: bool = false }
+fn In.has(mut i: In, n: u64) -> bool {
+    if i.bytes.len() - i.at >= n { return true }
+    i.odd = true
+    i.at = i.bytes.len()
+    false
+}
+@inline pub fn In.byte(mut i: In) -> u8 {
+    if !i.has(1) { return 0 }
+    i.at += 1
+    i.bytes[i.at - 1]
+}
+@inline pub fn In.word(mut i: In) -> u32 {
+    if !i.has(4) { return 0 }
+    i.at += 4
+    std.bytes.load_u32_le(i.bytes, i.at - 4)
+}
+/// The length of a list. Everything in a list takes a byte at least, so a lie about it ends at the end of the bytes.
+fn In.count(mut i: In, size: u64) -> u64 {
+    let n = i.word().to_u64()
+    if i.has(n * size) { n } else { 0 }
+}
+pub fn In.strange(mut i: In) { i.odd = true }
+
+/// How many bytes `write` would give, without writing them.
+pub fn size<T: Data>(x: T) -> u64 {
+    let o = Out { dry: true }
+    Data.put(x, mut o)
+    o.n + 8
+}
+/// The bytes of a result, with a sum of them at the end.
+pub fn write<T: Data>(x: T) -> Vec<u8> {
+    let o = Out { bytes: Vec.with_capacity(size(x)) }
+    Data.put(x, mut o)
+    let s = sum(o.bytes)
+    o.bytes.push_u64_le(s)
+    o.bytes
+}
+/// `.None` when the bytes are damaged, or not all of a `T` and nothing else.
+pub fn read<T: Data>(move bytes: Vec<u8>) -> Option<T> {
+    let n = bytes.len()
+    if n < 8 || std.bytes.load_u64_le(bytes, n - 8) != sum(bytes[..n - 8]) { return .None }
+    bytes.truncate(n - 8)
+    parse(move bytes)
+}
+fn parse<T: Data>(move bytes: Vec<u8>) -> Option<T> {
+    let i = In { bytes }
+    let x: T = Data.get(mut i)
+    if i.odd || i.at != i.bytes.len() { .None } else { .Some(x) }
+}
+
+impl Data for bool {
+    @inline fn put(x: Self, mut o: Out) { o.byte(if x { 1 } else { 0 }) }
+    @inline fn get(mut i: In) -> Self { i.byte() != 0 }
+}
+impl Data for u8 {
+    @inline fn put(x: Self, mut o: Out) { o.byte(x) }
+    @inline fn get(mut i: In) -> Self { i.byte() }
+    fn put_all(x: [Self], mut o: Out) { if o.wet(x.len()) { o.bytes.push_bytes(x) } }
+    fn get_all(n: u64, mut i: In) -> Vec<Self> {
+        if !i.has(n) { return [] }
+        i.at += n
+        i.bytes[i.at - n..i.at].to_vec()
+    }
+}
+impl Data for u16 {
+    @inline fn put(x: Self, mut o: Out) {
+        o.byte((x & 255).to_u8())
+        o.byte((x >> 8).to_u8())
+    }
+    @inline fn get(mut i: In) -> Self {
+        if !i.has(2) { return 0 }
+        i.at += 2
+        std.bytes.load_u16_le(i.bytes, i.at - 2)
+    }
+    fn put_all(x: [Self], mut o: Out) {
+        if !o.wet(x.len() * 2) { return }
+        let at = o.bytes.len()
+        o.bytes.resize_u8(at + x.len() * 2, 0)
+        for k in 0..x.len() { o.bytes.put_u16_le(at + k * 2, x[k]) }
+    }
+    fn get_all(n: u64, mut i: In) -> Vec<Self> {
+        if !i.has(n * 2) { return [] }
+        let at = i.at
+        i.at += n * 2
+        let b = i.bytes.view_of()
+        Vec.from_fn(n) { k => std.bytes.load_u16_le(b, at + k * 2) }
+    }
+}
+impl Data for u32 {
+    @inline fn put(x: Self, mut o: Out) { o.word(x) }
+    @inline fn get(mut i: In) -> Self { i.word() }
+    fn put_all(x: [Self], mut o: Out) {
+        if !o.wet(x.len() * 4) { return }
+        let at = o.bytes.len()
+        o.bytes.resize_u8(at + x.len() * 4, 0)
+        for k in 0..x.len() { o.bytes.put_u32_le(at + k * 4, x[k]) }
+    }
+    fn get_all(n: u64, mut i: In) -> Vec<Self> {
+        if !i.has(n * 4) { return [] }
+        let at = i.at
+        i.at += n * 4
+        let b = i.bytes.view_of()
+        Vec.from_fn(n) { k => std.bytes.load_u32_le(b, at + k * 4) }
+    }
+}
+impl Data for i32 {
+    @inline fn put(x: Self, mut o: Out) { o.word((x.to_i64().to_u64() & 0xffff_ffff).to_u32()) }
+    @inline fn get(mut i: In) -> Self { i.word().to_i32() }
+}
+impl Data for u64 {
+    fn put(x: Self, mut o: Out) { if o.wet(8) { o.bytes.push_u64_le(x) } }
+    fn get(mut i: In) -> Self {
+        if !i.has(8) { return 0 }
+        i.at += 8
+        std.bytes.load_u64_le(i.bytes, i.at - 8)
+    }
+}
+impl Data for f32 {
+    @inline fn put(x: Self, mut o: Out) { o.word(x.to_bits()) }
+    @inline fn get(mut i: In) -> Self { std.f32.from_bits(i.word()) }
+    fn put_all(x: [Self], mut o: Out) {
+        if !o.wet(x.len() * 4) { return }
+        let at = o.bytes.len()
+        o.bytes.resize_u8(at + x.len() * 4, 0)
+        for k in 0..x.len() { o.bytes.put_u32_le(at + k * 4, x[k].to_bits()) }
+    }
+    fn get_all(n: u64, mut i: In) -> Vec<Self> {
+        if !i.has(n * 4) { return [] }
+        let at = i.at
+        i.at += n * 4
+        let b = i.bytes.view_of()
+        Vec.from_fn(n) { k => std.f32.from_bits(std.bytes.load_u32_le(b, at + k * 4)) }
+    }
+}
+impl Data for str {
+    fn put(x: Self, mut o: Out) {
+        o.word(x.len().to_u32())
+        if o.wet(x.len()) { o.bytes.push_str(x) }
+    }
+    fn get(mut i: In) -> Self {
+        let n = i.count(1)
+        i.at += n
+        std.text.from_utf8_slice(i.bytes[i.at - n..i.at]) catch { std.Malformed { .. } => {
+            i.odd = true
+            ""
+        } }
+    }
+}
+impl Data for math.Vec2 {
+    @inline fn put(x: Self, mut o: Out) { for v in [x.x, x.y] { Data.put(v, mut o) } }
+    @inline fn get(mut i: In) -> Self { math.Vec2 { x: Data.get(mut i), y: Data.get(mut i) } }
+}
+impl Data for math.Vec3 {
+    @inline fn put(x: Self, mut o: Out) { for v in [x.x, x.y, x.z] { Data.put(v, mut o) } }
+    @inline fn get(mut i: In) -> Self { math.Vec3 { x: Data.get(mut i), y: Data.get(mut i), z: Data.get(mut i) } }
+}
+impl Data for math.Vec4 {
+    @inline fn put(x: Self, mut o: Out) { for v in [x.x, x.y, x.z, x.w] { Data.put(v, mut o) } }
+    @inline fn get(mut i: In) -> Self { math.Vec4 { x: Data.get(mut i), y: Data.get(mut i), z: Data.get(mut i), w: Data.get(mut i) } }
+}
+impl Data for math.Quat {
+    @inline fn put(x: Self, mut o: Out) { for v in [x.x, x.y, x.z, x.w] { Data.put(v, mut o) } }
+    @inline fn get(mut i: In) -> Self { math.Quat { x: Data.get(mut i), y: Data.get(mut i), z: Data.get(mut i), w: Data.get(mut i) } }
+}
+impl Data for math.Mat4 {
+    fn put(x: Self, mut o: Out) { for v in [x.x_axis, x.y_axis, x.z_axis, x.w_axis] { Data.put(v, mut o) } }
+    fn get(mut i: In) -> Self { math.Mat4 { x_axis: Data.get(mut i), y_axis: Data.get(mut i), z_axis: Data.get(mut i), w_axis: Data.get(mut i) } }
+}
+impl Data for math.Transform {
+    fn put(x: Self, mut o: Out) { for v in [x.x_axis, x.y_axis, x.z_axis, x.translation] { Data.put(v, mut o) } }
+    fn get(mut i: In) -> Self { math.Transform { x_axis: Data.get(mut i), y_axis: Data.get(mut i), z_axis: Data.get(mut i), translation: Data.get(mut i) } }
+}
+impl<T: Data> Data for Option<T> {
+    fn put(x: Self, mut o: Out) {
+        o.byte(if x is .Some(_) { 1 } else { 0 })
+        if x is .Some(v) { Data.put(v, mut o) }
+    }
+    fn get(mut i: In) -> Self { if i.byte() == 0 { .None } else { .Some(Data.get(mut i)) } }
+}
+impl<T: Data> Data for Vec<T> {
+    fn put(x: Self, mut o: Out) {
+        o.word(x.len().to_u32())
+        T.put_all(x, mut o)
+    }
+    fn get(mut i: In) -> Self {
+        let n = i.count(1)
+        T.get_all(n, mut i)
+    }
+}
+impl<A: Data, B: Data> Data for (A, B) {
+    fn put(x: Self, mut o: Out) {
+        Data.put(x.0, mut o)
+        Data.put(x.1, mut o)
+    }
+    fn get(mut i: In) -> Self { (Data.get(mut i), Data.get(mut i)) }
+}
+// Blood writes no impl for arrays of any length. These are those the engine keeps; another length is another line.
+impl<T: Data> Data for [T; 2] {
+    fn put(x: Self, mut o: Out) { T.put_all(x, mut o) }
+    fn get(mut i: In) -> Self { [Data.get(mut i), Data.get(mut i)] }
+}
+impl<T: Data> Data for [T; 3] {
+    fn put(x: Self, mut o: Out) { T.put_all(x, mut o) }
+    fn get(mut i: In) -> Self { [Data.get(mut i), Data.get(mut i), Data.get(mut i)] }
+}
+impl<T: Data> Data for [T; 4] {
+    fn put(x: Self, mut o: Out) { T.put_all(x, mut o) }
+    fn get(mut i: In) -> Self { [Data.get(mut i), Data.get(mut i), Data.get(mut i), Data.get(mut i)] }
+}
+impl<T: Data> Data for [T; 5] {
+    fn put(x: Self, mut o: Out) { T.put_all(x, mut o) }
+    fn get(mut i: In) -> Self { [Data.get(mut i), Data.get(mut i), Data.get(mut i), Data.get(mut i), Data.get(mut i)] }
+}
+impl Data for [u16; 6] {
+    fn put(x: Self, mut o: Out) { for v in x { Data.put(v, mut o) } }
+    fn get(mut i: In) -> Self {
+        let a: Self = [0; 6]
+        for k in 0..6u64 { a[k] = Data.get(mut i) }
+        a
+    }
+}
+impl Data for [i32; 15] {
+    fn put(x: Self, mut o: Out) { for v in x { Data.put(v, mut o) } }
+    fn get(mut i: In) -> Self {
+        let a: Self = [0; 15]
+        for k in 0..15u64 { a[k] = Data.get(mut i) }
+        a
+    }
+}
+impl Data for [f32; 22] {
+    fn put(x: Self, mut o: Out) { for v in x { Data.put(v, mut o) } }
+    fn get(mut i: In) -> Self {
+        let a: Self = [0.0; 22]
+        for k in 0..22u64 { a[k] = Data.get(mut i) }
+        a
+    }
+}

@@ -1,0 +1,71 @@
+namespace kept
+
+/// Writes `Data` for a struct or an enum: the fields in their order, before them the number of the variant.
+@budget(max_steps: 2000000)
+pub fn derive_data(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try { data_plan(s)? } catch { std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason } }
+}
+fn puts(mut b: std.meta.Builder, s: std.meta.Schema, ops: Vec<std.meta.Operand>) -> Vec<std.meta.Expr> {
+    let o = std.meta.param(mut b, 1)
+    let out: Vec<std.meta.Expr> = []
+    for k in 0..ops.len() {
+        let v = std.meta.read_op(mut b, ops[k])
+        out.push(quote { $(s.trait_def).put($v, mut $o) })
+    }
+    out
+}
+fn gets(mut b: std.meta.Builder, s: std.meta.Schema, fields: Vec<std.meta.Field>) -> Vec<std.meta.FieldInit> {
+    let i = std.meta.param(mut b, 0)
+    [std.meta.FieldInit { name: f.name.clone(), value: quote { $(s.trait_def).get(mut $i) } } for f in fields]
+}
+fn data_plan(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    std.meta.check_target_non_linear(s)?
+    let b = std.meta.builder(s)
+    let target = s.target
+    let (put, get) = match std.meta.def_info(s, target).shape {
+        std.meta.DefShape.Struct { fields, .. } => {
+            let all = puts(mut b, s, std.meta.struct_ops(0, fields))
+            let inits = gets(mut b, s, fields)
+            (quote { ..$all; }, quote { $target { ..$inits } })
+        }
+        std.meta.DefShape.Enum { variants, .. } => {
+            let x = std.meta.param(mut b, 0)
+            let arms: Vec<std.meta.MatchArm> = []
+            let made: Vec<std.meta.Expr> = []
+            for n in 0..variants.len() {
+                let v = variants[n].clone()
+                if v.positional { fail std.meta.Refused { field: v.name.clone(), reason: "its fields need names" } }
+                let id = std.meta.u64_lit(mut b, n)
+                let o = std.meta.param(mut b, 1)
+                let all = puts(mut b, s, std.meta.local_ops("f_", v.fields))
+                let pat = std.meta.variant_bind_pat(mut b, target, v.name, "f_", v.fields)
+                arms.push(std.meta.arm(mut b, pat, quote { { kept.Out.tag(mut $o, $id); ..$all; } }))
+                let inits = gets(mut b, s, v.fields)
+                let name = v.name.clone()
+                made.push(quote { $target.$name { ..$inits } })
+            }
+            if made.is_empty() { fail std.meta.Refused { field: "", reason: "an enum without variants says nothing" } }
+            // An unknown number gives the first variant; `In.tag` has said then that the bytes are odd.
+            let tag = std.meta.local(mut b, "tag")
+            let out = made[0]
+            for n in 1..made.len() {
+                let id = std.meta.u64_lit(mut b, n)
+                let (one, rest) = (made[n], out)
+                out = quote { if $tag == $id { $one } else { $rest } }
+            }
+            let (u, i, most) = (std.meta.u64_ty(mut b), std.meta.param(mut b, 0), std.meta.u64_lit(mut b, variants.len()))
+            (quote { match $x { ..$arms } }, std.meta.seq(mut b, [std.meta.Step.Let { name: "tag", ty: u, value: quote { kept.In.tag(mut $i, $most) } }], out))
+        }
+        _ => fail std.meta.Refused { field: "", reason: "kept.Data needs a struct or an enum" }
+    }
+    let mode = std.meta.OverflowMode.Default
+    std.meta.emit(b, [std.meta.ImplFn { name: "put", overflow: mode, body: put }, std.meta.ImplFn { name: "get", overflow: mode, body: get }])
+}
+@inline pub fn Out.tag(mut o: Out, n: u64) { o.byte(n.to_u8()) }
+/// The number of a variant, below `most`.
+@inline pub fn In.tag(mut i: In, most: u64) -> u64 {
+    let n = i.byte().to_u64()
+    if n < most { return n }
+    i.odd = true
+    0
+}
