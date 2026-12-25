@@ -1,6 +1,6 @@
 # From an idea to a tested game
 
-What to make decides where to begin: a game in 3D or 2D, a world for many, a data set, a mod. `skills/bones/SKILL.md` has the table, `docs/uses` a guide for each. This page is about the tools and about making a game testable.
+What to make decides where to begin: a game in 3D or 2D, a world for many, a data set, a mod. `AGENTS.md` has a short table, `skills/bones/references/start.md` the whole one, `docs/uses` a guide for each. This page is about the tools and about making a game testable.
 
 `tools/bones` is the whole toolbox: `tools/bones help`, `tools/bones help play`. The same operations are MCP tools with the same names and arguments; pictures come back as images.
 

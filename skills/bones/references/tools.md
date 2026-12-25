@@ -7,11 +7,12 @@ Run from the engine folder. `tools/bones help COMMAND` prints every option; an M
 | Want | Command |
 | --- | --- |
 | What exists | `tools/bones list` |
-| Exact signatures, or a search of the guides | `tools/bones docs gfx.Batch` · `tools/bones docs shadows` |
+| What a package offers; one thing in full; a name by what it does | `tools/bones api kit` · `tools/bones api gfx.Batch` · `tools/bones api --find WORDS` |
+| A search of all guides and sources | `tools/bones docs shadows` |
 | A new game | `tools/bones new NAME --kind third`; `tools/bones help new` lists the kinds, and without one you get the starter |
 | Something ready: models, materials, decals, effects, sounds | `tools/bones assets search "something to sit on"`, then `tools/bones assets use chair NAME` |
 | How to go about a topic | `tools/bones guide`, `tools/bones guide scenes` |
-| Type errors | `tools/bones check` |
+| Type errors | `tools/bones check NAME`; without a name, of everything |
 | One picture | `tools/bones screenshot NAME --play "hold W 2s, look left 45" --out build/a.png` |
 | Many moments | `tools/bones sheet NAME --times 0.5,1,2 --play "hold W 2s"` |
 | All round | `tools/bones sheet NAME --orbit 6` |

@@ -17,7 +17,8 @@ A game engine in the language Blood, made for agents: no editor, you write code 
 | a person or an animal | `tools/bones character describe "tired old wizard, blue robe"` |
 | a land | `tools/bones terrain look "alpine valley with a lake"` |
 | a particle effect | `tools/bones vfx describe --say "blue magic burst with sparks"` |
-| anything else: play together, a server, mods, films, training data | [the table of uses](skills/bones/references/start.md#which-use-is-this) |
+| to play together, few or many | [rooms and servers](skills/bones/references/shared-worlds.md) |
+| mods · training data · all other uses | [mods](skills/bones/references/mods.md) · [data](skills/bones/references/world-data.md) · [every use](skills/bones/references/start.md#which-use-is-this) |
 
 `--kind` is one of `first third side top boat flight race tiles blocks click split coop party world`. `tools/bones guide` lists short guides by topic, `tools/bones help COMMAND` every option.
 

@@ -18,7 +18,8 @@ Bones is a game engine in Blood, a compiled language. No editor: you write code 
 | a person or an animal | `tools/bones character describe "tired old wizard, blue robe"` |
 | a land | `tools/bones terrain look "alpine valley with a lake"` |
 | a particle effect | `tools/bones vfx describe --say "blue magic burst with sparks"` |
-| anything else: play together, a server, mods, films, training data | [the table of uses](references/start.md#which-use-is-this) |
+| to play together, few or many | [rooms and servers](references/shared-worlds.md) |
+| mods · training data · all other uses | [mods](references/mods.md) · [data](references/world-data.md) · [every use](references/start.md#which-use-is-this) |
 
 `--kind` is one of `first third side top boat flight race tiles blocks click split coop party world`. `tools/bones guide` lists short guides by topic, `tools/bones help COMMAND` every option.
 
