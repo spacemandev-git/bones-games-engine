@@ -1,0 +1,144 @@
+namespace par
+
+// Work that may take several frames. Nothing here runs by itself or beside the frame: whoever holds the work gives it a turn in each frame. So it
+// is the same with one thread and with many, and what comes out never depends on the clock, only when it is there.
+
+/// The time that one frame has for work that can wait. One for all who have such work, so that together they do not take more.
+/// The clock is the caller's and counts milliseconds, as `plat.Plat.now_ms()`: a browser has none that a package could read.
+@derive(Copy) pub struct Share { most: f64 = 0.0, spent: f64 = 0.0, begun: bool = false }
+/// A new frame has begun, with `ms` milliseconds to give away. 0 stops all work; `Share.ALL` does not stop before everything is done.
+pub fn Share.begin(mut s: Share, ms: f64) { s = Share { most: ms } }
+pub const Share.ALL: f64 = 1.0e12
+/// Whether there is time left in this frame.
+pub fn Share.open(s: Share) -> bool { s.spent < s.most }
+/// Calls `step` until it says false or the share is spent, and says whether `step` has more to do. A step cannot be stopped, so keep each well below
+/// a millisecond. One that takes longer than the whole share is begun all the same, once in a frame: else it would never be done.
+pub fn Share.run(mut s: Share, now: () -> f64, step: () -> bool) -> bool {
+    if !s.open() { return true }
+    let began = now()
+    let before = s.spent
+    while step() {
+        s.spent = before + (now() - began)
+        if !s.open() { return true }
+    }
+    s.spent = before + (now() - began)
+    false
+}
+
+/// What a step of a job says: go on with it, let the others have their turn first, or done.
+@derive(Copy, Eq) pub enum Go { On, After, Done }
+struct Waiting<T> { ticket: u32, job: T }
+/// Jobs in a row, each with a ticket. The first in the row gets all the time until it is done, for one finished thing is worth more than ten half ones.
+pub struct Later<T> { row: Vec<Waiting<T>> = [], tickets: u32 = 0 }
+pub fn Later.new<T: std.Storable>() -> Later<T> { Later { row: [], tickets: 0 } }
+/// Puts a job at the end of the row. No two jobs of a row ever have the same ticket.
+pub fn Later.add<T: std.Storable>(mut l: Later<T>, move job: T) -> u32 {
+    l.tickets += 1
+    l.row.push(Waiting { ticket: l.tickets, job })
+    l.tickets
+}
+/// Forgets a job, with all that was done for it. False when it is done already or was dropped before.
+pub fn Later.drop<T: std.Storable>(mut l: Later<T>, ticket: u32) -> bool {
+    let i = l.place(ticket) ?? { return false }
+    let _ = l.row.try_remove(i)
+    true
+}
+/// Brings a job to the front: somebody waits for it now.
+pub fn Later.hurry<T: std.Storable>(mut l: Later<T>, ticket: u32) {
+    let i = l.place(ticket) ?? { return }
+    let .Some(w) = l.row.try_remove(i) else { return }
+    let rest = std.mem.replace(mut l.row, [w])
+    for q in move rest { l.row.push(move q) }
+}
+pub fn Later.waits<T: std.Storable>(l: Later<T>, ticket: u32) -> bool { l.place(ticket) is .Some(_) }
+pub fn Later.len<T: std.Storable>(l: Later<T>) -> u64 { l.row.len() }
+fn Later.place<T: std.Storable>(l: Later<T>, ticket: u32) -> Option<u64> {
+    for i in 0..l.row.len() { if l.row[i].ticket == ticket { return .Some(i) } }
+    .None
+}
+/// Goes on with the jobs while the share of this frame lasts. Gives the next one that is done, with its ticket, or nothing when the time is up or no job is
+/// left; so call it in a loop: `while l.turn(mut share, { => plat.Plat.now_ms() }, { t, mut job => job.step() }) is .Some(done) { … }`.
+pub fn Later.turn<T: std.Storable>(mut l: Later<T>, mut s: Share, now: () -> f64, step: (u32, mut T) -> Go from {}) -> Option<(u32, T)> {
+    if !s.open() { return .None }
+    let began = now()
+    let before = s.spent
+    while l.row.try_remove(0) is .Some(first) {
+        let (ticket, job) = (first.ticket, first.job)
+        let go = step(ticket, mut job)
+        s.spent = before + (now() - began)
+        if go == .Done { return .Some((ticket, move job)) }
+        // Until it is done a job keeps its place, unless it steps aside.
+        l.row.push(Waiting { ticket, job: move job })
+        if go == .On { l.hurry(ticket) }
+        if !s.open() { return .None }
+    }
+    .None
+}
+
+test "a share is spent once in a frame, by all together" {
+    // Quarters of a millisecond.
+    let clock = std.sync.Atomic.new(0u64)
+    let (s, n): (Share, u32) = (Share {}, 0)
+    assert s.run({ => clock.load(.Relaxed).to_f64() * 0.25 }, { => true }) && n == 0
+    s.begin(2.0)
+    // Steps of half a millisecond: four of them.
+    assert s.run({ => clock.load(.Relaxed).to_f64() * 0.25 }) { =>
+        let _ = clock.fetch_add(2, .Relaxed)
+        n += 1
+        true
+    }
+    assert n == 4 && !s.open()
+    assert s.run({ => clock.load(.Relaxed).to_f64() * 0.25 }) { =>
+        n += 1
+        true
+    }
+    assert n == 4
+    // The next frame: one step that takes too long is done once.
+    s.begin(2.0)
+    assert s.run({ => clock.load(.Relaxed).to_f64() * 0.25 }) { =>
+        let _ = clock.fetch_add(36, .Relaxed)
+        n += 1
+        true
+    }
+    assert n == 5
+    // What the first leaves is for the second.
+    s.begin(2.0)
+    assert !(s.run({ => clock.load(.Relaxed).to_f64() * 0.25 }) { =>
+        let _ = clock.fetch_add(6, .Relaxed)
+        false
+    })
+    assert s.open() && s.run({ => clock.load(.Relaxed).to_f64() * 0.25 }) { =>
+        let _ = clock.fetch_add(2, .Relaxed)
+        true
+    }
+    assert !s.open()
+}
+test "jobs are done one after another, dropped ones never, and what can wait lets the others pass" {
+    let l: Later<(u32, u32)> = Later.new()
+    let clock = std.sync.Atomic.new(0u64)
+    let s = Share {}
+    let a = l.add((3, 0))
+    let b = l.add((2, 0))
+    let c = l.add((2, 0))
+    let d = l.add((1, 0))
+    assert l.len() == 4 && l.drop(b) && !l.drop(b) && !l.waits(b) && l.waits(c)
+    l.hurry(d)
+    let order: Vec<u32> = []
+    let frames: u32 = 0
+    while l.len() > 0 {
+        frames += 1
+        s.begin(1.0)
+        while l.turn(mut s, { => clock.load(.Relaxed).to_f64() * 0.25 }, { t, mut job =>
+            let _ = clock.fetch_add(2, .Relaxed)
+            job.1 += 1
+            if job.1 == job.0 { Go.Done } else if t == a && job.1 == 1 { Go.After } else { Go.On }
+        }) is .Some(done) {
+            assert done.1.0 == done.1.1
+            order.push(done.0)
+        }
+        assert frames < 10
+    }
+    // d was in a hurry; a stepped aside after its first step.
+    assert order == [d, c, a] && frames == 3
+    assert !l.drop(a)
+}

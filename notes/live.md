@@ -33,3 +33,21 @@ A game that calls `model.build_text(…).finish(…)` itself and adds the result
 
 ## In files of others, in commits of their own
 `gfx.Batch`: a number without a model yet, and a model that takes the place of another (`late` owns `gfx`). `kit/level.blood`, `kit/kit.blood`, `stage/stage.blood`: the calls.
+
+## The public face, for `land` and all who have work that can wait (pushed 25 December, tested)
+```blood
+// engine/par/later.blood
+par.Share                                            // the time one frame has for such work, shared by all: k.spare in a Kit
+par.Later<T>                                         // jobs in a row, each with a ticket
+let ticket = row.add(move job)                       // at the end of the row
+row.hurry(ticket)                                    // to the front, somebody waits for it now
+row.drop(ticket)                                     // nobody wants it any more; what was done for it is gone
+while row.turn(mut k.spare, { => plat.Plat.now_ms() }, { ticket, mut job =>
+    if job.step() { par.Go.On } else { par.Go.Done }  // par.Go.After: there is something to show already, let the others pass
+}) is .Some(done) { /* done.0 the ticket, done.1 the job */ }
+```
+- `Kit.begin` fills `k.spare` in every frame: an eighth of what a picture may take (2 ms at 60), half of it while a menu is open. Do not begin it yourself. When it is spent, `turn` gives nothing until the next frame.
+- `k.at_once()`: without a window, in films and when a tool plays. The share then has no end and `turn` finishes everything in the frame that asked: the same pictures and replays as before.
+- One step should stay well below a millisecond on a slow core. The first step of a frame is always taken, however long it is, as long as something of the share is left.
+- Rules must not depend on when a job is done: give what they need (sizes, bodies) at once.
+- People (`Kit.actor`, `engine/kit/hero.blood`, `engine/figure`) belong to `land`; models to `live`.
