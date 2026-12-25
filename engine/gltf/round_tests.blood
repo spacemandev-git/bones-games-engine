@@ -116,3 +116,55 @@ test "a note stands in the file, and the model in it is the same" {
     assert write(read(with, Options {})?.model)? == write(read(bytes, Options {})?.model)?
     assert noted([1, 2, 3], "style", "{}").len() == 3
 }
+
+test "a small file is a third shorter, keeps every place and rounds the rest by less than shows" {
+    let m = walker()
+    let (wide, tight) = (write(m)?, write(m, true)?)
+    assert report(check(tight, [])) == ""
+    let r = read(tight, Options {})?
+    assert r.warnings.len() == 0 && r.model.nodes.len() == m.nodes.len() && r.model.clips.len() == m.clips.len()
+    for i in 0..m.meshes.len() {
+        let (p, q) = (m.meshes[i].clone(), r.model.meshes[i].clone())
+        assert q.pos.view_of() == p.pos.view_of() && q.idx.view_of() == p.idx.view_of()
+        assert close(q.nrm, p.nrm, 0.01) && close(q.uv, p.uv, 0.00001)
+    }
+    let text = std.text.from_utf8_slice(tight[20..20 + std.bytes.load_u32_le(tight, 12).to_u64()])?
+    assert text.contains("\"extensionsRequired\":[\"KHR_mesh_quantization\"]")
+    // Only a small one asks anything of the program that reads it.
+    assert !std.text.from_utf8_slice(wide[20..20 + std.bytes.load_u32_le(wide, 12).to_u64()])?.contains("Required")
+    let g = geo.Model { name: "many", meshes: [geo.sphere(1.0, 48)] }
+    g.materials.push(geo.Material {})
+    for _i in 0..g.meshes[0].vertex_count() { for x in [0.5f32, 0.4, 0.3, 1.0] { g.meshes[0].color.push(x) } }
+    let (a, b) = (write(g)?.len(), write(g, true)?.len())
+    assert b * 3 < a * 2
+}
+/// What colours of `x`, and an alpha, are after a file: and the bytes of the file.
+priv fn sent(x: f32, alpha: f32, small: bool) -> (Vec<f32>, u64) fails { Error } {
+    let g = geo.Model { name: "one", meshes: [geo.sphere(1.0, 8)] }
+    g.materials.push(geo.Material {})
+    for _i in 0..g.meshes[0].vertex_count() { for v in [x, x, x, alpha] { g.meshes[0].color.push(v) } }
+    let f = write(g, small)?
+    assert report(check(f, [])) == ""
+    (read(f, Options {})?.model.meshes[0].color.clone(), f.len())
+}
+test "dark colours have more bits in a small file, and opaque ones no alpha in the others" {
+    // 0.7 lies between two steps of 8 bits by less than a hundredth of itself, 0.006 by a third.
+    let (light, dark) = (sent(0.7, 1.0, true)?, sent(0.006, 1.0, true)?)
+    assert (light.0[0] - 0.7).abs() < 0.002 && (dark.0[0] - 0.006).abs() < 0.00002 && light.1 < dark.1
+    let (full, half) = (sent(0.3, 1.0, false)?, sent(0.3, 0.5, false)?)
+    assert full.0[0] == 0.3 && full.0[3] == 1.0 && half.0[0] == 0.3 && half.0[3] == 0.5 && full.1 < half.1
+}
+test "materials with the same picture have it once in the file" {
+    let m = geo.Model { name: "two", meshes: [geo.sphere(1.0, 8), geo.sphere(1.0, 8)] }
+    m.meshes[1].material = 1
+    for i in 0..3u32 { m.textures.push(geo.Image { w: 16, h: 16, pixels: [((k * 37 + k / 7) % 251).to_u8() for k in 0..1024u64] }) }
+    m.textures[2].pixels[5] = 9
+    m.materials = [geo.Material { albedo_tex: 0 }, geo.Material { albedo_tex: 1, emissive_tex: 2 }]
+    let f = write(m)?
+    assert report(check(f, [])) == ""
+    let t = std.text.from_utf8_slice(f[20..20 + std.bytes.load_u32_le(f, 12).to_u64()])?
+    assert t.split("image/png").len() == 3
+    let k = read(f, Options {})?.model
+    assert k.materials[1].albedo_tex >= 0 && k.textures[k.materials[1].albedo_tex.to_u64()].pixels.view_of() == m.textures[1].pixels.view_of()
+    assert k.textures[k.materials[1].emissive_tex.to_u64()].pixels.view_of() == m.textures[2].pixels.view_of()
+}

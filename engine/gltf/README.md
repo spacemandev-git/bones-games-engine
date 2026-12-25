@@ -16,6 +16,9 @@ let hills = gltf.read_heights(png, 2.0, 0.0, 300.0)?           // cell size, hei
 `gltf.levels(bytes)` counts them, `gltf.Options { level: 2 }` reads one alone, with only its own meshes, materials and textures. `gltf.turn(mut m)` turns a model half round, between recipes (-Z) and files (+Z).
 `tools/bones model export NAME --save x.glb --lods "1,0.4,0.15" --atlas` does all of it for a recipe, reads the file back and compares.
 
+**Small files**: `gltf.write(m, true)`, or `--light` on the command line, which also bakes the model as a level would. Places stay exact; normals take 4 bytes instead of 12, colours 4 or 8 instead of 12, texture
+coordinates 4 instead of 8 where they stay inside of the picture. Other programs must know KHR_mesh_quantization for it. The same picture lies in any file once.
+
 `write_obj`, `write_stl` and `write_ply` export too; `walker()` (skinned, morphing, two clips) and `swatches()` (every material feature) are models to test with.
 Load through `engine/asset` in a game. From a terminal: `tools/assets.sh check|info|time|convert`.
 
