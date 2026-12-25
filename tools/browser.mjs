@@ -1,6 +1,5 @@
 // Finds Chromium and starts it without a window and with WebGPU, for every tool that needs a browser.
 import { readdirSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'; import { join } from 'node:path'; import { homedir, tmpdir } from 'node:os'
-import { chromium, firefox, webkit } from 'playwright-core'
 const mac = process.platform === 'darwin', win = process.platform === 'win32', cache = process.env.PLAYWRIGHT_BROWSERS_PATH || join(homedir(), mac ? 'Library/Caches/ms-playwright' : '.cache/ms-playwright')
 const places = ['chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing', 'chrome-mac/Chromium.app/Contents/MacOS/Chromium', 'chrome-linux/chrome', 'chrome-linux64/chrome', 'chrome-linux-arm64/chrome']
 // Windows: Edge is always there. Direct3D 12 needs no flags; those for Vulkan leave WebGPU without an adapter. The profile is a new folder in TEMP.
@@ -9,6 +8,9 @@ const edge = win ? [process.env['ProgramFiles(x86)'], process.env.ProgramFiles].
 const system = mac ? ['--enable-features=Vulkan', '--use-angle=metal'] : win ? [] : ['--enable-features=Vulkan', '--use-angle=vulkan', '--disable-vulkan-surface', '--ignore-gpu-blocklist'], uncapped = process.env.UNCAPPED ? ['--disable-gpu-vsync', '--disable-frame-rate-limit'] : []
 // Two graphics cards in one machine: Chromium draws the page with one and WebGPU with the other, and cannot pass the picture between them.
 const nvidia = mac || process.env.VK_DRIVER_FILES ? undefined : ['/etc/vulkan/icd.d/nvidia_icd.json', '/usr/share/vulkan/icd.d/nvidia_icd.json'].find(existsSync)
+/** False before `npm ci`. Ask before a long build; what needs no browser must run without playwright-core, so nothing here loads it but `launch`. */
+export const driver = () => { try { import.meta.resolve('playwright-core'); return true } catch { return false } }
+export const NO_DRIVER = ['playwright-core, which drives the browser, is not installed', 'npm ci']
 /** What a page must be sent with so that its game may use several threads. */
 export const ISOLATED = { 'cross-origin-opener-policy': 'same-origin', 'cross-origin-embedder-policy': 'require-corp' }
 /** Where an installed browser lies: `chrome`, `edge`, or a path as it is. */
@@ -24,6 +26,8 @@ export const ENGINE = process.env.BROWSER || 'chromium'
 /** `more` goes to Chromium as it is, `headed` opens a window. With `old` a browser for pages that use WebGL2 instead of WebGPU: through Vulkan, Chromium without a window loses WebGL after half a second.
  *  `home` is a folder in which the browser and the graphics driver keep what they stored, for a second visit; then a context comes back. */
 export async function launch(old = false, more = [], headed = false, home = '') {
+  if (!driver()) { console.error(NO_DRIVER.join('. Do: ')); process.exit(1) }
+  const { chromium, firefox, webkit } = await import('playwright-core')
   if (ENGINE !== 'chromium') { const e = { firefox, webkit }[ENGINE], how = { headless: !headed }; return home ? e.launchPersistentContext(join(home, 'profile'), { ...how, viewport: { width: 1280, height: 800 } }) : e.launch(how) }
   const hidden = headed ? [] : ['--headless=new']
   const exe = process.env.CHROME || (existsSync(cache) ? readdirSync(cache) : []).filter(d => /^chromium-\d+$/.test(d)).sort().reverse().flatMap(d => places.map(p => join(cache, d, p))).find(existsSync) || edge

@@ -104,7 +104,7 @@ A new Blood compiler version is a `patch`, with a line under Fixed, when games n
 - `%` of a negative `i32` is wrong natively on NVIDIA (`-1 % 6` gives 3): wrap with `let r = a - a / n * n; select(r, r + n, r < 0)`.
 - A shader's own global must not carry the name of a WGSL function (`step`, `mix`, `sign`): the prelude uses them.
 - The `image` library's JPEG encoder and `image.resample` do not compile for wasm (`LLVM ERROR: Cannot select`, tried with LLD 23.1). Keep them out of code a browser build reaches.
-- Builds in one worktree at once used to cancel each other. With Blood 0.0.20 on Linux four native ones side by side all finished. If one is cancelled, give each its own store: `BLOOD_DB=$PWD/.blood/NAME`.
+- Builds side by side in one checkout cancel each other on macOS ("superseded by a newer owner"). Give each a store of its own: `BLOOD_DB=$PWD/.blood/NAME tools/blood build …`, as `tools/test.mjs` does. On Linux four native ones with one store all finished (Blood 0.0.20).
 - What `is` binds is a copy, and since 0.0.21 changing it is refused: `if g.o is .Some(v) { v.push(2) }` never reached `g.o`. Take the value out with `std.mem.take(mut g.o)`, change it and put it back; or make your own copy, `let x = v`.
 - Since 0.0.22 a `priv` field of another package cannot be read (`sealed_field_read`). `image.GifReader` hides its picture and has no function for it, so `engine/art/gif.blood` lays the pictures of a GIF together itself. The first Blood with `GifReader.frame()` makes that file needless: go back to `image.gif_open` and `gif_next`.
 - Since 0.0.20 a `view Vec<T>`, such as `map.get_view(k)` gives, is refused where a generic function takes `[T]`: pass `v.view_of()`.
