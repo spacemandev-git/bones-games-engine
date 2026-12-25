@@ -20,9 +20,12 @@ try {
   game('parts', { 'main.blood': '' }, 'Dep { name: "code" }'); expect('parts', 'castles ruined wheels models')
   game('folder', { 'package.blood': 'Package { name: "inside" }', 'main.blood': 'let s = "npc"' }); game('named', { 'main.blood': '' }, 'Dep { name: "inside" }'); expect('named', 'people')
   game('sport', { 'contest.blood': 'let s = "vehicle name=truck"', 'tests.blood': 'let s = "npc"' }); expect('sport', 'wheels')
-  game('tiles', { 'main.blood': 'k.quality.flat()' }); expect('tiles', 'flat')
-  const rest = Object.keys(PARTS).filter(p => p !== 'flat').join(' '); expect('elsewhere', rest)
-  game('mods', { 'assets/grafts/list.txt': '' }); expect('mods', rest)
+  // What draws scenes is compiled at the start unless no file opens one: each way to open one has to count.
+  game('tiles', { 'main.blood': 'fn show(n: u32) {}\nif k.app.frame > 2 { k.show_flat(mut c) }' }); expect('tiles', '')
+  for (const [i, way] of ['k.show()', 'kit.Kit.show(mut k)', 'let c = k.open_view(v)', 'let c = k.open_scene()', 'land.show(mut k)', 'let f = k.frame', 'gfx.Frame.new()'].entries()) { game(`scene${i}`, { 'main.blood': way }); expect(`scene${i}`, 'scenes') }
+  for (const [g, has] of [['start_tiles', false], ['show_sprites', false], ['start_side', true], ['start_top', true], ['show_worlds', true]]) if (!!named(g).scenes !== has) fail(`held.mjs ${has ? 'takes' : 'does not take'} ${g} for a 2D game: ${named(g).scenes}`)
+  expect('elsewhere', Object.keys(PARTS).join(' '))
+  game('mods', { 'assets/grafts/list.txt': '' }); expect('mods', Object.keys(PARTS).join(' '))
 } finally { rmSync(home, { recursive: true }) }
 
 const asked = process.argv.slice(2), odd = asked.filter(g => !WAS[g]); if (odd.length) { console.error(`size: no number for ${odd.join(', ')}; there are ${Object.keys(WAS).join(', ')}`); process.exit(2) }
@@ -39,8 +42,10 @@ const next = async lane => { const env = { ...process.env, BONES_THREADS: '0', B
   else console.log(sum)
 } }
 await Promise.all([1, 2, 3].map(next))
-// A scene that names its first house changes no code, only the list of parts. The game must be linked again for it.
-if (!asked.length) { const env = { ...process.env, BONES_THREADS: '0', BONES_STORE: 'size-1' }, out = 'build/test/size/parts', sizes = []
-  for (const without of ['houses castles', '']) { const [code, said] = await build('start_side', out, { ...env, BONES_WITHOUT: without }); if (code) fail(`start_side does not build:\n${said}`); else sizes.push(statSync(`${out}/game.wasm`).size) }
-  if (!(sizes[1] > sizes[0])) fail(`a build with houses has ${sizes[1]} bytes, one without them ${sizes[0]}: an old file came back`) }
+// A scene that names its first house changes no code, only the list of parts. The game must be linked again for it. The same shows whether a part is asked for in a way that
+// the linker can answer: Blood keeps a function that only one of its objects calls inside that object, where held/PART.o never comes in its place.
+if (!asked.length) { const env = { ...process.env, BONES_THREADS: '0', BONES_STORE: 'size-1' }, out = 'build/test/size/parts'
+  for (const [g, parts, what] of [['start_side', 'houses castles', 'houses'], ['start_tiles', 'scenes', 'scenes']]) { const sizes = []
+    for (const without of [parts, '']) { const [code, said] = await build(g, out, { ...env, BONES_WITHOUT: without }); if (code) fail(`${g} does not build:\n${said}`); else sizes.push(statSync(`${out}/game.wasm`).size) }
+    if (!(sizes[1] > sizes[0])) fail(`${g} with ${what} has ${sizes[1]} bytes, without them ${sizes[0]}: an old file came back, or only one object asks for held.${parts.split(' ')[0]}`) } }
 console.log(bad.length ? `size: ${bad.length} wrong` : 'size: ok'); process.exit(bad.length ? 1 : 0)
