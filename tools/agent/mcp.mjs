@@ -7,7 +7,7 @@ import { ROOT, VERSION, Session, alive } from './core.mjs'
 import { Runs } from './link.mjs'
 
 const VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'], LIMIT = 4 << 20
-const INSTRUCTIONS = `Bones is a game engine in the Blood language, made to be driven by you. For game descriptions call guide with idea first, then implement the relevant mechanics and checks. Pass the same idea to new for starter selection. Respect explicit exclusions. Loop: docs (signatures) -> edit files -> check -> screenshot or sheet (look critically) -> play or playtest -> profile -> preflight. "run" keeps a game open for play, look, state, set, call and time. Read the first screen of skills/bones/references/blood.md before writing Blood, docs/AGENTS_GUIDE.md for the way from an idea to a tested game.`
+const INSTRUCTIONS = `Bones is a game engine in the Blood language, made to be driven by you. For game descriptions call guide with idea first, then implement the relevant mechanics and checks. Pass the same idea to new for starter selection. Respect explicit exclusions. Loop: docs (signatures) -> edit files -> check -> screenshot or sheet (look critically) -> play or playtest -> profile -> preflight. "run" keeps a game open for play, look, state, set, call and time. Read AGENTS.md before writing Blood, docs/AGENTS_GUIDE.md for the way from an idea to a tested game.`
 const READ_ONLY = new Set(['list', 'docs', 'check', 'lint', 'status', 'state', 'log', 'guide'])
 const LOCAL = new Set([...READ_ONLY, 'compare', 'stop'])
 const MAX_CALLS = 16
