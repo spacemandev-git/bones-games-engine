@@ -32,6 +32,8 @@ struct Pipes {
     sort_move_wide: rhi.Pipeline
     sort_few: rhi.Pipeline
     late: Late
+    /// For the end of the opaque pass.
+    within: Late
     mesh: rhi.Pipeline
     cast: rhi.Pipeline
     veil: rhi.Pipeline
@@ -259,7 +261,8 @@ pub fn Vfx.new(f: gfx.Frame, d: VfxDesc) -> Vfx needs { rhi.Host } {
         sort_count_wide: rhi.compute(wide_s, "count", [sort_l])
         sort_move_wide: rhi.compute(wide_s, "scatter", [sort_l])
         sort_few: rhi.compute(sort_s, "few", [sort_l])
-        late: Late.new(f, draw_l, WHOLE)
+        late: Late.new(f, draw_l, "$WHOLE\n$DEEP")
+        within: Late.new(f, draw_l, "$WHOLE\n$RECALLED")
         mesh: rhi.pipeline(rhi.PipelineDesc { vs: mesh_s, fs: mesh_s, layouts: [f.layout, mesh_l], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }], buffers: verts.clone() })
         cast: rhi.pipeline(rhi.PipelineDesc { vs: cast_s, layouts: [f.cast_layout, mesh_l], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0, buffers: verts })
         veil: rhi.pipeline(rhi.PipelineDesc { vs: veil_s, fs: veil_s, layouts: [f.cast_layout, veil_l], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less })
@@ -873,7 +876,7 @@ pub fn Vfx.draw(v: Vfx, mut c: rhi.Cmd) { v.solids_of(mut c, v.p.mesh, true) }
 pub fn Vfx.draw_behind(mut v: Vfx, mut f: gfx.Frame, b: gfx.Batch, mut c: rhi.Cmd) needs { rhi.Host } {
     if v.idle() || !f.begin_behind(mut c, b) { return }
     v.finish_behind(mut f, mut c)
-    if v.fore is .None { v.fore = .Some(Late.new(f, v.late_layout, BEFORE)) }
+    if v.fore is .None { v.fore = .Some(Late.new(f, v.late_layout, "$BEFORE\n$DEEP")) }
     v.parted = true
 }
 /// The same for water whose still surface is at height `level`: bubbles seen from above. Call it before the water is drawn.
@@ -883,7 +886,7 @@ pub fn Vfx.draw_under(mut v: Vfx, mut f: gfx.Frame, level: f32, mut c: rhi.Cmd) 
     v.finish_behind(mut f, mut c)
 }
 fn Vfx.finish_behind(mut v: Vfx, mut f: gfx.Frame, mut c: rhi.Cmd) needs { rhi.Host } {
-    let p = v.back ?? Late.new(f, v.late_layout, BEHIND)
+    let p = v.back ?? Late.new(f, v.late_layout, "$BEHIND\n$DEEP")
     v.back = .Some(p)
     v.record(mut c, p)
     f.end_behind(mut c)
@@ -898,6 +901,21 @@ pub fn Vfx.late(v: Vfx) -> bool {
 /// Everything else. Inside `Frame.begin_late`, after water and glass.
 pub fn Vfx.draw_late(v: Vfx, mut c: rhi.Cmd) {
     v.record(mut c, if v.parted { v.fore ?? v.p.late } else { v.p.late })
+    v.record_flash(mut c)
+}
+/// Whether nothing that plays needs the finished opaque scene, as marks, heat and drops do. Then `draw_within` at the end of the opaque pass, after the sky, does for
+/// `draw_late`, and without other late things the frame does with one pass: on Apple GPUs and phones its samples then never leave the tile.
+pub fn Vfx.within(v: Vfx, f: gfx.Frame) -> bool {
+    if v.mark_count > 0 || !f.recalls() { return false }
+    for it in v.all { if it.ticks > 0 { for l in v.known[it.known].effect.layers { if l.sees_through() { return false } } } }
+    true
+}
+/// See `within`. Soft edges come from the depth of the last picture.
+pub fn Vfx.draw_within(v: Vfx, mut c: rhi.Cmd) {
+    v.record(mut c, v.p.within)
+    v.record_flash(mut c)
+}
+fn Vfx.record_flash(v: Vfx, mut c: rhi.Cmd) {
     if v.flash.w > 0.001 || v.flash.x + v.flash.y + v.flash.z > 0.001 {
         c.pipeline(v.p.flash)
         c.group(1, v.g.flash)
