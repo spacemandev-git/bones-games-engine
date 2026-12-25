@@ -14,7 +14,7 @@ fight. First to 20 kills wins, or whoever leads after five minutes. Up to sixtee
 | Boost | Shift | A | Boost |
 | Slow | Q | L2 | Slow |
 | Look back | C | Y | |
-| Scores | Tab | Back | |
+| Scores | V | Back | |
 | Invite a friend | I | pause menu | pause menu |
 
 Bots leave a newcomer alone for the first 25 seconds.

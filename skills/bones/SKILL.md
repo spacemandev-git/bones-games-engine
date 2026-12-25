@@ -67,11 +67,11 @@ tools/bones check                                    # after every edit: file, l
 tools/bones screenshot my_game --play "hold W 1s"    # then open the picture and judge it (section 5)
 tools/bones playtest my_game                         # plays to your goals; reports bugs with picture and replay; without a graphics card add --draw=false
 tools/bones screenshot my_game --web                 # the browser build must look the same
-tools/bones profile my_game
+tools/bones profile my_game                          # what costs time; with --web in Chrome, as a player has it
 tools/bones preflight my_game                        # everything at once, before you show it
 ```
 
-**Start from the nearest kind**, then change it: `first` person, `third` person, `side`-scroller, `top` view, `boat`, `flight`, `race`, `tiles` (isometric pixel art), `click` (mouse), `split` (two to four at one screen), `coop` (two over the network), `world` (many on a server).
+**Start from the nearest kind**, then change it: `first` person, `third` person, `side`-scroller, `top` view, `boat`, `flight`, `race`, `tiles` (isometric pixel art), `blocks` (voxels to dig and blow up), `click` (mouse), `split` (two to four at one screen), `coop` (two over the network), `party` (up to sixteen by one link), `world` (many on a server).
 Only `tiles` is made of sprites; `side`, `top` and `click` are 3D worlds played flat. A platform game in pixel art is a recipe in `docs/RECIPES.md`, to copy. One whose pictures and maps are files is `games/show_sprites`.
 They stand on `engine/kit`, which holds the window, camera, input, menus and sound, and most keep their world in `assets/NAME.scene`, which the running game follows. Without `--kind` you get the starter: a landscape and a
 walking hero. `tools/bones guide` lists short guides by topic; `docs/RECIPES.md` has short code for common wishes.
@@ -130,6 +130,8 @@ game when yours needs more than the starter.
 | Rigid bodies, joints, a walking character | `phys` |
 | Cars, boats, aircraft, tanks | `vehicle` |
 | Flags, ropes, soft and breaking things | `cloth` |
+| Buildings that break, collapse and burn | `ruin` |
+| Worlds of blocks | `voxel` |
 | People, animals, walking, clips | `anim` |
 | Finished characters with faces, clothes and gear: [references/characters.md](references/characters.md) | `cast` |
 | Paths and crowds | `nav` |
@@ -143,9 +145,11 @@ game when yours needs more than the starter.
 | A level as text | `scene` |
 | Files: models, pictures, packs | `asset`, `gltf` |
 | A match of 2 to 8 friends; encrypted sessions | `net` |
+| The pages before a match, a link and invitations, for up to sixteen | `lobby` |
 | A server for a world that strangers share: accounts, saving | `realm` (over `net` and `ws`) |
 | Recorded play as training data | `episode`, used by `tools/bones record` |
 | Tasks, runs and tables: who plays better | `bench`, used by `tools/bones bench` |
+| Programs that play your game or look for faults in it, inside the game too | `pilot`, `tester` |
 | Characters with habits and a memory; experimental | `residents` |
 | Mods in a closed box, which nobody independent has checked: hosting them · writing them | `graft` · `nerve` (over `wasm`) |
 | Modules that a game takes in: weather, fishing, your own | `organ`, and the folder `organs/` |
@@ -191,14 +195,14 @@ tools/pack.sh my_game "My Game"                                       # an app, 
 tools/pack.sh my_game "My Game" windows                               # on Linux only: a zip for Windows; tell players of the runtime, docs/WINDOWS.md
 ```
 
-The browser build runs on one thread, or up to four where the host allows it (`references/web.md`), has no hardware ray tracing and no file system, and must be served over http or https to a browser with WebGPU. Without WebGPU see section 8. What takes 5 ms on eight cores can take 40 ms there:
+The browser build runs in a worker of its own, on one thread, or up to four where the host allows it (`references/web.md`), has no hardware ray tracing and no file system, and must be served over http or https to a browser with WebGPU. Without WebGPU see section 8. What takes 5 ms on eight cores can take 40 ms there:
 do heavy generation once at start, or bake it. Details and hosting: [references/web.md](references/web.md).
 
 ## 8. What the engine cannot do
 
 Say this to the user early instead of working around it in silence:
 - Games run on macOS on Apple silicon, on Linux with NVIDIA cards (Vulkan, tried without a window so far) and in Chromium and Safari's engine. Windows: games built on Linux run there, tried on one PC so far; no ready download (`docs/WINDOWS.md`). No consoles, no phone apps; phone browsers are untested.
-- Browsers without WebGPU: experimental, through WebGL2. 2D games and eight of the eleven 3D starters run, without grass and GPU particles; `race`, `boat` and `flight` need WebGPU and say so. Try yours with `?gpu=webgl2` in the address.
+- Browsers without WebGPU: experimental, through WebGL2. 2D games and nine of the thirteen 3D starters run, without grass and GPU particles; `race`, `boat` and `flight` need WebGPU and say so, `blocks` runs on some graphics cards. Try yours with `?gpu=webgl2` in the address.
 - Never make shaders from text that came from a player, a graft or a room.
 - Gamepads were tried as devices made of software only, never with a real one (`docs/CONTROLLERS.md`).
 - Voices are babble: actors speak a text with its melody and moving lips, but no clear words. No lip-sync from recordings. No visual editor.

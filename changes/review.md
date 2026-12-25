@@ -1,0 +1,8 @@
+### Fixed
+- `show_worlds`: the camera, also when it swings by itself, and the opening of "What if?" move in ticks, not with the pictures drawn. The same keys give the same game with every picture, the last one or none, also when nobody plays; `tools/bones play show_worlds "wait 2s, press F, wait 4s"` shows the four pictures open.
+- `net`: a guest whose line broke for so long that the others went on without them, and whose host then left as well, no longer waits at the door for ever (`dogfight`: "The line broke. Coming back…"). After 8 to 16 s without an answer the match goes on where they left it, with them as the host (`.Hosting`), also in a room by invitation. By a link for all it went on too, but back in the lobby, without the match.
+- `show_worlds`: another world is entered in the same tick whether pictures are drawn or not. A run without pictures never got there.
+- `tools/bones players GAME --replay FILE`: a file whose finding asks for more than ten hours of play is refused, as a kept round is, instead of playing on for ever.
+- `show_players`: a garden without a fault, left open for hours, no longer keeps every input of every round: about 100 MB an hour at 8x.
+- `art`: the tiles of a layer that moves with the camera no longer part by a pixel here and there when a gliding camera draws with fewer pixels (`share`), and the layer stays in its place on every quality. `sprite.View.grain` and `middle` are open for layers of your own.
+- `sprite`: a still part may hold another one, such as `Batch.tiles` or the map of `art`. What came after the inner one was missing from the second picture on. The same part put twice in one frame, with another look or in another view, no longer changes what was put before.

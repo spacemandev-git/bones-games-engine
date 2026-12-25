@@ -33,7 +33,7 @@ In headless Chromium those 30 ran on the RTX 5090 and 28 of them on the GB10; th
    npm ci                                   # playwright-core
    npx playwright-core install chromium     # only for browser pictures
    sh tools/fetch-native.sh                 # wgpu-native, glibc 2.31 to link releases against, and SDL3 built from source
-   blood pkg fetch                          # the libraries in package.lock
+   tools/blood pkg fetch                    # the libraries in package.lock
    tools/blood check
    tools/shot.sh starter build/s.png        # a native picture, no display needed
    tools/build-web.sh starter && node tools/web-shot.mjs starter build/w.png

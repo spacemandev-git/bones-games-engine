@@ -1,13 +1,16 @@
 #!/usr/bin/env node
-// Keeps the version (package.json) and CHANGELOG.md together.
-//   node tools/release.mjs check          the two agree, released entries are as they were, and what changed since the last tag has an entry
+// Keeps the version (package.json) and CHANGELOG.md together, and puts the entries in changes/ into it.
+//   node tools/release.mjs check          the two agree, released entries are as they were, what changed since the last tag has an entry, and
+//                                         every file in changes/ can be read; then the next version in short, one line for each entry
 //   node tools/release.mjs patch | minor | major [--date=YYYY-MM-DD]
-//                                         turns "Unreleased" into the next version, commits and tags it; pushing stays yours
-//   node tools/release.mjs notes [X.Y.Z]  the text of one version, for its release page
-import { readFileSync, writeFileSync } from 'node:fs'; import { execFileSync } from 'node:child_process'; import { join } from 'node:path'
-const root = join(import.meta.dirname, '..'), REPO = 'https://github.com/spacemandev-git/bones-games-engine', LOG = 'CHANGELOG.md', KINDS = ['Added', 'Changed', 'Fixed', 'Faster', 'Removed', 'Security', 'Known limits']
+//                                         turns "Unreleased" and the files in changes/ into the next version, commits and tags it; pushing stays yours
+//   node tools/release.mjs notes [X.Y.Z]  the text of one version, for its release page; `notes Unreleased` is the next one in full
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'; import { execFileSync } from 'node:child_process'; import { join } from 'node:path'
+const root = join(import.meta.dirname, '..'), REPO = 'https://github.com/spacemandev-git/bones-games-engine', LOG = 'CHANGELOG.md', DIR = 'changes'
+// In the order in which the next version gets them.
+const KINDS = ['Added', 'Changed', 'Removed', 'Faster', 'Fixed', 'Security', 'Known limits']
 // Changes to these reach nobody who makes a game, so they need no entry.
-const QUIET = [LOG, 'package.json', 'package-lock.json', 'AGENTS.md', 'CONTRIBUTING.md', '.github', 'site', 'tools/test', 'tools/release.mjs']
+const QUIET = [LOG, DIR, 'package.json', 'package-lock.json', 'AGENTS.md', 'CONTRIBUTING.md', '.github', 'site', 'tools/test', 'tools/release.mjs', 'tools/blood-version.mjs']
 const git = (...a) => execFileSync('git', a, { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'pipe'] }).trim(), read = f => readFileSync(join(root, f), 'utf8'), version = () => JSON.parse(read('package.json')).version
 const fail = (...t) => { console.error(t.join('\n')); process.exit(1) }
 
@@ -15,8 +18,37 @@ const fail = (...t) => { console.error(t.join('\n')); process.exit(1) }
 const parts = log => log.replace(/^\[[^\]]+\]: .*$/gm, '').split(/^## /m).slice(1).map(p => { const [head, ...body] = p.split('\n'), m = /^\[([^\]]+)\](?: - (\d{4}-\d{2}-\d{2}))?$/.exec(head); return { head, name: m?.[1], date: m?.[2], text: body.join('\n').trim() } })
 const entries = text => (text.match(/^- /gm) || []).length, newer = (a, b) => { const x = a.split('.').map(Number), y = b.split('.').map(Number), i = x.findIndex((n, i) => n !== y[i]); return i >= 0 && x[i] > y[i] }
 
+/** The parts of a version's text: what stands before the first heading, and the lines under each kind. The same heading twice becomes one part. */
+function kinds(text) {
+  const [intro, ...rest] = text.split(/^### /m), by = new Map()
+  for (const p of rest) { const [kind, ...body] = p.split('\n'); by.set(kind, [by.get(kind), body.join('\n').trim()].filter(Boolean).join('\n')) }
+  return { intro: intro.trim(), by }
+}
+/** The files in changes/, one or more for each branch, so that branches do not meet in CHANGELOG.md: { file, by, wrong }. */
+function changes() {
+  if (!existsSync(join(root, DIR))) return []
+  return readdirSync(join(root, DIR), { withFileTypes: true }).filter(f => f.name !== 'README.md').sort((a, b) => a.name < b.name ? -1 : 1).map(f => {
+    const file = `${DIR}/${f.name}`, wrong = [], say = t => wrong.push(`${file}: ${t}`)
+    if (!f.isFile() || !/^\w[\w.-]*\.md$/.test(f.name)) { say(`only files like ${DIR}/my-change.md belong here`); return { file, by: new Map(), wrong } }
+    const { intro, by } = kinds(read(file))
+    if (intro || !by.size) say(`must begin with a heading, "### Added" for example, with its entries below${intro ? `, not with "${intro.split('\n')[0].slice(0, 60)}"` : ''}`)
+    for (const [kind, body] of by) {
+      if (!KINDS.includes(kind)) say(`has a part "${kind}". Use one of ${KINDS.join(', ')}`)
+      if (!entries(body)) say(`"### ${kind}" has no entry. An entry is a line that begins with "- "`)
+      for (const l of body.split('\n')) if (l.trim() && !/^(- \S|  +\S)/.test(l)) say(`"${l.slice(0, 60)}" is no entry. Begin it with "- ", or with two spaces if it goes on with the one above`)
+    }
+    return { file, by, wrong }
+  })
+}
+/** The text of the next version: what stands under Unreleased, then the files, all in the order of KINDS. */
+function joined(text, files) {
+  const { intro, by } = kinds(text)
+  for (const f of files) for (const [kind, body] of f.by) by.set(kind, [by.get(kind), body].filter(Boolean).join('\n'))
+  return [intro, ...[...by].sort(([a], [b]) => KINDS.indexOf(a) - KINDS.indexOf(b)).map(([kind, body]) => `### ${kind}\n${body}`)].filter(Boolean).join('\n\n')
+}
+
 function check() {
-  const all = parts(read(LOG)), [next, ...done] = all, wrong = [], v = version(), lock = JSON.parse(read('package-lock.json'))
+  const all = parts(read(LOG)), [next, ...done] = all, wrong = [], v = version(), lock = JSON.parse(read('package-lock.json')), files = changes()
   if (next?.name !== 'Unreleased') return [`${LOG}: the first heading must be "## [Unreleased]"`]
   for (const p of done) if (!/^\d+\.\d+\.\d+$/.test(p.name ?? '') || !p.date) wrong.push(`${LOG}: "## ${p.head}" must read "## [X.Y.Z] - YYYY-MM-DD"`); else if (!entries(p.text)) wrong.push(`${LOG}: ${p.name} says nothing`)
   if (wrong.length) return wrong
@@ -26,28 +58,35 @@ function check() {
   for (const p of all) for (const [, k] of p.text.matchAll(/^### (.*)$/gm)) if (!KINDS.includes(k)) wrong.push(`${LOG}: ${p.name} has a part "${k}". Use one of ${KINDS.join(', ')}`)
   for (const p of all) if (!read(LOG).includes(`\n[${p.name}]: ${REPO}/`)) wrong.push(`${LOG}: the link of [${p.name}] is missing at the end`)
   const tags = git('tag', '--list', 'v*', '--merged', 'HEAD').split('\n').filter(t => /^v\d+\.\d+\.\d+$/.test(t)).map(t => t.slice(1)).sort((a, b) => newer(a, b) ? -1 : 1)
+  wrong.push(...files.flatMap(f => f.wrong))
+  // A branch that took over a commit from before a release can bring back a file whose entries are out already.
+  const out = new Set(done.flatMap(p => p.text.split('\n')).filter(l => l.startsWith('- '))); for (const f of files) for (const l of [...f.by.values()].join('\n').split('\n')) if (out.has(l)) wrong.push(`${f.file}: "${l.slice(0, 60)}" is released already. Do: take it out`)
   // A merge of an old branch can slip its line into a version that is out already.
   for (const t of tags) { const was = parts(git('show', `v${t}:${LOG}`)).find(p => p.name === t), now = done.find(p => p.name === t); if (!now) wrong.push(`${LOG}: ${t} is released but missing`); else if (was && entries(was.text) !== entries(now.text)) wrong.push(`${LOG}: ${t} is released and had ${entries(was.text)} entries, now ${entries(now.text)}. Do: put new lines under Unreleased`) }
   if (tags[0] === v) {
-    const files = git('diff', '--name-only', `v${v}`, '--', '.', ...QUIET.map(q => `:!${q}`)).split('\n').filter(Boolean)
-    if (files.length && !entries(next.text)) wrong.push(`${files.length} file${files.length > 1 ? "s" : ""} changed since v${v} (${files.slice(0, 3).join(', ')}${files.length > 3 ? ', …' : ''}), but "Unreleased" in ${LOG} is empty. Do: say there what changed for people who make games`)
+    const moved = git('diff', '--name-only', `v${v}`, '--', '.', ...QUIET.map(q => `:!${q}`)).split('\n').filter(Boolean)
+    if (moved.length && !entries(joined(next.text, files))) wrong.push(`${moved.length} file${moved.length > 1 ? "s" : ""} changed since v${v} (${moved.slice(0, 3).join(', ')}${moved.length > 3 ? ', …' : ''}), but no file in ${DIR}/ says so. Do: write ${DIR}/NAME.md about what changed for people who make games (${DIR}/README.md)`)
   }
   return wrong
 }
 function release(step, date) {
   if (git('status', '--porcelain')) fail('there are uncommitted changes. Do: commit them first'); if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) fail(`"${date}" is no date like 2027-01-31`)
   const wrong = check(); if (wrong.length) fail(...wrong)
-  const v = version(), log = read(LOG), [next] = parts(log); if (!git('tag', '--list', `v${v}`)) fail(`v${v} has no tag yet, so it is not released. Do: git tag -a v${v} -m "Bones ${v}"`); if (!entries(next.text)) fail(`"Unreleased" in ${LOG} is empty: nothing to release`)
-  if (step === 'patch' && /^### (Added|Changed|Removed)$/m.test(next.text)) fail('Unreleased adds, changes or removes something, so this is no patch. Do: node tools/release.mjs minor')
+  const v = version(), log = read(LOG), [next] = parts(log), files = changes(), text = joined(next.text, files); if (!git('tag', '--list', `v${v}`)) fail(`v${v} has no tag yet, so it is not released. Do: git tag -a v${v} -m "Bones ${v}"`); if (!entries(text)) fail(`${DIR}/ and "Unreleased" in ${LOG} are empty: nothing to release`)
+  if (step === 'patch' && /^### (Added|Changed|Removed)$/m.test(text)) fail('The next version adds, changes or removes something, so this is no patch. Do: node tools/release.mjs minor')
   const n = v.split('.').map(Number), i = ['major', 'minor', 'patch'].indexOf(step), to = n.map((x, k) => k < i ? x : k === i ? x + 1 : 0).join('.')
-  writeFileSync(join(root, LOG), log.replace('## [Unreleased]\n', () => `## [Unreleased]\n\n## [${to}] - ${date}\n`).replace(/^\[Unreleased\]: .*$/m, () => `[Unreleased]: ${REPO}/compare/v${to}...main\n[${to}]: ${REPO}/compare/v${v}...v${to}`))
+  const from = log.indexOf('## [Unreleased]\n'), end = log.indexOf('\n## [', from) + 1
+  writeFileSync(join(root, LOG), (log.slice(0, from) + `## [Unreleased]\n\n## [${to}] - ${date}\n\n${text}\n\n` + log.slice(end)).replace(/^\[Unreleased\]: .*$/m, () => `[Unreleased]: ${REPO}/compare/v${to}...main\n[${to}]: ${REPO}/compare/v${v}...v${to}`))
   for (const f of ['package.json', 'package-lock.json']) { const j = JSON.parse(read(f)); j.version = to; if (j.packages) j.packages[''].version = to; writeFileSync(join(root, f), JSON.stringify(j, null, 2) + '\n') }
+  for (const f of files) rmSync(join(root, f.file))
   const bad = check(); if (bad.length) fail(...bad)
-  git('commit', '-qm', `Bones ${to}`, '--', LOG, 'package.json', 'package-lock.json'); git('tag', '-a', `v${to}`, '-m', `Bones ${to}`)
+  git('commit', '-qm', `Bones ${to}`, '--', LOG, 'package.json', 'package-lock.json', ...files.map(f => f.file)); git('tag', '-a', `v${to}`, '-m', `Bones ${to}`)
   console.log(`Bones ${to} is committed and tagged. Publish it with: git push origin HEAD:main v${to}`)
 }
 const [what, more] = process.argv.slice(2).filter(a => !a.startsWith('--')), now = new Date(), today = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map(n => String(n).padStart(2, '0')).join('-')
-if (what === 'check') { const w = check(); if (w.length) fail(...w); console.log(`ok: ${version()}`) }
-else if (what === 'notes') { const p = parts(read(LOG)).find(p => p.name === (more ?? version())); if (!p) fail(`${LOG} has no version ${more}`); console.log(p.text) }
+if (what === 'check') { const w = check(); if (w.length) fail(...w); const { by } = kinds(joined(parts(read(LOG))[0].text, changes())), n = changes().length
+  console.log(`ok: ${version()}`); if (by.size) console.log(`The next version, with ${n} file${n === 1 ? '' : 's'} from ${DIR}/ (in full: node tools/release.mjs notes Unreleased):`)
+  for (const [kind, body] of by) console.log(`\n### ${kind}\n${body.split('\n').filter(l => l.startsWith('- ')).map(l => l.length > 120 ? l.slice(0, 119) + '…' : l).join('\n')}`) }
+else if (what === 'notes') { const p = parts(read(LOG)).find(p => p.name === (more ?? version())); if (!p) fail(`${LOG} has no version ${more}`); console.log(p.name === 'Unreleased' ? joined(p.text, changes()) : p.text) }
 else if (['patch', 'minor', 'major'].includes(what)) release(what, process.argv.find(a => a.startsWith('--date='))?.slice(7) ?? today)
-else { console.error('usage: node tools/release.mjs check | patch | minor | major [--date=YYYY-MM-DD] | notes [X.Y.Z]'); process.exit(2) }
+else { console.error('usage: node tools/release.mjs check | patch | minor | major [--date=YYYY-MM-DD] | notes [X.Y.Z | Unreleased]'); process.exit(2) }

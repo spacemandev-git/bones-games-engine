@@ -18,7 +18,7 @@ Touch nothing and the courier strolls down the street, then does the round alone
 - The street, its people and its sound are in `market/`: about 430 lamps, wet ground that mirrors, lit air, ten people, and effects and sounds made from text. The number of a world picks houses, shops, people, rain and hour; the next street is built a little in every frame, so that it is there when it is asked for.
 - `gfx.Frame.truth` draws the layers (`truth.blood` colours the one that is shown). They are drawn once for the scene and cost nothing while the line stands at the right edge.
 - "What if?" (`futures.blood`) copies the whole state of the game four times and steps all four with other keys. The one that is chosen becomes the game.
-- The same keys give the same game: two runs of 520 ticks through another world and a chosen future end in the same bytes.
+- The same keys give the same game, whether its pictures are drawn or not: two runs of 520 ticks through another world and a chosen future end in the same bytes.
 
 ## What it costs
 Measured in Chromium on Linux x86-64 with an NVIDIA RTX 5090, at 3024x1964 (a window of 1512x982 at double density) and at 1920x1080, over six runs of about 40 seconds. The machine is shared, so only the sections in which its processors were less than 35 % busy count.

@@ -5,6 +5,7 @@ All sound of a game, made in Blood: synthesised effects, engines, voices and mus
 ```blood
 let m = mixer.Mixer.new()
 let door = m.add_recipe(mixer.Sfx.describe("heavy metal door slam with long echo"))   // or Sfx.preset("coin", seed), Sfx.impact(geo.METAL, geo.WOOD, 0.8, seed), Sfx.footstep(geo.SNOW, 0.5, seed)
+let steps = m.add_recipes(list)                                                       // many sounds at once, on all threads: a [Recipe] in, a sound for each
 let v = m.play_at(door, pos)                                                          // m.play(door, Play { pitch: 0.9, looped: true, at: m.now + 4800, place: .Some(Place { pos, far: 60.0 }) })
 m.move_to(v, pos, velocity)                                                           // Doppler; Area.Line for rivers, Area.Box for crowds, cones by Place.dir
 let car = m.play_motor(mixer.MotorDesc.muscle(), Play { place: .Some(Place { pos }) })
@@ -51,7 +52,7 @@ A room in which nothing sounds any more rests until the next sound, and a bus th
 Against ffmpeg: 56 Vorbis files within 4e-7 of full scale, 3 to 8 channels folded within 3e-7, ADPCM bit for bit, loudness and peak to 0.1 dB. Ears 0.81 ms apart at 90°, 22 dB at 5 kHz. Stingers and new songs start within 4 ms of the beat.
 
 Sounds from recipes, in Chromium on an NVIDIA GB10 (20 arm64 cores, Linux, shared with other work), own time of the package on the thread of the game while
-`games/show_isle` starts, median of five: 280 ms on one thread, 169 on four. One thread alone gains nothing and may lose up to 4 %: `mixer` in `games/same`, medians of eleven on one core, 205 → 214, 217 → 215 and 217 → 220 ms.
+`games/show_isle` starts, median of five: 252 ms alone, 197 with three helpers, and 32 of waiting for them. One thread alone gains nothing and may lose up to 4 %: `mixer` in `games/same`, medians of eleven on one core, 205 → 214, 217 → 215 and 217 → 220 ms.
 
 ## Limits
 - No MP3, no Vorbis floor 0 (encoders before 2002); of chained Ogg files only the first link plays.

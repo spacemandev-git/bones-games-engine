@@ -165,7 +165,7 @@ The picture has two halves: `pad2 A` joined. Whoever chooses Play is the first p
 
 ## Limits
 
-- Play in browsers has been tried in Chromium and in Safari's engine on a Mac. Browsers use up to four threads, on a first visit one: keep loading light ([threads](../WEB_THREADS.md)).
+- Play in browsers has been tried in Chromium and in Safari's engine on a Mac. Browsers use up to four threads, and one where the host sends no headers for them, as on the first visit of a page at GitHub: keep loading light ([threads](../WEB_THREADS.md)).
 - Generated people can be low-poly, painted or realistic. Realistic faces are good at the distance of a conversation, not in a close-up. Voices are babble with the melody of the sentence, not words.
 - A game that draws well on your machine may be too heavy for others: `tools/bones profile my_game` says what costs time. The goal is 16 ms a picture at 1920 × 1080.
 - `describe` functions know a fixed set of words. They skip the others and tell you which.
