@@ -9,3 +9,4 @@
 - `vfx`: a trail begins where its particle is drawn, also between two ticks, and no longer creeps back and jumps forward every few ticks. Sprites with `ride` move evenly too.
 - `dogfight`: the camera of a plane that flies by itself, the horizon that comes level and the step back while boosting take the same time at every frame rate.
 - `dogfight`: the ring of a crash runs over the ground, whatever its slope, and its dirt flies away from the slope. Before, a level disc cut into the hill.
+- `vfx`: particles whose effect ended while nothing was drawn, or in a long pause of a match with others, are gone when the picture comes back. Some could stay in the air, or come back in the colours of the next effect.

@@ -16,12 +16,13 @@ and the canvas is handed to it (`transferControlToOffscreen`). `play` is the gam
 | Sound | goes from the worker straight to the sound card's thread, past the page. |
 | Saves | are all read before the game starts. A write is there for the game at once and on its way to the page's `localStorage` in the same moment. |
 | Sockets | belong to the worker. Lines of WebRTC exist only on pages, so the page passes them on. |
-| A hidden page | in a room goes on 20 times a second, as before. |
+| A hidden page | in a room goes on 20 times a second, as before: by the clock of a worker, and by what the others send, for Safari slows every clock of a hidden tab to four a second. |
 | Goodbye | A page that closes waits for the game's last frame and until its sockets are shut, a sixth of a second at most. |
 | `window.bones` | is on the page as ever: `frames`, `errors()`, `text()`, `busy()`, `threads()`, `picture()`, `perf()`, `link`, and `worker`, true here. `device` is only in the worker, as `bones.device` there: choose it in the console's list of contexts. |
 
 **When the game stays on the page**, as before 0.5, with a line in the console that says why:
 
+- Safari, and every browser on an iPhone or iPad, unless the address says `BONES_WORKER=1`: see below
 - `BONES_WORKER=0` in the address, or `gpu=webgl2`, or a browser without WebGPU
 - no `OffscreenCanvas`, no WebGPU in workers or on such a canvas, no `requestAnimationFrame` in workers
 - a page whose rules forbid workers from `blob:` addresses (`Content-Security-Policy: worker-src`), or a worker that does not answer in five seconds
@@ -32,8 +33,30 @@ The two headers below are **not** needed for it, and it pays without them too. O
 (WebRTC) and a save made in the very last frame need shared memory. Without it the others in the room notice a little later that somebody has left.
 
 By their documentation these browsers can do it: Chrome and Edge 113 (Linux 144, Android 121), Safari 26, Firefox 141 on Windows and 145 on Macs with
-Apple's chips. Tried: Chromium on Linux and on a Mac, and Safari 27.3's engine, on the first visit and with shared memory on the second;
-[Chrome, Edge and Firefox on Windows](perf/windows-browsers.md) with it.
+Apple's chips. What each uses by itself:
+
+| | The game runs | Tried |
+| --- | --- | --- |
+| Chrome, Edge | in a worker | Chromium on Linux and on a Mac; [both on Windows](perf/windows-browsers.md) |
+| Firefox | in a worker | [on Windows](perf/windows-browsers.md); 150 on a Mac |
+| Safari | on the page | [27.3 on a Mac](perf/safari-mac.md), on the first visit and with shared memory on the second; in its engine both ways |
+| any browser on an iPhone or iPad, which all have Safari's engine | on the page | no |
+
+**Why not in Safari.** It can do it, without errors and with the same picture. But WebKit gives a worker its frames by a timer and not by the screen: an empty worker gets 56 to 63 a second, by the work it
+does, where the page gets 60.0. Safari 27.3's engine, M4 Max, 60 Hz, 2560x1440 at most, each way twice in turns, frames a second and how long a gap 19 of 20 pictures keep under:
+
+| | page | | worker | |
+| --- | --- | --- | --- | --- |
+| starter | 60 | 17 ms | 53 to 54 | 23 to 24 ms |
+| show_players | 60 | 17 ms | 53 to 56 | 25 to 26 ms |
+| show_worlds | 60 | 17 ms | 47 to 49 | 27 ms |
+| dogfight | 53 to 54 | 29 to 30 ms | 45 to 46 | 26 to 27 ms |
+| show_isle | 60 | 18 ms | 60 to 64 | 17 to 23 ms |
+| show_sprites | 60 | 18 ms | 60 | 17 ms |
+
+Letting the page tell the worker when to draw made the gaps longer. The price of the page: while it is held up, by a world that is built in one long frame or by its own scripts, no picture comes, where the worker
+goes on. A game that suffers from that can put `BONES_WORKER=1` into its address. `host.js` knows the engine by `navigator.vendor`. The better sign, that a worker's frames do not fall on the beat of the page's (3 to 7
+ms beside it in Safari, 0.1 in Chromium), needs a dozen frames, a fifth of a second at every start in every browser, and none come in a hidden tab.
 
 **What it gives**: `docs/PERFORMANCE.md`. **What it costs**: the start of a worker, which hides beside the loading (at most 0.1 seconds left), and input that
 reaches the picture up to one frame later, if the page is idle.
@@ -162,8 +185,9 @@ and the console says `[bones] a helper stopped:` with the reason and the place.
   `threads.o` against `threads.c`. With `tools/same.sh`, which compares native and wasm, that makes native = wasm = wasm with threads.
 - `node tools/test-web-threads.mjs`: every way back to one thread in Chromium, and the hashes in Chromium, Firefox and WebKit where
   Playwright has them. Tried: Chromium, Firefox 150 and WebKit 26.4 on Linux and on a Mac.
-  The WebKit of macOS 26.2 was tried by hand with voyage. Not tried: the Safari program itself, and a phone.
+  The WebKit of macOS 26.2 was tried by hand with voyage. The five demos of the page were tried in Safari 27.3 itself. Not tried: a phone.
   Also every way back from the worker to the page.
 - `node tools/test-web-host.mjs [PART] [page|worker]`: what a browser gives a game, each case on the page and in a worker.
 - `node tools/test/webgl.mjs GAME 120 --ways`: the same frame on the page and in a worker, pixel by pixel. `node tools/test/ways.mjs`: plays the demos in both.
+- `swift tools/test/safari.swift build/web/GAME --visits=2 --plain`: in Safari's engine, on the page; with `--query=BONES_WORKER=1` in a worker.
 - `node tools/bench-worker.mjs GAME`: gaps between pictures, input to picture and the start, in both.

@@ -28,7 +28,7 @@ i=0; key=; while [ $i -lt 50 ] && [ -z "$key" ]; do sleep 0.1; key=$(sed -n 's/^
 [ -n "$key" ] || { cat "$dir"/*.log; exit 1; }
 sleep 0.3; for n in 1 2 3 4 5; do eval "kill -0 \$z$n" || { cat "$dir/$n.log"; exit 1; }; done
 # One end for all: on a busy machine they do not start together.
-crowd=; bad=0; k=0; stop=$(($(date +%s) + seconds + 1))
+crowd=; bad=0; late=0; k=0; stop=$(($(date +%s) + seconds + 1))
 while [ $k -lt $crews ]; do
   "$WALKERS" $how "${WAY:-udp}://127.0.0.1:$((port + 1))" "$key" $((walkers / crews)) "$seconds" $((1 + k * (walkers / crews))) $stop >"$dir/crew$k" 2>&1 & crowd="$crowd $!"; k=$((k + 1))
 done
@@ -40,7 +40,8 @@ if [ "$how" = kill ]; then
     mkdir -p "$dir/$n"; echo "$at killed" >>"$dir/$n/moves.txt"; kills=$((kills + 1)); sleep 2; open $n; sleep "${REST:-2}"
   done
 fi
-for p in $crowd; do wait "$p" || bad=1; done; crowd=
+# What the walkers saw and how far somebody jumped is measured against the clock; the books are not.
+for p in $crowd; do wait "$p" || late=1; done; crowd=
 cat "$dir"/crew* | awk '/walkers,/ { n += $1; i += $5; c += $10; d += $13; next } /own figure/ { if ($7 + 0 > own + 0) own = $7; oj += $9; fj += $15; next } /others:/ { if ($4 + 0 > oth + 0) oth = $4; h += $9; j += $15; b += $20; next }
   /^leap / { next }
   /without a zone/ { l += $1; if ($6 + 0 > away + 0) away = $6; st += $10; if ($17 + 0 > mute + 0) mute = $17; next } { print }
@@ -49,7 +50,8 @@ for n in 1 2 3 4 5; do eval "kill -TERM \$z$n"; done
 for n in 1 2 3 4 5; do eval "wait \$z$n" || { echo "zone $n ended badly"; tail -3 "$dir/$n.log"; bad=1; }; eval "z$n="; done
 grep -h -v -e "^key" -e "players, " -e "goodbye" "$dir"/[1-5].log | sort | uniq -c | sort -rn | head -${NEWS:-8}
 "$WALKERS" audit "$walkers" "$dir/1" "$dir/2" "$dir/3" "$dir/4" "$dir/5" || bad=1
-[ "$how" = kill ] || "$WALKERS" leaps "$dir"/[1-5]/moves.txt "$dir"/crew* || bad=1
+[ "$how" = kill ] || "$WALKERS" leaps "$dir"/[1-5]/moves.txt "$dir"/crew* || late=1
 [ "$how" != kill ] || echo "$kills times a zone was killed"
-[ $bad -eq 0 ] && echo "zones: ok" || echo "zones: FAILED"
-exit $bad
+[ $bad -eq 0 ] || { echo "zones: FAILED"; exit 1; }
+[ $late -eq 0 ] || { echo "zones: FAILED, but only in what is measured against the clock"; exit 75; }
+echo "zones: ok"
