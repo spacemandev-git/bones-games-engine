@@ -131,6 +131,8 @@ pub struct Sculpt {
     ground: Vec<f32> = []
     /// Whether it wears tight coils, which need a picture of their own.
     coily: bool = false
+    /// Points of the head's skin that `start_head` has reckoned so far.
+    ready: Vec<Pt> = []
     /// Colour of the rims `tailor` makes; black for that of the cloth.
     rim: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
     /// Colour of the inside of what `sheet` makes; without it the cloth's own, darker.
@@ -517,66 +519,67 @@ fn against(m: geo.Mesh, same: [u32], mut nrm: [math.Vec3], of: [u32]) -> Vec<u32
 /// Normals, and wear by curvature: edges catch light, hollows hold dirt. Drops empty meshes.
 pub fn Sculpt.finish(move s: Sculpt, scale: f32) -> Vec<geo.Mesh> {
     let out: Vec<geo.Mesh> = []
-    for g in 0..s.meshes.len() {
-        let m = std.mem.replace(mut s.meshes[g], geo.Mesh {})
-        let n = m.vertex_count()
-        if n == 0 { continue }
-        if m.material == STRANDS {
-            // Strands come with normals of their own.
-            for i in 0..n * 3 { m.pos[i] = m.pos[i] * scale }
-            out.push(move m)
-            continue
-        }
-        let same = s.same[g].clone()
-        let sum: Vec<math.Vec3> = Vec.filled(n, math.Vec3.ZERO)
-        for t in 0..m.triangle_count() {
-            let (i, j, k) = (m.idx[t * 3].to_u64(), m.idx[t * 3 + 1].to_u64(), m.idx[t * 3 + 2].to_u64())
-            let (a, b, c) = (m.at(i), m.at(j), m.at(k))
-            // Threads and lids have triangles too small to square twice.
-            let f = b.sub(a).cross(c.sub(a)).scale(1.0e6)
-            for v in [i, j, k] {
-                let q = same[v].to_u64()
-                sum[q] = sum[q].add(f)
-            }
-        }
-        for i in 0..n { sum[i] = sum[i].normalize_or_zero() }
-        if s.fair { face_out(m, same, mut sum) }
-        let bend: Vec<f32> = Vec.filled(n, 0.0f32)
-        let links: Vec<f32> = Vec.filled(n, 0.0f32)
-        for t in 0..m.triangle_count() { for e in 0..3u64 {
-            let (i, j) = (m.idx[t * 3 + e].to_u64(), m.idx[t * 3 + (e + 1) % 3].to_u64())
-            let (a, b) = (same[i].to_u64(), same[j].to_u64())
-            let d = m.at(j).sub(m.at(i))
-            let l = std.f32.max(d.length(), 0.0005)
-            bend[a] = bend[a] - sum[a].dot(d) / l
-            bend[b] = bend[b] + sum[b].dot(d) / l
-            links[a] = links[a] + 1.0
-            links[b] = links[b] + 1.0
-        } }
-        let sink: Vec<math.Vec3> = Vec.filled(n, math.Vec3.ZERO)
-        for q in s.laid { if q.mat == g.to_u32() {
-            let i = same[q.i.to_u64()].to_u64()
-            sum[i] = q.n
-            sink[i] = q.by
-        } }
-        let (edge, dirt) = WORN[m.material.to_u64()]
-        for i in 0..n {
-            let q = same[i].to_u64()
-            let u = if sum[q].length_sq() < 0.5 { math.Vec3.Y } else { sum[q] }
-            m.nrm[i * 3] = u.x
-            m.nrm[i * 3 + 1] = u.y
-            m.nrm[i * 3 + 2] = u.z
-            let b = bend[q] / std.f32.max(links[q], 1.0)
-            // Noise breaks the wear up, so edges look used and not drawn.
-            let rub = if edge > 0.5 { 0.5 + noise(m.at(i).scale(60.0)) } else { 1.0 }
-            let k = if b > 0.0 { 1.0 + edge * std.f32.min(b * 1.6, 0.8) * rub } else { std.f32.max(1.0 + dirt * b * 1.8, 0.35) }
-            let p = m.at(i).add(sink[q]).scale(scale)
-            m.pos[i * 3] = p.x
-            m.pos[i * 3 + 1] = p.y
-            m.pos[i * 3 + 2] = p.z
-            for c in 0..3u64 { m.color[i * 4 + c] = m.color[i * 4 + c] * k }
-        }
-        out.push(move m)
-    }
+    for g in 0..s.meshes.len() { if s.finish_one(g, scale) is .Some(m) { out.push(m) } }
     out
+}
+/// The same for the mesh of one material, which the sculpt then no longer has; nothing if it is empty.
+fn Sculpt.finish_one(mut s: Sculpt, g: u64, scale: f32) -> Option<geo.Mesh> {
+    let m = std.mem.replace(mut s.meshes[g], geo.Mesh {})
+    let n = m.vertex_count()
+    if n == 0 { return .None }
+    if m.material == STRANDS {
+        // Strands come with normals of their own.
+        for i in 0..n * 3 { m.pos[i] = m.pos[i] * scale }
+        return .Some(m)
+    }
+    let same = s.same[g].clone()
+    let sum: Vec<math.Vec3> = Vec.filled(n, math.Vec3.ZERO)
+    for t in 0..m.triangle_count() {
+        let (i, j, k) = (m.idx[t * 3].to_u64(), m.idx[t * 3 + 1].to_u64(), m.idx[t * 3 + 2].to_u64())
+        let (a, b, c) = (m.at(i), m.at(j), m.at(k))
+        // Threads and lids have triangles too small to square twice.
+        let f = b.sub(a).cross(c.sub(a)).scale(1.0e6)
+        for v in [i, j, k] {
+            let q = same[v].to_u64()
+            sum[q] = sum[q].add(f)
+        }
+    }
+    for i in 0..n { sum[i] = sum[i].normalize_or_zero() }
+    if s.fair { face_out(m, same, mut sum) }
+    let bend: Vec<f32> = Vec.filled(n, 0.0f32)
+    let links: Vec<f32> = Vec.filled(n, 0.0f32)
+    for t in 0..m.triangle_count() { for e in 0..3u64 {
+        let (i, j) = (m.idx[t * 3 + e].to_u64(), m.idx[t * 3 + (e + 1) % 3].to_u64())
+        let (a, b) = (same[i].to_u64(), same[j].to_u64())
+        let d = m.at(j).sub(m.at(i))
+        let l = std.f32.max(d.length(), 0.0005)
+        bend[a] = bend[a] - sum[a].dot(d) / l
+        bend[b] = bend[b] + sum[b].dot(d) / l
+        links[a] = links[a] + 1.0
+        links[b] = links[b] + 1.0
+    } }
+    let sink: Vec<math.Vec3> = Vec.filled(n, math.Vec3.ZERO)
+    for q in s.laid { if q.mat == g.to_u32() {
+        let i = same[q.i.to_u64()].to_u64()
+        sum[i] = q.n
+        sink[i] = q.by
+    } }
+    let (edge, dirt) = WORN[m.material.to_u64()]
+    for i in 0..n {
+        let q = same[i].to_u64()
+        let u = if sum[q].length_sq() < 0.5 { math.Vec3.Y } else { sum[q] }
+        m.nrm[i * 3] = u.x
+        m.nrm[i * 3 + 1] = u.y
+        m.nrm[i * 3 + 2] = u.z
+        let b = bend[q] / std.f32.max(links[q], 1.0)
+        // Noise breaks the wear up, so edges look used and not drawn.
+        let rub = if edge > 0.5 { 0.5 + noise(m.at(i).scale(60.0)) } else { 1.0 }
+        let k = if b > 0.0 { 1.0 + edge * std.f32.min(b * 1.6, 0.8) * rub } else { std.f32.max(1.0 + dirt * b * 1.8, 0.35) }
+        let p = m.at(i).add(sink[q]).scale(scale)
+        m.pos[i * 3] = p.x
+        m.pos[i * 3 + 1] = p.y
+        m.pos[i * 3 + 2] = p.z
+        for c in 0..3u64 { m.color[i * 4 + c] = m.color[i * 4 + c] * k }
+    }
+    .Some(m)
 }

@@ -7,9 +7,9 @@ const HAT_ROOM: f32 = 0.006
 /// Where on a face of hair it is asked whether the hat still covers it: shares of its corners.
 const HAT_STEPS: [[f32; 3]; 10] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.5, 0.5, 0.0], [0.0, 0.5, 0.5], [0.5, 0.0, 0.5], [0.3333, 0.3333, 0.3334], [0.75, 0.25, 0.0], [0.0, 0.75, 0.25], [0.25, 0.0, 0.75]]
 /// The outside of what is worn on the head, seen from the middle of the skull; of a tall hat over fine strands only the crown counts, which sits lower behind.
-struct Canopy { o: math.Vec3, tris: Vec<Shade> = [], near: f32 = 100.0, tall: bool = false, cells: Vec<Vec<u32>> = [] }
-/// One triangle from there: a corner, two edges, and a cone round all of it.
-@derive(Copy) struct Shade { a: math.Vec3, e: math.Vec3, f: math.Vec3, way: math.Vec3, open: f32 }
+struct Canopy { o: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, tris: Vec<Shade> = [], near: f32 = 100.0, tall: bool = false, cells: Vec<Vec<u32>> = [] }
+/// One triangle from there: a corner, two edges, a cone round all of it, and a distance beyond which nothing of it lies.
+@derive(Copy) struct Shade { a: math.Vec3, e: math.Vec3, f: math.Vec3, way: math.Vec3, open: f32, far: f32 }
 /// Fine strands grow under a hat already, see `Cut.under`: only what is wound or tied up high can come through its crown.
 fn Canopy.new(j: Job) -> Canopy { Canopy { o: j.body.head_at().add(v3(0.0, 0.125, 0.005).scale(j.body.head)), tall: !j.facet && !j.painted && j.has("hat") } }
 fn Canopy.add(mut h: Canopy, m: geo.Mesh, first: u32, count: u32) {
@@ -18,13 +18,14 @@ fn Canopy.add(mut h: Canopy, m: geo.Mesh, first: u32, count: u32) {
         let (a, b, c) = (m.at(m.idx[t].to_u64()).sub(h.o), m.at(m.idx[t + 1].to_u64()).sub(h.o), m.at(m.idx[t + 2].to_u64()).sub(h.o))
         let (x, y, z) = (a.normalize_or_zero(), b.normalize_or_zero(), c.normalize_or_zero())
         let way = x.add(y).add(z).normalize_or_zero()
-        h.near = std.f32.min(h.near, std.f32.min(std.f32.min(a.length(), b.length()), c.length()) * 0.5)
-        h.tris.push(Shade { a, e: b.sub(a), f: c.sub(a), way, open: std.f32.min(std.f32.min(way.dot(x), way.dot(y)), way.dot(z)) - 0.0001 })
+        let (p, q, r) = (a.length(), b.length(), c.length())
+        h.near = std.f32.min(h.near, std.f32.min(std.f32.min(p, q), r) * 0.5)
+        h.tris.push(Shade { a, e: b.sub(a), f: c.sub(a), way, open: std.f32.min(std.f32.min(way.dot(x), way.dot(y)), way.dot(z)) - 0.0001, far: std.f32.max(std.f32.max(p, q), r) * 1.0001 })
         t += 3
     }
 }
-/// How many cells a side of the cube of directions has.
-const SHADE_CELLS: u64 = 8
+/// How many cells a side of the cube of directions has: so many that a few triangles lie in each.
+const SHADE_CELLS: u64 = 16
 fn shade_cell(d: math.Vec3) -> u64 {
     let (x, y, z) = (d.x.abs(), d.y.abs(), d.z.abs())
     let (side, u, v) = if x >= y && x >= z { (if d.x < 0.0 { 1u64 } else { 0 }, d.y / x, d.z / x) } else if y >= z { (if d.y < 0.0 { 3u64 } else { 2 }, d.x / y, d.z / y) } else { (if d.z < 0.0 { 5u64 } else { 4 }, d.x / z, d.y / z) }
@@ -32,24 +33,42 @@ fn shade_cell(d: math.Vec3) -> u64 {
     let (a, b) = (std.f32.min((u + 1.0) * 0.5 * n, n - 1.0).to_u64(), std.f32.min((v + 1.0) * 0.5 * n, n - 1.0).to_u64())
     (side * SHADE_CELLS + b) * SHADE_CELLS + a
 }
-/// Sorts the triangles by direction; to be called once all are there.
+/// The middle of a square of `wide` by `wide` cells, the first of which is `i`.
+fn shade_way(i: u64, wide: u64) -> math.Vec3 {
+    let (n, half) = (SHADE_CELLS.to_f32(), wide.to_f32() * 0.5)
+    let (side, u, v) = (i / (SHADE_CELLS * SHADE_CELLS), ((i % SHADE_CELLS).to_f32() + half) / n * 2.0 - 1.0, ((i / SHADE_CELLS % SHADE_CELLS).to_f32() + half) / n * 2.0 - 1.0)
+    let one: f32 = if side % 2 == 0 { 1.0 } else { -1.0 }
+    (if side < 2 { v3(one, u, v) } else if side < 4 { v3(u, one, v) } else { v3(u, v, one) }).normalize_or_zero()
+}
+/// Cells that are asked together, along one side of a square of them.
+const SHADE_BLOCK: u64 = 8
+/// Sorts the triangles by direction, in each the outermost first; to be called once all are there.
 fn Canopy.sort(mut h: Canopy) {
-    h.cells.clear()
-    let n = SHADE_CELLS.to_f32()
-    for i in 0..6 * SHADE_CELLS * SHADE_CELLS {
-        let (side, u, v) = (i / (SHADE_CELLS * SHADE_CELLS), ((i % SHADE_CELLS).to_f32() + 0.5) / n * 2.0 - 1.0, ((i / SHADE_CELLS % SHADE_CELLS).to_f32() + 0.5) / n * 2.0 - 1.0)
-        let one: f32 = if side % 2 == 0 { 1.0 } else { -1.0 }
-        let d = (if side < 2 { v3(one, u, v) } else if side < 4 { v3(u, one, v) } else { v3(u, v, one) }).normalize_or_zero()
-        // A cell reaches at most `wide` from its middle, as an angle; the cone of the triangle is widened by that.
-        let (cos, sin) = (0.984f32, 0.1782f32)
-        let list: Vec<u32> = []
-        for k in 0..h.tris.len() {
-            let t = h.tris[k]
-            if t.open < 0.0 || t.way.dot(d) >= t.open * cos - std.f32.max(1.0 - t.open * t.open, 0.0).sqrt() * sin { list.push(k.to_u32()) }
+    h.tris.sort_by() { a, b => if a.far > b.far { .Less } else if a.far < b.far { .Greater } else { .Equal } }
+    let ways = [shade_way(i, 1) for i in 0..6 * SHADE_CELLS * SHADE_CELLS]
+    h.cells = [[] for _w in ways]
+    let blocks: Vec<(u64, math.Vec3)> = []
+    for i in 0..ways.len() { if i % SHADE_BLOCK == 0 && i / SHADE_CELLS % SHADE_BLOCK == 0 { blocks.push((i, shade_way(i, SHADE_BLOCK))) } }
+    for k in 0..h.tris.len() {
+        let t = h.tris[k]
+        let low = if t.open < 0.0 { -2.0f32 } else { t.open * CELL_COS - std.f32.max(1.0 - t.open * t.open, 0.0).sqrt() * CELL_SIN }
+        // Most triangles lie in one block or two.
+        let far = if low <= -BLOCK_COS { -2.0f32 } else { low * BLOCK_COS - std.f32.max(1.0 - low * low, 0.0).sqrt() * BLOCK_SIN - 0.0001 }
+        for b in blocks {
+            if t.way.dot(b.1) < far { continue }
+            for y in 0..SHADE_BLOCK { for x in 0..SHADE_BLOCK {
+                let i = b.0 + y * SHADE_CELLS + x
+                if t.way.dot(ways[i]) >= low { h.cells[i].push(k.to_u32()) }
+            } }
         }
-        h.cells.push(list)
     }
 }
+/// Cosine and sine of an angle that no point of a cell is further from its middle, and of one that no middle of a block's cells is further
+/// from the block's own. The cone of a triangle is widened by them.
+const CELL_COS: f32 = 0.995
+const CELL_SIN: f32 = 0.0999
+const BLOCK_COS: f32 = 0.86
+const BLOCK_SIN: f32 = 0.5103
 /// Where the direction `d` meets it, 0 if it does not.
 fn Shade.hit(t: Shade, d: math.Vec3) -> f32 {
     if t.way.dot(d) < t.open { return 0.0 }
@@ -67,7 +86,11 @@ fn Canopy.at(h: Canopy, d: math.Vec3) -> f32 {
     let best: f32 = 0.0
     if h.tall && d.y < 0.12 - 0.32 * anim.smooth(0.2, 0.8, d.z) { return best }
     let cell = shade_cell(d)
-    for i in 0..h.cells[cell].len() { best = std.f32.max(best, h.tris[h.cells[cell][i].to_u64()].hit(d)) }
+    for i in h.cells[cell] {
+        // All further ones end nearer than that.
+        if h.tris[i.to_u64()].far <= best { break }
+        best = std.f32.max(best, h.tris[i.to_u64()].hit(d))
+    }
     best
 }
 /// The first thing in that direction farther out than `from`, 0 without one: the crown, not the brim that stands out before it.
@@ -108,7 +131,8 @@ fn Sculpt.lower(mut s: Sculpt, b: Body, p: Piece, h: Canopy, room: f32) {
     }
 }
 /// Lays the hair of a finished level under what is worn over it.
-fn Job.tuck(j: Job, mut s: Sculpt) fails { Bad } {
+/// First what is worn there: gives it and the locks below it, none where nothing is worn. `tuck` then lays one lock after another.
+fn Job.canopy(j: Job, mut s: Sculpt) -> (Canopy, Vec<Piece>) fails { Bad } {
     let h = Canopy.new(j)
     let locks: Vec<Piece> = []
     for p in s.pieces {
@@ -116,88 +140,98 @@ fn Job.tuck(j: Job, mut s: Sculpt) fails { Bad } {
         if l.over_hair()? && !l.plumed(p.mat) { h.add(s.meshes[p.mat.to_u64()], p.first, p.count) }
         if l.on_scalp() { locks.push(p) }
     }
-    if h.tris.is_empty() { return }
+    if h.tris.is_empty() { return (h, []) }
     h.sort()
-    let head = j.body.j(J_HEAD)
     let room = HAT_ROOM * j.body.head
     // A painted head is larger than a hat made for the others: its skull gives way too.
     if j.painted { for p in s.pieces { if j.lines[p.line.to_u64()].part == "face" { s.lower(j.body, p, h, room) } } }
-    for p in locks {
-        let g = p.mat.to_u64()
-        // 1: covered by the hat, 2: not covered.
-        let done: Vec<u8> = Vec.filled(s.meshes[g].vertex_count(), 0u8)
-        let (first, end) = (p.first.to_u64(), (p.first + p.count).to_u64())
-        for i in first..end {
-            let v = s.meshes[g].idx[i].to_u64()
-            if done[v] != 0 { continue }
-            done[v] = 2
-            let q = s.meshes[g].at(v).sub(h.o)
-            let far = q.length()
-            if far < 0.03 * j.body.head { continue }
-            let d = q.scale(1.0 / far)
-            let r = far
-            // Just below the edge it comes out from under the hat, not through its side.
-            for up in [0.0f32, 0.10, 0.20, 0.30] {
-                let at = h.at(v3(d.x, d.y + up, d.z).normalize_or_zero())
-                if at > 0.0 { r = std.f32.min(r, at - room + up * 0.03 * j.body.head) }
-                if at > 0.0 && up == 0.0 { done[v] = 1 }
-                if done[v] == 1 || h.tall { break }
-            }
-            if r >= far { continue }
-            s.lay(g, v, h.o.add(d.scale(r)))
-            // It no longer swings.
-            for k in 0..4u64 {
-                s.meshes[g].joints[v * 4 + k] = head
-                s.meshes[g].weights[v * 4 + k] = if k == 0 { 1.0 } else { 0.0 }
-            }
+    (h, locks)
+}
+fn Job.tuck(j: Job, mut s: Sculpt, h: Canopy, p: Piece) {
+    let (head, room) = (j.body.j(J_HEAD), HAT_ROOM * j.body.head)
+    let g = p.mat.to_u64()
+    // 1: covered by the hat, 2: not covered.
+    let done: Vec<u8> = Vec.filled(s.meshes[g].vertex_count(), 0u8)
+    let (first, end) = (p.first.to_u64(), (p.first + p.count).to_u64())
+    for i in first..end {
+        let v = s.meshes[g].idx[i].to_u64()
+        if done[v] != 0 { continue }
+        done[v] = 2
+        let q = s.meshes[g].at(v).sub(h.o)
+        let far = q.length()
+        if far < 0.03 * j.body.head { continue }
+        let d = q.scale(1.0 / far)
+        let r = far
+        // Just below the edge it comes out from under the hat, not through its side.
+        for up in [0.0f32, 0.10, 0.20, 0.30] {
+            let at = h.at(v3(d.x, d.y + up, d.z).normalize_or_zero())
+            if at > 0.0 { r = std.f32.min(r, at - room + up * 0.03 * j.body.head) }
+            if at > 0.0 && up == 0.0 { done[v] = 1 }
+            if done[v] == 1 || h.tall { break }
         }
-        // Corners at one place are one: moved apart they would open the seam between them.
-        let one: Vec<u64> = Vec.filled(s.meshes[g].vertex_count(), 0u64)
-        let seen: Map<(i32, i32, i32), u64> = Map.new()
-        for i in first..end {
-            let v = s.meshes[g].idx[i].to_u64()
-            let q = s.meshes[g].at(v).scale(200000.0)
-            let key = (q.x.round().to_i32(), q.y.round().to_i32(), q.z.round().to_i32())
-            one[v] = seen.get_cloned(key) ?? v
-            if one[v] == v { seen.insert(key, v) }
+        if r >= far { continue }
+        s.lay(g, v, h.o.add(d.scale(r)))
+        // It no longer swings.
+        for k in 0..4u64 {
+            s.meshes[g].joints[v * 4 + k] = head
+            s.meshes[g].weights[v * 4 + k] = if k == 0 { 1.0 } else { 0.0 }
         }
-        // The faces between those corners: where one still cuts through, what is under the hat goes deeper, and what hangs out closer in.
-        let faces: Vec<u64> = []
-        // Whose neighbours moved is asked again, so it takes some rounds.
-        for step in 0..160u64 {
-            let pass = step % 40
-            if pass == 0 {
-                faces.clear()
-                for t in 0..(end - first) / 3 { faces.push(first + t * 3) }
-            } else if faces.is_empty() { continue }
-            let left: Vec<u64> = []
-            for t in faces {
-                let v = [one[s.meshes[g].idx[t].to_u64()], one[s.meshes[g].idx[t + 1].to_u64()], one[s.meshes[g].idx[t + 2].to_u64()]]
-                let through = false
-                for w in HAT_STEPS {
-                    let p = [s.meshes[g].at(v[0]).sub(h.o), s.meshes[g].at(v[1]).sub(h.o), s.meshes[g].at(v[2]).sub(h.o)]
-                    let q = p[0].scale(w[0]).add(p[1].scale(w[1])).add(p[2].scale(w[2]))
-                    let far = q.length()
-                    if far < h.near { continue }
-                    let at = h.at(q.scale(1.0 / far))
-                    if at == 0.0 || far < at - room * 0.3 { continue }
-                    through = true
-                    let k = 1.0 - std.f32.min((far - at + room) / far * 1.3, 0.4)
-                    let deep = false
-                    for i in 0..3u64 { deep = deep || w[i] > 0.0 && done[v[i]] == 1 && p[i].length() > 0.045 * j.body.head }
-                    for i in 0..3u64 {
-                        if w[i] == 0.0 { continue }
-                        if done[v[i]] == 1 || pass > 14 { s.lay(g, v[i], h.o.add(p[i].scale(k))) } else if !deep || pass > 6 { s.lay(g, v[i], h.o.add(v3(p[i].x * k, p[i].y, p[i].z * k))) }
-                    }
+    }
+    // Corners at one place are one: moved apart they would open the seam between them.
+    let one: Vec<u64> = Vec.filled(s.meshes[g].vertex_count(), 0u64)
+    let seen: Map<(i32, i32, i32), u64> = Map.new()
+    let met: Vec<bool> = Vec.filled(one.len(), false)
+    for i in first..end {
+        let v = s.meshes[g].idx[i].to_u64()
+        if met[v] { continue }
+        met[v] = true
+        let q = s.meshes[g].at(v).scale(200000.0)
+        let key = (q.x.round().to_i32(), q.y.round().to_i32(), q.z.round().to_i32())
+        one[v] = seen.get_cloned(key) ?? v
+        if one[v] == v { seen.insert(key, v) }
+    }
+    // The faces between those corners: where one still cuts through, what is under the hat goes deeper, and what hangs out closer in.
+    let faces: Vec<u64> = []
+    // Corners that were moved: a face without one is found as it was.
+    let moved: Vec<bool> = Vec.filled(one.len(), false)
+    // Whose neighbours moved is asked again, so it takes some rounds.
+    for step in 0..160u64 {
+        let pass = step % 40
+        if pass == 0 {
+            faces.clear()
+            for q in 0..(end - first) / 3 {
+                let t = first + q * 3
+                if step == 0 || moved[one[s.meshes[g].idx[t].to_u64()]] || moved[one[s.meshes[g].idx[t + 1].to_u64()]] || moved[one[s.meshes[g].idx[t + 2].to_u64()]] { faces.push(t) }
+            }
+        } else if faces.is_empty() { continue }
+        let left: Vec<u64> = []
+        for t in faces {
+            let v = [one[s.meshes[g].idx[t].to_u64()], one[s.meshes[g].idx[t + 1].to_u64()], one[s.meshes[g].idx[t + 2].to_u64()]]
+            let through = false
+            for w in HAT_STEPS {
+                let p = [s.meshes[g].at(v[0]).sub(h.o), s.meshes[g].at(v[1]).sub(h.o), s.meshes[g].at(v[2]).sub(h.o)]
+                let q = p[0].scale(w[0]).add(p[1].scale(w[1])).add(p[2].scale(w[2]))
+                let far = q.length()
+                if far < h.near { continue }
+                let at = h.at(q.scale(1.0 / far))
+                if at == 0.0 || far < at - room * 0.3 { continue }
+                through = true
+                let k = 1.0 - std.f32.min((far - at + room) / far * 1.3, 0.4)
+                let deep = false
+                for i in 0..3u64 { deep = deep || w[i] > 0.0 && done[v[i]] == 1 && p[i].length() > 0.045 * j.body.head }
+                for i in 0..3u64 {
+                    if w[i] == 0.0 { continue }
+                    moved[v[i]] = true
+                    if done[v[i]] == 1 || pass > 14 { s.lay(g, v[i], h.o.add(p[i].scale(k))) } else if !deep || pass > 6 { s.lay(g, v[i], h.o.add(v3(p[i].x * k, p[i].y, p[i].z * k))) }
                 }
-                if through { left.push(t) }
             }
-            if left.is_empty() && pass == 0 { break }
-            faces = left
+            if through { left.push(t) }
         }
-        for i in first..end {
-            let v = s.meshes[g].idx[i].to_u64()
-            if one[v] != v { s.lay(g, v, s.meshes[g].at(one[v])) }
-        }
+        if left.is_empty() && pass == 0 { break }
+        faces = left
+    }
+    for i in first..end {
+        let v = s.meshes[g].idx[i].to_u64()
+        if one[v] != v { s.lay(g, v, s.meshes[g].at(one[v])) }
     }
 }
