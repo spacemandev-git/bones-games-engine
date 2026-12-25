@@ -71,6 +71,7 @@ export const threaded = async (url, env, step = () => {}, page = { compile: (url
 // What only a page has: the box of the canvas, keys, mouse and fingers, the phone's keyboard, sound, saves, direct lines to other browsers. The game (`play`)
 // never touches the document itself: it asks this object, and `on` holds what it wants to be told. So the game can also run where there is no document.
 // A size with at most `cap` lines (columns, where it stands upright), 0 for as many as there are: the browser enlarges the canvas for nothing.
+const RING = 32768 // frames of sound that the ring holds, a power of two: four times what the mixer ever keeps ahead
 const capped = (v, cap) => { const k = cap / Math.min(...v); return cap && k < 1 ? v.map(x => x * k) : v }
 const CARD = /^1 ([\w+/-]{4,256}) ([\w+/-]{22,256}) ([0-9a-f]{64})$/ // the first line of what one side of a direct line tells the other
 const face = canvas => {
@@ -100,9 +101,10 @@ const face = canvas => {
     const told = exact && near(exact[0], c[0]) && near(exact[1], c[1]), s = told || getComputedStyle(canvas), v = told ? exact : [s.width, s.height].map((v, i) => Math.ceil((Math.abs(parseFloat(v) - c[i]) < 0.51 ? parseFloat(v) : c[i]) * d - 0.5))
     const how = told || capped(v, cap) !== v || most(v[0]) < v[0] || most(v[1]) < v[1] ? smooth : 'pixelated'; if (canvas.style.imageRendering !== how) canvas.style.imageRendering = how; return v }
   let cap = 0; const room = () => { const [w, h] = (size ? box() : capped(box(), cap)).map(most); W = w; H = h; return [w, h] }
-  // Sound: `on.sound` gets the way to the ring of the worklet, `on.heard` whether the browser lets it sound. The ring counts what it played in shared memory when it is
-  // given some, else it tells it every four blocks, 11 ms, and at once when it runs dry: a message for each block costs more time than the block itself.
-  let AC; const sound = () => { const src = `registerProcessor('bones',class extends AudioWorkletProcessor{constructor(){super();this.q=[];this.o=this.n=0;const from=p=>{this.to=p;p.onmessage=({ports:[p],data:d})=>{if(p)from(p);else if(d instanceof Int32Array)this.c=d;else this.q.push(d)}};from(this.port)}process(_,[c]){let n=0;for(;n<c[0].length&&this.q.length;n++){const b=this.q[0];c[0][n]=b[this.o++];(c[1]||c[0])[n]=b[this.o++];if(this.o>=b.length){this.q.shift();this.o=0}}if(this.c)Atomics.add(this.c,0,n);else if((this.n+=n)>=512||this.n&&!this.q.length){this.to.postMessage(this.n);this.n=0}return true}})`
+  // Sound: `on.sound` gets the way to the worklet, `on.heard` whether the browser lets it sound. Where memory may be shared the worklet gets a ring (`r`), with counts of what it
+  // played and what was written into it (`c`). Elsewhere, and for what the ring has no room for, blocks come as messages, and it tells every four blocks, 11 ms, what it
+  // played, and at once when it runs dry: a message for each block costs more time than the block itself.
+  let AC; const sound = () => { const src = `registerProcessor('bones',class extends AudioWorkletProcessor{constructor(){super();this.q=[];this.o=this.n=this.a=0;const from=p=>{this.to=p;p.onmessage=({ports:[p],data:d})=>{if(p)from(p);else if(Array.isArray(d))[this.c,this.r]=d;else this.q.push(d)}};from(this.port)}process(_,[c]){let n=0;if(this.r){const w=Atomics.load(this.c,1);for(;n<c[0].length&&this.a!==w;n++){const k=(this.a&${RING-1})*2;c[0][n]=this.r[k];(c[1]||c[0])[n]=this.r[k+1];this.a=this.a+1|0}}for(;n<c[0].length&&this.q.length;n++){const b=this.q[0];c[0][n]=b[this.o++];(c[1]||c[0])[n]=b[this.o++];if(this.o>=b.length){this.q.shift();this.o=0}}if(this.c)Atomics.add(this.c,0,n);else if((this.n+=n)>=512||this.n&&!this.q.length){this.to.postMessage(this.n);this.n=0}return true}})`
     speakers.then(() => { AC = new AudioContext({ sampleRate: 48000 }); return AC.audioWorklet.addModule(URL.createObjectURL(new Blob([src], { type: 'text/javascript' }))) }).then(() => { const node = new AudioWorkletNode(AC, 'bones', { outputChannelCount: [2] }), tell = () => on.heard?.(AC.state === 'running'); AC.onstatechange = tell; on.sound?.(node.port); tell(); node.connect(AC.destination) }) }
   // For a finger browsers count the lift, not the touch: without it the first tap gave no sound. On the window, so that a page's own buttons wake it too.
   const wake = () => { if (AC && AC.state !== 'running') AC.resume().catch(() => {}) }; addEventListener('pointerup', wake, true)
@@ -533,8 +535,11 @@ const play = async (wasmUrl, canvas, stopped, page) => {
     read: (b, off, size) => { size = ((size >>> 0) + 3) & ~3; get(BUF, b); const r = { s: 0 }, go = () => { const m = D.createBuffer({ size, usage: 9 }), E = D.createCommandEncoder(); E.copyBufferToBuffer(get(BUF, b), off >>> 0, m, 0, size); post(E); send(); r.m = m; mapped(m).then(() => { r.b = new Uint8Array(m.getMappedRange()).slice(); r.s = 1 }).catch(() => { r.s = -1 }) }; if (late.length) { turn++; late.push(go) } else go(); return keep(reads, r) },
     read_poll: (t, _wait, p, n) => { const r = reads[t]; if (!r) return -1; if (!r.s) return 0; if (r.s === 1) u8(p, n).set(r.b.subarray(0, n >>> 0)); r.m.destroy(); reads[t] = null; return r.s }
   }
-  // Audio: a worklet ring fed by audio_push. `node` is the way to it, `heard` whether the browser lets it sound, `played` how much it did, which turns over after half a day.
-  let node, pushed = 0, sounding = false, heard = false; const played = new Int32Array(globalThis.crossOriginIsolated ? new SharedArrayBuffer(4) : 1)
+  // Audio: a worklet fed by audio_push. `node` is the way to it, `heard` whether the browser lets it sound, `played` how much it did, which turns over after half a day, and how
+  // much was written into the ring. `posted` is where the last message ends: the ring is played before messages, so nothing is written into it until they are over.
+  let node, pushed = 0, posted = 0, sounding = false, heard = false; const isolated = globalThis.crossOriginIsolated, played = new Int32Array(isolated ? new SharedArrayBuffer(8) : 2), ring = isolated && new Float32Array(new SharedArrayBuffer(RING * 8))
+  const push = b => { const n = b.length >> 1, now = Atomics.load(played, 0); if (!ring || (posted - now | 0) > 0 || (pushed - now | 0) + n > RING) { b = b.slice(); node.postMessage(b, [b.buffer]); pushed += n; posted = pushed; return }
+    const at = played[1] & RING - 1, k = Math.min(n, RING - at) * 2; ring.set(b.subarray(0, k), at * 2); ring.set(b.subarray(k), 0); Atomics.add(played, 1, n); pushed += n }
   // Gamepads: eight places, with the numbers and rules of native/pads.c. A device that comes back finds the place it had. A browser shows a device only after
   // a press on it, and none to a page that may not have them: that throws. `gone`: the player is in another window, where the pad belongs to somebody else.
   const pads = Array.from({ length: 8 }, () => ({ key: '', at: -1, now: null, map: null, calm: 0, stamp: 0 })); let stamps = 0, gone = false
@@ -547,7 +552,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   const shake = (i, strongMagnitude, weakMagnitude, leftTrigger, rightTrigger, ms) => { const g = pads[i]?.now, a = g?.vibrationActuator, [lo, hi, lt, rt] = [strongMagnitude, weakMagnitude, leftTrigger, rightTrigger].map(x => clamp(x || 0, 0, 1)), duration = Math.min(ms, 5000); if (gone && lo + hi + lt + rt > 0) return
     try { const p = a?.playEffect ? lt + rt > 0 && a.effects?.includes('trigger-rumble') ? a.playEffect('trigger-rumble', { duration, strongMagnitude: lo, weakMagnitude: hi, leftTrigger: lt, rightTrigger: rt }) : a.playEffect('dual-rumble', { duration, strongMagnitude: lo, weakMagnitude: hi }) : g?.hapticActuators?.[0]?.pulse?.(Math.max(lo, hi), duration); p?.catch?.(() => {}) } catch {} }
   const still = () => { for (let i = 0; i < 8; i++) if (pads[i].now) shake(i, 0, 0, 0, 0, 1) }
-  page.on.blur = () => { still(); gone = true }; page.on.focus = () => { gone = false }; page.on.sound = p => { node = p; node.onmessage = e => { Atomics.add(played, 0, e.data) }; if (globalThis.crossOriginIsolated) node.postMessage(played) }; page.on.heard = yes => { heard = yes }
+  page.on.blur = () => { still(); gone = true }; page.on.focus = () => { gone = false }; page.on.sound = p => { node = p; node.onmessage = e => { Atomics.add(played, 0, e.data) }; if (ring) node.postMessage([played, ring]) }; page.on.heard = yes => { heard = yes }
   const scripted = []; let taken = false, began = performance.now() // the beat of the screen, from requestAnimationFrame
   const plat = {
     open: (p, n) => { page.title(str(p, n)); return 0 },
@@ -571,7 +576,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
     pad_rumble: (i, p, n, ms) => { if (n >= 4) shake(i, ...f32(p, 4), ms) }, pad_light: () => {}, rumble: (i, lo, hi, ms) => shake(i, lo, hi, 0, 0, ms),
     audio_open: () => { if (!sounding) { sounding = true; page.sound() } return 48000 },
     // Until the page has had a gesture the queue reports full, so games do not build up a backlog.
-    audio_queued: () => node && heard ? pushed - Atomics.load(played, 0) | 0 : 48000, audio_push: (p, n) => { if (!node || !heard) return; const b = f32(p, n).slice(); pushed += b.length / 2; node.postMessage(b, [b.buffer]) },
+    audio_queued: () => node && heard ? pushed - Atomics.load(played, 0) | 0 : 48000, audio_push: (p, n) => { if (node && heard) push(f32(p, n)) },
     log: (p, n) => console.log(str(p, n)),
     // A fence for names that stand in files of strangers: see file_fence in plat/plat.blood. The native host has the same rules.
     file_fence: (p, n, on) => { fence = on ? str(p, n) : null },
