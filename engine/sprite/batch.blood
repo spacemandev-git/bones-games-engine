@@ -25,8 +25,24 @@ namespace sprite
     pub upright: bool = false
 }
 const INST: u64 = 12
-/// Neighbours with the same layer and order, which move together: from `from` on in the numbers of the batch, or a part of a still.
-@derive(Copy) struct Run { from: u32, still: u32 = 0, a: u32 = 0, z: u32 = 0 }
+/// Neighbours with the same layer and order, which move together: from `from` on in the numbers of the batch, or what a still or a pen has from `a` to `z`.
+@derive(Copy) struct Run { from: u32, still: u32 = 0, pen: u32 = 0, a: u32 = 0, z: u32 = 0 }
+/// The last sprite's colours and place in the drawing order, ready for the card: most have those of the one before.
+@derive(Copy) struct Ink { c: ui.Color = ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }, glow: f32 = 0.0, flash: f32 = 0.0, tint: u32 = 0, shine: u32 = 0, layer: i32 = 0, order: f32 = 0.0, key: u64 = 0 }
+fn Ink.dip(mut k: Ink, s: Sprite) {
+    if !(s.tint.r == k.c.r && s.tint.g == k.c.g && s.tint.b == k.c.b && s.tint.a == k.c.a && s.glow == k.glow && s.flash == k.flash) {
+        k.c = s.tint
+        k.glow = s.glow
+        k.flash = s.flash
+        k.tint = s.tint.pack()
+        k.shine = (s.glow.clamp(0.0, 4.0) * 63.75).to_u32() | (s.flash.clamp(0.0, 1.0) * 255.0).to_u32() << 8
+    }
+    if s.layer != k.layer || !(s.order == k.order) || k.key == 0 {
+        k.layer = s.layer
+        k.order = s.order
+        k.key = place(s)
+    }
+}
 /// Everything to draw this frame. Fill it between `begin` and `Painter.draw`.
 pub struct Batch {
     pub sheet: Sheet
@@ -36,11 +52,18 @@ pub struct Batch {
     keys: Vec<u64> = []
     runs: Vec<Run> = []
     spare: Vec<u64> = []
+    /// The numbers of the sprites, so many as `held` says; behind them is room.
     raw: Vec<u32> = []
+    held: u64 = 0
     /// Where the last sprite is in the drawing order.
     last: u64 = 0xffffffffffffffff
     sorted: bool = true
+    ink: Ink = Ink {}
     out: Vec<u32> = []
+    /// What `put_all` made in this frame: `used` of the pens, with `pens_hold` sprites. Their room stays for the next.
+    pens: Vec<Pen> = []
+    used: u64 = 0
+    pens_hold: u64 = 0
     stills: Vec<Still> = []
     /// How many sprites of stills are in the picture.
     stilled: u64 = 0
@@ -55,6 +78,8 @@ pub fn Batch.begin(mut b: Batch, v: View) {
     b.view = v
     b.lights.clear()
     b.stilled = 0
+    b.used = 0
+    b.pens_hold = 0
     for s in mut b.stills { s.laid = false }
     b.turn += 1
     let now = b.turn
@@ -65,38 +90,137 @@ pub fn Batch.begin(mut b: Batch, v: View) {
 fn Batch.wipe(mut b: Batch) {
     b.keys.clear()
     b.runs.clear()
-    b.raw.clear()
+    b.held = 0
     b.last = 0xffffffffffffffff
     b.sorted = true
 }
 /// How many sprites are on the screen.
-pub fn Batch.count(b: Batch) -> u64 { b.raw.len() / INST + b.stilled }
+pub fn Batch.count(b: Batch) -> u64 { b.held / INST + b.pens_hold + b.stilled }
 /// Adds a sprite. One that is off the screen costs almost nothing.
 pub fn Batch.put(mut b: Batch, s: Sprite) {
-    let c = b.sheet.cells[s.cell.to_u64()]
+    if b.held + INST > b.raw.len() { widen(mut b.raw, b.held + INST) }
+    if !lay_down(b.sheet.cells, b.view, s, mut b.ink, mut b.raw, b.held) { return }
+    b.enter(b.ink.key)
+    b.held += INST
+}
+/// Adds up to `count` sprites, for thousands of them: several threads make them, each with a pen of its own for the numbers from `from` to `to`. They are in the
+/// picture as if one thread had put them in the order of their numbers. In a browser `provide { par.Web }` gives the threads.
+///
+/// ```
+/// provide { par.Web } { b.put_all(moths.len()) { _, mut p => for i in p[0].from..p[0].to { p[0].put(moths[i].sprite()) } } }
+/// ```
+pub fn Batch.put_all(mut b: Batch, count: u64, f: |u64, mut [Pen]| -> () from {}) needs { std.tasks.Tasks } {
+    if count == 0 { return }
+    // So many that the threads end together.
+    let (first, n) = (b.used, std.num.min((count - 1) / 4096 + 1, 16))
+    b.used += n
+    b.pens.reserve(n)
+    while b.pens.len() < b.used { b.pens.push(Pen {}) }
+    for i in 0..n {
+        let k = first + i
+        b.pens[k].from = count * i / n
+        b.pens[k].to = count * (i + 1) / n
+        b.pens[k].view = b.view
+        b.pens[k].cells.clear()
+        b.pens[k].cells.append_copy(b.sheet.cells)
+        b.pens[k].starts.clear()
+        b.pens[k].held = 0
+        b.pens[k].last = 0xffffffffffffffff
+        if b.pens[k].raw.len() < (b.pens[k].to - b.pens[k].from) * INST { widen(mut b.pens[k].raw, (b.pens[k].to - b.pens[k].from) * INST) }
+    }
+    par.chunks(mut b.pens.items.slice_mut(first, b.used), 1, f)
+    for k in first..b.used { b.gather(k) }
+}
+/// Puts what a pen made into the drawing order.
+fn Batch.gather(mut b: Batch, k: u64) {
+    let all = b.pens[k].held / INST
+    let n = b.pens[k].starts.len()
+    let keep = b.aside is .Some(_)
+    if !keep { b.pens_hold += all }
+    for i in 0..n {
+        let (key, from) = b.pens[k].starts[i]
+        let to = if i + 1 < n { b.pens[k].starts[i + 1].1 } else { all.to_u32() }
+        if !keep {
+            b.start(key, Run { from: (b.held / INST).to_u32(), pen: k.to_u32() + 1, a: from, z: to })
+            b.last = 0xffffffffffffffff
+            continue
+        }
+        // A part that stays keeps its numbers in one place.
+        b.enter(key)
+        let more = b.pens[k].raw[from.to_u64() * INST..to.to_u64() * INST]
+        if b.held + more.len() > b.raw.len() { widen(mut b.raw, b.held + more.len()) }
+        let _ = std.slice.copy_from(mut b.raw.items.slice_mut(b.held, b.held + more.len()), more)
+        b.held += more.len()
+    }
+}
+/// Makes sprites on one of several threads, see `Batch.put_all`.
+pub struct Pen {
+    /// The numbers it is to make: `from` and on, below `to`. It may put one sprite for each, or none.
+    pub from: u64 = 0
+    pub to: u64 = 0
+    pub view: View = View {}
+    cells: Vec<Cell> = []
+    raw: Vec<u32> = []
+    held: u64 = 0
+    ink: Ink = Ink {}
+    last: u64 = 0
+    /// Where another place in the drawing order begins, and with which sprite.
+    starts: Vec<(u64, u32)> = []
+}
+/// Like `Batch.put`.
+pub fn Pen.put(mut p: Pen, s: Sprite) {
+    if p.held + INST > p.raw.len() { widen(mut p.raw, p.held + INST) }
+    if !lay_down(p.cells, p.view, s, mut p.ink, mut p.raw, p.held) { return }
+    if p.ink.key != p.last {
+        p.last = p.ink.key
+        p.starts.push((p.last, (p.held / INST).to_u32()))
+    }
+    p.held += INST
+}
+/// Works out the numbers of a sprite and writes them to `at`; false when it is off the screen.
+@inline fn lay_down(cells: [Cell], view: View, s: Sprite, mut ink: Ink, mut to: [u32], at: u64) -> bool {
+    let c = cells[s.cell.to_u64()]
     let (w, h) = (c.w * s.sx.abs(), c.h * s.sy.abs())
     let (ox, oy) = ((0.5 - s.px) * c.w * s.sx, (0.5 - s.py) * c.h * s.sy)
     let (k, n) = if s.angle == 0.0 { (1.0f32, 0.0f32) } else { (s.angle.cos(), s.angle.sin()) }
     let x = s.x + ox * k - oy * n
     let y = s.y + ox * n + oy * k
     let reach = if s.angle == 0.0 { std.f32.max(w, h) * 0.5 + 1.0 } else { (w + h) * 0.5 }
-    if x + reach < b.view.left || x - reach > b.view.left + b.view.w || y + reach < b.view.top || y - reach > b.view.top + b.view.h { return }
-    if b.view.glide && s.angle == 0.0 {
+    if x + reach < view.left || x - reach > view.left + view.w || y + reach < view.top || y - reach > view.top + view.h { return false }
+    if view.glide && s.angle == 0.0 {
         // Whole pixels of the picture, so all pixels of the art are as large.
-        let (k, l, t) = (b.view.grain(), b.view.left - w * 0.5, b.view.top - h * 0.5)
-        x = ((x - w - l) * k).round() / k + l + w
-        y = ((y - h - t) * k).round() / k + t + h
-    } else if b.view.pixel && s.angle == 0.0 {
+        let (k, l, t) = (view.grain(), view.left - w * 0.5, view.top - h * 0.5)
+        x = whole((x - w - l) * k) / k + l + w
+        y = whole((y - h - t) * k) / k + t + h
+    } else if view.pixel && s.angle == 0.0 {
         // Whole pixels, so art stays as it was drawn.
         x = (x - w * 0.5 + 0.5).floor() + w * 0.5
         y = (y - h * 0.5 + 0.5).floor() + h * 0.5
     }
-    b.enter(place(s))
+    ink.dip(s)
     let (u0, u1) = if s.sx < 0.0 { (c.x + c.w, c.x) } else { (c.x, c.x + c.w) }
     let (v0, v1) = if s.sy < 0.0 { (c.y + c.h, c.y) } else { (c.y, c.y + c.h) }
-    let glow = (s.glow.clamp(0.0, 4.0) * 63.75).to_u32()
-    let flash = (s.flash.clamp(0.0, 1.0) * 255.0).to_u32()
-    for v in [x.to_bits(), y.to_bits(), (w * 0.5).to_bits(), (h * 0.5).to_bits(), k.to_bits(), n.to_bits(), s.tint.pack(), glow | flash << 8 | (if s.upright { 0x10000 } else { 0 }) | (if b.view.glide && s.cell == SOFT && s.sx > 1.0 { 0x20000 } else { 0 }) | c.page << 24, u0.to_u32() | v0.to_u32() << 16, u1.to_u32() | v1.to_u32() << 16, s.x.to_bits(), s.y.to_bits()] { b.raw.push(v) }
+    write_down(mut to, at, [x.to_bits(), y.to_bits(), (w * 0.5).to_bits(), (h * 0.5).to_bits(), k.to_bits(), n.to_bits(), ink.tint, ink.shine | (if s.upright { 0x10000 } else { 0 }) | (if view.glide && s.cell == SOFT && s.sx > 1.0 { 0x20000 } else { 0 }) | c.page << 24, u0.to_u32() | v0.to_u32() << 16, u1.to_u32() | v1.to_u32() << 16, s.x.to_bits(), s.y.to_bits()])
+    true
+}
+/// `round` without a branch that chance decides.
+@inline fn whole(x: f32) -> f32 {
+    let w = std.f32.trunc(x)
+    let f = x - w
+    w + (if f >= 0.5 { 1.0f32 } else { 0.0 }) - (if f <= -0.5 { 1.0f32 } else { 0.0 })
+}
+/// Adds the numbers of one sprite.
+@inline fn Batch.note(mut b: Batch, words: [u32; 12]) {
+    if b.held + INST > b.raw.len() { widen(mut b.raw, b.held + INST) }
+    write_down(mut b.raw, b.held, words)
+    b.held += INST
+}
+/// Writing into what is filled already is much faster than making a list longer a hundred thousand times.
+@inline fn write_down(mut to: [u32], at: u64, w: [u32; 12]) { for k in 0..INST { to[at + k] = w[k] } }
+@cold fn widen(mut v: Vec<u32>, least: u64) {
+    let room = std.num.max(std.num.max(v.len() * 2, least), 256 * INST)
+    v.reserve(room - v.len())
+    while v.len() < room { v.push(0) }
 }
 /// Which way pictures lie that are no plain rectangles.
 const TRIANGLE: u32 = 0x40000
@@ -113,13 +237,13 @@ fn place(s: Sprite) -> u64 { std.num.clamp(s.layer + 2048, 0, 4095).to_u64() << 
 fn Batch.enter(mut b: Batch, key: u64) {
     if key == b.last { return }
     b.last = key
-    b.start(key, 0, 0, 0)
+    b.start(key, Run { from: (b.held / INST).to_u32() })
 }
-fn Batch.start(mut b: Batch, key: u64, still: u32, a: u32, z: u32) {
+fn Batch.start(mut b: Batch, key: u64, r: Run) {
     let i = b.keys.len()
     if i > 0 && b.keys[i - 1] > key | i { b.sorted = false }
     b.keys.push(key | i)
-    b.runs.push(Run { from: (b.raw.len() / INST).to_u32(), still, a, z })
+    b.runs.push(r)
 }
 fn texel(u: f32, v: f32) -> u32 { (u * 16.0).to_u32() | (v * 16.0).to_u32() << 16 }
 /// A whole picture of the sheet under any flat transform: its middle at `x`, `y`, and from there to the middle of its right side (`ax`, `ay`) and of its
@@ -131,7 +255,7 @@ pub fn Batch.lean(mut b: Batch, x: f32, y: f32, ax: f32, ay: f32, bx: f32, by: f
     let c = b.sheet.cells[s.cell.to_u64()]
     let (key, more, foot) = b.share(s, LEANING)
     b.enter(key)
-    b.raw.append_copy([x.to_bits(), y.to_bits(), ax.to_bits(), ay.to_bits(), bx.to_bits(), by.to_bits(), s.tint.pack(), more, texel(c.x, c.y), texel(c.x + c.w, c.y + c.h), 0, foot])
+    b.note([x.to_bits(), y.to_bits(), ax.to_bits(), ay.to_bits(), bx.to_bits(), by.to_bits(), s.tint.pack(), more, texel(c.x, c.y), texel(c.x + c.w, c.y + c.h), 0, foot])
 }
 /// A picture bent over a net of triangles. `at` holds x, y of every corner in the world, `uv` its place in the sheet in texels (`Sheet.cells`), `net` three corners
 /// a triangle; neighbours written as a, b, c, a, c, d draw as one. All of it is one thing in the drawing order. Of `s` it takes the same as `lean`; its `cell` only says on which page of the sheet the picture lies. Corners that are not there leave out their triangle.
@@ -155,9 +279,9 @@ pub fn Batch.net(mut b: Batch, at: [f32], uv: [f32], net: [u32], s: Sprite) {
         if !(x0.max(x1).max(x2.max(x3)) >= l && x0.min(x1).min(x2.min(x3)) <= r && y0.max(y1).max(y2.max(y3)) >= t && y0.min(y1).min(y2.min(y3)) <= d) { continue }
         b.enter(key)
         if near {
-            b.raw.append_copy([x0.to_bits(), y0.to_bits(), beside(x1 - x0, y1 - y0), beside(x2 - x0, y2 - y0), beside(x3 - x0, y3 - y0), texel(uv[e], uv[e + 1]), tint, more | LEANING, texel(uv[p], uv[p + 1]), texel(uv[q], uv[q + 1]), texel(uv[o], uv[o + 1]), foot])
+            b.note([x0.to_bits(), y0.to_bits(), beside(x1 - x0, y1 - y0), beside(x2 - x0, y2 - y0), beside(x3 - x0, y3 - y0), texel(uv[e], uv[e + 1]), tint, more | LEANING, texel(uv[p], uv[p + 1]), texel(uv[q], uv[q + 1]), texel(uv[o], uv[o + 1]), foot])
         } else {
-            b.raw.append_copy([x0.to_bits(), y0.to_bits(), x1.to_bits(), y1.to_bits(), x2.to_bits(), y2.to_bits(), tint, more, texel(uv[p], uv[p + 1]), texel(uv[q], uv[q + 1]), texel(uv[o], uv[o + 1]), foot])
+            b.note([x0.to_bits(), y0.to_bits(), x1.to_bits(), y1.to_bits(), x2.to_bits(), y2.to_bits(), tint, more, texel(uv[p], uv[p + 1]), texel(uv[q], uv[q + 1]), texel(uv[o], uv[o + 1]), foot])
         }
     }
 }
@@ -208,28 +332,26 @@ fn Batch.run(b: Batch, key: u64) -> [u32] {
     let i = key & 0xfffffff
     let r = b.runs[i]
     if r.still > 0 { return b.stills[r.still.to_u64() - 1].raw[r.a.to_u64() * INST..r.z.to_u64() * INST] }
-    b.raw[r.from.to_u64() * INST..if i + 1 < b.runs.len() { b.runs[i + 1].from.to_u64() * INST } else { b.raw.len() }]
+    if r.pen > 0 { return b.pens[r.pen.to_u64() - 1].raw[r.a.to_u64() * INST..r.z.to_u64() * INST] }
+    b.raw[r.from.to_u64() * INST..if i + 1 < b.runs.len() { b.runs[i + 1].from.to_u64() * INST } else { b.held }]
 }
 /// Whether the card keeps the sprites of a run.
 fn Batch.on_card(b: Batch, key: u64) -> bool {
     let s = b.runs[key & 0xfffffff].still.to_u64()
     s > 0 && b.stills[s - 1].on_card()
 }
-/// Sends `n` sprites in drawing order to the sprite `from` of a buffer: all but those that the card keeps.
+/// Sends `n` sprites in drawing order to the sprite `from` of a buffer: all but those that the card keeps. Always in one piece: a browser whose
+/// graphics process is late holds the game up for many pictures' time when several large pieces come, and never for a single one.
 fn Batch.send(mut b: Batch, to: rhi.Buffer, from: u64, n: u64) needs { rhi.Host } {
-    if n < b.keys.len() * 512 {
-        b.sort(n, false)
-        if n > 0 { rhi.write_u32(to, from * INST * 4, b.out) }
-        return
-    }
-    // Long runs need no copy in between.
-    let at = from * INST
+    if n == 0 { return }
     for k in b.keys {
         if b.on_card(k) { continue }
         let r = b.run(k)
-        rhi.write_u32(to, at * 4, r)
-        at += r.len()
+        if r.len() == n * INST { return rhi.write_u32(to, from * INST * 4, r) }
+        break
     }
+    b.sort(n, false)
+    rhi.write_u32(to, from * INST * 4, b.out)
 }
 /// Puts `n` sprites in drawing order, all in one piece: every one, or without those that the card keeps.
 fn Batch.sort(mut b: Batch, n: u64, all: bool) {
@@ -308,9 +430,12 @@ pub fn Batch.picture(mut b: Batch) -> Art {
     // Still there for the painter.
     b.wipe()
     b.stilled = 0
+    b.used = 0
+    b.pens_hold = 0
     for s in mut b.stills { s.laid = false }
     b.raw = b.out.clone()
-    if b.raw.len() > 0 {
+    b.held = b.raw.len()
+    if b.held > 0 {
         b.keys = [0]
         b.runs = [Run { from: 0 }]
     }
