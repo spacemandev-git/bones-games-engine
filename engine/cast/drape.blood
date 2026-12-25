@@ -102,37 +102,83 @@ fn hung(first: u32, cols: u32, rows: u32, ring: bool, x: f32, t: f32, top: Bones
     }
     Bones.two(first + c * rows + r - 1, first + next * rows + r - 1, k).mix(low, (t - r.to_f32()).clamp(0.0, 1.0))
 }
-/// How deep `p` is inside a cone with `pad` around it (negative outside), and the way out.
+/// How deep `p` is inside a cone, and the way out; anything below 0 outside of it.
 @inline fn inside(p: math.Vec3, a: math.Vec3, ab: math.Vec3, k: f32, r0: f32, r1: f32) -> (f32, math.Vec3) {
     let ap = p.sub(a)
     let t = (ap.dot(ab) * k).clamp(0.0, 1.0)
     let d = ap.sub(ab.scale(t))
-    let l = d.length()
-    (r0 + (r1 - r0) * t - l, d.scale(1.0 / std.f32.max(l, 0.0001)))
+    let (r, q) = (r0 + (r1 - r0) * t, d.length_sq())
+    // Most of the body is far from most of the cloth, and nobody asks how far.
+    if r <= 0.0 || q > r * r * 1.0001 { return (-1.0, math.Vec3.ZERO) }
+    let l = q.sqrt()
+    (r - l, d.scale(1.0 / std.f32.max(l, 0.0001)))
 }
 @derive(Copy) struct Solid { a: math.Vec3, ab: math.Vec3, k: f32, r0: f32, r1: f32, give: Way }
-/// How deep `p` is inside a skirt that has been hung, seen from its middle; at its first joints it is `over` thicker.
-fn within(at: [math.Vec3], n: u64, rows: u64, p: math.Vec3, over: f32 = 0.0) -> f32 {
-    let mid = at[0].add(at[n / 2 * (rows + 1)]).scale(0.5)
-    let (x, z) = (p.x - mid.x, p.z - mid.z)
-    let far = std.f32.hypot(x, z)
-    // The two columns to either side, by angle.
+/// The solids once more, number by number, so that eight are weighed at once.
+@derive(Copy) struct Ranks { v: [f32; 216] = [0.0; 216] }
+fn Ranks.set(mut q: Ranks, i: u64, s: Solid) {
+    let all = [s.a.x, s.a.y, s.a.z, s.ab.x, s.ab.y, s.ab.z, s.k, s.r0, s.r1 - s.r0]
+    for k in 0..9u64 { q.v[k * 24 + i] = all[k] }
+}
+/// A bit for each of the first `n` solids that `p` may be inside of. For the others there is no need to ask `inside`.
+fn Ranks.near(q: Ranks, p: math.Vec3, n: u64) -> u32 {
+    let out: u32 = 0
+    let (px, py, pz) = (std.simd.f32x8.splat(p.x), std.simd.f32x8.splat(p.y), std.simd.f32x8.splat(p.z))
+    let (zero, one, more) = (std.simd.f32x8.splat(0.0), std.simd.f32x8.splat(1.0), std.simd.f32x8.splat(1.001))
+    let i: u64 = 0
+    while i < n {
+        let (x, y, z) = (px - std.simd.f32x8.load_slice(q.v, i), py - std.simd.f32x8.load_slice(q.v, 24 + i), pz - std.simd.f32x8.load_slice(q.v, 48 + i))
+        let (bx, by, bz) = (std.simd.f32x8.load_slice(q.v, 72 + i), std.simd.f32x8.load_slice(q.v, 96 + i), std.simd.f32x8.load_slice(q.v, 120 + i))
+        let t = ((x * bx + y * by + z * bz) * std.simd.f32x8.load_slice(q.v, 144 + i)).max(zero).min(one)
+        let (dx, dy, dz) = (x - bx * t, y - by * t, z - bz * t)
+        let r = std.simd.f32x8.load_slice(q.v, 168 + i) + std.simd.f32x8.load_slice(q.v, 192 + i) * t
+        out = out | (dx * dx + dy * dy + dz * dz < r * r * more).bitmask() << i.to_u32()
+        i += 8
+    }
+    out & ((1u32 << n.to_u32()) - 1)
+}
+/// The joints of a skirt that has been hung, number by number and eight to a column, ready to be asked. Without columns there is none.
+@derive(Copy) struct Hem { n: u64 = 0, rows: u64 = 0, mid: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, x: [f32; 128] = [0.0; 128], y: [f32; 128] = [0.0; 128], z: [f32; 128] = [0.0; 128] }
+fn Hem.of(d: Drape) -> Hem {
+    let (n, rows) = (d.h.cols.to_u64(), d.h.rows.to_u64())
+    let h = Hem { n, rows, mid: d.at[0].add(d.at[n / 2 * (rows + 1)]).scale(0.5) }
+    for c in 0..n { for r in 0..8u64 {
+        // What is left of a column repeats its last joint.
+        let p = d.at[c * (rows + 1) + std.num.min(r, rows)]
+        h.x[c * 8 + r] = p.x
+        h.y[c * 8 + r] = p.y
+        h.z[c * 8 + r] = p.z
+    } }
+    h
+}
+/// How deep `p` is inside the skirt, seen from its middle; at its first joints it is `over` thicker.
+fn Hem.depth(h: Hem, p: math.Vec3, over: f32 = 0.0) -> f32 {
+    let (x, z) = (p.x - h.mid.x, p.z - h.mid.z)
+    // Which columns lie on one side of the line from the middle through p, further than any rounding: 1 or 2. Between two of a kind it does not pass.
+    let beside: [u32; 16] = [0; 16]
+    let (mx, mz, vx, vz) = (std.simd.f32x8.splat(h.mid.x), std.simd.f32x8.splat(h.mid.z), std.simd.f32x8.splat(x), std.simd.f32x8.splat(z))
+    let (sure, minus) = (std.simd.f32x8.splat(0.0001), std.simd.f32x8.splat(-0.0001))
+    for c in 0..h.n {
+        let off = (std.simd.f32x8.load_slice(h.x, c * 8) - mx) * vz - (std.simd.f32x8.load_slice(h.z, c * 8) - mz) * vx
+        beside[c] = if (off > sure).all() { 1 } else if (off < minus).all() { 2 } else { 0 }
+    }
     let best: f32 = -9.0
-    for c in 0..n {
-        let e = (c + 1) % n
-        for r in 0..rows {
-            let (a, b) = (at[c * (rows + 1) + r], at[e * (rows + 1) + r])
-            let (a2, b2) = (at[c * (rows + 1) + r + 1], at[e * (rows + 1) + r + 1])
-            if p.y > a.y && p.y > b.y || p.y < a2.y && p.y < b2.y { continue }
-            let (ta, tb) = (((a.y - p.y) / std.f32.max(a.y - a2.y, 0.001)).clamp(0.0, 1.0), ((b.y - p.y) / std.f32.max(b.y - b2.y, 0.001)).clamp(0.0, 1.0))
-            let (u, v) = (a.lerp(a2, ta), b.lerp(b2, tb))
-            let (ux, uz, vx, vz) = (u.x - mid.x, u.z - mid.z, v.x - mid.x, v.z - mid.z)
+    for c in 0..h.n {
+        let e = if c + 1 < h.n { c + 1 } else { 0 }
+        if beside[c] != 0 && beside[c] == beside[e] { continue }
+        for r in 0..h.rows {
+            let (i, j) = (c * 8 + r, e * 8 + r)
+            let (a, b, a2, b2) = (h.y[i], h.y[j], h.y[i + 1], h.y[j + 1])
+            if p.y > a && p.y > b || p.y < a2 && p.y < b2 { continue }
+            let (ta, tb) = (((a - p.y) / std.f32.max(a - a2, 0.001)).clamp(0.0, 1.0), ((b - p.y) / std.f32.max(b - b2, 0.001)).clamp(0.0, 1.0))
+            let (u, v) = (v3(h.x[i], a, h.z[i]).lerp(v3(h.x[i + 1], a2, h.z[i + 1]), ta), v3(h.x[j], b, h.z[j]).lerp(v3(h.x[j + 1], b2, h.z[j + 1]), tb))
+            let (ux, uz, vx, vz) = (u.x - h.mid.x, u.z - h.mid.z, v.x - h.mid.x, v.z - h.mid.z)
             // Where the line from the middle through p leaves the edge u-v.
             let den = x * (vz - uz) - z * (vx - ux)
             if den.abs() < 0.000001 { continue }
             let t = (ux * (vz - uz) - uz * (vx - ux)) / den
             let s = (ux * z - uz * x) / den
-            if t > 0.0 && s >= 0.0 && s <= 1.0 { best = std.f32.max(best, (t - 1.0) * far + if r == 0 { over } else { 0.0 }) }
+            if t > 0.0 && s >= 0.0 && s <= 1.0 { best = std.f32.max(best, (t - 1.0) * std.f32.hypot(x, z) + if r == 0 { over } else { 0.0 }) }
         }
     }
     best
@@ -153,18 +199,16 @@ fn above_floor(from: math.Vec3, dir: math.Vec3, long: f32, floor: f32, out: math
     let run = (long * long - down * down).sqrt() / std.f32.max(std.f32.hypot(flat.x, flat.z), 0.001)
     v3(from.x + flat.x * run, from.y - down, from.z + flat.z * run)
 }
-/// Places joint `k` of column `c` at the angle `a` outwards.
-fn Drape.put(mut d: Drape, c: u64, k: u64, a: f32, hang: math.Quat) {
+/// Places joint `k` of column `c` at the angle `a` outwards. `way` is where its cloth hangs, `side` what it turns about.
+fn Drape.put(mut d: Drape, c: u64, k: u64, a: f32, way: math.Vec3, side: math.Vec3) {
     let (rows, width) = (d.h.rows.to_u64(), d.h.rows.to_u64() + 1)
     let i = c * rows + k
-    let way = anim.rot(hang, d.way[i])
-    let side = way.cross(anim.rot(hang, d.h.out[c])).normalize_or_zero()
     let dir = way.scale(a.cos()).add(side.cross(way).scale(a.sin())).add(side.scale(d.sway[i])).normalize_or_zero()
     let from = d.at[c * width + k]
     d.at[c * width + k + 1] = above_floor(from, dir, d.long[i], d.h.pad * 0.5 + 0.006, d.h.out[c])
 }
-/// Hangs the cloth on the pose in `world` and writes its joints there. `at` places the character; `skirt` lies below it: its joints, columns and rows.
-pub fn Drape.tick(mut d: Drape, r: anim.Rig, mut world: [anim.Xf], at: anim.Xf, time: f32, dt: f32, skirt: [math.Vec3], skirt_cols: u64, skirt_rows: u64) {
+/// Hangs the cloth on the pose in `world` and writes its joints there. `at` places the character; `skirt` lies below it.
+pub fn Drape.tick(mut d: Drape, r: anim.Rig, mut world: [anim.Xf], at: anim.Xf, time: f32, dt: f32, skirt: Hem) {
     let (cols, rows) = (d.h.cols.to_u64(), d.h.rows.to_u64())
     let base = d.h.base.to_u64()
     let turn = anim.unit(world[base].q.mul(r.world[base].q.conjugate()))
@@ -176,6 +220,7 @@ pub fn Drape.tick(mut d: Drape, r: anim.Rig, mut world: [anim.Xf], at: anim.Xf, 
     // Under somebody who lies on the back it stays spread out: between back and ground no angle is free, and it would fold over past the head.
     // Only under a pack, which presses it to the back: others would sink into what hangs at the belt.
     let spread = if !d.h.packed { 0.0 } else { lies * anim.smooth(0.25, 0.75, -anim.rot(hang, math.Vec3.Z).y) }
+    let ranks = Ranks {}
     let solid: [Solid; 24] = [Solid { a: math.Vec3.ZERO, ab: math.Vec3.ZERO, k: 0.0, r0: 0.0, r1: 0.0, give: .Over }; 24]
     let n: u64 = 0
     // Whether somebody lies on the ground with the legs down. Boots below raised knees need the room in front.
@@ -197,6 +242,7 @@ pub fn Drape.tick(mut d: Drape, r: anim.Rig, mut world: [anim.Xf], at: anim.Xf, 
         if less >= 1.0 { continue }
         let ab = b.sub(a)
         solid[n] = Solid { a, ab, k: 1.0 / std.f32.max(ab.length_sq(), 0.000001), r0: (c.r0 + pad) * (1.0 - less), r1: (c.r1 + pad) * (1.0 - less), give: c.give }
+        ranks.set(n, solid[n])
         n += 1
     }
     let back = at.q.conjugate()
@@ -248,6 +294,7 @@ pub fn Drape.tick(mut d: Drape, r: anim.Rig, mut world: [anim.Xf], at: anim.Xf, 
     let lap = (1.95 + 1.3 * (thick / d.long[0] - 0.75)).clamp(1.95, 2.6)
     // Knees drawn up to somebody who lies come close to the chest.
     lap = anim.lerp(3.0, lap, anim.smooth(0.45, 0.85, up))
+    let (ways, sides): ([math.Vec3; 16], [math.Vec3; 16]) = ([math.Vec3.ZERO; 16], [math.Vec3.ZERO; 16])
     for k in 0..rows {
         // How far it may open: the first rows of a cloak stay on the shoulders, unless the body bows or falls.
         let reach: f32 = if d.h.ring && k == 0 && d.h.dips { lap } else if d.h.ring { d.h.most } else { anim.lerp(2.6, 1.0 + 0.35 * k.to_f32(), anim.smooth(0.65, 0.90, up)) }
@@ -259,6 +306,8 @@ pub fn Drape.tick(mut d: Drape, r: anim.Rig, mut world: [anim.Xf], at: anim.Xf, 
             let out = anim.rot(hang, d.h.out[c])
             let way = anim.rot(hang, d.way[i])
             let side = way.cross(out).normalize_or_zero()
+            ways[c] = way
+            sides[c] = side
             let off = side.cross(way)
             // The wind lifts what trails behind and presses what leads against the body.
             let blow = -d.wind[c].dot(off)
@@ -298,16 +347,18 @@ pub fn Drape.tick(mut d: Drape, r: anim.Rig, mut world: [anim.Xf], at: anim.Xf, 
                     let l = if m == 0 { long } else { long * 0.5 }
                     let p = from.add(dir.scale(l))
                     let less = if k == 0 && m == 1 { sunk[c] * 0.5 } else { 0.0 }
-                    for s in 0..n {
-                        let q = solid[s]
+                    let near = ranks.near(p, n)
+                    while near != 0 {
+                        let q = solid[near.trailing_zeros().to_u64()]
+                        near = near & (near - 1)
                         let (deep, n) = inside(p, q.a, q.ab, q.k, q.r0 - less, q.r1 - less)
                         if deep <= 0.0001 { continue }
                         if q.give is .Aside {
                             if deep / l > past.abs() { past = std.f32.copysign(deep / l, n.dot(side)) }
                         } else { more = std.f32.max(more, deep / (l * std.f32.max(n.dot(go), 0.4))) }
                     }
-                    if skirt_cols > 0 {
-                        let deep = within(skirt, skirt_cols, skirt_rows, p, d.h.over) + pad
+                    if skirt.n > 0 {
+                        let deep = skirt.depth(p, d.h.over) + pad
                         if deep > 0.0001 { more = std.f32.max(more, deep / l) }
                     }
                 }
@@ -326,11 +377,14 @@ pub fn Drape.tick(mut d: Drape, r: anim.Rig, mut world: [anim.Xf], at: anim.Xf, 
             let span = (d.lift[l * rows + k] + d.lift[m * rows + k]) * 0.5
             open[c] = std.f32.max(d.lift[c * rows + k], span - 0.11 - 0.68 * anim.smooth(0.46, 1.16, span))
         }
-        for c in 0..cols { d.put(c, k, open[c], hang) }
-        // Between two joints the cloth must be clear as well.
+        for c in 0..cols { d.put(c, k, open[c], ways[c], sides[c]) }
+        // Between two joints the cloth must be clear as well. A pair is looked at again only when one of the two has moved.
+        let moved: [bool; 16] = [true; 16]
         for _q in 0..6u32 {
             let clear = true
             for c in 0..(if d.h.ring { cols } else { cols - 1 }) {
+                if !moved[c] { continue }
+                moved[c] = false
                 let e = (c + 1) % cols
                 let (l, m) = (d.at[c * width + k + 1], d.at[e * width + k + 1])
                 let low = l.lerp(m, 0.5)
@@ -338,12 +392,16 @@ pub fn Drape.tick(mut d: Drape, r: anim.Rig, mut world: [anim.Xf], at: anim.Xf, 
                 let more: f32 = 0.0
                 let near = low.lerp(high, 0.4)
                 let less = if k == 0 { 0.4 * std.f32.max(sunk[c], sunk[e]) } else { 0.0 }
-                for (p, free) in [(low, 0.0f32), (near, less), (l.lerp(m, 0.25), 0.0), (l.lerp(m, 0.75), 0.0)] { for s in 0..n {
-                    let q = solid[s]
-                    if q.give is .Aside { continue }
-                    let (deep, _) = inside(p, q.a, q.ab, q.k, q.r0, q.r1)
-                    more = std.f32.max(more, deep - free)
-                } }
+                for (p, free) in [(low, 0.0f32), (near, less), (l.lerp(m, 0.25), 0.0), (l.lerp(m, 0.75), 0.0)] {
+                    let near = ranks.near(p, n)
+                    while near != 0 {
+                        let q = solid[near.trailing_zeros().to_u64()]
+                        near = near & (near - 1)
+                        if q.give is .Aside { continue }
+                        let (deep, _) = inside(p, q.a, q.ab, q.k, q.r0, q.r1)
+                        more = std.f32.max(more, deep - free)
+                    }
+                }
                 if more <= 0.0002 { continue }
                 for z in [c, e] {
                     // Pushed from both sides, the front of a skirt would stand up over raised thighs like a tent. It lies down on them instead.
@@ -354,7 +412,9 @@ pub fn Drape.tick(mut d: Drape, r: anim.Rig, mut world: [anim.Xf], at: anim.Xf, 
                     if k == 0 && d.h.dips && open[z] > open[c + e - z] + 0.20 { continue }
                     clear = false
                     open[z] = std.f32.min(open[z] + std.f32.min(more / d.long[z * rows + k], 0.4) * (if k == 0 && d.h.dips { 0.6 } else { 1.0 }), stop)
-                    d.put(z, k, open[z], hang)
+                    d.put(z, k, open[z], ways[z], sides[z])
+                    moved[z] = true
+                    moved[(z + cols - 1) % cols] = true
                 }
             }
             if clear { break }
@@ -366,7 +426,7 @@ pub fn Drape.tick(mut d: Drape, r: anim.Rig, mut world: [anim.Xf], at: anim.Xf, 
             let room = d.h.pad / d.long[i]
             let g = if d.fresh { 1.0 } else if more < 0.0 { 0.16 } else { anim.lerp(0.10, 1.0, anim.smooth(0.2 * room, 1.2 * room, more)) }
             d.shown[i] = d.shown[i] + std.f32.min(more * g, most)
-            d.put(c, k, d.shown[i], hang)
+            d.put(c, k, d.shown[i], ways[c], sides[c])
         }
     }
     // Each joint turns with the cloth above and below it.
