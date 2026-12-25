@@ -23,13 +23,17 @@ wgpu-native 29.0.1.1 never names `CopyDst` in what a surface can do, though it w
 | | |
 | --- | --- |
 | Works, and looks the same: at most 1 step of 255 apart in the pictures compared | `sprite`, `ui`, `puppet`, and what a `kit` game draws without a 3D scene: [`sprite_demo`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/sprite_demo) and [`puppet_demo`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/puppet_demo) of v0.4.0, `start_tiles`, every widget of `ui_demo` |
-| Works, and looks nearly the same: 0.4 to 2 steps of 255 apart on average, from the list below | `gfx`, `sky`, `cast`, and still or gently moving `water`: `start_third`, `start_click`, `start_top`, `start_first`, `start_side`, `start_coop`, `start_split`, `start_party`; `start_world` too, which leaves out its meadow there |
-| Says that it needs WebGPU, while it loads | forests and grass (`foliage`), clusters of triangles (`vgeo`), `fluid`, and textures baked from recipes (`mat`, and with it the decals of `kit`; those from your own pictures, `f.decals.picture`, work): `start_race`, `start_boat`, `start_flight`. Voxels (`start_blocks`) read more than 16 textures at once: they run on cards that allow more through WebGL2, as one from NVIDIA did, and say it on others, as Apple's |
-| Tried in | Chromium 1248 on Linux, x86-64, NVIDIA, with keys, fingers and sound; Chromium 148 and the WebKit of Safari 27.3 on macOS, Apple GPU, the latter with keys, made-up fingers and sound; Safari in the simulator of iOS 27.2, without sound. In 3D: all eight starters above in Chromium, all but `start_coop` and `start_split` in both Safaris, `start_world` there before it had its meadow. **Not yet in Firefox or on a real phone** |
+| Works, and looks nearly the same: 0.4 to 2 steps of 255 apart on average in the eight compared | `gfx`, `sky`, `cast`, `water`, `terrain`, trees and bushes of `foliage`, voxels (`blocks`), clusters of triangles (`vgeo`) and materials from recipes (`mat`). Every starter: `starter`, `start_third`, `start_click`, `start_top`, `start_first`, `start_side`, `start_coop`, `start_split`, `start_party`, `start_world`, `start_race`, `start_boat`, `start_flight`, `start_blocks`; and `show_isle`, `show_worlds`, `show_players`, `show_sprites`, `dogfight` |
+| Left out by itself, with one line in the log that begins "without WebGPU" | grass and flowers of `foliage` (the ground keeps their colour), particles of `vfx` (their lights stay), spray of `water`, liquids, smoke, fire and hair of `fluid`, bounced light (`gi`) |
+| Says that it needs WebGPU | a game with compute shaders of its own whose result is drawn |
+| Tried in | Chromium 1248 on Linux, x86-64, NVIDIA, with keys, fingers and sound; Chromium 148 and the WebKit of Safari 27.3 on macOS, Apple GPU, the latter with keys, made-up fingers and sound; Safari in the simulator of iOS 27.2, without sound. In 3D: all eight starters above in Chromium, all but `start_coop` and `start_split` in both Safaris, `start_world` there before it had its meadow. Of the games with forests, seas and voxels, new in 0.6.0: all in Chromium, `start_race`, `start_boat` and `start_blocks` in the WebKit of Safari, both on macOS. **Not yet in Firefox or on a real phone** |
 
-- **Left out in 3D**: grass, particles from the GPU (fire, smoke, dust, sparks; their lights stay), light that bounces (`Gi`), soft edges of the four samples in very bright places, some
+- **Also missing in 3D**: soft edges of the four samples in very bright places, some
   steps of fog and clouds. Lamps, shadows, clouds, fog, exposure and bloom are there.
-- `caps().compute` is false there. A game that can do without a thing that needs it asks for it, as `ui_demo` and `start_world` do, and does not make that thing.
+- `caps().compute` is false there. A game with compute work of its own asks for it, and does without. An engine package that leaves something out says so with `rhi.without("…")`.
+- **No graphics card at all**: the browser then draws with the processor. `webgl.js` measures it: 5 ms for a small test picture are the limit, where a graphics card of an M4 needs 0.5 and its processor 13. `caps().software`
+  tells it, `const SOFTWARE` in a shader too, and light, shadows, clouds, water and distant models get plainer; `app.Quality` goes below Low. `?gpu=software` takes that way anywhere, `BONES_GPU=software` natively, and `BONES_GPU=webgl2` takes the
+  one without compute shaders. What it costs: [web.md](../../skills/bones/references/web.md#browsers-without-webgpu).
 - The memory of the page may climb to 1.5 GB in the first seconds of `start_world`: much for a phone.
 - Only those compute shaders run in which each invocation writes one texel, the one with its own number: they are drawn. The others count as **owed**, below.
   `gfx` and `sky` have a second text for each of theirs that does more (`twins.blood`). `const WEBGL2` in a shader with `gfx.PRELUDE` is true there.
@@ -40,7 +44,7 @@ wgpu-native 29.0.1.1 never names `CopyDst` in what a surface can do, though it w
 - A browser that has `navigator.gpu` but no adapter is asked ten times, 2.3 seconds in all; the two files are fetched after the second refusal.
 - `node tools/test/webgl.mjs GAME` compares the same frame of a build both ways: slowly at first, so that both build the world in the same frame of the game, or waves and
   clouds would be moments apart. `tools/test-web-host.mjs "without WebGPU"` tests the way itself, and
-  `tools/test.sh webgl` starts every starter this way: a new one has to run, or to say that it needs WebGPU.
+  `tools/test.sh webgl` starts every starter and show game this way, on the graphics card and without one: each has to show a picture. `node tools/web-paths.mjs GAME` measures all three ways.
 
 Speed at 1920x1080: medians of three runs, both ways in turn, in Chromium on Linux, x86-64, 24 cores, NVIDIA. **The machine was busy with other work** (load 25 to 55),
 so compare the two ways, not these numbers with another machine's.

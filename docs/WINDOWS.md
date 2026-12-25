@@ -6,7 +6,7 @@ Games run on 64-bit Windows through Vulkan (wgpu-native) and SDL3. This is new a
 | --- | --- | --- | --- |
 | RTX 5080 | Ryzen 7 5800X | NVIDIA 617.42 and 621.47 | Windows 10 22H2, 64 GB |
 
-There is no Bones for Windows to install yet: games are built for it on Linux. Bones can also be built and tested on Windows itself, by hand: see below. Live editing and the tools that play a game do not work there; those that make pictures, sprites and models do, since 0.5.1.
+There is no Bones for Windows to install yet: games are built for it on Linux. Bones can also be built and tested on Windows itself, by hand: see below. Live editing and the tools that play a game do not work there; those that make pictures, sprites and models do, since 0.6.0.
 
 ## What a player needs
 
@@ -83,9 +83,9 @@ scripts with the shell of Git. Both do nothing on other systems. A browser build
 | Tests of packages that draw nothing: 2573 | 2542 passed; the other 31 are named below |
 | `web-profile`, which measures time | too slow while the PC had much else to do, passed when it had less |
 
-TO MEASURE: the same with 0.5.1 and Blood 0.0.23.
+TO MEASURE: the same with 0.6.0 and Blood 0.0.23.
 
-Of the 31, 25 were left out then; two of them, about the times of files, run again since 0.5.1, and 23 are left out now, see below. Four, of `sky_whales` and `frost_night`, did not link; one of `organs` compared a path as Unix writes it, and one of `residents` did not know two names that the shell of Git
+Of the 31, 25 were left out then; two of them, about the times of files, run again since 0.6.0, and 23 are left out now, see below. Four, of `sky_whales` and `frost_night`, did not link; one of `organs` compared a path as Unix writes it, and one of `residents` did not know two names that the shell of Git
 always gives: these six are mended, and pass. Mended too: `size` (browser builds made on Windows lost files that a game names), `font` and `world-data`.
 
 Left out, and why:
