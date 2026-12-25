@@ -221,8 +221,31 @@ const MAX_ITEMS: u64 = 9000
 const MAX_JOINTS: u64 = 1200
 const MAX_DOTS: u64 = 400
 
+/// Some of a standing shape's corners, or of the copies of one, that lie close together: `count` from `first`.
+@derive(Copy) struct Part { first: u32, count: u32, middle: math.Vec3, reach: f32 }
 /// One shape on the GPU and where it stands: `count` items from `first`, set anew every frame for moving things. Its corners, and the order in which triangles use them: for the picture, and for shadows, where fewer do.
-struct Form { buf: rhi.Buffer, order: rhi.Buffer, cast_buf: rhi.Buffer, cast_order: rhi.Buffer, verts: u32, radius: f32, at: Vec<f32> = [], n: u32 = 0, fixed: bool = false, water: bool = false, cast: bool = true, first: u32 = 0, middle: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, reach: f32 = 1.0e9, spot: Option<(math.Vec3, f32)> = Option.None }
+struct Form {
+    buf: rhi.Buffer
+    order: rhi.Buffer
+    cast_buf: rhi.Buffer
+    cast_order: rhi.Buffer
+    verts: u32
+    radius: f32
+    at: Vec<f32> = []
+    n: u32 = 0
+    fixed: bool = false
+    water: bool = false
+    cast: bool = true
+    first: u32 = 0
+    middle: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    reach: f32 = 1.0e9
+    /// What each view looks through for what it can see: corners of a shape that stands once (`cut`), else copies, once `parted` of them are sorted.
+    parts: Vec<Part> = []
+    cut: bool = false
+    parted: u32 = 0
+    /// Where the copies on the next island begin, for shapes that thin out with distance and so must keep their order.
+    runs: Vec<u32> = []
+}
 struct Paint {
     forms: Vec<Form> = []
     draw: rhi.Pipeline
@@ -283,6 +306,109 @@ fn corners_of(s: Shape) -> [rhi.Buffer; 4] needs { rhi.Host } {
     let b = gfx.shared_corners(s.v, 6, CAST_READS)
     [rhi.buffer_u32(a.kinds, rhi.BUF_VERTEX), rhi.buffer_u32(a.order, rhi.BUF_INDEX), rhi.buffer_u32(b.kinds, rhi.BUF_VERTEX), rhi.buffer_u32(b.order, rhi.BUF_INDEX)]
 }
+/// How many corners of standing things are looked at as one: fewer hide better, but make more draws.
+const PART: u64 = 6000
+/// The wind moves no corner further than this.
+const SWAY: f32 = 0.6
+/// Sorts places into heaps of at most `most` that lie close together: the order of all, and where each heap ends in it.
+fn heaps(at: [math.Vec3], most: u64) -> (Vec<u64>, Vec<u64>) {
+    let order: Vec<u64> = [i for i in 0..at.len()]
+    let ends: Vec<u64> = []
+    let todo: Vec<(u64, u64)> = [(0u64, at.len())]
+    let rest: Vec<u64> = []
+    while (try todo.pop()).ok() is .Some(e) {
+        let lo = v3(1.0e9, 1.0e9, 1.0e9)
+        let hi = v3(-1.0e9, -1.0e9, -1.0e9)
+        for i in e.0..e.1 {
+            lo = lo.min(at[order[i]])
+            hi = hi.max(at[order[i]])
+        }
+        let d = hi.sub(lo)
+        let wide = std.f32.max(d.x, std.f32.max(d.y, d.z))
+        if e.1 - e.0 <= most || wide < 0.01 {
+            ends.push(e.1)
+            continue
+        }
+        // In the middle of the longest side; what lies in one half keeps its order.
+        let side = if d.x == wide { v3(1.0, 0.0, 0.0) } else if d.y == wide { v3(0.0, 1.0, 0.0) } else { v3(0.0, 0.0, 1.0) }
+        let half = lo.add(hi).scale(0.5).dot(side)
+        rest.clear()
+        let k = e.0
+        for i in e.0..e.1 {
+            let o = order[i]
+            if at[o].dot(side) < half {
+                order[k] = o
+                k += 1
+            } else { rest.push(o) }
+        }
+        for i in 0..rest.len() { order[k + i] = rest[i] }
+        todo.push((k, e.1))
+        todo.push((e.0, k))
+    }
+    (order, ends)
+}
+fn corner_at(s: Shape, i: u64) -> math.Vec3 { v3(std.f32.from_bits(s.v[i * 6]), std.f32.from_bits(s.v[i * 6 + 1]), std.f32.from_bits(s.v[i * 6 + 2])) }
+/// Sends a shape that stands where it was built, once, in parts: a view draws only those that it sees.
+fn Paint.stand(mut p: Paint, s: Shape) -> u64 needs { rhi.Host } {
+    let at = [corner_at(s, t * 3).add(corner_at(s, t * 3 + 1)).add(corner_at(s, t * 3 + 2)).scale(1.0 / 3.0) for t in 0..s.v.len() / 18]
+    let (order, ends) = heaps(at, PART / 3)
+    let q = Shape {}
+    for t in order { for k in 0u64..18 { q.v.push(s.v[t * 18 + k]) } }
+    let f = p.add(q, true)
+    p.put(f, math.Mat4.IDENTITY, 0.3)
+    let from: u64 = 0
+    for to in ends {
+        let lo = v3(1.0e9, 1.0e9, 1.0e9)
+        let hi = v3(-1.0e9, -1.0e9, -1.0e9)
+        for i in from * 3..to * 3 {
+            lo = lo.min(corner_at(q, i))
+            hi = hi.max(corner_at(q, i))
+        }
+        p.forms[f].parts.push(Part { first: (from * 3).to_u32(), count: ((to - from) * 3).to_u32(), middle: lo.add(hi).scale(0.5), reach: hi.sub(lo).length() * 0.5 + SWAY })
+        from = to
+    }
+    p.forms[f].cut = true
+    f
+}
+/// Where copy `i` stands, and how much larger than the shape it is.
+fn Form.place(f: Form, i: u64) -> (math.Vec3, f32) {
+    let k = i * 20
+    let size: f32 = 0.0
+    for e in k..k + 3 { size = std.f32.max(size, v3(f.at[e], f.at[e + 4], f.at[e + 8]).length()) }
+    (v3(f.at[k + 3], f.at[k + 7], f.at[k + 11]), size)
+}
+/// Sorts the copies of a standing shape into parts.
+fn Form.part(mut f: Form) {
+    f.parted = f.n
+    if f.cut || f.n < 2 { return }
+    f.parts.clear()
+    let ends: Vec<u64> = []
+    if f.runs.len() > 0 && !f.cast {
+        for i in 1..f.runs.len() { ends.push(f.runs[i].to_u64()) }
+        ends.push(f.n.to_u64())
+    } else {
+        let at = [f.place(i).0 for i in 0..f.n.to_u64()]
+        let (order, all) = heaps(at, std.num.max(PART / std.num.max(f.verts.to_u64(), 1), 1))
+        let to: Vec<f32> = Vec.with_capacity(f.at.len())
+        for i in order { for k in 0u64..20 { to.push(f.at[i * 20 + k]) } }
+        f.at = to
+        ends = all
+    }
+    let from: u64 = 0
+    for to in ends {
+        if to == from { continue }
+        let middle = math.Vec3.ZERO
+        for i in from..to { middle = middle.add(f.place(i).0) }
+        middle = middle.scale(1.0 / (to - from).to_f32())
+        let reach: f32 = 0.0
+        for i in from..to {
+            let (at, size) = f.place(i)
+            reach = std.f32.max(reach, at.distance(middle) + f.radius * size)
+        }
+        f.parts.push(Part { first: from.to_u32(), count: (to - from).to_u32(), middle, reach: reach + SWAY })
+        from = to
+    }
+}
 /// Sends a shape to the GPU. `fixed` shapes keep the places they are given while loading.
 fn Paint.add(mut p: Paint, s: Shape, fixed: bool) -> u64 needs { rhi.Host } {
     let far: f32 = 0.0
@@ -333,6 +459,17 @@ fn Paint.clear(mut p: Paint) {
         f.n = 0
     } }
 }
+/// A ball around all copies of a moving shape. Joints may stretch a body further than it was built, and nobody knows how far a shape of a graft beats.
+fn Form.surround(mut f: Form) {
+    f.reach = 0.0
+    if f.n == 0 { return }
+    f.middle = f.place(0).0
+    for i in 0..f.n.to_u64() {
+        let (at, size) = f.place(i)
+        let (jointed, beats) = (f.at[i * 20 + 12] >= 0.0, f.at[i * 20 + 15] > 0.0)
+        f.reach = std.f32.max(f.reach, if beats { 1.0e9 } else { at.distance(f.middle) + size * if jointed { f.radius * 1.6 + 1.0 } else { f.radius } })
+    }
+}
 fn Paint.upload(mut p: Paint, day: [f32]) needs { rhi.Host } {
     rhi.write_f32(p.day, 0, day)
     if !p.settled {
@@ -340,6 +477,7 @@ fn Paint.upload(mut p: Paint, day: [f32]) needs { rhi.Host } {
         let at: u32 = 0
         for f in mut p.forms { if f.fixed {
             f.first = at
+            if f.parted != f.n { f.part() }
             if f.n > 0 { rhi.write_f32(p.items, at.to_u64() * 80, f.at) }
             at += f.n
             let sum = v3(0.0, 0.0, 0.0)
@@ -350,10 +488,6 @@ fn Paint.upload(mut p: Paint, day: [f32]) needs { rhi.Host } {
                 let k = i * 20
                 f.reach = std.f32.max(f.reach, v3(f.at[k + 3], f.at[k + 7], f.at[k + 11]).distance(f.middle) + f.radius * v3(f.at[k], f.at[k + 4], f.at[k + 8]).length())
             }
-            if f.spot is .Some(e) {
-                f.middle = e.0
-                f.reach = e.1
-            }
         } }
         p.fixed_end = at
     }
@@ -363,6 +497,7 @@ fn Paint.upload(mut p: Paint, day: [f32]) needs { rhi.Host } {
         f.first = at
         at += f.n
         for v in f.at { p.pool.push(v) }
+        f.surround()
     } }
     if p.pool.len() > 0 { rhi.write_f32(p.items, p.fixed_end.to_u64() * 80, p.pool) }
     if p.bones.len() > 0 { rhi.write_f32(p.joints, 0, p.bones) }
@@ -370,15 +505,26 @@ fn Paint.upload(mut p: Paint, day: [f32]) needs { rhi.Host } {
 }
 fn Paint.each(p: Paint, mut c: rhi.Cmd, water: bool, cast: bool) {
     let view = gfx.view_of(c)
+    let seen: Vec<(u32, u32)> = []
     for f in p.forms {
         if f.n == 0 || f.water != water || (cast && !f.cast) { continue }
-        if f.fixed && view is .Some(w) { if !w.sees(f.middle, f.reach) { continue } }
-        c.vertices(0, if cast { f.cast_buf } else { f.buf }, 0)
-        c.indices(if cast { f.cast_order } else { f.order })
         // Grass on far islands thins out: it was sown in random order, so any first part of it is spread evenly.
         let gap = p.eye.distance(f.middle) - f.reach
         let n = if f.fixed && !f.cast && !f.water && f.n > 40 && gap > 16.0 { (f.n.to_f32() * 16.0 / gap).to_u32() + 1 } else { f.n }
-        c.draw_indexed(f.verts, n, 0, 0, f.first)
+        seen.clear()
+        if view is .Some(w) {
+            if !w.sees(f.middle, f.reach + SWAY) { continue }
+            // Neighbours that are both seen are one draw.
+            if n == f.n { for q in f.parts { if w.sees(q.middle, q.reach) {
+                let k = seen.len()
+                if k > 0 && seen[k - 1].1 == q.first { seen[k - 1].1 = q.first + q.count } else { seen.push((q.first, q.first + q.count)) }
+            } } }
+            if n == f.n && f.parts.len() > 0 && seen.len() == 0 { continue }
+        }
+        if seen.len() == 0 { seen.push((0, if f.cut { f.verts } else { n })) }
+        c.vertices(0, if cast { f.cast_buf } else { f.buf }, 0)
+        c.indices(if cast { f.cast_order } else { f.order })
+        for e in seen { if f.cut { c.draw_indexed(e.1 - e.0, 1, e.0, 0, f.first) } else { c.draw_indexed(f.verts, e.1 - e.0, 0, 0, f.first + e.0) } }
     }
 }
 fn Paint.cast(p: Paint, mut c: rhi.Cmd) {
