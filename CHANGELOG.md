@@ -89,6 +89,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `Cmd.group` and `group_at` leave out a group that is bound already, natively too: a village sends 1,700 commands a frame fewer.
 
 ### Fixed
+- `cast`: a lantern at the belt (`lantern at=belt`) moves aside with a skirt, robe or panels that a leg lifts, as a scabbard does. The cloth went up to 4 cm into it.
 - `show_worlds`: another world is entered in the same tick whether pictures are drawn or not. A run without pictures never got there.
 - `tools/bones players GAME --replay FILE`: a file whose finding asks for more than ten hours of play is refused, as a kept round is, instead of playing on for ever.
 - `show_players`: a garden without a fault, left open for hours, no longer keeps every input of every round: about 100 MB an hour at 8x.
