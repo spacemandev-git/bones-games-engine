@@ -213,7 +213,9 @@ opening of the page, the middle of three; with the driver's own store of shaders
 | show_players | 4.66 → 3.28 | 4.75 → 3.43 | 1.33 → 1.27 | 1.38 → 1.52 |
 | dogfight | 7.97 → 5.72 | 8.44 → 5.92 | 1.50 → 1.12 | 1.65 → 1.27 |
 
-PRICE
+The price, with an empty store: what appears after the first picture stops the game's pictures for as long as it is compiled. In dogfight that is three times within three seconds, 0.7 to 0.8 s the longest and 1.6 to 1.8 s
+together; in show_players once for 0.6 s with the first effect, on a machine with much else to do. show_sprites and show_worlds have no stop above 0.1 s. Before, all of that time came before the first picture.
+To soften the stop with the first effect, pipelines that compute are now made one at a time once the game runs. That last step has a test and is not measured yet.
 ### What a start consists of
 - **Bytes.** GitHub's pages send `game.wasm` as `application/wasm` and gzip it on the way, also text: 1.4 MB for a small demo, 2 MB for dogfight, 4.2 MB for a game with whole characters. Brotli
   would save about a quarter more, but these pages do not send it, and a page that unpacks brotli itself would need the unpacker first. `wasm-opt` saves 3.6 % of what is sent. Neither is done.
@@ -234,7 +236,7 @@ PRICE
    All of it gives the same bits as before.
 7. The game's file is asked for and compiled by the page from the first moment on, while the worker starts and gets its graphics card, and then handed over.
 8. Firefox makes pipelines strictly one after the other, and its pictures stand still meanwhile. So there only those are made that something is drawn with. Once the game runs, what is marked
-   `//#later` is left out there too, and made one at a time with pauses as long as the work.
+   `//#later` is left out there too, and made one at a time with pauses as long as the work, and so is what computes.
 
 ### What did not help
 - Dropping unused functions from shaders in `host.js`: 2.5 MB of WGSL became 1 MB, and the first picture came no sooner. The compilers do that well themselves.
