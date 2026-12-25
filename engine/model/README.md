@@ -32,6 +32,19 @@ The same solids are there as functions: `box lathe loft boolean Solid.bevel .she
 Command line and 31 example recipes: `games/model_demo` (`tools/blood build model_demo.main -o build/model_demo`, then
 `build/model_demo look FILE`; without arguments it opens the gallery).
 
+**Shared parts.** `use parts/crest.txt` takes the shapes, params, lets and materials of another recipe, and `use barrel` a model of the library;
+`guide use` tells how. This package opens no files, so whoever builds hands them over:
+
+```blood
+let files = model.collect("crests/lion_3.txt", model.Words {}) { name => read_text(name) }   // your |str| -> Option<str>
+let k = model.build_files("crests/lion_3.txt", files, "value=3")?
+```
+
+A program that loads in the background asks `model.wants(name, files, words)` what is still to be read, adds it, and asks again until
+nothing is left. `model.gather` gives one `Recipe` out of all files, for `set`, `params` and `build`. Paths count from the project and cannot leave it;
+at most 60 files, 8 deep, 1 MB. Languages with other `Words` (`draw`) share all this: run `Recipe.steps()` for the params, look names up in the
+file of the line that asks (`file_of(line.no)`, then what it `sees`), and pass faults through `Recipe.told`.
+
 **What `check` says.** One entry for a fault, with the part as it is written and its line; copies are counted. `report(k).text(true)`, on the
 command line `--long`, lists every place.
 

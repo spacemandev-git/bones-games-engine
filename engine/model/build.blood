@@ -23,6 +23,8 @@ const MAX_COPIED: u64 = 5000000
 
 /// The clay of a blob, the cell size and looseness it was meshed with, and what came out.
 struct Fired { clay: Clay, cell: f32, loose: f32, body: Solid }
+/// What `style` sets.
+struct Style { soft: f32, detail: f32, seed: u32, mat: str, tone: Option<str> }
 struct Builder {
     kit: Kit = Kit {}
     /// Per part: frame in the recipe's own coordinates, before mirror and ring copies move it.
@@ -34,7 +36,11 @@ struct Builder {
     base: Vec<str> = []
     looks: Vec<(str, u32)> = []
     customs: Vec<Finish> = []
-    vars: Vec<(str, Value)> = []
+    /// Names with their values, and the file whose lines gave them.
+    vars: Vec<(str, Value, u32)> = []
+    files: Vec<Source> = []
+    /// The `style` of used files, for their own shapes.
+    styles: Vec<(u32, Style)> = []
     shapes: Vec<Line> = []
     errors: Vec<str> = []
     draws: u32 = 0
@@ -84,11 +90,20 @@ fn numbers(v: Value) -> Option<Vec<f32>> {
         _ => .None
     }
 }
+/// A single value as letters.
+fn written(v: Value) -> Option<str> {
+    match v {
+        Value.Num { v: x } => .Some(digits(x))
+        Value.Text { v: x } => .Some(x.clone())
+        Value.Word { v: x } => .Some(x.clone())
+        _ => .None
+    }
+}
 fn describe(v: Value) -> str {
     match v {
         Value.Num { v: x } => digits(x)
-        Value.Text { v: x } => "\"${x}\""
-        Value.Word { v: x } => "the word `${x}`"
+        Value.Text { v: x } => "\"${brief(x)}\""
+        Value.Word { v: x } => "the word `${brief(x)}`"
         Value.List { items } => "a list of ${items.len()}"
         Value.Spot { name, .. } => "the place `${name}`"
     }
@@ -221,10 +236,7 @@ fn Builder.eval(mut b: Builder, e: Expr, no: u32) -> Value fails { Bad } {
         Expr.Num { v } => .Num { v }
         Expr.Text { v } => .Text { v: v.clone() }
         Expr.Name { v } => {
-            let i = b.vars.len()
-            while i > 0 {
-                i -= 1
-                if b.vars[i].0 != v { continue }
+            if b.known(v, file_of(no)) is .Some(i) {
                 b.copied += b.vars[i].1.size()
                 if b.copied > MAX_COPIED { fail fault(no, "lists hold more than ${MAX_COPIED} values in all; a list made of itself doubles every time") }
                 return b.vars[i].1.clone()
@@ -256,6 +268,18 @@ fn Builder.eval(mut b: Builder, e: Expr, no: u32) -> Value fails { Bad } {
         }
     }
 }
+/// Where the value of a name is, seen from a line of `file`: its own latest first, then that of a file it uses.
+fn Builder.known(b: Builder, name: str, file: u32) -> Option<u64> {
+    let i = b.vars.len()
+    let far: Option<u64> = .None
+    while i > 0 {
+        i -= 1
+        if b.vars[i].0 != name { continue }
+        if b.vars[i].2 == file { return .Some(i) }
+        if far is .None && sees(b.files, file, b.vars[i].2) { far = .Some(i) }
+    }
+    far
+}
 fn math2(x: Value, y: Value, op: str, no: u32) -> Value fails { Bad } {
     if x is .Num { v: a } { if y is .Num { v: c } {
         let t = if op == "+" { a + c } else if op == "-" { a - c } else if op == "*" { a * c } else if op == "/" {
@@ -282,9 +306,14 @@ fn math2(x: Value, y: Value, op: str, no: u32) -> Value fails { Bad } {
         return .List { items: move o }
     }
     if op == "==" || op == "!=" {
-        let same = describe(x).replace("\"", "") == describe(y).replace("\"", "") || (x is .Word { .. } && y is .Text { .. } && describe(x) == "the word `${describe(y).replace("\"", "")}`")
+        let same = if written(x) is .Some(p) { if written(y) is .Some(q) { p == q } else { false } } else { describe(x) == describe(y) }
         return .Num { v: if same == (op == "==") { 1.0 } else { 0.0 } }
     }
+    // Text grows: "No. "+value.
+    if op == "+" && (x is .Text { .. } || y is .Text { .. }) { if written(x) is .Some(p) { if written(y) is .Some(q) {
+        if p.len() + q.len() > 200 { fail fault(no, "this text grows past 200 letters") }
+        return .Text { v: "$p$q" }
+    } } }
     let bad = if x is .Num { .. } { describe(y) } else { describe(x) }
     fail fault(no, "cannot calculate with ${bad}; define it first with `let` or `param`")
 }
@@ -487,7 +516,7 @@ fn Builder.push(mut b: Builder, name: str, parent: i32, logic: math.Transform, p
     s.transform(into)
     b.faces += s.faces()
     let place = if parent >= 0 { b.frame[parent.to_u64()].inverse().mul(r) } else { r }
-    b.kit.parts.push(Part { name: "${name}${b.suffix}", parent, place, body: move s, smooth: p.smooth, unwrap: p.unwrap, grain: p.grain, skinned: p.skinned, keep: p.keep, origin: Origin { name: name.clone(), line: b.no, frame: b.grip, on: if parent == b.over_in { b.over } else { -1 } } })
+    b.kit.parts.push(Part { name: "${name}${b.suffix}", parent, place, body: move s, smooth: p.smooth, unwrap: p.unwrap, grain: p.grain, skinned: p.skinned, keep: p.keep, origin: Origin { name: name.clone(), line: line_of(b.no), file: if file_of(b.no) > 0 { b.files[file_of(b.no).to_u64()].name.clone() } else { "" }, frame: b.grip, on: if parent == b.over_in { b.over } else { -1 } } })
     b.logic.push(logic)
     b.to_logic.push(into.inverse())
     b.frame.push(r)

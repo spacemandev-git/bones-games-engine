@@ -1,0 +1,159 @@
+namespace model
+
+const CREST: str = """
+    # The body of every crest. `value` drives the numeral, the thickness, the bands and the tone.
+    param value=1 field=navy metal=gold name="CREST"
+    let thick = 0.06+value*0.02
+    let numeral = at(["I","II","III"], value-1)
+    style soft=0.5
+    material trim = metal rough=0.3
+    shape crest
+      plate: extrude path="M-0.5 0.6 L0.5 0.6 L0.5 0 L0 -0.6 L-0.5 0 Z" depth=thick mat=paint color=field bevel=0.01 at=(0,0.6,0)
+      repeat i value
+        band: box (0.8, 0.03, 0.035) on=plate.front(0, 0.85-i*0.2) sink=0.01 mat=trim
+      sign: text numeral 0.3 0.05 on=plate.front(0,-0.05) sink=0.01 mat=trim
+      title: text name+" "+value 0.07 0.03 on=plate.front(0,-0.42) sink=0.01 mat=trim
+    """
+fn from(list: [(str, str)], settings: str) -> Kit needs { std.tasks.Tasks } fails { Bad } {
+    build_files(list[0].0, [File { name: f.0.clone(), text: .Some(f.1.clone()) } for f in list], settings)?
+}
+fn refused(list: [(str, str)], settings: str) -> str needs { std.tasks.Tasks } { try {
+    let _ = from(list, settings)?
+    "built"
+} catch { Bad { text } => text } }
+fn count(k: Kit, name: str) -> u64 { [p.origin.line for p in k.parts if p.origin.name == name].len() }
+
+test "six crests at two values from one shared body, and no text copied" {
+    provide { std.tasks.PoolTasks } {
+        for (own, field) in [("lion", "red"), ("oak", "green"), ("ship", "teal")] { for value in [1u32, 3] {
+            let text = "use parts/crest.txt\nparam value=$value field=$field name=\"$own\"\nit: crest\n"
+            let k = from([("a/$own.txt", "$text"), ("a/parts/crest.txt", CREST)], "") catch { Bad { text: t } => {
+                dbg(t)
+                assert false
+                return
+            } }
+            assert count(k, "band") == value.to_u64() && count(k, "sign") == 1
+            let deep = k.parts[1].body.bounds()
+            assert (deep.max.z - deep.min.z - 0.06 - value.to_f32() * 0.02).abs() < 0.001 && report(k).sound()
+            assert k.finishes.any({ f => f.name.contains(field) }) && k.finishes.any({ f => f.name.starts_with("trim") })
+            // The settings of the body can be set from outside as well, and win over the line in the recipe.
+            let two = from([("a/$own.txt", "$text"), ("a/parts/crest.txt", CREST)], "value=2 metal=silver") catch { _ => {
+                assert false
+                return
+            } }
+            assert count(two, "band") == 2
+        } }
+    }
+}
+test "a used file and the recipe that uses it do not disturb each other" {
+    provide { std.tasks.PoolTasks } {
+        // `r` is a let there, a loop variable and another let here; each file sees its own.
+        let wheel = "param size=1\nlet r = 0.25*size\nshape wheel w=0.1\n  tyre: cylinder r w\n"
+        let k = from([("cart.txt", "let r = 9\nuse wheel.txt\nrepeat r 2\n  a: wheel at=(r*2, 0, 0)\nb: box r at=(20,0,0)\n"), ("wheel.txt", "$wheel")], "") catch { Bad { text } => {
+            dbg(text)
+            assert false
+            return
+        } }
+        let b = k.parts[1].body.bounds()
+        assert (b.max.x - b.min.x - 0.5).abs() < 0.01 && k.bounds().max.x > 24.0
+        // A param of the same name sets that of the file, wherever it stands, and what is made of it.
+        let k = from([("cart.txt", "use wheel.txt\na: wheel w=r\nparam size=3 wide=size*2\nb: box wide at=(20,0,0)\n"), ("wheel.txt", "$wheel")], "") catch { Bad { text } => {
+            dbg(text)
+            assert false
+            return
+        } }
+        let b = k.parts[1].body.bounds()
+        assert (b.max.x - b.min.x - 1.5).abs() < 0.02 && (b.max.y - b.min.y - 0.75).abs() < 0.01 && (k.bounds().max.x - 23.0).abs() < 0.01
+        assert refused([("cart.txt", "a: wheel\nuse wheel.txt\n"), ("wheel.txt", "$wheel")], "").contains("line 1: there is no shape `wheel`")
+    }
+}
+test "the parts of a used recipe come as one shape with the name of its file" {
+    provide { std.tasks.PoolTasks } {
+        let keg = "model keg ground=yes\nparam h=1 wood=oak\nlet r=h*0.4\nbody: cylinder r h mat=wood\nring i 2\n  knob: ball 0.1 at=(r,0,0)\n"
+        let files: Vec<(str, str)> = [("a.txt", "use keg\none: keg\ntwo: keg h=2 wood=gold at=(3,0,0)\n"), ("library/models/keg.txt", keg)]
+        let k = from(files, "") catch { Bad { text } => {
+            dbg(text)
+            assert false
+            return
+        } }
+        assert count(k, "body") == 2 && count(k, "knob") == 4
+        let b = k.bounds()
+        assert (b.max.y - b.min.y - 2.0).abs() < 0.01 && b.max.x > 3.79
+        assert k.finishes.any({ f => f.name.starts_with("gold") })
+        // One beside the recipe comes before that of the library.
+        files.push(("keg.txt", "param h=1 wood=oak\nbody: box 5\n"))
+        let near = from(files, "") catch { _ => {
+            assert false
+            return
+        } }
+        assert near.bounds().max.x > 5.0
+    }
+}
+test "files that use each other: twice, in a circle, too deep, gone, outside, with faults" {
+    provide { std.tasks.PoolTasks } {
+        let tone = "let r=0.3\nmaterial skin = gold\nshape dot\n  d: ball r mat=skin\n"
+        assert refused([("a.txt", "use b.txt\nuse c.txt\nx: two\ny: three at=(1,0,0)\n"), ("b.txt", "use d.txt\nshape two\n  p: dot\n"), ("c.txt", "use d.txt\nshape three\n  p: dot\n"), ("d.txt", "$tone")], "") == "built"
+        let ring = refused([("a.txt", "use b.txt\nx: box\n"), ("b.txt", "let q=1\nuse sub/c.txt\n"), ("sub/c.txt", "use ../b.txt\n")], "")
+        assert ring == "sub/c.txt line 1: `use ../b.txt` goes round in a circle: b.txt uses sub/c.txt uses b.txt"
+        assert refused([("a.txt", "use a.txt\n")], "").contains("a.txt uses a.txt")
+        let deep: Vec<(str, str)> = []
+        for i in 0..12 { deep.push(("f$i.txt", "let q=1\nuse f${i + 1}.txt\n")) }
+        deep.push(("f12.txt", "let q=1\n"))
+        assert refused(deep, "").contains("more than 8 deep")
+        let many: Vec<(str, str)> = [("a.txt", std.text.join(["use g$i.txt\n" for i in 0..70], ""))]
+        for i in 0..70 { many.push(("g$i.txt", "let q=1\n")) }
+        assert refused(many, "").contains("line 60: the recipe uses more than 60 files")
+        let big = "let q=1\n"
+        while big.len() < 1100000 { big.push(big.clone()) }
+        assert refused([("a.txt", "use b.txt\n"), ("b.txt", big)], "").contains("MB of text")
+        assert refused([("s/a.txt", "x: box\nuse b.txt\n"), ("c.txt", "")], "") == "line 2: there is no file s/b.txt"
+        assert refused([("s/a.txt", "use keg\n"), ("c.txt", "")], "") == "line 1: there is no file s/keg.txt, nor library/models/keg.txt"
+        assert refused([("a.txt", "use keg\n")], "").contains("model.collect")
+        for bad in ["../b.txt", "s/../../b.txt", "/etc/passwd.txt", "~/b.txt", "C:/b.txt", "s\\b.txt"] { assert refused([("a.txt", "use $bad\n"), ("b.txt", "$tone")], "").contains("project") }
+        assert refused([("a.txt", "use b.png\n"), ("b.png", "$tone")], "").contains("end in .txt")
+        assert refused([("a.txt", "use b.txt r=2\n"), ("b.txt", "$tone")], "").contains("param size=2")
+        assert refused([("a.txt", "group g\n  use b.txt\n"), ("b.txt", "$tone")], "").contains("line 2: `use` stands at the start")
+        let far = "b"
+        for _ in 0..9 { far.push(far.clone()) }
+        assert refused([("a.txt", "use $far\n")], "").contains("longer than 200")
+        assert refused([("a.txt", "use\n")], "").contains("write `use FILE`")
+        assert refused([("a.txt", "use b.txt\nx: box\n"), ("b.txt", "# nothing\n")], "") == "line 1: b.txt has nothing to use: no param, let, material or shape, and no parts"
+        // Faults of the form and of the run, with the file and its line; those of the recipe itself as before.
+        assert refused([("a.txt", "use b.txt\nx: dot\n"), ("b.txt", "\nshape dot\n  d: ball (1,\n")], "").starts_with("b.txt line 3: ")
+        assert refused([("a.txt", "use b.txt\nx: dot\n"), ("b.txt", "shape dot\n  d: ball 1 mat=glod\n")], "") == "b.txt line 2: there is no material `glod`; did you mean `gold`?"
+        assert refused([("a.txt", "use b.txt\nx: dot colr=red\n"), ("b.txt", "$tone")], "").starts_with("line 2: dot has no setting `colr`")
+        assert refused([("a.txt", "use b.txt\nx: dott\n"), ("b.txt", "$tone")], "") == "line 2: there is no shape `dott`; did you mean `dot`?"
+        assert refused([("a.txt", "use b.txt\nx: box 1\n"), ("b.txt", "param n=wide*2\n")], "").starts_with("b.txt line 1: cannot calculate")
+        // Names that two files give.
+        assert refused([("a.txt", "use b.txt\nuse c.txt\nx: dot\n"), ("b.txt", "$tone"), ("c.txt", "\nshape dot\n  d: box 1\n")], "") == "c.txt line 2: the shape `dot` is already in b.txt line 3; give one of them another name"
+        assert refused([("a.txt", "use b.txt\nshape dot\n  d: box 1\nx: dot\n"), ("b.txt", "$tone")], "") == "line 2: the shape `dot` is already in b.txt line 3; give one of them another name"
+        assert refused([("a.txt", "use b.txt\nx: box\n"), ("b.txt", "shape box\n  d: ball 1\n")], "").contains("built-in shape")
+        assert refused([("a.txt", "use b.txt\nparam p=q\nx: box\n"), ("b.txt", "param q=p*2 p=1\n")], "").contains("wait for each other")
+    }
+}
+test "wants tells the files still to read, the nearer place first" {
+    let words = Words {}
+    let files: Vec<File> = []
+    assert wants("g/a.txt", files, words) == ["g/a.txt"]
+    files.push(File { name: "g/a.txt", text: .Some("use keg\nuse \"../p/my wheel.txt\"   # round\n  use no.txt\nx: box\n") })
+    assert wants("g/a.txt", files, words) == ["g/keg.txt", "p/my wheel.txt"]
+    files.push(File { name: "g/keg.txt" })
+    files.push(File { name: "p/my wheel.txt", text: .Some("use rim\n") })
+    assert wants("g/a.txt", files, words) == ["library/models/keg.txt", "p/rim.txt"]
+    let all = collect("a.txt", words) { f => if f == "a.txt" { .Some("use b\n") } else if f == "library/models/b.txt" { .Some("x: box\n") } else { .None } }
+    assert [f.name.clone() for f in all] == ["a.txt", "b.txt", "library/models/b.txt"]
+    let r = parse_recipe("use keg\nuse \"p/my wheel.txt\"  # round\nx: box 1\n") catch { _ => return }
+    assert r.print() == "use keg\nuse \"p/my wheel.txt\"\nx: box 1\n"
+}
+const SET: str = "param n=3 mat_=oak tone=#203040 sign=\"No. 4\" lid=yes edge=round\na: box 1 mat=mat_ color=tone\nb: text sign+\"-\"+n 0.2 on=a.front\nif lid\n  c: box 0.5 on=a.top\nif edge==round\n  d: ball 0.2 on=a.left\n"
+fn with(settings: str) -> str needs { std.tasks.Tasks } { try { std.text.join([p.name.clone() for p in build_text(SET, settings)?.parts], "") } catch { Bad { text } => text } }
+test "settings are numbers, words, colours and text, and a wrong kind is told" {
+    provide { std.tasks.PoolTasks } {
+        assert with("") == "abcd" && with("lid=no") == "abd" && with("lid=1 edge=flat") == "abc" && with("lid=0") == "abd"
+        assert with("mat_=gold tone=red sign=7 n=2") == "abcd" && with("sign='Old Tom' tone='#ff0000'") == "abcd" && with("n=yes sign=Tom") == "abcd"
+        assert with("n=oak") == "`n` is a number in this recipe, such as n=3, not `oak`"
+        assert with("edge=4") == "`edge` is a word in this recipe, such as edge=round, not the number 4"
+        assert with("mat_=glod").contains("there is no material `glod`; did you mean `gold`?") && with("tone=rde").contains("rde")
+        assert with("oak").contains("NAME=VALUE") && with("n=(1,").contains("the settings `n=(1,` cannot be read")
+    }
+}
