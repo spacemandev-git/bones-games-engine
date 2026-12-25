@@ -220,9 +220,13 @@ const SCAN: str = """
 @group(0) @binding(2) var<storage, read_write> sums: array<u32>;
 @group(0) @binding(3) var<storage, read> args: array<u32>;
 fn n() -> u32 { return select(k.x, args[4] * k.z, k.x == 0u); }
-@compute @workgroup_size(1) fn up(@builtin(workgroup_id) g: vec3u) { var s = 0u; let e = min(g.x * 256u + 256u, n()); for (var i = g.x * 256u; i < e; i++) { s += v[i]; } sums[g.x] = s; }
-@compute @workgroup_size(1) fn mid() { var s = 0u; let e = (n() + 255u) / 256u; for (var i = 0u; i < e; i++) { let x = sums[i]; sums[i] = s; s += x; } sums[256] = s; }
-@compute @workgroup_size(1) fn down(@builtin(workgroup_id) g: vec3u) { var s = sums[g.x]; let e = min(g.x * 256u + 256u, n()); for (var i = g.x * 256u; i < e; i++) { let x = v[i]; v[i] = s; s += x; } }
+var<workgroup> a: array<u32, 256>;
+// Each number becomes the sum of all up to it, in 8 steps (Sklansky 1960). One thread that adds 256 numbers in turn takes many times as long.
+fn add_up(l: u32) { for (var s = 1u; s < 256u; s <<= 1u) { workgroupBarrier(); if ((l & s) != 0u) { a[l] += a[(l & ~(2u * s - 1u)) | (s - 1u)]; } } workgroupBarrier(); }
+fn before(l: u32) -> u32 { if (l == 0u) { return 0u; } return a[l - 1u]; }
+@compute @workgroup_size(256) fn up(@builtin(workgroup_id) g: vec3u, @builtin(local_invocation_index) l: u32) { let i = g.x * 256u + l; if (i < n()) { a[l] = v[i]; } else { a[l] = 0u; } add_up(l); if (l == 0u) { sums[g.x] = a[255]; } }
+@compute @workgroup_size(256) fn mid(@builtin(local_invocation_index) l: u32) { let on = l < (n() + 255u) / 256u; if (on) { a[l] = sums[l]; } else { a[l] = 0u; } add_up(l); if (on) { sums[l] = before(l); } if (l == 255u) { sums[256] = a[255]; } }
+@compute @workgroup_size(256) fn down(@builtin(workgroup_id) g: vec3u, @builtin(local_invocation_index) l: u32) { let i = g.x * 256u + l; let on = i < n(); if (on) { a[l] = v[i]; } else { a[l] = 0u; } add_up(l); if (on) { v[i] = sums[g.x] + before(l); } }
 """
 /// args: draw (4, sprites, 0, 0), sort blocks, 1, 1, 0, scan blocks (a sixteenth), 1, 1, 0.
 const ARGS: str = """
