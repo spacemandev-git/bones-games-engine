@@ -161,6 +161,10 @@ struct Casting {
     scale: Vec<f32> = []
     all: Vec<u32> = []
     g: Vec<f32> = []
+    /// The blocks to ask, and those that one value stands for. `sure`: every place of a block is asked, and every lump.
+    todo: Vec<u64> = []
+    guessed: Vec<bool> = []
+    sure: bool = false
     cells: Vec<u32> = []
     id: Keys
     pts: Vec<(math.Vec3, math.Vec3)> = []
@@ -179,7 +183,10 @@ fn Casting.of(c: Clay, cell_: f32) -> Casting {
     let nx = (size.x / cell).ceil().to_u64() + 4
     let ny = (size.y / cell).ceil().to_u64() + 4
     let nz = (size.z / cell).ceil().to_u64() + 4
-    Casting { o: b.min.sub(math.Vec3.splat(cell * 1.5)), cell, nx, ny, nz, scale: [c.shrink(i) for i in 0..c.lumps.len()], all: [i.to_u32() for i in 0..c.lumps.len()], g: Vec.filled(nx * ny * nz, 1.0f32), id: Keys.new(0), next: Caster.Field }
+    let m = Casting { o: b.min.sub(math.Vec3.splat(cell * 1.5)), cell, nx, ny, nz, scale: [c.shrink(i) for i in 0..c.lumps.len()], all: [i.to_u32() for i in 0..c.lumps.len()], g: Vec.filled(nx * ny * nz, 1.0f32), id: Keys.new(0), next: Caster.Field }
+    m.todo = [i for i in 0..m.blocks(nx) * m.blocks(ny) * m.blocks(nz)]
+    m.guessed = Vec.filled(m.todo.len(), false)
+    m
 }
 /// The next step, or all of the same kind when `whole`. False once `s` is there.
 fn Casting.step(mut m: Casting, c: Clay, whole: bool) -> bool needs { std.tasks.Tasks } {
@@ -187,10 +194,10 @@ fn Casting.step(mut m: Casting, c: Clay, whole: bool) -> bool needs { std.tasks.
     let lumps = c.lumps.len() + if c.rough != 0.0 { 4 } else { 0 }
     match m.next {
         .Field => {
-            let count = m.blocks(m.nx) * m.blocks(m.ny) * m.blocks(m.nz)
+            let count = m.todo.len()
             let asked: u64 = 0
             while m.at < count && (whole || asked.to_f32() * ASKED < STEP * wide.to_f32()) {
-                let some = [Block { at: m.at + i } for i in 0..if whole { count - m.at } else { std.num.min(wide, count - m.at) }]
+                let some = [Block { at: m.todo[m.at + i] } for i in 0..if whole { count - m.at } else { std.num.min(wide, count - m.at) }]
                 par.chunks(mut some, if whole { 4 } else { 1 }) { _i, mut out => for q in mut out { m.fill(c, mut q) } }
                 for q in some {
                     asked += q.asked
@@ -198,7 +205,13 @@ fn Casting.step(mut m: Casting, c: Clay, whole: bool) -> bool needs { std.tasks.
                 }
                 m.at += some.len()
             }
-            if m.at == count { m.go(.Cells) }
+            if m.at < count { return true }
+            // Lumps that melt together are no honest distance: a block may be nearer to the surface than its middle says. Where its sign does not fit
+            // that of its neighbour it is asked after all, and so on outwards.
+            let odd = [i for i in 0..m.guessed.len() if m.guessed[i] && m.odd(i)]
+            m.sure = true
+            m.go(if odd.is_empty() { .Cells } else { .Field })
+            m.todo = move odd
         }
         .Cells => {
             // One point per cell the surface passes through.
@@ -265,6 +278,24 @@ fn Casting.span(m: Casting, at: u64) -> ([u64; 3], [u64; 3]) {
     let (x, y, z) = (at % bx * BLOCK, at / bx % by * BLOCK, at / (bx * by) * BLOCK)
     ([x, y, z], [std.num.min(x + BLOCK, m.nx), std.num.min(y + BLOCK, m.ny), std.num.min(z + BLOCK, m.nz)])
 }
+/// Whether the one value of a block has another sign than a place beside it.
+fn Casting.odd(m: Casting, at: u64) -> bool {
+    let (lo, hi) = m.span(at)
+    let (bx, by) = (m.blocks(m.nx), m.blocks(m.ny))
+    let (size, beside, step) = ([m.nx, m.ny, m.nz], [1u64, bx, bx * by], [1u64, m.nx, m.nx * m.ny])
+    let first = (lo[2] * m.ny + lo[1]) * m.nx + lo[0]
+    let neg = m.g[first] < 0.0
+    for a in 0..3u64 {
+        let (u, w) = ((a + 1) % 3, (a + 2) % 3)
+        for up in [false, true] {
+            if if up { hi[a] == size[a] } else { lo[a] == 0 } { continue }
+            let next = if up { first + BLOCK * step[a] } else { first - step[a] }
+            let one = m.guessed[if up { at + beside[a] } else { at - beside[a] }]
+            for i in 0..if one { 1 } else { hi[u] - lo[u] } { for j in 0..if one { 1 } else { hi[w] - lo[w] } { if (m.g[next + i * step[u] + j * step[w]] < 0.0) != neg { return true } } }
+        }
+    }
+    false
+}
 fn Casting.fill(m: Casting, c: Clay, mut b: Block) {
     let (lo, hi) = m.span(b.at)
     let radius = m.cell * BLOCK.to_f32() * 0.87
@@ -273,15 +304,16 @@ fn Casting.fill(m: Casting, c: Clay, mut b: Block) {
     let far = [c.lump(i, mid) * m.scale[i] for i in 0..c.lumps.len()]
     let best = std.f32.MAX
     for i in 0..far.len() { if c.lumps[i].mode is .Add { best = fmin(best, far[i]) } }
-    let near = [i.to_u32() for i in 0..far.len() if far[i] < best + radius * 3.0 + c.lumps[i].blend || c.lumps[i].form is .Ball || c.lumps[i].mode is .Keep]
+    let near = [i.to_u32() for i in 0..far.len() if m.sure || far[i] < best + radius * 3.0 + c.lumps[i].blend || c.lumps[i].form is .Ball || c.lumps[i].mode is .Keep]
     b.value = c.field(mid, near, m.scale).0
     b.asked = far.len() + near.len()
-    if b.value.abs() > radius * 2.0 + c.rough.abs() { return }
+    if !m.sure && b.value.abs() > radius * 2.0 + c.rough.abs() { return }
     for z in lo[2]..hi[2] { for y in lo[1]..hi[1] { for x in lo[0]..hi[0] { b.own.push(c.field(m.o.add(v3(x.to_f32(), y.to_f32(), z.to_f32()).scale(m.cell)), near, m.scale).0) } } }
     b.asked += b.own.len() * (near.len() + if c.rough != 0.0 { 4 } else { 0 })
 }
 fn Casting.lay(mut m: Casting, b: Block) {
     let (lo, hi) = m.span(b.at)
+    m.guessed[b.at] = b.own.is_empty()
     let i: u64 = 0
     for z in lo[2]..hi[2] { for y in lo[1]..hi[1] {
         let k = (z * m.ny + y) * m.nx
