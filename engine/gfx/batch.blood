@@ -344,6 +344,8 @@ pub struct Batch {
     names: Vec<str> = []
     /// From which push on which thing is drawn. See `thing`.
     keys: Vec<(u64, u32)> = []
+    /// New colours for the next `upload`, see `painted`.
+    dyed: Vec<Vec<(u32, u32, Vec<u32>)>> = []
 }
 
 fn at(format: u32, offset: u32, location: u32) -> rhi.Attr { rhi.Attr { format, offset, location } }
@@ -725,18 +727,32 @@ fn glass_bits(size: math.Vec3) -> u32 {
 }
 /// Sends new places, normals and colours for a model already added, for example one repainted by its player. Every mesh
 /// must have as many vertices as before; one that does not is left alone. Materials and textures stay as they are.
-pub fn Batch.repaint(mut b: Batch, model: u32, m: geo.Model) needs { rhi.Host } {
+pub fn Batch.repaint(mut b: Batch, model: u32, m: geo.Model) needs { rhi.Host } { b.wear(b.painted(model, m)) }
+/// The parts of a model that change with it: whose, which, and their corners in words.
+fn Batch.painted(b: Batch, model: u32, m: geo.Model) -> Vec<(u32, u32, Vec<u32>)> {
     let parts = b.models[model.to_u64()].clone()
     // The same order as in `add`.
     let order: Vec<u64> = if m.nodes.len() == 0 { [i for i in 0..m.meshes.len()] } else { [n.mesh.to_u64() for n in m.nodes if n.mesh >= 0] }
-    if parts.len() != order.len() { return }
+    if parts.len() != order.len() { return [] }
+    [(model, parts[i], vertex_words(m.meshes[order[i]])) for i in 0..parts.len()]
+}
+fn Batch.wear(mut b: Batch, all: [(u32, u32, Vec<u32>)]) needs { rhi.Host } {
+    if all.len() == 0 { return }
     b.changed += 1
-    for i in 0..parts.len() {
-        let v = vertex_words(m.meshes[order[i]])
-        let p = parts[i].to_u64()
-        if v.len() != b.parts[p].words { continue }
+    for (model, part, v) in all {
+        let p = part.to_u64()
+        if v.len() != b.parts[p].words || !b.models[model.to_u64()].contains(part) { continue }
         rhi.write_u32(b.parts[p].vb, 0, v)
         b.parts[p].stamp = b.changed
+    }
+}
+/// What `cast` asks of whoever draws its characters. New colours wait for the next `upload`.
+impl geo.Crowd for Batch {
+    fn push_skinned(mut b: Self, model: u32, m: math.Mat4, joints: [math.Mat4]) { Batch.push_skinned(mut b, model, m, joints) }
+    fn push_posed(mut b: Self, model: u32, m: math.Mat4, nodes: [math.Mat4], weights: [Vec<f32>]) { Batch.push_posed(mut b, model, m, nodes, weights) }
+    fn dye(mut b: Self, model: u32, m: geo.Model) {
+        let all = b.painted(model, m)
+        b.dyed.push(all)
     }
 }
 fn vertex_words(m: geo.Mesh) -> Vec<u32> { vertices_from(m, 0) }
@@ -1201,6 +1217,10 @@ fn Batch.ease(mut b: Batch) {
 }
 /// Sends this frame's instances to the GPU. Call once, before recording passes.
 pub fn Batch.upload(mut b: Batch) needs { rhi.Host } {
+    if b.dyed.len() > 0 {
+        let dyed = std.mem.take(mut b.dyed)
+        for all in dyed { b.wear(all) }
+    }
     b.ease()
     let n = b.count
     let next: Vec<u32> = Vec.filled(b.parts.len() + 1, 0u32)
@@ -1380,15 +1400,8 @@ fn Batch.record(b: Batch, mut c: rhi.Cmd, work: [(u32, u64)], far: rhi.Pipeline)
         }
     }
 }
-/// The alpha of a vertex colour that tells a material with `strands` which way hair runs there, for normal `n`.
-/// A normal must not lie quite level in z: move it to 0.002 first.
-pub fn combed(n: math.Vec3, way: math.Vec3) -> f32 {
-    let s = std.f32.copysign(1.0, n.z)
-    let a = -1.0 / (s + n.z)
-    let b = n.x * n.y * a
-    let turn = std.f32.atan2(way.dot(math.Vec3 { x: b, y: s + n.y * n.y * a, z: -n.y }), way.dot(math.Vec3 { x: 1.0 + s * n.x * n.x * a, y: s * b, z: -s * n.x }))
-    2.0 + if turn < 0.0 { turn + std.f32.TAU } else { turn }
-}
+/// The same as `geo.combed`, where it lives now.
+pub fn combed(n: math.Vec3, way: math.Vec3) -> f32 { geo.combed(n, way) }
 /// Inside `Frame.begin_shadow`.
 pub fn Batch.cast(b: Batch, mut c: rhi.Cmd) { b.record(mut c, [(0, 2), (1, 3), (LOOK_FAR, 0)], b.far_cast) }
 /// Inside `Frame.begin_opaque`.
