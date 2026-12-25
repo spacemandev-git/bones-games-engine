@@ -195,7 +195,7 @@ const face = canvas => {
   return { on, events, home, params, own, room, early, start, sound, peer, keyboard, isolate, base: document.baseURI, origin: performance.timeOrigin, hidden: () => document.hidden, limit: n => { widest = n }, cap: n => { cap = n }, title: t => { document.title = t },
     capture: on => { wanted = on; if (on) grab(); else document.exitPointerLock?.() }, pads,
     typing_at: (x, y, w, h) => { const r = canvas.getBoundingClientRect(); spot = [x * r.width / W, y * r.height / H, w * r.width / W, h * r.height / H]; if (typing && !finger) place() },
-    clip, save: (name, bytes) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([bytes])); a.download = name; a.click() },
+    stow: clerk(), clip, save: (name, bytes) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([bytes])); a.download = name; a.click() },
     kept: k => localStorage.getItem(own(k)), keep: (k, t) => localStorage.setItem(own(k), t), fetch: (url, how) => fetch(url, how), compile }
 }
 // `stopped` is told, in a sentence for the player, when the game cannot go on: it trapped, or the GPU was reset.
@@ -235,7 +235,7 @@ const hire = async (wasmUrl, canvas, stopped, page) => {
     peer: (id, calls, stun) => { const say = (...a) => post(['line', id, ...a]), l = page.peer(calls, stun, say); if (!l) return say('state', 2); lines.set(id, l)
       l.w.bufferedAmountLowThreshold = 1 << 14; l.w.onbufferedamountlow = () => say('sent', 0, l.load()) }, // a game that found the line full sends nothing, so nothing else would tell it
     shake: (i, kind, how) => { try { const g = page.pads().find(g => g?.index === i), p = kind ? g?.vibrationActuator?.playEffect(kind, how) : g?.hapticActuators?.[0]?.pulse(...how); p?.catch?.(() => {}) } catch { } } })
-  for (const k of ['start', 'sound', 'keyboard', 'isolate', 'title', 'capture', 'typing_at', 'clip', 'save']) does[k] = page[k]
+  for (const k of ['start', 'sound', 'keyboard', 'isolate', 'title', 'capture', 'typing_at', 'clip', 'save', 'stow']) does[k] = page[k]
   // What the worker is told of the page: events as they come, the pads once a picture while there are any, the rest when it changes.
   let batch = null; page.early(); events.push = e => { if (!batch) { batch = []; queueMicrotask(() => { post(['events', batch]); batch = null }) } batch.push(e) }
   on.blur = () => post(['on', 'blur']); on.focus = () => post(['on', 'focus']); on.heard = yes => post(['on', 'heard', yes]); on.drop = (name, b) => post(['on', 'drop', name, b], [b.buffer])
@@ -267,6 +267,7 @@ export const serve = () => {
       return new Promise(r => { does.canvas = (c, size, h) => { room = size; hidden = h; staged = true; r(c) }; post(['ready', D.limits.maxTextureDimension2D]) }) },
     news: () => { if (!page.state) return; const s = page.state; const now = [s.frames, s.errors(), s.text(), s.busy(), s.threads(), !!on.talks?.(), s.stands()]; if (now.every((v, i) => v === was[i])) return; post(['news', now[0], now[1], now[2] === was[2] ? null : now[2], now[3], now[4], now[5], now[6]]); was = now } }
   for (const k of ['crewed', 'start', 'sound', 'keyboard', 'isolate', 'title', 'capture', 'typing_at', 'clip', 'save']) page[k] = (...a) => post([k, ...a])
+  page.stow = job => post(['stow', job], job.put.map(p => p[1]))
   // What perf.js gathers goes to the page by itself four times a second, and the panel there asks for more.
   page.source = s => { does.look = (id, what, x) => post(['seen', id, typeof s[what] === 'function' ? s[what](x) : s[what]]); setInterval(() => { const p = page.state?.perf?.(); if (p) post(['perf', p]) }, 250) }
   page.cap = n => { post(['cap', n]); if (!page.params.has('BONES_SIZE')) room = capped(room, n).map(Math.round) } // grows when the page answers
@@ -299,16 +300,17 @@ const reached = (code, names, { l, by, whole } = pieces(code)) => { if (whole ||
 // windows and full disks do, only means that nothing is kept. Not where tools and tests run (BONES_HEADLESS), nor with BONES_KEPT=0 in the address.
 const larder = (page, step) => { const none = { ready: Promise.resolve(), take: () => -2, put: () => {}, rest: () => {} }, { params } = page
   try { if (!BUILD || params.get('BONES_KEPT') === '0' || params.get('BONES_HEADLESS') === '1' || !globalThis.caches || !/^http/.test(page.base)) return none } catch { return none }
-  const dir = new URL('kept/', page.base).href, mine = `bones ${new URL('.', page.base).pathname} `, name = mine + BUILD, have = new Map(), known = new Set(), used = new Set(); let visit = 1, wait = [], going = false, off = false, writer, owed = 0, bell
+  const dir = new URL('kept/', page.base).href, mine = `bones ${new URL('.', page.base).pathname} `, name = mine + BUILD, have = new Map(), known = new Set(), used = new Set(); let visit = 1, wait = [], going = false, bell
   const ready = (async () => { if (!await caches.has(name)) return; const c = await caches.open(name), r = await c.match(dir + 'index'), x = r && await r.json(); if (!x) return; visit = x.visit + 1
     await Promise.all(Object.entries(x.all).map(async ([k, [n]]) => { const r = await c.match(dir + k), b = r && new Uint8Array(await r.arrayBuffer()); if (b?.length === n && !known.has(k)) { known.add(k); have.set(k, b) } })); step('kept results') })().catch(() => {})
-  const send = () => { bell = 0; try { if (!writer) { const u = URL.createObjectURL(new Blob([`(${stow})()`], { type: 'text/javascript' })); writer = new Worker(u); writer.onmessage = () => { if (!--owed) { writer.terminate(); writer = null } }; writer.onerror = e => { e.preventDefault(); off = true } }
-      owed++; writer.postMessage({ name, mine, dir, visit, used: [...used], put: wait }, wait.map(w => w[1])) } catch { off = true } wait = [] }
-  const soon = () => { if (going && !off) bell ||= setTimeout(send, 1000) }
+  const soon = () => { if (going) bell ||= setTimeout(() => { bell = 0; try { page.stow({ name, mine, dir, visit, used: [...used], put: wait }) } catch { } wait = [] }, 1000) }
   // A result is given out once, and its memory is free. -1: not there, and wanted; -2: not wanted. An empty one is forgotten: it was damaged.
-  return { ready, take: (k, room) => { const b = have.get(k); if (!b) return off || known.has(k) ? -2 : -1; if (room >= b.length) { have.delete(k); used.add(k) } return b },
-    put: (k, b) => { if (!b.length) { have.delete(k); known.delete(k); return } if (off || known.has(k)) return; known.add(k); used.add(k); wait.push([k, b.buffer]); soon() },
+  return { ready, take: (k, room) => { const b = have.get(k); if (!b) return known.has(k) ? -2 : -1; if (room >= b.length) { have.delete(k); used.add(k) } return b },
+    put: (k, b) => { if (!b.length) { have.delete(k); known.delete(k); return } if (known.has(k)) return; known.add(k); used.add(k); wait.push([k, b.buffer]); soon() },
     rest: () => { going = true; soon(); setTimeout(() => have.clear(), 120000) } } }
+// Starts that worker and ends it when all is written. Always on the page, also for a game in a worker: there Firefox now and then never comes back from `new Worker`.
+const clerk = () => { let w, owed = 0, broken = false; return job => { if (broken) return; try { if (!w) { const u = URL.createObjectURL(new Blob([`(${stow})()`], { type: 'text/javascript' })); w = new Worker(u); w.onmessage = () => { URL.revokeObjectURL(u); if (!--owed) { w.terminate(); w = null } }; w.onerror = e => { e.preventDefault(); broken = true } }
+  owed++; w.postMessage(job, job.put.map(p => p[1])) } catch { broken = true } } }
 // In a worker of its own, one page after the other: puts results into the cache, and throws out what lies there for nothing: other builds of this page, what three visits did not ask
 // for, and beyond 64 MB for a page or 256 for all, or a tenth and a fifth of what the browser has, first what was used longest ago.
 const stow = () => { const load = async (c, at) => { try { return await (await c.match(at)).json() } catch { } }, weigh = x => Object.values(x.all).reduce((a, [n]) => a + n, 0)
