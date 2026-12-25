@@ -88,6 +88,7 @@ void bones_plat_size(uint32_t *o, size_t n) { if (n >= 2) bones_gpu_size(o, o + 
 double bones_plat_now_ms(void) { return (double)SDL_GetTicksNS() / 1e6; }
 double bones_plat_frame_ms(void) { return bones_plat_now_ms(); }
 void bones_plat_mark(uint32_t kind, float a, float b, const uint8_t *p, size_t n) { (void)kind; (void)a; (void)b; (void)p; (void)n; }
+uint32_t bones_plat_built(void) { int b = bones_built; bones_built = 0; return (uint32_t)b; }
 void bones_plat_present(void) { bones_gpu_present(); }
 void bones_plat_capture_mouse(uint32_t on) { if (win) SDL_SetWindowRelativeMouseMode(win, on); }
 void bones_plat_keyboard(uint32_t on) { if (win) { if (on) SDL_StartTextInput(win); else SDL_StopTextInput(win); } }
@@ -196,7 +197,7 @@ double bones_plat_asset_time(const uint8_t *p, size_t n) { return file_time(p, n
 int32_t bones_plat_file_size(uint32_t t) { return t && t < 256 && files[t].used ? (int32_t)GET(files[t].n) : -2; } // -1 pending, -2 failed
 // Gives the ticket up, also while the file is still being read.
 uint32_t bones_plat_file_read(uint32_t t, uint8_t *o, size_t n) { if (!t || t > 255 || !files[t].used) return 0; int64_t k = -1; if (__atomic_compare_exchange_n(&files[t].n, &k, -3, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return 0; if (k == -3) return 0;
-  k = k < 0 ? 0 : (size_t)k > n ? (int64_t)n : k; if (k) memcpy(o, files[t].p, (size_t)k); drop(t); return (uint32_t)k; }
+  k = k < 0 ? 0 : (size_t)k > n ? (int64_t)n : k; if (k) { memcpy(o, files[t].p, (size_t)k); bones_built = 1; } drop(t); return (uint32_t)k; }
 // Letters, digits, - and _ stay in a file name, the rest becomes %XX: two keys never share a file. Very long keys end in a hash.
 static void save_path(char *o, size_t cap, const uint8_t *p, size_t n, int make) { const char *d = getenv("BONES_SAVE"); char *own = NULL; if (!d) d = own = SDL_GetPrefPath("bones", title_[0] ? title_ : "game"); if (d && make && !own) SDL_CreateDirectory(d);
   char k[256]; size_t m = 0, i = 0; uint64_t h = 14695981039346656037ull; for (size_t j = 0; j < n; j++) h = (h ^ p[j]) * 1099511628211ull;
