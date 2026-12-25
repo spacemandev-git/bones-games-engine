@@ -51,7 +51,7 @@ Other machines, with the finished version:
 - TO MEASURE: MacBook (M4 Max), Chrome, Safari's engine and Firefox: five starters and the five demos, 0.5.0 beside 0.5.1.
 - TO MEASURE: Windows 10, RTX 5080: the same in Chrome, Edge and Firefox. Browsers there compile shaders the longest, so there the start matters most.
 - TO MEASURE: Firefox on Linux with everything joined. [What its new order of shaders brings](#firefox-first-what-is-drawn) was measured alone.
-- TO MEASURE: a screen of 120 Hz, with a game that cannot draw every picture there.
+- TO MEASURE: a screen of 120 Hz, with a game that cannot draw every picture there. Its even pace was tried with made-up clocks so far.
 
 ## The five demos in 0.5
 Measured with 0.5.0 on 24 December 2026, with a screen of 60 Hz. Seconds to the first picture, first and second visit; then frames a second, one number where both visits agree. Other programs were using the Windows PC; the Mac was quiet for Chrome.

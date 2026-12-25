@@ -12,7 +12,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 * in a browser the first picture comes sooner in eleven of the twelve games that `tools/bones new` makes, by 6 to 32 % at a second visit, and on a first visit in all twelve;
 * nine of the twelve need less of the graphics card, by 2 to 17 %, and nine less of the thread that draws, by 1 to 20 %;
-* screens of 120 Hz and more show every picture equally long.
+* a game that cannot draw every picture of a screen of 120 Hz or more shows each one equally long.
 
 New to work with: a game of your own from an empty beginning (`bones new NAME --kind third --empty`), a plan from an idea in your own words (`bones guide "…"`), what a package offers in one page (`bones api kit`), cards and icons from text, art styles, and models whose parts keep their names in other programs.
 
