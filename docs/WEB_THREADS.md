@@ -12,7 +12,7 @@ and the canvas is handed to it (`transferControlToOffscreen`). `play` is the gam
 | | |
 | --- | --- |
 | Input | goes to the worker as it happens, by the page's clock. Moves of the mouse are taken from `pointerrawupdate` where a browser has it: the others tell them once a picture, which comes too late for the frame of a worker. |
-| Files | are fetched by the page and handed over, so a page that packs its files (`site/player.html`) sees every request. |
+| Files | are fetched by the page and handed over, so a page that packs its files (`site/player.html`) sees every request. The page compiles the game's file while it comes, from the first moment on, and hands the finished module over: the worker starts and gets its graphics card meanwhile. |
 | Sound | goes from the worker straight to the sound card's thread, past the page. |
 | Saves | are all read before the game starts. A write is there for the game at once and on its way to the page's `localStorage` in the same moment. |
 | Sockets | belong to the worker. Lines of WebRTC exist only on pages, so the page passes them on. |
@@ -34,13 +34,13 @@ The two headers below are **not** needed for it, and it pays without them too. O
 By their documentation these browsers can do it: Chrome and Edge 113 (Linux 144, Android 121), Safari 26, Firefox 141 on Windows and 145 on Macs with
 Apple's chips. Tried: Chromium on Linux.
 
-**What it gives**: `docs/PERFORMANCE.md`. **What it costs**: the start of a worker, 0.1 to 0.4 seconds, in part beside the loading, and input that
+**What it gives**: `docs/PERFORMANCE.md`. **What it costs**: the start of a worker, which hides beside the loading (at most 0.1 seconds left), and input that
 reaches the picture up to one frame later, if the page is idle.
 
 **A page of your own round the game** talks to it through `window.bones` and events on the canvas, as before. It cannot reach the game's memory or its
 graphics card. Whoever needs that puts `BONES_WORKER=0` into the address. While the game starts and builds its
-world, perhaps for seconds in one long frame, the page is free: show there that something is going on until `bones.frames` is 8 or so, as
-`engine/rhi/web/index.html` does.
+world, perhaps for seconds in one long frame, the page is free: show there that something is going on until `bones.frames` is 8 or so and `bones.busy()` is false: while a game starts, that means nothing
+is missing from its picture any more. `engine/rhi/web/index.html` does so, and waits for `busy` 1.5 seconds at most.
 
 ## Helpers
 `par.chunks` runs on several threads in a browser too, with no change to the game and with the same bits. The game's own
@@ -125,6 +125,11 @@ supplies them (`tools/wasm-ld-threads.sh`, `tools/wasm/`), without touching the 
    starts no thread. `par.team` does one chunk per call;
    `threads.mjs after` finds it by name in the linked file and puts `bones_team` of `threads.c` in its place.
 
+**A fault of Safari** (WebKit 26.2 on macOS 26.2; not in the WebKit 26.4 of Playwright, nor in Firefox 150): when one thread makes shared memory larger, `memory.copy` and
+`memory.fill` in the others go on with the old size and trap with "Out of bounds memory access" beyond it. Plain reads and writes are right. Every helper tries for
+it at its birth, with a small memory of its own (`HELPER` in `host.js`). Where the fault is, the game runs on one thread and the console says `threads here lose the
+size of shared memory`; it ends by itself when the browser is mended. The worker is not touched by it.
+
 Each step refuses anything it does not know exactly: an object that is no bitcode, another list of features, `par.team` missing or with
 other arguments. Then the build says so in one line, `GAME runs on one thread in browsers: threads: …`, and ships `game.wasm` alone.
 Expect that after an update of Blood, and run `node tools/test-threads.mjs`.
@@ -155,7 +160,8 @@ and the console says `[bones] a helper stopped:` with the reason and the place.
 - `node tools/test-threads.mjs`: 25 scenarios on 1, 2, 4 and 8 threads against one, tick by tick; a helper that traps; refusals of the link step;
   `threads.o` against `threads.c`. With `tools/same.sh`, which compares native and wasm, that makes native = wasm = wasm with threads.
 - `node tools/test-web-threads.mjs`: every way back to one thread in Chromium, and the hashes in Chromium, Firefox and WebKit where
-  Playwright has them. Tried: Chromium, Firefox 150 and WebKit 26.4 on Linux. Not tried: Safari on a Mac or a phone.
+  Playwright has them. Tried: Chromium, Firefox 150 and WebKit 26.4 on Linux and on a Mac.
+  The WebKit of macOS 26.2 was tried by hand with voyage. Not tried: the Safari program itself, and a phone.
   Also every way back from the worker to the page.
 - `node tools/test-web-host.mjs [PART] [page|worker]`: what a browser gives a game, each case on the page and in a worker.
 - `node tools/test/webgl.mjs GAME 120 --ways`: the same frame on the page and in a worker, pixel by pixel. `node tools/test/ways.mjs`: plays the demos in both.

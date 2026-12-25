@@ -19,4 +19,5 @@ and what else is not needed, together with 52 of its tests: RFC 6979, and vector
 for the certificates of the system, and everybody above would have had to allow that. Here it is needed only by the tests.
 
 Do not edit the copy. `node tools/p256.mjs` compares it with the `tls` of the Blood in `package.lock` and names what differs; the suite `tools` runs that.
-After a new Blood: read what changed there, then `node tools/p256.mjs --write`, and test `p256` and `rtc`. `same_tests` holds the answers of both against each other.
+The version above is the only place that names it, and is compared too.
+After a new Blood, `node tools/blood-version.mjs` makes the copy anew (`node tools/p256.mjs --write`): read what changed there, and test `p256` and `rtc`. `same_tests` holds the answers of both against each other.
