@@ -29,6 +29,8 @@ const cases = {
     async (s, p) => { await p.waitForFunction(() => !document.getElementById('w'), null, { timeout: 60000 }); const l = await p.evaluate(() => saw); return s.worker && l.drawn > 20 && l.gap < 1500 && !l.bare || JSON.stringify(l) }],
   'headers: a worker, and four threads': ['a/', null, worker(4)],
   'Safari: on the page, and four threads': ['a/', APPLE, async (s, p) => page(4)(s) && p.heard.some(t => /on the page's own thread: this browser draws/.test(t)) || [s.worker, s.threads, ...p.heard].join()],
+  'Safari: every helper compiles the file for itself': ['a/', () => { Object.defineProperty(Navigator.prototype, 'vendor', { get: () => 'Apple Computer, Inc.' }); window.given = []; const f = Worker.prototype.postMessage; Worker.prototype.postMessage = function (d, ...a) { if (d?.mod) given.push(d.mod.constructor.name); return f.call(this, d, ...a) } },
+    async (s, p) => { const l = (await p.evaluate(() => given)).join(); return page(4)(s) && l === 'ArrayBuffer,ArrayBuffer,ArrayBuffer' || [s.worker, s.threads, l].join() }],
   'Safari, and a worker asked for': ['a/', APPLE, worker(4), 'BONES_THREADS=4&BONES_WORKER=1'],
   'on the page as asked, and four threads': ['a/', null, page(4), 'BONES_THREADS=4&BONES_WORKER=0'],
   'a canvas that cannot be given away': ['a/', () => { delete HTMLCanvasElement.prototype.transferControlToOffscreen }, page(4)],

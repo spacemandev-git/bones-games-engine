@@ -37,9 +37,10 @@ export const helpers = (ask = new URLSearchParams(location.search)) => { if (!TH
 // Before that it tries for a fault of WebKit 26.2: memory.copy and memory.fill of one thread do not see that another has made the memory larger, and trap. So it
 // gives the page a small memory of its own to enlarge, and fills beyond the old end (FILL: a module whose only function does that, 50 bytes).
 const FILL = 'AGFzbQEAAAABBAFgAAACBwEAAAIDAQIDAgEABwQBAAAACg8BDQBBgIAEQQBBAfwLAAs='
-const HELPER = `const run=async({mod,memory,stack,tls})=>{const env={memory,bones_now:()=>performance.now()};for(const i of WebAssembly.Module.imports(mod))env[i.name]??=()=>{throw Error(i.name+' in a helper')}
+const HELPER = `const run=async({mod,memory,stack,tls})=>{if(!(mod instanceof WebAssembly.Module))mod=await WebAssembly.compile(mod);const env={memory,bones_now:()=>performance.now()};for(const i of WebAssembly.Module.imports(mod))env[i.name]??=()=>{throw Error(i.name+' in a helper')}
 const X=(await WebAssembly.instantiate(mod,{env})).exports;X.__stack_pointer.value=stack;X.__wasm_init_tls(tls);try{X.bones_help()}catch(e){X.bones_broken();throw e}};onmessage=e=>e.data?run(e.data).catch(e=>{postMessage(e+' '+(e.stack||''));throw e}):look();
 const small=new WebAssembly.Memory({initial:1,maximum:2,shared:true}),fill=new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.from(atob('${FILL}'),c=>c.charCodeAt(0))),{'':{'':small}}).exports[''],look=()=>{let ok=true;try{fill()}catch{ok=false}postMessage(ok)};postMessage(small)`
+const apple = () => navigator.vendor === 'Apple Computer, Inc.'
 // The file of the game for several threads.
 // What the page added to this file's address, `?v=…`, says which build this is (tools/web-version.mjs). Every file of the build is asked for with it.
 const BUILD = new URL(import.meta.url).search
@@ -55,12 +56,12 @@ export const threaded = async (url, env, step = () => {}, page = { compile: (url
     const src = URL.createObjectURL(new Blob([HELPER], { type: 'text/javascript' })); for (let i = 0; i < n; i++) crew.push(new Worker(src))
     // Helpers start while the game loads. When none can, the load is given up at once.
     const first = Promise.any(crew.map((w, i) => new Promise((r, no) => { w.onmessage = ({ data }) => { if (typeof data === 'string') console.error('[bones] a helper stopped: ' + data); else if (data?.grow) { data.grow(1); w.postMessage(0) } else if (typeof data === 'boolean') { step('helper ' + (i + 1)); r(data) } }; w.onerror = e => { e.preventDefault(); no() } }))).catch(() => { throw Error('no helper can start') }).then(ok => { if (!ok) throw Error('threads here lose the size of shared memory') }).catch(e => { late.abort(); throw e })
-    const load = page.compile(url, { signal: late.signal }).then(m => { step('game file'); return m }), [mod] = await Promise.all([load, Promise.race([first, load.then(() => wait(500)).then(() => { throw Error('no helper started in time') })])]); URL.revokeObjectURL(src); env = await env
+    const file = page.compile(url, { signal: late.signal }), load = file.then(m => { step('game file'); return m }), [mod] = await Promise.all([load, Promise.race([first, load.then(() => wait(500)).then(() => { throw Error('no helper started in time') })])]); URL.revokeObjectURL(src); env = await env
     for (const i of WebAssembly.Module.imports(mod)) if (!env[i.name] && i.name !== 'memory' && i.name !== 'bones_now') throw Error('unknown host function ' + i.name)
     // Phones may refuse to set aside all that a game could ever ask for.
     let memory; for (const maximum of [65536, 32768, 16384]) try { memory = new WebAssembly.Memory({ initial: 512, maximum, shared: true }); break } catch {}
     const X = (await WebAssembly.instantiate(mod, { env: { ...env, memory, bones_now: () => performance.now() } })).exports; X.__wasm_call_ctors?.()
-    const size = 1 << 20; for (const w of crew) { const stack = X.blood_alloc(size, 16) >>> 0, tls = X.blood_alloc(X.__tls_size.value, X.__tls_align.value) >>> 0; if (!stack || !tls) break; w.postMessage({ mod, memory, stack: stack + size, tls }) }
+    const own = await file.copy, size = 1 << 20; delete file.copy; for (const w of crew) { const stack = X.blood_alloc(size, 16) >>> 0, tls = X.blood_alloc(X.__tls_size.value, X.__tls_align.value) >>> 0; if (!stack || !tls) break; w.postMessage({ mod: own ?? mod, memory, stack: stack + size, tls }) }
     // Work is shared only with helpers that are there. One that comes later still helps.
     for (const t = performance.now(); X.bones_helpers() < n && performance.now() - t < 100;) await wait(2)
     step('helpers at work: ' + X.bones_helpers() + ',')
@@ -181,7 +182,9 @@ const face = canvas => {
   let padded = false; const pads = () => padded ? Array.from(navigator.getGamepads?.() ?? []) : []; addEventListener('gamepadconnected', () => { padded = true; on.pad?.() }); try { padded = !!navigator.getGamepads?.().some(g => g) } catch { }
   const own = k => 'bones:' + location.pathname + ':' + k
   // The game's file is compiled while it comes, once for all who ask: `boot` for the worker that is not there yet, the worker, and the page when the worker gives up.
-  const made = new Map(), compile = (url, how) => { let m = made.get(url); if (!m) { const stop = new AbortController(); m = WebAssembly.compileStreaming(fetch(url, { signal: stop.signal })); m.stop = () => { made.delete(url); stop.abort() }; m.catch(() => made.delete(url)); made.set(url, m) } how?.signal?.addEventListener('abort', m.stop); return m }
+  // Safari 27.3 now and then crashes the page while it starts, when several threads run one compiled file: 15 of 790 starts, probably bugs.webkit.org/show_bug.cgi?id=336143.
+  // So there each helper compiles a copy of the file for itself: 0 of 516.
+  const made = new Map(), compile = (url, how) => { let m = made.get(url); if (!m) { const stop = new AbortController(), got = fetch(url, { signal: stop.signal }); m = WebAssembly.compileStreaming(!apple() || !/\.threads\.wasm/.test(url) ? got : got.then(r => { m.copy = r.clone().arrayBuffer().catch(() => {}); return r })); m.stop = () => { made.delete(url); stop.abort() }; m.catch(() => made.delete(url)); made.set(url, m) } how?.signal?.addEventListener('abort', m.stop); return m }
   return { on, events, home, params, own, room, early, start, sound, peer, keyboard, isolate, base: document.baseURI, origin: performance.timeOrigin, hidden: () => document.hidden, limit: n => { widest = n }, cap: n => { cap = n }, title: t => { document.title = t },
     capture: on => { wanted = on; if (on) grab(); else document.exitPointerLock?.() }, pads,
     typing_at: (x, y, w, h) => { const r = canvas.getBoundingClientRect(); spot = [x * r.width / W, y * r.height / H, w * r.width / W, h * r.height / H]; if (typing && !finger) place() },
@@ -198,7 +201,7 @@ const hire = async (wasmUrl, canvas, stopped, page) => {
   const { params, on, events } = page; if (params.get('BONES_WORKER') === '0' || params.get('gpu') === 'webgl2' || params.get('BONES_GPU') === 'none' || !navigator.gpu || !canvas.transferControlToOffscreen || typeof Worker === 'undefined') return
   // WebKit (Safari, and every browser on an iPhone) gives a worker its frames by a timer and not by the screen: games are slower and less even there. A page could see that only
   // by comparing a dozen frames, a fifth of a second at every start, so the engine's name decides. BONES_WORKER=1 asks for the worker all the same.
-  if (params.get('BONES_WORKER') !== '1' && navigator.vendor === 'Apple Computer, Inc.') { console.info("[bones] on the page's own thread: this browser draws more evenly there"); return }
+  if (params.get('BONES_WORKER') !== '1' && apple()) { console.info("[bones] on the page's own thread: this browser draws more evenly there"); return }
   // Not `import{serve}from`: on a page that may share memory Safari 27 refuses that in a worker unless the file has the page's headers too. What comes before `serve` listens is kept.
   const src = URL.createObjectURL(new Blob([`const q=[];onmessage=e=>q.push(e);import(${JSON.stringify(import.meta.url)}).then(m=>{m.serve();q.forEach(e=>onmessage(e))}).catch(e=>postMessage(['cannot',String(e)]))`], { type: 'text/javascript' })), does = {}, stops = {}, lines = new Map(), asked = []; let w, bell; const post = (m, give = []) => w.postMessage(m, give)
   // The last words of a page that closes: the worker writes them here, for a page that goes hears no more messages.
