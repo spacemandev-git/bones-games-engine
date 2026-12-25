@@ -10,12 +10,14 @@ const mime = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'applica
 const srv = createServer((q, r) => { try { const p = decodeURIComponent(new URL(q.url, 'http://x').pathname); if (p.includes('..')) throw 0; const f = join('build/web', p.endsWith('/') ? p + 'index.html' : p), b = readFileSync(f)
   for (const k in ISOLATED) r.setHeader(k, ISOLATED[k]); r.setHeader('content-type', mime[extname(f)] ?? 'application/octet-stream'); r.end(b) } catch { r.statusCode = 404; r.end() } }).listen(0, '127.0.0.1')
 await new Promise(r => srv.once('listening', r)); const rest = ms => new Promise(r => setTimeout(r, ms)), mid = v => v.sort((a, b) => a - b)[v.length >> 1]
+const LIMIT = 60 // seconds until the first picture
 let bad = 0; console.log(`${'game'.padEnd(16)}${'path'.padEnd(10)}first picture  pictures/s  slowest tenth  quality`)
 for (const g of games) for (const path of paths) { const b = await launch(path === 'webgpu' ? false : path === 'software' ? 'software' : true)
+  const late = setTimeout(() => b.close(), (LIMIT + 2 * seconds + 10) * 1000) // A page that hangs holds no other game up.
   try { const p = await b.newPage({ viewport: { width, height } }), wrong = [], now = {}; let start = Date.now()
     p.on('pageerror', e => wrong.push(e.message)); p.on('console', m => { const t = m.text(), q = /quality now: (\d) ([\d.]+)/.exec(t); if (q) [now.tier, now.scale] = [+q[1], +q[2]]; else if (m.type() === 'error' && !t.includes('404')) wrong.push(t) })
     await p.goto(`http://127.0.0.1:${srv.address().port}/${g}/?BONES_PROFILE=1&${path === 'webgpu' ? '' : 'gpu=webgl2&'}${query}`)
-    await p.waitForFunction(() => window.bones?.frames >= 2 || document.getElementById('m')?.style.display === 'grid', null, { timeout: 60000 }); const first = (Date.now() - start) / 1000
+    await p.waitForFunction(() => window.bones?.frames >= 2 || document.getElementById('m')?.style.display === 'grid', null, { timeout: LIMIT * 1000 }); const first = (Date.now() - start) / 1000
     const stopped = await p.evaluate(() => { const m = document.getElementById('m'); return m?.style.display === 'grid' ? m.textContent : '' }); if (stopped) throw Error(stopped)
     await rest(500); await p.keyboard.press('Enter'); await rest(seconds * 1000)
     // Pictures as the game makes them, read from its own count while the page draws.
@@ -23,5 +25,5 @@ for (const g of games) for (const path of paths) { const b = await launch(path =
     const sum = gaps.reduce((a, x) => a + x, 0), fps = gaps.length ? 1000 * gaps.length / sum : 0, slow = 1000 / (gaps.sort((a, b) => a - b)[Math.floor(gaps.length * 0.9)] ?? Infinity)
     console.log(`${g.padEnd(16)}${path.padEnd(10)}${first.toFixed(1).padStart(11)} s${fps.toFixed(1).padStart(12)}${slow.toFixed(1).padStart(15)}  ${['low', 'medium', 'high', 'ultra'][now.tier] ?? '?'}, ${now.scale ?? '?'} of the width${wrong.length ? ' | ' + wrong[0].slice(0, 300) : ''}`); if (wrong.length || !fps) bad++
     if (process.env.SHOTS) await p.screenshot({ path: join(process.env.SHOTS, `${g}.${path}.png`) })
-  } catch (e) { bad++; console.log(`${g.padEnd(16)}${path.padEnd(10)}${e.message.slice(0, 300)}`) } finally { await b.close() } }
+  } catch (e) { bad++; console.log(`${g.padEnd(16)}${path.padEnd(10)}${e.message.slice(0, 300)}`) } finally { clearTimeout(late); await b.close() } }
 srv.close(); process.exit(bad ? 1 : 0)
