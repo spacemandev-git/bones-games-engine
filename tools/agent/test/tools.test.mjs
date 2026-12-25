@@ -65,7 +65,7 @@ test('before `npm ci` every command works that needs no browser, and the others 
   // A copy outside the checkout, for Node looks for node_modules in every folder above.
   const dir = mkdtempSync(join(tmpdir(), 'bones-no-npm-')), bones = (...a) => spawnSync(join(dir, 'tools/bones'), a, { encoding: 'utf8', env: { ...process.env, NODE_PATH: '' } })
   try {
-    for (const f of ['tools/bones', 'tools/browser.mjs', 'tools/agent', 'games/starter', 'games/start_tiles', 'package.json', 'workspace.blood']) cpSync(join(ROOT, f), join(dir, f), { recursive: true })
+    for (const f of ['tools/bones', 'tools/browser.mjs', 'tools/libs.mjs', 'tools/agent', 'games/starter', 'games/start_tiles', 'package.json', 'workspace.blood']) cpSync(join(ROOT, f), join(dir, f), { recursive: true })
     const help = bones('help'); assert.equal(help.status, 0, help.stderr); assert.match(help.stdout, /\n  profile +Measures a game/)
     const plain = bones('new', 'first_try'); assert.equal(plain.status, 0, plain.stderr); assert.ok(existsSync(join(dir, 'games/first_try/first_try.blood')))
     const kind = bones('new', 'second_try', '--kind', 'tiles'); assert.equal(kind.status, 0, kind.stderr); assert.ok(existsSync(join(dir, 'games/second_try/second_try.blood')))
@@ -294,9 +294,11 @@ test('every checkpoint reached gets as much time as the first', () => {
 })
 test('the demos of the site type check in the small workspace they are built in', async () => {
   const to = join(ROOT, 'build/test/site-ws'), demos = readFileSync(join(ROOT, 'site/demos.txt'), 'utf8').split('\n').filter(l => l.trim() && !l.startsWith('#')).map(l => l.split('|')[0].trim()); assert.equal(demos.length, 5)
+  const store = mkdtempSync(join(tmpdir(), 'bones-store-')); try {
   const made = await exec('tools/small-ws.sh', [to, ...demos]); assert.equal(made.code, 0, made.all)
-  const r = await exec('tools/blood', ['check'], { cwd: to, env: { BLOOD_DB: `${to}-store` } }); assert.equal(r.code, 0, r.all)
-  const web = await exec('tools/wgsl-wasm.sh', [], { cwd: to, env: { BLOOD_DB: `${to}-store` } }); assert.equal(web.code, 0, web.all)
+  const r = await exec('tools/blood', ['check'], { cwd: to, env: { BLOOD_DB: join(store, 'db') } }); assert.equal(r.code, 0, r.all)
+  const web = await exec('tools/wgsl-wasm.sh', [], { cwd: to, env: { BLOOD_DB: join(store, 'db') } }); assert.equal(web.code, 0, web.all)
+  } finally { rmSync(store, { recursive: true, force: true }) }
 })
 test('the small workspace is never made over a folder with something in it', async () => {
   // In a workspace of its own: were the script wrong, it would delete this one.

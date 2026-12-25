@@ -55,12 +55,14 @@ work() { local n; for n in "${todo[@]}"; do mkdir "$out/claim/$n" 2>/dev/null &&
 [ "$jobs" -le ${#todo[@]} ] || jobs=${#todo[@]}
 if [ "$jobs" -eq 1 ]; then work
 else
+  # Blood wants a store outside of every checkout.
+  stores=$(mktemp -d); trap 'rm -rf "$stores"' EXIT
   c="cp -R"; [ "$(uname)" = Darwin ] && c="cp -Rc"
   for i in $(seq "$jobs"); do
     d=$out/copy$i; mkdir -p "$d/engine/plat" "$d/engine/rhi"
     git ls-files -co --exclude-standard | while IFS= read -r f; do [ -f "$f" ] && echo "$f"; done | tar -cf - -T - | tar -xf - -C "$d" &&
       $c engine/plat/third_party "$d/engine/plat/third_party" && $c engine/rhi/third_party "$d/engine/rhi/third_party" || { echo "could not copy the checkout to $d" >&2; exit 1; }
-    (cd "$d" && BLOOD_DB="$d-db" && export BLOOD_DB && work) &
+    (cd "$d" && BLOOD_DB="$stores/$i" && export BLOOD_DB && work) &
   done; wait
 fi
 [ ! -e "$out/failed" ]
