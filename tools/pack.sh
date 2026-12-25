@@ -133,7 +133,7 @@ mkdir "$out/web"; for f in game.wasm game.threads.wasm host.js perf.js perf-over
 parts="[\"game.wasm\",$(bytes "$out/web/game.wasm")]"
 [ ! -f "$out/web/game.threads.wasm" ] || parts="$parts,[\"game.threads.wasm\",$(bytes "$out/web/game.threads.wasm")]"
 [ ! -f "$out/web/game.pack" ] || parts="$parts,[\"game.pack\",$(bytes "$out/web/game.pack")]"
-sed -e "s|@TITLE@|$title|g" -e "s|@PARTS@|$parts|" tools/pack.html > "$out/web/index.html"
+sed -e "s|@TITLE@|$title|g" -e "s|@PARTS@|$parts|" tools/pack.html > "$out/web/index.html"; node tools/web-version.mjs "$out/web"
 (cd "$out/web" && zip -qr9 "../$file-web.zip" .)
 
 {

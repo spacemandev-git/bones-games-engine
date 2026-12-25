@@ -103,7 +103,8 @@ Numbers are times of one machine, named beside them; [docs/PERFORMANCE.md](docs/
 - Safari: what a game copies (`Host.clip_set`, the link in the lobby) reaches the clipboard, as the key or button is let go. It was refused before, without a word.
 - Safari: a game in a hidden tab keeps up with the others in its room. Safari slows every clock there to four ticks a second; what the others send now gives the game its turn as well.
 - A game in a tab that was opened hidden, as an invitation often is, starts there and does not wait until somebody looks.
-- When the connection drops while a browser game loads, also halfway through a file, the page says so in plain words. Before, it showed its loading picture for ever, or "Failed to fetch".
+- A new build at the same address starts for whoever played the old one. Browsers keep files for a while, so the new page could meet the old `host.js` and not start. `tools/build-web.sh` and `tools/pack.sh` now write a mark of the build into the page, and `host.js`, `game.wasm` and what they load are asked for with it (`?v=…`); files of your own, such as pictures, are asked for as before. A page that you made from `index.html` by hand gets the mark with `node tools/web-version.mjs DIR`.
+- When the connection drops while a browser game loads, also halfway through a file, the page says so in plain words, and a packed game does so too when it cannot start. Before, it showed its loading picture for ever, or "Failed to fetch".
 - A browser whose graphics card never answers no longer keeps a game from starting for ever: after forty seconds it is shown without WebGPU.
 - Browsers without WebGPU: in Chrome on a Mac the page stayed black once its window changed its size.
 - In a browser, a click was lost when the game had caught the mouse and the mouse lay still.
@@ -113,7 +114,7 @@ Numbers are times of one machine, named beside them; [docs/PERFORMANCE.md](docs/
 - `bones.busy()` of a page stays true while the first pictures of a game still lack something, such as trees whose shaders are not ready.
 - `lobby`: with `lobby.tick`, one press is one dash, on fast screens too.
 - Rooms: whoever cannot reach the next host goes on alone after a few seconds. A guest who had just come waited 20 seconds for each of them, and for ever on a machine whose pictures took longer than a second.
-- Rooms in a browser: a game that was there before its relay comes into the room within seconds of it. Firefox holds back every WebSocket to an address that failed, for up to a minute, and the game hung up on each of them after ten seconds.
+- Rooms in a browser: a game that was there before its relay comes into the room within seconds of it. Firefox holds back every WebSocket to an address that failed, for up to a minute, and the game hung up on each of them after ten seconds. A network that is lost in the middle of a round is not healed yet, see Known limits.
 - `net`: a guest whose line broke for so long that the others went on without them, and whose host then left as well, no longer waits at the door for ever. After 8 to 16 s the match goes on where they left it, with them as the host (`.Hosting`). By a link it went on too, but back in the lobby, without the match.
 - `start_party`: who came back to a room after the end of a match read a winner counted from the few beds that had reached them. The meadow is counted again until all of it is there.
 - A packed game for Windows, Linux or macOS finds its assets: games made with `kit`, and others that name `games/NAME/assets`, started without their pictures, levels and sounds.
@@ -136,6 +137,7 @@ Numbers are times of one machine, named beside them; [docs/PERFORMANCE.md](docs/
 
 ### Known limits
 - Firefox on Windows compiles shaders one after another and keeps none for the next visit: 5 to 41 s before the five demos have all of theirs, where Chrome takes 1 to 7 ([measured](docs/perf/windows-browsers.md)).
+- Rooms: whoever loses the network for more than three seconds in the middle of a round, or whose relay starts anew, plays on in a room of their own and has to join again.
 - Nobody has tried 0.5 on a real phone.
 
 ## [0.4.0] - 2026-12-23
