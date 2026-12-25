@@ -14,7 +14,8 @@ const usage = p => { if (process.platform === 'win32') { const [mb, cpu] = execF
 /// Starts a relay; on another port when the first is taken.
 async function relay(limit, ...set) { for (let i = 0; ; i++) try { return await start(limit, set) } catch (e) { if (i === 20 || !/cannot listen/.test(e.message)) throw e } }
 async function start(limit, set) {
-  const port = 20000 + Math.floor(Math.random() * 12000), p = spawn('/bin/sh', ['-c', `${limit ? `ulimit -n ${limit}; ` : ''}exec "$0" "$@"`, exe, String(port), ...set], { stdio: ['ignore', 'ignore', 'pipe'] }); kids.add(p); p.port = port
+  // Windows has no `exec`: a shell would stay beside the relay, and it alone would be measured and stopped.
+  const port = 20000 + Math.floor(Math.random() * 12000), how = { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true }, p = process.platform === 'win32' ? spawn(exe, [String(port), ...set], how) : spawn('/bin/sh', ['-c', `${limit ? `ulimit -n ${limit}; ` : ''}exec "$0" "$@"`, exe, String(port), ...set], how); kids.add(p); p.port = port
   await new Promise((ok, no) => { p.stderr.on('data', d => { p.said = (p.said || '') + d; if (/relay on/.test(d)) ok() }); p.on('exit', c => { p.over = true; no(new Error(`the relay ended (${c}): ${p.said}`)) }) }); return p
 }
 const dial = (port, from) => new Promise(ok => { const s = connect({ port, host: '127.0.0.1', localAddress: from }); s.setMaxListeners(0); s.got = 0; s.open = true; socks.add(s); s.on('error', () => {}); s.on('close', () => { s.open = false }); s.once('connect', () => ok(s)); s.once('error', () => ok(s)) })
@@ -48,6 +49,7 @@ async function crowded() {
   check(in_, `places held by clients that never greet are given back (${((Date.now() - t) / 1000).toFixed(1)} s)`); p.kill()
 }
 async function starved() {
+  if (process.platform === 'win32') return console.log('--   out of file handles: not tried, for Windows cannot be told to give a program few of them')
   const p = await relay(40, '--per-address', '5000'), a = await join(p.port, 1), b = await join(p.port, 1); await Promise.all(Array.from({ length: 60 }, () => dial(p.port))); await sleep(200); const u = usage(p).cpu; await sleep(3000); const used = (usage(p).cpu - u) / 3
   check(used < 0.3, `out of file handles it does not spin (${(used * 100).toFixed(0)} % of a core)`); check(await talk(a, b), 'and members still talk'); p.kill()
 }
@@ -79,4 +81,5 @@ async function mirror() {
 }
 for (const s of ['exit', 'SIGINT', 'SIGTERM']) process.on(s, () => { for (const p of kids) p.kill('SIGKILL'); if (s !== 'exit') process.exit(1) })
 const r = await Promise.allSettled([rough(), crowded(), starved(), rooms(), addresses(), show(), mirror()]); for (const x of r) if (x.status === 'rejected') { bad++; console.log('FAIL', x.reason.message) }
+for (const p of kids) p.kill(); let left = kids.size; for (const p of kids) { const gone = async () => { const s = await dial(p.port), open = s.open && !s.connecting && !s.destroyed; s.destroy(); return !open }; for (let i = 0; i < 50; i++) { if (await gone()) { left--; break } await sleep(20) } } check(!left, `no relay is left running${left ? ` (${left} are)` : ''}`)
 process.exit(bad ? 1 : 0)
