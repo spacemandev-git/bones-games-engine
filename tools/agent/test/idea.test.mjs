@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { answer, LIMIT, read, stem, understand } from '../idea.mjs'
-import { STARTERS, FACE, NEEDS, BEASTS } from '../needs.mjs'
+import { STARTERS, FACE, NEEDS, BEASTS, READY, TOLD, DEEDS } from '../needs.mjs'
 import { plan, techniques } from '../gameplay.mjs'
 import { guide, recipe, topics } from '../guide.mjs'
 import { items } from '../docs.mjs'
@@ -22,7 +22,7 @@ for (const [list, least] of [['practice', 30], ['aside', 30]]) test(`${list}: ev
     assert.equal(said, a.text, r.idea); assert.ok(r.kinds.includes(a.kind), `${r.idea}: ${a.kind}, not ${r.kinds}`)
     for (const n of r.needs) { assert.ok(NEEDS[n], `no need is called ${n}`); assert.ok(a.needs.includes(n), `${r.idea}: ${n} is lost`) }
     for (const line of ['Suggested starter  --kind ' + a.kind, 'Player: ', 'Camera: ', 'Screens: ', 'Sound: ', 'Order of work', 'k is the `kit.Kit`']) assert.ok(('\n' + said).includes('\n' + line), `${r.idea}: ${line}`)
-    assert.ok(said.length <= LIMIT, `${r.idea}: ${said.length}`); assert.doesNotMatch(said, /undefined|null|NAME|\[object/)
+    assert.ok(said.length <= LIMIT, `${r.idea}: ${said.length}`); assert.doesNotMatch(said, /undefined|null|NAME|SCENE|\[object/)
   }
 })
 test('what an idea rules out is left out, and what nobody knows is said by name', () => {
@@ -51,7 +51,7 @@ test('words about feel alone give the techniques as before, and an idea for a ga
 
 // What stands before the dot in the texts, and the type it has.
 const OF = { k: 'kit.Kit', l: 'kit.Level', h: 'kit.Hero', u: 'ui.Ui', 'l.world': 'phys.World', 'k.batch': 'gfx.Batch', 'k.mix': 'mixer.Mixer', 'k.actions': 'logic.Actions', 'k.view': 'seq.View', 'h.body': 'phys.Character', 'k.ui.canvas': 'ui.Canvas',
-  hp: 'logic.Health', c: 'kit.Chaser', waves: 'logic.Waves', strike: 'logic.Strike', score: 'logic.Score', t: 'logic.Timer', facts: 'logic.Facts', rng: 'logic.Rng', bag: 'logic.Inventory', alert: 'logic.Alert', crowd: 'nav.Crowd', ride: 'kit.Ride', film: 'kit.Film', being: 'cast.Being', 'being.walk': 'anim.Treads',
+  hp: 'logic.Health', c: 'kit.Chaser', waves: 'logic.Waves', strike: 'logic.Strike', score: 'logic.Score', t: 'logic.Timer', facts: 'logic.Facts', rng: 'logic.Rng', bag: 'logic.Inventory', alert: 'logic.Alert', crowd: 'nav.Crowd', ride: 'kit.Ride', film: 'kit.Film', b: 'cast.Being', 'b.walk': 'anim.Treads',
   vox: 'kit.Voxels', 'vox.map': 'voxel.Map', world: 'phys.World', w: 'sprite.World', map: 'sprite.Tiles', boat: 'vehicle.Boat', plane: 'vehicle.Plane', land: 'kit.Country', d: 'dungeon.Dungeon', room: 'net.Room' }
 const parts = (s, by = ',') => { const out = ['']; let d = 0, q = false; for (const c of s) { if (c === '"') q = !q; if (!q && '([{'.includes(c)) d++; if (!q && ')]}'.includes(c)) d--; if (c === by && !d && !q) out.push(''); else out[out.length - 1] += c } return out.map(x => x.trim()).filter(Boolean) }
 const inside = (s, at) => { let d = 0, q = false; for (let i = at; i < s.length; i++) { if (s[i] === '"') q = !q; if (q) continue; if ('([{'.includes(s[i])) d++; if (')]}'.includes(s[i]) && !--d) return s.slice(at + 1, i) } return null }
@@ -76,7 +76,7 @@ test('every call, type and field that a plan can name exists and takes as many a
       if (!fn) { if (isPkg && path.length === 3 && find(path.slice(0, 2).join('.'))?.body.concat(find(path.slice(0, 2).join('.')).sig).includes(path[2])) continue; wrong.add(m[1]); continue }
       if (m[2] === '{' && args) for (const f of parts(args)) { const name = /^\w+/.exec(f)?.[0]; if (name && !/^\.\./.test(f) && !new RegExp(`\\b${name}:`).test(fn.body + fn.sig)) wrong.add(`${m[1]} has no field ${name}`) }
       if (m[2] === '(' && fn.kind === 'fn' && args !== '..') {
-        const wants = parts(inside(fn.sig, fn.sig.indexOf('(')) ?? ''), least = wants.filter(p => !/ = /.test(p)).length - own, n = parts(args).length
+        const wants = parts(inside(fn.sig, fn.sig.indexOf('(')) ?? ''), least = wants.filter(p => !/ = /.test(p)).length - own, n = parts(args).length + /^\s*\{/.test(code.slice(m.index + m[0].length + args.length + 1))
         if (n < least || n > wants.length - own) wrong.add(`${m[1]}(${args}) wants ${fn.sig}`)
       }
     }
@@ -90,10 +90,14 @@ test('every recipe, topic, starter function, creature and model that a plan poin
   for (const [id, m] of more) assert.ok(/^bones (\w+)/.test(m) ? OPS[/^bones (\w+)/.exec(m)[1]] : known[m] || recipe(m) || names.has(m.toLowerCase()), `${id}: ${m}`)
   for (const [id, n] of Object.entries(NEEDS)) for (const g of n.first ?? []) assert.ok(NEEDS[g], `${id}: ${g}`)
   for (const kind of Object.keys(STARTERS)) assert.ok(existsSync(join(ROOT, 'games/start_' + kind)), kind)
+  for (const [kind, s] of Object.entries(STARTERS)) { const at = /The place: (assets\/)?(\w+)\.(scene|blood)/.exec(answer('taxes', { kind }).text), f = at?.[2] === 'my_game' ? 'start_' + kind : at?.[2]; if (at) assert.ok(existsSync(join(ROOT, 'games/start_' + kind, at[1] ?? '', `${f}.${at[3]}`)), `${kind}: ${at[0]}`) }
   for (const kind of Object.keys(FACE)) assert.ok(STARTERS[kind], kind)
   const source = {}, of = kind => source[kind] ??= readdirSync(join(ROOT, 'games/start_' + kind), { recursive: true }).filter(f => /\.(blood|scene|film)$/.test(f)).map(f => ({ f, t: text(`games/start_${kind}/${f}`) }))
   const there = [...Object.entries(NEEDS).flatMap(([id, n]) => Object.entries(n.in ?? {}).map(([k, f]) => [k, f, id])), ...Object.entries(STARTERS).flatMap(([k, s]) => [...(s.player + s.camera).matchAll(/`([A-Z]\w+\.\w+)`/g)].filter(m => !m[1].startsWith('KitDesc.')).map(m => [k, m[1], 'starter']))]
   for (const [kind, f, id] of there) assert.ok(/\.(scene|blood|film)$/.test(f) ? of(kind).some(x => x.f.endsWith(f)) : of(kind).some(x => new RegExp(`fn ${f.replace('.', '\\.')}\\(`).test(x.t)), `${id}: ${f} in start_${kind}`)
   const cast = readdirSync(join(ROOT, 'engine/figure')).filter(f => f.endsWith('.blood')).map(f => text('engine/figure/' + f)).join('\n'); for (const b of Object.keys(BEASTS)) assert.ok(cast.includes(`"${b}"`), b)
+  for (const b of Object.keys(READY)) assert.ok(cast.includes(`("${b}", """`), b)
+  const told = text('engine/figure/told.blood'); for (const w of TOLD.split(', ')) assert.match(told, new RegExp(`^p (.* )?${w}\\b`, 'm'), w)
+  for (const d of DEEDS.split(' ')) assert.ok(NEEDS[d], d)
 })
 test('a plan asks nobody: no network and no program beside it', () => { for (const f of ['idea', 'needs']) assert.doesNotMatch(text(`tools/agent/${f}.mjs`), /fetch\(|node:(http|https|net|child_process)|https?:/) })
