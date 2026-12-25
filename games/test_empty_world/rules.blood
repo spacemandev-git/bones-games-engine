@@ -1,0 +1,89 @@
+/// The rules of test_empty_world, the same for the server and for a game that is played alone. They know no files, no sockets and no pictures.
+/// What players send are wishes; what is true is decided in `Land.step`.
+namespace test_empty_world
+
+/// Ticks a second. Raise `VERSION` when anything here changes: older games are then told that they are another version.
+pub const RATE: u32 = 20
+pub const VERSION: u32 = 1
+/// Metres a tick, from the middle to the edge, and how far one sees.
+const STRIDE: f32 = 0.26
+const EDGE: f32 = 28.0
+const SIGHT: f32 = 60.0
+/// Where the points lie, on x and z.
+pub const POINTS: [(f32, f32); 10] = [(0.0, -4.0), (-7.0, 1.0), (6.0, 2.0), (-4.0, -9.0), (9.0, -7.0), (-10.0, -6.0), (3.0, 9.0), (-6.0, 9.0), (10.0, 8.0), (1.0, -13.0)]
+/// Ticks between the last point and the next round, in which everybody reads how it ended.
+const BOARD: u32 = 160
+
+/// An input: where to, in sevenths of a step. A button is another bit, named in `presses` below: `| (if wave { 256 } else { 0 })`.
+pub fn input(x: f32, z: f32) -> u64 { seventh(x) | (seventh(z) << 4) }
+fn seventh(v: f32) -> u64 { ((v.clamp(-1.0, 1.0) * 7.0).round().to_i32() & 15).to_u64() }
+fn way(q: u64) -> f32 { (if q & 15 > 7 { (q & 15).to_f32() - 16.0 } else { (q & 15).to_f32() }) / 7.0 }
+
+/// Both sides move people by this: the player's game at once, the server when the input arrives. Where they differ the server is right.
+@derive(Copy) pub struct Walker { pub x: f32 = 0.0, pub z: f32 = 6.0 }
+impl net.Mover for Walker {
+    fn step(mut w: Walker, input: u64) {
+        let (x, z) = (way(input), way(input >> 4))
+        let long = (x * x + z * z).sqrt().max(1.0)
+        w.x = (w.x + x / long * STRIDE).clamp(-EDGE, EDGE)
+        w.z = (w.z + z / long * STRIDE).clamp(-EDGE, EDGE)
+    }
+    fn correct(mut w: Walker, fields: [i32]) { w = Walker { x: net.unquant(fields[0], 0.01), z: net.unquant(fields[1], 0.01) } }
+}
+/// The input that leads to a point that is still there, for each `who` another one first: how the crowd walks that tries out a server.
+pub fn towards(w: Walker, taken: [bool], who: u64) -> u64 {
+    for i in 0..POINTS.len() {
+        let at = (i + who) % POINTS.len()
+        if taken[at] { continue }
+        let (x, z) = (POINTS[at].0 - w.x, POINTS[at].1 - w.z)
+        let far = std.f32.hypot(x, z).max(0.3)
+        return input(x / far, z / far)
+    }
+    0
+}
+
+/// What players' games are told of, by `net.Server.put`: a kind, and three numbers: x and z in centimetres; the points of a person, or 1 for a point that is taken.
+pub const PERSON: u8 = 1
+pub const POINT: u8 = 2
+/// Ids of points: far from those of people.
+pub const POINT_IDS: u32 = 0x70000000
+pub fn world_desc() -> net.ServerDesc {
+    let place = net.Field { least: -4000, most: 4000 }
+    net.ServerDesc { shape: net.Shape.of([place, place, net.Field { least: 0, most: 65535, rare: true }]), radius: SIGHT, most: 150, presses: 0 }
+}
+
+pub struct Person { pub uid: u32, pub at: Walker = Walker {}, pub points: u32 = 0, last: u64 = 0, late: u32 = 0 }
+pub struct Land {
+    pub people: Vec<Person> = []
+    pub taken: Vec<bool>
+    /// Ticks since the last point was taken.
+    pub over: u32 = 0
+}
+pub fn Land.new() -> Land { Land { taken: Vec.filled(POINTS.len(), false) } }
+pub fn Land.enter(mut l: Land, uid: u32) { l.people.push(Person { uid, at: Walker { x: (uid % 7).to_f32() - 3.0 } }) }
+pub fn Land.leave(mut l: Land, mut s: net.Server, uid: u32) {
+    l.people.retain { p => p.uid != uid }
+    s.remove(uid)
+}
+/// One tick: everybody does what they wish, and the server hears what is now true.
+pub fn Land.step(mut l: Land, mut s: net.Server) {
+    for p in mut l.people {
+        let got = s.input(p.uid)
+        p.late = if got is .None { p.late + 1 } else { 0 }
+        // Nothing has come from them in time: they go on as before for half a second.
+        p.last = got ?? (if p.late < RATE / 2 { p.last } else { 0 })
+        net.Mover.step(mut p.at, p.last)
+        for i in 0..POINTS.len() { if !l.taken[i] && std.f32.hypot(POINTS[i].0 - p.at.x, POINTS[i].1 - p.at.z) < 0.9 {
+            l.taken[i] = true
+            p.points += 1
+        } }
+        s.put(p.uid, PERSON, p.uid, p.at.x, p.at.z, [net.quant(p.at.x, 0.01), net.quant(p.at.z, 0.01), std.num.min(p.points, 65535).to_i32()])
+        s.look(p.uid, p.at.x, p.at.z)
+    }
+    l.over = if l.taken.all({ t => t }) { l.over + 1 } else { 0 }
+    if l.over > BOARD {
+        l.taken = Vec.filled(POINTS.len(), false)
+        for p in mut l.people { p.points = 0 }
+    }
+    for i in 0..POINTS.len() { s.put(POINT_IDS + i.to_u32(), POINT, 0, POINTS[i].0, POINTS[i].1, [net.quant(POINTS[i].0, 0.01), net.quant(POINTS[i].1, 0.01), if l.taken[i] { 1 } else { 0 }]) }
+}
