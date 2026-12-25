@@ -448,6 +448,8 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   // Those that compute are made then too, with longer pauses: each takes a frame or two, but the first effect wants a dozen at once. One that paints can take half a second.
   const calmly = () => { const from = performance.now(); if (lacking || starting || from < breath) return; let q = extra.shift() ?? aside.shift(), pause = 1; if (!q) { const i = spare.findIndex(q => q.quick); if (i < 0) return; q = spare.splice(i, 1)[0]; pause = 4 }
     breath = Infinity; q.wait.then(() => { const now = performance.now(); breath = now + pause * (now - from) }); return q }
+  // One that is given back before anybody asked for it is not made at all. Nobody waits for it, but draws would for their others: it leaves `last` as well.
+  const forget = q => { if (q.asked || !q.start) return; q.start = null; for (const l of [spare, idle, q.last ?? []]) { const i = l.indexOf(q); if (i >= 0) l.splice(i, 1) } }
   const rest = () => { if (fox()) return calmly(); if (!chrome()) return extra.shift() ?? aside.shift() ?? spare.shift() ?? idle.shift(); if (lacking) return; if (extra.length && (shown || !starting || patience)) return extra.shift()
     if ((shown || !starting) && performance.now() - stood > 700 || patience && !shown && aside.length) return making < 4 && (aside.shift() ?? spare.shift()) || !starting && making < 2 && idle.shift() }
   // On a Mac Chrome gets ten at a time: 47 at once held up the screen for as long as 2.5 s, ten for 0.6 s, and the whole picture came just as soon.
@@ -471,7 +473,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   const reads = [], files = [], ready = new Map(), over = new Map(), drops = [], tried = new WeakMap(), link = params.has('BONES_LINK') ? { in: [], send: () => {}, fast: false, hold: false } : null
   // What work that is still to be sent apart uses (`encode`) is given back after it.
   const kept = []; let asides = 0
-  const drop = (k, id) => { const v = get(k, id); if (asides) { kept.push(() => drop(k, id)); return } unpack(); if (k === BUF || k === TEX) send(); if (k === BUF) v.destroy(); if (k === TEX) v.t.destroy(); if (k === GRP) { seers.delete(id); writers.delete(id) } if (k === SHAD) unhold(v); if (k === PIPE && !--v.holds) { twins.delete(v.key); v.from.forEach(unhold) } const s = id & SLOT; T[k][s] = null; gen[k][s] = (gen[k][s] + 1) & 0x7ff; free[k].push(s) }
+  const drop = (k, id) => { const v = get(k, id); if (asides) { kept.push(() => drop(k, id)); return } unpack(); if (k === BUF || k === TEX) send(); if (k === BUF) v.destroy(); if (k === TEX) v.t.destroy(); if (k === GRP) { seers.delete(id); writers.delete(id) } if (k === SHAD) unhold(v); if (k === PIPE && !--v.holds) { twins.delete(v.key); v.from.forEach(unhold); forget(v) } const s = id & SLOT; T[k][s] = null; gen[k][s] = (gen[k][s] + 1) & 0x7ff; free[k].push(s) }
   // Most passes are the same word for word as in the frame before: shadows, still scenery. One that keeps coming is recorded into a render bundle, and from then
   // on one call takes the place of all of them: the browser has checked them already. Making a bundle costs Chrome as much as 350 calls, so it is made when the
   // calls of a pass that came before add up to WORTH. `packs` finds a pass by a hash of its words. A bundle knows only handles, so what is written into buffers
