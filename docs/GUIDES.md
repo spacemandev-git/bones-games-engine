@@ -66,7 +66,7 @@ bones sprite draw build/card.draw --with "rank=7 size=512"
 bones sprite draw build/card.draw --save games/NAME/assets/card.png
 bones sprite draw build/card.draw --variants build/cards.txt --save games/NAME/assets/cards.png
 ```
-A block `frame NAME` makes a picture of its own; all of them come as one sheet with a `.json` that knows every name. Your game loads that with `art.Shelf`. A list for `--variants` has one variant a line, `gold-7 rank=7 ruby=#c0a020`: `bones sprite guide variants`.
+A block `frame NAME` makes a picture of its own; all of them come as one sheet with a `.json` that knows every name. Your game loads that with `art.Shelf`. A list for `--variants` has one variant a line, `gold-7 rank=7 ruby=#c0a020`: `bones sprite guide variants`. A frame or a symbol that many pictures share goes into a file of its own: `use parts/frame.draw` (`bones sprite guide use`).
 The same pictures in another look: `bones guide styles`.
 
 ## styles
@@ -145,7 +145,7 @@ bones model params FILE                      what --with can set, with the value
 bones model lods FILE --lods 0.3,0.1            how it looks with fewer triangles, and what every part costs
 bones model view FILE --variants LIST --save games/NAME/assets/all.png   one recipe, many versions in one sheet
 ```
-Recipes share a body with a line `use parts/body.txt`, and `use barrel` brings a model of the library: `bones model guide use`. In a scene: `model file=chair.txt with="height=0.9"`. For other programs, or for levels of detail in a big world: `bones model export FILE --lods 1,0.3,0.08 --save build/chair.glb`. Rims, inlays and other thin trim that break in a level get the mark `keep` on their line.
+Recipes share a body with a line `use parts/body.txt`, and `use barrel` brings a model of the library: `bones model guide use`. In a scene: `model file=chair.txt with="height=0.9"`; what the recipe uses and prints lies in the assets too. For other programs, or for levels of detail in a big world: `bones model export FILE --lods 1,0.3,0.08 --save build/chair.glb`. Rims, inlays and other thin trim that break in a level get the mark `keep` on their line.
 A list has one variant a line, `red-king body=#c02030 height=1.4`; `bones model guide variants` says more. `bones model export FILE --variants LIST --save FOLDER` writes a .glb of each, and `bones model check FILE --variants LIST` says which are sound. All pictures have one scale; `--base 38` makes them for a board on which a base is 38 pixels wide.
 
 ## materials
