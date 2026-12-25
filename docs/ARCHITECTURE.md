@@ -11,6 +11,7 @@ engine/app         main loop, quality, capture
 engine/input       keys, mouse, fingers, gamepads, settings, log; its names begin with `app.`
 engine/geo         meshes, materials, models, skeletons, ground, hits: data everyone exchanges
 engine/par         threads natively, and on the web where the page may share memory (WEB_THREADS.md)
+engine/live        models made while the game runs, a little in each frame: jobs of model in a row of par, shown by gfx
 engine/kept        results kept from an earlier run or worked out by the build, under a key of all that they were made from
 engine/plat        window, events, sound output, files, saves, clock, network; the host ABI of the platform
   native/*.c       this ABI over SDL3 and sockets

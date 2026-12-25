@@ -8,6 +8,7 @@ let b = gfx.Batch.new(f)
 let ball = b.add_mesh(geo.sphere(0.5, 48), geo.Material { metal: 0.8, rough: 0.4, clearcoat: 1.0 })  // car paint
 let crowd = b.place(tree, matrices, [])                       // stays on the GPU until b.unplace(crowd)
 b.remove(ball)                                               // gives its mesh, material and textures back; for models made while the game runs
+let later = b.reserve()                                      // a number for a model that is still being made: push it, place it; `b.fill(later, m, true)` when it is there (`live` does this)
 
 b.clear(); b.push(ball, m); b.push_skinned(who, m, joints); b.upload()
 f.begin(w, h, time, camera, env, lights)

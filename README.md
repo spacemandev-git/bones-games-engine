@@ -336,7 +336,7 @@ build/model_demo guide recipes      # teaches the language
 - **[gltf](engine/gltf/README.md)**: reads and writes glTF, OBJ, STL and PLY. **FBX:** versions 6000 to 7700, with skeletons and moves. `tools/bones assets info FILE` says what was left out. Ship .glb: it is smaller and loads faster.
 
 ### Foundation
-- **[app](engine/app/README.md)**: window, main loop and input. **[geo](engine/geo/README.md)**: meshes, materials, ground. **[par](engine/par/README.md)**: work for all cores, in browsers too. **[rhi](engine/rhi/README.md)**: graphics card. **[plat](engine/plat/README.md)**: window, files, sound and network of the machine. **[input](engine/input/README.md)**: keys, fingers and pads without a window. **[kept](engine/kept/README.md)**: results kept under a key of all that they were made from. **[held](engine/held/README.md)**: what a browser build leaves out because no file of the game names it.
+- **[app](engine/app/README.md)**: window, main loop and input. **[geo](engine/geo/README.md)**: meshes, materials, ground. **[par](engine/par/README.md)**: work for all cores, in browsers too. **[live](engine/live/README.md)**: models made during play without a stop. **[rhi](engine/rhi/README.md)**: graphics card. **[plat](engine/plat/README.md)**: window, files, sound and network of the machine. **[input](engine/input/README.md)**: keys, fingers and pads without a window. **[kept](engine/kept/README.md)**: results kept under a key of all that they were made from. **[held](engine/held/README.md)**: what a browser build leaves out because no file of the game names it.
 
 ### Agent tools
 - **[agent](engine/agent/README.md)**: lets a running game be seen, driven and tested from outside.
@@ -435,7 +435,7 @@ The package READMEs name further limits.
 
 ## Packages
 
-72 packages under `engine/`. Most depend only on the foundation ones and take plain data from the others. `stage`, `cast`, `kit` and `theatre` are built from several.
+73 packages under `engine/`. Most depend only on the foundation ones and take plain data from the others. `stage`, `cast`, `kit` and `theatre` are built from several.
 
 | Group | Packages |
 | --- | --- |
@@ -445,7 +445,7 @@ The package READMEs name further limits.
 | Motion | `phys` `vehicle` `cloth` `ruin` `fluid` `anim` `cast` `figure` |
 | Play | `kit` `logic` `nav` `net` `lobby` `rtc` `p256` `ws` `realm` `organ` `graft` `nerve` `wasm` `residents` |
 | Senses | `mixer` `ui` `sprite` `art` `draw` `style` `puppet` `letters` `lines` `seq` `theatre` |
-| Making | `model` `asset` `blocks` `gltf` `agent` `hotload` `episode` `bench` `pilot` `tester` |
+| Making | `model` `live` `asset` `blocks` `gltf` `agent` `hotload` `episode` `bench` `pilot` `tester` |
 
 How they fit together: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Commands for people: `tools/blood check`, `tools/test.sh NAME` (tests of one package; without a name all of them and 30 other suites), `tools/blood lint`.
 Use `tools/blood` instead of `blood`: it limits how many compilers run at once.
