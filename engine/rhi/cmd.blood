@@ -15,6 +15,9 @@ pub struct Cmd {
     pub casts: Vec<Cast> = []
     /// Its passes use no timer slots: for all but one of several views in a frame, or a slot would show the last of them only.
     pub untimed: bool = false
+    /// What each index has bound in this pass: id, and above it the offset plus one. True as long as nobody else added words, which `held_at` tells.
+    held: [u64; 4] = [0, 0, 0, 0]
+    held_at: u64 = 0
 }
 /// A note on the command that begins at word `at`: what draws the same surface with labels for colours, and which list of things it belongs to.
 pub struct Note { pub at: u64, pub pipe: u32 = 0, pub twin: Option<Twin> = Option.None, pub things: u32 = 0 }
@@ -28,12 +31,29 @@ pub fn Cmd.new() -> Cmd { Cmd {} }
 /// Forgets everything recorded and keeps the memory.
 pub fn Cmd.reset(mut c: Cmd) {
     c.words.clear()
+    c.held = [0, 0, 0, 0]
+    c.held_at = 0
     c.view.clear()
     c.noting = false
     c.notes.clear()
     c.casts.clear()
 }
-fn put(mut c: Cmd, words: [u32]) { for w in words { c.words.push(w) } }
+fn put(mut c: Cmd, words: [u32]) {
+    let ours = c.held_at == c.words.len()
+    for w in words { c.words.push(w) }
+    if ours { c.held_at = c.words.len() }
+}
+/// Whether this group is bound there already, and notes that it is from now on. A command that a note points at stays, for `gfx` repeats it by its place.
+fn Cmd.holds(mut c: Cmd, index: u32, group: u64) -> bool {
+    if index >= 4 { return false }
+    if c.held_at != c.words.len() {
+        c.held = [0, 0, 0, 0]
+        c.held_at = c.words.len()
+    }
+    let same = c.held[index.to_u64()] == group && !(c.notes.len() > 0 && c.notes[c.notes.len() - 1].at == c.words.len())
+    c.held[index.to_u64()] = group
+    same
+}
 
 @derive(Copy) pub struct Color {
     pub view: View
@@ -54,6 +74,7 @@ fn put(mut c: Cmd, words: [u32]) { for w in words { c.words.push(w) } }
 pub fn Cmd.render(mut c: Cmd, colors: [Color], depth: Option<Depth>, timer: u32) {
     c.view.clear()
     c.noting = false
+    c.held = [0, 0, 0, 0]
     put(mut c, [1, colors.len().to_u32()])
     for a in colors {
         let k = a.clear ?? (0.0f32, 0.0f32, 0.0f32, 0.0f32)
@@ -65,16 +86,20 @@ pub fn Cmd.render(mut c: Cmd, colors: [Color], depth: Option<Depth>, timer: u32)
     } else {
         put(mut c, [0, 0, 0, 0, 0])
     }
-    c.words.push(if c.untimed { 0 } else { timer })
+    put(mut c, [if c.untimed { 0 } else { timer }])
 }
 /// Starts a compute pass. `timer` as in `render`.
-pub fn Cmd.compute(mut c: Cmd, timer: u32) { put(mut c, [13, if c.untimed { 0 } else { timer }]) }
+pub fn Cmd.compute(mut c: Cmd, timer: u32) {
+    c.held = [0, 0, 0, 0]
+    put(mut c, [13, if c.untimed { 0 } else { timer }])
+}
 /// Ends the current render or compute pass.
-pub fn Cmd.end(mut c: Cmd) { c.words.push(12) }
+pub fn Cmd.end(mut c: Cmd) { put(mut c, [12]) }
 pub fn Cmd.pipeline(mut c: Cmd, p: Pipeline) { put(mut c, [2, p.id]) }
-pub fn Cmd.group(mut c: Cmd, index: u32, g: Group) { put(mut c, [3, index, g.id, 0]) }
+/// Costs nothing when the group is bound there already in this pass: groups outlive a change of pipeline.
+pub fn Cmd.group(mut c: Cmd, index: u32, g: Group) { if !c.holds(index, g.id.to_u64()) { put(mut c, [3, index, g.id, 0]) } }
 /// Binds a group with one `uniform_dynamic` slot; the offset is a multiple of `caps().uniform_align`.
-pub fn Cmd.group_at(mut c: Cmd, index: u32, g: Group, dynamic_offset: u32) { put(mut c, [3, index, g.id, 1, dynamic_offset]) }
+pub fn Cmd.group_at(mut c: Cmd, index: u32, g: Group, dynamic_offset: u32) { if !c.holds(index, g.id.to_u64() | ((dynamic_offset.to_u64() + 1) << 32)) { put(mut c, [3, index, g.id, 1, dynamic_offset]) } }
 /// Binds a vertex buffer from byte `offset` to its end.
 pub fn Cmd.vertices(mut c: Cmd, slot: u32, b: Buffer, offset: u64) { put(mut c, [4, slot, b.id, offset.to_u32(), 0]) }
 /// Binds 32-bit indices.
@@ -149,4 +174,36 @@ pub fn read_pixels(t: Texture, w: u32, h: u32, bgra: bool) -> Vec<u8> needs { Ho
         }
     }
     out
+}
+
+test "a group that is bound already takes no words, and every pass begins with none" {
+    let c = Cmd.new()
+    c.render([], .None, 0)
+    let g = Group { id: 7 }
+    c.group(1, g)
+    let n = c.words.len()
+    c.pipeline(Pipeline { id: 3 })
+    c.group(1, g)
+    assert c.words.len() == n + 2
+    // Another index, another group, the same at an offset, and at another one: each is a change.
+    c.group(2, g)
+    c.group(1, Group { id: 8 })
+    c.group_at(1, Group { id: 8 }, 0)
+    c.group_at(1, Group { id: 8 }, 256)
+    assert c.words.len() == n + 2 + 4 + 4 + 5 + 5
+    c.group_at(1, Group { id: 8 }, 256)
+    assert c.words.len() == n + 20
+    // Words that somebody added by hand may have bound anything.
+    for w in [3u32, 1, 9, 0] { c.words.push(w) }
+    c.group_at(1, Group { id: 8 }, 256)
+    assert c.words.len() == n + 29
+    // A note points at the command that follows.
+    c.notes.push(Note { at: c.words.len() })
+    c.group_at(1, Group { id: 8 }, 256)
+    assert c.words.len() == n + 34
+    c.end()
+    c.compute(0)
+    let m = c.words.len()
+    c.group_at(1, Group { id: 8 }, 256)
+    assert c.words.len() == m + 5
 }
