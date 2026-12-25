@@ -96,4 +96,6 @@ html = html.replace(/<img ([^>]*)src="img\/([\w-]+)\.webp"([^>]*)>/g, (all, a, n
 })
 if (small.includes('hero-tall')) html = html.replace('srcset="img/hero-tall.webp"', 'srcset="img/small/hero-tall.webp 720w, img/hero-tall.webp 900w" sizes="(max-width: 500px) 55vw, 100vw"')
 html = html.replace('id="shown-img"', `id="shown-img" data-small="${small.join(' ')}"`)
+// A browser may keep a file for ten minutes and longer: with these marks a new page never runs with the script or the style of the last one.
+for (const f of ['site.css', 'site.js']) fill(`"${f}"`, `"${f}${version([join('site', f)])}"`)
 writeFileSync(page, html)

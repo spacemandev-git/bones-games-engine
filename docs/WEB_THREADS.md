@@ -64,7 +64,8 @@ reaches the picture up to one frame later, if the page is idle.
 **A page of your own round the game** talks to it through `window.bones` and events on the canvas, as before. It cannot reach the game's memory or its
 graphics card. Whoever needs that puts `BONES_WORKER=0` into the address. While the game starts and builds its
 world, perhaps for seconds in one long frame, the page is free: show there that something is going on until `bones.stands()` is true (at the eighth picture, or at the second of a game that uses `Kit.loading`) and `bones.busy()` is false: while a game starts, that means nothing
-is missing from its picture any more. `engine/rhi/web/index.html` does so, and waits for `busy` 1.5 seconds at most.
+is missing from its picture any more. `engine/rhi/web/index.html` does so, and waits for `busy` 1.5 seconds at most. What you show there must not repaint the page
+all the time: at every repaint Firefox asks the worker for a copy of the canvas, and a game behind a `<progress>` without a value had not started after two minutes. A bar with a value, or a sentence, does no harm.
 
 ## Helpers
 `par.chunks` runs on several threads in a browser too, with no change to the game and with the same bits. The game's own
