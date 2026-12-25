@@ -1,7 +1,8 @@
 // node tools/test/workgroup.mjs [FILE…]: finds compute shaders that read `var<workgroup>` memory before writing it.
 // WGSL promises that such memory starts at zero; wgpu-native v29 does not do it, so on Vulkan it holds leftovers.
 // Rule checked, in program order from each entry point: the first use of a variable is `name… = value` or `atomicStore(&name…`.
-// An atomic's first store may only depend on the local invocation index, or on a loop counter that starts from it: `if (hit) { atomicStore(&any, 1u); }` clears nothing.
+// An atomic's first store may only depend on the local invocation index, on a loop counter that starts from it,
+// or on a name in the size of the variable's own array, which WGSL only allows to be a constant: `if (hit) { atomicStore(&any, 1u); }` clears nothing.
 // It cannot see whether every element is written. `node tools/test/workgroup.mjs` lists what it looked at.
 import { readFileSync } from 'node:fs'; import { execFileSync } from 'node:child_process'; import { fileURLToPath } from 'node:url'; import { join } from 'node:path'
 const plain = s => s.replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, m => m.replace(/[^\n]/g, ' '))
@@ -17,11 +18,11 @@ export function scan(text) {
   // The text of a function with every function it calls written out in its place.
   const whole = (f, up) => f.body.replace(/\b(\w+)\s*\(/g, (m, n) => { const g = fns.find(g => g.name === n && !g.entry && !up.includes(n)); return g ? m + whole(g, [...up, n]) : m })
   for (const name of new Set(uses)) {
-    out.seen++
+    out.seen++; const sizes = (s.match(new RegExp(`var<workgroup>\\s*${name}\\s*:([^;]*);`))?.[1] || '').match(/(?<![\w.])[a-z_]\w*/gi) || []
     for (const f of fns.filter(f => f.entry)) {
       const b = whole(f, []), at = b.search(new RegExp(`(?<![\\w.])${name}\\b`)); if (at < 0) continue
       let i = at + name.length; while (/[[.\s]/.test(b[i] || '')) i = b[i] === '[' ? close(b, i, '[', ']') + 1 : b[i] === '.' ? i + 1 + b.slice(i + 1).match(/^\w*/)[0].length : i + 1
-      const store = /atomicStore\(\s*&\s*$/.test(b.slice(0, at)), always = around(b, at).every(c => (c.match(/(?<![\w.])[a-z_]\w*/gi) || []).every(w => w === 'var' || f.own.includes(w) || c.includes(`var ${w} =`)))
+      const store = /atomicStore\(\s*&\s*$/.test(b.slice(0, at)), always = around(b, at).every(c => (c.match(/(?<![\w.])[a-z_]\w*/gi) || []).every(w => w === 'var' || f.own.includes(w) || sizes.includes(w) || c.includes(`var ${w} =`)))
       if (!(/^=[^=]/.test(b.slice(i)) || store && always)) out.bad.push({ line: f.line, entry: f.name, name })
     } }
   return out
@@ -38,6 +39,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   check(0, 'var<workgroup> a: atomic<u32>; @compute @workgroup_size(4) fn m(@builtin(local_invocation_index) l: u32) { if (l == 0u) { atomicStore(&a, 0u); } }')
   check(0, 'var<workgroup> a: array<atomic<u32>, 9>; @compute @workgroup_size(4) fn m(@builtin(local_invocation_index) l: u32) { for (var k = l; k < 9u; k += 4u) { atomicStore(&a[k], 0u); } }')
   check(1, 'var<workgroup> a: array<atomic<u32>, 9>; @compute @workgroup_size(4) fn m(@builtin(local_invocation_index) l: u32) { for (var k = l; k < n; k += 4u) { atomicStore(&a[k], 0u); } }')
+  check(0, 'var<workgroup> a: array<atomic<u32>, N * 8u>; @compute @workgroup_size(4) fn m(@builtin(local_invocation_index) l: u32) { for (var k = l; k < N * 8u; k += 4u) { atomicStore(&a[k], 0u); } }')
+  check(1, 'var<workgroup> a: array<atomic<u32>, N>; @compute @workgroup_size(4) fn m(@builtin(local_invocation_index) l: u32) { for (var k = l; k < M; k += 4u) { atomicStore(&a[k], 0u); } }')
   const root = join(fileURLToPath(import.meta.url), '../../..'), files = process.argv.length > 2 ? process.argv.slice(2) : execFileSync('git', ['-C', root, 'ls-files', '-co', '--exclude-standard', '*.blood', '*.wgsl', '*.js', '*.html']).toString().trim().split('\n').map(f => join(root, f))
   let seen = 0, bad = 0
   for (const f of files) { const r = scan(readFileSync(f, 'utf8')); seen += r.seen; bad += r.bad.length; if (r.seen) console.log(`${r.seen} in ${f.replace(root, '').replace(/^\//, '')}`); for (const b of r.bad) console.error(`${f}:${b.line}: ${b.entry} reads workgroup memory \`${b.name}\` before writing it; clear it first, then workgroupBarrier()`) }
