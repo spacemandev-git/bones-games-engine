@@ -46,8 +46,11 @@ It was tried on all copies of the line before it is told. Where no one shift hol
 sound give one line, `7 of 7 sound: closed, facing out, nothing floating, no flicker`. The largest group of parts that touch, by surface, is the
 model; what touches neither it nor the ground floats.
 
-**Thin trim in levels of detail.** A level may move the surface by more than a rim is thick, so inlays, rings and flat studs can break in it.
-Mark them: `rail: torus 0.7 0.014 keep`. A kept part leaves out only triangles that change nothing visible (no corner or edge middle of its
+**Thin trim in levels of detail.** A level may move the surface by more than a rim is thick. Thin parts that this would ruin are thinned out by
+themselves: none of their corners or edge middles moves by more than 0.35 of the part's thickness. So they stay whole in usual levels, for a few
+triangles more (1 to 2 % at a share of 0.4 to 0.32, 8 to 10 % at 0.15 to 0.05). Specks far below what a level still shows (a rod whose radius is under a fifth of
+its limit) may break, and so may meshes that do not know their parts, such as imported ones.
+To be sure, mark a part: `rail: torus 0.7 0.014 keep`. A kept part leaves out only triangles that change nothing visible (no corner or edge middle of its
 surface moves by more than 0.0002 of the mesh's size or 0.05 of the part's thickness). `keep=0.5` leaves at least half of its triangles and never
 moves it by more than 0.35 of its thickness, so it may keep more than you asked. What kept parts cost comes on top of the level's share; the table of
 `cost`, which `bones model look`, `lods` and `check --lods 0.4,0.15` print, tells how much. A group or a shape of your own hands `keep` to its parts.
@@ -69,7 +72,7 @@ Limits: booleans want closed solids and fall back to a 3D grid (rounded edges) w
 `finish` repeat, so painting details needs `atlas`; it projects along the axes, keeps no texture for skinned or glass
 meshes, and fills about half the square. Skin weights come from distance to bones, not heat. Clips are keyed turns, moves
 and scales; there is no IK. The picture renderer is a small ray tracer for judging shape, not a match for the engine's
-look. LODs under 10 % lose thin parts that are not marked `keep`; `atlas` forgets the marks, so make the levels first.
+look. LODs under about 20 % may lose very thin parts that are not marked `keep`; `atlas` forgets the marks, so make the levels first.
 
 Methods: Wang et al. 2008 (rotation-minimising frames), Ju et al. 2002 (dual contouring), Garland and Heckbert 1997
 (quadric simplification), Taubin 1995 (smoothing), Van Oosterom and Strackee 1983 (solid angle, winding numbers), Catmull
