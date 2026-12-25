@@ -1,0 +1,84 @@
+namespace together
+
+/// A trawler as a body of the physics world, with two crates and two barrels loose on its deck, on the real sea.
+struct Voyage { w: phys.World, boat: vehicle.Boat, r: Rider, crates: Vec<u32>, block: water.Hull, half: math.Vec3 }
+/// Planks above the centre of mass, and the size of a crate.
+const DECK: f32 = 0.8
+const CRATE: math.Vec3 = math.Vec3 { x: 0.8, y: 0.8, z: 0.8 }
+
+/// `rail` metres of it round the deck, 0 for none.
+fn Voyage.new(rail: f32, yaw: f32) -> Voyage {
+    let (w, d) = (phys.World.new(), vehicle.trawler())
+    let half = math.Vec3.new(d.size.x * 0.45, 0.0, d.size.z * 0.45)
+    let parts: Vec<phys.Part> = [phys.Part { shape: w.box(math.Vec3.new(half.x * 2.0, DECK + 1.0, half.z * 2.0)), pos: math.Vec3.new(0.0, (DECK - 1.0) * 0.5, 0.0) }]
+    if rail > 0.0 { for s in [-1.0f32, 1.0f32] {
+        parts.push(phys.Part { shape: w.box(math.Vec3.new(0.14, rail, half.z * 2.0)), pos: math.Vec3.new(s * half.x, DECK + rail * 0.5, 0.0) })
+        parts.push(phys.Part { shape: w.box(math.Vec3.new(half.x * 2.0, rail, 0.14)), pos: math.Vec3.new(0.0, DECK + rail * 0.5, s * half.z) })
+    } }
+    let all = w.compound(parts)
+    let shape = w.ballast(all, math.Vec3.ZERO, .None)
+    let b = d.body(math.Vec3.ZERO, yaw)
+    let id = w.add(phys.BodyDesc { shape, pos: b.pos, rot: b.rot, mass: b.mass, friction: 0.62, damping: 0.0, spin_damping: 0.0, can_sleep: false })
+    let crates: Vec<u32> = []
+    for k in 0..4u32 {
+        let p = b.at(math.Vec3.new((k % 2).to_f32() * 1.2 - 0.6, DECK + CRATE.y * 0.5, (k / 2).to_f32() * 1.5 - 2.5))
+        // The barrels lie along the ship.
+        let (shape, rot) = if k < 2 { (w.box(CRATE), b.rot) } else { (w.cylinder(CRATE.y * 0.5, CRATE.z), b.rot.mul(math.Quat.from_rotation_x(1.5708))) }
+        crates.push(w.add(phys.BodyDesc { shape, pos: p, rot, mass: 200.0, friction: 0.62, rolling: 0.01, damping: 0.02, can_sleep: false }))
+    }
+    Voyage { w, boat: vehicle.Boat.new(move d), r: Rider { id, mass: b.mass, inertia: b.inertia }, crates, block: water.Hull.block(CRATE, 2, 2, 2), half }
+}
+fn Voyage.aboard(q: Voyage, k: u64) -> bool {
+    let p = q.r.body(q.w).to_local(q.w.center(q.crates[k]).sub(q.r.body(q.w).pos))
+    p.x.abs() < q.half.x + 0.3 && p.z.abs() < q.half.z + 0.3 && p.y > 0.0
+}
+/// One tick. The helm keeps the bow into the wind when there is power. What lies in the sea is carried by it.
+fn Voyage.tick(mut q: Voyage, sea: water.Sea, t: f64, throttle: f32, wind: math.Vec3) needs { std.tasks.Tasks } {
+    let b = q.r.body(q.w)
+    let helm = vehicle.Helm { throttle, steer: (-b.heading() * 1.7 + b.spin.y * 2.2).clamp(-1.0, 1.0) }
+    let f = q.boat.tick(b, helm, t.to_f32(), wind, vehicle.TICK) { x, z, _t => sea.height(x, z, t) }
+    q.r.push(mut q.w, f)
+    for k in 0..q.crates.len() { if !q.aboard(k) {
+        let c = q.crates[k]
+        let p = q.block.push(water.Body { pos: q.w.center(c), rot: q.w.rotation(c), vel: q.w.velocity(c), spin: q.w.spin_of(c) }) { x, z => sea.surface(x, z, t) }
+        q.w.push(c, p.force)
+        q.w.twist(c, p.torque)
+    } }
+    q.w.step()
+}
+test "in a gale rails keep the cargo aboard, a stopped boat gets under way again, and a voyage saved at sea goes on the same" {
+    let sea = water.Sea.new(water.Weather.gale(), 7, 0.0)
+    // One goes into the wind; the other lies across it without power and without rails. The third takes over what was saved of the first.
+    let (a, bare, again, wind) = (Voyage.new(0.5, 0.0), Voyage.new(0.0, 1.57), Voyage.new(0.5, 0.0), math.Vec3.new(2.0, 0.0, 14.0))
+    provide { std.tasks.PoolTasks } {
+        for i in 0..1080u64 {
+            let t = i.to_f64() / 60.0
+            sea.tick(t)
+            if i == 480 {
+                assert a.r.body(a.w).speed() > 3.0
+                a.w.set_velocity(a.r.id, math.Vec3.ZERO)
+            }
+            if i == 540 {
+                assert a.r.body(a.w).speed() < 2.0 && again.w.restore(a.w.snapshot()) == ""
+                again.boat.steer = a.boat.steer
+                again.boat.throttle = a.boat.throttle
+            }
+            a.tick(sea, t, 1.0, wind)
+            if i < 900 { bare.tick(sea, t, 0.0, wind) }
+            if i >= 540 && i < 840 {
+                again.tick(sea, t, 1.0, wind)
+                assert again.w.hash() == a.w.hash()
+            }
+            for k in 0..4u64 { assert a.aboard(k) }
+        }
+        let b = a.r.body(a.w)
+        assert b.speed() > 3.0 && b.up().y > 0.9 && b.heading().abs() < 0.3
+    }
+    // Crates stand where they stood, barrels have rolled into the sea and float there.
+    let t: f64 = 899.0 / 60.0
+    sea.tick(t)
+    for k in 0..4u64 {
+        let p = bare.w.center(bare.crates[k])
+        assert bare.aboard(k) == (k < 2) && (k < 2 || (p.y - sea.height(p.x, p.z, t)).abs() < 0.4)
+    }
+}
