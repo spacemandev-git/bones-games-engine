@@ -23,22 +23,29 @@ Aims, not measurements: a game in Chrome on an Apple M4.
 | Climbing | no pause over 33 ms when the quality changes |
 
 ## The five demos in 0.5
-24 December 2026, on machines that other programs were using, with a screen of 60 Hz. Seconds to the first picture, first and second visit; then frames a second, one number where both visits agree.
-In Safari the seconds run until the game is live, not to its first picture: do not compare that column with the others.
+24 December 2026, with a screen of 60 Hz. Seconds to the first picture, first and second visit; then frames a second, one number where both visits agree. Other programs were using the Windows PC; the Mac was quiet for Chrome.
+**The Safari column is not a stranger's first visit.** This Mac had made the shaders of the demos before and keeps them for every page: whoever comes for the first time waits longer, see below. Its seconds also run until the world stands with nothing missing, not to the first picture: do not compare it with the others.
 
-| Demo | Chrome | Edge | Firefox | Safari |
-| --- | --- | --- | --- | --- |
-| *version* | 159.0.8154.112 | 159.0.4402.78 | 162.0.2 | 27.3 |
-| *machine* | Windows 10, RTX 5080 | the same PC | the same PC | macOS 27.3, M4 Max |
-| *Bones* | web host of 7d9d2583 | web host of 7d9d2583 | web host of 7d9d2583 | 9d8475a8 |
-| *pixels* | 1920x1080 | 1920x1080 | 1920x1080 | 1919x1081, `show_sprites` 2968x1672 |
-| show_isle | 0.2 / 0.2 s, 60 | 0.3 / 0.3 s, 60 | 1.0 / 1.1 s, 55 and 50 | 8.0 / 1.8 s, 59 and 60 |
-| show_sprites | 0.4 / 0.3 s, 60 | 0.7 / 0.5 s, 60 | 13.9 / 13.7 s, 60 | 2.8 / 1.5 s, 60 |
-| dogfight | 3.2 / 1.6 s, 60 and 59 | 6.3 / 1.4 s, 59 | 29.3 / 41.8 s, 56 and 58 | 8.0 / 2.9 s, 60 |
-| show_worlds | 0.4 / 0.3 s, 57 and 59 | 1.4 / 0.4 s, 57 and 59 | 10.0 / 11.3 s, 42 and 33 | 4.3 / 1.5 s, 55 and 59 |
-| show_players | 3.9 / 2.0 s, 60 | 5.9 / 2.2 s, 60 | 22.7 / 23.8 s, 59 | 3.7 / 2.3 s, 60 |
+| Demo | Chrome, Windows | Edge | Firefox | Chrome, Mac | Safari's engine |
+| --- | --- | --- | --- | --- | --- |
+| *version* | 159.0.8154.112 | 159.0.4402.78 | 162.0.2 | 148.0.7778.96 (for Testing) | that of 27.3 (22626.1.17.11.6), in a test window |
+| *machine* | Windows 10, RTX 5080 | the same PC | the same PC | macOS 27.3, M4 Max | the same Mac |
+| *Bones* | web host of 7d9d2583 | web host of 7d9d2583 | web host of 7d9d2583 | 7e5c75ef | 7e5c75ef |
+| *pixels* | 1920x1080 | 1920x1080 | 1920x1080 | 1919x1081, `dogfight` 1924x1078, `show_sprites` 3024x1703 | differ, beside the times |
+| show_isle | 0.2 / 0.2 s, 60 | 0.3 / 0.3 s, 60 | 1.0 / 1.1 s, 55 and 50 | 0.7 / 0.2 s, 60 | 0.6 / 0.3 s, 60; 2560x1440 / 2150x1210 |
+| show_sprites | 0.4 / 0.3 s, 60 | 0.7 / 0.5 s, 60 | 13.9 / 13.7 s, 60 | 0.6 / 0.2 s, 59 and 60 | 0.2 / 0.2 s, 60; 2560x1440 |
+| dogfight | 3.2 / 1.6 s, 60 and 59 | 6.3 / 1.4 s, 59 | 29.3 / 41.8 s, 56 and 58 | 2.9 / 0.6 s, 59 and 60 | 1.2 / 0.8 s, 58 and 59; 1578x888 / 1322x744 |
+| show_worlds | 0.4 / 0.3 s, 57 and 59 | 1.4 / 0.4 s, 57 and 59 | 10.0 / 11.3 s, 42 and 33 | 0.5 / 0.1 s, 59 and 60 | 0.7 / 0.6 s, 58 and 59; 1706x960 |
+| show_players | 3.9 / 2.0 s, 60 | 5.9 / 2.2 s, 60 | 22.7 / 23.8 s, 59 | 2.2 / 0.8 s, 59 and 60 | 1.1 / 1.2 s, 59; 2150x1210 / 1706x960 |
 
-On Windows the site was built again in the middle of the rounds. A first visit in Safari still found shaders that the system had kept.
+On Windows the site was built again in the middle of the rounds.
+
+Chrome on the Mac began with an empty store of shaders, on one thread at the first visit and four at the second; where there were two rounds, the better one stands here.
+Recorded for a minute after the climb, `show_isle`, `dogfight` and `show_players` kept 60.0 pictures a second, with one or two gaps of at most 33 ms.
+
+Safari itself was tried with an earlier build (9d8475a8) at an address it had never seen, while other programs used the Mac: the five demos were live after 2.8 to 8.0 s at the first visit, `show_isle` and `dogfight` the slowest,
+and after 1.5 to 2.9 s at the second. There too the system may have had some of the shaders. In Safari's engine `dogfight` goes down to Low by itself after 3 to 5 s.
+
 All that was seen: [Windows](perf/windows-browsers.md), [Safari](perf/safari-mac.md).
 
 ### Beside three.js
