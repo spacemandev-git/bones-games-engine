@@ -1,7 +1,8 @@
 #!/bin/sh
 # tools/site-people.sh [NAME…]: takes every picture and film of the web site again in which people are near, after their looks or moves
 # have changed. Without a name all of them, one after the other (about half an hour, one graphics card). The names:
-#   scenes  the gallery: site/film/NAME.txt says which moment (tools/film-demo.sh). Or one scene, such as show_cast
+#   scenes  the demos of the gallery with people in them, and the stills of two games that the page shows: site/film/NAME.txt says which
+#           moment (tools/film-demo.sh). Or one of them, such as show_isle
 #   kinds   the starter games with somebody in them (tools/site-kinds.sh)
 #   queen   the film whose actors speak        fall   people who are hit by balls        crowd   a thousand dancers
 #   market  the crowd with its lanterns, cut from two shots of the trailer: FILMS=folder says where market_lit.mkv and market_up.mkv lie
@@ -12,13 +13,13 @@
 set -eu
 cd "$(dirname "$0")/.."; for t in ffmpeg cwebp; do command -v $t >/dev/null || { echo "$t is missing" >&2; exit 1; }; done
 w=$PWD/build/site-people; mkdir -p "$w"; [ $# != 0 ] || set -- scenes kinds queen fall crowd looks market pages
-scenes="show_cast village starter show_beacons show_neon show_isle show_jungle show_ruins low_tide start_side start_split"
+scenes="show_isle show_worlds show_players"; stills="show_cast starter"
 # before FILE… keeps the old pictures; after FILE… puts them beside the new ones.
 before() { for p in "$@"; do [ ! -f "$p" ] || cp "$p" "$w/$(echo "$p" | tr / _)"; done; }
 after() { for p in "$@"; do o="$w/$(echo "$p" | tr / _)"; [ ! -f "$o" ] || { ffmpeg -nostdin -v error -y -i "$o" -i "$p" -filter_complex '[0]scale=960:540[a];[1]scale=960:540[b];[a][b]hstack' -frames:v 1 "$w/pair.png"; cwebp -quiet -q 80 "$w/pair.png" -o "$o"; echo "look at $o"; }; done; }
 picture() { cwebp -quiet -q 76 -resize "$2" 0 "$1" -o "$3"; }  # PNG WIDTH OUT
 for n in "$@"; do case $n in
-  scenes) "$0" $scenes ;;
+  scenes) "$0" $scenes $stills ;;
   kinds) k="third side top click coop split"; f=$(for i in $k; do echo "site/img/kind-$i.webp"; done); before $f; tools/site-kinds.sh $k; after $f ;;
   queen)
     before site/img/home.webp; tools/blood build seq_demo.main --release -o build/seq_demo >&2
@@ -59,6 +60,6 @@ games/start_world/still.webp 960 site/img/kind-world.webp
 games/lakeside/eel.webp 960 site/img/organs.webp
 PAGES
     node tools/site-pictures.mjs ;;
-  *) case " $scenes " in *" $n "*) ;; *) echo "no such name: $n" >&2; exit 1 ;; esac
-    before "games/$n/still.webp"; tools/film-demo.sh "$n"; after "games/$n/still.webp" ;;
+  *) case " $scenes " in *" $n "*) only= ;; *) case " $stills " in *" $n "*) only=--still ;; *) echo "no such name: $n" >&2; exit 1 ;; esac ;; esac
+    before "games/$n/still.webp"; tools/film-demo.sh $only "$n"; after "games/$n/still.webp" ;;
 esac; done
