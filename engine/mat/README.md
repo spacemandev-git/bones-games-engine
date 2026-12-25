@@ -89,6 +89,7 @@ M4, taken while about 25 other builds shared the machine: the fastest of many ru
 
 ## Limits
 
+- Without WebGPU the processor bakes the recipes, 256 texels a side at most.
 - `Cost.ms` is a guide: within a factor of 1.7 for the nine effects it was fitted to, and it leaves out lighting.
 - Natively a type error names the function, not the line; browsers give the line. Browsers also want brackets around `*`
   beside `^`, `&` or `|`, which native accepts, so try a shader in both.
