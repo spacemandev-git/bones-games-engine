@@ -10,35 +10,61 @@ test "rays, nearest points and inside tests agree with a ball" {
     assert t.inside(v3(0.1, 0.2, 0.3)) && !t.inside(v3(0.8, 0.8, 0.8)) && !t.inside(v3(2.0, 0.0, 0.0))
     assert near(t.winding(v3(0.1, 0.2, 0.3)), 1.0, 0.01) && near(t.winding(v3(0.9, 0.9, 0.9)), 0.0, 0.01)
 }
-/// The nearest hit by asking every triangle.
-fn plain_ray(t: Bvh, o: math.Vec3, d: math.Vec3, max: f32) -> f32 {
-    let far = max
-    let found = false
+/// What a ray meets by asking every triangle one by one, one number at a time: the nearest hit within `max` metres, and whether it starts inside.
+fn plain_ray(t: Bvh, o: math.Vec3, d: math.Vec3, max: f32) -> (f32, bool) {
+    let (best, sum): (f32, i32) = (max, 0)
     for i in 0..t.a.len() {
-        let one = Bvh { lo: [v3(-9.0, -9.0, -9.0)], hi: [v3(9.0, 9.0, 9.0)], first: [0], count: [1], a: [t.a[i]], e1: [t.e1[i]], e2: [t.e2[i]], id: [0] }
-        let h = one.ray(o, d, max, false).0
-        if h > 0.0 && h < far {
-            far = h
-            found = true
-        }
+        let h = d.cross(t.e2[i])
+        let det = t.e1[i].dot(h)
+        if det == 0.0 { continue }
+        let f = 1.0 / det
+        let q = o.sub(t.a[i])
+        let u = f * q.dot(h)
+        let g = q.cross(t.e1[i])
+        let v = f * d.dot(g)
+        let w = f * t.e2[i].dot(g)
+        if u < 0.0 || u > 1.0 || v < 0.0 || u + v > 1.0 || w <= 0.0 { continue }
+        sum += if det < 0.0 { 1 } else { -1 }
+        if det.abs() >= 0.00000000000001 && w < best { best = w }
     }
-    if found { far } else { -1.0 }
+    (if best < max { best } else { -1.0 }, sum > 0)
 }
 test "a ray through the tree finds what asking every triangle finds" {
     let s = ball(v3(1.0, 0.6, 1.0), 12)
     s.append(box(v3(0.5, 3.0, 0.5), 0.0, 0))
     s.triangulate()
     let t = s.tree()
-    let hits: u64 = 0
+    let (hits, open): (u64, Open) = (0, Open {})
     for i in 0..400u32 {
         let k = i.to_f32()
         let o = v3((k * 1.7).sin() * 1.6, (k * 2.3).sin() * 1.6, (k * 3.1).cos() * 1.6)
         let d = if i % 9 == 0 { v3(0.0, -1.0, 0.0) } else { v3((k * 5.1).sin(), (k * 7.7).cos() * 1.5, (k * 0.9).sin()).sub(o).normalize_or_zero() }
         let reach: f32 = if i % 2 == 0 { 100.0 } else { 0.7 }
         let h = t.ray(o, d, reach, false).0
-        assert h == plain_ray(t, o, d, reach)
+        assert h == plain_ray(t, o, d, reach).0 && t.crossings(mut open, o, d) == plain_ray(t, o, d, reach).1
         assert (h >= 0.0) == (t.ray(o, d, reach, true).0 >= 0.0)
         if h >= 0.0 { hits += 1 }
     }
     assert hits > 60 && hits < 390
+}
+test "a leaf that is not full, and triangles without a surface, are never hit where nothing is" {
+    // One to nine triangles, so that leaves hold one to four; every third is only a line.
+    for n in 1..10u32 {
+        let (p, tri): (Vec<math.Vec3>, Vec<u32>) = ([], [])
+        for i in 0..n {
+            let x = i.to_f32() * 2.0
+            for q in [v3(x, 0.0, 0.0), v3(x + 1.0, 0.0, 0.0), if i % 3 == 2 { v3(x + 2.0, 0.0, 0.0) } else { v3(x, 0.0, 1.0) }] {
+                tri.push(p.len().to_u32())
+                p.push(q)
+            }
+        }
+        let t = Bvh.new(p, tri)
+        for i in 0..n {
+            let h = t.ray(v3(i.to_f32() * 2.0 + 0.2, 1.0, 0.2), v3(0.0, -1.0, 0.0), 5.0, false)
+            assert if i % 3 == 2 { h.0 == -1.0 } else { h.0 == 1.0 && h.1 == i }
+            assert t.ray(v3(i.to_f32() * 2.0 + 1.5, 1.0, 0.5), v3(0.0, -1.0, 0.0), 5.0, true).0 < 0.0
+        }
+        assert t.ray(v3(0.2, 1.0, 0.2), v3(0.0, -1.0, 0.0), 1.0, false).0 < 0.0
+    }
+    assert Bvh.new([], []).ray(math.Vec3.ZERO, math.Vec3.Y, 1.0, false).0 == -1.0
 }
