@@ -61,6 +61,7 @@ CPU: 0.05 to 0.6 ms for the demo's whole frame.
 
 ## Limits
 
+- Without WebGPU nothing of it is drawn, and the log says so once. Rules must not wait for it.
 - One material per volume, and volumes do not mix. Matter leaves at the edge of its box. Gas grids are bounded, not sparse.
 - 8 emitters, 4 drains, 24 colliders, 8 signed-distance meshes of 40^3; 4 ticks per frame. Colliders thinner than two cells leak.
 - Films thinner than a cell break up. Each liquid volume keeps screen-sized textures. The surface is an image;

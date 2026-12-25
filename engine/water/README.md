@@ -64,6 +64,7 @@ In a browser the six transforms of a `tick` are shared: in `games/dogfight` wate
 NVIDIA GB10). 60 ticks of `water` in `games/same`: 209 → 189 ms (as wasm on one thread, NVIDIA GB10 (20 arm64 cores, Linux, shared with other work), Node 24, median of five).
 
 ## Limits
+- Without WebGPU waves, foam and wakes are drawn instead of computed; spray is left out.
 - CPU heights leave out waves shorter than 3.3 m (they make about 2 cm, and would add half to the cost of `tick` and `height`), wakes, ripples, the
   tumbling of broken waves and bumps in rapids.
 - Shore waves are made for beaches. At cliffs give `set_ground` a map that stays 3.2 m or more under water at the rock and set `WaterDesc.surf`: broken foam then lies where that map is less than 9 m deep.
