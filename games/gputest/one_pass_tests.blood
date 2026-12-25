@@ -1,0 +1,132 @@
+namespace gputest
+
+// A frame that needs nothing of its finished scene has one scene pass (engine/gfx/one_pass.blood). Everything that does need it keeps the late one, and the
+// picture is the same either way.
+
+/// What a small game of the kit has besides a floor and a box.
+struct Kind { weather: Option<sky.Weather> = Option.None, high: f32 = 1.0, burst: str = "", glass: bool = false, pool: bool = false, own: bool = false, taa: bool = false }
+/// Six pictures of it: the last one, and the passes of the frame that drew it.
+fn game(x: Kind) -> (Vec<u8>, u32) needs { rhi.Host, plat.Plat } {
+    let k = kit.Kit.open(kit.KitDesc { title: "t", camera: "orbit distance 9", sky: x.weather.is_some(), weather: x.weather ?? sky.Weather.CLEAR, mouse_look: false, pause_away: false, taa: x.taa })
+    if x.burst != "" { k.effect("it", x.burst) }
+    let floor = k.batch.add_mesh(geo.box(math.Vec3.new(60.0, 1.0, 60.0)), geo.Material { rough: 1.0, albedo: math.Vec3.new(0.2, 0.25, 0.15) })
+    let tower = k.batch.add_mesh(geo.box(math.Vec3.new(2.0, x.high, 2.0)), geo.Material { rough: 0.7, albedo: math.Vec3.new(0.5, 0.2, 0.1) })
+    let pane = k.batch.add_mesh(geo.box(math.Vec3.new(2.0, 2.0, 0.1)), geo.Material { rough: 0.1, transmission: 1.0 })
+    if x.pool { k.pools.set([kit.Pool { at: math.Vec3.new(0.0, 0.1, 0.0), size: math.Vec2.new(9.0, 9.0) }]) }
+    let veil: Vec<Veil> = if x.own { [Veil.open(k.frame)] } else { [] }
+    k.ready()
+    k.menu = .Play
+    k.agent.prof.on = true
+    let n: u32 = 0
+    for i in 0..6u32 {
+        let before = k.agent.prof.passes()
+        assert k.begin()
+        while k.tick() {}
+        if i == 1 && x.burst != "" { let _ = k.burst("it", math.Vec3.new(0.0, 0.3, 2.0)) }
+        k.batch.push(floor, math.Mat4.from_translation(math.Vec3.new(0.0, -0.5, 0.0)))
+        k.batch.push(tower, math.Mat4.from_translation(math.Vec3.new(0.0, x.high * 0.5, 0.0)))
+        if x.glass { k.batch.push(pane, math.Mat4.from_translation(math.Vec3.new(0.0, 1.0, 3.0))) }
+        k.follow([seq.Subject { pos: math.Vec3.ZERO }]) { _, _, _ => .None }
+        if x.own {
+            for v in k.views() {
+                let c = k.open_view(v)
+                k.cast_shadows(mut c)
+                k.solids(mut c)
+                k.clear_things(mut c)
+                rhi.write_f32(veil[0].green, 0, [0.0, 1.0, 0.0, 1.0])
+                c.pipeline(veil[0].pipe)
+                c.group(1, veil[0].group)
+                c.draw(3, 1)
+                k.close_scene(mut c)
+            }
+        } else { k.show() }
+        n = k.agent.prof.passes() - before
+    }
+    assert rhi.take_error() == ""
+    (rhi.read_pixels(rhi.SCREEN, SIDE, SIDE, true), n)
+}
+/// Off by more than `most` in any colour: how many of all pixels.
+fn apart(a: [u8], b: [u8], most: i32) -> u32 {
+    let n: u32 = 0
+    for i in 0..a.len() / 4 { if widest(a[i * 4..i * 4 + 3], b[i * 4..i * 4 + 3]) > most { n += 1 } }
+    n
+}
+
+test "a scene that nothing reads is drawn in one pass, and looks as it does in two" {
+    provide { rhi.Host, plat.Plat, std.tasks.PoolTasks } {
+        assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
+        let storm = sky.Weather { low: sky.CloudLayer { cover: 0.7, base: 600.0, height: 400.0 }, ..sky.Weather.CLEAR }
+        let (below, inside) = (storm.clone(), storm.clone())
+        let all: Vec<Kind> = [Kind {}, Kind { burst: "sparks" }, Kind { burst: "big puff of brown dust" }, Kind { weather: .Some(sky.Weather.CLEAR) }, Kind { weather: .Some(storm) }, Kind { weather: .Some(below), high: 480.0 }, Kind { weather: .Some(inside), high: 520.0 }]
+        let one = [game(x) for x in all]
+        // From here on a shader of the game reads the finished scene, and nobody but the game knows what for.
+        let s = rhi.shader("${gfx.PRELUDE}@group(1) @binding(0) var<storage, read_write> out: vec4f;\n@compute @workgroup_size(1) fn main() { out = textureLoad(bones_scene_color, vec2i(0), 0); }")
+        assert !rhi.caps().reads_scene
+        let f = gfx.Frame.new()
+        let own = rhi.layout([rhi.Slot.storage(0, rhi.COMPUTE)])
+        let _ = rhi.compute(s, "main", [f.layout, own])
+        assert rhi.caps().reads_scene
+        for i in 0..all.len() {
+            let two = game(all[i])
+            app.log("one pass, case $i: ${one[i].1} passes, ${two.1} with a late one, ${apart(one[i].0, two.0, 2)} pixels differ, by ${widest(one[i].0, two.0)}")
+            // The tower that may stand in the clouds keeps its late pass: a hundred metres are left free below them.
+            assert if i == 6 { one[i].1 == two.1 } else { one[i].1 < two.1 }
+            assert apart(one[i].0, two.0, 6) * 200 < SIDE * SIDE
+        }
+    }
+}
+test "whatever reads the finished scene keeps the late pass" {
+    provide { rhi.Host, plat.Plat, std.tasks.PoolTasks } {
+        assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
+        let bare = game(Kind {}).1
+        for x in [Kind { glass: true }, Kind { pool: true }, Kind { own: true }, Kind { taa: true }, Kind { burst: "fire" }, Kind { burst: "shockwave" }] {
+            let n = game(x).1
+            app.log("glass ${x.glass}, pool ${x.pool}, own ${x.own}, taa ${x.taa}, ${x.burst}: $n passes, $bare without")
+            assert n > bare
+        }
+    }
+}
+/// The passes of one frame of a world of blocks.
+fn blocks_of(sketch: str) -> u32 needs { rhi.Host, plat.Plat, std.tasks.Tasks } {
+    let k = kit.Kit.open(kit.KitDesc { title: "t", camera: "orbit distance 9", weather: sky.Weather.FAIR, mouse_look: false, pause_away: false })
+    let v = kit.Voxels.new(mut k, kit.VoxelsDesc { map: voxel.MapDesc {} })
+    let w = phys.World.new()
+    let _: u64 = v.map.sketch(sketch, math.Vec3.ZERO) catch { _ => 0 }
+    v.arrive(math.Vec3.ZERO)
+    k.ready()
+    k.menu = .Play
+    k.agent.prof.on = true
+    let n: u32 = 0
+    for _ in 0..8u32 {
+        let before = k.agent.prof.passes()
+        assert k.begin()
+        while k.tick() { v.step(mut w, [math.Vec3.new(0.0, 0.0, 3.0)]) }
+        k.follow([seq.Subject { pos: math.Vec3.ZERO }]) { _, _, _ => .None }
+        v.draw(mut k, w)
+        v.show(mut k)
+        n = k.agent.prof.passes() - before
+    }
+    assert rhi.take_error() == ""
+    n
+}
+test "a world of blocks has one pass until glass is in view" {
+    provide { rhi.Host, plat.Plat, std.tasks.PoolTasks } {
+        assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
+        let (bare, glass) = (blocks_of("box stone at=-16,-2,-16 size=32,2,32"), blocks_of("box stone at=-16,-2,-16 size=32,2,32\nbox glass at=0,0,0 size=2,3,1"))
+        app.log("$bare passes, $glass with glass")
+        assert bare < glass
+    }
+}
+test "a picture of the scene that a game takes for itself is found when it is made" {
+    provide { rhi.Host, plat.Plat } {
+        assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = glow_box(mut f)
+        for _ in 0..3 { let _ = one(mut f, mut b, dim(), Extra {}) }
+        assert !rhi.caps().reads_scene && f.rejoins()
+        let own = rhi.layout([rhi.Slot.texture(0, rhi.FRAGMENT, .D2)])
+        let _ = rhi.group(own, [rhi.Bind.view(0, f.scene_color.view())])
+        assert rhi.caps().reads_scene && !f.rejoins()
+        assert rhi.take_error() == ""
+    }
+}
