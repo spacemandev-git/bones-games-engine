@@ -97,7 +97,8 @@ const face = canvas => {
   // Sound: `on.sound` gets the way to the ring of the worklet, `on.heard` whether the browser lets it sound.
   let AC; const sound = () => { const src = `registerProcessor('bones',class extends AudioWorkletProcessor{constructor(){super();this.q=[];this.o=0;const from=p=>{this.to=p;p.onmessage=e=>e.ports[0]?from(e.ports[0]):this.q.push(e.data)};from(this.port)}process(_,[c]){let n=0;for(;n<c[0].length&&this.q.length;n++){const b=this.q[0];c[0][n]=b[this.o++];(c[1]||c[0])[n]=b[this.o++];if(this.o>=b.length){this.q.shift();this.o=0}}if(n)this.to.postMessage(n);return true}})`
     speakers.then(() => { AC = new AudioContext({ sampleRate: 48000 }); return AC.audioWorklet.addModule(URL.createObjectURL(new Blob([src], { type: 'text/javascript' }))) }).then(() => { const node = new AudioWorkletNode(AC, 'bones', { outputChannelCount: [2] }), tell = () => on.heard?.(AC.state === 'running'); AC.onstatechange = tell; on.sound?.(node.port); tell(); node.connect(AC.destination) }) }
-  const wake = () => AC?.resume()
+  // For a finger browsers count the lift, not the touch: without it the first tap gave no sound. On the window, so that a page's own buttons wake it too.
+  const wake = () => { if (AC && AC.state !== 'running') AC.resume().catch(() => {}) }; addEventListener('pointerup', wake, true)
   // Browsers only give the mouse after a press on the page, and take it back at Escape: while the game wants it, every press asks again.
   // Never for a finger: while the mouse is caught, browsers report every touch at the place where it was caught.
   // Safari lets a page copy only within the event of a key or a button, and a game copies a frame later. What was refused is copied with the next one:
