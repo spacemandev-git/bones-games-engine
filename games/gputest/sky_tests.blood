@@ -125,3 +125,157 @@ test "clouds show no blocks while the camera turns" {
     }
 }
 fn red_at(px: [u8], side: u32, x: u32, y: u32) -> i32 { px[(y * side + x).to_u64() * 4].to_i32() }
+/// A picture of the sky and how many commands its passes took. `rise` is how steeply the camera looks up, `y` how high it stands.
+fn gaze(mut f: gfx.Frame, mut s: sky.Sky, frame: u32, y: f32, rise: f32, sun: f32, weather: sky.Weather) -> (Vec<u8>, u64) needs { rhi.Host } {
+    let time = 40.0 + frame.to_f64() / 60.0
+    let eye = math.Vec3.new(0.0, y, 0.0)
+    let env = s.prepare(SIDE, SIDE, sky.View { time, eye, heavens: sky.Heavens.angles(sun, 250.0), weather: weather.clone() })
+    f.begin(SIDE, SIDE, time, gfx.Camera { eye, target: eye.add(math.Vec3.new(0.0, rise, -1.0)) }, env, [])
+    let c = rhi.Cmd.new()
+    s.compute(f, mut c)
+    let n = c.words.len()
+    f.begin_opaque(mut c)
+    s.draw(mut c)
+    c.end()
+    f.begin_late(mut c)
+    s.draw_late(mut c)
+    c.end()
+    f.finish(mut c)
+    assert c.submit()
+    (rhi.read_pixels(rhi.SCREEN, SIDE, SIDE, true), n)
+}
+/// The largest difference between two pictures in the mean of a block of 16 by 16.
+fn blocks_apart(a: [u8], b: [u8]) -> i32 {
+    let worst: i32 = 0
+    for by in 0..SIDE / 16 { for bx in 0..SIDE / 16 {
+        let sum: i32 = 0
+        for y in 0..16u32 { for x in 0..16u32 { sum += pixel(a, bx * 16 + x, by * 16 + y).r - pixel(b, bx * 16 + x, by * 16 + y).r } }
+        worst = std.num.max(worst, (sum / 256).abs())
+    } }
+    worst
+}
+test "clouds rest while the camera sees only ground, and are whole in the first picture that shows them again" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let s = sky.Sky.new(mut f, sky.SkyDesc {})
+        let fair = sky.Weather.FAIR
+        let at: u32 = 0
+        // Up, down to the ground, and up again: at a stroke, then a little in every picture.
+        for slow in [false, true] {
+            let busy: u64 = 0
+            for _ in 0..12u32 {
+                busy = gaze(mut f, mut s, at, 2.0, 0.5, 40.0, fair).1
+                at += 1
+            }
+            let least = busy
+            for _ in 0..40u32 {
+                least = std.num.min(least, gaze(mut f, mut s, at, 2.0, -1.2, 40.0, fair).1)
+                at += 1
+            }
+            assert least + 20 < busy
+            let rise: f32 = if slow { -0.8 } else { 0.5 }
+            while rise <= 0.5 {
+                let first = gaze(mut f, mut s, at, 2.0, rise, 40.0, fair)
+                at += 1
+                rise += 0.1
+                if rise < 0.45 { continue }
+                // One picture has coarser rays than many: 16 at a stroke, also in a sky that never rests.
+                let settled = first.0.clone()
+                for _ in 0..8u32 {
+                    settled = gaze(mut f, mut s, at, 2.0, rise - 0.1, 40.0, fair).0
+                    at += 1
+                }
+                let apart = blocks_apart(first.0, settled)
+                if apart >= 20 { dbg("slow $slow: blocks are $apart apart") }
+                assert apart < 20
+            }
+        }
+        // From above the clouds the same look down is full of them.
+        let before = gaze(mut f, mut s, at, 2.0, -1.2, 40.0, fair).0
+        let above = gaze(mut f, mut s, at + 1, 6000.0, -1.2, 40.0, fair).0
+        for i in 2..10u32 { above = gaze(mut f, mut s, at + i, 6000.0, -1.2, 40.0, fair).0 }
+        assert blocks_apart(before, above) > 12
+        assert rhi.take_error() == ""
+    }
+}
+test "a clear sky is made once, and anew as soon as the sun, the eye or the weather is another" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let bare = sky.Weather { fog: 0.0 }
+        let shut = sky.Weather { low: sky.CloudLayer { cover: 0.95, base: 900.0, height: 1000.0 }, fog: 0.0 }
+        let f = plain()
+        let s = sky.Sky.new(mut f, sky.SkyDesc {})
+        let at: u32 = 0
+        let still: u64 = 0
+        // Height, height of the sun, and whether a ceiling hangs above: the picture is that of a sky which never showed another. The clouds of the ceiling need some more.
+        for (y, sun, grey) in [(2.0f32, 40.0f32, false), (2.0f32, 8.0f32, false), (4000.0f32, 8.0f32, false), (4000.0f32, -4.0f32, false), (2.0f32, 40.0f32, false), (2.0f32, 40.0f32, true)] {
+            let w = if grey { shut.clone() } else { bare.clone() }
+            let first = gaze(mut f, mut s, at, y, 0.1, sun, w)
+            let g = plain()
+            let new = sky.Sky.new(mut g, sky.SkyDesc {})
+            let fresh = gaze(mut g, mut new, at, y, 0.1, sun, w)
+            let (a, b) = (first.0.clone(), fresh.0.clone())
+            if grey { for i in 1..21u32 {
+                a = gaze(mut f, mut s, at + i, y, 0.1, sun, w).0
+                b = gaze(mut g, mut new, at + i, y, 0.1, sun, w).0
+            } }
+            let apart = blocks_apart(a, b)
+            if apart > (if grey { 2 } else { 0 }) { dbg("height $y, sun $sun, ceiling $grey: $apart apart") }
+            assert apart <= (if grey { 2 } else { 0 })
+            for i in 21..41u32 { still = gaze(mut f, mut s, at + i, y, 0.1, sun, w).1 }
+            assert still < first.1
+            at += 41
+        }
+        assert rhi.take_error() == ""
+    }
+}
+/// A mirror ball under fair clouds in the picture `at`, and how many commands the sky took.
+fn ball(mut f: gfx.Frame, mut s: sky.Sky, mut b: gfx.Batch, at: u32, sun: f32) -> u64 needs { rhi.Host } {
+    let time = 40.0 + at.to_f64() / 60.0
+    let eye = math.Vec3.new(0.0, 2.0, 3.0)
+    let env = s.prepare(SIDE, SIDE, sky.View { time, eye, heavens: sky.Heavens.angles(sun, 250.0), weather: sky.Weather.FAIR })
+    f.begin(SIDE, SIDE, time, gfx.Camera { eye, target: math.Vec3.new(0.0, 2.0, 0.0) }, env, [])
+    let c = rhi.Cmd.new()
+    s.compute(f, mut c)
+    let n = c.words.len()
+    f.begin_opaque(mut c)
+    b.draw(mut c)
+    s.draw(mut c)
+    c.end()
+    f.begin_late(mut c)
+    s.draw_late(mut c)
+    c.end()
+    f.finish(mut c)
+    assert c.submit()
+    n
+}
+test "reflections of a quiet sky are made less often, and keep up again as soon as the sun moves" {
+    provide { rhi.Host, rhi.Plat } {
+        assert rhi.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        let shiny = b.add_mesh(geo.sphere(1.2, 32), geo.Material { rough: 0.15, metal: 1.0 })
+        b.push(shiny, math.Mat4.from_translation(math.Vec3.new(0.0, 2.0, 0.0)))
+        b.upload()
+        let s = sky.Sky.new(mut f, sky.SkyDesc {})
+        // The shadow map of the clouds comes every fourth time: the least of several.
+        let (busy, quiet) = (1000u64, 1000u64)
+        for i in 0..200u32 {
+            let n = ball(mut f, mut s, mut b, i, 50.0)
+            if i >= 20 && i < 60 { busy = std.num.min(busy, n) }
+            if i >= 160 { quiet = std.num.min(quiet, n) }
+        }
+        assert quiet < busy
+        let before = rhi.read_pixels(rhi.SCREEN, SIDE, SIDE, true)
+        for i in 200..250u32 { let _ = ball(mut f, mut s, mut b, i, 6.0) }
+        let got = rhi.read_pixels(rhi.SCREEN, SIDE, SIDE, true)
+        let g = plain()
+        let new = sky.Sky.new(mut g, sky.SkyDesc {})
+        for i in 200..250u32 { let _ = ball(mut g, mut new, mut b, i, 6.0) }
+        let want = rhi.read_pixels(rhi.SCREEN, SIDE, SIDE, true)
+        // Without a rest it is 11 too: what the light eases over takes its time.
+        assert blocks_apart(before, want) > 40 && blocks_apart(got, want) < 15
+        assert rhi.take_error() == ""
+    }
+}

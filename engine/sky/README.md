@@ -32,6 +32,7 @@ f.finish(mut c)
 - **Clouds:** `CloudLayer { cover, form, base, height, density, wind, seed }`, `form` 0 stratus .. 1 tower; two layers and `Cirrus`. The same time and seed give everyone the same clouds.
 - **By hand:** `s.placed = [sky.PlacedCloud { pos, size, shape: .Anvil }]`, `s.boxes = [sky.FogBox { centre, size, density }]`, `s.storm_centre`.
 - **Quality:** `s.grade(mut f, tier, scale)` every frame after `f.grade`: steps of the clouds, their size and the cells of the air, as shares of what `SkyDesc` asks for. By hand: `SkyDesc.steps`, `air_w/h/d`, `shadow_size`. Set `glare: 0` when a bloom pass does that work, `adapt: 0` when auto-exposure does.
+- **What rests by itself:** clouds while the picture holds nothing but ground below them, or the weather has none; the clear sky until the sun, the weather or the eye's height is another; and three of four rounds of the reflections while nothing but slow clouds moves. A sun that moves in every frame keeps the last two awake.
 
 ## Several cameras
 A `sky.Eye` holds what the sky remembers of one more camera: `s.trade(mut f, mut eye, true)`, then `prepare`, `compute`, `draw`, `draw_late` as ever, then `trade(…, false)`. The sun, the wind and the shapes of the clouds are shared. Its air has half the cells each way; in the first frames its clouds are coarse. `kit` does this for its views.

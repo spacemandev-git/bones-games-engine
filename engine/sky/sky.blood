@@ -151,7 +151,26 @@ pub struct Sky {
     given: gfx.Environment = gfx.Environment {}
     cloudy: bool = false
     starry: bool = false
+    /// Height where the lowest cloud begins.
+    floor: f32 = 0.0
+    /// Pictures since one could last hold cloud, up to `FADE`; see `Sky.compute`.
+    bare: u32 = 0
+    /// What the picture of the clear sky depends on: as it is now, and as it was when that was last made. See `alike`.
+    clear: Vec<f32> = []
+    cleared: Vec<f32> = []
+    /// The weather but for its drift, and the pictures since something changed the sky by more than clouds do that pass by: see `Sky.pace`.
+    mood: Vec<f32> = []
+    quiet: u32 = 0
+    /// The face of the cube that is made next, and whether this picture makes one.
+    face: u32 = 0
+    facing_due: bool = true
 }
+/// So many pictures without cloud are still made before the passes for clouds rest: what the last ones left behind has faded by then.
+const FADE: u32 = 16
+/// After so many quiet pictures the light and the reflections of the sky have caught up, and are made at a quarter of the pace. Until then what clouds move is
+/// less than a texel of the cube in a round: `DRIFT_MOST` in radians a second.
+const QUIET: u32 = 90
+const DRIFT_MOST: f32 = 0.02
 
 /// Where the cloud shadow map lies: centre, width, and x / y and z / y of the light it was drawn for.
 @derive(Copy) struct MapPlace { cx: f32 = 0.0, cz: f32 = 0.0, width: f32 = 1.0, sx: f32 = 0.0, sz: f32 = 0.0 }
@@ -455,6 +474,7 @@ pub fn Sky.renew(mut s: Sky) {
     s.last_flash = 0.0
     s.redo_tables = true
     s.redo_map = true
+    s.cleared.clear()
 }
 /// Uploads this frame's sky and returns the matching environment for `Frame.begin`. `w` and `h` are the screen's.
 pub fn Sky.prepare(mut s: Sky, w: u32, h: u32, v: View) -> gfx.Environment needs { rhi.Host } {
@@ -492,6 +512,7 @@ pub fn Sky.prepare(mut s: Sky, w: u32, h: u32, v: View) -> gfx.Environment needs
         hi = 99999.0
     }
     s.cloudy = hi > lo || e.high.cover > 0.001
+    s.floor = if e.high.cover > 0.0 { std.f32.min(lo, e.high.height) } else { lo }
     let u: Vec<f32> = Vec.with_capacity(UNIFORMS / 4)
     put(mut u, e.haze, GROUND_ALBEDO, if luma(l.moon_e) > 0.00001 { 2.0 } else { 1.0 }, 0.0)
     put3(mut u, l.under, l.shut)
@@ -501,6 +522,9 @@ pub fn Sky.prepare(mut s: Sky, w: u32, h: u32, v: View) -> gfx.Environment needs
     put3(mut u, v.heavens.moon.normalize_or_zero(), (0.00452 * d.moon_size).cos())
     put3(mut u, l.moon_e, 0.20 + 0.25 * std.f32.smoothstep(-0.1, 0.1, v.heavens.sun.y))
     put3(mut u, l.key, 0.0)
+    s.clear = u.clone()
+    s.clear.push(lo)
+    s.clear.push(std.f32.max(v.eye.y, 1.0))
     put3(mut u, l.key_e, 0.0)
     put3(mut u, l.up, 0.0)
     put3(mut u, l.down, 0.0)
@@ -558,8 +582,9 @@ pub fn Sky.prepare(mut s: Sky, w: u32, h: u32, v: View) -> gfx.Environment needs
     put(mut u, s.mw.to_f32(), s.mh.to_f32(), (s.mw * 2).to_f32(), (s.mh * 2).to_f32())
     let phase = [(0.0f32, 0.0f32), (1.0f32, 1.0f32), (1.0f32, 0.0f32), (0.0f32, 1.0f32)][(s.index / 2 % 4).to_u64()]
     put(mut u, phase.0, phase.1, d.steps.to_f32(), (s.index % 1024).to_f32())
+    if !s.again { s.pace(v, layers, dt.to_f32()) }
     let move_by = if layers.len() > 0 { layers[0].wind.scale(dt.to_f32()) } else { math.Vec3.ZERO }
-    put3(mut u, move_by, if kept { (s.moments % 6).to_f32() } else { 0.0 })
+    put3(mut u, move_by, if kept { s.face.to_f32() } else { 0.0 })
     let struck = (s.flash.strength - s.last_flash).abs() > 0.002 * std.f32.max(s.flash.strength, s.last_flash)
     s.last_flash = s.flash.strength
     put(mut u, d.air_far, 10.0, if struck { 1.0 } else { 0.0 }, if kept { 1.0 } else { 0.0 })
@@ -585,7 +610,24 @@ pub fn Sky.prepare(mut s: Sky, w: u32, h: u32, v: View) -> gfx.Environment needs
     s.last_south = v.south
     if !s.again && (!kept || s.flash.strength > 0.0 || !steady(s.given, l.env)) { s.given = l.env }
     let g = s.given
-    gfx.Environment { sun_dir: g.sun_dir, sun_color: g.sun_color, zenith: g.zenith, horizon: g.horizon, ground: g.ground, ..l.env }
+    gfx.Environment { sun_dir: g.sun_dir, sun_color: g.sun_color, zenith: g.zenith, horizon: g.horizon, ground: g.ground, calm: s.quiet == QUIET, ..l.env }
+}
+/// Whether this picture makes a face of the cube, and which.
+fn Sky.pace(mut s: Sky, v: View, layers: [CloudLayer], dt: f32) {
+    let h = v.weather.high
+    let mood: Vec<f32> = [h.cover, h.height, h.density, h.angle]
+    let speed: f32 = 0.0
+    for x in layers {
+        for y in [x.cover, x.form, x.base, x.height, x.density] { mood.push(y) }
+        speed = std.f32.max(speed, x.wind.length())
+    }
+    for x in s.placed { for y in [x.pos.x, x.pos.y, x.pos.z, x.size.x, x.size.y, x.size.z, x.turn, x.density] { mood.push(y) } }
+    if dt > 0.0 { speed += v.eye.add(math.Vec3.new((v.east - s.last_east).to_f32(), 0.0, (v.south - s.last_south).to_f32())).distance(s.last_eye) / dt }
+    let busy = !s.kept || s.flash.strength > 0.0 || mood != s.mood || !alike(s.clear, s.cleared) || speed > (s.floor - v.eye.y) * DRIFT_MOST
+    s.quiet = if busy { 0 } else { std.num.min(s.quiet + 1, QUIET) }
+    s.mood = mood
+    s.facing_due = s.quiet < QUIET || s.moments % 4 == 0
+    s.face = if !s.kept { 0 } else if s.facing_due { (s.face + 1) % 6 } else { s.face }
 }
 /// The light is the same to the eye. Handing out the old one then spares gfx a new capture of the sky in every frame.
 fn steady(a: gfx.Environment, b: gfx.Environment) -> bool {
@@ -593,25 +635,58 @@ fn steady(a: gfx.Environment, b: gfx.Environment) -> bool {
     for c in [(a.sun_color, b.sun_color), (a.zenith, b.zenith), (a.horizon, b.horizon), (a.ground, b.ground)] { if c.0.distance(c.1) > 0.004 * (luma(c.0) + luma(c.1)) + 0.00001 { same = false } }
     same
 }
+/// The clear sky looks the same for both of `Sky.clear`. Its horizon may lie 0.00002 radians lower, a tenth of a pixel: walking up a hill or a jump changes nothing.
+fn alike(a: [f32], b: [f32]) -> bool {
+    if a.len() != b.len() { return false }
+    let n = a.len()
+    // Light under a closed ceiling is told from 4 on, and at 7 how closed it is: with an open sky it does not count.
+    let grey = luma(math.Vec3.new(a[4], a[5], a[6]))
+    for i in 0..n - 1 { if a[i] != b[i] && (i < 4 || i > 6 || (a[7] > 0.0 && (a[i] - b[i]).abs() > 0.002 * grey)) { return false } }
+    (dip(a[n - 1]) - dip(b[n - 1])).abs() < 0.00002
+}
+/// How far below the level the horizon lies from height `y`: the sine of the angle.
+fn dip(y: f32) -> f32 {
+    let q = y / (6360000.0 + y)
+    (q * (2.0 - q)).sqrt()
+}
+/// The picture holds nothing but ground, and all clouds are above the eye: none of its rays can meet one.
+fn Sky.looks_down(s: Sky, c: gfx.Camera) -> bool {
+    if c.eye.y >= s.floor { return false }
+    let ahead = c.target.sub(c.eye).normalize_or_zero()
+    let right = ahead.cross(c.up).normalize_or_zero()
+    let up = right.cross(ahead)
+    let tall = (c.fov * 0.5).tan() * 1.02
+    let wide = tall * s.w.to_f32() / s.h.to_f32()
+    let (highest, longest) = (-1.0f32, 0.0f32)
+    for q in [(-1.0f32, -1.0f32), (1.0f32, -1.0f32), (-1.0f32, 1.0f32), (1.0f32, 1.0f32)] {
+        let ray = ahead.add(right.scale((q.0 - c.shift.x) * wide)).add(up.scale((q.1 - c.shift.y) * tall))
+        highest = std.f32.max(highest, ray.y)
+        longest = std.f32.max(longest, ray.length())
+    }
+    highest / longest < 0.0 - dip(std.f32.max(c.eye.y, 1.0)) - 0.002
+}
 /// Tables, clouds, cloud shadows, fog and the environment cube. After the shadow passes, before `begin_opaque`.
 pub fn Sky.compute(mut s: Sky, f: gfx.Frame, mut c: rhi.Cmd) {
     let turn = ((s.index - 1) % 2).to_u64()
     let bind = f.lean_group()
-    c.compute(TIMER_AIR)
-    c.group(0, bind)
-    if s.redo_tables {
-        c.pipeline(s.tables[0])
-        c.group(1, s.table_groups[0])
-        c.dispatch(32, 8, 1)
-        c.pipeline(s.tables[1])
-        c.group(1, s.table_groups[1])
-        c.dispatch(4, 4, 1)
-        s.redo_tables = false
+    if s.redo_tables || !alike(s.clear, s.cleared) {
+        c.compute(TIMER_AIR)
+        c.group(0, bind)
+        if s.redo_tables {
+            c.pipeline(s.tables[0])
+            c.group(1, s.table_groups[0])
+            c.dispatch(32, 8, 1)
+            c.pipeline(s.tables[1])
+            c.group(1, s.table_groups[1])
+            c.dispatch(4, 4, 1)
+            s.redo_tables = false
+        }
+        c.pipeline(s.tables[2])
+        c.group(1, s.table_groups[2])
+        c.dispatch(32, 18, 1)
+        c.end()
+        s.cleared = s.clear.clone()
     }
-    c.pipeline(s.tables[2])
-    c.group(1, s.table_groups[2])
-    c.dispatch(32, 18, 1)
-    c.end()
     if s.redo_map {
         c.compute(TIMER_SHADOW)
         c.group(0, bind)
@@ -620,20 +695,24 @@ pub fn Sky.compute(mut s: Sky, f: gfx.Frame, mut c: rhi.Cmd) {
         c.dispatch((s.desc.shadow_size + 7) / 8, (s.desc.shadow_size + 7) / 8, 1)
         c.end()
     }
-    c.compute(TIMER_CLOUDS)
-    c.group(0, bind)
-    c.pipeline(s.marching)
-    c.group(1, s.march_group)
-    c.dispatch((s.mw + 7) / 8, (s.mh + 7) / 8, 1)
-    c.pipeline(s.resolving)
-    c.group(1, s.resolve_groups[turn])
-    c.dispatch((s.mw * 2 + 7) / 8, (s.mh * 2 + 7) / 8, 1)
-    for t in s.twins {
-        c.pipeline(t.tiles)
-        c.group(1, t.own.tiles[turn])
-        c.dispatch((s.mw * 2 + 63) / 64, (s.mh * 2 + 63) / 64, 1)
+    // Both pictures of the clouds are empty by the time that they rest, and stay right for as long as no cloud can be seen.
+    s.bare = if s.index > 1 && (!s.cloudy || s.looks_down(f.camera)) { std.num.min(s.bare + 1, FADE) } else { 0 }
+    if s.bare < FADE {
+        c.compute(TIMER_CLOUDS)
+        c.group(0, bind)
+        c.pipeline(s.marching)
+        c.group(1, s.march_group)
+        c.dispatch((s.mw + 7) / 8, (s.mh + 7) / 8, 1)
+        c.pipeline(s.resolving)
+        c.group(1, s.resolve_groups[turn])
+        c.dispatch((s.mw * 2 + 7) / 8, (s.mh * 2 + 7) / 8, 1)
+        for t in s.twins {
+            c.pipeline(t.tiles)
+            c.group(1, t.own.tiles[turn])
+            c.dispatch((s.mw * 2 + 63) / 64, (s.mh * 2 + 63) / 64, 1)
+        }
+        c.end()
     }
-    c.end()
     c.compute(TIMER_FOG)
     c.group(0, bind)
     c.pipeline(s.lighting)
@@ -647,7 +726,7 @@ pub fn Sky.compute(mut s: Sky, f: gfx.Frame, mut c: rhi.Cmd) {
         c.dispatch((s.desc.air_w + 7) / 8, (s.desc.air_h + 7) / 8, 1)
     }
     c.end()
-    if s.again { return }
+    if s.again || !s.facing_due { return }
     c.compute(TIMER_CUBE)
     c.group(0, bind)
     c.group(1, s.shade_group)
@@ -680,6 +759,7 @@ pub fn Sky.draw_late(s: Sky, mut c: rhi.Cmd) {
         c.pipeline(s.bolt_pipe)
         c.draw(4, BOLT)
     }
+    if s.bare == FADE { return }
     c.pipeline(s.front_pipe)
     gfx.twin(mut c, s.front_pipe) { rhi.Twin { plain: true, wgsl: "${COMMON}${VIEW_MAP}${SCREEN}${DRAW}${RIM}", desc: rhi.PipelineDesc { fs_entry: "front_rim", ..front_desc(rhi.Shader {}, s.draw_layout) } } }
     c.draw(4, ((s.mw * 2 + 7) / 8) * ((s.mh * 2 + 7) / 8))

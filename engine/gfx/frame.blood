@@ -48,6 +48,8 @@ pub const MAX_LIGHTS: u64 = 4096
     /// Reflections of the last picture in smooth surfaces (roughness under 0.45), 0..1: wet streets, polished floors. What the
     /// picture does not show comes from the sky or the GI volume as before.
     pub mirror: f32 = 0.0
+    /// Nothing but slow clouds moves in the sky of `Frame.use_sky`: it is captured at a quarter of the pace. A sky sets it itself.
+    pub calm: bool = false
 }
 @derive(Copy) pub struct Light {
     pub pos: math.Vec3
@@ -163,8 +165,10 @@ pub struct Frame {
     lent: Option<SkyViews> = Option.None
     lent_layout: rhi.Layout
     cells: rhi.Texture
-    /// The cells hold lights, or nothing that was ever written.
+    /// The cells are new and hold nothing yet.
     celled: bool = true
+    /// The lights and the camera they were last written for; empty when no light reached the picture.
+    sorted: Vec<f32> = []
     /// The exposure this frame's shaders weigh their light with; 0 while they do not. See `Frame.weighs`.
     weight: f32 = 0.0
     /// Draws 1 into the alpha of every sample. See `Frame.level_cover`.
@@ -692,7 +696,7 @@ pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, camera: Camera, env:
     for c in f.cascades { u.push(c.depth) }
     rhi.write_f32(f.uni, 0, u)
     rhi.write_u32(f.uni, DECALS_AT, [marks, CLUSTER_H + f.store.rows])
-    f.send_lights(lights, n, lit)
+    let sent = f.send_lights(lights, n, lit)
     if env.contact > 0.0 || env.mirror > 0.0 || shaped > 0 {
         let past: Vec<f32> = []
         push_mat(mut past, prev.try_inverse() ?? math.Mat4.IDENTITY)
@@ -727,10 +731,15 @@ pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, camera: Camera, env:
     if metered { c.copy_buffer(f.chain.meter, 0, f.uni, WEIGHT_AT, 4) }
     let key: Vec<f32> = [f.sky_turn]
     for v in [env.zenith, env.horizon, env.ground, env.sun_color, sun] { push4(mut key, v, 0.0) }
-    if !f.guest { f.sky.update(mut c, f.build, key, f.uni, SH_AT) }
-    // Without lights the cells are written once and then rest until there are some again.
-    let lamps = n > 0 || f.celled
-    f.celled = n > 0
+    if !f.guest { f.sky.update(mut c, f.build, key, env.calm, f.uni, SH_AT) }
+    // The cells stay as they are while no light reaches the picture and none did when they were written, and while neither lights nor camera move.
+    let near = View.from(vp, camera.eye, 0.0, OF_CAMERA)
+    let some = lights[0..n].any { l => near.sees(l.pos, l.range * 1.05) }
+    push_mat(mut sent, vp)
+    sent.push(lit.len().to_f32())
+    let lamps = if some { f.celled || sent != f.sorted } else { f.celled || f.sorted.len() > 0 }
+    f.celled = false
+    f.sorted = if some { sent } else { [] }
     if lamps || marks > 0 {
         c.compute(TIMER_CLUSTERS)
         c.group(0, f.build)
@@ -769,7 +778,8 @@ fn Frame.plan_roof(mut f: Frame, fwd: math.Vec3) needs { rhi.Host } {
 }
 /// Plain lights with shadows go first, in slot order, so a shader finds a light's shadow by its index; then the other plain ones,
 /// then those of `shaped.blood`, which carry the number of their shadow.
-fn Frame.send_lights(f: Frame, lights: [Light], n: u64, lit: [u64]) needs { rhi.Host } {
+/// Returns what it wrote for them.
+fn Frame.send_lights(f: Frame, lights: [Light], n: u64, lit: [u64]) -> Vec<f32> needs { rhi.Host } {
     let l: Vec<f32> = Vec.with_capacity(n * 12)
     let first: Vec<bool> = Vec.filled(n, false)
     let shadow: Vec<u64> = []
@@ -804,10 +814,11 @@ fn Frame.send_lights(f: Frame, lights: [Light], n: u64, lit: [u64]) needs { rhi.
         for v in second { l.push(v) }
     }
     if l.len() > 0 { rhi.write_f32(f.lights, 0, l) }
-    if lit.len() == 0 { return }
+    if lit.len() == 0 { return l }
     for _ in info.len()..64 { info.push(0.0) }
     for i in CASCADES.to_u64()..ROOF_VIEW.to_u64() { push_mat(mut info, f.casts[i].vp) }
     rhi.write_f32(f.uni, LAMPS_AT, info)
+    l
 }
 fn push_light(mut l: Vec<f32>, g: Light) {
     push4(mut l, g.pos, std.f32.max(g.range, 0.01))
