@@ -392,6 +392,8 @@ From start to finish: [docs/AGENTS_GUIDE.md](docs/AGENTS_GUIDE.md). Rules of thi
 
 One Apple M4 with 10 cores, 1920 × 1080 unless a line says otherwise, before 0.5, **while many other programs were using it**. Most are the best times seen: read them as what is possible, not as a promise. No quiet machine has been available yet. Each package README says how its numbers were taken.
 
+How the five demos do in four browsers, and beside the same games written with three.js, where Bones is ahead in some things and behind in others: [docs/PERFORMANCE.md](docs/PERFORMANCE.md#beside-threejs).
+
 | What | Cost | Conditions |
 | --- | --- | --- |
 | 1,000,000 sparks | 1.1 ms GPU to simulate | up to 4.7 ms more for the passes that draw them |

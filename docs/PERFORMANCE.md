@@ -44,45 +44,63 @@ All that was seen: [Windows](perf/windows-browsers.md), [Safari](perf/safari-mac
 ### Beside three.js
 The same five games, written a second time with three.js 0.188.0 as its authors advise: the same triangles, lights, pixels and keys, and the same passes as far as three.js has them.
 The three.js games are not in this repository.
-Both sides are measured from outside by the same tool, in turns, in one browser on one machine. Every number is the middle of its rounds. Less than 8 % apart counts as no difference: the measuring is no finer.
+
+Measured on 24 December 2026 on a Mac mini (M4, macOS 26.2) in Chrome 160.0.8195.19 at 1920x1080, Bones at 650a856f. A tool that looks from outside took both sides in turns, three rounds for each side of each game; no round failed, and none was disturbed by other programs.
+Every number is the middle of its rounds, always **Bones / three.js**. The better one is **bold**. Where neither is, the two are less than 8 % apart, or the table says why there is no verdict.
 Bones is held at High here, so that both draw the same. As people get it, it begins with a small picture and climbs.
 
-<!-- OPEN. Put a number, or "not measured", in place of every "open", from the final series on the release commit; then write the two lists below the tables and take this note away.
-     A round that failed or was disturbed is counted in the first table, not left out. Do not release with this note: `grep -n -w open docs/PERFORMANCE.md` finds what is missing. -->
+**The start.** The files come from the same machine, so what a slow line costs is not in here; the bytes are below. A first visit has nothing kept from before.
 
-What was measured, at 1920x1080 unless the table says otherwise:
-
-| Game | Machine and system | Chrome | Bones | three.js games | Rounds that count, of all |
-| --- | --- | --- | --- | --- | --- |
-| show_isle | open | open | open | open | open |
-| show_sprites | open | open | open | open | open |
-| dogfight | open | open | open | open | open |
-| show_worlds | open | open | open | open | open |
-| show_players | open | open | open | open | open |
-
-The start. Each cell is Bones / three.js. A first visit has nothing kept from before:
-
-| Game | First whole picture, first visit, s | The same, second visit, s | Worst gap in the first 3 s, first visit, ms | The same, second visit, ms |
+| Game | First whole picture, first visit, s | The same, second visit, s | Longest gap in the first 3 s, first visit, ms | The same, second visit, ms |
 | --- | --- | --- | --- | --- |
-| show_isle | open | open | open | open |
-| show_sprites | open | open | open | open |
-| dogfight | open | open | open | open |
-| show_worlds | open | open | open | open |
-| show_players | open | open | open | open |
+| show_isle | **3.28** / 4.66 | 1.84 / 1.89 | 100 / **18** | 18 / 18 |
+| show_sprites | **1.33** / 1.90 | 0.21 / **0.07** | 133 / **18** | 34 / **18** |
+| dogfight | not measured / 9.79 (1) | 1.48 / 1.01 (2) | **19** / 889 | **35** / 255 |
+| show_worlds | 5.38 / 7.78 (3) | 1.47 / **1.32** | 267 / 80 (2) | 50 / 42 (2) |
+| show_players | 4.54 / 4.27 | 1.04 / **0.24** (4) | 267 / **26** | 33 / **19** |
 
-In play. *Frame to frame* is the shortest time between two pictures when the screen sets no limit; *the card's own clock* is what the graphics card says of its work for one picture, and does not see that two pictures may overlap:
+1. The tool took the loading screen of Bones for the first picture. Both pages say they are ready after the same time, 8.84 / 8.86 s; at the second visit after 0.83 / 0.77 s.
+2. No verdict: the rounds of the two sides overlap.
+3. No verdict: only two rounds of Bones count, for the reason under 1.
+4. About 0.5 s of it is the camera of the game driving in, which the tool takes for waiting.
 
-| Game | Frame to frame, ms | The card's own clock, ms | Ahead at the start | Ahead in play |
+**In play.** *Frame to frame* is the shortest time between two pictures when the screen sets no limit. *The card's own clock* is the graphics card's work for one picture; the work of two pictures may overlap. *The thread that draws* is a worker in Bones and the page in three.js, at 60 pictures a second.
+
+| Game | Frame to frame, ms | The card's own clock, ms | The thread that draws, ms a frame | All threads of the page, ms a frame |
 | --- | --- | --- | --- | --- |
-| show_isle | open | open | open | open |
-| show_sprites | open | open | open | open |
-| dogfight | open | open | open | open |
-| show_worlds | open | open | open | open |
-| show_players | open | open | open | open |
+| show_isle | **4.36** / 4.81 | **4.51** / 5.22 | **2.13** / 3.01 | **3.66** / 5.19 |
+| show_sprites | 1.06 / 1.11 | 0.65 / **0.59** | 1.47 / **1.36** | **3.00** / 3.74 |
+| dogfight | **14.45** / 16.82 (5) | **11.3** / 12.9 (6) | 1.70 / 1.39 (7) | 3.67 / 3.25 (7) |
+| show_worlds | **8.47** / 12.6 | **7.65** / 11.5 | **2.29** / 2.94 | **3.41** / 4.69 |
+| show_players | 6.58 / **4.45** | 6.57 / **4.31** | **2.19** / 3.24 | **3.77** / 6.13 |
 
-**Where Bones is ahead:** open.
+5. The same 600 ticks of the fight in motion, with Bones on the page's thread too.
+6. The mean of four moments of the fight that both sides hold still, so not the ten seconds beside it.
+7. No verdict: left to itself, one side is about three seconds further in the fight than the other, so the two do not do the same work.
 
-**Where Bones is behind:** open.
+**Bytes and memory**, in MB:
+
+| Game | Sent | Memory of the page | Memory of the card |
+| --- | --- | --- | --- |
+| show_isle | **1.23** / 4.43 | **117** / 169 | 443 / **376** |
+| show_sprites | 1.49 / **0.90** | 114 / **59** | 132 / **122** |
+| dogfight | **2.01** / 9.60 | **244** / 431 | **1053** / 1168 |
+| show_worlds | **1.26** / 5.78 | **150** / 322 | 675 / 681 |
+| show_players | **2.80** / 4.35 | 220 / **171** | 739 / **402** |
+
+**Where Bones is ahead:** the time for a frame in `show_isle`, `dogfight` and, by most, `show_worlds`; the first picture of a first visit in `show_isle` and `show_sprites`; the pauses at the start of `dogfight`; the bytes sent in all but `show_sprites`, for Bones makes worlds and sounds in the browser where three.js loads them.
+
+**Where Bones is behind:**
+- `show_players`: a frame takes 1.48 times as long, the second visit 4 times, and the card holds nearly twice as much. The three.js side plays movement that was recorded from Bones, as a three.js game would; Bones works out bones, feet, cloth and hair in every frame. Bones also draws more passes there, among them a sky with clouds.
+- The second visit: `show_sprites` stands after 0.21 instead of 0.07 s, `show_worlds` after 1.47 instead of 1.32.
+- The longest gap just after the first start, in `show_isle`, `show_sprites` and `show_players`: a tenth to a quarter of a second, where three.js stays under 0.03.
+- `show_sprites` in small things: the card's work, the thread that draws, bytes and memory. A frame takes the same time.
+- Memory of the card in `show_isle`.
+
+**What these numbers cannot say:**
+- It is one machine, one browser, one size. On other graphics cards a result may be the other way round.
+- Pictures missed in play and the longest gap in play are left out. In `show_worlds` those of the three.js side come mostly from our own version of the game, not from three.js, and in `dogfight` note 7 holds.
+- The tool was once checked on work of known length; the 8 % come from there. That check was not made again with today's state of the tool.
 
 ## Measure
 

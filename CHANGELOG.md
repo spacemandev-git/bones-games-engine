@@ -79,7 +79,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - `ui.Canvas.blank()`: holds the place of a canvas that a function has taken out of its struct. `Canvas.new()` there unpacks four fonts, in every frame.
 
 ### Faster
-Numbers are times of one machine, named beside them; [docs/PERFORMANCE.md](docs/PERFORMANCE.md) has the rest.
+Numbers are times of one machine, named beside them; [docs/PERFORMANCE.md](docs/PERFORMANCE.md) has the rest, and [beside the same games in three.js](docs/PERFORMANCE.md#beside-threejs) where Bones is ahead and where it is behind.
 - **Starting in a browser.** The page asks for the graphics card first, and the file and the helper threads load beside it. Shaders are compiled while the game still builds its world, and the first picture waits only for those it cannot do without: leaves, grass, rocks, glass and effects follow as soon as theirs are ready. The first visit to `games/show_players` shows its picture after 2.8 instead of 5.5 s, `games/dogfight` after 4.7 instead of 10.5 (Chromium, Linux, RTX 5090, from the moment the graphics card answers; without the smaller files below).
 - **The page stays awake while a game starts.** That of the starter stood still for 0.04 instead of 0.9 s (Chromium, Linux arm64, 20 cores). On a Mac Chrome now gets at most ten shaders at a time: the page of `show_players` stood still for 0.4 to 1.1 s on a first visit, before for 3.2 to 3.6, that of `show_worlds` for 0.5 to 0.8, before for 0.7 to 2.5 (Mac mini, M4).
 - **Smooth from the first seconds.** Games with `app.Quality` begin with a small picture and few details and climb as far as the machine has time to spare. A strong one has its best picture 0.6 to 4.6 s after the first, on a first visit too (the five demos in Chrome and Edge, Windows 10, RTX 5080). On fine displays such as a MacBook's the 3D demos of the web site draw at most the pixels of a full HD screen, less than half of what they drew before.
@@ -145,7 +145,7 @@ Numbers are times of one machine, named beside them; [docs/PERFORMANCE.md](docs/
 
 ### Known limits
 - Firefox on Windows compiles shaders one after another and keeps none for the next visit: 5 to 41 s before the five demos have all of theirs, where Chrome takes 1 to 7 ([measured](docs/perf/windows-browsers.md)).
-- Rooms: whoever loses the network for more than three seconds in the middle of a round, or whose relay starts anew, plays on in a room of their own and has to join again.
+- Rooms: whoever loses the network for more than three seconds in the middle of a round, or whose relay starts anew, plays on in a room of their own and has to join again. Whoever is silent for more than 20 s while they join, as on a very slow machine, can be dropped by the room.
 - Nobody has tried 0.5 on a real phone.
 
 ## [0.4.0] - 2026-12-23
