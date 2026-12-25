@@ -1,0 +1,90 @@
+namespace studio
+
+const PAWN: str = """
+model pawn ground=yes
+param height=1 crown=ball
+material body = paint color=#c02030
+material trim = brass
+foot: cylinder 0.3 0.1 mat=body
+stem: cylinder 0.1 height at=(0,height/2,0) mat=body
+ring: torus 0.2 0.03 at=(0,0.1,0) mat=trim
+if crown==ball
+  head: ball 0.2 at=(0,height,0) mat=body
+else
+  head: cone 0.2 0.3 at=(0,height,0) mat=body
+"""
+const PAWNS: str = """
+# twelve figures
+
+red-1     body=#c02030
+red-2     body=#c02030 height=1.4
+red-3     body=#c02030 crown=cone     # a cone on top
+red-side  body=#c02030 view="90 5"
+blue-1    body=blue
+blue-2    body=blue height=1.4
+blue-3    body=blue crown=cone
+blue-side view=right body=blue
+
+green-1   body=green trim=#c0c8d0
+green-2   body=green trim=#c0c8d0 height=1.4
+green-3   body=green trim=#c0c8d0 crown=cone
+green-top body=green trim=#c0c8d0 view=top
+"""
+fn planned(list: str) -> Plan needs { std.sys.Fs } fails { art.Error } {
+    std.sys.write_text("/pawn.txt", PAWN) catch { _ => fail art.Error { message: "no file" } }
+    std.sys.write_text("/list.txt", list) catch { _ => fail art.Error { message: "no file" } }
+    plan("/pawn.txt", "/list.txt", "", "35 18")?
+}
+fn refused(list: str) -> str needs { std.sys.Fs } {
+    let _ = planned(list) catch { e => return e.message.clone() }
+    ""
+}
+test "twelve variants of a model come into one static sheet, each name once, the same with any threads" {
+    provide { std.sys.MemFs } {
+        let p = planned(PAWNS)?
+        assert p.list.len() == 12 && p.orders.len() == 9 && p.orders[0].who.len() == 2
+        let j = Job { views: p.views.clone(), w: 40, h: 52 }
+        let (a, text, _) = provide { std.tasks.PoolTasks } { sheet_of(p, "/list.txt", "pawns.png", j)? }
+        let (b, same, _) = provide { par.Web } { sheet_of(p, "/list.txt", "pawns.png", j)? }
+        assert a.px == b.px && text == same
+        let s = art.read("pawns.json", std.bytes.of_str(text), art.Options { files: [art.File { name: "pawns.png", bytes: art.png(a)? }] })?
+        assert s.static && s.frames.len() == 12 && s.clips.len() == 12 && s.worries().len() == 0
+        for i in 0..12u64 { assert s.frames[i].name == p.list[i].name && s.frames[i].w == 40 && s.frames[i].h == 52 }
+        // Colour, number, word and view each make another picture.
+        for i in 1..12u64 { assert s.frames[i].picture.px != s.frames[0].picture.px }
+        // Cut out, each is trimmed to what can be seen and keeps its place in the whole.
+        let clear = [model.View { back: .Clear, ..v } for v in p.views]
+        let (c, told, _) = provide { std.tasks.PoolTasks } { sheet_of(p, "/list.txt", "pawns.png", Job { views: clear, w: 40, h: 52 })? }
+        let q = art.read("pawns.json", std.bytes.of_str(told), art.Options { files: [art.File { name: "pawns.png", bytes: art.png(c)? }] })?
+        assert q.frames[0].picture.w < 40 && q.frames[0].w == 40 && q.frames[0].x > 0 && q.frames[0].picture.get(0, 0).a == 0.0
+    }
+}
+test "a wrong variant is told with its line and its name" {
+    provide { std.sys.MemFs } {
+        assert refused("a height=1\nb hight=2").contains("line 2, variant b: there is no \"hight\" to set; did you mean height?")
+        assert refused("a body=blu").contains("line 1, variant a: body: \"blu\" is no colour")
+        assert refused("a view=\"9 b\"").contains("line 1, variant a: view: write degrees")
+        assert refused("a height=1,2").contains("line 1, variant a: height: write several numbers in brackets")
+        assert refused("a height=(1").contains("variant a: height: a bracket")
+        let two = refused("a body=blu\nb\nc view=x")
+        assert two.lines().len() == 2 && two.contains("variant a") && two.contains("variant c")
+        // What only shows when the model is built.
+        let p = planned("a\nb height=(1,2)")?
+        let why = provide { std.tasks.PoolTasks } { try { "${serve_all(p, "/list.txt", Job { views: p.views.clone(), w: 8, h: 8 })?.len()} done" } catch { e => e.message } }
+        assert why.contains("line 2, variant b: the recipe, line ")
+        // Nothing was written.
+        let a = ["model", "variants", "/pawn.txt", "/list.txt", "/out.png", "", "", "", "32"]
+        let code = provide { std.tasks.PoolTasks, std.sys.SystemStdio } { variant_sheet(a) }
+        assert code == 1 && !std.sys.Fs.exists("/out.png")? && !std.sys.Fs.exists("/out.json")?
+    }
+}
+test "a style holds for every variant of a model, and the data of the sheet names it" {
+    let lines = "style lines version=2\nabout Lines.\nfor 3d\nground=#808080 paper=#ffffff ink=#101010 main=#e03030 second=#3060d0 accent=#ffcc30 light=#ffffff dark=#000040\nsides=6 normals=flat"
+    provide { std.sys.MemFs } {
+        let p = planned("a height=1\nb height=1.4")?
+        let c = style.gather("=== style lines.style\n$lines\n=== command\nlines") catch { e => fail art.Error { message: e.text.clone() } }
+        let (bare, no, _) = provide { std.tasks.PoolTasks } { sheet_of(p, "/list.txt", "pawns.png", Job { views: p.views.clone(), w: 40, h: 52 })? }
+        let (a, text, told) = provide { std.tasks.PoolTasks } { sheet_of(p, "/list.txt", "pawns.png", Job { views: p.views.clone(), w: 40, h: 52, choice: c })? }
+        assert told.is_some() && a.px != bare.px && text.contains("\"style\": {") && !no.contains("\"style\"")
+    }
+}

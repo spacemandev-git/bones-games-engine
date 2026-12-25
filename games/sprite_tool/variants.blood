@@ -1,0 +1,82 @@
+namespace sprite_tool
+
+// `sprite draw RECIPE … variants=LIST`: one drawing recipe with many settings, all pictures in one static sheet.
+// `art.variants` says how a list is written.
+
+/// What one variant gave.
+struct Drawn { pictures: Vec<draw.Picture> = [], framed: bool = false, art: Option<style.Art> = .None, notes: Vec<str> = [], fault: str = "" }
+/// How many variants are drawn before it is looked whether all still fit into one sheet.
+const TOGETHER: u64 = 32
+const SHEET_PIXELS: u64 = 2048 * 16384
+const TOLD: u64 = 12
+
+/// What a list may set: the recipe's params, its palette, and the size of the picture.
+fn keys_of(r: model.Recipe) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in r.lines {
+        if l.verb == "color" { out.push(l.name.clone()) }
+        if l.verb == "param" { for a in l.args { out.push(a.key.clone()) } }
+    }
+    if !out.contains("size") { out.push("size") }
+    out
+}
+/// Sentences that many variants share are told once, with the first variant and how many more there are.
+struct Said { text: str, first: u64, count: u64 }
+fn tell_once(mut said: Vec<Said>, text: str, who: u64) {
+    for s in mut said { if s.text == text {
+        s.count += 1
+        return
+    } }
+    said.push(Said { text: text.clone(), first: who, count: 1 })
+}
+/// Draws the recipe once for every variant of a list, on all threads. A recipe without frames gives a picture with the name of the
+/// variant, one with frames VARIANT-FRAME for each of them. `settings` hold for all; a variant's own win. `choice` holds the styles.
+fn draw_all(recipe: str, text: str, settings: str, file: str, bytes: [u8], choice: style.Choice) -> draw.Drawing needs { std.tasks.Tasks } fails { Failed } {
+    let r = draw.read(text) catch { model.Bad { text: why } => fail Failed { why: "$recipe:\n$why" } }
+    let list = art.variants(file, bytes, keys_of(r)) catch { e => fail Failed { why: e.message.clone() } }
+    let all = draw.Drawing { name: "", pictures: [], framed: true, notes: [] }
+    let (faults, notes): (Vec<Said>, Vec<Said>) = ([], [])
+    let names: std.Map<str, u64> = std.Map.new()
+    let twice: Vec<str> = []
+    let area: u64 = 0
+    let from: u64 = 0
+    while from < list.len() {
+        let part: Vec<Drawn> = [Drawn {} for _ in from..std.num.min(from + TOGETHER, list.len())]
+        par.chunks(mut part, 1) { i, mut c => {
+            let d = draw.paint_in(r, "$settings ${list[from + i].words([])}", choice) catch { model.Bad { text: why } => {
+                c[0].fault = why.clone()
+                return
+            } }
+            c[0] = Drawn { pictures: d.pictures.clone(), framed: d.framed, art: d.art.clone(), notes: d.notes.clone() }
+        } }
+        for i in 0..part.len() {
+            let v = list[from + i]
+            if all.art is .None { all.art = part[i].art.clone() }
+            if !part[i].fault.is_empty() { tell_once(mut faults, part[i].fault, from + i) }
+            for n in part[i].notes { tell_once(mut notes, n, from + i) }
+            for p in part[i].pictures {
+                let name = if part[i].framed { "${v.name}-${p.name}" } else { v.name.clone() }
+                if names.lookup(name) is .Some(k) {
+                    if twice.len() < TOLD { twice.push(v.fault(file, "its picture $name has the name of a picture of variant ${list[k].name}, line ${list[k].line}; rename one of the two").message.clone()) }
+                    continue
+                }
+                names.insert(name.clone(), from + i)
+                area += (p.w + 2).to_u64() * (p.h + 2).to_u64()
+                all.pictures.push(draw.Picture { name, w: p.w, h: p.h, px: p.px.clone(), pivot_x: p.pivot_x, pivot_y: p.pivot_y })
+            }
+        }
+        if area > SHEET_PIXELS { fail Failed { why: "the pictures of $file do not fit into one sheet of 2048 x 16384; draw them with a smaller size, or split the list" } }
+        from += TOGETHER
+    }
+    if faults.len() > 0 { fail Failed { why: std.text.join(["${list[s.first].fault(file, "${more(s)}with ${effective(settings, list[s.first])}\n$recipe: ${s.text}").message}" for s in faults[0..std.num.min(faults.len(), TOLD)]], "\n") } }
+    if twice.len() > 0 { fail Failed { why: std.text.join(twice, "\n") } }
+    for s in notes { all.notes.push("${list[s.first].name}${if s.count > 1 { " and ${s.count - 1} more" } else { "" }}: ${s.text}") }
+    all.name = "${list.len()} ${if list.len() == 1 { "variant" } else { "variants" }}"
+    all
+}
+fn more(s: Said) -> str { if s.count > 1 { "and ${s.count - 1} more, " } else { "" } }
+/// The settings a variant was drawn with, as they were written.
+fn effective(settings: str, v: art.Variant) -> str {
+    let t = "${settings.trim()} ${v.words([])}"
+    if t.trim().is_empty() { "the recipe's own settings" } else { t.trim().clone() }
+}

@@ -24,7 +24,7 @@ group face ruby
 ```sh
 tools/bones sprite draw seven.draw                                      # a preview to look at, and notes on what is surely not meant
 tools/bones sprite draw seven.draw --with "rank=8 ruby=#1040a0 size=1000" --save games/NAME/assets/card.png
-tools/bones sprite guide                                                # the language: recipes shapes looks text place frames example
+tools/bones sprite guide                                                # the language: recipes shapes looks text place frames variants example
 ```
 `--save` writes the clear picture and `card.json` beside it. `--out` names the preview; with `--transparent` that is the bare picture too.
 
@@ -33,11 +33,17 @@ tools/bones sprite guide                                                # the la
 tools/bones sprite guide example > games/NAME/art/cards.draw
 tools/bones sprite draw games/NAME/art/cards.draw --save games/NAME/assets/cards.png
 ```
-In the game, [`art`](../art/README.md) loads `cards.json`, and every frame is a clip with its name:
+In the game, [`art`](../art/README.md) loads `cards.json`; the sheet is static, so every frame is a still under its own name, and `ruby-1` and `ruby-3` are two cards:
 ```blood
 let cards = shelf.look(k.path("cards.json"))                                   // once
 batch.put(sprite.Sprite { x, y, ..sprite.Actor.new("hearts-7").sprite(shelf.looks[cards]) })
 ```
+
+**One recipe, many variants**: a list with one variant a line, `gold-7 rank=7 ruby=#c0a020`, instead of frames in the recipe or a command for each:
+```sh
+tools/bones sprite draw card.draw --variants cards.txt --with "size=300" --save games/NAME/assets/cards.png
+```
+All come into one static sheet, each under the name of its variant; a recipe with frames gives VARIANT-FRAME, such as `gold-7-front`. `--with` holds for all, and a variant's own settings win. A wrong line stops all, with its number and its name. `tools/bones sprite guide variants` says how a list is written; [`bones model`](../model/README.md) reads the same lists.
 
 In code:
 ```blood
