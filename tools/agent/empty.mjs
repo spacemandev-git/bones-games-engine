@@ -41,4 +41,5 @@ export function empty(name, kind) {
   const text = f => pick(readFileSync(join(HERE, f), 'utf8'), kind).replace(/\bNAME(?=\b|_)/g, name).replaceAll('TITLE', title).replaceAll('KIND', kind).replaceAll('VEHICLE', k.what).replaceAll('TOGETHER', k.what).replaceAll('NETstd', k.net ? 'plat.Net, std' : 'std').replaceAll('NETpar', k.net ? 'plat.Net, par' : 'par')
   return [['package.blood', manifest(name, k)], [name + '.blood', text(k.main + '.blood')], ['start.blood', text('start.blood')], ...(k.files ?? []).map(f => [f.replace(/^.*_/, '') + '.blood', text(f + '.blood')]), [name + '_tests.blood', text((k.tests ?? 'tests') + '.blood')], ...k.scene ? [['assets/world.scene', text(k.scene + '.scene')]] : []]
 }
-export function writeEmpty(to, name, kind) { for (const [f, t] of empty(name, kind)) { mkdirSync(dirname(join(to, f)), { recursive: true }); writeFileSync(join(to, f), t) } }
+/// Writes them. `scene` may change the text of a scene on its way.
+export function writeEmpty(to, name, kind, scene = t => t) { for (const [f, t] of empty(name, kind)) { mkdirSync(dirname(join(to, f)), { recursive: true }); writeFileSync(join(to, f), f.endsWith('.scene') ? scene(t) : t) } }
