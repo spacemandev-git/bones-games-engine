@@ -26,7 +26,7 @@ Every picture is a frame from the engine. More pictures, sounds and scenes to pl
 
 ### Games in 3D
 
-Characters with faces and cloth, landscapes with weather, cars, boats and aeroplanes, physics, and people who fall and get up again. Keys, mouse, touch and gamepads (no real pad has been tried yet: [Controllers](docs/CONTROLLERS.md)); two to four play at one screen with `--kind split`. Three to play on the [site](https://bloodandbones.dev/#games-3d): a rally over a pass, mail for the mountains, a sailing boat before the storm.
+Characters with faces and cloth, landscapes with weather, cars, boats and aeroplanes, physics, and people who fall and get up again. Keys, mouse, touch and gamepads (no real pad has been tried yet: [Controllers](docs/CONTROLLERS.md)); two to four play at one screen with `--kind split`. One to play on the [site](https://bloodandbones.dev/#games-3d): glide between floating islands and ring four bells.
 
 ```sh
 tools/bones new my_game --kind third   # or first, blocks, race, boat, flight
@@ -134,7 +134,7 @@ sh tools/fetch-native.sh              # downloads wgpu-native and SDL3, checks t
 npm ci                                # playwright-core, for browser pictures
 npx playwright-core install chromium   # in this folder: elsewhere npx fetches another version
 blood pkg fetch                       # the libraries named in package.lock
-tools/blood check                     # type checks everything
+tools/blood check                     # type checks everything; a minute or two the first time, then a second
 
 # 3. A native game
 tools/shot.sh starter build/starter.png        # builds it, runs it without a window, writes a picture
@@ -159,6 +159,8 @@ tools/pack.sh my_game                  # an app, and a zip for any static web ho
 
 14 kinds are there to copy, each a small complete game: `first` and `third` person, `side`, `top`, `boat`, `flight`, `race`, `tiles` (2D), `blocks` (voxels to dig and blow up), `click` (mouse), `split` (two to four at one screen), `coop` (two players over the network), `party` (up to sixteen who come by one link) and `world` (many, on a server).
 Without `--kind` you get the starter, below.
+
+<a id="updating-from-020"></a>
 
 ### Updating
 
@@ -210,7 +212,7 @@ The skill is [skills/bones](skills/bones/SKILL.md). It works as plain reading fo
 
 ![The starter: a traveller in a red cloak on a path through an autumn valley](site/img/starter.webp)
 
-[`games/starter/starter.blood`](games/starter/starter.blood) is one file of 148 lines: someone in a cloak walks a path through a valley and wakes seven stone lanterns. It has three parts.
+[`games/starter/starter.blood`](games/starter/starter.blood) is one file of 160 lines: someone in a cloak walks a path through a valley and wakes seven stone lanterns. It has three parts.
 
 ```blood
 pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
@@ -379,7 +381,7 @@ From start to finish: [docs/AGENTS_GUIDE.md](docs/AGENTS_GUIDE.md). Rules of thi
 | Browser: Chromium | Works, through WebGPU. Up to four threads where the page may share memory, else one. |
 | Linux, x86-64 and arm64 | Native: every demo runs on an NVIDIA GB10 (arm64) through Vulkan, most were also run on an RTX 5090 (x86-64). Tried without a window so far. Most run in Chromium there too: [docs/LINUX.md](docs/LINUX.md). |
 | Windows, x86-64 | New: tried on one PC, with an RTX 5080 and Windows 10, through Vulkan; Windows 11 has not been tried. Games are built for it on Linux; there is no Bones to install there yet: [docs/WINDOWS.md](docs/WINDOWS.md). |
-| Browser: Safari | In Safari 27.3 on macOS 27.3 (M4 Max) `start_world`, `start_coop` and `start_split` showed their title screens through WebGPU, with four threads and without a GPU error, at 49 to 53 frames a second; nobody has played a game there. In its engine, WebKit, eight demos of the web site ran on macOS 27 (M4 Max) without a GPU error. Safari compiles shaders one at a time, so the first start of a demo can take a minute. |
+| Browser: Safari | In Safari 27.3 on macOS 27.3 (M4 Max) `start_world`, `start_coop` and `start_split` showed their title screens through WebGPU, with four threads and without a GPU error, at 49 to 53 frames a second; nobody has played a game there. In its engine, WebKit, eight demos that the web site showed before 0.5 ran on macOS 27 (M4 Max) without a GPU error. Safari compiles shaders one at a time, so the first start of a demo can take a minute. |
 | Browsers without WebGPU | Experimental, through WebGL2. 2D games and menus (`sprite`, `ui`) look the same. 3D games run without grass, particles and bounced light; those that cannot do without forests, grass or fluids say in a sentence that they need WebGPU. Nine of the thirteen 3D starters run, all but `start_race`, `start_boat` and `start_flight`; `start_blocks` runs on some graphics cards. Tried in Chromium, in Safari 27 on a Mac and on a simulated iPhone; no real phone yet. [The list](engine/rhi/README.md#browsers-without-webgpu) |
 | Firefox, phones | No demo has run live there yet. |
 | Consoles | No. |

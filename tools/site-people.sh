@@ -1,7 +1,8 @@
 #!/bin/sh
 # tools/site-people.sh [NAME…]: takes every picture and film of the web site again in which people are near, after their looks or moves
 # have changed. Without a name all of them, one after the other (a quarter of an hour, one graphics card). The names:
-#   scenes  the gallery: site/film/NAME.txt says which moment (tools/film-demo.sh). Or one scene, such as show_isle
+#   scenes  the demos of the gallery with people in them, and the still of the starter, which the page shows: site/film/NAME.txt says which
+#           moment (tools/film-demo.sh). Or one of them, such as show_isle
 #   kinds   the starter games with somebody in them (tools/site-kinds.sh)
 #   looks   three faces, flat, painted and real, by the three example recipes of docs/CHARACTERS.md
 #   pages   what is cut from the pictures above, and the small copies for phones
@@ -11,13 +12,13 @@
 set -eu
 cd "$(dirname "$0")/.."; for t in ffmpeg cwebp; do command -v $t >/dev/null || { echo "$t is missing" >&2; exit 1; }; done
 w=$PWD/build/site-people; mkdir -p "$w"; [ $# != 0 ] || set -- scenes kinds looks pages
-scenes="starter show_isle start_side start_split"
+scenes="show_isle show_worlds show_players"; stills="starter"
 # before FILE… keeps the old pictures; after FILE… puts them beside the new ones.
 before() { for p in "$@"; do [ ! -f "$p" ] || cp "$p" "$w/$(echo "$p" | tr / _)"; done; }
 after() { for p in "$@"; do o="$w/$(echo "$p" | tr / _)"; [ ! -f "$o" ] || { ffmpeg -nostdin -v error -y -i "$o" -i "$p" -filter_complex '[0]scale=960:540[a];[1]scale=960:540[b];[a][b]hstack' -frames:v 1 "$w/pair.png"; cwebp -quiet -q 80 "$w/pair.png" -o "$o"; echo "look at $o"; }; done; }
 picture() { cwebp -quiet -q 76 -resize "$2" 0 "$1" -o "$3"; }  # PNG WIDTH OUT
 for n in "$@"; do case $n in
-  scenes) "$0" $scenes ;;
+  scenes) "$0" $scenes $stills ;;
   kinds) k="third side top click coop split"; f=$(for i in $k; do echo "site/img/kind-$i.webp"; done); before $f; tools/site-kinds.sh $k; after $f ;;
   looks)
     before site/img/looks.webp; rm -rf "$w/looks"; mkdir "$w/looks"; i=
@@ -34,6 +35,6 @@ games/start_world/still.webp 960 site/img/kind-world.webp
 games/lakeside/eel.webp 960 site/img/organs.webp
 PAGES
     node tools/site-pictures.mjs ;;
-  *) case " $scenes " in *" $n "*) ;; *) echo "no such name: $n" >&2; exit 1 ;; esac
-    before "games/$n/still.webp"; tools/film-demo.sh "$n"; after "games/$n/still.webp" ;;
+  *) case " $scenes " in *" $n "*) only= ;; *) case " $stills " in *" $n "*) only=--still ;; *) echo "no such name: $n" >&2; exit 1 ;; esac ;; esac
+    before "games/$n/still.webp"; tools/film-demo.sh $only "$n"; after "games/$n/still.webp" ;;
 esac; done

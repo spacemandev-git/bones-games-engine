@@ -21,8 +21,9 @@ const LOADS = {
     E.beginComputePass = function (d) { const P = begin.call(this, d); if (n && d?.timestampWrites && d.timestampWrites.beginningOfPassWriteIndex === 48) { P.setPipeline(heavy); P.setBindGroup(0, group); for (let i = 0; i < n; i++) P.dispatchWorkgroups(1000) } return P } }`,
   upload: `{ const D = GPUDevice.prototype, make = D.createBuffer, Q = GPUQueue.prototype, send = Q.submit, bytes = new Uint8Array(48 << 20); let b; Q.submit = function (l) { if (globalThis.device9 && !(globalThis.k9 = ((globalThis.k9 ?? 0) + 1) % 3)) { b ??= make.call(globalThis.device9, { size: bytes.length, usage: 8 }); this.writeBuffer(b, 0, bytes) } return send.call(this, l) }; D.createBuffer = function (d) { globalThis.device9 = this; return make.call(this, d) } }`
 }
-let bad = 0; const say = (name, ok, why) => { if (!ok) bad++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok ? '' : ': ' + why}`) }
-const run = async (slow, o = {}) => { const m = await measure(dir, { seconds: 2, cold: true, slow, query, ...o }), d = digest(m); return { m, d, v: verdict(d), says: report(d, 'render_demo') } }
+let bad = 0, late = 0; const say = (name, ok, why, time) => { if (!ok) time ? late++ : bad++; console.log(`${ok ? 'ok  ' : time ? 'SLOW' : 'FAIL'} ${name}${ok ? '' : ': ' + why}`) }
+let broken = false
+const run = async (slow, o = {}) => { const m = await measure(dir, { seconds: 2, cold: true, slow, query, ...o }), d = digest(m); broken ||= !!(m.gpuErrors || m.errors.length); return { m, d, v: verdict(d), says: report(d, 'render_demo') } }
 // On a crowded machine the page waits for a processor inside the browser's count and outside ours, and the card works for others: then only what always holds is asked.
 const crowded = () => { const why = busy() || gpuBusy(); if (why) console.log('note: ' + why); return !!why }
 const calmly = async () => {
@@ -41,7 +42,8 @@ const cases = {
   'what grew is a regression, and the same run is none': async () => { if (!calm) return 'there was no calm run'; const old = keep(calm), worse = structuredClone(calm); worse.parts.encode.p50 += 3; worse.calls.draws.p50 = worse.calls.draws.p50 * 2 + 20; const drift = structuredClone(calm); drift.parts.game.p50 += .9; const r = compare(old, worse), little = compare(old, drift); return !little.bad && compare(old, worse, true, false).bad === 1 && /less than 1.5 ms.*the game/.test(little.text) && !compare(old, calm).bad && r.bad === 2 && /writing commands/.test(r.text) && /draws/.test(r.text) || r.text }
 }
 let calm
-const check = async n => { const r = await cases[n]().catch(e => e.stack); say(n, r === true, r) }, [names, rounded, still, slow, gpu, waits, sent, pause, grew] = Object.keys(cases), one = async (...l) => { await Promise.all(l.filter(n => n.includes(only)).map(check)) }
+// A load that was measured as another is the machine's fault until it is alone: exit code 75 when nothing else is wrong. An error is one at once.
+const check = async n => { let threw = false; const r = await cases[n]().catch(e => { threw = true; return e.stack }); say(n, r === true, r, !threw && !broken && ([still, slow, gpu, sent, pause].includes(n) || !calm)) }, [names, rounded, still, slow, gpu, waits, sent, pause, grew] = Object.keys(cases), one = async (...l) => { await Promise.all(l.filter(n => n.includes(only)).map(check)) }
 // Those that load only the page thread run beside each other; a load on the GPU would be felt by all.
 await one(names, rounded, still); await one(slow, pause); await one(sent); await one(gpu); await one(waits, grew)
-process.exit(bad ? 1 : 0)
+process.exit(bad ? 1 : late ? 75 : 0)

@@ -75,6 +75,9 @@ function release(step, date) {
   const v = version(), log = read(LOG), [next] = parts(log), files = changes(), text = joined(next.text, files); if (!git('tag', '--list', `v${v}`)) fail(`v${v} has no tag yet, so it is not released. Do: git tag -a v${v} -m "Bones ${v}"`); if (!entries(text)) fail(`${DIR}/ and "Unreleased" in ${LOG} are empty: nothing to release`)
   if (step === 'patch' && /^### (Added|Changed|Removed)$/m.test(text)) fail('The next version adds, changes or removes something, so this is no patch. Do: node tools/release.mjs minor')
   const n = v.split('.').map(Number), i = ['major', 'minor', 'patch'].indexOf(step), to = n.map((x, k) => k < i ? x : k === i ? x + 1 : 0).join('.')
+  // What git would refuse at the end is asked before anything is written, or half a release would lie there.
+  for (const who of ['AUTHOR', 'COMMITTER']) try { git('var', `GIT_${who}_IDENT`) } catch { fail('git does not know who you are, and a release is a commit. Do: git config user.name NAME, and git config user.email MAIL') }
+  if (git('tag', '--list', `v${to}`)) fail(`the tag v${to} is there already, on another commit. Do: look at it (git show v${to}); if it was only a trial, git tag -d v${to}`)
   const from = log.indexOf('## [Unreleased]\n'), end = log.indexOf('\n## [', from) + 1
   writeFileSync(join(root, LOG), (log.slice(0, from) + `## [Unreleased]\n\n## [${to}] - ${date}\n\n${text}\n\n` + log.slice(end)).replace(/^\[Unreleased\]: .*$/m, () => `[Unreleased]: ${REPO}/compare/v${to}...main\n[${to}]: ${REPO}/compare/v${v}...v${to}`))
   for (const f of ['package.json', 'package-lock.json']) { const j = JSON.parse(read(f)); j.version = to; if (j.packages) j.packages[''].version = to; writeFileSync(join(root, f), JSON.stringify(j, null, 2) + '\n') }

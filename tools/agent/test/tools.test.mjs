@@ -158,7 +158,7 @@ test('README counts what is there', () => {
   const readme = readFileSync(join(ROOT, 'README.md'), 'utf8'), says = re => Number(re.exec(readme)?.[1]), packs = readdirSync(join(ROOT, 'engine')).filter(d => existsSync(join(ROOT, 'engine', d, 'package.blood')))
   assert.equal(says(/^(\d+) packages under `engine\/`/m), packs.length); const table = readme.slice(readme.indexOf('## Packages')), named = new Set([...table.matchAll(/`([a-z0-9]+)`/g)].map(m => m[1]))
   assert.deepEqual(packs.filter(p => !named.has(p)), [], 'not in the table of packages'); assert.deepEqual(packs.filter(p => !readme.includes(`(engine/${p}/README.md)`)), [], 'not among the features')
-  const suites = readFileSync(join(ROOT, 'tools/test.mjs'), 'utf8').split('const suites = {')[1].split('\n}\n')[0].split(/\n(?= {2}'?[\w-]+'?: \{ run)/).slice(1)
+  const suites = readdirSync(join(ROOT, 'tools/test/suites')).map(f => readFileSync(join(ROOT, 'tools/test/suites', f), 'utf8'))
   assert.equal(says(/all of them and (\d+) other suites/), suites.filter(s => !s.includes('extra: true')).length)
   const there = Object.keys(kinds()), words = readme.slice(readme.indexOf(' kinds are there to copy')).split('\n')[0]; assert.match(readme, there.length === 12 ? /^Twelve kinds/m : new RegExp(`^${there.length} kinds`, 'm'))
   assert.deepEqual(there.filter(k => !words.includes(`\`${k}\``)), []); const lib = JSON.parse(readFileSync(join(ROOT, 'library/index.json'), 'utf8')).entries, of = k => lib.filter(e => e.kind === k).length
@@ -194,7 +194,7 @@ test('the message limit counts bytes for complete and split lines and accepts th
   }
 })
 test('a suite that takes long on a busy machine has the time for it', () => {
-  const list = (...a) => spawnSync(process.execPath, [join(ROOT, 'tools/test.mjs'), ...a, '--list', '-v'], { encoding: 'utf8' }).stdout
+  const list = (...a) => spawnSync(process.execPath, [join(ROOT, 'tools/test.mjs'), ...a, '--fresh', '--list', '-v'], { encoding: 'utf8' }).stdout
   assert.equal(list('docs', 'host', 'kinds', '--no-gpu'), 'kinds (at most 40 minutes)\ndocs (at most 30 minutes)\nhost (at most 15 minutes)\n'); assert.equal(list('docs'), 'docs (at most 40 minutes)\n')
   const serial = list('--jobs=1')
   assert.ok(serial.match(/^cpu\d+ /gm).length > 1)
