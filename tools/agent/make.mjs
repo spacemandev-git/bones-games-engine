@@ -70,7 +70,7 @@ async function modelVariants(ctx, a, recipes, set) {
   if (a.do === 'view') {
     if (a.out) throw new Refusal('a sheet of variants is saved, not only looked at', 'use --save FILE.png instead of --out; build/FILE.png is fine for a trial')
     const to = saving(need(a, 'save', 'the sheet to write, a .png; its .json goes beside it'), '.png')
-    const { r } = await settled(ctx, dirname(to), d => go('variants', f, from, join(d, basename(to)), set.join(' '), a.view ?? '35 18', String(a.zoom ?? 1), a.size ?? ''))
+    const { r } = await settled(ctx, dirname(to), d => go('variants', f, from, join(d, basename(to)), set.join(' '), a.view ?? '35 18', String(a.zoom ?? 1), a.size ?? '', a.transparent ? 'clear' : ''))
     return r.code || r.sig ? answer(r) : answer(r, [to], to)
   }
   const to = inside(need(a, 'save', 'the folder for the files, one NAME.glb for each variant'), ROOT, 'folder'), out = shot(ctx, 'model-export', a.out)
@@ -118,18 +118,19 @@ const restOf = g => { const d = join(ROOT, 'games', g, 'assets'); return /^[\w-]
 export const MAKE = {
   model: {
     about: 'Models from text recipes: look (turntable and report), view, check, sheet, compare with a reference picture, print, export (.glb or .obj), atlas, lods, list, guide. WHAT is a recipe file or a name from the library.',
-    args: { do: act(['look', 'view', 'check', 'sheet', 'compare', 'print', 'export', 'atlas', 'lods', 'list', 'guide'], 'what to do'), what: what('recipe file or library name; several, separated by commas, for check and sheet; a topic for guide'), with: { type: 'string', about: 'parameters of the recipe, such as "height=2 wood=dark"' }, view: { type: 'string', about: '"yaw pitch" in degrees, or front, back, left, right, top; for view and compare' }, zoom: { type: 'number', about: 'for view' }, variants: { type: 'string', about: 'for view and export: a text file with one variant a line, NAME key=value …; view packs a picture of each into one static sheet (--save FILE.png), export writes NAME.glb of each into a folder (--save FOLDER); see: guide variants' }, size: { type: 'string', about: 'for view with --variants: pixels of each picture, such as 256 or 200x300; default 256' }, ref: { type: 'string', about: 'reference PNG for compare' }, lods: { type: 'string', about: 'for export to .glb: the share of triangles of each level of detail, such as "1,0.4,0.15,0.05", all in one file' }, atlas: { type: 'boolean', about: 'for export to .glb: paint everything into one texture and one material' }, save: SAVE, out: OUT },
+    args: { do: act(['look', 'view', 'check', 'sheet', 'compare', 'print', 'export', 'atlas', 'lods', 'list', 'guide'], 'what to do'), what: what('recipe file or library name; several, separated by commas, for check and sheet; a topic for guide'), with: { type: 'string', about: 'parameters of the recipe, such as "height=2 wood=dark"' }, view: { type: 'string', about: '"yaw pitch" in degrees, or front, back, left, right, top; for view and compare' }, zoom: { type: 'number', about: 'for view' }, transparent: { type: 'boolean', about: 'for look and view: the model alone as RGBA, without ground, backdrop and shadow; look then has no names and no line of facts either' }, variants: { type: 'string', about: 'for view and export: a text file with one variant a line, NAME key=value …; view packs a picture of each into one static sheet (--save FILE.png), export writes NAME.glb of each into a folder (--save FOLDER); see: guide variants' }, size: { type: 'string', about: 'for view with --variants: pixels of each picture, such as 256 or 200x300; default 256' }, ref: { type: 'string', about: 'reference PNG for compare' }, lods: { type: 'string', about: 'for export to .glb: the share of triangles of each level of detail, such as "1,0.4,0.15,0.05", all in one file' }, atlas: { type: 'boolean', about: 'for export to .glb: paint everything into one texture and one material' }, save: SAVE, out: OUT },
     run: async (ctx, a) => {
       if (a.do === 'list') return { text: list('model').join(', ') || 'the library has no models yet' }
       if (a.do === 'guide') return answer(await program(ctx, 'model_demo', ['guide', a.what ?? '']))
       const files = need(a, 'what', 'a recipe file or a library name').split(',').map(w => source('model', w.trim()) ?? (() => { throw new Refusal(`there is no model "${w.trim()}"`, `write a recipe (bones model guide) or pick one of: ${list('model').join(', ')}`) })()), f = files[0], set = (a.with ?? '').split(/\s+/).filter(Boolean), out = shot(ctx, `model-${a.do}`, a.out)
+      if (a.transparent && a.do !== 'look' && a.do !== 'view') throw new Refusal(`"${a.do}" makes no transparent picture`, 'use bones model look or view with --transparent')
       if (a.variants !== undefined) return modelVariants(ctx, a, files, set)
-      const go = (...x) => program(ctx, 'model_demo', x)
+      const go = (...x) => program(ctx, 'model_demo', x), clear = a.transparent ? ['--transparent'] : []
       switch (a.do) {
         case 'check': return answer(await go('check', ...files))
         case 'sheet': return answer(await go('sheet', out, ...files), [out])
         case 'print': return answer(await go('print', f))
-        case 'view': return answer(await go('view', f, out, a.view ?? '35 18', String(a.zoom ?? 1), ...set), [out])
+        case 'view': return answer(await go('view', f, out, a.view ?? '35 18', String(a.zoom ?? 1), ...clear, ...set), [out])
         case 'atlas': return answer(await go('atlas', f, out, ...set), [out, out.replace('.png', '_model.png')])
         case 'lods': return answer(await go('lods', f, out, ...set), [out])
         case 'compare': return answer(await go('compare', f, inside(need(a, 'ref', 'the picture it should look like'), ROOT, 'ref'), a.view ?? 'auto', ...set))
@@ -138,7 +139,7 @@ export const MAKE = {
           const levels = shares(a.lods)
           return answer(await program(ctx, 'studio', ['model', 'export', f, to, set.join(' '), levels.join(','), a.atlas ? '1024' : '', out]), [out], to)
         }
-        default: return answer(await go('look', f, out, ...set), [out])
+        default: return answer(await go('look', f, out, ...clear, ...set), [out])
       }
     }
   },
