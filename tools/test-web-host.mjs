@@ -63,7 +63,7 @@ const cases = {
     const play = (n, hz, aim, noise = 0, miss = 0) => { at.length = 0; for (let i = 0; i < n; i++) { t += 1000 / hz; H.bones_plat_pace(aim); if (luck() >= miss) turn((luck() - .5) * 2 * noise * 1000 / hz) } return at.slice(1).map((x, i) => (x - at[i]) * hz / 1000) }
     t = performance.now() + 1000; const off = (l, n) => l.filter(x => Math.abs(x - n) > .7).length / l.length
     for (const [hz, n] of [[60, 1], [75, 1], [90, 1], [120, 2], [144, 2], [165, 2], [240, 4]]) {
-      play(40, hz, 0); const all = play(200, hz, 0), even = play(400, hz, 17.4), rough = play(400, hz, 17.4, .3), gaps = play(400, hz, 17.4, .1, 1 / 7), beat = H.bones_plat_pace(17.4)
+      play(40, hz, 0); const all = play(200, hz, 0), even = play(400, hz, 17.4), rough = play(400, hz, 17.4, .3), gaps = play(400, hz, 17.4, .1, 1 / 7), beat = H.bones_plat_pace(17.4) * (n > 1 ? -1 : 1)
       if (all.length !== 199 || off(all, 1)) bad.push(`${hz}: ${all.length} frames unasked`); if (even.length !== 400 / n - 1 && even.length !== 400 / n || off(even, n)) bad.push(`${hz}: ${even.length} even ones, ${off(even, n)}`)
       if (off(rough, n) > .02 || Math.abs(rough.length * n / 400 - 1) > .03) bad.push(`${hz}: uneven beat, ${rough.length}, ${off(rough, n)}`); if (gaps.some(x => x < n - .5)) bad.push(`${hz}: too soon after a beat that was missed`); const longer = gaps.filter(x => x > n + .5).length / gaps.length; if (longer > .23) bad.push(`${hz}: ${longer} wait for a beat that was missed`); if (Math.abs(beat * hz / 1000 - 1) > .1) bad.push(`${hz}: a beat of ${beat} ms`) }
     // The window goes to another screen while pictures are held: within a third of a second they are even again, and never fewer than 60.

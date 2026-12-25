@@ -174,10 +174,13 @@ uint64_t bones_gpu_busy(const uint64_t *, uint64_t);
 // Passes that overlap, lie inside another or leave a gap; slot 5 is from an older frame.
 // Without BONES_TIMES=1 the buffer holds 64 slots, and not a word after them may be read.
 // How many beats a picture stands: none is held at 60 to 100 Hz, nor when nobody asks or no screen is known; and what a caller may get wrong.
-uint32_t bones_plat_stands(float ms, float beat); float bones_plat_pace(float ms);
+uint32_t bones_plat_stands(float ms, float beat); float bones_plat_pace(float ms); uint32_t bones_plat_guard(uint32_t n, double now, float beat);
 static void pace(void) { static const struct { float hz; uint32_t n; } at[] = { { 60, 1 }, { 59.94f, 1 }, { 75, 1 }, { 90, 1 }, { 100, 1 }, { 119.88f, 2 }, { 120, 2 }, { 144, 2 }, { 165, 2 }, { 240, 4 } };
   for (size_t i = 0; i < N(at); i++) { CHECK(bones_plat_stands(17.4f, 1000 / at[i].hz) == at[i].n); CHECK(bones_plat_stands(0, 1000 / at[i].hz) == 1); }
   static const float odd[] = { NAN, INFINITY, -INFINITY, -1, 0, 1e30f, 1e-30f }; for (size_t i = 0; i < N(odd); i++) { CHECK(bones_plat_stands(odd[i], 8.333f) == 1); CHECK(bones_plat_stands(17.4f, odd[i]) == 1); }
+  // On a screen of 120 Hz two beats take 16.7 ms and stay. One that only gets 60 would show each for 33: soon every picture is shown once, tried again ever more rarely.
+  double t = 1000; for (int i = 0; i < 600; i++) { CHECK(bones_plat_guard(2, t, 8.333f) == 2); t += 16.667; }
+  int twice = 0; double from = t; while (t < from + 200000) { uint32_t n = bones_plat_guard(2, t, 8.333f); twice += n > 1; t += 16.667 * n; } CHECK(twice > 20 && twice < 100);
   open_gpu(); CHECK(bones_plat_pace(17.4f) == 0); bones_plat_present(); CHECK(!errors()); }
 static void frame_time(void) { double was = bones_plat_now_ms(), began = bones_plat_frame_ms(); CHECK(began >= was && began <= bones_plat_now_ms()); uint64_t *t = calloc(64 * 32, sizeof *t); static const uint64_t at[][2] = { { 300, 500 }, { 100, 200 }, { 150, 250 }, { 320, 400 }, { 10, 90 }, { 600, 600 } };
   for (size_t i = 0; i < N(at); i++) { t[i * 32] = at[i][0]; t[i * 32 + 1] = at[i][1]; } CHECK(bones_gpu_busy(t, 0x2f) == 350); CHECK(bones_gpu_busy(t, 0) == 0); CHECK(bones_gpu_busy(t, 1ull << 63) == 0); free(t); }

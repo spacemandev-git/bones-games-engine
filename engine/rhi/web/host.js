@@ -556,7 +556,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   const plat = {
     open: (p, n) => { page.title(str(p, n)); return 0 },
     poll: (p, n) => { scripted.length = 0; look(); const k = Math.min(events.length, n / 6 | 0), o = u32(p, n); for (let i = 0; i < k; i++) o.set(events[i], i * 6); events.splice(0, k); return k },
-    size: (p, n) => u32(p, n).set([W, H]), canvas: n => { page.cap(n >>> 0); if (!ran) fit() }, now_ms: () => performance.now(), frame_ms: () => began, pace: ms => { aim = ms; return screen }, mark: (k, a, b, p, n) => perf?.mark(k, a, b, str(p, n)),
+    size: (p, n) => u32(p, n).set([W, H]), canvas: n => { page.cap(n >>> 0); if (!ran) fit() }, now_ms: () => performance.now(), frame_ms: () => began, pace: ms => { const held = aim > 0 && span > 1; aim = ms; return held ? -screen : screen }, mark: (k, a, b, p, n) => perf?.mark(k, a, b, str(p, n)),
     built: () => { const b = taken || starting || making > 0; taken = false; return +b },
     present: () => { due = true; release(true); readTimers() },
     capture_mouse: on => page.capture(!!on), keyboard: on => page.keyboard(on),

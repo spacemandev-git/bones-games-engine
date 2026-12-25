@@ -53,6 +53,7 @@ fn Game.adapt(mut g: Game) needs { rhi.Host, plat.Plat } {                      
   every second beat at 120, 144 and 165 Hz (60, 72 and 82 pictures), every fourth at 240. Each picture then stands equally long, for a row of 8, 17, 8, 17 ms looks worse than 17 all the time.
   Gaps that are uneven all the same count as late. A game whose own code misses every second beat is shown evenly too. Now and then it tries all pictures again; when that fails, quality stays as it is, and the next try comes later.
   At 75 and 90 Hz two beats would be 38 and 45 pictures a second, so nothing is held there.
+  In a window the screen's rate comes from the system. Where the window really gets fewer pictures than that, holding stops after half a second.
 - **Another screen.** When the window goes to a slower one, or the browser shows fewer pictures than the screen could, the time for a picture grows with it, and quality stays.
 - **Players and tools.** `hold(tier)` when a player chooses, `release()` for automatic; `ui.Settings.steer` does both. `fix(tier)` for films and bots. Without a window it holds High, so pictures and tests repeat. `BONES_QUALITY=0` to `3` holds a tier anywhere, `auto` lets it look.
 - **Your own numbers**: `fewest` and `finest` (millions of pixels per tier), `lines` (what the page's canvas keeps to), `most`. `flat()` sets it up for a 2D game.
