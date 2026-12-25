@@ -19,7 +19,7 @@ let file = shelf.write()                                   // and kept.Shelf.rea
 `BONES_BAKE=0` leaves the files out of a build.
 
 ## The next visit
-In browsers a game finds again what it made on an earlier visit: the store holds results for one page and one build of it. `kit` and `stage` use it by themselves for people (`Kit.actor`, `Hero.new`), models built from recipes and ground materials. For work of your own:
+In browsers a game finds again what it made on an earlier visit: the store holds results for one page and one build of it. `kit` and `stage` use it by themselves for people (`Kit.actor`, `Hero.new`), land (`kit.land_from`, up to about 1024 samples a side), models built from recipes, ground materials, where people of a level can walk, and where the grass of a `Stage` grows. For work of your own:
 
 ```blood
 @derive(kept.Data) struct Maze { cells: Vec<u8>, way: Vec<math.Vec2> }          // and so on for each struct and enum inside
