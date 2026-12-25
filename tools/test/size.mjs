@@ -1,8 +1,8 @@
 // node tools/test/size.mjs [GAME…]: builds games for browsers and fails when one is a tenth larger than it was, so that no engine change makes every
 // download longer unseen. Larger on purpose? Say so in the change log and write the new number here; smaller by a tenth asks for that too.
-// Then what keeps parts of the engine out of a game (tools/wasm/held.mjs) against small games of its own.
-import { mkdtempSync, mkdirSync, writeFileSync, statSync, rmSync } from 'node:fs'; import { spawn } from 'node:child_process'; import { tmpdir } from 'node:os'; import { join, dirname } from 'node:path'
-import { PARTS, named } from '../wasm/held.mjs'
+// Then what keeps parts of the engine out of a game (tools/wasm/held.mjs) against small games of its own, and what takes the comments out of shaders (tools/wasm/lean.mjs).
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, statSync, rmSync } from 'node:fs'; import { spawn } from 'node:child_process'; import { tmpdir } from 'node:os'; import { join, dirname } from 'node:path'
+import { PARTS, named } from '../wasm/held.mjs'; import { shader, lean, seeks } from '../wasm/lean.mjs'
 /** Thousands of bytes of game.wasm. */
 const WAS = { start_third: 7406, start_first: 6575, start_side: 6574, start_top: 10745, start_party: 8158, starter: 5196, show_players: 6976, start_tiles: 2045 }
 const bad = [], fail = s => { bad.push(s); console.error(`size: ${s}`) }
@@ -28,6 +28,17 @@ try {
   game('mods', { 'assets/grafts/list.txt': '' }); expect('mods', Object.keys(PARTS).join(' '))
 } finally { rmSync(home, { recursive: true }) }
 
+// Comments: what goes, what stays, and nothing moves.
+{ const same = (what, got, want) => { if (JSON.stringify(got) !== JSON.stringify(want)) fail(`lean.mjs: ${what}: ${JSON.stringify(got)}, not ${JSON.stringify(want)}`) }, b = n => ' '.repeat(n)
+  same('a comment', lean('a; // b\n// c\nd'), `a; ${b(4)}\n${b(4)}\nd`)
+  same('a block, one inside the other, over two lines', lean('a /* b /* // c */\n d */ e // f\n}'), `a ${b(15)}\n${b(5)} e ${b(4)}\n}`)
+  same('marks that host.js reads', lean('//#later fs\n  //#more\nx // y\n  //#end\n'), `//#later fs\n  //#more\nx ${b(4)}\n  //#end\n`)
+  same('a comment that ends the text, which may be another text too', lean('a; // b\n} // see below'), `a; ${b(4)}\n} // see below`)
+  same('a block that never ends', lean('a; // b\n/* c'), `a; ${b(4)}\n/* c`)
+  same('a comment that code looks for', lean('x // glow here\ny // other\n', ['// glow here']), `x // glow here\ny ${b(8)}\n`)
+  same('what is looked for', seeks('let a = wgsl.replace("// my\\n", "x")\nlet b = "${t.split("  // cut").len()}"\nconst AT: str = "PUT_HERE"\nt.replace(AT, "y")\nt.find("hand")\n// t.replace("// no")\nlet u = "https://x.org"\n"""\n// nor this\n"""').sort(), ['  // cut', '// my', 'PUT_HERE'])
+  for (const [t, is] of [['@fragment fn f() {}', true], ['fn half(x: f32) -> f32 { return x * 0.5; } // half', true], ['fn half(x: f32) -> f32 { x * 0.5 } // Blood, on a page about Blood', false], ['see https://bones.example // or not', false], ['entity a // a scene\n  at 1 2 3;', false]]) same(`a shader? ${t}`, shader(t), is) }
+
 const asked = process.argv.slice(2), odd = asked.filter(g => !WAS[g]); if (odd.length) { console.error(`size: no number for ${odd.join(', ')}; there are ${Object.keys(WAS).join(', ')}`); process.exit(2) }
 const left = asked.length ? asked : Object.keys(WAS)
 // Each lane has a store of its own: builds in one store cancel each other, and other suites build at the same time.
@@ -36,6 +47,7 @@ const next = async lane => { const env = { ...process.env, BONES_THREADS: '0', B
   for (let g; (g = left.shift());) {
   const out = `build/test/size/${g}`, [code, said] = await build(g, out, env)
   if (code) { fail(`${g} does not build:\n${said}`); continue }
+  const talk = readFileSync(`${out}/game.wasm`, 'latin1').split('\0').filter(t => shader(t) && /\/\/(?!#)[^\n]*\n/.test(t)); if (talk.length) fail(`${g} has ${talk.length} shaders with comments, one with ${/\/\/(?!#).*/.exec(talk[0])[0].slice(0, 80)}`)
   const now = Math.round(statSync(`${out}/game.wasm`).size / 1000), by = now / WAS[g] - 1, sum = `${g} has ${now} kB of wasm, ${Math.abs(by * 100).toFixed(1)} % ${by < 0 ? 'less' : 'more'} than the ${WAS[g]} kB in tools/test/size.mjs`
   if (by > 0.1) fail(`${sum}. If Blood is a new one, "node tools/wasm/held.mjs --make" comes first; else see docs/PERFORMANCE.md, Size`)
   else if (by < -0.1) fail(`${sum}. Good: write the new number there`)
