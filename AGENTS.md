@@ -119,6 +119,7 @@ A new Blood compiler version is a `patch`, with a line under Fixed, when games n
 - What `is` binds is a copy, and since 0.0.21 changing it is refused: `if g.o is .Some(v) { v.push(2) }` never reached `g.o`. Take the value out with `std.mem.take(mut g.o)`, change it and put it back; or make your own copy, `let x = v`.
 - Since 0.0.22 a `priv` field of another package cannot be read (`sealed_field_read`): call the function it has for it, as `image.GifReader.frame()`.
 - Since 0.0.23 compiler stores and fetched libraries lie in `~/.cache/blood/v1`, and a `BLOOD_DB` inside the checkout is refused. Removing a worktree does not free its stores there: the file `origin` in each folder of `v1/ws` names its checkout. `tools/libs.mjs` finds the libraries.
+- Since 0.0.23 `lerp` of `math.Vec2`, `Vec3`, `Vec4` and `std.f32` is slow (a `Vec3` about 40 times as slow as before): write `a.mix(b, t)`, which `geo` has for all four.
 - Since 0.0.23 a `mut` argument must be a place: bind a call's result with `let` first.
 - Since 0.0.20 a `view Vec<T>`, such as `map.get_view(k)` gives, is refused where a generic function takes `[T]`: pass `v.view_of()`.
 - The next version of Blood: `node tools/blood-version.mjs X.Y.Z` changes every place that names it, the lock, the checksums and `engine/p256`, and says what is left to do, such as trying the claims of this section again. `node tools/blood-version.mjs check` finds a place that disagrees. A compiler takes only a lock that names its own version.
