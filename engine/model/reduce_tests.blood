@@ -10,3 +10,180 @@ test "decimation keeps shape and stays closed" {
     b.decimate(12, 0.001)
     assert sound(b) && b.triangles() == 12 && near(b.volume(), 1.0, 0.0001)
 }
+
+/// What a half plane from the Y axis outwards cuts out of one piece of a model.
+struct Slice {
+    /// Closed outlines, and whether every cut edge has a triangle on both sides.
+    loops: u64, shut: bool
+    /// Distance from the axis and height, least and most; the area inside.
+    lo: math.Vec2, hi: math.Vec2, area: f32
+}
+/// The triangles of the piece `name`, alone.
+fn piece_net(m: geo.Model, name: str) -> Net {
+    for g in m.meshes {
+        let runs = runs_of(g)
+        let want = [r.name == name for r in runs]
+        if want.any({ w => w }) { return net_of(g, runs, want) }
+    }
+    Net { p: [], tri: [], wedge: [], mat: [] }
+}
+fn slice(n: Net, degrees: f32) -> Slice {
+    let (s, c) = deg(degrees).sin_cos()
+    let (out, across) = (v3(c, 0.0, s), v3(-s, 0.0, c))
+    let ids = Keys.new(n.tri.len())
+    let group: Vec<u64> = []
+    let uses: Vec<u32> = []
+    let r = Slice { loops: 0, shut: true, lo: v2(1000.0, 1000.0), hi: v2(-1000.0, -1000.0), area: 0.0 }
+    for t in 0..n.mat.len() {
+        // Where the plane enters the triangle and where it leaves, and through which edges.
+        let ends = [math.Vec2.ZERO, math.Vec2.ZERO]
+        let who = [NONE.to_u64(), NONE.to_u64()]
+        for k in 0..3u64 {
+            let (i, j) = (n.tri[t * 3 + k], n.tri[t * 3 + (k + 1) % 3])
+            let (p, q) = (n.p[i.to_u64()], n.p[j.to_u64()])
+            let (a, b) = (p.dot(across), q.dot(across))
+            if (a < 0.0) == (b < 0.0) { continue }
+            let x = p.lerp(q, a / (a - b))
+            let side_: u64 = if a < 0.0 { 0 } else { 1 }
+            ends[side_] = v2(x.dot(out), x.y)
+            who[side_] = ids.entry(edge_key(i, j), group.len().to_u32()).to_u64()
+            if who[side_] == group.len() {
+                group.push(who[side_])
+                uses.push(0)
+            }
+        }
+        if who[0] == NONE.to_u64() || who[1] == NONE.to_u64() || (ends[0].x <= 0.0 && ends[1].x <= 0.0) { continue }
+        for k in 0..2u64 {
+            uses[who[k]] += 1
+            // What crosses the axis ends there.
+            if ends[k].x <= 0.0 {
+                ends[k] = ends[k].lerp(ends[1 - k], -ends[k].x / (ends[1 - k].x - ends[k].x))
+                uses[who[k]] = 2
+            }
+            r.lo = r.lo.min(ends[k])
+            r.hi = r.hi.max(ends[k])
+        }
+        r.area += (ends[0].x * ends[1].y - ends[0].y * ends[1].x) * 0.5
+        let (a, b) = (root(group, who[0]), root(group, who[1]))
+        group[std.num.max(a, b)] = std.num.min(a, b)
+    }
+    r.area = r.area.abs()
+    for i in 0..group.len() {
+        if uses[i] == 0 { continue }
+        if group[i] == i { r.loops += 1 }
+        if uses[i] != 2 { r.shut = false }
+    }
+    r
+}
+/// How far a piece has moved from what it was, over 180 slices all the way round: the most that its inner or outer radius, foot or top moved,
+/// and the least of its cross-section that is left anywhere. A piece with a gap, or in two strands, has none left.
+fn worn(was: geo.Model, now: geo.Model, name: str) -> (f32, f32) {
+    let (a, b) = (piece_net(was, name), piece_net(now, name))
+    let (far, left): (f32, f32) = (0.0, 1.0)
+    for i in 0..180u32 {
+        let at = i.to_f32() * 2.0 + 0.37
+        let (x, y) = (slice(a, at), slice(b, at))
+        if y.loops != x.loops || !y.shut || x.area <= 0.0 { return (1000.0, 0.0) }
+        for d in [x.lo.sub(y.lo), x.hi.sub(y.hi)] { far = fmax(far, fmax(d.x.abs(), d.y.abs())) }
+        left = fmin(left, y.area / x.area)
+    }
+    (far, left)
+}
+const TROOP: str = """
+    model troop ground=yes
+    param points=4
+    material house = enamel color=#bc3541 rough=0.33
+    material line = brass color=#f5bf62
+    material pearl = ceramic color=#fff0c8
+    style mat=house detail=0.8
+    body: cylinder 1 0.25 round=0.035 sides=64 at=(0,0.125,0)
+    ring i 8 r=0.893
+      ivory: box (0.218,0.254,0.22) round=0.012 at=(0,0.125,0) mat=pearl
+    waist: tube 1.007 0.97 0.038 at=(0,0.125,0) sides=64 mat=line KEEP
+    field: cylinder 0.69 0.012 at=(0,0.254,0) sides=56 mat=pearl
+    rail: torus 0.695 0.014 at=(0,0.252,0) sides=56 mat=line KEEP
+    rail2: torus 0.61 0.009 at=(0,0.259,0) sides=56 mat=line KEEP
+    badge: star points 0.55 0.255 0.014 at=(0,0.264,0) axis=y mat=house
+    stud: cylinder 0.132 0.01 at=(0,0.272,0) mat=line KEEP
+    """
+fn troop(keep: str) -> geo.Model needs { std.tasks.Tasks } {
+    let (k, e) = try_build(TROOP.replace("KEEP", keep), "")
+    assert e == ""
+    k.finish(Bake { ao_rays: 12, texture: 0 })
+}
+test "slices tell a whole ring from a broken one" {
+    provide { std.tasks.PoolTasks } {
+        let m = troop("keep")
+        let s = slice(piece_net(m, "rail"), 20.0)
+        assert s.loops == 1 && s.shut && near(s.lo.x, 0.681, 0.002) && near(s.hi.x, 0.709, 0.002) && near(s.hi.y - s.lo.y, 0.028, 0.001)
+        assert worn(m, m, "rail") == (0.0f32, 1.0f32)
+        // One triangle less is a gap.
+        let torn = m.clone()
+        for g in 0..torn.meshes.len() {
+            let mine = [p.from for p in torn.meshes[g].pieces if p.name == "rail"]
+            if mine.len() == 0 { continue }
+            let at = mine[0].to_u64() * 3
+            for i in 0..3u64 { torn.meshes[g].idx[at + i] = torn.meshes[g].idx[at] }
+        }
+        assert worn(m, torn, "rail").1 == 0.0
+    }
+}
+const TRIM: str = "waist rail rail2 stud"
+test "a kept ring stays one closed ring, a kept stud stays round" {
+    provide { std.tasks.PoolTasks } {
+        // Without the mark these are 9 mm off and down to a fifth of their cross-section at 0.32.
+        let m = troop("keep")
+        for l in lods(m, [0.32, 0.15, 0.05]) {
+            for g in l.meshes { assert g.problem() == "" }
+            for name in TRIM.split(" ") {
+                let (far, left) = worn(m, l, name)
+                assert far < 0.0006 && left > 0.98
+            }
+            let stud = piece_net(l, "stud")
+            for i in 0..90u32 { assert near(slice(stud, i.to_f32() * 4.0 + 0.7).hi.x, 0.1305, 0.0016) }
+        }
+        // Half of the triangles: never more than 0.35 of the thickness off.
+        let half = troop("keep=0.5")
+        for l in lods(half, [0.32, 0.05]) {
+            for name in TRIM.split(" ") {
+                let (far, left) = worn(half, l, name)
+                let was = piece_net(half, name).mat.len()
+                assert far < 0.005 && left > 0.65 && piece_net(l, name).mat.len() == was / 2
+            }
+        }
+    }
+}
+test "a kept part gives up what changes nothing, and costs the others nothing" {
+    provide { std.tasks.PoolTasks } {
+        let bake = Bake { ao_rays: 0, texture: 0 }
+        let (k, _) = try_build("a: box 1 bevel=0 subdiv=(3,30) mat=brass keep", "")
+        let m = k.finish(bake)
+        assert m.meshes[0].triangle_count() == 768
+        let l = lods(m, [0.9])[0].clone()
+        assert l.meshes[0].triangle_count() == 12 && near(thickness(piece_net(l, "a")), 1.0 / 3.0, 0.0001)
+        let (with, _) = try_build("a: ball 1 mat=brass\nring_: torus 1.2 0.02 mat=brass keep\nb: cylinder 0.4 2.2 mat=brass", "")
+        let (bare, _) = try_build("a: ball 1 mat=brass\nb: cylinder 0.4 2.2 mat=brass", "")
+        let far = reduce_mesh(with.finish(bake).meshes[0], 0.3, 0.02)
+        let near_ = reduce_mesh(bare.finish(bake).meshes[0], 0.3, 0.02)
+        assert [p.name.clone() for p in far.pieces] == ["a", "ring_", "b"]
+        for name in ["a", "b"] {
+            let (x, y) = (piece_net(geo.Model { meshes: [far.clone()] }, name), piece_net(geo.Model { meshes: [near_.clone()] }, name))
+            assert x.mat.len() > 0 && [x.p[i.to_u64()] for i in x.tri] == [y.p[i.to_u64()] for i in y.tri]
+        }
+    }
+}
+test "pieces that somebody made up do not stop the levels" {
+    let g = ball(v3(1.0, 1.0, 1.0), 8).to_mesh("g", 60.0)
+    let whole = reduce_mesh(g, 0.3, 1.0)
+    let n = g.triangle_count().to_u32()
+    let lists: Vec<Vec<(u32, f32)>> = [[(5, 0.0)], [(0, 0.0), (n + 7, 1.0)], [(0, 0.0), (9, std.f32.from_bits(0x7fc00000)), (3, 0.0)]]
+    for list in lists {
+        let h = g.clone()
+        h.pieces = [geo.Piece { name: "x", from: q.0, keep: q.1 } for q in list]
+        assert reduce_mesh(h, 0.3, 1.0).idx == whole.idx
+    }
+    let h = g.clone()
+    h.pieces = [geo.Piece { name: "x", keep: 9.0 }]
+    assert reduce_mesh(h, 0.1, 1.0).triangle_count() == n.to_u64()
+    assert reduce_mesh(geo.Mesh { pieces: [geo.Piece { keep: 1.0 }] }, 0.1, 1.0).triangle_count() == 0
+}
