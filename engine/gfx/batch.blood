@@ -234,6 +234,8 @@ struct Part {
     local: math.Mat4
     centre: math.Vec3
     radius: f32
+    /// Half the size of its box, which has the same centre.
+    half: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
     /// Packed thickness for refraction; see `glass_bits`.
     glass: u32
     vertices: u32
@@ -276,7 +278,7 @@ struct Morphs { first: u32, vertices: u32, reach: Vec<f32>, rest: Vec<f32> }
 /// `ball` is where the balls of single copies begin in `Lot.balls`, for models so heavy that a view looks at each: see `Part.heavy`.
 @derive(Copy) struct Run { part: u32, first: u32, count: u32, chunk: u64, ball: Option<u64> = Option.None }
 /// Instances on the GPU, sorted by part, with a bounding ball for every CHUNK of a run.
-struct Lot { buf: rhi.Buffer = rhi.Buffer {}, room: u64 = 0, group: rhi.Group = rhi.Group {}, runs: Vec<Run> = [], chunks: Vec<Ball> = [], glass: Vec<Pane> = [], herds: Vec<Herd> = [], balls: Vec<Ball> = [], live: bool = true, words: Vec<u32> = [], model: u32 = 0, copies: u32 = 0, seal: u64 = 0 }
+struct Lot { buf: rhi.Buffer = rhi.Buffer {}, room: u64 = 0, group: rhi.Group = rhi.Group {}, runs: Vec<Run> = [], chunks: Vec<Ball> = [], glass: Vec<Pane> = [], herds: Vec<Herd> = [], balls: Vec<Ball> = [], live: bool = true, words: Vec<u32> = [], model: u32 = 0, copies: u32 = 0, seal: u64 = 0, top: f32 = -1.0e9 }
 /// A see-through part. When its model has levels: herd, instance and step, to be drawn only where that step is chosen.
 @derive(Copy) struct Pane { part: u32, slot: u32, ball: Ball, herd: u32 = NONE, who: u32 = 0, step: u8 = 0 }
 
@@ -346,6 +348,8 @@ pub struct Batch {
     far_cast: rhi.Pipeline = rhi.Pipeline {}
     /// See `extend`.
     prelude: str = ""
+    /// What it adds to `PRELUDE` names the picture or the depth of the scene.
+    reads_scene: bool = false
     extra: Option<BatchGroup> = Option.None
     changed: u32 = 0
     /// Why a KTX2 texture of a model could not go to this card, or "". Its stand-in is shown then, if it has one.
@@ -836,7 +840,7 @@ fn Batch.part(mut b: Batch, m: geo.Mesh, mats: [geo.Material], shelves: [u64], b
     let outline = if look == 0 && k.casts && kind != BENT { if outline_of(if heaped { sorted } else { m.idx }, v, joints) is .Some(o) { index_buffer(o, short) } else { rhi.Buffer {} } } else { rhi.Buffer {} }
     let scale = largest_scale(local)
     let glass = if n == 0 { 0 } else if k.alpha is .Blend { half2(0.03 * scale * std.f32.min(box.max.x - box.min.x, std.f32.min(box.max.y - box.min.y, box.max.z - box.min.z)) + 0.0001, 0.0) } else { glass_bits(box.max.sub(box.min).scale(scale)) }
-    let id = b.keep_part(Part { vb: rhi.buffer_u32(v, rhi.BUF_VERTEX), words: v.len(), skin, ib, outline, count: m.idx.len().to_u32(), short, look, casts: k.casts, material: base + which.to_u32(), shelf: shelves[which], local, centre, radius, glass, vertices: n.to_u32(), heaped, heap_ib: if heaped { index_buffer(sorted, short) } else { rhi.Buffer {} }, stamp: b.changed + 1, kind, morph, lit: k.emissive_tex < 0 && std.num.max(k.emissive.x, std.num.max(k.emissive.y, k.emissive.z)) >= 0.5, paint, ink: paint && k.contour > 0.0, living })
+    let id = b.keep_part(Part { vb: rhi.buffer_u32(v, rhi.BUF_VERTEX), words: v.len(), skin, ib, outline, count: m.idx.len().to_u32(), short, look, casts: k.casts, material: base + which.to_u32(), shelf: shelves[which], local, centre, radius, half: if n == 0 { math.Vec3.ZERO } else { box.max.sub(box.min).scale(0.5) }, glass, vertices: n.to_u32(), heaped, heap_ib: if heaped { index_buffer(sorted, short) } else { rhi.Buffer {} }, stamp: b.changed + 1, kind, morph, lit: k.emissive_tex < 0 && std.num.max(k.emissive.x, std.num.max(k.emissive.y, k.emissive.z)) >= 0.5, paint, ink: paint && k.contour > 0.0, living })
     if heaped {
         while b.heaps.len() <= id.to_u64() { b.heaps.push([]) }
         b.heaps[id.to_u64()] = heaps
@@ -1088,6 +1092,7 @@ pub fn Batch.place(mut b: Batch, model: u32, at: [math.Mat4], tint: [math.Vec4])
             let m = at[o].mul(q.local)
             let c = if tint.len() == n { tint[o] } else { math.Vec4.splat(1.0) }
             balls[p * n + i] = Ball { at: m.transform_point3(q.centre), radius: q.radius * largest_scale(m) }
+            lot.top = std.f32.max(lot.top, q.top(math.Vec4.new(m.x_axis.y, m.y_axis.y, m.z_axis.y, m.w_axis.y)))
             pack_item(mut words, (p * n + i) * 16, m, 0, q.surface(largest_scale(m)), (half2(c.x, c.y), half2(c.z, c.w)))
         }
         if ladder == NONE { lot.add_run(parts[p], q, (p * n).to_u32(), n.to_u32(), balls) }
@@ -1531,6 +1536,47 @@ pub fn Batch.draw(b: Batch, mut c: rhi.Cmd) {
     b.bind_extra(mut c)
     b.record(mut c, [(0, 0), (1, SHAPE), (1, 1), (LOOK_FAR, 0)], b.far_draw)
     if b.painted.id != 0 { b.record(mut c, [(0, INK)], b.far_draw) }
+}
+/// How high what is drawn reaches, and how far from `eye`, at most. Exact boxes are looked at only for what might reach above `under`: the ball round a wide ground does,
+/// though the ground is flat.
+pub fn Batch.reach(b: Batch, eye: math.Vec3, under: f32) -> (f32, f32) {
+    let (top, far) = (-1.0e9f32, 0.0f32)
+    for l in 0..b.lots.len() {
+        let high: f32 = -1.0e9
+        for x in b.lots[l].chunks {
+            high = std.f32.max(high, x.at.y + x.radius)
+            far = std.f32.max(far, x.at.distance(eye) + x.radius)
+        }
+        top = std.f32.max(top, if high <= under { high } else if l == 0 { b.height() } else { std.f32.min(high, b.lots[l].top) })
+    }
+    (top, far)
+}
+/// The highest point of this frame's instances.
+fn Batch.height(b: Batch) -> f32 {
+    let top: f32 = -1.0e9
+    for i in 0..b.count {
+        let ball = b.balls[i].at.y + b.balls[i].radius
+        if ball <= top { continue }
+        let q = b.parts[b.part_of[i].to_u64()]
+        let row = math.Vec4.new(std.f32.from_bits(b.words[i * 16 + 4]), std.f32.from_bits(b.words[i * 16 + 5]), std.f32.from_bits(b.words[i * 16 + 6]), std.f32.from_bits(b.words[i * 16 + 7]))
+        top = std.f32.max(top, if q.kind == RIGID { std.f32.min(ball, q.top(row)) } else { ball })
+    }
+    top
+}
+/// How high the box of the mesh reaches, by the second row of the matrix it stands with.
+fn Part.top(p: Part, y: math.Vec4) -> f32 { y.x * p.centre.x + y.y * p.centre.y + y.z * p.centre.z + y.w + y.x.abs() * p.half.x + y.y.abs() * p.half.y + y.z.abs() * p.half.z }
+/// Whether `draw_late` would draw glass that shows the scene through itself, with the view of the pass that `c` records. What is only blended does without.
+pub fn Batch.looks_through(b: Batch, c: rhi.Cmd) -> bool {
+    // What a game added to the shaders may read anything.
+    let least: u32 = if b.reads_scene { 2 } else { 3 }
+    let view = view_of(c)
+    for l in b.lots { for p in l.glass {
+        let q = b.parts[p.part.to_u64()]
+        if q.look < least || q.hidden { continue }
+        if view is .Some(v) { if !v.sees(p.ball.at, p.ball.radius) { continue } }
+        return true
+    } }
+    false
 }
 /// Leaves a model out of the pictures drawn from now on, not out of shadows, until it is shown again: for one of several cameras.
 pub fn Batch.hide(mut b: Batch, model: u32, hidden: bool) { for p in b.models[model.to_u64()] { b.parts[p.to_u64()].hidden = hidden } }
