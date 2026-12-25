@@ -66,13 +66,15 @@ while row.turn(mut k.spare, { => plat.Plat.now_ms() }, { ticket, mut job =>
 | Any step of a blob | | 0.35 ms | 1.7 ms |
 | Any step of shade, looks and hulls | 0.5 ms | 1.1 ms | 3.0 ms |
 
-**In play, in a browser** (Chromium, 960x540, a new empty game of kind `third` that thinks up eight swords and four creatures of blobs within four seconds; the game's own time for a frame, the longest of 400):
+**In play, in a browser** (Chromium, 960x540, a new empty game of kind `third` that thinks up eight swords and four creatures of blobs within four seconds; the game's own time for a frame, the longest of 400; in turns, load 22 to 33 on 24 cores, so not quite quiet):
 
 | | longest frame, middle (least to most) |
 | --- | --- |
-| `build_text(…).finish(…)`, one thread | 171 ms (156 to 173), 3 runs |
-| `k.model(…)`, one thread | 12 ms (10 to 15), 4 runs |
-| `k.model(…)`, several threads | 10 ms (10 to 27), 3 runs |
+| `build_text(…).finish(…)`, one thread | 175 ms (163 to 195), 4 runs |
+| `k.model(…)`, one thread | 19 ms (12 to 24), 4 runs |
+| `k.model(…)`, several threads | 16 ms (13 to 32), 4 runs |
+
+At load 13, before the turn moved to the end of the scene: 171 (156 to 173), 12 (10 to 15) and 10 (10 to 27).
 
 **At once** nothing is slower: the 87 recipes of the library on four cores, base and new in turns, five runs each: building 1558 ms (1462 to 4170) and 1669 (1476 to 4160), shade 1798 (1524 to 3690) and
 1731 (1526 to 3629), finish 200 and 207, hulls 3242 and 3137. No difference is larger than that between two runs.

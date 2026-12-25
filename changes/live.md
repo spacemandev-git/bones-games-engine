@@ -4,7 +4,7 @@
 - `gfx.Batch.reserve` and `fill`: a number for a model that comes later.
 
 ### Faster
-- `Stage.build` during play no longer stops the game: it makes the model over several frames. In a browser with one thread the longest frame of a game that thinks up swords and creatures falls from 171 to 12 ms. Before the first picture, without a window, in films and for tools it makes it at once, as before.
+- `Stage.build` during play no longer stops the game: it makes the model over several frames. In a browser with one thread the longest frame of a game that thinks up swords and creatures falls from about 175 ms to between 12 and 24. Before the first picture, without a window, in films and for tools it makes it at once, as before.
 - A recipe that a scene is given while it is edited does not wait for its shade any more: its shape and body stand there at once, its shade comes in the frames after.
 
 ### Fixed
