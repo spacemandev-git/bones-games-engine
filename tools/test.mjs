@@ -72,8 +72,8 @@ if (some.length) left.list = { run: ['tools/blood', 'test', '--list'], of: ['*.b
 if (co.files) {
   for (const [n, s] of Object.entries(left)) if (!s.never) { s.dep = rules.ofSuite(co, pkgs, host, n, s); const p = !flags.fresh && store.get(s.dep.key).get(n); if (p) { kept.set(`suite ${n}`, p); delete left[n] } }
   for (const p of some) {
-    p.dep = depends(p); if (p.name === 'cast') p.dep.shapes = rules.ofShapes(co, pkgs, host).key; if (flags.fresh) continue
-    const own = store.get(p.dep.key), free = store.get(p.dep.free), short = p.name === 'cast' && !names.length ? store.get(p.dep.shapes) : new Map()
+    p.dep = depends(p); const cast = p.tests.some(rules.spare); if (cast) p.dep.shapes = rules.ofShapes(co, pkgs, host).key; if (flags.fresh) continue
+    const own = store.get(p.dep.key), free = store.get(p.dep.free), short = cast && !names.length ? store.get(p.dep.shapes) : new Map()
     p.todo = p.tests.filter(t => { const was = own.get(t) ?? (pure.has(t) ? free.get(t) : undefined); if (was) kept.set(t, was); else if (rules.spare(t) && short.has(t)) spared++; else return true; return false })
   }
 }
@@ -137,9 +137,9 @@ function judged(j) {
   const fine = bad.size ? sure : turns.size ? sure : !j.code && ok, lost = bad.size || !fine ? [] : j.tests.filter(t => !ran.has(t) && !turns.has(t)); if (lost.length) return `these did not run: ${lost.join('; ')}`
   return wrong.length ? wrong.join('\n') : fine ? '' : tail(s, 12) || silent(j)
 }
-/// The compiler's own list, against tests that were overlooked in rules.mjs. It is kept only when none is missing anywhere.
+/// The compiler's own list, against tests that were overlooked in rules.mjs. Names begin with their namespace, which two packages may share. It is kept only when none is missing anywhere.
 function listed(j, s) {
-  const want = [...s.matchAll(/^(.+) \(depth \d+, \w+\) \w+$/gm)].map(m => m[1]), mine = new Set(asked.map(p => p.name)), seen = new Set([...pkgs.values()].flatMap(p => p.tests)), lost = want.filter(n => !seen.has(n) && !(flags['no-gpu'] && drawing.has(n))), here = lost.filter(n => whole || mine.has(n.split('.')[0]))
+  const want = [...s.matchAll(/^(.+) \(depth \d+, \w+\) \w+$/gm)].map(m => m[1]), mine = new Set(asked.flatMap(p => [p.name, ...p.tests.map(t => t.split('.')[0])])), seen = new Set([...pkgs.values()].flatMap(p => p.tests)), lost = want.filter(n => !seen.has(n) && !(flags['no-gpu'] && drawing.has(n))), here = lost.filter(n => whole || mine.has(n.split('.')[0]))
   if (lost.length) j.dep = null
   return here.length ? `these tests did not run: ${here.join('; ')}` : j.code || !want.length ? tail(s, 12) || silent(j) : ''
 }
