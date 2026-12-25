@@ -28,7 +28,7 @@ for (const name of names) {
       let m, dir = at; if (m = /^chdir\("(.*)"\) += 0/.exec(l)) { at = normalize(m[1][0] === '/' ? m[1] : join(at, m[1])); continue }
       if (m = /^execve\("(.*?)", .* = 0$/.exec(l)) exe = m[1]; else if ((m = /^open(?:at)?\((?:\w+(?:<(.*?)>)?, )?"(.*?)", ([A-Z_|]+).* = \d+/.exec(l)) && !/O_DIRECTORY|O_WRONLY|O_CREAT|O_TRUNC/.test(m[3])) { dir = m[1] ?? at; m[1] = m[2] } else continue
       const f = inside(normalize(m[1][0] === '/' ? m[1] : join(dir, m[1])))?.replace(COPY, ''); if (!f || /\/(tar|cp|git)$/.test(exe) || known.has(f) || /\/blood(-dev)?$/.test(exe) && f !== 'tools/blood') continue
-      if (/^(\.git(ignore)?|node_modules|engine\/rhi\/third_party|\.blood)(\/|$)|^build\/(cache|web\/threads-cache)\//.test(f)) continue
+      if (/^(\.git(ignore)?|node_modules|engine\/\w+\/third_party|\.blood)(\/|$)|^build\/(cache|web\/threads-cache)\//.test(f)) continue
       try { const t = statSync(f); if (t.isDirectory() || !co.known.has(f) && Math.max(t.ctimeMs, t.birthtimeMs) >= began) continue } catch { continue }
       (found.get(f) ?? found.set(f, new Set()).get(f)).add(exe.split('/').pop())
     }

@@ -68,7 +68,7 @@ export function packages(co) {
       }
       for (const [, w] of whole.matchAll(/(?:Env\.var|\benv)\("(\w+)"/g)) env.add(w)
     }
-    pkgs.set(name, { name, dir, tests, named, deps: [...text.matchAll(/Dep \{[^}]*?name:\s*"([^"]+)"(?![^}]*source:\s*\.(?!Path))/g)].map(m => m[1]), draws: tests.some(t => drawing.has(t)) })
+    pkgs.set(name, { name, dir, tests, named, deps: [...text.matchAll(/Dep \{[^}]*?name:\s*"([^"]+)"(?![^}]*source:\s*\.(?!Path))/g)].map(m => m[1]), draws: tests.some(t => drawing.has(t)), links: text.includes('third_party/') })
   }
   return { pkgs, drawing, timed, pure, env, all }
 }
@@ -97,15 +97,15 @@ const LOUD = /^(BONES|BLOOD|VK|GL|__GL|__NV|MESA|LIBGL|SDL|ASAN|UBSAN|LSAN|LD|LC
 /** What a result depends on besides the files. `env`: names that the packages ask for. */
 export function machine(co, env) {
   const { root } = co, version = once(() => execFileSync(join(root, 'tools/blood'), ['--version'], { cwd: root, encoding: 'utf8', env: { ...process.env, BONES_IN_SLOT: '1' } }).trim())
-  const words = once(() => { const s = new Set(env); for (const f of co.files) if (/^(tools\/.*\.(sh|mjs)|tools\/\w+|engine\/rhi\/native\/.*\.[ch])$/.test(f)) for (const m of String(read(join(root, f))).matchAll(/process\.env\.(\w+)|getenv\("(\w+)"|\$\{?([A-Z][A-Z0-9_]+)\b/g)) s.add(m[1] ?? m[2] ?? m[3]); return s })
-  const own = process.platform === 'darwin' ? 'macos-arm64' : process.platform === 'win32' ? 'windows' : 'linux', third = join(root, 'engine/rhi/third_party')
+  const words = once(() => { const s = new Set(env); for (const f of co.files) if (/^(tools\/.*\.(sh|mjs)|tools\/\w+|engine\/\w+\/native\/.*\.[ch])$/.test(f)) for (const m of String(read(join(root, f))).matchAll(/process\.env\.(\w+)|getenv\("(\w+)"|\$\{?([A-Z][A-Z0-9_]+)\b/g)) s.add(m[1] ?? m[2] ?? m[3]); return s })
+  const own = process.platform === 'darwin' ? 'macos-arm64' : process.platform === 'win32' ? 'windows' : 'linux', engine = join(root, 'engine')
   return {
     name: `${process.platform}-${process.arch}`, version,
     settings: once(() => Object.keys(process.env).filter(k => !MUTE.test(k) && (LOUD.test(k) || words().has(k))).sort().map(k => `${k}=${process.env[k]}`).join('\n')),
     /// The compiler with everything that makes and runs a native program.
     base: once(() => [`${process.platform} ${process.arch} ${release()}`, version() , says(process.env.BLOOD_CC || 'clang')].join('\n')),
-    /// The libraries of engine/rhi, which Git does not hold.
-    libraries: once(() => sha(...walk(third).filter(f => f.includes(`/${own}/`) || f.includes('/sysroot/')).flatMap(f => [f.slice(third.length), lstatSync(f).isFile() ? readFileSync(f) : readlinkSync(f)]))),
+    /// The libraries under third_party of the engine's packages, which Git does not hold.
+    libraries: once(() => sha(...readdirSync(engine).sort().flatMap(p => walk(join(engine, p, 'third_party'))).filter(f => f.includes(`/${own}/`) || f.includes('/sysroot/')).flatMap(f => [f.slice(engine.length), lstatSync(f).isFile() ? readFileSync(f) : readlinkSync(f)]))),
     /// What draws: the driver and how it is found.
     card: once(() => sha(read('/proc/driver/nvidia/version'), ...['/etc/vulkan/icd.d', '/usr/share/vulkan/icd.d'].flatMap(d => walk(d)).flatMap(f => [f, read(f)]), ...['/dev/dri', '/dev/nvidia0', '/dev/nvidiactl'].map(f => `${f} ${existsSync(f)}`), process.env.DISPLAY || process.env.WAYLAND_DISPLAY ? 'screen' : '')),
     /// What scripts call. `package-lock.json` is a file of the checkout; here stands what is really installed.
@@ -119,8 +119,8 @@ const LOCK = ['package.lock', 'workspace.blood', 'tools/blood']
 /** What the tests of a package depend on. `key` counts on this kind of machine, `free` on any, and only for `pure` tests. */
 export function ofPackage(co, pkgs, m, p) {
   const words = [p.name, ...LOCK], files = pick(co, pkgs, words), src = [SELF, RELEASE.join(' '), TURNS.join(' '), p.name, co.digest(files), m.settings()]
-  const rhi = closure([p.name], n => pkgs.get(n)?.deps ?? []).has('rhi')
-  return { words, files, key: sha(['package', ...src, m.base(), rhi ? m.libraries() : '', p.draws ? m.card() : ''].join('\n')), free: sha(['anywhere', ...src, m.version().split(',')[0]].join('\n')) }
+  const links = [...closure([p.name], n => pkgs.get(n)?.deps ?? [])].some(n => pkgs.get(n)?.links)
+  return { words, files, key: sha(['package', ...src, m.base(), links ? m.libraries() : '', p.draws ? m.card() : ''].join('\n')), free: sha(['anywhere', ...src, m.version().split(',')[0]].join('\n')) }
 }
 /** What a suite depends on: the files of `of` and `reads`, its own file, and everything on this machine that scripts use. Without `reads` that is every file. */
 export function ofSuite(co, pkgs, m, name, s) {
@@ -132,8 +132,9 @@ export function ofSuite(co, pkgs, m, name, s) {
  * `cast` tries every character in every move against all its clothes, a third of all test time. What decides those cases is the shape and the motion of the characters: these packages.
  * While they stay as they were when all cases passed, a normal run takes three characters: a ranger (cloak and tunic) in everything, a witch (robe and hat) and a fox (an animal
  * that wears clothes) without the closest look and the rarer moves. The others wait until one of these packages changes, `cast` is named, or `--fresh` or `all` is asked for.
+ * `figure`: the part of `cast` that needs no graphics card, once it has a package of its own. The cases keep their names.
  */
-const SHAPES = ['cast', 'anim', 'held', 'geo', 'par'], LONG = /^cast\.(\w+) (?:stays in bounds|keeps inside the clothes|stays under the clothes|keeps the steel under the cloth|wears nothing inside the shoulders)/
+const SHAPES = ['cast', 'figure', 'anim', 'held', 'geo', 'par'], LONG = /^cast\.(\w+) (?:stays in bounds|keeps inside the clothes|stays under the clothes|keeps the steel under the cloth|wears nothing inside the shoulders)/
 export const spare = test => { const who = LONG.exec(test)?.[1]; return !!who && who !== 'ranger' && (who !== 'witch' && who !== 'fox' || / near the camera | more moves$/.test(test)) }
 export function ofShapes(co, pkgs, m) { const dirs = SHAPES.filter(n => pkgs.has(n)).map(n => pkgs.get(n).dir + '/'), files = co.files.filter(f => !f.endsWith('.md') && dirs.some(d => f.startsWith(d)) || LOCK.includes(f)); return { files, key: sha(['shapes', SELF, RELEASE.join(' '), co.digest(files), m.settings(), m.base()].join('\n')) } }
 
