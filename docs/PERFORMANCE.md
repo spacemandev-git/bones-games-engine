@@ -23,35 +23,66 @@ Aims, not measurements: a game in Chrome on an Apple M4.
 | Climbing | no pause over 33 ms when the quality changes |
 
 ## The five demos in 0.5
-24 December 2026, on commits shortly before the release and on machines that other programs were using. Seconds to the first picture, first and second visit; then frames a second.
-In Safari they run until the game is live, not to its first picture: do not compare that column with the others.
+24 December 2026, on machines that other programs were using, with a screen of 60 Hz. Seconds to the first picture, first and second visit; then frames a second, one number where both visits agree.
+In Safari the seconds run until the game is live, not to its first picture: do not compare that column with the others.
 
-| Demo | Chrome 159, Windows 10, RTX 5080 | Edge 159, the same PC | Firefox 162, the same PC | Safari 27.3, macOS 27.3, M4 Max |
+| Demo | Chrome | Edge | Firefox | Safari |
 | --- | --- | --- | --- | --- |
+| *version* | 159.0.8154.112 | 159.0.4402.78 | 162.0.2 | 27.3 |
+| *machine* | Windows 10, RTX 5080 | the same PC | the same PC | macOS 27.3, M4 Max |
+| *Bones* | web host of 7d9d2583 | web host of 7d9d2583 | web host of 7d9d2583 | 9d8475a8 |
+| *pixels* | 1920x1080 | 1920x1080 | 1920x1080 | 1919x1081, `show_sprites` 2968x1672 |
 | show_isle | 0.2 / 0.2 s, 60 | 0.3 / 0.3 s, 60 | 1.0 / 1.1 s, 55 and 50 | 8.0 / 1.8 s, 59 and 60 |
 | show_sprites | 0.4 / 0.3 s, 60 | 0.7 / 0.5 s, 60 | 13.9 / 13.7 s, 60 | 2.8 / 1.5 s, 60 |
 | dogfight | 3.2 / 1.6 s, 60 and 59 | 6.3 / 1.4 s, 59 | 29.3 / 41.8 s, 56 and 58 | 8.0 / 2.9 s, 60 |
 | show_worlds | 0.4 / 0.3 s, 57 and 59 | 1.4 / 0.4 s, 57 and 59 | 10.0 / 11.3 s, 42 and 33 | 4.3 / 1.5 s, 55 and 59 |
 | show_players | 3.9 / 2.0 s, 60 | 5.9 / 2.2 s, 60 | 22.7 / 23.8 s, 59 | 3.7 / 2.3 s, 60 |
 
-The three on Windows were drawn at 1920x1080 on a screen of 60 Hz, with the web host of 7d9d2583; the site was built again in the middle of the rounds ([all of it](perf/windows-browsers.md)).
-Safari drew 1919x1081 to 2968x1672 pixels, at 9d8475a8 ([all of it](perf/safari-mac.md)). A first visit there still found shaders that the system had kept.
+On Windows the site was built again in the middle of the rounds. A first visit in Safari still found shaders that the system had kept.
+All that was seen: [Windows](perf/windows-browsers.md), [Safari](perf/safari-mac.md).
 
 ### Beside three.js
-The same five games, written a second time with three.js 0.188.0, with the same triangles, lights, passes, pixels and keys. Both are measured from outside, in turns, in Chrome on a Mac mini with an M4.
-Less than 8 % apart counts as no difference: the measuring is no finer.
+The same five games, written a second time with three.js 0.188.0 as its authors advise: the same triangles, lights, pixels and keys, and the same passes as far as three.js has them.
+The three.js games are not in this repository.
+Both sides are measured from outside by the same tool, in turns, in one browser on one machine. Every number is the middle of its rounds. Less than 8 % apart counts as no difference: the measuring is no finer.
+Bones is held at High here, so that both draw the same. As people get it, it begins with a small picture and climbs.
 
-<!-- OPEN until the release commit is measured: fill in every cell, or write "not measured"; then the hash, the version of Chrome, and in which Bones is ahead and in which behind. Do not release with this note. -->
+<!-- OPEN. Put a number, or "not measured", in place of every "open", from the final series on the release commit; then write the two lists below the tables and take this note away.
+     A round that failed or was disturbed is counted in the first table, not left out. Do not release with this note: `grep -n -w open docs/PERFORMANCE.md` finds what is missing. -->
 
-Bones at *(open)*, Chrome *(open)*, 1920x1080, Bones held at High. Each cell: Bones / three.js.
+What was measured, at 1920x1080 unless the table says otherwise:
 
-| Game | First whole picture, first visit, s | Second visit, s | A frame when nothing waits for the screen, ms | The page's work in a frame, ms | Sent, MB | Ahead |
-| --- | --- | --- | --- | --- | --- | --- |
-| show_isle | open | open | open | open | open | open |
-| show_sprites | open | open | open | open | open | open |
-| dogfight | open | open | open | open | open | open |
-| show_worlds | open | open | open | open | open | open |
-| show_players | open | open | open | open | open | open |
+| Game | Machine and system | Chrome | Bones | three.js games | Rounds that count, of all |
+| --- | --- | --- | --- | --- | --- |
+| show_isle | open | open | open | open | open |
+| show_sprites | open | open | open | open | open |
+| dogfight | open | open | open | open | open |
+| show_worlds | open | open | open | open | open |
+| show_players | open | open | open | open | open |
+
+The start. Each cell is Bones / three.js. A first visit has nothing kept from before:
+
+| Game | First whole picture, first visit, s | The same, second visit, s | Worst gap in the first 3 s, first visit, ms | The same, second visit, ms |
+| --- | --- | --- | --- | --- |
+| show_isle | open | open | open | open |
+| show_sprites | open | open | open | open |
+| dogfight | open | open | open | open |
+| show_worlds | open | open | open | open |
+| show_players | open | open | open | open |
+
+In play. *Frame to frame* is the shortest time between two pictures when the screen sets no limit; *the card's own clock* is what the graphics card says of its work for one picture, and does not see that two pictures may overlap:
+
+| Game | Frame to frame, ms | The card's own clock, ms | Ahead at the start | Ahead in play |
+| --- | --- | --- | --- | --- |
+| show_isle | open | open | open | open |
+| show_sprites | open | open | open | open |
+| dogfight | open | open | open | open |
+| show_worlds | open | open | open | open |
+| show_players | open | open | open | open |
+
+**Where Bones is ahead:** open.
+
+**Where Bones is behind:** open.
 
 ## Measure
 
