@@ -38,6 +38,9 @@ const X=(await WebAssembly.instantiate(mod,{env})).exports;X.__stack_pointer.val
 const small=new WebAssembly.Memory({initial:1,maximum:2,shared:true}),fill=new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.from(atob('${FILL}'),c=>c.charCodeAt(0))),{'':{'':small}}).exports[''],look=()=>{let ok=true;try{fill()}catch{ok=false}postMessage(ok)};postMessage(small)`
 // The file of the game for several threads.
 const many = url => url.replace(/\.wasm$/, '.threads.wasm')
+// Whether helpers start here and see each other's memory: one is asked. For a page that must choose the file before the game starts (tools/pack.html).
+export const steady = () => new Promise(done => { if (!helpers()) return done(false); let w; const say = ok => { clearTimeout(bell); w?.terminate(); done(ok) }, bell = setTimeout(say, 3000, false)
+  try { const src = URL.createObjectURL(new Blob([HELPER], { type: 'text/javascript' })); w = new Worker(src); w.onmessage = ({ data }) => { if (data?.grow) { data.grow(1); w.postMessage(0) } else { URL.revokeObjectURL(src); say(data === true) } }; w.onerror = e => { e.preventDefault(); say(false) } } catch { say(false) } })
 // The game on several threads, or nothing when anything is in the way: then it runs on one, with the same results. `env` may be a promise: file and helpers come meanwhile.
 export const threaded = async (url, env, step = () => {}, page = { compile: (url, how) => WebAssembly.compileStreaming(fetch(url, how)) }) => {
   const n = helpers(page.params); if (!n) return
@@ -183,14 +186,14 @@ export async function boot(wasmUrl, canvas, stopped = m => console.error(m)) { c
 const hire = async (wasmUrl, canvas, stopped, page) => {
   const { params, on, events } = page; if (params.get('BONES_WORKER') === '0' || params.get('gpu') === 'webgl2' || params.get('BONES_GPU') === 'none' || !navigator.gpu || !canvas.transferControlToOffscreen || typeof Worker === 'undefined') return
   // Not `import{serve}from`: on a page that may share memory Safari 27 refuses that in a worker unless the file has the page's headers too. What comes before `serve` listens is kept.
-  const src = URL.createObjectURL(new Blob([`const q=[];onmessage=e=>q.push(e);import(${JSON.stringify(import.meta.url)}).then(m=>{m.serve();q.forEach(e=>onmessage(e))}).catch(e=>postMessage(['cannot',String(e)]))`], { type: 'text/javascript' })), does = {}, lines = new Map(), asked = []; let w, bell; const post = (m, give = []) => w.postMessage(m, give)
+  const src = URL.createObjectURL(new Blob([`const q=[];onmessage=e=>q.push(e);import(${JSON.stringify(import.meta.url)}).then(m=>{m.serve();q.forEach(e=>onmessage(e))}).catch(e=>postMessage(['cannot',String(e)]))`], { type: 'text/javascript' })), does = {}, stops = {}, lines = new Map(), asked = []; let w, bell; const post = (m, give = []) => w.postMessage(m, give)
   // The last words of a page that closes: the worker writes them here, for a page that goes hears no more messages.
   const last = globalThis.crossOriginIsolated ? new SharedArrayBuffer(1 << 18) : null
   try {
     w = new Worker(src, { type: 'module' }); const ready = new Promise((yes, no) => { does.ready = yes; does.cannot = (why, tried) => { page.tried = tried; no(Error(why)) }; w.onerror = e => { e.preventDefault(); no(Error(e.message || 'a worker cannot start')) }; bell = setTimeout(no, 5000, Error('the worker does not answer')); does.here = () => clearTimeout(bell) })
     w.onmessage = ({ data }) => { if (data) does[data[0]](...data.slice(1)) }
     const reply = (id, f) => f().then(v => post(['reply', id, v], v.bytes ? [v.bytes] : []), e => post(['reply', id, null, String(e?.message ?? e)]))
-    does.fetch = (id, url, how) => reply(id, async () => { const r = await page.fetch(url, how); return { ok: r.ok, bytes: r.ok ? await r.arrayBuffer() : null } }); does.cap = n => { page.cap(n); post(['room', size = page.room()]) }; does.compile = (id, url) => reply(id, async () => page.compile(url))
+    does.fetch = (id, url, how) => reply(id, async () => { const r = await page.fetch(url, how); return { ok: r.ok, bytes: r.ok ? await r.arrayBuffer() : null } }); does.cap = n => { page.cap(n); post(['room', size = page.room()]) }; does.compile = (id, url) => reply(id, async () => page.compile(url, { signal: (stops[url] ??= new AbortController()).signal })); does.stop = url => { stops[url]?.abort(); delete stops[url] }
     const kept = []; try { const p = page.own(''); for (const k of Object.keys(localStorage)) if (k.startsWith(p)) kept.push([k.slice(p.length), localStorage.getItem(k)]) } catch { }
     on.hidden = () => post(['hidden', page.hidden()]) // from now on: a worker gets no frames while nobody sees the page
     post(['work', { url: wasmUrl, search: location.search, home: page.home, base: page.base, kept, hidden: page.hidden(), last, began: performance.timeOrigin, perf: import.meta.resolve?.('./perf.js') }] /* a page's import map does not hold in a worker */); page.limit(await ready)
@@ -231,7 +234,7 @@ const hire = async (wasmUrl, canvas, stopped, page) => {
 export const serve = () => {
   const calls = new Map(), lines = new Map(), owed = new Map(), on = {}, events = [], post = (m, give = []) => postMessage(m, give); let n = 0, room, hidden, pads = [], kept, full = Infinity, staged = false, words = null, state, was = []
   const ask = (name, ...a) => new Promise((yes, no) => { calls.set(++n, [yes, no]); post([name, n, ...a]) })
-  const page = { on, events, hidden: () => hidden, room: () => room, pads: () => pads, limit: () => {}, compile: url => ask('compile', url), fetch: async (url, how) => { const r = await ask('fetch', url, how && { redirect: how.redirect }); return { ok: r.ok, arrayBuffer: async () => r.bytes } },
+  const page = { on, events, hidden: () => hidden, room: () => room, pads: () => pads, limit: () => {}, compile: (url, how) => { how?.signal?.addEventListener('abort', () => post(['stop', url])); return ask('compile', url) }, fetch: async (url, how) => { const r = await ask('fetch', url, how && { redirect: how.redirect }); return { ok: r.ok, arrayBuffer: async () => r.bytes } },
     kept: k => kept.get(k) ?? null, keep: (k, t) => { const more = t.length - (kept.get(k)?.length ?? 0); if (more >= full) throw Error('the browser keeps no more'); if (more < 0) full -= more; kept.set(k, t); owed.set(++n, [k, t]); post(['keep', n, k, t]) },
     peer: (calls, stun, say) => { const id = ++n; let going = 0, load = 0; lines.set(id, (k, v, l) => { if (k === 'sent') { going -= v; load = l } else say(k, v) }); post(['peer', id, calls, stun])
       return { send: b => { if (words) return words(id, 0, b); going += b.length; post(['line', id, 'send', b], [b.buffer]) }, load: () => going + load, meet: t => post(['line', id, 'meet', t]), close: () => { lines.delete(id); post(['line', id, 'close']) } } },
