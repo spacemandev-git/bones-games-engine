@@ -438,7 +438,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   // and all belong to the loading there, because pictures stand still meanwhile. Chrome (only it has `userAgentData`) shares them out well by itself and
   // makes them beside the pictures. So it gets all that is needed at once, and the others when the first picture stands, those for later when the game runs.
   const first = [], extra = [], aside = [], spare = [], idle = [], crew = Math.min(16, 2 * (navigator.hardwareConcurrency || 8)), chrome = () => !!navigator.userAgentData && !old, fox = () => /Firefox\//.test(navigator.userAgent) && !old, bare = () => params.get('BONES_WHOLE') !== '1' && (chrome() || fox() && !starting); let making = 0, seen = performance.now(), breath = 0
-  const want = (q, without) => { if (!q.asked) { q.asked = true; if (!without) { lacking++; q.wait.then(() => { lacking--; queueMicrotask(fill) }) } if (q.start) { (without === 2 ? aside : without ? extra : first).push(q); queueMicrotask(fill) } } return q.wait }
+  const want = (q, without) => { if (!q.asked) { q.asked = true; if (!without) { lacking++; q.wait.then(() => { if (!--lacking && fox() && breath < Infinity) breathe(150); queueMicrotask(fill) }) } if (q.start) { (without === 2 ? aside : without ? extra : first).push(q); queueMicrotask(fill) } } return q.wait }
   // What a picture does without waits until the first one stands, two seconds at most, for a game may show none. Work of its own that nothing is drawn from yet, such as
   // the clouds of vfx, and what nobody asked for wait 0.7 s longer: the browser makes shaders of its own when the page takes its cover away, and stood behind ours for 0.2 s.
   // And of these never more than four at once: a flat game has all of the engine's lights and shadows among them, and fifty held up the screen for half a second on a Mac.
@@ -446,8 +446,10 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   // Firefox makes them one after the other, and its pictures stand still meanwhile. A game's first picture needs about half of what it asks for. So there the others wait until something
   // is drawn with them. What is for later is not left out before the game runs, for the whole first picture would come later; then it is made one at a time, with pauses as long as the work.
   // Those that compute are made then too, with longer pauses: each takes a frame or two, but the first effect wants a dozen at once. One that paints can take half a second.
-  const calmly = () => { const from = performance.now(); if (lacking || starting || from < breath) return; let q = extra.shift() ?? aside.shift(), pause = 1; if (!q) { const i = spare.findIndex(q => q.quick); if (i < 0) return; q = spare.splice(i, 1)[0]; pause = 4 }
-    breath = Infinity; q.wait.then(() => { const now = performance.now(), rest = pause * (now - from); breath = now + rest; setTimeout(fill, rest + 1) }); return q }
+  // After each that pictures stood still for they get 0.15 s at least, or two such stops become one: dogfight stood for 0.6 s and not twice for 0.3.
+  const breathe = ms => { breath = performance.now() + ms; setTimeout(fill, ms + 1) }
+  const calmly = () => { const from = performance.now(); if (lacking || starting || from < breath) return; let q = extra.shift() ?? aside.shift(), quick = false; if (!q) { const i = spare.findIndex(q => q.quick); if (i < 0) return; q = spare.splice(i, 1)[0]; quick = true }
+    breath = Infinity; q.wait.then(() => { const took = performance.now() - from; breathe(quick ? 4 * took : Math.max(150, took)) }); return q }
   // One that is given back before anybody asked for it is not made at all. Nobody waits for it, but draws would for their others: it leaves `last` as well.
   const forget = q => { if (q.asked || !q.start) return; q.start = null; for (const l of [spare, idle, q.last ?? []]) { const i = l.indexOf(q); if (i >= 0) l.splice(i, 1) } }
   const rest = () => { if (fox()) return calmly(); if (!chrome()) return extra.shift() ?? aside.shift() ?? spare.shift() ?? idle.shift(); if (lacking) return; if (extra.length && (shown || !starting || patience)) return extra.shift()
