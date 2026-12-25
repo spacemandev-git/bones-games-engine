@@ -193,6 +193,16 @@ With the first picture of dogfight, starter and village trees, grass or rocks ma
 | show_sprites, whole picture | 0.66 | 0.74 | 0.62 | 0.66 |
 | show_worlds, the street stands | 1.69 | 1.74 | 1.00 | 1.04 |
 
+After the merge with all of 0.5's branches (`join/webkit`, ca9a92d1), read from films, the middle of five visits; a first visit has a new profile, but the driver knew the shaders already:
+
+| Demo | First visit, page | worker | Second visit, page | worker |
+| --- | --- | --- | --- | --- |
+| show_players, first picture | 1.75 | 1.70 | 1.38 | 1.36 |
+| show_players, whole picture | 3.29 | 3.24 | 2.92 | 2.95 |
+| dogfight, first picture | 3.13 | 3.18 | 1.48 | 1.43 |
+| dogfight, whole picture | 3.46 | 3.52 | 2.72 | 2.77 |
+
+FIREFOX_TABLE
 ### What a start consists of
 - **Bytes.** GitHub's pages send `game.wasm` as `application/wasm` and gzip it on the way, also text: 1.4 MB for a small demo, 2 MB for dogfight, 4.2 MB for a game with whole characters. Brotli
   would save about a quarter more, but these pages do not send it, and a page that unpacks brotli itself would need the unpacker first. `wasm-opt` saves 3.6 % of what is sent. Neither is done.
@@ -212,9 +222,13 @@ With the first picture of dogfight, starter and village trees, grass or rocks ma
 6. Building worlds: shade of all parts of a model shared out at once, four corners of noise at a time, `thermal` and rivers with fewer checks, sounds on all threads, no fonts read twice, no characters copied.
    All of it gives the same bits as before.
 7. The game's file is asked for and compiled by the page from the first moment on, while the worker starts and gets its graphics card, and then handed over.
+8. Firefox makes pipelines strictly one after the other, and its pictures stand still meanwhile. So there only those are made that something is drawn with, and the others one at a time while the
+   player's hands are off, with pauses four times as long as the work.
 
 ### What did not help
 - Dropping unused functions from shaders in `host.js`: 2.5 MB of WGSL became 1 MB, and the first picture came no sooner. The compilers do that well themselves.
+- The same in Firefox: 2 to 4 % with an empty driver store, 0.05 to 0.1 s with a full one.
+- Leaving out what is marked `//#later` in Firefox too: dogfight's first picture 0.4 s sooner, the whole one 1.4 s later.
 - More than four threads: 4.25 s for voyage's world with four, 3.9 to 4.0 with eight.
 - A small pipeline made while the file still comes, to wake the compiler: nothing.
 - Four, eight or sixteen spare pipelines at a time beside a loading screen: no difference in show_sprites and show_worlds.
