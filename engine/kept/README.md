@@ -29,7 +29,7 @@ let maze = app.recall<Maze>(key) ?? { dig(seed) }
 app.keep(key, maze, plat.Plat.now_ms() - t)                                     // does nothing when it came from the store
 ```
 
-- **What is kept**: what took longer to make than to bring back, 15 ns for each byte. Both ways give the same bits, so nothing else depends on it.
+- **What is kept**: what took longer to make than to bring back, 10 ns for each byte. Both ways give the same bits, so nothing else depends on it.
 - **`@derive(kept.Data)`** writes all fields of a struct or enum as bytes and reads them back, private ones too; a field that cannot be written does not compile. Variants need names for their fields. `kept.write(x)` and `kept.read<T>(bytes)` do it by hand; `read` gives `.None` for bytes that are damaged or cut off.
 - **A new build finds nothing of an old one**: the store carries the mark that `tools/build-web.sh` puts behind `host.js`. A page without that mark has no store.
 - **Never in the way**: it is read while the page waits for its graphics card, and written after the start by a worker of its own. A private window, a full disk or a browser that refuses only means that everything is made again.
