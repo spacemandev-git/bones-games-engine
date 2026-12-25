@@ -35,7 +35,10 @@ const suites = Object.fromEntries(await Promise.all(readdirSync('tools/test/suit
 // What Windows cannot run, and why (docs/WINDOWS.md). There these run only by name, and the last line says that they did not run.
 const UNIX = WIN ? { 'they steer a native game through a Unix socket': ['bare', 'hot-art', 'library', 'make', 'mcp', 'playtest', 'record', 'tiers', 'world'], 'the realm server needs the signals of Unix': ['realm', 'zones'], 'its test is made of fork and signals': ['net'] } : {}, here = s => !Object.values(UNIX).flat().includes(s)
 // Single tests: the realm server wants a folder that nobody else can read (`chmod 700`), and these open one; and what somebody said right before a connection was reset is still heard on Unix, while Windows throws it away.
-const CLOSED = { 'realm (its folder needs the rights of Unix)': /^realm\.(a first start makes its folder|a server ends in the middle of a game|a player logs out everywhere|a visitor (comes in over UDP|whose WebSocket breaks)|a world (on its saving thread|with ids of its own)|an account comes in, is still|notes are written beside|somebody turned away is told|the same account twice|what (a world wishes|is saved counts)|when the server stops and begins again)/, 'ws (Windows forgets the last words before a reset)': /^ws\.(last words are heard behind|what somebody said before they went)/ }
+const CLOSED = { 'realm (its folder needs the rights of Unix)': /^realm\.(a first start makes its folder|a server ends in the middle of a game|a player logs out everywhere|a visitor (comes in over UDP|whose WebSocket breaks)|a world (on its saving thread|with ids of its own)|an account comes in, is still|notes are written beside|somebody turned away is told|the same account twice|what (a world wishes|is saved counts)|when the server stops and begins again)/, 'ws (Windows forgets the last words before a reset)': /^ws\.(last words are heard behind|what somebody said before they went)/,
+  'realm_data (it opens the folder of the realm server)': /^realm_data\.an account is kept out/, 'record (it plays through a program of somebody else, started as on Unix)': /^record\.a program that plays and never reads/,
+  'bench_run (they end programs of others with the signals of Unix)': /^bench_run\.(a helper that the first round|a hostile program is left|an answer in JSON is refused|one line answers each turn|what thinking cost is added)/,
+  'assettest (a file changed twice within a second is loaded once)': /^assettest\.(an FBX finds its pictures|models arrive with their files)/ }
 
 if ((flags.import || flags.export) && !co.files) stop('without Git no pass is kept')
 if (flags.import) {
@@ -109,7 +112,7 @@ const jobs = [...(width === 1 ? deal(some, 1, 'cpu') : [...deal(drawn, lanes, 'g
 /// After how many minutes a job is stopped. Others may hold the graphics card.
 const minutes = j => Math.max(j.limit ?? (j.tests ? 30 : 15), j.extra || j.card ? 40 : 0)
 /// What Windows left out, and why.
-const out = [...whole || flags.changed ? Object.entries(UNIX).map(([why, s]) => `${s.join(' ')} (${why})`) : [], ...Object.entries(closed).map(([why, n]) => `${n} tests of the package ${why}`)].join(', ')
+const out = [...whole || flags.changed ? Object.entries(UNIX).map(([why, s]) => `${s.join(' ')} (${why})`) : [], ...Object.entries(closed).map(([why, n]) => `${n} test${n > 1 ? 's' : ''} of the package ${why}`)].join(', ')
 /// What was not run, and since when that is known.
 const before = () => {
   const t = [...kept.keys()].filter(k => !k.startsWith('suite ') || pkgs.has(k)).length, all = [...kept.values()], when = all.map(p => p.when).sort(), far = all.filter(p => p.where !== 'here'), day = w => new Date(w + 'Z').toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })

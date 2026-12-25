@@ -92,6 +92,9 @@ Left out, and why:
 | `bare` `hot-art` `library` `make` `mcp` `playtest` `record` `tiers` `world` | They steer a native game through a Unix socket. Games for Windows do not have that door, so `tools/bones` cannot play, watch or test them |
 | `realm` `zones`, and 14 tests of the package `realm` | The realm server does not run on Windows, see below |
 | 2 tests of the package `ws` | When a connection is reset, Windows throws away what arrived and was not read yet; Unix still hands it out. A server on Windows (`tools/relay`) may so miss the last words of somebody whose connection breaks. Those who close it in order are heard to the end |
+| 1 test of `realm_data` | It opens the folder of the realm server |
+| 5 tests of `bench_run`, 1 of `record` | They start programs of others as on Unix and end them with its signals. `tools/bench` and `tools/record` do not run on Windows |
+| 2 tests of `assettest` | A file that is edited twice within one second is loaded again only once: a game sees whole seconds in the time of a file there. Edits further apart are seen |
 | `net` | Its test is made of `fork` and signals. The suites `relay` and `rtc`, which use the same sockets, do run |
 
 Smaller pieces inside suites that do run: the C tests of the native host leave out 5 of 35 cases (`fork`, links between files, that same socket, functions that the SDL3 of Windows does not
