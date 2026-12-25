@@ -174,9 +174,46 @@ fn Fx.compress(mut f: Fx, mut l: [f32], mut r: [f32], threshold: f32, ratio: f32
         i = end
     }
 }
+/// Is nothing here over the ceiling, and does the gain stand still? Then the limiter only hands the sound on, 1.5 ms late. The gain may stand a
+/// little under 1: on its way back up the steps become too small for its last digit.
+@overflow(wrap) fn Fx.steady(f: Fx, l: [f32], r: [f32], ceiling: f32, kr: f32) -> bool {
+    if f.glide_mix != 1.0 || f.phase != f.env || f.recover(1.0, kr) != f.env { return false }
+    // The sign of a difference and the bits of a number instead of comparisons: the compiler takes four at once.
+    let (over, other, one, now) = (0u32, 0u32, (1.0f32).to_bits(), f.env.to_bits())
+    for x in l { over |= (ceiling - x.abs()).to_bits() }
+    for x in r { over |= (ceiling - x.abs()).to_bits() }
+    for x in f.z[0..LOOKAHEAD] { other |= x.to_bits() ^ one }
+    for x in f.z[LOOKAHEAD..LOOKAHEAD * 2] { other |= x.to_bits() ^ now }
+    over >> 31 == 0 && other == 0 && f.sum() == f.gain
+}
+/// The next gain, on the way to `goal`.
+@inline fn Fx.recover(f: Fx, goal: f32, kr: f32) -> f32 {
+    let e = if goal < f.env { goal } else { f.env + (goal - f.env) * kr }
+    if e > 0.99999 { 1.0 } else { e }
+}
+fn Fx.sum(f: Fx) -> f32 {
+    let s: f32 = 0.0
+    for k in 0..LOOKAHEAD { s += f.z[LOOKAHEAD + k] }
+    s
+}
 /// A sliding minimum of the needed gain, then a moving average as long: reaches every peak in time, exactly and smoothly.
 fn Fx.limit(mut f: Fx, mut l: [f32], mut r: [f32], ceiling: f32, release: f32) {
     let kr = glide(release)
+    if f.steady(l, r, ceiling, kr) {
+        let g = std.f32.min(f.gain / LOOKAHEAD.to_f32(), 1.0)
+        for i in 0..l.len() {
+            let (a, b) = (l[i], r[i])
+            l[i] = (f.x[f.at] * g).clamp(-ceiling, ceiling)
+            r[i] = (f.y[f.at] * g).clamp(-ceiling, ceiling)
+            f.x[f.at] = a
+            f.y[f.at] = b
+            f.at = if f.at + 1 == LOOKAHEAD { 0 } else { f.at + 1 }
+        }
+        f.glide = 0.0
+    } else { f.limit_each(mut l, mut r, ceiling, kr) }
+}
+/// The long way of `limit`, a sample at a time.
+fn Fx.limit_each(mut f: Fx, mut l: [f32], mut r: [f32], ceiling: f32, kr: f32) {
     for i in 0..l.len() {
         let p = std.f32.max(l[i].abs(), r[i].abs())
         let need: f32 = if p > ceiling { ceiling / p } else { 1.0 }
@@ -198,15 +235,10 @@ fn Fx.limit(mut f: Fx, mut l: [f32], mut r: [f32], ceiling: f32, release: f32) {
             }
             if f.glide_mix == 1.0 { f.glide = 0.0 }
         }
-        let m = f.glide_mix
-        f.env = if m < f.env { m } else { f.env + (m - f.env) * kr }
-        if f.env > 0.99999 { f.env = 1.0 }
+        f.env = f.recover(f.glide_mix, kr)
         f.z[LOOKAHEAD + at] = f.env
         // The average is kept as a running sum, redone once a turn so rounding never builds up.
-        if at == 0 {
-            f.gain = 0.0
-            for k in 0..LOOKAHEAD { f.gain += f.z[LOOKAHEAD + k] }
-        } else { f.gain += f.env - f.phase }
+        if at == 0 { f.gain = f.sum() } else { f.gain += f.env - f.phase }
         let next = if at + 1 == LOOKAHEAD { 0u64 } else { at + 1 }
         f.phase = f.z[LOOKAHEAD + next]
         let g = std.f32.min(f.gain / LOOKAHEAD.to_f32(), 1.0)
@@ -510,6 +542,20 @@ test "the limiter never lets a sample over" {
         for x in l { top = std.f32.max(top, x.abs()) }
     }
     assert top <= db(-1.0) + 1.0e-6 && top > 0.8
+}
+test "the short way through the limiter gives the bits of the long one" {
+    let release: f32 = 0.02
+    let (a, b, g, short) = (Fx.new(.Limiter { release }), Fx.new(.Limiter { release }), Rng.new(5), 0u32)
+    for n in 0..4000u64 {
+        let l: Vec<f32> = [g.both() * (if n % 1300 == 5 { 4.0f32 } else { 0.5f32 }) for _ in 0..BLOCK]
+        let r = [x * 0.7 for x in l]
+        if a.steady(l, r, db(-1.0), glide(release)) { short += 1 }
+        let (p, q) = (l.clone(), r.clone())
+        a.run(mut l, mut r)
+        b.limit_each(mut p, mut q, db(-1.0), glide(release))
+        assert l == p && r == q
+    }
+    assert short > 1000
 }
 test "an impulse leaves the limiter at the ceiling, 1.5 ms late" {
     let o = impulse_through(.Limiter {}, 1280)
