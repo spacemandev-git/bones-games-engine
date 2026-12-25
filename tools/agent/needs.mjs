@@ -37,6 +37,18 @@ export const STARTERS = {
   world: { is: 'a world on a server that hundreds share: pull up stones together', player: '`kit.Actor`s; the server says where everybody is (rules.blood, server.blood)', camera: '`KitDesc.camera`; `Game.place` says where one stands', place: LEVEL,
     words: 'mmo*20, mmorpg*20, massively*20, hundreds of players*20, hundreds of people*18, hundreds..players*20, thousands of players*20, thousands..players*20, thousands of people*18, everyone..same world*14, everybody..same world*14, one..world for everyone*14, shared world*16, persistent*12, always online*12, metaverse*12, on a server*8' }
 }
+/// Where things are in the empty game of a kind (`bones new --empty`), as far as it is another place than in the whole starter.
+export const EMPTY = {
+  first: { player: '`kit.Hero.new(mut k, mut l.world, anim.HumanDesc {}, at, yaw)` with `h.hidden = true`, moved in `Game.step`' },
+  tiles: { player: 'a place on the map, `Game.at`, moved in `Game.step`; for jumps `sprite.Walker`' },
+  blocks: { player: '`kit.Hero` as in every walking game; dig and build are in `Game.hands`', place: 'the words in `LAND` and `THINGS` and the number in `SEED`, at the top of NAME.blood' },
+  race: { player: '`kit.Ride.new(mut k, vehicle.rally_car(), paint, at, heading)`, driven in `Game.step`', place: LEVEL },
+  boat: { player: '`vehicle.Boat.new(vehicle.speedboat())` and its `vehicle.Body`, steered in `Game.step`; `sailboat()` and `trawler()` too', place: LEVEL },
+  flight: { player: '`vehicle.Plane.new(vehicle.trainer_plane())` and its `vehicle.Body`, flown in `Game.step`', place: LEVEL },
+  coop: { player: 'a `Body` for each; the rules in rules.blood move them on both machines (`Round.tick`)', camera: '`k.view` in `frame`, above one’s own figure' },
+  party: { player: 'a `Body` for each; the rules in rules.blood move them on every machine (`Round.tick`), up to eight', camera: '`k.view` in `frame`, above one’s own figure' },
+  world: { player: 'a `Body` for each; the server says where everybody is (`Land.step` in rules.blood, server.blood)', camera: '`k.view` in `frame`, above one’s own figure' }
+}
 /// Which starters stand a figure in a kit.Level, which have a wide country instead, and so on: a need may have another text for each.
 export const FACE = { tiles: 'flat', blocks: 'cells', race: 'open', boat: 'open', flight: 'open' }
 
