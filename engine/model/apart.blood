@@ -1,0 +1,216 @@
+namespace model
+
+// What `Bake.apart` needs: names, pivots and frames as another program should find them.
+
+/// A name for every part and, last, for the model itself: its own, with a number behind it only where two would be the same. Bones keep theirs.
+/// Empty for a part of which nothing is left and on which nothing rides.
+fn Kit.names(k: Kit) -> Vec<str> {
+    let live = [p.body.faces() > 0 || p.moves for p in k.parts]
+    for i in 0..k.parts.len() {
+        let j = k.parts.len() - 1 - i
+        if live[j] && k.parts[j].parent >= 0 { live[k.parts[j].parent.to_u64()] = true }
+    }
+    // No number may take a name that a later part has from the recipe.
+    let (said, used): (Set<str>, Set<str>) = (Set.new(), Set.new())
+    for q in k.bones { let _ = used.insert(q.name.clone()) }
+    for i in 0..k.parts.len() { if live[i] { let _ = said.insert(k.parts[i].name.clone()) } }
+    let last: Map<str, u64> = Map.new()
+    let o: Vec<str> = []
+    for i in 0..=k.parts.len() {
+        if i < k.parts.len() && !live[i] {
+            o.push("")
+            continue
+        }
+        let name = if i < k.parts.len() { k.parts[i].name.clone() } else if k.name.is_empty() { "model" } else { k.name.clone() }
+        let own = name.clone()
+        let n = last.lookup(name) ?? 1
+        while used.contains(own) || (n > 1 || i == k.parts.len()) && said.contains(own) {
+            n += 1
+            own = "${name}_${n}"
+        }
+        last.insert(name, n)
+        let _ = used.insert(own.clone())
+        o.push(own)
+    }
+    o
+}
+/// Where every part turns, in its own frame: at its origin when the recipe says where that is, when a clip turns it there, or when it lies in the part.
+/// Else at the joint of its shape, or in the middle of it: a panel drawn far from its origin turns in place.
+pub fn Kit.pivots(k: Kit) -> Vec<math.Vec3> {
+    let w = k.world()
+    // The box of every part with all that rides on it, in its own frame.
+    let box: Vec<math.Aabb> = []
+    let any = [p.body.faces() > 0 for p in k.parts]
+    for p in k.parts { box.push(p.body.bounds()) }
+    let kids: Vec<Vec<u64>> = [[] for _ in k.parts]
+    for i in 0..k.parts.len() { if k.parts[i].parent >= 0 { kids[k.parts[i].parent.to_u64()].push(i) } }
+    for n in 0..k.parts.len() {
+        let i = k.parts.len() - 1 - n
+        // Only a group is as large as what it holds: a table does not turn about its lamp.
+        if k.parts[i].body.faces() > 0 || k.parts[i].fixed || k.parts[i].moves { continue }
+        let (lo, hi) = (math.Vec3.splat(std.f32.MAX), math.Vec3.splat(-std.f32.MAX))
+        let back = w[i].inverse()
+        let open = kids[i].clone()
+        while open.len() > 0 {
+            let j = open[open.len() - 1]
+            open.truncate(open.len() - 1)
+            for q in kids[j] { open.push(q) }
+            for p in k.parts[j].body.p {
+                let v = back.transform_point3(w[j].transform_point3(p))
+                lo = lo.min(v)
+                hi = hi.max(v)
+                any[i] = true
+            }
+        }
+        box[i] = math.Aabb { min: lo, max: hi }
+    }
+    let o: Vec<math.Vec3> = []
+    for i in 0..k.parts.len() {
+        let p = k.parts[i]
+        let turn = math.Vec3.ZERO
+        if !p.fixed && !p.moves && !p.skinned && any[i] {
+            let rim = box[i].max.sub(box[i].min).length() * 0.01
+            if p.joint is .Some(j) && holds(box[i], j, rim) { turn = j } else if !holds(box[i], math.Vec3.ZERO, rim) { turn = box[i].min.add(box[i].max).scale(0.5) }
+        }
+        o.push(turn)
+    }
+    o
+}
+fn holds(b: math.Aabb, p: math.Vec3, rim: f32) -> bool {
+    p.x >= b.min.x - rim && p.y >= b.min.y - rim && p.z >= b.min.z - rim && p.x <= b.max.x + rim && p.y <= b.max.y + rim && p.z <= b.max.z + rim
+}
+/// A frame without the dust of rounding: 0.42 and not 0.41999998. It moves nothing by more than a millionth of the model's size.
+fn dusted(t: math.Transform, size: f32) -> math.Transform {
+    let steps = std.f64.pow(10.0, 6.0 - fmax(size, 0.000001).log10().floor().to_f64())
+    let q = t.translation
+    math.Transform.from_cols(whole(t.x_axis), whole(t.y_axis), whole(t.z_axis), v3(grid(q.x, steps), grid(q.y, steps), grid(q.z, steps)))
+}
+fn grid(f: f32, steps: f64) -> f32 { ((f.to_f64() * steps).round() / steps).to_f32() + 0.0 }
+fn whole(v: math.Vec3) -> math.Vec3 { v3(round_near(v.x), round_near(v.y), round_near(v.z)) }
+fn round_near(f: f32) -> f32 { if (f - f.round()).abs() < 0.0000005 { f.round() + 0.0 } else { f } }
+/// `paint/red` as `paint_red`, `oak` as it is.
+fn label_of(name: str) -> str { name.replace("/#", "_").replace("#", "_").replace("/", "_").replace("+", "_") }
+/// What the materials are called: as the recipe names the finish, and where several share one, by what they have in common.
+fn Shared.called(s: Shared) -> Vec<str> {
+    let used: Set<str> = Set.new()
+    let o: Vec<str> = []
+    for all in s.names {
+        let name = label_of(all[0])
+        if all.len() > 1 {
+            let first = all[0].split("/")[0].clone()
+            name = if all.all({ q => q.split("/")[0] == first }) { label_of(first) } else { std.text.join([label_of(q.split("/")[0]) for q in all[0..2]], "_") }
+        }
+        let (own, n) = (name.clone(), 1u64)
+        while used.contains(own) {
+            n += 1
+            own = "${name}_${n}"
+        }
+        let _ = used.insert(own.clone())
+        o.push(own)
+    }
+    o
+}
+
+/// `lods` for a model that was baked `apart`. All parts of one material thin out together, so that what shows least goes first, whichever part it is of. A
+/// part of which a level leaves nothing keeps its node there.
+pub fn lods_apart(m: geo.Model, ratios: [f32]) -> Vec<geo.Model> {
+    let w: Vec<math.Transform> = []
+    for n in m.nodes { w.push(if n.parent < 0 { n.local } else { w[n.parent.to_u64()].mul(n.local) }) }
+    let at: Vec<math.Transform> = Vec.filled(m.meshes.len(), math.Transform.IDENTITY)
+    for i in 0..m.nodes.len() { if m.nodes[i].mesh >= 0 && m.meshes[m.nodes[i].mesh.to_u64()].joints.len() == 0 { at[m.nodes[i].mesh.to_u64()] = w[i] } }
+    // One mesh for each material, in the space of the model. The name of a piece is the number of its mesh.
+    let whole: Vec<geo.Mesh> = []
+    let of: Vec<(u32, bool)> = []
+    for i in 0..m.meshes.len() {
+        let g = m.meshes[i]
+        let k: u64 = 0
+        while k < of.len() && (of[k].0 != g.material || of[k].1 != (g.joints.len() > 0)) { k += 1 }
+        if k == of.len() {
+            of.push((g.material, g.joints.len() > 0))
+            whole.push(geo.Mesh { material: g.material })
+        }
+        let base = whole[k].vertex_count().to_u32()
+        whole[k].pieces.push(geo.Piece { name: "$i", from: whole[k].triangle_count().to_u32(), keep: if g.pieces.len() > 0 { g.pieces[0].keep } else { 0.0 } })
+        for v in 0..g.vertex_count() {
+            let (p, n) = (at[i].transform_point3(g.at(v)), at[i].transform_vector3(g.normal_at(v)))
+            let _ = whole[k].add(p, n, g.uv[v * 2], g.uv[v * 2 + 1])
+        }
+        for x in g.color { whole[k].color.push(x) }
+        for x in g.joints { whole[k].joints.push(x) }
+        for x in g.weights { whole[k].weights.push(x) }
+        for x in g.held { whole[k].held.push(x + base) }
+        for x in g.idx { whole[k].idx.push(x + base) }
+    }
+    let size: f32 = 0.0
+    for g in whole {
+        let b = g.bounds()
+        size = fmax(size, b.max.sub(b.min).length())
+    }
+    let out: Vec<geo.Model> = []
+    for r in ratios {
+        if r >= 1.0 {
+            out.push(m.clone())
+            continue
+        }
+        let few = [geo.Mesh { name: g.name.clone(), material: g.material } for g in m.meshes]
+        for g in whole {
+            let q = reduce_mesh(g, r, size * 0.004 / fmax(r, 0.01))
+            for k in 0..q.pieces.len() {
+                let i = std.num.parse_u64(q.pieces[k].name) ?? 0
+                let end = if k + 1 < q.pieces.len() { q.pieces[k + 1].from.to_u64() } else { q.triangle_count() }
+                // What lost nothing is the same, to the bit, and so takes no more room in a file.
+                if end - q.pieces[k].from.to_u64() == m.meshes[i].triangle_count() {
+                    few[i] = m.meshes[i].clone()
+                    continue
+                }
+                few[i] = part_of(q, q.pieces[k].from.to_u64() * 3, end * 3, at[i].inverse(), few[i].name)
+                few[i].pieces.push(geo.Piece { name: if m.meshes[i].pieces.len() > 0 { m.meshes[i].pieces[0].name.clone() } else { few[i].name.clone() }, from: 0, keep: q.pieces[k].keep })
+            }
+        }
+        out.push(refilled(m, few))
+    }
+    out
+}
+/// Corners `from` to `to` of a mesh as a mesh of its own, moved by `back`.
+fn part_of(g: geo.Mesh, from: u64, to: u64, back: math.Transform, name: str) -> geo.Mesh {
+    let o = geo.Mesh { name: name.clone(), material: g.material }
+    let made = Keys.new(to - from)
+    for c in from..to {
+        let i = g.idx[c].to_u64()
+        let e = made.entry(i, o.vertex_count().to_u32())
+        if e.to_u64() == o.vertex_count() {
+            let _ = o.add(back.transform_point3(g.at(i)), back.transform_vector3(g.normal_at(i)), g.uv[i * 2], g.uv[i * 2 + 1])
+            for k in 0..4u64 { o.color.push(g.color[i * 4 + k]) }
+            if g.joints.len() > 0 { for k in 0..4u64 {
+                o.joints.push(g.joints[i * 4 + k])
+                o.weights.push(g.weights[i * 4 + k])
+            } }
+        }
+        o.idx.push(e)
+    }
+    o
+}
+/// The model with other meshes in place of its own, without those that are empty. The nodes that only show one more mesh of a part stand last.
+fn refilled(m: geo.Model, few: [geo.Mesh]) -> geo.Model {
+    let o = m.clone()
+    let shown: Vec<Vec<u64>> = [[] for _ in m.nodes]
+    let base = m.nodes.len()
+    for i in 0..m.nodes.len() { if m.nodes[i].mesh >= 0 {
+        let up = m.nodes[i].parent
+        let own = m.nodes[i].mesh.to_u64()
+        let more = up >= 0 && m.nodes[i].name.starts_with("${m.nodes[up.to_u64()].name} part ") && m.nodes[up.to_u64()].mesh >= 0 && few[m.nodes[up.to_u64()].mesh.to_u64()].name == few[own].name
+        if more { base = std.num.min(base, i) }
+        if few[own].idx.len() > 0 { shown[if more { up.to_u64() } else { i }].push(own) }
+    } }
+    o.nodes.truncate(base)
+    o.meshes = []
+    for i in 0..base {
+        o.nodes[i].mesh = -1
+        for k in 0..shown[i].len() {
+            let at = o.meshes.len().to_i32()
+            if k == 0 { o.nodes[i].mesh = at } else { o.nodes.push(geo.Node { name: "${o.nodes[i].name} part ${k + 1}", parent: i.to_i32(), local: math.Transform.IDENTITY, mesh: at }) }
+            o.meshes.push(few[shown[i][k]].clone())
+        }
+    }
+    o
+}

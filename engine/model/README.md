@@ -32,7 +32,10 @@ up on each side. A recipe names its pictures by paths from its own folder, and w
 inside the project and behind no links, or `model.collect` with a reader of your own. `build_text` alone says which picture it misses.
 The borders of a print stay where they are in `lods`, so a model with prints keeps a few more triangles there.
 
-`model.guide(topic)` teaches the language: recipes shapes changes place materials prints blobs rig drawing quality example variants ink.
+`model.guide(topic)` teaches the language: recipes shapes changes place materials prints blobs rig drawing quality example variants ink export.
+**Parts by their names**: `Kit.finish(Bake { apart: true })` makes every part and group a node of its own, with its name, its place in the tree and its pivot, and names the
+materials in `geo.Model.material_names`. `bones model export` writes files that way, `--list` prints them, `guide export` tells what is called how. `model.lods_apart` thins
+such a model out. Without `apart`, parts that no clip moves become one mesh for each material: fewer draws, and what games get from a recipe.
 One recipe in many versions: `bones model view RECIPE --variants LIST --save SHEET.png` packs a picture of each into one static
 sheet, `export … --save FOLDER` writes a .glb file of each, `check` says which are sound. Each shape is built and shaded once, however
 many colours and views (`--view "35 11; map=35 54"`) there are of it, and the bytes are the same with any number of threads.

@@ -12,7 +12,7 @@ const KEPT = 'engine/kept/kept.blood', KEPT_LINE = /^(pub const ENGINE: str = ")
 // In the order in which the next version gets them: what asks something of people first.
 const KINDS = ['Changed', 'Removed', 'Added', 'Faster', 'Fixed', 'Security', 'Known limits']
 // Changes to these reach nobody who makes a game, so they need no entry.
-const QUIET = [LOG, DIR, 'package.json', 'package-lock.json', 'AGENTS.md', 'CONTRIBUTING.md', '.github', 'site', 'tools/test', 'tools/release.mjs', 'tools/blood-version.mjs']
+const QUIET = [LOG, DIR, 'package.json', 'package-lock.json', 'AGENTS.md', 'CLAUDE.md', 'docs/ENGINE.md', 'CONTRIBUTING.md', '.github', 'site', 'tools/test', 'tools/release.mjs', 'tools/blood-version.mjs']
 const git = (...a) => execFileSync('git', a, { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'pipe'] }).trim(), read = f => readFileSync(join(root, f), 'utf8'), version = () => JSON.parse(read('package.json')).version
 const fail = (...t) => { console.error(t.join('\n')); process.exit(1) }
 

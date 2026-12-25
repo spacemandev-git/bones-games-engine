@@ -23,20 +23,22 @@ fn model_thumb(a: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, s
     say("size ${kit_number(d.x)} ${kit_number(d.y)} ${kit_number(d.z)} triangles $n parts ${k.parts.len()}")
     0
 }
-/// `model export RECIPE OUT.glb "name=value …" "1,0.4,0.15" ATLAS PICTURE.png [--light] [--choice=FILE]`: writes a model file, reads it back and says
-/// what changed on the way. Recipes face -Z and glTF files +Z, so the model is turned half round. `--light`: as a level would make it, in few bytes.
+/// `model export RECIPE OUT.glb "name=value …" "1,0.4,0.15" ATLAS PICTURE.png [--light] [--joined] [--list] [--choice=FILE]`: writes a model file, reads it back and says
+/// what changed on the way. An empty OUT.glb writes nothing. `--list`: what the file holds, by node. `--joined`: parts that do not move in one mesh for each
+/// material, as `--light` has it too, instead of a node for each. Recipes face -Z and glTF files +Z, so the model is turned half round. `--light`: as a level would make it, in few bytes.
 fn models(given: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.tasks.Tasks } {
     let a = given.to_vec()
     if a[1] == "thumb" { return model_thumb(a) }
     if a[1] == "variants" { return variant_sheet(a) }
     if a[1] == "exports" { return variant_files(a) }
     if a[1] == "checks" { return variant_checks(a) }
+    if a[1] == "nodes" { return model_nodes(a[2], a.len() > 3) }
     let text = read(a[2])
     if a[1] != "export" || text.is_empty() {
         say("cannot read ${a[2]}")
         return 1
     }
-    let light = light_in(mut a)
+    let (light, joined, list) = (taken(mut a, "--light"), taken(mut a, "--joined"), taken(mut a, "--list"))
     let choice = style.Choice {}
     if a.len() > 8 { choice = style.gather(read(a[8].replace("--choice=", ""))) catch { style.Bad { text } => {
         say(text)
@@ -46,19 +48,28 @@ fn models(given: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, st
         say(text)
         return 1
     } }
-    let f = file_of(k.finish(if light { kit.BAKE } else { model.Bake {} }), a[5], a[6], k.art, light)
+    let f = file_of(k.finish(if light { kit.BAKE } else { model.Bake { apart: !joined } }), a[5], a[6], k.art, light, !light && !joined)
     if k.art is .Some(q) { say(style_said(q, .File)) }
     if !f.text.is_empty() { say(f.text) }
     if f.bytes.len() == 0 { return 1 }
-    save(a[3], f.bytes)
+    if !a[3].is_empty() { save(a[3], f.bytes) }
+    if list { say(gltf.outline(f.bytes, []) catch { e => e.message }) }
     if !f.good && f.back.len() == 0 { return 1 }
     if !a[7].is_empty() { save(a[7], model.png(side_by_side(f.model, f.back))) }
     if f.good { 0 } else { 1 }
 }
-/// Takes `--light` out of the words.
-fn light_in(mut a: Vec<str>) -> bool {
+/// `model nodes FILE.glb [all]`: what a file holds, by node.
+fn model_nodes(path: str, all: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    say(gltf.outline(std.sys.Fs.read(path) ?? [], [], if all { 100_000 } else { 60 }) catch { e => {
+        say("$path: ${e.message}")
+        return 1
+    } })
+    0
+}
+/// Takes `word` out of the words, and says whether it was there.
+fn taken(mut a: Vec<str>, word: str) -> bool {
     let n = a.len()
-    a = [w.clone() for w in a if w != "--light"]
+    a = [w.clone() for w in a if w != word]
     a.len() < n
 }
 /// The style and what this kind of result holds of it, then what may be hard to read.
@@ -69,21 +80,24 @@ fn style_said(a: style.Art, u: style.Use) -> str {
 }
 /// A model as a .glb file, what was read back from it, and what there is to say about both. Without bytes it could not be written.
 struct Filed { bytes: Vec<u8> = [], text: str = "", good: bool = false, model: geo.Model, back: Vec<geo.Model> = [] }
-/// `ratios`: the share of triangles of each level, `atlas`: the side of one texture for all; both may be empty. `told`: the style, which the file then names.
-fn file_of(move m: geo.Model, ratios: str, atlas: str, told: Option<style.Art>, light: bool = false) -> Filed needs { std.tasks.Tasks } {
+/// `apart`: it was baked so. `ratios`: the share of triangles of each level, `atlas`: the side of one texture for all; both may be empty. `told`: the style, which the file then names.
+fn file_of(move m: geo.Model, ratios: str, atlas: str, told: Option<style.Art>, light: bool = false, apart: bool = false) -> Filed needs { std.tasks.Tasks } {
     let side = number(atlas, 0.0).to_u32()
     let shares = [number(r.trim(), 1.0) for r in ratios.split(",") if !r.trim().is_empty()]
-    let few: Vec<geo.Model> = if shares.is_empty() { Vec.filled(1, m.clone()) } else { model.lods(m, shares) }
+    // Before it is thinned out: all levels then share their materials and pictures. An atlas has a picture for each level, and its own colours.
+    let made = m.clone()
+    if side == 0 { within_white(mut made) }
+    let few: Vec<geo.Model> = if shares.is_empty() { [made] } else if apart { model.lods_apart(made, shares) } else { model.lods(made, shares) }
     let sent: Vec<geo.Model> = []
     for i in 0..few.len() {
         let t = few[i].clone()
         // Each level is unwrapped after it was thinned out: a coarser one needs, and gets, a smaller texture.
         if side > 0 { t = model.atlas(t, std.num.max(std.num.clamp(side, 64, 4096) >> i.to_u32(), 64)) }
-        within_white(mut t)
+        if side > 0 { within_white(mut t) } else { gltf.prune(mut t) }
         gltf.turn(mut t)
         sent.push(t)
     }
-    let bytes = try { if sent.len() == 1 { gltf.write(sent[0], light)? } else { gltf.write_lods(sent, light)? } } catch { e => return Filed { text: "cannot be written: ${e.message}", model: m } }
+    let bytes = try { if sent.len() == 1 { gltf.write(sent[0], light, true)? } else { gltf.write_lods(sent, light, true)? } } catch { e => return Filed { text: "cannot be written: ${e.message}", model: m } }
     if told is .Some(q) { bytes = gltf.noted(bytes, "style", q.json(.File)) }
     let text: Vec<str> = []
     let found = gltf.report(gltf.check(bytes, []))
@@ -109,25 +123,47 @@ fn file_of(move m: geo.Model, ratios: str, atlas: str, told: Option<style.Art>, 
 }
 
 /// Files keep no colour brighter than white. Bright vertex colours move into the material, and what is too much there
-/// into its texture, so that the product stays the same.
+/// into its texture, so that the product stays the same. Materials with the same texture share the brighter one.
 fn within_white(mut m: geo.Model) {
+    gltf.prune(mut m)
+    let peak: Vec<f32> = []
     for i in 0..m.materials.len() {
-        let v: f32 = 1.0
-        for g in m.meshes { if g.material.to_u64() == i { for x in g.color { v = std.f32.max(v, x) } } }
-        for g in 0..m.meshes.len() { if v > 1.0 && m.meshes[g].material.to_u64() == i { for x in 0..m.meshes[g].color.len() { if x % 4 != 3 { m.meshes[g].color[x] = m.meshes[g].color[x] / v } } } }
-        let c = m.materials[i].albedo.scale(v)
-        let peak = std.f32.max(c.x, std.f32.max(c.y, c.z))
-        if peak > 1.0 {
-            c = c.scale(1.0 / peak)
-            if m.materials[i].albedo_tex >= 0 {
-                let t = m.textures[m.materials[i].albedo_tex.to_u64()].clone()
-                let k = std.f32.pow(peak, 1.0 / 2.2)
-                for x in 0..t.pixels.len() { if x % 4 != 3 { t.pixels[x] = std.f32.min((t.pixels[x].to_f32() * k).round(), 255.0).to_u8() } }
-                m.materials[i].albedo_tex = m.textures.len().to_i32()
-                m.textures.push(t)
-            }
-        }
+        // Each channel for itself: a cream belly on a brown body needs much more blue, but no more red.
+        let v = [1.0f32, 1.0, 1.0]
+        for g in m.meshes { if g.material.to_u64() == i { for x in 0..g.color.len() { if x % 4 != 3 { v[x % 4] = std.f32.max(v[x % 4], g.color[x]) } } } }
+        if v[0] * v[1] * v[2] > 1.0 { for g in 0..m.meshes.len() { if m.meshes[g].material.to_u64() == i { for x in 0..m.meshes[g].color.len() { if x % 4 != 3 { m.meshes[g].color[x] = m.meshes[g].color[x] / v[x % 4] } } } } }
+        let c = m.materials[i].albedo
+        m.materials[i].albedo = math.Vec3.new(c.x * v[0], c.y * v[1], c.z * v[2])
+        peak.push(std.f32.max(c.x * v[0], std.f32.max(c.y * v[1], c.z * v[2])))
+    }
+    // Materials share one brighter picture as far as it has room below white; what needs more has its own, so that nobody else loses by it.
+    let sources = m.textures.len()
+    for t in 0..sources {
+        let top: u8 = 1
+        for x in 0..m.textures[t].pixels.len() { if x % 4 != 3 && m.textures[t].pixels[x] > top { top = m.textures[t].pixels[x] } }
+        let room = std.f32.pow(255.0 / top.to_f32(), 2.2)
+        let shared: f32 = 1.0
+        for i in 0..peak.len() { if m.materials[i].albedo_tex == t.to_i32() && peak[i] <= room { shared = std.f32.max(shared, peak[i]) } }
+        for i in 0..peak.len() { if m.materials[i].albedo_tex == t.to_i32() && peak[i] <= room { peak[i] = shared } }
+    }
+    let made: Vec<(i32, f32, i32)> = []
+    for i in 0..peak.len() {
+        if peak[i] <= 1.0 { continue }
+        let c = m.materials[i].albedo.scale(1.0 / peak[i])
         m.materials[i].albedo = c
+        let at = m.materials[i].albedo_tex
+        if at < 0 { continue }
+        let copy: i32 = -1
+        for k in made { if k.0 == at && k.1 == peak[i] { copy = k.2 } }
+        if copy < 0 {
+            let t = m.textures[at.to_u64()].clone()
+            let k = std.f32.pow(peak[i], 1.0 / 2.2)
+            for x in 0..t.pixels.len() { if x % 4 != 3 { t.pixels[x] = std.f32.min((t.pixels[x].to_f32() * k).round(), 255.0).to_u8() } }
+            copy = m.textures.len().to_i32()
+            m.textures.push(t)
+            made.push((at, peak[i], copy))
+        }
+        m.materials[i].albedo_tex = copy
     }
     gltf.prune(mut m)
 }
@@ -144,8 +180,8 @@ fn differs(a: geo.Model, b: geo.Model, light: bool = false) -> str {
     for i in 0..a.meshes.len() {
         let p = a.meshes[i]
         let q = b.meshes[i]
-        if p.name != q.name || p.material != q.material { return "mesh ${p.name}: name or material" }
-        if p.idx.view_of() != q.idx.view_of() || p.pos.view_of() != q.pos.view_of() || !alike(p.uv, q.uv, if light { 0.00001 } else { 0.0 }) { return "mesh ${p.name}: triangles or texture coordinates" }
+        if p.name != q.name || p.material != q.material || a.material_name(p.material.to_u64()) != b.material_name(q.material.to_u64()) { return "mesh ${p.name}: name or material" }
+        if p.idx.view_of() != q.idx.view_of() || p.pos.view_of() != q.pos.view_of() || !alike(p.uv, q.uv, 0.00001) { return "mesh ${p.name}: triangles or texture coordinates" }
         if !alike(p.nrm, q.nrm, if light { 0.01 } else { 0.001 }) { return "mesh ${p.name}: normals" }
         if !alike(p.color, q.color, if light { 0.0021 } else { 0.0001 }) { return "mesh ${p.name}: vertex colours" }
         if !alike(p.weights, q.weights, 0.001) { return "mesh ${p.name}: skin weights" }
