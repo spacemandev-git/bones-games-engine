@@ -11,3 +11,5 @@ void bones_plat_card(int32_t (*open)(uint32_t kind, void *display, void *window,
 void bones_plat_rest(uint32_t us);
 // Tells a tool that waits for the link how far the start has come.
 void bones_link_start(uint32_t pipelines, int drawn);
+// Says that something was made that takes time, such as a pipeline. `bones_plat_built` tells it on, once; reading a file counts too.
+void bones_plat_making(void);
