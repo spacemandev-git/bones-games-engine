@@ -16,7 +16,7 @@ if held.wheels() { … } else { app.log("level: $name: ${held.missing("cars")}")
 | `wheels` | `vehicle` | 78 | `vehicle` |
 | `people`, `painted` | townspeople in levels; `look painted` of `cast` | 85, 189 | `npc`; `painted`, or one of its three people |
 | `models` | `gltf`: glTF, FBX, OBJ, STL, PLY | 644 | a name that ends like one |
-| `images`, `sounds` | PNG, JPEG, WebP as decals; WAV, QOA, Ogg | 6, 80 | a name that ends like one |
+| `images`, `sounds` | PNG, JPEG, WebP as decals and as prints on models; WAV, QOA, Ogg | 6, 80 | a name that ends like one |
 | `stuffs` | materials and decals from words, `mat` | 62 | `material`, `decal`, `worn`, `.mat` |
 
 Each number is what leaves when that part alone does; all of them together are 3.1 MB, for they share code. The words are in `tools/wasm/held.mjs`; `node tools/wasm/held.mjs --why GAME` shows which file asks for what. How it works, what it brings and what to

@@ -73,7 +73,7 @@ test('recipes share a body with use, and one value names the file', async () => 
   put('list.txt', 'one value=1\nthree value=3 field=#203040\n'); const v = await model(six[0], { do: 'view', variants: dir + 'list.txt', size: '64x64', save: dir + 'list.png' }); assert.ok(!v.bad, v.text); assert.match(v.text, /2 variants, 2 models built/)
   put('parts/crest.txt', 'shape crest\n  plate: bax 1\n'); put('plain.txt', 'use parts/crest.txt\nit: crest\n'); assert.match((await model(dir + 'plain.txt', { do: 'check' })).text, /\nparts\/crest\.txt line 2: there is no shape `bax`/)
   put('out.txt', 'use ../../../../secret.txt\na: box 1\n'); assert.match((await model(dir + 'out.txt', { do: 'check' })).text, /line 1: `use .*leads out of the project/)
-  put('leak.txt', 'use parts/link.txt\na: box 1\n'); const link = join(ROOT, dir, 'parts/link.txt'); if (!existsSync(link)) symlinkSync('/etc/hostname', link); assert.match((await model(dir + 'leak.txt', { do: 'check' })).text, /line 1: there is no file .*link\.txt/)
+  put('leak.txt', 'use parts/link.txt\na: box 1\n'); const link = join(ROOT, dir, 'parts/link.txt'); if (!existsSync(link)) symlinkSync('/etc/hostname', link); assert.match((await model(dir + 'leak.txt', { do: 'check' })).text, /line 1: the file .*goes through the link .*link\.txt/)
   put('keg.txt', 'use barrel\na: barrel\nb: barrel at=(1,0,0)\n'); const keg = await model(dir + 'keg.txt', { do: 'check' }); assert.ok(!keg.bad, keg.text)
 })
 test('a library recipe brings the files it uses into a game', () => {
