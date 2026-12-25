@@ -64,28 +64,58 @@ pub fn Actor.dress(mut b: gfx.Batch, move c: cast.Cast) -> Actor needs { rhi.Hos
 //# People
 /// A character of `cast` ready to draw: "witch", "fox"; `cast.names()` lists them. The same name with the same wishes is made once and
 /// shared, whatever the seed. A name or a part that `cast` does not know is told in the log, and a plain person comes instead.
+/// While the game shows pictures, somebody new comes in the shape for the middle distance, with every joint and measure in place, and gets
+/// the one for close up a moment later: see `Kit.spare`.
 pub fn Kit.actor(mut k: Kit, name: str, looks: cast.Options) -> Actor needs { rhi.Host, plat.Plat } {
     let key = "$name ${looks.height} ${looks.belly} ${std.text.join(looks.without, ",")} ${looks.extra}"
     for c in looks.colours { key = "$key ${c.0} ${c.1.x} ${c.1.y} ${c.1.z}" }
     let seed = looks.seed
     for q in k.casts { if q.0 == key { return Actor.on(q.1, q.2, seed) } }
-    let who = k.make_person(name, looks) catch { cast.Bad { why } => {
+    let (who, job) = k.make_person(name, looks) catch { cast.Bad { why } => {
         app.log("cast: $why")
         return Actor.new(mut k.batch, anim.HumanDesc {})
     } }
+    if job.is_some() { who.models[0] = who.models[1].clone() }
     let models = [k.batch.add(m) for m in who.models]
     for m in models { k.batch.name(m, name, "figure") }
+    if job is .Some(j) { let _ = k.dressing.add(Dressing { job: j, model: models[0] }) }
     // Its triangles and pictures are on the graphics card now, and nobody reads them here again: they are megabytes, and games copy their people.
     who.models.clear()
     k.casts.push((key, who.clone(), models.clone()))
     Actor.on(who, models, seed)
 }
-fn Kit.make_person(mut k: Kit, name: str, looks: cast.Options) -> cast.Cast fails { cast.Bad } {
+/// Somebody whose near model is still being made, and the number that the middle one has in its place.
+struct Dressing { job: cast.Job, model: u32, fault: str = "" }
+/// A character, and what is left to do for its near model when that can wait.
+fn Kit.make_person(mut k: Kit, name: str, looks: cast.Options) -> (cast.Cast, Option<cast.Job>) fails { cast.Bad } {
     let j = cast.from_text(name, cast.recipe(name)?, looks)?
+    // Before the first picture everybody waits anyway, and gets the whole.
+    if k.showing && !k.at_once() && j.far_first() {
+        while !j.sketched() { let _ = j.step()? }
+        let who = j.sketch(mut k.swatches)?
+        return (who, .Some(j))
+    }
     while !j.step()? {}
     // A tool keeps copies of the whole game, which the pictures would make large.
-    if k.agent.on { return j.finish()? }
-    j.finish_with(mut k.swatches)?
+    if k.agent.on { return (j.finish()?, .None) }
+    (j.finish_with(mut k.swatches)?, .None)
+}
+/// Goes on with the near models of people while this frame has time for it. At most one is finished in a frame: it still has to go to the graphics card.
+/// To be called before anything is pushed.
+fn Kit.dress_people(mut k: Kit) needs { rhi.Host, plat.Plat } {
+    let done = k.dressing.turn(mut k.spare, { => plat.Plat.now_ms() }) { _t, mut d =>
+        let ready = d.job.step() catch { cast.Bad { why } => {
+            d.fault = why
+            true
+        } }
+        if ready { par.Go.Done } else { par.Go.On }
+    }
+    let .Some(q) = done else { return }
+    let d = q.1
+    let model = d.model
+    if !d.fault.is_empty() { return app.log("cast: ${d.fault}") }
+    let near = d.job.near(mut k.swatches) catch { cast.Bad { why } => { return app.log("cast: $why") } }
+    k.batch.replace(model, near)
 }
 //#
 fn Actor.on(c: cast.Cast, models: Vec<u32>, seed: u32) -> Actor {
