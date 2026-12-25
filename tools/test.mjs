@@ -35,7 +35,7 @@ const suites = Object.fromEntries(await Promise.all(readdirSync('tools/test/suit
 // What Windows cannot run, and why (docs/WINDOWS.md). There these run only by name, and the last line says that they did not run.
 const UNIX = WIN ? { 'they steer a native game through a Unix socket': ['bare', 'hot-art', 'library', 'make', 'mcp', 'playtest', 'record', 'tiers', 'world'], 'the realm server needs the signals of Unix': ['realm', 'zones'], 'its test is made of fork and signals': ['net'] } : {}, here = s => !Object.values(UNIX).flat().includes(s)
 // The realm server also wants a folder that nobody else can read (`chmod 700`): these tests of its package open one.
-const CLOSED = /^realm\.(a first start makes its folder|a player logs out everywhere|a visitor (comes in over UDP|whose WebSocket breaks)|a world (on its saving thread|with ids of its own)|an account comes in, is still|notes are written beside|somebody turned away is told|the same account twice|what (a world wishes|is saved counts)|when the server stops and begins again)/
+const CLOSED = /^realm\.(a first start makes its folder|a server ends in the middle of a game|a player logs out everywhere|a visitor (comes in over UDP|whose WebSocket breaks)|a world (on its saving thread|with ids of its own)|an account comes in, is still|notes are written beside|somebody turned away is told|the same account twice|what (a world wishes|is saved counts)|when the server stops and begins again)/
 
 if ((flags.import || flags.export) && !co.files) stop('without Git no pass is kept')
 if (flags.import) {
