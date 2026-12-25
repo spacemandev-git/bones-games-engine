@@ -12,11 +12,11 @@ For the merger; not for the release. Nothing found blocks it. SpaceSpark, base 9
 
 ## Mended on this branch
 - `engine/gfx/batch.blood`, `Batch.pick`: a large mesh whose matrix scales after a turn (askew) lost triangles at the edge of the picture, in 3 of 24 views of the new test: the longest column is less than such a matrix stretches.
-- `engine/rhi/weighs.blood`, `reads_scene`, and `engine/gfx/extend.blood`: a shader that names `bones_scene_color` in text above `gfx.PRELUDE` was not seen, so its game lost the late pass and read an empty picture.
+- `engine/rhi/weighs.blood`, `reads_scene`, and `engine/gfx/extend.blood`: a shader that names `bones_scene_color` in text above `gfx.PRELUDE` was not seen, so its game would lose the late pass that makes that picture. Found by reading; the test is on the function that looks through the text, not on a picture.
 
 ## Left as it is
 - `games/start_world/rude_tests.blood:76` of 0.5.0 is refused by Blood 0.0.23 (`mut` on the result of a call). The change log says what to do.
-- `largest_scale` in `engine/gfx/batch.blood` has the same weakness for whole models, as in 0.5.0: an askew one can go a little early at the edge. It also sets the size of surfaces, so it is not for a last stretch.
+- `largest_scale` in `engine/gfx/batch.blood` has the same weakness for whole models, as in 0.5.0: an askew one can go a little early at the edge (by reading, not tried). It also sets the size of surfaces, so it is not for a last stretch.
 - `stamp()` in `tools/agent/build.mjs` does not count `tools/bake.sh` or `tools/wasm/held/*.o`: whoever changes only those builds once by hand.
 
 ## Not done
