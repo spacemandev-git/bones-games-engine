@@ -259,8 +259,10 @@ struct Part {
     /// Room in the buffers for so many vertices and indices, once `remesh` had to make larger ones.
     room: u64 = 0
     room_idx: u64 = 0
-    /// A large mesh whose triangles are sorted into `Batch.heaps`.
+    /// A large mesh whose triangles are sorted into `Batch.heaps`, and its indices in that order. `ib` keeps the maker's order: a copy that is wholly in view
+    /// is drawn with it, for nothing can be left out then, and the order may be one that hides much early. `outline` has the order of the heaps.
     heaped: bool = false
+    heap_ib: rhi.Buffer = rhi.Buffer {}
 }
 /// What a model holds besides its parts: its first material and how many, its first skeleton and how many, its texture layers
 /// (size, whether colour, layer), and the models that are its levels.
@@ -374,7 +376,7 @@ pub fn Batch.new(f: Frame) -> Batch needs { rhi.Host } {
 }
 /// Gives back all GPU memory of a batch: models, textures, instances. For viewers and tools that change what they show.
 pub fn Batch.free(move b: Batch) needs { rhi.Host } {
-    for p in b.parts { for x in [p.vb, p.skin, p.ib, p.outline] { if x.id != 0 { rhi.destroy_buffer(x) } } }
+    for p in b.parts { for x in [p.vb, p.skin, p.ib, p.outline, p.heap_ib] { if x.id != 0 { rhi.destroy_buffer(x) } } }
     for l in b.lots {
         if l.buf.id != 0 { rhi.destroy_buffer(l.buf) }
         if l.group.id != 0 { rhi.destroy_group(l.group) }
@@ -825,17 +827,16 @@ fn Batch.part(mut b: Batch, m: geo.Mesh, mats: [geo.Material], shelves: [u64], b
     // What bends has no fixed place, and what is seen through is drawn whole, in its order.
     let heaped = kind == RIGID && look < 2 && m.triangle_count() >= DRAW_WORTH.to_u64() * 2
     let (sorted, heaps): (Vec<u32>, Vec<geo.Heap>) = if heaped { m.heaps(DRAW_WORTH.to_u64()) } else { ([], []) }
-    let idx: [u32] = if heaped { sorted } else { m.idx }
-    let ib = index_buffer(idx, short)
+    let ib = index_buffer(m.idx, short)
     let living = k.paint is .Off && (k.skin != 0.0 || k.strands > 0.0)
     b.prepare(look, kind, living)
     let paint = look == 0 && !(k.paint is .Off)
     if paint { b.prepare_paint(kind) }
     let morph = if kind == BENT { b.keep_morphs(m) } else { NONE }
-    let outline = if look == 0 && k.casts && kind != BENT { if outline_of(idx, v, joints) is .Some(o) { index_buffer(o, short) } else { rhi.Buffer {} } } else { rhi.Buffer {} }
+    let outline = if look == 0 && k.casts && kind != BENT { if outline_of(if heaped { sorted } else { m.idx }, v, joints) is .Some(o) { index_buffer(o, short) } else { rhi.Buffer {} } } else { rhi.Buffer {} }
     let scale = largest_scale(local)
     let glass = if n == 0 { 0 } else if k.alpha is .Blend { half2(0.03 * scale * std.f32.min(box.max.x - box.min.x, std.f32.min(box.max.y - box.min.y, box.max.z - box.min.z)) + 0.0001, 0.0) } else { glass_bits(box.max.sub(box.min).scale(scale)) }
-    let id = b.keep_part(Part { vb: rhi.buffer_u32(v, rhi.BUF_VERTEX), words: v.len(), skin, ib, outline, count: m.idx.len().to_u32(), short, look, casts: k.casts, material: base + which.to_u32(), shelf: shelves[which], local, centre, radius, glass, vertices: n.to_u32(), stamp: b.changed + 1, kind, morph, lit: k.emissive_tex < 0 && std.num.max(k.emissive.x, std.num.max(k.emissive.y, k.emissive.z)) >= 0.5, paint, ink: paint && k.contour > 0.0, living, heaped })
+    let id = b.keep_part(Part { vb: rhi.buffer_u32(v, rhi.BUF_VERTEX), words: v.len(), skin, ib, outline, count: m.idx.len().to_u32(), short, look, casts: k.casts, material: base + which.to_u32(), shelf: shelves[which], local, centre, radius, glass, vertices: n.to_u32(), heaped, heap_ib: if heaped { index_buffer(sorted, short) } else { rhi.Buffer {} }, stamp: b.changed + 1, kind, morph, lit: k.emissive_tex < 0 && std.num.max(k.emissive.x, std.num.max(k.emissive.y, k.emissive.z)) >= 0.5, paint, ink: paint && k.contour > 0.0, living })
     if heaped {
         while b.heaps.len() <= id.to_u64() { b.heaps.push([]) }
         b.heaps[id.to_u64()] = heaps
@@ -847,8 +848,10 @@ fn Batch.drop_outline(mut b: Batch, part: u64) needs { rhi.Host } {
     if b.parts[part].outline.id != 0 { rhi.destroy_buffer(b.parts[part].outline) }
     b.parts[part].outline = rhi.Buffer {}
 }
-/// From now on this part is drawn whole or not at all. Its triangles may stay in their order.
-fn Batch.drop_heaps(mut b: Batch, part: u64) {
+/// From now on this part is drawn whole or not at all.
+fn Batch.drop_heaps(mut b: Batch, part: u64) needs { rhi.Host } {
+    if b.parts[part].heap_ib.id != 0 { rhi.destroy_buffer(b.parts[part].heap_ib) }
+    b.parts[part].heap_ib = rhi.Buffer {}
     b.parts[part].heaped = false
     if part < b.heaps.len() { b.heaps[part] = [] }
 }
@@ -1356,11 +1359,11 @@ fn Batch.bind(b: Batch, mut c: rhi.Cmd, p: Part, outline: bool) {
     if p.vb.id == 0 { return }
     c.vertices(0, p.vb, 0)
     if p.skin.id != 0 { c.vertices(1, p.skin, 0) }
-    let ib = if outline { p.outline } else { p.ib }
-    if p.short { c.indices_u16(ib) } else { c.indices(ib) }
+    p.indices(mut c, if outline { p.outline } else { p.ib })
 }
-/// What the pass being recorded has bound.
-struct Pen { pipe: u32 = 0, lot: u32 = NONE, part: u32 = NONE, casting: bool = false, from: u32 = 0, to: u32 = 0 }
+fn Part.indices(p: Part, mut c: rhi.Cmd, ib: rhi.Buffer) { if p.short { c.indices_u16(ib) } else { c.indices(ib) } }
+/// What the pass being recorded has bound. `picks` asks for the indices sorted into heaps, `sorted` tells that they are bound.
+struct Pen { pipe: u32 = 0, lot: u32 = NONE, part: u32 = NONE, casting: bool = false, from: u32 = 0, to: u32 = 0, picks: bool = false, sorted: bool = false }
 /// Draws what `span` has gathered: copies of one part, in slots that follow each other.
 fn Batch.flush(b: Batch, mut c: rhi.Cmd, mut pen: Pen, lot: u64, part: u32, pipe: rhi.Pipeline) {
     if pen.to > pen.from {
@@ -1388,6 +1391,7 @@ fn Batch.pick(b: Batch, mut c: rhi.Cmd, mut pen: Pen, lot: u64, part: u32, pipe:
     let m = [std.f32.from_bits(w[o + k]) for k in 0..12u64]
     let grown = std.f32.max(m[0] * m[0] + m[4] * m[4] + m[8] * m[8], std.f32.max(m[1] * m[1] + m[5] * m[5] + m[9] * m[9], m[2] * m[2] + m[6] * m[6] + m[10] * m[10])).sqrt()
     let edge: f32 = if b.parts[part.to_u64()].ink { CONTOUR } else { 0.0 }
+    pen.picks = true
     let (from, to): (u32, u32) = (0, 0)
     for h in b.heaps[part.to_u64()] {
         let at = math.Vec3.new(m[0] * h.at.x + m[1] * h.at.y + m[2] * h.at.z + m[3], m[4] * h.at.x + m[5] * h.at.y + m[6] * h.at.z + m[7], m[8] * h.at.x + m[9] * h.at.y + m[10] * h.at.z + m[11])
@@ -1404,6 +1408,7 @@ fn Batch.pick(b: Batch, mut c: rhi.Cmd, mut pen: Pen, lot: u64, part: u32, pipe:
         b.ink(mut c, mut pen, lot, part, pipe)
         c.draw_indexed(to - from, 1, from, 0, slot)
     }
+    pen.picks = false
 }
 /// A contour stands out from its model by so much at most, in metres: see paint.blood.
 const CONTOUR: f32 = 0.003
@@ -1425,6 +1430,13 @@ fn Batch.ink(b: Batch, mut c: rhi.Cmd, mut pen: Pen, lot: u64, part: u32, pipe: 
         let p = b.parts[part.to_u64()]
         b.bind(mut c, p, pen.casting && p.outline.id != 0)
         pen.part = part
+        pen.sorted = false
+    }
+    if pen.picks != pen.sorted {
+        let p = b.parts[part.to_u64()]
+        // The outline is sorted as it is.
+        if !(pen.casting && p.outline.id != 0) { p.indices(mut c, if pen.picks { p.heap_ib } else { p.ib }) }
+        pen.sorted = pen.picks
     }
 }
 /// What draws this part where a rigid, plain one has `pipe`. All cast shadows alike.
