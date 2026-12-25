@@ -53,6 +53,18 @@ bones check
 ```
 The level is text in the code, a sign for each cell. Rules live in a struct without graphics: test them with `tools/blood test games/my_tiles`. `bones scene` is for 3D worlds only.
 Your own art, from .png, .aseprite or Tiled maps: `bones sprite show FILE` pictures every clip, `bones sprite check GAME` says what is wrong; `art.Shelf` plays it and follows the files while the game runs.
+Cards, badges, icons and tiles from a text recipe: `bones guide drawings`.
+
+## drawings
+packages: draw
+about: transparent 2D pictures and sheets from text recipes: cards, badges, icons
+Write a recipe, draw it, look, read the notes, change one line, draw again. `bones sprite guide example` prints a pack of 52 cards to begin with.
+```
+bones sprite guide recipes
+bones sprite draw build/card.draw --with "rank=7 size=512"
+bones sprite draw build/card.draw --save games/NAME/assets/card.png
+```
+A block `frame NAME` makes a picture of its own; all of them come as one sheet with a `.json` that knows every name. Your game loads that with `art.Shelf`.
 
 ## many
 packages: net, lobby
