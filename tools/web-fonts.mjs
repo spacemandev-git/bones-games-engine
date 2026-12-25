@@ -25,7 +25,10 @@ const taken = [...need].filter(k => !own.includes(k + '.ttf'))
 for (const k of taken) copyFileSync(`${packs}/${k}.ttf`, `${out}/fonts/${k}.ttf`)
 const theirs = `${out}/fonts/OFL.txt`, text = readFileSync(`${packs}/OFL.txt`)
 if (taken.length) copyFileSync(`${packs}/OFL.txt`, existsSync(theirs) && !readFileSync(theirs).equals(text) ? `${out}/fonts/OFL-packs.txt` : theirs)
+// The engine's own letters with serifs and its heavy ones, where the build left them out (tools/wasm/held.mjs): the game fetches them when they are first drawn.
+const kept = ['serif', 'heavy'].filter(k => (process.env.BONES_WITHOUT ?? '').split(/\s+/).includes(k)).map(k => { mkdirSync(`${out}/fonts`, { recursive: true })
+  writeFileSync(`${out}/fonts/bones-${k}.ttf`, Buffer.from(/: str = "([^"]+)"/.exec(readFileSync(`engine/ui/font_${k}.blood`, 'utf8'))[1], 'base64')); copyFileSync('engine/ui/fonts/OFL.txt', `${out}/fonts/OFL-bones.txt`); return `bones-${k}.ttf` })
 const faces = [...worn].filter(k => !own.includes(k + '.ttf'))
 if (faces.length) { mkdirSync(`${out}/fonts`, { recursive: true }); for (const k of faces) copyFileSync(`${packs}/${k}.ttf`, `${out}/fonts/${k}.ttf`); copyFileSync(`${packs}/OFL-faces.txt`, `${out}/fonts/OFL-faces.txt`) }
-const list = [...new Set([...own, ...[...need, ...faces].map(k => k + '.ttf')])].sort()
+const list = [...new Set([...own, ...[...need, ...faces].map(k => k + '.ttf'), ...kept])].sort()
 if (list.length) { if (existsSync(`${out}/host.js`)) writeFileSync(`${out}/host.js`, readFileSync(`${out}/host.js`, 'utf8').replace('const FONTS = []', `const FONTS = ${JSON.stringify(list)}`)); console.log(`fonts, each loaded when a text first needs it: ${list.join(' ')}`) }

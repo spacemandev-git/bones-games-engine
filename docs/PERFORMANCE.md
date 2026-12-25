@@ -411,15 +411,20 @@ Other systems have no such limit, and whether it would help them was not measure
 ### How to find what a start waits for
 `tools/bench-loading.mjs --detail GAME` lists every pipeline with its time and every long frame, also of a game in its worker. Chromium slows no worker, so with `--cpu=4` the game runs on the page; until 0.5.0 that switch left the game at full speed. In a profile of a build with names, small copies look dearer than they are: measure the change itself with `bench-start`.
 ## Size
-A browser fetches and compiles all of `game.wasm` before the first picture. `tools/build-web.sh` keeps it small in three ways, and `tools/test.sh size` fails when a kit grows by a tenth.
+A browser fetches and compiles all of `game.wasm` before the first picture. `tools/build-web.sh` keeps it small in five ways, and `tools/test.sh size` fails when a kit grows by a tenth.
 
 1. **Parts that no file of the game names stay out.** A level may name anything the engine can build, so all of that is reachable from every game with levels. `tools/wasm/held.mjs` looks
    through the code, the levels and the asset names of a game for the words that ask for a part, and hands the linker `held/PART.o` for each that nothing asks for. That file says `false` under the
    very name of `held.PART` ([engine/held](../engine/held/README.md)), comes first and so counts, and the optimiser drops what lay behind the question. `node tools/wasm/held.mjs --why GAME` shows what is
    kept and for which file; `BONES_WITHOUT= tools/build-web.sh GAME` keeps everything. A game whose level names something that was left out says so in its log; build it again.
+   The built-in letters with serifs and the heavy ones are such parts too, 131 kB and 62 kB with gzip, but nothing is lost with them: they lie in `fonts/`, and the game fetches them when they are first drawn.
 2. **Fewer copies across modules** (`-import-instr-limit=40` in `tools/wasm-ld.sh`; LLVM's own is 100). Blood hands the linker some 300 modules, and functions of up to 100 instructions were copied into each that calls them.
    Small maths in the inmost loops says `@inline(always)`, which is copied at any limit. `@inline` is not enough.
 3. **No tools of the workshop.** What only runs natively (recordings, reloading a changed level) stands behind `std.os.target() is .Wasm`.
+4. **Addresses no longer than they are** (`--compress-relocations`). The linker leaves five bytes for each, most need two or three: 3 to 4 % of the file.
+5. **No comments in shaders.** `tools/wasm/lean.mjs` puts blanks in the place of each once the game is linked: a shader is as long as before, lines and columns in messages stay, and gzip makes nothing of
+   blanks, so 1.4 % less comes over the line. It counts for your own shaders too. A comment stays when code looks for it: when a `replace`, `split`, `find` or `contains` of the game names words of it (`//`, capitals or several words;
+   one small word is no mark), or any text in the code has its `//` and what follows. `//#later` and the other marks for `host.js` stay. `BONES_COMMENTS=1 tools/build-web.sh GAME` keeps all of them.
 
 The files at 9f0e2142. At 653907f4 `start_third` had 7.5 MB, the starter 5.3 and `show_isle` 3.2; at 98fd6e48, on the way to 0.6.0, `start_third` 7.8 (3.0 with gzip), the starter 5.5 (2.1) and `start_tiles` 2.1 (0.8).
 

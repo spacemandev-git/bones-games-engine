@@ -6,16 +6,19 @@
 set -eu
 g=${1:-}; case $g in "" | *[!a-z0-9_]*) echo "a game name has small letters, digits and _" >&2; exit 2 ;; esac
 cd "$(dirname "$0")/.."; o=${2:-build/web/$g}; mkdir -p "$o" build/web; t=$o/game.threads.wasm; rm -f "$t"
+BONES_SOUGHT="$PWD/build/web/sought.$$"; export BONES_SOUGHT
 # Whatever step fails, no old game stays where the new one should be.
-trap 'r=$?; [ "$r" -eq 0 ] || rm -f "$o/game.wasm" "$t"' EXIT; trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
+trap 'r=$?; [ "$r" -eq 0 ] || rm -f "$o/game.wasm" "$t"; rm -f "$BONES_SOUGHT"' EXIT; trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
 BONES_IMPORTS="$PWD/build/web/imports.txt"; export BONES_IMPORTS
 grep -ohE '"bones_(gpu|plat)_[a-z0-9_]+"' engine/rhi/host.blood engine/plat/plat.blood | tr -d '"' | sort -u > "$BONES_IMPORTS.$$" && mv "$BONES_IMPORTS.$$" "$BONES_IMPORTS"
 # What no file of the game names stays out; BONES_WITHOUT= (nothing after it) keeps everything.
 : "${BONES_WITHOUT=$(node tools/wasm/held.mjs "$g")}"; export BONES_WITHOUT
+# Comments leave the shaders, but for those that code looks for (tools/wasm/lean.mjs). BONES_COMMENTS=1 keeps them all.
+node tools/wasm/lean.mjs --sought "$g" > "$BONES_SOUGHT"
 # Blood keeps what it linked and links again only for another linker, not for what that one reads. So each list of parts, and each state of our
 # linking, has a linker file of its own.
 build() {
-  l="$PWD/build/web/ld/$({ echo "$1 $BONES_WITHOUT ${BONES_NAMES:-} ${BONES_KEEP_NAMES:-}"; cat tools/wasm-ld*.sh tools/wasm/*.mjs tools/wasm/*.o tools/wasm/held/*.o "$BONES_IMPORTS"; } | cksum | tr ' ' -).sh"; mkdir -p "${l%/*}"
+  l="$PWD/build/web/ld/$({ echo "$1 $BONES_WITHOUT ${BONES_NAMES:-} ${BONES_KEEP_NAMES:-} ${BONES_COMMENTS:-}"; cat "$BONES_SOUGHT" tools/wasm-ld*.sh tools/wasm/*.mjs tools/wasm/*.o tools/wasm/held/*.o "$BONES_IMPORTS"; } | cksum | tr ' ' -).sh"; mkdir -p "${l%/*}"
   printf '#!/bin/sh\nexec "%s" "$@"\n' "$PWD/tools/$1" > "$l.$$" && chmod +x "$l.$$" && mv "$l.$$" "$l"
   BLOOD_WASM_LD="$(tools/linker.sh "$l")" tools/blood build "$g" --target wasm32-unknown-unknown --emit cdylib -o "$2"; }
 names=${BONES_KEEP_NAMES:+-names}; build "wasm-ld$names.sh" "$o/game.wasm"

@@ -12,24 +12,41 @@ const here = dirname(fileURLToPath(import.meta.url)), root = join(here, '../..')
 export const PARTS = {
   houses: /\bbuildings?\b/, castles: /\b(castles?|palaces?|kinds_of_house)\b/i, ruined: /\bruined\b/, wrecks: /\bbreaks\b|\bwrecks?\b/i, wheels: /\bvehicles?\b/, people: /\bnpc\b/, painted: /\b(painted|courier|falconer|ferryman)\b|\bcast\.(names|described)\b/,
   stuffs: /\b(materials?|decals?|worn)\b|\.mat\b/, models: /\.(glb|gltf|fbx|obj|stl|ply)\b/i, images: /\.(png|jpe?g|webp|bmp|gif)\b/i, sounds: /\.(wav|qoa|ogg)\b/i, greens: /\bcover\b/,
+  // A model takes a style when the code hands it one, so the code names the package.
+  styles: /\bstyle\.[a-z]*(Choice|Style|gather|pick)\b|\bart=/i,
+  // Letters by their name, by a theme that has them, or by a number: a `font:` that is worked out may be either.
+  serif: /\b(SERIF|Parchment)\b|\bthemes\s*\(|\b(body|strong|display|font)\b\s*[:=]?\s*3\b|\bfont:(?!\s*(\d|(ui\.)?(SANS|BOLD|HEAVY)\b))/, heavy: /\b(HEAVY|Redline)\b|\bthemes\s*\(|\b(body|strong|display|font)\b\s*[:=]?\s*2\b|\bfont:(?!\s*(\d|(ui\.)?(SANS|BOLD|SERIF)\b))/,
   scenes: /\.show\s*\(|\bopen_(scene|view)\b|\bgfx\b|(?<!\bapp)\.frame\b/ }
+/** These come as files when they are drawn all the same, so what is added later brings none of them. */
+const LETTERS = ['serif', 'heavy']
 const files = dir => existsSync(dir) ? readdirSync(dir).flatMap(n => { const p = `${dir}/${n}`; return statSync(p).isDirectory() ? files(p) : [p] }) : []
-/** The first file of the game that names each part; no entry for a part that none names. */
-export function named(game, base = root) {
-  const seen = new Set(), all = [], why = {}
-  // Not a game of this checkout: nothing is known about it, so it holds everything.
-  if (!existsSync(join(base, 'games', game))) return Object.fromEntries(Object.keys(PARTS).map(p => [p, '?']))
+/** Every file of the game, of the games and organs it is built from, and of their assets, or null for a game that is not in this checkout. */
+export function sources(game, base = root) {
+  const seen = new Set(), all = []
+  if (!existsSync(join(base, 'games', game))) return null
   // A package may have another name than its folder: games/show_isle_api is `isles`.
   const homes = {}, name = /name:\s*"([^"]+)"/; for (const d of ['games', 'organs']) for (const n of existsSync(join(base, d)) ? readdirSync(join(base, d)) : []) { const f = join(base, d, n, 'package.blood'); if (existsSync(f)) homes[name.exec(readFileSync(f, 'utf8'))?.[1]] ??= `${d}/${n}` }
   const add = dir => { if (seen.has(dir) || !existsSync(join(base, dir))) return; seen.add(dir)
     all.push(...files(join(base, dir)))
     for (const m of readFileSync(join(base, dir, 'package.blood'), 'utf8').matchAll(/name:\s*"([^"]+)"/g)) if (homes[m[1]]) add(homes[m[1]]) }
   add(`games/${game}`)
+  return all
+}
+/** The first file of the game that names each part; no entry for a part that none names. */
+export function named(game, base = root) {
+  const why = {}, all = sources(game, base)
+  // Nothing is known about a game of another checkout, so it holds everything.
+  if (!all) return Object.fromEntries(Object.keys(PARTS).map(p => [p, '?']))
   for (const f of all) {
     const text = /\.(blood|scene|add)$/.test(f) && !/[/_]tests?\.blood$/.test(f) ? readFileSync(f, 'utf8').replace(/(^|\s)\/\/.*$/gm, '') : '', name = f.slice(base.length + 1)
     // What players add later may name anything.
     const open = /\/assets\/grafts\//.test(f) || /\bgraft\.|\brealm\./.test(text)
-    for (const [part, words] of Object.entries(PARTS)) if (!why[part] && (open || words.test(text) || /\/assets\//.test(f) && words.test(name))) why[part] = name
+    // The display face of a game may be called by the name of a theme (engine/ui/faces.blood), and is another file.
+    const plain = text.replace(/(\bletters:\s*|\.wear\()"[^"]*"/g, '')
+    // A theme and a recipe may lie in a text file.
+    const theme = /\/assets\/.*\.(txt|theme|json)$/.test(f) && statSync(f).size < 1e6 ? readFileSync(f, 'utf8') : ''
+    if (theme) for (const p of ['styles', ...LETTERS]) if (!why[p] && PARTS[p].test(theme)) why[p] = name
+    for (const [part, words] of Object.entries(PARTS)) if (!why[part] && (open && !LETTERS.includes(part) || words.test(LETTERS.includes(part) ? plain : text) || /\/assets\//.test(f) && words.test(name))) why[part] = name
   }
   return why
 }
