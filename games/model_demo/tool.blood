@@ -1,12 +1,13 @@
 namespace model_demo
 
 const USAGE: str = """
-model_demo look FILE [OUT.png] [name=value …]   turntable picture and report, with the cost of every part
+model_demo look FILE [OUT.png] [name=value …]   turntable picture and report
 model_demo view FILE OUT.png "35 20" [zoom]     one picture
                                                 --transparent with look or view: the model alone, on nothing
                                                 --choice=FILE with all but time and print: art styles, as bones hands them over; for
                                                 sheet and check it holds for the files behind it
                                                 --ink "steps=2 line=2 …" with view: ink on flat colour; "" takes what is usual
+                                                --draft with look or view: a rougher picture in a quarter of the time
                                                 --size=N with view: the picture's side in pixels, 1000 if not said
 model_demo sheet OUT.png FILE FILE … [name=value …]   one row of five views for each recipe
 model_demo check FILE FILE … [name=value …]    the reports alone
@@ -15,7 +16,7 @@ model_demo compare FILE REFERENCE.png [view]    differences with a picture, in w
 model_demo obj FILE OUT.obj [name=value …]      Wavefront export
 model_demo atlas FILE OUT.png [side]            unwraps the model into one texture; writes it and OUT_model.png
 model_demo lods FILE OUT.png [name=value …]     the model whole, then at 40, 15 and 5 percent of its triangles, and the cost of every part
-look, lods and check also take the shares of the levels: --lods=0.32,0.1; only then does check tell what the parts cost
+look, lods and check also take the shares of the levels: --lods=0.32,0.1; only then do look and check tell what every part costs
 look, check and sheet also take --long: every place of every fault. Without it, sound recipes among several are only counted
 model_demo print FILE                           the recipe, tidied
 model_demo params FILE                          what can be set, as name=value, with those of the files it uses
@@ -190,7 +191,10 @@ fn tool(given: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.
     let long = a.contains("--long")
     let inside = ""
     for w in a { if w.starts_with("--in=") { inside = w[5..w.len()].clone() } }
-    a = [w.clone() for w in a if w != "--long" && !w.starts_with("--in=")]
+    // What every part costs takes as long as a small picture, so it is told only to those who ask.
+    let costs = given.any({ w => w.starts_with("--lods=") })
+    let draft = a.contains("--draft")
+    a = [w.clone() for w in a if w != "--long" && w != "--draft" && !w.starts_with("--in=")]
     if a.len() == 0 { a.push("") }
     let choice = style.Choice {}
     if a[0] != "sheet" && a[0] != "check" {
@@ -227,7 +231,6 @@ fn tool(given: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.
         let (named, set) = parted(a[1..a.len()])
         let .Some(files) = each(named) else { return 1 }
         let found = Found { files: files.len(), long, set: set.clone() }
-        let costs = given.any({ w => w.starts_with("--lods=") })
         for q in files {
             let f = q.file.clone()
             let k = built(f, set, inside, q.choice) catch { model.Bad { text } => {
@@ -278,28 +281,30 @@ fn tool(given: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.
         say(r.print())
         return 0
     }
-    if clear && a[0] != "look" && a[0] != "view" {
-        say("--transparent goes with look and view")
+    if (clear || draft) && a[0] != "look" && a[0] != "view" {
+        say("${if clear { "--transparent" } else { "--draft" }} goes with look and view")
         return 1
     }
     if ink.is_some() && a[0] != "view" {
         say("--ink goes with view")
         return 1
     }
+    let cell: u32 = if draft { 280 } else { 420 }
     let t0 = std.perf.now_ns()
     let k = built(a[1], set, "", choice) catch { model.Bad { text: t } => {
         say(t)
         return 1
     } }
     let t1 = std.perf.now_ns()
-    if ink is .None && (a[0] == "look" || a[0] == "view") { ink = inked(k, if a[0] == "view" { side } else { 420 }) }
+    if ink is .None && (a[0] == "look" || a[0] == "view") { ink = inked(k, if a[0] == "view" { side } else { cell }) }
     let m = k.finish(baked(ink))
     let t2 = std.perf.now_ns()
     if a[0] == "look" {
         say("${model.report(k).text(long)}${styled(k, .Picture)}")
-        say(levels_of(m, at).1)
+        let heavy = model.heaviest(m)
+        if costs { say(levels_of(m, at).1) } else if !heavy.is_empty() { say("most triangles: $heavy; every part with --lods=0.4,0.15") }
         let t3 = std.perf.now_ns()
-        let pic = model.turntable_inked(m, 420, clear, ink)
+        let pic = model.turntable_fine(m, cell, clear, ink, if draft { 1 } else { 2 })
         let out = if names.len() > 0 { names[0].clone() } else { "build/look.png" }
         save(out, if clear { model.png_clear(pic) } else { model.png(pic) })
         say("${triangles(m)} triangles baked; build ${(t1 - t0) / 1000000} ms, bake ${(t2 - t1) / 1000000} ms, picture ${(std.perf.now_ns() - t3) / 1000000} ms; ${out}")
@@ -308,7 +313,7 @@ fn tool(given: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.
     if a[0] == "view" && names.len() > 0 {
         let v = model.view_named(if names.len() > 1 { names[1] } else { "35 18" }) ?? model.View {}
         if names.len() > 2 { v.zoom = (std.num.parse_f64(names[2]) ?? 1.0).to_f32() }
-        v.fine = 3
+        v.fine = if draft { 1 } else { 3 }
         if clear { v.back = .Clear }
         v.ink = ink
         if k.art is .Some(_) { say(styled(k, .Picture).trim()) }
