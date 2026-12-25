@@ -42,7 +42,8 @@ void main() { vec4 c = vec4(0); for (int i = 0; i < n; i++) { vec4 q = textureLo
   gl.texParameteri(G.TEXTURE_2D, G.TEXTURE_MIN_FILTER, G.LINEAR); gl.texParameteri(G.TEXTURE_2D, G.TEXTURE_WRAP_S, G.REPEAT); gl.texParameteri(G.TEXTURE_2D, G.TEXTURE_WRAP_T, G.REPEAT)
   const once = n => { gl.uniform1i(u, n); const t = performance.now(); gl.drawArrays(G.TRIANGLES, 0, 3); gl.readPixels(0, 0, 1, 1, G.RGBA, G.UNSIGNED_BYTE, new Uint8Array(4)); return performance.now() - t }
   // The first also makes the program. Whatever else the machine does can only make a try longer, so the shortest counts, and one that is quick enough ends it.
-  once(1); const way = Math.min(once(1), once(1)); let best = Infinity; for (let i = 0; i < 4 && best >= SLOW; i++) best = Math.min(best, once(64) - way)
+  // The way is taken off, so one that took long would make a slow machine look quick: it is measured anew before each verdict.
+  once(1); let way = Infinity, all = Infinity, best = Infinity; for (let i = 0; i < 4 && best >= SLOW; i++) { all = Math.min(all, once(64)); way = Math.min(way, once(1), once(1), once(1)); best = all - way }
   gl.bindFramebuffer(G.FRAMEBUFFER, null); gl.deleteFramebuffer(f); gl.deleteTexture(to); gl.deleteTexture(from); gl.useProgram(null); gl.deleteProgram(p); for (const s of made) gl.deleteShader(s); return best }
 export async function open(canvas, plainly = false) {
   const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false, powerPreference: 'high-performance', preserveDrawingBuffer: false })
