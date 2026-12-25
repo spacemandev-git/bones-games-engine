@@ -57,6 +57,7 @@ node tools/net-direct.mjs start_coop 900 --cut  # two browsers on a direct line,
 node tools/net-invite.mjs 70                    # two browsers and an invitation whose answer takes 70 s
 tools/test/net.sh                               # sockets against a hostile server, under address and undefined-behaviour sanitizers
 node tools/net-share.mjs 16                     # a full room by one link: late, hidden, gone
+node tools/net-late.mjs late --late 130          # the relay comes after the players: how long until they meet. BROWSER=firefox takes that browser
 node tools/test/relay.mjs                       # the relay against floods, slow readers, too many connections from one address; viewers
 node tools/relay-load.mjs 1024 16 60            # what 1,024 viewers cost the relay and its players (Linux)
 ```
