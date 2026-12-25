@@ -5,9 +5,9 @@ import { messages } from '../mcp.mjs'
 import { start, Runs } from '../link.mjs'
 import { spawnSync } from 'node:child_process'
 import assert from 'node:assert/strict'
-import { cpSync, symlinkSync, mkdirSync,mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync, existsSync } from 'node:fs'
+import { cpSync, symlinkSync, mkdirSync,mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync, realpathSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { ROOT, inside, output, settings, game, lock, Session, sleep, exec } from '../core.mjs'
 import { compile, toFile, fromFile, isFile, chunks, EV, PADS, PAD_NUMBERS, padName } from '../script.mjs'
 import { encode, decode, compare, sheet, suspicious, shrink } from '../png.mjs'
@@ -15,7 +15,7 @@ import { items, search, signature } from '../docs.mjs'
 import { plan, techniques } from '../gameplay.mjs'
 import { shorten, create, kinds } from '../build.mjs'
 import { digest, report, regressions, saveBaseline, trace } from '../profile.mjs'
-import { checked, TROUBLE } from '../ops.mjs'
+import { checked, OPS, TROUBLE } from '../ops.mjs'
 import { difference } from '../browser.mjs'
 import { tables, lacks } from '../words.mjs'
 import { calm, checkpoints, lostText } from '../playtest.mjs'
@@ -238,6 +238,23 @@ test('no part of a list in a setting names a file outside the workspace', () => 
 test('scripts refuse names that are paths or commands', async () => {
   for (const s of ['pack.sh', 'build-web.sh', 'shot.sh', 'dev.sh', 'play.sh']) for (const g of ['../engine/gfx', '$(id)', 'a b']) { const r = await exec(join(ROOT, 'tools', s), [g, 'build/x.png'], { timeout: 5000 }); assert.equal(r.code, 2, `${s} ${g}: ${r.all}`); assert.match(r.all, /a game name has/) }
 })
+test('a build that fails leaves no old program and no old page', { skip: WIN }, async () => {
+  const d = mkdtempSync(join(tmpdir(), 'bones-fail-')), out = join(d, 'game'), web = join(d, 'web'), blood = join(ROOT, 'tools/blood'), sh = (f, a, env) => exec(f, a, { env: { HOME: d, TMPDIR: d, BONES_THREADS: '0', BONES_WITHOUT: '', ...env }, timeout: 30000 })
+  const stand = body => writeFileSync(join(d, '.blood/bin/blood'), `#!/bin/sh\n${body}\n`, { mode: 0o755 }), args = ['build', 'x.main', '-o', out]
+  try {
+    mkdirSync(join(d, '.blood/bin'), { recursive: true }); mkdirSync(web)
+    for (const env of [{}, { BONES_IN_SLOT: '1' }]) {
+      stand('echo refused; exit 1'); writeFileSync(out, 'old'); const r = await sh(blood, args, env); assert.equal(r.code, 1); assert.ok(!existsSync(out)); assert.match(r.err, /was from before this error/)
+      stand('while [ "$1" != -o ]; do shift; done; echo new > "$2"; exit 1'); writeFileSync(out, 'old'); rmSync(out); writeFileSync(out, 'older one'); await sh(blood, args, env); assert.equal(readFileSync(out, 'utf8'), 'new\n') // somebody else's, from meanwhile
+      stand('exit 0'); assert.equal((await sh(blood, args, env)).code, 0); assert.ok(existsSync(out))
+      stand('exit 1'); await sh(blood, ['check', '-o', out], env); assert.ok(existsSync(out))
+    }
+    for (const f of ['game.wasm', 'game.threads.wasm']) writeFileSync(join(web, f), 'old')
+    stand('echo refused; exit 1'); assert.notEqual((await sh(join(ROOT, 'tools/build-web.sh'), ['starter', web])).code, 0); for (const f of ['game.wasm', 'game.threads.wasm']) assert.ok(!existsSync(join(web, f)), f)
+    // The compiler is content with the game, and a later step fails: `cp` finds a folder where the page should go, and nobody makes the shader translator of this checkout.
+    stand('case " $* " in *" wgsl_lab "*) exit 1 ;; esac; while [ "$1" != -o ]; do shift; done; echo new > "$2"'); mkdirSync(join(web, 'host.js/host.js'), { recursive: true }); assert.notEqual((await sh(join(ROOT, 'tools/build-web.sh'), ['starter', web])).code, 0); assert.ok(!existsSync(join(web, 'game.wasm')))
+  } finally { rmSync(d, { recursive: true, force: true }) }
+})
 test('the plugin starts only a checkout of this user', async () => {
   const d = mkdtempSync(join(tmpdir(), 'bones-plugin-')), run = () => exec('sh', [join(ROOT, '.claude-plugin/mcp.sh')], { env: { CLAUDE_PROJECT_DIR: join(d, 'sub'), BONES_HOME: '' }, timeout: 5000 })
   try {
@@ -255,8 +272,19 @@ test('locks exclude, wait and survive a dead holder', async () => {
   writeFileSync(join(ROOT, 'build/agent/locks/test'), String(process.pid)); await assert.rejects(lock('test', async () => {}, { wait: 150 }), /has held the lock/); rmSync(join(ROOT, 'build/agent/locks/test'))
 })
 
+test('the first page and the skill are short, say the same, and lead somewhere', () => {
+  const text = f => readFileSync(join(ROOT, f), 'utf8'), rows = f => /\| You want \| Use \|\n(?:\|.*\n)+/.exec(text(f))[0].replaceAll('skills/bones/references/', 'references/'), slug = h => h.trim().toLowerCase().replace(/[^\w\- ]/g, '').replaceAll(' ', '-')
+  for (const f of ['AGENTS.md', 'skills/bones/SKILL.md']) assert.ok(text(f).length < 6000, `${f} has ${text(f).length} characters; makers read it before they begin`)
+  assert.equal(rows('AGENTS.md'), rows('skills/bones/SKILL.md')); assert.equal(text('CLAUDE.md').trim(), '@AGENTS.md')
+  if (!WIN) for (const d of ['.claude', '.agents']) assert.equal(realpathSync(join(ROOT, d, 'skills/bones')), realpathSync(join(ROOT, 'skills/bones')))
+  const refs = readdirSync(join(ROOT, 'skills/bones/references')).map(f => 'skills/bones/references/' + f)
+  for (const f of ['AGENTS.md', 'docs/README.md', 'docs/ENGINE.md', 'skills/bones/SKILL.md', ...refs]) for (const [, l] of text(f).matchAll(/\]\(([^)\s]+)\)/g)) if (!l.startsWith('http')) {
+    const [path, at] = l.split('#'), to = path ? join(dirname(f), path) : f; assert.ok(existsSync(join(ROOT, to)), `${f}: ${l}`); if (at) assert.ok([...text(to).matchAll(/^#+ (.*)/gm)].some(m => slug(m[1]) === at), `${f}: ${l}`)
+  }
+  for (const f of ['AGENTS.md', 'skills/bones/SKILL.md', 'skills/bones/references/blood.md']) for (const [, c] of text(f).matchAll(/tools\/bones ([a-z]+)/g)) assert.ok(['mcp', 'help', 'api'].includes(c) || Object.hasOwn(OPS, c), `${f}: tools/bones ${c}`) // `api` comes with the branch v051/api: take it out of this list then
+})
 test('docs answer a symbol with its signature', () => {
-  assert.match(search('gfx.Batch.push'), /fn Batch\.push\(mut b: Batch, model: u32, m: math\.Mat4\)/); assert.match(search('Agent.goal'), /walks\s+to the marker/); assert.match(search('gfx.Camera'), /fov: f32 = 0\.9/); assert.match(search('BONES_SCRIPT'), /AGENTS\.md/); assert.equal(search('zzzzqq'), '')
+  assert.match(search('gfx.Batch.push'), /fn Batch\.push\(mut b: Batch, model: u32, m: math\.Mat4\)/); assert.match(search('Agent.goal'), /walks\s+to the marker/); assert.match(search('gfx.Camera'), /fov: f32 = 0\.9/); assert.match(search('BONES_SCRIPT'), /docs\/ENGINE\.md/); assert.equal(search('zzzzqq'), '')
   assert.equal(signature('g.app.end'), 'fn App.end(mut a: App) needs { plat.Plat, rhi.Host }')
   const x = items('namespace a\n/// Adds.\n/// Twice.\npub fn T.add(\n    x: u32,\n) -> u32 needs { rhi.Host } { x }\npub const S: str = """\npub fn fake() {}\n"""\n', 'f'); assert.deepEqual(x.map(i => i.name), ['a.T.add', 'a.S']); assert.equal(x[0].doc, 'Adds. Twice.'); assert.match(x[0].sig, /needs \{ rhi\.Host \}$/)
 })
