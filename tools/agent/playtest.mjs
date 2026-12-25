@@ -187,7 +187,7 @@ class Pilot {
       if (JSON.stringify(s.goals) !== seenGoals) { seenGoals = JSON.stringify(s.goals); blocked.clear(); cleared = 0 }
       const d = flat(p, target); near = Math.min(near, d); if (d < this.w.closest.d) this.w.closest = { d, history: run().history, p, state: s }
       const under = s.way?.length > 1 && Math.abs(p[1] - target[1]) > 1.5   // a storey away: the way there is longer than it looks
-      if (!under && (d < cell * 0.45 || d < cell * 1.6 && bumps.length && bumps.at(-1).t === run().t)) { if (await this.act(goal)) return { done: true }; if (hazard(this.w, run().state) || run().round !== round) continue; if (this.fight(goal)) continue; const still = flat(run().state.player, target) < cell * 2; if (still) return { why: `at the marker (${d.toFixed(1)} m away) nothing the player can press completes it` } }
+      if (!under && (d < cell * 0.45 || d < cell * 1.6 && bumps.length && bumps.at(-1).t === run().t)) { if (await this.act(goal)) return { done: true }; if (hazard(this.w, run().state) || run().round !== round) continue; if (this.fight(goal)) continue; const next = find(run().state), still = flat(run().state.player, target) < cell * 2 && !(next && flat(next, target) > 0.5) /* it moved on: that was one of many */; if (still) return { why: `at the marker (${d.toFixed(1)} m away) nothing the player can press completes it` } }
       // The game's own way first, unless it has just led into something.
       const way = run().t >= off && s.way?.length > 1 ? s.way.slice(1).find((c, i, l) => i === l.length - 1 || Math.hypot(c[0] - p[0], c[2] - p[2]) > Math.max(0.5, this.m.speed * 5)) : null
       const path = way ? [] : route(p, target, cell, key, blocked, deadly, this.w.bounds)
