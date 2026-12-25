@@ -15,6 +15,8 @@ let k = model.build_text("""
 let said = model.check(k)                   // in words: floating, open, inside-out, z-fighting or tiny parts; model.report(k) in pieces
 let m = k.finish(model.Bake {})             // geo.Model, for any renderer
 let png = model.png(model.turntable(m, 420))
+let cut = model.Scene.new(m, "", 0.0).render(model.View { yaw: 35.0, pitch: 18.0, back: .Clear }, 512, 512)
+let icon = model.png_clear(cut)             // RGBA, only the model: no ground, backdrop or shadow; also turntable_clear(m, 420)
 let apart = model.compare(m, reference, "auto")   // difference from a picture, in words
 let far = model.lods(m, [0.4, 0.15])        // also k.hulls(24), k.single_hull(32) for collision
 let cost = model.cost([m, far[0], far[1]], [0.4, 0.15])   // a table: triangles of every part in every level, bytes of its textures
@@ -22,7 +24,10 @@ let one = model.atlas(m, 1024)              // unique unwrap: one material, its 
 let world = model.pose(m, "walk", t)        // then model.skin_matrices(m, world)
 ```
 
-`model.guide(topic)` teaches the language: recipes shapes changes place materials blobs rig drawing quality example.
+`model.guide(topic)` teaches the language: recipes shapes changes place materials blobs rig drawing quality example variants.
+One recipe in many versions: `bones model view RECIPE --variants LIST --save SHEET.png` packs a picture of each into one static
+sheet, `export … --save FOLDER` writes a .glb file of each. Variants with the same settings are built once, and the bytes are the
+same with any number of threads.
 The same solids are there as functions: `box lathe loft boolean Solid.bevel .shell .subdivide .bend .decimate Clay …`.
 Command line and 31 example recipes: `games/model_demo` (`tools/blood build model_demo.main -o build/model_demo`, then
 `build/model_demo look FILE`; without arguments it opens the gallery).

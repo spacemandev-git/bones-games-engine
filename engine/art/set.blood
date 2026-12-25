@@ -40,6 +40,8 @@ pub struct Set {
     pub clips: Vec<sprite.Clip> = []
     pub slices: Vec<Slice> = []
     pub layers: Vec<str> = []
+    /// Every picture is one still under its own name, and so a clip of one picture: `ruby-1` and `ruby-3` are never `ruby`.
+    pub static: bool = false
     /// What was guessed or left out, in sentences.
     pub notes: Vec<str> = []
     /// Pictures and events in all clips so far, for `plays`.
@@ -63,6 +65,8 @@ pub struct Options {
     pub margin: i32 = 0
     /// The picture is one picture, whatever it looks like.
     pub whole: bool = false
+    /// Every picture is one still, never a part of a clip. A sheet that was packed this way says so itself.
+    pub static: bool = false
     /// The point that stands at the sprite's place when the file has none, as parts of the frame.
     pub pivot_x: f32 = 0.5
     pub pivot_y: f32 = 1.0
@@ -99,7 +103,9 @@ pub fn read(name: str, bytes: [u8], o: Options) -> Set fails { Error } {
         f.px = f.px.clamp(-1.0e6, 1.0e6)
         f.py = f.py.clamp(-1.0e6, 1.0e6)
     }
-    if s.clips.len() == 0 {
+    if o.static || s.static {
+        s.stills()
+    } else if s.clips.len() == 0 {
         s.by_names()
         if s.clips.len() == 0 { s.clips.push(sprite.Clip { name: "all", poses: [i.to_u32() for i in 0..s.frames.len()] }) }
     }
@@ -207,6 +213,13 @@ fn Set.numbers(s: Set) -> std.Map<str, u64> {
 }
 fn Set.note(mut s: Set, t: str) { if s.notes.len() < 100 && !s.notes.contains(t) { s.notes.push(t.clone()) } }
 
+/// Makes each picture a clip of its own, under the name of the picture.
+fn Set.stills(mut s: Set) {
+    // The picture of a file that has only one is the file.
+    if !s.static && s.frames.len() == 1 && s.frames[0].name == "0" { s.frames[0].name = s.name.clone() }
+    s.static = true
+    s.clips = [sprite.Clip { name: s.frames[i].name.clone(), poses: [i.to_u32()] } for i in 0..s.frames.len()]
+}
 /// Makes clips of frames whose names differ only in a number at the end: `run_01.png`, `run_02.png` are `run`.
 fn Set.by_names(mut s: Set) {
     let clips: Vec<sprite.Clip> = []
@@ -248,11 +261,43 @@ fn numbered(name: str) -> (str, Option<u64>) {
     while i > 0 && (b[i - 1] == '_' || b[i - 1] == '-' || b[i - 1] == ' ' || b[i - 1] == '.' || b[i - 1] == '(' || b[i - 1] == '#') { i -= 1 }
     (name[0..i].clone(), .Some(n))
 }
+/// Clips that are likely no movement but different pictures with numbers in their names, as `ruby-1` and `ruby-3`: the numbers have
+/// gaps. Three and more pictures at even steps are a movement of which every second or third picture was kept.
+pub fn Set.gaps(s: Set) -> Vec<str> {
+    let out: Vec<str> = []
+    if s.static { return out }
+    for c in s.clips {
+        let at: Vec<u64> = []
+        for p in c.poses {
+            let (name, number) = numbered(s.frames[p.to_u64()].name)
+            if name == c.name && number is .Some(n) && (at.len() == 0 || n > at[at.len() - 1]) { at.push(n) }
+        }
+        if at.len() < 2 || at.len() != c.poses.len() { continue }
+        let step = at[1] - at[0]
+        let even = at.len() > 2 || step == 1
+        for i in 1..at.len() { if at[i] - at[i - 1] != step { even = false } }
+        if even { continue }
+        let (a, b) = (s.frames[c.poses[0].to_u64()].name.clone(), s.frames[c.poses[c.poses.len() - 1].to_u64()].name.clone())
+        out.push("clip ${c.name} plays ${c.poses.len()} pictures, $a to $b, whose numbers have gaps. If each is a picture of its own, such as a card, pack them with --with static")
+    }
+    out
+}
 /// What is readable but surely not meant, as sentences that say what to do.
 pub fn Set.worries(s: Set) -> Vec<str> {
     let out = s.fits()
     let layers = if s.layers.len() > 0 { "; layers: ${std.text.join(s.layers, ", ")}" } else { "" }
     let empty: Vec<bool> = [f.picture.w < 1 for f in s.frames]
+    if s.static {
+        let seen: std.Map<str, bool> = std.Map.new()
+        for i in 0..s.frames.len() {
+            let name = s.frames[i].name
+            if empty[i] { out.push("picture $name is empty$layers") }
+            if seen.lookup(name).is_some() { out.push("several pictures are named $name; only the first can be shown") }
+            seen.insert(name.clone(), true)
+        }
+        return out
+    }
+    out.append_move(s.gaps())
     for c in s.clips {
         let n: u64 = 0
         for p in c.poses { if empty[p.to_u64()] { n += 1 } }

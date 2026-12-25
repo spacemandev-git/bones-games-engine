@@ -1,6 +1,6 @@
 // The creation loops: models, materials, sounds, effects, land, towns, scenes and films. Every one is used the same way:
 // bones TOOL ACTION WHAT, with --say for words, --save for the file to keep and --out for the picture.
-import { existsSync, readFileSync, writeFileSync, readdirSync, mkdirSync, rmSync, copyFileSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync, readdirSync, mkdirSync, rmSync, copyFileSync, renameSync, statSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { join, dirname, basename } from 'node:path'
 import { ROOT, Refusal, exec, inside, output, rel, game } from './core.mjs'
@@ -50,6 +50,41 @@ const HEADLESS = { BONES_HEADLESS: '1' }
 async function filmed(ctx, g, env, out, frames = 30, size = '1280x720') {
   const r = await program(ctx, g, [], { ...HEADLESS, BONES_SIZE: size, BONES_FRAMES: String(frames), BONES_SHOT: out, BONES_LAZY: '1', ...env }); if (/\[bones gpu\]/.test(r.text)) r.code = 1; return r
 }
+/// Runs `work(folder)` with a fresh folder of the session, and when it went well moves all files it left there to `to`. A file that
+/// is there under its name is whole, whatever happens on the way.
+async function settled(ctx, to, work) {
+  const dir = join(ctx.session.dir, 'work', `set-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`); mkdirSync(dir, { recursive: true })
+  const part = f => join(to, `.${f}.part`), files = []
+  try {
+    const r = await work(dir); if (r.sig || r.code) return { r, files: [] }
+    files.push(...readdirSync(dir).sort()); mkdirSync(to, { recursive: true })
+    for (const f of files) copyFileSync(join(dir, f), part(f)); for (const f of files) renameSync(part(f), join(to, f)); return { r, files }
+  } finally { for (const f of files) rmSync(part(f), { force: true }); rmSync(dir, { recursive: true, force: true }) }
+}
+/// The file of `--variants FILE`.
+function listOf(w, guide) { const f = inside(w, ROOT, 'list of variants'); if (!existsSync(f) || !statSync(f).isFile()) throw new Refusal(`there is no file ${w}`, `write a list, one variant a line: NAME key=value …   (${guide})`); return f }
+/// `--variants FILE` of a model: one static sheet of pictures, or a folder of .glb files.
+async function modelVariants(ctx, a, recipes, set) {
+  if (a.do !== 'view' && a.do !== 'export') throw new Refusal(`"${a.do}" takes no --variants`, 'view makes a sheet of pictures of them, export a .glb file of each')
+  if (recipes.length !== 1) throw new Refusal('a list of variants belongs to one recipe', 'name one recipe file or library name')
+  const f = recipes[0], from = listOf(a.variants, 'bones model guide variants')
+  const go = (...x) => program(ctx, 'studio', ['model', ...x], {}, 1200000)
+  if (a.do === 'view') {
+    if (a.out) throw new Refusal('a sheet of variants is saved, not only looked at', 'use --save FILE.png instead of --out; build/FILE.png is fine for a trial')
+    const to = saving(need(a, 'save', 'the sheet to write, a .png; its .json goes beside it'), '.png')
+    const { r } = await settled(ctx, dirname(to), d => go('variants', f, from, join(d, basename(to)), set.join(' '), a.view ?? '35 18', String(a.zoom ?? 1), a.size ?? '', a.transparent ? 'clear' : ''))
+    return r.code || r.sig ? answer(r) : answer(r, [to], to)
+  }
+  const to = inside(need(a, 'save', 'the folder for the files, one NAME.glb for each variant'), ROOT, 'folder'), out = shot(ctx, 'model-export', a.out)
+  if (/\.\w+$/.test(to) || existsSync(to) && !statSync(to).isDirectory()) throw new Refusal(`"${a.save}" is not a folder`, 'export with --variants writes many files; give a folder such as games/NAME/assets/figures')
+  if (!/^(build|library|games\/[^/]+\/assets)\/./.test(rel(to))) throw new Refusal(`"${a.save}" is not a place for assets`, 'use games/NAME/assets/FOLDER, library/… or build/FOLDER')
+  const levels = shares(a.lods), { r, files } = await settled(ctx, to, d => go('exports', f, from, d, set.join(' '), levels.join(','), a.atlas ? '1024' : '', out))
+  if (r.code || r.sig) return answer(r)
+  const old = readdirSync(to).filter(x => x.endsWith('.glb') && !files.includes(x)); r.text += `\nsaved ${files.length} files in ${rel(to)}${old.length ? `\nnote: also there, but not in the list: ${old.slice(0, 20).join(', ')}` : ''}`
+  return answer(r, [out])
+}
+/// "1,0.4,0.15" as numbers.
+const shares = t => { const l = (t ?? '').split(',').filter(x => x.trim()).map(Number); if (l.some(x => !(x > 0 && x <= 1)) || l.length > 8) throw new Refusal(`"${t}" are not shares of triangles`, 'write up to eight numbers from 1 down, such as "1,0.4,0.15,0.05"'); return l }
 const list = kind => { const [dir, end] = LIB[kind], d = join(ROOT, 'library', dir); return existsSync(d) ? readdirSync(d).filter(f => f.endsWith(end)).map(f => f.slice(0, -end.length)).sort() : [] }
 
 /// Undo for files a tool rewrites: what they were, newest last. Kept with the session.
@@ -85,19 +120,21 @@ const restOf = g => { const d = join(ROOT, 'games', g, 'assets'); return /^[\w-]
 export const MAKE = {
   model: {
     about: 'Models from text recipes: look (turntable, report and the cost of every part), view, check, sheet, compare with a reference picture, print, export (.glb or .obj), atlas, lods, list, guide. WHAT is a recipe file or a name from the library.',
-    args: { do: act(['look', 'view', 'check', 'sheet', 'compare', 'print', 'export', 'atlas', 'lods', 'list', 'guide'], 'what to do'), what: what('recipe file or library name; several, separated by commas, for check and sheet; a topic for guide'), with: { type: 'string', about: 'parameters of the recipe, such as "height=2 wood=dark"; for check and sheet they hold for every file' }, view: { type: 'string', about: '"yaw pitch" in degrees, or front, back, left, right, top; for view and compare' }, zoom: { type: 'number', about: 'for view' }, ref: { type: 'string', about: 'reference PNG for compare' }, lods: { type: 'string', about: 'the share of triangles of each level of detail, such as "1,0.4,0.15,0.05": what look, lods and check (only then with the cost of parts) show, and what export puts into one .glb file' }, atlas: { type: 'boolean', about: 'for export to .glb: paint everything into one texture and one material' }, long: { type: 'boolean', about: 'for look, check and sheet: every place of every fault, and all recipes, those that are sound too' }, save: SAVE, out: OUT },
+    args: { do: act(['look', 'view', 'check', 'sheet', 'compare', 'print', 'export', 'atlas', 'lods', 'list', 'guide'], 'what to do'), what: what('recipe file or library name; several, separated by commas, for check and sheet; a topic for guide'), with: { type: 'string', about: 'parameters of the recipe, such as "height=2 wood=dark"; for check and sheet they hold for every file' }, view: { type: 'string', about: '"yaw pitch" in degrees, or front, back, left, right, top; for view and compare' }, zoom: { type: 'number', about: 'for view' }, transparent: { type: 'boolean', about: 'for look and view: the model alone as RGBA, without ground, backdrop and shadow; look then has no names and no line of facts either' }, variants: { type: 'string', about: 'for view and export: a text file with one variant a line, NAME key=value …; view packs a picture of each into one static sheet (--save FILE.png), export writes NAME.glb of each into a folder (--save FOLDER); see: guide variants' }, size: { type: 'string', about: 'for view with --variants: pixels of each picture, such as 256 or 200x300; default 256' }, ref: { type: 'string', about: 'reference PNG for compare' }, lods: { type: 'string', about: 'the share of triangles of each level of detail, such as "1,0.4,0.15,0.05": what look, lods and check (only then with the cost of parts) show, and what export puts into one .glb file' }, atlas: { type: 'boolean', about: 'for export to .glb: paint everything into one texture and one material' }, long: { type: 'boolean', about: 'for look, check and sheet: every place of every fault, and all recipes, those that are sound too' }, save: SAVE, out: OUT },
     run: async (ctx, a) => {
       if (a.do === 'list') return { text: list('model').join(', ') || 'the library has no models yet' }
       if (a.do === 'guide') return answer(await program(ctx, 'model_demo', ['guide', a.what ?? '']))
       const files = need(a, 'what', 'a recipe file or a library name').split(',').map(w => source('model', w.trim()) ?? (() => { throw new Refusal(`there is no model "${w.trim()}"`, `write a recipe (bones model guide) or pick one of: ${list('model').join(', ')}`) })()), f = files[0], set = (a.with ?? '').split(/\s+/).filter(Boolean), out = shot(ctx, `model-${a.do}`, a.out)
-      const levels = (a.lods ?? '').split(',').filter(x => x.trim()).map(Number); if (levels.some(x => !(x > 0 && x <= 1)) || levels.length > 8) throw new Refusal(`"${a.lods}" are not shares of triangles`, 'write up to eight numbers from 1 down, such as "1,0.4,0.15,0.05"')
+      if (a.transparent && a.do !== 'look' && a.do !== 'view') throw new Refusal(`"${a.do}" makes no transparent picture`, 'use bones model look or view with --transparent')
+      if (a.variants !== undefined) return modelVariants(ctx, a, files, set)
       // The tools show the whole model beside the coarser ones anyway.
-      const go = (...x) => program(ctx, 'model_demo', x), at = levels.some(x => x < 1) ? [`--lods=${levels.filter(x => x < 1).slice(0, 7).join(',')}`] : [], long = a.long ? ['--long'] : []
+      const levels = shares(a.lods), at = levels.some(x => x < 1) ? [`--lods=${levels.filter(x => x < 1).slice(0, 7).join(',')}`] : []
+      const go = (...x) => program(ctx, 'model_demo', x), clear = a.transparent ? ['--transparent'] : [], long = a.long ? ['--long'] : []
       switch (a.do) {
         case 'check': return answer(await go('check', ...files, ...set, ...at, ...long))
         case 'sheet': return answer(await go('sheet', out, ...files, ...set, ...long), [out])
         case 'print': if (set.length) throw new Refusal('print shows the recipe as it is written, without --with', 'see the model with these settings: bones model look'); return answer(await go('print', f))
-        case 'view': return answer(await go('view', f, out, a.view ?? '35 18', String(a.zoom ?? 1), ...set), [out])
+        case 'view': return answer(await go('view', f, out, a.view ?? '35 18', String(a.zoom ?? 1), ...clear, ...set), [out])
         case 'atlas': return answer(await go('atlas', f, out, ...set), [out, out.replace('.png', '_model.png')])
         case 'lods': return answer(await go('lods', f, out, ...set, ...at), [out])
         case 'compare': return answer(await go('compare', f, inside(need(a, 'ref', 'the picture it should look like'), ROOT, 'ref'), a.view ?? 'auto', ...set))
@@ -105,7 +142,7 @@ export const MAKE = {
           const to = saving(need(a, 'save', 'the file to write, .glb or .obj'), '.glb', '.obj'); if (to.endsWith('.obj')) { if (a.lods || a.atlas) throw new Refusal('levels of detail and atlases need a .glb file'); return answer(await go('obj', f, to, ...set), [], to) }
           return answer(await program(ctx, 'studio', ['model', 'export', f, to, set.join(' '), levels.join(','), a.atlas ? '1024' : '', out]), [out], to)
         }
-        default: return answer(await go('look', f, out, ...set, ...at, ...long), [out])
+        default: return answer(await go('look', f, out, ...clear, ...set, ...at, ...long), [out])
       }
     }
   },
@@ -120,12 +157,19 @@ export const MAKE = {
     }
   },
   sprite: {
-    about: 'Your own 2D art: show (every picture of a file, clip by clip, with its events; a map with what is solid), check (what is wrong with files, or with all art of a game, and what to do), pack (many files into one sheet). Reads .png .webp .jpg .gif .aseprite .json .atlas .clips, and maps as .tmx or .tmj.',
-    args: { do: act(['show', 'check', 'pack'], 'what to do'), what: what('the file; several with commas for check and pack; a game for check'), with: { type: 'string', about: 'how to cut it, such as "32x32 gap=1 margin=1 pivot=0.5,1", "only=LAYER", "without=LAYER", "split" (a set for every layer), "whole" (one picture)' }, save: { ...SAVE, about: 'pack: the sheet to write, a .png; its .json goes beside it' }, out: OUT },
+    about: 'Your own 2D art: show (every picture of a file, clip by clip, with its events; a map with what is solid), check (what is wrong with files, or with all art of a game, and what to do), pack (many files into one sheet), draw (a text recipe as a transparent picture, or as a sheet of named frames with its .json), guide (how to write such a recipe). Reads .png .webp .jpg .gif .aseprite .json .atlas .clips, and maps as .tmx or .tmj.',
+    args: { do: act(['show', 'check', 'pack', 'draw', 'guide'], 'what to do'), what: what('the file; several with commas for check and pack; a game for check; a recipe for draw; a topic for guide'), with: { type: 'string', about: 'how to cut it, such as "32x32 gap=1 margin=1 pivot=0.5,1", "only=LAYER", "without=LAYER", "split" (a set for every layer), "whole" (one picture), "static" (stills, no clips: ruby-1 and ruby-3 are two cards; pack marks the sheet so, and takes the other words only with it); for draw: params, colours and size of the recipe, such as "rank=7 ruby=#b01030 size=512"' }, transparent: { type: 'boolean', about: 'for draw: --out is the bare picture or sheet, without the squares and names of the preview; --save is always bare' }, variants: { type: 'string', about: 'for draw: a text file with one variant a line, NAME key=value …; every one is drawn and all come into one static sheet, a recipe with frames as VARIANT-FRAME; see: guide variants' }, save: { ...SAVE, about: 'pack and draw: the picture or sheet to write, a .png; its .json goes beside it' }, out: OUT },
     run: async (ctx, a) => {
+      if (a.do === 'guide') return answer(await program(ctx, 'sprite_tool', ['guide', a.what ?? '']))
+      if (a.do === 'draw') {
+        const w = need(a, 'what', 'a recipe file; bones sprite guide says how to write one'), f = source('sprite', /[/\\]/.test(w) ? w : './' + w), to = a.save && saving(a.save, '.png'), out = shot(ctx, 'draw', a.out)
+        const list = a.variants === undefined ? [] : [`variants=${listOf(a.variants, 'bones sprite guide variants')}`]
+        const r = await program(ctx, 'sprite_tool', ['draw', f, a.with ?? '', ...a.transparent ? ['bare'] : [], ...list, `out=${out}`, ...to ? [`save=${to}`] : []]); return r.code ? answer(r) : answer(r, [out], to)
+      }
+      if (a.variants !== undefined) throw new Refusal(`"${a.do}" takes no --variants`, 'bones sprite draw RECIPE --variants LIST draws a recipe once for each variant')
       const w = need(a, 'what', 'a file such as games/NAME/assets/hero.aseprite'), art = w => /^[\w-]+$/.test(w) && existsSync(join(ROOT, 'games', w)) ? artOf(w, a.do === 'check') : [source('sprite', /[/\\]/.test(w) ? w : './' + w)]
       const files = w.split(',').flatMap(f => art(f.trim())); if (a.do === 'check') { const rest = w.split(',').flatMap(f => restOf(f.trim())); if (!files.length && !rest.length) throw new Refusal(`${w} has no 2D art in its assets`, 'put .aseprite, .clips, .tmx or .png files there'); return answer(await program(ctx, 'sprite_tool', ['check', ...files, ...rest.length ? ['--', ...rest] : []])) }
-      if (a.do === 'pack') { const to = saving(need(a, 'save', 'the sheet to write, a .png'), '.png'); const r = await program(ctx, 'sprite_tool', ['pack', to, ...files]); return r.code ? answer(r) : answer(r, [to], to) }
+      if (a.do === 'pack') { const to = saving(need(a, 'save', 'the sheet to write, a .png'), '.png'); const r = await program(ctx, 'sprite_tool', ['pack', to, ...files, ...a.with?.trim() ? ['--', ...a.with.trim().split(/\s+/)] : []]); return r.code ? answer(r) : answer(r, [to], to) }
       if (files.length !== 1) throw new Refusal('show takes one file', 'one after another, or: bones sprite check A,B'); const out = shot(ctx, 'sprite', a.out); const r = await program(ctx, 'sprite_tool', ['show', files[0], out, ...(a.with ?? '').split(/\s+/).filter(Boolean)]); return answer(r, r.code ? [] : [out])
     }
   },

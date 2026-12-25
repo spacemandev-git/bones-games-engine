@@ -149,7 +149,38 @@ tools/bones check
 
 `tools/bones sprite check my_post` looks at all pictures and maps of the game at once, and says what is wrong and what to do.
 
+**Cards, icons, miniatures: stills, not clips.** Pictures whose names differ only in a number, `ruby-1.png` and `ruby-3.png`, become a clip `ruby`. The word `static` keeps each a picture of its own:
+`tools/bones sprite pack games/NAME/assets/ruby-1.png,games/NAME/assets/ruby-3.png --with static --save games/NAME/assets/cards.png`. Load `cards.json`; `sprite.Actor.new("ruby-3").sprite(look)` is the card.
+Many versions of one 3D recipe come into such a sheet from a list, one variant a line. This is `build/lanterns.txt`:
+```
+# name      what differs from the recipe
+iron-6      sides=6
+iron-4      sides=4                  # a square one
+red-6       frame=#a03028
+red-side    frame=#a03028 view="90 5"
+green-8     sides=8 frame=#2f6b45 trim=#c8ccd4
+```
+```sh
+tools/bones model view lantern --variants build/lanterns.txt --size 200x280 --save build/lanterns.png
+```
+```
+5 variants, 4 models built, 200 x 280 each, in a static sheet of 1024 x 282: iron-6, iron-4, red-6, red-side, green-8
+saved build/lanterns.png
+```
+`tools/bones model guide variants` says what may stand in a list.
+
 **4. Leave the game running and save.** Pictures and maps change in the open window a moment after you save them. A file that is broken or half written keeps the last good one, and the log says what is wrong with it.
+
+## Pictures from text
+
+Cards, badges, icons and tiles need no painting program. A recipe in a text file says what is on them, and one command makes a picture with a clear ground:
+```sh
+tools/bones sprite guide example > build/cards.draw
+tools/bones sprite draw build/cards.draw --with "only=1 suit=spades rank=12 size=500"
+tools/bones sprite draw build/cards.draw --save build/cards.png
+```
+The first line gives you a recipe for 52 playing cards. The second draws the queen of spades to look at. The third draws all of them into one sheet, `build/cards.png`, with `build/cards.json` beside it. For a game, save it into `games/NAME/assets`: `art.Shelf` loads the `.json`, and every card is a clip with its name, such as `hearts-7`.
+Change a colour of the palette or a number, draw again, and all cards follow. [draw](../../engine/draw/README.md) explains a card line by line.
 
 ## Flat play in a 3D world
 
