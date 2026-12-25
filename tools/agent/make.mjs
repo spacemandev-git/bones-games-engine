@@ -180,7 +180,10 @@ export const MAKE = {
     args: { do: act(['list', 'show', 'sheet', 'check', 'guide'], 'what to do'), what: what('a style for show, also with settings: "comic-ink contour=2"; styles with commas for sheet; files for check; a topic for guide'), game: { type: 'string', about: 'the game whose own styles count too' }, map: { type: 'string', about: 'for sheet: a drawing of yours in place of the map' }, card: { type: 'string', about: 'for sheet: a drawing of yours in place of the card' }, figure: { type: 'string', about: 'for sheet: a model recipe of yours in place of the figure' }, out: OUT },
     run: async (ctx, a) => {
       if (a.do === 'guide') return answer(await program(ctx, 'style_tool', ['guide', a.what ?? '']))
-      if (a.do === 'check') return answer(await program(ctx, 'style_tool', ['check', ...need(a, 'what', 'a .style file or the styles.txt of a game').split(',').map(f => source('', /[/\\]/.test(f.trim()) ? f.trim() : './' + f.trim()))]))
+      if (a.do === 'check') {
+        const all = need(a, 'what', 'a .style file or the styles.txt of a game').split(',').map(f => source('', /[/\\]/.test(f.trim()) ? f.trim() : './' + f.trim())), list = all.find(f => !f.endsWith('.style'))
+        return answer(await program(ctx, 'style_tool', ['check', ...all, ...list ? [`--choice=${choiceFile(ctx, { recipe: list, styles: true })}`] : []]))
+      }
       const own = `--choice=${choiceFile(ctx, { game: a.game && game(a.game) })}`; if (a.do === 'list') return answer(await program(ctx, 'style_tool', ['list', own]))
       if (a.do === 'show') return answer(await program(ctx, 'style_tool', ['show', need(a, 'what', 'a name; bones style list has them'), own]))
       const out = shot(ctx, 'styles', a.out), of = (k, f) => a[k] ? source('', /[/\\]/.test(a[k]) ? a[k] : './' + a[k]) : join(ROOT, 'library/styles/samples', f)
