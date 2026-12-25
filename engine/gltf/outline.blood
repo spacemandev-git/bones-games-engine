@@ -1,0 +1,63 @@
+namespace gltf
+
+/// What a `.glb` or `.gltf` holds, for people: every node of the scene under its parent, where its pivot stands in the file's own metres, its triangles and
+/// the names of its materials, then all materials and clips. No more than `most` nodes; the last line says how many are left out.
+/// `files` are the side files of a `.gltf`.
+pub fn outline(bytes: [u8], files: [File] = [], most: u64 = 60) -> str fails { Error } {
+    // Reading it proves that the tree is one.
+    let _ = read(bytes, Options { files: files.to_vec(), textures: false })?
+    let p = split(bytes)?
+    let root = parse(bytes[p.json.0..p.json.1])?
+    let (open, rows): (Vec<(u64, u64, math.Transform)>, Vec<(str, str, str, str)>) = ([], [])
+    let which = if root.get_view("scene") is .Some(s) { s.as_u64() ?? 0 } else { 0 }
+    if item(root, "scenes", which) is .Some(s) {
+        let n = count(s, "nodes")
+        for k in 0..n { if item(s, "nodes", n - 1 - k) is .Some(x) { open.push((x.as_u64() ?? 0, 0, math.Transform.IDENTITY)) } }
+    }
+    let uses: Vec<u64> = Vec.filled(count(root, "materials"), 0u64)
+    let all: u64 = 0
+    while open.len() > 0 {
+        let (i, deep, up) = open[open.len() - 1]
+        open.truncate(open.len() - 1)
+        let .Some(j) = item(root, "nodes", i) else { continue }
+        let at = up.mul(local_of(j))
+        let n = count(j, "children")
+        for k in 0..n { if item(j, "children", n - 1 - k) is .Some(x) { open.push((x.as_u64() ?? 0, deep + 1, at)) } }
+        let (triangles, looks): (u64, Vec<str>) = (0, [])
+        if index(j, "mesh")? is .Some(g) && item(root, "meshes", g) is .Some(m) { for k in 0..count(m, "primitives") { if item(m, "primitives", k) is .Some(q) {
+            let corners = if index(q, "indices")? is .Some(a) { a } else { attribute(q, "POSITION")? ?? 0 }
+            if item(root, "accessors", corners) is .Some(a) { triangles += uint(a, "count", 0)? / 3 }
+            if index(q, "material")? is .Some(m) && m < uses.len() {
+                uses[m] += 1
+                let name = called(root, "materials", m)
+                if !looks.contains(name) { looks.push(name) }
+            }
+        } } }
+        all += 1
+        if all > most { continue }
+        let t = at.translation
+        rows.push(("${"  ".repeat(std.num.min(deep, 20))}${called(root, "nodes", i)}", "${short(t.x)} ${short(t.y)} ${short(t.z)}", if triangles > 0 { "$triangles" } else { "" }, std.text.join(looks, ", ")))
+    }
+    let (a, b, c) = (4u64, 5u64, 9u64)
+    for r in rows {
+        a = std.num.max(a, r.0.len())
+        b = std.num.max(b, r.1.len())
+    }
+    let s = "${wide("node", a)}  ${wide("pivot", b)}  triangles  materials\n"
+    for r in rows { s.push("${"${wide(r.0, a)}  ${wide(r.1, b)}  ${wide(r.2, c)}  ${r.3}".trim_end()}\n") }
+    if all > most { s.push("and ${all - most} more nodes\n") }
+    s.push("$all nodes, ${uses.len()} materials: ${std.text.join(["${called(root, "materials", i)} x${uses[i]}" for i in 0..uses.len()], ", ")}")
+    let clips = [called(root, "animations", i) for i in 0..count(root, "animations")]
+    if clips.len() > 0 { s.push("\nclips: ${std.text.join(clips, ", ")}") }
+    s
+}
+priv fn called(root: std.json.Value, key: str, i: u64) -> str {
+    let name = if item(root, key, i) is .Some(j) { text(j, "name") } else { "" }
+    if name.is_empty() { "(no name)" } else { name }
+}
+priv fn wide(s: str, n: u64) -> str { "$s${" ".repeat(if n > s.len() { n - s.len() } else { 0 })}" }
+/// Metres to a tenth of a millimetre.
+priv fn short(f: f32) -> str {
+    let s = "${((f.to_f64() * 10000.0).round() / 10000.0) + 0.0}"
+    if s.ends_with(".0") { s[0..s.len() - 2].clone() } else { s }
+}

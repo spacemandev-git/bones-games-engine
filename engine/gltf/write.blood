@@ -9,28 +9,73 @@ fn List.add(mut l: List, s: str) -> u64 {
     l.n += 1
     l.n - 1
 }
+/// Bytes that lie together in the file, one bufferView. `stride`: from one element to the next, for vertices.
+priv struct View { kind: Kind, data: std.bytes.Bytes, stride: u32 = 0 }
+@derive(Copy, Eq) enum Kind { Vertex, Index, Bind, Keys, Picture }
+/// Data that is in the file already: which accessor shows it, and where it lies.
+priv struct Known { view: u64, from: u64, len: u64, about: str, accessor: u64 }
 struct Writer {
-    bin: std.bytes.Bytes
-    views: List
+    views: Vec<View> = []
     accessors: List
+    known: Map<u64, Vec<Known>> = Map.new()
     used: Vec<str> = []
     /// Normals, colours and texture coordinates in as few bytes as show.
     small: bool = false
+    /// Colours and texture coordinates in 16 bits each, indices in 8, where they fit.
+    lean: bool = false
 }
-/// `stride`: bytes from one element to the next, for those that are filled up to four.
-fn Writer.view(mut w: Writer, start: u64, target: u32, stride: u32 = 0) -> u64 {
-    let n = w.bin.len() - start
-    let t = if target == 0 { "" } else { ",\"target\":$target" }
-    if stride > 0 { t.push(",\"byteStride\":$stride") }
-    let v = w.views.add("{\"buffer\":0,\"byteOffset\":$start,\"byteLength\":$n$t}")
-    while w.bin.len() % 4 != 0 { w.bin.push_byte(0) }
+/// The view for data of this kind and stride. All meshes share it, so that a model of many parts is hardly larger than one of few.
+fn Writer.view(mut w: Writer, kind: Kind, stride: u32 = 0) -> u64 {
+    if kind != .Picture { for i in 0..w.views.len() { if w.views[i].kind == kind && w.views[i].stride == stride { return i } } }
+    w.views.push(View { kind, data: std.bytes.Bytes.new(), stride })
+    w.views.len() - 1
+}
+/// A picture as it is, and its view.
+fn Writer.picture(mut w: Writer, b: [u8]) -> u64 {
+    let v = w.view(.Picture)
+    w.views[v].data.push_bytes(b)
     v
 }
+priv fn mix_bits(b: [u8]) -> u64 {
+    let h: u64 = b.len() + 1
+    let i: u64 = 0
+    while i + 4 <= b.len() {
+        h = (h ^ std.bytes.load_u32_le(b, i).to_u64()).wrapping_mul(0x9E3779B97F4A7C15)
+        h = h ^ (h >> 29)
+        i += 4
+    }
+    while i < b.len() {
+        h = (h ^ b[i].to_u64()).wrapping_mul(0x9E3779B97F4A7C15)
+        i += 1
+    }
+    h
+}
+/// The accessor of the data from `from` to the end of a view. `about` is all that is to say of it but where it lies. Data that is there already,
+/// as that of four wheels alike, stays once.
+fn Writer.accessor(mut w: Writer, view: u64, from: u64, about: str) -> u64 {
+    let end = w.views[view].data.len()
+    let key = mix_bits(w.views[view].data.view_of()[from..end])
+    let same: Vec<Known> = w.known.remove(key) ?? []
+    let found: Option<u64> = .None
+    for k in same { if k.view == view && k.len == end - from && k.about == about && w.views[view].data.view_of()[k.from..k.from + k.len] == w.views[view].data.view_of()[from..end] { found = .Some(k.accessor) } }
+    let a = if found is .Some(k) {
+        w.views[view].data.truncate(from)
+        k
+    } else {
+        let at = if from > 0 { "\"byteOffset\":$from," } else { "" }
+        let n = w.accessors.add("{\"bufferView\":$view,$at$about}")
+        same.push(Known { view, from, len: end - from, about: about.clone(), accessor: n })
+        while w.views[view].data.len() % 4 != 0 { w.views[view].data.push_byte(0) }
+        n
+    }
+    w.known.insert(key, same)
+    a
+}
 /// Floats, `width` per element. `bounds` adds the min and max the specification wants for positions and key times.
-fn Writer.floats(mut w: Writer, v: [f32], width: u64, kind: str, target: u32, bounds: bool) -> u64 {
-    let start = w.bin.len()
-    for f in v { w.bin.push_u32_le(f.to_bits()) }
-    let view = w.view(start, target)
+fn Writer.floats(mut w: Writer, v: [f32], width: u64, kind: str, use_: Kind, bounds: bool) -> u64 {
+    let view = w.view(use_, if use_ == .Vertex { (width * 4).to_u32() } else { 0 })
+    let start = w.views[view].data.len()
+    for f in v { w.views[view].data.push_u32_le(f.to_bits()) }
     let extra = ""
     if bounds {
         let (lo, hi): (Vec<f32>, Vec<f32>) = (v[0..width].to_vec(), v[0..width].to_vec())
@@ -38,60 +83,52 @@ fn Writer.floats(mut w: Writer, v: [f32], width: u64, kind: str, target: u32, bo
             lo[i % width] = std.f32.min(lo[i % width], v[i])
             hi[i % width] = std.f32.max(hi[i % width], v[i])
         }
-        extra = ",\"min\":${exact(lo)},\"max\":${exact(hi)}"
+        extra = ",\"min\":${nums(lo)},\"max\":${nums(hi)}"
     }
-    w.accessors.add("{\"bufferView\":$view,\"componentType\":5126,\"count\":${v.len() / width},\"type\":\"$kind\"$extra}")
+    w.accessor(view, start, "\"componentType\":5126,\"count\":${v.len() / width},\"type\":\"$kind\"$extra")
 }
 /// Numbers from 0 to 1 in 16 bits each, `width` per element and an even number of them.
 fn Writer.shorts(mut w: Writer, v: [f32], width: u64) -> u64 {
-    let start = w.bin.len()
-    for f in v { w.bin.push_u16_le((f * 65535.0).round().to_u16()) }
-    let view = w.view(start, 34962)
-    w.accessors.add("{\"bufferView\":$view,\"componentType\":5123,\"normalized\":true,\"count\":${v.len() / width},\"type\":\"VEC$width\"}")
+    let view = w.view(.Vertex, (width * 2).to_u32())
+    let start = w.views[view].data.len()
+    for f in v { w.views[view].data.push_u16_le((f * 65535.0).round().to_u16()) }
+    w.accessor(view, start, "\"componentType\":5123,\"normalized\":true,\"count\":${v.len() / width},\"type\":\"VEC$width\"")
 }
 /// Normals: three floats, or in a small file a byte each, which is right to half a degree and needs an extension.
 fn Writer.normals(mut w: Writer, v: [f32]) -> u64 {
-    if !w.small { return w.floats(v, 3, "VEC3", 34962, false) }
+    if !w.small { return w.floats(v, 3, "VEC3", .Vertex, false) }
     w.uses(QUANTIZED)
-    let start = w.bin.len()
+    let view = w.view(.Vertex, 4)
+    let start = w.views[view].data.len()
     for i in 0..v.len() {
-        w.bin.push_byte((((v[i] * 127.0).round() + 256.0).to_u32() & 0xff).to_u8())
-        if i % 3 == 2 { w.bin.push_byte(0) }
+        w.views[view].data.push_byte((((v[i] * 127.0).round() + 256.0).to_u32() & 0xff).to_u8())
+        if i % 3 == 2 { w.views[view].data.push_byte(0) }
     }
-    let view = w.view(start, 34962, 4)
-    w.accessors.add("{\"bufferView\":$view,\"componentType\":5120,\"normalized\":true,\"count\":${v.len() / 3},\"type\":\"VEC3\"}")
+    w.accessor(view, start, "\"componentType\":5120,\"normalized\":true,\"count\":${v.len() / 3},\"type\":\"VEC3\"")
 }
 /// Colours from 0 to 1. Opaque ones have no fourth number. A small file has 16 bits for each, or 8 where that is within a hundredth of every colour:
 /// the steps of 8 bits are even, so dark colours would show them.
 fn Writer.colours(mut w: Writer, c: [f32]) -> u64 {
+    if w.lean && !w.small { return w.shorts(c, 4) }
     if w.small {
         let near = true
         for f in c { if ((f * 255.0).round() / 255.0 - f).abs() > f * 0.01 { near = false } }
         if !near { return w.shorts(c, 4) }
-        let start = w.bin.len()
-        for f in c { w.bin.push_byte((f * 255.0).round().to_u8()) }
-        let view = w.view(start, 34962)
-        return w.accessors.add("{\"bufferView\":$view,\"componentType\":5121,\"normalized\":true,\"count\":${c.len() / 4},\"type\":\"VEC4\"}")
+        let view = w.view(.Vertex, 4)
+        let start = w.views[view].data.len()
+        for f in c { w.views[view].data.push_byte((f * 255.0).round().to_u8()) }
+        return w.accessor(view, start, "\"componentType\":5121,\"normalized\":true,\"count\":${c.len() / 4},\"type\":\"VEC4\"")
     }
-    for i in 0..c.len() { if i % 4 == 3 && c[i] != 1.0 { return w.floats(c, 4, "VEC4", 34962, false) } }
-    w.floats([c[i] for i in 0..c.len() if i % 4 != 3], 3, "VEC3", 34962, false)
+    for i in 0..c.len() { if i % 4 == 3 && c[i] != 1.0 { return w.floats(c, 4, "VEC4", .Vertex, false) } }
+    w.floats([c[i] for i in 0..c.len() if i % 4 != 3], 3, "VEC3", .Vertex, false)
 }
-/// Texture coordinates: two floats, or in a small file 16 bits each where they stay inside of the picture.
+/// Texture coordinates: two floats, or in a small or lean file 16 bits each where they stay inside of the picture.
 fn Writer.coords(mut w: Writer, uv: [f32]) -> u64 {
-    let inside = w.small
+    let inside = w.small || w.lean
     for f in uv { if !(f >= 0.0 && f <= 1.0) { inside = false } }
-    if inside { w.shorts(uv, 2) } else { w.floats(uv, 2, "VEC2", 34962, false) }
+    if inside { w.shorts(uv, 2) } else { w.floats(uv, 2, "VEC2", .Vertex, false) }
 }
 const QUANTIZED: str = "KHR_mesh_quantization"
-priv fn exact(v: [f32]) -> str {
-    let s = "["
-    for i in 0..v.len() {
-        if i > 0 { s.push(",") }
-        s.push("${v[i].to_f64()}")
-    }
-    s.push("]")
-    s
-}
 priv fn nums(v: [f32]) -> str {
     let s = "["
     for i in 0..v.len() {
@@ -119,16 +156,62 @@ priv fn section(mut out: std.bytes.Bytes, key: str, l: List) {
 /// Fails with what to fix when the model itself is broken.
 /// `small`: a third fewer bytes for each corner, for games. Places stay exact; normals, colours and texture coordinates are rounded by less than shows.
 /// Programs that read the file must know KHR_mesh_quantization, as this package and most others do.
-pub fn write(m: geo.Model, small: bool = false) -> Vec<u8> fails { Error } { emit(m, [], small)? }
+/// `lean`: vertex colours, and texture coordinates inside of the picture, in 16 bits instead of 32, right to a hundred-thousandth, and indices in 8 bits for meshes of up to 255 vertices. That asks for no
+/// extension, so every program reads it.
+/// Meshes of one node, as `read` hands them out, become one mesh with a material for each part of it.
+pub fn write(m: geo.Model, small: bool = false, lean: bool = false) -> Vec<u8> fails { Error } { emit(m, [], small, lean)? }
+/// Where nodes and meshes go in the file. A child that only shows one more mesh of its node, as `read` makes them, is no node there.
+priv struct Folded { node: Vec<u64> = [], gone: Vec<bool> = [], more: Vec<u64> = [], mesh: Vec<u64> = [] }
+priv fn folded(m: geo.Model) -> Folded {
+    let o = Folded { gone: Vec.filled(m.nodes.len(), false), more: Vec.filled(m.meshes.len(), 0u64) }
+    let (shown, busy): (Vec<u32>, Vec<bool>) = (Vec.filled(m.meshes.len(), 0u32), Vec.filled(m.nodes.len(), false))
+    for n in m.nodes {
+        if n.mesh >= 0 && n.mesh.to_u64() < shown.len() { shown[n.mesh.to_u64()] += 1 }
+        if n.parent >= 0 && n.parent.to_u64() < busy.len() { busy[n.parent.to_u64()] = true }
+    }
+    for s in m.skeletons { for j in s.joints { if j.to_u64() < busy.len() { busy[j.to_u64()] = true } } }
+    for c in m.clips { for t in c.tracks { if t.node.to_u64() < busy.len() { busy[t.node.to_u64()] = true } } }
+    let held: Vec<u64> = Vec.filled(m.nodes.len(), 1u64)
+    for i in 0..m.nodes.len() {
+        let n = m.nodes[i]
+        if busy[i] || n.mesh < 0 || n.parent < 0 || n.parent.to_u64() >= i || n.local != math.Transform.IDENTITY { continue }
+        let up = n.parent.to_u64()
+        let (first, own) = (m.nodes[up].mesh, n.mesh.to_u64())
+        if first < 0 || own >= m.meshes.len() || own != first.to_u64() + held[up] || shown[own] != 1 || shown[first.to_u64()] != 1 || n.skin != m.nodes[up].skin { continue }
+        if m.meshes[own].morphs.len() + m.meshes[first.to_u64()].morphs.len() > 0 || m.meshes[own].name != m.meshes[first.to_u64()].name || n.name != "${m.nodes[up].name} part ${held[up] + 1}" { continue }
+        if (m.meshes[own].joints.len() > 0) != (m.meshes[first.to_u64()].joints.len() > 0) { continue }
+        o.gone[i] = true
+        held[up] += 1
+        o.more[first.to_u64()] += 1
+    }
+    let at: u64 = 0
+    for g in o.gone {
+        o.node.push(at)
+        if !g { at += 1 }
+    }
+    let (left, k): (u64, u64) = (0, 0)
+    for g in 0..m.meshes.len() {
+        if left == 0 {
+            o.mesh.push(k)
+            k += 1
+            left = o.more[g]
+        } else {
+            o.mesh.push(k - 1)
+            left -= 1
+        }
+    }
+    o
+}
 /// `far` are the top nodes of coarser versions of node 0: outside the scene, named by its MSFT_lod.
-fn emit(m: geo.Model, far: Vec<u64>, small: bool) -> Vec<u8> fails { Error } {
-    let w = Writer { bin: std.bytes.Bytes.new(), views: list(), accessors: list(), small }
+fn emit(m: geo.Model, far: Vec<u64>, small: bool, lean: bool) -> Vec<u8> fails { Error } {
+    let w = Writer { accessors: list(), small, lean }
+    let fold = folded(m)
     for g in m.meshes {
         let why = g.problem()
         if !why.is_empty() { fail Error { message: "mesh \"${g.name}\": $why" } }
     }
     let materials = list()
-    for k in m.materials { materials.add(w.material(m, k)) }
+    for i in 0..m.materials.len() { materials.add(w.material(m, m.materials[i], m.material_name(i))) }
     let (images, textures) = (list(), list())
     // Where the pixels of each texture lie. Two materials with the same pattern have them once.
     let pictures: Vec<Option<u64>> = []
@@ -136,9 +219,7 @@ fn emit(m: geo.Model, far: Vec<u64>, small: bool) -> Vec<u8> fails { Error } {
         let ready = ""
         if t.ktx.len() > 0 {
             w.uses("KHR_texture_basisu")
-            let start = w.bin.len()
-            w.bin.push_bytes(t.ktx)
-            let v = w.view(start, 0)
+            let v = w.picture(t.ktx)
             let i = images.add("{\"bufferView\":$v,\"mimeType\":\"image/ktx2\"}")
             ready = ",\"extensions\":{\"KHR_texture_basisu\":{\"source\":$i}}"
             if t.pixels.is_empty() {
@@ -156,18 +237,26 @@ fn emit(m: geo.Model, far: Vec<u64>, small: bool) -> Vec<u8> fails { Error } {
             continue
         }
         let png = image.png_encode(image.Image { w: t.w, h: t.h, pixels: t.pixels.clone() }) catch { _ => fail Error { message: "texture ${images.n} is too large to write" } }
-        let start = w.bin.len()
-        w.bin.push_bytes(png)
-        let v = w.view(start, 0)
+        let v = w.picture(png)
         let i = images.add("{\"bufferView\":$v,\"mimeType\":\"image/png\"}")
         textures.add("{\"sampler\":0,\"source\":$i$ready}")
         pictures.push(.Some(i))
     }
     let meshes = list()
-    for g in m.meshes {
+    let left: u64 = 0
+    let row = ""
+    for i in 0..m.meshes.len() {
+        let g = m.meshes[i]
         if g.idx.len() == 0 { fail Error { message: "mesh \"${g.name}\" has no triangles" } }
         if m.materials.len() > 0 && g.material.to_u64() >= m.materials.len() { fail Error { message: "mesh \"${g.name}\" uses material ${g.material}, which does not exist" } }
-        meshes.add(w.mesh(m, g))
+        if left == 0 {
+            left = fold.more[i] + 1
+            row = if g.name.is_empty() { "{\"primitives\":[" } else { "{\"name\":${quoted(g.name)},\"primitives\":[" }
+        } else { row.push(",") }
+        let (one, rest) = w.primitive(m, g)
+        row.push(one)
+        left -= 1
+        if left == 0 { meshes.add("$row]$rest}") }
     }
     let moving: Vec<bool> = Vec.filled(m.nodes.len(), false)
     for c in m.clips { for t in c.tracks {
@@ -180,9 +269,10 @@ fn emit(m: geo.Model, far: Vec<u64>, small: bool) -> Vec<u8> fails { Error } {
     for i in 0..m.nodes.len() {
         let p = m.nodes[i].parent
         if p >= i.to_i32() { fail Error { message: "node \"${m.nodes[i].name}\" comes before its parent; parents must come first" } }
-        if p < 0 { if !far.contains(i) { roots.add("$i") } } else { children[p.to_u64()].add("$i") }
+        if fold.gone[i] { continue }
+        if p < 0 { if !far.contains(i) { roots.add("${fold.node[i]}") } } else { children[p.to_u64()].add("${fold.node[i]}") }
     }
-    for i in 0..m.nodes.len() { nodes.add(node(m, i, children[i], moving[i], if i == 0 { far } else { [] })?) }
+    for i in 0..m.nodes.len() { if !fold.gone[i] { nodes.add(node(m, i, children[i], moving[i], if i == 0 { [fold.node[f] for f in far] } else { [] }, fold)?) } }
     if far.len() > 0 { w.uses("MSFT_lod") }
     if m.nodes.len() == 0 {
         for i in 0..m.meshes.len() { roots.add("${nodes.add("{\"mesh\":$i}")}") }
@@ -193,16 +283,16 @@ fn emit(m: geo.Model, far: Vec<u64>, small: bool) -> Vec<u8> fails { Error } {
         let (f, js): (Vec<f32>, List) = ([], list())
         for j in s.joints {
             if j.to_u64() >= m.nodes.len() { fail Error { message: "skeleton ${skins.n} names node $j, which does not exist" } }
-            js.add("$j")
+            js.add("${fold.node[j.to_u64()]}")
         }
         for b in s.inverse_bind {
             for c in [(b.x_axis, 0.0f32), (b.y_axis, 0.0f32), (b.z_axis, 0.0f32), (b.w_axis, 1.0f32)] { for x in [c.0.x, c.0.y, c.0.z, c.1] { f.push(x) } }
         }
-        let a = w.floats(f, 16, "MAT4", 0, false)
+        let a = w.floats(f, 16, "MAT4", .Bind, false)
         skins.add("{\"inverseBindMatrices\":$a,\"joints\":[${js.b.to_str() ?? ""}]}")
     }
     let clips = list()
-    for c in m.clips { if c.tracks.len() + c.morphs.len() > 0 { clips.add(w.clip(m, c)?) } }
+    for c in m.clips { if c.tracks.len() + c.morphs.len() > 0 { clips.add(w.clip(m, c, fold)?) } }
 
     let j = std.bytes.Bytes.new()
     j.push_str("{\"asset\":{\"version\":\"2.0\",\"generator\":\"Bones\"}")
@@ -219,14 +309,22 @@ fn emit(m: geo.Model, far: Vec<u64>, small: bool) -> Vec<u8> fails { Error } {
     section(mut j, "skins", skins)
     section(mut j, "animations", clips)
     section(mut j, "accessors", w.accessors)
-    section(mut j, "bufferViews", w.views)
-    if w.bin.len() > 0 { j.push_str(",\"buffers\":[{\"byteLength\":${w.bin.len()}}]") }
+    let (views, bin) = (list(), std.bytes.Bytes.new())
+    for v in w.views {
+        let more = if v.kind == .Vertex { ",\"byteStride\":${v.stride},\"target\":34962" } else if v.kind == .Index { ",\"target\":34963" } else { "" }
+        let at = if bin.len() > 0 { "\"byteOffset\":${bin.len()}," } else { "" }
+        views.add("{\"buffer\":0,$at\"byteLength\":${v.data.len()}$more}")
+        bin.push_bytes(v.data)
+        while bin.len() % 4 != 0 { bin.push_byte(0) }
+    }
+    section(mut j, "bufferViews", views)
+    if bin.len() > 0 { j.push_str(",\"buffers\":[{\"byteLength\":${bin.len()}}]") }
     let used = list()
     for u in w.used { used.add("\"$u\"") }
     section(mut j, "extensionsUsed", used)
     if w.used.contains(QUANTIZED) { j.push_str(",\"extensionsRequired\":[\"$QUANTIZED\"]") }
     j.push_str("}")
-    glb(move j, w.bin)
+    glb(move j, bin)
 }
 /// Wraps JSON text and binary data as a GLB.
 priv fn glb(move j: std.bytes.Bytes, bin: [u8]) -> Vec<u8> {
@@ -246,9 +344,10 @@ priv fn glb(move j: std.bytes.Bytes, bin: [u8]) -> Vec<u8> {
 }
 priv fn unit(f: f32) -> f32 { if f.is_finite() { std.f32.clamp(f, 0.0, 1.0) } else { 0.0 } }
 priv fn has(textures: u64, t: i32) -> bool { t >= 0 && t.to_u64() < textures }
-fn Writer.material(mut w: Writer, m: geo.Model, k: geo.Material) -> str {
+fn Writer.material(mut w: Writer, m: geo.Model, k: geo.Material, name: str) -> str {
     let n = m.textures.len()
-    let s = "{\"pbrMetallicRoughness\":{\"baseColorFactor\":${nums([unit(k.albedo.x), unit(k.albedo.y), unit(k.albedo.z), unit(k.opacity)])},\"metallicFactor\":${unit(k.metal)},\"roughnessFactor\":${unit(k.rough)}"
+    let s = if name.is_empty() { "{" } else { "{\"name\":${quoted(name)}," }
+    s.push("\"pbrMetallicRoughness\":{\"baseColorFactor\":${nums([unit(k.albedo.x), unit(k.albedo.y), unit(k.albedo.z), unit(k.opacity)])},\"metallicFactor\":${unit(k.metal)},\"roughnessFactor\":${unit(k.rough)}")
     if has(n, k.albedo_tex) { s.push(",\"baseColorTexture\":{\"index\":${k.albedo_tex}}") }
     if has(n, k.orm_tex) { s.push(",\"metallicRoughnessTexture\":{\"index\":${k.orm_tex}}},\"occlusionTexture\":{\"index\":${k.orm_tex}}") } else { s.push("}") }
     if has(n, k.normal_tex) { s.push(",\"normalTexture\":{\"index\":${k.normal_tex}}") }
@@ -289,9 +388,10 @@ fn Writer.material(mut w: Writer, m: geo.Model, k: geo.Material) -> str {
     s.push("}")
     s
 }
-fn Writer.mesh(mut w: Writer, m: geo.Model, g: geo.Mesh) -> str {
+/// The triangles of one mesh, and what the whole mesh of the file says of its morphs.
+fn Writer.primitive(mut w: Writer, m: geo.Model, g: geo.Mesh) -> (str, str) {
     let n = g.vertex_count()
-    let a = "\"POSITION\":${w.floats(g.pos, 3, "VEC3", 34962, true)}"
+    let a = "\"POSITION\":${w.floats(g.pos, 3, "VEC3", .Vertex, true)}"
     let nrm: Vec<f32> = Vec.filled(n * 3, 0.0f32)
     for i in 0..n {
         let v = g.normal_at(i).normalize_or_zero()
@@ -311,36 +411,35 @@ fn Writer.mesh(mut w: Writer, m: geo.Model, g: geo.Mesh) -> str {
         tidy_weights(mut js, mut ws)
         let top: u32 = 0
         for j in js { top = std.num.max(top, j) }
-        let start = w.bin.len()
-        for j in js { if top < 256 { w.bin.push_byte(j.to_u8()) } else { w.bin.push_u16_le(j.to_u16()) } }
-        let v = w.view(start, 34962)
+        let view = w.view(.Vertex, if top < 256 { 4 } else { 8 })
+        let start = w.views[view].data.len()
+        for j in js { if top < 256 { w.views[view].data.push_byte(j.to_u8()) } else { w.views[view].data.push_u16_le(j.to_u16()) } }
         let comp: u32 = if top < 256 { 5121 } else { 5123 }
-        a.push(",\"JOINTS_0\":${w.accessors.add("{\"bufferView\":$v,\"componentType\":$comp,\"count\":$n,\"type\":\"VEC4\"}")}")
-        a.push(",\"WEIGHTS_0\":${w.floats(ws, 4, "VEC4", 34962, false)}")
+        a.push(",\"JOINTS_0\":${w.accessor(view, start, "\"componentType\":$comp,\"count\":$n,\"type\":\"VEC4\"")}")
+        a.push(",\"WEIGHTS_0\":${w.floats(ws, 4, "VEC4", .Vertex, false)}")
     }
-    let start = w.bin.len()
-    for i in g.idx { if n < 65535 { w.bin.push_u16_le(i.to_u16()) } else { w.bin.push_u32_le(i) } }
-    let v = w.view(start, 34963)
-    let comp: u32 = if n < 65535 { 5123 } else { 5125 }
-    let ix = w.accessors.add("{\"bufferView\":$v,\"componentType\":$comp,\"count\":${g.idx.len()},\"type\":\"SCALAR\"}")
-    let s = "{"
-    if !g.name.is_empty() { s.push("\"name\":${quoted(g.name)},") }
-    s.push("\"primitives\":[{\"attributes\":{$a},\"indices\":$ix")
+    let view = w.view(.Index)
+    let start = w.views[view].data.len()
+    let bytes: u64 = if w.lean && n < 256 { 1 } else if n < 65535 { 2 } else { 4 }
+    for i in g.idx { if bytes == 1 { w.views[view].data.push_byte(i.to_u8()) } else if bytes == 2 { w.views[view].data.push_u16_le(i.to_u16()) } else { w.views[view].data.push_u32_le(i) } }
+    let comp: u32 = if bytes == 1 { 5121 } else if bytes == 2 { 5123 } else { 5125 }
+    let ix = w.accessor(view, start, "\"componentType\":$comp,\"count\":${g.idx.len()},\"type\":\"SCALAR\"")
+    let s = "{\"attributes\":{$a},\"indices\":$ix"
     if m.materials.len() > 0 { s.push(",\"material\":${g.material}") }
     if g.morphs.len() > 0 {
         let (targets, names) = (list(), list())
         let weights: Vec<f32> = []
         for k in g.morphs {
-            let t = "{\"POSITION\":${w.floats(k.pos, 3, "VEC3", 34962, true)}"
-            if k.nrm.len() > 0 { t.push(",\"NORMAL\":${w.floats(k.nrm, 3, "VEC3", 34962, false)}") }
+            let t = "{\"POSITION\":${w.floats(k.pos, 3, "VEC3", .Vertex, true)}"
+            if k.nrm.len() > 0 { t.push(",\"NORMAL\":${w.floats(k.nrm, 3, "VEC3", .Vertex, false)}") }
             t.push("}")
             targets.add(t)
             names.add(quoted(k.name))
             weights.push(k.weight)
         }
-        s.push(",\"targets\":[${targets.b.to_str() ?? ""}]}],\"weights\":${nums(weights)},\"extras\":{\"targetNames\":[${names.b.to_str() ?? ""}]}}")
-    } else { s.push("}]}") }
-    s
+        return ("$s,\"targets\":[${targets.b.to_str() ?? ""}]}", ",\"weights\":${nums(weights)},\"extras\":{\"targetNames\":[${names.b.to_str() ?? ""}]}")
+    }
+    ("$s}", "")
 }
 /// Weights that are positive and sum to one, with joint 0 wherever the weight is zero.
 priv fn tidy_weights(mut js: Vec<u32>, mut ws: Vec<f32>) {
@@ -370,7 +469,7 @@ pub fn decompose(t: math.Transform) -> (math.Vec3, math.Quat, math.Vec3, bool) {
     let off = back.x_axis.sub(t.x_axis).length() + back.y_axis.sub(t.y_axis).length() + back.z_axis.sub(t.z_axis).length()
     (s, r, t.translation, off <= 0.00001 * (s.x.abs() + s.y.abs() + s.z.abs()))
 }
-priv fn node(m: geo.Model, i: u64, children: List, moving: bool, far: Vec<u64>) -> str fails { Error } {
+priv fn node(m: geo.Model, i: u64, children: List, moving: bool, far: Vec<u64>, fold: Folded) -> str fails { Error } {
     let n = m.nodes[i]
     let l = list()
     if !n.name.is_empty() { l.add("\"name\":${quoted(n.name)}") }
@@ -391,7 +490,7 @@ priv fn node(m: geo.Model, i: u64, children: List, moving: bool, far: Vec<u64>) 
     }
     if n.mesh >= 0 {
         let .Some(g) = m.meshes.get_view(n.mesh.to_u64()) else { fail Error { message: "node \"${n.name}\" shows mesh ${n.mesh}, which does not exist" } }
-        l.add("\"mesh\":${n.mesh}")
+        l.add("\"mesh\":${fold.mesh[n.mesh.to_u64()]}")
         if g.joints.len() > 0 && m.skeletons.len() > 0 {
             let k = std.num.max(n.skin, 0)
             let .Some(sk) = m.skeletons.get_view(k.to_u64()) else { fail Error { message: "node \"${n.name}\" uses skeleton $k, which does not exist" } }
@@ -401,7 +500,7 @@ priv fn node(m: geo.Model, i: u64, children: List, moving: bool, far: Vec<u64>) 
     }
     "{${l.b.to_str() ?? ""}}"
 }
-fn Writer.clip(mut w: Writer, m: geo.Model, c: geo.Clip) -> str fails { Error } {
+fn Writer.clip(mut w: Writer, m: geo.Model, c: geo.Clip, fold: Folded) -> str fails { Error } {
     let (samplers, channels) = (list(), list())
     let inputs: Vec<(u64, u64)> = []
     for i in 0..c.tracks.len() {
@@ -414,19 +513,19 @@ fn Writer.clip(mut w: Writer, m: geo.Model, c: geo.Clip) -> str fails { Error } 
         if t.values.len() != t.times.len() * width { fail Error { message: "clip \"${c.name}\" needs $width values per key" } }
         let v = t.values.clone()
         tidy(mut v, width)
-        let out = w.floats(v, width, kind, 0, false)
+        let out = w.floats(v, width, kind, .Keys, false)
         let s = samplers.add("{\"input\":$input,\"output\":$out,\"interpolation\":\"${if t.step { "STEP" } else { "LINEAR" }}\"}")
-        channels.add("{\"sampler\":$s,\"target\":{\"node\":${t.node},\"path\":\"$path\"}}")
+        channels.add("{\"sampler\":$s,\"target\":{\"node\":${fold.node[t.node.to_u64()]},\"path\":\"$path\"}}")
     }
     for i in 0..c.morphs.len() {
         let t = c.morphs[i]
         let at: Option<u64> = .None
         for k in 0..m.nodes.len() { if m.nodes[k].mesh == t.mesh.to_i32() && at is .None { at = .Some(k) } }
-        let node: Option<u64> = if m.nodes.len() == 0 { .Some(t.mesh.to_u64()) } else { at }
+        let node: Option<u64> = if m.nodes.len() == 0 { .Some(t.mesh.to_u64()) } else if at is .Some(k) { .Some(fold.node[k]) } else { .None }
         let .Some(n) = node else { continue }
         if t.mesh.to_u64() >= m.meshes.len() || t.times.len() == 0 || t.values.len() != t.times.len() * m.meshes[t.mesh.to_u64()].morphs.len() { fail Error { message: "clip \"${c.name}\" needs one weight per morph per key" } }
         let input = w.input(c, [], t.times)?
-        let out = w.floats(t.values, 1, "SCALAR", 0, false)
+        let out = w.floats(t.values, 1, "SCALAR", .Keys, false)
         let s = samplers.add("{\"input\":$input,\"output\":$out,\"interpolation\":\"${if t.step { "STEP" } else { "LINEAR" }}\"}")
         channels.add("{\"sampler\":$s,\"target\":{\"node\":$n,\"path\":\"weights\"}}")
     }
@@ -437,5 +536,5 @@ fn Writer.input(mut w: Writer, c: geo.Clip, earlier: [(u64, u64)], times: [f32])
     if times.len() == 0 { fail Error { message: "clip \"${c.name}\" has a track without keys" } }
     for k in 0..times.len() { if !(times[k] >= 0.0) || !times[k].is_finite() || (k > 0 && times[k] <= times[k - 1]) { fail Error { message: "key times of clip \"${c.name}\" must rise from zero without repeating" } } }
     for e in earlier { if c.tracks[e.0].times.view_of() == times { return e.1 } }
-    w.floats(times, 1, "SCALAR", 0, true)
+    w.floats(times, 1, "SCALAR", .Keys, true)
 }
