@@ -86,6 +86,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 - A browser on a weak graphics card no longer piles up frames: at most three are on their way once the card falls behind. Before, there were a hundred, and a press showed on the screen seconds later.
 - `vgeo` with a queue of at most 65,536 `nodes`: the walk down its hierarchy is dispatched directly, 12 checked dispatches a frame fewer in a browser.
 - `Cmd.group` and `group_at` leave out a group that is bound already, natively too: a village sends 1,700 commands a frame fewer.
+- `vfx`: 64 particles at a time find out which lamps reach them, and each asks only those, no longer every lamp of the scene: 0.02 instead of 0.10 to 0.16 ms in `show_worlds` with its 144 lamps (RTX 5090). The pictures are the same.
 
 ### Fixed
 - `show_worlds`: another world is entered in the same tick whether pictures are drawn or not. A run without pictures never got there.

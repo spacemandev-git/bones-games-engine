@@ -133,10 +133,19 @@ fn walled(x: vec3f) -> bool {
   let c = u32(bones_cascade(x).x); if (c == 4u) { return false; } let p = bones.cascade_vp[c] * vec4f(x, 1.0); let dim = f32(textureDimensions(bones_shadow_map).x); let at = floor((p.xy * vec2f(0.5, -0.5) + 0.5) * dim * 0.25) * 4.0; let z = p.z - 0.05 / bones.cascade_depth[c];
   for (var i = 0u; i < 4u; i++) { if (any(textureGatherCompare(bones_shadow_map, bones_shadow_cmp, (at + 1.0 + 2.0 * vec2f(f32(i & 1u), f32(i >> 1u))) / dim, c, z) > vec4f(0.0))) { return false; } } return true;
 }
+// The lamps that reach a block, one bit each. Its 64 particles are of one effect and stand close together, so each asks these few and not every lamp there is.
+var<workgroup> near: array<atomic<u32>, 144>;
+var<workgroup> spots: array<vec4f, 64>;
+var<workgroup> low: vec3f;
+var<workgroup> high: vec3f;
+fn back(p: P) -> vec3f { return p.a.xyz - p.b.xyz * min(bitcast<f32>(room.w), p.a.w); }
 @compute @workgroup_size(64) fn write(@builtin(workgroup_id) g: vec3u, @builtin(local_invocation_index) l: u32) {
-  let p = pool[g.x * 64u + l]; seen[l] = visible(p); workgroupBarrier(); if (seen[l] == 0u) { return; }
+  let p = pool[g.x * 64u + l]; seen[l] = visible(p); spots[l] = vec4f(back(p), select(0.0, 1.0, seen[l] == 1u && defs[runs[p.c.z].i.x * DEF + 11u].y > 0.0)); for (var i = l; i < 144u; i += 64u) { atomicStore(&near[i], 0u); }
+  workgroupBarrier(); if (l == 0u) { var lo = vec3f(1e9); var hi = vec3f(-1e9); for (var i = 0u; i < 64u; i++) { if (spots[i].w > 0.0) { lo = min(lo, spots[i].xyz); hi = max(hi, spots[i].xyz); } } low = lo; high = hi; }
+  workgroupBarrier(); if (low.x <= high.x) { for (var i = l; i < bones.counts.x; i += 64u) { let b = bones_lights[i].pos; let v = b - clamp(b, low, high); let r = bones_lights[i].range * 1.001 + 0.001; if (dot(v, v) <= r * r) { atomicOr(&near[i >> 5u], 1u << (i & 31u)); } } }
+  workgroupBarrier(); if (seen[l] == 0u) { return; }
   var at = offsets[g.x]; for (var i = 0u; i < l; i++) { at += seen[i]; } if (at >= room.y) { return; }
-  let r = runs[p.c.z]; let d = r.i.x * DEF; let t = p.a.w / p.b.w; let look = u32(defs[d + 10u].x); let facing = u32(defs[d + 10u].y); let x = p.a.xyz - p.b.xyz * min(bitcast<f32>(room.w), p.a.w); let eye = bones.eye.xyz - x; let dist = length(eye);
+  let r = runs[p.c.z]; let d = r.i.x * DEF; let t = p.a.w / p.b.w; let look = u32(defs[d + 10u].x); let facing = u32(defs[d + 10u].y); let x = back(p); let eye = bones.eye.xyz - x; let dist = length(eye);
   var s: S; s.a = vec4f(x, size_of(r.i.x, p.c.x) * lut(r.i.x, 1u, t).w * r.k.x); s.b = vec4f(0, 0, 0, bitcast<f32>(p.c.y));
   if (facing == 1u) { let sp = length(p.b.xyz); s.b = vec4f(p.b.xyz / max(sp, 1e-4) * (sp * defs[d + 10u].w * 0.5 + 1e-3), 0); } else if (facing == 2u) { s.b = vec4f(normalize(r.y.xyz), s.b.w); }
   let vary = defs[d + 14u].z; let hv = vec3f(hash01(p.c.x, 41u), hash01(p.c.x, 42u), hash01(p.c.x, 43u)) * 2.0 - 1.0; let fl = 1.0 - defs[d + 13u].z * hash01(p.c.x, u32(p.a.w * 24.0) + 100u);
@@ -151,7 +160,7 @@ fn walled(x: vec3f) -> bool {
     if (look == 28u) { let far = max(s.a.w * 1.5, 0.3); sun = 0.0; for (var i = 0u; i < 4u; i++) { sun += 0.25 * bones_shadow(outside + (vec3f(vec3u(i, i >> 1u, i ^ (i >> 1u)) & vec3u(1u)) * 2.0 - 1.0) * far * 0.6, vec3f(0)); } sun *= bones.sun_dir.w; }
     else { sun = select(0.0, bones_shadow(outside, vec3f(0)), bones.sun_dir.w > 0.0); }
     if (slot >= 0) { let lo = vec3f(bounds[slot * 2].xyz) / 64.0; let hi = vec3f(bounds[slot * 2 + 1].xyz) / 64.0; let q = clamp((x - lo) / max(hi - lo, vec3f(0.01)), vec3f(0.03125), vec3f(0.96875)); let w = textureSampleLevel(shade, bones_linear, vec3f(q.xy, (q.z + f32(slot)) / 64.0), 0); sun *= w.x; sky = w.y; if (sun > 0.0 && w.x > 0.1 && walled(x)) { sun = 0.0; } }
-    var way = vec3f(0); for (var i = 0u; i < bones.counts.x; i++) { let b = bones_lights[i]; let v = b.pos - x; let r2 = dot(v, v); if (r2 > b.range * b.range) { continue; } let w = saturate(1.0 - pow(r2 / (b.range * b.range), 2.0)); let e = normalize(v + vec3f(0, 1e-4, 0)); var k = w * w / max(r2, 0.25); if (b.kind > 0.5) { k *= smoothstep(b.cone, mix(b.cone, 1.0, 0.3), dot(-e, b.dir)); } lamp += b.color * k; way += e * k * dot(b.color, vec3f(0.33)); }
+    var way = vec3f(0); for (var w = 0u; w < (bones.counts.x + 31u) / 32u; w++) { var m = atomicLoad(&near[w]); while (m != 0u) { let b = bones_lights[w * 32u + firstTrailingBit(m)]; m &= m - 1u; let v = b.pos - x; let r2 = dot(v, v); if (r2 > b.range * b.range) { continue; } let w = saturate(1.0 - pow(r2 / (b.range * b.range), 2.0)); let e = normalize(v + vec3f(0, 1e-4, 0)); var k = w * w / max(r2, 0.25); if (b.kind > 0.5) { k *= smoothstep(b.cone, mix(b.cone, 1.0, 0.3), dot(-e, b.dir)); } lamp += b.color * k; way += e * k * dot(b.color, vec3f(0.33)); } }
     // What other effects give off, as one lamp each.
     let own = max(slot, i32(abs(r.k.w)) - 2);
     for (var i = 0; i < i32(room.z); i++) { let b = vec4f(bounds[128 + i * 2]); if (i == own || b.w <= 0.0) { continue; } let v = b.xyz / b.w - (x - bones.eye.xyz); let r2 = dot(v, v); let c = vec3f(bounds[129 + i * 2].xyz) / 1024.0; let e = v / max(sqrt(r2), 1e-3); let k = 1.0 / max(r2, 0.25); lamp += c * k; way += e * k * dot(c, vec3f(0.33)); }
