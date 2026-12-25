@@ -193,3 +193,113 @@ pub fn obj(m: geo.Model, name: str) -> (str, str) {
     }
     (move o.finish(), move l.finish())
 }
+
+/// What each part of a finished model costs: its triangles in every level (the whole model first, then what `lods` gave for `shares`), the most
+/// expensive part first, and the bytes of its textures in memory. Copies of a part count together.
+pub fn cost(levels: [geo.Model], shares: [f32]) -> str {
+    if levels.len() == 0 { return "" }
+    let names: Vec<str> = []
+    // Per name: copies in the whole model, its materials, and the triangles in each level.
+    let copies: Vec<Set<str>> = []
+    let looks: Vec<Vec<u32>> = []
+    let mark: Vec<f32> = []
+    let count: Vec<Vec<u64>> = []
+    let sum: Vec<u64> = Vec.filled(levels.len(), 0u64)
+    for l in 0..levels.len() { for g in levels[l].meshes {
+        let runs = runs_of(g)
+        for r in 0..runs.len() {
+            let end = if r + 1 < runs.len() { runs[r + 1].from.to_u64() } else { g.triangle_count() }
+            let n = end - runs[r].from.to_u64()
+            sum[l] += n
+            let name = stem(runs[r].name)
+            let i: u64 = 0
+            while i < names.len() && names[i] != name { i += 1 }
+            if i == names.len() {
+                names.push(move name)
+                copies.push(Set.new())
+                looks.push([])
+                mark.push(0.0)
+                count.push(Vec.filled(levels.len(), 0u64))
+            }
+            count[i][l] += n
+            mark[i] = fmax(mark[i], runs[r].keep)
+            if l == 0 {
+                let _ = copies[i].insert(runs[r].name.clone())
+                if !looks[i].contains(g.material) { looks[i].push(g.material) }
+            }
+        }
+    } }
+    let m = levels[0]
+    let order = [i for i in 0..names.len()]
+    order.sort_by() { (a: u64, b: u64) -> Ordering => if count[a][0] != count[b][0] { count[b][0].cmp(count[a][0]) } else { a.cmp(b) } }
+    let rows: Vec<Vec<str>> = [["part", "triangles"]]
+    for i in 1..levels.len() { rows[0].push(if i <= shares.len() { "at ${shares[i - 1]}" } else { "level ${i}" }) }
+    rows[0].push("textures")
+    let rest: Vec<u64> = Vec.filled(levels.len(), 0u64)
+    for at in 0..order.len() {
+        let i = order[at]
+        if at >= MOST_ROWS && order.len() > MOST_ROWS + 1 {
+            for l in 0..levels.len() { rest[l] += count[i][l] }
+            continue
+        }
+        let only = if copies[i].len() == 1 { copies[i].items_view()[0].clone() } else { "${names[i]} x${copies[i].len()}" }
+        let row: Vec<str> = ["${only}${if mark[i] >= 1.0 { " (keep)" } else if mark[i] > 0.0 { " (keep=${digits(mark[i])})" } else { "" }}"]
+        for n in count[i] { row.push("${n}") }
+        // Textures belong to materials; parts that share one share its cost.
+        let bytes: u64 = 0
+        let with: u64 = 0
+        for t in textures_of(m, looks[i]) { bytes += m.textures[t].pixels.len() }
+        for k in 0..names.len() { if bytes > 0 && k != i && looks[k].any({ x => looks[i].contains(x) }) { with += 1 } }
+        row.push(if bytes == 0 { "none" } else { "${weight(bytes)}${if with > 0 { ", shared with ${with} more" } else { "" }}" })
+        rows.push(move row)
+    }
+    if order.len() > MOST_ROWS + 1 {
+        let row: Vec<str> = ["${order.len() - MOST_ROWS} more parts"]
+        for n in rest { row.push("${n}") }
+        row.push("")
+        rows.push(move row)
+    }
+    let all: u64 = 0
+    for t in textures_of(m, [g.material for g in m.meshes]) { all += m.textures[t].pixels.len() }
+    let last: Vec<str> = ["all"]
+    for n in sum { last.push("${n}") }
+    last.push(if all == 0 { "none" } else { "${weight(all)}, each counted once" })
+    rows.push(move last)
+    let o: Vec<str> = []
+    for r in rows {
+        let line = ""
+        for c in 0..r.len() {
+            let wide: u64 = 0
+            for q in rows { wide = std.num.max(wide, q[c].len()) }
+            let gap = ""
+            while gap.len() + r[c].len() < wide { gap.push(" ") }
+            if c == 0 { line.push("${r[c]}${gap}") } else if c + 1 == r.len() { if !r[c].is_empty() { line.push("  ${r[c]}") } } else { line.push("  ${gap}${r[c]}") }
+        }
+        o.push(move line)
+    }
+    std.text.join(o, "\n")
+}
+const MOST_ROWS: u64 = 24
+/// The name of a part without the endings that copies get: `ivory_3` and `leg_a_1` are `ivory` and `leg`.
+fn stem(name: str) -> str {
+    let end = name.len()
+    while true {
+        let i = end
+        while i > 0 && digit(name.byte(i - 1)) { i -= 1 }
+        if i == end && end > 1 && (name.byte(end - 1) == 'a' || name.byte(end - 1) == 'b') { i -= 1 }
+        if i == end || i < 2 || name.byte(i - 1) != '_' { break }
+        end = i - 1
+    }
+    name[0..end].clone()
+}
+/// The pictures that these materials use, each once.
+fn textures_of(m: geo.Model, looks: [u32]) -> Vec<u64> {
+    let v: Vec<u64> = []
+    for i in looks {
+        if i.to_u64() >= m.materials.len() { continue }
+        let k = m.materials[i.to_u64()]
+        for t in [k.albedo_tex, k.normal_tex, k.orm_tex, k.emissive_tex] { if t >= 0 && t.to_u64() < m.textures.len() && !v.contains(t.to_u64()) { v.push(t.to_u64()) } }
+    }
+    v
+}
+fn weight(bytes: u64) -> str { if bytes < 1048576 { "${(bytes + 1023) / 1024} KB" } else { "${bytes / 1048576}.${bytes % 1048576 * 10 / 1048576} MB" } }
