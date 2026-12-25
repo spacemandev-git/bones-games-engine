@@ -44,7 +44,7 @@ test('what git would refuse is said before anything is written', () => released(
 test('an entry that is missing, misplaced or already released is named', () => released(r => {
   const bad = why => { const c = r.tool('check'); assert.equal(c.code, 1, c.all); assert.match(c.all, why) }
   r.put('engine/a', '2'); r.commit('two'); bad(/1 file changed since v0\.1\.0 \(engine\/a\), but no file in changes\/ says so/)
-  for (const [text, why] of [['- No heading.\n', /changes\/x\.md: must begin with a heading/], ['', /must begin with a heading/], ['### New\n- A.\n', /has a part "New"\. Use one of Added, /], ['### Added\n', /"### Added" has no entry/], ['### Added\nNo dash.\n- A.\n', /"No dash\." is no entry/], ['### Added\n- The beginning.\n', /"- The beginning\." is released already/]]) { r.put('changes/x.md', text); bad(why) }
+  for (const [text, why] of [['- No heading.\n', /changes\/x\.md: must begin with a heading/], ['', /must begin with a heading/], ['### New\n- A.\n', /has a part "New"\. Use one of Changed, /], ['### Added\n', /"### Added" has no entry/], ['### Added\nNo dash.\n- A.\n', /"No dash\." is no entry/], ['### Added\n- The beginning.\n', /"- The beginning\." is released already/]]) { r.put('changes/x.md', text); bad(why) }
   r.put('changes/x.md', '### Fixed\n- A.\n'); assert.equal(r.tool('check').code, 0); r.put('changes/deep/y.md', '### Fixed\n- B.\n'); bad(/changes\/deep: only files like/); rmSync(join(r.at, 'changes/deep'), { recursive: true }); r.put('changes/y.txt', 'B'); bad(/changes\/y\.txt: only files like/)
 }))
 

@@ -242,7 +242,7 @@ tools/bones assets search "something to sit on"
 tools/bones assets use chair my_game     # copies it into the game and prints the lines for the scene and the code
 ```
 
-Each name links to a README with the API by example, and with measured costs and limits where there are any. Most packages have a demo in `games/NAME_demo`.
+Each name links to a README with the API by example, and with measured costs and limits where there are any. Demos of single packages, `NAME_demo`, are in [`games/` of v0.4.0](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games), but for a few that are still here.
 
 ### Rendering and light
 - **[gfx](engine/gfx/README.md)**: forward renderer in linear HDR with 4x MSAA. Up to 4096 lamps, sun and lamp shadows, clearcoat, sheen, glass and wet surfaces, bloom, depth of field, motion blur, automatic exposure, dynamic resolution. Textures can stay compressed on the graphics card, at a quarter of the memory each: call `f.pack_textures()` right after `gfx.Frame.new()`, or try it with `BONES_PACK=1 build/show_worlds`. `tools/bones assets texture "wall.png bc" --save build/wall.ktx2` makes a file ahead, with `astc` or `etc2` for phones.
@@ -378,17 +378,18 @@ From start to finish: [docs/AGENTS_GUIDE.md](docs/AGENTS_GUIDE.md). Rules of thi
 | Platform | State |
 | --- | --- |
 | macOS, Apple silicon | Works. Most of the engine was made on it, and the numbers below are from it. |
-| Browser: Chromium | Works, through WebGPU. Up to four threads where the page may share memory, else one. |
+| Browser: Chrome, Edge | Works, through WebGPU. Up to four threads where the page may share memory, else one. |
 | Linux, x86-64 and arm64 | Native: every demo runs on an NVIDIA GB10 (arm64) through Vulkan, most were also run on an RTX 5090 (x86-64). Tried without a window so far. Most run in Chromium there too: [docs/LINUX.md](docs/LINUX.md). |
 | Windows, x86-64 | New: tried on one PC, with an RTX 5080 and Windows 10, through Vulkan; Windows 11 has not been tried. Games are built for it on Linux; there is no Bones to install there yet: [docs/WINDOWS.md](docs/WINDOWS.md). |
 | Browser: Safari | In Safari 27.3 on macOS 27.3 (M4 Max) `start_world`, `start_coop` and `start_split` showed their title screens through WebGPU, with four threads and without a GPU error, at 49 to 53 frames a second; nobody has played a game there. The five demos of the web site ran on their first and second visit at 55 to 60 ([docs/perf/safari-mac.md](docs/perf/safari-mac.md)). In its engine, WebKit, eight demos that the web site showed before 0.5 ran on macOS 27 (M4 Max) without a GPU error. Safari compiles shaders one at a time, so the first start of a demo can take a minute. |
 | Browsers without WebGPU | Experimental, through WebGL2. 2D games and menus (`sprite`, `ui`) look the same. 3D games run without grass, particles and bounced light; those that cannot do without forests, grass or fluids say in a sentence that they need WebGPU. Nine of the thirteen 3D starters run, all but `start_race`, `start_boat` and `start_flight`; `start_blocks` runs on some graphics cards. Tried in Chromium, in Safari 27 on a Mac and on a simulated iPhone; no real phone yet. [The list](engine/rhi/README.md#browsers-without-webgpu) |
-| Firefox, phones | No demo has run live there yet. |
+| Browser: Firefox | On Windows, with Firefox 162 and an RTX 5080, the five demos of the web site ran without a GPU error. It compiles shaders one after another at every visit, so the first picture of a 3D game can take 10 to 40 seconds ([docs/perf/windows-browsers.md](docs/perf/windows-browsers.md)). |
+| Phones | No demo has run live on a real one yet. |
 | Consoles | No. |
 
 ## Numbers
 
-One Apple M4 with 10 cores, 1920 × 1080 unless a line says otherwise, **while many other programs were using it**. Most are the best times seen: read them as what is possible, not as a promise. No quiet machine has been available yet. Each package README says how its numbers were taken.
+One Apple M4 with 10 cores, 1920 × 1080 unless a line says otherwise, before 0.5, **while many other programs were using it**. Most are the best times seen: read them as what is possible, not as a promise. No quiet machine has been available yet. Each package README says how its numbers were taken.
 
 | What | Cost | Conditions |
 | --- | --- | --- |
@@ -403,11 +404,12 @@ One Apple M4 with 10 cores, 1920 × 1080 unless a line says otherwise, **while m
 | 6,000 falling bodies in a browser | 48 frames a second on four threads | 10 on one; Chromium, 960 × 540. Light scenes gain nothing |
 | City with 4,125 buildings and 50,500 trees | 260 to 400 ms, once | to generate |
 | Rollback for two players | 4.9 KB/s each | simulated 120 ms round trip, 20 ms jitter, 5 % loss |
-| Starter game for the browser | 5.2 MB of wasm | 2.0 MB with gzip |
+| `show_players` in a browser, 3D | 60 frames a second, first picture after 3.9 s, at the second visit 2.0 | Chrome 159, Windows 10, RTX 5080, a busy machine; [all five demos in four browsers](docs/PERFORMANCE.md#the-five-demos-in-05) |
+| Starter game for the browser | 5.3 MB of wasm | 2.0 MB with gzip |
 
 ## Limits
 
-- Browser builds run in a worker of their own, on one thread, or on up to four where the page may share memory ([how](docs/WEB_THREADS.md)): what takes 5 ms on many cores can take 40 ms there.
+- Browser builds run in a worker of their own (in Safari on the page), on one thread, or on up to four where the page may share memory ([how](docs/WEB_THREADS.md)): what takes 5 ms on many cores can take 40 ms there.
 - Ray tracing by the graphics card is an experiment for native games. Browsers have none.
 - Compressed textures are off by default, and not tried on a real phone yet. How much they save depends on the scene: at 1080p the jungle demo needs 404 instead of 756 MB of texture memory, the neon street as much as before. Details: [press](engine/press/README.md).
 - Audio has been checked by analysis, never by ear.

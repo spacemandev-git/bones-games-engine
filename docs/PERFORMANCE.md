@@ -7,6 +7,7 @@ What a game should reach, how to find out what holds it up, and what to do about
 3. [What is usually slow, and what to do](#what-is-usually-slow-and-what-to-do). Change one thing, then measure again.
 4. [Quality](#quality), [loading](#loading), [size](#size) and [the worker](#the-game-in-a-worker): what the engine does by itself, and what it costs.
 
+[The five demos in 0.5](#the-five-demos-in-05) has the numbers of the web site's demos, and those [beside three.js](#beside-threejs).
 At the end: [what was measured before 0.5](#what-was-measured-before-05), and [the format of `perf()`](#the-format-of-perf) for programs that read it.
 
 Games named here that are not in `games/` are in [v0.4.0](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games).
@@ -20,6 +21,37 @@ Aims, not measurements: a game in Chrome on an Apple M4.
 | Frames after the first picture | 95 % within 16.7 ms at 60 Hz on an M4 at the size of its screen (up to 3024x1964 pixels), worst pause under 50 ms |
 | Page thread | under 4 ms of a frame |
 | Climbing | no pause over 33 ms when the quality changes |
+
+## The five demos in 0.5
+24 December 2026, on commits shortly before the release and on machines that other programs were using. Seconds to the first picture, first and second visit; then frames a second.
+In Safari they run until the game is live, not to its first picture: do not compare that column with the others.
+
+| Demo | Chrome 159, Windows 10, RTX 5080 | Edge 159, the same PC | Firefox 162, the same PC | Safari 27.3, macOS 27.3, M4 Max |
+| --- | --- | --- | --- | --- |
+| show_isle | 0.2 / 0.2 s, 60 | 0.3 / 0.3 s, 60 | 1.0 / 1.1 s, 55 and 50 | 8.0 / 1.8 s, 59 and 60 |
+| show_sprites | 0.4 / 0.3 s, 60 | 0.7 / 0.5 s, 60 | 13.9 / 13.7 s, 60 | 2.8 / 1.5 s, 60 |
+| dogfight | 3.2 / 1.6 s, 60 and 59 | 6.3 / 1.4 s, 59 | 29.3 / 41.8 s, 56 and 58 | 8.0 / 2.9 s, 60 |
+| show_worlds | 0.4 / 0.3 s, 57 and 59 | 1.4 / 0.4 s, 57 and 59 | 10.0 / 11.3 s, 42 and 33 | 4.3 / 1.5 s, 55 and 59 |
+| show_players | 3.9 / 2.0 s, 60 | 5.9 / 2.2 s, 60 | 22.7 / 23.8 s, 59 | 3.7 / 2.3 s, 60 |
+
+The three on Windows were drawn at 1920x1080 on a screen of 60 Hz, with the web host of 7d9d2583; the site was built again in the middle of the rounds ([all of it](perf/windows-browsers.md)).
+Safari drew 1919x1081 to 2968x1672 pixels, at 9d8475a8 ([all of it](perf/safari-mac.md)). A first visit there still found shaders that the system had kept.
+
+### Beside three.js
+The same five games, written a second time with three.js 0.188.0, with the same triangles, lights, passes, pixels and keys. Both are measured from outside, in turns, in Chrome on a Mac mini with an M4.
+Less than 8 % apart counts as no difference: the measuring is no finer.
+
+<!-- OPEN until the release commit is measured: fill in every cell, or write "not measured"; then the hash, the version of Chrome, and in which Bones is ahead and in which behind. Do not release with this note. -->
+
+Bones at *(open)*, Chrome *(open)*, 1920x1080, Bones held at High. Each cell: Bones / three.js.
+
+| Game | First whole picture, first visit, s | Second visit, s | A frame when nothing waits for the screen, ms | The page's work in a frame, ms | Sent, MB | Ahead |
+| --- | --- | --- | --- | --- | --- | --- |
+| show_isle | open | open | open | open | open | open |
+| show_sprites | open | open | open | open | open | open |
+| dogfight | open | open | open | open | open | open |
+| show_worlds | open | open | open | open | open | open |
+| show_players | open | open | open | open | open | open |
 
 ## Measure
 
@@ -182,7 +214,7 @@ Not measured: the load on the card alone with the rest of the machine quiet, and
 ## Loading
 From the click until the game runs smoothly. `tools/bench-loading.mjs GAME…` measures it as a visitor meets it, `tools/bench-start.mjs FILE.wasm` the game's own code alone.
 `tools/film-start.mjs GAME…` makes a sheet of pictures of the first second after the page's sky has gone: nobody should be shown a world that is half there.
-Before is `perf-0.5` at fabf71d5, after the same with the branch `perf/loading`; neither has the smaller files, the quality governor or the worker of 0.5. Chromium 148, 1280x720, Linux, RTX 5090,
+Before is fabf71d5, after the same with the changes [below](#what-was-done) (9c44f5bd); neither has the smaller files, the quality governor or the worker of 0.5. Chromium 148, 1280x720, Linux, RTX 5090,
 24 cores, up to four threads where a game has them, files as GitHub's pages send them. The middle of three visits, both in turns; a first visit has a new profile and an empty shader cache.
 Other programs used the machine at the same time, so that a browser waited 0.3 to 5 s only for its graphics device. The times are therefore **from the device to the first picture, in seconds**; about 0.35 s come before.
 
@@ -228,6 +260,17 @@ With the first picture of dogfight, starter and village trees, grass or rocks ma
    All of it gives the same bits as before.
 7. The game's file is asked for and compiled by the page from the first moment on, while the worker starts and gets its graphics card, and then handed over.
 
+### On a Mac, Chrome gets ten shaders at a time
+Chrome on a Mac holds up the page while it takes in new pipelines, the longer the more come at once: `show_worlds` asked for 47 and its page stood still for up to 2.5 s, `show_players` sent 57.
+So while a game starts, `host.js` lets at most ten be made at a time there. The whole picture came just as soon.
+
+| First visit, Mac mini, M4, Chrome, 1920x1080 | The page stood still, before | Now (aa25c22a) |
+| --- | --- | --- |
+| show_players | 3.2 to 3.6 s | 0.4 to 1.1 s, the middle of nine runs 0.65 |
+| show_worlds | 0.7 to 2.5 s | 0.5 to 0.8 s |
+
+Other systems have no such limit, and whether it would help them was not measured. Once a game runs, what nothing has used yet is made four at a time in every Chrome: fifty at once held up `show_sprites` for half a second on this Mac.
+
 ### What did not help
 - Dropping unused functions from shaders in `host.js`: 2.5 MB of WGSL became 1 MB, and the first picture came no sooner. The compilers do that well themselves.
 - More than four threads: 4.25 s for voyage's world with four, 3.9 to 4.0 with eight.
@@ -247,6 +290,8 @@ A browser fetches and compiles all of `game.wasm` before the first picture. `too
 2. **Fewer copies across modules** (`-import-instr-limit=40` in `tools/wasm-ld.sh`; LLVM's own is 100). Blood hands the linker some 300 modules, and functions of up to 100 instructions were copied into each that calls them.
    Small maths in the inmost loops says `@inline(always)`, which is copied at any limit. `@inline` is not enough.
 3. **No tools of the workshop.** What only runs natively (recordings, reloading a changed level) stands behind `std.os.target() is .Wasm`.
+
+The files at 9f0e2142. At 653907f4 `start_third` had 7.5 MB, the starter 5.3 and `show_isle` 3.2.
 
 | `game.wasm`, MB | Before | Now |
 | --- | --- | --- |
@@ -268,10 +313,10 @@ frame at 3024x1964 instead of 1.8 to 2.2, `show_players` 1.6 to 1.9 instead of 2
 **When a kit has grown**, build it with `BONES_WITHOUT=` and without to see whether a part came back, then look for a second way into it that does not ask `held`.
 
 ## The game in a worker
-A browser game runs in a worker of its own and draws from there ([how, and when not](WEB_THREADS.md)). `node tools/bench-worker.mjs GAME` compares
+In Chrome, Edge and Firefox a game runs in a worker of its own and draws from there; in Safari it stays on the page ([how, and why](WEB_THREADS.md)). `node tools/bench-worker.mjs GAME` compares
 it with the game on the page's thread, in turns, also with a page that something else holds up for 30 of every 50 ms.
 
-Chromium without a window on SpaceSpark (20 cores, Linux arm64), 960x540, 60 pictures a second, in milliseconds. Other work kept two to three times as many
+Chromium without a window, Linux arm64 with 20 cores and an NVIDIA GB10, before f53012fb, 960x540, 60 pictures a second, in milliseconds. Other work kept two to three times as many
 threads busy as the machine has cores, so read what differs widely, not the last digits. A gap is the time from one picture to the next, usual / slowest twentieth.
 
 | Game | Where | Gap, page calm | Gap, page held up | Input to picture, calm | Input to picture, held up | The page stood still at the start |
