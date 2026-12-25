@@ -33,3 +33,21 @@ old scene: not one pixel differs). The starters and `bones new --empty` say the 
 - **Faces of the `facet` people.** At the distance of a game's camera a face is about 15 pixels high and mostly turned away. The plan's measure is
   blind judging against people that other agents make, and that was not to be had here; a change without it would be a guess.
 - `cover` for land of `terrain.Country` and for planets: these have grass of their own.
+
+## Numbers
+
+SpaceSpark, 25 December 2026, by turns with the base (`join/0.5.1`, 424f3324), six times each, median (least to most). The machine was busy
+(load 20 to 50), so the times are for comparing only.
+
+| | base | looks |
+| --- | --- | --- |
+| start_third, GPU, 1920x1080 | 4.16 ms (4.04–4.40) | 4.52 ms (4.48–5.24) |
+| start_first, GPU, 1920x1080 | 2.70 ms (2.63–2.87) | 2.76 ms (2.68–2.81) |
+| start_third, processor time a frame, 640x360, four times | 1.30 ms (1.13–1.75) | 1.23 ms (1.20–1.32); with its old scene 1.24 ms |
+| start_third, level loaded | 675 ms (619–792) | 675 ms (647–987) |
+| start_third, `game.wasm`, one thread | 7,812 KB, 3,035 KB packed | 7,870 KB, 3,059 KB packed, and 25 KB for the face |
+
+The first start on a machine makes the pipeline of the grass: 140 to 240 ms, later 7 ms. Of the 57 KB, 5 are the letters.
+
+A trap on the way: the hulls of physics took 43 or 314 microseconds each for the same source, as the compiler made vector code of the loop or not.
+That is why `Hull.from_points` now remembers the outermost face of every point.
