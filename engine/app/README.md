@@ -22,6 +22,7 @@ pub fn walk_about() needs { rhi.Host, plat.Plat } {
 - **`App.keyboard(on)`**: every frame, whether a text field waits for typing: `a.keyboard(ui.wants_keyboard())`. Phones show their keyboard then; typed characters come as `text`, corrections as Backspace.
 - **`app.env("NAME")`**: a setting, from the environment or from the address of the page. **`app.log`** writes a line to the terminal or console.
 - **`Quality`**: how much the game draws, found while it runs. [Below](#quality).
+- **Even pictures without `Quality`**, or with a tier that the player chose: a game that misses more than one beat in five of a screen of 115 Hz or more for two seconds is shown on every second one (see "Fast screens" below).
 - **`Pace`**: call `tick(a.dt)` once a frame; `level` falls while pictures come too slowly and climbs back after smooth seconds.
 - **Without a window**: `BONES_HEADLESS=1 BONES_FRAMES=90 BONES_SHOT=out.png build/GAME` plays 90 frames of 1/60 s and writes the last one. `BONES_SCRIPT=file` plays input, a line each: `frame kind code x y`; `30 1 26 0 0` presses W at frame 30.
 
@@ -48,7 +49,11 @@ fn Game.adapt(mut g: Game) needs { rhi.Host, plat.Plat } {                      
 - **A strong card shows it early.** Where the card needs less than 35 % of the time, two looks are enough, half a second at the start and a second later on. It then goes up at once to the best tier, with all its pixels, that should take less than half of the time. Without timers it climbs step by step. A reading counts only when it came after the last change or loading screen: a browser may read the timers once a second or less, and until then they tell of what was there before.
 - **After a disturbance.** It remembers the best that went well for five seconds and what that cost. When things cost as little again, it goes back there in one step after 1.5 calm seconds. Each time that was too early this wait is four times as long, so a load that comes and goes does not make it swing.
 - **What it ignores.** A loading screen (`agent.loading`, or `App.loading` set on every frame of it), a hidden or resized window, single long frames, and late frames in which pipelines were made or a file was read. Of those only three seconds in a row: a machine that is late for longer is slow.
-- **Fast screens.** 90 Hz and more get all their pictures while at least Medium has time for that. Otherwise it aims for 60 a second and draws better.
+- **Fast screens.** 90 Hz and more get all their pictures while at least Medium has time for that. Otherwise, from 115 Hz on, it aims for 60 a second or a little more and draws better:
+  every second beat at 120, 144 and 165 Hz (60, 72 and 82 pictures), every fourth at 240. Each picture then stands equally long, for a row of 8, 17, 8, 17 ms looks worse than 17 all the time.
+  Gaps that are uneven all the same count as late. A game whose own code misses every second beat is shown evenly too. Now and then it tries all pictures again; when that fails, quality stays as it is, and the next try comes later.
+  At 75 and 90 Hz two beats would be 38 and 45 pictures a second, so nothing is held there.
+- **Another screen.** When the window goes to a slower one, or the browser shows fewer pictures than the screen could, the time for a picture grows with it, and quality stays.
 - **Players and tools.** `hold(tier)` when a player chooses, `release()` for automatic; `ui.Settings.steer` does both. `fix(tier)` for films and bots. Without a window it holds High, so pictures and tests repeat. `BONES_QUALITY=0` to `3` holds a tier anywhere, `auto` lets it look.
 - **Your own numbers**: `fewest` and `finest` (millions of pixels per tier), `lines` (what the page's canvas keeps to), `most`. `flat()` sets it up for a 2D game.
 - **Rules never ask for it.** The same input gives the same game on every tier: `node tools/test/tiers.mjs GAME` checks that.
