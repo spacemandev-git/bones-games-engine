@@ -32,6 +32,13 @@ for (const p of pkgs.values()) p.gpu = p.tests.some(t => drawing.has(t))
 const users = n => [...pkgs.values()].filter(p => p.deps.includes(n)).map(p => p.name)
 // The other suites, each in a file of its own: tools/test/suite.mjs says what stands in them.
 const suites = Object.fromEntries(await Promise.all(readdirSync('tools/test/suites').filter(f => f.endsWith('.mjs')).sort().map(async f => [f.slice(0, -4), (await import(`./test/suites/${f}`)).default])))
+// What Windows cannot run, and why (docs/WINDOWS.md). There these run only by name, and the last line says that they did not run.
+const UNIX = WIN ? { 'they steer a native game through a Unix socket': ['bare', 'hot-art', 'library', 'make', 'mcp', 'playtest', 'record', 'tiers', 'world'], 'the realm server needs the signals of Unix': ['realm', 'zones'], 'its test is made of fork and signals': ['net'] } : {}, here = s => !Object.values(UNIX).flat().includes(s)
+// Single tests: the realm server wants a folder that nobody else can read (`chmod 700`), and these open one; and what somebody said right before a connection was reset is still heard on Unix, while Windows throws it away.
+const CLOSED = { 'realm (its folder needs the rights of Unix)': /^realm\.(a first start makes its folder|a server ends in the middle of a game|a player logs out everywhere|a visitor (comes in over UDP|whose WebSocket breaks)|a world (on its saving thread|with ids of its own)|an account comes in, is still|notes are written beside|somebody turned away is told|the same account twice|what (a world wishes|is saved counts)|when the server stops and begins again)/, 'ws (Windows forgets the last words before a reset)': /^ws\.(last words are heard behind|what somebody said before they went)/,
+  'realm_data (it opens the folder of the realm server)': /^realm_data\.an account is kept out/, 'record (it plays through a program of somebody else, started as on Unix)': /^record\.a program that plays and never reads/,
+  'bench_run (they end programs of others with the signals of Unix)': /^bench_run\.(a helper that the first round|a hostile program is left|an answer in JSON is refused|one line answers each turn|what thinking cost is added)/,
+  'assettest (a file changed twice within a second is loaded once)': /^assettest\.(an FBX finds its pictures|models arrive with their files)/ }
 
 if ((flags.import || flags.export) && !co.files) stop('without Git no pass is kept')
 if (flags.import) {
@@ -49,13 +56,13 @@ const deps = new Map(), depends = p => deps.get(p.name) ?? deps.set(p.name, rule
 if (alone && (flags.import || flags.export)) { if (flags.export) hand(); process.exit(0) }
 
 // What to run.
-let some = [...pkgs.values()].filter(p => p.tests.length), others = Object.keys(suites).filter(s => !suites[s].extra)
+let some = [...pkgs.values()].filter(p => p.tests.length), others = Object.keys(suites).filter(s => !suites[s].extra && here(s))
 if (names.length && !names.includes('all')) {
   const known = n => suites[n] || pkgs.has(n.split('/').pop()) && (!n.includes('/') || pkgs.get(n.split('/').pop()).dir === n), odd = names.filter(n => !known(n))
   if (odd.length) stop(`no package or suite "${odd.join('", "')}". Suites: ${Object.keys(suites).join(', ')}, all`)
   others = names.filter(n => suites[n]); some = names.filter(n => pkgs.get(n.split('/').pop())?.tests.length || !suites[n]).map(n => pkgs.get(n.split('/').pop())); some = [...new Set(some)]   // a package and a suite may share a name
   const empty = some.filter(p => !p.tests.length); if (empty.length && !flags['no-gpu']) stop(`no tests in ${empty.map(p => p.dir).join(', ')}`); some = some.filter(p => p.tests.length)
-} else if (names.includes('all')) others = Object.keys(suites)
+} else if (names.includes('all')) others = Object.keys(suites).filter(here)
 let whole = !names.length || names.includes('all')
 if (flags.changed) {
   const git = (...a) => execFileSync('git', a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).split('\n').filter(Boolean)
@@ -79,7 +86,7 @@ if (co.files) {
     p.todo = p.tests.filter(t => { const was = own.get(t) ?? (pure.has(t) ? free.get(t) : undefined); if (was) kept.set(t, was); else if (rules.spare(t) && short.has(t)) spared++; else return true; return false })
   }
 }
-for (const p of some) p.todo ??= p.tests
+const closed = {}; for (const p of some) { p.todo ??= p.tests; if (WIN) for (const [why, re] of Object.entries(CLOSED)) { const n = p.todo.length; p.todo = p.todo.filter(t => !re.test(t)); if (n > p.todo.length) closed[why] = n - p.todo.length } }
 const asked = some; some = some.filter(p => p.todo.length); others = Object.keys(left).filter(n => n !== 'list')
 
 // How many compilers: each keeps about four cores busy and takes up to 2 GB.
@@ -104,10 +111,12 @@ const opens = p => p.todo.some(t => drawing.has(t)), drawn = some.filter(opens),
 const jobs = [...(width === 1 ? deal(some, 1, 'cpu') : [...deal(drawn, lanes, 'gpu'), ...deal(plain, drawn.length ? width - lanes : width, 'cpu')]), ...Object.entries(left).map(([name, s]) => ({ name, says: '', ...s }))].sort((a, b) => b.guess - a.guess)
 /// After how many minutes a job is stopped. Others may hold the graphics card.
 const minutes = j => Math.max(j.limit ?? (j.tests ? 30 : 15), j.extra || j.card ? 40 : 0)
+/// What Windows left out, and why.
+const out = [...whole || flags.changed ? Object.entries(UNIX).map(([why, s]) => `${s.join(' ')} (${why})`) : [], ...Object.entries(closed).map(([why, n]) => `${n} test${n > 1 ? 's' : ''} of the package ${why}`)].join(', ')
 /// What was not run, and since when that is known.
 const before = () => {
   const t = [...kept.keys()].filter(k => !k.startsWith('suite ') || pkgs.has(k)).length, all = [...kept.values()], when = all.map(p => p.when).sort(), far = all.filter(p => p.where !== 'here'), day = w => new Date(w + 'Z').toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
-  return [all.length && `not run again: ${t} tests and ${all.length - t} suites that passed with the same content, ${day(when[0])}${when.at(-1) === when[0] ? '' : ` to ${day(when.at(-1))}`}${far.length ? `, ${far.length} of them on ${[...new Set(far.map(p => p.where))].join(' and ')}` : ''}`, spared && `${spared} cases of cast left out until a character changes`].filter(Boolean).map(l => '; ' + l).join('')
+  return [all.length && `not run again: ${t} tests and ${all.length - t} suites that passed with the same content, ${day(when[0])}${when.at(-1) === when[0] ? '' : ` to ${day(when.at(-1))}`}${far.length ? `, ${far.length} of them on ${[...new Set(far.map(p => p.where))].join(' and ')}` : ''}`, spared && `${spared} cases of cast left out until a character changes`, out && `NOT RUN on Windows: ${out}`].filter(Boolean).map(l => '; ' + l).join('')
 }
 if (flags.list) {
   for (const j of jobs) console.log(`${j.name}${flags.v ? ` (at most ${minutes(j)} minutes)` : ''}${j.tests ? `: ${j.tests.length} tests of ${j.says}` : ''}`)
