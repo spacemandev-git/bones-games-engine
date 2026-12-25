@@ -2,7 +2,7 @@
 // build for one thread, tick by tick. Needs `tools/build-web.sh same`. --time runs one after the other and prints ms per run.
 // tools/same.sh compares that build with native ones, so together: native = wasm = wasm with threads.
 import { Worker, isMainThread, workerData, parentPort } from 'node:worker_threads'; import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs'; import { createHash } from 'node:crypto'; import { spawn, spawnSync } from 'node:child_process'; import { tmpdir } from 'node:os'; import { join } from 'node:path'; import { fileURLToPath } from 'node:url'
-const me = fileURLToPath(import.meta.url), HEAVY = { heap: 40, arena: 20, rubble: 100, logic: 400, water: 60, nav: 60, terrain: 5, town: 3, city: 4, foliage: 4, model: 2, mixer: 4 }
+const me = fileURLToPath(import.meta.url), HEAVY = { heap: 40, arena: 20, rubble: 100, logic: 400, water: 60, nav: 60, terrain: 5, town: 3, city: 4, foliage: 4, model: 2, mixer: 4, draw: 6 }
 const envOf = (mod, memory) => { const o = {}; for (const i of WebAssembly.Module.imports(mod)) (o[i.module] ??= {})[i.name] = i.kind === 'memory' ? memory : i.name === 'bones_now' ? () => performance.now() : () => { throw Error(i.name + ' is not there') }; return o }
 // Text as LLVM bitcode holds it: every character as two groups of six bits.
 const sixes = s => { const b = [...s].flatMap(c => { const n = c.charCodeAt(0), w = n & 31 | 32 | n >> 5 << 6; return Array.from({ length: 12 }, (_, i) => w >> i & 1) }); while (b.length % 32) b.push(0); return String.fromCharCode(...Array.from({ length: b.length / 8 }, (_, i) => b.slice(i * 8, i * 8 + 8).reduce((a, x, k) => a | x << k, 0))) }
