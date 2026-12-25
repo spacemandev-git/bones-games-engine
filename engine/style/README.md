@@ -10,7 +10,7 @@ needs shader                         # shape: draw the things themselves differe
 
 ground=#ffcf33 paper=#fffdf4 ink=#16131c main=#e5383b second=#1f6fd6 accent=#ffcf33 light=#ffffff dark=#2a2350
 contour=1.3 shadow=hard shadow_at=(1.2,1.4)          # 2D, in hundredths of the view's shorter side
-normals=smooth rough=(0.8,1) steps=3 line=3          # 3D, lines in pixels of the picture
+normals=smooth rough=(0.8,1) steps=3 line=3          # 3D, lines in pixels, thinner in small pictures
 ```
 
 - **Use it**: `style art=comic-ink` in a recipe, or `--style comic-ink` with `bones model` and `bones sprite draw`. Own settings stand behind the name: `style art=comic-ink@1 main=#bc3541 contour=2`. `@1` asks for that version; without it you get the newest.
@@ -33,3 +33,15 @@ c.command = style.pick("comic-ink line=2")?
 if c.settle(style.Pick {})? is .Some(a) { … a.v.main, a.v.contour, a.says(.Drawing), a.worries() }
 ```
 `style.settings()` lists every setting with what it takes.
+
+**What a name saves**, measured on a map, a deck and a figure that change to `cut-paper` (pieces are words, numbers and signs; both ways give the same pixels):
+
+| | pieces of text |
+| --- | --- |
+| all settings written into the three recipes | 325 |
+| `style art=cut-paper` in each | 18 |
+| one line in `styles.txt` | 6 |
+| read once before: `bones style list` and `bones style guide use` | 597 |
+| a new style: its file, and the guides `make` and `settings` | 210 to write, 778 to read |
+
+So for three recipes, once, a name does not pay for its reading; from about six recipes on, or when the look changes a second time, it does.
