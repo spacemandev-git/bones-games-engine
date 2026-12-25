@@ -97,6 +97,8 @@ async function demo([name, engine, how, id, query, broken, want], b) {
     const took = Date.now() - t0; await p.waitForTimeout(700); const say_ = await p.evaluate(() => document.querySelector('.live [role=status]')?.textContent)
     if (dir) await p.screenshot({ path: `${dir}/way-${name.replace(/\W+/g, '-')}.png` })
     if (s === 'live') note += ` ${await p.evaluate(() => document.querySelector('.live iframe').contentWindow.bones.threads?.() ?? 1)} threads,`
+    // Otherwise the page takes a long start for a file that never came, and shows the film.
+    if (s === 'live' && !await p.evaluate(() => document.querySelector('.live iframe').contentWindow.player.whole)) s = 'the page does not know that the game file is there'
     if (s === 'live' && how.hasTouch) { // Push the stick up with the left thumb, then the picture must change; the canvas must be small.
       const x = await p.evaluate(async () => { const w = document.querySelector('.live iframe').contentWindow, k = w.document.getElementById('c'); w.keys = []; for (const n of ['keydown', 'keyup']) w.addEventListener(n, e => w.keys.push(n[3] + e.code)); w.mouse = 0; k.addEventListener('pointermove', e => { w.mouse += Math.abs(e.movementX) }); const s = await w.bones.picture(); return { px: s.w * s.h, w: s.w, css: k.clientWidth } })
       const cdp = await c.newCDPSession(p), { width: W, height: H } = how.viewport, touch = (type, pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map(([x, y, id]) => ({ x, y, id })) })
