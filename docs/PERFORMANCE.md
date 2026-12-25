@@ -203,7 +203,17 @@ After the merge with all of 0.5's branches (`join/webkit`, ca9a92d1), read from 
 | dogfight, first picture | 3.13 | 3.18 | 1.48 | 1.43 |
 | dogfight, whole picture | 3.46 | 3.52 | 2.72 | 2.77 |
 
-FIREFOX_TABLE
+**Firefox** makes pipelines one after the other. Before is `perf/start` at 1df7f034, after the same where only what is drawn is made first. Firefox 162, headless, same machine, a new profile each time, seconds from the
+opening of the page, the middle of three; with the driver's own store of shaders empty, as on a first visit, and full:
+
+| Demo | First picture, store empty | whole picture | First picture, store full | whole picture |
+| --- | --- | --- | --- | --- |
+| show_sprites | 2.84 → 0.93 | 2.89 → 1.09 | 0.58 → 0.44 | 0.72 → 0.71 |
+| show_worlds, its loading sign | 2.15 → 0.93 | 4.27 → 3.44 | 0.68 → 0.45 | 1.30 → 1.15 |
+| show_players | 4.66 → 3.28 | 4.75 → 3.43 | 1.33 → 1.27 | 1.38 → 1.52 |
+| dogfight | 7.97 → 5.72 | 8.44 → 5.92 | 1.50 → 1.12 | 1.65 → 1.27 |
+
+The price: with an empty store a pipeline that is needed or made later holds up the picture once, 0.1 s in show_players and 0.4 s in show_worlds. Before, all that time came before the first picture.
 ### What a start consists of
 - **Bytes.** GitHub's pages send `game.wasm` as `application/wasm` and gzip it on the way, also text: 1.4 MB for a small demo, 2 MB for dogfight, 4.2 MB for a game with whole characters. Brotli
   would save about a quarter more, but these pages do not send it, and a page that unpacks brotli itself would need the unpacker first. `wasm-opt` saves 3.6 % of what is sent. Neither is done.
