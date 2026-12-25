@@ -38,6 +38,7 @@ test('a package fits one reading, and says what it leaves out', () => {
 })
 
 test('a name is told in full, a field leads to its type, and a wrong name to the nearest', () => {
+  const looks = [...readFileSync(join(ROOT, 'engine/ui/theme.blood'), 'utf8').matchAll(/^theme (\w+)/gm)].map(m => m[1]), told = api(['kit.KitDesc']); assert.ok(looks.length > 3); for (const t of looks) assert.ok(told.includes('`' + t + '`'), t)
   const two = api(['kit.KitDesc', 'Ui.title_screen']); assert.match(two, /gets a button\. False for games/); assert.match(two, /\n {4}players: u32 = 1\n\}/); assert.match(two, /fn Ui\.title_screen\(mut u: Ui, name: str/); assert.match(two, /In a game: .*title_screen\(/)
   assert.match(api(['KitDesc.camera']), /^# kit\.KitDesc/); assert.match(api(['g.k.ui.title_screen']), /^# ui\.Ui\.title_screen/); assert.match(api(['ui.Theme']), /ui\.ButtonLook: Flat \| Gradient/); assert.match(api(['begin']), /is the name of \d+ things/); assert.match(api(['math.Vec3']), /a library of Blood/)
   for (const [bad, good] of [['Ui.title_scren', /ui\.Ui\.title_screen\(/], ['phys.World.raycast', /phys\.World\.ray\(/], ['kit.KitDescr', /kit\.KitDesc /], ['std.Vec', /blood guide std/], ['zzzzqqqq', /--find/]]) assert.throws(() => api([bad]), e => e.refusal && good.test(e.message), bad)
@@ -45,7 +46,7 @@ test('a name is told in full, a field leads to its type, and a wrong name to the
 })
 
 test('plain words find the name', () => {
-  const wishes = { 'draw a line on the screen': /ui\.Canvas\.line\(/, 'hurt the player': /Health\.hurt/, 'enemy follows the player': /kit\.Chaser/, 'explosion with particles': /Kit\.burst/, 'how high is the ground': /\.height\(/, 'dig a hole in blocks': /Voxels\.dig/, 'button on the screen for touch': /touch_button/, 'invite friends online': /invite/, 'walk and jump': /Hero\.step/, 'load a sprite sheet': /art\.|sprite\.Sheet/, 'health bar': /Ui\.bar|hearts/, 'find a path round walls': /way|path|route/, 'drive a car': /kit\.Ride|Car/, 'collect coins': /Level\.take/, 'add a lamp': /Kit\.light/, 'split screen for two players': /turn_to|Split/, 'load a level from a file': /Level\.open/, 'score at the end': /Kit\.over|results_screen/, 'pause menu': /pause_screen|ui\.Pause/ }
+  const wishes = { 'draw a line on the screen': /ui\.Canvas\.line\(/, 'hurt the player': /Health\.hurt/, 'enemy follows the player': /kit\.Chaser/, 'explosion with particles': /Kit\.burst/, 'how high is the ground': /\.height\(/, 'dig a hole in blocks': /Voxels\.dig/, 'button on the screen for touch': /touch_button/, 'invite friends online': /invite/, 'walk and jump': /Hero\.step/, 'load a sprite sheet': /art\.|sprite\.Sheet/, 'health bar': /Ui\.bar|hearts/, 'find a path round walls': /way|path|route/, 'drive a car': /kit\.Ride|Car/, 'collect coins': /Level\.take/, 'add a lamp': /Kit\.light/, 'split screen for two players': /turn_to|Split/, 'load a level from a file': /Level\.open/, 'score at the end': /Kit\.over|results_screen/, 'save the game': /logic\.save\b/, 'camera from above': /RigKind|KitDesc/, 'pause menu': /pause_screen|ui\.Pause/ }
   for (const [w, r] of Object.entries(wishes)) assert.ok(finds(w).split('\n').slice(0, 8).some(l => r.test(l.split('  //')[0])), `${w}:\n${finds(w)}`)
   assert.throws(() => finds('zzzzqqqq'), e => e.refusal); assert.match(apiOp.run({}, { find: 'draw\na line' }).text, /line/)
 })
