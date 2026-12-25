@@ -124,6 +124,8 @@ An engine that does not hold back is still called 60 times a second, but fewer o
 
 It holds in the worker and on the page alike. With a pass that takes the graphics card 60 ms (`tools/test/profile-web.mjs`), a picture was done 7 to 10.8 s after its frame began, and is now after 0.21 s, at the same 16.5 frames a second.
 
+Large writes are not joined either: [that costs more than it saves](../../docs/PERFORMANCE.md#several-large-writes-in-a-frame) as long as frames are held back.
+
 Tried and dropped, for it gained nothing one could measure: gathering small writes into one or into mapped staging buffers (copies cost more than writes), comparing what is uploaded with the frame before
 (interface and materials, 5 to 30 KB), leaving out equal pipelines and vertex buffers, fewer timestamps. No game makes bind groups or buffers in a frame once it is loaded, apart from a handful in `show_ruins`.
 

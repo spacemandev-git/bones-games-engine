@@ -113,11 +113,23 @@ The numbers here are from a Mac mini with an M4, Chrome and the engine before 0.
 | **the page thread**, the game | One zone of it. `agent.zone_start` and `zone_end` say which | Do less there, or spread it over frames. A long loop over thousands of things goes to `par.chunks`; it has [several threads only on some pages](WEB_THREADS.md#what-a-host-must-send), so plan for one |
 | **the page thread**, writing commands | Many draws | Draw equal things through one `gfx.Batch`, and leave out what the camera does not see. Passes that make the same calls in every frame are recorded once by themselves in Chrome and Edge ([what each thing costs there](../engine/rhi/README.md#what-a-browser-is-sent)) |
 | **the page thread**, uploads | Things sent anew in every frame that did not change | Send what changed. In 2D put what stands still between `sprite.Batch.begin_still` and `end_still` |
+| **the page thread**, uploads, now and then for tens of ms | Megabytes a frame in several writes, on a busy machine: Chrome makes the writer wait once too much is on its way | Send less. What must go whole goes in one write rather than sixteen ([what was measured](#several-large-writes-in-a-frame)) |
 | **pacing**, the game | Work in bursts: `flight` built its land in frames of 50 to 110 ms | A share of it in every frame |
 | **pacing**, pipelines or textures | Something seen for the first time in the middle of play | Make it while the game loads |
 | **pacing**, neither the page nor its GPU work | Another program, or the browser | Measure again on a quiet machine, then look with `--trace` |
 
 Keep the numbers before you change something: `tools/bones profile GAME --web --save`, change, and the same without `--save`.
+
+### Several large writes in a frame
+A page without an engine writes 4.8 MB in every frame (Chromium 148, Linux, RTX 5090). Time in the calls of `writeBuffer`, ms: the middle, and what 95 of 100 frames keep, from the best to the worst run. Crowded: browser and 24 busy programs share two processors.
+
+| | One write | 16 writes, each its own buffer | 16 writes into one buffer |
+| --- | --- | --- | --- |
+| calm, two runs | 1.3 to 1.8, 1.4 to 1.9 | 0.6 to 0.7, 0.7 to 0.8 | 0.5, 0.6 |
+| crowded, three frames at most on their way, four runs | 0.9 to 1.1, 1.0 to 3.2 | 0.3 to 0.7, 0.5 to 1.2 | 0.2 to 0.7, 0.3 to 0.8 |
+| crowded, frames pile up, four runs | 1.3 to 17.6, 12 to 34 | 7 to 32, 35 to 74 | 12 to 34, 25 to 74 |
+
+So it is the frames that pile up which make a write wait, and Bones [holds those back](../engine/rhi/README.md#what-a-browser-is-sent). It does not join writes by itself: that would cost every calm frame of such a game about 1 ms more. Another busy Linux machine did see 71 to 77 ms in 17 writes of 300 KB where one write took 1, and why is not proven, so write once where you can.
 
 ## Quality
 **Quality** is `app.Quality` (`engine/app/quality.blood`): `tier` 0 low, 1 medium, 2 high, 3 ultra, and `scale`, the share of the pixels. It begins low
