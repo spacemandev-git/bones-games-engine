@@ -28,7 +28,7 @@ Rules give the same bits in both, so a replay recorded natively checks in the br
 
 ## Hosting
 
-Any static host will do. All paths are relative, so a sub-folder works. Requirements: https (or localhost), `.wasm` sent as `application/wasm`, and compression, which more than halves the wasm.
+Any static host will do. All paths are relative, so a sub-folder works. Requirements: https (or localhost), and compression, which more than halves the wasm. Let it send `.wasm` as `application/wasm`: with another name the game starts too, but Chrome compiles it anew at every visit.
 No special headers are needed. For threads the page must be isolated: `isolate.js`, which lies beside the game, sees to that from the second visit on; or send `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`. On itch.io switch on "SharedArrayBuffer support". Without them the game runs on one thread.
 
 ## Size
@@ -40,4 +40,4 @@ An empty lit game is about 0.6 MB of wasm; every package adds to it. The game in
 1. `tools/bones screenshot NAME --web` beside the native picture: same light, same colours, same things in it.
 2. `gpuErrors` is 0.
 3. Load it once with an empty cache: how long is the first picture away? Browsers compile shaders on first use.
-4. This project has tried games in Chromium, and little in Safari on a Mac; none in Firefox or on a real phone. Say so, and ask the user to try them.
+4. This project has tried games most in Chromium, some in Firefox and in Safari on a Mac, none on a real phone. Say so, and ask the user to try them.
