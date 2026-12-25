@@ -17,11 +17,14 @@ const page = n => s => s.threads === n && !s.worker, worker = n => s => s.thread
 const visit = async (how, at, broken, run, query = 'BONES_THREADS=4') => { const c = await b.newContext({ viewport: { width: 640, height: 360 } }), p = await c.newPage(), wrong = []; p.heard = []; p.wrong = wrong; p.on('console', m => p.heard.push(m.text())); p.on('pageerror', e => wrong.push(e.message)); if (broken) await p.addInitScript(broken)
   const go = async () => { await p.goto(`${home}${at}?${query}`); await p.waitForFunction(() => window.bones?.frames > 5, null, { timeout: 300000 }); return p.evaluate(() => ({ threads: bones.threads(), worker: !!bones.worker, errors: bones.errors(), isolated: crossOriginIsolated })) }
   try { const s = await go(); const r = run ? await run(s, p, go) : s.threads === 1 && s.worker === WORKS.has(how); return [r === true && !s.errors && !wrong.length, r === true ? wrong.join() : JSON.stringify([r, s, wrong])] } catch (e) { return [false, String(e.message).split('\n')[0] + wrong] } finally { await c.close() } }
+const APPLE = () => { Object.defineProperty(Navigator.prototype, 'vendor', { get: () => 'Apple Computer, Inc.' }) } // what host.js knows Safari by
 const cases = {
   'a helper that stops says why': ['stumble/', null, async (s, p) => s.threads === 1 && s.worker && p.heard.filter(t => /a helper stopped: .*stumbled/.test(t)).length === 3 && p.wrong.splice(0).every(t => t === 'stumbled') || p.heard.join()],
   'while a world is built in one long frame, the page moves and its sky stays': ['world/', () => { window.saw = { gap: 0, bare: 0, drawn: 0 }; let last = 0; const look = t => { const n = window.bones?.frames; if (n >= 1 && n < 8) { saw.drawn++; if (last) saw.gap = Math.max(saw.gap, t - last); if (!document.getElementById('w')) saw.bare++ } last = t; requestAnimationFrame(look) }; requestAnimationFrame(look) },
     async (s, p) => { await p.waitForFunction(() => !document.getElementById('w'), null, { timeout: 60000 }); const l = await p.evaluate(() => saw); return s.worker && l.drawn > 20 && l.gap < 1500 && !l.bare || JSON.stringify(l) }],
   'headers: a worker, and four threads': ['a/', null, worker(4)],
+  'Safari: on the page, and four threads': ['a/', APPLE, async (s, p) => page(4)(s) && p.heard.some(t => /on the page's own thread: this browser draws/.test(t)) || [s.worker, s.threads, ...p.heard].join()],
+  'Safari, and a worker asked for': ['a/', APPLE, worker(4), 'BONES_THREADS=4&BONES_WORKER=1'],
   'on the page as asked, and four threads': ['a/', null, page(4), 'BONES_THREADS=4&BONES_WORKER=0'],
   'a canvas that cannot be given away': ['a/', () => { delete HTMLCanvasElement.prototype.transferControlToOffscreen }, page(4)],
   'a browser without workers that are modules': ['a/', () => { const W = window.Worker; window.Worker = function (u, o) { if (o?.type === 'module') throw TypeError('no modules'); return new W(u) } }, page(4)],
