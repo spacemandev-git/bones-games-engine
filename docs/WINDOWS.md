@@ -6,7 +6,7 @@ Games run on 64-bit Windows through Vulkan (wgpu-native) and SDL3. This is new a
 | --- | --- | --- | --- |
 | RTX 5080 | Ryzen 7 5800X | NVIDIA 617.42 and 621.47 | Windows 10 22H2, 64 GB |
 
-There is no Bones for Windows to install yet: games are built for it on Linux. Bones can also be built and tested on Windows itself, by hand: see below. Live editing and the tools that play a game do not work there.
+There is no Bones for Windows to install yet: games are built for it on Linux. Bones can also be built and tested on Windows itself, by hand: see below. Live editing and the tools that play a game do not work there; those that make pictures, sprites and models do, since 0.5.1.
 
 ## What a player needs
 
@@ -50,6 +50,7 @@ In PowerShell, in a clone made with `git clone -c core.autocrlf=false`:
     $env:Path = "BLOOD\bin;LLVM\bin;NODE;GIT\cmd;GIT\usr\bin;$env:Path"                  # full paths in place of the big words
     $env:INCLUDE = "SDK\crt\include;SDK\sdk\include\ucrt;SDK\sdk\include\um;SDK\sdk\include\shared"
     $env:LIB = "SDK\crt\lib\x86_64;SDK\sdk\lib\ucrt\x86_64;SDK\sdk\lib\um\x86_64"
+    $env:BLOOD_CACHE_MAX_GB = 40                                                          # above 10, its own limit, Blood deletes libraries that are still needed
     sh tools/fetch-native.sh                                                              # wgpu-native and SDL3, 21 s
     blood pkg fetch
     blood check starter.main
@@ -57,7 +58,7 @@ In PowerShell, in a clone made with `git clone -c core.autocrlf=false`:
     sh tools/build-web.sh starter                                                         # the same game for browsers
     sh tools/test.sh                                                                      # the tests, see below
 
-| On the PC above, with 10 of its 16 threads | |
+| On the PC above, with 10 of its 16 threads and Blood 0.0.22 | |
 | --- | --- |
 | `blood pkg fetch` | 25 s |
 | `blood check starter.main`, the first time | 45 s |
@@ -72,7 +73,7 @@ scripts with the shell of Git. Both do nothing on other systems. A browser build
 
 ### The tests on Windows
 
-`sh tools/test.sh` runs what Windows can do and names the rest in its last line. **What it names there was left out; it has not passed.** On the PC above, on 24 December 2026, natively on the graphics card with Vulkan:
+`sh tools/test.sh` runs what Windows can do and names the rest in its last line. **What it names there was left out; it has not passed.** On the PC above, on 24 December 2026, before 0.5.0 and with Blood 0.0.22, natively on the graphics card with Vulkan:
 
 | What | Result |
 | --- | --- |
@@ -82,7 +83,9 @@ scripts with the shell of Git. Both do nothing on other systems. A browser build
 | Tests of packages that draw nothing: 2573 | 2542 passed; the other 31 are named below |
 | `web-profile`, which measures time | too slow while the PC had much else to do, passed when it had less |
 
-Of the 31, 25 are left out now, see below. Four, of `sky_whales` and `frost_night`, did not link; one of `organs` compared a path as Unix writes it, and one of `residents` did not know two names that the shell of Git
+TO MEASURE: the same with 0.5.1 and Blood 0.0.23.
+
+Of the 31, 25 were left out then; two of them, about the times of files, run again since 0.5.1, and 23 are left out now, see below. Four, of `sky_whales` and `frost_night`, did not link; one of `organs` compared a path as Unix writes it, and one of `residents` did not know two names that the shell of Git
 always gives: these six are mended, and pass. Mended too: `size` (browser builds made on Windows lost files that a game names), `font` and `world-data`.
 
 Left out, and why:
