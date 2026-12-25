@@ -102,6 +102,8 @@ pub struct Vfx {
     run_free: Vec<u32>
     /// Runs in use lie below this.
     run_top: u32 = 0
+    /// Records that everything drawn reads and that are not zero lie below this.
+    run_shown: u32 = 0
     /// Sprites that can be alive after the last tick, at most.
     most: u32 = 0
     shade_free: Vec<i32>
@@ -232,8 +234,8 @@ pub fn Vfx.new(f: gfx.Frame, d: VfxDesc) -> Vfx needs { rhi.Host } {
     let flash_l = rhi.layout([rhi.Slot.uniform(0, rhi.FRAGMENT)])
 
     let sim_s = rhi.shader("${gfx.PRELUDE}${COMMON}${SIM}")
-    let gather_s = rhi.shader("${gfx.PRELUDE}${COMMON}${GATHER}")
-    let shade_s = rhi.shader("${gfx.PRELUDE}${COMMON}${SHADE}")
+    let gather_s = rhi.shader("${gfx.PRELUDE}${COMMON}${LIVING}${GATHER}")
+    let shade_s = rhi.shader("${gfx.PRELUDE}${COMMON}${LIVING}${SHADE}")
     let scan_s = rhi.shader(SCAN)
     let sort_s = rhi.shader("const DIGITS = 16u;\n${SORT}")
     let wide_s = rhi.shader("const DIGITS = 256u;\n${SORT}")
@@ -543,7 +545,7 @@ pub fn Vfx.tick(mut v: Vfx) -> bool {
     let fits = v.ticks.len() < MAX_TICKS.to_u64()
     if !fits {
         v.ticks = v.ticks.slice(1, v.ticks.len())
-        v.records = v.records.slice(1, v.records.len())
+        v.miss()
     }
     // A newer list has taken the place of any older ones.
     if v.lists.len() > MAX_TICKS.to_u64() + 1 { v.lists = v.lists.slice(v.lists.len() - MAX_TICKS.to_u64() - 1, v.lists.len()) }
@@ -575,6 +577,20 @@ pub fn Vfx.tick(mut v: Vfx) -> bool {
     v.ticks.push(Tick { time: v.time, first: v.ring * (v.particles / BLOCK), level: v.level })
     v.time += DT
     fits
+}
+/// Forgets the oldest tick that waits. A run that would have emptied its slots in it does so in the next: something else may have died there unseen.
+fn Vfx.miss(mut v: Vfx) {
+    let old = v.records[0].clone()
+    v.records = v.records.slice(1, v.records.len())
+    if v.records.len() > 0 {
+        let o: u64 = 0
+        while o < old.len() && o < v.records[0].len() {
+            // The same base, and `fresh`.
+            if old[o + 6].to_bits() == 1 && old[o + 1].to_bits() == v.records[0][o + 1].to_bits() { v.records[0][o + 6] = old[o + 6] }
+            o += RUN_FLOATS
+        }
+    }
+    for i in 0..v.all.len() { for k in 0..v.all[i].runs.len() { v.all[i].runs[k].late = true } }
 }
 /// Gives back the slots of runs that are over; all of them when `every`.
 fn Vfx.reap(mut v: Vfx, i: u64, every: bool) {
@@ -642,7 +658,7 @@ fn Vfx.emit(mut v: Vfx, i: u64, mut words: Vec<f32>) {
         let l = v.known[known].effect.layers[r.layer]
         let born = if r.parent >= 0 || v.all[i].dying { r.born } else { std.num.max(born_by(l, r.steady, t, end), r.born) }
         if l.kind is .Sprites {
-            v.most += std.num.min(if r.parent >= 0 || v.all[i].dying { r.cap } else { alive_by(l, r.steady, t, end) }, r.cap)
+            v.most += std.num.min(if r.parent >= 0 || r.late || v.all[i].dying { r.cap } else { alive_by(l, r.steady, t, end) }, r.cap)
         }
         // Older births than slots would only overwrite each other.
         let from = if born - r.born > r.cap { born - r.cap } else { r.born }
@@ -692,6 +708,12 @@ pub fn Vfx.upload(mut v: Vfx) needs { rhi.Host } {
         // The newest tick sits first: everything drawn reads its records.
         let at = (n - 1 - i).to_u32() * MAX_RUNS
         if v.records[i].len() > 0 { rhi.write_f32(v.b.runs, at.to_u64() * RUN_FLOATS * 4, v.records[i]) }
+        if at == 0 {
+            // Runs that have ended since the last upload: particles that missed their last ticks must not find them.
+            let used = (v.records[i].len() / RUN_FLOATS).to_u32()
+            if used < v.run_shown { rhi.write_f32(v.b.runs, used.to_u64() * RUN_FLOATS * 4, Vec.filled((v.run_shown - used).to_u64() * RUN_FLOATS, 0.0f32)) }
+            v.run_shown = used
+        }
         for level in 0..LEVELS {
             let w: Vec<u32> = [v.ticks[i].first + v.ticks[i].level[level], at, DT.to_f32().to_bits(), std.f64.rem_euclid(v.ticks[i].time, 8192.0).to_f32().to_bits()]
             rhi.write_u32(v.b.steps, (i * LEVELS + level) * 256, w)

@@ -106,6 +106,10 @@ fn note(r: Run, s: u32, p: P, born: bool) { if (r.j.w == 0xffffffffu) { return; 
 fn rnd_frac(a: u32, b: u32) -> f32 { return hash01(a, b + 31u); }
 """
 
+/// A particle as it is drawn and lit: dead when its run has ended or given its place to another, though it may have missed the ticks in which it would have died.
+const LIVING: str = """
+fn living(at: u32) -> P { var p = pool[at]; let r = runs[p.c.z]; if (at - r.i.y >= r.i.z) { p.b.w = 0.0; } return p; }
+"""
 /// Picks what is on screen, lights each sprite once and hands over keys for sorting.
 const GATHER: str = """
 struct Step { first: u32, runs: u32, dt: f32, time: f32 };
@@ -126,7 +130,7 @@ fn visible(p: P) -> u32 {
   let c = bones.vp * vec4f(p.a.xyz, 1); let e = vec2f(bones.proj[0][0], bones.proj[1][1]) * s; return select(0u, 1u, c.w > -s && abs(c.x) < c.w + e.x + s && abs(c.y) < c.w + e.y + s);
 }
 @compute @workgroup_size(64) fn count(@builtin(workgroup_id) g: vec3u, @builtin(local_invocation_index) l: u32) {
-  seen[l] = visible(pool[g.x * 64u + l]); workgroupBarrier(); if (l == 0u) { var n = 0u; for (var i = 0u; i < 64u; i++) { n += seen[i]; } offsets[g.x] = n; }
+  seen[l] = visible(living(g.x * 64u + l)); workgroupBarrier(); if (l == 0u) { var n = 0u; for (var i = 0u; i < 64u; i++) { n += seen[i]; } offsets[g.x] = n; }
 }
 fn pack_rgb(c: vec3f) -> u32 { let m = max(max(c.r, c.g), max(c.b, 1e-6)); let e = clamp(ceil(log2(m)), -15.0, 16.0); let q = vec3u(saturate(c / exp2(e)) * 511.0 + 0.5); return q.x | (q.y << 9u) | (q.z << 18u) | (u32(e + 15.0) << 27u); }
 // Does something solid keep the sun from here? Smoke in the shadow map stops the light in a pattern of 4 by 4 texels, and
@@ -136,7 +140,7 @@ fn walled(x: vec3f) -> bool {
   for (var i = 0u; i < 4u; i++) { if (any(textureGatherCompare(bones_shadow_map, bones_shadow_cmp, (at + 1.0 + 2.0 * vec2f(f32(i & 1u), f32(i >> 1u))) / dim, c, z) > vec4f(0.0))) { return false; } } return true;
 }
 @compute @workgroup_size(64) fn write(@builtin(workgroup_id) g: vec3u, @builtin(local_invocation_index) l: u32) {
-  let p = pool[g.x * 64u + l]; seen[l] = visible(p); workgroupBarrier(); if (seen[l] == 0u) { return; }
+  let p = living(g.x * 64u + l); seen[l] = visible(p); workgroupBarrier(); if (seen[l] == 0u) { return; }
   var at = offsets[g.x]; for (var i = 0u; i < l; i++) { at += seen[i]; } if (at >= room.y) { return; }
   let r = runs[p.c.z]; let d = r.i.x * DEF; let t = p.a.w / p.b.w; let look = u32(defs[d + 10u].x); let facing = u32(defs[d + 10u].y); let x = was_at(p, r, bitcast<f32>(room.w)); let eye = bones.eye.xyz - x; let dist = length(eye);
   var s: S; s.a = vec4f(x, size_of(r.i.x, p.c.x) * lut(r.i.x, 1u, t).w * r.k.x); s.b = vec4f(0, 0, 0, bitcast<f32>(p.c.y));
@@ -187,7 +191,7 @@ var<workgroup> light: array<vec3f, 64>;
 var<workgroup> spot: array<vec4f, 64>;
 // A block of 64 slots belongs to one run, so each group adds up its own and touches the shared sums once.
 @compute @workgroup_size(64) fn extent(@builtin(workgroup_id) w: vec3u, @builtin(local_invocation_index) l: u32) {
-  let p = pool[w.x * 64u + l]; let b = body(p); let c = shine(p); let on = b.x > 0.0; light[l] = c; spot[l] = vec4f(p.a.xyz - bones.eye.xyz, 1) * (c.r + c.g + c.b);
+  let p = living(w.x * 64u + l); let b = body(p); let c = shine(p); let on = b.x > 0.0; light[l] = c; spot[l] = vec4f(p.a.xyz - bones.eye.xyz, 1) * (c.r + c.g + c.b);
   low[l] = select(vec3i(1000000000), vec3i(floor((p.a.xyz - b.x) * 64.0)), on); high[l] = select(vec3i(-1000000000), vec3i(ceil((p.a.xyz + b.x) * 64.0)), on); workgroupBarrier(); if (l > 0u) { return; }
   var lo = low[0]; var hi = high[0]; var sum = light[0]; var at = spot[0]; for (var i = 1u; i < 64u; i++) { lo = min(lo, low[i]); hi = max(hi, high[i]); sum += light[i]; at += spot[i]; }
   let r = runs[p.c.z]; if (lo.x <= hi.x) { let k = u32(r.k.y) * 8u; for (var i = 0u; i < 3u; i++) { atomicMin(&bounds[k + i], lo[i]); atomicMax(&bounds[k + 4u + i], hi[i]); } }
@@ -196,7 +200,7 @@ var<workgroup> spot: array<vec4f, 64>;
 }
 fn lo_of(k: u32) -> vec3f { return vec3f(f32(atomicLoad(&bounds[k])), f32(atomicLoad(&bounds[k + 1u])), f32(atomicLoad(&bounds[k + 2u]))) / 64.0; }
 @compute @workgroup_size(64) fn splat(@builtin(global_invocation_id) g: vec3u) {
-  let p = pool[g.x]; let b = body(p); if (b.y <= 0.0) { return; } let slot = u32(runs[p.c.z].k.y); let lo = lo_of(slot * 8u); let hi = lo_of(slot * 8u + 4u); let cell = max(hi - lo, vec3f(0.01)) / 16.0;
+  let p = living(g.x); let b = body(p); if (b.y <= 0.0) { return; } let slot = u32(runs[p.c.z].k.y); let lo = lo_of(slot * 8u); let hi = lo_of(slot * 8u + 4u); let cell = max(hi - lo, vec3f(0.01)) / 16.0;
   // Dust holds the light back in its first half metre, so that seen against the sun its rim is the bright part.
   let w = select(2.2, 6.0, u32(defs[runs[p.c.z].i.x * DEF + 10u].x) == 28u) * b.y * b.x * b.x / (cell.x * cell.y * cell.z) / 8.0;  // extinction added to each of 8 cells
   for (var i = 0u; i < 8u; i++) { let o = (vec3f(vec3u(i, i >> 1u, i >> 2u) & vec3u(1u)) - 0.5) * b.x * 0.9; let c = vec3u(clamp((p.a.xyz + o - lo) / cell, vec3f(0), vec3f(15))); atomicAdd(&grid[slot * 4096u + c.z * 256u + c.y * 16u + c.x], u32(min(w, 1000.0) * 1024.0)); }
