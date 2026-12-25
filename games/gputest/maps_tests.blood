@@ -1,0 +1,105 @@
+namespace gputest
+
+fn count_of(f: gfx.Frame) -> [f32; 2] {
+    let (sun, lamps) = f.shadow_mb()
+    [sun, lamps]
+}
+/// A single picture, without the two that `shoot` draws before it.
+fn once(mut f: gfx.Frame, mut b: gfx.Batch, lights: [gfx.Light]) -> Vec<u8> needs { rhi.Host } {
+    b.upload()
+    f.begin(SIDE, SIDE, 1.0, gfx.Camera { eye: math.Vec3.new(0.0, 0.0, 4.0) }, dim(), lights)
+    let c = rhi.Cmd.new()
+    for v in f.shadows() {
+        f.begin_shadow(mut c, v)
+        b.cast(mut c)
+        c.end()
+    }
+    f.begin_opaque(mut c)
+    b.draw(mut c)
+    c.end()
+    f.begin_late(mut c)
+    c.end()
+    f.finish(mut c)
+    assert c.submit()
+    rhi.read_pixels(rhi.SCREEN, SIDE, SIDE, true)
+}
+test "shadow maps are made when the first frame begins, those of lamps with the first lamp that throws a shadow" {
+    provide { rhi.Host, plat.Plat } {
+        assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        assert count_of(f) == [0.0f32, 0.0]
+        // What the quality asks for before anything is drawn costs nothing yet.
+        f.set_shadow_size(512)
+        f.set_lamp_size(256)
+        assert count_of(f) == [0.0f32, 0.0]
+        let grey = geo.Material { rough: 0.9 }
+        let (wall, block) = (b.add_mesh(geo.box(math.Vec3.new(6.0, 6.0, 0.1)), grey), b.add_mesh(geo.box(math.Vec3.splat(0.4)), grey))
+        b.push(wall, math.Mat4.from_translation(math.Vec3.new(0.0, 0.0, -1.0)))
+        b.push(block, math.Mat4.from_translation(math.Vec3.new(-0.2, 0.0, 0.2)))
+        let lamp = gfx.Light { pos: math.Vec3.new(-2.0, 0.0, 2.0), range: 12.0, color: math.Vec3.splat(40.0), spot: true, dir: math.Vec3.new(2.0, 0.0, -2.0), angle: 0.7, shadow: false }
+        let _ = shoot(mut f, mut b, dim(), [lamp])
+        assert count_of(f) == [4.0f32, 0.0]
+        let open = pixel(once(mut f, mut b, [lamp]), SIDE / 2 + 17, SIDE / 2)
+        // The very picture in which the lamp begins to throw a shadow has it.
+        lamp.shadow = true
+        let shade = pixel(once(mut f, mut b, [lamp]), SIDE / 2 + 17, SIDE / 2)
+        assert count_of(f) == [4.0f32, 6.25]
+        assert open.g > shade.g + 40
+        // They stay when the lamp goes, and another size counts at once.
+        let _ = shoot(mut f, mut b, dim(), [])
+        f.set_shadow_size(1024)
+        f.set_lamp_size(512)
+        assert count_of(f) == [16.0f32, 25.0]
+        assert open.g > pixel(once(mut f, mut b, [lamp]), SIDE / 2 + 17, SIDE / 2).g + 40
+        assert rhi.take_error() == ""
+    }
+}
+test "the pictures of the scene stay when rounding moves their size by a pixel, and go with a real change" {
+    provide { rhi.Host, plat.Plat } {
+        assert plat.Plat.open("test", 64, 64, 1) == 0
+        let f = gfx.Frame.new()
+        let ids: Vec<u32> = []
+        // The canvas grows from 1200 to 1600 lines and the share falls with it; then a step down, a window of just that size, and one a pixel wider.
+        for v in [(2130u32, 1200u32, 0.4f32), (2840, 1600, 0.3), (2840, 1600, 0.28), (795, 448, 1.0), (796, 448, 1.0)] {
+            f.post.scale = v.2
+            f.begin(v.0, v.1, 0.0, gfx.Camera {}, gfx.Environment {}, [])
+            ids.push(f.scene_depth.id)
+        }
+        assert ids[0] == ids[1] && ids[1] != ids[2] && ids[2] == ids[3] && ids[3] != ids[4]
+        assert f.w == 796 && f.h == 448
+        assert rhi.take_error() == ""
+    }
+}
+test "blur in depth follows the scene to another size while the picture keeps its own" {
+    provide { rhi.Host, plat.Plat } {
+        assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let b = gfx.Batch.new(f)
+        f.post.taa = true
+        f.post.lens = 0.5
+        let ball = b.add_mesh(geo.sphere(0.5, 24), geo.Material { albedo: math.Vec3.new(0.9, 0.1, 0.1) })
+        b.push(ball, math.Mat4.IDENTITY)
+        for s in [0.9f32, 0.6, 0.8] {
+            f.post.scale = s
+            f.post.ao_step = if s < 0.7 { 3 } else { 2 }
+            let c = middle(shoot(mut f, mut b, gfx.Environment { sun_dir: math.Vec3.new(0.2, 0.3, 1.0) }, []))
+            assert c.r > c.g + 30
+            assert rhi.take_error() == ""
+        }
+    }
+}
+test "the first picture of an interface that began without any is there at once" {
+    provide { rhi.Host, plat.Plat } {
+        assert plat.Plat.open("test", 64, 64, 1) == 0
+        let (p, c) = (ui.Painter.new(), sticker())
+        let _ = p.picture(mut c)
+        let green: Vec<u8> = []
+        for _ in 0..256 { for v in [0u8, 200, 0, 255] { green.push(v) } }
+        c.begin(64.0, 64.0)
+        let m = c.add_image(16, 16, green) ?? ui.Image {}
+        c.image(m, ui.Rect { x: 0.0, y: 0.0, w: 64.0, h: 64.0 }, ui.WHITE, 0.0)
+        assert shade(p.picture(mut c), 32, 32) == [0i32, 200, 0, 255]
+        assert rhi.take_error() == ""
+    }
+}

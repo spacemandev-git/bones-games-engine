@@ -353,7 +353,9 @@ struct Chain {
     spread: rhi.Pipeline
     effects: Vec<Effect> = []
     /// Sized with the screen from here on. `hdr` and `ldr` hold a pair to swap between.
-    sized: Vec<rhi.Texture> = []
+    sized: Vec<Sized> = []
+    /// While `resize` runs: those of the size before that nobody has taken again yet.
+    spare: Vec<Sized> = []
     views: Vec<rhi.View> = []
     groups: Vec<rhi.Group> = []
     hdr: Vec<rhi.Texture> = []
@@ -364,6 +366,7 @@ struct Chain {
     ao: rhi.Texture = rhi.Texture {}
     ao_raw: rhi.Texture = rhi.Texture {}
     ao_step: u32 = 0
+    ao_size: [u32; 2] = [0, 0]
     /// The occlusion of the frame before a resize. Shaders read it until the new one is drawn, or corners flash for a frame.
     ao_was: rhi.Texture = rhi.Texture {}
     /// The scene of the last frame at its old size, kept for one frame like `ao_was` when `bones_mirror` reads it.
@@ -388,6 +391,8 @@ struct Chain {
     twin: Option<MeterTwin> = Option.None
     twin_groups: [rhi.Group; 2] = [rhi.Group {}, rhi.Group {}]
 }
+/// A picture of the chain and what it was made as.
+@derive(Copy) struct Sized { t: rhi.Texture, w: u32, h: u32, mips: u32, format: rhi.Format, usage: u32 }
 struct Effect { pipe: rhi.Pipeline, uni: rhi.Buffer, group: rhi.Group, hdr: bool, on: bool }
 
 fn post_pipe(s: rhi.Shader, move entry: str, l: rhi.Layout, format: rhi.Format, blend: rhi.Blend) -> rhi.Pipeline needs { rhi.Host } {
@@ -446,9 +451,24 @@ fn Chain.new() -> Chain needs { rhi.Host } {
     }
 }
 fn Chain.target(mut p: Chain, w: u32, h: u32, mips: u32, format: rhi.Format) -> rhi.Texture needs { rhi.Host } {
-    let t = rhi.texture(rhi.TextureDesc { w: std.num.max(w, 1), h: std.num.max(h, 1), mips, format, usage: rhi.TEX_RENDER | rhi.TEX_BIND })
-    p.sized.push(t)
-    t
+    p.picture(w, h, mips, format, rhi.TEX_RENDER | rhi.TEX_BIND)
+}
+/// One of the pictures of the size before that is just like it, or a new one: a change of quality often changes the size of few of them.
+fn Chain.picture(mut p: Chain, w0: u32, h0: u32, mips: u32, format: rhi.Format, usage: u32) -> rhi.Texture needs { rhi.Host } {
+    let (w, h) = (std.num.max(w0, 1), std.num.max(h0, 1))
+    let s = Sized { t: rhi.Texture {}, w, h, mips, format, usage }
+    for i in 0..p.spare.len() {
+        let o = p.spare[i]
+        if o.w == w && o.h == h && o.mips == mips && o.format == format && o.usage == usage {
+            s = o
+            // Taken: nothing is made for no size.
+            p.spare[i].w = 0
+            break
+        }
+    }
+    if s.t.id == 0 { s.t = rhi.texture(rhi.TextureDesc { w, h, mips, format, usage }) }
+    p.sized.push(s)
+    s.t
 }
 fn Chain.mip(mut p: Chain, t: rhi.Texture, mip: u32) -> rhi.View needs { rhi.Host } {
     let v = rhi.view(t, rhi.ViewDesc { mip, mips: 1 })
@@ -478,9 +498,7 @@ fn Chain.readers(mut p: Chain, inputs: [rhi.Texture], depth: rhi.Texture, bloom:
 }
 /// The levels of the bloom, half the picture and smaller.
 fn Chain.levels(mut p: Chain, w: u32, h: u32, mips: u32, computes: bool) -> rhi.Texture needs { rhi.Host } {
-    let t = rhi.texture(rhi.TextureDesc { w: std.num.max(w / 2, 1), h: std.num.max(h / 2, 1), mips, format: HDR, usage: rhi.TEX_BIND | if computes { rhi.TEX_STORAGE } else { rhi.TEX_RENDER } })
-    p.sized.push(t)
-    t
+    p.picture(w / 2, h / 2, mips, HDR, rhi.TEX_BIND | if computes { rhi.TEX_STORAGE } else { rhi.TEX_RENDER })
 }
 fn Chain.bloom_group(mut p: Chain, src: rhi.View, own: rhi.View, to: rhi.View) -> rhi.Group needs { rhi.Host } {
     let g = rhi.group(p.bloom_io, [rhi.Bind.buffer(0, p.uni), rhi.Bind.sampler(1, p.lin), rhi.Bind.view(2, src), rhi.Bind.buffer(4, p.meter), rhi.Bind.view(5, own), rhi.Bind.view(7, to)])
@@ -503,17 +521,25 @@ fn Chain.resize(mut p: Chain, mirrors: bool, ao_step: u32, w: u32, h: u32, sw: u
     for g in p.groups { rhi.destroy_group(g) }
     for v in p.views { rhi.destroy_view(v) }
     let seen = if !mirrors || p.hdr.len() == 0 { rhi.Texture {} } else if p.taa.now.id != 0 { p.taa.lend() } else { p.hdr[0] }
-    for t in p.sized { if t.id != seen.id { rhi.destroy_texture(t) } }
+    p.spare = [s for s in p.sized if s.t.id != seen.id]
     p.groups.clear()
     p.views.clear()
     p.sized.clear()
+    // Its groups hold the pictures of the scene, which may be others now though this one stays.
+    p.lens.of = 0
     // The second of each pair is made for the first pass that wants one, and few games blur or paint over their light. See `Chain.pair`.
-    p.hdr = [p.target(w, h, 1, HDR), p.blank]
-    p.ldr = [p.target(w, h, 1, rhi.Format.RGBA8), p.blank]
+    let stays = p.hdr.len() > 1 && w == p.w && h == p.h
+    let paired = (stays && p.hdr[1].id != p.blank.id, stays && p.ldr[1].id != p.blank.id)
+    p.hdr = [p.target(w, h, 1, HDR), if paired.0 { p.target(w, h, 1, HDR) } else { p.blank }]
+    p.ldr = [p.target(w, h, 1, rhi.Format.RGBA8), if paired.1 { p.target(w, h, 1, rhi.Format.RGBA8) } else { p.blank }]
     p.drop_old_ao()
-    p.ao_was = p.ao
     p.seen_was = seen
-    p.ao = rhi.texture(rhi.TextureDesc { w: std.num.max(sw / ao_step, 1), h: std.num.max(sh / ao_step, 1), format: RG16F, usage: rhi.TEX_RENDER | rhi.TEX_BIND })
+    let part: [u32; 2] = [std.num.max(sw / ao_step, 1), std.num.max(sh / ao_step, 1)]
+    if p.ao.id == 0 || p.ao_size != part {
+        p.ao_was = p.ao
+        p.ao_size = part
+        p.ao = rhi.texture(rhi.TextureDesc { w: part[0], h: part[1], format: RG16F, usage: rhi.TEX_RENDER | rhi.TEX_BIND })
+    }
     p.ao_raw = p.target(sw / ao_step, sh / ao_step, 1, RG16F)
     p.ao_step = ao_step
     let levels: u32 = 1
@@ -544,6 +570,8 @@ fn Chain.resize(mut p: Chain, mirrors: bool, ao_step: u32, w: u32, h: u32, sw: u
             last = to
         }
     }
+    for s in p.spare { if s.w > 0 { rhi.destroy_texture(s.t) } }
+    p.spare.clear()
     p.haze = []
     p.haze_read = []
     for i in 0..scene_mips(sw, sh) {

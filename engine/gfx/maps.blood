@@ -1,0 +1,65 @@
+namespace gfx
+
+// The shadow maps of the sun and of lamps take 90 MB of a graphics card at the usual sizes. A 2D game never begins a frame of the scene, and most games in the open
+// have no lamp that throws a shadow. So groups hold a texture of one texel until the maps are needed: the sun's from the first `Frame.begin` on, by when the quality
+// has said how large they are to be, and the lamps' from the first view of a lamp, or from above, that is due. `begin` knows both before anything is recorded, so
+// the first picture has them.
+
+fn shadow_layers(size: u32, layers: u32) -> rhi.Texture needs { rhi.Host } {
+    rhi.texture(rhi.TextureDesc { w: size, h: size, layers, format: DEPTH, usage: rhi.TEX_RENDER | rhi.TEX_BIND })
+}
+fn layer_views(t: rhi.Texture, layers: u32) -> Vec<rhi.View> needs { rhi.Host } { [rhi.view(t, rhi.ViewDesc { dim: .D2, layer: i, layers: 1 }) for i in 0..layers] }
+/// Puts views of `t` in the place of those from `first` on, and gives those back.
+fn Frame.look_into(mut f: Frame, t: rhi.Texture, first: u64, layers: u32) needs { rhi.Host } {
+    let views = layer_views(t, layers)
+    for i in 0..views.len() {
+        rhi.destroy_view(f.shadow_views[first + i])
+        f.shadow_views[first + i] = views[i]
+    }
+}
+/// Makes the sun's maps, or makes them anew, `shadow_size` texels wide.
+fn Frame.make_sun(mut f: Frame) needs { rhi.Host } {
+    let old = f.shadow
+    f.shadow = shadow_layers(f.shadow_size, CASCADES)
+    f.look_into(f.shadow, 0, CASCADES)
+    f.cascades = Vec.filled(CASCADES.to_u64(), Cascade {})
+    rhi.destroy_group(f.lean)
+    f.lean = lean_of(f.lean_layout, f.uni, f.shadow, f.cmp, f.lights, f.linear)
+    if f.w != 0 { f.regroup() }
+    if old.id != f.no_maps.id { rhi.destroy_texture(old) }
+}
+/// The same for lamps and the view from above, `lamp_size` texels wide.
+fn Frame.make_lamps(mut f: Frame) needs { rhi.Host } {
+    let old = f.lamps
+    f.lamps = shadow_layers(f.lamp_size, LAMP_LAYERS + 1)
+    f.look_into(f.lamps, CASCADES.to_u64(), LAMP_LAYERS + 1)
+    if f.w != 0 { f.regroup() }
+    if old.id != f.no_maps.id { rhi.destroy_texture(old) }
+}
+/// Megabytes that the shadow maps of the frame take on the graphics card now, those of the sun and those of lamps: 0 for maps that nothing has needed yet.
+pub fn Frame.shadow_mb(f: Frame) -> (f32, f32) {
+    let sun: f32 = if f.shadow.id == f.no_maps.id { 0.0 } else { layers_mb(f.shadow_size, CASCADES) }
+    (sun, if f.lamps.id == f.no_maps.id { 0.0 } else { layers_mb(f.lamp_size, LAMP_LAYERS + 1) })
+}
+fn layers_mb(size: u32, layers: u32) -> f32 { size.to_f32() * size.to_f32() * layers.to_f32() * 4.0 / 1048576.0 }
+fn share_of(n: u32, scale: f32) -> u32 { std.num.max((n.to_f32() * scale).round().to_u32(), 1) }
+fn close_to(a: u32, b: u32) -> bool { std.num.max(a, b) - std.num.min(a, b) <= std.num.min(a / 256, 2) }
+/// The size to draw the scene at when `new` is wanted, the last one was `old` and the screen has `full` pixels. When the canvas and the share of it that is drawn change together, rounding
+/// moves the scene by a pixel or two: not worth all its targets anew. A scene as large as the screen has its pixels exactly.
+fn steady_size(new: (u32, u32), old: (u32, u32), full: (u32, u32)) -> (u32, u32) {
+    if new != full && old != full && close_to(new.0, old.0) && close_to(new.1, old.1) { old } else { new }
+}
+
+test "rounding alone does not change the size of the scene, anything more does" {
+    // The canvas of Low and that of Medium, on a screen of 3024 x 1704.
+    assert steady_size((1703, 960), (1704, 960), (2840, 1600)) == (1704, 960)
+    assert steady_size((1702, 962), (1704, 960), (2840, 1600)) == (1704, 960)
+    assert steady_size((1701, 960), (1704, 960), (2840, 1600)) == (1701, 960)
+    assert steady_size((1704, 957), (1704, 960), (2840, 1600)) == (1704, 957)
+    // Every pixel of the screen, or none of the old size.
+    assert steady_size((1703, 960), (1704, 960), (1703, 960)) == (1703, 960)
+    assert steady_size((1703, 960), (1704, 960), (1704, 960)) == (1703, 960)
+    assert steady_size((1703, 960), (0, 0), (2840, 1600)) == (1703, 960)
+    // In a small picture two pixels are much.
+    assert steady_size((126, 126), (128, 128), (256, 256)) == (126, 126)
+}
