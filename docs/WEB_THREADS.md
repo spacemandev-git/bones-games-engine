@@ -16,7 +16,7 @@ and the canvas is handed to it (`transferControlToOffscreen`). `play` is the gam
 | Sound | goes from the worker straight to the sound card's thread, past the page. |
 | Saves | are all read before the game starts. A write is there for the game at once and on its way to the page's `localStorage` in the same moment. |
 | Sockets | belong to the worker. Lines of WebRTC exist only on pages, so the page passes them on. |
-| A hidden page | in a room goes on 20 times a second, as before. |
+| A hidden page | in a room goes on 20 times a second, as before: by the clock of a worker, and by what the others send, for Safari slows every clock of a hidden tab to four a second. |
 | Goodbye | A page that closes waits for the game's last frame and until its sockets are shut, a sixth of a second at most. |
 | `window.bones` | is on the page as ever: `frames`, `errors()`, `text()`, `busy()`, `threads()`, `picture()`, `perf()`, `link`, and `worker`, true here. `device` is only in the worker, as `bones.device` there: choose it in the console's list of contexts. |
 
@@ -39,7 +39,7 @@ Apple's chips. What each uses by itself:
 | --- | --- | --- |
 | Chrome, Edge | in a worker | Chromium on Linux and on a Mac; [both on Windows](perf/windows-browsers.md) |
 | Firefox | in a worker | [on Windows](perf/windows-browsers.md); 150 on a Mac |
-| Safari | on the page | the engine of 27.3, on the first visit and with shared memory on the second, both ways |
+| Safari | on the page | [27.3 on a Mac](perf/safari-mac.md), on the first visit and with shared memory on the second; in its engine both ways |
 | any browser on an iPhone or iPad, which all have Safari's engine | on the page | no |
 
 **Why not in Safari.** It can do it, without errors and with the same picture. But WebKit gives a worker its frames by a timer and not by the screen: an empty worker gets 56 to 63 a second, by the work it
@@ -185,7 +185,7 @@ and the console says `[bones] a helper stopped:` with the reason and the place.
   `threads.o` against `threads.c`. With `tools/same.sh`, which compares native and wasm, that makes native = wasm = wasm with threads.
 - `node tools/test-web-threads.mjs`: every way back to one thread in Chromium, and the hashes in Chromium, Firefox and WebKit where
   Playwright has them. Tried: Chromium, Firefox 150 and WebKit 26.4 on Linux and on a Mac.
-  The WebKit of macOS 26.2 was tried by hand with voyage. Not tried: the Safari program itself, and a phone.
+  The WebKit of macOS 26.2 was tried by hand with voyage. The five demos of the page were tried in Safari 27.3 itself. Not tried: a phone.
   Also every way back from the worker to the page.
 - `node tools/test-web-host.mjs [PART] [page|worker]`: what a browser gives a game, each case on the page and in a worker.
 - `node tools/test/webgl.mjs GAME 120 --ways`: the same frame on the page and in a worker, pixel by pixel. `node tools/test/ways.mjs`: plays the demos in both.
