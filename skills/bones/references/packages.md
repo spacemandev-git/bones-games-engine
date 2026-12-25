@@ -427,3 +427,17 @@ pub fn Pictures.ask(folder: str) -> Pictures {
 /// Every frame. False until all is there; afterwards it follows files that are saved.
 pub fn Pictures.ready(mut p: Pictures, mut b: sprite.Batch) -> bool needs { rhi.Plat } { p.shelf.tick(mut b.sheet) }
 ```
+
+### draw: cards, badges, icons from a text recipe
+`Dep { name: "draw", caps: [.Scheduler] }`. Mostly you need no code: `tools/bones sprite draw FILE --save games/NAME/assets/cards.png`, then load `cards.json` with `art.Shelf`. The language: `tools/bones sprite guide`. In code, for pictures that depend on the game:
+```blood
+pub fn badge(n: u32) -> sprite.Art fails { model.Bad } {
+    let d = draw.pictures("""
+        picture badge view=(40,40) size=80
+        param n=1
+        back: star 8 19 16 at=(20,20) round=2 gold stroke=brown width=1.5 edge=inside
+        t: text n at=(20,20) size=18 fit=22 font=heavy brown
+        """, "n=$n")?
+    sprite.Art { w: d.pictures[0].w, h: d.pictures[0].h, px: d.pictures[0].px.clone() }
+}
+```

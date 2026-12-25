@@ -299,6 +299,7 @@ Each name links to a README with the API by example, and with measured costs and
 - **[lines](engine/lines/README.md)**: the rules around it: which way text runs, where a letter ends, where a line may end, in every language. `ui` uses both. `tools/bones font cut` makes a font small: only the letters your texts need.
 - **[puppet](engine/puppet/README.md)**: figures of bones for 2D games, from a few lines of text or DragonBones files: walks whose feet stay on the ground, clothes that change, tails and cloaks that swing.
 - **[art](engine/art/README.md)**: your own 2D art from the files a painter saves: pictures, `.aseprite` files, packed sheets, Tiled maps. A saved file changes the running game.
+- **[draw](engine/draw/README.md)**: cards, badges, icons and whole sheets of them from a text recipe, as transparent pictures, without a graphics card.
 
 ### 3D modelling from text
 - **[model](engine/model/README.md)**: a recipe of a few lines becomes a finished model with parts, materials, wear, bones and clips.
@@ -423,7 +424,7 @@ The package READMEs name further limits.
 
 ## Packages
 
-66 packages under `engine/`. Most depend only on the foundation ones and take plain data from the others. `stage`, `cast`, `kit` and `theatre` are built from several.
+67 packages under `engine/`. Most depend only on the foundation ones and take plain data from the others. `stage`, `cast`, `kit` and `theatre` are built from several.
 
 | Group | Packages |
 | --- | --- |
@@ -432,7 +433,7 @@ The package READMEs name further limits.
 | World | `globe` `stage` `terrain` `voxel` `foliage` `town` `dungeon` `plans` `floorplan` `city` `water` `scene` |
 | Motion | `phys` `vehicle` `cloth` `ruin` `fluid` `anim` `cast` |
 | Play | `kit` `logic` `nav` `net` `lobby` `rtc` `p256` `ws` `realm` `organ` `graft` `nerve` `wasm` `residents` |
-| Senses | `mixer` `ui` `sprite` `art` `puppet` `letters` `lines` `seq` `theatre` |
+| Senses | `mixer` `ui` `sprite` `art` `draw` `puppet` `letters` `lines` `seq` `theatre` |
 | Making | `model` `asset` `blocks` `gltf` `agent` `hotload` `episode` `bench` `pilot` `tester` |
 
 How they fit together: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Commands for people: `tools/blood check`, `tools/test.sh NAME` (tests of one package; without a name all of them and 28 other suites), `tools/blood lint`.

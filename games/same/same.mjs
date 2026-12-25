@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto'
 const LONG = { litter: 200000, net: 200000, seq: 200000, traffic: 200000, sprite: 200000, logic: 200000, anim: 200000, vehicle: 100000, town_crowd: 50000, water: 20000, nav: 20000, rubble: 20000, cloth: 10000 }
 const HOWS = ['plain', 'fresh', 'back']
 // Those that make one large thing per tick, and those that cost most.
-const TICKS = { heap: 120, arena: 60, rubble: 300, logic: 1260, water: 320, nav: 200, terrain: 9, town: 7, city: 10, foliage: 8, model: 3, mixer: 8 }
+const TICKS = { heap: 120, arena: 60, rubble: 300, logic: 1260, water: 320, nav: 200, terrain: 9, town: 7, city: 10, foliage: 8, model: 3, mixer: 8, draw: 6 }
 
 function wasm(name, how, ticks, every) {
   const m = new WebAssembly.Module(readFileSync('build/web/same/game.wasm'))

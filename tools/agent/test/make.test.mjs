@@ -130,6 +130,15 @@ test('scenes may hold the blocks of the organs a game uses', async () => {
 test('organs are listed with what they may touch, and refusals say what to do', async () => {
   assert.match((await tool('organ', { do: 'list' })).text, /weather[\s\S]*used by[\s\S]*may touch/); const r = await tool('organ', { do: 'remove', what: 'nothing_like_it' }); assert.ok(r.bad); assert.match(r.text, /Do: bones organ list/)
 })
+test('2D art is drawn from a recipe, as one picture and as a sheet of named frames', async () => {
+  const f = 'build/make-test/gem.draw'; writeFileSync(join(ROOT, f), 'picture gem view=(20,20) size=40\nparam r=8\ncolor ruby = #c01f34\nrepeat i 1..4\n  frame ruby i*2-1\n    g: polygon i+2 r ruby at=(10,10)\n')
+  const d = await tool('sprite', { do: 'draw', what: f, with: 'r=6 ruby=#1030c0', transparent: true, save: 'build/make-test/gems.png', out: 'build/make-test/bare.png' }); assert.ok(!d.bad, d.text); assert.equal(d.pictures, 1); assert.match(d.text, /3 pictures of 40 x 40: ruby-1, ruby-3, ruby-5/)
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(dir, 'gems.json'), 'utf8')).frames), ['ruby-1', 'ruby-3', 'ruby-5']); assert.ok(readFileSync(join(dir, 'gems.png')).equals(readFileSync(join(dir, 'bare.png'))))
+  // Numbers at the end of a name do not make a clip of them.
+  assert.match((await tool('sprite', { do: 'show', what: 'build/make-test/gems.json' })).text, /clip ruby-1: 1 pictures[\s\S]*clip ruby-3: 1 pictures[\s\S]*clip ruby-5: 1 pictures/)
+  writeFileSync(join(ROOT, f), 'picture gem view=(20,20)\ng: polygn 5 8\n'); const r = await tool('sprite', { do: 'draw', what: f }); assert.ok(r.bad); assert.match(r.text, /line 2: there is no shape `polygn`; did you mean `polygon`/)
+  assert.match((await tool('sprite', { do: 'guide', what: 'frames' })).text, /frame/)
+})
 test('2D art is shown, checked and packed, and a wrong file says what to do', async () => {
   const hero = 'games/show_sprites/assets/hero.aseprite', s = await tool('sprite', { do: 'show', what: hero }); assert.ok(!s.bad, s.text); assert.equal(s.pictures, 1); assert.match(s.text, /clip run: 8 pictures[\s\S]*step@3/)
   const c = await tool('sprite', { do: 'check', what: 'show_sprites' }); assert.ok(!c.bad, c.text); assert.match(c.text, /village\.tmx: 120 x 17 cells/); assert.match(c.text, /moth\.clips/)

@@ -171,6 +171,17 @@ saved build/lanterns.png
 
 **4. Leave the game running and save.** Pictures and maps change in the open window a moment after you save them. A file that is broken or half written keeps the last good one, and the log says what is wrong with it.
 
+## Pictures from text
+
+Cards, badges, icons and tiles need no painting program. A recipe in a text file says what is on them, and one command makes a picture with a clear ground:
+```sh
+tools/bones sprite guide example > build/cards.draw
+tools/bones sprite draw build/cards.draw --with "only=1 suit=spades rank=12 size=500"
+tools/bones sprite draw build/cards.draw --save build/cards.png
+```
+The first line gives you a recipe for 52 playing cards. The second draws the queen of spades to look at. The third draws all of them into one sheet, `build/cards.png`, with `build/cards.json` beside it. For a game, save it into `games/NAME/assets`: `art.Shelf` loads the `.json`, and every card is a clip with its name, such as `hearts-7`.
+Change a colour of the palette or a number, draw again, and all cards follow. [draw](../../engine/draw/README.md) explains a card line by line.
+
 ## Flat play in a 3D world
 
 Three more kinds are played like 2D games, but their world is modelled in 3D, with the engine's light and sky. They are changed as [Games in 3D](games-in-3d.md) says: a scene file, not a text of tiles.
