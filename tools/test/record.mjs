@@ -17,7 +17,7 @@ const fail = why => { console.error(why); clean(); process.exit(1) }
 // A trainer as engine/episode/README.md writes it is killed in the middle: its game must go too.
 async function orphan() {
   const code = /```python\n(import json[^]*?class Live[^]*?)```/.exec(readFileSync('engine/episode/README.md', 'utf8'))[1]
-  const p = spawn('python3', ['-u', '-c', `${code}\ng = Live("build/record-show_neon", 1, 7)\ng.step("1:26:0:0")\nprint(g.game.pid)\ntime.sleep(60)`], { env: { ...process.env, BONES_ASSETS: 'games/show_neon/assets' }, stdio: ['ignore', 'pipe', 'inherit'] })
+  const p = spawn('python3', ['-u', '-c', `${code}\ng = Live("build/record-show_worlds", 1, 7)\ng.step("1:26:0:0")\nprint(g.game.pid)\ntime.sleep(60)`], { env: { ...process.env, BONES_ASSETS: 'games/show_worlds/assets' }, stdio: ['ignore', 'pipe', 'inherit'] })
   const pid = await new Promise(done => { p.stdout.once('data', d => done(Number(d))); p.once('exit', () => done(0)) })
   if (!pid) fail('the trainer of engine/episode/README.md does not run')
   const alive = () => { try { return !/^State:\s+Z/m.test(readFileSync(`/proc/${pid}/status`, 'utf8')) } catch { return existsSync('/proc') ? false : spawnSync('kill', ['-0', `${pid}`]).status === 0 } }
@@ -37,7 +37,7 @@ async function drawn(game, what, keys, ticks) {
   if (new Set(ends).size > 1) fail(`${game}, ${what}: with every picture drawn, the last one or none it ends differently:\n${ends.join('\n')}`)
 }
 clean()
-run('show_neon', '--episodes', '2', '--length', '2', '--size', '128x128', '--layers', 'rgb,depth,ids,classes,normals,flow', '--jobs', '2', '--out', out)
+run('show_worlds', '--episodes', '2', '--length', '2', '--size', '128x128', '--layers', 'rgb,depth,ids,classes,normals,flow', '--jobs', '2', '--out', out)
 const list = d => readFileSync(`${d}/episodes.jsonl`, 'utf8').trim().split('\n').map(l => JSON.parse(l)).sort((a, b) => a.id < b.id ? -1 : 1)
 const first = list(out)
 if (first.length !== 2 || first.some(e => e.frames < 20)) fail(`not two whole episodes: ${JSON.stringify(first.map(e => [e.id, e.frames]))}`)
@@ -56,8 +56,7 @@ const cameras = new Set(readFileSync(`${out}/${list(out)[0].shard}`, 'latin1').m
 if (cameras.size < 10) fail('without pictures the camera stands still')
 const blind = run('--check', out, '--with', again)
 if (!/no fault/.test(blind)) fail(blind)
-await drawn('show_neon', 'nobody plays', [], 960)
-await drawn('show_worlds', 'nobody plays', [], 360)
+await drawn('show_worlds', 'nobody plays', [], 960)
 const F = 9, W = 26, ENTER = 40
 await drawn('show_worlds', 'on from a future', [[10, 14, F], [100, 110, W], [140, 144, ENTER]], 360)
 console.log(`ok: ${frames} pictures recorded, played again and checked in ${((Date.now() - t0) / 1000).toFixed(0)} s\n${said.trim()}`)

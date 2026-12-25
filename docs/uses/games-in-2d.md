@@ -4,7 +4,7 @@ Pixel art or smooth sprites, tile maps, lights that throw shadows, and platform 
 
 ![An isometric island at night with glowing stars, and a platform game at sunset](games-in-2d.webp)
 
-*Left: what the first two commands below give. Right: the platform game in `games/sprite_demo`. All pictures in both are made in code.*
+*Left: what the first two commands below give. Right: [`sprite_demo`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/sprite_demo), a platform game of v0.4.0. All pictures in both are made in code.*
 
 **You need** a working checkout: [README, Quick start](../../README.md#quick-start), steps 1 and 2. Run everything from its folder.
 **No graphics card?** Skip the windows and the pictures, those with `--web` too, and add `--draw=false` to `playtest`.
@@ -85,18 +85,9 @@ goals 10/10: star 1 at 11.1 s, star 2 at 57.5 s, … beacon at 102.0 s; controls
 The smallest one is 25 lines, with its pictures and its map: [a platform game in pixels](../RECIPES.md#a-platform-game-in-pixels). It shows what every 2D game is made of: an atlas of small
 pictures, a layer of tiles, a body that runs and jumps, a camera.
 
-`games/sprite_demo` holds a whole one: run, jump, planks, a lift, crates, slimes, thirty coins, a flag. Start it with `tools/play.sh sprite_demo`; Tab changes to a village seen from above,
-where a click finds the way.
-To make it yours, copy it under a name of your own:
-```sh
-cp -r games/sprite_demo games/my_plat
-mv games/my_plat/sprite_demo.blood games/my_plat/my_plat.blood
-perl -pi -e 's/sprite_demo/my_plat/g' games/my_plat/*.blood
-tools/bones check
-```
-The level is the text at the top of `level.blood`: `#` earth, `=` planks, `c` a coin, `s` a slime, `M` a lift. How the hero runs and jumps is `sprite.Feel`: late and early jumps, short hops
-and slipping round corners are in it.
-This one does not stand on `kit`: it has no menus and tells the playtester nothing. For those, begin with `tiles`.
+To grow it into a whole one, give it more of the same: `=` planks to jump through, a lift, coins to count, slimes that turn round at an edge. How the hero runs and jumps is `sprite.Feel`: late and early jumps,
+short hops and slipping round corners are in it. [`sprite_demo`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/sprite_demo) of v0.4.0 has all of that, thirty coins and a flag, to read.
+The recipe does not stand on `kit`: it has no menus and tells the playtester nothing. For those, begin with `tiles`.
 
 ## Your own pictures and maps
 

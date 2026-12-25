@@ -4,12 +4,6 @@ Residents are characters who live in your world for days: they have a home, wish
 
 **Experimental**: new in 0.2, and names and files may still change.
 
-```sh
-tools/bones run residents_demo --window        # a mill, its miller Mara, and you
-```
-Go to Mara, press R, and ask her to light the lamp at the quay. She writes it down, goes on working, and lights it after nightfall. Her memory is on the screen.
-Alone and always the same: `--env MILL_GUEST=1 --env MILL_HOUR=20`.
-
 **In a shared world** three live on the hill of `start_world`:
 ```sh
 tools/blood build start_world.main -o build/start_world --release
@@ -94,8 +88,8 @@ others, and a family behind one address shares.
 
 ## In your own game
 
-[engine/residents](../engine/residents/README.md) has the calls and the numbers. Two games to copy from: [`residents_demo`](../games/residents_demo/rules.blood) for one player without a server, and
-[`start_world`](../games/start_world/residents.blood) for many. To see days pass in seconds, with visitors who chat, order, threaten and flood:
+[engine/residents](../engine/residents/README.md) has the calls and the numbers. Two games to copy from: [`start_world`](../games/start_world/residents.blood) for many players on a server, and
+[`residents_demo`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/residents_demo) of v0.4.0, a mill, its miller and you, for one player without a server. To see days pass in seconds, with visitors who chat, order, threaten and flood:
 ```sh
 tools/blood build residents_day.main -o build/residents_day --release && build/residents_day --visits 40 --mind scripted --words
 ```

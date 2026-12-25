@@ -753,7 +753,7 @@ pub fn Cave.draw(mut c: Cave, mut paint: sprite.Painter, w: u32, h: u32, mut cmd
     paint.draw(mut c.batch, sprite.Sky {}, mut cmd)
 }
 ```
-Change the map, a sign for each square of 16 pixels, and `sprite.Feel { jump: 70.0 }` for higher jumps. In a larger map, `c.eye.follow(c.me.x, c.me.y, 5.0, 1.0 / 60.0)` in every tick. Pictures from files, lights and enemies: `games/sprite_demo`. With menus and a goal: `tools/bones new NAME --kind tiles`.
+Change the map, a sign for each square of 16 pixels, and `sprite.Feel { jump: 70.0 }` for higher jumps. In a larger map, `c.eye.follow(c.me.x, c.me.y, 5.0, 1.0 / 60.0)` in every tick. Pictures and maps from files: `games/show_sprites`. With menus and a goal: `tools/bones new NAME --kind tiles`.
 
 ## A 2D figure that walks and changes clothes
 Packages: `puppet` `sprite`
@@ -784,7 +784,7 @@ pub fn Keeper.tick(mut k: Keeper, move_x: f32, dress: bool) {
     k.me.tick(k.kind, 1.0 / 60.0)
 }
 ```
-Change words and colours of the text; every line under `skin guard` is worn only with it. `tools/bones puppet show FILE` paints a sheet of it, `check` says what does not fit. In every picture, between `begin` and `draw` of the batch: `k.me.draw(k.kind, mut batch)`. A blow while it walks: `k.me.act(k.kind, "attack", ["chest"], 0.08)`. `k.me.point(k.kind, "hand")` is where the hand is. `puppet.recipe("fox")` gives the text of a ready figure (knight, fox, dragon, spider, imp, wolf). A stage with a crowd and a dragon: `games/puppet_demo`.
+Change words and colours of the text; every line under `skin guard` is worn only with it. `tools/bones puppet show FILE` paints a sheet of it, `check` says what does not fit. In every picture, between `begin` and `draw` of the batch: `k.me.draw(k.kind, mut batch)`. A blow while it walks: `k.me.act(k.kind, "attack", ["chest"], 0.08)`. `k.me.point(k.kind, "hand")` is where the hand is. `puppet.recipe("fox")` gives the text of a ready figure (knight, fox, dragon, spider, imp, wolf).
 
 ## A health bar
 Packages: `logic` `ui`

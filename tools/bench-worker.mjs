@@ -1,7 +1,7 @@
 // node tools/bench-worker.mjs GAME "QUERY" [ROUNDS=3] [MEASURE=4] [WAYS=page,worker] [LOADS=0,30]: a browser game on the page's thread and in a worker, in turns.
 // For each way, alone and with the page's thread held up for LOADS ms in every 50: gaps between pictures, input to picture, the game's code and the part of it that is
 // the host's work for the graphics card, and the start with the longest time in which the page stood still. PLAIN=1 sends the page without the headers for shared memory.
-// Build the game first with tools/build-web.sh.   node tools/bench-worker.mjs phys_demo "SCENE=heap&N=3000"
+// Build the game first with tools/build-web.sh.   node tools/bench-worker.mjs show_sprites "MORE=20000"
 import { createServer } from 'node:http'; import { readFileSync, existsSync } from 'node:fs'; import { join, extname } from 'node:path'; import { launch, ISOLATED } from './browser.mjs'
 const [game, query = '', rounds = 3, measure = 4, ways = 'page,worker', loads = '0,30'] = process.argv.slice(2), root = join(import.meta.dirname, '../build/web')
 if (!game || game !== '--marks' && !existsSync(join(root, game, 'game.wasm'))) { console.error('usage: node tools/bench-worker.mjs GAME "QUERY" [ROUNDS] [MEASURE] [WAYS] [LOADS], after tools/build-web.sh GAME'); process.exit(2) }

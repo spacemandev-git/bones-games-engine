@@ -21,12 +21,10 @@ light.stir(at, reach)                             // optional, before upload: li
 A fixed volume stores directional bounce, rough reflections and visibility in world space. Both scenery and moving characters sample it without extra UVs. Direct light and shadow maps stay live. Rebuild after changing static lights or walls. Use live GI for moving bounce, opening rooms or sharp reflections. Expect coarser shading near thin walls. Beyond the box it fades to sky.
 
 ```sh
-tools/blood build gi_demo.main --release -o build/gi-bake
-GI_MODE=bake GI_FILE=build/room.bgi BONES_HEADLESS=1 BONES_SIZE=320x180 build/gi-bake
-GI_MODE=mixed GI_FILE=build/room.bgi build/gi-bake
+tools/bones scene bake hall.scene --save games/my_game/assets/hall.bgi    # then `sky bake=hall.bgi bounce=1` in the scene
 ```
 
-`baked` leaves the lamp off, `mixed` turns it on, `on` traces live and `off` uses sky. Keys 1 and 2 switch playback on and off. Serve `room.bgi` next to the web build and use `?GI_MODE=mixed`. Bake natively. Native and WebGPU can play it. The demo keeps its bench resources allocated. Games using just `gfx.Baked` need one texture and one uniform buffer.
+Bake natively. Native and WebGPU can play it. Games using just `gfx.Baked` need one texture and one uniform buffer.
 
 For a custom bake, submit only static meshes and lights to `gi.Gi`. Keep the camera at the volume centre, call `upload` then `compute_probes` each step. After the last submit, outside the frame, check `light.bake_samples(2)` and save the bytes returned by `light.bake(2)`. Use 1–4 inner cascades (up to 3 at Low), 6 MiB each plus a 64-byte envelope with a checksum. The demo uses 96 steps, 15 or more updates per probe at Medium for two cascades. Higher quality or more steps reduce noise. Keep files with their matching level.
 
@@ -56,7 +54,7 @@ M4, 1280×720, `GI_STILL=1`, median GPU time over 72 frames. Sky with lamp took 
    A lamp that is carried or flickers needs none. A door that swings moves too little per frame to count: call `stir` while it moves.
 
 ## Numbers
-M4 at 1920x1080, `games/gi_demo`, best of 60 batches on a shared machine. Cost is the whole frame minus the frame with `.Off` (2.0 ms); pass timers overlap on this GPU.
+M4 at 1920x1080, [`gi_demo`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/gi_demo) of v0.4.0, best of 60 batches on a shared machine. Cost is the whole frame minus the frame with `.Off` (2.0 ms); pass timers overlap on this GPU.
 
 | | Cost | Error, two lamp positions | Screen textures |
 | --- | --- | --- | --- |

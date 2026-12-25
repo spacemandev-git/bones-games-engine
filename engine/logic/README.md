@@ -2,7 +2,7 @@
 
 Everything between input and picture. A game keeps its state in plain structs with `@derive(logic.State)`; that one derive makes it
 savable, hashable, printable, replayable and hot-reloadable. All of it counts ticks (60 Hz), so nothing depends on the frame rate.
-`games/logic_demo` uses every part below; start by reading its `sim.blood`.
+`games/same/errand/sim.blood` uses most parts below: start by reading it.
 
 ```blood
 @derive(logic.State) struct Sim { ids: logic.Ids, pos: logic.Column<math.Vec3>, tags: logic.Tags, events: logic.Queue<Event>, rng: logic.Rng, … }
@@ -41,7 +41,7 @@ To budget route updates, take `let (lo, hi) = jobs.take(agents.len(), 8)` and lo
 **Tools.** `tools/play.sh GAME record|watch|check FILE [web]` keeps, shows and tests runs. `tools/dev.sh GAME` plays while you edit: compile errors are
 printed and the game goes on; a changed type carries its state over by field name; after a trap the next edit brings the game back where it was.
 
-**Measured** on an M4 shared with 25 other jobs (load 40), quickest of 40 goes; `BONES_BENCH=1 build/logic_demo` repeats it.
+**Measured** on an M4 shared with 25 other jobs (load 40), quickest of 40 goes; [`logic_demo`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/logic_demo) of v0.4.0 repeats it with `BONES_BENCH=1`.
 
 | | |
 | --- | --- |

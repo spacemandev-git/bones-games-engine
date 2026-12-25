@@ -4,7 +4,7 @@
 import { mkdtempSync, mkdirSync, writeFileSync, statSync, rmSync } from 'node:fs'; import { spawn } from 'node:child_process'; import { tmpdir } from 'node:os'; import { join, dirname } from 'node:path'
 import { PARTS, named } from '../wasm/held.mjs'
 /** Thousands of bytes of game.wasm. */
-const WAS = { start_third: 7406, start_first: 6575, start_side: 6574, start_top: 10745, start_party: 8158, starter: 5196, show_players: 6976, show_cast: 4065 }
+const WAS = { start_third: 7406, start_first: 6575, start_side: 6574, start_top: 10745, start_party: 8158, starter: 5196, show_players: 6976, start_tiles: 2045 }
 const bad = [], fail = s => { bad.push(s); console.error(`size: ${s}`) }
 
 const home = mkdtempSync(join(tmpdir(), 'bones-size-'))

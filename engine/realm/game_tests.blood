@@ -1,0 +1,171 @@
+namespace realm
+
+// A whole game on a server that ends in the middle: `store_tests` looks at the disk and `visit_tests` at the lines; here both must hold together.
+
+const OFFER: u16 = 1
+const TAKE: u16 = 2
+const PURSE: u16 = 3
+/// All coins and apples there are; whoever is new gets some of them.
+const COINS: u32 = 100
+const APPLES: u32 = 20
+struct Owner { uid: u32, coins: u32, apples: u32 }
+/// A market stall. One offers an apple for two coins, another takes it. What nobody owns is kept with the number of deals.
+struct Stall { folk: Vec<Owner> = [], coins: u32 = COINS, apples: u32 = APPLES, deals: u32 = 0, offer: u32 = 0, here: u32 = 0, kept: u32 = 0 }
+fn Stall.find(w: Stall, uid: u32) -> Option<u64> { w.folk.find_index({ o => o.uid == uid }) }
+/// The rows of these people and of the stall itself, all of them or none.
+fn Stall.keep(w: Stall, mut s: net.Server, mut store: Store, who: [u64]) {
+    let rows: Vec<(str, Vec<u8>)> = [("stall", [w.coins.to_u8(), w.apples.to_u8(), w.deals.to_u8()])]
+    for i in who {
+        let o = w.folk[i]
+        rows.push(("owner/${o.uid}", [o.uid.to_u8(), o.coins.to_u8(), o.apples.to_u8()]))
+        s.tell(o.uid, PURSE, [o.coins.to_u8(), o.apples.to_u8()], true)
+    }
+    assert store.set_all(rows)
+}
+/// Nothing is lost and nothing is there twice.
+fn Stall.whole(w: Stall) -> bool {
+    let (c, a) = (w.coins, w.apples)
+    for o in w.folk {
+        c += o.coins
+        a += o.apples
+    }
+    c == COINS && a == APPLES
+}
+impl World for Stall {
+    fn open(mut w: Stall, mut store: Store) {
+        if store.get("stall") is .Some(v) {
+            w.coins = v[0].to_u32()
+            w.apples = v[1].to_u32()
+            w.deals = v[2].to_u32()
+        }
+        // As many deals as its test says must be in the store.
+        assert w.deals == w.kept
+        store.each("owner/") { _k, v => w.folk.push(Owner { uid: v[0].to_u32(), coins: v[1].to_u32(), apples: v[2].to_u32() }) }
+    }
+    fn admit(mut w: Stall, mut store: Store, who: Login) -> Result<u32, str> { .Ok(who.uid) }
+    fn enter(mut w: Stall, mut s: net.Server, mut store: Store, uid: u32) {
+        w.here += 1
+        let i = w.find(uid) ?? w.folk.len()
+        if i == w.folk.len() {
+            w.folk.push(Owner { uid, coins: 10, apples: 5 })
+            w.coins -= 10
+            w.apples -= 5
+        }
+        w.keep(mut s, mut store, [i])
+    }
+    fn leave(mut w: Stall, mut s: net.Server, mut store: Store, uid: u32) {
+        w.here -= 1
+        if w.offer == uid { w.offer = 0 }
+    }
+    fn mail(mut w: Stall, mut s: net.Server, mut store: Store, uid: u32, m: net.Mail) {
+        if m.call == OFFER { w.offer = uid }
+        if m.call != TAKE || w.offer == uid { return }
+        let (.Some(i), .Some(j)) = (w.find(w.offer), w.find(uid)) else { return }
+        if w.folk[i].apples == 0 || w.folk[j].coins < 2 { return }
+        w.folk[i].apples -= 1
+        w.folk[i].coins += 2
+        w.folk[j].apples += 1
+        w.folk[j].coins -= 2
+        w.deals += 1
+        w.offer = 0
+        w.keep(mut s, mut store, [i, j])
+    }
+    fn tick(mut w: Stall, mut s: net.Server, mut store: Store, tick: u32) {}
+}
+
+/// A player: their line, what they were last told they own, and how far their clock is ahead of ours, in milliseconds.
+struct Seller { visit: Visit, coins: u32 = 0, apples: u32 = 0, ahead: u64 = 0 }
+fn attend(mut both: Vec<Seller>) needs { std.sys.Clock, rhi.Net } {
+    for p in mut both {
+        let now = std.sys.Clock.now() / 1000000 + p.ahead
+        p.visit.pump(now)
+        for m in move std.mem.take(mut p.visit.mail) { if m.call == PURSE {
+            p.coins = m.data[0].to_u32()
+            p.apples = m.data[1].to_u32()
+        } }
+        p.visit.flush(now)
+    }
+}
+/// False when it takes too long; then it says how things stand.
+fn in_time(by: u64, w: Stall, both: [Seller]) -> bool needs { std.sys.Clock, std.sys.Stdio } {
+    if std.sys.Clock.now() < by { return true }
+    for p in both { std.sys.Stdio.eprintln("${p.visit.name}: ${p.visit.words()} ${p.coins} coins, ${p.apples} apples") }
+    std.sys.Stdio.eprintln("${w.deals} deals, offer of ${w.offer}, ${w.folk.len()} owners")
+    false
+}
+/// One life of the server, until there were so many deals and both players know. With `cut` the power goes in the tick of the last deal, before it is
+/// on the disk, but after everything else is. Gives the port.
+fn life(folder: str, port: u16, cut: bool, deals: u32, mut w: Stall, mut both: Vec<Seller>) -> u16 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Fs, std.os.Libc, std.tasks.Tasks, rhi.Net } fails { std.sys.IoError, std.os.Errno, Trouble } {
+    let r = Realm.open(RealmDesc { port, ..inn_desc(folder, 9) })?
+    let keeping = StoreDesc { folder: "$folder/world", every_ms: 20 }
+    let accounts = r.accounts()?
+    let line = Line.new()
+    defer Line.close(move line)
+    let desk = line.desk()
+    let door = LoginLine.new()
+    defer LoginLine.close(move door)
+    let bell = door.desk()
+    scope {
+        let saver = fork { save(keeping, desk) }
+        defer desk.close(move saver)
+        let keys = fork { check_keys(bell) }
+        defer std.tasks.Task.join_ok(move keys)
+        defer bell.shut()
+        let store = Store.start(keeping, desk)?
+        // Ann comes by UDP, Bob through a WebSocket. In the server's second life they are still there and come back by themselves.
+        if both.is_empty() { for q in [("udp", 5u8, "Ann"), ("ws", 6u8, "Bob")] { both.push(Seller { visit: Visit.open_as("${q.0}://127.0.0.1:${r.port()}", r.key(), "inn", 1, .Key { seed: [q.1; 32], name: q.2.clone() }, []) }) } }
+        let (offered, taken, by) = (0u32, 0u32, std.sys.Clock.now() + 20000000000)
+        while true {
+            assert in_time(by, w, both)
+            attend(mut both)
+            // After a power cut a player holds a dead line for a while and is still `In`: what they say then is lost, so the server must know them too.
+            let known = w.here == 2 && !both.any({ p => p.visit.state() != .In })
+            // One word for each step: said twice it would count twice.
+            if known && w.deals < deals && offered <= w.deals && (!cut || store.is_clean()) {
+                assert both[0].visit.tell(OFFER, [], true)
+                offered = w.deals + 1
+            }
+            if known && w.offer == both[0].visit.uid && taken <= w.deals {
+                assert both[1].visit.tell(TAKE, [], true)
+                taken = w.deals + 1
+            }
+            let _ = r.turn(mut w, mut store)?
+            r.logins(mut w, mut store, mut accounts, bell)
+            assert w.whole()
+            if cut && w.deals == deals {
+                r.sockets.stop()
+                // Nobody said goodbye, so it takes them six seconds to miss the server: their clock runs faster than ours.
+                for _ in 0..SILENT_MS / 200 + 8 {
+                    for p in mut both { p.ahead += 200 }
+                    attend(mut both)
+                }
+                assert !both.any({ p => p.visit.state() == .In })
+                return r.port()
+            }
+            store.pump(desk, std.sys.Clock.now() / 1000000)
+            if known && w.deals == deals && !both.any({ p => match w.find(p.visit.uid) { .Some(i) => p.coins != w.folk[i].coins || p.apples != w.folk[i].apples, .None => true } }) { break }
+        }
+        r.close(mut w, mut store)
+        while r.turn(mut w, mut store)? { attend(mut both) }
+        Store.stop(mut store, keeping, desk)?
+    }
+    r.port()
+}
+test "a server ends in the middle of a game, another takes over its store, and both players go on" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, rhi.Net } {
+        // Told to stop, it keeps both deals. Without power it loses the second, on both sides, though the players have heard of it.
+        for q in [(false, 2u32), (true, 1u32)] {
+            let dir = std.r#test.TempDir.with_prefix("realm")?
+            defer std.r#test.TempDir.close(move dir)?
+            let (w, both): (Stall, Vec<Seller>) = (Stall {}, [])
+            let port = life(dir.path(), 0, q.0, 2, mut w, mut both)?
+            assert w.deals == 2 && w.folk.len() == 2 && both[0].coins != both[1].coins
+            let next = Stall {}
+            next.kept = q.1
+            let _ = life(dir.path(), port, false, 4, mut next, mut both)?
+            // Everybody is who they were, nobody got the gift for newcomers again, and four deals are paid once each.
+            assert next.folk.len() == 2 && next.whole()
+            assert both[0].coins == 18 && both[0].apples == 1 && both[1].coins == 2 && both[1].apples == 9
+        }
+    }
+}

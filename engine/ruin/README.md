@@ -61,8 +61,8 @@ that cover the fire, each with a number, a size and a power, for one looping eff
 
 ## Measured
 
-`games/ruin_demo`: seven structures, 2,983 pieces. M4, native, release, other work on the machine; each tick's best of five runs
-(`TIME=powder build/ruin_demo`). Whole step with `phys`, and what `View.update` and `joints` take when much breaks.
+[`ruin_demo`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/ruin_demo) of v0.4.0: seven structures, 2,983 pieces. M4, native, release, other work on the machine; each tick's best of five runs
+(`TIME=powder`). Whole step with `phys`, and what `View.update` and `joints` take when much breaks.
 
 | ms | mean of 60 ticks | worst tick | drawing, worst |
 |---|---|---|---|

@@ -48,7 +48,7 @@ frozen   25.3 ± 0.7     42.9 ± 2.1     0.0 (all)      0.0 (all)      22.5 ± 5
 blurred  25.3 ± 0.7     41.0 ± 1.8     0.0 (all)      0.0 (all)      28.2 ± 6.1     -                knows nothing: the same, blurred, and all things equally far away
 ```
 `heart` is as bad in `drift` as in `worlds`, since both speak of new worlds and it is perfect in known ones. `late` moves as the camera
-did a second ago, so it is at 0 in `space` too. The same holds with `rally`, a drive, 113 questions (action 0, memory 43 ± 6, space 0, events 0, drift 56 ± 2, worlds 47 ± 3).
+did a second ago, so it is at 0 in `space` too. The same holds with [`rally`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/rally) of v0.4.0, a drive, 113 questions (action 0, memory 43 ± 6, space 0, events 0, drift 56 ± 2, worlds 47 ± 3).
 
 Tricks that know no world, on the same questions: noise gets 0.6 in `space` and 0.5 in `drift`, black pictures 0 in both, a claim in every half second 2 in `events`, the shown
 frame that looks nearest 25 in `action`. None of them gets a number in `worlds`. Who has the key, and knows which shown frames were played later, gets 37 ± 10 in `action`: keep it away from the model.

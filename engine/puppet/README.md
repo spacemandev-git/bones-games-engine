@@ -38,7 +38,7 @@ me.draw(fox, mut batch)                               // every picture, between 
 | 1,000 | 3.6 µs each | 9.4 µs each | 4.6 µs each | 18 µs each | 216,703 |
 
 All are one draw with the other sprites. Large figures take more pieces than small ones. A figure in play takes about 45 KB, its clips 48 to 98 KB once for all; the pictures of the knight fill 8 % of the sheet, of the dragon 15 %, of the others 1 % or less.
-In the browser, a game grows by 526 KB for recipes or 284 KB for the DragonBones reader alone; games without `puppet` do not grow by it. `BONES_CROWD=1000 build/puppet_demo` measures again.
+In the browser, a game grows by 526 KB for recipes or 284 KB for the DragonBones reader alone; games without `puppet` do not grow by it.
 
 ## Limits
 
@@ -51,4 +51,4 @@ In the browser, a game grows by 526 KB for recipes or 284 KB for the DragonBones
 - Tails and cloaks swing a little differently in steps of another length; in steps of 1/60 s they repeat to the bit.
 - Limbs fold sharply when bent by more than about 120 degrees.
 
-The file format was read from DragonBones' own description of it; see `THIRD_PARTY.md`. `games/puppet_demo` shows it all: A and D run, with Shift walk, Space jumps, F strikes, Tab or 1 to 5 change the clothes.
+The file format was read from DragonBones' own description of it; see `THIRD_PARTY.md`. [`puppet_demo`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/puppet_demo) of v0.4.0 shows it all: a knight who runs, jumps, strikes and changes clothes, a fox, a dragon and a crowd.

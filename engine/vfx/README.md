@@ -70,7 +70,7 @@ M4, 1920x1080, fastest frame of each timer slot, on a GPU shared with other prog
 
 The GPU was busy: an earlier measurement of the last row had 0.35 for the sort and 2.5 for `late`, and that older version, run again beside this one, took 1.9 and 29.
 
-Smoke with glass (`glass_demo`, `TURN=20`, whole late pass in ms, 1920x1080, NVIDIA GB10 with other programs at 80 to 90 % of it; one or two runs each, so read them to a tenth):
+Smoke with glass ([`glass_demo`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/glass_demo) of v0.4.0, `TURN=20`, whole late pass in ms, 1920x1080, NVIDIA GB10 with other programs at 80 to 90 % of it; one or two runs each, so read them to a tenth):
 
 | | without the call | with it |
 |---|---|---|

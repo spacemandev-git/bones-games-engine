@@ -57,10 +57,10 @@ test('what cannot be cut is refused with what to do', async () => {
 })
 test('a font of the game stays when a pack has its name, and so does its licence', async () => {
   rmSync(at('out'), { recursive: true, force: true }); mkdirSync(at('out/fonts'), { recursive: true }); const mine = readFileSync(at('whole.ttf')); writeFileSync(at('out/fonts/arabic.ttf'), mine); writeFileSync(at('out/fonts/OFL.txt'), 'its licence')
-  const r = await exec('node', ['tools/web-fonts.mjs', 'languages', `${dir}/out`]); assert.equal(r.code, 0, r.all); assert.match(r.out, /arabic\.ttf .*thai\.ttf/)
+  const r = await exec('node', ['tools/web-fonts.mjs', 'gputest', `${dir}/out`]); assert.equal(r.code, 0, r.all); assert.match(r.out, /arabic\.ttf .*thai\.ttf/)
   assert.ok(mine.equals(readFileSync(at('out/fonts/arabic.ttf')))); assert.equal(readFileSync(at('out/fonts/OFL.txt'), 'utf8'), 'its licence')
   assert.ok(existsSync(at('out/fonts/thai.ttf'))); assert.match(readFileSync(at('out/fonts/OFL-packs.txt'), 'utf8'), /SIL OPEN FONT LICENSE/i)
   // One that is no font gives way to the pack of its name, and is told.
-  writeFileSync(at('out/fonts/arabic.ttf'), 'broken'); const b = await exec('node', ['tools/web-fonts.mjs', 'languages', `${dir}/out`]); assert.equal(b.code, 0, b.all); assert.match(b.all, /arabic\.ttf is no font, or cut off: the engine's pack takes its place/)
+  writeFileSync(at('out/fonts/arabic.ttf'), 'broken'); const b = await exec('node', ['tools/web-fonts.mjs', 'gputest', `${dir}/out`]); assert.equal(b.code, 0, b.all); assert.match(b.all, /arabic\.ttf is no font, or cut off: the engine's pack takes its place/)
   assert.ok(readFileSync(at('out/fonts/arabic.ttf')).length > 1000)
 })

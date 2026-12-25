@@ -43,7 +43,7 @@ Heap of 5,000 by threads: 1: 29.5, 2: 18.7, 4: 12.7, 8: 10.0. A 100-ragdoll pile
 
 **Same bits**: `phys_bench hash 3000` plays 420 bodies of all kinds, ragdolls, a bridge, a lift, a trigger and a character for 3,000 ticks, with a rollback of 60 ticks in the middle. Native with 1, 3 and 10 threads and wasm in node (`node games/phys_bench/hash.mjs 3000`, 2.6 ms per tick) all end at `8915790972384908685`.
 
-`phys_demo` at 1080p: drawing takes 0.1 to 0.6 ms of CPU. GPU (opaque / late / post) 0.8 / 0.5 / 0 for the bridge and 2.0 / 2.2 / 2.5 for 1,000 boxes. The heap of 5,000 read 14 / 13 / 2 at best and up to three times that; the GPU was shared with other programs, and even a nearly empty scene read 2.4 to 17, so measure again on a quiet machine. The shadow slot always read 0.
+[`phys_demo`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/phys_demo) of v0.4.0 at 1080p: drawing takes 0.1 to 0.6 ms of CPU. GPU (opaque / late / post) 0.8 / 0.5 / 0 for the bridge and 2.0 / 2.2 / 2.5 for 1,000 boxes. The heap of 5,000 read 14 / 13 / 2 at best and up to three times that; the GPU was shared with other programs, and even a nearly empty scene read 2.4 to 17, so measure again on a quiet machine. The shadow slot always read 0.
 
 ## Limits
 
@@ -55,7 +55,7 @@ Heap of 5,000 by threads: 1: 29.5, 2: 18.7, 4: 12.7, 8: 10.0. A 100-ragdoll pile
 - Snapshots do not hold shapes: make the same shapes in the same order before `restore`. Nor do they hold `events` and `broken`, which are empty until the next `step`.
 - Shapes live until `drop_shape`, which gives back the memory of one that no body uses, or as long as their world. Balls, boxes, capsules and cylinders of one size are shared; every call to `hull`, `compound`, `mesh` or `heights` adds one, so reuse the id. `recompound` gives a compound other parts, `rehull` a hull other corners, and neither adds one.
   Debris in random sizes costs about 1 KB for each new size: round sizes, or make a few and use them again.
-- No soft bodies, cloth or fluids. Vehicles: push a ballasted body with the wrench `vehicle` returns (`games/rally`).
+- No soft bodies, cloth or fluids. Vehicles: push a ballasted body with the wrench `vehicle` returns ([a car that drives](../../docs/RECIPES.md#a-car-that-drives)).
 
 ## Papers
 

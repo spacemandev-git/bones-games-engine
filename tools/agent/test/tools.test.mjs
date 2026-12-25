@@ -226,8 +226,8 @@ test('only settings the game reads get through', () => {
 })
 test('settings cannot name files outside the workspace', () => {
   const d = join(ROOT, 'build/agent/test-env'); rmSync(d, { recursive: true, force: true }); mkdirSync(d, { recursive: true }); link(AWAY, join(d, 'out'))
-  try { for (const p of ['/etc/passwd', '../../x.tape', 'build/../../x', 'build/agent/test-env/out/x']) no(() => settings('logic_demo', { BONES_RECORD: p }), /BONES_RECORD "[^"]*" is outside/) } finally { rmSync(d, { recursive: true, force: true }) }
-  assert.deepEqual(settings('logic_demo', { BONES_RECORD: 'build/a.tape' }), { BONES_RECORD: 'build/a.tape' })
+  try { for (const p of ['/etc/passwd', '../../x.tape', 'build/../../x', 'build/agent/test-env/out/x']) no(() => settings('agent_demo', { BONES_RECORD: p }), /BONES_RECORD "[^"]*" is outside/) } finally { rmSync(d, { recursive: true, force: true }) }
+  assert.deepEqual(settings('agent_demo', { BONES_RECORD: 'build/a.tape' }), { BONES_RECORD: 'build/a.tape' })
 })
 test('no part of a list in a setting names a file outside the workspace', () => {
   const d = join(ROOT, 'build/agent/test-list'); rmSync(d, { recursive: true, force: true }); mkdirSync(d, { recursive: true }); link(AWAY, join(d, 'out'))
@@ -300,7 +300,7 @@ test('the demos of the site type check in the small workspace they are built in'
 })
 test('the small workspace is never made over a folder with something in it', async () => {
   // In a workspace of its own: were the script wrong, it would delete this one.
-  const at = mkdtempSync(join(tmpdir(), 'bones-ws-')), put = (...f) => { for (const x of f) { mkdirSync(join(at, x, '..'), { recursive: true }); writeFileSync(join(at, x), 'here') } }, all = ['ws/engine/a', 'ws/games/film/a', 'ws/games/wgsl_lab/a', 'ws/tools/a', 'ws/package.lock', 'other/engine/mine']; put(...all)
+  const at = mkdtempSync(join(tmpdir(), 'bones-ws-')), put = (...f) => { for (const x of f) { mkdirSync(join(at, x, '..'), { recursive: true }); writeFileSync(join(at, x), 'here') } }, all = ['ws/engine/a', 'ws/games/wgsl_lab/a', 'ws/tools/a', 'ws/package.lock', 'other/engine/mine']; put(...all)
   try {
     writeFileSync(join(at, 'ws/tools/small-ws.sh'), readFileSync(join(ROOT, 'tools/small-ws.sh'))); const make = to => exec('sh', ['tools/small-ws.sh', to], { cwd: join(at, 'ws') })
     link(join(at, 'ws'), join(at, 'link')); writeFileSync(join(at, 'ws/workspace.blood'), 'Workspace { toolchain: "1.2.3", members: [] }')

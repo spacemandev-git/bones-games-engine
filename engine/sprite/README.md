@@ -41,7 +41,7 @@ Movement, physics and paths use no clock and no random numbers: the same input g
 
 ## Numbers (M4, least of 300 frames, machine shared with other builds)
 
-| `games/sprite_demo` | sprites | CPU frame | GPU sprites | GPU lights |
+| [`sprite_demo`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/sprite_demo) of v0.4.0 | sprites | CPU frame | GPU sprites | GPU lights |
 |---|---|---|---|---|
 | platformer 1080p | 369 | 0.12 ms | 0.18 ms | 0.16 ms |
 | village 1080p | 643 | 0.07 ms | 0.04 ms | 0.07 ms |

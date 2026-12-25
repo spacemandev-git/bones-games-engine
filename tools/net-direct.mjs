@@ -1,9 +1,9 @@
-// node tools/net-direct.mjs [GAME] [ticks] [--cut] [--lag "120 20 5"] [--native host|join|both]: two browsers play GAME (net_demo) over a direct line that the relay only helped to make.
+// node tools/net-direct.mjs [GAME] [ticks] [--cut] [--lag "120 20 5"] [--native host|join|both]: two browsers play GAME (start_coop) over a direct line that the relay only helped to make.
 // Fails unless their hashes agree and most packets took that line (what the host shows to viewers always takes the relay). --cut ends the relay in the middle of the match, which has to go on without it.
 // --native: one of them, or both, is build/GAME instead of a browser. Needs build/web/GAME and build/relay.
 import { createServer } from 'node:http'; import { spawn } from 'node:child_process'; import { readFileSync } from 'node:fs'; import { join, extname } from 'node:path'; import { parseArgs } from 'node:util'; import { createInterface } from 'node:readline'
 import { launch, everywhere, home, ISOLATED } from './browser.mjs'
-const { values: v, positionals: [game = 'net_demo', ticks = '900'] } = parseArgs({ allowPositionals: true, options: { cut: { type: 'boolean' }, native: { type: 'string', default: '' }, lag: { type: 'string', default: '0' } } })
+const { values: v, positionals: [game = 'start_coop', ticks = '900'] } = parseArgs({ allowPositionals: true, options: { cut: { type: 'boolean' }, native: { type: 'string', default: '' }, lag: { type: 'string', default: '0' } } })
 const root = join('build/web', game), port = 20000 + process.pid * 7 % 20000, mime = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm' }
 const code = Array.from({ length: 16 }, () => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[Math.random() * 32 | 0]).join('')
 const srv = createServer((q, r) => { try { const p = new URL(q.url, 'http://x').pathname; if (p.includes('..')) throw 0; const f = join(root, p === '/' ? 'index.html' : p), b = readFileSync(f); for (const k in ISOLATED) r.setHeader(k, ISOLATED[k]); r.setHeader('content-type', mime[extname(f)] || 'application/octet-stream'); r.end(b) } catch { r.statusCode = 404; r.end() } }).listen(0, '127.0.0.1')

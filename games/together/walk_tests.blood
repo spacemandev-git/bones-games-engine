@@ -1,0 +1,64 @@
+namespace together
+
+/// The drawing as a PNG file, read back, built, and walked: from the step before the front door to the middle of every room.
+/// First by a path over a mesh baked from the house's solid triangles, then on foot, by a body that bumps into walls.
+fn walk(name: str, width: f32) needs { std.tasks.Tasks } {
+    let drawn = floorplan.sample(name) ?? plans.Plan {}
+    // As a scanner leaves it: a little askew, grey and specked.
+    let drawing = image.png_encode(floorplan.draw(drawn, floorplan.Sketch { scale: 60.0, turn: 3.0, grain: 0.22, specks: 0.006, shade: 0.3 })) ?? []
+    let plan = try { floorplan.read(drawing, floorplan.Read { width })?.plan } catch { floorplan.Unreadable { why } => {
+        let _ = dbg(why)
+        plans.Plan {}
+    } }
+    assert plan.rooms.len() == drawn.rooms.len() && plan.rooms.len() > 0
+    let h = floorplan.build(plan, floorplan.Build {})
+    let ground = nav.World.new()
+    let _ = ground.place(ground.mesh(h.solid), math.Mat4.IDENTITY, nav.WALK, false)
+    let mesh = nav.Mesh.bake(ground, nav.Bake { cell: 0.05, error: 0.5, walker: nav.Walker { radius: 0.29, step: 0.3, jump_up: 0.0, jump_far: 0.0, drop: 0.0 } })
+    let world = phys.World.new()
+    let _ = world.add(phys.BodyDesc { shape: world.box(math.Vec3.new(80.0, 1.0, 80.0)), kind: .Static, pos: math.Vec3.new(0.0, -0.66, 0.0), ground: geo.GRASS })
+    let _ = world.add(phys.BodyDesc { shape: world.mesh(h.solid, [geo.WOOD.to_u8()]), kind: .Static })
+    let me = world.character(phys.CharacterDesc { radius: 0.25, step: 0.3 })
+    let door = math.Vec2.new(0.0, 0.0)
+    for o in plan.openings { if o.kind is .Door && plan.outward(o) is .Some(n) { door = plan.centre(o).add(n.scale(0.75)) } }
+    let start = math.Vec3.new(door.x, 0.0, door.y)
+    let s = nav.Search.new()
+    for r in plan.rooms {
+        let to = r.heart().0
+        let goal = math.Vec3.new(to.x, 0.0, to.y)
+        let p = mesh.path(mut s, start, goal, nav.Filter {})
+        if p.partial || p.length <= 0.0 { let _ = dbg("$name: no path to ${r.name}") }
+        assert !p.partial && p.length > 0.0
+        me.teleport(mut world, start)
+        let ticks = 0u32
+        for t in p.turns {
+            let q = t.pos
+            while ticks < 6000 && math.Vec2.new(q.x, q.z).distance(math.Vec2.new(me.pos.x, me.pos.z)) > 0.08 {
+                let d = math.Vec3.new(q.x - me.pos.x, 0.0, q.z - me.pos.z)
+                me.step(mut world, phys.Walk { go: d.normalize_or_zero().scale((d.length() * 8.0).min(1.5)) })
+                world.step()
+                ticks += 1
+            }
+        }
+        if ticks >= 6000 { let _ = dbg("$name: stuck on the way to ${r.name} at ${me.pos.x}, ${me.pos.z}") }
+        assert ticks < 6000 && me.pos.y.abs() < 0.05 && plan.room_at(math.Vec2.new(me.pos.x, me.pos.z)) == plan.room_at(to)
+    }
+    // Nobody gets in anywhere else: a push against every window from outside ends outside.
+    for o in plan.openings {
+        if !(o.kind is .Window) { continue }
+        if plan.outward(o) is .Some(n) {
+            let c = plan.centre(o)
+            me.teleport(mut world, math.Vec3.new(c.x + n.x * 1.0, -0.15, c.y + n.y * 1.0))
+            for _ in 0..120u32 {
+                me.step(mut world, phys.Walk { go: math.Vec3.new(-n.x * 2.0, 0.0, -n.y * 2.0) })
+                world.step()
+            }
+            assert plan.room_at(math.Vec2.new(me.pos.x, me.pos.z)) < 0
+        }
+    }
+}
+test "the cottage can be walked" { provide { std.tasks.PoolTasks } { walk("cottage", 9.0) } }
+test "the flat can be walked" { provide { std.tasks.PoolTasks } { walk("flat", 12.0) } }
+test "the studio can be walked" { provide { std.tasks.PoolTasks } { walk("studio", 10.0) } }
+test "the clinic can be walked" { provide { std.tasks.PoolTasks } { walk("clinic", 14.0) } }
+test "the hut can be walked" { provide { std.tasks.PoolTasks } { walk("hut", 4.0) } }

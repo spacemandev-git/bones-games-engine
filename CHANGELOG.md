@@ -22,7 +22,7 @@ The theme is speed on the web. A game that `tools/bones new` of 0.4 made compile
 - **Programs that used the packages behind the tools**: `Spot`, `State`, `Player`, `Model` and what belongs to them moved from `record` to `pilot`; `Body`, `Role`, `Team`, `Finding` and what belongs to them from `players` to `tester`. They ask the game through a function now.
 - Every game with `lobby` has "Invite a friend" in its pause menu, and in the title where the page lies on no server of its own.
 - `ui.Settings.text` writes the quality as `tier`; `load` still reads the `quality` of 0.4. A save of 0.5 read by 0.4 falls back to High.
-- `BONES_QUALITY=0` to `3` takes the place of `QUALITY`, `SCALE` and `TARGET_MS` in the games of this repository; `market` keeps its own three.
+- `BONES_QUALITY=0` to `3` takes the place of `QUALITY`, `SCALE` and `TARGET_MS` in the games of this repository.
 - `tools/bones profile GAME --web` plays in real time instead of stepping the game tick by tick, so its numbers cannot be compared with older ones; its default size is 1280x720. It also works for games without `engine/agent`.
 
 ### Faster
@@ -59,7 +59,7 @@ The theme is speed on the web. A game that `tools/bones new` of 0.4 made compile
 - `gfx`: `Post.quick` enlarges a smaller `scale` in 0.03 instead of 0.8 ms (1920x1080, NVIDIA GB10); all tiers but Ultra have it. `Post.scale` goes down to 0.15, `sharpen` 0 is a plain stretch, and `Frame.capture_every` sets how often a sky is captured.
 - `rhi.Plat.canvas(lines)`: the page's canvas keeps to so many lines and the browser enlarges it.
 - `BONES_WORKER=0` in the address keeps a browser game on the page's own thread; `window.bones.worker` says where it runs.
-- `show_neon`: every house of the street is a thing with a number of its own in recordings (`ids`), no longer one building.
+- `show_worlds`: every house of the street is a thing with a number of its own in recordings (`ids`), no longer one building.
 
 ### Fixed
 - Rooms: whoever cannot reach the next host goes on alone after a few seconds. A guest who had just come waited 20 seconds for each of them, and for ever on a machine whose pictures took longer than a second.

@@ -72,7 +72,7 @@ FBX against the same model as GLB, on a 20-core ARM Linux machine, best of four 
 | 97 MB, not deflated | 2,200,000 | 188 ms | 52 ms |
 | 100 MB, deflated | 6,500,000 | 736 ms | 240 ms |
 
-So convert what you ship: `tools/assets.sh convert hero.fbx hero.glb`. `games/fbx_demo` writes a fox with two moves as FBX, reads it back and lets it walk.
+So convert what you ship: `tools/assets.sh convert hero.fbx hero.glb`. [A figure from an FBX file](../../docs/RECIPES.md#a-figure-from-an-fbx-file-that-moves-and-holds-things) is short code for one.
 
 `games/gltf_demo` shows any of these files: `BONES_MODEL=path build/gltf_demo`, or `BONES_SHEET=out.png` for a sheet of angles and clip times.
 It draws with `gfx.Batch`: `batch.add(import.model)` is all a file needs.

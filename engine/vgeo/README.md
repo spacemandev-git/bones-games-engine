@@ -22,8 +22,8 @@ let small = vgeo.simplify(mesh, 500)                                   // .mesh,
 let chain = vgeo.lods(mesh, 4, 0.25)                                   // 4 levels, a quarter of the triangles each
 ```
 
-`v.look = .Clusters` or `.Levels` shows the structure; `v.frozen` keeps the selection while you fly around it. Demo: `vgeo_demo`.
-`v.dress(f, wgsl, layout, group)` puts a surface shader of your own on the triangles, with textures in group 2: `show_ruins` adds chisel marks and moss with it.
+`v.look = .Clusters` or `.Levels` shows the structure; `v.frozen` keeps the selection while you fly around it.
+`v.dress(f, wgsl, layout, group)` puts a surface shader of your own on the triangles, with textures in group 2: [`show_ruins`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/show_ruins) of v0.4.0 adds chisel marks and moss with it.
 
 **How.** `build` cuts a mesh into clusters of 128 triangles, joins about 16 neighbours, halves them with their outer edge locked, and repeats. Errors and bounds only grow towards the root, so clusters choose alone and still agree on every edge. Compute walks the hierarchy for the camera and four cascades at once, culls by frustum, normal cone (not for stretched copies) and last frame's depth, looks again at what was hidden, and writes an index buffer for one indirect draw per view. A page loads after the coarser pages it needs and leaves before them. The same mesh gives the same bytes on any number of threads.
 

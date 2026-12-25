@@ -24,7 +24,7 @@ view.cast(mut c); view.draw(mut c); view.draw_late(mut c)          // in your sh
 ```
 
 **In a game** take [`kit.Voxels`](../kit/README.md): it draws, collides, turns loose pieces into bodies that break again where they land, and makes dust
-and noise. `tools/bones new my_game --kind blocks` copies a game made with it. `voxel_demo` has a land and a yard of 12 cm cells to blow up.
+and noise. `tools/bones new my_game --kind blocks` copies a game made with it.
 
 **Blocks**: 57 with patterns drawn from numbers, so they stay sharp from close by. More as text, `palette.add_text("block jade color=#3f8f6a is=stone hard=4 light=#3f8f6a:0.3")`,
 or `palette.paint(color)`. `hard` says what digs it, -1 nothing; `density` its weight; `falls` that it runs like sand;

@@ -45,11 +45,11 @@ turn no : 60 -80 60 0 120 4
 
   (`turn no`, or `turn only`: where one comes from, the junction, where one may not or must go.)
 
-`games/city_demo` shows it: `VIEW=day|night|dusk|aerial|drive|shop|inside NIGHT=0..1 PATTERN=valley|grid|radial|organic|coastal|map STYLE=… HIGHWAY=1`.
+[`city_demo`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/city_demo) of v0.4.0 shows one: by day and night, from the air, from a car, in a shop.
 
 ## Numbers
 
-1080p, 4x MSAA, `city_demo`, the version before levels of detail against this one, on the same engine. RTX 5090, median of 200 frames, best of 2 runs:
+1080p, 4x MSAA, [`city_demo`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/city_demo) of v0.4.0, the version before levels of detail against this one, on the same engine. RTX 5090, median of 200 frames, best of 2 runs:
 
 | GPU ms, RTX 5090 | shadows | opaque | all passes |
 |---|---|---|---|

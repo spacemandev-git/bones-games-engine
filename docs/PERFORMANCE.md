@@ -9,6 +9,8 @@ What a game should reach, how to find out what holds it up, and what to do about
 
 At the end: [what was measured before 0.5](#what-was-measured-before-05), and [the format of `perf()`](#the-format-of-perf) for programs that read it.
 
+Games named here that are not in `games/` are in [v0.4.0](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games).
+
 ## Targets
 Aims, not measurements: a game in Chrome on an Apple M4.
 
@@ -133,7 +135,7 @@ So it is the frames that pile up which make a write wait, and Bones [holds those
 
 ## Quality
 **Quality** is `app.Quality` (`engine/app/quality.blood`): `tier` 0 low, 1 medium, 2 high, 3 ultra, and `scale`, the share of the pixels. It begins low
-in a browser and climbs. `BONES_QUALITY=0..3` holds a tier, `auto` lets it look for one. No game measures by itself; `market` still has three qualities of its own, chosen on its settings page.
+in a browser and climbs. `BONES_QUALITY=0..3` holds a tier, `auto` lets it look for one. No game measures by itself.
 
 How it decides is in [app](../engine/app/README.md#quality). What the tiers cost on an NVIDIA GB10, natively, held one after the other: the least milliseconds of a whole picture on the graphics card,
 of 90 to 150 pictures, on a machine that other programs used too.
@@ -302,9 +304,9 @@ screen of 1920x1080. The page saw a MacBook: 1512x982 at `devicePixelRatio` 2, s
 memory, as GitHub's pages do: a first visit has one thread, later ones up to four. Not measured: a real MacBook, a 120 Hz screen, heat, battery, a slow line.
 
     tools/build-site.sh OUT
-    node tools/test/site-lag.mjs OUT voyage visits=2 out=build/lag.jsonl         as it is; `head -12 tools/test/site-lag.mjs` tells the rest
-    node tools/test/site-lag.mjs OUT voyage pixels=0                             without the page's cap on pixels, as before 0.5; also pixels=N, dpr=1, off=2,16,18 (passes)
-    node tools/test/site-lag.mjs OUT voyage uncapped=1 serial=1 hold=1           what the graphics card needs for a frame
+    node tools/test/site-lag.mjs OUT show_isle visits=2 out=build/lag.jsonl         as it is; `head -12 tools/test/site-lag.mjs` tells the rest
+    node tools/test/site-lag.mjs OUT show_isle pixels=0                             without the page's cap on pixels, as before 0.5; also pixels=N, dpr=1, off=2,16,18 (passes)
+    node tools/test/site-lag.mjs OUT show_isle uncapped=1 serial=1 hold=1           what the graphics card needs for a frame
 
 A first visit is only cold when macOS has forgotten its shaders as well (`forget=`, best with a copy of Chrome that has a bundle name of its own).
 

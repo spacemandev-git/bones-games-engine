@@ -1,0 +1,153 @@
+namespace cloth
+
+// A cloak on somebody who walks: what the engine owes a game that dresses its hero in cloth.
+
+const ACROSS: u32 = 26
+const HEAVY: Fabric = Fabric { self_collide: false, damping: 0.7, calm: 0.3, drag: 0.6, lift: 0.3, density: 0.8, thickness: 0.02, bend: 0.03 }
+
+/// A tube of cloth round somebody who stands at the origin and looks to -Z, open at the front, that hangs from a collar.
+fn cloak() -> Body {
+    let at: Vec<math.Vec3> = []
+    for r in 0..20u32 { for i in 0..=ACROSS {
+        let (t, a) = (r.to_f32() / 19.0, std.f32.lerp(-2.7, 2.7, i.to_f32() / ACROSS.to_f32()))
+        at.push(math.Vec3.new(a.sin() * (0.14 + 0.30 * t), 1.40 - 1.15 * t, a.cos() * (0.13 + 0.33 * t)))
+    } }
+    let b = Body.woven(ACROSS + 1, at, HEAVY)
+    b.pin_bone_where(0, math.Mat4.IDENTITY) { p => p.y > 1.32 }
+    b
+}
+
+/// Somebody who walks: hips, two legs with knees, and where their joints were a tick ago.
+struct Walker { at: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, yaw: f32 = 0.0, phase: f32 = 0.0, speed: f32 = 0.0, was: Vec<math.Vec3> = [] }
+fn Walker.place(w: Walker) -> math.Mat4 { math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(w.yaw), w.at) }
+/// Hips, then knee, ankle and heel of either leg, in the world. The ground climbs by `slope` metres a metre along the way they look.
+fn Walker.joints(w: Walker, slope: f32) -> Vec<math.Vec3> {
+    let place = w.place()
+    let out: Vec<math.Vec3> = [place.transform_point3(math.Vec3.new(0.0, 0.92, 0.0))]
+    // Share of a stride that a foot stands, and how far it goes in that time.
+    let stands = 0.62 - 0.05 * w.speed
+    let far = stands * w.stride()
+    for k in 0..2u32 {
+        let u = (w.phase + k.to_f32() * 0.5) % 1.0
+        let s = (u - stands).max(0.0) / (1.0 - stands)
+        let ahead = if u < stands { far * (0.5 - u / stands) } else { -far * 0.5 * (s * std.f32.PI).cos() }
+        // The heel kicks up behind, the higher the faster.
+        let up = (s.sqrt() * std.f32.PI).sin().max(0.0) * (0.07 + 0.075 * w.speed)
+        let x = if k == 0 { -0.10 } else { 0.10 }
+        let (hip, foot) = (math.Vec3.new(x, 0.90, 0.0), math.Vec3.new(x, 0.10 + up + ahead * slope, -ahead))
+        let d = foot.sub(hip)
+        let long = d.length().min(0.84)
+        // Thigh and shin are 43 cm each; the knee points ahead.
+        let knee = hip.add(d.scale(0.5)).add(math.Vec3.new(0.0, d.z, -d.y).normalize_or_zero().scale(-(0.43 * 0.43 - long * long * 0.25).sqrt()))
+        let behind = foot.sub(knee).normalize_or_zero()
+        let heel = foot.add(math.Vec3.new(0.0, behind.z, -behind.y).normalize_or_zero().scale(0.06)).add(behind.scale(0.04))
+        for p in [knee, foot, heel] { out.push(place.transform_point3(p)) }
+    }
+    out
+}
+fn Walker.stride(w: Walker) -> f32 { 0.5 + 0.38 * w.speed }
+/// Whether the way from `p` to `q` goes through a triangle.
+fn crosses(p: math.Vec3, q: math.Vec3, a: math.Vec3, b: math.Vec3, c: math.Vec3) -> bool {
+    let (e, f, d) = (b.sub(a), c.sub(a), q.sub(p))
+    let h = d.cross(f)
+    let k = e.dot(h)
+    if k.abs() < 0.0000001 { return false }
+    let s = p.sub(a)
+    let (u, g) = (s.dot(h) / k, s.cross(e))
+    let (v, t) = (d.dot(g) / k, f.dot(g) / k)
+    u >= 0.0 && v >= 0.0 && u + v <= 1.0 && t > 0.0 && t < 1.0
+}
+/// Whether something at `p` is outside the cloth, seen from the hips. Where the cloth lies in the hollow of a knee the way there goes out and in again.
+fn Body.bares(b: Body, hips: math.Vec3, p: math.Vec3) -> bool {
+    let odd = false
+    for t in 0..b.tri.len() / 3 { if crosses(hips, p, b.x[b.tri[t * 3].to_u64()], b.x[b.tri[t * 3 + 1].to_u64()], b.x[b.tri[t * 3 + 2].to_u64()]) { odd = !odd } }
+    odd
+}
+/// What somebody does under the cloak, and how: metres a second, the slope they climb, radians they turn by and seconds that takes.
+struct Way { name: str, speed: f32, slope: f32 = 0.0, turn: f32 = 0.0, over: f32 = 0.2, back: bool = false }
+/// How often a joint of a leg was outside, and after two seconds of standing the mean height of the hem and the speed of the cloth.
+fn worn(q: Way) -> (u32, f32, f32) needs { std.tasks.Tasks } {
+    let w = World { air: Air { wind: math.Vec3.new(4.0, 0.0, -2.0), gust: 0.6 } }
+    let _ = w.add(cloak())
+    let me = Walker {}
+    let out: u32 = 0
+    for t in 0..480u32 {
+        let was = me.yaw
+        me.speed += ((if t > 60 && t < 360 { q.speed } else { 0.0 }) - me.speed) * 0.12
+        me.phase = (me.phase + me.speed * DT / me.stride()) % 1.0
+        // Turns at 2.5 seconds, and there and back again all the time with `back`.
+        let from: u32 = 150
+        let long = (q.over * 60.0).to_u32()
+        if t >= from && t < 360 {
+            let k = (t - from) / long
+            if k == 0 || q.back { me.yaw += q.turn / long.to_f32() * if k % 2 == 0 { 1.0 } else { -1.0 } }
+        }
+        let go = math.Quat.from_rotation_y(me.yaw).mul_vec3(math.Vec3.NEG_Z).scale(me.speed * DT)
+        me.at = me.at.add(go).add(math.Vec3.Y.scale(me.speed * DT * q.slope))
+        let now = me.joints(q.slope)
+        if me.was.is_empty() { me.was = now.clone() }
+        let hits: Vec<Collider> = []
+        for leg in [(0u64, 1u64, 0.13f32), (1, 3, 0.13), (2, 3, 0.09), (0, 4, 0.13), (4, 6, 0.13), (5, 6, 0.09)] {
+            let (a, b) = (now[leg.0], now[leg.1])
+            hits.push(Collider { friction: 0.0, ..Collider.limb(a, b, leg.2, a.sub(me.was[leg.0]).scale(60.0), b.sub(me.was[leg.1]).scale(60.0)) })
+        }
+        let (hips, neck) = (now[0], now[0].add(math.Vec3.Y.scale(0.38)))
+        let v = hips.sub(me.was[0]).scale(60.0)
+        hits.push(Collider { friction: 0.0, ..Collider.limb(hips, neck, 0.12, v, v) })
+        me.was = now.clone()
+        // Most of a turn carries the cloth along, as a game does it that turns its hero at once.
+        let by = math.Mat4.from_translation(me.at).mul(math.Mat4.from_rotation_y((me.yaw - was) * 0.7)).mul(math.Mat4.from_translation(me.at.neg()))
+        w.bodies[0].teleport(by)
+        w.bodies[0].pose_bones([me.place()])
+        w.tick(hits)
+        let b = w.bodies[0]
+        // Legs may step out in front, where it is open, and feet show below the hem; behind nothing does.
+        if t > 60 && t < 360 && t % 2 == 0 {
+            let home = me.place().try_inverse() ?? math.Mat4.IDENTITY
+            for i in 1..now.len() {
+                let p = home.transform_point3(now[i])
+                if p.y > 0.15 && p.z > 0.05 && b.bares(hips, now[i]) { out += 1 }
+            }
+        }
+    }
+    let b = w.bodies[0]
+    let speed: f32 = 0.0
+    for v in b.v { speed += v.length() / b.v.len().to_f32() }
+    (out, b.hem() - me.at.y, speed)
+}
+/// Mean height of the lowest row.
+fn Body.hem(b: Body) -> f32 {
+    let (n, sum) = (b.x.len(), 0.0f32)
+    for i in n - ACROSS.to_u64() - 1..n { sum += b.x[i].y }
+    sum / (ACROSS + 1).to_f32()
+}
+const WAYS: [Way; 6] = [
+    Way { name: "walks slowly", speed: 1.0 }
+    Way { name: "climbs", speed: 1.0, slope: 0.25 }
+    Way { name: "goes down", speed: 1.5, slope: -0.2 }
+    Way { name: "turns left at a run", speed: 4.2, turn: 1.57 }
+    Way { name: "turns right at a jog", speed: 3.0, turn: -1.57 }
+    Way { name: "whips round and round", speed: 4.2, turn: 2.6, over: 0.5, back: true }
+]
+test "a cloak keeps the legs under it on every way, and falls back within two seconds" {
+    provide { std.tasks.PoolTasks } {
+        for q in WAYS {
+            let (out, hem, speed) = worn(q)
+            assert out == 0 && hem < 0.36 && speed < 0.6
+        }
+    }
+}
+/// The same hung up on its collar alone, without a wearer to hold it out.
+test "a cloak on its collar hangs low in wind, standing and running" {
+    let w = World { air: Air { wind: math.Vec3.new(5.5, 0.0, -2.0), gust: 0.6 } }
+    let _ = w.add(cloak())
+    let z: f32 = 0.0
+    for t in 0..600u32 {
+        let v: f32 = if t > 200 { -4.0 } else { 0.0 }
+        z += v / 60.0
+        let go = math.Vec3.new(0.0, 0.0, v)
+        w.bodies[0].pose_bones([math.Mat4.from_translation(math.Vec3.new(0.0, 0.0, z))])
+        provide { std.tasks.PoolTasks } { w.tick([Collider.limb(math.Vec3.new(0.0, 0.9, z), math.Vec3.new(0.0, 1.3, z), 0.12, go, go)]) }
+        assert w.bodies[0].bounds().min.y < 0.8
+    }
+}

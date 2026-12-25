@@ -3,7 +3,7 @@
 Models, land, towns, surfaces, effects, sounds and shots are text. The loop is always: **describe → look → refine → look**, and with a reference picture **compare** as well.
 `describe` turns words into a first version by fixed rules, not by a language model: it says which words it understood. You then improve the text it wrote.
 
-Build a demo once, then use it as a tool: `tools/blood build model_demo.main -o build/model_demo`. The names are `model_demo terrain_demo town_demo vfx_demo mixer_demo anim_demo seq_demo`.
+Build a program once, then use it as a tool: `tools/blood build model_demo.main -o build/model_demo`. The names are `model_demo terrain_demo town_demo vfx_demo`. Sounds, shots and moves are commands of `tools/bones`.
 
 | Thing | From words | Text you edit | Look | Compare with a reference |
 | --- | --- | --- | --- | --- |
@@ -77,22 +77,23 @@ For a reference, `VFX_DO=fit VFX_REF=…` searches for settings first (2 to 2.5 
 ## Sounds
 
 ```sh
-mkdir -p build/snd; MIXER_OFFLINE=build/snd MIXER_ONLY=words build/mixer_demo       # every described sound as .wav, one picture of them, and report.txt
-MIXER_FILE=some.wav build/mixer_demo                            # describes a file in words and numbers
+tools/bones sound render "heavy wooden door slams" --save build/door.wav      # a report and a spectrogram; --save door.sfx keeps the recipe
+tools/bones sound analyse some.wav                              # describes a file in words and numbers
 ```
 You cannot hear it: read the description (length, loudness, brightness, attack) and look at the spectrogram. Ask the user to listen before you call a sound finished.
 
 ## Shots
 
 ```sh
-BONES_HEADLESS=1 BONES_SIZE=640x360 BONES_SUB=2 BONES_SHEET=build/film.png build/seq_demo
+tools/bones seq sheet games/my_game/assets/intro.film --times 0.5,2,4 --out build/film.png
+tools/bones seq critic games/my_game/assets/intro.film          # what is wrong with the shots and how to mend it
 ```
-One picture with a moment of each shot. `engine/seq/README.md` lists the film words (`orbit`, `dolly`, `push in`, `cut`, lens lengths, focus).
+One picture with many moments. `engine/seq/README.md` lists the film words (`orbit`, `dolly`, `push in`, `cut`, lens lengths, focus).
 
 ## Animation
 
 ```sh
-BONES_HEADLESS=1 SCENE=sheet SHEET=walk BONES_FRAMES=30 BONES_SHOT=build/walk.png build/anim_demo
+tools/bones character film ranger --move walk --out build/walk.png
 ```
 Judge a walk by the sheet, not by one frame: feet planted, weight over the standing leg, no knee bending backwards.
 

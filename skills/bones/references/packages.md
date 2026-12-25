@@ -161,7 +161,7 @@ fn downtown(ground: geo.Heights) -> (city.City, city.Traffic) {
 Collide with `c.collision(lo, hi)` (streets and buildings) and `c.solids(lo, hi)` (boxes: parked cars, posts, trunks, benches).
 
 ### dungeon: crypts, sewers, mines, bunkers, space stations
-Rooms, corridors, stairs, locked doors with keys that can always be had, foes, chests, lamps, furniture. Draw `s.parts[p.part]` for each of `d.placed`, and the leaves of `d.doors`. The frame of `games/dungeon_demo` shows walking, doors and light.
+Rooms, corridors, stairs, locked doors with keys that can always be had, foes, chests, lamps, furniture. Draw `s.parts[p.part]` for each of `d.placed`, and the leaves of `d.doors`. `engine/dungeon/README.md` shows doors and lamps, `games/together/dungeon_tests.blood` walking.
 ```blood
 fn below(seed: u32) -> (dungeon.Dungeon, dungeon.Shape) {
     let d = dungeon.Recipe { style: "crypt", rooms: 16, storeys: 2, locks: 2, seed }.build()    // or Recipe.describe("a big dark mine")
@@ -171,7 +171,7 @@ fn below(seed: u32) -> (dungeon.Dungeon, dungeon.Shape) {
 ```
 
 ### floorplan, plans: a drawing of a floor plan becomes a house
-Reads walls, doors, windows and rooms from a PNG, crooked scans included; one storey, no stairs. Try yours: `FILE=plan.png WIDTH=12.5 build/plan_demo`.
+Reads walls, doors, windows and rooms from a PNG, crooked scans included; one storey, no stairs.
 ```blood
 fn house(png: Vec<u8>) -> floorplan.House fails { floorplan.Unreadable } {
     let r = floorplan.read(png, floorplan.Read { width: 12.5 })?     // the building's width in metres
@@ -180,7 +180,7 @@ fn house(png: Vec<u8>) -> floorplan.House fails { floorplan.Unreadable } {
 ```
 
 ### globe: a whole planet, from orbit to the ground
-From a seed or from map data in files. Copy the frame of `games/globe_demo`: the world's origin moves with the camera (`Frame.rebase`). No plants or rivers of its own; near the ground use `terrain` or `city`.
+From a seed or from map data in files. Copy the frame of [`globe_demo`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/globe_demo) (v0.4.0): the world's origin moves with the camera (`Frame.rebase`). No plants or rivers of its own; near the ground use `terrain` or `city`.
 ```blood
 fn planet() -> globe.Planet { globe.Planet.new(globe.PlanetDesc { seed: 1 }) }
 ```
@@ -259,7 +259,7 @@ fn cottage_tick(mut r: ruin.Ruins, mut w: phys.World, mut b: gfx.Batch, mut view
 }
 ```
 
-A kit game takes `kit.Wrecks`: materials, dust, noise, and `wrecks.house(mut k, mut w, town.House { kind: "inn" }, pos, yaw)?` for any generated house. A scene file says it in a word: `building kind=house style=brick breaks=yes`; then `level.blast(at, 4.0, 2000000.0)`, `level.hit(at, dir, 1000.0)`, `level.ignite(at, 0.5)`, `level.douse(at, 2.5)` (`games/wreck_demo`).
+A kit game takes `kit.Wrecks`: materials, dust, noise, and `wrecks.house(mut k, mut w, town.House { kind: "inn" }, pos, yaw)?` for any generated house. A scene file says it in a word: `building kind=house style=brick breaks=yes`; then `level.blast(at, 4.0, 2000000.0)`, `level.hit(at, dir, 1000.0)`, `level.ignite(at, 0.5)`, `level.douse(at, 2.5)`.
 
 ### cloth: flags, ropes, soft bodies, things that shatter
 ```blood
@@ -316,7 +316,7 @@ fn way(m: nav.Mesh, a: math.Vec3, b: math.Vec3) -> nav.Path {
 ```
 
 ### logic: state, input actions, saves, replays, guards, quests
-`@derive(logic.State)` on the game's state makes it savable, hashable and replayable. `games/logic_demo/sim.blood` uses every part.
+`@derive(logic.State)` on the game's state makes it savable, hashable and replayable. `games/same/errand/sim.blood` uses most parts.
 ```blood
 fn actions() -> logic.Actions {
     let a = logic.Actions.new()
@@ -350,7 +350,7 @@ fn hud(mut u: ui.Ui, a: app.App, pad: ui.Pad, health: f32) {
 ```
 
 ### sprite: whole 2D games
-Its own frame: no `gfx.Frame`. Start from `games/sprite_demo`: a platformer, a shooter over the sea, a crypt from above and a village, one file each.
+Its own frame: no `gfx.Frame`. Start from "A platform game in pixels" in `docs/RECIPES.md`, or from `games/show_sprites`, whose pictures and maps are files.
 ```blood
 fn hero(mut b: sprite.Batch) -> u32 { b.sheet.add(sprite.Art.from_text([".r.", "rrr"], [("r", 0xd04040)])) }
 ```
@@ -364,7 +364,7 @@ fn chase() -> Option<seq.Rig> {
 ```
 
 ### theatre: a film's sounds, voices, clips and effects, by name
-`seq` says what a film wants, `theatre` plays it with `mixer`, `vfx` and `anim`. Example: `games/seq_demo`.
+`seq` says what a film wants, `theatre` plays it with `mixer`, `vfx` and `anim`. Example: "A cutscene" in `docs/RECIPES.md`.
 ```blood
 fn queen(mut st: theatre.Stage, mut mix: mixer.Mixer, film: seq.Script) {
     let .Some(voice) = mixer.Talker.preset("woman", 7) else { return }
@@ -381,7 +381,7 @@ fn rock(mut store: asset.Store) -> asset.Handle { store.load("rock.glb") }      
 ## Several players
 
 ### net: rollback for 2 to 8, or a host for more
-Rollback needs a deterministic tick and three functions, `save`, `load` and `tick`. Copy `games/net_demo/arena.blood`; try it with
+Rollback needs a deterministic tick and three functions, `save`, `load` and `tick`. Copy `games/same/arena/arena.blood`; try it with
 `tools/net-two.sh GAME "120 20 5"`. Across the internet: an invitation by chat with no server (`Online.invite`, pages in `games/start_coop/invite.blood`), or a relay you run yourself (`tools/relay`), with direct lines where they are possible (`RoomDesc.direct`).
 A room is for people who trust each other. For strangers use `realm`.
 

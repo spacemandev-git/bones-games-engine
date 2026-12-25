@@ -1,0 +1,129 @@
+namespace together
+
+const STEP: f32 = 1.0 / 60.0
+/// Someone who can be knocked over, and walks on when they stand again.
+struct Victim { rig: anim.Rig, pose: Vec<anim.Xf>, world: Vec<anim.Xf>, walker: anim.Walker = anim.Walker {}, puppet: Puppet, pace: f32, place: anim.Xf = anim.Xf {} }
+/// Animates, before the world steps.
+fn Victim.lead(mut v: Victim, mut w: phys.World) {
+    let s = v.puppet.doll.shove
+    if s.length_sq() > 0.0 {
+        v.walker.shove(s)
+        v.puppet.doll.shove = math.Vec3.ZERO
+    }
+    let want = anim.Move { forward: 0.0 }
+    if v.puppet.doll.steady() {
+        if v.pace > 0.0 { want = anim.Move { forward: v.pace, turn: v.pace / 1.9 } } else {
+            // Back to its own spot, facing where it faced.
+            let back = v.walker.place().inverse().point(math.Vec3.ZERO)
+            if back.length() > 0.35 { want = anim.Move { forward: (-back.z * 1.2).clamp(-0.8, 1.2), right: (back.x * 1.2).clamp(-0.8, 0.8) } }
+        }
+    }
+    v.walker.tick(v.rig, want, STEP, mut v.pose, mut v.world) { _, _ => 0.0 }
+    v.place = v.walker.place()
+    v.puppet.before(mut w, v.rig, v.pose, v.place)
+}
+fn Victim.follow(mut v: Victim, mut w: phys.World) {
+    let going = v.walker.place().q.mul_vec3(math.Vec3.new(v.walker.go.right, 0.0, -v.walker.go.forward))
+    v.place = v.puppet.after(mut w, v.rig, v.place, going, STEP, mut v.pose) { _, _ => 0.0 }
+    if !v.puppet.doll.steady() {
+        v.walker.at = v.place.p
+        v.walker.yaw = 2.0 * std.f32.atan2(v.place.q.y, v.place.q.w)
+        v.walker.go = anim.Move { forward: 0.0 }
+        v.walker.feet.reset()
+    }
+    anim.to_world(v.rig, v.pose, mut v.world)
+}
+/// One person in an empty world, hit once at second 1 by a ball from that angle (0 the front, 90 its right) at that height.
+@derive(Copy) struct Trial { angle: f32 = 0.0, height: f32 = 1.25, kilos: f32 = 22.0, speed: f32 = 8.0, pace: f32 = 0.0 }
+struct Stage { world: phys.World, who: Victim, tick: u32 = 0 }
+fn Stage.new(c: anim.Character, t: Trial) -> Stage fails { anim.Bad } {
+    let w = phys.World.new()
+    let _ = w.add(phys.BodyDesc { shape: w.box(math.Vec3.new(60.0, 1.0, 60.0)), kind: .Static, pos: math.Vec3.new(0.0, -0.5, 0.0), friction: 0.8 })
+    let v = Victim { puppet: Puppet.new(mut w, c.rig, 75.0)?, rig: c.rig.clone(), pose: c.rig.rest.clone(), world: c.rig.rest.clone(), pace: t.pace }
+    Stage { world: w, who: v }
+}
+fn Stage.run(mut s: Stage, t: Trial) needs { std.tasks.Tasks } {
+    if s.tick == 60 {
+        let a = anim.deg(t.angle)
+        let away = s.who.place.q.mul_vec3(math.Vec3.new(a.sin(), 0.0, -a.cos()))
+        let going = s.who.place.q.mul_vec3(math.Vec3.new(0.0, 0.0, -s.who.walker.go.forward))
+        let goal = s.who.place.p.add(math.Vec3.new(0.0, t.height, 0.0)).add(going.scale(1.0 / t.speed))
+        let from = goal.add(away.scale(1.2))
+        let due = goal.distance(from) / t.speed
+        let vel = goal.sub(from).scale(1.0 / due).add(math.Vec3.new(0.0, 4.905 * due, 0.0))
+        let _ = s.world.add(phys.BodyDesc { shape: s.world.sphere(0.1 * (t.kilos / 4.0).cbrt()), pos: from, vel, mass: t.kilos })
+    }
+    s.tick += 1
+    s.who.lead(mut s.world)
+    s.world.step()
+    s.who.follow(mut s.world)
+}
+
+/// What a trial did: whether it fell, seconds until it steered again, the widest gap at a joint, the quickest bone and the
+/// largest step any joint of the shown pose took in one tick, all in metres (per second).
+@derive(Copy) struct Outcome { fell: bool = false, back: f32 = -1.0, gap: f32 = 0.0, quick: f32 = 0.0, jump: f32 = 0.0, sunk: f32 = 0.0, last: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 } }
+fn outcome(c: anim.Character, t: Trial) -> Outcome needs { std.tasks.Tasks } fails { anim.Bad } {
+    let s = Stage.new(c, t)?
+    let o = Outcome {}
+    let n = c.rig.len()
+    let was: Vec<math.Vec3> = Vec.filled(n, math.Vec3.ZERO)
+    let hips = c.rig.hip_height
+    for i in 0..540 {
+        s.run(t)
+        let d = s.who.puppet
+        for j in 0..n {
+            let p = s.who.place.mul(s.who.world[j]).p
+            if i > 0 { o.jump = std.f32.max(o.jump, p.distance(was[j])) }
+            o.sunk = std.f32.max(o.sunk, -p.y)
+            was[j] = p
+        }
+        if d.doll.steady() {
+            if o.fell && o.back < 0.0 { o.back = (i.to_f32() - 60.0) * STEP }
+            continue
+        }
+        o.fell = true
+        if o.fell && o.back >= 0.0 { o.back = 99.0 }
+        if !d.doll.loose(0) { continue }
+        for k in 1..d.at.len() {
+            let b = d.doll.bones[k]
+            let pin = d.at[b.parent.to_u64()].mul(d.old[b.parent.to_u64()].inverse().mul(d.old[k])).p
+            o.gap = std.f32.max(o.gap, pin.distance(d.at[k].p))
+            o.quick = std.f32.max(o.quick, s.world.velocity(d.bodies[k]).length())
+        }
+    }
+    o.last = was[0].scale(1.0 / hips)
+    o
+}
+test "light blows stagger, heavy ones knock down, and everyone gets up again" {
+    let c = anim.HumanDesc { detail: 0 }.make()
+    provide { std.tasks.PoolTasks } {
+        for (angle, height, pace) in [(0.0f32, 1.25f32, 0.0f32), (90.0, 1.35, 0.7), (180.0, 1.25, 1.4)] {
+            let soft = outcome(c, Trial { angle, height, kilos: 6.0, speed: 9.0, pace })?
+            assert !soft.fell && soft.jump < 0.16
+        }
+        for (angle, height, pace) in [(0.0f32, 1.25f32, 0.0f32), (120.0, 1.25, 1.4), (180.0, 1.25, 0.0), (300.0, 0.35, 1.4)] {
+            let hard = outcome(c, Trial { angle, height, kilos: 24.0, speed: 9.0, pace })?
+            assert hard.fell && hard.back > 0.0 && hard.back < 7.0 && hard.last.y > 0.8
+            // Joints hold, nothing flies off, nothing jumps, and little ends up under the floor.
+            assert hard.gap < 0.09 && hard.quick < 14.0 && hard.jump < 0.21 && hard.sunk < 0.06
+        }
+    }
+}
+test "a ball lying against somebody who gets up does not throw them into the sky" {
+    let c = anim.HumanDesc { detail: 0 }.make()
+    provide { std.tasks.PoolTasks } {
+        for (angle, kilos, speed) in [(90.0f32, 24.0f32, 9.0f32), (300.0, 16.0, 11.0)] {
+            let o = outcome(c, Trial { angle, height: 0.5, kilos, speed, pace: 3.0 })?
+            assert o.fell && o.back > 0.0 && o.back < 7.5 && o.last.y > 0.8 && o.last.y < 1.2
+            assert o.gap < 0.09 && o.quick < 14.0 && o.jump < 0.21
+        }
+    }
+}
+test "the same blow gives the same fall" {
+    let c = anim.HumanDesc { detail: 0 }.make()
+    provide { std.tasks.PoolTasks } {
+        let t = Trial { angle: 40.0, pace: 1.4 }
+        let (a, b) = (outcome(c, t)?, outcome(c, t)?)
+        assert a.last.distance(b.last) == 0.0 && a.jump == b.jump
+    }
+}

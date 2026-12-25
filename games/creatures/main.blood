@@ -1,6 +1,6 @@
 /// Looks at the creatures of `engine/cast`.
 ///
-///   WHO=thornback     who stands there                SCENE=studio|cave|forest
+///   WHO=thornback     who stands there                SAY="a black dog with red eyes"   the same in words
 ///   TURN=30           degrees it is turned             SPIN=20    the turntable, degrees a second
 ///   MOVE=attack       a move, or walk, run, gallop, turn, curve      EVERY=3    plays the move again after so many seconds
 ///   AT=1.2 AIM=0,0.5,-0.2 LENS=0.5   distance in heights, what the camera looks at (heights), field of view
@@ -18,7 +18,6 @@ pub struct Game {
     app: app.App
     frame: gfx.Frame
     batch: gfx.Batch
-    film: film.Film
     set: Set
     who: Vec<cast.Being> = []
     move_name: str = ""
@@ -82,8 +81,7 @@ fn Game.step(mut g: Game, i: u64, eye: math.Vec3) needs { rhi.Plat } {
     let h = g.who[i].creature.height
     let start = now()
     let act = cast.Act { go: if g.cues.len() > 0 { g.go } else { way(g.move_name, h) }, look: if g.looks && g.turn.abs() < 100.0 { .Some(eye) } else { .None } }
-    let set = g.set.clone()
-    g.who[i].tick(act, 1.0 / 60.0) { x, z => set.ground(x, z) }
+    g.who[i].tick(act, 1.0 / 60.0) { _, _ => 0.0 }
     g.spent += (now() - start).to_f32() / 1000.0
     g.done += 1.0
 }
@@ -91,8 +89,7 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     let a = app.App.open("Bones creatures", 1280, 720)
     let f = gfx.Frame.new()
     let b = gfx.Batch.new(f)
-    let crew = film.Film.open(mut a, mut f)
-    let g = Game { app: a, frame: f, batch: b, film: crew, set: Set { name: "studio", h: 1.0 }, turn: number("TURN", 30.0), move_name: app.env("MOVE") ?? "" }
+    let g = Game { app: a, frame: f, batch: b, set: Set { h: 1.0 }, turn: number("TURN", 30.0), move_name: app.env("MOVE") ?? "" }
     g.looks = number("LOOK", 1.0) > 0.0
     for p in (app.env("PLAY") ?? "").split(";") {
         let w = [x.clone() for x in p.trim().split(" ") if !x.is_empty()]
@@ -108,7 +105,7 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
         let ms = (now() - t).to_f32() / 1000000.0
         app.log("${c.name}: ${c.triangles(0)} / ${c.triangles(1)} / ${c.triangles(2)} triangles, ${c.rig.len()} joints, ${ms} ms, ${c.height} m")
         let h = c.height
-        g.set = Set.new(mut g.batch, app.env("SCENE") ?? "studio", h)
+        g.set = Set.new(mut g.batch, h)
         let n = std.num.max(number("SHEET", 1.0).to_u32().to_u64(), 1)
         let row = std.num.min(number("ROW", 8.0).to_u32().to_u64(), n)
         let (low, high) = extent(c.models[0])
@@ -143,7 +140,6 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
 }
 pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     if !g.app.begin() { return }
-    g.film.begin(mut g.app)
     if g.who.len() == 0 { return }
     let h = g.who[0].creature.height
     let aim = numbers("AIM")
@@ -165,11 +161,10 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
         target = on.add(anim.rot(math.Quat.from_axis_angle(math.Vec3.Y, 3.14159 + g.turn * 0.0174533), c))
     }
     let spin = number("SPIN", 0.0) * 0.0174533 * g.ticks.to_f32() / 60.0
-    if g.set.name == "studio" { g.set.turn = spin * 57.29578 }
+    g.set.turn = spin * 57.29578
     let (sn, cs) = std.f32.sin_cos(spin)
     let eye = target.add(v3(sn * away, number("HIGH", 0.55) * h, cs * away))
-    let due = if g.film.on { g.film.ticks() } else { 1 }
-    if n == 1 { for _k in 0..due {
+    if n == 1 {
         let every = (number("EVERY", 3.0) * 60.0).to_u32()
         if g.cues.len() > 0 { g.cue(g.ticks.to_f32() / 60.0) } else if g.ticks % std.num.max(every, 1) == 30 { g.begin_move(0) }
         g.step(0, eye)
@@ -179,26 +174,19 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
             g.spent = 0.0
             g.done = 0.0
         }
-    } }
-    g.batch.clear()
-    if g.film.on {
-        let (t, fresh) = g.film.between()
-        g.batch.between(t, fresh)
     }
-    g.set.draw(mut g.batch, on, g.app.time.to_f32())
+    g.batch.clear()
+    g.set.draw(mut g.batch, on)
     let level = number("LEVEL", -1.0)
     for w in g.who { if level >= 0.0 { w.draw_level(mut g.batch, level.to_u32().to_u64()) } else { w.draw(mut g.batch, eye) } }
     g.batch.upload()
-    g.film.ride(on)
-    let (cam, env) = g.film.view(mut g.frame, g.app, gfx.Camera { eye, target, fov }, g.set.air())
-    g.frame.begin(g.app.w, g.app.h, g.app.time, cam, env, g.set.lights(on, g.app.time.to_f32()))
+    g.frame.begin(g.app.w, g.app.h, g.app.time, gfx.Camera { eye, target, fov }, g.set.air(), g.set.lights(on))
     let c = rhi.Cmd.new()
     for k in g.frame.shadows() {
         g.frame.begin_shadow(mut c, k)
         g.batch.cast(mut c)
         c.end()
     }
-    g.film.compute(g.frame, mut c)
     g.frame.begin_opaque(mut c)
     g.batch.draw(mut c)
     c.end()
@@ -207,7 +195,6 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     c.end()
     g.frame.finish(mut c)
     let _ = c.submit()
-    g.film.end(mut g.app)
     g.app.end()
 }
 pub fn main() -> u8 {
@@ -215,13 +202,5 @@ pub fn main() -> u8 {
         let g = init()
         while !g.app.quit { frame(mut g) }
         0
-    }
-}
-@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat } { std.hot.box_new(init()) } }
-@export("bones_frame") pub fn web_frame(h: u64) {
-    provide { rhi.Host, rhi.Plat } {
-        let g: Game = std.hot.box_take(h)
-        frame(mut g)
-        std.hot.box_put(h, move g)
     }
 }

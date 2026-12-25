@@ -53,7 +53,7 @@ A call costs little beside its pixels: a picture of 4 x 4 in ASTC takes under 0.
 - Smooth slopes: no block edges seen with ASTC. ETC2 has faint patches one level apart, also at fine: its colours have 6 or 7 bits.
 
 BC, on the processor, 240 x 240, fine: BC7 bark 52.2, skin 52.9, neon letters 51.3, rust data 46.7, brick normals 36.9; BC5 brick normals 41.4;
-BC1 bark 41.0, skin 43.8, neon letters 36.8 (its slopes show bands). `press_demo` shows all formats side by side.
+BC1 bark 41.0, skin 43.8, neon letters 36.8 (its slopes show bands).
 
 ## How it is known to be right
 

@@ -29,7 +29,7 @@ Models, scenes and tapes under `games/*/assets` were made for Bones and are unde
 ## Published formulas
 
 Methods from papers were written anew; each package README names its papers. A few short formulas are used as published:
-the fitted reflection table in `gfx` is after Lazarov (2013) and Karis (2014), its sharpening after Lottes (2019), and two tools for pictures (`model`, `gi_demo`) use Narkowicz's film curve (2015).
+the fitted reflection table in `gfx` is after Lazarov (2013) and Karis (2014), its sharpening after Lottes (2019), and the pictures of `model` use Narkowicz's film curve (2015).
 `blocks` uses the number tables of ETC2 and EAC and the function behind ASTC's patterns as the Khronos Data Format Specification 1.3 gives them: every decoder must share these.
 `nav` avoids collisions by the method of van den Berg, Guy, Lin and Manocha, who also publish it as the RVO2 library (Apache-2.0).
 

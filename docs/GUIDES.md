@@ -45,7 +45,7 @@ Land: `bones guide terrain`. Villages: `towns`. Your own objects: `models`. Peop
 ## 2d
 packages: sprite, art
 about: games in 2D: sprites, tile maps, lights, platform movement
-`docs/uses/games-in-2d.md` is this path with what each step prints. `tiles` is a finished pixel-art game with menus. A platform game to copy is `games/sprite_demo`. `side`, `top` and `click` are played flat, in a world modelled in 3D.
+`docs/uses/games-in-2d.md` is this path with what each step prints. `tiles` is a finished pixel-art game with menus. A platform game to copy is [a recipe](RECIPES.md#a-platform-game-in-pixels). `side`, `top` and `click` are played flat, in a world modelled in 3D.
 ```
 bones new my_tiles --kind tiles
 bones screenshot my_tiles --play "hold D 1s"

@@ -1,0 +1,146 @@
+namespace same.errand
+
+/// The harbour yard, two metres to a letter. `#` wall, `H` house, `c` crate, `b` barrel, `t` bush, `W` well, `L` lamp,
+/// `D` cell door, `=` planks, `~` water, `$` coin, `K` key, `P` you, `M` Mira, `J` her brother, `O` the boat.
+const YARD: str = """
+##########################
+#P....#......L...#.......#
+#.....#..c.......#..K....#
+#..M..#..c...HH..#.......#
+#.W......$...HH..#..L..c.#
+#....L.......HH.....b....#
+#..t..#...........#......#
+####.###..b..L....####.###
+#.........c...........$..#
+#.$..HHH......t..HHH.....#
+#....HHH..$......HHH..L..#
+#.L..HHH.....c...........#
+#........L...c....b......#
+####..#####......####.####
+#J.D.....L#..$...#....L..#
+####......#......#..c..$.#
+#......c...............b.#
+#==========.....=========#
+~~~~~====O~~~~~~~~~~~~~~~~
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+"""
+/// Where each guard walks, as columns and rows of the yard.
+const ROUTES: [[(i32, i32); 4]; 5] = [
+    [(8, 1), (16, 1), (16, 6), (8, 6)],
+    [(19, 1), (24, 1), (24, 5), (19, 5)],
+    [(2, 8), (12, 8), (23, 8), (12, 8)],
+    [(9, 9), (15, 9), (15, 12), (9, 12)],
+    [(5, 14), (8, 16), (15, 16), (15, 13)],
+]
+const CELL: f32 = 2.0
+
+pub struct Yard { w: i32, h: i32, tiles: Vec<u8> }
+fn Yard.read() -> Yard {
+    let y = Yard { w: 26, h: 0, tiles: [] }
+    for l in YARD.lines() {
+        if l.len() != 26 { continue }
+        let b: [u8] = l
+        for c in b { y.tiles.push(c) }
+        y.h += 1
+    }
+    y
+}
+fn Yard.tile(y: Yard, i: i32, j: i32) -> u8 { if i < 0 || j < 0 || i >= y.w || j >= y.h { '#' } else { y.tiles[(j * y.w + i).to_u64()] } }
+fn Yard.spot(y: Yard, i: i32, j: i32) -> math.Vec3 { math.Vec3.new((i - y.w / 2).to_f32() * CELL + 1.0, 0.0, (j - y.h / 2).to_f32() * CELL + 1.0) }
+fn Yard.column(y: Yard, x: f32) -> i32 { (x / CELL).floor().to_i32() + y.w / 2 }
+fn Yard.row(y: Yard, z: f32) -> i32 { (z / CELL).floor().to_i32() + y.h / 2 }
+fn Yard.at(y: Yard, p: math.Vec3) -> u8 { y.tile(y.column(p.x), y.row(p.z)) }
+/// Every place marked with a letter, in reading order.
+fn Yard.marked(y: Yard, c: u8) -> Vec<math.Vec3> {
+    let out: Vec<math.Vec3> = []
+    for j in 0..y.h { for i in 0..y.w { if y.tile(i, j) == c { out.push(y.spot(i, j)) } } }
+    out
+}
+fn solid(c: u8, open: bool) -> bool { c == '#' || c == 'H' || c == 'c' || c == 'b' || c == 't' || c == 'W' || c == '~' || (c == 'D' && !open) }
+fn tall(c: u8, open: bool, low: bool) -> bool { c == '#' || c == 'H' || (c == 'D' && !open) || (low && (c == 'c' || c == 'b' || c == 't' || c == 'W')) }
+
+/// Moves a round body of `r` metres and keeps it out of walls.
+fn Yard.slide(y: Yard, p: math.Vec3, by: math.Vec3, r: f32, open: bool) -> math.Vec3 {
+    let q = p.add(by)
+    let (ci, cj) = (y.column(q.x), y.row(q.z))
+    for j in cj - 1..=cj + 1 { for i in ci - 1..=ci + 1 {
+        if !solid(y.tile(i, j), open) { continue }
+        let c = y.spot(i, j)
+        let (dx, dz) = (q.x - c.x, q.z - c.z)
+        let (nx, nz) = (q.x - (c.x + dx.clamp(-1.0, 1.0)), q.z - (c.z + dz.clamp(-1.0, 1.0)))
+        let d = (nx * nx + nz * nz).sqrt()
+        if d > 0.0001 && d < r {
+            q.x += nx / d * (r - d)
+            q.z += nz / d * (r - d)
+        } else if d <= 0.0001 {
+            if dx.abs() > dz.abs() { q.x = c.x + (if dx > 0.0 { 1.0 } else { -1.0 }) * (1.0 + r) } else { q.z = c.z + (if dz > 0.0 { 1.0 } else { -1.0 }) * (1.0 + r) }
+        }
+    } }
+    q
+}
+/// How far one sees from `a` towards `b`. `low` when the target crouches: then crates hide it too.
+fn Yard.view(y: Yard, a: math.Vec3, b: math.Vec3, open: bool, low: bool) -> f32 {
+    let d = b.sub(a)
+    let l = d.length()
+    let t: f32 = 0.0
+    while t < l {
+        if tall(y.at(a.add(d.scale(t / l))), open, low && t > 1.2) { return t }
+        t += 0.2
+    }
+    l
+}
+fn Yard.clear(y: Yard, a: math.Vec3, b: math.Vec3, open: bool, low: bool) -> bool { y.view(a, b, open, low) >= a.distance(b) }
+/// Steps from every place to `to`; `cost` adds to a place. 60000 where there is no way.
+fn Yard.flow(y: Yard, to: math.Vec3, open: bool, cost: [u32]) -> Vec<u32> {
+    let n = (y.w * y.h).to_u64()
+    let far: Vec<u32> = Vec.filled(n, 60000u32)
+    let todo: Vec<(i32, i32)> = [(y.column(to.x), y.row(to.z))]
+    far[(y.row(to.z) * y.w + y.column(to.x)).to_u64()] = 0
+    let at: u64 = 0
+    // A queue that may visit a place again when a cheaper way turns up.
+    while at < todo.len() {
+        let (i, j) = todo[at]
+        at += 1
+        let k = (j * y.w + i).to_u64()
+        for d in [(1i32, 0i32), (-1i32, 0i32), (0i32, 1i32), (0i32, -1i32)] {
+            let (a, b) = (i + d.0, j + d.1)
+            if solid(y.tile(a, b), open) { continue }
+            let m = (b * y.w + a).to_u64()
+            let c = far[k] + 1 + if cost.len() > 0 { cost[m] } else { 0 }
+            if c < far[m] {
+                far[m] = c
+                todo.push((a, b))
+            }
+        }
+    }
+    far
+}
+/// The next place to walk to on the way down `far`; cuts corners where nothing is in the way.
+fn Yard.downhill(y: Yard, far: [u32], p: math.Vec3, to: math.Vec3) -> math.Vec3 {
+    let (i, j) = (y.column(p.x), y.row(p.z))
+    if y.tile(i, j) == '#' || far[(j * y.w + i).to_u64()] == 0 { return to }
+    let best = far[(j * y.w + i).to_u64()]
+    let go = y.spot(i, j)
+    for d in [(1i32, 0i32), (-1i32, 0i32), (0i32, 1i32), (0i32, -1i32)] {
+        let (a, b) = (i + d.0, j + d.1)
+        if a < 0 || b < 0 || a >= y.w || b >= y.h { continue }
+        let f = far[(b * y.w + a).to_u64()]
+        if f < best {
+            best = f
+            go = y.spot(a, b)
+        }
+    }
+    go
+}
+
+test "the yard is whole, and everything can be reached" {
+    let y = Yard.read()
+    assert y.h == 20
+    let far = y.flow(y.marked('P')[0], true, [])
+    let marks: [u8; 5] = ['M', 'K', 'J', 'O', '$']
+    for c in marks { for p in y.marked(c) { assert far[(y.row(p.z) * y.w + y.column(p.x)).to_u64()] < 60000 } }
+    for r in ROUTES { for q in r { assert !solid(y.tile(q.0, q.1), false) } }
+    let shut = y.flow(y.marked('P')[0], false, [])
+    let j = y.marked('J')[0]
+    assert shut[(y.row(j.z) * y.w + y.column(j.x)).to_u64()] == 60000
+}
