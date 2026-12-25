@@ -1,7 +1,10 @@
 namespace model
 
 /// Triangles whose corners name a point and an attribute wedge (a vertex with its own normal and UV at that point).
-priv struct Net { p: Vec<math.Vec3>, tri: Vec<u32>, wedge: Vec<u32>, mat: Vec<u32> }
+priv struct Net { p: Vec<math.Vec3>, tri: Vec<u32>, wedge: Vec<u32>, mat: Vec<u32>
+    /// Points that stay where they are; empty when none do. No triangle may end up between them alone: it could lie on top of what they frame.
+    held: Vec<bool> = []
+}
 
 const QN: u64 = 11
 fn add_plane(mut q: Vec<f64>, v: u32, n: math.Vec3, o: math.Vec3, w: f64) {
@@ -68,6 +71,7 @@ fn Net.reduce(mut n: Net, target: u64, limit: f32) {
         par.spread(mut cand, 1024) { at, mut out =>
             for i in 0..out.len() {
                 let u = at * 1024 + i
+                if n.held.len() > 0 && n.held[u] { continue }
                 let best = out[i]
                 for s in start[u]..start[u + 1] {
                     let c = list[s.to_u64()].to_u64()
@@ -110,6 +114,7 @@ fn Net.reduce(mut n: Net, target: u64, limit: f32) {
                 let (a, b) = (n.p[ia], n.p[ib])
                 let old = a.sub(n.p[u]).cross(b.sub(n.p[u]))
                 let new = a.sub(n.p[v]).cross(b.sub(n.p[v]))
+                if n.held.len() > 0 && n.held[v] && n.held[ia] && n.held[ib] { ok = false }
                 if new.dot(old) <= 0.25 * new.length() * old.length() || new.length() < 0.0000000001 { ok = false }
             }
             seen.clear()
@@ -196,7 +201,14 @@ pub fn reduce_mesh(m: geo.Mesh, ratio: f32, limit: f32) -> geo.Mesh {
         to.push(id)
     }
     let n = Net { p: move p, tri: [to[i.to_u64()] for i in m.idx], wedge: m.idx.clone(), mat: Vec.filled(m.idx.len() / 3, 0u32) }
-    n.reduce((m.triangle_count().to_f32() * ratio).to_u64(), limit)
+    // Triangles along held borders have to stay; they come on top of the share, or the rest would pay for them.
+    let bound: u64 = 0
+    if m.held.len() > 0 {
+        n.held = Vec.filled(n.p.len(), false)
+        for i in m.held { n.held[to[i.to_u64()].to_u64()] = true }
+        for t in 0..n.mat.len() { if [true for k in 0..3u64 if n.held[n.tri[t * 3 + k].to_u64()]].len() > 1 { bound += 1 } }
+    }
+    n.reduce(bound + ((m.triangle_count() - bound).to_f32() * ratio).to_u64(), limit)
     let o = geo.Mesh { name: m.name.clone(), material: m.material }
     let used: Vec<u32> = Vec.filled(m.vertex_count(), NONE)
     for c in 0..n.wedge.len() {
