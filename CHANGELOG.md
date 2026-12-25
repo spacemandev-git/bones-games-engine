@@ -8,6 +8,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-24
+
 0.5 is for the browser: games start sooner there, stay smooth on weaker machines, and were tried in Safari on a Mac and in Edge and Firefox on Windows, not only in Chrome. A game now finds out by itself how much it can draw while it runs, and `tools/bones profile GAME --web` says what holds it up. Games that `tools/bones new` of 0.4 made compile as they are after an update; how to update, and what others have to change, stands first, in **bold**.
 
 ### Changed
@@ -762,7 +764,8 @@ The first complete version, kept private: 0.2.0 is the first public one. Needs t
 - No Windows build. Browser games run on one thread. No hardware ray tracing.
 - In Safari the first visit to a large scene can take a minute, while Safari prepares the shaders.
 
-[Unreleased]: https://github.com/spacemandev-git/bones-games-engine/compare/v0.4.0...main
+[Unreleased]: https://github.com/spacemandev-git/bones-games-engine/compare/v0.5.0...main
+[0.5.0]: https://github.com/spacemandev-git/bones-games-engine/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/spacemandev-git/bones-games-engine/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/spacemandev-git/bones-games-engine/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/spacemandev-git/bones-games-engine/compare/v0.2.0...v0.2.1
