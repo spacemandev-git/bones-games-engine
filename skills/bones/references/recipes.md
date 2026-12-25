@@ -29,7 +29,7 @@ tools/bones assets sheet models               # all of a kind in one picture
 ## Models
 
 ```sh
-build/model_demo guide recipes                # the language; topics: recipes shapes changes place materials blobs rig drawing quality example
+build/model_demo guide recipes                # the language; topics: recipes shapes changes place materials blobs rig drawing quality example variants ink
 build/model_demo look stool.txt               # checks it and writes build/look.png: four or more sides
 build/model_demo look stool.txt out.png size=2   # with a parameter changed
 build/model_demo compare stool.txt photo.png  # says where the picture differs, in words
@@ -42,6 +42,7 @@ ring i 3 r=0.13
   leg: cylinder 0.018 from=(0,0,0) to=(-0.03,0.49,0) mat=walnut
 ```
 For an icon, a sprite or a page: `tools/bones model view stool.txt --transparent --out build/stool.png` writes the model alone as RGBA, without ground, backdrop and shadow.
+For a drawn look: `tools/bones model view stool.txt --ink "steps=3 line=3 inner=1.5"`, or `--ink paper` for layers of paper; widths are in pixels of the picture, so give its `--size`. `guide ink` has the rest.
 
 `look` also checks: `sound: closed, facing out, nothing floating`, and lists the triangles of every part in every level of detail and the bytes of its textures. Rims, rings and inlays that break in a coarse level get the mark `keep` on their line. Metres and degrees, +Y up, front is -Z. Read `guide example` before the first model. Work in this order:
 big shapes and proportions, silhouette from every side, second shapes, edges and materials, small detail. Look after each. 31 finished recipes are in `games/model_demo/assets`.

@@ -16,6 +16,7 @@ let report = model.check(k)                 // floating, open, inside-out, z-fig
 let m = k.finish(model.Bake {})             // geo.Model, for any renderer
 let png = model.png(model.turntable(m, 420))
 let cut = model.Scene.new(m, "", 0.0).render(model.View { yaw: 35.0, pitch: 18.0, back: .Clear }, 512, 512)
+let drawn = model.View { yaw: 35.0, ink: .Some(model.Ink { steps: 3, line: 3.0, inner: 1.5 }) }   // ink on flat colour; model.PAPER for paper
 let icon = model.png_clear(cut)             // RGBA, only the model: no ground, backdrop or shadow; also turntable_clear(m, 420)
 let said = model.compare(m, reference, "auto")   // difference from a picture, in words
 let far = model.lods(m, [0.4, 0.15])        // also k.hulls(24), k.single_hull(32) for collision
@@ -24,7 +25,7 @@ let one = model.atlas(m, 1024)              // unique unwrap: one material, its 
 let world = model.pose(m, "walk", t)        // then model.skin_matrices(m, world)
 ```
 
-`model.guide(topic)` teaches the language: recipes shapes changes place materials blobs rig drawing quality example variants.
+`model.guide(topic)` teaches the language: recipes shapes changes place materials blobs rig drawing quality example variants ink.
 One recipe in many versions: `bones model view RECIPE --variants LIST --save SHEET.png` packs a picture of each into one static
 sheet, `export … --save FOLDER` writes a .glb file of each. Variants with the same settings are built once, and the bytes are the
 same with any number of threads.
@@ -50,6 +51,15 @@ Measured on an M-series laptop (10 cores) that was busy with other builds, so th
 | `model` in `games/same`, before and after the work on 0.5 (as wasm on one thread, NVIDIA GB10 (20 arm64 cores, Linux, shared with other work), Node 24, median of five) | 659 → 535 ms |
 | Shade and levels of `site/scene/meadow` in Chromium, start of the game, 1 / 4 threads, least of six | 2.54 → 1.96 s / 1.53 → 0.89 s |
 | Gallery, 628k triangles, 1920×1080 | 3.5 ms GPU for the whole frame on an M4 Max at full clock, 0.8 of it for the shadows of two lamps; CPU 1.1–2.1 ms |
+
+**Ink** (`View.ink`, `guide("ink")`): light in steps, a contour, lines between parts and colours, hatching; widths in pixels of the finished picture.
+Bake with `Bake { flat: true, texture: 0 }`: lit places then have exactly the colours of the recipe. A contour counts as cover, so it stays in cut-outs.
+`.None` is the usual picture to the bit. Processor time for 1000 x 1000 pixels, one run each on a busy PC: chest 5.8 s as usual, 9.0 with ink, 14.6 as
+paper; dragon 6.3, 12.6 and 15.1. Two shades of one colour on one part have no line between them, and what stands behind glass has none
+either. How the same look could come into a running game: [INK_IN_GAMES.md](INK_IN_GAMES.md), a proposal.
+
+**Layers and blocks**: `stack NAME gap=0.01 to=front` lays its lines on each other, `blocks NAME` fuses equal blocks that share a face and drops the
+faces between them (blocks of different `tint` stay apart). Both keep what `check` can find: a sheet that lies over nothing and a block that touches none.
 
 Limits: booleans want closed solids and fall back to a 3D grid (rounded edges) when exact cutting fails. UVs of a plain
 `finish` repeat, so painting details needs `atlas`; it projects along the axes, keeps no texture for skinned or glass
