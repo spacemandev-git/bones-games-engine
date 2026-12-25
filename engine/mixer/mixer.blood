@@ -139,6 +139,8 @@ pub struct Mixer {
     /// Places in `sounds` that belong to `play_once`.
     once: Vec<u64> = []
     slots: Vec<Slot> = []
+    /// No voice sounds in the slots from here on.
+    busy: u64 = 0
     scores: Vec<f32> = []
     past: Vec<f32> = []
     pinnae: Pinnae
@@ -431,6 +433,7 @@ fn Mixer.begin(mut m: Mixer, q: Slot, p: Play) -> Voice {
     // Starting in the middle of a sound needs a moment's fade; starting at its beginning must stay sharp.
     if p.from > 0.0 && p.fade_in <= 0.0 { s.gain = 0.0 }
     m.slots[free] = s
+    m.busy = std.num.max(m.busy, free + 1)
     for k in 0..HISTORY { m.past[free * HISTORY + k] = 0.0 }
     Voice { slot: free.to_u32(), gen: s.gen }
 }
@@ -492,7 +495,7 @@ pub fn Mixer.occlude(mut m: Mixer, f: |math.Vec3, math.Vec3| -> f32 from {}) {
 /// Picks the voices to mix: everything audible, or the best `max_voices` by loudness and priority.
 fn Mixer.arrange(mut m: Mixer) {
     m.scores.clear()
-    for i in 0..SLOTS {
+    for i in 0..m.busy {
         if !m.slots[i].on { continue }
         let s = m.slots[i]
         let ear = std.f32.max(s.now.gl, s.now.gr)
@@ -596,7 +599,17 @@ fn Mixer.choose_rooms(mut m: Mixer, first: bool) {
             for j in 0..m { x[i + j] = from_d[j] }
             pos += step * m.to_i64()
         } else {
-            for j in 0..m {
+            let j: u64 = 0
+            while j + 4 <= m {
+                let p1 = pos + step
+                let p2 = p1 + step + ds
+                let p3 = p2 + step + ds * 2
+                std.simd.f32x4.store_slice(cubic4(d, [pos, p1, p2, p3]), mut x, i + j)
+                pos = p3 + step + ds * 3
+                step += ds * 4
+                j += 4
+            }
+            for j in j..m {
                 let k = (pos >> 32).to_u64()
                 let w = d[k..k + 4]
                 x[i + j] = cubic(w[0], w[1], w[2], w[3], (pos & 0xffffffff).to_f32() * FP)
@@ -681,9 +694,9 @@ fn Mixer.mix_voice(mut m: Mixer, i: u64) {
         if mono && wide { for k in HISTORY..HISTORY + BLOCK { m.xl[k] = (m.xl[k] + m.xr[k]) * 0.5 } }
         let (e0, e1) = (if s.fresh { s.now } else { s.was }, s.now)
         if mono {
-            for k in 0..HISTORY { m.xl[k] = m.past[i * HISTORY + k] }
+            copy(mut m.xl[0..HISTORY], m.past[i * HISTORY..(i + 1) * HISTORY])
             shape(mut s, e0, e1, gain0, gain1, mut m.xl)
-            for k in 0..HISTORY { m.past[i * HISTORY + k] = m.xl[BLOCK + k] }
+            copy(mut m.past[i * HISTORY..(i + 1) * HISTORY], m.xl[BLOCK..BLOCK + HISTORY])
             m.ears[i].aim(m.pinnae, s.now.turn, s.now.up, s.now.folds * m.head.clamp(0.0, 1.0) * m.folds.clamp(0.0, 1.0), e1.al, e1.ar, m.listener.head.clamp(0.05, 0.15), s.fresh)
             m.ears[i].run(e0, e1, m.xl, mut m.nodes[s.bus].l, mut m.nodes[s.bus].r)
             // What the room hears: the same sound without the head.
@@ -785,11 +798,12 @@ fn Mixer.block(mut m: Mixer) {
     }
     m.mixed = 0
     let (l, head, ways) = (m.listener, m.head.clamp(0.0, 1.0), m.corners.ways.len() == SLOTS)
-    for i in 0..SLOTS { if m.slots[i].on && m.slots[i].start < m.now + BLOCK { m.slots[i].listen(if m.others.is_empty() { l } else { m.nearest_ear(i) }, head, if ways { m.corners.ways[i] } else { Way {} }, m.corners.shade) } }
+    while m.busy > 0 && !m.slots[m.busy - 1].on { m.busy -= 1 }
+    for i in 0..m.busy { if m.slots[i].on && m.slots[i].start < m.now + BLOCK { m.slots[i].listen(if m.others.is_empty() { l } else { m.nearest_ear(i) }, head, if ways { m.corners.ways[i] } else { Way {} }, m.corners.shade) } }
     m.arrange()
     if m.room_age % 8 == 0 { m.choose_rooms(false) }
     m.room_age = (m.room_age + 1) % 8
-    for i in 0..SLOTS { if m.slots[i].on { m.mix_voice(i) } }
+    for i in 0..m.busy { if m.slots[i].on { m.mix_voice(i) } }
     for at in 0..m.order.len() { m.mix_bus(m.order[at]) }
     m.now += BLOCK
 }
@@ -844,16 +858,9 @@ fn Mixer.mix_bus(mut m: Mixer, i: u64) {
         return
     }
     let d = (g1 - g0) / BLOCK.to_f32()
-    let (peak, sl, sr, g) = (0.0f32, 0.0f32, 0.0f32, g0)
     let (l, r) = (std.mem.take(mut m.nodes[i].l), std.mem.take(mut m.nodes[i].r))
-    for k in 0..BLOCK {
-        g += d
-        l[k] *= g
-        r[k] *= g
-        peak = std.f32.max(peak, std.f32.max(l[k].abs(), r[k].abs()))
-        sl += l[k] * l[k]
-        sr += r[k] * r[k]
-    }
+    if g0 != 1.0 || d != 0.0 { fade(g0, d, mut l, mut r) }
+    let (peak, sl, sr) = measured(l, r)
     m.nodes[i].level += (((sl + sr) / (BLOCK * 2).to_f32()).sqrt() - m.nodes[i].level) * 0.15
     m.nodes[i].left += ((sl / BLOCK.to_f32()).sqrt() - m.nodes[i].left) * 0.15
     m.nodes[i].right += ((sr / BLOCK.to_f32()).sqrt() - m.nodes[i].right) * 0.15
@@ -876,6 +883,26 @@ fn Mixer.mix_bus(mut m: Mixer, i: u64) {
     }
     m.nodes[i].l = move l
     m.nodes[i].r = move r
+}
+@overflow(wrap) fn fade(from: f32, d: f32, mut l: [f32], mut r: [f32]) {
+    let g = from
+    for k in 0..BLOCK {
+        g += d
+        l[k] *= g
+        r[k] *= g
+    }
+}
+/// The highest sample, and the sums of the squares.
+@overflow(wrap) fn measured(l: [f32], r: [f32]) -> (f32, f32, f32) {
+    let (sl, sr, top) = (0.0f32, 0.0f32, std.simd.f32x4.splat(0.0))
+    for k in 0..BLOCK / 4 {
+        let (a, b) = (std.simd.f32x4.load_slice(l, k * 4), std.simd.f32x4.load_slice(r, k * 4))
+        top = top.max(a.abs()).max(b.abs())
+        let (p, q) = (a * a, b * b)
+        sl = sl + std.simd.f32x4.lane(p, 0) + std.simd.f32x4.lane(p, 1) + std.simd.f32x4.lane(p, 2) + std.simd.f32x4.lane(p, 3)
+        sr = sr + std.simd.f32x4.lane(q, 0) + std.simd.f32x4.lane(q, 1) + std.simd.f32x4.lane(q, 2) + std.simd.f32x4.lane(q, 3)
+    }
+    (std.simd.f32x4.reduce_max(top), sl, sr)
 }
 /// Whether every sample is 0.
 fn silent(x: [f32]) -> bool {
