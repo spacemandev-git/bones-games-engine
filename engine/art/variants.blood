@@ -1,0 +1,158 @@
+namespace art
+
+// A list of variants: one recipe, many pictures or models of it. `bones model` and `bones sprite draw` read it with `--variants FILE`.
+
+/// `key=value` of a variant.
+pub struct Setting {
+    pub key: str
+    /// The value without the quotes around it.
+    pub value: str
+    /// The value as it stands in the file, for readers that tell `"5"` from `5`.
+    pub raw: str
+}
+/// One line of a list of variants.
+pub struct Variant { pub name: str, pub line: u32, pub settings: Vec<Setting> = [] }
+/// The most variants of a list, and the most faults told at once.
+const VARIANTS: u64 = 4096
+const FAULTS: u64 = 12
+
+/// Reads a list of variants, one a line:
+///
+/// ```
+/// # name     what differs from the recipe
+/// ruby-1     gem=#c02040 rank=1
+/// ruby-3     gem=#c02040 rank=3 title="Three of rubies"   # a remark
+/// front      view="0 10" size=(1, 2, 1)
+/// ```
+///
+/// `keys` are the names that may be set: the recipe's parameters, its colours, and what the command knows, such as `view`.
+/// Every line that is wrong is told, with its number and its variant.
+pub fn variants(file: str, bytes: [u8], keys: [str]) -> Vec<Variant> fails { Error } {
+    let t = std.text.from_utf8_slice(bytes) catch { _ => fail no("$file is not text; a list of variants has one a line, such as: ruby-1 gem=red rank=1") }
+    // Some editors begin a file with this mark.
+    if t.starts_with("\u{feff}") { t = t[3..t.len()].clone() }
+    let out: Vec<Variant> = []
+    let wrong: Vec<str> = []
+    // Without capitals, since files whose names differ only in these are the same on many machines.
+    let seen: std.Map<str, u64> = std.Map.new()
+    let n: u32 = 0
+    for raw in t.lines() {
+        n += 1
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        if wrong.len() >= FAULTS { break }
+        if out.len() >= VARIANTS { fail no("$file, line $n: more than $VARIANTS variants; split the list") }
+        let v = variant(file, n, line, keys) catch { e => {
+            wrong.push(e.message.clone())
+            // Its name is taken all the same.
+            let name = std.text.ascii_lower_str(first_word(line))
+            if seen.lookup(name) is .None { seen.insert(name, n.to_u64()) }
+            continue
+        } }
+        let low = std.text.ascii_lower_str(v.name)
+        if seen.lookup(low) is .Some(k) {
+            wrong.push(v.fault(file, "line $k has this name already, and capitals make no difference; give each variant a name of its own").message.clone())
+            continue
+        }
+        seen.insert(low, n.to_u64())
+        out.push(v)
+    }
+    if wrong.len() > 0 { fail Error { message: std.text.join(wrong, "\n") } }
+    if out.len() == 0 { fail no("$file names no variants; write one a line, such as: ruby-1 gem=red rank=1") }
+    out
+}
+/// What is wrong with a variant, with its place in the list.
+pub fn Variant.fault(v: Variant, file: str, why: str) -> Error { no("$file, line ${v.line}, variant ${short(v.name)}: $why") }
+/// The value of a key, without quotes.
+pub fn Variant.get(v: Variant, key: str) -> Option<str> {
+    for s in v.settings { if s.key == key { return .Some(s.value.clone()) } }
+    .None
+}
+/// The settings as one line, as they were written, but for the keys that the recipe does not know.
+pub fn Variant.words(v: Variant, without: [str]) -> str { std.text.join(["${s.key}=${s.raw}" for s in v.settings if !among(s.key, without)], " ") }
+
+fn among(t: str, list: [str]) -> bool {
+    for x in list { if x == t { return true } }
+    false
+}
+fn short(t: str) -> str { if t.len() <= 60 { t.clone() } else { "${t[0..t.floor_char_boundary(56)]}…" } }
+fn blank(c: u8) -> bool { c == ' ' || c == 9 }
+fn first_word(line: str) -> str {
+    let i: u64 = 0
+    while i < line.len() && !blank(line.byte(i)) { i += 1 }
+    line[0..i].clone()
+}
+fn plain(c: u8) -> bool { (c | 32) >= 'a' && (c | 32) <= 'z' || c >= '0' && c <= '9' || c == '_' }
+fn variant(file: str, n: u32, line: str, keys: [str]) -> Variant fails { Error } {
+    let v = Variant { name: first_word(line), line: n }
+    if v.name.contains("=") { fail no("$file, line $n: a variant begins with its name, then its settings, such as: ruby-1 gem=red; here \"${short(v.name)}\" comes first") }
+    // Names become files and names in a sheet.
+    for i in 0..v.name.len() {
+        let c = v.name.byte(i)
+        if !plain(c) && (i == 0 || c != '-' && c != '.') { fail v.fault(file, "a name is made of letters a to z, digits, and - _ . behind the first one") }
+    }
+    if v.name.len() > 100 { fail v.fault(file, "the name is longer than 100 letters") }
+    let i = v.name.len()
+    loop {
+        while i < line.len() && blank(line.byte(i)) { i += 1 }
+        if i >= line.len() { return v }
+        let from = i
+        if line.byte(i) == '#' {
+            let w = first_word(line[i + 1..line.len()])
+            if (w.len() == 3 || w.len() == 6) && colour_digits(w) { fail v.fault(file, "the colour #$w has no key; write for example color=#$w, or a space behind # for a remark") }
+            return v
+        }
+        while i < line.len() && !blank(line.byte(i)) && line.byte(i) != '=' { i += 1 }
+        let key = line[from..i].clone()
+        if key.is_empty() { fail v.fault(file, "write KEY=VALUE without spaces around the =") }
+        if i >= line.len() || line.byte(i) != '=' { fail v.fault(file, "\"${short(key)}\" has no value; write ${short(key)}=VALUE without spaces around the =, and \"…\" around a value with spaces") }
+        if !among(key, keys) { fail v.fault(file, "there is no \"${short(key)}\" to set${close_to(key, keys)}") }
+        if v.get(key).is_some() { fail v.fault(file, "$key is set twice") }
+        let (value, end) = value_at(line, i + 1) catch { e => fail v.fault(file, "$key: ${e.message}") }
+        v.settings.push(Setting { key, value, raw: line[i + 1..end].clone() })
+        i = end
+    }
+}
+fn colour_digits(t: str) -> bool {
+    for i in 0..t.len() { if !(t.byte(i) >= '0' && t.byte(i) <= '9' || (t.byte(i) | 32) >= 'a' && (t.byte(i) | 32) <= 'f') { return false } }
+    true
+}
+/// A value from `from` on, and where it ends: a word, a text in quotes, or a list in brackets, which may have blanks.
+fn value_at(line: str, from: u64) -> (str, u64) fails { Error } {
+    let i = from
+    if i >= line.len() || blank(line.byte(i)) { fail no("a value is missing behind the =; write \"\" for an empty one") }
+    let q = line.byte(i)
+    if q == '"' || q == 39 {
+        i += 1
+        while i < line.len() && line.byte(i) != q { i += 1 }
+        if i >= line.len() { fail no("the text has no closing quote") }
+        if i + 1 < line.len() && !blank(line.byte(i + 1)) { fail no("a space is missing behind the closing quote") }
+        return (line[from + 1..i].clone(), i + 1)
+    }
+    let deep: u64 = 0
+    let quote: u8 = 0
+    while i < line.len() && (deep > 0 || !blank(line.byte(i))) {
+        let c = line.byte(i)
+        if quote != 0 { if c == quote { quote = 0 } } else if deep > 0 && (c == '"' || c == 39) { quote = c } else if c == '(' || c == '[' { deep += 1 } else if c == ')' || c == ']' {
+            if deep == 0 { fail no("a bracket is closed that was not opened") }
+            deep -= 1
+        }
+        i += 1
+    }
+    if deep > 0 { fail no("a bracket has no closing one") }
+    (line[from..i].clone(), i)
+}
+/// The key that was meant, or all there are.
+fn close_to(word: str, keys: [str]) -> str {
+    if keys.len() == 0 { return "; the recipe has no parameters and no colours" }
+    let (best, score) = ("", 3u64)
+    for k in keys {
+        let d = std.text.damerau_levenshtein(word, k, 3) ?? 99
+        if d < score {
+            score = d
+            best = k.clone()
+        }
+    }
+    if !best.is_empty() { return "; did you mean $best?" }
+    "; it can be ${std.text.join(keys[0..std.num.min(keys.len(), 40)].to_vec(), ", ")}${if keys.len() > 40 { " …" } else { "" }}"
+}
