@@ -4,8 +4,8 @@
 - `gfx.Batch.reserve` and `fill`: a number for a model that comes later.
 
 ### Faster
-- `Stage.build` during play no longer stops the game: it makes the model over several frames. Before the first picture, without a window, in films and for tools it makes it at once, as before.
-- A recipe that a scene is given while it is edited stands there sooner: its shape and body at once, its shade in the frames after.
+- `Stage.build` during play no longer stops the game: it makes the model over several frames. In a browser with one thread the longest frame of a game that thinks up swords and creatures falls from 171 to 12 ms. Before the first picture, without a window, in films and for tools it makes it at once, as before.
+- A recipe that a scene is given while it is edited does not wait for its shade any more: its shape and body stand there at once, its shade comes in the frames after.
 
 ### Fixed
 - A blob with small cells could come out too large, with surfaces inside that nobody sees: `mushroom_house` with half its `cell` by 1.5 %. All library recipes and all recipes of the starters keep their shape to the bit at the cells they have.
