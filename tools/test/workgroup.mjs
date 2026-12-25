@@ -3,7 +3,7 @@
 // Rule checked, in program order from each entry point: the first use of a variable is `name… = value` or `atomicStore(&name…`.
 // An atomic's first store may only depend on the local invocation index, on a loop counter that starts from it,
 // or on a name in the size of the variable's own array, which WGSL only allows to be a constant: `if (hit) { atomicStore(&any, 1u); }` clears nothing.
-// It cannot see whether every element is written. `node tools/test/workgroup.mjs` lists what it looked at.
+// It cannot see whether every element is written. It also finds `a || b && c`: browsers refuse a shader that mixes the two without parentheses, and native takes it. `node tools/test/workgroup.mjs` lists what it looked at.
 import { readFileSync } from 'node:fs'; import { execFileSync } from 'node:child_process'; import { fileURLToPath } from 'node:url'; import { join } from 'node:path'
 const plain = s => s.replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, m => m.replace(/[^\n]/g, ' '))
 const close = (s, i, a, b) => { let n = 0; for (; i < s.length; i++) { if (s[i] === a) n++; else if (s[i] === b && --n === 0) return i } return s.length }
@@ -27,6 +27,15 @@ export function scan(text) {
     } }
   return out
 }
+/** Lines of the shaders in one file, `"""…"""` in Blood, where `||` and `&&` meet in one expression. */
+export function mixed(text, whole = false) {
+  const s = plain(text), bad = []; let seen = 0
+  for (const m of whole ? [{ index: 0, 0: s }] : s.matchAll(/"""[\s\S]*?"""/g)) { if (!/\bfn\s+\w+\s*\(/.test(m[0])) continue
+    seen++; let open = ['']
+    for (const t of m[0].matchAll(/\|\||&&|[()[\]{},;]/g)) { const c = t[0], n = open.length - 1
+      if (c === '||' || c === '&&') { if (open[n] && open[n] !== c) bad.push(s.slice(0, m.index + t.index).split('\n').length); open[n] = c } else if (c === '(' || c === '[') open.push(''); else if (c === ')' || c === ']') { if (n) open.pop() } else if (c === ',') open[n] = ''; else open = [''] } }
+  return { seen, bad }
+}
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const check = (want, wgsl) => { const n = scan(wgsl).bad.length; if (n !== want) { console.error(`self-test: ${n} problems, not ${want}, in ${wgsl}`); process.exit(1) } }
   check(1, 'var<workgroup> a: atomic<u32>; @compute @workgroup_size(4) fn m() { atomicAdd(&a, 1u); }')
@@ -41,8 +50,12 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   check(1, 'var<workgroup> a: array<atomic<u32>, 9>; @compute @workgroup_size(4) fn m(@builtin(local_invocation_index) l: u32) { for (var k = l; k < n; k += 4u) { atomicStore(&a[k], 0u); } }')
   check(0, 'var<workgroup> a: array<atomic<u32>, N * 8u>; @compute @workgroup_size(4) fn m(@builtin(local_invocation_index) l: u32) { for (var k = l; k < N * 8u; k += 4u) { atomicStore(&a[k], 0u); } }')
   check(1, 'var<workgroup> a: array<atomic<u32>, N>; @compute @workgroup_size(4) fn m(@builtin(local_invocation_index) l: u32) { for (var k = l; k < M; k += 4u) { atomicStore(&a[k], 0u); } }')
+  const both = (want, wgsl) => { const n = mixed(`"""fn f() -> bool { ${wgsl} }"""`).bad.length; if (n !== want) { console.error(`self-test: ${n} mixed conditions, not ${want}, in ${wgsl}`); process.exit(1) } }
+  both(1, 'if (a == 0.0 || B && c < 3u) { return a; }'); both(1, 'return a && f(b, c) || d;'); both(1, 'g(a || b && c);')
+  both(0, 'if (a == 0.0 || (B && c < 3u)) { return a; }'); both(0, 'g(a || b, b && c); let x = a && b; return x || c;'); both(0, 'if (a || b) { return a && b; }')
   const root = join(fileURLToPath(import.meta.url), '../../..'), files = process.argv.length > 2 ? process.argv.slice(2) : execFileSync('git', ['-C', root, 'ls-files', '-co', '--exclude-standard', '*.blood', '*.wgsl', '*.js', '*.html']).toString().trim().split('\n').map(f => join(root, f))
-  let seen = 0, bad = 0
-  for (const f of files) { const r = scan(readFileSync(f, 'utf8')); seen += r.seen; bad += r.bad.length; if (r.seen) console.log(`${r.seen} in ${f.replace(root, '').replace(/^\//, '')}`); for (const b of r.bad) console.error(`${f}:${b.line}: ${b.entry} reads workgroup memory \`${b.name}\` before writing it; clear it first, then workgroupBarrier()`) }
-  console.log(`${seen} workgroup variables, ${bad} read before they are written`); process.exitCode = bad ? 1 : 0
+  let seen = 0, bad = 0, shaders = 0, loose = 0
+  for (const f of files) { const r = scan(readFileSync(f, 'utf8')); seen += r.seen; bad += r.bad.length; if (r.seen) console.log(`${r.seen} in ${f.replace(root, '').replace(/^\//, '')}`); for (const b of r.bad) console.error(`${f}:${b.line}: ${b.entry} reads workgroup memory \`${b.name}\` before writing it; clear it first, then workgroupBarrier()`)
+    if (/\.(blood|wgsl)$/.test(f)) { const m = mixed(readFileSync(f, 'utf8'), f.endsWith('.wgsl')); shaders += m.seen; loose += m.bad.length; for (const l of m.bad) console.error(`${f}:${l}: \`||\` and \`&&\` in one condition of a shader: browsers want parentheses, a || (b && c)`) } }
+  console.log(`${seen} workgroup variables, ${bad} read before they are written; ${shaders} shader texts, ${loose} conditions that browsers refuse`); process.exitCode = bad || loose ? 1 : 0
 }

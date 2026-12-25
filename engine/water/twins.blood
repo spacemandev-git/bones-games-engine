@@ -1,0 +1,207 @@
+namespace water
+
+// The sea once more for devices without compute shaders (`rhi.caps().compute` is false, as in WebGL2). There only those run in which each invocation
+// writes one texel, the one with its own number; the device draws them as pictures. The same waves, foam and wakes as `waves_wgsl`, `clip_wgsl` and
+// `lens_wgsl` make, but numbers that must not lose a bit lie as bits in textures. Missing is what many invocations write together: spray, the mist of
+// falls, and the note of how high things rise over the water, which only saves work.
+
+/// One pass of a transform of 256 points over a whole picture, after Stockham: each texel gathers four. `a` and `b` hold two complex numbers each.
+const TURNS: str = """
+struct Turn { span: u32, down: u32, way: f32, rest: f32 };  // points that belong together so far, along y or x, direction
+@group(0) @binding(0) var<uniform> go: Turn;
+@group(0) @binding(1) var a: texture_2d<u32>;
+@group(0) @binding(2) var b: texture_2d<u32>;
+fn spot(p: vec2u, q: u32) -> vec2i {
+  let i = select(p.x, p.y, go.down == 1u); let j = (i & 255u) / (go.span * 4u) * go.span + (i & (go.span - 1u)) + q * 64u; let k = (i & 0xffffff00u) + j;
+  return vec2i(select(vec2u(k, p.y), vec2u(p.x, k), go.down == 1u));
+}
+fn swing(p: vec2u, q: u32) -> vec2f { let i = select(p.x, p.y, go.down == 1u) & (go.span * 4u - 1u); let t = go.way * 6.2831853 * f32(i * q) / f32(go.span * 4u); return vec2f(cos(t), sin(t)); }
+fn cmul(v: vec4f, w: vec2f) -> vec4f { return vec4f(v.x * w.x - v.y * w.y, v.x * w.y + v.y * w.x, v.z * w.x - v.w * w.y, v.z * w.y + v.w * w.x); }
+fn sum_a(p: vec2u) -> vec4f { var s = bitcast<vec4f>(textureLoad(a, spot(p, 0u), 0)); for (var q = 1u; q < 4u; q++) { s += cmul(bitcast<vec4f>(textureLoad(a, spot(p, q), 0)), swing(p, q)); } return s; }
+fn sum_b(p: vec2u) -> vec4f { var s = bitcast<vec4f>(textureLoad(b, spot(p, 0u), 0)); for (var q = 1u; q < 4u; q++) { s += cmul(bitcast<vec4f>(textureLoad(b, spot(p, q), 0)), swing(p, q)); } return s; }
+"""
+const TURN_BOTH: str = """
+@group(0) @binding(3) var a_out: texture_storage_2d<rgba32uint, write>;
+@group(0) @binding(4) var b_out: texture_storage_2d<rgba32uint, write>;
+@compute @workgroup_size(16, 16) fn both(@builtin(global_invocation_id) id: vec3u) { let s = bitcast<vec4u>(sum_a(id.xy)); let t = bitcast<vec4u>(sum_b(id.xy)); textureStore(a_out, id.xy, s); textureStore(b_out, id.xy, t); }
+"""
+const TURN_ONE: str = """
+@group(0) @binding(3) var a_out: texture_storage_2d<rgba32uint, write>;
+@compute @workgroup_size(16, 16) fn one(@builtin(global_invocation_id) id: vec3u) { textureStore(a_out, id.xy, bitcast<vec4u>(sum_a(id.xy))); }
+"""
+/// The last pass of the ocean: from the four squares of the picture to the layers that are drawn with. See `columns`.
+const TURN_SEA: str = """
+@group(0) @binding(3) var move_out: texture_storage_2d_array<rgba16float, write>;
+@group(0) @binding(4) var slope_out: texture_storage_2d_array<rgba16float, write>;
+@compute @workgroup_size(8, 8, 4) fn sea(@builtin(global_invocation_id) id: vec3u) {
+  let p = id.xy + vec2u(id.z & 1u, id.z >> 1u) * 256u; let u = sum_a(p); let v = sum_b(p); let s = vec2f(u.w, v.x);
+  textureStore(move_out, id.xy, id.z, vec4f(u.y, u.x, u.z, dot(s, s))); textureStore(slope_out, id.xy, id.z, vec4f(s, v.y, v.z));
+}
+"""
+/// Amplitudes to what is transformed, the four patches in the four squares of one picture. See `rows`.
+const SEA_TWIN: str = """
+@group(0) @binding(1) var h0: texture_2d_array<u32>;
+@group(0) @binding(2) var<storage, read> omega: array<f32>;
+@group(0) @binding(3) var a_out: texture_storage_2d<rgba32uint, write>;
+@group(0) @binding(4) var b_out: texture_storage_2d<rgba32uint, write>;
+@compute @workgroup_size(16, 16) fn pack(@builtin(global_invocation_id) id: vec3u) {
+  let c = (id.x >> 8u) + (id.y >> 8u) * 2u; let i = id.xy & vec2u(255); let l = (vec2f(i) - select(vec2f(0), vec2f(256), i >= vec2u(128))) * TAU / water.side[c];
+  let k = vec2f(l.x * water.cs[c] - l.y * water.sn[c], l.x * water.sn[c] + l.y * water.cs[c]); let ph = TAU * fract(omega[c * 65536u + i.y * 256u + i.x] * water.now.y); let cs = cos(ph); let sn = sin(ph); let q = bitcast<vec4f>(textureLoad(h0, vec2i(i), i32(c), 0));
+  let h = vec2f(q.x * cs + q.y * sn + q.z * cs + q.w * sn, q.y * cs - q.x * sn + q.z * sn - q.w * cs); let ih = vec2f(-h.y, h.x); let u = k * water.swell.w / max(length(k), 1e-6);
+  let dx = ih * u.x; let dz = ih * u.y; let sx = ih * k.x; let sz = ih * k.y; let xx = -h * u.x * k.x; let zz = -h * u.y * k.y;
+  let s = bitcast<vec4u>(vec4f(h.x - dx.y, h.y + dx.x, dz.x - sx.y, dz.y + sx.x)); let t = bitcast<vec4u>(vec4f(sz.x - xx.y, sz.y + xx.x, zz.x, zz.y));
+  textureStore(a_out, id.xy, s); textureStore(b_out, id.xy, t);
+}
+"""
+/// `WAKE` for both patches at once: x and y of a texel belong to the fine one, z and w to the coarse one.
+const WAKE_TWIN: str = """
+@group(0) @binding(1) var state: texture_2d<u32>;  // height, potential
+@group(0) @binding(2) var a_out: texture_storage_2d<rgba32uint, write>;
+@group(0) @binding(3) var b_out: texture_storage_2d<rgba32uint, write>;
+fn stirred(i: vec2u, s0: vec2f, grain: f32) -> vec2f {
+  let c = vec2i(floor(water.wake.xy / grain)) - 128; let g = c + ((vec2i(i) - c) & vec2i(255)); let was = vec2i(floor(water.wake.zw / grain)) - 128; var s = s0; if (any(g < was) || any(g >= was + 256)) { s = vec2f(0); }
+  let p = vec2f(g) * grain; let e = abs(vec2f(g - c) - 128.0) / 128.0; let dt = water.now.w; s *= exp(-dt * (0.04 + 9.0 * smoothstep(0.78, 1.0, max(e.x, e.y))));
+  for (var h = 0u; h < 8u; h++) { let H = water.hulls[h]; if (H.size.x <= 0.0) { continue; } let half = max(H.size.x, grain * 3.0); let beam = max(H.size.y, grain * 1.3); let d = p - H.at.xy; let a = dot(d, H.at.zw) / (half * 1.02); let b = dot(d, vec2f(-H.at.w, H.at.z)) / (beam * 1.15); let wide = exp(-pow(abs(b), 4.0));
+    s.x += dt * clamp(H.size.z, -14.0, 14.0) * H.size.y * H.size.y / beam * 0.62 / half * wide * (exp(-((a - 0.82) * 3.4) * ((a - 0.82) * 3.4)) - exp(-((a + 0.82) * 3.4) * ((a + 0.82) * 3.4))) * 1.6; }
+  for (var h = 0u; h < 16u; h++) { let q = water.splash[h]; if (q.w == 0.0) { continue; } let far = max(q.z, grain * 1.2); let r2 = dot(p - q.xy, p - q.xy) / (far * far); s.x += q.w * (q.z / far) * (q.z / far) * (1.0 - r2) * exp(-r2); }
+  return clamp(s, vec2f(-3.0), vec2f(3.0));
+}
+@compute @workgroup_size(16, 16) fn stir(@builtin(global_invocation_id) id: vec3u) { let s = bitcast<vec4f>(textureLoad(state, vec2i(id.xy), 0)); textureStore(a_out, id.xy, bitcast<vec4u>(vec4f(stirred(id.xy, s.xy, 128.0 / 256.0), stirred(id.xy, s.zw, 512.0 / 256.0)))); }
+fn travel(i: vec2u, z: vec2f, q: vec2f, side: f32) -> vec4f {
+  var h = 0.5 * vec2f(z.x + q.x, z.y - q.y); var f = 0.5 * vec2f(z.y + q.y, q.x - z.x);
+  let k = (vec2f(i) - select(vec2f(0), vec2f(256), i >= vec2u(128))) * TAU / side; let l = length(k); let w = sqrt(9.81 * l); let t = w * water.now.w; let lose = exp(-l * l * 0.012 * water.now.w) / 65536.0;
+  if (l > 0.0) { let a = h * cos(t) + f * (l / w) * sin(t); f = (f * cos(t) - h * (9.81 / w) * sin(t)) * lose; h = a * lose; } else { h = vec2f(0); f = vec2f(0); }
+  let ih = vec2f(-h.y, h.x); return vec4f(h.x - f.y, h.y + f.x, ih.x * k.x - ih.y * k.y, ih.y * k.x + ih.x * k.y);
+}
+@compute @workgroup_size(16, 16) fn roll(@builtin(global_invocation_id) id: vec3u) {
+  let z = bitcast<vec4f>(textureLoad(state, vec2i(id.xy), 0)); let q = bitcast<vec4f>(textureLoad(state, vec2i((vec2u(256) - id.xy) & vec2u(255)), 0));
+  let s = bitcast<vec4u>(travel(id.xy, z.xy, q.xy, 128.0)); let t = bitcast<vec4u>(travel(id.xy, z.zw, q.zw, 512.0)); textureStore(a_out, id.xy, s); textureStore(b_out, id.xy, t);
+}
+"""
+/// The last pass of the wakes: the new state, and the two layers that are drawn with.
+const TURN_WAKE: str = """
+@group(0) @binding(3) var state_out: texture_storage_2d<rgba32uint, write>;
+@group(0) @binding(4) var fine_out: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(5) var wide_out: texture_storage_2d<rgba16float, write>;
+@compute @workgroup_size(16, 16) fn settle(@builtin(global_invocation_id) id: vec3u) {
+  let s = sum_a(id.xy); let t = sum_b(id.xy);
+  textureStore(state_out, id.xy, bitcast<vec4u>(vec4f(s.xy, t.xy))); textureStore(fine_out, id.xy, vec4f(s.x, s.z, s.w, 0)); textureStore(wide_out, id.xy, vec4f(t.x, t.z, t.w, 0));
+}
+"""
+/// `text` with `old` replaced, which has to be there.
+fn swapped(text: str, old: str, new: str) -> str {
+    assert text.contains(old)
+    text.replace(old, new)
+}
+fn spectrum_twin() -> str {
+    let s = swapped(SPECTRUM, "var<storage, read_write> h0: array<vec4f>;", "var h0_out: texture_storage_2d_array<rgba32uint, write>;")
+    swapped(swapped(s, "h0[at] = vec4f(0); return;", "textureStore(h0_out, id.xy, id.z, vec4u(0)); return;"), "h0[at] = vec4f(gauss(i, seed) * 0.5 * dk * sqrt(energy(kw)), gauss(-i, seed) * 0.5 * dk * sqrt(energy(-kw)));", "textureStore(h0_out, id.xy, id.z, bitcast<vec4u>(vec4f(gauss(i, seed) * 0.5 * dk * sqrt(energy(kw)), gauss(-i, seed) * 0.5 * dk * sqrt(energy(-kw)))));")
+}
+/// `CLIP` with the foam of the last frame in a texture of its own, and without the drops it throws.
+fn clip_twin() -> str {
+    let film = "textureStore(film_out, id.xy, l, vec4f(film, b.lip));"
+    let end = "if (dt <= 0.0 || l == 2u) { return; }"
+    assert CLIP.contains(end)
+    let s = "${CLIP.split(end)[0]}}\n"
+    let from = s.find("fn spray(") ?? 0
+    let to = s.find("@compute") ?? 0
+    s = "${s[0..from]}${s[to..s.len()]}"
+    for q in [
+        ("struct Drop { at: vec4f, vel: vec4f };", ""), ("var<storage, read_write> foam: array<u32>;", "var foam_was: texture_2d_array<u32>;"),
+        ("var<storage, read_write> drops: array<Drop>;", "var foam_now: texture_storage_2d_array<r32uint, write>;"), ("@group(0) @binding(9) var<storage, read_write> head: atomic<u32>;", ""),
+        ("unpack2x16float(foam[at])", "unpack2x16float(textureLoad(foam_was, t, i32(l), 0).x)"), (film.clone(), ""), ("foam[at] = pack2x16float(vec2f(fresh, lace));", "textureStore(foam_now, id.xy, l, vec4u(pack2x16float(vec2f(fresh, lace)), 0u, 0u, 0u)); $film"),
+    ] { s = swapped(s, q.0, q.1) }
+    s
+}
+
+@derive(Copy) priv struct Step { pipe: rhi.Pipeline, group: rhi.Group, x: u32, z: u32 = 1 }
+struct Twin {
+    spectrum: Step
+    /// From amplitudes to `moves` and `slopes`, and from hulls and splashes to `wakes`: what is done in turn.
+    sea: Vec<Step>
+    wake: Vec<Step>
+    clip: rhi.Pipeline
+    clip_layout: rhi.Layout
+    clip_groups: [rhi.Group; 2]
+    foam: [rhi.Texture; 2]
+    glass: rhi.Texture
+}
+fn plane(w: u32, layers: u32, format: rhi.Format) -> rhi.Texture needs { rhi.Host } { rhi.texture(rhi.TextureDesc { w, h: w, layers, format, usage: rhi.TEX_BIND | rhi.TEX_STORAGE }) }
+fn turn_layout(outs: [(rhi.Dim, rhi.Format)]) -> rhi.Layout needs { rhi.Host } {
+    let c = rhi.COMPUTE
+    let slots: Vec<rhi.Slot> = [rhi.Slot.uniform(0, c), rhi.Slot.texture_uint(1, c, .D2), rhi.Slot.texture_uint(2, c, .D2)]
+    for i in 0..outs.len() { slots.push(rhi.Slot.image_write(3 + i.to_u32(), c, outs[i].0, outs[i].1)) }
+    rhi.layout(slots)
+}
+fn turn_group(l: rhi.Layout, i: u32, way: f32, from: (rhi.Texture, rhi.Texture), outs: [rhi.View]) -> rhi.Group needs { rhi.Host } {
+    let go = rhi.buffer(16, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+    rhi.write_u32(go, 0, [1u32 << (i % 4 * 2), i / 4, way.to_bits(), 0])
+    let binds: Vec<rhi.Bind> = [rhi.Bind.buffer(0, go), rhi.Bind.texture(1, from.0), rhi.Bind.texture(2, from.1)]
+    for k in 0..outs.len() { binds.push(rhi.Bind.view(3 + k.to_u32(), outs[k])) }
+    rhi.group(l, binds)
+}
+fn Twin.new(uni: rhi.Buffer, omega: rhi.Buffer, moves: rhi.View, slopes: rhi.View, wakes: rhi.Texture) -> Twin needs { rhi.Host } {
+    let c = rhi.COMPUTE
+    let (word, hdr) = (rhi.Format.RGBA32U, gfx.HDR)
+    // The ocean.
+    let h0 = plane(256, 4, word)
+    let spectrum_layout = rhi.layout([rhi.Slot.uniform(0, c), rhi.Slot.image_write(1, c, .D2Array, word)])
+    let pack_layout = rhi.layout([rhi.Slot.uniform(0, c), rhi.Slot.texture_uint(1, c, .D2Array), rhi.Slot.read(2, c), rhi.Slot.image_write(3, c, .D2, word), rhi.Slot.image_write(4, c, .D2, word)])
+    let (both, one, last, settle) = (turn_layout([(.D2, word), (.D2, word)]), turn_layout([(.D2, word)]), turn_layout([(.D2Array, hdr), (.D2Array, hdr)]), turn_layout([(.D2, word), (.D2, hdr), (.D2, hdr)]))
+    let turn_both = rhi.compute(rhi.shader("${TURNS}${TURN_BOTH}"), "both", [both])
+    let p = [(plane(512, 1, word), plane(512, 1, word)) for _i in 0..2]
+    let sea: Vec<Step> = [Step {
+        pipe: rhi.compute(rhi.shader(wgsl([common("0"), SEA_TWIN])), "pack", [pack_layout]), x: 32
+        group: rhi.group(pack_layout, [rhi.Bind.buffer(0, uni), rhi.Bind.texture(1, h0), rhi.Bind.buffer(2, omega), rhi.Bind.texture(3, p[0].0), rhi.Bind.texture(4, p[0].1)])
+    }]
+    for i in 0..7u32 {
+        let (a, b) = (p[(i % 2).to_u64()], p[((i + 1) % 2).to_u64()])
+        sea.push(Step { pipe: turn_both, group: turn_group(both, i, 1.0, a, [b.0.view(), b.1.view()]), x: 32 })
+    }
+    sea.push(Step { pipe: rhi.compute(rhi.shader("${TURNS}${TURN_SEA}"), "sea", [last]), group: turn_group(last, 7, 1.0, p[1], [moves, slopes]), x: 32 })
+    // The wakes.
+    let state = plane(256, 1, word)
+    let w = [(plane(256, 1, word), plane(256, 1, word)) for _i in 0..2]
+    let (stir_layout, roll_layout) = (rhi.layout([rhi.Slot.uniform(0, c), rhi.Slot.texture_uint(1, c, .D2), rhi.Slot.image_write(2, c, .D2, word)]), rhi.layout([rhi.Slot.uniform(0, c), rhi.Slot.texture_uint(1, c, .D2), rhi.Slot.image_write(2, c, .D2, word), rhi.Slot.image_write(3, c, .D2, word)]))
+    let text = rhi.shader(wgsl([common("0"), WAKE_TWIN]))
+    let turn_one = rhi.compute(rhi.shader("${TURNS}${TURN_ONE}"), "one", [one])
+    let wake: Vec<Step> = [Step { pipe: rhi.compute(text, "stir", [stir_layout]), x: 16, group: rhi.group(stir_layout, [rhi.Bind.buffer(0, uni), rhi.Bind.texture(1, state), rhi.Bind.texture(2, w[0].0)]) }]
+    for i in 0..8u32 {
+        let (a, b) = (w[(i % 2).to_u64()], w[((i + 1) % 2).to_u64()])
+        wake.push(Step { pipe: turn_one, group: turn_group(one, i, -1.0, (a.0, a.0), [b.0.view()]), x: 16 })
+    }
+    wake.push(Step { pipe: rhi.compute(text, "roll", [roll_layout]), x: 16, group: rhi.group(roll_layout, [rhi.Bind.buffer(0, uni), rhi.Bind.texture(1, w[0].0), rhi.Bind.texture(2, w[1].0), rhi.Bind.texture(3, w[1].1)]) })
+    for i in 0..7u32 {
+        let (a, b) = (w[((i + 1) % 2).to_u64()], w[(i % 2).to_u64()])
+        wake.push(Step { pipe: turn_both, group: turn_group(both, i, 1.0, a, [b.0.view(), b.1.view()]), x: 16 })
+    }
+    let layers = [rhi.view(wakes, rhi.ViewDesc { dim: .D2, layer, layers: 1 }) for layer in [0u32, 1]]
+    wake.push(Step { pipe: rhi.compute(rhi.shader("${TURNS}${TURN_WAKE}"), "settle", [settle]), x: 16, group: turn_group(settle, 7, 1.0, w[0], [state.view(), layers[0], layers[1]]) })
+    let clip_layout = rhi.layout([
+        rhi.Slot.uniform(0, c), rhi.Slot.read(1, c), rhi.Slot.texture_uint(2, c, .D2Array), rhi.Slot.texture(3, c, .D2Array), rhi.Slot.texture(4, c, .D2Array), rhi.Slot.sampler(5, c),
+        rhi.Slot.image_write(6, c, .D2Array, hdr), rhi.Slot.image_write(7, c, .D2Array, hdr), rhi.Slot.image_write(8, c, .D2Array, rhi.Format.R32U), rhi.Slot.image_write(10, c, .D2Array, hdr),
+    ])
+    Twin {
+        spectrum: Step { pipe: rhi.compute(rhi.shader(wgsl([common("0"), spectrum_twin()])), "main", [spectrum_layout]), group: rhi.group(spectrum_layout, [rhi.Bind.buffer(0, uni), rhi.Bind.texture(1, h0)]), x: 32 }
+        sea, wake, clip_layout
+        clip: rhi.compute(rhi.shader(wgsl([common("0"), SHORE, clip_twin()])), "main", [clip_layout])
+        clip_groups: [rhi.Group {}, rhi.Group {}]
+        foam: [plane(512, 3, rhi.Format.R32U), plane(512, 3, rhi.Format.R32U)]
+        glass: rhi.texture(rhi.TextureDesc { w: 64, h: 36, layers: 3, format: hdr, usage: rhi.TEX_BIND | rhi.TEX_STORAGE | rhi.TEX_COPY_SRC })
+    }
+}
+fn play(mut c: rhi.Cmd, steps: [Step]) {
+    for s in steps {
+        c.pipeline(s.pipe)
+        c.group(0, s.group)
+        c.dispatch(s.x, s.x, s.z)
+    }
+}
+
+/// The shaders of this file with their entry points, for tools that read shaders.
+pub fn shaders() -> Vec<(str, Vec<str>)> {
+    [
+        (wgsl([common("0"), spectrum_twin()]), ["main"]), (wgsl([common("0"), SEA_TWIN]), ["pack"]), ("${TURNS}${TURN_BOTH}", ["both"]), ("${TURNS}${TURN_ONE}", ["one"]), ("${TURNS}${TURN_SEA}", ["sea"]),
+        ("${TURNS}${TURN_WAKE}", ["settle"]), (wgsl([common("0"), WAKE_TWIN]), ["stir", "roll"]), (wgsl([common("0"), SHORE, clip_twin()]), ["main"]),
+    ]
+}

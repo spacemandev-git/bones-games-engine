@@ -1,0 +1,135 @@
+namespace foliage
+
+// `PLANT_CULL` once more on the processor, for devices without compute shaders (`rhi.caps().compute` is false, as in WebGL2). Plants, distances and
+// fading are the same; only what stands behind other things is drawn too, for the depth of the last picture is not at hand here.
+
+/// What the card keeps to itself elsewhere, and the draws as they stand before counting.
+struct Hand { words: Vec<u32> = [], chunks: Vec<u32> = [], kinds: Vec<f32> = [], args: Vec<u32> = [], caps: Vec<u32> = [] }
+/// The draws of one frame: the plants of every bucket one after the other, and the arguments that say which part is whose.
+struct Sorted { slots: Vec<u32>, args: Vec<u32> }
+/// What a sphere is held against.
+struct Sights { planes: Vec<f32>, suns: Vec<math.Mat4>, wide: Vec<(f32, f32)>, sun: math.Vec3, eye: math.Vec3 }
+
+fn Sights.new(f: gfx.Frame) -> Sights {
+    let suns = [f.sun_view(i) for i in 0..gfx.CASCADES]
+    let wide = [(math.Vec3.new(m.x_axis.x, m.y_axis.x, m.z_axis.x).length(), math.Vec3.new(m.x_axis.y, m.y_axis.y, m.z_axis.y).length()) for m in suns]
+    let sun = f.env.sun_dir
+    Sights { planes: view_planes(f.view_proj), suns, wide, sun: if sun.length_sq() > 0.0 { sun.normalize_or_zero() } else { math.Vec3.Y }, eye: f.camera.eye }
+}
+fn Sights.beside(s: Sights, j: u64, c: math.Vec3) -> f32 { s.planes[j * 4] * c.x + s.planes[j * 4 + 1] * c.y + s.planes[j * 4 + 2] * c.z + s.planes[j * 4 + 3] }
+fn Sights.seen(s: Sights, c: math.Vec3, r: f32) -> bool {
+    for j in 0..5u64 { if s.beside(j, c) < -r { return false } }
+    true
+}
+fn Sights.shades(s: Sights, c: math.Vec3, r: f32, i: u64) -> bool {
+    let p = s.suns[i].transform_point3(c)
+    let (x, y) = s.wide[i]
+    p.x.abs() < 1.0 + r * x && p.y.abs() < 1.0 + r * y && p.z < 1.0 + r * x
+}
+fn Sights.falls(s: Sights, c: math.Vec3, r: f32, i: u64) -> bool {
+    let end = c.sub(s.sun.scale((r * 3.0 + 20.0) / std.f32.max(s.sun.y, 0.1)))
+    let turn: f32 = if i > 1 { 0.15 } else { 0.0 }
+    let (a, b) = (r + 2.0 + turn * c.distance(s.eye), r + 2.0 + turn * end.distance(s.eye))
+    for j in 0..5u64 { if s.beside(j, c) < -a && s.beside(j, end) < -b { return false } }
+    true
+}
+/// `fw_hash` of the shaders for whole numbers.
+@overflow(wrap) fn fair(x: u32, y: u32) -> f32 {
+    let h = (x * 0x9E3779B1) ^ (y * 0x85EBCA77)
+    h = (h ^ h >> 15) * 0x2C1B3C6D
+    h = (h ^ h >> 12) * 0x297A2D39
+    ((h ^ h >> 15) >> 8).to_f32() / 16777216.0
+}
+/// Sorts all plants into the draws of the camera and the four shadow maps. `lod` and `px` are those of `PLANT_CULL`.
+fn Hand.sort(h: Hand, s: Sights, lod: f32, px: f32, shade: f32) -> Sorted {
+    let kinds = (h.kinds.len() / 16).to_u32()
+    let args = h.args.clone()
+    let picks: Vec<u64> = []
+    for q in 0..h.chunks.len() / 8 {
+        let at = q * 8
+        let ball = math.Vec3.new(std.f32.from_bits(h.chunks[at]), std.f32.from_bits(h.chunks[at + 1]), std.f32.from_bits(h.chunks[at + 2]))
+        let r = std.f32.from_bits(h.chunks[at + 3])
+        let shown = s.seen(ball, r)
+        let casts: [bool; 4] = [false, false, false, false]
+        let any = shown
+        for i in 0..4u64 {
+            casts[i] = s.shades(ball, r, i) && s.falls(ball, r, i)
+            any = any || casts[i]
+        }
+        if !any { continue }
+        for i in h.chunks[at + 4]..h.chunks[at + 4] + h.chunks[at + 5] { h.pick(s, i, shown, casts, lod, px, shade, kinds, mut args, mut picks) }
+    }
+    // Each bucket gets its own stretch of one list.
+    let next: Vec<u32> = []
+    let sum: u32 = 0
+    for b in 0..args.len() / 5 {
+        next.push(sum)
+        args[b * 5 + 4] = sum
+        sum += args[b * 5 + 1]
+    }
+    let slots: Vec<u32> = Vec.filled(sum.to_u64(), 0u32)
+    for p in picks {
+        let b = p >> 32
+        slots[next[b].to_u64()] = (p & 0xffffffff).to_u32()
+        next[b] += 1
+    }
+    Sorted { slots, args }
+}
+fn Hand.put(h: Hand, mut args: Vec<u32>, mut picks: Vec<u64>, b: u32, e: u32) {
+    let k = b.to_u64()
+    if args[k * 5 + 1] >= h.caps[k] { return }
+    args[k * 5 + 1] += 1
+    picks.push(k << 32 | e.to_u64())
+}
+fn Hand.pick(h: Hand, s: Sights, i: u32, shown: bool, casts: [bool; 4], lod: f32, px: f32, shade: f32, kinds: u32, mut args: Vec<u32>, mut picks: Vec<u64>) {
+    let w = i.to_u64() * 4
+    let word = h.words[w + 3]
+    let scale = (word >> 13 & 255).to_f32() * 0.01
+    if scale == 0.0 { return }
+    let kind = word & 31
+    let k = kind.to_u64() * 16
+    let (wide, half) = (h.kinds[k], h.kinds[k + 1])
+    let c = math.Vec3.new(std.f32.from_bits(h.words[w]), std.f32.from_bits(h.words[w + 1]) + h.kinds[k + 2] * scale, std.f32.from_bits(h.words[w + 2]))
+    let r = (wide * wide + half * half).sqrt() * scale
+    let far = c.distance(s.eye)
+    if far > h.kinds[k + 11] { return }
+    let d = far / (scale * lod)
+    let step = level_of(h.kinds, k, d)
+    if shown && s.seen(c, r) {
+        let ring = 3 + ((std.f32.max(far, 1.0) / 85.0).log2() * 1.3 + 1.0).clamp(0.0, 4.0).to_u32()
+        let big = px * half * 2.0 * scale / far / 5.0
+        let b = kind * DRAWS
+        if step < 3 {
+            let fade = (1.0 - d / h.kinds[k + 8 + step.to_u64()]) * 26.0
+            if fade < 1.0 {
+                let q = std.num.max((fade * 126.0).to_u32(), 1)
+                h.put(mut args, mut picks, b + step, i | q << 24)
+                h.put(mut args, mut picks, b + if step == 2 { ring } else { step + 1 }, i | q + 128 << 24)
+            } else { h.put(mut args, mut picks, b + step, i) }
+        } else if big >= 1.0 || fair(i, 3) < big + 0.0625 { h.put(mut args, mut picks, b + ring, i) }
+    }
+    let small = h.kinds[k + 12] < 3.0
+    let e = d / shade
+    let dark = level_of(h.kinds, k, e)
+    let fade: f32 = if dark < 3 { (1.0 - e / h.kinds[k + 8 + dark.to_u64()]) * 9.0 } else { 1.0 }
+    let q = std.num.max((fade.clamp(0.0, 1.0) * 126.0).to_u32(), 1)
+    for j in 0..4u32 {
+        if !casts[j.to_u64()] || small && j > 1 || !s.shades(c, r, j.to_u64()) || !s.falls(c, r, j.to_u64()) { continue }
+        let b = ((j + 1) * kinds + kind) * DRAWS
+        let now = std.num.min(std.num.max(dark + 1, std.num.min(j + 1, 3)), 3)
+        let next = std.num.min(std.num.max(dark + 2, now), 3)
+        if fade < 1.0 && next != now {
+            h.put(mut args, mut picks, b + now, i | q << 24)
+            h.put(mut args, mut picks, b + next, i | q + 128 << 24)
+        } else { h.put(mut args, mut picks, b + now, i) }
+    }
+}
+/// The level of detail at a distance: 0 to 2 are meshes, 3 is the card.
+fn level_of(kinds: [f32], k: u64, d: f32) -> u32 {
+    for j in 0..3u64 { if d < kinds[k + 8 + j] { return j.to_u32() } }
+    3
+}
+/// `PLANT_DRAW` where a shader cannot say which samples it fills: the share of them goes out as alpha, and the card picks as many.
+fn shared_cover(s: str) -> str {
+    s.replace("struct Kept { @builtin(sample_mask) m: u32 };", "struct Kept { @location(0) c: vec4f };\nfn f_share(m: u32) -> Kept { if (m == 0u) { discard; } return Kept(vec4f(0, 0, 0, f32((m & 1u) + ((m >> 1u) & 1u) + ((m >> 2u) & 1u) + (m >> 3u)) * 0.25)); }").replace("return Kept(f_keep", "return f_share(f_keep")
+}
