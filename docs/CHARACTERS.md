@@ -350,7 +350,7 @@ fn prowl(mut b: cast.Being, prey: math.Vec3) fails { cast.Bad } {
 }
 ```
 
-A new kind of body is one file; [the README of cast](../engine/cast/README.md) names the pieces, and `engine/cast/crawler.blood` is the one to copy.
+A new kind of body is one file; [the README of cast](../engine/cast/README.md) names the pieces, and `engine/figure/crawler.blood` is the one to copy.
 
 ## A model from elsewhere
 

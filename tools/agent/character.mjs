@@ -89,7 +89,7 @@ function page(t) {
   const lost = t.word.find(w => !groups.includes(w[0])); if (lost) throw new Refusal(`no title for the group ${lost[0]} of ${lost[1]}`, 'add it to TITLES in tools/agent/character.mjs')
   return `# The words of a character
 
-Everything a recipe can say. [CHARACTERS.md](CHARACTERS.md) shows how to use it. This page is written by \`node tools/character-words.mjs\` from the tables in \`engine/cast\`.
+Everything a recipe can say. [CHARACTERS.md](CHARACTERS.md) shows how to use it. This page is written by \`node tools/character-words.mjs\` from the tables in \`engine/figure\`.
 
 Numbers show the lowest and highest value that is taken. *colour*: \`#a0522d\`, a plain word below, or a name from the line \`colours\`, each also with \`*0.7\`. *stuff*: skin, linen, wool, leather, steel, hair, horn.
 Lengths are metres on a person of 1.86.
@@ -158,7 +158,7 @@ fn hero(mut b: gfx.Batch) -> cast.Actor needs { rhi.Host } fails { cast.Bad } {
     a.walker.yaw = 3.14159
     a
 }
-pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
+pub fn init() -> Game needs { rhi.Host, plat.Plat } {
     let window = app.App.open("${name}", 1280, 720)
     let frame = gfx.Frame.new()
     let batch = gfx.Batch.new(frame)
@@ -171,7 +171,7 @@ pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
     } }
     Game { app: window, frame, batch, floor, hero: who }
 }
-pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
+pub fn frame(mut g: Game) needs { rhi.Host, plat.Plat } {
     if g.hero.is_empty() || !g.app.begin() { return }
     let i = g.app.input
     if i.button[0] { g.turn -= i.mouse_dx * 0.01 }
@@ -212,15 +212,15 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
     g.app.end()
 }
 pub fn main() -> u8 {
-    provide { rhi.Host, rhi.Plat } {
+    provide { rhi.Host, plat.Plat } {
         let g = init()
         while !g.app.quit { frame(mut g) }
         0
     }
 }
-@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat } { std.hot.box_new(init()) } }
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, plat.Plat } { std.hot.box_new(init()) } }
 @export("bones_frame") pub fn web_frame(h: u64) {
-    provide { rhi.Host, rhi.Plat } {
+    provide { rhi.Host, plat.Plat } {
         let g: Game = std.hot.box_take(h)
         frame(mut g)
         std.hot.box_put(h, move g)
@@ -232,7 +232,7 @@ Package {
     name: "${name}"
     entry: "${name}.main"
     caps: [.Scheduler]
-    deps: [Dep { name: "app" }, Dep { name: "anim", caps: [.Scheduler] }, Dep { name: "cast", caps: [.Scheduler] }, Dep { name: "gfx" }, Dep { name: "geo" }, Dep { name: "rhi", allow_ffi: true }, Dep { name: "math", source: .Blood }]
+    deps: [Dep { name: "app" }, Dep { name: "anim", caps: [.Scheduler] }, Dep { name: "cast", caps: [.Scheduler] }, Dep { name: "gfx" }, Dep { name: "geo" }, Dep { name: "plat", allow_ffi: true }, Dep { name: "rhi", allow_ffi: true }, Dep { name: "math", source: .Blood }]
     ffi: Ffi { symbols: ["bones_start", "bones_frame"] }
 }
 `

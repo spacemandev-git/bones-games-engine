@@ -31,7 +31,7 @@ On Linux, with Clang, LLD and the parts of [docs/LINUX.md](LINUX.md), and Micros
     tools/blood build starter.main --target x86_64-pc-windows-msvc -o build/starter.exe
     tools/pack.sh starter "My first game" windows                                                        # a zip for players
 
-A program started by hand needs `engine/rhi/third_party/sdl3/windows/lib/SDL3.dll` beside it. The zip holds that file, the assets, the
+A program started by hand needs `engine/plat/third_party/sdl3/windows/lib/SDL3.dll` beside it. The zip holds that file, the assets, the
 licences and a README; the program in it opens no console, and has its name and `games/GAME/icon.png` as its icon.
 
 Settings from the environment work as elsewhere; in PowerShell: `$env:BONES_HEADLESS = 1; $env:BONES_FRAMES = 60; $env:BONES_SHOT = 'out.png'; .\starter.exe`.

@@ -1,5 +1,6 @@
 #!/bin/sh
-# tools/fetch-native.sh: fetches pinned wgpu-native and builds pinned SDL3 as static libraries under engine/rhi/third_party.
+# tools/fetch-native.sh: fetches pinned wgpu-native and builds pinned SDL3 as static libraries under third_party of engine/rhi and engine/plat.
+#   A checkout from before 0.5 has SDL3 under engine/rhi: then this only moves it, unless something is missing for the system asked for.
 #   Needs curl, unzip and cmake, and says at once what is missing. Linux also needs a C compiler, ar, xz and the development packages listed in `packages` below; SDL
 #   finds the libraries themselves when a game starts, so a player needs none of them, and one with only X11 or only ALSA is fine.
 #   Linux also gets third_party/sysroot: the C library of Debian 11 (glibc 2.31), which tools/pack.sh links releases against.
@@ -8,7 +9,10 @@ set -eu
 # Git for Windows brings no unzip, but the tar of Windows itself reads zip files.
 command -v unzip >/dev/null || case "$(uname -s)" in MINGW*|MSYS*) unzip() { "$SYSTEMROOT/System32/tar.exe" -xf "$2" -C "$4"; } ;; esac
 sum() { if command -v shasum >/dev/null; then shasum -a 256 -c -; else sha256sum -c -; fi; }
-cd "$(dirname "$0")/../engine/rhi/third_party" 2>/dev/null || { mkdir -p "$(dirname "$0")/../engine/rhi/third_party"; cd "$(dirname "$0")/../engine/rhi/third_party"; }
+cd "$(dirname "$0")/../engine"; mkdir -p rhi/third_party plat/third_party; sdl=$PWD/plat/third_party/sdl3; cd rhi/third_party
+if [ -d sdl3 ] && [ ! -d "$sdl" ]; then mv sdl3 "$sdl"; echo "SDL3 moved to engine/plat/third_party."
+  case "${1:-$(uname -s)}" in windows) d=windows ;; Darwin) d=macos-arm64 ;; *) d=linux ;; esac
+  if [ -d "$sdl/$d" ] && [ -d "wgpu/$d" ]; then echo "Everything is ready; run this again to fetch it all anew."; exit; fi; fi
 packages() { echo "$1" >&2; cat >&2 <<'TEXT'
 Install these development packages and run this again:
   Debian, Ubuntu  sudo apt install clang cmake unzip xz-utils pkg-config libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl-dev libpipewire-0.3-dev libpulse-dev libasound2-dev libudev-dev libdbus-1-dev
@@ -43,13 +47,13 @@ tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 curl -fsSL "https://github.com/gfx-rs/wgpu-native/releases/download/$ver/$a" -o "$tmp/$a"
 echo "$h  $tmp/$a" | sum
 mkdir -p "wgpu/$d" && unzip -qo "$tmp/$a" -d "wgpu/$d" && rm -f "wgpu/$d"/lib/*.dylib "wgpu/$d"/lib/*.so "wgpu/$d"/lib/*.pdb "wgpu/$d/include/webgpu/wgpu_rays.h"
-echo "wgpu-native $ver ready in third_party/wgpu/$d"
+echo "wgpu-native $ver ready in engine/rhi/third_party/wgpu/$d"
 v=3.4.14
 if [ "$d" = windows ]; then
   curl -fsSL "https://github.com/libsdl-org/SDL/releases/download/release-$v/SDL3-devel-$v-VC.zip" -o "$tmp/sdl.zip"
   echo "2fe279e70d426e9c644b625acb3083eb3cfb263a92f2c5718aff18d24a8b6e96  $tmp/sdl.zip" | sum
-  unzip -qo "$tmp/sdl.zip" -d "$tmp"; rm -rf sdl3/windows; mkdir -p sdl3/windows/lib; cp -R "$tmp/SDL3-$v/include" sdl3/windows/; cp "$tmp/SDL3-$v/lib/x64/SDL3.dll" "$tmp/SDL3-$v/lib/x64/SDL3.lib" sdl3/windows/lib/
-  echo "SDL $v ready in third_party/sdl3/windows"; exit
+  unzip -qo "$tmp/sdl.zip" -d "$tmp"; rm -rf "$sdl/windows"; mkdir -p "$sdl/windows/lib"; cp -R "$tmp/SDL3-$v/include" "$sdl/windows/"; cp "$tmp/SDL3-$v/lib/x64/SDL3.dll" "$tmp/SDL3-$v/lib/x64/SDL3.lib" "$sdl/windows/lib/"
+  echo "SDL $v ready in engine/plat/third_party/sdl3/windows"; exit
 fi
 if [ "$d" = linux ]; then
   # Three packages of Debian 11, unpacked and not installed. Files take the place of links, because Blood reads no package with links in it.
@@ -78,7 +82,7 @@ old=; if [ "$d" = linux ]; then
   old="-DCMAKE_C_FLAGS=-D_GNU_SOURCE=1\ -include\ $tmp/old.h -DLIBC_HAS_STRLCPY=0 -DLIBC_HAS_STRLCAT=0 -DLIBC_HAS_WCSLCPY=0 -DLIBC_HAS_WCSLCAT=0"
 fi
 eval "set -- $old"
-cmake -S "$tmp/SDL3-$v" -B "$tmp/b" -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 -DSDL_STATIC=ON -DSDL_SHARED=OFF -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_CAMERA=OFF -DSDL_RENDER=OFF -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_INSTALL_PREFIX="$PWD/sdl3/$d" "$@" > "$tmp/cmake.txt" 2>&1 || { cat "$tmp/cmake.txt" >&2; [ "$d" != linux ] || packages "SDL could not be set up; its reasons are above."; exit 1; }
+cmake -S "$tmp/SDL3-$v" -B "$tmp/b" -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 -DSDL_STATIC=ON -DSDL_SHARED=OFF -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DSDL_CAMERA=OFF -DSDL_RENDER=OFF -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_INSTALL_PREFIX="$sdl/$d" "$@" > "$tmp/cmake.txt" 2>&1 || { cat "$tmp/cmake.txt" >&2; [ "$d" != linux ] || packages "SDL could not be set up; its reasons are above."; exit 1; }
 if [ "$d" = linux ]; then
   # Built for the libxkbcommon that is here, SDL would refuse Wayland wherever it is older than 1.10. So it takes the way it has for 1.0.
   h=$(echo "$tmp"/b/include-config-*/build_config/SDL_build_config.h); sed 's/^\(#define SDL_XKBCOMMON_VERSION_MINOR\) .*/\1 0/' "$h" > "$tmp/h"; cat "$tmp/h" > "$h"
@@ -89,4 +93,4 @@ if [ "$d" = linux ]; then
   case "$video" in *WAYLAND*) ;; *) echo "without Wayland: on a Wayland desktop games run through XWayland" ;; esac
 fi
 cmake --build "$tmp/b" -j "$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)" >/dev/null && cmake --install "$tmp/b" >/dev/null
-echo "SDL $v ready in third_party/sdl3/$d"
+echo "SDL $v ready in engine/plat/third_party/sdl3/$d"

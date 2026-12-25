@@ -216,7 +216,7 @@ tools/bones test my_stars        # ok: 2 tests pass
 Package {
     name: "my_stars"
     entry: "my_stars.main"
-    deps: [Dep { name: "agent" }, Dep { name: "app" }, Dep { name: "gfx" }, Dep { name: "geo" }, Dep { name: "sky" }, Dep { name: "vfx" }, Dep { name: "mixer" }, Dep { name: "ui" }, Dep { name: "rhi", allow_ffi: true }, Dep { name: "math", source: .Blood }]
+    deps: [Dep { name: "agent" }, Dep { name: "app" }, Dep { name: "gfx" }, Dep { name: "geo" }, Dep { name: "sky" }, Dep { name: "vfx" }, Dep { name: "mixer" }, Dep { name: "ui" }, Dep { name: "plat", allow_ffi: true }, Dep { name: "rhi", allow_ffi: true }, Dep { name: "math", source: .Blood }]
     ffi: Ffi { symbols: ["bones_start", "bones_frame"] }
 }
 ```
@@ -264,7 +264,7 @@ fn spiky(n: u32, outer: f32, inner: f32, up: f32, down: f32) -> geo.Mesh {
 fn paint(r: f32, g: f32, b: f32) -> geo.Material { geo.Material { albedo: v3(r, g, b), rough: 0.85 } }
 fn glow(r: f32, g: f32, b: f32) -> geo.Material { geo.Material { albedo: v3(r, g, b).scale(0.1), emissive: v3(r, g, b) } }
 
-pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
+pub fn init() -> Game needs { rhi.Host, plat.Plat } {
     let a = app.App.open("my_stars", 1280, 720)
     let f = gfx.Frame.new()
     let b = gfx.Batch.new(f)
@@ -352,7 +352,7 @@ fn show(mut b: gfx.Batch, r: Rules, look: Look, t: f32, mut lights: Vec<gfx.Ligh
 }
 
 /// Runs the ticks that are due, tells the tools what happened, and draws.
-pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
+pub fn frame(mut g: Game) needs { rhi.Host, plat.Plat } {
     if !g.app.begin() { return }
     if !g.agent.begin(mut g.app) { return }
     if g.app.input.hit(app.KEY_SPACE) { g.dash = true }
@@ -391,16 +391,16 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
 }
 
 pub fn main() -> u8 {
-    provide { rhi.Host, rhi.Plat } {
+    provide { rhi.Host, plat.Plat } {
         let g = init()
         while !g.app.quit { frame(mut g) }
         app.log("gpu ms: opaque ${rhi.timing(1)} late ${rhi.timing(2)} post ${rhi.timing(3)}")
         0
     }
 }
-@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat } { std.hot.box_new(init()) } }
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, plat.Plat } { std.hot.box_new(init()) } }
 @export("bones_frame") pub fn web_frame(h: u64) {
-    provide { rhi.Host, rhi.Plat } {
+    provide { rhi.Host, plat.Plat } {
         let g: Game = std.hot.box_take(h)
         frame(mut g)
         std.hot.box_put(h, move g)
@@ -455,7 +455,7 @@ pub struct Game {
 @derive(Copy) struct Play { star: mixer.Sound, dash: mixer.Sound, won: mixer.Sound, lost: mixer.Sound, spark: vfx.Known, puff: vfx.Known, party: vfx.Known, gloom: vfx.Known }
 
 /// An effect from words. It says which words it did not know: "golden" is one, "gold" is not.
-fn effect(mut fx: vfx.Vfx, words: str) -> vfx.Known needs { rhi.Plat } {
+fn effect(mut fx: vfx.Vfx, words: str) -> vfx.Known needs { plat.Plat } {
     let said = vfx.Effect.describe(words)
     if said.unknown.len() > 0 { app.log("${words}: ${said.report()}") }
     fx.define(said.effect)
@@ -483,7 +483,7 @@ fn hud(mut u: ui.Ui, r: Rules) -> bool {
 **Replace `pub fn init` in `my_stars.blood`**:
 
 ```blood
-pub fn init() -> Game needs { rhi.Host, rhi.Plat } {
+pub fn init() -> Game needs { rhi.Host, plat.Plat } {
     let a = app.App.open("Fallen stars", 1280, 720)
     let f = gfx.Frame.new()
     let s = sky.Sky.new(mut f, sky.SkyDesc {})
@@ -562,7 +562,7 @@ fn Game.tick(mut g: Game) {
 
 ```blood
 /// Runs the ticks that are due, tells the tools what happened, and draws.
-pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat } {
+pub fn frame(mut g: Game) needs { rhi.Host, plat.Plat } {
     if !g.app.begin() { return }
     if !g.agent.begin(mut g.app) { return }
     if g.agent.command("restart") { g.rules.restart() }

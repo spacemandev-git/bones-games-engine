@@ -67,7 +67,7 @@ server's key, so a server that a player visits can use the signature neither els
 world may read them and must not write them. A field called `secret` is never shown by `realm-data`.
 
 ## Next
-- `Visit` in a package of its own. Today `realm` depends on `rhi` for it, so a server links the graphics frameworks on macOS, and a client that uses nothing but `Visit`
+- `Visit` in a package of its own. Today a client that uses nothing but `Visit`
   has to grant the server's whole list of capabilities. The zones' player side has to move with it.
 - A shorter wait after a change of address. Over UDP it is 150 to 250 ms where nothing gets lost: up to a tick each until the player speaks, is
   asked, and has answered. Asking again after 50 ms instead of 200 did not change it. Players who answer at once, not with their next packet,

@@ -55,7 +55,7 @@ Package {
     name: "beacons"
     entry: "beacons.main"
     caps: [.Scheduler]
-    deps: [Dep { name: "agent" }, Dep { name: "app" }, Dep { name: "cast", caps: [.Scheduler] }, Dep { name: "anim", caps: [.Scheduler] }, Dep { name: "foliage", caps: [.Scheduler] }, Dep { name: "gfx" }, Dep { name: "geo" }, Dep { name: "model", caps: [.Scheduler] }, Dep { name: "phys", caps: [.Scheduler] }, Dep { name: "sky" }, Dep { name: "vfx" }, Dep { name: "mixer" }, Dep { name: "ui" }, Dep { name: "par", caps: [.Scheduler] }, Dep { name: "rhi", allow_ffi: true }, Dep { name: "math", source: .Blood }]
+    deps: [Dep { name: "agent" }, Dep { name: "app" }, Dep { name: "cast", caps: [.Scheduler] }, Dep { name: "anim", caps: [.Scheduler] }, Dep { name: "foliage", caps: [.Scheduler] }, Dep { name: "gfx" }, Dep { name: "geo" }, Dep { name: "model", caps: [.Scheduler] }, Dep { name: "phys", caps: [.Scheduler] }, Dep { name: "sky" }, Dep { name: "vfx" }, Dep { name: "mixer" }, Dep { name: "ui" }, Dep { name: "par", caps: [.Scheduler] }, Dep { name: "plat", allow_ffi: true }, Dep { name: "rhi", allow_ffi: true }, Dep { name: "math", source: .Blood }]
     ffi: Ffi { symbols: ["bones_start", "bones_frame"] }
 }
 ```
@@ -117,14 +117,14 @@ const CRATE: str = """
       post: box (0.1,0.8,0.1) at=(0.13,0,0) mat=walnut bevel=0.015
     """
 /// Recipes are text. One that does not compile says why, and a box stands in for it.
-fn made(mut b: gfx.Batch, recipe: str) -> u32 needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+fn made(mut b: gfx.Batch, recipe: str) -> u32 needs { rhi.Host, plat.Plat, std.tasks.Tasks } {
     try { b.add(model.build_text(recipe, "")?.finish(model.Bake {})) } catch { model.Bad { text } => {
         app.log(text)
         b.add_mesh(geo.box(math.Vec3.splat(0.8)), geo.Material {})
     } }
 }
 
-pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+pub fn init() -> Game needs { rhi.Host, plat.Plat, std.tasks.Tasks } {
     let a = app.App.open("Beacons", 1280, 720)
     let f = gfx.Frame.new()
     let s = sky.Sky.new(mut f, sky.SkyDesc { sun_light: v3(9.0, 7.0, 4.8) })
@@ -187,7 +187,7 @@ fn Game.tick(mut g: Game) needs { std.tasks.Tasks } {
     let _ = g.fx.tick()
 }
 
-pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+pub fn frame(mut g: Game) needs { rhi.Host, plat.Plat, std.tasks.Tasks } {
     if !g.app.begin() { return }
     if !g.agent.begin(mut g.app) { return }
     if g.app.input.hit(app.KEY_SPACE) { g.jump = true }
@@ -263,16 +263,16 @@ pub fn frame(mut g: Game) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
 }
 
 pub fn main() -> u8 {
-    provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
+    provide { rhi.Host, plat.Plat, std.tasks.PoolTasks } {
         let g = init()
         while !g.app.quit { frame(mut g) }
         app.log("gpu ms: opaque ${rhi.timing(1)} late ${rhi.timing(2)} post ${rhi.timing(3)}")
         0
     }
 }
-@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, rhi.Plat, par.Web } { std.hot.box_new(init()) } }
+@export("bones_start") pub fn web_start() -> u64 { provide { rhi.Host, plat.Plat, par.Web } { std.hot.box_new(init()) } }
 @export("bones_frame") pub fn web_frame(h: u64) {
-    provide { rhi.Host, rhi.Plat, par.Web } {
+    provide { rhi.Host, plat.Plat, par.Web } {
         let g: Game = std.hot.box_take(h)
         frame(mut g)
         std.hot.box_put(h, move g)

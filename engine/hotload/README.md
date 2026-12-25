@@ -10,7 +10,7 @@ browser's entry points. With a package
 namespace my_game_dev
 
 @export("bones_dev") pub fn dev(what: u32, h: u64) -> u64 {
-    provide { rhi.Host, rhi.Plat, std.tasks.PoolTasks } {
+    provide { rhi.Host, plat.Plat, std.tasks.PoolTasks } {
         if what == 0 { return std.hot.box_new(my_game.init()) }
         let g: my_game.Game = std.hot.box_take(h)
         if what == 1 { my_game.frame(mut g) }
@@ -25,7 +25,7 @@ Its `package.blood` is a small one, native only, since a browser build may not e
 ```blood
 Package {
     name: "my_game_dev"
-    deps: [Dep { name: "my_game", allow_ffi: true, caps: [.Scheduler] }, Dep { name: "logic", allow_ffi: true, caps: [.Scheduler] }, Dep { name: "app" }, Dep { name: "rhi", allow_ffi: true }]
+    deps: [Dep { name: "my_game", allow_ffi: true, caps: [.Scheduler] }, Dep { name: "logic", allow_ffi: true, caps: [.Scheduler] }, Dep { name: "app" }, Dep { name: "plat", allow_ffi: true }, Dep { name: "rhi", allow_ffi: true }]
     caps: [.Scheduler]
     ffi: Ffi { symbols: ["bones_dev"] }
 }

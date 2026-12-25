@@ -5,5 +5,5 @@ cd "$(dirname "$0")/.."; up=$(cd .. && pwd); case $up in */bones-worktrees) ;; *
 mkdir -p "$(dirname "$w")"
 git worktree add -q -b "$1" "$w" "${2:-main}"
 c="cp -R"; [ "$(uname)" = Darwin ] && c="cp -Rc"
-$c engine/rhi/third_party "$w/engine/rhi/third_party"; $c node_modules "$w/node_modules"
+for p in plat rhi; do $c "engine/$p/third_party" "$w/engine/$p/third_party"; done; $c node_modules "$w/node_modules"
 mkdir -p "$w/.blood"; $c .blood/pkgs "$w/.blood/pkgs"; echo "$w"

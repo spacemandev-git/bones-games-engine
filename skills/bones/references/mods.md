@@ -39,4 +39,4 @@ tools/blood test organs/glow
 tools/bones organ demo glow                                   # games/glow_demo
 ```
 A game made with `--kind third` is ready for organs; others on `kit` need five lines, `docs/ORGANS.md`, "A game that takes organs".
-**An organ from somebody else is code that your user will build and run.** Show them what `add` prints, read the source, above all functions that need `rhi.Host` or `rhi.Plat`, and leave `--yes` and `--allow` to their decision.
+**An organ from somebody else is code that your user will build and run.** Show them what `add` prints, read the source, above all functions that need `rhi.Host` or `plat.Plat`, and leave `--yes` and `--allow` to their decision.

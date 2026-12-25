@@ -26,3 +26,5 @@ lost, present. A program without `rhi` has none; its window stays empty, and all
 
 `rhi.Host` keeps a few calls that `platform.c` answers (`say`, fonts, `clip_set`, `typing_at`), for painters such as `ui`, who have only that service.
 
+## Gamepads
+`Plat.gamepad(i, …)` gives six axes and fifteen buttons of pad 0 to 7, in the same order for every make. `pad_info` tells name, maker, family and what the pad can, `pad_raw` its numbers as the device sends them, `pad_map` lays a map over those, `pad_motion` reads its sensors, `pad_rumble` runs four motors, `pad_light` colour and number. `app.Pads` is the comfortable way. A run without a window sees no device unless `BONES_PADS=1`; [docs/CONTROLLERS.md](../../docs/CONTROLLERS.md) says what was tried.

@@ -215,7 +215,7 @@ The skill is [skills/bones](skills/bones/SKILL.md). It works as plain reading fo
 [`games/starter/starter.blood`](games/starter/starter.blood) is one file of 160 lines: someone in a cloak walks a path through a valley and wakes seven stone lanterns. It has three parts.
 
 ```blood
-pub fn init() -> Game needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+pub fn init() -> Game needs { rhi.Host, plat.Plat, std.tasks.Tasks } {
     let window = app.App.open("Bones starter", 1280, 720)
     // Land, sky, trees and grass. `stage.Scene` lists what else you can change: seed, hills, trees, sun, weather.
     let world = stage.Stage.new(stage.Scene { path: [p for p in PATH], hills: 5.0, sun_height: 23.0 })
@@ -275,7 +275,7 @@ Each name links to a README with the API by example, and with measured costs and
 
 ### Animation
 - **[anim](engine/anim/README.md)**: people and animals generated from numbers, walking on real ground without sliding, 30 ready moves, clips from text or glTF, blending, state machines, inverse kinematics. People who are hit stagger, fall and get up.
-- **[cast](engine/cast/README.md)**: finished characters from text recipes: faces that blink, hands with fingers, hair, clothes and gear. They use every move of `anim`.
+- **[cast](engine/cast/README.md)**: finished characters from text recipes: faces that blink, hands with fingers, hair, clothes and gear. They use every move of `anim`. **[figure](engine/figure/README.md)** is all of it that needs no graphics card.
 
 ### Gameplay
 - **[kit](engine/kit/README.md)**: what every small game needs, wired together: window, camera, keys and gamepad, menus, settings, heroes, vehicles, levels from a scene file. A game fits in 200 lines. Up to four players at one screen, and further cameras for monitors, mirrors and maps.
@@ -332,7 +332,7 @@ build/model_demo guide recipes      # teaches the language
 - **[gltf](engine/gltf/README.md)**: reads and writes glTF, OBJ, STL and PLY. **FBX:** versions 6000 to 7700, with skeletons and moves. `tools/bones assets info FILE` says what was left out. Ship .glb: it is smaller and loads faster.
 
 ### Foundation
-- **[app](engine/app/README.md)**: window, main loop and input. **[geo](engine/geo/README.md)**: meshes, materials, ground. **[par](engine/par/README.md)**: work for all cores, in browsers too. **[rhi](engine/rhi/README.md)**: graphics card and platform. **[held](engine/held/README.md)**: what a browser build leaves out because no file of the game names it.
+- **[app](engine/app/README.md)**: window, main loop and input. **[geo](engine/geo/README.md)**: meshes, materials, ground. **[par](engine/par/README.md)**: work for all cores, in browsers too. **[rhi](engine/rhi/README.md)**: graphics card. **[plat](engine/plat/README.md)**: window, files, sound and network of the machine. **[input](engine/input/README.md)**: keys, fingers and pads without a window. **[held](engine/held/README.md)**: what a browser build leaves out because no file of the game names it.
 
 ### Agent tools
 - **[agent](engine/agent/README.md)**: lets a running game be seen, driven and tested from outside.
@@ -428,14 +428,14 @@ The package READMEs name further limits.
 
 ## Packages
 
-66 packages under `engine/`. Most depend only on the foundation ones and take plain data from the others. `stage`, `cast`, `kit` and `theatre` are built from several.
+69 packages under `engine/`. Most depend only on the foundation ones and take plain data from the others. `stage`, `cast`, `kit` and `theatre` are built from several.
 
 | Group | Packages |
 | --- | --- |
-| Foundation | `rhi` graphics card and platform · `app` window, loop, input · `geo` meshes, ground, rays · `par` threads · `gfx` renderer · `held` what a browser build leaves out |
+| Foundation | `rhi` graphics card · `plat` window, input, files, sound, network · `app` main loop · `input` keys, fingers, pads · `geo` meshes, ground, rays · `par` threads · `gfx` renderer · `held` what a browser build leaves out |
 | Look | `sky` `gi` `rays` `mat` `press` `vgeo` `vfx` `wgsl` |
 | World | `globe` `stage` `terrain` `voxel` `foliage` `town` `dungeon` `plans` `floorplan` `city` `water` `scene` |
-| Motion | `phys` `vehicle` `cloth` `ruin` `fluid` `anim` `cast` |
+| Motion | `phys` `vehicle` `cloth` `ruin` `fluid` `anim` `cast` `figure` |
 | Play | `kit` `logic` `nav` `net` `lobby` `rtc` `p256` `ws` `realm` `organ` `graft` `nerve` `wasm` `residents` |
 | Senses | `mixer` `ui` `sprite` `art` `puppet` `letters` `lines` `seq` `theatre` |
 | Making | `model` `asset` `blocks` `gltf` `agent` `hotload` `episode` `bench` `pilot` `tester` |

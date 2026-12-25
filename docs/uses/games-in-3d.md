@@ -58,7 +58,7 @@ Models from other programs go in the same way: copy `hero.glb` with its pictures
 
 **4. Change the rules.** They are in `games/my_game/my_game.blood`, 120 lines. `Game.step` runs 60 times a second and decides everything; `Game.hud` writes on the screen.
 `tools/bones check` says in seconds whether it still compiles, with file, line and reason.
-A function has to name what it uses from outside. To read a setting with `app.env("NAME")` in `Game.step`, for example, write `rhi.Plat` into its `needs`: `needs { rhi.Plat, std.tasks.Tasks }`.
+A function has to name what it uses from outside. To read a setting with `app.env("NAME")` in `Game.step`, for example, write `plat.Plat` into its `needs`: `needs { plat.Plat, std.tasks.Tasks }`.
 
 **5. Let it be tested.** The tester walks to every goal, tries every key and the gamepad, and reports what breaks, with a picture and a way to repeat it.
 ```sh

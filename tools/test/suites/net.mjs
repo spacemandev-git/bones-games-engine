@@ -1,1 +1,1 @@
-export default { run: ['tools/test/net.sh'], of: ['engine/rhi', 'tools/test/net'], reads: [], guess: 1 }
+export default { run: ['tools/test/net.sh'], of: ['engine/plat', 'tools/test/net'], reads: [], guess: 1 }

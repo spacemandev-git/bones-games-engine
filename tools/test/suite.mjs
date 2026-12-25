@@ -11,8 +11,8 @@
 //   judge   (job, text) => what is wrong, or '', where the exit code does not say it
 export const node = (f, ...a) => ['node', '--test', '--test-force-exit', `tools/agent/test/${f}.test.mjs`, ...a]
 /// Not every package under agent_demo: those two test the tools, which only these can break.
-export const played = ['tools/agent', 'engine/agent', 'engine/app', 'engine/rhi', 'games/agent_demo']
+export const played = ['tools/agent', 'engine/agent', 'engine/app', 'engine/input', 'engine/plat', 'engine/rhi', 'games/agent_demo']
 /// What makes a browser build, and what plays a game from outside.
-export const web = ['engine/rhi/', 'wgsl_lab', 'tools/build-web.sh', 'tools/wasm', 'tools/wgsl-wasm.sh', 'tools/web-fonts.mjs', 'tools/web-version.mjs', 'tools/browser.mjs', 'engine/ui/packs/', 'package.json'], bones = [...web, 'tools/agent/', 'tools/bones', '*package.blood']
+export const web = ['engine/plat/', 'engine/rhi/', 'wgsl_lab', 'tools/build-web.sh', 'tools/wasm', 'tools/wgsl-wasm.sh', 'tools/web-fonts.mjs', 'tools/web-version.mjs', 'tools/browser.mjs', 'engine/ui/packs/', 'package.json'], bones = [...web, 'tools/agent/', 'tools/bones', '*package.blood']
 /// The tools for agents search all sources and all texts.
 export const whole = ['*', '!site/', '!CHANGELOG.md', '!changes/', '!README.md', '!.github/']

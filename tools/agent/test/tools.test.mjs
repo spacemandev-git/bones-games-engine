@@ -257,7 +257,7 @@ test('locks exclude, wait and survive a dead holder', async () => {
 
 test('docs answer a symbol with its signature', () => {
   assert.match(search('gfx.Batch.push'), /fn Batch\.push\(mut b: Batch, model: u32, m: math\.Mat4\)/); assert.match(search('Agent.goal'), /walks\s+to the marker/); assert.match(search('gfx.Camera'), /fov: f32 = 0\.9/); assert.match(search('BONES_SCRIPT'), /AGENTS\.md/); assert.equal(search('zzzzqq'), '')
-  assert.equal(signature('g.app.end'), 'fn App.end(mut a: App) needs { rhi.Plat, rhi.Host }')
+  assert.equal(signature('g.app.end'), 'fn App.end(mut a: App) needs { plat.Plat, rhi.Host }')
   const x = items('namespace a\n/// Adds.\n/// Twice.\npub fn T.add(\n    x: u32,\n) -> u32 needs { rhi.Host } { x }\npub const S: str = """\npub fn fake() {}\n"""\n', 'f'); assert.deepEqual(x.map(i => i.name), ['a.T.add', 'a.S']); assert.equal(x[0].doc, 'Adds. Twice.'); assert.match(x[0].sig, /needs \{ rhi\.Host \}$/)
 })
 test('compiler errors shrink to place, reason and fix', () => {

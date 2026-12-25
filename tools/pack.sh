@@ -24,7 +24,7 @@ case "$title" in *[!A-Za-z0-9\ ._-]*) echo "a title may hold letters, digits, sp
 short=; packages=; miss() { short=1; echo "missing: $1" >&2; }; tool() { command -v "$1" >/dev/null || { miss "$1 (package $2)"; packages=1; }; }
 if [ "$(uname -s)" = Darwin ]; then d=macos-arm64; from=brew; node=node; else d=linux; from="apt, dnf or pacman"; node=nodejs; fi
 [ "${3:-}" != windows ] || d=windows
-lib=engine/rhi/third_party; for f in "wgpu/$d" "sdl3/$d" $([ "$d" != linux ] || echo sysroot); do [ -d "$lib/$f" ] || miss "$lib/$f (run tools/fetch-native.sh$([ $d != windows ] || echo " windows"))"; done
+for f in "rhi/third_party/wgpu/$d" "plat/third_party/sdl3/$d" $([ "$d" != linux ] || echo rhi/third_party/sysroot); do [ -d "engine/$f" ] || miss "engine/$f (run tools/fetch-native.sh$([ $d != windows ] || echo " windows"))"; done
 [ "$d" != windows ] || tool clang "clang, 16 or newer"
 [ "$d" != linux ] || { tool clang "clang, 16 or newer"; tool "$(clang -print-prog-name=ld.lld 2>/dev/null || echo ld.lld)" lld; tool readelf binutils; }
 tool "${BONES_WASM_LD:-wasm-ld}" "lld, 23 for browser builds"; tool node "$node, 20.14 or newer"; tool zip zip
@@ -39,7 +39,7 @@ tools/pack-assets.sh "$g" "$out" # the assets and, in $out/licences, those of th
 list() { (cd "$out/assets" && find . -type f ! -name '.*' | sed 's|^\./||' | sort); }
 
 if [ "${3:-}" = windows ]; then
-  sdl=engine/rhi/third_party/sdl3/windows/lib/SDL3.dll; [ -f "$sdl" ] || { echo "a release for Windows needs $sdl: run tools/fetch-native.sh windows" >&2; exit 1; }
+  sdl=engine/plat/third_party/sdl3/windows/lib/SDL3.dll; [ -f "$sdl" ] || { echo "a release for Windows needs $sdl: run tools/fetch-native.sh windows" >&2; exit 1; }
   tools/blood build "$g.main" --target x86_64-pc-windows-msvc -o "$out/$g.exe" >&2
   node tools/pack-windows.mjs "$out/$g.exe" "$sdl" "$out/assets" "$out" "$title" "${ICON:-$src/icon.png}"
   rm -rf "$out/licences" "$out/assets" "$out/assets.txt" "$out/$g.exe"; echo "$out"; exit

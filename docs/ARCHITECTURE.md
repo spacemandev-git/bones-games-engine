@@ -7,12 +7,15 @@ engine/<system>    one folder per system; plain data in, plain data or draw comm
 engine/graft       grafts, the mods of players: read, ordered, run in the box of engine/wasm, written with engine/nerve (GRAFTS.md)
 grafts/*           grafts of this repository; games/GAME_api says what grafts of a game may do
 engine/gfx         frame graph, shared WGSL, Batch mesh renderer
-engine/app         window, main loop, input, assets, capture
+engine/app         main loop, quality, capture
+engine/input       keys, mouse, fingers, gamepads, settings, log; its names begin with `app.`
 engine/geo         meshes, materials, models, skeletons, ground, hits: data everyone exchanges
 engine/par         threads natively, and on the web where the page may share memory (WEB_THREADS.md)
-engine/rhi         typed GPU API over one host ABI
-  native/*.c       ABI over wgpu-native and SDL3
-  web/host.js      the same ABI over WebGPU and the DOM
+engine/plat        window, events, sound output, files, saves, clock, network; the host ABI of the platform
+  native/*.c       this ABI over SDL3 and sockets
+engine/rhi         typed GPU API over the host ABI of the graphics card; uses plat, never the other way
+  native/gpu.c     this ABI over wgpu-native
+  web/host.js      both ABIs over WebGPU and the DOM
   web/webgl.js     a device over WebGL2 for browsers without WebGPU
 engine/wgsl        WGSL to GLSL, for that device
 engine/held        parts that a browser build leaves out when no file of the game names them (PERFORMANCE.md, Size)

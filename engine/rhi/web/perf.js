@@ -24,7 +24,7 @@ export function start({ origin = performance.timeOrigin, early = [], begun = 0 }
   const fresh = at => ({ n: 0, at, ran: 0, pictures: 0, gap: 0, wait: false, zones: [], calls: blank(), gpu: null, passes: {}, spans: null })
   let rec = fresh(now())
 
-  // What the game tells of itself: `mark` in rhi/host.blood. Zones that were left open end with their frame.
+  // What the game tells of itself: `mark` in plat/plat.blood. Zones that were left open end with their frame.
   const mark = (kind, a, b, name) => { if (kind === 1) { const z = { name, at: now(), ms: 0, depth: deep.length }; deep.push(z); rec.zones.push(z) } else if (!kind) { const z = deep.pop(); if (z) z.ms = now() - z.at } else if (kind === 2) quality = { tier: a, scale: round(b) }; else if (kind === 3) SLOTS[a] = name }
   const close = () => {
     enter(state); const [, game, encode, upload, submit, present, host] = spent; spent.fill(0)

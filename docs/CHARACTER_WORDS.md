@@ -1,6 +1,6 @@
 # The words of a character
 
-Everything a recipe can say. [CHARACTERS.md](CHARACTERS.md) shows how to use it. This page is written by `node tools/character-words.mjs` from the tables in `engine/cast`.
+Everything a recipe can say. [CHARACTERS.md](CHARACTERS.md) shows how to use it. This page is written by `node tools/character-words.mjs` from the tables in `engine/figure`.
 
 Numbers show the lowest and highest value that is taken. *colour*: `#a0522d`, a plain word below, or a name from the line `colours`, each also with `*0.7`. *stuff*: skin, linen, wool, leather, steel, hair, horn.
 Lengths are metres on a person of 1.86.

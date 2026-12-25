@@ -114,7 +114,7 @@ static int full_path(const uint8_t *p, size_t n) {
 #endif
   return n && p[0] == '/'; }
 static void path_of(char *o, size_t cap, const char *root, const uint8_t *p, size_t n) { snprintf(o, cap, "%s%.*s", full_path(p, n) ? "" : root, (int)n, p); }
-// A fence for names that stand in files of strangers: see file_fence in host.blood. The web host has the same rules.
+// A fence for names that stand in files of strangers: see file_fence in plat.blood. The web host has the same rules.
 static struct { int on; size_t n; uint8_t *root; } fence;
 void bones_plat_file_fence(const uint8_t *p, size_t n, uint32_t on) { free(fence.root); fence.root = malloc(n + 1); fence.on = on != 0; fence.n = n; if (fence.root) memcpy(fence.root, p, n); }
 // Names of devices on Windows, in any folder and with any ending: `aux`, `Con.txt`. Refused everywhere, so that no game works on one system only.

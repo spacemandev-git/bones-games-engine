@@ -7,7 +7,7 @@ set -eu
 g=${1:-}; case $g in "" | *[!a-z0-9_]*) echo "a game name has small letters, digits and _" >&2; exit 2 ;; esac
 cd "$(dirname "$0")/.."; o=${2:-build/web/$g}; mkdir -p "$o" build/web; t=$o/game.threads.wasm; rm -f "$t"
 BONES_IMPORTS="$PWD/build/web/imports.txt"; export BONES_IMPORTS
-grep -oE '"bones_(gpu|plat)_[a-z0-9_]+"' engine/rhi/host.blood | tr -d '"' | sort > "$BONES_IMPORTS.$$" && mv "$BONES_IMPORTS.$$" "$BONES_IMPORTS"
+grep -ohE '"bones_(gpu|plat)_[a-z0-9_]+"' engine/rhi/host.blood engine/plat/plat.blood | tr -d '"' | sort -u > "$BONES_IMPORTS.$$" && mv "$BONES_IMPORTS.$$" "$BONES_IMPORTS"
 # What no file of the game names stays out; BONES_WITHOUT= (nothing after it) keeps everything.
 : "${BONES_WITHOUT=$(node tools/wasm/held.mjs "$g")}"; export BONES_WITHOUT
 # Blood keeps what it linked and links again only for another linker, not for what that one reads. So each list of parts, and each state of our

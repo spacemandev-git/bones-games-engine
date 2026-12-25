@@ -55,13 +55,13 @@ read it, and names every font that has none.
 
 ```blood
 pub struct Lettering { store: asset.Store, file: asset.Handle, face: Option<u32> = Option.None }
-pub fn lettering() -> Lettering needs { rhi.Plat } {
+pub fn lettering() -> Lettering needs { plat.Plat } {
     let store = asset.Store.new(asset.StoreDesc {})
     let file = store.load("Text.ttf")                   // games/my_game/assets/Text.ttf
     Lettering { store, file }
 }
 /// Once a frame, before any text. True when the font is there: show a loading screen until then, or the built-in font.
-pub fn Lettering.ready(mut l: Lettering, mut u: ui.Ui) -> bool needs { rhi.Plat } {
+pub fn Lettering.ready(mut l: Lettering, mut u: ui.Ui) -> bool needs { plat.Plat } {
     let _ = l.store.tick()
     if l.face.is_none() && l.store.bytes(l.file) is .Some(b) {
         match u.canvas.fonts.add("Text", b.to_vec()) {

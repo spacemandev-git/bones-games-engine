@@ -12,7 +12,7 @@ k.bind("jump", "Jump", app.KEY_SPACE, kit.PAD_A)               // PAD_A is the l
 let words = "${g.k.keys("jump")} jumps"                         // the key, or the sign of the pad in the hand. Before `let u = g.k.ui`, which borrows the kit
 u.scene_text(words, 24.0)
 k.shake("hit", 1.0)                                            // tap hit land shot blast end by themselves; engine heartbeat go on until power 0
-k.pads.light(k.pads.lead, 0xff8800, 1)                         // light bar, number of the player; where `needs { rhi.Plat }` stands, as at `frame`
+k.pads.light(k.pads.lead, 0xff8800, 1)                         // light bar, number of the player; where `needs { plat.Plat }` stands, as at `frame`
 let throttle = k.pad.rt                                        // 0 to 1; or let _ = k.actions.add("gas", "Up RT") once, then k.actions.value("gas")
 k.pads_page()                                                  // once a frame after `begin`: the settings' page for gamepads in browsers too
 kit.KitDesc { stick_points: true, .. }                         // only the mouse plays this game: the left stick moves a pointer, A clicks
@@ -20,7 +20,7 @@ kit.KitDesc { stick_points: true, .. }                         // only the mouse
 
 Without the kit: `let pads = app.Pads.new()`, `pads.read()` once a frame, `pad.take(pads)` for the interface; `ui.Pad.read` does both for the pad used last. For several players `pads.list[i]` holds pad `i`
 (`on`, `info`, `v`: six axes, fifteen buttons, the triggers as buttons), `pads.came` and `pads.gone` say who came and went in this frame, and a pad that comes back finds its number again. `k.mine = .Some(i)` ties the kit to one pad.
-`rhi.Plat.gamepad(i, …)` answers for eight pads as it always did.
+`plat.Plat.gamepad(i, …)` answers for eight pads as it always did.
 
 - **Signs.** `ui.pad_sign(family, ui.PAD_A)` is one letter that `ui` draws in any text: cross on PlayStation's pads, B on Nintendo's, A on Xbox and Steam Deck. `ui.sign_words(text)` writes them out. They are Unicode's private code points U+10F000 to U+10F032.
 - **Yes and no** sit where the family has them: on Nintendo's pads the right button says yes. The player can turn that round.

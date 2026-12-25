@@ -28,7 +28,7 @@ fn take(mut coins: Vec<Coin>, p: math.Vec3) -> bool {                           
     true
 }
 fn say(m: Mood) -> str { match m { .Calm => "calm", .Hunting(id) => "hunting ${id}" } }
-fn speed(name: str) -> f32 needs { rhi.Plat } { (std.num.parse_f64(app.env(name) ?? "") ?? 5.0).to_f32() }
+fn speed(name: str) -> f32 needs { plat.Plat } { (std.num.parse_f64(app.env(name) ?? "") ?? 5.0).to_f32() }
 fn half(xs: [f32]) -> Vec<f32> { [x * 0.5 for x in xs if x > 0.0] }                   // a comprehension copies; for structs without Copy, clone
 fn load(text: str) -> model.Kit needs { std.tasks.Tasks } fails { model.Bad } { model.build_text(text, "")? }   // `?` passes the error on
 ```
@@ -46,7 +46,7 @@ fn load(text: str) -> model.Kit needs { std.tasks.Tasks } fails { model.Bad } { 
 
 ## Services: `needs` and `provide`
 
-A function says what it touches: `needs { rhi.Host }` the GPU, `needs { rhi.Plat }` window, files and sound, `needs { std.tasks.Tasks }` threads.
+A function says what it touches: `needs { rhi.Host }` the GPU, `needs { plat.Plat }` window, files and sound, `needs { std.tasks.Tasks }` threads.
 Callers repeat it. Only `main`, tests and the two `@export` functions `provide` it.
 
 ## Threads

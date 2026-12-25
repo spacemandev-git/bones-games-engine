@@ -1,9 +1,9 @@
 # app
 
-The window, the main loop and the input of a game, over [`rhi`](../rhi/README.md). The same code runs in a window, in a browser, and without either for tests and pictures.
+The window, the main loop and the input of a game, over [`plat`](../plat/README.md). Keys, fingers and pads are in [`input`](../input/README.md), which comes with it. The same code runs in a window, in a browser, and without either for tests and pictures.
 
 ```blood
-pub fn walk_about() needs { rhi.Host, rhi.Plat } {
+pub fn walk_about() needs { rhi.Host, plat.Plat } {
     let a = app.App.open("My game", 1280, 720)
     let x = 0.0f32
     while a.begin() {                                                    // reads input, moves `time` and `dt` on
@@ -32,7 +32,7 @@ A browser has no `while` loop: export `bones_start` and `bones_frame`, as [`star
 
 ```blood
 pub struct Game { app: app.App, frame: gfx.Frame, sky: sky.Sky, quality: app.Quality }   // quality: app.Quality.start()
-fn Game.adapt(mut g: Game) needs { rhi.Host, rhi.Plat } {                                // every frame, after `App.begin`
+fn Game.adapt(mut g: Game) needs { rhi.Host, plat.Plat } {                                // every frame, after `App.begin`
     let _ = g.quality.tick(g.app)                                                        // true when the tier has changed
     g.frame.grade(g.quality.tier, g.quality.scale)                                       // pixels, shadow maps, how a small picture is enlarged
     g.sky.grade(mut g.frame, g.quality.tier, g.quality.scale)                            // clouds and air

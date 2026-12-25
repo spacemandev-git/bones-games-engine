@@ -180,11 +180,11 @@ pub fn Wreck.draw(mut h: Wreck, mut b: gfx.Batch) needs { rhi.Host } {
 Change the text for other buildings (`ruin.help()` lists the words, `ruin.TOWER`, `BRIDGE` and `HALL` are ready), 60000 for the joules of a shot: a hammer has 500, a cannonball 100000.
 
 ## A house of the town that comes down when I blow it up
-Packages: `kit` `math` `phys` `rhi` `ruin` `town`
+Packages: `kit` `math` `phys` `plat` `rhi` `ruin` `town`
 ```blood
 pub struct Street { pub k: kit.Kit, pub world: phys.World, pub houses: kit.Wrecks }
 /// Generated houses in a row, whole until something breaks them.
-pub fn Street.new(kinds: [str], style: str) -> Street needs { rhi.Host, rhi.Plat } fails { ruin.Bad } {
+pub fn Street.new(kinds: [str], style: str) -> Street needs { rhi.Host, plat.Plat } fails { ruin.Bad } {
     let k = kit.Kit.open(kit.KitDesc { title: "Street" })
     let w = phys.World.new()
     let _ = w.add(phys.BodyDesc { shape: w.box(math.Vec3.new(200.0, 1.0, 200.0)), kind: .Static, pos: math.Vec3.new(0.0, -0.5, 0.0) })
@@ -262,11 +262,11 @@ pub fn Marks.leave(m: Marks, mut f: gfx.Frame, at: math.Vec3, normal: math.Vec3,
 Change `life: 20.0` into the decal to let each mark fade after 20 seconds; `f.decals.add` lays one that stays, such as a poster or a puddle.
 
 ## A world of blocks to dig and blow up
-Packages: `kit` `math` `phys` `rhi` `voxel`
+Packages: `kit` `math` `phys` `plat` `rhi` `voxel`
 ```blood
 pub struct Digging { pub k: kit.Kit, pub world: phys.World, pub land: kit.Voxels, pub eye: math.Vec3 }
 /// Land from a sentence, one metre a block. Spans that are too long come down, wood burns, 150 blocks at a time, and lakes run into holes. It loads around `eye`.
-pub fn Digging.new(words: str, seed: u32) -> Digging needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+pub fn Digging.new(words: str, seed: u32) -> Digging needs { rhi.Host, plat.Plat, std.tasks.Tasks } {
     let k = kit.Kit.open(kit.KitDesc { title: "Digging", camera: "first" })
     let recipe = voxel.describe(words, seed).0
     let land = kit.Voxels.new(mut k, kit.VoxelsDesc { map: voxel.MapDesc { recipe: .Some(recipe), burden: 1.0, fires: 150, flow: 40 } })
@@ -285,7 +285,7 @@ pub fn Digging.dig(mut d: Digging, dir: math.Vec3, radius: f32) {
 pub fn Digging.strike(mut d: Digging, dir: math.Vec3) -> str {
     if d.land.strike(mut d.world, d.eye, dir, 5.0, 1.0) is .Some(b) && b.broke { d.land.map.palette.blocks[b.block.to_u64()].name.clone() } else { "" }
 }
-pub fn Digging.draw(mut d: Digging) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+pub fn Digging.draw(mut d: Digging) needs { rhi.Host, plat.Plat, std.tasks.Tasks } {
     d.land.draw(mut d.k, d.world)
     d.land.show(mut d.k)
 }
@@ -464,13 +464,13 @@ pub fn Follow.camera(mut f: Follow, a: app.App, feet: math.Vec3, vel: math.Vec3,
 Change `.Orbit` to .Shoulder, .Chase, .First, .Top, .Iso or .Side, and any field of `RigDesc`; `f.rig.shake.add(0.5)` shakes it, `f.rig.heading()` turns stick input.
 
 ## A gamepad that shakes, turns the camera and shows its own signs
-Packages: `app` `rhi` `ui`
+Packages: `app` `plat` `ui`
 ```blood
 /// What a game of your own keeps for gamepads. A game on `kit` has it all: `k.shake("hit", 1.0)`, `k.keys("jump")`.
 pub struct Hands { pub pads: app.Pads, pub pad: ui.Pad, pub turn: f32 = 0.0, shaker: app.Shaker, look: app.Look = app.Look {} }
 pub fn Hands.new() -> Hands { Hands { pads: app.Pads.new(), pad: ui.Pad.new(), shaker: app.Shaker.new() } }
 /// Once a frame after `App.begin`; then give `pad` to `Ui.begin`. `hit`: how hard you were just hit, 0 to 1. The motors rest while `paused` is true.
-pub fn Hands.step(mut h: Hands, hit: f32, paused: bool, dt: f32) needs { rhi.Plat } {
+pub fn Hands.step(mut h: Hands, hit: f32, paused: bool, dt: f32) needs { plat.Plat } {
     h.pads.read()
     h.pad.take(h.pads)
     if hit > 0.0 { let _ = h.shaker.play("hit", h.pads.lead, hit) }
@@ -606,7 +606,7 @@ pub fn Chat.show(mut c: Chat, mut u: ui.Ui, mut f: logic.Facts) {
 Change the text: `[…]` is a condition, `{…}` what it changes, `-> part` where it goes on; `lines.problem` names a mistake and its line.
 
 ## Two players over the net
-Packages: `app` `math` `net` `rhi`
+Packages: `app` `math` `net` `plat`
 ```blood
 /// The whole match. Both machines run it and only keys travel, so `tick` must use nothing but its own fields and the inputs.
 pub struct Duel { pub at: [math.Vec3; 2] = [math.Vec3 { x: -3.0, y: 0.0, z: 0.0 }, math.Vec3 { x: 3.0, y: 0.0, z: 0.0 }] }
@@ -621,9 +621,9 @@ impl net.Game for Duel {
         }
     }
 }
-pub fn duel_room() -> net.Online needs { rhi.Net, rhi.Plat } { net.Online.open(net.RoomDesc { game: "duel", rollback: net.RollbackDesc { players: 2 } }) }
+pub fn duel_room() -> net.Online needs { plat.Net, plat.Plat } { net.Online.open(net.RoomDesc { game: "duel", rollback: net.RollbackDesc { players: 2 } }) }
 /// Once a frame.
-pub fn Duel.frame(mut d: Duel, mut o: net.Online, i: app.Input) needs { rhi.Net, rhi.Plat } {
+pub fn Duel.frame(mut d: Duel, mut o: net.Online, i: app.Input) needs { plat.Net, plat.Plat } {
     let keys: u64 = 0
     for k in [app.KEY_S, app.KEY_W, app.KEY_D, app.KEY_A] { keys = keys * 2 + (if i.held(k) { 1 } else { 0 }) }
     let dt = o.begin()
@@ -667,11 +667,11 @@ impl realm.World for Town {
 Change `step` and what `put` sends to have more than dots; `mail` gets their words, which go with `s.tell` to those near, never to all. The player's side, once a frame: `v.pump(now)`, `for _ in 0..v.steps() { v.client.drive(mut me, v.uid, keys) }`, `v.flush(now)`, with `v` from `realm.Visit.open`; draw the others where `v.client.sample(id)` says. The server is a package of its own, as `games/realm_demo`. [engine/realm](../engine/realm/README.md) says the rest.
 
 ## A figure from an FBX file that moves and holds things
-Packages: `anim` `app` `asset` `geo` `gfx` `gltf` `math` `rhi`
+Packages: `anim` `app` `asset` `geo` `gfx` `gltf` `math` `plat` `rhi`
 ```blood
 pub struct Figure { name: str, file: asset.Handle, tried: bool = false, pub moves: Vec<anim.Anim> = [], pub rig: anim.Rig = anim.Rig {}, id: u32 = 0, m: geo.Model = geo.Model { name: "" }, pose: Vec<anim.Xf> = [], world: Vec<anim.Xf> = [] }
 /// Every frame, until it is true. `files` is an `asset.Store`, `name` "hero.fbx" and `file` `files.load(name)`, with `kit` `files.load(k.path(name))`. `files.tick()` belongs right after `k.begin()`, before any `return`.
-pub fn Figure.ready(mut f: Figure, files: asset.Store, mut b: gfx.Batch) -> bool needs { rhi.Host, rhi.Plat } {
+pub fn Figure.ready(mut f: Figure, files: asset.Store, mut b: gfx.Batch) -> bool needs { rhi.Host, plat.Plat } {
     if f.tried || files.model(f.file) is .None { return f.pose.len() > 0 }
     f.tried = true
     if files.model(f.file) is .Some(m) { f.m = m.to_owned() }
@@ -698,17 +698,17 @@ pub fn Figure.hold(f: Figure, bone: str, place: math.Mat4) -> math.Mat4 { if f.r
 Change `which`: `moves[i].name` is what the take is called in the file. A figure that is white or missing says why in the log, and in `tools/bones screenshot`. In `package.blood`, `anim` needs `Dep { name: "anim", caps: [.Scheduler] }` and `rhi` needs `allow_ffi: true`; for the others the name is enough. A thing held lies along the bone; turn it with one more matrix behind `hold`. For a hero who walks by himself, looks round and holds things, `bones character adopt hero.fbx` is the better way: see [characters](CHARACTERS.md). A file of moves alone has no figure to load here.
 
 ## Two to four players at one screen
-Packages: `geo` `kit` `math` `rhi` `seq`
+Packages: `geo` `kit` `math` `plat` `rhi` `seq`
 ```blood
 pub struct Tag { pub k: kit.Kit, pub at: Vec<math.Vec3>, body: u32 }
-pub fn Tag.open() -> Tag needs { rhi.Host, rhi.Plat } {
+pub fn Tag.open() -> Tag needs { rhi.Host, plat.Plat } {
     let k = kit.Kit.open(kit.KitDesc { title: "Tag", players: 4, camera: "orbit distance 6" })
     k.ready()
     let body = k.batch.add_mesh(geo.box(math.Vec3.new(0.4, 0.9, 0.4)), geo.Material {})
     Tag { k, at: [math.Vec3.new(p.to_f32() * 2.0, 0.9, 0.0) for p in 0..4], body }
 }
 /// Every frame. After `turn_to` the kit's `move_world`, `actions`, `follow` and `rumble` are that player's.
-pub fn Tag.frame(mut g: Tag) needs { rhi.Host, rhi.Plat } {
+pub fn Tag.frame(mut g: Tag) needs { rhi.Host, plat.Plat } {
     if !g.k.begin() { return }
     while g.k.tick() { for p in g.k.players() {
         g.k.turn_to(p)
@@ -801,17 +801,17 @@ pub fn health_bar(mut u: ui.Ui, hp: logic.Health) {
 Change `anchor` for the corner and 260 for the width; `logic.Health { max: 50.0, regen: 2.0, armour: 0.3 }` heals by itself and softens hits.
 
 ## A pause menu
-Packages: `app` `rhi` `ui`
+Packages: `app` `plat` `ui`
 ```blood
 @derive(Copy, Eq) pub enum Asked { Nothing, Restart, Quit }
 /// Once, after `Ui.new`: the words on the ready screens. Your own go behind them in the same form.
-pub fn ready_words(mut u: ui.Ui) needs { rhi.Plat } { match ui.Strings.parse(ui.WORDS_EN) {
+pub fn ready_words(mut u: ui.Ui) needs { plat.Plat } { match ui.Strings.parse(ui.WORDS_EN) {
     .Ok(w) => { u.strings = w }
     .Err(why) => app.log(why)
 } }
 /// Between `Ui.begin` and `Ui.finish`, with a `ui.Pause` that your game keeps. While its `on` is true, run no ticks.
 /// It opens at Escape, at Start on a gamepad, from a button on touch screens, and when the player goes to another window.
-pub fn pause_menu(mut p: ui.Pause, mut u: ui.Ui) -> Asked needs { rhi.Plat } {
+pub fn pause_menu(mut p: ui.Pause, mut u: ui.Ui) -> Asked needs { plat.Plat } {
     match p.step(mut u, ["Restart", "Quit"]) {
         .None => .Nothing
         .Some(n) => if n == 0 { .Restart } else { .Quit }
@@ -821,7 +821,7 @@ pub fn pause_menu(mut p: ui.Pause, mut u: ui.Ui) -> Asked needs { rhi.Plat } {
 Change the look with `u.set_look(ui.themes()[1], ui.Access {})`; build a menu of your own from `u.dialog(…)`, `u.button("Resume")` and `u.close()`.
 
 ## Save the game
-Packages: `app` `logic` `math` `rhi`
+Packages: `app` `logic` `math` `plat`
 ```blood
 /// Everything worth keeping. The derive writes and reads it; fields you add later start at their default in old saves.
 @derive(logic.State) pub struct Progress {
@@ -831,9 +831,9 @@ Packages: `app` `logic` `math` `rhi`
     pub bag: Vec<str> = []
 }
 /// "" when it was written, otherwise what went wrong: show it to the player.
-pub fn Progress.keep(p: Progress) -> str needs { rhi.Plat } { logic.save("slot1", p, 1) }
+pub fn Progress.keep(p: Progress) -> str needs { plat.Plat } { logic.save("slot1", p, 1) }
 /// The saved game, or a new one when there is none.
-pub fn Progress.resume() -> Progress needs { rhi.Plat } {
+pub fn Progress.resume() -> Progress needs { plat.Plat } {
     let p = Progress {}
     let got = logic.load("slot1", mut p)
     if got.problem != "" { app.log("starting anew: ${got.problem}") }
@@ -934,7 +934,7 @@ pub fn Line.hit(l: Line, x: f32) -> u64 {
 Change `"Arab", true` into `"Deva", false` for Hindi, and give a font that has its letters; multiply by the size of the text for metres or pixels.
 
 ## A menu in several languages, from right to left too
-Packages: `app` `rhi` `ui`
+Packages: `app` `plat` `ui`
 ```blood
 const GREETING: str = """
 [en]
@@ -948,7 +948,7 @@ hello = {who}さん、こんばんは！
 fish = 魚{n}匹
 """
 /// Once, after `Ui.new`: the words, in the language of the player's system or browser. With `kit`, `k.texts(GREETING)` does this.
-pub fn learn(mut u: ui.Ui) needs { rhi.Plat } { match ui.Strings.parse(GREETING) {
+pub fn learn(mut u: ui.Ui) needs { plat.Plat } { match ui.Strings.parse(GREETING) {
     .Ok(w) => { u.strings = w; let _ = u.strings.choose(app.languages()) }
     .Err(why) => app.log(why)
 } }
@@ -965,7 +965,7 @@ pub fn greet(mut u: ui.Ui, who: str, fish: i64) {
 Change `GREETING` for your own words; `ui.check_languages` in a test names every letter without a font and every text that is too long.
 
 ## A hero and a level from your own files
-Packages: `app` `art` `rhi` `sprite`
+Packages: `app` `art` `plat` `rhi` `sprite`
 ```blood
 pub struct Walk { files: art.Shelf, map: u64, look: u64, pub me: sprite.Walker, pub show: sprite.Actor, batch: sprite.Batch, eye: sprite.Camera = sprite.Camera { min_h: 176.0 }, seconds: f32 = 0.0 }
 pub fn Walk.new(folder: str) -> Walk {
@@ -973,7 +973,7 @@ pub fn Walk.new(folder: str) -> Walk {
     Walk { map: f.map("${folder}village.tmx"), look: f.look("${folder}hero.aseprite"), files: f, me: sprite.Walker { x: 420.0, y: 150.0, w: 12.0, h: 34.0 }, show: sprite.Actor.new("idle"), batch: sprite.Batch.new() }
 }
 /// Every tick. Gives the events on the frames, such as "step", for sounds. A file that is saved while the game runs is read again.
-pub fn Walk.tick(mut w: Walk, i: app.Input) -> Vec<str> needs { rhi.Plat } {
+pub fn Walk.tick(mut w: Walk, i: app.Input) -> Vec<str> needs { plat.Plat } {
     if !w.files.tick(mut w.batch.sheet) { return [] }
     let x = i.axis(app.KEY_A, app.KEY_D)
     w.me.step(w.files.maps[w.map].rules, [], sprite.Feel {}, sprite.Wish { move_x: x, jump: i.hit(app.KEY_SPACE), hold: i.held(app.KEY_SPACE) }, 1.0 / 60.0)

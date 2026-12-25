@@ -26,7 +26,7 @@ Always use `tools/blood`, not `blood`: it caps how many compilers run at once on
 | Build for the browser | `tools/build-web.sh GAME` |
 | Browser picture; fails on any GPU error | `node tools/web-shot.mjs GAME build/out.png [frames] [query]` |
 | The same in Safari's engine, on a Mac: a web build or a whole site; `--cold` as on a first visit | `swift tools/test/safari.swift build/web/GAME` |
-| Tests of the C and JavaScript hosts under `rhi` | `tools/test-host.sh` and `node tools/test-web-host.mjs` |
+| Tests of the C and JavaScript hosts under `rhi` and `plat` | `tools/test-host.sh` and `node tools/test-web-host.mjs` |
 | Threads in browsers: the same bits, and every way back to one thread | `tools/test.sh threads` |
 | Thousands of players, honest and hostile, against a world server | `tools/test/realm.sh short`, `foes` or `long`; [tools/swarm](tools/swarm/README.md) |
 | Long runs, bad treatment, sanitizers | `tools/soak.sh` (a minute), or `long`, `abuse`, `web`, `asan`, each with games to pick |
@@ -42,7 +42,7 @@ Always use `tools/blood`, not `blood`: it caps how many compilers run at once on
 
 `tools/test.sh` keeps what passed, for all checkouts of a machine (`~/.cache/bones/tests`), and does not run it again until a file, a tool or a setting it depends on changes; the last line says how much that was and since when.
 The times above are from a Linux machine with 20 cores with others at work, load 35 to 70; of the 7 minutes the tests took half a one, the rest `docs` and `size`. A failure is never kept. After a merge, test the merged result once: only what neither side has tested with the same content runs. From a machine of another kind only tests count that reach no file, clock or driver.
-"Too slow" is not "wrong": what only measures time is tried once more, alone, and the last line names it. When another package changes, only a sample of `cast`'s characters and clothes runs; `cast` by name, `all` and `--fresh` run every one.
+"Too slow" is not "wrong": what only measures time is tried once more, alone, and the last line names it. When another package changes, only a sample of `cast`'s characters and clothes runs; `figure` by name, `all` and `--fresh` run every one.
 At most two full runs at a time on one machine; a third goes to another machine or waits.
 A new suite is a file in `tools/test/suites` (its fields: `tools/test/suite.mjs`); `node tools/test/audit.mjs NAME` (Linux, `strace`) finds files that it reads and does not name.
 
@@ -60,7 +60,7 @@ Each has a guide in `docs/uses` that goes from nothing to a result.
 ## Rules
 - **Few packages in `games/`**: every one is carried along by each change of the engine or the compiler. An example goes into the README of its package or into `docs/RECIPES.md`. A new package
   needs a reason: a kit that `tools/bones new` copies, one of the five demos of the site, a tool, or a test that no other package can hold. Older demos are in the tag `v0.4.0`; take them from there, do not bring them back.
-- Own your folders (`engine/NAME`, `games/NAME`). Touch shared packages (`rhi`, `app`, `gfx`, `geo`, `par`, `tools`) only for a bug or a small missing
+- Own your folders (`engine/NAME`, `games/NAME`). Touch shared packages (`plat`, `rhi`, `app`, `input`, `gfx`, `geo`, `par`, `tools`) only for a bug or a small missing
   piece you need: keep it additive, in its own commit, and say so in your report. Never change a public name others use.
 - Engine packages depend on foundation packages only; games combine them. An engine package that needs another system takes plain data or a function: `|x, z| -> f32` for ground, `geo.Hit` for casts, `geo.Heights`, `geo.Mesh`, `geo.Model`.
 - Organs (`organs/NAME`) are modules that extend the engine, for games of others: one `impl organ.Organ`, pure, with `caps` as small as can be. Something every game needs belongs in `engine/`, something a game may want in `organs/`.
@@ -81,7 +81,7 @@ Each has a guide in `docs/uses` that goes from nothing to a result.
 1. `tools/test.sh --changed` passes; `lint` shows nothing new from your files.
 2. The demo renders natively **and** in the browser with `"gpuErrors":0`.
 3. You opened both pictures, looked critically, and fixed what was ugly or wrong. Several rounds. A picture that merely renders is not finished.
-4. Measured: GPU time by timer slot, CPU time by `std.perf.now_ns` (always 0 in a browser: there use `rhi.Plat.now_ms()`). Goals at 1080p on an M4: 16 ms for a whole game, so each system must stay small. Numbers go in the README.
+4. Measured: GPU time by timer slot, CPU time by `std.perf.now_ns` (always 0 in a browser: there use `plat.Plat.now_ms()`). Goals at 1080p on an M4: 16 ms for a whole game, so each system must stay small. Numbers go in the README.
 5. `engine/NAME/README.md`: what it does, the API by example, numbers, limits. One screen.
 6. A file of your own in `changes/`, such as `changes/quick-shadows.md`, has an entry for whatever a game maker will notice: a feature, a repair, more speed, a changed name and what to do about it.
    One line each, `- …`, below `### Added`, `### Changed`, `### Removed`, `### Faster` or `### Fixed`, in the same commit as the change ([how](changes/README.md)); `node tools/release.mjs check` reads it.
@@ -96,16 +96,17 @@ A new Blood compiler version is a `patch`, with a line under Fixed, when games n
 
 ## Blood, learned the hard way
 - One broken package blocks `check` for the whole workspace. Keep yours compiling. `tools/blood check GAME.main` looks only at what that `main` reaches: functions nobody calls yet stay unchecked, so the whole `check` is the one that counts.
-- Packages: `Dep { name: "geo" }`; first-party libraries: `Dep { name: "math", source: .Blood }`; `rhi` always as `Dep { name: "rhi", allow_ffi: true }`.
+- Packages: `Dep { name: "geo" }`; first-party libraries: `Dep { name: "math", source: .Blood }`; `rhi` and `plat` always with `allow_ffi: true`.
   Threads: `Dep { name: "par", caps: [.Scheduler] }` plus `caps: [.Scheduler]`. New libraries need `tools/blood pkg lock`.
 - Games need `ffi: Ffi { symbols: ["bones_start", "bones_frame"] }`.
-- A function that uses a service says `needs { rhi.Host }` (GPU) or `needs { rhi.Plat }` (window, files, audio). Only `main`, tests and `@export` functions may `provide`.
+- A function that uses a service says `needs { rhi.Host }` (GPU) or `needs { plat.Plat }` (window, files, audio). Only `main`, tests and `@export` functions may `provide`.
+- A package that draws nothing names neither `rhi` nor `gfx`, nor what uses them: every change to the graphics would run its tests. `plat` has files, sound and network; `input` and `figure` are `app` and `cast` without a graphics card, under the same names.
 - Tests that use the GPU are refused in engine packages. Put them in a test package like `games/gputest` (`ffi: Ffi { symbols: [] }`).
 - Threads: `par.chunks(mut items, chunk, f) needs { std.tasks.Tasks }`. Native `main` and tests provide `std.tasks.PoolTasks`; `bones_start` and `bones_frame` provide `par.Web`. Browsers use up to four threads where the page may share memory, else one (`docs/WEB_THREADS.md`); `tools/dev.sh` uses one without a `GAME_dev` package.
 - `region` is a keyword. A test title and a function may not share a name. `///` must touch the item below it.
 - Closures are parameters only: they cannot be stored in variables or fields. A closure parameter that you hand on to `par.chunks` or `std.tasks` needs an effect row: `f: |u64, mut [f32]| -> () from {}`.
 - No operator overloading: `a.add(b)`, `v.scale(s)`. No `.R32F` shorthand for struct constants (`rhi.Format.R32F`); enum variants do have it (`.Alpha`).
-- Floats are `f32` in game code: `1.0f32` when inference needs help. `std.f32.from_bits`, `x.to_bits()`; use `rhi.i32_bits` for `i32`.
+- Floats are `f32` in game code: `1.0f32` when inference needs help. `std.f32.from_bits`, `x.to_bits()`; `std.i32.cast_unsigned(x)` for `i32`.
 - A method that takes `mut` is called as `x.f()`; a free function needs `f(mut x)`. A fresh `Vec` cannot be passed as `mut [T]`: bind it first.
 - Integer overflow traps. Hashes and random numbers need `@overflow(wrap)` on the function.
 - `push` on a `Vec` costs about as much as writing by index (20,000 items of 16 bytes: 0.68 and 0.66 ns each natively on x86-64, 0.9 and 0.8 in wasm). Structs of arrays beat arrays of structs for thousands of items.

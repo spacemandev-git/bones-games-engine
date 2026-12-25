@@ -1,5 +1,5 @@
-// Drives engine/rhi/native/net.c against a rude WebSocket server and UDP peers, all on this machine. Run with tools/test/net.sh.
-#include "../../engine/rhi/native/net.c"
+// Drives engine/plat/native/net.c against a rude WebSocket server and UDP peers, all on this machine. Run with tools/test/net.sh.
+#include "../../engine/plat/native/net.c"
 #include <assert.h>
 #include <signal.h>
 #include <time.h>

@@ -7,7 +7,7 @@ package's own `engine/NAME/README.md` has the rest, with measured costs and limi
 
 | Package | Line |
 | --- | --- |
-| `rhi` | `Dep { name: "rhi", allow_ffi: true }` |
+| `rhi`, `plat` | `Dep { name: "rhi", allow_ffi: true }, Dep { name: "plat", allow_ffi: true }` |
 | `math` | `Dep { name: "math", source: .Blood }` |
 | threaded: `phys ruin nav anim cast model terrain vgeo par` | `Dep { name: "phys", caps: [.Scheduler] }` |
 | threaded and with own GPU code: `foliage cloth logic stage` | `Dep { name: "foliage", caps: [.Scheduler], allow_ffi: true }` |
@@ -25,7 +25,7 @@ A threaded package also needs `caps: [.Scheduler]` in your `Package`, `Dep { nam
 ### kit: window, camera, input, menus, heroes and levels in one
 `tools/bones new NAME --kind KIND` copies a game built on it; read that one rather than starting here. Its world is a scene file. `Dep { name: "kit", caps: [.Scheduler] }`.
 ```blood
-fn open_mill() -> kit.Kit needs { rhi.Host, rhi.Plat } {
+fn open_mill() -> kit.Kit needs { rhi.Host, plat.Plat } {
     let k = kit.Kit.open(kit.KitDesc { title: "Mill", assets: "games/mill/assets", camera: "orbit distance 5" })
     k.bind("jump", "Jump", app.KEY_SPACE, kit.PAD_A)     // moving and looking are there already
     k.ready()
@@ -108,7 +108,7 @@ fn boom(mut fx: vfx.Vfx, boom: vfx.Known, at: math.Vec3) { let _ = fx.play(boom,
 
 ### stage: a finished valley, and a hero to walk in it
 ```blood
-fn valley(window: app.App) -> (stage.Stage, stage.Hero) needs { rhi.Host, rhi.Plat, std.tasks.Tasks } {
+fn valley(window: app.App) -> (stage.Stage, stage.Hero) needs { rhi.Host, plat.Plat, std.tasks.Tasks } {
     let world = stage.Stage.new(stage.Scene { path: [(0.0, 60.0), (4.0, 0.0), (-6.0, -80.0)], hills: 5.0 })
     let hero = stage.Hero.new(mut world, "ranger", cast.Options {}, 0.0, 9.0, 0.0)
     (world, hero)
@@ -332,7 +332,7 @@ fn actions() -> logic.Actions {
 ```blood
 fn sounds(mut m: mixer.Mixer) -> mixer.Sound { m.add_recipe(mixer.Sfx.describe("heavy metal door slam with long echo")) }
 fn slam(mut m: mixer.Mixer, door: mixer.Sound, at: math.Vec3) { let _ = m.play_at(door, at) }
-fn hear(mut m: mixer.Mixer, cam: gfx.Camera, dt: f32) needs { rhi.Plat } {
+fn hear(mut m: mixer.Mixer, cam: gfx.Camera, dt: f32) needs { plat.Plat } {
     m.listener = mixer.Listener { pos: cam.eye, forward: cam.target.sub(cam.eye).normalize_or_zero() }
     m.pump(dt)                                                         // once a frame
 }
@@ -394,7 +394,7 @@ impl net.Mover for Stroller {                                    // the one rule
     fn correct(mut s: Stroller, fields: [i32]) { s.x = net.unquant(fields[0], 0.01) }
 }
 /// The player's side, once a frame. `v` comes from `realm.Visit.open`. Gives the others: number and place.
-fn stroll(mut v: realm.Visit, mut me: Stroller, input: u64, now_ms: u64) -> Vec<(u32, f32)> needs { rhi.Net } {
+fn stroll(mut v: realm.Visit, mut me: Stroller, input: u64, now_ms: u64) -> Vec<(u32, f32)> needs { plat.Net } {
     v.pump(now_ms)
     for _ in 0..v.steps() { v.client.drive(mut me, v.uid, input) }
     let others: Vec<(u32, f32)> = []
@@ -425,5 +425,5 @@ pub fn Pictures.ask(folder: str) -> Pictures {
     Pictures { hero: s.look("${folder}hero.aseprite"), level: s.map("${folder}level.tmx"), shelf: s }
 }
 /// Every frame. False until all is there; afterwards it follows files that are saved.
-pub fn Pictures.ready(mut p: Pictures, mut b: sprite.Batch) -> bool needs { rhi.Plat } { p.shelf.tick(mut b.sheet) }
+pub fn Pictures.ready(mut p: Pictures, mut b: sprite.Batch) -> bool needs { plat.Plat } { p.shelf.tick(mut b.sheet) }
 ```

@@ -131,8 +131,8 @@ export function ofSuite(co, pkgs, m, name, s) {
 /**
  * `cast` tries every character in every move against all its clothes, a third of all test time. What decides those cases is the shape and the motion of the characters: these packages.
  * While they stay as they were when all cases passed, a normal run takes three characters: a ranger (cloak and tunic) in everything, a witch (robe and hat) and a fox (an animal
- * that wears clothes) without the closest look and the rarer moves. The others wait until one of these packages changes, `cast` is named, or `--fresh` or `all` is asked for.
- * `figure`: the part of `cast` that needs no graphics card, once it has a package of its own. The cases keep their names.
+ * that wears clothes) without the closest look and the rarer moves. The others wait until one of these packages changes, `figure` is named, or `--fresh` or `all` is asked for.
+ * `figure` holds these cases; their names begin with `cast.` all the same.
  */
 const SHAPES = ['cast', 'figure', 'anim', 'held', 'geo', 'par'], LONG = /^cast\.(\w+) (?:stays in bounds|keeps inside the clothes|stays under the clothes|keeps the steel under the cloth|wears nothing inside the shoulders)/
 export const spare = test => { const who = LONG.exec(test)?.[1]; return !!who && who !== 'ranger' && (who !== 'witch' && who !== 'fox' || / near the camera | more moves$/.test(test)) }

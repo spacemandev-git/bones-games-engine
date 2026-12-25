@@ -568,7 +568,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
     // Until the page has had a gesture the queue reports full, so games do not build up a backlog.
     audio_queued: () => node && heard ? pushed - Atomics.load(played, 0) | 0 : 48000, audio_push: (p, n) => { if (!node || !heard) return; const b = f32(p, n).slice(); pushed += b.length / 2; node.postMessage(b, [b.buffer]) },
     log: (p, n) => console.log(str(p, n)),
-    // A fence for names that stand in files of strangers: see file_fence in host.blood. The native host has the same rules.
+    // A fence for names that stand in files of strangers: see file_fence in plat/plat.blood. The native host has the same rules.
     file_fence: (p, n, on) => { fence = on ? str(p, n) : null },
     file_open: (p, n, local = false) => { const f = { n: -1 }, name = str(p, n); if (fence !== null && !below(name, fence) || local && !below(name, '')) { if (refusals++ < 20) console.log("[bones] not opened, because it does not lie in the game's folder: " + name.slice(0, 200)); f.n = -2; return keep(files, f) } const r = over.get(name) ?? ready.get(name); if (r) return keep(files, { n: r.length, b: r }); page.fetch(name, local || fence !== null ? { redirect: 'error' } : undefined).then(r => r.ok ? r.arrayBuffer() : Promise.reject()).then(b => { f.b = new Uint8Array(b); f.n = f.b.length }).catch(() => f.n = -2); return keep(files, f) },
     asset_start: (p, n) => plat.file_open(p, n, true), asset_time: () => -1,

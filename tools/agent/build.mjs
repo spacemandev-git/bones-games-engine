@@ -11,7 +11,7 @@ const BLOOD = join(ROOT, 'tools/blood')
 const FIX = {
   type_mismatch: 'convert the value (.to_f32(), .to_u32(), .to_u64()) or pass the type it expects',
   use_after_move: 'clone it before the move, or borrow (drop `move`)',
-  service_wiring: 'add `needs { rhi.Host }` (GPU) or `needs { rhi.Plat }` (window, files, audio) to this function and its callers',
+  service_wiring: 'add `needs { rhi.Host }` (GPU) or `needs { plat.Plat }` (window, files, audio; the package `plat`) to this function and its callers',
   untyped_literal: 'write the type: `let x: u64 = 5` or `5u64`',
   unbound_name: 'check the spelling with: bones docs NAME; a new package also needs a Dep in package.blood',
   argument_arity_mismatch: 'match the signature',

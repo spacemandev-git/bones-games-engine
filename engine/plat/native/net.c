@@ -1,4 +1,4 @@
-// Sockets for `rhi.Net`: UDP, and a WebSocket client (RFC 6455, ws:// only). Nothing here ever blocks except the
+// Sockets for `plat.Net`: UDP, and a WebSocket client (RFC 6455, ws:// only). Nothing here ever blocks except the
 // name lookup of a WebSocket host. Packets are opaque; engine/net checks who made them.
 #include <stddef.h>
 #include <stdint.h>
