@@ -136,12 +136,27 @@ const RESOLVE_WGSL: str = """
 @fragment fn depth(@builtin(position) p: vec4f) -> @location(0) vec4f { return vec4f(textureLoad(ms_depth, vec2i(p.xy), 0), 0, 0, 1); }
 """
 
-const POST_WGSL: str = """
+const BLOOM_WGSL: str = """
 // Bloom: dual filter (Bjorge 2015). The first step averages in a way that stops single bright pixels from flashing.
 fn half_texel() -> vec2f { return 0.5 / vec2f(textureDimensions(src)); }
-@fragment fn first(i: O) -> @location(0) vec4f { let h = half_texel() * 2.0; var c = vec3f(0); var t = 0.0; for (var k = 0; k < 4; k++) { var s = src_at(i.uv + vec2f(f32(k & 1) - 0.5, f32(k >> 1) - 0.5) * h); s = select(vec3f(0), min(s, vec3f(6e4)), s == s); let w = 1.0 / (1.0 + luma(s) * meter.x); c += s * w; t += w; } return vec4f(c / t, 1); }
-@fragment fn shrink(i: O) -> @location(0) vec4f { let h = half_texel() * 2.0; return vec4f((src_at(i.uv) * 4.0 + src_at(i.uv - h) + src_at(i.uv + h) + src_at(i.uv + vec2f(h.x, -h.y)) + src_at(i.uv + vec2f(-h.x, h.y))) / 8.0, 1); }
-@fragment fn grow(i: O) -> @location(0) vec4f { let h = half_texel(); var c = src_at(i.uv + vec2f(-h.x * 2.0, 0)) + src_at(i.uv + vec2f(h.x * 2.0, 0)) + src_at(i.uv + vec2f(0, h.y * 2.0)) + src_at(i.uv + vec2f(0, -h.y * 2.0)); c += 2.0 * (src_at(i.uv + h) + src_at(i.uv - h) + src_at(i.uv + vec2f(h.x, -h.y)) + src_at(i.uv + vec2f(-h.x, h.y))); return vec4f(c / 12.0, look.bloom.y); }
+fn first_at(uv: vec2f) -> vec4f { let h = half_texel() * 2.0; var c = vec3f(0); var t = 0.0; for (var k = 0; k < 4; k++) { var s = src_at(uv + vec2f(f32(k & 1) - 0.5, f32(k >> 1) - 0.5) * h); s = select(vec3f(0), min(s, vec3f(6e4)), s == s); let w = 1.0 / (1.0 + luma(s) * meter.x); c += s * w; t += w; } return vec4f(c / t, 1); }
+fn shrink_at(uv: vec2f) -> vec4f { let h = half_texel() * 2.0; return vec4f((src_at(uv) * 4.0 + src_at(uv - h) + src_at(uv + h) + src_at(uv + vec2f(h.x, -h.y)) + src_at(uv + vec2f(-h.x, h.y))) / 8.0, 1); }
+fn grow_at(uv: vec2f) -> vec3f { let h = half_texel(); var c = src_at(uv + vec2f(-h.x * 2.0, 0)) + src_at(uv + vec2f(h.x * 2.0, 0)) + src_at(uv + vec2f(0, h.y * 2.0)) + src_at(uv + vec2f(0, -h.y * 2.0)); c += 2.0 * (src_at(uv + h) + src_at(uv - h) + src_at(uv + vec2f(h.x, -h.y)) + src_at(uv + vec2f(-h.x, h.y))); return c / 12.0; }
+"""
+const BLOOM_DRAWN: str = """
+@fragment fn first(i: O) -> @location(0) vec4f { return first_at(i.uv); }
+@fragment fn shrink(i: O) -> @location(0) vec4f { return shrink_at(i.uv); }
+@fragment fn grow(i: O) -> @location(0) vec4f { return vec4f(grow_at(i.uv), look.bloom.y); }
+"""
+/// The same without a pass for each step, which costs more than its pixels do. A step up cannot add to what it reads, so it writes into levels of its own.
+const BLOOM_COMPUTED: str = """
+@group(0) @binding(7) var into: texture_storage_2d<rgba16float, write>;
+fn place(id: vec3u) -> vec2f { return (vec2f(id.xy) + 0.5) / vec2f(textureDimensions(into)); }
+@compute @workgroup_size(8, 8) fn first(@builtin(global_invocation_id) id: vec3u) { textureStore(into, id.xy, first_at(place(id))); }
+@compute @workgroup_size(8, 8) fn shrink(@builtin(global_invocation_id) id: vec3u) { textureStore(into, id.xy, shrink_at(place(id))); }
+@compute @workgroup_size(8, 8) fn grow(@builtin(global_invocation_id) id: vec3u) { textureStore(into, id.xy, vec4f(mix(textureLoad(bloom_map, id.xy, 0).rgb, grow_at(place(id)), look.bloom.y), 1.0)); }
+"""
+const POST_WGSL: str = """
 @fragment fn copy(i: O) -> @location(0) vec4f { return vec4f(src_at(i.uv), 1); }
 
 // Ambient occlusion by horizons (Jimenez and others 2016), for one pixel in every `look.step` across and down. Writes open fraction and view depth.
@@ -291,6 +306,7 @@ struct Chain {
     meter: rhi.Buffer
     io: rhi.Layout
     meter_io: rhi.Layout
+    bloom_io: rhi.Layout
     resolve_io: rhi.Layout
     fx_io: rhi.Layout
     lin: rhi.Sampler
@@ -303,6 +319,8 @@ struct Chain {
     depth: rhi.Pipeline
     first: rhi.Pipeline
     shrink: rhi.Pipeline
+    /// `shrink` as a compute shader, where there are any; `first` and `grow` are then such as well.
+    narrow: rhi.Pipeline
     grow: rhi.Pipeline
     copy: rhi.Pipeline
     occlude: rhi.Pipeline
@@ -344,6 +362,9 @@ struct Chain {
     /// picture it swaps between, and after each that picture itself, without and with bloom.
     read: Vec<rhi.Group> = []
     bloom_read: Vec<rhi.Group> = []
+    /// With compute shaders: the first step for each picture in `read`, then the steps down, then those up.
+    bloom_first: Vec<rhi.Group> = []
+    bloom_steps: Vec<rhi.Group> = []
     haze_read: Vec<rhi.Group> = []
     ao_read: rhi.Group = rhi.Group {}
     ao_first: rhi.Group = rhi.Group {}
@@ -365,7 +386,10 @@ fn Chain.new() -> Chain needs { rhi.Host } {
     let resolve_io = rhi.layout([rhi.Slot.texture_raw(0, fs, .D2).multisampled(), rhi.Slot.read(1, fs), rhi.Slot.depth(2, fs, .D2).multisampled()])
     let cs = rhi.COMPUTE
     let meter_io = rhi.layout([rhi.Slot.uniform(0, cs), rhi.Slot.texture(1, cs, .D2), rhi.Slot.storage(2, cs), rhi.Slot.storage(3, cs), rhi.Slot.storage(4, cs), rhi.Slot.image_write(5, cs, .D3, HDR)])
-    let p = rhi.shader("${POST_IO}${POST_WGSL}")
+    let p = rhi.shader("${POST_IO}${BLOOM_WGSL}${BLOOM_DRAWN}${POST_WGSL}")
+    let computes = rhi.caps().compute
+    let bloom_io = rhi.layout([rhi.Slot.uniform(0, cs), rhi.Slot.sampler(1, cs), rhi.Slot.texture(2, cs, .D2), rhi.Slot.read(4, cs), rhi.Slot.texture(5, cs, .D2), rhi.Slot.image_write(7, cs, .D2, HDR)])
+    let b = if computes { rhi.shader("${POST_IO}${BLOOM_WGSL}${BLOOM_COMPUTED}") } else { p }
     let r = rhi.shader(RESOLVE_WGSL)
     let m = rhi.shader(METER_WGSL)
     Chain {
@@ -373,6 +397,7 @@ fn Chain.new() -> Chain needs { rhi.Host } {
         meter: rhi.buffer_f32([1.0, 0.0, 0.0, 0.0], rhi.BUF_STORAGE | rhi.BUF_COPY_SRC)
         io
         meter_io
+        bloom_io
         resolve_io
         fx_io: rhi.layout([rhi.Slot.uniform(0, fs)])
         lin: rhi.sampler(rhi.SamplerDesc {})
@@ -383,9 +408,10 @@ fn Chain.new() -> Chain needs { rhi.Host } {
         grid_blank: rhi.texture(rhi.TextureDesc { w: 1, h: 1, d3: true, format: HDR, usage: rhi.TEX_BIND })
         resolve: post_pipe(r, "resolve", resolve_io, HDR, .None)
         depth: post_pipe(r, "depth", resolve_io, rhi.Format.R32F, .None)
-        first: post_pipe(p, "first", io, HDR, .None)
+        first: if computes { rhi.compute(b, "first", [bloom_io]) } else { post_pipe(p, "first", io, HDR, .None) }
         shrink: post_pipe(p, "shrink", io, HDR, .None)
-        grow: post_pipe(p, "grow", io, HDR, .Alpha)
+        narrow: if computes { rhi.compute(b, "shrink", [bloom_io]) } else { rhi.Pipeline {} }
+        grow: if computes { rhi.compute(b, "grow", [bloom_io]) } else { post_pipe(p, "grow", io, HDR, .Alpha) }
         copy: post_pipe(p, "copy", io, HDR, .None)
         occlude: post_pipe(p, "occlude", io, RG16F, .None)
         soften: post_pipe(p, "soften", io, RG16F, .None)
@@ -425,7 +451,32 @@ fn Chain.readers(mut p: Chain, inputs: [rhi.Texture], depth: rhi.Texture, bloom:
     for i in 0..inputs.len() {
         let g = if i < 4 || i == 6 { p.reader(inputs[i].view(), depth, p.blank, p.grid_blank) } else { p.reader(inputs[i].view(), depth, bloom, p.grid) }
         p.read.push(g)
+        if p.narrow.id != 0 {
+            let first = p.bloom_group(inputs[i].view(), p.blank.view(), p.bloom[0])
+            p.bloom_first.push(first)
+        }
     }
+}
+/// The levels of the bloom, half the picture and smaller.
+fn Chain.levels(mut p: Chain, w: u32, h: u32, mips: u32, computes: bool) -> rhi.Texture needs { rhi.Host } {
+    let t = rhi.texture(rhi.TextureDesc { w: std.num.max(w / 2, 1), h: std.num.max(h / 2, 1), mips, format: HDR, usage: rhi.TEX_BIND | if computes { rhi.TEX_STORAGE } else { rhi.TEX_RENDER } })
+    p.sized.push(t)
+    t
+}
+fn Chain.bloom_group(mut p: Chain, src: rhi.View, own: rhi.View, to: rhi.View) -> rhi.Group needs { rhi.Host } {
+    let g = rhi.group(p.bloom_io, [rhi.Bind.buffer(0, p.uni), rhi.Bind.sampler(1, p.lin), rhi.Bind.view(2, src), rhi.Bind.buffer(4, p.meter), rhi.Bind.view(5, own), rhi.Bind.view(7, to)])
+    p.groups.push(g)
+    g
+}
+fn Chain.bloom_step(mut p: Chain, src: rhi.View, own: rhi.View, to: rhi.View) needs { rhi.Host } {
+    let g = p.bloom_group(src, own, to)
+    p.bloom_steps.push(g)
+}
+/// One step of the bloom into its level `i`.
+fn Chain.spill(p: Chain, mut c: rhi.Cmd, pipe: rhi.Pipeline, g: rhi.Group, i: u64) {
+    c.pipeline(pipe)
+    c.group(0, g)
+    c.dispatch((p.w >> i.to_u32() + 4) + 1, (p.h >> i.to_u32() + 4) + 1, 1)
 }
 /// `scene` needs 5 mips: the first is the resolved opaque pass, the rest are blurred here for rough glass. The scene is `sw` x `sh`, the
 /// picture `w` x `h`: only `taa` makes them differ. `mirrors`: the next frame still reads the last scene.
@@ -447,16 +498,32 @@ fn Chain.resize(mut p: Chain, mirrors: bool, ao_step: u32, w: u32, h: u32, sw: u
     p.ao_step = ao_step
     let levels: u32 = 1
     while levels < BLOOM_MIPS.to_u32() && (std.num.min(w, h) / 2) >> levels >= 2 { levels += 1 }
-    let bloom = p.target(w / 2, h / 2, levels, HDR)
+    let computes = p.narrow.id != 0
+    let bloom = p.levels(w, h, levels, computes)
     p.bloom = []
     p.bloom_read = []
+    p.bloom_first = []
+    p.bloom_steps = []
     let none = p.blank
     let flat = p.grid_blank
     for i in 0..levels {
         let v = p.mip(bloom, i)
         p.bloom.push(v)
+        if computes { continue }
         let g = p.reader(v, depth, none, flat)
         p.bloom_read.push(g)
+    }
+    let glow = bloom
+    if computes {
+        let n = levels.to_u64()
+        for i in 1..n { p.bloom_step(p.bloom[i - 1], none.view(), p.bloom[i]) }
+        if n > 1 { glow = p.levels(w, h, levels - 1, true) }
+        let last = p.bloom[n - 1]
+        for i in 1..n {
+            let to = p.mip(glow, levels - 1 - i.to_u32())
+            p.bloom_step(last, p.bloom[n - 1 - i], to)
+            last = to
+        }
     }
     p.haze = []
     p.haze_read = []
@@ -472,9 +539,9 @@ fn Chain.resize(mut p: Chain, mirrors: bool, ao_step: u32, w: u32, h: u32, sw: u
         p.taa.resize(sw, sh, w, h, ms, ms_depth, p.haze[0], depth, p.meter)
         for k in 0..2u64 {
             let (past, far) = (p.taa.color[k], p.taa.depth[k])
-            p.readers([p.hdr[0], p.hdr[1], p.ldr[0], p.ldr[1], p.hdr[0], p.hdr[1], past, past], far, bloom)
+            p.readers([p.hdr[0], p.hdr[1], p.ldr[0], p.ldr[1], p.hdr[0], p.hdr[1], past, past], far, glow)
         }
-    } else { p.readers([p.hdr[0], p.hdr[1], p.ldr[0], p.ldr[1], p.hdr[0], p.hdr[1]], depth, bloom) }
+    } else { p.readers([p.hdr[0], p.hdr[1], p.ldr[0], p.ldr[1], p.hdr[0], p.hdr[1]], depth, glow) }
     p.w = w
     p.h = h
     let raw = p.ao_raw.view()
@@ -551,11 +618,23 @@ fn Chain.finish(p: Chain, mut c: rhi.Cmd, s: Post, depth: bool, resolved: bool) 
         from = set + at
     }
     let n = p.bloom.len()
-    draw_to(mut c, p.bloom[0], false, p.first, p.read[from], TIMER_BLOOM)
-    for i in 1..n { draw_to(mut c, p.bloom[i], false, p.shrink, p.bloom_read[i - 1], 0) }
+    let computes = p.narrow.id != 0
+    if computes {
+        c.compute(TIMER_BLOOM)
+        p.spill(mut c, p.first, p.bloom_first[from], 0)
+        for i in 1..n { p.spill(mut c, p.narrow, p.bloom_steps[i - 1], i) }
+        c.end()
+    } else {
+        draw_to(mut c, p.bloom[0], false, p.first, p.read[from], TIMER_BLOOM)
+        for i in 1..n { draw_to(mut c, p.bloom[i], false, p.shrink, p.bloom_read[i - 1], 0) }
+    }
     // The meter reads the second bloom level, a quarter of the picture, before the levels are blended together.
     if p.twin is .Some(t) { t.record(mut c, p.twin_groups, p.meter) } else { p.measure(mut c) }
-    for i in 1..n { draw_to(mut c, p.bloom[n - 1 - i], true, p.grow, p.bloom_read[n - i], 0) }
+    if computes {
+        c.compute(0)
+        for i in 1..n { p.spill(mut c, p.grow, p.bloom_steps[n - 2 + i], n - 1 - i) }
+        c.end()
+    } else { for i in 1..n { draw_to(mut c, p.bloom[n - 1 - i], true, p.grow, p.bloom_read[n - i], 0) } }
     draw_to(mut c, p.ldr[0].view(), false, if from == set + 6 { p.tone_past } else { p.tone }, p.read[if from == set + 6 { set + 7 } else { from + 4 }], TIMER_TONE)
     at = 0
     for e in p.effects { if !e.hdr && e.on {
