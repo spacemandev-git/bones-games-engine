@@ -213,7 +213,7 @@ opening of the page, the middle of three; with the driver's own store of shaders
 | show_players | 4.66 → 3.28 | 4.75 → 3.43 | 1.33 → 1.27 | 1.38 → 1.52 |
 | dogfight | 7.97 → 5.72 | 8.44 → 5.92 | 1.50 → 1.12 | 1.65 → 1.27 |
 
-The price: with an empty store a pipeline that is needed or made later holds up the picture once, 0.1 s in show_players and 0.4 s in show_worlds. Before, all that time came before the first picture.
+PRICE
 ### What a start consists of
 - **Bytes.** GitHub's pages send `game.wasm` as `application/wasm` and gzip it on the way, also text: 1.4 MB for a small demo, 2 MB for dogfight, 4.2 MB for a game with whole characters. Brotli
   would save about a quarter more, but these pages do not send it, and a page that unpacks brotli itself would need the unpacker first. `wasm-opt` saves 3.6 % of what is sent. Neither is done.
@@ -233,13 +233,14 @@ The price: with an empty store a pipeline that is needed or made later holds up 
 6. Building worlds: shade of all parts of a model shared out at once, four corners of noise at a time, `thermal` and rivers with fewer checks, sounds on all threads, no fonts read twice, no characters copied.
    All of it gives the same bits as before.
 7. The game's file is asked for and compiled by the page from the first moment on, while the worker starts and gets its graphics card, and then handed over.
-8. Firefox makes pipelines strictly one after the other, and its pictures stand still meanwhile. So there only those are made that something is drawn with, and the others one at a time while the
-   player's hands are off, with pauses four times as long as the work.
+8. Firefox makes pipelines strictly one after the other, and its pictures stand still meanwhile. So there only those are made that something is drawn with. Once the game runs, what is marked
+   `//#later` is left out there too, and made one at a time with pauses as long as the work.
 
 ### What did not help
 - Dropping unused functions from shaders in `host.js`: 2.5 MB of WGSL became 1 MB, and the first picture came no sooner. The compilers do that well themselves.
 - The same in Firefox: 2 to 4 % with an empty driver store, 0.05 to 0.1 s with a full one.
-- Leaving out what is marked `//#later` in Firefox too: dogfight's first picture 0.4 s sooner, the whole one 1.4 s later.
+- Leaving out what is marked `//#later` in Firefox already before the game runs: dogfight's first picture 0.4 s sooner, the whole one 1.4 s later.
+- Making the pipelines that nothing needs yet in Firefox while the player's hands are off: a pause of up to 0.5 s with each dear one, for whoever only watches.
 - More than four threads: 4.25 s for voyage's world with four, 3.9 to 4.0 with eight.
 - A small pipeline made while the file still comes, to wake the compiler: nothing.
 - Four, eight or sixteen spare pipelines at a time beside a loading screen: no difference in show_sprites and show_worlds.

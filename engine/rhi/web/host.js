@@ -275,7 +275,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   // Measurements: perf.js, fetched for BONES_PROFILE=1 or when somebody presses Ctrl+Alt+P. Else `perf` is null, and nothing is measured.
   let perf = null; const watch = () => import(page.perf ?? './perf.js').then(m => { perf = m.start({ origin: page.origin, early: [...steps], begun }) }).catch(e => console.warn('[bones] no measurements: ' + (e.message || e))); if (params.get('BONES_PROFILE') === '1') await watch()
   const step = n => { if (starting) { perf?.step(n); steps.delete(n); steps.set(n, secs()) } }, away = () => { if (page.hidden()) step('page hidden') }
-  const started = whole => { if (!starting) return; starting = false; touched = performance.now(); fill(); if (secs() > 10) console.info(`[bones] a long start, ${whole ? '' : 'not over after '}${secs()} s: ${[...steps].map(([n, t]) => n + ' ' + t).join(', ')}${slow ? `; longest wait for a pipeline, with those before it, ${(slow / 1000).toFixed(1)} s, ${slowest}` : ''}`) }
+  const started = whole => { if (!starting) return; starting = false; fill(); if (secs() > 10) console.info(`[bones] a long start, ${whole ? '' : 'not over after '}${secs()} s: ${[...steps].map(([n, t]) => n + ' ' + t).join(', ')}${slow ? `; longest wait for a pipeline, with those before it, ${(slow / 1000).toFixed(1)} s, ${slowest}` : ''}`) }
   away(); page.on.hidden = away; setTimeout(started, 60000)
   // Chrome on Linux with an NVIDIA card finds no adapter the first time it is asked, and may start its GPU process anew
   // between the adapter and the device. Asking again helps. After two refusals the way without WebGPU is fetched meanwhile.
@@ -382,17 +382,15 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   // Those a submit needs go first, in their order: the others may never be drawn with. Some at a time, or Safari's engine starts them all and each waits for all;
   // and all belong to the loading there, because pictures stand still meanwhile. Chrome (only it has `userAgentData`) shares them out well by itself and
   // makes them beside the pictures. So it gets all that is needed at once, and the others when the first picture stands, those for later when the game runs.
-  const first = [], extra = [], aside = [], spare = [], idle = [], crew = Math.min(16, 2 * (navigator.hardwareConcurrency || 8)), chrome = () => !!navigator.userAgentData && !old, fox = () => /Firefox\//.test(navigator.userAgent), bare = params.get('BONES_WHOLE') !== '1' && chrome(); let making = 0, seen = performance.now(), touched = 0, breath = 0
+  const first = [], extra = [], aside = [], spare = [], idle = [], crew = Math.min(16, 2 * (navigator.hardwareConcurrency || 8)), chrome = () => !!navigator.userAgentData && !old, fox = () => /Firefox\//.test(navigator.userAgent), bare = () => params.get('BONES_WHOLE') !== '1' && (chrome() || fox() && !starting); let making = 0, seen = performance.now(), breath = 0
   const want = (q, without) => { if (!q.asked) { q.asked = true; if (!without) { lacking++; q.wait.then(() => { lacking--; queueMicrotask(fill) }) } if (q.start) { (without === 2 ? aside : without ? extra : first).push(q); queueMicrotask(fill) } } return q.wait }
   // What a picture does without waits until the first one stands, two seconds at most, for a game may show none. Work of its own that nothing is drawn from yet, such as
   // the clouds of vfx, and what nobody asked for wait 0.7 s longer: the browser makes shaders of its own when the page takes its cover away, and stood behind ours for 0.2 s.
   // And of these never more than four at once: a flat game has all of the engine's lights and shadows among them, and fifty held up the screen for half a second on a Mac.
   let patience = false, stood = 0; setTimeout(() => { patience = true; fill() }, 2000)
-  // Firefox makes them one after the other, and its pictures stand still meanwhile. The first picture needs about half of what a game asks for. So the others wait there until
-  // something is drawn with them, or until the player's hands were off for two seconds: then one at a time, with pauses four times as long as the work.
-  const down = new Set(), hand = e => { touched = performance.now(); const k = e[0]; if (k === 10) down.clear(); else if (k === 1 || k === 5 || k === 11) down.add(k * 1000 + e[1]); else if (k === 2 || k === 6 || k === 13) down.delete((k === 13 ? 11 : k - 1) * 1000 + e[1]) }
-  const calmly = () => { if (lacking || making || starting) return; const now = performance.now(); if (down.size || now < breath || now - touched < 2000 || !(spare.length + idle.length) || pads.some(s => s.now && raw(s.now).some(v => v > .5))) return
-    const q = spare.shift() ?? idle.shift(); q.wait.then(() => { const t = performance.now(); breath = t + 4 * (t - now) }); return q }
+  // Firefox makes them one after the other, and its pictures stand still meanwhile. A game's first picture needs about half of what it asks for. So there the others wait until something
+  // is drawn with them. What is for later is not left out before the game runs, for the whole first picture would come later; then it is made one at a time, with pauses as long as the work.
+  const calmly = () => { const now = performance.now(); if (lacking || starting || now < breath) return; const q = extra.shift() ?? aside.shift(); if (q) { breath = Infinity; q.wait.then(() => { breath = 2 * performance.now() - now }) } return q }
   const rest = () => { if (fox()) return calmly(); if (!chrome()) return extra.shift() ?? aside.shift() ?? spare.shift() ?? idle.shift(); if (lacking) return; if (extra.length && (shown || !starting || patience)) return extra.shift()
     if ((shown || !starting) && performance.now() - stood > 700 || patience && !shown && aside.length) return making < 4 && (aside.shift() ?? spare.shift()) || !starting && making < 2 && idle.shift() }
   // On a Mac Chrome gets ten at a time: 47 at once held up the screen for as long as 2.5 s, ten for 0.6 s, and the whole picture came just as soon.
@@ -439,7 +437,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
         case 1: { drawn = true; skip = lacks = false; const from = i; const colorAttachments = Array.from({ length: x() }, () => ({ view: view(x()), resolveTarget: view(x()), loadOp: x() ? 'clear' : 'load', storeOp: x() ? 'store' : 'discard', clearValue: [F(x()), F(x()), F(x()), F(x())] })), dv = x(), dl = x(), ds = x(), dc = F(x()), ro = x(), t = x(); P = E.beginRenderPass({ colorAttachments, depthStencilAttachment: dv ? { view: view(dv), depthReadOnly: !!ro, ...(ro ? {} : { depthLoadOp: dl ? 'clear' : 'load', depthStoreOp: ds ? 'store' : 'discard', depthClearValue: dc }) } : undefined, timestampWrites: tw(t) })
           const e = packing && !look ? body(w, i) : 0; if (e) { const n = w[from], to = [ro]; for (let k = 0; k <= n; k++) to.push(w[from + 1 + k * 8]); for (const v of to) mark = Math.imul(mark ^ v, 0x9e3779b1) + n | 0
             const was = packs.get(mark); if (!was) packs.set(mark, { at: clock, calls, b: null }); else if (was.b) { if (was.w.length === e - i && equal(w, i, was.w) && was.to.length === to.length && equal(to, 0, was.to)) { was.at = clock; P.executeBundles(was.b); i = e } } else if (was.at = clock, (was.calls += calls) > WORTH) { pack = { w: w.slice(i, e), to, b: null, at: clock, calls: 0, mark }; whole = P; P = D.createRenderBundleEncoder(shape(w, from + 1, n)) } } break }
-        case 2: { const q = get(PIPE, x()); if (q.again && q.asks !== asks) q.again(); skip = bare && !q.used && !!q.last?.some(o => !o.p); if (skip) { made = short = lacks = true; for (const o of q.last) if (!o.p) apart.push(o); break } if (!q.used) q.used = fresh = true; if (q.p) P.setPipeline(q.p); else wait.push(want(q)); break }
+        case 2: { const q = get(PIPE, x()); if (q.again && q.asks !== asks) q.again(); skip = !q.used && bare() && !!q.last?.some(o => !o.p); if (skip) { made = short = lacks = true; for (const o of q.last) if (!o.p) apart.push(o); break } if (!q.used) q.used = fresh = true; if (q.p) P.setPipeline(q.p); else wait.push(want(q)); break }
         case 3: { const s = x(), g = get(GRP, x()), n = x(); if (n) P.setBindGroup(s, g, Array.from({ length: n }, x)); else P.setBindGroup(s, g); break }
         case 4: { const s = x(), b = get(BUF, x()), o = x(), n = x(); P.setVertexBuffer(s, b, o, n || undefined); break }
         case 5: { const b = get(BUF, x()), f = x(); P.setIndexBuffer(b, f ? 'uint32' : 'uint16', x()); break }
@@ -507,7 +505,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   const scripted = []; let began = performance.now() // the beat of the screen, from requestAnimationFrame
   const plat = {
     open: (p, n) => { page.title(str(p, n)); return 0 },
-    poll: (p, n) => { scripted.length = 0; look(); const k = Math.min(events.length, n / 6 | 0), o = u32(p, n); for (let i = 0; i < k; i++) { o.set(events[i], i * 6); hand(events[i]) } events.splice(0, k); return k },
+    poll: (p, n) => { scripted.length = 0; look(); const k = Math.min(events.length, n / 6 | 0), o = u32(p, n); for (let i = 0; i < k; i++) o.set(events[i], i * 6); events.splice(0, k); return k },
     size: (p, n) => u32(p, n).set([W, H]), canvas: n => { page.cap(n >>> 0); if (!ran) fit() }, now_ms: () => performance.now(), frame_ms: () => began, mark: (k, a, b, p, n) => perf?.mark(k, a, b, str(p, n)),
     present: () => { readTimers(); due = true },
     capture_mouse: on => page.capture(!!on), keyboard: on => page.keyboard(on),
