@@ -29,7 +29,7 @@ tools/bones assets sheet models               # all of a kind in one picture
 ## Models
 
 ```sh
-build/model_demo guide recipes                # the language; topics: recipes shapes changes place materials prints blobs rig drawing quality example
+build/model_demo guide recipes                # the language; topics: recipes shapes changes place materials prints blobs rig drawing quality example variants ink
 build/model_demo look stool.txt               # checks it and writes build/look.png: four or more sides
 build/model_demo look stool.txt out.png size=2   # with a parameter changed
 build/model_demo compare stool.txt photo.png  # says where the picture differs, in words
@@ -42,6 +42,7 @@ ring i 3 r=0.13
   leg: cylinder 0.018 from=(0,0,0) to=(-0.03,0.49,0) mat=walnut
 ```
 For an icon, a sprite or a page: `tools/bones model view stool.txt --transparent --out build/stool.png` writes the model alone as RGBA, without ground, backdrop and shadow.
+For a drawn look: `tools/bones model view stool.txt --ink "steps=3 line=3 inner=1.5"`, or `--ink paper` for layers of paper; widths are in pixels of the picture, so give its `--size`. `guide ink` has the rest.
 
 Cards, boards, signs and labels carry your own pictures: `card: box (0.063,0.001,0.088) mat=ivory print=cards.json#king face=top print=back.png face=bottom`. Read `guide prints`: it tells which way is up on each side. Look with `--view above`, where north is up.
 
