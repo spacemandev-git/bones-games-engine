@@ -5,7 +5,7 @@ All sound of a game, made in Blood: synthesised effects, engines, voices and mus
 ```blood
 let m = mixer.Mixer.new()
 let door = m.add_recipe(mixer.Sfx.describe("heavy metal door slam with long echo"))   // or Sfx.preset("coin", seed), Sfx.impact(geo.METAL, geo.WOOD, 0.8, seed), Sfx.footstep(geo.SNOW, 0.5, seed)
-let steps = m.add_recipes(list)                                                       // many sounds at once, on all threads: a [Recipe] in, a sound for each
+let steps = m.add_recipes(list)                                                       // many sounds at once: a [Recipe] in, a sound for each
 let v = m.play_at(door, pos)                                                          // m.play(door, Play { pitch: 0.9, looped: true, at: m.now + 4800, place: .Some(Place { pos, far: 60.0 }) })
 m.move_to(v, pos, velocity)                                                           // Doppler; Area.Line for rivers, Area.Box for crowds, cones by Place.dir
 let car = m.play_motor(mixer.MotorDesc.muscle(), Play { place: .Some(Place { pos }) })
@@ -47,19 +47,24 @@ One thread, both machines busy; a 60 Hz frame carries 16.7 ms of sound.
 | 8 streams, Vorbis or ADPCM | | 0.30 ms |
 | full music | 0.09 ms | 0.04 ms |
 
-A line of speech takes 2 to 4 ms per second of it, on the calling thread; a band 0.1 to 0.6 s (`Mixer.pump` spreads it over frames, and the song begins when it is done; `Player.prepare` does it before); an effect 10 to 80 ms, the crowd 0.2 to 0.6 s. No GPU.
+A line of speech takes 2 to 4 ms per second of it, on the calling thread; a band 0.1 to 0.6 s, an effect 10 to 80 ms, the crowd 0.2 to 0.6 s, spread by the mixer itself as told below. No GPU.
 A room in which nothing sounds any more rests until the next sound, and a bus that is silent costs only its meters.
 Against ffmpeg: 56 Vorbis files within 4e-7 of full scale, 3 to 8 channels folded within 3e-7, ADPCM bit for bit, loudness and peak to 0.1 dB. Ears 0.81 ms apart at 90°, 22 dB at 5 kHz. Stingers and new songs start within 4 ms of the beat.
 
-Sounds from recipes, in Chromium on an NVIDIA GB10 (20 arm64 cores, Linux, shared with other work), own time of the package on the thread of the game while
-`games/show_isle` starts, median of five: 252 ms alone, 197 with three helpers, and 32 of waiting for them. One thread alone gains nothing and may lose up to 4 %: `mixer` in `games/same`, medians of eleven on one core, 205 → 214, 217 → 215 and 217 → 220 ms.
+## When the work is done
+`add_recipe` and `play_music` return at once, and a game has to order nothing.
+
+- **Sounds are made behind the pictures**, from the second `pump` on, in small steps: those that somebody plays first, then the song's next notes, then the rest. The share of a frame that goes into it, 1/32 to 1/4, follows from whether the frames keep their beat, and is half a frame while somebody who can hear waits for a sound. `m.text()` tells how many are still to be made.
+- **A sound that is played before it is there** comes as soon as it is made, from its beginning, and is never lost. A song begins when its first bar can be heard as written; a note that is not ready by its turn is made at once.
+- **Before the first click** a browser lets nobody hear, so nothing is mixed. Time passes all the same: what began meanwhile is, at the click, where it would have been. A game that asks for `level`, `meter` or `spectrum` has everything mixed as if somebody listened.
+- **`render`, `record`, tests, films and games without a window** wait for every sound, so their sound is the same to the bit in every run.
 
 ## Limits
 - No MP3, no Vorbis floor 0 (encoders before 2002); of chained Ogg files only the first link plays.
 - The head is modelled, not measured: one shape for everybody, only its size changes. Height is a hint.
 - One way per voice, at ear height or 2.5 m above, on a grid of 1.25 m within 17 m; name doors that are narrower or farther in `corners.openings`.
 - Voices are babble, not speech; other scripts get a syllable per letter. `Sfx.describe` knows about 150 words and skips the rest.
-- Browsers keep silent until the first click or key; after that 60 to 160 ms of delay hide slow frames. All mixing runs on the calling thread.
+- Browsers keep silent until the first click or key; after that 60 to 160 ms of delay hide slow frames. All mixing runs on the calling thread, because games read and change the mixer between two frames.
 
 ## Papers
 Bristow-Johnson, Audio EQ Cookbook. Zavalishin, The Art of VA Filter Design. Välimäki and Huovilainen 2007 (PolyBLEP). Karplus and Strong 1983. van den Doel and Pai 1998 (modal sound). Fletcher and Rossing, The Physics of Musical Instruments. Roads, Microsound. Peterson and Barney 1952 (vowels). Schroeder 1962, Jot and Chaigne 1991 (reverb). Brown and Duda 1998, Algazi et al. 2001, Raykar et al. 2005 (head, shoulder, outer ear). Hebrank and Wright 1974, Blauert 1969 (height). Maekawa 1968 (sound round edges). Klatt 1980, Klatt and Klatt 1990 (voices). Xiph Vorbis I specification, RFC 3533 (Ogg). Sabine, Eyring (rooms). Baldan et al. 2015 (engines). Bello et al. 2005 (onsets). McLeod and Wyvill 2005 (pitch). ITU-R BS.1770-4 (loudness). QOA format specification 2023. Kellet's pink noise filter.
