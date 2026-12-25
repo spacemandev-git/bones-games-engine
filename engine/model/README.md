@@ -22,10 +22,16 @@ let said = model.compare(m, reference, "auto")   // difference from a picture, i
 let far = model.lods(m, [0.4, 0.15])        // also k.hulls(24), k.single_hull(32) for collision
 let cost = model.cost([m, far[0], far[1]], [0.4, 0.15])   // a table: triangles of every part in every level, bytes of its textures
 let one = model.atlas(m, 1024)              // unique unwrap: one material, its colour, bumps, roughness and glow painted
+let card = model.build_text_with(text, "", model.read_files(path, root, text, ""))?   // a recipe with prints
 let world = model.pose(m, "walk", t)        // then model.skin_matrices(m, world)
 ```
 
-`model.guide(topic)` teaches the language: recipes shapes changes place materials blobs rig drawing quality example variants ink.
+`print=king.png face=top` puts a picture, or one of a sheet (`cards.json#king`), on a side of a part; `guide prints` tells which way is
+up on each side. A recipe names its pictures by paths from its own folder, and whoever builds it reads them: `model.read_files` from disk,
+inside one folder and behind no links, or `model.gather` with a reader of your own. `build_text` alone says which picture it misses.
+The borders of a print stay where they are in `lods`, so a model with prints keeps a few more triangles there.
+
+`model.guide(topic)` teaches the language: recipes shapes changes place materials prints blobs rig drawing quality example variants ink.
 One recipe in many versions: `bones model view RECIPE --variants LIST --save SHEET.png` packs a picture of each into one static
 sheet, `export … --save FOLDER` writes a .glb file of each. Variants with the same settings are built once, and the bytes are the
 same with any number of threads.
@@ -33,8 +39,11 @@ The same solids are there as functions: `box lathe loft boolean Solid.bevel .she
 Command line and 31 example recipes: `games/model_demo` (`tools/blood build model_demo.main -o build/model_demo`, then
 `build/model_demo look FILE`; without arguments it opens the gallery).
 
-**Thin trim in levels of detail.** A level may move the surface by more than a rim is thick, so inlays, rings and flat studs can break in it.
-Mark them: `rail: torus 0.7 0.014 keep`. A kept part leaves out only triangles that change nothing visible (no corner or edge middle of its
+**Thin trim in levels of detail.** A level may move the surface by more than a rim is thick. Thin parts that this would ruin are thinned out by
+themselves: none of their corners or edge middles moves by more than 0.35 of the part's thickness. So they stay whole in usual levels, for a few
+triangles more (1 to 2 % at a share of 0.4 to 0.32, 8 to 10 % at 0.15 to 0.05). Specks far below what a level still shows (a rod whose radius is under a fifth of
+its limit) may break, and so may meshes that do not know their parts, such as imported ones.
+To be sure, mark a part: `rail: torus 0.7 0.014 keep`. A kept part leaves out only triangles that change nothing visible (no corner or edge middle of its
 surface moves by more than 0.0002 of the mesh's size or 0.05 of the part's thickness). `keep=0.5` leaves at least half of its triangles and never
 moves it by more than 0.35 of its thickness, so it may keep more than you asked. What kept parts cost comes on top of the level's share; the table of
 `cost`, which `bones model look`, `check` and `lods` print, tells how much. A group or a shape of your own hands `keep` to its parts.
@@ -65,7 +74,7 @@ Limits: booleans want closed solids and fall back to a 3D grid (rounded edges) w
 `finish` repeat, so painting details needs `atlas`; it projects along the axes, keeps no texture for skinned or glass
 meshes, and fills about half the square. Skin weights come from distance to bones, not heat. Clips are keyed turns, moves
 and scales; there is no IK. The picture renderer is a small ray tracer for judging shape, not a match for the engine's
-look. LODs under 10 % lose thin parts that are not marked `keep`; `atlas` forgets the marks, so make the levels first.
+look. LODs under about 20 % may lose very thin parts that are not marked `keep`; `atlas` forgets the marks, so make the levels first.
 
 Methods: Wang et al. 2008 (rotation-minimising frames), Ju et al. 2002 (dual contouring), Garland and Heckbert 1997
 (quadric simplification), Taubin 1995 (smoothing), Van Oosterom and Strackee 1983 (solid angle, winding numbers), Catmull

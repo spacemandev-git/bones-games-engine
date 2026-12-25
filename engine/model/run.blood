@@ -411,7 +411,7 @@ fn Builder.part(mut b: Builder, l: Line) needs { std.tasks.Tasks } fails { Bad }
     let own = l.shape == "copy" && !a.has("mat") && !a.has("color")
     let look: u32 = if own { 0 } else { b.look(mut a)? }
     let (s, line_up) = b.make(mut a)?
-    if !own { s.paint(look) }
+    if !own { b.repaint(mut s, look) }
     b.settle(l.name, mut a, move s, line_up)?
 }
 /// What every new body goes through: changes, place, pivot, surface settings.
@@ -423,6 +423,8 @@ fn Builder.settle(mut b: Builder, name: str, mut a: Args, move s: Solid, line_up
         s.full_tint()
         for t in mut s.tint { t = t.scale(light) }
     }
+    let prints = std.mem.take(mut a.prints)
+    b.stamp(mut s, prints, a.no)?
     let (parent, logic) = b.placed(mut a, mut s, line_up)?
     let pivot = math.Vec3.ZERO
     if a.find("pivot") is .Some(i) {
@@ -511,7 +513,7 @@ fn Builder.combine(mut b: Builder, l: Line) needs { std.tasks.Tasks } fails { Ba
     if b.kit.parts[t].body.faces() == 0 { fail fault(l.no, "`${brief(l.name)}` is a group; ${l.verb} works on one part") }
     let given = a.has("mat") || a.has("color")
     for i in a.items { if i.0.is_empty() { if i.1 is .Word { v } { if b.finish_of(v) is .Some(_) || colour(v) is .Some(_) { given = true } } } }
-    let look = if given { b.look(mut a)? } else { b.kit.parts[t].body.mat[0] }
+    let look = if given { b.look(mut a)? } else { b.plain(b.kit.parts[t].body.mat[0]) }
     let (s, line_up) = b.make(mut a)?
     s.paint(look)
     let smooth: f32 = 0.0
@@ -528,7 +530,7 @@ fn Builder.combine(mut b: Builder, l: Line) needs { std.tasks.Tasks } fails { Ba
         let c = Clay {}
         c.add_solid(b.kit.parts[t].body, Lump {})
         c.add_solid(s, Lump { mode: if l.verb == "cut" { .Carve } else if l.verb == "join" { .Add } else { .Keep } })
-        let m = b.kit.parts[t].body.mat[0]
+        let m = b.plain(b.kit.parts[t].body.mat[0])
         r = c.mesh(box.max.sub(box.min).length() / 90.0)
         r.paint(m)
     }
@@ -541,12 +543,21 @@ fn Builder.edit(mut b: Builder, l: Line) needs { std.tasks.Tasks } fails { Bad }
         let a = b.args(l)?
         let i = t.to_u64()
         let s = b.kit.parts[i].body.clone()
+        b.carry(s, b.to_logic[i])
         s.transform(b.to_logic[i])
         let smooth = b.kit.parts[i].smooth
+        if a.has("remesh") && b.print_slots(s).len() > 0 { fail fault(l.no, "remesh melts the surface away under the print; print after it") }
         b.change(mut a, mut s, mut smooth)?
-        if a.has("mat") || a.has("color") { s.paint(b.look(mut a)?) }
+        b.refit(s)
+        if a.has("mat") || a.has("color") {
+            let look = b.look(mut a)?
+            b.repaint(mut s, look)
+        }
+        let prints = std.mem.take(mut a.prints)
+        b.stamp(mut s, prints, a.no)?
         b.kit.parts[i].keep = a.keep(b.kit.parts[i].keep)?
         a.finish()?
+        b.carry(s, b.to_logic[i].inverse())
         s.transform(b.to_logic[i].inverse())
         b.kit.parts[i].body = move s
         b.kit.parts[i].smooth = smooth
@@ -642,8 +653,11 @@ fn Builder.anim(mut b: Builder, l: Line) fails { Bad } {
 }
 
 /// Builds the parts of a recipe. All mistakes found come back together, one sentence per line, each with its line number.
-pub fn build(r: Recipe) -> Kit needs { std.tasks.Tasks } fails { Bad } {
-    let b = Builder {}
+/// A recipe with prints needs their files too: see `build_with`.
+pub fn build(r: Recipe) -> Kit needs { std.tasks.Tasks } fails { Bad } { run_all(r, Builder {})? }
+/// The same with the files that its prints name, as `gather` reads them.
+pub fn build_with(r: Recipe, move files: Vec<File>) -> Kit needs { std.tasks.Tasks } fails { Bad } { run_all(r, Builder { files: move files, asked_files: true })? }
+fn run_all(r: Recipe, move b: Builder) -> Kit needs { std.tasks.Tasks } fails { Bad } {
     b.kit.name = r.name.clone()
     // Parameters come first so that the whole recipe sees them.
     for l in r.lines { if l.verb == "param" { for a in l.args {
@@ -675,4 +689,10 @@ pub fn build_text(text: str, settings: str) -> Kit needs { std.tasks.Tasks } fai
     let r = parse_recipe(text)?
     if !settings.trim().is_empty() { r.set(settings)? }
     build(r)?
+}
+/// The same with the files that the recipe's prints name: `build_text_with(text, set, gather(text, set) { name => … })`.
+pub fn build_text_with(text: str, settings: str, move files: Vec<File>) -> Kit needs { std.tasks.Tasks } fails { Bad } {
+    let r = parse_recipe(text)?
+    if !settings.trim().is_empty() { r.set(settings)? }
+    build_with(r, move files)?
 }

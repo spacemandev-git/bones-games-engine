@@ -2,6 +2,8 @@ namespace model
 
 /// Triangles whose corners name a point and an attribute wedge (a vertex with its own normal and UV at that point).
 priv struct Net { p: Vec<math.Vec3>, tri: Vec<u32>, wedge: Vec<u32>, mat: Vec<u32>
+    /// Points that stay where they are; empty when none do. No triangle may end up between them alone: it could lie on top of what they frame.
+    held: Vec<bool> = []
     /// Per triangle the piece of the mesh it belongs to; empty when nobody asks.
     piece: Vec<u32> = []
     /// For thin things. A narrow rim counts as much as the wide face beside it, and `limit` is a promise: no corner of the old surface and no
@@ -152,6 +154,7 @@ fn Net.reduce(mut n: Net, target: u64, limit: f32) {
         par.spread(mut cand, 1024) { at, mut out =>
             for i in 0..out.len() {
                 let u = at * 1024 + i
+                if n.held.len() > 0 && n.held[u] { continue }
                 let best = out[i]
                 for s in start[u]..start[u + 1] {
                     let c = list[s.to_u64()].to_u64()
@@ -195,6 +198,7 @@ fn Net.reduce(mut n: Net, target: u64, limit: f32) {
                 let (a, b) = (n.p[ia], n.p[ib])
                 let old = a.sub(n.p[u]).cross(b.sub(n.p[u]))
                 let new = a.sub(n.p[v]).cross(b.sub(n.p[v]))
+                if n.held.len() > 0 && n.held[v] && n.held[ia] && n.held[ib] { ok = false }
                 if new.dot(old) <= 0.25 * new.length() * old.length() || new.length() < 0.0000000001 { ok = false }
             }
             seen.clear()
@@ -279,13 +283,13 @@ fn Net.reduce(mut n: Net, target: u64, limit: f32) {
         count = k
     }
 }
-/// How thick the net is in the middle: the height of a plate, the radius of a rod, two thirds of the radius of a ball.
-fn thickness(n: Net) -> f32 {
-    if n.tri.len() == 0 { return 0.0 }
-    let o = n.p[n.tri[0].to_u64()]
+/// How thick a run of triangles is in the middle: the height of a plate, the radius of a rod, two thirds of the radius of a ball.
+fn thickness(m: geo.Mesh, from: u64, end: u64) -> f32 {
+    if from >= end { return 0.0 }
+    let o = m.at(m.idx[from * 3].to_u64())
     let (area, room): (f32, f32) = (0.0, 0.0)
-    for t in 0..n.mat.len() {
-        let (a, b, c) = (n.p[n.tri[t * 3].to_u64()].sub(o), n.p[n.tri[t * 3 + 1].to_u64()].sub(o), n.p[n.tri[t * 3 + 2].to_u64()].sub(o))
+    for t in from..end {
+        let (a, b, c) = (m.at(m.idx[t * 3].to_u64()).sub(o), m.at(m.idx[t * 3 + 1].to_u64()).sub(o), m.at(m.idx[t * 3 + 2].to_u64()).sub(o))
         area += b.sub(a).cross(c.sub(a)).length() * 0.5
         room += a.dot(b.cross(c)) / 6.0
     }
@@ -336,7 +340,17 @@ fn net_of(m: geo.Mesh, runs: [geo.Piece], want: [bool]) -> Net {
     }
     n.tri = [to[i.to_u64() - lo] for i in n.wedge]
     n.mat = Vec.filled(n.piece.len(), 0u32)
+    if m.held.len() > 0 {
+        n.held = Vec.filled(n.p.len(), false)
+        for i in m.held { if i.to_u64() >= lo && i.to_u64() < hi && to[i.to_u64() - lo] != NONE { n.held[to[i.to_u64() - lo].to_u64()] = true } }
+    }
     n
+}
+/// How many triangles `ratio` leaves. Those along held borders have to stay; they come on top of the share, or the rest would pay for them.
+fn Net.share(n: Net, ratio: f32) -> u64 {
+    let bound: u64 = 0
+    if n.held.len() > 0 { for t in 0..n.mat.len() { if [true for k in 0..3u64 if n.held[n.tri[t * 3 + k].to_u64()]].len() > 1 { bound += 1 } } }
+    bound + ((n.mat.len() - bound).to_f32() * ratio).to_u64()
 }
 /// The pieces of a mesh, ready to count with: the first begins at triangle 0, none begins past the end. A mesh without any is one piece.
 fn runs_of(m: geo.Mesh) -> Vec<geo.Piece> {
@@ -349,15 +363,19 @@ fn runs_of(m: geo.Mesh) -> Vec<geo.Piece> {
 /// A kept piece gives up only what moves its surface by less than this share of the mesh's size, and of its own thickness.
 const KEEP_SIZE: f32 = 0.0002
 const KEEP_THICK: f32 = 0.05
-/// The most of its thickness that a piece may lose anywhere when only a share of it is kept.
+/// The most of its thickness that a thin piece may lose anywhere when it is not kept whole.
 const KEEP_PART: f32 = 0.35
+/// An unmarked piece is a speck, and may break, where that much of its thickness is less than this share of the level's limit.
+const SPECK: f32 = 0.07
 /// A coarser copy of a finished mesh with about `ratio` of its triangles. UVs, colours, skin weights and fitting normals stay.
-/// Pieces marked `keep` are thinned out by themselves, and what they keep comes on top: the rest looks as if they were not there.
+/// Pieces marked `keep`, and thin ones that `limit` would ruin, are thinned out by themselves. What they keep beyond `ratio` comes on top.
 pub fn reduce_mesh(m: geo.Mesh, ratio: f32, limit: f32) -> geo.Mesh {
     let runs = runs_of(m)
-    let loose = [!(r.keep > 0.0) for r in runs]
+    let thick = [thickness(m, runs[r].from.to_u64(), if r + 1 < runs.len() { runs[r + 1].from.to_u64() } else { m.triangle_count() }) for r in 0..runs.len()]
+    // Pieces that somebody marked, and those that this limit would ruin although one still sees them.
+    let loose = [!(runs[r].keep > 0.0 || (m.pieces.len() > 0 && thick[r] * KEEP_PART < limit && thick[r] * KEEP_PART > limit * SPECK)) for r in 0..runs.len()]
     let n = net_of(m, runs, loose)
-    n.reduce((n.mat.len().to_f32() * ratio).to_u64(), limit)
+    n.reduce(n.share(ratio), limit)
     if !loose.all({ l => l }) {
         let (wedge, piece): (Vec<u32>, Vec<u32>) = ([], [])
         let b = m.bounds()
@@ -376,7 +394,8 @@ pub fn reduce_mesh(m: geo.Mesh, ratio: f32, limit: f32) -> geo.Mesh {
             let k = net_of(m, runs, want)
             want[r] = false
             k.stiffen()
-            if runs[r].keep >= 1.0 { k.reduce(0, fmin(size * KEEP_SIZE, thickness(k) * KEEP_THICK)) } else { k.reduce((k.mat.len().to_f32() * fmax(ratio, runs[r].keep)).ceil().to_u64(), fmin(limit, thickness(k) * KEEP_PART)) }
+            let few = if k.held.len() > 0 { k.share(fmax(ratio, runs[r].keep)) } else { (k.mat.len().to_f32() * fmax(ratio, runs[r].keep)).ceil().to_u64() }
+            if runs[r].keep >= 1.0 { k.reduce(0, fmin(size * KEEP_SIZE, thick[r] * KEEP_THICK)) } else { k.reduce(few, fmin(limit, thick[r] * KEEP_PART)) }
             for i in k.wedge { wedge.push(i) }
             for i in k.piece { piece.push(i) }
         }

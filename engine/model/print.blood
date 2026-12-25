@@ -1,0 +1,615 @@
+namespace model
+
+// Pictures printed on the sides of parts. A print lies flat on its side like a slide thrown onto it: its place in the picture follows
+// from the place in space alone, so cuts, copies and fewer triangles cannot make it slide.
+
+/// A file that a recipe names: a picture, or the JSON of a sheet. `why` says why it could not be read, for the message.
+pub struct File { pub name: str, pub bytes: Vec<u8> = [], pub why: str = "" }
+
+/// A picture on one side of a part, in the coordinates of its body.
+pub struct Print {
+    /// Index into `Kit.pictures`.
+    pub picture: u32
+    /// Quarter turns clockwise, after flipping.
+    pub turn: u32 = 0
+    pub flip_x: bool = false
+    pub flip_y: bool = false
+    /// The piece of the picture that covers the side: left, top, right, bottom, 0..1. Beyond the picture there is no print.
+    pub uv: [f32; 4] = [0.0, 0.0, 1.0, 1.0]
+    /// Top left corner of the side as somebody facing it sees it, and the ways to the top right and the bottom left one.
+    pub at: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    pub across: math.Vec3 = math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }
+    pub down: math.Vec3 = math.Vec3 { x: 0.0, y: -1.0, z: 0.0 }
+    /// The finish beneath, which shows where the picture is clear.
+    pub on: u32 = 0
+}
+/// What a line asks for, before the side is found.
+struct Wish { file: str, face: str = "", turn: u32 = 0, flip_x: bool = false, flip_y: bool = false, uv: [f32; 4] = [0.0, 0.0, 1.0, 1.0] }
+
+const FACES: str = "top bottom left right front back"
+/// Where a side looks, and which way is up on it for somebody who faces it.
+fn face_frame(name: str) -> (math.Vec3, math.Vec3) {
+    let n = side_dir(name)
+    (n, if n.y > 0.5 { math.Vec3.NEG_Z } else if n.y < -0.5 { math.Vec3.Z } else { math.Vec3.Y })
+}
+
+/// Where a point lies on the side: 0..1 to the right and 0..1 down.
+fn Print.spot(p: Print, q: math.Vec3) -> math.Vec2 {
+    let n = p.across.cross(p.down)
+    let (a, b) = (p.down.cross(n), n.cross(p.across))
+    let d = q.sub(p.at)
+    v2(d.dot(a) / p.across.dot(a), d.dot(b) / p.down.dot(b))
+}
+/// Where a spot of the side lies in the picture.
+fn Print.look_up(p: Print, s: f32, t: f32) -> math.Vec2 {
+    let (a, b) = if p.turn == 1 { (t, 1.0 - s) } else if p.turn == 2 { (1.0 - s, 1.0 - t) } else if p.turn == 3 { (1.0 - t, s) } else { (s, t) }
+    if p.flip_x { a = 1.0 - a }
+    if p.flip_y { b = 1.0 - b }
+    v2(mix(p.uv[0], p.uv[2], a), mix(p.uv[1], p.uv[3], b))
+}
+/// The print after its body has moved. In a mirror it stays readable, as letters do.
+fn Print.moved(mut p: Print, m: math.Transform) {
+    p.at = m.transform_point3(p.at)
+    p.across = m.transform_vector3(p.across)
+    p.down = m.transform_vector3(p.down)
+    if m.x_axis.cross(m.y_axis).dot(m.z_axis) < 0.0 {
+        p.at = p.at.add(p.across)
+        p.across = p.across.neg()
+    }
+}
+
+// Reading the line.
+
+fn is_picture(w: str) -> bool {
+    let low = std.text.ascii_lower_str(w)
+    for e in [".png", ".webp", ".jpg", ".jpeg"] { if low.ends_with(e) && low.len() > e.len() { return true } }
+    let i = low.find(".json#") ?? 0
+    i > 0 && i + 6 < low.len()
+}
+/// Takes `print=` and what belongs to it off the line. `face`, `turn`, `flip` and `uv` belong to the print before them, or to the first one.
+/// `spins`: the shape has a `turn` of its own, which stands before the print.
+fn Args.lift_prints(mut a: Args, spins: bool) fails { Bad } {
+    if [true for q in a.items if q.0 == "print"].len() == 0 {
+        if [true for q in a.items if q.0 == "face"].len() > 0 { fail fault(a.no, "face= says where a print goes: print=king.png face=top") }
+        return
+    }
+    let keep: Vec<(str, Value)> = []
+    let early: Vec<(str, Value)> = []
+    for q in std.mem.take(mut a.items) {
+        if q.0 == "print" {
+            let w = if q.1 is .Word { v } { v.clone() } else if q.1 is .Text { v } { v.clone() } else { "" }
+            if !is_picture(w) {
+                if std.text.ascii_lower_str(w).ends_with(".json") { fail fault(a.no, "`${brief(w)}` is a sheet of many pictures; name one: print=${brief(w)}#NAME") }
+                fail fault(a.no, "print needs a picture such as print=king.png, or one of a sheet such as print=cards.json#king, not ${brief(describe(q.1))}")
+            }
+            a.prints.push(Wish { file: w })
+            if a.prints.len() == 1 { for e in early { a.prints[0].set(e.0, e.1, a.no)? } }
+            continue
+        }
+        let mine = q.0 == "face" || q.0 == "turn" || (q.0 == "flip" && q.1 is .Word { .. }) || (q.0 == "uv" && q.1 is .List { .. })
+        let n = a.prints.len()
+        if mine && n > 0 { a.prints[n - 1].set(q.0, q.1, a.no)? } else if mine && !(spins && q.0 == "turn") { early.push(q.clone()) } else { keep.push(q.clone()) }
+    }
+    for i in 0..a.prints.len() {
+        if a.prints[i].face.is_empty() { fail fault(a.no, "say where the print goes: face=top, bottom, left, right, front or back") }
+        for k in 0..i { if a.prints[k].face == a.prints[i].face { fail fault(a.no, "two prints on the face `${a.prints[i].face}`; one side holds one print") } }
+    }
+    a.used = Vec.filled(keep.len(), false)
+    a.items = keep
+}
+fn Wish.set(mut q: Wish, key: str, v: Value, no: u32) fails { Bad } {
+    let w = if v is .Word { v: x } { x.clone() } else if v is .Text { v: x } { x.clone() } else { "" }
+    if key == "face" {
+        if side_dir(w).length_sq() < 0.5 { fail fault(no, "a part has no face ${if w.is_empty() { describe(v) } else { "`${brief(w)}`" }}${meant(w, FACES.split(" "))}") }
+        if !q.face.is_empty() { fail fault(no, "this print has the faces `${q.face}` and `$w`; write `print=…` again before the second face") }
+        q.face = w
+    } else if key == "turn" {
+        let x = if v is .Num { v: x } { x } else { -1.0 }
+        if x != 0.0 && x != 90.0 && x != 180.0 && x != 270.0 { fail fault(no, "the turn of a print is 0, 90, 180 or 270 degrees clockwise, not ${describe(v)}") }
+        q.turn = (x / 90.0).to_u32()
+    } else if key == "flip" {
+        if w == "x" { q.flip_x = true } else if w == "y" { q.flip_y = true } else { fail fault(no, "flip=x swaps left and right of a print, flip=y top and bottom; not ${describe(v)}") }
+    } else {
+        let n = numbers(v) ?? []
+        if n.len() != 4 { fail fault(no, "the uv of a print is four numbers, left, top, right and bottom of the piece to show, such as uv=(0, 0, 0.5, 1)") }
+        if !(n[2] > n[0] && n[3] > n[1]) { fail fault(no, "uv=(left, top, right, bottom): right must be more than left and bottom more than top; to swap sides use flip=x or flip=y") }
+        for x in n { if x.abs() > 16.0 { fail fault(no, "uv goes from 0 to 1 across the picture; ${digits(x)} is too far away") } }
+        if (n[2] - n[0]) < 0.0001 || (n[3] - n[1]) < 0.0001 { fail fault(no, "this piece of the picture has no size; uv goes from 0 to 1 across the whole picture") }
+        q.uv = [n[0], n[1], n[2], n[3]]
+    }
+}
+
+// Files.
+
+/// `a/./b\../c` as `a/c`.
+fn tidy(path: str) -> str {
+    let parts: Vec<str> = []
+    for k in path.replace("\\", "/").split("/") {
+        if k == "." || k.is_empty() && parts.len() > 0 { continue }
+        if k == ".." && parts.len() > 0 && parts[parts.len() - 1] != ".." && !parts[parts.len() - 1].is_empty() { let _ = parts.try_pop() } else { parts.push(k.clone()) }
+    }
+    std.text.join(parts, "/")
+}
+fn folder_of(path: str) -> str {
+    let parts = path.split("/")
+    let _ = parts.try_pop()
+    std.text.join(parts, "/")
+}
+fn beside(from: str, name: str) -> str {
+    let f = folder_of(from)
+    tidy(if f.is_empty() || name.starts_with("/") { name.clone() } else { "$f/$name" })
+}
+/// The path of a file that the recipe at `recipe` names, when it lies inside the folder `root`; empty when it does not.
+pub fn path_inside(root: str, recipe: str, name: str) -> str {
+    let (r, p) = (tidy(root), beside(recipe.replace("\\", "/"), name.replace("\\", "/")))
+    if name.contains(":") || name.starts_with("/") || name.starts_with("\\") { return "" }
+    let ok = if r.is_empty() || r == "." { !p.starts_with("/") && p != ".." && !p.starts_with("../") } else { p.starts_with("$r/") }
+    if ok { p } else { "" }
+}
+fn names_in(e: Expr, mut out: Vec<str>) {
+    let add = "";
+    match e {
+        Expr.Text { v } => add = v.clone()
+        Expr.Name { v } => add = v.clone()
+        Expr.List { items } => for i in items { names_in(i, mut out) }
+        Expr.Neg { of } => for i in of { names_in(i, mut out) }
+        Expr.Bin { sides, .. } => for i in sides { names_in(i, mut out) }
+        Expr.Call { args, .. } => for i in args { names_in(i, mut out) }
+        _ => {}
+    }
+    if !is_picture(add) { return }
+    let f = tidy(add.split("#")[0])
+    if !out.contains(f) { out.push(f) }
+}
+fn files_in(lines: [Line], mut out: Vec<str>) { for l in lines {
+    for a in l.args { names_in(a.value, mut out) }
+    files_in(l.body, mut out)
+} }
+/// The pictures and sheets a recipe may need for its prints, by the names `build_text_with` looks for: paths from the folder of the
+/// recipe. A sheet names its own picture: ask `File.depends` for it. `gather` does all of it. A broken recipe needs nothing.
+pub fn depends(text: str, settings: str) -> Vec<str> {
+    let r = parse_recipe(text) catch { Bad { .. } => return [] }
+    if !settings.trim().is_empty() { r.set(settings) catch { Bad { .. } => return [] } }
+    let out: Vec<str> = []
+    files_in(r.lines, mut out)
+    out
+}
+/// The pictures a sheet lies on.
+pub fn File.depends(f: File) -> Vec<str> {
+    if !std.text.ascii_lower_str(f.name).ends_with(".json") || f.bytes.is_empty() { return [] }
+    let v = std.json.Value.parse_bytes(f.bytes) catch { std.json.Bad { .. } => return [] }
+    [beside(f.name, p.0) for p in pages_of(v) if !p.0.is_empty()]
+}
+/// Everything that `build_text_with` needs, read by `read`, which is given a path from the folder of the recipe. For a file that is not
+/// there `read` gives one without bytes; the message then names the line that wants it.
+pub fn gather(text: str, settings: str, read: |str| -> File from {}) -> Vec<File> {
+    let want = depends(text, settings)
+    let out: Vec<File> = []
+    let at: u64 = 0
+    while at < want.len() && at < 1024 {
+        let f = File { name: want[at].clone(), ..read(want[at]) }
+        for p in f.depends() { if !want.contains(p) { want.push(p.clone()) } }
+        out.push(move f)
+        at += 1
+    }
+    out
+}
+
+fn text_at(v: std.json.Value, key: str) -> str { if v.get_view(key) is .Some(x) { x.as_str() ?? "" } else { "" } }
+fn whole_at(v: std.json.Value, key: str, none: i64) -> i64 {
+    if v.get_view(key) is .Some(x) && x.as_f64() is .Some(f) && f.is_finite() && f.abs() < 1.0e6 { f.round().to_i64() } else { none }
+}
+/// The pages of a sheet: the file of each, and which entry of `textures` holds its frames (-1: the sheet itself).
+fn pages_of(v: std.json.Value) -> Vec<(str, i64)> {
+    if v.get_view("textures") is .Some(t) && t.is_array() {
+        let out: Vec<(str, i64)> = []
+        for i in 0..std.num.min(t.len(), 256) { if t.at_view(i) is .Some(p) { out.push((text_at(p, "image"), i.to_i64())) } }
+        return out
+    }
+    [(if v.get_view("meta") is .Some(m) { text_at(m, "image") } else { "" }, -1)]
+}
+/// One picture of a sheet: where it lies on its page, and how it goes back into the picture it was cut from.
+priv struct Cell { x: i64, y: i64, w: i64, h: i64, turned: bool, left: i64, top: i64, wide: i64, high: i64 }
+fn cell_of(v: std.json.Value) -> Cell {
+    // Some writers leave out the object around the rectangle.
+    let r = if v.get_view("frame") is .Some(f) && f.is_object() { box_at(f, 0, 0) } else { box_at(v, 0, 0) }
+    let c = Cell { x: r[0], y: r[1], w: r[2], h: r[3], turned: false, left: 0, top: 0, wide: r[2], high: r[3] }
+    if v.get_view("rotated") is .Some(r) { c.turned = r.as_bool() ?? false }
+    if v.get_view("spriteSourceSize") is .Some(s) {
+        let q = box_at(s, 0, 0)
+        c.left = q[0]
+        c.top = q[1]
+    }
+    if v.get_view("sourceSize") is .Some(s) {
+        let q = box_at(s, c.w, c.h)
+        c.wide = q[2]
+        c.high = q[3]
+    }
+    c
+}
+fn box_at(v: std.json.Value, w: i64, h: i64) -> [i64; 4] { [whole_at(v, "x", 0), whole_at(v, "y", 0), whole_at(v, "w", w), whole_at(v, "h", h)] }
+/// The frame `name` of a sheet and its page; `known` gets the names there are.
+fn find_cell(v: std.json.Value, name: str, mut known: Vec<str>) -> Option<(str, Cell)> {
+    for p in pages_of(v) {
+        let c: Option<Cell> = if p.1 < 0 { frame_in(v, name, mut known) } else if v.get_view("textures") is .Some(t) && t.at_view(p.1.to_u64()) is .Some(q) { frame_in(q, name, mut known) } else { .None }
+        if c is .Some(x) { return .Some((p.0.clone(), x)) }
+    }
+    .None
+}
+fn frame_in(page: std.json.Value, name: str, mut known: Vec<str>) -> Option<Cell> {
+    let .Some(f) = page.get_view("frames") else { return .None }
+    let full: Option<Cell> = .None
+    match f {
+        .List { items } => for i in 0..items.len() {
+            let own = text_at(items[i], "filename")
+            let n = if own.is_empty() { "$i" } else { own }
+            if n == name { return .Some(cell_of(items[i])) }
+            if n == "$name.png" { full = .Some(cell_of(items[i])) }
+            known.push(n)
+        }
+        .Object { keys, values } => for i in 0..keys.len() {
+            if keys[i] == name { return .Some(cell_of(values[i])) }
+            if keys[i] == "$name.png" { full = .Some(cell_of(values[i])) }
+            known.push(keys[i].clone())
+        }
+        _ => {}
+    }
+    full
+}
+/// The frame as it was drawn: upright, with the clear rim that packing cut off.
+fn cut_cell(page: geo.Image, c: Cell) -> Option<geo.Image> {
+    let (pw, ph) = if c.turned { (c.h, c.w) } else { (c.w, c.h) }
+    if c.w < 1 || c.h < 1 || c.x < 0 || c.y < 0 || c.x + pw > page.w.to_i64() || c.y + ph > page.h.to_i64() { return .None }
+    if c.left < 0 || c.top < 0 || c.left + c.w > c.wide || c.top + c.h > c.high || c.wide > 16384 || c.high > 16384 { return .None }
+    let o = geo.Image { w: c.wide.to_u32(), h: c.high.to_u32(), pixels: Vec.filled((c.wide * c.high * 4).to_u64(), 0u8) }
+    for y in 0..c.h { for x in 0..c.w {
+        // A turned frame lies on its right side: its top edge is the right edge there.
+        let (a, b) = if c.turned { (c.x + pw - 1 - y, c.y + x) } else { (c.x + x, c.y + y) }
+        let (i, j) = ((((y + c.top) * c.wide + x + c.left) * 4).to_u64(), ((b * page.w.to_i64() + a) * 4).to_u64())
+        for k in 0..4u64 { o.pixels[i + k] = page.pixels[j + k] }
+    } }
+    .Some(o)
+}
+fn Builder.file(b: Builder, name: str, no: u32) -> u64 fails { Bad } {
+    for i in 0..b.files.len() { if b.files[i].name == name {
+        if !b.files[i].why.is_empty() { fail fault(no, "the picture `${brief(name)}` ${b.files[i].why}") }
+        if b.files[i].bytes.len() > 0 { return i }
+    } }
+    if b.files.len() == 0 && !b.asked_files { fail fault(no, "the picture `${brief(name)}` was not given to the modeller; whoever builds this recipe must read it: model.gather and model.build_text_with") }
+    fail fault(no, "there is no file `${brief(name)}`; its path counts from the folder of the recipe")
+}
+fn Builder.page(mut b: Builder, name: str, no: u32) -> u64 fails { Bad } {
+    for i in 0..b.pages.len() { if b.pages[i].0 == name { return i } }
+    let f = b.file(name, no)?
+    let m = image.decode(b.files[f].bytes, image.Caps {}) catch { e => fail fault(no, "`${brief(name)}` ${if e is .PixelLimit { w, h } { "is $w x $h pixels, which is too large" } else if e is .Unsupported { "is no picture that can be read; save it as PNG" } else { "is broken or cut short; save it again as PNG" }}") }
+    b.pages.push((name.clone(), geo.Image { w: m.w, h: m.h, pixels: m.pixels.clone() }))
+    b.pages.len() - 1
+}
+/// The picture a print names, decoded once.
+fn Builder.picture(mut b: Builder, name: str, no: u32) -> u32 fails { Bad } {
+    for i in 0..b.pictured.len() { if b.pictured[i] == name { return i.to_u32() } }
+    let cut = name.find("#") ?? 0
+    let pic = if cut == 0 {
+        let p = b.page(tidy(name), no)?
+        b.pages[p].1.clone()
+    } else {
+        let words = name.split("#")
+        let file = tidy(words[0])
+        let frame = std.text.join(words[1..words.len()].to_vec(), "#")
+        let f = b.file(file, no)?
+        let v = std.json.Value.parse_bytes(b.files[f].bytes) catch { e => fail fault(no, "`${brief(file)}` cannot be read as JSON: ${e.format_in(b.files[f].bytes)}") }
+        let known: Vec<str> = []
+        let .Some((page, cell)) = find_cell(v, frame, mut known) else {
+            if known.len() == 0 { fail fault(no, "`${brief(file)}` names no pictures; a sheet has them under \"frames\"") }
+            fail fault(no, "the sheet `${brief(file)}` has no picture `${brief(frame)}`${meant(frame, known)}")
+        }
+        if page.is_empty() { fail fault(no, "`${brief(file)}` does not say on which picture its frames lie; that stands under \"meta\", \"image\"") }
+        let p = b.page(beside(file, page), no)?
+        let .Some(m) = cut_cell(b.pages[p].1, cell) else { fail fault(no, "`${brief(frame)}` lies outside the picture of `${brief(file)}`; sheet and picture do not belong together") }
+        m
+    }
+    b.pictured.push(name.clone())
+    b.kit.pictures.push(pic)
+    (b.pictured.len() - 1).to_u32()
+}
+
+// Putting prints on bodies.
+
+/// The finish without its print.
+fn Builder.plain(b: Builder, slot: u32) -> u32 {
+    let k = b.kit.finishes[slot.to_u64()].print
+    if k < 0 { slot } else { b.kit.prints[k.to_u64()].on }
+}
+/// A finish of its own for a print on top of the finish `on`.
+fn Builder.printed(mut b: Builder, on: u32, p: Print) -> u32 {
+    let f = b.kit.finishes[on.to_u64()].clone()
+    f.name = "${f.name}+${b.pictured[p.picture.to_u64()]}"
+    f.print = b.kit.prints.len().to_i32()
+    // Worn and uneven places would change the colours of the picture.
+    f.wear = 0.0
+    f.uneven = 0.0
+    b.kit.prints.push(Print { on, ..p })
+    b.kit.finishes.push(move f)
+    (b.kit.finishes.len() - 1).to_u32()
+}
+/// The printed finishes a body uses.
+fn Builder.print_slots(b: Builder, s: Solid) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if b.kit.prints.len() == 0 { return out }
+    for m in s.mat { if (out.len() == 0 || out[out.len() - 1] != m) && b.kit.finishes[m.to_u64()].print >= 0 && !out.contains(m) { out.push(m) } }
+    out
+}
+fn Builder.stamp(mut b: Builder, mut s: Solid, asks: [Wish], no: u32) fails { Bad } {
+    for q in asks {
+        let (n, up) = face_frame(q.face)
+        let right = up.cross(n)
+        let picture = b.picture(q.file, no)?
+        let hit = [f for f in 0..s.faces() if s.normal(f).dot(n) > 0.866]
+        let (lo, hi) = (math.Vec2.splat(std.f32.MAX), math.Vec2.splat(-std.f32.MAX))
+        for f in hit { for c in s.face(f) {
+            let p = s.p[c.to_u64()]
+            let e = v2(p.dot(right), p.dot(up))
+            lo = lo.min(e)
+            hi = hi.max(e)
+        } }
+        if hit.len() == 0 || hi.x - lo.x < 0.0000001 || hi.y - lo.y < 0.0000001 {
+            let have: Vec<str> = []
+            for w in FACES.split(" ") { if [true for f in 0..s.faces() if s.normal(f).dot(side_dir(w)) > 0.866].len() > 0 { have.push(w.clone()) } }
+            fail fault(no, "nothing of this part looks to the ${q.face}, so the print has no place${if have.len() > 0 { "; it has ${std.text.join(have, ", ")}" } else { "" }}")
+        }
+        let p = Print { picture, turn: q.turn, flip_x: q.flip_x, flip_y: q.flip_y, uv: q.uv, at: right.scale(lo.x).add(up.scale(hi.y)).add(n.scale(s.p[s.face(hit[0])[0].to_u64()].dot(n))), across: right.scale(hi.x - lo.x), down: up.scale(lo.y - hi.y) }
+        let made: Vec<(u32, u32)> = []
+        for f in hit {
+            let on = b.plain(s.mat[f])
+            let slot = NONE
+            for m in made { if m.0 == on { slot = m.1 } }
+            if slot == NONE {
+                slot = b.printed(on, p)
+                made.push((on, slot))
+            }
+            s.mat[f] = slot
+        }
+    }
+}
+/// Moves the prints of a body that is about to be moved.
+fn Builder.carry(mut b: Builder, s: Solid, m: math.Transform) {
+    for t in b.print_slots(s) {
+        let k = b.kit.finishes[t.to_u64()].print.to_u64()
+        b.kit.prints[k].moved(m)
+    }
+}
+/// Gives a copied body prints of its own, to be moved without the first one's.
+fn Builder.own_prints(mut b: Builder, mut s: Solid) {
+    for t in b.print_slots(s) {
+        let p = b.kit.prints[b.kit.finishes[t.to_u64()].print.to_u64()].clone()
+        let mine = b.printed(p.on, p)
+        for m in mut s.mat { if m == t { m = mine } }
+    }
+}
+/// Another material for the whole body; its prints stay on top.
+fn Builder.repaint(mut b: Builder, mut s: Solid, look: u32) {
+    let old = b.print_slots(s)
+    let new: Vec<u32> = []
+    for t in old {
+        let p = b.kit.prints[b.kit.finishes[t.to_u64()].print.to_u64()].clone()
+        new.push(b.printed(look, p))
+    }
+    for m in mut s.mat {
+        let to = look
+        for i in 0..old.len() { if old[i] == m { to = new[i] } }
+        m = to
+    }
+}
+/// After a change of shape: a side that has grown past its print has it stretched over all of it.
+fn Builder.refit(mut b: Builder, s: Solid) {
+    for t in b.print_slots(s) {
+        let k = b.kit.finishes[t.to_u64()].print.to_u64()
+        let p = b.kit.prints[k].clone()
+        let (lo, hi) = (math.Vec2.splat(std.f32.MAX), math.Vec2.splat(-std.f32.MAX))
+        for f in 0..s.faces() { if s.mat[f] == t { for c in s.face(f) {
+            let e = p.spot(s.p[c.to_u64()])
+            lo = lo.min(e)
+            hi = hi.max(e)
+        } } }
+        if lo.x > -0.001 && lo.y > -0.001 && hi.x < 1.001 && hi.y < 1.001 { continue }
+        b.kit.prints[k].at = p.at.add(p.across.scale(lo.x)).add(p.down.scale(lo.y))
+        b.kit.prints[k].across = p.across.scale(hi.x - lo.x)
+        b.kit.prints[k].down = p.down.scale(hi.y - lo.y)
+    }
+}
+
+// Making the textures: the picture over the material's own pattern, in one texture for the side.
+
+/// How the pattern of a part lies: what `texture_at` wants to know.
+@derive(Copy, Eq) struct Ground { unwrap: Unwrap = Unwrap.Box, grain: u32 = 0, middle: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 } }
+/// One for every finish; only those of prints are filled in, which each belong to one part.
+fn Kit.grounds(k: Kit) -> Vec<Ground> {
+    let g: Vec<Ground> = Vec.filled(k.finishes.len(), Ground {})
+    if k.prints.len() == 0 { return g }
+    for p in k.parts { if p.body.faces() > 0 {
+        let (grain, middle) = p.grain_of()
+        let last = NONE
+        for m in p.body.mat { if m != last {
+            last = m
+            if k.finishes[m.to_u64()].print >= 0 { g[m.to_u64()] = Ground { unwrap: p.unwrap, grain, middle } }
+        } }
+    } }
+    g
+}
+/// True when two finishes can share a material as far as prints go.
+fn Kit.same_print(k: Kit, ground: [Ground], i: u64, j: u64) -> bool {
+    let (a, b) = (k.finishes[i].print, k.finishes[j].print)
+    if a < 0 && b < 0 { return true }
+    if a < 0 || b < 0 || k.finishes[i].mat.albedo != k.finishes[j].mat.albedo { return false }
+    let (p, q) = (k.prints[a.to_u64()].clone(), k.prints[b.to_u64()].clone())
+    if p.picture != q.picture || p.turn != q.turn || p.flip_x != q.flip_x || p.flip_y != q.flip_y || p.uv != q.uv { return false }
+    k.finishes[i].pattern is .Plain || (p.at == q.at && p.across == q.across && p.down == q.down && ground[i] == ground[j])
+}
+/// Clear pixels round every print texture, so that filtering at its rim does not reach the other side.
+const RIM: f32 = 4.0
+const MOST_PRINT: f32 = 2040.0
+/// Pixels of the side in its texture, without the rim.
+fn Kit.print_size(k: Kit, f: Finish, texture: u32) -> (f32, f32) {
+    let p = k.prints[f.print.to_u64()]
+    let m = k.pictures[p.picture.to_u64()]
+    let (sw, sh) = (fmax((m.w.to_f32() * (p.uv[2] - p.uv[0])).round(), 1.0), fmax((m.h.to_f32() * (p.uv[3] - p.uv[1])).round(), 1.0))
+    let (w, h) = if p.turn % 2 == 1 { (sh, sw) } else { (sw, sh) }
+    // Where the material shows, its pattern needs its own fineness.
+    if texture > 0 && !(f.pattern is .Plain) && k.shows_ground(p) {
+        let fine = texture.to_f32() / f.metres
+        w *= fmax((fmin(p.across.length() * fine, MOST_PRINT) / w).ceil(), 1.0)
+        h *= fmax((fmin(p.down.length() * fine, MOST_PRINT) / h).ceil(), 1.0)
+    }
+    (fmin(w, MOST_PRINT), fmin(h, MOST_PRINT))
+}
+fn Kit.shows_ground(k: Kit, p: Print) -> bool {
+    if p.uv[0] < 0.0 || p.uv[1] < 0.0 || p.uv[2] > 1.0 || p.uv[3] > 1.0 { return true }
+    let m = k.pictures[p.picture.to_u64()]
+    for i in 0..m.pixels.len() / 4 { if m.pixels[i * 4 + 3] < 255 { return true } }
+    false
+}
+/// Colour of the print, multiplied with its alpha, at a spot of the side; `each` is the size of a texel there.
+fn Print.ink(p: Print, m: geo.Image, light: [f32], s: f32, t: f32, each: math.Vec2) -> math.Vec4 {
+    let (w, h) = (m.w.to_i64(), m.h.to_i64())
+    let (sx, sy) = (m.w.to_f32() * (p.uv[2] - p.uv[0]), m.h.to_f32() * (p.uv[3] - p.uv[1]))
+    let n = std.num.clamp((fmax(if p.turn % 2 == 1 { sx * each.y } else { sx * each.x }, if p.turn % 2 == 1 { sy * each.x } else { sy * each.y }) - 0.01).ceil().to_u32(), 1u32, 8u32)
+    let o = math.Vec4.new(0.0, 0.0, 0.0, 0.0)
+    let part = 1.0 / (n * n).to_f32()
+    for i in 0..n * n {
+        let (a, b) = (unit(s + (((i % n).to_f32() + 0.5) / n.to_f32() - 0.5) * each.x), unit(t + (((i / n).to_f32() + 0.5) / n.to_f32() - 0.5) * each.y))
+        let q = p.look_up(a, b)
+        if q.x < 0.0 || q.y < 0.0 || q.x > 1.0 || q.y > 1.0 { continue }
+        let (x, y) = (q.x * w.to_f32() - 0.5, q.y * h.to_f32() - 0.5)
+        let (fx, fy) = (x - x.floor(), y - y.floor())
+        for c in 0..4i64 {
+            let k = part * (if c % 2 == 1 { fx } else { 1.0 - fx }) * if c / 2 == 1 { fy } else { 1.0 - fy }
+            if k <= 0.0 { continue }
+            let j = ((std.num.clamp(y.floor().to_i64() + c / 2, 0i64, h - 1) * w + std.num.clamp(x.floor().to_i64() + c % 2, 0i64, w - 1)) * 4).to_u64()
+            let alpha = m.pixels[j + 3].to_f32() / 255.0 * k
+            o = o.add(math.Vec4.new(light[m.pixels[j].to_u64()] * alpha, light[m.pixels[j + 1].to_u64()] * alpha, light[m.pixels[j + 2].to_u64()] * alpha, alpha))
+        }
+    }
+    o
+}
+/// Marks the points where a print meets something else. Each mesh is thinned out by itself: without the marks its border would leave the
+/// neighbour's, and where two prints meet one would run into the other. `of` tells which meshes move together.
+fn hold_borders(mut m: geo.Model, of: [u32], printed: [bool]) {
+    let n: u64 = 0
+    for g in m.meshes { n += g.vertex_count() }
+    let ids = Keys.new(n)
+    // Per place its first vertex as mesh and texture coordinates, whether another one differs, and whether one is printed.
+    let at: Vec<(u64, math.Vec2, bool, bool)> = []
+    let all: Vec<u32> = []
+    for g in 0..m.meshes.len() { for v in 0..m.meshes[g].vertex_count() {
+        let q = m.meshes[g].at(v)
+        let t = v2(m.meshes[g].uv[v * 2], m.meshes[g].uv[v * 2 + 1])
+        let mine = printed[m.meshes[g].material.to_u64()]
+        let id = ids.entry(hash64(pair(q.x.to_bits(), q.y.to_bits())) ^ hash64(pair(q.z.to_bits(), of[g])).rotate_left(1), at.len().to_u32())
+        all.push(id)
+        if id.to_u64() == at.len() { at.push((g, t, false, mine)) } else {
+            let o = at[id.to_u64()]
+            at[id.to_u64()] = (o.0, o.1, o.2 || o.0 != g || o.1.distance(t) > 0.00001, o.3 || mine)
+        }
+    } }
+    let i: u64 = 0
+    for g in mut m.meshes { for v in 0..g.vertex_count() {
+        let o = at[all[i].to_u64()]
+        if o.2 && o.3 { g.held.push(v.to_u32()) }
+        i += 1
+    } }
+}
+/// The pattern of a material once drawn, for all prints that lie on it.
+struct Bed { on: u32, mat: geo.Material, color: geo.Image, bump: geo.Image, orm: geo.Image }
+
+/// Draws the textures of a printed finish into the model and sets its material.
+fn Kit.draw_print(k: Kit, mut m: geo.Model, slot: u64, f: Finish, g: Ground, texture: u32, mut beds: Vec<Bed>) needs { std.tasks.Tasks } {
+    let p = k.prints[f.print.to_u64()]
+    let pic = k.pictures[p.picture.to_u64()]
+    let drawn = texture > 0 && !(f.pattern is .Plain)
+    let at = beds.len()
+    for i in 0..beds.len() { if beds[i].on == p.on { at = i } }
+    if at == beds.len() {
+        let look = k.finishes[p.on.to_u64()].mat
+        let white = geo.Image { w: 1, h: 1, pixels: [255, 255, 255, 255] }
+        let (c, n, r) = if drawn { textures(f.pattern, mut look, texture) } else { (white.clone(), white.clone(), white) }
+        beds.push(Bed { on: p.on, mat: look, color: move c, bump: move n, orm: move r })
+    }
+    let bed = beds[at]
+    let base = bed.mat
+    let (w, h) = k.print_size(f, texture)
+    let (tw, th) = ((w + RIM * 2.0).to_u32(), (h + RIM * 2.0).to_u32())
+    let light = [geo.from_srgb(i.to_f32() / 255.0) for i in 0..256u32]
+    let normal = p.across.cross(p.down).normalize_or_zero().neg()
+    let (r, d) = (p.across.normalize_or_zero(), p.down.normalize_or_zero())
+    // Place on the pattern of a spot of the side.
+    let glass = base.alpha is .Blend
+    let color = geo.Image { w: tw, h: th, pixels: Vec.filled((tw * th).to_u64() * 4, 255u8) }
+    par.chunks(mut color.pixels, tw.to_u64() * 4) { y, mut row => for x in 0..tw {
+        let (s, t) = ((x.to_f32() + 0.5 - RIM) / w, (y.to_f32() + 0.5 - RIM) / h)
+        let q = p.ink(pic, light, s, t, v2(1.0 / w, 1.0 / h))
+        let under = base.albedo
+        if drawn {
+            let u = texture_at(g.unwrap, g.grain, p.at.add(p.across.scale(s)).add(p.down.scale(t)), normal, g.middle).scale(1.0 / f.metres)
+            under = under.scale(geo.from_srgb(texel(bed.color, u.x, u.y).x))
+        }
+        let i = x.to_u64() * 4
+        if glass {
+            // The finish as straight alpha: glass where nothing is printed, ink where something is.
+            let a = q.w + base.opacity * (1.0 - q.w)
+            let c = v3(q.x, q.y, q.z).add(under.scale(base.opacity * (1.0 - q.w))).scale(1.0 / fmax(a, 0.0001))
+            for e in 0..3u32 { row[i + e.to_u64()] = byte(geo.to_srgb(axis_of(c, e))) }
+            row[i + 3] = byte(a)
+        } else {
+            let c = v3(q.x, q.y, q.z).add(under.scale(1.0 - q.w))
+            for e in 0..3u32 { row[i + e.to_u64()] = byte(geo.to_srgb(axis_of(c, e))) }
+        }
+    } }
+    let mat = geo.Material { albedo: math.Vec3.ONE, albedo_tex: m.textures.len().to_i32(), ..base }
+    m.textures.push(move color)
+    if glass {
+        mat.opacity = 1.0
+        mat.transmission = 0.0
+    }
+    if base.emissive.length() > 0.0 {
+        // What glows in its own colour glows in that of the print.
+        mat.emissive = math.Vec3.splat(fmax(base.emissive.x, fmax(base.emissive.y, base.emissive.z)) / fmax(fmax(base.albedo.x, fmax(base.albedo.y, base.albedo.z)), 0.01))
+        mat.emissive_tex = mat.albedo_tex
+    }
+    // Bumps and roughness are the material's own, and as fine as its pattern; ink is no metal, whose edges are as fine as the picture.
+    let fine = if drawn { texture.to_f32() / f.metres } else { 0.0 }
+    let (nw, nh) = (std.num.clamp((p.across.length() * fine).ceil().to_u32(), 8u32, tw + 8), std.num.clamp((p.down.length() * fine).ceil().to_u32(), 8u32, th + 8))
+    if drawn {
+        let bump = geo.Image { w: nw, h: nh, srgb: false, pixels: Vec.filled((nw * nh).to_u64() * 4, 255u8) }
+        // Which ways the pattern's own u and v grow on the side.
+        let o = p.at.add(p.across.scale(0.5)).add(p.down.scale(0.5))
+        let e = fmin(p.across.length(), p.down.length()) * 0.01
+        let ways = [texture_at(g.unwrap, g.grain, o.add(q.scale(e)), normal, g.middle).sub(texture_at(g.unwrap, g.grain, o, normal, g.middle)).scale(1.0 / e) for q in [r, d]]
+        for y in 0..nh { for x in 0..nw {
+            let (s, t) = (((x.to_f32() + 0.5) / nw.to_f32() * (w + RIM * 2.0) - RIM) / w, ((y.to_f32() + 0.5) / nh.to_f32() * (h + RIM * 2.0) - RIM) / h)
+            let u = texture_at(g.unwrap, g.grain, p.at.add(p.across.scale(s)).add(p.down.scale(t)), normal, g.middle).scale(1.0 / f.metres)
+            let q = texel(bed.bump, u.x, u.y)
+            let i = (y * nw + x).to_u64() * 4
+            bump.pixels[i] = byte(0.5 + (q.x - 0.5) * ways[0].x + (q.y - 0.5) * ways[0].y)
+            bump.pixels[i + 1] = byte(0.5 + (q.x - 0.5) * ways[1].x + (q.y - 0.5) * ways[1].y)
+            bump.pixels[i + 2] = byte(q.z)
+        } }
+        mat.normal_tex = m.textures.len().to_i32()
+        m.textures.push(move bump)
+    }
+    if drawn || base.metal > 0.0 {
+        let (ow, oh) = if base.metal > 0.0 { (tw, th) } else { (nw, nh) }
+        let orm = geo.Image { w: ow, h: oh, srgb: false, pixels: Vec.filled((ow * oh).to_u64() * 4, 255u8) }
+        for y in 0..oh { for x in 0..ow {
+            let (s, t) = (((x.to_f32() + 0.5) / ow.to_f32() * (w + RIM * 2.0) - RIM) / w, ((y.to_f32() + 0.5) / oh.to_f32() * (h + RIM * 2.0) - RIM) / h)
+            let i = (y * ow + x).to_u64() * 4
+            if drawn {
+                let u = texture_at(g.unwrap, g.grain, p.at.add(p.across.scale(s)).add(p.down.scale(t)), normal, g.middle).scale(1.0 / f.metres)
+                orm.pixels[i + 1] = byte(texel(bed.orm, u.x, u.y).y)
+            }
+            if base.metal > 0.0 { orm.pixels[i + 2] = byte(1.0 - p.ink(pic, light, s, t, v2(1.0 / w, 1.0 / h)).w) }
+        } }
+        mat.orm_tex = m.textures.len().to_i32()
+        m.textures.push(move orm)
+    }
+    m.materials[slot] = mat
+}

@@ -1,6 +1,6 @@
 // The creation loops: models, materials, sounds, effects, land, towns, scenes and films. Every one is used the same way:
 // bones TOOL ACTION WHAT, with --say for words, --save for the file to keep and --out for the picture.
-import { existsSync, readFileSync, writeFileSync, readdirSync, mkdirSync, rmSync, copyFileSync, renameSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync, readdirSync, mkdirSync, rmSync, copyFileSync, renameSync, statSync, realpathSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { join, dirname, basename } from 'node:path'
 import { ROOT, Refusal, exec, inside, output, rel, game } from './core.mjs'
@@ -63,12 +63,14 @@ async function settled(ctx, to, work) {
 }
 /// The file of `--variants FILE`.
 function listOf(w, guide) { const f = inside(w, ROOT, 'list of variants'); if (!existsSync(f) || !statSync(f).isFile()) throw new Refusal(`there is no file ${w}`, `write a list, one variant a line: NAME key=value …   (${guide})`); return f }
+// Recipes read the pictures they print from inside the project only.
+const HOME = { BONES_PROJECT: realpathSync(ROOT) }
 /// `--variants FILE` of a model: one static sheet of pictures, or a folder of .glb files.
 async function modelVariants(ctx, a, recipes, set) {
   if (a.do !== 'view' && a.do !== 'export') throw new Refusal(`"${a.do}" takes no --variants`, 'view makes a sheet of pictures of them, export a .glb file of each')
   if (recipes.length !== 1) throw new Refusal('a list of variants belongs to one recipe', 'name one recipe file or library name')
   const f = recipes[0], from = listOf(a.variants, 'bones model guide variants')
-  const go = (...x) => program(ctx, 'studio', ['model', ...x], {}, 1200000)
+  const go = (...x) => program(ctx, 'studio', ['model', ...x], HOME, 1200000)
   if (a.do === 'view') {
     if (a.out) throw new Refusal('a sheet of variants is saved, not only looked at', 'use --save FILE.png instead of --out; build/FILE.png is fine for a trial')
     const to = saving(need(a, 'save', 'the sheet to write, a .png; its .json goes beside it'), '.png')
@@ -120,7 +122,7 @@ const restOf = g => { const d = join(ROOT, 'games', g, 'assets'); return /^[\w-]
 export const MAKE = {
   model: {
     about: 'Models from text recipes: look (turntable, report and the cost of every part), view, check, sheet, compare with a reference picture, print, export (.glb or .obj), atlas, lods, list, guide. WHAT is a recipe file or a name from the library.',
-    args: { do: act(['look', 'view', 'check', 'sheet', 'compare', 'print', 'export', 'atlas', 'lods', 'list', 'guide'], 'what to do'), what: what('recipe file or library name; several, separated by commas, for check and sheet; a topic for guide'), with: { type: 'string', about: 'parameters of the recipe, such as "height=2 wood=dark"; for check and sheet they hold for every file' }, view: { type: 'string', about: '"yaw pitch" in degrees, or front, back, left, right, top; for view and compare' }, zoom: { type: 'number', about: 'for view' }, transparent: { type: 'boolean', about: 'for look and view: the model alone as RGBA, without ground, backdrop and shadow; look then has no names and no line of facts either' }, variants: { type: 'string', about: 'for view and export: a text file with one variant a line, NAME key=value …; view packs a picture of each into one static sheet (--save FILE.png), export writes NAME.glb of each into a folder (--save FOLDER); see: guide variants' }, ink: { type: 'string', about: 'for view: draw it as ink on flat colour, or as paper: "steps=2 line=3 inner=1.5", widths in pixels of the picture; "paper" for soft layers without lines; "" for what is usual; see: guide ink' }, size: { type: 'string', about: 'for view: pixels of the picture, one side such as 512, default 1000; with --variants also 200x300, default 256' }, ref: { type: 'string', about: 'reference PNG for compare' }, lods: { type: 'string', about: 'the share of triangles of each level of detail, such as "1,0.4,0.15,0.05": what look, check and lods show, and what export puts into one .glb file' }, atlas: { type: 'boolean', about: 'for export to .glb: paint everything into one texture and one material' }, save: SAVE, out: OUT },
+    args: { do: act(['look', 'view', 'check', 'sheet', 'compare', 'print', 'export', 'atlas', 'lods', 'list', 'guide'], 'what to do'), what: what('recipe file or library name; several, separated by commas, for check and sheet; a topic for guide'), with: { type: 'string', about: 'parameters of the recipe, such as "height=2 wood=dark"; for check and sheet they hold for every file' }, view: { type: 'string', about: '"yaw pitch" in degrees, or front, back, left, right, top, above (like a map, north up); for view and compare' }, zoom: { type: 'number', about: 'for view' }, transparent: { type: 'boolean', about: 'for look and view: the model alone as RGBA, without ground, backdrop and shadow; look then has no names and no line of facts either' }, variants: { type: 'string', about: 'for view and export: a text file with one variant a line, NAME key=value …; view packs a picture of each into one static sheet (--save FILE.png), export writes NAME.glb of each into a folder (--save FOLDER); see: guide variants' }, ink: { type: 'string', about: 'for view: draw it as ink on flat colour, or as paper: "steps=2 line=3 inner=1.5", widths in pixels of the picture; "paper" for soft layers without lines; "" for what is usual; see: guide ink' }, size: { type: 'string', about: 'for view: pixels of the picture, one side such as 512, default 1000; with --variants also 200x300, default 256' }, ref: { type: 'string', about: 'reference PNG for compare' }, lods: { type: 'string', about: 'the share of triangles of each level of detail, such as "1,0.4,0.15,0.05": what look, check and lods show, and what export puts into one .glb file' }, atlas: { type: 'boolean', about: 'for export to .glb: paint everything into one texture and one material' }, save: SAVE, out: OUT },
     run: async (ctx, a) => {
       if (a.do === 'list') return { text: list('model').join(', ') || 'the library has no models yet' }
       if (a.do === 'guide') return answer(await program(ctx, 'model_demo', ['guide', a.what ?? '']))
@@ -131,7 +133,7 @@ export const MAKE = {
       if (a.variants !== undefined) return modelVariants(ctx, a, files, set)
       // The tools show the whole model beside the coarser ones anyway.
       const levels = shares(a.lods), at = levels.some(x => x < 1) ? [`--lods=${levels.filter(x => x < 1).slice(0, 7).join(',')}`] : []
-      const go = (...x) => program(ctx, 'model_demo', x), clear = a.transparent ? ['--transparent'] : []
+      const go = (...x) => program(ctx, 'model_demo', x, HOME), clear = a.transparent ? ['--transparent'] : []
       switch (a.do) {
         case 'check': return answer(await go('check', ...files, ...set, ...at))
         case 'sheet': return answer(await go('sheet', out, ...files, ...set), [out])
@@ -142,7 +144,7 @@ export const MAKE = {
         case 'compare': return answer(await go('compare', f, inside(need(a, 'ref', 'the picture it should look like'), ROOT, 'ref'), a.view ?? 'auto', ...set))
         case 'export': {
           const to = saving(need(a, 'save', 'the file to write, .glb or .obj'), '.glb', '.obj'); if (to.endsWith('.obj')) { if (a.lods || a.atlas) throw new Refusal('levels of detail and atlases need a .glb file'); return answer(await go('obj', f, to, ...set), [], to) }
-          return answer(await program(ctx, 'studio', ['model', 'export', f, to, set.join(' '), levels.join(','), a.atlas ? '1024' : '', out]), [out], to)
+          return answer(await program(ctx, 'studio', ['model', 'export', f, to, set.join(' '), levels.join(','), a.atlas ? '1024' : '', out], HOME), [out], to)
         }
         default: return answer(await go('look', f, out, ...clear, ...set, ...at), [out])
       }
