@@ -5,7 +5,3 @@
 ### Changed
 - `bones guide --idea` gives the same plan when the idea is about a game. The techniques it named before are still in it, in full as long as there is room, else by name. An idea about feel or light alone, and `--short`, answer as before.
 - `bones new --idea` finds the starter by more words: "chess with cats" begins with the mouse, "a helicopter rescues people" with the plane. Without a clear word it is still the bare starter, and `--kind` still wins.
-
-### For the front page
-- Start from the idea: `tools/bones guide "two pirates look for gold on an island"` prints the starter, the calls for each need and the order of work in one answer.
-- Its `Nothing ready for` and `Not understood` lines name what you have to make yourself.

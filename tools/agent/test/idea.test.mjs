@@ -34,6 +34,10 @@ test('what an idea rules out is left out, and what nobody knows is said by name'
   assert.match(answer('you are a dragon over a village').text, /cast\.creature\("dragon"/)
   for (const [a, b] of [['puppies', 'puppy'], ['racing', 'race'], ['zombies', 'zombie'], ['hopping', 'hop']]) assert.equal(stem(a), stem(b))
 })
+test('a plan names newer commands only where they exist', () => {
+  const now = answer('a knight in a castle', { ops: { new: { args: { empty: {} } }, api: {} } }).text, before = answer('a knight in a castle').text
+  assert.match(now, /1\. bones new my_game --kind third --empty, /); assert.match(now, /bones api kit$/); assert.doesNotMatch(before, /--empty|bones api/)
+})
 test('topics, packages, techniques and recipes answer as they are called; other words are an idea or a refusal', async () => {
   for (const [k, t] of Object.entries(topics())) assert.ok((await ask({ topic: k, short: true })).includes(t.text), k)
   assert.match(await ask({ topic: 'nav' }), /^# /); assert.match(await ask({ topic: 'coyote time' }), /^Coyote time — /)
