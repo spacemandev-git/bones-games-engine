@@ -7,7 +7,3 @@
 ### Fixed
 - `bones model export`: parts whose painted or worn places are brighter than their finish came out too dark or washed out in the file, most of all with textures. The file now looks like the recipe.
 - `gltf.write` puts corners and pictures that several meshes share into the file once.
-
-### For the front page
-- `bones model export FILE --save x.glb`: every part is a node with its name and pivot, materials keep their names; `--list` prints them, so nobody has to open the file.
-- For a file that a game loads and never takes apart: `--light`, or `--joined`; both draw fewer meshes.
