@@ -1,0 +1,82 @@
+/// The rules of NAME, and all that is true in a round. Every machine plays them by itself, and only the players' inputs travel.
+/// So `tick` uses nothing but the fields of `Round` and the inputs: no clock, no chance from outside, no files, no pictures.
+/// A new field goes into `save` and `load` too, or a late player would not know it.
+namespace NAME
+
+/// How many can play, metres a second, and metres from the middle to the edge.
+//? coop
+pub const SEATS: u64 = 2
+//? party
+pub const SEATS: u64 = 8
+//?
+const SPEED: f32 = 5.2
+const EDGE: f32 = 13.0
+/// Where the points lie, on x and z.
+pub const POINTS: [(f32, f32); 10] = [(0.0, -4.0), (-7.0, 1.0), (6.0, 2.0), (-4.0, -9.0), (9.0, -7.0), (-10.0, -6.0), (3.0, 9.0), (-6.0, 9.0), (10.0, 8.0), (1.0, -11.0)]
+/// How long a round is, and how long one reads how it ended, in ticks of 1/60 second.
+const LONG: u32 = 5400
+pub const BOARD: u32 = 240
+
+@derive(Copy, Eq) pub enum End { Open, Won, Lost }
+@derive(Copy) pub struct Player { pub here: bool = false, pub x: f32 = 0.0, pub z: f32 = 0.0, pub yaw: f32 = 0.0, pub points: u32 = 0 }
+pub struct Round {
+    pub players: Vec<Player>
+    /// Which points are taken, and the ticks that are left and that have gone by since the end.
+    pub taken: Vec<bool>
+    pub left: u32 = LONG
+    pub over: u32 = 0
+}
+pub fn Round.new() -> Round { Round { players: Vec.filled(SEATS, Player {}), taken: Vec.filled(POINTS.len(), false) } }
+pub fn Round.found(r: Round) -> u32 { r.taken.count({ t => t }).to_u32() }
+/// All points win, for everybody.
+pub fn Round.end(r: Round) -> End { if r.taken.all({ t => t }) { .Won } else if r.left == 0 { .Lost } else { .Open } }
+
+/// An input: the stick, in hundredths. A button is another bit: `| (if fire { 65536 } else { 0 })`.
+pub fn pack(x: f32, z: f32) -> u64 { axis(x) | (axis(z) << 8) }
+fn axis(v: f32) -> u64 { (((v.clamp(-1.0, 1.0) * 100.0).round().to_i32() + 256) & 255).to_u64() }
+fn unpack(b: u64) -> f32 {
+    let v = (b & 255).to_f32()
+    (if v > 127.0 { v - 256.0 } else { v }) * 0.01
+}
+impl net.Game for Round {
+    fn tick(mut r: Round, inputs: [net.Input]) {
+        if r.end() != .Open {
+            r.over += 1
+            return
+        }
+        r.left -= 1
+        for i in 0..std.num.min(inputs.len(), SEATS) {
+            let p = r.players[i]
+            if inputs[i].here && !p.here { p = Player { here: true, x: i.to_f32() * 1.6 - (SEATS - 1).to_f32() * 0.8, z: 5.0 } }
+            p.here = inputs[i].here
+            if p.here {
+                let (x, z) = (unpack(inputs[i].bits), unpack(inputs[i].bits >> 8))
+                let long = (x * x + z * z).sqrt()
+                if long > 0.1 { p.yaw = std.f32.atan2(-x, -z) }
+                p.x = (p.x + x / long.max(1.0) * SPEED * kit.TICK).clamp(-EDGE, EDGE)
+                p.z = (p.z + z / long.max(1.0) * SPEED * kit.TICK).clamp(-EDGE, EDGE)
+                for n in 0..POINTS.len() { if !r.taken[n] && std.f32.hypot(POINTS[n].0 - p.x, POINTS[n].1 - p.z) < 0.9 {
+                    r.taken[n] = true
+                    p.points += 1
+                } }
+            }
+            r.players[i] = p
+        }
+    }
+    fn save(r: Round, mut to: net.Saver) {
+        for p in r.players {
+            to.bool(p.here)
+            to.f32s([p.x, p.z, p.yaw])
+            to.u32(p.points)
+        }
+        for t in r.taken { to.bool(t) }
+        to.u32(r.left)
+        to.u32(r.over)
+    }
+    fn load(mut r: Round, mut from: net.Loader) {
+        for p in mut r.players { p = Player { here: from.bool(), x: from.f32(), z: from.f32(), yaw: from.f32(), points: from.u32() } }
+        for t in mut r.taken { t = from.bool() }
+        r.left = from.u32()
+        r.over = from.u32()
+    }
+}

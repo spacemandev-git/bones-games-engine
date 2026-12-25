@@ -1,0 +1,120 @@
+/// NAME: an empty world that hundreds share, wired and running: all gather points together. Server and player are one program. Make it yours, from the top down.
+/// - Its name, its music: `init`. Title, pause and settings are there already.
+/// - The rules, how one moves, where points lie: `rules.blood`. Alone the same rules run in here without a server.
+/// - Who may come in and what is kept: `server.blood`. The way there: `link.blood`.
+/// - A thing in the world: an `entity` in assets/world.scene. Save it while the game runs. `bones scene blocks` tells what it can be.
+///   What stands in somebody's way must be in the rules too, for they alone say who is where.
+/// - A button: `k.bind` in `init`, `k.actions.pressed("name")` in `Game.step`, and a bit of the input. A sound: `k.sound` from words, then `k.hear`.
+/// - What stands on the picture: `Game.hud`. The last screen: `k.over(title, stars, rows)`.
+/// - Try it: `bones test NAME` plays the rules, `bones playtest NAME` the game alone, `bones run NAME --crowd 100` a full world.
+namespace NAME
+
+pub struct Game {
+    pub k: kit.Kit
+    level: kit.Level
+    link: Link
+    /// Where our own next step starts from, where it leads, and how many ticks of the world ago it was.
+    was: Walker = Walker {}
+    me: Walker = Walker {}
+    since: f32 = 0.0
+    bodies: Vec<(u32, Body)> = []
+    point: u32
+    taken: Vec<bool>
+    /// Points of our own.
+    mine: u32 = 0
+}
+
+pub fn init() -> Game needs { rhi.Host, plat.Plat, plat.Net } {
+    let k = kit.Kit.open(kit.KitDesc { title: "TITLE", tagline: "Gather all points together", assets: "games/NAME/assets", theme: "Meadow", mouse_look: false })
+    k.ready()
+    k.sound("point", "coin")
+    let level = kit.Level.open(k, "world")
+    let point = k.batch.add_mesh(geo.sphere(0.24, 20), geo.Material { albedo: math.Vec3.new(1.0, 0.65, 0.1), emissive: math.Vec3.new(1.4, 0.9, 0.15), rough: 0.5 })
+    Game { k, level, link: if app.env("REALM_URL") is .Some(_) { Link.online("") } else { Link.alone() }, point, taken: Vec.filled(POINTS.len(), false) }
+}
+fn Game.step(mut g: Game) needs { std.tasks.Tasks, plat.Net, rhi.Host } {
+    // Alone, a new round is a new land.
+    if g.k.ticks == 1 && g.link.alone {
+        g.link = Link.alone()
+        g.me = Walker {}
+        g.taken = Vec.filled(POINTS.len(), false)
+    }
+    if g.link.beat(g.k.ticks) {
+        let m = g.k.move_stick()
+        g.was = g.me
+        g.since = 0.0
+        g.link.drive(mut g.me, input(m.x, -m.y))
+    }
+    g.since = (g.since + RATE.to_f32() / 60.0).min(1.0)
+    g.see()
+    let all = g.taken.all({ t => t })
+    let taken = g.link.taken()
+    let at = math.Vec3.new(g.me.x, 0.0, g.me.z)
+    for i in 0..POINTS.len() { if taken[i] && !g.taken[i] { g.k.hear_at("point", math.Vec3.new(POINTS[i].0, 0.5, POINTS[i].1)) } }
+    g.taken = taken
+    g.level.step(mut g.k, at)
+    // What tools and the playtester see: where one is, where to go, and whether that is done.
+    g.k.agent.player(at, 0.0)
+    for i in 0..POINTS.len() {
+        g.k.agent.marker("point_${i + 1}", math.Vec3.new(POINTS[i].0, 0.0, POINTS[i].1))
+        g.k.agent.goal("point_${i + 1}", g.taken[i])
+    }
+    if !all && g.taken.all({ t => t }) { g.k.over("All points found", 3, [ui.Score { label: "Yours", value: "${g.mine}" }, ui.Score { label: "Together", value: "${POINTS.len()}" }, ui.Score { label: "People here", value: "${g.bodies.len()}" }]) }
+}
+fn shirt(who: u64) -> math.Vec3 { [math.Vec3.new(0.75, 0.16, 0.1), math.Vec3.new(0.08, 0.3, 0.75), math.Vec3.new(0.8, 0.5, 0.05), math.Vec3.new(0.35, 0.12, 0.6), math.Vec3.new(0.1, 0.55, 0.5), math.Vec3.new(0.8, 0.75, 0.68)][who % 6] }
+/// Everybody as the server last told, and ourselves as we just went.
+fn Game.see(mut g: Game) needs { rhi.Host } {
+    let c = g.link.v.client
+    let here = c.present()
+    g.bodies.retain { b => here.any({ h => h.0 == b.0 }) }
+    // One newcomer in a tick, so that a crowd that comes at once does not stop the picture.
+    if here.find({ h => h.1 == PERSON && !g.bodies.any({ b => b.0 == h.0 }) }) is .Some(h) {
+        g.bodies.push((h.0, Body.new(mut g.k, shirt(h.0.to_u64()))))
+    }
+    for b in mut g.bodies {
+        let .Some(f) = c.sample(b.0) else { continue }
+        let to = math.Vec3.new(f[0] * 0.01, 0.0, f[1] * 0.01)
+        if b.0 == g.link.v.uid {
+            to = math.Vec3.new(g.was.x + (g.me.x - g.was.x) * g.since, 0.0, g.was.z + (g.me.z - g.was.z) * g.since)
+            g.mine = f[2].to_u32()
+        }
+        let go = to.sub(b.1.at)
+        b.1.step(to, if go.length() > 0.02 { seq.yaw_of(go) } else { b.1.walker.yaw })
+    }
+}
+/// What stands on the picture while one plays.
+fn Game.hud(mut g: Game) {
+    g.k.ui.open("count", ui.Area { anchor: .TopLeft, dx: 22.0, dy: g.k.corner(), gap: 4.0 })
+    g.k.ui.scene_text("${g.taken.count({ t => t })} / ${POINTS.len()}", 30.0)
+    g.k.ui.scene_text("${g.mine} by you", 20.0)
+    if !g.link.alone { g.k.ui.scene_text("${g.bodies.len()} here", 20.0) }
+    g.k.ui.close()
+    // Such as: the server is being called, is full, or has another version.
+    let words = if g.link.alone { "" } else { g.link.v.words() }
+    if !words.is_empty() {
+        g.k.ui.open("line", ui.Area { anchor: .Bottom, dy: 34.0 })
+        g.k.ui.scene_text(words, 22.0)
+        g.k.ui.close()
+    }
+}
+
+pub fn frame(mut g: Game) needs { rhi.Host, plat.Plat, plat.Net, std.tasks.Tasks } {
+    if !g.k.begin() { return }
+    g.k.pads_page()
+    let now = plat.Plat.now_ms().to_u64()
+    g.link.pump(now)
+    let _ = g.level.follow(mut g.k)
+    while g.k.tick() { g.step() }
+    g.link.flush(now)
+    // The camera stands south of our own and looks down on them.
+    let me = g.link.v.uid
+    let at = if g.bodies.find({ b => b.0 == me }) is .Some(b) { b.1.was.lerp(b.1.at, g.k.ease()) } else { math.Vec3.new(g.me.x, 0.0, g.me.z) }
+    g.k.view = seq.View.look(at.add(math.Vec3.new(0.0, 8.5, 10.5)), at.add(math.Vec3.new(0.0, 0.6, -1.5)), 0.8)
+    if !g.k.drawing() { return }
+    g.level.draw(mut g.k)
+    for b in mut g.bodies { b.1.draw(mut g.k, g.k.ease()) }
+    let time = g.k.app.time.to_f32()
+    for i in 0..POINTS.len() { if !g.taken[i] { g.k.batch.push(g.point, math.Mat4.from_translation(math.Vec3.new(POINTS[i].0, 0.75 + (time * 2.5 + i.to_f32()).sin() * 0.08, POINTS[i].1))) } }
+    if g.k.playing() { g.hud() }
+    g.k.show()
+}
