@@ -3,7 +3,3 @@
 
 ### Changed
 - Some 110 fields that had to be looked up in the source say what they mean and in which unit: in `kit`, `sprite`, `gfx`, `geo`, `phys`, `seq`, `mixer`, `ui`, `town`, `foliage`, `vehicle`, `rhi` and others.
-
-### For the front page
-- Never search the engine's source for a signature: `tools/bones api kit` lists a package, `tools/bones api kit.KitDesc Ui.title_screen` tells names in full, `tools/bones api --find save the game` finds one by what it does.
-- `tools/blood show NAME --sig` leaves out the fields of a struct; `tools/bones api NAME` has them with defaults.
