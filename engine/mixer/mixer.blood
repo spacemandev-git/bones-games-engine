@@ -376,11 +376,16 @@ fn Mixer.motor_busy(m: Mixer, k: u64) -> bool {
     false
 }
 pub fn Mixer.drive(mut m: Mixer, v: Voice, d: Drive) { if m.valid(v) && m.slots[v.slot.to_u64()].source == .Motor { m.motors[m.slots[v.slot.to_u64()].index].drive = d } }
-/// Plays a composed song on the music bus, rendering its instruments first if that has not been done (about a second).
-pub fn Mixer.play_music(mut m: Mixer, move p: Player) -> Voice {
-    while p.prepare() > 0 {}
-    if p.left > 0 { return Voice {} }
-    m.begin_music(move p, m.now)
+/// Plays a composed song on the music bus. Its instruments, a tenth of a second to a whole one of work, need not be rendered
+/// yet: `pump` does that a little in every frame, and then the song begins with its first bar. `render` does it at once.
+pub fn Mixer.play_music(mut m: Mixer, move p: Player) -> Voice { m.begin_music(move p, m.now) }
+/// Renders one note of a song that waits for its instruments. False when none does.
+fn Mixer.prepare(mut m: Mixer) -> bool {
+    for k in 0..m.players.len() { if m.players[k].left > 0 && m.player_busy(k) {
+        let _ = m.players[k].prepare()
+        return true
+    } }
+    false
 }
 fn Mixer.begin_music(mut m: Mixer, move p: Player, at: u64) -> Voice {
     let q = Slot { bus: MUSIC.id.to_u64(), source: .Music, loud: 0.15, looped: true, index: m.players.len() }
@@ -913,6 +918,11 @@ fn silent(x: [f32]) -> bool {
 /// Fills `out` with interleaved stereo. The result does not depend on how the time is cut into calls, only on what
 /// was changed between which blocks. The last thing before you is a limiter at -1 dB, so nothing clips.
 pub fn Mixer.render(mut m: Mixer, mut out: [f32]) {
+    while m.prepare() {}
+    m.mix(mut out)
+}
+/// The same, but a song that waits for its instruments goes on waiting.
+fn Mixer.mix(mut m: Mixer, mut out: [f32]) {
     if m.spare_used == 0 && m.now == 0 {
         m.nodes[0].fx.push(Fx.new(.Limiter {}))
         m.spare_used = BLOCK * 2
@@ -956,7 +966,12 @@ pub fn Mixer.pump(mut m: Mixer, dt: f32) needs { plat.Plat } {
     let want = m.due(unheard, queued, dt)
     if want == 0 { return }
     let v: Vec<f32> = Vec.filled(want * 2, 0.0f32)
-    m.render(mut v)
+    // By time, so that a song does not hold up the first picture, but at least a note, so that a slow phone has it soon. What a tool plays does not hang on the clock.
+    if plat.Plat.headless() == 0 {
+        let from = plat.Plat.now_ms()
+        while m.prepare() && plat.Plat.now_ms() - from < 4.0 {}
+        m.mix(mut v)
+    } else { m.render(mut v) }
     if !unheard || plat.Plat.headless() != 0 { plat.Plat.audio_push(v) }
 }
 /// Frames to mix now: as many as time has passed when nobody listens, else enough to keep the queue filled.

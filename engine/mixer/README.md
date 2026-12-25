@@ -47,7 +47,7 @@ One thread, both machines busy; a 60 Hz frame carries 16.7 ms of sound.
 | 8 streams, Vorbis or ADPCM | | 0.30 ms |
 | full music | 0.09 ms | 0.04 ms |
 
-A line of speech takes 2 to 4 ms per second of it, on the calling thread; a band 0.1 to 0.6 s (`Player.prepare` spreads it over frames); an effect 10 to 80 ms, the crowd 0.2 to 0.6 s. No GPU.
+A line of speech takes 2 to 4 ms per second of it, on the calling thread; a band 0.1 to 0.6 s (`Mixer.pump` spreads it over frames, and the song begins when it is done; `Player.prepare` does it before); an effect 10 to 80 ms, the crowd 0.2 to 0.6 s. No GPU.
 A room in which nothing sounds any more rests until the next sound, and a bus that is silent costs only its meters.
 Against ffmpeg: 56 Vorbis files within 4e-7 of full scale, 3 to 8 channels folded within 3e-7, ADPCM bit for bit, loudness and peak to 0.1 dB. Ears 0.81 ms apart at 90°, 22 dB at 5 kHz. Stingers and new songs start within 4 ms of the beat.
 
