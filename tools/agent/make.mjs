@@ -1,6 +1,6 @@
 // The creation loops: models, materials, sounds, effects, land, towns, scenes and films. Every one is used the same way:
 // bones TOOL ACTION WHAT, with --say for words, --save for the file to keep and --out for the picture.
-import { existsSync, readFileSync, writeFileSync, readdirSync, mkdirSync, rmSync, copyFileSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync, readdirSync, mkdirSync, rmSync, copyFileSync, statSync, realpathSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { join, dirname, basename } from 'node:path'
 import { ROOT, Refusal, exec, inside, output, rel, game } from './core.mjs'
@@ -85,13 +85,13 @@ const restOf = g => { const d = join(ROOT, 'games', g, 'assets'); return /^[\w-]
 export const MAKE = {
   model: {
     about: 'Models from text recipes: look (turntable and report), view, check, sheet, compare with a reference picture, print, export (.glb or .obj), atlas, lods, list, guide. WHAT is a recipe file or a name from the library.',
-    args: { do: act(['look', 'view', 'check', 'sheet', 'compare', 'print', 'export', 'atlas', 'lods', 'list', 'guide'], 'what to do'), what: what('recipe file or library name; several, separated by commas, for check and sheet; a topic for guide'), with: { type: 'string', about: 'parameters of the recipe, such as "height=2 wood=dark"' }, view: { type: 'string', about: '"yaw pitch" in degrees, or front, back, left, right, top; for view and compare' }, zoom: { type: 'number', about: 'for view' }, transparent: { type: 'boolean', about: 'for look and view: the model alone as RGBA, without ground, backdrop and shadow; look then has no names and no line of facts either' }, ref: { type: 'string', about: 'reference PNG for compare' }, lods: { type: 'string', about: 'for export to .glb: the share of triangles of each level of detail, such as "1,0.4,0.15,0.05", all in one file' }, atlas: { type: 'boolean', about: 'for export to .glb: paint everything into one texture and one material' }, save: SAVE, out: OUT },
+    args: { do: act(['look', 'view', 'check', 'sheet', 'compare', 'print', 'export', 'atlas', 'lods', 'list', 'guide'], 'what to do'), what: what('recipe file or library name; several, separated by commas, for check and sheet; a topic for guide'), with: { type: 'string', about: 'parameters of the recipe, such as "height=2 wood=dark"' }, view: { type: 'string', about: '"yaw pitch" in degrees, or front, back, left, right, top, above (like a map, north up); for view and compare' }, zoom: { type: 'number', about: 'for view' }, transparent: { type: 'boolean', about: 'for look and view: the model alone as RGBA, without ground, backdrop and shadow; look then has no names and no line of facts either' }, ref: { type: 'string', about: 'reference PNG for compare' }, lods: { type: 'string', about: 'for export to .glb: the share of triangles of each level of detail, such as "1,0.4,0.15,0.05", all in one file' }, atlas: { type: 'boolean', about: 'for export to .glb: paint everything into one texture and one material' }, save: SAVE, out: OUT },
     run: async (ctx, a) => {
       if (a.do === 'list') return { text: list('model').join(', ') || 'the library has no models yet' }
       if (a.do === 'guide') return answer(await program(ctx, 'model_demo', ['guide', a.what ?? '']))
       const files = need(a, 'what', 'a recipe file or a library name').split(',').map(w => source('model', w.trim()) ?? (() => { throw new Refusal(`there is no model "${w.trim()}"`, `write a recipe (bones model guide) or pick one of: ${list('model').join(', ')}`) })()), f = files[0], set = (a.with ?? '').split(/\s+/).filter(Boolean), out = shot(ctx, `model-${a.do}`, a.out)
       if (a.transparent && a.do !== 'look' && a.do !== 'view') throw new Refusal(`"${a.do}" makes no transparent picture`, 'use bones model look or view with --transparent')
-      const go = (...x) => program(ctx, 'model_demo', x), clear = a.transparent ? ['--transparent'] : []
+      const home = { BONES_PROJECT: realpathSync(ROOT) }, go = (...x) => program(ctx, 'model_demo', x, home), clear = a.transparent ? ['--transparent'] : []
       switch (a.do) {
         case 'check': return answer(await go('check', ...files))
         case 'sheet': return answer(await go('sheet', out, ...files), [out])
@@ -103,7 +103,7 @@ export const MAKE = {
         case 'export': {
           const to = saving(need(a, 'save', 'the file to write, .glb or .obj'), '.glb', '.obj'); if (to.endsWith('.obj')) { if (a.lods || a.atlas) throw new Refusal('levels of detail and atlases need a .glb file'); return answer(await go('obj', f, to, ...set), [], to) }
           const levels = (a.lods ?? '').split(',').filter(x => x.trim()).map(Number); if (levels.some(x => !(x > 0 && x <= 1)) || levels.length > 8) throw new Refusal(`"${a.lods}" are not shares of triangles`, 'write up to eight numbers from 1 down, such as "1,0.4,0.15,0.05"')
-          return answer(await program(ctx, 'studio', ['model', 'export', f, to, set.join(' '), levels.join(','), a.atlas ? '1024' : '', out]), [out], to)
+          return answer(await program(ctx, 'studio', ['model', 'export', f, to, set.join(' '), levels.join(','), a.atlas ? '1024' : '', out], home), [out], to)
         }
         default: return answer(await go('look', f, out, ...clear, ...set), [out])
       }

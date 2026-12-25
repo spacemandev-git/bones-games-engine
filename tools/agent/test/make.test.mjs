@@ -2,13 +2,13 @@
 import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { ROOT } from '../core.mjs'
 import { named, flickering } from '../preflight.mjs'
 import { topics } from '../guide.mjs'
-import { decode } from '../png.mjs'
+import { decode, encode } from '../png.mjs'
 
 const dir = join(ROOT, 'build/make-test'), wait = new Map(); let p, id = 0
 const ask = (method, params) => new Promise(ok => { wait.set(++id, ok); p.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n') })
@@ -53,6 +53,20 @@ test('a model, a material and a sound come back as pictures and words', async ()
   const a = await tool('mat', { do: 'show', what: 'old mossy brick', size: 64, save: 'build/make-test/a.mat' }); assert.ok(!a.bad, a.text); assert.equal(a.pictures, 1)
   assert.ok(!(await tool('mat', { do: 'show', what: 'build/make-test/a.mat', size: 64 })).bad)
   const s = await tool('sound', { do: 'render', what: 'heavy wooden door slams', save: 'build/make-test/a.wav' }); assert.match(s.text, /LUFS/); assert.equal(s.pictures, 1); assert.match((await tool('sound', { do: 'analyse', what: 'build/make-test/a.wav' })).text, /problems/)
+})
+test('a recipe prints pictures of the project, and only those', async () => {
+  const mark = (name, w, h, middle) => writeFileSync(join(dir, name), encode({ w, h, px: Buffer.from(Array.from({ length: w * h }, (_, i) => { const x = i % w / w, y = Math.floor(i / w) / h; return [...(x < .3 && y < .3 ? [230, 20, 20] : middle), 255] }).flat()) }))
+  mark('north.png', 90, 60, [240, 240, 240]); mark('back.png', 90, 60, [20, 40, 230])
+  const recipe = (name, line) => (writeFileSync(join(dir, name), `model board\nparam art=north.png\nboard: box (0.9,0.03,0.6) mat=oak ${line}\n`), `build/make-test/${name}`), what = recipe('board.txt', 'print=art face=top print=back.png face=bottom')
+  // Red is the north-west corner: top left in a picture with north up.
+  const seen = async args => { const r = await tool('model', { do: 'view', what, view: 'above', transparent: true, out: 'build/make-test/board.png', ...args }); assert.ok(!r.bad, r.text); const p = decode(readFileSync(join(dir, 'board.png'))), full = []; for (let i = 0; i < p.w * p.h; i++) if (p.px[i * 4 + 3] === 255) full.push([i % p.w, Math.floor(i / p.w)]); const xs = full.map(q => q[0]), ys = full.map(q => q[1]), [x0, x1, y0, y1] = [xs.reduce((a, b) => Math.min(a, b)), xs.reduce((a, b) => Math.max(a, b)), ys.reduce((a, b) => Math.min(a, b)), ys.reduce((a, b) => Math.max(a, b))]
+    const hue = (u, v) => { const i = (Math.round(y0 + (y1 - y0) * v) * p.w + Math.round(x0 + (x1 - x0) * u)) * 4, [r, g, b] = p.px.subarray(i, i + 3); return r > 1.5 * b ? 'red' : b > 1.5 * r ? 'blue' : 'white' }; assert.ok(x1 - x0 > 1.3 * (y1 - y0)); return [hue(.12, .12), hue(.88, .12), hue(.12, .88), hue(.88, .88)].join(' ') }
+  assert.equal(await seen({}), 'red white white white'); assert.equal(await seen({ with: 'art=back.png' }), 'red blue blue blue')
+  const g = await tool('model', { do: 'export', what, save: 'build/make-test/board.glb', lods: '1,0.15' }); assert.ok(!g.bad, g.text); assert.match(g.text, /2 textures|[3-9] textures/); assert.doesNotMatch(g.text, /CHANGED/)
+  const one = await tool('model', { do: 'export', what, save: 'build/make-test/board1.glb', atlas: true }); assert.ok(!one.bad, one.text); assert.match(one.text, /1 materials/)
+  assert.match((await tool('model', { do: 'export', what, save: 'build/make-test/board.obj' })).text, /prints are missing/)
+  rmSync(join(dir, 'link.png'), { force: true }); symlinkSync('/etc/hostname', join(dir, 'link.png'))
+  for (const [art, why] of [['../../../far.png', /line 3: .*outside the project/], ['link.png', /line 3: .*link/], ['none.png', /line 3: there is no file/]]) { const r = await tool('model', { do: 'check', what: recipe('bad.txt', `print=${art} face=top`) }); assert.ok(r.bad, art); assert.match(r.text, why) }
 })
 test('a scene is checked, edited, and the edit taken back', async () => {
   const f = join(dir, 'a.scene'), text = 'scene a\nentity floor\n  mesh kind=box size=8,0.2,8\nentity crate at=1,0.2,1\n  mesh kind=box size=1,1,1\n'; writeFileSync(f, text); const what = 'build/make-test/a.scene'
