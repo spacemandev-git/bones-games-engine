@@ -5,6 +5,7 @@ model_demo                                      the gallery
 model_demo look FILE [OUT.png] [name=value …]   turntable picture and report
 model_demo view FILE OUT.png "35 20" [zoom]     one picture
                                                 --transparent with look or view: the model alone, on nothing
+                                                --choice=FILE with all but time and print: art styles, as bones hands them over
 model_demo sheet OUT.png FILE FILE …          one row of five views for each recipe
 model_demo check FILE FILE …                   the reports alone
 model_demo time FILE FILE …                    build and bake times, triangles
@@ -24,23 +25,41 @@ fn triangles(m: geo.Model) -> u64 {
 }
 fn read(path: str) -> Vec<u8> needs { std.sys.Fs } { std.sys.Fs.read(path) ?? [] }
 fn say(t: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(std.bytes.of_str("${t}\n")) ?? () }
+/// Takes `--choice=FILE` out of the words. Nothing when the file is no good, after saying why.
+fn chosen(mut a: Vec<str>) -> Option<style.Choice> needs { std.sys.Fs, std.sys.Stdio } {
+    let c = style.Choice {}
+    for w in a { if w.starts_with("--choice=") { c = style.gather(std.text.from_utf8(read(w[9..w.len()])) ?? "") catch { style.Bad { text } => {
+        say(text)
+        return .None
+    } } } }
+    a.retain({ w => !w.starts_with("--choice=") })
+    .Some(c)
+}
+fn ink(k: model.Kit) -> Option<model.Ink> { if k.art is .Some(a) { model.ink_of(a) } else { .None } }
+/// The style of a model and what this result holds of it, on a line of its own.
+fn styled(k: model.Kit, u: style.Use) -> str {
+    let .Some(a) = k.art else { return "" }
+    let t = "\n${a.says(u)}"
+    for w in a.worries() { t.push("\nnote: $w") }
+    t
+}
 fn save(path: str, b: Vec<u8>) needs { std.sys.Fs, std.sys.Stdio } { std.sys.Fs.write(path, b) catch { std.sys.IoError { .. } => say("cannot write ${path}") } }
 
 /// Many models in one picture, a row each.
-fn sheet(out: str, files: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+fn sheet(out: str, files: [str], c0: style.Choice) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
     let c: u64 = 360
     let img = geo.Image { w: (c * 5).to_u32(), h: (c * files.len()).to_u32(), pixels: Vec.filled(c * 5 * c * files.len() * 4, 40u8) }
     let views = [model.View { yaw: 35.0, pitch: 18.0 }, model.View { yaw: 90.0, pitch: 4.0 }, model.View { yaw: 215.0, pitch: 22.0 }, model.View { yaw: -8.0, pitch: 8.0 }, model.View { yaw: 28.0, pitch: 25.0, zoom: 2.6, focus: math.Vec3.new(0.3, 0.45, -0.3) }]
     for i in 0..files.len() {
-        let k = model.build_text(std.text.from_utf8(read(files[i])) ?? "", "") catch { model.Bad { text: t } => {
+        let k = model.build_text_in(std.text.from_utf8(read(files[i])) ?? "", "", c0) catch { model.Bad { text: t } => {
             say("== ${files[i]}\n${t}")
             continue
         } }
         let m = k.finish(model.Bake {})
-        say("== ${files[i]}\n${model.check(k)}")
+        say("== ${files[i]}\n${model.check(k)}${styled(k, .Picture)}")
         let s = model.Scene.new(m, "", 0.0)
         for j in 0..5u64 {
-            let r = s.render(views[j], c.to_u32(), c.to_u32())
+            let r = s.render(model.View { ink: ink(k), ..views[j] }, c.to_u32(), c.to_u32())
             for y in 0..c { for x in 0..c * 4 { img.pixels[((i * c + y) * 5 + j) * c * 4 + x] = r.pixels[y * c * 4 + x] } }
         }
     }
@@ -48,7 +67,13 @@ fn sheet(out: str, files: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.ta
     0
 }
 /// Runs one command; the exit status says whether it worked.
-fn tool(a: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+fn tool(all: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    let a = all.to_vec()
+    let .Some(choice) = chosen(mut a) else { return 1 }
+    if a.len() == 0 {
+        say(USAGE)
+        return 1
+    }
     if a[0] == "guide" {
         say(model.guide(if a.len() > 1 { a[1] } else { "" }))
         return 0
@@ -57,7 +82,7 @@ fn tool(a: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
         say(USAGE)
         return 1
     }
-    if a[0] == "sheet" { return sheet(a[1], a[2..a.len()]) }
+    if a[0] == "sheet" { return sheet(a[1], a[2..a.len()], choice) }
     if a[0] == "time" {
         for f in a[1..a.len()] {
             let text = std.text.from_utf8(read(f)) ?? ""
@@ -78,11 +103,12 @@ fn tool(a: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
     if a[0] == "check" {
         let bad: u8 = 0
         for f in a[1..a.len()] {
-            let t = model.check(model.build_text(std.text.from_utf8(read(f)) ?? "", "") catch { model.Bad { text } => {
+            let k = model.build_text_in(std.text.from_utf8(read(f)) ?? "", "", choice) catch { model.Bad { text } => {
                 say("== ${f}\n${text}")
                 bad = 1
                 continue
-            } })
+            } }
+            let t = "${model.check(k)}${styled(k, .File)}"
             if t.contains("\n!") { bad = 1 }
             say("== ${f}\n${t}")
         }
@@ -110,7 +136,7 @@ fn tool(a: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
         return 1
     }
     let t0 = std.perf.now_ns()
-    let k = model.build_text(text, set) catch { model.Bad { text: t } => {
+    let k = model.build_text_in(text, set, choice) catch { model.Bad { text: t } => {
         say(t)
         return 1
     } }
@@ -118,9 +144,9 @@ fn tool(a: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
     let m = k.finish(model.Bake {})
     let t2 = std.perf.now_ns()
     if a[0] == "look" {
-        say(model.check(k))
+        say("${model.check(k)}${styled(k, .Picture)}")
         let t3 = std.perf.now_ns()
-        let pic = if clear { model.turntable_clear(m, 420) } else { model.turntable(m, 420) }
+        let pic = model.turntable_inked(m, 420, clear, ink(k))
         let out = if names.len() > 0 { names[0].clone() } else { "build/look.png" }
         save(out, if clear { model.png_clear(pic) } else { model.png(pic) })
         say("${triangles(m)} triangles baked; build ${(t1 - t0) / 1000000} ms, bake ${(t2 - t1) / 1000000} ms, picture ${(std.perf.now_ns() - t3) / 1000000} ms; ${out}")
@@ -131,11 +157,14 @@ fn tool(a: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
         if names.len() > 2 { v.zoom = (std.num.parse_f64(names[2]) ?? 1.0).to_f32() }
         v.fine = 3
         if clear { v.back = .Clear }
+        v.ink = ink(k)
+        if k.art is .Some(_) { say(styled(k, .Picture).trim()) }
         let pic = model.Scene.new(m, "", 0.0).render(v, 1000, 1000)
         save(names[0], if clear { model.png_clear(pic) } else { model.png(pic) })
         return 0
     }
     if a[0] == "obj" && names.len() > 0 {
+        if k.art is .Some(_) { say(styled(k, .File).trim()) }
         let stem = names[0].replace(".obj", "")
         let (o, l) = model.obj(m, stem.split("/")[stem.split("/").len() - 1])
         save("${stem}.obj", std.bytes.of_str(o))

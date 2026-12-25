@@ -1,0 +1,93 @@
+namespace style_tool
+
+struct Failed { why: str }
+const HELP: str = """
+style list --choice=FILE                      every style: name, version, what for, what it needs, one line
+style show NAME --choice=FILE                 its settings, and what each of them is
+style check FILE...                           reads styles, or the styles.txt of a game, and says what is wrong
+style sheet OUT.png MAP CARD FIGURE [NAME,NAME] --choice=FILE     the same map, card and figure in each style
+style guide [TOPIC]                           how styles are used, changed and made
+"""
+fn say(s: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$s\n") catch { std.sys.IoError { .. } => {} } }
+fn load(path: str) -> str needs { std.sys.Fs } fails { Failed } {
+    let b = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail Failed { why: "cannot read $path" } }
+    std.text.from_utf8(b) catch { _ => fail Failed { why: "$path is not text" } }
+}
+/// The newest version of each style, by name; older ones only when they are asked for.
+fn newest(c: style.Choice) -> Vec<style.Style> {
+    let out: Vec<style.Style> = []
+    for s in c.styles {
+        let known = false
+        for q in 0..out.len() { if out[q].id == s.id {
+            known = true
+            if s.version >= out[q].version { out[q] = s.clone() }
+        } }
+        if !known { out.push(s.clone()) }
+    }
+    out.sort_by({ a, b => a.id.cmp(b.id) })
+    out
+}
+fn run(args: [str]) -> bool needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Failed } {
+    let a: Vec<str> = []
+    let choice = style.Choice {}
+    for w in args { if w.starts_with("--choice=") {
+        let t = load(w[9..w.len()])?
+        choice = style.gather(t) catch { e => fail Failed { why: e.text.clone() } }
+    } else { a.push(w.clone()) } }
+    if a.len() == 0 { fail Failed { why: HELP.clone() } }
+    match a[0] {
+        "list" => {
+            for s in newest(choice) { say(s.line()) }
+            say("use one: `style art=NAME` in a recipe, --style NAME for once, or a line in games/GAME/assets/styles.txt; bones style show NAME, bones style guide")
+        }
+        "show" => {
+            if a.len() < 2 { fail Failed { why: HELP.clone() } }
+            let p = style.pick(a[1]) catch { e => fail Failed { why: e.text.clone() } }
+            let art = choice.settle(p) catch { e => fail Failed { why: e.text.clone() } }
+            let .Some(q) = art else { fail Failed { why: "name a style; bones style list has them" } }
+            for s in choice.styles { if s.id == q.id && s.version == q.version { say(s.text()) } }
+            say("in a drawing: ${q.says(.Drawing)}\nin a picture of a model: ${q.says(.Picture)}\nin a model file: ${q.says(.File)}")
+            for w in q.worries() { say("note: $w") }
+        }
+        "check" => {
+            if a.len() < 2 { fail Failed { why: HELP.clone() } }
+            let good = true
+            for f in a[1..a.len()] {
+                let t = load(f)?
+                try {
+                    if f.ends_with(".style") {
+                        let s = style.parse(t)?
+                        say("$f: ${s.line()}")
+                        let c = style.Choice {}
+                        let id = s.id.clone()
+                        c.add(s)
+                        if c.settle(style.Pick { id })? is .Some(q) { for w in q.worries() { say("  note: $w") } }
+                    } else {
+                        let p = style.project(t)?
+                        say("$f: ${if p.whole.id.is_empty() { "no default" } else { "default ${p.whole.id}" }}, ${p.lines.len()} collections")
+                    }
+                } catch { style.Bad { text } => {
+                    good = false
+                    say("$f:\n$text")
+                } }
+            }
+            return good
+        }
+        "sheet" => {
+            if a.len() < 5 { fail Failed { why: HELP.clone() } }
+            sheet(a, choice)?
+        }
+        "guide" => say(guide(if a.len() > 1 { a[1] } else { "" }))
+        _ => fail Failed { why: HELP.clone() }
+    }
+    true
+}
+fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let good = run(std.os.args()) catch { e => {
+            std.sys.Stdio.eprintln("error: ${e.why}")
+            return 1
+        } }
+        if good { 0 } else { 1 }
+    }
+}

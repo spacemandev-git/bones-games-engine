@@ -6,6 +6,7 @@ import { join, dirname, basename } from 'node:path'
 import { ROOT, Refusal, exec, inside, output, rel, game } from './core.mjs'
 import { build } from './build.mjs'
 import { blocksOf } from './organ.mjs'
+import { STYLE, choiceFile } from './style.mjs'
 
 const LIB = { model: ['models', '.txt'], vfx: ['effects', '.vfx'], mat: ['materials', '.mat'], sound: ['sounds', '.sfx'] }
 const act = (choices, about) => ({ type: 'string', pos: 0, required: true, choices, about })
@@ -85,13 +86,13 @@ const restOf = g => { const d = join(ROOT, 'games', g, 'assets'); return /^[\w-]
 export const MAKE = {
   model: {
     about: 'Models from text recipes: look (turntable and report), view, check, sheet, compare with a reference picture, print, export (.glb or .obj), atlas, lods, list, guide. WHAT is a recipe file or a name from the library.',
-    args: { do: act(['look', 'view', 'check', 'sheet', 'compare', 'print', 'export', 'atlas', 'lods', 'list', 'guide'], 'what to do'), what: what('recipe file or library name; several, separated by commas, for check and sheet; a topic for guide'), with: { type: 'string', about: 'parameters of the recipe, such as "height=2 wood=dark"' }, view: { type: 'string', about: '"yaw pitch" in degrees, or front, back, left, right, top; for view and compare' }, zoom: { type: 'number', about: 'for view' }, transparent: { type: 'boolean', about: 'for look and view: the model alone as RGBA, without ground, backdrop and shadow; look then has no names and no line of facts either' }, ref: { type: 'string', about: 'reference PNG for compare' }, lods: { type: 'string', about: 'for export to .glb: the share of triangles of each level of detail, such as "1,0.4,0.15,0.05", all in one file' }, atlas: { type: 'boolean', about: 'for export to .glb: paint everything into one texture and one material' }, save: SAVE, out: OUT },
+    args: { do: act(['look', 'view', 'check', 'sheet', 'compare', 'print', 'export', 'atlas', 'lods', 'list', 'guide'], 'what to do'), what: what('recipe file or library name; several, separated by commas, for check and sheet; a topic for guide'), with: { type: 'string', about: 'parameters of the recipe, such as "height=2 wood=dark"' }, style: STYLE, view: { type: 'string', about: '"yaw pitch" in degrees, or front, back, left, right, top; for view and compare' }, zoom: { type: 'number', about: 'for view' }, transparent: { type: 'boolean', about: 'for look and view: the model alone as RGBA, without ground, backdrop and shadow; look then has no names and no line of facts either' }, ref: { type: 'string', about: 'reference PNG for compare' }, lods: { type: 'string', about: 'for export to .glb: the share of triangles of each level of detail, such as "1,0.4,0.15,0.05", all in one file' }, atlas: { type: 'boolean', about: 'for export to .glb: paint everything into one texture and one material' }, save: SAVE, out: OUT },
     run: async (ctx, a) => {
       if (a.do === 'list') return { text: list('model').join(', ') || 'the library has no models yet' }
       if (a.do === 'guide') return answer(await program(ctx, 'model_demo', ['guide', a.what ?? '']))
       const files = need(a, 'what', 'a recipe file or a library name').split(',').map(w => source('model', w.trim()) ?? (() => { throw new Refusal(`there is no model "${w.trim()}"`, `write a recipe (bones model guide) or pick one of: ${list('model').join(', ')}`) })()), f = files[0], set = (a.with ?? '').split(/\s+/).filter(Boolean), out = shot(ctx, `model-${a.do}`, a.out)
       if (a.transparent && a.do !== 'look' && a.do !== 'view') throw new Refusal(`"${a.do}" makes no transparent picture`, 'use bones model look or view with --transparent')
-      const go = (...x) => program(ctx, 'model_demo', x), clear = a.transparent ? ['--transparent'] : []
+      const styled = save => `--choice=${choiceFile(ctx, { recipe: f, save, style: a.style })}`, go = (...x) => program(ctx, 'model_demo', x[0] === 'print' ? x : [...x, styled(x[0] === 'obj' ? x[2] : undefined)]), clear = a.transparent ? ['--transparent'] : []
       switch (a.do) {
         case 'check': return answer(await go('check', ...files))
         case 'sheet': return answer(await go('sheet', out, ...files), [out])
@@ -103,7 +104,7 @@ export const MAKE = {
         case 'export': {
           const to = saving(need(a, 'save', 'the file to write, .glb or .obj'), '.glb', '.obj'); if (to.endsWith('.obj')) { if (a.lods || a.atlas) throw new Refusal('levels of detail and atlases need a .glb file'); return answer(await go('obj', f, to, ...set), [], to) }
           const levels = (a.lods ?? '').split(',').filter(x => x.trim()).map(Number); if (levels.some(x => !(x > 0 && x <= 1)) || levels.length > 8) throw new Refusal(`"${a.lods}" are not shares of triangles`, 'write up to eight numbers from 1 down, such as "1,0.4,0.15,0.05"')
-          return answer(await program(ctx, 'studio', ['model', 'export', f, to, set.join(' '), levels.join(','), a.atlas ? '1024' : '', out]), [out], to)
+          return answer(await program(ctx, 'studio', ['model', 'export', f, to, set.join(' '), levels.join(','), a.atlas ? '1024' : '', out, styled(to)]), [out], to)
         }
         default: return answer(await go('look', f, out, ...clear, ...set), [out])
       }
@@ -121,17 +122,29 @@ export const MAKE = {
   },
   sprite: {
     about: 'Your own 2D art: show (every picture of a file, clip by clip, with its events; a map with what is solid), check (what is wrong with files, or with all art of a game, and what to do), pack (many files into one sheet), draw (a text recipe as a transparent picture, or as a sheet of named frames with its .json), guide (how to write such a recipe). Reads .png .webp .jpg .gif .aseprite .json .atlas .clips, and maps as .tmx or .tmj.',
-    args: { do: act(['show', 'check', 'pack', 'draw', 'guide'], 'what to do'), what: what('the file; several with commas for check and pack; a game for check; a recipe for draw; a topic for guide'), with: { type: 'string', about: 'how to cut it, such as "32x32 gap=1 margin=1 pivot=0.5,1", "only=LAYER", "without=LAYER", "split" (a set for every layer), "whole" (one picture); for draw: params, colours and size of the recipe, such as "rank=7 ruby=#b01030 size=512"' }, transparent: { type: 'boolean', about: 'for draw: --out is the bare picture or sheet, without the squares and names of the preview; --save is always bare' }, save: { ...SAVE, about: 'pack and draw: the picture or sheet to write, a .png; its .json goes beside it' }, out: OUT },
+    args: { do: act(['show', 'check', 'pack', 'draw', 'guide'], 'what to do'), what: what('the file; several with commas for check and pack; a game for check; a recipe for draw; a topic for guide'), with: { type: 'string', about: 'how to cut it, such as "32x32 gap=1 margin=1 pivot=0.5,1", "only=LAYER", "without=LAYER", "split" (a set for every layer), "whole" (one picture); for draw: params, colours and size of the recipe, such as "rank=7 ruby=#b01030 size=512"' }, style: STYLE, transparent: { type: 'boolean', about: 'for draw: --out is the bare picture or sheet, without the squares and names of the preview; --save is always bare' }, save: { ...SAVE, about: 'pack and draw: the picture or sheet to write, a .png; its .json goes beside it' }, out: OUT },
     run: async (ctx, a) => {
       if (a.do === 'guide') return answer(await program(ctx, 'sprite_tool', ['guide', a.what ?? '']))
       if (a.do === 'draw') {
         const w = need(a, 'what', 'a recipe file; bones sprite guide says how to write one'), f = source('sprite', /[/\\]/.test(w) ? w : './' + w), to = a.save && saving(a.save, '.png'), out = shot(ctx, 'draw', a.out)
-        const r = await program(ctx, 'sprite_tool', ['draw', f, a.with ?? '', ...a.transparent ? ['bare'] : [], `out=${out}`, ...to ? [`save=${to}`] : []]); return r.code ? answer(r) : answer(r, [out], to)
+        const r = await program(ctx, 'sprite_tool', ['draw', f, a.with ?? '', ...a.transparent ? ['bare'] : [], `--choice=${choiceFile(ctx, { recipe: f, save: to, style: a.style })}`, `out=${out}`, ...to ? [`save=${to}`] : []]); return r.code ? answer(r) : answer(r, [out], to)
       }
       const w = need(a, 'what', 'a file such as games/NAME/assets/hero.aseprite'), art = w => /^[\w-]+$/.test(w) && existsSync(join(ROOT, 'games', w)) ? artOf(w, a.do === 'check') : [source('sprite', /[/\\]/.test(w) ? w : './' + w)]
       const files = w.split(',').flatMap(f => art(f.trim())); if (a.do === 'check') { const rest = w.split(',').flatMap(f => restOf(f.trim())); if (!files.length && !rest.length) throw new Refusal(`${w} has no 2D art in its assets`, 'put .aseprite, .clips, .tmx or .png files there'); return answer(await program(ctx, 'sprite_tool', ['check', ...files, ...rest.length ? ['--', ...rest] : []])) }
       if (a.do === 'pack') { const to = saving(need(a, 'save', 'the sheet to write, a .png'), '.png'); const r = await program(ctx, 'sprite_tool', ['pack', to, ...files]); return r.code ? answer(r) : answer(r, [to], to) }
       if (files.length !== 1) throw new Refusal('show takes one file', 'one after another, or: bones sprite check A,B'); const out = shot(ctx, 'sprite', a.out); const r = await program(ctx, 'sprite_tool', ['show', files[0], out, ...(a.with ?? '').split(/\s+/).filter(Boolean)]); return answer(r, r.code ? [] : [out])
+    }
+  },
+  style: {
+    about: 'Art styles for drawings and models, small text files: list, show (the settings of one), sheet (a map, a card and a figure in each style, side by side), check (a .style file, or the styles.txt of a game), guide. A recipe takes one with `style art=NAME`; --style on sprite draw and model takes one for once.',
+    args: { do: act(['list', 'show', 'sheet', 'check', 'guide'], 'what to do'), what: what('a style for show, also with settings: "comic-ink contour=2"; styles with commas for sheet; files for check; a topic for guide'), game: { type: 'string', about: 'the game whose own styles count too' }, map: { type: 'string', about: 'for sheet: a drawing of yours in place of the map' }, card: { type: 'string', about: 'for sheet: a drawing of yours in place of the card' }, figure: { type: 'string', about: 'for sheet: a model recipe of yours in place of the figure' }, out: OUT },
+    run: async (ctx, a) => {
+      if (a.do === 'guide') return answer(await program(ctx, 'style_tool', ['guide', a.what ?? '']))
+      if (a.do === 'check') return answer(await program(ctx, 'style_tool', ['check', ...need(a, 'what', 'a .style file or the styles.txt of a game').split(',').map(f => source('', /[/\\]/.test(f.trim()) ? f.trim() : './' + f.trim()))]))
+      const own = `--choice=${choiceFile(ctx, { game: a.game && game(a.game) })}`; if (a.do === 'list') return answer(await program(ctx, 'style_tool', ['list', own]))
+      if (a.do === 'show') return answer(await program(ctx, 'style_tool', ['show', need(a, 'what', 'a name; bones style list has them'), own]))
+      const out = shot(ctx, 'styles', a.out), of = (k, f) => a[k] ? source('', /[/\\]/.test(a[k]) ? a[k] : './' + a[k]) : join(ROOT, 'library/styles/samples', f)
+      const r = await program(ctx, 'style_tool', ['sheet', out, of('map', 'map.draw'), of('card', 'card.draw'), of('figure', 'figure.txt'), ...a.what ? [a.what] : [], own]); return r.code ? answer(r) : answer(r, [out])
     }
   },
   sound: {
