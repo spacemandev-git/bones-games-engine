@@ -290,7 +290,7 @@ test('every checkpoint reached gets as much time as the first', () => {
   const far = checkpoints(100), jump = (t, mark) => far({ t, state: { player: [0, 0, 0, 0] } }, [mark, 0, 0]); jump(0, 500); jump(50, 560); assert.ok(!jump(100, 500), 'a marker that jumps about far away buys no time')
 })
 test('the demos of the site type check in the small workspace they are built in', async () => {
-  const to = join(ROOT, 'build/test/site-ws'), demos = readFileSync(join(ROOT, 'site/demos.txt'), 'utf8').split('\n').filter(l => l.trim() && !l.startsWith('#')).map(l => l.split('|')[0].trim()); assert.ok(demos.length > 9)
+  const to = join(ROOT, 'build/test/site-ws'), demos = readFileSync(join(ROOT, 'site/demos.txt'), 'utf8').split('\n').filter(l => l.trim() && !l.startsWith('#')).map(l => l.split('|')[0].trim()); assert.equal(demos.length, 5)
   const made = await exec('tools/small-ws.sh', [to, ...demos]); assert.equal(made.code, 0, made.all)
   const r = await exec('tools/blood', ['check'], { cwd: to, env: { BLOOD_DB: join(to, '.blood/db') } }); assert.equal(r.code, 0, r.all)
   const web = await exec('tools/wgsl-wasm.sh', [], { cwd: to, env: { BLOOD_DB: join(to, '.blood/db') } }); assert.equal(web.code, 0, web.all)

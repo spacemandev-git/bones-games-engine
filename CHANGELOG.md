@@ -39,7 +39,7 @@ The theme is speed on the web. A game that `tools/bones new` of 0.4 made compile
 - 2D: 50,000 sprites, a few of them on another layer, are put in order in 0.10 instead of 0.67 ms, and in a third to a fifth of the time when each has an order of its own. An `Actor` with a dozen clips takes 16 instead of 38 ns for a tick and its sprite (Chromium, Linux).
 - `mixer`: rooms and buses in which nothing sounds rest, and the reverb and the notes of a song take less, with the same sound. A song takes 0.04 instead of 0.24 ms a frame, eight engines 0.11 instead of 0.33 (native, Linux x86-64); all sound of `show_sprites` 0.13 instead of 0.28 (Chromium).
 - `sky`: the colours of the clear sky are worked out again only when the sun, the haze or the height of the camera changed.
-- The demos of the web site draw at most the pixels of a full HD screen, less than half of what they drew on a MacBook's. On an M4 the title of The Last Lamps holds 60 pictures a second instead of 52.
+- The demos of the web site begin with a small picture and few details and climb as far as the machine has time to spare, by `app.Quality`. On fine displays such as a MacBook's the 3D ones draw at most the pixels of a full HD screen, less than half of what they drew before.
 
 ### Added
 - **`app.Quality`** finds out how much a game can draw while it runs: low, medium, high or ultra, and the share of the pixels. In a browser it begins low and reaches a good picture within seconds. It tells a slow graphics card from slow code, knows screens of 90 to 240 Hz, does not take loading, hidden pages or a new window size for slowness, and begins the next visit one tier below the one it found ([how it decides](engine/app/README.md#quality)).
