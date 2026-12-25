@@ -266,7 +266,9 @@ static const WGPUBlendState BL[] = { { { 0 } },
   { { WGPUBlendOperation_Add, WGPUBlendFactor_Dst, WGPUBlendFactor_Zero }, { WGPUBlendOperation_Add, WGPUBlendFactor_DstAlpha, WGPUBlendFactor_Zero } },
   { { WGPUBlendOperation_Min, WGPUBlendFactor_One, WGPUBlendFactor_One }, { WGPUBlendOperation_Min, WGPUBlendFactor_One, WGPUBlendFactor_One } },
   { { WGPUBlendOperation_Max, WGPUBlendFactor_One, WGPUBlendFactor_One }, { WGPUBlendOperation_Max, WGPUBlendFactor_One, WGPUBlendFactor_One } },
-  { { WGPUBlendOperation_Add, WGPUBlendFactor_Zero, WGPUBlendFactor_OneMinusSrc }, { WGPUBlendOperation_Add, WGPUBlendFactor_Zero, WGPUBlendFactor_OneMinusSrcAlpha } } };
+  { { WGPUBlendOperation_Add, WGPUBlendFactor_Zero, WGPUBlendFactor_OneMinusSrc }, { WGPUBlendOperation_Add, WGPUBlendFactor_Zero, WGPUBlendFactor_OneMinusSrcAlpha } },
+  { { WGPUBlendOperation_Add, WGPUBlendFactor_DstAlpha, WGPUBlendFactor_OneMinusSrcAlpha }, { WGPUBlendOperation_Add, WGPUBlendFactor_Zero, WGPUBlendFactor_One } },
+  { { WGPUBlendOperation_Add, WGPUBlendFactor_DstAlpha, WGPUBlendFactor_One }, { WGPUBlendOperation_Add, WGPUBlendFactor_Zero, WGPUBlendFactor_One } } };
 // Tells tools how far a start has come.
 static void count_pipe(void) { if (!drawn) bones_link_start(++compiled, 0); }
 static WGPURenderPipeline render_pipe(const uint32_t *d, size_t dn, const uint8_t *names, size_t nn, WGPUShaderModule v, WGPUShaderModule f, WGPUPipelineLayout L) { const uint32_t *p = d, *end = d + dn; uint32_t e0 = errcount;
