@@ -46,6 +46,8 @@ street.tick(eye, dt) { x, z => ground(x, z) }
 street.draw(mut batch, eye)
 ```
 
+`cast.make_once(name, options)` is `cast.make` for games that call it themselves: in browsers the same person is not made again on the next visit ([how](../kept/README.md#the-next-visit)). `kit` and `stage` use it already. It needs `plat.Plat`.
+
 Who stands does it in a way of their own: `actor.stance("crossed")` keeps one of `cast.STANCES` (`hip` `crossed` `behind` `chin` `belt` `listen`
 `stoop`, and `lean` and `prop` with a wall `cast.BACK` metres behind) until another one or `release(cast.Zone.All)`; `actor.gesture("point")` talks with
 the hands over it (`tell` `point` `count` `shrug` `laugh` `size`) until `stop()`. A hand that carries something keeps it.
