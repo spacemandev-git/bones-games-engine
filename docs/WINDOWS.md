@@ -79,11 +79,11 @@ scripts with the shell of Git. Both do nothing on other systems. A browser build
 | Tests of packages that draw: 48 of `recipes` `gi_test` `press_test` `fluid_tests`, 161 of `gputest` `vfx_test` `vgeo_test` | all passed |
 | The C host, and the web host in Chrome with WebGPU, with WebGL2 and in a worker | all passed |
 | `check` `lint` `docs` `tools` `graft` `rtc` `relay` `site` `snippets` `workgroup` `list` | all passed |
-| Tests of packages that draw nothing: 1682 had run when this was written | 1661 passed; the other 21 are named below |
-| The rest of those packages, and `web-profile` | not finished when this was written |
+| Tests of packages that draw nothing: 2573 | 2542 passed; the other 31 are named below |
+| `web-profile`, which measures time | failed while the PC had much else to do |
 
-Of the 21, 14 belong to the realm server and 2 to `ws`: they are left out now, see below. One takes steps in turn, and its turn comes later. Three of `sky_whales` did not link, and one of `organs` compared a path
-as Unix writes it; these four are mended and pass. Mended too: `size` (browser builds made on Windows lost files that a game names), `font` and `world-data`.
+Of the 31, 25 are left out now, see below. Four, of `sky_whales` and `frost_night`, did not link; one of `organs` compared a path as Unix writes it, and one of `residents` did not know two names that the shell of Git
+always gives: these six are mended. Mended too: `size` (browser builds made on Windows lost files that a game names), `font` and `world-data`.
 
 Left out, and why:
 
