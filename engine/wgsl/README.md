@@ -18,7 +18,8 @@ t.binds                                    // what to bind: "uniform 0 2 B_scree
 - What a constant switches off is left out, with the textures only it reads. `const WEBGL2 = false;` is read as true.
 - More lines of `binds`: `size GROUP BINDING NAME` and `levels GROUP BINDING NAME`, uniforms with what `textureDimensions` of a target and `textureNumLevels` say;
   `length GROUP BINDING BEFORE STRIDE NAME`, one with what `arrayLength` says.
-- **Not translated**: other compute shaders, storage that is written, atomics, pointers except to uniforms and read-only storage, `continuing`, `break if`, `<<=`, bit counting, texture gathers
+- `ptr<function, T>` as a parameter becomes `inout`; hand over `&name`, `&(*p).field` or a pointer you were given.
+- **Not translated**: other compute shaders, storage that is written, atomics, other pointers except to uniforms and read-only storage, `continuing`, `break if`, `<<=`, bit counting, texture gathers
   and offsets, storage and multisampled cube textures, textures handed to a function, structs with `@align` or `@size`. A multisampled texture is read as if it had one sample.
 - **Refused for their size**: more than 300 values, calls and types in each other, arrays above 65,536 elements read in one piece, structs above 1 GB, and what
   becomes longer than 64 million letters on the way. So a shader ends in an answer, not in a trap or a page that stands still. Even so, never make shaders from text that came from a player, a graft or a room.

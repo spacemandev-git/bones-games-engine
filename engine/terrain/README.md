@@ -78,6 +78,7 @@ snow rule a wide `soft` for height and slope (say 900 m and 30 degrees): it then
 
 ## Limits
 
+- Without WebGPU fine relief and shadows of far hills come from draws instead of compute shaders: the same picture.
 - Drainage follows brushes only when `drain` is called, and it looks at the whole map (about 0.15 s). Fine tiles are cut
   from the map as it was when they loaded.
 - When the sun moves by a quarter of a degree the far shadows follow it over eight frames, an eighth of the map in each.

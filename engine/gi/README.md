@@ -98,6 +98,7 @@ The field is faster to trace, up to 9 times in crowds. It lost because it is wro
 materials from elsewhere. Medium traces at most 1.1 million rays a frame at 1080p (1.3 in a busy one), plus shadow rays, so exact hits are affordable.
 
 ## Limits
+- Without WebGPU light does not bounce: `Gi` makes nothing and says so in the log. `gfx.Baked` works.
 - Emitters close to a wall: their bright halo shows, but its own bounce is mostly lost (the demo's sign alone: 36 % error, 30 % too dark).
 - Leaks are tested with walls 0.3 m thick at 0.75 m spacing (a sealed sunlit room stays under 2 % of the sky ambient). Thinner walls may leak, and a faint spot can show where walls meet.
 - Lamps cast no shadow at first hand (that is `gfx`), only in bounces. Lamps in reflections show only in near mirrors.
