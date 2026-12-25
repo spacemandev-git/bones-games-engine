@@ -238,6 +238,23 @@ test('no part of a list in a setting names a file outside the workspace', () => 
 test('scripts refuse names that are paths or commands', async () => {
   for (const s of ['pack.sh', 'build-web.sh', 'shot.sh', 'dev.sh', 'play.sh']) for (const g of ['../engine/gfx', '$(id)', 'a b']) { const r = await exec(join(ROOT, 'tools', s), [g, 'build/x.png'], { timeout: 5000 }); assert.equal(r.code, 2, `${s} ${g}: ${r.all}`); assert.match(r.all, /a game name has/) }
 })
+test('a build that fails leaves no old program and no old page', { skip: WIN }, async () => {
+  const d = mkdtempSync(join(tmpdir(), 'bones-fail-')), out = join(d, 'game'), web = join(d, 'web'), blood = join(ROOT, 'tools/blood'), sh = (f, a, env) => exec(f, a, { env: { HOME: d, TMPDIR: d, BONES_THREADS: '0', BONES_WITHOUT: '', ...env }, timeout: 30000 })
+  const stand = body => writeFileSync(join(d, '.blood/bin/blood'), `#!/bin/sh\n${body}\n`, { mode: 0o755 }), args = ['build', 'x.main', '-o', out]
+  try {
+    mkdirSync(join(d, '.blood/bin'), { recursive: true }); mkdirSync(web)
+    for (const env of [{}, { BONES_IN_SLOT: '1' }]) {
+      stand('echo refused; exit 1'); writeFileSync(out, 'old'); const r = await sh(blood, args, env); assert.equal(r.code, 1); assert.ok(!existsSync(out)); assert.match(r.err, /was from before this error/)
+      stand('echo new > "$4"; exit 1'); writeFileSync(out, 'old'); rmSync(out); writeFileSync(out, 'older one'); await sh(blood, args, env); assert.equal(readFileSync(out, 'utf8'), 'new\n') // somebody else's, from meanwhile
+      stand('exit 0'); assert.equal((await sh(blood, args, env)).code, 0); assert.ok(existsSync(out))
+      stand('exit 1'); await sh(blood, ['check', '-o', out], env); assert.ok(existsSync(out))
+    }
+    for (const f of ['game.wasm', 'game.threads.wasm']) writeFileSync(join(web, f), 'old')
+    stand('echo refused; exit 1'); assert.notEqual((await sh(join(ROOT, 'tools/build-web.sh'), ['starter', web])).code, 0); for (const f of ['game.wasm', 'game.threads.wasm']) assert.ok(!existsSync(join(web, f)), f)
+    // The compiler is content with the game, and a later step fails: `cp` finds a folder where the page should go, and nobody makes the shader translator of this checkout.
+    stand('[ "$2" != wgsl_lab ] || exit 1; while [ "$1" != -o ]; do shift; done; echo new > "$2"'); mkdirSync(join(web, 'host.js/host.js'), { recursive: true }); assert.notEqual((await sh(join(ROOT, 'tools/build-web.sh'), ['starter', web])).code, 0); assert.ok(!existsSync(join(web, 'game.wasm')))
+  } finally { rmSync(d, { recursive: true, force: true }) }
+})
 test('the plugin starts only a checkout of this user', async () => {
   const d = mkdtempSync(join(tmpdir(), 'bones-plugin-')), run = () => exec('sh', [join(ROOT, '.claude-plugin/mcp.sh')], { env: { CLAUDE_PROJECT_DIR: join(d, 'sub'), BONES_HOME: '' }, timeout: 5000 })
   try {
