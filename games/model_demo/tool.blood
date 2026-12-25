@@ -7,6 +7,8 @@ model_demo view FILE OUT.png "35 20" [zoom]     one picture
                                                 --transparent with look or view: the model alone, on nothing
                                                 --choice=FILE with all but time and print: art styles, as bones hands them over; for
                                                 sheet and check it holds for the files behind it
+                                                --ink "steps=2 line=2 …" with view: ink on flat colour; "" takes what is usual
+                                                --size=N with view: the picture's side in pixels, 1000 if not said
 model_demo sheet OUT.png FILE FILE … [name=value …]   one row of five views for each recipe
 model_demo check FILE FILE … [name=value …]    the reports alone
 model_demo time FILE FILE …                    build and bake times, triangles
@@ -51,7 +53,10 @@ fn each(words: [str]) -> Option<Vec<Asked>> needs { std.sys.Fs, std.sys.Stdio } 
     }
     .Some(v)
 }
-fn ink(k: model.Kit) -> Option<model.Ink> { if k.art is .Some(a) { model.ink_of(a) } else { .None } }
+/// The lines and steps of light of the model's style.
+fn inked(k: model.Kit) -> Option<model.Ink> { if k.art is .Some(a) { model.ink_of(a) } else { .None } }
+/// Steps of light want plain colours below them.
+fn baked(ink: Option<model.Ink>) -> model.Bake { if ink is .Some(i) && i.steps > 0 { model.Bake { flat: true, texture: 0 } } else { model.Bake {} } }
 /// The style of a model and what this result holds of it, on a line of its own.
 fn styled(k: model.Kit, u: style.Use) -> str {
     let .Some(a) = k.art else { return "" }
@@ -110,16 +115,38 @@ fn sheet(out: str, words: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.ta
             bad = 1
             continue
         } }
-        let m = k.finish(model.Bake {})
+        let m = k.finish(baked(inked(k)))
         say("== $f${set}\n${model.check(k)}${styled(k, .Picture)}")
         let s = model.Scene.new(m, "", 0.0)
         for j in 0..5u64 {
-            let r = s.render(model.View { ink: ink(k), ..views[j] }, c.to_u32(), c.to_u32())
+            let r = s.render(model.View { ink: inked(k), ..views[j] }, c.to_u32(), c.to_u32())
             for y in 0..c { for x in 0..c * 4 { img.pixels[((i * c + y) * 5 + j) * c * 4 + x] = r.pixels[y * c * 4 + x] } }
         }
     }
     save(out, model.png(img))
     bad
+}
+/// Reads ink from words such as `steps=3 line=2.5 color=#201820`; what is not said stays as usual.
+fn ink_of(text: str) -> model.Ink fails { model.Bad } {
+    let k = model.Ink {}
+    for w in text.split(" ") {
+        if w.is_empty() { continue }
+        if w == "paper" {
+            k = model.PAPER
+            continue
+        }
+        let at = w.find("=") catch { NotFound => fail model.Bad { text: "--ink wants name=value, not `${w}`" } }
+        let (name, value) = (w[0..at].clone(), w[at + 1..w.len()].clone())
+        if name == "color" {
+            let .Some(c) = model.colour(value) else { fail model.Bad { text: "--ink: `${value}` is no colour; use a word such as navy or a code such as #201820" } }
+            k.color = c
+            continue
+        }
+        let v = (std.num.parse_f64(value) catch { std.Malformed { .. } => fail model.Bad { text: "--ink: ${name} needs a number, not `${value}`" } }).to_f32()
+        if !(v >= 0.0 && v <= 1000.0) { fail model.Bad { text: "--ink: ${name} goes from 0 to 1000" } }
+        if name == "steps" { k.steps = v.to_u32() } else if name == "shade" { k.shade = v } else if name == "line" { k.line = v } else if name == "inner" { k.inner = v } else if name == "crease" { k.crease = v } else if name == "hatch" { k.hatch = v } else if name == "soft" { k.soft = v } else { fail model.Bad { text: "--ink has no setting `${name}`; it has steps, shade, line, inner, crease, color, hatch, soft, or start with the word paper" } }
+    }
+    k
 }
 /// Runs one command; the exit status says whether it worked.
 fn tool(given: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
@@ -184,7 +211,12 @@ fn tool(given: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks }
     let set = ""
     let names: Vec<str> = []
     let clear = false
-    for i in 2..a.len() { if a[i] == "--transparent" { clear = true } else if a[i].contains("=") { set.push(" ${a[i]}") } else { names.push(a[i].clone()) } }
+    let side: u32 = 1000
+    let ink: Option<model.Ink> = .None
+    for i in 2..a.len() { if a[i - 1] == "--ink" { ink = .Some(ink_of(a[i]) catch { model.Bad { text: t } => {
+        say(t)
+        return 1
+    } }) } else if a[i] == "--ink" { ink = .Some(model.Ink {}) } else if a[i].starts_with("--size=") { side = std.num.clamp(std.num.parse_u64(a[i][7..a[i].len()]) ?? 0, 16, 4096).to_u32() } else if a[i] == "--transparent" { clear = true } else if a[i].contains("=") { set.push(" ${a[i]}") } else { names.push(a[i].clone()) } }
     if a[0] == "print" {
         let r = model.parse_recipe(text) catch { model.Bad { text: t } => {
             say(t)
@@ -197,19 +229,24 @@ fn tool(given: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks }
         say("--transparent goes with look and view")
         return 1
     }
+    if ink.is_some() && a[0] != "view" {
+        say("--ink goes with view")
+        return 1
+    }
     let t0 = std.perf.now_ns()
     let k = model.build_text_in(text, set, choice) catch { model.Bad { text: t } => {
         say(t)
         return 1
     } }
     let t1 = std.perf.now_ns()
-    let m = k.finish(model.Bake {})
+    if ink is .None && a[0] != "obj" { ink = inked(k) }
+    let m = k.finish(baked(ink))
     let t2 = std.perf.now_ns()
     if a[0] == "look" {
         say("${model.check(k)}${styled(k, .Picture)}")
         say(levels_of(m, at).1)
         let t3 = std.perf.now_ns()
-        let pic = model.turntable_inked(m, 420, clear, ink(k))
+        let pic = model.turntable_inked(m, 420, clear, ink)
         let out = if names.len() > 0 { names[0].clone() } else { "build/look.png" }
         save(out, if clear { model.png_clear(pic) } else { model.png(pic) })
         say("${triangles(m)} triangles baked; build ${(t1 - t0) / 1000000} ms, bake ${(t2 - t1) / 1000000} ms, picture ${(std.perf.now_ns() - t3) / 1000000} ms; ${out}")
@@ -220,9 +257,9 @@ fn tool(given: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks }
         if names.len() > 2 { v.zoom = (std.num.parse_f64(names[2]) ?? 1.0).to_f32() }
         v.fine = 3
         if clear { v.back = .Clear }
-        v.ink = ink(k)
+        v.ink = ink
         if k.art is .Some(_) { say(styled(k, .Picture).trim()) }
-        let pic = model.Scene.new(m, "", 0.0).render(v, 1000, 1000)
+        let pic = model.Scene.new(m, "", 0.0).render(v, side, side)
         save(names[0], if clear { model.png_clear(pic) } else { model.png(pic) })
         return 0
     }
