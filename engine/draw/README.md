@@ -61,7 +61,7 @@ let a = sprite.Art { w: p.w, h: p.h, px: p.px.clone() } // then batch.sheet.add(
 for n in d.notes { … }                                  // shapes outside of the view, text that leaves it, letters no font has
 ```
 
-- **Shapes**: `rect circle ellipse polygon star line path text`, and your own. **Looks**: fill, stroke with joins, ends, dashes, inside or outside; gradients along a line or from a middle; opacity. **Blocks**: `group clip repeat row grid ring mirror if frame`, and `cut` for holes.
+- **Shapes**: `rect circle ellipse polygon star gear line arc path text`, and your own. **Looks**: fill, stroke with joins, ends, dashes, inside or outside; gradients along a line or from a middle; opacity. **Blocks**: `group clip repeat row grid ring mirror if frame`, and `cut` for holes; `clip` and `cut` also take the name of a part.
 - **Edges** are measured with 32 lines in each pixel, exact along them. Turns by 90, 180 and 270 degrees and mirrored copies around the middle of the picture are the same pixels as the first.
 - **Colours** are mixed as they are written, encoded for a display, as `ui` and drawing programs do it. The words (`red`, `teal`, `white` …) are those of models and a little softer than pure colours; write `#ffffff` for pure white.
 - **Limits**, each with a message that names the line: 4096 pixels a side and 67 million in all pictures together, 2000 frames, 50,000 shapes, 3 million corners, 12 of your own shapes inside each other, about ten seconds of painting. In one sheet a picture has at most 2046 x 2046 pixels.

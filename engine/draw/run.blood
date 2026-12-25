@@ -4,6 +4,8 @@ namespace draw
 
 const VERBS: str = "picture param let color style shape group frame clip repeat row grid ring mirror if else cut use"
 const SHAPES: str = "rect circle ellipse line polygon star path text"
+/// Shapes that came later: a file for others may hold one of its own by these names, and in every recipe its own come first.
+const LATER: str = "arc gear"
 const FONTS: str = "sans bold heavy serif"
 /// The largest picture, and all pictures together, in pixels.
 const MAX_SIDE: f64 = 4096.0
@@ -26,7 +28,10 @@ struct Ink {
     y: f64 = 0.0
 }
 /// An area that limits others: they are seen in it, or, for `out`, outside of it.
-struct Mask { loops: Loops, holes: bool, out: bool }
+struct Mask { loops: Loops, holes: bool, out: bool
+    /// The shapes of a part instead of loops, each with the number of masks it had when it was named.
+    of: Vec<(u32, u32)> = []
+}
 /// One thing to paint.
 struct Shape { no: u32, loops: Loops, holes: bool, ink: Ink, opacity: f32, masks: Vec<u32>, text: bool = false
     /// For styles: what kind of thing it is, which sheet it belongs to, and whether the style leaves it alone.
@@ -272,7 +277,7 @@ fn Builder.dress(mut b: Builder, mut a: Args, keep: bool) -> Look fails { model.
         if fill is .None { fill = .Some(i) }
     } }
     let stroke = a.find("stroke")
-    if a.what == "line" && stroke is .None && fill is .Some(i) && a.items[i].0.is_empty() {
+    if a.thin && stroke is .None && fill is .Some(i) && a.items[i].0.is_empty() {
         stroke = fill
         fill = .None
     }
@@ -280,8 +285,8 @@ fn Builder.dress(mut b: Builder, mut a: Args, keep: bool) -> Look fails { model.
         k.stroke = b.ink_of(a.items[i].1, a.no)?
         if !keep { k.fill = .None }
     }
-    if fill is .Some(i) { k.fill = b.ink_of(a.items[i].1, a.no)? } else if !keep && k.fill is .None && k.stroke is .None && a.what != "line" { k.fill = .Some(.Text { v: b.inkling() }) }
-    if a.what == "line" && !keep {
+    if fill is .Some(i) { k.fill = b.ink_of(a.items[i].1, a.no)? } else if !keep && k.fill is .None && k.stroke is .None && !a.thin { k.fill = .Some(.Text { v: b.inkling() }) }
+    if a.thin && !keep {
         if fill is .None { k.fill = .None }
         if k.stroke is .None { k.stroke = .Some(.Text { v: b.inkling() }) }
     }
@@ -337,11 +342,10 @@ fn Builder.copies(mut b: Builder, l: model.Line) fails { model.Bad } {
     }
     if v == "clip" {
         // `clip circle 20`: the first word is the shape.
-        if a.items.len() == 0 || !(a.items[0].1 is .Word { .. }) { fail model.fault(l.no, "write `clip SHAPE …` with the lines that it cuts off below it, such as `clip circle 20 at=(30,30)`") }
+        if a.items.len() == 0 || !(a.items[0].1 is .Word { .. }) { fail model.fault(l.no, "write `clip SHAPE …` with the lines that it cuts off below it, such as `clip circle 20 at=(30,30)`, or `clip NAME` with the name of a part above") }
         a.what = plain(a.items[0].1) ?? ""
         a.used[0] = true
-        let (loops, holes) = b.border(mut a)?
-        b.masks.push(b.area(l.no, loops, holes, false)?)
+        b.masks.push(b.border(mut a, false)?)
         b.run(l.body)
         return
     }
@@ -497,9 +501,30 @@ fn Builder.weigh(mut b: Builder, no: u32, l: Loops) fails { model.Bad } {
     b.points += l.count()
     if b.points > MAX_POINTS { fail model.fault(no, "the recipe has more than ${MAX_POINTS} corners; use fewer copies, or longer dashes") }
 }
-/// The outline that a clip or cut names, at its place.
-fn Builder.border(mut b: Builder, mut a: Args) -> (Loops, bool) fails { model.Bad } {
-    for w in b.symbols { if w.name == a.what { fail model.fault(a.no, "`${model.brief(a.what)}` is a shape of your own; clip and cut take one of ${SHAPES.replace(" ", ", ")}") } }
+/// The part or group of this picture that was made last under a name.
+fn Builder.part_named(b: Builder, name: str) -> Option<u64> {
+    let i = b.names.len()
+    while i > b.own {
+        i -= 1
+        if b.names[i].0 == name { return .Some(i) }
+    }
+    .None
+}
+/// The area that a clip or cut names, at its place: a shape, or what a part above covers.
+fn Builder.border(mut b: Builder, mut a: Args, out: bool) -> u32 fails { model.Bad } {
+    let mine = b.symbols.any({ w => w.name == a.what })
+    // A name alone: the built-in shapes need numbers.
+    if (mine || a.used.all({ u => u }) || !among("$SHAPES $LATER", a.what)) && b.part_named(a.what) is .Some(k) {
+        a.finish()?
+        b.areas.push(Mask { loops: Loops {}, holes: false, out, of: [(s.to_u32(), b.shapes[s].masks.len().to_u32()) for s in b.names[k].1..b.names[k].2] })
+        return (b.areas.len() - 1).to_u32()
+    }
+    if mine { fail model.fault(a.no, "`${model.brief(a.what)}` is a shape of your own; draw a part with it first, `p: ${model.brief(a.what)}`, and name that part, or take one of ${"$SHAPES $LATER".replace(" ", ", ")}") }
+    if !among("$SHAPES $LATER box", a.what) {
+        let known: Vec<str> = "$SHAPES $LATER".split(" ")
+        for q in b.names[b.own..b.names.len()] { if !known.contains(q.0) { known.push(q.0.clone()) } }
+        fail model.fault(a.no, "there is no shape and no part above with the name `${model.brief(a.what)}`${model.meant(a.what, known)}")
+    }
     let m = b.form.mul(placed(mut a)?)
     b.grain = b.scale * m.size()
     let (loops, holes) = if a.what == "text" {
@@ -509,24 +534,18 @@ fn Builder.border(mut b: Builder, mut a: Args) -> (Loops, bool) fails { model.Ba
     } else { b.shape(mut a)? }
     a.finish()?
     loops.through(m)
-    (loops, holes)
+    b.area(a.no, loops, holes, out)?
 }
+fn among(words: str, w: str) -> bool { words.split(" ").contains(w) }
 /// `cut badge: circle 5 at=(3,0)`: takes an area away from a part or group that is there already.
 fn Builder.punch(mut b: Builder, l: model.Line) fails { model.Bad } {
-    let i = b.names.len()
-    let found: Option<u64> = .None
-    while i > b.own && found is .None {
-        i -= 1
-        if b.names[i].0 == l.name { found = .Some(i) }
-    }
-    let .Some(k) = found else {
+    let .Some(k) = b.part_named(l.name) else {
         let known: Vec<str> = []
         for q in b.names[b.own..b.names.len()] { if !known.contains(q.0) { known.push(q.0.clone()) } }
         fail model.fault(l.no, "there is no part `${model.brief(l.name)}`${if known.len() == 0 { " yet; parts must come before the lines that cut them" } else { model.meant(l.name, known) }}")
     }
     let a = b.args(l)?
-    let (loops, holes) = b.border(mut a)?
-    let area = b.area(l.no, loops, holes, true)?
+    let area = b.border(mut a, true)?
     for s in b.names[k].1..b.names[k].2 { b.shapes[s].masks.push(area) }
 }
 fn Builder.part(mut b: Builder, l: model.Line) fails { model.Bad } {
@@ -590,7 +609,7 @@ fn Builder.part(mut b: Builder, l: model.Line) fails { model.Bad } {
     let place = Loops { pts: loops.pts.clone(), ends: loops.ends.clone() }
     place.through(m)
     let own: Option<u32> = .None
-    if k.stroke is .Some(_) && edge > 0 && a.what != "line" { own = .Some(b.area(l.no, Loops { pts: place.pts.clone(), ends: place.ends.clone() }, holes, edge == 2)?) }
+    if k.stroke is .Some(_) && edge > 0 && !a.thin { own = .Some(b.area(l.no, Loops { pts: place.pts.clone(), ends: place.ends.clone() }, holes, edge == 2)?) }
     if k.fill is .Some(f) {
         b.push(l.no, place, holes, inked(f, box, m), k.opacity, b.masks.clone(), words)?
         b.mark(if words { .Text } else { .Area }, k.plain)
@@ -702,6 +721,7 @@ fn Builder.shape(mut b: Builder, mut a: Args) -> (Loops, bool) fails { model.Bad
     }
     let r = if soft.len() > 0 { soft[0] } else { 0.0 }
     if s == "line" {
+        a.thin = true
         let p: Vec<f64> = []
         if a.has("from") || a.has("to") {
             let (f, t) = (a.two("from", [0.0, 0.0])?, a.two("to", [0.0, 0.0])?)
@@ -732,6 +752,36 @@ fn Builder.shape(mut b: Builder, mut a: Args) -> (Loops, bool) fails { model.Bad
         if n < 2.0 || n > 1000.0 || z < 0.0 || i < 0.0 { fail model.fault(a.no, "star needs 2 to 1000 points and a radius, such as `star 5 10`, and the inner radius if you like: `star 5 10 4`") }
         return (soften(spokes(n.floor() * 2.0, z, i), r, b.round(r)), false)
     }
+    if s == "arc" {
+        let z = a.num("r", -1.0)?
+        let (from, to) = (a.num("from", 0.0)?, a.num("to", 360.0)?)
+        let inner = a.key("inner", -1.0)?
+        if z < 0.0 || inner > z { fail model.fault(a.no, "arc needs its radius and two angles, such as `arc 20 from=-90 to=45`, 0 to the right and 90 down; inner=12, less than the radius, makes it a piece of a ring") }
+        let full = (to - from).abs() >= 360.0
+        a.thin = inner < 0.0
+        a.open = a.thin && !full
+        let n = b.round(z)
+        if full {
+            let l = oval(z, z, n)
+            if inner > 0.0 { l.follow(oval(inner, inner, n)) }
+            return (l, inner > 0.0)
+        }
+        let l = Loops {}
+        l.sweep(z, from, to, n)
+        if inner == 0.0 { l.point(0.0, 0.0) }
+        if inner > 0.0 { l.sweep(inner, to, from, n) }
+        l.end()
+        return (l, false)
+    }
+    if s == "gear" {
+        let n = a.num("teeth", 0.0)?
+        let z = a.num("r", -1.0)?
+        let (tooth, bore) = (a.key("tooth", z * 0.18)?, a.key("bore", z * 0.3)?)
+        if n < 3.0 || n > 200.0 || z < 0.0 || tooth < 0.0 || bore < 0.0 || tooth + bore > z { fail model.fault(a.no, "gear needs 3 to 200 teeth and its radius, such as `gear 12 20`; tooth= is their height and bore= the radius of the hole, together less than the radius") }
+        let l = soften(cogs(n.floor(), z, z - tooth), r, b.round(r))
+        if bore > 0.0 { l.follow(oval(bore, bore, b.round(bore))) }
+        return (l, true)
+    }
     if s == "path" {
         let text = a.word("path")
         for i in 0..a.items.len() { if text is .None && !a.used[i] && a.items[i].0.is_empty() { if a.items[i].1 is .Text { v } { if !v.starts_with("#") {
@@ -755,7 +805,7 @@ fn Builder.shape(mut b: Builder, mut a: Args) -> (Loops, bool) fails { model.Bad
         return (l, holes)
     }
     let known = [w.name.clone() for w in b.symbols if b.from.sees(model.file_of(a.no), model.file_of(w.no))]
-    for w in SHAPES.split(" ") { known.push(w.clone()) }
+    for w in "$SHAPES $LATER".split(" ") { known.push(w.clone()) }
     fail model.fault(a.no, "there is no shape `${model.brief(s)}`${model.meant(s, known)}")
 }
 /// Reads a path. A stroke without a second point is left out.
@@ -778,6 +828,16 @@ fn spokes(n: f64, r: f64, i: f64) -> Vec<f64> {
         p.push(q.b * d)
         p.push(-q.a * d)
     }
+    p
+}
+/// The corners of a wheel with teeth, the middle of the first one above, from the radius `foot` out to `r`.
+fn cogs(n: f64, r: f64, foot: f64) -> Vec<f64> {
+    let p: Vec<f64> = []
+    for k in 0..n.to_u32() { for c in [(-0.25f64, foot), (-0.11f64, r), (0.11f64, r), (0.25f64, foot)] {
+        let q = turned((k.to_f64() + c.0) * 360.0 / n)
+        p.push(q.b * c.1)
+        p.push(-q.a * c.1)
+    } }
     p
 }
 /// A smooth line through points.
@@ -876,7 +936,7 @@ fn Builder.written(mut b: Builder, mut a: Args, k: Look, t: str) -> Loops fails 
 }
 /// What the pen of a look covers around the loops of a shape.
 fn Builder.stroke(b: Builder, no: u32, loops: Loops, k: Look, edge: u32, a: Args) -> Loops fails { model.Bad } {
-    let line = a.what == "line"
+    let line = a.thin
     // Inside and outside are halves of a stroke twice as wide; a mask takes the other half away.
     let width = if edge > 0 && !line { k.width * 2.0 } else { k.width }
     let out = Loops {}
