@@ -41,3 +41,33 @@ test('an entry that is missing, misplaced or already released is named', () => r
   for (const [text, why] of [['- No heading.\n', /changes\/x\.md: must begin with a heading/], ['', /must begin with a heading/], ['### New\n- A.\n', /has a part "New"\. Use one of Added, /], ['### Added\n', /"### Added" has no entry/], ['### Added\nNo dash.\n- A.\n', /"No dash\." is no entry/], ['### Added\n- The beginning.\n', /"- The beginning\." is released already/]]) { r.put('changes/x.md', text); bad(why) }
   r.put('changes/x.md', '### Fixed\n- A.\n'); assert.equal(r.tool('check').code, 0); r.put('changes/deep/y.md', '### Fixed\n- B.\n'); bad(/changes\/deep: only files like/); rmSync(join(r.at, 'changes/deep'), { recursive: true }); r.put('changes/y.txt', 'B'); bad(/changes\/y\.txt: only files like/)
 }))
+
+const PLACES = ['workspace.blood', 'README.md', 'engine/p256/README.md', '.github/workflows/check.yml', '.github/actions/organ/action.yml'], VERSION = 'tools/blood-version.mjs', now = /toolchain: "([\d.]+)"/.exec(readFileSync(join(ROOT, 'workspace.blood'), 'utf8'))[1]
+test('every place names the Blood of workspace.blood', () => { const r = spawnSync('node', [VERSION, 'check'], { cwd: ROOT, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); assert.equal(r.stdout, `ok: Blood ${now}\n`) })
+test('each place that names another Blood is found, and what was true of an old one is left alone', () => repo([VERSION, ...PLACES, 'package.lock'], r => {
+  const check = () => r.run('node', VERSION, 'check'), all = new RegExp(`(?<![\\d.])${now.replaceAll('.', '\\.')}(?![\\d]|\\.\\d)`, 'g'); r.put('CHANGELOG.md', '## [Unreleased]\n\n## [0.1.0] - 2026-01-01\n'); assert.equal(check().code, 0, check().all)
+  let tried = 0; for (const f of [...PLACES, 'package.lock']) {
+    const was = r.get(f); let found = [...was.matchAll(all)]; if (f === 'package.lock') found = found.slice(0, 1)   // all of them are read in the same way
+    for (const m of found) { r.put(f, was.slice(0, m.index) + '9.8.7' + was.slice(m.index + now.length)); const c = check(); assert.equal(c.code, 1, `${f}, at ${m.index}: a mention of ${now} that ${VERSION} does not know. Name it in PLACES there`); assert.ok(f === 'workspace.blood' || c.all.includes(f), c.all); tried++ }
+    r.put(f, was)
+  }
+  assert.ok(tried > 15, `${tried}`)
+  const yml = PLACES[3], was = r.get(yml); r.put(yml, was.replace(/"[0-9a-f]{64}(  \$RUNNER_TEMP\/blood)/, `"${'0'.repeat(64)}$1`)); assert.match(check().all, /action\.yml:\d+: not the checksum that \.github\/workflows\/check\.yml:\d+ has/); r.put(yml, was)
+  r.put('CHANGELOG.md', '## [Unreleased]\n\n### Changed\n- Blood 0.0.1 refuses this.\n\n## [0.1.0] - 2026-01-01\n- This version is made for Blood 0.0.1.\n'); assert.equal(check().code, 0, check().all)
+  r.put('changes/x.md', '### Fixed\n- This version is made for Blood 0.0.1.\n'); assert.match(check().all, /changes\/x\.md: "made for Blood 0\.0\.1" is not released yet/)
+}))
+test('a new Blood reaches every place and has an entry; back again, nothing has changed', () => repo([VERSION, ...PLACES, 'package.lock', 'changes/README.md'], r => {
+  // In place of the compiler, one that writes the lock as `blood pkg lock` does; the copy of P-256 has a test of its own.
+  r.put('tools/blood', '#!/bin/sh\n[ "$2" = fetch ] || { v=$(sed -n \'s/.*toolchain: "\\([0-9.]*\\)".*/\\1/p\' workspace.blood); sed -i.old "s|refs/tags/v[0-9.]*|refs/tags/v$v|" package.lock; rm package.lock.old; }\n'); chmodSync(join(r.at, 'tools/blood'), 0o755)
+  r.put('tools/p256.mjs', ''); r.put('docs/a.md', `It takes 3 ms with Blood ${now}.\n`); r.put('CHANGELOG.md', '## [Unreleased]\n\n## [0.2.0] - 2026-01-01\n\n### Changed\n- Blood 0.0.1 refuses this.\n')
+  const sum = 'ab'.repeat(32), real = /"([0-9a-f]{64}) {2}\$RUNNER_TEMP\/blood/.exec(r.get(PLACES[3]))[1];
+  r.put('.git/sums', `${sum}  blood-9.8.7-linux-x86_64.tar.gz\n${real}  blood-${now}-linux-x86_64.tar.gz\n`); const to = v => r.run('node', VERSION, v, '--sums=.git/sums'), lock = r.get('package.lock')
+  r.put('package.lock', lock.replaceAll(`/v${now}"`, '/v0.0.1"')); r.commit('one'); r.git('tag', 'v0.1.0'); r.put('package.lock', lock)
+  const first = to(now); assert.equal(first.code, 0, first.all); rmSync(join(r.at, 'changes/blood.md')); r.commit('two'); r.git('tag', 'v0.2.0')
+  assert.ok(r.get('README.md').includes('A checkout of 0.1.0 needs Blood 0.0.1: `BLOOD_TOOLCHAIN=0.0.1 tools/blood check`')); assert.equal(to(now).code, 0); assert.ok(!existsSync(join(r.at, 'changes/blood.md')), 'the Blood of the last release is no news')
+  const none = to('9.9.9'); assert.equal(none.code, 1); assert.match(none.all, /no checksum of blood-9\.9\.9.*Nothing was changed/); assert.equal(r.git('status', '--porcelain'), '')
+  const c = to('9.8.7'); assert.equal(c.code, 0, c.all); assert.match(c.out, /docs\/a\.md:1:It takes 3 ms with Blood/); assert.match(c.out, /The entry about it \(changes\/blood\.md\)/); assert.equal(r.run('node', VERSION, 'check').out, 'ok: Blood 9.8.7\n')
+  assert.match(r.get('changes/blood.md'), /^### Fixed\n- This version is made for Blood 9\.8\.7\./); assert.ok(r.get(PLACES[4]).includes(`"${sum}  $RUNNER_TEMP`)); assert.ok(r.get('README.md').includes(`A checkout of 0.2.0 needs Blood ${now}: `))
+  assert.deepEqual(r.git('diff', '--name-only').split('\n').sort(), [...PLACES, 'package.lock'].sort(), 'and nothing else')
+  assert.equal(to(now).code, 0); assert.equal(r.git('status', '--porcelain'), '')
+}))
