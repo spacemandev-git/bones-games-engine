@@ -34,7 +34,9 @@ export async function launch(old = false, more = [], headed = false, home = '') 
   const hidden = headed ? [] : ['--headless=new']
   const exe = process.env.CHROME || (existsSync(cache) ? readdirSync(cache) : []).filter(d => /^chromium-\d+$/.test(d)).sort().reverse().flatMap(d => places.map(p => join(cache, d, p))).find(existsSync) || edge
   if (!exe) { console.error(`no Chromium in ${cache}. Do: npx playwright-core install chromium, or set CHROME to a browser with WebGPU`); process.exit(1) }
-  const how = { executablePath: exe, headless: !headed, ...((nvidia || home) && { env: { ...process.env, ...(nvidia && { VK_DRIVER_FILES: nvidia }), ...(home && { __GL_SHADER_DISK_CACHE_PATH: home, MESA_SHADER_CACHE_DIR: home }) } }), args: [...more, ...(old === 'software' ? [...hidden, ...SOFTWARE] : old ? [...hidden, '--ignore-gpu-blocklist', '--enable-gpu', ...(mac || win ? [] : ['--use-angle=gl-egl']), ...uncapped] : [...hidden, '--enable-unsafe-webgpu', '--enable-gpu', ...system, ...uncapped])] }
+  // SwiftShader is a Vulkan driver too: with another one named, the card would draw and nobody would notice.
+  const plain = old === 'software', env = { ...process.env }; if (plain) delete env.VK_DRIVER_FILES
+  const how = { executablePath: exe, headless: !headed, ...((nvidia || home || plain) && { env: { ...env, ...(nvidia && !plain && { VK_DRIVER_FILES: nvidia }), ...(home && { __GL_SHADER_DISK_CACHE_PATH: home, MESA_SHADER_CACHE_DIR: home }) } }), args: [...more, ...(old === 'software' ? [...hidden, ...SOFTWARE] : old ? [...hidden, '--ignore-gpu-blocklist', '--enable-gpu', ...(mac || win ? [] : ['--use-angle=gl-egl']), ...uncapped] : [...hidden, '--enable-unsafe-webgpu', '--enable-gpu', ...system, ...uncapped])] }
   if (home) return chromium.launchPersistentContext(calm(join(home, 'profile')), { ...how, viewport: { width: 1280, height: 800 } })
   return win ? (await chromium.launchPersistentContext(profile(), how)).browser() : chromium.launch(how)  // launch() makes a profile of its own and takes no other
 }
