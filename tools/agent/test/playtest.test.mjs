@@ -6,7 +6,7 @@ import { Session } from '../core.mjs'
 import { build } from '../build.mjs'
 import { start, Link, forget } from '../link.mjs'
 import { fromFile } from '../script.mjs'
-import { playtest, judged, signature, keepsAhead, bendSpeed } from '../playtest.mjs'
+import { playtest, judged, signature, keepsAhead, bendSpeed, Pilot } from '../playtest.mjs'
 
 let exe; before(async () => { exe = await build({ session: new Session('test-play') }, 'agent_demo', false) })
 /// A folder of its own for every bug, so that they can be looked for side by side.
@@ -19,6 +19,20 @@ async function replay(f, bug) { const p = start(own(bug).session, 'agent_demo', 
 test('a marker that travels with the player is one to follow, not to walk to', () => {
   assert.ok(keepsAhead([0, 0, 0, 0], [0, 0, -5, 0], [0, 0, -14], [1, 0, -20])); assert.ok(!keepsAhead([0, 0, 0, 0], [0, 0, -5, 0], [0, 0, -14], [0, 0, -14]))
   assert.ok(!keepsAhead([0, 0, 0, 0], [0, 0, -1, 0], [0, 0, -14], [0, 0, -15])); assert.ok(!keepsAhead([0, 0, 0, 0], [0, 0, -5, 0], [0, 0, -14], [6, 0, -14]))
+})
+test('a marker that goes on to the next place while the hands are tried is followed', async () => {
+  // Four beds, each sown by whoever stands in it for a second and a half; the marker is the nearest that is bare.
+  const meadow = moves => {
+    const beds = [[0, -1.6], [1, -1.6], [1, -0.6], [0, -0.6]], p = [0, 0, 0, 0], keys = { 26: [0, -1], 22: [0, 1], 4: [-1, 0], 7: [1, 0] }; let stood = 0
+    const near = () => beds.map(b => [b[0], 0, b[1]]).sort((a, b) => Math.hypot(a[0] - p[0], a[2] - p[2]) - Math.hypot(b[0] - p[0], b[2] - p[2]))[0] ?? [0, 0, 0]
+    const run = { t: 0, round: 0, met: new Set(), state: null, history: { events: [], t: 0 }, guide() { }, keep() { this.kept = this.t }, close() { },
+      step(n, held = []) { for (let i = 0; i < n; i++) { for (const k of held) if (keys[k]) { p[0] += keys[k][0] * 0.09; p[2] += keys[k][1] * 0.09 } const m = near(); stood = beds.length && Math.hypot(m[0] - p[0], m[2] - p[2]) < 0.62 ? stood + 1 : 0; if (moves && stood > 90) { beds.splice(beds.findIndex(b => b[0] === m[0] && b[1] === m[2]), 1); stood = 0; if (!beds.length) this.met.add('beds') } } this.t += n; this.say() },
+      say() { this.state = { tick: this.t, player: [...p], values: {}, notes: {}, goals: { beds: false }, markers: { beds: near() } } } }; run.say()
+    const movers = Object.entries(keys).map(([k, v]) => ({ key: +k, move: [v[0] * 0.09, v[1] * 0.09], turn: 0 }))
+    return new Pilot({ losses: 2, falls: 0, floor: -9, closest: { d: Infinity }, report() { } }, { speed: 0.09, yaw: () => 0, mouse: 0, movers, turners: [], jumps: [], controls: [...movers, { key: 44 }] }, run)
+  }
+  assert.deepEqual(await meadow(true).seek('beds', s => s.markers.beds, 3600), { done: true })
+  assert.match((await meadow(false).seek('beds', s => s.markers.beds, 3600)).why, /nothing the player can press completes it/, 'one that stays is still given up')
 })
 // Three at once, more are no faster: each starts up to eight games together, and a graphics driver opens them one after the other.
 describe('playtest', { concurrency: 3 }, () => {
