@@ -43,6 +43,10 @@ struct Machine {
     grows: u32 = 0
     made: u32 = 0
     size: [u32; 2] = [0, 0]
+    /// The host lets a picture stand for whole beats when it is asked to. The last gap, and how many were half a beat or more off the one before.
+    holds: bool = true
+    gap: f32 = 0.0
+    uneven: u32 = 0
 }
 fn Machine.cost(m: Machine, q: Quality) -> (f32, f32) {
     let k = q.tier.to_u64()
@@ -71,11 +75,14 @@ fn Machine.frame(mut m: Machine, mut q: Quality) {
     let gpu = work / m.speed
     // One picture may wait for the card while the next one is made.
     m.done = std.f32.max(m.done, m.at + page) + gpu
-    let next = std.f32.max(std.f32.max(m.at + std.f32.max(page, m.other), m.done - beat), m.at + 0.5 * beat)
+    let least = if q.m.sixty && m.holds { beats(beat) - 0.5 } else { 0.5 }
+    let next = std.f32.max(std.f32.max(m.at + std.f32.max(page, m.other), m.done - beat), m.at + least * beat)
     let to = (next / beat - 0.001).ceil() * beat
     let gap = to - m.at
     m.at = to
     m.n += 1
+    if (gap - m.gap).abs() > beat * 0.5 { m.uneven += 1 }
+    m.gap = gap
     if gap > 1000.0 / 60.0 * 1.3 { m.late += 1 }
     let (tier, scale) = (q.tier, q.scale)
     let (w, h) = m.window(mut q)
@@ -101,6 +108,7 @@ fn Machine.play(mut m: Machine, mut q: Quality, seconds: f32) {
     m.late = 0
     m.pumps = 0
     m.made = 0
+    m.uneven = 0
     m.up = true
     m.tiers.clear()
     // Times stay small, so that they stay exact.
@@ -606,4 +614,124 @@ test "a machine that held a higher tier the last time tries it early" {
     q.m.courage = CALM * 0.375
     m.play(mut q, 6.0)
     assert q.tier == 2 && m.late == 0
+}
+
+test "a game too slow for every beat of a fast screen shows each picture equally long, whatever holds it up" {
+    for hz in [120.0f32, 144.0, 165.0, 240.0] {
+        // Its own code, the same on every tier: more than one beat, less than those that make 60 pictures or a little more.
+        let time = 1000.0 / hz * (beats(1000.0 / hz) - 0.6)
+        let (m, q) = (Machine { hz, slow: 0.3, page: [time; 4] }, Quality.at(2))
+        m.play(mut q, 60.0)
+        m.play(mut q, 60.0)
+        // A try in a minute may show some.
+        assert q.m.sixty && q.tier == 2 && m.changes == 0 && m.uneven < 60
+        // The graphics card.
+        let (m, q) = (Machine { hz, slow: 2.9 * 120.0 / hz }, Quality.at(0))
+        m.play(mut q, 60.0)
+        m.play(mut q, 60.0)
+        assert q.tier >= 1 && m.uneven < 30
+    }
+}
+test "at 60, 75 and 90 Hz one beat is all there is: nothing is held, and a picture that misses one is late" {
+    for hz in [60.0f32, 75.0, 90.0] {
+        let beat = 1000.0 / hz
+        assert beats(beat) == 1.0
+        let q = Quality.at(2)
+        q.m.beat = beat
+        q.m.gaps = [beat, beat * 2.0, beat, beat * 2.0, beat, beat * 2.0, beat, beat * 2.0]
+        assert q.look().late
+    }
+}
+test "gaps of one beat and of two are late where every picture is to stand for two" {
+    for hz in [120.0f32, 144.0, 165.0] {
+        let beat = 1000.0 / hz
+        let q = Quality.at(2)
+        q.m.beat = beat
+        q.m.sixty = true
+        q.m.gaps = [beat, beat * 2.0, beat, beat * 2.0, beat, beat * 2.0, beat, beat * 2.0]
+        assert q.look().late
+        // Even ones are not, nor when a browser calls a third of a beat early or late, nor a single short one.
+        q.m.gaps = [beat * 2.0, beat * 2.3, beat * 1.7, beat * 2.0, beat, beat * 2.0, beat * 2.3, beat * 2.0]
+        assert !q.look().late
+    }
+}
+test "a window that goes to a slower screen and back keeps its quality" {
+    for timers in [true, false] {
+        for slow in [0.4f32, 1.5] {
+            let (m, q) = (Machine { hz: 120.0, slow, timers }, Quality.at(0))
+            m.play(mut q, 60.0)
+            let fine = (q.tier, q.now())
+            for hz in [60.0f32, 120.0, 90.0, 144.0, 75.0, 165.0, 60.0, 120.0] {
+                m.hz = hz
+                m.play(mut q, 60.0)
+                if timers && slow < 1.0 { assert (q.tier, q.now()) == fine && m.changes == 0 }
+                // Never worse for good than what the slower of the two had.
+                assert q.tier >= std.num.min(fine.0, 1) && m.cost(q).0 < 16.0
+                if hz == 60.0 && timers { assert (q.goal() - 16.667).abs() < 0.1 }
+            }
+        }
+    }
+}
+test "all pictures come back when there is time for them, and a try that fails costs no quality and comes ever more rarely" {
+    for timers in [true, false] {
+        // Something else holds every picture up, so that by its own times the game could have them all.
+        let (m, q) = (Machine { hz: 120.0, slow: 0.3, other: 11.0, timers }, Quality.at(2))
+        m.play(mut q, 60.0)
+        assert q.tier == 2
+        let tries: u32 = 0
+        for _ in 0..1200 {
+            let was = q.m.sixty
+            m.play(mut q, 0.5)
+            assert m.changes == 0
+            if was && !q.m.sixty { tries += 1 }
+        }
+        assert tries > 0 && tries <= 8
+        m.other = 0.0
+        m.play(mut q, 320.0)
+        assert !q.m.sixty && q.tier == 2 && m.gap < 8.4
+    }
+}
+
+/// Seconds of a game without `Quality`: every frame takes `time` ms. The share of the gaps that differ from the one before, and the mean gap.
+fn alone(mut b: Beats, hz: f32, time: f32, timers: bool, seconds: f32) -> (f32, f32) {
+    let beat = 1000.0 / hz
+    let (ready, at, last): (f32, f32, f32) = (0.0, 0.0, 0.0)
+    let (n, off): (f32, f32) = (0.0, 0.0)
+    let aim: f32 = 0.0
+    while at < seconds * 1000.0 {
+        ready = std.f32.max(ready, at) + time
+        let least = if aim > 0.0 { beats(beat) } else { 1.0 }
+        // Two pictures may be on their way at once, as with a graphics card that is late.
+        let to = std.f32.max((std.f32.max(ready - beat, 0.0) / beat - 0.001).ceil() * beat, at + least * beat)
+        let gap = to - at
+        at = to
+        n += 1.0
+        if n > 1.0 && (gap - last).abs() > beat * 0.5 { off += 1.0 }
+        last = gap
+        aim = b.step(Cost { gap, page: 1.0, gpu: if timers { time } else { 0.0 }, beat })
+        assert aim == 0.0 || beats(beat) >= 2.0
+    }
+    (off / n, at / n)
+}
+test "without Quality, or with a tier that the player chose, pictures are even too" {
+    for hz in [60.0f32, 75.0, 90.0, 120.0, 144.0, 165.0, 240.0] {
+        for timers in [true, false] {
+            let (beat, b) = (1000.0 / hz, Beats {})
+            // Time for every picture: all of them, always.
+            assert alone(mut b, hz, beat * 0.8, timers, 60.0).0 == 0.0 && !b.on
+            let _ = alone(mut b, hz, beat * 1.4, timers, 5.0)
+            if beats(beat) < 2.0 {
+                assert !b.on
+                continue
+            }
+            assert b.on
+            // Later tries come ever more rarely.
+            let _ = alone(mut b, hz, beat * 1.4, timers, 120.0)
+            let (off, gap) = alone(mut b, hz, beat * 1.4, timers, 600.0)
+            assert off < 0.02 && (gap / beat - beats(beat)).abs() < 0.05
+            // Less to do: all pictures again, at once where timers tell it.
+            let _ = alone(mut b, hz, beat * 0.4, timers, if timers { 5.0 } else { 310.0 })
+            assert !b.on
+        }
+    }
 }
