@@ -116,7 +116,7 @@ const out = [...whole || flags.changed ? Object.entries(UNIX).map(([why, s]) => 
 /// What was not run, and since when that is known.
 const before = () => {
   const t = [...kept.keys()].filter(k => !k.startsWith('suite ') || pkgs.has(k)).length, all = [...kept.values()], when = all.map(p => p.when).sort(), far = all.filter(p => p.where !== 'here'), day = w => new Date(w + 'Z').toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
-  return [out && `NOT RUN on Windows: ${out}`, all.length && `not run again: ${t} tests and ${all.length - t} suites that passed with the same content, ${day(when[0])}${when.at(-1) === when[0] ? '' : ` to ${day(when.at(-1))}`}${far.length ? `, ${far.length} of them on ${[...new Set(far.map(p => p.where))].join(' and ')}` : ''}`, spared && `${spared} cases of cast left out until a character changes`].filter(Boolean).map(l => '; ' + l).join('')
+  return [all.length && `not run again: ${t} tests and ${all.length - t} suites that passed with the same content, ${day(when[0])}${when.at(-1) === when[0] ? '' : ` to ${day(when.at(-1))}`}${far.length ? `, ${far.length} of them on ${[...new Set(far.map(p => p.where))].join(' and ')}` : ''}`, spared && `${spared} cases of cast left out until a character changes`, out && `NOT RUN on Windows: ${out}`].filter(Boolean).map(l => '; ' + l).join('')
 }
 if (flags.list) {
   for (const j of jobs) console.log(`${j.name}${flags.v ? ` (at most ${minutes(j)} minutes)` : ''}${j.tests ? `: ${j.tests.length} tests of ${j.says}` : ''}`)
