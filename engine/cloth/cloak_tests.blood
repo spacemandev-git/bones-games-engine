@@ -63,14 +63,20 @@ fn Body.bares(b: Body, hips: math.Vec3, p: math.Vec3) -> bool {
     for t in 0..b.tri.len() / 3 { if crosses(hips, p, b.x[b.tri[t * 3].to_u64()], b.x[b.tri[t * 3 + 1].to_u64()], b.x[b.tri[t * 3 + 2].to_u64()]) { odd = !odd } }
     odd
 }
+/// Whether the way from `p` to `q` goes through the cloth.
+fn Body.cut_by(b: Body, p: math.Vec3, q: math.Vec3) -> bool {
+    for t in 0..b.tri.len() / 3 { if crosses(p, q, b.x[b.tri[t * 3].to_u64()], b.x[b.tri[t * 3 + 1].to_u64()], b.x[b.tri[t * 3 + 2].to_u64()]) { return true } }
+    false
+}
 /// What somebody does under the cloak, and how: metres a second, the slope they climb, radians they turn by and seconds that takes.
 struct Way { name: str, speed: f32, slope: f32 = 0.0, turn: f32 = 0.0, over: f32 = 0.2, back: bool = false }
-/// How often a joint of a leg was outside, and after two seconds of standing the mean height of the hem and the speed of the cloth.
-fn worn(q: Way) -> (u32, f32, f32) needs { std.tasks.Tasks } {
+/// How often a bone of a leg went through the cloth, how often a joint above the hem was bare, and after two seconds of standing in still air
+/// the mean height of the hem and the speed of the cloth. `phase`: which part of a stride the walk begins with.
+fn worn(q: Way, phase: f32) -> (u32, u32, f32, f32) needs { std.tasks.Tasks } {
     let w = World { air: Air { wind: math.Vec3.new(4.0, 0.0, -2.0), gust: 0.6 } }
     let _ = w.add(cloak())
-    let me = Walker {}
-    let out: u32 = 0
+    let me = Walker { phase }
+    let (cut, out): (u32, u32) = (0, 0)
     for t in 0..480u32 {
         let was = me.yaw
         me.speed += ((if t > 60 && t < 360 { q.speed } else { 0.0 }) - me.speed) * 0.12
@@ -99,9 +105,13 @@ fn worn(q: Way) -> (u32, f32, f32) needs { std.tasks.Tasks } {
         let by = math.Mat4.from_translation(me.at).mul(math.Mat4.from_rotation_y((me.yaw - was) * 0.7)).mul(math.Mat4.from_translation(me.at.neg()))
         w.bodies[0].teleport(by)
         w.bodies[0].pose_bones([me.place()])
+        // The gusts lift a cloak on somebody who stands as well, so for the fall they stop.
+        if t == 360 { w.air.wind = math.Vec3.ZERO }
         w.tick(hits)
         let b = w.bodies[0]
-        // Legs may step out in front, where it is open, and feet show below the hem; behind nothing does.
+        if t > 60 { for (i, j) in [(0u64, 1u64), (1, 2), (2, 3), (0, 4), (4, 5), (5, 6)] { if b.cut_by(now[i], now[j]) { cut += 1 } } }
+        // Legs may step out in front, where it is open, and feet show below the hem. At a run a heel that swings back below the hem
+        // rises behind it, and the cloak lies on the shin for a moment.
         if t > 60 && t < 360 && t % 2 == 0 {
             let home = me.place().try_inverse() ?? math.Mat4.IDENTITY
             for i in 1..now.len() {
@@ -113,7 +123,7 @@ fn worn(q: Way) -> (u32, f32, f32) needs { std.tasks.Tasks } {
     let b = w.bodies[0]
     let speed: f32 = 0.0
     for v in b.v { speed += v.length() / b.v.len().to_f32() }
-    (out, b.hem() - me.at.y, speed)
+    (cut, out, b.hem() - me.at.y, speed)
 }
 /// Mean height of the lowest row.
 fn Body.hem(b: Body) -> f32 {
@@ -129,11 +139,33 @@ const WAYS: [Way; 6] = [
     Way { name: "turns right at a jog", speed: 3.0, turn: -1.57 }
     Way { name: "whips round and round", speed: 4.2, turn: 2.6, over: 0.5, back: true }
 ]
-test "a cloak keeps the legs under it on every way, and falls back within two seconds" {
+test "a cloak lets no leg through on any way, and falls back within two seconds" {
     provide { std.tasks.PoolTasks } {
         for q in WAYS {
-            let (out, hem, speed) = worn(q)
-            assert out == 0 && hem < 0.36 && speed < 0.6
+            let (cut, out, hem, speed) = worn(q, 0.0)
+            assert cut == 0 && hem < 0.36 && speed < 0.6
+            // Of 900 looks at a joint; nobody who walks shows a heel at all.
+            assert out <= (if q.speed > 2.0 { 6 } else { 0 })
+        }
+    }
+}
+test "a cloak lets no leg through, begun at another part of the stride" {
+    provide { std.tasks.PoolTasks } {
+        for q in WAYS {
+            let (cut, out, hem, speed) = worn(q, 0.0274)
+            assert cut == 0 && hem < 0.36 && speed < 0.6
+            // Of 900 looks at a joint; nobody who walks shows a heel at all.
+            assert out <= (if q.speed > 2.0 { 6 } else { 0 })
+        }
+    }
+}
+test "a cloak lets no leg through, begun at a third part of the stride" {
+    provide { std.tasks.PoolTasks } {
+        for q in WAYS {
+            let (cut, out, hem, speed) = worn(q, 0.1507)
+            assert cut == 0 && hem < 0.36 && speed < 0.6
+            // Of 900 looks at a joint; nobody who walks shows a heel at all.
+            assert out <= (if q.speed > 2.0 { 6 } else { 0 })
         }
     }
 }
