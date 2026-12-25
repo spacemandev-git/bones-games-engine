@@ -30,7 +30,11 @@ Rules give the same bits in both, so a replay recorded natively checks in the br
 
 **A plainly started Chromium has no WebGPU.** For a picture take `tools/bones screenshot NAME --web` or `node tools/web-shot.mjs NAME out.png`; in a test of your own, `launch` from `tools/browser.mjs`. `await launch()` has WebGPU, `await launch(true)` has WebGL2 on the graphics card, `await launch('software')` has no graphics card.
 
-Your game needs no change for either: Bones notices, leaves out what is not possible and says so in the log ("without WebGPU no grass grows"). See it with `?gpu=webgl2` and `?gpu=software` in the address. [What is left out](../../../engine/rhi/README.md#browsers-without-webgpu).
+Without WebGPU Bones draws through WebGL2, by itself; this is experimental. All starters and show games play. Look at yours with `?gpu=webgl2` in the address, and with `?gpu=software` as on a machine without a graphics card.
+
+- **Left out by itself**, with one line in the log that begins "without WebGPU": grass and flowers, particles of `vfx` (their lights stay), spray, `fluid`, bounced light (`gi`).
+- **A game with compute shaders of its own** asks `rhi.caps().compute` first and does without them; if it draws what they would have made, it ends with "This game needs WebGPU".
+- **Without a graphics card** light, shadows, clouds, water and distant models get plainer by themselves. More: [engine/rhi](../../../engine/rhi/README.md#browsers-without-webgpu).
 
 What a kind of game costs, in pictures a second (seconds to the first picture), at 1280x720 on an M4 with ten cores, Chromium 1259 without a window:
 

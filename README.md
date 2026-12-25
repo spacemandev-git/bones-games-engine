@@ -388,7 +388,7 @@ From start to finish: [docs/AGENTS_GUIDE.md](docs/AGENTS_GUIDE.md). The first pa
 | Windows, x86-64 | New: tried on one PC, with an RTX 5080 and Windows 10, through Vulkan; Windows 11 has not been tried. Games are built for it on Linux; there is no Bones to install there yet: [docs/WINDOWS.md](docs/WINDOWS.md). |
 | Browser: Safari | In Safari 27.3 on macOS 27.3 (M4 Max) `start_world`, `start_coop` and `start_split` showed their title screens through WebGPU, with four threads and without a GPU error, at 49 to 53 frames a second; nobody has played a game there. The five demos of the web site ran on their first and second visit at 55 to 60 ([docs/perf/safari-mac.md](docs/perf/safari-mac.md)). In its engine, WebKit, eight demos that the web site showed before 0.5 ran on macOS 27 (M4 Max) without a GPU error. Safari compiles shaders one at a time, so the first start of a demo can take a minute. |
 | Browsers without WebGPU | Experimental, through WebGL2. 2D games and menus (`sprite`, `ui`) look the same. Every starter and show game runs; grass, some particles, fluids and bounced light are left out. On a computer without a graphics card they run too, small and slow: 3D starters show 3 to 14 pictures a second there. Tried in Chromium, in part in Safari 27 on a Mac and on a simulated iPhone; no real phone yet. [The list](engine/rhi/README.md#browsers-without-webgpu) |
-| Browser: Firefox | On Windows, with Firefox 162 and an RTX 5080, the five demos of the web site ran without a GPU error. It compiles shaders one after another at every visit, so with 0.5.0 the first picture of a 3D game could take 10 to 40 seconds there ([docs/perf/windows-browsers.md](docs/perf/windows-browsers.md)). Since 0.5.1 it makes first what is drawn: on Linux with an RTX 5090 the starter shows its first picture after 6.1 instead of 6.7 s, `start_blocks` after 5.0 instead of 6.8. TO MEASURE: the same on Windows. |
+| Browser: Firefox | On Windows, with Firefox 162 and an RTX 5080, the five demos of the web site ran without a GPU error. It compiles shaders one after another at every visit, so with 0.5.0 the first picture of a 3D game could take 10 to 40 seconds there ([docs/perf/windows-browsers.md](docs/perf/windows-browsers.md)). Since 0.6.0 it makes first what is drawn: on Linux with an RTX 5090 the starter shows its first picture after 6.1 instead of 6.7 s, `start_blocks` after 5.0 instead of 6.8. TO MEASURE: the same on Windows. |
 | Phones | No demo has run live on a real one yet. |
 | Consoles | No. |
 
@@ -396,7 +396,7 @@ From start to finish: [docs/AGENTS_GUIDE.md](docs/AGENTS_GUIDE.md). The first pa
 
 One Apple M4 with 10 cores, 1920 × 1080 unless a line says otherwise, before 0.5, **while many other programs were using it**. Most are the best times seen: read them as what is possible, not as a promise. No quiet machine has been available yet. Each package README says how its numbers were taken.
 
-What 0.5.1 changed in twelve games that nobody tuned, the losses too: [docs/PERFORMANCE.md](docs/PERFORMANCE.md#051-beside-050). How the five demos do in four browsers, and beside the same games written with three.js, where Bones is ahead in some things and behind in others: [docs/PERFORMANCE.md](docs/PERFORMANCE.md#beside-threejs).
+What 0.6.0 changed in twelve games that nobody tuned, the losses too: [docs/PERFORMANCE.md](docs/PERFORMANCE.md#060-beside-050). How the five demos do in four browsers, and beside the same games written with three.js, where Bones is ahead in some things and behind in others: [docs/PERFORMANCE.md](docs/PERFORMANCE.md#beside-threejs).
 
 | What | Cost | Conditions |
 | --- | --- | --- |
@@ -411,7 +411,7 @@ What 0.5.1 changed in twelve games that nobody tuned, the losses too: [docs/PERF
 | 6,000 falling bodies in a browser | 48 frames a second on four threads | 10 on one; Chromium, 960 × 540. Light scenes gain nothing |
 | City with 4,125 buildings and 50,500 trees | 260 to 400 ms, once | to generate |
 | Rollback for two players | 4.9 KB/s each | simulated 120 ms round trip, 20 ms jitter, 5 % loss |
-| `show_players` in a browser, 3D | 60 frames a second, first picture after 3.9 s, at the second visit 2.0 | Bones 0.5.0, Chrome 159, Windows 10, RTX 5080, a busy machine; TO MEASURE with 0.5.1; [all five demos in four browsers](docs/PERFORMANCE.md#the-five-demos-in-05) |
+| `show_players` in a browser, 3D | 60 frames a second, first picture after 3.9 s, at the second visit 2.0 | Bones 0.5.0, Chrome 159, Windows 10, RTX 5080, a busy machine; TO MEASURE with 0.6.0; [all five demos in four browsers](docs/PERFORMANCE.md#the-five-demos-in-05) |
 | Starter game for the browser | 5.5 MB of wasm | 2.1 MB with gzip |
 
 ## Limits
