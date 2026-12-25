@@ -8,6 +8,7 @@ import { createInterface } from 'node:readline'
 import { ROOT } from '../core.mjs'
 import { named, flickering } from '../preflight.mjs'
 import { topics } from '../guide.mjs'
+import { decode } from '../png.mjs'
 
 const dir = join(ROOT, 'build/make-test'), wait = new Map(); let p, id = 0
 const ask = (method, params) => new Promise(ok => { wait.set(++id, ok); p.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n') })
@@ -47,6 +48,8 @@ test('recording is a tool, and says what it needs', async () => {
 })
 test('a model, a material and a sound come back as pictures and words', async () => {
   const m = await tool('model', { do: 'look', what: 'games/start_third/assets/crate.txt' }); assert.ok(!m.bad, m.text); assert.match(m.text, /triangles/); assert.equal(m.pictures, 1)
+  const c = await tool('model', { do: 'view', what: 'crate', transparent: true, out: 'build/make-test/clear.png' }); assert.ok(!c.bad, c.text); const px = decode(readFileSync(join(dir, 'clear.png'))); assert.equal(px.px[3], 0); assert.equal(px.px[(px.h / 2 * px.w + px.w / 2) * 4 + 3], 255)
+  assert.match((await tool('model', { do: 'lods', what: 'crate', transparent: true })).text, /no transparent picture/)
   const a = await tool('mat', { do: 'show', what: 'old mossy brick', size: 64, save: 'build/make-test/a.mat' }); assert.ok(!a.bad, a.text); assert.equal(a.pictures, 1)
   assert.ok(!(await tool('mat', { do: 'show', what: 'build/make-test/a.mat', size: 64 })).bad)
   const s = await tool('sound', { do: 'render', what: 'heavy wooden door slams', save: 'build/make-test/a.wav' }); assert.match(s.text, /LUFS/); assert.equal(s.pictures, 1); assert.match((await tool('sound', { do: 'analyse', what: 'build/make-test/a.wav' })).text, /problems/)

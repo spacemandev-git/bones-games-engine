@@ -3,6 +3,23 @@ namespace model
 // Pictures without a GPU: a small ray tracer with studio light, so that an agent can look at a model anywhere,
 // even inside a test, and gets the same picture every time.
 
+/// What stands behind the model: the studio's floor and wall, nothing at all, or one colour (linear light) without a floor.
+@derive(Copy) pub enum Backdrop { Studio, Clear, Plain { color: math.Vec3 } }
+/// Draws the model as ink on flat colour. Widths are in pixels of the finished picture, whatever its size.
+@derive(Copy) pub struct Ink {
+    /// Steps the light falls in: 2 is lit and shaded; 0 keeps smooth light.
+    pub steps: u32 = 2
+    /// How dark the darkest step is: 0 as bright as the light one, 1 black.
+    pub shade: f32 = 0.45
+    /// Width of the contour round the silhouette; 0 draws none.
+    pub line: f32 = 2.0
+    /// Width of the lines between materials, parts and faces that meet at an edge; 0 draws none.
+    pub inner: f32 = 1.0
+    /// The ink, in linear light.
+    pub color: math.Vec3 = math.Vec3 { x: 0.012, y: 0.012, z: 0.02 }
+    /// Pixels from one stroke to the next where shade is hatched; 0 leaves the shade plain.
+    pub hatch: f32 = 0.0
+}
 /// Where the camera stands and what the picture shows.
 @derive(Copy) pub struct View {
     /// Degrees around the model: 0 looks at its front (-Z side), 90 at its right side (+X), 180 at its back.
@@ -15,8 +32,12 @@ namespace model
     pub focus: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
     pub wire: bool = false
     pub floor: bool = true
+    /// `.Clear` renders a cut-out: write it with `png_clear`.
+    pub back: Backdrop = Backdrop.Studio
     /// Rays per pixel side: 2 means 4 rays.
     pub fine: u32 = 2
+    /// Draws the model as ink and flat colour. `.None` is the studio's picture, bit for bit.
+    pub ink: Option<Ink> = .None
 }
 /// Named views: front, right, back, left, top, bottom, or a yaw and pitch such as `35 20`.
 pub fn view_named(name: str) -> Option<View> {
@@ -271,10 +292,11 @@ fn Scene.trace(s: Scene, e: Eye, o0: math.Vec3, d: math.Vec3, key: math.Vec3, v:
         if through < 0.01 { return (light, covered) }
         o = p.add(d.scale(tiny * 4.0))
     }
+    if depth > 0 { return (light.add(studio(d, key, e, 0.1).scale(through)), covered) }
+    if !(v.back is .Studio) { return (light, covered) }
     // Backdrop: a floor that fades into a plain wall, with the model's soft shadow.
     let wall = mix(0.30, 0.17, unit(d.dot(e.up) * 2.0 + 0.5))
     let c = v3(wall * 0.98, wall, wall * 1.06)
-    if depth > 0 { return (light.add(studio(d, key, e, 0.1).scale(through)), covered) }
     if v.floor && d.y < -0.02 {
         let t = (s.lo.y - o0.y) / d.y
         let p = o0.add(d.scale(t))
@@ -297,7 +319,8 @@ fn Scene.trace(s: Scene, e: Eye, o0: math.Vec3, d: math.Vec3, key: math.Vec3, v:
     }
     (light.add(c.scale(through)), covered)
 }
-/// Renders one picture. The alpha channel holds how much of each pixel the model covers.
+/// Renders one picture. The alpha channel holds how much of each pixel the model covers. With the backdrop `.Clear` the colour is
+/// the model's alone, not multiplied with alpha; else it is the finished picture, backdrop included.
 pub fn Scene.render(s: Scene, v: View, w: u32, h: u32) -> geo.Image needs { std.tasks.Tasks } {
     let img = geo.Image { w, h, pixels: Vec.filled(w.to_u64() * h.to_u64() * 4, 0u8) }
     if s.pos.len() == 0 { return img }
@@ -315,28 +338,58 @@ pub fn Scene.render(s: Scene, v: View, w: u32, h: u32) -> geo.Image needs { std.
             let d = e.ahead.add(e.right.scale(e.cx + sx * e.half * aspect)).add(e.up.scale(e.cy + sy * e.half)).normalize_or_zero()
             let q = s.trace(e, e.at, d, key, v, px, ((hash64(pair(x, y.to_u32())) & 0xff).to_u32() << 8) + k, 0)
             // Tone each ray by itself: bright lamps then have smooth edges.
-            sum = sum.add(v3(tone(q.0.x), tone(q.0.y), tone(q.0.z)))
+            if v.back is .Studio { sum = sum.add(v3(tone(q.0.x), tone(q.0.y), tone(q.0.z))) } else if q.1 > 0.0 {
+                // Light of the model alone, as strong as if it covered the whole ray, and then its share.
+                let c = q.0.scale(1.0 / q.1)
+                sum = sum.add(v3(tone(c.x), tone(c.y), tone(c.z)).scale(q.1))
+            }
             cover += q.1
         }
         let z = 1.0 / (n * n).to_f32()
+        if v.back is .Plain { color } { sum = sum.add(color.scale(fmax((n * n).to_f32() - cover, 0.0))) } else if v.back is .Clear { sum = sum.scale((n * n).to_f32() / fmax(cover, 0.0001)) }
         let i = x.to_u64() * 4
         row[i] = byte(geo.to_srgb(sum.x * z))
         row[i + 1] = byte(geo.to_srgb(sum.y * z))
         row[i + 2] = byte(geo.to_srgb(sum.z * z))
         row[i + 3] = byte(cover * z)
     } }
+    if v.back is .Clear { spread_edge(mut img) }
     img
+}
+/// Gives the empty pixels round a cut-out the colour of their neighbours, two pixels far. They stay invisible, but programs that
+/// blur or shrink the picture mix them in, and black ones would draw a dark seam.
+fn spread_edge(mut m: geo.Image) {
+    let (w, h) = (m.w.to_u64(), m.h.to_u64())
+    let full = [m.pixels[i * 4 + 3] > 0 for i in 0..w * h]
+    for _ring in 0..2 {
+        let next = full.clone()
+        for y in 0..h { for x in 0..w {
+            let i = y * w + x
+            if full[i] { continue }
+            let (sum, n): ([u32; 3], u32) = ([0u32; 3], 0)
+            for b in (if y > 0 { y - 1 } else { 0 })..std.num.min(y + 2, h) { for a in (if x > 0 { x - 1 } else { 0 })..std.num.min(x + 2, w) {
+                let j = b * w + a
+                if !full[j] { continue }
+                for k in 0..3u64 { sum[k] += m.pixels[j * 4 + k].to_u32() }
+                n += 1
+            } }
+            if n == 0 { continue }
+            for k in 0..3u64 { m.pixels[i * 4 + k] = (sum[k] / n).to_u8() }
+            next[i] = true
+        } }
+        full = move next
+    }
 }
 fn tone(x0: f32) -> f32 {
     let x = fmax(x0, 0.0) * 0.62
     unit(x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14))
 }
 
-fn paste(mut to: geo.Image, m: geo.Image, x0: u32, y0: u32) {
+fn paste(mut to: geo.Image, m: geo.Image, x0: u32, y0: u32, clear: bool) {
     for y in 0..m.h.to_u64() { for x in 0..m.w.to_u64() {
         let (i, j) = (((y + y0.to_u64()) * to.w.to_u64() + x + x0.to_u64()) * 4, (y * m.w.to_u64() + x) * 4)
         for k in 0..3u64 { to.pixels[i + k] = m.pixels[j + k] }
-        to.pixels[i + 3] = 255
+        to.pixels[i + 3] = if clear { m.pixels[j + 3] } else { 255 }
     } }
 }
 /// Writes capitals, digits and signs into a picture; `size` is the letter height in pixels. Returns the width used.
@@ -371,10 +424,13 @@ pub fn write_text(mut m: geo.Image, text: str, x0: f32, y0: f32, size: f32, colo
 }
 /// The picture an agent looks at: eight sides, two close-ups, the wireframe, and the first clip half way through (or a
 /// third close-up), four by three cells of `cell` pixels, with names and a line of facts below.
-pub fn turntable(m: geo.Model, cell: u32) -> geo.Image needs { std.tasks.Tasks } {
-    let foot = cell / 10
-    let out = geo.Image { w: cell * 4, h: cell * 3 + foot, pixels: Vec.filled((cell * 4).to_u64() * (cell * 3 + foot).to_u64() * 4, 24u8) }
-    for i in 0..out.pixels.len() / 4 { out.pixels[i * 4 + 3] = 255 }
+pub fn turntable(m: geo.Model, cell: u32) -> geo.Image needs { std.tasks.Tasks } { twelve(m, cell, false) }
+/// The same twelve cells as cut-outs, for `png_clear`: no backdrop, no names, no line of facts, so that every cell can be used as it is.
+pub fn turntable_clear(m: geo.Model, cell: u32) -> geo.Image needs { std.tasks.Tasks } { twelve(m, cell, true) }
+fn twelve(m: geo.Model, cell: u32, clear: bool) -> geo.Image needs { std.tasks.Tasks } {
+    let foot = if clear { 0 } else { cell / 10 }
+    let out = geo.Image { w: cell * 4, h: cell * 3 + foot, pixels: Vec.filled((cell * 4).to_u64() * (cell * 3 + foot).to_u64() * 4, if clear { 0u8 } else { 24u8 }) }
+    if !clear { for i in 0..out.pixels.len() / 4 { out.pixels[i * 4 + 3] = 255 } }
     let s = Scene.new(m, "", 0.0)
     let views: Vec<(str, View)> = [
         ("front right", View { yaw: 35.0, pitch: 18.0 }),
@@ -390,17 +446,20 @@ pub fn turntable(m: geo.Model, cell: u32) -> geo.Image needs { std.tasks.Tasks }
         ("wires", View { yaw: 35.0, pitch: 18.0, wire: true }),
         ("close side", View { yaw: 100.0, pitch: 12.0, zoom: 2.4, focus: v3(0.2, 0.0, 0.3) }),
     ]
+    let back = if clear { Backdrop.Clear } else { Backdrop.Studio }
     for i in 0..views.len() {
         let name = views[i].0.clone()
         let pic = if i == 11 && m.clips.len() > 0 {
             name = "clip ${m.clips[0].name}"
-            Scene.new(m, m.clips[0].name, m.clips[0].duration * 0.6).render(View { yaw: 35.0, pitch: 18.0 }, cell - 2, cell - 2)
-        } else { s.render(views[i].1, cell - 2, cell - 2) }
+            Scene.new(m, m.clips[0].name, m.clips[0].duration * 0.6).render(View { yaw: 35.0, pitch: 18.0, back }, cell - 2, cell - 2)
+        } else { s.render(View { back, ..views[i].1 }, cell - 2, cell - 2) }
         let (x, y) = ((i % 4).to_u32() * cell, (i / 4).to_u32() * cell)
-        paste(mut out, pic, x + 1, y + 1)
+        paste(mut out, pic, x + 1, y + 1, clear)
+        if clear { continue }
         for d in [1.0f32, 2.0] { let _ = write_text(mut out, name, x.to_f32() + 10.0 + d, y.to_f32() + 10.0 + d, fmax(cell.to_f32() * 0.03, 8.0), v3(0.02, 0.02, 0.03)) }
         let _ = write_text(mut out, name, x.to_f32() + 10.0, y.to_f32() + 10.0, fmax(cell.to_f32() * 0.03, 8.0), v3(0.85, 0.87, 0.9))
     }
+    if clear { return out }
     let tris: u64 = 0
     for g in m.meshes { tris += g.triangle_count() }
     let d = s.hi.sub(s.lo)
@@ -412,9 +471,12 @@ fn round2(x: f32) -> str {
     let k: f32 = if x.abs() < 0.1 { 1000.0 } else { 100.0 }
     digits((x * k + if x < 0.0 { -0.5 } else { 0.5 }).trunc() / k)
 }
-/// PNG bytes of a picture.
+/// PNG bytes of a finished picture; every pixel is solid.
 pub fn png(m: geo.Image) -> Vec<u8> {
     let c = m.pixels.clone()
     for i in 0..c.len() / 4 { c[i * 4 + 3] = 255 }
     image.png_encode(image.Image { w: m.w, h: m.h, pixels: move c }) ?? []
 }
+/// PNG bytes of a cut-out, rendered with the backdrop `.Clear`: RGBA, the colour not multiplied with alpha ("straight"), as PNG
+/// wants it. Lay it on a ground in linear light, as the engine does, and its edges are those of a picture taken there.
+pub fn png_clear(m: geo.Image) -> Vec<u8> { image.png_encode(image.Image { w: m.w, h: m.h, pixels: m.pixels.clone() }) ?? [] }
