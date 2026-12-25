@@ -1,7 +1,7 @@
 // node tools/test/graft.mjs [--no-web | --files]: compiled grafts give the same results natively and in Chromium, plain, saved and loaded, rolled back
 // every tick and replaced while they run; and a graft that misbehaves is let go of with a sentence that says why, while the game goes on.
 // Last, what a browser asks for when a graft gives its files strange names; --files does only that.
-import { execFile, execFileSync } from 'node:child_process'; import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'; import { createServer } from 'node:http'; import { join } from 'node:path'
+import { execFile, execFileSync } from 'node:child_process'; import { tmpdir } from 'node:os'; import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'; import { createServer } from 'node:http'; import { join } from 'node:path'
 process.chdir(join(import.meta.dirname, '../..')); mkdirSync('build/web/graft_lab', { recursive: true }); mkdirSync('build/graft', { recursive: true })
 const run = (cmd, ...a) => { try { return execFileSync(cmd, a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 28 }) } catch (e) { console.error(`${cmd} ${a.join(' ')}\n${e.stdout}${e.stderr}`); process.exit(1) } }
 const web = !process.argv.includes('--no-web'), good = ['ghost_wolf', 'moon_harvest'], HOWS = ['plain', 'saved and loaded', 'rolled back every tick', 'replaced half way']
@@ -16,15 +16,16 @@ const native = jobs.map(([g, how, n, w]) => lines(run('build/graft/lab', `build/
 let bad = 0; const say = (ok, name, why = '') => { bad += !ok; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${ok || !why ? '' : ': ' + why}`) }
 say(print(good[0]) === first, 'the same source gives the same graft')
 { // Also for somebody else: in another folder, with a game of their own beside it and a store that remembers other things.
-  // Each copy has a compiler store of its own, beside it, which goes away with it.
-  const sh = (at, c) => new Promise(r => execFile('sh', ['-c', c], { cwd: at, env: { ...process.env, BLOOD_DB: join(process.cwd(), 'build/test/twin-stores', at.split('/').pop()), BONES_TOOLS_READY: '1' }, maxBuffer: 1 << 26 }, (e, o, x) => r(e ? `failed: ${o}${x}` : o))), g = 'gusty_night'
+  // Each copy has a compiler store of its own, which goes away with it. Blood wants it outside of every checkout.
+  const stores = mkdtempSync(join(tmpdir(), 'bones-twins-'))
+  const sh = (at, c) => new Promise(r => execFile('sh', ['-c', c], { cwd: at, env: { ...process.env, BLOOD_DB: join(stores, at.replaceAll('/', '-')), BONES_TOOLS_READY: '1' }, maxBuffer: 1 << 26 }, (e, o, x) => r(e ? `failed: ${o}${x}` : o))), g = 'gusty_night'
   const prints = await Promise.all([['b', ''], [process.platform === 'win32' ? 'a_longer_name' : 'somebody_with_a_far_longer_name', 'mine']].map(async ([n, game]) => {
     const to = `build/test/twins/${n}`; rmSync(to, { recursive: true, force: true }); mkdirSync(`${to}/build`, { recursive: true })
     let out = await sh('.', `git ls-files -coz --exclude-standard -- engine games organs grafts tools package.lock workspace.blood ':!*/assets/*' | tar cf - --null -T - | tar xf - -C ${to} && cp build/graft_tool ${to}/build/`)
     if (game) { mkdirSync(`${to}/games/${game}`); writeFileSync(`${to}/games/${game}/package.blood`, `Package {\n    name: "${game}"\n    src: "."\n}\n`); writeFileSync(`${to}/games/${game}/${game}.blood`, `namespace ${game}\npub fn one() -> u32 { 1 }\n`); out += await sh(to, `tools/blood check ${game}`) }
     out += await sh(to, `tools/graft.sh build ${g}`); const p = /print \w+/.exec(out)?.[0] ?? out.slice(-400); rmSync(to, { recursive: true, force: true }); return p
   }))
-  const here = print(g); say(prints.every(p => p === here), 'the same source gives the same graft in other folders', `${here}, and there ${prints.join(' and ')}`)
+  rmSync(stores, { recursive: true, force: true }); const here = print(g); say(prints.every(p => p === here), 'the same source gives the same graft in other folders', `${here}, and there ${prints.join(' and ')}`)
 }
  const apart = (a, b) => { const i = a.findIndex((l, k) => l !== b[k]); return i >= 0 ? `"${a[i]}" and "${b[i]}"` : a.length === b.length ? '' : 'more lines' }
 jobs.forEach(([g, how, , w], i) => {
