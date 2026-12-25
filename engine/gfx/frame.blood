@@ -157,6 +157,8 @@ pub struct Frame {
     blank_depth: rhi.Texture
     blank_cells: rhi.Texture
     sky: SkyMap
+    /// Its pipelines are made, see `equip`.
+    equipped: bool = false
     sky_turn: f32 = 0.0
     env_view: rhi.View
     gi_none: GiInput
@@ -172,10 +174,10 @@ pub struct Frame {
     /// The exposure this frame's shaders weigh their light with; 0 while they do not. See `Frame.weighs`.
     weight: f32 = 0.0
     /// Draws 1 into the alpha of every sample. See `Frame.level_cover`.
-    level: rhi.Pipeline
+    level: rhi.Pipeline = rhi.Pipeline {}
     /// This frame's light is not weighed, and something may leave its cover in alpha.
     covered: bool = false
-    cluster: rhi.Pipeline
+    cluster: rhi.Pipeline = rhi.Pipeline {}
     cluster_group: rhi.Group
     cluster_layout: rhi.Layout
     store: Store = Store {}
@@ -244,6 +246,13 @@ pub fn push_mat(mut u: Vec<f32>, m: math.Mat4) { for c in [m.x_axis, m.y_axis, m
 fn push4(mut u: Vec<f32>, v: math.Vec3, w: f32) { for f in [v.x, v.y, v.z, w] { u.push(f) } }
 
 pub fn Frame.new() -> Frame needs { rhi.Host } {
+    let f = Frame.bare()
+    f.equip()
+    f
+}
+/// `new` without the pipelines, which `equip` makes. Between the two set a sky of your own or make the one of `engine/sky`: then the plain sky, which would
+/// be thrown away, is not compiled first.
+pub fn Frame.bare() -> Frame needs { rhi.Host } {
     let vf = rhi.VERTEX | rhi.FRAGMENT
     let all = vf | rhi.COMPUTE
     let few = [
@@ -282,7 +291,6 @@ pub fn Frame.new() -> Frame needs { rhi.Host } {
     let blank = rhi.texture(rhi.TextureDesc { w: 1, h: 1, format: HDR, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
     let blank3 = rhi.texture(rhi.TextureDesc { w: 1, h: 1, d3: true, format: HDR, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
     let sky = SkyMap.new()
-    sky.set(layout, Sky {}, true)
     let env_view = rhi.view(sky.cube, rhi.ViewDesc { dim: .Cube })
     let cells = rhi.texture(rhi.TextureDesc { w: CLUSTER_W, h: CLUSTER_H, format: rhi.Format.RGBA32U, usage: rhi.TEX_BIND | rhi.TEX_STORAGE })
     let own = rhi.layout([rhi.Slot.image_write(0, rhi.COMPUTE, .D2, rhi.Format.RGBA32U)])
@@ -317,14 +325,21 @@ pub fn Frame.new() -> Frame needs { rhi.Host } {
         no_sky: SkyViews { env: env_view, air: rhi.view(blank3, rhi.ViewDesc { dim: .D3 }), clouds: blank.view(), data: rhi.buffer(48, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST) }
         lent_layout: rhi.layout([rhi.Slot.texture(0, all, .Cube)])
         cells
-        cluster: rhi.compute(rhi.shader("${PRELUDE}${CLUSTER_TOUCH}${if rhi.caps().compute { CLUSTER_WGSL } else { CLUSTER_TWIN }}"), "cluster", [layout, own])
         cluster_group: rhi.group(own, [rhi.Bind.texture(0, cells)])
         cluster_layout: own
         chain: Chain.new()
         book: LabelBook { keyed: Map.new(), seals: Map.new(), kinds: Map.new() }
         cast_group: rhi.group(cast_layout, [rhi.Bind.range(0, cast, 0, 96)])
-        level: level_pipe()
     }
+}
+/// Makes the pipelines of a `bare` frame, once. The first `begin` does it too, but the first picture then waits for them: call it when the game starts.
+pub fn Frame.equip(mut f: Frame) needs { rhi.Host } {
+    if f.equipped { return }
+    f.equipped = true
+    f.sky.equip(f.layout)
+    f.cluster = rhi.compute(rhi.shader("${PRELUDE}${CLUSTER_TOUCH}${if rhi.caps().compute { CLUSTER_WGSL } else { CLUSTER_TWIN }}"), "cluster", [f.layout, f.cluster_layout])
+    f.chain.equip()
+    f.level = level_pipe()
 }
 fn level_pipe() -> rhi.Pipeline needs { rhi.Host } {
     let s = rhi.shader("@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return vec4f(vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 0, 1); }\n@fragment fn fs() -> @location(0) vec4f { return vec4f(0, 0, 0, 1); }")
@@ -602,6 +617,7 @@ pub fn Frame.rebase(mut f: Frame, m: math.Mat4) {
 }
 /// Uploads camera, sun, cascades and lights, updates the sky capture and light clusters. Call before recording passes.
 pub fn Frame.begin(mut f: Frame, w: u32, h: u32, time: f64, camera: Camera, env: Environment, lights: [Light]) needs { rhi.Host } {
+    f.equip()
     f.send_for()
     f.guest = f.begun > 0 && f.begun < f.eyes.len()
     if !f.guest { f.begun = 0 }

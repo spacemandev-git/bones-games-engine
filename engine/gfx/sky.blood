@@ -98,9 +98,10 @@ struct SkyMap {
     out: rhi.Layout
     empty: rhi.Layout
     empty_group: rhi.Group
-    shrink: rhi.Pipeline
-    blur: rhi.Pipeline
-    harmonics: rhi.Pipeline
+    lin: rhi.Sampler
+    shrink: rhi.Pipeline = rhi.Pipeline {}
+    blur: rhi.Pipeline = rhi.Pipeline {}
+    harmonics: rhi.Pipeline = rhi.Pipeline {}
     /// Capture target, then one group per mip of `raw`, then one per level of `cube`, then the harmonics.
     face: rhi.Group
     down: Vec<rhi.Group>
@@ -112,12 +113,15 @@ struct SkyMap {
     capture: rhi.Pipeline = rhi.Pipeline {}
     ease: rhi.Pipeline = rhi.Pipeline {}
     source: Sky = Sky {}
+    /// `set` has been called.
+    chosen: bool = false
     key: Vec<f32> = []
     turn: u32 = 0
     /// The last capture still has reflection levels to blur.
     owes: bool = false
 }
 
+/// Without its pipelines, see `equip`.
 fn SkyMap.new() -> SkyMap needs { rhi.Host } {
     let usage = rhi.TEX_BIND | rhi.TEX_STORAGE
     let raw = rhi.texture(rhi.TextureDesc { w: ENV_SIZE, h: ENV_SIZE, layers: 6, mips: RAW_MIPS, format: HDR, usage })
@@ -128,8 +132,6 @@ fn SkyMap.new() -> SkyMap needs { rhi.Host } {
     let filter = rhi.layout([rhi.Slot.texture(0, rhi.COMPUTE, .Cube), rhi.Slot.sampler(1, rhi.COMPUTE), rhi.Slot.image_write(2, rhi.COMPUTE, .D2Array, HDR), rhi.Slot.storage(3, rhi.COMPUTE)])
     let out = rhi.layout([rhi.Slot.image_write(0, rhi.COMPUTE, .D2Array, HDR), rhi.Slot.texture(1, rhi.COMPUTE, .Cube)])
     let empty = rhi.layout([])
-    let s = rhi.shader("${CUBE_DIR}${SKY_FILTER}")
-    let whole = rhi.caps().compute
     let down: Vec<rhi.Group> = []
     for i in 1..RAW_MIPS { down.push(sky_group(filter, rhi.view(raw, rhi.ViewDesc { dim: .Cube, mip: i - 1, mips: 1 }), lin, rhi.view(raw, rhi.ViewDesc { dim: .D2Array, mip: i, mips: 1 }), sh)) }
     let all = rhi.view(raw, rhi.ViewDesc { dim: .Cube })
@@ -143,15 +145,21 @@ fn SkyMap.new() -> SkyMap needs { rhi.Host } {
         out
         empty
         empty_group: rhi.group(empty, [])
-        shrink: rhi.compute(s, "shrink", [filter])
-        blur: rhi.compute(s, "blur", [filter])
-        harmonics: rhi.compute(s, "harmonics", [filter])
         face: rhi.group(out, [rhi.Bind.view(0, rhi.view(raw, rhi.ViewDesc { dim: .D2Array, mip: 0, mips: 1 })), rhi.Bind.view(1, rhi.view(cube, rhi.ViewDesc { dim: .Cube, mips: 1 }))])
         down
         level
-        twin: if whole { .None } else { .Some(HarmonicsTwin.new(all, lin)) }
+        lin
         total: sky_group(filter, all, lin, rhi.view(scrap, rhi.ViewDesc { dim: .D2Array }), sh)
     }
+}
+/// Makes the pipelines, and those of the plain sky if no other has come by now.
+fn SkyMap.equip(mut m: SkyMap, frame: rhi.Layout) needs { rhi.Host } {
+    let s = rhi.shader("${CUBE_DIR}${SKY_FILTER}")
+    m.shrink = rhi.compute(s, "shrink", [m.filter])
+    m.blur = rhi.compute(s, "blur", [m.filter])
+    m.harmonics = rhi.compute(s, "harmonics", [m.filter])
+    if !rhi.caps().compute { m.twin = .Some(HarmonicsTwin.new(rhi.view(m.raw, rhi.ViewDesc { dim: .Cube }), m.lin)) }
+    if !m.chosen { m.set(frame, Sky {}, true) }
 }
 fn sky_group(l: rhi.Layout, src: rhi.View, lin: rhi.Sampler, dst: rhi.View, sh: rhi.Buffer) -> rhi.Group needs { rhi.Host } {
     rhi.group(l, [rhi.Bind.view(0, src), rhi.Bind.sampler(1, lin), rhi.Bind.view(2, dst), rhi.Bind.buffer(3, sh)])
@@ -169,6 +177,7 @@ fn SkyMap.set(mut m: SkyMap, frame: rhi.Layout, move s: Sky, drawn: bool) needs 
     m.capture = rhi.compute(k, "capture", [frame, own, m.out])
     m.ease = rhi.compute(k, "ease", [frame, own, m.out])
     m.source = s
+    m.chosen = true
     m.key.clear()
 }
 /// The largest change between two skies as a share of the values themselves; 1 when they cannot be compared.
