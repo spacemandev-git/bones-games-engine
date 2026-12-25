@@ -81,6 +81,7 @@ fn pow2(n: u32) -> u32 {
 /// Makes the textures. `size` is texels per side, rounded down to a power of two (16..4096) and lowered when the GPU's
 /// buffers are too small. `timer` is a GPU timer slot, or 0.
 pub fn Baker.bake(mut b: Baker, p: Program, size: u32, pack: Pack, timer: u32) -> Baked needs { rhi.Host } {
+    if !rhi.caps().compute { return by_hand(p, size) }
     let t = b.record(p, size, pack, timer, true)
     if pack == Pack.Raw { return t }
     if b.press is .Some(s) {
@@ -200,5 +201,46 @@ pub fn Baker.images(mut b: Baker, p: Program, size: u32) -> Images needs { rhi.H
     let orm = v.pop() ?? blank()
     let normal = v.pop() ?? blank()
     Images { albedo: v.pop() ?? blank(), normal, orm, relief }
+}
+/// Texels a side that a recipe makes on the processor, at most: four times as many take four times as long.
+const HAND_SIZE: u32 = 256
+/// The same textures without compute shaders, as in WebGL2: the recipe runs on the processor, for smaller ones, and nothing is packed.
+fn by_hand(p: Program, size: u32) -> Baked needs { rhi.Host } {
+    let n = std.num.min(pow2(size), HAND_SIZE)
+    rhi.without("materials of recipes are made by the processor, $HAND_SIZE texels a side at most")
+    let i = p.run(n.to_u64()).images()
+    let (all, bytes) = ([i.albedo, i.normal, i.orm, i.relief], 0u64)
+    let tex: Vec<rhi.Texture> = []
+    for k in 0..4u64 {
+        let (colour, light) = (k == 0, k == 3)
+        let mips: u32 = 1
+        while n >> mips > 0 { mips += 1 }
+        let t = rhi.texture(rhi.TextureDesc { w: n, h: n, mips, format: if light { rhi.Format.RGBA16F } else if colour { rhi.Format.RGBA8_SRGB } else { rhi.Format.RGBA8 }, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST | rhi.TEX_COPY_SRC })
+        // Averages of light, not of its code.
+        let v: Vec<f32> = [if colour && j % 4 < 3 { geo.from_srgb(all[k].pixels[j].to_f32() / 255.0) } else { all[k].pixels[j].to_f32() / 255.0 } for j in 0..all[k].pixels.len()]
+        for m in 0..mips {
+            let w = n >> m
+            if m > 0 { v = halved(v, w.to_u64()) }
+            let raw: Vec<u8> = []
+            for j in 0..v.len() { if light {
+                let h = v[j].to_f16().to_bits()
+                raw.push((h & 255).to_u8())
+                raw.push((h >> 8).to_u8())
+            } else { raw.push(((if colour && j % 4 < 3 { geo.to_srgb(v[j]) } else { v[j] }) * 255.0 + 0.5).to_u8()) } }
+            rhi.write_texture(t, rhi.Region { mip: m, w, h: w }, w * (if light { 8 } else { 4 }), raw)
+            bytes += raw.len()
+        }
+        tex.push(t)
+    }
+    Baked { albedo: tex[0], normal: tex[1], orm: tex[2], relief: tex[3], n, traits: p.traits, bytes }
+}
+/// `w` texels a side out of twice as many.
+fn halved(v: [f32], w: u64) -> Vec<f32> {
+    let o: Vec<f32> = Vec.with_capacity(w * w * 4)
+    for y in 0..w { for x in 0..w { for c in 0..4u64 {
+        let i = (y * w * 2 + x) * 8 + c
+        o.push((v[i] + v[i + 4] + v[i + w * 8] + v[i + w * 8 + 4]) * 0.25)
+    } } }
+    o
 }
 fn blank() -> geo.Image { geo.Image { w: 1, h: 1, pixels: [255, 255, 255, 255] } }

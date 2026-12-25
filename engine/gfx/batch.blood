@@ -265,6 +265,8 @@ struct Part {
     /// is drawn with it, for nothing can be left out then, and the order may be one that hides much early. `outline` has the order of the heaps.
     heaped: bool = false
     heap_ib: rhi.Buffer = rhi.Buffer {}
+    /// Coarser meshes for a processor that draws, finest first; see thin.blood.
+    thin: Vec<Thin> = []
 }
 /// What a model holds besides its parts: its first material and how many, its first skeleton and how many, its texture layers
 /// (size, whether colour, layer), and the models that are its levels.
@@ -381,7 +383,10 @@ pub fn Batch.new(f: Frame) -> Batch needs { rhi.Host } {
 }
 /// Gives back all GPU memory of a batch: models, textures, instances. For viewers and tools that change what they show.
 pub fn Batch.free(move b: Batch) needs { rhi.Host } {
-    for p in b.parts { for x in [p.vb, p.skin, p.ib, p.outline, p.heap_ib] { if x.id != 0 { rhi.destroy_buffer(x) } } }
+    for p in b.parts { {
+        for x in [p.vb, p.skin, p.ib, p.outline, p.heap_ib] { if x.id != 0 { rhi.destroy_buffer(x) } }
+        for x in p.thin { rhi.destroy_buffer(x.ib) }
+    } }
     for l in b.lots {
         if l.buf.id != 0 { rhi.destroy_buffer(l.buf) }
         if l.group.id != 0 { rhi.destroy_group(l.group) }
@@ -839,9 +844,11 @@ fn Batch.part(mut b: Batch, m: geo.Mesh, mats: [geo.Material], shelves: [u64], b
     if paint { b.prepare_paint(kind) }
     let morph = if kind == BENT { b.keep_morphs(m) } else { NONE }
     let outline = if look == 0 && k.casts && kind != BENT { if outline_of(if heaped { sorted } else { m.idx }, v, joints) is .Some(o) { index_buffer(o, short) } else { rhi.Buffer {} } } else { rhi.Buffer {} }
+    let thin: Vec<Thin> = []
+    if rhi.caps().software && look < 2 { for q in thinned(m, centre, shelves[which] != 0) { thin.push(Thin { ib: index_buffer(q.0, short), count: q.0.len().to_u32(), cell: q.1 }) } }
     let scale = largest_scale(local)
     let glass = if n == 0 { 0 } else if k.alpha is .Blend { half2(0.03 * scale * std.f32.min(box.max.x - box.min.x, std.f32.min(box.max.y - box.min.y, box.max.z - box.min.z)) + 0.0001, 0.0) } else { glass_bits(box.max.sub(box.min).scale(scale)) }
-    let id = b.keep_part(Part { vb: rhi.buffer_u32(v, rhi.BUF_VERTEX), words: v.len(), skin, ib, outline, count: m.idx.len().to_u32(), short, look, casts: k.casts, material: base + which.to_u32(), shelf: shelves[which], local, centre, radius, half: if n == 0 { math.Vec3.ZERO } else { box.max.sub(box.min).scale(0.5) }, glass, vertices: n.to_u32(), heaped, heap_ib: if heaped { index_buffer(sorted, short) } else { rhi.Buffer {} }, stamp: b.changed + 1, kind, morph, lit: k.emissive_tex < 0 && std.num.max(k.emissive.x, std.num.max(k.emissive.y, k.emissive.z)) >= 0.5, paint, ink: paint && k.contour > 0.0, living })
+    let id = b.keep_part(Part { vb: rhi.buffer_u32(v, rhi.BUF_VERTEX), words: v.len(), skin, ib, outline, count: m.idx.len().to_u32(), short, look, casts: k.casts, material: base + which.to_u32(), shelf: shelves[which], local, centre, radius, half: if n == 0 { math.Vec3.ZERO } else { box.max.sub(box.min).scale(0.5) }, glass, vertices: n.to_u32(), heaped, heap_ib: if heaped { index_buffer(sorted, short) } else { rhi.Buffer {} }, thin, stamp: b.changed + 1, kind, morph, lit: k.emissive_tex < 0 && std.num.max(k.emissive.x, std.num.max(k.emissive.y, k.emissive.z)) >= 0.5, paint, ink: paint && k.contour > 0.0, living })
     if heaped {
         while b.heaps.len() <= id.to_u64() { b.heaps.push([]) }
         b.heaps[id.to_u64()] = heaps
@@ -859,6 +866,8 @@ fn Batch.drop_heaps(mut b: Batch, part: u64) needs { rhi.Host } {
     b.parts[part].heap_ib = rhi.Buffer {}
     b.parts[part].heaped = false
     if part < b.heaps.len() { b.heaps[part] = [] }
+    for x in b.parts[part].thin { rhi.destroy_buffer(x.ib) }
+    b.parts[part].thin = []
 }
 fn eleven(x: f32, most: f32) -> u32 { ((x.clamp(-2.0, 2.0) + 2.0) * 0.25 * most).round().to_u32() }
 fn Batch.keep_morphs(mut b: Batch, m: geo.Mesh) -> u32 {
@@ -997,7 +1006,7 @@ fn joined(a: Ball, b: Ball) -> Ball {
     if d + b.radius <= a.radius { return a }
     if d + a.radius <= b.radius { return b }
     let r = (d + a.radius + b.radius) * 0.5
-    Ball { at: a.at.lerp(b.at, (r - a.radius) / d), radius: r }
+    Ball { at: a.at.mix(b.at, (r - a.radius) / d), radius: r }
 }
 /// Pushes one instance per matrix.
 pub fn Batch.push_many(mut b: Batch, model: u32, at: [math.Mat4]) { for m in at { b.push(model, m) } }
@@ -1149,7 +1158,7 @@ fn spread_bits(x: f32) -> u64 {
     r
 }
 /// Whether a few copies are worth a draw call of their own, so that a view looks at each and not only at whole chunks.
-fn Part.heavy(p: Part) -> bool { p.count / 3 * 8 >= DRAW_WORTH }
+fn Part.heavy(p: Part) -> bool { p.thin.len() > 0 || p.count / 3 * 8 >= DRAW_WORTH }
 fn Lot.add_run(mut l: Lot, part: u32, q: Part, first: u32, count: u32, balls: [Ball]) {
     if count == 0 { return }
     if q.look == 2 || q.look == 3 {
@@ -1370,13 +1379,13 @@ fn Batch.bind(b: Batch, mut c: rhi.Cmd, p: Part, outline: bool) {
     p.indices(mut c, if outline { p.outline } else { p.ib })
 }
 fn Part.indices(p: Part, mut c: rhi.Cmd, ib: rhi.Buffer) { if p.short { c.indices_u16(ib) } else { c.indices(ib) } }
-/// What the pass being recorded has bound. `picks` asks for the indices sorted into heaps, `sorted` tells that they are bound.
-struct Pen { pipe: u32 = 0, lot: u32 = NONE, part: u32 = NONE, casting: bool = false, from: u32 = 0, to: u32 = 0, picks: bool = false, sorted: bool = false }
+/// What the pass being recorded has bound. `picks` asks for the indices sorted into heaps, `sorted` tells that they are bound; `step` and `bound` are the same for the meshes in `Part.thin`.
+struct Pen { pipe: u32 = 0, lot: u32 = NONE, part: u32 = NONE, casting: bool = false, from: u32 = 0, to: u32 = 0, picks: bool = false, sorted: bool = false, step: u64 = 0, bound: u64 = 0 }
 /// Draws what `span` has gathered: copies of one part, in slots that follow each other.
 fn Batch.flush(b: Batch, mut c: rhi.Cmd, mut pen: Pen, lot: u64, part: u32, pipe: rhi.Pipeline) {
     if pen.to > pen.from {
         b.ink(mut c, mut pen, lot, part, pipe)
-        c.draw_indexed(b.parts[part.to_u64()].count, pen.to - pen.from, 0, 0, pen.from)
+        c.draw_indexed(if pen.step == 0 { b.parts[part.to_u64()].count } else { b.parts[part.to_u64()].thin[pen.step - 1].count }, pen.to - pen.from, 0, 0, pen.from)
     }
     pen.from = 0
     pen.to = 0
@@ -1391,13 +1400,20 @@ fn Batch.span(b: Batch, mut c: rhi.Cmd, mut pen: Pen, lot: u64, part: u32, pipe:
     pen.from = at
     pen.to = at + n
 }
+/// Balls grow by no more than this under a matrix with these columns: exactly the longest one where they stand at right angles, and a little more than needed where a
+/// scale after a turn has put them askew. There the longest column would be too little.
+fn widest(x: [f32; 3], y: [f32; 3], z: [f32; 3]) -> f32 {
+    let (a, b, c) = (dot3(x, y).abs(), dot3(y, z).abs(), dot3(x, z).abs())
+    std.f32.max(dot3(x, x) + a + c, std.f32.max(dot3(y, y) + a + b, dot3(z, z) + b + c)).sqrt()
+}
+fn dot3(p: [f32; 3], q: [f32; 3]) -> f32 { p[0] * q[0] + p[1] * q[1] + p[2] * q[2] }
 /// One copy whose ball `at` lies partly in view: only the heaps of its mesh that the view sees.
 fn Batch.pick(b: Batch, mut c: rhi.Cmd, mut pen: Pen, lot: u64, part: u32, pipe: rhi.Pipeline, slot: u32, v: View) {
     b.flush(mut c, mut pen, lot, part, pipe)
     let w = if lot == 0 { b.sorted.view_of() } else { b.lots[lot].words.view_of() }
     let o = slot.to_u64() * 16
     let m = [std.f32.from_bits(w[o + k]) for k in 0..12u64]
-    let grown = std.f32.max(m[0] * m[0] + m[4] * m[4] + m[8] * m[8], std.f32.max(m[1] * m[1] + m[5] * m[5] + m[9] * m[9], m[2] * m[2] + m[6] * m[6] + m[10] * m[10])).sqrt()
+    let grown = widest([m[0], m[4], m[8]], [m[1], m[5], m[9]], [m[2], m[6], m[10]])
     let edge: f32 = if b.parts[part.to_u64()].ink { CONTOUR } else { 0.0 }
     pen.picks = true
     let (from, to): (u32, u32) = (0, 0)
@@ -1438,6 +1454,13 @@ fn Batch.ink(b: Batch, mut c: rhi.Cmd, mut pen: Pen, lot: u64, part: u32, pipe: 
         let p = b.parts[part.to_u64()]
         b.bind(mut c, p, pen.casting && p.outline.id != 0)
         pen.part = part
+        pen.sorted = false
+        pen.bound = 0
+    }
+    if pen.step != pen.bound {
+        let p = b.parts[part.to_u64()]
+        p.indices(mut c, if pen.step > 0 { p.thin[pen.step - 1].ib } else if pen.casting && p.outline.id != 0 { p.outline } else { p.ib })
+        pen.bound = pen.step
         pen.sorted = false
     }
     if pen.picks != pen.sorted {
@@ -1480,18 +1503,26 @@ fn Batch.record(b: Batch, mut c: rhi.Cmd, work: [(u32, u64)], far: rhi.Pipeline)
                     if !v.sees(whole.at, whole.radius) { continue }
                     let from = k * CHUNK
                     let to = std.num.min(from + CHUNK, run.count.to_u64())
-                    if run.ball is .Some(ball) && !(v.holds(whole.at, whole.radius) is .Whole) {
+                    if run.ball is .Some(ball) && (part.thin.len() > 0 || !(v.holds(whole.at, whole.radius) is .Whole)) {
                         for i in from..to {
                             let (one, slot) = (b.lots[l].balls[ball + i], run.first + i.to_u32())
-                            match v.holds(one.at, one.radius) {
+                            let held = v.holds(one.at, one.radius)
+                            if held is .Out { continue }
+                            let step = part.step(v, one)
+                            if step != pen.step {
+                                b.flush(mut c, mut pen, l, run.part, with)
+                                pen.step = step
+                            }
+                            match held {
                                 .Out => {}
-                                .Partly => if part.heaped { b.pick(mut c, mut pen, l, run.part, with, slot, v) } else { b.span(mut c, mut pen, l, run.part, with, slot, 1, true) }
+                                .Partly => if part.heaped && step == 0 { b.pick(mut c, mut pen, l, run.part, with, slot, v) } else { b.span(mut c, mut pen, l, run.part, with, slot, 1, true) }
                                 .Whole => b.span(mut c, mut pen, l, run.part, with, slot, 1, true)
                             }
                         }
                     } else { b.span(mut c, mut pen, l, run.part, with, run.first + from.to_u32(), (to - from).to_u32(), true) }
                 }
                 b.flush(mut c, mut pen, l, run.part, with)
+                pen.step = 0
             }
             for h in 0..b.lots[l].herds.len() {
                 let herd = b.lots[l].herds[h]

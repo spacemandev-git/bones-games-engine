@@ -138,6 +138,8 @@ pub struct Liquid {
     ticket_ticks: u32 = 0
     ticket_at: u32 = 0
     last_ticks: u32 = 0
+    /// False without compute shaders, as in WebGL2: then nothing moves and nothing is drawn.
+    can: bool = true
     /// Reset, then list what `front` draws.
     pick: Vec<rhi.Pipeline>
     pick_group: rhi.Group
@@ -205,7 +207,7 @@ pub fn Liquid.new(f: gfx.Frame, s: Solids, desc: LiquidDesc) -> Liquid needs { r
     let thick = m.viscosity > 0.05 || m.yield_stress > 0.0 || m.friction > 0.0
     let dev = rhi.buffer(if thick { n * 64 } else { 64 }, rhi.BUF_STORAGE)
     let list = rhi.buffer(n / 16, rhi.BUF_STORAGE)
-    let args = rhi.buffer(16, rhi.BUF_STORAGE | rhi.BUF_INDIRECT)
+    let args = rhi.buffer(16, if rhi.caps().compute { rhi.BUF_STORAGE | rhi.BUF_INDIRECT } else { rhi.BUF_STORAGE })
     let push_buf = rhi.buffer(MAX_COLLIDERS * 24, rhi.BUF_STORAGE | rhi.BUF_COPY_SRC | rhi.BUF_COPY_DST)
     let lamps = rhi.buffer(192, rhi.BUF_STORAGE | rhi.BUF_COPY_SRC | rhi.BUF_COPY_DST)
     let spray_n = if m.foam > 0.0 { SPRAY_COUNT } else { 1 }
@@ -233,7 +235,7 @@ pub fn Liquid.new(f: gfx.Frame, s: Solids, desc: LiquidDesc) -> Liquid needs { r
     let lg = rhi.layout([rhi.Slot.uniform(0, k), rhi.Slot.read(1, k), rhi.Slot.read(2, k), rhi.Slot.texture(3, k, .D3), rhi.Slot.storage(4, k), rhi.Slot.storage(5, k), rhi.Slot.read(6, k)])
     let lh = rhi.layout([rhi.Slot.uniform(0, vf), rhi.Slot.read(1, v), rhi.Slot.read(2, v), rhi.Slot.read(3, v), rhi.Slot.read(4, v)])
     let shown = rhi.buffer(cap.to_u64() * 4, rhi.BUF_STORAGE)
-    let shown_args = rhi.buffer(16, rhi.BUF_STORAGE | rhi.BUF_INDIRECT)
+    let shown_args = rhi.buffer(16, if rhi.caps().compute { rhi.BUF_STORAGE | rhi.BUF_INDIRECT } else { rhi.BUF_STORAGE })
     let live_buf = rhi.buffer(4, store)
     let shp = rhi.shader("${gfx.PRELUDE}${LOOK}${PICK}")
     let blur_layout = rhi.layout([rhi.Slot.uniform(0, k), rhi.Slot.uniform(1, k), rhi.Slot.texture_raw(2, k, .D2), rhi.Slot.texture_raw(3, k, .D2), rhi.Slot.image_write(4, k, .D2, rhi.Format.R32F), rhi.Slot.image_write(5, k, .D2, rhi.Format.RGBA16F)])
@@ -244,7 +246,10 @@ pub fn Liquid.new(f: gfx.Frame, s: Solids, desc: LiquidDesc) -> Liquid needs { r
     let shc = rhi.shader("${gfx.SHADOW_PRELUDE}${LOOK}${LIQUID_CAST}")
     let shd = rhi.shader("${gfx.PRELUDE}${LOOK}${SPRAY_DRAW}")
     let hdr = rhi.Target { format: gfx.HDR, blend: if m.opaque { rhi.Blend.None } else { rhi.Blend.Premul } }
+    let can = rhi.caps().compute
+    if !can { rhi.without("liquids of `fluid` are left out") }
     Liquid {
+        can
         matter: m
         gravity: desc.gravity
         steps: std.num.clamp(desc.steps, 1, 4)
@@ -499,6 +504,11 @@ fn Liquid.resize(mut l: Liquid, f: gfx.Frame, w: u32, h: u32) needs { rhi.Host }
 
 /// Runs the waiting ticks and prepares the surface for this frame's camera. Outside any pass, before the shadows.
 pub fn Liquid.compute(mut l: Liquid, f: gfx.Frame, mut c: rhi.Cmd) {
+    if !l.can {
+        l.queue.clear()
+        l.bake_at.clear()
+        return l.fresh.clear()
+    }
     let g = l.bake.grid
     let some = (l.live + 63) / 64
     if l.queue.len() > 0 {
@@ -584,16 +594,16 @@ fn Liquid.solve_pass(l: Liquid, mut c: rhi.Cmd, p: rhi.Pipeline) {
 }
 /// Inside `Frame.begin_shadow`. Opaque and milky (`scatter` from 2.5) matter casts; clear liquids do not.
 pub fn Liquid.cast(l: Liquid, mut c: rhi.Cmd) {
-    if !l.matter.opaque && l.matter.scatter < 2.5 { return }
+    if !l.can || !l.matter.opaque && l.matter.scatter < 2.5 { return }
     c.pipeline(l.cast)
     c.group(1, l.cast_group)
     c.draw(18, l.live)
 }
 /// Inside `Frame.begin_opaque`.
-pub fn Liquid.draw(l: Liquid, mut c: rhi.Cmd) { if l.matter.opaque { l.paint(mut c) } }
+pub fn Liquid.draw(l: Liquid, mut c: rhi.Cmd) { if l.can && l.matter.opaque { l.paint(mut c) } }
 /// Inside `Frame.begin_late`.
 pub fn Liquid.draw_late(l: Liquid, mut c: rhi.Cmd) {
-    if l.matter.opaque { return }
+    if !l.can || l.matter.opaque { return }
     l.paint(mut c)
     if l.matter.foam > 0.0 {
         c.pipeline(l.spray_draw)

@@ -151,7 +151,9 @@ pub struct View {
     quarter: u32
     job: rhi.Buffer
     job_layout: rhi.Layout
-    job_group: rhi.Group
+    /// One, or where a shader paints only one layer at a time one for each.
+    job_groups: Vec<rhi.Group>
+    whole: bool
     ground_group: rhi.Group
     relief_pipe: rhi.Pipeline
     sun_pipe: rhi.Pipeline
@@ -219,9 +221,10 @@ fn View.build(f: gfx.Frame, m: Map, d: ViewDesc, fine: bool) -> View needs { rhi
     let group = rhi.group(layout, binds)
     let cast = rhi.shader("${gfx.SHADOW_PRELUDE}${GROUND_WGSL}${CAST_WGSL}")
     let (verts, idx) = grid_mesh()
+    let whole = rhi.caps().compute
     let job = rhi.buffer(1024, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
     let job_layout = rhi.layout([rhi.Slot.uniform_dynamic(0, rhi.COMPUTE), rhi.Slot.image_write(1, rhi.COMPUTE, .D2Array, rhi.Format.RGBA16F), rhi.Slot.image_write(2, rhi.COMPUTE, .D2, rhi.Format.RGBA8)])
-    let relief = rhi.shader("${GROUND_WGSL}${RELIEF_WGSL}")
+    let relief = rhi.shader("${GROUND_WGSL}${relief_wgsl(whole)}")
     let bake_layout = rhi.layout([rhi.Slot.image_write(0, rhi.COMPUTE, .D2Array, rhi.Format.RGBA8), rhi.Slot.image_write(1, rhi.COMPUTE, .D2Array, rhi.Format.RGBA8)])
     let one = rhi.ViewDesc { dim: .D2Array, mips: 1 }
     let halves: Vec<Half> = []
@@ -240,7 +243,8 @@ fn View.build(f: gfx.Frame, m: Map, d: ViewDesc, fine: bool) -> View needs { rhi
         tiles: rhi.buffer(MAX_TILES * 16, rhi.BUF_VERTEX | rhi.BUF_COPY_DST)
         quarter: (idx.len() / 4).to_u32()
         job, job_layout
-        job_group: rhi.group(job_layout, [rhi.Bind.range(0, job, 0, 16), rhi.Bind.view(1, rhi.view(slopes, one)), rhi.Bind.view(2, rhi.view(sun, rhi.ViewDesc { dim: .D2, mips: 1 }))])
+        job_groups: [rhi.group(job_layout, [rhi.Bind.range(0, job, 0, 16), rhi.Bind.view(1, rhi.view(slopes, if whole { one } else { rhi.ViewDesc { layer: k, layers: 1, ..one } })), rhi.Bind.view(2, rhi.view(sun, rhi.ViewDesc { dim: .D2, mips: 1 }))]) for k in 0..if whole { 1 } else { layers }]
+        whole
         ground_group: cast_group
         relief_pipe: rhi.compute(relief, "relief", [job_layout, cast_layout])
         sun_pipe: rhi.compute(relief, "far_shadow", [job_layout, cast_layout])
@@ -504,14 +508,15 @@ pub fn View.compute(mut v: View, mut c: rhi.Cmd, timer: u32) needs { rhi.Host } 
         jobs[1] = z0.to_u32()
         c.pipeline(v.relief_pipe)
         c.group(1, v.ground_group)
-        c.group_at(0, v.job_group, 0)
-        c.dispatch((x1 - x0 + 7).to_u32() / 8, (z1 - z0 + 7).to_u32() / 8, 1)
+        c.group_at(0, v.job_groups[0], 0)
+        let (x, z) = if v.whole { (x0, z0) } else { (0i32, 0i32) }
+        c.dispatch((x1 - x + 7).to_u32() / 8, (z1 - z + 7).to_u32() / 8, 1)
     }
     if v.near.stale {
         jobs[66] = 1
         c.pipeline(v.relief_pipe)
         c.group(1, v.ground_group)
-        c.group_at(0, v.job_group, 256)
+        c.group_at(0, v.job_groups[v.job_groups.len() - 1], 256)
         c.dispatch((v.n + 7) / 8, (v.n + 7) / 8, 1)
     }
     let whole = edited || !v.baked
@@ -524,8 +529,8 @@ pub fn View.compute(mut v: View, mut c: rhi.Cmd, timer: u32) needs { rhi.Host } 
         jobs[129] = row
         c.pipeline(v.sun_pipe)
         c.group(1, v.ground_group)
-        c.group_at(0, v.job_group, 512)
-        if rows > 0 { c.dispatch((v.n + 7) / 8, rows, 1) }
+        c.group_at(0, v.job_groups[0], 512)
+        if rows > 0 { c.dispatch((v.n + 7) / 8, if v.whole { rows } else { row / 8 + rows }, 1) }
         v.band = if whole { BANDS } else { v.band + 1 }
         if whole { v.dark = false }
     }

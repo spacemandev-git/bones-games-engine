@@ -14,6 +14,13 @@ fn Gen.function(mut g: Gen, i: u64) fails { Refused } {
     let params: Vec<str> = []
     for k in 0..g.p.funcs[i].params.len() {
         let (n, t) = (g.p.funcs[i].params[k].name.clone(), g.p.funcs[i].params[k].ty.clone())
+        // A pointer to a variable of the caller: GLSL hands the variable in and takes it out again.
+        if pointed(t) is .Some(to) {
+            let ty = g.real(to, line)?
+            params.push("inout ${g.named(ty, line)?} w_$n")
+            known.push(Known { name: n.clone(), ty, code: "w_$n", loose: true })
+            continue
+        }
         if t.starts_with("ptr<") || t.starts_with("texture") || t.starts_with("sampler") { fail refuse(line, "`$t` cannot be handed to a function here") }
         let ty = g.real(t, line)?
         let own = if g.p.funcs[i].stage == "compute" && g.p.funcs[i].params[k].builtin == "global_invocation_id" { "p_id" } else { "w_$n" }
@@ -26,6 +33,11 @@ fn Gen.function(mut g: Gen, i: u64) fails { Refused } {
     g.gives = was
     g.deep -= 1
     g.funcs.push("$head f_$name(${std.text.join(params, ", ")}) $body\n")
+}
+/// What a `ptr<function, T>` leads to.
+fn pointed(t: str) -> Option<str> {
+    if !t.starts_with("ptr<function,") || !t.ends_with(">") { return .None }
+    .Some(t[13..t.len() - 1].trim().clone())
 }
 fn Gen.block(mut g: Gen, i: u32) -> str fails { Refused } {
     g.scopes.push([])
@@ -268,7 +280,37 @@ fn Gen.given(mut g: Gen, f: Field, vertex: bool, mut ins: str) -> str fails { Re
     ins.push("${if f.flat || whole { "flat " } else if f.centroid { "centroid " } else { "" }}in ${plain_name(ty)} v_${f.location};\n")
     "v_${f.location}"
 }
+/// The comparison a shadow map is read with, worked out from the depths themselves: four, weighed as a linear sampler does.
+const LESS: str = """
+float h_less(highp sampler2DArray t, vec4 p, vec2 a, vec2 b) { ivec2 n = textureSize(t, 0).xy; vec2 q = p.xy * vec2(n) - 0.5; vec2 f = fract(q); ivec2 i = ivec2(floor(q)); int l = int(p.z + 0.5); ivec2 lo = clamp(i, ivec2(0), n - 1); ivec2 hi = clamp(i + 1, ivec2(0), n - 1);
+  vec4 z = vec4(texelFetch(t, ivec3(lo, l), 0).r, texelFetch(t, ivec3(hi.x, lo.y, l), 0).r, texelFetch(t, ivec3(lo.x, hi.y, l), 0).r, texelFetch(t, ivec3(hi, l), 0).r); vec4 s = step(vec4(p.w), z); return mix(mix(s.x, s.y, f.x), mix(s.z, s.w, f.x), f.y); }
+"""
+/// The textures a stage may see in WebGL2, and nearly every device has no more.
+const SEEN: u64 = 16
+/// A texture that is read with a comparison and also without counts twice. Where that is one too many, `h_less` compares instead of the sampler.
+fn Gen.spare(mut g: Gen) {
+    let n = g.pairs.len() + [1u32 for l in g.lines if l.starts_with("data ")].len()
+    // One read by texel goes along with a sampler that compares nothing, and costs no place.
+    for p in g.pairs { if p.1.is_empty() && [1u32 for q in g.pairs if q.0 == p.0 && !q.1.is_empty() && !g.compares(q.1)].len() > 0 { n -= 1 } }
+    let kept: Vec<(str, str)> = []
+    for p in g.pairs {
+        let twice = n > SEEN && g.compares(p.1) && [1u32 for q in g.pairs if q.0 == p.0 && !g.compares(q.1)].len() > 0
+        if twice { if g.global(p.0) is .Some(t) { twice = g.p.globals[t].ty == "texture_depth_2d_array" } }
+        if !twice {
+            kept.push((p.0.clone(), p.1.clone()))
+            continue
+        }
+        let by = [q.1.clone() for q in g.pairs if q.0 == p.0 && !g.compares(q.1)]
+        g.funcs = g.funcs.replace("textureGrad(t_${p.0}_${p.1}, ", "h_less(t_${p.0}_${by[0]}, ")
+        if g.fresh("h_less") { g.defs.push(LESS) }
+        if g.global(p.1) is .Some(s) { g.lines.push("less ${g.p.globals[s].group} ${g.p.globals[s].binding}") }
+        n -= 1
+    }
+    g.pairs = kept
+}
+fn Gen.compares(g: Gen, sampler: str) -> bool { if g.global(sampler) is .Some(s) { g.p.globals[s].ty == "sampler_comparison" } else { false } }
 fn Gen.maps(mut g: Gen) -> str {
+    g.spare()
     let maps = ""
     for p in g.pairs {
         // A texture read by texel shares the place of the same texture read through a sampler: it asks the sampler nothing.
