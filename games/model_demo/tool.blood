@@ -2,7 +2,7 @@ namespace model_demo
 
 const USAGE: str = """
 model_demo                                      the gallery
-model_demo look FILE [OUT.png] [name=value …]   turntable picture and report
+model_demo look FILE [OUT.png] [name=value …]   turntable picture and report, with the cost of every part
 model_demo view FILE OUT.png "35 20" [zoom]     one picture
 model_demo sheet OUT.png FILE FILE …          one row of five views for each recipe
 model_demo check FILE FILE …                   the reports alone
@@ -10,7 +10,8 @@ model_demo time FILE FILE …                    build and bake times, triangles
 model_demo compare FILE REFERENCE.png [view]    differences with a picture, in words
 model_demo obj FILE OUT.obj [name=value …]      Wavefront export
 model_demo atlas FILE OUT.png [side]            unwraps the model into one texture; writes it and OUT_model.png
-model_demo lods FILE OUT.png                    the model whole, then at 40, 15 and 5 percent of its triangles
+model_demo lods FILE OUT.png [name=value …]     the model whole, then at 40, 15 and 5 percent of its triangles, and the cost of every part
+look, check and lods also take the shares of the levels: --lods=0.32,0.1
 model_demo print FILE                           the recipe, tidied
 model_demo guide [topic]                        how to write recipes
 """
@@ -25,6 +26,33 @@ fn read(path: str) -> Vec<u8> needs { std.sys.Fs } { std.sys.Fs.read(path) ?? []
 fn say(t: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(std.bytes.of_str("${t}\n")) ?? () }
 fn save(path: str, b: Vec<u8>) needs { std.sys.Fs, std.sys.Stdio } { std.sys.Fs.write(path, b) catch { std.sys.IoError { .. } => say("cannot write ${path}") } }
 
+/// The words of a command without `--lods=0.32,0.1`, and the shares of triangles that it asks for, or the usual ones. None when it holds no list of shares.
+fn shares(a: [str]) -> Option<(Vec<str>, Vec<f32>)> {
+    let rest: Vec<str> = []
+    let v: Vec<f32> = [0.4, 0.15, 0.05]
+    for w in a {
+        if !w.starts_with("--lods=") {
+            rest.push(w.clone())
+            continue
+        }
+        v = []
+        let list = w.replace("--lods=", "")
+        for q in list.split(",") {
+            let x = (std.num.parse_f64(q.trim()) ?? -1.0).to_f32()
+            if !(x > 0.0 && x <= 1.0) || v.len() == 7 { return .None }
+            // The whole model comes first anyway.
+            if x < 1.0 { v.push(x) }
+        }
+    }
+    .Some((move rest, move v))
+}
+/// The model whole and at each share, and what its parts cost there.
+fn levels_of(m: geo.Model, at: [f32]) -> (Vec<geo.Model>, str) {
+    let all: Vec<geo.Model> = [m.clone()]
+    for l in model.lods(m, at) { all.push(l.clone()) }
+    let t = model.cost(all, at)
+    (move all, t)
+}
 /// Many models in one picture, a row each.
 fn sheet(out: str, files: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
     let c: u64 = 360
@@ -47,7 +75,12 @@ fn sheet(out: str, files: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.ta
     0
 }
 /// Runs one command; the exit status says whether it worked.
-fn tool(a: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+fn tool(given: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
+    let .Some((a, at)) = shares(given) else {
+        say("--lods wants up to seven shares of the triangles between 0 and 1, such as --lods=0.4,0.15,0.05")
+        return 1
+    }
+    if a.len() == 0 { a.push("") }
     if a[0] == "guide" {
         say(model.guide(if a.len() > 1 { a[1] } else { "" }))
         return 0
@@ -77,13 +110,14 @@ fn tool(a: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
     if a[0] == "check" {
         let bad: u8 = 0
         for f in a[1..a.len()] {
-            let t = model.check(model.build_text(std.text.from_utf8(read(f)) ?? "", "") catch { model.Bad { text } => {
+            let k = model.build_text(std.text.from_utf8(read(f)) ?? "", "") catch { model.Bad { text } => {
                 say("== ${f}\n${text}")
                 bad = 1
                 continue
-            } })
+            } }
+            let t = model.check(k)
             if t.contains("\n!") { bad = 1 }
-            say("== ${f}\n${t}")
+            say("== ${f}\n${t}\n${levels_of(k.finish(model.Bake {}), at).1}")
         }
         return bad
     }
@@ -113,6 +147,7 @@ fn tool(a: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
     let t2 = std.perf.now_ns()
     if a[0] == "look" {
         say(model.check(k))
+        say(levels_of(m, at).1)
         let t3 = std.perf.now_ns()
         let pic = model.turntable(m, 420)
         let out = if names.len() > 0 { names[0].clone() } else { "build/look.png" }
@@ -145,14 +180,15 @@ fn tool(a: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
         return 0
     }
     if a[0] == "lods" && names.len() > 0 {
-        let row = geo.Image { w: 2000, h: 500, pixels: Vec.filled(2000 * 500 * 4, 0u8) }
         let t3 = std.perf.now_ns()
-        let few = model.lods(m, [1.0, 0.4, 0.15, 0.05])
-        say("reduced in ${(std.perf.now_ns() - t3) / 1000000} ms")
-        for j in 0..4u64 {
-            say("${triangles(few[j])} triangles")
-            let r = model.Scene.new(few[j], "", 0.0).render(model.View { yaw: 35.0, pitch: 18.0 }, 500, 500)
-            for y in 0..500u64 { for x in 0..2000u64 { row.pixels[(y * 2000 + j * 500) * 4 + x] = r.pixels[y * 2000 + x] } }
+        let (few, cost) = levels_of(m, at)
+        say("reduced in ${(std.perf.now_ns() - t3) / 1000000} ms\n${cost}")
+        let c: u64 = 500
+        let wide = c * few.len()
+        let row = geo.Image { w: wide.to_u32(), h: c.to_u32(), pixels: Vec.filled(wide * c * 4, 0u8) }
+        for j in 0..few.len() {
+            let r = model.Scene.new(few[j], "", 0.0).render(model.View { yaw: 35.0, pitch: 18.0 }, c.to_u32(), c.to_u32())
+            for y in 0..c { for x in 0..c * 4 { row.pixels[(y * wide + j * c) * 4 + x] = r.pixels[y * c * 4 + x] } }
         }
         save(names[0], model.png(row))
         return 0

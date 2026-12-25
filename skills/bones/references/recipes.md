@@ -41,7 +41,7 @@ seat: cylinder 0.2 0.04 at=(0,0.5,0) round=0.012 mat=oak
 ring i 3 r=0.13
   leg: cylinder 0.018 from=(0,0,0) to=(-0.03,0.49,0) mat=walnut
 ```
-`look` also checks: `sound: closed, facing out, nothing floating`. Metres and degrees, +Y up, front is -Z. Read `guide example` before the first model. Work in this order:
+`look` also checks: `sound: closed, facing out, nothing floating`, and lists the triangles of every part in every level of detail and the bytes of its textures. Rims, rings and inlays that break in a coarse level get the mark `keep` on their line. Metres and degrees, +Y up, front is -Z. Read `guide example` before the first model. Work in this order:
 big shapes and proportions, silhouette from every side, second shapes, edges and materials, small detail. Look after each. 31 finished recipes are in `games/model_demo/assets`.
 
 The entries of a `loft` are `(place along axis, width, height, lift, square)`, not points in space; `pipe` follows points. A mistake is answered with its line and a way out. Look at the picture after every new part.
