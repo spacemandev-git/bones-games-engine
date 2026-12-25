@@ -1,5 +1,5 @@
 // Finds Chromium and starts it without a window and with WebGPU, for every tool that needs a browser.
-import { readdirSync, existsSync } from 'node:fs'; import { join } from 'node:path'; import { homedir } from 'node:os'
+import { readdirSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'; import { join } from 'node:path'; import { homedir, tmpdir } from 'node:os'
 import { chromium } from 'playwright-core'
 const mac = process.platform === 'darwin', win = process.platform === 'win32', cache = process.env.PLAYWRIGHT_BROWSERS_PATH || join(homedir(), mac ? 'Library/Caches/ms-playwright' : '.cache/ms-playwright')
 const places = ['chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing', 'chrome-mac/Chromium.app/Contents/MacOS/Chromium', 'chrome-linux/chrome', 'chrome-linux64/chrome', 'chrome-linux-arm64/chrome']
@@ -13,6 +13,12 @@ const nvidia = mac || process.env.VK_DRIVER_FILES ? undefined : ['/etc/vulkan/ic
 export const ISOLATED = { 'cross-origin-opener-policy': 'same-origin', 'cross-origin-embedder-policy': 'require-corp' }
 /** Where an installed browser lies: `chrome`, `edge`, or a path as it is. */
 export const find = name => { const at = { chrome: ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/opt/google/chrome/chrome', ...[process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.LOCALAPPDATA].filter(Boolean).map(d => join(d, 'Google/Chrome/Application/chrome.exe'))], edge: ['/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge', '/usr/bin/microsoft-edge', edge].filter(Boolean) }[name] ?? [name], f = at.find(existsSync); if (!f) { console.error(`no browser ${name} here; looked at ${at.join(', ')}`); process.exit(1) } return f }
+/** A folder for a browser's profile. In a profile that is new to them, Chrome and Edge on Windows try the user's account with an empty password, to learn whether it has one,
+ *  and ten such failures in ten minutes lock the account. They do not where `Local State` says that this was done since the password last changed. Every tool takes its profiles from here. */
+const calm = dir => { if (win && !existsSync(join(dir, 'Local State'))) { mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'Local State'), JSON.stringify({ password_manager: { os_password_blank: false, os_password_last_changed: String((Date.now() + 11644473600000) * 1000) } })) } return dir }  // microseconds since 1601
+/** A new one in TEMP, gone when this program ends. */
+export const profile = () => { const dir = mkdtempSync(join(tmpdir(), 'bones-browser-')); process.on('exit', () => { try { rmSync(dir, { recursive: true, force: true, maxRetries: 5 }) } catch { /* the browser still holds it */ } }); return calm(dir) }
 /** `more` goes to Chromium as it is, `headed` opens a window. With `old` a browser for pages that use WebGL2 instead of WebGPU: through Vulkan, Chromium without a window loses WebGL after half a second.
  *  `home` is a folder in which the browser and the graphics driver keep what they stored, for a second visit; then a context comes back. */
 export async function launch(old = false, more = [], headed = false, home = '') {
@@ -20,7 +26,8 @@ export async function launch(old = false, more = [], headed = false, home = '') 
   const exe = process.env.CHROME || (existsSync(cache) ? readdirSync(cache) : []).filter(d => /^chromium-\d+$/.test(d)).sort().reverse().flatMap(d => places.map(p => join(cache, d, p))).find(existsSync) || edge
   if (!exe) { console.error(`no Chromium in ${cache}. Do: npx playwright-core install chromium, or set CHROME to a browser with WebGPU`); process.exit(1) }
   const how = { executablePath: exe, headless: !headed, ...((nvidia || home) && { env: { ...process.env, ...(nvidia && { VK_DRIVER_FILES: nvidia }), ...(home && { __GL_SHADER_DISK_CACHE_PATH: home, MESA_SHADER_CACHE_DIR: home }) } }), args: [...more, ...(old ? [...hidden, '--ignore-gpu-blocklist', '--enable-gpu', ...(mac || win ? [] : ['--use-angle=gl-egl']), ...uncapped] : [...hidden, '--enable-unsafe-webgpu', '--enable-gpu', ...system, ...uncapped])] }
-  return home ? chromium.launchPersistentContext(join(home, 'profile'), { ...how, viewport: { width: 1280, height: 800 } }) : chromium.launch(how)
+  if (home) return chromium.launchPersistentContext(calm(join(home, 'profile')), { ...how, viewport: { width: 1280, height: 800 } })
+  return win ? (await chromium.launchPersistentContext(profile(), how)).browser() : chromium.launch(how)  // launch() makes a profile of its own and takes no other
 }
 /** Takes a picture of the page. Headless Chromium on Linux leaves the WebGPU canvas black, so there the finished frame is read back and laid over it.
  *  False when that frame is one flat colour. */
