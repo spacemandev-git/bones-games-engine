@@ -223,6 +223,13 @@ pub struct Kit {
     /// The game draws one view only, by `open_scene`.
     lone: bool = false
     warned: bool = false
+    /// Where the solid things of the batch and effects ended in this view's commands; where the opaque pass can be gone back to, see `gfx.Frame.seam`; and where the late one
+    /// stood before anything but clouds was drawn in it.
+    solid_to: u64 = 0
+    seam: Option<u64> = Option.None
+    bare: u64 = 0
+    /// How high the solid things reach that were drawn since `solids`, and how far: land and cells know it. Without it nobody does.
+    tall: Option<(f32, f32)> = Option.None
     /// Recording time of the last frame, nanoseconds.
     pub cpu_ns: u64 = 0
     began: u64 = 0
@@ -794,21 +801,42 @@ pub fn Kit.solids(mut k: Kit, mut c: rhi.Cmd) needs { rhi.Host } {
     k.frame.begin_opaque(mut c)
     k.batch.draw(mut c)
     k.fx.draw(mut c)
+    k.solid_to = c.words.len()
+    k.tall = .None
 }
 /// Draws the sky and starts the late pass. Your own water follows, then `close_scene`.
 pub fn Kit.clear_things(mut k: Kit, mut c: rhi.Cmd) {
+    if c.words.len() != k.solid_to && k.tall.is_none() { k.tall = .Some((1.0e9, 0.0)) }
     for s in k.air { s.draw(mut c) }
+    k.seam = k.frame.seam(c)
     c.end()
     k.frame.begin_late(mut c)
     for s in k.air { s.draw_late(mut c) }
+    k.bare = c.words.len()
+}
+/// Whether nothing in this view needs the finished scene, so that all that is left can be drawn over the solid things in their own pass: no water, glass or marks, no
+/// heat and no drops, no cloud before anything, and nothing of the game's own in the late pass, for that may read whatever it likes.
+fn Kit.whole(k: Kit, c: rhi.Cmd) -> bool needs { rhi.Host } {
+    if k.seam.is_none() || !k.frame.rejoins() || c.words.len() != k.bare || k.pools.shows(c) || k.batch.looks_through(c) || !k.fx.within(k.frame) { return false }
+    if k.air.is_empty() { return true }
+    let eye = k.frame.camera.eye
+    let (top, far) = k.batch.reach(eye, k.air[0].clouds_from())
+    let (more, wide) = k.tall ?? (top, far)
+    !k.air[0].hides(eye, std.f32.max(top, more), std.f32.max(far, wide))
 }
 /// Glass, particles, the picture's finish, the interface; then the frame ends.
 pub fn Kit.close_scene(mut k: Kit, mut c: rhi.Cmd) needs { rhi.Host, plat.Plat } {
-    k.pools.draw_late(mut c)
+    let one = k.whole(c)
+    if one && k.seam is .Some(at) {
+        k.frame.rejoin(mut c, at)
+        for s in k.air { s.draw_bolt(mut c) }
+    } else { k.pools.draw_late(mut c) }
+    k.seam = .None
     k.batch.draw_late(mut c)
     k.fx.draw_late(mut c)
     if k.air_now.is_some() { for s in k.air { s.draw_rain(mut c) } }
     c.end()
+    if one { k.frame.skip_late(mut c) }
     k.frame.finish(mut c)
     let last = k.opened >= k.due.len()
     if !last { let _ = c.submit() }
