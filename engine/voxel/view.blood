@@ -20,7 +20,7 @@ namespace voxel
 @derive(Copy) pub struct Stats { pub faces: u32 = 0, pub chunks: u32 = 0, pub calls: u32 = 0, pub bytes: u64 = 0, pub waiting: u32 = 0 }
 
 /// Where the faces of one chunk lie in the common buffer.
-@derive(Copy) struct Strip { rev: u32 = 0, at: u32 = 0, room: u32 = 0, from: [u32; 15] = [0; 15], centre: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, live: bool = false }
+@derive(Copy) struct Strip { rev: u32 = 0, at: u32 = 0, room: u32 = 0, from: [u32; 16] = [0; 16], centre: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, live: bool = false }
 /// A part of a loose piece, 32 cells a side.
 @derive(Copy) struct Patch { strip: Strip, off: math.Vec3 }
 struct Mover { live: bool = false, patches: Vec<Patch> = [], at: [i32; 3] = [0, 0, 0], now: math.Mat4 = math.Mat4.IDENTITY, was: math.Mat4 = math.Mat4.IDENTITY, known: bool = false, shown: bool = false, radius: f32 = 0.0 }
@@ -43,6 +43,9 @@ pub struct View {
     holed: rhi.Pipeline
     moving: rhi.Pipeline
     late: rhi.Pipeline
+    /// What is clear and does not bend: how it colours what is behind it, and its own light.
+    tint: rhi.Pipeline
+    shine: rhi.Pipeline
     ocean: rhi.Pipeline
     dark: rhi.Pipeline
     dark_holed: rhi.Pipeline
@@ -97,6 +100,8 @@ pub fn View.new(f: gfx.Frame, m: Map, d: ViewDesc) -> View needs { rhi.Host } {
         holed: draws(f, own, s, "holed", rhi.Cull.None, true)
         moving: draws(f, own, s, "holed", rhi.Cull.None, true)
         late: draws(f, own, s, "clear_fs", rhi.Cull.None, false)
+        tint: veils(f, own, s, "tint_fs", .Multiply)
+        shine: veils(f, own, s, "shine_fs", .Additive)
         ocean: rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, vs_entry: "far_sea", fs_entry: "ocean", layouts: [f.layout, own], cull: .None, depth_format: gfx.DEPTH, depth_write: false, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }] })
         dark: rhi.pipeline(rhi.PipelineDesc { vs: k, layouts: [f.cast_layout, dim], cull: .Back, depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0 })
         dark_holed: rhi.pipeline(rhi.PipelineDesc { vs: k, fs: k, vs_entry: "vs_holed", fs_entry: "fs_holed", layouts: [f.cast_layout, dim], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0 })
@@ -113,6 +118,9 @@ pub fn View.new(f: gfx.Frame, m: Map, d: ViewDesc) -> View needs { rhi.Host } {
 fn volume(r: [i32; 3], format: rhi.Format) -> rhi.Texture needs { rhi.Host } { rhi.texture(rhi.TextureDesc { w: (r[0] * 32).to_u32(), h: (r[1] * 32).to_u32(), layers: (r[2] * 32).to_u32(), d3: true, format, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST }) }
 fn draws(f: gfx.Frame, own: rhi.Layout, s: rhi.Shader, entry: str, cull: rhi.Cull, write: bool) -> rhi.Pipeline needs { rhi.Host } {
     rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, fs_entry: entry.clone(), layouts: [f.layout, own], cull, depth_format: gfx.DEPTH, depth_write: write, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }] })
+}
+fn veils(f: gfx.Frame, own: rhi.Layout, s: rhi.Shader, entry: str, blend: rhi.Blend) -> rhi.Pipeline needs { rhi.Host } {
+    rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, fs_entry: entry.clone(), layouts: [f.layout, own], cull: .Back, depth_format: gfx.DEPTH, depth_write: false, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend }] })
 }
 /// Gives back all memory on the graphics card.
 pub fn View.free(move v: View) needs { rhi.Host } {
@@ -199,7 +207,7 @@ fn View.give(mut v: View, at: u32, n: u32) {
 }
 /// Puts faces in place of those a strip had.
 fn View.lay(mut v: View, mut s: Strip, k: Skin) needs { rhi.Host } {
-    let n = k.from[14]
+    let n = k.from[15]
     s.from = k.from
     if n > s.room || n + 256 < s.room / 2 {
         v.give(s.at, s.room)
@@ -434,8 +442,8 @@ pub fn View.upload(mut v: View) needs { rhi.Host } {
     }
     v.stats.faces = 0
     v.stats.chunks = 0
-    for s in v.strips { if s.live && s.from[14] > 0 {
-        v.stats.faces += s.from[14]
+    for s in v.strips { if s.live && s.from[15] > 0 {
+        v.stats.faces += s.from[15]
         v.stats.chunks += 1
     } }
     v.stats.bytes = v.cap * 4 + v.lot_cap * 4 + (r[0] * r[1] * r[2]).to_u64() * 163840 + 256 * 48 + v.blocks * 3 * 341 * 8
@@ -449,7 +457,7 @@ fn View.seen(v: View, c: rhi.Cmd) -> Vec<u64> {
     let radius = 27.8 * v.cell
     let out: Vec<u64> = []
     match gfx.view_of(c) {
-        .Some(w) => for i in 0..v.strips.len() { if v.strips[i].live && v.strips[i].from[14] > 0 && w.sees(v.strips[i].centre, radius) { out.push(i) } }
+        .Some(w) => for i in 0..v.strips.len() { if v.strips[i].live && v.strips[i].from[15] > 0 && w.sees(v.strips[i].centre, radius) { out.push(i) } }
         .None => for i in 0..v.strips.len() { if v.strips[i].live { out.push(i) } }
     }
     out
@@ -527,7 +535,7 @@ pub fn View.reach(v: View, eye: math.Vec3) -> (f32, f32) {
     let radius = 27.8 * v.cell
     let (top, far) = (-1.0e9f32, 0.0f32)
     // Half a chunk is 16 cells.
-    for s in v.strips { if s.live && s.from[14] > 0 {
+    for s in v.strips { if s.live && s.from[15] > 0 {
         top = std.f32.max(top, s.centre.y + 16.0 * v.cell)
         far = std.f32.max(far, s.centre.distance(eye) + radius)
     } }
@@ -542,22 +550,45 @@ pub fn View.reach(v: View, eye: math.Vec3) -> (f32, f32) {
 /// Inside `Frame.begin_late`: water, glass and ice, far ones first. Records nothing when there is none in view.
 pub fn View.draw_late(v: View, mut c: rhi.Cmd) {
     if v.group.id == 0 { return }
-    let seen = [i for i in v.seen(c) if v.strips[i].from[14] > v.strips[i].from[13]]
-    if gfx.view_of(c) is .Some(w) { seen.sort_by { a, b =>
-        let (p, q) = (v.strips[a].centre.distance(w.eye), v.strips[b].centre.distance(w.eye))
-        if p > q { .Less } else if p < q { .Greater } else if a < b { .Less } else { .Greater }
-    } }
-    let clear = (v.movers.any { m => m.live && m.shown && m.patches.any { q => q.strip.from[14] > q.strip.from[13] } })
-    if seen.is_empty() && v.sea[3] <= 0.0 && !clear { return }
     if v.sea[3] > 0.0 {
         c.pipeline(v.ocean)
         c.group(1, v.group)
         c.draw(6, 1)
     }
-    c.pipeline(v.late)
-    c.group(1, v.group)
-    for i in seen { put(mut c, v.strips[i], MOVERS + i, 13, 14) }
-    v.pieces(mut c, 13, 14)
+    v.veil(mut c)
+}
+/// Whether `draw_late` would draw water, which shows a picture of the scene through itself, with the view of the pass that `c` records. Without it all that `draw_late`
+/// records may as well come at the end of the opaque pass, over the solid things: glass there only colours what it finds.
+pub fn View.looks_through(v: View, c: rhi.Cmd) -> bool {
+    if v.group.id == 0 { return false }
+    v.sea[3] > 0.0 || (v.seen(c).any { i => v.strips[i].has(14) }) || (v.movers.any { m => m.live && m.shown && m.patches.any { q => q.strip.has(14) } })
+}
+fn Strip.has(s: Strip, run: u64) -> bool { s.from[run + 1] > s.from[run] }
+fn View.veil(v: View, mut c: rhi.Cmd) {
+    let seen = [i for i in v.seen(c) if v.strips[i].from[15] > v.strips[i].from[13]]
+    if gfx.view_of(c) is .Some(w) { seen.sort_by { a, b =>
+        let (p, q) = (v.strips[a].centre.distance(w.eye), v.strips[b].centre.distance(w.eye))
+        if p > q { .Less } else if p < q { .Greater } else if a < b { .Less } else { .Greater }
+    } }
+    let last = 0u32
+    for i in seen { for k in 0..3u64 {
+        let run: u64 = if k == 0 { 14 } else { 13 }
+        if !v.strips[i].has(run) { continue }
+        let p = [v.late, v.tint, v.shine][k]
+        if p.id != last {
+            c.pipeline(p)
+            c.group(1, v.group)
+            last = p.id
+        }
+        put(mut c, v.strips[i], MOVERS + i, run, run + 1)
+    } }
+    if !(v.movers.any { m => m.live && m.shown && m.patches.any { q => q.strip.from[15] > q.strip.from[13] } }) { return }
+    for k in 0..3u64 {
+        c.pipeline([v.late, v.tint, v.shine][k])
+        c.group(1, v.group)
+        let run: u64 = if k == 0 { 14 } else { 13 }
+        v.pieces(mut c, run, run + 1)
+    }
 }
 /// Microseconds on one thread for the faces and the light of a chunk at the surface, and for a search for loose cells after a dig, and the dig.
 pub fn Map.measure(mut m: Map) -> (u64, u64, u64, u64) {
