@@ -37,3 +37,19 @@ People are kept without their pictures. Those are 8 of 12 MB and drawn from a fe
 - **A folder for programs outside a browser**: not started. `kept_get` and `kept_put` are there, `platform.c` answers "none wanted".
 - **Recipes that stand in a game's code, baked by the build**: not started. The build would have to run the start of the game in Node with a store that writes to a file; `kept` and the file rule of 50 Mbit/s are ready for it.
 - **Lands of 2048 samples a side**: 104 MB, over the limit of 32 MB for one result. They are built as before.
+
+## Measured
+SpaceTower, 25 Dec 2026, load 2 to 3, Chromium, 1280x720, game in a worker; `join/0.5.1` c9a39a81 against `r2/store` 43216786. Milliseconds to the first picture, median of 5 (least to most), base and store in turn, each visit pair in a profile of its own. The untouched starters gain by what they make themselves.
+
+| Second visit | without, several threads | with | without, one thread | with |
+| --- | --- | --- | --- | --- |
+| `start_flight` | 1560 (1497-1583) | 784 (761-804) | 2630 (2611-2671) | 953 (944-987) |
+| `start_third` | 903 (844-928) | 718 (687-731) | 1146 (1133-1186) | 700 (692-728) |
+| `start_world` | 810 (774-856) | 666 (653-752) | 1096 (1068-1148) | 644 (627-666) |
+| `show_players` | 755 (714-797) | 712 (678-746) | 763 (738-812) | 713 (698-748) |
+| `starter` | 577 (549-671) | 634 (613-672) | 703 (661-714) | 773 (762-794) |
+| `starter`, all there | 985 (904-994) | 885 (864-906) | 1254 (1222-1282) | 1023 (996-1038) |
+
+- **First visits**: between 28 ms sooner and 38 ms later, within or near the spread; `starter` with several threads once 113 ms sooner, which is chance.
+- **`starter` shows its first picture later and is whole sooner.** Its start is over 160 ms sooner, and then two things race: the pipelines of the first picture, and `Stage.grow`, which begins at the third frame whether a picture was shown or not (`if a.frame > 2` in `stage.blood`) and takes 260 ms. Two runs on the page: 534 ms when the pipelines won, 1032 when the trees did. To grow only after a picture was shown would end it.
+- **Bytes**: `game.wasm` grows by 1.4 % in `start_third` (109 KB, 31 KB compressed), 0.4 % in `start_flight` (13 KB, 3 KB), 1.7 % in `starter` (91 KB, 25 KB), 1.4 % in `show_players` (101 KB, 29 KB).
