@@ -63,7 +63,7 @@ const cases = {
     const on = await until(() => H.bones_plat_frame_ms() > n[4][1]); return on && n.every(([t, f, now], i) => f <= now && Math.abs(t - f) < 500 && (!i || f >= n[i - 1][1])) || n }),
   // The clock is made up: `turn` is one beat of the screen, and each frame writes down the time of its picture.
   'pictures of a game that aims for 60 stand for whole beats, on every screen and however uneven its beat': async g => g.evaluate(async () => {
-    const real = requestAnimationFrame, bad = [], at = []; let next = [], t = 0; await until(() => !bones.busy()); window.requestAnimationFrame = f => { next.push(f); return 0 }; await tick(200); window.frame = () => { at.push(H.bones_plat_frame_ms()) }
+    const real = requestAnimationFrame, bad = [], at = []; let next = [], t = 0; await until(() => !bones.busy()); window.requestAnimationFrame = f => { next.push(f); return 0 }; await until(() => next.length); await tick(200); window.frame = () => { at.push(H.bones_plat_frame_ms()) } // the browser's last own frame may be late on a busy machine
     let seed = 7; const luck = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648, turn = off => { for (const f of next.splice(0)) f(t + off) }
     // So many beats of `hz`, each up to `noise` of one early or late, and a share of `miss` left out. The gaps between the frames, in beats.
     const play = (n, hz, aim, noise = 0, miss = 0) => { at.length = 0; for (let i = 0; i < n; i++) { t += 1000 / hz; H.bones_plat_pace(aim); if (luck() >= miss) turn((luck() - .5) * 2 * noise * 1000 / hz) } return at.slice(1).map((x, i) => (x - at[i]) * hz / 1000) }
