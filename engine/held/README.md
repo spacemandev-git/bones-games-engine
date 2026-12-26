@@ -18,6 +18,8 @@ if held.wheels() { … } else { app.log("level: $name: ${held.missing("cars")}")
 | `models` | `gltf`: glTF, FBX, OBJ, STL, PLY | 644 | a name that ends like one |
 | `images`, `sounds` | PNG, JPEG, WebP as decals and as prints on models; WAV, QOA, Ogg | 6, 80 | a name that ends like one |
 | `stuffs` | materials and decals from words, `mat` | 62 | `material`, `decal`, `worn`, `.mat` |
+| `making` | models made over several frames during play, `live`: without it they are made at once | | `.model(`, `.build(`, `.ask(`, a scene |
+| `dressing` | people of `cast` whose near model comes later: without it all at once | | `.actor(`, `.cast(`, `npc` |
 | `scenes` | no code: without it the kit compiles nothing for scenes, effects and pools when it starts | 0 | `.show(`, `open_scene`, `open_view`, `gfx`, `.frame` |
 | `styles` | art styles of models and drawings, `style` | 30 | `style.Choice`, `style.gather`, `art=` |
 | `serif` | `ui.SERIF`, the theme Parchment | 74 | `SERIF`, `Parchment`, `strong 3`, `font: 3` or a `font:` that is worked out |

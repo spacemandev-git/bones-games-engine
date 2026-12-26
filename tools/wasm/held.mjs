@@ -12,6 +12,8 @@ const here = dirname(fileURLToPath(import.meta.url)), root = join(here, '../..')
 export const PARTS = {
   houses: /\bbuildings?\b/, castles: /\b(castles?|palaces?|kinds_of_house)\b/i, ruined: /\bruined\b/, wrecks: /\bbreaks\b|\bwrecks?\b/i, wheels: /\bvehicles?\b/, people: /\bnpc\b/, painted: /\b(painted|courier|falconer|ferryman)\b|\bcast\.(names|described)\b/,
   stuffs: /\b(materials?|decals?|worn)\b|\.mat\b/, models: /\.(glb|gltf|fbx|obj|stl|ply)\b/i, images: /\.(png|jpe?g|webp|bmp|gif)\b/i, sounds: /\.(wav|qoa|ogg)\b/i, greens: /\bcover\b/,
+  // A game that is missed here still has its models and people, but all at once.
+  making: /\.(model|build|ask)\s*\(|\.scene\b|\bentity\b/, dressing: /\.(actor|cast)\s*\(|\bnpc\b/,
   // A model takes a style when the code hands it one, so the code names the package.
   styles: /\bstyle\.[a-z]*(Choice|Style|gather|pick)\b|\bart=/i,
   // Letters by their name, by a theme that has them, or by a number: a `font:` that is worked out may be either.
