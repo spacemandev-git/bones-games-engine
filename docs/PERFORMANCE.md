@@ -34,28 +34,27 @@ Several tables, for no machine has measured everything at once: each names its m
 
 ### Twelve games that nobody tuned
 The twelve games that `tools/bones new` makes for one machine, not touched, each built with both versions. 25 December 2026, a DGX Spark (Linux arm64, 20 cores, NVIDIA GB10), Chromium, 1280x720. The middle of three; 0.5.0 (5338247d) stands left of the arrow and
-0.6.0 right of it, as it was at 507f187d. A difference of a few hundredths of a millisecond may be chance. Everything in the other tables came later, so it is not in this one.
+0.6.0 right of it, the finished version (ae6b179b), quality held at High, standing still. A difference of a few hundredths of a millisecond may be chance.
 
-| Game | First picture, second visit, s | The thread that draws, ms a frame | The graphics card, ms a frame |
-| --- | --- | --- | --- |
-| starter | 0.91 → 0.80 | 0.96 → 0.82 | 2.80 → 2.44 |
-| start_first | 1.20 → 0.96 | **0.94 → 0.99** | 2.73 → 2.27 |
-| start_third | 1.31 → 1.17 | 1.61 → 1.59 | 3.74 → 3.32 |
-| start_side | 1.84 → 1.26 | 1.25 → 1.14 | 2.22 → 1.99 |
-| start_top | 1.06 → 0.96 | **1.11 → 1.12** | 2.64 → 2.54 |
-| start_boat | 1.92 → 1.77 | 1.64 → 1.47 | 3.66 → 3.66 |
-| start_flight | 1.91 → 1.80 | 1.31 → 1.19 | 2.75 → 2.75 |
-| start_race | 1.43 → 1.34 | 1.23 → 0.99 | 3.00 → 2.62 |
-| start_tiles | 0.44 → 0.37 | 0.55 → 0.48 | **0.04 → 0.05** |
-| start_blocks | **0.92 → 0.97** | **1.55 → 1.61** | 2.29 → 2.24 |
-| start_coop | 1.68 → 1.19 | 1.12 → 1.11 | 3.17 → 2.79 |
-| start_world | 1.17 → 1.05 | 3.66 → 3.46 | 3.38 → 3.19 |
+| Game | First picture, second visit, s | The thread that draws, ms a frame | The graphics card, ms a frame | Longest gap in the first 5 s of play, ms |
+| --- | --- | --- | --- | --- |
+| starter | 0.90 → 0.90 | 0.94 → 0.86 | 2.77 → 2.65 | 17 → 17 |
+| start_first | 1.20 → 0.85 | 0.97 → 0.93 | **2.43 → 2.46** | 100 → 17 |
+| start_third | 1.31 → 0.95 | 1.64 → 1.60 | **3.63 → 3.75** | 67 → 50 |
+| start_side | 1.84 → 1.22 | 1.22 → 1.11 | 2.07 → 2.01 | 100 → 50 |
+| start_top | 1.07 → 0.70 | **1.12 → 1.15** | 2.82 → 2.54 | 83 → 50 |
+| start_boat | 1.92 → 1.82 | 1.67 → 1.51 | 3.70 → 3.54 | 50 → 33 |
+| start_flight | 1.94 → 1.87 | 1.34 → 1.18 | **2.57 → 2.64** | 67 → 17 |
+| start_race | 1.44 → 1.37 | 1.25 → 0.99 | 3.03 → 2.52 | 50 → 17 |
+| start_tiles | 0.44 → 0.33 | 0.56 → 0.48 | 0.04 → 0.04 | 83 → 17 |
+| start_blocks | 0.92 → 0.85 | **1.51 → 1.69** | 2.40 → 2.19 | 83 → 17 |
+| start_coop | 1.69 → 1.17 | **1.12 → 1.16** | 3.06 → 2.66 | 67 → 50 |
+| start_world | 1.18 → 0.94 | 3.65 → 2.19 | 3.50 → 3.07 | 367 → 150 |
 
-- **First visit**: the first picture came sooner in all twelve, by 5 to 27 % (two runs of each).
-- **Pauses over 33 ms** are gone in `start_blocks`, `start_first`, `start_flight`, `start_race` and `start_tiles`.
-- **Where nothing is won**: `start_blocks` starts 0.05 s later at a second visit and its thread that draws needs more; `start_boat` and `start_flight` ask the same of the graphics card.
-
-TO MEASURE: this table with the finished version, on the same machine.
+- **Second visit**: the first picture comes sooner in eleven of the twelve, by 4 to 35 %. In `starter` it comes when it did.
+- **First visit**: sooner in all twelve, by 5 to 27 % (two runs of each, measured at 507f187d, before what is kept for the next visit and what follows in the tables below).
+- **Gaps**: no picture is late in `start_first`, `start_flight`, `start_race`, `start_tiles` and `start_blocks`, where one took 50 to 100 ms. A screen of 60 Hz shows a picture every 17 ms. `start_world` still stops for 150 ms.
+- **Where nothing is won**: the thread that draws needs more in `start_blocks` (its three runs lie between 1.48 and 1.87 ms), `start_top` and `start_coop`; the graphics card needs 1 to 3 % more in `start_first`, `start_third` and `start_flight`. The runs of both versions overlap in all of these, in `start_top` only just.
 
 ### The second visit
 What a game works out at its start is kept in the browser and found again at the next visit ([how](../engine/kept/README.md#the-next-visit)). 25 December 2026, Linux x86-64, RTX 5090, Core Ultra 9 285K, Chromium 148.0.7778.96, 1280x720, untouched games in their worker.

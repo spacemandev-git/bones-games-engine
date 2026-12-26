@@ -10,9 +10,9 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 0.6.0 makes games start sooner and run faster without a change to them, shows them in browsers without WebGPU too, and gives you more to make them with. Build your game again and it has the first part:
 
-* in a browser the first picture comes sooner in eleven of the twelve games that `tools/bones new` makes for one machine, by 6 to 32 % at a second visit, and on a first visit in all twelve;
+* in a browser the first picture comes sooner in eleven of the twelve games that `tools/bones new` makes for one machine, by 4 to 35 % at a second visit, and on a first visit in all twelve;
 * what a game works out at its start is kept in the browser for the next visit: with it `start_flight` shows its first picture after 0.95 instead of 2.6 s on one thread, and after 0.78 instead of 1.56 on several;
-* nine of the twelve need less of the graphics card, by 2 to 17 %, and nine less of the thread that draws, by 1 to 20 %;
+* eight of the twelve need less of the graphics card, by 3 to 17 %, and nine less of the thread that draws, by 2 to 40 %;
 * people and models that come during play stop the game for a shorter time, or not at all;
 * forests, seas, landscapes and voxels show without WebGPU, and even without a graphics card, slowly;
 * a game that cannot draw every picture of a screen of 120 Hz or more shows each one equally long.
@@ -22,7 +22,7 @@ New to work with: a game of your own from an empty beginning (`bones new NAME --
 What it costs:
 
 * Of the fifteen starters, ten are 0.5 to 2.9 % larger over the line, `start_blocks` is as large as before, and `start_tiles`, `start_flight`, `start_boat` and `start_race` are 4 to 8 % smaller.
-* `start_blocks` shows its first picture 0.05 s later at a second visit, and the thread that draws needs 0.01 to 0.06 ms a frame more in `start_blocks`, `start_first` and `start_top`; the graphics card needs 0.01 ms more in `start_tiles`.
+* The thread that draws needs 0.03 to 0.18 ms a frame more in `start_blocks`, `start_top` and `start_coop`, and the graphics card 0.03 to 0.12 ms more in `start_first`, `start_third` and `start_flight`: little enough to be chance in most of them.
 * What is kept for the next visit brings `starter` its first picture about 0.06 s later there, though all of it stands 0.1 to 0.2 s sooner.
 * `start_world` still stops for 0.15 s when its first people come; it was 0.28.
 * Grass on the ground of new games is not free: `start_third` with it takes 4.5 instead of 4.2 ms of the graphics card. Games you have already get it only when you ask for it.
