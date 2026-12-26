@@ -185,7 +185,7 @@ const face = canvas => {
   // From the next visit on this page may share memory. In a frame, that is for the page around it to do.
   const isolate = () => { const sw = navigator.serviceWorker; if (THREADS && !globalThis.crossOriginIsolated && top === self) sw?.getRegistration().then(r => r || sw.register('./isolate.js')).catch(() => {}) }
   // A browser says when it shows the page a gamepad, at the first press on it. Until then nobody asks, for to ask in every picture costs time.
-  let padded = false; const pads = () => padded ? Array.from(navigator.getGamepads?.() ?? []) : []; addEventListener('gamepadconnected', () => { padded = true; on.pad?.() }); try { padded = !!navigator.getGamepads?.().some(g => g) } catch { }
+  let pulse = null, padded = false; const pads = () => padded ? Array.from(navigator.getGamepads?.() ?? []) : []; addEventListener('gamepadconnected', () => { padded = true; on.pad?.() }); try { padded = !!navigator.getGamepads?.().some(g => g) } catch { }
   const own = k => 'bones:' + location.pathname + ':' + k
   // The game's file is compiled while it comes, once for all who ask: `boot` for the worker that is not there yet, the worker, and the page when the worker gives up.
   // A page may have asked for it before this file was there (index.html): `bonesGame` is its address, the answer to come and what gives it up. Only the first who asks for that address gets it.
@@ -195,6 +195,8 @@ const face = canvas => {
   return { on, events, home, params, own, room, early, start, sound, peer, keyboard, isolate, base: document.baseURI, origin: performance.timeOrigin, hidden: () => document.hidden, limit: n => { widest = n }, cap: n => { cap = n }, title: t => { document.title = t },
     capture: on => { wanted = on; if (on) grab(); else document.exitPointerLock?.() }, pads,
     typing_at: (x, y, w, h) => { const r = canvas.getBoundingClientRect(); spot = [x * r.width / W, y * r.height / H, w * r.width / W, h * r.height / H]; if (typing && !finger) place() },
+    // Twenty beats a second for a game that nobody sees, whose own clocks are slow then. The page starts that worker too, for the reason told at `clerk`.
+    beat: go => { if (go === !!pulse) return; if (!go) { pulse.terminate(); pulse = null; return } const u = URL.createObjectURL(new Blob(['setInterval(()=>postMessage(0),50)'], { type: 'text/javascript' })); pulse = new Worker(u); pulse.onmessage = () => { URL.revokeObjectURL(u); on.beat?.() } },
     stow: clerk(), clip, save: (name, bytes) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([bytes])); a.download = name; a.click() },
     kept: k => localStorage.getItem(own(k)), keep: (k, t) => localStorage.setItem(own(k), t), fetch: (url, how) => fetch(url, how), compile }
 }
@@ -235,10 +237,10 @@ const hire = async (wasmUrl, canvas, stopped, page) => {
     peer: (id, calls, stun) => { const say = (...a) => post(['line', id, ...a]), l = page.peer(calls, stun, say); if (!l) return say('state', 2); lines.set(id, l)
       l.w.bufferedAmountLowThreshold = 1 << 14; l.w.onbufferedamountlow = () => say('sent', 0, l.load()) }, // a game that found the line full sends nothing, so nothing else would tell it
     shake: (i, kind, how) => { try { const g = page.pads().find(g => g?.index === i), p = kind ? g?.vibrationActuator?.playEffect(kind, how) : g?.hapticActuators?.[0]?.pulse(...how); p?.catch?.(() => {}) } catch { } } })
-  for (const k of ['start', 'sound', 'keyboard', 'isolate', 'title', 'capture', 'typing_at', 'clip', 'save', 'stow']) does[k] = page[k]
+  for (const k of ['start', 'sound', 'keyboard', 'isolate', 'title', 'capture', 'typing_at', 'clip', 'save', 'stow', 'beat']) does[k] = page[k]
   // What the worker is told of the page: events as they come, the pads once a picture while there are any, the rest when it changes.
   let batch = null; page.early(); events.push = e => { if (!batch) { batch = []; queueMicrotask(() => { post(['events', batch]); batch = null }) } batch.push(e) }
-  on.blur = () => post(['on', 'blur']); on.focus = () => post(['on', 'focus']); on.heard = yes => post(['on', 'heard', yes]); on.drop = (name, b) => post(['on', 'drop', name, b], [b.buffer])
+  on.blur = () => post(['on', 'blur']); on.focus = () => post(['on', 'focus']); on.beat = () => post(['on', 'beat']); on.heard = yes => post(['on', 'heard', yes]); on.drop = (name, b) => post(['on', 'drop', name, b], [b.buffer])
   on.sound = p => { const c = new MessageChannel(); p.postMessage(null, [c.port1]); post(['on', 'sound', c.port2], [c.port2]) } // straight from the worker to the sound, past this thread
   addEventListener('storage', e => { const p = page.own(''); if (e.key?.startsWith(p)) post(['other', e.key.slice(p.length), e.newValue]) })
   const plain = v => v && [...v], pad = g => g && { index: g.index, id: g.id, connected: g.connected, mapping: g.mapping, axes: [...g.axes], buttons: g.buttons.map(b => ({ value: b.value })), pose: g.pose && { angularVelocity: plain(g.pose.angularVelocity), linearAcceleration: plain(g.pose.linearAcceleration) },
@@ -266,7 +268,7 @@ export const serve = () => {
       if (!hidden && !await Promise.race([new Promise(r => requestAnimationFrame(() => r(true))), new Promise(r => setTimeout(r, 2500))]) && !hidden) throw Error('a worker gets no frames here')
       return new Promise(r => { does.canvas = (c, size, h) => { room = size; hidden = h; staged = true; r(c) }; post(['ready', D.limits.maxTextureDimension2D]) }) },
     news: () => { if (!page.state) return; const s = page.state; const now = [s.frames, s.errors(), s.text(), s.busy(), s.threads(), !!on.talks?.(), s.stands()]; if (now.every((v, i) => v === was[i])) return; post(['news', now[0], now[1], now[2] === was[2] ? null : now[2], now[3], now[4], now[5], now[6]]); was = now } }
-  for (const k of ['crewed', 'start', 'sound', 'keyboard', 'isolate', 'title', 'capture', 'typing_at', 'clip', 'save']) page[k] = (...a) => post([k, ...a])
+  for (const k of ['crewed', 'start', 'sound', 'keyboard', 'isolate', 'title', 'capture', 'typing_at', 'clip', 'save', 'beat']) page[k] = (...a) => post([k, ...a])
   page.stow = job => post(['stow', job], job.put.map(p => p[1]))
   // What perf.js gathers goes to the page by itself four times a second, and the panel there asks for more.
   page.source = s => { does.look = (id, what, x) => post(['seen', id, typeof s[what] === 'function' ? s[what](x) : s[what]]); setInterval(() => { const p = page.state?.perf?.(); if (p) post(['perf', p]) }, 250) }
@@ -741,7 +743,9 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   // it goes on, 20 times a second, by the clock of a worker, which browsers do not slow down. So does its start, for many a game opens its line in the first frame:
   // Firefox, and a page's own thread anywhere, get no frame at all in a tab that was opened hidden. A phone that puts the whole browser to sleep stops it all the same.
   // Safari lets every clock of a hidden tab, a worker's too, tick only four times a second, but what the others send comes in time: it gives the game its turn as well.
-  let beat = null; came = () => { if (beat && page.hidden() && !quit && performance.now() - seen > 40) { for (const g of [...next]) g(); round(performance.now()) } }; unseen = () => { if (page.hidden() && !quit && !link && (talks() || quiet < 3)) { if (!beat) { beat = new Worker(URL.createObjectURL(new Blob(['setInterval(()=>postMessage(0),50)'], { type: 'text/javascript' }))); beat.onmessage = () => { if (quit || quiet > 2 && !socks.length) { beat?.terminate(); beat = null } else if (page.hidden()) { for (const g of [...next]) g(); if (performance.now() - seen > 40) round(performance.now()) } } } } else { beat?.terminate(); beat = null } }
+  let beat = false; came = () => { if (beat && page.hidden() && !quit && performance.now() - seen > 40) { for (const g of [...next]) g(); round(performance.now()) } }
+  unseen = () => { const on = page.hidden() && !quit && !link && (talks() || quiet < 3); if (on !== beat) page.beat(beat = on) }
+  page.on.beat = () => { if (!beat) return; if (quit || quiet > 2 && !socks.length) page.beat(beat = false); else if (page.hidden()) { for (const g of [...next]) g(); if (performance.now() - seen > 40) round(performance.now()) } }
   page.on.hidden = () => { away(); if (page.hidden()) still(); unseen() }
   // Who closes the page says goodbye first, in one last frame, or the others would wait for them (Online.begin).
   page.on.talks = talks
