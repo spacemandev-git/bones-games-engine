@@ -67,6 +67,7 @@ fn Roll.streams(r: Roll) -> bool { r.path == "-" }
 fn Roll.width(r: Roll) -> u64 { r.controls.len() + STICKS.len() + MOUSE.len() + if r.pointer { POINTER.len() } else { 0 } }
 
 const NO_LABELS: str = "this game can only record rgb, because nothing passes the layers on to its gfx.Frame. Where it draws, with g.agent and g.frame named as it names them, add: `g.agent.label(mut g.frame)` just before `g.frame.begin(...)`, and `g.agent.labelled(mut g.frame)` just after `c.submit()`. A game that draws with kit has both already"
+const SEVERAL: str = "this game shows several views in one picture, such as a split screen, a mirror or a further camera, and layers are of one view: record rgb alone, in the size of the game's own picture"
 /// `watch LAYERS WxH EVERY PATH`: from now on a picture every so many ticks, into PATH.tar, or over the link when PATH is `-`. `watch off` ends it.
 fn Agent.watch(mut s: Agent, id: str, arg: str, a: app.App) needs { rhi.Host, plat.Plat } {
     if arg == "off" {
@@ -104,7 +105,7 @@ fn Agent.watch(mut s: Agent, id: str, arg: str, a: app.App) needs { rhi.Host, pl
     if r.w == 0 || r.h == 0 || r.w > 8192 || r.h > 8192 || r.every == 0 || r.every > 600 { return refuse(id, "a picture has 1 to 8192 pixels a side, and from one to the next are 1 to 600 ticks") }
     r.pictures = r.layers != (gfx.Layers { rgb: false })
     if !s.play.labels && r.pictures {
-        if r.layers != (gfx.Layers {}) { return refuse(id, NO_LABELS) }
+        if r.layers != (gfx.Layers {}) { return refuse(id, if s.play.shared { SEVERAL } else { NO_LABELS }) }
         if r.w != a.w || r.h != a.h { return refuse(id, "this game's pictures are ${a.w}x${a.h}: start it with BONES_SIZE=${size[0]}x${size[1]} for others") }
     }
     r.base = s.tick
@@ -152,6 +153,7 @@ fn Agent.note_input(mut s: Agent, a: app.App) needs { plat.Plat } {
 /// `Frame.begin`. `kit` does.
 pub fn Agent.label(mut s: Agent, mut f: gfx.Frame) needs { rhi.Host } {
     if !s.on { return }
+    if s.play.shared { return s.shares(mut f) }
     s.play.labels = true
     if std.os.target() is .Wasm { return }
     // Exposure, shadows and what else builds up on the graphics card is not in the copy of the start.
@@ -164,6 +166,17 @@ pub fn Agent.label(mut s: Agent, mut f: gfx.Frame) needs { rhi.Host } {
     }
     let tick = if s.hold { s.tick } else { s.tick + 1 }
     if s.play.roll.owed || !s.hold && s.play.due(tick) { f.labels(s.play.roll.layers, s.play.roll.w, s.play.roll.h, tick) }
+}
+/// Instead of `label`, for whoever draws several views into one picture: a split screen, a mirror, a further camera. Layers are of one view, so from here on
+/// this run records what is on the screen, without the interface: `rgb` alone. `kit` does.
+pub fn Agent.shares(mut s: Agent, mut f: gfx.Frame) needs { rhi.Host } {
+    if !s.on { return }
+    s.play.labels = false
+    s.play.shared = true
+    if std.os.target() is .Wasm { return }
+    if s.play.opening { f.renew() }
+    // Those asked for while there was one view.
+    s.labelled(mut f)
 }
 /// Takes over the pictures that are done. Call it after the frame's `submit` too: whoever steps a game picture by picture then need not wait for another frame.
 pub fn Agent.labelled(mut s: Agent, mut f: gfx.Frame) needs { rhi.Host } {
@@ -223,6 +236,11 @@ fn Agent.take(mut s: Agent, a: app.App) needs { rhi.Host, plat.Plat } {
     s.close_action(true)
     let r = Take { tick: s.tick, text: "\"tick\":${s.tick},\"hash\":\"${episode.hex(s.play.hash)}\"", player: s.player, labels: s.play.labels && s.play.roll.pictures }
     let (w, h) = (s.play.roll.w, s.play.roll.h)
+    // A second view came while layers, or another size, were being recorded.
+    if s.play.shared && s.play.roll.pictures && (s.play.roll.layers != (gfx.Layers {}) || w != a.w || h != a.h) {
+        s.play.roll.unwritten = SEVERAL
+        return
+    }
     if s.play.camera is .Some(c) {
         s.play.roll.eye = .Some(c.eye)
         r.camera = .Some(c.pose(w, h, a.w.to_f32() / a.h.to_f32()))

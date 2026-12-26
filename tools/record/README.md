@@ -77,4 +77,5 @@ the games. Without it the data are whole, but cannot be added to.
 - In games seen from the side `explore` and `goals` still fall early.
 - A game that has no kit and does not ask for its variant shows the same world and the same light each time.
 - Rain is not varied by the program, since `kit` does not draw it.
+- A game that shows several views in one picture (split screen, mirror, a further camera, as `start_split`) records `rgb` alone, just as it stands on the screen; other layers are refused.
 - The same data for any number of games at once holds up to `--jobs 8`; with more, players know what happened a little later.

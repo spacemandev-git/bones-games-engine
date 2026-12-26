@@ -56,6 +56,14 @@ const cameras = new Set(readFileSync(`${out}/${list(out)[0].shard}`, 'latin1').m
 if (cameras.size < 10) fail('without pictures the camera stands still')
 const blind = run('--check', out, '--with', again)
 if (!/no fault/.test(blind)) fail(blind)
+// Several views in one picture: what is on the screen comes back, and layers, which are of one view, are refused with the reason.
+clean()
+run('start_split', '--episodes', '1', '--length', '2', '--size', '128x128', '--layers', 'rgb', '--jobs', '1', '--out', out)
+const views = run('--check', out)
+if (!/no fault/.test(views) || list(out)[0].frames < 20) fail(`start_split: ${list(out)[0].frames} pictures\n${views}`)
+clean()
+const no = spawnSync('tools/bones', ['record', 'start_split', '--episodes', '1', '--length', '2', '--size', '128x128', '--layers', 'rgb,depth', '--jobs', '1', '--out', out], { encoding: 'utf8', timeout: 240000 })
+if (no.status === 0 || !/several views/.test(no.stdout + no.stderr)) fail(`start_split gave depth for several views, or no reason why not:\n${(no.stdout + no.stderr).slice(-600)}`)
 await drawn('show_worlds', 'nobody plays', [], 960)
 const F = 9, W = 26, ENTER = 40
 await drawn('show_worlds', 'on from a future', [[10, 14, F], [100, 110, W], [140, 144, ENTER]], 360)
