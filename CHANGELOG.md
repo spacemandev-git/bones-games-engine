@@ -124,6 +124,7 @@ Nothing to do for any of it but to build again. Times are of the machine named b
 
 ### Fixed
 - Screens of 120 Hz and more: a game that cannot draw every picture there showed one for 8 ms and the next for 17. Now each stands equally long, 60 a second at 120 Hz, 72 at 144, 82 at 165, in browsers and in windows. A move to a slower screen no longer costs quality.
+- `start_blocks`: on a screen of more than 60 Hz many presses of 1 to 9 and turns of the wheel went unheard. In a game you made from it, move the lines that read `g.k.app.input` out of `step` into a function that `frame` calls once, as `Game.choose` does now: `k.app.input` knows a press for one picture, and not every picture has a tick. `k.actions` was never concerned.
 - `app.Quality` stayed for ever where a full card was late with one picture in twenty; now it draws fewer pixels there.
 - Firefox now and then never comes back when a worker starts another. A game with several threads then stood still for 50 seconds at its start; now the page starts the game itself after five. A game that talks to others while nobody sees its page could stop for good; the page starts that small worker now.
 - A web server that calls `game.wasm` something else than `application/wasm` no longer keeps the game from starting. One that has no such file is told by name.

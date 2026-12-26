@@ -34,7 +34,7 @@ Several tables, for no machine has measured everything at once: each names its m
 
 ### Twelve games that nobody tuned
 The twelve games that `tools/bones new` makes for one machine, not touched, each built with both versions. 25 December 2026, a DGX Spark (Linux arm64, 20 cores, NVIDIA GB10), Chromium, 1280x720. The middle of three; 0.5.0 (5338247d) stands left of the arrow and
-0.6.0 right of it, the finished version (ae6b179b), quality held at High, standing still. A difference of a few hundredths of a millisecond may be chance.
+0.6.0 right of it, the finished version (ae6b179b), quality held at Ultra (`BONES_QUALITY=3`), standing still. A difference of a few hundredths of a millisecond may be chance.
 
 | Game | First picture, second visit, s | The thread that draws, ms a frame | The graphics card, ms a frame | Longest gap in the first 5 s of play, ms |
 | --- | --- | --- | --- | --- |
