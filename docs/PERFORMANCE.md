@@ -148,7 +148,8 @@ Beside it lies what comes only when it is needed: a display face for titles wher
 Every starter and show game plays through WebGL2, and without a graphics card too, slowly: [what each kind of game costs there](../skills/bones/references/web.md#browsers-without-webgpu), measured on an M4 in Chromium.
 
 ### On other machines
-With the finished version. 
+With the finished version.
+
 **A Mac.** Of the ten games meant for a MacBook (M4 Max), Chrome, 1920x1080, held at High, only `show_isle` was measured before the release, three rounds of each version. From 0.5.0 to 0.6.0 (ae6b179b) all threads together need 2.52 instead of 2.98 ms a picture, the page holds 110 instead of 129 MB, and a frame takes the same time, 1.26 and 1.28 ms. The other nine, and the tables [beside three.js](#beside-threejs), follow after the release.
 
 **Safari's engine** (WebKit 27.2 of Playwright, 1280x720, the same MacBook): at 98fd6e48, on the way to 0.6.0, these ten games started and drew the right picture without an error of the graphics card. Nobody took their times.
