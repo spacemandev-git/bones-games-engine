@@ -10,7 +10,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 0.6.0 makes games start sooner and run faster without a change to them, shows them in browsers without WebGPU too, and gives you more to make them with. Build your game again and it has the first part:
 
-* in a browser the first picture comes sooner in eleven of the twelve games that `tools/bones new` makes for one machine, by 4 to 35 % at a second visit, and on a first visit in all twelve;
+* in a browser the first picture comes sooner in eleven of the twelve games that `tools/bones new` makes for one machine, by 4 to 35 % at a second visit, and on a first visit in all twelve (Chromium, Linux). In Edge on Windows nine of ten games start as soon or sooner at a first visit, and at the second `start_side` takes 0.7 instead of 2.1 s, `start_race` 0.9 instead of 2.6;
 * what a game works out at its start is kept in the browser for the next visit: with it `start_flight` shows its first picture after 0.95 instead of 2.6 s on one thread, and after 0.78 instead of 1.56 on several;
 * eight of the twelve need less of the graphics card, by 3 to 17 %, and nine less of the thread that draws, by 2 to 40 %;
 * people and models that come during play stop the game for a shorter time, or not at all;
@@ -25,6 +25,8 @@ What it costs:
 * The thread that draws needs 0.03 to 0.18 ms a frame more in `start_blocks`, `start_top` and `start_coop`, and the graphics card 0.03 to 0.12 ms more in `start_first`, `start_third` and `start_flight`: little enough to be chance in most of them.
 * What is kept for the next visit brings `starter` its first picture about 0.06 s later there, though all of it stands 0.1 to 0.2 s sooner.
 * `start_world` still stops for 0.15 s when its first people come; it was 0.28.
+* On Windows `start_world` shows its first picture later at a first visit, after 3.8 instead of 3.4 s (Edge, RTX 5080); of ten games there it is the only one that does, and at its second visit it is sooner.
+* In Firefox 3D games show themselves 5 to 12 s sooner on Windows, but the shaders that are left are compiled while they run: `start_blocks`, `dogfight` and `show_players` halt there for up to 0.9 to 3.4 s once, where it was 0.1 to 0.4.
 * Grass on the ground of new games is not free: `start_third` with it takes 4.5 instead of 4.2 ms of the graphics card. Games you have already get it only when you ask for it.
 
 [All of it, before and after, with machine and browser](docs/PERFORMANCE.md#060-beside-050).

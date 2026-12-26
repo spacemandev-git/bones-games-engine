@@ -154,15 +154,24 @@ With the finished version.
 
 **Safari's engine** (WebKit 27.2 of Playwright, 1280x720, the same MacBook): at 98fd6e48, on the way to 0.6.0, these ten games started and drew the right picture without an error of the graphics card. Nobody took their times.
 
-TO MEASURE: Windows 10, RTX 5080, Ryzen 7 5800X, 1920x1080, 0.6.0. Seconds to the first picture at the first and second visit, then frames a second. Browsers there compile shaders the longest, so there the start matters most.
+**Windows.** Windows 10, RTX 5080, Ryzen 7 5800X, 1920x1080, a screen of 60 Hz, the finished version (ae6b179b), every page as people get it, nothing held at High. A first visit has nothing kept, not even the shaders of the driver. Seconds to the first picture, 0.5.0 → 0.6.0; Edge 159 the middle of three rounds by turns, Firefox 150 (Playwright's) one round of four games. In Edge no visit had an error of the graphics card, and all games show 59 to 60 pictures a second.
 
-| Game | Chrome | Edge | Firefox |
-| --- | --- | --- | --- |
-| starter | – | – | – |
-| start_side | – | – | – |
-| start_blocks | – | – | – |
-| start_world | – | – | – |
-| start_race | – | – | – |
+| Game | Edge, first visit | Edge, second visit | Firefox, first visit | Firefox, second visit |
+| --- | --- | --- | --- | --- |
+| starter | 3.86 → 3.59 | 1.19 → 0.52 | 17.6 → 12.6 | 9.6 → 4.6 |
+| start_side | 4.54 → 3.61 | 2.10 → 0.66 | – | – |
+| start_blocks | 5.82 → 3.33 | 0.95 → 0.78 | 19.2 → 8.3 | 10.2 → 5.3 |
+| start_world | **3.38 → 3.83** | 1.07 → 0.75 | – | – |
+| start_race | 5.42 → 5.08 | 2.64 → 0.88 | – | – |
+| show_isle | 0.52 → 0.48 | 0.33 → 0.34 | – | – |
+| show_sprites | 0.76 → 0.74 | 0.41 → 0.40 | – | – |
+| dogfight | 5.21 → 4.79 | 2.67 → 1.63 | 31.4 → 21.4 | 16.6 → 11.6 |
+| show_worlds | 0.58 → 0.57 | **0.26 → 0.36** | – | – |
+| show_players | 3.66 → 3.33 | 1.32 → 0.57 | 19.6 → 7.6 | 11.4 → 3.1 |
+
+- **Worse in Edge:** `start_world` at the first visit, in all three rounds, for a reason nobody has found yet, and `show_worlds` at the second. The longest pause of `dogfight` after the first picture of a second visit is 200 instead of 112 ms, while that picture comes a second sooner.
+- **What the sooner picture costs in Firefox:** shaders that the first picture does not need are compiled while the game runs, one after another. So the longest pause in the first 30 s is 1.6 instead of 3.2 s in `starter`, but 1.5 instead of 0.13 in `start_blocks`, 0.9 instead of 0.35 in `dogfight` and 3.4 instead of 0.17 in `show_players`, and 4 to 8 s after the first picture of a second visit these games show 32 to 53 pictures a second.
+- `dogfight` had a black land and sky in this Firefox with 0.5.0; it is whole now. Chrome on Windows was not measured with 0.6.0 yet.
 
 - **Firefox on Linux.** The five demos of the web site in Firefox 162 with WebGPU switched on, RTX 5090, 1920x1080, four threads, the finished version (ae6b179b), seconds to the first picture at the first and the second visit, the middle of three: `show_isle` 0.43 and 0.42, `show_sprites` 0.59 and 0.44, `show_worlds` 0.63 and 0.55, `show_players` 2.92 and 0.82, `dogfight` 5.09 and 0.93. All hold 60 pictures a second; `dogfight` begins with 30 to 34 for its first 4 s, for a reason nobody has looked into. [Its new order of shaders](#firefox-first-what-is-drawn) was measured alone.
 - **A screen of 120 Hz.** Nobody has watched a game there yet that cannot draw every picture. Its even pace was tried with made-up clocks only.
