@@ -102,7 +102,7 @@ Nothing to do for any of it but to build again. Times are of the machine named b
   - The page asks for the game's file at once, beside `host.js`: 0.08 s sooner on a first visit at 50 Mbit/s.
   - Firefox makes shaders one after the other, so there a game now makes first what it draws with. `start_blocks` shows its first picture after 5.0 instead of 6.8 s on a first visit, `starter` after 6.1 instead of 6.7, `dogfight` after 6.2 instead of 8.7 (Linux, RTX 5090, Firefox 162). The price: what appears for the first time in play holds up the picture while its shaders are made, in `dogfight` for up to 0.35 s.
   - A 2D game on the kit no longer compiles what draws 3D scenes, effects and ponds: 10 pipelines instead of 66 in `start_tiles`. It counts for games that open no scene in any of their files.
-  - Each pipeline gets only the part of its shader that it needs, equal ones are made once, and the shaders of sky noises, effects, materials, near rock and snow compile in 10 to 80 % less time.
+  - Each pipeline gets only the part of its shader that it needs, equal ones are made once, and the shaders of sky noises, effects, near rock and snow compile in 10 to 80 % less time.
   - Sounds are made after the first picture, not before it. A level with model recipes brings along what takes longest to work out: the build writes it beside the scene, and `BONES_BAKE=0` leaves it out.
   - The build writes addresses no longer than they have to be, which takes 3 to 4 % off the file, and leaves out comments of shaders, letters and art styles that no file of the game names.
 - **People and models during play**
@@ -130,6 +130,7 @@ Nothing to do for any of it but to build again. Times are of the machine named b
 - `cloth.Rubble`: in one of six broken walls a brick rocked for ever and kept being computed. Bricks lie still now. `Rubble.load` still takes snapshots of 0.5.0.
 - Glass blocks show other glass blocks and water behind them, which vanished before. No bright outlines any more where a dark edge lies behind coloured flat glass.
 - `gfx`: a shader in the scene without `bones_weigh` was too bright in the first picture that it came into. Smoke before leaves and hair is as bright as before a wall, where a scene has such a shader.
+- `terrain`: in Firefox on Windows (seen with Firefox 150) a game that paints its ground when it starts, such as `dogfight`, had black land under a black sky. The shader that paints the materials compiles there now.
 - `foliage`: a forest without plants, as on dunes or the moon, gives no errors of the graphics card.
 - Recipes: a blob with small cells could come out too large, with surfaces inside that nobody sees. No recipe of the library or the starters changes. `tree_stump` in the library has its bark up the trunk, not sideways round it.
 - `bones model export`: parts whose paint or wear is brighter than their finish came out too dark or washed out in the file.

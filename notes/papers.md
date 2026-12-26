@@ -26,9 +26,9 @@ Written for 9a829da6. Goes before the release, with the rest of `notes/`.
 - `changes/small.md` said that every starter is 1 to 7 % smaller than in 0.5.0. True for that piece alone; joined, eleven of fifteen are larger with gzip. The change log and the page have what 9a829da6 weighs.
 - `site/index.html`, Browsers without WebGPU, says "3D without grass": the grass of `cover` grows there.
 
-## 3. Small pieces still to come
-- `r2/first-look` 485e14f4: leave `changes/first-look.md` out. In 0.5.0 a song's instruments were made before the first picture; the stop came with the change to `mixer` after it, so players of 0.5.0 never met it. The entry about `mixer` under Changed covers what they notice.
-- `r2/ground`: an entry only for what was wrong in 0.5.0 already. Its file in `changes/` is put behind the text by itself.
+## 3. Two small pieces: join their code, leave their files of `changes/` out
+- `r2/first-look` 485e14f4, `changes/first-look.md`: in 0.5.0 a song's instruments were made before the first picture; the stop came with 5516d696, so players of 0.5.0 never met it. The entry about `mixer` under Changed covers what they notice.
+- `r2/ground` 5ffd53f7, `changes/ground.md`: the black land in Firefox on Windows was in 0.5.0 already, so it stands under Fixed in `CHANGELOG.md`. The slower start on Windows was made after 0.5.0 and mended again, so it stands nowhere; and the paint of the materials is no longer named among the shaders that compile sooner. **Both lines are true only with `r2/ground` joined.**
 
 ## 4. The other files here
 | File | Still in no paper | Where the rest went |
