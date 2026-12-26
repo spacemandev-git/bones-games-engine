@@ -17,7 +17,38 @@ namespace model
     at: u64 = 0
     sky_at: u64 = 0
     sky_work: f32 = 0.0
+    /// For a recipe that is built while a game runs: costly shapes are kept as they are, and one that is still missing stops the builder, so that
+    /// it is made by itself, over as many frames as it takes. Then the recipe is built once more, with that shape known, up to the next one.
+    slow: bool = false
+    /// The blob that is missing: none or one.
+    blob: Vec<Blob> = []
+    /// Nanoseconds that the cuts of this round took.
+    spent: f32 = 0.0
+    stopped: bool = false
 }
+/// A blob that is made step by step: meshed, then thinned out as `Solid.decimate` does it, unless `limit` is 0.
+struct Blob { clay: Clay, limit: f32, casting: Casting, net: Vec<Net> = [], thin: Vec<Thinning> = [] }
+fn Blob.of(move c: Clay, cell: f32, limit: f32) -> Blob {
+    let m = Casting.of(c, cell)
+    Blob { clay: move c, limit, casting: m }
+}
+/// Not worth to stop for: some half a millisecond.
+fn Blob.small(b: Blob) -> bool { b.casting.g.len().to_f32() * b.clay.lumps.len().to_f32() * ASKED < STEP * 2.0 }
+/// The next step, or all of the same kind when `whole`. False once it is done and in `casting.s`.
+fn Blob.step(mut b: Blob, whole: bool) -> bool needs { std.tasks.Tasks } {
+    if b.casting.step(b.clay, whole) { return true }
+    if b.limit <= 0.0 || b.casting.s.faces() == 0 { return false }
+    if b.thin.is_empty() {
+        let n = b.casting.s.net()
+        b.thin.push(Thinning.of(n, BLOB_LEAST, b.limit))
+        b.net.push(n)
+    }
+    if b.thin[0].step(mut b.net[0], whole) { return true }
+    if b.net.try_pop() is .Some(n) { b.casting.s.thinned(move n) }
+    false
+}
+/// A blob keeps so many triangles however loose it is.
+const BLOB_LEAST: u64 = 200
 // What an answer costs, in nanoseconds of one core, from what was done for it and never from a clock: so the same recipe gives the same tape
 // on any number of threads, whatever else runs. The cost of each unit was measured once, on 25 December 2026 with Blood 0.0.23, on one core of
 // SpaceSpark (Arm Cortex-X925, 3.9 GHz): the best of three runs of the library and the starters, 177 skies, 17 blobs, 46 cuts and 8233 hulls. For nine of
@@ -34,18 +65,32 @@ fn hull_work(points: u64, corners: u64) -> f32 { corners.to_f32() * (points.to_f
 
 /// The next shape, if it is there.
 fn Tape.shape(mut t: Tape) -> Option<Solid> {
-    if !t.played { return .None }
+    if !t.played && !t.slow { return .None }
     t.at += 1
     if t.at > t.shapes.len() { return .None }
+    if t.slow { return t.shapes[t.at - 1].clone() }
     std.mem.take(mut t.shapes[t.at - 1])
 }
 /// Puts a shape on the tape that takes `work` nanoseconds to make.
 fn Tape.note(mut t: Tape, s: Solid, work: f32) {
-    if !t.on || t.played { return }
+    if t.slow { t.shapes.push(.Some(s.clone())) }
+    if !t.on || t.played || t.slow { return }
     let w = std.bytes.Bytes.new()
     // The smallest shape is three bytes: at a price that not even those are worth, nothing is packed to be weighed.
     if work >= t.price * 3.0 { s.pack(mut w) }
     t.shapes.push(if w.len() > 0 && work >= w.len().to_f32() * t.price { .Some(s.clone()) } else { .None })
+}
+/// Before a cut of so many nanoseconds: whether the builder is to stop, for it has done enough in this round. The first one is always done.
+fn Tape.full(mut t: Tape, work: f32) -> bool {
+    t.stopped = t.slow && t.spent > 0.0 && t.spent + work > STEP * 4.0
+    if !t.stopped { t.spent += work }
+    t.stopped
+}
+/// Begins the next round, with what is known by now.
+fn Tape.again(mut t: Tape) {
+    t.at = 0
+    t.spent = 0.0
+    t.stopped = false
 }
 /// The next `n` answers of rays, or none.
 fn Tape.skies(mut t: Tape, n: u64) -> Vec<f32> {

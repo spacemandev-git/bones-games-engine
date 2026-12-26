@@ -198,15 +198,22 @@ pub fn hull(pts: [math.Vec3], limit: u32) -> Solid {
     s
 }
 fn hull_triangles(pts: [math.Vec3], limit: u32) -> Solid {
+    let h = Hulling.of(pts)
+    while h.grow(pts, limit) {}
+    h.solid(pts)
+}
+/// A hull on its way: its triangles so far, and which points need not be asked any more. Every step takes in one more point.
+struct Hulling { tris: Vec<(u32, u32, u32)> = [], done: Vec<bool> = [], count: u32 = 4, eps: f32 = 0.0 }
+fn Hulling.of(pts: [math.Vec3]) -> Hulling {
     let n = pts.len()
-    let s = Solid {}
-    if n < 4 { return s }
+    let h = Hulling {}
+    if n < 4 { return h }
     let (lo, hi) = (pts[0], pts[0])
     for p in pts {
         lo = lo.min(p)
         hi = hi.max(p)
     }
-    let eps = hi.sub(lo).length() * 0.00001
+    let eps: f32 = hi.sub(lo).length() * 0.00001
     // A first tetrahedron: far apart, far off the line, far off the plane.
     let (a, b, c, d) = (0u64, 0u64, 0u64, 0u64)
     for i in 0..n { if pts[i].x < pts[a].x { a = i } }
@@ -215,49 +222,63 @@ fn hull_triangles(pts: [math.Vec3], limit: u32) -> Solid {
     for i in 0..n { if ab.cross(pts[i].sub(pts[a])).length_sq() > ab.cross(pts[c].sub(pts[a])).length_sq() { c = i } }
     let nn = ab.cross(pts[c].sub(pts[a])).normalize_or_zero()
     for i in 0..n { if nn.dot(pts[i].sub(pts[a])).abs() > nn.dot(pts[d].sub(pts[a])).abs() { d = i } }
-    if nn.dot(pts[d].sub(pts[a])).abs() <= eps { return s }
+    if nn.dot(pts[d].sub(pts[a])).abs() <= eps { return h }
     if nn.dot(pts[d].sub(pts[a])) > 0.0 { std.mem.swap(mut b, mut c) }
     let tris: Vec<(u32, u32, u32)> = [(a.to_u32(), b.to_u32(), c.to_u32()), (a.to_u32(), d.to_u32(), b.to_u32()), (b.to_u32(), d.to_u32(), c.to_u32()), (c.to_u32(), d.to_u32(), a.to_u32())]
     let done: Vec<bool> = Vec.filled(n, false)
     for i in [a, b, c, d] { done[i] = true }
-    let count: u32 = 4
-    while limit == 0 || count < limit {
-        // The point farthest outside any face goes next, so a limited hull is as full as it can be.
-        let planes: Vec<(math.Vec3, f32)> = []
-        for t in tris {
-            let q = pts[t.0.to_u64()]
-            let m = pts[t.1.to_u64()].sub(q).cross(pts[t.2.to_u64()].sub(q)).normalize_or_zero()
-            planes.push((m, m.dot(q)))
-        }
-        let best = n
-        let far = eps
-        for i in 0..n {
-            if done[i] { continue }
-            let out: f32 = 0.0
-            for q in planes { out = fmax(out, q.0.dot(pts[i]) - q.1) }
-            if out <= eps { done[i] = true } else if out > far {
-                far = out
-                best = i
-            }
-        }
-        if best == n { break }
-        done[best] = true
-        count += 1
-        let rim: Vec<(u32, u32)> = []
-        let keep: Vec<(u32, u32, u32)> = []
-        for k in 0..tris.len() {
-            let t = tris[k]
-            if planes[k].0.dot(pts[best]) - planes[k].1 <= eps * 0.5 { keep.push(t) } else { for e in [(t.0, t.1), (t.1, t.2), (t.2, t.0)] {
-                let back = rim.len()
-                for j in 0..rim.len() { if rim[j].0 == e.1 && rim[j].1 == e.0 { back = j } }
-                if back < rim.len() { let _ = rim.try_remove(back) } else { rim.push(e) }
-            } }
-        }
-        for e in rim { keep.push((e.0, e.1, best.to_u32())) }
-        tris = move keep
+    h.tris = move tris
+    h.done = move done
+    h.eps = eps
+    h
+}
+/// False when no point lies outside any more, or `limit` corners are there.
+fn Hulling.grow(mut h: Hulling, pts: [math.Vec3], limit: u32) -> bool {
+    if h.tris.is_empty() || !(limit == 0 || h.count < limit) { return false }
+    let n = pts.len()
+    // The point farthest outside any face goes next, so a limited hull is as full as it can be.
+    let planes: Vec<(math.Vec3, f32)> = []
+    for t in h.tris {
+        let q = pts[t.0.to_u64()]
+        let m = pts[t.1.to_u64()].sub(q).cross(pts[t.2.to_u64()].sub(q)).normalize_or_zero()
+        planes.push((m, m.dot(q)))
     }
+    let best = n
+    let eps = h.eps
+    let far = eps
+    let done = std.mem.take(mut h.done)
+    for i in 0..n {
+        if done[i] { continue }
+        let out: f32 = 0.0
+        for q in planes { out = fmax(out, q.0.dot(pts[i]) - q.1) }
+        if out <= eps { done[i] = true } else if out > far {
+            far = out
+            best = i
+        }
+    }
+    if best < n { done[best] = true }
+    h.done = move done
+    if best == n { return false }
+    h.count += 1
+    let rim: Vec<(u32, u32)> = []
+    let keep: Vec<(u32, u32, u32)> = []
+    for k in 0..h.tris.len() {
+        let t = h.tris[k]
+        if planes[k].0.dot(pts[best]) - planes[k].1 <= eps * 0.5 { keep.push(t) } else { for e in [(t.0, t.1), (t.1, t.2), (t.2, t.0)] {
+            let back = rim.len()
+            for j in 0..rim.len() { if rim[j].0 == e.1 && rim[j].1 == e.0 { back = j } }
+            if back < rim.len() { let _ = rim.try_remove(back) } else { rim.push(e) }
+        } }
+    }
+    for e in rim { keep.push((e.0, e.1, best.to_u32())) }
+    h.tris = move keep
+    true
+}
+fn Hulling.solid(h: Hulling, pts: [math.Vec3]) -> Solid {
+    let s = Solid {}
+    if h.tris.is_empty() { return s }
     s.p = pts.to_vec()
-    for t in tris { s.tri(t.0, t.1, t.2, 0) }
+    for t in h.tris { s.tri(t.0, t.1, t.2, 0) }
     s.clean()
     s
 }

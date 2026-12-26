@@ -5,4 +5,3 @@
 
 ### Added
 - `cast.Job.far_first`, `sketch` and `near`: a character whose near level is made last, for games that make people without `kit`.
-- `gfx.Batch.replace`: another model under the number of one that is already there.

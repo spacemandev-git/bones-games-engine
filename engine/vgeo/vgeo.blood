@@ -99,6 +99,9 @@ pub struct Vgeo {
     hzb: rhi.Texture = rhi.Texture {}
     hzb_views: Vec<rhi.View> = []
     down: Vec<rhi.Group> = []
+    /// Without compute shaders the processor chooses what to draw.
+    by_hand: bool = false
+    hand: Hand = Hand {}
 }
 @derive(Copy) priv struct Buffers { views: rhi.Buffer, params: rhi.Buffer, draws: rhi.Buffer, queue: rhi.Buffer, ctl: rhi.Buffer, args: rhi.Buffer, seen: rhi.Buffer, index: rhi.Buffer, pool: rhi.Buffer, items: rhi.Buffer = rhi.Buffer {}, nodes: rhi.Buffer = rhi.Buffer {}, clusters: rhi.Buffer = rhi.Buffer {}, slots: rhi.Buffer = rhi.Buffer {}, uses: rhi.Buffer = rhi.Buffer {}, materials: rhi.Buffer = rhi.Buffer {} }
 @derive(Copy) priv struct Groups { setup: rhi.Group = rhi.Group {}, cull: rhi.Group = rhi.Group {}, step: rhi.Group = rhi.Group {}, tris: rhi.Group = rhi.Group {}, cast: rhi.Group = rhi.Group {}, draw: rhi.Group = rhi.Group {}, draw_lit: rhi.Group = rhi.Group {}, shade: rhi.Group = rhi.Group {}, from_scene: rhi.Group = rhi.Group {}, from_depth: rhi.Group = rhi.Group {} }
@@ -162,19 +165,21 @@ fn Vgeo.pick_look(mut v: Vgeo, f: gfx.Frame) needs { rhi.Host } {
 
 pub fn Vgeo.new(f: gfx.Frame, d: Desc) -> Vgeo needs { rhi.Host } {
     let s = rhi.BUF_STORAGE | rhi.BUF_COPY_DST | rhi.BUF_COPY_SRC
+    let by_hand = !rhi.caps().compute
+    let d = if by_hand { Desc { pages: std.num.min(d.pages, HAND_PAGES), triangles: std.num.min(d.triangles, HAND_TRIANGLES), shadow_triangles: 0, clusters: HAND_CLUSTERS, nodes: 64, ..d } } else { d }
     let indices = (d.triangles + d.triangles / 3 + d.shadow_triangles * 4).to_u64() * 3
     let b = Buffers {
         views: rhi.buffer(6 * 272, s | rhi.BUF_UNIFORM)
         params: rhi.buffer(144, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
-        draws: rhi.buffer(REGIONS * 32, s | rhi.BUF_INDIRECT)
+        draws: rhi.buffer(REGIONS * 32, if by_hand { s } else { s | rhi.BUF_INDIRECT })
         queue: rhi.buffer(d.nodes.to_u64() * 16, s)
         ctl: rhi.buffer(32, s)
-        args: rhi.buffer(48, s | rhi.BUF_INDIRECT)
+        args: rhi.buffer(48, if by_hand { s } else { s | rhi.BUF_INDIRECT })
         seen: rhi.buffer(d.clusters.to_u64() * 16, s)
         index: rhi.buffer(indices * 4, s | rhi.BUF_INDEX)
         pool: rhi.buffer(d.pages.to_u64() * PAGE_WORDS * 4, s)
     }
-    Vgeo { desc: d, slots: Vec.filled(d.pages.to_u64(), NONE), b, p: Pipes.new(f), unlit: rhi.texture(rhi.TextureDesc { w: 1, h: 1, format: rhi.Format.R32F, usage: rhi.TEX_BIND }) }
+    Vgeo { desc: d, slots: Vec.filled(d.pages.to_u64(), NONE), b, p: Pipes.new(f), unlit: rhi.texture(rhi.TextureDesc { w: 1, h: 1, format: rhi.Format.R32F, usage: rhi.TEX_BIND }), by_hand, hand: Hand { pages: if by_hand { [[] for _i in 0..d.pages] } else { [] } } }
 }
 
 /// Surfaces of your own over the same triangles. `wgsl` defines `fn vgeo_dress(s: BonesSurface, world: vec3f, color: vec3f) -> BonesSurface`:
@@ -416,12 +421,20 @@ pub fn Vgeo.upload(mut v: Vgeo, f: gfx.Frame) needs { rhi.Host } {
         v.dirty_to = v.owner.len()
         bind = true
     }
+    if v.dirty_to > 0 || bind { v.hand.loose = true }
     if v.dirty_to > 0 { rhi.write_u32(v.b.items, v.dirty_from * ITEM * 4, v.items[v.dirty_from * ITEM..v.dirty_to * ITEM]) }
     v.dirty_to = 0
     if bind { v.bind() }
     v.pick_look(f)
     v.lit = false
     v.frame += 1
+    if v.by_hand {
+        if !v.frozen || v.frame == 1 {
+            v.stream([])
+            v.stream(v.choose(f))
+        }
+        return
+    }
     v.stream(v.listen())
     let d = v.desc
     // The camera, and the shadow cascades that this frame draws again.
@@ -566,6 +579,7 @@ fn Vgeo.room(mut v: Vgeo) -> u32 needs { rhi.Host } {
     if best == NONE { return NONE }
     let id = v.slots[best.to_u64()].to_u64()
     v.shelves[id].slot = 0
+    v.hand.loose = true
     v.hold(id, false)
     v.slots[best.to_u64()] = NONE
     v.stats.pages_loaded -= 1
@@ -587,6 +601,10 @@ fn Vgeo.bring(mut v: Vgeo, id: u64, slot: u32) needs { rhi.Host } {
     rhi.write_u32(v.b.slots, id * 4, [slot + 1])
     v.slots[slot.to_u64()] = id.to_u32()
     v.shelves[id].slot = slot + 1
+    if v.by_hand {
+        v.hand.pages[slot.to_u64()] = v.page.clone()
+        v.hand.loose = true
+    }
     v.shelves[id].used = v.frame
     v.hold(id, true)
     v.stats.pages_loaded += 1
@@ -629,7 +647,7 @@ fn Vgeo.descend(v: Vgeo, mut c: rhi.Cmd, walk: rhi.Pipeline) {
 fn Vgeo.slot(v: Vgeo, k: u32) -> u32 { if v.desc.timer == 0 { 0 } else { v.desc.timer + k } }
 /// Selects what to draw, for the camera and all shadow cascades. Record it outside any pass, before the shadow passes.
 pub fn Vgeo.compute(v: Vgeo, f: gfx.Frame, mut c: rhi.Cmd) {
-    if v.frozen || v.away || v.shelves.len() == 0 { return }
+    if v.frozen || v.by_hand || v.away || v.shelves.len() == 0 { return }
     c.clear_buffer(v.b.ctl)
     c.clear_buffer(v.b.uses)
     // First look: against the depth of the last frame, from where the camera was then.
@@ -666,11 +684,15 @@ pub fn Vgeo.cast(v: Vgeo, mut c: rhi.Cmd, cascade: u32) {
     c.pipeline(v.p.cast)
     c.group(1, v.g.cast)
     c.indices(v.b.index)
+    if v.by_hand {
+        if v.hand.count > 0 { c.draw_indexed(v.hand.count, 1, 0, 0, 0) }
+        return
+    }
     c.draw_indexed_indirect(v.b.draws, (cascade.to_u64() + 1) * 32)
 }
 /// Works out the sun's shadow once per pixel instead of for every small triangle, which makes `draw` much cheaper. Outside passes, between the shadow passes and `Frame.begin_opaque`; leave it out if you like.
 pub fn Vgeo.light(mut v: Vgeo, f: gfx.Frame, mut c: rhi.Cmd) {
-    if v.away || v.shelves.len() == 0 { return }
+    if v.away || v.by_hand || v.shelves.len() == 0 { return }
     v.lit = true
     c.compute(v.slot(3))
     c.pipeline(v.p.shade)
@@ -688,6 +710,10 @@ pub fn Vgeo.draw(v: Vgeo, mut c: rhi.Cmd) {
     c.group(1, if v.lit { v.g.draw_lit } else { v.g.draw })
     if v.using % 3 == 0 && !v.dressing.is_empty() { c.group(2, v.dress_group) }
     c.indices(v.b.index)
+    if v.by_hand {
+        if v.hand.count > 0 { c.draw_indexed(v.hand.count, 1, 0, 0, 0) }
+        return
+    }
     c.draw_indexed_indirect(v.b.draws, 0)
     c.draw_indexed_indirect(v.b.draws, 5 * 32)
 }

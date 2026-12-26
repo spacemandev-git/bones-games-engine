@@ -10,6 +10,7 @@ package's own `engine/NAME/README.md` has the rest, with measured costs and limi
 | A whole small game: window, camera, input, menus, heroes, levels | `kit` |
 | Meshes, light, shadows, materials, post effects | `gfx`, `geo` |
 | Any object, from a text recipe | `model` |
+| Models thought up while the game runs, without a stop | `k.model` of `kit`, or `live` |
 | Surfaces from words | `mat` |
 | Sky, clouds, weather, fog, time of day | `sky` |
 | Bounce light and reflections | `gi` |
@@ -65,7 +66,7 @@ Never guess a signature: `tools/bones api gfx` lists what a package offers, `too
 | --- | --- |
 | `rhi`, `plat` | `Dep { name: "rhi", allow_ffi: true }, Dep { name: "plat", allow_ffi: true }` |
 | `math` | `Dep { name: "math", source: .Blood }` |
-| threaded: `phys ruin nav anim cast model terrain vgeo par` | `Dep { name: "phys", caps: [.Scheduler] }` |
+| threaded: `phys ruin nav anim cast model live terrain vgeo par` | `Dep { name: "phys", caps: [.Scheduler] }` |
 | threaded and with own GPU code: `foliage cloth logic stage` | `Dep { name: "foliage", caps: [.Scheduler], allow_ffi: true }` |
 | `net` | `Dep { name: "net", allow_ffi: true }` |
 | `realm` | as in `games/realm_demo/package.blood` for a server, `games/realm_visitor/package.blood` for a player: it needs the rights of a server on both sides |
@@ -113,6 +114,28 @@ fn stool(mut b: gfx.Batch) -> u32 needs { rhi.Host, std.tasks.Tasks } fails { mo
     b.add(k.finish(model.Bake {}))
 }
 ```
+
+### live: models thought up during play, without a stop
+`model.build_text` and `finish` hold the picture for 5 to 200 ms: right while the game starts, a stop in play. `k.model` gives the number at once and makes the model over the next frames.
+```blood
+/// Another sword for every chest.
+const SWORD: str = """
+    model sword
+    param long=0.8 wide=0.05 stone=0
+    blade: box (wide,long,0.012) at=(0,long/2+0.1,0) mat=steel bevel=0.005
+    guard: box (0.2,0.03,0.04) at=(0,0.09,0) mat=brass round=0.01
+    grip: cylinder 0.016 0.16 at=(0,0,0) mat=leather
+    pommel: ball 0.028 at=(0,-0.09,0) mat=gem color=at([red,teal,cream,gold],stone)
+    """
+/// When the chest opens. Show it with `k.batch.push(sword, place)` from this frame on: it is seen when its shape is there, mostly at once, and gets its shade in corners some frames later.
+fn forge(mut k: kit.Kit, chest: u32) -> u32 needs { rhi.Host, plat.Plat, std.tasks.Tasks } {
+    k.model(SWORD, "long=${0.6 + (chest % 7).to_f32() * 0.08} wide=${0.04 + (chest % 3).to_f32() * 0.01} stone=${chest % 4}")
+}
+/// Sold: its memory goes back. Before it was done, no more work is done for it.
+fn sell(mut k: kit.Kit, sword: u32) needs { rhi.Host } { k.batch.remove(sword) }
+```
+Something to walk into needs a body: `k.model(HOUSE, "", [], 24)`, and `if k.models.hulls(k.batch, id) is .Some(solids) { … }` in each frame until they are there. Its size and place are rules of your game: they must not wait for the model.
+In a `Stage`, `world.build(SWORD, "stone=2")` does the same; without either, see [live](../../../engine/live/README.md). For other long work, such as a maze: `par.Later` with `k.spare` ([par](../../../engine/par/README.md)).
 
 ### mat: surfaces from words, 66 ready ones, screen effects
 Names, and how to write a surface shader: `engine/mat/README.md`. Never make shaders from text that came from a player, a graft or a room.

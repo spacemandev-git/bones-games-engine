@@ -4,7 +4,7 @@ namespace gputest
 // picture is the same either way.
 
 /// What a small game of the kit has besides a floor and a box.
-struct Kind { weather: Option<sky.Weather> = Option.None, high: f32 = 1.0, burst: str = "", glass: bool = false, pool: bool = false, own: bool = false, taa: bool = false }
+struct Kind { weather: Option<sky.Weather> = Option.None, high: f32 = 1.0, burst: str = "", glass: bool = false, window: bool = false, pool: bool = false, own: bool = false, taa: bool = false }
 /// Six pictures of it: the last one, and the passes of the frame that drew it.
 fn game(x: Kind) -> (Vec<u8>, u32) needs { rhi.Host, plat.Plat } {
     let k = kit.Kit.open(kit.KitDesc { title: "t", camera: "orbit distance 9", sky: x.weather.is_some(), weather: x.weather ?? sky.Weather.CLEAR, mouse_look: false, pause_away: false, taa: x.taa })
@@ -12,6 +12,8 @@ fn game(x: Kind) -> (Vec<u8>, u32) needs { rhi.Host, plat.Plat } {
     let floor = k.batch.add_mesh(geo.box(math.Vec3.new(60.0, 1.0, 60.0)), geo.Material { rough: 1.0, albedo: math.Vec3.new(0.2, 0.25, 0.15) })
     let tower = k.batch.add_mesh(geo.box(math.Vec3.new(2.0, x.high, 2.0)), geo.Material { rough: 0.7, albedo: math.Vec3.new(0.5, 0.2, 0.1) })
     let pane = k.batch.add_mesh(geo.box(math.Vec3.new(2.0, 2.0, 0.1)), geo.Material { rough: 0.1, transmission: 1.0 })
+    // A pane so thin and clear that it only colours what is behind it, before a wall whose edges are seen through it.
+    let window = k.batch.add_mesh(geo.box(math.Vec3.new(3.0, 3.0, 0.02)), geo.Material { rough: 0.02, albedo: math.Vec3.new(0.6, 0.9, 0.7), transmission: 1.0 })
     if x.pool { k.pools.set([kit.Pool { at: math.Vec3.new(0.0, 0.1, 0.0), size: math.Vec2.new(9.0, 9.0) }]) }
     let veil: Vec<Veil> = if x.own { [Veil.open(k.frame)] } else { [] }
     k.ready()
@@ -26,6 +28,7 @@ fn game(x: Kind) -> (Vec<u8>, u32) needs { rhi.Host, plat.Plat } {
         k.batch.push(floor, math.Mat4.from_translation(math.Vec3.new(0.0, -0.5, 0.0)))
         k.batch.push(tower, math.Mat4.from_translation(math.Vec3.new(0.0, x.high * 0.5, 0.0)))
         if x.glass { k.batch.push(pane, math.Mat4.from_translation(math.Vec3.new(0.0, 1.0, 3.0))) }
+        if x.window { k.batch.push(window, math.Mat4.from_translation(math.Vec3.new(0.0, 1.0, 3.0))) }
         k.follow([seq.Subject { pos: math.Vec3.ZERO }]) { _, _, _ => .None }
         if x.own {
             for v in k.views() {
@@ -58,21 +61,31 @@ test "a scene that nothing reads is drawn in one pass, and looks as it does in t
         let storm = sky.Weather { low: sky.CloudLayer { cover: 0.7, base: 600.0, height: 400.0 }, ..sky.Weather.CLEAR }
         let (below, inside) = (storm.clone(), storm.clone())
         let all: Vec<Kind> = [Kind {}, Kind { burst: "sparks" }, Kind { burst: "big puff of brown dust" }, Kind { weather: .Some(sky.Weather.CLEAR) }, Kind { weather: .Some(storm) }, Kind { weather: .Some(below), high: 480.0 }, Kind { weather: .Some(inside), high: 520.0 }]
-        let one = [game(x) for x in all]
-        // From here on a shader of the game reads the finished scene, and nobody but the game knows what for.
-        let s = rhi.shader("${gfx.PRELUDE}@group(1) @binding(0) var<storage, read_write> out: vec4f;\n@compute @workgroup_size(1) fn main() { out = textureLoad(bones_scene_color, vec2i(0), 0); }")
-        assert !rhi.caps().reads_scene
-        let f = gfx.Frame.new()
-        let own = rhi.layout([rhi.Slot.storage(0, rhi.COMPUTE)])
-        let _ = rhi.compute(s, "main", [f.layout, own])
-        assert rhi.caps().reads_scene
-        for i in 0..all.len() {
-            let two = game(all[i])
-            app.log("one pass, case $i: ${one[i].1} passes, ${two.1} with a late one, ${apart(one[i].0, two.0, 2)} pixels differ, by ${widest(one[i].0, two.0)}")
-            // The tower that may stand in the clouds keeps its late pass: a hundred metres are left free below them.
-            assert if i == 6 { one[i].1 == two.1 } else { one[i].1 < two.1 }
-            assert apart(one[i].0, two.0, 6) * 200 < SIDE * SIDE
-        }
+        // The tower that may stand in the clouds keeps its late pass: a hundred metres are left free below them.
+        both_ways(all, 6)
+    }
+}
+test "a flat clear pane is seen through in one pass, and looks as it does in two" {
+    provide { rhi.Host, plat.Plat, std.tasks.PoolTasks } {
+        assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
+        both_ways([Kind { window: true }, Kind { window: true, burst: "sparks" }], 99)
+    }
+}
+/// Draws them in one pass, then in two, and compares. Case `kept` has two both times.
+fn both_ways(all: [Kind], kept: u64) needs { rhi.Host, plat.Plat } {
+    let one = [game(x) for x in all]
+    // From here on a shader of the game reads the finished scene, and nobody but the game knows what for.
+    let s = rhi.shader("${gfx.PRELUDE}@group(1) @binding(0) var<storage, read_write> out: vec4f;\n@compute @workgroup_size(1) fn main() { out = textureLoad(bones_scene_color, vec2i(0), 0); }")
+    assert !rhi.caps().reads_scene
+    let f = gfx.Frame.new()
+    let own = rhi.layout([rhi.Slot.storage(0, rhi.COMPUTE)])
+    let _ = rhi.compute(s, "main", [f.layout, own])
+    assert rhi.caps().reads_scene
+    for i in 0..all.len() {
+        let two = game(all[i])
+        app.log("one pass, case $i: ${one[i].1} passes, ${two.1} with a late one, ${apart(one[i].0, two.0, 2)} pixels differ, by ${widest(one[i].0, two.0)}")
+        assert if i == kept { one[i].1 == two.1 } else { one[i].1 < two.1 }
+        assert apart(one[i].0, two.0, 6) * 200 < SIDE * SIDE
     }
 }
 test "whatever reads the finished scene keeps the late pass" {
@@ -110,12 +123,13 @@ fn blocks_of(sketch: str) -> u32 needs { rhi.Host, plat.Plat, std.tasks.Tasks } 
     assert rhi.take_error() == ""
     n
 }
-test "a world of blocks has one pass until glass is in view" {
+test "a world of blocks has one pass until water is in view" {
     provide { rhi.Host, plat.Plat, std.tasks.PoolTasks } {
         assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
-        let (bare, glass) = (blocks_of("box stone at=-16,-2,-16 size=32,2,32"), blocks_of("box stone at=-16,-2,-16 size=32,2,32\nbox glass at=0,0,0 size=2,3,1"))
-        app.log("$bare passes, $glass with glass")
-        assert bare < glass
+        let ground = "box stone at=-16,-2,-16 size=32,2,32"
+        let (bare, glass, water) = (blocks_of(ground), blocks_of("$ground\nbox glass at=0,0,0 size=2,3,1"), blocks_of("$ground\nbox glass at=0,0,0 size=2,3,1\nbox water at=3,-1,0 size=2,1,2"))
+        app.log("$bare passes, $glass with glass, $water with water")
+        assert bare == glass && bare < water
     }
 }
 test "a picture of the scene that a game takes for itself is found when it is made" {

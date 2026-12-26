@@ -1,0 +1,130 @@
+namespace model
+
+// A recipe on its way to a finished model, for games that make models while they run. It takes the very steps that `build_files`, `Kit.finish` and `Kit.hulls`
+// take in a row, so what comes out is the same to the bit, however many frames they are spread over and however many threads help.
+
+/// What there is of a model that is being made.
+@derive(Copy, Eq) pub enum Ready {
+    /// Nothing to see yet.
+    Nothing,
+    /// The whole shape with its colours and textures; what is missing is the baked shade in corners and gaps.
+    Shape,
+    /// The same, and `hulls` are there. Only for one that is to have some.
+    Hulls,
+    /// Done.
+    Whole
+}
+@derive(Copy, Eq) enum Maker { Build, Corners, Shape, Hulls, Shade, Whole, Done }
+pub struct Making {
+    files: Vec<File> = []
+    settings: str = ""
+    b: Bake
+    corners: u32
+    /// None before the text is read, then one. `built` is what is known of its costly shapes.
+    recipe: Vec<Recipe> = []
+    built: Tape = Tape { slow: true }
+    kit: Kit = Kit {}
+    /// None before the kit is there, then one.
+    shading: Vec<Shading> = []
+    finishing: Vec<Finishing> = []
+    /// Hulls of the parts before `part`, and that of this one on its way over `points`.
+    done: Vec<geo.Mesh> = []
+    part: u64 = 0
+    points: Vec<math.Vec3> = []
+    hull: Hulling = Hulling {}
+    tape: Tape = Tape {}
+    next: Maker = Maker.Build
+    ready: Ready = Ready.Nothing
+}
+/// What `build_text_with(recipe, settings, files)` and `finish(b)` make. `corners`: also hulls of up to so many corners each, see `Making.hulls`; 0 makes none.
+pub fn Making.of(recipe: str, settings: str, move files: Vec<File>, b: Bake, corners: u32 = 0) -> Making {
+    files.push(File.of("", recipe))
+    Making { files: move files, settings: settings.clone(), b, corners }
+}
+/// The same for a kit that is built already: what is left is its finish and its hulls. `coarse`: shade in the 255 steps that `make` has, so that both give the same bits.
+pub fn Making.kit(move k: Kit, b: Bake, corners: u32 = 0, coarse: bool = false) -> Making { Making { kit: move k, b, corners, tape: Tape { on: coarse }, next: Maker.Corners } }
+/// Does the next step: a fraction of a millisecond for most, see the README for the longest. Says what there is now; when that changes, `model` has more to
+/// show. `woven` is best the same for all. After `Whole` it does nothing. `whole`: for one who waits for the end anyway; fewer and longer steps, all in all a
+/// little quicker.
+pub fn Making.step(mut m: Making, mut woven: Weaves, whole: bool = false) -> Ready needs { std.tasks.Tasks } fails { Bad } {
+    match m.next {
+        .Build => if m.build(whole)? { m.next = .Corners }
+        .Corners => {
+            if m.shading.is_empty() { m.shading.push(Shading.of(m.kit, m.b)) } else if !m.shade(whole) || m.shading[0].next != Shader.Corners {
+                m.finishing.push(Finishing.of(m.kit, m.b, m.shading[0].done.size))
+                m.next = .Shape
+            }
+        }
+        .Shape => if !m.finishing[0].step(m.kit, m.shading[0].done, mut woven, whole) {
+            m.next = .Hulls
+            m.ready = .Shape
+        }
+        .Hulls => if !m.wrap() {
+            m.next = if m.shading[0].bakes() { .Shade } else { .Whole }
+            if m.corners > 0 { m.ready = .Hulls }
+        }
+        .Shade => if !m.shade(whole) {
+            m.finishing[0].renew(m.kit)
+            m.next = .Whole
+        }
+        .Whole => if !m.shading[0].bakes() || !m.finishing[0].step(m.kit, m.shading[0].done, mut woven, whole) {
+            m.next = .Done
+            m.ready = .Whole
+        }
+        .Done => {}
+    }
+    m.ready
+}
+fn Making.shade(mut m: Making, whole: bool) -> bool needs { std.tasks.Tasks } { m.shading[0].step(m.kit, mut m.tape, whole) }
+/// Reads the recipe, or goes on with the blob that is missing, or builds it as far as what is known reaches. True once the parts are there.
+fn Making.build(mut m: Making, whole: bool) -> bool needs { std.tasks.Tasks } fails { Bad } {
+    if m.recipe.is_empty() {
+        let r = gather("", m.files, Words {})?
+        if !m.settings.trim().is_empty() { r.set(m.settings)? }
+        m.recipe.push(move r)
+        return false
+    }
+    if m.built.blob.len() > 0 {
+        if m.built.blob[0].step(whole) { return false }
+        if m.built.blob.try_pop() is .Some(b) { m.built.shapes.push(.Some(b.casting.s)) }
+        return false
+    }
+    m.built.slow = !whole || m.built.shapes.len() > 0
+    m.built.again()
+    let (kit, built) = run_all(m.recipe[0], Builder { given: m.files.clone(), asked_files: true, tape: std.mem.take(mut m.built) }, style.Choice {})?
+    if built.stopped {
+        m.built = move built
+        return false
+    }
+    m.kit = move kit
+    m.files = []
+    true
+}
+/// One more point of the hull of the part in work. False when all parts have theirs.
+fn Making.wrap(mut m: Making) -> bool {
+    if m.corners == 0 || m.part == m.kit.parts.len() { return false }
+    let p = m.kit.parts[m.part]
+    if p.body.faces() == 0 {
+        m.part += 1
+        return true
+    }
+    if m.points.is_empty() {
+        let w = m.shading[0].world[m.part]
+        m.points = [w.transform_point3(v) for v in p.body.p]
+        m.hull = Hulling.of(m.points)
+        return true
+    }
+    if m.hull.grow(m.points, m.corners) { return true }
+    let s = m.hull.solid(m.points)
+    s.join_flat(0.5)
+    m.done.push(s.to_mesh(p.name, 1.0))
+    m.points = []
+    m.part += 1
+    true
+}
+/// The model as `step` said that it is. Empty before there is a shape.
+pub fn Making.model(m: Making) -> geo.Model { if m.ready == .Nothing { geo.Model {} } else { m.finishing[0].m.clone() } }
+/// One convex solid for each part, as from `Kit.hulls`. Empty until all are done, which is soon after the shape, before the shade.
+pub fn Making.hulls(m: Making) -> Vec<geo.Mesh> { if m.next == .Shade || m.next == .Whole || m.next == .Done { m.done.clone() } else { [] } }
+/// The parts, from the second step on: for `bounds` and names.
+pub fn Making.parts(m: Making) -> Kit { m.kit.clone() }

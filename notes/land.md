@@ -15,7 +15,8 @@
 **2. The close-up shape comes later.** Two thirds of a person's work is level 0, and nothing the rules read needs it: every measure of `Cast` comes from levels 1 and 2. So `Kit.actor` gives the person at once with level 1 standing in for level 0, and `Kit.begin` finishes level 0 in steps: `par.Later` with `Kit.spare`, the types and the one share of `live` (`notes/live.md`). There is no second budget.
 - `Kit.at_once()` (no window, films, a tool playing): all at once, as before.
 - `look painted` needs level 0 for its measures: whole at once, as before.
-- `gfx.Batch.replace` puts the finished model under the number of the stand-in. It is a small commit in `late`'s file.
+- The stand-in goes into a number of `Batch.reserve`, and `Batch.fill` puts the finished model there: `live`'s functions. My own `Batch.replace` is gone again.
+- The work goes on where a scene ends, behind `held.actors`: called at the start of a frame it brought the maker of people into flat games, and at the end of a scene into those that never name anybody. A browser build leaves it out when no file says `.actor(` or `npc`; then `Kit.actor` makes everybody whole at once.
 
 ## What still stands still
 

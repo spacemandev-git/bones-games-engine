@@ -26,6 +26,36 @@ A game begins on Low in a browser and climbs within seconds where the machine ha
 
 Rules give the same bits in both, so a replay recorded natively checks in the browser: `tools/play.sh NAME check FILE web`.
 
+## Browsers without WebGPU
+
+**A plainly started Chromium has no WebGPU.** For a picture take `tools/bones screenshot NAME --web` or `node tools/web-shot.mjs NAME out.png`; in a test of your own, `launch` from `tools/browser.mjs`. `await launch()` has WebGPU, `await launch(true)` has WebGL2 on the graphics card, `await launch('software')` has no graphics card.
+
+Without WebGPU Bones draws through WebGL2, by itself; this is experimental. All starters and show games play. Look at yours with `?gpu=webgl2` in the address, and with `?gpu=software` as on a machine without a graphics card.
+
+- **Left out by itself**, with one line in the log that begins "without WebGPU": grass and flowers, particles of `vfx` (their lights stay), spray, `fluid`, bounced light (`gi`).
+- **A game with compute shaders of its own** asks `rhi.caps().compute` first and does without them; if it draws what they would have made, it ends with "This game needs WebGPU".
+- **Without a graphics card** light, shadows, clouds, water and distant models get plainer by themselves. More: [engine/rhi](../../../engine/rhi/README.md#browsers-without-webgpu).
+
+What a kind of game costs, in pictures a second (seconds to the first picture), at 1280x720 on an M4 with ten cores, Chromium 1259 without a window:
+
+| What it draws | Game | WebGPU | WebGL2 on the card | Processor alone |
+| --- | --- | --- | --- | --- |
+| 2D tiles and sprites | `start_tiles` | 1060 (0.3) | 627 (0.2) | about 30 (1.8) |
+| a small lit scene | `starter` | 146 (1.3) | 82 (1.1) | 14 (17) |
+| voxels | `start_blocks` | 185 (2.8) | 76 (1.5) | 12 (19) |
+| rooms and lamps | `start_first` | 225 (0.7) | 70 (1.0) | 8.6 (13) |
+| from above, many figures | `start_top` | 242 (0.8) | 70 (1.2) | 8.9 (9.6) |
+| a village with people | `start_third` | 172 (1.1) | 47 (1.4) | 6.0 (10) |
+| a wide land | `start_world` | 132 (1.0) | 69 (1.2) | 6.9 (8.5) |
+| the sea | `start_boat` | 90 (2.1) | 46 (2.1) | 5.8 (21) |
+| a forest | `start_race` | 170 (2.0) | 75 (1.9) | 5.6 (20) |
+| two cameras | `start_split` | 143 (1.2) | 41 (3.2) | 3.2 (13) |
+
+- The first two ways at High and free of the screen's 60 beats; the last with automatic quality, which draws a quarter of the width there. Single runs; the processor alone swings by a third from run to run, `start_tiles` from 13 to 42.
+- WebGPU has the grass, the other two do not. A game that takes under 60 through WebGL2 at High is given less by `app.Quality`.
+- For a machine without a graphics card, a 2D game is the honest choice. In 3D: few models, few triangles, one camera.
+- Yours: `tools/build-web.sh NAME`, then `node tools/web-paths.mjs NAME --table`. The first two columns above: `--paths=webgpu,webgl2 --free --query=BONES_QUALITY=2`.
+
 ## Hosting
 
 Any static host will do. All paths are relative, so a sub-folder works. Requirements: https (or localhost), and compression, which more than halves the wasm. Let it send `.wasm` as `application/wasm`: with another name the game starts too, but Chrome compiles it anew at every visit.

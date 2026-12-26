@@ -85,6 +85,9 @@ pub struct Stage {
     /// own, such as a camera's, see `app.Ticks.mix`.
     pub ticks: app.Ticks = app.Ticks {}
     eased: bool = false
+    /// What `build` was asked for during play, and the time that a frame has for it.
+    pub models: live.Models
+    pub spare: par.Share = par.Share.whole()
 }
 
 fn share(species: u32) -> foliage.Share { foliage.Share { species, weight: 1.0 } }
@@ -194,7 +197,7 @@ pub fn Stage.new(move scene: Scene) -> Stage needs { rhi.Host, plat.Plat, std.ta
     f.post.contrast = 1.08
     f.post.temperature = 0.10
     app.log("stage: land ${(t1 - t0).round()} ms, ${scatter.plants.len()} plants ${(t2 - t1).round()} ms, ground ${(t3 - t2).round()} ms, effects ${(plat.Plat.now_ms() - t3).round()} ms")
-    let s = Stage { quality: app.Quality.start(), scene, frame: f, batch: b, fx, land, way, sky: s, far, scatter, turf, solids: [(r.0, r.1, r.2 * 0.8) for r in stones if r.2 > 0.35] }
+    let s = Stage { models: live.Models.new(geo.Model { meshes: [stone(1)] }), quality: app.Quality.start(), scene, frame: f, batch: b, fx, land, way, sky: s, far, scatter, turf, solids: [(r.0, r.1, r.2 * 0.8) for r in stones if r.2 > 0.35] }
     // Pictures taken without a window are whole from the first one on.
     if app.env("BONES_HEADLESS") is .Some(_) { while s.grow() {} }
     s
@@ -267,6 +270,9 @@ pub fn Stage.begin(mut s: Stage, a: app.App) needs { rhi.Host, plat.Plat, std.ta
     if a.frame > 2 { let _ = s.grow() }
     if !s.steady { let _ = s.quality.tick(a) }
     s.batch.clear()
+    // Films and tools want the same pictures every time, and before the first ones nobody sees a stop.
+    if a.headless || !a.live || s.steady || a.frame <= 2 { s.spare = par.Share.whole() } else { s.spare.begin(std.f64.max(s.quality.goal().to_f64(), 8.0) * 0.125) }
+    s.models.turn(mut s.batch, mut s.spare)
     s.lights.clear()
     s.movers.clear()
     s.steps = s.ticks.due(a)
@@ -281,15 +287,10 @@ pub fn Stage.light(mut s: Stage, at: math.Vec3, color: math.Vec3, range: f32) { 
 pub fn Stage.press(mut s: Stage, at: math.Vec3, radius: f32) { s.movers.push(math.Vec4.new(at.x, at.y + radius * 0.5, at.z, radius)) }
 /// A model from its recipe text, as the `model` package explains it; `settings` change its `param`s: "lit=1 size=2".
 /// A mistake in the text is named in the log and a small stone stands in. `files` holds what the recipe uses and prints, by the paths it writes:
-/// `[model.File.of("parts/crest.txt", CREST), model.File { name: "king.png", bytes }]`.
+/// `[model.File.of("parts/crest.txt", CREST), model.File { name: "king.png", bytes }]`. During play it is made over several frames, so that no picture is late: the number can be shown
+/// at once, and the model is seen when its shape is there, then its shade.
 pub fn Stage.build(mut s: Stage, recipe: str, settings: str, move files: Vec<model.File> = []) -> u32 needs { rhi.Host, plat.Plat, std.tasks.Tasks } {
-    try {
-        let k = if files.is_empty() { model.build_text(recipe, settings)? } else { model.build_text_with(recipe, settings, files)? }
-        s.batch.add(k.finish(model.Bake { ao_rays: 12, texture: 128 }))
-    } catch { model.Bad { text } => {
-        app.log("recipe: ${text}")
-        s.batch.add_mesh(stone(1), geo.Material {})
-    } }
+    s.models.ask(mut s.batch, mut s.spare, model.Making.of(recipe, settings, files, model.Bake { ao_rays: 12, texture: 128 }))
 }
 /// A particle effect from its text, as the `vfx` package explains it. Play it with `fx.play`.
 pub fn Stage.effect(mut s: Stage, text: str) -> vfx.Known needs { plat.Plat } {

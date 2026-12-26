@@ -75,22 +75,26 @@ pub fn Kit.actor(mut k: Kit, name: str, looks: cast.Options) -> Actor needs { rh
         app.log("cast: $why")
         return Actor.new(mut k.batch, anim.HumanDesc {})
     } }
-    if job.is_some() { who.models[0] = who.models[1].clone() }
-    let models = [k.batch.add(m) for m in who.models]
+    let models: Vec<u32> = []
+    if job.is_some() {
+        models.push(k.batch.reserve())
+        k.batch.fill(models[0], who.models[1], false)
+    }
+    for i in models.len()..who.models.len() { models.push(k.batch.add(who.models[i])) }
     for m in models { k.batch.name(m, name, "figure") }
-    if job is .Some(j) { let _ = k.dressing.add(Dressing { job: j, model: models[0] }) }
+    if job is .Some(j) { let _ = k.dressing.add(Dressing { job: j, model: models[0], mark: k.batch.mark(models[0]) }) }
     // Its triangles and pictures are on the graphics card now, and nobody reads them here again: they are megabytes, and games copy their people.
     who.models.clear()
     k.casts.push((key, who.clone(), models.clone()))
     Actor.on(who, models, seed)
 }
-/// Somebody whose near model is still being made, and the number that the middle one has in its place.
-struct Dressing { job: cast.Job, model: u32, fault: str = "" }
+/// Somebody whose near model is still being made, and the number that the middle one has in its place; `mark` tells it from a later model, see `gfx.Batch.mark`.
+struct Dressing { job: cast.Job, model: u32, mark: u32, fault: str = "" }
 /// A character, and what is left to do for its near model when that can wait.
 fn Kit.make_person(mut k: Kit, name: str, looks: cast.Options) -> (cast.Cast, Option<cast.Job>) fails { cast.Bad } {
     let j = cast.from_text(name, cast.recipe(name)?, looks)?
     // Before the first picture everybody waits anyway, and gets the whole.
-    if k.showing && !k.at_once() && j.far_first() {
+    if held.actors() && k.showing && !k.at_once() && j.far_first() {
         while !j.sketched() { let _ = j.step()? }
         let who = j.sketch(mut k.swatches)?
         return (who, .Some(j))
@@ -101,7 +105,7 @@ fn Kit.make_person(mut k: Kit, name: str, looks: cast.Options) -> (cast.Cast, Op
     (j.finish_with(mut k.swatches)?, .None)
 }
 /// Goes on with the near models of people while this frame has time for it. At most one is finished in a frame: it still has to go to the graphics card.
-/// To be called before anything is pushed.
+/// To be called while nothing is pushed.
 fn Kit.dress_people(mut k: Kit) needs { rhi.Host, plat.Plat } {
     let done = k.dressing.turn(mut k.spare, { => plat.Plat.now_ms() }) { _t, mut d =>
         let ready = d.job.step() catch { cast.Bad { why } => {
@@ -112,10 +116,10 @@ fn Kit.dress_people(mut k: Kit) needs { rhi.Host, plat.Plat } {
     }
     let .Some(q) = done else { return }
     let d = q.1
-    let model = d.model
+    if k.batch.mark(d.model) != d.mark { return }
     if !d.fault.is_empty() { return app.log("cast: ${d.fault}") }
     let near = d.job.near(mut k.swatches) catch { cast.Bad { why } => { return app.log("cast: $why") } }
-    k.batch.replace(model, near)
+    k.batch.fill(d.model, near, true)
 }
 //#
 fn Actor.on(c: cast.Cast, models: Vec<u32>, seed: u32) -> Actor {
@@ -171,12 +175,13 @@ pub fn Actor.joint(a: Actor, part: u32) -> math.Mat4 {
 /// Between two places of a thing that turned little.
 fn ease_matrix(a: math.Mat4, b: math.Mat4, t: f32) -> math.Mat4 {
     if t >= 1.0 { return b }
-    math.Mat4 { x_axis: a.x_axis.lerp(b.x_axis, t), y_axis: a.y_axis.lerp(b.y_axis, t), z_axis: a.z_axis.lerp(b.z_axis, t), w_axis: a.w_axis.lerp(b.w_axis, t) }
+    math.Mat4 { x_axis: a.x_axis.mix(b.x_axis, t), y_axis: a.y_axis.mix(b.y_axis, t), z_axis: a.z_axis.mix(b.z_axis, t), w_axis: a.w_axis.mix(b.w_axis, t) }
 }
 /// Draws it as this frame's view sees it: from far away with fewer triangles. Call after the view is set.
 pub fn Actor.show(mut a: Actor, mut k: Kit, at: math.Mat4) {
     a.far = k.view.eye.distance(math.Vec3.new(at.w_axis.x, at.w_axis.y, at.w_axis.z))
     a.ease = k.ease()
+    for g in mut k.cover { if a.far < 30.0 { g.walkers.push(math.Vec4.new(at.w_axis.x, at.w_axis.y, at.w_axis.z, 0.55)) } }
     a.draw(mut k.batch, at)
 }
 pub fn Actor.draw(mut a: Actor, mut b: gfx.Batch, at: math.Mat4) {
@@ -348,7 +353,7 @@ pub fn Hero.grip(h: Hero, alpha: f32) -> math.Mat4 {
     h.stand(alpha).mul(h.look.joint(anim.HAND + anim.RIGHT)).mul(math.Mat4.from_rotation_translation(math.Quat.from_rotation_x(-std.f32.HALF_PI), math.Vec3.new(0.07, 0.0, 0.0)))
 }
 /// Between the last two ticks.
-pub fn Hero.at(h: Hero, alpha: f32) -> math.Vec3 { h.was.lerp(h.body.pos, alpha) }
+pub fn Hero.at(h: Hero, alpha: f32) -> math.Vec3 { h.was.mix(h.body.pos, alpha) }
 /// Where the person is drawn: at the start of a jump a little below the body, see `anim.Leap`.
 fn Hero.shown(h: Hero, alpha: f32) -> math.Vec3 { h.at(alpha).add(math.Vec3.new(0.0, h.sag + (h.leap.lag - h.sag) * alpha, 0.0)) }
 /// Its feet and facing as drawn between the last two ticks: the space of `look.joint`. Call it after `draw`.

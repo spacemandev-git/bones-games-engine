@@ -39,6 +39,9 @@ pub struct KitDesc {
     pub assets: str = ""
     /// How menus and words look: `Midnight`, `Parchment`, `Redline`, `Meadow` or `Relay` (`ui.themes()`). Empty takes the first.
     pub theme: str = ""
+    /// The face of titles and counters: `comic`, `paper`, `block`, `stencil`, `carved`, `racing`, `bubble` or `future`; the name of a theme or of an art
+    /// style for the one that belongs to it; or `NAME` for `fonts/NAME.ttf` among the game's files. Empty keeps the letters of all other text.
+    pub letters: str = ""
     /// A `seq.RigDesc` as text, the kind first: `orbit distance 6`, `chase distance 8` behind a vehicle, `shoulder`, `first` through the eyes,
     /// `top distance 22` and `iso distance 30` from above, `side`, `fly`, `fixed`, `group`, `watch`.
     pub camera: str = "orbit"
@@ -153,6 +156,8 @@ pub struct Kit {
     pub shadows: f32 = 160.0
     /// Still water, drawn with the rest. A `Level` fills it.
     pub pools: Pools
+    /// What grows on the ground, in a scene with a `cover` block. A `Level` fills it.
+    pub cover: Vec<Cover> = []
     overlay: Vec<seq.Overlay> = []
     paint: ui.Painter
     pad: ui.Pad
@@ -240,11 +245,15 @@ pub struct Kit {
     solid_to: u64 = 0
     seam: Option<u64> = Option.None
     bare: u64 = 0
+    /// Where the late things begin that `sheer` told of.
+    sheer_from: u64 = 0
     /// How high the solid things reach that were drawn since `solids`, and how far: land and cells know it. Without it nobody does.
     tall: Option<(f32, f32)> = Option.None
     /// What this frame has left for work that can wait, such as people and models that are made during play. One for all of it:
     /// `par.Later.turn(mut row, mut k.spare, { => plat.Plat.now_ms() }) { … }`.
-    pub spare: par.Share = par.Share {}
+    pub spare: par.Share = par.Share.whole()
+    /// Models that are being made, see `Kit.model`.
+    pub models: live.Models = live.Models {}
     /// Recording time of the last frame, nanoseconds.
     pub cpu_ns: u64 = 0
     began: u64 = 0
@@ -384,12 +393,14 @@ pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, plat.Plat } {
     }
     if !k.agent.begin(mut k.app) { return false }
     k.began = std.perf.now_ns()
+    k.ui.wear(k.desc.letters)
     if k.reel.is_some() { k.quality.fix(2) }
     k.settings.steer(mut k.quality)
     k.quality.still = k.menu != .Play || k.app.veiled
     let first = k.app.frame <= 1
     k.regrade = k.quality.tick(k.app) || first
-    k.spare.begin(if k.at_once() { par.Share.ALL } else { k.goal() * if k.quality.still { 0.5 } else { 0.125 } })
+    // Before the first picture nobody sees a stop.
+    k.spare.begin(if k.at_once() || first { par.Share.ALL } else { k.goal() * if k.quality.still { 0.5 } else { 0.125 } })
     let dt = k.app.dt
     let was_drawn = k.drawn
     k.drawn = k.agent.drawing()
@@ -402,8 +413,8 @@ pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, plat.Plat } {
     k.batch.clear()
     // `cost` is that of the frame before.
     k.showing = k.showing || k.app.frame > 1 && !k.app.headless && !k.app.cost.veiled
-    k.dress_people()
     k.heroes = 0
+    for g in mut k.cover { g.walkers.clear() }
     k.lights.clear()
     let pad = k.hold_pads()
     if !k.seats.is_empty() { k.gather() }
@@ -471,6 +482,12 @@ pub fn Kit.begin(mut k: Kit) -> bool needs { rhi.Host, plat.Plat } {
 }
 /// Nobody waits for pictures, but they have to be exact: without a window, in films and when a tool plays. Then nothing is put off to later frames.
 pub fn Kit.at_once(k: Kit) -> bool { k.app.headless || k.agent.on || k.reel.is_some() }
+/// A model that the game thinks up while it runs: a sword, a creature, a house, from its recipe as the `model` package explains it. `settings` change its `param`s: "size=2 seed=7";
+/// `files` holds what the recipe uses and prints. The number can be shown and placed at once, and no picture is late for it: the model is seen when its shape is there, then its
+/// shade. With `hulls`, corners a part, `k.models.hulls(k.batch, id)` gives the convex solids for its body as soon as they are there. `k.batch.remove(id)` when nobody wants it any more.
+pub fn Kit.model(mut k: Kit, recipe: str, settings: str, move files: Vec<model.File> = [], hulls: u32 = 0) -> u32 needs { rhi.Host, plat.Plat, std.tasks.Tasks } {
+    k.models.ask(mut k.batch, mut k.spare, model.Making.of(recipe, settings, files, model.Bake { ao_rays: 12, texture: 128 }, hulls))
+}
 /// Milliseconds that one picture may take.
 fn Kit.goal(k: Kit) -> f64 {
     let ms = k.quality.goal()
@@ -582,7 +599,7 @@ pub fn Kit.step(mut k: Kit) {
     for p in 0..k.seats.len() { if p != k.me { k.seats[p].actions.step() } }
     let _ = k.fx.tick()
 }
-/// How far the picture lies between the last two ticks, 0..1. Draw what moves, and film it, at `was.lerp(now, k.alpha())`: on a
+/// How far the picture lies between the last two ticks, 0..1. Draw what moves, and film it, at `was.mix(now, k.alpha())`: on a
 /// screen of 60 pictures a second it is 1, on others motion stays even.
 pub fn Kit.alpha(k: Kit) -> f32 { if k.reel is .Some(r) { r.between } else if k.app.live { k.pace.alpha } else { k.clock.alpha } }
 /// The same for things that runs without a screen show at the newest tick: 1 there.
@@ -775,10 +792,12 @@ pub fn Kit.keep(mut k: Kit, move now: Kit) {
     k.batch = now.batch
     k.air = now.air
     k.pools = now.pools
+    k.cover = now.cover
     k.paint = now.paint
     // Models made since are still in the batch.
     k.casts = now.casts
     k.dressing = now.dressing
+    k.models = now.models
     k.cameras = now.cameras
     k.rooms = now.rooms
     k.wall = now.wall
@@ -844,6 +863,10 @@ pub fn Kit.solids(mut k: Kit, mut c: rhi.Cmd) needs { rhi.Host } {
     if k.air.len() > 0 { k.air[0].compute(k.frame, mut c) }
     k.frame.begin_opaque(mut c)
     k.batch.draw(mut c)
+    if held.greens() { for g in mut k.cover {
+        g.prepare(c, k.quality.pick([0.35, 0.65, 1.0, 1.0]))
+        g.draw(mut c)
+    } }
     k.fx.draw(mut c)
     k.solid_to = c.words.len()
     k.tall = .None
@@ -863,7 +886,11 @@ pub fn Kit.clear_things(mut k: Kit, mut c: rhi.Cmd) {
     k.frame.begin_late(mut c)
     for s in k.air { s.draw_late(mut c) }
     k.bare = c.words.len()
+    k.sheer_from = k.bare
 }
+/// Tells that nothing recorded since `clear_things` reads the finished scene (`bones_scene_color`, `bones_scene_depth`): it only blends over what is there, as glass that does not
+/// bend. Call it right after drawing such things of your own, and before you draw any that do: when all else can do without too, the frame then has one scene pass instead of two.
+pub fn Kit.sheer(mut k: Kit, c: rhi.Cmd) { k.bare = c.words.len() }
 /// Whether nothing in this view needs the finished scene, so that all that is left can be drawn over the solid things in their own pass: no water, glass or marks, no
 /// heat and no drops, no cloud before anything, and nothing of the game's own in the late pass, for that may read whatever it likes.
 fn Kit.whole(k: Kit, c: rhi.Cmd) -> bool needs { rhi.Host } {
@@ -878,7 +905,9 @@ fn Kit.whole(k: Kit, c: rhi.Cmd) -> bool needs { rhi.Host } {
 pub fn Kit.close_scene(mut k: Kit, mut c: rhi.Cmd) needs { rhi.Host, plat.Plat } {
     let one = k.whole(c)
     if one && k.seam is .Some(at) {
+        let own = c.words[k.sheer_from..k.bare].to_vec()
         k.frame.rejoin(mut c, at)
+        c.words.append_copy(own)
         for s in k.air { s.draw_bolt(mut c) }
     } else { k.pools.draw_late(mut c) }
     k.seam = .None
@@ -902,6 +931,10 @@ pub fn Kit.close_scene(mut k: Kit, mut c: rhi.Cmd) needs { rhi.Host, plat.Plat }
     }
     k.agent.zone_end()
     k.show_flat(mut c)
+    // What was pushed is drawn, so a model may change. Here and not in `begin`: a flat game never comes by, and its browser build leaves out all that makes models.
+    k.batch.clear()
+    provide { par.Web } { k.models.turn(mut k.batch, mut k.spare) }
+    if held.actors() { k.dress_people() }
 }
 /// Menus and the interface over the picture in `c`; then the frame ends. For games that draw without the 3D frame, such as with
 /// `sprite.Painter`: call it instead of `show`.

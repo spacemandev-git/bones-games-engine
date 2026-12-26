@@ -121,13 +121,18 @@ fn Night.build(mut n: Night, f: gfx.Frame, step: u32) -> bool needs { rhi.Host }
             n.holo = rhi.pipeline(rhi.PipelineDesc { vs: h, fs: h, layouts: layouts.to_vec(), cull: .None, depth_format: gfx.DEPTH, depth_write: false, samples: gfx.SAMPLES, targets: [light], buffers: street_vertices() })
         }
         3 => {
-            let s = rhi.shader("${gfx.PRELUDE}${AIR}")
+            let s = rhi.shader("${gfx.PRELUDE}${if rhi.caps().compute { AIR } else { air_by_layer() }}")
             n.fill_glow = rhi.compute(s, "glow", [f.layout, n.fill_layout])
             n.fill_air = rhi.compute(s, "air", [f.layout, n.fill_layout])
         }
         _ => return true
     }
     false
+}
+/// `AIR` where a compute shader may write only the texel of its own number: each layer goes the whole way to itself.
+fn air_by_layer() -> str {
+    AIR.replace("let id = vec3u(id0.xy, id0.z * 4u + u32(night.t.z));", "let id = id0; if ((id.z & 3u) != u32(night.t.z)) { return; }")
+        .replace("s < 32u", "s <= id.z").replace("left *= gone; textureStore(air_out, vec3i(vec2i(id.xy), i32(s)), vec4f(sum, left));\n  }", "left *= gone;\n  }\n  textureStore(air_out, vec3i(id), vec4f(sum, left));")
 }
 /// Sends the finished street to the GPU.
 fn Night.take(mut n: Night, k: Kit, t: Town) needs { rhi.Host } {
@@ -241,15 +246,16 @@ fn Night.cast(n: Night, mut c: rhi.Cmd) {
     }
 }
 /// Light volumes; before the opaque pass.
-fn Night.fill(n: Night, f: gfx.Frame, mut c: rhi.Cmd, all: bool) {
+fn Night.fill(n: Night, f: gfx.Frame, mut c: rhi.Cmd, all: bool) needs { rhi.Host } {
+    let whole = rhi.caps().compute
     c.compute(10)
     c.group(0, f.group(false))
     c.group(1, n.fill_group)
     c.pipeline(n.fill_glow)
-    c.dispatch(5, 3, 6)
+    c.dispatch(5, 3, if whole { 6 } else { 24 })
     let _ = all
     c.pipeline(n.fill_air)
-    c.dispatch(12, 7, 1)
+    c.dispatch(12, 7, if whole { 1 } else { 32 })
     c.end()
     c.copy_texture(n.air_work, n.air, rhi.Region { w: 96, h: 54, d: 32 })
 }
