@@ -26,3 +26,7 @@ The first person of a page still takes a long frame: the browser compiles that c
 
 - **Land, plants, `blocks`.** Only `start_boat`, `start_flight`, `start_race`, `start_third` and `start_world` use land or plants, and they build it before the first picture. No starter ships a ktx texture, so `blocks` has nothing to do there. The merger's run on `join/0.5.1` shows no stops in start_blocks, boat, first, flight, race, tiles and starter. It shows a single one of about 50 ms in coop, side, third and top, whose cause was not looked into.
 - **`terrain.World.follow`** makes whole fine tiles in one tick when a player flies fast (`terrain_demo`, `TILES=1`), and **`kit.Level`** opens another level in one frame. Both are real, but no starter does either, so nothing here was built for them.
+
+## A fault in the base (`join/0.5.1` at dd421acc), not touched here
+
+`games/gputest/live_tests.blood`, "a hundred models are made during play without a stop, and are those made at once", needs 83 s of computing on SpaceSpark and is stopped after 30 s. It fails there with and without this branch, and passes with `--timeout`. It belongs to `live`: fewer models, or a time limit of its own.
