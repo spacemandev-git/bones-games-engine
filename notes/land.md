@@ -18,6 +18,20 @@
 - The stand-in goes into a number of `Batch.reserve`, and `Batch.fill` puts the finished model there: `live`'s functions. My own `Batch.replace` is gone again.
 - The work goes on where a scene ends, behind `held.actors`: called at the start of a frame it brought the maker of people into flat games, and at the end of a scene into those that never name anybody. A browser build leaves it out when no file says `.actor(` or `npc`; then `Kit.actor` makes everybody whole at once.
 
+## Measured
+
+Untouched starters in Chrome on SpaceSpark, quality ultra, base (dd421acc) and branch in turn, five rounds, less than 15 % of the machine busy before each run. Medians, least and most.
+
+| | base | branch |
+| --- | --- | --- |
+| start_world, longest pause in play | 283 ms (267 to 283) | 150 ms (150 to 167) |
+| start_world, all pauses by the game | 633 ms (600 to 667) | 333 ms (300 to 383) |
+| start_world, usual time of the game in a frame | 3.0 ms (2.8 to 3.1) | 1.6 ms (1.5 to 1.6) |
+| start_party, longest pause at the start | 117 ms (117 to 133) | 83 ms (83 to 100) |
+| start_party, work of the game in those pauses | 191 ms (190 to 193) | 128 ms (125 to 129) |
+
+`game.wasm` grows: start_tiles 3 KB, start_side 21 KB, start_party and start_top 30 KB. No demo was measured.
+
 ## What still stands still
 
 The first person of a page still takes a long frame: the browser compiles that code on first use, the pictures of cloth are painted once, and the game makes its own `anim` clips there.
