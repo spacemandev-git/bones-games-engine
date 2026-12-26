@@ -397,7 +397,7 @@ From start to finish: [docs/AGENTS_GUIDE.md](docs/AGENTS_GUIDE.md). The first pa
 
 Unless a line says otherwise: one Apple M4 with 10 cores, 1920 × 1080, before 0.5, **while many other programs were using it**. Most are the best times seen: read them as what is possible, not as a promise. No quiet machine has been available yet. Each package README says how its numbers were taken.
 
-What 0.6.0 changed, the losses too: [docs/PERFORMANCE.md](docs/PERFORMANCE.md#060-beside-050). How the five demos do in four browsers, and beside the same games written with three.js, where Bones is ahead in some things and behind in others: [docs/PERFORMANCE.md](docs/PERFORMANCE.md#beside-threejs).
+What 0.6.0 changed, the losses too: [docs/PERFORMANCE.md](docs/PERFORMANCE.md#060-beside-050). How the five demos of 0.5.0 did in four browsers, and beside the same games written with three.js, where Bones is ahead in some things and behind in others: [docs/PERFORMANCE.md](docs/PERFORMANCE.md#beside-threejs).
 
 | What | Cost | Conditions |
 | --- | --- | --- |

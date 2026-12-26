@@ -148,22 +148,8 @@ Beside it lies what comes only when it is needed: a display face for titles wher
 Every starter and show game plays through WebGL2, and without a graphics card too, slowly: [what each kind of game costs there](../skills/bones/references/web.md#browsers-without-webgpu), measured on an M4 in Chromium.
 
 ### On other machines
-With the finished version. The seconds run until the page says that the game is ready; frame to frame is the shortest time between two pictures when the screen sets no limit.
-
-TO MEASURE: MacBook (M4 Max), Chrome, 1920x1080, held at High, 0.5.0 → 0.6.0, the middle of three.
-
-| Game | First visit, ready, s | Second visit, ready, s | Frame to frame, ms | The card's own clock, ms | The thread that draws, ms a frame | Memory of the page, MB | Memory of the card, MB |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| starter | – | – | – | – | – | – | – |
-| start_side | – | – | – | – | – | – | – |
-| start_blocks | – | – | – | – | – | – | – |
-| start_world | – | – | – | – | – | – | – |
-| start_race | – | – | – | – | – | – | – |
-| show_isle | – | – | – | – | – | – | – |
-| show_sprites | – | – | – | – | – | – | – |
-| dogfight | – | – | – | – | – | – | – |
-| show_worlds | – | – | – | – | – | – | – |
-| show_players | – | – | – | – | – | – | – |
+With the finished version. 
+**A Mac.** Of the ten games meant for a MacBook (M4 Max), Chrome, 1920x1080, held at High, only `show_isle` was measured before the release, three rounds of each version. From 0.5.0 to 0.6.0 (ae6b179b) all threads together need 2.52 instead of 2.98 ms a picture, the page holds 110 instead of 129 MB, and a frame takes the same time, 1.26 and 1.28 ms. The other nine, and the tables [beside three.js](#beside-threejs), follow after the release.
 
 **Safari's engine** (WebKit 27.2 of Playwright, 1280x720, the same MacBook): at 98fd6e48, on the way to 0.6.0, these ten games started and drew the right picture without an error of the graphics card. Nobody took their times.
 
@@ -178,7 +164,7 @@ TO MEASURE: Windows 10, RTX 5080, Ryzen 7 5800X, 1920x1080, 0.6.0. Seconds to th
 | start_race | – | – | – |
 
 - **Firefox on Linux.** The five demos of the web site in Firefox 162 with WebGPU switched on, RTX 5090, 1920x1080, four threads, the finished version (ae6b179b), seconds to the first picture at the first and the second visit, the middle of three: `show_isle` 0.43 and 0.42, `show_sprites` 0.59 and 0.44, `show_worlds` 0.63 and 0.55, `show_players` 2.92 and 0.82, `dogfight` 5.09 and 0.93. All hold 60 pictures a second; `dogfight` begins with 30 to 34 for its first 4 s, for a reason nobody has looked into. [Its new order of shaders](#firefox-first-what-is-drawn) was measured alone.
-- **A screen of 120 Hz.** TO MEASURE: a game that cannot draw every picture there. Its even pace was tried with made-up clocks so far.
+- **A screen of 120 Hz.** Nobody has watched a game there yet that cannot draw every picture. Its even pace was tried with made-up clocks only.
 
 ## The five demos in 0.5
 Measured with 0.5.0 on 24 December 2026, with a screen of 60 Hz. Seconds to the first picture, first and second visit; then frames a second, one number where both visits agree. Other programs were using the Windows PC; the Mac was quiet for Chrome.
@@ -204,13 +190,14 @@ Recorded for a minute after the climb, `show_isle`, `dogfight` and `show_players
 Safari itself was tried with an earlier build (9d8475a8) at an address it had never seen, while other programs used the Mac: the five demos were live after 2.8 to 8.0 s at the first visit, `show_isle` and `dogfight` the slowest,
 and after 1.5 to 2.9 s at the second. There too the system may have had some of the shaders. In Safari's engine `dogfight` goes down to Low by itself after 3 to 5 s.
 
-TO MEASURE: this table with 0.6.0, on the same two machines. The Safari column needs the Safari app, or stays as it is.
+This table was not made again with 0.6.0.
 
 All that was seen: [Windows](perf/windows-browsers.md), [Safari](perf/safari-mac.md).
 
 ### Beside three.js
 The same five games, written a second time with three.js 0.188.0 as its authors advise: the same triangles, lights, pixels and keys, and the same passes as far as three.js has them.
 The three.js games are not in this repository.
+**These are numbers of 0.5.0.** The same comparison with 0.6.0 follows after the release.
 
 Measured on 24 December 2026 on a Mac mini (M4, macOS 26.2) in Chrome 160.0.8195.19 at 1920x1080, Bones at 650a856f, just before 0.5.0. A tool that looks from outside took both sides in turns, three rounds for each side of each game; no round failed, and none was disturbed by other programs.
 Every number is the middle of its rounds, always **Bones / three.js**. The better one is **bold**. Where neither is, the two are less than 8 % apart, or the table says why there is no verdict.
@@ -244,8 +231,6 @@ Bones is held at High here, so that both draw the same. As people get it, it beg
 5. The same 600 ticks of the fight in motion, with Bones on the page's thread too.
 6. The mean of four moments of the fight that both sides hold still, so not the ten seconds beside it.
 7. No verdict: left to itself, one side is about three seconds further in the fight than the other, so the two do not do the same work.
-
-TO MEASURE: these tables with 0.6.0 beside the same three.js games.
 
 **Bytes and memory**, in MB:
 
