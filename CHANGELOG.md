@@ -21,7 +21,7 @@ New to work with: a game of your own from an empty beginning (`bones new NAME --
 
 What it costs:
 
-* Of the fifteen starters, eleven are 0.4 to 2.9 % larger over the line, and `start_tiles`, `start_boat` and `start_flight` 4 to 8 % smaller. TO MEASURE: `start_race`, 18 % larger at 9a829da6, for its build carries a part that it does not use.
+* Of the fifteen starters, ten are 0.5 to 2.9 % larger over the line, `start_blocks` is as large as before, and `start_tiles`, `start_flight`, `start_boat` and `start_race` are 4 to 8 % smaller.
 * `start_blocks` shows its first picture 0.05 s later at a second visit, and the thread that draws needs 0.01 to 0.06 ms a frame more in `start_blocks`, `start_first` and `start_top`; the graphics card needs 0.01 ms more in `start_tiles`.
 * What is kept for the next visit brings `starter` its first picture about 0.06 s later there, though all of it stands 0.1 to 0.2 s sooner.
 * `start_world` still stops for 0.15 s when its first people come; it was 0.28.
@@ -150,7 +150,6 @@ Nothing to do for any of it but to build again. Times are of the machine named b
 - Without a graphics card only 2D games come near 30 pictures a second (`start_tiles`). The 3D starters do not, whatever is left out: houses, trees and people have too many small triangles for a processor.
 - People who first come during play are not kept for the next visit: they are made again each time.
 - `cover` and `vary` are for the ground of a scene's `terrain`. The land of a `Country` and planets have grass of their own.
-- The mend for games that talk to others while nobody sees their page has not been tried in Firefox itself yet.
 
 ## [0.5.0] - 2026-12-24
 

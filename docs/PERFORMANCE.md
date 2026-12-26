@@ -119,33 +119,31 @@ Flat clear glass and glass blocks go along in the one pass of the scene. A Mac m
 No other starter has clear glass. A picture with water, puddles, frosted or bent glass in it gains nothing: these read the finished scene.
 
 ### Bytes
-`game.wasm` for one thread, in MB, as it is and with `gzip -9`. 0.5.0 beside the joined version (9a829da6), built on Linux x86-64. 0.6.0 can do more, and most games pay for it with one to three hundredths of their size on the line.
+`game.wasm` for one thread, in MB, as it is and with `gzip -9`. 0.5.0 beside the finished version (ae6b179b), built on Linux x86-64. 0.6.0 can do more, and most games pay for it with one to three hundredths of their size on the line.
 
 | Game | As it is | With gzip | |
 | --- | --- | --- | --- |
-| start_tiles | 2.09 → 1.95 | 0.81 → 0.74 | −8.3 % |
+| start_tiles | 2.09 → 1.95 | 0.81 → 0.74 | −8.2 % |
 | start_flight | 3.71 → 3.62 | 1.41 → 1.36 | −4.0 % |
 | start_boat | 3.71 → 3.62 | 1.41 → 1.35 | −3.8 % |
-| start_race | **3.79 → 4.46** | **1.43 → 1.70** | **+18.3 %** |
-| start_blocks | 4.76 → 4.74 | **1.83 → 1.84** | **+0.4 %** |
+| start_race | 3.79 → 3.69 | 1.43 → 1.38 | −3.7 % |
+| start_blocks | 4.76 → 4.70 | 1.83 → 1.83 | −0.3 % |
 | starter | **5.28 → 5.31** | **2.04 → 2.07** | **+1.6 %** |
 | start_side | **6.70 → 6.75** | **2.60 → 2.66** | **+2.4 %** |
-| start_first | **6.71 → 6.77** | **2.59 → 2.66** | **+2.9 %** |
+| start_first | **6.71 → 6.78** | **2.59 → 2.66** | **+2.9 %** |
 | start_click | **7.13 → 7.16** | **2.75 → 2.81** | **+2.3 %** |
 | start_split | **7.44 → 7.50** | **2.88 → 2.94** | **+2.3 %** |
-| start_third | **7.54 → 7.59** | **2.91 → 2.98** | **+2.3 %** |
+| start_third | **7.54 → 7.59** | **2.91 → 2.98** | **+2.4 %** |
 | start_party | **8.37 → 8.39** | **3.21 → 3.28** | **+2.0 %** |
 | start_world | 10.59 → 10.44 | **4.07 → 4.10** | **+0.7 %** |
 | start_top | 10.90 → 10.73 | **4.16 → 4.20** | **+0.9 %** |
 | start_coop | 11.72 → 11.51 | **4.44 → 4.47** | **+0.5 %** |
 | show_worlds | 3.13 → 2.94 | 1.20 → 1.12 | −6.7 % |
-| show_sprites | 3.38 → 3.17 | 1.31 → 1.23 | −6.1 % |
-| dogfight | 4.95 → 4.80 | 1.95 → 1.88 | −3.5 % |
-| show_players | 7.11 → 7.07 | **2.73 → 2.77** | **+1.6 %** |
+| show_sprites | 3.38 → 3.18 | 1.31 → 1.23 | −6.1 % |
+| dogfight | 4.95 → 4.80 | 1.95 → 1.89 | −3.5 % |
+| show_players | 7.11 → 7.08 | **2.73 → 2.77** | **+1.6 %** |
 
 Beside it lies what comes only when it is needed: a display face for titles where the game names one (21 to 55 KB, fetched at the start), and the letters with serifs and the heavy ones.
-
-TO MEASURE: `start_race` again. The build takes its own `Track.build(…)` for a game that makes models during play and packs the maker of models in; without that it has 3.69 MB, 1.38 with gzip.
 
 ### Browsers without WebGPU
 Every starter and show game plays through WebGL2, and without a graphics card too, slowly: [what each kind of game costs there](../skills/bones/references/web.md#browsers-without-webgpu), measured on an M4 in Chromium.
@@ -180,7 +178,7 @@ TO MEASURE: Windows 10, RTX 5080, Ryzen 7 5800X, 1920x1080, 0.6.0. Seconds to th
 | start_world | – | – | – |
 | start_race | – | – | – |
 
-- **Firefox on Linux.** The five demos of the web site ran live in Firefox 162 with an RTX 5090, at 94e833f8 and on a machine too busy to take times. TO MEASURE: seconds to the first picture with everything joined; [its new order of shaders](#firefox-first-what-is-drawn) was measured alone.
+- **Firefox on Linux.** The five demos of the web site in Firefox 162 with WebGPU switched on, RTX 5090, 1920x1080, four threads, the finished version (ae6b179b), seconds to the first picture at the first and the second visit, the middle of three: `show_isle` 0.43 and 0.42, `show_sprites` 0.59 and 0.44, `show_worlds` 0.63 and 0.55, `show_players` 2.92 and 0.82, `dogfight` 5.09 and 0.93. All hold 60 pictures a second; `dogfight` begins with 30 to 34 for its first 4 s, for a reason nobody has looked into. [Its new order of shaders](#firefox-first-what-is-drawn) was measured alone.
 - **A screen of 120 Hz.** TO MEASURE: a game that cannot draw every picture there. Its even pace was tried with made-up clocks so far.
 
 ## The five demos in 0.5
