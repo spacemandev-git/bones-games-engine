@@ -4,7 +4,7 @@
 // Pictures lie in memory as in WebGPU, first row on top: the vertex stage turns y over, so only the way to the screen turns them back.
 const words = 2048 // of four numbers in a row of a data texture, as engine/wgsl reads them
 const translator = async url => {
-  const e = (await WebAssembly.instantiateStreaming(fetch(url), {})).instance.exports, enc = new TextEncoder(), dec = new TextDecoder(); e.__wasm_call_ctors?.()
+  const r = await fetch(url), e = (await (r.headers.get('content-type') === 'application/wasm' ? WebAssembly.instantiateStreaming(r, {}) : WebAssembly.instantiate(await r.arrayBuffer(), {}))).instance.exports, enc = new TextEncoder(), dec = new TextDecoder(); e.__wasm_call_ctors?.()
   return (code, entry) => { const s = enc.encode(entry + '\n' + code), at = e.blood_alloc(s.length, 16) >>> 0; new Uint8Array(e.memory.buffer, at, s.length).set(s)
     const h = e.wgsl_run(at, s.length), n = Number(e.wgsl_len(h)), to = e.blood_alloc(n, 16) >>> 0; e.wgsl_take(h, to, n); const t = dec.decode(new Uint8Array(e.memory.buffer, to, n)); e.blood_free(at, s.length, 16); e.blood_free(to, n, 16)
     const [head, ...rest] = t.split('\n'); if (head !== 'ok') { const [, line, why] = /^no (\d+) ([^]*)$/.exec(t); throw Error(`${entry}, line ${line}: ${why}\n${code.split('\n')[line - 1]?.trim().slice(0, 200) ?? ''}`) }
@@ -30,11 +30,26 @@ const quiet = (gl, G) => {
   gl.activeTexture = u => { want = u }; gl.bindTexture = (k, t) => { const m = places[want - G.TEXTURE0] ??= new Map(); if (m.get(k) !== t) { m.set(k, t); go(); tie(k, t) } }
   for (const n of ['texParameteri', 'texStorage2D', 'texStorage3D', 'texSubImage2D', 'texSubImage3D', 'copyTexSubImage2D']) { const f = real(n); gl[n] = (...a) => { go(); f(...a) } }
 }
-export async function open(canvas) {
+// How long the card takes for four million steps of the kind that light is made of, in ms: a look at a texture, a root, a power and a turning for each. The way there and back is taken off.
+// The slowest graphics cards that have WebGL2 are done in 2 to 3 ms, an M4 in under 1. SwiftShader, which draws where a machine has no card, needs 13 on all ten processors of that M4, and more on any with fewer.
+export const SLOW = 5
+export const pace = gl => { const G = WebGL2RenderingContext, p = gl.createProgram(), made = [[G.VERTEX_SHADER, '#version 300 es\nvoid main() { gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0); }'], [G.FRAGMENT_SHADER, `#version 300 es
+precision highp float; uniform highp sampler2D t; uniform int n; out vec4 o;
+void main() { vec4 c = vec4(0); for (int i = 0; i < n; i++) { vec4 q = textureLod(t, gl_FragCoord.xy / 64.0 + c.xy * 0.37 + float(i) * 0.0137, 0.0); vec3 v = normalize(q.xyz + 0.1 - c.zxy * 0.3); float d = max(dot(v, normalize(vec3(1, 2, 3) + c.xyz)), 0.0);
+  if (d > 0.3) c = c * 0.8 + vec4(v * pow(d, 1.0 + 30.0 * q.w), exp2(-d * 4.0)) * 0.2; else c = c.yzwx * 0.9 + 0.05 * sin(q); } o = c; }`]].map(([k, text]) => { const s = gl.createShader(k); gl.shaderSource(s, text); gl.compileShader(s); gl.attachShader(p, s); return s })
+  gl.linkProgram(p); gl.useProgram(p); const u = gl.getUniformLocation(p, 'n'), picture = (w, bytes) => { const t = gl.createTexture(); gl.bindTexture(G.TEXTURE_2D, t); gl.texStorage2D(G.TEXTURE_2D, 1, G.RGBA8, w, w); if (bytes) gl.texSubImage2D(G.TEXTURE_2D, 0, 0, 0, w, w, G.RGBA, G.UNSIGNED_BYTE, bytes); return t }
+  const to = picture(256), from = picture(64, new Uint8Array(16384).map((_, i) => i * 73)), f = gl.createFramebuffer(); gl.bindFramebuffer(G.FRAMEBUFFER, f); gl.framebufferTexture2D(G.FRAMEBUFFER, G.COLOR_ATTACHMENT0, G.TEXTURE_2D, to, 0); gl.viewport(0, 0, 256, 256)
+  gl.texParameteri(G.TEXTURE_2D, G.TEXTURE_MIN_FILTER, G.LINEAR); gl.texParameteri(G.TEXTURE_2D, G.TEXTURE_WRAP_S, G.REPEAT); gl.texParameteri(G.TEXTURE_2D, G.TEXTURE_WRAP_T, G.REPEAT)
+  const once = n => { gl.uniform1i(u, n); const t = performance.now(); gl.drawArrays(G.TRIANGLES, 0, 3); gl.readPixels(0, 0, 1, 1, G.RGBA, G.UNSIGNED_BYTE, new Uint8Array(4)); return performance.now() - t }
+  // The first also makes the program. Whatever else the machine does can only make a try longer, so the shortest counts, and one that is quick enough ends it.
+  // The way is taken off, so one that took long would make a slow machine look quick: it is measured anew before each verdict.
+  once(1); let way = Infinity, all = Infinity, best = Infinity; for (let i = 0; i < 4 && best >= SLOW; i++) { all = Math.min(all, once(64)); way = Math.min(way, once(1), once(1), once(1)); best = all - way }
+  gl.bindFramebuffer(G.FRAMEBUFFER, null); gl.deleteFramebuffer(f); gl.deleteTexture(to); gl.deleteTexture(from); gl.useProgram(null); gl.deleteProgram(p); for (const s of made) gl.deleteShader(s); return best }
+export async function open(canvas, plainly = false) {
   const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, depth: false, stencil: false, powerPreference: 'high-performance', preserveDrawingBuffer: false })
   if (!gl) throw Error('there is no WebGL2'); if (!gl.getExtension('EXT_color_buffer_float') && !gl.getExtension('EXT_color_buffer_half_float')) throw Error('WebGL2 is there but cannot draw into pictures of fractions')
   const translate = await translating, G = WebGL2RenderingContext
-  quiet(gl, G); const wide = !!gl.getExtension('OES_texture_float_linear'), aniso = gl.getExtension('EXT_texture_filter_anisotropic')
+  const software = plainly || pace(gl) >= SLOW; quiet(gl, G); const wide = !!gl.getExtension('OES_texture_float_linear'), aniso = gl.getExtension('EXT_texture_filter_anisotropic')
   // Name: how it is kept, what is written to it, bytes a texel, and whether it can be smoothed (s), is only read by texel (t) or is a depth (d).
   const F = { r8unorm: [G.R8, G.RED, G.UNSIGNED_BYTE, 1, 's'], rg8unorm: [G.RG8, G.RG, G.UNSIGNED_BYTE, 2, 's'], rgba8unorm: [G.RGBA8, G.RGBA, G.UNSIGNED_BYTE, 4, 's'], 'rgba8unorm-srgb': [G.SRGB8_ALPHA8, G.RGBA, G.UNSIGNED_BYTE, 4, 's'], bgra8unorm: [G.RGBA8, G.RGBA, G.UNSIGNED_BYTE, 4, 's'], 'bgra8unorm-srgb': [G.SRGB8_ALPHA8, G.RGBA, G.UNSIGNED_BYTE, 4, 's'], rgba8snorm: [G.RGBA8_SNORM, G.RGBA, G.BYTE, 4, 's'],
     r16float: [G.R16F, G.RED, G.HALF_FLOAT, 2, 's'], rg16float: [G.RG16F, G.RG, G.HALF_FLOAT, 4, 's'], rgba16float: [G.RGBA16F, G.RGBA, G.HALF_FLOAT, 8, 's'], r32float: [G.R32F, G.RED, G.FLOAT, 4, wide ? 's' : 't'], rg32float: [G.RG32F, G.RG, G.FLOAT, 8, wide ? 's' : 't'], rgba32float: [G.RGBA32F, G.RGBA, G.FLOAT, 16, wide ? 's' : 't'],
@@ -68,7 +83,8 @@ export async function open(canvas) {
   const grown = (m, n) => { if (m.length >= n) return m; const o = new Uint8Array(n); o.set(m); return o }
 
   let ids = 0; const frames = new Map(), whole = new Set()
-  const MANY = [G.RGBA16F, G.RGBA8, G.DEPTH_COMPONENT32F].every(f => (gl.getInternalformatParameter(G.RENDERBUFFER, f, G.SAMPLES)?.[0] ?? 0) >= 4) ? 4 : 0
+  // Four samples a pixel cost software half as much again.
+  const MANY = !software && [G.RGBA16F, G.RGBA8, G.DEPTH_COMPONENT32F].every(f => (gl.getInternalformatParameter(G.RENDERBUFFER, f, G.SAMPLES)?.[0] ?? 0) >= 4) ? 4 : 0
   const texture = d => { const [w, h = 1, n = 1] = d.size, f = F[d.format]; if (!f) throw Error(`WebGL2 has no textures of ${d.format}`)
     const t = { id: ++ids, w, h, n, f, format: d.format, mips: d.mipLevelCount || 1, solid: d.dimension === '3d', cube: false, list: n > 1, many: d.sampleCount > 1 ? MANY : 0, v: 0, twins: {}, t: null, createView: (v = {}) => { if (v.dimension === 'cube' && !t.t) t.cube = true; if (v.dimension === '2d-array' && !t.t) t.list = true; return { id: ++ids, t, dimension: v.dimension, mip: v.baseMipLevel || 0, mips: v.mipLevelCount || t.mips - (v.baseMipLevel || 0), layer: v.baseArrayLayer || 0 } }, destroy() { if (t.t) gl.deleteTexture(t.t); t.t = null; if (t.rb) gl.deleteRenderbuffer(t.rb); t.rb = null; for (const x of Object.values(t.twins)) x.destroy(); t.twins = {}; for (const [k, x] of frames) if (x.of.includes(t.id)) { gl.deleteFramebuffer(x.f); frames.delete(k) } } }; return t }
   // Made when first used: only then is it known whether it is a cube, or a list of one picture.
@@ -97,9 +113,10 @@ export async function open(canvas) {
     if (x.v !== t.v) { x.v = t.v; for (let m = 0; m < v.mips; m++) { const w = Math.max(1, x.w >> m), h = Math.max(1, x.h >> m), from = only({ t, mip: v.mip + m, layer: v.layer }), to = only({ t: x, mip: m, layer: 0 }); blit(from, to, [0, 0, w, h], [0, 0, w, h], t.f[4] === 'd') } back() }
     return { t: x, mip: 0, mips: v.mips, layer: 0 } }
 
+  // Between two sizes of a picture, and along a slope, software would read up to eight times as many texels.
   const sampler = d => { const s = gl.createSampler(), smooth = d.magFilter === 'linear', p = (k, v) => gl.samplerParameteri(s, k, v); p(G.TEXTURE_WRAP_S, WRAP[d.addressModeU]); p(G.TEXTURE_WRAP_T, WRAP[d.addressModeV]); p(G.TEXTURE_WRAP_R, WRAP[d.addressModeW]); p(G.TEXTURE_MAG_FILTER, smooth ? G.LINEAR : G.NEAREST)
-    p(G.TEXTURE_MIN_FILTER, d.minFilter === 'linear' ? d.mipmapFilter === 'linear' ? G.LINEAR_MIPMAP_LINEAR : G.LINEAR_MIPMAP_NEAREST : d.mipmapFilter === 'linear' ? G.NEAREST_MIPMAP_LINEAR : G.NEAREST_MIPMAP_NEAREST); gl.samplerParameterf(s, G.TEXTURE_MIN_LOD, d.lodMinClamp ?? 0); gl.samplerParameterf(s, G.TEXTURE_MAX_LOD, d.lodMaxClamp ?? 32)
-    if (d.compare) { p(G.TEXTURE_COMPARE_MODE, G.COMPARE_REF_TO_TEXTURE); p(G.TEXTURE_COMPARE_FUNC, CMP[d.compare]) } if (aniso && d.maxAnisotropy > 1) gl.samplerParameterf(s, aniso.TEXTURE_MAX_ANISOTROPY_EXT, d.maxAnisotropy); return { s, compare: !!d.compare } }
+    p(G.TEXTURE_MIN_FILTER, d.minFilter === 'linear' ? d.mipmapFilter === 'linear' && !software ? G.LINEAR_MIPMAP_LINEAR : G.LINEAR_MIPMAP_NEAREST : d.mipmapFilter === 'linear' ? G.NEAREST_MIPMAP_LINEAR : G.NEAREST_MIPMAP_NEAREST); gl.samplerParameterf(s, G.TEXTURE_MIN_LOD, d.lodMinClamp ?? 0); gl.samplerParameterf(s, G.TEXTURE_MAX_LOD, d.lodMaxClamp ?? 32)
+    if (d.compare) { p(G.TEXTURE_COMPARE_MODE, G.COMPARE_REF_TO_TEXTURE); p(G.TEXTURE_COMPARE_FUNC, CMP[d.compare]) } if (aniso && !software && d.maxAnisotropy > 1) gl.samplerParameterf(s, aniso.TEXTURE_MAX_ANISOTROPY_EXT, d.maxAnisotropy); return { s, compare: d.compare } }
   const texel = sampler({ addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge', addressModeW: 'clamp-to-edge', magFilter: 'nearest', minFilter: 'nearest', mipmapFilter: 'nearest' })
 
   // What a pipeline lacks here is told when it is first drawn with: a game may make many that it never uses.
@@ -110,13 +127,15 @@ export async function open(canvas) {
     try { const work = d.compute && translate(d.compute.module.code, d.compute.entryPoint), vs = work ? { glsl: WHOLE, binds: [] } : translate(d.vertex.module.code, d.vertex.entryPoint), fs = work || (d.fragment ? translate(d.fragment.module.code, d.fragment.entryPoint) : { glsl: '#version 300 es\nvoid main() {}', binds: [] }), name = d.compute?.entryPoint ?? `${d.vertex.entryPoint} ${d.fragment?.entryPoint ?? ''}`
       const p = gl.createProgram(), a = compile(G.VERTEX_SHADER, vs.glsl), b = compile(G.FRAGMENT_SHADER, fs.glsl); gl.attachShader(p, a); gl.attachShader(p, b); gl.linkProgram(p); q.made = { p, a, b, vs, fs, name } } catch (e) { q.why = e.message; q.go = null } return q }
   const made = async q => { while (side && q.made && !gl.isContextLost() && !gl.getProgramParameter(q.made.p, side.COMPLETION_STATUS_KHR)) await new Promise(r => setTimeout(r, 4)); return q }
+  // A stage sees 16 textures, and storage buffers are textures here: which they are helps whoever has to do without one.
+  const many = s => { const t = [...new Set(s.binds.filter(l => l[0] === 'texture' || l[0] === 'data').map(l => l.at(-1)))]; return t.length > gl.getParameter(G.MAX_TEXTURE_IMAGE_UNITS) ? ` It reads ${t.length}: ${t.join(', ')}` : '' }
   const program = q => { if (q.go !== undefined) return q.go; if (!q.made) begin(q); if (!q.made) return null; q.go = null
     try { const { p, a, b, vs, fs, name } = q.made; q.made = null
-      if (!gl.getProgramParameter(p, G.LINK_STATUS)) throw Error(`${name} does not run in WebGL2: ${[gl.getShaderInfoLog(a), gl.getShaderInfoLog(b), gl.getProgramInfoLog(p)].filter(Boolean).join('\n').slice(0, 1500)}`)
-      gl.deleteShader(a); gl.deleteShader(b); gl.useProgram(p); const go = { p, inputs: {}, blocks: [], units: [], first: null, was: 0, paints: [], sizes: [], told: [], z: gl.getUniformLocation(p, 'u_z') }, seen = new Set(), kinds = {}
+      if (!gl.getProgramParameter(p, G.LINK_STATUS)) throw Error(`${name} does not run in WebGL2: ${[gl.getShaderInfoLog(a), gl.getShaderInfoLog(b), gl.getProgramInfoLog(p)].filter(Boolean).join('\n').slice(0, 1500)}${many(fs)}`)
+      gl.deleteShader(a); gl.deleteShader(b); gl.useProgram(p); const go = { p, inputs: {}, blocks: [], units: [], first: null, was: 0, paints: [], sizes: [], told: [], less: [], z: gl.getUniformLocation(p, 'u_z') }, seen = new Set(), kinds = {}
       for (let i = gl.getProgramParameter(p, G.ACTIVE_UNIFORMS); i--;) { const u = gl.getActiveUniform(p, i); kinds[u.name] = KIND[u.type] }
       for (const l of [...vs.binds, ...fs.binds]) { const name = l.at(-1); if (seen.has(l.join())) continue; seen.add(l.join())
-        if (l[0] === 'input') go.inputs[l[1]] = l[2] === 'i'; else if (l[0] === 'first') go.first = gl.getUniformLocation(p, 'u_first'); else if (l[0] === 'paint') go.paints[+l[3]] = [+l[1], +l[2]]; else if (l[0] === 'levels' || l[0] === 'length') { const at = gl.getUniformLocation(p, name); if (at) go.told.push([+l[1], +l[2], at, ...l.slice(3, -1).map(Number)]) } else if (l[0] === 'work') go.work = l.slice(1).map(Number); else if (l[0] === 'size') go.sizes.push([+l[1], +l[2], gl.getUniformLocation(p, name)])
+        if (l[0] === 'input') go.inputs[l[1]] = l[2] === 'i'; else if (l[0] === 'first') go.first = gl.getUniformLocation(p, 'u_first'); else if (l[0] === 'paint') go.paints[+l[3]] = [+l[1], +l[2]]; else if (l[0] === 'levels' || l[0] === 'length') { const at = gl.getUniformLocation(p, name); if (at) go.told.push([+l[1], +l[2], at, ...l.slice(3, -1).map(Number)]) } else if (l[0] === 'less') go.less.push([+l[1], +l[2]]); else if (l[0] === 'work') go.work = l.slice(1).map(Number); else if (l[0] === 'size') go.sizes.push([+l[1], +l[2], gl.getUniformLocation(p, name)])
         else if (l[0] === 'uniform') { const i = gl.getUniformBlockIndex(p, name); if (i !== G.INVALID_INDEX) { gl.uniformBlockBinding(p, i, go.blocks.length); go.blocks.push([+l[1], +l[2], gl.getActiveUniformBlockParameter(p, i, G.UNIFORM_BLOCK_DATA_SIZE)]) } }
         else { const at = gl.getUniformLocation(p, name); if (at) { gl.uniform1i(at, go.units.length); go.units.push(l[0] === 'data' ? { data: [+l[1], +l[2]] } : { kind: kinds[name], of: [+l[1], +l[2]], by: l[3] === '-' ? null : [+l[3], +l[4]] }) } } }
       q.go = go } catch (e) { q.why = e.message }
@@ -136,6 +155,7 @@ export async function open(canvas) {
         if (s && z) { gl.enable(G.DEPTH_TEST); gl.depthFunc(CMP[s.depthCompare]); gl.depthMask(s.depthWriteEnabled) } else gl.disable(G.DEPTH_TEST); if (s?.depthBias || s?.depthBiasSlopeScale) { gl.enable(G.POLYGON_OFFSET_FILL); gl.polygonOffset(s.depthBiasSlopeScale, s.depthBias) } else gl.disable(G.POLYGON_OFFSET_FILL)
         gl.colorMask(!!(m & 1), !!(m & 2), !!(m & 4), !!(m & 8)); if (D.multisample?.alphaToCoverageEnabled && MANY) gl.enable(G.SAMPLE_ALPHA_TO_COVERAGE); else gl.disable(G.SAMPLE_ALPHA_TO_COVERAGE); if (b) { gl.enable(G.BLEND); gl.blendEquationSeparate(EQ[b.color.operation], EQ[b.alpha.operation]); gl.blendFuncSeparate(FACTOR[b.color.srcFactor], FACTOR[b.color.dstFactor], FACTOR[b.alpha.srcFactor], FACTOR[b.alpha.dstFactor]) } else gl.disable(G.BLEND)
         const found = ([g, n]) => { const e = groups[g]?.at.get(n); if (!e) throw Error(`nothing is bound at group ${g}, binding ${n} for ${on.name}`); return owes(e.buffer ?? e.view?.t), e }, owes = x => { if (x?.owed) throw { owed: `${on.name} reads what a compute shader writes, and WebGL2 has none: ${x.owed}` } }
+        for (const u of go.less) if (!found(u).sampler.compare?.startsWith('less')) throw { owed: `${on.name} compares depths in another way than less, which is not translated` }
         for (const u of go.told) { const [g, n, at, before, stride] = u, e = found(u), x = e.view ? e.view.mips : Math.floor((e.buffer.size - e.offset - before) / stride); if (u.was !== x) gl.uniform1ui(at, u.was = x) }
         go.blocks.forEach(([g, n, size], i) => { const e = found([g, n]), at = e.offset + (offsets[g]?.[e.turn] ?? 0), b = as(e.buffer, G.UNIFORM_BUFFER); if (at + size > e.buffer.m.length) throw Error(`a uniform buffer is shorter than the ${size} bytes a shader reads`); gl.bindBufferRange(G.UNIFORM_BUFFER, i, b, at, size) })
         gl.activeTexture(G.TEXTURE0); const views = go.units.map(u => u.data ? null : fit(found(u.of).view, u.kind, () => { gl.bindFramebuffer(G.FRAMEBUFFER, mine); gl.activeTexture(G.TEXTURE0) }))
@@ -172,10 +192,10 @@ export async function open(canvas) {
   // Done is what a fence says; it is asked now and then, as nothing here may wait.
   const done = () => { const s = gl.fenceSync(G.SYNC_GPU_COMMANDS_COMPLETE, 0); gl.flush(); return new Promise(r => { const ask = () => { const k = s && gl.clientWaitSync(s, 0, 0); if (!s || k !== G.TIMEOUT_EXPIRED) { gl.deleteSync(s); r() } else setTimeout(ask, 2) }; ask() }) }
   const most = gl.getParameter(G.MAX_TEXTURE_SIZE), pipe = d => ({ d: d.compute ? { ...d, primitive: { topology: 'triangle-list', cullMode: 'none' }, vertex: {} } : d, name: d.compute?.entryPoint ?? `${d.vertex.entryPoint} ${d.fragment?.entryPoint ?? ''}`, getBindGroupLayout: () => ({}) })
-  const device = { webgl: gl, lost: gone, lacks: null, features: new Set(wide ? ['float32-filterable'] : []), addEventListener: (_, f) => heard.push(f),
+  const device = { webgl: gl, software, lost: gone, lacks: null, features: new Set(wide ? ['float32-filterable'] : []), addEventListener: (_, f) => heard.push(f),
     limits: { maxTextureDimension2D: Math.min(most, 8192), maxStorageBuffersPerShaderStage: 8, maxStorageBufferBindingSize: Math.min(most, 8192) * words * 16 / 4, minUniformBufferOffsetAlignment: 256, maxComputeInvocationsPerWorkgroup: 0, maxStorageTexturesPerShaderStage: 0, maxSampledTexturesPerShaderStage: gl.getParameter(G.MAX_TEXTURE_IMAGE_UNITS), maxColorAttachments: gl.getParameter(G.MAX_DRAW_BUFFERS) },
     context: { configure() {}, getCurrentTexture: () => screen },
-    createBuffer: buffer, createTexture: texture, createSampler: d => ({ sampler: sampler(d) }), createShaderModule: ({ code }) => ({ code, getCompilationInfo: async () => ({ messages: [] }) }), pushErrorScope() {}, popErrorScope: async () => null,
+    createBuffer: buffer, createTexture: texture, createSampler: d => ({ sampler: sampler(d) }), createShaderModule: ({ code }) => ({ code: software ? code.replace('const SOFTWARE = false;', 'const SOFTWARE = true;') : code, getCompilationInfo: async () => ({ messages: [] }) }), pushErrorScope() {}, popErrorScope: async () => null,
     createBindGroupLayout: ({ entries }) => ({ entries }), createPipelineLayout: d => d, createRenderPipeline: pipe, createRenderPipelineAsync: d => made(begin(pipe(d))), createComputePipeline: pipe, createComputePipelineAsync: d => made(begin(pipe(d))),
     // `turn`: which of the offsets given with the group is this one's, counted by binding.
     createBindGroup: ({ layout, entries }) => { const moving = (layout.entries ?? []).filter(e => e.buffer?.hasDynamicOffset).map(e => e.binding).sort((a, b) => a - b); return { writes: k => { const e = layout.entries?.find(e => e.binding === k); return !e || e.buffer?.type === 'storage' || !!e.storageTexture }, at: new Map(entries.map(({ binding, resource: r }) => [binding, r.buffer ? { buffer: r.buffer, offset: r.offset || 0, turn: moving.indexOf(binding) } : r.sampler ? r : { view: r }])) } },
