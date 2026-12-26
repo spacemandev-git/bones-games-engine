@@ -33,6 +33,7 @@ Always use `tools/blood`, not `blood`: it caps how many compilers run at once on
 | Long runs, bad treatment, sanitizers | `tools/soak.sh` (a minute), or `long`, `abuse`, `web`, `asan`, each with games to pick |
 | Organs, modules that extend the engine: make, add, remove, list them | `tools/bones organ new NAME`, see `docs/ORGANS.md` |
 | Optional: a native library that can trace rays in hardware (needs Rust) | `tools/build-wgpu-rays.sh`, see `docs/RAY_TRACING.md` |
+| Two machines bake every model file to the same bytes: compare the two files | `sh tools/test/bake-all.sh OUT` on each |
 | Version, changelog and the entries in `changes/` are right; what the next version says | `node tools/release.mjs check` |
 | Everything as one tool or MCP server | `tools/bones help` (see `docs/AGENTS_GUIDE.md`) |
 | Picture every demo, several at once | `tools/check-all.sh native` or `web` (with `BONES_GPU=low`) |
@@ -94,7 +95,7 @@ Games read settings from environment variables natively and URL parameters on th
 ## Releases
 Every update that reaches `main` for users is a version; maintainers only, when the user asks for it. `tools/test.sh --fresh` first, on the very commit, for a release never rests on kept passes; then `node tools/release.mjs check`, then `patch` (only repairs and speed) or
 `minor` (anything added, changed or removed): it puts **Unreleased** and the files of `changes/` under the new number, removes those files, sets the version, commits and tags. Pushing the commit with its tag makes the release page.
-The demos of the web site are committed before that step, for it wants a clean tree: `tools/build-site.sh --demos OUT` (OUT new or empty; no line of it may begin with `tools/bake.sh:`), `node tools/test/site.mjs OUT --pictures=DIR` (on a Mac for WebKit), then `git add -A site/demo`, with `-A` because a baked level can be a new file. Afterwards `tools/build-site.sh OUT2`, as GitHub does it: the foot of the page has to say the new version. No text may still say `TO MEASURE` (`git grep 'TO MEASURE' -- ':!docs/ENGINE.md'`).
+The demos of the web site are committed before that step, for it wants a clean tree: `tools/build-site.sh --demos OUT` (OUT new or empty; no line of it may begin with `tools/bake.sh:`), `node tools/test/site.mjs OUT --pictures=DIR` (on a Mac for WebKit), `node tools/test/visit.mjs OUT DIR` (clicks every demo as a visitor does; `--browser=firefox` in the installed Firefox, on Linux), then `git add -A site/demo`, with `-A` because a baked level can be a new file. Afterwards `tools/build-site.sh OUT2`, as GitHub does it: the foot of the page has to say the new version. No text may still say `TO MEASURE` (`git grep 'TO MEASURE' -- ':!docs/ENGINE.md'`).
 A new Blood compiler version is a `patch`, with a line under Fixed, when games need no change; else a `minor`, with a line under Changed. Lines of older branches under Unreleased in `CHANGELOG.md` stay valid; after merging one, look that they stand there and not in a released version; `check` finds those that do not.
 
 ## Blood, learned the hard way
