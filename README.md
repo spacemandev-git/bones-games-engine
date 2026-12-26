@@ -172,6 +172,7 @@ tools/blood check
 ```
 
 - **Build your game again** afterwards, for browsers too: more speed comes with the build, not with the checkout. If friends play it together, raise `version` in its `net.RoomDesc` before you put the new build out, or old and new builds meet in one room and drift apart.
+- **Publish all of `build/web/GAME`**, the new folder `fonts/` too: some letters lie there now and are fetched when they are first drawn.
 - **What your game may have to change** stands under Changed and Removed of each version in the [changelog](CHANGELOG.md), with what to do.
 - **The compiler comes by itself.** `workspace.blood` names Blood 0.0.23, and an older `blood` (0.0.19 or later) fetches it at the first command, into `~/.blood/toolchains` (about 230 MB). It is used in this folder only; your default stays. Tried on macOS and on Linux, x86-64 and arm64.
 - **Without that download**, set `BLOOD_TOOLCHAIN_AUTO=0`. `blood` then stops and names the version it lacks, and `blood toolchain install 0.0.23` fetches it when you want.
@@ -280,7 +281,7 @@ Each name links to a README with the API by example, and with measured costs and
 - **[cast](engine/cast/README.md)**: finished characters from text recipes: faces that blink, hands with fingers, hair, clothes and gear. They use every move of `anim`. **[figure](engine/figure/README.md)** is all of it that needs no graphics card.
 
 ### Gameplay
-- **[kit](engine/kit/README.md)**: what every small game needs, wired together: window, camera, keys and gamepad, menus, settings, heroes, vehicles, levels from a scene file. A game fits in 200 lines. Up to four players at one screen, and further cameras for monitors, mirrors and maps.
+- **[kit](engine/kit/README.md)**: what every small game needs, wired together: window, camera, keys and gamepad, menus, settings, heroes, vehicles, levels from a scene file. A word each gives a scene grass and flowers on its ground, paths of stone, and trees that differ; one more gives titles a display face. A game fits in 200 lines. Up to four players at one screen, and further cameras for monitors, mirrors and maps.
 - **[logic](engine/logic/README.md)**: game state that can be saved, compared and replayed; input actions with rebinding; guards that see and hear; quests, dialogue, timers.
 - **[nav](engine/nav/README.md)**: paths over ground, jumps, ladders and doors; crowds and formations; flyers, swimmers and cars.
 
@@ -336,7 +337,7 @@ build/model_demo guide recipes      # teaches the language
 - **[gltf](engine/gltf/README.md)**: reads and writes glTF, OBJ, STL and PLY. **FBX:** versions 6000 to 7700, with skeletons and moves. `tools/bones assets info FILE` says what was left out. Ship .glb: it is smaller and loads faster.
 
 ### Foundation
-- **[app](engine/app/README.md)**: window, main loop and input. **[geo](engine/geo/README.md)**: meshes, materials, ground. **[par](engine/par/README.md)**: work for all cores, in browsers too. **[live](engine/live/README.md)**: models made during play without a stop. **[rhi](engine/rhi/README.md)**: graphics card. **[plat](engine/plat/README.md)**: window, files, sound and network of the machine. **[input](engine/input/README.md)**: keys, fingers and pads without a window. **[kept](engine/kept/README.md)**: results kept under a key of all that they were made from. **[held](engine/held/README.md)**: what a browser build leaves out because no file of the game names it.
+- **[app](engine/app/README.md)**: window, main loop and input. **[geo](engine/geo/README.md)**: meshes, materials, ground. **[par](engine/par/README.md)**: work for all cores, in browsers too. **[live](engine/live/README.md)**: models thought up during play, made a little in each frame. **[rhi](engine/rhi/README.md)**: graphics card. **[plat](engine/plat/README.md)**: window, files, sound and network of the machine. **[input](engine/input/README.md)**: keys, fingers and pads without a window. **[kept](engine/kept/README.md)**: results kept under a key of all that they were made from, in browsers also for the player's next visit. **[held](engine/held/README.md)**: what a browser build leaves out because no file of the game names it.
 
 ### Agent tools
 - **[agent](engine/agent/README.md)**: lets a running game be seen, driven and tested from outside.
@@ -387,16 +388,16 @@ From start to finish: [docs/AGENTS_GUIDE.md](docs/AGENTS_GUIDE.md). The first pa
 | Linux, x86-64 and arm64 | Native: every demo runs on an NVIDIA GB10 (arm64) through Vulkan, most were also run on an RTX 5090 (x86-64). Tried without a window so far. Most run in Chromium there too: [docs/LINUX.md](docs/LINUX.md). |
 | Windows, x86-64 | New: tried on one PC, with an RTX 5080 and Windows 10, through Vulkan; Windows 11 has not been tried. Games are built for it on Linux; there is no Bones to install there yet: [docs/WINDOWS.md](docs/WINDOWS.md). |
 | Browser: Safari | In Safari 27.3 on macOS 27.3 (M4 Max) `start_world`, `start_coop` and `start_split` showed their title screens through WebGPU, with four threads and without a GPU error, at 49 to 53 frames a second; nobody has played a game there. The five demos of the web site ran on their first and second visit at 55 to 60 ([docs/perf/safari-mac.md](docs/perf/safari-mac.md)). In its engine, WebKit, eight demos that the web site showed before 0.5 ran on macOS 27 (M4 Max) without a GPU error. Safari compiles shaders one at a time, so the first start of a demo can take a minute. |
-| Browsers without WebGPU | Experimental, through WebGL2. 2D games and menus (`sprite`, `ui`) look the same. Every starter and show game runs; grass, some particles, fluids and bounced light are left out. On a computer without a graphics card they run too, small and slow: 3D starters show 3 to 14 pictures a second there. Tried in Chromium, in part in Safari 27 on a Mac and on a simulated iPhone; no real phone yet. [The list](engine/rhi/README.md#browsers-without-webgpu) |
-| Browser: Firefox | On Windows, with Firefox 162 and an RTX 5080, the five demos of the web site ran without a GPU error. It compiles shaders one after another at every visit, so with 0.5.0 the first picture of a 3D game could take 10 to 40 seconds there ([docs/perf/windows-browsers.md](docs/perf/windows-browsers.md)). Since 0.6.0 it makes first what is drawn: on Linux with an RTX 5090 the starter shows its first picture after 6.1 instead of 6.7 s, `start_blocks` after 5.0 instead of 6.8. TO MEASURE: the same on Windows. |
+| Browsers without WebGPU | Experimental, through WebGL2. 2D games and menus (`sprite`, `ui`) look the same. Every starter and show game runs. The grass that `cover` gives a scene grows there too; that of `foliage`, particles, fluids and bounced light are left out. On a computer without a graphics card they run small and slow: 3D starters show 3 to 14 pictures a second (Chromium, the processor of an M4, 1280x720). Tried in Chromium, in part in Safari 27 on a Mac and on a simulated iPhone; no real phone yet. [The list](engine/rhi/README.md#browsers-without-webgpu) |
+| Browser: Firefox | On Windows, with Firefox 162 and an RTX 5080, the five demos of the web site ran without a GPU error, and they came up on Linux too (Firefox 162, RTX 5090). It compiles shaders one after another at every visit, so with 0.5.0 the first picture of a 3D game could take 10 to 40 seconds there ([docs/perf/windows-browsers.md](docs/perf/windows-browsers.md)). Since 0.6.0 it makes first what is drawn: on Linux with an RTX 5090 the starter shows its first picture after 6.1 instead of 6.7 s, `start_blocks` after 5.0 instead of 6.8. TO MEASURE: the same on Windows. Games that talk to others while nobody sees their page have a mend for Firefox that nobody has tried there yet. |
 | Phones | No demo has run live on a real one yet. |
 | Consoles | No. |
 
 ## Numbers
 
-One Apple M4 with 10 cores, 1920 × 1080 unless a line says otherwise, before 0.5, **while many other programs were using it**. Most are the best times seen: read them as what is possible, not as a promise. No quiet machine has been available yet. Each package README says how its numbers were taken.
+Unless a line says otherwise: one Apple M4 with 10 cores, 1920 × 1080, before 0.5, **while many other programs were using it**. Most are the best times seen: read them as what is possible, not as a promise. No quiet machine has been available yet. Each package README says how its numbers were taken.
 
-What 0.6.0 changed in twelve games that nobody tuned, the losses too: [docs/PERFORMANCE.md](docs/PERFORMANCE.md#060-beside-050). How the five demos do in four browsers, and beside the same games written with three.js, where Bones is ahead in some things and behind in others: [docs/PERFORMANCE.md](docs/PERFORMANCE.md#beside-threejs).
+What 0.6.0 changed, the losses too: [docs/PERFORMANCE.md](docs/PERFORMANCE.md#060-beside-050). How the five demos do in four browsers, and beside the same games written with three.js, where Bones is ahead in some things and behind in others: [docs/PERFORMANCE.md](docs/PERFORMANCE.md#beside-threejs).
 
 | What | Cost | Conditions |
 | --- | --- | --- |
@@ -412,7 +413,8 @@ What 0.6.0 changed in twelve games that nobody tuned, the losses too: [docs/PERF
 | City with 4,125 buildings and 50,500 trees | 260 to 400 ms, once | to generate |
 | Rollback for two players | 4.9 KB/s each | simulated 120 ms round trip, 20 ms jitter, 5 % loss |
 | `show_players` in a browser, 3D | 60 frames a second, first picture after 3.9 s, at the second visit 2.0 | Bones 0.5.0, Chrome 159, Windows 10, RTX 5080, a busy machine; TO MEASURE with 0.6.0; [all five demos in four browsers](docs/PERFORMANCE.md#the-five-demos-in-05) |
-| Starter game for the browser | 5.5 MB of wasm | 2.1 MB with gzip |
+| Second visit to `start_flight` in a browser | first picture after 0.95 s, on several threads 0.78 | Bones 0.6.0, one thread, Chromium 148, Linux, RTX 5090; without what the first visit kept 2.6 and 1.6. [The others](docs/PERFORMANCE.md#the-second-visit) gain less |
+| Starter game for the browser | 5.3 MB of wasm | Bones 0.6.0, one thread; 2.1 MB with gzip. [All of them](docs/PERFORMANCE.md#bytes) |
 
 ## Limits
 

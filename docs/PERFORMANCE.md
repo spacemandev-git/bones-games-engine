@@ -23,8 +23,18 @@ Aims, not measurements: a game in Chrome on an Apple M4.
 | Climbing | no pause over 33 ms when the quality changes |
 
 ## 0.6.0 beside 0.5.0
+Several tables, for no machine has measured everything at once: each names its machine, its browser and the state of 0.6.0 that it saw. **Bold** is worse than before.
+
+- [Twelve games that nobody tuned](#twelve-games-that-nobody-tuned): the start and a frame.
+- [The second visit](#the-second-visit), when the game finds again what it made.
+- [People and models that come during play](#people-and-models-that-come-during-play): how long the game stops for them.
+- [Ground that is not bare](#ground-that-is-not-bare) and [clear glass](#clear-glass): what they cost the graphics card.
+- [Bytes](#bytes), and [browsers without WebGPU](#browsers-without-webgpu).
+- [On other machines](#on-other-machines).
+
+### Twelve games that nobody tuned
 The twelve games that `tools/bones new` makes for one machine, not touched, each built with both versions. 25 December 2026, a DGX Spark (Linux arm64, 20 cores, NVIDIA GB10), Chromium, 1280x720. The middle of three; 0.5.0 (5338247d) stands left of the arrow and
-0.6.0 right of it, as it was at 507f187d, before its last pieces were joined. **Bold** is worse than before. A difference of a few hundredths of a millisecond may be chance.
+0.6.0 right of it, as it was at 507f187d. A difference of a few hundredths of a millisecond may be chance. Everything in the other tables came later, so it is not in this one.
 
 | Game | First picture, second visit, s | The thread that draws, ms a frame | The graphics card, ms a frame |
 | --- | --- | --- | --- |
@@ -42,16 +52,136 @@ The twelve games that `tools/bones new` makes for one machine, not touched, each
 | start_world | 1.17 → 1.05 | 3.66 → 3.46 | 3.38 → 3.19 |
 
 - **First visit**: the first picture came sooner in all twelve, by 5 to 27 % (two runs of each).
-- **Pauses over 33 ms** are gone in `start_blocks`, `start_first`, `start_flight`, `start_race` and `start_tiles`. `start_world` still stands for about 283 ms when its land comes in, as in 0.5.0.
-- **Bytes**: the game's files are 1 to 5 % larger as they are sent (gzip).
+- **Pauses over 33 ms** are gone in `start_blocks`, `start_first`, `start_flight`, `start_race` and `start_tiles`.
 - **Where nothing is won**: `start_blocks` starts 0.05 s later at a second visit and its thread that draws needs more; `start_boat` and `start_flight` ask the same of the graphics card.
 
-Other machines, with the finished version:
+TO MEASURE: this table with the finished version, on the same machine.
 
-- TO MEASURE: MacBook (M4 Max), Chrome, Safari's engine and Firefox: five starters and the five demos, 0.5.0 beside 0.6.0.
-- TO MEASURE: Windows 10, RTX 5080: the same in Chrome, Edge and Firefox. Browsers there compile shaders the longest, so there the start matters most.
-- TO MEASURE: Firefox on Linux with everything joined. [What its new order of shaders brings](#firefox-first-what-is-drawn) was measured alone.
-- TO MEASURE: a screen of 120 Hz, with a game that cannot draw every picture there. Its even pace was tried with made-up clocks so far.
+### The second visit
+What a game works out at its start is kept in the browser and found again at the next visit ([how](../engine/kept/README.md#the-next-visit)). 25 December 2026, Linux x86-64, RTX 5090, Core Ultra 9 285K, Chromium 148.0.7778.96, 1280x720, untouched games in their worker.
+Milliseconds to the first picture of a second visit, the middle of five and in brackets the least and the most; in turns without this store (c9a39a81) and with it (43216786).
+
+| Game | Several threads, without | with | One thread, without | with |
+| --- | --- | --- | --- | --- |
+| start_flight | 1560 (1497 to 1583) | 784 (761 to 804) | 2630 (2611 to 2671) | 953 (944 to 987) |
+| start_third | 903 (844 to 928) | 718 (687 to 731) | 1146 (1133 to 1186) | 700 (692 to 728) |
+| start_world | 810 (774 to 856) | 666 (653 to 752) | 1096 (1068 to 1148) | 644 (627 to 666) |
+| show_players | 755 (714 to 797) | 712 (678 to 746) | 763 (738 to 812) | 713 (698 to 748) |
+| starter | 577 (549 to 671) | **634 (613 to 672)** | 703 (661 to 714) | **773 (762 to 794)** |
+| starter, all of it there | 985 (904 to 994) | 885 (864 to 906) | 1254 (1222 to 1282) | 1023 (996 to 1038) |
+
+- **`starter` shows its first picture about 60 ms later, and all of it stands 0.1 to 0.2 s sooner.** The game itself starts 160 ms sooner, but then its trees grow at the same time as the shaders of the first picture are made. When the shaders win, the picture comes early, else late.
+- **First visits** stay as they were: between 28 ms sooner and 38 ms later, which is about what one visit differs from the next.
+- **What is not kept**: people who first come during play, plants, and lands of 2048 samples a side. They are made again at every visit.
+
+### People and models that come during play
+Untouched starters, 25 December 2026, a DGX Spark, Chrome, at Ultra, in turns before (dd421acc) and after (9812983a). The middle of five, in brackets the least and the most. In `start_world` it was the people that stopped the game, not its land.
+
+| | Before | After |
+| --- | --- | --- |
+| start_world, longest pause in play | 283 ms (267 to 283) | 150 ms (150 to 167) |
+| start_world, all pauses together | 633 ms (600 to 667) | 333 ms (300 to 383) |
+| start_world, the game in a usual frame | 3.0 ms (2.8 to 3.1) | 1.6 ms (1.5 to 1.6) |
+| start_party, longest pause at the start | 117 ms (117 to 133) | 83 ms (83 to 100) |
+| start_party, work of the game in those pauses | 191 ms (190 to 193) | 128 ms (125 to 129) |
+
+What still takes a long frame is the first person of a page: the browser compiles that code when it is first used, the pictures of cloth are painted once, and the game makes its own moves there.
+
+**Models.** An empty game that thinks up eight swords and four creatures of blobs within four seconds, 960x540, Chromium 148.0.7778.96, Linux x86-64, RTX 5090, with other programs at work (load 22 to 33 on 24 cores). The game's own time for its longest frame of 400, the middle of four runs:
+
+| | Longest frame |
+| --- | --- |
+| `build_text(…).finish(…)`, one thread | 175 ms (163 to 195) |
+| `k.model(…)`, one thread | 19 ms (12 to 24) |
+| `k.model(…)`, several threads | 16 ms (13 to 32) |
+
+A game that calls `build_text(…).finish(…)` itself during play still stops for it: write `k.model(…)`. Land is still made in one go where a player flies fast over a `terrain.World` with tiles, and where `kit.Level` opens another level.
+
+### Ground that is not bare
+The levels of the starters have `cover`, `vary` and laid paths now; a game you have already gets them only when you write them. A DGX Spark, natively, 25 December 2026, in turns, the middle of six. The machine was busy (load 20 to 50), so compare the two sides only.
+
+| | 0.6.0 before that (424f3324) | with it |
+| --- | --- | --- |
+| start_third, the graphics card, 1920x1080 | 4.16 ms (4.04 to 4.40) | **4.52 ms (4.48 to 5.24)** |
+| start_first, the same | 2.70 ms (2.63 to 2.87) | 2.76 ms (2.68 to 2.81) |
+| start_third, its level loaded | 675 ms (619 to 792) | 675 ms (647 to 987) |
+
+The first start on a machine makes one more shader for the grass, which took 140 to 240 ms here, later 7.
+
+### Clear glass
+Flat clear glass and glass blocks go along in the one pass of the scene. A Mac mini (M4), Chrome, 1920x1080, at High; milliseconds from picture to picture when the screen sets no limit, the middle of five, in turns, the machine 90 to 98 % idle.
+
+| | Before | After |
+| --- | --- | --- |
+| a scene of five clear panes, a bottle and smoke | 4.74 (4.72 to 4.74) | 4.15 (4.14 to 4.18) |
+| start_blocks with glass blocks built | 7.23 (7.07 to 7.34) | 6.77 (6.57 to 6.85) |
+
+No other starter has clear glass. A picture with water, puddles, frosted or bent glass in it gains nothing: these read the finished scene.
+
+### Bytes
+`game.wasm` for one thread, in MB, as it is and with `gzip -9`. 0.5.0 beside the joined version (9a829da6), built on Linux x86-64. 0.6.0 can do more, and most games pay for it with one to three hundredths of their size on the line.
+
+| Game | As it is | With gzip | |
+| --- | --- | --- | --- |
+| start_tiles | 2.09 → 1.95 | 0.81 → 0.74 | −8.3 % |
+| start_flight | 3.71 → 3.62 | 1.41 → 1.36 | −4.0 % |
+| start_boat | 3.71 → 3.62 | 1.41 → 1.35 | −3.8 % |
+| start_race | **3.79 → 4.46** | **1.43 → 1.70** | **+18.3 %** |
+| start_blocks | 4.76 → 4.74 | **1.83 → 1.84** | **+0.4 %** |
+| starter | **5.28 → 5.31** | **2.04 → 2.07** | **+1.6 %** |
+| start_side | **6.70 → 6.75** | **2.60 → 2.66** | **+2.4 %** |
+| start_first | **6.71 → 6.77** | **2.59 → 2.66** | **+2.9 %** |
+| start_click | **7.13 → 7.16** | **2.75 → 2.81** | **+2.3 %** |
+| start_split | **7.44 → 7.50** | **2.88 → 2.94** | **+2.3 %** |
+| start_third | **7.54 → 7.59** | **2.91 → 2.98** | **+2.3 %** |
+| start_party | **8.37 → 8.39** | **3.21 → 3.28** | **+2.0 %** |
+| start_world | 10.59 → 10.44 | **4.07 → 4.10** | **+0.7 %** |
+| start_top | 10.90 → 10.73 | **4.16 → 4.20** | **+0.9 %** |
+| start_coop | 11.72 → 11.51 | **4.44 → 4.47** | **+0.5 %** |
+| show_worlds | 3.13 → 2.94 | 1.20 → 1.12 | −6.7 % |
+| show_sprites | 3.38 → 3.17 | 1.31 → 1.23 | −6.1 % |
+| dogfight | 4.95 → 4.80 | 1.95 → 1.88 | −3.5 % |
+| show_players | 7.11 → 7.07 | **2.73 → 2.77** | **+1.6 %** |
+
+Beside it lies what comes only when it is needed: a display face for titles where the game names one (21 to 55 KB, fetched at the start), and the letters with serifs and the heavy ones.
+
+TO MEASURE: `start_race` again. The build takes its own `Track.build(…)` for a game that makes models during play and packs the maker of models in; without that it has 3.69 MB, 1.38 with gzip.
+
+### Browsers without WebGPU
+Every starter and show game plays through WebGL2, and without a graphics card too, slowly: [what each kind of game costs there](../skills/bones/references/web.md#browsers-without-webgpu), measured on an M4 in Chromium.
+
+### On other machines
+With the finished version. The seconds run until the page says that the game is ready; frame to frame is the shortest time between two pictures when the screen sets no limit.
+
+TO MEASURE: MacBook (M4 Max), Chrome, 1920x1080, held at High, 0.5.0 → 0.6.0, the middle of three.
+
+| Game | First visit, ready, s | Second visit, ready, s | Frame to frame, ms | The card's own clock, ms | The thread that draws, ms a frame | Memory of the page, MB | Memory of the card, MB |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| starter | – | – | – | – | – | – | – |
+| start_side | – | – | – | – | – | – | – |
+| start_blocks | – | – | – | – | – | – | – |
+| start_world | – | – | – | – | – | – | – |
+| start_race | – | – | – | – | – | – | – |
+| show_isle | – | – | – | – | – | – | – |
+| show_sprites | – | – | – | – | – | – | – |
+| dogfight | – | – | – | – | – | – | – |
+| show_worlds | – | – | – | – | – | – | – |
+| show_players | – | – | – | – | – | – | – |
+
+**Safari's engine** (WebKit 27.2 of Playwright, 1280x720, the same MacBook): at 98fd6e48, on the way to 0.6.0, these ten games started and drew the right picture without an error of the graphics card. Nobody took their times.
+
+TO MEASURE: Windows 10, RTX 5080, Ryzen 7 5800X, 1920x1080, 0.6.0. Seconds to the first picture at the first and second visit, then frames a second. Browsers there compile shaders the longest, so there the start matters most.
+
+| Game | Chrome | Edge | Firefox |
+| --- | --- | --- | --- |
+| starter | – | – | – |
+| start_side | – | – | – |
+| start_blocks | – | – | – |
+| start_world | – | – | – |
+| start_race | – | – | – |
+
+- **Firefox on Linux.** The five demos of the web site ran live in Firefox 162 with an RTX 5090, at 94e833f8 and on a machine too busy to take times. TO MEASURE: seconds to the first picture with everything joined; [its new order of shaders](#firefox-first-what-is-drawn) was measured alone.
+- **A screen of 120 Hz.** TO MEASURE: a game that cannot draw every picture there. Its even pace was tried with made-up clocks so far.
 
 ## The five demos in 0.5
 Measured with 0.5.0 on 24 December 2026, with a screen of 60 Hz. Seconds to the first picture, first and second visit; then frames a second, one number where both visits agree. Other programs were using the Windows PC; the Mac was quiet for Chrome.
@@ -77,7 +207,7 @@ Recorded for a minute after the climb, `show_isle`, `dogfight` and `show_players
 Safari itself was tried with an earlier build (9d8475a8) at an address it had never seen, while other programs used the Mac: the five demos were live after 2.8 to 8.0 s at the first visit, `show_isle` and `dogfight` the slowest,
 and after 1.5 to 2.9 s at the second. There too the system may have had some of the shaders. In Safari's engine `dogfight` goes down to Low by itself after 3 to 5 s.
 
-TO MEASURE: this table with 0.6.0, on the same two machines.
+TO MEASURE: this table with 0.6.0, on the same two machines. The Safari column needs the Safari app, or stays as it is.
 
 All that was seen: [Windows](perf/windows-browsers.md), [Safari](perf/safari-mac.md).
 
@@ -387,7 +517,9 @@ Now pictures run for 0.15 s between two such stops, and what only computes is ma
 8. Firefox makes pipelines strictly one after the other, and its pictures stand still meanwhile. So there only those are made that something is drawn with ([above](#firefox-first-what-is-drawn)). Once the game runs, what is marked
    `//#later` is left out there too, and made one at a time with pauses, and so is what computes.
 9. A game that opens no scene in any of its files does not compile what draws scenes, effects and ponds: `start_tiles` makes 10 pipelines instead of 66. A game with a sky of its own compiles four fewer.
-10. No more than 20 frames with a picture run ahead of the first ones. On a slow graphics card it had been up to 200, which the card then had to draw unseen.
+10. No more than 20 frames with a picture run ahead of the first ones. On a slow graphics card it had been up to 200, which the card then had to draw unseen. So a player sees the first moments of a game that used to run unseen: on a MacBook (M4 Max, Chrome 160) `start_race` is 0.95 s earlier in its race than with 0.5.0 at the same time after the start.
+11. What a game made at its start is kept in the browser for [the next visit](#the-second-visit): what took longer than 10 ns for each of its bytes. A land of 26 MB comes back in 45 ms. The page reads it while it waits for its graphics card, and writes it when the start is over.
+12. Chrome's second visit makes first the pipelines that the first picture needed the last time, and the others when it stands. Whether that brings anything alone is open: `start_blocks` took 1.47 s with it (1.40 to 2.10), 1.58 without (1.45 to 2.12) and 1.56 in 0.5.0 (1.44 to 2.31), on a DGX Spark, six visits each.
 
 ### On a Mac, Chrome gets ten shaders at a time
 Chrome on a Mac holds up the page while it takes in new pipelines, the longer the more come at once: `show_worlds` asked for 47 and its page stood still for up to 2.5 s, `show_players` sent 57.
@@ -407,6 +539,8 @@ Other systems have no such limit, and whether it would help them was not measure
 - A small pipeline made while the file still comes, to wake the compiler: nothing.
 - Four, eight or sixteen spare pipelines at a time beside a loading screen: no difference in show_sprites and show_worlds.
 - Limiting rays of shade by the ground, flat nodes for `model.Bvh`: 1 % at the most.
+- Keeping plants for the next visit: their pictures are 4 MB each and made in 50 ms, so it would fill 20 MB of a player's disk for 0.2 s. The pictures of people are drawn again sooner than they come back.
+- IndexedDB in place of the Cache API for what is kept: the same in Chrome, two to three times as slow in Firefox (32 MB in 8 entries, on a busy machine).
 
 ### How to find what a start waits for
 `tools/bench-loading.mjs --detail GAME` lists every pipeline with its time and every long frame, also of a game in its worker. Chromium slows no worker, so with `--cpu=4` the game runs on the page; until 0.5.0 that switch left the game at full speed. In a profile of a build with names, small copies look dearer than they are: measure the change itself with `bench-start`.
@@ -426,9 +560,9 @@ A browser fetches and compiles all of `game.wasm` before the first picture. `too
    blanks, so 1.4 % less comes over the line. It counts for your own shaders too. A comment stays when code looks for it: when a `replace`, `split`, `find` or `contains` of the game names words of it (`//`, capitals or several words;
    one small word is no mark), or any text in the code has its `//` and what follows. `//#later` and the other marks for `host.js` stay. `BONES_COMMENTS=1 tools/build-web.sh GAME` keeps all of them.
 
-The files at 9f0e2142. At 653907f4 `start_third` had 7.5 MB, the starter 5.3 and `show_isle` 3.2; at 98fd6e48, on the way to 0.6.0, `start_third` 7.8 (3.0 with gzip), the starter 5.5 (2.1) and `start_tiles` 2.1 (0.8).
+What each game weighs now stands [above](#bytes). What the first two brought in 0.5, at 9f0e2142:
 
-| `game.wasm`, MB | Before | Now |
+| `game.wasm`, MB | Before | After |
 | --- | --- | --- |
 | start_third | 11.3 | 7.4 |
 | start_first | 11.2 | 6.6 |

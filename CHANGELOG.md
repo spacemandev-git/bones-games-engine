@@ -8,15 +8,26 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ## [Unreleased]
 
-0.6.0 makes games faster without a change to them, and gives you more to make them with. Build your game again and it has the first part:
+0.6.0 makes games start sooner and run faster without a change to them, shows them in browsers without WebGPU too, and gives you more to make them with. Build your game again and it has the first part:
 
-* in a browser the first picture comes sooner in eleven of the twelve games that `tools/bones new` makes, by 6 to 32 % at a second visit, and on a first visit in all twelve;
+* in a browser the first picture comes sooner in eleven of the twelve games that `tools/bones new` makes for one machine, by 6 to 32 % at a second visit, and on a first visit in all twelve;
+* what a game works out at its start is kept in the browser for the next visit: with it `start_flight` shows its first picture after 0.95 instead of 2.6 s on one thread, and after 0.78 instead of 1.56 on several;
 * nine of the twelve need less of the graphics card, by 2 to 17 %, and nine less of the thread that draws, by 1 to 20 %;
+* people and models that come during play stop the game for a shorter time, or not at all;
+* forests, seas, landscapes and voxels show without WebGPU, and even without a graphics card, slowly;
 * a game that cannot draw every picture of a screen of 120 Hz or more shows each one equally long.
 
-New to work with: a game of your own from an empty beginning (`bones new NAME --kind third --empty`), a plan from an idea in your own words (`bones guide "…"`), what a package offers in one page (`bones api kit`), cards and icons from text, art styles, and models whose parts keep their names in other programs.
+New to work with: a game of your own from an empty beginning (`bones new NAME --kind third --empty`), a plan from an idea in your own words (`bones guide "…"`), what a package offers in one page (`bones api kit`), ground that is not bare, letters with a character, models thought up while the game runs, cards and icons from text, art styles, and models whose parts keep their names in other programs.
 
-What it costs: the files that a browser loads are 1 to 5 % larger. `start_blocks` shows its first picture 0.05 s later at a second visit, and the thread that draws needs 0.01 to 0.06 ms a frame more in `start_blocks`, `start_first` and `start_top`; the graphics card needs 0.01 ms more in `start_tiles`. `start_world` still stands for about 0.28 s when its land comes in. [All twelve, before and after](docs/PERFORMANCE.md#060-beside-050): one Linux machine with an NVIDIA GB10, in Chromium.
+What it costs:
+
+* Of the fifteen starters, eleven are 0.4 to 2.9 % larger over the line, and `start_tiles`, `start_boat` and `start_flight` 4 to 8 % smaller. TO MEASURE: `start_race`, 18 % larger at 9a829da6, for its build carries a part that it does not use.
+* `start_blocks` shows its first picture 0.05 s later at a second visit, and the thread that draws needs 0.01 to 0.06 ms a frame more in `start_blocks`, `start_first` and `start_top`; the graphics card needs 0.01 ms more in `start_tiles`.
+* What is kept for the next visit brings `starter` its first picture about 0.06 s later there, though all of it stands 0.1 to 0.2 s sooner.
+* `start_world` still stops for 0.15 s when its first people come; it was 0.28.
+* Grass on the ground of new games is not free: `start_third` with it takes 4.5 instead of 4.2 ms of the graphics card. Games you have already get it only when you ask for it.
+
+[All of it, before and after, with machine and browser](docs/PERFORMANCE.md#060-beside-050).
 
 A game written for 0.5.0 needs no change, but for the rare cases that the new Blood refuses. They stand first, with how to update and what comes out differently.
 
@@ -26,11 +37,14 @@ A game written for 0.5.0 needs no change, but for the rare cases that the new Bl
   - ``no method `.look` on `art.Shelf` ``, or a function called ambiguous: your game uses a package that its `package.blood` does not name. Add it to `deps`, or to `test_deps` if only tests use it.
   - A `mut` argument must be a place now: give the result of a call a name with `let` first.
   - A file of a package needs its line `namespace NAME`.
-  - `a.lerp(b, t)` still works and takes many times as long as before, for a `math.Vec3` about 40 times. Where you blend thousands of values a frame, write `a.mix(b, t)`; `geo` has it for `f32`, `Vec2`, `Vec3` and `Vec4`.
+  - `a.lerp(b, t)` still works, but takes many times as long as before, for a `math.Vec3` about 40 times, and its last bits are others. `a.mix(b, t)` of `geo` is quick and gives the bits of the old `lerp`, for `f32`, `Vec2`, `Vec3` and `Vec4`: write it where you blend thousands of values a frame.
   - Blood keeps its work in `~/.cache/blood` now, not in `.blood` of the checkout. The old `.blood` can go. If you set `BLOOD_DB`, let it point outside the checkout.
   - An error that leaves `main` prints only the name of its type. Print what you want to read yourself.
 - **The same play no longer gives the same bits as in 0.5.0**: Blood works out lengths a little otherwise, walkers of `nav` take slightly other ways, broken bricks come to rest. A replay recorded with 0.5.0 can end differently: record it again. If friends play your game together, above all with `rollback`, raise `version` in its `net.RoomDesc` before you put the new build out. Then whoever still has the old one is told so and does not drift apart from the others.
+- **Publish the folder `fonts/` with a browser game**, all that `tools/build-web.sh` writes, as `tools/pack.sh` does. The letters with serifs and the heavy ones, of the themes Parchment and Redline, lie there now unless your game names them, and are fetched when they are first drawn.
+- **Comments leave the shaders of a browser build**, your own too. Lines and columns in messages stay. A comment that your code looks for, as in `wgsl.replace("// my glow", …)`, stays as well; `BONES_COMMENTS=1 tools/build-web.sh GAME` keeps all of them.
 - **Pictures of models from above and below are turned by half.** `bones model view --view top`, `--view bottom` and the sheet of `bones model look` now show a model straight and without perspective, from above with north (-Z) up like a map. Sprites and icons that you made with `--view top` or `bottom` stay as they are until you make them again; then they come out turned. `--view "0 89.9"` gives the old top, `--view "0 -89.9"` the old bottom.
+- **Flat clear glass** (`transmission` with `rough` up to 0.05, no normal or ORM map, thin for its width or hollow) shows what is behind it exactly, without the shift and the blur of a pixel or two that it had. For the old look give it a `rough` above 0.05.
 - **Levels of detail of models made from parts look different**: rims, rings, bars and roof tiles stay whole where they used to break. A level has 1 to 2 % more triangles at a share of 0.4 to 0.32 and 8 to 10 % at 0.15 to 0.05, and `model.lods` takes 1.2 to 2 times as long. Full models and imported meshes are as before, and so are files that you exported, until you export them again. The old levels in code: `for g in mut m.meshes { g.pieces = [] }` before `model.lods(m, …)`.
 - In recipes `#` and eight hexadecimal digits are a colour with its opacity, `#c0304080`; the rest of the line was dropped without a word before. `if` takes `no`, `off` and `false` as no; every word counted as yes.
 - `bones model check` is short: one entry for a fault however many copies of it there are, with your line and what to add to it. `--long` has every copy, `--lods "0.3,0.1"` what each part costs.
@@ -42,60 +56,86 @@ A game written for 0.5.0 needs no change, but for the rare cases that the new Bl
 
 ### Added
 - **To begin and to look up**
-  - `bones new NAME --kind KIND --empty`, for every kind: a player, a camera, menus, a counter, an ending, a sound and a test, and nothing of another game. The main file has 90 to 170 lines, and the first ten say where your rules go. Without `--empty` you get what you got before.
+  - `bones new NAME --kind KIND --empty`, for every kind: a player, a camera, menus, a counter, an ending, a sound and a test, and nothing of another game. The main file has 90 to 170 lines, and the first ten say where your rules go. Without `--empty` you get the whole small game, as before.
   - `bones guide "a game idea in your own words"`: a plan on one page, with the starter to take, the calls for each thing the idea asks for, what the engine has nothing ready for, and the order of work. It works offline, by lists of words, and names those it does not know. It also takes a question (`bones guide how do I make a door`) or the title of a recipe.
   - `bones api kit` lists what a package offers, with fields, defaults and a line on each. `bones api kit.KitDesc Ui.title_screen` tells some in full, `bones api --find save the game` finds a name by what it does.
   - `bones check GAME` checks one game with what it uses. `App.log`, as in `g.k.app.log("hit $n")`, writes a line from any function that has the game as `mut`, without `needs`.
   - Some 110 fields that had to be looked up in the source say what they mean and in which unit. The skill's page about Blood begins with what differs from Rust, Swift and TypeScript.
+- **Levels and titles that look finished.** The starters and `bones new --empty` have these words. A game you have already looks as before until you write them.
+  - `cover meadow` beside `terrain` in a scene grows grass that bends in the wind and round whoever walks through it, with flowers, ferns and small stones, in the colours of the ground; also `grass`, `lawn`, `dry`, `forest`, `sand`, `snow`, `stones`. Nothing grows on paths, in water, under things or on steep ground. It grows without WebGPU too.
+  - `path points=… width=2 of=stones`, or `cobbles` or `planks`: a path one can see.
+  - `vary` beside `terrain` gives every copy of a plant or rock its own size, turn, lean and tint, with its collision. Other models differ in tint only, for a fence has to fit.
+  - `letters: "comic"` in `KitDesc` puts titles and counters in a display face. Eight come with the engine, one for each theme and art style: `comic`, `paper`, `block`, `stencil`, `carved`, `racing`, `bubble`, `future`; your own font works too. A build carries only the one it names (21 to 55 KB). Without the kit it is `u.wear("comic")`.
+- **Models thought up while the game runs**
+  - `k.model(RECIPE, "seed=7")`: a sword for every chest, a creature, a house, and no picture is late for it. Its number is there at once and can be shown and placed. The model is made over the next frames, in an eighth of each at most: seen as soon as its shape is there, shaded some frames later, and then the same to the bit as from `build_text` and `finish`. `k.batch.remove(id)` stops the work for one that nobody wants any more. With a last argument, such as 16 corners, `k.models.hulls(k.batch, id)` gives the solids for its body.
+  - Without the kit: package `live`, or `model.Making` for one model step by step. `cast.Job.far_first`, `sketch` and `near` do it for people.
+  - `par.Later` with `par.Share` spreads any long work of yours over frames, one share of a frame for all of it; in a kit that is `k.spare`. It works in a browser with one thread.
+- **Without WebGPU**
+  - Forests, seas, landscapes, voxels, clusters of triangles (`vgeo`) and materials from recipes (`mat`) show through WebGL2. All starters play there; `start_race`, `start_boat` and `start_flight` refused before. Grass of `foliage`, `fluid`, bounced light (`gi`) and particles are left out, and a line in the log that begins "without WebGPU" names each; a game that had them used to stop.
+  - A computer without a graphics card, as in containers and test browsers, gets a smaller picture, plainer light and coarser distant models by itself: Bones measures how fast it draws. 3D starters show 3 to 14 pictures a second there instead of about 1, and the first after 8 to 22 seconds instead of 22 to 47 (Apple M4, Chromium).
+  - `?gpu=webgl2` or `?gpu=software` in the address, `BONES_GPU=webgl2` or `software` natively: your game as such a machine shows it. `node tools/web-paths.mjs GAME` measures all three ways.
+- **For the next visit**: `app.recall(key)` and `app.keep(key, x, ms)` keep in the browser what your game took long to make; `@derive(kept.Data)` turns a struct or enum into bytes and back. [How](engine/kept/README.md#the-next-visit). `cast.make_once` is `cast.make` with that. In files of your own: `kept.Shelf`, results under a key of all that they were made from.
 - **Pictures from text**
   - `bones sprite draw RECIPE` makes cards, badges and icons, one transparent picture or a sheet of named frames. `bones sprite guide` teaches the language, with 52 playing cards as the example. In code: package `draw`, without a graphics card.
   - `bones sprite pack … --with static`: every picture is a still under its own name, so `ruby-1` and `ruby-3` are two cards and not a clip. `pack` makes a sheet wider before it is higher than 8192 pixels, and `check` names pages that some graphics cards refuse.
   - `ui.Painter.picture` gives a canvas as a picture with a clear ground.
-- **One look for all of it**
-  - Art styles: a small text file for drawings and models alike. `low-poly`, `comic-ink` and `cut-paper` come with the engine; `bones style guide` shows how to write your own. `style art=comic-ink` in a recipe, `--style NAME` on the command line, or a line in `games/NAME/assets/styles.txt` for a whole game. Without a style everything looks as before.
+- **One look for all of it**: art styles, a small text file for drawings and models alike. `low-poly`, `comic-ink` and `cut-paper` come with the engine; `bones style guide` shows how to write your own. `style art=comic-ink` in a recipe, `--style NAME` on the command line, or a line in `games/NAME/assets/styles.txt` for a whole game. Without a style everything looks as before.
 - **Models**
   - `bones model export` keeps the names of parts, groups and materials, and the place where each part turns (`pivot=`), for Blender, three.js and other programs. `--list` prints them, `--light` makes a file about 40 % smaller for a game.
   - Recipes: `use parts/crest.txt` takes shapes, settings and materials from another file. `print=king.png face=front` puts a picture on a side. `stack` and `blocks` build in layers and in blocks. `keep` holds a part whole in levels of detail. Settings can be words and colours, not only numbers. `style curve=0.002` gives each round shape the sides that it needs. `bones model guide` teaches them.
   - Many from one recipe: `--variants LIST` on `bones model view`, `export`, `check` and `bones sprite draw`, one line for each colour, size or print.
   - `bones model view`: several views in one sheet, `--transparent`, `--size 38`, `--base 38` for pieces on a board, `--ink "steps=3 line=3"` for ink on flat colour. `--draft` gives a rougher picture in 0.2 to 0.4 s instead of 0.6 to 0.9.
-  - In code: `model.read_recipe` and `build_files`, `model.View { flat: true }`, `Bake { apart: true }`, `model.cost`, `art.variants`; `bones api model` has the rest.
+  - In code: `model.read_recipe` and `build_files`, `model.View { flat: true }`, `Bake { apart: true }`, `model.cost`, `art.variants`; `bones api model` has the rest. `phys.World.grown` makes a convex hull larger without working it out again.
 - **For games with a frame of their own**
   - `gfx.Frame.bare` and `equip`, also for `vfx.Vfx` and `kit.Pools`: `new` in two steps, for a game that brings its own sky or may never play an effect.
-  - `gfx.Frame.seam`, `rejoins`, `rejoin` and `recalls`: a frame in which nothing reads the finished scene can end in one pass. `rhi.Caps.reads_scene` says whether one of your shaders does.
+  - `gfx.Frame.seam`, `rejoins`, `rejoin` and `recalls`: a frame in which nothing reads the finished scene can end in one pass. `rhi.Caps.reads_scene` says whether one of your shaders does. In a kit, `Kit.sheer(c)` says that what you drew between `clear_things` and `close_scene` reads nothing of it; `voxel.View.looks_through(c)` tells whether water of a block world is in view, which does.
   - `geo.Mesh.heaps`, `geo.heaps` and `gfx.View.rows`: draw only the parts of a large mesh that a view sees. `gfx.View.holds` says whether it holds a ball wholly, partly or not at all.
-  - `gfx.Frame.shadow_mb`: how many MB the shadow maps hold now. `kept`: results that took long, kept in a file under a key of all that they were made from.
+  - `gfx.Batch.reserve` and `fill`: a number for a model that comes later. `gfx.Frame.shadow_mb`: how many MB the shadow maps hold now.
 
 ### Faster
-Nothing to do for any of it but to build again. Times are of one machine, named beside them; each was measured alone, before all was joined. The joined version is in [docs/PERFORMANCE.md](docs/PERFORMANCE.md#060-beside-050).
+Nothing to do for any of it but to build again. Times are of the machine named beside them; each was measured alone, before all was joined. What is known of the joined version is in [docs/PERFORMANCE.md](docs/PERFORMANCE.md#060-beside-050).
 
-- **Starting in a browser**
-  - Chrome keeps the compiled game from one visit to the next, on the site and in every release that `tools/pack.sh` makes: `show_players` shows its first picture 0.1 s sooner at a second visit.
+- **The second visit in a browser**
+  - People, land (`kit.land_from`), models built from recipes, ground materials and walkable meshes of `kit` and `stage` are not made again, as far as making them takes longer than bringing them back. The picture is the same. On one thread `start_third` shows its first picture after 0.70 instead of 1.15 s, `start_world` after 0.64 instead of 1.10 (Linux, RTX 5090, Chromium 148). A new build of your game makes everything anew; a private window or a full disk only means that nothing is kept. `BONES_KEPT=0` in the address switches it off.
+  - Chrome keeps the compiled game from one visit to the next, on the site and in every release that `tools/pack.sh` makes: `show_players` shows its first picture 0.1 s sooner (0.5.0, Linux, RTX 5090, Chrome 148).
+- **Every start in a browser**
   - The page asks for the game's file at once, beside `host.js`: 0.08 s sooner on a first visit at 50 Mbit/s.
-  - Firefox makes shaders one after the other, so there a game now makes first what it draws with. `start_blocks` shows its first picture after 5.0 instead of 6.8 s on a first visit, `starter` after 6.1 instead of 6.7, `dogfight` after 6.2 instead of 8.7 (Linux, RTX 5090). The price: what appears for the first time in play holds up the picture while its shaders are made, in `dogfight` for up to 0.35 s.
+  - Firefox makes shaders one after the other, so there a game now makes first what it draws with. `start_blocks` shows its first picture after 5.0 instead of 6.8 s on a first visit, `starter` after 6.1 instead of 6.7, `dogfight` after 6.2 instead of 8.7 (Linux, RTX 5090, Firefox 162). The price: what appears for the first time in play holds up the picture while its shaders are made, in `dogfight` for up to 0.35 s.
   - A 2D game on the kit no longer compiles what draws 3D scenes, effects and ponds: 10 pipelines instead of 66 in `start_tiles`. It counts for games that open no scene in any of their files.
   - Each pipeline gets only the part of its shader that it needs, equal ones are made once, and the shaders of sky noises, effects, materials, near rock and snow compile in 10 to 80 % less time.
   - Sounds are made after the first picture, not before it. A level with model recipes brings along what takes longest to work out: the build writes it beside the scene, and `BONES_BAKE=0` leaves it out.
+  - The build writes addresses no longer than they have to be, which takes 3 to 4 % off the file, and leaves out comments of shaders, letters and art styles that no file of the game names.
+- **People and models during play**
+  - A character is made sooner, by `Kit.actor`, in `npc` blocks and wherever else, to the same last bit: what was worked out again for every point and every person is worked out once.
+  - Somebody who comes while the game runs is there at once in the shape for the middle distance; the one for close up takes its place a moment later. The longest stop of `start_world` in play went from 283 to 150 ms, that of `start_party` from 117 to 83 (DGX Spark, Chrome). Without a window, in films and for tools everything is made at once, as before, and so are people in `look painted`.
+  - `Stage.build` during play makes its model over several frames. In a game that thinks up swords and creatures the longest frame falls from about 175 ms to between 12 and 24 (one thread, Chromium, Linux, RTX 5090). A recipe that comes into a scene while you edit it stands there at once and gets its shade in the frames after.
+  - The solids around models for physics are worked out sooner, to the same last bit.
 - **Every frame**
   - Large models are drawn in parts, only those that the camera, the sun's shadows and the lamps see: a ground, a house, a level in one mesh. A game of small models gains little. While the camera turns in a browser, the thread that draws can need up to 0.14 ms more.
-  - A picture without glass, water, heat, marks on the ground or clouds before things is drawn in one pass instead of two. Particles, clouds, the clear sky and lights cost nothing while there are none, nobody sees them or nothing about them changed.
+  - A picture without water, frosted or bent glass, heat, marks on the ground or clouds before things is drawn in one pass instead of two. Flat clear glass and glass blocks no longer stand in the way of that: `start_blocks` with glass blocks built takes 6.8 instead of 7.2 ms from picture to picture (Mac mini, M4, Chrome, 1920x1080).
+  - Particles, clouds, the clear sky and lights cost nothing while there are none, nobody sees them or nothing about them changed.
   - Near ground (`ViewDesc.fine`) takes 14 to 19 % less of the graphics card in the opaque pass.
   - Before the first click, when a browser lets nobody hear, hardly any sound is mixed. After it a mix costs less, with the same bits.
 - **`app.Quality`** no longer leaves cards that slow down when idle, as Apple's do, on Medium: after some calm seconds it tries a better picture, and goes back in one step if pictures come late. In the first seconds it climbs in fewer steps, and does not judge a game while its shaders are still being made.
-- **Memory of the graphics card**: shadow maps and the 16 MB sheet for the interface's pictures are made when a game first needs them. A 2D game holds none.
+- **Memory**: shadow maps and the 16 MB sheet for the interface's pictures are made when a game first needs them, so a 2D game holds none. A person of `kit` no longer carries a copy of their triangles and pictures, 2 MB each.
 - **Tools**: `bones` builds nothing again after a checkout or merge that left the text as it was; a small game for the browser is ready in 0.1 instead of 2.2 s. The shade of recipes is worked out sooner, and exported files are smaller with nothing lost.
 
 ### Fixed
 - Screens of 120 Hz and more: a game that cannot draw every picture there showed one for 8 ms and the next for 17. Now each stands equally long, 60 a second at 120 Hz, 72 at 144, 82 at 165, in browsers and in windows. A move to a slower screen no longer costs quality.
 - `app.Quality` stayed for ever where a full card was late with one picture in twenty; now it draws fewer pixels there.
+- Firefox now and then never comes back when a worker starts another. A game with several threads then stood still for 50 seconds at its start; now the page starts the game itself after five. A game that talks to others while nobody sees its page could stop for good; the page starts that small worker now.
 - A web server that calls `game.wasm` something else than `application/wasm` no longer keeps the game from starting. One that has no such file is told by name.
 - In a browser with a slow graphics card, a game ran up to 200 frames ahead of its first picture, and the picture stood still while the card drew them all. Now it is 20 at the most.
 - `nav`: a walker of a `Crowd` could stand at a doorpost for ever. In 34 of 90 made-up yards with two doors at least one of 40 never came through; now all do.
 - `cloth.Rubble`: in one of six broken walls a brick rocked for ever and kept being computed. Bricks lie still now. `Rubble.load` still takes snapshots of 0.5.0.
+- Glass blocks show other glass blocks and water behind them, which vanished before. No bright outlines any more where a dark edge lies behind coloured flat glass.
 - `gfx`: a shader in the scene without `bones_weigh` was too bright in the first picture that it came into. Smoke before leaves and hair is as bright as before a wall, where a scene has such a shader.
 - `foliage`: a forest without plants, as on dunes or the moon, gives no errors of the graphics card.
+- Recipes: a blob with small cells could come out too large, with surfaces inside that nobody sees. No recipe of the library or the starters changes. `tree_stump` in the library has its bark up the trunk, not sideways round it.
 - `bones model export`: parts whose paint or wear is brighter than their finish came out too dark or washed out in the file.
 - `bones model check` no longer calls a model sound when more parts hang in the air than stand, tells when two lines give a part the same name, and does not take a `card` for a car. `bones preflight` fails on a recipe that cannot be built. `bones assets use` copies what a model uses as well.
 - `ui.Painter.draw`: a ground with alpha, such as `ui.CLEAR`, was painted opaque.
+- `bones record` takes games that show several views in one picture (split screen, a mirror, a further camera), as `start_split` does: `rgb` as it stands on the screen, without the interface. Other layers are of one view, and are refused with the reason. Every such recording was thrown away before.
 - `bones playtest` drives boats and other vehicles as a person would: it backs off a shore, keeps way on beside a marker and tries again when it lost at the wheel. In rounds of `start_boat` that began a little later it won 3 of 19 before and 35 of 38 now.
 - `tools/bench-loading.mjs` sees a game that runs in its worker, and `--cpu` slows the game itself.
 - `tools/blood` lets Blood's cache grow to 40 GB instead of 10 (`BLOOD_CACHE_MAX_GB` is yours to set). Above its limit Blood deletes libraries that a project still needs, and then nothing builds until `tools/blood pkg fetch`.
@@ -104,6 +144,12 @@ Nothing to do for any of it but to build again. Times are of one machine, named 
   - A game sees two edits of a file within one second as two.
   - A relay or another server made with `ws` hears the last words of a player who hangs up.
   - `bones sprite`, `bones model` and the other tools for assets save their files; every `--save` was refused.
+
+### Known limits
+- Without a graphics card only 2D games come near 30 pictures a second (`start_tiles`). The 3D starters do not, whatever is left out: houses, trees and people have too many small triangles for a processor.
+- People who first come during play are not kept for the next visit: they are made again each time.
+- `cover` and `vary` are for the ground of a scene's `terrain`. The land of a `Country` and planets have grass of their own.
+- The mend for games that talk to others while nobody sees their page has not been tried in Firefox itself yet.
 
 ## [0.5.0] - 2026-12-24
 
