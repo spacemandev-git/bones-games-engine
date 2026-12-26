@@ -25,7 +25,7 @@ What it costs:
 * The thread that draws needs 0.03 to 0.18 ms a frame more in `start_blocks`, `start_top` and `start_coop`, and the graphics card 0.03 to 0.12 ms more in `start_first`, `start_third` and `start_flight`: little enough to be chance in most of them.
 * What is kept for the next visit brings `starter` its first picture about 0.06 s later there, though all of it stands 0.1 to 0.2 s sooner.
 * `start_world` still stops for 0.15 s when its first people come; it was 0.28.
-* On Windows `start_world` shows its first picture later at a first visit, after 3.8 instead of 3.4 s (Edge, RTX 5080); of ten games there it is the only one that does, and at its second visit it is sooner.
+* On Windows `start_world` shows its first picture later at a first visit, after 3.8 instead of 3.4 s (Edge, RTX 5080); of ten games there it is the only one that does. Its scene has plants on the ground and paths of stones now; with the old scene it is 0.6 s sooner than 0.5.0, so a game that you have already does not pay for this.
 * In Firefox 3D games show themselves 5 to 12 s sooner on Windows, but the shaders that are left are compiled while they run: `start_blocks`, `dogfight` and `show_players` halt there for up to 0.9 to 3.4 s once, where it was 0.1 to 0.4.
 * Grass on the ground of new games is not free: `start_third` with it takes 4.5 instead of 4.2 ms of the graphics card. Games you have already get it only when you ask for it.
 
@@ -147,6 +147,7 @@ Nothing to do for any of it but to build again. Times are of the machine named b
   - `BONES_BACKEND=dx12` no longer starts a game in which things are missing: where Direct3D 12 cannot make the engine's shaders, the game says so and uses Vulkan.
   - A game sees two edits of a file within one second as two.
   - A relay or another server made with `ws` hears the last words of a player who hangs up.
+  - A server made with `ws` that lets the system pick its port finds one where Hyper-V or WSL keep hundreds of ports for themselves.
   - `bones sprite`, `bones model` and the other tools for assets save their files; every `--save` was refused.
 
 ### Known limits

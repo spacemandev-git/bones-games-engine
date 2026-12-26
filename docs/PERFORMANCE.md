@@ -169,7 +169,7 @@ With the finished version.
 | show_worlds | 0.58 → 0.57 | **0.26 → 0.36** | – | – |
 | show_players | 3.66 → 3.33 | 1.32 → 0.57 | 19.6 → 7.6 | 11.4 → 3.1 |
 
-- **Worse in Edge:** `start_world` at the first visit, in all three rounds, for a reason nobody has found yet, and `show_worlds` at the second. The longest pause of `dogfight` after the first picture of a second visit is 200 instead of 112 ms, while that picture comes a second sooner.
+- **Worse in Edge:** `start_world` at the first visit, in all three rounds, for its scene has more to show: plants on the ground and two paths laid with stones. With the scene of 0.5.0 the new engine shows it after 2.9 instead of 3.5 s. And `show_worlds` at the second visit. The longest pause of `dogfight` after the first picture of a second visit is 200 instead of 112 ms, while that picture comes a second sooner.
 - **What the sooner picture costs in Firefox:** shaders that the first picture does not need are compiled while the game runs, one after another. So the longest pause in the first 30 s is 1.6 instead of 3.2 s in `starter`, but 1.5 instead of 0.13 in `start_blocks`, 0.9 instead of 0.35 in `dogfight` and 3.4 instead of 0.17 in `show_players`, and 4 to 8 s after the first picture of a second visit these games show 32 to 53 pictures a second.
 - `dogfight` had a black land and sky in this Firefox with 0.5.0; it is whole now. Chrome on Windows was not measured with 0.6.0 yet.
 

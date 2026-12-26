@@ -77,13 +77,13 @@ scripts with the shell of Git. Both do nothing on other systems. A browser build
 
 | What | Result | With 0.6.0 and Blood 0.0.23 |
 | --- | --- | --- |
-| Tests of packages that draw: 48 of `recipes` `gi_test` `press_test` `fluid_tests`, 161 of `gputest` `vfx_test` `vgeo_test` | all passed | – |
-| The C host, and the web host in Chrome with WebGPU, with WebGL2 and in a worker | all passed | – |
-| `check` `lint` `docs` `tools` `graft` `rtc` `relay` `site` `snippets` `workgroup` `list` | all passed | – |
-| Tests of packages that draw nothing: 2573 | 2542 passed; the other 31 are named below | – |
-| `web-profile`, which measures time | too slow while the PC had much else to do, passed when it had less | – |
+| Tests of packages that draw: 48 of `recipes` `gi_test` `press_test` `fluid_tests`, 161 of `gputest` `vfx_test` `vgeo_test` | all passed | all passed: 247, of them 174 of `gputest` |
+| The C host, and the web host in Chrome with WebGPU, with WebGL2 and in a worker | all passed | all passed |
+| `check` `lint` `docs` `tools` `graft` `rtc` `relay` `site` `snippets` `workgroup` `list` | all passed | all passed, and `letters` `font` `size` `bake` `styles` `world-data` too; one check of `relay` came half a second too late while other suites ran, and passed alone |
+| Tests of packages that draw nothing: 2573 | 2542 passed; the other 31 are named below | 2796 of 2797 passed, see below |
+| `web-profile`, which measures time | too slow while the PC had much else to do, passed when it had less | passed |
 
-TO MEASURE: the last column.
+The last column is of 25 December 2026, on the same PC, with the state just before the release. The one test that failed there is of `ws`, `both sides can say goodbye, and ids are not used again`: twice in the full run, and in none of 61 runs alone; why is not known. Six others of `ws` passed only at the second try, for a server that lets the system pick its port did not always find one: that is mended since, and all 59 tests of `ws` passed there after it.
 
 Of the 31, 25 were left out then; two of them, about the times of files, run again since 0.6.0, and 23 are left out now, see below. Four, of `sky_whales` and `frost_night`, did not link; one of `organs` compared a path as Unix writes it, and one of `residents` did not know two names that the shell of Git
 always gives: these six are mended, and pass. Mended too: `size` (browser builds made on Windows lost files that a game names), `font` and `world-data`.
