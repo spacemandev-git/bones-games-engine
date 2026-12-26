@@ -31,7 +31,7 @@ wgpu-native 29.0.1.1 never names `CopyDst` in what a surface can do, though it w
 - **Also missing in 3D**: soft edges of the four samples in very bright places, some
   steps of fog and clouds. Lamps, shadows, clouds, fog, exposure and bloom are there.
 - `caps().compute` is false there. A game with compute work of its own asks for it, and does without. An engine package that leaves something out says so with `rhi.without("…")`.
-- **No graphics card at all**: the browser then draws with the processor. `webgl.js` measures it: 5 ms for a small test picture are the limit, where a graphics card of an M4 needs 0.5 and its processor 13. `caps().software`
+- **No graphics card at all**: the browser then draws with the processor. `webgl.js` measures it: 5 ms for a small test picture are the limit, where a graphics card of an M4 needs 0.5 and its processor 13. A fast processor comes near the limit: a Core Ultra 9 285K takes 9 to 10 ms, once 5.3 in 35 starts, and below the limit it would be taken for a slow card and draw everything in full until `app.Quality` goes down. `caps().software`
   tells it, `const SOFTWARE` in a shader too, and light, shadows, clouds, water and distant models get plainer; `app.Quality` goes below Low. `?gpu=software` takes that way anywhere, `BONES_GPU=software` natively, and `BONES_GPU=webgl2` takes the
   one without compute shaders. What it costs: [web.md](../../skills/bones/references/web.md#browsers-without-webgpu).
 - The memory of the page may climb to 1.5 GB in the first seconds of `start_world`: much for a phone.

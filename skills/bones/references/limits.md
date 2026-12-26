@@ -2,7 +2,7 @@
 
 Say this to the user early instead of working around it in silence:
 - Games run on macOS on Apple silicon, on Linux with NVIDIA cards (Vulkan, tried without a window so far) and in Chromium and Safari's engine. Windows: games built on Linux run there, tried on one PC so far; no ready download (`docs/WINDOWS.md`). No consoles, no phone apps; phone browsers are untested.
-- Browsers without WebGPU: experimental, through WebGL2. Every starter runs, without grass, some particles, fluids and bounced light. Without a graphics card 3D games run too, but slowly. Try yours with `?gpu=webgl2` and `?gpu=software` in the address; what it costs is in [web.md](web.md#browsers-without-webgpu).
+- Browsers without WebGPU: experimental, through WebGL2. Every starter runs, without fluids, bounced light, most particles and the grass of `foliage`; `cover` in a scene grows there. Without a graphics card 3D games run too, but slowly. Try yours with `?gpu=webgl2` and `?gpu=software` in the address; what it costs is in [web.md](web.md#browsers-without-webgpu).
 - Never make shaders from text that came from a player, a graft or a room.
 - Gamepads were tried as devices made of software only, never with a real one (`docs/CONTROLLERS.md`).
 - Voices are babble: actors speak a text with its melody and moving lips, but no clear words. No lip-sync from recordings. No visual editor.

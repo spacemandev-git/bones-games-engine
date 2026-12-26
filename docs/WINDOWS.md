@@ -75,15 +75,15 @@ scripts with the shell of Git. Both do nothing on other systems. A browser build
 
 `sh tools/test.sh` runs what Windows can do and names the rest in its last line. **What it names there was left out; it has not passed.** On the PC above, on 24 December 2026, before 0.5.0 and with Blood 0.0.22, natively on the graphics card with Vulkan:
 
-| What | Result |
-| --- | --- |
-| Tests of packages that draw: 48 of `recipes` `gi_test` `press_test` `fluid_tests`, 161 of `gputest` `vfx_test` `vgeo_test` | all passed |
-| The C host, and the web host in Chrome with WebGPU, with WebGL2 and in a worker | all passed |
-| `check` `lint` `docs` `tools` `graft` `rtc` `relay` `site` `snippets` `workgroup` `list` | all passed |
-| Tests of packages that draw nothing: 2573 | 2542 passed; the other 31 are named below |
-| `web-profile`, which measures time | too slow while the PC had much else to do, passed when it had less |
+| What | Result | With 0.6.0 and Blood 0.0.23 |
+| --- | --- | --- |
+| Tests of packages that draw: 48 of `recipes` `gi_test` `press_test` `fluid_tests`, 161 of `gputest` `vfx_test` `vgeo_test` | all passed | – |
+| The C host, and the web host in Chrome with WebGPU, with WebGL2 and in a worker | all passed | – |
+| `check` `lint` `docs` `tools` `graft` `rtc` `relay` `site` `snippets` `workgroup` `list` | all passed | – |
+| Tests of packages that draw nothing: 2573 | 2542 passed; the other 31 are named below | – |
+| `web-profile`, which measures time | too slow while the PC had much else to do, passed when it had less | – |
 
-TO MEASURE: the same with 0.6.0 and Blood 0.0.23.
+TO MEASURE: the last column.
 
 Of the 31, 25 were left out then; two of them, about the times of files, run again since 0.6.0, and 23 are left out now, see below. Four, of `sky_whales` and `frost_night`, did not link; one of `organs` compared a path as Unix writes it, and one of `residents` did not know two names that the shell of Git
 always gives: these six are mended, and pass. Mended too: `size` (browser builds made on Windows lost files that a game names), `font` and `world-data`.

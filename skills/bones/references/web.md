@@ -32,7 +32,7 @@ Rules give the same bits in both, so a replay recorded natively checks in the br
 
 Without WebGPU Bones draws through WebGL2, by itself; this is experimental. All starters and show games play. Look at yours with `?gpu=webgl2` in the address, and with `?gpu=software` as on a machine without a graphics card.
 
-- **Left out by itself**, with one line in the log that begins "without WebGPU": grass and flowers, particles of `vfx` (their lights stay), spray, `fluid`, bounced light (`gi`).
+- **Left out by itself**, with one line in the log that begins "without WebGPU": grass and flowers of `foliage` (what `cover` grows in a scene stays), particles of `vfx` (their lights stay), spray, `fluid`, bounced light (`gi`).
 - **A game with compute shaders of its own** asks `rhi.caps().compute` first and does without them; if it draws what they would have made, it ends with "This game needs WebGPU".
 - **Without a graphics card** light, shadows, clouds, water and distant models get plainer by themselves. More: [engine/rhi](../../../engine/rhi/README.md#browsers-without-webgpu).
 
@@ -52,11 +52,17 @@ What a kind of game costs, in pictures a second (seconds to the first picture), 
 | two cameras | `start_split` | 143 (1.2) | 41 (3.2) | 3.2 (13) |
 
 - The first two ways at High and free of the screen's 60 beats; the last with automatic quality, which draws a quarter of the width there. Single runs; the processor alone swings by a third from run to run, `start_tiles` from 13 to 42.
-- WebGPU has the grass, the other two do not. A game that takes under 60 through WebGL2 at High is given less by `app.Quality`.
+- Measured before the levels of the starters had `cover`. The grass of `foliage` is in the first column only. A game that takes under 60 through WebGL2 at High is given less by `app.Quality`.
 - For a machine without a graphics card, a 2D game is the honest choice. In 3D: few models, few triangles, one camera.
 - Yours: `tools/build-web.sh NAME`, then `node tools/web-paths.mjs NAME --table`. The first two columns above: `--paths=webgpu,webgl2 --free --query=BONES_QUALITY=2`.
 
+## The next visit
+
+`kit` and `stage` keep in the browser what took long to make, and find it at the player's next visit: people, land from `kit.land_from`, models from recipes, ground materials. Nothing to do. For work of your own `app.recall` and `app.keep` ([kept](../../../engine/kept/README.md#the-next-visit)). `BONES_KEPT=0` in the address switches it off, for instance to measure a start that makes everything. A new build finds nothing of an old one.
+
 ## Hosting
+
+Publish the whole folder, `fonts/` too: letters that the build found no use for lie there and are fetched when they are drawn after all.
 
 Any static host will do. All paths are relative, so a sub-folder works. Requirements: https (or localhost), and compression, which more than halves the wasm. Let it send `.wasm` as `application/wasm`: with another name the game starts too, but Chrome compiles it anew at every visit.
 No special headers are needed. For threads the page must be isolated: `isolate.js`, which lies beside the game, sees to that from the second visit on; or send `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`. On itch.io switch on "SharedArrayBuffer support". Without them the game runs on one thread.

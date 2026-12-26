@@ -43,7 +43,9 @@ Always use `tools/blood`, not `blood`: it caps how many compilers run at once on
 
 `tools/test.sh` keeps what passed, for all checkouts of a machine (`~/.cache/bones/tests`), and does not run it again until a file, a tool or a setting it depends on changes; the last line says how much that was and since when.
 The times above are from a Linux machine with 20 cores with others at work, load 35 to 70; of the 7 minutes the tests took half a one, the rest `docs` and `size`. A failure is never kept. After a merge, test the merged result once: only what neither side has tested with the same content runs. From a machine of another kind only tests count that reach no file, clock or driver.
+A program that `tools/bones` keeps is not built again after a change to `tools/bake.sh` or `tools/wasm/held/*.o` alone: build it once by hand.
 "Too slow" is not "wrong": what only measures time is tried once more, alone, and the last line names it. When another package changes, only a sample of `cast`'s characters and clothes runs; `figure` by name, `all` and `--fresh` run every one.
+No suite tries the text recipes inside the examples of our guides, only the code round them: build such a recipe once yourself.
 At most two full runs at a time on one machine; a third goes to another machine or waits.
 A new suite is a file in `tools/test/suites` (its fields: `tools/test/suite.mjs`); `node tools/test/audit.mjs NAME` (Linux, `strace`) finds files that it reads and does not name.
 
@@ -92,6 +94,7 @@ Games read settings from environment variables natively and URL parameters on th
 ## Releases
 Every update that reaches `main` for users is a version; maintainers only, when the user asks for it. `tools/test.sh --fresh` first, on the very commit, for a release never rests on kept passes; then `node tools/release.mjs check`, then `patch` (only repairs and speed) or
 `minor` (anything added, changed or removed): it puts **Unreleased** and the files of `changes/` under the new number, removes those files, sets the version, commits and tags. Pushing the commit with its tag makes the release page.
+The demos of the web site are committed before that step, for it wants a clean tree: `tools/build-site.sh --demos OUT` (OUT new or empty; no line of it may begin with `tools/bake.sh:`), `node tools/test/site.mjs OUT --pictures=DIR` (on a Mac for WebKit), then `git add -A site/demo`, with `-A` because a baked level can be a new file. Afterwards `tools/build-site.sh OUT2`, as GitHub does it: the foot of the page has to say the new version. No text may still say `TO MEASURE` (`git grep 'TO MEASURE' -- ':!docs/ENGINE.md'`).
 A new Blood compiler version is a `patch`, with a line under Fixed, when games need no change; else a `minor`, with a line under Changed. Lines of older branches under Unreleased in `CHANGELOG.md` stay valid; after merging one, look that they stand there and not in a released version; `check` finds those that do not.
 
 ## Blood, learned the hard way
