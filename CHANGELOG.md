@@ -8,6 +8,8 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-25
+
 0.6.0 makes games start sooner and run faster without a change to them, shows them in browsers without WebGPU too, and gives you more to make them with. Build your game again and it has the first part:
 
 * in a browser the first picture comes sooner in eleven of the twelve games that `tools/bones new` makes for one machine, by 4 to 35 % at a second visit, and on a first visit in all twelve (Chromium, Linux). In Edge on Windows nine of ten games start as soon or sooner at a first visit, and at the second `start_side` takes 0.7 instead of 2.1 s, `start_race` 0.9 instead of 2.6;
@@ -911,7 +913,8 @@ The first complete version, kept private: 0.2.0 is the first public one. Needs t
 - No Windows build. Browser games run on one thread. No hardware ray tracing.
 - In Safari the first visit to a large scene can take a minute, while Safari prepares the shaders.
 
-[Unreleased]: https://github.com/spacemandev-git/bones-games-engine/compare/v0.5.0...main
+[Unreleased]: https://github.com/spacemandev-git/bones-games-engine/compare/v0.6.0...main
+[0.6.0]: https://github.com/spacemandev-git/bones-games-engine/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/spacemandev-git/bones-games-engine/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/spacemandev-git/bones-games-engine/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/spacemandev-git/bones-games-engine/compare/v0.2.1...v0.3.0
