@@ -1,5 +1,7 @@
-// node tools/test/webgl.mjs GAME [FRAMES] [QUERY] [--out=DIR] [--most=N] [--script=FILE] [--ways[=page,worker]]: the same frame of a web build through WebGPU and through WebGL2, side by side.
+// node tools/test/webgl.mjs GAME [FRAMES] [QUERY] [--out=DIR] [--most=N] [--script=FILE] [--dither=X,Y,X,Y] [--ways[=page,worker]]: the same frame of a web build through WebGPU and through WebGL2, side by side.
 // Says how far the two pictures are apart, in steps of 255, and fails above N (3) in more than one pixel of a thousand, or on any GPU error. Build first: tools/build-web.sh GAME
+// The shadow of smoke is a pattern of 4 by 4 dots, and which dots of it are dark turns with the last bit of a depth. Inside `--dither` (left, top, right, bottom) the means of such squares are compared instead
+// of single dots, by the same limit: a shadow that is missing, elsewhere or of another strength still fails.
 // With `--ways` both draw with WebGPU, one on the page and one in a worker, and every pixel must be the same; `--ways=page,page` tells whether a game shows the same twice at all.
 import { createServer } from 'node:http'; import { readFileSync, mkdirSync } from 'node:fs'; import { join, extname } from 'node:path'
 import { launch, shoot, home, ISOLATED } from '../browser.mjs'
@@ -21,6 +23,8 @@ const run = async second => { const old = second && !ways, b = await launch(old)
     return { name, logs, errors: await p.evaluate(() => bones?.errors?.() ?? 0).catch(() => 0), px: Buffer.from(s, 'base64') } } catch (e) { return { name, logs: [e.message], errors: 1, px: Buffer.alloc(0) } } finally { await b.close() } }
 const [a, b] = await Promise.all([run(false), run(true)]); srv.close(); let bad = false
 for (const r of [a, b]) for (const l of r.logs) { bad = true; console.error(`${r.name}: ${l}`) } if (a.errors || b.errors || !a.px.length || a.px.length !== b.px.length) bad = true
+if (flag.dither && a.px.length === b.px.length) { const [x0, y0, x1, y1] = flag.dither.split(',').map(v => v >> 2); for (const { px } of [a, b]) for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) for (let k = 0; k < 3; k++) {
+  const all = Array.from({ length: 16 }, (_, i) => ((y * 4 + (i >> 2)) * 1280 + x * 4 + (i & 3)) * 4 + k), mean = all.reduce((t, i) => t + px[i], 0) / 16; for (const i of all) px[i] = Math.round(mean) } }
 let sum = 0, top = 0, off = 0; for (let i = 0; i < a.px.length && i < b.px.length; i += 4) { let d = 0; for (let k = 0; k < 3; k++) { const e = Math.abs(a.px[i + k] - b.px[i + k]); sum += e; if (e > d) d = e } if (d > top) top = d; if (d > most) off++ }
 const n = a.px.length / 4; if (off > (ways ? 0 : n / 1000)) bad = true
 console.log(`${bad ? 'FAIL' : 'ok'}: ${game}${flag.name ?? ''} frame ${frames}: mean ${(sum / n / 3).toFixed(4)}, most ${top}, ${off} of ${n} pixels off by more than ${most}`); process.exit(bad ? 1 : 0)

@@ -27,6 +27,7 @@ const NONE: u32 = 0xffffffff
     noise: rhi.Pipeline = rhi.Pipeline {}
     puffs: rhi.Pipeline = rhi.Pipeline {}
     group: rhi.Layout = rhi.Layout {}
+    volume: rhi.Layout = rhi.Layout {}
     ages: rhi.Buffer = rhi.Buffer {}
     noisy: bool = false
     layers: u32 = 0
@@ -37,6 +38,8 @@ const NONE: u32 = 0xffffffff
     dry: u32 = 0
     /// An effect began with fewer particles than it asks for, and the log does not know.
     thinned: bool = false
+    /// What is made, by the numbers of `make`.
+    pipes: [rhi.Pipeline; 17] = [rhi.Pipeline {}; 17]
     /// The shader of the pipeline `of`, which comes next.
     text: rhi.Shader = rhi.Shader {}
     of: u32 = 0
@@ -77,11 +80,9 @@ fn Vfx.prepare(mut v: Vfx) -> bool needs { rhi.Host } {
 fn rehearsal(look: bool) {
     let m = motes.Motes {}
     m.define(Vec.filled(DEF_FLOATS, 1.0f32))
-    let run: Vec<f32> = Vec.filled(RUN_FLOATS, 0.0f32)
-    for k in [2u64, 4, 6] { run[k] = f32.from_bits(if k == 6 { 1u32 } else { 64 }) }
-    run[7] = f32.from_bits(NONE)
-    for k in [8u64, 12, 17, 22, 28, 29, 30, 31] { run[k] = 1.0 }
-    run[11] = 2.0
+    // Sixty-four that begin in this tick, in a run without parents or trails.
+    let whole = [0u32, 0, 64, 0, 64, 0, 1, NONE]
+    let run = [if k < 8 { f32.from_bits(whole[k]) } else if k == 11 { 2.0 } else { 1.0 } for k in 0..RUN_FLOATS]
     let list = [0u32]
     for t in 0..4u32 {
         m.tick(run, list, [0, 1, 1, 1, 1], t.to_f32() / 60.0, motes.Wind {})
@@ -107,13 +108,9 @@ fn Vfx.rehearsed(v: Vfx) -> [(rhi.Pipeline, rhi.Group); 5] {
     [(p.sprite, v.g.sprite), (v.p.glow, v.g.sprite), (p.trail, v.g.trail), (p.strip, v.g.strip), (p.decal, v.g.decal)]
 }
 /// Makes the shader of pipeline `k` if that is not there, and in the next picture the pipeline: 0 to 3 those of `Late`, 4 the glow, 5 to 8 those of `drawn_pipes`, from 9 on those of `Late` for both sides of glass.
-/// False when all is there.
+/// False when it is there.
 fn Vfx.make(mut v: Vfx, k: u32) -> bool needs { rhi.Host } {
-    if k > 8 && !v.ahead.glass { return false }
-    let l = v.l
-    let (p, back, fore) = (v.p.late, v.back ?? Late {}, v.fore ?? Late {})
-    let have = [p.sprite, p.trail, p.strip, p.decal, v.p.glow, v.p.mesh, v.p.cast, v.p.veil, v.p.flash, back.sprite, back.trail, back.strip, back.decal, fore.sprite, fore.trail, fore.strip, fore.decal]
-    if have[k.to_u64()].id != 0 { return false }
+    if v.ahead.pipes[k.to_u64()].id != 0 || k > 8 && !v.ahead.glass { return false }
     let of = if k > 8 { (k - 9) % 4 } else { k }
     let solid = k > 4 && k < 9
     if v.ahead.text.id == 0 || v.ahead.of != k {
@@ -121,20 +118,30 @@ fn Vfx.make(mut v: Vfx, k: u32) -> bool needs { rhi.Host } {
         v.ahead.text = rhi.shader(if solid { solid_text(k - 5) } else { late_text(false, if k < 9 { WHOLE } else if k < 13 { BEHIND } else { BEFORE }, of) })
         return true
     }
-    let n = if solid { solid_with(l, k - 5, v.ahead.text) } else { late_with(l.scene, l.draw, of, v.ahead.text) }
+    v.ahead.pipes[k.to_u64()] = if solid { solid_with(v.l, k - 5, v.ahead.text) } else { late_with(v.l.scene, v.l.draw, of, v.ahead.text) }
     v.ahead.text = rhi.Shader {}
-    match k { 4 => { v.p.glow = n }, 5 => { v.p.mesh = n }, 6 => { v.p.cast = n }, 7 => { v.p.veil = n }, 8 => { v.p.flash = n }, _ => {
-        let to = if k < 4 { p } else if k < 13 { back } else { fore }
-        match of { 0 => { to.sprite = n }, 1 => { to.trail = n }, 2 => { to.strip = n }, _ => { to.decal = n } }
-        if k < 4 { v.p.late = to } else if k < 13 { v.back = .Some(to) } else { v.fore = .Some(to) }
-    } }
+    let p = v.ahead.pipes
+    v.p.late = late_at(p, 0)
+    v.p.glow = p[4]
+    v.p.mesh = p[5]
+    v.p.cast = p[6]
+    v.p.veil = p[7]
+    v.p.flash = p[8]
+    if k > 8 {
+        v.back = .Some(late_at(p, 9))
+        v.fore = .Some(late_at(p, 13))
+    }
     true
+}
+@inline(never) fn late_at(p: [rhi.Pipeline], k: u64) -> Late {
+    let w = p[k..k + 4]
+    Late { sprite: w[0], trail: w[1], strip: w[2], decal: w[3] }
 }
 /// Whether particles can be drawn in two parts. Where the pipelines for that are still to come, they are asked for, and all is drawn at once meanwhile.
 fn Vfx.parts(mut v: Vfx) -> bool {
     if v.can { return true }
     v.ahead.glass = true
-    if v.fore is .Some(p) { p.decal.id != 0 } else { false }
+    v.ahead.pipes[16].id != 0
 }
 fn Vfx.core_by_hand(mut v: Vfx) needs { rhi.Host } {
     v.ahead.core = true
@@ -151,11 +158,7 @@ fn Vfx.core_by_hand(mut v: Vfx) needs { rhi.Host } {
         marks: rhi.buffer(MAX_MARKS * 96, st)
         flash: rhi.buffer(16, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
     }
-    v.noise = rhi.texture(rhi.TextureDesc { w: 64, h: 64, layers: 64, d3: true, format: gfx.HDR, usage: rhi.TEX_BIND | rhi.TEX_STORAGE })
-    let side = PUFF / puff_less()
-    let puff = rhi.TextureDesc { w: side, h: side, layers: 64, format: rhi.Format.RGBA8, usage: rhi.TEX_BIND | rhi.TEX_STORAGE }
-    v.puffs = [rhi.texture(puff), rhi.texture(puff)]
-    v.shade = rhi.texture(rhi.TextureDesc { w: 16, h: 16, layers: 16 * SHADE_SLOTS, d3: true, format: gfx.HDR, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
+    v.pictures(rhi.TEX_COPY_DST)
     v.room_by_hand(std.num.min(v.particles, HAND_FEW))
     // All looks at once: each that came later would have the shaders made again while the game runs.
     for p in LOOK_PARTS { rhi.part_gently(p.0) }
@@ -220,7 +223,7 @@ fn Vfx.room_by_hand(mut v: Vfx, held: u32) needs { rhi.Host } {
         v.b.pool = pool_of(v.b.held)
         v.sprites_by_hand()
     }
-    v.g = groups_by_hand(v.b, v.l, v.noise, v.puffs, v.shade, v.tile)
+    v.g = drawn_groups(v.b, v.l, v.noise, v.puffs, v.shade, v.tile)
     if all.sprite.id == 0 { return }
     for g in [all.sprite, all.trail, all.strip, all.decal, all.mesh, all.veil, all.flash] { rhi.destroy_group(g) }
     if old.defs.id != v.b.defs.id { rhi.destroy_buffer(old.defs) }
@@ -235,60 +238,38 @@ fn Vfx.sprites_by_hand(mut v: Vfx) needs { rhi.Host } {
     for i in 0..n { order[i * 2 + 1] = i.to_u32() }
     v.b.keys[0] = rhi.buffer_u32(order, st)
 }
-fn groups_by_hand(b: Buffers, l: Layouts, noise: rhi.Texture, puffs: [rhi.Texture; 2], shade: rhi.Texture, tile: rhi.Sampler) -> Groups needs { rhi.Host } {
-    let d3 = rhi.ViewDesc { dim: .D3 }
-    let arr = rhi.ViewDesc { dim: .D2Array }
-    let look = [rhi.Bind.buffer(0, b.defs), rhi.Bind.view(1, rhi.view(noise, d3)), rhi.Bind.sampler(2, tile), rhi.Bind.view(3, rhi.view(puffs[0], arr)), rhi.Bind.view(4, rhi.view(puffs[1], arr)), rhi.Bind.range(8, b.small, 512, 16)]
-    Groups {
-        sprite: draw_group(l.draw, look, b.sprites, b.keys[0], b.runs)
-        trail: draw_group(l.draw, look, b.pool, b.runs, b.hist)
-        strip: draw_group(l.draw, look, b.strips, b.pairs, b.runs)
-        decal: draw_group(l.draw, look, b.marks, b.pairs, b.runs)
-        mesh: rhi.group(l.mesh, [rhi.Bind.buffer(0, b.defs), rhi.Bind.buffer(5, b.pool), rhi.Bind.buffer(6, b.runs)])
-        veil: rhi.group(l.veil, [rhi.Bind.buffer(0, b.bounds), rhi.Bind.view(1, rhi.view(shade, d3)), rhi.Bind.sampler(2, tile)])
-        flash: rhi.group(l.flash, [rhi.Bind.buffer(0, b.flash)])
-    }
-}
 /// Makes more of the noise and the pictures of smoke, which `bake` makes at once: a few layers, the youngest smoke of all four kinds first.
 fn Vfx.bake_more(mut v: Vfx) -> bool needs { rhi.Host } {
-    let c = rhi.COMPUTE
     let a = v.ahead
     let d3 = rhi.ViewDesc { dim: .D3 }
     if a.noise.id == 0 {
         let sh = rhi.shader("//#later\n${hash_only()}${BAKE.replace("g.xy, layer,", "g.xy, g.z,")}")
-        let first = rhi.layout([rhi.Slot.image_write(0, c, .D3, gfx.HDR)])
-        v.ahead.group = rhi.layout([rhi.Slot.image_write(2, c, .D2Array, rhi.Format.RGBA8), rhi.Slot.image_write(3, c, .D2Array, rhi.Format.RGBA8), rhi.Slot.texture(4, c, .D3), rhi.Slot.sampler(5, c), rhi.Slot.uniform_dynamic(6, c)])
-        v.ahead.noise = rhi.compute(sh, "volume", [first])
-        v.ahead.puffs = rhi.compute(sh, "puffs", [v.ahead.group])
+        a.volume = rhi.layout([rhi.Slot.image_write(0, rhi.COMPUTE, .D3, gfx.HDR)])
+        a.group = puff_layout()
+        a.noise = rhi.compute(sh, "volume", [a.volume])
+        a.puffs = rhi.compute(sh, "puffs", [a.group])
         let ks: Vec<u32> = Vec.filled(64 * 64, 0u32)
         for i in 0..64u64 { ks[i * 64] = i.to_u32() }
-        v.ahead.ages = rhi.buffer_u32(ks, rhi.BUF_UNIFORM)
+        a.ages = rhi.buffer_u32(ks, rhi.BUF_UNIFORM)
+        v.ahead = a
         return true
     }
     if a.layers == 64 || !rhi.ready(a.noise) || !rhi.ready(a.puffs) { return false }
     let cmd = rhi.Cmd.new()
-    if !a.noisy {
+    // The noise, then one age of all kinds while something plays, otherwise a layer: a weak card takes ten milliseconds for each.
+    for _ in 0..(if a.noisy && v.blocks.top > 0 { 4u32 } else { 1 }) {
+        let at = a.layers % 4 * 16 + a.layers / 4
         cmd.compute(0)
-        cmd.pipeline(a.noise)
-        cmd.group(0, rhi.group(rhi.layout([rhi.Slot.image_write(0, c, .D3, gfx.HDR)]), [rhi.Bind.view(0, rhi.view(v.noise, d3))]))
-        cmd.dispatch(16, 16, 16)
+        cmd.pipeline(if a.noisy { a.puffs } else { a.noise })
+        if a.noisy { cmd.group_at(0, puff_group(a.group, v.puffs, rhi.ViewDesc { dim: .D2Array, layer: at, layers: 1 }, v.noise, v.tile, a.ages), at * 256) } else { cmd.group(0, rhi.group(a.volume, [rhi.Bind.view(0, rhi.view(v.noise, d3))])) }
+        let wide = if a.noisy { PUFF / puff_less() / 8 } else { 16 }
+        cmd.dispatch(wide, wide, if a.noisy { 1 } else { 16 })
         cmd.end()
-        v.ahead.noisy = true
-    } else {
-        // One age of all kinds while something plays, otherwise a layer: a weak card takes ten milliseconds for each.
-        let wide = PUFF / puff_less() / 8
-        for _ in 0..(if v.blocks.top > 0 { 4u32 } else { 1 }) {
-            if v.ahead.layers == 64 { break }
-            let at = v.ahead.layers % 4 * 16 + v.ahead.layers / 4
-            let part = rhi.ViewDesc { dim: .D2Array, layer: at, layers: 1 }
-            cmd.compute(0)
-            cmd.pipeline(a.puffs)
-            cmd.group_at(0, rhi.group(a.group, [rhi.Bind.view(2, rhi.view(v.puffs[0], part)), rhi.Bind.view(3, rhi.view(v.puffs[1], part)), rhi.Bind.view(4, rhi.view(v.noise, d3)), rhi.Bind.sampler(5, v.tile), rhi.Bind.range(6, a.ages, 0, 16)]), at * 256)
-            cmd.dispatch(wide, wide, 1)
-            cmd.end()
-            v.ahead.layers += 1
-        }
+        if a.noisy { a.layers += 1 }
+        a.noisy = true
+        if a.layers == 64 { break }
     }
+    v.ahead = a
     let _ = cmd.submit()
     true
 }

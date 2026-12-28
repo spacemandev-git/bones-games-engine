@@ -193,18 +193,24 @@ const VF: u32 = rhi.VERTEX | rhi.FRAGMENT
 /// Pixels along the side of a picture of smoke. A processor that draws would work on the full ones for six seconds.
 const PUFF: u32 = 128
 fn puff_less() -> u32 needs { rhi.Host } { if rhi.caps().software { 4 } else { 1 } }
+@inline(never) fn puff_layout() -> rhi.Layout needs { rhi.Host } {
+    let c = rhi.COMPUTE
+    rhi.layout([rhi.Slot.image_write(2, c, .D2Array, rhi.Format.RGBA8), rhi.Slot.image_write(3, c, .D2Array, rhi.Format.RGBA8), rhi.Slot.texture(4, c, .D3), rhi.Slot.sampler(5, c), rhi.Slot.uniform_dynamic(6, c)])
+}
+@inline(never) fn puff_group(l: rhi.Layout, puffs: [rhi.Texture; 2], how: rhi.ViewDesc, noise: rhi.Texture, tile: rhi.Sampler, ages: rhi.Buffer) -> rhi.Group needs { rhi.Host } {
+    rhi.group(l, [rhi.Bind.view(2, rhi.view(puffs[0], how)), rhi.Bind.view(3, rhi.view(puffs[1], how)), rhi.Bind.view(4, rhi.view(noise, rhi.ViewDesc { dim: .D3 })), rhi.Bind.sampler(5, tile), rhi.Bind.range(6, ages, 0, 16)])
+}
 fn bake(noise: rhi.Texture, curl: rhi.Texture, puff_a: rhi.Texture, puff_b: rhi.Texture, tile: rhi.Sampler) needs { rhi.Host } {
     let c = rhi.COMPUTE
     let sh = rhi.shader("//#later\n${hash_only()}${BAKE}")
     let first = rhi.layout([rhi.Slot.image_write(0, c, .D3, gfx.HDR), rhi.Slot.image_write(1, c, .D3, gfx.HDR)])
-    let second = rhi.layout([rhi.Slot.image_write(2, c, .D2Array, rhi.Format.RGBA8), rhi.Slot.image_write(3, c, .D2Array, rhi.Format.RGBA8), rhi.Slot.texture(4, c, .D3), rhi.Slot.sampler(5, c), rhi.Slot.uniform_dynamic(6, c)])
+    let second = puff_layout()
     let ks: Vec<u32> = Vec.filled(256, 0u32)
     for i in 0..4u64 { ks[i * 64] = i.to_u32() * 16 }
     let k = rhi.buffer_u32(ks, rhi.BUF_UNIFORM)
     let d3 = rhi.ViewDesc { dim: .D3 }
-    let arr = rhi.ViewDesc { dim: .D2Array }
     let g1 = rhi.group(first, [rhi.Bind.view(0, rhi.view(noise, d3)), rhi.Bind.view(1, rhi.view(curl, d3))])
-    let g2 = rhi.group(second, [rhi.Bind.view(2, rhi.view(puff_a, arr)), rhi.Bind.view(3, rhi.view(puff_b, arr)), rhi.Bind.view(4, rhi.view(noise, d3)), rhi.Bind.sampler(5, tile), rhi.Bind.range(6, k, 0, 16)])
+    let g2 = puff_group(second, [puff_a, puff_b], rhi.ViewDesc { dim: .D2Array }, noise, tile, k)
     let volume = rhi.compute(sh, "volume", [first])
     let swirl = rhi.compute(sh, "swirl", [first])
     let puffs = rhi.compute(sh, "puffs", [second])
@@ -284,7 +290,6 @@ fn pool_of(n: u32) -> rhi.Buffer needs { rhi.Host } { rhi.buffer(n.to_u64() * 48
 fn groups_of(b: Buffers, l: Layouts, noise: rhi.Texture, puffs: [rhi.Texture; 2], shade: rhi.Texture, tile: rhi.Sampler) -> Groups needs { rhi.Host } {
     let d3 = rhi.ViewDesc { dim: .D3 }
     let shade_view = rhi.view(shade, d3)
-    let look = [rhi.Bind.buffer(0, b.defs), rhi.Bind.view(1, rhi.view(noise, d3)), rhi.Bind.sampler(2, tile), rhi.Bind.view(3, rhi.view(puffs[0], rhi.ViewDesc { dim: .D2Array })), rhi.Bind.view(4, rhi.view(puffs[1], rhi.ViewDesc { dim: .D2Array })), rhi.Bind.range(8, b.small, 512, 16)]
     let step = rhi.Bind.range(0, b.steps, 32 * 256, 16)
     let small = rhi.Bind.range(0, b.small, 0, 16)
     Groups {
@@ -295,12 +300,21 @@ fn groups_of(b: Buffers, l: Layouts, noise: rhi.Texture, puffs: [rhi.Texture; 2]
         args: rhi.group(l.args, [small, rhi.Bind.buffer(2, b.sums), rhi.Bind.buffer(4, b.args)])
         sort_ab: rhi.group(l.sort, [small, rhi.Bind.buffer(1, b.keys[0]), rhi.Bind.buffer(2, b.keys[1]), rhi.Bind.buffer(3, b.counts), rhi.Bind.buffer(4, b.args)])
         sort_ba: rhi.group(l.sort, [small, rhi.Bind.buffer(1, b.keys[1]), rhi.Bind.buffer(2, b.keys[0]), rhi.Bind.buffer(3, b.counts), rhi.Bind.buffer(4, b.args)])
+        ..drawn_groups(b, l, noise, puffs, shade, tile)
+    }
+}
+/// Those of them that draw.
+@inline(never) fn drawn_groups(b: Buffers, l: Layouts, noise: rhi.Texture, puffs: [rhi.Texture; 2], shade: rhi.Texture, tile: rhi.Sampler) -> Groups needs { rhi.Host } {
+    let d3 = rhi.ViewDesc { dim: .D3 }
+    let arr = rhi.ViewDesc { dim: .D2Array }
+    let look = [rhi.Bind.buffer(0, b.defs), rhi.Bind.view(1, rhi.view(noise, d3)), rhi.Bind.sampler(2, tile), rhi.Bind.view(3, rhi.view(puffs[0], arr)), rhi.Bind.view(4, rhi.view(puffs[1], arr)), rhi.Bind.range(8, b.small, 512, 16)]
+    Groups {
         sprite: draw_group(l.draw, look, b.sprites, b.keys[0], b.runs)
         trail: draw_group(l.draw, look, b.pool, b.runs, b.hist)
         strip: draw_group(l.draw, look, b.strips, b.pairs, b.runs)
         decal: draw_group(l.draw, look, b.marks, b.pairs, b.runs)
         mesh: rhi.group(l.mesh, [rhi.Bind.buffer(0, b.defs), rhi.Bind.buffer(5, b.pool), rhi.Bind.buffer(6, b.runs)])
-        veil: rhi.group(l.veil, [rhi.Bind.buffer(0, b.bounds), rhi.Bind.view(1, shade_view), rhi.Bind.sampler(2, tile)])
+        veil: rhi.group(l.veil, [rhi.Bind.buffer(0, b.bounds), rhi.Bind.view(1, rhi.view(shade, d3)), rhi.Bind.sampler(2, tile)])
         flash: rhi.group(l.flash, [rhi.Bind.buffer(0, b.flash)])
     }
 }
@@ -364,12 +378,8 @@ pub fn Vfx.equip(mut v: Vfx) needs { rhi.Host } {
     v.equipped = true
     v.b = buffers(v.particles, v.trail_room())
     let l = v.l
-    v.noise = rhi.texture(rhi.TextureDesc { w: 64, h: 64, layers: 64, d3: true, format: gfx.HDR, usage: rhi.TEX_BIND | rhi.TEX_STORAGE })
+    v.pictures(rhi.TEX_STORAGE)
     v.curl = rhi.texture(rhi.TextureDesc { w: 32, h: 32, layers: 32, d3: true, format: gfx.HDR, usage: rhi.TEX_BIND | rhi.TEX_STORAGE })
-    let puff_a = rhi.texture(rhi.TextureDesc { w: PUFF / puff_less(), h: PUFF / puff_less(), layers: 64, format: rhi.Format.RGBA8, usage: rhi.TEX_BIND | rhi.TEX_STORAGE })
-    let puff_b = rhi.texture(rhi.TextureDesc { w: PUFF / puff_less(), h: PUFF / puff_less(), layers: 64, format: rhi.Format.RGBA8, usage: rhi.TEX_BIND | rhi.TEX_STORAGE })
-    v.shade = rhi.texture(rhi.TextureDesc { w: 16, h: 16, layers: 16 * SHADE_SLOTS, d3: true, format: gfx.HDR, usage: rhi.TEX_BIND | rhi.TEX_STORAGE })
-    v.puffs = [puff_a, puff_b]
     v.g = groups_of(v.b, l, v.noise, v.puffs, v.shade, v.tile)
     bake(v.noise, v.curl, v.puffs[0], v.puffs[1], v.tile)
     let sim_s = rhi.shader("${rhi.TELLS}${gfx.PRELUDE}${COMMON}${SIM}")
@@ -398,6 +408,14 @@ pub fn Vfx.equip(mut v: Vfx) needs { rhi.Host } {
         late: Late.new(true, l.scene, l.draw, WHOLE)
         ..drawn_pipes(l)
     }
+}
+/// Room for the noise, the pictures of smoke and its shade; how that is filled says `by`.
+@inline(never) fn Vfx.pictures(mut v: Vfx, by: u32) needs { rhi.Host } {
+    let side = PUFF / puff_less()
+    let puff = rhi.TextureDesc { w: side, h: side, layers: 64, format: rhi.Format.RGBA8, usage: rhi.TEX_BIND | rhi.TEX_STORAGE }
+    v.noise = rhi.texture(rhi.TextureDesc { w: 64, h: 64, layers: 64, d3: true, format: gfx.HDR, usage: rhi.TEX_BIND | rhi.TEX_STORAGE })
+    v.puffs = [rhi.texture(puff), rhi.texture(puff)]
+    v.shade = rhi.texture(rhi.TextureDesc { w: 16, h: 16, layers: 16 * SHADE_SLOTS, d3: true, format: gfx.HDR, usage: rhi.TEX_BIND | by })
 }
 /// Debris, its shadow and that of smoke, and the flash.
 fn drawn_pipes(l: Layouts) -> Pipes needs { rhi.Host } { Pipes { mesh: solid_of(l, 0), cast: solid_of(l, 1), veil: solid_of(l, 2), flash: solid_of(l, 3) } }
