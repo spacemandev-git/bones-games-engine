@@ -23,7 +23,7 @@ Why it is made this way: [ways.md](../../notes/next/sculpt/ways.md).
 - A triangle of the wearer goes if all its corners are hidden, so a piece should reach 20 mm beyond the edge of what it hides.
 
 ## Hands
-`flesh` gets hands with five fingers by itself, in a part `NAME_hands`; `hand nails=MATERIAL` makes them a part of your own, and `glove thick=0.004 cuff=0.06,0.01 seams` puts gloves on them, with `plates=steel` a gauntlet (part `NAME_plates`). They follow age, sex and build of the line `body`. Without a `body` one right hand stands alone, with a skeleton of its own: `library/sculpts/gauntlet.txt`.
+`flesh` gets hands with five fingers by itself, in a part `NAME_hands`; `hand nails=MATERIAL` makes them a part of your own, and `glove thick=0.004 cuff=0.06,0.01 seams` puts gloves on them, with `plates=steel` a gauntlet (parts `NAME_plates` and `NAME_plates_2`). They follow age, sex and build of the line `body`. Without a `body` one right hand stands alone, with a skeleton of its own: `library/sculpts/gauntlet.txt`.
 - Fingers bend at the joints of our skeleton. In a pose `grip hand_r 70`, `fist`, `open`, `point` or `rest`, which is what a hand does without a line; with `hold` each finger closes until it touches the thing.
 - A glove never fills the gap between two fingers: there it is pressed flat, however thick it is.
 - A suit ends at the wrist as soon as a part has a `hand` or `glove`. Cut the hands off your flesh yourself, for a vest, and none are made.
