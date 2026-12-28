@@ -259,6 +259,7 @@ Each name links to a README with the API by example, and with measured costs and
 - **[gi](engine/gi/README.md)**: bounce light and reflections in changing scenes, without ray tracing hardware.
 - **[mat](engine/mat/README.md)**: 66 surfaces computed from recipes, more from a description (“old mossy brick, wet”), surface shaders and screen effects.
 - **[wgsl](engine/wgsl/README.md)**: turns shaders into the language of WebGL2, for browsers without WebGPU. Games never call it.
+- **[motes](engine/motes/README.md)**: moves the particles of `vfx` on the processor, for browsers without WebGPU. Games never call it.
 - **[rays](engine/rays/README.md)**: sun shadows and reflections traced by the graphics card. Experimental, native only, with a library you build yourself: [docs/RAY_TRACING.md](docs/RAY_TRACING.md).
 - **[vgeo](engine/vgeo/README.md)**: meshes of millions of triangles at the detail the screen can show. Also a mesh simplifier and impostors.
 - **[fewer](engine/fewer/README.md)**: the simplifier behind it. Heavy models in a batch get their levels of detail from it by themselves, while the game runs.
@@ -403,7 +404,7 @@ From start to finish: [docs/AGENTS_GUIDE.md](docs/AGENTS_GUIDE.md). The first pa
 | Linux, x86-64 and arm64 | Native: every demo runs on an NVIDIA GB10 (arm64) through Vulkan, most were also run on an RTX 5090 (x86-64). Tried without a window so far. Most run in Chromium there too: [docs/LINUX.md](docs/LINUX.md). |
 | Windows, x86-64 | New: tried on one PC, with an RTX 5080 and Windows 10, through Vulkan; Windows 11 works, as a user reports. Games are built for it on Linux; there is no Bones to install there yet: [docs/WINDOWS.md](docs/WINDOWS.md). |
 | Browser: Safari | In Safari 27.3 on macOS 27.3 (M4 Max) `start_world`, `start_coop` and `start_split` showed their title screens through WebGPU, with four threads and without a GPU error, at 49 to 53 frames a second; nobody has played a game there. The five demos of the web site ran on their first and second visit at 55 to 60 ([docs/perf/safari-mac.md](docs/perf/safari-mac.md)). In its engine, WebKit, eight demos that the web site showed before 0.5 ran on macOS 27 (M4 Max) without a GPU error. **The first visit is slow**: Safari compiles shaders one at a time. In its engine on a Mac mini M4 the first picture of `start_third` came after 12 to 17 s, with 0.7.0 as with 0.8, and after 1.0 s at later visits ([more](docs/PERFORMANCE.md#the-first-visit-in-safaris-engine)); on a busy Mac it can take a minute. |
-| Browsers without WebGPU | Experimental, through WebGL2. 2D games and menus (`sprite`, `ui`) look the same. Every starter and show game runs. The grass that `cover` gives a scene grows there too; that of `foliage`, particles, fluids and bounced light are left out. On a computer without a graphics card they run small and slow: 3D starters show 2 to 14 pictures a second (Chromium, the processor of an M4, 1280x720). Tried in Chromium, in part in Safari 27 on a Mac and on a simulated iPhone; no real phone yet. [The list](engine/rhi/README.md#browsers-without-webgpu) |
+| Browsers without WebGPU | Experimental, through WebGL2. 2D games and menus (`sprite`, `ui`) look the same. Every starter and show game runs. The grass that `cover` gives a scene grows there too; that of `foliage`, fluids and bounced light are left out. On a computer without a graphics card they run small and slow: 3D starters show 2 to 14 pictures a second (Chromium, the processor of an M4, 1280x720). Tried in Chromium, in part in Safari 27 on a Mac and on a simulated iPhone; no real phone yet. [The list](engine/rhi/README.md#browsers-without-webgpu) |
 | Browser: Firefox | On Windows, with Firefox 162 and an RTX 5080, the five demos of the web site ran without a GPU error, and they came up on Linux too (Firefox 162, RTX 5090). It compiles shaders one after another at every visit, so with 0.5.0 the first picture of a 3D game could take 10 to 40 seconds there ([docs/perf/windows-browsers.md](docs/perf/windows-browsers.md)). Since 0.6.0 it makes first what is drawn: on Linux with an RTX 5090 the starter shows its first picture after 6.1 instead of 6.7 s, `start_blocks` after 5.0 instead of 6.8. On Windows with an RTX 5080 (Firefox 150) it is 12.6 instead of 17.6 s, and 8.3 instead of 19.2; what is left is compiled while the game runs, which then halts for up to 3 s at a time. Games that talk to others while nobody sees their page have a mend for Firefox that nobody has tried there yet. |
 | Phones | No demo has run live on a real one yet. |
 | Consoles | No. |
@@ -463,12 +464,12 @@ The package READMEs name further limits.
 
 ## Packages
 
-83 packages under `engine/`. Most depend only on the foundation ones and take plain data from the others. `stage`, `cast`, `kit` and `theatre` are built from several.
+84 packages under `engine/`. Most depend only on the foundation ones and take plain data from the others. `stage`, `cast`, `kit` and `theatre` are built from several.
 
 | Group | Packages |
 | --- | --- |
 | Foundation | `rhi` graphics card · `plat` window, input, files, sound, network · `app` main loop · `input` keys, fingers, pads · `geo` meshes, ground, rays · `fewer` meshes with fewer triangles · `par` threads · `sorting` lists in order · `seed` one seed for a whole game · `gfx` renderer · `held` what a browser build leaves out · `kept` results from an earlier run |
-| Look | `sky` `gi` `rays` `mat` `press` `vgeo` `vfx` `wgsl` |
+| Look | `sky` `gi` `rays` `mat` `press` `vgeo` `vfx` `motes` `wgsl` |
 | World | `globe` `stage` `terrain` `voxel` `foliage` `town` `worlds` `pieces` `dungeon` `gen` `plans` `floorplan` `city` `water` `scene` `survey` `surveyed` |
 | Motion | `phys` `vehicle` `cloth` `ruin` `fluid` `anim` `cast` `figure` |
 | Play | `kit` `logic` `nav` `net` `lobby` `rtc` `p256` `ws` `realm` `organ` `graft` `nerve` `wasm` `residents` |

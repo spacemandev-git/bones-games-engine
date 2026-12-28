@@ -59,7 +59,7 @@ encryption none              # only for games with rooms or servers, see below
 - **Threads** are real where `main` of the game provides `PoolTasks`.
 
 ## A simulator is not a phone
-The graphics card of the simulator draws nothing whose count the card wrote itself. Bones notices and draws as in a browser without WebGPU, with one line in the log: no particles, plainer light. **So a picture from the simulator is not what a phone shows.** For that look at the native build on the Mac; `BONES_GPU=small` shows on any machine what the simulator will.
+The graphics card of the simulator draws nothing whose count the card wrote itself. Bones notices and draws as in a browser without WebGPU, with a few lines in the log: fewer particles where there are many, plainer light. **So a picture from the simulator is not what a phone shows.** For that look at the native build on the Mac; `BONES_GPU=small` shows on any machine what the simulator will.
 
 The simulator also hides the keyboard of the Mac from a game, for a phone in the hand has none; `SIMCTL_CHILD_BONES_KEYS=1` leaves it.
 
