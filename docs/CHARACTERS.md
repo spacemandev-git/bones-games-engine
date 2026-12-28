@@ -48,6 +48,8 @@ Three looks draw the same words in three ways. Choose one and keep to it for all
 | see one thing larger | `… sheet hero --view portrait,nape,hands` |
 | see a moment of a move | `… sheet hero --view three:0:run:0.4,side:0:sit:1.5` (view : level : move : seconds) |
 | see a move from start to end | `… film hero --move wave` |
+| see what the face does | `… film hero --view face --move face.laugh` (a mood, `frown`, `laugh`, `wink`, or shapes as `smile*0.5+look_x*-1`), `--move blink`, `--move gaze.-40.10` (degrees to its right and up), `--move say.Good_morning_my_friend` |
+| judge faces at the size of a game | `… sheet people.txt --view face,quarter,profile --size 68x68 --cols 12 --bare`: pixels of one picture (the head is 1/1.7 of the height in `face` and `quarter`), pictures in a row, no captions |
 | let the engine look for faults | `… check hero` |
 | see what there is, with pictures | `… list haircuts`, `beards`, `wardrobe`, `gear`, `poses`, `moods`, `faces`, `moves`, each with `--look facet\|painted\|real` |
 | look a word up | `… words face` |
