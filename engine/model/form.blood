@@ -116,18 +116,16 @@ fn Joined.shells(f: Joined) -> Vec<Shell> {
     }
     out
 }
-/// Whether a ray leaves through an opening, up to `by` beside it.
-fn Joined.passes(f: Joined, c: Opening, p: math.Vec3, d: math.Vec3, by: f32) -> bool {
-    let n = c.out.normalize_or_zero()
-    let w = d.dot(n)
-    if w < 0.001 || c.at.sub(p).dot(n) < 0.0 { return false }
-    let b = math.Aabb {}
-    for i in c.ring { b = b.expand(f.s.p[i.to_u64()]) }
-    math.Aabb.new(b.min.sub(math.Vec3.splat(by)), b.max.add(math.Vec3.splat(by))).contains(p.add(d.scale(c.at.sub(p).dot(n) / w)))
+/// A plane where the neighbour goes on, and the box of the open edges in it.
+priv struct Doorway { at: math.Vec3, out: math.Vec3, box: math.Aabb }
+/// Whether a ray leaves through it.
+fn Doorway.takes(c: Doorway, p: math.Vec3, d: math.Vec3) -> bool {
+    let (w, h) = (d.dot(c.out), c.at.sub(p).dot(c.out))
+    w > 0.001 && h > 0.0 && c.box.contains(p.add(d.scale(h / w)))
 }
 /// Whether somebody outside sees the back of this model's faces through an opening. From several places in it one looks out, several ways: where the sky
 /// is, a camera can be.
-fn Joined.sees_in(f: Joined, t: Bvh, o: Opening, shut: [Opening], size: f32) -> bool {
+fn Joined.sees_in(f: Joined, t: Bvh, o: Opening, shut: [Doorway], size: f32) -> bool {
     let n = o.out.normalize_or_zero()
     if n.length_sq() < 0.5 { return false }
     let side = n.cross(if n.y.abs() < 0.8 { math.Vec3.Y } else { math.Vec3.X }).normalize_or_zero()
@@ -139,7 +137,7 @@ fn Joined.sees_in(f: Joined, t: Bvh, o: Opening, shut: [Opening], size: f32) -> 
     for p in from { for w in [n, n.add(side.scale(0.6)), n.sub(side.scale(0.6)), n.add(up.scale(0.6)), n.sub(up.scale(0.6))] {
         let d = w.normalize_or_zero()
         all += 1
-        if t.ray(p.add(d.scale(size * 0.0001)), d, size * 4.0, true).0 >= 0.0 || shut.any({ c => f.passes(c, p, d, size * 0.0005) }) { continue }
+        if t.ray(p.add(d.scale(size * 0.0001)), d, size * 4.0, true).0 >= 0.0 || shut.any({ c => c.takes(p, d) }) { continue }
         let h = t.ray(p.add(d.scale(size * 0.0001)), d.neg(), size * 4.0, false)
         if h.0 >= 0.0 && !f.of[f.s.mat[h.1.to_u64()].to_u64()].both && f.s.normal(h.1.to_u64()).dot(d) < -0.01 { seen += 1 }
     } }
@@ -287,8 +285,15 @@ fn Joined.cut(f: Joined, o: Opening, cuts: [(math.Vec3, math.Vec3)], size: f32) 
 fn Joined.open(f: Joined, shells: [Shell], t: Bvh, whole: math.Aabb, cuts: [(math.Vec3, math.Vec3)], mut r: Report) {
     let size = whole.max.sub(whole.min).length()
     // Nobody looks in through the neighbour.
-    let shut: Vec<Opening> = []
-    for q in shells { for o in q.holes { if f.cut(o, cuts, size) { shut.push(o.clone()) } } }
+    let shut: Vec<Doorway> = []
+    for c in cuts {
+        let b = math.Aabb {}
+        for q in shells { for o in q.holes { for i in o.ring {
+            let p = f.s.p[i.to_u64()]
+            if p.sub(c.0).dot(c.1).abs() < size * 0.0005 { b = b.expand(p.sub(math.Vec3.splat(size * 0.0005))).expand(p.add(math.Vec3.splat(size * 0.0005))) }
+        } } }
+        if !b.is_empty() { shut.push(Doorway { at: c.0, out: c.1, box: b }) }
+    }
     let sheets: Vec<u64> = []
     let under: Vec<u64> = []
     let bad: Vec<(f32, str, str)> = []
