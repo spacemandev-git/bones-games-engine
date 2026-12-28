@@ -51,9 +51,46 @@ fn World.reach_box(w: World, i: u64) -> Box3 {
 }
 
 /// `apart` holds nothing, see `Copies.apart` of `gfx`: these lie side by side, and each thread makes the lists of its own longer with every find.
-struct Found { out: Vec<u64> = [], ids: Vec<u32> = [], apart: [u64; 16] = [0u64; 16] }
+struct Found { out: Vec<u64> = [], back: Vec<u64> = [], ids: Vec<u32> = [], apart: [u64; 16] = [0u64; 16] }
 test "no two threads that seek pairs write to one line of memory" {
-    assert std.mem.size_of<Found>() >= 24 * 2 + 128
+    assert std.mem.size_of<Found>() >= 24 * 3 + 128
+}
+
+/// A part of the new list of pairs: `src` says where each stood in the old one, `left` who no longer meets.
+struct Joined { pairs: Vec<u64> = [], src: Vec<u32> = [], left: Vec<u64> = [], apart: [u64; 16] = [0u64; 16] }
+const PART: u64 = 2048
+fn first_from(v: [u64], key: u64) -> u64 {
+    let (lo, hi) = (0u64, v.len())
+    while lo < hi {
+        let m = (lo + hi) / 2
+        if v[m] < key { lo = m + 1 } else { hi = m }
+    }
+    lo
+}
+/// Old pairs whose bodies stayed in their boxes, with what the search found, from key `lo` up to `hi`.
+fn World.mix(w: World, lead: [u64], back: [u64], lo: u64, hi: u64, mut j: Joined) {
+    let (i, x, z) = (first_from(w.pairs, lo), first_from(lead, lo), first_from(back, lo))
+    let (i1, x1, z1) = (first_from(w.pairs, hi), first_from(lead, hi), first_from(back, hi))
+    let most = i1 - i + (x1 - x) + (z1 - z)
+    j.pairs = Vec.with_capacity(most)
+    j.src = Vec.with_capacity(most)
+    while true {
+        let next = std.num.min(if x < x1 { lead[x] } else { std.u64.MAX }, if z < z1 { back[z] } else { std.u64.MAX })
+        while i < i1 && w.pairs[i] < next {
+            let key = w.pairs[i]
+            if !w.moved[key >> 32] && !w.moved[key & 0xffffffff] {
+                j.pairs.push(key)
+                j.src.push(i.to_u32())
+            } else if w.touched(i) { j.left.push(key) }
+            i += 1
+        }
+        if next == std.u64.MAX { return }
+        let again = i < i1 && w.pairs[i] == next
+        j.pairs.push(next)
+        j.src.push(if again { i.to_u32() } else { NONE })
+        if again { i += 1 }
+        if x < x1 && lead[x] == next { x += 1 } else { z += 1 }
+    }
 }
 
 /// Finds every pair whose boxes meet, keeping what is known about old ones.
@@ -85,32 +122,24 @@ fn World.broad(mut w: World, awake: [u32]) needs { std.tasks.Tasks } {
         let end = std.num.min(c * 32 + 32, seekers.len())
         for k in c * 32..end { w.seek(seekers[k], mut f[0]) }
     }
-    let fresh: Vec<u64> = []
-    for f in found { fresh.append_copy(f.out) }
-    radix(mut fresh, mut w.movers.tmp, 0)
-
-    // Merge: old pairs whose bodies stayed in their boxes, with what the search found.
-    let pairs: Vec<u64> = Vec.with_capacity(w.pairs.len() + fresh.len())
-    let src: Vec<u32> = Vec.with_capacity(w.pairs.len() + fresh.len())
-    let j: u64 = 0
-    for i in 0..w.pairs.len() {
-        let key = w.pairs[i]
-        while j < fresh.len() && fresh[j] < key {
-            pairs.push(fresh[j])
-            src.push(NONE)
-            j += 1
-        }
-        let again = j < fresh.len() && fresh[j] == key
-        if again { j += 1 }
-        if again || (!w.moved[key >> 32] && !w.moved[key & 0xffffffff]) {
-            pairs.push(key)
-            src.push(i.to_u32())
-        } else if w.touched(i) { w.report_exit(key) }
+    // Those led by who looked are in order as they come. Only the ones that a body with a smaller number leads must be sorted in.
+    let (lead, back): (Vec<u64>, Vec<u64>) = ([], [])
+    for f in found {
+        lead.append_copy(f.out)
+        back.append_copy(f.back)
     }
-    while j < fresh.len() {
-        pairs.push(fresh[j])
-        src.push(NONE)
-        j += 1
+    radix(mut back, mut w.movers.tmp, 0)
+    // Every part of the list joins what was known and what was found between two keys.
+    let long: [u64] = if w.pairs.len() > lead.len() { w.pairs } else { lead }
+    let parts: Vec<Joined> = Vec.from_fn(long.len() / PART + 1) { _i => Joined {} }
+    par.chunks(mut parts, 1) { c, mut j => w.mix(lead, back, if c == 0 { 0 } else { long[c * PART] }, if (c + 1) * PART < long.len() { long[(c + 1) * PART] } else { std.u64.MAX }, mut j[0]) }
+    let total: u64 = 0
+    for j in parts { total += j.pairs.len() }
+    let (pairs, src): (Vec<u64>, Vec<u32>) = (Vec.with_capacity(total), Vec.with_capacity(total))
+    for j in parts {
+        pairs.append_copy(j.pairs)
+        src.append_copy(j.src)
+        for key in j.left { w.report_exit(key) }
     }
     // Sleeping pairs of bodies that were removed or moved by hand.
     let gone = false
@@ -140,12 +169,19 @@ fn World.seek(w: World, id: u32, mut f: Found) {
     f.ids.clear()
     w.movers.find(q, mut f.ids)
     if w.kind[i] != K_STATIC || w.flags[i] & TRIGGER != 0 { w.statics.find(q, mut f.ids) }
-    for o in f.ids {
-        let k = o.to_u64()
+    let n: u64 = 0
+    for z in 0..f.ids.len() {
+        let (o, k) = (f.ids[z], f.ids[z].to_u64())
         // When both look, the smaller id reports.
         if k == i || (w.moved[k] && k < i) || !w.may_meet(i, k) { continue }
-        f.out.push(pair_key(id, o))
+        if k < i { f.back.push(pair_key(id, o)) } else {
+            f.ids[n] = o
+            n += 1
+        }
     }
+    f.ids.truncate(n)
+    f.ids.sort()
+    for o in f.ids { f.out.push(pair_key(id, o)) }
 }
 fn World.report_exit(mut w: World, key: u64) {
     let (a, b) = ((key >> 32).to_u32(), (key & 0xffffffff).to_u32())
