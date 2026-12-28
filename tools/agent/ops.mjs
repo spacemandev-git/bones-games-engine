@@ -259,17 +259,17 @@ export const OPS = {
     }
   },
   go: {
-    about: 'What to run after every edit of a game, in one call: check, its own tests, playtest and one picture of where the best run ended. About ten lines when all is well. The step that is wrong answers in full, and after a wrong check or test nothing else is run. A game that says nothing of itself to the playtester gets check, tests and a picture.',
-    args: { game: GAME, play: { type: 'string', about: 'input for the playtest to play first, as in playtest' }, seconds: { type: 'number', about: 'game time to try each goal for, default 60' }, web: { type: 'boolean', about: 'playtest and picture of the browser build, too' }, env: ENV },
+    about: 'After every edit of a game, in one call: check, its own tests, playtest and a picture of where the best run ended. About ten lines; a step that is wrong answers in full, and after a wrong check or test nothing else is run.',
+    args: { game: GAME, play: { type: 'string', about: 'input for the playtest to play first, as in playtest' }, web: { type: 'boolean', about: 'playtest and picture of the browser build, too' } },
     run: async (ctx, a) => {
       game(a.game); const lines = [], head = t => t.split('\n')[0], left = step => { const all = ['check', 'tests', 'playtest', 'picture'], rest = all.slice(all.indexOf(step) + 1); return rest.length ? `\nnot run: ${rest.join(', ')}` : '' }
       const stop = (step, e) => { if (!e.refusal) throw e; return { ok: false, text: [`FAIL ${a.game}: ${step}`, ...lines, `${step}: ${e.message}`].join('\n') + left(step) } }
       try { lines.push('check: ' + (await OPS.check.run(ctx, { game: a.game })).text.replace(/^ok: /, '')) } catch (e) { return stop('check', e) }
       try { const t = await blood.test(ctx, pkg(a.game)); lines.push('tests: ' + (/has no tests yet/.test(t) ? `none yet; a first one goes into games/${a.game}/${a.game}_tests.blood` : head(t).replace(/^ok: /, ''))) } catch (e) { return stop('tests', e) }
       // Played to its goals, where the game names any; the picture is of the end of the best run.
-      let p = null, wrong = []; try { p = await OPS.playtest.run(ctx, { game: a.game, play: a.play, seconds: a.seconds, web: a.web, env: a.env }) } catch (e) { if (!e.refusal || !/cannot be playtested/.test(e.message)) return stop('playtest', e); lines.push('playtest: left out, ' + head(e.message).replace(/^.*cannot be playtested: /, '')) }
+      let p = null, wrong = []; try { p = await OPS.playtest.run(ctx, { game: a.game, play: a.play, web: a.web }) } catch (e) { if (!e.refusal || !/cannot be playtested/.test(e.message)) return stop('playtest', e); lines.push('playtest: left out, ' + head(e.message).replace(/^.*cannot be playtested: /, '')) }
       if (p) { const t = p.text.split('\n'), tail = t.findIndex(l => l.startsWith('best run: ')); if (p.ok) lines.push(`playtest: ${t[1]}`, ...t.slice(tail + 1)); else { wrong.push('playtest'); lines.push(...t.map((l, i) => i ? l : `playtest: ${l}`)) } }
-      let s; try { s = await OPS.screenshot.run(ctx, { game: a.game, web: a.web, env: a.env, ...(p?.frames ? { script: p.replay, frame: p.frames } : {}) }) } catch (e) { return stop('picture', e) }
+      let s; try { s = await OPS.screenshot.run(ctx, { game: a.game, web: a.web, ...(p?.frames ? { script: p.replay, frame: p.frames } : {}) }) } catch (e) { return stop('picture', e) }
       if (s.ok) lines.push(`picture: ${head(s.text)}${p?.frames ? ', the end of the best run' : ''}`); else { wrong.push('picture'); lines.push(...s.text.split('\n').map((l, i) => i ? l : `picture: ${l}`)) }
       return { ok: !wrong.length, text: [wrong.length ? `FAIL ${a.game}: ${wrong.join(', ')}` : `PASS ${a.game}: check, tests, ${p ? 'playtest, ' : ''}picture`, ...lines].join('\n'), images: [...s.images.slice(-1), ...(p?.images ?? [])].slice(0, 6) }
     }

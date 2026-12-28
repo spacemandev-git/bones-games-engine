@@ -187,7 +187,7 @@ export class Link {
   async play(events, frames, { from = 0, draw = 'settle', each } = {}) {
     const lit = draw === 'all' ? [] : shown(events); if (lit.length && draw === 'settle') lit.push([Math.max(0, frames - 24), frames])
     let last, t = from; const list = chunks(events, frames, from, lit.flat()), all = list.map(([n, e], i) => { const how = lit.some(([a, b]) => t >= a && t < b) ? 'all' : (draw === 'last' || draw === 'settle') && i < list.length - 1 ? 'none' : draw; t += n; const p = this.ask(`step ${n} ${how} ${e}`, { timeout: 600000 }); p.catch(() => {}); return p })
-    for (const p of all) { last = await p; this.heard.take(last?.tick ?? 0); each?.(last) } return last
+    for (const p of all) { last = await p; this.heard?.take(last?.tick ?? 0); each?.(last) } return last
   }
   close() { this.s.destroy() }
 }
