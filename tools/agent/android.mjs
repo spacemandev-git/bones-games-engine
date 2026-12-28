@@ -89,10 +89,14 @@ async function resources(ctx, a) {
   put('values/styles.xml', theme('shortEdges')); put('values-v30/styles.xml', theme('always')); put('values-v31/styles.xml', theme('always', '<item name="android:windowSplashScreenBackground">@color/start</item>'))
   return d
 }
-// A class file of SDL never changes with a game: made into Android's form once.
+// The Java half of SDL, with one class of ours in place of its own (engine/plat/native/SDLInputConnection.java says why). It never changes with a game, so it is made into Android's form once.
 async function dex(ctx, k) {
-  const jar = join(ROOT, 'engine/plat/third_party/sdl3/android-arm64/lib/classes.jar'), key = createHash('sha256').update(readFileSync(jar)).update(k.tools).digest('hex').slice(0, 12), d = home('shared', `dex-${key}`), f = join(d, 'classes.dex')
-  if (!existsSync(f)) { rmSync(d, { recursive: true, force: true }); mkdirSync(d); await run(ctx, join(k.tools, WIN ? 'd8.bat' : 'd8'), ['--release', '--min-api', String(MIN), '--lib', k.platform, '--output', d, jar], { env: javaEnv(k), what: 'turning SDL\'s classes into Android\'s form' }) }
+  const jar = join(ROOT, 'engine/plat/third_party/sdl3/android-arm64/lib/classes.jar'), ours = join(ROOT, 'engine/plat/native/SDLInputConnection.java'), key = createHash('sha256').update(readFileSync(jar)).update(readFileSync(ours)).update(k.tools).digest('hex').slice(0, 12), d = home('shared', `dex-${key}`), f = join(d, 'classes.dex')
+  if (!existsSync(f)) {
+    const cut = join(d, 'sdl.jar'), made = join(d, 'org/libsdl/app/SDLInputConnection.class'); rmSync(d, { recursive: true, force: true }); mkdirSync(d); writeFileSync(cut, zip(unzip(readFileSync(jar)).filter(e => !/\/SDLInputConnection\.class$/.test(e.name))))
+    await run(ctx, join(k.java, 'bin/javac'), ['--release', '11', '-Xlint:-options', '-encoding', 'UTF-8', '-cp', [k.platform, cut].join(delimiter), '-d', d, ours], { what: 'our class for the keyboard' })
+    await run(ctx, join(k.tools, WIN ? 'd8.bat' : 'd8'), ['--release', '--min-api', String(MIN), '--lib', k.platform, '--output', d, cut, made], { env: javaEnv(k), what: 'turning SDL\'s classes into Android\'s form' })
+  }
   return readFileSync(f)
 }
 async function program(ctx, k, g) {
@@ -159,6 +163,8 @@ async function online(k) { return (await exec(k.adb, ['devices'], { timeout: 300
 async function device(ctx, a) {
   const k = need('adb'), there = await online(k), want = a.device; if (want && there.includes(want)) return new Device(k, want)
   if (want && !/^[\w.-]+$/.test(want)) throw new Refusal(`"${want}" is no name of a device`); if (!want && there.length === 1) return new Device(k, there[0]); if (!want && there.length) throw new Refusal(`more than one device is connected: ${there.join(', ')}`, `add --device ${there[0]}`)
+  // An emulator that runs answers to its name, too.
+  if (want) for (const s of there) if (s.startsWith('emulator-') && (await exec(k.adb, ['-s', s, 'emu', 'avd', 'name'], { timeout: 20000 })).out.split(/\r?\n/)[0] === want) return new Device(k, s)
   return new Device(k, await wake(ctx, k, want ?? 'bones'))
 }
 /// Makes the emulator `name`, unless it is there, and starts it without a window. It goes on running until: adb emu kill

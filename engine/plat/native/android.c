@@ -1,5 +1,5 @@
 // What only Android asks of a game: the way in, its log, its settings, and the files inside its package. Empty everywhere else.
-// SDL's own activity opens the window and starts `SDL_main` on a thread; no Java of ours is needed. docs/PHONES_ANDROID.md tells the whole way.
+// SDL's own activity opens the window and starts `SDL_main` on a thread; the only Java of ours is SDLInputConnection.java beside this file. docs/PHONES_ANDROID.md tells the whole way.
 #if defined(__ANDROID__)
 #include "bones_plat.h"
 #include <SDL3/SDL.h>

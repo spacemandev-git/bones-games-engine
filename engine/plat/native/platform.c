@@ -128,11 +128,6 @@ int32_t bones_plat_open(const uint8_t *t, size_t tn, uint32_t w, uint32_t h, uin
 static int resized(void) { static const char *p; static uint32_t frame; if (!frame++) p = headless ? getenv("BONES_RESIZE") : NULL; unsigned at, w, h; if (!p || sscanf(p, "%9u:%5ux%5u", &at, &w, &h) != 3 || at != frame) return 0; card_resize(w, h); p = strchr(p, ','); if (p) p++; return 1; }
 static uint32_t U(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
 static void typing_waits(void);
-#if defined(SDL_PLATFORM_ANDROID)
-#define BY_SIGNS 2
-#else
-#define BY_SIGNS 1
-#endif
 // Each event is 6 words: kind, code, x bits, y bits, extra, milliseconds.
 void bones_pads_poll(void), bones_pads_still(void), bones_pads_event(const SDL_Event *e); // pads.c
 uint32_t bones_plat_poll(uint32_t *o, size_t n) { bones_pads_poll(); const int knew = told; uint32_t k = 0; SDL_Event e; float dpi = win ? SDL_GetWindowPixelDensity(win) : 1; uint32_t W, H; card_size(&W, &H);
@@ -142,8 +137,8 @@ uint32_t bones_plat_poll(uint32_t *o, size_t n) { bones_pads_poll(); const int k
   static int first = 1; if (first && PHONE && win && n >= 12) { first = 0; e.common.timestamp = SDL_GetTicksNS(); EV(13, 0, 0, 0, 0); } // a finger lifted before any came down says that this is a phone, as in browsers
 more:
   while ((size_t)(k + 2) * 6 <= n && SDL_PollEvent(&e)) switch (e.type) {
-      // A keyboard on the screen counts signs, not letters: it sends five Backspaces for an emoji of five. x is 1 then, and 2 on Android, where one sign beyond the first 65536 sends two.
-      case SDL_EVENT_KEY_DOWN: if (!e.key.repeat) EV(1, key_of(&e), PHONE && e.key.scancode == SDL_SCANCODE_BACKSPACE && !e.key.which ? U(BY_SIGNS) : 0, 0, e.key.mod); break; case SDL_EVENT_KEY_UP: EV(2, key_of(&e), 0, 0, e.key.mod); break;
+      // A keyboard on the screen counts signs, not letters: it sends five Backspaces for an emoji of five. x is 1 then.
+      case SDL_EVENT_KEY_DOWN: if (!e.key.repeat) EV(1, key_of(&e), PHONE && e.key.scancode == SDL_SCANCODE_BACKSPACE && !e.key.which ? U(1) : 0, 0, e.key.mod); break; case SDL_EVENT_KEY_UP: EV(2, key_of(&e), 0, 0, e.key.mod); break;
       case SDL_EVENT_MOUSE_MOTION: EV(3, 0, U(e.motion.x * dpi), U(e.motion.y * dpi), 0); EV(4, 0, U(e.motion.xrel), U(e.motion.yrel), 0); break;
       case SDL_EVENT_MOUSE_BUTTON_DOWN: EV(5, e.button.button, U(e.button.x * dpi), U(e.button.y * dpi), 0); break; case SDL_EVENT_MOUSE_BUTTON_UP: EV(6, e.button.button, U(e.button.x * dpi), U(e.button.y * dpi), 0); break;
       case SDL_EVENT_MOUSE_WHEEL: EV(7, 0, U(e.wheel.x), U(e.wheel.y), 0); break; case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: card_resize(e.window.data1 > 0 ? (uint32_t)e.window.data1 : 0, e.window.data2 > 0 ? (uint32_t)e.window.data2 : 0); card_size(&W, &H); EV(8, 0, W, H, 0); break;
