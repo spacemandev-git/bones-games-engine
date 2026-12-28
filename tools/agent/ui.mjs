@@ -12,14 +12,14 @@ const NUMBER = /^(f32|f64|[ui](8|16|32|64))$/
 /// The structs and enums of a source that screens can show: Map of name to { fields: [[name, type]] } or { words: [] }.
 export function shapes(sources) {
   const out = new Map()
-  for (const src of sources) for (const m of src.replace(/\/\/.*$/gm, '').matchAll(/@derive\(([^)]*)\)\s*(?:pub\s+|priv\s+)?(struct|enum)\s+(\w+)[^{]*\{/g)) {
+  for (const raw of sources) { const src = raw.replace(/\/\/.*$/gm, ''); for (const m of src.matchAll(/@derive\(([^)]*)\)\s*(?:pub\s+|priv\s+)?(struct|enum)\s+(\w+)[^{]*\{/g)) {
     if (!/\bui\.Shown\b/.test(m[1])) continue; let i = m.index + m[0].length, deep = 1; const from = i; while (deep && i < src.length) { if ('{(['.includes(src[i])) deep++; else if ('})]'.includes(src[i])) deep--; i++ }
-    const body = src.replace(/\/\/.*$/gm, '').slice(from, i - 1)
+    const body = src.slice(from, i - 1)
     if (m[2] === 'enum') { out.set(m[3], { words: body.replace(/\([^)]*\)/g, '').split(/[\s,]+/).filter(w => /^[A-Z]\w*$/.test(w)) }); continue }
     const flat = body.replace(/@ui\.Shown\(\s*skip[^)]*\)\s*(?:pub\s+)?\w+\s*:/g, '').replace(/"(?:\\.|[^"\\])*"/g, '""'), fields = []
     for (const f of flat.matchAll(/(?:^|[\n,])\s*(?:pub\s+|priv\s+)?(\w+)\s*:\s*((?:[\w.]+)(?:<[\w.<>, ]+>)?)/g)) fields.push([f[1], f[2]])
     out.set(m[3], { fields })
-  }
+  } }
   return out
 }
 /// One type as `Names.parse` in engine/ui/form_check.blood reads it.
@@ -59,7 +59,7 @@ function fileOf(w) {
   const [g, n] = w.split('/'), own = n && join(ROOT, 'games', g, 'assets', n + '.ui'), lib = join(HOME, w + '.ui'); if (own && existsSync(own)) return own; if (existsSync(lib)) return lib
   throw new Refusal(`there is no screen "${w}"`, `give a file such as games/my_game/assets/bag.ui, or one of: ${Object.keys(ready()).join(', ')}`)
 }
-const ALL = { theme: 'Midnight,Paper,Neon,Timber,Comic', size: 'wide,phone,across' }
+const ALL = { theme: 'Midnight,Parchment,Neon,Timber,Comic', size: 'wide,phone,across' }
 const within = (src, re, what) => { const m = re.exec(src); if (!m) throw new Refusal(`cannot find ${what} in the game`, 'write the lines yourself: bones ui show NAME prints them'); return m }
 
 /// Puts the lines of a ready screen into the source of a game: its struct Game gets the fields, its frame the call. Returns the changed files.
@@ -82,10 +82,10 @@ export function graft(g, name, as, entry) {
 
 export const UI = {
   ui: {
-    about: 'Screens of a game as text files: display, inventory, shop … look FILE draws one with its sample values, no game needed; list shows the ready ones; add GAME NAME puts one into a game with the lines it needs; show NAME prints one; open FILE shows it in a window that follows the file. Guide: bones guide screens',
+    about: 'Screens of a game as text files: display, inventory, shop … look FILE draws one with its sample values, no game needed; check FILE goes through every theme and size, large letters and right to left; list shows the ready ones; add GAME NAME puts one into a game with the lines it needs; show NAME prints one. Guide: bones guide screens',
     args: {
-      do: { type: 'string', pos: 0, required: true, choices: ['look', 'list', 'add', 'show', 'open'], about: 'what to do' },
-      what: { type: 'string', pos: 1, rest: true, about: 'look, open: a .ui file, GAME/NAME or a ready one; add: a game and a ready one; show: a ready one' },
+      do: { type: 'string', pos: 0, required: true, choices: ['look', 'check', 'list', 'add', 'show'], about: 'what to do' },
+      what: { type: 'string', pos: 1, rest: true, about: 'look, check: a .ui file, GAME/NAME or a ready one; add: a game and a ready one; show: a ready one' },
       as: { type: 'string', about: 'for add: another name for the screen in your game' },
       theme: { type: 'string', about: 'one or several, such as Timber,Neon' }, size: { type: 'string', about: 'wide, large, phone, across, tablet, ultrawide or 1280x720; several with commas' },
       all: { type: 'boolean', about: 'five themes in three sizes on one sheet' }, text: { type: 'number', about: 'size of the letters, 1 to 1.5' }, rtl: { type: 'boolean', about: 'from right to left' }, focus: { type: 'integer', about: 'press Tab so many times first, to see the focus and tooltips' },
@@ -101,12 +101,13 @@ export const UI = {
       }
       const themes = a.theme ?? (a.all ? ALL.theme : 'Midnight'), sizes = a.size ?? (a.all ? ALL.size : 'wide'), out = a.out ? output(a.out, '.png') : ctx.session.path('shots', `ui-${Date.now().toString(36)}.png`)
       if (a.do === 'list' && !words.length) {
-        const r = await program(ctx, 'ui_tool', ['sheet', out, ...Object.values(all).map(e => e.file), `theme=${themes}`], { BONES_HEADLESS: '1' })
+        const r = await program(ctx, 'ui_tool', ['look', out, ...Object.values(all).map(e => e.file), `theme=${themes}`], { BONES_HEADLESS: '1' })
         return { text: `${Object.entries(all).map(([n, e]) => `${n}: ${e.about}`).join('\n')}\n\nadd one: bones ui add GAME NAME · see one: bones ui look NAME --all`, images: existsSync(out) ? [out] : [], ok: r.code === 0 || existsSync(out) }
       }
       const f = fileOf(words[0])
-      if (a.do === 'open') { const r = await program(ctx, 'ui_tool', ['open', f, `theme=${themes.split(',')[0]}`], {}, 86400000); return { ok: r.code === 0, text: r.code ? r.text : 'closed' } }
-      const g = /^games\/([^/]+)\//.exec(rel(f))?.[1], r = await program(ctx, 'ui_tool', ['look', f, out, `theme=${themes}`, `size=${sizes}`, ...a.text ? [`text=${a.text}`] : [], ...a.rtl ? ['rtl'] : [], ...a.focus ? [`focus=${a.focus}`] : [], ...g && games().includes(g) ? [`names=${namesFile(ctx, g)}`] : []], { BONES_HEADLESS: '1' })
+      const g = /^games\/([^/]+)\//.exec(rel(f))?.[1], names = g && games().includes(g) ? [`names=${namesFile(ctx, g)}`] : []
+      if (a.do === 'check') { const r = await program(ctx, 'ui_tool', ['check', f, ...names], { BONES_HEADLESS: '1' }); return { ok: r.code === 0, text: r.text || `${rel(f)} is in order in every theme, six sizes, with letters of 150 % and from right to left` } }
+      const r = await program(ctx, 'ui_tool', ['look', out, f, `theme=${themes}`, `size=${sizes}`, ...a.text ? [`text=${a.text}`] : [], ...a.rtl ? ['rtl'] : [], ...a.focus ? [`focus=${a.focus}`] : [], ...names], { BONES_HEADLESS: '1' })
       const told = r.text.split('\n').filter(l => l && !/^TU: /.test(l)).join('\n'); if (!existsSync(out)) throw new Refusal(told || 'it could not be drawn')
       return { ok: r.code === 0, text: told || `${rel(f)} is in order`, images: [out] }
     }
