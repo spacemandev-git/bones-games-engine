@@ -16,6 +16,8 @@ if held.wheels() { … } else { app.log("level: $name: ${held.missing("cars")}")
 | `wheels` | `vehicle` | 78 | `vehicle` |
 | `people`, `painted` | townspeople in levels; `look painted` of `cast` | 85, 189 | `npc`; `painted`, or one of its three people |
 | `models` | `gltf`: glTF, OBJ, STL, PLY, and FBX with `fbx` | 644 | a name that ends like one |
+| `reliefs` | normal maps in model files, exactly as they were baked: tangents, mirrored seams, green that says down; `gltf`, `gfx` | none there; 19 in `start_top` | a `.glb` or `.gltf` with a `normalTexture`; an `.obj`, `.fbx` or `.pack`; a model that is named and does not lie there. Mods alone do not bring it |
+| `squeezed` | maps of a model file that are KTX2 under Zstandard, `gltf` | none there; 6 in `start_top` | KTX2 in a model file or beside it; otherwise as `reliefs` |
 | `images`, `sounds` | pictures from files as decals and as prints on models; WAV, QOA, Ogg | 6, 80 | a name that ends like one |
 | `png`, `jpeg`, `webp` | what reads these pictures, in `asset`, `art`, `gltf` and wherever else one is read; `webp` is also GIF, BMP, QOI and PPM | 112, 138, 304 | a name that ends like one, or an asset that is one or has one in it |
 | `fbx` | FBX in `gltf` | 228 | a name that ends like one |
@@ -52,5 +54,5 @@ that a single object calls never reaches the linker, and the part stays (`tools/
 
 ## Limits
 - Code of a game that calls `gltf`, `vehicle` or `ruin` itself keeps them in any case: only what `kit`, `town` and `cast` reach is asked for.
-- Games that take grafts or belong to a realm hold everything that a file can name, for players may bring any file. Only `takes` stays out until the game's own code asks: a recorded move is taken by `learn_file` and `recorded`, and no scene or other file leads there. A `.bvh` that a graft names all the same is refused in the log, with the reason.
+- Games that take grafts or belong to a realm hold everything that a file can name, for players may bring any file. `senses`, `space`, `reliefs` and `squeezed` stay out too unless the game itself has them: a normal map that a mod brings then leans only roughly as it was baked, and a squeezed KTX2 map in it is left out, both with a line in the log. `takes` stays out until the game's own code asks: a recorded move is taken by `learn_file` and `recorded`, and no scene or other file leads there. A `.bvh` that a graft names all the same is refused in the log, with the reason.
 - A word put together at run time (`"veh" + "icle"`) is not seen. The game then says in its log what is missing; `BONES_WITHOUT= tools/build-web.sh GAME` holds everything.

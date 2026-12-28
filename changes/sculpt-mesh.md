@@ -9,6 +9,7 @@
 
 ### Changed
 - `model.atlas`, `model export --atlas`: patches are packed by their outline and no longer by the box round it. They fill 62 to 77 % of the texture instead of 19 to 60 %, so the same size shows up to three times as many texels: the scales of the library's dragon are sharp now. `atlas` needs `std.tasks.Tasks`. `model.pack` does the same for whoever cuts a surface himself.
+- Browser builds: a game that takes mods is 24 kB smaller. What serves only normal maps of model files, and squeezed KTX2 maps in them, is there when a file of the game has such a map (parts `reliefs` and `squeezed` of `held`). A mod that brings one to a game without gets a line in the log: the relief leans only roughly as it was baked, and a squeezed map is left out.
 
 ### Fixed
 - Scenes: the coarse levels of a model whose pictures lie beside it had none, and each level unpacked the same pictures again.
