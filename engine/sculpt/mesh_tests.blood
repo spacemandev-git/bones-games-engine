@@ -1,0 +1,71 @@
+namespace sculpt
+
+// The light mesh, its far levels and its map.
+const TOOL: str = "sculpt it\nmat grey #808080\nmat red #a03020\npart box grey\n  box (0,0.1,0) size=(0.12,0.08,0.2) round=0.006\npart tube grey\n  pipe (0,0.14,0) (0,0.34,0) r=0.03,0.026\npart knob red\n  ball (0,0.42,0) r=0.05\n"
+/// The light mesh of a text with its map, and the grid it was asked on.
+fn laid(text: str, most: u64, side: u32) -> (Recipe, geo.Model, Vec<u64>, Grid) needs { std.tasks.Tasks } fails { Bad } {
+    let r = Recipe.read(text, .None)?
+    let far = r.around()
+    let whole = r.whole()
+    let (few, _off) = r.light(whole, most, far)
+    let (plain, own) = r.plain(whole, few)
+    let o = r.unwrap(plain, own, side, far)
+    (move r, move o, move own, move far)
+}
+/// What is wrong with a map: how many texels two triangles share, how many triangles lie on their face, how near two patches come to each other, in texels,
+/// and the smallest and the largest share of the length that a side has beside the middle one.
+struct Look { twice: u64 = 0, turned: u64 = 0, gap: u64 = 99, least: f32 = 1.0e9, most: f32 = 0.0 }
+fn look(m: geo.Model, side: u64) -> Look {
+    let o = Look {}
+    let own: Vec<u32> = Vec.filled(side * side, NONE)
+    let (n, base) = (side.to_f32(), 0u32)
+    let (flat, solid) = (0.0f32, 0.0f32)
+    for g in m.meshes { for f in 0..g.idx.len() / 3 {
+        let (i, j, k) = (g.idx[f * 3], g.idx[f * 3 + 1], g.idx[f * 3 + 2])
+        flat += cross2(g_uv(g, i), g_uv(g, j), g_uv(g, k)).abs()
+        solid += g.at(j.to_u64()).sub(g.at(i.to_u64())).cross(g.at(k.to_u64()).sub(g.at(i.to_u64()))).length()
+    } }
+    let wide = (flat / solid).sqrt()
+    for g in m.meshes {
+        let zone = patches_of(g)
+        for f in 0..g.idx.len() / 3 {
+            let v = [g.idx[f * 3], g.idx[f * 3 + 1], g.idx[f * 3 + 2]]
+            let q = [g_uv(g, v[0]).scale(n), g_uv(g, v[1]).scale(n), g_uv(g, v[2]).scale(n)]
+            let area = cross2(q[0], q[1], q[2])
+            if area < 0.0 { o.turned += 1 }
+            for k in 0..3u64 {
+                let l = g.at(v[k].to_u64()).distance(g.at(v[(k + 1) % 3].to_u64()))
+                if l < 0.004 { continue }
+                let share = q[k].distance(q[(k + 1) % 3]) / (n * wide * l)
+                o.least = o.least.min(share)
+                o.most = o.most.max(share)
+            }
+            if area.abs() < 0.000001 { continue }
+            let (a, b) = (q[0].min(q[1]).min(q[2]), q[0].max(q[1]).max(q[2]))
+            for y in a.y.to_u64()..b.y.to_u64() + 1 { for x in a.x.to_u64()..b.x.to_u64() + 1 {
+                let c = v2(x.to_f32() + 0.5, y.to_f32() + 0.5)
+                if cross2(q[1], q[2], c) / area < 0.001 || cross2(q[2], q[0], c) / area < 0.001 || cross2(q[0], q[1], c) / area < 0.001 { continue }
+                if own[y * side + x] != NONE { o.twice += 1 }
+                own[y * side + x] = base + zone[f]
+            } }
+        }
+        base += g.vertex_count().to_u32()
+    }
+    for y in 0..side { for x in 0..side { if own[y * side + x] != NONE { for d in 1..5u64 {
+        if (x + d < side && own[y * side + x + d] != NONE && own[y * side + x + d] != own[y * side + x]) || (y + d < side && own[(y + d) * side + x] != NONE && own[(y + d) * side + x] != own[y * side + x]) { o.gap = std.num.min(o.gap, d - 1); break }
+    } } } }
+    o
+}
+test "a box, a tube and a ball lie in the map without folds, once, apart, and nearly true to size" {
+    provide { std.tasks.PoolTasks } {
+        let (_r, m, _own, _far) = laid(TOOL, 3000, 1024)?
+        let l = look(m, 1024)
+        dbg(l.gap)
+        dbg(l.least)
+        dbg(l.most)
+        assert l.twice == 0
+        assert l.turned == 0
+        assert l.gap >= 3
+        assert l.least > 0.7 && l.most < 1.4
+    }
+}
