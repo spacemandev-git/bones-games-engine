@@ -80,8 +80,8 @@ export function start({ origin = performance.timeOrigin, early = [], begun = 0 }
       let sum = 0, at = -Infinity; for (const [a, z] of l.sort((p, q) => p[0] - q[0])) if (z > at) { sum += z - Math.max(a, at); at = z }
       if (l.length) { r.gpu = round(sum); shift = Math.max(shift, begun - l[0][0]) } b.unmap(); spare.push(b); r.wait = false }, () => { r.wait = false; lost = true })
   }
-  // What the browser itself says of a long frame: which script ran in it. A script is told by its address, and the page's own by the page's: without what stands behind its `?`, for that may hold a secret.
-  const frays = []; try { new PerformanceObserver(l => { for (const e of l.getEntries()) { if (frays.length > 400) frays.splice(0, 200); frays.push({ at: e.startTime, end: e.startTime + e.duration, ran: (e.scripts ?? []).filter(s => s.duration > 5).map(s => `${(s.invoker || s.invokerType).replace(/^(\w+:[^?#\s]*)[?#].*/, '$1')} ${Math.round(s.duration)} ms`) }) } }).observe({ type: 'long-animation-frame', buffered: true }) } catch { }
+  // What the browser itself says of a long frame: which script ran in it. A script is told by its address, and the page's own by the page's: without what stands behind its `?`, for that may hold a secret. What runs when a picture or a script has come is told by the element, `IMG[src="…"].onload`: the same there.
+  const frays = []; try { new PerformanceObserver(l => { for (const e of l.getEntries()) { if (frays.length > 400) frays.splice(0, 200); frays.push({ at: e.startTime, end: e.startTime + e.duration, ran: (e.scripts ?? []).filter(s => s.duration > 5).map(s => `${(s.invoker || s.invokerType).replace(/^(\w+:[^?#\s]*)[?#].*/, '$1').replace(/(\[\w+=[^?#]*)[?#][^]*?("\][^"]*)?$/, '$1$2')} ${Math.round(s.duration)} ms`) }) } }).observe({ type: 'long-animation-frame', buffered: true }) } catch { }
 
   /** The start: `name` is over now. A step that comes again grows. */
   const step = (name, t = now()) => { const s = load.get(name), end = t + zero; if (s) s.end = end; else load.set(name, { at: last, end }); last = end }
