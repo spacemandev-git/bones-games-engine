@@ -11,7 +11,7 @@ gltf.turn(mut o.model)                            // files face +Z, everything i
 let bytes = gltf.write(o.model)?
 ```
 From the command line: `tools/bones sculpt guide`, `look`, `export`. The figure behind a line `body` comes from `cast.build` and `Cast.export`; `games/studio/sculpt.blood` shows it. A game takes the finished `.glb` and does not name this package. Six designs of our own: `library/sculpts`. 
-Numbers: a first look takes 6 to 10 s on 12 cores of a busy machine, an export 10 to 40 s. Limits: 400 parts, 6 m in the text's own size (`scale=` for more), one square of maps; no faces and no bare hands of its own.
+Numbers: on 12 cores of a busy machine a first look at our examples takes 6 to 8 s and at a figure in 88 parts 12 to 17 s, an export 10 to 40 s. Limits: 400 parts, 6 m in the text's own size (`scale=` for more), one square of maps; no faces and no bare hands of its own.
 
 Why it is made this way: [ways.md](../../notes/next/sculpt/ways.md).
 
