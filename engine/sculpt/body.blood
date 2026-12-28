@@ -156,7 +156,15 @@ fn Body.node(s: Body, name: str, end: str) -> i32 {
 }
 fn Body.held_things_at(s: Body, file: str) -> i32 { for i in 0..s.things.len() { if s.things[i].0 == file { return i.to_i32() } }; -1 }
 /// Where every joint stands in a pose and how it is turned from rest, in the axes of the world.
-fn Body.posed(s: Body, q: Pose, at: [math.Vec3]) -> (Vec<math.Vec3>, Vec<math.Quat>) {
+fn Body.posed(s: Body, q: Pose, at: [math.Vec3], thick: f32) -> (Vec<math.Vec3>, Vec<math.Quat>) {
+    let (to, by) = s.posed_with(q, at, s.folds(q, thick, [], [], []))
+    let held = s.held_now(q)
+    // Only once the hands stand in their places it is known where their fingers meet what they hold.
+    if held.len() == 0 { return (move to, move by) }
+    s.posed_with(q, at, s.folds(q, thick, held, to, by))
+}
+/// The same with the fingers turned as `folds` says.
+fn Body.posed_with(s: Body, q: Pose, at: [math.Vec3], folds: [math.Quat]) -> (Vec<math.Vec3>, Vec<math.Quat>) {
     let (to, by): (Vec<math.Vec3>, Vec<math.Quat>) = ([], [])
     for i in 0..s.m.nodes.len() {
         let n = s.m.nodes[i]
@@ -187,15 +195,12 @@ fn Body.posed(s: Body, q: Pose, at: [math.Vec3]) -> (Vec<math.Vec3>, Vec<math.Qu
             }
             if i.to_i32() == b { own = math.Quat.from_rotation_arc(own.mul_vec3(pc.sub(pb)).normalize_or_zero(), g.a.sub(here).normalize_or_zero()).mul(own) }
         }
+        own = own.mul(folds[i])
         let (h, f, x, p) = (s.node("hand", end), s.node("fingers", end), s.node("index", end), s.node("pinky", end))
         if h >= 0 && f >= 0 && x >= 0 && p >= 0 {
             let along = at[f.to_u64()].sub(at[h.to_u64()]).normalize_or_zero()
             let palm = along.cross(at[p.to_u64()].sub(at[x.to_u64()])).normalize_or_zero().scale(if end == "_r" { 1.0 } else { -1.0 })
             for g in q.points { if g.joint == n.name && n.name == "hand$end" { own = framed(along, palm, g.a, g.b) } }
-            for g in q.grips { if g.0 == "hand$end" { for w in ["index", "fingers", "curl", "ring", "pinky", "thumb"] { if n.name.starts_with(w) && n.name.ends_with(end) {
-                let k = if w == "thumb" { 0.45f32 } else { 1.0 }
-                own = own.mul(math.Quat.from_axis_angle(along.cross(palm).normalize_or_zero(), g.1 * 0.017453292 * k))
-            } } } }
         }
         to.push(here)
         by.push(own)
@@ -223,8 +228,10 @@ fn Recipe.dress(r: Recipe, mut m: geo.Model, own: [u64]) {
     for i in 0..m.meshes.len() {
         let s = r.parts[own[i]]
         m.nodes[i].skin = 0
+        let (hand, names) = (r.hand_of(own[i]), [b.name.clone() for b in r.bones])
         for v in 0..m.meshes[i].vertex_count() {
             let p = m.meshes[i].at(v)
+            if hand is .Some(h) { let (j, w) = r.hand_held(h, .None, names, p, s.mirror); for z in 0..4u64 { m.meshes[i].joints.push(j[z]); m.meshes[i].weights.push(w[z]) }; continue }
             let end = if p.x >= 0.0 { "_r" } else { "_l" }
             let (j, w): ([u32; 4], [f32; 4]) = ([0u32; 4], [0.0; 4])
             if !s.bone.is_empty() {
@@ -252,6 +259,7 @@ fn Recipe.dress(r: Recipe, mut m: geo.Model, own: [u64]) {
     }
     for q in r.poses {
         let c = geo.Clip { name: q.name.clone(), duration: 1.0, tracks: [] }
+        for f in r.lone_folds(q) { for k in 0..r.bones.len() { if r.bones[k].name == f.0 && !q.turns.any({ t => t.0 == f.0 }) { c.tracks.push(geo.Track { node: (first + k).to_u32(), path: .Rotation, times: [0.0, 1.0], values: [f.1.x, f.1.y, f.1.z, f.1.w, f.1.x, f.1.y, f.1.z, f.1.w] }) } } }
         for t in q.turns { for k in 0..r.bones.len() {
             let n = r.bones[k].name
             let left = n == "${t.0}_l"
@@ -271,8 +279,10 @@ fn Recipe.dress_as(r: Recipe, body: Body, mut m: geo.Model, own: [u64]) {
     for i in 0..m.meshes.len() {
         let s = r.parts[own[i]]
         m.nodes[i].skin = 0
+        let hand = r.hand_of(own[i])
         for v in 0..m.meshes[i].vertex_count() {
             let p = m.meshes[i].at(v)
+            if hand is .Some(h) { let (j, w) = r.hand_held(h, r.body, body.names, p, s.mirror); for z in 0..4u64 { m.meshes[i].joints.push(j[z]); m.meshes[i].weights.push(w[z]) }; continue }
             let (j, w) = if s.bone.is_empty() { body.held(p) } else { ([std.num.max(body.joint(s.bone, if p.x >= 0.0 { "_r" } else { "_l" }), 0).to_u32(), 0, 0, 0], [1.0f32, 0.0, 0.0, 0.0]) }
             for z in 0..4u64 { m.meshes[i].joints.push(j[z]); m.meshes[i].weights.push(w[z]) }
         }
@@ -287,7 +297,7 @@ fn Recipe.dress_as(r: Recipe, body: Body, mut m: geo.Model, own: [u64]) {
         round.push(if n.parent >= 0 { round[n.parent.to_u64()].mul(q) } else { q })
     }
     for q in r.poses {
-        let (to, by) = body.posed(q, at)
+        let (to, by) = body.posed(q, at, r.gloved())
         let c = geo.Clip { name: q.name.clone(), duration: 1.0, tracks: [] }
         for i in 0..body.m.nodes.len() {
             let p = body.m.nodes[i].parent
