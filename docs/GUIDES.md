@@ -305,7 +305,7 @@ bones screenshot my_game --play "wait 1s, press I, wait 1s, drag 272 231 to 488 
 screen bag key=i pad=y                                  // a window opens with key and pad button
   window "Inventory"
     row
-      grid items columns=8 cells=40                     // one for each of the list `items`
+      grid items columns=8 cells=40                     // one for each of `items`, with empty places up to 40 (fewer on a phone)
         slot icon={icon} count={count} tone={rarity} picks=chosen moves=move drops=drop
       card w=220
         column items at=chosen empty="Choose a thing"

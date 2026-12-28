@@ -52,6 +52,7 @@ test('every ready screen goes into every kit starter, once, and tells what is in
     for (const [n, e] of Object.entries(all)) graft(G, n, n, e); graft(G, 'bag', 'chest', all.bag)
     const t = readFileSync(join(dir, G + '.blood'), 'utf8'); assert.equal(t.match(/screens: kit\.Screens/g).length, 1, k); for (const n of [...Object.keys(all), 'chest']) assert.equal(t.split(`g.${n}_screen()`).length, 2, `${k} ${n}`)
     assert.ok(t.indexOf('g.bag_screen()') > t.indexOf('k.drawing()'), k); assert.match(readFileSync(join(dir, 'chest.blood'), 'utf8'), /struct ChestItem[^]*fn Game\.chest_screen[^]*"chest", g\.chest\)/)
+    const { head, lost } = screenNames(G); assert.deepEqual(lost, [], k); for (const [n, t] of [['bag', 'Bag'], ['shop', 'Shop'], ['skills', 'Skills'], ['hud', 'Hud'], ['chest', 'Chest']]) assert.match(head, new RegExp(`^screen ${n} ${t}$`, 'm'), `${k} ${n}`)
     assert.throws(() => graft(G, 'bag', 'bag', all.bag), /already/)
   }
 })

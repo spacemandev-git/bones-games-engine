@@ -27,20 +27,20 @@ const said = (t, all) => {
   const inner = /^(?:std\.)?(Vec|Option)<(.*)>$/.exec(t.trim()); if (inner) { const of = said(inner[2], all); return inner[1] === 'Option' ? of : `list(${/^group\((.*)\)$/.exec(of)?.[1] ?? ''})` }
   const k = t.split('.').at(-1), s = all.get(k); if (NUMBER.test(k)) return 'num'; if (k === 'bool') return 'yes'; return s?.words ? `word(${s.words.join('|')})` : s ? `group(${k})` : 'text'
 }
-/// Which struct a screen is shown with: of `show(mut g.k, "bag", g.bag)` the type of the field `bag`, else the struct of the screen's own name.
-function shownWith(name, expr, b, all) {
-  const made = /^(?:\w+\.)?([A-Z]\w*)\s*\{/.exec(expr)?.[1], last = /(?:^|\.)(\w+)(?:\(\))?$/.exec(expr.trim())?.[1], fits = [made, ...b.types.get(last) ?? []].find(t => t && all.has(t))
+/// Which struct a screen is shown with: of `show(mut g.k, "bag", g.bag)` the type of the field `bag` of Game, then of any field of that name, else the struct of the screen's own name.
+function shownWith(name, expr, b, all, game) {
+  const made = /^(?:\w+\.)?([A-Z]\w*)\s*\{/.exec(expr)?.[1], last = /(?:^|\.)(\w+)(?:\(\))?$/.exec(expr.trim())?.[1], own = last && new RegExp(`^\\s*(?:pub )?${last}\\s*:\\s*(?:\\w+\\.)*(\\w+)`, 'm').exec(game)?.[1], fits = [made, own, ...b.types.get(last) ?? []].find(t => t && all.has(t))
   return fits ?? [...all.keys()].find(k => k.toLowerCase() === name.replaceAll(/[_-]/g, '').toLowerCase())
 }
 const literal = (c, a) => { const m = /^\u0001(\d+)\u0001$/.exec((a ?? '').trim()); return m && c.file.lits[+m[1]].holes.length === 0 ? c.file.lits[+m[1]].text : undefined }
 /// What the code of a game gives its screens: { head, lost }. `head` are the lines for the reader of screens, `lost` what the code asks of screens that is not there, with file and line.
 export function screenNames(g) {
   const files = bloods(g), assets = join(ROOT, 'games', g, 'assets'), uis = walk(assets).filter(f => f.endsWith('.ui')); if (!uis.length && !files.some(f => /\bScreens\b/.test(readFileSync(f, 'utf8')))) return { head: '', lost: [] }
-  const b = book(files), all = shapes(files.map(f => readFileSync(f, 'utf8'))), out = [], lost = [], texts = new Map(uis.map(f => [rel(f).slice(rel(assets).length + 1).replace(/\.ui$/, ''), readFileSync(f, 'utf8')])), written = [...texts.values()].join('\n')
+  const b = book(files), source = files.map(f => readFileSync(f, 'utf8')), all = shapes(source), game = source.map(t => /\bstruct Game\s*\{[^]*?\n\}/.exec(t)?.[0]).find(Boolean) ?? '', out = [], lost = [], texts = new Map(uis.map(f => [rel(f).slice(rel(assets).length + 1).replace(/\.ui$/, ''), readFileSync(f, 'utf8')])), written = [...texts.values()].join('\n')
   for (const [k, v] of all) if (v.fields) out.push(`${k} ${v.fields.map(([f, t]) => `${f}:${said(t, all)}`).join(' ')}`)
   const at = c => { let n = 0; while (n + 1 < c.file.lines.length && c.file.lines[n + 1] <= c.at) n++; return `${rel(c.file.f)}:${n + 1}` }, asked = new Set(), screens = c => /screen/i.test(c.on) || /\bs$/.test(c.on)
   for (const c of b.calls) {
-    if (c.name === 'show' && c.args.length === 3) { const n = literal(c, c.args[1]); if (n === undefined) continue; const t = shownWith(n, c.args[2], b, all); if (t) out.push(`screen ${n} ${t}`)
+    if (c.name === 'show' && c.args.length === 3) { const n = literal(c, c.args[1]); if (n === undefined) continue; const t = shownWith(n, c.args[2], b, all, game); if (t) out.push(`screen ${n} ${t}`)
       if (!texts.has(n) && screens(c)) lost.push(`${at(c)} screen: there is no assets/${n}.ui${texts.size ? `; there is: ${[...texts.keys()].join(' ')}` : `. A ready one: bones ui list, then bones ui add ${g} NAME`}`) }
     if ((c.name === 'did' || c.name === 'moved') && c.args.length === 1) { const n = literal(c, c.args[0]); if (n === undefined) continue; asked.add(n); const key = c.name === 'did' ? '(?:does|sets|drops)' : 'moves'
       if (texts.size && screens(c) && !new RegExp(`\\b${key}="?${n}\\b`).test(written)) { const has = [...new Set([...written.matchAll(new RegExp(`\\b${key}="?([\\w-]+)`, 'g'))].map(m => m[1]))]; lost.push(`${at(c)} screen: no screen has ${c.name === 'did' ? 'does' : 'moves'}=${n}${has.length ? `; there is: ${has.join(' ')}` : ''}`) } }
