@@ -12,6 +12,15 @@
 #if defined(__APPLE__)
 #include <SDL3/SDL_metal.h>
 #endif
+// A phone or tablet: its keyboard lies on the screen, the system takes the screen away and gives it back, and a finger is the first thing to expect.
+#if defined(SDL_PLATFORM_IOS) || defined(SDL_PLATFORM_ANDROID)
+enum { PHONE = 1 };
+#elif defined(BONES_HOST_TEST)
+int bones_plat_phone; // the tests of a desktop play one
+#define PHONE bones_plat_phone
+#else
+enum { PHONE = 0 };
+#endif
 
 int bones_quit; // engine/hotload stops on it
 static SDL_Window *win; static int headless, opened; static SDL_AudioStream *au; static char title_[256];
@@ -26,6 +35,9 @@ static void drop_add(const char *f) { if (f && dropped < 16 && (drops[dropped] =
 static struct { int32_t (*open)(uint32_t, void *, void *, uint32_t, uint32_t); void (*resize)(uint32_t, uint32_t); void (*size)(uint32_t *, uint32_t *); int (*lost)(void); void (*present)(uint32_t beats); } card;
 void bones_plat_card(int32_t (*open)(uint32_t, void *, void *, uint32_t, uint32_t), void (*resize)(uint32_t, uint32_t), void (*size)(uint32_t *, uint32_t *), int (*lost)(void), void (*present)(uint32_t beats)) {
   if (card.open) return; card.open = open; card.resize = resize; card.size = size; card.lost = lost; card.present = present; }
+// Its picture leaves a window that goes (`window` NULL) and moves into the one that comes: Android makes a new one whenever a game comes back.
+static int32_t (*card_move)(uint32_t kind, void *display, void *window);
+void bones_plat_card_move(int32_t (*move)(uint32_t kind, void *display, void *window)) { if (!card_move) card_move = move; }
 static uint32_t bare_w = 1, bare_h = 1; // the size of a window that nobody draws into
 static void card_resize(uint32_t w, uint32_t h) { if (card.resize) card.resize(w, h); else if (w && h) { bare_w = w; bare_h = h; } }
 static void card_size(uint32_t *w, uint32_t *h) { if (card.size) card.size(w, h); else { *w = bare_w; *h = bare_h; } }
@@ -33,7 +45,9 @@ static int32_t card_open(uint32_t kind, void *display, void *window, uint32_t w,
 
 // Tells the player why there is no picture, in a window when there can be one: a game started from a menu has no terminal.
 static void no_gpu(int32_t r) {
-#if defined(__linux__)
+#if defined(SDL_PLATFORM_IOS) || defined(SDL_PLATFORM_ANDROID)
+  const char *m = r == -1 ? "This game cannot draw on this device. A newer version of its system may help."
+#elif defined(__linux__)
   const char *m = r == -1 ? "This game needs a graphics driver with Vulkan, and none was found.\n\nUbuntu, Debian: sudo apt install mesa-vulkan-drivers\nFedora: sudo dnf install mesa-vulkan-drivers\nArch: sudo pacman -S vulkan-radeon (AMD) or vulkan-intel (Intel)\nNVIDIA: the driver from NVIDIA, or your distribution's package of it\n\nThe command vulkaninfo --summary lists what is there."
 #elif defined(_WIN32)
   const char *m = r == -1 ? "This game needs a graphics driver with Vulkan, and none was found.\n\nThe newest driver from NVIDIA, AMD or Intel brings it."
@@ -42,6 +56,42 @@ static void no_gpu(int32_t r) {
 #endif
     : "The graphics driver could not start this game. A newer driver may help.";
   fprintf(stderr, "[bones] %s\n", m); if (!headless && !getenv("BONES_FRAMES") && !getenv("BONES_GPU")) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title_, m, win); }
+
+// The window as the card needs it. NULL while there is none, as on Android behind another app.
+static void *surface(uint32_t *kind, void **display) {
+  SDL_PropertiesID P = SDL_GetWindowProperties(win); *display = NULL; (void)P; (void)kind;
+#if defined(__APPLE__)
+  static SDL_MetalView view; if (!view) view = SDL_Metal_CreateView(win); *kind = 1; return view ? SDL_Metal_GetLayer(view) : NULL;
+#elif defined(_WIN32)
+  *kind = 2; *display = SDL_GetPointerProperty(P, SDL_PROP_WINDOW_WIN32_INSTANCE_POINTER, NULL); return SDL_GetPointerProperty(P, SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
+#elif defined(SDL_PLATFORM_ANDROID)
+  *kind = 5; return SDL_GetPointerProperty(P, SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER, NULL);
+#else
+  *kind = 3; *display = SDL_GetPointerProperty(P, SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER, NULL); void *w = SDL_GetPointerProperty(P, SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, NULL); if (w) return w;
+  *kind = 4; *display = SDL_GetPointerProperty(P, SDL_PROP_WINDOW_X11_DISPLAY_POINTER, NULL); return (void *)(uintptr_t)SDL_GetNumberProperty(P, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0);
+#endif
+}
+// A call, the home button, another app. SDL tells it here at once; an event would be read too late, for the system may stop the game right after.
+// `away`: the screen belongs to somebody else and nothing may be drawn. `told`: the game has heard of it (event 10) and had a frame to save in.
+static int away, told, moved;
+static bool SDLCALL on_life(void *u, SDL_Event *e) { (void)u;
+  if (e->type == SDL_EVENT_WILL_ENTER_BACKGROUND) { if (au) SDL_PauseAudioStreamDevice(au); }
+  else if (e->type == SDL_EVENT_DID_ENTER_BACKGROUND) { PUT(away, 1); }
+  else if (e->type == SDL_EVENT_WILL_ENTER_FOREGROUND) PUT(away, 0);
+  else if (e->type == SDL_EVENT_DID_ENTER_FOREGROUND) { PUT(away, 0); if (au) SDL_ResumeAudioStreamDevice(au); }
+  return true; }
+// Nothing runs while the game is away: no ticks, no pictures, hardly any current.
+static void wait_back(void) { while (GET(away) && !SDL_HasEvent(SDL_EVENT_QUIT) && !SDL_HasEvent(SDL_EVENT_TERMINATING)) { SDL_PumpEvents(); SDL_DelayNS(20000000); } }
+// Lets go of a window that the system is about to take, and draws into the one it gave instead.
+static void follow_window(void) {
+#if defined(SDL_PLATFORM_ANDROID)
+  const int comes_new = 1;
+#else
+  const int comes_new = 0; // the layer of an iPhone stays the same
+#endif
+  if (!win || !comes_new || !card_move) return; uint32_t kind; void *display, *w;
+  if (GET(away)) { if (!moved) { moved = 1; card_move(0, NULL, NULL); } return; }
+  if (moved && (w = surface(&kind, &display)) && !card_move(kind, display, w)) moved = 0; }
 
 static int32_t open_all(const uint8_t *t, size_t tn, uint32_t w, uint32_t h, uint32_t flags) {
   if (opened) return 0; opened = 1; // a hot-reloaded game that starts over keeps its window and GPU
@@ -53,19 +103,13 @@ static int32_t open_all(const uint8_t *t, size_t tn, uint32_t w, uint32_t h, uin
   SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0"); // a finger is a finger, as in browsers: sent as a mouse too, it would click twice and hide the buttons for fingers
   if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) { fprintf(stderr, "[bones] This game needs a screen to open its window on, and none was found (%s).\n", SDL_GetError()); return -10; }
   size_t k = tn < 255 ? tn : 255; memcpy(title_, t, k); title_[k] = 0;
-  win = SDL_CreateWindow(title_, (int)W, (int)H, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY); if (!win) { fprintf(stderr, "[bones] window: %s\n", SDL_GetError()); return -11; }
-  int pw = 0, ph = 0; if (SDL_GetWindowSizeInPixels(win, &pw, &ph) && pw > 0 && ph > 0) { W = (uint32_t)pw; H = (uint32_t)ph; } uint32_t kind; void *display = NULL, *window;
-#if defined(__APPLE__)
-  SDL_MetalView view = SDL_Metal_CreateView(win); if (!view) { fprintf(stderr, "[bones] window: %s\n", SDL_GetError()); return -12; } // without a layer wgpu would end the program
-  kind = 1; window = SDL_Metal_GetLayer(view);
-#elif defined(_WIN32)
-  SDL_PropertiesID P = SDL_GetWindowProperties(win); kind = 2; display = SDL_GetPointerProperty(P, SDL_PROP_WINDOW_WIN32_INSTANCE_POINTER, NULL); window = SDL_GetPointerProperty(P, SDL_PROP_WINDOW_WIN32_HWND_POINTER, NULL);
-  if (!window) { fprintf(stderr, "[bones] window: none of Windows\n"); return -12; }
-#else
-  SDL_PropertiesID P = SDL_GetWindowProperties(win); kind = 3; display = SDL_GetPointerProperty(P, SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER, NULL); window = SDL_GetPointerProperty(P, SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, NULL);
-  if (!window) { kind = 4; display = SDL_GetPointerProperty(P, SDL_PROP_WINDOW_X11_DISPLAY_POINTER, NULL); window = (void *)(uintptr_t)SDL_GetNumberProperty(P, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0); if (!window) { fprintf(stderr, "[bones] window: neither Wayland nor X11\n"); return -12; } }
-#endif
-  SDL_StartTextInput(win); int32_t r = card_open(kind, display, window, W, H); if (r) no_gpu(r); else bones_quit = 0; return r; }
+  if (PHONE) { SDL_SetHint(SDL_HINT_AUDIO_CATEGORY, "ambient"); // the switch on the side of an iPhone silences a game, and music that plays goes on
+    SDL_AddEventWatch(on_life, NULL); }
+  win = SDL_CreateWindow(title_, (int)W, (int)H, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | (PHONE ? SDL_WINDOW_FULLSCREEN : 0)); if (!win) { fprintf(stderr, "[bones] window: %s\n", SDL_GetError()); return -11; }
+  int pw = 0, ph = 0; if (SDL_GetWindowSizeInPixels(win, &pw, &ph) && pw > 0 && ph > 0) { W = (uint32_t)pw; H = (uint32_t)ph; }
+  if (!PHONE) SDL_StartTextInput(win); // where it would raise the keyboard over the game, it waits until a field asks (bones_plat_keyboard)
+  uint32_t kind = 0; void *display = NULL, *window = surface(&kind, &display); if (!window) { fprintf(stderr, "[bones] window: the system gave none to draw into (%s)\n", SDL_GetError()); return -12; } // wgpu would end the program
+  int32_t r = card_open(kind, display, window, W, H); if (r) no_gpu(r); else bones_quit = 0; return r; }
 // A game that found no screen or graphics card ends by itself. Its status says so, for scripts and tools: 69 is "unavailable" of sysexits.h.
 static void unopened(void) { fflush(NULL); _Exit(69); }
 int32_t bones_plat_open(const uint8_t *t, size_t tn, uint32_t w, uint32_t h, uint32_t flags) { int32_t r = open_all(t, tn, w, h, flags); if (r) atexit(unopened); return r; }
@@ -74,23 +118,30 @@ static int resized(void) { static const char *p; static uint32_t frame; if (!fra
 static uint32_t U(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
 // Each event is 6 words: kind, code, x bits, y bits, extra, milliseconds.
 void bones_pads_poll(void), bones_pads_still(void), bones_pads_event(const SDL_Event *e); // pads.c
-uint32_t bones_plat_poll(uint32_t *o, size_t n) { bones_pads_poll(); uint32_t k = 0; SDL_Event e; float dpi = win ? SDL_GetWindowPixelDensity(win) : 1; uint32_t W, H; card_size(&W, &H);
+uint32_t bones_plat_poll(uint32_t *o, size_t n) { bones_pads_poll(); const int knew = told; uint32_t k = 0; SDL_Event e; float dpi = win ? SDL_GetWindowPixelDensity(win) : 1; uint32_t W, H; card_size(&W, &H);
 #define EV(a, b, x, y, z) do { uint32_t *q = o + k * 6; q[0] = a; q[1] = b; q[2] = x; q[3] = y; q[4] = z; q[5] = (uint32_t)(e.common.timestamp / 1000000u); k++; } while (0)
   if (card.lost && card.lost() && n >= 6) { e.common.timestamp = SDL_GetTicksNS(); bones_quit = 1; EV(9, 0, 0, 0, 0); return k; } // nothing can be drawn again: the game may save and close
   if (n >= 12 && resized()) { e.common.timestamp = SDL_GetTicksNS(); card_size(&W, &H); EV(8, 0, W, H, 0); }
+  static int first = 1; if (first && PHONE && win && n >= 12) { first = 0; e.common.timestamp = SDL_GetTicksNS(); EV(13, 0, 0, 0, 0); } // a finger lifted before any came down says that this is a phone, as in browsers
+more:
   while ((size_t)(k + 2) * 6 <= n && SDL_PollEvent(&e)) switch (e.type) {
-      case SDL_EVENT_KEY_DOWN: if (!e.key.repeat) EV(1, e.key.scancode, 0, 0, e.key.mod); break; case SDL_EVENT_KEY_UP: EV(2, e.key.scancode, 0, 0, e.key.mod); break;
+      // A keyboard on the screen counts signs, not letters: it sends five Backspaces for an emoji of five. x is 1 then.
+      case SDL_EVENT_KEY_DOWN: if (!e.key.repeat) EV(1, e.key.scancode, PHONE && e.key.scancode == SDL_SCANCODE_BACKSPACE && !e.key.which ? U(1) : 0, 0, e.key.mod); break; case SDL_EVENT_KEY_UP: EV(2, e.key.scancode, 0, 0, e.key.mod); break;
       case SDL_EVENT_MOUSE_MOTION: EV(3, 0, U(e.motion.x * dpi), U(e.motion.y * dpi), 0); EV(4, 0, U(e.motion.xrel), U(e.motion.yrel), 0); break;
       case SDL_EVENT_MOUSE_BUTTON_DOWN: EV(5, e.button.button, U(e.button.x * dpi), U(e.button.y * dpi), 0); break; case SDL_EVENT_MOUSE_BUTTON_UP: EV(6, e.button.button, U(e.button.x * dpi), U(e.button.y * dpi), 0); break;
       case SDL_EVENT_MOUSE_WHEEL: EV(7, 0, U(e.wheel.x), U(e.wheel.y), 0); break; case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: card_resize(e.window.data1 > 0 ? (uint32_t)e.window.data1 : 0, e.window.data2 > 0 ? (uint32_t)e.window.data2 : 0); card_size(&W, &H); EV(8, 0, W, H, 0); break;
-      case SDL_EVENT_QUIT: bones_quit = 1; bones_pads_still(); EV(9, 0, 0, 0, 0); break; case SDL_EVENT_WINDOW_FOCUS_LOST: bones_pads_still(); EV(10, 0, 0, 0, 0); break;
+      case SDL_EVENT_QUIT: bones_quit = 1; bones_pads_still(); EV(9, 0, 0, 0, 0); break; case SDL_EVENT_WINDOW_FOCUS_LOST: told = 1; bones_pads_still(); EV(10, 0, 0, 0, 0); break; case SDL_EVENT_WINDOW_FOCUS_GAINED: told = 0; break;
       case SDL_EVENT_FINGER_DOWN: EV(11, (uint32_t)e.tfinger.fingerID, U(e.tfinger.x * W), U(e.tfinger.y * H), 0); break; case SDL_EVENT_FINGER_MOTION: EV(12, (uint32_t)e.tfinger.fingerID, U(e.tfinger.x * W), U(e.tfinger.y * H), 0); break; case SDL_EVENT_FINGER_UP: case SDL_EVENT_FINGER_CANCELED: EV(13, (uint32_t)e.tfinger.fingerID, U(e.tfinger.x * W), U(e.tfinger.y * H), 0); break;
       case SDL_EVENT_DROP_FILE: drop_add(e.drop.data); break;
       case SDL_EVENT_TEXT_INPUT: { const char *s = e.text.text; size_t l = strlen(s); while (l && (size_t)(k + 2) * 6 <= n) { uint32_t cp = SDL_StepUTF8(&s, &l); if (cp) EV(14, cp, 0, 0, 0); else break; } break; }
       case SDL_EVENT_TEXT_EDITING: { const char *s = e.edit.text; size_t l = strlen(s); uint32_t m = 0, head = k; EV(17, 0, U((float)(e.edit.start < 0 ? 0 : e.edit.start)), U((float)(e.edit.length < 0 ? 0 : e.edit.length)), 0); // an input method at work: the text it has so far
         while (l && (size_t)(k + 2) * 6 <= n) { uint32_t cp = SDL_StepUTF8(&s, &l); if (!cp) break; EV(18, cp, 0, 0, 0); m++; } o[head * 6 + 1] = m; break; }
       default: bones_pads_event(&e); }
+  if (PHONE && GET(away) && knew && !bones_quit && (size_t)(k + 2) * 6 <= n) { follow_window(); wait_back(); told = 0; goto more; }
+  if (PHONE) follow_window();
   return k; }
+// What the notch, the round corners and the home bar cover, from the left, the top, the right and the bottom, in pixels. 0 where nobody can say.
+uint32_t bones_plat_edges(uint32_t *o, size_t n) { if (n < 4) return 0; memset(o, 0, 16); SDL_Rect r; int w, h; if (!PHONE || !win || !SDL_GetWindowSafeArea(win, &r) || !SDL_GetWindowSize(win, &w, &h)) return 0; float d = SDL_GetWindowPixelDensity(win); int e[] = { r.x, r.y, w - r.x - r.w, h - r.y - r.h }; for (int i = 0; i < 4; i++) o[i] = e[i] > 0 ? (uint32_t)((float)e[i] * d + 0.5f) : 0; return 1; }
 void bones_plat_size(uint32_t *o, size_t n) { if (n >= 2) card_size(o, o + 1); }
 double bones_plat_now_ms(void) { return (double)SDL_GetTicksNS() / 1e6; }
 double bones_plat_frame_ms(void) { return bones_plat_now_ms(); }
@@ -108,10 +159,10 @@ static float beat_ms(void) { if (!win) return 0; const SDL_DisplayMode *m = SDL_
 uint32_t bones_plat_guard(uint32_t n, double now, float beat) { static double from, until, rest = 5000; static uint32_t shown; if (n < 2 || now < until) { from = 0; return 1; }
   if (!from) { from = now; shown = 0; } else if (now - from > 500) { double each = (now - from) / shown; from = 0; if (each > beat * 1.6) { until = now + rest; rest = rest < 300000 ? rest * 4 : rest; return 1; } from = now; shown = 0; } shown += n; return n; }
 static uint32_t stood = 1; float bones_plat_pace(float ms) { paced = ms; return stood > 1 ? -beat_ms() : beat_ms(); }
-void bones_plat_present(void) { float beat = paced > 0 ? beat_ms() : 0; stood = bones_plat_guard(bones_plat_stands(paced, beat), bones_plat_now_ms(), beat); if (card.present) card.present(stood); }
+void bones_plat_present(void) { float beat = paced > 0 ? beat_ms() : 0; stood = bones_plat_guard(bones_plat_stands(paced, beat), bones_plat_now_ms(), beat); if (card.present && !(PHONE && GET(away))) card.present(stood); }
 void bones_plat_rest(uint32_t us) { SDL_DelayNS(us * 1000ull); }
 void bones_plat_capture_mouse(uint32_t on) { if (win) SDL_SetWindowRelativeMouseMode(win, on); }
-void bones_plat_keyboard(uint32_t on) { if (win) { if (on) SDL_StartTextInput(win); else SDL_StopTextInput(win); } }
+void bones_plat_keyboard(uint32_t on) { if (win && !(PHONE && on && SDL_TextInputActive(win) && SDL_ScreenKeyboardShown(win))) { if (on) SDL_StartTextInput(win); else SDL_StopTextInput(win); } }
 uint32_t bones_plat_audio_open(void) { if (headless || au) return 48000; if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) return 0; SDL_AudioSpec s = { SDL_AUDIO_F32, 2, 48000 }; au = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &s, NULL, NULL); if (!au) return 0; SDL_ResumeAudioStreamDevice(au); return 48000; }
 uint32_t bones_plat_audio_queued(void) { return au ? (uint32_t)(SDL_GetAudioStreamQueued(au) / 8) : 0; }
 // BONES_SOUND=out.f32 keeps what a game without a window plays: 48000 pairs of floats per second.

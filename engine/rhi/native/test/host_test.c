@@ -142,6 +142,25 @@ extern int SDL_AddTouch(SDL_TouchID, SDL_TouchDeviceType, const char *); extern 
 static void fingers(void) { setenv("BONES_HEADLESS", "0", 1); setenv("SDL_VIDEO_DRIVER", "dummy", 1); setenv("BONES_GPU", "none", 1); bones_plat_open(S("test"), 64, 64, 0); int n = 0; SDL_Window **w = SDL_GetWindows(&n); CHECK(n == 1); uint32_t q[384]; bones_plat_poll(q, N(q)); SDL_AddTouch(5, SDL_TOUCH_DEVICE_DIRECT, "glass");
   const SDL_EventType say[] = { SDL_EVENT_FINGER_DOWN, SDL_EVENT_FINGER_UP, SDL_EVENT_FINGER_DOWN, SDL_EVENT_FINGER_CANCELED }; for (size_t i = 0; i < N(say); i++) SDL_SendTouch(0, 5, 7, w[0], say[i], 0.5f, 0.5f, 1);
   uint32_t k = bones_plat_poll(q, N(q)); CHECK(k == 4); for (uint32_t i = 0; i < k; i++) CHECK(q[i * 6] == (i % 2 ? 13u : 11u) && q[i * 6 + 1] == 7); }
+// A phone, played on this machine: `bones_plat_phone` is there for the tests alone.
+extern int bones_plat_phone, bones_quit; void bones_plat_keyboard(uint32_t), bones_plat_card_move(int32_t (*)(uint32_t, void *, void *)); uint32_t bones_plat_edges(uint32_t *, size_t); bool SDL_SendAppEvent(SDL_EventType);
+static SDL_Window *phone(int is) { setenv("BONES_HEADLESS", "0", 1); setenv("SDL_VIDEO_DRIVER", "dummy", 1); setenv("BONES_GPU", "none", 1); setenv("SDL_AUDIO_DRIVER", "dummy", 1); bones_plat_phone = is; bones_plat_open(S("test"), 64, 64, 0); int n = 0; SDL_Window **w = SDL_GetWindows(&n); CHECK(n == 1); bones_quit = 0; /* it has no card, and plays on for the test */ return w[0]; }
+static uint32_t heard(uint32_t kind, uint32_t *q, size_t n) { uint32_t k = bones_plat_poll(q, n), c = 0; for (uint32_t i = 0; i < k; i++) c += q[i * 6] == kind; return c; }
+// Issue 8: text input that starts with the window raises the keyboard of a phone over the title of the game.
+static void keyboard_waits(void) { SDL_Window *w = phone(1); uint32_t q[384]; CHECK(!SDL_TextInputActive(w)); CHECK(heard(13, q, N(q)) == 1 && heard(13, q, N(q)) == 0); CHECK(bones_plat_edges(q, 4) == 1 && !(q[0] | q[1] | q[2] | q[3]));
+  bones_plat_keyboard(1); CHECK(SDL_TextInputActive(w)); bones_plat_keyboard(1); CHECK(SDL_TextInputActive(w)); bones_plat_keyboard(0); CHECK(!SDL_TextInputActive(w));
+  // A keyboard on the screen says so with its Backspace, a real one does not.
+  bones_plat_keyboard(1); SDL_Event e = { .key = { .type = SDL_EVENT_KEY_DOWN, .scancode = SDL_SCANCODE_BACKSPACE, .down = true } }; SDL_PushEvent(&e); e.key.which = 3; SDL_PushEvent(&e); CHECK(bones_plat_poll(q, N(q)) == 2 && q[2] == F(1) && q[8] == 0); }
+static void keyboard_at_once(void) { SDL_Window *w = phone(0); uint32_t q[4]; CHECK(SDL_TextInputActive(w)); CHECK(!bones_plat_edges(q, 4)); }
+static int SDLCALL comes_back(void *at) { SDL_Delay(150); *(double *)at = bones_plat_now_ms(); SDL_SendAppEvent(SDL_EVENT_WILL_ENTER_FOREGROUND); SDL_SendAppEvent(SDL_EVENT_DID_ENTER_FOREGROUND); return 0; }
+// Another app comes in front: the game hears of it and has one frame to save in, then it stands still, without sound, until it is back.
+static void sent_away(void) { SDL_Window *w = phone(1); uint32_t q[384]; bones_plat_poll(q, N(q)); CHECK(bones_plat_audio_open() == 48000); SDL_Event lost = { .window = { .type = SDL_EVENT_WINDOW_FOCUS_LOST, .windowID = SDL_GetWindowID(w) } }; float quiet[4800] = { 0 };
+  for (int round = 0; round < 2; round++) { SDL_PushEvent(&lost); SDL_SendAppEvent(SDL_EVENT_WILL_ENTER_BACKGROUND); SDL_SendAppEvent(SDL_EVENT_DID_ENTER_BACKGROUND);
+    double t0 = bones_plat_now_ms(), back = 0; CHECK(heard(10, q, N(q)) == 1 && bones_plat_now_ms() - t0 < 100); bones_plat_present();
+    bones_plat_audio_push(quiet, N(quiet)); uint32_t left = bones_plat_audio_queued(); SDL_Delay(60); CHECK(left && bones_plat_audio_queued() == left);
+    SDL_Thread *t = SDL_CreateThread(comes_back, "back", &back); bones_plat_poll(q, N(q)); CHECK(back > 0 && bones_plat_now_ms() >= back); SDL_WaitThread(t, NULL); SDL_Delay(120); CHECK(bones_plat_audio_queued() < left); }
+  // The player may end the game from there.
+  SDL_PushEvent(&lost); SDL_SendAppEvent(SDL_EVENT_DID_ENTER_BACKGROUND); bones_plat_poll(q, N(q)); SDL_Event e = { .type = SDL_EVENT_QUIT }; SDL_PushEvent(&e); CHECK(heard(9, q, N(q)) == 1); }
 #endif
 static void odd_numbers(void) { bones_plat_rumble(0, 9.0f, NAN, 10); bones_plat_rumble(9, -1.0f, 1.0f, 10); }
 #ifndef _WIN32
@@ -270,7 +289,7 @@ static const struct { const char *name; void (*run)(void); const char *env; } CA
   { "leaving", leaving },
 #endif
 #ifndef _WIN32 // These need fork, links between files, a Unix socket, or functions of SDL that its DLL keeps to itself.
-  { "fingers", fingers }, { "files", files }, { "released", released }, { "unopened", unopened }, { "link_lines", link_lines },
+  { "fingers", fingers }, { "keyboard_waits", keyboard_waits }, { "keyboard_at_once", keyboard_at_once }, { "sent_away", sent_away }, { "files", files }, { "released", released }, { "unopened", unopened }, { "link_lines", link_lines },
 #endif
 #ifdef _WIN32
   { "direct3d", direct3d, "BONES_BACKEND=dx12" },
