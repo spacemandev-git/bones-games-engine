@@ -15,7 +15,7 @@ export const LOOK = 0.0025
 const MAX = 60 * 60 * 30
 export const HELP = `Steps run one after another, separated by commas or new lines. Time is 2s, 500ms or 30f (frames; 60 per second).
 wait 1s | hold W 2s | hold W+Shift 2s | press Space | down W ... up W (overlap other steps) | look left 90 [0.5s] | look up 20
-click [left|right|middle] [x y] | move x y | wheel -1 | tap x y | type "text" | 3x(press Space, wait 0.5s) | # comment
+click [left|right|middle] [x y] | move x y | wheel -1 | tap x y | drag x y to x y [0.5s] (swipe: with a finger) | type "text" | 3x(press Space, wait 0.5s) | # comment
 gamepad: pad A [0.5s] | pad down A ... pad up A | stick left 0,1 2s (right, ahead: -1 to 1) | trigger right 1 1s | pad2 to pad4, stick2 to stick4, trigger2 to trigger4 are the other pads
 buttons: A B X Y L1 R1 L3 R3 Back Start Guide Up Down Left Right`
 /// The numbers of a gamepad in such a file, for the help of `play`.
@@ -54,6 +54,11 @@ export function compile(text, { look = LOOK } = {}) {
     else if (v === 'move') { ev(EV.move, 0, num(w[1], 'move'), num(w[2], 'move')); go(1) }
     else if (v === 'wheel') { ev(EV.wheel, 0, 0, num(w[1], 'wheel')); go(1) }
     else if (v === 'tap') { const x = num(w[1], 'tap'), y = num(w[2], 'tap'); ev(EV.touch, 1, x, y); go(4); ev(EV.lift, 1, x, y); go(2) }
+    else if (v === 'drag' || v === 'swipe') { // Held for a moment at both ends, as a hand does it.
+      const p = w.slice(1).filter(x => x.toLowerCase() !== 'to'), [x, y, x2, y2] = [0, 1, 2, 3].map(i => num(p[i], v)), n = secs(p[4], 30), [a, b, c] = v === 'drag' ? [EV.press, EV.move, EV.release] : [EV.touch, EV.drag, EV.lift], held = () => { events.at(-1).drag = true }
+      if (v === 'drag') { ev(b, 0, x, y); go(2) } ev(a, 1, x, y); go(4)
+      for (let i = 1; i <= n; i++) { ev(b, v === 'drag' ? 0 : 1, x + (x2 - x) * i / n, y + (y2 - y) * i / n); held(); go(1) } go(4); ev(c, 1, x2, y2); go(2)
+    }
     else if (/^(pad|stick|trigger)[2-4]?$/.test(v)) {
       const base = (+(/\d$/.exec(v)?.[0] ?? 1) - 1) * 256, kind = v.replace(/\d$/, ''), a = w[1]?.toLowerCase()
       if (kind === 'pad') { if ((a === 'down' || a === 'up') && w[2] && !/^\d/.test(w[2])) ev(EV.pad, base + button(w[2]), a === 'down' ? 1 : 0); else { ev(EV.pad, base + button(w[1]), 1); go(secs(w[2], 4)); ev(EV.pad, base + button(w[1]), 0); go(2) } return }
@@ -78,7 +83,7 @@ export function fromFile(text) {
 }
 export const isFile = text => /^\s*(#[^\n]*\n\s*)*\d+[ \t]+\d+[ \t]+\d+/.test(text)
 /// Keys that menus take, besides clicks, fingers and typing: Enter, Escape, Tab, Space and the arrows; on a gamepad every button.
-const MENU = new Set([40, 41, 43, 44, 79, 80, 81, 82]), forMenu = e => e.kind >= EV.press && e.kind <= EV.text || e.kind === EV.pad || e.kind === EV.down && MENU.has(e.code)
+const MENU = new Set([40, 41, 43, 44, 79, 80, 81, 82]), forMenu = e => e.drag || e.kind >= EV.press && e.kind <= EV.text || e.kind === EV.pad || e.kind === EV.down && MENU.has(e.code)
 /// A game lays out its buttons only in frames that are drawn, and tools skip most. The stretches to draw, [from, to), so that input meets them. Only what a person wrote is meant for them (`ui`): the automatic player presses where nothing is drawn, and what it did must repeat to the letter.
 export function shown(events) {
   const out = []; for (const e of events) if (e.ui && forMenu(e)) { const a = Math.max(0, e.t - 12), b = e.t + 7, l = out.at(-1); if (l && a <= l[1]) l[1] = Math.max(l[1], b); else out.push([a, b]) } return out

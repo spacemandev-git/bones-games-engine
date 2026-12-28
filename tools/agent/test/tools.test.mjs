@@ -154,6 +154,10 @@ test('bad input says what is wrong', () => {
   no(() => compile('hold Q9 1s'), /"Q9" is not a key/); no(() => compile('dance'), /"dance" is not a step[\s\S]*hold W 2s/); no(() => compile('hold W soon'), /"soon" is not a time/)
   no(() => compile('look north 3'), /look left 90/); no(() => compile('3x(press E'), /not closed/); no(() => compile('type "x'), /quote/); no(() => compile('99999x(press E)'), /repeats/); no(() => compile('wait 9999999s'), /30 minutes/); no(() => compile('100x(100x(100x(press E)))'), /100000 events|30 minutes/)
 })
+test('a drag holds the mouse, or a finger, from one place to another, and its frames are drawn', () => {
+  const a = compile('drag 10 20 to 40 60 3f').events; assert.deepEqual(a.map(e => [e.kind, e.x, e.y]), [[EV.move, 10, 20], [EV.press, 10, 20], [EV.move, 20, 20 + 40 / 3], [EV.move, 30, 20 + 80 / 3], [EV.move, 40, 60], [EV.release, 40, 60]].map(([k, x, y]) => [k, x, y]))
+  assert.equal(shown(a).length, 1); assert.deepEqual(compile('swipe 1 2 3 4 2f').events.map(e => e.kind), [EV.touch, EV.drag, EV.drag, EV.lift]); no(() => compile('drag 1 2'), /drag needs a number/)
+})
 test('gamepad words become pad events', () => {
   const show = t => compile(t).events.map(e => [e.t, e.kind, e.code, e.x]); assert.deepEqual(show('pad A 0.5s'), [[0, EV.pad, 0, 1], [30, EV.pad, 0, 0]]); assert.deepEqual(show('pad down L1, wait 1s, pad up L1'), [[0, EV.pad, 9, 1], [60, EV.pad, 9, 0]])
   assert.deepEqual(show('stick left 0,1 1s').filter(e => e[3]), [[0, EV.axis, 1, -1]], 'ahead is up'); assert.deepEqual(show('pad2 A 0.5s')[0], [0, EV.pad, 256, 1]); no(() => compile('pad Q 1s'), /"Q"/)

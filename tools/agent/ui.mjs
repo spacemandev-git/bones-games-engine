@@ -88,7 +88,7 @@ export const UI = {
       what: { type: 'string', pos: 1, rest: true, about: 'look, check: a .ui file, GAME/NAME or a ready one; add: a game and a ready one; show: a ready one' },
       as: { type: 'string', about: 'for add: another name for the screen in your game' },
       theme: { type: 'string', about: 'one or several, such as Timber,Neon' }, size: { type: 'string', about: 'wide, large, phone, across, tablet, ultrawide or 1280x720; several with commas' },
-      all: { type: 'boolean', about: 'five themes in three sizes on one sheet' }, text: { type: 'number', about: 'size of the letters, 1 to 1.5' }, rtl: { type: 'boolean', about: 'from right to left' }, focus: { type: 'integer', about: 'press Tab so many times first, to see the focus and tooltips' },
+      all: { type: 'boolean', about: 'five themes in three sizes on one sheet' }, text: { type: 'number', about: 'size of the letters, 1 to 1.5' }, rtl: { type: 'boolean', about: 'from right to left' }, empty: { type: 'boolean', about: 'with nothing in the lists and nothing chosen' }, focus: { type: 'integer', about: 'press Tab so many times first, to see the focus and tooltips' },
       out: { type: 'string', about: 'PNG file under build/ to write' }
     },
     run: async (ctx, a) => {
@@ -97,7 +97,9 @@ export const UI = {
       if (a.do === 'add') {
         const [g0, n] = words, g = game(g0), e = all[n]; if (!e) throw new Refusal(n ? `there is no ready screen "${n}"` : 'which screen?', `bones ui add ${g} NAME, with one of: ${Object.keys(all).join(', ')}`); const as = a.as ?? n; if (!/^[a-z][a-z0-9_]*$/.test(as)) throw new Refusal(`"${as}" is no name for a screen`, 'small letters, digits and _')
         const files = graft(g, n, as, e), key = /^screen \S+.*\bkey=(\w+)/m.exec(e.ui)?.[1]
-        return { text: `${n} is in ${g}: ${files.join(', ')}\n${e.about}${key ? `\nIt opens with ${key.toUpperCase()}.` : ''}\nHow it looks: games/${g}/assets/${as}.ui, seen with: bones ui look ${g}/${as}\nWhat it shows and does: games/${g}/${as}.blood. Put your own things into g.${as}.\nThen: bones check ${g}, bones screenshot ${g}${key ? ` --play "wait 1s, press ${key.toUpperCase()}, wait 1s"` : ''}` }
+        // A display and the counters that the game has drawn itself so far lie on each other.
+        const own = /^  window\b/m.test(e.ui) ? undefined : bloods(g).map(f => [rel(f), readFileSync(f, 'utf8').split('\n').findIndex(l => /\bfn Game\.hud\b/.test(l)) + 1]).find(x => x[1])
+        return { text: `${n} is in ${g}: ${files.join(', ')}\n${e.about}${key ? `\nIt opens with ${key.toUpperCase()}.` : ''}\nHow it looks: games/${g}/assets/${as}.ui, seen with: bones ui look ${g}/${as}\nWhat it shows and does: games/${g}/${as}.blood. Put your own things into g.${as}.${own ? `\nThe game draws counters of its own in ${own[0]}:${own[1]}, Game.hud: take out there what ${as} shows now, or they lie on each other.` : ''}\nThen: bones check ${g}, bones screenshot ${g}${key ? ` --play "wait 1s, press ${key.toUpperCase()}, wait 1s"` : ''}` }
       }
       const themes = a.theme ?? (a.all ? ALL.theme : 'Midnight'), sizes = a.size ?? (a.all ? ALL.size : 'wide'), out = a.out ? output(a.out, '.png') : ctx.session.path('shots', `ui-${Date.now().toString(36)}.png`)
       if (a.do === 'list' && !words.length) {
@@ -106,8 +108,8 @@ export const UI = {
       }
       const f = fileOf(words[0])
       const g = /^games\/([^/]+)\//.exec(rel(f))?.[1], names = g && games().includes(g) ? [`names=${namesFile(ctx, g)}`] : []
-      if (a.do === 'check') { const r = await program(ctx, 'ui_tool', ['check', f, ...names], { BONES_HEADLESS: '1' }); return { ok: r.code === 0, text: r.text || `${rel(f)} is in order in every theme, six sizes, with letters of 150 % and from right to left` } }
-      const r = await program(ctx, 'ui_tool', ['look', out, f, `theme=${themes}`, `size=${sizes}`, ...a.text ? [`text=${a.text}`] : [], ...a.rtl ? ['rtl'] : [], ...a.focus ? [`focus=${a.focus}`] : [], ...names], { BONES_HEADLESS: '1' })
+      if (a.do === 'check') { const r = await program(ctx, 'ui_tool', ['check', f, ...names], { BONES_HEADLESS: '1' }); return { ok: r.code === 0, text: r.text || `${rel(f)} is in order in every theme, six sizes, with letters of 150 %, from right to left and with empty lists` } }
+      const r = await program(ctx, 'ui_tool', ['look', out, f, `theme=${themes}`, `size=${sizes}`, ...a.text ? [`text=${a.text}`] : [], ...a.rtl ? ['rtl'] : [], ...a.empty ? ['empty'] : [], ...a.focus ? [`focus=${a.focus}`] : [], ...names], { BONES_HEADLESS: '1' })
       const told = r.text.split('\n').filter(l => l && !/^TU: /.test(l)).join('\n'); if (!existsSync(out)) throw new Refusal(told || 'it could not be drawn')
       return { ok: r.code === 0, text: told || `${rel(f)} is in order`, images: [out] }
     }

@@ -297,8 +297,9 @@ A screen of a game is a text file in its assets. It is taken anew while the game
 bones ui list                      the ready ones, with a picture
 bones ui add my_game bag           puts one into the game, with the Blood it needs, working at once
 bones ui look my_game/bag --all    five themes, desktop and phone, on one sheet in a second; no game needed
-bones ui check my_game/bag         every theme, six sizes, letters of 150 %, right to left
+bones ui check my_game/bag         every theme, six sizes, letters of 150 %, right to left, empty lists
 bones check my_game                a wrong word or value in a screen: its line and what exists
+bones screenshot my_game --play "wait 1s, press I, wait 1s, drag 272 231 to 488 231, wait 0.5s"
 ```
 ```text
 screen bag key=i pad=y                                  // a window opens with key and pad button
@@ -318,7 +319,7 @@ sample                                                  // for `ui look` only
 @derive(ui.Shown) pub struct Bag { coins: u32 = 0, items: Vec<BagItem> = [] }   // BagItem too; enums are words
 g.screens.show(mut g.k, "bag", g.bag)            // every frame, after the world is drawn
 if g.screens.did("use") is .Some(i) { .. }       // the row, told once
-if g.screens.moved("move") is .Some(m) { .. }    // dragged from m.0 to m.1
+if g.screens.moved("move") is .Some(m) { .. }    // dragged from m.0 to m.1; with keys and pad: Enter or A takes up the chosen one, and puts it down
 g.screens.open(mut g.k, "shop")                  // from your rules; also shut, is_open, num, text
 ```
 **Where**: `top-left top top-right left center right bottom-left bottom bottom-right`, or a `window`: it stops the round and frees the mouse.
