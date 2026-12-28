@@ -59,7 +59,8 @@ into a test, a replay or a measurement. Keep accessibility settings, tick rules 
 ```sh
 tools/bones new my_game --kind third                 # games/my_game: a small complete game with menus, sound, goals, tools
 tools/bones assets search "something to sit on"      # ready models, materials, decals, effects and sounds, before you make your own
-tools/bones check                                    # after every edit: file, line, reason, fix
+tools/bones go my_game                               # after every edit, in one call: check, your tests, playtest, one picture. Ten lines; what is wrong in full
+tools/bones check                                    # alone, in seconds: file, line, reason, fix
 tools/bones screenshot my_game --play "hold W 1s"    # then open the picture and judge it ([looking](looking.md))
 tools/bones playtest my_game                         # plays to your goals; reports bugs with picture and replay; without a graphics card add --draw=false
 tools/bones screenshot my_game --web                 # the browser build must look the same

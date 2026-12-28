@@ -49,16 +49,15 @@ Games are in `games/NAME`. The checkout's `AGENTS.md` says the same as this page
 ## The way
 Rules run in `step` or `tick` at 60 Hz, with seeded chance; `frame` draws. Rules with plain boxes first, then [judge the picture](references/looking.md), sound, menus.
 ```sh
-tools/bones check my_game  # after every edit: file, line, reason, fix; recipes too
+tools/bones go my_game  # after every edit: check, tests, playtest, one picture; ten lines
+tools/bones check my_game  # alone: file, line, reason, fix; recipes too
 tools/bones screenshot my_game --play "hold W 1s"  # open the picture, judge it
 tools/bones look at my_game  # open the sheet. Exit 1: findings. Again with --web
-tools/bones test my_game  # your tests of the rules
-tools/bones playtest my_game  # plays to your goals; a fault has its picture
 tools/bones screenshot my_game --web  # in a browser, as players have it
 ```
 **Before your first line of Blood** run `tools/bones guide blood`: one screen, what differs from Rust, Swift and TypeScript. `tools/blood`, never `blood`.
 
-**Done**: `check` is clean, your tests pass, the playtest reaches the goal, the browser picture shows the game without errors, and you mended the worst thing you saw, more than once.
+**Done**: `go` says PASS (check clean, tests pass, the playtest reaches the goal), the browser picture shows the game without errors, and you mended the worst thing you saw, more than once.
 
 **Say early what Bones cannot do**: [limits](references/limits.md). An engine fault becomes an issue your user agreed to, never a pull request.
 

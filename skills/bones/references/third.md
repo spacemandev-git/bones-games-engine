@@ -5,10 +5,11 @@ This one game has what nearly every small 3D game needs, each once and under its
 
 ```sh
 node skills/bones/game.mjs third lamp_green      # writes games/lamp_green from this page; any other name works
-tools/bones check lamp_green                      # after every edit: file, line, reason, fix
-tools/bones test lamp_green                       # the rules, without a window
+tools/bones go lamp_green                         # after every edit, in one call: check, tests, playtest, one picture. Ten lines; what is wrong in full
+tools/bones check lamp_green                      # alone, in seconds: file, line, reason, fix
+tools/bones test lamp_green                       # alone: the rules, without a window
 tools/bones screenshot lamp_green --play "hold W 1s"
-tools/bones playtest lamp_green                   # plays it to its goals
+tools/bones playtest lamp_green                   # alone: plays it to its goals
 ```
 
 `lamp_green.blood`

@@ -42,13 +42,13 @@ if g.k.actions.pressed("jump") { g.k.app.log("jump") }
 ## Making a game
 Your files are in `games/my_game`: rules in `tick` or `step` (60 times a second, no clocks, only seeded chance), pictures in `frame`. Keep it running at every step: rules with plain boxes first, then light and ground, then models, then sound.
 ```sh
-tools/bones check my_game                            # after every edit: file, line, reason, fix; reads your recipes too (land, models, sounds, scenes …)
+tools/bones go my_game                               # after every edit, in one call: check, your tests, playtest, one picture. Ten lines; what is wrong in full
+tools/bones check my_game                            # alone: file, line, reason, fix; reads your recipes too (land, models, sounds, scenes …)
 tools/bones screenshot my_game --play "hold W 1s"    # open the picture and judge it
 tools/bones look at my_game              # open the sheet. Exit 1 for findings. Repeat with --web
-tools/bones test my_game                             # your own tests, for the rules
-tools/bones playtest my_game                         # plays to your goals; faults come with a picture and a replay
+tools/bones playtest my_game                         # alone: plays to your goals; faults come with a picture and a replay
 tools/bones screenshot my_game --web                 # the same in a browser
-tools/bones playtest my_game --web                   # plays the browser build, too
+tools/bones go my_game --web                         # plays the browser build, too
 ```
 A checkout just made or updated needs `sh tools/fetch-native.sh`, `npm ci` and `tools/blood pkg fetch` once; models alone need only the last. Always `tools/blood`, never `blood`.
 
@@ -57,10 +57,9 @@ A checkout just made or updated needs `sh tools/fetch-native.sh`, `npm ci` and `
 For WebGPU in headless Chromium use `screenshot --web` or `launch` from `tools/browser.mjs`. A plain launch may give a smaller, simpler picture.
 
 ## Done, for what you make
-1. `tools/bones check my_game` is clean, and your own tests pass.
-2. `tools/bones playtest my_game` reaches the goal.
-3. `tools/bones screenshot my_game --web` shows the game, without errors.
-4. You opened the pictures and mended the worst thing you saw, more than once.
+1. `tools/bones go my_game` says PASS: check clean, your tests pass, the playtest reaches the goal.
+2. `tools/bones screenshot my_game --web` shows the game, without errors.
+3. You opened the pictures and mended the worst thing you saw, more than once.
 
 A model, picture or sound alone is done when its command finds no fault and you have looked at it from all sides, or said that you cannot hear it.
 **Not yours:** `tools/test.sh`, `tools/release.mjs`, a file in `changes/`, numbers in a README, a commit that nobody asked for.
