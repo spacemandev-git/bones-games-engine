@@ -26,8 +26,8 @@ export const PARTS = {
   serif: /\b(SERIF|Parchment)\b|(?<![.\w])draw\.(pictures|paint|paint_in)\s*\(|\bthemes\s*\(|\b(body|strong|display|font)\b\s*[:=]?\s*3\b|\bfont:(?!\s*(\d|(ui\.)?(SANS|BOLD|HEAVY)\b))/, heavy: /\b(HEAVY|Redline)\b|(?<![.\w])draw\.(pictures|paint|paint_in)\s*\(|\bthemes\s*\(|\b(body|strong|display|font)\b\s*[:=]?\s*2\b|\bfont:(?!\s*(\d|(ui\.)?(SANS|BOLD|SERIF)\b))/,
   // A game that uses the raw link itself, or a build whose caller asks for it below. Grafts cannot open it.
   link: /\blink_(recv|send)\s*\(/,
-  // Only the code of a game calls the marks.
-  signs: /\.(prompt_at|bar_over|number_at|marker|says_at)\s*\(/,
+  // Only the code of a game calls the marks, by `kit` or by `ui`.
+  signs: /\.((prompt|number|marker|says)_at|bar_over|(prompt|bar|number|marker|says)_on)\s*\(/,
   // A screen of `ui.Screens` that is written in, from `assets/NAME.ui` or a text of the code.
   ui_fields: /^\s*field\b/m,
   scenes: /\.air\b|(?<!\bscreens)\.show\s*\(|\bopen_(scene|view)\b|\bgfx\b|(?<!\bapp)\.frame\b/ }
