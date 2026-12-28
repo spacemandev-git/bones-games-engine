@@ -269,8 +269,10 @@ export const OPS = {
       // Played to its goals, where the game names any; the picture is of the end of the best run.
       let p = null, wrong = []; try { p = await OPS.playtest.run(ctx, { game: a.game, play: a.play, web: a.web }) } catch (e) { if (!e.refusal || !/cannot be playtested/.test(e.message)) return stop('playtest', e); lines.push('playtest: left out, ' + head(e.message).replace(/^.*cannot be playtested: /, '')) }
       if (p) { const t = p.text.split('\n'), tail = t.findIndex(l => l.startsWith('best run: ')); if (p.ok) lines.push(`playtest: ${t[1]}`, ...t.slice(tail + 1)); else { wrong.push('playtest'); lines.push(...t.map((l, i) => i ? l : `playtest: ${l}`)) } }
-      let s; try { s = await OPS.screenshot.run(ctx, { game: a.game, web: a.web, ...(p?.frames ? { script: p.replay, frame: p.frames } : {}) }) } catch (e) { return stop('picture', e) }
-      if (s.ok) lines.push(`picture: ${head(s.text)}${p?.frames ? ', the end of the best run' : ''}`); else { wrong.push('picture'); lines.push(...s.text.split('\n').map((l, i) => i ? l : `picture: ${l}`)) }
+      // A third of a second before the last frame of the best run: in that frame a round that was won is over, and for tools the next has begun.
+      const at = p?.frames > 40 ? p.frames - 20 : p?.frames
+      let s; try { s = await OPS.screenshot.run(ctx, { game: a.game, web: a.web, ...(at ? { script: p.replay, frame: at } : {}) }) } catch (e) { return stop('picture', e) }
+      if (s.ok) lines.push(`picture: ${head(s.text)}${at ? ', a moment before the end of the best run' : ''}`); else { wrong.push('picture'); lines.push(...s.text.split('\n').map((l, i) => i ? l : `picture: ${l}`)) }
       return { ok: !wrong.length, text: [wrong.length ? `FAIL ${a.game}: ${wrong.join(', ')}` : `PASS ${a.game}: check, tests, ${p ? 'playtest, ' : ''}picture`, ...lines].join('\n'), images: [...s.images.slice(-1), ...(p?.images ?? [])].slice(0, 6) }
     }
   },

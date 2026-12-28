@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { ROOT, Refusal, rel, summary } from './core.mjs'
 import { SMALL, circles, stem } from './search.mjs'
 import { topicFor } from './guide.mjs'
+import { core } from './parts.mjs'
 import { libs } from '../libs.mjs'
 
 /// The next place after a string or comment that begins at `i`, or `i` when none does.
@@ -153,12 +154,13 @@ function packed(parts, before = '', wide = 120) { const out = []; let l = ''; fo
 /// True when the first sentence of a comment says no more than the name and its owner do: "Creates a hero" on `Hero.new`.
 const EMPTY = new Set('a an the of to for in on at its it this that is are and or with from by as new make makes create creates return returns give gives get gets set sets one value'.split(' '))
 function echo(x) { const have = new Set(`${x.name} ${x.pkg}`.replace(/([a-z\d])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).map(stem)); const said = first(x.doc).toLowerCase().split(/[^a-z0-9]+/).filter(w => w && !EMPTY.has(w)); return said.every(w => have.has(stem(w))) }
-/// What the pages with a whole game show in use, by the last part of its name: such a call is only named in the answer about its type.
+/// What the page of a game kind shows in use, by the last part of its name: such a call is only named in the answer about its type.
+/// That page is the short one: a call that stands only in a part of the whole game comes with its signature, as nobody may have asked for that part.
 const PAGES = ['third', 'first', 'side'], HOLDER = { Kit: 'k', Level: 'level', Hero: 'hero|friend', Ui: 'ui', Being: 'b', Actions: 'actions', Agent: 'agent', Look: 'dusk|night' }
 let shown
 function onPage(x) {
   if (x.kind !== 'fn' || !ownerOf(x)) return false
-  shown ??= PAGES.map(k => textOf(join(ROOT, 'skills/bones/references', k + '.md'))).join('\n')
+  shown ??= PAGES.map(k => core(k)).join('\n')
   const o = last(ownerOf(x)), n = last(x.name); return new RegExp(`\\b(?:${o}${HOLDER[o] ? '|' + HOLDER[o] : ''})\\.${n}\\(`).test(shown)
 }
 /// One item in a list: 1 its name, 2 with its signature or fields, 3 with comments.
@@ -303,6 +305,8 @@ function short(x, query, lean = false) {
   if (!f && fields.length) for (const n of fields.slice(0, 5)) near.add(name + '.' + n)
   const e = f && x.kind === 'struct' ? { code: readField(f) } : sample(x, f)
   const out = ['# ' + name + (f ? '.' + f.name : ''), sig, what.replace(/^[a-z]/, c => c.toUpperCase()) + (/[?!…]$/.test(what) ? '' : '.'), (e.entry ? 'Program entry point. Check: ' : 'Example: ') + e.code]
+  // Asked for with others, a call whose example only repeats the names of its signature is told without it: `l.find(name)` says nothing new.
+  if (lean && !e.entry && x.kind === 'fn' && !f && /^[a-z]\w*\.\w+\((?:[a-z_]\w*(?:, [a-z_]\w*)*)?\)$/.test(e.code) && !/\b(true|false)\b/.test(e.code)) out.pop()
   if (!near.size) near.add(x.pkg)
   // Asked for with others, a name is told alone: what stands near it is one more question away.
   if (!lean) out.push('Near: ' + [...near].slice(0, 7).join(', '))
