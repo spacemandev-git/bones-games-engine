@@ -26,7 +26,12 @@ static void bare_hands(void) {
 #endif
 }
 // The system may stop the game right after this: when no picture came since it was told, it gets its frame now.
-static bool SDLCALL leaving(void *u, SDL_Event *e) { if (e->type == SDL_EVENT_DID_ENTER_BACKGROUND) frame(u); if (e->type == SDL_EVENT_KEYBOARD_ADDED) bare_hands(); return true; }
+static bool SDLCALL leaving(void *u, SDL_Event *e) { if (e->type == SDL_EVENT_DID_ENTER_BACKGROUND) frame(u); if (e->type == SDL_EVENT_KEYBOARD_ADDED) bare_hands();
+#ifdef BONES_CABLE
+  void bones_link_again(void); static int away; // link.c. The front is told at the first start, too, when somebody may be connected already
+  if (e->type == SDL_EVENT_DID_ENTER_BACKGROUND) away = 1; if (e->type == SDL_EVENT_DID_ENTER_FOREGROUND && away) { away = 0; bones_link_again(); }
+#endif
+  return true; }
 
 // The screen calls for each picture, and `main` ends at once: a loop of ours would keep UIKit from its own work, such as the keyboard, and from everything that waits until the app is idle.
 int main(int argc, char **argv) {

@@ -1,6 +1,7 @@
 // Fingers on the glass of an iPhone, and pictures of its screen: Apple gives both only to a test of the user interface. tools/agent/iphone.mjs builds this once, runs it for each
 // `bones phone play` and `picture`, and hands over what to do. It is an app of its own beside the game, for trying only, and no part of what goes to a store.
 #import <XCTest/XCTest.h>
+#include <notify.h>
 // XCTest's own way to play several fingers at once, each at its time. Its public calls know one finger and wait after each step.
 @interface XCPointerEventPath : NSObject
 - (instancetype)initForTouchAtPoint:(CGPoint)p offset:(double)s;
@@ -18,16 +19,23 @@
 @property (readonly) NSInteger interfaceOrientation;
 @end
 
+// Whether the screen is lit and the lock screen gone. A phone that sleeps wakes when the game comes to the front, and past a lock screen without a passcode it goes by itself, but that takes a second or two in which the game
+// already counts as in front: a picture would show what the lock screen shows.
+static uint64_t now(const char *what) { int t = 0; uint64_t v = 0; if (notify_register_check(what, &t) == NOTIFY_STATUS_OK) { notify_get_state(t, &v); notify_cancel(t); } return v; }
+static BOOL seen(void) { return TARGET_OS_SIMULATOR || (!now("com.apple.springboard.lockstate") && now("com.apple.iokit.hid.displayStatus")); }
+
 @interface Touch : XCTestCase @end
 @implementation Touch
 // BONES_APP is the id of the game; BONES_STEPS a list of { wait: ms }, { fingers: [[[ms, x, y] …, [ms]] …] } in pixels, the last entry lifting it, { text }, { away: ms }, { turn } and { shot: name }.
 - (void)testSteps {
   NSDictionary *env = NSProcessInfo.processInfo.environment; self.continueAfterFailure = NO; double scale = UIScreen.mainScreen.scale;
   NSArray *steps = [NSJSONSerialization JSONObjectWithData:[env[@"BONES_STEPS"] dataUsingEncoding:NSUTF8StringEncoding] options:0 error:NULL]; XCTAssertNotNil(steps);
-  XCUIApplication *app = [[XCUIApplication alloc] initWithBundleIdentifier:env[@"BONES_APP"]]; if (app.state != XCUIApplicationStateRunningForeground) [app activate];
+  XCUIApplication *app = [[XCUIApplication alloc] initWithBundleIdentifier:env[@"BONES_APP"]]; if (app.state != XCUIApplicationStateRunningForeground || !seen()) {
+    [app activate]; for (int i = 0; i < 100 && !seen(); i++) [NSThread sleepForTimeInterval:0.1];
+    [NSThread sleepForTimeInterval:1]; } // the game slides in
   for (NSDictionary *s in steps) {
     // Nobody's home screen and no other app is touched or filmed.
-    XCTAssertTrue([app waitForState:XCUIApplicationStateRunningForeground timeout:20], @"the game is not in front");
+    XCTAssertTrue([app waitForState:XCUIApplicationStateRunningForeground timeout:20], @"the game is not in front"); XCTAssertTrue(seen(), @"the lock screen is in front of the game");
     if (s[@"wait"]) [NSThread sleepForTimeInterval:[s[@"wait"] doubleValue] / 1000];
     else if (s[@"fingers"]) {
       // It takes points as the phone stands upright, whichever way it is told that the picture lies.

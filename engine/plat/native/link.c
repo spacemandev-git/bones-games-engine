@@ -31,12 +31,19 @@ static void start(void) {
 #endif
   if (!t || strlen(t) < 16 || strlen(t) >= sizeof tok || strlen(p) >= sizeof a.sun_path) { fprintf(stderr, "[bones] link off: BONES_LINK needs a path under %zu bytes and BONES_LINK_TOKEN 16 to 127 characters\n", sizeof a.sun_path); return; }
   strcpy(tok, t); strcpy(a.sun_path, p); signal(SIGPIPE, SIG_IGN); int s = socket(at->sa_family, SOCK_STREAM, 0); if (s < 0) return;
+#ifdef BONES_CABLE
+  setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &(int){ 1 }, sizeof(int)); // it may listen again at the same place
+#endif
 #if defined(__ANDROID__)
   if (*p == '@') { len = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + strlen(p)); *a.sun_path = 0; } // a name without a file: a computer reaches it through adb forward, and no file of an app
 #endif
   mode_t m = umask(0177); int r = bind(s, at, len); umask(m);
   if (r || listen(s, 8)) { fprintf(stderr, "[bones] link off: %s: %s\n", p, strerror(errno)); close(s); return; }
   fcntl(s, F_SETFD, FD_CLOEXEC); lfd = s; }
+#ifdef BONES_CABLE
+// iOS takes the socket from a game that lay behind others while the phone slept, and does not say so: whenever the game comes back it listens anew.
+void bones_link_again(void) { if (lfd < 0) return; hang_up(); if (lfd >= 0) close(lfd); lfd = -2; }
+#endif
 // Compares every byte, so timing says nothing about the token.
 static int same(const char *a, size_t n) { size_t k = strlen(tok); unsigned d = (unsigned)(n ^ k); for (size_t i = 0; i < k; i++) d |= (unsigned char)tok[i] ^ (unsigned char)(i < n ? a[i] : 0); return d == 0; }
 static int64_t now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000 + t.tv_nsec / 1000000; }

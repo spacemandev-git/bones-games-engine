@@ -92,7 +92,8 @@ tools/bones phone picture my_game --system ios                   # once it runs 
 tools/bones state my_game                                        # and look, play, set, call, time, log
 tools/bones phone stop my_game --system ios
 ```
-- **Unlocked it must be.** A locked phone starts no app. While a game runs the screen stays on; between two starts it locks itself (Settings, Display & Brightness, Auto-Lock).
+- **Asleep or locked.** A phone without a passcode may sleep between two tests: `start`, `play` and `picture` wake it and go past its lock screen, with nobody near. With a passcode iOS starts no app until somebody has unlocked it, and the command says so; between two starts it locks itself again.
+  While a game is in front the screen stays on, as with every game of Bones. Nothing is touched or filmed while the lock screen is up. Taking the passcode off is only for a phone that holds nothing private: whoever picks it up is in. After that change the phone asked once more whether to **Trust** this computer; Developer Mode and the trust in the developer stayed.
 - **`phone play`** touches the glass, in pixels of the screen as it lies: `tap`, `swipe`, `finger 1` to `10`, `type`, `Enter` for the Return of the keyboard, `away 3s`, `turn left`. Each call takes some ten seconds more than its steps, for iOS starts the test anew. Nothing is touched or filmed while another app is in front.
   Words with keys or a gamepad go through the link, and a game without one refuses them.
 - **`bones play`** goes through the link: keys, a look, a tap in the game's own numbers, two seconds for all. A picture from `bones look` is the game's own, without notch and keyboard.

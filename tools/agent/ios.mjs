@@ -287,6 +287,7 @@ export const does = {
   play: async (ctx, a, o) => {
     const x = await xcode(), real_ = await real(ctx, x, a, o.device), todo = iphone.glass(o.play) || real_ && !hasAgent(a.game) ? iphone.touches(o.play) : real_ ? fingers(o.play) : null, glass = !!todo; if (!running(ctx, a.game) && !(real_ && glass && await iphone.pid(ctx, x, real_, a.game))) await does.start(ctx, a, o) // with fingers it may have been started from its icon
     const r = running(ctx, a.game), sim = real_ ? null : await device(ctx, x, r.phone, false); if (glass) return filmed(ctx, x, a, real_ ?? sim, o.out, todo)
+    if (real_) { await iphone.open(ctx, x, real_); await iphone.wake(ctx, x, real_, a.id) } // asleep a game draws nothing and answers nobody
     const { OPS } = await import('./ops.mjs'), p = await OPS.play.run(ctx, { game: r.id, input: o.play }), s = real_ ? await filmed(ctx, x, a, real_, o.out) : await shot(ctx, x, a, sim, o.out)
     return { ok: p.ok !== false && s.ok, text: `${p.text}\n${s.text}`, images: s.images }
   },

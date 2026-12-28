@@ -40,5 +40,9 @@ test('usbmuxd is asked in its own form, and only a phone on the cable has a numb
 })
 test('a game listens for the cable only when it is built to be tried, and never beyond the phone', () => {
   const link = readFileSync(join(ROOT, 'engine/plat/native/link.c'), 'utf8'), at = link.slice(link.indexOf('#ifdef BONES_CABLE'), link.indexOf('#endif', link.indexOf('#ifdef BONES_CABLE'))); assert.match(at, /INADDR_LOOPBACK/); assert.equal(link.split('cable:').length, 2); assert.ok(at.includes('cable:'))
+  for (const [i] of link.matchAll(/SO_REUSEADDR|void bones_link_again/g)) assert.ok(link.lastIndexOf('#ifdef BONES_CABLE', link.indexOf(i)) > link.lastIndexOf('#endif', link.indexOf(i)), i)
   const ios = readFileSync(join(ROOT, 'tools/agent/ios.mjs'), 'utf8'); assert.equal(ios.split('BONES_CABLE=1').length, 2); assert.ok(!ios.slice(ios.indexOf('async function store(')).includes('BONES_CABLE'))
+})
+test('the glass is touched and filmed only when the lock screen is gone and the screen lit', () => {
+  const m = readFileSync(join(ROOT, 'tools/ios/touch.m'), 'utf8'), loop = m.slice(m.indexOf('for (NSDictionary *s in steps)')); assert.ok(loop.indexOf('XCTAssertTrue(seen()') > 0 && loop.indexOf('XCTAssertTrue(seen()') < loop.indexOf('s[@"wait"]')); assert.match(m, /lockstate/); assert.match(m, /displayStatus/)
 })

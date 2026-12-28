@@ -37,8 +37,10 @@ export function pick(all, name) {
 export const lacking = d => !d.paired ? onPhone('not paired') : !d.developer ? onPhone('Developer Mode is disabled') : null
 export const fit = d => { const todo = lacking(d); if (todo) throw new Refusal(`${d.name} (${d.model}) is not ready for apps to try`, todo); return d }
 
-/// Refuses while the phone is locked: iOS then starts no app, and a build before that would be waited for in vain.
-export async function open(ctx, x, d) { if ((await devicectl(x, ['device', 'info', 'lockState', '--device', d.udid], { signal: ctx.signal, may: true }))?.passcodeRequired) throw new Refusal(`${d.name} is locked`, `${onPhone('is locked')}. Between two starts it locks itself after a while: Settings, Display & Brightness, Auto-Lock sets when`) }
+/// Refuses while the phone is locked with a passcode: iOS then starts no app, and a build before that would be waited for in vain. Asleep without a passcode it may be: a start wakes it.
+export async function open(ctx, x, d) { if ((await devicectl(x, ['device', 'info', 'lockState', '--device', d.udid], { signal: ctx.signal, may: true }))?.passcodeRequired) throw new Refusal(`${d.name} is locked`, `${onPhone('is locked')}. Between two starts it locks itself again. A phone for trying only may do without a passcode: then it may sleep, and a start wakes it`) }
+/// Brings a game that runs to the front as it is. This wakes a phone that sleeps, and takes it past a lock screen without a passcode.
+export const wake = (ctx, x, d, id) => devicectl(x, ['device', 'process', 'launch', '--device', d.udid, id], { signal: ctx.signal })
 export const install = (ctx, x, d, app) => devicectl(x, ['device', 'install', 'app', '--device', d.udid, app], { signal: ctx.signal })
 /// The number of the running game on the phone, or undefined.
 export async function pid(ctx, x, d, app) { const l = await devicectl(x, ['device', 'info', 'processes', '--device', d.udid], { signal: ctx.signal }); return l?.runningProcesses?.find(p => p.executable?.includes(`/${app}.app/${app}`))?.processIdentifier }
