@@ -221,7 +221,10 @@ export const OPS = {
     if (a.game) { game(a.game); blood.native() }
     const text = await blood.check(ctx, a.game); if (!a.game) return { text }
     // A word that a sound or an effect does without is worth a line; anything else is a mistake that the game would hide behind flat land or a grey box.
-    const { count, wrong, lost } = await misread(ctx, a.game), idle = wrong.filter(l => /^\S+ \w+ words: /.test(l)), bad = [...wrong.filter(l => !idle.includes(l)), ...lost]
+    // Checked alone because another game does not load: the program that reads recipes is built like any game, so it cannot be built now either.
+    // One that was built before reads them; else that is said, and the check has done what it can.
+    let read; try { read = await misread(ctx, a.game) } catch (e) { if (!e.refusal || !e.strangers?.length || !/, alone: /.test(text)) throw e; return { text: `${text}\nnote: its recipes (land, models, sounds, scenes …) were not read: the program that reads them is not built yet, and cannot be while ${e.strangers.join(' and ')} ${e.strangers.length > 1 ? 'do' : 'does'} not load` } }
+    const { count, wrong, lost } = read, idle = wrong.filter(l => /^\S+ \w+ words: /.test(l)), bad = [...wrong.filter(l => !idle.includes(l)), ...lost]
     const what = [[bad.length - lost.length, 'mistake', 'in its recipes'], [lost.length, 'name', `that point${lost.length > 1 ? '' : 's'} to nothing`]].filter(x => x[0]).map(([n, one, where]) => `${n} ${one}${n > 1 ? 's' : ''} ${where}`).join(' and ')
     if (bad.length) throw new Refusal(`${text}, but there ${bad.length === 1 ? 'is' : 'are'} ${what}\n${bad.slice(0, 16).join('\n')}${bad.length > 16 ? `\n… ${bad.length - 16} more` : ''}${idle.length ? '\n' + idle.join('\n') : ''}`)
     return { text: `${text}${count ? `, and ${count === 1 ? 'its recipe reads' : `its ${count} recipes read`} well` : ''}${idle.length ? '\nnote: ' + idle.join('\nnote: ') : ''}` }

@@ -81,7 +81,7 @@ export async function serve(input, output, short = process.env.BONES_MCP === 'fe
     const stop = new AbortController(), token = p._meta?.progressToken; let step = 0; running.set(id, stop)
     const progress = t => { if (token !== undefined) send({ method: 'notifications/progress', params: { progressToken: token, progress: ++step, message: t } }) }
     try {
-      const r = await OPS[name].run({ session, signal: stop.signal, progress }, checked(name, given)); if (stop.signal.aborted) return
+      const r = await OPS[name].run({ session, signal: stop.signal, progress, say: progress }, checked(name, given)); if (stop.signal.aborted) return
       send({ id, result: { content: [{ type: 'text', text: r.text }, ...(r.images || []).map(f => ({ type: 'image', data: pictureFor(f).toString('base64'), mimeType: 'image/png' }))], isError: r.ok === false } })
     } catch (e) {
       if (stop.signal.aborted) return; if (!e.refusal) console.error(e)
