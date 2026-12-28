@@ -66,7 +66,7 @@ static void begins(void) {
   play(id, 90, 1); CHECK(facts(id) == 4 && fact[3] == 2 && number() == 49); end(id); }
 static void jumps(void) {
   uint32_t id = open_("a.mp4", 0); bones_gpu_video_do(id, PLAY, 0, 0, 0); settle(id); play(id, 12, 1); bones_gpu_video_do(id, SEEK, 1.5f, 0, 0); facts(id); CHECK(fact[3] == 1.5f); settle(id); CHECK(bones_gpu_video_show(id, 5, -1) == 1 && number() == 37); play(id, 1, 1); CHECK(fabs(out[0] * 100 - 1.5) < .002);
-  play(id, 9, 1); CHECK(fact[3] > 1.55 && fact[3] < 1.67); bones_gpu_video_do(id, SEEK, .1f, 0, 0); settle(id); bones_gpu_video_show(id, 5, -1); CHECK(number() == 2); bones_gpu_video_do(id, SEEK, 99, 0, 0); settle(id); play(id, 10, 1); CHECK(facts(id) == 4 && number() == 49);
+  for (int i = 0; i < 9; i++) { double was = fact[3]; play(id, 1, 1); CHECK(fact[3] >= was); } CHECK(fact[3] > 1.55 && fact[3] < 1.67); bones_gpu_video_do(id, SEEK, .1f, 0, 0); settle(id); bones_gpu_video_show(id, 5, -1); CHECK(number() == 2); bones_gpu_video_do(id, SEEK, 99, 0, 0); settle(id); play(id, 10, 1); CHECK(facts(id) == 4 && number() == 49);
   bones_gpu_video_do(id, SEEK, 0, 0, 0); bones_gpu_video_do(id, PLAY, 0, 0, 0); settle(id); play(id, 12, 1); CHECK(facts(id) == 3 && fact[3] < .25); end(id); }
 static void loops(void) {
   uint32_t id = open_("a.mp4", 1); bones_gpu_video_do(id, PLAY, 0, 0, 0); settle(id); worst = 0; float last = -1; int back = 0;

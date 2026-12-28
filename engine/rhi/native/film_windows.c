@@ -15,10 +15,12 @@
 #include "film_due.h"
 
 // Looked for when the first film opens and never linked: an N edition has none of them, and a game that names them would not even start there.
-static HRESULT(WINAPI *start)(ULONG, DWORD), (WINAPI *finish)(void), (WINAPI *media_type)(IMFMediaType **), (WINAPI *reader)(LPCWSTR, IMFAttributes *, IMFSourceReader **);
+static HRESULT works = E_NOTIMPL, (WINAPI *media_type)(IMFMediaType **), (WINAPI *reader)(LPCWSTR, IMFAttributes *, IMFSourceReader **);
 static BOOL CALLBACK load(PINIT_ONCE o, PVOID p, PVOID *q) {
   HMODULE a = LoadLibraryExW(L"mfplat.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32), b = LoadLibraryExW(L"mfreadwrite.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32); if (!a || !b) return TRUE;
-  media_type = (void *)GetProcAddress(a, "MFCreateMediaType"); finish = (void *)GetProcAddress(a, "MFShutdown"); reader = (void *)GetProcAddress(b, "MFCreateSourceReaderFromURL"); start = (void *)GetProcAddress(a, "MFStartup"); return TRUE; }
+  media_type = (void *)GetProcAddress(a, "MFCreateMediaType"); reader = (void *)GetProcAddress(b, "MFCreateSourceReaderFromURL"); HRESULT(WINAPI *start)(ULONG, DWORD) = (void *)GetProcAddress(a, "MFStartup");
+  // Once for the whole game: started and shut down for each film it left some handles behind every few films.
+  works = start && media_type && reader ? start(MF_VERSION, MFSTARTUP_LITE) : E_NOTIMPL; return TRUE; }
 enum { PICTURES = MF_SOURCE_READER_FIRST_VIDEO_STREAM, SOUNDS = MF_SOURCE_READER_FIRST_AUDIO_STREAM };
 typedef struct { Film *f; IMFSourceReader *r; int form, w, h, left, top, tall, colours, full; int rate, channels, floats; float *room; size_t cap; double late[2]; } Mf;
 
@@ -45,12 +47,12 @@ static void measure(Mf *m, const WCHAR *path, int sound) {
   HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL); if (h == INVALID_HANDLE_VALUE) return; const double due = film_due(&(FilmFile){ fetch, h }, sound); CloseHandle(h); if (isnan(due)) return;
   Mf q = { 0 }; const int stream = sound ? SOUNDS : PICTURES; IMFSample *s = NULL; double at; if (FAILED(reader(path, NULL, &q.r))) return; IMFSourceReader_SetStreamSelection(q.r, (DWORD)MF_SOURCE_READER_ALL_STREAMS, FALSE);
   if (SUCCEEDED(IMFSourceReader_SetStreamSelection(q.r, (DWORD)stream, TRUE)) && next(&q, stream, &s, &at) == FILM_MORE) { IMFSample_Release(s); const double late = at - due; if (late > -5 && late < 5) m->late[sound] = late; } IMFSourceReader_Release(q.r); }
-static void film_close(void *d) { Mf *m = d; if (m->r) IMFSourceReader_Release(m->r); free(m->room); free(m); finish(); CoUninitialize(); }
+static void film_close(void *d) { Mf *m = d; if (m->r) IMFSourceReader_Release(m->r); free(m->room); free(m); CoUninitialize(); }
 static void *film_open(Film *f, const char *file, int mute, FilmFacts *o) {
-  static INIT_ONCE once = INIT_ONCE_STATIC_INIT; InitOnceExecuteOnce(&once, load, NULL, NULL); if (!start || !reader) { film_why(f, "this Windows has no Media Foundation: an N edition plays films once its owner has added the Media Feature Pack"); return NULL; }
+  static INIT_ONCE once = INIT_ONCE_STATIC_INIT; InitOnceExecuteOnce(&once, load, NULL, NULL); if (works == E_NOTIMPL) { film_why(f, "this Windows has no Media Foundation: an N edition plays films once its owner has added the Media Feature Pack"); return NULL; }
   WCHAR name[2048], path[4096]; if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, file, -1, name, 2048)) MultiByteToWideChar(CP_ACP, 0, file, -1, name, 2048); if (!GetFullPathNameW(name, 4096, path, NULL) || GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) { film_why(f, "it is not there"); return NULL; }
-  CoInitializeEx(NULL, COINIT_MULTITHREADED); HRESULT h = start(MF_VERSION, MFSTARTUP_LITE); if (FAILED(h)) { CoUninitialize(); film_why(f, "Media Foundation does not start (0x%08lx)", h); return NULL; }
-  Mf *m = calloc(1, sizeof *m); if (!m) { finish(); CoUninitialize(); return NULL; } m->f = f;
+  CoInitializeEx(NULL, COINIT_MULTITHREADED); HRESULT h = works; if (FAILED(h)) { CoUninitialize(); film_why(f, "Media Foundation does not start (0x%08lx)", h); return NULL; }
+  Mf *m = calloc(1, sizeof *m); if (!m) { CoUninitialize(); return NULL; } m->f = f;
   if (FAILED(h = reader(path, NULL, &m->r))) { m->r = NULL; film_why(f, h == MF_E_UNSUPPORTED_BYTESTREAM_TYPE || h == MF_E_INVALID_FILE_FORMAT ? "Windows does not know this kind of file, or it is damaged" : "Windows cannot open it (0x%08lx)", h); film_close(m); return NULL; }
   IMFSourceReader_SetStreamSelection(m->r, (DWORD)MF_SOURCE_READER_ALL_STREAMS, FALSE); IMFMediaType *t = NULL;
   if (FAILED(IMFSourceReader_GetNativeMediaType(m->r, (DWORD)PICTURES, 0, &t))) { film_why(f, "there is no film in it"); film_close(m); return NULL; }

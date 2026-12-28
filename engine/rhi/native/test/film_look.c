@@ -24,7 +24,7 @@ void film_why(Film *f, const char *form, ...) { (void)f; va_list a; va_start(a, 
 int film_left(Film *f) { (void)f; return 0; }
 void film_picture(Film *f, const FilmPicture *p) {
   (void)f; int bar = -1; const int deep = p->form == FILM_P010 || p->form == FILM_I420_10;
-  if (p->w == 640 && p->h == 360 && p->form <= FILM_I420_10) { bar = 0; for (int i = 0; i < 14; i++) { const unsigned char *q = (const unsigned char *)p->plane[0] + p->pitch[0] * 50 + ((40 + i * 40 + 17) << deep) + deep; bar = bar * 2 + (*q > 128); } }
+  if (p->w >= 640 && p->h >= 80 && p->form <= FILM_I420_10) { bar = 0; for (int i = 0; i < 14; i++) { if (((const unsigned char *)p->plane[0])[p->pitch[0] * 50 + ((40 + i * 40 + 38) << deep) + deep] > 90) { bar = -1; break; } const unsigned char *q = (const unsigned char *)p->plane[0] + p->pitch[0] * 50 + ((40 + i * 40 + 17) << deep) + deep; bar = bar * 2 + (*q > 128); } }
   if (p->at < last) wrong++; if (bar >= 0 && fabs(bar / 60.0 - p->at) > .02) wrong++;
   if (full || pictures < 6) printf("picture %d at %.4f %dx%d form %d colours %d full %d pitch %d%s bar %.4f\n", pictures, p->at, p->w, p->h, p->form, p->colours, p->full, p->pitch[0], p->clear ? " see-through" : "", bar / 60.0); last = p->at; pictures++; }
 void film_sound(Film *f, double at, const float *s, int n, int rate, int channels) {
