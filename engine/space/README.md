@@ -1,0 +1,43 @@
+# space
+
+Planets, moons, rings, asteroids, nebulae and stars for games among them, from a few words. Nothing is downloaded: every world is computed on the graphics card from its seed, and the same words are the same world on every machine.
+
+In a scene, or by `k.space("…")` with the same lines:
+
+```
+entity heavens
+  sun azimuth=118 height=14                    # from wherever it stands, also from below: nothing has a horizon here
+  stars milky_way                              # different in size and colour; many=2 for more
+  nebula #a8506a #5a98b8 dense=0.5             # thin gas, gas near young stars; dark dust drifts in front
+entity home at=0,0,-900
+  planet earthlike seed=4 radius=300 clouds=0.5 air #6fa8ff night_lights
+  asteroids belt n=400                         # round the planet; `asteroids field` is a cloud to fly through
+entity luna at=0,0,-900
+  moon craters radius=60 orbit=700             # goes round the place of its entity
+entity giant at=4000,300,-9000
+  planet gas bands=9 storm radius=2400 tilt=20
+  rings inner=1.35 outer=2.3                   # in radii of the planet
+```
+
+Kinds: `earthlike ocean desert rock ice lava gas toxic`, and ready ones by name: `earth mars mercury venus jupiter saturn uranus neptune moon`. A word that is on or off stands alone (`storm`, `craters`, `cracks`, `night_lights`), a colour behind a word belongs to it (`air #6fa8ff`), a number needs `=`. What is left out is as the kind has it. `tools/bones api --find planet` lists all fields; a wrong word is refused with the right one.
+
+```blood
+/// The planet goes where the game wants it, and the ship is told what it hits.
+fn fly(mut k: kit.Kit, ship: math.Vec3) -> bool {
+    let c = k.cosmos[0]
+    c.space.move_to(0, math.Vec3.new(0.0, 0.0, -900.0))
+    if c.space.planet(0) is .Some(p) { if p.at.distance(ship) < p.radius { return true } }
+    for b in c.belts { for i in 0..b.n { let s = b.stone(i, k.sky_time + k.app.time); if s.at.distance(ship) < s.radius { return true } } }
+    false
+}
+```
+
+`change` gives a world other words while the game runs: its new face is made aside and comes when it is ready. `k.leave_space()` goes back to the ground.
+
+**Without `kit`**: `let s = space.Space.new(frame)`, `s.add(space.Planet { kind: .Gas, radius: 300.0, storm: 1.0 })`, `s.set_sky(space.Backdrop { nebula: 0.5 })`; every picture `s.update(mut frame, mut c, time, eye, fov, lines)` before the passes and `s.draw(mut c)` at the end of the opaque pass, with `gfx.Environment { open: true, .. }`. Asteroids are `space.Belt` and `space.Stones` in a `gfx.Batch`.
+
+**How it is made.** Land, craters, bands and clouds go once into two cubes per world, a face a picture, in the size it has on the screen: finer when one comes near. Air, sea, shine, shadows of clouds, rings and moons, and the last detail close up are worked out for every pixel. The nebula is marched once into a cube, a piece per picture, and lights ships and rocks. Until something is ready a coarser one is shown.
+
+**Limits.** One cannot land: coming near ends where a world fills the screen; for the way down to a doorway there is [globe](../globe/README.md). Nothing stops a ship by itself. There is one sun. Worlds shade each other, the four nearest of each; ships and asteroids throw no shadow on them.
+
+Try it: [`games/show_space`](../../games/show_space/show_space.blood).

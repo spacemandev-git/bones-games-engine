@@ -56,13 +56,16 @@ export const PARTS = {
   link: /\blink_(recv|send)\s*\(/,
   // `Kit.hit` is not asked for by its name, for there are others: nobody calls it without a `kit.Hit`.
   hits: /\bkit\.Hit\b|\.(hits|landing)\s*\(/,
+  // Worlds and nebulae: a block of a scene, at the start of its line, with words behind it or nothing; in the code a text that begins with one and a field, for `"rings"` alone is any
+  // word; the look of open space; or the calls.
+  space: /(^[ \t]*|"[ \t]+)(planet|moon|rings|asteroids|nebula|stars)(?=[ \t]+([\w-]+(=|[ \t]|["\r\n]|$)|[#"$])|[ \t]*["\r\n]|[ \t]*$)|"(planet|moon|rings|asteroids|nebula|stars)(?=[ \t]+([\w-]+=|#))|\blook=space\b|\blook:\s*"space"|\.space\s*\(\s*"|\bspace\.(Space|Planet|Belt|Rings|Backdrop)\b|\.cosmos\b|\bword:\s*"(planet|moon|rings|asteroids|nebula|stars)"/m,
   scenes: /\.air\b|\.show\s*\(|\bopen_(scene|view)\b|\bgfx\b|(?<!\bapp)\.frame\b/ }
 /** These come as files when they are drawn all the same, so what is added later brings none of them. */
 const LETTERS = ['serif', 'heavy']
 /** What only the code of the game itself can ask for: no scene and no other file that players bring leads there. */
 const OWN = ['takes', 'link', 'hits', 'streams']
-/** What a mod does without unless the game itself has it: 70 kB for sentences that plain words (`big puff of dust`) or a file of the mod can replace. */
-const DEAR = ['senses']
+/** What a mod does without unless the game itself has it: 70 kB for sentences that plain words (`big puff of dust`) or a file of the mod can replace, and the worlds of a game in space. */
+const DEAR = ['senses', 'space']
 /** What picture readers an asset needs by what is in it, for names lie: a `.png` may be a JPEG, and most models hold no picture at all. */
 const PICTURES = ['png', 'jpeg', 'webp'], heads = [[/^\x89PNG/, 'png'], [/^\xff\xd8/, 'jpeg'], [/^(RIFF....WEBP|GIF|BM|qoif|P[36]\s)/s, 'webp']]
 const inside = [[/image\/png|\x89PNG/, 'png'], [/image\/jpe?g|\xff\xd8\xff/, 'jpeg'], [/image\/(webp|gif|bmp)|RIFF....WEBP/s, 'webp']]

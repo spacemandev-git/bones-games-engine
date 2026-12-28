@@ -436,6 +436,28 @@ bones world many my_game                                  your own maker, once i
 bones world many "river village" --seed 7 --at 12,0,-3    one in large, looking at the spot a finding names
 ```
 
+## space
+packages: space
+about: planets, moons, rings, asteroids, nebulae and stars, from a few words
+A few lines in a scene are enough; a game made with `--kind third` needs `sky: false` in its `kit.KitDesc` and no ground:
+```
+entity heavens
+  sun azimuth=118 height=14
+  stars milky_way
+  nebula #a8506a #5a98b8 dense=0.5
+entity home at=0,0,-900
+  planet earthlike seed=4 radius=300 clouds=0.5 air #6fa8ff night_lights
+  asteroids belt n=400
+entity giant at=4000,300,-9000
+  planet gas bands=9 storm radius=2400
+  rings
+```
+1. Put this in, then `bones screenshot NAME`. Save the scene while the game runs and it follows.
+2. Try seeds first: each is another world, and one of five is usually the one. Then the kind (`earthlike ocean desert rock ice lava gas toxic`, or `mars`, `saturn` …), then single numbers.
+3. The sun makes the picture: `azimuth` to the side of the planet gives a line between day and night, behind it a glowing rim.
+4. Something small in front gives the size: a ship, a moon, a belt.
+`games/show_space` is a whole game of it with a ship to copy; the recipes `homeworld`, `ringed`, `rocks` and `nebula` do the same from code and tell what a ship hits.
+
 ## dungeon
 packages: dungeon
 about: crypts, sewers, mines, bunkers and space stations in 3D, with locks, keys, foes and lamps; new ones from every seed

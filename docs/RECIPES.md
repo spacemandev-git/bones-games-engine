@@ -10,6 +10,8 @@ counts ticks for you. For `needs { std.tasks.Tasks }`, `main` provides `std.task
 
 **Land, sky and weather:** [a world of blocks to dig and blow up](#a-world-of-blocks-to-dig-and-blow-up), [mountains made from a sentence](#mountains-made-from-a-sentence), [a forest with a clearing](#a-forest-with-a-clearing), [a land and its plants from one sentence](#a-land-and-its-plants-from-one-sentence), [a village I can walk through](#a-village-i-can-walk-through), [day and night](#day-and-night), [rain that wets the ground](#rain-that-wets-the-ground).
 
+**Space:** [a planet with air, clouds, lit towns and a moon](#a-planet-with-air-clouds-lit-towns-and-a-moon), [a gas giant with rings](#a-gas-giant-with-rings), [flying through an asteroid belt](#flying-through-an-asteroid-belt), [a nebula and a sky full of stars](#a-nebula-and-a-sky-full-of-stars).
+
 **Moving about:** [a character that walks on hills](#a-character-that-walks-on-hills), [a player that jumps and cannot walk through walls](#a-player-that-jumps-and-cannot-walk-through-walls), [a camera that follows me](#a-camera-that-follows-me), [a gamepad that shakes, turns the camera and shows its own signs](#a-gamepad-that-shakes-turns-the-camera-and-shows-its-own-signs), [a car that drives](#a-car-that-drives), [a boat on the sea](#a-boat-on-the-sea).
 
 **Others:** [a guard that notices me](#a-guard-that-notices-me), [enemies that find their way round walls](#enemies-that-find-their-way-round-walls), [somebody to talk to](#somebody-to-talk-to), [two players over the net](#two-players-over-the-net), [a world on a server that a thousand players share](#a-world-on-a-server-that-a-thousand-players-share), [a figure from an FBX file that moves and holds things](#a-figure-from-an-fbx-file-that-moves-and-holds-things), [two to four players at one screen](#two-to-four-players-at-one-screen).
@@ -409,6 +411,89 @@ pub fn Rain.tick(mut r: Rain, mut fx: vfx.Vfx, eye: math.Vec3, on: bool, mut env
 }
 ```
 Change 900 and 3600, the ticks until soaked and until dry; the preset "snow" falls the same way (then leave `wetness` at 0).
+
+## A planet with air, clouds, lit towns and a moon
+Packages: `kit` `math` `plat` `rhi` `space`
+```blood
+/// Once, while loading. A line for each thing, in the words of a scene: the ground and its sky go, and open space is there.
+pub fn homeworld(mut k: kit.Kit) needs { rhi.Host, plat.Plat } {
+    // Where the sun stands, also from below. Low beside the planet it shows a night side.
+    k.env.sun_dir = math.Vec3.new(0.85, 0.25, 0.45)
+    k.space("""
+planet earthlike seed=4 radius=300 clouds=0.5 air #6fa8ff night_lights day=900
+moon craters seed=5 radius=70 orbit=620 month=600 turn=50
+stars milky_way=0.4
+""")
+}
+/// Every tick: does this ship touch a world? Nothing stops it by itself.
+pub fn crashed(k: kit.Kit, ship: math.Vec3, size: f32) -> bool {
+    for id in 0..2u64 { if k.cosmos[0].space.planet(id) is .Some(p) { if p.at.distance(ship) < p.radius + size { return true } } }
+    false
+}
+```
+Change `earthlike` to `ocean`, `desert`, `rock`, `ice`, `lava`, `gas` or `toxic`, or to a name such as `mars`; another `seed` is another world. In a scene file the same lines stand in an entity.
+
+## A gas giant with rings
+Packages: `kit` `math` `plat` `rhi` `space`
+```blood
+/// Once, while loading. The rings take the planet's shadow and throw their own.
+pub fn ringed(mut k: kit.Kit) needs { rhi.Host, plat.Plat } {
+    k.env.sun_dir = math.Vec3.new(0.7, 0.45, 0.6)
+    k.space("""
+planet gas storm bands=11 seed=3 radius=300 tilt=21 lean=25 day=500
+rings #efe6d6 inner=1.32 outer=2.35
+moon ice cracks seed=2 radius=26 orbit=860 month=900 turn=200
+""")
+}
+/// While the game runs: the same planet in other colours, for a menu in which players make their own. New bands are made aside and come when they are ready.
+pub fn repaint(mut k: kit.Kit, color: math.Vec3, seed: u32) {
+    if k.cosmos[0].space.planet(0) is .Some(p) { k.cosmos[0].space.change(0, space.Planet { color, seed, ..p }) }
+}
+```
+Change `bands`, `inner` and `outer` (in radii of the planet), or take `saturn`, `jupiter`, `uranus` or `neptune` instead of `gas`. `dense=0.1` makes the rings a breath of dust.
+
+## Flying through an asteroid belt
+Packages: `app` `kit` `math` `plat` `rhi`
+```blood
+/// Once, while loading: a belt round a dead world. `asteroids field` is a cloud of them to fly into instead.
+pub fn rocks(mut k: kit.Kit) needs { rhi.Host, plat.Plat } {
+    k.env.sun_dir = math.Vec3.new(0.6, 0.35, 0.7)
+    k.space("""
+planet rock craters seed=2 radius=160
+asteroids belt n=900 radius=480 wide=190 high=36 size=11 seed=3
+""")
+}
+/// Every tick: the rock that a ship of this size touches, for a crash, a shot or a drill.
+pub fn struck(k: kit.Kit, ship: math.Vec3, size: f32) -> Option<u32> {
+    let belt = k.cosmos[0].belts[0]
+    for i in 0..belt.n {
+        let rock = belt.stone(i, k.sky_time + k.app.time)
+        if rock.at.distance(ship) < rock.radius + size { return .Some(i) }
+    }
+    .None
+}
+```
+Change `n` (up to 5000), `size` (the largest; most are far smaller) and `day`, the seconds for one round. `radius` is where the belt is densest.
+
+## A nebula and a sky full of stars
+Packages: `kit` `math` `plat` `rhi` `space`
+```blood
+/// Once, while loading. It lies behind everything and lights the ships a little in its colours.
+pub fn nebula(mut k: kit.Kit) needs { rhi.Host, plat.Plat } {
+    k.env.sun_dir = math.Vec3.new(-0.5, 0.3, 0.8)
+    k.space("""
+nebula #a8506a #5a98b8 dense=0.6 bright=1.1 dust=1.2 azimuth=-10 height=8 seed=2
+stars milky_way=0.5 many=1.4
+""")
+}
+/// A jump to another star: another sky with every seed. Until it is ready the old one stays.
+pub fn jump_to(mut k: kit.Kit, star: u32) {
+    let s = k.cosmos[0].space.sky
+    s.seed = star
+    k.cosmos[0].space.set_sky(s)
+}
+```
+Change the two colours (thin gas, and gas near young stars), `dense` for how much of the sky it fills and `dust` for the dark lanes; `azimuth` and `height` say where it is thickest.
 
 ## A character that walks on hills
 Packages: `anim` `app` `geo` `gfx` `math` `rhi`

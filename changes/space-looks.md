@@ -1,0 +1,6 @@
+### Added
+- `space`, a new package: planets, moons, rings, asteroids, nebulae and stars from a few words, computed from a seed. In a scene: `planet earthlike seed=4 radius=300 clouds=0.5 air #6fa8ff night_lights`, `planet gas bands=9 storm`, `rings`, `moon craters orbit=700`, `asteroids belt n=400`, `nebula #a8506a #5a98b8 dense=0.6`, `stars milky_way`; from code the same lines in `k.space("…")`. Eight kinds, and nine worlds by their names (`mars`, `saturn` …). Air glows at the rim, clouds drift and throw shadows, seas shine, towns light up at night, rings and moons shade each other. It works on WebGPU and WebGL2 and in all drawn art styles ([engine/space](engine/space/README.md)).
+- `games/show_space`: six worlds to fly around, and four recipes (`homeworld`, `ringed`, `rocks`, `nebula`). `tools/bones guide space` tells the way.
+- Scenes: in the blocks of `space` a word that is on or off may stand alone (`storm`), and a colour or a number may follow its word without `=` (`air #6fa8ff`).
+- `sky look=space`: a black sky with stars and the band of the galaxy, no air, light from wherever the sun stands. `sun height=` may be below 0.
+- `gfx.Batch.add_mapped_levels`: a model with pictures on it that has levels of detail. `gfx.Environment.open`: no ground and no horizon, the sun also shines from below.
