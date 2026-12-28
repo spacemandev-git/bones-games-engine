@@ -401,7 +401,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   // While the page still has its canvas: a game that began early was told what this card can do.
   if (early && offered) { const had = promised(); if (!D || able(D).some((v, i) => i < 16 && v !== had[i])) throw Error('another card than was asked for') }
   timed.card = performance.now() - begun; if (page.stage) canvas = await page.stage(D).catch(e => { unhosted(e); throw e })
-  const chosen = params.get('gpu') === 'software'; if (!D) D = await other().then(m => m.open(canvas, chosen || page.tried === BARE || byHand())).catch(e => { console.warn('[bones] no WebGL2 either: ' + (e.message || e)) })
+  const chosen = params.get('gpu') === 'software'; if (!D) D = await other().then(m => m.open(canvas, chosen || page.tried === BARE || byHand(), !!perf)).catch(e => { console.warn('[bones] no WebGL2 either: ' + (e.message || e)) })
   if (!D) { unhosted(Error('no graphics card')); throw Error('This game needs WebGPU. A current Chrome, Edge or Safari has it.', { cause: why }) }
   if (D.software && !chosen) console.info(NO_CARD)
   return D }
@@ -777,7 +777,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   // Somebody reads what a frame may leave out: a shader that says so, or a group, view or copy of a texture that a frame asked to be told of.
   let reads_ = 0; const heed = t => { reads_ |= t.heeded }
   // What the card can do. Before it is there: what was asked for, for a browser gives that or nothing.
-  const able = d => { const L = d.limits, has = f => +d.features.has(f); return [1, has('timestamp-query'), L.maxTextureDimension2D, L.maxStorageBuffersPerShaderStage, Math.min(L.maxStorageBufferBindingSize, 0xffffffff), L.minUniformBufferOffsetAlignment, L.maxComputeInvocationsPerWorkgroup, has('float32-filterable'), has('texture-compression-bc'), L.maxStorageTexturesPerShaderStage, L.maxSampledTexturesPerShaderStage, L.maxColorAttachments, 0, has('texture-compression-astc'), has('texture-compression-etc2'), +!!d.webgl, plain, covers, reads_, +!!d.software] }
+  const able = d => { const L = d.limits, has = f => +d.features.has(f); return [1, d.webgl ? 0 : has('timestamp-query'), L.maxTextureDimension2D, L.maxStorageBuffersPerShaderStage, Math.min(L.maxStorageBufferBindingSize, 0xffffffff), L.minUniformBufferOffsetAlignment, L.maxComputeInvocationsPerWorkgroup, has('float32-filterable'), has('texture-compression-bc'), L.maxStorageTexturesPerShaderStage, L.maxSampledTexturesPerShaderStage, L.maxColorAttachments, 0, has('texture-compression-astc'), has('texture-compression-etc2'), +!!d.webgl, plain, covers, reads_, +!!d.software] }
   const gpu = {
     caps: (p, n) => { const v = able(D); u32(p, n).set(v.slice(0, n)); return v.length },
     error: (p, n) => { const k = out(errs, p, n); errs = ''; return k }, error_count: () => errCount, aside: (p, n) => { const w = u32(p, n), b = w[1] && get(BUF, w[1]), out = D.aside?.(w, b ? b.size : 0); if (b && out?.length) writeBuf(w[1], 0, out); return out ? out.length / 4 : 0 },
@@ -803,7 +803,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
     compute_pipeline: (s, lp, ln, p, n) => { const ls = [...u32(lp, ln)], m = get(SHAD, s), entryPoint = str(p, n); return pipeline([named(m), ls.map(l => named(get(LAY, l))), entryPoint].join(';'), () => ({ layout: stage(ls), compute: { module: m, entryPoint } }), 'createComputePipeline', 'createComputePipelineAsync') },
     destroy: (k, id) => { if (k === TEX && id === 1) return; if (late.length) { get(k, id); late.push(() => { drop(k, id) }) } else drop(k, id) },
     submit: (ptr, len) => { const w = u32(ptr, len), before = errCount; if (holding) hold(w.slice()); else if (encode(w, late.length && !above) || late.length && !holding && !above) { const c = w.slice(); fresh = true; turn++; late.push(() => encode(c)) } return errCount === before ? 0 : -1 },
-    timings: (p, n) => { asked = true; f32(p, n).set(ms.subarray(0, Math.min(n, 65))); return +ts },
+    timings: (p, n) => { asked = true; if (D.webgl) { f32(p, n).fill(0); return 0 } f32(p, n).set(ms.subarray(0, Math.min(n, 65))); return +ts },
     read: (b, off, size) => { size = ((size >>> 0) + 3) & ~3; get(BUF, b); const r = { s: 0 }, go = () => { const m = D.createBuffer({ size, usage: 9 }), E = D.createCommandEncoder(); E.copyBufferToBuffer(get(BUF, b), off >>> 0, m, 0, size); post(E); send(); r.m = m; mapped(m).then(() => { r.b = new Uint8Array(m.getMappedRange()).slice(); r.s = 1 }).catch(() => { r.s = -1 }) }; if (late.length) { turn++; late.push(go) } else go(); return keep(reads, r) },
     read_poll: (t, _wait, p, n) => { const r = reads[t]; if (!r) return -1; if (!r.s) return 0; if (r.s === 1) u8(p, n).set(r.b.subarray(0, n >>> 0)); r.m.destroy(); reads[t] = null; return r.s }
   }
