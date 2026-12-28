@@ -1,0 +1,234 @@
+namespace ui
+
+/// The words of a screen file. The first nine are places of the screen; up to `Tip` they hold others.
+@derive(Copy, Eq) priv enum Word { TopLeft, Top, TopRight, Left, Center, Right, BottomLeft, Bottom, BottomRight, Row, Column, Grid, List, Panel, Card, Window, Tip
+    Text, Small, Heading, Title, Number, Icon, Picture, Bar, Gauge, Button, Slot, Option, Toggle, Slider, Choice, Field, Tabs, Prompt, Map, Rule, Space, Spring, Draw, Own }
+const FORM_WORDS: [str; 40] = ["top-left", "top", "top-right", "left", "center", "right", "bottom-left", "bottom", "bottom-right", "row", "column", "grid", "list", "panel", "card", "window", "tip",
+    "text", "small", "heading", "title", "number", "icon", "picture", "bar", "gauge", "button", "slot", "option", "toggle", "slider", "choice", "field", "tabs", "prompt", "map", "rule", "space", "spring", "draw"]
+fn word_at(i: u64) -> Word {
+    let all: [Word; 40] = [.TopLeft, .Top, .TopRight, .Left, .Center, .Right, .BottomLeft, .Bottom, .BottomRight, .Row, .Column, .Grid, .List, .Panel, .Card, .Window, .Tip,
+        .Text, .Small, .Heading, .Title, .Number, .Icon, .Picture, .Bar, .Gauge, .Button, .Slot, .Option, .Toggle, .Slider, .Choice, .Field, .Tabs, .Prompt, .Map, .Rule, .Space, .Spring, .Draw]
+    all[i]
+}
+/// How many of `FORM_WORDS` hold others.
+const HOLDERS: u64 = 17
+
+/// A stretch of text, or with `name` the value of the game that stands there.
+struct FormPiece { text: str = "", name: str = "", how: str = "" }
+/// `key=value`. The key of what stands alone is empty; `said` tells that it was in quotes.
+struct Arg { key: str, say: Vec<FormPiece>, said: bool }
+/// Two sides and what is between them; `and` false begins another chance.
+struct Term { and: bool, not: bool, a: str, op: str, b: str }
+struct FormItem {
+    word: Word
+    /// The part of the file's own that `Own` means.
+    own: str = ""
+    line: u32
+    /// The item behind it and all it holds.
+    end: u32 = 0
+    args: Vec<Arg> = []
+    when: Vec<Term> = []
+    only: Vec<Term> = []
+    /// A row of boxes, which a narrow screen shows one below the other.
+    boxes: bool = false
+}
+/// A part made in the file: `part price`.
+struct Made { name: str, from: u32, to: u32 }
+/// A screen as its file says it.
+pub struct Form {
+    pub name: str = ""
+    /// It has a window, so it is shown only while it is open.
+    pub window: bool = false
+    /// The key and the gamepad's button that open and close it, 0 and `PAD_NONE` for none.
+    pub key: u32 = 0
+    pub pad: u32 = 99
+    items: Vec<FormItem> = []
+    parts: Vec<Made> = []
+    /// Sample values for a look at it without the game.
+    sample: Facts = Facts {}
+}
+
+struct Read { indent: u64, line: u32, words: Vec<Arg> }
+/// The text with its places: `{name}`, or `{name:how}`.
+fn pieces(t: str) -> Vec<FormPiece> {
+    let out: Vec<FormPiece> = []
+    let at: u64 = 0
+    loop {
+        let a = t.find_from("{", at) catch { _ => break }
+        let z = t.find_from("}", a) catch { _ => break }
+        if a > at { out.push(FormPiece { text: t[at..a].clone() }) }
+        let n = t[a + 1..z]
+        let cut = n.find(":") ?? n.len()
+        out.push(FormPiece { name: n[0..cut].trim().clone(), how: if cut < n.len() { n[cut + 1..n.len()].clone() } else { "" } })
+        at = z + 1
+    }
+    if at < t.len() || out.is_empty() { out.push(FormPiece { text: t[at..t.len()].clone() }) }
+    out
+}
+/// The words of a line, comments aside. `bad` hears of a quote that is not closed.
+fn read_line(t: str, line: u32, mut bad: bool) -> Read {
+    let b: [u8] = t
+    let i: u64 = 0
+    let n = b.len()
+    while i < n && (b[i] == ' ' || b[i] == '\t') { i += 1 }
+    let r = Read { indent: i, line, words: [] }
+    loop {
+        while i < n && (b[i] == ' ' || b[i] == '\t' || b[i] == '\r') { i += 1 }
+        if i >= n || b[i] == '#' && r.words.is_empty() || b[i] == '/' && i + 1 < n && b[i + 1] == '/' { break }
+        let key: str = ""
+        let s = i
+        // `if=a>=b` has its key before the first sign.
+        while i < n && (b[i] == '-' || b[i] == '_' || b[i] >= 'a' && b[i] <= 'z') { i += 1 }
+        if i > s && i < n && b[i] == '=' {
+            key = t[s..i].clone()
+            i += 1
+        } else { i = s }
+        if i < n && b[i] == '"' {
+            let v = std.bytes.Bytes.new()
+            i += 1
+            while i < n && b[i] != '"' {
+                if b[i] == '\\' && i + 1 < n { i += 1 }
+                v.push_byte(b[i])
+                i += 1
+            }
+            if i >= n { bad = true }
+            i += 1
+            r.words.push(Arg { key, say: pieces(v.to_str() ?? ""), said: true })
+            continue
+        }
+        let a = i
+        while i < n && b[i] != ' ' && b[i] != '\t' && b[i] != '\r' { i += 1 }
+        r.words.push(Arg { key, say: pieces(t[a..i].clone()), said: false })
+    }
+    r
+}
+/// The words of `a` as they stand in the file.
+fn Arg.raw(a: Arg) -> str {
+    let o = ""
+    for p in a.say { if p.name.is_empty() { o.push(p.text) } else { o.push("{${p.name}}") } }
+    o
+}
+/// `coins>=price and !sold`: what has to be true.
+fn terms(t: str) -> Vec<Term> {
+    let out: Vec<Term> = []
+    let and = false
+    for w in t.split(" ") {
+        if w.is_empty() { continue }
+        if w == "and" || w == "or" {
+            and = w == "and"
+            continue
+        }
+        let not = w.starts_with("!")
+        let q = if not { w[1..w.len()] } else { w[0..w.len()] }
+        let op: str = ""
+        let at: u64 = 0
+        for o in [">=", "<=", "==", "!=", ">", "<", "="] { if op.is_empty() { if (try q.find(o)).ok() is .Some(k) {
+            op = o.clone()
+            at = k
+        } } }
+        let n = out.len()
+        // `a > b` with room around the sign.
+        if n > 0 && !out[n - 1].op.is_empty() && out[n - 1].b.is_empty() { out[n - 1].b = q.clone() } else if n > 0 && at == 0 && !op.is_empty() {
+            out[n - 1].op = op.clone()
+            out[n - 1].b = q[op.len()..q.len()].clone()
+        } else { out.push(Term { and: and && n > 0, not, a: if op.is_empty() { q.clone() } else { q[0..at].clone() }, b: if op.is_empty() { "" } else { q[at + op.len()..q.len()].clone() }, op }) }
+        and = false
+    }
+    out
+}
+fn fact_of(mut f: Facts, name: str, a: Arg) {
+    let t = a.raw()
+    if a.said { return f.text(name, t) }
+    if t == "yes" || t == "no" { return f.yes(name, t == "yes") }
+    match try std.num.parse_f64(t) {
+        .Ok(v) => f.num(name, v)
+        .Err(_) => f.text(name, t)
+    }
+}
+/// Reads a screen. What is not understood is left out; `Form.faults` says what that is.
+pub fn Form.parse(text: str) -> Form {
+    let f = Form {}
+    // What is open: its indentation and its item.
+    let open: Vec<(u64, u32)> = []
+    let made: Option<u64> = .None
+    let sampling: Option<u64> = .None
+    // The list whose rows come next, its indentation and its columns.
+    let table: Option<(u64, Vec<str>)> = .None
+    let no: u32 = 0
+    f.sample.enter("", false)
+    for l in text.lines() {
+        no += 1
+        let bad = false
+        let r = read_line(l, no, mut bad)
+        if r.words.is_empty() { continue }
+        let word = r.words[0].raw()
+        if sampling is .Some(d) && r.indent > d {
+            if table is .Some(q) && r.indent > q.0 {
+                f.sample.enter("it", false)
+                for k in 0..std.num.min(r.words.len(), q.1.len()) { fact_of(mut f.sample, q.1[k], r.words[k]) }
+                f.sample.leave()
+                continue
+            }
+            if table.is_some() { f.sample.leave() }
+            table = .None
+            if r.words.len() == 2 || r.words.len() > 1 && r.words[1].said { fact_of(mut f.sample, word, r.words[1]) } else {
+                f.sample.enter(word, true)
+                table = .Some((r.indent, [a.raw() for a in r.words[1..r.words.len()]]))
+            }
+            continue
+        }
+        if table.is_some() { f.sample.leave() }
+        table = .None
+        sampling = .None
+        while open.len() > 0 && open[open.len() - 1].0 >= r.indent {
+            let k = open[open.len() - 1].1.to_u64()
+            f.items[k].end = f.items.len().to_u32()
+            open.truncate(open.len() - 1)
+        }
+        if made is .Some(m) && open.is_empty() && (word == "part" || word == "screen" || word == "sample" || r.indent == 0) {
+            f.parts[m].to = f.items.len().to_u32()
+            made = .None
+        }
+        if word == "sample" {
+            sampling = .Some(r.indent)
+            continue
+        }
+        if word == "screen" {
+            for a in r.words[1..r.words.len()] { if a.key.is_empty() { f.name = a.raw() } else if a.key == "key" { f.key = key_named(a.raw()) } else if a.key == "pad" { f.pad = pad_named(a.raw()) } }
+            continue
+        }
+        if word == "part" {
+            made = .Some(f.parts.len())
+            f.parts.push(Made { name: if r.words.len() > 1 { r.words[1].raw() } else { "" }, from: f.items.len().to_u32(), to: 0 })
+            continue
+        }
+        let it = FormItem { word: .Own, line: no }
+        for k in 0..FORM_WORDS.len() { if FORM_WORDS[k] == word { it.word = word_at(k) } }
+        if it.word is .Own { it.own = word.clone() }
+        if it.word is .Window { f.window = true }
+        for a in r.words[1..r.words.len()] {
+            if a.key == "if" { it.when = terms(a.raw()) } else if a.key == "where" { it.only = terms(a.raw()) } else { it.args.push(a.clone()) }
+        }
+        let holds = (it.word is .Grid | .List | .Panel | .Card | .Column)
+        if holds && open.len() > 0 {
+            let up = open[open.len() - 1].1.to_u64()
+            f.items[up].boxes = true
+        }
+        open.push((r.indent, f.items.len().to_u32()))
+        f.items.push(it)
+    }
+    if table.is_some() { f.sample.leave() }
+    f.sample.leave()
+    let n = f.items.len().to_u32()
+    for o in open { f.items[o.1.to_u64()].end = n }
+    if made is .Some(m) { f.parts[m].to = n }
+    f
+}
+/// The key of a word such as `i`, `tab` or `f1`, or 0.
+fn key_named(t: str) -> u32 {
+    let b: [u8] = t
+    if b.len() == 1 && b[0] >= 'a' && b[0] <= 'z' { return b[0].to_u32() - 97 + app.KEY_A }
+    if b.len() == 1 && b[0] >= '1' && b[0] <= '9' { return b[0].to_u32() - 49 + 30 }
+    match t { "tab" => app.KEY_TAB, "enter" => app.KEY_ENTER, "space" => app.KEY_SPACE, "escape" => app.KEY_ESCAPE, _ => 0 }
+}
+fn pad_named(t: str) -> u32 { match t { "a" => PAD_A, "b" => PAD_B, "x" => PAD_X, "y" => PAD_Y, "lb" => PAD_LB, "rb" => PAD_RB, "back" => PAD_BACK, _ => 99 } }

@@ -1,0 +1,118 @@
+/// `ui_tool look FILE OUT.png [theme=A,B] [size=1280x720,phone] [text=1.5] [rtl] [lang=de] [focus=N] [check]`
+/// draws a screen with its sample values. More than one picture come as a sheet. It ends with 1 when `Ui.check` finds something.
+namespace ui_tool
+
+/// The sizes that have a name.
+fn size_of(t: str) -> Option<(u32, u32)> {
+    match t {
+        "wide" | "desktop" => .Some((1280, 720))
+        "large" => .Some((1920, 1080))
+        "phone" => .Some((430, 932))
+        "across" => .Some((932, 430))
+        "tablet" => .Some((820, 1180))
+        "ultrawide" => .Some((1720, 720))
+        _ => {
+            let k = t.find("x") catch { _ => return .None }
+            let (a, b) = (std.num.parse_u64(t[0..k]) ?? 0, std.num.parse_u64(t[k + 1..t.len()]) ?? 0)
+            if a >= 64 && b >= 64 && a <= 4096 && b <= 4096 { .Some((a.to_u32(), b.to_u32())) } else { .None }
+        }
+    }
+}
+struct Shot { theme: ui.Theme, w: u32, h: u32, k: f32 }
+struct Wish { file: str, out: str, themes: Vec<str> = ["Midnight"], sizes: Vec<str> = ["wide"], text: f32 = 1.0, rtl: bool = false, focus: u64 = 0, tip: bool = false }
+/// Draws one screen and says what is wrong with it.
+pub fn shoot(mut p: ui.Painter, w: Wish, name: str, text: str, s: Shot, mut wrong: Vec<str>) -> Vec<u8> needs { rhi.Host } {
+    let u = ui.Ui.new()
+    u.set_look(s.theme.clone(), ui.Access { text_scale: w.text })
+    u.touch = s.w < s.h || s.h < 500
+    if w.rtl { u.mirror = .Some(true) }
+    let q = ui.Screens {}
+    q.put(name, text)
+    q.open(name)
+    let quiet = app.Input.new()
+    for k in 0..40u64 {
+        let i = quiet.clone()
+        if w.focus > 0 && k > 4 && k <= 4 + w.focus { i.events.push(app.Event { kind: app.EV_KEY_DOWN, code: app.KEY_TAB }) }
+        u.wear("")
+        u.safe = ui.phone_insets(s.w.to_f32(), s.h.to_f32())
+        u.begin(i, ui.Pad.new(), s.w * 2, s.h * 2, 0.033)
+        evening(mut u.canvas, s.w.to_f32() * 2.0, s.h.to_f32() * 2.0)
+        q.show_sample(mut u, name)
+        u.finish()
+    }
+    for x in u.check() { wrong.push("${s.theme.name} ${s.w}x${s.h}: ${x.kind}: ${x.text}") }
+    p.picture(mut u.canvas)
+}
+pub fn main() -> u8 {
+    provide { rhi.Host, plat.Plat, std.sys.Host } {
+        let a = std.os.args()
+        if a.len() < 3 { return 2 }
+        let text = std.sys.Fs.read_text(a[1]) catch { _ => {
+            std.sys.Stdio.eprintln("${a[1]} cannot be read")
+            return 2
+        } }
+        let w = Wish { file: a[1].clone(), out: a[2].clone() }
+        for x in a[3..a.len()] {
+            let k = x.find("=") ?? x.len()
+            let v: str = if k < x.len() { x[k + 1..x.len()].clone() } else { "" }
+            match x[0..k] {
+                "theme" => { w.themes = v.split(",") }
+                "size" => { w.sizes = v.split(",") }
+                "text" => { w.text = (std.num.parse_f64(v) ?? 1.0).to_f32() }
+                "focus" => { w.focus = std.num.parse_u64(v) ?? 1 }
+                "rtl" => { w.rtl = true }
+                _ => {}
+            }
+        }
+        let shots: Vec<Shot> = []
+        for t in w.themes { for z in w.sizes {
+            let .Some(theme) = ui.Theme.named(t) else {
+                std.sys.Stdio.eprintln("there is no theme $t: ${std.text.join([q.name.clone() for q in ui.themes()], ", ")}")
+                return 2
+            }
+            let .Some(n) = size_of(z) else {
+                std.sys.Stdio.eprintln("there is no size $z: wide, large, phone, across, tablet, ultrawide, or 1280x720")
+                return 2
+            }
+            shots.push(Shot { theme, w: n.0, h: n.1, k: 1.0 })
+        } }
+        let g = app.App.open("ui", 64, 64)
+        if g.quit { return 69 }
+        let p = ui.Painter.new()
+        let slash = 0u64
+        let b: [u8] = w.file
+        for i in 0..b.len() { if b[i] == '/' { slash = i + 1 } }
+        let name: str = w.file[slash..w.file.find_from(".", slash) ?? w.file.len()].clone()
+        let wrong: Vec<str> = []
+        // A sheet: as many a row as sizes, each picture at half of what it was drawn at; one alone at its full size.
+        let one = shots.len() == 1
+        let cols = w.sizes.len()
+        let gap: u64 = if one { 0 } else { 12 }
+        let wide: Vec<u64> = [shots[c].w.to_u64() * (if one { 2 } else { 1 }) for c in 0..cols]
+        let tall: u64 = 0
+        for c in 0..cols { tall = std.num.max(tall, shots[c].h.to_u64() * (if one { 2 } else { 1 })) }
+        let across: u64 = gap
+        for x in wide { across += x + gap }
+        let high = gap + (tall + gap) * (shots.len() / cols)
+        let sheet: Vec<u8> = Vec.filled(across * high * 4, 24u8)
+        for i in 0..across * high { sheet[i * 4 + 3] = 255 }
+        for n in 0..shots.len() {
+            let px = shoot(mut p, w, name, text, shots[n], mut wrong)
+            let x0: u64 = gap
+            for c in 0..n % cols { x0 += wide[c] + gap }
+            let y0 = gap + (tall + gap) * (n / cols)
+            let (sw, sh) = (shots[n].w.to_u64() * 2, shots[n].h.to_u64() * 2)
+            if one { for i in 0..px.len() { sheet[i] = px[i] } } else {
+                for y in 0..sh / 2 { for x in 0..sw / 2 { for q in 0..4u64 {
+                    let at = (y * 2 * sw + x * 2) * 4 + q
+                    let sum = px[at].to_u32() + px[at + 4].to_u32() + px[at + sw * 4].to_u32() + px[at + sw * 4 + 4].to_u32()
+                    sheet[((y0 + y) * across + x0 + x) * 4 + q] = (sum / 4).to_u8()
+                } } }
+            }
+        }
+        let png = image.png_encode(image.Image { w: across.to_u32(), h: high.to_u32(), pixels: move sheet }) catch { _ => return 1 }
+        let _ = try std.sys.Fs.write(w.out, png)
+        for l in wrong { std.sys.Stdio.eprintln(l) }
+        if wrong.is_empty() { 0 } else { 1 }
+    }
+}
