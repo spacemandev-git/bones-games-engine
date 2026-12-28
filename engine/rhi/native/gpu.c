@@ -7,7 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#ifdef __GLIBC__
+#if defined(__GLIBC__) || defined(__ANDROID__)
 #include <unistd.h>
 #endif
 
@@ -137,7 +137,9 @@ static void name_adapter(void) { WGPUAdapterInfo i = { 0 }; if (!getenv("BONES_B
 static void make_target(void) { TexRec *r = T[TEX].n > 1 ? T[TEX].p[1] : calloc(1, sizeof *r); if (r->v) wgpuTextureViewRelease(r->v); if (r->t) wgpuTextureRelease(r->t);
   WGPUTextureDescriptor d = { .usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_CopySrc | WGPUTextureUsage_CopyDst | WGPUTextureUsage_TextureBinding, .dimension = WGPUTextureDimension_2D, .size = { W, H, 1 }, .format = WGPUTextureFormat_BGRA8Unorm, .mipLevelCount = 1, .sampleCount = 1 };
   r->t = wgpuDeviceCreateTexture(D, &d); r->v = wgpuTextureCreateView(r->t, NULL); if (T[TEX].n <= 1) put(TEX, r); }
-static void config_surface(void) { if (!S) return; WGPUSurfaceConfiguration c = { .device = D, .format = SF, .usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_CopyDst, .width = W, .height = H, .alphaMode = WGPUCompositeAlphaMode_Auto, .presentMode = WGPUPresentMode_Fifo }; wgpuSurfaceConfigure(S, &c); }
+// Windows of phones take RGBA, and the engine's pictures are BGRA: there the last step paints the picture into the window, where elsewhere it is copied.
+static int painted;
+static void config_surface(void) { if (!S) return; WGPUSurfaceConfiguration c = { .device = D, .format = SF, .usage = WGPUTextureUsage_RenderAttachment | (painted ? 0 : WGPUTextureUsage_CopyDst), .width = W, .height = H, .alphaMode = WGPUCompositeAlphaMode_Auto, .presentMode = WGPUPresentMode_Fifo }; wgpuSurfaceConfigure(S, &c); }
 static uint32_t fit(uint32_t v) { return v < 1 ? 1 : v > lim.maxTextureDimension2D ? lim.maxTextureDimension2D : v; }
 #ifdef __GLIBC__
 // At exit the NVIDIA driver frees what its own compiler thread may still read, and now and then a game that had ended well died of it.
@@ -170,15 +172,16 @@ static int32_t start(WGPUSurface surf, uint32_t w, uint32_t h) {
 #ifdef __GLIBC__
   static int once; if (!once++) on_exit(leave, NULL);
 #endif
-  if (S) { WGPUSurfaceCapabilities k = { 0 }; wgpuSurfaceGetCapabilities(S, A, &k); int ok = 0; for (size_t i = 0; i < k.formatCount; i++) ok |= k.formats[i] == SF; wgpuSurfaceCapabilitiesFreeMembers(k); // k.usages never names CopyDst, which wgpu-native 29.0.1.1 forgets
-    if (!ok) { bones_fail("this window takes no BGRA8 pictures"); wgpuDeviceRelease(D); D = NULL; return -3; } }
+  if (S) { WGPUSurfaceCapabilities k = { 0 }; wgpuSurfaceGetCapabilities(S, A, &k); int ok = 0, rgba = 0; for (size_t i = 0; i < k.formatCount; i++) { ok |= k.formats[i] == SF; rgba |= k.formats[i] == WGPUTextureFormat_RGBA8Unorm; } if (!ok && rgba) { ok = painted = 1; SF = WGPUTextureFormat_RGBA8Unorm; } wgpuSurfaceCapabilitiesFreeMembers(k); // k.usages never names CopyDst, which wgpu-native 29.0.1.1 forgets
+    if (!ok) { bones_fail("this window takes neither BGRA8 nor RGBA8 pictures"); wgpuDeviceRelease(D); D = NULL; return -3; } }
   Q = wgpuDeviceGetQueue(D); W = fit(w); H = fit(h); uint32_t e = errcount; config_surface(); if (errcount != e) { wgpuDeviceRelease(D); D = NULL; return -3; } make_target();
   // Registered after `leave`, so it runs before it.
   const char *times = getenv("BONES_TIMES"); static int told; watch = has_ts && times && *times == '1'; if (watch && !told++) atexit(print_times); slots = watch ? ALL : 64;
   if (has_ts) { WGPUQuerySetDescriptor q = { .type = WGPUQueryType_Timestamp, .count = slots * 2 }; qs = wgpuDeviceCreateQuerySet(D, &q);
     WGPUBufferDescriptor b = { .usage = WGPUBufferUsage_QueryResolve | WGPUBufferUsage_CopySrc, .size = slots * 256 }; qres = wgpuDeviceCreateBuffer(D, &b); b.usage = WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst; qmap = wgpuDeviceCreateBuffer(D, &b); }
   return 0; }
-// Opens the card for a window, or without one (kind 0): 1 a Metal layer, 2 Windows (instance and window), 3 Wayland (display and surface), 4 X11 (display and the window's number).
+// Opens the card for a window, or without one (kind 0): 1 a Metal layer, 2 Windows (instance and window), 3 Wayland (display and surface), 4 X11 (display and the window's number),
+// 5 Android. Android calls it again whenever a window has come back with another surface: all that the game made stays, and only the row of pictures is new.
 static int32_t open_card(uint32_t kind, void *display, void *window, uint32_t w, uint32_t h) {
   WGPUInstance i = instance(); if (!kind) return start(NULL, w, h);
   if (!wgpuInstanceEnumerateAdapters(i, NULL, NULL)) return -1; // asked for a surface now, wgpu would end the program
@@ -186,7 +189,10 @@ static int32_t open_card(uint32_t kind, void *display, void *window, uint32_t w,
   WGPUSurfaceSourceWindowsHWND hw = { .chain = { .sType = WGPUSType_SurfaceSourceWindowsHWND }, .hinstance = display, .hwnd = window };
   WGPUSurfaceSourceWaylandSurface wl = { .chain = { .sType = WGPUSType_SurfaceSourceWaylandSurface }, .display = display, .surface = window };
   WGPUSurfaceSourceXlibWindow xl = { .chain = { .sType = WGPUSType_SurfaceSourceXlibWindow }, .display = display, .window = (uint64_t)(uintptr_t)window };
-  const WGPUChainedStruct *of[] = { &me.chain, &hw.chain, &wl.chain, &xl.chain }; WGPUSurfaceDescriptor d = { .nextInChain = (void *)of[(kind - 1) & 3] }; WGPUSurface s = wgpuInstanceCreateSurface(i, &d);
+  WGPUSurfaceSourceAndroidNativeWindow an = { .chain = { .sType = WGPUSType_SurfaceSourceAndroidNativeWindow }, .window = window };
+  const WGPUChainedStruct *of[] = { &me.chain, &hw.chain, &wl.chain, &xl.chain, &an.chain }; WGPUSurfaceDescriptor d = { .nextInChain = (void *)of[(kind - 1) % 5] };
+  if (D && S && kind == 5) { wgpuSurfaceUnconfigure(S); wgpuSurfaceRelease(S); S = NULL; }
+  WGPUSurface s = wgpuInstanceCreateSurface(i, &d); if (D && s) { S = s; W = fit(w); H = fit(h); config_surface(); return 0; }
   if (!s) { fprintf(stderr, "[bones] window: the GPU cannot draw into it\n"); return -12; } return start(s, w, h); }
 // A size of nothing (a window rolled up) keeps the last one.
 void bones_gpu_resize(uint32_t w, uint32_t h) { if (!D || !w || !h || (fit(w) == W && fit(h) == H)) return; W = fit(w); H = fit(h); config_surface(); make_target(); }
@@ -212,11 +218,21 @@ static void count_objects(void) { static uint32_t every = ~0u; if (every == ~0u)
   for (int i = BUF; i <= TLAS; i++) k += (size_t)snprintf(o + k, sizeof o - k, " %s %u", name[i], T[i].n ? T[i].n - 1 - T[i].nf : 0); fprintf(stderr, "[bones] frame %u:%s\n", presents, o); }
 // BONES_LOSE=60 takes the GPU away after the 60th frame, as a driver reset or a pulled cable does.
 static int losing(void) { static uint32_t at = ~0u; if (at == ~0u) { const char *e = getenv("BONES_LOSE"); at = e ? (uint32_t)atoi(e) : 0; } if (!at || presents != at) return 0; wgpuDeviceDestroy(D); wgpuDevicePoll(D, 0, NULL); return 1; }
+static void paint(WGPUCommandEncoder e, WGPUTexture to) {
+  static const char t[] = "@group(0) @binding(0) var t: texture_2d<f32>; @vertex fn v(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f { return vec4f(f32(i & 1u) * 4.0 - 1.0, f32(i >> 1u) * 4.0 - 1.0, 0.0, 1.0); }"
+    " @fragment fn f(@builtin(position) p: vec4f) -> @location(0) vec4f { return vec4f(textureLoad(t, vec2i(p.xy), 0).rgb, 1.0); }";
+  static WGPURenderPipeline p; static WGPUBindGroup g; static WGPUTextureView of; WGPUTextureView from = ((TexRec *)T[TEX].p[1])->v;
+  if (!p) { WGPUShaderSourceWGSL w = { .chain = { .sType = WGPUSType_ShaderSourceWGSL }, .code = sv(t, sizeof t - 1) }; WGPUShaderModuleDescriptor m = { .nextInChain = &w.chain }; WGPUShaderModule s = wgpuDeviceCreateShaderModule(D, &m);
+    WGPUColorTargetState c = { .format = SF, .writeMask = WGPUColorWriteMask_All }; WGPUFragmentState f = { .module = s, .entryPoint = sv("f", 1), .targetCount = 1, .targets = &c };
+    WGPURenderPipelineDescriptor d = { .vertex = { .module = s, .entryPoint = sv("v", 1) }, .primitive = { .topology = WGPUPrimitiveTopology_TriangleList }, .multisample = { .count = 1, .mask = ~0u }, .fragment = &f }; p = wgpuDeviceCreateRenderPipeline(D, &d); wgpuShaderModuleRelease(s); }
+  if (of != from) { if (g) wgpuBindGroupRelease(g); WGPUBindGroupLayout l = wgpuRenderPipelineGetBindGroupLayout(p, 0); WGPUBindGroupEntry b = { .binding = 0, .textureView = from }; WGPUBindGroupDescriptor d = { .layout = l, .entryCount = 1, .entries = &b }; g = wgpuDeviceCreateBindGroup(D, &d); wgpuBindGroupLayoutRelease(l); of = from; }
+  WGPUTextureView v = wgpuTextureCreateView(to, NULL); WGPURenderPassColorAttachment c = { .view = v, .depthSlice = WGPU_DEPTH_SLICE_UNDEFINED, .loadOp = WGPULoadOp_Clear, .storeOp = WGPUStoreOp_Store }; WGPURenderPassDescriptor d = { .colorAttachmentCount = 1, .colorAttachments = &c };
+  WGPURenderPassEncoder r = wgpuCommandEncoderBeginRenderPass(e, &d); wgpuRenderPassEncoderSetPipeline(r, p); wgpuRenderPassEncoderSetBindGroup(r, 0, g, 0, NULL); wgpuRenderPassEncoderDraw(r, 3, 1, 0, 0); wgpuRenderPassEncoderEnd(r); wgpuRenderPassEncoderRelease(r); wgpuTextureViewRelease(v); }
 // Puts the finished picture into the window's row, which moves on by one with every beat of the screen. 0 when there is no place for it now.
 static int show(void) { WGPUSurfaceTexture st = { 0 }; wgpuSurfaceGetCurrentTexture(S, &st);
     if (st.status == WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal || st.status == WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal) {
       WGPUCommandEncoder e = wgpuDeviceCreateCommandEncoder(D, NULL); WGPUTexelCopyTextureInfo a = { .texture = ((TexRec *)T[TEX].p[1])->t }, b = { .texture = st.texture }; WGPUExtent3D x = { W, H, 1 };
-      wgpuCommandEncoderCopyTextureToTexture(e, &a, &b, &x); WGPUCommandBuffer c = wgpuCommandEncoderFinish(e, NULL); wgpuQueueSubmit(Q, 1, &c); wgpuCommandBufferRelease(c); wgpuCommandEncoderRelease(e); wgpuSurfacePresent(S); wgpuTextureRelease(st.texture); return 1; }
+      if (painted) paint(e, st.texture); else wgpuCommandEncoderCopyTextureToTexture(e, &a, &b, &x); WGPUCommandBuffer c = wgpuCommandEncoderFinish(e, NULL); wgpuQueueSubmit(Q, 1, &c); wgpuCommandBufferRelease(c); wgpuCommandEncoderRelease(e); wgpuSurfacePresent(S); wgpuTextureRelease(st.texture); return 1; }
     if (st.texture) wgpuTextureRelease(st.texture);
     if (st.status != WGPUSurfaceGetCurrentTextureStatus_Timeout) config_surface();
     return 0; }
