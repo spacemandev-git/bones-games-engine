@@ -18,6 +18,7 @@
 
 ### Fixed
 - Pictures: a PNG with zeros behind its end, as many exporters pack them into a `.glb`, was taken for damaged and left out, so that a figure came without its colours.
+- `rhi`: a browser without WebGPU draws maps packed as BC7, ASTC and ETC2, where it has them (`caps().bc`, `.astc`, `.etc2`): a quarter of the memory on the card. Until now it said no to all.
 - `asset`, `gltf`: a model with large maps held up a browser game for 100 to 450 ms while it was read, because its bytes were copied about ten times. Four packed maps of 2048 now cost one late picture at most.
 - `model.atlas` and `model.Scene`: a baked relief keeps its slopes when parts are turned, mirrored or packed into one picture.
 - `model`: a file with several skeletons is posed with the right one for each mesh; a picture of such a file could end the program.
