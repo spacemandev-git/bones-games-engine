@@ -3,4 +3,4 @@
 - `games/show_space`: six worlds to fly around, and four recipes (`homeworld`, `ringed`, `rocks`, `nebula`). `tools/bones guide space` tells the way.
 - Scenes: in the blocks of `space` a word that is on or off may stand alone (`storm`), and a colour or a number may follow its word without `=` (`air #6fa8ff`).
 - `sky look=space`: a black sky with stars and the band of the galaxy, no air, light from wherever the sun stands. `sun height=` may be below 0.
-- `gfx.Batch.add_mapped_levels`: a model with pictures on it that has levels of detail. `gfx.Environment.open`: no ground and no horizon, the sun also shines from below.
+- `gfx.Batch.add_mapped_levels`: a model with textures from the graphics card that has levels of detail. `gfx.Environment.open`: no ground and no horizon, the sun also shines from below.

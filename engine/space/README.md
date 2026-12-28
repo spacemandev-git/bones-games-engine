@@ -38,6 +38,18 @@ fn fly(mut k: kit.Kit, ship: math.Vec3) -> bool {
 
 **How it is made.** Land, craters, bands and clouds go once into two cubes per world, a face a picture, in the size it has on the screen: finer when one comes near. Air, sea, shine, shadows of clouds, rings and moons, and the last detail close up are worked out for every pixel. The nebula is marched once into a cube, a piece per picture, and lights ships and rocks. Until something is ready a coarser one is shown.
 
+**What it costs.** Measured on an RTX 5080 (Windows, native, 1920x1080, the middle of 400 pictures, three rounds):
+
+| The opaque pass, ms | High | Low |
+| --- | --- | --- |
+| only stars and the band of the galaxy | 0.04 | 0.04 |
+| a planet with air, clouds, night lights and rings, whole in view | 0.26 | 0.25 |
+| the same, filling the screen | 0.44 | 0.40 |
+| a gas planet with rings | 0.21 | 0.19 |
+| two worlds and a nebula | 0.24 | 0.24 |
+
+Making a sky with a nebula and one world takes 34 pictures, 0.6 s at 60 a second. The dearest of them keeps the card busy for 3.0 ms on High and 1.2 ms on Low, all else in the picture included. Slower cards were **not** measured. A game that names a word of space downloads 54 kB more with gzip, 37 kB with Brotli; the others leave the part out.
+
 **Limits.** One cannot land: coming near ends where a world fills the screen; for the way down to a doorway there is [globe](../globe/README.md). Nothing stops a ship by itself. There is one sun. Worlds shade each other, the four nearest of each; ships and asteroids throw no shadow on them.
 
 Try it: [`games/show_space`](../../games/show_space/show_space.blood).
