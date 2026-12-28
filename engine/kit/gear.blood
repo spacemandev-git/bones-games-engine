@@ -35,8 +35,8 @@ struct Order { key: str, what: str, name: str, slot: str, hides: str, over: bool
 /// A piece in the making: woven by `job` or brought by `file`, then `models`, then what it covers, then its models go to the graphics card one at a time.
 struct Sewing { order: Order, job: Option<cast.Job> = Option.None, mine: Vec<str> = [], file: Option<Arrival> = Option.None, hanging: Hanging = Hanging {}, models: Vec<geo.Model> = [], feels: Option<Covering> = Option.None, piece: Piece = Piece {}, hides: Hidden = Hidden {}, fault: str = "" }
 /// Models from near to far, and what carries them: palette entries of the wearer, each with the way from where the piece was made to where it is worn, both at rest. The third is the joint
-/// of the piece itself when it swings and the wearer has none for it. All who wear it have a copy, so the rest is in `Hidden`.
-struct Piece { models: Vec<u32> = [], by: Vec<(u32, math.Mat4, u32)> = [], rigid: bool = false, grip: [f32; 2] = [-1.0; 2] }
+/// of the piece itself when it swings and the wearer has none for it. `lifts` are entries for plates on the shoulders: which, the joint of the shoulder, and where the arm begins at rest. All who wear it have a copy, so the rest is in `Hidden`.
+struct Piece { models: Vec<u32> = [], by: Vec<(u32, math.Mat4, u32)> = [], rigid: bool = false, grip: [f32; 2] = [-1.0; 2], lifts: Vec<(u32, u32, math.Vec3)> = [] }
 /// What else is known of a piece. `cloth` has the springs of what swings, such as a cloak. `mask` is what it hides of the body wherever it is itself, `under` what lies under it at each distance, `shell` what lies under it round the head, `reach` where it is itself: see covered.blood.
 struct Hidden { mask: u32 = 0, under: Vec<Vec<Vec<u64>>> = [], shell: Vec<f32> = [], reach: Vec<Reach> = [], cloth: Option<cast.Cast> = Option.None }
 /// What an actor has on.
@@ -321,6 +321,20 @@ fn Actor.sway(mut a: Actor, pos: math.Vec3, yaw: f32) {
         s.who.finish(cast.Act {}, TICK)
     }
 }
+/// So far a plate on the shoulder goes with the arm, in radians from where it hangs, and by so much of what is more.
+const FREE: f32 = 0.7
+const STIFF: f32 = 0.25
+/// Where a plate on the shoulder is: with the arm, but a lifted arm slides out from under it, or it would go into the neck and the helmet. `at` is the shoulder at rest, both others are entries of the palette.
+fn lifted(shoulder: math.Mat4, arm: math.Mat4, at: math.Vec3) -> math.Mat4 {
+    let back = shoulder.try_inverse() ?? { return arm }
+    let r = back.mul(arm)
+    let size = std.f32.max(r.x_axis.truncate().length(), 0.0001)
+    let turn = (((r.x_axis.x + r.y_axis.y + r.z_axis.z) / size - 1.0) * 0.5).clamp(-1.0, 1.0).acos()
+    let axis = math.Vec3.new(r.y_axis.z - r.z_axis.y, r.z_axis.x - r.x_axis.z, r.x_axis.y - r.y_axis.x).normalize_or_zero()
+    if turn <= FREE || axis == math.Vec3.ZERO { return arm }
+    let to = r.transform_point3(at)
+    shoulder.mul(math.Mat4.from_scale_rotation_translation(math.Vec3.splat(size), math.Quat.from_axis_angle(axis, FREE + (turn - FREE) * STIFF), to)).mul(math.Mat4.from_translation(at.neg()))
+}
 /// The pieces over the body: `skin` is the palette it was drawn with, so they go along with it to the bit.
 fn Actor.draw_worn(a: Actor, mut b: gfx.Batch, at: math.Mat4, skin: [math.Mat4], level: u64) {
     for q in a.wears.on {
@@ -328,6 +342,7 @@ fn Actor.draw_worn(a: Actor, mut b: gfx.Batch, at: math.Mat4, skin: [math.Mat4],
         let model = p.models[std.num.min(level, p.models.len() - 1)]
         if p.rigid { b.push_tinted(model, at.mul(skin[p.by[0].0.to_u64()].mul(p.by[0].1)), a.tint) } else {
             let own = [skin[j.0.to_u64()].mul(j.1) for j in p.by]
+            for l in p.lifts { own[l.0.to_u64()] = lifted(skin[l.1.to_u64()], skin[p.by[l.0.to_u64()].0.to_u64()], l.2).mul(p.by[l.0.to_u64()].1) }
             for s in a.wears.sway { if s.key == q.1 { for i in 0..own.len() { if p.by[i].2 != NONE {
                 let j = p.by[i].2.to_u64()
                 own[i] = if a.ease < 1.0 && s.was.len() == s.who.skin.len() { ease_matrix(s.was[j], s.who.skin[j], a.ease) } else { s.who.skin[j] }
@@ -508,6 +523,7 @@ fn Sewing.begin(mut w: Sewing, mut k: Kit) needs { plat.Plat } fails { cast.Bad,
         w.models = std.mem.take(mut c.models)
     }
     w.hides.mask = hidden_by(hides)?
+    w.piece.lifts = w.order.lifts(w.piece, w.file is .Some(a) && said_in(a.note, "layer") == "armour")
     // "hides=nothing" is for things that show what is below them.
     if hides != "nothing" && !["main hand", "off hand", "back"].any({ s => s == w.order.slot }) { w.feels = .Some(Covering { bald: w.hides.mask & 1 != 0 }) } else { w.hides.reach = w.order.reach(w.piece, w.models[0]) }
 }
@@ -542,6 +558,8 @@ fn Covering.step(mut c: Covering, o: Order, p: Piece, mut h: Hidden, m: geo.Mode
     }
     if !c.full {
         let limbs = [if j.2 != NONE { SWINGS } else { limb_of(o.rig.names[j.0.to_u64()]) } for j in p.by]
+        // An arm slides out from under these, so they hide nothing for good.
+        for l in p.lifts { limbs[l.0.to_u64()] = SWINGS }
         let mid = middle(o.rig, o.eyes)
         let looked: u64 = 0
         while looked < PLACES && c.mesh < m.meshes.len() {
@@ -589,6 +607,17 @@ fn Covering.step(mut c: Covering, o: Order, p: Piece, mut h: Hidden, m: geo.Mode
     c.dark = []
     c.near = []
     false
+}
+/// The plates of armour that lie on the shoulders. What has sleeves goes with the arm all the way.
+fn Order.lifts(o: Order, p: Piece, armour: bool) -> Vec<(u32, u32, math.Vec3)> {
+    let names = [o.rig.names[j.0.to_u64()].clone() for j in p.by]
+    if p.rigid || o.slot != "chest" && o.slot != "shoulders" || !armour && !is_armour(o.what) || names.any({ n => n.starts_with("fore") || n.starts_with("hand") }) { return [] }
+    let out: Vec<(u32, u32, math.Vec3)> = []
+    for i in 0..p.by.len() { for (arm, twist, shoulder) in [("arm_l", "arm_twist_l", "clavicle_l"), ("arm_r", "arm_twist_r", "clavicle_r")] { if names[i] == arm || names[i] == twist {
+        let (from, on) = (o.rig.find(arm), o.rig.find(shoulder))
+        if from >= 0 && on >= 0 { out.push((i.to_u32(), on.to_u32(), o.rig.world[from.to_u64()].p)) }
+    } } }
+    out
 }
 /// Where a piece is on the body at rest.
 fn Order.reach(o: Order, p: Piece, m: geo.Model) -> Vec<Reach> {

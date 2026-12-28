@@ -17,7 +17,7 @@ const RIGHT: u32 = 16
 /// Of one body and one distance: for each mesh its triangles, the parts of the body that all have to be hidden before one goes (none: it never does), and the line of the recipe it comes from.
 struct Flesh { model: u32 = 0, meshes: Vec<Hide> = [], lines: Vec<(u8, Vec<Reach>)> = [] }
 /// `spots` has seven numbers for each corner: its place in tenths of a millimetre, which way it faces, and what it moves with, see `limb_of`.
-struct Hide { idx: Vec<u32>, need: Vec<u32>, line: Vec<u8>, hair: Vec<Lock> = [], spots: Vec<i16> = [] }
+struct Hide { idx: Vec<u32>, need: Vec<u32>, line: Vec<u8>, hair: Vec<Lock> = [], spots: Vec<i16> = [], pulls: Vec<Pull> = [] }
 /// A triangle of hair: where its corners are as seen from the middle of the head, as places of a `Shell`, and how far out.
 @derive(Copy) struct Lock { at: u32, dirs: [u16; 3], far: f32 }
 /// What lies round a head, by direction: how many metres away it begins.
@@ -39,6 +39,7 @@ fn part_of(joint: str) -> u32 {
 /// What moves as one, from 1 on: a plate on the arm covers nothing of the chest, for the arm may be lifted. SWINGS for a skirt and the plates that hang over it, 0 for all else.
 const LIMBS: [str; 12] = ["hips", "spine", "chest", "neck", "head", "clavicle", "arm arm_twist", "fore fore_twist", "hand", "thigh thigh_twist", "shin", "foot toe"]
 const SWINGS: u8 = 63
+const ARM: u8 = 7
 fn limb_of(joint: str) -> u8 {
     let side = joint.ends_with("_r")
     let name: str = if side || joint.ends_with("_l") { joint[0..joint.len() - 2].clone() } else { joint.clone() }
@@ -82,6 +83,7 @@ fn skin_of(m: geo.Model, pieces: [cast.Piece], lines: [str], rig: anim.Rig, eyes
             for k in 0..3u64 { h.spots.push((g.nrm[v * 3 + k] * 1000.0).to_i16()) }
             h.spots.push(if g.joints.is_empty() { 0 } else { limbs[heaviest(g, v).to_u64()].to_i16() })
         }
+        h.pulls = pulls_of(g, limbs, rig)
         let own = [bits[heaviest(g, v).to_u64()] for v in 0..g.joints.len() / 4]
         for p in pieces { if p.mat == g.material {
             let word = if p.line.to_u64() < lines.len() { lines[p.line.to_u64()].clone() } else { "" }
@@ -110,6 +112,39 @@ fn skin_of(m: geo.Model, pieces: [cast.Piece], lines: [str], rig: anim.Rig, eyes
     }
     out
 }
+/// A corner of the trunk that an arm pulls at by more than this, or one of the arm that hangs on the trunk, slides about under a plate: the shirt in an arm hole.
+const PULLED: f32 = 0.03
+/// Where such corners are when the arm is lifted to the side, to the front and over the head, and which way they face then.
+struct Pull { v: u32, to: [(math.Vec3, math.Vec3); 3] }
+fn pulls_of(g: geo.Mesh, limbs: [u8], rig: anim.Rig) -> Vec<Pull> {
+    let out: Vec<Pull> = []
+    if g.joints.is_empty() { return out }
+    let ways: Vec<(math.Vec3, math.Quat, math.Quat, math.Quat)> = []
+    for s in ["_l", "_r"] {
+        let (a, b) = (rig.find("arm$s"), rig.find("fore$s"))
+        if a < 0 || b < 0 { return out }
+        let at = rig.world[a.to_u64()].p
+        let hangs = rig.world[b.to_u64()].p.sub(at).normalize_or_zero()
+        ways.push((at, math.Quat.from_rotation_arc(hangs, math.Vec3.new(if at.x < 0.0 { -1.0 } else { 1.0 }, 0.3, 0.0).normalize_or_zero()), math.Quat.from_rotation_arc(hangs, math.Vec3.new(0.0, 0.2, -1.0).normalize_or_zero()), math.Quat.from_rotation_arc(hangs, math.Vec3.new(if at.x < 0.0 { -0.4 } else { 0.4 }, 1.0, 0.0).normalize_or_zero())))
+    }
+    for v in 0..g.joints.len() / 4 {
+        let (arm, trunk): (f32, f32) = (0.0, 0.0)
+        let side: u64 = 0
+        for k in v * 4..v * 4 + 4 {
+            let l = limbs[g.joints[k].to_u64()]
+            if l == ARM || l == ARM + 16 {
+                arm += g.weights[k]
+                side = if l == ARM { 0 } else { 1 }
+            } else if as_one(l, 3) || l % 16 == ARM - 1 { trunk += g.weights[k] }
+        }
+        if arm < PULLED || trunk < PULLED { continue }
+        let (p, n, w) = (at_corner(g, v), math.Vec3.new(g.nrm[v * 3], g.nrm[v * 3 + 1], g.nrm[v * 3 + 2]), ways[side])
+        out.push(Pull { v: v.to_u32(), to: [pulled(p, n, w.0, w.1, arm), pulled(p, n, w.0, w.2, arm), pulled(p, n, w.0, w.3, arm)] })
+    }
+    out
+}
+/// A place and its normal that go along with a turn round `at` by so much.
+fn pulled(p: math.Vec3, n: math.Vec3, at: math.Vec3, turn: math.Quat, by: f32) -> (math.Vec3, math.Vec3) { (p.lerp(at.add(turn.mul_vec3(p.sub(at))), by), n.lerp(turn.mul_vec3(n), by).normalize_or_zero()) }
 fn at_corner(g: geo.Mesh, v: u64) -> math.Vec3 { math.Vec3.new(g.pos[v * 3], g.pos[v * 3 + 1], g.pos[v * 3 + 2]) }
 /// The joint that moves a corner most.
 fn heaviest(g: geo.Mesh, v: u64) -> u32 {
@@ -170,6 +205,10 @@ fn Bulk.first(r: Bulk, p: math.Vec3, d: math.Vec3, from: f32, far: f32) -> u8 {
     }
     0
 }
+/// So far an arm may pull a shirt through a plate.
+const DEEP: f32 = -0.09
+/// Whether a plate lies just inside of a place, and none outside.
+fn Bulk.outside(r: Bulk, p: math.Vec3, n: math.Vec3) -> bool { r.first(p, n, DEEP, 0.0) != 0 && r.first(p, n, CELL, 0.05) == 0 }
 /// How far inside of skin or a shirt a plate may lie and still be meant to be over it.
 const SUNK: f32 = -0.025
 /// This much of what lies close under the edge of a thing stays.
@@ -191,6 +230,20 @@ fn Hide.spot(h: Hide, v: u64) -> (math.Vec3, math.Vec3, u8) {
     let q = [h.spots[v * 7 + k].to_f32() for k in 0..6u64]
     (math.Vec3.new(q[0], q[1], q[2]).scale(0.0001), math.Vec3.new(q[3], q[4], q[5]).scale(0.001), h.spots[v * 7 + 6].to_u8())
 }
+/// The place of a corner in `pulls`, or their number.
+fn Hide.pull(h: Hide, v: u64) -> u64 {
+    let (lo, hi): (u64, u64) = (0, h.pulls.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if h.pulls[mid].v.to_u64() < v { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < h.pulls.len() && h.pulls[lo].v.to_u64() == v { lo } else { h.pulls.len() }
+}
+/// Whether a lifted arm pulls a corner through the plate.
+fn Hide.thrust(h: Hide, v: u64, r: Bulk) -> bool {
+    let q = h.pull(v)
+    q < h.pulls.len() && h.pulls[q].to.any({ w => r.outside(w.0, w.1) })
+}
 /// The next `most` corners: whether a plate is `near`, and whether nobody sees the corner under it. True after the last.
 fn Hide.feel(h: Hide, r: Bulk, most: u64, mut dark: Vec<bool>, mut near: Vec<bool>) -> bool {
     let all = h.spots.len() / 7
@@ -198,8 +251,24 @@ fn Hide.feel(h: Hide, r: Bulk, most: u64, mut dark: Vec<bool>, mut near: Vec<boo
         let (p, n, limb) = h.spot(v)
         let plate = if limb == 0 { 0 } else { r.first(p, n, SUNK, 0.07) }
         near.push(plate != 0 && as_one(plate, limb))
-        if !near[v] || r.close(p, n, 0.004) {
-            dark.push(near[v])
+        // What an arm pulls out of its hole is seen; what it pulls through the plate goes.
+        let q = h.pull(v)
+        if q < h.pulls.len() {
+            if h.thrust(v, r) {
+                dark.push(true)
+                continue
+            }
+            if h.pulls[q].to.any({ w => r.first(w.0, w.1, DEEP, 0.03) == 0 }) {
+                dark.push(false)
+                continue
+            }
+        }
+        if !near[v] {
+            dark.push(false)
+            continue
+        }
+        if r.close(p, n, 0.004) {
+            dark.push(true)
             continue
         }
         let side = n.cross(if n.y.abs() < 0.9 { math.Vec3.Y } else { math.Vec3.X }).normalize_or_zero()
@@ -217,7 +286,7 @@ fn Hide.hidden(h: Hide, r: Bulk, dark: [bool], near: [bool]) -> Vec<u64> {
         if h.need[t] == 0 || h.need[t] == 1 << SKIRT { continue }
         let c = [h.idx[t * 3].to_u64(), h.idx[t * 3 + 1].to_u64(), h.idx[t * 3 + 2].to_u64()]
         let hair = h.need[t] == 1 << HAIR
-        if !hair && c.all({ v => dark[v] }) || c.any({ v => near[v] }) && h.comes_through(c, r) > if hair { 1 } else { 3 } { out[t / 64] |= 1u64 << (t % 64).to_u32() }
+        if !hair && (c.all({ v => dark[v] }) || c.any({ v => dark[v] && h.thrust(v, r) })) || c.any({ v => near[v] }) && h.comes_through(c, r) > if hair { 1 } else { 3 } { out[t / 64] |= 1u64 << (t % 64).to_u32() }
     }
     out
 }
