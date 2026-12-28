@@ -113,7 +113,7 @@ Lengths are metres on a person of 1.86.
 | | | |
 | --- | --- | --- |
 | `shape` | oval, round, long, square, heart, broad |  |
-| `try` | a, b, c, c2, m | another head, on trial; flat planes only |
+| `try` | a, b, c, c2, d | another head, on trial; flat planes only |
 | `show` | word | a face it makes, as in anim.Face.named: laugh, blink_l+blink_r; for pictures |
 | `temple` | 0.7 to 1.3 | width of the skull; on trial |
 | `middle` | 0.7 to 1.3 | length from the eyes to the foot of the nose; on trial |
@@ -123,9 +123,6 @@ Lengths are metres on a person of 1.86.
 | `apart` | -2 to 2 | eyes farther apart; on trial |
 | `hood` | -2 to 2 | lids that hang over; on trial |
 | `high` | -2 to 2 | brows higher over the eyes; on trial |
-| `eye_set` | round, almond, long, sleepy, drop, cat | shape of the eyes; on trial, for try=m |
-| `brow_set` | straight, arch, angle, bush, thin, short | shape of the brows; on trial, for try=m |
-| `mouth_set` | plain, bow, full, thin, wide, small | shape of the mouth; on trial, for try=m |
 | `deal` | 0 to 4000000000 | the number that flat planes deal a face by; what the line says goes first, but not beside real=1; flat planes only |
 | `years` | 0 to 130 | with deal, how old that person is when the body does not say it; flat planes only |
 | `she` | 0 to 1 | with deal, 1 a woman; flat planes only |
