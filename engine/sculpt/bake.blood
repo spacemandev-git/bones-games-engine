@@ -67,10 +67,18 @@ fn Recipe.bake(mut r: Recipe, o: geo.Model, own: [u64], side: u32, shade: f32, f
     let dot = (size / wide.max(1.0)).sqrt()
     r.dot = dot
     for s in mut r.mats { if s.weave > 0.0 { s.drawn = smooth(1.4, 3.0, s.weave / dot) } }
+    // Every texel once; then those again whose neighbours look another way or are of another stuff.
+    let spots: Vec<Spot> = Vec.filled(jobs.len(), Spot {})
+    par.chunks(mut spots, 1024) { b, mut out => for i in 0..out.len() {
+        let j = jobs[b * 1024 + i]
+        out[i] = r.spot_at(c, own[j.mesh.to_u64()], j, n, dot)
+    } }
+    let which: Vec<u32> = Vec.filled(side.to_u64() * side.to_u64(), 0xffffffffu32)
+    for i in 0..jobs.len() { which[(jobs[i].y * side + jobs[i].x).to_u64()] = i.to_u32() }
     let done: Vec<Texel> = Vec.filled(jobs.len(), Texel {})
     par.chunks(mut done, 1024) { b, mut out => for i in 0..out.len() {
         let j = jobs[b * 1024 + i]
-        out[i] = r.texel_at(c, far, own[j.mesh.to_u64()], j, n, dot, shade)
+        out[i] = r.texel_at(c, far, own[j.mesh.to_u64()], j, n, dot, shade, spots[b * 1024 + i], rough(spots, which, j, side))
     } }
     let px = side.to_u64() * side.to_u64()
     let (col, tilt, orm, glow): (Vec<math.Vec3>, Vec<math.Vec3>, Vec<math.Vec3>, Vec<math.Vec3>) = (Vec.filled(px, math.Vec3.splat(0.2)), Vec.filled(px, v3(0.0, 0.0, 1.0)), Vec.filled(px, v3(1.0, 0.8, 0.0)), Vec.filled(px, math.Vec3.ZERO))
@@ -142,52 +150,81 @@ fn spread_out(mut v: Vec<math.Vec3>, taken: [u8], n: u64) {
     }
     if sum.len() > 0 { let half = (n + 1) / 2; for y in 0..n { for x in 0..n { if taken[y * n + x] == 0 { v[y * n + x] = sum[0][y / 2 * half + x / 2] } } } }
 }
-/// One texel: the place of its middle on the triangle, moved straight onto the fine surface, measured and painted.
-fn Recipe.texel_at(r: Recipe, c: Corners, far: Grid, k: u64, j: Job, n: f32, dot: f32, shade: f32) -> Texel {
+/// What a first look at a texel finds: where its middle lies on the fine surface, where that looks, and what it is made of.
+@derive(Copy) struct Spot { e: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, fine: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 1.0 }, mat: u32 = 0 }
+fn mixed(q: [math.Vec3], f: u64, w: math.Vec3) -> math.Vec3 { q[f].scale(w.x).add(q[f + 1].scale(w.y)).add(q[f + 2].scale(w.z)) }
+/// Where a texel lies on its triangle: the place, the smooth normal, and the two ways the map runs.
+struct Lie { p: math.Vec3, s: math.Vec3, ta: math.Vec3, tb: math.Vec3 }
+fn Corners.lie(c: Corners, j: Job, n: f32) -> Lie {
     let f = j.tri.to_u64() * 3
     let uv = [c.uv[f].scale(n), c.uv[f + 1].scale(n), c.uv[f + 2].scale(n)]
     let area = cross2(uv[0], uv[1], uv[2])
     let at = v2(j.x.to_f32() + 0.5, j.y.to_f32() + 0.5)
     let (u, v) = (cross2(uv[1], uv[2], at) / area, cross2(uv[2], uv[0], at) / area)
-    let w = 1.0 - u - v
-    let p = c.p[f].scale(u).add(c.p[f + 1].scale(v)).add(c.p[f + 2].scale(w))
-    let s = c.n[f].scale(u).add(c.n[f + 1].scale(v)).add(c.n[f + 2].scale(w)).normalize_or_zero()
+    let w = v3(u, v, 1.0 - u - v)
+    let s = mixed(c.n, f, w).normalize_or_zero()
+    let (ta, tb) = (mixed(c.t, f, w), mixed(c.b, f, w))
+    ta = ta.sub(s.scale(ta.dot(s))).normalize_or_zero()
+    tb = tb.sub(s.scale(tb.dot(s))).sub(ta.scale(tb.dot(ta))).normalize_or_zero()
+    Lie { p: mixed(c.p, f, w), s, ta, tb }
+}
+/// The middle of a texel, moved straight onto the fine surface.
+fn Recipe.spot_at(r: Recipe, c: Corners, k: u64, j: Job, n: f32, dot: f32) -> Spot {
+    let l = c.lie(j, n)
     // From a little outside straight in, to the fine surface: from inside one might find the ground of a fold.
     let reach: f32 = if r.parts[k].worn { 0.026 } else { 0.012 }
     let h = reach
     for _k in 0..40u32 {
-        let d = r.distance(k, p.add(s.scale(h)), 0.0)
+        let d = r.distance(k, l.p.add(l.s.scale(h)), 0.0)
         if d.abs() < 0.00015 { break }
         h -= d * 0.6
         if h < -reach { h = 0.0; break }
     }
-    let e = p.add(s.scale(h))
-    let (ta, tb) = (c.t[f].scale(u).add(c.t[f + 1].scale(v)).add(c.t[f + 2].scale(w)), c.b[f].scale(u).add(c.b[f + 1].scale(v)).add(c.b[f + 2].scale(w)))
-    ta = ta.sub(s.scale(ta.dot(s))).normalize_or_zero()
-    tb = tb.sub(s.scale(tb.dot(s))).sub(ta.scale(tb.dot(ta))).normalize_or_zero()
+    let e = l.p.add(l.s.scale(h))
     let fine = math.Vec3.ZERO
     if r.coarse > 1.0 {
         // For a first look: how the surface rises over the four corners of the texel.
         let (g, x, y) = (dot * 0.5, 0.0f32, 0.0f32)
         for w in [(-1.0f32, -1.0f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-            let d = r.distance(k, e.add(ta.scale(w.0 * g)).add(tb.scale(w.1 * g)), 0.0)
+            let d = r.distance(k, e.add(l.ta.scale(w.0 * g)).add(l.tb.scale(w.1 * g)), 0.0)
             x += d * w.0
             y += d * w.1
         }
-        fine = ta.scale(x).add(tb.scale(y)).add(s.scale(dot * 2.0)).normalize_or_zero()
-    } else {
-        fine = r.lean(k, e, 0.0, (dot * 0.6).max(0.0004))
-        let sum = fine
-        for g in [(-0.3f32, -0.3f32), (0.3, -0.3), (-0.3, 0.3), (0.3, 0.3)] { sum = sum.add(r.lean(k, e.add(ta.scale(g.0 * dot)).add(tb.scale(g.1 * dot)), 0.0, (dot * 0.35).max(0.0004))) }
-        fine = sum.normalize_or_zero()
+        fine = l.ta.scale(x).add(l.tb.scale(y)).add(l.s.scale(dot * 2.0)).normalize_or_zero()
+    } else { fine = r.lean(k, e, 0.0, (dot * 0.6).max(0.0004)) }
+    if fine.length_sq() < 0.5 { fine = l.s }
+    Spot { e, fine, mat: r.mat_at(k, e) }
+}
+/// Does a texel look more than about 1.5 degrees another way than one beside it, or is that of another stuff?
+fn rough(v: [Spot], which: [u32], j: Job, side: u32) -> (bool, bool) {
+    let me = v[which[(j.y * side + j.x).to_u64()].to_u64()]
+    let (bent, other) = (false, false)
+    for y in (if j.y == 0 { 0 } else { j.y - 1 })..std.num.min(j.y + 2, side) { for x in (if j.x == 0 { 0 } else { j.x - 1 })..std.num.min(j.x + 2, side) {
+        let i = which[(y * side + x).to_u64()]
+        if i == 0xffffffff { continue }
+        let o = v[i.to_u64()]
+        if o.fine.dot(me.fine) < 0.99966 { bent = true }
+        if o.mat != me.mat { other = true }
+    } }
+    (bent, other)
+}
+/// One texel, measured and painted. `more`: does its relief need several looks, and its stuff?
+fn Recipe.texel_at(r: Recipe, c: Corners, far: Grid, k: u64, j: Job, n: f32, dot: f32, shade: f32, spot: Spot, more: (bool, bool)) -> Texel {
+    let l = c.lie(j, n)
+    let (e, s, ta, tb, fine) = (spot.e, l.s, l.ta, l.tb, spot.fine)
+    if more.0 && r.coarse <= 1.0 {
+        for g in [(-0.3f32, -0.3f32), (0.3, -0.3), (-0.3, 0.3), (0.3, 0.3)] { fine = fine.add(r.lean(k, e.add(ta.scale(g.0 * dot)).add(tb.scale(g.1 * dot)), 0.0, (dot * 0.35).max(0.0004))) }
+        fine = fine.normalize_or_zero()
+        if fine.length_sq() < 0.5 { fine = s }
     }
-    if fine.length_sq() < 0.5 { fine = s }
     let tilt = v3(fine.dot(ta), fine.dot(tb), fine.dot(s).max(0.08)).normalize_or_zero()
     let q = r.place(far, k, e, s, fine)
     // Four looks inside the texel, so that borders of colour are soft.
     let t = Texel { color: math.Vec3.ZERO, orm: math.Vec3.ZERO }
     let last: u64 = 0xffffffff
     let one = Texel {}
+    let covered = r.parts[k].stamps.any({ t => t.mark == .Cover })
+    if !more.1 && !covered { let one = r.mats[spot.mat.to_u64()].paint(q); return Texel { color: one.color.scale(q.shade(shade)), tilt, orm: one.orm, glow: one.glow } }
     for g in [(-0.27f32, -0.27f32), (0.27, -0.27), (-0.27, 0.27), (0.27, 0.27)] {
         let i = r.mat_on(k, e.add(ta.scale(g.0 * dot)).add(tb.scale(g.1 * dot)), q)
         if i != last { one = r.mats[i].paint(q); last = i }
