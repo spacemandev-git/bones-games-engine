@@ -1,0 +1,107 @@
+# Bones on iPhone and iPad
+
+`tools/bones phone` makes an app of any game, from the same source as on a PC and in browsers. This page is about iOS; [PHONES_ANDROID.md](PHONES_ANDROID.md) is about Android. Both read the same few lines
+of a game and know the same commands.
+
+**How far it is.** TODO(number: docs/PHONES.md, what was tried in a simulator and what on a phone; no Xcode was on the machine this was written on).
+
+## In short
+```sh
+tools/bones phone check my_game --system ios       # what is missing: on this Mac, and for the App Store
+tools/bones phone start my_game --system ios       # builds it, puts it on a simulator and starts it there
+tools/bones phone play my_game --system ios --play "tap 320 180, wait 1s"
+tools/bones phone picture my_game --system ios     # what the screen shows, notch and all
+tools/bones phone stop my_game --system ios
+tools/bones phone store my_game --system ios       # the .ipa for the App Store; nothing is uploaded
+```
+A game that runs there also answers `bones state`, `look`, `play`, `set`, `call`, `time` and `log`, as one on the PC does: simulator and Mac share their files. `--device "iPhone 16e"` names a simulator.
+
+## What you need
+A Mac with an Apple chip and Xcode 26 or newer. The Command Line Tools alone have no iOS.
+
+1. Xcode from the App Store, or for an older macOS the version that fits it from <https://developer.apple.com/download/all> (Xcode 26.6 runs on macOS 26.2, Xcode 27 from 26.6 on).
+2. `sudo xcodebuild -license` shows Apple's licence to accept, `sudo xcodebuild -runFirstLaunch` finishes the installation.
+3. `xcodebuild -downloadPlatform iOS` brings a simulator, several GB.
+4. `sh tools/fetch-native.sh ios`, once for a checkout: SDL and wgpu for phone and simulator, some minutes.
+
+If the Command Line Tools stay chosen (`xcode-select -p`), our tools find an Xcode in `/Applications` by themselves.
+
+Players need iOS 17.4 or newer: Blood's threads wait with a call that came with it. Every iPhone from the XS on runs it.
+
+## What a game says about itself
+`games/my_game/phone.txt`, for iOS and Android. Every line is optional while you try things; a store asks for the first five.
+```text
+name Lantern Walk            # under the icon
+id com.example.lantern       # yours for ever: letters, digits and dots, with a domain of yours in front
+version 1.0
+build 1                      # one more for every upload
+icon icon.png                # 1024x1024; without the line icon.png beside it, else a picture of the game
+orientation landscape        # or portrait, or any
+start #0b0b10                # the colour of the screen while the game loads
+start_picture start.png      # in the middle of it
+encryption none              # only for games with rooms or servers, see below
+```
+
+## What is different on a phone
+- **The keyboard** comes when a text field waits and goes after it. `kit` does that; a game without it calls `app.App.keyboard(ui.wants_keyboard())` after `Ui.finish`.
+- **Another app, a call, the home button:** `EV_BLUR` comes, the sound stops, and the game has that one frame to save in. Then it stands still until the player is back. The system may end it meanwhile without another word,
+  so save then, or as you always do at every step that counts. `kit` opens its pause menu.
+- **The edges:** `kit` keeps its interface clear of notch, round corners and home bar. Without it, `app.App.edges` tells how wide they are.
+- **Fingers:** `KitDesc.touch_controls` has a stick on the left, the camera on the right and a button for each action, from the first picture on.
+- **Sound** is silenced by the switch or button on the side of the phone, and music that plays goes on beside the game.
+- **Gamepads** come through Apple's GameController: those that iOS knows, without their gyro.
+- **Saves** are in the app's own folder. iCloud keeps a copy, and they go with the app when it is deleted.
+- **Threads** are real where `main` of the game provides `PoolTasks`.
+
+## A simulator is not a phone
+The graphics card of the simulator draws nothing whose count the card wrote itself and gives a shader four storage buffers where Bones wants eight. Bones notices and draws as in a browser without WebGPU, with one line
+in the log: no particles, plainer light. **So a picture from the simulator is not what a phone shows.** For that look at the native build on the Mac; `BONES_GPU=small` shows on any machine what the simulator will.
+
+Only a real phone can prove: the full picture on its own card, speed, heat and battery, fingers instead of a mouse, the switch for silence, headphones, a call that comes in between, the rumble of a gamepad, and that the system
+ends the game in the background and nothing is lost. The weakest one that counts is an iPhone 12.
+
+## On your own iPhone, and signing
+Bones never signs in anywhere and touches no certificate. This is done once, by you, in Xcode:
+
+1. **Xcode, Settings, Accounts**, the **+** at the bottom, **Apple Account**: sign in with the account of your developer membership.
+2. Beside your team choose **Manage Certificates**, the **+**: **Apple Development**, then again **Apple Distribution**.
+3. Put the ten signs of your team (<https://developer.apple.com/account>, "Membership details", "Team ID") into a file outside the repository:
+   `mkdir -p ~/.config/bones && echo ABCDE12345 > ~/.config/bones/apple-team`. For a single command `BONES_APPLE_TEAM` does the same.
+4. `tools/bones phone build my_game --system ios`, then open `build/phone/ios/my_game/my_game.xcodeproj`. Choose the target, **Signing & Capabilities**, and look that **Automatically manage signing** is on and shows no
+   fault: Xcode then registers the id of the game. The project is written anew by every build, so change nothing in it by hand.
+5. **To try it on your phone:** plug it in, allow **Developer Mode** on it (Settings, Privacy & Security), choose it at the top of Xcode and press the **play** button. For that the library for the phone must be there: run `phone store` once before.
+
+## For the App Store
+`tools/bones phone check` says what a game still lacks, and `phone store` refuses until that is mended. Then it makes `build/phone/ios/my_game/store/my_game.ipa`. The first time, before Apple's profile for the store exists, let Xcode make it:
+**Window, Organizer**, choose the archive, **Distribute App, App Store Connect, Export**, "Automatically manage signing". From then on the command does it alone.
+
+You upload it: with Apple's app **Transporter** (drag the `.ipa` into it, **Deliver**), or in the Organizer with **Distribute App, App Store Connect, Upload**. In App Store Connect the game needs pictures (6.9 inch iPhone, 13 inch iPad),
+a text, addresses for support and privacy, the age rating, and the answers about data.
+
+What Apple asks for, as of December 2026, and who sees to it:
+
+| Demand | Who |
+| --- | --- |
+| Made with Xcode 26 and the SDK of iOS 26 or newer (since 28 April 2026) | `phone check` |
+| A scene in the Info.plist: apps made with a newer SDK than that of iOS 26 do not start without | Bones, with SDL's |
+| One icon of 1024 pixels, square, letting nothing through | you draw it, Bones cuts and fills it |
+| A start screen, and all four turns on an iPad or the word that the game wants the whole screen | Bones |
+| The privacy manifest | Bones, see below |
+| The answer about encryption | you, see below |
+
+### The privacy manifest
+Some calls could also tell one phone from another, so Apple wants a reason for each. Bones, SDL and wgpu look at the game's own files (`C617.1`) and count time while it runs (`35F9.1`); they track nobody and send nothing.
+Every build looks through the finished program for other such calls, and for guarded parts of a phone such as Bluetooth, camera or position, and says so. SDL is built without the parts that name them. A game that sends
+something of its players to a server of yours has to say that in App Store Connect; Bones cannot know it.
+
+### Encryption
+A game without the network needs nothing: the app says so by itself. Rooms and servers (package `net`) are encrypted with ChaCha20-Poly1305 and X25519. These are standard, but they are ours and not Apple's, so the
+answer is `encryption standard`. By [Apple's table](https://developer.apple.com/help/app-store-connect/reference/app-information/export-compliance-documentation-for-encryption) that takes a French declaration if the game is sold in France, and no other paper. This is no legal advice.
+
+### Friends in the same network
+iOS asks the player before a game may look for others in the same network; the app says what for. Sending to everybody at once, as rooms without a server do, may need a permission that Apple gives on request
+(`com.apple.developer.networking.multicast`). Not tried. Rooms with a code over a relay do not need it.
+
+## Where things are
+`tools/agent/phone.mjs` reads `phone.txt` and knows the commands, `tools/agent/ios.mjs` writes the project and drives Xcode and simulator, `tools/ios/main.c` is the way into the game. Phones share the C of `engine/plat/native` and
+`engine/rhi/native` with all other machines; what is theirs stands behind `PHONE` in `platform.c`, and `tools/test-host.sh` plays a phone on a PC. Everything that is made lies in `build/phone/ios/my_game`.

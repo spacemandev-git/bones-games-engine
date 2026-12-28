@@ -39,4 +39,25 @@ int bones_asset_stat(const char *f, struct stat *st) {
   if (*f == '/') return stat(f, st);
   SDL_PathInfo i; memset(st, 0, sizeof *st); if (!SDL_GetPathInfo(f, &i) || i.type == SDL_PATHTYPE_NONE) return -1;
   st->st_mode = i.type == SDL_PATHTYPE_DIRECTORY ? S_IFDIR : S_IFREG; st->st_size = (off_t)i.size; return 0; }
+
+// Draws one sign or word with the fonts of the system, as browsers do for their pages: engine/rhi/host.blood says what comes back. Its emoji are layers of outlines that `ui` does
+// not read, and it knows which of its two hundred fonts has a letter.
+int32_t bones_plat_font_ink(const uint8_t *p, size_t n, float em, uint32_t thick, float *f, size_t fn, uint8_t *o, size_t cap) {
+  JNIEnv *e = SDL_GetAndroidJNIEnv(); jchar t[256]; jsize k = 0; const char *s = (const char *)p; size_t left = n; if (!e || fn < 6 || (*e)->PushLocalFrame(e, 24)) return -2;
+  while (left && k < 254) { uint32_t c = SDL_StepUTF8(&s, &left); if (!c) break; if (c > 0xffff) { t[k++] = (jchar)(0xd7c0 + (c >> 10)); t[k++] = (jchar)(0xdc00 | (c & 1023)); } else t[k++] = (jchar)c; }
+#define CLASS(v, name) jclass v = (*e)->FindClass(e, "android/graphics/" name)
+#define ID(c, name, sig) (*e)->GetMethodID(e, c, name, sig)
+  CLASS(P, "Paint"); CLASS(R, "Rect"); CLASS(B, "Bitmap"); CLASS(C, "Canvas"); CLASS(G, "Bitmap$Config"); CLASS(F, "Typeface"); jstring word = (*e)->NewString(e, t, k); int32_t got = -2;
+  jobject pen = (*e)->NewObject(e, P, ID(P, "<init>", "(I)V"), 1), r = (*e)->NewObject(e, R, ID(R, "<init>", "()V")), face = (*e)->GetStaticObjectField(e, F, (*e)->GetStaticFieldID(e, F, thick ? "DEFAULT_BOLD" : "DEFAULT", "Landroid/graphics/Typeface;"));
+  (*e)->CallVoidMethod(e, pen, ID(P, "setTextSize", "(F)V"), (double)em); (*e)->CallObjectMethod(e, pen, ID(P, "setTypeface", "(Landroid/graphics/Typeface;)Landroid/graphics/Typeface;"), face);
+  float wide = (*e)->CallFloatMethod(e, pen, ID(P, "measureText", "(Ljava/lang/String;)F"), word); (*e)->CallVoidMethod(e, pen, ID(P, "getTextBounds", "(Ljava/lang/String;IILandroid/graphics/Rect;)V"), word, 0, k, r);
+#define SIDE(name) (*e)->GetIntField(e, r, (*e)->GetFieldID(e, R, name, "I"))
+  int x = 2 - SIDE("left"), y = 2 - SIDE("top"), w = x + SIDE("right") + 2, h = y + SIDE("bottom") + 2;
+  if (!(*e)->ExceptionCheck(e) && w > 4 && h > 4 && w <= 1000 && h <= 400 && (size_t)(w * h * 4) <= cap) {
+    jobject b = (*e)->CallStaticObjectMethod(e, B, (*e)->GetStaticMethodID(e, B, "createBitmap", "(IILandroid/graphics/Bitmap$Config;)Landroid/graphics/Bitmap;"), w, h, (*e)->GetStaticObjectField(e, G, (*e)->GetStaticFieldID(e, G, "ARGB_8888", "Landroid/graphics/Bitmap$Config;")));
+    jobject c = b ? (*e)->NewObject(e, C, ID(C, "<init>", "(Landroid/graphics/Bitmap;)V"), b) : NULL; jintArray a = (*e)->NewIntArray(e, w * h);
+    if (c && a) { (*e)->CallVoidMethod(e, c, ID(C, "drawText", "(Ljava/lang/String;FFLandroid/graphics/Paint;)V"), word, (double)x, (double)y, pen); (*e)->CallVoidMethod(e, b, ID(B, "getPixels", "([IIIIIII)V"), a, 0, w, 0, 0, w, h); }
+    if (c && a && !(*e)->ExceptionCheck(e)) { jint *q = (*e)->GetIntArrayElements(e, a, NULL); int hue = 0; for (int i = 0; q && i < w * h; i++) { uint32_t v = (uint32_t)q[i]; o[i * 4] = (uint8_t)(v >> 16); o[i * 4 + 1] = (uint8_t)(v >> 8); o[i * 4 + 2] = (uint8_t)v; o[i * 4 + 3] = (uint8_t)(v >> 24); hue |= v >> 24 > 40 && (v & 0xffffff); }
+      if (q) { (*e)->ReleaseIntArrayElements(e, a, q, JNI_ABORT); float is[] = { (float)w, (float)h, (float)-x, (float)-y, wide, (float)hue }; memcpy(f, is, sizeof is); got = w * h * 4; } } }
+  if ((*e)->ExceptionCheck(e)) (*e)->ExceptionClear(e); (*e)->PopLocalFrame(e, NULL); return got; }
 #endif

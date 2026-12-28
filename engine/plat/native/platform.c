@@ -127,6 +127,12 @@ int32_t bones_plat_open(const uint8_t *t, size_t tn, uint32_t w, uint32_t h, uin
 // BONES_RESIZE=30:400x300,60:1x1 plays a window without a display that changes its size: at the 30th frame, then at the 60th.
 static int resized(void) { static const char *p; static uint32_t frame; if (!frame++) p = headless ? getenv("BONES_RESIZE") : NULL; unsigned at, w, h; if (!p || sscanf(p, "%9u:%5ux%5u", &at, &w, &h) != 3 || at != frame) return 0; card_resize(w, h); p = strchr(p, ','); if (p) p++; return 1; }
 static uint32_t U(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
+static void typing_waits(void);
+#if defined(SDL_PLATFORM_ANDROID)
+#define BY_SIGNS 2
+#else
+#define BY_SIGNS 1
+#endif
 // Each event is 6 words: kind, code, x bits, y bits, extra, milliseconds.
 void bones_pads_poll(void), bones_pads_still(void), bones_pads_event(const SDL_Event *e); // pads.c
 uint32_t bones_plat_poll(uint32_t *o, size_t n) { bones_pads_poll(); const int knew = told; uint32_t k = 0; SDL_Event e; float dpi = win ? SDL_GetWindowPixelDensity(win) : 1; uint32_t W, H; card_size(&W, &H);
@@ -136,8 +142,8 @@ uint32_t bones_plat_poll(uint32_t *o, size_t n) { bones_pads_poll(); const int k
   static int first = 1; if (first && PHONE && win && n >= 12) { first = 0; e.common.timestamp = SDL_GetTicksNS(); EV(13, 0, 0, 0, 0); } // a finger lifted before any came down says that this is a phone, as in browsers
 more:
   while ((size_t)(k + 2) * 6 <= n && SDL_PollEvent(&e)) switch (e.type) {
-      // A keyboard on the screen counts signs, not letters: it sends five Backspaces for an emoji of five. x is 1 then.
-      case SDL_EVENT_KEY_DOWN: if (!e.key.repeat) EV(1, key_of(&e), PHONE && e.key.scancode == SDL_SCANCODE_BACKSPACE && !e.key.which ? U(1) : 0, 0, e.key.mod); break; case SDL_EVENT_KEY_UP: EV(2, key_of(&e), 0, 0, e.key.mod); break;
+      // A keyboard on the screen counts signs, not letters: it sends five Backspaces for an emoji of five. x is 1 then, and 2 on Android, where one sign beyond the first 65536 sends two.
+      case SDL_EVENT_KEY_DOWN: if (!e.key.repeat) EV(1, key_of(&e), PHONE && e.key.scancode == SDL_SCANCODE_BACKSPACE && !e.key.which ? U(BY_SIGNS) : 0, 0, e.key.mod); break; case SDL_EVENT_KEY_UP: EV(2, key_of(&e), 0, 0, e.key.mod); break;
       case SDL_EVENT_MOUSE_MOTION: EV(3, 0, U(e.motion.x * dpi), U(e.motion.y * dpi), 0); EV(4, 0, U(e.motion.xrel), U(e.motion.yrel), 0); break;
       case SDL_EVENT_MOUSE_BUTTON_DOWN: EV(5, e.button.button, U(e.button.x * dpi), U(e.button.y * dpi), 0); break; case SDL_EVENT_MOUSE_BUTTON_UP: EV(6, e.button.button, U(e.button.x * dpi), U(e.button.y * dpi), 0); break;
       case SDL_EVENT_MOUSE_WHEEL: EV(7, 0, U(e.wheel.x), U(e.wheel.y), 0); break; case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: card_resize(e.window.data1 > 0 ? (uint32_t)e.window.data1 : 0, e.window.data2 > 0 ? (uint32_t)e.window.data2 : 0); card_size(&W, &H); EV(8, 0, W, H, 0); break;
@@ -149,7 +155,7 @@ more:
         while (l && (size_t)(k + 2) * 6 <= n) { uint32_t cp = SDL_StepUTF8(&s, &l); if (!cp) break; EV(18, cp, 0, 0, 0); m++; } o[head * 6 + 1] = m; break; }
       default: bones_pads_event(&e); }
   if (PHONE && GET(away) && knew && !bones_quit && (size_t)(k + 2) * 6 <= n) { follow_window(); wait_back(); told = 0; goto more; }
-  if (PHONE) follow_window();
+  if (PHONE) { follow_window(); typing_waits(); }
   return k; }
 // What the notch, the round corners and the home bar cover, from the left, the top, the right and the bottom, in pixels. 0 where nobody can say.
 uint32_t bones_plat_edges(uint32_t *o, size_t n) { if (n < 4) return 0; memset(o, 0, 16); SDL_Rect r; int w, h; if (!PHONE || !win || !SDL_GetWindowSafeArea(win, &r) || !SDL_GetWindowSize(win, &w, &h)) return 0; float d = SDL_GetWindowPixelDensity(win); int e[] = { r.x, r.y, w - r.x - r.w, h - r.y - r.h }; for (int i = 0; i < 4; i++) o[i] = e[i] > 0 ? (uint32_t)((float)e[i] * d + 0.5f) : 0; return 1; }
@@ -173,7 +179,19 @@ static uint32_t stood = 1; float bones_plat_pace(float ms) { paced = ms; return 
 void bones_plat_present(void) { float beat = paced > 0 ? beat_ms() : 0; stood = bones_plat_guard(bones_plat_stands(paced, beat), bones_plat_now_ms(), beat); if (card.present && !(PHONE && GET(away))) card.present(stood); }
 void bones_plat_rest(uint32_t us) { SDL_DelayNS(us * 1000ull); }
 void bones_plat_capture_mouse(uint32_t on) { if (win) SDL_SetWindowRelativeMouseMode(win, on); }
+#if defined(SDL_PLATFORM_ANDROID)
+// SDL puts the unseen field, which Android keeps above the keyboard, where the last `typing_at` said, and only when typing begins. So that waits for the place, which comes with
+// the picture, or for the second look at the events without one; and it begins again when the place is another, as in the next field of a form.
+static SDL_Rect typed; static int typing; // 0 no, 1 wanted, 2 wanted and once waited for, 3 begun
+static void type_there(void) { SDL_SetTextInputArea(win, &typed, 0); SDL_StartTextInput(win); typing = 3; }
+static void typing_waits(void) { if (typing == 1) typing = 2; else if (typing == 2) type_there(); }
+void bones_plat_keyboard(uint32_t on) { if (!win) return; if (!on) { if (typing) SDL_StopTextInput(win); typing = 0; typed = (SDL_Rect){ 0 }; } else if (typing != 3) typing = typing ? typing : 1; else if (!SDL_ScreenKeyboardShown(win)) type_there(); }
+void bones_plat_typing_at(float x, float y, float w, float h) { SDL_Rect r = { (int)x, (int)y, (int)w, (int)h }; if (!win || !typing) return; int other = SDL_abs(r.y - typed.y) > r.h / 2; typed = r;
+  if (typing != 3) type_there(); else if (other && SDL_ScreenKeyboardShown(win)) { SDL_StopTextInput(win); type_there(); } }
+#else
+static void typing_waits(void) {}
 void bones_plat_keyboard(uint32_t on) { if (win && !(PHONE && on && SDL_TextInputActive(win) && SDL_ScreenKeyboardShown(win))) { if (on) SDL_StartTextInput(win); else SDL_StopTextInput(win); } }
+#endif
 uint32_t bones_plat_audio_open(void) { if (headless || au) return 48000; if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) return 0; SDL_AudioSpec s = { SDL_AUDIO_F32, 2, 48000 }; au = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &s, NULL, NULL); if (!au) return 0; SDL_ResumeAudioStreamDevice(au); return 48000; }
 uint32_t bones_plat_audio_queued(void) { return au ? (uint32_t)(SDL_GetAudioStreamQueued(au) / 8) : 0; }
 // BONES_SOUND=out.f32 keeps what a game without a window plays: 48000 pairs of floats per second.
@@ -302,7 +320,9 @@ uint32_t bones_plat_is_web(void) { return 0; }
 void bones_plat_clip_set(const uint8_t *p, size_t n) { char *s = win ? malloc(n + 1) : NULL; if (!s) return; memcpy(s, p, n); s[n] = 0; SDL_SetClipboardText(s); free(s); }
 int32_t bones_plat_clip_get(uint8_t *o, size_t n) { if (!win || !SDL_HasClipboardText()) return -1; char *s = SDL_GetClipboardText(); if (!s) return -1; size_t m = strlen(s); if (m && m <= n) memcpy(o, s, m); SDL_free(s); return m > INT32_MAX ? -1 : (int32_t)m; }
 void bones_plat_canvas(uint32_t lines) { (void)lines; }
+#if !defined(SDL_PLATFORM_ANDROID)
 void bones_plat_typing_at(float x, float y, float w, float h) { if (!win) return; float d = SDL_GetWindowPixelDensity(win); if (!(d > 0)) d = 1; SDL_Rect r = { (int)(x / d), (int)(y / d), (int)(w / d), (int)(h / d) }; SDL_SetTextInputArea(win, &r, 0); }
+#endif
 int32_t bones_plat_languages(uint8_t *o, size_t n) { int k = 0; SDL_Locale **l = SDL_GetPreferredLocales(&k); if (!l) return -1; char t[512]; size_t m = 0;
   for (int i = 0; i < k && m < sizeof t - 32; i++) { int w = snprintf(t + m, sizeof t - m, "%s%.8s%s%.8s", i ? "," : "", l[i]->language, l[i]->country ? "-" : "", l[i]->country ? l[i]->country : ""); if (w > 0) m += (size_t)w; }
   SDL_free(l); if (m && m <= n) memcpy(o, t, m); return m ? (int32_t)m : -1; }
@@ -318,6 +338,7 @@ static int font_path(char *o, size_t cap, const char *name) {
 #elif defined(_WIN32)
   return font_at(o, cap, getenv("WINDIR"), "\\Fonts\\", name) || font_at(o, cap, getenv("LOCALAPPDATA"), "\\Microsoft\\Windows\\Fonts\\", name);
 #elif defined(__ANDROID__)
+  if (strstr(name, "ColorEmoji")) return 0; // layers of outlines since Android 13, which `ui` does not read: bones_plat_font_ink draws them
   return font_at(o, cap, "/system/fonts/", "", name) || font_at(o, cap, "/product/fonts/", "", name);
 #else
   // Every distribution sorts its fonts into other folders.
@@ -333,7 +354,9 @@ uint32_t bones_plat_font_open(const uint8_t *p, size_t n) { char name[256], f[20
 int32_t bones_plat_font_size(uint32_t t) { return t && t < 32 && faces[t].io && faces[t].n >= 0 && faces[t].n < INT32_MAX ? (int32_t)faces[t].n : -2; }
 uint32_t bones_plat_font_part(uint32_t t, uint32_t at, uint8_t *o, size_t n) { if (!t || t >= 32 || !faces[t].io || SDL_SeekIO(faces[t].io, at, SDL_IO_SEEK_SET) < 0) return 0; return (uint32_t)SDL_ReadIO(faces[t].io, o, n); }
 void bones_plat_font_close(uint32_t t) { if (t && t < 32 && faces[t].io) { SDL_CloseIO(faces[t].io); faces[t].io = NULL; } }
+#if !defined(__ANDROID__) // android.c
 int32_t bones_plat_font_ink(const uint8_t *p, size_t n, float em, uint32_t thick, float *f, size_t fn, uint8_t *o, size_t cap) { (void)p; (void)n; (void)em; (void)thick; (void)f; (void)fn; (void)o; (void)cap; return -1; } // see engine/ui/chain.blood: natively the system's font files do
+#endif
 int32_t bones_plat_font_png(const uint8_t *p, size_t n, uint32_t *wh, size_t k, uint8_t *o, size_t cap) { if (k < 2) return -1; SDL_IOStream *io = SDL_IOFromConstMem(p, n); SDL_Surface *a = io ? SDL_LoadPNG_IO(io, true) : NULL, *b = a ? SDL_ConvertSurface(a, SDL_PIXELFORMAT_RGBA32) : NULL; int32_t m = -1; SDL_DestroySurface(a);
   if (b && b->w > 0 && b->h > 0 && b->w < 1024 && b->h < 1024 && (size_t)(b->w * b->h * 4) <= cap) { wh[0] = (uint32_t)b->w; wh[1] = (uint32_t)b->h; m = b->w * b->h * 4; for (int y = 0; y < b->h; y++) memcpy(o + y * b->w * 4, (uint8_t *)b->pixels + y * b->pitch, (size_t)b->w * 4); }
   SDL_DestroySurface(b); return m; }

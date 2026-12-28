@@ -10,7 +10,7 @@ import { ROOT, Refusal, exec, rel, output, hasAgent, lock, sleep } from './core.
 import * as blood from './build.mjs'
 import { compile, split, EV, PADS, KEYS } from './script.mjs'
 import { load, save, shrink, suspicious } from './png.mjs'
-import { Runs } from './link.mjs'
+import { Runs, using } from './link.mjs'
 import { zip, unzip } from './zip.mjs'
 
 /// Android 9 has Vulkan 1.1 on every 64-bit phone that came with it, and Blood needs its C library. 36 is what Google Play asks of new apps and updates since 31 August 2026.
@@ -189,6 +189,8 @@ async function begin(ctx, a, args) {
     const dir = mkdtempSync(join(tmpdir(), 'bones-')), sock = join(dir, 's'), log = ctx.session.path('logs', id + '.log'), save = ctx.session.path('save', id, 'x').slice(0, -2); mkdirSync(save, { recursive: true }); await run(ctx, d.k.adb, ['-s', d.serial, 'forward', `localfilesystem:${sock}`, `localabstract:${id}`])
     const fd = openSync(log, 'w', 0o600), p = spawn(d.k.adb, ['-s', d.serial, 'shell', `logcat -v raw -s bones --pid=${pid} & L=$!; while [ -d /proc/${pid} ]; do sleep 1; done; sleep 1; kill $L`], { stdio: ['ignore', fd, fd], detached: true }); closeSync(fd); p.unref()
     Runs.keep(ctx.session, { id, game: a.game, pid: p.pid, sock, token, log, dir, save, web: false, blind: false, window: true, linked: true, started: Date.now(), env: set, phone: { adb: d.k.adb, serial: d.serial, id: a.id, at: inFiles(a.id, 'shot.png') } })
+    // The first start after an install compiles every shader; a picture taken before that would show nothing.
+    ctx.progress?.(`${a.name} loads`); await using(Runs.find(ctx.session, id), l => l.ask('state', { timeout: 300000 }))
   }
   return { d, text: `${b.text}\nstarted on ${d.serial}${ms ? `, its window stood after ${ms} ms` : ''}${linked ? `; bones state, look, play and log speak to it, too` : ''}` }
 }
