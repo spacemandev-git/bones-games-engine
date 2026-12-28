@@ -32,6 +32,8 @@ if c.state() == .Open { let _ = c.send(data) }
 - Files on the same port: `ServerDesc { pages: [ws.Page.new("index.html", ws.kind_of("index.html"), bytes)] }`. They lie in memory, packed with gzip where that helps, and only these paths exist, so nobody asks their
   way out of a folder. GET and HEAD, `ETag` and 304; `page_head` holds more header lines for all of them. Everything else is still greeted as a WebSocket.
 - UDP packets carry any sender's address that somebody wrote on them. Prove a sender before answering with more than was asked.
+- **Direct lines to browsers** beside their WebSockets (WebRTC, [rtc](../rtc/README.md)): `ws.Lines.open(address, stun, port, lan, most)` finds out where browsers reach the UDP port (`ws.Reach`); a card that came by WebSocket goes to `meet`, and what that gives goes back.
+  Datagrams for which `rtc.is_ours` holds go to `take`, then look into `host.mail`; `post(now, mut s, true)` every 10 to 50 ms. `words()` tells the owner. `realm` and `tools/relay` do it like this.
 - In the package: `Dep { name: "ws", caps: [.Net, .Clock, .Random, .Scheduler], allow_ffi: true }` and `ffi: Ffi {}`. A `main` provides
   `std.sys.Host, std.tasks.PoolTasks, std.os.Libc`.
 

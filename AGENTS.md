@@ -11,6 +11,7 @@ Making a game or asset? Start here. Changing the engine, tools, library, docs or
 | to change a game that exists | `tools/bones guide --game my_game "the jump: higher"`: where that stands in it and in the engine |
 | a model, also for other programs | `tools/bones assets search "garden chair"` first. Your own: `tools/bones model guide` is one page, all you need; then `tools/bones model look build/chair.txt` and `model export build/chair.txt --save build/chair.glb` |
 | a flat picture, icon, tile | `tools/bones sprite guide` is one page, all you need; then `tools/bones sprite draw build/icon.draw --save build/icon.png` |
+| a screen: inventory, shop | `tools/bones guide screens`, `ui add my_game bag` |
 | a sound | `tools/bones sound render "heavy wooden door slams" --save build/door.wav` |
 | a material | `tools/bones mat show "old mossy brick, wet"` |
 | a person or an animal | `tools/bones character describe "tired old wizard, blue robe"` |
@@ -24,9 +25,9 @@ Making a game or asset? Start here. Changing the engine, tools, library, docs or
 ### Try it in the game you will deliver
 In the empty third-person game change these lines.
 ```text
-assets/world.scene   sky look=golden_hour                (hour and weather)
-                     cover dry                           (what grows on the land)
-my_game.blood        camera: "orbit distance 6 pitch -14" (KitDesc)
+assets/world.scene   sky look=golden_hour     (hour and weather)
+                     cover dry                (what grows on the land)
+my_game.blood        camera: "orbit distance 6 pitch -14"   (KitDesc)
 ```
 In `Game.step`, log to the browser console in the same frame as the key.
 ```blood
@@ -51,8 +52,6 @@ tools/bones go my_game --web  # plays the browser build, too
 A checkout just made or updated needs `sh tools/fetch-native.sh`, `npm ci` and `tools/blood pkg fetch` once; models alone need only the last. Always `tools/blood`, never `blood`.
 
 **Before your first line of Blood** run `tools/bones guide blood`: one screen, what differs from Rust, Swift and TypeScript.
-
-For WebGPU in headless Chromium use `screenshot --web` or `launch` from `tools/browser.mjs`. A plain launch may give a smaller, simpler picture.
 
 ## Done, for what you make
 1. `tools/bones go my_game` says PASS: check clean, your tests pass, the playtest reaches the goal.

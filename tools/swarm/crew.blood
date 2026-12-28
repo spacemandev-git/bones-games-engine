@@ -17,6 +17,7 @@ fn crew(p: Plan, first: u64, step: u64, truth: [std.sync.Atomic<u64>], gone: [st
     let t = Tally.new()
     let bots: Vec<Bot> = []
     let fds: Vec<Option<std.os.Fd>> = Vec.new_linear<Option<std.os.Fd>>()
+    let lanes: Vec<Option<std.os.Fd>> = Vec.new_linear<Option<std.os.Fd>>()
     let i = first
     while i < p.players {
         let b = Bot.new(p, i)
@@ -27,10 +28,14 @@ fn crew(p: Plan, first: u64, step: u64, truth: [std.sync.Atomic<u64>], gone: [st
         }
         bots.push(move b)
         fds.push_linear(Option<std.os.Fd>.None)
+        lanes.push_linear(Option<std.os.Fd>.None)
         i += step
     }
+    let chance = net.Rng { state: p.seed * 7919 + first ^ now_us() }
+    let id = rtc.Identity.new(dice_of(mut chance))
     let poll = std.sys.Poll.open() catch { std.sys.IoError { .. } => {
         close_all(move fds)
+        close_all(move lanes)
         t.note("no poller")
         return t
     } }
@@ -63,14 +68,17 @@ fn crew(p: Plan, first: u64, step: u64, truth: [std.sync.Atomic<u64>], gone: [st
         let soon = now + 10
         for k in 0..bots.len() {
             let due = match bots[k].life { .Away => bots[k].call_at, _ => bots[k].next }
-            if due <= now { turn(p, now, k, mut bots, mut fds, mut poll, truth, gone, mut out, mut t) } else if due < soon { soon = due }
+            if due <= now {
+                turn(p, now, k, mut bots, mut fds, lanes, mut poll, truth, gone, mut out, mut t)
+                straighten(p, now, k, id, mut bots, mut lanes, mut poll, mut t)
+            } else if due < soon { soon = due }
             // Who hears nothing looks whether something lies there that the poller kept silent about.
             if bots[k].life is .In && !bots[k].line.web && now >= bots[k].news_at + QUIET_MS {
                 bots[k].unasked = true
-                arrivals(p, now, k, mut bots, mut fds, mut poll, truth, gone, mut got, mut out, mut t)
+                arrivals(p, now, k, mut bots, mut fds, lanes, mut poll, truth, gone, mut got, mut out, mut t)
                 bots[k].unasked = false
             }
-            if !bots[k].line.calm { arrivals(p, now, k, mut bots, mut fds, mut poll, truth, gone, mut got, mut out, mut t) }
+            if !bots[k].line.calm { arrivals(p, now, k, mut bots, mut fds, lanes, mut poll, truth, gone, mut got, mut out, mut t) }
         }
         let after = now_us()
         if counting { t.round.add(after - last) }
@@ -79,7 +87,7 @@ fn crew(p: Plan, first: u64, step: u64, truth: [std.sync.Atomic<u64>], gone: [st
         if p.weather.latency + p.weather.jitter > 0 { wait = std.num.min(wait, 2) }
         let _ = std.sys.Poll.wait(mut poll, mut events, .Some(wait * 1000000)) catch { std.sys.IoError { .. } => 0 }
         last = now_us()
-        for e in events { arrivals(p, last / 1000, e.token.raw, mut bots, mut fds, mut poll, truth, gone, mut got, mut out, mut t) }
+        for e in events { arrivals(p, last / 1000, e.token.raw % bots.len(), mut bots, mut fds, lanes, mut poll, truth, gone, mut got, mut out, mut t) }
     }
     for k in 0..bots.len() {
         bots[k].settle(mut t)
@@ -92,12 +100,13 @@ fn crew(p: Plan, first: u64, step: u64, truth: [std.sync.Atomic<u64>], gone: [st
         }
     }
     close_all(move fds)
+    close_all(move lanes)
     t
 }
 fn p_quiet(mut bots: Vec<Bot>) { for b in mut bots { b.dir_left = 0 } }
 
 /// Someone's time has come: to call, to give up calling, or to act.
-fn turn(p: Plan, now: u64, k: u64, mut bots: Vec<Bot>, mut fds: Vec<Option<std.os.Fd>>, mut poll: std.sys.Poller, truth: [std.sync.Atomic<u64>], gone: [std.sync.Atomic<u64>], mut out: Vec<Vec<u8>>, mut t: Tally) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+fn turn(p: Plan, now: u64, k: u64, mut bots: Vec<Bot>, mut fds: Vec<Option<std.os.Fd>>, lanes: Vec<Option<std.os.Fd>>, mut poll: std.sys.Poller, truth: [std.sync.Atomic<u64>], gone: [std.sync.Atomic<u64>], mut out: Vec<Vec<u8>>, mut t: Tally) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
     if bots[k].life is .Away {
         if now >= p.to { bots[k].call_at = p.end } else { call(p, now, k, mut bots, mut fds, mut poll, gone, mut t) }
         return
@@ -111,7 +120,7 @@ fn turn(p: Plan, now: u64, k: u64, mut bots: Vec<Bot>, mut fds: Vec<Option<std.o
         }
         bots[k].next = now + 50
         let got: Vec<Vec<u8>> = []
-        if bots[k].line.stage is .Calling | .Asking { arrivals(p, now, k, mut bots, mut fds, mut poll, truth, gone, mut got, mut out, mut t) }
+        if bots[k].line.stage is .Calling | .Asking { arrivals(p, now, k, mut bots, mut fds, lanes, mut poll, truth, gone, mut got, mut out, mut t) }
         if bots[k].life is .Away { return }
     } else {
         // Behind by more than a few ticks: these are not played after the fact.
@@ -122,7 +131,7 @@ fn turn(p: Plan, now: u64, k: u64, mut bots: Vec<Bot>, mut fds: Vec<Option<std.o
         bots[k].next += STEP_MS
         if bots[k].line.stage is .Calling | .Asking {
             let got: Vec<Vec<u8>> = []
-            arrivals(p, now, k, mut bots, mut fds, mut poll, truth, gone, mut got, mut out, mut t)
+            arrivals(p, now, k, mut bots, mut fds, lanes, mut poll, truth, gone, mut got, mut out, mut t)
             if bots[k].life is .Away { return }
         }
         bots[k].act(p, now, mut t)
@@ -143,13 +152,13 @@ fn turn(p: Plan, now: u64, k: u64, mut bots: Vec<Bot>, mut fds: Vec<Option<std.o
                 bots[k].session.close("bye")
                 t.left += 1
             } else { t.dropped += 1 }
-            send(now, k, mut bots, fds, mut out)
+            send(now, k, mut bots, fds, lanes, mut out)
             let pause: u64 = if bots[k].r.below(3) == 0 { 50 } else { 1000 + bots[k].r.below(4000) }
             away(now, pause, k, mut bots, mut fds, mut poll)
             return
         }
     }
-    if !send(now, k, mut bots, fds, mut out) { broken(now, k, mut bots, mut fds, mut poll, mut t) }
+    if !send(now, k, mut bots, fds, lanes, mut out) { broken(now, k, mut bots, mut fds, mut poll, mut t) }
 }
 fn call(p: Plan, now: u64, k: u64, mut bots: Vec<Bot>, mut fds: Vec<Option<std.os.Fd>>, mut poll: std.sys.Poller, gone: [std.sync.Atomic<u64>], mut t: Tally) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
     if !t.brake.take(now) {
@@ -170,6 +179,8 @@ fn call(p: Plan, now: u64, k: u64, mut bots: Vec<Bot>, mut fds: Vec<Option<std.o
     if move old is .Some(f) { std.sys.Net.close_quiet(move f) }
     let at = bots[k].start()
     bots[k].line.begin()
+    bots[k].homed = false
+    bots[k].lane.drop(now, 200)
     t.count(bots[k].session, bots[k].line.web)
     bots[k].session = greet(p, hello_of(bots[k].uid, at.x, at.z), bots[k].r.next(), now)
     bots[k].word = ""
@@ -195,7 +206,8 @@ fn move_on(p: Plan, now: u64, k: u64, mut bots: Vec<Bot>, mut fds: Vec<Option<st
     let old = std.mem.replace(mut fds[k], .Some(move fd))
     if move old is .Some(f) { std.sys.Net.close_quiet(move f) }
     bots[k].line.begin()
-    bots[k].session.moved()
+    bots[k].homed = false
+    if !bots[k].lane.up(now) { bots[k].session.moved() }
     bots[k].moved_at = now
     t.moved += 1
 }
@@ -211,8 +223,20 @@ fn broken(now: u64, k: u64, mut bots: Vec<Bot>, mut fds: Vec<Option<std.os.Fd>>,
     away(now, 1000, k, mut bots, mut fds, mut poll)
 }
 /// Sends what the session has to say. False when the connection is gone.
-fn send(now: u64, k: u64, mut bots: Vec<Bot>, fds: Vec<Option<std.os.Fd>>, mut out: Vec<Vec<u8>>) -> bool needs { std.sys.Net } {
-    if !(bots[k].line.stage is .Ready) { return true }
+fn send(now: u64, k: u64, mut bots: Vec<Bot>, fds: Vec<Option<std.os.Fd>>, lanes: Vec<Option<std.os.Fd>>, mut out: Vec<Vec<u8>>) -> bool needs { std.sys.Net } {
+    let ready = bots[k].line.stage is .Ready
+    if lanes[k] is .Some(lane) {
+        // Over the WebSocket until the server has written there, or it could not come back to it.
+        if bots[k].lane.up(now) && (bots[k].homed || !ready) {
+            out.clear()
+            bots[k].session.flush(now, mut out)
+            for d in out { let _ = bots[k].lane.peer[0].send(d) }
+            bots[k].lane.flush(lane, now)
+            return true
+        }
+        bots[k].lane.flush(lane, now)
+    }
+    if !ready { return true }
     out.clear()
     bots[k].session.flush(now, mut out)
     if fds[k] is .Some(fd) {
@@ -222,18 +246,27 @@ fn send(now: u64, k: u64, mut bots: Vec<Bot>, fds: Vec<Option<std.os.Fd>>, mut o
     false
 }
 /// Takes what has come in for one bot.
-fn arrivals(p: Plan, now: u64, k: u64, mut bots: Vec<Bot>, mut fds: Vec<Option<std.os.Fd>>, mut poll: std.sys.Poller, truth: [std.sync.Atomic<u64>], gone: [std.sync.Atomic<u64>], mut got: Vec<Vec<u8>>, mut out: Vec<Vec<u8>>, mut t: Tally) needs { std.sys.Net, std.sys.Poll } {
+fn arrivals(p: Plan, now: u64, k: u64, mut bots: Vec<Bot>, mut fds: Vec<Option<std.os.Fd>>, lanes: Vec<Option<std.os.Fd>>, mut poll: std.sys.Poller, truth: [std.sync.Atomic<u64>], gone: [std.sync.Atomic<u64>], mut got: Vec<Vec<u8>>, mut out: Vec<Vec<u8>>, mut t: Tally) needs { std.sys.Net, std.sys.Poll } {
     got.clear()
     let alive = false
     let before = bots[k].line.came
     if fds[k] is .Some(fd) { alive = bots[k].line.receive(fd, now, mut got) } else { return }
     bots[k].lump = bots[k].line.came - before
-    for d in got { let _ = bots[k].session.receive(now, d) }
+    for d in got { if bots[k].session.receive(now, d) && !bots[k].session.tried() { bots[k].homed = true } }
+    if lanes[k] is .Some(lane) {
+        let stood = bots[k].lane.open
+        got.clear()
+        bots[k].lane.take(lane, now, p.port, mut got)
+        for d in got { let _ = bots[k].session.receive(now, d) }
+        if bots[k].lane.open && !stood { t.lined += 1 }
+        // Handshakes go on at once.
+        bots[k].lane.flush(lane, now)
+    }
     for m in move std.mem.take(mut bots[k].session.mail) {
         if m.call == CALL_SNAPSHOT { if bots[k].client.read(m.data) { bots[k].look(p, now, truth, mut t) } else {
             t.unread += 1
             bots[k].unread += 1
-        } } else if m.call == CALL_HEARD { bots[k].hear(now, m.data, p, mut t) } else if m.call == CALL_GATE && m.data.len() > 1 && m.data[0] != 0 {
+        } } else if m.call == CALL_CARD { if !bots[k].lane.peer.is_empty() { if (try rtc.Card.read(m.data)) is .Ok(c) { let _ = bots[k].lane.peer[0].meet(now, c) } } } else if m.call == CALL_HEARD { bots[k].hear(now, m.data, p, mut t) } else if m.call == CALL_GATE && m.data.len() > 1 && m.data[0] != 0 {
             bots[k].word = std.text.from_utf8_lossy(m.data[1..])
             alive = false
         }

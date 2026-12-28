@@ -1,0 +1,191 @@
+namespace kit
+
+/// Screens of the game's own from text files in its assets, such as `assets/bag.ui`. Keep them as a field, `screens: kit.Screens = kit.Screens {}`, and call `show` every frame.
+/// A file that is changed while the game runs is taken at once.
+pub struct Screens {
+    all: ui.Screens = ui.Screens {}
+    files: Vec<scene.Watch> = []
+    names: Vec<str> = []
+    /// Pictures on their way: their names and their files.
+    coming: Vec<(str, u32)> = []
+    /// A window of ours is open and the round stands still.
+    paused: bool = false
+}
+/// Shows `assets/NAME.ui` with the values of `x`, a struct with `@derive(ui.Shown)`: a display during a round, a window while it is open, which stops the round and frees the mouse.
+/// Call it in every frame after the world was drawn, not only while the game plays.
+pub fn Screens.show<T: ui.Shown>(mut s: Screens, mut k: Kit, name: str, x: T) needs { plat.Plat } {
+    k.has_screens = .Some(true)
+    if s.follow(k, name) {
+        s.all.show(mut k.ui, name, x)
+        for w in s.all.prompts() { if k.settings.bindings.list.any({ b => b.action == w }) { s.all.named(w, k.keys(w)) } }
+        if held.ui_abilities() { s.row(mut k) }
+        if held.ui_wheels() { s.rings(mut k) }
+        if held.signs() { s.signs(mut k, name) }
+        s.settle(mut k)
+        for n in s.all.wanted() { s.coming.push((n.clone(), plat.Plat.file_open(k.path("$n.png")))) }
+        if s.coming.len() > 0 { s.pictures(mut k) }
+    }
+}
+/// The abilities of the screen: one that is pressed while it is ready is told by `did`.
+fn Screens.row(mut s: Screens, mut k: Kit) {
+    let all = s.all.abilities()
+    if all.is_empty() || !k.playing() { return }
+    for a in all { if !a.does_nothing() && !(a.cell.wait > 0.0 || a.cell.lacks || a.cell.locked) && k.actions.buffered(a.action) {
+        k.actions.consume(a.action)
+        s.all.used(a)
+    } }
+    k.abilities([(a.action.clone(), a.cell.clone()) for a in all])
+}
+fn Screens.rings(mut s: Screens, mut k: Kit) {
+    for w in s.all.wheels() { if k.playing() { if k.wheel(w.action, w.parts) is .Some(n) { s.all.chose(w, n) } } }
+}
+/// A mark of a screen as the level answers it: where it stands now, and whether the player could see it there.
+struct Ask { form: str, id: str, over: str, up: f32, at: Option<math.Vec3>, own: bool, seen: bool = true, lost: bool = false, told: bool = false }
+/// The marks of the screen named `form`. What stands over an entity comes one picture later, for only the level knows where that is.
+fn Screens.signs(mut s: Screens, mut k: Kit, form: str) needs { plat.Plat } {
+    let all = s.all.marks()
+    let was = [a.clone() for a in k.signs.asks if a.form == form]
+    if all.is_empty() && was.is_empty() { return }
+    k.signs.asks.retain { a => a.form != form }
+    if !k.playing() { return }
+    let feet = k.stands_at()
+    // Of each action only the nearest prompt is there.
+    let near: Vec<(str, u64, f32)> = []
+    for n in 0..all.len() {
+        let m = all[n]
+        let a = Ask { form: form.clone(), id: m.id.clone(), over: m.over.clone(), up: m.up, at: if m.at is .Some(p) { .Some(p.add(math.Vec3.new(0.0, m.up, 0.0))) } else { .None }, own: m.at.is_some() }
+        for q in was { if q.id == a.id && q.over == a.over {
+            a.seen = q.seen
+            a.told = q.told
+            if q.lost && !q.told {
+                app.mistake("screen $form: a mark stands over `${a.over}`, but the scene has no entity of that name")
+                a.told = true
+            }
+            if !a.own { a.at = q.at }
+        } }
+        if a.at is .Some(p) { if m.kind == .Prompt {
+            let far = math.Vec2.new(p.x - feet.x, p.z - feet.z).length()
+            if far <= m.reach && (p.y - feet.y).abs() < 3.0 {
+                if (near.find_index { q => q.0 == m.more }) is .Some(i) { if far < near[i].2 { near[i] = (m.more.clone(), n, far) } } else { near.push((m.more.clone(), n, far)) }
+            }
+        } }
+        k.signs.asks.push(a)
+    }
+    let first = k.signs.asks.len() - all.len()
+    for n in 0..all.len() {
+        let m = all[n]
+        let .Some(at) = k.signs.asks[first + n].at else { continue }
+        match m.kind {
+            .Bar => if k.signs.asks[first + n].seen { k.bar_over(at, m.value, m.words) }
+            .Marker => k.marker_at(at, m.icon, "$form ${m.id}", m.main)
+            .Says => k.says_at(at, m.words, m.more)
+            .Prompt => {
+                if !(near.any { q => q.1 == n }) { continue }
+                let hit = if m.hold <= 0.0 { k.actions.buffered(m.more) } else { k.signs.keeps(k.me, m.more, k.actions.held(m.more), m.hold, k.app.dt) }
+                if hit {
+                    k.actions.consume(m.more)
+                    s.all.met_by(m)
+                }
+                k.sign_at(Sign { kind: .Prompt, at, words: m.words.clone(), more: m.more.clone(), who: k.me, value: k.signs.part(k.me, m.more, m.hold) })
+            }
+        }
+    }
+}
+/// Tells the marks of screens where their entities stand, and which of them a wall hides.
+fn Level.answer(l: Level, mut k: Kit) {
+    for n in 0..k.signs.asks.len() {
+        let a = k.signs.asks[n].clone()
+        if !a.own {
+            if l.find(a.over) is .Some(p) { a.at = .Some(p.add(math.Vec3.new(0.0, a.up, 0.0))) } else {
+                a.at = .None
+                a.lost = l.ready
+            }
+        }
+        if a.at is .Some(p) { a.seen = l.sees(k, p) }
+        k.signs.asks[n] = a
+    }
+}
+/// Takes the pictures that have come. One of up to 48 pixels keeps its pixels sharp; a big one is made smaller, since it is shown small.
+fn Screens.pictures(mut s: Screens, mut k: Kit) needs { plat.Plat } {
+    let on: Vec<(str, u32)> = []
+    for c in s.coming {
+        let n = plat.Plat.file_size(c.1)
+        if n == -1 {
+            on.push(c.clone())
+            continue
+        }
+        let v: Vec<u8> = Vec.filled(if n < 0 { 0 } else { n.to_u64() }, 0u8)
+        let _ = plat.Plat.file_read(c.1, mut v)
+        let m = held.picture(v, image.Caps {}) catch { _ => {
+            if c.0 != "map" { app.mistake("there is no icon and no picture assets/${c.0}.png") }
+            continue
+        } }
+        let sharp = m.w <= 48 && m.h <= 48
+        while m.w > 256 || m.h > 256 { m = halved(m) }
+        if k.ui.canvas.add_image(m.w, m.h, m.pixels) is .Some(i) { s.all.picture(c.0, ui.Image { sharp, ..i }) }
+    }
+    s.coming = on
+}
+/// A picture of half the size, each point the mean of four.
+fn halved(m: image.Image) -> image.Image {
+    let (w, h) = (std.num.max(m.w / 2, 1), std.num.max(m.h / 2, 1))
+    let px: Vec<u8> = Vec.filled((w * h * 4).to_u64(), 0u8)
+    for y in 0..h.to_u64() { for x in 0..w.to_u64() {
+        // Colours count as much as they cover, or a dark rim grows round the thing.
+        let (c, a): ([u32; 3], u32) = ([0, 0, 0], 0)
+        for q in 0..4u64 {
+            let at = (std.num.min(y * 2 + q / 2, m.h.to_u64() - 1) * m.w.to_u64() + std.num.min(x * 2 + q % 2, m.w.to_u64() - 1)) * 4
+            let k = m.pixels[at + 3].to_u32()
+            a += k
+            for z in 0..3u64 { c[z] += m.pixels[at + z].to_u32() * k }
+        }
+        let at = (y * w.to_u64() + x) * 4
+        for z in 0..3u64 { px[at + z] = if a == 0 { 0 } else { (c[z] / a).to_u8() } }
+        px[at + 3] = (a / 4).to_u8()
+    } }
+    image.Image { w, h, pixels: px }
+}
+/// Reads the file when it is there or new; true when the screen may be seen now.
+fn Screens.follow(mut s: Screens, k: Kit, name: str) -> bool needs { plat.Plat } {
+    let at = s.names.len()
+    for i in 0..s.names.len() { if s.names[i] == name { at = i } }
+    if at == s.names.len() {
+        s.names.push(name.clone())
+        s.files.push(scene.Watch.new(k.path("$name.ui")))
+    }
+    let was = s.files[at].missing
+    // A window that is shut is looked at now and then only.
+    s.files[at].every = if s.all.hidden(name) { 120 } else { 15 }
+    if s.files[at].poll() is .Some(t) { s.all.put(name, t) }
+    if s.files[at].missing && !was && !s.all.has(name) { app.mistake("there is no screen assets/$name.ui") }
+    !k.agent.recording() && (k.playing() || s.paused)
+}
+/// Lays the round aside while a window is open.
+fn Screens.settle(mut s: Screens, mut k: Kit) {
+    let open = s.all.any_open()
+    if open == s.paused { return }
+    s.paused = open
+    k.lay_aside(open)
+}
+/// The row, from 0, of the button or thing with `does=name` that was pressed; 0 for one in no list. Each press is told once.
+pub fn Screens.did(mut s: Screens, name: str) -> Option<u64> { s.all.did(name) }
+/// From which row to which a thing with `moves=name` was put.
+pub fn Screens.moved(mut s: Screens, name: str) -> Option<(u64, u64)> { s.all.moved(name) }
+/// What a slider (or a switch: 1) of the screen says now: `g.screens.num("forge", "amount")`.
+pub fn Screens.num(s: Screens, screen: str, name: str) -> f64 { s.all.num(screen, name) }
+/// The same as words, for tabs, choices and fields.
+pub fn Screens.text(s: Screens, screen: str, name: str) -> str { s.all.text(screen, name) }
+pub fn Screens.is_open(s: Screens, name: str) -> bool { s.all.is_open(name) }
+/// Opens a window from the game, such as a shop at its keeper's side. It comes with the next `show`.
+pub fn Screens.open(mut s: Screens, mut k: Kit, name: str) {
+    s.all.open(name)
+    s.settle(mut k)
+}
+pub fn Screens.shut(mut s: Screens, mut k: Kit, name: str) {
+    s.all.shut(name)
+    s.settle(mut k)
+}
+/// A picture for `icon=NAME`, `picture NAME` and `map NAME`.
+pub fn Screens.picture(mut s: Screens, name: str, i: ui.Image) { s.all.picture(name, i) }
+/// Goes into the room that `draw NAME` leaves in the screen shown just before: fill it with parts of `k.ui` and `close` it when this is true.
+pub fn Screens.room(s: Screens, mut k: Kit, name: str) -> bool { s.all.room(mut k.ui, name) }

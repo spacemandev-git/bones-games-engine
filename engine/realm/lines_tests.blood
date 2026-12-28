@@ -1,0 +1,255 @@
+namespace realm
+
+/// A world that writes down every input of everybody, and what they say.
+struct Scroll { log: Vec<str> = [], inputs: Vec<u64> = [], heard: Vec<u8> = [] }
+impl World for Scroll {
+    fn admit(mut w: Scroll, mut store: Store, who: Login) -> Result<u32, str> { .Ok(std.bytes.load_u32_le(who.extra, 0)) }
+    fn enter(mut w: Scroll, mut s: net.Server, mut store: Store, uid: u32) {
+        w.log.push("+$uid")
+        s.look(uid, 0.0, 0.0)
+    }
+    fn leave(mut w: Scroll, mut s: net.Server, mut store: Store, uid: u32) { w.log.push("-$uid") }
+    fn mail(mut w: Scroll, mut s: net.Server, mut store: Store, uid: u32, m: net.Mail) { w.heard.append_copy(m.data) }
+    fn tick(mut w: Scroll, mut s: net.Server, mut store: Store, tick: u32) {
+        if s.input(7) is .Some(q) { w.inputs.push(q) }
+        s.put(7, 1, 7, 0.0, 0.0, [tick.to_i32(), 0])
+    }
+}
+struct Still { n: u64 = 0 }
+impl net.Mover for Still {
+    fn step(mut m: Still, input: u64) { m.n = input }
+    fn correct(mut m: Still, fields: [i32]) {}
+}
+/// A player whose every input is a number of its own, and how long they waited for the newest snapshot at most.
+struct Runner { v: Visit, me: Still = Still {}, n: u64 = 0, tick: u32 = 0, at: u64 = 0, gap: u64 = 0 }
+fn Runner.new(r: Realm) -> Runner needs { plat.Net } {
+    let v = guest(r, "ws", 7)
+    v.lined = true
+    Runner { v }
+}
+fn stroll(mut r: Realm, mut w: Scroll, mut p: Runner, most: u64, until: |Realm, Runner| -> bool) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.os.Libc, std.tasks.Tasks, plat.Net } fails { std.sys.IoError } {
+    let end = std.sys.Clock.now() / 1000000 + most
+    loop {
+        let now = std.sys.Clock.now() / 1000000
+        if now > end { return false }
+        p.v.pump(now)
+        if p.v.client.tick != p.tick || p.at == 0 {
+            if p.at != 0 { p.gap = std.num.max(p.gap, now - p.at) }
+            p.tick = p.v.client.tick
+            p.at = now
+        }
+        for _ in 0..p.v.steps() {
+            p.n += 1
+            p.v.client.drive(mut p.me, 7, p.n)
+        }
+        p.v.flush(now)
+        let _ = r.turn(mut w, mut blank())?
+        if until(r, p) { return true }
+    }
+}
+/// Each input came once, in order; how many were left out.
+fn Scroll.once(w: Scroll) -> u64 {
+    for k in 1..w.inputs.len() { assert w.inputs[k] > w.inputs[k - 1] }
+    if w.inputs.is_empty() { 0 } else { w.inputs[w.inputs.len() - 1] - w.inputs[0] + 1 - w.inputs.len() }
+}
+fn shut_down(mut r: Realm, mut w: Scroll) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.os.Libc, std.tasks.Tasks } fails { std.sys.IoError } {
+    r.close(mut w, mut blank())
+    while r.turn(mut w, mut blank())? {}
+}
+/// Quiet as a road that swallows everything: the server knows nothing of the lines it had.
+fn Realm.cut(mut r: Realm) {
+    let h = rtc.Host.new([3u8; 32])
+    h.places = r.lines.host.places.clone()
+    r.lines.host = move h
+}
+
+fn Realm.on_line(r: Realm) -> bool { r.gate.guests.any({ v => is_line(v.from) }) }
+test "a session moves to a line beside its WebSocket and home again when that dies: nobody leaves, no input counts twice" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, plat.Net } {
+        let dir = std.r#test.TempDir.with_prefix("realm")?
+        defer std.r#test.TempDir.close(move dir)?
+        let (r, w) = (Realm.open(desk(dir.path(), 0, true))?, Scroll {})
+        let p = Runner.new(r)
+        assert stroll(mut r, mut w, mut p, 20000, { r, p => r.on_line() && p.v.direct() })?
+        let home = r.gate.guests[0].home
+        assert home & SOCKET != 0 && r.sockets.is_open(home & ~SOCKET)
+        // Longer than a WebSocket stays open that nobody uses.
+        let _ = stroll(mut r, mut w, mut p, OLD_MS + 500, { _, _ => false })?
+        assert r.on_line() && p.v.direct() && r.gate.guests[0].home == home && r.sockets.is_open(home & ~SOCKET)
+        p.gap = 0
+        for round in 0..3u8 {
+            p.v.beside.rest = 100
+            r.cut()
+            assert p.v.tell(5, [round], true)
+            assert stroll(mut r, mut w, mut p, 5000, { r, p => !r.on_line() && !p.v.direct() })?
+            assert r.gate.guests[0].from == home && r.gate.guests[0].home == NOWHERE
+            assert stroll(mut r, mut w, mut p, 5000, { _, p => p.v.session.pending() == 0 })?
+            assert stroll(mut r, mut w, mut p, 20000, { r, p => r.on_line() && p.v.direct() })?
+        }
+        // A second of silence, and what a busy machine adds.
+        assert p.gap < 1500
+        assert w.log.len() == 1 && w.heard.view_of().eq([0, 1, 2]) && p.v.state() == .In
+        let left_out = w.once()
+        assert left_out < 60 * 5
+        shut_down(mut r, mut w)?
+    }
+}
+test "a WebSocket that breaks while the line is in use is made anew, and is there when the line dies" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, plat.Net } {
+        let dir = std.r#test.TempDir.with_prefix("realm")?
+        defer std.r#test.TempDir.close(move dir)?
+        let (r, w) = (Realm.open(desk(dir.path(), 0, true))?, Scroll {})
+        let p = Runner.new(r)
+        assert stroll(mut r, mut w, mut p, 20000, { r, p => r.on_line() && p.v.direct() })?
+        let home = r.gate.guests[0].home
+        r.sockets.close(home & ~SOCKET, 1001, "a cable was pulled")
+        p.gap = 0
+        assert stroll(mut r, mut w, mut p, 10000, { r, _ => r.gate.guests[0].home != home && r.gate.guests[0].home != NOWHERE && r.on_line() })?
+        assert p.gap < 500
+        p.v.beside.rest = 60000
+        r.cut()
+        assert stroll(mut r, mut w, mut p, 5000, { r, p => !r.on_line() && !p.v.direct() })?
+        let _ = stroll(mut r, mut w, mut p, 500, { _, _ => false })?
+        assert p.gap < 1500 && w.log.len() == 1 && p.v.state() == .In && w.inputs.len() > 30
+        let _ = w.once()
+        // Whoever goes leaves no line and no socket behind.
+        p.v.beside.again = 0
+        assert stroll(mut r, mut w, mut p, 20000, { r, p => r.on_line() && p.v.direct() })?
+        p.v.leave(std.sys.Clock.now() / 1000000)
+        for _ in 0..200u32 { let _ = r.turn(mut w, mut blank())? }
+        assert w.log.len() == 2 && r.gate.guests.is_empty() && r.lines.host.count() == 0 && r.sockets.count() == 0
+        shut_down(mut r, mut w)?
+    }
+}
+test "with --address none nobody gets a line, and nobody asks again" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, plat.Net } {
+        let dir = std.r#test.TempDir.with_prefix("realm")?
+        defer std.r#test.TempDir.close(move dir)?
+        for off in [RealmDesc { address: "none", ..desk(dir.path(), 0, true) }, desk(dir.path(), 0, false)] {
+            let (r, w) = (Realm.open(off.clone())?, Scroll {})
+            let p = Runner.new(r)
+            assert !stroll(mut r, mut w, mut p, 3000, { r, p => r.on_line() || p.v.direct() || r.lines.host.count() > 0 })?
+            assert p.v.beside.over() && p.v.state() == .In && r.lines.words() == "browsers come by WebSocket only"
+            shut_down(mut r, mut w)?
+        }
+    }
+}
+test "an address of the own network is told only to those in it" {
+    let (near, far) = (rtc.Address { ip: 0xc0a80105, port: 1 }, rtc.Address { ip: 0xcb007105, port: 1 })
+    let (home, abroad) = (0xffffc0a80107u64, 0xffffc6336401u64)
+    assert ws.tells(false, home, near) && !ws.tells(false, abroad, near) && ws.tells(false, home, far) && ws.tells(false, abroad, far) && ws.tells(true, abroad, near)
+    // Somebody with an IPv6 address.
+    assert !ws.tells(false, 0x20010db800000001, near)
+}
+
+const TARGET: u32 = 100
+const LURKER: u32 = 101
+/// A target that runs to and fro 20 m away with a number that only its owner may know, somebody who hides, and one who shoots at what they see. An input says
+/// where they saw the target, in centimetres, and whether they aim beside it on purpose.
+struct Butts { t: f32 = 0.0, on: u64 = 0, right: u64 = 0, beside: u64 = 0, wrong: u64 = 0, counts: bool = false }
+impl World for Butts {
+    fn admit(mut w: Butts, mut store: Store, who: Login) -> Result<u32, str> { .Ok(std.bytes.load_u32_le(who.extra, 0)) }
+    fn enter(mut w: Butts, mut s: net.Server, mut store: Store, uid: u32) {
+        s.hull(2, net.Hull { radius: 0.4, height: 1.8 })
+        s.hide(uid, LURKER, true)
+        s.look(uid, 0.0, 0.0)
+    }
+    fn leave(mut w: Butts, mut s: net.Server, mut store: Store, uid: u32) {}
+    fn mail(mut w: Butts, mut s: net.Server, mut store: Store, uid: u32, m: net.Mail) {}
+    fn tick(mut w: Butts, mut s: net.Server, mut store: Store, tick: u32) {
+        w.t += 0.1
+        // Half a metre a tick at the most, more than it is wide: who takes the wrong moment misses.
+        let x = w.t.sin() * 5.4
+        s.put_at(TARGET, 2, 0, net.Place { x, z: 20.0 }, [net.quant(x, 0.01), 777])
+        s.put_at(LURKER, 2, 0, net.Place { x: -9.0, z: 5.0 }, [-900, 777])
+        if s.input(7) is .Some(q) { if q != 0 {
+            let aside = q & 1 == 1
+            let to = ((q >> 1).to_f32() - 2000.0) * 0.01 + if aside { 1.0 } else { 0.0 }
+            let hit = s.shot(7, [0.0, 1.0, 0.0], [to * 2.0, 1.0, 40.0]) is .Some(h) && h.id == TARGET
+            if w.counts { if aside {
+                w.beside += 1
+                if hit { w.wrong += 1 }
+            } else {
+                w.on += 1
+                if hit { w.right += 1 }
+            } }
+        } }
+        s.put(7, 1, 7, 0.0, 0.0, [0, 0])
+        s.hurry(7, 1)
+    }
+}
+test "over the line a shot that hits on the screen counts, and what somebody may not know is not sent" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, plat.Net } {
+        let dir = std.r#test.TempDir.with_prefix("realm")?
+        defer std.r#test.TempDir.close(move dir)?
+        let place = net.Field { least: -3000, most: 3000 }
+        let (r, w) = (Realm.open(RealmDesc { server: net.ServerDesc { shape: net.Shape.of([place, net.Field { to: .Owner }]), recall: net.fair(60) }, ..desk(dir.path(), 0, true) })?, Butts {})
+        let p = Runner.new(r)
+        let (saw, since, cut): (Option<i32>, u64, bool) = (.None, 0, false)
+        let begun = std.sys.Clock.now() / 1000000
+        loop {
+            let now = std.sys.Clock.now() / 1000000
+            assert now < begun + 40000
+            p.v.pump(now)
+            for _ in 0..p.v.steps() {
+                p.n += 1
+                let q = if saw is .Some(x) { (x + 2000).to_u64() << 1 | p.n % 2 } else { 0 }
+                p.v.client.drive(mut p.me, 7, q)
+            }
+            // The picture: they answer to it in the next frame.
+            assert p.v.client.sample(LURKER) is .None
+            saw = .None
+            if p.v.client.sample(TARGET) is .Some(f) {
+                assert f[1] == 0.0
+                saw = .Some(f[0].round().to_i32())
+            }
+            p.v.flush(now)
+            let _ = r.turn(mut w, mut blank())?
+            let there = r.on_line() && p.v.direct()
+            if !there { since = now }
+            w.counts = there && now > since + 1500
+            if w.on > 150 && !cut {
+                // It has to hold on the next line, too, after a while on the WebSocket.
+                cut = true
+                p.v.beside.rest = 300
+                r.cut()
+            }
+            if w.on > 300 { break }
+        }
+        assert cut && w.right * 100 >= w.on * 98 && w.beside > 200 && w.wrong * 100 <= w.beside * 2
+        r.close(mut w, mut blank())
+        while r.turn(mut w, mut blank())? {}
+    }
+}
+test "when many come at once each gets a line, not only the first" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, plat.Net } {
+        let dir = std.r#test.TempDir.with_prefix("realm")?
+        defer std.r#test.TempDir.close(move dir)?
+        let (r, w) = (Realm.open(RealmDesc { players: 24, per_address: 100, ..desk(dir.path(), 0, true) })?, Scroll {})
+        let all: Vec<Visit> = []
+        for k in 0..24u32 {
+            let v = guest(r, "ws", 100 + k)
+            v.lined = true
+            all.push(v)
+        }
+        // Until all are in nobody asks for a line, and then all do.
+        let begun: u64 = 0
+        let end = std.sys.Clock.now() / 1000000 + 25000
+        while !all.all({ v => v.direct() }) {
+            let now = std.sys.Clock.now() / 1000000
+            assert now < end
+            let inside = all.all({ v => v.state() == .In })
+            if inside && begun == 0 { begun = now }
+            for v in mut all {
+                v.lined = begun != 0
+                v.pump(now)
+                for _ in 0..v.steps() { v.client.advance(0.0) }
+                v.flush(now)
+            }
+            let _ = r.turn(mut w, mut blank())?
+        }
+        // Whoever is turned away asks again after 42 seconds.
+        assert std.sys.Clock.now() / 1000000 < begun + 10000 && r.lines.host.refused == 0
+        shut_down(mut r, mut w)?
+    }
+}

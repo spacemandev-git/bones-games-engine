@@ -34,12 +34,16 @@ test('the handshake', async () => {
   assert.equal((await c.ask('tools/list')).error.code, -32002); const r = await c.init(); assert.equal(r.protocolVersion, '2025-03-26'); assert.ok(r.capabilities.tools); assert.equal(r.serverInfo.name, 'bones'); assert.deepEqual((await c.ask('ping')).result, {})
   const { tools } = (await c.ask('tools/list')).result; for (const n of ['new', 'check', 'test', 'lint', 'run', 'stop', 'screenshot', 'sheet', 'play', 'profile', 'build', 'list', 'api', 'docs', 'compare', 'playtest', 'assets']) assert.ok(tools.some(t => t.name === n), n)
   const hints = name => tools.find(t => t.name === name).annotations
-  for (const name of ['test', 'preflight', 'compare']) assert.equal(hints(name).readOnlyHint, false)
-  assert.equal(hints('organ').openWorldHint, true)
+  // A hint is written where it differs from what the protocol takes without it: not read-only, open world.
+  for (const name of ['test', 'preflight', 'compare']) assert.ok(!hints(name)?.readOnlyHint)
+  assert.deepEqual(tools.filter(t => t.annotations?.readOnlyHint).map(t => t.name).sort(), ['api', 'check', 'docs', 'guide', 'lint', 'list', 'log', 'state', 'status'])
+  assert.deepEqual(tools.filter(t => t.annotations?.openWorldHint === false).map(t => t.name).sort(), ['api', 'check', 'compare', 'docs', 'guide', 'lint', 'list', 'log', 'state', 'status', 'stop'])
+  assert.equal(hints('organ'), undefined); assert.deepEqual(hints('check'), { readOnlyHint: true, openWorldHint: false }); assert.deepEqual(hints('compare'), { openWorldHint: false })
   assert.deepEqual(hints('docs'), { readOnlyHint: true, openWorldHint: false })
   for (const t of tools) { assert.equal(t.inputSchema.type, 'object'); assert.equal(t.inputSchema.additionalProperties, false); assert.ok(t.description.length > 15) }
 })
 // The list is read by every session before its first word, so it is held to a size: it was 62,286 letters, then 59,300; `phone` and `go` came after that (2,300).
+// `world` and three options of `vfx` (2,100) were paid for by shorter texts: what many tools say alike, the arguments of `model`, no empty `required`.
 test('the list names every command and argument, and says a shared text once', async () => {
   const { tools } = (await c.ask('tools/list')).result, size = JSON.stringify(tools).length
   assert.deepEqual(tools.map(t => t.name), Object.keys(OPS)); assert.ok(size < 62000, `the list has ${size} letters`)
@@ -47,7 +51,7 @@ test('the list names every command and argument, and says a shared text once', a
   // The steps of an input stand whole at `play`, the settings at `run`; the others say what it is, show one line and name that tool.
   const at = (n, k) => tools.find(t => t.name === n).inputSchema.properties[k].description
   assert.equal(at('play', 'input'), OPS.play.args.input.about); assert.equal(at('run', 'env'), OPS.run.args.env.about)
-  for (const n of ['screenshot', 'playtest', 'review']) { assert.match(at(n, 'play'), /written as at the tool play: hold W 2s, press Space/); assert.ok(at(n, 'play').length < 200) }
+  for (const n of ['screenshot', 'playtest', 'review']) { assert.match(at(n, 'play'), /, as at the tool play: hold W 2s, press Space/); assert.ok(at(n, 'play').length < 200) }
 })
 test('the short list has what every game needs, and one tool for every other command', async () => {
   const f = new Client('--few'); await f.init(); const { tools } = (await f.ask('tools/list')).result, size = JSON.stringify(tools).length
