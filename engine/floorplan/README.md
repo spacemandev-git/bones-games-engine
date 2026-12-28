@@ -43,7 +43,8 @@ RTX 5090 shared with others, least seen: opaque 0.25, late 0.03, post 0.014, sky
 - One storey, and one height for all sills and heads: a plan does not show them. No stairs, no curved walls, no hollow or hatched walls.
 - Words and written sizes are not read. Give `width`, the outer width of the building, for a true scale.
 - A window or door that fills a wall from corner to corner is not found. A doorway with lines across it and no arc is taken for a window. Solid columns are left out with a note.
-- All test drawings are made by code; real scans and photographs of paper have not been tried.
+- Test drawings are made by code. Two scanned survey sheets, full of dimension lines, hatching and lettering, were tried: both are refused, and the reason given, "a wall curves", is wrong there:
+  it is a line of lettering on one and a straight pavement edge on the other. Crop such a sheet to the building, wipe out the lettering and fill the walls.
 
 ## Papers
 Otsu 1979 (threshold), Douglas and Peucker 1973 (thinning lines), Meisters 1975 (cutting ears).
