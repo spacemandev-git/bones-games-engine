@@ -1,7 +1,7 @@
 // What tools/agent/ios.mjs writes and decides, on any machine: Xcode itself is tried by hand on a Mac (docs/PHONES.md).
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { info, plist, project, choose, unsaid, threaded, square, upright, lacks, nextStep, PRIVACY, faults } from '../ios.mjs'
+import { info, plist, project, choose, unsaid, threaded, square, rounded, upright, lacks, nextStep, PRIVACY, faults } from '../ios.mjs'
 import { about } from '../phone.mjs'
 
 const lantern = more => ({ game: 'lantern', name: 'Lantern Walk', id: 'com.example.lantern', version: '1.2', build: 7, orientation: 'landscape', start: '#102030', start_picture: null, icon: null, online: false, given: new Set(['name', 'id', 'version']), ...more })
@@ -31,9 +31,10 @@ test('the simulator: the one that runs, else the newest iPhone, and none that is
   assert.equal(choose(list(at('17-2', ['iPhone 15']))), undefined); assert.equal(choose(list(at('26-5', ['iPhone 17'], ['iPad Air'])), 'ipad air').name, 'iPad Air')
 })
 test('a picture of a game on its side is turned with its top up', () => { const px = Buffer.alloc(24); for (let i = 0; i < 6; i++) px[i * 4] = i; const o = upright({ w: 2, h: 3, px }); assert.deepEqual([o.w, o.h, ...[0, 1, 2, 3, 4, 5].map(i => o.px[i * 4])], [3, 2, 1, 3, 5, 0, 2, 4]) })
+test('the start shows the icon with round corners on its colour', () => { const im = { w: 1, h: 1, px: Buffer.from([200, 200, 200, 255]) }, s = rounded(im, 40, [10, 20, 30]); assert.deepEqual([...s.px.subarray(0, 3)], [10, 20, 30]); assert.deepEqual([...s.px.subarray((20 * 40 + 20) * 4, (20 * 40 + 20) * 4 + 3)], [200, 200, 200]) })
 test('the icon is cut square and lets nothing through', () => { const im = { w: 4, h: 2, px: Buffer.alloc(32, 0) }, s = square(im, 2, [10, 20, 30]); assert.deepEqual([...s.px.subarray(0, 4)], [10, 20, 30, 255]) })
 test('the project joins every C file of the engine and holds together', () => {
-  const { pbx } = project(lantern(), 'ABCDE12345'); for (const f of ['main.c', 'platform.c', 'pads.c', 'link.c', 'net.c', 'ios.c', 'gpu.c']) assert.ok(pbx.includes(f), f); assert.match(pbx, /DEVELOPMENT_TEAM = ABCDE12345/); assert.match(pbx, /com\.example\.lantern/)
+  const { pbx } = project(lantern(), 'ABCDE12345'); for (const f of ['main.c', 'platform.c', 'pads.c', 'link.c', 'net.c', 'ios.m', 'gpu.c']) assert.ok(pbx.includes(f), f); assert.match(pbx, /DEVELOPMENT_TEAM = ABCDE12345/); assert.match(pbx, /com\.example\.lantern/)
   const ids = new Set([...pbx.matchAll(/^    ([0-9A-F]{24}) = /gm)].map(m => m[1])); for (const [r] of pbx.matchAll(/\b[0-9A-F]{24}\b/g)) assert.ok(ids.has(r), r)
 })
 test('a game that says nothing of itself is not sent to a store', () => { const l = lacks(about('start_third'), { sdk: '26.5', team: null }).map(([w]) => w).join('\n'); for (const w of [/no id/, /no icon/, /no version/, /nobody signs/]) assert.match(l, w); assert.ok(!/SDK/.test(l)); assert.ok(lacks(lantern(), { sdk: '18.5' }).some(([w]) => /SDK here is iOS 18.5/.test(w))) })

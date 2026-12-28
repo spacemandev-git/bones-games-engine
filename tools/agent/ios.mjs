@@ -59,7 +59,7 @@ export function info(a) {
   return {
     CFBundleDevelopmentRegion: 'en', CFBundleInfoDictionaryVersion: '6.0', CFBundlePackageType: 'APPL', CFBundleExecutable: '$(EXECUTABLE_NAME)', CFBundleIdentifier: '$(PRODUCT_BUNDLE_IDENTIFIER)', CFBundleName: a.name.slice(0, 15), CFBundleDisplayName: a.name,
     CFBundleShortVersionString: a.version, CFBundleVersion: String(a.build), LSRequiresIPhoneOS: true, LSApplicationCategoryType: 'public.app-category.games', UIRequiredDeviceCapabilities: ['arm64', 'metal'],
-    UILaunchScreen: { UIColorName: 'Start', ...(a.start_picture ? { UIImageName: 'StartPicture', UIImageRespectsSafeAreaInsets: true } : {}) }, UIStatusBarHidden: true, UIViewControllerBasedStatusBarAppearance: true,
+    UILaunchScreen: { UIColorName: 'Start', UIImageName: 'StartPicture', UIImageRespectsSafeAreaInsets: false }, UIStatusBarHidden: true, UIViewControllerBasedStatusBarAppearance: true,
     UISupportedInterfaceOrientations: turns, 'UISupportedInterfaceOrientations~ipad': all ? [...UPRIGHT, ...WIDE] : a.orientation === 'portrait' ? UPRIGHT : WIDE, ...(all ? {} : { UIRequiresFullScreen: true }), // an iPad would otherwise ask for all four
     UIApplicationSceneManifest: { UIApplicationSupportsMultipleScenes: false, UISceneConfigurations: { UIWindowSceneSessionRoleApplication: [{ UISceneConfigurationName: 'Game', UISceneDelegateClassName: 'SDLUIKitSceneDelegate' }] } },
     CADisableMinimumFrameDurationOnPhone: true, UIApplicationSupportsIndirectInputEvents: true, GCSupportsControllerUserInteraction: true, GCSupportedGameControllers: [{ ProfileName: 'ExtendedGamepad' }],
@@ -77,12 +77,12 @@ export function unsaid(symbols, told = {}, privacy = PRIVACY) {
 }
 
 const FRAMES = ['UIKit', 'Foundation', 'CoreFoundation', 'CoreGraphics', 'CoreText', 'QuartzCore', 'Metal', 'AVFoundation', 'AudioToolbox', 'CoreAudio', 'CoreMedia', 'CoreVideo', 'GameController', 'CoreHaptics', 'ImageIO', 'UniformTypeIdentifiers', 'OpenGLES']
-const SOURCES = ['tools/ios/main.c', ...['platform', 'pads', 'link', 'net', 'ios'].map(f => `engine/plat/native/${f}.c`), 'engine/rhi/native/gpu.c']
+const SOURCES = ['tools/ios/main.c', ...['platform.c', 'pads.c', 'link.c', 'net.c', 'ios.m'].map(f => `engine/plat/native/${f}`), 'engine/rhi/native/gpu.c']
 /// The project of Xcode, whole: one target, whose library lies in lib-iphoneos and lib-iphonesimulator beside it.
 export function project(a, signer) {
   let n = 0; const objects = {}, add = o => { const id = (++n).toString(16).toUpperCase().padStart(24, '0'); objects[id] = o; return id }, say = v => Array.isArray(v) ? `(${v.map(say).join(', ')})` : typeof v === 'object' ? `{${Object.entries(v).map(([k, x]) => `${say(k)} = ${say(x)};`).join(' ')}}` : /^[A-Za-z0-9_./]+$/.test(v) ? String(v) : `"${String(v).replace(/[\\"]/g, '\\$&').replaceAll('\n', '\\n')}"`
   const file = (path, type) => add({ isa: 'PBXFileReference', lastKnownFileType: type, name: basename(path), path, sourceTree: path[0] === '/' ? '<absolute>' : '<group>' }), built = f => add({ isa: 'PBXBuildFile', fileRef: f })
-  const sources = SOURCES.map(f => file(join(ROOT, f), 'sourcecode.c.c')), art = file('Assets.xcassets', 'folder.assetcatalog'), privacy = file('PrivacyInfo.xcprivacy', 'text.xml'), product = add({ isa: 'PBXFileReference', explicitFileType: 'wrapper.application', includeInIndex: 0, path: `${a.game}.app`, sourceTree: 'BUILT_PRODUCTS_DIR' })
+  const sources = SOURCES.map(f => file(join(ROOT, f), f.endsWith('.m') ? 'sourcecode.c.objc' : 'sourcecode.c.c')), art = file('Assets.xcassets', 'folder.assetcatalog'), privacy = file('PrivacyInfo.xcprivacy', 'text.xml'), product = add({ isa: 'PBXFileReference', explicitFileType: 'wrapper.application', includeInIndex: 0, path: `${a.game}.app`, sourceTree: 'BUILT_PRODUCTS_DIR' })
   const products = add({ isa: 'PBXGroup', children: [product], name: 'Products', sourceTree: '<group>' }), main = add({ isa: 'PBXGroup', children: [...sources, art, privacy, file('Info.plist', 'text.plist.xml'), products], sourceTree: '<group>' })
   const phase = (isa, files, more = {}) => add({ isa, buildActionMask: 2147483647, files, runOnlyForDeploymentPostprocessing: 0, ...more })
   const phases = [phase('PBXSourcesBuildPhase', sources.map(built)), phase('PBXFrameworksBuildPhase', []), phase('PBXResourcesBuildPhase', [built(art), built(privacy)]),
@@ -91,7 +91,7 @@ export function project(a, signer) {
   const both = f => ['ios-arm64', 'ios-sim-arm64'].map((t, i) => [`[sdk=${['iphoneos', 'iphonesimulator'][i]}*]`, join(ROOT, f, t)])
   const settings = {
     SDKROOT: 'iphoneos', SUPPORTED_PLATFORMS: 'iphoneos iphonesimulator', ARCHS: 'arm64', IPHONEOS_DEPLOYMENT_TARGET: MIN, TARGETED_DEVICE_FAMILY: '1,2', SUPPORTS_MACCATALYST: 'NO', PRODUCT_NAME: a.game, PRODUCT_BUNDLE_IDENTIFIER: a.id, INFOPLIST_FILE: 'Info.plist', GENERATE_INFOPLIST_FILE: 'NO', MARKETING_VERSION: a.version, CURRENT_PROJECT_VERSION: a.build, ASSETCATALOG_COMPILER_APPICON_NAME: 'AppIcon',
-    ALWAYS_SEARCH_USER_PATHS: 'NO', CODE_SIGN_STYLE: 'Automatic', DEVELOPMENT_TEAM: signer ?? '', GCC_C_LANGUAGE_STANDARD: 'gnu17', GCC_OPTIMIZATION_LEVEL: '2', CLANG_ENABLE_MODULES: 'NO', DEAD_CODE_STRIPPING: 'YES', DEBUG_INFORMATION_FORMAT: 'dwarf-with-dsym', ENABLE_BITCODE: 'NO', ENABLE_USER_SCRIPT_SANDBOXING: 'NO', ONLY_ACTIVE_ARCH: 'NO', COPY_PHASE_STRIP: 'NO', STRIP_INSTALLED_PRODUCT: 'YES', STRIP_STYLE: 'non-global', OTHER_CFLAGS: ['-Wno-unused-parameter'],
+    ALWAYS_SEARCH_USER_PATHS: 'NO', CODE_SIGN_STYLE: 'Automatic', DEVELOPMENT_TEAM: signer ?? '', GCC_C_LANGUAGE_STANDARD: 'gnu17', GCC_OPTIMIZATION_LEVEL: '2', CLANG_ENABLE_MODULES: 'NO', CLANG_ENABLE_OBJC_ARC: 'YES', DEAD_CODE_STRIPPING: 'YES', DEBUG_INFORMATION_FORMAT: 'dwarf-with-dsym', ENABLE_BITCODE: 'NO', ENABLE_USER_SCRIPT_SANDBOXING: 'NO', ONLY_ACTIVE_ARCH: 'NO', COPY_PHASE_STRIP: 'NO', STRIP_INSTALLED_PRODUCT: 'YES', STRIP_STYLE: 'non-global', OTHER_CFLAGS: ['-Wno-unused-parameter'],
     OTHER_LDFLAGS: ['-ObjC', '-lgame', '-lSDL3', '-lwgpu_native', '-lobjc', '-liconv', ...FRAMES.flatMap(f => ['-framework', f])]
   }
   both('engine/plat/third_party/sdl3').forEach(([k, d], i) => { const w = both('engine/rhi/third_party/wgpu')[i][1]; settings[`HEADER_SEARCH_PATHS${k}`] = [join(ROOT, 'engine/plat/native'), join(ROOT, 'engine/rhi/native'), join(d, 'include'), join(w, 'include')].map(p => `"${p}"`); settings[`LIBRARY_SEARCH_PATHS${k}`] = [`"$(SRCROOT)/lib-${['iphoneos', 'iphonesimulator'][i]}"`, `"${join(d, 'lib')}"`, `"${join(w, 'lib')}"`] })
@@ -114,13 +114,20 @@ export function square(im, n, under = [0, 0, 0]) {
   }
   return { w: n, h: n, px }
 }
+/// The icon with the round corners that the system gives it, on the colour of the start: without a picture of its own a game begins with it.
+export function rounded(im, n, on) {
+  const s = square(im, n, on), r = n * 0.225; for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) { const dx = Math.max(r - x - 0.5, x + 0.5 - (n - r), 0), dy = Math.max(r - y - 0.5, y + 0.5 - (n - r), 0), k = Math.min(1, Math.max(0, r - Math.hypot(dx, dy) + 0.5)), o = (y * n + x) * 4; if (k < 1) for (let j = 0; j < 3; j++) s.px[o + j] = Math.round(s.px[o + j] * k + on[j] * (1 - k)) }
+  return s
+}
 const rgb = c => [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16))
 /// Icon, colour and picture of the start, as a catalogue of Xcode.
 function art(a, dir, icon) {
   const put = (d, files) => { const at = join(dir, d); mkdirSync(at, { recursive: true }); writeFileSync(join(at, 'Contents.json'), JSON.stringify({ ...files, info: { author: 'xcode', version: 1 } }, null, 2)); return at }, c = rgb(a.start)
   put('.', {}); save(join(put('AppIcon.appiconset', { images: [{ filename: 'icon.png', idiom: 'universal', platform: 'ios', size: '1024x1024' }] }), 'icon.png'), square(icon, 1024, c))
   put('Start.colorset', { colors: [{ idiom: 'universal', color: { 'color-space': 'srgb', components: { red: String(c[0] / 255), green: String(c[1] / 255), blue: String(c[2] / 255), alpha: '1.000' } } }] })
+  // 160 points across, drawn for the finest screens. The view over the game (engine/plat/native/ios.m) shows the same one.
   if (a.start_picture) writeFileSync(join(put('StartPicture.imageset', { images: [{ filename: 'start.png', idiom: 'universal' }] }), 'start.png'), readFileSync(a.start_picture))
+  else { const at = put('StartPicture.imageset', { images: [2, 3].map(k => ({ filename: `start@${k}x.png`, idiom: 'universal', scale: `${k}x` })) }); for (const k of [2, 3]) save(join(at, `start@${k}x.png`), rounded(icon, 160 * k, c)) }
 }
 /// The entry points for browsers give a game one thread. Where its own `main` gives it all of them, so does this small package beside it, which is there only while the library is built.
 export function threaded(g, sources) {

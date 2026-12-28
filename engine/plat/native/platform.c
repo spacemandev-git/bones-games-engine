@@ -25,11 +25,9 @@ int bones_plat_phone; // the tests of a desktop play one
 #else
 enum { PHONE = 0 };
 #endif
-// The start picture over the window, see `uncover`: android.c and ios.c have it.
-#if defined(SDL_PLATFORM_ANDROID)
+// The start picture over the window, see `uncover`: android.c and ios.m have it.
+#if defined(SDL_PLATFORM_ANDROID) || defined(SDL_PLATFORM_IOS)
 void bones_cover(int on);
-#elif defined(SDL_PLATFORM_IOS)
-__attribute__((weak)) void bones_cover(int on) { (void)on; }
 #else
 static void bones_cover(int on) { (void)on; }
 #endif
@@ -174,7 +172,7 @@ double bones_plat_frame_ms(void) { return bones_plat_now_ms(); }
 void bones_plat_mark(uint32_t kind, float a, float b, const uint8_t *p, size_t n) { (void)kind; (void)a; (void)b; (void)p; (void)n; }
 static int built;
 // The start picture of a phone. The first start compiles every shader, ten seconds and more on a slow phone, and until then the window is black. So something of the system stands over
-// it from the first moment, which moves when it takes long: `bones_cover(1)` puts it there, `bones_cover(0)` takes it away (android.c, ios.c). It goes with the first picture that is
+// it from the first moment, which moves when it takes long: `bones_cover(1)` puts it there, `bones_cover(0)` takes it away (android.c, ios.m). It goes with the first picture that is
 // whole: none that the game calls unseen (`loading` 2), none that made a pipeline, for the next would stand still for more of them, but the eighth at the latest; and
 // only when the card has finished it, for some drivers compile when they draw. Until then `built` says 2, as in a browser, and `kit` holds the game back.
 static int unseen, fresh; static void (*card_idle)(void);
@@ -384,7 +382,7 @@ static int font_path(char *o, size_t cap, const char *name) {
   if (font_at(o, cap, ".", "/engine/ui/packs/", name) || font_at(o, cap, base, "../engine/ui/packs/", name)) return 1;
   if (packs) return 0;
 #if defined(SDL_PLATFORM_IOS)
-  // The same fonts as on a Mac lie in folders of their own there, without the spaces in their names, and some are called otherwise. Emoji and Chinese are missing here: ios.c has the system draw them.
+  // The same fonts as on a Mac lie in folders of their own there, without the spaces in their names, and some are called otherwise. Emoji and Chinese are missing here: ios.m has the system draw them.
   static const char *in[] = { "Core", "CoreAddition", "LanguageSupport", "AppFonts", "WebFonts", "CoreUI", "UnicodeSupport" }, *as[][2] = { { "\xe3\x83\x92\xe3\x83\xa9\xe3\x82\xae\xe3\x83\x8e\xe8\xa7\x92\xe3\x82\xb4\xe3\x82\xb7\xe3\x83\x83\xe3\x82\xaf W4.ttc", "HiraginoKakuGothic.ttc" }, { "Bangla Sangam MN.ttc", "KohinoorBangla.ttc" }, { "Gujarati Sangam MN.ttc", "KohinoorGujarati.ttc" },
     { "Telugu Sangam MN.ttc", "KohinoorTelugu.ttc" }, { "Tamil MN.ttc", "TamilSangamMN.ttc" }, { "Gurmukhi Sangam MN.ttc", "MuktaMahee.ttc" }, { "Kannada Sangam MN.ttc", "NotoSansKannada.ttc" }, { "Oriya Sangam MN.ttc", "NotoSansOriya.ttc" }, { "Kefa.ttc", "KefaIII.ttf" } };
   char close[256]; size_t k = 0; for (const char *c = name; *c && k < sizeof close - 1; c++) if (*c != ' ') close[k++] = *c; close[k] = 0; char dir[96];
@@ -411,7 +409,7 @@ uint32_t bones_plat_font_open(const uint8_t *p, size_t n) { char name[256], f[20
 int32_t bones_plat_font_size(uint32_t t) { return t && t < 32 && faces[t].io && faces[t].n >= 0 && faces[t].n < INT32_MAX ? (int32_t)faces[t].n : -2; }
 uint32_t bones_plat_font_part(uint32_t t, uint32_t at, uint8_t *o, size_t n) { if (!t || t >= 32 || !faces[t].io || SDL_SeekIO(faces[t].io, at, SDL_IO_SEEK_SET) < 0) return 0; return (uint32_t)SDL_ReadIO(faces[t].io, o, n); }
 void bones_plat_font_close(uint32_t t) { if (t && t < 32 && faces[t].io) { SDL_CloseIO(faces[t].io); faces[t].io = NULL; } }
-#if !defined(SDL_PLATFORM_ANDROID) && !defined(SDL_PLATFORM_IOS) // android.c, ios.c
+#if !defined(SDL_PLATFORM_ANDROID) && !defined(SDL_PLATFORM_IOS) // android.c, ios.m
 int32_t bones_plat_font_ink(const uint8_t *p, size_t n, float em, uint32_t thick, float *f, size_t fn, uint8_t *o, size_t cap) { (void)p; (void)n; (void)em; (void)thick; (void)f; (void)fn; (void)o; (void)cap; return -1; } // see engine/ui/chain.blood: natively the system's font files do
 #endif
 int32_t bones_plat_font_png(const uint8_t *p, size_t n, uint32_t *wh, size_t k, uint8_t *o, size_t cap) { if (k < 2) return -1; SDL_IOStream *io = SDL_IOFromConstMem(p, n); SDL_Surface *a = io ? SDL_LoadPNG_IO(io, true) : NULL, *b = a ? SDL_ConvertSurface(a, SDL_PIXELFORMAT_RGBA32) : NULL; int32_t m = -1; SDL_DestroySurface(a);
