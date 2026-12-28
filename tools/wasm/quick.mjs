@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process'
 import { lock, ROOT } from '../agent/core.mjs'
 import { sources } from './held.mjs'
 import { paint } from './evening.mjs'
-import { named } from '../library-files.mjs'
+import { named, twin } from '../library-files.mjs'
 import { packed, stamp, version } from '../web-version.mjs'
 
 const [g, , option] = process.argv.slice(2)
@@ -73,6 +73,7 @@ async function quick() {
         put(f, join(dir, name))
       }
       for (const f of extra) put(f, join(dir, f))
+      twin(assets, dir)
       for (const f of ['webgl.js', 'perf.js', 'perf-overlay.js']) put('engine/rhi/web/' + f, join(dir, f))
       const host = readFileSync('engine/rhi/web/host.js', 'utf8').replace(/^const THREADS = true/m, 'const THREADS = false')
       writeFileSync(dir + '/host.js', packed(host, existsSync(dir + '/game.pack')))

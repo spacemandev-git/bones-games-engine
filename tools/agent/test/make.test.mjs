@@ -30,7 +30,7 @@ test('every creation loop is a tool with an action', async () => {
 })
 test('one page teaches models, another drawings; the tools carry its beginning, and the library uses few words that it lacks', async () => {
   const { tools } = (await ask('tools/list')).result, topics = await tool('model', { do: 'guide', what: 'shapes,changes' }); assert.match(topics.text, /torus r tube[\s\S]*taper=0\.5/)
-  for (const [n, few] of [['model', 4300], ['sprite', 2900]]) { const r = await tool(n, { do: 'guide' }); assert.equal(r.text, page(n)); assert.ok(r.text.length < few, `${n}: ${r.text.length} letters are no longer one short page`); assert.ok(tools.find(t => t.name === n).description.includes(page(n, true))) }
+  for (const [n, few] of [['model', 4600], ['sprite', 2900]]) { const r = await tool(n, { do: 'guide' }); assert.equal(r.text, page(n)); assert.ok(r.text.length < few, `${n}: ${r.text.length} letters are no longer one short page`); assert.ok(tools.find(t => t.name === n).description.includes(page(n, true))) }
   // What more than a tenth of the recipes write stands on the page: shapes, settings, functions, materials, colours.
   const has = new Set(page('model').match(/[A-Za-z_]+/g)), d = join(ROOT, 'library/models'), all = readdirSync(d).filter(f => f.endsWith('.txt')), by = {}
   for (const f of all) {

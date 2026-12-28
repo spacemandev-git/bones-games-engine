@@ -8,7 +8,7 @@ import { ROOT, exec } from '../core.mjs'
 import { browserRules, shown, troubles, TROUBLE } from '../shaders.mjs'
 import { load, suspicious } from '../png.mjs'
 import { start, Link, forget } from '../link.mjs'
-import { named } from '../../library-files.mjs'
+import { named, twins } from '../../library-files.mjs'
 
 const DIR = 'build/shaders-test', GAME = `../${DIR}/game`, at = f => join(ROOT, DIR, f)
 const OWN = `namespace game
@@ -94,6 +94,9 @@ test('a picture of a page waits for the shaders that are being made, and an erro
 test('what recipes take from the library by name goes along with a game that has scenes', async () => {
   const put = (f, t) => { mkdirSync(join(at(f), '..'), { recursive: true }); writeFileSync(at(f), t) }, a = at('lib')
   put('lib/one.txt', 'model one\nstyle art=low-poly@1 main=red\nuse barrel   # of the library\nuse "own"\nuse parts/leg\nb: barrel\n'); put('lib/own.txt', 'model own\na: box 1\n'); put('lib/two.txt', '  style art="ours"\n# style art=real\nuse nothing_like_it\n')
-  assert.deepEqual(named(a), []); put('lib/a.scene', 'scene a\n'); assert.deepEqual(named(a), ['library/models/barrel.txt', 'library/styles/low-poly.style'])
+  assert.deepEqual(named(a), []); put('lib/a.scene', 'scene a\n'); assert.deepEqual(named(a), ['library/models/barrel.txt', 'library/styles/low-poly.style', 'library/styles/low-poly@1.style'])
+  // The engine asks for the game's own too: a copy keeps a 404 out of the player's console. A style that only the game has is copied the other way.
+  put('lib/styles/ours.style', 'style ours version=1\nfor 3d\n')
+  assert.deepEqual(twins(a), [[at('lib/styles/ours.style'), 'library/styles/ours.style'], [join(ROOT, 'library/styles/low-poly.style'), 'styles/low-poly.style'], [join(ROOT, 'library/styles/low-poly@1.style'), 'styles/low-poly@1.style']])
   const r = await exec('node', ['tools/library-files.mjs', a, at('out')]); assert.equal(r.code, 0, r.all); assert.equal(readFileSync(at('out/library/models/barrel.txt'), 'utf8'), readFileSync(join(ROOT, 'library/models/barrel.txt'), 'utf8'))
 })
