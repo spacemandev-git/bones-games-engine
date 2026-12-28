@@ -1,0 +1,64 @@
+namespace sculpt
+
+// How thick the body is under a piece: a game that puts the piece on somebody broader widens it by what it reads here (`body=hips:0.176,0.123;spine:…`).
+
+/// The joints whose body is measured, and for a limb the joint at its other end; `_l` and `_r` come behind.
+const GIRTHS: [(str, str); 8] = [("hips", ""), ("spine", ""), ("chest", ""), ("head", ""), ("arm", "fore"), ("fore", "hand"), ("thigh", "shin"), ("shin", "foot")]
+
+/// ` body=JOINT:WIDE,DEEP;…` for the joints that hold the made piece `m`, and those of the trunk that it covers: half the width and half the depth of the bare skin in metres, without what is worn
+/// over it. Of the trunk level through the joint; of the head level over the brows, half as far above the eyes
+/// as they are above the joint; of a limb across it, half way to its next joint. Each is the mean of both sides. Empty when no such joint holds the piece.
+pub fn Recipe.girths(r: Recipe, m: geo.Model) -> str {
+    let b = match r.body { .Some(b) => b, .None => return "" }
+    if m.skeletons.len() == 0 { return "" }
+    let used = [m.nodes[j.to_u64()].name.replace("_twist", "") for j in m.skeletons[0].joints]
+    // A shell that no joint in the middle holds lies over it all the same.
+    let (low, high, trunk) = (1.0e9f32, -1.0e9f32, used.any({ u => u == "hips" || u == "spine" || u == "chest" }))
+    for g in m.meshes { for i in 0..g.pos.len() / 3 { low = low.min(g.pos[i * 3 + 1]); high = high.max(g.pos[i * 3 + 1]) } }
+    let o: Vec<str> = []
+    for (name, next) in GIRTHS { for end in ["", "_l", "_r"] {
+        if next.is_empty() != end.is_empty() { continue }
+        let whole = "$name$end"
+        let i = b.joint(name, end)
+        if i < 0 { continue }
+        let y = b.where_[i.to_u64()].y * r.scale
+        if !used.any({ u => u == whole }) && !(trunk && next.is_empty() && name != "head" && y > low && y < high) { continue }
+        if b.girth(name, next, end) is .Some(q) { o.push("$whole:${thousandths(q.x * r.scale)},${thousandths(q.y * r.scale)}") }
+    } }
+    if o.len() == 0 { "" } else { " body=${std.text.join(o, ";")}" }
+}
+fn thousandths(f: f32) -> str { let n = (f * 1000.0).round().to_u32(); "${n / 1000}.${n / 100 % 10}${n / 10 % 10}${n % 10}" }
+/// Half the width and half the depth of the body at a joint.
+fn Body.girth(b: Body, name: str, next: str, end: str) -> Option<math.Vec2> {
+    let i = b.joint(name, end)
+    if i < 0 { return .None }
+    let (p, side, deep) = (b.where_[i.to_u64()], v3(1.0, 0.0, 0.0), v3(0.0, 0.0, 1.0))
+    if name == "head" {
+        let e = b.joint("eye", "_r")
+        p.y = if e >= 0 { p.y + (b.where_[e.to_u64()].y - p.y) * 1.5 } else { p.y + 0.12 }
+    } else if !next.is_empty() {
+        let j = b.joint(next, end)
+        if j < 0 { return .None }
+        let q = b.where_[j.to_u64()]
+        let along = q.sub(p).normalize_or_zero()
+        p = p.add(q).scale(0.5)
+        deep = deep.sub(along.scale(along.z)).normalize_or_zero()
+        side = along.cross(deep)
+    }
+    let (out, back, front, behind) = (b.reach(p, side), b.reach(p, side.scale(-1.0)), b.reach(p, deep), b.reach(p, deep.scale(-1.0)))
+    // Half of one side and half of the other: where the joint lies between them does not matter.
+    let (wide, thick) = ((out + back) * 0.5, (front + behind) * 0.5)
+    if wide < 0.005 || thick < 0.005 { .None } else { .Some(math.Vec2.new(wide, thick)) }
+}
+/// How far it is from `p` inside the body to its skin in the direction `w`. A leg ends in the middle between both, also where they touch.
+fn Body.reach(b: Body, p: math.Vec3, w: math.Vec3) -> f32 {
+    let most: f32 = 0.5
+    if p.x.abs() > 0.02 && p.x * w.x < 0.0 { most = most.min(-p.x / w.x) }
+    if b.away(p) >= 0.0 { return 0.0 }
+    let t: f32 = 0.0
+    while t < most && b.away(p.add(w.scale(t + 0.004))) < 0.0 { t += 0.004 }
+    if t >= most { return most }
+    let (a, c) = (t, t + 0.004)
+    for _i in 0..8u32 { let h = (a + c) * 0.5; if b.away(p.add(w.scale(h))) < 0.0 { a = h } else { c = h } }
+    a.min(most)
+}
