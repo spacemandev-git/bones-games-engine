@@ -182,7 +182,7 @@ at the first tick that does, and says what: `tick 217: thing 3: number 0: 48113 
 - **A test out of it:** put the one `.rec` file with the fault beside your tests, open it with `realm.Replay.open`, and `step` through it.
 - Take inputs in `tick` and nowhere else, or they are not in the recording. Worlds of several [zones](ZONES.md) cannot be recorded yet, nor can what a program around the world puts into it from outside.
 
-**What it costs:** 1,000 players who walk, wave and talk: 376 KB for 51 seconds, 26 MB an hour; 0.05 to 0.1 ms of a tick; played again in 0.12 s. Players who turn with the mouse send another number in every tick, and need more.
+**What it costs:** 1,000 players who walk, wave and talk: 376 KB for 51 seconds, 26 MB an hour; 0.05 to 0.1 ms of a tick; played again in 0.12 s. If all of them turned with the mouse all the time, it would be 226 MB an hour (reckoned up from 300 players in 10 s). [start_world](../../games/start_world) with 40 players of its crowd: 60 KB in 26 s, 9 µs a tick.
 
 ## Measured
 With [tools/swarm](../../tools/swarm/README.md): real encrypted connections over loopback, half UDP and half WebSocket, on a machine with 24 cores that other work kept busy
