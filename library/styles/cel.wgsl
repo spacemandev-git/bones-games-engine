@@ -1,7 +1,7 @@
 // Two tones with one hard border. Skin turns warm in the shade and not blue, hair has a band of light, and lamps come in steps as the sun does.
 //@light
 @diagnostic(off, derivative_uniformity) fn look_light(q: Ink) -> vec3f {
-  let small = q.what == BONES_GRASS || q.what == BONES_LEAF; var cool = q.cool; if (q.what == BONES_SKIN || q.what == BONES_FACE) { cool = mix(q.cool, q.warm * vec3f(0.80, 0.50, 0.50), 0.6); }
+  let small = q.what == BONES_GRASS || q.what == BONES_LEAF; var cool = q.cool; if (q.what == BONES_SKIN || q.what == BONES_FACE) { cool = mix(q.cool, q.warm * vec3f(0.80, 0.50, 0.50), 0.6); bones_line = 0.9; }
   // Leaves and blades are too small for a border on each: they take the tone of the place.
   var facing = q.facing; if (small) { facing = 0.45 + 0.4 * q.facing; } if (q.what == BONES_EYE) { facing = 1.0; }
   let lit = ink_cut(facing, LOOK_BORDER, LOOK_SOFT) * smoothstep(0.42, 0.58, q.shadow); var c = q.albedo * mix(cool, q.warm, lit);
@@ -21,3 +21,6 @@ fn look_water(q: InkWater) -> vec3f {
   let k = saturate(exp(-q.deep * 0.9)); let lit = mix(q.cool, q.warm, q.shadow); var c = mix(q.color * lit * 1.3, q.under, k * 0.7);
   let wave = ink_noise(q.w.xz * vec2f(1.1, 2.3) + q.time * vec2f(0.25, 0.4)) - 0.5 * ink_noise(q.w.xz * 3.1 - q.time * 0.5); c = mix(c, q.color * lit * 1.9 + 0.12, mix(step(0.52, wave), 0.12, smoothstep(0.12, 0.5, q.foot / max(q.v.y, 0.03)))); return mix(c, vec3f(0.95) * lit, step(0.10, q.foam));
 }
+//@page
+//@with folds.wgsl
+fn look_page(q: Page) -> vec3f { return mix(q.c, LOOK_INK, max(q.line, look_fold(q))); }

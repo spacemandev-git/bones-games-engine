@@ -3,7 +3,7 @@
 //@with strokes.wgsl
 @diagnostic(off, derivative_uniformity) fn look_light(q: Ink) -> vec3f {
   let own = look_mark_grey(look_mark_own(q)); let p = look_mark_face(q); var l = look_mark_light(q) * (0.42 + 0.86 * own); let n = transpose(q.turn) * q.n; let at = q.at * q.unit; var x = p.y; var side = p.x; if (abs(n.y) < 0.75) { x = at.y + 0.02 * sin(atan2(n.x, n.z) * 3.0); side = at.x + at.z; } else { x = p.y * 0.94 + p.x * 0.34 + 0.05 * sin(p.x * 2.0); }
-  if (look_mark_body(q)) { l = saturate(l * 1.5 + 0.22); } if (q.what == BONES_EYE) { return vec3f(step(0.4, own)); } if (q.what == BONES_HAIR) { l = l * 1.2; } if (look_mark_small(q)) { l = l * 1.15; }
+  if (look_mark_body(q)) { l = saturate(l * 1.5 + 0.22) * look_mark_skin(q, own, 0.62) * (1.0 - 0.9 * look_mark_lips(q)) * (1.0 - 0.6 * look_mark_under(q)); } if (q.what == BONES_EYE) { return vec3f(step(0.4, own)); } if (q.what == BONES_HAIR) { l = l * 1.2; } if (look_mark_small(q)) { l = l * 1.15; }
   let cut = look_mark_strokes(x, side, q.foot, LOOK_CUTS, LOOK_CUTS * 1.05 * smoothstep(0.14, 0.86, l), 0.5); return vec3f(select(cut, 1.0, l > 0.92)) + ink_grey(q.glow) * 2.0;
 }
 @diagnostic(off, derivative_uniformity) fn look_sky(c: vec3f, d: vec3f) -> vec3f {

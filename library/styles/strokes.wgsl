@@ -1,4 +1,5 @@
 // Marks of a hand that lie on the things: `//@with strokes.wgsl` behind `//@light`. Colours here are those of a picture file; `ink_linear` gives them to the screen.
+//@with faces.wgsl
 fn look_mark_small(q: Ink) -> bool { return q.what == BONES_GRASS || q.what == BONES_LEAF; }
 fn look_mark_body(q: Ink) -> bool { return q.what == BONES_SKIN || q.what == BONES_FACE || q.what == BONES_EYE; }
 /// Two coordinates in metres on the surface, from the axes of the resting thing.
