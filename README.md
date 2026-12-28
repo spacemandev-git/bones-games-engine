@@ -244,7 +244,7 @@ replays, playtests and rollback need. [A complete small game](skills/bones/refer
 
 ## Features
 
-**A library to start from**: 87 models, 70 materials, 46 effects and 124 sounds in [`library/`](library), each a short text you may change. Ask for them in everyday words:
+**A library to start from**: 97 models, 70 materials, 46 effects and 124 sounds in [`library/`](library), each a short text you may change. Ask for them in everyday words:
 
 ```sh
 tools/bones assets search "something to sit on"

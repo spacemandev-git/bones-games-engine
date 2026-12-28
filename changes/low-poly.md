@@ -7,6 +7,7 @@
 - `bones model look` shows the model at 40 pixels, the size of play, with its black outline, in its last cell; a clip takes the place of the lower close-up. `--transparent` has the cells it had.
 - `bones model check` and `look` name the parts that are a hair or gone at 40 pixels and how thick they should be, print the triangles of a low-poly model against what such a thing may have, and say when glass stands before a wall.
 - `bones model guide lowpoly`: the rule of a low-poly set on one page, with its colours; page one has a low-poly example and a stool with thicker legs.
+- Ten low-poly props in the library, in one hand: `lowpoly_` barrel, crate, chair, table, lantern, house, tree, pine, cart and fence, 62 to 426 triangles each and one draw (the lantern two). `bones assets search "low poly barrel"`.
 - `mirror x in=window` mirrors about the middle of a part.
 
 ### Fixed

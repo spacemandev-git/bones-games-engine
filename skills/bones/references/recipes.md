@@ -15,7 +15,7 @@ Build a program once, then use it as a tool: `tools/blood build model_demo.main 
 | Sound | `mixer.Sfx.describe` | code | spectrogram and words | |
 | Shot | `seq.RigDesc.parse` | film words | film sheet | |
 
-**Look in the library first.** `library/` holds 87 models, 70 materials, 46 effects and 124 sounds, all small text that you may change after copying:
+**Look in the library first.** `library/` holds 97 models (ten of them, `lowpoly_*`, are a set with few flat faces), 70 materials, 46 effects and 124 sounds, all small text that you may change after copying:
 
 ```sh
 tools/bones assets search "rain sound"        # plain words; a kind in them keeps to that kind
