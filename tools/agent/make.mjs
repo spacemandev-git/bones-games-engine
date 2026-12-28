@@ -41,7 +41,7 @@ export async function program(ctx, g, args = [], env = {}, timeout = 300000) {
   const kept = made.map(f => { const to = ctx.session.path('shots', `${basename(dir)}-${basename(f)}`); copyFileSync(f, to); return to }); rmSync(dir, { recursive: true, force: true })
   return { code: r.code, text: bare(r.all.trim()), made: kept, sig: r.sig }
 }
-const shot = (ctx, name, out) => out ? output(out, '.png') : ctx.session.path('shots', `${name}-${Date.now().toString(36)}.png`)
+const shot = (ctx, name, out) => out ? output(out, '.png') : ctx.session.path('shots', `${name}-${Date.now().toString(36)}-${process.pid.toString(36)}.png`)
 const pngs = l => l.filter(f => f.endsWith('.png') && existsSync(f))
 /// So long may an answer be. Every kind of block with all its fields is 17,000 letters.
 const LONG = 24000
@@ -322,11 +322,11 @@ export const MAKE = {
       if (a.do === 'refine') env.VFX_SAY = need(a, 'say', 'the change in words'); if (a.do === 'compare' || a.do === 'fit') env.VFX_REF = need(a, 'ref', 'the reference pictures').split(',').map(f => inside(f.trim(), ROOT, 'ref')).join(',')
       if (a.times) env.VFX_TIMES = a.times; if (a.grid) env.VFX_GRID = a.grid; if (a.tries) env.VFX_TRIES = String(a.tries)
       if ((a.game || a.style || a.film) && a.do !== 'review') throw new Refusal('--game, --style and --film are for review', 'bones vfx review NAME --game')
-      if (a.film) { const o = output(a.film, a.film.endsWith('.avi') ? '.avi' : '.png'); return answer(await program(ctx, 'vfx_demo', [], { ...env, VFX_DO: 'film', VFX_OUT: o }, 600000), [o]) }
+      if (a.film) { const o = output(a.film, a.film.endsWith('.avi') ? '.avi' : '.png'); const r = await program(ctx, 'vfx_demo', [], { ...env, VFX_DO: 'film', VFX_OUT: o }, 600000); if (/^vfx: cannot/m.test(r.text)) r.code ||= 1; return answer(r, r.code ? [] : [o]) }
       // In a game: the effect as text, whatever it was, and the stage plays it.
       if (a.game || a.style) {
         const one = await program(ctx, 'vfx_demo', [], { ...env, VFX_DO: 'print', VFX: env.VFX.split(',')[0] }); if (one.code || !/^effect /m.test(one.text)) return answer({ ...one, code: 1 })
-        const f = ctx.session.path('shots', `stage-${Date.now().toString(36)}.vfx`), o = shot(ctx, 'vfx-game', a.out); writeFileSync(f, one.text.slice(one.text.search(/^effect /m)) + '\n')
+        const f = ctx.session.path('shots', `stage-${process.pid}-${Math.random().toString(36).slice(2, 8)}.vfx`), o = shot(ctx, 'vfx-game', a.out); writeFileSync(f, one.text.slice(one.text.search(/^effect /m)) + '\n')
         try { const r = await program(ctx, 'vfx_stage', [], { ...HEADLESS, BONES_SIZE: '960x540', BONES_FRAMES: '1500', BONES_LAZY: '1', VFX: f, VFX_OUT: o, ...(a.style ? { BONES_STYLE: a.style } : {}) }); r.text = r.text.split('\n').filter(l => !/^(level|theme) ?\w*:|^theme /.test(l)).join('\n'); return answer(r, [o]) } finally { rmSync(f, { force: true }) }
       }
       const r = await program(ctx, 'vfx_demo', [], env, 600000); if (/cannot|\[bones gpu\]/.test(r.text)) r.code ||= 1
