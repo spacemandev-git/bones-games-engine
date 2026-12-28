@@ -41,6 +41,10 @@ export const PARTS = {
   videos: /\.(mp4|m4v|mov|webm)\b/i,
   // A game that is missed here still has its models and people, but all at once. `Track.build(` is a game's own; `s.build(` is the stage's only in a game that has one.
   making: /(?<!\b[A-Z]\w*)\.(model|build|ask)\s*\(|\b(Kit|Stage|Models)\.(model|build|ask)\s*\(|\.scene\b|(?<!\.)\bentity\b/, dressing: /\.(actor|cast)\s*\(|\bnpc\b/,
+  // `wear` alone is a word of themes too; a game that wears things has the list of them, or fills `k.gear` itself.
+  gear: /\.(un)?equip(_in)?\s*\(\s*[^)\s]|\bgear\.txt\b|\bk\.gear\b|\blogic\.Gear\b/,
+  // Its things may be made from recipes, which brings the workshop of `model` with it: 200 kB for a sword.
+  crafted: /=[^\n=]*\bfile\s+[\w./-]+\.txt\b|\bk\.gear\s*=|\blogic\.Gear\b/,
   // A model takes a style when the code hands it one, so the code names the package.
   styles: /\bstyle\.[a-z]*(Choice|Style|gather|pick)\b|\bart=/i,
   // A game in an art style: the line of a scene, or the words in the code.
@@ -112,9 +116,10 @@ export function named(game, base = root) {
     const plain = text.replace(/(\bletters:\s*|\.wear\()"[^"]*"/g, '')
     // A theme and a recipe may lie in a text file, and a recipe may say `look painted` where no scene and no code does.
     const theme = /\/assets\/.*\.(txt|theme|json)$/.test(f) && statSync(f).size < 1e6 ? spoken(readFileSync(f, 'utf8')) : ''
-    if (theme) for (const p of ['styles', 'painted', 'facets', 'older', 'beings', ...LETTERS]) if (!why[p] && PARTS[p].test(theme)) why[p] = name
+    if (theme) for (const p of ['crafted', 'styles', 'painted', 'facets', 'older', 'beings', ...LETTERS]) if (!why[p] && PARTS[p].test(theme)) why[p] = name
     for (const [part, words] of Object.entries(PARTS)) if (!why[part] && (open && !LETTERS.includes(part) && !OWN.includes(part) && !DEAR.includes(part) || words.test(LETTERS.includes(part) ? plain : part === 'making' && !staged ? text.replace(/\.build\s*\(/g, '(') : text) || /\/assets\//.test(f) && words.test(name))) why[part] = name
   }
+  if (why.crafted) why.making ??= why.crafted
   return why
 }
 

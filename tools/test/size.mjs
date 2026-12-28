@@ -22,6 +22,8 @@ try {
   game('code', { 'main.blood': 'let s = "entity b\\n  vehicle name=truck"; let m = "tower.glb"; let h = town.House { kind: "castle", ruined: 0.5 }' })
   expect('code', 'castles ruined wheels models png jpeg webp making')
   game('parts', { 'main.blood': '' }, 'Dep { name: "code" }'); expect('parts', 'castles ruined wheels models png jpeg webp making')
+  // Things to wear: by the call or by their list, which also brings what its things are made of. `Frame.equip()` is something else.
+  game('clad', { 'main.blood': 'let back = g.hero.equip(mut g.k, "hat")', 'assets/gear.txt': 'hat = helmet\naxe slot=main hand = file axe.txt size=2\n' }); expect('clad', 'making gear crafted'); game('horned', { 'main.blood': 'h.wear(mut k, line)', 'assets/gear.txt': 'hat slot=head = file horned.glb\n', 'assets/horned.glb': '' }); expect('horned', 'models gear'); game('frame', { 'main.blood': 'f.equip()' }); expect('frame', '')
   game('folder', { 'package.blood': 'Package { name: "inside" }', 'main.blood': 'let s = "npc"' }); game('named', { 'main.blood': '' }, 'Dep { name: "inside" }'); expect('named', 'people dressing')
   game('sport', { 'contest.blood': 'let s = "vehicle name=truck"', 'tests.blood': 'let s = "npc"' }); expect('sport', 'wheels')
   // What draws scenes is compiled at the start unless no file opens one: each way to open one has to count.
