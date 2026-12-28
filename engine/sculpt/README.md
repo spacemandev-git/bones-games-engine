@@ -71,4 +71,5 @@ Beside released figures ours looked clean and even, and counts of the bare colou
 - Fewer triangles than a thing needs to look like itself are not made: `sculpt` then makes the fewest that do and says how many. A far level that would save less than an eighth is left out.
 - `Made.levels()` gives three levels, about 100, 40 and 12 percent of the triangles, on one set of maps. A game's scene changes them where the difference is about a pixel at 1080p: 21 and 69 metres for a person.
 - The map has one texel size for all parts, 4 texels of room between patches at 2048 (2 at 1024), and is cut at sharp rims, where the normals are split too.
+- Where the shape turns within a texel or two, nine places of the texel are asked and the relief is their mean: what is narrower than a texel fades instead of breaking up. The first quick look (`coarse`) does without.
 - Time for all of it at 2048 on 8 fast cores: ship 9 s, diver 12 s, gatehouse 9 s. Files with 2048 maps: ship 5.5 MB, diver 5.7 MB; as BC7 for the card 7.4 and 9.3 MB, or 3.9 and 4.6 MB at 1024, a sixteenth of the memory.
