@@ -312,6 +312,7 @@ Each name links to a README with the API by example, and with measured costs and
 
 ### UI and 2D
 - **[ui](engine/ui/README.md)**: text, bars, menus, settings, dialogue and touch controls; letters that are turned, bent or dance; large text, high contrast and colour-blind palettes; a check that finds layout faults. Texts in several languages from one table, `k.texts(TABLE)`, with a choice in the settings; the menus come in English, and `tools/bones words my_game --lang ar` lists what a language lacks. One call, `speak`, and it writes every language, from Arabic to Thai.
+- **[video](engine/video/README.md)**: films from files, over the whole screen, on things in the world and in the interface; so far in browsers.
 - **[sprite](engine/sprite/README.md)**: 2D games with square, isometric and hex tiles, lights with shadows, platform movement, physics and paths.
 - **[letters](engine/letters/README.md)**: text shaping, from joined Arabic to Devanagari and Thai, with places for the caret; compared with another shaper word by word in 34 scripts, but not yet looked at by people who read them. Glyphs and places only: it draws nothing.
 - **[lines](engine/lines/README.md)**: the rules around it: which way text runs, where a letter ends, where a line may end, in every language. `ui` uses both. `tools/bones font cut` makes a font small: only the letters your texts need.
