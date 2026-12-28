@@ -92,7 +92,7 @@ async function quick() {
     const bad = (await Promise.allSettled(tasks)).find(r => r.status === 'rejected')
     if (bad) throw bad.reason
     if (translate && process.env.BLOOD_DB) await shader()
-    await run(process.execPath, ['tools/web-video.mjs', dir])
+    await run(process.execPath, ['tools/web-video.mjs', dir, '--all'])
   }
   const index = join(dir, 'index.html')
   let html = readFileSync(index, 'utf8')
