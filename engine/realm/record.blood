@@ -1,0 +1,382 @@
+namespace realm
+
+// A recording: what went into the world and a check of what it showed, tick by tick, so that the same program can play it again without anybody
+// there (`replay.blood`). It is written by a thread of its own; when the disk does not follow, the recording ends and the server goes on.
+//
+// FOLDER/00001-00001.rec, 00001-00002.rec, …: run and part. A part begins with a whole state, if the world gives one, so older parts can go.
+// Each is a row of pieces, one a second: length (4 bytes), xxh64 of what follows (8), and the next bytes of one zstd stream. What a crash cuts off
+// is the last piece only.
+
+pub struct RecordDesc {
+    /// Where to. Empty: nothing is recorded. Made when absent, readable by this user only.
+    pub folder: str = ""
+    /// The owner's word that names, chat and whatever else people wrote may be kept: it is given to `World.record`.
+    pub words: bool = false
+    /// The last so many minutes of a run are kept, in so many megabytes, if the world has a `save`; without, the first ones, for then only the beginning can be played.
+    pub minutes: u64 = 60
+    pub megabytes: u64 = 500
+    /// Older runs are deleted after so many days, whenever the server starts or begins a new part.
+    pub days: u64 = 7
+    /// Seconds from one whole state to the next.
+    pub part: u64 = 300
+}
+/// Something that a recording would keep: `World.record` is asked about each.
+pub enum Piece {
+    /// `Login.extra`.
+    Hello
+    /// A message of a player.
+    Word { call: u16 }
+    /// A record of the store.
+    Row { key: str }
+    /// What `World.save` gave.
+    State
+}
+const REC_ADMIT: u8 = 1
+const REC_ENTER: u8 = 2
+const REC_LEAVE: u8 = 3
+const REC_MAIL: u8 = 4
+const REC_TICK: u8 = 5
+const REC_START: u8 = 6
+const REC_WISHES: u8 = 7
+const REC_VERSION: u64 = 1
+/// Seconds of it that may wait for the disk.
+const REC_WAITS: u64 = 20
+/// Records of the store that belong to `realm` itself: password hashes, tickets, addresses. They are never in a recording.
+const OURS: [str; 5] = ["account/", "accounts/", "name/", "key/", "ban/"]
+fn ours(key: str) -> bool { OURS.any({ p => key.starts_with(p) }) }
+
+/// The world's side of it.
+struct Journal {
+    on: bool = false
+    words: bool = false
+    out: std.bytes.Bytes = std.bytes.Bytes.new()
+    intake: net.Intake = net.Intake {}
+    /// Records of the store that changed since the last piece.
+    rows: Vec<Write> = []
+    said: u64 = 0
+    kept: u64 = 0
+    /// Pieces that were left out because they may hold what people wrote.
+    left_out: u64 = 0
+    /// Microseconds of this tick.
+    spent: u64 = 0
+}
+/// Asks the world what of these bytes may be kept, and writes that.
+fn Journal.piece<W: World>(mut j: Journal, w: W, what: Piece, data: [u8]) -> bool {
+    let b = data.to_vec()
+    let ok = W.record(w, what, mut b, j.words)
+    if !ok {
+        j.left_out += 1
+        // How long it was may be known.
+        b = Vec.filled(data.len(), 0u8)
+    }
+    j.out.push_byte(if ok { 1 } else { 0 })
+    net.put_piece(mut j.out, b)
+    ok
+}
+fn Journal.admit<W: World>(mut j: Journal, w: W, who: Login) {
+    if !j.on { return }
+    j.out.push_byte(REC_ADMIT)
+    net.put_varint(mut j.out, who.uid.to_u64())
+    j.out.push_byte((if who.guest { 1 } else { 0 }) + (if who.fresh { 2 } else { 0 }) + role_of(who.role) * 4)
+    j.out.push_u64_le(who.place)
+    net.put_piece(mut j.out, std.bytes.of_str(if j.words || who.name.is_empty() { who.name } else { "p${who.uid}" }))
+    let _ = j.piece(w, .Hello, who.extra)
+}
+fn role_of(r: Role) -> u8 {
+    match r {
+        .Player => 0
+        .Moderator => 1
+        .Admin => 2
+    }
+}
+fn Journal.person(mut j: Journal, what: u8, uid: u32) {
+    if !j.on { return }
+    j.out.push_byte(what)
+    net.put_varint(mut j.out, uid.to_u64())
+}
+fn Journal.mail<W: World>(mut j: Journal, w: W, uid: u32, m: net.Mail) {
+    if !j.on { return }
+    j.person(REC_MAIL, uid)
+    net.put_varint(mut j.out, m.call.to_u64() * 2 + (if m.reliable { 1 } else { 0 }))
+    let _ = j.piece(w, .Word { call: m.call }, m.data)
+}
+/// Before the world's tick.
+fn Journal.begin(mut j: Journal, s: net.Server) { if j.on { j.intake.watch(s) } }
+/// After it: what was taken, and the check of what came of it.
+fn Journal.end<W: World>(mut j: Journal, w: W, s: net.Server, mut store: Store) {
+    if !j.on { return }
+    let began = std.perf.now_ns()
+    j.out.push_byte(REC_TICK)
+    net.put_varint(mut j.out, s.tick.to_u64())
+    // A world may ask whether something is on the disk yet.
+    net.put_varint(mut j.out, store.saved)
+    net.put_varint(mut j.out, store.round - std.num.min(store.saved, store.round))
+    let words = words_of(s, j.words)
+    j.out.push_u32_le(words)
+    j.out.push_u32_le(j.changes(w, mut store))
+    for x in s.sums() { j.out.push_u32_le(x) }
+    j.intake.write(s, mut j.out)
+    j.spent = (std.perf.now_ns() - began) / 1000
+}
+/// A check of what is said to players in this tick. When what people wrote is not to be kept, only of to whom, what kind and how much.
+fn words_of(s: net.Server, all: bool) -> u32 {
+    let h: u64 = 7
+    for m in s.outbox {
+        h = std.hash.mix64(h ^ m.to.to_u64() << 17 ^ m.call.to_u64() ^ m.data.len() << 40)
+        if all { h = std.hash.mix64(h ^ std.hash.xxh64(m.data, 1)) }
+    }
+    (h >> 32).to_u32()
+}
+/// Takes what changed in the store, keeps what may be kept, and gives a check of it.
+fn Journal.changes<W: World>(mut j: Journal, w: W, mut store: Store) -> u32 {
+    let h: u64 = 7
+    for r in move std.mem.take(mut store.tap) {
+        if ours(r.key) { continue }
+        let Write { key, value, gone } = move r
+        // What is not kept is not checked either: a part that begins in the middle does not know that it was there.
+        if !W.record(w, .Row { key: key.clone() }, mut value, j.words) {
+            j.left_out += 1
+            continue
+        }
+        h = std.hash.mix64(h ^ std.hash.xxh64(std.bytes.of_str(key), if gone { 2 } else { 1 }))
+        h = std.hash.mix64(h ^ std.hash.xxh64(value, 3))
+        j.rows.push(Write { key: move key, value: move value, gone })
+    }
+    (h >> 32).to_u32()
+}
+
+// ---- the writing thread
+
+enum Reel {
+    /// A new part begins, with a whole state or, at the start of a run, with the store alone.
+    Part { head: Vec<u8> }
+    Second { rows: Vec<Write>, bytes: Vec<u8> }
+}
+/// The two channels between the world's thread and the one that writes the recording.
+pub linear struct ReelLine {
+    work: std.sync.Channel<Reel>
+    back: std.sync.Channel<str>
+}
+pub fn ReelLine.new() -> ReelLine { ReelLine { work: std.sync.Channel.new(REC_WAITS), back: std.sync.Channel.new(64) } }
+pub fn ReelLine.close(move l: ReelLine) {
+    let ReelLine { work, back } = move l
+    std.sync.Channel.release(move work)
+    std.sync.Channel.release(move back)
+}
+pub fn ReelLine.desk(l: ReelLine) -> ReelDesk { ReelDesk { work: l.work, back: l.back } }
+@derive(Copy) pub struct ReelDesk {
+    work: view std.sync.Channel<Reel>
+    back: view std.sync.Channel<str>
+}
+/// Lets the writing thread finish what it has.
+pub fn ReelDesk.shut(d: ReelDesk) { d.work.close() }
+
+/// The beginning of a run: the store as it was read, as far as it may be kept, and what the first part begins with.
+fn Gate.first_part<W: World>(mut g: Gate, w: W, mut store: Store, d: RealmDesc, wall: u64) -> (Reel, Reel) {
+    let j = Journal { on: true, words: d.record.words }
+    let rows: Vec<Write> = []
+    for i in 0..store.rows.len() {
+        let key = store.rows.keys_view()[i]
+        let row = store.rows.values_view()[i]
+        if row.gone || ours(key) { continue }
+        let value = row.value.clone()
+        if W.record(w, .Row { key: key.clone() }, mut value, j.words) { rows.push(Write { key: key.clone(), value }) } else { j.left_out += 1 }
+    }
+    store.taped = true
+    store.tap.clear()
+    g.journal = j
+    (.Second { rows, bytes: [] }, .Part { head: g.head_of(store, d, true, wall) })
+}
+fn Gate.head_of(g: Gate, store: Store, d: RealmDesc, first: bool, wall: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_byte(REC_START)
+    net.put_varint(mut b, REC_VERSION)
+    net.put_piece(mut b, std.bytes.of_str(d.game))
+    net.put_varint(mut b, d.version.to_u64())
+    net.put_varint(mut b, d.tick_rate.to_u64())
+    net.put_varint(mut b, wall)
+    b.push_byte(if first { 1 } else { 0 })
+    b.push_byte(if d.record.words { 1 } else { 0 })
+    net.put_varint(mut b, g.server.tick.to_u64())
+    net.put_varint(mut b, store.saved)
+    net.put_varint(mut b, store.round)
+    net.put_varint(mut b, g.journal.left_out)
+    b.into_vec()
+}
+/// What came since the last time.
+fn Gate.second(mut g: Gate) -> Reel {
+    let bytes = std.mem.replace(mut g.journal.out, std.bytes.Bytes.new()).into_vec()
+    g.journal.kept += bytes.len()
+    .Second { rows: std.mem.take(mut g.journal.rows), bytes }
+}
+/// A new part, with everything the world knows. `.None`: it gives no such thing, or it may not be kept. What `second` gives now belongs before it.
+fn Gate.next_part<W: World>(mut g: Gate, w: W, store: Store, d: RealmDesc, wall: u64) -> Option<Reel> {
+    let state = W.save(w)
+    if state.is_empty() || !W.record(w, .State, mut state, d.record.words) { return .None }
+    let head = std.bytes.Bytes.from_vec(g.head_of(store, d, false, wall))
+    net.put_piece(mut head, state)
+    net.put_piece(mut head, g.server.keep())
+    g.journal.intake = net.Intake {}
+    .Some(.Part { head: head.into_vec() })
+}
+fn wall_now() -> u64 needs { std.sys.Clock } { (std.num.max(std.sys.Clock.wall().ns, 0) / 1000000000).to_u64() }
+
+/// Begins a run, before the first tick; nothing without `RealmDesc.record`. `serve` does all this by itself; a loop of your own calls it once, `reel` after every
+/// tick and `reel_end` at the end, with `write_reel` on a thread beside it.
+pub fn Realm.record<W: World>(mut r: Realm, w: W, mut store: Store, desk: ReelDesk) needs { std.sys.Clock, std.sys.Stdio } {
+    let d = r.desc.record.clone()
+    if d.folder.is_empty() { return }
+    let (rows, head) = r.gate.first_part(w, mut store, r.desc, wall_now())
+    let _ = desk.work.try_send(move rows)
+    let _ = desk.work.try_send(move head)
+    r.piece_at = std.sys.Clock.now()
+    r.part_at = r.piece_at + std.num.max(d.part, 10) * 1000000000
+    say("realm: recording to ${d.folder}: at most ${d.megabytes} MB and the last ${d.minutes} minutes, deleted after ${d.days} days. ${if d.words { "It holds what people wrote, their names and what they did" } else { "It holds what people did, by number, without names or words" }}: treat it as data about people")
+    if r.gate.journal.left_out > 0 { say("realm: ${r.gate.journal.left_out} records of the store stay out of the recording, for this game does not say that nobody's words are in them (World.record). Where they matter it plays as it was only with --record-words") }
+}
+/// After every tick: hands the last second over, and now and then a whole state. Never waits.
+pub fn Realm.reel<W: World>(mut r: Realm, w: W, mut store: Store, desk: ReelDesk) needs { std.sys.Clock, std.sys.Stdio } {
+    while desk.back.try_recv() is .Ok(why) {
+        say("realm: $why")
+        r.stop_recording(mut store)
+    }
+    if !r.gate.journal.on { return }
+    let began = std.sys.Clock.now()
+    let full = false
+    if began >= r.part_at {
+        r.part_at = began + std.num.max(r.desc.record.part, 10) * 1000000000
+        r.piece_at = began + 1000000000
+        full = desk.work.try_send(r.gate.second()) is .Err(_)
+        if r.gate.next_part(w, store, r.desc, wall_now()) is .Some(p) { full = desk.work.try_send(move p) is .Err(_) || full }
+    } else if began >= r.piece_at {
+        r.piece_at = began + 1000000000
+        full = desk.work.try_send(r.gate.second()) is .Err(_)
+    }
+    if full {
+        say("realm: the disk is too slow for the recording, so it ends here. The world goes on")
+        r.stop_recording(mut store)
+    }
+}
+/// What is left of the last second.
+pub fn Realm.reel_end(mut r: Realm, desk: ReelDesk) { if r.gate.journal.on { let _ = desk.work.try_send(r.gate.second()) } }
+fn Realm.stop_recording(mut r: Realm, mut store: Store) {
+    r.gate.journal = Journal {}
+    store.taped = false
+    store.tap = []
+}
+
+/// The writing thread: fork it beside the world's.
+pub fn write_reel(d: RecordDesc, desk: ReelDesk) needs { std.sys.Fs, std.sys.Clock } { reeling(d, desk.work, desk.back) }
+fn reeling(d: RecordDesc, work: std.sync.Channel<Reel>, back: std.sync.Channel<str>) needs { std.sys.Fs, std.sys.Clock } {
+    if d.folder.is_empty() { return }
+    try {
+        let film = Film.open(d)?
+        while (try work.recv()).ok() is .Some(x) { if !film.take(move x)? { return } }
+    } catch {
+        std.sys.IoError { kind, path } => { let _ = back.try_send("the recording ends, ${kind.message()}: $path. The world goes on") }
+        Trouble { why, .. } => { let _ = back.try_send("the recording ends: $why. The world goes on") }
+    }
+}
+struct Film {
+    desc: RecordDesc
+    run: u64
+    part: u64 = 0
+    /// The store as it was with the last piece. Only for parts that begin with a whole state.
+    rows: Map<str, Vec<u8>> = Map.new<str, Vec<u8>>()
+    zip: std.compress.zstd.Encoder = std.compress.zstd.Encoder.new()
+    path: str = ""
+    size: u64 = 0
+    whole: bool = false
+}
+/// Runs and parts there, oldest first: (run, part, path).
+fn parts_of(folder: str) -> Vec<(u64, u64, str)> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<(u64, u64, str)> = []
+    for e in std.sys.Fs.list(folder)? {
+        if !e.name.ends_with(".rec") { continue }
+        let name = e.name.replace(".rec", "")
+        let two = name.split("-")
+        if two.len() != 2 { continue }
+        let (a, b) = (std.num.parse_u64(two[0]) ?? 0, std.num.parse_u64(two[1]) ?? 0)
+        if a > 0 && b > 0 { out.push((a, b, "$folder/${e.name}")) }
+    }
+    out.sort_by_key({ p => p.0 << 24 | p.1 })
+    out
+}
+fn Film.open(d: RecordDesc) -> Film needs { std.sys.Fs } fails { std.sys.IoError } {
+    make_home(d.folder)?
+    let all = parts_of(d.folder)?
+    Film { run: if all.is_empty() { 1 } else { all[all.len() - 1].0 + 1 }, desc: d.clone() }
+}
+fn Film.take(mut f: Film, move x: Reel) -> bool needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, Trouble } {
+    match move x {
+        .Second { rows, bytes } => {
+            for r in move rows {
+                let Write { key, value, gone } = move r
+                if gone { let _ = f.rows.remove(key) } else { f.rows.insert(key, value) }
+            }
+            if bytes.is_empty() { return true }
+            if !f.whole && f.part == 1 && f.size > f.desc.megabytes * 1048576 { fail Trouble { why: "it has reached ${f.desc.megabytes} MB, and without World.save only the beginning can be played" } }
+            f.lay(bytes)?
+        }
+        .Part { head } => {
+            f.part += 1
+            f.whole = f.whole || f.part > 1
+            f.path = "${f.desc.folder}/${five(f.run)}-${five(f.part)}.rec"
+            f.size = 0
+            f.zip = std.compress.zstd.Encoder.with_options(std.compress.zstd.EncodeOptions { window_log: 20, checksum: false })
+            let b = std.bytes.Bytes.from_vec(head)
+            net.put_varint(mut b, f.rows.len())
+            for i in 0..f.rows.len() {
+                net.put_piece(mut b, std.bytes.of_str(f.rows.keys_view()[i]))
+                net.put_piece(mut b, f.rows.values_view()[i])
+            }
+            f.lay(b)?
+            f.tidy()?
+        }
+    }
+    true
+}
+/// Appends a piece, and waits until it is on the disk.
+fn Film.lay(mut f: Film, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let z: Vec<u8> = []
+    f.zip.push(bytes, mut z)
+    f.zip.flush(mut z)
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(z.len().to_u32())
+    b.push_u64_le(std.hash.xxh64(z, 0))
+    b.push_bytes(z)
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(f.path), .ReadWriteCreate, 0o600)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let at: u64 = 0
+    while at < b.len() { at += std.sys.Fs.write_at(fd, f.size + at, b.view_of()[at..])? }
+    std.sys.Fs.sync(fd, .Ordered)?
+    f.size += b.len()
+}
+/// Deletes what is too old or too much. The part that is being written and the one before it stay.
+fn Film.tidy(f: Film) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let now = std.sys.Clock.wall().ns / 1000000000
+    let all = parts_of(f.desc.folder)?
+    let sizes: Vec<u64> = []
+    let sum: u64 = 0
+    let ages: Vec<i64> = []
+    for p in all {
+        let s = std.sys.Fs.stat(p.2)?
+        sizes.push(s.len)
+        ages.push(now - s.modified.ns / 1000000000)
+        sum += s.len
+    }
+    for i in 0..all.len() {
+        let mine = all[i].0 == f.run
+        // Of a world without whole states a run is one part, and that is the one being written.
+        if mine && all[i].1 + 1 >= f.part { continue }
+        let old = if mine { ages[i] > (f.desc.minutes * 60).to_i64() } else { ages[i] > (f.desc.days * 86400).to_i64() }
+        if !old && sum <= f.desc.megabytes * 1048576 { continue }
+        std.sys.Fs.remove(all[i].2)?
+        sum -= sizes[i]
+    }
+}
+fn five(n: u64) -> str {
+    let s = "$n"
+    while s.len() < 5 { s = "0$s" }
+    s
+}

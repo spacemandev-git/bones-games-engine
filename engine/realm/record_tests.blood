@@ -1,0 +1,202 @@
+namespace realm
+
+@derive(Copy, bind.Pack) struct Booth { uid: u32, x: f32, gold: u32, hits: u32 }
+@derive(bind.Pack) struct Books { seed: u64 = 7, booths: Vec<Booth> = [], loud: u64 = 0 }
+/// A world with a bit of everything: chance of its own, things to shoot at, something that is saved, and words. `crooked`: from that tick on one number of one
+/// thing comes from a clock.
+struct Fairground { b: Books = Books {}, crooked: u32 = 0, whole: bool = true }
+fn Fairground.dice(mut w: Fairground) -> u64 {
+    w.b.seed = std.hash.mix64(w.b.seed + 1)
+    w.b.seed
+}
+impl World for Fairground {
+    fn open(mut w: Fairground, mut store: Store) { w.b.loud = 1 }
+    fn admit(mut w: Fairground, mut store: Store, who: Login) -> Result<u32, str> { .Ok(std.bytes.load_u32_le(who.extra, 0)) }
+    fn enter(mut w: Fairground, mut s: net.Server, mut store: Store, uid: u32) {
+        s.hull(1, net.Hull {})
+        s.tell(0, 1, [(uid & 255).to_u8()], true)
+        w.b.booths.push(Booth { uid, x: uid.to_f32(), gold: 0, hits: 0 })
+    }
+    fn leave(mut w: Fairground, mut s: net.Server, mut store: Store, uid: u32) {
+        w.b.booths.retain({ p => p.uid != uid })
+        s.remove(uid)
+    }
+    fn mail(mut w: Fairground, mut s: net.Server, mut store: Store, uid: u32, m: net.Mail) {
+        w.b.loud += m.data.len()
+        s.tell(0, 6, m.data, true)
+    }
+    fn tick(mut w: Fairground, mut s: net.Server, mut store: Store, tick: u32) {
+        for i in 0..w.b.booths.len() {
+            let uid = w.b.booths[i].uid
+            if s.input(uid) is .Some(q) {
+                w.b.booths[i].x += (q % 7).to_f32() * 0.1 - 0.3
+                if q % 5 == 0 { if s.shot(uid, [0.0, 1.0, -5.0], [w.b.booths[i].x * 3.0, 1.0, 10.0]) is .Some(h) { w.b.booths[i].hits += h.id } }
+            }
+            if w.dice() % 10 == 0 { w.b.booths[i].gold += 1 }
+            let p = w.b.booths[i]
+            let odd: i32 = if w.crooked != 0 && tick >= w.crooked && i == 2 { 1 + (std.perf.now_ns() % 100000).to_i32() } else { 0 }
+            s.put_at(uid, 1, uid, net.Place { x: p.x, z: (uid % 3).to_f32() * 2.0 }, [p.gold.to_i32() + odd, p.hits.to_i32()])
+            s.look(uid, p.x, 0.0)
+            if tick % 10 == 0 { let _ = store.set("gold/$uid", std.bytes.of_str("${p.gold} by Annabel")) }
+        }
+    }
+    fn record(w: Fairground, what: Piece, mut data: Vec<u8>, words: bool) -> bool {
+        if words { return true }
+        match what {
+            .Hello => {
+                data.truncate(4)
+                true
+            }
+            .State => true
+            _ => false
+        }
+    }
+    fn save(w: Fairground) -> Vec<u8> { if w.whole { net.packed(w.b) } else { [] } }
+    fn load(mut w: Fairground, data: [u8]) -> bool {
+        w.b = net.unpacked<Books>(data) ?? return false
+        true
+    }
+}
+fn fair_desc(folder: str, words: bool) -> RealmDesc { RealmDesc { game: "test", players: 200, per_address: 200, server: net.ServerDesc { fields: 2 }, record: RecordDesc { folder: folder.clone(), words } } }
+/// Runs it for `ticks` with eight people of whom one comes later, one goes and comes back, and one writes, and records that. Gives what it showed last.
+fn film(folder: str, mut w: Fairground, words: bool, ticks: u64) -> Vec<u32> needs { std.tasks.Tasks, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, Trouble } {
+    let d = fair_desc(folder, words)
+    let g = Gate.new(d, [9u8; 32], [8u8; 32], (std.crypto.SipKey.from_bytes([1u8; 16]), std.crypto.SipKey.from_bytes([3u8; 16])))
+    let store = blank()
+    let _ = store.set("letters", b"dear diary")
+    let _ = store.set("account/5", b"hash of a password")
+    let f = Film.open(d.record)?
+    let (rows, head) = g.first_part(w, mut store, d, 1000)
+    let _ = f.take(rows)?
+    let _ = f.take(head)?
+    W_open(mut w, mut store)
+    let bots = [fair_bot(g, i.to_u32() + 1) for i in 0..8u64]
+    let still = [Still {} for _ in 0..8u64]
+    for t in 0..ticks {
+        let now = 1000 + t * 50
+        for i in 0..bots.len() {
+            if i == 7 && t < 60 { continue }
+            if i == 3 && t == 90 { bots[i].s.close("a moment") }
+            if i == 3 && t == 130 { bots[i] = fair_bot(g, 4) }
+            if bots[i].client.tick > 0 {
+                bots[i].client.advance(0.05)
+                bots[i].client.drive(mut still[i], i.to_u32() + 1, std.hash.mix64(t * 100 + i) % (if i == 0 { 2 } else { 1000 }))
+                let _ = bots[i].s.tell(net.CALL_INPUTS, bots[i].client.report(), false)
+            }
+            if i == 5 && t % 40 == 20 { let _ = bots[i].s.tell(5, b"meet me at the well", true) }
+            let out: Vec<Vec<u8>> = []
+            bots[i].s.flush(now, mut out)
+            for p in move out { g.heard(now, bots[i].from, move p) }
+        }
+        g.step(mut w, mut store, now)
+        g.look(now)
+        g.finish(now)
+        g.door_left = 1 << 60
+        g.door(now)
+        for p in move std.mem.take(mut g.out) { for b in mut bots { if b.from == p.0 { b.take(now, p.1) } } }
+        for i in 0..g.guests.len() { for p in move std.mem.take(mut g.guests[i].out) { for b in mut bots { if b.from == g.guests[i].from { b.take(now, p) } } } }
+        if t % 20 == 19 { let _ = f.take(g.second())? }
+        if t % 100 == 99 { if g.next_part(w, store, d, 1000 + t / 20) is .Some(p) { let _ = f.take(p)? } }
+    }
+    let _ = f.take(g.second())?
+    g.server.sums()
+}
+fn W_open(mut w: Fairground, mut store: Store) { World.open(mut w, mut store) }
+fn fair_bot(g: Gate, uid: u32) -> Bot {
+    let hello = std.bytes.Bytes.new()
+    hello.push_u32_le(uid)
+    hello.push_str("Annabel of the hill")
+    Bot { from: HOME + uid.to_u64(), s: net.Session.dial(g.porter.server_key(), "test", 1, hello, std.crypto.sha256([uid.to_u8(), 9]), 0), client: net.Client.new(net.ClientDesc {}), bytes: std.bytes.Bytes.new() }
+}
+fn play(folder: str, d: ReplayDesc, mut w: Fairground) -> Replay needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, Trouble } {
+    let r = Replay.open(ReplayDesc { from: folder.clone(), ..d }, fair_desc("", false).server_desc())?
+    while (d.to == 0 || r.tick < d.to) && r.faults.is_empty() && r.step(mut w) {}
+    r
+}
+test "a recorded session plays again to the same, from the beginning and from the middle, with words and without" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for words in [true, false] {
+            let dir = std.r#test.TempDir.with_prefix("realm")?
+            defer std.r#test.TempDir.close(move dir)?
+            let live = Fairground {}
+            let last = film(dir.path(), mut live, words, 330)?
+            assert parts_of(dir.path())?.len() == 4 && live.b.loud > 0 && live.b.booths.any({ p => p.hits > 0 })
+            for near in [false, true] {
+                let w = Fairground {}
+                let r = play(dir.path(), ReplayDesc { near, to: if near { 330 } else { 0 } }, mut w)?
+                assert r.faults.is_empty() && r.trouble == "" && r.tick == 330 && r.ticks == (if near { 30 } else { 330 })
+                assert r.server.sums() == last && net.packed(w.b) == net.packed(live.b)
+                assert (r.blanks == 0) == words && (r.left_out == 0) == words
+            }
+            // Up to a tick, and no further.
+            let w = Fairground {}
+            assert play(dir.path(), ReplayDesc { to: 77 }, mut w)?.tick == 77
+        }
+    }
+}
+test "a number that comes from a clock is named, with its tick and its thing" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("realm")?
+        defer std.r#test.TempDir.close(move dir)?
+        let _ = film(dir.path(), mut Fairground { crooked: 217 }, false, 260)?
+        let w = Fairground { crooked: 217 }
+        let r = play(dir.path(), ReplayDesc {}, mut w)?
+        assert r.tick == 217 && r.faults.len() == 1
+        let f = r.faults[0]
+        assert f.what == "thing 3" && f.text.starts_with("number 0: ") && f.tick == 217
+        // What it was can be told, though only a sum of it was kept: the gold it should be, and up to a hundred thousand.
+        let was = std.num.parse_u64(f.text.replace("number 0: ", "").split(" ")[0])?
+        assert was >= w.b.booths[2].gold.to_u64() + 1 && was <= w.b.booths[2].gold.to_u64() + 100000
+    }
+}
+test "nobody's words, names, addresses or passwords are in a recording unless the owner wants the words, and only its owner can read it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for words in [false, true] {
+            let dir = std.r#test.TempDir.with_prefix("realm")?
+            defer std.r#test.TempDir.close(move dir)?
+            let _ = film(dir.path(), mut Fairground {}, words, 250)?
+            let all = ""
+            for p in parts_of(dir.path())? {
+                all.push(text_of(unreel(std.sys.Fs.read(p.2)?)))
+                assert std.sys.Fs.stat(p.2)?.mode & 0o077 == 0
+            }
+            for x in ["Annabel", "at the well", "dear diary"] { assert all.contains(x) == words }
+            for x in ["hash of a password", "127.0.0.1", "account/"] { assert !all.contains(x) }
+        }
+    }
+}
+test "a recording that breaks off anywhere plays up to its last whole piece" (cut: u64) {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("realm")?
+        defer std.r#test.TempDir.close(move dir)?
+        let _ = film(dir.path(), mut Fairground { whole: false }, true, 100)?
+        let raw = std.sys.Fs.read(parts_of(dir.path())?[0].2)?
+        for k in 0..12u64 {
+            let at = std.hash.mix64(cut + k) % raw.len()
+            let bent = raw.clone()
+            if k % 2 == 0 { bent.truncate(at) } else { bent[at] = bent[at] ^ 64 }
+            let r = Replay.of([bent], fair_desc("", false).server_desc(), ReplayDesc {})?
+            let w = Fairground {}
+            while r.step(mut w) {}
+            assert r.faults.is_empty() && r.tick <= 100 && r.tick % 20 == 0
+        }
+    }
+}
+test "old parts go when there is too much, and what is left plays" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("realm")?
+        defer std.r#test.TempDir.close(move dir)?
+        let _ = film(dir.path(), mut Fairground {}, false, 120)?
+        let d = fair_desc(dir.path(), false).record
+        let f = Film.open(RecordDesc { megabytes: 0, ..d })?
+        assert f.run == 2
+        f.part = 5
+        f.tidy()?
+        assert parts_of(dir.path())?.is_empty()
+        let last = film(dir.path(), mut Fairground {}, false, 450)?
+        for p in parts_of(dir.path())? { if p.1 < 4 { std.sys.Fs.remove(p.2)? } }
+        let w = Fairground {}
+        let r = play(dir.path(), ReplayDesc {}, mut w)?
+        assert r.faults.is_empty() && r.tick == 450 && r.ticks == 150 && r.server.sums() == last
+    }
+}

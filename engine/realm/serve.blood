@@ -44,7 +44,13 @@ pub struct RealmDesc {
     pub stun: str = ""
     /// Who may come in is up to accounts, and `World.admit` hears who they are. None: the world decides by itself.
     pub accounts: Option<AccountsDesc> = .None
+    /// Writes down what goes into the world, so that a fault can be played again later. Off unless there is a folder.
+    pub record: RecordDesc = RecordDesc {}
+    /// Plays a recording instead of serving.
+    pub replay: ReplayDesc = ReplayDesc {}
 }
+/// Settings without a value.
+const FLAGS: [str; 5] = ["lan", "json", "record-words", "replay-near", "replay-json"]
 const USAGE: str = "settings, on the command line or in the environment (--players 500 is REALM_PLAYERS=500):
   --port N          UDP and TCP port (24700)
   --lan             listen on every network, not just this machine
@@ -57,7 +63,11 @@ const USAGE: str = "settings, on the command line or in the environment (--playe
   --proxy HEADER    believe this header about who is calling, such as X-Forwarded-For
   --proxy-from ADDRESS  but only from this address (127.0.0.1)
   --address WHERE   where browsers reach the UDP port: an address or a name, stun:NAME:PORT to ask, none for WebSockets only
-  --origins LIST    web pages that may connect, with commas between them (every page)"
+  --origins LIST    web pages that may connect, with commas between them (every page)
+  --record FOLDER   write down what goes into the world, to play it again: data about people
+  --record-words    names, chat and whatever people wrote as well
+  --record-minutes N, --record-mb N, --record-days N  how much is kept of a run (60, 500), and how long older runs (7)
+  --replay FOLDER   play a recording instead of serving; --replay-run N, --replay-to TICK, --replay-near, --replay-thing ID, --replay-json"
 /// A tick that starts this much after its time is late.
 const LATE_NS: u64 = 5000000
 /// Bytes a second taken from one WebSocket, small messages counted as `ws` does. Players send a few thousand; whoever sends more has to wait.
@@ -67,7 +77,7 @@ const STATUS_NS: u64 = 10000000000
 /// Takes settings over `d`: first the environment, then the command line. Says what makes no sense.
 pub fn RealmDesc.settle(move d: RealmDesc, args: [str]) -> Result<RealmDesc, str> needs { std.sys.Env } {
     let set: Vec<(str, str)> = []
-    for name in ["port", "lan", "players", "per-address", "snapshot-every", "data", "stats", "json", "proxy", "proxy-from", "origins", "address"] {
+    for name in ["port", "lan", "players", "per-address", "snapshot-every", "data", "stats", "json", "proxy", "proxy-from", "origins", "address", "record", "record-words", "record-minutes", "record-mb", "record-days"] {
         if std.sys.Env.var("REALM_${std.text.ascii_upper_str(name.replace("-", "_"))}") is .Some(v) { if !v.is_empty() { set.push((name.clone(), v)) } }
     }
     let k: u64 = 0
@@ -76,7 +86,7 @@ pub fn RealmDesc.settle(move d: RealmDesc, args: [str]) -> Result<RealmDesc, str
         if !a.starts_with("--") { return .Err("What is ${a}?\n$USAGE") }
         let name: str = a[2..].clone()
         if name == "help" { return .Err(USAGE) }
-        if name == "lan" || name == "json" { set.push((name, "1")) } else {
+        if FLAGS.any({ f => f == name }) { set.push((name, "1")) } else {
             k += 1
             if k == args.len() { return .Err("$a needs a value.\n$USAGE") }
             set.push((name, args[k].clone()))
@@ -85,7 +95,7 @@ pub fn RealmDesc.settle(move d: RealmDesc, args: [str]) -> Result<RealmDesc, str
     }
     for s in set {
         let n = std.num.parse_u64(s.1) ?? 0
-        if s.0 == "lan" { d.lan = s.1 != "0" } else if s.0 == "json" { d.json = s.1 != "0" } else if s.0 == "data" { d.data = s.1.clone() } else if s.0 == "stats" { d.stats = s.1.clone() } else if s.0 == "origins" { d.origins = [o.trim().clone() for o in s.1.split(",") if !o.trim().is_empty()] } else if s.0 == "address" { d.address = s.1.clone() } else if s.0 == "proxy" { d.proxy = std.text.ascii_lower_str(s.1) } else if s.0 == "proxy-from" && ws.address(s.1) is .Some(_) { d.proxy_from = s.1.clone() } else if n == 0 { return .Err("--${s.0} ${s.1} makes no sense.\n$USAGE") } else if s.0 == "port" && n < 65536 { d.port = n.to_u16() } else if s.0 == "players" && n <= 60000 { d.players = n } else if s.0 == "per-address" { d.per_address = n } else if s.0 == "snapshot-every" && n <= 10 { d.snapshot_every = n.to_u32() } else { return .Err("--${s.0} ${s.1} makes no sense.\n$USAGE") }
+        if s.0 == "lan" { d.lan = s.1 != "0" } else if s.0 == "json" { d.json = s.1 != "0" } else if s.0 == "data" { d.data = s.1.clone() } else if s.0 == "stats" { d.stats = s.1.clone() } else if s.0 == "record" { d.record.folder = s.1.clone() } else if s.0 == "record-words" { d.record.words = s.1 != "0" } else if s.0 == "replay" { d.replay.from = s.1.clone() } else if s.0 == "replay-near" { d.replay.near = true } else if s.0 == "replay-json" { d.replay.json = true } else if s.0 == "origins" { d.origins = [o.trim().clone() for o in s.1.split(",") if !o.trim().is_empty()] } else if s.0 == "address" { d.address = s.1.clone() } else if s.0 == "proxy" { d.proxy = std.text.ascii_lower_str(s.1) } else if s.0 == "proxy-from" && ws.address(s.1) is .Some(_) { d.proxy_from = s.1.clone() } else if n == 0 { return .Err("--${s.0} ${s.1} makes no sense.\n$USAGE") } else if s.0 == "port" && n < 65536 { d.port = n.to_u16() } else if s.0 == "players" && n <= 60000 { d.players = n } else if s.0 == "record-minutes" { d.record.minutes = n } else if s.0 == "record-mb" { d.record.megabytes = n } else if s.0 == "record-days" { d.record.days = n } else if s.0 == "replay-run" { d.replay.run = n } else if s.0 == "replay-to" && n < 4294967296 { d.replay.to = n.to_u32() } else if s.0 == "replay-thing" && n < 4294967296 { d.replay.thing = n.to_u32() } else if s.0 == "per-address" { d.per_address = n } else if s.0 == "snapshot-every" && n <= 10 { d.snapshot_every = n.to_u32() } else { return .Err("--${s.0} ${s.1} makes no sense.\n$USAGE") }
     }
     if d.game.is_empty() || d.tick_rate == 0 || d.tick_rate > 60 { return .Err("A realm needs the name of its game, and 1 to 60 ticks a second.") }
     .Ok(d)
@@ -148,6 +158,7 @@ pub fn serve<W: World>(move d: RealmDesc, mut w: W) -> u8 needs { std.sys.Net, s
 }
 /// `serve` with these settings and no others.
 pub fn serve_as<W: World>(move ready: RealmDesc, mut w: W) -> u8 needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Random, std.sys.Fs, std.sys.Signals, std.os.Libc, std.tasks.Tasks } {
+    if !ready.replay.from.is_empty() { return replay(ready, mut w) }
     try {
         run(move ready, mut w)?
         0
@@ -170,6 +181,7 @@ fn run<W: World>(move d: RealmDesc, mut w: W) needs { std.sys.Net, std.sys.Poll,
     let signals = std.sys.Signals.open([.Term, .Int, .Usr1])?
     defer std.sys.Signals.close(move signals) catch { std.sys.IoError { .. } => say("realm: signals are still watched") }
     let kept = StoreDesc { folder: "${d.data}/world" }
+    let film = d.record.clone()
     // Makes the folder too, readable by nobody else.
     let r = Realm.open(move d)?
     let line = Line.new()
@@ -180,6 +192,9 @@ fn run<W: World>(move d: RealmDesc, mut w: W) needs { std.sys.Net, std.sys.Poll,
     defer LoginLine.close(move door)
     let bell = door.desk()
     let accounts = r.accounts()?
+    let reel = ReelLine.new()
+    defer ReelLine.close(move reel)
+    let reels = reel.desk()
     scope {
         let saver = fork { save(kept, desk) }
         defer desk.close(move saver)
@@ -191,11 +206,16 @@ fn run<W: World>(move d: RealmDesc, mut w: W) needs { std.sys.Net, std.sys.Poll,
         let two = fork { if logins.workers > 1 { check_passwords(logins, bell) } }
         defer std.tasks.Task.join_ok(move two)
         defer bell.shut()
+        let camera = fork { write_reel(film, reels) }
+        defer std.tasks.Task.join_ok(move camera)
+        defer reels.shut()
         let store = Store.start(kept, desk)?
         say("${r.desc.game} ${r.desc.version} on port ${r.port()} of ${if r.desc.lan { "every network" } else { "this machine" }}, ${r.desc.tick_rate} ticks a second, up to ${r.desc.players} players, ${store.len()} records\nkey ${r.key()}")
         say("realm: ${r.lines.words()}")
+        r.record(w, mut store, reels)
         while r.turn(mut w, mut store)? {
             if r.gate.accounts { r.logins(mut w, mut store, mut accounts, bell) }
+            r.reel(w, mut store, reels)
             store.pump(desk, std.sys.Clock.now() / 1000000)
             for n in std.mem.take(mut store.news) { say("realm: $n") }
             r.saving(store.state)
@@ -204,6 +224,7 @@ fn run<W: World>(move d: RealmDesc, mut w: W) needs { std.sys.Net, std.sys.Poll,
                 r.close(mut w, mut store)
             } }
         }
+        r.reel_end(reels)
         store.stop(kept, desk)?
     }
     say("realm: saved, goodbye")
@@ -253,6 +274,9 @@ pub struct Realm {
     warned: bool = false
     noted: u64
     closing: u64 = 0
+    /// When the recording's next piece and its next whole state are due.
+    piece_at: u64 = 0
+    part_at: u64 = 0
     /// Microseconds that `logins` took after the last tick; they count for the next.
     asking: u64 = 0
     second: Tally = Tally {}
