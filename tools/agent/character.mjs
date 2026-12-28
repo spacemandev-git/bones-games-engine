@@ -65,17 +65,23 @@ function cells(im, w, h, n) {
   const cols = Math.round(im.w / w); return Array.from({ length: n }, (_, i) => { const x = i % cols * w, y = Math.floor(i / cols) * h, px = Buffer.alloc(w * h * 4); for (let v = 0; v < h; v++) im.px.copy(px, v * w * 4, ((y + v) * im.w + x) * 4, ((y + v) * im.w + x + w) * 4); return { w, h, px } })
 }
 /// Draws cells `[{ cell, label }]` into one picture with captions.
-async function draw(ctx, chars, list, out, w, h, cols, env = {}) {
+async function draw(ctx, chars, list, out, w, h, cols, env = {}, bare = false) {
   const raw = ctx.session.path('scripts', `raw-${process.pid}-${Math.random().toString(36).slice(2, 8)}.png`)
   try {
     const r = await studio(ctx, chars, { OUT: raw, CELLS: list.map(c => c.cell).join(','), BONES_SIZE: `${w}x${h}`, COLS: String(cols), ...env })
-    save(out, sheet(cells(load(raw), w, h, list.length), list.map(c => c.label), w, cols)); return r
+    // Bare: the pictures as they were drawn, edge to edge, for whoever cuts them apart or must not read a name.
+    save(out, bare ? load(raw) : sheet(cells(load(raw), w, h, list.length), list.map(c => c.label), w, cols)); return r
   } finally { rmSync(raw, { force: true }) }
 }
+/// `--size 680x680` as two numbers, or what the command takes by itself.
+function sized(a, w, h) {
+  if (!a.size) return [w, h]; const m = /^(\d+)x(\d+)$/.exec(a.size.trim()); if (!m || +m[1] < 32 || +m[2] < 32 || +m[1] > 2000 || +m[2] > 2000) throw new Refusal(`"${a.size}" is no size of a picture`, 'pixels as 680x680, each 32 to 2000'); return [+m[1], +m[2]]
+}
+const across = (a, n) => { if (a.cols === undefined) return n; if (!(a.cols >= 1 && a.cols <= 48)) throw new Refusal('cols must be 1 to 48'); return Math.round(a.cols) }
 
 /// What shows whether a model from elsewhere sits right on our joints.
 const ADOPTED = [['three', 'standing'], ['back', 'back'], ['portrait', 'portrait'], ['hands', 'hands'], ['feet', 'feet'], ['three:0:walk:1.3', 'walk'], ['three:0:run:1.2', 'run'], ['three:0:sit:1.5', 'sit'], ['three:0:wave:0.9', 'wave'], ['side:0:punch:0.35', 'punch']]
-const VIEWS = ['front', 'side', 'back', 'other', 'three', 'portrait', 'face', 'profile', 'nape', 'chest', 'hands', 'feet']
+const VIEWS = ['front', 'side', 'back', 'other', 'three', 'portrait', 'face', 'quarter', 'profile', 'nape', 'chest', 'hands', 'feet']
 /// Everything there is to see of one character. Farther levels are drawn as large as the nearest: what is lost shows.
 const ALL = [['three', 'three quarters'], ['front', 'front'], ['side', 'side'], ['back', 'back'], ['portrait', 'portrait'], ['profile', 'profile'], ['nape', 'behind'], ['hands', 'hands'], ['chest', 'chest'], ['feet', 'feet'], ['three:1', 'level 1, middle'], ['three:2', 'level 2, far'], ['three:0:walk:1.3', 'walk'], ['three:0:run:1.2', 'run'], ['three:0:sit:1.5', 'sit'], ['front:0:wave:0.9', 'wave']]
 const cell = (w, i) => { const [v, l, m, t] = w.trim().split(':'); if (!VIEWS.includes(v)) throw new Refusal(`there is no view "${v}"`, `views: ${VIEWS.join(', ')}; with a level, a move and seconds: three:0:run:1.2`); return { cell: `${i}/${w.trim()}`, label: [v, +l ? `level ${l}` : '', m, t && `${t} s`].filter(Boolean).join(' ') } }
@@ -251,7 +257,8 @@ export const CHARACTER = {
       look: { type: 'string', choices: LOOKS, about: 'facet (flat planes), painted (smooth and brushed) or real, for new, list, random and describe' },
       say: { type: 'string', about: 'for new: the recipe to begin with, lines separated by ; or line ends' },
       view: { type: 'string', about: `for sheet: only these, with commas, larger: ${VIEWS.join(', ')}, each also with level, move and seconds as in three:0:run:1.2; for film: one` },
-      move: { type: 'string', about: 'for film: walk, run, sprint, a move from the list, or a file whose moves this character shall do: motion capture as .bvh, a .glb or an .fbx, dance.bvh or dance.fbx:NAME; for check: the moves to go through, with commas, or all; for export: the clips to write, with commas' },
+      size: { type: 'string', about: 'for sheet with --view and for film: pixels of one picture, as 680x680; in the views face and quarter the head is 1/1.7 of the height, in portrait and profile 1/2.1' }, cols: { type: 'number', about: 'for sheet with --view and for film: pictures in a row' }, bare: { type: 'boolean', about: 'for sheet with --view and for film: no captions and no gaps, for cutting apart and for blind questions' },
+      move: { type: 'string', about: 'for film: walk, run, sprint, a move from the list, or a file whose moves this character shall do: motion capture as .bvh, a .glb or an .fbx, dance.bvh or dance.fbx:NAME; for film also what a face does: face.laugh or face.smile*0.5+look_x*-1 (moods, frown, laugh, surprise, fear, disgust, wink, kiss and single shapes), say.Good_morning_my_friend (a spoken line, _ for a space), blink, gaze.-40.10 (looks 40 degrees to its right and 10 up); for check: the moves to go through, with commas, or all; for export: the clips to write, with commas' },
       seconds: { type: 'number', about: 'for film: how long, default 1.6' }, frames: { type: 'number', about: 'for film: how many pictures, default 12' },
       seed: { type: 'number', about: 'for random and describe: the first number' }, style: { type: 'string', choices: ['folk', 'city', 'sport', 'work', 'fantasy'], about: 'for random: how they dress' },
       height: { type: 'number', about: 'for adopt: metres from the soles to the crown, when the file has another size' },
@@ -270,7 +277,7 @@ export const CHARACTER = {
         }
         case 'sheet': {
           const { list: l, from } = who(ctx, a.what); if (l.length > 24) throw new Refusal(`${l.length} characters are too many for one sheet`, 'at most 24'); const out = shot(ctx, 'sheet', a.out)
-          if (a.view) { const v = a.view.split(','), c = l.flatMap((p, i) => v.map(x => ({ ...cell(x, i), label: l.length > 1 ? `${p.name} ${cell(x, i).label}` : cell(x, i).label }))); if (c.length > 48) throw new Refusal(`${c.length} pictures are too many`, 'fewer views or characters'); const big = c.length <= 4; await draw(ctx, l, c, out, big ? 640 : 420, big ? 760 : 520, l.length > 1 && v.length > 1 ? v.length : Math.min(c.length, 4)) }
+          if (a.view) { const v = a.view.split(','), c = l.flatMap((p, i) => v.map(x => ({ ...cell(x, i), label: l.length > 1 ? `${p.name} ${cell(x, i).label}` : cell(x, i).label }))); if (c.length > 48) throw new Refusal(`${c.length} pictures are too many`, 'fewer views or characters'); const big = c.length <= 4; await draw(ctx, l, c, out, ...sized(a, big ? 640 : 420, big ? 760 : 520), across(a, l.length > 1 && v.length > 1 ? v.length : Math.min(c.length, 4)), {}, !!a.bare) }
           else if (l.length > 1) await draw(ctx, l, l.flatMap((p, i) => [{ cell: `${i}/three`, label: p.name }]).concat(l.map((p, i) => ({ cell: `${i}/portrait`, label: p.name }))), out, 320, 420, Math.min(l.length, 8))
           else await draw(ctx, l, ALL.map(([c, label]) => ({ cell: `0/${c}`, label })), out, 400, 500, 4)
           return { text: `${from}: ${l.map(p => p.name).join(', ')}\n${rel(out)}`, images: [out] }
@@ -278,7 +285,7 @@ export const CHARACTER = {
         case 'film': {
           const { list: l } = who(ctx, a.what), file = /^(.*\.(?:glb|gltf|fbx|bvh))(?::(.+))?$/i.exec(a.move?.trim() ?? ''), from = file && foreign(file[1]).list[0], m = file ? 'learned' : a.move ?? 'walk', n = Math.round(a.frames ?? 12), s = a.seconds ?? 1.6; if (!(n >= 1 && n <= 40)) throw new Refusal('frames must be 1 to 40'); if (!(s > 0 && s <= 20)) throw new Refusal('seconds must be more than 0 and at most 20')
           const v = a.view ?? 'three'; if (!VIEWS.includes(v)) throw new Refusal(`there is no view "${v}"`, `views: ${VIEWS.join(', ')}`); const out = shot(ctx, m.replace(/\W/g, '_'), a.out), env = from ? { LEARN: from.file, ...(from.map ? { LEARN_MAP: from.map } : {}), ...(file[2] ? { LEARN_CLIP: file[2] } : {}) } : {}
-          const time = i => (s * (i + 0.5) / n).toFixed(2), name = file ? file[2] ?? from.name : m, r = await draw(ctx, l.slice(0, 1), Array.from({ length: n }, (_, i) => ({ cell: `0/${v}:0:${m}:${time(i)}`, label: `${name} ${time(i)} s` })), out, 280, 360, Math.min(n, 6), env), of = k => r.text.split('\n').filter(x => x.startsWith(k + '\t')).map(x => x.slice(k.length + 1))
+          const time = i => (s * (i + 0.5) / n).toFixed(2), name = file ? file[2] ?? from.name : m, r = await draw(ctx, l.slice(0, 1), Array.from({ length: n }, (_, i) => ({ cell: `0/${v}:0:${m}:${time(i)}`, label: `${name} ${time(i)} s` })), out, ...sized(a, 280, 360), across(a, Math.min(n, 6)), env, !!a.bare), of = k => r.text.split('\n').filter(x => x.startsWith(k + '\t')).map(x => x.slice(k.length + 1))
           return { text: [`${l[0].name}: ${name}, ${n} pictures over ${s} s`, ...(file ? [`moves of the file: ${of('clip').map(c => c.split('\t')).map(([n, t]) => `${n} ${(+t).toFixed(1)} s`).join(', ')}`, ...of('note').map(n => `note: ${n}`)] : []), rel(out)].join('\n'), images: [out] }
         }
         case 'check': {
