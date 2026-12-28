@@ -22,6 +22,7 @@ fn rules() -> Vec<Rule> {
         Rule { name: "no way to a stop of the walk", weight: .Wrong, unit: "stops", mend: "open the way: a wider gap, a bridge, a gentler slope", ask: no_way }
         Rule { name: "the body stops where there should be a way", weight: .Wrong, mend: "look at the spot: too narrow for a body, a step too high, something not in the plan of the maker", ask: body_stops }
         Rule { name: "stairs too steep for the body", weight: .Wrong, unit: "stairs", mend: "give the flight more run or a turn, below 45 degrees", ask: stair_steep }
+        Rule { name: "stairs with something in the way", weight: .Wrong, unit: "stairs", mend: "free the flight: a railing, a beam or a wall crosses it", ask: stair_barred }
         Rule { name: "places nobody gets to", weight: .Wrong, unit: "places", mend: "a door, a stair or a gap is missing or too narrow", ask: cut_off }
         Rule { name: "stairs to nowhere", weight: .Wrong, unit: "stairs", mend: "a floor at both ends, or no stair", ask: stair_nowhere }
         Rule { name: "doors into a wall", weight: .Wrong, unit: "doors", mend: "free the metre before and behind the door", ask: door_wall }
@@ -81,8 +82,8 @@ fn no_start(c: Case, mut out: Vec<str>) -> u64 {
 }
 fn no_way(c: Case, mut out: Vec<str>) -> u64 {
     if !c.k.asked || !c.k.start { return 0 }
-    if c.k.got < c.w.stops.len() {
-        let p: view Place = c.w.stops[c.k.got]
+    for q in c.k.lost_stops {
+        let p: view Place = c.w.stops[q]
         let why = ""
         for i in c.k.too_steep { if c.w.stairs[i].head.y < p.pos.y + 0.6 && c.w.stairs[i].foot.y < p.pos.y - 1.0 && flat(c.w.stairs[i].head, p.pos) < 12.0 { why = "; ${of_house(c.w.stairs[i].name, c.w.stairs[i].house)} is too steep (${whole(c.w.stairs[i].steep())} degrees)" } }
         out.push("no way to ${p.name} at ${spot(p.pos)}, ${c.w.where_is(p.pos)}$why")
@@ -94,28 +95,45 @@ fn body_stops(c: Case, mut out: Vec<str>) -> u64 {
     if c.k.body == .Stopped { out.push("it stops at ${spot(c.k.stuck)}, ${c.w.where_is(c.k.stuck)}, on its way to ${spot(c.k.toward)}") }
     1
 }
-/// Whether a room is cut off because the stair to it is too steep: that is one fault, not two.
+fn Stair.under(s: Stair, r: Room) -> bool { s.house == r.house && r.pos.y > s.foot.y + 1.0 }
+/// Whether a room is cut off because nobody gets up the stair to it: that is one fault, not two.
 fn Case.by_stair(c: Case, r: Room) -> bool {
-    for i in c.k.too_steep { if c.w.stairs[i].house == r.house && r.pos.y > c.w.stairs[i].foot.y + 1.0 { return true } }
-    false
+    c.k.too_steep.any({ i => c.w.stairs[i].under(r) }) || c.k.barred.any({ b => c.w.stairs[b.0].under(r) })
+}
+/// The rooms that are cut off by a stair, in words.
+fn Case.behind(c: Case, i: u64) -> str {
+    let gone = [(if c.w.rooms[q].name == "" { "a room" } else { c.w.rooms[q].name.clone() }) for q in c.k.lost_rooms if c.w.stairs[i].under(c.w.rooms[q])]
+    if gone.len() == 0 { "" } else { "; behind it: ${std.text.join(gone, ", ")}" }
+}
+fn stair_barred(c: Case, mut out: Vec<str>) -> u64 {
+    let rest: Vec<str> = []
+    for (i, at) in c.k.barred {
+        let s: view Stair = c.w.stairs[i]
+        let text = "${of_house(s.name, s.house)} at ${spot(s.foot)}, ${whole(s.steep())} degrees, stops a body at ${spot(at)}${c.behind(i)}"
+        if text.contains("behind it") { out.push(text) } else { rest.push(text) }
+    }
+    for t in move rest { out.push(t) }
+    c.w.stairs.len()
 }
 fn stair_steep(c: Case, mut out: Vec<str>) -> u64 {
     // Stairs that cut something off come first.
     let rest: Vec<str> = []
     for i in c.k.too_steep {
         let s: view Stair = c.w.stairs[i]
-        let gone: Vec<str> = []
-        for q in c.k.lost_rooms { if c.w.rooms[q].house == s.house && c.w.rooms[q].pos.y > s.foot.y + 1.0 { gone.push(if c.w.rooms[q].name == "" { "a room" } else { c.w.rooms[q].name.clone() }) } }
-        let text = "${of_house(s.name, s.house)} at ${spot(s.foot)} rises ${whole(s.steep())} degrees, a body climbs ${whole(c.who.max_slope * 57.29578)}"
-        if gone.len() > 0 { out.push("$text; behind it: ${std.text.join(gone, ", ")}") } else { rest.push(text) }
+        let text = "${of_house(s.name, s.house)} at ${spot(s.foot)} rises ${whole(s.steep())} degrees, a body climbs ${whole(c.who.max_slope * 57.29578)}${c.behind(i)}"
+        if text.contains("behind it") { out.push(text) } else { rest.push(text) }
     }
     for t in move rest { out.push(t) }
     c.w.stairs.len()
 }
+fn Case.halt(c: Case, i: u64, room: bool) -> str {
+    for h in c.k.halts { if h.0 == i && h.1 == room { return "; the body stops at ${spot(h.2)}, ${c.w.where_is(h.2)}" } }
+    ""
+}
 fn cut_off(c: Case, mut out: Vec<str>) -> u64 {
     if !c.k.start { return 0 }
-    for i in c.k.lost_places { out.push("${c.w.places[i].name} at ${spot(c.w.places[i].pos)}") }
-    for i in c.k.lost_rooms { if !c.by_stair(c.w.rooms[i]) { out.push("${of_house(if c.w.rooms[i].name == "" { "a room" } else { c.w.rooms[i].name.clone() }, c.w.rooms[i].house)} at ${spot(c.w.rooms[i].pos)}") } }
+    for i in c.k.lost_places { out.push("${c.w.places[i].name} at ${spot(c.w.places[i].pos)}${c.halt(i, false)}") }
+    for i in c.k.lost_rooms { if !c.by_stair(c.w.rooms[i]) { out.push("${of_house(if c.w.rooms[i].name == "" { "a room" } else { c.w.rooms[i].name.clone() }, c.w.rooms[i].house)} at ${spot(c.w.rooms[i].pos)}${c.halt(i, true)}") } }
     c.w.places.len() + c.w.rooms.len()
 }
 fn Case.ray(c: Case, from: math.Vec3, way: math.Vec3, far: f32) -> Option<f32> { if c.f.world.ray(from, way, far, phys.Filter {}) is .Some(h) { .Some(h.t) } else { .None } }
@@ -252,7 +270,7 @@ fn tree_place(c: Case, mut out: Vec<str>) -> u64 {
                 said = true
             }
         }
-        for h in c.w.houses { if !said && h.holds(t.pos, -0.2) {
+        for h in c.w.houses { if !said && flat(h.pos, t.pos) < std.f32.hypot(h.half_x, h.half_z) * 1.5 + 1.0 && h.holds(t.pos, -0.2) {
             out.push("a tree at ${spot(t.pos)} stands in ${if h.name == "" { "a house" } else { h.name.clone() }}")
             said = true
         } }
