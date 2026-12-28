@@ -34,7 +34,7 @@ plan
   start stairs
   goal throne
   way start -> goal rooms=4..6 via=hall     // the hall is always on the way: the room one remembers
-  loop start -> goal rooms=2..3 oneway if=ring
+  loop start -> goal rooms=2..3 oneway via=cache if=ring     // who comes to the wrong side of the one-way door finds a chest there
   branch 2 ends=treasure
   lock goal key=gold_key behind=treasure
 room way size=5x4..9x7 shape=plain,cross
@@ -47,7 +47,7 @@ join corridor width=1 doors=0.5       // or tunnel, path; from the side: touch
 fill
   blobs ~ share=0.2 on=. if=spine
 place item gold_key 1 in=treasure on=$
-place loot chest each in=treasure     // one in every such room: no dead end for nothing
+place loot chest each in=treasure,cache     // one in every such room: no dead end for nothing
 place foe rat each in=hall,loop       // and danger where everybody has to pass
 place foe rat 3..6 in=way apart=4 from=start:8
 prove all rooms
@@ -62,6 +62,7 @@ prove all rooms
 | `fill` | `blobs` `scatter` `edge` `stream` `area`, from the side `ground` and `roof # depth=1..6 share=0.3`: hills over passages, cliffs that hang down. Before `plan`: the land first, then places spread over it |
 | `place ROLE NAME 3..6` | or `each`: one in every room of `in=`, or at every letter of `on=` there |
 | `near=X:3` `away=X:3` `from=X:8` | at most 3 cells, more than 3 cells, at least 8 steps on foot. X is a kind, a room, a mark, `door`, `wall`, `start`, `goal` |
+| `in=` | rooms by role or name, or a kind by its name: with `kind _ passage` and `join corridor kind=_`, `in=passage` aims at the corridors. Foes never stand there |
 | `on=` | letters `.,`, a kind, a mark, `wall`; from the side `ground` and `jump_arc`: where the hero flies on its proved way |
 | `keep` | `keep yard at=52,6` with a drawing: stays as it is. Or `size=14x10`: nothing made comes in |
 | `prove` | `goal` `all rooms` `every coin` `reach field all` `open field>=350` `loops>=1` `way>=20` `no traps` |
@@ -76,9 +77,9 @@ Without a text: fill in `gen.Rules`, ask `rules.fault()`, then `make`. For maker
 
 **From above.** The plan is laid on a coarse grid before a cell is dug: rooms with a purpose, ways, loops, side ways, locks; on finished land the places lie far from each other. Then rooms, corridors (the cheapest way over the cells), fills, things. A fill that would cut a room off is opened again; ground that nobody can reach becomes the rock, wood or sea beside it. The proof plays every order of keys and doors, used-up keys and one-way doors as well, and asks of each moment whether the goal can still be reached. It also finds locks that one can walk around, and foes in passes one cell wide.
 
-**From the side.** The hero is measured first by letting it jump. Pieces follow each other, `<` to `>`, each chosen and stretched after the lines `tension` and `height`. Side ways lie in a cellar under the way or on planks above it. The proof plays the level with the hero's own movement, tick by tick, and runs where a player would run: what lies `on=jump_arc` lies over gaps, thorns and steps. `no traps`, `all rooms` and `every` look at everything it can get to.
+**From the side.** The hero is measured first by letting it jump. Pieces follow each other, `<` to `>`, each chosen and stretched after the lines `tension` and `height`. Side ways lie in a cellar under the way or on planks above it, with a dip in the ground below. The proof plays the level with the hero's own movement, tick by tick, and runs where a player would run: what lies `on=jump_arc` lies over gaps, thorns and steps. `no traps`, `all rooms` and `every` look at everything it can get to.
 
-**Dull.** `bones level check` and `many` (`Spread.dull`) say with line and remedy: a way without foes, end rooms with nothing in them, more than 40 steps or 24 columns of nothing, a piece again and again, one plan for all seeds, seeds nearly alike. Without `place foe` a text counts as peaceful.
+**Dull.** `bones level check` and `many` (`Spread.dull`) say with line and remedy: a way without foes, end rooms with nothing in them, more than 40 steps or 24 columns of nothing, from the side also level ground of more than 24 columns where one only walks past foes, a piece again and again, one plan for all seeds, seeds nearly alike. Without `place foe` a text counts as peaceful.
 
 ## Numbers
 One core of an arm64 desktop, shared with other work; 1000 seeds of each text (platformer 100), all proved:

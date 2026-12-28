@@ -130,5 +130,9 @@ if (!asked.length) { const env = { ...process.env, BONES_THREADS: '0', BONES_STO
   }
   for (const [g, parts, what] of [['starter', 'facets older', 'facets'], ['start_third', 'older', 'older'], ['start_third', 'beings', 'beings'], ['start_side', 'houses castles', 'houses'], ['start_side', 'takes', 'takes'], ['start_side', 'woods', 'plants'], ['start_side', 'space', 'space'], ['start_tiles', 'scenes', 'scenes'], ['start_boat', 'making dressing', 'making'], ['start_boat', 'dressing', 'dressing'], ['gltf_demo', 'packs', 'packs'], ['gltf_demo', 'obj ply', 'obj']]) { const sizes = []
     for (const without of [parts, '']) { const [code, said] = await build(g, out, { ...env, BONES_WITHOUT: without }); if (code) fail(`${g} does not build:\n${said}`); else sizes.push(statSync(`${out}/game.wasm`).size) }
-    if (!(sizes[1] > sizes[0])) fail(`${g} with ${what} has ${sizes[1]} bytes, without them ${sizes[0]}: an old file came back, or only one object asks for held.${parts.split(' ')[0]}`) } }
+    if (!(sizes[1] > sizes[0])) fail(`${g} with ${what} has ${sizes[1]} bytes, without them ${sizes[0]}: an old file came back, or only one object asks for held.${parts.split(' ')[0]}`) }
+  // Smaller is not enough: one call that does not ask first keeps a whole part. The names of the functions tell what is in.
+  for (const without of ['', 'castles']) { const [code, said] = await build('start_third', out, { ...env, BONES_WITHOUT: without, BONES_KEEP_NAMES: '1' }); if (code) { fail(`start_third does not build:\n${said}`); continue }
+    const b = readFileSync(`${out}/game.wasm`), odd = ['House.castle', 'keep', 'castle', 'palace'].filter(f => b.includes(`town_town.${f}$`) === (without !== ''))
+    if (odd.length) fail(`start_third ${without ? 'without castles still holds' : 'with castles does not hold'} town.${odd.join(', town.')}${without ? ': something calls it without asking held.castles() first' : ', or it has another name now'}`) } }
 console.log(bad.length ? `size: ${bad.length} wrong` : 'size: ok'); process.exit(bad.length ? 1 : 0)

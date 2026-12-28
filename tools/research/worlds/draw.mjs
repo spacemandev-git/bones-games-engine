@@ -50,6 +50,8 @@ export function views(w, W, H, opt = {}) {
   let tr = w.track?.length > 1 ? w.track : null;
   if (!tr) return null;
   if (w.maker === 'isle') tr = onGround(w, tr);
+  // Where the body stands still at the end, the same spot comes twice: an eye that looks at its own feet sees nothing, which round 1 could count as sky.
+  while (tr.length > 2 && Math.hypot(tr[tr.length - 1][0] - tr[tr.length - 2][0], tr[tr.length - 1][2] - tr[tr.length - 2][2]) < 0.05) tr = tr.slice(0, -1);
   const fog = opt.fog ?? fogOf(w);
   w = nearTrack(w, tr, Math.min(fog * 4, 900));
   // Every second of the walk at a small size: what is there to see, and when does it change?
