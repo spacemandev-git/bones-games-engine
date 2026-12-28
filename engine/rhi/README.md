@@ -41,8 +41,8 @@ The game waits for both files, so its first effect is there however slow the lin
 - Asking for other compute work is no fault: what it would have written counts as owed. The first draw that reads such a thing, or whose shader cannot be translated,
   ends the game with a sentence for the player, "This game needs WebGPU, …", and names shader, line and reason on the console. A buffer with `BUF_STORAGE` and
   `BUF_INDIRECT` ends it when it is made, before the first picture. It never shows a black picture instead.
-- **Several layers in one pass.** A drawn compute shader that paints every layer alike fills eight of them at once, or four with two textures, where the browser has eight targets, and never more than 64 bytes a texel, for that is
-  what cards that hold a tile at a time have room for. A pass a layer costs a change of target each: 3 us on an RTX 5090, 40 on an M4. Write `if (id.z == …) { return; }` in such a shader and it goes back to a pass a layer.
+- **Several layers in one pass.** A drawn compute shader that paints every layer alike fills eight of them at once, or four with two textures, where the browser has eight targets, and never more bytes a texel than the card takes in one pass (64 on most that hold a tile at a time, 32 in iPhones up to the 7 and in the simulator; it is tried once at the start).
+  A pass a layer costs a change of target each: 3 us on an RTX 5090, 40 on an M4. Write `if (id.z == …) { return; }` in such a shader and it goes back to a pass a layer.
 - **Where Direct3D compiles** (Chrome and Edge on Windows) `webgl.js` does three things for the start: loops in shaders that paint once cannot be counted by the compiler, so it does not write them out turn by turn; two pipelines with the
   same texts share a program; and a program with several outputs is drawn with once as soon as it is linked, for ANGLE compiles it again at that moment. `BONES_HLSL=1` in the address does the same anywhere, for tests.
 - **In Chrome and its kin the game runs in a worker**, as with WebGPU ([WEB_THREADS.md](../../docs/WEB_THREADS.md)); `BONES_WORKER=0` keeps it on the page.
