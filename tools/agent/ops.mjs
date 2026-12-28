@@ -243,14 +243,17 @@ export const OPS = {
     about: 'Builds a game, optionally plays input, and returns a picture. Reports refused shaders (also those that only a browser refuses) at their line, GPU errors, what the engine could not take of scenes, recipes and names, and black or flat pictures. Always starts fresh; to film the running game use look. `shot NAME` among the steps is a picture of that moment; what the game logged (`app.log`) ends the answer.',
     args: { game: GAME, frame: { type: 'number', about: 'frame to film, 60 per second; default 60, or just after the input' }, play: PLAY, script: SCRIPT, size: SIZE, web: WEB, env: ENV, camera: { type: 'string', about: 'free camera "eyeX,eyeY,eyeZ,targetX,targetY,targetZ"' }, menus: { type: 'boolean', about: 'as a player has it: from the title (press Enter) to the closing screen with its buttons; without it a tool starts in the round' }, until: { type: 'string', about: 'film the moment this happens: lost, won, over (a round ends) · "lives < 3" · "score changes" · "goal door" · "time >= 90". Input first, then no key' }, out: OUT },
     run: async (ctx, a) => {
-      game(a.game); if (a.out) output(a.out, '.png'); if (a.until !== undefined && a.menus) throw new Refusal('until and menus cannot be combined', 'until plays as a tool does, from the first tick of the round, and films the closing screen by itself: --until lost, --until won')
+      game(a.game); if (a.out) output(a.out, '.png')
+      // `--menus` beside `--until` is taken, not refused: a round that ends is filmed as a player has it anyway, so the word asks for nothing more. Before any other
+      // moment the round is played as a tool plays it, from its first tick, and the answer says so.
+      const both = a.until !== undefined && a.menus; if (both) a = { ...a, menus: undefined }
       // A round that ended: the closing screen, as a player has it, has come in half a second later. Any other moment is filmed in the tick in which it was seen.
       const met = a.until !== undefined ? await awaited(ctx, a.game, a) : null; if (met?.round) a = { ...a, menus: true, closing: true }
       const i = input(a), f = met ? met.frame + (met.round ? 36 : 0) : Math.round(range(a.frame ?? (i ? i.frames + 6 : 60), 1, 108000, 'frame'))
       // `shot NAME` among the steps is a picture of that moment; one at the very end is the picture that is taken anyway.
       const marks = (i?.shots ?? []).filter(s => s.t < f), last = marks.at(-1)?.t >= (i?.frames ?? 0) - 1 ? marks.pop() : null, r = await film(ctx, a.game, a, [...marks.map(s => Math.max(1, s.t)), f]); let file = r.files.at(-1)
       if (a.out) { const o = output(a.out, '.png'); writeFileSync(o, readFileSync(file)); file = o } const all = [...r.files.slice(0, -1), file], v = verdict(all, r.notes)
-      return { ok: v.ok, text: `${marks.map((s, k) => `${rel(all[k])}: shot ${s.name}, frame ${Math.max(1, s.t)}\n`).join('')}${rel(file)}: ${a.game} at frame ${f}${met ? ` (${(f / 60).toFixed(1)} s), ${met.hit}${met.round ? '; this is its closing screen, as a player has it' : ''}` : ''}${last ? `, shot ${last.name}` : ''}${a.web ? ', web' : ''}${r.state ? '\n' + describe(r.state) : ''}${r.said ?? ''}${v.text}`, images: all, state: r.state }
+      return { ok: v.ok, text: `${marks.map((s, k) => `${rel(all[k])}: shot ${s.name}, frame ${Math.max(1, s.t)}\n`).join('')}${rel(file)}: ${a.game} at frame ${f}${met ? ` (${(f / 60).toFixed(1)} s), ${met.hit}${met.round ? '; this is its closing screen, as a player has it' : both ? '; --menus was left out: before that moment the round is played as a tool plays it, from its first tick (a closing screen as a player has it: --until lost, won or over)' : ''}` : ''}${last ? `, shot ${last.name}` : ''}${a.web ? ', web' : ''}${r.state ? '\n' + describe(r.state) : ''}${r.said ?? ''}${v.text}`, images: all, state: r.state }
     }
   },
   sheet: {
