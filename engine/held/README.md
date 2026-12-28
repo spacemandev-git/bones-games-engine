@@ -26,6 +26,7 @@ if held.wheels() { … } else { app.log("level: $name: ${held.missing("cars")}")
 | `making` | models made over several frames during play, `live`: without it they are made at once | | `.model(`, `.build(`, `.ask(`, a scene |
 | `dressing` | people of `cast` whose near model comes later: without it all at once | | `.actor(`, `.cast(`, `npc` |
 | `scenes` | no code: without it the kit compiles nothing for scenes, effects and pools when it starts | 0 | `.show(`, `open_scene`, `open_view`, `gfx`, `.frame` |
+| `signs` | marks on things in the world, `Kit.prompt_at` and its kin | 34 | `.prompt_at(`, `.bar_over(`, `.number_at(`, `.marker_at(`, `.says_at(` and the same of `ui` |
 | `styles` | art styles of models and drawings, `style` | 30 | `style.Choice`, `style.gather`, `art=` |
 | `serif` | `ui.SERIF`, the theme Parchment | 74 | `SERIF`, `Parchment`, `strong 3`, `font: 3` or a `font:` that is worked out, `draw.pictures(` |
 | `heavy` | `ui.HEAVY`, the theme Redline | 62 | `HEAVY`, `Redline`, `strong 2`, as above |
