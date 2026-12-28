@@ -55,16 +55,16 @@ export const PARTS = {
   // A game that uses the raw link itself, or a build whose caller asks for it below. Grafts cannot open it.
   link: /\blink_(recv|send)\s*\(/,
   // The marks are called by the code of a game, by `kit` or by `ui`, or named in a screen of `ui.Screens`: `mark over=door`.
-  signs: /^\s*mark\s+[\w={"]|\.((prompt|number|marker|says)_at|bar_over|(prompt|bar|number|marker|says)_on)\s*\(/m,
+  signs: /^\s*mark\s+[\w{"]|\.((prompt|number|marker|says)_at|bar_over|(prompt|bar|number|marker|says)_on)\s*\(/m,
   // A screen of `ui.Screens` that is written in, from `assets/NAME.ui` or a text of the code.
-  ui_fields: /^\s*field\b/m, ui_abilities: /^\s*abilities\s+[\w{]/m, ui_wheel: /^\s*wheel\s+[\w{]/m,
+  ui_fields: /^\s*field\b/m, ui_abilities: /^\s*abilities\s+[\w{]/m, ui_wheels: /^\s*wheel\s+[\w{]/m,
   // `Kit.hit` is not asked for by its name, for there are others: nobody calls it without a `kit.Hit`.
   hits: /\bkit\.Hit\b|\.(hits|landing)\s*\(/,
   scenes: /\.air\b|(?<!\bscreens)\.show\s*\(|\bopen_(scene|view)\b|\bgfx\b|(?<!\bapp)\.frame\b/ }
 /** These come as files when they are drawn all the same, so what is added later brings none of them. */
 const LETTERS = ['serif', 'heavy']
 /** What only the code of the game itself can ask for: no scene and no other file that players bring leads there. */
-const OWN = ['takes', 'link', 'hits', 'streams', 'signs']
+const OWN = ['takes', 'link', 'hits', 'streams', 'signs', 'ui_abilities', 'ui_wheels']
 /** What a mod does without unless the game itself has it: 70 kB for sentences that plain words (`big puff of dust`) or a file of the mod can replace. */
 const DEAR = ['senses']
 /** What picture readers an asset needs by what is in it, for names lie: a `.png` may be a JPEG, and most models hold no picture at all. */
