@@ -5,6 +5,7 @@ import { mkdirSync, readFileSync, writeFileSync, rmSync, readdirSync, existsSync
 import { dirname, join } from 'node:path'
 import { ROOT, Session } from '../core.mjs'
 import { literals, kindOf, recipesOf, misread, mended } from '../recipes.mjs'
+import { meanings, COLOURS } from '../names.mjs'
 import { troubles } from '../ops.mjs'
 
 const Q = '"""', G = `words_test_${process.pid}`, dir = join(ROOT, 'games', G), ctx = { session: new Session('test-recipes') }; after(() => rmSync(dir, { recursive: true, force: true }))
@@ -47,6 +48,45 @@ test('a scene tells each mistake on its own line, with the word by meaning and t
   assert.equal(wrong.length, 8, wrong.join('\n'))
   assert.deepEqual(mended('  sky look=sunset', '`sunset` is not a look. Did you mean `dust`?'), { why: '`sunset` is not a look. Did you mean `golden_hour`?', line: '  sky look=golden_hour' })
   assert.deepEqual(mended('  npc who=baker-1 does=dance', '`dance` is not a does. Choose from: stand, wander'), { why: '`dance` is not a does. Choose from: stand, wander', line: '  npc who=baker-1 does=dance' })
+})
+// The rule for every line under "write:": it passes the reader itself. Held over every word the table of meanings knows for a scene,
+// each on a line of its own, and over lines with several mistakes at once.
+test('every line that check writes out for a scene is read without a mistake', async () => {
+  const VALUE = { offset: '1,0,1', color: '#ff0000', size: '1,2,1', rot: '0,45,0', range: '8', power: '5', glow: '1', alpha: '0.5', rough: '0.5', metal: '0.5', say: '"hello"', who: 'baker-1', file: 'crate.txt' }
+  const HOLDS = { range: 'light', power: 'light', say: 'npc who=baker-1', who: 'npc', file: 'model' }
+  const lines = ['scene w', 'entity ground', '  terrain size=60'], add = l => { lines.push(`entity e${lines.length}`, `  ${l}`); return lines.length }
+  const made = []
+  for (const [kind, said, right] of meanings()) {
+    if (kind === 'look') made.push([add(`sky look=${said}`), `sky look=${right}`])
+    else if (kind === 'shape') made.push([add(`mesh ${said} size=1,1,1`), `mesh ${right} size=1,1,1`], [add(`${said} size=1,1,1`), `mesh ${right} size=1,1,1`])
+    else if (kind === 'cover') { lines.push(`entity e${lines.length}`, '  terrain size=60', `  cover ${said}`); made.push([lines.length, `cover ${right}`]) }
+    else if (kind === 'block') made.push([add(said), right])
+    else if (kind === 'field') made.push([add(`${HOLDS[right] ?? 'mesh box'} ${said}=${VALUE[right]}`), `${HOLDS[right] ?? 'mesh box'} ${right}=${VALUE[right]}`])
+  }
+  for (const [name, hex] of Object.entries(COLOURS)) made.push([add(`mesh box colour=${name}`), `mesh box color=${hex}`])
+  // What a first reader wrote: several mistakes on one line, mended one after another.
+  made.push([add('mesh cube at=1,0,1 size=1,1,1'), 'mesh box offset=1,0,1 size=1,1,1'], [add('lamp at=2,2,2 colour=orange'), `light offset=2,2,2 color=${COLOURS.orange}`], [add('mesh box scale=2 rotation=0,45,0'), 'mesh box size=2,2,2 rot=0,45,0'])
+  // What cannot be put right gets no line: a field that the block does not have by any name.
+  const none = add('mesh cube wobble=3')
+  write({ 'g.blood': 'fn g() {}\n', 'assets/w.scene': lines.join('\n') + '\n' })
+  const { wrong } = await misread(ctx, G), written = new Map(); for (const w of wrong) { const m = /^\S+\/assets\/w\.scene:(\d+) scene: [\s\S]*\n  write: (.*)$/.exec(w); if (m) written.set(+m[1], m[2]) }
+  assert.ok(!written.has(none), wrong.filter(w => w.includes(`:${none} `)).join('\n')); assert.ok(wrong.some(w => w.includes(`w.scene:${none} scene: \`cube\` is not a kind. Did you mean \`box\`?`)))
+  // Nearly every word of the table leads to a line, and each line is the one expected.
+  const lost = made.filter(([n]) => !written.has(n)); assert.ok(lost.length <= made.length * 0.1, `${lost.length} of ${made.length} get no line:\n${lost.map(([n, want]) => `${lines[n - 1].trim()}  (wanted: ${want})\n${wrong.filter(w => w.includes(`w.scene:${n} `)).join('\n')}`).join('\n')}`)
+  for (const [n, want] of made) if (written.has(n)) assert.equal(written.get(n), want, lines[n - 1])
+  // The rule itself: with every written line in its place, the reader finds no mistake on any of them.
+  const mendedScene = lines.map((l, i) => written.has(i + 1) ? `  ${written.get(i + 1)}` : l)
+  write({ 'g.blood': 'fn g() {}\n', 'assets/w.scene': mendedScene.join('\n') + '\n' })
+  const after = (await misread(ctx, G)).wrong, still = [...written.keys()].filter(n => after.some(w => w.includes(`w.scene:${n} `)))
+  assert.deepEqual(still.map(n => `${mendedScene[n - 1].trim()}: ${after.filter(w => w.includes(`w.scene:${n} `)).join(' | ')}`), [])
+})
+test('a person in the source of a game is told what its builder would leave out, by meaning, and an animal is not read as a person', async () => {
+  const one = lines => `fn p() { let t = ${Q}\nlook real\nbody height=1.8\nface\n${lines.join('\n')}\n${Q}\n}\n`
+  write({ 'a.blood': one(['hair kind=bald']), 'b.blood': one(['hair bob', 'boots color=purplee']), 'c.blood': one(['hair bob', 'mood furious']), 'd.blood': one(['hair bob color=main*0.6', 'boots color=navy of=leather', 'mood angry']),
+    'e.blood': `fn q() { let t = ${Q}\ncolours coat=#6d5a42 under=#d8642a\nfledgling height=0.6\nbody length=1.1\n${Q}\n}\n` })
+  const { wrong } = await misread(ctx, G), at = (f, re) => assert.ok(wrong.some(w => w.includes(`${G}/${f}`) && re.test(w)), `${f}: ${wrong.join(' | ')}`)
+  at('a.blood:5', /person: "hair kind=bald": hair has no "kind"; nearest in look real: `hair shaved`/); at('b.blood:6', /no colour called "purplee"; did you mean "purple"\?/); at('c.blood:6', /by its meaning: `mood angry`/)
+  assert.ok(!wrong.some(w => /\/[de]\.blood/.test(w)), wrong.join(' | '))
 })
 test('a model is read with what it uses and the art style it names, from the files of the game or the library', async () => {
   const box = 'param s=1\nshape crest\n  a: box (s,1,1)\n'

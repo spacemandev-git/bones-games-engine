@@ -266,6 +266,10 @@ test('a character comes from words, is drawn, checked, and a slip is named with 
 })
 test('a character leaves as a file and is taken in again under other names', async () => {
   const c = args => tool('character', args), glb = 'build/make-test/guest.glb', e = await c({ do: 'export', what: 'look facet\nhair crop\nwear tshirt\nwear jeans', move: 'wave', save: glb }); assert.ok(!e.bad, e.text); assert.match(e.text, /1 clips/)
+  // Walking and running are no clips of a person: said so, with what to do, before anything is built. Lines of a recipe may stand on one line.
+  const w = await c({ do: 'export', what: 'ranger', move: 'walk,run,wave', save: glb }); assert.ok(w.bad); assert.match(w.text, /an export of a person carries no "walk" or "run".*\nDo: leave them out: --move wave .*bones character list moves.*bones character film ranger --move walk/s)
+  const m = await c({ do: 'export', what: 'ranger', move: 'wavee', save: glb }); assert.ok(m.bad); assert.match(m.text, /no built-in move "wavee"; near it: wave\nDo: every clip there is: bones character list moves/)
+  const k = await c({ do: 'check', what: 'look facet; hair kind=bald; wear tshirt; wear jeans' }); assert.ok(k.bad); assert.match(k.text, /"hair kind=bald": hair has no "kind"; nearest in look facet: `hair shaved`/)
   // As another program would name and scale it.
   const f = join(dir, 'guest.glb'), b = readFileSync(f), n = b.readUInt32LE(12), j = JSON.parse(b.subarray(20, 20 + n)), other = { arm: 'Arm', fore: 'ForeArm', hand: 'Hand', thigh: 'UpLeg', shin: 'Leg', foot: 'Foot', clavicle: 'Shoulder' }
   for (const q of j.nodes) { const m = /^(.*)_([lr])$/.exec(q.name); if (m) q.name = `rig:${m[2] === 'l' ? 'Left' : 'Right'}${other[m[1]] ?? m[1]}` } const s = j.scenes[0]; j.nodes.push({ name: 'Armature', scale: [100, 100, 100], children: s.nodes }); s.nodes = [j.nodes.length - 1]
