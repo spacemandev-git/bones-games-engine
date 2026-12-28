@@ -52,6 +52,14 @@ if k.camera_image(map) is .Some(i) { k.ui.picture(i, 160.0, 160.0) }  // the sam
 | organs (`kit.Body`) | yes | they compute once a frame |
 | labels and recordings (`tools/bones record`) | **no** | only while the window has one view |
 
+## Films from files
+```
+k.roll("intro.mp4")                                                                  // in `init`: the opening film; later: a cutscene
+let tv = k.screen("news.mp4", kit.Screen { at: math.Vec3.new(0.0, 1.2, -3.0) })      // once; in a scene: `video file=news.mp4 wide=1.6`
+if k.clip("jump.webm") is .Some(i) { k.ui.picture(i, 320.0, 180.0) }                 // every frame, in a page
+```
+So far in browsers only. Which files play, what happens before the first touch, and the rest: [video](../video/README.md).
+
 ## Things that break
 `kit.Voxels` is a world of cells ([voxel](../voxel/README.md)), `kit.Wrecks` buildings that bear their weight and come down ([ruin](../ruin/README.md)). Both bring drawing, collision, dust and noise.
 ```blood

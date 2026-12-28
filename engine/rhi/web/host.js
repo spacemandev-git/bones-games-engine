@@ -37,7 +37,7 @@ const within = (what, ms = 40000) => Promise.race([what, new Promise((_, no) => 
 const FONTS = []
 // Whether a game.pack lies beside the page, which tools/web-version.mjs fills in; null: nobody has looked. One that is not there is not asked for: every file of a game waits for that answer.
 const PACKED = null
-// A build of a game that plays videos says true, and brings video.js; from any other the lines that begin so are gone (tools/web-video.mjs).
+/*video*/ // A build of a game that plays videos says true, and brings video.js; from any other the lines that begin so are gone (tools/web-video.mjs).
 /*video*/ const VIDEO = false
 const THREADS = true
 const NO_LINK = ''
@@ -933,7 +933,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
     for (const l of all) for (const c of l) if (c[0] === 'submit') foresee(c[2]); fill(); if (lacking) seen = performance.now(); else rush(); if (making) Q.submit([]) }
   const replay = l => { for (const [k, id, ...a] of l) { if (k === 'made') { fresh = made = true; continue } fated = id; (done[k] ?? env['bones_plat_' + k])(...a); fated = 0 } }
   const env = {}; for (const [k, f] of Object.entries(gpu)) { const g = done[k] = safe(f, k === 'submit' || k === 'read_poll' ? -1 : 0); env['bones_gpu_' + k] = early ? safe((...a) => tape ? write(k, a) : g(...a), k === 'submit' || k === 'read_poll' ? -1 : 0) : g } for (const [k, f] of Object.entries(plat)) env['bones_plat_' + k] = safe(f)
-  // `into` runs f when the texture's turn has come: at once, or not at all while pictures wait for their pipelines, for a newer one comes; with `wait`, a promise, all that is drawn from now on waits for it.
+  /*video*/ // `into` runs f when the texture's turn has come: at once, or not at all while pictures wait for their pipelines, for a newer one comes; with `wait`, a promise, all that is drawn from now on waits for it.
   /*video*/ if (films) for (const [k, f] of Object.entries((await films).cinema({ far: page.film, base: page.base, str, f32, out, may: name => fence === null || below(name, fence), into: (id, f, wait) => { if (tape || !D) return 0; const o = get(TEX, id), go = () => { send(); f(Q, o.t) }
     /*video*/ if (wait) { let ready = false; wait.then(() => { ready = true }); fresh = true; turn++; late.push(() => ready ? void go() : wait) } else if (after(o)) return 0; else go(); return 1 } }))) env['bones_gpu_' + k] = safe(f)
   if (early) env.bones_plat_present = safe(() => { if (tape) tape.push(['present', 0]); else plat.present() }), env.bones_plat_loading = safe(first => { if (!tape) return plat.loading(first); tape.push(['loading', 0, 0]); return 0 })
