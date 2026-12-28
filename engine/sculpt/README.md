@@ -43,6 +43,6 @@ Each file begins with the promises of its interface. Whoever keeps them can work
 | B, shapes | `distance.blood`, `bounds.blood` | |
 | C, mesh and map | `net.blood`, `grid.blood`, `unwrap.blood`, `bake.blood` | |
 | D, painter | `paint.blood`, `marks.blood` | the fields of `Place` |
-| E, bodies and hands | `body.blood` | |
+| E, bodies and hands | `body.blood` | a hand or a glove goes in where a text says `flesh` (`Form.Body`, the field `Body.g`); the word `glove` is kept free for it |
 
 `recipe.blood` belongs to nobody alone: add fields at the end of their struct, each with a default under which old recipes stay what they were. The same for `read.blood` while A has not begun: B, D and E add the line in `words.blood` that lists their word and the one that reads it, nothing else. Need a change in a file of others? Ask its owner, or put it into a commit of its own and say so. The same text gives the same bytes: after a change that should not alter the picture compare the sums of the examples.
