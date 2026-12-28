@@ -10,7 +10,7 @@ An orange line, where there is one, is the way a tester took to win; numbered fr
 const RULES = `## Rules
 Read every picture yourself, at full size, with the Read tool. Read nothing else on this machine: no other folder, no other file. Start no agents. Write nothing but the one answer file. You do not know who or what made any level, and you should not guess at it.`
 const sense = side => `# Do these levels make sense?
-You are a hard but fair playtester. In this folder are pictures of levels for a 2D game, ${side ? 'platform stages seen from the side' : 'floors of dungeons, crypts and caves seen from above, for a roguelike: a start, a goal, often a key and a locked gate, foes, sometimes chests'}. Some are fine. Some may be broken or badly made. Nothing marks which.
+You are a hard but fair playtester. In this folder are pictures of levels for a 2D game, ${side ? 'platform stages seen from the side' : 'floors of dungeons, crypts and caves and small islands seen from above, for a roguelike: a start, a goal, often a key and a locked gate, foes, sometimes chests'}. Some are fine. Some may be broken or badly made. Nothing marks which.
 ${LEGEND}
 ## What to write
 For each picture one line of JSON into the answer file, the name of the picture without .png as id:
