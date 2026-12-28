@@ -5,7 +5,7 @@ import { createServer } from 'node:net'
 import { timingSafeEqual } from 'node:crypto'
 import { readFileSync, realpathSync } from 'node:fs'
 import { join, extname, sep } from 'node:path'
-import { launch, shoot, ISOLATED, MACHINE } from '../browser.mjs'
+import { launch, home, shoot, ISOLATED, MACHINE } from '../browser.mjs'
 import { dom, visit, started, reached, unheard, PATIENCE } from './web-start.mjs'
 
 const token = Buffer.from(process.env.BONES_LINK_TOKEN)
@@ -59,7 +59,8 @@ async function hold() {
   const query = new URLSearchParams(set); query.delete('BONES_SIZE'); if (old) query.set('gpu', 'webgl2'); if (script) query.set('BONES_SCRIPT', 'bones-script')
   await page.goto(`http://127.0.0.1:${srv.address().port}/?${query}`, { waitUntil: 'commit', timeout: PATIENCE })
   const failed = await started(page); if (failed) { console.log('page error: ' + failed); await Promise.race([browser.close().catch(() => {}), new Promise(r => setTimeout(r, 3000))]); process.exit(1) }
-  if (old && !await page.evaluate(() => !!window.bones.device.webgl)) { console.log('page error: GPU=webgl2 was asked for, but the page draws with WebGPU'); await browser.close(); process.exit(1) }
+  // The graphics card is where the game is, mostly in a worker: `window.bones` of the page does not know it.
+  if (old && !await (await home(page)).evaluate(() => !!globalThis.bones.device.webgl)) { console.log('page error: GPU=webgl2 was asked for, but the page draws with WebGPU'); await browser.close(); process.exit(1) }
   if (old) console.log('drawn with WebGL2')
   const noLink = await page.evaluate(() => { const l = window.bones.link; if (!l) return window.bones.noLink || 'this game has no link'; l.send = t => { l.fast = false; window.bonesReply(t) }; return '' }), linked = !noLink
 
