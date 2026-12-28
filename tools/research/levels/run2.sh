@@ -4,7 +4,7 @@
 # OLD_DUMP is the dumper built from the state round one judged (`git checkout eab6df1d1`, then the build line below with another -o). Without it only the new maker is counted.
 set -eu
 cd "$(dirname "$0")"; root=../../..
-mkdir -p build data/new data/old data/rivals build/counts2
+mkdir -p build/rivals data/new data/old data/rivals build/counts2
 nice "$root/tools/blood" build levels_dump.main --release -o build/levels_dump
 sed -n 2,301p seeds-2.txt > build/seeds2.txt
 for k in crypt cave farm isle rogue ridge platform; do nice build/levels_dump recipes/$k.level build/seeds2.txt name=$k > data/new/$k.jsonl
