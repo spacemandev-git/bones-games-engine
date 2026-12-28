@@ -2,6 +2,8 @@ namespace sculpt
 
 // From the shape to a light mesh for each part: a net with sharp corners, less what nobody can see, thinned out.
 
+/// An edge of the grid that goes through the surface, from inside to outside, and the distances at its ends.
+@derive(Copy) struct Cut { a: math.Vec3, b: math.Vec3, da: f32, db: f32 }
 /// A net over the surface of a part, one point a cell, drawn onto the surface.
 fn Recipe.net(r: Recipe, k: u64, cell: f32, least: f32) -> model.Solid needs { std.tasks.Tasks } {
     let g = Grid.of(r.parts[k].lo, r.parts[k].hi, cell)
@@ -9,7 +11,7 @@ fn Recipe.net(r: Recipe, k: u64, cell: f32, least: f32) -> model.Solid needs { s
     let s = model.Solid {}
     let (nx, ny, nz) = (g.nx, g.ny, g.nz)
     let id: Vec<u32> = Vec.filled(nx * ny * nz, 0xffffffffu32)
-    let cuts: Vec<Vec<math.Vec3>> = []
+    let cuts: Vec<Vec<Cut>> = []
     for z in 0..nz - 1 { for y in 0..ny - 1 { for x in 0..nx - 1 {
         let i = (z * ny + y) * nx + x
         let v = [g.d[i], g.d[i + 1], g.d[i + nx], g.d[i + nx + 1], g.d[i + nx * ny], g.d[i + nx * ny + 1], g.d[i + nx * ny + nx], g.d[i + nx * ny + nx + 1]]
@@ -17,7 +19,7 @@ fn Recipe.net(r: Recipe, k: u64, cell: f32, least: f32) -> model.Solid needs { s
         for q in v { if q < 0.0 { some = true } else { each = false } }
         if !some || each { continue }
         let (sum, n) = (math.Vec3.ZERO, 0.0f32)
-        let cut: Vec<math.Vec3> = []
+        let cut: Vec<Cut> = []
         for e in 0..12u64 {
             let ax = e / 4
             let (b, c) = (e & 1, e >> 1 & 1)
@@ -29,7 +31,8 @@ fn Recipe.net(r: Recipe, k: u64, cell: f32, least: f32) -> model.Solid needs { s
             let q = with_part(p, ax.to_u32(), t)
             sum = sum.add(q)
             n += 1.0
-            cut.push(g.place(x, y, z).add(q.scale(cell)))
+            let (at, on) = (g.place(x, y, z).add(p.scale(cell)), g.place(x, y, z).add(with_part(p, ax.to_u32(), 1.0).scale(cell)))
+            cut.push(if v[a] < 0.0 { Cut { a: at, b: on, da: v[a], db: v[z_] } } else { Cut { a: on, b: at, da: v[z_], db: v[a] } })
         }
         id[i] = s.p.len().to_u32()
         s.p.push(g.place(x, y, z).add(sum.scale(cell / n)))
@@ -40,10 +43,16 @@ fn Recipe.net(r: Recipe, k: u64, cell: f32, least: f32) -> model.Solid needs { s
         let c = out[i]
         let (xx, xy, xz, yy, yz, zz) = (0.04f32, 0.0f32, 0.0f32, 0.04f32, 0.0f32, 0.04f32)
         let q = math.Vec3.ZERO
-        for p0 in cuts[b * 512 + i] {
-            // First onto the surface: distances between corners of the grid do not run evenly.
-            let p = p0
-            for _k in 0..2u32 { p = p.sub(r.lean(k, p, least, cell * 0.08).scale(r.distance(k, p, least).clamp(-cell * 0.4, cell * 0.4))) }
+        for e in cuts[b * 512 + i] {
+            // Along the edge to where it meets the surface: distances do not run evenly, least of all at the steep walls of a mark.
+            let (t0, t1, d0, d1, t) = (0.0f32, 1.0f32, e.da, e.db, e.da / (e.da - e.db))
+            for _k in 0..4u32 {
+                let d = r.distance(k, e.a.mix(e.b, t), least)
+                if d.abs() < cell * 0.002 { break }
+                if d < 0.0 { t0 = t; d0 = d } else { t1 = t; d1 = d }
+                t = mixf(t0, t1, (d0 / (d0 - d1)).clamp(0.15, 0.85))
+            }
+            let p = e.a.mix(e.b, t)
             let m = r.lean(k, p, least, cell * 0.08)
             let d = m.dot(p.sub(c))
             xx += m.x * m.x; xy += m.x * m.y; xz += m.x * m.z; yy += m.y * m.y; yz += m.y * m.z; zz += m.z * m.z
@@ -151,6 +160,71 @@ fn Recipe.bared(r: Recipe, k: u64, s: model.Solid, cell: f32, far: Grid) -> (mod
     }
     (move o, move lax)
 }
+/// A cut straight through a limb: the edges along it stay, so that a sleeve bends in rings. `o` is the joint, `r` how far round it the limb reaches.
+@derive(Copy) struct Ring { o: math.Vec3, n: math.Vec3, at: f32, r: f32 }
+/// Three rings at every elbow and knee of a part that bends.
+fn Recipe.rings(r: Recipe, k: u64) -> Vec<Ring> {
+    let o: Vec<Ring> = []
+    if !r.parts[k].bone.is_empty() { return o }
+    let all: Vec<(str, math.Vec3)> = [(b.name.clone(), b.at) for b in r.bones]
+    if r.body is .Some(b) { for i in 0..b.names.len() { all.push((b.names[i].clone(), b.where_[i])) } }
+    for leg in [false, true] { for side in ["_l", "_r"] {
+        let at: Vec<math.Vec3> = []
+        for n in if leg { ["thigh", "shin", "foot"] } else { ["arm", "fore", "hand"] } { for a in all { if a.0 == "$n$side" { at.push(a.1); break } } }
+        if at.len() != 3 { continue }
+        let deep = -r.distance(k, at[1], 0.007)
+        if deep < 0.008 { continue }
+        let n = at[1].sub(at[0]).normalize_or_zero().add(at[2].sub(at[1]).normalize_or_zero()).normalize_or_zero()
+        for x in [-0.75f32, 0.0, 0.75] { o.push(Ring { o: at[1], n, at: deep * x, r: deep * 2.2 }) }
+    } }
+    o
+}
+/// Between which two rings a place lies; 0 where between none.
+fn band(rings: [Ring], p: math.Vec3) -> u32 {
+    let i: u64 = 0
+    while i + 2 < rings.len() {
+        let d = p.sub(rings[i].o)
+        let x = d.dot(rings[i].n)
+        if d.length() < rings[i].r && x > rings[i].at && x < rings[i + 2].at { return i.to_u32() + if x < rings[i + 1].at { 1 } else { 2 } }
+        i += 3
+    }
+    0
+}
+/// Splits the triangles of a net where a ring cuts them; points nearer to it than `close` count as on it.
+fn sliced(mut s: model.Solid, mut lax: Vec<f32>, q: Ring, close: f32) {
+    let d = [{ let w = p.sub(q.o); if w.length() > q.r { 0.0f32 } else { let x = w.dot(q.n) - q.at; if x.abs() < close { 0.0 } else { x } } } for p in s.p]
+    let cut: Map<u64, u32> = Map.new()
+    for f in 0..s.idx.len() / 3 {
+        let c = [s.idx[f * 3], s.idx[f * 3 + 1], s.idx[f * 3 + 2]]
+        let new = [NONE, NONE, NONE]
+        let (n, one) = (0u32, 0u64)
+        for k in 0..3u64 {
+            let (a, b) = (std.num.min(c[k], c[(k + 1) % 3]).to_u64(), std.num.max(c[k], c[(k + 1) % 3]).to_u64())
+            if d[a] * d[b] >= 0.0 { one = k; continue }
+            let key = a << 32 | b
+            if cut.lookup(key) is .Some(e) { new[k] = e } else {
+                let t = d[a] / (d[a] - d[b])
+                new[k] = s.point(s.p[a].mix(s.p[b], t))
+                lax.push(mixf(lax[a], lax[b], t))
+                cut.insert(key, new[k])
+            }
+            n += 1
+        }
+        if n == 0 { continue }
+        if n == 1 {
+            let k: u64 = if new[0] != NONE { 0 } else if new[1] != NONE { 1 } else { 2 }
+            let (a, b, e) = (c[k], c[(k + 1) % 3], c[(k + 2) % 3])
+            for x in [(0u64, a), (1, new[k]), (2, e)] { s.idx[f * 3 + x.0] = x.1 }
+            s.tri(new[k], b, e, 0)
+        } else {
+            // Side `one` stays whole; the corner across from it is cut off.
+            let (a, b, e, x, y) = (c[one], c[(one + 1) % 3], c[(one + 2) % 3], new[(one + 1) % 3], new[(one + 2) % 3])
+            for z in [(0u64, x), (1, e), (2, y)] { s.idx[f * 3 + z.0] = z.1 }
+            s.tri(a, b, x, 0)
+            s.tri(a, x, y, 0)
+        }
+    }
+}
 fn is_hand(b: str) -> bool { b.starts_with("hand") || b.starts_with("index") || b.starts_with("fingers") || b.starts_with("ring") || b.starts_with("pinky") || b.starts_with("thumb") }
 /// How far the light mesh may be off at a place of a part, as a share of what others may: heads and hands are looked at first.
 fn Recipe.care(r: Recipe, k: u64, p: math.Vec3) -> f32 {
@@ -195,7 +269,9 @@ fn Recipe.light(r: Recipe, whole: [u64], most: u64, far: Grid) -> (Vec<model.Sol
         let s = nets[i].clone()
         r.ridged(k, mut s, cell, 0.007)
         let (o, lax) = r.bared(k, s, cell, far)
-        out[0] = Thin.of(o.p, o.idx, [], [], lax)
+        let rings = r.rings(k)
+        for q in rings { sliced(mut o, mut lax, q, cell * 0.2) }
+        out[0] = Thin.of(o.p, o.idx, [], [band(rings, o.p[o.idx[f * 3].to_u64()].add(o.p[o.idx[f * 3 + 1].to_u64()]).add(o.p[o.idx[f * 3 + 2].to_u64()]).scale(1.0 / 3.0)) for f in 0..o.idx.len() / 3], lax)
     } }
     let limit = START
     for _k in 0..60u32 {
@@ -203,10 +279,12 @@ fn Recipe.light(r: Recipe, whole: [u64], most: u64, far: Grid) -> (Vec<model.Sol
         let n: u64 = 0
         for t in thin { n += t.left }
         if n <= most { break }
-        limit *= 1.12
+        limit *= further(n, most)
     }
     ([t.solid() for t in thin], limit)
 }
+/// By how much a limit has to grow until `n` triangles are `most`: on round things half as many lie about twice as far off.
+fn further(n: u64, most: u64) -> f32 { (n.to_f32() / std.num.max(most, 1).to_f32()).pow(0.85).clamp(1.04, 2.5) }
 /// No light mesh is nearer to the shape than this, metres: nobody would see it.
 const START: f32 = 0.00018
 fn Thin.solid(t: Thin) -> model.Solid {
