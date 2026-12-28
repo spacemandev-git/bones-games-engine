@@ -69,6 +69,10 @@ test('a type by its name is told as one writes with it, within one reading, and 
   assert.match(kit, /\n {4}\/\/ also: [^\n]*\bmoment\b/); assert.doesNotMatch(kit, /moment: Vec/)
   // A small type is whole; a call stays short and sends nobody on; a comment that says its name again is left out.
   const hero = api(['kit.Hero'], false, false); assert.match(hero, /hidden: bool = false {2}\/\/ In first person nobody sees it/); assert.match(hero, /\.learn_file\(mut k: Kit, name: str, file: str, how: Take\)/); assert.match(hero, /\blearn_whole\b/)
+  // A call that only passes on to a part it holds says nothing itself: it is told in the words of that part's call, `Hero.equip` as `Actor.equip` of its look.
+  // A type with few calls gets a little more room, so that the calls nobody could guess apart (`wear`, `worn`, `equip`) each have their sentence.
+  for (const call of ['.equip(mut k: Kit, name: str) -> Vec<str>  [RP]  // Armour, clothes, weapons, tools: puts a thing of `assets/gear.txt` on', '.unequip(mut k: Kit, slot: str) -> Vec<str>  [RP]  // Takes off what is in a slot', '.worn() -> str  // All that is on, in one line of text', '.wear(mut k: Kit, line: str)  [RP]  // Puts on exactly what such a line says', '.ready(mut k: Kit, names: [str])  [RP]  // Makes these things for somebody before they put them on']) assert.ok(hero.includes(call), call)
+  assert.ok(hero.length <= 3400, `kit.Hero takes ${hero.length} letters`); assert.match(api(['kit.Hero.equip'], false, false), /what had to come off goes back into the bag/)
   assert.doesNotMatch(api(['kit.Hero.step'], false, false), /--more/); assert.match(api(['kit.Hero.step'], false, false), /\nNear: /)
   // One call is one reading, however many names it asks for: the calls first, and the types share the rest.
   const many = api(['kit.Kit', 'kit.Level', 'kit.Hero', 'ui.Ui', 'gfx.Light', 'mixer.Play', 'kit.KitDesc', 'ui.Area', 'gfx.Frame', 'gfx.Batch', 'phys.World', 'logic.Actions'], false, false); assert.ok(many.length <= 12500, `twelve names take ${many.length} letters`)
