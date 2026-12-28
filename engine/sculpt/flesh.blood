@@ -383,22 +383,80 @@ fn Body.fleshed(mut s: Body, said: str) needs { std.tasks.Tasks } {
         let q = v3(p.x.abs(), p.y, p.z)
         let d = f.away(p)
         // A bare head brings its own neck along, down to its foot.
-        if bare { d += 0.014 * f.size * smooth(f.up[3] + 0.044 * f.size, f.up[3] + 0.074 * f.size, p.y) }
-        let head = d0.max(if bare { f.up[3] + 0.046 * f.size - p.y } else { (f.up[4] - 0.006 * f.size - p.y - (-p.z - 0.010).max(0.0) * 0.95) * 0.72 })
+        let head = d0.max((f.up[4] - 0.006 * f.size - p.y - (-p.z - 0.010).max(0.0) * 0.95) * 0.72)
         let end = d0.max((f.j[2].sub(q).dot(hand) - 0.014).max(-q.sub(f.j[1]).dot(hand)))
         let toes = d0.max(p.y - f.j[5].y - 0.006)
+        if bare {
+            let far = (p.x * p.x + p.z * p.z).sqrt() / f.size
+            d = mixf(d, d0, smooth(f.up[3] + 0.018 * f.size, f.up[3] + 0.058 * f.size, p.y) * (1.0 - smooth(0.085, 0.125, far)))
+        }
         d = melt(d, head, 0.016)
         if q.distance(f.j[2]) < 0.30 { d = melt(d, end, 0.010) }
         d = melt(d, toes, 0.012)
         out[i] = d
     } } }
-    // Divided by how fast it grows it is a distance again.
-    par.chunks(mut s.g.d, nx * ny * 2) { b, mut out => { for i in 0..out.len() {
-        let k = b * nx * ny * 2 + i
-        let d = first[k]
-        let (x, y, z) = (k % nx, k / nx % ny, k / (nx * ny))
-        if d.abs() > 0.06 || x == 0 || y == 0 || z == 0 || x + 1 >= nx || y + 1 >= ny || k + nx * ny >= first.len() { out[i] = d; continue }
-        let g = v3(first[k + 1] - first[k - 1], first[k + nx] - first[k - nx], first[k + nx * ny] - first[k - nx * ny]).length() / (2.0 * cell)
-        out[i] = d / g.clamp(0.75, 1.8)
-    } } }
+    s.g.d = s.g.again(first)
 }
+/// How fast a number grows at a place, each way.
+fn Grid.rate(g: Grid, all: [f32], k: u64) -> math.Vec3 {
+    let (y, z) = (g.nx, g.nx * g.ny)
+    v3(all[k + 1] - all[k - 1], all[k + y] - all[k - y], all[k + z] - all[k - z]).scale(0.5 / g.cell)
+}
+/// Numbers that are nought on a surface and grow away from it, made into how far away it is. Plates stand centimetres off a body, a collar or
+/// a knee guard: there too the number must be that far, or they tear.
+fn Grid.again(g: Grid, first: [f32]) -> Vec<f32> needs { std.tasks.Tasks } {
+    let (nx, ny, nz, cell) = (g.nx, g.ny, g.nz, g.cell)
+    // Where the surface runs, beside every place that is near it.
+    let (spots, ways): (Vec<math.Vec3>, Vec<math.Vec3>) = ([], [])
+    let near = Vec.filled(first.len(), NO_SPOT)
+    for z in 1..nz - 1 { for y in 1..ny - 1 { for x in 1..nx - 1 {
+        let k = (z * ny + y) * nx + x
+        if first[k].abs() > cell * 1.8 { continue }
+        let r = g.rate(first, k)
+        let l = r.length()
+        if l < 0.3 || first[k].abs() > cell * 0.9 * l { continue }
+        near[k] = spots.len().to_u32()
+        spots.push(g.place(x, y, z).sub(r.scale(first[k] / (l * l))))
+        ways.push(r.scale(1.0 / l))
+    } } }
+    // Each place asks others which of these is nearest to them, first far away, then ever closer by.
+    for step in [16i64, 8, 4, 2, 1, 1] {
+        let next = near.clone()
+        par.chunks(mut next, nx * ny * 2) { b, mut out => { for i in 0..out.len() {
+            let k = b * nx * ny * 2 + i
+            let (x, y, z) = (k % nx, k / nx % ny, k / (nx * ny))
+            let p = g.place(x, y, z)
+            let (best, d) = (near[k], 1.0e9f32)
+            if best != NO_SPOT { d = wide2(p.sub(spots[best.to_u64()])) }
+            for w in -1..2i64 { let c = z.to_i64() + w * step; if c < 0 || c >= nz.to_i64() { continue }; for v in -1..2i64 { let a = y.to_i64() + v * step; if a < 0 || a >= ny.to_i64() { continue }; for u in -1..2i64 {
+                let e = x.to_i64() + u * step
+                if e < 0 || e >= nx.to_i64() { continue }
+                let j = near[((c.to_u64() * ny + a.to_u64()) * nx) + e.to_u64()]
+                if j == NO_SPOT || j == best { continue }
+                let h = wide2(p.sub(spots[j.to_u64()]))
+                if h < d || (h == d && j < best) { best = j; d = h }
+            } } }
+            out[i] = best
+        } } }
+        near = move next
+    }
+    let o = Vec.filled(first.len(), 0.0f32)
+    par.chunks(mut o, nx * ny * 2) { b, mut out => { for i in 0..out.len() {
+        let k = b * nx * ny * 2 + i
+        let (x, y, z) = (k % nx, k / nx % ny, k / (nx * ny))
+        let far = REACH
+        if near[k] != NO_SPOT {
+            // Between two spots the surface is a little nearer than either: as near as the plane through this one.
+            let e = g.place(x, y, z).sub(spots[near[k].to_u64()])
+            let l = e.length()
+            far = (l - cell * cell * 0.5 / l.max(cell)).max(e.dot(ways[near[k].to_u64()]).abs()).min(REACH)
+        }
+        let d = if first[k] < 0.0 { -far } else { far }
+        // Close by the slope is the finer measure: the spots stand a cell apart.
+        if far < 0.015 && x > 0 && y > 0 && z > 0 && x + 1 < nx && y + 1 < ny && z + 1 < nz { d = mixf(first[k] / g.rate(first, k).length().clamp(0.75, 1.8), d, smooth(0.006, 0.015, far)) }
+        out[i] = d
+    } } }
+    o
+}
+fn wide2(v: math.Vec3) -> f32 { v.dot(v) }
+const NO_SPOT: u32 = 0xffffffff
