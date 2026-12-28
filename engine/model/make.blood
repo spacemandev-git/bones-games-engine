@@ -6,15 +6,13 @@ const SHAPES: str = "box ball cylinder cone capsule torus tube wedge prism pyram
 const LEAST: u32 = 9
 /// How many sides keep a circle of this radius within `style curve=`: the middle of a side lies r - r cos(180/n) inside of it.
 fn Builder.fine(b: Builder, a: Args, r: f32) -> f32 {
-    // Groups and the part itself make it larger or smaller.
-    let k = if b.parent >= 0 { b.logic[b.parent.to_u64()].transform_vector3(math.Vec3.X).length() } else { 1.0f32 }
-    for q in a.items { if q.0 == "scale" { if numbers(q.1) is .Some(v) { k *= fmax(v[0], fmax(if v.len() > 1 { v[1] } else { 0.0 }, if v.len() > 2 { v[2] } else { 0.0 })) } } }
-    let gap = b.curve / fmax(r * k, 0.000001)
+    let gap = b.curve / fmax(r * b.grown(a), 0.000001)
     std.f32.PI / fmax(std.f32.acos(fmax(1.0 - gap, 0.0)), 0.001)
 }
-fn Builder.sides(b: Builder, mut a: Args, r: f32) -> u32 fails { Bad } {
+fn Builder.sides(mut b: Builder, mut a: Args, r: f32) -> u32 fails { Bad } {
     let n = a.key("sides", 0.0)?
-    if n > 0.0 { return std.num.clamp(n.to_u32(), 3u32, 256u32) }
+    if n > 0.0 { return b.at_level(std.num.clamp(n.to_u32(), 3u32, 256u32), 6) }
+    if b.coarse() { return b.coarse_sides(a, r) }
     if b.curve > 0.0 { return b.few(std.num.clamp((b.fine(a, r) * b.detail).ceil().to_u32(), LEAST, 128u32)) }
     let base: f32 = if r < 0.02 { 10.0 } else if r < 0.06 { 14.0 } else if r < 0.2 { 20.0 } else if r < 0.6 { 28.0 } else { 36.0 }
     // The corners of a wheel or a jug are seen before anything else of it.
@@ -25,6 +23,10 @@ fn Builder.sides(b: Builder, mut a: Args, r: f32) -> u32 fails { Bad } {
 fn Builder.soften(b: Builder, thin: f32, wide: f32) -> f32 { b.soft * b.v.bevel * fmin(thin * 0.09, wide * 0.03) }
 /// Edge width and pieces from `bevel=` or `round=`, or the default softness.
 fn Builder.rim(mut b: Builder, mut a: Args, thin: f32, wide: f32) -> (f32, u32) fails { Bad } {
+    let r = b.rim_asked(mut a, thin, wide)?
+    if b.coarse() { (b.coarse_rim(r.0), 1) } else { r }
+}
+fn Builder.rim_asked(mut b: Builder, mut a: Args, thin: f32, wide: f32) -> (f32, u32) fails { Bad } {
     // Rounding of some edges only is done to the finished shape, by `change`.
     for q in a.items { if q.0 == "round" || q.0 == "bevel" { if q.1 is .List { items } { for w in items { if w is .Word { v } {
         let _ = picked(a.no, q.0, v)?
@@ -126,7 +128,7 @@ fn Builder.make(mut b: Builder, mut a: Args) -> (Solid, Option<math.Transform>) 
         } else { a.size("size", math.Vec3.ONE)? }
         let thin = fmin(v.x, fmin(v.y, v.z))
         let r = b.rim(mut a, thin, fmax(v.x, fmax(v.y, v.z)))?
-        let round = r.0 > 0.0 && a.has("round")
+        let round = r.0 > 0.0 && a.has("round") && !b.coarse()
         return (box(v, fmin(r.0, thin * 0.5), if round { std.num.max(r.1, 1u32) } else if r.1 > 1 { r.1 } else { 0 }), line_up)
     }
     if k == "ball" {
@@ -136,6 +138,7 @@ fn Builder.make(mut b: Builder, mut a: Args) -> (Solid, Option<math.Transform>) 
         let about = a.key("sides", 0.0)?
         if about > 0.0 && n <= 0.0 { n = std.num.clamp((about / 8.0).round().to_u32(), 1u32, 24u32).to_f32() * 2.0 }
         let r = fmax(v.x, fmax(v.y, v.z))
+        if n <= 0.0 && b.coarse() { return (coarse_ball(v, b.share(r * 2.0 * b.grown(a)) / b.v.coarse.sqrt()), line_up) }
         let d = if n > 0.0 { n.to_u32() } else { std.num.clamp(((if r < 0.03 { 4.0 } else if r < 0.12 { 6.0 } else if r < 0.5 { 8.0 } else { 12.0 }) * b.detail).to_u32(), 2u32, 48u32) }
         // A ball has eight sides for every two of these, and with only eight its corners show.
         if n <= 0.0 && b.curve > 0.0 { d = std.num.clamp((b.fine(a, r) * b.detail * 0.125).ceil().to_u32(), 2u32, 16u32) * 2 }
@@ -143,7 +146,7 @@ fn Builder.make(mut b: Builder, mut a: Args) -> (Solid, Option<math.Transform>) 
         return (ball(v, d), line_up)
     }
     if k == "cylinder" || k == "cone" || k == "prism" || k == "pyramid" {
-        let n = if k == "prism" { a.num("sides", 6.0)? } else if k == "pyramid" { 4.0f32 } else { 0.0f32 }
+        let n = if k == "prism" { b.at_level(a.num("sides", 6.0)?.to_u32(), 4).to_f32() } else if k == "pyramid" { 4.0f32 } else { 0.0f32 }
         let r = a.num("r", 0.5)?
         let h = if spans { len } else { b.tall(mut a)? }
         let top = a.key("top", if k == "cone" || k == "pyramid" { 0.0 } else { r })?
@@ -170,6 +173,7 @@ fn Builder.make(mut b: Builder, mut a: Args) -> (Solid, Option<math.Transform>) 
         let t = a.num("tube", r * 0.2)?
         let ring = a.key("ring", 0.0)?
         let turn = a.key("turn", 360.0)?
+        if b.coarse() && ring < 3.0 && b.share(t * 2.0 * b.grown(a)) < 0.12 { return (coarse_ring(r, t, b.sides(mut a, r)?, turn), line_up) }
         return (torus(r, t, b.sides(mut a, if b.curve > 0.0 { r + t } else { r })?, if ring >= 3.0 { ring.to_u32() } else if b.curve > 0.0 { b.few(std.num.clamp((b.fine(a, t) * b.detail).ceil().to_u32(), 7u32, 48u32)) } else { b.few(std.num.clamp((10.0 * b.detail).to_u32(), 6u32, 48u32)) }, turn), line_up)
     }
     if k == "tube" {
@@ -199,14 +203,19 @@ fn Builder.make(mut b: Builder, mut a: Args) -> (Solid, Option<math.Transform>) 
         let v = a.size("r", v3(0.5, 0.5, 0.5))?
         let seed = a.key("seed", b.random() * 1000.0)?.to_u32()
         let q: Vec<math.Vec3> = []
-        for i in 0..26u32 {
-            let y = 1.0 - (i.to_f32() + 0.5) / 13.0
+        let n: u32 = 26
+        if b.coarse() {
+            let s = b.share(fmax(v.x, fmax(v.y, v.z)) * 2.0 * b.grown(a)) / b.v.coarse.sqrt()
+            n = if s >= 0.28 { 26 } else if s >= 0.1 { 16 } else { 10 }
+        }
+        for i in 0..n {
+            let y = 1.0 - (i.to_f32() + 0.5) / (n / 2).to_f32()
             let (s, c) = (i.to_f32() * 2.3999632 + hash3(i.to_i32(), 1, 0, seed) * 0.5).sin_cos()
             let w = fmax(1.0 - y * y, 0.0).sqrt()
             q.push(v3(c * w, y, s * w).scale(0.82 + 0.18 * hash3(i.to_i32(), 2, 0, seed)).mul(v))
         }
         let s = hull(q, 0)
-        if !a.has("bevel") && !a.has("round") { s.bevel(fmin(v.x, fmin(v.y, v.z)) * 0.07, 1, 12.0) }
+        if !a.has("bevel") && !a.has("round") && !b.coarse() { s.bevel(fmin(v.x, fmin(v.y, v.z)) * 0.07, 1, 12.0) }
         return (move s, line_up)
     }
     if k == "text" {
@@ -253,10 +262,10 @@ fn Builder.make(mut b: Builder, mut a: Args) -> (Solid, Option<math.Transform>) 
             if strokes.len() > 0 { q = strokes[0].pts.clone() }
         } else { q = [p.truncate() for p in a.points("points")?] }
         if q.len() < 2 { fail fault(a.no, "lathe needs (radius, height) points from bottom to top, such as lathe [(0.2,0), (0.3,0.2), (0.1,0.5)]") }
-        let smooth = a.key("smooth", 0.0)?
+        let smooth = b.bends(a.key("smooth", 0.0)?)
         if smooth >= 2.0 { q = spline2(q, false, std.num.min(smooth.to_u32(), 24)) }
         let r = a.nums("round")?
-        if r.len() > 0 { q = round_profile(q, r[0], if r.len() > 1 { r[1].to_u32() } else { 2 }) }
+        if r.len() > 0 { q = round_profile(q, r[0], if b.coarse() { 1 } else if r.len() > 1 { r[1].to_u32() } else { 2 }) }
         let wide: f32 = 0.0
         for e in mut q {
             e.x = fmax(e.x, 0.0)
@@ -271,11 +280,11 @@ fn Builder.make(mut b: Builder, mut a: Args) -> (Solid, Option<math.Transform>) 
         if q.len() < 2 { fail fault(a.no, "pipe needs at least two points, such as pipe [(0,0,0), (0,1,0), (1,1,0)] r=0.05") }
         let r = a.key("r", 0.05)?
         let closed = a.key("closed", 0.0)? != 0.0
-        let steps = a.key("smooth", if q.len() > 2 { 5.0 } else { 0.0 })?
+        let steps = b.bends(a.key("smooth", if q.len() > 2 && !(b.coarse() && q.len() > 4) { 5.0 } else { 0.0 })?)
         if steps >= 2.0 { q = spline(q, closed, std.num.min(steps.to_u32(), 32)) }
         let flat = a.nums("flat")?
-        let n = b.sides(mut a, if b.curve > 0.0 { r } else { fmin(r, 0.05) })?
-        let o = if flat.len() == 2 { rect(flat[0], flat[1], a.key("round", if a.is_zero("bevel") { 0.0 } else { fmin(flat[0], flat[1]) * 0.15 * b.soft })?, 1) } else { circle(r, n) }
+        let n = b.sides(mut a, if b.curve > 0.0 || b.coarse() { r } else { fmin(r, 0.05) })?
+        let o = if flat.len() == 2 { rect(flat[0], flat[1], a.key("round", if a.is_zero("bevel") || b.coarse() { 0.0 } else { fmin(flat[0], flat[1]) * 0.15 * b.soft })?, 1) } else { circle(r, n) }
         let up = a.vec("up", math.Vec3.Y)?
         // A handle or a branch turns about the end it begins at.
         if !closed { b.joint = .Some(q[0]) }
@@ -302,7 +311,7 @@ fn Builder.make(mut b: Builder, mut a: Args) -> (Solid, Option<math.Transform>) 
             flat.push(v3(q[0], fmax(q[1], 0.0), fmax(q[2], 0.0)))
             more.push(v3(if q.len() > 3 { q[3] } else { 0.0 }, if q.len() > 4 { q[4] } else { square }, 0.0))
         }
-        let steps = a.key("smooth", 4.0)?
+        let steps = b.bends(a.key("smooth", if b.coarse() { 0.0 } else { 4.0 })?)
         if steps >= 2.0 {
             flat = spline(flat, false, std.num.min(steps.to_u32(), 24))
             // The second spline needs the same spacing, so it follows the same positions.
@@ -320,6 +329,7 @@ fn Builder.make(mut b: Builder, mut a: Args) -> (Solid, Option<math.Transform>) 
         for j in 0..flat.len() {
             let e = more[j].y
             let q = squircle(fmax(flat[j].y, 0.0001), fmax(flat[j].z, 0.0001), if top > 0.0 { top } else { e }, if bottom > 0.0 { bottom } else { e }, n)
+            if b.coarse() && b.v.coarse >= 2.0 && n == 8 { q = square_of(q) }
             let r: Vec<math.Vec3> = []
             for p in q { r.push(if ax == 2 { v3(p.x, p.y + more[j].x, flat[j].x) } else if ax == 1 { v3(p.x, flat[j].x, p.y + more[j].x) } else { v3(flat[j].x, p.y + more[j].x, p.x) }) }
             rings.push(move r)

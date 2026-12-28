@@ -1,0 +1,150 @@
+namespace model
+
+// Building with few faces, for a style with `coarse`, such as low-poly: what is round has as many sides as its share of the whole model is worth, nothing is
+// softened that the recipe leaves sharp, and curves are a few straight pieces. The whole size is known only when all parts are there, so such a recipe is run
+// twice. With `coarse` above 1 the same recipe gives a level for far away, with about so many times fewer faces: built coarser, not thinned out.
+
+fn Builder.coarse(b: Builder) -> bool { held.styles() && b.v.coarse > 0.0 }
+/// How much of the whole model a length is, and less of it the further away the level is for.
+fn Builder.share(b: Builder, length: f32) -> f32 { (if b.whole > 0.0 { length / b.whole } else { 0.4 }) / b.v.coarse.sqrt() }
+/// How many times larger groups and the part itself make it.
+fn Builder.grown(b: Builder, a: Args) -> f32 {
+    let k = if b.parent >= 0 { b.logic[b.parent.to_u64()].transform_vector3(math.Vec3.X).length() } else { 1.0f32 }
+    for q in a.items { if q.0 == "scale" { if numbers(q.1) is .Some(v) { k *= fmax(v[0], fmax(if v.len() > 1 { v[1] } else { 0.0 }, if v.len() > 2 { v[2] } else { 0.0 })) } } }
+    k
+}
+/// Sides of something round of that radius. What is about as wide as something round before it gets as many as that, so that a hoop lies flat on its barrel.
+fn Builder.coarse_sides(mut b: Builder, a: Args, r: f32) -> u32 {
+    let wide = fmax(r * b.grown(a), 0.000001)
+    for q in b.rounds { if fmax(q.0 / wide, wide / q.0) < 1.35 { return q.1 } }
+    let s = b.share(wide * 2.0)
+    let n = b.few(if b.v.coarse > 1.5 { if s >= 0.12 { 6 } else { 4 } } else if s >= 0.2 { 8 } else if s >= 0.06 { 6 } else if s >= 0.025 { 5 } else { 4 })
+    b.rounds.push((wide, n))
+    n
+}
+fn longest(b: math.Aabb) -> f32 { fmax(b.max.x - b.min.x, fmax(b.max.y - b.min.y, b.max.z - b.min.z)) }
+/// The number that a recipe gives, for the level that is built.
+fn Builder.at_level(b: Builder, n: u32, least: u32) -> u32 { if b.coarse() && b.v.coarse > 1.0 { std.num.clamp((n.to_f32() / b.v.coarse.sqrt()).round().to_u32(), std.num.min(least, n), n) } else { n } }
+/// An edge that is cut off flat, and none where nobody would see it.
+fn Builder.coarse_rim(b: Builder, r: f32) -> f32 { if b.share(r) < 0.012 { 0.0 } else { r } }
+/// Pieces of a curve between two of its points.
+fn Builder.bends(b: Builder, steps: f32) -> f32 { if b.coarse() { fmin(steps, if b.v.coarse > 1.0 { 1.0 } else { 2.0 }) } else { steps } }
+/// A ball of 80, 32, 20 or 8 faces. Its corners lie a little outside of the true ball, as its faces lie inside.
+fn coarse_ball(radius: math.Vec3, share: f32) -> Solid {
+    let (n, out): (u32, f32) = if share >= 0.28 { (20, 1.02) } else if share >= 0.1 { (8, 1.05) } else if share >= 0.035 { (20, 1.09) } else { (8, 1.15) }
+    let q = regular(n, 1.0).p.clone()
+    if share >= 0.1 {
+        // The middle of each edge is pushed out too.
+        let edge = std.f32.MAX
+        for i in 1..q.len() { edge = fmin(edge, q[0].distance(q[i])) }
+        let first = q.len()
+        for i in 0..first { for k in 0..i { if q[i].distance(q[k]) < edge * 1.1 { q.push(q[i].add(q[k]).normalize_or_zero()) } } }
+    }
+    let s = hull_triangles(q, 0)
+    s.scale(radius.scale(out))
+    s
+}
+/// A ring with a square section, its flat sides in and out.
+fn coarse_ring(r: f32, tube: f32, sides: u32, turn: f32) -> Solid {
+    let t = tube * 0.85
+    revolve([v2(r - t, -t), v2(r + t, -t), v2(r + t, t), v2(r - t, t)], true, sides, turn)
+}
+/// A soft body of about 22 faces for each of its lumps.
+fn Builder.fold(b: Builder, mut s: Solid, lumps: u64) {
+    let box = s.bounds()
+    let share = b.share(longest(box))
+    s.decimate((std.num.clamp(lumps.to_f32() * 22.0, 80.0, 480.0) * fmin(share * 1.6, 1.0)).to_u64(), box.max.distance(box.min))
+}
+/// Something round that no longer has eight sides: the four corners of its section between those.
+fn square_of(q: [math.Vec2]) -> Vec<math.Vec2> { [q[i * 2 + 1].scale(1.08) for i in 0..q.len() / 2] }
+/// What nobody sees from far away goes: a part that would cover less than a pixel or two.
+fn Builder.leave_out(mut b: Builder) {
+    if b.v.coarse < 2.0 { return }
+    for i in 0..b.kit.parts.len() { if b.kit.parts[i].body.faces() > 0 && !b.kit.parts[i].moves {
+        let d = b.kit.parts[i].body.bounds()
+        let (w, h, t) = (b.share(d.max.x - d.min.x), b.share(d.max.y - d.min.y), b.share(d.max.z - d.min.z))
+        if fmax(w * h, fmax(h * t, t * w)) < 0.0006 { b.kit.parts[i].body = Solid {} }
+    } }
+}
+/// Materials with few faces: one for all that is opaque, so that a model is one or two draws. A metal has nothing to mirror when it is matt: it keeps its hue
+/// and is darker, not white. Glass stays glass and a lamp a lamp.
+fn Builder.plain_looks(mut b: Builder) {
+    let rough = (b.v.rough_low + b.v.rough_high) * 0.5
+    let stock = [b.finish_of(if f.stock.is_empty() { f.name } else { f.stock }) for f in b.kit.finishes]
+    let i: u64 = 0
+    for f in mut b.kit.finishes {
+        let clear = f.mat.alpha is .Blend || f.mat.transmission > 0.0
+        if f.mat.metal > 0.5 { if stock[i] is .Some(s) { if s.mat.albedo == f.mat.albedo {
+            let c = f.mat.albedo
+            let high = fmax(c.x, fmax(c.y, c.z))
+            f.mat.albedo = c.scale(1.0 - 0.6 * fmin(c.x, fmin(c.y, c.z)) / fmax(high, 0.0001) * high.sqrt())
+        } } }
+        f.mat.metal = std.f32.clamp(0.0, b.v.metal_low, b.v.metal_high)
+        f.mat.rough = if clear { fmin(f.mat.rough, 0.3) } else { rough }
+        f.mat.clearcoat = 0.0
+        f.mat.sheen = 0.0
+        f.mat.translucency = 0.0
+        f.metres = 1.0
+        f.age = 0.0
+        i += 1
+    }
+}
+
+/// What to build a recipe with for a level that has `ratio` of its triangles, when `k` is the same recipe near by; none when its style does not build with
+/// few faces, and `lods` thins the finished model out. A recipe of plain boxes keeps more than that, for a box cannot have fewer faces.
+pub fn Kit.farther(k: Kit, choice: style.Choice, ratio: f32) -> Option<style.Choice> {
+    if !held.styles() { return .None }
+    let .Some(a) = k.art else { return .None }
+    if a.v.coarse == 0.0 || ratio <= 0.0 { return .None }
+    let c = choice.clone()
+    c.command.own.retain({ q => q.0 != "coarse" })
+    c.command.own.push(("coarse", digits(std.f32.clamp(a.v.coarse / ratio, 1.0, 20.0))))
+    .Some(c)
+}
+/// Whether every face of the model has one shade.
+fn Kit.faceted(k: Kit) -> bool { if !held.styles() { return false }; if k.art is .Some(a) { a.v.coarse > 0.0 && !a.v.smooth } else { false } }
+/// The plane of a triangle: those that lie in one belong to one face.
+fn Hide.plane(h: Hide, t: u64, fine: f32) -> u64 {
+    let v = h.tri[t * 3].to_u64()
+    let n = h.nrm[v]
+    let far = (n.dot(h.pos[v]) / fine).round() + 0.0
+    (hash64(pair(n.x.to_bits(), n.y.to_bits())) ^ hash64(pair(n.z.to_bits(), far.to_bits()) ^ 0x55)) & 0x7fffffffffffffff
+}
+/// Three points of each triangle ask for its shade, halfway from its middle to its corners.
+fn Shaded.spots(s: Shaded, mut ask: Vec<Ask>) { for c in 0..s.h.tri.len() {
+    let t = c - c % 3
+    let (a, b, d) = (s.h.pos[s.h.tri[t].to_u64()], s.h.pos[s.h.tri[t + 1].to_u64()], s.h.pos[s.h.tri[t + 2].to_u64()])
+    let i = s.h.tri[c].to_u64()
+    ask.push(Ask { p: s.at.transform_point3(a.add(b).add(d).scale(1.0 / 3.0).add(s.h.pos[i]).scale(0.5)), n: s.at.transform_vector3(s.h.nrm[i]), open: 1.0, seen: 0 })
+} }
+/// Gives each face the shade that its triangles have on average, by their area. Returns where the next part's answers begin.
+fn Shaded.one_shade(mut s: Shaded, told: [f32], from: u64, size: f32) -> u64 {
+    let known = Keys.new(s.h.mat.len())
+    // Per face: shade and what it was weighed by, height and area.
+    let sum: Vec<math.Vec4> = []
+    let of: Vec<u32> = []
+    for t in 0..s.h.mat.len() {
+        let g = known.entry(s.h.plane(t, size * 0.0005), sum.len().to_u32())
+        if g.to_u64() == sum.len() { sum.push(math.Vec4.new(0.0, 0.0, 0.0, 0.0)) }
+        of.push(g)
+        let (a, b, d) = (s.h.pos[s.h.tri[t * 3].to_u64()], s.h.pos[s.h.tri[t * 3 + 1].to_u64()], s.h.pos[s.h.tri[t * 3 + 2].to_u64()])
+        let area = b.sub(a).cross(d.sub(a)).length()
+        let q = sum[g.to_u64()]
+        for k in 0..3u64 { if told[t * 3 + k] >= 0.0 {
+            q.x += told[t * 3 + k] * area
+            q.y += area
+        } }
+        q.z += s.at.transform_point3(a.add(b).add(d).scale(1.0 / 3.0)).y * area
+        q.w += area
+        sum[g.to_u64()] = q
+    }
+    s.h.ao = Vec.filled(s.h.pos.len(), 0.5f32)
+    s.h.high = Vec.filled(s.h.pos.len(), 0.0f32)
+    for c in 0..s.h.tri.len() {
+        let (v, q) = (s.h.tri[c].to_u64(), sum[of[c / 3].to_u64()])
+        // Buried all over: nobody sees it.
+        if q.y > 0.0 { s.h.ao[v] = q.x / q.y }
+        if q.w > 0.0 { s.h.high[v] = q.z / q.w }
+    }
+    from + s.h.tri.len()
+}

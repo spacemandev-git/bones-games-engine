@@ -50,6 +50,13 @@ follows the one that uses it. Plaster, concrete and stone lie in patches of 0.1 
 In an art style: `bones model look RECIPE --style comic-ink`, or `style art=comic-ink` as a line of the recipe. The [style](../style/README.md)
 gives colours by their role (`color=main`), how round and how rough things are, and the lines of our pictures: `model.build_text_with`, `model.ink_of`.
 `style art=used` makes things darker and more worn still, `style art=real` new and quiet, both with true curves.
+
+**With few faces** (`coarse.blood`): a style with `coarse=1`, such as `low-poly`, builds differently instead of drawing differently. The recipe is run twice, for the size of the whole
+decides: a ball has 80, 32, 20 or 8 faces and something round 8, 6, 5 or 4 sides by their share of it, and what is about as wide as something round before it gets as many, so that a
+hoop lies flat on its barrel. No edge is softened that the recipe does not name (and `bevel=` and `round=` are one flat cut), curves are at most two pieces between points, a `blob` is
+folded into about 22 faces a lump. In the bake each face has one shade and no corner is added; all that is opaque is one material with its colours in the corners; metal is matt and
+darker in its own hue; glass stays glass. `coarse=2.5` and more is the same recipe for far away: `look`, `lods` and `export --lods` build those levels anew (`Kit.farther`) and do not
+thin them out. Parts that would cover no pixel go. The style as it was before 0.9 is `art=low-poly@1`.
 A .glb holds the shape and the colours, not the lines; its `asset.extras.style` names what a game needs a shader for.
 The same solids are there as functions: `box lathe loft boolean Solid.bevel .shell .subdivide .bend .decimate Clay …`.
 Command line and 31 example recipes: `games/model_demo` (`tools/blood build model_demo.main -o build/model_demo`, then
