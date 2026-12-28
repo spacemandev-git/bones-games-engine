@@ -15,11 +15,11 @@ Lengths are metres on a person of 1.86.
 
 **`colours`** Names for colours: any key is a name of your own, any value #rrggbb or a plain word such as navy. skin eyes hair lips main second trim cloak leather metal have a value without this line.
 
-**`drawn`** Draws somebody as an earlier version of Bones did: `drawn as=0.7` has the broad level shoulders, narrow cloaks, stiff skirts and wide arms of that time.
+**`drawn`** Draws somebody as an earlier version of Bones did: `drawn as=0.7` has the broad level shoulders, narrow cloaks, stiff skirts and wide arms of that time; `drawn as=0.8` the face and the hair of low-poly people before 0.9, and with a `seed` the very person. 0.7 has those too.
 
 | | | |
 | --- | --- | --- |
-| `as` | 0.7, now |  |
+| `as` | 0.7, 0.8, now |  |
 
 **`seed N`** A believable person by chance: fills in body, face, hair and clothes that the recipe does not mention.
 
@@ -126,7 +126,9 @@ Lengths are metres on a person of 1.86.
 | `eye_set` | round, almond, long, sleepy, drop, cat | shape of the eyes; on trial, for try=m |
 | `brow_set` | straight, arch, angle, bush, thin, short | shape of the brows; on trial, for try=m |
 | `mouth_set` | plain, bow, full, thin, wide, small | shape of the mouth; on trial, for try=m |
-| `deal` | 0 to 1000000 | numbers for a face by chance, a few of them far from the average; what the line says goes first; on trial |
+| `deal` | 0 to 4000000000 | the number that flat planes deal a face by; what the line says goes first, but not beside real=1; flat planes only |
+| `years` | 0 to 130 | with deal, how old that person is when the body does not say it; flat planes only |
+| `she` | 0 to 1 | with deal, 1 a woman; flat planes only |
 | `tip` | -2 to 2 | tip of the nose turned up; on trial |
 | `skin` | colour |  |
 | `eyes` | colour |  |
@@ -235,6 +237,8 @@ Lengths are metres on a person of 1.86.
 | `nape` | 0 to 1 | the same behind, flat planes only |
 | `parting` | -180 to 180 | the parting in degrees, flat planes only |
 | `tip` | colour | as `tips` |
+| `grey` | 0 to 1 | share of white hair, first at the temples; flat planes only |
+| `thin` | 0 to 1 | 0.3 recedes at the temples, from 0.65 a wreath is left; flat planes only |
 | `tie` | colour | of what ties it |
 | `sides` | -0.03 to 0.225 | over the ears |
 | `back` | -0.03 to 0.225 | at the neck |
