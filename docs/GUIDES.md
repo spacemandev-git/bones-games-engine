@@ -367,7 +367,7 @@ g.screens.open(mut g.k, "shop")                  // from your rules; also shut, 
 ## abilities
 packages: 
 about: on a screen from text while one plays: abilities with cool-downs, a wheel to choose from, marks over things, skill trees
-These are words of a screen's text file, beside those of `bones guide screens`: `g.screens.show(mut g.k, "play", g.play)` each frame. The kit gives them their keys, buttons and places.
+**`bones ui add my_game abilities`** puts a ready file into the game, with its Blood and its keys: four abilities, a wheel on Q, bars over foes. Change it with these words, which stand beside those of `bones guide screens`; the kit gives them their keys, buttons and places.
 ```text
 given                                                   // lists of the file's own, that never change; `-` is an empty place
   skills icon of act: sword 0.6 strike, flame 4 fire    // or a row on each line below. The game's `skills: Vec<f32>` adds what changes: `it`
@@ -383,6 +383,7 @@ mark foes over="foe_{nr}" up=2                          // over each of a list
 ```
 `action=` names an action of `k.bind`. Places come from the `kit.Level` that the game draws.
 `slot {kind.icon} tip="{kind.name}" says="{kind.about}"`: the row of the list `kind` under `given` that begins with the word in the thing's `kind`.
+Icons: `heart star coin shield sword bolt potion key map flag gem bag flame leaf skull eye target lock trophy clock user home play pause check close plus minus info`. Any other is a picture of yours: `icon=snow` is assets/snow.png (`bones sprite guide` draws one).
 A skill tree: `tree skills on=learned` with the values `name x y after` (or `x=col y=line after=needs`): lines from each to what comes after it, and `open` is true where all it needs is learned; ready: `ui add my_game skills`.
 A bag with places: `Vec<Option<Item>>` keeps them empty, and `ui.put_down` moves, swaps and stacks what `moved` tells.
 `bones ui look my_game/play` draws all of it without the game; `bones ui check my_game/play` tries it.
