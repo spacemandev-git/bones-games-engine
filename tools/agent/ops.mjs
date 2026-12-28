@@ -182,9 +182,12 @@ async function profileWeb(ctx, a) {
   return { ok: !m.gpuErrors && !m.errors.length && (!r.bad || !!a.save), text: `${browser.report(d, a.game)}\n${r.text}${a.save ? `\nbaseline saved: ${rel(base)}` : ''}${[load, crowded].filter(Boolean).map(n => '\nnote: ' + n).join('')}\ntrace: ${rel(file)} (open in ui.perfetto.dev)` }
 }
 
+/// The ready screens that an idea asks for: a bag, a shop, abilities. Coins alone ask for no shop.
+const screensFor = (idea, g) => understand(idea).needs.map(n => n.id === 'money' && !/\b(shop|store|buy|sell|trade|market|merchant)/i.test(idea) ? null : /`bones ui add my_game (\w+)`/.exec(n.use)?.[1]).filter(Boolean).map(n => `bones ui add ${g} ${n}`).join(', ')
 /// What `new` says of an idea in which it knows no technique. The game is made all the same.
-function unmatched(idea, kind) {
+function unmatched(idea, kind, ready) {
   const { left } = understand(idea), ask = idea.length > 80 ? '"your idea"' : JSON.stringify(idea)
+  if (ready && !left.length) return `The plan for it: bones guide ${ask}`
   return `Not matched, which is no fault: ${left.length ? left.join(', ') : 'no word of the idea names a ready technique'}${kind === undefined ? '; no kind of game either, so this is the plain starter (--kind picks one)' : ''}. The plan for it: bones guide ${ask}`
 }
 
@@ -205,7 +208,8 @@ export const OPS = {
       const lighting = design ? sceneSettings(kind, design) : []
       const to = blood.create(a.name, kind, settings, lighting, a.empty)
       const applied = [...settings.map(([key, , value]) => key + ' = ' + value), ...lighting.map(([block, field, value]) => block + ' ' + field + '=' + value)].join(', ')
-      const tips = design ? (applied ? '\nApplied  ' + applied : '') + '\n' + (design.hits.length || design.omit.length ? advice({ ...design, kind: undefined }) : unmatched(a.idea, kind)) : ''
+      const screens = design ? screensFor(a.idea, a.name) : ''
+      const tips = design ? (applied ? '\nApplied  ' + applied : '') + '\n' + (design.hits.length || design.omit.length ? advice({ ...design, kind: undefined }) : unmatched(a.idea, kind, screens)) + (screens ? `\nReady screens for it, text files with their Blood: ${screens}` : '') : ''
       const main = `${to}/${a.name}.blood`
       if (told && wholes.includes(kind)) {
         // What the plan says of this idea alone: who the player is, the calls for what was asked, what is not ready. The rest of a plan is on the page.

@@ -3,7 +3,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { all, api, apiOp, finds, list, parse, NONE, none } from '../api.mjs'
+import { all, api, apiOp, finds, list, parse } from '../api.mjs'
+import { topics } from '../guide.mjs'
 import { ROOT, exec } from '../core.mjs'
 
 const last = n => n.split('.').at(-1), packs = () => Object.values(all().by).filter(p => !p.lib)
@@ -77,21 +78,11 @@ test('a name asked for alone comes with its whole comment, among many with the f
   }
   assert.match(apiOp.run({}, { names: 'ui.Ui.dialogue ui.Ui.rect_of' }).text, /`shown` is seconds[^]*Use it to draw your own things/)
 })
-test('a wish for what is not there is told so, with the way by hand, until the engine has it', () => {
-  for (const [w, says] of [['drag', /^Not there yet: dragging in the interface\. [^\n]*button_pressed\[1\]/], ['drag and drop a card onto a slot', /^Not there yet: dragging/], ['cool-down', /^Not there yet: a cool-down shown on a button or cell\. [^\n]*logic\.Cooldown\.of\(seconds\)/]]) assert.match(finds(w), says, w)
-  // What is there is found by the words people have for it, also where the names do not hold them.
-  for (const [w, r] of [['tooltip', /^ui\.Ui\.hint\(/], ['cool-down', /^logic\.Cooldown/m], ['cooldown of an ability', /^logic\.Cooldown/m], ['mouse pointer', /^app\.Input /], ['where is a widget on the screen', /^ui\.Ui\.rect_of\(/m]]) assert.match(finds(w), r, `${w}:\n${finds(w)}`)
-  assert.doesNotMatch(finds('shake the camera'), /Not there yet/); assert.doesNotMatch(finds('drag of a parachute in the wind'), /^(?!Not there yet)[^]*Not there yet/)
-  // Every name such a line gives is a name of the engine, and a call takes as many arguments as it is given.
-  const { by } = all(), has = (p, t, n) => by[p].items.some(x => x.name === `${t}.${n}`) || by[p].items.find(x => x.name === t)?.fields.some(f => f.name === n)
-  const owner = { u: ['ui', 'Ui'], c: ['logic', 'Cooldown'], 'k.app.input': ['app', 'Input'] }
-  for (const r of NONE) {
-    assert.ok(r.say.length < 700, r.what)
-    for (const [, o, n] of r.say.matchAll(/`(u|c|k\.app\.input)\.(\w+)/g)) assert.ok(has(...owner[o], n), `${r.what}: ${o}.${n}`)
-    for (const [, n, args] of r.say.matchAll(/`u\.(\w+)\(((?:[^()`]|\([^()]*\))*)\)`/g)) { if (args === '..') continue; const sig = by.ui.items.find(x => x.name === `Ui.${n}`).sig, want = sig.slice(sig.indexOf('(') + 1).split(/, (?=\w+: )/).length - 1; assert.equal(args.split(/, (?![^(]*\))/).length, want, `${n}(${args}) against ${sig}`) }
+test('a wish that a screen as a text file grants is told so first; what people call a thing finds it', () => {
+  const pages = topics()
+  for (const [w, page] of [['drag', 'screens'], ['drag and drop a card onto a slot', 'screens'], ['an inventory', 'screens'], ['cool-down', 'abilities'], ['cooldown of an ability', 'abilities'], ['radial wheel menu', 'abilities'], ['health bar over an enemy', 'abilities'], ['skill tree', 'abilities']]) {
+    assert.match(finds(w), new RegExp(`^As a text file, [^\\n]*: bones guide ${page}\\n`), w); assert.ok(pages[page], page)
   }
-  // A row falls silent by itself on the day the engine gets the thing: nothing has to be taken out of the table.
-  const ui = by.ui.items; ui.push({ name: 'Ui.drag', kind: 'fn', fields: [], doc: '', sig: 'pub fn Ui.drag(mut u: Ui)' })
-  try { assert.deepEqual(none('drag an item'), []); assert.equal(none('cool-down').length, 1) } finally { ui.pop() }
-  assert.equal(none('drag an item').length, 1)
+  for (const [w, r] of [['tooltip', /^ui\.Ui\.hint\(/], ['cool-down', /^logic\.Cooldown/m], ['cooldown of an ability', /^logic\.Cooldown/m], ['mouse pointer', /^app\.Input /], ['where is a widget on the screen', /^ui\.Ui\.rect_of\(/m]]) assert.match(finds(w), r, `${w}:\n${finds(w)}`)
+  for (const w of ['shake the camera', 'drag of a parachute in the wind', 'a wheel of a car', 'health of the player']) assert.doesNotMatch(finds(w), /As a text file/, w)
 })

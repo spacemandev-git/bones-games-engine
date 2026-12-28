@@ -83,6 +83,7 @@ The key belongs in your game: with it, nobody else can pose as your server.
 | `--origins https://play.example.org` | `REALM_ORIGINS` | web pages that may connect, with commas between them. Keeps other people's pages away, not programs |
 | `--proxy X-Forwarded-For`, `--proxy-from 127.0.0.1` | `REALM_PROXY`, `REALM_PROXY_FROM` | believe this header about who is calling, from this address only |
 | `--address WHERE` | `REALM_ADDRESS` | where browsers reach the UDP port: an address or a name (`:PORT` when it is another), `stun:NAME:PORT` to ask, `none` for WebSockets only. Without it: this machine's own public addresses |
+| `--record FOLDER`, `--record-words` | `REALM_RECORD`, `REALM_RECORD_WORDS=1` | write down what goes into the world, to find a fault later: [below](#a-recording-to-find-a-fault). Off by default |
 | `--stats FILE`, `--json` | `REALM_STATS`, `REALM_JSON=1` | numbers for machines, see below |
 
 The first start makes `realm-data/server.key` and prints its public part. **Keep a copy of that file:** with another key no game that is already out there gets in.
@@ -150,6 +151,38 @@ Games change nothing. The first words of the server say what it found; `--json` 
 
 A wrong address does no harm: whoever does not get through within 12 s stays on the WebSocket, and asks again half a minute later, then more and more rarely. A server without a public address tells its private ones only to visitors
 from private networks. IPv4 only. In code: `RealmDesc.address`, and `RealmDesc.stun` for whom to ask when neither the owner nor the machine knows an address.
+
+### A recording, to find a fault
+"Yesterday evening everybody's gold was gone" cannot be found by trying. With `--record FOLDER` the server writes down what goes into the world, and the same program plays it again, without sockets and hundreds of times as fast:
+```sh
+build/plaza-server --lan --record film                                   # as always, and it records
+build/plaza-server --replay film                                         # the last run again, held against the recording tick by tick
+build/plaza-server --replay film --replay-to 81234 --replay-near         # only up to that tick, from the last whole state before it
+build/plaza-server --replay film --replay-thing 17                       # what thing 17 looked like whenever it changed; --replay-json for programs
+```
+In the folder are the inputs of each tick, who came and went, their messages, the store as it was at the start, and for each tick a check of all that `put` showed, of what was saved and, with `--record-words`, of what was told to players. If the replay comes out otherwise, it stops
+at the first tick that does, and says what: `tick 217: thing 3: number 0: 48113 in the recording, 71020 now` (exit status 3). Number 0 is the first of the `put`. When many things differ at once, only their numbers are named.
+- **It only works for a world that always does the same with the same inputs.** The usual culprits are a clock (`std.perf.now_ns` too), chance that is not the world's own, and a world that begins otherwise each time. Draw a seed in `open` and keep it in the store. Play
+  it twice: when `now` is another number the second time, it is a clock or chance; when it is the same, this program is not the one that recorded.
+- **To begin in the middle** the world must be able to give all it knows: `fn save(w: Town) -> Vec<u8> { net.packed(w) }` and `fn load(mut w: Town, b: [u8]) -> bool { w = net.unpacked<Town>(b) ?? return false; true }`, for data that derives `bind.Pack`. The
+  server asks every five minutes, and the replay notices when `save` leaves something out. Without it a recording is kept from the start, and ends when it is full.
+- **How much is kept:** the last 60 minutes and 500 MB (`--record-minutes`, `--record-mb`), older runs for 7 days (`--record-days`); they are deleted when the server starts or a new part begins. When the disk is full or too slow, the recording ends and the world goes on. After a crash all but the last second or two is there.
+- **It is data about people**: who was where and did what. The folder can be read by its owner only. Say in your privacy notice that you record, for how long and why, and do not leave it on without need. Addresses, passwords, keys, tickets and everything else that `realm` keeps about accounts are
+  never in it. Names, messages and records of the store are left out too, unless you start it with `--record-words`: the world then gets zeros of the same length when it is played, and the replay says how many, for what comes after may differ for that reason alone.
+  A game can say better what is harmless, and must cut out secrets of its own:
+```blood
+    fn record(t: Town, what: realm.Piece, mut data: Vec<u8>, words: bool) -> bool {
+        match what {
+            .Word { call } => words || call != SAY          // wishes always, chat only by the owner's word
+            .Row { key } => words || key.starts_with("house/")
+            _ => words                                      // the hello of who comes in, and what `save` gave
+        }
+    }
+```
+- **A test out of it:** put the one `.rec` file with the fault beside your tests, open it with `realm.Replay.open`, and `step` through it.
+- Take inputs in `tick` and nowhere else, or they are not in the recording. Worlds of several [zones](ZONES.md) cannot be recorded yet, nor can what a program around the world puts into it from outside.
+
+**What it costs:** 1,000 players who walk, wave and talk: 376 KB for 51 seconds, 26 MB an hour; 0.05 to 0.2 ms of a tick, no difference in the server's processor; played again in 0.12 s. If all of them turned with the mouse all the time, it would be 226 MB an hour (reckoned up from 300 players in 10 s). [start_world](../../games/start_world) with 40 players of its crowd: 60 KB in 26 s, 9 µs a tick.
 
 ## Measured
 With [tools/swarm](../../tools/swarm/README.md): real encrypted connections over loopback, half UDP and half WebSocket, on a machine with 24 cores that other work kept busy
