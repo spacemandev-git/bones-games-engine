@@ -12,5 +12,6 @@
 ### Fixed
 - `town`: a body as `phys` gives it gets into every room of houses, chapels, towers, palaces and castles. No stair is steeper than 45 degrees (84 of 154 in single houses were 52), and there is head room over every step. Beds, tables, open doors and rails no longer cut off a part of a room.
 - `town`: the two chambers of a palace can be entered; a tower stood in their landing.
+- `town`: the inner corners of ruined walls no longer flicker where a lower part meets a tower.
 - `town`: no street of a village ends in the water, and tracks stay on the map.
 - `foliage`: "desert dunes with mesas" grows cacti on its rocks; before, `Planting.problem` refused it. A planting without plants is valid.
