@@ -1,0 +1,179 @@
+/// Robes, stiff parts and plates of figures from elsewhere, on bodies of our own making.
+namespace cast
+
+fn node_of(m: geo.Model, name: str) -> u64 {
+    for i in 0..m.nodes.len() { if m.nodes[i].name == name { return i } }
+    0
+}
+fn slot_of(m: geo.Model, node: u64) -> u32 {
+    for k in 0..m.skeletons[0].joints.len() { if m.skeletons[0].joints[k].to_u64() == node { return k.to_u32() } }
+    0
+}
+/// A round robe about the legs of `m`, from below the hips to `low` of the way down, that follows thighs and shins as files have it.
+fn robed(mut m: geo.Model, wide: f32) {
+    let world = joints_in(m).0
+    let legs = [node_of(m, name) for name in ["rig:LeftUpLeg", "rig:RightUpLeg", "rig:LeftLeg", "rig:RightLeg", "rig:LeftFoot"]]
+    let at = [world[i].w_axis for i in legs]
+    let mid = (at[0].x + at[1].x) * 0.5
+    let g = geo.Mesh { name: "robe" }
+    let on = [slot_of(m, i) for i in legs]
+    for r in 0..13u32 { for c in 0..24u32 {
+        let a = c.to_f32() / 24.0 * std.f32.TAU
+        let y = anim.lerp(at[0].y + 0.02, at[4].y + 0.04, r.to_f32() / 12.0)
+        let far = wide + 0.05 * r.to_f32() / 12.0
+        let p = v3(mid + a.sin() * far, y, at[0].z + a.cos() * far)
+        for x in [p.x, p.y, p.z] { g.pos.push(x) }
+        for x in [a.sin(), 0.0, a.cos()] { g.nrm.push(x) }
+        let left = anim.sat(0.5 + (p.x - mid) * (if at[0].x > mid { 1.0 } else { -1.0 }) / 0.10)
+        let knee = if y > at[2].y { 0u64 } else { 2 }
+        for j in [on[knee], on[knee + 1], 0, 0] { g.joints.push(j) }
+        for w in [left, 1.0 - left, 0.0, 0.0] { g.weights.push(w) }
+        if r < 12 { for i in [r * 24 + c, r * 24 + (c + 1) % 24, r * 24 + 24 + c, r * 24 + (c + 1) % 24, r * 24 + 24 + (c + 1) % 24, r * 24 + 24 + c] { g.idx.push(i) } }
+    } }
+    m.meshes.push(g)
+    m.nodes.push(geo.Node { name: "robe mesh", local: math.Transform.IDENTITY, mesh: m.meshes.len().to_i32() - 1, skin: 0 })
+}
+/// The robe of `robed` on somebody who moves: how far a knee comes out of it at worst, in metres, and by which share a piece of its cloth gets longer or shorter.
+fn robe_worn(c: Cast, gait: str) -> (f32, f32) fails { anim.Bad } {
+    let r = c.rig
+    let g = c.models[0].meshes[c.models[0].meshes.len() - 1]
+    let a = Actor.on(c, [])
+    let (worst, pull) = (-9.0f32, 0.0f32)
+    for i in 0..90u32 {
+        a.tick(Act { go: anim.Move { forward: if gait == "run" { 3.6 } else { 1.4 } } }, 1.0 / 60.0) { _x, _z => 0.0 }
+        if i < 30 { continue }
+        let bones: Vec<math.Mat4> = Vec.filled(r.skin.len(), math.Mat4.IDENTITY)
+        r.palette(a.world, mut bones)
+        let tri: Vec<[math.Vec3; 3]> = []
+        for t in 0..g.triangle_count() {
+            let p: [math.Vec3; 3] = [math.Vec3.ZERO; 3]
+            for k in 0..3u64 {
+                let v = g.idx[t * 3 + k].to_u64()
+                for h in 0..4u64 { if g.weights[v * 4 + h] > 0.0 { p[k] = p[k].add(bones[g.joints[v * 4 + h].to_u64()].transform_point3(g.at(v)).scale(g.weights[v * 4 + h])) } }
+            }
+            // Down the cloth, not across: over a step it opens.
+            let e: u64 = if t % 2 == 0 { 2 } else { 1 }
+            pull = std.f32.max(pull, (p[0].distance(p[e]) / g.at(g.idx[t * 3].to_u64()).distance(g.at(g.idx[t * 3 + e].to_u64())) - 1.0).abs())
+            tri.push(p)
+        }
+        let hips = a.world[r.of(anim.HIPS).to_u64()].p
+        for s in [0u32, anim.RIGHT] {
+            let knee = a.world[r.of(anim.SHIN + s).to_u64()].p
+            let way = v3(knee.x - hips.x, 0.0, knee.z - hips.z)
+            let room = farthest(tri, v3(hips.x, knee.y, hips.z), way.normalize_or_zero()).0
+            worst = std.f32.max(worst, way.length() - room)
+        }
+    }
+    (worst, pull)
+}
+test "a robe from elsewhere hangs on joints of its own and keeps the knees inside, and trousers get none" { provide { std.sys.Host } {
+    let why = try {
+        let file = disguised(plain_person()?, Mask { unit: 1.0, back: false, spread: false })
+        if adopt(file, "it", Adopt {})?.cast.drapes.len() > 0 { fail Bad { why: "bare legs were taken for a robe" } }
+        robed(mut file, 0.20)
+        let got = adopt(file, "it", Adopt {})?
+        if got.cast.drapes.len() != 1 || !(got.notes.any() { n => n.contains("robe") }) { fail Bad { why: "no robe was found: ${std.text.join(got.notes, "; ")}" } }
+        for gait in ["walk", "run"] {
+            let (out, pull) = robe_worn(got.cast, gait)?
+            if out > -0.02 || pull > 0.30 { fail Bad { why: "${gait}: a knee is ${out} m out of the robe, and its cloth is pulled by ${pull}" } }
+        }
+        // The same tied to the legs is torn about: what is measured tells the two apart.
+        let left = adopt(file, "it", Adopt { map: "robe = none" })?
+        let (_, pull) = robe_worn(left.cast, "run")?
+        if pull < 1.0 { fail Bad { why: "tied to the legs it is pulled by ${pull} only" } }
+        if left.cast.drapes.len() > 0 || !left.map.contains("robe = none") { fail Bad { why: "`robe = none` is not heard, or not told" } }
+        ""
+    } catch {
+        Bad { why } => why
+        anim.Bad { why } => why
+    }
+    assert why == ""
+} }
+/// A figure of boxes that hang on each other, without skin and skeleton, and with names that do not say left or right. `flat`: all on one root.
+fn boxes(flat: bool) -> geo.Model {
+    let m = geo.Model { name: "boxes" }
+    // Name, above, joint, middle of the box, size.
+    let parts: [(str, i32, math.Vec3, math.Vec3, math.Vec3); 13] = [
+        ("Pelvis01", -1, v3(0.0, 0.95, 0.0), v3(0.0, 0.95, 0.0), v3(0.30, 0.16, 0.20)), ("Torso01", 0, v3(0.0, 1.05, 0.0), v3(0.0, 1.25, 0.0), v3(0.34, 0.42, 0.22)), ("Head01", 1, v3(0.0, 1.55, 0.0), v3(0.0, 1.68, 0.0), v3(0.18, 0.24, 0.20))
+        ("Hand03", 1, v3(0.24, 1.42, 0.0), v3(0.24, 1.29, 0.0), v3(0.09, 0.26, 0.09)), ("hand05", 3, v3(0.24, 1.14, 0.0), v3(0.24, 1.02, 0.02), v3(0.08, 0.24, 0.08)), ("palm03", 4, v3(0.24, 0.90, 0.03), v3(0.24, 0.83, 0.05), v3(0.08, 0.14, 0.05))
+        ("Hand04", 1, v3(-0.24, 1.42, 0.0), v3(-0.24, 1.29, 0.0), v3(0.09, 0.26, 0.09)), ("hand06", 6, v3(-0.24, 1.14, 0.0), v3(-0.24, 1.02, 0.02), v3(0.08, 0.24, 0.08)), ("Palm02", 7, v3(-0.24, 0.90, 0.03), v3(-0.24, 0.83, 0.05), v3(0.08, 0.14, 0.05))
+        ("Leg06", 0, v3(0.10, 0.88, 0.0), v3(0.10, 0.69, 0.0), v3(0.14, 0.38, 0.16)), ("Leg07", 9, v3(0.10, 0.49, 0.01), v3(0.10, 0.245, 0.03), v3(0.12, 0.49, 0.22)), ("Leg05", 0, v3(-0.10, 0.88, 0.0), v3(-0.10, 0.69, 0.0), v3(0.14, 0.38, 0.16)), ("leg04", 11, v3(-0.10, 0.49, 0.01), v3(-0.10, 0.245, 0.03), v3(0.12, 0.49, 0.22))
+    ]
+    m.nodes.push(geo.Node { name: "Root", local: math.Transform.IDENTITY })
+    let clip = geo.Clip { name: "MOVE_00", duration: 1.0, tracks: [] }
+    let at: Vec<math.Vec3> = []
+    for q in parts {
+        let up = if q.1 < 0 || flat { math.Vec3.ZERO } else { at[q.1.to_u64()] }
+        at.push(q.2)
+        let id = m.nodes.len()
+        // Joints first, so that the numbers above hold: the meshes come behind them.
+        m.nodes.push(geo.Node { name: q.0.clone(), parent: if q.1 < 0 || flat { 0 } else { q.1 + 1 }, local: anim.Xf { p: q.2.sub(up) }.to_transform() })
+        clip.tracks.push(geo.Track { node: id.to_u32(), path: .Rotation, times: [0.0, 1.0], values: [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0] })
+    }
+    for i in 0..parts.len() {
+        let q = parts[i]
+        // Six rows, so that an ankle has corners to bend.
+        let g = geo.Mesh { name: q.0.clone() }
+        for r in 0..8u32 { for c in 0..4u32 {
+            let (x, z) = (if c == 0 || c == 3 { -0.5f32 } else { 0.5 }, if c < 2 { -0.5f32 } else { 0.5 })
+            for e in [q.3.x - q.2.x + x * q.4.x, q.3.y - q.2.y + (r.to_f32() / 7.0 - 0.5) * q.4.y, q.3.z - q.2.z + z * q.4.z] { g.pos.push(e) }
+            for e in [x * 1.4, 0.0, z * 1.4] { g.nrm.push(e) }
+            if r < 7 { for e in [r * 4 + c, r * 4 + 4 + c, r * 4 + (c + 1) % 4, r * 4 + (c + 1) % 4, r * 4 + 4 + c, r * 4 + 4 + (c + 1) % 4] { g.idx.push(e) } }
+        } }
+        m.meshes.push(g)
+        m.nodes.push(geo.Node { name: q.0.clone(), parent: i.to_i32() + 1, local: math.Transform.IDENTITY, mesh: i.to_i32() })
+    }
+    m.clips.push(clip)
+    m
+}
+test "a figure of stiff parts goes on our skeleton, and its boots get ankles" {
+    let why = try {
+        let got = adopt(boxes(false), "it", Adopt {})?
+        let r = got.cast.rig
+        for q in [("arm_l", 1.42f32), ("fore_r", 1.14), ("shin_l", 0.49), ("foot_l", 0.09)] {
+            let i = r.find(q.0)
+            if i < 0 { fail Bad { why: "no ${q.0}" } }
+            let p = r.world[i.to_u64()].p
+            if q.0 != "fore_r" && (p.y - q.1).abs() > 0.04 { fail Bad { why: "${q.0} is at ${p.y}, not at ${q.1}" } }
+        }
+        // A sole follows the foot and what is under the knee the shin, each alone.
+        let g = got.cast.models[0].meshes[10]
+        for v in 0..g.vertex_count() {
+            let (y, foot, shin) = (g.at(v).y, 0.0f32, 0.0f32)
+            for h in 0..4u64 {
+                let name = r.names[g.joints[v * 4 + h].to_u64()]
+                if name.starts_with("foot") || name.starts_with("toe") { foot += g.weights[v * 4 + h] } else if name.starts_with("shin") { shin += g.weights[v * 4 + h] }
+            }
+            if y < 0.05 && foot < 0.99 { fail Bad { why: "a sole at ${y} follows the foot by ${foot}" } }
+            if y > 0.20 && shin < 0.99 { fail Bad { why: "the shin at ${y} follows itself by ${shin}" } }
+        }
+        ""
+    } catch { Bad { why } => why }
+    assert why == ""
+}
+test "parts that all hang on one root are told so" {
+    let why = try {
+        let _ = adopt(boxes(true), "it", Adopt {})?
+        "it was taken"
+    } catch { Bad { why } => why }
+    if !(why.contains("hang on each other") && why.contains("--own")) { assert why == "hang on each other, --own" }
+}
+test "a plate on an arm keeps its shape where the skin below it turns" {
+    let why = try {
+        let file = disguised(plain_person()?, Mask { unit: 1.0, spread: false, back: false, spin: false })
+        let arm = node_of(file, "rig:RightArm")
+        let at = joints_in(file).0[arm].w_axis
+        let g = box_at(v3(at.x, at.y - 0.05, at.z), v3(0.10, 0.12, 0.10))
+        g.joints = Vec.filled(g.vertex_count() * 4, slot_of(file, arm))
+        g.weights = [if i % 4 == 0 { 1.0f32 } else { 0.0 } for i in 0..g.vertex_count() * 4]
+        file.meshes.push(g)
+        file.nodes.push(geo.Node { name: "plate", local: math.Transform.IDENTITY, mesh: file.meshes.len().to_i32() - 1, skin: 0 })
+        let got = adopt(file, "it", Adopt {})?.cast
+        let q = got.models[0].meshes[got.models[0].meshes.len() - 1]
+        for v in 0..q.vertex_count() { for h in 0..4u64 {
+            if q.joints[v * 4 + h] != q.joints[h] || (q.weights[v * 4 + h] - q.weights[h]).abs() > 0.001 { fail Bad { why: "corner ${v} follows other joints than the first" } }
+        } }
+        ""
+    } catch { Bad { why } => why }
+    assert why == ""
+}

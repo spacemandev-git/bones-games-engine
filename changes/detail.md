@@ -15,8 +15,11 @@
 - `asset.Store.take_model` hands a model over to whoever changes it. `gltf.take_any` and `gltf.coded_in` read a file without copying it.
 - `model.atlas` takes skinned meshes, with their joints and shapes.
 - `tools/bones character adopt` says which pictures of a file were not found, which clips were left out, and in one line each that a body has more than two arms or a head that no skin follows.
+- `cast.adopt`: a robe, a coat or a long skirt of a figure from a file hangs on joints of its own and falls over the knees, where it was pulled along with the legs. `robe = none` in the table leaves it to the legs.
+- `cast.adopt` takes figures without a skin whose stiff parts hang on each other, as robots often are: each part follows one joint. It says so in words when all parts hang on one root, and what to change.
 
 ### Fixed
+- `cast.adopt`: a hard plate that followed one joint of the file keeps its shape when that joint is shared out to several of ours. Joints called `Leg05` or `hand06`, which name no side, are told apart by where they are.
 - Pictures: a PNG with zeros behind its end, as many exporters pack them into a `.glb`, was taken for damaged and left out, so that a figure came without its colours.
 - `rhi`: a browser without WebGPU draws maps packed as BC7, ASTC and ETC2, where it has them (`caps().bc`, `.astc`, `.etc2`): a quarter of the memory on the card. Until now it said no to all.
 - `asset`, `gltf`: a model with large maps held up a browser game for 100 to 450 ms while it was read, because its bytes were copied about ten times. Four packed maps of 2048 now cost one late picture at most.
