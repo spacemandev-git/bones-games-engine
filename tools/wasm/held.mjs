@@ -41,6 +41,8 @@ function pictures(f) {
 }
 /** Code that reads what it is handed, wherever that is from. */
 const READS = /\bart\.read\s*\(|\bheld\.picture\b|\.dropped\s*\(|(?<![.\w])(image|gltf)\.[a-z]\w*\s*\(/
+/** A text in code as the engine will read it: in `look facet\nanimal_head kind=fox` the `n` would hide the word behind it from the patterns. */
+const spoken = text => text.replace(/\\(.)/g, (all, c) => 'nrt'.includes(c) ? '\n' : all)
 const files = dir => existsSync(dir) ? readdirSync(dir).flatMap(n => { const p = `${dir}/${n}`; return statSync(p).isDirectory() ? files(p) : [p] }) : []
 /** Every file of the game, of the games and organs it is built from, and of their assets, or null for a game that is not in this checkout. */
 export function sources(game, base = root) {
@@ -62,7 +64,7 @@ export function named(game, base = root) {
   const lies = end => all.some(f => /\/assets\//.test(f) && f.toLowerCase().endsWith(end))
   const staged = all.some(f => /package\.blood$/.test(f) && /"stage"/.test(readFileSync(f, 'utf8')))
   for (const f of all) {
-    const text = /\.(blood|scene|add)$/.test(f) && !/[/_]tests?\.blood$/.test(f) ? readFileSync(f, 'utf8').replace(/(^|\s)\/\/.*$/gm, '') : '', name = f.slice(base.length + 1)
+    const text = /\.(blood|scene|add)$/.test(f) && !/[/_]tests?\.blood$/.test(f) ? spoken(readFileSync(f, 'utf8').replace(/(^|\s)\/\/.*$/gm, '')) : '', name = f.slice(base.length + 1)
     // What players add later may name anything that a file can name.
     const open = /\/assets\/grafts\//.test(f) || /\bgraft\.|\brealm\./.test(text)
     const all_of = parts => { for (const p of parts) why[p] ??= name }
@@ -73,7 +75,7 @@ export function named(game, base = root) {
     // The display face of a game may be called by the name of a theme (engine/ui/faces.blood), and is another file.
     const plain = text.replace(/(\bletters:\s*|\.wear\()"[^"]*"/g, '')
     // A theme and a recipe may lie in a text file, and a recipe may say `look painted` where no scene and no code does.
-    const theme = /\/assets\/.*\.(txt|theme|json)$/.test(f) && statSync(f).size < 1e6 ? readFileSync(f, 'utf8') : ''
+    const theme = /\/assets\/.*\.(txt|theme|json)$/.test(f) && statSync(f).size < 1e6 ? spoken(readFileSync(f, 'utf8')) : ''
     if (theme) for (const p of ['styles', 'painted', 'facets', 'older', 'beings', ...LETTERS]) if (!why[p] && PARTS[p].test(theme)) why[p] = name
     for (const [part, words] of Object.entries(PARTS)) if (!why[part] && (open && !LETTERS.includes(part) && !OWN.includes(part) || words.test(LETTERS.includes(part) ? plain : part === 'making' && !staged ? text.replace(/\.build\s*\(/g, '(') : text) || /\/assets\//.test(f) && words.test(name))) why[part] = name
   }
