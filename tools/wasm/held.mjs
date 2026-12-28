@@ -21,6 +21,8 @@ export const PARTS = {
   styles: /\bstyle\.[a-z]*(Choice|Style|gather|pick)\b|\bart=/i,
   // A game in an art style: the line of a scene, or the words in the code.
   drawn: /\bstyle\s+art=|\bstyle:\s*"[a-z]|\.draw_as\s*\(/,
+  // Effects by words: the call in the code, or the block of a scene.
+  effects: /\.effect\s*\(|\beffect(?=\s+[\w-]+\s*=|\s+["$])|\bword:\s*"effect"/,
   // Letters by their name, by a theme that has them, or by a number: a `font:` that is worked out may be either.
   // A drawing of `draw` is painted once, with words like `font=serif` in its recipe, so letters that come later would come too late.
   serif: /\b(SERIF|Parchment)\b|(?<![.\w])draw\.(pictures|paint|paint_in)\s*\(|\bthemes\s*\(|\b(body|strong|display|font)\b\s*[:=]?\s*3\b|\bfont:(?!\s*(\d|(ui\.)?(SANS|BOLD|HEAVY)\b))/, heavy: /\b(HEAVY|Redline)\b|(?<![.\w])draw\.(pictures|paint|paint_in)\s*\(|\bthemes\s*\(|\b(body|strong|display|font)\b\s*[:=]?\s*2\b|\bfont:(?!\s*(\d|(ui\.)?(SANS|BOLD|SERIF)\b))/,
