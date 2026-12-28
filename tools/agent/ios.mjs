@@ -92,6 +92,8 @@ export function project(a, signer) {
   return { pbx: `// !$*UTF8*$!\n{\n  archiveVersion = 1;\n  classes = {};\n  objectVersion = 56;\n  objects = {\n${Object.entries(objects).map(([k, o]) => `    ${k} = ${say(o)};`).join('\n')}\n  };\n  rootObject = ${root};\n}\n`,
     scheme: `<?xml version="1.0" encoding="UTF-8"?>\n<Scheme LastUpgradeVersion="2600" version="1.7"><BuildAction parallelizeBuildables="YES" buildImplicitDependencies="YES"><BuildActionEntries><BuildActionEntry buildForTesting="YES" buildForRunning="YES" buildForProfiling="YES" buildForArchiving="YES" buildForAnalyzing="YES">${ref}</BuildActionEntry></BuildActionEntries></BuildAction><LaunchAction ${run}><BuildableProductRunnable runnableDebuggingMode="0">${ref}</BuildableProductRunnable></LaunchAction><ProfileAction ${run}><BuildableProductRunnable runnableDebuggingMode="0">${ref}</BuildableProductRunnable></ProfileAction><AnalyzeAction ${run}/><ArchiveAction ${run} revealArchiveInOrganizer="YES"/></Scheme>\n` }
 }
+/// A simulator films its screen as the phone is held upright. A game that lies on its side is turned, so that its top is up.
+export function upright({ w, h, px }) { const o = Buffer.alloc(px.length); for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) px.copy(o, ((w - 1 - x) * h + y) * 4, (y * w + x) * 4, (y * w + x) * 4 + 4); return { w: h, h: w, px: o } }
 /// A square of `n` pixels out of the middle of a picture, laid on a colour: the App Store takes no icon that lets something through.
 export function square(im, n, under = [0, 0, 0]) {
   const side = Math.min(im.w, im.h), ox = (im.w - side) >> 1, oy = (im.h - side) >> 1, px = Buffer.alloc(n * n * 4, 255)
@@ -169,7 +171,7 @@ async function device(ctx, x, name, boot = true) {
 const running = (ctx, g) => Runs.list(ctx.session).filter(r => r.game === g && r.part === undefined && r.phone).at(-1)
 async function halt(ctx, x, a, d) { for (const r of Runs.list(ctx.session).filter(r => r.game === a.game && r.phone)) Runs.stop(ctx.session, r); await simctl(ctx, x, ['terminate', d.udid, a.id], { may: true }) }
 async function install(ctx, a, o) { const b = await build(ctx, a), d = await device(ctx, b.x, o.device); await halt(ctx, b.x, a, d); await simctl(ctx, b.x, ['install', d.udid, b.app]); return { ...b, d } }
-async function shot(ctx, x, a, d, out) { const f = out ? output(out, '.png') : ctx.session.path('shots', `${a.game}-ios-${Date.now().toString(36)}.png`); await simctl(ctx, x, ['io', d.udid, 'screenshot', '--type=png', f]); const bad = suspicious(load(f)); return { ok: !bad, text: `${rel(f)}, ${d.name} with iOS ${d.os}${bad ? `\nPROBLEM ${bad}` : ''}`, images: [f] } }
+async function shot(ctx, x, a, d, out) { const f = out ? output(out, '.png') : ctx.session.path('shots', `${a.game}-ios-${Date.now().toString(36)}.png`); await simctl(ctx, x, ['io', d.udid, 'screenshot', '--type=png', f]); const im = load(f); if (a.orientation === 'landscape' && im.w < im.h) save(f, upright(im)); const bad = suspicious(load(f)); return { ok: !bad, text: `${rel(f)}, ${d.name} with iOS ${d.os}${bad ? `\nPROBLEM ${bad}` : ''}`, images: [f] } }
 
 // ---- the store
 /// What a store would send back, as far as a game says it itself: [what, what to do].

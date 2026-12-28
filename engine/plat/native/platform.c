@@ -75,13 +75,18 @@ static void *surface(uint32_t *kind, void **display) {
 // `away`: the screen belongs to somebody else and nothing may be drawn. `told`: the game has heard of it (event 10) and had a frame to save in.
 static int away, told, moved;
 static bool SDLCALL on_life(void *u, SDL_Event *e) { (void)u;
-  if (e->type == SDL_EVENT_WILL_ENTER_BACKGROUND) { if (au) SDL_PauseAudioStreamDevice(au); }
+  if (e->type == SDL_EVENT_WILL_ENTER_BACKGROUND) { if (GET(au)) SDL_PauseAudioStreamDevice(au); }
   else if (e->type == SDL_EVENT_DID_ENTER_BACKGROUND) { PUT(away, 1); }
   else if (e->type == SDL_EVENT_WILL_ENTER_FOREGROUND) PUT(away, 0);
-  else if (e->type == SDL_EVENT_DID_ENTER_FOREGROUND) { PUT(away, 0); if (au) SDL_ResumeAudioStreamDevice(au); }
+  else if (e->type == SDL_EVENT_DID_ENTER_FOREGROUND) { PUT(away, 0); if (GET(au)) SDL_ResumeAudioStreamDevice(au); }
   return true; }
-// Nothing runs while the game is away: no ticks, no pictures, hardly any current.
-static void wait_back(void) { while (GET(away) && !SDL_HasEvent(SDL_EVENT_QUIT) && !SDL_HasEvent(SDL_EVENT_TERMINATING)) { SDL_PumpEvents(); SDL_DelayNS(20000000); } }
+// Nothing runs while the game is away: no ticks, no pictures, hardly any current. Where the system calls each frame, as on iOS, `main` of the app asks this and makes none; elsewhere `poll` waits.
+int bones_plat_rests(void) { return GET(away) && told; }
+static void wait_back(void) {
+#if defined(SDL_PLATFORM_IOS)
+  return; // the news of coming back would wait for us in turn
+#endif
+  while (GET(away) && !SDL_HasEvent(SDL_EVENT_QUIT) && !SDL_HasEvent(SDL_EVENT_TERMINATING)) { SDL_PumpEvents(); SDL_DelayNS(20000000); } }
 // Lets go of a window that the system is about to take, and draws into the one it gave instead.
 static void follow_window(void) {
 #if defined(SDL_PLATFORM_ANDROID)
@@ -137,7 +142,7 @@ more:
       case SDL_EVENT_TEXT_EDITING: { const char *s = e.edit.text; size_t l = strlen(s); uint32_t m = 0, head = k; EV(17, 0, U((float)(e.edit.start < 0 ? 0 : e.edit.start)), U((float)(e.edit.length < 0 ? 0 : e.edit.length)), 0); // an input method at work: the text it has so far
         while (l && (size_t)(k + 2) * 6 <= n) { uint32_t cp = SDL_StepUTF8(&s, &l); if (!cp) break; EV(18, cp, 0, 0, 0); m++; } o[head * 6 + 1] = m; break; }
       default: bones_pads_event(&e); }
-  if (PHONE && GET(away) && knew && !bones_quit && (size_t)(k + 2) * 6 <= n) { follow_window(); wait_back(); told = 0; goto more; }
+  if (PHONE && GET(away) && knew && !bones_quit && (size_t)(k + 2) * 6 <= n) { follow_window(); wait_back(); if (!GET(away)) { told = 0; goto more; } }
   if (PHONE) follow_window();
   return k; }
 // What the notch, the round corners and the home bar cover, from the left, the top, the right and the bottom, in pixels. 0 where nobody can say.
@@ -163,8 +168,13 @@ void bones_plat_present(void) { float beat = paced > 0 ? beat_ms() : 0; stood = 
 void bones_plat_rest(uint32_t us) { SDL_DelayNS(us * 1000ull); }
 void bones_plat_capture_mouse(uint32_t on) { if (win) SDL_SetWindowRelativeMouseMode(win, on); }
 void bones_plat_keyboard(uint32_t on) { if (win && !(PHONE && on && SDL_TextInputActive(win) && SDL_ScreenKeyboardShown(win))) { if (on) SDL_StartTextInput(win); else SDL_StopTextInput(win); } }
-uint32_t bones_plat_audio_open(void) { if (headless || au) return 48000; if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) return 0; SDL_AudioSpec s = { SDL_AUDIO_F32, 2, 48000 }; au = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &s, NULL, NULL); if (!au) return 0; SDL_ResumeAudioStreamDevice(au); return 48000; }
-uint32_t bones_plat_audio_queued(void) { return au ? (uint32_t)(SDL_GetAudioStreamQueued(au) / 8) : 0; }
+static SDL_AudioStream *sound(void) { SDL_AudioSpec s = { SDL_AUDIO_F32, 2, 48000 }; return SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &s, NULL, NULL); }
+// A phone opens its sound beside the game: that takes a while, and a device that never answers would hold the screen for ever. Until then `queued` says that nobody hears.
+static int opening; static int SDLCALL sound_beside(void *u) { (void)u; SDL_AudioStream *a = sound(); if (!a) return 0; PUT(au, a); if (!GET(away)) SDL_ResumeAudioStreamDevice(a); return 0; }
+uint32_t bones_plat_audio_open(void) { if (headless || GET(au) || opening) return 48000; if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) return 0;
+  if (PHONE) { SDL_Thread *t = SDL_CreateThread(sound_beside, "bones sound", NULL); if (!t) return 0; opening = 1; SDL_DetachThread(t); return 48000; }
+  if (!(au = sound())) return 0; SDL_ResumeAudioStreamDevice(au); return 48000; }
+uint32_t bones_plat_audio_queued(void) { if (opening && !GET(au)) return 48000; return au ? (uint32_t)(SDL_GetAudioStreamQueued(au) / 8) : 0; }
 // BONES_SOUND=out.f32 keeps what a game without a window plays: 48000 pairs of floats per second.
 void bones_plat_audio_push(const float *p, size_t n) { static FILE *f; static int asked; if (!asked++ && headless && getenv("BONES_SOUND")) f = fopen(getenv("BONES_SOUND"), "wb"); if (f) fwrite(p, 4, n, f); if (au) SDL_PutAudioStreamData(au, p, (int)(n * 4)); }
 void bones_plat_log(const uint8_t *p, size_t n) { fprintf(stderr, "%.*s\n", (int)n, p); }
