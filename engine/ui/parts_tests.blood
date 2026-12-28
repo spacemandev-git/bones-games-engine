@@ -136,3 +136,168 @@ test "a title in a panel is a plain line, no false alarm in any theme, and large
         for p in h.u.check() { assert !p.text.contains("Shop") }
     }
 }
+/// A row of three cells: the first holds number 7 until something is moved, the second takes it, the third does not.
+struct Shelf { at: u32 = 0, took: u32 = 0, fell: u32 = 0, seen: bool = false, click: u32 = 0 }
+fn Shelf.show(mut s: Shelf, mut u: Ui) {
+    u.open("shelf", Area { dir: .Row, anchor: .TopLeft, dx: 100.0, dy: 100.0, gap: 20.0, look: .Panel })
+    for k in 0..3u32 {
+        if u.cell("c$k", if s.at == k { Cell { icon: .Key, count: 7 } } else { Cell {} }) { s.click += 1 }
+        u.tip(Tip { name: "About it" })
+        if s.at == k { u.carries("thing", 7) }
+        if u.lands("thing", k != 2) is .Some(what) {
+            s.took += what.to_u32()
+            s.at = k
+        }
+    }
+    u.close()
+    s.seen = u.carried("thing") == .Some(7)
+    if u.dropped("thing") is .Some(_) { s.fell += 1 }
+}
+fn Player.wait(mut h: Player, mut s: Shelf, frames: u32) { for _ in 0..frames { h.show([]) { u => s.show(mut u) } } }
+/// Tells of the pointer or a finger at the middle of a widget.
+fn Player.at(h: Player, kind: u32, name: str) -> app.Event {
+    let r = h.box_of(name)
+    app.Event { kind, code: 1, x: r.cx() * h.u.scale, y: r.cy() * h.u.scale }
+}
+test "a mouse takes a thing up, lays it down where it fits, and it goes back from everywhere else" {
+    let (h, s) = (Player.new(), Shelf {})
+    h.wait(mut s, 3)
+    h.show([h.at(app.EV_MOUSE_MOVE, "c0")]) { u => s.show(mut u) }
+    h.show([h.at(app.EV_BUTTON_DOWN, "c0")]) { u => s.show(mut u) }
+    h.wait(mut s, 30)
+    // Holding still is no pull, and letting go is a click.
+    assert !s.seen
+    h.show([h.at(app.EV_BUTTON_UP, "c0")]) { u => s.show(mut u) }
+    assert s.click == 1 && s.at == 0
+    for to in ["c2", "c1"] {
+        h.show([h.at(app.EV_BUTTON_DOWN, "c0")]) { u => s.show(mut u) }
+        h.show([h.at(app.EV_MOUSE_MOVE, to)]) { u => s.show(mut u) }
+        h.wait(mut s, 3)
+        assert s.seen && h.u.busy && h.u.rect_of("hand").is_some()
+        h.show([h.at(app.EV_BUTTON_UP, to)]) { u => s.show(mut u) }
+        h.wait(mut s, 20)
+        assert !s.seen && h.u.rect_of("hand").is_none()
+        assert s.at == if to == "c2" { 0 } else { 1 }
+        h.show([h.at(app.EV_MOUSE_MOVE, "c0")]) { u => s.show(mut u) }
+    }
+    assert s.took == 7 && s.click == 1 && s.fell == 0
+    // Over the world it is told once; Escape on the way keeps it.
+    for keep in [true, false] {
+        h.show([h.at(app.EV_MOUSE_MOVE, "c1")]) { u => s.show(mut u) }
+        h.show([h.at(app.EV_BUTTON_DOWN, "c1")]) { u => s.show(mut u) }
+        h.show([app.Event { kind: app.EV_MOUSE_MOVE, x: 900.0, y: 600.0 }]) { u => s.show(mut u) }
+        h.wait(mut s, 2)
+        if keep { h.show([app.Event { kind: app.EV_KEY_DOWN, code: app.KEY_ESCAPE }]) { u => s.show(mut u) } }
+        h.show([app.Event { kind: app.EV_BUTTON_UP, code: 1, x: 900.0, y: 600.0 }]) { u => s.show(mut u) }
+        h.wait(mut s, 20)
+        assert s.fell == if keep { 0 } else { 1 }
+    }
+}
+test "a finger that stays takes a thing up and one that moves at once does not" {
+    let (h, s) = (Player.new(), Shelf {})
+    h.w = 430 * 2
+    h.h = 932 * 2
+    h.u.touch = true
+    h.wait(mut s, 3)
+    for stay in [false, true] {
+        h.show([h.at(app.EV_TOUCH_DOWN, "c0")]) { u => s.show(mut u) }
+        if stay { h.wait(mut s, 25) }
+        h.show([h.at(app.EV_TOUCH_MOVE, "c1")]) { u => s.show(mut u) }
+        h.wait(mut s, 3)
+        assert s.seen == stay
+        h.show([h.at(app.EV_TOUCH_UP, "c1")]) { u => s.show(mut u) }
+        h.wait(mut s, 20)
+    }
+    assert s.at == 1 && s.took == 7
+}
+/// One press of a button of the pad, or of a key, and a quarter of a second for it to show.
+fn Player.press(mut h: Player, mut s: Shelf, pad: bool, button: u32, key: u32) {
+    if pad {
+        h.p.on = true
+        h.p.hit[button.to_u64()] = true
+    }
+    let e: Vec<app.Event> = if pad { [] } else { [app.Event { kind: app.EV_KEY_DOWN, code: key }, app.Event { kind: app.EV_KEY_UP, code: key }] }
+    h.show(e) { u => s.show(mut u) }
+    h.wait(mut s, 15)
+}
+fn Ui.id_named(u: Ui, name: str) -> u64 {
+    for n in u.nodes { if n.name == name { return n.id } }
+    0
+}
+test "keys and a pad take a thing up and lay it down with yes" {
+    let (h, s) = (Player.new(), Shelf {})
+    h.wait(mut s, 3)
+    for pad in [false, true] {
+        let (from, there, back) = if s.at == 0 { ("c0", 1u32, app.KEY_RIGHT) } else { ("c1", 0u32, app.KEY_LEFT) }
+        let side: u32 = if back == app.KEY_RIGHT { PAD_RIGHT } else { PAD_LEFT }
+        while h.u.focus != h.u.id_named(from) { h.press(mut s, pad, side, back) }
+        h.press(mut s, pad, PAD_A, app.KEY_ENTER)
+        assert s.seen
+        h.press(mut s, pad, side, back)
+        assert s.seen
+        h.press(mut s, pad, PAD_A, app.KEY_ENTER)
+        assert !s.seen && s.at == there
+    }
+    // And no puts it back.
+    h.press(mut s, true, PAD_A, 0)
+    assert s.seen
+    h.press(mut s, true, PAD_B, 0)
+    assert !s.seen && s.at == 0
+}
+/// One cell of every state. Gives how bright the first one flashes.
+fn all_states(mut u: Ui, wait: f32) -> f32 {
+    u.open("row", Area { dir: .Row, anchor: .Center, gap: 12.0, look: .Panel, pad: 20.0 })
+    let _ = u.cell("a", Cell { icon: .Flame, wait, of: 3.0, key: "Q" })
+    let flash = u.states[u.nodes[u.nodes.len() - 1].state].goal
+    let _ = u.cell("b", Cell { icon: .Bolt, wait: 2.2, of: 3.0, count: 3 })
+    let _ = u.cell("c", Cell { icon: .Leaf, lasts: 0.5, badge: .New, rim: rgb(0xc07bff), count: 12, key: "Space" })
+    let _ = u.cell("d", Cell { icon: .Star, locked: true })
+    let _ = u.cell("e", Cell { icon: .Gem, lacks: true, chosen: true, badge: .Worse })
+    let _ = u.cell("f", Cell {})
+    u.close()
+    flash
+}
+fn most_flash(mut h: Player) -> f32 {
+    let most: f32 = 0.0
+    let now: f32 = 0.0
+    for k in 0..40u32 {
+        h.show([]) { u => now = all_states(mut u, std.f32.max(0.05 - k.to_f32() / 60.0, 0.0)) }
+        most = std.f32.max(most, now)
+    }
+    most
+}
+test "every state of a cell is seen by the check, and it flashes when it is ready, but not with reduced motion" {
+    for calm in [false, true] {
+        let h = Player.new()
+        h.u.set_look(Theme.named("Midnight") ?? Theme {}, Access { reduced_motion: calm })
+        let most = most_flash(mut h)
+        assert if calm { most == 0.0 } else { most > 0.8 }
+        assert h.u.check().is_empty()
+        let names = ""
+        for c in h.u.shows().1 { names.push(c.0) }
+        assert names == "abcdef"
+    }
+}
+test "in a list that rolls the drawings of one's own and the parts stay together in every picture" {
+    let h = Player.new()
+    let (red, blue) = (rgb(0xff0001), rgb(0x0100ff))
+    let moved = 0u32
+    for k in 0..30u32 {
+        let e: Vec<app.Event> = if k == 5 { [app.Event { kind: app.EV_MOUSE_MOVE, x: 200.0, y: 200.0 }] } else if k > 6 && k < 14 { [app.Event { kind: app.EV_WHEEL, y: -0.4 }] } else { [] }
+        h.show(e) { u =>
+            u.open("list", Area { anchor: .TopLeft, dx: 100.0, dy: 100.0, w: .Px(200.0), h: .Px(200.0), scroll: true, gap: 10.0 })
+            let r = u.rect_of("here") ?? Rect {}
+            u.under { c => c.rect(r, Paint { fill: red }) }
+            for n in 0..9u32 { u.space(30.0) }
+            u.open("here", Area { w: .Px(40.0), h: .Px(40.0) })
+            u.close()
+            let _ = u.cell("key", Cell { icon: .Key, rim: blue })
+            u.close()
+        }
+        if k < 3 { continue }
+        let here = h.box_of("here")
+        if here.y != 460.0 { moved += 1 }
+        if inked(h.u, red) is .Some(p) { assert (p.1.y - (here.y * h.u.scale + 0.5).floor()).abs() < 1.1 }
+    }
+    assert moved > 12
+}

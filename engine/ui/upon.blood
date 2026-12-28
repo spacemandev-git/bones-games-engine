@@ -1,7 +1,20 @@
 namespace ui
 
-/// Shapes drawn before their turn, kept until the widgets under them are drawn.
-priv struct Sheet { items: Vec<u32> = [], n: u64 = 0, holes: Vec<Hole> = [], panes: Vec<Rect> = [] }
+/// Shapes drawn before their turn, at the place their box had in the picture before, kept until the widgets under them are drawn.
+priv struct Sheet {
+    items: Vec<u32> = []
+    n: u64 = 0
+    holes: Vec<Hole> = []
+    panes: Vec<Rect> = []
+    /// The node they move with, and where its middle was, in pixels.
+    about: u32 = 0
+    x: f32 = 0.0
+    y: f32 = 0.0
+    /// The drawing of a part itself, not one upon or under the parts of a box.
+    own: bool = false
+}
+/// What the canvas had before a sheet was begun.
+@derive(Copy) priv struct Begun { n: u64, holes: u64, panes: u64, clip: Clip, grain: f32, deep: u32, x: f32, y: f32 }
 
 //# Drawing of your own among the widgets
 /// Draws upon the box that is open, beneath all that comes into it from here on: the links of a skill tree, a picture behind a list. `c` counts in interface units, as `rect_of` does.
@@ -18,43 +31,105 @@ pub fn Ui.over(mut u: Ui, draw: |mut Canvas| -> ()) {
 /// Above every window, below the short messages at the top.
 const ABOVE: u32 = 75
 fn Ui.sheet(mut u: Ui, name: str, parent: u32, layer: u32, draw: |mut Canvas| -> ()) {
-    let (n, holes, panes, clip, grain) = (u.canvas.n, u.canvas.holes.len(), u.canvas.panes.len(), u.canvas.clip, u.canvas.grain)
-    // It moves with the box it is in, as that stood in the picture before.
-    let id = u.nodes[parent.to_u64()].id
-    let s = u.scale
-    u.canvas.grain = 1.0
-    u.canvas.push(0.0, 0.0, s, 1.0)
-    let deep: u32 = 1
-    for b in u.before { if parent > 0 && b.id == id {
-        u.canvas.push(b.px * (1.0 - b.grow) + b.slide_x, b.py * (1.0 - b.grow) + b.slide, b.grow, b.fade)
-        let k = if b.area.scroll { b.r.cut(b.clip) } else { b.clip }
-        u.canvas.clip = Clip { r: Rect { x: k.x * s, y: k.y * s, w: k.w * s, h: k.h * s }, radius: 0.0 }
-        deep = 2
-        break
-    } }
-    draw(mut u.canvas)
-    for _ in 0..deep { u.canvas.pop() }
-    u.canvas.grain = grain
-    u.canvas.clip = clip
-    let out = Sheet { n: u.canvas.n - n, items: u.canvas.items[n * WORDS..u.canvas.n * WORDS].to_vec() }
-    while u.canvas.holes.len() > holes { if (try u.canvas.holes.pop()).ok() is .Some(h) { out.holes.push(Hole { n: h.n - n, ..h }) } }
-    out.holes.reverse()
-    while u.canvas.panes.len() > panes { if (try u.canvas.panes.pop()).ok() is .Some(p) { out.panes.push(p.1) } }
-    u.canvas.n = n
     let was = u.layer
     u.layer = layer
-    let _ = u.add(Node { id: 0, kind: .Space, name: name.clone(), area: Area { anchor: .TopLeft }, by: u.drawn_by(paint_sheet), more_at: u.sheets.len().to_u32() }, parent)
+    let i = u.add(Node { id: 0, kind: .Space, name: name.clone(), area: Area { anchor: .TopLeft } }, parent)
     u.layer = was
+    let b = u.begin_sheet(parent, .None)
+    draw(mut u.canvas)
+    u.end_sheet(b, i, parent.to_u64(), false)
+}
+/// Draws the part `i` at once, as if it stood at `at`; what is drawn moves with the node `about` when the places are known. So a part names its painter
+/// only where it is made, and a game that does not make it does not carry the painter.
+fn Ui.drawn(mut u: Ui, i: u64, about: u64, at: Rect, paint: fn(mut Ui, u64) -> ()) {
+    u.nodes[i].r = at
+    let b = u.begin_sheet(u.nodes[i].parent, .Some(at))
+    if u.rtl { u.canvas.mirror = .Some(at.x * 2.0 + at.w) }
+    paint(mut u, i)
+    u.canvas.mirror = .None
+    u.end_sheet(b, i, about, true)
+}
+fn Ui.begin_sheet(mut u: Ui, parent: u32, at: Option<Rect>) -> Begun {
+    let c = Begun { n: u.canvas.n, holes: u.canvas.holes.len(), panes: u.canvas.panes.len(), clip: u.canvas.clip, grain: u.canvas.grain, deep: 1, x: 0.0, y: 0.0 }
+    u.canvas.grain = 1.0
+    u.canvas.push(0.0, 0.0, u.scale, 1.0)
+    // Only the painting knows what is cut off.
+    u.canvas.clip = Clip { r: rect(-1.0e6, -1.0e6, 2.0e6, 2.0e6), radius: 0.0 }
+    let (box_, rolled) = (at ?? Rect {}, 0.0f32)
+    if parent > 0 {
+        let id = u.nodes[parent.to_u64()].id
+        c.deep = 2
+        let known = false
+        for b in u.before { if b.id == id {
+            u.canvas.push(b.px * (1.0 - b.grow) + b.slide_x, b.py * (1.0 - b.grow) + b.slide, b.grow, b.fade)
+            if at.is_none() {
+                box_ = b.r
+                rolled = b.rolled
+            }
+            known = true
+            break
+        } }
+        // Nobody knows yet where a new box will stand and how it fades in: what is in it is seen from the next picture on.
+        if !known { u.canvas.push(0.0, 0.0, 1.0, 0.0) }
+    }
+    let m = u.canvas.map(box_)
+    c.x = m.cx()
+    c.y = m.cy() - rolled * u.canvas.form.s
+    c
+}
+fn Ui.end_sheet(mut u: Ui, b: Begun, i: u64, about: u64, own: bool) {
+    for _ in 0..b.deep { u.canvas.pop() }
+    u.canvas.grain = b.grain
+    u.canvas.clip = b.clip
+    let out = Sheet { n: u.canvas.n - b.n, items: u.canvas.items[b.n * WORDS..u.canvas.n * WORDS].to_vec(), about: about.to_u32(), x: b.x, y: b.y, own }
+    while u.canvas.holes.len() > b.holes { if (try u.canvas.holes.pop()).ok() is .Some(h) { out.holes.push(Hole { n: h.n - b.n, ..h }) } }
+    out.holes.reverse()
+    while u.canvas.panes.len() > b.panes { if (try u.canvas.panes.pop()).ok() is .Some(p) { out.panes.push(p.1) } }
+    u.canvas.n = b.n
     u.sheets.push(out)
+    u.nodes[i].by = u.sheets.len().to_u32()
 }
-fn Ui.drawn_by(mut u: Ui, f: fn(mut Ui, u64) -> ()) -> u32 {
-    u.painters.push(f)
-    u.painters.len().to_u32()
-}
-fn paint_sheet(mut u: Ui, i: u64) {
-    let s = std.mem.replace(mut u.sheets[u.nodes[i].more_at.to_u64()], Sheet {})
+fn Ui.paint_sheet(mut u: Ui, i: u64) {
+    let s = std.mem.replace(mut u.sheets[u.nodes[i].by.to_u64() - 1], Sheet {})
+    let k = s.about.to_u64()
+    u.canvas.mirror = .None
+    let m = u.canvas.map(u.nodes[k].r)
+    // Whole pixels, so that what was sharp stays so.
+    let dx = (m.cx() - s.x).round()
+    let dy = (m.cy() - (if s.own { 0.0 } else { u.nodes[k].rolled * u.canvas.form.s }) - s.y).round()
+    let clip = u.canvas.clip.r
+    if s.own {
+        if m.right() <= clip.x || m.x >= clip.right() || m.bottom() <= clip.y || m.y >= clip.bottom() { return }
+        // A list that rolls cuts off what stands over its edge, but not the ring round what is wholly in it.
+        if m.x >= clip.x - 1.0 && m.y >= clip.y - 1.0 && m.right() <= clip.right() + 1.0 && m.bottom() <= clip.bottom() + 1.0 { clip = clip.inset(-9.0 * u.scale) }
+    }
     let (n, marks) = (u.canvas.n, u.canvas.marks.len())
     u.canvas.copy_items(s.items, 0, s.n)
-    for h in s.holes { u.canvas.holes.push(Hole { n: h.n + n, marks, ..h.clone() }) }
-    for p in s.panes { u.canvas.panes.push((marks, p)) }
+    if dx != 0.0 || dy != 0.0 { for q in n..u.canvas.n { u.canvas.move_item(q * WORDS, dx, dy) } }
+    for q in n..u.canvas.n {
+        let o = q * WORDS + 4
+        u.canvas.items[o] = std.f32.max(std.f32.from_bits(u.canvas.items[o]), clip.x).to_bits()
+        u.canvas.items[o + 1] = std.f32.max(std.f32.from_bits(u.canvas.items[o + 1]), clip.y).to_bits()
+        u.canvas.items[o + 2] = std.f32.min(std.f32.from_bits(u.canvas.items[o + 2]), clip.right()).to_bits()
+        u.canvas.items[o + 3] = std.f32.min(std.f32.from_bits(u.canvas.items[o + 3]), clip.bottom()).to_bits()
+    }
+    for h in s.holes { u.canvas.holes.push(Hole { n: h.n + n, marks, clip: Clip { r: h.clip.r.shift(dx, dy).cut(clip), radius: h.clip.radius }, form: Xform { x: h.form.x + dx, y: h.form.y + dy, ..h.form }, ..h.clone() }) }
+    for p in s.panes { u.canvas.panes.push((marks, p.shift(dx, dy).cut(clip))) }
+}
+/// Moves one shape by whole pixels.
+fn Canvas.move_item(mut c: Canvas, o: u64, dx: f32, dy: f32) {
+    let kind = c.items[o + 23] & 255
+    // Its box, what it is cut to, and for a line its ends.
+    for k in [0u64, 4, 6, 8, 10] {
+        if k > 6 && kind != K_LINE { break }
+        c.items[o + k] = (std.f32.from_bits(c.items[o + k]) + dx).to_bits()
+        c.items[o + k + 1] = (std.f32.from_bits(c.items[o + k + 1]) + dy).to_bits()
+    }
+    if kind == K_POLY || kind == K_PATH {
+        let from = std.f32.from_bits(c.items[o + 8]).to_u64()
+        for k in from..from + std.f32.from_bits(c.items[o + 9]).to_u64() {
+            c.pts[k * 2] += dx
+            c.pts[k * 2 + 1] += dy
+        }
+    }
 }

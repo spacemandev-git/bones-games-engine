@@ -1,0 +1,187 @@
+namespace ui
+
+/// What the player holds.
+priv struct Carry {
+    kind: str
+    what: u64
+    from: u64
+    home: Rect
+    face: Cell
+    text: str
+    x: f32
+    y: f32
+    /// The frame it was taken up in, that it was let go in, the one its parts were last asked in, and the last it was drawn in.
+    taken: u64
+    freed: u64 = 0
+    asked: u64
+    seen: u64 = 0
+    moved: bool = false
+    /// It flies back to where it came from.
+    away: bool = false
+    way: f32 = 0.0
+    grown: f32 = 0.0
+}
+/// The part made just before can be taken up: pulled with the mouse, held for a moment with a finger, or with the button for yes, which also puts it down. `what` is your number for it.
+/// `kind` keeps apart what may not mix, such as "thing" and "card". The picture in the hand comes by itself; Escape or the pad's B puts it back.
+pub fn Ui.carries(mut u: Ui, kind: str, what: u64) {
+    let n = u.last()
+    u.tend_hand(kind)
+    let (id, s) = (u.nodes[n].id, u.nodes[n].state)
+    let cell = (u.nodes[n].kind is .Drawn) && u.nodes[n].more_at.to_u64() < u.cells.len()
+    if u.hand.is_empty() && !u.nodes[n].off && u.nodes[n].layer >= u.was_modal {
+        let far = std.f32.hypot(u.mx - u.press_x, u.my - u.press_y)
+        let pulled = u.active == id && u.held && if u.touch { far < 10.0 && u.down_for > 0.3 } else { far > 6.0 }
+        if pulled || u.accept && u.focus == id {
+            if pulled { u.active = 0 }
+            let r = u.states[s].r
+            let face = if cell { u.cells[u.nodes[n].more_at.to_u64()].clone() } else { Cell { icon: if u.nodes[n].image.w > 0.0 { .Gem } else { u.nodes[n].icon }, image: if u.nodes[n].image.w > 0.0 { .Some(u.nodes[n].image) } else { .None } } }
+            u.hand.push(Carry { kind: kind.clone(), what, from: id, home: r, face, text: if u.nodes[n].text.is_empty() { u.nodes[n].name.clone() } else { u.nodes[n].text.clone() }, x: r.cx(), y: r.cy(), taken: u.frame, asked: u.frame })
+        }
+    }
+    if u.hand.len() > 0 && u.hand[0].from == id {
+        u.hand[0].home = u.states[s].r
+        if !cell { u.nodes[n].fade = 0.4 }
+    }
+}
+/// The number of what the player has in the hand, if it is of that kind: ask it to know what may land where.
+pub fn Ui.carried(mut u: Ui, kind: str) -> Option<u64> {
+    u.tend_hand(kind)
+    if u.hand.len() > 0 && u.hand[0].kind == kind && !u.hand[0].away { .Some(u.hand[0].what) } else { .None }
+}
+/// The part made just before takes what is carried, if `fits`: its rim says so meanwhile, and the number of the thing comes back once, when it was put down here.
+/// What does not fit, or is let go elsewhere, goes back by itself.
+pub fn Ui.lands(mut u: Ui, kind: str, fits: bool) -> Option<u64> {
+    let n = u.last()
+    u.tend_hand(kind)
+    if u.hand.is_empty() || u.hand[0].kind != kind || u.hand[0].away { return .None }
+    let (id, s) = (u.nodes[n].id, u.nodes[n].state)
+    if u.hand[0].from != id {
+        let i = u.add(Node { id: 0, kind: .Space, part: true, name: "landing", area: Area { anchor: .TopLeft }, on: fits, more_at: n.to_u32() }, u.top())
+        u.drawn(i, n, u.states[s].r, paint_landing)
+    }
+    if u.hand[0].taken == u.frame { return .None }
+    if !(u.accept && u.focus == id || u.released && u.hot == id) { return .None }
+    if id == u.hand[0].from || !fits {
+        u.hand[0].away = true
+        return .None
+    }
+    let what = u.hand[0].what
+    u.hand.clear()
+    u.spring_last(s)
+    .Some(what)
+}
+/// The number of what was let go over the world, outside of every window and panel: to be thrown away or placed there. Told once.
+pub fn Ui.dropped(mut u: Ui, kind: str) -> Option<u64> {
+    u.tend_hand(kind)
+    if u.hand.is_empty() || u.hand[0].kind != kind || u.hand[0].away || !u.released || u.hand[0].taken == u.frame || u.nav { return .None }
+    // What dims the picture behind a window covers all of it.
+    if (u.hits.any { t => t.r.has(u.mx, u.my) && (t.r.w < u.w - 1.0 || t.r.h < u.h - 1.0) }) { return .None }
+    let what = u.hand[0].what
+    u.hand.clear()
+    .Some(what)
+}
+/// The part made just before, past the page about it and the sign that something may land there.
+fn Ui.last(u: Ui) -> u64 {
+    let k = u.nodes.len() - 1
+    for _ in 0..8u32 {
+        let n = k
+        while n != 0 && !(u.nodes[n].part && (u.nodes[n].name == "tip" || u.nodes[n].name == "landing")) { n = u.nodes[n].parent.to_u64() }
+        if n == 0 { break }
+        k = u.nodes[n].more_at.to_u64()
+    }
+    k
+}
+/// Once a frame, with the first question about it: moves what is in the hand and draws it.
+fn Ui.tend_hand(mut u: Ui, kind: str) {
+    if u.hand.is_empty() { return }
+    if u.hand[0].kind == kind { u.hand[0].asked = u.frame }
+    if u.hand[0].seen == u.frame { return }
+    let h = u.hand[0].clone()
+    h.seen = u.frame
+    // Its window is gone, or nobody took it.
+    if h.asked + 1 < u.frame {
+        u.hand.clear()
+        return
+    }
+    if h.freed > 0 && h.freed < u.frame { h.away = true }
+    if u.released && !u.nav && h.taken < u.frame { h.freed = u.frame }
+    let still = u.access.reduced_motion
+    u.dragged = 0.0
+    if h.away {
+        h.way = if still { 1.0 } else { h.way + u.dt / 0.16 }
+        if h.way >= 1.0 {
+            u.hand.clear()
+            return
+        }
+    } else if u.nav {
+        for t in u.hits { if t.id == u.focus {
+            let k = if still { 1.0 } else { 1.0 - (-24.0 * u.dt).exp() }
+            h.x += (t.r.cx() + 9.0 - h.x) * k
+            h.y += (t.r.cy() - 14.0 - h.y) * k
+        } }
+        h.moved = true
+    } else {
+        if std.f32.hypot(u.mx - u.press_x, u.my - u.press_y) > 10.0 || !u.touch { h.moved = true }
+        h.x = u.mx
+        // A finger hides what is under it.
+        h.y = u.my - if u.touch { 26.0 } else { 0.0 }
+        u.roll_edges()
+    }
+    h.grown = if still { 1.0 } else { glide(h.grown, 1.0, 20.0, u.dt) }
+    let (x, y) = (h.x + (h.home.cx() - h.x) * h.way, h.y + (h.home.cy() - h.y) * h.way)
+    let size = std.f32.max(std.f32.min(h.home.w, h.home.h), 40.0)
+    let was = u.layer
+    u.layer = ABOVE + 3
+    u.cells.push(Cell { key: "", ..h.face.clone() })
+    let i = u.add(Node { id: 0, kind: .Space, part: true, name: "hand", text: h.text.clone(), icon: h.face.icon, image: h.face.image ?? Image {}, a: size, b: h.grown * (1.0 - h.way), more_at: (u.cells.len() - 1).to_u32(), area: Area { anchor: .TopLeft, dx: x - size * 0.5 - u.safe.left, dy: y - size * 0.5 - u.safe.top, w: .Px(size), h: .Px(size) } }, 0)
+    u.drawn(i, i, rect(x - size * 0.5, y - size * 0.5, size, size), paint_hand)
+    u.layer = was
+    u.hand[0] = h
+}
+/// A list under the pointer rolls on when the thing in the hand comes near its upper or lower end.
+fn Ui.roll_edges(mut u: Ui) {
+    for k in 0..u.before.len() {
+        if !u.before[k].area.scroll { continue }
+        let r = u.before[k].r.cut(u.before[k].clip)
+        if !r.has(u.mx, u.my) { continue }
+        let near = std.f32.min(r.h * 0.25, 44.0)
+        let by: f32 = if u.my < r.y + near { u.my - r.y - near } else if u.my > r.bottom() - near { u.my - r.bottom() + near } else { 0.0 }
+        if by != 0.0 { if u.state_of.lookup(u.before[k].id) is .Some(s) { u.states[s].goal += by / near * 700.0 * u.dt } }
+    }
+}
+fn paint_landing(mut u: Ui, i: u64) {
+    let n = u.nodes[i].more_at.to_u64()
+    let r = u.nodes[i].r
+    let here = if u.nav { u.focus == u.nodes[n].id } else { u.hot == u.nodes[n].id }
+    let fits = u.nodes[i].on
+    if !fits && !here { return }
+    // A free cell is as light as the page it lies on: there the theme's own colour is easier to see than a bright one.
+    let pale = (u.nodes[n].kind is .Drawn) && u.nodes[n].icon is .None && u.theme.well.luminance() > 0.2
+    let own = if fits { u.theme.good } else { u.theme.bad }
+    let c = if pale { own } else { bright(own) }
+    let q = std.f32.min(u.theme.radius * 0.6, r.w * 0.19)
+    u.canvas.rect(r, Paint { fill: c.alpha(if here { 0.28 } else { 0.0 }), radius: q, cut: u.theme.cut, border: if here { 3.0 } else { 2.0 }, border_color: c.alpha(if here { 1.0 } else { 0.75 }) })
+    // The cap of its key stays above the rim.
+    if (u.nodes[n].kind is .Drawn) && !u.nodes[n].more.is_empty() { cap_on(mut u, i, r, u.nodes[n].more.clone(), r.w / 64.0) }
+}
+fn paint_hand(mut u: Ui, i: u64) {
+    let (r, k) = (u.nodes[i].r, 1.0 + 0.16 * u.nodes[i].b)
+    let c = u.cells[u.nodes[i].more_at.to_u64()].clone()
+    let sign = if c.color.a > 0.0 { bright(c.color) } else { u.theme.on_well() }
+    let t = u.nodes[i].text.clone()
+    if u.nodes[i].icon is .None && c.image.is_none() {
+        // A row or a card of words: its name on a small plate.
+        let s = u.style(16.0, u.theme.strong, u.theme.text)
+        let m = u.canvas.measure(t, s, 0.0)
+        let b = rect(r.cx() - m.0 * 0.5 - 14.0, r.cy() - 18.0, m.0 + 28.0, 36.0)
+        u.canvas.shadow(b.shift(0.0, 6.0), 8.0, 16.0, rgba(0x000000, 0.5))
+        u.canvas.rect(b, Paint { fill: u.theme.raised.alpha(1.0), radius: std.f32.min(u.theme.radius, 10.0), cut: u.theme.cut, border: 2.0, border_color: u.theme.accent })
+        return u.line_in(i, t, b.inset(8.0), TextStyle { align: .Center, ..s })
+    }
+    let b = r.middle(r.w * 0.72 * k)
+    // A dark rim of its own shape, for it may hang over anything.
+    u.canvas.shadow(b.inset(b.w * 0.2).shift(0.0, b.w * 0.24), b.w * 0.3, b.w * 0.3, rgba(0x000000, 0.55))
+    if c.image.is_none() { u.canvas.icon(u.nodes[i].icon, b.inset(-3.0), rgba(0x05070c, 0.9)) }
+    u.sign_in(i, b, sign)
+    if c.count > 1 { u.line_in(i, "${c.count}", rect(r.x, b.bottom() - 16.0, b.right() - r.x + 4.0, 22.0), TextStyle { align: .Right, outline: 2.2, outline_color: rgba(0x05070c, 0.95), ..u.style(16.0, u.theme.strong, WHITE) }) }
+}
