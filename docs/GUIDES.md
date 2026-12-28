@@ -383,6 +383,7 @@ mark foes over="foe_{nr}" up=2                          // over each of a list
 ```
 `action=` names an action of `k.bind`. Places come from the `kit.Level` that the game draws.
 `slot {kind.icon} tip="{kind.name}" says="{kind.about}"`: the row of the list `kind` under `given` that begins with the word in the thing's `kind`.
+Icons: `heart star coin shield sword bolt potion key map flag gem bag flame leaf skull eye target lock trophy clock user home play pause check close plus minus info`. Any other is a picture of yours: `icon=snow` is assets/snow.png (`bones sprite guide` draws one).
 A skill tree: `tree skills on=learned` with the values `name x y after` (or `x=col y=line after=needs`): lines from each to what comes after it, and `open` is true where all it needs is learned; ready: `ui add my_game skills`.
 A bag with places: `Vec<Option<Item>>` keeps them empty, and `ui.put_down` moves, swaps and stacks what `moved` tells.
 `bones ui look my_game/play` draws all of it without the game; `bones ui check my_game/play` tries it.

@@ -39,6 +39,12 @@ export function habit(code, why, d, src, file, line) {
     if (m && !/=\s*$/.test(m[1]) && !/\bfn\b[^{]*->/.test(src)) return [src.slice(0, m.index) + m[1] + 'let _ = try ' + m[2] + src.slice(m.index + m[0].length)]
     return REMOVE
   }
+  // `[for x in xs { f(x) }]` is a list of one nothing. The message may stand where the list is used, further down.
+  if (code === 'type_mismatch' && /found `(\(\)|\[\(\); 1\])`/.test(why)) {
+    const turn = /^(.*)\[\s*for (.+? in [^{]+?)\s*\{\s*(.+?)\s*\}\s*\](.*)$/, all = lines(file); let k = line - 1; for (const least = k - 40; k >= 0 && k > least && !turn.test(all[k] ?? ''); k--);
+    const m = turn.exec(all[k] ?? src ?? ''); if (m) return [`${m[1]}[${m[3]} for ${m[2]}]${m[4]}`.trim()]
+    for (k = line - 1; k >= 0 && k > line - 41; k--) if (/\[\s*for .+ in .+\{\s*$/.test(all[k] ?? '')) return ['[f(x) for x in xs]', `in place of \`[for x in xs { … }]\` in line ${k + 1}`]
+  }
   if (code === 'type_mismatch' && /`\?\?` needs an `Option`-shaped/.test(why)) {
     const m = src && new RegExp(`((?:[A-Za-z_]\\w*\\.)*([A-Za-z_]\\w*)\\([^()]*(?:\\([^()]*\\)[^()]*)*\\))(\\s*\\?\\?)`).exec(src)
     if (m && results(file, m[2])) return [src.replace(m[0], `${m[1]}.ok()${m[3]}`)]
