@@ -1,10 +1,11 @@
-// node tools/test/webgl.mjs GAME [FRAMES] [QUERY] [--out=DIR] [--most=N] [--script=FILE] [--dither=X,Y,X,Y] [--played] [--ways[=page,worker]]: the same frame of a web build through WebGPU and through WebGL2, side by side.
+// node tools/test/webgl.mjs GAME [FRAMES] [QUERY] [--out=DIR] [--most=N] [--script=FILE] [--dither=X,Y,X,Y] [--played] [--room=BYTES] [--share=0.001] [--ways[=page,worker]]: the same frame of a web build through WebGPU and through WebGL2, side by side.
 // Says how far the two pictures are apart, in steps of 255, and fails above N (3) in more than one pixel of a thousand, or on any GPU error. Build first: tools/build-web.sh GAME
 // The shadow of smoke is a pattern of 4 by 4 dots, and which dots of it are dark turns with the last bit of a depth. Inside `--dither` (left, top, right, bottom) the means of such squares are compared instead
 // of single dots, by the same limit: a shadow that is missing, elsewhere or of another strength still fails.
 // Two things that are no fault of either way are taken out of both, or they would hide the faults. How sharp a texture is that is seen aslant: NVIDIA's drivers go from one mip to the
 // next over other shares of the way in OpenGL than in Vulkan. The steps of `app.Quality`, which the clock decides.
 // `--played` leaves both as players have them, to see what they see.
+// `--room=32`: WebGL2 as on a card that has room for so many bytes a texel in one pass, as iPhones up to the 7 and the simulator: it says so when it is asked about the targets, and draws nothing into more.
 // With `--ways` both draw with WebGPU, one on the page and one in a worker, and every pixel must be the same; `--ways=page,page` tells whether a game shows the same twice at all. With `gpu=webgl2` as QUERY they draw with WebGL2.
 import { createServer } from 'node:http'; import { readFileSync, mkdirSync } from 'node:fs'; import { join, extname } from 'node:path'
 import { launch, shoot, home, ISOLATED } from '../browser.mjs'
@@ -23,11 +24,18 @@ const fair = !ways && !('played' in flag), alike = () => {
   const even = d => d?.maxAnisotropy > 1 ? { ...d, maxAnisotropy: 1 } : d
   if (globalThis.GPUDevice) { const real = GPUDevice.prototype.createSampler; GPUDevice.prototype.createSampler = function (d) { return real.call(this, even(d)) } }
   const real = WebGL2RenderingContext.prototype.getExtension; WebGL2RenderingContext.prototype.getExtension = function (n) { return /anisotropic/.test(n) ? null : real.call(this, n) } }
+const narrow = room => { const P = WebGL2RenderingContext.prototype, G = WebGL2RenderingContext, size = new Map(), at = new Map(), own = {}; let on = null, texture = null, wrong = false; const wrap = (k, f) => { own[k] = P[k]; P[k] = function (...a) { return f.call(this, own[k], a) } }
+  const bytes = f => ({ [G.RGBA16F]: 8, [G.RGBA16UI]: 8, [G.RG32F]: 8, [G.RG32UI]: 8, [G.RGBA32F]: 16, [G.RGBA32UI]: 16, [G.R8]: 1, [G.RG8]: 2, [G.R16F]: 2 })[f] ?? 4, full = () => on && [...(at.get(on)?.values() ?? [])].reduce((n, t) => n + (size.get(t) ?? 0), 0) > room
+  wrap('bindTexture', function (f, a) { texture = a[1]; return f.apply(this, a) }); for (const k of ['texStorage2D', 'texStorage3D']) wrap(k, function (f, a) { size.set(texture, bytes(a[2])); return f.apply(this, a) })
+  wrap('bindFramebuffer', function (f, a) { if (a[0] !== G.READ_FRAMEBUFFER) on = a[1]; return f.apply(this, a) })
+  for (const [k, i] of [['framebufferTexture2D', 3], ['framebufferTextureLayer', 2]]) wrap(k, function (f, a) { const p = a[1] - G.COLOR_ATTACHMENT0; if (p >= 0 && p < 16) { const m = at.get(on) ?? at.set(on, new Map()).get(on); if (a[i]) m.set(p, a[i]); else m.delete(p) } return f.apply(this, a) })
+  wrap('checkFramebufferStatus', function (f, a) { return full() ? G.FRAMEBUFFER_UNSUPPORTED : f.apply(this, a) }); wrap('getError', function (f, a) { if (wrong) { wrong = false; return G.INVALID_FRAMEBUFFER_OPERATION } return f.apply(this, a) })
+  for (const k of ['drawArrays', 'drawElements', 'drawArraysInstanced', 'drawElementsInstanced', 'clear', 'clearBufferfv']) wrap(k, function (f, a) { if (full()) { wrong = true; return } return f.apply(this, a) }) }
 const srv = createServer((q, r) => { try { const p = decodeURIComponent(new URL(q.url, 'http://x').pathname); if (p.includes('..')) throw 0; const b = p === '/host.js' ? still(readFileSync(join(root, p), 'utf8')) : readFileSync(p === '/keys.txt' ? flag.script : join(root, p === '/' ? 'index.html' : p)); for (const k in ISOLATED) r.setHeader(k, ISOLATED[k]); r.setHeader('content-type', p === '/' ? 'text/html' : mime[extname(p)] || 'application/octet-stream'); r.end(b) } catch (e) { if (/^host\.js has changed/.test(e?.message)) { console.error(e.message); process.exit(1) } r.statusCode = 404; r.end() } }).listen(0, '127.0.0.1')
 await new Promise(r => srv.once('listening', r)); const said = []
 const run = async second => { const old = second && !ways || /\bgpu=webgl2\b/.test(more), b = await launch(old), name = ways ? ways[+second] : old ? 'WebGL2' : 'WebGPU'
   try { const p = await b.newPage({ viewport: { width: 1280, height: 720 } }), logs = []; p.on('console', m => { if (process.env.LOG) console.log(name, m.text().slice(0, 1500)); if (m.type() === 'error' && !m.text().includes('404')) logs.push(m.text().slice(0, 600)) }); p.on('pageerror', e => logs.push(e.message))
-    if (fair) await p.addInitScript(alike)
+    if (fair) await p.addInitScript(alike); if (old && flag.room) await p.addInitScript(narrow, +flag.room)
     await p.goto(`http://127.0.0.1:${srv.address().port}/?BONES_HEADLESS=1${fair && !more.includes('BONES_QUALITY') ? '&BONES_QUALITY=2' : ''}&BONES_SIZE=1280x720&BONES_FRAMES=${frames}${flag.script ? '&BONES_SCRIPT=keys.txt' : ''}${more && '&' + more}${old ? '&gpu=webgl2' : ''}${fair || name === 'page' ? '&BONES_WORKER=0' : ''}`)
     await p.waitForFunction(() => window.bones || document.getElementById('m')?.style.display === 'grid', null, { timeout: 60000 }); const g = await home(p); if (name === 'worker' && g === p) logs.push('the game did not start in a worker')
     for (const t = Date.now(); !(await g.evaluate(n => globalThis.stood >= n, +frames + 3) && !await p.evaluate(() => bones.busy())) && !await p.evaluate(() => document.getElementById('m')?.style.display === 'grid'); await p.waitForTimeout(100)) if (Date.now() - t > 60000) throw Error(`only ${await g.evaluate(() => globalThis.stood)} frames in a minute`)
@@ -40,5 +48,5 @@ for (const r of [a, b]) for (const l of r.logs) { bad = true; console.error(`${r
 if (flag.dither && a.px.length === b.px.length) { const [x0, y0, x1, y1] = flag.dither.split(',').map(v => v >> 2); for (const { px } of [a, b]) for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) for (let k = 0; k < 3; k++) {
   const all = Array.from({ length: 16 }, (_, i) => ((y * 4 + (i >> 2)) * 1280 + x * 4 + (i & 3)) * 4 + k), mean = all.reduce((t, i) => t + px[i], 0) / 16; for (const i of all) px[i] = Math.round(mean) } }
 let sum = 0, top = 0, off = 0; for (let i = 0; i < a.px.length && i < b.px.length; i += 4) { let d = 0; for (let k = 0; k < 3; k++) { const e = Math.abs(a.px[i + k] - b.px[i + k]); sum += e; if (e > d) d = e } if (d > top) top = d; if (d > most) off++ }
-const n = a.px.length / 4; if (off > (ways ? 0 : OWN[`${game} ${more}`] ?? n / 1000)) bad = true
+const n = a.px.length / 4; if (off > (ways ? 0 : OWN[`${game} ${more}`] ?? n * (flag.share ?? .001))) bad = true
 console.log(`${bad ? 'FAIL' : 'ok'}: ${game}${flag.name ?? ''} frame ${frames}: mean ${(sum / n / 3).toFixed(4)}, most ${top}, ${off} of ${n} pixels off by more than ${most}`); process.exit(bad ? 1 : 0)
