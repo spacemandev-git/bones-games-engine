@@ -1,0 +1,107 @@
+# Bones on Android
+
+`tools/bones phone` makes an Android app of any game: an `.apk` to try at once and an `.aab` for Google Play. What both kinds of phones share, above all the lines of `phone.txt`, is in [PHONES.md](PHONES.md).
+
+**How far it is.** Everything below was tried in Google's emulator with Android 16 on a Mac, with memory pages of 4 KB and of 16 KB. No real phone has run it yet: [what that leaves open](#an-emulator-is-not-a-phone).
+
+## In short
+```sh
+tools/bones phone check my_game --system android       # what is missing: on this machine, and for Google Play
+tools/bones phone start my_game --system android       # builds it, puts it on the phone or emulator and starts it there
+tools/bones phone play my_game --system android --play "finger 1 down 300 800, finger 1 to 300 600, wait 1s, finger 1 up"
+tools/bones phone picture my_game --system android     # what the screen shows, keyboard and all
+tools/bones phone log my_game --system android         # what the game and the system said
+tools/bones phone stop my_game --system android
+tools/bones phone store my_game --system android       # the .aab for Google Play; nothing is uploaded
+```
+Everything lands in `build/phone/android/my_game`. A game that runs there also answers `bones state`, `look`, `play` and `log`, as one on the PC does. `--env NAME=value` gives it a setting that it reads with `app.env`;
+only an `.apk` to try listens to that. A game started this way gives its sound to the tool and not to the loudspeaker: to hear it, tap its icon.
+
+A phone with **USB debugging** on is taken as it is. Without one the tool makes an emulator called `bones` and starts it without a window; `adb emu kill` ends it. With several, `--device` names one.
+
+**More words for `--play`** than on the PC: `swipe 300 800 900 800 0.5s` · `finger 1 down 300 800` … `finger 1 to 300 600 0.5s` … `finger 1 up`, up to ten at once · `back` · `away 5s` (another app in front, then back) ·
+`turn left`, `turn right`, `turn upright`. `pad A` and `stick left 0,1 2s` come from an Xbox gamepad that the system believes in.
+
+## What you need
+macOS on an Apple chip was tried. On Linux and Windows nobody has tried it.
+
+1. **A Java development kit**, 17 or newer: `brew install openjdk@17`.
+2. **Google's command line tools** from <https://developer.android.com/studio#command-tools>, unpacked to `ANDROID_HOME/cmdline-tools/latest`. Android Studio brings the same and is not needed.
+3. The packages. `sdkmanager` shows the licence of each for you to accept:
+   ```sh
+   sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0" "ndk;29.0.14206865" "emulator" "system-images;android-36;default;arm64-v8a"
+   ```
+   About 7 GB unpacked, 3 of them the emulator and its image, which a real phone replaces. For memory pages of 16 KB there is `system-images;android-36;google_apis_ps16k;arm64-v8a`, with a licence of its own.
+4. `export ANDROID_HOME=…`, unless it lies in `~/Library/Android/sdk` or `~/Android/Sdk`. Emulators live in `ANDROID_AVD_HOME` if that is set, else in `build/phone/android/avd`.
+5. `sh tools/fetch-native.sh android`, once for a checkout: SDL 3.4.14 and wgpu-native 29.0.1.1, checked by their sums.
+
+**Why there is no Gradle.** An app of ours is one library, one small file of classes, a manifest, an icon and the assets. Four programs of the SDK (`aapt2`, `d8`, `zipalign`, `apksigner`) and the JDK's `javac` and `jarsigner` make that
+in seconds. Gradle would add a second build system, a daemon and downloads from three more places, for nothing in the app. Google's `bundletool` is not needed either: it was used to check our `.aab` and the packages it makes of it.
+
+## What is different on Android
+- **Vulkan 1.1 is needed**, and Android 9. Google Play does not offer the game to other phones. Where it is missing all the same, a message says so and the game ends.
+- **Older graphics cards** that lack indirect draws or eight storage buffers for a shader get the picture of a browser without WebGPU, with a line in the log. `--env BONES_GPU=small` shows what they will see.
+- **The first start** after an install compiles the shaders. The screen is dark until then, once the start picture is gone.
+- **Back**, key or gesture, is Escape: it opens and leaves menus. On the title it does nothing; the way out is the home gesture.
+- **Turning.** `orientation landscape` follows the phone to both sides, `any` to all four. The game gets the whole screen, below the camera too; `kit` keeps its interface clear of it, and `app.App.edges` tells how wide that is.
+- **Another app in front:** as in [PHONES.md](PHONES.md). The system takes the window away and gives another later; Bones moves its picture over. When the system ended the game meanwhile it starts from the beginning, so save at every step that counts.
+- **The keyboard** comes when a field asks and never covers it: the system moves the picture up. Suggestions, corrections and emoji work. One class of ours, `engine/plat/native/SDLInputConnection.java`, stands in for SDL's, which loses the text there.
+- **Emoji** and scripts that no font of the game has come from the system, for games that call `Canvas.speak` or `k.speak()`.
+- **Saves** are in the app's own folder. Google keeps a copy with the player's account, and they go with the app when it is deleted.
+- **Network:** a game built on `net` asks for `INTERNET`, others for nothing. To find a room in the same network a phone must hear a call to all, and some switch that off to save power: then let a PC open the room, or use a relay.
+
+## For Google Play
+`tools/bones phone check` says what a game still lacks, and `phone store` makes the file all the same, so that you can look at it. It says which of the points stands in the way.
+
+What Google asks today, and where it is done:
+
+| | |
+| --- | --- |
+| Target Android 16 (API 36), since [31 August 2026](https://developer.android.com/google/play/requirements/target-sdk) | the manifest |
+| 64 bit | arm64 only. Chromebooks and PCs with an Intel chip are left out |
+| [Memory pages of 16 KB](https://developer.android.com/guide/practices/page-sizes) | every library, SDL and wgpu too; a build that breaks this is refused |
+| An `.aab`, signed with your upload key | [below](#your-key) |
+| A version code that grows | `build` in `phone.txt`, one more for every upload |
+| No permission that is not used | none, or `INTERNET` |
+| An icon of 512x512 for the page | `store-icon-512.png` beside the `.aab` |
+
+**You do by hand**, in the [Play Console](https://play.google.com/console): the developer account, the app and its page (a text, two or more pictures, a banner of 1024x500), the address of a privacy policy, the age rating, the target
+audience, and the upload. New personal accounts must first run a closed test with a dozen people for two weeks; the console tells what holds for yours.
+
+**Data safety.** The engine sends nothing and collects nothing: no telemetry, no advertising, no foreign service. Without `net` answer that no data is collected or shared. With rooms or servers it is yours to say what they
+hold: names, texts that players write, addresses while they play, and whether an account can be deleted.
+
+### Your key
+Google knows a game by the key that signs what you upload. It is yours: Bones makes none for you and writes it nowhere. Make it once, outside every repository:
+```sh
+mkdir -p ~/keys && keytool -genkeypair -keystore ~/keys/upload.jks -alias upload -keyalg RSA -keysize 4096 -validity 10000
+```
+It asks for a password and a name. **Keep the file and the password in two safe places.** Let Google Play keep the app signing key, which it offers with the first upload: then a lost upload key can be replaced. For the store:
+```sh
+read -s BONES_UPLOAD_PASSWORD && export BONES_UPLOAD_PASSWORD
+BONES_UPLOAD_KEY=~/keys/upload.jks tools/bones phone store my_game --system android
+```
+`BONES_UPLOAD_ALIAS` names the key if it is not called `upload`. Without these a key made on the spot signs the file, its name ends in `-debugkey.aab`, and the store refuses it. That key also signs every `.apk` to try.
+
+## An emulator is not a phone
+It draws with the graphics card of the Mac and sends every call through a narrow pipe. So it does **not** show how fast a game is: the starters reach 18 to 60 pictures a second there, at almost no work of their own. Only a real phone can prove:
+the speed, heat and battery; the drivers of Adreno, Mali and Xclipse; fingers instead of their imitation; how sound reacts and what a call or headphones do to it; the rumble of a gamepad; rooms in a wireless network; and the first start.
+Try one phone with a Snapdragon and one with a Mali before you sell anything. In the emulator no loudspeaker was heard either: that sound plays, stops and comes back was read from the system's own table of what is playing.
+
+## What Blood lacks
+For its makers, found with 0.0.25. `--target android-arm64` compiles and links well; `tools/android-cc.sh` does the rest:
+
+1. **`Ffi` has no link for Android.** With
+   ```blood
+   ffi: Ffi {
+       symbols: ["probe_*"]
+       macos: Link { c_sources: ["native/a.c"] }
+       linux: Link { c_sources: ["native/a.c"] }
+   }
+   ```
+   the C file is left out without a word, and the end is `ld.lld: error: undefined symbol: probe_which`. `android: Link { … }` gives `Ffi has no field 'android'`. Only `common` counts, and what stands there is linked everywhere.
+   Wanted: `android`, and an error when a target has no link while others do.
+2. **No library as the result.** Android loads a library and calls a function in it. `main` with its `provide { … PoolTasks }` cannot be called by another package or exported, and a function under `@export` cannot give a game its threads.
+   Wanted: a way to build `main` as a shared library under a name of one's choice.
+
+Until then only the C files of `plat` and `rhi` come into an app. A game with C of its own does not link for Android.

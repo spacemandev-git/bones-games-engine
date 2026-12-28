@@ -1,7 +1,7 @@
 // Starts games and talks to them. A native game listens on a private Unix socket itself; a web game is held by
 // web-host.mjs, which listens on the same kind of socket and passes the lines to the page.
 import { PATIENCE } from './web-start.mjs'
-import { spawn, execFileSync } from 'node:child_process'
+import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { connect as dial } from 'node:net'
 import { randomBytes } from 'node:crypto'
 import { tmpdir } from 'node:os'
@@ -33,7 +33,7 @@ const sockOf = dir => WIN ? `\\\\.\\pipe\\${basename(dir)}` : join(dir, 's')
 // Games of this process that nobody asked to keep: they end with it.
 const mine = new Set(); process.on('exit', () => { for (const r of mine) forget(r) })
 
-/// Starts a built game. Options: exe or web (folder), size, env, headless, paused, script, frames, shot, idle, assets (another folder than the game's), blind (natively without a graphics card), plain (nobody listens: the game has its title and its closing screens, as for a player).
+/// Starts a built game. Options: exe or web (folder), size, env, headless, paused, script, frames, shot, idle, assets (another folder than the game's), blind (natively without a graphics card), child (cmd, args and env of a program that starts the game elsewhere, see ios.mjs), plain (nobody listens: the game has its title and its closing screens, as for a player).
 /// The record it returns is plain data: any process that can read it can connect.
 /// Where a native run leaves its shaders when it is started with `shaders`.
 export const shaderFile = r => join(r.dir, 'shaders')
@@ -46,6 +46,8 @@ export function start(session, game, o) {
   let cmd = o.exe, args = o.args ?? []
   if (o.web) { cmd = process.execPath; args = [join(ROOT, 'tools/agent/web-host.mjs')]; env.BONES_WEB = JSON.stringify({ dir: o.web, set: { ...set, ...(hasAgent(game) && !o.plain ? { BONES_LINK: '1', BONES_LINK_IDLE: '0' } : {}) }, size: o.size || '1280x720', script: o.script }) }
   else { Object.assign(env, set, { BONES_SAVE: save, BONES_LINK_IDLE: String(o.idle ?? 900) }); if (existsSync(assets)) env.BONES_ASSETS = assets; if (o.shaders) env.BONES_SHADERS = shaderFile({ dir }); if (o.script) env.BONES_SCRIPT = o.script; if (o.shot) env.BONES_SHOT = o.shot }
+  // In a simulator the game is no child of ours: its own files, saves and size stay, and settings reach it under the name that simctl hands on.
+  if (o.child) { cmd = o.child.cmd; args = o.child.args; for (const k of ['BONES_ASSETS', 'BONES_SAVE']) delete env[k]; for (const k of Object.keys(env)) if (/^BONES_/.test(k)) env['SIMCTL_CHILD_' + k] = env[k]; Object.assign(env, o.child.env) }
   const fd = openSync(log, 'w', 0o600), p = spawn(cmd, args, { cwd: ROOT, env, stdio: ['ignore', fd, fd], detached: true, outlives: !!o.web || o.part === 'browser' }); closeSync(fd)
   const r = { id, game, pid: p.pid, sock, token, log, dir, save, web: !!o.web, blind: !!o.blind && !o.web, window: o.headless === false && !o.web, part: o.part, linked: !o.part && (!!o.web || hasAgent(game) && !o.plain), started: Date.now(), env: o.env || {} }
   const state = { r, code: undefined, sig: null, exited: null }; mine.add(r)
@@ -151,6 +153,8 @@ export class Link {
   gone() { const e = new Refusal(`${this.r.game} stopped while it was being used`, `read its log:\n${reason(this.r)}`); e.gone = true; return e }
   take(line) { let m; try { m = JSON.parse(line) } catch { return } const w = this.wait.get(m.id); if (!w) return; this.wait.delete(m.id); clearTimeout(w.timer); m.ok ? w.ok(m) : w.no(new Refusal(m.error)) }
   ask(request, { timeout = 120000 } = {}) {
+    const p = this.r.phone, to = p && /^shot (.+)$/.exec(request)?.[1]
+    if (to && to !== p.at) return this.ask('shot ' + p.at, { timeout }).then(m => { const g = spawnSync(p.adb, ['-s', p.serial, 'exec-out', 'run-as', p.id, 'cat', p.at], { maxBuffer: 1 << 28 }); if (!g.stdout?.length) throw new Refusal('the picture did not come from the phone'); writeFileSync(to, g.stdout); return m })
     if (this.closed) return Promise.reject(this.gone())
     if (/[\r\n]/.test(request)) return Promise.reject(new Refusal('a request may not contain line breaks'))
     const id = ++this.n
