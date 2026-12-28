@@ -1,0 +1,133 @@
+namespace phys
+
+/// How a ball did: how far it went for each metre that its spin makes, the widest gap under it and the deepest it sank, in metres, and its greatest speed to or from the ground.
+@derive(Copy) struct Rolled { ratio: f32, high: f32, deep: f32, hop: f32 }
+/// Ground of triangles, `n` cells of `cell` metres along each side about the middle, as high as `f` says at each corner; cut the one way or the other by turns if `turns`.
+fn lawn(n: u32, cell: f32, turns: bool, f: (f32, f32) -> f32) -> geo.Mesh {
+    let g = geo.Mesh { name: "lawn" }
+    let half = 0.5 * n.to_f32() * cell
+    for j in 0..=n { for i in 0..=n {
+        let (x, z) = (i.to_f32() * cell - half, j.to_f32() * cell - half)
+        let _ = g.add(v3(x, f(x, z), z), UP, 0.0, 0.0)
+    } }
+    for j in 0..n { for i in 0..n {
+        let (a, b, c, d) = (j * (n + 1) + i, (j + 1) * (n + 1) + i, j * (n + 1) + i + 1, (j + 1) * (n + 1) + i + 1)
+        if turns && (i + j) % 2 == 1 {
+            g.tri(a, b, d)
+            g.tri(a, d, c)
+        } else {
+            g.tri(a, b, c)
+            g.tri(c, b, d)
+        }
+    } }
+    g
+}
+/// Ground of the kind `k`, as high as `f` says: of triangles, great or small, a height field, coarse or fine, or level cells.
+fn lay(mut w: World, k: u32, f: (f32, f32) -> f32) -> u32 {
+    if k < 3 { return w.mesh(lawn([1u32, 60, 100][k.to_u64()], [60.0f32, 0.7, 0.23][k.to_u64()], k == 1) { x, z => f(x, z) }, []) }
+    if k == 5 { return w.grid(GridDesc { size: [40, 1, 40], cell: 0.5, rows: cells(40, 1, 40, 0) }) }
+    let g = geo.Heights.flat(if k == 3 { 65 } else { 129 }, if k == 3 { 1.0 } else { 0.25 })
+    for j in 0..g.n { for i in 0..g.n { g.h[(j * g.n + i).to_u64()] = f(g.origin_x + i.to_f32() * g.cell, g.origin_z + j.to_f32() * g.cell) } }
+    w.heights(g)
+}
+/// Lets a ball roll for `ticks` over ground that tilts by `slope` along x, from where it stands on it, at `v`, and turning as it should.
+fn roll(kind: u32, slope: f32, r: f32, v: math.Vec3, ticks: u32) -> Rolled needs { std.tasks.Tasks } {
+    let w = World.new()
+    let n = unit(v3(-slope, 1.0, 0.0))
+    let s = lay(mut w, kind) { x, _z => x * slope }
+    let _ = w.add(BodyDesc { shape: s, kind: .Static, friction: 0.8, pos: if kind == 5 { v3(-10.0, -0.5, -10.0) } else { V0 } })
+    let go = v.sub(n.scale(v.dot(n)))
+    let b = w.add(BodyDesc { shape: w.sphere(r), kind: .Dynamic, pos: v3(-4.13, -4.13 * slope, -3.37).add(n.scale(r)), vel: go, spin: n.cross(go).scale(1.0 / r), friction: 0.8, rolling: 0.0, damping: 0.0, spin_damping: 0.0, can_sleep: false })
+    let o = Rolled { ratio: 1.0, high: 0.0, deep: 0.0, hop: 0.0 }
+    let (path, turned) = (0.0f32, 0.0f32)
+    for t in 0..ticks {
+        w.step()
+        let gap = w.position(b).dot(n) - r
+        if t < 20 { continue }
+        o.high = fmax(o.high, gap)
+        o.deep = fmax(o.deep, -gap)
+        o.hop = fmax(o.hop, w.velocity(b).dot(n).abs())
+        path += w.velocity(b).length()
+        turned += w.spin_of(b).length() * r
+    }
+    o.ratio = path / turned
+    o
+}
+test "a ball on ground of triangles rolls as far as its spin says, level or on a slope, over every seam, and neither floats nor hops" {
+    provide { std.tasks.Tasks.Deterministic } {
+        for slope in [0.0f32, 0.2] { for r in [0.1f32, 0.2, 0.35, 0.5, 1.0] { for kind in 0..6u32 {
+            if kind == 5 && slope > 0.0 { continue }
+            let q = roll(kind, slope, r, v3(2.1, 0.0, 1.3), 120)
+            assert (q.ratio - 1.0).abs() < 0.002
+            assert q.high < 0.0001 && q.deep < 0.0001 && q.hop < 0.001
+        } } }
+    }
+}
+/// How far `p` is from ground that was laid with `lay`.
+fn World.above(w: World, shape: u32, p: math.Vec3) -> f32 {
+    let s = w.pool.shapes[shape.to_u64()]
+    let near = BIG
+    if s.kind == .Mesh {
+        let m = w.pool.meshes[s.at.to_u64()]
+        for i in 0..m.idx.len() / 3 { near = fmin(near, on_triangle(p, m.tri(i.to_u32()).t).0.distance(p)) }
+    } else {
+        let g = w.pool.fields[s.at.to_u64()]
+        let (i0, j0, i1, j1) = field_cells(g, grow(Box3 { lo: p, hi: p }, 1.5))
+        for j in j0..j1 { for i in i0..i1 { for k in 0..2u32 { near = fmin(near, on_triangle(p, field_tri(g, i, j, k).0.t).0.distance(p)) } } }
+    }
+    near
+}
+/// Lets a ball roll over ground that is not flat. Gives how deep it sank at most, and what share of its energy it had at the end and at most.
+fn ride(kind: u32, r: f32, v: math.Vec3, ticks: u32, f: (f32, f32) -> f32) -> (f32, f32, f32) needs { std.tasks.Tasks } {
+    let w = World.new()
+    let s = lay(mut w, kind) { x, z => f(x, z) }
+    let _ = w.add(BodyDesc { shape: s, kind: .Static, friction: 0.8 })
+    let b = w.add(BodyDesc { shape: w.sphere(r), kind: .Dynamic, pos: v3(-6.13, f(-6.13, -3.37) + 1.2 * r, -3.37), friction: 0.8, rolling: 0.0, damping: 0.0, spin_damping: 0.0, can_sleep: false })
+    for _t in 0..60u32 { w.step() }
+    w.set_velocity(b, v)
+    w.set_spin(b, UP.cross(v).scale(1.0 / r))
+    let start = 0.7 * v.dot(v) + 9.81 * w.position(b).y
+    let (deep, left, most) = (0.0f32, 1.0f32, 0.0f32)
+    for _t in 0..ticks {
+        w.step()
+        let p = w.position(b)
+        deep = fmax(deep, r - w.above(s, p))
+        left = 1.0 + (0.5 * w.velocity(b).length_sq() + 0.2 * r * r * w.spin_of(b).length_sq() + 9.81 * p.y - start) / (0.7 * v.dot(v))
+        most = fmax(most, left)
+    }
+    (deep, left, most)
+}
+test "a ball rolls over hills, a ridge and a valley of triangles without being held at an edge or sinking into the next face" {
+    provide { std.tasks.Tasks.Deterministic } {
+        for land in 0..4u32 { for r in [0.1f32, 0.3, 0.7] { for kind in 1..5u32 {
+            let (deep, left, most) = ride(kind, r, v3(3.1, 0.0, 1.3), 120) { x, z => match land { 0 => 0.25 * (x * 0.8).sin() + 0.2 * (z * 0.7).cos(), 1 => -0.2 * (x + 3.05).abs(), 2 => 0.2 * (x + 3.05).abs(), _ => -0.02 * (x + 3.05).abs() } }
+            // A valley takes what the ball had towards its other side: the less the more edges there are.
+            assert left > [0.89f32, 0.96, 0.81, 0.99][land.to_u64()] && most < 1.001
+            assert deep < 0.0005
+        } } }
+    }
+}
+test "small fast balls do not get through ground of triangles" {
+    for kind in 1..5u32 {
+        let w = World.new()
+        let s = lay(mut w, kind) { x, z => 0.5 * (x * 0.9).sin() + 0.4 * (z * 0.8).cos() }
+        let _ = w.add(BodyDesc { shape: s, kind: .Static, friction: 0.6 })
+        let small = w.sphere(0.06)
+        let balls: Vec<u32> = []
+        for i in 0..100u32 {
+            let (a, b) = ((i % 10).to_f32() - 4.5, (i / 10).to_f32() - 4.5)
+            balls.push(w.add(BodyDesc { shape: small, kind: .Dynamic, pos: v3(a, 2.0, b), vel: v3(12.0 * (i.to_f32() * 2.4).cos(), -10.0, 12.0 * (i.to_f32() * 2.4).sin()) }))
+        }
+        let seen: u32 = 0
+        provide { std.tasks.PoolTasks } { for _t in 0..60u32 {
+            w.step()
+            for i in balls {
+                let p = w.position(i)
+                if p.x.abs() >= 11.0 || p.z.abs() >= 11.0 { continue }
+                seen += 1
+                assert p.y > 0.5 * (p.x * 0.9).sin() + 0.4 * (p.z * 0.8).cos() - 0.15
+            }
+        } }
+        assert seen > 3000
+    }
+}
