@@ -27,19 +27,8 @@ pub struct Screens {
     raised: u32 = std.u32.MAX
     /// The screen that is being shown.
     now: str = ""
-    lifted: Option<Carried> = Option.None
-}
-/// A thing on its way from one place to another: whose `moves`, its row, and what it looks like.
-struct Carried {
-    /// The screen it is from.
-    form: str
-    name: str
-    row: u64
-    cell: Cell
-    /// Dragged by the mouse or a finger, not taken up by a key.
-    hand: bool
-    /// The place under it.
-    over: Option<Rect> = Option.None
+    /// What `moves` and `drops` of the slots shown now say.
+    drops: Vec<(str, str)> = []
 }
 /// Takes the text of a screen, again after every change.
 pub fn Screens.put(mut s: Screens, name: str, text: str) {
@@ -73,7 +62,6 @@ pub fn Screens.any_open(s: Screens) -> bool { s.opened.len() > 0 }
 pub fn Screens.open(mut s: Screens, name: str) { if !s.is_open(name) { s.opened.push(name.clone()) } }
 pub fn Screens.shut(mut s: Screens, name: str) {
     s.opened.retain { o => o != name }
-    s.lifted = .None
 }
 pub fn Screens.toggle(mut s: Screens, name: str) { if s.is_open(name) { s.shut(name) } else { s.open(name) } }
 /// The row of the button or thing with `does=name` that was pressed, 0 for one in no list. Each press is told once.
@@ -136,10 +124,9 @@ fn Screens.draw(mut s: Screens, mut u: Ui, name: str) {
     if !f.window || s.is_open(name) {
         s.now = name.clone()
         s.rows.clear()
-        // What was let go of beside every place stays where it was.
-        if s.lifted is .Some(l) { if l.hand && !u.held && !u.released { s.lifted = .None } }
+        s.drops.clear()
         s.run(mut u, f, 0, if f.parts.is_empty() { f.items.len().to_u32() } else { f.own_end() })
-        s.carry(mut u)
+        for d in s.drops { if u.dropped(d.0) is .Some(n) { s.dids.push(Did { name: d.1.clone(), row: n }) } }
     }
     s.forms[i] = f
     s.forms[i].name = name.clone()
@@ -430,7 +417,7 @@ fn Screens.part(mut s: Screens, mut u: Ui, f: Form, at: u32) {
         .Space => u.space(p.n.max(4.0).to_f32())
         .Spring => u.spring()
         .Draw => u.reserve(p.name, measure_of(s.word(u, i, "w"), .Px(100.0)), measure_of(s.word(u, i, "h"), .Px(100.0)))
-        .Tip => if s.lifted.is_none() { s.tip(mut u, f, at) }
+        .Tip => s.tip(mut u, f, at)
         .Field => if held.ui_fields() { s.typed(mut u, i, p) }
         .Table => s.table(mut u, f, at, p.name)
         .Col => {}
@@ -579,7 +566,7 @@ struct Twig { row: u32, x: f32, y: f32, name: str, after: str, on: bool, shown: 
             let usual: f32 = match i.word { .Small => if u.bare() { 15.0 } else { 14.0 }, .Heading => if u.bare() { 24.0 } else if u.small_box() { 18.0 } else { 23.0 }, .Number => if u.bare() { 30.0 } else { 20.0 }, _ => if u.bare() { 20.0 } else { 16.0 } }
             let size = s.size(u, i, "size", usual)
             if u.bare() { u.scene_text(p.text, size) } else if i.word is .Small && size == usual && p.tone.is_empty() { u.quiet(p.text) } else if i.word is .Heading && size == usual && !u.small_box() { u.heading(p.text) } else if i.word is .Text && size < 19.0 { u.styled(p.text, u.style(size, u.theme.body, u.theme.text), true) } else { u.counter(p.text, size) }
-            if !p.tone.is_empty() { u.nodes[u.nodes.len() - 1].style.color = u.dye(p.tone) }
+            if !p.tone.is_empty() { u.nodes[u.nodes.len() - 1].style.color = if u.bare() { u.dye(p.tone) } else { u.readable(u.dye(p.tone)) } }
         }
         .Title => u.title(p.text)
         .Icon => {
@@ -626,42 +613,6 @@ struct Twig { row: u32, x: f32, y: f32, name: str, after: str, on: bool, shown: 
     if name.is_empty() { return false }
     if s.kept_at(name) is .Some(k) { s.kept[k].value == Value.Row(row.to_f64()) } else { false }
 }
-/// Follows a hand that drags: true for the place where it lets go, or from where it pulls.
-@inline(never) fn Screens.carried(mut s: Screens, mut u: Ui, moves: str, row: u64, c: Cell, empty: bool) -> bool {
-    let k = u.nodes.len() - 1
-    let (id, r) = (u.nodes[k].id, u.states[u.nodes[k].state].r)
-    let here = u.hot == id
-    if s.lifted is .None {
-        if empty || u.active != id || !u.held || (u.mx - u.press_x).abs() + (u.my - u.press_y).abs() < 7.0 { return false }
-        s.lifted = .Some(Carried { form: s.now.clone(), name: moves.clone(), row, cell: c, hand: true })
-    }
-    let .Some(l) = s.lifted.take() else { return false }
-    if l.name == moves && (if u.nav { u.focus == id } else { here }) {
-        l.over = .Some(r)
-        u.nodes[k].on = true
-    }
-    u.carrying = l.hand
-    if l.name == moves && l.hand && here && u.released {
-        if l.row != row { s.dids.push(Did { name: moves.clone(), row: l.row, to: row }) }
-        return true
-    }
-    let pulls = l.hand && u.active == id
-    s.lifted = .Some(l)
-    pulls
-}
-/// What is on its way: under the hand, or above the place where a key would put it down.
-@inline(never) fn Screens.carry(s: Screens, mut u: Ui) {
-    let .Some(l) = s.lifted else { return }
-    if l.form != s.now { return }
-    let q = l.cell.size
-    let (x, y) = if l.hand { (if u.rtl { u.w - u.mx } else { u.mx }, u.my - (if u.touch { q * 0.7 } else { 0.0 })) } else if l.over is .Some(r) { (r.cx(), r.cy() - q * 0.22) } else { return }
-    let was = u.layer
-    u.layer = 91
-    let c = l.cell
-    let _ = u.add(Node { id: 0, kind: .Slot, name: "carried", icon: if c.image.is_some() { .Gem } else { c.icon }, color: if c.color.a > 0.0 { c.color } else { u.ink() }, on: true, nw: q, nh: q, area: Area { anchor: .TopLeft, w: .Px(q), h: .Px(q), dx: x - q * 0.5 - u.safe.left, dy: y - q * 0.5 - u.safe.top } }, 0)
-    if c.image is .Some(m) { u.wears(m) }
-    u.layer = was
-}
 /// What is pressed or chosen.
 @inline(never) fn Screens.press(mut s: Screens, mut u: Ui, f: Form, at: u32, p: Said) {
     let i = f.items[at.to_u64()]
@@ -676,20 +627,27 @@ struct Twig { row: u32, x: f32, y: f32, name: str, after: str, on: bool, shown: 
             let row = if s.rows.len() > 0 { s.rows[s.rows.len() - 1].n } else { 0 }
             let picks = s.word(u, i, "picks")
             let moves = s.word(u, i, "moves")
-            let up = if s.lifted is .Some(l) { l.name == moves && l.row == row } else { false }
             let word = if p.icon.is_empty() && !p.name.is_empty() { p.name } else { p.icon }
-            let size = s.size(u, i, "size", 64.0)
-            let c = Cell { icon: s.sign(word), image: if icon_named(word) is .None { s.pictured(word) } else { .None }, color: if p.tone.is_empty() || lower(p.tone) is "common" | "normal" { CLEAR } else { u.dye(p.tone) }, count: s.size(u, i, "count", 0.0).max(0.0).to_u32(), size }
-            // The place of what is on its way is empty meanwhile, and the one below it is lit.
-            let hit = u.cell("slot", if up { Cell { size } } else { Cell { chosen: s.picked(picks, row) || s.met(u, i, "on"), ..c } })
-            if !moves.is_empty() && s.carried(mut u, moves, row, c, empty) { hit = false }
-            if hit {
-                // A key takes up what is chosen already, or what cannot be chosen, and puts it down at the next place.
-                let again = picks.is_empty() || s.picked(picks, row)
-                if !picks.is_empty() && !empty { s.keep(picks, Value.Row(row.to_f64())) }
-                if !moves.is_empty() {
-                    if s.lifted.take() is .Some(l) { if l.row != row || l.name != moves { s.dids.push(Did { name: moves.clone(), row: l.row, to: row }) } } else if !empty && again { s.lifted = .Some(Carried { form: s.now.clone(), name: moves.clone(), row, cell: c, hand: false }) }
+            let tone = lower(p.tone)
+            let dye = if tone.is_empty() || tone == "common" || tone == "normal" { CLEAR } else { u.dye(p.tone) }
+            let before = picks.is_empty() || s.picked(picks, row)
+            let hit = u.cell("slot", if empty { Cell { size: s.size(u, i, "size", 64.0) } } else { Cell {
+                icon: s.sign(word), image: if icon_named(word) is .None { s.pictured(word) } else { .None }, color: dye, rim: if tone is "uncommon" | "rare" | "epic" | "legendary" || tone.starts_with("#") { dye } else { CLEAR }
+                count: s.size(u, i, "count", 0.0).max(0.0).to_u32(), badge: badge_named(s.word(u, i, "badge")), chosen: s.picked(picks, row) || s.met(u, i, "on"), locked: s.met(u, i, "locked"), faint: s.met(u, i, "faint"), lacks: s.met(u, i, "lacks")
+                wait: s.size(u, i, "wait", 0.0), of: s.size(u, i, "of", 1.0), lasts: s.size(u, i, "lasts", 0.0), key: s.word(u, i, "key"), size: s.size(u, i, "size", 64.0)
+            } })
+            if !moves.is_empty() {
+                // With keys the first press chooses, and the next takes up what is chosen.
+                if !empty && (before || !u.accept) { u.carries(moves, row) }
+                if u.lands(moves, true) is .Some(from) {
+                    s.dids.push(Did { name: moves.clone(), row: from, to: row })
+                    hit = false
                 }
+                let drops = s.word(u, i, "drops")
+                if !drops.is_empty() && !(s.drops.any { d => d.0 == moves }) { s.drops.push((moves.clone(), drops)) }
+            }
+            if hit {
+                if !picks.is_empty() && !empty { s.keep(picks, Value.Row(row.to_f64())) }
                 if !empty { s.act(p.does) }
             }
         }
@@ -827,3 +785,4 @@ fn Form.widest(f: Form, at: u32) -> f32 {
     }
     0.0
 }
+fn badge_named(t: str) -> Badge { match lower(t) { "new" => .New, "better" => .Better, "worse" => .Worse, "worn" => .Worn, _ => .None } }

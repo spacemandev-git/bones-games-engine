@@ -15,15 +15,17 @@ export const LOOK = 0.0025
 const MAX = 60 * 60 * 30
 export const HELP = `Steps run one after another, separated by commas or new lines. Time is 2s, 500ms or 30f (frames; 60 per second).
 wait 1s | hold W 2s | hold W+Shift 2s | press Space | down W ... up W (overlap other steps) | look left 90 [0.5s] | look up 20
-click [left|right|middle] [x y] | move x y | wheel -1 | tap x y | drag x y to x y [0.5s] (swipe: with a finger) | type "text" | 3x(press Space, wait 0.5s) | # comment
+click [left|right|middle] [x y] | move x y | wheel -1 | tap x y [0.5s] | type "text" | 3x(press Space, wait 0.5s) | # comment
+drag x y to x y [0.5s] | drag finger x y to x y [0.5s] (rests first, so that the thing is taken up) | mouse down [left|right|middle] [x y] ... move x y ... mouse up
 gamepad: pad A [0.5s] | pad down A ... pad up A | stick left 0,1 2s (right, ahead: -1 to 1) | trigger right 1 1s | pad2 to pad4, stick2 to stick4, trigger2 to trigger4 are the other pads
 buttons: A B X Y L1 R1 L3 R3 Back Start Guide Up Down Left Right`
 /// The numbers of a gamepad in such a file, for the help of `play`.
 export const PAD_NUMBERS = `In such lines kind 15 is a button (x 1 down, 0 up), 16 an axis. Buttons: ${PADS.map((_, i) => `${padName(i)} ${i}`).join(', ')}. Axes: left stick 0 (right 1) and 1 (ahead -1), right stick 2 and 3, triggers 4 and 5 (0 to 1). Add 256 for the second pad, 512 for the third, 768 for the fourth`
 
 const secs = (t, d) => { if (t === undefined) return d; const m = /^(\d+(?:\.\d+)?)(s|ms|f)?$/.exec(t); if (!m) throw new Refusal(`"${t}" is not a time`, 'write 2s, 500ms or 30f'); return Math.max(1, Math.round(m[2] === 'f' ? +m[1] : m[2] === 'ms' ? m[1] * 0.06 : m[1] * 60)) }
-const keys = t => (t || '').split('+').map(k => { const c = KEYS[k.toLowerCase()]; if (!c) throw new Refusal(`"${k}" is not a key`, 'use letters, digits, Space, Shift, Ctrl, Alt, Enter, Escape, Tab, Up, Down, Left, Right, F1 to F12; join with +'); return c })
+const keys = t => (t || '').split('+').map(k => { const c = KEYS[k.toLowerCase()]; if (!c) throw new Refusal(`"${k}" is not a key`, k.toLowerCase() === 'mouse' ? 'write: mouse down 400 300, move 600 300, mouse up; or drag 400 300 to 600 300' : 'use letters, digits, Space, Shift, Ctrl, Alt, Enter, Escape, Tab, Up, Down, Left, Right, F1 to F12; join with +'); return c })
 const button = t => { const b = PADS.indexOf((t || '').toLowerCase()); if (b < 0) throw new Refusal(`"${t ?? ''}" is not a gamepad button`, `use ${PADS.map((_, i) => padName(i)).join(', ')}`); return b }
+const BUTTONS = { left: 1, middle: 2, right: 3 }
 const num = (t, what) => { const x = Number(t); if (t === undefined || t === '' || !Number.isFinite(x)) throw new Refusal(`${what} needs a number, not "${t ?? ''}"`); return x }
 /// Splits at commas and line ends outside quotes, brackets and pairs of numbers such as 0,1.
 export function split(text) {
@@ -35,7 +37,7 @@ export function split(text) {
 /// { events: [{ t, kind, code, x, y }], frames }. `look` is the game's radians per pixel of mouse movement.
 export function compile(text, { look = LOOK } = {}) {
   if (typeof text !== 'string' || text.length > 20000) throw new Refusal('a script is a text of at most 20000 characters', HELP)
-  const events = []; let t = 0
+  const events = []; let t = 0, mx = 0, my = 0
   const ev = (kind, code = 0, x = 0, y = 0) => { events.push({ t, kind, code, x, y, ui: true }); if (events.length > 100000) throw new Refusal('the script has more than 100000 events') }
   const go = n => { t += n; if (t > MAX) throw new Refusal('the script is longer than 30 minutes') }
   const run = (s, deep) => {
@@ -50,14 +52,20 @@ export function compile(text, { look = LOOK } = {}) {
     else if (v === 'look') {
       const side = { left: [-1, 0], right: [1, 0], up: [0, -1], down: [0, 1] }[w[1]?.toLowerCase()]; if (!side) throw new Refusal(`"${s}" is not a look`, 'write: look left 90, look right 45 1s, look up 10')
       const n = secs(w[3], 15), px = num(w[2], 'look') * Math.PI / 180 / look / n; for (let i = 0; i < n; i++) { ev(EV.delta, 0, side[0] * px, side[1] * px); go(1) }
-    } else if (v === 'click') { const at = w.slice(1), b = { left: 1, middle: 2, right: 3 }[at[0]?.toLowerCase()]; if (b) at.shift(); const x = at.length ? num(at[0], 'click') : 0, y = at.length ? num(at[1], 'click') : 0; if (at.length) ev(EV.move, 0, x, y); ev(EV.press, b || 1, x, y); go(4); ev(EV.release, b || 1, x, y); go(2) }
-    else if (v === 'move') { ev(EV.move, 0, num(w[1], 'move'), num(w[2], 'move')); go(1) }
+    } else if (v === 'click') { const at = w.slice(1), b = BUTTONS[at[0]?.toLowerCase()]; if (b) at.shift(); const x = at.length ? num(at[0], 'click') : 0, y = at.length ? num(at[1], 'click') : 0; if (at.length) ev(EV.move, 0, x, y); ev(EV.press, b || 1, x, y); go(4); ev(EV.release, b || 1, x, y); go(2) }
+    else if (v === 'move') { [mx, my] = [num(w[1], 'move'), num(w[2], 'move')]; ev(EV.move, 0, mx, my); go(1) }
     else if (v === 'wheel') { ev(EV.wheel, 0, 0, num(w[1], 'wheel')); go(1) }
-    else if (v === 'tap') { const x = num(w[1], 'tap'), y = num(w[2], 'tap'); ev(EV.touch, 1, x, y); go(4); ev(EV.lift, 1, x, y); go(2) }
-    else if (v === 'drag' || v === 'swipe') { // Held for a moment at both ends, as a hand does it.
-      const p = w.slice(1).filter(x => x.toLowerCase() !== 'to'), [x, y, x2, y2] = [0, 1, 2, 3].map(i => num(p[i], v)), n = secs(p[4], 30), [a, b, c] = v === 'drag' ? [EV.press, EV.move, EV.release] : [EV.touch, EV.drag, EV.lift], held = () => { events.at(-1).drag = true }
-      if (v === 'drag') { ev(b, 0, x, y); go(2) } ev(a, 1, x, y); go(4)
-      for (let i = 1; i <= n; i++) { ev(b, v === 'drag' ? 0 : 1, x + (x2 - x) * i / n, y + (y2 - y) * i / n); held(); go(1) } go(4); ev(c, 1, x2, y2); go(2)
+    else if (v === 'tap') { const x = num(w[1], 'tap'), y = num(w[2], 'tap'); ev(EV.touch, 1, x, y); go(secs(w[3], 4)); ev(EV.lift, 1, x, y); go(2) }
+    else if (v === 'mouse') {
+      const at = w.slice(2), b = BUTTONS[at[0]?.toLowerCase()], a = w[1]?.toLowerCase(); if (b) at.shift(); if (a !== 'down' && a !== 'up') throw new Refusal(`"${s}" is not a step`, 'write: mouse down 400 300, move 600 300, mouse up')
+      if (at.length) [mx, my] = [num(at[0], 'mouse'), num(at[1], 'mouse')]; if (at.length) { ev(EV.move, 0, mx, my); go(1) } ev(a === 'down' ? EV.press : EV.release, b || 1, mx, my); go(2)
+    } else if (v === 'drag') {
+      // As a hand does it: down, a rest where a finger takes the thing up, over in steps, a rest above the place, up.
+      const finger = w[1]?.toLowerCase() === 'finger', q = w.slice(finger ? 2 : 1); if (q[2]?.toLowerCase() !== 'to') throw new Refusal(`"${s}" is not a drag`, 'write: drag 400 300 to 600 300, or drag finger 400 300 to 600 300 1s')
+      const [x0, y0, x1, y1] = [q[0], q[1], q[3], q[4]].map(n => num(n, 'drag')), n = secs(q[5], 30), at = (kind, x, y) => ev(kind, finger ? 1 : kind === EV.move ? 0 : 1, x, y)
+      if (finger) at(EV.touch, x0, y0); else { at(EV.move, x0, y0); go(2); at(EV.press, x0, y0) } go(finger ? 30 : 4)
+      for (let i = 1; i <= n; i++) { at(finger ? EV.drag : EV.move, x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n); go(1) }
+      go(6); at(finger ? EV.lift : EV.release, x1, y1); [mx, my] = [x1, y1]; go(2)
     }
     else if (/^(pad|stick|trigger)[2-4]?$/.test(v)) {
       const base = (+(/\d$/.exec(v)?.[0] ?? 1) - 1) * 256, kind = v.replace(/\d$/, ''), a = w[1]?.toLowerCase()
@@ -83,10 +91,19 @@ export function fromFile(text) {
 }
 export const isFile = text => /^\s*(#[^\n]*\n\s*)*\d+[ \t]+\d+[ \t]+\d+/.test(text)
 /// Keys that menus take, besides clicks, fingers and typing: Enter, Escape, Tab, Space and the arrows; on a gamepad every button.
-const MENU = new Set([40, 41, 43, 44, 79, 80, 81, 82]), forMenu = e => e.drag || e.kind >= EV.press && e.kind <= EV.text || e.kind === EV.pad || e.kind === EV.down && MENU.has(e.code)
+const MENU = new Set([40, 41, 43, 44, 79, 80, 81, 82]), forMenu = e => e.kind >= EV.press && e.kind <= EV.text || e.kind === EV.pad || e.kind === EV.down && MENU.has(e.code)
 /// A game lays out its buttons only in frames that are drawn, and tools skip most. The stretches to draw, [from, to), so that input meets them. Only what a person wrote is meant for them (`ui`): the automatic player presses where nothing is drawn, and what it did must repeat to the letter.
 export function shown(events) {
-  const out = []; for (const e of events) if (e.ui && forMenu(e)) { const a = Math.max(0, e.t - 12), b = e.t + 7, l = out.at(-1); if (l && a <= l[1]) l[1] = Math.max(l[1], b); else out.push([a, b]) } return out
+  const out = [], add = (a, b) => { const l = out.at(-1); if (l && a <= l[1]) { l[1] = Math.max(l[1], b); l[0] = Math.min(l[0], a) } else out.push([a, b]) }
+  let down = null // since when a button or a finger is down: what it drags is seen all the way
+  for (const e of events) {
+    if (!e.ui) continue
+    if (e.kind === EV.press || e.kind === EV.touch) down ??= e.t
+    // A pointer that comes to rest brings a tooltip, half a second later.
+    if (forMenu(e) || down !== null) add(Math.max(0, (down ?? e.t) - 12), e.t + 7); else if (e.kind === EV.move && !events.some(o => o.kind === EV.press && o.t >= e.t && o.t <= e.t + 2)) add(Math.max(0, e.t - 2), e.t + 45)
+    if (e.kind === EV.release || e.kind === EV.lift) down = null
+  }
+  return out
 }
 /// The events of a script as `step` requests: [ticks, "kind:code:x:y …"]. A game takes at most 36000 ticks in one.
 export function chunks(events, frames, from = 0, cuts = []) {

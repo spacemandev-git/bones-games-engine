@@ -306,7 +306,7 @@ screen bag key=i pad=y                                  // a window opens with k
   window "Inventory"
     row
       grid items columns=8 cells=40                     // one for each of the list `items`
-        slot icon={icon} count={count} tone={rarity} picks=chosen moves=move
+        slot icon={icon} count={count} tone={rarity} picks=chosen moves=move drops=drop
       card w=220
         column items at=chosen empty="Choose a thing"
           heading "{name}"
@@ -319,12 +319,13 @@ sample                                                  // for `ui look` only
 @derive(ui.Shown) pub struct Bag { coins: u32 = 0, items: Vec<BagItem> = [] }   // BagItem too; enums are words
 g.screens.show(mut g.k, "bag", g.bag)            // every frame, after the world is drawn
 if g.screens.did("use") is .Some(i) { .. }       // the row, told once
-if g.screens.moved("move") is .Some(m) { .. }    // dragged from m.0 to m.1; with keys and pad: Enter or A takes up the chosen one, and puts it down
+if g.screens.moved("move") is .Some(m) { .. }    // dragged from m.0 to m.1; with keys and pad Enter or A takes up the chosen one and puts it down
 g.screens.open(mut g.k, "shop")                  // from your rules; also shut, is_open, num, text
 ```
 **Where**: `top-left top top-right left center right bottom-left bottom bottom-right`, or a `window`: it stops the round and frees the mouse.
-**Holders** (what is indented below): `row column grid list panel card tip`. With a list's name one for each row: `where="price<=coins"`, `empty="..."`, `most=5`, `at=chosen`. A box takes `w= h= gap= pad= align=`; `w=fill`, `w=40%`. On a phone rows of boxes fold.
-**Parts**: `text small heading title number "words"` · `icon coin` · `picture map` · `bar health of=max icon=heart tone=danger` · `gauge` · `button "Buy" icon=coin does=buy off=price>coins` · `slot` · `option "Row" picks=chosen` · `toggle slider choice field tabs` with `sets=name` · `table players on=me` with `col "Score" "{score}" right` · `map` · `prompt` · `spring rule space` · `draw name`: a room you fill in Blood, `if g.screens.room(mut g.k, "name") { .. g.k.ui.close() }`.
+**Holders** (what is indented below): `row column grid list tree panel card tip`. With a list's name one for each row: `where="price<=coins"`, `empty="..."`, `most=5`, `at=chosen`. A box takes `w= h= gap= pad= align=`; `w=fill`, `w=40%`. On a phone rows of boxes fold.
+A skill tree: `tree skills x=col y=line after=needs on=learned`, with lines from each `name` to what comes after it; ready: `ui add my_game skills`.
+**Parts**: `text small heading title number "words"` · `icon coin` · `picture map` · `bar health of=max icon=heart tone=danger` · `gauge` · `button "Buy" icon=coin does=buy off=price>coins` · `slot icon={icon} count=n badge=new|better|worse|worn locked=!open faint=used lacks=price>coins wait=left of=10 lasts=share key=1 moves=name drops=name` · `option "Row" picks=chosen` · `toggle slider choice field tabs` with `sets=name` · `table players on=me` with `col "Score" "{score}" right` · `map` · `prompt` · `spring rule space` · `draw name`: a room you fill in Blood, `if g.screens.room(mut g.k, "name") { .. g.k.ui.close() }`.
 **Values**: `{coins}`, `{time:clock}`, `{time:lap}`, `{speed:1}`, `{share:%}`, `{boss.name}`, `{nr}` the row. `if=quest` shows a line only then: `if="coins>=5 and !sold"`. `tip="words"` on any part.
 **Colours** `tone=`: `accent good warn danger quiet`, `common uncommon rare epic legendary`, `#ffcc00`.
 **Pictures**: every `icon=` takes an icon of the engine or a file: `icon=bread` is assets/bread.png. Small ones keep their pixels sharp.
