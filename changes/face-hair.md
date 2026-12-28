@@ -3,6 +3,8 @@
 - `look facet`: `seed N` and `person:N` deal other people than before, face and hair together, ruled by the age and the sex of the recipe. `drawn as=0.8` gives the people of 0.8.
 
 ### Added
+- `hair bald`: a bare scalp in every look; a `seed` deals no hair to it. In `look facet` also `hair balding`, a wreath round a bare top, and `hair choppy`, short tufts that lie forward.
+- `check` names a key that a `hair` line without a cut does not know, and the cut it means: `hair kind=bald` was passed over in silence.
 - `hair … grey=0.4 thin=0.6`: white from the temples on, and hair that recedes until a wreath is left, in `look facet`. Beards and brows grey along.
 
 ### Fixed

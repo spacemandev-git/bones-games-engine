@@ -214,7 +214,7 @@ pose relaxed
   Only in `facet`: `temple back slope` (the skull), `middle fore` (the profile), `apart hood high` (eyes and brows), `tip` (the nose), `round` (full cheeks), `smile`, `anger`. Only in `real`: `grin curl bare` for its own smile. `check` names every number the look does not draw.
 - Unshaven in `real` is `face stubble=0.7`; `beard stubble` sets single tufts, for a figure seen from some way off.
 - Lips take their colour from the skin; `colours lips=` is for paint on them. Leave `eye cheeks nose` out for children: `age=9` sets them, with the larger skull.
-- Hair: `hair NAME` with any of the cuts, and numbers on the same line. `length`, `volume`, `part`, `fringe` first; then `layers` (steps in the length), `rough` (uncombed), `wisps` (loose hairs),
+- Hair: `hair NAME` with any of the cuts, and numbers on the same line. `hair bald` is a bare scalp, `hair balding` (`facet`) leaves a wreath from temple to temple. `length`, `volume`, `part`, `fringe` first; then `layers` (steps in the length), `rough` (uncombed), `wisps` (loose hairs),
   `short` (the sides), `over` (over the ears), `open` (how far the fringe parts). `ponytail`, `bun` and `braid` are drawn back: `tied` is the height of the knot (0.04 at the nape, 0.2 at the crown), `tie`
   the colour of the band. `ring` makes ringlets of that radius (0.004 to 0.008; larger ones show the scalp), `puff` a round head of tight coils of that depth.
 - Skin between `#5a3a28` and `#e3b596`; hair is darker than you think: blond is `#a5834f`.

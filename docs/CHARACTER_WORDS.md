@@ -1260,6 +1260,8 @@ A name marked with a look is built only in that look, or differs there.
 | `chin` | any | One edge at the chin |
 | `side` | any | Short sides, parted at the side |
 | `crop` | any | Short, with a rough top |
+| `choppy` | any | Short, big tufts that lie forward |
+| `bald` | any | A bare scalp |
 | `buzz` | any | A few millimetres all over |
 | `shaved` | any | Only a shadow on the skin |
 | `back` | any | Combed back from the forehead |
@@ -1277,7 +1279,8 @@ A name marked with a look is built only in that look, or differs there.
 | `ponytail` | any | Tied high at the back; it swings |
 | `bun` | any | Wound up behind |
 | `braid` | any | One braid behind; it swings |
-| `crop` | facet | Short, with a rough top |
+| `crop` | facet | Short sides, big spikes on top |
+| `balding` | facet | Bare on top, a wreath of hair from temple to temple |
 | `shaved` | facet | A shadow of hair |
 | `buzz` | facet | A few millimetres all over |
 | `swept` | facet | Combed to the back in broad ridges |
