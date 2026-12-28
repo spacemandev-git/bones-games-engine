@@ -1,0 +1,120 @@
+/// What makes the levels of a text dull, though all of them can be won: said in plain words, with how many levels it is so in, the line of the text and what to write there instead.
+namespace gen
+
+/// What one level shows a player. `n` is its seed.
+struct Look {
+    n: u64, meets: bool = false, gap: i32 = 0, from: (i32, i32), to: (i32, i32)
+    /// Roles with an empty room, a piece that follows itself, the piece that comes most often.
+    bare: Vec<str> = [], twice: str = "", most: str = "", times: u32 = 0, loops: i32 = 0, floors: Vec<u64> = []
+}
+/// The cells that a player walks through who wins the level the shortest way: to each key, through its gate, to the goal. From the side it is what the hero of the proof has passed.
+pub fn Level.tour(l: Level) -> Vec<(i32, i32)> {
+    if l.side { return l.way.clone() }
+    let (out, at): (Vec<(i32, i32)>, (i32, i32)) = ([l.start], l.start)
+    for s in l.proof.steps {
+        let leg = l.way_back(l.steps([at]), s.x, s.y)
+        for i in 1..std.num.max(leg.len(), 1) { out.push(leg[leg.len() - 1 - i]) }
+        at = (s.x, s.y)
+    }
+    out
+}
+/// Where one can stand: from the side on ground or planks, from above on all that is open.
+fn Level.floors(l: Level) -> Vec<bool> {
+    let wide = l.w.to_u64()
+    [l.open(k.to_i32() % l.w, k.to_i32() / l.w) && (!l.side || k + wide < l.cells.len() && l.means(l.cells[k + wide]) & (SOLID | TOP) != 0) for k in 0..l.cells.len()]
+}
+fn close_to(a: (i32, i32), x: i32, y: i32, wide: i32, high: i32) -> bool { (a.0 - x).abs() <= wide && (a.1 - y).abs() <= high }
+fn look_at(l: Level, n: u64) -> Look {
+    let (o, tour) = (Look { n, loops: l.loops, from: l.start, to: l.start }, l.tour())
+    let last = l.room_at(l.goal.0, l.goal.1)
+    for s in l.spots { if s.role == "foe" { o.meets = o.meets || last >= 0 && s.room == last || tour.any { c => close_to(c, s.x, s.y, if l.side { 3 } else { 2 }, if l.side { 3 } else { 2 }) } } }
+    // The longest stretch on which nothing stands near and, from the side, nobody has to jump.
+    let (run, from, was) = (0i32, l.start, l.start)
+    for c in tour {
+        let busy = l.side && !(l.has(c.0, c.1 + 1) && l.means(l.at(c.0, c.1 + 1)) & (SOLID | TOP) != 0) || l.spots.any({ s => s.role != "light" && close_to(c, s.x, s.y, if l.side { 3 } else { 4 }, 4) }) || l.doors.any({ d => (!d.key.is_empty() || d.way != 0) && close_to(c, d.x, d.y, 1, 1) })
+        if busy { run = 0; from = c } else if !l.side || c.0 != was.0 { run += 1 }
+        if run > o.gap { o.gap = run; o.from = from; o.to = c }
+        was = c
+    }
+    let used: Vec<(str, u32)> = []
+    for i in 0..l.rooms.len() {
+        let q: view Room = l.rooms[i]
+        if !o.bare.contains(q.role) && !l.spots.any({ s => s.role != "light" && s.x >= q.x && s.y >= q.y && s.x < q.x + q.w && s.y < q.y + q.h }) { o.bare.push(q.role.clone()) }
+        if q.name.is_empty() || q.role == "start" || q.role == "goal" { continue }
+        count(mut used, q.name)
+        if l.side && i > 0 && l.rooms[i - 1].name == q.name { o.twice = q.name.clone() }
+    }
+    for u in used { if u.1 > o.times { o.most = u.0.clone(); o.times = u.1 } }
+    let f = l.floors()
+    o.floors = Vec.filled(f.len() / 64 + 1, 0u64)
+    for k in 0..f.len() { if f[k] { o.floors[k / 64] |= 1u64 << (k % 64).to_u32() } }
+    o
+}
+/// Of the cells that are floor in one of two levels, how many of a thousand are so in one of them only.
+fn Look.apart(a: Look, b: Look) -> i32 {
+    let (one, any) = (0u64, 0u64)
+    for k in 0..std.num.min(a.floors.len(), b.floors.len()) { one += std.u64.popcount(a.floors[k] ^ b.floors[k]); any += std.u64.popcount(a.floors[k] | b.floors[k]) }
+    (one * 1000 / std.num.max(any, 1)).to_i32()
+}
+/// Steps from above and columns from the side on which nothing happens, before that is long; how often one piece may come; how far a level should be from the one most like it, of a thousand.
+const STILL: (i32, i32) = (40, 24)
+const OFTEN: u32 = 3
+const ALIKE: i32 = 120
+
+/// What is dull in most or many of the levels that were added, a sentence each; empty when nothing is. A text without a line `place foe` is taken for a peaceful one: nobody misses foes there, nor counts how far apart things stand.
+pub fn Spread.dull(s: Spread, r: Rules) -> Vec<str> {
+    let (out, all): (Vec<str>, u32) = ([], s.looks.len().to_u32())
+    if all == 0 { return out }
+    let foe: Option<Place> = .None
+    for p in r.places { if p.role == "foe" && (foe is .None) { foe = .Some(p.clone()) } }
+    if foe is .Some(p) {
+        let (none, first) = (0u32, 0u64)
+        for o in s.looks { if !o.meets { none += 1; if first == 0 { first = o.n } } }
+        if none * 8 > all { out.push("line ${p.line}, place ${p.name}: ${of_all(none, all)} the way to the goal meets no foe (seed $first). Put one where everybody has to pass: `place foe ${p.name} each in=ROOM` with a room of the way${if r.side { "" } else { ", or `place foe ${p.name} 1 in=goal`" }}") }
+        let (long, worst) = (0u32, 0u64)
+        let most = if r.side { STILL.1 } else { STILL.0 }
+        for k in 0..s.looks.len() { let g = s.looks[k].gap; if g > most { long += 1 }; if g > s.looks[worst].gap { worst = k } }
+        if long * 3 > all {
+            let o: view Look = s.looks[worst]
+            out.push("${of_all(long, all)} nothing happens for more than $most ${if r.side { "columns" } else { "steps" }} (seed ${o.n}: ${o.gap}, from ${cell(o.from.0, o.from.1)} to ${cell(o.to.0, o.to.1)}). ${if r.side { "Draw a piece for the way with something to jump, or give the longest one less" } else { "Ask for `place … each in=way`, for more things on line ${p.line}, or for fewer rooms" }}")
+        }
+    }
+    let told: Vec<str> = []
+    for q in r.plan {
+        if !(q.what is .Branch) || q.ends.is_empty() || told.contains(q.ends) { continue }
+        told.push(q.ends.clone())
+        let line: Option<Place> = .None
+        for p in r.places { if p.into.contains(q.ends) && p.role != "light" && (line is .None) { line = .Some(p.clone()) } }
+        let .Some(p) = line else { continue }
+        let (n, first) = (0u32, 0u64)
+        for o in s.looks { if o.bare.contains(q.ends) { n += 1; if first == 0 { first = o.n } } }
+        if n * 8 > all { out.push("line ${q.line}, ends=${q.ends}: ${of_all(n, all)} one of these rooms has nothing in it (seed $first). Nobody likes a dead end for nothing: `place ${p.role} ${if r.plan.any({ k => k.key == p.name }) { "chest" } else { p.name }} each in=${q.ends}`") }
+    }
+    let (twice, often, name, most): (u32, u32, str, (str, u32)) = (0, 0, "", ("", 0))
+    for o in s.looks {
+        if !o.twice.is_empty() { twice += 1; name = o.twice.clone() }
+        if o.times > OFTEN { often += 1; if o.times > most.1 { most = (o.most.clone(), o.times) } }
+    }
+    if twice * 3 > all { out.push("line ${r.line_of(name)}, piece $name: ${of_all(twice, all)} it stands twice running. Draw one or two pieces more `for=${r.role_of(name)}`") } else if often * 2 > all { out.push("line ${r.line_of(most.0)}, piece ${most.0}: ${of_all(often, all)} the same piece comes more than $OFTEN times, up to ${most.1}. Draw more pieces `for=${r.role_of(most.0)}`, or say `once` here") }
+    // One plan: nothing larger than a room is ever chosen.
+    let way: Option<Want> = .None
+    let picked = false
+    for q in r.plan { if (q.what is .Way) && (way is .None) { way = .Some(q.clone()) }; picked = picked || !q.when.is_empty() || (q.what is .Loop) && q.chance < 65536 }
+    if way is .Some(q) { if !picked && !r.pieces.any({ p => !p.when.is_empty() }) && s.looks.all({ o => o.loops == s.looks[0].loops }) {
+        out.push("line ${q.line}, ${if r.side { "way" } else { "plan" }}: ${of_all(all, all)} it is the same plan${if r.side { "" } else { " with ${s.looks[0].loops} way${if s.looks[0].loops == 1 { "" } else { "s" }} round" }}. Let the level choose: `pick shape` with two or three words, and ${if r.side { "a line `height …` or a sight" } else { "a `way`, `loop` or `room`" }} with if= for each")
+    } }
+    // Every level has one that is most like it.
+    let near: Vec<i32> = []
+    let (low, two) = (1001i32, (0u64, 0u64))
+    let few = std.num.min(s.looks.len(), 300)
+    for i in 0..few {
+        let best = 1001i32
+        for j in 0..few { if i != j { let d = s.looks[i].apart(s.looks[j]); best = std.num.min(best, d); if d < low && i < j { low = d; two = (s.looks[i].n, s.looks[j].n) } } }
+        near.push(best)
+    }
+    if few > 4 && middle_of(near).1 < ALIKE { out.push("these levels are much alike: mostly ${(1000 - middle_of(near).1) / 10} % of the floor of one is there in another as well, most of all in seeds ${two.0} and ${two.1}. Ask for more kinds of rooms, a pick, or wider spans of numbers") }
+    out
+}
+fn Rules.line_of(r: Rules, name: str) -> u32 { for p in r.pieces { if p.name == name { return p.line } }; 0 }
+fn Rules.role_of(r: Rules, name: str) -> str { for p in r.pieces { if p.name == name { return p.roles[0].clone() } }; "way" }
+fn of_all(n: u32, all: u32) -> str { "in $n of $all levels" }
