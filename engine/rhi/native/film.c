@@ -8,6 +8,15 @@
 #include <stdlib.h>
 #include <string.h>
 
+// Small before fast, but for what touches every pixel and every sample.
+#if defined(__clang__)
+#define SMALL _Pragma("clang attribute push(__attribute__((minsize)), apply_to = function)")
+#define FAST _Pragma("clang attribute pop")
+#else
+#define SMALL
+#define FAST
+#endif
+SMALL
 // ---- Threads
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -55,14 +64,14 @@ struct Film {
   // Orders to the thread, and how far it is. `asked` counts the jumps, `gone` those that are done.
   int leave, holders, opened, failed, dead; uint32_t asked, gone; double to;
   // Pictures: `n` from `first` on, the first of them is shown. `held`: one behind them that came before the moment jumped to, and counts only when nothing nearer comes.
-  Shot shot[AHEAD]; int first, n, held, no_more; uint32_t numbers, shown; double skip, start, lap, last, gap;
+  Shot shot[AHEAD]; int first, n, held, no_more; uint32_t numbers, shown; double skip, start, lap, last, gap, told;
   // Sound: `sn` pairs from `s0` on, whose first is of second `sound_at`. `sn1`: what the last piece left for turning its rate into ours.
   float *s; size_t s0, sn; double sound_at, turn_at; float past[4][2]; int no_more_sound, fresh, rate; double part;
   // The clock, for the game: second `at` of the film was at `when`.
   int want, runs, over, heard; double at, when, speed; float ear[3], was[3]; float tail[HOP][2], out[HOP][2]; int tails, left; double slip;
   struct { double given, at, speed; } mark[64]; uint32_t marks; double given; // which moment of the film was handed out as which sample: what lies in the queue may have another speed
   // On the card.
-  uint32_t y, uv, a, numbers_of, group, seen_w, seen_h, seen_form, seen_clear;
+  uint32_t y, uv, a, numbers_of, group, early, seen_w, seen_h, seen_form, seen_clear;
 };
 static Film *films[256]; static uint16_t uses[256];
 static Film *film(uint32_t id) { uint32_t i = id & 255; return id && films[i] && uses[i] == id >> 8 ? films[i] : NULL; }
@@ -70,6 +79,7 @@ static double now(void) { return bones_plat_now_ms() / 1000; }
 int film_left(Film *f) { return __atomic_load_n(&f->leave, __ATOMIC_ACQUIRE) || __atomic_load_n(&f->asked, __ATOMIC_ACQUIRE) != f->gone; }
 void film_why(Film *f, const char *words, ...) { char t[sizeof f->why]; va_list v; va_start(v, words); vsnprintf(t, sizeof t, words, v); va_end(v); lock(&f->k); memcpy(f->why, t, sizeof t); unlock(&f->k); }
 
+FAST
 // ---- Pictures come in, on the film's thread
 static int chroma(int n) { return (n + 1) / 2; }
 static void rows(uint8_t *to, const uint8_t *from, int pitch, int bytes, int lines) { for (int i = 0; i < lines; i++) memcpy(to + (size_t)i * bytes, from + (ptrdiff_t)i * pitch, (size_t)bytes); }
@@ -109,13 +119,20 @@ void film_sound(Film *f, double at, const float *q, int n, int rate, int channel
     f->part -= 1; }
   wake(&f->k); unlock(&f->k); }
 
+SMALL
 // ---- The thread
 #if defined(BONES_FILM_WAYS)
 extern const FilmWay *const ways[]; // the tests bring their own
 #else
-extern const FilmWay film_webm, film_gstreamer; // webm.c, gstreamer.c
+extern const FilmWay film_windows, film_apple, film_android, film_webm, film_gstreamer;
 static const FilmWay *const ways[] = {
-#if defined(__linux__) && !defined(__ANDROID__)
+#if defined(_WIN32)
+  &film_windows,
+#elif defined(__APPLE__)
+  &film_apple,
+#elif defined(__ANDROID__)
+  &film_android,
+#elif defined(__linux__)
   &film_webm, &film_gstreamer,
 #endif
   NULL };
@@ -155,6 +172,7 @@ static DWORD WINAPI begin(void *f) { work(f); return 0; }
 static void *begin(void *f) { work(f); return NULL; }
 #endif
 
+static int ready(void);
 // ---- The clock, on the game's thread with the lock held
 static double at_now(Film *f, double t) { if (!f->runs) return f->at; double x = f->at + (t - f->when) * f->speed; return f->heard && x > f->sound_at && f->sound_at >= f->at ? f->sound_at : x; } // what was not handed out yet cannot be heard
 static void set_clock(Film *f, double at, double t) { f->at = at; f->when = t; }
@@ -168,19 +186,19 @@ static void tick(Film *f) {
   if (!f->heard && !f->no_more && f->n && x > f->last + .25) { x = f->last; set_clock(f, x, t); }
   if (f->no_more && f->no_more_sound && (f->dead || !(f->how & LOOPED)) && x >= film_end(f) - 1e-4) { f->runs = f->want = 0; f->over = 1; f->at = film_end(f); } }
 uint32_t bones_gpu_video_open(const uint8_t *p, size_t n, uint32_t how) {
-  uint32_t i = 0; while (i < 256 && films[i]) i++; Film *f = i < 256 ? calloc(1, sizeof *f) : NULL; if (!f) return 0; lock_make(&f->k); f->how = (int)how; f->speed = 1; f->ear[0] = f->ear[1] = f->was[0] = f->was[1] = 1; f->last = -EVER; f->fresh = f->holders = 1;
+  uint32_t i = 0; while (i < 256 && films[i]) i++; Film *f = i < 256 ? calloc(1, sizeof *f) : NULL; if (!f) return 0; ready(); lock_make(&f->k); f->how = (int)how; f->speed = 1; f->ear[0] = f->ear[1] = f->was[0] = f->was[1] = 1; f->last = -EVER; f->fresh = f->holders = 1;
   films[i] = f; uses[i] = (uint16_t)(uses[i] % 65535 + 1);
   int at = bones_plat_asset_at(p, n, f->file, sizeof f->file); if (at < 1) { f->opened = f->failed = 1; snprintf(f->why, sizeof f->why, at ? "a film cannot come from a mod" : "it does not lie in the game's folder"); }
   f->holders = 2; if (f->failed || !thread(f)) { f->holders = 1; if (!f->failed) snprintf(f->why, sizeof f->why, "this machine starts no more threads"); f->opened = f->failed = 1; }
   return (uint32_t)uses[i] << 8 | i; }
-static void drop_card(Film *f) { if (f->group) bones_gpu_destroy(7, f->group); if (f->y) bones_gpu_destroy(2, f->y); if (f->uv) bones_gpu_destroy(2, f->uv); if (f->a) bones_gpu_destroy(2, f->a); if (f->numbers_of) bones_gpu_destroy(1, f->numbers_of); f->group = f->y = f->uv = f->a = f->numbers_of = 0; }
+static void drop_card(Film *f) { if (f->group) bones_gpu_destroy(7, f->group); if (f->y) bones_gpu_destroy(2, f->y); if (f->uv) bones_gpu_destroy(2, f->uv); if (f->a) bones_gpu_destroy(2, f->a); if (f->numbers_of) bones_gpu_destroy(1, f->numbers_of); f->group = f->y = f->uv = f->a = f->numbers_of = f->early = 0; }
 void bones_gpu_video_do(uint32_t id, uint32_t what, float a, float b, float c) {
   Film *f = film(id); if (!f) return; double t = now(); lock(&f->k);
   switch (what) {
     case 0: drop_card(f); films[id & 255] = NULL; __atomic_store_n(&f->leave, 1, __ATOMIC_RELEASE); wake(&f->k); unlock(&f->k); let_go(f); return;
     case 1: f->want = 1; f->over = 0; break;
     case 2: f->at = at_now(f, t); f->runs = f->want = 0; break;
-    case 3: f->to = a > 0 ? a : 0; if (f->is.length > 0 && f->to > f->is.length) f->to = f->is.length; f->runs = f->over = f->heard = 0; f->at = f->to; __atomic_add_fetch(&f->asked, 1, __ATOMIC_RELEASE); break;
+    case 3: f->to = a > 0 ? a : 0; if (f->is.length > 0 && f->to > f->is.length) f->to = f->is.length; f->runs = f->over = f->heard = 0; f->at = f->told = f->to; __atomic_add_fetch(&f->asked, 1, __ATOMIC_RELEASE); break;
     case 4: set_clock(f, at_now(f, t), t); f->speed = a < .25f ? .25 : a > 4 ? 4 : a; break;
     default: f->ear[0] = a; f->ear[1] = b; f->ear[2] = c; }
   wake(&f->k); unlock(&f->k); }
@@ -189,7 +207,8 @@ static void seen(const Film *f, int w, int h, uint32_t *sw, uint32_t *sh) { doub
 uint32_t bones_gpu_video_facts(uint32_t id, float *o, size_t n) {
   Film *f = film(id); memset(o, 0, n * sizeof *o); if (!f) return 5; lock(&f->k); if (f->how & EXACT) while (!f->failed && !(f->opened && f->asked == f->gone && f->n)) { if (f->no_more && f->opened) break; rest(&f->k, 100); } // the same frame of a game shows the same moment
   tick(f); uint32_t w = 0, h = 0; if (f->n) { Shot *s = &f->shot[f->first]; seen(f, s->w, s->h, &w, &h); } else if (f->opened && !f->failed && f->is.w > 0) seen(f, f->is.w, f->is.h, &w, &h);
-  double at = at_now(f, now()), len = f->is.length > 0 ? f->is.length : f->no_more && f->no_more_sound ? film_end(f) : 0; if (len > 0) at = f->how & LOOPED ? fmod(at, len) : at > len ? len : at; if (at < 0) at = 0;
+  double at = at_now(f, now()); if (at < f->told) at = f->told; f->told = at; // the first sound after a jump is heard a moment later, and no picture goes back meanwhile
+  double len = f->is.length > 0 ? f->is.length : f->no_more && f->no_more_sound ? film_end(f) : 0; if (len > 0) at = f->how & LOOPED ? fmod(at, len) : at > len ? len : at; if (at < 0) at = 0;
   const float v[] = { (float)w, (float)h, (float)len, (float)at, (float)f->shown }; for (size_t i = 0; i < 5 && i < n; i++) o[i] = v[i];
   uint32_t r = f->failed ? 5 : !f->opened || (!f->n && !f->numbers) ? 0 : f->over ? 4 : f->want ? 3 : 1; unlock(&f->k); return r; }
 uint32_t bones_gpu_video_why(uint32_t id, uint8_t *o, size_t n) { Film *f = film(id); if (!f) { static const char s[] = "256 films are open already"; size_t k = sizeof s - 1 < n ? sizeof s - 1 : n; memcpy(o, s, k); return (uint32_t)k; } lock(&f->k); size_t k = strlen(f->why); if (k > n) k = n; memcpy(o, f->why, k); unlock(&f->k); return (uint32_t)k; }
@@ -198,7 +217,7 @@ uint32_t bones_gpu_video_why(uint32_t id, uint8_t *o, size_t n) { Film *f = film
 static void sound_drop(Film *f, size_t k) { if (k > f->sn) k = f->sn; f->s0 = (f->s0 + k) % RING; f->sn -= k; f->sound_at += (double)k / RATE; }
 static const float *pair(const Film *f, size_t i) { return f->s + (f->s0 + i) % RING * 2; }
 // Faster or slower at the same pitch: pieces of 15 ms are taken from places further apart or nearer together, and each begins where it goes on most like the one before (WSOLA: Verhelst and Hermans, 1993).
-static int stretch(Film *f) {
+FAST static int stretch(Film *f) {
   if (f->sn < HOP * 2 + FIT) { if (!f->no_more_sound || f->sn < HOP) return 0; for (int i = 0; i < HOP; i++) { const float *q = pair(f, (size_t)i); float w = f->tails ? (float)i / HOP : 1; for (int c = 0; c < 2; c++) f->out[i][c] = q[c] * w + (f->tails ? f->tail[i][c] * (1 - w) : 0); } f->tails = 0; sound_drop(f, HOP); f->left = HOP; return 1; }
   int best = 0; if (f->tails) { float most = -1e30f; for (int d = 0; d < FIT; d += 3) { float sum = 0, own = 1e-6f; for (int i = 0; i < HOP; i += 4) { const float *q = pair(f, (size_t)(d + i)); float a = q[0] + q[1]; sum += a * (f->tail[i][0] + f->tail[i][1]); own += a * a; } sum /= sqrtf(own); if (sum > most) { most = sum; best = d; } } }
   for (int i = 0; i < HOP; i++) { const float *q = pair(f, (size_t)(best + i)); float w = f->tails ? (float)i / HOP : 1; for (int c = 0; c < 2; c++) f->out[i][c] = q[c] * w + (f->tails ? f->tail[i][c] * (1 - w) : 0); }
@@ -220,6 +239,7 @@ uint32_t bones_gpu_video_sound(uint32_t id, int32_t lead, float *o, size_t n) {
   wake(&f->k); unlock(&f->k); return (uint32_t)k; }
 
 // ---- A picture goes onto the card
+SMALL
 static const char WGSL[] =
 "struct U { r: vec4f, g: vec4f, b: vec4f, turn: vec4f, place: vec4f, kind: vec4f }\n"
 "@group(0) @binding(0) var<uniform> u: U; @group(0) @binding(1) var s: sampler; @group(0) @binding(2) var ty: texture_2d<f32>; @group(0) @binding(3) var tc: texture_2d<f32>; @group(0) @binding(4) var ta: texture_2d<f32>;\n"
@@ -234,21 +254,29 @@ static void colours(const Shot *s, float m[12]) {
   static const float W[][2] = { { .299f, .114f }, { .2126f, .0722f }, { .2627f, .0593f } }; int c = s->colours == FILM_GUESS ? s->h > 576 || s->w > 1024 ? FILM_709 : FILM_601 : s->colours; if (c < FILM_601 || c > FILM_2020) c = FILM_709; const float r = W[c - 1][0], b = W[c - 1][1], g = 1 - r - b;
   const float y = s->full ? 1 : 255.f / 219, k = s->full ? 1 : 255.f / 224, low = s->full ? 0 : 16.f / 255, mid = 128.f / 255, rv = 2 * (1 - r) * k, bu = 2 * (1 - b) * k, gu = -bu * b / g, gv = -rv * r / g;
   const float o[12] = { y, 0, rv, -y * low - rv * mid, y, gu, gv, -y * low - (gu + gv) * mid, y, bu, 0, -y * low - bu * mid }; memcpy(m, o, sizeof o); }
+// Made when the first film opens, which is mostly while the game loads, for the card's driver may take a while over it.
+static uint32_t lay, pipeline, samp;
+static int ready(void) {
+  if (!pipeline) { uint32_t sh = bones_gpu_shader((const uint8_t *)WGSL, sizeof WGSL - 1); const uint32_t e[] = { 0, 3, 0, 0, 0, 0, 1, 2, 4, 0, 0, 0, 2, 2, 3, 0, 2, 0, 3, 2, 3, 0, 2, 0, 4, 2, 3, 0, 2, 0 }, q[] = { 0, 0, 0, 1, 1, 0, 0, 1, 0, 0 }; lay = bones_gpu_layout(e, 30); samp = bones_gpu_sampler(q, 10);
+    const uint32_t d[] = { sh, sh, 1, lay, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 3, 0, 15, 0 }; pipeline = bones_gpu_render_pipeline(d, 19, (const uint8_t *)"film_vs film_fs", 15); }
+  return pipeline != 0; }
+static int same_card(const Film *f, const Shot *s) { return f->group && f->seen_w == (uint32_t)s->w && f->seen_h == (uint32_t)s->h && (f->seen_form >= FILM_BGRA) == (s->form >= FILM_BGRA) && (int)f->seen_clear == s->clear; }
+// The first plane of a picture, by far the most of it.
+static void put_first(Film *f, const Shot *s) { const uint32_t w = (uint32_t)s->w, h = (uint32_t)s->h, k = s->form >= FILM_BGRA ? 4 : 1, r[] = { 0, 0, 0, 0, w, h, 1, w * k, h }; bones_gpu_write_texture(f->y, r, 9, s->p, (size_t)w * h * k); }
 static void draw(Film *f, const Shot *s, uint32_t to) {
-  static uint32_t lay, pipe, samp; const int rgb = s->form >= FILM_BGRA; const uint32_t w = (uint32_t)s->w, h = (uint32_t)s->h, cw = rgb ? 1 : (uint32_t)chroma(s->w), ch = rgb ? 1 : (uint32_t)chroma(s->h); static const uint8_t none[4];
-  if (!pipe) { uint32_t sh = bones_gpu_shader((const uint8_t *)WGSL, sizeof WGSL - 1); const uint32_t e[] = { 0, 3, 0, 0, 0, 0, 1, 2, 4, 0, 0, 0, 2, 2, 3, 0, 2, 0, 3, 2, 3, 0, 2, 0, 4, 2, 3, 0, 2, 0 }, q[] = { 0, 0, 0, 1, 1, 0, 0, 1, 0, 0 }; lay = bones_gpu_layout(e, 30); samp = bones_gpu_sampler(q, 10);
-    const uint32_t d[] = { sh, sh, 1, lay, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 3, 0, 15, 0 }; pipe = bones_gpu_render_pipeline(d, 19, (const uint8_t *)"film_vs film_fs", 15); if (!pipe) return; }
-  if (!f->group || f->seen_w != w || f->seen_h != h || (f->seen_form >= FILM_BGRA) != rgb || (int)f->seen_clear != s->clear) { drop_card(f); f->seen_w = w; f->seen_h = h; f->seen_form = (uint32_t)s->form; f->seen_clear = (uint32_t)s->clear;
+  const int rgb = s->form >= FILM_BGRA; const uint32_t w = (uint32_t)s->w, h = (uint32_t)s->h, cw = rgb ? 1 : (uint32_t)chroma(s->w), ch = rgb ? 1 : (uint32_t)chroma(s->h); static const uint8_t none[4];
+  if (!ready()) return;
+  if (!same_card(f, s)) { drop_card(f); f->seen_w = w; f->seen_h = h; f->seen_form = (uint32_t)s->form; f->seen_clear = (uint32_t)s->clear;
     const uint32_t y[] = { 2, w, h, 1, 1, 1, rgb ? 3 : 1, 6 }, c[] = { 2, cw, ch, 1, 1, 1, 2, 6 }, a[] = { 2, s->clear ? w : 1, s->clear ? h : 1, 1, 1, 1, 1, 6 }; f->y = bones_gpu_texture(y, 8); f->uv = bones_gpu_texture(c, 8); f->a = bones_gpu_texture(a, 8); f->numbers_of = bones_gpu_buffer(96, 72);
     const uint32_t one[] = { 0, 0, 0, 0, 1, 1, 1, 4, 1 }; if (rgb) bones_gpu_write_texture(f->uv, one, 9, none, 4); if (!s->clear) bones_gpu_write_texture(f->a, one, 9, none, 4);
     const uint32_t g[] = { 0, 0, f->numbers_of, 0, 0, 1, 1, samp, 0, 0, 2, 2, f->y | 0x80000000u, 0, 0, 3, 2, f->uv | 0x80000000u, 0, 0, 4, 2, f->a | 0x80000000u, 0, 0 }; f->group = bones_gpu_group(lay, g, 25); if (!f->group) return; }
-  const size_t ny = (size_t)w * h * (rgb ? 4 : 1), nc = rgb ? 0 : (size_t)cw * ch * 2; const uint32_t ry[] = { 0, 0, 0, 0, w, h, 1, rgb ? w * 4 : w, h }, rc[] = { 0, 0, 0, 0, cw, ch, 1, cw * 2, ch }, ra[] = { 0, 0, 0, 0, w, h, 1, w, h };
-  bones_gpu_write_texture(f->y, ry, 9, s->p, ny); if (!rgb) bones_gpu_write_texture(f->uv, rc, 9, s->p + ny, nc); if (s->clear) bones_gpu_write_texture(f->a, ra, 9, s->p + ny + nc, (size_t)w * h);
+  const size_t ny = (size_t)w * h * (rgb ? 4 : 1), nc = rgb ? 0 : (size_t)cw * ch * 2; const uint32_t rc[] = { 0, 0, 0, 0, cw, ch, 1, cw * 2, ch }, ra[] = { 0, 0, 0, 0, w, h, 1, w, h };
+  if (f->early != s->number) put_first(f, s); if (!rgb) bones_gpu_write_texture(f->uv, rc, 9, s->p + ny, nc); if (s->clear) bones_gpu_write_texture(f->a, ra, 9, s->p + ny + nc, (size_t)w * h);
   // How far across and down the stored picture each step across and down the upright one goes.
   static const float T[4][6] = { { 1, 0, 0, 1, 0, 0 }, { 0, 1, -1, 0, 0, 1 }, { -1, 0, 0, -1, 1, 1 }, { 0, -1, 1, 0, 1, 0 } }; const float *t = T[f->is.turn & 3]; float u[24]; colours(s, u);
   // Two pixels share a colour, whose place is that of the left one and between the upper and the lower.
   const float more[12] = { t[0], t[1], t[2], t[3], t[4], t[5], (float)w / (float)(cw * 2), (float)h / (float)(ch * 2), rgb ? s->form == FILM_BGRA ? 2 : 1 : 0, (float)s->clear, .25f / (float)cw, 0 }; memcpy(u + 12, more, sizeof more); bones_gpu_write_buffer_f32(f->numbers_of, 0, u, 24);
-  const uint32_t c[] = { 1, 1, to | 0x80000000u, 0, 1, 1, 0, 0, 0, bits(1), 0, 0, 0, 0, 0, 0, 2, pipe, 3, 0, f->group, 0, 8, 3, 1, 0, 0, 12 }; bones_gpu_submit(c, sizeof c / sizeof *c); }
+  const uint32_t c[] = { 1, 1, to | 0x80000000u, 0, 1, 1, 0, 0, 0, bits(1), 0, 0, 0, 0, 0, 0, 2, pipeline, 3, 0, f->group, 0, 8, 3, 1, 0, 0, 12 }; bones_gpu_submit(c, sizeof c / sizeof *c); }
 // The picture of this moment. With `at` 0 or more that of second `at`, for which the game waits: tools and films want the same picture every time.
 uint32_t bones_gpu_video_show(uint32_t id, uint32_t to, float at) {
   Film *f = film(id); if (!f) return 0; lock(&f->k); tick(f); double x = at_now(f, now()) + 1e-6;
@@ -258,5 +286,8 @@ uint32_t bones_gpu_video_show(uint32_t id, uint32_t to, float at) {
       while (f->n > 1 && f->shot[(f->first + 1) % AHEAD].at <= x) { f->first = (f->first + 1) % AHEAD; f->n--; wake(&f->k); }
       if (f->n > 1 || f->no_more) break; rest(&f->k, 100); } }
   else while (f->n > 1 && f->shot[(f->first + 1) % AHEAD].at <= x) { f->first = (f->first + 1) % AHEAD; f->n--; wake(&f->k); }
-  Shot *s = f->n ? &f->shot[f->first] : NULL; if (!s || s->number == f->shown || f->asked != f->gone) { unlock(&f->k); return 0; }
+  Shot *s = f->n ? &f->shot[f->first] : NULL; if (!s || s->number == f->shown || f->asked != f->gone) {
+    // A film has fewer pictures than the game: what lies ready goes up in a frame that needs none, so that no frame carries a whole one.
+    s = s && at < 0 && f->n > 1 && f->asked == f->gone ? &f->shot[(f->first + 1) % AHEAD] : NULL; unlock(&f->k); if (s && f->early != s->number && same_card(f, s)) { put_first(f, s); f->early = s->number; } return 0; }
   f->shown = s->number; unlock(&f->k); draw(f, s, to); return 1; } // only this thread moves `first`, so the picture stays while it is read
+FAST

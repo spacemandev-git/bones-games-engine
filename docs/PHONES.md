@@ -54,6 +54,7 @@ encryption none              # only for games with rooms or servers, see below
 - **The edges:** `kit` keeps its interface clear of notch, round corners and home bar. A game with `ui` alone says `g.ui.keep_clear(g.app.edges)` before `begin`, and one that paints its signs itself adds the pixels of `app.App.edges`.
 - **Fingers:** `KitDesc.touch_controls` has a stick on the left, the camera on the right and a button for each action, from the first picture on.
 - **Sound** opens beside the game, a moment after the first picture. It is silenced by the switch or button on the side of the phone, and music that plays goes on beside the game.
+- **Films** play with what iOS has ([video](../engine/video/README.md#what-plays-where)): `.mp4` with H.264 or H.265, no `.webm`. Not tried yet.
 - **Gamepads** come through Apple's GameController: those that iOS knows, without their gyro. Not tried yet.
 - **Saves** are in the app's own folder. iCloud keeps a copy, and they go with the app when it is deleted.
 - **Threads** are real where `main` of the game provides `PoolTasks`.

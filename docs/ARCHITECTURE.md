@@ -17,6 +17,7 @@ engine/plat        window, events, sound output, files, saves, clock, network; t
   native/*.c       this ABI over SDL3 and sockets
 engine/rhi         typed GPU API over the host ABI of the graphics card; uses plat, never the other way
   native/gpu.c     this ABI over wgpu-native
+  native/film.c    films, the half that every system shares; film_windows.c, film_apple.m and film_android.c read and decode (engine/video)
   web/host.js      both ABIs over WebGPU and the DOM
   web/webgl.js     a device over WebGL2 for browsers without WebGPU
 engine/wgsl        WGSL to GLSL, for that device

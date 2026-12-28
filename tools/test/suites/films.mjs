@@ -1,1 +1,2 @@
-export default { run: ['sh', '-c', 'tools/test-films.sh && tools/test-webm.sh 200'], of: ['engine/rhi/native', 'engine/video', 'tools/test-films.sh', 'tools/test-webm.sh', 'tools/build-player.sh'], reads: ['games/video_demo/assets'], guess: 20 }
+/// Films outside of browsers: engine/rhi/native/film.c, what this system makes of files that are turned, silent or damaged, and on Linux the reader of .webm.
+export default { run: ['sh', '-c', 'tools/test-films.sh && tools/test-webm.sh 200'], of: ['engine/rhi/native', 'games/video_demo/assets', 'tools/test-films.sh', 'tools/test-webm.sh', 'tools/film-look.sh', 'tools/build-player.sh'], reads: ['tools/test/suites/films.mjs'], guess: 20 }

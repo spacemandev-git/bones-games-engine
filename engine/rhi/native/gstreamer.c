@@ -10,7 +10,7 @@
 typedef struct { void *memory; int flags; uint8_t *data; size_t size, room; void *user[4], *more[4]; } Map;
 enum { PLAYING = 4, NOTHING = 1, TIME = 3, FLUSH = 1, KEY = 4, BEFORE = 32, EOS = 1, FAILED = 2, READY = 1 << 21 }; static const uint64_t SECOND = 1000000000;
 #define FUNCTIONS(X) \
-  X(int, gst_init_check, (int *, char ***, void **)) X(void *, gst_parse_launch, (const char *, void **)) X(void *, gst_bin_get_by_name, (void *, const char *)) X(int, gst_element_set_state, (void *, int)) \
+  X(int, gst_init_check, (int *, char ***, void **)) X(void *, gst_parse_launch_full, (const char *, void *, int, void **)) X(void *, gst_bin_get_by_name, (void *, const char *)) X(int, gst_element_set_state, (void *, int)) \
   X(int, gst_element_query_duration, (void *, int, int64_t *)) X(int, gst_element_seek_simple, (void *, int, int, int64_t)) X(void *, gst_element_get_bus, (void *)) X(void *, gst_bus_timed_pop_filtered, (void *, uint64_t, int)) \
   X(void, gst_object_unref, (void *)) X(void, gst_mini_object_unref, (void *)) X(void *, gst_sample_get_buffer, (void *)) X(void *, gst_sample_get_caps, (void *)) X(void *, gst_sample_get_segment, (void *)) X(void *, gst_caps_get_structure, (void *, unsigned)) \
   X(int, gst_structure_get_int, (void *, const char *, int *)) X(int, gst_structure_get_fraction, (void *, const char *, int *, int *)) X(const char *, gst_structure_get_string, (void *, const char *)) X(int, gst_buffer_map, (void *, Map *, int)) \
@@ -38,7 +38,8 @@ static void *sample(Gst *g, Line *l, int *bad) {
     if ((m = gst_bus_timed_pop_filtered(l->bus, 0, FAILED))) { gst_mini_object_unref(m); break; } }
   *bad = 1; return NULL; }
 static int line_open(Line *l, const char *file, const char *rest) {
-  char t[400]; snprintf(t, sizeof t, "filesrc name=in ! decodebin ! %s ! appsink name=out sync=false max-buffers=3", rest); l->pipe = gst_parse_launch(t, NULL); if (!l->pipe) return 0;
+  // The decoders of the graphics card take seconds to begin on a busy machine, and the pictures are wanted in plain memory. GStreamer before 1.18 does not know the word.
+  char t[400]; for (int i = 0; i < 2 && !l->pipe; i++) { snprintf(t, sizeof t, "filesrc name=in ! decodebin%s ! %s ! appsink name=out sync=false max-buffers=3", i ? "" : " force-sw-decoders=true", rest); l->pipe = gst_parse_launch_full(t, NULL, 1, NULL); } if (!l->pipe) return 0;
   void *in = gst_bin_get_by_name(l->pipe, "in"); if (in) { g_object_set(in, "location", file, (void *)NULL); gst_object_unref(in); } l->out = gst_bin_get_by_name(l->pipe, "out"); l->bus = gst_element_get_bus(l->pipe); if (!in || !l->out || !l->bus) return 0;
   gst_element_set_state(l->pipe, PLAYING); void *m = gst_bus_timed_pop_filtered(l->bus, 10 * SECOND, EOS | FAILED | READY); if (!m) return 0; int kind; memcpy(&kind, (char *)m + 64, 4); gst_mini_object_unref(m); return kind != FAILED; }
 static double at_of(void *s, void *b) { uint64_t t; memcpy(&t, (char *)b + 72, 8); if (t == UINT64_MAX) return -1; void *g = gst_sample_get_segment(s); uint64_t u = g ? gst_segment_to_stream_time(g, TIME, t) : t; return (double)(u == UINT64_MAX ? t : u) / 1e9; }

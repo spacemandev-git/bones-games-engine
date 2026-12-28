@@ -183,6 +183,10 @@ pub struct Mixer {
     /// Samples kept ahead of the loudspeakers, more after a frame that came too late.
     ahead: u32 = 2880
     flowing: bool = false
+    /// Sound of others for the blocks to come, and how many of them are mixed.
+    guests: Vec<(u64, Vec<f32>)> = []
+    guest_at: u64 = 0
+    turn: Option<Turn> = Option.None
 }
 
 fn node(name: str, parent: u64) -> Node { Node { name: name.clone(), parent, l: Vec.filled(BLOCK, 0.0f32), r: Vec.filled(BLOCK, 0.0f32) } }
@@ -255,6 +259,8 @@ pub fn Mixer.send(mut m: Mixer, from: Bus, to: Bus, gain: f32) -> bool {
     let _ = m.reorder()
     false
 }
+/// What `pump` found when it was asked, or `guests` before it: how many pairs of samples to mix now, whether nobody hears them, and how many lie before them until the loudspeaker.
+@derive(Copy) struct Turn { want: u64, unheard: bool, queued: u32 }
 /// How loud a thing on bus `b` is in the left and the right ear, by its place and the buses above it: for sound that somebody else plays, as a browser does that of a video.
 pub fn Mixer.reach(m: Mixer, b: Bus, place: Option<Place>) -> (f32, f32) {
     let g: f32 = 1.0
@@ -266,13 +272,18 @@ pub fn Mixer.reach(m: Mixer, b: Bus, place: Option<Place>) -> (f32, f32) {
         if i == 0 { break }
         i = m.nodes[i].parent
     }
-    let .Some(p) = place else { return (g, g) }
+    let (l, r) = m.at_ears(place)
+    (g * l, g * r)
+}
+/// The same without the buses: how loud its place alone makes it.
+pub fn Mixer.at_ears(m: Mixer, place: Option<Place>) -> (f32, f32) {
+    let .Some(p) = place else { return (1.0, 1.0) }
     let best = p.hear(m.listener, 0.0, 0.0)
     for l in m.others {
         let e = p.hear(l, 0.0, 0.0)
         if e.gl + e.gr > best.gl + best.gr { best = e }
     }
-    (g * best.gl, g * best.gr)
+    (best.gl, best.gr)
 }
 /// Lowers `b` while another bus is loud; `None` stops that. False if it would make a loop.
 pub fn Mixer.duck(mut m: Mixer, b: Bus, d: Option<Duck>) -> bool {
@@ -918,6 +929,14 @@ fn Mixer.block(mut m: Mixer) {
         for x in mut n.r { x = 0.0 }
     }
     m.mixed = 0
+    for g in m.guests { if g.1.len() >= (m.guest_at + 1) * BLOCK * 2 {
+        let from = m.guest_at * BLOCK * 2
+        for k in 0..BLOCK {
+            m.nodes[g.0].l[k] += g.1[from + k * 2]
+            m.nodes[g.0].r[k] += g.1[from + k * 2 + 1]
+        }
+    } }
+    if m.guests.len() > 0 { m.guest_at += 1 }
     let (l, head, ways) = (m.listener, m.head.clamp(0.0, 1.0), m.corners.ways.len() == SLOTS)
     while m.busy > 0 && !m.slots[m.busy - 1].on { m.busy -= 1 }
     for i in 0..m.busy { if m.slots[i].on && m.slots[i].start < m.now + BLOCK { m.slots[i].listen(if m.others.is_empty() { l } else { m.nearest_ear(i) }, head, if ways { m.corners.ways[i] } else { Way {} }, m.corners.shade) } }
@@ -1105,19 +1124,12 @@ fn Pace.learn(mut p: Pace, ms: f64) { p.step = if ms > 0.5 { std.num.max(p.step 
 /// In a browser sound starts at the first click or key; until then nothing is mixed, and time passes: a song that began
 /// before is by then where it would have been.
 pub fn Mixer.pump(mut m: Mixer, dt: f32) needs { plat.Plat } {
-    if !m.opened {
-        m.opened = true
-        m.deaf = plat.Plat.audio_open() == 0
-    }
-    let queued = plat.Plat.audio_queued()
-    let tool = plat.Plat.headless() != 0
-    let unheard = m.deaf || queued > 40000 || tool
-    if m.flowing && queued == 0 { m.ahead = std.num.min(m.ahead + 1200, 7680u32) }
-    m.flowing = !unheard
-    let want = m.due(unheard, queued, dt)
+    let t = if m.turn is .Some(t) { t } else { m.look(dt) }
+    m.turn = .None
+    let (want, unheard, tool) = (t.want, t.unheard, plat.Plat.headless() != 0)
     // What a tool plays hangs on no clock: every sound is made when it is due.
     if !tool { m.work(unheard) }
-    if want == 0 { return }
+    if want == 0 { return m.part_with_guests() }
     let v: Vec<f32> = Vec.filled(want * 2, 0.0f32)
     if tool { m.render(mut v) } else {
         m.patient = true
@@ -1125,7 +1137,38 @@ pub fn Mixer.pump(mut m: Mixer, dt: f32) needs { plat.Plat } {
         m.mix(mut v)
     }
     if !unheard || tool { plat.Plat.audio_push(v) }
+    m.part_with_guests()
 }
+fn Mixer.part_with_guests(mut m: Mixer) {
+    m.guests.clear()
+    m.guest_at = 0
+}
+fn Mixer.look(mut m: Mixer, dt: f32) -> Turn needs { plat.Plat } {
+    if !m.opened {
+        m.opened = true
+        m.deaf = plat.Plat.audio_open() == 0
+    }
+    let queued = plat.Plat.audio_queued()
+    let unheard = m.deaf || queued > 40000 || plat.Plat.headless() != 0
+    if m.flowing && queued == 0 { m.ahead = std.num.min(m.ahead + 1200, 7680u32) }
+    m.flowing = !unheard
+    Turn { want: m.due(unheard, queued, dt), unheard, queued }
+}
+/// For sound that somebody else decodes while it plays, as that of a film: how many pairs of samples the next `pump(dt)` will mix, and after how many the first of them is heard, -1 when nobody hears it. Give that many to
+/// `join` before the pump.
+pub fn Mixer.guests(mut m: Mixer, dt: f32) -> (u64, i32) needs { plat.Plat } {
+    let t = m.look(dt)
+    m.turn = .Some(t)
+    let (n, left) = m.coming(t.want)
+    (n, if t.unheard { -1 } else { (t.queued.to_u64() + left).to_i32() })
+}
+/// How many pairs are mixed anew for the next `want`, in whole blocks, and how many of the last block go before them.
+fn Mixer.coming(m: Mixer, want: u64) -> (u64, u64) {
+    let left = if m.now == 0 { 0u64 } else { BLOCK - m.spare_used / 2 }
+    (if want > left { (want - left + BLOCK - 1) / BLOCK * BLOCK } else { 0 }, left)
+}
+/// Lays samples, left and right in turn, onto bus `b` for the next `pump`: see `guests`.
+pub fn Mixer.join(mut m: Mixer, b: Bus, move pairs: Vec<f32>) { if m.has(b) { m.guests.push((b.id.to_u64(), move pairs)) } }
 /// Makes sounds for as long as this frame may.
 fn Mixer.work(mut m: Mixer, unheard: bool) needs { plat.Plat } {
     let from = plat.Plat.now_ms()

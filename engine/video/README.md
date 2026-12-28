@@ -1,6 +1,6 @@
 # video
 
-Films from files: over the whole screen, on things in the world, in the interface. In browsers and in games for Linux; on the other systems a video still says that it does not play, and the game goes on.
+Films from files: over the whole screen, on things in the world, in the interface. In browsers, and natively with what the system has: [what plays where](#what-plays-where).
 
 ```blood
 k.roll("intro.mp4")                                                                  // in `init`: the opening film; later: a cutscene. Any key, tap or button skips it
@@ -14,20 +14,29 @@ In a scene a television is one line of an entity: `video file=news.mp4 wide=1.6`
 tools/bones video add film.mov my_game --name intro    # games/my_game/assets/intro.mp4 and intro.webm; ffmpeg does the work
 tools/bones video check my_game                        # which films do not play somewhere, and what to do; `bones check my_game` says it too
 ```
-| File | Holds | For |
-| --- | --- | --- |
-| `intro.mp4` | H.264, AAC | browsers, Macs, phones, Windows |
-| `intro.webm` | AV1, Opus | Linux, and browsers without H.264 |
+The `.mp4` holds H.264 and AAC, for browsers, Macs, phones and Windows; the `.webm` AV1 and Opus, for Linux and for browsers without H.264.
+A film of a phone may be turned: it stands upright. H.265 (HEVC), which many phones write, plays in few places: `video add` converts it.
 
-A release for one system holds only the file that plays there; the page holds both, and a player fetches one.
+## What plays where
+| | `.mp4`: H.264, AAC | `.webm`: AV1, VP8, VP9 | See-through parts | Tried |
+| --- | --- | --- | --- | --- |
+| Browsers | yes | yes | `.webm`, not in Safari | see [changes](../../changes/video.md) |
+| Linux, with the small player that comes along | where GStreamer is installed | AV1 with Opus; VP8, VP9 with GStreamer | no | x86-64; arm64 only the pictures |
+| Windows, with Media Foundation | yes | where Microsoft's VP9 extension is, as on most PCs | no: they are black | on one PC, Windows 10 |
+| macOS, iPhone, iPad, with AVFoundation | yes, and H.265 | no | written for `.mov` with HEVC and alpha | not yet |
+| Android 9 and newer, with MediaCodec | yes | yes | no | not yet |
+
+- **Windows N and KN** have no Media Foundation: their owner adds the "Media Feature Pack" in the settings, under optional features. Without it the game goes on without films and says so in the log.
+- A release for one system holds only the file of the pair that plays there; the page holds both, and a player fetches one.
+- On Linux the game brings the decoder ([below](#linux)); elsewhere the player's system decodes, and whoever ships the game brings none.
 
 | Layer | What it has |
 | --- | --- |
 | `kit` | `roll`, `roll_with` (subtitles `.srt` or `.vtt`, `wait`, `skip`, `gain`), `rolling`, `rolled`, `skip_roll`; `screen`, `video_mesh` for a surface of your own; `clip`, `video_image`; `k.videos[n].video` for the rest |
 | `video` | `Video.open`, `play`, `pause`, `seek`, `set_speed`, `set_ears`, `close`; `state`, `at`, `length`, `ended`, `problem`; `picture`, a texture |
 | `gfx` | `Frame.print` turns a picture into a map for the lit world, with smaller sizes for the distance |
-| `mixer` | `Mixer.reach` says how loud a place is in each ear; the browser plays the sound itself |
-| `rhi` | `video_open`, `video_do`, `video_facts`, `video_show`, `video_why` |
+| `mixer` | `Mixer.reach` says how loud a place is in each ear; the browser plays the sound itself. Natively `Mixer.guests` and `Mixer.join` put it on a bus of the game: `EFFECTS` for a screen in the world, a bus of its own, heard alone, for a film over the screen |
+| `rhi` | `video_open`, `video_do`, `video_facts`, `video_show`, `video_why`, `video_sound` |
 
 - **A film never stops a game.** One that is missing, damaged or refused is left out, and the log says why. A damaged one plays as far as it goes and keeps its last picture.
 - **A film is picture, not rule.** Ask `rolled()` or `ended` for a menu or a scene, never for what `tick` decides. In tools and films (`Kit.at_once`) the picture follows the game's own seconds: the same moment is the same picture, without sound.
@@ -50,6 +59,7 @@ A release for one system holds only the file that plays there; the page holds bo
   meanwhile it keeps. Both answer `FILM_MORE`, `FILM_END` or `FILM_BAD`.
 - Everything handed over is copied before the call returns. Pictures: NV12, I420, both with 10 bits, BGRA, RGBA, each with a see-through plane if there is one. Sound: floats, any rate, mono, stereo or 5.1. Colours the file does not name are guessed by its height.
 - `jump(at)` goes to a picture from which decoding can begin, at or before `at`. film.c leaves out what is too early, and calls `jump(0)` for the next round of a loop.
+- Systems get the edit list of an `.mp4` wrong, which nearly every film from ffmpeg has: Media Foundation gives its pictures 133 ms and its sound 43 ms too late. [film_due.h](../rhi/native/film_due.h) reads from the file when the first sample is due, and the way takes the difference from all times.
 - Times are seconds from the beginning of the film, in `double`. A way that does not know the length says 0.
 - What cannot be played says why with `film_why` and gives `NULL`. A file that nobody can open is looked for under the same name with `.mp4`, `.webm`, `.mov` or `.m4v`: so `intro.webm` beside `intro.mp4` plays where only that one can.
 
@@ -61,7 +71,7 @@ pinned sources, `tools/fetch-native.sh` calls it. They add 0.67 MB to the progra
 3. Otherwise the film is left out, and the log says why and what makes the file.
 
 It plays 8 bits a colour, 4:2:0, up to 8192 pixels a side, with film grain; sound in mono, stereo or 5.1. One thread for each film.
-**Opus and not Vorbis** for the sound: its decoder is 65 kB packed, a small one for Vorbis would be 20, but nearly every AV1 `.webm` has Opus, every ffmpeg writes it well, it sounds better at the same size, which a minute of film makes up for, and it is tested against damaged files all the time.
+**Opus and not Vorbis** for the sound: its decoder is 65 kB packed, a small one for Vorbis would be 20, but nearly every AV1 `.webm` has Opus, every ffmpeg writes it well, it sounds better at the same size, and its decoder is tested against damaged files all the time.
 
 Patents: the Alliance for Open Media gives AV1 away without fees, but a patent pool, [Sisvel](https://www.sisvel.com/licensing-programmes/audio-and-video-coding-decoding/video-coding-platform-av1/), claims fees for it from whoever sells devices or products that play it; this is no legal advice.
 
@@ -70,7 +80,25 @@ Patents: the Alliance for Open Media gives AV1 away without fees, but a patent p
 **The sound is the clock.** Natively the game mixes: once a picture it takes the film's next samples from `rhi.Host.video_sound`, gives them to `mixer` and says how many samples lie before them until the loudspeaker. From that film.c knows which moment
 is heard now, and shows the picture of that moment. A game that stands still for a second stops the film as well, and nothing drifts apart. Films without sound, and all while nobody hears anything, go by the clock on the wall.
 
-`tools/test-films.sh` tests `film.c` with a film that is made in the test, without a screen or a sound device.
+| Way | File | Tried |
+| --- | --- | --- |
+| Media Foundation | `film_windows.c` | on Windows 10: all below |
+| AVFoundation | `film_apple.m` | only read by a compiler, against stand-ins for Apple's headers |
+| MediaCodec | `film_android.c` | only read by a compiler, against stand-ins for the NDK's headers |
+
+**On Windows 10** (RTX 5080, Ryzen 7 5800X, other work beside it), a film of 1920x1080 with 30 pictures a second:
+
+| | |
+| --- | --- |
+| From `roll` to the first picture | 68 to 95 ms |
+| The game's own thread, in a frame | 0.3 to 0.6 ms on average. 0.7 ms with the larger half of a picture, 0.5 ms with the rest, 1.2 ms where both fall into one frame |
+| Decoding, on the film's thread | 2.4 ms a picture |
+| Sound and picture | 0 to 10 ms apart, by SDL's record of what the loudspeaker gets; what the loudspeaker adds is taken from what the system says |
+| 100 films one after the other | `.mp4`: memory and handles as after the first ten. `.webm`: two handles a film stay behind in Windows |
+| The program | 38 kB larger, whether a game has a film or not |
+
+**To try it on another system:** `sh tools/test-films.sh` tests `film.c` with a film made in the test, and then, on macOS and Windows, what the system makes of seventeen files, turned, silent and damaged. `tools/film-look.sh FILE` tells of one.
+Then see and hear `games/video_demo`; `WHEN="60P 120P 180J 240F 300G"` presses its keys in those frames: stop, on, jump, twice as fast, as it was. The bar on top of its films counts sixtieths of a second, and a beep comes with each full one.
 
 ## What was turned down
 - **A `Film` object that the game steps and draws itself.** Three calls every frame instead of one line, and each forgotten one is a black screen.
