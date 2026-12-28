@@ -335,7 +335,12 @@ static int file_path(char *path, size_t cap, const uint8_t *p, size_t n, int loc
   }
   return 1; }
 // For whoever hands a file to the system by its path, as films are: 1 when it may be opened, 0 when it lies outside of the fence, -1 when a mod has put another in its place, which has no path.
-int bones_plat_asset_at(const uint8_t *p, size_t n, char *o, size_t cap) { if (!file_path(o, cap, p, n, 0)) { refused(p, n); return 0; } return over_of(p, n) ? -1 : 1; }
+// A release holds only the one of `intro.mp4` and `intro.webm` that its system plays: where the file is not there, the other is taken.
+int bones_plat_asset_at(const uint8_t *p, size_t n, char *o, size_t cap) {
+  if (!file_path(o, cap, p, n, 0)) { refused(p, n); return 0; } if (over_of(p, n)) return -1; struct stat st; if (!stat(o, &st)) return 1;
+  static const char *const ends[] = { ".webm", ".mp4", ".mov", ".m4v" }; size_t k = n; while (k && p[k - 1] != '.' && p[k - 1] != '/') k--; char name[2048], f[2048]; if (!k || p[k - 1] != '.' || k > sizeof name - 8) return 1; memcpy(name, p, --k);
+  for (size_t e = 0; e < sizeof ends / sizeof *ends; e++) { const size_t m = strlen(ends[e]); memcpy(name + k, ends[e], m + 1); if (file_path(f, sizeof f, (const uint8_t *)name, k + m, 0) && !stat(f, &st) && strlen(f) < cap) { memcpy(o, f, strlen(f) + 1); break; } }
+  return 1; }
 static uint32_t file_slot(const uint8_t *p, size_t n, int local) { uint32_t i = 1; while (i < 256 && GET(files[i].used)) i++; if (i == 256) { fprintf(stderr, "[bones] 255 files are being read at once; the next one is refused\n"); return 0; } files[i].p = NULL; files[i].n = -1; files[i].go = 0; files[i].used = 1; if (!file_path(files[i].path, sizeof files[i].path, p, n, local)) { *files[i].path = 0; files[i].n = -2; refused(p, n); } return i; }
 uint32_t bones_plat_file_open(const uint8_t *p, size_t n) { uint32_t i = file_slot(p, n, 0); if (i && *files[i].path && !over_fill(i, p, n)) file_fill((void *)(uintptr_t)i); return i; }
 static uint32_t file_start(const uint8_t *p, size_t n, int local) { uint32_t i = file_slot(p, n, local); if (i && *files[i].path && !over_fill(i, p, n)) { SDL_Thread *t = SDL_CreateThread(file_thread, "bones file", (void *)(uintptr_t)i); if (t) { SDL_DetachThread(t); PUT(files[i].go, 1); } else file_fill((void *)(uintptr_t)i); } return i; }

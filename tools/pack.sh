@@ -56,7 +56,7 @@ if [ "$(uname -s)" = Linux ]; then
   own=$PWD/build/cc-release-lib; rm -rf "$own"; mkdir -p "$own"; s=$(clang --rtlib=libgcc -print-file-name=libgcc_s.so.1); [ ! -f "$s" ] || cp -L "$s" "$own/"
   # A game that names no video holds nothing of what plays them: when it is linked, empty functions take their place, and the linker drops the rest.
   bare=; case " $(node tools/wasm/held.mjs "$g") " in *" videos "*) bare=$own/films.o; clang --sysroot="$root" --gcc-install-dir="$(dirname "$gcc")" -std=gnu17 -O2 -c engine/rhi/native/without/films.c -o "$bare"
-    for f in open do facts show sound why; do bare="$bare -Wl,--wrap=bones_gpu_video_$f"; done ;;
+    for f in open do facts show sound why; do bare="$bare -Wl,--wrap=bones_gpu_video_$f"; done; cc=$PWD/build/cc-release-bare.sh ;; # by another name, or Blood would build everything anew whenever the two kinds take turns
   *) [ -f engine/rhi/third_party/player/linux/lib/libbones_player.a ] || { echo "$g has videos, and the player for them is missing: run tools/build-player.sh" >&2; exit 1; }; node tools/videos.mjs check "$g" linux >&2 ;; esac
   printf '#!/bin/sh\nfor a; do case "$a" in -c|-E|-S|--version|-v) exec clang --sysroot="%s" --gcc-install-dir="%s" "$@" ;; esac; done\nexec clang -fuse-ld=lld --sysroot="%s" --gcc-install-dir="%s" -L"%s" -Wl,--allow-shlib-undefined "$@" %s\n' "$root" "$(dirname "$gcc")" "$root" "$(dirname "$gcc")" "$own" "$bare" > "$cc"; chmod +x "$cc"
   BLOOD_CC=$cc BLOOD_NO_RELR=1 tools/blood build "$g.main" -o "$out/$g" >&2

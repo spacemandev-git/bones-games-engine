@@ -62,9 +62,9 @@ export function calls(from, to, encoders, { whole = false } = {}) {
   const has = n => new RegExp(` ${n}\\b`).test(encoders), h264 = ['libx264', 'libopenh264', 'h264_videotoolbox'].find(has), av1 = ['libsvtav1', 'libaom-av1'].find(has), lack = [!h264 && 'H.264 (libx264)', !av1 && 'AV1 (libsvtav1)', !has('libopus') && 'Opus (libopus)'].filter(Boolean); if (lack.length) return { lack }
   // Sizes must be even; more than 1920 pixels take several times the work and show nothing more on a television in a game.
   const size = whole ? 'scale=trunc(iw/2)*2:trunc(ih/2)*2' : "scale=w='trunc(iw*min(1,1920/max(iw,ih))/2)*2':h='trunc(ih*min(1,1920/max(iw,ih))/2)*2'", head = ['-nostdin', '-hide_banner', '-loglevel', 'error', '-y', '-i', from, '-map', '0:v:0', '-map', '0:a:0?', '-map_metadata', '-1', '-map_chapters', '-1', '-vf', size + ',format=yuv420p', '-ac', '2', '-ar', '48000']
-  return { mp4: [...head, '-c:v', h264, ...h264 === 'libx264' ? ['-preset', 'slow', '-crf', '22'] : ['-b:v', '6M'], '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', to + '.mp4'],
-    // A picture that needs no other every two seconds: so far a jump has to decode at most.
-    webm: [...head, '-c:v', av1, ...av1 === 'libsvtav1' ? ['-preset', '6', '-crf', '32'] : ['-cpu-used', '6', '-row-mt', '1', '-crf', '32', '-b:v', '0'], '-force_key_frames', 'expr:gte(t,n_forced*2)', '-c:a', 'libopus', '-b:a', '96k', to + '.webm'] } }
+  return { mp4: [...head, '-c:v', h264, ...h264 === 'libx264' ? ['-preset', 'slow', '-crf', '22', '-maxrate', '10M', '-bufsize', '20M'] : ['-b:v', '6M'], '-c:a', 'aac', '-b:a', '160k', '-movflags', '+faststart', to + '.mp4'],
+    // At most 5 Mbit a second, and in a form that decodes easily: one thread of the player's machine does it. A picture that needs no other every two seconds: so far a jump has to decode at most.
+    webm: [...head, '-c:v', av1, ...av1 === 'libsvtav1' ? ['-preset', '6', '-crf', '32', '-maxrate', '5M', '-bufsize', '10M', '-svtav1-params', 'fast-decode=1'] : ['-cpu-used', '6', '-row-mt', '1', '-crf', '32', '-b:v', '5M'], '-force_key_frames', 'expr:gte(t,n_forced*2)', '-c:a', 'libopus', '-b:a', '96k', to + '.webm'] } }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const [what, where, system] = process.argv.slice(2)

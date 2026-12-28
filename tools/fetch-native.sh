@@ -19,9 +19,9 @@ if [ -d sdl3 ] && [ ! -d "$sdl" ]; then mv sdl3 "$sdl"; echo "SDL3 moved to engi
   if [ -d "$sdl/$d" ] && [ -d "wgpu/$d" ]; then echo "Everything is ready; run this again to fetch it all anew."; exit; fi; fi
 packages() { echo "$1" >&2; cat >&2 <<'TEXT'
 Install these development packages and run this again:
-  Debian, Ubuntu  sudo apt install clang cmake unzip xz-utils pkg-config libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl-dev libpipewire-0.3-dev libpulse-dev libasound2-dev libudev-dev libdbus-1-dev
-  Fedora          sudo dnf install clang cmake unzip xz pkgconf libX11-devel libXext-devel libXrandr-devel libXcursor-devel libXfixes-devel libXi-devel libXScrnSaver-devel libXtst-devel libxkbcommon-devel wayland-devel wayland-protocols-devel libdecor-devel mesa-libEGL-devel pipewire-devel pulseaudio-libs-devel alsa-lib-devel systemd-devel dbus-devel
-  Arch            sudo pacman -S --needed clang cmake unzip xz pkgconf libx11 libxext libxrandr libxcursor libxfixes libxi libxss libxtst libxkbcommon wayland wayland-protocols libdecor mesa pipewire libpulse alsa-lib systemd-libs dbus
+  Debian, Ubuntu  sudo apt install clang cmake make unzip xz-utils pkg-config libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl-dev libpipewire-0.3-dev libpulse-dev libasound2-dev libudev-dev libdbus-1-dev
+  Fedora          sudo dnf install clang cmake make unzip xz pkgconf libX11-devel libXext-devel libXrandr-devel libXcursor-devel libXfixes-devel libXi-devel libXScrnSaver-devel libXtst-devel libxkbcommon-devel wayland-devel wayland-protocols-devel libdecor-devel mesa-libEGL-devel pipewire-devel pulseaudio-libs-devel alsa-lib-devel systemd-devel dbus-devel
+  Arch            sudo pacman -S --needed clang cmake make unzip xz pkgconf libx11 libxext libxrandr libxcursor libxfixes libxi libxss libxtst libxkbcommon wayland wayland-protocols libdecor mesa pipewire libpulse alsa-lib systemd-libs dbus
 TEXT
 }
 ver=v29.0.1.1

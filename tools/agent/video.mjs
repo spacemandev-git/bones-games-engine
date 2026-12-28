@@ -6,7 +6,7 @@ import { ROOT, Refusal, exec, game, rel } from './core.mjs'
 import { calls, facts, judge, told } from '../videos.mjs'
 
 const NO_FFMPEG = ['ffmpeg makes the two files, and it is not on this machine', 'install it: brew install ffmpeg, sudo apt install ffmpeg, sudo dnf install ffmpeg-free, sudo pacman -S ffmpeg or winget install ffmpeg. Then say the same again']
-const mb = f => `${(statSync(f).size / 1e6).toFixed(1)} MB`
+const mb = f => { const n = statSync(f).size; return n < 1e6 ? `${Math.max(1, Math.round(n / 1e3))} KB` : `${(n / 1e6).toFixed(1)} MB` }
 export const VIDEO = {
   video: {
     about: 'Films for a game: add FILE GAME makes NAME.mp4 and NAME.webm in its assets from any film, which together play in every browser and on every system; the game only names NAME.mp4 (`k.roll("intro.mp4")`, `video file=news.mp4`). check GAME says which of its films do not play somewhere. engine/video/README.md tells the rest.',
