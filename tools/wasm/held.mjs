@@ -42,7 +42,7 @@ export const PARTS = {
   // A game that is missed here still has its models and people, but all at once. `Track.build(` is a game's own; `s.build(` is the stage's only in a game that has one.
   making: /(?<!\b[A-Z]\w*)\.(model|build|ask)\s*\(|\b(Kit|Stage|Models)\.(model|build|ask)\s*\(|\.scene\b|(?<!\.)\bentity\b/, dressing: /\.(actor|cast)\s*\(|\bnpc\b/,
   // `wear` alone is a word of themes too; a game that wears things has the list of them, or fills `k.gear` itself.
-  gear: /\.(un)?equip(_in)?\s*\(\s*[^)\s]|\bgear\.txt\b|\bk\.gear\b|\blogic\.Gear\b/,
+  gear: /\bnpc\b[^\n]*\bwears=|\.(un)?equip(_in)?\s*\(\s*[^)\s]|\bgear\.txt\b|\bk\.gear\b|\blogic\.Gear\b/,
   // Its things may come from files: ready ones, or as they are. `gear.txt` is read below.
   forged: /=[^\n=]*\bfile\s+[\w./-]+\.\w+\b|\bk\.gear\s*=|\blogic\.Gear\b/,
   // They may be made from recipes, which brings the workshop of `model` with it, 380 kB packed. The files that a list names are made ready by tools/bake.sh and need neither

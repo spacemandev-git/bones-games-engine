@@ -15,6 +15,8 @@ pub struct Rack {
     bodies: Vec<Shape> = []
     pieces: Vec<Made> = []
     asked: Vec<Order> = []
+    /// Pieces for later, made while nobody waits for one.
+    ahead: Vec<Order> = []
     sewing: par.Later<Sewing> = par.Later { row: [] }
     files: Vec<(Wish, u32, Order, bool)> = []
     /// Bodies without what is covered, for those who wear something; the oldest that nobody shows go when there are many.
@@ -31,7 +33,7 @@ struct Trim { key: str, body: u64, cover: Unseen, left: Vec<Vec<u32>> = [], mode
 /// A piece by its words, slot and body; without one while it is on its way, and for good when there is nothing to see or something was wrong.
 struct Made { key: str, piece: Option<Piece> = Option.None, hides: Hidden = Hidden {}, done: bool = false }
 /// Who asked for a piece: all of the body that it needs to know.
-struct Order { key: str, what: str, name: str, slot: str, hides: str, over: bool, shape: u32, rig: anim.Rig, sockets: Vec<cast.Socket>, eyes: f32 }
+struct Order { key: str, what: str, name: str, slot: str, hides: str, over: bool, shape: u32, rig: anim.Rig, sockets: Vec<cast.Socket>, eyes: f32, later: bool }
 /// A piece in the making: woven by `job` or brought by `file`, then `models`, then what it covers, then its models go to the graphics card one at a time.
 struct Sewing { order: Order, job: Option<cast.Job> = Option.None, mine: Vec<str> = [], file: Option<Arrival> = Option.None, hanging: Hanging = Hanging {}, models: Vec<geo.Model> = [], feels: Option<Covering> = Option.None, piece: Piece = Piece {}, hides: Hidden = Hidden {}, fault: str = "" }
 /// Models from near to far, and what carries them: palette entries of the wearer, each with the way from where the piece was made to where it is worn, both at rest. The third is the joint
@@ -54,12 +56,16 @@ struct Worn {
     under: str = ""
     sway: Vec<Sway> = []
     waits: bool = false
+    /// Of a hero: all that the list has is made for them, a little in every frame.
+    all: bool = false
+    /// The list of which all was asked for ahead, by its edition and one more.
+    ahead: u32 = 0
     /// How the hands were held before there was something in them.
     grip: Option<[f32; 2]> = Option.None
 }
 
 //# Gear
-/// Puts a thing of `assets/gear.txt` on, by its name; the list says what it is and where it goes, see `logic.Gear`. A recipe does as well: "helmet color=gold". Gives back what
+/// Armour, clothes, weapons, tools: puts a thing of `assets/gear.txt` on in place of what is there (swap armor), by its name; the list says what it is and where it goes, see `logic.Gear`. A recipe does as well: "helmet color=gold". Gives back what
 /// is not worn now and was, or was asked for in vain: what had to come off goes back into the bag. The person is seen in the old things until the new ones are made.
 pub fn Actor.equip(mut a: Actor, mut k: Kit, name: str) -> Vec<str> needs { rhi.Host, plat.Plat } { a.equip_in(mut k, "", name) }
 /// The same for a thing that fits several slots: `equip_in(mut g.k, "off hand", "dagger")`.
@@ -111,11 +117,51 @@ fn Actor.dresses(a: Actor) -> bool needs { plat.Plat } {
 }
 /// Whether something that was put on is still being made: until it is there, the old things are seen.
 pub fn Actor.changes(a: Actor) -> bool { a.wears.waits }
-pub fn Hero.equip(mut h: Hero, mut k: Kit, name: str) -> Vec<str> needs { rhi.Host, plat.Plat } { h.look.equip(mut k, name) }
+/// Makes these things for somebody before they put them on, a little in every frame: then a change is seen at once. Say it of what goes into the bag, of a shop that opens, of a chest. For a
+/// hero all of a list of up to 40 things, with the first six models of your own, is made by itself after the first `equip` or `wear`; what is named here comes first.
+pub fn Actor.ready(mut a: Actor, mut k: Kit, names: [str]) needs { rhi.Host, plat.Plat } { if held.gear() && names.len() > 0 && a.dresses() && k.gear_here() { a.soon(mut k, names) } }
+/// Puts these before all else that is made for later.
+fn Actor.soon(mut a: Actor, mut k: Kit, names: [str]) {
+    let was = std.mem.take(mut k.rack.ahead)
+    let armour = a.armoured(k)
+    for n in names {
+        let t = k.gear.find(n, true) catch { logic.Unworn { why } => {
+            k.rack.said.push("gear: $why")
+            continue
+        } }
+        // For the first slot that it fits: what goes into the other hand is made when it goes there.
+        if t.slots.len() > 0 { a.put_on_order(mut k, t.slots[0], t, armour, true) }
+    }
+    for o in move was { if !k.rack.ahead.any({ q => q.key == o.key }) { k.rack.ahead.push(move o) } }
+}
+const AHEAD_FILES: u32 = 6
+/// All of the list behind what was named, once for each edition of it.
+fn Actor.ahead(mut a: Actor, mut k: Kit) {
+    if !a.wears.all || a.wears.ahead == k.rack.edition + 1 || !k.rack.here || k.at_once() || k.gear.things.len() > 40 { return }
+    a.wears.ahead = k.rack.edition + 1
+    let named = std.mem.take(mut k.rack.ahead)
+    // A model of a game's own may bring 20 MB of pictures, so only the first of these come unasked.
+    let (names, files): (Vec<str>, u32) = ([], 0)
+    for t in k.gear.things {
+        if t.what.starts_with("file") { files += 1 }
+        if !t.what.starts_with("file") || files <= AHEAD_FILES { names.push(t.name.clone()) }
+    }
+    a.soon(mut k, names)
+    for o in move std.mem.replace(mut k.rack.ahead, move named) { if !k.rack.ahead.any({ q => q.key == o.key }) { k.rack.ahead.push(move o) } }
+}
+pub fn Hero.equip(mut h: Hero, mut k: Kit, name: str) -> Vec<str> needs { rhi.Host, plat.Plat } {
+    h.look.wears.all = true
+    h.look.equip(mut k, name)
+}
 pub fn Hero.equip_in(mut h: Hero, mut k: Kit, slot: str, name: str) -> Vec<str> needs { rhi.Host, plat.Plat } { h.look.equip_in(mut k, slot, name) }
 pub fn Hero.unequip(mut h: Hero, mut k: Kit, slot: str) -> Vec<str> needs { rhi.Host, plat.Plat } { h.look.unequip(mut k, slot) }
 pub fn Hero.worn(h: Hero) -> str { h.look.worn() }
-pub fn Hero.wear(mut h: Hero, mut k: Kit, line: str) needs { rhi.Host, plat.Plat } { h.look.wear(mut k, line) }
+pub fn Hero.wear(mut h: Hero, mut k: Kit, line: str) needs { rhi.Host, plat.Plat } {
+    h.look.wears.all = true
+    h.look.wear(mut k, line)
+}
+/// See `Actor.ready`.
+pub fn Hero.ready(mut h: Hero, mut k: Kit, names: [str]) needs { rhi.Host, plat.Plat } { h.look.ready(mut k, names) }
 //#
 
 /// A mistake that would come in every frame is told once.
@@ -172,21 +218,53 @@ fn Actor.order(mut a: Actor, mut k: Kit) {
     a.wears.edition = k.rack.edition
     a.wears.want.clear()
     a.wears.waits = true
-    let armour = false
-    let n = logic.worn_in(a.wears.line, "chest")
-    if !n.is_empty() { armour = is_armour((k.gear.find(n, true) catch { logic.Unworn { .. } => logic.Thing {} }).what) || k.gear.fact(n, "layer") == "armour" }
+    let armour = a.armoured(k)
     for q in logic.worn_list(a.wears.line) {
         let t = k.gear.find(q.1, true) catch { logic.Unworn { .. } => { continue } }
-        let (hides, over) = (k.gear.fact(q.1, "hides"), armour && ["back", "neck", "waist"].any({ s => s == q.0 }))
-        let key = "${t.what}|${q.0}|$hides|$over|${a.wears.shape}"
-        a.wears.want.push((q.0.clone(), key.clone()))
-        if k.rack.pieces.any({ m => m.key == key }) { continue }
-        k.rack.pieces.push(Made { key: key.clone() })
-        for c in a.dressed { k.rack.asked.push(Order { key: key.clone(), what: t.what.clone(), name: t.name.clone(), slot: q.0.clone(), hides: hides.clone(), over, shape: a.wears.shape, rig: c.cast.rig.clone(), sockets: c.cast.sockets.clone(), eyes: c.cast.eyes }) }
+        a.put_on_order(mut k, q.0, t, armour, false)
     }
+}
+fn Actor.armoured(a: Actor, k: Kit) -> bool {
+    let n = logic.worn_in(a.wears.line, "chest")
+    !n.is_empty() && (is_armour((k.gear.find(n, true) catch { logic.Unworn { .. } => logic.Thing {} }).what) || k.gear.fact(n, "layer") == "armour")
+}
+/// Asks for one piece, unless it is there or on its way. `later`: nobody waits for it.
+fn Actor.put_on_order(mut a: Actor, mut k: Kit, slot: str, t: logic.Thing, armour: bool, later: bool) {
+    let (hides, over) = (k.gear.fact(t.name, "hides"), armour && ["back", "neck", "waist"].any({ s => s == slot }))
+    let key = "${t.what}|$slot|$hides|$over|${a.wears.shape}"
+    if !later { a.wears.want.push((slot.clone(), key.clone())) }
+    if k.rack.pieces.any({ m => m.key == key }) {
+        if !later { k.rack.hurry(key) }
+        return
+    }
+    if later && k.rack.ahead.any({ o => o.key == key }) { return }
+    for c in a.dressed {
+        let o = Order { key: key.clone(), what: t.what.clone(), name: t.name.clone(), slot: slot.clone(), hides: hides.clone(), over, shape: a.wears.shape, rig: c.cast.rig.clone(), sockets: c.cast.sockets.clone(), eyes: c.cast.eyes, later }
+        if later { k.rack.ahead.push(move o) } else {
+            k.rack.ahead = [q.clone() for q in k.rack.ahead if q.key != key]
+            k.rack.pieces.push(Made { key: key.clone() })
+            k.rack.asked.push(move o)
+        }
+        return
+    }
+}
+/// Somebody waits now for a piece that was begun for later.
+fn Rack.hurry(mut r: Rack, key: str) {
+    for o in mut r.asked { if o.key == key { o.later = false } }
+    for f in mut r.files { if f.2.key == key { f.2.later = false } }
+    for s in mut r.sewing.row { if s.job.order.key == key { s.job.order.later = false } }
+    r.queue()
+}
+/// What somebody waits for comes before what is made for later.
+fn Rack.queue(mut r: Rack) {
+    let late = [s.ticket for s in r.sewing.row if s.job.order.later]
+    let soon = [s.ticket for s in r.sewing.row if !s.job.order.later]
+    if late.is_empty() || soon.is_empty() || !r.sewing.row[0].job.order.later { return }
+    for i in 0..soon.len() { r.sewing.hurry(soon[soon.len() - 1 - i]) }
 }
 /// Before it is drawn: takes over what was asked before the list was there, a list that was edited, and pieces that are finished.
 fn Actor.follow(mut a: Actor, mut k: Kit) {
+    a.ahead(mut k)
     if k.rack.here && a.wears.asks.len() > 0 {
         let asks = std.mem.take(mut a.wears.asks)
         for q in asks {
@@ -356,7 +434,7 @@ fn Actor.draw_worn(a: Actor, mut b: gfx.Batch, at: math.Mat4, skin: [math.Mat4],
 fn Kit.sew_on(mut k: Kit) needs { rhi.Host, plat.Plat } {
     // A frame has little to give away; what is worn takes its part of that and never the whole of it.
     let s = if k.spare.endless() { k.spare } else { par.Share.whole() }
-    if !k.spare.endless() { s.begin(if k.spare.open() { k.goal() * 0.08 } else { 0.0 }) }
+    if !k.spare.endless() { s.begin(if !k.spare.open() { 0.0 } else if k.rack.asked.any({ o => !o.later }) || k.rack.sewing.row.any({ q => !q.job.order.later }) || k.rack.trims.any({ t => !t.done }) { k.goal() * 0.08 } else { k.goal() * 0.04 }) }
     let from = plat.Plat.now_ms()
     k.sew(mut s)
     k.trim(mut s)
@@ -397,6 +475,11 @@ fn Kit.sew(mut k: Kit, mut s: par.Share) needs { rhi.Host, plat.Plat } {
     if k.rack.list.is_none() { return }
     k.read_gear()
     for t in std.mem.take(mut k.rack.said) { k.tell(t) }
+    // One at a time, and only when all is done that somebody waits for.
+    if !s.endless() && s.open() && k.showing && k.rack.asked.is_empty() && k.rack.files.is_empty() && k.rack.sewing.len() == 0 && k.rack.ahead.try_remove(0) is .Some(o) {
+        k.rack.pieces.push(Made { key: o.key.clone() })
+        k.rack.asked.push(move o)
+    }
     let asked = std.mem.take(mut k.rack.asked)
     for o in move asked {
         // What a piece hides is found on the near model, which may still be on its way.
@@ -418,6 +501,7 @@ fn Kit.sew(mut k: Kit, mut s: par.Share) needs { rhi.Host, plat.Plat } {
     }
     k.fetch_pieces()
     if k.rack.sewing.len() == 0 { return }
+    k.rack.queue()
     let row = std.mem.replace(mut k.rack.sewing, par.Later.new())
     while row.turn(mut s, { => plat.Plat.now_ms() }, { _t, mut w => if w.step(mut k) { par.Go.Done } else { par.Go.On } }) is .Some(d) {
         let w = d.1
@@ -438,7 +522,17 @@ fn Kit.no_piece(mut k: Kit, o: Order, why: str) needs { plat.Plat } {
 const ALONE: str = "alone"
 /// Begins with a piece from the words of a recipe.
 fn Kit.cut(mut k: Kit, move o: Order) needs { plat.Plat } {
-    let (job, mine) = o.begin(k.rack.bodies[o.shape.to_u64()]) catch { cast.Bad { why } => { return k.no_piece(o, why) } }
+    let (job, mine) = o.begin(k.rack.bodies[o.shape.to_u64()]) catch { cast.Bad { why } => {
+        // "cape color=red" means the ready cape.
+        for said in ["wear", "gear"] { if why.contains("write \"$said ") {
+            let better = std.text.join([{
+                let w = l.trim().split(" ")[0].clone()
+                if why.contains("write \"$said $w\"") { "$said ${l.trim()}" } else { l.trim().clone() }
+            } for l in o.what.split(" + ")], " + ")
+            if better != o.what { return k.cut(Order { what: better, ..o }) }
+        } }
+        return k.no_piece(o, why)
+    } }
     let _ = k.rack.sewing.add(Sewing { order: o, job: .Some(job), mine })
 }
 /// The piece is woven on the body of who wears it and over what they wear by themselves, which is not drawn.

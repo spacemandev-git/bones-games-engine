@@ -364,6 +364,48 @@ g.screens.open(mut g.k, "shop")                  // from your rules; also shut, 
 **Your own part**, used like any other: `part price` on the left edge, its lines below, then `price of=12`, where it says `{of}`.
 **The look** is the theme's: `KitDesc.theme`, see bones guide interface. Texts `"@key"` come from the game's words.
 
+## equipment
+packages: logic
+about: armour, clothes, weapons and tools that people put on and take off while the game runs; saving, shops, guards
+**The whole thing in one command:** `bones ui add my_game wardrobe` puts a window (key I) beside the hero with slots and bag, a list of things and saving into the game. Change it from there. The hero must be a character of `cast`; the command sees to that.
+
+**The things** are lines of `assets/gear.txt`, taken anew whenever you save it:
+```text
+steel helmet    armour=4 price=30     = helmet color=steel plume=red
+breastplate     armour=6              = cuirass color=steel + pauldrons color=steel
+wizard robe                           = robe color=blue
+great sword     takes=off hand        = blade long=1.2
+dagger          slot=main hand, off hand = blade long=0.3
+horned helmet   slot=head armour=5    = file horned.glb
+lucky charm     slot=charm luck=2     = nothing
+```
+Left of ` = `: the name and whatever your rules want to know (`armour=4`). Right of it what it looks like: words of a character's recipe with ` + ` between them (`bones character list wardrobe`, `gear`), `file NAME` for a model of yours, or `nothing`.
+Slots: `head face neck chest shoulders arms hands waist legs feet back`, `main hand`, `off hand`, and any you invent. Most words know theirs; else say `slot=`. `takes=` what else it fills, `not=` what cannot be on with it.
+
+**In the game** (an `Actor` from `k.actor` has the same calls):
+```blood
+let hero = kit.Hero.cast(mut k, mut level.world, "wayfarer", cast.Options {}, math.Vec3.ZERO, 0.0)
+
+let off = g.hero.equip(mut g.k, "great sword")      // puts it on; gives back what came off for it: Vec<str>, for the bag
+let off = g.hero.unequip(mut g.k, "head")           // a slot, or a thing by its name
+g.hero.equip_in(mut g.k, "off hand", "dagger")      // for a thing that fits two slots
+let line = g.hero.worn()                            // "head=steel helmet; main hand=great sword": save this text, send it
+g.hero.wear(mut g.k, line)                          // puts on just that. Every frame if you like: the same line costs nothing
+let armour = g.k.gear.sum(g.hero.worn(), "armour")  // for your rules; one thing: g.k.gear.number("steel helmet", "price")
+g.hero.ready(mut g.k, ["gold helmet"])              // makes it ahead: a chest that opens, a shop. A hero's list (up to 40, six of them files) comes ready by itself
+```
+Nothing else to do: what is worn moves with the body, throws its shadow, and what lies under it is not drawn. A blow or a walk goes on through a change. Until a new thing is made, a few pictures, the old one stays.
+A thing is made for one body, so ten guards of one recipe share theirs. It takes about 0.08 MB for each shape of body; a sculpted model with pictures of 1,024 about 20 MB on the graphics card, once.
+
+**In a scene:** `npc who=baker-3 wears="head=steel helmet; main hand=iron sword"`.
+
+**Your own model** (`file helmet.glb`): modelled around our figure, with its joints (`bones model guide`), it bends with the body. Without joints it sits on the one joint of its slot: head, hand, back. `bones sculpt` pieces fit as they are. Say `hides=hair` or `hides=nothing` when what lies under it should go or stay. A game that is built for players gets such files ready made and small.
+
+**Saving:** `@derive(logic.State) pub struct Kept { bag: Vec<str> = [], worn: str = "" }`, `logic.save("me", kept, 1)`, `logic.load("me", mut kept)`, then `g.hero.wear(mut g.k, kept.worn)`.
+
+**What it cannot do:** only people of `cast` with our joints wear things, not animals and not models of your own with other joints. Boots of leather show through a tight greave: wear short ones. A wide gown lets the tip of a hip plate through. Painted people (`look painted`) wear painted pieces, whose edges are soft.
+A slip is named in the console with what there is: `gear: there is no thing "steel helm" in the list; near it: steel helmet`.
+
 ## abilities
 packages: 
 about: on a screen from text while one plays: abilities with cool-downs, a wheel to choose from, marks over things, skill trees
