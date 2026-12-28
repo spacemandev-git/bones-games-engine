@@ -6,7 +6,7 @@ const s = createServer((q, r) => { const f = files[q.url]; if (!f) { r.statusCod
 const engine = kind.replace(/^ws/, '')
 const { chromium, firefox } = await import('playwright-core')
 // Without a sandbox, for it runs in a namespace of its own; without the graphics card, for nothing is drawn.
-const b = engine === 'firefox' ? await firefox.launch({ headless: true }) : await chromium.launch({ executablePath: installed(), args: ['--headless=new', '--no-sandbox', '--disable-gpu', '--disable-software-rasterizer', '--disable-background-networking'] })
+const b = engine === 'firefox' ? await firefox.launch({ headless: true }) : await chromium.launch({ executablePath: installed(), args: ['--headless=new', '--no-sandbox', '--disable-gpu', '--disable-software-rasterizer', '--disable-background-networking', '--allow-loopback-in-peer-connection'] })
 try {
   const p = await b.newPage({ viewport: { width: 200, height: 100 } }); p.on('pageerror', e => console.error(`${engine}: ${e.message}`)); p.on('console', m => m.type() === 'error' && console.error(`${engine}: ${m.text()}`))
   await p.goto(`http://127.0.0.1:${s.address().port}/${kind === engine ? '' : '?ws'}`); await p.waitForFunction(() => window.go)

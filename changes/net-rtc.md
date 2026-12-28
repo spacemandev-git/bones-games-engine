@@ -10,3 +10,4 @@
 - `ws.Reach`: where browsers find this machine, from its network cards or from a name.
 - `tools/swarm`: `direct=2` gives players direct lines beside their WebSockets, some of which die in silence; hostile clients `cards`, `stuns` and `lines`.
 - `tools/net_line`: browsers with and without a direct line, and `CUT=` lets UDP die in the middle or from the start.
+- `tools/test/line.mjs`: a real browser against a real world server, with the direct line and without.
