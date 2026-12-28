@@ -32,20 +32,35 @@ let saved = w.snapshot(); let _ = w.restore(saved); let h = w.hash()
 
 ## Numbers
 
-Linux arm64 on fast cores (Cortex-X925), nothing else on them; ms per tick, median and slowest of ticks 60 to 200, mean of two runs. In brackets: before contacts were kept, joints went in lanes and threads kept their share (0.7's solver, built with the same compiler).
+Linux arm64 on fast cores (Cortex-X925); ms per tick, median and 99th of the last 100 of 200 ticks, mean of two runs. In brackets the median of 0.8.
 
 | Scene, all awake | 1 thread | 4 threads | 10 threads |
 |---|---|---|---|
-| Heap of 5,000 mixed shapes | 10.9, slowest 16.4 (16.6, 18.0) | 4.3, 6.0 (6.8, 7.6) | 4.1, 5.7 (5.2, 7.1) |
-| 4,000 bodies on a triangle mesh | 10.5, 19.3 (26.2, 27.0) | 4.0, 6.8 (8.5, 9.3) | 3.1, 4.8 (5.1, 6.8) |
-| Pyramid of 5,050 boxes | 7.8, 8.2 (10.3, 10.5) | 3.1, 3.4 (4.7, 6.2) | 2.3, 5.3 (3.6, 6.6) |
-| 160 ragdolls in a pile | 2.7, 4.6 (4.8, 6.3) | 1.3, 2.3 (2.5, 3.9) | 1.4, 2.3 (1.9, 4.1) |
+| Heap of 5,000 mixed shapes | 6.4, 99th 10.0 (10.7) | 2.6, 3.6 (4.0) | 2.8, 3.6 (5.3) |
+| 4,000 bodies on a triangle mesh | 6.7, 10.3 (9.4) | 2.4, 3.3 (3.4) | 2.3, 4.0 (3.7) |
+| Pyramid of 5,050 boxes | 5.2, 5.5 (7.6) | 2.0, 2.4 (3.1) | 2.0, 3.6 (3.0) |
+| 160 ragdolls in a pile | 1.7, 1.7 (2.3) | 0.7, 0.8 (1.0) | 1.0, 1.2 (1.1) |
+
+The machine's ten fast cores sit in two groups that share no cache, so more than five threads bring little there.
 
 While things fall and tumble little can be kept, so the slowest ticks gain less than the median. Snapshot of the heap: 580 bytes per body, 5,000 bodies in about 2 ms.
 
-**Same bits**: `phys_bench hash 3000` plays 420 bodies of all kinds, ragdolls, a bridge, a lift, a trigger and a character for 3,000 ticks, with a rollback of 60 ticks in the middle. Native with 1, 4 and 10 threads and wasm in node (`node games/phys_bench/hash.mjs 3000`) all end at `5658000524613357213`.
+**Same bits**: `phys_bench hash 3000` plays 420 bodies of all kinds, ragdolls, a bridge, a lift, a trigger and a character for 3,000 ticks, with a rollback of 60 ticks in the middle. Native with 1, 4 and 10 threads and wasm in node (`node games/phys_bench/hash.mjs 3000`) all end at `6777135820961001617`.
 
 [`phys_demo`](https://github.com/spacemandev-git/bones-games-engine/tree/v0.4.0/games/phys_demo) of v0.4.0 at 1080p: drawing takes 0.1 to 0.6 ms of CPU. GPU (opaque / late / post) 0.8 / 0.5 / 0 for the bridge and 2.0 / 2.2 / 2.5 for 1,000 boxes. The heap of 5,000 read 14 / 13 / 2 at best and up to three times that; the GPU was shared with other programs, and even a nearly empty scene read 2.4 to 17, so measure again on a quiet machine. The shadow slot always read 0.
+
+## How contacts push
+
+Contacts are springs that never swing (Catto's soft constraints), four small steps a tick. What decides how a pile looks:
+
+- **Rest.** Things rest where they touch, and sink in only by what the load asks for: a one-metre box that stands on another comes down by 0.7 mm. The last 2 mm before they touch hold without pushing.
+- **Stillness.** The damping ratio is 6.5. With 10, a push that was no longer needed lived on so long that a pyramid of 40 rows swayed out of its plane for ever after most ways to set it down. Only under a body over 100 times as heavy it is 10, for there the long memory carries.
+- **Rolling.** A contact starts with last tick's push if it is the same point of either body, or in the same place beside the middle of either: what rolls touches with another point every tick. And a lever's turn within a tick counts to first order only, or a fast wheel would seem to climb.
+- **Joints** pull their ends together at up to 30 m/s. A chain of 20 links holds 1,000 times the weight of one, 14 cm open at the worst joint.
+
+## Threads
+
+No two bodies that can move are in one colour twice, so within a pass no thread writes what another touches; counters hand the words on from pass to pass. The top of `passes.blood` says so for each kind of word, and a test there proves it for each stage. The browser build relies on it: there `tools/wasm/threads.mjs` makes these words ordinary ones, for WebAssembly has no cheap atomic ones.
 
 ## Contacts that are kept
 
@@ -61,7 +76,7 @@ A snapshot holds the kept contacts: 20 bytes a point and 48 a pair that has any.
 - Height fields cannot move. Meshes are one-sided, and static or kinematic only.
 - Hulls keep at most 48 corners. Cut concave things into a `compound`.
 - Fast bodies are swept against fixed ones always, against moving ones only with `bullet`.
-- A tower of 20 one-metre boxes sinks about 7 mm per box. Rolling resistance belongs to a body, not to a pair.
+- A tower of 20 one-metre boxes sinks about 5 mm per box. Rolling resistance belongs to a body, not to a pair.
 - Snapshots do not hold shapes: make the same shapes in the same order before `restore`. Nor do they hold `events` and `broken`, which are empty until the next `step`.
 - Shapes live until `drop_shape`, which gives back the memory of one that no body uses, or as long as their world. Balls, boxes, capsules and cylinders of one size are shared; every call to `hull`, `compound`, `mesh` or `heights` adds one, so reuse the id. `recompound` gives a compound other parts, `rehull` a hull other corners, `reheight` a height field other ground, and none of them adds one. Where somebody may stand on ground that rises, use `raise` once a tick: it carries them, and `reheight` alone would leave them inside the earth, where they fall.
   Debris in random sizes costs about 1 KB for each new size: round sizes, or make a few and use them again.
