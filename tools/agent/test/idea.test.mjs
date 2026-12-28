@@ -90,6 +90,8 @@ test('words about feel alone give the techniques as before, and an idea for a ga
   assert.equal(await ask({ idea: 'coyote time, no shake' }), 'Leave out  Screen shake\n' + how('Coyote time'))
   const all = await ask({ idea: 'a forgiving platformer with heavy hits but no camera shake' })
   assert.match(all, /^Suggested starter {2}--kind side\n/); assert.match(all, /\nLeave out {2}Screen shake\n/); assert.ok(all.includes('\n' + how('Hit stop') + '\n'))
+  // What does not fit is named with its call, so that the plan still answers what was asked for: here the jump just before landing.
+  const tight = await ask({ idea: 'heavy hits, no shake, jump just before landing' }); assert.match(tight, /logic\.HitStop\.hold/); assert.match(tight, /Input buffering \(`sprite\.Feel\.buffer`\)/); assert.ok(tight.length <= LIMIT, `${tight.length} letters`)
   assert.equal(await ask({ idea: 'a forgiving platformer with heavy hits', short: true }), 'Suggested starter  --kind side\nHit stop\nCoyote time\nInput buffering\nAcceleration and friction\nScreen shake')
 })
 
