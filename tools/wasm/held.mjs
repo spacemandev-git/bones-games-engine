@@ -26,11 +26,13 @@ export const PARTS = {
   serif: /\b(SERIF|Parchment)\b|(?<![.\w])draw\.(pictures|paint|paint_in)\s*\(|\bthemes\s*\(|\b(body|strong|display|font)\b\s*[:=]?\s*3\b|\bfont:(?!\s*(\d|(ui\.)?(SANS|BOLD|HEAVY)\b))/, heavy: /\b(HEAVY|Redline)\b|(?<![.\w])draw\.(pictures|paint|paint_in)\s*\(|\bthemes\s*\(|\b(body|strong|display|font)\b\s*[:=]?\s*2\b|\bfont:(?!\s*(\d|(ui\.)?(SANS|BOLD|SERIF)\b))/,
   // A game that uses the raw link itself, or a build whose caller asks for it below. Grafts cannot open it.
   link: /\blink_(recv|send)\s*\(/,
+  // Only the code of a game calls the marks.
+  signs: /\.(prompt_at|bar_over|number_at|marker|says_at)\s*\(/,
   scenes: /\.air\b|\.show\s*\(|\bopen_(scene|view)\b|\bgfx\b|(?<!\bapp)\.frame\b/ }
 /** These come as files when they are drawn all the same, so what is added later brings none of them. */
 const LETTERS = ['serif', 'heavy']
 /** What only the code of the game itself can ask for: no scene and no other file that players bring leads there. */
-const OWN = ['takes', 'link']
+const OWN = ['takes', 'link', 'signs']
 /** What picture readers an asset needs by what is in it, for names lie: a `.png` may be a JPEG, and most models hold no picture at all. */
 const PICTURES = ['png', 'jpeg', 'webp'], heads = [[/^\x89PNG/, 'png'], [/^\xff\xd8/, 'jpeg'], [/^(RIFF....WEBP|GIF|BM|qoif|P[36]\s)/s, 'webp']]
 const inside = [[/image\/png|\x89PNG/, 'png'], [/image\/jpe?g|\xff\xd8\xff/, 'jpeg'], [/image\/(webp|gif|bmp)|RIFF....WEBP/s, 'webp']]

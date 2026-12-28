@@ -1,0 +1,194 @@
+namespace kit
+
+@derive(Copy, Eq) enum SignKind { Prompt, Bar, Marker, Says }
+/// A mark that was asked for, in a tick or while drawing.
+struct Sign {
+    kind: SignKind
+    at: math.Vec3
+    words: str = ""
+    more: str = ""
+    value: f32 = 0.0
+    icon: ui.Icon = ui.Icon.None
+    main: bool = true
+    /// The tick it is of, or 0, and then the picture it is of.
+    tick: u64 = 0
+    frame: u64 = 0
+}
+/// A number on its way up.
+@derive(Copy) struct Flying { at: math.Vec3, n: f32, tone: ui.Tone, size: f32, age: f32 = 0.0 }
+/// A thing with a prompt that the player can reach.
+struct Near { action: str, what: str, at: math.Vec3, far: f32 }
+struct Signs {
+    list: Vec<Sign> = []
+    numbers: Vec<Flying> = []
+    /// What can be reached in this tick, and the nearest for each action in the tick before.
+    near: Vec<Near> = []
+    best: Vec<Near> = []
+    tick: u64 = 0
+    /// The rules run now, not the drawing.
+    ticking: bool = false
+    /// The action that is being held, for how long, and whether that was answered.
+    holds: str = ""
+    held: f32 = 0.0
+    done: bool = false
+    /// The last picture in which a wheel was open.
+    wheel: u64 = 0
+    /// The actions that a row of abilities showed last, which need no other button for fingers.
+    row: Vec<str> = []
+}
+//# Marks on things in the world
+/// A thing to use: shows the key and what it does over it, for the nearest within `reach` metres of `feet`, and is true once when the key is pressed. Call it in every tick:
+/// `if k.prompt_at(feet, chest, "use", "Open") { … }`. `action` is one of `k.bind`. With `hold`, in seconds, the key has to stay down, and a ring shows how long. Under fingers the
+/// prompt is a button.
+pub fn Kit.prompt_at(mut k: Kit, feet: math.Vec3, at: math.Vec3, action: str, what: str, reach: f32 = 2.2, hold: f32 = 0.0) -> bool {
+    if k.signs.tick != k.ticks {
+        let was = std.mem.replace(mut k.signs.near, [])
+        k.signs.best = if k.signs.tick + 1 == k.ticks { was } else { [] }
+        k.signs.tick = k.ticks
+    }
+    let far = math.Vec2.new(at.x - feet.x, at.z - feet.z).length()
+    if far > reach || at.y - feet.y > 3.5 || at.y - feet.y < -2.0 { return false }
+    let first = true
+    for n in 0..k.signs.near.len() { if k.signs.near[n].action == action {
+        first = false
+        if far < k.signs.near[n].far { k.signs.near[n] = Near { action: action.clone(), what: what.clone(), at, far } }
+    } }
+    if first { k.signs.near.push(Near { action: action.clone(), what: what.clone(), at, far }) }
+    if !(k.signs.best.any { b => b.action == action && b.what == what && b.at.distance(at) < 0.6 }) { return false }
+    let out = false
+    if hold <= 0.0 {
+        out = k.actions.buffered(action)
+        if out { k.actions.consume(action) }
+    } else if k.actions.held(action) {
+        if k.signs.holds != action {
+            k.signs.holds = action.clone()
+            k.signs.held = 0.0
+            k.signs.done = false
+        }
+        k.signs.held += TICK
+        out = k.signs.held >= hold && !k.signs.done
+        if out { k.signs.done = true }
+    } else if k.signs.holds == action { k.signs.holds = "" }
+    let part: f32 = if hold > 0.0 && k.signs.holds == action && !k.signs.done { (k.signs.held / hold).clamp(0.0, 1.0) } else { 0.0 }
+    k.sign_at(Sign { kind: .Prompt, at, words: what.clone(), more: action.clone(), value: part })
+    out
+}
+/// A bar for a life of 0 to 1 over a head, hidden while it is full. What a blow took stays pale for a moment. Call it in every tick or in every picture; `name` stands over the bar when
+/// the thing is near.
+pub fn Kit.bar_over(mut k: Kit, at: math.Vec3, value: f32, name: str = "") { if value < 0.9995 { k.sign_at(Sign { kind: .Bar, at, value, words: name.clone() }) } }
+/// A number that jumps up from a place and fades: what a blow took, what a meal gave. Call it once, when it happens. `size` 1.4 suits a heavy blow; `.Good` puts a plus before it.
+/// What comes within a moment at the same place adds up.
+pub fn Kit.number_at(mut k: Kit, at: math.Vec3, n: f32, tone: ui.Tone = ui.Tone.Normal, size: f32 = 1.0) {
+    for f in mut k.signs.numbers { if f.age < 0.15 && f.tone == tone && f.at.distance(at) < 0.5 {
+        f.n += n
+        f.size = f.size.max(size)
+        return
+    } }
+    // The oldest makes room.
+    if k.signs.numbers.len() >= 24 { k.signs.numbers = k.signs.numbers[1..].to_vec() }
+    k.signs.numbers.push(Flying { at, n, tone, size })
+}
+/// Shows where a place is, with the metres: over it, or at the edge of the picture with an arrow when it is out of sight. Call it in every tick or in every picture. `main` is the one the
+/// player follows; others are smaller.
+pub fn Kit.marker(mut k: Kit, at: math.Vec3, icon: ui.Icon, name: str = "goal", main: bool = true) { k.sign_at(Sign { kind: .Marker, at, icon, words: name.clone(), main }) }
+/// A bubble over somebody who speaks, as long as you call it: in every tick or in every picture. `at` is a hand over the head.
+pub fn Kit.says_at(mut k: Kit, at: math.Vec3, words: str, who: str = "") { k.sign_at(Sign { kind: .Says, at, words: words.clone(), more: who.clone() }) }
+fn Kit.sign_at(mut k: Kit, move s: Sign) {
+    let (t, f) = (k.ticks, k.app.frame)
+    if k.signs.ticking { s.tick = t } else { s.frame = f }
+    // Those of an older tick or picture are over.
+    if k.signs.list.len() > 0 && !k.signs.list[0].now(t, f) { k.signs.list = [q.clone() for q in k.signs.list if q.now(t, f)] }
+    k.signs.list.push(s)
+}
+fn Sign.now(s: Sign, tick: u64, frame: u64) -> bool { if s.tick > 0 { s.tick == tick } else { s.frame == frame } }
+/// Where the player is, as far as the camera knows: what it looks at from its distance, or the eye itself.
+fn Kit.stands_at(k: Kit) -> math.Vec3 { k.view.eye.add(k.view.forward().scale(k.rig.boom)) }
+/// Puts all marks into the interface of this picture. It asks where things are seen now, after the camera has moved.
+fn Kit.put_signs(mut k: Kit) {
+    if k.menu != .Play || !k.laid { return }
+    let (t, f, s) = (k.ticks, k.app.frame, k.ui.scale)
+    let list = [q.clone() for q in k.signs.list if q.now(t, f)]
+    let numbers = std.mem.replace(mut k.signs.numbers, [])
+    if k.shared() { return }
+    // Bars first and the farthest of them first; what can be done and what is said lies above.
+    let order: Vec<(f32, u64)> = []
+    for i in 0..list.len() { order.push((k.view.eye.distance(list[i].at) - (match list[i].kind { .Bar => 0.0, .Marker => 1.0e4, .Says => 2.0e4, .Prompt => 3.0e4 }), i)) }
+    sorting.by(mut order) { a, b => if a.0 > b.0 { .Less } else if a.0 < b.0 { .Greater } else { .Equal } }
+    for (_, i) in order {
+        let q = list[i]
+        let size = ui.far_size(k.view.eye.distance(q.at))
+        let p = k.pixel_of(q.at)
+        let (x, y) = if p is .Some(v) { (v.x / s, v.y / s) } else { (-1.0e4f32, 0.0f32) }
+        let seen = x > -60.0 && x < k.ui.w + 60.0 && y > -40.0 && y < k.ui.h + 60.0
+        match q.kind {
+            .Bar => { if seen && size > 0.6 || seen && k.view.wide > 0.0 { k.ui.bar_on(if size > 0.85 { q.words } else { "" }, x, y, q.value, size) } }
+            .Says => { if seen { k.ui.says_on(x, y, q.more, q.words) } }
+            .Prompt => { if seen {
+                let key = if k.ui.touch { "" } else { k.keys(q.more) }
+                // A caught mouse points at nothing.
+                let (tapped, held) = k.ui.prompt_on(x, y, key, q.words, q.value, k.ui.touch || !k.caught)
+                if tapped || held { k.actions.tap(q.more) }
+            } }
+            .Marker => {
+                let metres = k.stands_at().distance(q.at)
+                let words = if metres < 1000.0 { "${metres.round().to_u32()} m" } else { "${ui.number(metres * 0.001, 1)} km" }
+                let (x, y, turn) = at_edge(if p.is_some() { .Some(math.Vec2.new(x, y)) } else { .None }, k.view.rot.conjugate().mul_vec3(q.at.sub(k.view.eye)), k.ui.w, k.ui.h, k.ui.safe)
+                k.ui.marker_on(q.words, x, y, turn, q.icon, words, q.main)
+            }
+        }
+    }
+    for n in numbers {
+        if k.pixel_of(n.at) is .Some(v) {
+            let t = if n.tone == .Good { "+${ui.number(n.n, 0)}" } else { ui.number(n.n, 0) }
+            k.ui.number_on(v.x / s, v.y / s, t, n.tone, n.age, n.size * ui.far_size(k.view.eye.distance(n.at)).max(0.75))
+        }
+        if n.age < 0.9 { k.signs.numbers.push(Flying { age: n.age + k.app.dt, ..n }) }
+    }
+}
+/// Where the sign of a place stands: on it when `p` lies well within the picture, else at the edge, with the direction to it. `eye` is the place as the camera sees it, right, up and back.
+fn at_edge(p: Option<math.Vec2>, eye: math.Vec3, w: f32, h: f32, safe: ui.Insets) -> (f32, f32, Option<f32>) {
+    let far: f32 = 48.0
+    let (x0, y0, x1, y1) = (safe.left + far, safe.top + far, w - safe.right - far, h - safe.bottom - far)
+    if p is .Some(v) { if v.x > x0 - 20.0 && v.x < x1 + 20.0 && v.y > y0 && v.y < y1 + 20.0 { return (v.x, v.y, .None) } }
+    let (cx, cy) = ((x0 + x1) * 0.5, (y0 + y1) * 0.5)
+    // Behind the camera only the side counts: what lies at the back is not above or below.
+    let d = if p is .Some(v) { math.Vec2.new(v.x - cx, v.y - cy) } else { math.Vec2.new(if eye.x.abs() < 0.01 { 1.0 } else { eye.x }, -eye.y * 0.3) }
+    let k = ((x1 - cx) / d.x.abs().max(0.0001)).min((y1 - cy) / d.y.abs().max(0.0001))
+    (cx + d.x * k, cy + d.y * k, .Some(d.y.atan2(d.x)))
+}
+//# Abilities and a wheel
+/// A row of abilities at the lower edge: `k.abilities([("strike", ui.Cell { icon: .Sword }), ("fire", ui.Cell { icon: .Flame, wait: fire.wait, of: 4.0 })])` for every picture. Each has the
+/// name of its action, whose key it shows; a click or a tap presses that action, and one that is pressed while it waits or lacks something shakes. Under fingers the row
+/// becomes buttons round the right thumb, in the place of those the actions would have.
+pub fn Kit.abilities(mut k: Kit, list: [(str, ui.Cell)]) {
+    let touch = k.ui.touch
+    k.signs.row = [q.0.clone() for q in list]
+    let usual: f32 = if k.ui.narrow() { 56.0 } else { 64.0 }
+    let size = usual.min((k.ui.w - 40.0) / std.num.max(list.len(), 1).to_f32() - 10.0)
+    if !touch { k.ui.open("abilities", ui.Area { dir: .Row, anchor: .Bottom, dy: 34.0, gap: 10.0, yields: true }) }
+    for n in 0..list.len() {
+        let c = list[n].1.clone()
+        let name = list[n].0
+        let refused = k.actions.buffered(name) && (c.wait > 0.0 || c.lacks || c.locked)
+        if touch {
+            let (dx, dy, s) = thumb_place(n.to_u32())
+            k.ui.open("ability", ui.Area { anchor: .BottomRight, dx, dy })
+            let _ = k.ui.cell(name, ui.Cell { size: s, key: "", ..c })
+            k.ui.for_thumbs()
+            k.ui.close()
+        } else if k.ui.cell(name, ui.Cell { size, key: if c.key.is_empty() { k.keys(name) } else { c.key.clone() }, ..c.clone() }) { k.actions.tap(name) }
+        if refused { k.ui.refuse() }
+    }
+    if !touch { k.ui.close() }
+}
+/// Fingers on the row of abilities as it stood in the last picture. Gives how many places it takes.
+fn Kit.press_abilities(mut k: Kit) -> u32 {
+    for name in k.signs.row { if k.ui.rect_of(name) is .Some(r) { if k.ui.fingered(r) { k.actions.hold(name) } } }
+    k.signs.row.len().to_u32()
+}
+/// `Ui.wheel` for a game: open while the action is held, and the camera stands still meanwhile. `if k.wheel("tools", parts) is .Some(n) { … }`.
+pub fn Kit.wheel(mut k: Kit, action: str, parts: [ui.Slice]) -> Option<u64> {
+    let out = k.ui.wheel(action, k.actions.held(action), parts)
+    if k.ui.rect_of(action).is_some() { k.signs.wheel = k.app.frame }
+    out
+}
