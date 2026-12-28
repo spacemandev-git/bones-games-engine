@@ -80,6 +80,7 @@ Beside released figures ours looked clean and even, and counts of the bare colou
 `module wall wall_stones wall_foot at=(0,0,0) wide=1` makes the parts it names one of several things in a file: walls, a gate, a crate, all on one square of maps, so a whole street of them is one set of pictures on the card. [masonry.txt](../../library/sculpts/masonry.txt) has seven. A scene takes one by name: `model file=masonry.glb part=wall`.
 - `wide=1` cuts it there: it can be set beside itself. `fits=wall` lets a window or a gate stand beside the wall, `left=` and `right=` say where a corner is cut. Parts must go on 12 % of the width past a cut; `look` says so when they do not.
 - At a joint the mesh has the same corners on both sides, on every level of detail; bricks are counted from the ends, so they run on; paint and relief fade to the same picture. The middle of each piece is its own.
+- The end of a wall is cut open, for its neighbour covers it. `sculpt make` does not call that a hole; `model check` of the file does. Let a row end at a corner, a gate post or another thing that covers it.
 - Stand modules 100 mm apart or more in the text, or they darken each other. Flat walls are best told with `scale=2` and `blend=0.0005`: details under 7 mm of the text's size go into the relief alone.
 - It joins along level rows only: no storeys on top of each other, no slopes that meet.
 

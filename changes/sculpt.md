@@ -3,6 +3,7 @@
 - A line `wear helmet helm visor slot=head hides=hair,ears` in such a text, and `sculpt export FILE --piece helmet`: one piece of armour or clothing as a file of its own, with its map, the joints it hangs on, where it is worn and what of the wearer it hides (`asset.extras.gear`).
 - Package `sculpt`: the same as functions. Plain data without a graphics card, the same bytes on every machine. A game takes the finished `.glb` and does not name the package.
 - `sculpt make` and `sculpt look` also name what the check of finished files finds: a hole one looks into, faces that look inwards, two colours in one plane. Thorns and stones whose foot is buried keep it, and no longer leave a rag that looks inwards.
+- A plate that a wing sticks through counts as held by it, and the cut ends of a `module`, where its neighbour goes on, are no holes.
 
 ### Known limits
 - Faces are not made by `sculpt`: it dresses the body that `character` makes.

@@ -116,9 +116,18 @@ fn Joined.shells(f: Joined) -> Vec<Shell> {
     }
     out
 }
+/// Whether a ray leaves through an opening, up to `by` beside it.
+fn Joined.passes(f: Joined, c: Opening, p: math.Vec3, d: math.Vec3, by: f32) -> bool {
+    let n = c.out.normalize_or_zero()
+    let w = d.dot(n)
+    if w < 0.001 || c.at.sub(p).dot(n) < 0.0 { return false }
+    let b = math.Aabb {}
+    for i in c.ring { b = b.expand(f.s.p[i.to_u64()]) }
+    math.Aabb.new(b.min.sub(math.Vec3.splat(by)), b.max.add(math.Vec3.splat(by))).contains(p.add(d.scale(c.at.sub(p).dot(n) / w)))
+}
 /// Whether somebody outside sees the back of this model's faces through an opening. From several places in it one looks out, several ways: where the sky
 /// is, a camera can be.
-fn Joined.sees_in(f: Joined, t: Bvh, o: Opening, size: f32) -> bool {
+fn Joined.sees_in(f: Joined, t: Bvh, o: Opening, shut: [Opening], size: f32) -> bool {
     let n = o.out.normalize_or_zero()
     if n.length_sq() < 0.5 { return false }
     let side = n.cross(if n.y.abs() < 0.8 { math.Vec3.Y } else { math.Vec3.X }).normalize_or_zero()
@@ -130,7 +139,7 @@ fn Joined.sees_in(f: Joined, t: Bvh, o: Opening, size: f32) -> bool {
     for p in from { for w in [n, n.add(side.scale(0.6)), n.sub(side.scale(0.6)), n.add(up.scale(0.6)), n.sub(up.scale(0.6))] {
         let d = w.normalize_or_zero()
         all += 1
-        if t.ray(p.add(d.scale(size * 0.0001)), d, size * 4.0, true).0 >= 0.0 { continue }
+        if t.ray(p.add(d.scale(size * 0.0001)), d, size * 4.0, true).0 >= 0.0 || shut.any({ c => f.passes(c, p, d, size * 0.0005) }) { continue }
         let h = t.ray(p.add(d.scale(size * 0.0001)), d.neg(), size * 4.0, false)
         if h.0 >= 0.0 && !f.of[f.s.mat[h.1.to_u64()].to_u64()].both && f.s.normal(h.1.to_u64()).dot(d) < -0.01 { seen += 1 }
     } }
@@ -139,7 +148,9 @@ fn Joined.sees_in(f: Joined, t: Bvh, o: Opening, size: f32) -> bool {
 
 /// What is wrong or odd about a finished model, whoever made it. `name` tells what it is, for its usual size: the name of the file will do.
 /// `up`: the kind of file says which way is up, as glTF and FBX do.
-pub fn form(m: geo.Model, name: str, up: bool) -> Report {
+pub fn form(m: geo.Model, name: str, up: bool) -> Report { form_cut(m, name, up, []) }
+/// The same for pieces that are set side by side: an opening that lies in one of the planes `cuts`, a point and the way it looks, is where the next one goes on.
+pub fn form_cut(m: geo.Model, name: str, up: bool, cuts: [(math.Vec3, math.Vec3)]) -> Report {
     let f = Joined.of(m)
     let tris = f.s.faces()
     for p in f.s.p { if !p.is_finite() {
@@ -160,7 +171,7 @@ pub fn form(m: geo.Model, name: str, up: bool) -> Report {
     let shells = f.shells()
     let t = f.s.tree()
     f.turned(shells, t, whole, mut r)
-    f.open(shells, t, whole, mut r)
+    f.open(shells, t, whole, cuts, mut r)
     if tris <= FORM_WHOLE {
         flickers(m, size, mut r)
         if m.skeletons.len() == 0 { f.hanging(shells, mut r) }
@@ -270,9 +281,14 @@ fn Joined.told(f: Joined, shells: [Shell], list: [u64], mut r: Report, bad: bool
     let text = "$what ${some(["${names[i]}${times(count[i])}" for i in 0..names.len()], 4)} at ${spot(middle_of(f.box(shells[list[0]])))}${if todo.is_empty() { "" } else { "; $todo" }}"
     if bad { r.faults.push(Finding { text, places }) } else { r.notes.push(Finding { text, places }) }
 }
+/// Whether an opening lies in one of the planes where a neighbour goes on.
+fn Joined.cut(f: Joined, o: Opening, cuts: [(math.Vec3, math.Vec3)], size: f32) -> bool { cuts.any({ c => o.ring.all({ i => f.s.p[i.to_u64()].sub(c.0).dot(c.1).abs() < size * 0.0005 }) }) }
 /// Holes that somebody sees, and what else is open.
-fn Joined.open(f: Joined, shells: [Shell], t: Bvh, whole: math.Aabb, mut r: Report) {
+fn Joined.open(f: Joined, shells: [Shell], t: Bvh, whole: math.Aabb, cuts: [(math.Vec3, math.Vec3)], mut r: Report) {
     let size = whole.max.sub(whole.min).length()
+    // Nobody looks in through the neighbour.
+    let shut: Vec<Opening> = []
+    for q in shells { for o in q.holes { if f.cut(o, cuts, size) { shut.push(o.clone()) } } }
     let sheets: Vec<u64> = []
     let under: Vec<u64> = []
     let bad: Vec<(f32, str, str)> = []
@@ -290,8 +306,8 @@ fn Joined.open(f: Joined, shells: [Shell], t: Bvh, whole: math.Aabb, mut r: Repo
         let seen = false
         for o in q.holes {
             let wide = (o.out.length() * 1.2732).sqrt()
-            if wide < size * 0.002 { continue }
-            if o.out.normalize_or_zero().y < -0.7 { below = true } else if f.sees_in(t, o, size) {
+            if wide < size * 0.002 || f.cut(o, cuts, size) { continue }
+            if o.out.normalize_or_zero().y < -0.7 { below = true } else if f.sees_in(t, o, shut, size) {
                 bad.push((wide, "a hole in ${f.whose(q.faces)} at ${spot(o.at)}, ${fine(wide)} m wide, open ${match toward(o.out) { "up" => "at the top", "down" => "underneath", w => "to $w" }}", ""))
                 seen = true
             }
