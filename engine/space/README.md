@@ -36,17 +36,17 @@ fn fly(mut k: kit.Kit, ship: math.Vec3) -> bool {
 
 **Without `kit`**: `let s = space.Space.new(frame)`, `s.add(space.Planet { kind: .Gas, radius: 300.0, storm: 1.0 })`, `s.set_sky(space.Backdrop { nebula: 0.5 })`; every picture `s.update(mut frame, mut c, time, eye, fov, lines)` before the passes and `s.draw(mut c)` at the end of the opaque pass, with `gfx.Environment { open: true, .. }`. Asteroids are `space.Belt` and `space.Stones` in a `gfx.Batch`.
 
-**How it is made.** Land, craters, bands and clouds go once into two cubes per world, a face a picture, in the size it has on the screen: finer when one comes near. Air, sea, shine, shadows of clouds, rings and moons, and the last detail close up are worked out for every pixel. The nebula is marched once into a cube, a piece per picture, and lights ships and rocks. Until something is ready a coarser one is shown. Where a picture has to be exact, all is made before it: `kit` does so without a window, in films and while a tool plays (`Space.at_once`).
+**How it is made.** Land, craters, bands and clouds go once into two cubes per world, a face a picture, in the size it has on the screen: finer when one comes near. Air, sea, shine, shadows of clouds, rings and moons, and the last detail close up are worked out for every pixel. The nebula is marched once into a cube, a piece per picture, and lights ships and rocks. Until something is ready a coarser one is shown. In WebGL2, where a shader can take seconds to make, they are made beside the game, the largest world first; until then each world is a plain ball in its colour, with its day, its night and its rim of air. Where a picture has to be exact, all is made before it: `kit` does so without a window, in films and while a tool plays (`Space.at_once`).
 
-**What it costs.** Measured on an RTX 5080 (Windows, native, 1920x1080, the middle of 400 pictures, three rounds):
+**What it costs.** Measured on an RTX 5080 (Windows, native, 1920x1080, the middle of 400 pictures, three rounds). Low is measured as a game draws it, with 1536x864 pixels enlarged to the window:
 
 | The opaque pass, ms | High | Low |
 | --- | --- | --- |
-| only stars and the band of the galaxy | 0.04 | 0.04 |
-| a planet with air, clouds, night lights and rings, whole in view | 0.26 | 0.25 |
-| the same, filling the screen | 0.44 | 0.40 |
-| a gas planet with rings | 0.21 | 0.19 |
-| two worlds and a nebula | 0.24 | 0.24 |
+| only stars and the band of the galaxy | 0.05 | 0.03 |
+| a planet with air, clouds, night lights and rings, whole in view | 0.26 | 0.16 |
+| the same, filling the screen | 0.44 | 0.26 |
+| a gas planet with rings | 0.21 | 0.13 |
+| two worlds and a nebula | 0.24 | 0.14 |
 
 Making a sky with a nebula and one world takes 34 pictures, 0.6 s at 60 a second. The dearest of them keeps the card busy for 3.0 ms on High and 1.2 ms on Low, all else in the picture included. Slower cards were **not** measured. The first start of `games/show_space` in Chrome, with no shader kept: the first picture after 1.6 s with WebGPU and 5.4 s with WebGL2, smooth after 3.1 s and 13.4 s; a second visit 0.7 s and 2.0 s, smooth after 1.0 s and 6.3 s. A game that names a word of space downloads 54 kB more with gzip, 37 kB with Brotli; the others leave the part out.
 
