@@ -1,14 +1,14 @@
 // node --test tools/agent/test/shaders.test.mjs: what a tool says of a shader that was refused, of a picture that is taken too early, and of the lines of a log that nobody would see.
 import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ROOT, exec } from '../core.mjs'
 import { browserRules, shown, troubles, TROUBLE } from '../shaders.mjs'
 import { load, suspicious } from '../png.mjs'
 import { start, Link, forget } from '../link.mjs'
-import { named, twins } from '../../library-files.mjs'
+import { named, shelved, twins, worded } from '../../library-files.mjs'
 
 const DIR = 'build/shaders-test', GAME = `../${DIR}/game`, at = f => join(ROOT, DIR, f)
 const OWN = `namespace game
@@ -99,4 +99,15 @@ test('what recipes take from the library by name goes along with a game that has
   put('lib/styles/ours.style', 'style ours version=1\nfor 3d\n')
   assert.deepEqual(twins(a), [[at('lib/styles/ours.style'), 'library/styles/ours.style'], [join(ROOT, 'library/styles/low-poly.style'), 'styles/low-poly.style'], [join(ROOT, 'library/styles/low-poly@1.style'), 'styles/low-poly@1.style']])
   const r = await exec('node', ['tools/library-files.mjs', a, at('out')]); assert.equal(r.code, 0, r.all); assert.equal(readFileSync(at('out/library/models/barrel.txt'), 'utf8'), readFileSync(join(ROOT, 'library/models/barrel.txt'), 'utf8'))
+})
+test('the effects of the library go along with a game whose words lead to them', () => {
+  const src = readFileSync(join(ROOT, 'engine/vfx/senses.blood'), 'utf8'), files = readdirSync(join(ROOT, 'library/effects')).filter(f => f.endsWith('.vfx')).map(f => f.slice(0, -4)).sort()
+  // A new file of the library gets a row in LIBRARY, or nobody can name it.
+  assert.deepEqual([...src.slice(src.indexOf('const LIBRARY'), src.indexOf('\n]')).matchAll(/\("(\w+)", "/g)].map(m => m[1]).sort(), files)
+  for (const m of src.matchAll(/lib:(\w+)/g)) if (m[1] !== 'NAME') assert.ok(files.includes(m[1]), m[1])
+  for (const f of files) { assert.ok(shelved([f]).includes(f)); assert.ok(shelved([f.replaceAll('_', ' ')]).includes(f), f) }
+  for (const [say, f] of [['the boss lands', 'ground_slam'], ['the hero picks up a coin', 'pickup_glint'], ['a laser beam hits a wall', 'laser_hit'], ['the acid eats through the floor', 'acid_splash']]) assert.ok(shelved([say]).includes(f), say)
+  assert.deepEqual(shelved(['small burst of golden sparks', 'purple portal', 'blue explosion']), [])
+  const put = (f, t) => { mkdirSync(join(at(f), '..'), { recursive: true }); writeFileSync(at(f), t) }
+  put('fx/a.scene', 'scene a\nentity x\n  effect name=boom say="the boss lands" play=no\n  effect name=own file=own.vfx\n'); assert.deepEqual(worded(at('fx')), ['boom "the boss lands" '])
 })

@@ -301,14 +301,24 @@ export const MAKE = {
     }
   },
   vfx: {
-    about: 'Particle effects: list (words it knows), describe (--say, gives an effect and its review), refine (an effect plus --say), review, gallery, print, compare and fit (against --ref pictures).',
-    args: { do: act(['list', 'describe', 'refine', 'review', 'gallery', 'print', 'frames', 'compare', 'fit'], 'what to do'), what: what('preset, library name or .vfx file; several with commas for review and gallery'), say: SAY, ref: { type: 'string', about: 'reference pictures: one contact sheet, or files with commas' }, times: { type: 'string', about: 'seconds of the reference frames, "0,0.1,0.4"' }, grid: { type: 'string', about: 'columns,rows of a contact sheet' }, tries: { type: 'number', about: 'for fit, default 300' }, save: { ...SAVE, about: SAVE.about + ', .vfx' }, out: OUT },
+    about: 'Particle effects: describe (--say "the boss lands", gives an effect and its review), refine (an effect plus --say), review (a sheet and what is wrong; --game beside a person, --style NAME in an art style, --film out.avi or .png frame by frame), gallery, faults (what is wrong with many), list (words it knows), print, compare and fit (against --ref pictures).',
+    args: { do: act(['list', 'describe', 'refine', 'review', 'gallery', 'faults', 'print', 'frames', 'compare', 'fit'], 'what to do'), what: what('preset, library name or .vfx file; several with commas for review, gallery and faults'), say: SAY, game: { type: 'boolean', about: 'for review: in a game, beside two people, by day and by moonlight' }, style: { type: 'string', about: 'for review: the same in an art style, "cel" or "pencil line=3"' }, film: { type: 'string', about: 'for review: three seconds as an .avi under build/, or 24 frames one by one as a .png' }, ref: { type: 'string', about: 'reference pictures: one contact sheet, or files with commas' }, times: { type: 'string', about: 'seconds of the reference frames, "0,0.1,0.4"' }, grid: { type: 'string', about: 'columns,rows of a contact sheet' }, tries: { type: 'number', about: 'for fit, default 300' }, save: { ...SAVE, about: SAVE.about + ', .vfx' }, out: OUT },
     run: async (ctx, a) => {
-      const env = { ...HEADLESS, BONES_SIZE: '480x270', VFX_DO: a.do === 'print' ? 'print' : a.do, BONES_LAZY: '1' }, to = a.save && saving(a.save, '.vfx')
+      const env = { ...HEADLESS, BONES_SIZE: '480x270', VFX_DO: a.do, BONES_LAZY: '1', VFX_SHELF: join(ROOT, 'library/effects') }, to = a.save && saving(a.save, '.vfx')
       if (a.do === 'describe') env.VFX_SAY = need(a, 'say', 'the effect in words'); else if (a.do !== 'list' && !(a.do === 'fit' && !a.what)) env.VFX = need(a, 'what', 'a preset, a library name or a .vfx file').split(',').map(w => source('vfx', w.trim()) ?? w.trim()).join(',')
       if (a.do === 'refine') env.VFX_SAY = need(a, 'say', 'the change in words'); if (a.do === 'compare' || a.do === 'fit') env.VFX_REF = need(a, 'ref', 'the reference pictures').split(',').map(f => inside(f.trim(), ROOT, 'ref')).join(',')
       if (a.times) env.VFX_TIMES = a.times; if (a.grid) env.VFX_GRID = a.grid; if (a.tries) env.VFX_TRIES = String(a.tries)
+      if ((a.game || a.style || a.film) && a.do !== 'review') throw new Refusal('--game, --style and --film are for review', 'bones vfx review NAME --game')
+      if (a.film) { const o = output(a.film, a.film.endsWith('.avi') ? '.avi' : '.png'); return answer(await program(ctx, 'vfx_demo', [], { ...env, VFX_DO: 'film', VFX_OUT: o }, 600000), [o]) }
+      // In a game: the effect as text, whatever it was, and the stage plays it.
+      if (a.game || a.style) {
+        const one = await program(ctx, 'vfx_demo', [], { ...env, VFX_DO: 'print', VFX: env.VFX.split(',')[0] }); if (one.code || !/^effect /m.test(one.text)) return answer({ ...one, code: 1 })
+        const f = ctx.session.path('shots', `stage-${Date.now().toString(36)}.vfx`), o = shot(ctx, 'vfx-game', a.out); writeFileSync(f, one.text.slice(one.text.search(/^effect /m)) + '\n')
+        try { const r = await program(ctx, 'vfx_stage', [], { ...HEADLESS, BONES_SIZE: '960x540', BONES_FRAMES: '1500', BONES_LAZY: '1', VFX: f, VFX_OUT: o, ...(a.style ? { BONES_STYLE: a.style } : {}) }); r.text = r.text.split('\n').filter(l => !/^(level|theme) ?\w*:|^theme /.test(l)).join('\n'); return answer(r, [o]) } finally { rmSync(f, { force: true }) }
+      }
       const r = await program(ctx, 'vfx_demo', [], env, 600000); if (/cannot|\[bones gpu\]/.test(r.text)) r.code ||= 1
+      // The folder it wrote to is gone; the paths stand below.
+      r.text = r.text.replace(/^wrote build\/.*\n?/gm, '')
       const made = r.made.find(f => f.endsWith('.vfx')); if (to) { if (made) copyFileSync(made, to); else if (a.do === 'print') writeFileSync(to, r.text + '\n') }
       const pic = r.made.findIndex(f => f.endsWith('.png')); if (a.out && pic >= 0) { const o = output(a.out, '.png'); copyFileSync(r.made[pic], o); r.made[pic] = o } return answer(r, r.made, to)
     }

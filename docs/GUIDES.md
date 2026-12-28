@@ -230,14 +230,14 @@ From the first figure to a hero, step by step: `docs/CHARACTERS.md`; every word 
 
 ## effects
 packages: vfx
-about: particles from words, compared with reference pictures
+about: particles from words, and their faults
 ```
-bones vfx describe --say "blue magic explosion with sparks" --save games/NAME/assets/spell.vfx
-bones vfx refine games/NAME/assets/spell.vfx --say "smaller, longer sparks"
-bones vfx review explosion                      frames, brightness and size over time, complaints
-bones vfx compare NAME --ref sheet.png --grid 4,2
+bones vfx describe --say "the boss lands"   sheet, faults, line for the game
+bones vfx refine NAME --say "longer sparks" --save FILE.vfx
+bones vfx review hit_impact    --game, --style cel, --film x.png
 ```
-In code: `k.effect("hit", "small burst of golden sparks")`, then `k.burst("hit", pos)`. In a scene: `effect name=fire`.
+Once `k.effect("hit", "the sword hits metal")`, then `k.burst("hit", pos)`. In a scene: `effect name=fire`.
+Good: half a metre, brightest in 3 frames, over in 0.4 s, white only in the core. Bad: "huge white explosion": it hides who was hit.
 
 ## sounds
 packages: mixer
