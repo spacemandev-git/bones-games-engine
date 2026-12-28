@@ -122,6 +122,11 @@ fn Store.open(mut s: Store, name: str, part: bool) -> Handle {
         let i = id.to_u64()
         s.slots[i].refs += 1
         s.slots[i].used = s.frame
+        // Somebody took the model away: it is read again.
+        if s.slots[i].kind == Kind.Model && s.slots[i].phase == Phase.Done && s.slots[i].version > 0 && s.slots[i].model.is_empty() {
+            s.slots[i].phase = .Wait
+            s.slots[i].version = 0
+        }
         return Handle { id: id + 1, turn: s.slots[i].turn }
     }
     let at = s.spare_slots.pop() ?? s.slots.len()
@@ -161,6 +166,16 @@ pub fn Store.warnings(s: Store, h: Handle) -> Vec<str> { if s.at(h) is .Some(i) 
 pub fn Store.model(s: Store, h: Handle) -> Option<view geo.Model> {
     let .Some(i) = s.at(h) else { return .None }
     s.slots[i].model.get_view(0)
+}
+/// The model itself, for whoever turns or changes it: a copy of one with large maps takes many milliseconds. The store keeps nothing of it, so `model` gives `.None` until the
+/// file changes. Whoever else holds the same asset keeps it, and this is a copy then.
+pub fn Store.take_model(mut s: Store, h: Handle) -> Option<geo.Model> {
+    let .Some(i) = s.at(h) else { return .None }
+    if s.slots[i].model.is_empty() { return .None }
+    if s.slots[i].refs > 1 { return .Some(s.slots[i].model[0].clone()) }
+    s.used -= s.slots[i].size
+    s.slots[i].size = 0
+    s.slots[i].model.try_remove(0)
 }
 pub fn Store.image(s: Store, h: Handle) -> Option<view geo.Image> {
     let .Some(i) = s.at(h) else { return .None }
@@ -214,7 +229,8 @@ pub fn Store.tick(mut s: Store) -> bool needs { plat.Plat } {
         }
         i += 1
     }
-    if s.jobs.len() > 0 && s.work(start) { changed = true }
+    // Not in the tick that took them out of a large file: both together are a picture too late.
+    if s.jobs.len() > 0 && (!s.running || plat.Plat.now_ms() - start < s.desc.slice_ms) && s.work(start) { changed = true }
     if !s.running { s.running = s.settled() }
     if s.desc.hot_reload && s.pack.len() == 0 { s.look_for_changes() }
     s.make_room()
@@ -357,9 +373,12 @@ priv struct Value { model: Vec<geo.Model> = [], picture: Vec<geo.Image> = [], by
 /// How model `i` is read: with the files it names, within the budget.
 fn Store.options(s: Store, i: u64) -> gltf.Options { gltf.Options { files: [gltf.File { name: p.name.clone(), bytes: b.to_vec() } for p in s.slots[i].parts if s.bytes(p.handle) is .Some(b)], max_bytes: s.desc.budget } }
 /// The pictures of asset `i` that can be decoded before it is finished: those of a glb or gltf, and a picture that is an asset of its own.
-fn Store.pictures(s: Store, i: u64) -> Vec<gltf.Coded> {
+fn Store.pictures(mut s: Store, i: u64) -> Vec<gltf.Coded> {
+    if s.slots[i].kind == Kind.Model && !s.slots[i].packed && reads_models() {
+        let o = s.options(i)
+        return gltf.coded_in(mut s.slots[i].raw, o)
+    }
     let x = s.slots[i]
-    if x.kind == Kind.Model && !x.packed && reads_models() { return gltf.coded(x.raw, s.options(i)) }
     if x.kind == Kind.Image && !(x.packed && held.packs() && image.probe(x.raw, image.Caps {}) is .None) { return [gltf.Coded { image: 0, bytes: x.raw.clone() }] }
     []
 }
@@ -424,39 +443,40 @@ fn Store.work(mut s: Store, start: f64) -> bool needs { plat.Plat } {
     } }
     done
 }
-fn Store.decode(s: Store, i: u64, move ready: Vec<gltf.Decoded>) -> Value fails { Error } {
+fn Store.decode(s: Store, i: u64, move raw: Vec<u8>, move ready: Vec<gltf.Decoded>) -> Value fails { Error } {
     let x = s.slots[i]
     let v = Value {}
     match x.kind {
         .Model => {
-            if x.packed && held.packs() { v.model.push(decode_model(x.raw, s.desc.budget)?) } else {
+            if x.packed && held.packs() { v.model.push(decode_model(raw, s.desc.budget)?) } else {
                 if !reads_models() { fail Error { message: "\"${x.name}\": ${held.missing("models of other programs")}" } }
-                let r = gltf.read_any_with(x.name, x.raw, s.options(i), move ready) catch { e => fail Error { message: e.message } }
-                v.warnings = r.warnings.clone()
-                v.model.push(r.model.clone())
+                let r = gltf.take_any(x.name, move raw, s.options(i), move ready) catch { e => fail Error { message: e.message } }
+                v.warnings = move r.warnings
+                v.model.push(move r.model)
             }
             v.size = model_bytes(v.model[0])
         }
         .Image => {
             // Packs keep a picture as it was when that is smaller.
-            if x.packed && held.packs() && image.probe(x.raw, image.Caps {}) is .None { v.picture.push(decode_image(x.raw, s.desc.budget)?) } else {
+            if x.packed && held.packs() && image.probe(raw, image.Caps {}) is .None { v.picture.push(decode_image(raw, s.desc.budget)?) } else {
                 // Decoded beforehand, by `work`.
                 let p = ready.pop() ?? gltf.Decoded { image: 0 }
-                if !p.sound { fail Error { message: if held.unread(x.raw) != "" { "\"${x.name}\": ${held.unread(x.raw)}" } else { "\"${x.name}\" is not a PNG, JPEG, WebP, BMP or QOI that can be read" } } }
+                if !p.sound { fail Error { message: if held.unread(raw) != "" { "\"${x.name}\": ${held.unread(raw)}" } else { "\"${x.name}\" is not a PNG, JPEG, WebP, BMP or QOI that can be read" } } }
                 v.picture.push(geo.Image { w: p.picture.w, h: p.picture.h, pixels: move p.picture.pixels })
             }
             v.size = v.picture[0].pixels.len()
         }
         _ => {
-            v.bytes.push(x.raw.clone())
-            v.size = x.raw.len()
+            v.size = raw.len()
+            v.bytes.push(move raw)
         }
     }
     v
 }
 fn Store.finish(mut s: Store, i: u64) needs { plat.Plat } {
     let ready = std.mem.take(mut s.slots[i].ready)
-    let v = s.decode(i, move ready) catch { e => {
+    let raw = std.mem.take(mut s.slots[i].raw)
+    let v = s.decode(i, move raw, move ready) catch { e => {
         // A bad edit keeps the last good version on screen.
         s.let_go(i)
         s.fail_slot(i, e.message)

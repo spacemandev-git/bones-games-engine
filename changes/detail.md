@@ -11,10 +11,14 @@
 - `tools/assets.sh texture MODEL OUT bc` gives all maps of a material one size and packs them for the download too: four maps of 2048 come to 8 to 12 MB, and to 21 MB on the graphics card where they took 85.
 - `gfx`: many different fine figures with joints (2,000 triangles or more each, 100,000 together in view) get coarser meshes by themselves, as many copies of one do. Only in builds that can read models.
 - `anim.Own`: a figure from a file keeps its own skeleton and its own clips, whatever it is built like, and finds idle, walk, attack and die by their names. `tools/bones character adopt FILE --own` shows it.
+- `anim.Own.begin` reads such a figure one clip at a time, for a game that runs meanwhile. Clips of files are taken in quicker than before, to the same bit.
+- `asset.Store.take_model` hands a model over to whoever changes it. `gltf.take_any` and `gltf.coded_in` read a file without copying it.
 - `model.atlas` takes skinned meshes, with their joints and shapes.
 - `tools/bones character adopt` says which pictures of a file were not found, which clips were left out, and in one line each that a body has more than two arms or a head that no skin follows.
 
 ### Fixed
+- Pictures: a PNG with zeros behind its end, as many exporters pack them into a `.glb`, was taken for damaged and left out, so that a figure came without its colours.
+- `asset`, `gltf`: a model with large maps held up a browser game for 100 to 450 ms while it was read, because its bytes were copied about ten times. Four packed maps of 2048 now cost one late picture at most.
 - `model.atlas` and `model.Scene`: a baked relief keeps its slopes when parts are turned, mirrored or packed into one picture.
 - `model`: a file with several skeletons is posed with the right one for each mesh; a picture of such a file could end the program.
 - `gfx`: the coarser meshes that many copies get by themselves keep the tangents of a baked relief.

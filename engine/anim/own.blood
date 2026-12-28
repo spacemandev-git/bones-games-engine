@@ -100,41 +100,69 @@ pub fn Rig.of_nodes(m: geo.Model) -> Rig fails { Bad } {
     }
     r
 }
-/// Reads a figure out of a model. `tall` is its height in metres, 0 for that of the file.
+/// Reads a figure out of a model. `tall` is its height in metres, 0 for that of the file. A game that runs takes `begin`: a figure with fifty clips needs half a second in a browser.
 pub fn Own.of(m: geo.Model, tall: f32) -> Own fails { Bad } {
+    let o = Own.begin(m, tall)?
+    while !o.step(m)? {}
+    o.done()
+}
+/// A figure that is being read, one clip at a time.
+pub struct Owning { own: Own, tall: f32, size: f32, ways: Vec<f32> = [], ready: bool = false }
+/// `Own.of` in steps, for a game that runs meanwhile:
+///
+///   let making = anim.Own.begin(m, 1.8)?          // when the model has come
+///   if making.step(m)? { kind = making.done() }   // every tick, until it says true
+pub fn Own.begin(m: geo.Model, tall: f32) -> Owning fails { Bad } {
     if m.clips.len() == 0 { fail Bad { why: "\"${m.name}\" has no clips of its own: export them with it, or let Bones move it with cast.adopt" } }
     let o = Own { rig: Rig.of_nodes(m)? }
     o.words = [name_words(c.name) for c in m.clips]
     // "Death_Knight_Idle" is no death: words that every clip begins with name the figure.
     if o.words.len() > 1 { while o.words.all({ w => w.len() > o.lead + 1 && w[o.lead] == o.words[0][o.lead] }) { o.lead += 1 } }
     let box = shown_bounds(m, o.rig, o.rig.rest)
-    let size = std.f32.max(box.max.y - box.min.y, 1.0e-6)
-    for i in 0..m.clips.len() {
-        let deed = o.deed(i)
-        let how = Import { looped: among(ROUNDS, deed) || o.words[i].contains("loop"), root_travel: deed == "walk" || deed == "run" || deed == "fly", tolerance: size * 0.003 }
-        if deed.is_empty() && !how.looped { how.looped = closes(m, i, o.rig, size)? }
-        let a = Anim.from_clip(m, i, o.rig, how)?
+    Owning { own: o, tall, size: std.f32.max(box.max.y - box.min.y, 1.0e-6) }
+}
+/// Reads the next clip of the model that `begin` was given. True when there is none left.
+pub fn Owning.step(mut w: Owning, m: geo.Model) -> bool fails { Bad } {
+    if w.ready { return true }
+    let i = w.own.moves.len()
+    if i < m.clips.len() {
+        let (deed, size) = (w.own.deed(i), w.size)
+        let how = Import { looped: among(ROUNDS, deed) || w.own.words[i].contains("loop"), root_travel: deed == "walk" || deed == "run" || deed == "fly", tolerance: size * 0.003 }
+        if deed.is_empty() && !how.looped { how.looped = closes(m, i, w.own.rig, size)? }
+        let a = Anim.from_clip(m, i, w.own.rig, how)?
         a.stays = deed == "die"
-        o.moves.push(a)
+        w.ways.push(stride_of(a, w.own.rig))
+        w.own.moves.push(a)
+        return false
     }
+    w.finish(m)
+    w.ready = true
+    true
+}
+/// The figure, when `step` has said true.
+pub fn Owning.done(move w: Owning) -> Own { move w.own }
+fn Owning.finish(mut w: Owning, m: geo.Model) {
+    let (size, tall) = (w.size, w.tall)
+    let o = std.mem.replace(mut w.own, Own { rig: Rig {} })
     // A file without an idle clip stands as it was built; to stand in the first or last moment of a clip is seldom right.
     if o.find("idle") is .None {
         o.moves.push(record("idle", o.rig, 1.0, true) { _t, mut _p => Motion {} }.pack(o.rig, size * 0.003))
         let words: Vec<str> = ["" for _i in 0..o.lead]
         words.push("idle")
         o.words.push(move words)
+        w.ways.push(0.0)
         o.still = true
     }
     let first = o.find("idle") ?? 0
     let p = o.rig.rest.clone()
     o.moves[first].sample(0.0, mut p)
-    box = shown_bounds(m, o.rig, p)
+    let box = shown_bounds(m, o.rig, p)
     size = std.f32.max(box.max.y - box.min.y, 1.0e-6)
     let k = if tall > 0.0 { tall / size } else { 1.0 }
     o.tall = size * k
     o.fit = Xf { p: v3(0.0, std.f32.max(-box.min.y, 0.0) * k, 0.0), s: k }
-    for a in o.moves { o.pace.push(k * stride_of(a, o.rig, size)) }
-    o
+    for v in w.ways { o.pace.push(if v < 0.05 * size { 0.0 } else { k * v }) }
+    w.own = move o
 }
 /// Whether a clip ends as it begins.
 fn closes(m: geo.Model, which: u64, r: Rig, size: f32) -> bool fails { Bad } {
@@ -171,7 +199,7 @@ fn shown_bounds(m: geo.Model, r: Rig, pose: [Xf]) -> math.Aabb {
     if lo.x > hi.x { math.Aabb { min: math.Vec3.ZERO, max: math.Vec3.ZERO } } else { math.Aabb { min: lo, max: hi } }
 }
 /// How fast the ground goes by under a gait: the middle speed at which the lowest joint goes back, and the travel that was taken out of the pose.
-fn stride_of(a: Anim, r: Rig, size: f32) -> f32 {
+fn stride_of(a: Anim, r: Rig) -> f32 {
     if !a.looped || a.samples < 3 { return 0.0 }
     let step = a.duration / (a.samples - 1).to_f32()
     let (p, last) = (r.rest.clone(), r.world.clone())
@@ -187,8 +215,7 @@ fn stride_of(a: Anim, r: Rig, size: f32) -> f32 {
         for i in 0..r.len() { last[i] = w[i] }
     }
     sorting.by(mut ways) { x, y => if x < y { .Less } else if x > y { .Greater } else { .Equal } }
-    let v = ways[ways.len() / 2] + a.speed()
-    if v < 0.05 * size { 0.0 } else { v }
+    ways[ways.len() / 2] + a.speed()
 }
 /// What clip `i` is for: idle, walk, run, attack, hit, die, jump, fly or turn, "" where its name does not say so.
 pub fn Own.deed(o: Own, i: u64) -> str {
