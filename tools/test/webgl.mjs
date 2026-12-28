@@ -9,8 +9,9 @@ const plain = process.argv.slice(2).filter(a => !a.startsWith('--')), flag = Obj
 // Pixels that may be off where a thousandth is too few, each for a reason of its own. Whoever changes these effects measures them anew.
 //   smoke_column: 4590, nearly all of them dots in the shadow of the smoke, which turn with the last bit of a depth (see `--dither`), over a third of the picture.
 //   leaves: 5543, all of them on the outlines of some 200 leaves, for each has gone a little another way after 90 ticks of swirling air.
-// On a busy machine the picture of WebGPU, not that of WebGL2, now and then begins otherwise, and then 42790 and 35447 are off: repeat it alone.
-const OWN = { 'vfx_demo VFX=smoke_column': 6000, 'vfx_demo VFX=leaves': 7000 }
+//   waterfall: 982, dots in the shadow of its mist as with the smoke, and one thread of water.
+// On a busy machine the picture of WebGPU, not that of WebGL2, now and then begins otherwise, and then 42790, 35447 and 7593 are off: repeat it alone.
+const OWN = { 'vfx_demo VFX=smoke_column': 6000, 'vfx_demo VFX=leaves': 7000, 'vfx_demo VFX=waterfall': 1500 }
 const [game, frames = '60', more = ''] = plain, root = join('build/web', game), ways = 'ways' in flag && (flag.ways ?? 'page,worker').split(','), most = +(flag.most ?? (ways ? 0 : 3)), mime = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm' }
 // Waves and clouds count from the first frame, but a world is built when its files are there: scene, then parts, then models, each asked for in a frame of its own.
 // So that both ways show the same moment, the first ten frames are 0.7 seconds apart, and the game stops after the same number of its frames, not of pictures.
