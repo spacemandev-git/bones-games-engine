@@ -133,18 +133,25 @@ export async function open(canvas, plainly = false) {
   const compile = (kind, glsl, name) => { const s = gl.createShader(kind); gl.shaderSource(s, glsl); gl.compileShader(s); return s }
   const WHOLE = '#version 300 es\nvoid main() { gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0); }'
   // Shaders are translated and handed to the driver when the pipeline is made; `program` takes what came of it when it is first drawn with.
+  const link = (vs, fs, name) => { const p = gl.createProgram(), a = compile(G.VERTEX_SHADER, vs.glsl), b = compile(G.FRAGMENT_SHADER, fs.glsl); gl.attachShader(p, a); gl.attachShader(p, b); gl.linkProgram(p); return { p, a, b, vs, fs, name } }
+  // A texture whose texels change nothing is hidden: the driver has no place for its unit, so nobody can give it a unit. NVIDIA's keeps some all the same, at unit 0, and draws nothing, without a word, when a texture of
+  // another kind has that unit. So nothing else gets unit 0, and where hidden ones of several kinds would meet there, the program is linked once more with each under the name of a visible one of its kind.
+  const TEXTURES = /uniform \w+ (\w*sampler\w+) (\w+);/g, meet = q => { const { p, a, b, vs, fs, name, again } = q.made ?? {}; if (!p || again || !gl.getProgramParameter(p, G.LINK_STATUS)) return false
+    const all = [...(vs.glsl + fs.glsl).matchAll(TEXTURES)], seen = new Set(all.map(m => m[2]).filter(n => gl.getUniformLocation(p, n))), hidden = new Set(all.filter(m => !seen.has(m[2])).map(m => m[1])); if (hidden.size < 2) return false
+    const shared = x => { let has = x.glsl; return { ...x, glsl: x.glsl.replace(TEXTURES, (own, kind, n) => { const m = !seen.has(n) && all.find(m => m[1] === kind && seen.has(m[2])); if (!m) return own; const more = has.includes(m[0]) ? '' : m[0]; has += more; return `${more}\n#define ${n} ${m[2]}\n` }) } }
+    gl.deleteProgram(p); gl.deleteShader(a); gl.deleteShader(b); q.made = { ...link(shared(vs), shared(fs), name), again: true }; return true }
   const side = gl.getExtension('KHR_parallel_shader_compile'), begin = q => { const d = q.d
     try { const work = d.compute && translate(d.compute.module.code, d.compute.entryPoint), vs = work ? { glsl: WHOLE, binds: [] } : q.ahead?.[0] ?? translate(d.vertex.module.code, d.vertex.entryPoint), fs = work || q.ahead?.[1] || (d.fragment ? translate(d.fragment.module.code, d.fragment.entryPoint) : { glsl: '#version 300 es\nvoid main() {}', binds: [] }), name = d.compute?.entryPoint ?? `${d.vertex.entryPoint} ${d.fragment?.entryPoint ?? ''}`
-      const p = gl.createProgram(), a = compile(G.VERTEX_SHADER, vs.glsl), b = compile(G.FRAGMENT_SHADER, fs.glsl); gl.attachShader(p, a); gl.attachShader(p, b); gl.linkProgram(p); q.made = { p, a, b, vs, fs, name } } catch (e) { q.why = e.message; q.go = null } return q }
+      q.made = link(vs, fs, name) } catch (e) { q.why = e.message; q.go = null } return q }
   // One that may take its time is translated between the pictures, a stage at a time: both at once hold up a slow machine for 20 ms. What was drawn with in the meantime is made already, and the driver is asked about it here, too.
   const gap = new MessageChannel, turns = []; gap.port1.onmessage = () => turns.shift()(); const turn = () => new Promise(r => { turns.push(r); gap.port2.postMessage(0) })
   let lane = turn(), linking = 0; const calmly = q => { const { compute, vertex: v, fragment: f } = q.d, due = () => q.go === undefined && !q.made; linking++
     lane = lane.then(async () => { if (!compute && due()) try { const l = [translate(v.module.code, v.entryPoint)]; await turn(); if (f && due()) l.push(translate(f.module.code, f.entryPoint)); q.ahead = l; await turn() } catch { } if (due()) begin(q); q.ahead = null; await turn() })
-    return lane.then(() => made(q)).then(turn).then(() => { linking--; program(q); return q }) }
+    return lane.then(() => made(q)).then(() => meet(q) && made(q)).then(turn).then(() => { linking--; program(q); return q }) }
   const made = async q => { while (side && q.made && !gl.isContextLost() && !gl.getProgramParameter(q.made.p, side.COMPLETION_STATUS_KHR)) await new Promise(r => setTimeout(r, 4)); return q }
   // A stage sees 16 textures, and storage buffers are textures here: which they are helps whoever has to do without one.
   const many = s => { const t = [...new Set(s.binds.filter(l => l[0] === 'texture' || l[0] === 'data').map(l => l.at(-1)))]; return t.length > gl.getParameter(G.MAX_TEXTURE_IMAGE_UNITS) ? ` It reads ${t.length}: ${t.join(', ')}` : '' }
-  const program = q => { if (q.go !== undefined) return q.go; if (!q.made) begin(q); if (!q.made) return null; q.go = null
+  const program = q => { if (q.go !== undefined) return q.go; if (!q.made) begin(q); if (!q.made) return null; meet(q); q.go = null
     try { const { p, a, b, vs, fs, name } = q.made; q.made = null
       if (!gl.getProgramParameter(p, G.LINK_STATUS)) throw Error(`${name} does not run in WebGL2: ${[gl.getShaderInfoLog(a), gl.getShaderInfoLog(b), gl.getProgramInfoLog(p)].filter(Boolean).join('\n').slice(0, 1500)}${many(fs)}`)
       gl.deleteShader(a); gl.deleteShader(b); gl.useProgram(p); const go = { p, inputs: {}, blocks: [], units: [], first: null, was: 0, paints: [], sizes: [], told: [], less: [], z: gl.getUniformLocation(p, 'u_z') }, seen = new Set(), kinds = {}
@@ -152,7 +159,7 @@ export async function open(canvas, plainly = false) {
       for (const l of [...vs.binds, ...fs.binds]) { const name = l.at(-1); if (seen.has(l.join())) continue; seen.add(l.join())
         if (l[0] === 'input') go.inputs[l[1]] = l[2] === 'i'; else if (l[0] === 'first') go.first = gl.getUniformLocation(p, 'u_first'); else if (l[0] === 'paint') go.paints[+l[3]] = [+l[1], +l[2]]; else if (l[0] === 'levels' || l[0] === 'length') { const at = gl.getUniformLocation(p, name); if (at) go.told.push([+l[1], +l[2], at, ...l.slice(3, -1).map(Number)]) } else if (l[0] === 'less') go.less.push([+l[1], +l[2]]); else if (l[0] === 'work') go.work = l.slice(1).map(Number); else if (l[0] === 'size') go.sizes.push([+l[1], +l[2], gl.getUniformLocation(p, name)])
         else if (l[0] === 'uniform') { const i = gl.getUniformBlockIndex(p, name); if (i !== G.INVALID_INDEX) { gl.uniformBlockBinding(p, i, go.blocks.length); go.blocks.push([+l[1], +l[2], gl.getActiveUniformBlockParameter(p, i, G.UNIFORM_BLOCK_DATA_SIZE)]) } }
-        else { const at = gl.getUniformLocation(p, name); if (at) { gl.uniform1i(at, go.units.length); go.units.push(l[0] === 'data' ? { data: [+l[1], +l[2]] } : { kind: kinds[name], of: [+l[1], +l[2]], by: l[3] === '-' ? null : [+l[3], +l[4]] }) } } }
+        else { const at = gl.getUniformLocation(p, name); if (at) { gl.uniform1i(at, go.units.length + 1); go.units.push(l[0] === 'data' ? { data: [+l[1], +l[2]] } : { kind: kinds[name], of: [+l[1], +l[2]], by: l[3] === '-' ? null : [+l[3], +l[4]] }) } } }
       q.go = go } catch (e) { q.why = e.message }
     return q.go }
   let told = false; const lack = why => { if (told) return; told = true; fail(why); device.lacks?.(why) }
@@ -174,8 +181,8 @@ export async function open(canvas, plainly = false) {
         for (const u of go.told) { const [g, n, at, before, stride] = u, e = found(u), x = e.view ? e.view.mips : Math.floor((e.buffer.size - e.offset - before) / stride); if (u.was !== x) gl.uniform1ui(at, u.was = x) }
         go.blocks.forEach(([g, n, size], i) => { const e = found([g, n]), at = e.offset + (offsets[g]?.[e.turn] ?? 0), b = as(e.buffer, G.UNIFORM_BUFFER); if (at + size > e.buffer.m.length) throw Error(`a uniform buffer is shorter than the ${size} bytes a shader reads`); gl.bindBufferRange(G.UNIFORM_BUFFER, i, b, at, size) })
         gl.activeTexture(G.TEXTURE0); const views = go.units.map(u => u.data ? null : fit(found(u.of).view, u.kind, () => { gl.bindFramebuffer(G.FRAMEBUFFER, mine); gl.activeTexture(G.TEXTURE0) }))
-        go.units.forEach((u, i) => { gl.activeTexture(G.TEXTURE0 + i); if (u.data) { const e = found(u.data); if (e.offset) throw { owed: 'a storage buffer is bound from its middle, which is not translated' }; data(e.buffer); gl.bindSampler(i, texel.s); return }
-          const v = views[i], x = v.t; bind(x); range(x, v.mip, v.mip + v.mips - 1); const s = u.by ? found(u.by).sampler : texel; gl.bindSampler(i, x.f[4] === 's' || s.compare ? s.s : texel.s) }) }
+        go.units.forEach((u, k) => { const i = k + 1; gl.activeTexture(G.TEXTURE0 + i); if (u.data) { const e = found(u.data); if (e.offset) throw { owed: 'a storage buffer is bound from its middle, which is not translated' }; data(e.buffer); gl.bindSampler(i, texel.s); return }
+          const v = views[k], x = v.t; bind(x); range(x, v.mip, v.mip + v.mips - 1); const s = u.by ? found(u.by).sampler : texel; gl.bindSampler(i, x.f[4] === 's' || s.compare ? s.s : texel.s) }) }
       const key = base + ',' + first; if (dirty || on.key !== key) { on.key = key; let used = 0
         D.vertex.buffers?.forEach((l, k) => { const v = verts[k]; if (!v) throw Error('a vertex buffer is missing'); as(v.b, G.ARRAY_BUFFER); const from = v.o + l.arrayStride * (l.stepMode === 'instance' ? first : base)
           for (const a of l.attributes) { if (!(a.shaderLocation in go.inputs)) continue; const [n, type, norm] = V[a.format], i = a.shaderLocation; used |= 1 << i; gl.enableVertexAttribArray(i); if (go.inputs[i]) gl.vertexAttribIPointer(i, n, type, l.arrayStride, from + a.offset); else gl.vertexAttribPointer(i, n, type, !!norm, l.arrayStride, from + a.offset); gl.vertexAttribDivisor(i, l.stepMode === 'instance' ? 1 : 0) } }); for (let i = 0; i < 16; i++) if (!(used >> i & 1)) gl.disableVertexAttribArray(i) }

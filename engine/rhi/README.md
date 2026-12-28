@@ -17,7 +17,7 @@ wgpu-native 29.0.1.1 never names `CopyDst` in what a surface can do, though it w
 
 ## Browsers without WebGPU
 `host.js` then fetches `webgl.js`, a device shaped like WebGPU's over WebGL2, and `wgsl.wasm`, which turns the shaders into its language
-([wgsl](../wgsl/README.md)) and moves the particles of `vfx` (`engine/motes`, asked through `rhi.aside`). Experimental. Nobody else loads them: 39 KB and 0.6 MB, together 241 KB with gzip. `?gpu=webgl2` in the address takes this way anywhere.
+([wgsl](../wgsl/README.md)) and moves the particles of `vfx` (`engine/motes`, asked through `rhi.aside`). Experimental. Nobody else loads them: 40 KB and 0.6 MB, together 242 KB with gzip. `?gpu=webgl2` in the address takes this way anywhere.
 The game waits for both files, so its first effect is there however slow the line is. A `wgsl.wasm` of an older build is asked for once more, past the cache; when that one is old too, the game plays without particles and the console says so.
 **Never make shaders from text that came from a player, a graft or a room.**
 
