@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <TargetConditionals.h>
+#include <unistd.h>
 
 extern int bones_quit; // platform.c: the window is gone, or there never was one
 uint64_t bones_start(void); void bones_frame(uint64_t game);
@@ -30,6 +31,9 @@ static bool SDLCALL leaving(void *u, SDL_Event *e) { if (e->type == SDL_EVENT_DI
 // The screen calls for each picture, and `main` ends at once: a loop of ours would keep UIKit from its own work, such as the keyboard, and from everything that waits until the app is idle.
 int main(int argc, char **argv) {
   (void)argc; (void)argv; setvbuf(stderr, NULL, _IOLBF, 0);
+#ifdef BONES_CABLE
+  chdir(getenv("TMPDIR") ?: "/"); // a Mac on the cable names a picture without knowing where this app lives, and fetches it from there
+#endif
   const char *n = getenv("BONES_FRAMES"); most = n ? atol(n) : 0; // for tools: so many pictures, then the end
   game = bones_start(); whole(); bare_hands(); int count = 0; SDL_Window **w = SDL_GetWindows(&count);
   if (count) { SDL_AddEventWatch(leaving, NULL); SDL_SetiOSAnimationCallback(w[0], 1, frame, NULL); } SDL_free(w); fflush(NULL);

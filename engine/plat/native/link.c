@@ -2,6 +2,7 @@
 // Off unless BONES_LINK (socket path) and BONES_LINK_TOKEN are set. The first line a client sends must be the token.
 #include "bones_plat.h"
 #ifndef _WIN32
+#include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -24,13 +25,16 @@ static void hang_up(void) { const char *o = getenv("BONES_LINK_ONCE"); if (authe
 static void start(void) {
   lfd = -1; const char *p = getenv("BONES_LINK"), *t = getenv("BONES_LINK_TOKEN"); struct sockaddr_un a = { .sun_family = AF_UNIX };
   if (!p || !*p) return;
+  struct sockaddr *at = (struct sockaddr *)&a; socklen_t len = sizeof a;
+#ifdef BONES_CABLE // An app to try on a real iPhone (tools/agent/ios.mjs), never one for the store. It shares no file with the Mac, so it listens on the phone's own 127.0.0.1, which only the service behind the cable and other apps reach.
+  struct sockaddr_in i = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) }; if (!strncmp(p, "cable:", 6)) { i.sin_port = htons((uint16_t)atoi(p + 6)); at = (struct sockaddr *)&i; len = sizeof i; }
+#endif
   if (!t || strlen(t) < 16 || strlen(t) >= sizeof tok || strlen(p) >= sizeof a.sun_path) { fprintf(stderr, "[bones] link off: BONES_LINK needs a path under %zu bytes and BONES_LINK_TOKEN 16 to 127 characters\n", sizeof a.sun_path); return; }
-  strcpy(tok, t); strcpy(a.sun_path, p); signal(SIGPIPE, SIG_IGN); int s = socket(AF_UNIX, SOCK_STREAM, 0); if (s < 0) return;
-  socklen_t len = sizeof a;
+  strcpy(tok, t); strcpy(a.sun_path, p); signal(SIGPIPE, SIG_IGN); int s = socket(at->sa_family, SOCK_STREAM, 0); if (s < 0) return;
 #if defined(__ANDROID__)
   if (*p == '@') { len = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + strlen(p)); *a.sun_path = 0; } // a name without a file: a computer reaches it through adb forward, and no file of an app
 #endif
-  mode_t m = umask(0177); int r = bind(s, (struct sockaddr *)&a, len); umask(m);
+  mode_t m = umask(0177); int r = bind(s, at, len); umask(m);
   if (r || listen(s, 8)) { fprintf(stderr, "[bones] link off: %s: %s\n", p, strerror(errno)); close(s); return; }
   fcntl(s, F_SETFD, FD_CLOEXEC); lfd = s; }
 // Compares every byte, so timing says nothing about the token.

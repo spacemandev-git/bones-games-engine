@@ -1,0 +1,43 @@
+// What a real iPhone is asked and told, on any machine. The phone itself is tried by hand (docs/PHONES.md).
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { onPhone, read, pick, lacking, glass, touches } from '../iphone.mjs'
+import { question, swapped, numberOf } from '../cable.mjs'
+import { nextStep } from '../ios.mjs'
+import { ROOT } from '../core.mjs'
+
+const phone = (name, more = {}) => ({ hardwareProperties: { udid: `U-${name}`, platform: 'iOS', marketingName: 'iPhone 15', reality: 'physical' }, deviceProperties: { name, osVersionNumber: '26.5', developerModeStatus: 'enabled' }, connectionProperties: { pairingState: 'paired', transportType: 'wired' }, ...more })
+test('the phones on the cable are told from those that are only known, and from simulators', () => {
+  const l = read({ devices: [phone('A'), phone('B', { connectionProperties: { pairingState: 'paired', transportType: 'localNetwork' } }), phone('C', { hardwareProperties: { udid: 'U-C', platform: 'iOS', reality: 'virtual' } })] })
+  assert.deepEqual(l, [{ udid: 'U-A', name: 'A', model: 'iPhone 15', os: '26.5', paired: true, developer: true }]); assert.deepEqual(read(null), [])
+})
+test('--device means a phone by its name or number, "phone" the only one, and any other name a simulator', () => {
+  const l = read({ devices: [phone('A'), phone('B')] }); assert.equal(pick(l, 'b').udid, 'U-B'); assert.equal(pick(l, 'U-A').name, 'A'); assert.equal(pick(l, 'iPhone 15'), undefined)
+  assert.throws(() => pick(l, 'phone'), /more than one phone/); assert.throws(() => pick([], 'phone'), /no iPhone is on the cable/); assert.equal(pick(l.slice(0, 1), 'phone').name, 'A')
+})
+test('what a phone lacks, and what it answers, becomes the place where to tap', () => {
+  assert.match(lacking({ paired: false }), /Trust/); assert.match(lacking({ paired: true, developer: false }), /Developer Mode/); assert.equal(lacking({ paired: true, developer: true }), null)
+  // As Xcode 26.6 and iOS 26.5 said it.
+  assert.match(onPhone('Unable to launch x because it has an invalid code signature, inadequate entitlements or its profile has not been explicitly trusted by the user.'), /VPN & Device Management/)
+  assert.match(onPhone('Failed to initialize for UI testing: "Timed out while enabling automation mode."'), /Enable UI Automation/); assert.match(onPhone('The operation failed because Developer Mode is disabled.'), /Privacy & Security/); assert.equal(onPhone('ld: symbol not found'), null)
+  assert.match(nextStep('Communication with Apple failed: Your team has no devices from which to generate a provisioning profile.'), /--register/)
+})
+test('the words of a play become fingers at their times, several at once', () => {
+  const [tap, rest] = touches('tap 10 20, wait 1s'); assert.deepEqual(tap, { fingers: [[[0, 10, 20], [60]]] }); assert.ok(rest.wait >= 940)
+  const [two] = touches('finger 1 down 10 10, finger 2 down 50 50, finger 2 to 90 50 0.1s, finger 2 up, finger 1 up'); assert.equal(two.fingers.length, 2); assert.equal(two.fingers[0].length, 2); assert.deepEqual(two.fingers[1].at(-2).slice(1), [90, 50]); assert.ok(two.fingers[0].at(-1)[0] > two.fingers[1].at(-1)[0])
+  const s = touches('swipe 0 0 100 0 0.5s')[0].fingers[0]; assert.deepEqual(s.at(-2), [500, 100, 0]); for (let i = 1; i < s.length; i++) assert.ok(s[i][0] > s[i - 1][0])
+  assert.deepEqual(touches('away 2s, turn left, type "hi"').filter(s => !s.wait), [{ away: 2000 }, { turn: 'left' }, { text: 'hi' }])
+  for (const [t, why] of [['back', /no "back"/], ['hold W 1s, tap 1 2', /do not go with fingers/], ['finger 1 down 1 1, away 1s, finger 1 up', /still down/]]) assert.throws(() => touches(t), why)
+})
+test('a simulator keeps its link for what the link knows', () => { assert.ok(!glass('tap 1 2, hold W 1s')); assert.ok(glass('wait 1s, finger 1 down 1 2, finger 1 up')); assert.ok(glass('away 1s')) })
+test('usbmuxd is asked in its own form, and only a phone on the cable has a number there', () => {
+  const q = question({ MessageType: 'Connect', DeviceID: 2, PortNumber: swapped(62078) }); assert.equal(q.readUInt32LE(0), q.length); assert.equal(q.readUInt32LE(8), 8); assert.match(q.toString(), /<key>PortNumber<\/key><integer>32498<\/integer>/); assert.equal(swapped(swapped(20001)), 20001)
+  const d = (n, how, id) => `<dict><key>DeviceID</key><integer>${n}</integer><key>Properties</key> <dict><key>ConnectionType</key><string>${how}</string><key>DeviceID</key> <integer>${n}</integer><key>SerialNumber</key><string>${id}</string></dict></dict>`
+  assert.equal(numberOf(d(1, 'Network', 'X') + d(3, 'USB', 'X') + d(4, 'USB', 'Y'), 'X'), 3); assert.equal(numberOf(d(1, 'Network', 'X'), 'X'), undefined)
+})
+test('a game listens for the cable only when it is built to be tried, and never beyond the phone', () => {
+  const link = readFileSync(join(ROOT, 'engine/plat/native/link.c'), 'utf8'), at = link.slice(link.indexOf('#ifdef BONES_CABLE'), link.indexOf('#endif', link.indexOf('#ifdef BONES_CABLE'))); assert.match(at, /INADDR_LOOPBACK/); assert.equal(link.split('cable:').length, 2); assert.ok(at.includes('cable:'))
+  const ios = readFileSync(join(ROOT, 'tools/agent/ios.mjs'), 'utf8'); assert.equal(ios.split('BONES_CABLE=1').length, 2); assert.ok(!ios.slice(ios.indexOf('async function store(')).includes('BONES_CABLE'))
+})

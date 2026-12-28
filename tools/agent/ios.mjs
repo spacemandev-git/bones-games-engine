@@ -7,6 +7,7 @@ import { ROOT, Refusal, exec, rel, output, hasAgent, lock, sleep } from './core.
 import * as blood from './build.mjs'
 import { load, save, suspicious } from './png.mjs'
 import { start, reason, Runs, Link, readLog, teller } from './link.mjs'
+import * as iphone from './iphone.mjs'
 
 /// Blood's threads wait with a call that iOS has since 17.4: every iPhone from the XS on runs it. Uploads need the SDK of iOS 26 or newer since 28 April 2026.
 export const MIN = '17.4', SDK = 26
@@ -36,6 +37,7 @@ export function nextStep(t, ipa = false) {
   const step = (n, w) => `docs/PHONES.md, "On your own iPhone, and signing", step ${n}: ${w}`
   if (/No Accounts?\b|No account for team|Unable to log in|session has expired|add (a new|your) account/i.test(t)) return step(1, 'sign in to your account in Xcode (Settings, Accounts)')
   if (/requires a development team|No Team Found|is not a member of|does not have access to/i.test(t)) return step(3, `the ten signs of your own team in ${SHOWN}`)
+  if (/no devices from which|not registered|isn't registered|doesn't include the (currently )?selected device/i.test(t)) return `your account does not know this phone yet. Let Xcode enter it, once: the same command with --register. That sends its number to Apple and takes one of the places for phones that your membership has in a year`
   if (/No signing certificate|No certificate for team|signing certificate .* not found|revoked/i.test(t)) return step(2, `make the certificate "Apple ${ipa || /distribution/i.test(t) ? 'Distribution' : 'Development'}" (Manage Certificates)`)
   if (ipa) return 'docs/PHONES.md, "For the App Store": the first time let Xcode make the profile for the store (Window, Organizer, your archive, Distribute App, App Store Connect, Export)'
   if (/No profiles? for|provisioning profile|register(ed)? .*(bundle|app) id|devices? .*(registered|provision)/i.test(t)) return step(4, 'open the project once and look at "Signing & Capabilities". No fault there: Xcode has registered the id of the game. A red line names the step before: no account is step 1, no certificate step 2, a team that is not yours step 3')
@@ -172,10 +174,13 @@ async function gapsOf(ctx, x, app, a) {
 }
 /// The names it takes from the system.
 async function taken(ctx, x, app) { const r = await tool(ctx, x, '/usr/bin/xcrun', ['nm', '-u', join(app, basename(app, '.app'))], { may: true }); return r.out.split('\n').map(l => l.trim().split(/\s+/).at(-1)).filter(Boolean) }
-async function build(ctx, a, kind = 'sim') {
-  const x = await ready(kind); return lock(`phone-ios-${a.game}`, async () => {
+/// What xcodebuild needs to sign an app to try. It changes nothing in the account unless the maker said so.
+const signing = o => { const t = team(); if (!t) throw new Refusal('nobody signs apps for a real phone yet', nextStep('requires a development team')); return [`DEVELOPMENT_TEAM=${t}`, ...(o.register ? ['-allowProvisioningUpdates', '-allowProvisioningDeviceRegistration'] : [])] }
+/// `d`: the real phone it is signed for. Without one an app for phones stays unsigned.
+async function build(ctx, a, kind = 'sim', d, o = {}) {
+  const x = await ready(kind), sign = d && signing(o); return lock(`phone-ios-${a.game}`, async () => {
     ctx.progress?.(`building ${a.game} for ${KINDS[kind].target}`); const { dir, proj } = await lay(ctx, x, a, kind), k = KINDS[kind]
-    await tool(ctx, x, '/usr/bin/xcodebuild', ['-project', proj, '-scheme', a.game, '-configuration', 'Release', '-destination', k.to, '-derivedDataPath', join(dir, 'made'), '-quiet', 'build', ...(kind === 'sim' ? ['CODE_SIGN_IDENTITY=-', 'CODE_SIGNING_REQUIRED=NO'] : ['CODE_SIGNING_ALLOWED=NO'])], { what: 'Xcode', timeout: 1200000 })
+    await tool(ctx, x, '/usr/bin/xcodebuild', ['-project', proj, '-scheme', a.game, '-configuration', 'Release', '-destination', d ? `id=${d.udid}` : k.to, '-derivedDataPath', join(dir, 'made'), '-quiet', 'build', ...(kind === 'sim' ? ['CODE_SIGN_IDENTITY=-', 'CODE_SIGNING_REQUIRED=NO'] : d ? [...sign, 'GCC_PREPROCESSOR_DEFINITIONS=BONES_CABLE=1'] : ['CODE_SIGNING_ALLOWED=NO'])], { what: d ? 'signing or building the app' : 'Xcode', timeout: 1200000, next: d && (t => iphone.onPhone(t) ?? nextStep(t)) })
     const app = join(dir, 'made/Build/Products', `Release-${k.sdk}`, `${a.game}.app`); if (!existsSync(app)) throw new Refusal('Xcode made no app', `look into ${rel(dir)}`)
     return { x, app, dir, proj, gaps: await gapsOf(ctx, x, app, a) }
   }, { signal: ctx.signal, wait: 1200000 })
@@ -193,8 +198,27 @@ async function device(ctx, x, name, boot = true) {
   if (!d) throw new Refusal(name ? `there is no simulator "${name}" with iOS ${MIN} or newer` : 'there is no simulator of an iPhone', name ? `it has: ${[...new Set(Object.values(list.devices).flat().map(q => q.name))].join(', ') || 'none'}` : 'xcodebuild -downloadPlatform iOS   (several GB)')
   if (boot && d.state !== 'Booted') { ctx.progress?.(`starting ${d.name}`); await simctl(ctx, x, ['bootstatus', d.udid, '-b'], { timeout: 600000 }) } return d
 }
+/// The real phone a command means, or null for a simulator: the one that is named, else the one where the game runs. Without a name a game starts in the simulator, as before there were phones here:
+/// whoever only has one plugged in to load it does not want apps on it.
+async function real(ctx, x, a, name, fresh) {
+  const on = !fresh && !name && running(ctx, a.game)?.phone, all = name || on?.udid ? await iphone.phones(x, ctx) : [], d = name ? iphone.pick(all, name) : on?.udid && all.find(p => p.udid === on.udid)
+  if (on?.udid && !d) throw new Refusal(`${on.name} is not on the cable any more`, 'plug it in again'); return d ? { ...iphone.fit(d), real: true } : null
+}
 const running = (ctx, g) => Runs.list(ctx.session).filter(r => r.game === g && r.part === undefined && r.phone).at(-1)
 async function halt(ctx, x, a, d) { for (const r of Runs.list(ctx.session).filter(r => r.game === a.game && r.phone)) Runs.stop(ctx.session, r); await simctl(ctx, x, ['terminate', d.udid, a.id], { may: true }) }
+/// The game on a real phone, started there. Its process here is cable.mjs, which ends with it.
+async function begin(ctx, a, d, o) {
+  await iphone.open(ctx, await xcode(), d); const b = await build(ctx, a, 'phone', d, o); await finish(ctx, b.x, a, d); ctx.progress?.(`putting it on ${d.name}`); await iphone.install(ctx, b.x, d, b.app)
+  const p = start(ctx.session, a.game, { child: { cmd: process.execPath, args: [join(ROOT, 'tools/agent/cable.mjs'), d.udid, a.id], env: b.x.env }, headless: false, idle: 0, env: o.env }); p.r.phone = { udid: d.udid, name: d.name, id: a.id, at: 'bones-shot.png', env: b.x.env }; Runs.keep(ctx.session, p.r); return { p, d }
+}
+async function finish(ctx, x, a, d) { for (const r of Runs.list(ctx.session).filter(r => r.game === a.game && r.phone)) Runs.stop(ctx.session, r); return iphone.end(ctx, x, d, a.game) }
+/// The screen of a real phone after `todo`. The game has to run: nothing else is filmed.
+async function filmed(ctx, x, a, d, out, todo = []) {
+  if (d.real && !await iphone.pid(ctx, x, d, a.game)) throw new Refusal(`${a.game} does not run on ${d.name}`, `tools/bones phone start ${a.game} --system ios --device phone`)
+  const f = out ? output(out, '.png') : ctx.session.path('shots', `${a.game}-ios-${Date.now().toString(36)}-${process.pid.toString(36)}.png`)
+  try { await iphone.touch(ctx, x, d, a.id, todo, f, d.real ? signing({}) : []) } catch (e) { if (e.said) throw new Refusal(`${e.message}\n${faults(e.said)}`, iphone.onPhone(e.said) ?? nextStep(e.said)); throw e }
+  const im = load(f), bad = suspicious(im); return { ok: !bad, text: `${rel(f)}: ${im.w}x${im.h}, ${d.name} with iOS ${d.os}${bad ? `\nPROBLEM ${bad}` : ''}`, images: [f] }
+}
 async function install(ctx, a, o) { const b = await build(ctx, a), d = await device(ctx, b.x, o.device); await halt(ctx, b.x, a, d); await simctl(ctx, b.x, ['install', d.udid, b.app]); return { ...b, d } }
 async function shot(ctx, x, a, d, out) { const f = out ? output(out, '.png') : ctx.session.path('shots', `${a.game}-ios-${Date.now().toString(36)}-${process.pid.toString(36)}.png`); await simctl(ctx, x, ['io', d.udid, 'screenshot', '--type=png', f]); const im = load(f); if (a.orientation === 'landscape' && im.w < im.h && /^iPhone/.test(d.name)) save(f, upright(im)); const bad = suspicious(load(f)); return { ok: !bad, text: `${rel(f)}, ${d.name} with iOS ${d.os}${bad ? `\nPROBLEM ${bad}` : ''}`, images: [f] } }
 
@@ -216,6 +240,7 @@ async function check(ctx, a) {
   try { x = await xcode(); tell(true, `Xcode ${x.version}, SDK of iOS ${x.sdk}`) } catch (e) { if (!e.refusal) throw e; const [w, t] = e.message.split('\nDo: '); good = tell(false, w, t) }
   for (const k of ['sim', 'phone']) good = tell(natives(k), `SDL and wgpu for ${KINDS[k].target}`, 'sh tools/fetch-native.sh ios') && good
   if (x) try { const d = await device(ctx, x, undefined, false); tell(true, `simulator: ${d.name}, iOS ${d.os}`) } catch (e) { if (!e.refusal) throw e; const [w, t] = e.message.split('\nDo: '); good = tell(false, w, t) }
+  if (x) for (const d of await iphone.phones(x, ctx)) tell(!iphone.lacking(d), `on the cable: ${d.name}, ${d.model}, iOS ${d.os}`, iphone.lacking(d))
   const l = lacks(a, { sdk: x?.sdk, team: team() }), app = home(a.game, 'made/Build/Products/Release-iphoneos', `${a.game}.app`), gaps = x && existsSync(app) ? await gapsOf(ctx, x, app, a) : []
   return { ok: good, text: `${a.name}, ${a.id}, version ${a.version} (${a.build}), ${a.orientation}, iOS ${MIN} or newer, iPhone and iPad\nhere\n  ${here.join('\n  ')}\nfor the App Store\n  ${[...l.map(([w, d]) => `missing ${w}\n        ${d}`), ...gaps.map(g => `missing ${g}`)].join('\n  ') || 'ok      as far as the game itself goes'}\n  yours   in App Store Connect: pictures of the game (6.9 inch iPhone and 13 inch iPad), a text, an address for support and one for privacy, the age rating, and "Data Not Collected" if your game sends nothing` }
 }
@@ -236,19 +261,36 @@ async function store(ctx, a) {
 
 export const does = {
   check, store,
-  build: async (ctx, a, o) => { const real = o.device === 'phone', b = await build(ctx, a, real ? 'phone' : 'sim'); return { ok: !b.gaps.length, text: `${rel(b.app)}\n${rel(b.proj)}   Xcode opens it; it is written anew by the next build${real ? '\nit is not signed: choose your phone at the top of Xcode and press its play button' : ''}${b.gaps.map(g => `\nPROBLEM ${g}`).join('')}` } },
-  install: async (ctx, a, o) => { const { d } = await install(ctx, a, o); return { text: `${a.name} is on ${d.name} (${d.udid})` } },
-  start: async (ctx, a, o) => {
-    const { x, d } = await install(ctx, a, o), child = { cmd: '/usr/bin/xcrun', args: ['simctl', 'launch', '--console-pty', '--terminate-running-process', d.udid, a.id], env: x.env }
-    const p = start(ctx.session, a.game, { child, headless: false, idle: 0 }); p.r.phone = d.udid; Runs.keep(ctx.session, p.r)
-    try { if (p.r.linked) { const l = await Link.open(p.r, { dead: () => p.code !== undefined, say: teller(ctx) }); for (let n = 0; n < 100 && !((await l.ask('state')).tick > 30); n++) await sleep(200); l.close() } else await Promise.race([p.exited, sleep(4000)]); if (p.code !== undefined) throw new Refusal(`${a.game} stopped at once`, `read what it said:\n${reason(p.r)}`) } catch (e) { Runs.stop(ctx.session, p.r); throw e }
-    return { text: `${p.r.id} runs on ${d.name}, iOS ${d.os} (${d.udid})\nnext: ${hasAgent(a.game) ? `bones play ${a.game} "tap 320 180", bones state, ` : ''}bones phone picture ${a.game}, bones log ${a.game}, bones phone stop ${a.game}` }
+  build: async (ctx, a, o) => {
+    // Without a phone or a team an app for phones is built all the same, unsigned: that proves the code, and Xcode can sign it.
+    const x = await xcode(), phone = o.device && (o.device !== 'phone' || team() && (await iphone.phones(x, ctx)).length) ? await real(ctx, x, a, o.device, true) : null, b = await build(ctx, a, phone || o.device === 'phone' ? 'phone' : 'sim', phone, o)
+    return { ok: !b.gaps.length, text: `${rel(b.app)}\n${rel(b.proj)}   Xcode opens it; it is written anew by the next build${phone ? `\nsigned for trying, for ${phone.name}` : o.device === 'phone' ? `\nit is not signed: ${team() ? 'no iPhone is on the cable' : 'no team is set, see docs/PHONES.md'}. Or choose your phone at the top of Xcode and press its play button` : ''}${b.gaps.map(g => `\nPROBLEM ${g}`).join('')}` }
   },
-  stop: async (ctx, a, o) => { const x = await xcode(), d = await device(ctx, x, o.device ?? running(ctx, a.game)?.phone, false); await halt(ctx, x, a, d); return { text: `${a.game} is stopped on ${d.name}` } },
-  picture: async (ctx, a, o) => { const x = await xcode(); return shot(ctx, x, a, await device(ctx, x, o.device ?? running(ctx, a.game)?.phone, false), o.out) },
+  install: async (ctx, a, o) => {
+    const x = await xcode(), phone = await real(ctx, x, a, o.device, true); if (phone) { const b = await build(ctx, a, 'phone', phone, o); await iphone.install(ctx, x, phone, b.app); return { text: `${a.name} is on ${phone.name}` } }
+    const { d } = await install(ctx, a, o); return { text: `${a.name} is on ${d.name} (${d.udid})` }
+  },
+  start: async (ctx, a, o) => {
+    const phone = await real(ctx, await xcode(), a, o.device, true); let d, p
+    if (phone) ({ d, p } = await begin(ctx, a, phone, o)); else {
+      const b = await install(ctx, a, o), child = { cmd: '/usr/bin/xcrun', args: ['simctl', 'launch', '--console-pty', '--terminate-running-process', b.d.udid, a.id], env: b.x.env }
+      d = b.d; p = start(ctx.session, a.game, { child, headless: false, idle: 0, env: o.env }); p.r.phone = d.udid; Runs.keep(ctx.session, p.r)
+    }
+    try { if (p.r.linked) { const l = await Link.open(p.r, { dead: () => p.code !== undefined, say: teller(ctx) }); for (let n = 0; n < 100 && !((await l.ask('state')).tick > 30); n++) await sleep(200); l.close() } else await Promise.race([p.exited, sleep(4000)]); if (p.code !== undefined) throw new Refusal(`${a.game} stopped at once`, `read what it said:\n${reason(p.r)}`) } catch (e) { const said = existsSync(p.r.log) ? readFileSync(p.r.log, 'utf8') : '', todo = phone && iphone.onPhone(said); Runs.stop(ctx.session, p.r); throw todo ? new Refusal(`${d.name} does not start ${a.game}`, todo) : e }
+    const on = phone ? ' --system ios' : ''; return { text: `${p.r.id} runs on ${d.name}, iOS ${d.os}${phone ? '' : ` (${d.udid})`}\nnext: ${hasAgent(a.game) ? `bones play ${a.game} "tap 320 180", bones state, ` : ''}bones phone picture ${a.game}${on}, bones log ${a.game}, bones phone stop ${a.game}${on}` }
+  },
+  stop: async (ctx, a, o) => {
+    const x = await xcode(), phone = await real(ctx, x, a, o.device); if (phone) { await finish(ctx, x, a, phone); return { text: `${a.game} is stopped on ${phone.name}` } }
+    const d = await device(ctx, x, o.device ?? running(ctx, a.game)?.phone, false); await halt(ctx, x, a, d); return { text: `${a.game} is stopped on ${d.name}` }
+  },
+  picture: async (ctx, a, o) => { const x = await xcode(), phone = await real(ctx, x, a, o.device); return phone ? filmed(ctx, x, a, phone, o.out) : shot(ctx, x, a, await device(ctx, x, o.device ?? running(ctx, a.game)?.phone, false), o.out) },
   play: async (ctx, a, o) => {
-    if (!running(ctx, a.game)) await does.start(ctx, a, o); const x = await xcode(), r = running(ctx, a.game), { OPS } = await import('./ops.mjs'), p = await OPS.play.run(ctx, { game: r.id, input: o.play }), s = await shot(ctx, x, a, await device(ctx, x, r.phone, false), o.out)
+    const x = await xcode(), real_ = await real(ctx, x, a, o.device), glass = iphone.glass(o.play) || !!real_ && !keys(o.play), todo = glass ? iphone.touches(o.play) : []; if (!running(ctx, a.game)) await does.start(ctx, a, o); const r = running(ctx, a.game)
+    const sim = real_ ? null : await device(ctx, x, r.phone, false); if (glass) return filmed(ctx, x, a, real_ ?? sim, o.out, todo)
+    const { OPS } = await import('./ops.mjs'), p = await OPS.play.run(ctx, { game: r.id, input: o.play }), s = real_ ? await filmed(ctx, x, a, real_, o.out) : await shot(ctx, x, a, sim, o.out)
     return { ok: p.ok !== false && s.ok, text: `${p.text}\n${s.text}`, images: s.images }
   },
-  log: async (ctx, a, o) => { const r = running(ctx, a.game); if (!r) throw new Refusal(`${a.game} does not run in a simulator`, `tools/bones phone start ${a.game} --system ios`); return { text: readLog(r, Math.min(Math.max(Math.round(o.lines ?? 40), 1), 2000)) || '(it is empty)' } }
+  log: async (ctx, a, o) => { const r = running(ctx, a.game); if (!r) throw new Refusal(`${a.game} runs neither in a simulator nor on a phone`, `tools/bones phone start ${a.game} --system ios`); return { text: readLog(r, Math.min(Math.max(Math.round(o.lines ?? 40), 1), 2000)) || '(it is empty)' } }
 }
+/// Words that only the link can play: a phone in the hand has neither keys nor a gamepad.
+const keys = t => /(^|[,(]\s*)(hold|press|key|pad|stick|trigger|look)\b/i.test(t)

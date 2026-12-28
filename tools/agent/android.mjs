@@ -223,16 +223,16 @@ const CODES = { 40: 'ENTER', 41: 'ESCAPE', 42: 'DEL', 43: 'TAB', 44: 'SPACE', 45
 for (const [n, c] of Object.entries(KEYS)) if (/^([a-z0-9]|f\d+)$/.test(n)) CODES[c] = n.toUpperCase()
 const BUTTONS = ['BTN_SOUTH', 'BTN_EAST', 'BTN_WEST', 'BTN_NORTH', 'BTN_SELECT', 'BTN_MODE', 'BTN_START', 'BTN_THUMBL', 'BTN_THUMBR', 'BTN_TL', 'BTN_TR', null, null, null, null], AXES = ['ABS_X', 'ABS_Y', 'ABS_Z', 'ABS_RZ', 'ABS_BRAKE', 'ABS_GAS']
 export const MORE = `On a phone also: swipe x y x2 y2 [0.5s] | finger 1 down x y ... finger 1 to x y [0.5s] ... finger 1 up (several at once) | back | away 3s (another app in front, then back) | turn left, turn right, turn upright`
-/// Steps as [{ at (ms), sh | finger | pad }], and how long they take. Without a device, so that a test can read it.
+/// Steps as [{ at (ms), sh | finger | pad }], and how long they take. Without a device, so that a test can read it. iphone.mjs reads the same words: beside `sh` stands what it needs of a step.
 export function steps(text) {
   const out = []; let t = 0; const at = {}, ms = (w, d) => compile(`wait ${w ?? d}`).frames * 1000 / 60, num = w => { if (!/^-?\d+(\.\d+)?$/.test(w ?? '')) throw new Refusal(`"${w ?? ''}" is not a number`, MORE); return Math.round(+w) }
   const add = (o, d = 0) => { out.push({ at: Math.round(t + d), ...o }) }
   for (const s of split(text)) {
     const w = s.split(/\s+/), v = w[0].toLowerCase()
-    if (v === 'swipe') { const n = ms(w[5], '0.3s'); add({ sh: `input swipe ${[1, 2, 3, 4].map(i => num(w[i])).join(' ')} ${Math.round(n)}` }); t += n + 100 }
+    if (v === 'swipe') { const n = ms(w[5], '0.3s'); const at = [1, 2, 3, 4].map(i => num(w[i])); add({ sh: `input swipe ${at.join(' ')} ${Math.round(n)}`, swipe: [...at, Math.round(n)] }); t += n + 100 }
     else if (v === 'back') { add({ sh: 'input keyevent BACK' }); t += 200 }
-    else if (v === 'away') { const n = ms(w[1], '3s'); add({ sh: 'input keyevent HOME' }); add({ sh: 'BRING' }, n); t += n + 1000 }
-    else if (v === 'turn') { const r = { upright: 0, left: 1, right: 3 }[w[1]]; if (r === undefined) throw new Refusal(`"${s}" is no turn`, MORE); add({ sh: `settings put system accelerometer_rotation 0; settings put system user_rotation ${r}`, turn: r }); t += 1500 }
+    else if (v === 'away') { const n = ms(w[1], '3s'); add({ sh: 'input keyevent HOME', away: n }); add({ sh: 'BRING' }, n); t += n + 1000 }
+    else if (v === 'turn') { const r = { upright: 0, left: 1, right: 3 }[w[1]]; if (r === undefined) throw new Refusal(`"${s}" is no turn`, MORE); add({ sh: `settings put system accelerometer_rotation 0; settings put system user_rotation ${r}`, turn: r, way: w[1] }); t += 1500 }
     else if (v === 'finger') {
       const i = num(w[1]), how = w[2]; if (i < 1 || i > 10) throw new Refusal('fingers are 1 to 10'); if (how === 'down') { at[i] = [num(w[3]), num(w[4])]; add({ finger: i, x: at[i][0], y: at[i][1], new: true }); t += 34 }
       else if (!at[i]) throw new Refusal(`finger ${i} is not down`, MORE)
@@ -243,11 +243,11 @@ export function steps(text) {
       for (const e of events) {
         if (e.kind === EV.text) { text += String.fromCodePoint(e.code); continue }
         if (e.kind === EV.down) down.set(e.code, e); else if (e.kind === EV.up) { const b = down.get(e.code), c = CODES[e.code]; if (!b) throw new Refusal('on a phone "down" and "up" must stand in one step', 'write: hold W+Shift 2s'); if (!c) throw new Refusal('an Android keyboard has no such key'); add({ sh: `input keyevent --duration ${Math.max(20, Math.round(when(e) - when(b)))} ${c}` }, when(b)); down.delete(e.code) }
-        else if (e.kind === EV.touch || e.kind === EV.press) add({ sh: `input tap ${Math.round(e.x)} ${Math.round(e.y)}` }, when(e))
+        else if (e.kind === EV.touch || e.kind === EV.press) add({ sh: `input tap ${Math.round(e.x)} ${Math.round(e.y)}`, tap: [Math.round(e.x), Math.round(e.y)] }, when(e))
         else if (e.kind === EV.pad) add({ pad: [e.code, e.x] }, when(e)); else if (e.kind === EV.axis) add({ axis: [e.code, e.x] }, when(e))
         else if (e.kind === EV.delta || e.kind === EV.wheel) throw new Refusal(`"${s}" needs a mouse, which a phone does not have`, 'write a swipe')
       }
-      if (v === 'move') throw new Refusal(`"${s}" needs a mouse, which a phone does not have`, 'write a swipe'); if (down.size) throw new Refusal('on a phone "down" and "up" must stand in one step', 'write: hold W+Shift 2s'); if (/[^\x20-\x7e]/.test(text)) throw new Refusal('the system types only letters of a plain keyboard', 'tap the keys on the screen for others'); if (text) add({ sh: `input text ${quoted(text.replaceAll('%', '\\%').replaceAll(' ', '%s'))}` })
+      if (v === 'move') throw new Refusal(`"${s}" needs a mouse, which a phone does not have`, 'write a swipe'); if (down.size) throw new Refusal('on a phone "down" and "up" must stand in one step', 'write: hold W+Shift 2s'); if (/[^\x20-\x7e]/.test(text)) throw new Refusal('the system types only letters of a plain keyboard', 'tap the keys on the screen for others'); if (text) add({ sh: `input text ${quoted(text.replaceAll('%', '\\%').replaceAll(' ', '%s'))}`, text })
       t += frames * 1000 / 60
     }
   }

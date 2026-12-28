@@ -1,0 +1,99 @@
+// A real iPhone or iPad on the cable, for ios.mjs: which one, what it still lacks, a signed app on it, its start and end, real fingers on its glass and pictures of its screen. Xcode's `devicectl` does
+// what it can; fingers and pictures take a test of the user interface, tools/ios/touch.m; the link goes through cable.mjs. Nothing here signs in anywhere, and only `register` changes the maker's account.
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { ROOT, Refusal, exec, rel, lock } from './core.mjs'
+import { split } from './script.mjs'
+import { steps } from './android.mjs'
+
+/// What to do on the phone itself, from the words with which it or Xcode refuses. Nobody but its owner can: null when the fault lies elsewhere.
+export function onPhone(t) {
+  if (/Developer Mode is disabled/i.test(t)) return 'on the phone: Settings, Privacy & Security, Developer Mode, on, Restart; then unlock it and choose Turn On'
+  if (/must be paired|not paired|unpaired/i.test(t)) return 'unlock the phone and choose Trust when it asks about this computer'
+  if (/explicitly trusted|invalid code signature/i.test(t)) return 'on the phone, once for your developer account, and with internet: Settings, General, VPN & Device Management, your name under Developer App, Trust'
+  if (/automation mode|UI Automation|not authorized for performing UI testing/i.test(t)) return 'on the phone: Settings, Developer, Enable UI Automation, on. If it asks for the passcode, type it and run this again'
+  if (/\bLocked\b|could not be, unlocked|is locked|passcode/i.test(t)) return 'unlock the phone, and leave it unlocked while you try things'
+  return null
+}
+const devicectl = async (x, args, o = {}) => { // its words are for people; what it says for programs goes into a file
+  const dir = mkdtempSync(join(tmpdir(), 'bones-')), f = join(dir, 'a.json')
+  try { const r = await exec('/usr/bin/xcrun', ['devicectl', '--quiet', '--json-output', f, ...args], { timeout: 180000, signal: o.signal, env: x.env }); if (r.code && !o.may) throw new Refusal(`the phone: ${args.slice(0, 3).join(' ')} failed\n${r.all.trim().split('\n').slice(0, 6).join('\n')}`, onPhone(r.all) ?? 'look whether it is on the cable, unlocked and on: tools/bones phone check GAME --system ios'); try { return JSON.parse(readFileSync(f, 'utf8')).result } catch { return null } } finally { rmSync(dir, { recursive: true, force: true }) }
+}
+/// The phones in what `devicectl list devices` tells, those that are there: { udid, name, model, os, paired, developer }.
+export const read = l => (l?.devices ?? []).filter(d => /^(iOS|iPadOS)$/.test(d.hardwareProperties?.platform) && d.hardwareProperties.reality !== 'virtual' && d.connectionProperties?.transportType === 'wired').map(({ hardwareProperties: h, deviceProperties: p, connectionProperties: c }) => ({ udid: h.udid, name: p.name, model: h.marketingName ?? h.productType, os: p.osVersionNumber, paired: c.pairingState === 'paired', developer: p.developerModeStatus === 'enabled' }))
+export const phones = async (x, ctx) => read(await devicectl(x, ['list', 'devices'], { signal: ctx?.signal, may: true }))
+/// The phone that `name` means: its own name or number, or "phone" for the only one. Not its model, for a simulator is called so. Undefined when it is none, so that a simulator may be meant.
+export function pick(all, name) {
+  if (name !== 'phone') return all.find(d => [d.udid, d.name].some(n => n?.toLowerCase() === name.toLowerCase()))
+  if (all.length > 1) throw new Refusal(`more than one phone is on the cable: ${all.map(d => `${d.name}, ${d.model}`).join('; ')}`, 'name one with --device')
+  if (!all.length) throw new Refusal('no iPhone is on the cable', 'plug it in, unlock it, and choose Trust when it asks'); return all[0]
+}
+/// What still stands between this phone and a game of ours, as the next thing to do, or null.
+export const lacking = d => !d.paired ? onPhone('not paired') : !d.developer ? onPhone('Developer Mode is disabled') : null
+export const fit = d => { const todo = lacking(d); if (todo) throw new Refusal(`${d.name} (${d.model}) is not ready for apps to try`, todo); return d }
+
+/// Refuses while the phone is locked: iOS then starts no app, and a build before that would be waited for in vain.
+export async function open(ctx, x, d) { if ((await devicectl(x, ['device', 'info', 'lockState', '--device', d.udid], { signal: ctx.signal, may: true }))?.passcodeRequired) throw new Refusal(`${d.name} is locked`, `${onPhone('is locked')}. Between two starts it locks itself after a while: Settings, Display & Brightness, Auto-Lock sets when`) }
+export const install = (ctx, x, d, app) => devicectl(x, ['device', 'install', 'app', '--device', d.udid, app], { signal: ctx.signal })
+/// The number of the running game on the phone, or undefined.
+export async function pid(ctx, x, d, app) { const l = await devicectl(x, ['device', 'info', 'processes', '--device', d.udid], { signal: ctx.signal }); return l?.runningProcesses?.find(p => p.executable?.includes(`/${app}.app/${app}`))?.processIdentifier }
+export async function end(ctx, x, d, app) { const n = await pid(ctx, x, d, app); if (n) await devicectl(x, ['device', 'process', 'terminate', '--kill', '--device', d.udid, '--pid', String(n)], { signal: ctx.signal, may: true }); return !!n }
+
+// ---- fingers and pictures
+/// Whether a play needs the glass: the link of a simulator knows a tap and keys, but none of these.
+export const glass = text => split(text ?? '').some(s => /^(swipe|finger|away|turn|back)\b/i.test(s))
+/// The words of `play` as what touch.m does: a stretch of fingers in one piece, each at its time, and between such stretches what the phone itself does.
+export function touches(text) {
+  const { list, ms } = steps(text), out = [], on = new Map(); let paths = [], from = 0, now = 0
+  const wait = t => { if (t > now) out.push({ wait: t - now }); now = Math.max(now, t) }
+  const flush = why => { if (on.size) throw new Refusal(`finger ${[...on.keys()][0]} is still down when it comes to "${why}"`, 'lift it before'); if (!paths.length) return; wait(from); out.push({ fingers: paths.map(p => p.map(([t, ...r]) => [t - from, ...r])) }); now = Math.max(...paths.map(p => p.at(-1)[0])); paths = [] }
+  const begin = (t, x, y) => { if (!paths.length) from = t; const p = [[t, x, y]]; paths.push(p); return p }
+  for (const e of [...list].sort((a, b) => a.at - b.at)) {
+    if (e.finger) { if (e.new) on.set(e.finger, begin(e.at, e.x, e.y)); else if (e.up) { on.get(e.finger).push([e.at]); on.delete(e.finger) } else on.get(e.finger).push([e.at, e.x, e.y]) }
+    else if (e.tap) begin(e.at, ...e.tap).push([e.at + 60])
+    else if (e.swipe) { const [x, y, X, Y, n] = e.swipe, p = begin(e.at, x, y), k = Math.max(1, Math.round(n / 16)); for (let j = 1; j <= k; j++) p.push([Math.round(e.at + n * j / k), Math.round(x + (X - x) * j / k), Math.round(y + (Y - y) * j / k)]); p.push([e.at + n + 1]) }
+    else if (e.text) { flush('type'); wait(e.at); out.push({ text: e.text }) }
+    else if (e.away) { flush('away'); wait(e.at); out.push({ away: e.away }); now = e.at + e.away }
+    else if (e.way) { flush('turn'); wait(e.at); out.push({ turn: e.way }); now = e.at + 1500 }
+    else if (e.sh !== 'BRING') throw new Refusal(/BACK/.test(e.sh ?? '') ? 'an iPhone has no "back"' : 'on an iPhone keys and gamepads do not go with fingers', /BACK/.test(e.sh ?? '') ? 'tap the button of the game' : 'play them alone: they go through the link of a game that has one')
+  }
+  flush('the end'); wait(ms); return out
+}
+/// The project of touch.m: a test that is no part of any game, so it can play each of them.
+const PROJECT = `// !$*UTF8*$!
+{ archiveVersion = 1; classes = {}; objectVersion = 56; objects = {
+  A1 = { isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "${join(ROOT, 'tools/ios/touch.m')}"; sourceTree = "<absolute>"; }; A2 = { isa = PBXBuildFile; fileRef = A1; };
+  A3 = { isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = Touch.xctest; sourceTree = BUILT_PRODUCTS_DIR; }; A4 = { isa = PBXGroup; children = (A1, A3); sourceTree = "<group>"; };
+  A5 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A2); runOnlyForDeploymentPostprocessing = 0; };
+  B1 = { isa = XCBuildConfiguration; name = Release; buildSettings = { SDKROOT = iphoneos; SUPPORTED_PLATFORMS = "iphoneos iphonesimulator"; IPHONEOS_DEPLOYMENT_TARGET = 17.4; TARGETED_DEVICE_FAMILY = "1,2"; PRODUCT_NAME = Touch; PRODUCT_BUNDLE_IDENTIFIER = bones.touch; GENERATE_INFOPLIST_FILE = YES; CODE_SIGN_STYLE = Automatic; CLANG_ENABLE_OBJC_ARC = YES; CLANG_ENABLE_MODULES = YES; }; };
+  B2 = { isa = XCConfigurationList; buildConfigurations = (B1); defaultConfigurationName = Release; }; B3 = { isa = XCBuildConfiguration; name = Release; buildSettings = {}; }; B4 = { isa = XCConfigurationList; buildConfigurations = (B3); defaultConfigurationName = Release; };
+  C1 = { isa = PBXNativeTarget; name = Touch; productName = Touch; productReference = A3; productType = "com.apple.product-type.bundle.ui-testing"; buildConfigurationList = B2; buildPhases = (A5); buildRules = (); dependencies = (); };
+  C2 = { isa = PBXProject; attributes = { LastUpgradeCheck = 2600; }; buildConfigurationList = B4; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; knownRegions = (en, Base); mainGroup = A4; projectDirPath = ""; projectRoot = ""; targets = (C1); };
+}; rootObject = C2; }
+`
+const REF = '<BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="C1" BuildableName="Touch.xctest" BlueprintName="Touch" ReferencedContainer="container:touch.xcodeproj"/>'
+// XCTest would film the whole screen from before the game is in front, home screen and all: it is told to keep nothing of its own.
+const SCHEME = `<?xml version="1.0" encoding="UTF-8"?>\n<Scheme LastUpgradeVersion="2600" version="1.7"><BuildAction><BuildActionEntries><BuildActionEntry buildForTesting="YES" buildForRunning="YES" buildForProfiling="NO" buildForArchiving="NO" buildForAnalyzing="NO">${REF}</BuildActionEntry></BuildActionEntries></BuildAction><TestAction buildConfiguration="Release" preferredScreenCaptureFormat="screenshots" systemAttachmentLifetime="keepNever"><Testables><TestableReference skipped="NO">${REF}</TestableReference></Testables></TestAction></Scheme>\n`
+/// The built test for a phone or a simulator, made once for each. `sign`: what xcodebuild needs to sign it.
+async function runner(ctx, x, d, sign) {
+  const kind = d.real ? 'iphoneos' : 'iphonesimulator', dir = join(ROOT, 'build/phone/ios/touch', kind), made = join(dir, 'made'), stamp = join(dir, 'stamp'), key = createHash('sha256').update(readFileSync(join(ROOT, 'tools/ios/touch.m'))).update(PROJECT + SCHEME + x.version + (d.real ? d.udid : '') + sign.join()).digest('hex')
+  const of = async () => (await exec('/usr/bin/find', [join(made, 'Build/Products'), '-name', '*.xctestrun'])).out.trim().split('\n')[0]
+  return lock(`phone-ios-touch-${kind}`, async () => {
+    if (existsSync(stamp) && readFileSync(stamp, 'utf8') === key) { const f = await of(); if (f) return f }
+    ctx.progress?.('building what touches and films the screen'); rmSync(dir, { recursive: true, force: true }); const proj = join(dir, 'touch.xcodeproj'), schemes = join(proj, 'xcshareddata/xcschemes'); mkdirSync(schemes, { recursive: true }); writeFileSync(join(proj, 'project.pbxproj'), PROJECT); writeFileSync(join(schemes, 'Touch.xcscheme'), SCHEME)
+    const r = await exec('/usr/bin/xcodebuild', ['-project', proj, '-scheme', 'Touch', '-destination', d.real ? `id=${d.udid}` : 'generic/platform=iOS Simulator', '-derivedDataPath', made, '-quiet', 'build-for-testing', ...sign], { env: x.env, signal: ctx.signal, limit: 4 << 20 }); if (r.code) throw Object.assign(new Refusal('the test that touches the screen does not build'), { said: r.all })
+    writeFileSync(stamp, key); const f = await of(); if (!f) throw new Refusal('Xcode made no test', `look into ${rel(dir)}`); return f
+  }, { signal: ctx.signal })
+}
+/// Plays `todo` (see `touches`) on the glass of `d` with `id` in front, then takes one picture into `file`. Every call starts the test anew, which takes some seconds.
+export async function touch(ctx, x, d, id, todo, file, sign = []) {
+  if (d.real) await open(ctx, x, d); const test = await runner(ctx, x, d, sign), dir = mkdtempSync(join(tmpdir(), 'bones-')), box = join(dir, 'r.xcresult'), out = join(dir, 'out'), ms = todo.reduce((n, s) => n + (s.wait ?? s.away ?? (s.fingers ? Math.max(...s.fingers.map(p => p.at(-1)[0])) : 2000)), 0)
+  try {
+    const r = await exec('/usr/bin/xcodebuild', ['test-without-building', '-xctestrun', test, '-destination', `id=${d.udid}`, '-resultBundlePath', box, '-collect-test-diagnostics', 'never'], { env: { ...x.env, TEST_RUNNER_BONES_APP: id, TEST_RUNNER_BONES_STEPS: JSON.stringify([...todo, { shot: 'end' }]) }, signal: ctx.signal, timeout: ms + 180000, limit: 4 << 20 })
+    if (r.code) throw new Refusal(`the screen of ${d.name} could not be touched or filmed\n${r.all.split('\n').filter(l => /error:|Error Domain|Reason|failed:/.test(l)).slice(0, 5).join('\n') || r.all.trim().split('\n').slice(-6).join('\n')}`, onPhone(r.all) ?? 'unlock the phone and run it again')
+    await exec('/usr/bin/xcrun', ['xcresulttool', 'export', 'attachments', '--path', box, '--output-path', out], { env: x.env, signal: ctx.signal }); const all = existsSync(join(out, 'manifest.json')) ? JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8')).flatMap(t => t.attachments) : [], a = all.find(t => t.suggestedHumanReadableName.startsWith('end'))
+    if (!a) throw new Refusal('the test gave no picture'); writeFileSync(file, readFileSync(join(out, a.exportedFileName)))
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+}
