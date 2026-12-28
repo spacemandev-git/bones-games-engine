@@ -51,11 +51,11 @@ test('a level text is begun, checked, shown and tried over many seeds, and a fau
   const f = 'build/make-test/mine.level', r = await tool('level', { do: 'new', what: 'roguelike', save: f }); assert.ok(!r.bad, r.text); assert.match(r.text, /next: change it, then bones level check build\/make-test\/mine\.level/)
   assert.ok((await tool('level', { do: 'new', what: 'crypt', save: f })).bad, 'it never writes over a text'); assert.match((await tool('level', { do: 'new', what: 'crpt' })).text, /did you mean 'crypt'\?/)
   assert.match((await tool('level', { do: 'check', what: f })).text, /^undercrypt: 64x40, seen from above[\s\S]*ok: the text can be read, and the levels of seeds 1 to 20 can all be played/)
-  const s = await tool('level', { do: 'show', what: f, seed: '3' }); assert.equal(s.pictures, 1); assert.match(s.text, /\n +0 +10 +20[\s\S]*things: hero hero at 48,23; item bone_key at 2,16[\s\S]*to win: take bone_key at 2,16, open bone_key at 22,23, reach the goal at 19,26/)
+  const s = await tool('level', { do: 'show', what: f, seed: '3' }); assert.equal(s.pictures, 1); assert.match(s.text, /\n +0 +10 +20[\s\S]*things: hero hero at 48,23; item bone_key at 44,36[\s\S]*to win: take bone_key at 44,36, open bone_key at 22,23, reach the goal at 19,26/)
   assert.match((await tool('level', { do: 'many', what: f, seeds: 40 })).text, /40 of 40 levels can be played[\s\S]*picks: [\s\S]*time to make one/)
   assert.match((await tool('level', { do: 'many', what: f, seeds: 9, pick: 'mood:flooded' })).text, /picks: [^\n]*mood flooded 100 %/); assert.match((await tool('level', { do: 'check', what: f, pick: 'mood:wet' })).text, /has no 'mood=wet'; it has shape:ring\|eight\|tree, mood:dry\|flooded\|collapsed/)
   const t = readFileSync(join(ROOT, f), 'utf8'); writeFileSync(join(ROOT, f), t.replace('room way size', 'romo way size')); const b = await tool('level', { do: 'check', what: f }); assert.ok(b.bad)
-  assert.match(b.text, /mine\.level: line 30: a line does not begin with 'romo'; did you mean 'room'\?\n    romo way size=5x4\.\.11x8/)
+  assert.match(b.text, /mine\.level: line 31: a line does not begin with 'romo'; did you mean 'room'\?\n    romo way size=5x4\.\.11x8/)
   writeFileSync(join(ROOT, f), t + 'prove way>=900\n'); const n = await tool('level', { do: 'many', what: f, seeds: 9 }); assert.ok(n.bad); assert.match(n.text, /seed 1: no level that can be played after 20 tries; the last time: the way to the goal has \d+ steps instead of 900[\s\S]*9 of 9 failed/)
 })
 test('many seeds of a 3D maker stand in one sheet, with what is wrong, by words, by a recipe and by a scene', async () => {
