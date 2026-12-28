@@ -2,6 +2,8 @@ namespace sculpt
 
 // From the shape to a light mesh for each part: a net with sharp corners, less what nobody can see, thinned out.
 
+/// An edge of the grid that goes through the surface, from inside to outside, and the distances at its ends.
+@derive(Copy) struct Cut { a: math.Vec3, b: math.Vec3, da: f32, db: f32 }
 /// A net over the surface of a part, one point a cell, drawn onto the surface.
 fn Recipe.net(r: Recipe, k: u64, cell: f32, least: f32) -> model.Solid needs { std.tasks.Tasks } {
     let g = Grid.of(r.parts[k].lo, r.parts[k].hi, cell)
@@ -9,7 +11,7 @@ fn Recipe.net(r: Recipe, k: u64, cell: f32, least: f32) -> model.Solid needs { s
     let s = model.Solid {}
     let (nx, ny, nz) = (g.nx, g.ny, g.nz)
     let id: Vec<u32> = Vec.filled(nx * ny * nz, 0xffffffffu32)
-    let cuts: Vec<Vec<math.Vec3>> = []
+    let cuts: Vec<Vec<Cut>> = []
     for z in 0..nz - 1 { for y in 0..ny - 1 { for x in 0..nx - 1 {
         let i = (z * ny + y) * nx + x
         let v = [g.d[i], g.d[i + 1], g.d[i + nx], g.d[i + nx + 1], g.d[i + nx * ny], g.d[i + nx * ny + 1], g.d[i + nx * ny + nx], g.d[i + nx * ny + nx + 1]]
@@ -17,7 +19,7 @@ fn Recipe.net(r: Recipe, k: u64, cell: f32, least: f32) -> model.Solid needs { s
         for q in v { if q < 0.0 { some = true } else { each = false } }
         if !some || each { continue }
         let (sum, n) = (math.Vec3.ZERO, 0.0f32)
-        let cut: Vec<math.Vec3> = []
+        let cut: Vec<Cut> = []
         for e in 0..12u64 {
             let ax = e / 4
             let (b, c) = (e & 1, e >> 1 & 1)
@@ -29,7 +31,8 @@ fn Recipe.net(r: Recipe, k: u64, cell: f32, least: f32) -> model.Solid needs { s
             let q = with_part(p, ax.to_u32(), t)
             sum = sum.add(q)
             n += 1.0
-            cut.push(g.place(x, y, z).add(q.scale(cell)))
+            let (at, on) = (g.place(x, y, z).add(p.scale(cell)), g.place(x, y, z).add(with_part(p, ax.to_u32(), 1.0).scale(cell)))
+            cut.push(if v[a] < 0.0 { Cut { a: at, b: on, da: v[a], db: v[z_] } } else { Cut { a: on, b: at, da: v[z_], db: v[a] } })
         }
         id[i] = s.p.len().to_u32()
         s.p.push(g.place(x, y, z).add(sum.scale(cell / n)))
@@ -40,10 +43,16 @@ fn Recipe.net(r: Recipe, k: u64, cell: f32, least: f32) -> model.Solid needs { s
         let c = out[i]
         let (xx, xy, xz, yy, yz, zz) = (0.04f32, 0.0f32, 0.0f32, 0.04f32, 0.0f32, 0.04f32)
         let q = math.Vec3.ZERO
-        for p0 in cuts[b * 512 + i] {
-            // First onto the surface: distances between corners of the grid do not run evenly.
-            let p = p0
-            for _k in 0..2u32 { p = p.sub(r.lean(k, p, least, cell * 0.08).scale(r.distance(k, p, least).clamp(-cell * 0.4, cell * 0.4))) }
+        for e in cuts[b * 512 + i] {
+            // Along the edge to where it meets the surface: distances do not run evenly, least of all at the steep walls of a mark.
+            let (t0, t1, d0, d1, t) = (0.0f32, 1.0f32, e.da, e.db, e.da / (e.da - e.db))
+            for _k in 0..4u32 {
+                let d = r.distance(k, e.a.mix(e.b, t), least)
+                if d.abs() < cell * 0.002 { break }
+                if d < 0.0 { t0 = t; d0 = d } else { t1 = t; d1 = d }
+                t = mixf(t0, t1, (d0 / (d0 - d1)).clamp(0.15, 0.85))
+            }
+            let p = e.a.mix(e.b, t)
             let m = r.lean(k, p, least, cell * 0.08)
             let d = m.dot(p.sub(c))
             xx += m.x * m.x; xy += m.x * m.y; xz += m.x * m.z; yy += m.y * m.y; yz += m.y * m.z; zz += m.z * m.z
