@@ -37,6 +37,6 @@ res.pairs = P
 console.log('\noatmeal: found by the sentence, of ten (chance 1); "alike" 1..5 from who wrote the sentences')
 for (const who of ['crypt', 'cave', 'platform', 'agent-floor', 'agent-stage', 'rot-digger']) { const say = answers(`oat-${who}-say`)[0], find = answers(`oat-${who}-find`)[0]; if (!say) continue
   const alike = say[1].find(a => a.id === 'ALL'); const o = res.oat[who] = { alike: alike?.alike, why: alike?.why, sentences: say[1].filter(a => a.id !== 'ALL').map(a => ({ level: key.oat[a.id]?.id, sentence: a.sentence })) }
-  if (find && fs.existsSync(`${out}/oat-${who}-find/order.json`)) { const order = JSON.parse(fs.readFileSync(`${out}/oat-${who}-find/order.json`)); o.found = find[1].filter(a => key.oat[a.id]?.id === order[a.n - 1]).length; o.of = order.length }
+  const of = new URL(`../build/judge/order-${who}.json`, import.meta.url); if (find && fs.existsSync(of)) { const order = JSON.parse(fs.readFileSync(of)); o.found = find[1].filter(a => key.oat[a.id]?.id === order[a.n - 1]).length; o.of = order.length }
   console.log(`  ${who.padEnd(12)} found ${o.found ?? '-'} of ${o.of ?? '-'}; alike ${o.alike}: ${o.why}`) }
 fs.writeFileSync(new URL('../build/judge/result.json', import.meta.url), JSON.stringify(res, null, 1))
