@@ -31,9 +31,9 @@ const find = text => new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').repl
 const locked = lock => lock.split('LockedDep {').filter(d => d.includes('anomalyco/blood.git"')).map(d => /ref: "refs\/tags\/v([^"]+)"/.exec(d)?.[1])
 /** The released versions of Bones, newest first, each with its Blood. None in a checkout without tags. */
 const releases = () => git('tag', '--list', 'v*', '--merged', 'HEAD', '--sort=-v:refname').split('\n').filter(t => /^v\d+\.\d+\.\d+$/.test(t)).map(t => ({ bones: t.slice(1), blood: locked(git('show', `${t}:package.lock`))[0] })).filter(r => r.blood)
-/** The files that say what the next version of Bones brings: { file, before, text, after }, of which only `text` is not released yet. */
+/** The files that say what the next version of Bones brings: { file, before, text, after }, of which only `text` is not released yet: all above the last tag's part, so a version that is written up but not tagged counts too. */
 function next() {
-  const log = read('CHANGELOG.md'), from = log.indexOf('## [Unreleased]\n'), to = log.indexOf('\n## [', from), dir = path('changes')
+  const log = read('CHANGELOG.md'), from = log.indexOf('## [Unreleased]\n'), last = log.indexOf(`\n## [${releases()[0]?.bones}]`), to = last > 0 ? last : log.indexOf('\n## [', from), dir = path('changes')
   return [{ file: 'CHANGELOG.md', before: log.slice(0, from), text: log.slice(from, to), after: log.slice(to) },
     ...(existsSync(dir) ? readdirSync(dir) : []).filter(f => f.endsWith('.md') && f !== 'README.md').map(f => ({ file: `changes/${f}`, before: '', text: read(`changes/${f}`), after: '' }))]
 }

@@ -23,7 +23,8 @@ test('every public name of every package is in its list, as the compiler has it'
   for (const p of packs()) { for (const x of p.items) mine.set(`${x.file} ${p.name}.${x.name}`, x); full[p.name] = words(list(p, true)); short[p.name] = words(list(p)) }
   for (const s of JSON.parse(r.out).sigs) if (/^(@\S+ )*pub /.test(s.sig) && !/_tests\.blood$/.test(s.file)) {
     n++; const pkg = s.name.split('.')[0], x = mine.get(`${s.file} ${s.name}`); if (!x || !full[pkg].has(last(s.name)) || !short[pkg].has(last(s.name))) { missing.push(s.name); continue }
-    if (s.kind === 'fn' && x.sig.replace(/\s/g, '') !== s.sig.replace(/\s/g, '')) other.push(`${s.name}: ${x.sig}, not ${s.sig}`)
+    const theirs = s.sig.replace(new RegExp(`\\bfn (${pkg}\\.)([a-z_0-9]+\\.)*`), 'fn ') // since Blood 0.0.26 with the package in front
+    if (s.kind === 'fn' && x.sig.replace(/\s/g, '') !== theirs.replace(/\s/g, '')) other.push(`${s.name}: ${x.sig}, not ${s.sig}`)
   }
   assert.ok(n > 6000, `${n} public names`); assert.deepEqual(missing, []); assert.deepEqual(other, [])
   for (const d of readdirSync(join(ROOT, 'engine'))) if (existsSync(join(ROOT, 'engine', d, 'package.blood'))) assert.match(api([d]), /^\w+: /, d)

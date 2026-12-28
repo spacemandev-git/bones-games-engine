@@ -183,7 +183,7 @@ tools/blood check
 - **What your game may have to change** stands under Changed and Removed of each version in the [changelog](CHANGELOG.md), with what to do.
 - **The compiler: `blood toolchain install 0.0.26`** (about 230 MB, into `~/.blood/toolchains`). `workspace.blood` names Blood 0.0.26, and a `blood` of another version then starts that one, in this folder only; your default stays.
 - **Without that command**, `blood` asks in a terminal whether it may fetch it, and where nobody can answer, as with an agent or in CI, it stops and names the version it lacks. `BLOOD_TOOLCHAIN_AUTO=1` lets it fetch without asking.
-- **One compiler takes one version of Bones.** A checkout of 0.8.0 needs Blood 0.0.25, one of 0.7.0 needs 0.0.23: `BLOOD_TOOLCHAIN=0.0.23 tools/blood check`, if 0.0.26 is your default; so does 0.6.0.
+- **One compiler takes one version of Bones.** A checkout of 0.8.0 needs Blood 0.0.25: `BLOOD_TOOLCHAIN=0.0.25 tools/blood check`, if 0.0.26 is your default; 0.7.0 and 0.6.0 need 0.0.23.
 - **Games made by `tools/bones new`** stand in `games/` and use the compiler and the lock of the checkout.
 - **A project in a folder of its own** has a lock of its own: run `blood toolchain use 0.0.26` there, then `blood pkg lock`. Where its `package.blood` takes packages of Bones by a git tag, write the new tag there first; nothing else changes it.
 
