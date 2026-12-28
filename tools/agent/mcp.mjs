@@ -16,8 +16,8 @@ const MAX_CALLS = 16
 // What the list says about an argument. A long text that several tools share (the steps of an input, the settings of a game) stands whole at one tool,
 // and at the others with its first sentence and the name of that tool: it was 4,000 letters said six times.
 const HOME = { play: 'play', input: 'play', env: 'run' }, first = t => t.split('\n')[0].split(/(?<=\.) /)[0]
-const told = (name, k, s) => HOME[k] && HOME[k] !== name && s.about.length > 150 && OPS[HOME[k]] ? `${first(s.about).replace(/\.$/, '')}, written as at the tool ${HOME[k]}${k === 'play' ? ': hold W 2s, press Space, click 320 180' : ''}` : s.about
-const schema = (name, args) => ({ type: 'object', properties: Object.fromEntries(Object.entries(args).map(([k, s]) => [k, { type: s.type, description: told(name, k, s), ...(s.choices ? { enum: s.choices } : {}), ...(s.type === 'object' ? { additionalProperties: { type: 'string' } } : {}) }])), required: Object.keys(args).filter(k => args[k].required), additionalProperties: false })
+const told = (name, k, s) => HOME[k] && HOME[k] !== name && s.about.length > 150 && OPS[HOME[k]] ? `${first(s.about).replace(/\.$/, '')}, as at the tool ${HOME[k]}${k === 'play' ? ': hold W 2s, press Space, click 320 180' : ''}` : s.about
+const schema = (name, args) => ({ type: 'object', properties: Object.fromEntries(Object.entries(args).map(([k, s]) => [k, { type: s.type, description: told(name, k, s), ...(s.choices ? { enum: s.choices } : {}), ...(s.type === 'object' ? { additionalProperties: { type: 'string' } } : {}) }])), ...(Object.values(args).some(s => s.required) ? { required: Object.keys(args).filter(k => args[k].required) } : {}), additionalProperties: false })
 // A tool with recipes carries the beginning of its page: enough for a first recipe without another call (held by make.test).
 const about = (name, o) => o.begin ? `${o.about}\n${o.begin()}` : o.about
 const tools = Object.entries(OPS).map(([name, o]) => ({ name, description: about(name, o), inputSchema: schema(name, o.args), annotations: { readOnlyHint: READ_ONLY.has(name), openWorldHint: !LOCAL.has(name) } }))
