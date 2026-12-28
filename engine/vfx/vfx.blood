@@ -121,8 +121,7 @@ pub struct Vfx {
     /// The particles where `can` is false, see hand.blood, and the blocks of the newest list.
     m: motes.Motes = motes.Motes {}
     blocks_now: Vec<u32> = []
-    /// Smoke grids that `Buffers.grid` has room for there.
-    grid_room: u32 = 0
+    ahead: Ahead = Ahead {}
     /// The grids of smoke are those of the last tick.
     fresh: bool = false
     known: Vec<Entry> = []
@@ -358,8 +357,10 @@ fn buffers(n: u32, trails: u32) -> Buffers needs { rhi.Host } {
 /// Makes the pipelines of `bare` and bakes the noise, once. The first `upload` with an effect to play does it too, but the picture then waits for them.
 pub fn Vfx.equip(mut v: Vfx) needs { rhi.Host } {
     if v.equipped { return }
-    // Without compute shaders the shaders take a driver far longer: a game pays for them with its first effect.
-    if !v.can { return if !v.known.is_empty() { v.equip_by_hand() } }
+    if !v.can {
+        v.ahead.asked = true
+        return
+    }
     v.equipped = true
     v.b = buffers(v.particles, v.trail_room())
     let l = v.l
@@ -399,27 +400,30 @@ pub fn Vfx.equip(mut v: Vfx) needs { rhi.Host } {
     }
 }
 /// Debris, its shadow and that of smoke, and the flash.
-fn drawn_pipes(l: Layouts) -> Pipes needs { rhi.Host } {
-    let mesh_s = rhi.shader("//#later\n${gfx.PRELUDE}${COMMON}${MESH_IO}${MESH}")
-    let cast_s = rhi.shader("//#later\n${gfx.SHADOW_PRELUDE}${COMMON}${MESH_IO}${MESH_CAST}")
-    let veil_s = rhi.shader("//#later\n${gfx.SHADOW_PRELUDE}${VEIL}")
-    let flash_s = rhi.shader("//#later\n${gfx.PRELUDE}${FLASH}")
-    let verts = mesh_vertices()
-    Pipes {
-        mesh: rhi.pipeline(rhi.PipelineDesc { vs: mesh_s, fs: mesh_s, layouts: [l.scene, l.mesh], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }], buffers: verts.clone() })
-        cast: rhi.pipeline(rhi.PipelineDesc { vs: cast_s, layouts: [l.casts, l.mesh], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0, buffers: verts })
-        veil: rhi.pipeline(rhi.PipelineDesc { vs: veil_s, fs: veil_s, layouts: [l.casts, l.veil], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less })
-        flash: late_pipe(l.scene, l.flash, flash_s, .Triangles, .Always, .None)
+fn drawn_pipes(l: Layouts) -> Pipes needs { rhi.Host } { Pipes { mesh: solid_of(l, 0), cast: solid_of(l, 1), veil: solid_of(l, 2), flash: solid_of(l, 3) } }
+fn solid_of(l: Layouts, k: u32) -> rhi.Pipeline needs { rhi.Host } { solid_with(l, k, rhi.shader(solid_text(k))) }
+fn solid_text(k: u32) -> str {
+    "//#later\n${if k == 0 || k == 3 { gfx.PRELUDE } else { gfx.SHADOW_PRELUDE }}${match k { 0 => "${COMMON}${MESH_IO}${MESH}", 1 => "${COMMON}${MESH_IO}${MESH_CAST}", 2 => VEIL.clone(), _ => FLASH.clone() }}"
+}
+fn solid_with(l: Layouts, k: u32, s: rhi.Shader) -> rhi.Pipeline needs { rhi.Host } {
+    match k {
+        0 => rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [l.scene, l.mesh], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }], buffers: mesh_vertices() })
+        1 => rhi.pipeline(rhi.PipelineDesc { vs: s, layouts: [l.casts, l.mesh], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0, buffers: mesh_vertices() })
+        2 => rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [l.casts, l.veil], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less })
+        _ => late_pipe(l.scene, l.flash, s, .Triangles, .Always, .None)
     }
 }
 fn Late.new(can: bool, scene: rhi.Layout, own: rhi.Layout, side: str) -> Late needs { rhi.Host } {
-    let s = "${rhi.TELLS}${gfx.PRELUDE}${COMMON}${LOOK}${side}"
-    Late {
-        sprite: late_pipe(scene, own, rhi.shader("//#later\n$s${CORNER}${sprite_text(can)}"), .TriangleStrip, .GreaterEqual, .None)
-        trail: late_pipe(scene, own, rhi.shader("//#later\n$s${TRAIL}"), .TriangleStrip, .GreaterEqual, .None)
-        strip: late_pipe(scene, own, rhi.shader("//#later\n$s${STRIP}"), .TriangleStrip, .GreaterEqual, .None)
-        decal: late_pipe(scene, own, rhi.shader("//#later\n$s${DECAL}"), .Triangles, .Always, .Front)
-    }
+    Late { sprite: late_of(can, scene, own, side, 0), trail: late_of(can, scene, own, side, 1), strip: late_of(can, scene, own, side, 2), decal: late_of(can, scene, own, side, 3) }
+}
+/// Sprites, trails, strips, decals, and sprites that only add light.
+fn late_of(can: bool, scene: rhi.Layout, own: rhi.Layout, side: str, k: u32) -> rhi.Pipeline needs { rhi.Host } { late_with(scene, own, k, rhi.shader(late_text(can, side, k))) }
+fn late_text(can: bool, side: str, k: u32) -> str {
+    let body = match k { 0 => "${CORNER}${sprite_text(can)}", 1 => TRAIL.clone(), 2 => STRIP.clone(), 3 => DECAL.clone(), _ => "${CORNER}${GLOW}" }
+    "//#later\n${rhi.TELLS}${gfx.PRELUDE}${COMMON}${LOOK}$side$body"
+}
+fn late_with(scene: rhi.Layout, own: rhi.Layout, k: u32, s: rhi.Shader) -> rhi.Pipeline needs { rhi.Host } {
+    late_pipe(scene, own, s, if k == 3 { .Triangles } else { .TriangleStrip }, if k == 3 { .Always } else { .GreaterEqual }, if k == 3 { .Front } else { .None })
 }
 fn late_pipe(scene: rhi.Layout, own: rhi.Layout, s: rhi.Shader, topology: rhi.Topology, depth_cmp: rhi.Cmp, cull: rhi.Cull) -> rhi.Pipeline needs { rhi.Host } {
     rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [scene, own], topology, cull, depth_format: gfx.DEPTH, depth_write: false, depth_cmp, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend: .Premul }] })
@@ -489,7 +493,7 @@ pub fn Vfx.keep(mut v: Vfx, move now: Vfx) {
     v.p = now.p
     v.equipped = now.equipped
     v.m = now.m
-    v.grid_room = now.grid_room
+    v.ahead = now.ahead
     v.back = now.back
     v.fore = now.fore
     v.solids = now.solids
@@ -837,6 +841,7 @@ fn look_part(code: u32) -> Option<str> {
 /// Sends everything the GPU needs for the pending ticks. Call once a frame, before `compute`.
 pub fn Vfx.upload(mut v: Vfx) needs { rhi.Host } {
     v.parted = false
+    if !v.can { return v.upload_by_hand() }
     if !v.equipped {
         if v.known.is_empty() {
             v.records.clear()
@@ -848,23 +853,21 @@ pub fn Vfx.upload(mut v: Vfx) needs { rhi.Host } {
     }
     if v.def_sent < v.def_count {
         rhi.write_f32(v.b.defs, 0, v.def_words)
-        if !v.can { v.m.define(v.def_words) }
         v.def_sent = v.def_count
         if v.looks_back { rhi.reads_depth() }
         let adds = false
         for k in v.known { adds = adds || k.effect.adds() }
         if adds && v.p.glow.id == 0 {
-            v.p.glow = late_pipe(v.l.scene, v.l.draw, rhi.shader("//#later\n${rhi.TELLS}${gfx.PRELUDE}${COMMON}${LOOK}${WHOLE}${CORNER}${GLOW}"), .TriangleStrip, .GreaterEqual, .None)
+            v.p.glow = late_of(true, v.l.scene, v.l.draw, WHOLE, 4)
         }
     }
-    if v.can { v.fit() }
+    v.fit()
     v.join_looks()
     // A second after the start, in a calm moment: when the first of them flashes its shadow would come too late.
     if v.lamps && v.calm > 0 {
         v.calm -= 1
         if v.calm == 0 { rhi.part_gently("lampshade") }
     }
-    if !v.can { return v.upload_by_hand() }
     if v.land_stale { v.send_land() }
     for l in v.lists { if l.1.len() > 0 { rhi.write_u32(v.b.blocks, l.0.to_u64() * 4, l.1) } }
     v.lists.clear()
@@ -1038,7 +1041,7 @@ fn Vfx.solids_of(v: Vfx, mut c: rhi.Cmd, p: rhi.Pipeline, told: bool) {
         if !it.live || it.ticks == 0 { continue }
         for r in it.runs {
             let l = v.known[it.known].effect.layers[r.layer]
-            if !(l.kind is .Meshes) || r.gone { continue }
+            if !(l.kind is .Meshes) || r.gone || p.id == 0 { continue }
             if !bound {
                 c.pipeline(p)
                 if told { gfx.twin(mut c, p) { rhi.Twin { still: true, wgsl: "${COMMON}${MESH_IO}${MESH}${MESH_LABEL}", desc: rhi.PipelineDesc { vs: rhi.Shader {}, fs_entry: "known_fs", layouts: [v.l.mesh], cull: .None, buffers: mesh_vertices() } } } }
@@ -1056,7 +1059,7 @@ fn Vfx.solids_of(v: Vfx, mut c: rhi.Cmd, p: rhi.Pipeline, told: bool) {
 /// Shadows of debris and, from the sun, of smoke. Inside `Frame.begin_shadow`, after `compute`.
 pub fn Vfx.cast(v: Vfx, mut c: rhi.Cmd) {
     v.solids_of(mut c, v.p.cast, false)
-    if v.veils == 0 { return }
+    if v.veils == 0 || v.p.veil.id == 0 { return }
     c.pipeline(v.p.veil)
     c.group(1, v.g.veil)
     c.draw(36, v.veils)
@@ -1067,14 +1070,14 @@ pub fn Vfx.draw(v: Vfx, mut c: rhi.Cmd) { v.solids_of(mut c, v.p.mesh, true) }
 /// the late pass, after water and before `b.draw_late`; `draw_late` then draws the rest. Costs nothing without glass in
 /// view or without particles.
 pub fn Vfx.draw_behind(mut v: Vfx, mut f: gfx.Frame, b: gfx.Batch, mut c: rhi.Cmd) needs { rhi.Host } {
-    if v.idle() || !f.begin_behind(mut c, b) { return }
+    if v.idle() || !v.parts() || !f.begin_behind(mut c, b) { return }
     v.finish_behind(mut f, mut c)
     if v.fore is .None { v.fore = .Some(Late.new(v.can, f.layout, v.l.draw, BEFORE)) }
     v.parted = true
 }
 /// The same for water whose still surface is at height `level`: bubbles seen from above. Call it before the water is drawn.
 pub fn Vfx.draw_under(mut v: Vfx, mut f: gfx.Frame, level: f32, mut c: rhi.Cmd) needs { rhi.Host } {
-    if v.idle() { return }
+    if v.idle() || !v.parts() { return }
     f.begin_under(mut c, level)
     v.finish_behind(mut f, mut c)
 }
@@ -1087,7 +1090,7 @@ fn Vfx.finish_behind(mut v: Vfx, mut f: gfx.Frame, mut c: rhi.Cmd) needs { rhi.H
 fn Vfx.idle(v: Vfx) -> bool { v.mark_count == 0 && v.blocks.top == 0 && v.strip_list.len() == 0 }
 /// False when `draw_late` has nothing to draw in this frame.
 pub fn Vfx.late(v: Vfx) -> bool {
-    if v.mark_count > 0 || v.most > 0 || v.strip_list.len() > 0 || v.flash.w > 0.001 || v.flash.x + v.flash.y + v.flash.z > 0.001 { return true }
+    if v.ahead.tries != NONE || v.mark_count > 0 || v.most > 0 || v.strip_list.len() > 0 || v.flash.w > 0.001 || v.flash.x + v.flash.y + v.flash.z > 0.001 { return true }
     for it in v.all { if it.live && it.ticks > 0 { for r in it.runs { if r.trail != 0xffffffffu32 && !r.gone { return true } } } }
     false
 }
@@ -1095,7 +1098,7 @@ pub fn Vfx.late(v: Vfx) -> bool {
 /// drops do. What fades out softly before a wall asks for the depth of the last picture instead, `gfx.Frame.recalls`. A game that has nothing else for a late pass then
 /// does without: see `gfx.Frame.seam`.
 pub fn Vfx.within(v: Vfx, f: gfx.Frame) -> bool {
-    if v.mark_count > 0 || v.parted || (v.most > 0 && !f.recalls()) { return false }
+    if v.ahead.tries != NONE || v.mark_count > 0 || v.parted || (v.most > 0 && !f.recalls()) { return false }
     for it in v.all {
         if !it.live || it.ticks == 0 { continue }
         for r in it.runs { if !r.gone && v.known[it.known].effect.layers[r.layer].sees_through() { return false } }
@@ -1105,28 +1108,37 @@ pub fn Vfx.within(v: Vfx, f: gfx.Frame) -> bool {
 /// Everything else. Inside `Frame.begin_late`, after water and glass, or where `within` allows it.
 pub fn Vfx.draw_late(v: Vfx, mut c: rhi.Cmd) {
     v.record(mut c, if v.parted { v.fore ?? v.p.late } else { v.p.late })
-    if v.flash.w > 0.001 || v.flash.x + v.flash.y + v.flash.z > 0.001 {
+    if v.p.flash.id != 0 && (v.flash.w > 0.001 || v.flash.x + v.flash.y + v.flash.z > 0.001) {
         c.pipeline(v.p.flash)
         c.group(1, v.g.flash)
         c.draw(3, 1)
     }
 }
 fn Vfx.record(v: Vfx, mut c: rhi.Cmd, p: Late) {
-    if v.mark_count > 0 {
+    if v.ahead.tries != NONE {
+        let (how, of) = v.rehearsed()[v.ahead.tries.to_u64()]
+        c.pipeline(how)
+        c.group(1, of)
+        c.draw(4, 1)
+    }
+    if v.mark_count > 0 && p.decal.id != 0 {
         c.pipeline(p.decal)
         c.group(1, v.g.decal)
         c.draw(36, v.mark_count)
     }
     if v.most > 0 {
-        c.pipeline(if v.mixed || v.parted || v.p.glow.id == 0 { p.sprite } else { v.p.glow })
-        c.group(1, v.g.sprite)
-        c.draw_indirect(v.b.args, 0)
+        let how = if v.mixed || v.parted || v.p.glow.id == 0 { p.sprite } else { v.p.glow }
+        if how.id != 0 {
+            c.pipeline(how)
+            c.group(1, v.g.sprite)
+            c.draw_indirect(v.b.args, 0)
+        }
     }
     let bound = false
     for it in v.all {
         if !it.live || it.ticks == 0 { continue }
         for r in it.runs {
-            if r.trail == 0xffffffffu32 || r.gone { continue }
+            if r.trail == 0xffffffffu32 || r.gone || p.trail.id == 0 { continue }
             if !bound {
                 c.pipeline(p.trail)
                 c.group(1, v.g.trail)
@@ -1135,7 +1147,7 @@ fn Vfx.record(v: Vfx, mut c: rhi.Cmd, p: Late) {
             c.draw_range(((TRAIL_POINTS - 2) * 4 + 1) * 2, r.cap, 0, r.base)
         }
     }
-    if v.strip_list.len() > 0 {
+    if v.strip_list.len() > 0 && p.strip.id != 0 {
         c.pipeline(p.strip)
         c.group(1, v.g.strip)
         for i in 0..v.strip_list.len() {

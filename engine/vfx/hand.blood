@@ -5,8 +5,39 @@ namespace vfx
 const HAND_FEW: u32 = 4096
 const HAND_MOST: u32 = 16384
 const HAND_TRAILS: u32 = 1024
-/// Layers of the pictures of smoke that one frame bakes: all 64 at once would stop a weak card for a moment.
-const HAND_LAYERS: u32 = 8
+/// Pictures after which a game that may play effects, and has none yet, begins to get ready for them.
+const HAND_CALM: u32 = 90
+/// While the page still covers a game that begins, nobody sees a picture that takes long.
+const HAND_COVER: u32 = 8
+const NONE: u32 = 0xffffffff
+
+/// What is there already of all that draws effects. Made at once it would hold up a picture for a tenth of a second on a slow page, so each picture makes one thing.
+@derive(Copy) struct Ahead {
+    /// The game said that it may play effects.
+    asked: bool = false
+    pictures: u32 = 0
+    core: bool = false
+    /// Definitions and smoke grids that the buffers have room for.
+    defs: u32 = 0
+    grids: u32 = 0
+    /// What bakes the noise and the pictures of smoke, and how many layers of those are there.
+    noise: rhi.Pipeline = rhi.Pipeline {}
+    puffs: rhi.Pipeline = rhi.Pipeline {}
+    group: rhi.Layout = rhi.Layout {}
+    ages: rhi.Buffer = rhi.Buffer {}
+    noisy: bool = false
+    layers: u32 = 0
+    /// Which of `rehearsed` draws in this picture, and how many have.
+    tries: u32 = NONE
+    tried: u32 = 0
+    /// Pictures in which `motes` has rehearsed.
+    dry: u32 = 0
+    /// The shader of the pipeline `of`, which comes next.
+    text: rhi.Shader = rhi.Shader {}
+    of: u32 = 0
+    /// Something parts the particles in those behind it and those before it.
+    glass: bool = false
+}
 
 /// `SPRITE`, with the shadow on a sprite asked for at its corners: `GATHER` does that once for each, and here nobody does it before. The rest of `S.d` comes from `motes`.
 fn sprite_text(can: bool) -> str {
@@ -26,16 +57,105 @@ fn sunlit(s: S, own: f32) -> f32 {
 }
 """
 
-fn Vfx.equip_by_hand(mut v: Vfx) needs { rhi.Host } {
-    v.equipped = true
+/// Makes the next thing. False when nothing is left to make, or all that is left waits for a shader.
+fn Vfx.prepare(mut v: Vfx) -> bool needs { rhi.Host } {
+    if !v.ahead.core {
+        v.core_by_hand()
+        return true
+    }
+    if v.m.stir() { return true }
+    // First what the effects need that the game has, then the rest.
+    for all in [false, true] {
+        for k in 0..17u32 { if (all || v.wants(k)) && v.make(k) { return true } }
+        if (all || v.known.any { e => e.effect.layers.any { l => l.cover.peak() > 0.0 } }) && v.bake_more() { return true }
+    }
+    false
+}
+/// A browser runs what is new to it three times slower, and that would fall on the picture with the first effect: so a puff of smoke is reckoned a few times that nobody sees.
+fn rehearsal(look: bool) {
+    let m = motes.Motes {}
+    m.define(Layer { name: "" }.record())
+    let run: Vec<f32> = Vec.filled(RUN_FLOATS, 0.0f32)
+    for k in [2u64, 4, 6] { run[k] = f32.from_bits(if k == 6 { 1u32 } else { 64 }) }
+    run[7] = f32.from_bits(NONE)
+    for k in [8u64, 12, 17, 22, 28, 29, 30, 31] { run[k] = 1.0 }
+    run[11] = 2.0
+    let list = [0u32]
+    for t in 0..4u32 {
+        m.tick(run, list, [0, 1, 1, 1, 1], t.to_f32() / 60.0, motes.Wind {})
+        run[6] = 0.0
+        run[3] = run[4]
+    }
+    if !look { return m.smoke(list, 1, math.Vec3.Y, math.Vec3.ZERO) }
+    m.look(list, [], motes.Sight { vp: math.Mat4.IDENTITY, eye: math.Vec3.ZERO, wide: 1.0, high: 1.0, flat: 0.0, deep: 1.0, sun: math.Vec3.Y, ago: 0.0, layered: true, grids: 0 }, 64)
+}
+/// The first draw with a pipeline asks the driver about it and sends whole buffers over: so each draws one particle without size before an effect needs it.
+fn Vfx.rehearse(mut v: Vfx) needs { rhi.Host } {
+    v.ahead.tries = NONE
+    if v.blocks.top > 0 || v.def_sent == 0 { return }
+    let all = v.rehearsed()
+    for k in 0..all.len() { if v.ahead.tried & (1 << k.to_u32()) == 0 && all[k].0.id != 0 && rhi.ready(all[k].0) {
+        v.ahead.tried = v.ahead.tried | (1 << k.to_u32())
+        v.ahead.tries = k.to_u32()
+        return
+    } }
+}
+fn Vfx.rehearsed(v: Vfx) -> [(rhi.Pipeline, rhi.Group); 5] {
+    let p = v.p.late
+    [(p.sprite, v.g.sprite), (v.p.glow, v.g.sprite), (p.trail, v.g.trail), (p.strip, v.g.strip), (p.decal, v.g.decal)]
+}
+/// Whether a defined effect is drawn with pipeline `k` of `make`.
+fn Vfx.wants(v: Vfx, k: u32) -> bool {
+    let glows = false
+    let it = v.known.any { e => e.effect.layers.any { l => match k {
+        0 => (l.kind is .Sprites) && !l.adds()
+        1 => l.kind is .Trails
+        2 => l.kind is .Slash | .Beam | .Bolt
+        3 => l.kind is .Decal
+        5 | 6 => l.kind is .Meshes
+        7 => l.cover.peak() > 0.0 && l.lit > 0.0
+        8 => l.kind is .Flash
+        _ => false
+    } } }
+    if k == 4 { for e in v.known { glows = glows || e.effect.adds() } }
+    it || glows
+}
+/// Makes the shader of pipeline `k` if that is not there, and in the next picture the pipeline: 0 to 3 those of `Late`, 4 the glow, 5 to 8 those of `drawn_pipes`, from 9 on those of `Late` for both sides of glass.
+/// False when all is there.
+fn Vfx.make(mut v: Vfx, k: u32) -> bool needs { rhi.Host } {
+    if k > 8 && !v.ahead.glass { return false }
     let l = v.l
+    let (p, back, fore) = (v.p.late, v.back ?? Late {}, v.fore ?? Late {})
+    let have = [p.sprite, p.trail, p.strip, p.decal, v.p.glow, v.p.mesh, v.p.cast, v.p.veil, v.p.flash, back.sprite, back.trail, back.strip, back.decal, fore.sprite, fore.trail, fore.strip, fore.decal]
+    if have[k.to_u64()].id != 0 { return false }
+    let of = if k > 8 { (k - 9) % 4 } else { k }
+    let solid = k > 4 && k < 9
+    if v.ahead.text.id == 0 || v.ahead.of != k {
+        v.ahead.of = k
+        v.ahead.text = rhi.shader(if solid { solid_text(k - 5) } else { late_text(false, if k < 9 { WHOLE } else if k < 13 { BEHIND } else { BEFORE }, of) })
+        return true
+    }
+    let n = if solid { solid_with(l, k - 5, v.ahead.text) } else { late_with(l.scene, l.draw, of, v.ahead.text) }
+    v.ahead.text = rhi.Shader {}
+    match k { 4 => { v.p.glow = n }, 5 => { v.p.mesh = n }, 6 => { v.p.cast = n }, 7 => { v.p.veil = n }, 8 => { v.p.flash = n }, _ => {
+        let to = if k < 4 { p } else if k < 13 { back } else { fore }
+        match of { 0 => { to.sprite = n }, 1 => { to.trail = n }, 2 => { to.strip = n }, _ => { to.decal = n } }
+        if k < 4 { v.p.late = to } else if k < 13 { v.back = .Some(to) } else { v.fore = .Some(to) }
+    } }
+    true
+}
+/// Whether particles can be drawn in two parts. Where the pipelines for that are still to come, they are asked for, and all is drawn at once meanwhile.
+fn Vfx.parts(mut v: Vfx) -> bool {
+    if v.can { return true }
+    v.ahead.glass = true
+    if v.fore is .Some(p) { p.decal.id != 0 } else { false }
+}
+fn Vfx.core_by_hand(mut v: Vfx) needs { rhi.Host } {
+    v.ahead.core = true
+    v.equipped = true
     let st = rhi.BUF_STORAGE | rhi.BUF_COPY_DST
-    let held = std.num.min(v.particles, HAND_FEW)
     v.b = Buffers {
-        held
-        pool: pool_of(held)
         runs: rhi.buffer(MAX_RUNS.to_u64() * RUN_FLOATS * 4, st)
-        defs: rhi.buffer(MAX_DEFS.to_u64() * DEF_FLOATS * 4, st)
         hist: rhi.buffer((v.trail_room() * TRAIL_POINTS).to_u64() * 16, st)
         bounds: rhi.buffer(4096, st)
         small: rhi.buffer(256 * 7, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
@@ -45,16 +165,37 @@ fn Vfx.equip_by_hand(mut v: Vfx) needs { rhi.Host } {
         marks: rhi.buffer(MAX_MARKS * 96, st)
         flash: rhi.buffer(16, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
     }
-    v.sprites_by_hand()
     v.noise = rhi.texture(rhi.TextureDesc { w: 64, h: 64, layers: 64, d3: true, format: gfx.HDR, usage: rhi.TEX_BIND | rhi.TEX_STORAGE })
     let side = PUFF / puff_less()
     let puff = rhi.TextureDesc { w: side, h: side, layers: 64, format: rhi.Format.RGBA8, usage: rhi.TEX_BIND | rhi.TEX_STORAGE }
     v.puffs = [rhi.texture(puff), rhi.texture(puff)]
     v.shade = rhi.texture(rhi.TextureDesc { w: 16, h: 16, layers: 16 * SHADE_SLOTS, d3: true, format: gfx.HDR, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
-    v.g = groups_by_hand(v.b, l, v.noise, v.puffs, v.shade, v.tile)
-    v.bake_by_hand()
-    v.p = drawn_pipes(l)
-    v.p.late = Late.new(false, l.scene, l.draw, WHOLE)
+    v.room_by_hand(std.num.min(v.particles, HAND_FEW))
+    // All looks at once: each that came later would have the shaders made again while the game runs.
+    for p in LOOK_PARTS { rhi.part_gently(p.0) }
+}
+/// Room for so many particles and for all definitions.
+fn Vfx.room_by_hand(mut v: Vfx, held: u32) needs { rhi.Host } {
+    let defs = (v.def_count + 127) / 64 * 64
+    if held <= v.b.held && defs <= v.ahead.defs { return }
+    let (old, all) = (v.b, v.g)
+    let st = rhi.BUF_STORAGE | rhi.BUF_COPY_DST
+    if defs > v.ahead.defs {
+        v.ahead.defs = defs
+        v.b.defs = rhi.buffer(defs.to_u64() * DEF_FLOATS * 4, st)
+        v.def_sent = 0
+    }
+    if held > v.b.held {
+        v.b.held = std.num.max(v.b.held, HAND_FEW / 2)
+        while v.b.held < held { v.b.held *= 2 }
+        v.b.pool = pool_of(v.b.held)
+        v.sprites_by_hand()
+    }
+    v.g = groups_by_hand(v.b, v.l, v.noise, v.puffs, v.shade, v.tile)
+    if all.sprite.id == 0 { return }
+    for g in [all.sprite, all.trail, all.strip, all.decal, all.mesh, all.veil, all.flash] { rhi.destroy_group(g) }
+    if old.defs.id != v.b.defs.id { rhi.destroy_buffer(old.defs) }
+    if old.pool.id != v.b.pool.id { for x in [old.pool, old.sprites, old.keys[0]] { rhi.destroy_buffer(x) } }
 }
 fn Vfx.sprites_by_hand(mut v: Vfx) needs { rhi.Host } {
     let st = rhi.BUF_STORAGE | rhi.BUF_COPY_DST
@@ -79,50 +220,77 @@ fn groups_by_hand(b: Buffers, l: Layouts, noise: rhi.Texture, puffs: [rhi.Textur
         flash: rhi.group(l.flash, [rhi.Bind.buffer(0, b.flash)])
     }
 }
-/// The noise and the pictures of smoke, as `bake` makes them, each submit a few layers. The air's swirls `motes` works out itself.
-fn Vfx.bake_by_hand(v: Vfx) needs { rhi.Host } {
+/// Makes more of the noise and the pictures of smoke, which `bake` makes at once: a few layers, the youngest smoke of all four kinds first.
+fn Vfx.bake_more(mut v: Vfx) -> bool needs { rhi.Host } {
     let c = rhi.COMPUTE
-    let sh = rhi.shader("//#later\n${hash_only()}${BAKE.replace("g.xy, layer,", "g.xy, g.z,")}")
-    let first = rhi.layout([rhi.Slot.image_write(0, c, .D3, gfx.HDR)])
-    let second = rhi.layout([rhi.Slot.image_write(2, c, .D2Array, rhi.Format.RGBA8), rhi.Slot.image_write(3, c, .D2Array, rhi.Format.RGBA8), rhi.Slot.texture(4, c, .D3), rhi.Slot.sampler(5, c), rhi.Slot.uniform_dynamic(6, c)])
-    let n = 64 / HAND_LAYERS
-    let ks: Vec<u32> = Vec.filled(n.to_u64() * 64, 0u32)
-    for i in 0..n { ks[i.to_u64() * 64] = i * HAND_LAYERS }
-    let k = rhi.buffer_u32(ks, rhi.BUF_UNIFORM)
+    let a = v.ahead
     let d3 = rhi.ViewDesc { dim: .D3 }
+    if a.noise.id == 0 {
+        let sh = rhi.shader("//#later\n${hash_only()}${BAKE.replace("g.xy, layer,", "g.xy, g.z,")}")
+        let first = rhi.layout([rhi.Slot.image_write(0, c, .D3, gfx.HDR)])
+        v.ahead.group = rhi.layout([rhi.Slot.image_write(2, c, .D2Array, rhi.Format.RGBA8), rhi.Slot.image_write(3, c, .D2Array, rhi.Format.RGBA8), rhi.Slot.texture(4, c, .D3), rhi.Slot.sampler(5, c), rhi.Slot.uniform_dynamic(6, c)])
+        v.ahead.noise = rhi.compute(sh, "volume", [first])
+        v.ahead.puffs = rhi.compute(sh, "puffs", [v.ahead.group])
+        let ks: Vec<u32> = Vec.filled(64 * 64, 0u32)
+        for i in 0..64u64 { ks[i * 64] = i.to_u32() }
+        v.ahead.ages = rhi.buffer_u32(ks, rhi.BUF_UNIFORM)
+        return true
+    }
+    if a.layers == 64 || !rhi.ready(a.noise) || !rhi.ready(a.puffs) { return false }
     let cmd = rhi.Cmd.new()
-    cmd.compute(0)
-    cmd.group(0, rhi.group(first, [rhi.Bind.view(0, rhi.view(v.noise, d3))]))
-    cmd.pipeline(rhi.compute(sh, "volume", [first]))
-    cmd.dispatch(16, 16, 16)
-    cmd.end()
-    let puffs = rhi.compute(sh, "puffs", [second])
-    let wide = PUFF / puff_less() / 8
-    for i in 0..n {
-        let part = rhi.ViewDesc { dim: .D2Array, layer: i * HAND_LAYERS, layers: HAND_LAYERS }
-        let g = rhi.group(second, [rhi.Bind.view(2, rhi.view(v.puffs[0], part)), rhi.Bind.view(3, rhi.view(v.puffs[1], part)), rhi.Bind.view(4, rhi.view(v.noise, d3)), rhi.Bind.sampler(5, v.tile), rhi.Bind.range(6, k, 0, 16)])
+    if !a.noisy {
         cmd.compute(0)
-        cmd.pipeline(puffs)
-        cmd.group_at(0, g, i * 256)
-        cmd.dispatch(wide, wide, HAND_LAYERS)
+        cmd.pipeline(a.noise)
+        cmd.group(0, rhi.group(rhi.layout([rhi.Slot.image_write(0, c, .D3, gfx.HDR)]), [rhi.Bind.view(0, rhi.view(v.noise, d3))]))
+        cmd.dispatch(16, 16, 16)
         cmd.end()
+        v.ahead.noisy = true
+    } else {
+        // One age of all kinds while something plays, otherwise a layer: a weak card takes ten milliseconds for each.
+        let wide = PUFF / puff_less() / 8
+        for _ in 0..(if v.blocks.top > 0 { 4u32 } else { 1 }) {
+            if v.ahead.layers == 64 { break }
+            let at = v.ahead.layers % 4 * 16 + v.ahead.layers / 4
+            let part = rhi.ViewDesc { dim: .D2Array, layer: at, layers: 1 }
+            cmd.compute(0)
+            cmd.pipeline(a.puffs)
+            cmd.group_at(0, rhi.group(a.group, [rhi.Bind.view(2, rhi.view(v.puffs[0], part)), rhi.Bind.view(3, rhi.view(v.puffs[1], part)), rhi.Bind.view(4, rhi.view(v.noise, d3)), rhi.Bind.sampler(5, v.tile), rhi.Bind.range(6, a.ages, 0, 16)]), at * 256)
+            cmd.dispatch(wide, wide, 1)
+            cmd.end()
+            v.ahead.layers += 1
+        }
     }
     let _ = cmd.submit()
+    true
 }
 /// `upload`: what the shaders that draw read of the ticks is only the newest. The ticks themselves wait for `compute`, which knows the wind.
 fn Vfx.upload_by_hand(mut v: Vfx) needs { rhi.Host } {
-    if v.land_stale { v.m.stand(v.land()) }
-    let need = std.num.min(std.num.max(v.blocks.top * BLOCK, std.num.min(v.most, v.particles)), v.particles)
-    if need > v.b.held {
-        let (old, all) = (v.b, v.g)
-        while v.b.held < need { v.b.held *= 2 }
-        v.b.held = std.num.min(v.b.held, v.particles)
-        v.b.pool = pool_of(v.b.held)
-        v.sprites_by_hand()
-        v.g = groups_by_hand(v.b, v.l, v.noise, v.puffs, v.shade, v.tile)
-        for g in [all.sprite, all.trail, all.strip, all.decal, all.mesh, all.veil, all.flash] { rhi.destroy_group(g) }
-        for x in [old.pool, old.sprites, old.keys[0]] { rhi.destroy_buffer(x) }
+    v.ahead.pictures += 1
+    if v.known.is_empty() && (!v.ahead.asked || v.ahead.pictures < HAND_CALM) {
+        v.records.clear()
+        v.lists.clear()
+        v.ticks.clear()
+        return
     }
+    // Natively nobody waits for shaders, and a tool wants the first picture whole.
+    let whole = !(std.os.target() is .Wasm) || v.ahead.pictures < HAND_COVER
+    let busy = v.prepare()
+    if whole { while busy { busy = v.prepare() } }
+    if !whole && !busy && v.blocks.top == 0 && v.ahead.dry < 12 {
+        v.ahead.dry += 1
+        rehearsal(v.ahead.dry % 2 == 0)
+    }
+    if v.lamps && v.calm > 0 {
+        v.calm -= 1
+        if v.calm == 0 { rhi.part_gently("lampshade") }
+    }
+    v.room_by_hand(std.num.min(std.num.max(v.blocks.top * BLOCK, v.most), v.particles))
+    if v.def_sent < v.def_count {
+        rhi.write_f32(v.b.defs, 0, v.def_words)
+        v.m.define(v.def_words)
+        v.def_sent = v.def_count
+    }
+    if v.land_stale { v.m.stand(v.land()) }
     if v.records.len() > 0 {
         let now = v.records.len() - 1
         if v.records[now].len() > 0 { rhi.write_f32(v.b.runs, 0, v.records[now]) }
@@ -130,12 +298,13 @@ fn Vfx.upload_by_hand(mut v: Vfx) needs { rhi.Host } {
         if used < v.run_shown { rhi.write_f32(v.b.runs, used.to_u64() * RUN_FLOATS * 4, Vec.filled((v.run_shown - used).to_u64() * RUN_FLOATS, 0.0f32)) }
         v.run_shown = used
     }
+    v.rehearse()
     v.veils = v.grids_used()
     v.fresh = false
-    if v.veils > v.grid_room {
+    if v.veils > v.ahead.grids {
         if v.b.grid.id != 0 { rhi.destroy_buffer(v.b.grid) }
-        v.grid_room = std.num.min(v.veils * 2, SHADE_SLOTS)
-        v.b.grid = rhi.buffer(v.grid_room.to_u64() * 65536, rhi.BUF_COPY_SRC | rhi.BUF_COPY_DST)
+        v.ahead.grids = std.num.min(v.veils * 2, SHADE_SLOTS)
+        v.b.grid = rhi.buffer(v.ahead.grids.to_u64() * 65536, rhi.BUF_COPY_SRC | rhi.BUF_COPY_DST)
     }
     rhi.write_u32(v.b.small, 512, [0, 0, v.veils, v.ago.to_bits()])
     v.send_strips()

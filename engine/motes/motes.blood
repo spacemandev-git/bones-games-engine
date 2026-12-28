@@ -233,39 +233,74 @@ fn Motes.height(m: Motes, x: f32, z: f32) -> f32 {
     let r = (1.0 - up * up).sqrt()
     v3(r * a.cos(), r * a.sin(), up)
 }
-fn far(slopes: [math.Vec3], i: i32, j: i32, k: i32, x: f32, y: f32, z: f32) -> f32 {
-    let g = slopes[((i & 3) + (j & 3) * 4 + (k & 3) * 16).to_u64()]
-    g.x * x + g.y * y + g.z * z
-}
-fn perlin(p: math.Vec3, slopes: [math.Vec3]) -> f32 {
-    let (ix, iy, iz) = (p.x.floor(), p.y.floor(), p.z.floor())
-    let f = v3(p.x - ix, p.y - iy, p.z - iz)
-    let (x, y, z) = (ix.to_i32(), iy.to_i32(), iz.to_i32())
-    let u = v3(ease(f.x), ease(f.y), ease(f.z))
-    lerp(lerp(lerp(far(slopes, x, y, z, f.x, f.y, f.z), far(slopes, x + 1, y, z, f.x - 1.0, f.y, f.z), u.x), lerp(far(slopes, x, y + 1, z, f.x, f.y - 1.0, f.z), far(slopes, x + 1, y + 1, z, f.x - 1.0, f.y - 1.0, f.z), u.x), u.y), lerp(lerp(far(slopes, x, y, z + 1, f.x, f.y, f.z - 1.0), far(slopes, x + 1, y, z + 1, f.x - 1.0, f.y, f.z - 1.0), u.x), lerp(far(slopes, x, y + 1, z + 1, f.x, f.y - 1.0, f.z - 1.0), far(slopes, x + 1, y + 1, z + 1, f.x - 1.0, f.y - 1.0, f.z - 1.0), u.x), u.y), u.z)
-}
 fn ease(f: f32) -> f32 { f * f * f * (f * (f * 6.0 - 15.0) + 10.0) }
-fn curl_at(x: i32, y: i32, z: i32) -> u64 { ((z * 32 + y) * 32 + x).to_u64() * 3 }
+/// The noise on 32 points along axis `a` and the one after the last, which is the first again: `t` and `u` say where the line lies on the two axes that follow. Along a line the
+/// four planes of slopes it crosses stay the same, so what they give is put together once.
+fn line(slopes: [math.Vec3], a: u64, t: u64, u: u64, mut out: [f32]) {
+    let (ft, fu) = (((t & 7).to_f32() + 0.5) / 8.0, ((u & 7).to_f32() + 0.5) / 8.0)
+    let (kt, ku) = (ease(ft), ease(fu))
+    let step: [u64; 3] = [1, 4, 16]
+    let (sa, st, su) = (step[a], step[(a + 1) % 3], step[(a + 2) % 3])
+    // Of each plane: what it gives where the line meets it, and what is added a cell further on.
+    let (base, rise) = ([0.0f32, 0.0, 0.0, 0.0], [0.0f32, 0.0, 0.0, 0.0])
+    for p in 0..4u64 { for c in 0..4u64 {
+        let (i, j) = (c & 1, c >> 1)
+        let q = slopes[p * sa + ((t / 8 + i) & 3) * st + ((u / 8 + j) & 3) * su]
+        let g = [q.x, q.y, q.z]
+        let w = (if i == 1 { kt } else { 1.0 - kt }) * (if j == 1 { ku } else { 1.0 - ku })
+        base[p] += w * (g[(a + 1) % 3] * (ft - i.to_f32()) + g[(a + 2) % 3] * (fu - j.to_f32()))
+        rise[p] += w * g[a]
+    } }
+    for i in 0..32u64 {
+        let (p, f) = (i / 8, (i & 7).to_f32() / 8.0)
+        let q = (p + 1) & 3
+        out[i] = lerp(base[p] + rise[p] * f, base[q] + rise[q] * (f - 1.0), ease(f))
+    }
+    out[32] = out[0]
+}
 fn curls() -> Vec<f32> {
     let slopes: Vec<Vec<math.Vec3>> = [[slope(i & 3, i >> 2 & 3, i >> 4, 31 + s) for i in 0i32..64i32] for s in 0..3u32]
     let out: Vec<f32> = Vec.filled(32 * 32 * 32 * 3, 0.0f32)
-    // The slope along each axis is the difference of two points a whole cell apart, and the next cell needs the second of them again.
-    for a in 0..3u64 { for b in 0i32..32i32 { for c in 0i32..32i32 {
-        let was = (0.0f32, 0.0f32)
-        for i in 0i32..33i32 {
-            let (s, t, u) = (i.to_f32() / 8.0, (b.to_f32() + 0.5) / 8.0, (c.to_f32() + 0.5) / 8.0)
-            let p = match a { 0 => v3(s, t, u), 1 => v3(u, s, t), _ => v3(t, u, s) }
-            let now = (perlin(p, slopes[(a + 1) % 3]), perlin(p, slopes[(a + 2) % 3]))
-            if i > 0 {
-                let k = match a { 0 => curl_at(i - 1, b, c), 1 => curl_at(c, i - 1, b), _ => curl_at(b, c, i - 1) }
-                // Of axis x: what it adds to z is the slope of y, and to y the slope of z taken off.
-                out[k + (a + 2) % 3] += (now.0 - was.0) * 8.0
-                out[k + (a + 1) % 3] -= (now.1 - was.1) * 8.0
-            }
-            was = now
+    let (now, then) = (Vec.filled(33u64, 0.0f32), Vec.filled(33u64, 0.0f32))
+    let step: [u64; 3] = [3, 96, 3072]
+    // Of axis a: what it adds to the axis before it is the slope of the one after it, and to that one the slope of the first taken off.
+    for a in 0..3u64 { for u in 0..32u64 { for t in 0..32u64 {
+        line(slopes[(a + 1) % 3], a, t, u, mut now)
+        line(slopes[(a + 2) % 3], a, t, u, mut then)
+        let at = t * step[(a + 1) % 3] + u * step[(a + 2) % 3]
+        for i in 0..32u64 {
+            out[at + i * step[a] + (a + 2) % 3] += (now[i + 1] - now[i]) * 8.0
+            out[at + i * step[a] + (a + 1) % 3] -= (then[i + 1] - then[i]) * 8.0
         }
     } } }
     out
+}
+/// The table made as `BAKE` says it, point by point, beside the quick one.
+test "the quick curl is that of the noise" {
+    let slopes: Vec<Vec<math.Vec3>> = [[slope(i & 3, i >> 2 & 3, i >> 4, 31 + s) for i in 0i32..64i32] for s in 0..3u32]
+    let t = curls()
+    for n in 0..200u32 {
+        let h = hash(n)
+        let (x, y, z) = (h & 31, h >> 5 & 31, h >> 10 & 31)
+        let p = v3(x.to_f32() + 0.5, y.to_f32() + 0.5, z.to_f32() + 0.5).scale(0.125)
+        let e = 0.0625f32
+        let (ex, ey, ez) = (v3(e, 0.0, 0.0), v3(0.0, e, 0.0), v3(0.0, 0.0, e))
+        let want = [rise(p, ey, slopes[2]) - rise(p, ez, slopes[1]), rise(p, ez, slopes[0]) - rise(p, ex, slopes[2]), rise(p, ex, slopes[1]) - rise(p, ey, slopes[0])]
+        for k in 0..3u64 { assert (t[((z * 32 + y) * 32 + x).to_u64() * 3 + k] - want[k]).abs() < 0.0001 }
+    }
+}
+fn rise(p: math.Vec3, v: math.Vec3, slopes: [math.Vec3]) -> f32 { (noise(p.add(v), slopes) - noise(p.sub(v), slopes)) * 8.0 }
+fn noise(p: math.Vec3, slopes: [math.Vec3]) -> f32 {
+    let (ix, iy, iz) = (p.x.floor(), p.y.floor(), p.z.floor())
+    let sum: f32 = 0.0
+    for c in 0i32..8i32 {
+        let (i, j, k) = (c & 1, c >> 1 & 1, c >> 2)
+        let (x, y, z) = (p.x - ix - i.to_f32(), p.y - iy - j.to_f32(), p.z - iz - k.to_f32())
+        let g = slopes[(((ix.to_i32() + i) & 3) + ((iy.to_i32() + j) & 3) * 4 + ((iz.to_i32() + k) & 3) * 16).to_u64()]
+        let w = ease(1.0 - x.abs()) * ease(1.0 - y.abs()) * ease(1.0 - z.abs())
+        sum += w * (g.x * x + g.y * y + g.z * z)
+    }
+    sum
 }
 fn swirl(t: [f32], p: math.Vec3) -> math.Vec3 {
     let (x, y, z) = (p.x * 32.0 - 0.5, p.y * 32.0 - 0.5, p.z * 32.0 - 0.5)
@@ -282,6 +317,13 @@ fn swirl(t: [f32], p: math.Vec3) -> math.Vec3 {
         for k in 0..3u64 { o[k] += t[a + k] * ka + t[b + k] * kb }
     }
     v3(o[0], o[1], o[2])
+}
+
+/// Makes the table of the air's swirls, once. The first tick that needs it does it too.
+pub fn Motes.stir(mut m: Motes) -> bool {
+    if !m.curl.is_empty() { return false }
+    m.curl = curls()
+    true
 }
 
 //# A tick
@@ -301,7 +343,7 @@ fn Motes.run(mut m: Motes, slot: u32, time: f32, wind: Wind) {
     if m.pool.len() < r.base + r.cap { m.pool.append_move(Vec.filled(r.base + r.cap - m.pool.len(), NOBODY)) }
     if r.fresh { for i in r.base..r.base + r.cap { m.pool[i] = NOBODY } }
     if r.trail != NONE && m.hist.len() < (r.trail.to_u64() + r.cap * POINTS) * 4 { m.hist.append_move(Vec.filled((r.trail.to_u64() + r.cap * POINTS) * 4 - m.hist.len(), 0.0f32)) }
-    if d[24] > 0.0 && m.curl.is_empty() { m.curl = curls() }
+    if d[24] > 0.0 { let _ = m.stir() }
     let w = Air { drag: (-d[21] * DT).exp(), turn: (d[27] * DT).sin_cos(), up: r.y.normalize_or_zero(), moved: r.at.sub(r.was).scale(d[35]), to: r.at.add(r.turn(v3(d[29], d[30], d[31])).scale(r.scale)), gust: time }
     if !r.fresh { for i in r.base..r.base + r.cap {
         let p = m.pool[i]
