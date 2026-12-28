@@ -3,33 +3,18 @@ namespace sculpt
 // From the unwrapped mesh to its maps: which texel belongs to which triangle, where that lies on the shape, what the painter says, and four pictures.
 
 @derive(Copy) struct Job { mesh: u32, tri: u32, x: u32, y: u32 }
-/// The corners of all triangles one after the other, with the two ways the map runs at each.
-struct Corners { p: Vec<math.Vec3> = [], n: Vec<math.Vec3> = [], uv: Vec<math.Vec2> = [], t: Vec<math.Vec3> = [], b: Vec<math.Vec3> = [] }
+/// The corners of all triangles one after the other, with the tangent that every program works out for each, and in `w` the side to which green points.
+struct Corners { p: Vec<math.Vec3> = [], n: Vec<math.Vec3> = [], uv: Vec<math.Vec2> = [], t: Vec<math.Vec4> = [] }
 fn Corners.of(m: geo.Model) -> Corners {
     let c = Corners {}
     for g in m.meshes {
-        let (p, n) = ([g.at(i) for i in 0..g.vertex_count()], [g.normal_at(i).normalize_or_zero() for i in 0..g.vertex_count()])
-        let (t, b): (Vec<math.Vec3>, Vec<math.Vec3>) = (Vec.filled(p.len(), math.Vec3.ZERO), Vec.filled(p.len(), math.Vec3.ZERO))
-        let uv = [v2(g.uv[i * 2], g.uv[i * 2 + 1]) for i in 0..p.len()]
-        for f in 0..g.idx.len() / 3 {
-            let (i, j, k) = (g.idx[f * 3].to_u64(), g.idx[f * 3 + 1].to_u64(), g.idx[f * 3 + 2].to_u64())
-            let (e1, e2, d1, d2) = (p[j].sub(p[i]), p[k].sub(p[i]), uv[j].sub(uv[i]), uv[k].sub(uv[i]))
-            let det = d1.x * d2.y - d1.y * d2.x
-            if det.abs() < 0.000000000001 { continue }
-            let tu = e1.scale(d2.y).sub(e2.scale(d1.y)).scale(1.0 / det).normalize_or_zero()
-            let tv = e2.scale(d1.x).sub(e1.scale(d2.x)).scale(1.0 / det).normalize_or_zero()
-            for q in [i, j, k] {
-                t[q] = t[q].add(tu)
-                b[q] = b[q].add(tv)
-            }
-        }
+        let t = g.tangents()
         for k in g.idx {
             let i = k.to_u64()
-            c.p.push(p[i])
-            c.n.push(n[i])
-            c.uv.push(uv[i])
-            c.t.push(t[i])
-            c.b.push(b[i])
+            c.p.push(g.at(i))
+            c.n.push(g.normal_at(i).normalize_or_zero())
+            c.uv.push(v2(g.uv[i * 2], g.uv[i * 2 + 1]))
+            c.t.push(math.Vec4.new(t[i * 4], t[i * 4 + 1], t[i * 4 + 2], -t[i * 4 + 3]))
         }
     }
     c
@@ -172,7 +157,7 @@ fn spread_out(mut v: Vec<math.Vec3>, taken: [u8], n: u64) {
     if sum.len() > 0 { let half = (n + 1) / 2; for y in 0..n { for x in 0..n { if taken[y * n + x] == 0 { v[y * n + x] = sum[0][y / 2 * half + x / 2] } } } }
 }
 /// Where a texel lies on the fine surface, how that and the mesh look there, the two ways of the map, and the light or dark of a rim.
-@derive(Copy) struct Spot { e: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, s: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }, fine: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }, ta: math.Vec3 = math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }, tb: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 1.0 }, line: f32 = 0.0 }
+@derive(Copy) struct Spot { e: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, s: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }, fine: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }, ta: math.Vec3 = math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }, tb: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 1.0 }, line: f32 = 0.0, red: math.Vec3 = math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }, green: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 1.0 }, up: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 } }
 /// The middle of a texel on its triangle, moved straight onto the fine surface.
 fn Recipe.spot(r: Recipe, c: Corners, k: u64, j: Job, n: f32, dot: f32) -> Spot {
     let f = j.tri.to_u64() * 3
@@ -182,7 +167,8 @@ fn Recipe.spot(r: Recipe, c: Corners, k: u64, j: Job, n: f32, dot: f32) -> Spot 
     let (u, v) = (cross2(uv[1], uv[2], at) / area, cross2(uv[2], uv[0], at) / area)
     let w = 1.0 - u - v
     let p = c.p[f].scale(u).add(c.p[f + 1].scale(v)).add(c.p[f + 2].scale(w))
-    let s = c.n[f].scale(u).add(c.n[f + 1].scale(v)).add(c.n[f + 2].scale(w)).normalize_or_zero()
+    let up = c.n[f].scale(u).add(c.n[f + 1].scale(v)).add(c.n[f + 2].scale(w))
+    let s = up.normalize_or_zero()
     // From a little outside straight in, to the fine surface: from inside one might find the ground of a fold.
     let reach: f32 = if r.parts[k].worn { 0.026 } else { 0.012 }
     let h = reach
@@ -193,9 +179,10 @@ fn Recipe.spot(r: Recipe, c: Corners, k: u64, j: Job, n: f32, dot: f32) -> Spot 
         if h < -reach { h = 0.0; break }
     }
     let e = p.add(s.scale(h))
-    let (ta, tb) = (c.t[f].scale(u).add(c.t[f + 1].scale(v)).add(c.t[f + 2].scale(w)), c.b[f].scale(u).add(c.b[f + 1].scale(v)).add(c.b[f + 2].scale(w)))
-    ta = ta.sub(s.scale(ta.dot(s))).normalize_or_zero()
-    tb = tb.sub(s.scale(tb.dot(s))).sub(ta.scale(tb.dot(ta))).normalize_or_zero()
+    // The three axes against which whoever shows the relief leans it: as they come, not made a unit long.
+    let red = c.t[f].truncate().scale(u).add(c.t[f + 1].truncate().scale(v)).add(c.t[f + 2].truncate().scale(w))
+    let green = up.cross(red).scale(c.t[f].w)
+    let (ta, tb) = (red.normalize_or_zero(), green.normalize_or_zero())
     let fine = math.Vec3.ZERO
     if r.coarse > 1.0 {
         // For a first look: how the surface rises over the four corners of the texel.
@@ -208,7 +195,7 @@ fn Recipe.spot(r: Recipe, c: Corners, k: u64, j: Job, n: f32, dot: f32) -> Spot 
         fine = ta.scale(x).add(tb.scale(y)).add(s.scale(dot * 2.0)).normalize_or_zero()
     } else { fine = r.lean(k, e, 0.0, (dot * 0.6).max(0.0004)) }
     if fine.length_sq() < 0.5 { fine = s }
-    Spot { e, s, fine, ta, tb }
+    Spot { e, s, fine, ta, tb, red, green, up }
 }
 /// Does a texel look more than about 1.5 degrees another way than one beside it?
 fn is_bent(v: [Spot], which: [u32], j: Job, side: u32) -> bool {
@@ -240,7 +227,8 @@ fn Recipe.closer(r: Recipe, k: u64, at: Spot, dot: f32, bent: bool, rim: bool) -
 /// One texel, measured and painted; `line` is the light or dark of a rim, smoothed over its neighbours. `bent`: something is narrower here than two texels.
 fn Recipe.texel_at(r: Recipe, far: Grid, k: u64, at: Spot, line: f32, dot: f32, shade: f32, bent: bool) -> Texel {
     let (e, s, fine, ta, tb) = (at.e, at.s, at.fine, at.ta, at.tb)
-    let tilt = v3(fine.dot(ta), fine.dot(tb), fine.dot(s).max(0.08)).normalize_or_zero()
+    // What looks away from the triangle cannot be told by it.
+    let tilt = model.baked_for(fine.add(s.scale((0.08 - fine.dot(s)).max(0.0))), at.red, at.green, at.up)
     let q = r.place(far, k, e, s, fine)
     q.line = line
     let inside = [e.add(ta.add(tb).scale(-0.27 * dot)), e.add(ta.sub(tb).scale(0.27 * dot)), e.add(tb.sub(ta).scale(0.27 * dot)), e.add(ta.add(tb).scale(0.27 * dot))]
