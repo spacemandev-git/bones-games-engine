@@ -48,7 +48,7 @@ fn fly(mut k: kit.Kit, ship: math.Vec3) -> bool {
 | a gas planet with rings | 0.21 | 0.19 |
 | two worlds and a nebula | 0.24 | 0.24 |
 
-Making a sky with a nebula and one world takes 34 pictures, 0.6 s at 60 a second. The dearest of them keeps the card busy for 3.0 ms on High and 1.2 ms on Low, all else in the picture included. Slower cards were **not** measured. A game that names a word of space downloads 54 kB more with gzip, 37 kB with Brotli; the others leave the part out.
+Making a sky with a nebula and one world takes 34 pictures, 0.6 s at 60 a second. The dearest of them keeps the card busy for 3.0 ms on High and 1.2 ms on Low, all else in the picture included. Slower cards were **not** measured. The first start of `games/show_space` in Chrome, with no shader kept: the first picture after 1.6 s with WebGPU and 5.4 s with WebGL2, smooth after 3.1 s and 13.4 s; a second visit 0.7 s and 2.0 s, smooth after 1.0 s and 6.3 s. A game that names a word of space downloads 54 kB more with gzip, 37 kB with Brotli; the others leave the part out.
 
 **Limits.** One cannot land: coming near ends where a world fills the screen; for the way down to a doorway there is [globe](../globe/README.md). Nothing stops a ship by itself. There is one sun. Worlds shade each other, the four nearest of each; ships and asteroids throw no shadow on them.
 
