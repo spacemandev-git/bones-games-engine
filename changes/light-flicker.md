@@ -1,5 +1,6 @@
 ### Added
 - `geo.Faces.near`: how far apart two planes may lie and still count as one, for `clashes`.
+- `town.House.footing()`: the ground a building stands on, and its rooms there. `scene.Block.text()`: a block as a line of its file. `kit.extents` gives both to `scene.Doc.resolve`.
 
 ### Faster
 - Shadow maps in which nothing moves rest in more scenes: up to 512 pushed things in view of a map are looked at one by one, 64 before, and what physics has laid down counts as standing still.
@@ -13,3 +14,7 @@
 - Surfaces that lay in one plane and flickered as the camera moved: on castles the copings of flat roofs and the walks at square towers, on palaces the porch, in stone villages the stones that came through dormer windows, and shutters against the lintel over them.
 - In mines the sleepers of a bend lie under the bend, not across the straight track before it.
 - The floor of a house on level ground, `building` in a scene, no longer lies in one plane with the ground: grass flickered through the boards and grew in the rooms, in the village of `start_third` too. Whole houses stand 4 cm higher, like a door sill; those with `breaks` have no floor of their own and stand as before.
+- More surfaces that lay in one plane: pillars of crypts whose heads ran into each other, the lowest step of stairs in dungeons, the rock over landings in mines, the window sills of towers and pagodas against the stone foot of the wall, corner posts of temples, the round pavement of a village square against its straight rows, the layers of a rug, the walls of the chamber in `start_first`.
+- `place scatter ... avoiding inn` keeps out of a house: a `building` had no size there, so tufts and stones came to lie in its rooms.
+- What stands in a house at the height of the house, or has no height of its own, stands on its floor and no longer 4 cm in it.
+- Baked light has no bright scalloped rims any more where walls, floor and ceiling of a dark room meet. In corners the shader dropped every probe that counted little, and where no other was left it took the light of the open sky.
