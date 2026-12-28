@@ -10,7 +10,7 @@
 - A graphics card that lacks indirect draws or gives a shader fewer than eight storage buffers, as in the simulator of iOS and in some old phones, gets the picture of a browser without WebGPU by itself, with one line in the log. Before, the screen stayed black. `BONES_GPU=small` tries it on any machine.
 - `kit`: a setting that was just changed is kept when the player goes to another app and the system ends the game there.
 - `vfx` makes nothing for particles where they are left out: such a start has some 20 pipelines less.
-- The keyboard of a phone no longer comes up as soon as a game opens: natively, text input begins there only when a field waits (`app.App.keyboard`, which `kit` calls). Desktops are as before. A finger on the field brings the keyboard back after the player put it away.
+- The keyboard of a phone no longer comes up as soon as a game opens: natively, text input begins there only when a field waits (`app.App.keyboard`, which `kit` calls). Desktops are as before. A finger on the field brings the keyboard back after the player put it away. Found by Caelum (caelum0x), issue 8, who also had Bones running in the simulator first, issue 9.
 - `ui`: the keyboard of a phone takes an emoji of several code points away whole and leaves the letters before it alone.
 - A native game on a phone hears that another app comes in front (`EV_BLUR`), has one frame to save in, and then stands still, without sound and without drawing, until it is back.
 - `tools/bones phone play` and `tools/bones play` in Apple's simulator give their picture; they ended with "Maximum call stack size exceeded".
