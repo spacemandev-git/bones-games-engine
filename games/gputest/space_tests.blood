@@ -1,7 +1,9 @@
 namespace gputest
 
 /// These worlds once everything about them is made, seen from `eye` towards the middle.
-fn heavens(mut f: gfx.Frame, mut b: gfx.Batch, mut s: space.Space, belts: [space.Belt], eye: math.Vec3) -> Vec<u8> needs { rhi.Host } {
+fn heavens(mut f: gfx.Frame, mut b: gfx.Batch, mut s: space.Space, belts: [space.Belt], eye: math.Vec3) -> Vec<u8> needs { rhi.Host } { heavens_of(mut f, mut b, mut s, belts, eye, false) }
+/// With `first` their first picture, made or not.
+fn heavens_of(mut f: gfx.Frame, mut b: gfx.Batch, mut s: space.Space, belts: [space.Belt], eye: math.Vec3, first: bool) -> Vec<u8> needs { rhi.Host } {
     let stones = space.Stones {}
     let cam = gfx.Camera { eye, target: math.Vec3.ZERO }
     let env = gfx.Environment { open: true, sun_dir: math.Vec3.X, sun_color: math.Vec3.new(7.0, 6.8, 6.4), fog_density: 0.0 }
@@ -28,9 +30,9 @@ fn heavens(mut f: gfx.Frame, mut b: gfx.Batch, mut s: space.Space, belts: [space
         assert c.submit()
         // The light of a new backdrop comes a picture or two after it.
         if !s.busy() { left -= 1 }
-        if left == 0 { break }
+        if left == 0 || first { break }
     }
-    assert left == 0
+    assert left == 0 || first
     assert rhi.take_error() == ""
     rhi.read_pixels(rhi.SCREEN, SIDE, SIDE, true)
 }
@@ -115,3 +117,55 @@ test "a nebula glows where it is said to be, and asteroids lie round their plane
         s.free()
     }
 }
+test "a tool that draws a single picture gets the whole sky: every world finished, not the coarse one shown meanwhile" {
+    provide { rhi.Host, plat.Plat } {
+        assert plat.Plat.open("test", SIDE, SIDE, 1) == 0
+        let f = plain()
+        let batch = gfx.Batch.new(f)
+        let seen: Vec<Vec<u8>> = []
+        // The first picture of a game, of a tool, and one after all has been made in peace.
+        for (at_once, first) in [(false, true), (true, true), (false, false)] {
+            let s = space.Space.new(f)
+            s.at_once = at_once
+            s.set_sky(space.Backdrop { nebula: 0.5, stars: 0.0, sun: 0.0 })
+            // Two at the same time: each is made from numbers of its own.
+            for (kind, x) in [(space.Kind.Rock, -1.1f32), (.Gas, 1.1)] { let _ = s.add(space.Planet { kind, radius: 1.0, day: 0.0, at: math.Vec3.new(x, 0.0, 0.0) }) }
+            seen.push(heavens_of(mut f, mut batch, mut s, [], math.Vec3.new(0.0, 0.0, 5.0), first))
+            assert first && !at_once || !s.busy()
+            s.free()
+        }
+        assert seen[0] != seen[2]
+        assert seen[1] == seen[2]
+    }
+}
+test "a screenshot of a game in space has its planet and its asteroids in the first picture and in the sixtieth" {
+    provide { rhi.Host, plat.Plat, std.tasks.PoolTasks } {
+        let k = kit.Kit.open(kit.KitDesc { title: "t", sky: false, mouse_look: false, pause_away: false })
+        k.menu = .Play
+        // As where a tool plays the game or there is no window.
+        k.app.headless = true
+        k.space("planet gas storm radius=300 at=0,0,-900 day=0\nasteroids belt n=400 radius=520 size=16 day=0\nnebula #a8506a #5a98b8")
+        let seen: Vec<(i32, i32)> = []
+        for n in 1..61u32 {
+            assert k.begin()
+            k.env.sun_dir = math.Vec3.new(0.7, 0.4, 0.6)
+            k.view = seq.View { eye: math.Vec3.ZERO, rot: math.Quat.IDENTITY }
+            k.show()
+            if n != 1 && n != 60 { continue }
+            let (px, w, h) = (rhi.read_pixels(rhi.SCREEN, k.app.w, k.app.h, true), k.app.w.to_u64(), k.app.h.to_u64())
+            // On the planet, above the belt.
+            let light = sum_at(px, (h * 7 / 24 * w + w / 2) * 4)
+            let all: i32 = 0
+            for i in 0..w * h / 16 { all += sum_at(px, i * 64) / 16 }
+            seen.push((light, all))
+        }
+        assert rhi.take_error() == ""
+        let (one, sixty) = (seen[0], seen[1])
+        app.log("space: planet ${one.0} and ${sixty.0}, whole picture ${one.1} and ${sixty.1}")
+        assert one.0 > 150 && (one.0 - sixty.0).abs() < 24
+        // Nothing came later: neither a stone nor a finer nebula.
+        assert k.cosmos[0].space.busy() == false
+        assert (one.1 - sixty.1).abs() < sixty.1 / 20
+    }
+}
+fn sum_at(px: [u8], at: u64) -> i32 { px[at].to_i32() + px[at + 1].to_i32() + px[at + 2].to_i32() }
