@@ -37,6 +37,8 @@ const within = (what, ms = 40000) => Promise.race([what, new Promise((_, no) => 
 const FONTS = []
 // Whether a game.pack lies beside the page, which tools/web-version.mjs fills in; null: nobody has looked. One that is not there is not asked for: every file of a game waits for that answer.
 const PACKED = null
+// A build of a game that plays videos says true, and brings video.js; from any other the lines that begin so are gone (tools/web-video.mjs).
+/*video*/ const VIDEO = false
 const THREADS = true
 const NO_LINK = ''
 // How many helper threads to use: none when the page may not share memory. BONES_THREADS=n in the address asks for n threads in all.
@@ -272,6 +274,7 @@ const hire = async (wasmUrl, canvas, stopped, page) => {
       l.w.bufferedAmountLowThreshold = 1 << 14; l.w.onbufferedamountlow = () => say('sent', 0, l.load()) }, // a game that found the line full sends nothing, so nothing else would tell it
     shake: (i, kind, how) => { try { const g = page.pads().find(g => g?.index === i), p = kind ? g?.vibrationActuator?.playEffect(kind, how) : g?.hapticActuators?.[0]?.pulse(...how); p?.catch?.(() => {}) } catch { } } })
   for (const k of ['start', 'sound', 'keyboard', 'isolate', 'title', 'capture', 'typing_at', 'clip', 'save', 'stow', 'beat']) does[k] = page[k]
+  /*video*/ does.film = port => import('./video.js' + BUILD).then(m => m.meet(port, page.base))
   // What the worker is told of the page: events as they come, the pads once a picture while there are any, the rest when it changes.
   let batch = null; page.early(); const before = events.splice(0); events.push = e => { if (!batch) { batch = []; queueMicrotask(() => { post(['events', batch]); batch = null }) } batch.push(e) }; for (const e of before) events.push(e)
   on.blur = () => post(['on', 'blur']); on.focus = () => post(['on', 'focus']); on.beat = () => post(['on', 'beat']); on.heard = yes => post(['on', 'heard', yes]); on.drop = (name, b) => post(['on', 'drop', name, b], [b.buffer])
@@ -306,6 +309,7 @@ export const serve = () => {
       return new Promise(r => { does.canvas = (c, size, h) => { room = size; hidden = h; staged = true; r(c) }; post(['ready', D.limits.maxTextureDimension2D]) }) },
     news: () => { if (!page.state) return; const s = page.state; const now = [s.frames, s.errors(), s.text(), s.busy(), s.threads(), !!on.talks?.(), s.stands()]; if (now.every((v, i) => v === was[i])) return; post(['news', now[0], now[1], now[2] === was[2] ? null : now[2], now[3], now[4], now[5], now[6]]); was = now } }
   for (const k of ['crewed', 'start', 'sound', 'keyboard', 'isolate', 'title', 'capture', 'typing_at', 'clip', 'save', 'beat']) page[k] = (...a) => post([k, ...a])
+  /*video*/ page.film = port => post(['film', port], [port])
   page.stow = job => post(['stow', job], job.put.map(p => p[1]))
   // What perf.js gathers goes to the page by itself four times a second, and the panel there asks for more.
   page.source = s => { does.look = (id, what, x) => post(['seen', id, typeof s[what] === 'function' ? s[what](x) : s[what]]); setInterval(() => { const p = page.state?.perf?.(); if (p) post(['perf', p]) }, 250) }
@@ -377,6 +381,7 @@ const play = async (wasmUrl, canvas, stopped, page) => {
   const started = whole => { if (!starting) return; starting = false; if (whole) { remember(); note(); if (chrome()) foretell() } fill(); shelf.rest(); if (secs() > 10) console.info(`[bones] a long start, ${whole ? '' : 'not over after '}${secs()} s: ${[...steps].map(([n, t]) => n + ' ' + t).join(', ')}${slow ? `; longest wait for a pipeline, with those before it, ${(slow / 1000).toFixed(1)} s, ${slowest}` : ''}`) }
   away(); page.on.hidden = away; setTimeout(started, 60000)
   const shelf = larder(page, step)
+  /*video*/ const films = VIDEO ? import('./video.js' + BUILD) : null
   // Chrome on Linux with an NVIDIA card finds no adapter the first time it is asked, and may start its GPU process anew
   // between the adapter and the device. Asking again helps. After two refusals the way without WebGPU is fetched meanwhile.
   // A worker asks three times, and the page goes on counting from there.
@@ -928,6 +933,9 @@ const play = async (wasmUrl, canvas, stopped, page) => {
     for (const l of all) for (const c of l) if (c[0] === 'submit') foresee(c[2]); fill(); if (lacking) seen = performance.now(); else rush(); if (making) Q.submit([]) }
   const replay = l => { for (const [k, id, ...a] of l) { if (k === 'made') { fresh = made = true; continue } fated = id; (done[k] ?? env['bones_plat_' + k])(...a); fated = 0 } }
   const env = {}; for (const [k, f] of Object.entries(gpu)) { const g = done[k] = safe(f, k === 'submit' || k === 'read_poll' ? -1 : 0); env['bones_gpu_' + k] = early ? safe((...a) => tape ? write(k, a) : g(...a), k === 'submit' || k === 'read_poll' ? -1 : 0) : g } for (const [k, f] of Object.entries(plat)) env['bones_plat_' + k] = safe(f)
+  // `into` runs f when the texture's turn has come: at once, or not at all while pictures wait for their pipelines, for a newer one comes; with `wait`, a promise, all that is drawn from now on waits for it.
+  /*video*/ if (films) for (const [k, f] of Object.entries((await films).cinema({ far: page.film, base: page.base, str, f32, out, may: name => fence === null || below(name, fence), into: (id, f, wait) => { if (tape || !D) return 0; const o = get(TEX, id), go = () => { send(); f(Q, o.t) }
+    /*video*/ if (wait) { let ready = false; wait.then(() => { ready = true }); fresh = true; turn++; late.push(() => ready ? void go() : wait) } else if (after(o)) return 0; else go(); return 1 } }))) env['bones_gpu_' + k] = safe(f)
   if (early) env.bones_plat_present = safe(() => { if (tape) tape.push(['present', 0]); else plat.present() }), env.bones_plat_loading = safe(first => { if (!tape) return plat.loading(first); tape.push(['loading', 0, 0]); return 0 })
   // Where a start may stop: after a call that made something, when 4 ms have gone by since the last time. The browser then has a chance to say that the card is there.
   let gate = null; if (early && gives) try { let last = 0, go = null; const c = new MessageChannel(), pause = new WebAssembly.Suspending(() => { if (performance.now() - last < 4) return; return new Promise(r => { go = r; c.port2.postMessage(0) }) }); c.port1.onmessage = () => { last = performance.now(); go() }
