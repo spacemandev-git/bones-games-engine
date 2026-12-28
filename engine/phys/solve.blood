@@ -49,6 +49,8 @@ struct Solver {
 struct Cells {
     st: Vec<Atomic<u64>>
     imp: Vec<Atomic<u64>>
+    /// Empty if nothing bounces.
+    bounce: Vec<Atomic<u64>>
     next: Vec<Atomic<u32>> = []
     done: Vec<Atomic<u32>> = []
 }
@@ -209,6 +211,7 @@ fn World.solve_part(mut w: World, awake: [u32], care: Care, hands: bool, mut all
     // Contacts, in pair order.
     let refs: Vec<u64> = []
     let (ea, eb): (Vec<u32>, Vec<u32>) = ([], [])
+    let bounces = false
     for c in 0..w.now.len() {
         for k in 0..w.now[c].m.len() {
             let (a, b) = (s.slot[w.now[c].m[k].a.to_u64()], s.slot[w.now[c].m[k].b.to_u64()])
@@ -217,6 +220,7 @@ fn World.solve_part(mut w: World, awake: [u32], care: Care, hands: bool, mut all
             let down = w.now[c].m[k].n.dot(gravity) / fmax(gravity.length(), 1.0e-6)
             if down > -0.5 { s.brake(a, b) }
             if down < 0.5 { s.brake(b, a) }
+            if w.now[c].m[k].bounce > 0.0 { bounces = true }
             refs.push((c << 32) | k)
             ea.push(a)
             eb.push(b)
@@ -245,12 +249,12 @@ fn World.solve_part(mut w: World, awake: [u32], care: Care, hands: bool, mut all
     }
     let blocks = s.lanes.len()
     fit(mut s.data, blocks * BLOCK, 0.0f32)
-    let x = Cells { st, imp: Vec.zeroed_atomic_u64(blocks * WORDS) }
+    let x = Cells { st, imp: Vec.zeroed_atomic_u64(blocks * WORDS), bounce: Vec.zeroed_atomic_u64(if bounces { blocks * B_WORDS } else { 0 }) }
     let rate = inv_h
     let gentle = soft(fmin(care.between, 0.25 * rate), 10.0, h)
     let firm = soft(fmin(care.ground, 0.5 * rate), 10.0, h)
     {
-        let (slots, imp) = (s.slots.view_of(), x.imp.view_of())
+        let (slots, imp, bo) = (s.slots.view_of(), x.imp.view_of(), x.bounce.view_of())
         // Lane tables first, then their numbers, each from read-only data.
         par.chunks(mut s.lanes, 64) { _c, mut out =>
             for q in mut out {
@@ -261,7 +265,7 @@ fn World.solve_part(mut w: World, awake: [u32], care: Care, hands: bool, mut all
                     q.b[l] = eb[e]
                     if moves[ea[e].to_u64()] { q.wa |= 1u32 << l.to_u32() }
                     if moves[eb[e].to_u64()] { q.wb |= 1u32 << l.to_u32() }
-                    q.points = std.num.max(q.points, w.manifold(refs[e]).count)
+                    q.points = std.num.max(q.points, w.now[refs[e] >> 32].m[refs[e] & 0xffffffff].count)
                 }
             }
         }
@@ -270,22 +274,16 @@ fn World.solve_part(mut w: World, awake: [u32], care: Care, hands: bool, mut all
             for k in 0..out.len() / BLOCK {
                 let i = c * 16 + k
                 let q = lanes[i]
-                let push = [[0.0f32; 4]; 8]
+                let r = DRAFT0
                 for l in 0..4u64 {
                     if q.at[l] == NONE {
-                        for f in 0..F_COUNT { out[k * BLOCK + f * 4 + l] = 0.0 }
+                        for f in 0..F_COUNT { out[(k * F_COUNT + f) * 4 + l] = 0.0 }
                         continue
                     }
-                    let m = w.manifold(refs[q.at[l].to_u64()])
-                    let (a, b) = (slots[q.a[l].to_u64()], slots[q.b[l].to_u64()])
-                    fill_lane(mut out[k * BLOCK..(k + 1) * BLOCK], l, m, a, b, if a.im == 0.0 || b.im == 0.0 { firm } else { gentle })
-                    let t = perp(m.n)
-                    for z in 0..4u64 { push[z][l] = m.jn[z] }
-                    push[4][l] = m.jt.dot(t)
-                    push[5][l] = m.jt.dot(m.n.cross(t))
-                    push[6][l] = m.jw
+                    let (at, a, b) = (refs[q.at[l].to_u64()], q.a[l].to_u64(), q.b[l].to_u64())
+                    draft(mut r, mut out[k * BLOCK..(k + 1) * BLOCK], l, w.now[at >> 32].m[at & 0xffffffff], slots[a], slots[b], if slots[a].im == 0.0 || slots[b].im == 0.0 { firm } else { gentle })
                 }
-                for z in 0..8u64 { save_push(imp, i * WORDS + z * 2, std.simd.f32x4.from_array(push[z])) }
+                fill_block(r, mut out[k * BLOCK..(k + 1) * BLOCK], imp[i * WORDS..(i + 1) * WORDS], if bo.is_empty() { bo } else { bo[i * B_WORDS..(i + 1) * B_WORDS] })
             }
         }
     }
