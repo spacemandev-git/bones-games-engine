@@ -73,11 +73,32 @@ fn Recipe.bake(mut r: Recipe, o: geo.Model, own: [u64], side: u32, shade: f32, f
     par.chunks(mut fine, 1024) { b, mut out => for i in 0..out.len() { let j = jobs[b * 1024 + i]; out[i] = (r.leaning(map, jobs, spots, own[j.mesh.to_u64()], j, dot), 0.0) } }
     for i in 0..jobs.len() { spots[i].fine = fine[i].0 }
     let bent: Vec<bool> = Vec.filled(jobs.len(), false)
-    par.chunks(mut bent, 1024) { b, mut out => for i in 0..out.len() { out[i] = map.bent(spots, jobs[b * 1024 + i]) } }
+    par.chunks(mut bent, 1024) { b, mut out => for i in 0..out.len() { out[i] = map.bent(spots, jobs[b * 1024 + i], 0.99966) } }
+    // Where it turns sharply the whole of a texel is looked at, not its middle alone.
+    let which: Vec<u32> = Vec.filled(jobs.len(), NONE)
+    let many: Vec<u32> = []
+    if r.coarse <= 1.0 {
+        let sharp: Vec<bool> = Vec.filled(jobs.len(), false)
+        par.chunks(mut sharp, 1024) { b, mut out => for i in 0..out.len() { out[i] = bent[b * 1024 + i] && map.bent(spots, jobs[b * 1024 + i], 0.985) } }
+        for i in 0..jobs.len() { if map.near_bent(sharp, jobs[i], 1, false) { which[i] = many.len().to_u32(); many.push(i.to_u32()) } }
+    }
+    let nine: Vec<[f32; 9]> = Vec.filled(many.len(), [0.0; 9])
+    par.chunks(mut nine, 256) { b, mut out => for i in 0..out.len() {
+        let w = many[b * 256 + i].to_u64()
+        let (du, dv) = c.steps(jobs[w], n)
+        out[i] = r.nine(own[jobs[w].mesh.to_u64()], spots[w], du, dv, dot, reach[jobs[w].mesh.to_u64()])
+    } }
+    for i in 0..many.len() {
+        let sum: f32 = 0.0
+        for h in nine[i] { sum += h / 9.0 }
+        spots[many[i].to_u64()].mean = sum
+        spots[many[i].to_u64()].sharp = true
+    }
     par.chunks(mut fine, 1024) { b, mut out => for i in 0..out.len() {
         let j = jobs[b * 1024 + i]
-        let q = r.closer(own[j.mesh.to_u64()], spots[b * 1024 + i], dot, bent[b * 1024 + i])
-        out[i] = (q, if map.near_bent(bent, j) { r.rim(map, jobs, spots, own[j.mesh.to_u64()], j, q, dot) } else { 0.0 })
+        let w = b * 1024 + i
+        let q = if which[w] != NONE { face_mean(map.places(c, jobs, spots, which, nine, w, n, dot), spots[w].s) } else { r.closer(own[j.mesh.to_u64()], spots[w], dot, bent[w]) }
+        out[i] = (q, if map.near_bent(bent, j, 4, true) { r.rim(map, jobs, spots, own[j.mesh.to_u64()], j, q, dot) } else { 0.0 })
     } }
     for i in 0..jobs.len() { spots[i].fine = fine[i].0; spots[i].line = fine[i].1 }
     let done: Vec<Texel> = Vec.filled(jobs.len(), Texel {})
@@ -172,7 +193,8 @@ fn spread_out(mut v: Vec<math.Vec3>, taken: [u8], n: u64) {
     if sum.len() > 0 { let half = (n + 1) / 2; for y in 0..n { for x in 0..n { if taken[y * n + x] == 0 { v[y * n + x] = sum[0][y / 2 * half + x / 2] } } } }
 }
 /// Where a texel lies on the fine surface, how that and the mesh look there, the two ways of the map, and the light or dark of a rim.
-@derive(Copy) struct Spot { e: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, s: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }, fine: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }, ta: math.Vec3 = math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }, tb: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 1.0 }, line: f32 = 0.0, red: math.Vec3 = math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }, green: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 1.0 }, up: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 } }
+/// `sharp`: it turns there within a texel or two, so nine looks are taken where else one or four do; `mean`: how far beyond its middle it lies as a whole, along `s`.
+@derive(Copy) struct Spot { e: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, s: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }, fine: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }, ta: math.Vec3 = math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }, tb: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 1.0 }, line: f32 = 0.0, mean: f32 = 0.0, sharp: bool = false, red: math.Vec3 = math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }, green: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 1.0 }, up: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 } }
 /// How far the shape of part `k` may lie from its light mesh: marks that only texels show can be deep, and one brick in ten has sunk in.
 fn Recipe.reach(r: Recipe, k: u64) -> f32 {
     let o: f32 = if r.parts[k].worn { 0.026 } else { 0.012 }
@@ -191,16 +213,24 @@ fn Recipe.spot(r: Recipe, c: Corners, k: u64, j: Job, n: f32, dot: f32, reach: f
     let up = c.n[f].scale(u).add(c.n[f + 1].scale(v)).add(c.n[f + 2].scale(w))
     let s = up.normalize_or_zero()
     // From a little outside straight in, to the fine surface: from inside one might find the ground of a fold.
-    let h = reach
-    if from is .Some(q) { h = (q + (dot * 2.0).max(0.002)).min(reach) }
+    let (h, found) = match r.down(k, p, s, reach, from, dot, 0.005) { .Some(q) => (q, true), _ => (0.0f32, false) }
+    let e = p.add(s.scale(h))
+    // The three axes against which whoever shows the relief leans it: as they come, not made a unit long.
+    let red = c.t[f].truncate().scale(u).add(c.t[f + 1].truncate().scale(v)).add(c.t[f + 2].truncate().scale(w))
+    let green = up.cross(red).scale(c.t[f].w)
+    let (ta, tb) = (red.normalize_or_zero(), green.normalize_or_zero())
+    (Spot { e, s, fine: s, ta, tb, red, green, up }, if found { .Some(h) } else { .None })
+}
+/// How far along `s` from `p` the fine surface lies, coming from outside: from inside one might find the ground of a fold. `from`: how far it was close by.
+/// So near that the slope from one texel to the next is right to about `near`.
+fn Recipe.down(r: Recipe, k: u64, p: math.Vec3, s: math.Vec3, reach: f32, from: Option<f32>, dot: f32, near: f32) -> Option<f32> {
+    let h = if from is .Some(q) { (q + (dot * 2.0).max(0.002)).min(reach) } else { reach }
     let d = r.distance(k, p.add(s.scale(h)), 0.0)
     if d <= 0.0 && h < reach { h = reach; d = r.distance(k, p.add(s.scale(h)), 0.0) }
-    let found = true
-    // So near that the slope from one texel to the next is right to half a percent.
-    let near = (dot * 0.005).clamp(0.000002, 0.00015)
+    let close = (dot * near).clamp(0.000002, 0.00015)
     let (h0, d0) = (h, d)
     for i in 0..40u32 {
-        if d.abs() < near { break }
+        if d.abs() < close { break }
         let step = d * 0.6
         if i > 0 && h != h0 {
             // As the last step went: distances may fall more slowly or faster than one walks.
@@ -210,16 +240,43 @@ fn Recipe.spot(r: Recipe, c: Corners, k: u64, j: Job, n: f32, dot: f32, reach: f
         h0 = h
         d0 = d
         h -= step
-        if h < -reach { h = 0.0; found = false; break }
+        if h < -reach { return .None }
         d = r.distance(k, p.add(s.scale(h)), 0.0)
     }
-    let e = p.add(s.scale(h))
-    // The three axes against which whoever shows the relief leans it: as they come, not made a unit long.
-    let red = c.t[f].truncate().scale(u).add(c.t[f + 1].truncate().scale(v)).add(c.t[f + 2].truncate().scale(w))
-    let green = up.cross(red).scale(c.t[f].w)
-    let (ta, tb) = (red.normalize_or_zero(), green.normalize_or_zero())
-    (Spot { e, s, fine: s, ta, tb, red, green, up }, if found { .Some(h) } else { .None })
+    .Some(h)
 }
+/// How far one goes on a triangle for one texel to the right in the map, and for one down.
+fn Corners.steps(c: Corners, j: Job, n: f32) -> (math.Vec3, math.Vec3) {
+    let f = j.tri.to_u64() * 3
+    let (a, b) = (c.uv[f + 1].sub(c.uv[f]).scale(n), c.uv[f + 2].sub(c.uv[f]).scale(n))
+    let (x, y, area) = (c.p[f + 1].sub(c.p[f]), c.p[f + 2].sub(c.p[f]), a.x * b.y - a.y * b.x)
+    (x.scale(b.y / area).sub(y.scale(a.y / area)), y.scale(a.x / area).sub(x.scale(b.x / area)))
+}
+/// Nine places of a texel on the fine surface, three rows of three, a third of a texel apart: how far each lies beyond the middle one, along the normal of the mesh.
+fn Recipe.nine(r: Recipe, k: u64, at: Spot, du: math.Vec3, dv: math.Vec3, dot: f32, reach: f32) -> [f32; 9] {
+    let o: [f32; 9] = [0.0; 9]
+    for i in 0..9u64 { if i != 4 {
+        let p = at.e.add(du.scale(((i % 3).to_f32() - 1.0) / 3.0)).add(dv.scale(((i / 3).to_f32() - 1.0) / 3.0))
+        // A step in the shape lies between two of them: nearly right is right enough.
+        o[i] = r.down(k, p, at.s, reach, .Some(0.0), dot, 0.02) ?? 0.0
+    } }
+    o
+}
+/// The mean way that the little faces between such places look, those of a texel and of the eight round it. What is narrower than a texel fades in it, and a slanting line stays even:
+/// every face counts by how much of the texel it covers, more in the middle than two thirds of a texel beside its rim. `None` stands for no such place.
+fn face_mean(p: [Option<math.Vec3>; 49], s: math.Vec3) -> math.Vec3 {
+    let sum = math.Vec3.ZERO
+    for y in 0..6u64 { for x in 0..6u64 {
+        let i = y * 7 + x
+        if p[i + 1] is .Some(b) && p[i + 7] is .Some(c) && p[i + 8] is .Some(d) && p[i] is .Some(a) {
+            let n = d.sub(a).cross(c.sub(b)).normalize_or_zero()
+            if n.dot(s) < 0.0 { n = n.neg() }
+            sum = sum.add(n.scale(SOFT[x] * SOFT[y]))
+        }
+    } }
+    if sum.length_sq() < 0.000001 { s } else { sum.normalize_or_zero() }
+}
+const SOFT: [f32; 6] = [0.17, 0.5, 0.83, 0.83, 0.5, 0.17]
 /// Which texel lies where in the map: its number, or NONE.
 struct Neighbours { side: u32, which: Vec<u32> }
 /// The texel so many steps beside `j`, if it belongs to the same part and lies beside it on the surface too.
@@ -248,31 +305,51 @@ fn Recipe.leaning(r: Recipe, m: Neighbours, jobs: [Job], v: [Spot], k: u64, j: J
     if n.dot(v[me].s) < 0.2 { n = r.lean(k, e, 0.0, (dot * 0.6).max(0.0004)) }
     if n.length_sq() < 0.5 { v[me].s } else { n }
 }
-/// Does a texel look more than about 1.5 degrees another way than one beside it?
-fn Neighbours.bent(m: Neighbours, v: [Spot], j: Job) -> bool {
+/// Does a texel look another way than one beside it, so far that the cosine is less than `least`? 0.99966 is about 1.5 degrees, 0.985 ten.
+fn Neighbours.bent(m: Neighbours, v: [Spot], j: Job, least: f32) -> bool {
     let me = v[m.which[(j.y * m.side + j.x).to_u64()].to_u64()].fine
     for y in (if j.y == 0 { 0 } else { j.y - 1 })..std.num.min(j.y + 2, m.side) { for x in (if j.x == 0 { 0 } else { j.x - 1 })..std.num.min(j.x + 2, m.side) {
         let i = m.which[(y * m.side + x).to_u64()]
-        if i != NONE && v[i.to_u64()].fine.dot(me) < 0.99966 { return true }
+        if i != NONE && v[i.to_u64()].fine.dot(me) < least { return true }
     } }
     false
 }
-/// Whether there is such a one, or the end of a patch, within the four texels that a rim reaches.
-fn Neighbours.near_bent(m: Neighbours, bent: [bool], j: Job) -> bool {
-    for y in (if j.y < 4 { 0 } else { j.y - 4 })..std.num.min(j.y + 5, m.side) { for x in (if j.x < 4 { 0 } else { j.x - 4 })..std.num.min(j.x + 5, m.side) {
+/// Whether there is such a one within so many texels, or, `end`, the end of a patch.
+fn Neighbours.near_bent(m: Neighbours, bent: [bool], j: Job, far: u32, end: bool) -> bool {
+    for y in (if j.y < far { 0 } else { j.y - far })..std.num.min(j.y + far + 1, m.side) { for x in (if j.x < far { 0 } else { j.x - far })..std.num.min(j.x + far + 1, m.side) {
         let i = m.which[(y * m.side + x).to_u64()]
-        if i == NONE || bent[i.to_u64()] { return true }
+        if if i == NONE { end } else { bent[i.to_u64()] } { return true }
     } }
     false
+}
+/// The places in and round texel `me`, seven rows of seven a third of a texel apart, where it has them.
+fn Neighbours.places(m: Neighbours, c: Corners, jobs: [Job], v: [Spot], which: [u32], nine: [[f32; 9]], me: u64, n: f32, dot: f32) -> [Option<math.Vec3>; 49] {
+    let o: [Option<math.Vec3>; 49] = [.None; 49]
+    for gy in 0..3i32 { for gx in 0..3i32 {
+        let i = if gx == 1 && gy == 1 { me } else { m.at(jobs, v, jobs[me], gx - 1, gy - 1, dot * 2.5) ?? { continue } }
+        let q = v[i]
+        let (du, dv) = c.steps(jobs[i], n)
+        for k in 0..9i32 {
+            let (x, y) = (gx * 3 + k % 3 - 1, gy * 3 + k / 3 - 1)
+            if x < 0 || y < 0 || x > 6 || y > 6 { continue }
+            let to = du.scale(((k % 3).to_f32() - 1.0) / 3.0).add(dv.scale(((k / 3).to_f32() - 1.0) / 3.0))
+            // One that was not asked for lies in a flat place.
+            let up = if which[i] != NONE { nine[which[i].to_u64()][k.to_u64()] } else { -to.dot(q.fine) / q.s.dot(q.fine).max(0.1) }
+            o[(y * 7 + x).to_u64()] = .Some(q.e.add(to).add(q.s.scale(up)))
+        }
+    } }
+    o
 }
 /// The light or dark of a rim at a texel that looks along `n`, by how far the shape falls away one texel and four texels round it.
 fn Recipe.rim(r: Recipe, m: Neighbours, jobs: [Job], v: [Spot], k: u64, j: Job, n: math.Vec3, dot: f32) -> f32 {
     let me = v[m.which[(j.y * m.side + j.x).to_u64()].to_u64()]
+    // As a whole, not by its middle: a line that runs askew through the texels would come and go.
+    let mid = me.e.add(me.s.scale(me.mean))
     let fall: [f32; 2] = [0.0; 2]
     for ring in 0..2u64 { for w in [(1i32, 0i32), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)] {
         let g: i32 = if ring == 0 { 1 } else if w.0 == 0 || w.1 == 0 { 4 } else { 3 }
         if m.at(jobs, v, j, w.0 * g, w.1 * g, dot * (g + 1).to_f32()) is .Some(i) {
-            let to = v[i].e.sub(me.e)
+            let to = v[i].e.add(v[i].s.scale(v[i].mean)).sub(mid)
             let down = -to.dot(n)
             // On a steep side the shape is nearer than it lies deep.
             fall[ring] += down / (to.length_sq() + 1.0e-14).sqrt()
@@ -280,7 +357,7 @@ fn Recipe.rim(r: Recipe, m: Neighbours, jobs: [Job], v: [Spot], k: u64, j: Job, 
             let way = me.ta.scale(w.0.to_f32()).add(me.tb.scale(w.1.to_f32()))
             way = way.sub(n.scale(way.dot(n))).normalize_or_zero()
             let far = dot * if ring == 0 { 1.3 } else { 4.0 }
-            fall[ring] += r.distance(k, me.e.add(way.scale(far)), 0.0) / far
+            fall[ring] += r.distance(k, mid.add(way.scale(far)), 0.0) / far
         }
     } }
     rim_of(fall[0] * 0.125, fall[1] * 0.125, r.steps(k))
@@ -311,6 +388,15 @@ fn Recipe.closer(r: Recipe, k: u64, at: Spot, dot: f32, bent: bool) -> math.Vec3
     }
     fine
 }
+/// The same as `closer` for a sharp texel without neighbours in the map.
+fn Recipe.as_whole(r: Recipe, k: u64, at: Spot, dot: f32) -> math.Vec3 {
+    let p: [Option<math.Vec3>; 49] = [.None; 49]
+    for i in 0..49u64 {
+        let q = at.e.add(at.ta.scale(((i % 7).to_f32() - 3.0) * dot / 3.0)).add(at.tb.scale(((i / 7).to_f32() - 3.0) * dot / 3.0))
+        if r.down(k, q, at.s, r.reach(k), .Some(0.0), dot, 0.02) is .Some(h) { p[i] = .Some(q.add(at.s.scale(h))) }
+    }
+    face_mean(p, at.s)
+}
 /// Near the border of a tile the paint of the far side comes in, as its shape does.
 fn Recipe.texel_at(r: Recipe, far: Grid, k: u64, at0: Spot, line: f32, dot: f32, shade: f32, bent: bool) -> Texel {
     if r.tile.x <= 0.0 { return r.texel_here(far, k, at0, line, dot, shade, bent) }
@@ -338,15 +424,24 @@ fn Recipe.texel_here(r: Recipe, far: Grid, k: u64, at: Spot, line: f32, dot: f32
     let (e, s, fine, ta, tb) = (at.e, at.s, at.fine, at.ta, at.tb)
     // What looks away from the triangle cannot be told by it.
     let tilt = model.baked_for(fine.add(s.scale((0.08 - fine.dot(s)).max(0.0))), at.red, at.green, at.up)
-    let q = r.place(far, k, e, s, fine)
+    let q = r.place(far, k, at)
     q.line = line
-    let inside = [e.add(ta.add(tb).scale(-0.27 * dot)), e.add(ta.sub(tb).scale(0.27 * dot)), e.add(tb.sub(ta).scale(0.27 * dot)), e.add(ta.add(tb).scale(0.27 * dot))]
-    // A seam is two texels wide: four looks keep it from turning into stairs.
+    let (looks, wide): (u64, f32) = if at.sharp { (3, 0.36) } else { (2, 0.54) }
+    let inside: [math.Vec3; 9] = [e; 9]
+    let part = 1.0 / (looks * looks).to_f32()
+    for i in 0..looks * looks { inside[i] = e.add(ta.scale(((i % looks).to_f32() - (looks - 1).to_f32() * 0.5) * wide * dot)).add(tb.scale(((i / looks).to_f32() - (looks - 1).to_f32() * 0.5) * wide * dot)) }
+    // A seam is two texels wide: some looks keep it from turning into stairs.
     if bent && r.coarse <= 1.0 {
         q.seam = 0.0
-        for o in inside { q.seam += r.seam(k, o) * 0.25 }
+        if at.sharp {
+            // As the relief: over the texel and a little of those beside it, the middle most, so that a line of one texel stays one line.
+            for i in 0..9u64 {
+                let (x, y) = ((i % 3).to_f32() - 1.0, (i / 3).to_f32() - 1.0)
+                q.seam += r.seam(k, e.add(ta.scale(x * 0.62 * dot)).add(tb.scale(y * 0.62 * dot))) * (0.5 - 0.25 * x.abs()) * (0.5 - 0.25 * y.abs())
+            }
+        } else { for o in inside[0..looks * looks] { q.seam += r.seam(k, o) * part } }
     }
-    // Four looks inside the texel, so that borders of colour are soft. Where nothing else lies on a part, one will do.
+    // Some looks inside the texel, so that borders of colour are soft. Where nothing else lies on a part, one will do.
     if !r.parts[k].worn && !r.parts[k].stamps.any({ t => t.mat >= 0 || t.mark == .Cover }) {
         let one = r.mats[r.parts[k].mat.to_u64()].paint(q)
         return Texel { color: one.color.scale(q.shade(shade)), tilt, orm: one.orm, glow: one.glow }
@@ -354,12 +449,12 @@ fn Recipe.texel_here(r: Recipe, far: Grid, k: u64, at: Spot, line: f32, dot: f32
     let t = Texel { color: math.Vec3.ZERO, orm: math.Vec3.ZERO }
     let last: u64 = 0xffffffff
     let one = Texel {}
-    for o in inside {
+    for o in inside[0..looks * looks] {
         let i = r.mat_on(k, o, q)
         if i != last { one = r.mats[i].paint(q); last = i }
-        t.color = t.color.add(one.color.scale(0.25))
-        t.orm = t.orm.add(one.orm.scale(0.25))
-        t.glow = t.glow.add(one.glow.scale(0.25))
+        t.color = t.color.add(one.color.scale(part))
+        t.orm = t.orm.add(one.orm.scale(part))
+        t.glow = t.glow.add(one.glow.scale(part))
     }
     Texel { color: t.color.scale(q.shade(shade)), tilt, ..t }
 }

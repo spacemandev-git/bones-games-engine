@@ -12,5 +12,6 @@
 - `sculpt`: parts of a mesh lay folded flat onto themselves and showed as dark shards. A step that would turn a triangle over is refused now, and `sculpt look` tells when more than a thousandth of the surface is folded.
 - `sculpt`: melted boxes that end in one plane had holes there, and long straight edges notches of several centimetres. Both are gone.
 - `sculpt`: with very few triangles a far level was empty and the export failed. It makes the fewest that still look like the thing, and says so.
+- `sculpt`: narrow grooves that run askew had stairs and dots in the relief, and the dark line and light rim along them broke up into dashes. Where the shape turns within a texel or two, the texel is now told as a whole: what is narrower fades, and a line stays one line. It costs 7 to 11 % more processor time.
 - `assets texture MODEL OUT etc2`: bumps too small to see from afar become roughness on older phones too, whose normal maps cannot say it.
 - `assets texture MODEL.glb` kept only the finest level of detail and lost the notes of a file (where a piece of armour is worn, its art style). It keeps both.
