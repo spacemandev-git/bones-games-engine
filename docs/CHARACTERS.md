@@ -387,7 +387,7 @@ bones character adopt games/mine/assets/hero.glb            # which joint is whi
 bones character sheet games/mine/assets/hero.glb            # as any other; film too, with its own clips by their names
 ```
 
-What each line of the report means, and what to switch on in Blender, Maya and the shops: `bones guide "figures from files"`.
+What each line of the report means: `bones guide "figures from files"`; what to switch on in Blender, Maya and the shops: `bones guide "exporting figures"`.
 
 Joints are found by their names in the usual spellings, then by where they are. Rest pose, joint axes, centimetres, front and proportions do not matter: the skin is moved once
 into the stance of our people. What is missing (spine, neck, toes, fingers, joints that spread a turn) is added and gets its share of the skin. Look at hands, elbows and feet in the picture, and

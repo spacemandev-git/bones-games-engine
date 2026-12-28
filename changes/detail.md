@@ -18,7 +18,7 @@
 - `cast.adopt`: a robe, a coat or a long skirt of a figure from a file hangs on joints of its own and falls over the knees, where it was pulled along with the legs. `robe = none` in the table leaves it to the legs.
 - `cast.adopt` takes figures without a skin whose stiff parts hang on each other, as robots often are: each part follows one joint. It says so in words when all parts hang on one root, and what to change.
 - `bones character adopt` tells how large the file and its maps are, at what size they are drawn, what they take on the graphics card and what would make them lighter. Its picture also shows the figure walking from the side and from afar, 100 and 40 pixels tall.
-- Guide `figures from files`: what the report of `adopt` means, and what to switch on when exporting from Blender, Maya and others.
+- Guides `figures from files`, what the report of `adopt` means, and `exporting figures`, what to switch on in Blender, Maya and others.
 
 ### Fixed
 - `cast.adopt`: a hard plate that followed one joint of the file keeps its shape when that joint is shared out to several of ours. Joints called `Leg05` or `hand06`, which name no side, are told apart by where they are.

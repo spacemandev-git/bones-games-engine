@@ -328,7 +328,12 @@ bones assets check games/NAME/assets/hero.glb             is the file itself cor
 
 Then look at the picture: elbows, wrists and feet near by; the three called `moving` for skin that stays behind; the small ones for whether one knows it from afar. A limb that turns the wrong way is nearly always one wrong line in the table.
 
-**What to switch on when exporting.** *Tried* means that files which this program wrote were read here; we did not press the buttons ourselves. *Manual* means that its maker's documentation says so.
+What to switch on in the other program: `bones guide "exporting figures"`. In code: `cast.adopt` or `anim.Own`, both in `docs/CHARACTERS.md` under "A model from elsewhere".
+
+## exporting figures
+packages: cast, gltf
+about: what to switch on in Blender, Maya, Substance and the shops, so that a figure comes over whole
+*Tried* means that files which this program wrote were read here; we did not press the buttons ourselves. *Manual* means that its maker's documentation says so.
 
 - **Blender**, glTF 2.0, format `.glb`. *Tried:* files of its exporter 1.2 to 3.4, and FBX of Blender 2.75 and 2.79. *[Manual](https://docs.blender.org/manual/en/4.5/addons/import_export/scene_gltf2.html):* keep UVs and Normals on; tangents are not needed, Bones works them out. `Apply Modifiers` writes the mesh as you see it, but then [no shape keys](https://docs.blender.org/api/current/bpy.ops.export_scene.html): apply by hand before if the face has some. `Use Rest Position Armature` on, `Export Deformation Bones only` on for rigs with many helpers, bone influences 4. Leave compression off: Draco and meshopt are not read here, and the report says so. A normal map is a picture with +Y up, through a `Normal Map` node. Materials show both sides unless `Backface Culling` is on; for closed bodies turn it on.
 - **Maya**, FBX. *Tried:* FBX 7400 and 7700 that Maya wrote. *[Manual](https://help.autodesk.com/cloudhelp/2016/ENU/Maya/files/GUID-6B99E42D-1296-41DD-A103-899F858FBDF0.htm):* `Smoothing Groups` on, `Deformed Models` with skins and blend shapes on, `Animation` on and `Bake Animation` for constraints and IK, `Embed Media` on so that the pictures come along. `Triangulate` may stay off, for polygons are cut here.
@@ -338,7 +343,7 @@ Then look at the picture: elbows, wrists and feet near by; the three called `mov
 - **Mixamo.** Its joint names are known here. The download itself was not tried, for it needs an account.
 
 A licence to use a model in a game is not always one to put its file on a web site where everybody can take it: read it before you publish a browser game.
-In code: `cast.adopt` or `anim.Own`, both in `docs/CHARACTERS.md` under "A model from elsewhere".
+Then `bones character adopt` tells what arrived: `bones guide "figures from files"`.
 
 ## detailed figures
 packages: sculpt
