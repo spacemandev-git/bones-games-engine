@@ -314,7 +314,7 @@ bones assets check games/NAME/assets/hero.glb             is the file itself cor
 | `maps: colour 4096 x 4096, drawn at 2048` | nothing is drawn larger than 2048: make the picture smaller, the file shrinks and the look stays |
 | `enlarged` | all maps of a material are kept at the size of its largest: bring them closer to each other |
 | `on the graphics card` | what the maps take while the game runs. For phones and browsers without WebGPU make a packed file with the line that stands below it |
-| `the file is in centimetres`, `12.67 units tall: made 1.75 m` | right as it is, or give `--height 2.1` |
+| `the file is in centimetres`, `24 units tall: made 1.75 m` | right as it is, or give `--height 2.1` |
 | `not in the file, so placed by …: toe_l` | nothing, unless the file does have that joint: then a line `toe_l = ITS NAME` in the table |
 | `found no joint for …; say which it is in a table` | those lines are needed; the names of the file stand behind it |
 | `looked into the part … turned round` | mended for the game. In the other program recalculate the normals, so that the file is right as well |
