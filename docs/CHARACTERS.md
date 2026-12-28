@@ -340,7 +340,20 @@ fn bearer(text: str) -> cast.Cast fails { cast.Bad } {
 Animals on two legs are people with other parts: `text fox` and `text giant` show `ears`, `tail`, `fur on=…`, `horns`, `face snout=0.09`.
 
 Animals on four legs, birds and dragons come from `beast form=…` and a few lines more, in the looks facet, painted and real. Ready ones are `wolf`, `horse`, `cat`, `bear`, `dragon`,
-`songbird` and a dozen others; the [README of cast](../engine/cast/README.md) lists forms and lines.
+`songbird` and a dozen others (`character list animals` shows them); the [README of cast](../engine/cast/README.md) lists forms and lines.
+
+The loop is the one of people. In place of a name you may write what you want in words, or give the file that `describe --save` wrote:
+
+```sh
+tools/bones character describe "a brown cow" --save build/cow.txt      # the recipe: change its lines
+tools/bones character sheet build/cow.txt                              # from all sides, its levels, a walk, a gallop, and as it looks at 40 pixels
+tools/bones character sheet "red fox, wolf, a black cat" --view three,side
+tools/bones character check build/cow.txt                              # triangles, how thick legs are when it is small, what goes into the ground
+tools/bones character film "a wolf" --move uphill                      # walk run gallop turn uphill, or a move of its own: attack, eat, rest …
+tools/bones character export build/cow.txt --save build/cow.glb        # with the clips stand, walk and run; others with --move
+```
+
+Views of an animal are `three side front back other behind top portrait face profile nape feet`. A name that is a person too, as `fox`, gives the person: `"a fox"` is the animal.
 
 Bodies with another skeleton have recipes of their own kind, and their own walk: `thornback` (four to twelve legs, armoured), `gustling` (a feathered young beast), `grumm` (a brute on its knuckles).
 Change one by its lines, or begin with its text: `cast.creature_recipe("thornback")`.

@@ -1,0 +1,199 @@
+/// Animals and creatures in the studio: how a cell lives, where its camera stands, and what is wrong with one.
+namespace character
+
+/// Which of the lists the Nth of `Game.names` stands in, and where.
+@derive(Copy) pub struct Kin { wild: bool, at: u64 }
+/// The recipe behind a name or words: a ready character, a ready creature, or what the words describe.
+fn recipe_of(what: str, look: str, seed: u32) -> (str, str) fails { cast.Bad } {
+    let name = what.trim().clone()
+    if !name.contains(" ") {
+        let why = try { return (cast.recipe(name)?, "") } catch { cast.Bad { why } => why }
+        let ready: Option<str> = try cast.creature_recipe(name)
+        if ready is .Some(t) { return (if look.is_empty() { t.clone() } else { "${t}\nlook name=${look}" }, "") }
+        let t = cast.described(name, look, seed)
+        if t.animal && t.missed.is_empty() { return (t.recipe.clone(), "") }
+        fail cast.Bad { why }
+    }
+    let t = cast.described(name, look, seed)
+    (t.recipe.clone(), std.text.join(t.missed, ", "))
+}
+/// Uphill the ground rises so much for each metre ahead.
+const SLOPE: f32 = 0.30
+/// Lets a fresh creature live up to the moment a cell shows. `stood` keeps what it fills standing, so that a film does not breathe.
+fn Game.begin_beast(mut g: Game, c: Cell, i: u64) needs { plat.Plat } {
+    let k = g.beasts[g.kin[i].at].clone()
+    let b = cast.Being.on(k, g.models[i])
+    b.walk.yaw = 3.14159
+    b.walk.reset()
+    g.slope = if c.move_name == "uphill" { SLOPE } else { 0.0 }
+    let rise = g.slope
+    let go = k.gait(if c.move_name == "uphill" { "walk" } else { c.move_name })
+    let far = 60.0 * k.height
+    for _i in 0..60u32 { step(mut b, .None, far, 0.0) }
+    g.stood = around(b)
+    if go is .None && !c.move_name.is_empty() { b.play(c.move_name) catch { cast.Bad { why } => give_up(why) } }
+    if go is .Some(_) { for _i in 0..60u32 { step(mut b, go, far, rise) } }
+    for _i in 0..(c.t * 60.0).to_u32() { step(mut b, go, far, rise) }
+    g.size = std.f32.max(std.f32.max(long_of(g.stood), k.height) / 2.2, 0.02)
+    g.being = [b]
+}
+/// It looks ahead at the height of its own head.
+fn step(mut b: cast.Being, go: Option<anim.Move>, far: f32, rise: f32) {
+    let head = b.joint("head").p
+    b.tick(cast.Act { go: go ?? anim.Move { forward: 0.0 }, look: .Some(math.Vec3.new(b.walk.at.x, head.y, b.walk.at.z + far)) }, 1.0 / 60.0) { _x, z => rise * z }
+}
+/// Its skin, counted from the point of the ground it stands on.
+fn around(b: cast.Being) -> Vec<math.Vec3> { [p.sub(b.walk.at) for p in b.corners(1)] }
+fn long_of(all: [math.Vec3]) -> f32 {
+    let (lo, hi) = (1000.0f32, -1000.0f32)
+    for p in all {
+        lo = std.f32.min(lo, p.z)
+        hi = std.f32.max(hi, p.z)
+    }
+    hi - lo
+}
+fn head_of(b: cast.Being) -> f32 { if b.creature.stature is .Some(s) { s.head } else { b.creature.height * 0.4 } }
+/// Camera of a view: near as the whole animal allows, whatever it does; heads fill the picture.
+fn Game.frame_beast(g: Game, view: str) -> Shot {
+    let b = g.being[0]
+    let head = b.joint("head")
+    let h = head_of(b)
+    let face = head.p.add(math.Vec3.new(0.0, 0.05 * h, 0.42 * h))
+    let s = Shot { to: face, tall: h * 1.9, up: 0.12 }
+    match view {
+        "portrait" => s.turn = 35.0
+        "face" => s.turn = 0.0
+        "profile" => s.turn = 90.0
+        "nape" => s.turn = 150.0
+        "feet" | "hands" => {
+            s.turn = 38.0
+            s.to = b.walk.at.add(math.Vec3.new(0.0, b.creature.height * 0.14, 0.0))
+            s.tall = b.creature.height * 0.6
+        }
+        _ => {
+            let (turn, up): (f32, f32) = match view {
+                "side" => (90.0, 0.10)
+                "other" => (-90.0, 0.10)
+                "back" => (180.0, 0.14)
+                "front" => (0.0, 0.10)
+                "behind" => (142.0, 0.24)
+                "top" => (90.0, 1.35)
+                _ => (38.0, 0.22)
+            }
+            s.turn = turn
+            s.up = up
+            // What it fills now and what it filled standing, as the camera sees it.
+            let q = math.Quat.from_rotation_y(turn * 0.0174533).mul(math.Quat.from_rotation_x(-up))
+            let back = q.conjugate()
+            let (lo, hi) = (math.Vec3.splat(1000.0), math.Vec3.splat(-1000.0))
+            for p in around(b) {
+                lo = lo.min(anim.rot(back, p))
+                hi = hi.max(anim.rot(back, p))
+            }
+            for p in g.stood {
+                lo = lo.min(anim.rot(back, p))
+                hi = hi.max(anim.rot(back, p))
+            }
+            let half = hi.sub(lo).scale(0.5)
+            let mid = anim.rot(q, lo.add(hi).scale(0.5))
+            let least = std.f32.min(g.app.w.to_f32() / g.app.h.to_f32() / 0.55, 1.0)
+            let tall = 2.0 * std.f32.max(half.y, half.x * g.app.h.to_f32() / g.app.w.to_f32())
+            s.to = b.walk.at.add(mid)
+            s.tall = (tall * 1.05 + 0.32 * half.z) * least
+        }
+    }
+    s
+}
+
+/// What one animal may cost: near, middle and far, in flat planes and in the smooth looks.
+const MOST_FLAT: [u64; 3] = [6000, 3500, 1800]
+const MOST_SMOOTH: [u64; 3] = [100000, 28000, 13000]
+/// Pixels when the longest side of the animal is 40 pixels.
+fn at_40(x: f32, s: cast.Stature, h: f32) -> f32 { x / std.f32.max(s.long, h) * 40.0 }
+fn tenth(x: f32) -> f32 { (x * 10.0).round() / 10.0 }
+fn share(x: f32) -> u32 { (x * 100.0).round().to_u32() }
+/// Says what is wrong with an animal, or that nothing is: cost, numbers, flicker, outline of the levels, proportions, and what goes
+/// into the ground or slides on it while it walks and plays its moves.
+fn check_beast(c: cast.Creature, name: str, smooth: bool, moves: str) needs { plat.Plat } {
+    let r = Report { name: name.clone() }
+    let names = std.text.join(c.move_names(), " ")
+    r.say("ok", "${c.triangles(0)} / ${c.triangles(1)} / ${c.triangles(2)} triangles near, middle and far, ${c.rig.len()} joints, ${(c.height * 100.0).round() / 100.0} m, moves ${names}")
+    let most = if smooth { MOST_SMOOTH } else { MOST_FLAT }
+    for i in 0..3u64 { if c.triangles(i) > most[i] { r.say("look", "level ${i} has ${c.triangles(i)} triangles and should stay under ${most[i]}") } }
+    if c.stature is .Some(s) {
+        r.say("ok", "legs ${share(s.leg / s.trunk)} % as thick as the trunk is deep, head ${share(s.head / s.long)} % of its length; with the animal 40 pixels long a leg is ${tenth(at_40(s.leg, s, c.height))} pixels")
+        if at_40(s.leg, s, c.height) < 2.0 { r.say("look", "a leg is under 2 pixels when the animal is 40: legs thick=${tenth(2.2 / at_40(s.leg, s, c.height))} keeps it") }
+    }
+    let (lo, hi) = box_of(c.models[0])
+    for i in 0..3u64 {
+        let n: u64 = 0
+        for m in c.models[i].meshes { for k in 0..m.vertex_count() {
+            let sum = m.weights[k * 4] + m.weights[k * 4 + 1] + m.weights[k * 4 + 2] + m.weights[k * 4 + 3]
+            if !m.at(k).is_finite() || (m.normal_at(k).length() - 1.0).abs() > 0.05 || (sum - 1.0).abs() > 0.002 { n += 1 }
+        } }
+        if n > 0 { r.say("fault", "level ${i} has ${n} corners with broken numbers, normals or weights") }
+        let (a, b) = box_of(c.models[i])
+        let off = std.f32.max(a.distance(lo), b.distance(hi))
+        if off > 0.12 * c.height { r.say("look", "level ${i} is ${mm(off)} off the outline of the nearest one, which shows when it changes") }
+        for k in c.models[i].clashes() { if k.seen > 0.05 && k.area > 0.0001 * c.height * c.height { r.say("look", "level ${i} flickers: two colours lie in one plane, ${tenth(k.area * 10000.0)} cm2, ${place(k.at, c.height)}") } }
+    }
+    let list: Vec<str> = ["walk", "run"]
+    for m in c.move_names() { if m != "die" && m != "fly" { list.push(m.clone()) } }
+    if !moves.is_empty() && moves != "all" { list = [n.trim().clone() for n in moves.split(",")] }
+    for n in list {
+        let b = cast.Being.on(c, [])
+        let (deep, when) = (0.0f32, 0.0f32)
+        let why = try {
+            if c.gait(n) is .None { b.play(n)? }
+            ""
+        } catch { cast.Bad { why } => why }
+        if !why.is_empty() {
+            r.say("fault", why)
+            continue
+        }
+        for i in 0..150u32 {
+            step(mut b, c.gait(n), 60.0 * c.height, 0.0)
+            if i % 6 != 0 { continue }
+            for p in b.corners(2) { if -p.y > deep {
+                deep = -p.y
+                when = i.to_f32() / 60.0
+            } }
+        }
+        if deep > 0.03 * c.height { r.say(if deep > 0.10 * c.height { "fault" } else { "look" }, "it goes ${mm(deep)} into the ground during ${n}, ${tenth(when)} s") }
+    }
+    r.say(if r.bad == 0 { "ok" } else { "fault" }, if r.bad == 0 { "no faults" } else if r.bad == 1 { "1 fault" } else { "${r.bad} faults" })
+}
+fn box_of(c: geo.Model) -> (math.Vec3, math.Vec3) {
+    let (lo, hi) = (math.Vec3.splat(1000.0), math.Vec3.splat(-1000.0))
+    for m in c.meshes { for i in 0..m.vertex_count() {
+        lo = lo.min(m.at(i))
+        hi = hi.max(m.at(i))
+    } }
+    (lo, hi)
+}
+/// The window with a creature in it: the same keys as with a person.
+fn Game.live_beast(mut g: Game) needs { rhi.Host, plat.Plat } {
+    if g.being.is_empty() {
+        let c = Cell { t: 0.0 }
+        g.begin_beast(c, 0)
+    }
+    let i = g.app.input
+    if i.held(app.KEY_LEFT) { g.turn -= 0.03 }
+    if i.held(app.KEY_RIGHT) { g.turn += 0.03 }
+    if i.button[0] { g.turn -= i.mouse_dx * 0.01 }
+    g.near = (g.near * (1.0 - i.wheel * 0.08)).clamp(0.12, 2.0)
+    let moves: Vec<str> = ["stand", "walk", "run", "gallop"]
+    for m in g.beasts[0].move_names() { moves.push(m.clone()) }
+    if i.hit(app.KEY_SPACE) {
+        g.move_at = (g.move_at + 1) % moves.len()
+        app.log(moves[g.move_at])
+        g.being[0].stop()
+        if g.move_at > 3 { g.being[0].play(moves[g.move_at]) catch { cast.Bad { why } => app.log(why) } }
+    }
+    let go = g.beasts[0].gait(moves[g.move_at])
+    step(mut g.being[0], go, 60.0 * g.beasts[0].height, 0.0)
+    let s = g.frame_beast("three")
+    s.turn = g.turn * 57.29578
+    s.tall *= g.near
+    g.draw(s, 0, 0.5)
+}
