@@ -52,4 +52,5 @@ export const cinema = ({ far, base, into, str, f32, out, may }) => {
     // Puts the newest picture into a texture, when there is a new one. With `at` 0 or more it is the one of that moment, and all that the game draws from now on waits for it.
     video_show: (id, t, at) => { const s = all[id]; if (!s) return 0; if (at >= 0) { const k = ++n, box = {}; if (!copy(s, box, t, new Promise(r => waits.set(k, r)).then(f => Object.assign(box, { f, w: s.w, h: s.h })))) { waits.delete(k); return 0 } post(['still', id, at, k]); s.pictures++; return 1 }
       const p = s.next; if (!p || !copy(s, p, t)) return 0; if (s.runs) { const x = clock(s) - p.at; if (x > -.1 && x < .5) post(['late', id, x]) } s.next = null; s.shown = p.at; s.pictures++; return 1 },
+    video_sound: () => 0, // the browser plays it
     video_why: (id, p, k) => out(all[id]?.why ?? '', p, k) } }

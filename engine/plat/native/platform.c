@@ -242,6 +242,8 @@ uint32_t bones_plat_audio_open(void) { if (headless || GET(au) || GET(opening) =
   if (SDL_WaitSemaphoreTimeout(answered, PATIENT)) return GET(au) ? 48000 : 0;
   PUT(late, 1); fprintf(stderr, "[bones] the sound device of this machine does not answer: the game goes on in silence until it does\n"); return 48000; }
 uint32_t bones_plat_audio_queued(void) { SDL_AudioStream *a = GET(au); return a ? (uint32_t)(SDL_GetAudioStreamQueued(a) / 8) : GET(opening) ? 48000 : 0; }
+// Samples that lie in the device itself, behind those of `queued`: one piece plays while the next waits.
+uint32_t bones_plat_audio_late(void) { SDL_AudioStream *a = GET(au); static int n; if (a && !n) { SDL_AudioSpec s; int k = 0; n = SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(a), &s, &k) && s.freq > 0 && k > 0 ? (int)((int64_t)k * 2 * 48000 / s.freq) : 960; if (n > 9600) n = 9600; } return a ? (uint32_t)n : 0; }
 // BONES_SOUND=out.f32 keeps what a game without a window plays: 48000 pairs of floats per second.
 void bones_plat_audio_push(const float *p, size_t n) { static FILE *f; static int asked; if (!asked++ && headless && getenv("BONES_SOUND")) f = fopen(getenv("BONES_SOUND"), "wb"); if (f) fwrite(p, 4, n, f); if (GET(au)) SDL_PutAudioStreamData(au, p, (int)(n * 4)); }
 void bones_plat_log(const uint8_t *p, size_t n) { fprintf(stderr, "%.*s\n", (int)n, p); }
@@ -332,6 +334,8 @@ static int file_path(char *path, size_t cap, const uint8_t *p, size_t n, int loc
     if (len < n - k || memcmp(path + len - (n - k), p + k, n - k) || strays(path, fenced(n, k))) return 0;
   }
   return 1; }
+// For whoever hands a file to the system by its path, as films are: 1 when it may be opened, 0 when it lies outside of the fence, -1 when a mod has put another in its place, which has no path.
+int bones_plat_asset_at(const uint8_t *p, size_t n, char *o, size_t cap) { if (!file_path(o, cap, p, n, 0)) { refused(p, n); return 0; } return over_of(p, n) ? -1 : 1; }
 static uint32_t file_slot(const uint8_t *p, size_t n, int local) { uint32_t i = 1; while (i < 256 && GET(files[i].used)) i++; if (i == 256) { fprintf(stderr, "[bones] 255 files are being read at once; the next one is refused\n"); return 0; } files[i].p = NULL; files[i].n = -1; files[i].go = 0; files[i].used = 1; if (!file_path(files[i].path, sizeof files[i].path, p, n, local)) { *files[i].path = 0; files[i].n = -2; refused(p, n); } return i; }
 uint32_t bones_plat_file_open(const uint8_t *p, size_t n) { uint32_t i = file_slot(p, n, 0); if (i && *files[i].path && !over_fill(i, p, n)) file_fill((void *)(uintptr_t)i); return i; }
 static uint32_t file_start(const uint8_t *p, size_t n, int local) { uint32_t i = file_slot(p, n, local); if (i && *files[i].path && !over_fill(i, p, n)) { SDL_Thread *t = SDL_CreateThread(file_thread, "bones file", (void *)(uintptr_t)i); if (t) { SDL_DetachThread(t); PUT(files[i].go, 1); } else file_fill((void *)(uintptr_t)i); } return i; }

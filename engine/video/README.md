@@ -26,6 +26,28 @@ In a scene a television is one line of an entity: `video file=news.mp4 wide=1.6`
 - **Many screens of one file** show one video, read once. Its sound comes from the nearest.
 - A game that names no video file carries nothing of all this. One that does fetches `video.js`, 4 kB packed.
 
+## Natively: the two halves
+[film.h](../rhi/native/film.h) in `rhi` is the border between whoever decodes and everything else.
+
+| Half | What it does |
+| --- | --- |
+| `film.c`, the same everywhere | a thread for each film, 4 pictures and half a second of sound in store, the clock, the ears, loops without a gap, jumps, speed at the same pitch, exact pictures for tools, the way onto the card: YUV becomes RGB in a shader, with the film's own colours and range, upright and without the decoder's rim |
+| a `FilmWay`, one for each system | opens a file, gives the next picture and the next piece of sound, jumps, closes. Five functions |
+
+**A new way** is such a table and a line in `ways` of `film.c`. They are asked in turn; the first that opens the file plays it.
+- All five functions run on the film's thread, one after another: no locks, and each may take its time. No other half ever calls them from the game's thread.
+- `picture` hands over **one** picture with `film_picture`, in the order of showing; `sound` any piece up to a second with `film_sound`. film.c asks for whichever it needs sooner, so a way reads the two apart: what it finds of the other
+  meanwhile it keeps. Both answer `FILM_MORE`, `FILM_END` or `FILM_BAD`.
+- Everything handed over is copied before the call returns. Pictures: NV12, I420, both with 10 bits, BGRA, RGBA, each with a see-through plane if there is one. Sound: floats, any rate, mono, stereo or 5.1. Colours the file does not name are guessed by its height.
+- `jump(at)` goes to a picture from which decoding can begin, at or before `at`. film.c leaves out what is too early, and calls `jump(0)` for the next round of a loop.
+- Times are seconds from the beginning of the film, in `double`. A way that does not know the length says 0.
+- What cannot be played says why with `film_why` and gives `NULL`. A file that nobody can open is looked for under the same name with `.mp4`, `.webm`, `.mov` or `.m4v`: so `intro.webm` beside `intro.mp4` plays where only that one can.
+
+**The sound is the clock.** Natively the game mixes: once a picture it takes the film's next samples from `rhi.Host.video_sound`, gives them to `mixer` and says how many samples lie before them until the loudspeaker. From that film.c knows which moment
+is heard now, and shows the picture of that moment. A game that stands still for a second stops the film as well, and nothing drifts apart. Films without sound, and all while nobody hears anything, go by the clock on the wall.
+
+`tools/test-films.sh` tests `film.c` with a film that is made in the test, without a screen or a sound device.
+
 ## What was turned down
 - **A `Film` object that the game steps and draws itself.** Three calls every frame instead of one line, and each forgotten one is a black screen.
 - **A video as a kind of material or as a picture file of a model.** Then nobody could pause it or ask how far it is.
