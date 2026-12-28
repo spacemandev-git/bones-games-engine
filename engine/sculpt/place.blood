@@ -27,11 +27,73 @@ namespace sculpt
     tint: f32 = 0.0
     /// Where dirt and water run.
     flow: math.Vec3 = math.Vec3 { x: 0.0, y: -1.0, z: 0.0 }
+    /// 1 on the crest of a rim, a texel or two wide; -1 on the narrow strip right beside it and at the foot of what stands on something.
+    line: f32 = 0.0
+    /// How far it stands out from all within two centimetres, 0 to about 0.5: what hands and stones reach first.
+    proud: f32 = 0.0
+    /// 1 right below a bolt, an opening or a ledge, less farther down: here water leaves its streaks.
+    drip: f32 = 0.0
+    /// 1 on a step that looks up at the foot of something higher: here dust, snow and moss stay.
+    ledge: f32 = 0.0
     /// How much more dirt, wear, heat and wet an `age` line asks for here.
     aged: [f32; 4] = [0.0; 4]
 }
 /// Colour (linear), relief as a tilt against the triangle (z outwards), openness, roughness and metal, and glow of one texel.
 @derive(Copy) pub struct Texel { color: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, tilt: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 1.0 }, orm: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 0.0 }, glow: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 } }
+/// How the surface bends at `e`: a ring of one texel round it finds the crest of a rim, a ring of four also what lies right beside one.
+fn Recipe.crest(r: Recipe, k: u64, e: math.Vec3, n: math.Vec3) -> f32 {
+    let here = r.distance(k, e, 0.0)
+    let u = n.cross(if n.y.abs() < 0.8 { math.Vec3.Y } else { math.Vec3.X }).normalize_or_zero()
+    let v = n.cross(u)
+    let g = r.dot.max(0.0004)
+    let (near, far): (f32, f32) = (0.0, 0.0)
+    for i in 0..6u32 {
+        let (s, c) = (i.to_f32() * 1.0471976 + 0.3).sin_cos()
+        let way = u.scale(c).add(v.scale(s))
+        near += r.distance(k, e.add(way.scale(g * 1.3)), 0.0) - here
+        far += r.distance(k, e.add(way.scale(g * 4.0)), 0.0) - here
+    }
+    near /= g * 7.8
+    far /= g * 24.0
+    let light = smooth(0.05, 0.13, near)
+    if light > 0.5 { return light }
+    light - (1.0 - light * 2.0) * smooth(0.05, 0.14, far).max(smooth(0.05, 0.20, -near))
+}
+/// How much water has run down to `p` from the bolts and openings of part `k`.
+fn Recipe.drip(r: Recipe, k: u64, p: math.Vec3) -> f32 {
+    let s = r.parts[k]
+    let q = s.fold(p)
+    let o: f32 = 0.0
+    for t in s.stamps {
+        if (t.mark != .Bolt && t.mark != .Inset && t.mark != .Slats) || t.only * p.x < 0.0 { continue }
+        let (b, z) = t.board.on(q)
+        if z <= 0.0 || t.path.away(b) > 0.09 { continue }
+        let f = v2(r.flow.dot(t.board.u), r.flow.dot(t.board.v))
+        if f.length() < 0.4 { continue }
+        f = f.normalize_or_zero()
+        if t.mark == .Bolt {
+            for i in 0..t.path.p.len() {
+                let d = b.sub(t.path.p[i])
+                let (a, w) = (d.dot(f), (d.x * f.y - d.y * f.x).abs())
+                // Each has wept as long as it liked, some not at all.
+                let long = 0.055 * (0.45 + model.noise3(v3(i.to_f32() * 0.77 + 0.3, t.path.p[i].x * 31.0, t.path.p[i].y * 31.0), 62))
+                if a > t.wide * 0.4 && a < long { o = o.max((1.0 - a / long) * (1.0 - smooth(t.wide * 0.12, t.wide * 0.5, w))) }
+            }
+        } else if t.path.near(b).0 > 0.0 {
+            let from: f32 = 0.0
+            for g in [0.005f32, 0.012, 0.022, 0.036, 0.055] {
+                if t.path.near(b.sub(f.scale(g))).0 < 0.0 {
+                    let to = g
+                    for _i in 0..4u32 { let h = (from + to) * 0.5; if t.path.near(b.sub(f.scale(h))).0 < 0.0 { to = h } else { from = h } }
+                    o = o.max(1.0 - to / 0.057)
+                    break
+                }
+                from = g
+            }
+        }
+    }
+    o
+}
 /// Measures place `e` on part `k`. `s` is where the light mesh looks there, `fine` where the surface with its relief looks; `far` holds all parts on a grid.
 fn Recipe.place(r: Recipe, far: Grid, k: u64, e: math.Vec3, s: math.Vec3, fine: math.Vec3) -> Place {
     let aged: [f32; 4] = [0.0; 4]
@@ -60,6 +122,29 @@ fn Recipe.place(r: Recipe, far: Grid, k: u64, e: math.Vec3, s: math.Vec3, fine: 
         shut += (1.0 - unit(least)) * if a == 0 { 0.3 } else { 0.14 }
     }
     open = unit(open) * unit((1.0 - shut * 0.95) / 0.84)
+    // What stands out, what hangs over it and what it stands under, on the grid of all parts.
+    let (proud, drip): (f32, f32) = (0.0, r.drip(k, e))
+    for a in 0..6u32 {
+        let (sn, cs) = (a.to_f32() * 1.0471976).sin_cos()
+        proud += far.at(e.add(side.scale(cs * 0.022)).add(up.scale(sn * 0.022)))
+    }
+    proud = (proud / 0.132).max(0.0)
+    let back = r.flow.scale(-1.0)
+    let steep = back.sub(s.scale(back.dot(s)))
+    if steep.length_sq() > 0.2 {
+        let rise = steep.normalize_or_zero()
+        let (from, foot) = (0.0f32, e.add(s.scale(0.006)))
+        for g in [0.010f32, 0.022, 0.040, 0.062] {
+            if far.at(foot.add(rise.scale(g))) < 0.002 {
+                let to = g
+                for _i in 0..4u32 { let h = (from + to) * 0.5; if far.at(foot.add(rise.scale(h))) < 0.002 { to = h } else { from = h } }
+                drip = drip.max(1.0 - to / 0.064)
+                break
+            }
+            from = g
+        }
+    }
+    let ledge = smooth(0.35, 0.8, s.dot(back)) * smooth(0.05, 0.5, shut)
     // Near the lower rim of a plate the surface soon ends.
     let low = if r.parts[k].over >= 0 { smooth(0.001, 0.012, r.bare(k, e.add(r.flow.scale(0.028)), false)) * 0.6 + smooth(0.001, 0.008, r.bare(k, e.add(r.flow.scale(0.012)), false)) * 0.4 } else { 0.0f32 }
     let (line, seam) = (r.line_near(k, e), r.seam(k, e))
@@ -70,17 +155,19 @@ fn Recipe.place(r: Recipe, far: Grid, k: u64, e: math.Vec3, s: math.Vec3, fine: 
         if z > 0.0 && t.path.away(b) <= 0.0 { tint += t.brick(b).1 * 1.1 }
     } }
     for a in r.ages { aged[a.kind.to_u64()] += a.at(e) }
-    Place { at: e, out: fine, broad: s, edge: curve.max(0.0), hollow: (-curve).max(0.0), open, low, rim: line, seam, tint, flow: r.flow, aged }
+    Place { at: e, out: fine, broad: s, edge: curve.max(0.0), hollow: (-curve).max(0.0), open, low, rim: line, seam, tint, flow: r.flow, proud, drip, ledge, aged }
 }
 /// What part `k` is made of at `o`, a spot inside the texel at `q`: its own material, a mark's, or what has settled on it.
 fn Recipe.mat_on(r: Recipe, k: u64, o: math.Vec3, p: Place) -> u64 {
     let i = r.mat_at(k, o)
     for t in r.parts[k].stamps { if t.mark == .Cover {
-        // Moss, snow or sand lies on what looks up and where shade and water stay, with a ragged rim.
-        let q = o.scale(1.0 / t.wide)
-        if p.out.dot(t.board.v) * 0.6 + p.broad.dot(t.board.v) * 0.4 + model.fractal(q, 95) * 0.9 + model.noise3(q.scale(9.0), 96) * 0.22 + (1.0 - p.open) * 0.5 + p.seam * 0.35 - (p.edge - p.hollow) * 0.8 > 1.0 - t.stretch { i = t.mat.to_u32() }
+        // Moss, snow or sand stays on what looks up, at the foot of what stands higher, in joints and shade; rims rub free. Chance only frays its border.
+        let q = v3(o.x * 0.7071 - o.z * 0.7071, o.y + o.x * 0.3, (o.x + o.z) * 0.7071).scale(1.0 / t.wide)
+        let up = p.out.dot(t.board.v) * 0.5 + p.broad.dot(t.board.v) * 0.5
+        let stays = p.ledge * 0.35 + p.seam * 0.50 + (1.0 - p.open) * 0.55 + p.hollow * 0.8 - p.edge * 0.9
+        if up * 0.75 + stays + model.fractal(q, 95) * 0.55 + model.noise3(q.scale(9.0), 96) * 0.20 + model.noise3(q.scale(23.0), 97) * 0.12 > 1.0 - t.stretch { i = t.mat.to_u32() }
     } }
     i.to_u64()
 }
 /// Shade that belongs to the place itself, as painters put it under everything: `much` 0 to 1.
-fn Place.shade(p: Place, much: f32) -> f32 { mixf(1.0, p.open.pow(1.3), much) * (1.0 + much * ((p.edge - p.hollow).clamp(-0.5, 0.35) * 0.9)) }
+fn Place.shade(p: Place, much: f32) -> f32 { mixf(1.0, p.open.pow(1.3), much) * (1.0 + much * ((p.edge * 0.3 - p.hollow * 0.9).clamp(-0.45, 0.10))) }

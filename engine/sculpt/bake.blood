@@ -71,10 +71,30 @@ fn Recipe.bake(mut r: Recipe, o: geo.Model, own: [u64], side: u32, shade: f32) -
     let dot = (size / wide.max(1.0)).sqrt()
     r.dot = dot
     for s in mut r.mats { if s.weave > 0.0 { s.drawn = smooth(1.4, 3.0, s.weave / dot) } }
+    // First where every texel lies, then what is drawn along rims: a line is only smooth when each texel knows its neighbours.
+    let spots: Vec<Spot> = Vec.filled(jobs.len(), Spot {})
+    par.chunks(mut spots, 1024) { b, mut out => for i in 0..out.len() {
+        let j = jobs[b * 1024 + i]
+        out[i] = r.spot(c, own[j.mesh.to_u64()], j, n, dot)
+    } }
+    let which: Vec<u32> = Vec.filled(side.to_u64() * side.to_u64(), 0u32)
+    for i in 0..jobs.len() { which[(jobs[i].y * side + jobs[i].x).to_u64()] = i.to_u32() + 1 }
     let done: Vec<Texel> = Vec.filled(jobs.len(), Texel {})
     par.chunks(mut done, 1024) { b, mut out => for i in 0..out.len() {
         let j = jobs[b * 1024 + i]
-        out[i] = r.texel_at(c, far, own[j.mesh.to_u64()], j, n, dot, shade)
+        let me = spots[b * 1024 + i]
+        let (sum, all) = (me.line * 2.0, 2.0f32)
+        for g in [(-1i32, 0i32), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)] {
+            let (x, y) = (j.x.to_i32() + g.0, j.y.to_i32() + g.1)
+            if x < 0 || y < 0 || x >= side.to_i32() || y >= side.to_i32() { continue }
+            let w = which[y.to_u64() * side.to_u64() + x.to_u64()]
+            // Only what lies beside it also in space.
+            if w == 0 || spots[w.to_u64() - 1].e.distance(me.e) > dot * 4.0 { continue }
+            let h: f32 = if g.0 == 0 || g.1 == 0 { 1.0 } else { 0.5 }
+            sum += spots[w.to_u64() - 1].line * h
+            all += h
+        }
+        out[i] = r.texel_at(far, own[j.mesh.to_u64()], me, sum / all, dot, shade)
     } }
     let px = side.to_u64() * side.to_u64()
     let (col, tilt, orm, glow): (Vec<math.Vec3>, Vec<math.Vec3>, Vec<math.Vec3>, Vec<math.Vec3>) = (Vec.filled(px, math.Vec3.splat(0.2)), Vec.filled(px, v3(0.0, 0.0, 1.0)), Vec.filled(px, v3(1.0, 0.8, 0.0)), Vec.filled(px, math.Vec3.ZERO))
@@ -116,8 +136,10 @@ fn Recipe.bake(mut r: Recipe, o: geo.Model, own: [u64], side: u32, shade: f32) -
     } }
     Maps { images: move img, bright, texel: dot, used: jobs.len().to_f32() / px.to_f32() }
 }
-/// One texel: the place of its middle on the triangle, moved straight onto the fine surface, measured and painted.
-fn Recipe.texel_at(r: Recipe, c: Corners, far: Grid, k: u64, j: Job, n: f32, dot: f32, shade: f32) -> Texel {
+/// Where a texel lies on the fine surface, how that and the mesh look there, the two ways of the map, and the light or dark of a rim.
+@derive(Copy) struct Spot { e: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, s: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }, fine: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }, ta: math.Vec3 = math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }, tb: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 1.0 }, line: f32 = 0.0 }
+/// The middle of a texel on its triangle, moved straight onto the fine surface.
+fn Recipe.spot(r: Recipe, c: Corners, k: u64, j: Job, n: f32, dot: f32) -> Spot {
     let f = j.tri.to_u64() * 3
     let uv = [c.uv[f].scale(n), c.uv[f + 1].scale(n), c.uv[f + 2].scale(n)]
     let area = cross2(uv[0], uv[1], uv[2])
@@ -144,8 +166,17 @@ fn Recipe.texel_at(r: Recipe, c: Corners, far: Grid, k: u64, j: Job, n: f32, dot
     for g in [(-0.3f32, -0.3f32), (0.3, -0.3), (-0.3, 0.3), (0.3, 0.3)] { sum = sum.add(r.lean(k, e.add(ta.scale(g.0 * dot)).add(tb.scale(g.1 * dot)), 0.0, (dot * 0.35).max(0.0004))) }
     fine = sum.normalize_or_zero()
     if fine.length_sq() < 0.5 { fine = s }
+    Spot { e, s, fine, ta, tb, line: r.crest(k, e, fine) }
+}
+/// One texel, measured and painted; `line` is the light or dark of a rim, smoothed over its neighbours.
+fn Recipe.texel_at(r: Recipe, far: Grid, k: u64, at: Spot, line: f32, dot: f32, shade: f32) -> Texel {
+    let (e, s, fine, ta, tb) = (at.e, at.s, at.fine, at.ta, at.tb)
     let tilt = v3(fine.dot(ta), fine.dot(tb), fine.dot(s).max(0.08)).normalize_or_zero()
     let q = r.place(far, k, e, s, fine)
+    q.line = line
+    // A seam is two texels wide: four looks keep it from turning into stairs.
+    q.seam = 0.0
+    for g in [(-0.27f32, -0.27f32), (0.27, -0.27), (-0.27, 0.27), (0.27, 0.27)] { q.seam += r.seam(k, e.add(ta.scale(g.0 * dot)).add(tb.scale(g.1 * dot))) * 0.25 }
     // Four looks inside the texel, so that borders of colour are soft.
     let t = Texel { color: math.Vec3.ZERO, orm: math.Vec3.ZERO }
     let last: u64 = 0xffffffff
