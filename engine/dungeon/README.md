@@ -19,14 +19,15 @@ for l in d.lamps { lights.push(gfx.Light { pos: l.pos, color: l.color, range: l.
 
 d.start  d.goal  d.keys  d.foes  d.chests              // Spot { pos, yaw, area }
 d.area_at(p)                                           // d.areas[i]: kind, role ("tomb", "barracks", "treasury"), storey, size, depth in metres, links
-d.solve()                                              // order in which the keys can be taken; d.check() for levels changed by hand; d.map(0) prints letters
+d.solve()                                              // order in which the keys can be taken; d.check() for levels changed by hand; d.map(0) prints letters; d.loops() counts ways round
 ```
 
 | Field | | |
 | --- | --- | --- |
 | `rooms` `storeys` | 14, 1 | 3 to 80 over all storeys, 1 to 6 storeys |
-| `locks` | 2 | 0 to 6 doors with a key. What cannot be had is told in `d.notes` |
-| `loops` | 0.35 | 0: one way to every room. 1: many ways round |
+| `plan` | by the seed | what the whole level is: `ring` `wings` `hub` `court` (a walk round the goal's hall) `hall` (a long one with rooms along it) |
+| `locks` | 2 | 0 to 6 keys; one opens every door of a hall that has several. What cannot be had is told in `d.notes` |
+| `loops` | 0.35 | 0: one way to every room, back as one came. Above: always a way round through entrance and goal, and more the nearer to 1 |
 | `doors` | 0.6 | share of the ways with a door; the others stand open |
 | `danger` `loot` `light` | 0.5, 0.5, 1 | 0..1 |
 
@@ -88,12 +89,14 @@ while row.turn(mut k.spare, { => plat.Plat.now_ms() }, { _t, mut b => if b.step(
 `shape` still comes in one go: ask for it while a picture hides it, or on another thread.
 
 ## How
-The gate and what has an exact place come first, then stairs, through both their storeys, then drawn rooms, then the others, thrown round them, close to others. When something finds no
-room, all is thrown again on a little more ground; after eight throws the wish that failed is given up. Their pairs are joined by the shortest tree (Kruskal), then by some pairs that have no third
-room nearer to both, which makes loops where a map would have them. A corridor is the cheapest way over the grid; following one that is there costs little, so ways run together.
+The gate and what has an exact place come first, then stairs (two flights where there are loops), then drawn rooms, then the plan of the storey: large and small rooms, some cross-shaped, bent or
+with piers, and one hall for the goal, the largest and highest. When something finds no room, all is thrown again on a little more ground; after eight throws the wish that failed is given up.
+Corridors follow the round of the plan, then the shortest tree (Kruskal), then some pairs with no third room nearer to both. Then every spot on the way to the goal is blocked in turn: if one
+of them cuts it off, the level is thrown again. A dead end is left only where a key or a chest waits.
 
-A lock may go where a single gate cuts off part of the level: the goal, a dead end, stairs. The keys are laid by playing: from the entrance, the nearest lock one can stand before gets its
+A lock may go where a gate, or all gates of a hall or to the next storey together, cut something off. The keys are laid by playing: from the entrance, the nearest lock one can stand before gets its
 key into a room one has already reached, preferably new and out of the way. Then it opens, and the next follows. So every order of play works and nobody gets stuck.
+Foes stand where one must pass, more of them the farther in; every third room is calm, and the one before the goal is empty of them.
 
 Walls are outlines drawn along the rim of the floor, mitred at corners: plinth and vault for the crypt, a barrel for the sewer, plates and light strips for the station; the mine bends
 its outline with noise. Pictures are painted once per call from code. Furniture comes from lists for each role; nothing solid may cut a room's floor in two or stand before a gate.
