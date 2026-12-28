@@ -35,11 +35,11 @@ import { core, part, wanted } from './parts.mjs'
 
 const GAME = { type: 'string', pos: 0, required: true, about: 'game name, a folder in games/' }, LIVE = { type: 'string', pos: 0, about: 'running game; may be left out when only one runs' }
 const DRAW = { type: 'boolean', about: 'no: draw nothing, for a machine without a graphics chip; default yes' }
-const WEB = { type: 'boolean', about: 'use the browser build in headless Chromium instead of the native one' }
+const WEB = { type: 'boolean', about: 'the browser build in headless Chromium instead of the native one' }
 const SIZE = { type: 'string', about: 'WIDTHxHEIGHT, such as 1280x720' }
-const ENV = { type: 'object', about: 'settings the game reads with app.env; in a browser they stand in the page\'s address. To be at a late moment at once give the game one of its own, app.env("START") in the first tick, then --env START=boss' }
+const ENV = { type: 'object', about: 'settings the game reads with app.env (in a browser: the page\'s address). For a late moment give it one of its own, app.env("START") in the first tick, then --env START=boss' }
 const PLAY = { type: 'string', about: `input to play first. ${HELP}` }
-const SCRIPT = { type: 'string', about: 'file with input to play first, as text or as "frame kind code x y" lines' }
+const SCRIPT = { type: 'string', about: 'file with input to play first: text or "frame kind code x y" lines' }
 const OUT = { type: 'string', about: 'PNG file under build/ to write' }
 
 let shots = 0
@@ -75,12 +75,59 @@ const drawn = i => i?.events.some(e => e.kind === EV.text) ? 'all' : 'settle'
 /// A round that ended while a tool played: the kit begins the next at once, without its closing screen. Whoever pressed a button there hears why nothing came of it.
 export function unmet(g, events, over, controls = {}) {
   const free = k => !Object.values(controls).includes(k), late = events.find(e => e.t >= over.t && (e.kind === EV.press || e.kind === EV.touch || e.kind === EV.down && [40, 41].includes(e.code) && free(e.code))), clicks = events.some(e => e.t < over.t && e.kind === EV.press)
-  const why = `the round ended by frame ${over.t} ("${over.text}"), and for tools the next begins at once, without the closing screen`, way = `As a player has it, from the title on: bones screenshot ${g} --menus --play "press Enter, …"`
+  const why = `the round ended by frame ${over.t} ("${over.text}"), and for tools the next begins at once, without the closing screen (that screen alone: bones screenshot ${g} --until over)`, way = `As a player has it, from the title on: bones screenshot ${g} --menus --play "press Enter, …"`
   return late && !clicks ? `${why}: the ${late.kind === EV.down ? keyName(late.code) : 'click'} of frame ${late.t} met no button. ${way}` : { note: `${why}. ${way}` }
+}
+/// The round that ended last, as the kit notes it for tools: "2: Lost in the dark, 0 stars".
+const roundOf = s => { const m = /^(\d+): (.*), (\d+ stars|won|lost)$/.exec(s?.notes?.['last round'] ?? ''); return m && { n: +m[1], won: m[3] === 'won' || parseInt(m[3]) > 0, text: `${m[2]}, ${m[3]}` } }
+const UNTIL = 'lost, won or over (a round ends so) · "lives < 3" · "score changes" (a value or note that the game tells: bones state) · "goal door" (it is done) · "time >= 90" (seconds)'
+/// `--until`: the moment a picture waits for, as a test of the state after a step against the one before it.
+export function moment(text) {
+  const t = String(text).trim(), w = t.toLowerCase(), bare = x => x.trim().replace(/^(["'`])(.*)\1$/, '$2'), show = v => typeof v === 'number' ? n(v) : `"${v}"`, same = (a, b) => a.toLowerCase() === b.toLowerCase()
+  const read = (s, k) => { if (same(k, 'time')) return (s.tick ?? 0) / 60; for (const part of [s.values, s.notes]) for (const [name, v] of Object.entries(part ?? {})) if (same(name, k)) return v }
+  if (['lost', 'won', 'over'].includes(w)) return { round: true, says: w === 'over' ? 'a round ends' : `a round is ${w}`, met: (s, was) => { const r = roundOf(s); return r && r.n !== roundOf(was)?.n && (w === 'over' || r.won === (w === 'won')) ? `the round ended: "${r.text}"` : null } }
+  let m = /^goal\s+(.+)$/i.exec(t); if (m) { const k = bare(m[1]), of = s => Object.entries(s.goals ?? {}).find(([name]) => same(name, k)); return { name: k, goal: true, known: s => !!of(s), says: `goal "${k}" is done`, met: s => of(s)?.[1] ? `goal "${of(s)[0]}" is done` : null } }
+  m = /^(.+?)\s+changes$/i.exec(t); if (m) { const k = bare(m[1]); return { name: k, known: s => read(s, k) !== undefined, says: `${k} changes`, met: (s, was) => { const a = read(was, k), b = read(s, k); return a !== undefined && b !== undefined && a !== b ? `${k} went from ${show(a)} to ${show(b)}` : null } } }
+  m = /^(.+?)\s*(<=|>=|!=|==|=|<|>)\s*(.+)$/.exec(t)
+  if (m) {
+    const k = bare(m[1]), op = m[2] === '==' ? '=' : m[2], v = bare(m[3]), x = Number(v), num = v !== '' && Number.isFinite(x); if (/[<>]/.test(op) && !num) throw new Refusal(`"${v}" in "${t}" is not a number`, `write: ${UNTIL}`)
+    const test = b => typeof b === 'number' ? num && { '<': b < x, '<=': b <= x, '>': b > x, '>=': b >= x, '=': Math.abs(b - x) < 1e-6, '!=': Math.abs(b - x) >= 1e-6 }[op] : /^!?=$/.test(op) && same(String(b), v) === (op === '=')
+    return { name: k, known: s => read(s, k) !== undefined, says: `${k} ${op} ${v}`, met: s => { const b = read(s, k); return b !== undefined && b !== null && test(b) ? `${k} is ${show(b)}` : null } }
+  }
+  throw new Refusal(`"${text}" is not a moment to wait for`, `write: ${UNTIL}`)
+}
+/// Game time that `--until` plays when no frame is given, and how often it looks: a value that flickers for a tick is still seen.
+const LONG = 36000, EVERY = 2
+/// Plays without drawing until the moment comes: { frame, hit, round }. The input first, where there is any, then no key at all.
+async function awaited(ctx, g, a) {
+  if (!hasAgent(g)) throw new Refusal(`${g} has no link, so nothing in it can be waited for`, `film a time: bones screenshot ${g} --frame 600; or add engine/agent to it: docs/AGENTS_GUIDE.md`)
+  const w = moment(a.until), t = await target(ctx, g, a.web), env = settings(g, a.env), i = await prepare(ctx, g, a, { ...t, env }), events = i?.events ?? [], most = Math.round(a.frame !== undefined ? range(a.frame, 1, 108000, 'frame') : Math.max(LONG, (i?.frames ?? 0) + LONG / 2)), rounds = []
+  return session(ctx, g, { ...t, size: sized(a.size), env }, async l => {
+    const names = s => Object.keys(w.goal ? s.goals ?? {} : { ...s.values, ...s.notes }), kind = w.goal ? 'goal' : 'value or note'
+    let was = await l.play(events, EVERY, { draw: 'none' })
+    // A slip in a name is told at once, not after ten minutes of play. A name that is far from all others may come later, as a note does.
+    if (w.name && !w.known(was)) { const near = nearest(w.name, names(was)); if (near.length) throw new Refusal(`${g} tells no ${kind} "${w.name}"; near it: ${near.join(', ')}`, `write: bones screenshot ${g} --until "${a.until.replace(w.name, near[0])}"`) }
+    for (let at = EVERY; at < most;) {
+      const to = Math.min(most, at + EVERY), s = await l.play(events, to, { from: at, draw: drawn(i) === 'all' && at < (i?.frames ?? 0) ? 'all' : 'none' }); at = to
+      const r = roundOf(s); if (r && r.n !== roundOf(was)?.n) rounds.push(`"${r.text}" at ${(at / 60).toFixed(1)} s`)
+      const hit = w.met(s, was); if (hit) return { frame: at, hit, round: w.round }
+      was = s
+    }
+    const s = { markers: {}, cues: {}, values: {}, notes: {}, goals: {}, ...was, ...(await l.ask('state')) }, told = describe(s).split('\n').filter(x => /^(values|notes|goals): /.test(x))
+    throw new Refusal(`${w.says}: that did not happen in ${Math.round(most / 60)} s of play ${i ? 'after this input' : 'without any input'}`, [
+      w.name && !w.known(s) ? `${g} tells no ${kind} "${w.name}"${names(s).length ? `, only: ${names(s).join(', ')}` : ''}. ${w.goal ? 'A goal' : 'A value'} of your own, every tick: ${w.goal ? `agent.goal("${w.name}", DONE)` : `agent.probe("${w.name}", NUMBER)`}` : null,
+      rounds.length ? `rounds that ended: ${rounds.slice(0, 4).join('; ')}${rounds.length > 4 ? ` and ${rounds.length - 4} more` : ''}` : w.round ? `no round ended. A game on engine/kit ends one with k.ended or k.over; another game tells a value to wait for: --until "lives < 1"` : null,
+      told.length ? `at the end: ${told.join('; ')}` : null,
+      `lead it there: --play "hold W 3s" is played first, then no key; more time: --frame ${Math.min(108000, most * 3)}`
+    ].filter(Boolean).join('\n'))
+  })
 }
 /// Pictures at the given frames; works for every game. Returns { files, notes, state }.
 async function film(ctx, g, a, frames) {
   const t = await target(ctx, g, a.web), size = sized(a.size), env = settings(g, a.env), files = frames.map(() => shotFile(ctx, g)), end = Math.max(...frames)
+  // As a player has it: the title first. Without a window the kit would begin in the round, as it does for tools; and the closing screen of a
+  // round that `until` found is filmed from the round on, tick for tick as the tool played it.
+  if (a.menus && env.KIT_MENU === undefined) env.KIT_MENU = a.closing ? 'play' : 'title'
   const i = await prepare(ctx, g, a, { ...t, env })
   if (hasAgent(g) && !a.menus) return session(ctx, g, { ...t, size, env, shaders: true }, async (l, r) => {
     let at = 0, state, over
@@ -184,13 +231,16 @@ export const OPS = {
   build: { about: 'Builds a game natively or, with web, for the browser, into this session\'s folder. To publish it: guide browser.', args: { game: GAME, web: WEB }, run: async (ctx, a) => { const p = await blood.build(ctx, a.game, a.web); return { text: `built ${rel(p)}${a.web ? `/ (index.html, host.js, game.wasm; serve the folder over http)\nplayers have WebGPU; a plainly started headless browser has not, and draws a smaller, plainer picture on the processor: no reason to change the game. What players see: bones screenshot ${a.game} --web, or launch() of tools/browser.mjs in a script of yours` : ''}` } } },
   screenshot: {
     about: 'Builds a game, optionally plays input, and returns a picture. Reports refused shaders (also those that only a browser refuses) at their line, GPU errors, what the engine could not take of scenes, recipes and names, and black or flat pictures. Always starts fresh; to film the running game use look. `shot NAME` among the steps is a picture of that moment; what the game logged (`app.log`) ends the answer.',
-    args: { game: GAME, frame: { type: 'number', about: 'frame to film, 60 per second; default 60, or just after the input' }, play: PLAY, script: SCRIPT, size: SIZE, web: WEB, env: ENV, camera: { type: 'string', about: 'free camera "eyeX,eyeY,eyeZ,targetX,targetY,targetZ"' }, menus: { type: 'boolean', about: 'as a player has it, from the title (press Enter) to the closing screen and its buttons; without it a tool starts in the round, and the next one follows at once' }, out: OUT },
+    args: { game: GAME, frame: { type: 'number', about: 'frame to film, 60 per second; default 60, or just after the input' }, play: PLAY, script: SCRIPT, size: SIZE, web: WEB, env: ENV, camera: { type: 'string', about: 'free camera "eyeX,eyeY,eyeZ,targetX,targetY,targetZ"' }, menus: { type: 'boolean', about: 'as a player has it, from the title (press Enter) to the closing screen and its buttons; a tool starts in the round, and the next follows at once' }, until: { type: 'string', about: 'film the moment this happens: lost, won, over (a round ends) · "lives < 3" · "score changes" · "goal door" · "time >= 90". Input first, then no key' }, out: OUT },
     run: async (ctx, a) => {
-      game(a.game); if (a.out) output(a.out, '.png'); const i = input(a), f = Math.round(range(a.frame ?? (i ? i.frames + 6 : 60), 1, 108000, 'frame'))
+      game(a.game); if (a.out) output(a.out, '.png'); if (a.until !== undefined && a.menus) throw new Refusal('until and menus cannot be combined', 'until plays as a tool does, from the first tick of the round, and films the closing screen by itself: --until lost, --until won')
+      // A round that ended: the closing screen, as a player has it, has come in half a second later. Any other moment is filmed in the tick in which it was seen.
+      const met = a.until !== undefined ? await awaited(ctx, a.game, a) : null; if (met?.round) a = { ...a, menus: true, closing: true }
+      const i = input(a), f = met ? met.frame + (met.round ? 36 : 0) : Math.round(range(a.frame ?? (i ? i.frames + 6 : 60), 1, 108000, 'frame'))
       // `shot NAME` among the steps is a picture of that moment; one at the very end is the picture that is taken anyway.
       const marks = (i?.shots ?? []).filter(s => s.t < f), last = marks.at(-1)?.t >= (i?.frames ?? 0) - 1 ? marks.pop() : null, r = await film(ctx, a.game, a, [...marks.map(s => Math.max(1, s.t)), f]); let file = r.files.at(-1)
       if (a.out) { const o = output(a.out, '.png'); writeFileSync(o, readFileSync(file)); file = o } const all = [...r.files.slice(0, -1), file], v = verdict(all, r.notes)
-      return { ok: v.ok, text: `${marks.map((s, k) => `${rel(all[k])}: shot ${s.name}, frame ${Math.max(1, s.t)}\n`).join('')}${rel(file)}: ${a.game} at frame ${f}${last ? `, shot ${last.name}` : ''}${a.web ? ', web' : ''}${r.state ? '\n' + describe(r.state) : ''}${r.said ?? ''}${v.text}`, images: all }
+      return { ok: v.ok, text: `${marks.map((s, k) => `${rel(all[k])}: shot ${s.name}, frame ${Math.max(1, s.t)}\n`).join('')}${rel(file)}: ${a.game} at frame ${f}${met ? ` (${(f / 60).toFixed(1)} s), ${met.hit}${met.round ? '; this is its closing screen, as a player has it' : ''}` : ''}${last ? `, shot ${last.name}` : ''}${a.web ? ', web' : ''}${r.state ? '\n' + describe(r.state) : ''}${r.said ?? ''}${v.text}`, images: all, state: r.state }
     }
   },
   sheet: {
@@ -285,6 +335,9 @@ export const OPS = {
       const at = p?.frames > 40 ? p.frames - 20 : p?.frames
       let s; try { s = await OPS.screenshot.run(ctx, { game: a.game, web: a.web, ...(at ? { script: p.replay, frame: at } : {}) }) } catch (e) { return stop('picture', e) }
       if (s.ok) lines.push(`picture: ${head(s.text)}${at ? ', a moment before the end of the best run' : ''}`); else { wrong.push('picture'); lines.push(...s.text.split('\n').map((l, i) => i ? l : `picture: ${l}`)) }
+      // The best run shows winning only; and a finished game is for a person.
+      if (!wrong.length) { const st = s.state, value = Object.keys(st?.values ?? {}).find(k => !/ distance$|^autopilot$/.test(k)), ends = st?.notes?.['last round'] || st?.commands?.['menu over'], more = [ends && 'won', ends && value && `"${value} changes"`, '"NAME < 3"', '"goal NAME"', !ends && value && '"time >= 30"'].filter(Boolean).join(', ')
+        lines.push(`a moment that this run does not pass: bones screenshot ${a.game} --until ${ends ? 'lost' : value ? `"${value} changes"` : '"time >= 30"'} (or ${more}; --play "hold W 2s" leads there first)`, `to play it yourself: tools/bones run ${a.game} --window; in a browser: tools/build-web.sh ${a.game}, then python3 -m http.server -d build/web/${a.game} 8000 and open http://localhost:8000`) }
       return { ok: !wrong.length, text: [wrong.length ? `FAIL ${a.game}: ${wrong.join(', ')}` : `PASS ${a.game}: check, tests, ${p ? 'playtest, ' : ''}picture`, ...lines].join('\n'), images: [...s.images.slice(-1), ...(p?.images ?? [])].slice(0, 6) }
     }
   },

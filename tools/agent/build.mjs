@@ -5,6 +5,7 @@ import { join, dirname, basename } from 'node:path'
 import { ROOT, Refusal, exec, lock, game, games, rel, sleep } from './core.mjs'
 import { sources } from '../wasm/held.mjs'
 import { signature } from './docs.mjs'
+import { near } from './api.mjs'
 import { tuneScene, tuneStarter } from './gameplay.mjs'
 import { writeEmpty } from './empty.mjs'
 import { habit, like } from './habits.mjs'
@@ -29,7 +30,11 @@ export function shorten(d) {
   const called = src && [...src.matchAll(/([A-Za-z_][\w.]*)\s*\(/g)].map(x => x[1]).find(n => signature(hint || n)), sig = signature(hint || called || '')
   const more = d.split('\n').slice(1).filter(l => /^ at .*: `/.test(l)).map(l => l.trim().replace(/ \(expr \d+\)/, ''))
   const own = like(habit(code, why, d, src, file, +line))
-  return [`${file}:${line}:${col} ${code}: ${why.replace(/ \(moved at expr \d+\)/, '')}`, src && `    ${src}`, ...more.map(l => '    ' + l), own ?? (/did you mean|—|, so |: match/.test(why) || !FIX[code] ? null : `    fix: ${FIX[code]}`), !own && sig && `    takes: ${sig}`].filter(Boolean).join('\n')
+  // A name that is not there, in the compiler's four ways of saying so: the nearest that are, of the type where it names one. The signature of
+  // another type's call of that name would only mislead.
+  const lost = /^no trait impl providing `(\w+)` for `([^`]+)`/.exec(why) ?? /^no method `\.(\w+)` on `([^`]+)`/.exec(why) ?? /^no `(\w+)` field on ([\w.]+)/.exec(why) ?? (code === 'dot_call' ? /^(\w+)$/.exec(why) : null)
+  const names = lost && !own ? near(lost[1], lost[2]) : null, nearby = (names ?? []).map((n, i) => `    ${i ? '        ' : 'near it:'} ${n}`), api = lost && names && !names.length && lost[2] ? `    what it has: bones api ${lost[2].replace(/[<\[ ].*$/, '')}` : null
+  return [`${file}:${line}:${col} ${code}: ${why.replace(/ \(moved at expr \d+\)/, '').replace(/^(\w+)$/, lost && !lost[2] ? 'nothing here has a `$1`' : '$1')}`, src && `    ${src}`, ...more.map(l => '    ' + l), ...nearby, api, own ?? (/did you mean|—|, so |: match/.test(why) || !FIX[code] ? null : `    fix: ${FIX[code]}`), !own && (!lost || !lost[2] && !nearby.length) && sig && `    takes: ${sig}`].filter(Boolean).join('\n')
 }
 /// Pulls the compiler's refusals out of its plain output.
 /// The libraries that Git does not hold, where a native build looks for them: those that are not there.

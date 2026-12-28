@@ -23,7 +23,7 @@ const about = (name, o) => o.begin ? `${o.about}\n${o.begin()}` : o.about
 const tools = Object.entries(OPS).map(([name, o]) => ({ name, description: about(name, o), inputSchema: schema(name, o.args), annotations: { readOnlyHint: READ_ONLY.has(name), openWorldHint: !LOCAL.has(name) } }))
 // `bones mcp --few`: the tools that every game needs, and one for all the others, written as on the command line. A sixth of the letters in a session that never makes a model.
 // Every name is still answered when it is called.
-const FEW = ['guide', 'api', 'new', 'check', 'test', 'screenshot', 'review', 'playtest', 'run', 'play', 'look', 'state', 'log', 'stop']
+const FEW = ['guide', 'api', 'new', 'go', 'check', 'test', 'screenshot', 'review', 'playtest', 'run', 'play', 'look', 'state', 'log', 'stop']
 const REST = { name: 'bones', description: `Every other command of the engine, written as on its command line: "model look build/chair.txt", "assets search garden chair", "sound render \\"heavy wooden door slams\\" --save build/door.wav". Commands: ${Object.keys(OPS).filter(n => !FEW.includes(n)).join(', ')}. "help" lists them with a line each, "help model" explains one with its options, "model guide" is the page to read before a first recipe.`, inputSchema: { type: 'object', properties: { command: { type: 'string', description: 'the command and its words, without "bones" in front; words with spaces in quotes' } }, required: ['command'], additionalProperties: false }, annotations: { readOnlyHint: false, openWorldHint: true } }
 const few = [...tools.filter(t => FEW.includes(t.name)), REST]
 /// The words of a command line: quotes keep words together, a backslash keeps the next sign.

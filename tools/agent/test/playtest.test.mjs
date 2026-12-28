@@ -143,10 +143,21 @@ test('go is check, tests, playtest and one picture in one short answer', async (
   const { OPS } = await import('../ops.mjs'), r = await OPS.go.run(ctx, { game: 'agent_demo' }), lines = r.text.split('\n')
   assert.match(lines[0], /^(PASS agent_demo: check, tests, playtest, picture|FAIL agent_demo: playtest)$/); assert.match(lines[1], /^check: agent_demo type checks/); assert.match(lines[2], /^tests: (\d+ tests pass|none yet)/)
   assert.ok(lines.some(l => /^playtest: /.test(l)), r.text); assert.ok(lines.some(l => /^picture: \S+\.png: agent_demo at frame \d+, a moment before the end of the best run$/.test(l)), r.text); assert.ok(r.images.length >= 1)
-  // All well, it is short: one line a step, and the last lines that the game logged.
-  if (r.ok) assert.ok(lines.length <= 14, r.text)
+  // All well, it is short: one line a step, the last lines that the game logged, a moment that the best run does not pass, and how a person plays it.
+  if (r.ok) { assert.ok(lines.length <= 16, r.text); assert.ok(lines.some(l => /^a moment that this run does not pass: bones screenshot agent_demo --until "gate changes" \(or "NAME < 3", "goal NAME", "time >= 30"; --play "hold W 2s" leads there first\)$/.test(l)), r.text); assert.ok(lines.some(l => /^to play it yourself: tools\/bones run agent_demo --window; in a browser: tools\/build-web\.sh agent_demo, then python3 -m http\.server -d build\/web\/agent_demo 8000 and open http:\/\/localhost:8000$/.test(l)), r.text) }
   // A game that is not there is refused as everywhere.
   await assert.rejects(() => OPS.go.run(ctx, { game: 'agent_demi' }), e => e.refusal && /agent_demo/.test(e.message))
+})
+test('a picture waits for a moment that no time names, and says what was the case when it does not come', async () => {
+  const { OPS } = await import('../ops.mjs'), shot = a => OPS.screenshot.run(ctx, { game: 'agent_demo', ...a }), no = (a, want) => assert.rejects(() => shot(a), e => e.refusal && want.test(e.message), JSON.stringify(a))
+  // A time, and a value that input changes: filmed in the tick in which it was seen, with the state of that tick.
+  const r = await shot({ until: 'time >= 2' }); assert.ok(r.ok, r.text); assert.match(r.text, /^\S+\.png: agent_demo at frame 120 \(2\.0 s\), time is 2\ntick 120 /)
+  const v = await shot({ until: 'speed > 1', play: 'hold W 2s' }); assert.match(v.text, /^\S+\.png: agent_demo at frame (\d+) \(\d\.\d s\), speed is [\d.]+\ntick \1 /); assert.ok(+/frame (\d+)/.exec(v.text)[1] < 120, v.text)
+  // A slip in a name is told at once; what never comes, with what was the case; a game without rounds, with what to wait for.
+  await no({ until: 'goal levr' }, /^agent_demo tells no goal "levr"; near it: lever\nDo: write: bones screenshot agent_demo --until "goal lever"$/)
+  await no({ until: 'goal lever', frame: 600 }, /^goal "lever" is done: that did not happen in 10 s of play without any input\nDo: at the end: values: gate 0.*; goals: lever open, finish open\nlead it there: --play "hold W 3s" is played first, then no key; more time: --frame 1800$/)
+  await no({ until: 'lost', frame: 300 }, /^a round is lost: that did not happen in 5 s of play without any input\nDo: no round ended\. A game on engine\/kit ends one with k\.ended or k\.over; another game tells a value to wait for/)
+  await no({ until: 'lost', menus: true }, /until and menus cannot be combined/); await no({ until: 'soon' }, /"soon" is not a moment to wait for\nDo: write: lost, won or over/)
 })
 test('a jump for a thing of the scene names it, its line and the one line to write', t => {
   const root = mkdtempSync(join(tmpdir(), 'bones-between-')); t.after(() => rmSync(root, { recursive: true, force: true })); mkdirSync(join(root, 'games/yard/assets'), { recursive: true })

@@ -436,26 +436,50 @@ function distance(a, b) {
   }
   return row[b.length]
 }
+/// Two names that say the same in other words, as a distance: a shared word in another form (`translate`, `from_translation`; `len`,
+/// `length`) is nearer than a slip of two letters, words that `--find` holds for alike (`remove`, `delete`) a little further. 9: no kin.
+function kin(a, b) {
+  const A = a.split('_').filter(w => w.length > 2), B = b.split('_').filter(w => w.length > 2), extra = (A.length + B.length - 2) * 0.25; let best = 9
+  for (const x of A) for (const y of B) {
+    let c = 0; while (c < x.length && x[c] === y[c]) c++
+    const short = Math.min(x.length, y.length), long = Math.max(x.length, y.length)
+    // The whole of a short word begins the long one, and is half of it or more: `len` and `length`, `dist` and `distance`. Nearer than a slip.
+    if (c === short && short * 2 >= long) best = Math.min(best, 1 + extra + (1 - c / long) * 0.5)
+    else if (c >= Math.max(4, Math.ceil(short * 0.7))) best = Math.min(best, 1.25 + extra + (1 - c / long) * 0.5)
+    else if (ALIKE.get(stem(x))?.has(stem(y))) best = Math.min(best, 2 + extra)
+  }
+  return best
+}
 /// Prefer a correction on the same type, then the same package. If the
 /// package or type itself is misspelled the rest of the name still counts.
-function likely(name) {
+function ranked(name, libs = false) {
   const parts = clean(name).toLowerCase().split('.'), n = parts.pop().slice(0, 128), owner = parts.at(-1)
   const pkg = parts.length > 1 ? parts[0] : undefined
-  const ranked = []
+  // One other letter in a word of four is another word (`dist`, `list`), so it counts for two.
+  const out = [], far = t => { const d = distance(t, n); return d && Math.min(t.length, n.length) < 5 ? d + 1 : d }, slip = (t, d) => d <= Math.max(1, Math.floor(Math.max(t.length, n.length) / 3))
   for (const p of Object.values(all().by)) {
-    if (p.lib && p.name !== (pkg ?? owner)) continue
-    if (!owner) ranked.push([{ use: Infinity }, distance(p.name, n), p.name])
+    if (p.lib && p.name !== (pkg ?? owner) && !libs) continue
+    if (!owner) out.push([{ use: Infinity }, distance(p.name, n), p.name, false])
     for (const x of p.items) {
       const t = last(x.name).toLowerCase()
       if (owner === t && (!pkg || pkg === x.pkg)) {
-        for (const f of x.fields) if (f.pub && f.name) ranked.push([x, distance(f.name.toLowerCase(), n), qualified(x) + '.' + field(f)])
+        for (const f of x.fields) if (f.pub && f.name) { const d = Math.min(far(f.name.toLowerCase()), kin(n, f.name.toLowerCase())); out.push([x, d, qualified(x) + '.' + field(f), kin(n, f.name.toLowerCase()) < 9 || slip(f.name, d)]) }
       }
       const where = !owner || ownerOf(x).toLowerCase() === owner || !pkg && p.name === owner ? 0 : 3
-      const d = t.length > 2 && n.startsWith(t) ? Math.min(2, n.length - t.length) : distance(t, n)
-      ranked.push([x, d + where + (pkg && x.pkg !== pkg ? 4 : 0)])
+      const k = kin(n, t), d = Math.min(t.length > 2 && n.startsWith(t) ? Math.min(2, n.length - t.length) : far(t), k)
+      out.push([x, d + where + (pkg && x.pkg !== pkg ? 4 : 0), undefined, !where && (k < 9 || slip(t, d))])
     }
   }
-  return ranked.sort((a, b) => a[1] - b[1] || b[0].use - a[0].use).slice(0, 3).map(([x, , label]) => label ?? told(x))
+  return out.sort((a, b) => a[1] - b[1] || (b[0].use ?? 0) - (a[0].use ?? 0))
+}
+const likely = name => ranked(name).slice(0, 3).map(([x, , label]) => label ?? told(x))
+/// For `check`: what is nearest to a name that is not there, at most two, and nothing that is far: a slip of the finger or another form of
+/// the word. `owner` is the type the compiler names; null when that is a type of the game's own or of the standard library.
+export function near(name, owner) {
+  const o = owner?.replace(/[<\[ ].*$/, ''); if (o && (!o.includes('.') || !meant(o).some(x => x.kind !== 'fn' && x.kind !== 'const'))) return null
+  // Without a type, what most games write comes first: the kit and the vectors.
+  const home = x => ['kit', 'math'].includes(x.pkg) ? 1 : 0, l = ranked(o ? `${o}.${name}` : name, !o).filter(r => r[3] && (o || name.length > 3 && r[1] < 2))
+  return (o ? l : l.sort((a, b) => a[1] - b[1] || home(b[0]) - home(a[0]))).slice(0, 2).map(([x, , label]) => label ?? told(x))
 }
 const packs = () => Object.values(all().by).filter(p => !p.lib).sort((a, b) => b.items.reduce((s, x) => s + (x.games > 0), 0) - a.items.reduce((s, x) => s + (x.games > 0), 0))
 /// The programmatic index retains full entries by default. The CLI and MCP

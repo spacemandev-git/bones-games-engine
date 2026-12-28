@@ -43,6 +43,8 @@ test('a name is told in full, a field leads to its type, and a wrong name to the
   assert.match(api(['KitDesc.camera']), /^# kit\.KitDesc/); assert.match(api(['g.k.ui.title_screen']), /^# ui\.Ui\.title_screen/); assert.match(api(['ui.Theme']), /ui\.ButtonLook: Flat \| Gradient/); assert.match(api(['begin']), /is the name of \d+ things/); assert.match(api(['math.Vec3']), /a library of Blood/)
   for (const [bad, good] of [['Ui.title_scren', /ui\.Ui\.title_screen\(/], ['phys.World.raycast', /phys\.World\.ray\(/], ['kit.KitDescr', /kit\.KitDesc /], ['std.Vec', /blood guide std/], ['zzzzqqqq', /--find/]]) assert.throws(() => api([bad]), e => e.refusal && good.test(e.message), bad)
   assert.match(api(['kit.KitDesc', 'kit.nothing_like']), /there is no public name "kit\.nothing_like"/)
+  // The same word in another form is nearer than a slip of the finger: there is no `translate`, there is `from_translation`.
+  for (const [bad, good] of [['math.Mat4.translate', /these, or: .*\n {2}math\.Mat4\.from_translation\(/], ['math.Mat4.translation', /these, or: .*\n {2}math\.Mat4\.from_translation\(/], ['math.Mat4.rotate_y', /math\.Mat4\.from_rotation_y\(/], ['math.Vec3.len', /math\.Vec3\.length\(/]]) assert.throws(() => api([bad]), e => e.refusal && good.test(e.message), bad)
 })
 
 test('plain words find the name', () => {

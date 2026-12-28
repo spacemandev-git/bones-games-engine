@@ -51,7 +51,7 @@ test('the list names every command and argument, and says a shared text once', a
 })
 test('the short list has what every game needs, and one tool for every other command', async () => {
   const f = new Client('--few'); await f.init(); const { tools } = (await f.ask('tools/list')).result, size = JSON.stringify(tools).length
-  assert.ok(size < 16000, `the short list has ${size} letters`); for (const n of ['guide', 'api', 'new', 'check', 'test', 'screenshot', 'playtest', 'run', 'play', 'stop', 'bones']) assert.ok(tools.some(t => t.name === n), n)
+  assert.ok(size < 17000, `the short list has ${size} letters`); for (const n of ['guide', 'api', 'new', 'go', 'check', 'test', 'screenshot', 'playtest', 'run', 'play', 'stop', 'bones']) assert.ok(tools.some(t => t.name === n), n)
   for (const n of Object.keys(OPS)) assert.ok(tools.some(t => t.name === n) || tools.find(t => t.name === 'bones').description.includes(n), n)
   // The line is read as the command line reads it: quotes, guides, help, and a refusal that carries the line to write.
   assert.match((await f.tool('bones', { command: 'list' })).text, /^games\n/); assert.match((await f.tool('bones', { command: 'help model' })).text, /^bones model DO/)
