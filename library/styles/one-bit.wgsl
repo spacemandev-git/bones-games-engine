@@ -17,6 +17,8 @@ fn look_screen_bit() -> f32 { return look_bayer(bones_pixel / max(round(LOOK_CEL
 fn look_sky(c: vec3f, d: vec3f) -> vec3f { let blue = saturate((c.b - c.r) / max(max(c.r, max(c.g, c.b)), 1e-4)); let day = ink_day(); var l = mix(0.22 + 0.34 * (1.0 - smoothstep(0.0, 0.5, d.y)), 1.0, 1.0 - smoothstep(0.25, 0.42, blue)); l = mix(smoothstep(0.10, 0.5, ink_grey(c)), l, smoothstep(0.3, 0.6, day)); return vec3f(l, look_bayer(vec2f(0)) * 0.0 + look_screen_bit(), 0.0); }
 fn look_water(q: InkWater) -> vec3f { let w = look_mark_wave(q); return vec3f(0.12 + 0.75 * smoothstep(0.56, 0.72, w) * (0.4 + 0.6 * q.shadow) + step(0.12, q.foam), look_screen_bit(), 0.5); }
 fn look_other(c: vec3f) -> vec3f { return vec3f(ink_srgb(vec3f(ink_grey(c))).r, 0.5, 0.0); }
+// White fire with a rim of dots, black smoke; the page draws a line round both.
+fn look_effect(q: InkEffect) -> vec4f { let c = ink_effect(q); return vec4f(saturate(ink_srgb(vec3f(ink_grey(c.rgb))).r * 2.2 - 0.6), look_screen_bit(), 0.0, c.a); }
 fn look_air(c: vec3f, w: vec3f, haze: vec4f) -> vec3f { return vec3f(mix(c.r, 0.62, 0.7 * smoothstep(60.0, 500.0, distance(w, bones.eye.xyz)) * step(0.02, ink_day())), c.gb); }
 //@page
 fn look_page(q: Page) -> vec3f {
@@ -25,6 +27,7 @@ fn look_page(q: Page) -> vec3f {
   // A small head (from 1.15: hair 1.2, skin 1.3, lips 1.5, an eye 2) has no lines inside, they would take the room of the face; dark hair has none at all, for a line in the dark is light.
   let cr = page_c(r); let cd = page_c(d); let around = vec4f(cr.b, cd.b, page_c(uv - vec2f(e.x, 0)).b, page_c(uv - vec2f(0, e.y)).b); let face = c.b > 1.15 && ((c.b < 1.25 && c.r < 0.42) || all(around > vec4f(1.15)));
   if (lined && far < LOOK_REACH && !face) { let n = page_normal(uv); let fold = max(1.0 - dot(n, page_normal(r)), 1.0 - dot(n, page_normal(d))); if ((LOOK_LINE > 0.0 && bend > 0.04) || (LOOK_INNER > 0.0 && far < 14.0 && ((fold > 0.35 && c.b < 0.8) || max(abs(c.b - cr.b), abs(c.b - cd.b)) > select(0.06, 0.03, c.b >= 0.8)))) { on = c.r < 0.42; } }
+  let fx = page_effect(uv); let fr = page_effect(r); let fd = page_effect(d); if (max(abs(fx - fr), abs(fx - fd)) > 0.5) { on = select(select(cd.r, cr.r, abs(fx - fr) > 0.5), c.r, fx > 0.5) < 0.42; }
   if (c.b > 1.15) { // An eye that a big pixel touches anywhere fills it, and so does a mouth that has a third of it. Dots keep away from both, and a brow, one pixel of hair in the skin, would grow together with the eye.
     var eye = 0; var mouth = 0; for (var i = 0; i < 9; i++) { let t = page_c(uv + vec2f(f32(i % 3) - 1.0, f32(i / 3) - 1.0) * e * 0.334).b; eye += i32(t > 1.8); mouth += i32(t > 1.4 && t <= 1.8); }
     if (eye > 1 || mouth > 2) { on = false; } else if (face && (any(max(around, vec4f(page_c(uv + e).b, page_c(uv - e).b, page_c(uv + vec2f(e.x, -e.y)).b, page_c(uv + vec2f(-e.x, e.y)).b)) > vec4f(1.4)) || (c.b < 1.25 && min(around.y, around.w) > 1.25))) { on = true; } }

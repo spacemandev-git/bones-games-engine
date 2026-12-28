@@ -148,6 +148,9 @@ pub struct Vfx {
     veils: u32 = 0
     /// See `look_back`.
     ago: f32 = 0.0
+    /// When the sprites were last gathered, or -1; and whether they must be anew. See `stands`.
+    pulse: f64 = -1.0
+    begun: bool = false
     changed: bool = true
     ring: u32 = 0
     level: [u32; 5] = [0, 0, 0, 0, 0]
@@ -300,6 +303,7 @@ fn groups_of(b: Buffers, l: Layouts, noise: rhi.Texture, puffs: [rhi.Texture; 2]
 fn Vfx.fit(mut v: Vfx) needs { rhi.Host } {
     let need = std.num.min(std.num.max(v.blocks.top * BLOCK, v.sort_blocks() * 256), v.particles)
     if need <= v.b.held { return }
+    v.begun = true
     let (old, all) = (v.b, v.g)
     while v.b.held < need { v.b.held *= 2 }
     v.b.held = std.num.min(v.b.held, v.particles)
@@ -405,7 +409,7 @@ fn Late.new(scene: rhi.Layout, own: rhi.Layout, side: str) -> Late needs { rhi.H
     }
 }
 fn late_pipe(scene: rhi.Layout, own: rhi.Layout, s: rhi.Shader, topology: rhi.Topology, depth_cmp: rhi.Cmp, cull: rhi.Cull) -> rhi.Pipeline needs { rhi.Host } {
-    rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [scene, own], topology, cull, depth_format: gfx.DEPTH, depth_write: false, depth_cmp, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend: .Premul }] })
+    rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, layouts: [scene, own], topology, cull, depth_format: gfx.DEPTH, depth_write: false, depth_cmp, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend: .Marks }] })
 }
 fn draw_group(l: rhi.Layout, look: [rhi.Bind], a: rhi.Buffer, b: rhi.Buffer, c: rhi.Buffer) -> rhi.Group needs { rhi.Host } {
     let all: Vec<rhi.Bind> = [x for x in look]
@@ -460,6 +464,7 @@ pub fn Vfx.clear(mut v: Vfx) {
 /// Keeps what plays, but trusts nothing that is on the graphics card: for a state of the game that was copied and comes back
 /// after the card has gone on. Particles begin empty.
 pub fn Vfx.renew(mut v: Vfx) {
+    v.begun = true
     v.wipe = true
     v.changed = true
     v.def_sent = 0
@@ -539,6 +544,7 @@ fn scatter(m: geo.Mesh) -> Vec<f32> {
 pub fn Vfx.play(mut v: Vfx, k: Known, place: Place) -> Playing {
     // Particles live in compute shaders: without those there are none, and the game goes on.
     if k.id.to_u64() >= v.known.len() || !v.can { return Playing {} }
+    v.begun = true
     let e = v.known[k.id.to_u64()].effect.clone()
     let first = v.known[k.id.to_u64()].first
     let end: f64 = if e.looping { 1000000000.0 } else { e.duration.to_f64() }
@@ -905,6 +911,21 @@ fn Vfx.send_land(mut v: Vfx) needs { rhi.Host } {
 /// Chrome checks each such dispatch with a pass and a buffer of its own: 16 of them took longer than all the rest of a frame's commands.
 fn Vfx.sort_blocks(v: Vfx) -> u32 { (std.num.min(v.most, v.particles) + 255) / 256 }
 fn slot_of(timer: u32, k: u32) -> u32 { if timer == 0 { 0 } else { timer + k } }
+/// Under a drawn look sprites are shapes that hide each other, so they are sorted. With a `pulse` they hold still between two pictures of it, as they were gathered: `true`
+/// then. What has just begun does not wait for the next.
+fn Vfx.stands(mut v: Vfx, f: gfx.Frame) -> bool {
+    let .Some(k) = f.inked else {
+        v.pulse = -1.0
+        return false
+    }
+    v.layered = true
+    v.mixed = true
+    let age = v.time - v.pulse
+    let stay = k.pulse > 0.0 && !v.begun && v.pulse >= 0.0 && age >= 0.0 && age * k.pulse.to_f64() < 0.999
+    v.begun = false
+    if !stay { v.pulse = v.time }
+    stay
+}
 /// Simulates the pending ticks, then lights and sorts what is on screen. After `Frame.begin`, outside any pass.
 /// `draw: false` only simulates, for skipping ahead.
 pub fn Vfx.compute(mut v: Vfx, f: gfx.Frame, mut c: rhi.Cmd, draw: bool) {
@@ -931,6 +952,7 @@ pub fn Vfx.compute(mut v: Vfx, f: gfx.Frame, mut c: rhi.Cmd, draw: bool) {
     v.ticks.clear()
     let top = v.blocks.top
     if !draw { return }
+    if v.stands(f) { return }
     let slots = if top > 0 { v.veils } else { 0 }
     if top == 0 || slots == 0 && v.most == 0 { return }
     if slots > 0 { c.clear_buffer(v.b.grid) }
