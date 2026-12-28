@@ -11,7 +11,7 @@ gltf.turn(mut o.model)                            // files face +Z, everything i
 let bytes = gltf.write(o.model)?
 ```
 From the command line: `tools/bones sculpt guide`, `look`, `export`. The figure behind a line `body` comes from `cast.build` and `Cast.export`; `games/studio/sculpt.blood` shows it. A game takes the finished `.glb` and does not name this package. Designs of our own: `library/sculpts`.
-Numbers: on 12 cores of a busy machine a first look at our examples takes 6 to 8 s and at a figure in 88 parts 12 to 17 s, an export 10 to 40 s. Limits: 400 parts, 6 m in the text's own size (`scale=` for more), one square of maps; no faces of its own.
+Numbers: on 12 cores of a busy machine a first look at our examples takes 6 to 8 s and at a figure in 88 parts 12 to 17 s, an export 10 to 40 s. Limits: 400 parts, 6 m in the text's own size (`scale=` for more), one square of maps; heads are those of `character` with hair and beard of our own, and their faces do not move.
 
 Why it is made this way: [ways.md](../../notes/next/sculpt/ways.md).
 
@@ -27,6 +27,14 @@ Why it is made this way: [ways.md](../../notes/next/sculpt/ways.md).
 - Fingers bend at the joints of our skeleton. In a pose `grip hand_r 70`, `fist`, `open`, `point` or `rest`, which is what a hand does without a line; with `hold` each finger closes until it touches the thing.
 - A glove never fills the gap between two fingers: there it is pressed flat, however thick it is.
 - A suit ends at the wrist as soon as a part has a `hand` or `glove`. Cut the hands off your flesh yourself, for a vest, and none are made.
+
+## Bodies, cloth and heads
+`flesh` is a body with calves, kneecaps, shoulder blades and all, as thick as the one `character` makes for the same words; a tight suit shows it.
+- `cloth tight`, `loose` or `thick` under a part: a net a little too large is laid on the body in the stance of the text and let go. It slides, hangs on belts and boots and folds where there is too much of it. The same text falls the same way; `seed=` is another way, and left is never the mirror of right. Give what lies over it, straps and pads, a `bone=`: then it presses the cloth flat. A patch or pocket without one folds with it.
+- `stance ease`, `watch`, `stride` or `brace`: one foot carries, hips and shoulders lean against each other. The mesh itself stays at rest with its arms out, for clips. In a stance far from the one of the text the folds are those of the first.
+- What hangs more than 3 cm off the body, a skirt or a cloak, follows all that is about as near, so a skirt goes with both legs.
+- `head`, `hair` and `beard` are parts; `face` says whose. Hair is made of locks that lie over each other, not of cards. It is good from a step away; nearer its edge at the temples is dark and hard. The face has no moves.
+- Example: [traveller.txt](../../library/sculpts/traveller.txt).
 
 ## How it works, and its three interfaces
 There is no fine model that is baked down. The shape is a function, and the mesh and every texel ask it.
@@ -50,7 +58,7 @@ Each file begins with the promises of its interface. Whoever keeps them can work
 | B, shapes | `distance.blood`, `bounds.blood` | |
 | C, mesh and map | `net.blood`, `grid.blood`, `thin.blood`, `zones.blood`, `far.blood`, `unwrap.blood`, `lay.blood`, `bake.blood`, `module.blood`, `rim.blood` | |
 | D, painter | `paint.blood`, `marks.blood`, `form.blood`, `years.blood` | the fields of `Place` |
-| E, bodies and hands | `body.blood`, `hands.blood` | |
+| E, bodies and hands | `body.blood`, `flesh.blood`, `cloth.blood`, `head.blood`, `hands.blood` | |
 
 `recipe.blood` belongs to nobody alone: add fields at the end of their struct, each with a default under which old recipes stay what they were. The same for `read.blood` while A has not begun: B, D and E add the line in `words.blood` that lists their word and the one that reads it, nothing else. Need a change in a file of others? Ask its owner, or put it into a commit of its own and say so. The same text gives the same bytes: after a change that should not alter the picture compare the sums of the examples.
 
