@@ -15,12 +15,13 @@ Making a game or asset? Start here. Changing the engine, tools, library, docs or
 | a sound | `tools/bones sound render "heavy wooden door slams" --save build/door.wav` |
 | a material | `tools/bones mat show "old mossy brick, wet"` |
 | a person or an animal | `tools/bones character describe "tired old wizard, blue robe"` |
-| a land | `tools/bones terrain look "alpine valley with a lake"` |
+| a land · planets | `tools/bones terrain look "alpine valley with a lake"` · `tools/bones guide space` |
 | places and roads on one map · a town from pieces · levels from a text (roguelike, platformer) | package `worlds` · `tools/bones pieces guide` · `tools/bones guide levels` |
 | a particle effect | `tools/bones vfx describe --say "blue magic burst with sparks"` |
+| a film from a file | `tools/bones guide videos`, `video add intro.mov my_game` |
 | to play together, few or many | [rooms and servers](skills/bones/references/shared-worlds.md) |
 | an app for iPhone or Android | `tools/bones phone check my_game`, then `tools/bones help phone` |
-| mods · training data · all other uses | [mods](skills/bones/references/mods.md) · [data](skills/bones/references/world-data.md) · [every use](skills/bones/references/start.md#which-use-is-this) |
+| mods · training data · all other uses | [mods](skills/bones/references/mods.md) · [every use](skills/bones/references/start.md#which-use-is-this) |
 
 ### Try it in the game you will deliver
 In the empty third-person game change these lines.

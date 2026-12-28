@@ -8,6 +8,9 @@ const SIZES: [u32; 5] = [128, 256, 512, 1024, 2048]
 // The same sizes come once more, `COOKED` further on, for materials whose maps all come as KTX2 files ready to the last mip, in BC7 or ASTC 4x4. So
 // models save memory also where nothing is packed. With `Frame.pack_textures` the first five hold blocks themselves and take such files.
 const COOKED: u64 = 5
+/// From this size on, 1024 a side, the arrays of a build that can read models hold blocks by themselves where the card has them: such maps come with a model from
+/// elsewhere, and four of 2048 would take 87 MB plain.
+const LARGE: u64 = 3
 fn side_of(shelf: u64) -> u32 { SIZES[shelf % COOKED] }
 
 const BLIT_WGSL: str = """
@@ -75,6 +78,12 @@ struct Shelf {
     prints: Vec<Print> = []
     /// Packs layers into blocks: they are then drawn into `desks`, one plain texture for each of `pages`, and packed from there.
     press: Option<press.Press>
+    /// The same for the large sizes alone, made with the first picture of theirs.
+    mill: Option<press.Press> = .None
+    /// Somebody plays already, and a stop would be seen: what packs is then not made any more. Large pictures stay plain if there is nothing that packs by then.
+    playing: bool = false
+    /// A large picture lies there plain, and so do all that follow: pages of one size have one format.
+    broad: bool = false
     desks: Vec<rhi.Texture>
     /// Whether the shelves of `COOKED` hold ASTC 4x4 rather than BC7: the first model that comes ready decides.
     astc: bool = false
@@ -91,6 +100,26 @@ fn size_for(edge: u32) -> u64 {
     4
 }
 
+/// Large pictures come while a game is played: four rows of eight bytes are stirred in side by side.
+@overflow(wrap) fn stirred(h0: u64, p: [u8]) -> u64 {
+    let h = h0
+    let (a, b, c, d, at) = (h ^ p.len(), h ^ 1, h ^ 2, h ^ 3, 0u64)
+    while at + 32 <= p.len() {
+        a = (a ^ std.bytes.load_u64_le(p, at)) * 1099511628211
+        b = (b ^ std.bytes.load_u64_le(p, at + 8)) * 1099511628211
+        c = (c ^ std.bytes.load_u64_le(p, at + 16)) * 1099511628211
+        d = (d ^ std.bytes.load_u64_le(p, at + 24)) * 1099511628211
+        // What is high in the product comes back down.
+        a = a ^ (a >> 32)
+        b = b ^ (b >> 32)
+        c = c ^ (c >> 32)
+        d = d ^ (d >> 32)
+        at += 32
+    }
+    while at < p.len() { a = (a ^ p[at].to_u64()) * 1099511628211; a = a ^ (a >> 32); at += 1 }
+    for v in [a, b, c, d] { h = (h ^ v) * 1099511628211; h = h ^ (h >> 32) }
+    h
+}
 fn Shelf.new(p: Option<press.Press>) -> Shelf needs { rhi.Host } {
     let blit_layout = rhi.layout([rhi.Slot.texture(0, rhi.FRAGMENT, .D2), rhi.Slot.sampler(1, rhi.FRAGMENT)])
     let layout = rhi.layout([rhi.Slot.texture(0, rhi.FRAGMENT, .D2Array), rhi.Slot.texture(1, rhi.FRAGMENT, .D2Array), rhi.Slot.sampler(2, rhi.FRAGMENT)])
@@ -133,9 +162,18 @@ fn Shelf.bind(s: Shelf, size: u64) -> rhi.Group needs { rhi.Host } {
     for x in v { rhi.destroy_view(x) }
     group
 }
+/// What packs the layers of a size, if anything does.
+fn Shelf.by(s: Shelf, size: u64) -> Option<press.Press> { if s.press is .None && size >= LARGE { s.mill } else { s.press } }
+/// The plain texture that layers of a size are drawn in before they are packed: a large one goes when the layer is done.
+fn Shelf.cleared(mut s: Shelf, size: u64, colour: bool) needs { rhi.Host } {
+    let at = size * 2 + if colour { 0 } else { 1 }
+    if size < LARGE || size >= COOKED || s.desks[at].id == 0 { return }
+    rhi.destroy_texture(s.desks[at])
+    s.desks[at] = rhi.Texture {}
+}
 /// The format a shelf keeps its layers in.
 fn Shelf.kept(s: Shelf, size: u64, colour: bool) -> rhi.Format {
-    if size < COOKED { return if s.press is .Some(p) { p.format(colour) } else { page_format(colour) } }
+    if size < COOKED { return if s.by(size) is .Some(p) { p.format(colour) } else { page_format(colour) } }
     if s.astc { if colour { rhi.Format.ASTC4_SRGB } else { rhi.Format.ASTC4 } } else if colour { rhi.Format.BC7_SRGB } else { rhi.Format.BC7 }
 }
 /// Whether a KTX2 file can be a layer of a shelf without any change.
@@ -146,6 +184,13 @@ fn Shelf.reserve(mut s: Shelf, size: u64, colour: bool) -> u32 needs { rhi.Host 
     let edge = side_of(size)
     let mips = mips_of(edge)
     let at = size * 2 + if colour { 0 } else { 1 }
+    if held.models() && size >= LARGE && size < COOKED && s.press is .None && s.mill is .None && !s.broad && rhi.caps().compute {
+        let format = press.format_of(rhi.caps(), .Data)
+        // Its shader is made in 0.1 to 0.8 s.
+        if format.code != 0 && !s.playing { s.mill = .Some(press.Press.new([format])) } else { s.broad = true }
+    }
+    let plain = rhi.TextureDesc { w: edge, h: edge, mips, format: page_format(colour), usage: rhi.TEX_BIND | rhi.TEX_RENDER | rhi.TEX_COPY_SRC | rhi.TEX_COPY_DST }
+    if size < COOKED && s.by(size) is .Some(_) && s.desks[at].id == 0 { s.desks[at] = rhi.texture(plain) }
     for i in 0..s.spare.len() { if s.spare[i].0 == size && s.spare[i].1 == colour {
         let again = s.spare[i].2
         s.spare = [s.spare[k] for k in 0..s.spare.len() if k != i]
@@ -155,9 +200,7 @@ fn Shelf.reserve(mut s: Shelf, size: u64, colour: bool) -> u32 needs { rhi.Host 
     if layer == s.pages[at].room {
         let old = s.pages[at]
         let room = if old.room == 0 { 2 } else { old.room * 2 }
-        let plain = rhi.TextureDesc { w: edge, h: edge, mips, format: page_format(colour), usage: rhi.TEX_BIND | rhi.TEX_RENDER | rhi.TEX_COPY_SRC | rhi.TEX_COPY_DST }
-        if s.press is .Some(_) && s.desks[at].id == 0 { s.desks[at] = rhi.texture(plain) }
-        let packed = s.press is .Some(_) || size >= COOKED
+        let packed = size >= COOKED || s.by(size) is .Some(_)
         let t = rhi.texture(if packed { rhi.TextureDesc { layers: room, format: s.kept(size, colour), usage: rhi.TEX_BIND | rhi.TEX_COPY_SRC | rhi.TEX_COPY_DST, ..plain } } else { rhi.TextureDesc { layers: room, ..plain } })
         let c = rhi.Cmd.new()
         // A block is copied whole, also where the mip is smaller than one.
@@ -174,7 +217,7 @@ fn Shelf.reserve(mut s: Shelf, size: u64, colour: bool) -> u32 needs { rhi.Host 
 }
 /// One mip of a layer to draw into. `shrink` afterwards makes the rest of it.
 fn Shelf.layer(s: Shelf, size: u64, colour: bool, layer: u32, mip: u32) -> rhi.View needs { rhi.Host } {
-    if s.press is .Some(_) { return rhi.view(s.desks[size * 2 + if colour { 0 } else { 1 }], rhi.ViewDesc { mip, mips: 1, layers: 1 }) }
+    if s.by(size) is .Some(_) { return rhi.view(s.desks[size * 2 + if colour { 0 } else { 1 }], rhi.ViewDesc { mip, mips: 1, layers: 1 }) }
     rhi.view(s.pages[size * 2 + if colour { 0 } else { 1 }].tex, rhi.ViewDesc { mip, mips: 1, layer, layers: 1 })
 }
 /// What keeps the card from taking the KTX2 file of a picture as it is, or "".
@@ -200,6 +243,7 @@ fn Shelf.add(mut s: Shelf, img: geo.Image, size: u64, colour: bool, normal: bool
         if s.fits(k, size, colour) {
             // Ready to the last bit.
             press.write_ktx2(img.ktx, k, s.pages[size * 2 + kind].tex, layer)
+            s.cleared(size, colour)
             return layer
         }
         own = (press.open_ktx2(img.ktx) catch { press.Bad { .. } => return layer }).0
@@ -273,7 +317,7 @@ fn Shelf.take(mut s: Shelf, from: rhi.Texture, share: rhi.Texture, size: u64, co
     layer
 }
 /// Makes the mips of a layer, and packs it where that is wanted. `leaves` keeps the opaque share of cut-outs; without it every mip is the plain mean.
-fn Shelf.shrink(s: Shelf, size: u64, colour: bool, layer: u32, leaves: bool) needs { rhi.Host } {
+fn Shelf.shrink(mut s: Shelf, size: u64, colour: bool, layer: u32, leaves: bool) needs { rhi.Host } {
     let kind: u64 = if colour { 0 } else { 1 }
     let views = [s.layer(size, colour, layer, m) for m in 0..mips_of(SIZES[size])]
     let groups: Vec<rhi.Group> = []
@@ -284,7 +328,7 @@ fn Shelf.shrink(s: Shelf, size: u64, colour: bool, layer: u32, leaves: bool) nee
         draw_to(mut c, views[m], false, if leaves { s.halve[kind] } else { s.fill[kind] }, g, 0)
     }
     let after = press.Scraps {}
-    if s.press is .Some(p) {
+    if s.by(size) is .Some(p) {
         let at = size * 2 + kind
         p.record(mut c, mut after, press.Load { from: s.desks[at], srgb: colour, w: SIZES[size], h: SIZES[size], mips: mips_of(SIZES[size]) }, if colour { press.Kind.Cutout } else { press.Kind.Data }, p.format(colour), s.pages[at].tex, layer)
     }
@@ -292,20 +336,12 @@ fn Shelf.shrink(s: Shelf, size: u64, colour: bool, layer: u32, leaves: bool) nee
     after.destroy()
     for g in groups { rhi.destroy_group(g) }
     for v in views { rhi.destroy_view(v) }
+    s.cleared(size, colour)
 }
 /// Tells pictures apart, so that models which share one store it once.
 @overflow(wrap) fn fingerprint(img: geo.Image, size: u64, colour: bool) -> u64 {
     let h = (14695981039346656037 ^ size ^ (if colour { 256 } else { 0 }) ^ (img.w.to_u64() << 32)) * 1099511628211
-    for x in img.ktx { h = (h ^ x.to_u64()) * 1099511628211 }
-    // Four bytes, one texel, at a time; what is high in the product comes back down.
-    let p = img.pixels
-    let i: u64 = 0
-    while i + 4 <= p.len() {
-        h = (h ^ (p[i].to_u64() | (p[i + 1].to_u64() << 8) | (p[i + 2].to_u64() << 16) | (p[i + 3].to_u64() << 24))) * 1099511628211
-        h = h ^ (h >> 32)
-        i += 4
-    }
-    h
+    stirred(stirred(h, img.ktx), img.pixels)
 }
 
 test "sizes round up and stop at the largest" {

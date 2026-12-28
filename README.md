@@ -292,7 +292,7 @@ Each name links to a README with the API by example, and with measured costs and
 
 ### Animation
 - **[anim](engine/anim/README.md)**: people and animals generated from numbers, walking on real ground without sliding, 30 ready moves, clips from text or glTF, blending, state machines, inverse kinematics. People who are hit stagger, fall and get up. Motion capture (`.bvh`) plays on all of them, with feet that stay where they stand.
-- **[cast](engine/cast/README.md)**: finished characters from text recipes: faces that blink, hands with fingers, hair, clothes and gear; hats and helmets, cloaks that hang, people with the head of an animal, golems of boulders, round little ones. They use every move of `anim`. **[figure](engine/figure/README.md)** is all of it that needs no graphics card.
+- **[cast](engine/cast/README.md)**: finished characters from text recipes: faces that blink, hands with fingers, hair, clothes and gear; hats and helmets, cloaks that hang, people with the head of an animal, golems of boulders, round little ones. They use every move of `anim`, and change clothes, armour and weapons while the game runs: `hero.equip(mut g.k, "steel helmet")`, with the things as lines of a text (`tools/bones guide equipment`). **[figure](engine/figure/README.md)** is all of it that needs no graphics card.
 
 ### Gameplay
 - **[kit](engine/kit/README.md)**: what every small game needs, wired together: window, camera, keys and gamepad, menus, settings, heroes, vehicles, levels from a scene file. A word each gives a scene grass and flowers on its ground, paths of stone, and trees that differ; and title, menus and counters share one of 14 themes, or one of your own. A game fits in 200 lines. Up to four players at one screen, and further cameras for monitors, mirrors and maps.
@@ -306,7 +306,7 @@ Each name links to a README with the API by example, and with measured costs and
 - **[organ](engine/organ/README.md)**: parts that a game takes in with one line, called in an order that follows from what they declare. [`weather`](organs/weather/README.md) and [`fishing`](organs/fishing/README.md) come with the engine.
 
 ### Effects and fluids
-- **[vfx](engine/vfx/README.md)**: particle effects from words (“blue ice explosion with lingering mist”), simulated on the GPU, with tools to refine them and to match a reference picture.
+- **[vfx](engine/vfx/README.md)**: particle effects from words (“blue ice explosion with lingering mist”) or from what happens (“the boss lands”), in every art style, simulated on the GPU, with tools to refine them and to match a reference picture. In `kit` one call, `k.hit("heavy", …)`, makes a blow felt: effect, light, camera, sound, gamepad and a short halt.
 - **[fluid](engine/fluid/README.md)**: water, honey, mud, lava, sand and snow to pour; smoke and fire; fur.
 
 ### Audio
@@ -314,7 +314,7 @@ Each name links to a README with the API by example, and with measured costs and
 
 ### UI and 2D
 - **[video](engine/video/README.md)**: films from files, as an opening, as a cutscene with subtitles, on a television in the world or in a page; `tools/bones video add film.mov my_game` makes what plays in every browser and on every system. A game without one carries nothing of it.
-- **[ui](engine/ui/README.md)**: text, bars, menus, settings, dialogue and touch controls; letters that are turned, bent or dance; large text, high contrast and colour-blind palettes; a check that finds layout faults. Texts in several languages from one table, `k.texts(TABLE)`, with a choice in the settings; the menus come in English, and `tools/bones words my_game --lang ar` lists what a language lacks. One call, `speak`, and it writes every language, from Arabic to Thai.
+- **[ui](engine/ui/README.md)**: text, bars, menus, settings, dialogue and touch controls; letters that are turned, bent or dance; large text, high contrast and colour-blind palettes; a check that finds layout faults. Whole screens stand in a text file: inventory, shop, skill tree, abilities, bars over foes, for mouse, touch, keys and gamepad; `tools/bones ui add my_game bag` puts a ready one in (`tools/bones guide screens`). Texts in several languages from one table, `k.texts(TABLE)`, with a choice in the settings; the menus come in English, and `tools/bones words my_game --lang ar` lists what a language lacks. One call, `speak`, and it writes every language, from Arabic to Thai.
 - **[sprite](engine/sprite/README.md)**: 2D games with square, isometric and hex tiles, lights with shadows, platform movement, physics and paths.
 - **[letters](engine/letters/README.md)**: text shaping, from joined Arabic to Devanagari and Thai, with places for the caret; compared with another shaper word by word in 34 scripts, but not yet looked at by people who read them. Glyphs and places only: it draws nothing.
 - **[lines](engine/lines/README.md)**: the rules around it: which way text runs, where a letter ends, where a line may end, in every language. `ui` uses both. `tools/bones font cut` makes a font small: only the letters your texts need.
@@ -327,6 +327,7 @@ Each name links to a README with the API by example, and with measured costs and
 ### 3D modelling from text
 - **[model](engine/model/README.md)**: a recipe of a few lines becomes a finished model with parts, materials, wear, bones and clips.
   The tool draws it from all sides, cut open or at any moment of a clip, names faults such as floating parts or holes, measures what the recipe promises (`must leg on ground`), and says in words how it differs from a reference picture.
+- **[sculpt](engine/sculpt/README.md)**: finely detailed figures, creatures, ships and buildings from a text of shapes, plates and marks: a light model with one set of painted maps, three levels of detail and, for figures, a skeleton. `tools/bones sculpt look` draws it and says what a player would see that is wrong.
 
 ```sh
 tools/blood build model_demo.main -o build/model_demo
@@ -334,10 +335,10 @@ build/model_demo guide              # the language on one page
 ```
 
 ### Multiplayer
-- **[net](engine/net/README.md)**: rollback for 2 to 8 players, or a host that sends each client what is near it. Rooms by code, late joining, a new host when the old one leaves, and play across the internet: straight from one player to another by an invitation in any chat, or through a relay of your own.
+- **[net](engine/net/README.md)**: rollback for 2 to 8 players, or a host that sends each client what is near it. Rooms by code, late joining, a new host when the old one leaves, and play across the internet: straight from one player to another by an invitation in any chat, or through a relay of your own. Shots are judged by what the shooter saw, and what only some players may know is sent only to them.
 - **[rtc](engine/rtc/README.md)**: the other end of a browser's `RTCDataChannel`, so that a native game talks straight to a browser or to another native game, through most home routers. Nobody has audited its encryption, nor the curve in [p256](engine/p256/README.md). `net` uses it for direct lines.
 - **[lobby](engine/lobby/README.md)**: the pages before a match for up to sixteen: a link, who is ready, a chat. `tools/bones share GAME` puts a game with its rooms on one port; a tunnel of your choice in front of it, and one link brings everybody in.
-- **[realm](engine/realm/README.md)**: a world on a server of its own that hundreds or thousands share, for native games and browsers: encrypted, saved every second, with limits against strangers. [ws](engine/ws/README.md) has the sockets, [swarm](tools/swarm/README.md) the thousand test players.
+- **[realm](engine/realm/README.md)**: a world on a server of its own that hundreds or thousands share, for native games and browsers: encrypted, saved every second, with limits against strangers. Browsers get a direct line to it by themselves, so a lost packet holds nothing up. It records a session and plays it again to the tick where something went wrong. [ws](engine/ws/README.md) has the sockets, [swarm](tools/swarm/README.md) the thousand test players.
 
 ### Life in a world
 - **[residents](engine/residents/README.md)**: characters with a home, wishes, habits, a memory and a daily budget of thoughts, who live on while the players are away. Experimental: [docs/RESIDENTS.md](docs/RESIDENTS.md).
@@ -407,7 +408,7 @@ From start to finish: [docs/AGENTS_GUIDE.md](docs/AGENTS_GUIDE.md). The first pa
 | Browser: Safari | In Safari 27.3 on macOS 27.3 (M4 Max) `start_world`, `start_coop` and `start_split` showed their title screens through WebGPU, with four threads and without a GPU error, at 49 to 53 frames a second; nobody has played a game there. The five demos of the web site ran on their first and second visit at 55 to 60 ([docs/perf/safari-mac.md](docs/perf/safari-mac.md)). In its engine, WebKit, eight demos that the web site showed before 0.5 ran on macOS 27 (M4 Max) without a GPU error. **The first visit is slow**: Safari compiles shaders one at a time. In its engine on a Mac mini M4 the first picture of `start_third` came after 12 to 17 s, with 0.7.0 as with 0.8, and after 1.0 s at later visits ([more](docs/PERFORMANCE.md#the-first-visit-in-safaris-engine)); on a busy Mac it can take a minute. |
 | Browsers without WebGPU | Experimental, through WebGL2. 2D games and menus (`sprite`, `ui`) look the same. Every starter and show game runs. The grass that `cover` gives a scene grows there too; that of `foliage`, fluids and bounced light are left out. On a computer without a graphics card they run small and slow: 3D starters show 2 to 14 pictures a second (Chromium, the processor of an M4, 1280x720). Tried in Chromium, in part in Safari 27 on a Mac and on a simulated iPhone; no real phone yet. [The list](engine/rhi/README.md#browsers-without-webgpu) |
 | Browser: Firefox | On Windows, with Firefox 162 and an RTX 5080, the five demos of the web site ran without a GPU error, and they came up on Linux too (Firefox 162, RTX 5090). It compiles shaders one after another at every visit, so with 0.5.0 the first picture of a 3D game could take 10 to 40 seconds there ([docs/perf/windows-browsers.md](docs/perf/windows-browsers.md)). Since 0.6.0 it makes first what is drawn: on Linux with an RTX 5090 the starter shows its first picture after 6.1 instead of 6.7 s, `start_blocks` after 5.0 instead of 6.8. On Windows with an RTX 5080 (Firefox 150) it is 12.6 instead of 17.6 s, and 8.3 instead of 19.2; what is left is compiled while the game runs, which then halts for up to 3 s at a time. Games that talk to others while nobody sees their page have a mend for Firefox that nobody has tried there yet. |
-| Phones | No demo has run live on a real one yet. |
+| iPhone, iPad, Android | New: `tools/bones phone` makes an app of a game, starts it and writes the file for the shop; you upload it. Tried in Apple's simulator and Google's emulator, on no real phone yet: [docs/PHONES.md](docs/PHONES.md), [Android](docs/PHONES_ANDROID.md). |
 | Consoles | No. |
 
 ## Numbers
@@ -465,7 +466,7 @@ The package READMEs name further limits.
 
 ## Packages
 
-85 packages under `engine/`. Most depend only on the foundation ones and take plain data from the others. `stage`, `cast`, `kit` and `theatre` are built from several.
+86 packages under `engine/`. Most depend only on the foundation ones and take plain data from the others. `stage`, `cast`, `kit` and `theatre` are built from several.
 
 | Group | Packages |
 | --- | --- |
@@ -475,9 +476,9 @@ The package READMEs name further limits.
 | Motion | `phys` `vehicle` `cloth` `ruin` `fluid` `anim` `cast` `figure` |
 | Play | `kit` `logic` `nav` `net` `lobby` `rtc` `p256` `ws` `realm` `organ` `graft` `nerve` `wasm` `residents` |
 | Senses | `mixer` `video` `ui` `sprite` `art` `draw` `style` `puppet` `standee` `letters` `lines` `seq` `theatre` |
-| Making | `model` `live` `asset` `blocks` `gltf` `agent` `hotload` `episode` `bench` `pilot` `tester` |
+| Making | `model` `live` `asset` `blocks` `gltf` `agent` `hotload` `episode` `bench` `pilot` `tester` `sculpt` |
 
-How they fit together: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Commands for people: `tools/blood check`, `tools/test.sh NAME` (tests of one package; without a name all of them and 44 other suites), `tools/blood lint`.
+How they fit together: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Commands for people: `tools/blood check`, `tools/test.sh NAME` (tests of one package; without a name all of them and 45 other suites), `tools/blood lint`.
 Use `tools/blood` instead of `blood`: it limits how many compilers run at once.
 
 ## Contributing

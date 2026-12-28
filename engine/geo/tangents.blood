@@ -1,0 +1,236 @@
+namespace geo
+
+// The ways in which a baked relief leans. A program that bakes one writes each lean along three axes of the light mesh: the normal, the tangent (where u
+// grows) and the third across both. Whoever shows it has to take the same three, or the light breaks at every seam of the unwrapping and where the
+// texture is mirrored. All programs agreed on one way to work them out, MikkTSpace (Morten S. Mikkelsen, 2008); this is that way, for triangles.
+
+/// Corners of triangles that share a place, a normal and a spot of the texture, and the side from which the texture is seen, have one tangent.
+struct Leans { of: Vec<u32>, along: Vec<math.Vec3>, turned: Vec<bool> }
+
+/// Whether three numbers in a row are the same at `i` and `j`, or two for `wide` 2.
+fn same_at(v: [f32], wide: u64, i: u64, j: u64) -> bool {
+    for k in 0..wide { if v[i * wide + k] != v[j * wide + k] { return false } }
+    true
+}
+/// For each vertex the first with the same place, normal and spot of the texture.
+@overflow(wrap) fn alike_corners(m: Mesh) -> Vec<u32> {
+    let n = m.vertex_count()
+    let size: u64 = 16
+    while size < n * 2 { size *= 2 }
+    let table: Vec<u32> = Vec.filled(size, 0u32)
+    let out: Vec<u32> = Vec.with_capacity(n)
+    for i in 0..n {
+        let h: u32 = 2166136261
+        // `+ 0.0` makes one of the two zeros.
+        for k in 0..3u64 { h = (h ^ (m.pos[i * 3 + k] + 0.0).to_bits()) * 16777619 }
+        for k in 0..3u64 { h = (h ^ (m.nrm[i * 3 + k] + 0.0).to_bits()) * 16777619 }
+        for k in 0..2u64 { h = (h ^ (m.uv[i * 2 + k] + 0.0).to_bits()) * 16777619 }
+        let at = ((h ^ (h >> 15)) * 2246822519 >> 5).to_u64() & (size - 1)
+        while true {
+            let j = table[at]
+            if j == 0 {
+                table[at] = i.to_u32() + 1
+                out.push(i.to_u32())
+                break
+            }
+            let o = (j - 1).to_u64()
+            if same_at(m.pos, 3, i, o) && same_at(m.nrm, 3, i, o) && same_at(m.uv, 2, i, o) {
+                out.push(j - 1)
+                break
+            }
+            at = (at + 1) & (size - 1)
+        }
+    }
+    out
+}
+fn root_of(mut up: Vec<u32>, i: u32) -> u32 {
+    let r = i
+    while up[r.to_u64()] != r { r = up[r.to_u64()] }
+    let k = i
+    while up[k.to_u64()] != r {
+        let next = up[k.to_u64()]
+        up[k.to_u64()] = r
+        k = next
+    }
+    r
+}
+fn flat_to(v: math.Vec3, n: math.Vec3) -> math.Vec3 { v.sub(n.scale(n.dot(v))).normalize_or_zero() }
+
+/// The tangent of each corner of each triangle, in groups; `m` has normals and texture coordinates.
+fn leans_of(m: Mesh) -> Leans {
+    let count = m.idx.len()
+    let id = alike_corners(m)
+    let at: Vec<u32> = [id[i.to_u64()] for i in m.idx]
+    // 0: the texture is seen from its face, 1 mirrored, 2 neither, for it has no size there.
+    let side: Vec<u8> = Vec.with_capacity(count / 3)
+    let along: Vec<math.Vec3> = Vec.with_capacity(count / 3)
+    for t in 0..count / 3 {
+        let (a, b, c) = (at[t * 3].to_u64(), at[t * 3 + 1].to_u64(), at[t * 3 + 2].to_u64())
+        let (d1, d2) = (m.at(b).sub(m.at(a)), m.at(c).sub(m.at(a)))
+        let (u1, v1) = (m.uv[b * 2] - m.uv[a * 2], m.uv[b * 2 + 1] - m.uv[a * 2 + 1])
+        let (u2, v2) = (m.uv[c * 2] - m.uv[a * 2], m.uv[c * 2 + 1] - m.uv[a * 2 + 1])
+        let area = u1 * v2 - v1 * u2
+        let s = d1.scale(v2).sub(d2.scale(v1)).normalize_or_zero()
+        side.push(if area == 0.0 || s == math.Vec3.ZERO { 2 } else if area > 0.0 { 0 } else { 1 })
+        along.push(if area < 0.0 { s.neg() } else { s })
+    }
+    // Triangles that meet in an edge and show the texture from the same side belong together at both of its ends.
+    let up: Vec<u32> = [i.to_u32() for i in 0..count]
+    let size: u64 = 16
+    while size < count * 2 { size *= 2 }
+    let table: Vec<u32> = Vec.filled(size, 0u32)
+    for t in 0..count / 3 { if side[t] != 2 { for k in 0..3u64 {
+        let (i, j) = (t * 3 + k, t * 3 + (k + 1) % 3)
+        let (a, b) = (at[i], at[j])
+        if a == b { continue }
+        let (lo, hi) = (std.num.min(a, b), std.num.max(a, b))
+        let h = (lo.to_u64() * 0x9e3779b1 ^ hi.to_u64() * 0x85ebca77) & 0xffffffffffff
+        let spot = (h ^ (h >> 17)) & (size - 1)
+        while true {
+            let e = table[spot]
+            if e == 0 {
+                table[spot] = i.to_u32() + 1
+                break
+            }
+            // The first triangle at this edge that is seen from the same side.
+            let (o, q) = ((e - 1).to_u64(), (e - 1).to_u64() / 3)
+            let p = q * 3 + (o % 3 + 1) % 3
+            if side[q] == side[t] && (at[o] == a && at[p] == b || at[o] == b && at[p] == a) {
+                let (x, y) = if at[o] == a { (o, p) } else { (p, o) }
+                for (one, two) in [(i, x), (j, y)] {
+                    let (r, s) = (root_of(mut up, one.to_u32()), root_of(mut up, two.to_u32()))
+                    if r != s { up[std.num.max(r, s).to_u64()] = std.num.min(r, s) }
+                }
+                break
+            }
+            spot = (spot + 1) & (size - 1)
+        }
+    } } }
+    let out = Leans { of: Vec.filled(count, 0xffffffffu32), along: [], turned: [] }
+    let group: Vec<u32> = Vec.filled(count, 0xffffffffu32)
+    for t in 0..count / 3 { if side[t] != 2 { for k in 0..3u64 {
+        let i = t * 3 + k
+        let r = root_of(mut up, i.to_u32()).to_u64()
+        if group[r] == 0xffffffff {
+            group[r] = out.along.len().to_u32()
+            out.along.push(math.Vec3.ZERO)
+            out.turned.push(side[t] == 1)
+        }
+        out.of[i] = group[r]
+        // Each triangle counts by its angle at the corner, seen along the normal.
+        let (v, w, x) = (at[i].to_u64(), at[t * 3 + (k + 1) % 3].to_u64(), at[t * 3 + (k + 2) % 3].to_u64())
+        let n = m.normal_at(v)
+        let (p, q) = (flat_to(m.at(w).sub(m.at(v)), n), flat_to(m.at(x).sub(m.at(v)), n))
+        let g = group[r].to_u64()
+        out.along[g] = out.along[g].add(flat_to(along[t], n).scale(p.dot(q).clamp(-1.0, 1.0).acos()))
+    } } }
+    for g in mut out.along { g = g.normalize_or_zero() }
+    // Where the texture has no size, a corner takes the tangent of another at its place, if there is one.
+    let known: Vec<u32> = Vec.filled(m.vertex_count(), 0xffffffffu32)
+    for i in 0..count { if out.of[i] != 0xffffffff && known[at[i].to_u64()] == 0xffffffff { known[at[i].to_u64()] = out.of[i] } }
+    for i in 0..count { if out.of[i] == 0xffffffff { out.of[i] = known[at[i].to_u64()] } }
+    out
+}
+fn Mesh.has_ways(m: Mesh) -> bool { m.idx.len() > 0 && m.uv.len() == m.vertex_count() * 2 && m.nrm.len() == m.pos.len() }
+
+/// The tangent of each vertex as MikkTSpace has it: x, y, z, and 1, or -1 where the texture is mirrored. All programs bake relief for these: see `Material.baked`.
+/// A vertex on the seam of a mirrored texture has one on either side, and gets the first: `split_mirrored` parts such vertices. Empty without texture coordinates.
+pub fn Mesh.tangents(m: Mesh) -> Vec<f32> {
+    if !m.has_ways() { return [] }
+    let l = leans_of(m)
+    let out: Vec<f32> = Vec.filled(m.vertex_count() * 4, 0.0f32)
+    for i in 0..m.idx.len() {
+        let v = m.idx[i].to_u64() * 4
+        if out[v + 3] != 0.0 || l.of[i] == 0xffffffff { continue }
+        let t = l.along[l.of[i].to_u64()]
+        out[v] = t.x
+        out[v + 1] = t.y
+        out[v + 2] = t.z
+        out[v + 3] = if l.turned[l.of[i].to_u64()] { -1.0 } else { 1.0 }
+    }
+    // Whatever has none leans anywhere, but at a right angle to its normal.
+    for v in 0..m.vertex_count() { if out[v * 4 + 3] == 0.0 {
+        let n = m.normal_at(v)
+        let t = n.cross(if n.y.abs() > 0.9 { math.Vec3.X } else { math.Vec3.Y }).normalize_or_zero()
+        out[v * 4] = t.x
+        out[v * 4 + 1] = t.y
+        out[v * 4 + 2] = t.z
+        out[v * 4 + 3] = 1.0
+    } }
+    out
+}
+/// Gives each side of a seam its own vertices, where a texture is mirrored and both sides show the same spot of it: one vertex cannot lean two ways.
+/// True if there were any. Readers of model files call it for whatever has a baked relief.
+pub fn Mesh.split_mirrored(mut m: Mesh) -> bool {
+    if !m.has_ways() { return false }
+    let l = leans_of(m)
+    let n = m.vertex_count()
+    let own: Vec<u32> = Vec.filled(n, 0xffffffffu32)
+    let more: Vec<(u32, u32, u32)> = []
+    // What was split off a vertex, as a list through `more`.
+    let next: Vec<u32> = Vec.filled(n, 0xffffffffu32)
+    for i in 0..m.idx.len() {
+        let (v, g) = (m.idx[i].to_u64(), l.of[i])
+        if g == 0xffffffff { continue }
+        if own[v] == 0xffffffff { own[v] = g }
+        if own[v] == g || l.turned[own[v].to_u64()] == l.turned[g.to_u64()] && l.along[own[v].to_u64()].dot(l.along[g.to_u64()]) > 0.9999 { continue }
+        let k = next[v]
+        while k != 0xffffffff && more[k.to_u64()].1 != g { k = more[k.to_u64()].2 }
+        if k == 0xffffffff {
+            k = more.len().to_u32()
+            more.push((v.to_u32(), g, next[v]))
+            next[v] = k
+        }
+        m.idx[i] = n.to_u32() + k
+    }
+    if more.len() == 0 { return false }
+    let of: Vec<u64> = [x.0.to_u64() for x in more]
+    again(mut m.pos, of, 3)
+    again(mut m.nrm, of, 3)
+    again(mut m.uv, of, 2)
+    again(mut m.color, of, 4)
+    again(mut m.weights, of, 4)
+    again(mut m.loose, of, 1)
+    if m.joints.len() > 0 { for v in of { for k in 0..4u64 { m.joints.push(m.joints[v * 4 + k]) } } }
+    for q in mut m.morphs {
+        again(mut q.pos, of, 3)
+        again(mut q.nrm, of, 3)
+    }
+    m.verdict = 0
+    true
+}
+/// Appends the numbers of these vertices once more, if there are any.
+fn again(mut v: Vec<f32>, of: [u64], wide: u64) { if v.len() > 0 { for i in of { for k in 0..wide { v.push(v[i * wide + k]) } } } }
+
+/// How steeply a relief leans at a pixel, to the right or with green.
+fn Image.slope(p: Image, at: u64, way: u64) -> f64 { (p.pixels[at * 4 + way].to_f64() - 127.5) / std.f64.max(p.pixels[at * 4 + 2].to_f64() - 127.5, 25.0) }
+/// Whether green says down in a relief: what DirectX programs write, where Bones, glTF and OpenGL say up. The slopes of a surface tell: how the lean to the right changes
+/// upwards is how the lean upwards changes to the right, and with green the wrong way round it is the opposite. None if the picture is too flat to say.
+pub fn Image.green_down(p: Image) -> Option<bool> {
+    let (w, h) = (p.w.to_u64(), p.h.to_u64())
+    if p.pixels.len() != w * h * 4 || w < 8 || h < 8 { return .None }
+    // Fine pictures are looked at in spots.
+    let step = std.num.max(std.num.max(w, h) / 512, 1)
+    let (both, a2, b2, n): (f64, f64, f64, u64) = (0.0, 0.0, 0.0, 0)
+    let y = step
+    while y + step < h {
+        let x = step
+        while x + step < w {
+            // Upwards is against the rows.
+            let a = p.slope((y - 1) * w + x, 0) - p.slope((y + 1) * w + x, 0)
+            let b = p.slope(y * w + x + 1, 1) - p.slope(y * w + x - 1, 1)
+            // A hard step is the edge of an island and says nothing.
+            if a.abs() < 0.5 && b.abs() < 0.5 {
+                both += a * b
+                a2 += a * a
+                b2 += b * b
+                n += 1
+            }
+            x += step
+        }
+        y += step
+    }
+    let all = (a2 * b2).sqrt()
+    if n < 64 || all / n.to_f64() < 0.000001 || both.abs() < all * 0.15 { return .None }
+    .Some(both < 0.0)
+}

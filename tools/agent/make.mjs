@@ -9,7 +9,7 @@ import { blocksOf } from './organ.mjs'
 import { STYLE, choiceFile } from './style.mjs'
 import { doubts, shapes, sizes } from './scale.mjs'
 
-const LIB = { model: ['models', '.txt'], vfx: ['effects', '.vfx'], mat: ['materials', '.mat'], sound: ['sounds', '.sfx'] }
+const LIB = { model: ['models', '.txt'], sculpt: ['sculpts', '.txt'], vfx: ['effects', '.vfx'], mat: ['materials', '.mat'], sound: ['sounds', '.sfx'] }
 const act = (choices, about) => ({ type: 'string', pos: 0, required: true, choices, about })
 const what = about => ({ type: 'string', pos: 1, about })
 const SAY = { type: 'string', about: 'what you want, in words' }
@@ -257,6 +257,27 @@ export const MAKE = {
       }
     }
   },
+  sculpt: {
+    about: 'Finely detailed figures, ships, buildings and rocks from a text of parts and plates, with painted maps and a skeleton: guide (one page), look (eight pictures and what is wrong), export (.glb), list (examples). For everyday things take model.',
+    args: {
+      do: act(['guide', 'look', 'export', 'list'], 'what to do'), what: what('a text file or an example; for guide a word such as groove, or words for all'),
+      at: { type: 'string', about: 'look: one part, close' }, clip: { type: 'string', about: 'look: the stance to show' }, fine: { type: 'boolean', about: 'look: as exported; slower' },
+      piece: { type: 'string', about: 'export: only the piece of a line `wear`' }, exact: { type: 'boolean', about: 'export: maps as PNG, to paint on; else JPEG' }, map: { type: 'number', about: 'export: texels a side, 256 to 4096, default 2048' },
+      most: { type: 'number', about: 'triangles at most, default 20000' }, save: { ...SAVE, about: 'export: a .glb under build/, library/ or games/NAME/assets/' }, out: OUT
+    },
+    run: async (ctx, a) => {
+      if (a.do === 'list') return { text: list('sculpt').join(', ') }
+      if (a.do === 'guide') return a.what?.trim() ? answer(await program(ctx, 'studio', ['sculpt', 'words', a.what === 'words' ? '' : a.what])) : { text: page('sculpt') }
+      const w = need(a, 'what', 'a text file or an example'), f = source('sculpt', w); if (!f) throw new Refusal(`there is no text ${w}`, `write one (bones sculpt guide), or begin from one of: ${list('sculpt').join(', ')}`)
+      for (const k of ['at', 'clip', 'fine']) if (a[k] !== undefined && a.do !== 'look') throw new Refusal(`"${a.do}" takes no --${k}`, 'bones sculpt look FILE --at PART')
+      for (const k of ['map', 'save', 'piece', 'exact']) if (a[k] !== undefined && a.do !== 'export') throw new Refusal(`"${a.do}" takes no --${k}`, k === 'map' ? 'bones sculpt look FILE --fine shows it with the full map' : k === 'piece' ? 'bones sculpt export FILE --piece helmet --save build/helmet.glb' : 'bones sculpt export FILE --save build/x.glb')
+      if (a.map !== undefined && ![256, 512, 1024, 2048, 4096].includes(a.map)) throw new Refusal(`--map ${a.map} is no size for a map`, 'one of 256, 512, 1024, 2048, 4096')
+      if (a.most !== undefined && !(Number.isInteger(a.most) && a.most >= 100 && a.most <= 200000)) throw new Refusal(`--most ${a.most} is no number of triangles`, 'a whole number from 100 to 200000')
+      const most = String(a.most ?? 20000)
+      if (a.do === 'export') { const to = saving(need(a, 'save', 'the file to write, such as build/x.glb'), '.glb'); return answer(await program(ctx, 'studio', ['sculpt', 'make', f, to, String(a.map ?? 2048), most, a.piece ?? '', a.exact ? 'exact' : ''], home(), 1200000), [], to) }
+      const out = shot(ctx, 'sculpt', a.out); return answer(await program(ctx, 'studio', ['sculpt', 'look', f, out, a.fine ? '2048' : '1024', most, a.clip ?? '', a.at ?? ''], home(), 1200000), [out])
+    }
+  },
   mat: {
     about: 'Materials made by the engine: list, show (ball, slab and textures of a name, a .mat file or words), refine (a name plus --say), print (the recipe), nodes (what recipes are made of).',
     args: { do: act(['list', 'show', 'refine', 'print', 'nodes'], 'what to do'), what: what('library name, .mat file, or words such as "wet mossy cobblestone"; a node for nodes'), say: SAY, size: { type: 'number', about: 'texture pixels a side, default 256' }, save: { ...SAVE, about: SAVE.about + ', .mat' }, out: OUT },
@@ -397,6 +418,7 @@ export const MAKE = {
     args: { do: act(['check', 'map', 'outline', 'near', 'view', 'bake', 'export', 'edit', 'fix', 'undo', 'redo', 'blocks', 'guide'], 'what to do'), what: what('.scene file, or a game: then its first scene'), say: { type: 'string', about: 'for edit: one command a line or separated by ;' }, name: { type: 'string', about: 'the entity for near' }, radius: { type: 'number', about: 'metres for near, default 3' }, camera: { type: 'string', about: 'for view: eyeX,eyeY,eyeZ,targetX,targetY,targetZ' }, out: OUT,
       save: SAVE, light: { type: 'boolean', about: 'for export: a third fewer bytes a corner, for games; programs must know KHR_mesh_quantization' }, center: { type: 'string', about: 'for bake, x,y,z in metres, default scene centre' }, spacing: { type: 'number', about: 'for bake, finest probe spacing in metres, 0.25 to 4, default 0.75' }, cascades: { type: 'number', about: 'for bake, 1 to 4 boxes of 6 MiB each, default 2' } },
     run: async (ctx, a) => {
+      if (a.do === 'blocks' && /^[a-z]+(,[a-z]+)*$/.test(a.what ?? '') && !existsSync(join(ROOT, 'games', a.what))) a = { ...a, name: a.name ?? a.what, what: undefined }
       if (a.do === 'blocks' || a.do === 'guide') { const r = await program(ctx, 'studio', ['scene', a.do], a.what ? await blocksOf(ctx, sceneOf(a.what)) : {}); if (a.do === 'blocks' && !r.code) r.text = blocksTable(r.text, a.name); return answer(r) }
       const f = sceneOf(need(a, 'what', 'a .scene file or a game')), out = shot(ctx, 'scene', a.out), env = await blocksOf(ctx, f)
       if (a.do === 'undo' || a.do === 'redo') { const note = History.step(ctx.session, f, a.do === 'undo'); return { text: `${a.do === 'undo' ? 'took back' : 'did again'}: ${note}` } }

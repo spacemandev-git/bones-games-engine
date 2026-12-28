@@ -1,0 +1,47 @@
+namespace gfx
+
+// Pictures that come to a batch in strips, over several frames, and models that take them. `Batch.add` sends all pictures of a model at once, which a running game feels when they are large.
+
+/// A picture on its way: `Stock.new`, then `rows` until all are there, then `Batch.stock`.
+@derive(Copy) pub struct Stock { tex: rhi.Texture = rhi.Texture {}, w: u32 = 0, colour: bool = false }
+/// A picture that the batch has. Who asked for it holds it until `Batch.unstock`; each model that took it holds it too.
+@derive(Copy) pub struct Stocked { size: u64, colour: bool, layer: u32 }
+/// `colour` for what the eye sees, false for bumps and the like.
+pub fn Stock.new(w: u32, h: u32, colour: bool) -> Stock needs { rhi.Host } {
+    Stock { tex: rhi.texture(rhi.TextureDesc { w, h, format: page_format(colour), usage: rhi.TEX_BIND | rhi.TEX_COPY_DST }), w, colour }
+}
+/// `n` rows of RGBA8 from row `y` on.
+pub fn Stock.rows(s: Stock, y: u32, n: u32, pixels: [u8]) needs { rhi.Host } { rhi.write_texture(s.tex, rhi.Region { y, w: s.w, h: n }, s.w * 4, pixels) }
+/// Takes the picture in, for materials whose largest one has `edge` texels a side: the maps of one material lie on one shelf.
+pub fn Batch.stock(mut b: Batch, move s: Stock, edge: u32) -> Stocked needs { rhi.Host } {
+    let size = size_for(edge)
+    let layer = b.shelf.reserve(size, s.colour)
+    b.shelf.prints.push(Print { print: 0, size, colour: s.colour, layer, users: 1 })
+    let g = rhi.group(b.shelf.blit_layout, [rhi.Bind.texture(0, s.tex), rhi.Bind.sampler(1, b.shelf.lin)])
+    let to = b.shelf.layer(size, s.colour, layer, 0)
+    let c = rhi.Cmd.new()
+    let kind: u64 = if s.colour { 0 } else { 1 }
+    draw_to(mut c, to, false, b.shelf.fill[kind], g, 0)
+    let _ = c.submit()
+    rhi.destroy_group(g)
+    rhi.destroy_view(to)
+    rhi.destroy_texture(s.tex)
+    b.shelf.shrink(size, s.colour, layer, true)
+    Stocked { size, colour: s.colour, layer }
+}
+/// Lets go of a picture. It goes when no model has it either.
+pub fn Batch.unstock(mut b: Batch, s: Stocked) { b.shelf.release(s.size, s.colour, s.layer) }
+/// Adds a model without pictures of its own: `maps` says for each what it is of which material (0 colour, 1 bumps, 2 surface, 3 glow).
+pub fn Batch.add_stocked(mut b: Batch, m: geo.Model, maps: [(u32, u64, Stocked)]) -> u32 needs { rhi.Host } {
+    let bare = geo.Model { textures: [], ..m.clone() }
+    let shelves: Vec<u64> = Vec.filled(m.materials.len(), NOTHING)
+    for q in maps { shelves[q.0.to_u64()] = q.2.size }
+    let id = b.add_for(bare, shelves)
+    let first = b.owned[id.to_u64()].first.to_u64()
+    for q in maps {
+        b.set_layer((first + q.0.to_u64()) * 20, q.1, q.2.layer)
+        b.owned[id.to_u64()].layers.push((q.2.size, q.2.colour, q.2.layer))
+        for p in mut b.shelf.prints { if p.size == q.2.size && p.colour == q.2.colour && p.layer == q.2.layer { p.users += 1 } }
+    }
+    id
+}

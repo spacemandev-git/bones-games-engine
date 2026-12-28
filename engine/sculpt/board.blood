@@ -1,0 +1,113 @@
+namespace sculpt
+
+// Drawing on a surface: boards laid against a part from a side or round a limb, and lines on them.
+/// A drawing board in space: `w` looks out of the surface, `u` and `v` lie in it. A round one is wound about the axis `v`: `u` counts metres along a circle of radius `r`.
+@derive(Copy) struct Board { o: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, u: math.Vec3, v: math.Vec3, w: math.Vec3, r: f32 = 0.0, ball: bool = false, long: f32 = 1.0,
+    /// How much farther out than a limb a round one still counts: what lies on it may stand off.
+    high: f32 = 0.0 }
+fn Board.on(b: Board, p: math.Vec3) -> (math.Vec2, f32) {
+    let q = p.sub(b.o)
+    if b.r > 0.0 {
+        let (x, z) = (q.dot(b.u), q.dot(b.w))
+        // Bent both ways, like a sheet laid on a ball: lengths are measured along it.
+        if b.ball {
+            let y = q.dot(b.v)
+            return (v2(std.f32.atan2(x, z) * b.r, std.f32.atan2(y, v2(x, z).length()) * b.r), if z > -b.r * 0.3 { 1.0 } else { -1.0 })
+        }
+        return (v2(std.f32.atan2(x, z) * b.r, q.dot(b.v)), b.r * 1.6 + 0.02 + b.high - v2(x, z).length())
+    }
+    (v2(q.dot(b.u), q.dot(b.v)), q.dot(b.w))
+}
+/// Points on a board, joined by straight lines.
+struct Path { p: Vec<math.Vec2> = [], shut: bool = false, lo: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 }, hi: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 },
+    /// On a round board: how long one turn is. What lies behind the limb is the same place on both ends of it.
+    turn: f32 = 0.0 }
+fn Path.of(move p: Vec<math.Vec2>, shut: bool) -> Path {
+    let (lo, hi) = (math.Vec2.splat(1.0e9), math.Vec2.splat(-1.0e9))
+    for q in p {
+        lo = lo.min(q)
+        hi = hi.max(q)
+    }
+    Path { p: move p, shut, lo, hi }
+}
+/// The same path on a round board. A closed one that goes all the way round has no ends: they are laid over each other.
+fn Path.round(s: Path, b: Board) -> Path {
+    if b.r <= 0.0 || b.ball || s.p.len() == 0 { return s.clone() }
+    let turn = b.r * 6.2831853
+    let o = s.clone()
+    if s.shut && s.hi.x - s.lo.x > turn * 0.9999 {
+        let e = turn * 0.001
+        o = Path.of([v2(if q.x < s.lo.x + e { q.x - b.r * 0.3 } else if q.x > s.hi.x - e { q.x + b.r * 0.3 } else { q.x }, q.y) for q in s.p], true)
+    }
+    o.turn = turn
+    o
+}
+/// A place on the board, counted from the side on which the path lies.
+fn Path.wound(s: Path, q: math.Vec2) -> math.Vec2 {
+    if s.turn <= 0.0 { return q }
+    let off = q.x - (s.lo.x + s.hi.x) * 0.5
+    if off.abs() <= s.turn * 0.5 { q } else { v2(q.x - s.turn * (off / s.turn).round(), q.y) }
+}
+/// The way from one of its points to a place, the short way round.
+fn Path.apart(s: Path, c: math.Vec2, q: math.Vec2) -> math.Vec2 {
+    let d = q.sub(c)
+    if s.turn > 0.0 && d.x.abs() > s.turn * 0.5 { v2(d.x - s.turn * (d.x / s.turn).round(), d.y) } else { d }
+}
+/// How far `q` is from the box round the path at least.
+fn Path.away(s: Path, at: math.Vec2) -> f32 {
+    let q = s.wound(at)
+    v2((s.lo.x - q.x).max(q.x - s.hi.x).max(0.0), (s.lo.y - q.y).max(q.y - s.hi.y).max(0.0)).length()
+}
+/// The distance to the line, less than 0 inside of a closed one, and how far along it the nearest place is.
+fn Path.near(s: Path, place: math.Vec2) -> (f32, f32) {
+    let q = s.wound(place)
+    let (best, at, run, inside) = (1.0e18f32, 0.0f32, 0.0f32, false)
+    let n = s.p.len()
+    if n == 1 { return (s.p[0].distance(q), 0.0) }
+    for i in 0..if s.shut { n } else { n - 1 } {
+        let (a, b) = (s.p[i], s.p[if i + 1 == n { 0 } else { i + 1 }])
+        let (dx, dy) = (b.x - a.x, b.y - a.y)
+        let l = (dx * dx + dy * dy).max(1.0e-12)
+        let t = unit(((q.x - a.x) * dx + (q.y - a.y) * dy) / l)
+        let (ex, ey) = (q.x - a.x - dx * t, q.y - a.y - dy * t)
+        let d = ex * ex + ey * ey
+        if d < best {
+            best = d
+            at = run + l.sqrt() * t
+        }
+        run += l.sqrt()
+        if s.shut && (a.y > q.y) != (b.y > q.y) && q.x < a.x + dx * (q.y - a.y) / dy { inside = !inside }
+    }
+    (if inside { -best.sqrt() } else { best.sqrt() }, at)
+}
+/// The distance to an open line, less than 0 on its right, and how far along it the nearest place is.
+fn Path.near_side(s: Path, place: math.Vec2) -> (f32, f32) {
+    let q = s.wound(place)
+    let (best, at, run, side) = (1.0e18f32, 0.0f32, 0.0f32, 1.0f32)
+    for i in 1..s.p.len() {
+        let (a, b) = (s.p[i - 1], s.p[i])
+        let e = b.sub(a)
+        let l = e.length().max(1.0e-6)
+        let t = unit(q.sub(a).dot(e) / (l * l))
+        let d = q.sub(a.add(e.scale(t)))
+        if d.length_sq() < best { best = d.length_sq(); at = run + l * t; side = if e.x * d.y - e.y * d.x < 0.0 { -1.0 } else { 1.0 } }
+        run += l
+    }
+    (best.sqrt() * side, at)
+}
+fn Path.long(s: Path) -> f32 { let l: f32 = 0.0; for i in 1..s.p.len() { l += s.p[i].distance(s.p[i - 1]) }; l }
+/// The same closed line with every sharp corner cut off straight, `e` metres before and behind it, less where the sides are short.
+fn Path.cornered(s: Path, e: f32) -> Path {
+    let o: Vec<math.Vec2> = []
+    let n = s.p.len()
+    for i in 0..n {
+        let (a, b, c) = (s.p[(i + n - 1) % n], s.p[i], s.p[(i + 1) % n])
+        let (u, v) = (a.sub(b), c.sub(b))
+        let (k, m) = (u.length().max(1.0e-6), v.length().max(1.0e-6))
+        // Nearly straight: no corner.
+        if u.dot(v) / (k * m) < -0.9 { o.push(b); continue }
+        o.push(b.add(u.scale(e.min(k * 0.4) / k)))
+        o.push(b.add(v.scale(e.min(m * 0.4) / m)))
+    }
+    Path { turn: s.turn, ..Path.of(move o, true) }
+}

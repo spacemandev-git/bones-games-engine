@@ -23,8 +23,9 @@ and the canvas is handed to it (`transferControlToOffscreen`). `play` is the gam
 **When the game stays on the page**, as before 0.5, with a line in the console that says why:
 
 - Safari, and every browser on an iPhone or iPad, unless the address says `BONES_WORKER=1`: see below
-- `BONES_WORKER=0` in the address, or `gpu=webgl2`, or a browser without WebGPU
-- no `OffscreenCanvas`, no WebGPU in workers or on such a canvas, no `requestAnimationFrame` in workers
+- `BONES_WORKER=0` in the address, or `gpu=software`, or no graphics card
+- a browser without WebGPU that is not of Chrome's kin, unless the address says `BONES_WORKER=1`: nobody has played WebGL2 in a worker of Firefox yet
+- no `OffscreenCanvas`, neither WebGPU nor WebGL2 in workers or on such a canvas, no `requestAnimationFrame` in workers
 - a page whose rules forbid workers from `blob:` addresses (`Content-Security-Policy: worker-src`), or a worker that does not answer in five seconds
 
 The canvas can be handed over only once, so that comes last, when the worker has shown that it has everything.
@@ -140,7 +141,7 @@ How much, depends on the machine. On a 24-core Linux PC the walkers do the same 
 from 10 to 14 fps (103.8 to 70.5 ms): four threads are 1.5 times as fast there, too little to catch up while the bodies fall.
 
 ## Jobs too small to share
-Waking a helper costs some microseconds. A place in the code whose work took under 0.03 ms the last time is begun alone, and
+Waking a helper costs some microseconds. A place in the code whose work took under 0.03 ms the last time, or was all in one piece, is begun alone, and
 helpers are asked once it takes longer. A place where the page was slower with helpers four times running goes on alone for
 100 turns, unless a turn takes over 4 ms. Both only move work about; they cannot change a result.
 
@@ -169,8 +170,13 @@ supplies them (`tools/wasm-ld-threads.sh`, `tools/wasm/`), without touching the 
 
 **A fault of Safari** (WebKit 26.2 on macOS 26.2; not in the WebKit 26.4 of Playwright, nor in Firefox 150): when one thread makes shared memory larger, `memory.copy` and
 `memory.fill` in the others go on with the old size and trap with "Out of bounds memory access" beyond it. Plain reads and writes are right. Every helper tries for
-it at its birth, with a small memory of its own (`HELPER` in `host.js`). Where the fault is, the game runs on one thread and the console says `threads here lose the
-size of shared memory`; it ends by itself when the browser is mended. The worker is not touched by it.
+it at its birth, with a small memory of its own (`HELPER` in `host.js`). All this ends by itself when the browser is mended. The worker is not touched by it.
+- **On a Mac** the game keeps its threads: it gets all its memory at the start, 1 GB, or half or a quarter of it where the browser refuses so much, and none of it is ever made larger. Room in the machine is
+  taken only where the game writes: `start_world` held 616 MB with 256 MB set aside and 614 with 1 GB (one visit each; 497 on one thread).
+- **Such a memory can be full**, where another would grow. When no tenth of it is free in one piece the console says `nine tenths of the memory are full`. A game that stops on it, for whatever reason, makes
+  the page load itself anew, once for each tab and address, and then runs on one thread, whose memory grows up to 4 GB. What it has not saved is gone, as it was before. A fault of the game's own stops it again, and then the
+  page says so as everywhere. Where a tool counts frames nothing is loaded anew, and the message says that the memory may be full.
+- **On an iPhone or iPad**, and in a worker (`BONES_WORKER=1`), the game runs on one thread and the console says `threads here lose the size of shared memory`. Nobody could try the other way there.
 
 Each step refuses anything it does not know exactly: an object that is no bitcode, another list of features, `par.team` missing or with
 arguments of another kind. Then the build says so in one line, `GAME runs on one thread in browsers: threads: …`, and ships `game.wasm` alone.

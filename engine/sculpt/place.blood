@@ -1,0 +1,260 @@
+namespace sculpt
+
+// INTERFACE 3, the look: a `Place` is all that the painter is told, a `Texel` all that it answers: `Mat.paint(place) -> Texel` (paint.blood).
+//
+// The painter never asks for the shape itself. Whatever it should know about a spot becomes a field here, measured once for each texel.
+// Nothing in it may depend on a lamp or on who looks: only what belongs to the place itself goes into colour.
+
+/// What the painter knows about one place of the surface.
+@derive(Copy) pub struct Place {
+    /// Where it is, metres, in the frame of the recipe: patterns are made of this, so that they run on from part to part.
+    at: math.Vec3
+    /// Where the surface looks, with all relief, and without.
+    out: math.Vec3
+    broad: math.Vec3
+    /// How sharply it bends outwards, 0 to about 0.5: rims rub bright. And inwards: hollows keep dirt.
+    edge: f32 = 0.0
+    hollow: f32 = 0.0
+    /// 1: under open sky; 0: shut in by what stands round it, also by other parts.
+    open: f32 = 1.0
+    /// 1 at the lower rim of a plate, where dirt that runs down gathers.
+    low: f32 = 0.0
+    /// Metres to the next rim, groove or inset.
+    rim: f32 = 0.05
+    /// 1 in a deep seam, less in a shallow one, 0 beside it.
+    seam: f32 = 0.0
+    /// About -0.5 to 0.5, one number for a whole plate or brick: no two are quite of one colour.
+    tint: f32 = 0.0
+    /// Where dirt and water run.
+    flow: math.Vec3 = math.Vec3 { x: 0.0, y: -1.0, z: 0.0 }
+    /// 1 on the crest of a rim, a texel or two wide; -1 on the narrow strip right beside it and at the foot of what stands on something.
+    line: f32 = 0.0
+    /// How far it stands out from all within two centimetres, 0 to about 0.5: what hands and stones reach first.
+    proud: f32 = 0.0
+    /// 1 right below a bolt, an opening or a ledge, less farther down: here water leaves its streaks.
+    drip: f32 = 0.0
+    /// 1 on a step that looks up at the foot of something higher: here dust, snow and moss stay.
+    ledge: f32 = 0.0
+    /// How the form runs here: paint follows it.
+    form: Along = Along {}
+    /// Metres to the nearest edge of the form, to the nearest one ahead or behind along it, and to the nearest bolt; at most 0.05.
+    brink: f32 = 0.05
+    ahead: f32 = 0.05
+    bolt: f32 = 0.05
+    /// How far wear has eaten in from the nearest edge, and in tongues from the one ahead, metres, for a material with `wear` 1.
+    bite: f32 = 0.0
+    tongue: f32 = 0.0
+    /// How much this place is touched, scraped and leant on, 0 to 1: it changes over a hand's breadth or two.
+    used: f32 = 0.0
+    /// How wide a texel is, metres.
+    texel: f32 = 0.001
+    /// The same as `open` between whole masses, an eighth of the thing away: 0 under an arm, a wing or a roof and near the ground, 1 on what stands free.
+    mass: f32 = 1.0
+    /// What crosses the middle of a face here, see years.blood.
+    marks: Years = Years {}
+    /// About -0.5 to 0.5, changing over an eighth of the thing, never the same left and right: the sun has lain here, water has stood there.
+    years: f32 = 0.0
+    /// How much more dirt, wear, heat and wet an `age` line asks for here.
+    aged: [f32; 4] = [0.0; 4]
+}
+/// Colour (linear), relief as a tilt against the triangle (z outwards), openness, roughness and metal, and glow of one texel.
+@derive(Copy) pub struct Texel { color: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, tilt: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 1.0 }, orm: math.Vec3 = math.Vec3 { x: 1.0, y: 1.0, z: 0.0 }, glow: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 } }
+/// How steeply part `k` may fall away without a rim. A body is known on a grid and a loft by its slices: their small steps are no rims, nor are they under a plate.
+fn Recipe.unsharp(r: Recipe, k: u64) -> f32 {
+    let ground = k
+    while r.parts[ground].over >= 0 { ground = r.parts[ground].over.to_u64() }
+    let least: f32 = if r.parts[ground].lumps.any({ l => l.form == .Body || l.form == .Loft }) { 0.10 } else { 0.0 }
+    // Shallow facets are felt, not seen: their rims would be dots.
+    if r.parts[k].stamps.any({ t => t.mark == .Facets && t.deep < 0.0015 }) { least.max(0.08) } else { least }
+}
+/// The light or dark of a rim: 1 on a crest, below 0 on the strip beside one. `near` and `far` say how steeply the shape falls away one texel round about, and
+/// four; `least` how much of that is no rim yet, see `Recipe.unsharp`.
+fn rim_of(near: f32, far: f32, least: f32) -> f32 {
+    let light = smooth(0.075 + least, 0.15 + least, near)
+    if light > 0.5 { return light }
+    light - (1.0 - light * 2.0) * smooth(0.08 + least, 0.17 + least, far).max(smooth(0.08 + least, 0.22 + least, -near))
+}
+/// How much water has run down to `p` from the bolts and openings of part `k`, and how far the nearest bolt is.
+fn Recipe.drip(r: Recipe, k: u64, p: math.Vec3) -> (f32, f32) {
+    let s = r.parts[k]
+    let q = s.fold(p)
+    let (o, bolt): (f32, f32) = (0.0, 0.05)
+    for t in s.stamps {
+        if (t.mark != .Bolt && t.mark != .Inset && t.mark != .Slats) || t.only * p.x < 0.0 { continue }
+        let (b, z) = t.board.on(q)
+        if z <= 0.0 || t.path.away(b) > 0.09 { continue }
+        if t.mark == .Bolt { for c in t.path.p { bolt = bolt.min((t.path.apart(c, b).length() - t.wide * 0.5).abs()) } }
+        let f = v2(r.flow.dot(t.board.u), r.flow.dot(t.board.v))
+        if f.length() < 0.4 { continue }
+        f = f.normalize_or_zero()
+        if t.mark == .Bolt {
+            for i in 0..t.path.p.len() {
+                let d = t.path.apart(t.path.p[i], b)
+                let (a, w) = (d.dot(f), (d.x * f.y - d.y * f.x).abs())
+                // Each has wept as long as it liked, some not at all.
+                let long = 0.055 * (0.45 + model.noise3(v3(i.to_f32() * 0.77 + 0.3, t.path.p[i].x * 31.0, t.path.p[i].y * 31.0), 62))
+                if a > t.wide * 0.4 && a < long { o = o.max((1.0 - a / long) * (1.0 - smooth(t.wide * 0.12, t.wide * 0.5, w))) }
+            }
+        } else if t.path.near(b).0 > 0.0 {
+            let from: f32 = 0.0
+            for g in [0.005f32, 0.012, 0.022, 0.036, 0.055] {
+                if t.path.near(b.sub(f.scale(g))).0 < 0.0 {
+                    let to = g
+                    for _i in 0..4u32 { let h = (from + to) * 0.5; if t.path.near(b.sub(f.scale(h))).0 < 0.0 { to = h } else { from = h } }
+                    o = o.max(1.0 - to / 0.057)
+                    break
+                }
+                from = g
+            }
+        }
+    }
+    (o, bolt)
+}
+// Sine and cosine of the ways that every texel looks round itself: fifths, sixths and eighths of a turn, the last a little turned.
+const FIVE: [(f32, f32); 6] = [(0.0, 1.0), (0.95105654, 0.30901697), (0.5877852, -0.80901706), (-0.58778536, -0.80901694), (-0.9510565, 0.30901712), (1.7484555e-7, 1.0)]
+const SIX: [(f32, f32); 6] = [(0.0, 1.0), (0.86602545, 0.49999997), (0.8660254, -0.50000006), (-8.742278e-8, -1.0), (-0.86602545, -0.4999999), (-0.86602545, 0.4999999)]
+const EIGHT: [(f32, f32); 8] = [(0.38941833, 0.921061), (0.92664886, 0.37592807), (0.921061, -0.38941836), (0.37592804, -0.92664886), (-0.3894185, -0.9210609), (-0.9266489, -0.37592787), (-0.921061, 0.38941845), (-0.37592772, 0.926649)]
+/// Measures place `e` on part `k`. `s` is where the light mesh looks there, `fine` where the surface with its relief looks; `far` holds all parts on a grid.
+fn Recipe.place(r: Recipe, far: Grid, k: u64, spot: Spot) -> Place {
+    let (e, s, fine) = (spot.e, spot.s, spot.fine)
+    let aged: [f32; 4] = [0.0; 4]
+    // Edges and hollows in two sizes: how much farther off the surface is round about than here.
+    let (thin_, wide): (f32, f32) = (0.0, 0.0)
+    let (mid, here) = (e, r.distance(k, e, 0.0))
+    // Where it turns within a texel, that is told of the texel as a whole: told of its middle, a thin line that runs askew would come and go.
+    if spot.sharp { mid = e.add(s.scale(spot.mean)); here = 0.0 }
+    // Never as deep as the middle of a thin plate, or its other side would make all of it an edge.
+    let plate = if r.parts[k].over >= 0 { r.parts[k].thick } else { 1.0f32 }
+    let (near, round) = ((plate * 0.27).min(if spot.sharp { (r.dot * 0.8).max(0.0016) } else { 0.0016 }), (plate * 0.27).min(0.0046))
+    let ways = [v3(1.0, 1.0, 1.0), v3(-1.0, -1.0, 1.0), v3(-1.0, 1.0, -1.0), v3(1.0, -1.0, -1.0), v3(-1.0, -1.0, -1.0), v3(1.0, 1.0, -1.0), v3(1.0, -1.0, 1.0), v3(-1.0, 1.0, 1.0)]
+    // For a first look the first four do.
+    let n: u64 = if r.coarse > 1.0 { 4 } else { 8 }
+    let off: [f32; 8] = [0.0; 8]
+    for i in 0..n { off[i] = r.distance(k, mid.add(ways[i].scale(round)), 0.0) - here; wide += off[i] }
+    // Two opposite ways together are nothing on a flat place, and there the small size has nothing to find.
+    if n < 8 || [0u64, 1, 2, 3].any({ i => (off[i] + off[i + 4]).abs() > 0.00002 }) { for g in ways[0..n] { thin_ += r.distance(k, mid.add(g.scale(near)), 0.0) - here } }
+    let curve = thin_ / n.to_f32() / (near * 1.75) * 0.7 + wide / n.to_f32() / (round * 1.74) * 0.6
+    // How open it lies: along the surface normal close by with all detail, then on the grid, in six ways.
+    let open: f32 = 1.0
+    for g in [0.003f32, 0.008] { open -= (g - r.distance(k, mid.add(fine.scale(g)), 0.0)).max(0.0) / g * 0.16 }
+    let shut: f32 = 0.0
+    let side = s.cross(if s.y.abs() < 0.8 { math.Vec3.Y } else { math.Vec3.X }).normalize_or_zero()
+    let up = s.cross(side)
+    for a in 0..6u32 {
+        let way = s
+        if a > 0 {
+            let (sn, cs) = FIVE[a.to_u64()]
+            way = s.scale(0.5).add(side.scale(cs * 0.86)).add(up.scale(sn * 0.86))
+        }
+        let least: f32 = 1.0
+        for g in [0.010f32, 0.022, 0.045, 0.09, 0.17] { least = least.min(far.at(e.add(s.scale(0.003)).add(way.scale(g))).max(0.0) / (g * if a > 0 { 0.55 } else { 0.9 }) + g * 1.2) }
+        shut += (1.0 - unit(least)) * if a == 0 { 0.3 } else { 0.14 }
+    }
+    open = unit(open) * unit((1.0 - shut * 0.95) / 0.84)
+    let (mass, years) = r.standing(far, e, s, side, up)
+    // What stands out, what hangs over it and what it stands under, on the grid of all parts.
+    let proud: f32 = 0.0
+    let (drip, bolt) = r.drip(k, e)
+    for a in 0..6u32 {
+        let (sn, cs) = SIX[a.to_u64()]
+        proud += far.at(e.add(side.scale(cs * 0.022)).add(up.scale(sn * 0.022)))
+    }
+    proud = (proud / 0.132).max(0.0)
+    let back = r.flow.scale(-1.0)
+    let steep = back.sub(s.scale(back.dot(s)))
+    if steep.length_sq() > 0.2 {
+        let rise = steep.normalize_or_zero()
+        // Water does not run from every fold of a cloth, only from what lies over it.
+        let (from, foot) = (0.0f32, e.add(s.scale(if r.is_cloth(k) { 0.020 } else { 0.006 })))
+        for g in [0.010f32, 0.022, 0.040, 0.062] {
+            if far.at(foot.add(rise.scale(g))) < 0.002 {
+                let to = g
+                for _i in 0..4u32 { let h = (from + to) * 0.5; if far.at(foot.add(rise.scale(h))) < 0.002 { to = h } else { from = h } }
+                drip = drip.max(1.0 - to / 0.064)
+                break
+            }
+            from = g
+        }
+    }
+    let ledge = smooth(0.35, 0.8, s.dot(back)) * smooth(0.05, 0.5, shut)
+    // Near the lower rim of a plate the surface soon ends.
+    let low = if r.parts[k].over >= 0 { smooth(0.001, 0.012, r.bare(k, e.add(r.flow.scale(0.028)), false)) * 0.6 + smooth(0.001, 0.008, r.bare(k, e.add(r.flow.scale(0.012)), false)) * 0.4 } else { 0.0f32 }
+    let (line, seam) = (r.line_near(k, e), r.seam(k, e))
+    // No two plates are quite of one white.
+    let tint = model.noise3(v3(k.to_f32() * 7.31 + 0.5, if e.x < 0.0 && r.parts[k].beside() { 3.5 } else { 0.5 }, 0.5), 61)
+    for t in r.parts[k].stamps { if t.mark == .Bricks {
+        let (b, z) = t.board.on(r.parts[k].fold(e))
+        if z > 0.0 && t.path.away(b) <= 0.0 { tint += t.brick(b).1 * 1.1 }
+    } }
+    for a in r.ages { aged[a.kind.to_u64()] += a.at(e) }
+    let form = r.along(k, r.parts[k].fold(e))
+    if !form.grown {
+        // On a plate or a block lines run straight over each side, however it leans.
+        // On a rounded one they keep to one of 26 ways, or they would bend like the lines of a map.
+        let n = if r.parts[k].mirror && e.x < 0.0 { v3(-s.x, s.y, s.z) } else { s }
+        n = v3((n.x * 1.45).round(), (n.y * 1.45).round(), (n.z * 1.45).round()).normalize_or_zero()
+        let u = form.way.sub(n.scale(form.way.dot(n))).normalize_or_zero()
+        if u.length_sq() < 0.5 { u = n.cross(math.Vec3.X).normalize_or_zero() }
+        let o = r.parts[k].fold(e).sub(r.parts[k].lo.add(r.parts[k].hi).scale(0.5))
+        form.at = v3(o.dot(n.cross(u)), o.dot(n) * 0.2, o.dot(u))
+    }
+    // Back to the side where it lies.
+    if r.parts[k].mirror && e.x < 0.0 { form.way.x = -form.way.x }
+    let (brink, ahead) = r.brink(k, e, s, form.way)
+    let o = Place { at: e, out: fine, broad: s, edge: curve.max(0.0), hollow: (-curve).max(0.0), open, low, rim: line, seam, tint, flow: r.flow, proud, drip, ledge, form, brink, ahead, bolt, texel: r.dot.max(0.0003), mass, years, marks: years_at(e, s, r.flow, far.span(), r.dot.max(0.0003)), aged }
+    let (bite, tongue, used) = o.eaten()
+    o.bite = bite
+    o.tongue = tongue
+    o.used = used
+    o
+}
+/// How a place lies in the whole of the thing: how much of the sky other masses leave it, and what the years did to this region.
+fn Recipe.standing(r: Recipe, far: Grid, e: math.Vec3, s: math.Vec3, side: math.Vec3, up: math.Vec3) -> (f32, f32) {
+    let span = far.span()
+    // Only right where it stands does the ground take light away; what dirt runs along but not down, such as a hull, flies.
+    let ground = if r.flow.y < -0.7 { far.o.y + 0.05 } else { -1.0e9f32 }
+    let shut: f32 = 0.0
+    for a in 0..8u32 {
+        let (sn, cs) = EIGHT[a.to_u64()]
+        let (rise, wide) = if a % 2 == 0 { (0.42f32, 0.9075f32) } else { (0.80f32, 0.60f32) }
+        let way = s.scale(rise).add(side.scale(cs * wide)).add(up.scale(sn * wide))
+        let least: f32 = 1.0
+        for g in [0.045f32, 0.08, 0.13] {
+            let q = e.add(way.scale(g * span))
+            let d = far.at(q)
+            if g < 0.05 { d = d.min(q.y - ground) }
+            least = least.min(d.max(0.0) / (g * span * rise) + (g - 0.045) * 2.5)
+        }
+        shut += (1.0 - unit(least)) * if a % 2 == 0 { 0.11 } else { 0.14 }
+    }
+    let q = v3(e.x * 0.80 - e.z * 0.60, e.y * 0.93 + e.x * 0.2 + e.z * 0.3, e.z * 0.80 + e.x * 0.60).scale(5.5 / span)
+    (1.0 - shut, model.fractal(q.add(v3(4.4, 1.7, 8.3)), 71) + model.noise3(q.scale(3.1), 72) * 0.25)
+}
+/// What part `k` is made of at `o`, a spot inside the texel at `q`: its own material, a mark's, or what has settled on it.
+fn Recipe.mat_on(r: Recipe, k: u64, o: math.Vec3, p: Place) -> u64 {
+    let i = r.mat_at(k, o, p.bite * 0.6 + if p.line > 0.6 { 0.004 } else { 0.0 })
+    for t in r.parts[k].stamps { if t.mark == .Cover {
+        // Moss, snow or sand stays on what looks up, at the foot of what stands higher, in joints and shade; rims rub free. Chance only frays its border.
+        let q = v3(o.x * 0.7071 - o.z * 0.7071, o.y + o.x * 0.3, (o.x + o.z) * 0.7071).scale(1.0 / t.wide)
+        let up = p.out.dot(t.board.v) * 0.5 + p.broad.dot(t.board.v) * 0.5
+        let stays = p.ledge * 0.35 + p.seam * 0.50 + (1.0 - p.open) * 0.55 + p.hollow * 0.8 - p.edge * 0.9
+        if up * 0.75 + stays + model.fractal(q, 95) * 0.55 + model.noise3(q.scale(9.0), 96) * 0.20 + model.noise3(q.scale(23.0), 97) * 0.12 > 1.0 - t.stretch { i = t.mat.to_u32() }
+    } }
+    i.to_u64()
+}
+/// How far wear has eaten its way in from an edge at this place, metres: mostly a hair, here and there a bite, seldom a long
+/// tongue along the form. Where nothing ever touches it hardly any. The last number: how much it is touched here.
+fn Place.eaten(p: Place) -> (f32, f32, f32) {
+    let a = p.form.at
+    // Some corners are bare, others nearly new.
+    let where = smooth(0.04, 0.62, model.fractal(p.at.scale(5.0).add(v3(3.1, 7.7, 1.3)), 43) * 1.4 + model.noise3(p.at.scale(14.0), 46) * 0.35 + p.tint * 0.7 + p.proud * 0.7 + p.aged[1] * 0.8 - 0.05)
+    let bite = rough_(p.at.scale(110.0), 41) + rough_(p.at.scale(300.0), 42) * 0.24
+    let tongue = model.noise3(v3(a.x * 190.0, a.y * 190.0, a.z * 11.0), 44) + model.noise3(v3(a.x * 420.0, a.y * 420.0, a.z * 19.0), 45) * 0.2
+    (0.0003 + where * (0.0006 + (0.0025 + 0.0045 * where) * smooth(0.10, 0.70, bite)), where * 0.040 * smooth(0.30, 0.85, tongue), where)
+}
+/// Shade that belongs to the place itself, as painters put it under everything: `much` 0 to 1. Three sizes: folds, joints between parts, and whole masses.
+/// Behind the rim of a plate and between two parts it is nearly black: that keeps the parts apart from far away.
+fn Place.shade(p: Place, much: f32) -> f32 {
+    let gap = 1.0 - 0.90 * much * (1.0 - smooth(0.16, 0.62, p.open))
+    mixf(1.0, p.open.pow(1.3), much) * gap * mixf(1.0, p.mass.max(0.0).pow(1.2), much * 0.7) * (1.0 + much * ((p.edge * 0.3 - p.hollow * 0.9).clamp(-0.45, 0.10)))
+}

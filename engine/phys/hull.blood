@@ -11,6 +11,85 @@ pub struct Hull {
     pub loops: Vec<u32> = []
     /// Four numbers per edge: corner, corner, face, face.
     pub edges: Vec<u32> = []
+    /// The same by fours, for vectors: four x, four y, four z. `lay` makes them. The last corner fills the room left over.
+    priv corners: Vec<f32> = []
+    /// Of each face the normal, then its distance and nothing. The last fills the room left over.
+    priv planes: Vec<f32> = []
+    /// Of each edge both ends, both normals, and the second of these across the first. An empty place holds zeros.
+    priv arcs: Vec<f32> = []
+}
+/// How many numbers four corners, faces and edges take.
+const CORNERS: u64 = 12
+const PLANES: u64 = 24
+const ARCS: u64 = 60
+fn Hull.lay(mut g: Hull) {
+    g.corners = lace(g.verts.len(), 1, true) { i, _z => g.verts[i] }
+    g.planes = lace(g.offs.len(), 2, true) { i, z => if z == 0 { g.normals[i] } else { v3(g.offs[i], 0.0, 0.0) } }
+    g.arcs = lace(g.edges.len() / 4, 5, false) { i, z =>
+        let k = g.edges[i * 4 + std.num.min(z, 3)].to_u64()
+        if z < 2 { g.verts[k] } else if z < 4 { g.normals[k] } else { g.normals[k].cross(g.normals[g.edges[i * 4 + 2].to_u64()]) }
+    }
+}
+/// `n` things of `each` times three numbers, four things together: `f(i, z)` is part z of thing i. What fills up the last four is the last thing again, or zeros.
+@inline(never) fn lace(n: u64, each: u64, again: bool, f: |u64, u64| -> math.Vec3) -> Vec<f32> {
+    let full = (n + 3) / 4 * 4
+    let out: Vec<f32> = Vec.filled(full * each * 3, 0.0f32)
+    for i in 0..if again { full } else { n } { for z in 0..each {
+        let (p, o) = (f(std.num.min(i, n - 1), z), (i / 4 * each + z) * 12 + i % 4)
+        out[o] = p.x
+        out[o + 4] = p.y
+        out[o + 8] = p.z
+    } }
+    out
+}
+/// Which of four edges, from `u` to `v`, may meet a box.
+@inline(always) fn cross_box(b: Box3, u: W3, v: W3) -> u32 {
+    std.simd.boolx4.bitmask((f4min(u.x, v.x) <= splat(b.hi.x)) & (splat(b.lo.x) <= f4max(u.x, v.x)) & (f4min(u.y, v.y) <= splat(b.hi.y)) & (splat(b.lo.y) <= f4max(u.y, v.y)) & (f4min(u.z, v.z) <= splat(b.hi.z)) & (splat(b.lo.z) <= f4max(u.z, v.z)))
+}
+/// How far four corners, or normals, of `rows` go along `d`.
+@inline(always) fn along4(rows: [f32], i: u64, d: W3) -> simd<f32, 4> { load(rows, i) * d.x + load(rows, i + 4) * d.y + load(rows, i + 8) * d.z }
+@inline(always) fn all_four(d: math.Vec3) -> W3 { W3 { x: splat(d.x), y: splat(d.y), z: splat(d.z) } }
+/// The corner that goes farthest along `d`, or the face that looks that way most. `wide`: `CORNERS` or `PLANES`.
+fn topmost(rows: [f32], wide: u64, d: math.Vec3) -> u64 {
+    let (w, best, at, four) = (all_four(d), splat(-BIG), splat(0.0), splat(0.0))
+    let i: u64 = 0
+    while i < rows.len() {
+        let x = along4(rows, i, w)
+        let more = x > best
+        best = std.simd.f32x4.select(more, x, best)
+        at = std.simd.f32x4.select(more, four, at)
+        four = four + splat(4.0)
+        i += wide
+    }
+    let k = std.simd.boolx4.bitmask(best == splat(most(best))).trailing_zeros().to_u64() & 3
+    std.simd.f32x4.to_array(at)[k].to_u64() + k
+}
+/// How low the lowest of the corners lies along `d`, plus `more`. It stops looking once that is below `enough`.
+fn lowest(rows: [f32], d: math.Vec3, more: f32, enough: f32) -> f32 {
+    let (w, low, stop) = (all_four(d), splat(BIG), splat(enough - more))
+    let i: u64 = 0
+    while i < rows.len() {
+        let x = along4(rows, i, w)
+        low = f4min(x, low)
+        if std.simd.boolx4.any(x < stop) { break }
+        i += CORNERS
+    }
+    least(low) + more
+}
+/// The box round the corners, turned by `m` and moved by `t`.
+fn Hull.around(g: Hull, m: math.Mat3, t: math.Vec3) -> Box3 {
+    let r = [all_four(v3(m.x_axis.x, m.y_axis.x, m.z_axis.x)), all_four(v3(m.x_axis.y, m.y_axis.y, m.z_axis.y)), all_four(v3(m.x_axis.z, m.y_axis.z, m.z_axis.z))]
+    let (lo, hi) = ([splat(BIG); 3], [splat(-BIG); 3])
+    let i: u64 = 0
+    while i < g.corners.len() {
+        for k in 0..3u64 {
+            let x = along4(g.corners, i, r[k])
+            lo[k] = f4min(x, lo[k])
+            hi[k] = f4max(x, hi[k])
+        }
+        i += CORNERS
+    }
+    Box3 { lo: v3(least(lo[0]), least(lo[1]), least(lo[2])).add(t), hi: v3(most(hi[0]), most(hi[1]), most(hi[2])).add(t) }
 }
 const FACE_MAX: u64 = 24
 
@@ -43,6 +122,7 @@ fn Hull.link(mut g: Hull) {
             i += 2
         } else { i += 1 }
     }
+    g.lay()
 }
 
 @derive(Copy) priv struct HullTri { a: u32, b: u32, c: u32, n: math.Vec3, d: f32 }

@@ -36,7 +36,8 @@ pub fn check(bytes: [u8], files: [File]) -> Vec<Issue> {
         let want = if item(c.r.root, "buffers", 0) is .Some(b) && b.get_view("uri") is .None { whole_or(b, "byteLength", 0) } else { bin_len }
         if want > bin_len || bin_len - want > 3 { c.err("/buffers/0/byteLength", "is $want but the BIN chunk holds $bin_len bytes; they may differ by at most 3 bytes of padding") }
     }
-    c.r.load_buffers(files, bytes[p.bin.0..p.bin.1]) catch { e => {
+    let own = bytes[p.bin.0..p.bin.1].to_vec()
+    c.r.load_buffers(files, mut own, (0, own.len())) catch { e => {
         c.err("/buffers", e.message)
         return move c.issues
     } }
@@ -54,9 +55,25 @@ pub fn check(bytes: [u8], files: [File]) -> Vec<Issue> {
     c.facing(bytes, files)
     move c.issues
 }
-/// Inside-out meshes: allowed by the rules, and invisible wherever back faces are skipped.
+/// Which side of a mesh its triangles show: 1 the outer, -1 the inner, so that one sees through it, and 0 for what is too flat or too open to tell.
+priv fn shown_side(g: geo.Mesh) -> i32 {
+    let mid = math.Vec3.ZERO
+    for i in 0..g.vertex_count() { mid = mid.add(g.at(i).scale(1.0 / g.vertex_count().to_f32())) }
+    let (room, skin): (f32, f32) = (0.0, 0.0)
+    for t in 0..g.triangle_count() {
+        let (a, b, d) = (g.idx[t * 3].to_u64(), g.idx[t * 3 + 1].to_u64(), g.idx[t * 3 + 2].to_u64())
+        let f = g.at(b).sub(g.at(a)).cross(g.at(d).sub(g.at(a)))
+        room += f.dot(g.at(a).sub(mid)) / 6.0
+        skin += f.length() / 2.0
+    }
+    // Of a ball it is 0.094.
+    let full = if skin > 0.0 { room / (skin * skin.sqrt()) } else { 0.0 }
+    if full > 0.002 { 1 } else if full < -0.002 { -1 } else { 0 }
+}
+/// Meshes whose triangles and normals disagree: allowed by the rules, but lit from the wrong side, or invisible wherever back faces are skipped. Seen as the file has
+/// them, for `read` turns such normals round.
 fn Checker.facing(mut c: Checker, bytes: [u8], files: [File]) {
-    let r = read(bytes, Options { files: [File { name: f.name.clone(), bytes: f.bytes.clone() } for f in files], textures: false }) catch { e => {
+    let r = read_own(bytes.to_vec(), Options { files: [File { name: f.name.clone(), bytes: f.bytes.clone() } for f in files], textures: false }, [], true) catch { e => {
         c.err("", e.message)
         return
     } }
@@ -66,7 +83,9 @@ fn Checker.facing(mut c: Checker, bytes: [u8], files: [File]) {
             let (a, b, d) = (g.idx[t * 3].to_u64(), g.idx[t * 3 + 1].to_u64(), g.idx[t * 3 + 2].to_u64())
             if g.at(b).sub(g.at(a)).cross(g.at(d).sub(g.at(a))).dot(g.normal_at(a).add(g.normal_at(b)).add(g.normal_at(d))) < 0.0 { against += 1 }
         }
-        if against * 2 > g.triangle_count() { c.note("/meshes", "\"${g.name}\": $against of ${g.triangle_count()} triangles face against their normals; reverse their index order or flip the normals") }
+        if against * 2 <= g.triangle_count() { continue }
+        let mend = match shown_side(g) { 1 => "the normals look into it, which lights it from the wrong side: flip the normals", -1 => "the triangles are turned over, so that one sees through it: reverse their index order", _ => "reverse their index order or flip the normals" }
+        c.note("/meshes", "\"${g.name}\": $against of ${g.triangle_count()} triangles face against their normals; $mend")
     }
 }
 /// `check` as text, one finding per line. Empty when there are none.

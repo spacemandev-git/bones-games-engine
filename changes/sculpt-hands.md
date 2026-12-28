@@ -1,0 +1,2 @@
+### Added
+- Hands with five fingers in `sculpt`: the bare hands of a body with nails, knuckles, tendons and the lines of the palm, by its age, sex and build; gloves of any thickness with `glove thick=0.003 cuff=0.06,0.01 seams`, and gauntlets with `plates=steel`. Every finger bends at its joints. In a pose they rest, unless a line says `grip hand_r 70`, `fist`, `open` or `point`; round what they `hold` they close until they touch it. New example: `library/sculpts/gauntlet.txt`.

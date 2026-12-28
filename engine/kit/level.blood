@@ -31,6 +31,8 @@ struct Thing {
     ride: Vec<Ride> = []
     folk: Vec<Npc> = []
     stood: Vec<Stood> = []
+    /// Things of assets/gear.txt.
+    laid: Vec<Laid> = []
     /// Screens that show a video, by their numbers in the kit.
     screens: Vec<u64> = []
     nav: Vec<u32> = []
@@ -92,6 +94,8 @@ pub struct Level {
     pub schemas: scene.Schemas
     /// Heights of the ground, or none when the scene has no `terrain`.
     pub ground: Option<geo.Heights> = Option.None
+    /// For whom the things of `gear` blocks are cut.
+    figure: Vec<Actor> = []
     /// True once everything stands.
     pub ready: bool = false
     /// Names of triggers entered during the last `step`.
@@ -117,6 +121,8 @@ pub struct Level {
     bad_placement: bool = false
     originals: Vec<(u32, geo.Model)> = []
     props: Vec<Prop> = []
+    /// The levels of a file whose parts are being taken, while the scene is built.
+    open_file: Vec<(str, Vec<geo.Model>)> = []
     skins: Vec<Skin> = []
     models: Map<str, u32> = Map.new()
     /// Light profiles by file.
@@ -501,6 +507,7 @@ fn Level.rebuild(mut l: Level, mut k: Kit) needs { rhi.Host, plat.Plat, std.task
     let t1 = std.perf.now_ns()
     let woven = model.Weaves {}
     for i in before.items { for b in i.blocks { if b.word == "model" { l.load_prop(mut k, b, mut woven) } } }
+    l.open_file = []
     if !l.fresh.is_empty() { l.patterns = woven.patterns() }
     let t2 = std.perf.now_ns()
     let (land, map) = (l.land, l.ground.clone())
@@ -810,24 +817,10 @@ fn Level.load_prop(mut l: Level, mut k: Kit, b: scene.Block, mut woven: model.We
         return
     }
     if !held.models() { return app.mistake("level: $file: ${held.missing("models of other programs")}") }
-    // Its pictures first, side by side where the game has threads: the same bytes as one after the other.
-    let o = gltf.Options { files: l.sides(file, bytes) }
-    let coded = gltf.coded(bytes, o)
-    let ready = [gltf.Decoded { image: c.image } for c in coded]
-    par.chunks(mut ready, 1) { i, mut one => one[0] = coded[i].decode() }
-    let r = gltf.read_any_with(file, bytes, o, move ready) catch { e => {
-        app.mistake("level: $file cannot be read: ${e.message}")
-        return
-    } }
-    for w in r.warnings { app.log("level: $file: $w") }
-    let m = r.model.clone()
-    let why = gltf.unseen(m)
-    if !why.is_empty() {
-        app.mistake("level: $file cannot be shown: it $why")
-        return
-    }
-    // The files face +Z.
-    gltf.turn(mut m)
+    let (named, one) = (b.raw("part").to_owned(), b.has("part"))
+    let levels = l.opened(file, bytes, one) catch { gltf.Error { message } => return app.mistake("level: $message") }
+    if one { for m in mut levels { m = gltf.part(m, named) catch { gltf.Error { message } => return app.mistake("level: $file: $message") } } }
+    let m = levels[0].clone()
     let parts = gltf.baked(m)
     let lo = math.Vec3.splat(1.0e9)
     let hi = lo.neg()
@@ -837,16 +830,42 @@ fn Level.load_prop(mut l: Level, mut k: Kit, b: scene.Block, mut woven: model.We
         hi = hi.max(c.max)
     }
     let coarse: Vec<Coarse> = []
-    for i in 1..gltf.levels(bytes) ?? 1 {
-        let q = (gltf.read_any(file, bytes, gltf.Options { level: i }) ?? { break }).model
-        gltf.turn(mut q)
+    for q in levels[1..levels.len()] {
         let from = coarse_from(hi.sub(lo).length(), triangles(q).to_f32() / std.num.max(triangles(m), 1).to_f32())
-        coarse.push(Coarse { model: k.batch.add(alive(still(move q), b, true)), from })
+        coarse.push(Coarse { model: k.batch.add(alive(still(q.clone()), b, true)), from })
     }
     let id = l.add_model(mut k, alive(still(move m), b, false))
-    k.batch.name(id, stem(file), class_of(file))
-    for c in coarse { k.batch.name(c.model, stem(file), class_of(file)) }
+    let called = if one { named } else { stem(file) }
+    k.batch.name(id, called, class_of(if one { named } else { file }))
+    for c in coarse { k.batch.name(c.model, called, class_of(if one { named } else { file })) }
     l.props.push(Prop { key, model: id, hulls: parts, box: math.Aabb { min: lo, max: hi }, coarse })
+}
+/// Every level of a file of another program, finest first. `stay` keeps them until the scene is built: its other parts are wanted next.
+fn Level.opened(mut l: Level, file: str, bytes: [u8], stay: bool) -> Vec<geo.Model> needs { plat.Plat, std.tasks.Tasks } fails { gltf.Error } {
+    for f in l.open_file { if f.0 == file { return f.1.clone() } }
+    // Its pictures first, side by side where the game has threads: the same bytes as one after the other.
+    let o = gltf.Options { files: l.sides(file, bytes) }
+    let coded = gltf.coded(bytes, o)
+    let ready = [gltf.Decoded { image: c.image } for c in coded]
+    par.chunks(mut ready, 1) { i, mut one => one[0] = coded[i].decode() }
+    let out: Vec<geo.Model> = []
+    for i in 0..gltf.levels(bytes) ?? 1 {
+        let r = gltf.read_any_with(file, bytes, gltf.Options { level: i, files: [f.clone() for f in o.files] }, ready.clone()) catch { gltf.Error { message } => {
+            if i > 0 { break }
+            fail gltf.Error { message: "$file cannot be read: $message" }
+        } }
+        let m = r.model.clone()
+        if i == 0 {
+            for w in r.warnings { app.log("level: $file: $w") }
+            let why = gltf.unseen(m)
+            if !why.is_empty() { fail gltf.Error { message: "$file cannot be shown: it $why" } }
+        }
+        // The files face +Z.
+        gltf.turn(mut m)
+        out.push(move m)
+    }
+    if stay { l.open_file = [(file.clone(), out.clone())] }
+    out
 }
 /// A rigged model as it stands at rest: without bones to move it, a skin would not be drawn.
 fn still(move m: geo.Model) -> geo.Model {
@@ -924,7 +943,7 @@ fn varied(h: Habit, grown: bool, n: u32, block: u32, at: math.Mat4) -> (math.Mat
 }
 fn prop_key(b: scene.Block) -> str {
     let key = b.raw("file").to_owned()
-    for w in ["with", "skin", "hair", "eyes"] { if b.has(w) { key = if w == "with" { "$key ${b.raw(w)}" } else { "$key $w=${b.raw(w)}" } } }
+    for w in ["with", "part", "skin", "hair", "eyes"] { if b.has(w) { key = if w == "with" { "$key ${b.raw(w)}" } else { "$key $w=${b.raw(w)}" } } }
     key
 }
 
@@ -1101,6 +1120,11 @@ fn Level.spawn(mut l: Level, mut k: Kit, b: scene.Built, n: u32, carried: bool) 
         }
         "vehicle" => if !held.wheels() { app.mistake("level: ${i.name}: ${held.missing("cars")}") } else if car_named(g.raw("name")) is .Some(d) { t.ride.push(Ride.painted(mut k, d, vehicle.Paint { body: s.color(g, "color"), glass: s.num(g, "glass"), gloss: s.num(g, "gloss") }, i.pos(), -seq.yaw_of(i.forward()))) } else { app.mistake("level: no vehicle is called '${g.raw("name")}'; there are ${std.text.join([c.name.clone() for c in vehicle.garage()], ", ")}") }
         "npc" => if held.people() { t.folk.push(l.person(mut k, i, g)) } else { app.mistake("level: ${i.name}: ${held.missing("people")}") }
+        "gear" => if held.gear() {
+            // They are cut for a body like all the others.
+            if l.figure.is_empty() { l.figure.push(k.actor("wayfarer", cast.Options {})) }
+            t.laid.push(Laid { name: g.raw("name").to_owned(), at: scene.trs(s.vec(g, "offset"), s.vec(g, "rot"), math.Vec3.splat(s.num(g, "size"))) })
+        } else { app.mistake("level: ${i.name}: ${held.missing("equipment")}") }
         "decal" => l.lay(mut k, mut t, g, i.world)
         "standee" => if held.pictures() { if l.stood(mut k, g, n) is .Some(q) { t.stood.push(q) } } else { app.mistake("level: ${i.name}: ${held.missing("standees")}") }
         "video" => if held.videos() { t.screens.push(l.screen_of(mut k, g)) } else { app.mistake("level: ${i.name}: ${held.missing("videos")}") }
@@ -1237,7 +1261,7 @@ fn Level.build_wreck(mut l: Level, mut k: Kit, mut t: Thing, i: scene.Item, h: t
 fn walls_of(h: town.House, open: bool) -> Vec<(math.Vec3, math.Vec3)> {
     let out: Vec<(math.Vec3, math.Vec3)> = []
     let mid = math.Vec3.ZERO
-    if h.kind == "castle" {
+    if h.kind == "castle" && held.castles() {
         out = ward(h, open)
         let q = h.castle().keep
         mid = math.Vec3.new(q.x, 0.0, q.z)
@@ -1295,6 +1319,7 @@ fn Level.person(mut l: Level, mut k: Kit, i: scene.Item, g: scene.Block) -> Npc 
     let who = if own { g.raw("who").to_owned() } else { FOLK[(seed % 4).to_u64()] }
     let main: Vec<(str, math.Vec3)> = if g.has("color") { [("main", s.color(g, "color"))] } else if own { [] } else { [("main", DYES[(seed / 4 % 3).to_u64()])] }
     let look = k.actor(who, cast.Options { colours: main, seed })
+    if held.gear() && g.has("wears") { look.wear(mut k, g.raw("wears").to_owned()) }
     let (pos, yaw, tall) = (i.pos(), seq.yaw_of(i.forward()), look.height())
     let body = l.world.add(phys.BodyDesc { shape: l.world.capsule(0.3, tall), kind: .Kinematic, pos: pos.add(math.Vec3.new(0.0, tall * 0.5, 0.0)) })
     Npc { name: i.name.clone(), say: g.raw("say").to_owned(), pos, look, walker: anim.Walker { at: pos, yaw }, body, home: pos, faces: yaw, born: seed, wander: s.value(g, "does") == "wander", reach: s.num(g, "reach"), rest: first_rest(seed), seed }
@@ -1603,6 +1628,7 @@ pub fn Level.draw(mut l: Level, mut k: Kit) needs { rhi.Host } {
             for v in l.things[n].voices { k.mix.move_to(v, p, math.Vec3.ZERO) }
             for d in l.things[n].decals { k.frame.decals.carry(d, at) }
         }
+        if held.gear() { for q in 0..l.things[n].laid.len() { k.show_laid(mut l.figure[0], mut l.things[n].laid[q], at) } }
         if held.pictures() { for q in l.things[n].stood { k.show_stood(q, at, t) } }
         if held.videos() { for s in l.things[n].screens { k.show_screen(s, at) } }
         if held.people() { for i in 0..l.things[n].folk.len() {
@@ -1733,7 +1759,9 @@ pub fn Level.take(mut l: Level, who: math.Vec3, reach: f32) -> Vec<(str, u32, ma
         let q = b.flat.items[n].pos()
         if q.add(math.Vec3.new(0.0, 0.4, 0.0)).distance(at) > reach + 0.6 { continue }
         l.things[n].gone = true
-        out.push((l.schemas.value(p, "what"), l.schemas.num(p, "worth").to_u32(), q))
+        // A thing of gear.txt is what it is called there.
+        let what = if !p.has("what") && b.flat.items[n].block("gear") is .Some(g) { g.raw("name").to_owned() } else { l.schemas.value(p, "what") }
+        out.push((what, l.schemas.num(p, "worth").to_u32(), q))
     }
     out
 }

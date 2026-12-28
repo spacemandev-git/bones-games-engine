@@ -81,6 +81,10 @@ test "no two threads that find contacts write to one line of memory" {
     assert std.mem.size_of<Narrow>() >= 24 * 9 + 128
 }
 
+/// Whether there is no ground of triangles or cells.
+fn World.plain(w: World) -> bool { w.pool.meshes.is_empty() && w.pool.fields.is_empty() && w.pool.grids.is_empty() }
+/// Whether all pairs together take less time than it takes to wake another thread, some 10 to 20 microseconds. One on a mesh or other ground may cost as much as eight between bodies.
+fn World.few(w: World) -> bool { w.pairs.len() < (if w.plain() { 100 } else { 12 }) }
 /// Works out the contacts of every pair.
 fn World.narrow(mut w: World) needs { std.tasks.Tasks } {
     std.mem.swap(mut w.now, mut w.old)
@@ -92,7 +96,8 @@ fn World.narrow(mut w: World) needs { std.tasks.Tasks } {
     now.reserve(chunks - now.len())
     while now.len() < chunks { now.push(Narrow {}) }
     let down = w.gravity.scale(0.5 / fmax(w.gravity.length(), 1.0e-6))
-    par.chunks(mut now, 1) { c, mut o => w.narrow_chunk(c, down, mut o[0]) }
+    let many: u64 = if w.few() { std.num.max(chunks, 1) } else { 1 }
+    par.chunks(mut now, many) { g, mut o => for z in 0..o.len() { w.narrow_chunk(g * many + z, down, mut o[z]) } }
     w.now = now
     if w.stale {
         w.stale = false
@@ -121,11 +126,13 @@ fn World.narrow_chunk(w: World, c: u64, down: math.Vec3, mut o: Narrow) {
     }
     o.first.push(o.m.len().to_u32())
     for k in 0..o.touch.len() { for z in o.first[k]..o.first[k + 1] {
-        let m = o.m[z.to_u64()]
-        // What carries or stops a body resists its rolling, as far as its weight goes; what stands on top does not.
-        let x = m.n.dot(down) * 4.0
-        o.edge.push(Edge { a: m.a, b: m.b, how: (k.to_u32() << PAIR) | m.count | (if x > -1.0 { HOLDS_A } else { 0 }) | (if x < 1.0 { HOLDS_B } else { 0 }) | (if m.bounce > 0.0 { BOUNCES } else { 0 }) })
+        o.edge.push(o.m[z.to_u64()].edge(k.to_u32() << PAIR, down))
     } }
+}
+fn Manifold.edge(m: Manifold, pair: u32, down: math.Vec3) -> Edge {
+    // What carries or stops a body resists its rolling, as far as its weight goes; what stands on top does not.
+    let x = m.n.dot(down) * 4.0
+    Edge { a: m.a, b: m.b, how: pair | m.count | (if x > -1.0 { HOLDS_A } else { 0 }) | (if x < 1.0 { HOLDS_B } else { 0 }) | (if m.bounce > 0.0 { BOUNCES } else { 0 }) }
 }
 /// Where last tick's contacts of a pair lie: in which list, and from where to where.
 @derive(Copy) struct Last { was: bool, woken: bool, c: u64, lo: u64, hi: u64, way: u32 }
@@ -136,6 +143,13 @@ fn World.last(w: World, i: u64) -> Last {
     let (c, k) = if woken { (0u64, (s & 0x7fffffff).to_u64()) } else { (s.to_u64() / w.cut_was, s.to_u64() % w.cut_was) }
     let q = w.last_list(woken, c)
     Last { was: q.touch[k] & TOUCH != 0, woken, c, lo: q.first[k].to_u64(), hi: q.first[k + 1].to_u64(), way: if woken { 0 } else { q.way[k] } }
+}
+/// Takes over contacts `lo..hi` of last tick as they are, in one go: `push` copies each twice.
+fn carry(q: Narrow, lo: u64, hi: u64, mut o: Narrow) {
+    let at = o.m.len()
+    o.m.items.reserve(hi - lo)
+    o.m.items.copy_from_slice(at, q.m.items.slice(lo, hi), 0, hi - lo)
+    for z in lo..hi { o.stand.push(q.stand[z]) }
 }
 @inline(always) fn World.last_list(w: World, woken: bool, c: u64) -> view Narrow { if woken { w.s.woken } else { w.old[c] } }
 fn World.touch_pair(w: World, i: u64, mut o: Narrow) -> bool {
@@ -151,45 +165,41 @@ fn World.touch_pair(w: World, i: u64, mut o: Narrow) -> bool {
     let stale = (w.flags[ka] | w.flags[kb]) & STALE != 0
     if !moving && !trigger {
         // Nothing here can change: keep the contacts for when it wakes.
-        for z in l.lo..l.hi {
-            o.m.push(prev.m[z])
-            o.stand.push(prev.stand[z])
-            // Never kept again, but still what these contacts are read from in a snapshot.
-            if stale { o.stand[o.stand.len() - 1].room = -1.0 }
-        }
+        let at = o.m.len()
+        carry(prev, l.lo, l.hi, mut o)
+        // Never kept again, but still what these contacts are read from in a snapshot.
+        if stale { for z in at..o.m.len() { o.stand[z].room = -1.0 } }
         return was
     }
     // The rounder side goes first; a mesh, height field or grid always goes second.
     let first_flat = w.pool.shapes[w.shape[ka].to_u64()].kind is .Mesh | .Heights | .Grid
     let (a, b) = if first_flat { (kb, ka) } else { (ka, kb) }
     let rush = w.vel[b].sub(w.vel[a]).length() * TICK
-    let sa = w.pool.shapes[w.shape[a].to_u64()]
-    let sb = w.pool.shapes[w.shape[b].to_u64()]
-    let inner = if sb.kind is .Mesh | .Heights | .Grid { sa.inner } else { fmin(sa.inner, sb.inner) }
+    // Not `let sa = w.pool.shapes[ia]`: that copies the whole record, twice for every pair.
+    let (ia, ib) = (w.shape[a].to_u64(), w.shape[b].to_u64())
+    let kind = w.pool.shapes[ib].kind
+    let inner = if kind is .Mesh | .Heights | .Grid { w.pool.shapes[ia].inner } else { fmin(w.pool.shapes[ia].inner, w.pool.shapes[ib].inner) }
     let room = fmin(rush, 0.3 * inner)
     if l.lo < l.hi && !stale && !trigger && room <= prev.stand[l.lo].room + 0.01 && w.holds(prev.stand[l.lo], ka, kb, fmin(KEEP, KEEP_SHARE * inner)) {
-        let touch = false
-        for z in l.lo..l.hi {
-            o.stand.push(prev.stand[z])
-            o.m.push(prev.m[z])
-            if w.keep(mut o.m[o.m.len() - 1], prev.stand[z], a == ka, was) { touch = true }
-        }
+        let (touch, at) = (false, o.m.len())
+        carry(prev, l.lo, l.hi, mut o)
+        for z in at..o.m.len() { if w.keep(mut o.m[z], o.stand[z], a == ka, was) { touch = true } }
         return touch
     }
     let margin = if trigger { 0.0 } else { SPECULATE + room }
     let d0 = w.pos[kb].sub(w.pos[ka])
-    let single = sa.kind == .Convex && sb.kind == .Convex
+    let single = w.pool.shapes[ia].kind == .Convex && kind == .Convex
     if l.way != 0 && single {
         let n = unpack_way(l.way)
         let nw = mv(w.m[a], n)
-        if parted(w.pool, sa.pieces[0], sb.pieces[0], if a == ka { d0 } else { d0.neg() }, n, nw, tmv(w.m[b], nw), margin + 0.001) {
+        if parted(w.pool, w.pool.shapes[ia].pieces[0], w.pool.shapes[ib].pieces[0], if a == ka { d0 } else { d0.neg() }, n, nw, tmv(w.m[b], nw), margin + 0.001) {
             o.way.push(l.way)
             return false
         }
     }
     o.cands.clear()
     let way = V0
-    w.collide(a, b, margin, mut o, mut way)
+    w.collide(a, b, w.pool.shapes[ia], w.pool.shapes[ib], if l.lo < l.hi { prev.m[l.lo].n } else { V0 }, margin, mut o, mut way)
     if o.cands.len() == 0 {
         if single { o.way.push(pack_way(way)) }
         return false
@@ -197,29 +207,17 @@ fn World.touch_pair(w: World, i: u64, mut o: Narrow) -> bool {
     if trigger { return true }
     let touch = false
     let near_gap = if was { SPECULATE } else { 0.005 }
-    let e = stand(d0, w.rot[ka], w.rot[kb], room)
+    let e = Stand { d: d0, qa: w.rot[ka], qb: w.rot[kb], room, seen: tmv(w.m[ka], d0) }
+    // `d` leads from `b` to `a`.
     let d = if a == ka { d0.neg() } else { d0 }
     for c in o.cands {
         o.stand.push(e)
-        o.m.push(NOTHING)
-        w.fill(mut o.m[o.m.len() - 1], a, b, c, d)
+        o.m.push(Manifold { a: a.to_u32(), b: b.to_u32(), n: c.n, count: c.count, friction: 0.0, bounce: 0.0, s: c.s, at: c.p, s0: c.s, off: d, slip: V0, ground: c.ground, jn: [0.0; 4], jt: V0, jw: 0.0, hit: 0.0 })
+        w.rub(mut o.m[o.m.len() - 1])
         if l.lo < l.hi { inherit(mut o.m[o.m.len() - 1], prev.m[l.lo..l.hi], prev.stand[l.lo], e, a == ka) }
         for k in 0..c.count.to_u64() { if c.s[k] < near_gap { touch = true } }
     }
     touch
-}
-/// Writes a contact just found into an empty `m`. `d` leads from `b` to `a`.
-fn World.fill(w: World, mut m: Manifold, a: u64, b: u64, c: Cand, d: math.Vec3) {
-    m.a = a.to_u32()
-    m.b = b.to_u32()
-    m.n = c.n
-    m.count = c.count
-    m.s = c.s
-    m.at = c.p
-    m.s0 = c.s
-    m.off = d
-    m.ground = c.ground
-    w.rub(mut m)
 }
 /// Friction and bounce of a contact, from both bodies and the ground.
 fn World.rub(w: World, mut m: Manifold) {
@@ -272,40 +270,45 @@ fn inherit(mut m: Manifold, prev: [Manifold], e: Stand, now: Stand, first: bool)
     let (ta, tb) = (qq(e.qa, conj(now.qa)), qq(e.qb, conj(now.qb)))
     let (d0, d1) = (if first { e.d.neg() } else { e.d }, m.off)
     if !first { std.mem.swap(mut ta, mut tb) }
-    for q in prev {
-        if q.n.dot(m.n) < 0.9 || q.a != m.a { continue }
-        let (hit, used) = (0.0f32, 0u32)
-        for k in 0..m.count.to_u64() {
-            if m.jn[k] != 0.0 { continue }
-            let (best, at) = (0.0009f32, 4u64)
-            let (pa, pb) = (qv(ta, m.at[k]), qv(tb, m.at[k].add(d1)).sub(d0))
-            for j in 0..q.count.to_u64() {
-                if used & (1u32 << j.to_u32()) != 0 { continue }
-                let same = m.at[k].sub(q.at[j])
-                let d = fmin(fmin(pa.sub(q.at[j]).length_sq(), pb.sub(q.at[j]).length_sq()), fmin(same.length_sq(), same.add(d1.sub(d0)).length_sq()))
-                if d < best {
-                    best = d
-                    at = j
-                }
-            }
-            if at < 4 {
-                used |= 1u32 << at.to_u32()
-                m.jn[k] = q.jn[at]
-                hit += 1.0
+    for i in 0..prev.len() { m.take_on(prev[i], ta, tb, d0, d1) }
+}
+/// From one contact `q` of last tick: `ta` and `tb` turn into the directions of then, `d0` and `d1` lead from the second body to the first, then and now.
+@inline(always) fn Manifold.take_on(mut m: Manifold, q: Manifold, ta: math.Quat, tb: math.Quat, d0: math.Vec3, d1: math.Vec3) {
+    if q.n.dot(m.n) < 0.9 || q.a != m.a { return }
+    let (hit, used) = (0.0f32, 0u32)
+    for k in 0..m.count.to_u64() {
+        if m.jn[k] != 0.0 { continue }
+        let (best, at) = (0.0009f32, 4u64)
+        let (pa, pb) = (qv(ta, m.at[k]), qv(tb, m.at[k].add(d1)).sub(d0))
+        for j in 0..q.count.to_u64() {
+            if used & (1u32 << j.to_u32()) != 0 { continue }
+            let same = m.at[k].sub(q.at[j])
+            let d = fmin(fmin(pa.sub(q.at[j]).length_sq(), pb.sub(q.at[j]).length_sq()), fmin(same.length_sq(), same.add(d1.sub(d0)).length_sq()))
+            if d < best {
+                best = d
+                at = j
             }
         }
-        if hit > 0.0 {
-            let share = hit / fmax(q.count.to_f32(), 1.0)
-            m.jt = m.jt.add(q.jt.scale(share))
-            m.jw += q.jw * share
+        if at < 4 {
+            used |= 1u32 << at.to_u32()
+            m.jn[k] = q.jn[at]
+            hit += 1.0
         }
+    }
+    if hit > 0.0 {
+        let share = hit / fmax(q.count.to_f32(), 1.0)
+        m.jt = m.jt.add(q.jt.scale(share))
+        m.jw += q.jw * share
     }
 }
 
-/// Appends contacts between bodies `a` and `b`, in world directions, from the centre of mass of `a`. `way`: what parts two that are of one piece each, if nothing is found.
-fn World.collide(w: World, a: u64, b: u64, margin: f32, mut o: Narrow, mut way: math.Vec3) {
-    let sa = w.pool.shapes[w.shape[a].to_u64()]
-    let sb = w.pool.shapes[w.shape[b].to_u64()]
+/// How a piece is turned and where it lies, from the middle of a body that is turned by `m`.
+@inline(always) fn Piece.put(k: Piece, m: math.Mat3) -> (math.Mat3, math.Vec3) { (if k.square { m } else { mm(m, k.m) }, mv(m, k.pos)) }
+/// The box of a piece in the space of the ground it lies over: the ground is turned by `m` and lies at `t` in the space of the piece.
+@inline(never) fn Pool.over_ground(p: Pool, c: Convex, m: math.Mat3, t: math.Vec3, margin: f32) -> Box3 { grow(p.convex_box(c, tmv(m, t).neg(), tmm(m, math.Mat3.IDENTITY)), margin) }
+@inline(never) fn turned(v: [math.Vec3; 3], m: math.Mat3, t: math.Vec3) -> [math.Vec3; 3] { [mv(m, v[0]).add(t), mv(m, v[1]).add(t), mv(m, v[2]).add(t)] }
+/// Appends contacts between bodies `a` and `b`, in world directions, from the centre of mass of `a`. `was`: the normal of one that they had, or zero. `way`: what parts two that are of one piece each, if nothing is found.
+fn World.collide(w: World, a: u64, b: u64, sa: Shape, sb: Shape, was: math.Vec3, margin: f32, mut o: Narrow, mut way: math.Vec3) {
     let (ma, mb) = (w.m[a], w.m[b])
     let d = w.pos[b].sub(w.pos[a])
     let pieces = sa.pieces.len()
@@ -314,50 +317,48 @@ fn World.collide(w: World, a: u64, b: u64, margin: f32, mut o: Narrow, mut way: 
     let near_b = if cull { grow(w.pool.shape_box(w.shape[b], tmv(ma, d), tmm(ma, mb)), margin) } else { NOBOX }
     for i in 0..pieces {
         if cull && !meets(sa.boxes[i], near_b) { continue }
-        let k = sa.pieces[i]
-        let (ra, oa) = if k.square { (ma, mv(ma, k.pos)) } else { (mm(ma, k.m), mv(ma, k.pos)) }
+        let (ra, oa) = sa.pieces[i].put(ma)
         let from = o.cands.len()
         match sb.kind {
             .Convex | .Compound => {
                 let many = sb.pieces.len() > 1
-                let near_a = if many { grow(w.pool.convex_box(k.c, tmv(mb, oa.sub(d)), tmm(mb, ra)), margin) } else { NOBOX }
+                let near_a = if many { grow(w.pool.convex_box(sa.pieces[i].c, tmv(mb, oa.sub(d)), tmm(mb, ra)), margin) } else { NOBOX }
                 for z in 0..sb.pieces.len() {
                     if many && !meets(near_a, sb.boxes[z]) { continue }
-                    let q = sb.pieces[z]
-                    let (rb, ob) = if q.square { (mb, mv(mb, q.pos).add(d)) } else { (mm(mb, q.m), mv(mb, q.pos).add(d)) }
-                    collide_convex(w.pool, k.c, q.c, tmm(ra, rb), tmv(ra, ob.sub(oa)), margin, mut o.cands, mut way)
+                    let (rb, ob) = sb.pieces[z].put(mb)
+                    collide_convex(w.pool, sa.pieces[i].c, sb.pieces[z].c, tmm(ra, rb), tmv(ra, ob.add(d).sub(oa)), tmv(ra, was), margin, mut o.cands, mut way)
                 }
             }
             .Mesh => {
                 let s = w.pool.meshes[sb.at.to_u64()]
                 let (m, t) = (tmm(ra, mb), tmv(ra, d.sub(oa)))
-                let q = grow(w.pool.convex_box(k.c, tmv(m, t).neg(), tmm(m, math.Mat3.IDENTITY)), margin)
+                let q = w.pool.over_ground(sa.pieces[i].c, m, t, margin)
                 o.ids.clear()
                 s.tree.find(q, mut o.ids)
                 o.ids.sort()
                 for id in o.ids {
                     let v = s.tri(id).t
                     let at = o.cands.len()
-                    collide_tri(w.pool, k.c, [mv(m, v[0]).add(t), mv(m, v[1]).add(t), mv(m, v[2]).add(t)], s.sharp[id.to_u64()], false, margin, mut o.cands)
+                    collide_tri(w.pool, sa.pieces[i].c, turned(v, m, t), s.sharp[id.to_u64()], false, margin, mut o.cands)
                     if s.ground.len() > 0 { for z in at..o.cands.len() { o.cands[z].ground = s.ground[id.to_u64()].to_u32() } }
                 }
-                tidy(k.c, mut o.cands, from)
+                tidy(sa.pieces[i].c, mut o.cands, from)
             }
             .Grid => {
                 let g = w.pool.grids[sb.at.to_u64()]
                 let (m, t) = (tmm(ra, mb), tmv(ra, d.sub(oa)))
-                g.tiles(grow(w.pool.convex_box(k.c, tmv(m, t).neg(), tmm(m, math.Mat3.IDENTITY)), margin), mut o.tiles)
+                g.tiles(w.pool.over_ground(sa.pieces[i].c, m, t, margin), mut o.tiles)
                 for e in o.tiles {
-                    collide_tri(w.pool, k.c, [mv(m, e.a[0]).add(t), mv(m, e.a[1]).add(t), mv(m, e.a[2]).add(t)], e.sharp_a, false, margin, mut o.cands)
-                    collide_tri(w.pool, k.c, [mv(m, e.b[0]).add(t), mv(m, e.b[1]).add(t), mv(m, e.b[2]).add(t)], e.sharp_b, false, margin, mut o.cands)
+                    collide_tri(w.pool, sa.pieces[i].c, turned(e.a, m, t), e.sharp_a, false, margin, mut o.cands)
+                    collide_tri(w.pool, sa.pieces[i].c, turned(e.b, m, t), e.sharp_b, false, margin, mut o.cands)
                 }
                 if g.ground.len() > 0 { for z in from..o.cands.len() { o.cands[z].ground = g.kind_at(tmv(m, o.cands[z].p[0].sub(t)), tmv(m, o.cands[z].n).neg()) } }
-                tidy(k.c, mut o.cands, from)
+                tidy(sa.pieces[i].c, mut o.cands, from)
             }
             .Heights => {
                 let g = w.pool.fields[sb.at.to_u64()]
                 let (m, t) = (tmm(ra, mb), tmv(ra, d.sub(oa)))
-                let q = grow(w.pool.convex_box(k.c, tmv(m, t).neg(), tmm(m, math.Mat3.IDENTITY)), margin)
+                let q = w.pool.over_ground(sa.pieces[i].c, m, t, margin)
                 let (i0, j0, i1, j1) = field_cells(g, q)
                 for y in j0..j1 { for x in i0..i1 {
                     let z = (y * g.n + x).to_u64()
@@ -366,11 +367,11 @@ fn World.collide(w: World, a: u64, b: u64, margin: f32, mut o: Narrow, mut way: 
                     let at = o.cands.len()
                     for half in 0..2u32 {
                         let (c, sharp) = field_tri(g, x, y, half)
-                        collide_tri(w.pool, k.c, [mv(m, c.t[0]).add(t), mv(m, c.t[1]).add(t), mv(m, c.t[2]).add(t)], sharp, true, margin, mut o.cands)
+                        collide_tri(w.pool, sa.pieces[i].c, turned(c.t, m, t), sharp, true, margin, mut o.cands)
                     }
                     if g.ground.len() > 0 { for e in at..o.cands.len() { o.cands[e].ground = g.ground[z].to_u32() } }
                 } }
-                tidy(k.c, mut o.cands, from)
+                tidy(sa.pieces[i].c, mut o.cands, from)
             }
         }
         for c in from..o.cands.len() {

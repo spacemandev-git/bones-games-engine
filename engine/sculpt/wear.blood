@@ -1,0 +1,80 @@
+namespace sculpt
+
+// Armour and clothes as files of their own: `wear helmet helm visor slot=head layer=armour hides=hair,ears,head` names the parts of one piece. It is made
+// round the same body, on the same skeleton, with a small map of its own, and a game puts it on another who has these joints.
+
+const SLOTS: [str; 13] = ["head", "face", "neck", "chest", "shoulders", "arms", "hands", "waist", "legs", "feet", "back", "main_hand", "off_hand"]
+const LAYERS: [str; 3] = ["cloth", "armour", "cloak"]
+/// What a piece can hide of who wears it; those of `SIDES` also on one side only, as `hand_l`.
+const HIDES: [str; 14] = ["hair", "beard", "ears", "face", "head", "neck", "chest", "belly", "hips", "upper_arms", "forearms", "hands", "thighs", "shins"]
+const SIDES: [str; 6] = ["upper_arm", "forearm", "hand", "thigh", "shin", "foot"]
+
+/// A piece: its parts, where it is worn, over what, and what it hides.
+struct Wear { name: str, parts: Vec<str> = [], slot: str = "", layer: str = "armour", hides: Vec<str> = [], line: u64 = 0 }
+fn all_hides() -> Vec<str> {
+    let o = [h.clone() for h in HIDES]
+    o.push("feet")
+    for s in SIDES { o.push("${s}_l"); o.push("${s}_r") }
+    o
+}
+fn Wear.of(l: Line) -> Wear fails { Bad } {
+    let s = Wear { name: l.w[1].clone(), slot: l.text("slot"), hides: [h.clone() for h in l.text("hides").split(",") if !h.is_empty()], line: l.no }
+    if !l.text("layer").is_empty() { s.layer = l.text("layer") }
+    for w in l.w[2..l.w.len()] { if !w.contains("=") { s.parts.push(w.clone()) } }
+    let (slots, layers) = ([q.clone() for q in SLOTS], [q.clone() for q in LAYERS])
+    if !has(slots, s.slot) { fail Bad { why: "`wear ${s.name}` needs slot=, where it is worn${meant(s.slot, slots)}" } }
+    if !has(layers, s.layer) { fail Bad { why: "`wear ${s.name}`: there is no layer `${s.layer}`${meant(s.layer, layers)}" } }
+    for h in s.hides { if !has(all_hides(), h) { fail Bad { why: "`wear ${s.name}` cannot hide `$h`${meant(h, all_hides())}" } } }
+    s
+}
+/// What stands in the file for the game: `slot=head layer=armour hides=hair,ears`.
+fn Wear.note(s: Wear) -> str { "slot=${s.slot} layer=${s.layer}${if s.hides.len() > 0 { " hides=${std.text.join(s.hides, ",")}" } else { "" }}" }
+/// Every piece names parts that are there.
+fn Recipe.pieces_whole(r: Recipe) fails { Bad } {
+    let names = [p.name.clone() for p in r.parts]
+    for w in r.wears {
+        if r.body.is_none() { fail Bad { why: "line ${w.line}: `wear ${w.name}` needs a line `body` at the beginning: a piece is made round somebody" } }
+        for p in w.parts { if !has(names, p) { fail Bad { why: "line ${w.line}: `wear ${w.name}` names `$p`, and there is no such part${meant(p, names)}" } } }
+    }
+}
+/// The names of the pieces of a text, in its order.
+pub fn Recipe.pieces(r: Recipe) -> Vec<str> { [w.name.clone() for w in r.wears] }
+/// Only the piece `name`: all else stays where it is, so that it is laid round it, but is not made; it stands at rest, without stances.
+pub fn Recipe.piece(r: Recipe, name: str) -> (Recipe, str) fails { Bad } {
+    let o = r.clone()
+    for w in r.wears { if w.name == name {
+        for p in mut o.parts { p.away = !among(w.parts, p.name) }
+        o.poses = []
+        o.name = "${r.name}_$name"
+        return (move o, w.note())
+    } }
+    fail Bad { why: if r.wears.len() == 0 { "the text has no piece: `wear helmet PART PART slot=head hides=hair,ears`" } else { "there is no piece `$name`${meant(name, r.pieces())}" } }
+}
+/// Leaves of a skeleton what holds the meshes, with all above it, and of the moves nothing: whoever puts the piece on has them.
+pub fn bare_bones(mut m: geo.Model) {
+    m.clips = []
+    if m.skeletons.len() == 0 { return }
+    let k = m.skeletons[0].clone()
+    let used: Vec<bool> = Vec.filled(k.joints.len(), false)
+    for g in m.meshes { for i in 0..g.joints.len() { if g.weights[i] > 0.0 { used[g.joints[i].to_u64()] = true } } }
+    let (to, joints, bind): (Vec<u32>, Vec<u32>, Vec<math.Mat4>) = ([], [], [])
+    let stays = [n.mesh >= 0 for n in m.nodes]
+    for i in 0..k.joints.len() {
+        to.push(joints.len().to_u32())
+        if !used[i] { continue }
+        joints.push(k.joints[i])
+        bind.push(k.inverse_bind[i])
+        let n = k.joints[i].to_i32()
+        while n >= 0 { stays[n.to_u64()] = true; n = m.nodes[n.to_u64()].parent }
+    }
+    for g in mut m.meshes { for i in 0..g.joints.len() { g.joints[i] = if g.weights[i] > 0.0 { to[g.joints[i].to_u64()] } else { 0 } } }
+    let (at, nodes): (Vec<i32>, Vec<geo.Node>) = ([], [])
+    for i in 0..m.nodes.len() {
+        if !stays[i] { at.push(-1); continue }
+        at.push(nodes.len().to_i32())
+        nodes.push(m.nodes[i].clone())
+    }
+    for n in mut nodes { if n.parent >= 0 { n.parent = at[n.parent.to_u64()] } }
+    m.nodes = move nodes
+    m.skeletons = [geo.Skeleton { joints: [at[j.to_u64()].to_u32() for j in joints], inverse_bind: move bind }]
+}

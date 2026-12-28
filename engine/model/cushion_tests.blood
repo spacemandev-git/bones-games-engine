@@ -1,0 +1,87 @@
+namespace model
+
+/// How far two pictures of the same size are apart, on average and at most, in steps of 255, where both show something and not beside an edge.
+fn apart(a: geo.Image, b: geo.Image) -> (f32, u32) {
+    let (sum, n, most): (f32, f32, u32) = (0.0, 0.0, 0)
+    for i in 0..a.pixels.len() / 4 { if a.pixels[i * 4 + 3] == 255 && b.pixels[i * 4 + 3] == 255 {
+        let d = (a.pixels[i * 4 + 1].to_i32() - b.pixels[i * 4 + 1].to_i32()).abs().to_u32()
+        sum += d.to_f32()
+        n += 1.0
+        most = std.num.max(most, d)
+    } }
+    (sum / fmax(n, 1.0), most)
+}
+fn cube_seen(m: geo.Model, yaw: f32, pitch: f32) -> geo.Image { provide { std.tasks.Tasks.Deterministic } { Scene.new(m, "", 0.0).render(View { yaw, pitch, back: .Clear }, 96, 96) } }
+const ROUND: [(f32, f32); 4] = [(35.0, 25.0), (125.0, -20.0), (215.0, 30.0), (305.0, -35.0)]
+
+test "a baked relief makes a cushion the cube it was baked from, in every face" {
+    let (soft, hard) = cushion(384)
+    let loose = soft.clone()
+    loose.materials[0].baked = false
+    for (yaw, pitch) in ROUND {
+        let want = cube_seen(hard, yaw, pitch)
+        let (mean, _) = apart(cube_seen(soft, yaw, pitch), want)
+        // Without its tangents it is another thing: that is what the test can tell.
+        let (off, _) = apart(cube_seen(loose, yaw, pitch), want)
+        assert mean < 1.0
+        assert off > mean * 4.0
+    }
+}
+test "the relief turns with its model" {
+    let (soft, hard) = cushion(384)
+    for m in [turned_box(soft), turned_box(hard)] { assert m.nodes.len() == 1 }
+    for (yaw, pitch) in ROUND { assert apart(cube_seen(turned_box(soft), yaw, pitch), cube_seen(turned_box(hard), yaw, pitch)).0 < 1.0 }
+}
+/// Turned, and stretched to one side.
+fn turned_box(m: geo.Model) -> geo.Model {
+    let q = m.clone()
+    q.nodes = [geo.Node { name: "turned", mesh: 0, local: math.Transform.from_cols(math.Vec3.new(0.0, 0.0, -1.0), math.Vec3.Y, math.Vec3.X, math.Vec3.ZERO) }]
+    q
+}
+test "an atlas bakes the relief of its parts again, for the tangents it has itself" {
+    provide { std.tasks.PoolTasks } {
+        let (soft, hard) = cushion(384)
+        let one = atlas(soft, 512)
+        assert one.materials[one.meshes[0].material.to_u64()].baked && one.meshes[0].uv != soft.meshes[0].uv
+        for (yaw, pitch) in ROUND { assert apart(cube_seen(one, yaw, pitch), cube_seen(hard, yaw, pitch)).0 < 1.5 }
+    }
+}
+test "green says up: a round hill in a picture is bright where the lamp is, whichever way the picture lies" {
+    // The same hill as a relief on a card and as a mesh.
+    let (n, side) = (64u32, 64.0f32)
+    let p = geo.Image { w: n, h: n, srgb: false, pixels: [] }
+    let hill = geo.Mesh {}
+    for j in 0..=n { for i in 0..=n {
+        let (x, y) = (i.to_f32() / side, j.to_f32() / side)
+        let slope = 44.0 * 0.12 * std.f32.exp(-((x - 0.5) * (x - 0.5) + (y - 0.5) * (y - 0.5)) * 22.0)
+        // Rows run down, y in space runs up.
+        let _ = hill.add(v3(x - 0.5, 0.5 - y, 0.0), v3((x - 0.5) * slope, -(y - 0.5) * slope, 1.0).normalize_or_zero(), x, y)
+        if i < n && j < n {
+            let (a, b) = (j * (n + 1) + i, (j + 1) * (n + 1) + i)
+            hill.tri(a, b, b + 1)
+            hill.tri(a, b + 1, a + 1)
+        }
+    } }
+    for j in 0..n { for i in 0..n {
+        let (x, y) = ((i.to_f32() + 0.5) / side - 0.5, (j.to_f32() + 0.5) / side - 0.5)
+        let slope = 44.0 * 0.12 * std.f32.exp(-(x * x + y * y) * 22.0)
+        let q = v3(x * slope, -y * slope, 1.0).normalize_or_zero()
+        for f in [q.x, q.y, q.z] { p.pixels.push(byte(f * 0.5 + 0.5)) }
+        p.pixels.push(255)
+    } }
+    assert p.green_down() == .Some(false)
+    let card = geo.Mesh {}
+    for (x, y) in [(0.0f32, 0.0f32), (1.0f32, 0.0f32), (1.0f32, 1.0f32), (0.0f32, 1.0f32)] { let _ = card.add(v3(x - 0.5, 0.5 - y, 0.0), math.Vec3.Z, x, y) }
+    card.tri(0, 3, 2)
+    card.tri(0, 2, 1)
+    let look = geo.Material { albedo: math.Vec3.splat(0.5), rough: 0.6 }
+    let want = cube_seen(geo.Model { meshes: [hill], materials: [look] }, 180.0, 0.0)
+    let upside = p.clone()
+    for i in 0..(n * n).to_u64() { upside.pixels[i * 4 + 1] = 255 - p.pixels[i * 4 + 1] }
+    for baked in [false, true] {
+        let off = [apart(cube_seen(geo.Model { meshes: [card.clone()], materials: [geo.Material { normal_tex: 0, baked, ..look }], textures: [q.clone()] }, 180.0, 0.0), want).0 for q in [p.clone(), upside.clone()]]
+        // Without tangents the slope is a rough one, but it lies on the right side.
+        assert off[0] * 1.5 < off[1]
+        if baked { assert off[0] < 1.5 }
+    }
+}

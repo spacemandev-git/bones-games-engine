@@ -1,0 +1,339 @@
+namespace sculpt
+
+// The shape alone: distances, boxes, and the lists that make it quick.
+const GREY: str = "sculpt it\nmat grey #808080\n"
+/// Places in and round a box, the same each time.
+fn strewn(lo: math.Vec3, hi: math.Vec3, n: u64) -> Vec<math.Vec3> {
+    let o: Vec<math.Vec3> = []
+    for i in 0..n {
+        let k = i.to_f32()
+        o.push(lo.add(hi.sub(lo).mul(v3((k * 0.7548777).fract(), (k * 0.5698403).fract(), (k * 0.4301597).fract()))))
+    }
+    o
+}
+/// The largest difference that the lists make: they may leave out nothing that counts.
+fn unlisted(text: str) -> f32 fails { Bad } {
+    let r = Recipe.read(text, .None)?
+    let q = r.clone()
+    for s in mut q.parts {
+        for l in mut s.lumps { l.few = Few {} }
+        for t in mut s.stamps { t.few = [] }
+    }
+    let most: f32 = 0.0
+    for k in 0..r.parts.len() {
+        let e = math.Vec3.splat(0.02)
+        for p in strewn(r.parts[k].lo.sub(e), r.parts[k].hi.add(e), 3000) { most = most.max((r.distance(k, p, 0.0) - q.distance(k, p, 0.0)).abs()) }
+    }
+    most
+}
+test "lists: bent pipes, bodies with many sides, folds and broken stone answer the same to the bit with and without them" {
+    let folded = "${GREY}part a grey mirror\n  pipe (0.05,0.3,0.1) (0.06,0.28,0.0) (0.08,0.15,0.0) (0.1,0.09,0.09) (0.12,0.15,0.17) (0.15,0.22,0.15) r=0.04,0.035,0.03,0.02,0.01,0.002 rings=(0.011,0.1)\n  folds n=5 r=0.06 deep=0.003 wide=0.002 (0.05,0.33,0.1) (0.08,0.1,0.0) (0.12,0.2,0.2) | (0.1,0.3,0.1) (0.12,0.1,0.05) (0.16,0.2,0.15)\n"
+    let stone = "${GREY}part a grey\n  hull round=0.012 (-0.42,0.0,-0.25) (0.40,0.0,-0.30) (0.50,0.0,0.20) (-0.30,0.0,0.34) (-0.46,0.24,-0.10) (0.36,0.34,-0.22) (0.44,0.30,0.12) (-0.20,0.40,0.24) (-0.16,0.52,-0.12)\n  facets deep=0.018 wide=0.17\n"
+    let horned = "${GREY}part a grey\n  loft (0,0,0) (0,0.1,0.02) (0,0.2,0.08) (0.02,0.25,0.16) wide=0.04,0.05,0.02 deep=0.05,0.03,0.02 square=3,2,1.4\n  pipe (0.1,0,0) (0.12,0.1,0.02) (0.16,0.16,0.1) (0.1,0.2,0.16) (0.05,0.12,0.2) r=0.03,0.03,0.025,0.015,0.004 rings=0.014,0.17,0.8\n"
+    assert unlisted(folded)? == 0.0
+    assert unlisted(horned)? == 0.0
+    assert unlisted(stone)? == 0.0
+}
+const SHIELD: str = "part leg grey\n  limb (0.2,0,0) (0.2,0.5,0) r=0.05\nplate guard over leg around=(0.2,0,0),(0.2,0.5,0),0.05 gap=0.03 thick=0.008 grey\n  outline (-100,0.05) (100,0.05) (100,0.45) (-100,0.45)\n"
+test "a plate that stands far off its limb is there, all round and as thick as it is said" {
+    let r = Recipe.read("$GREY$SHIELD", .None)?
+    for a in [-90.0f32, -45.0, 0.0, 45.0, 90.0] {
+        let (sn, cs) = (a * 0.017453292).sin_cos()
+        assert r.distance(1, v3(0.2 + sn * 0.084, 0.25, -cs * 0.084), 0.0) < 0.0
+        assert r.distance(1, v3(0.2 + sn * 0.070, 0.25, -cs * 0.070), 0.0) > 0.0
+        assert r.distance(1, v3(0.2 + sn * 0.095, 0.25, -cs * 0.095), 0.0) > 0.0
+    }
+}
+test "a plate with a wide gap has an inside as deep as one can see, one that lies close is open towards the body" {
+    provide { std.tasks.PoolTasks } {
+        // Looks inwards: its corners at the inner side of the plate.
+        for (gap, deep) in [("0.03", true), ("0.001", false)] {
+            let r = Recipe.read("$GREY${SHIELD.replace("gap=0.03", "gap=$gap")}", .None)?
+            let (s, _off) = r.light(r.whole(), 4000, r.around())
+            let inner: u64 = 0
+            for f in 0..s[1].faces() {
+                let q = [s[1].p[i.to_u64()] for i in s[1].face(f)]
+                let c = q[0].add(q[1]).add(q[2]).scale(1.0 / 3.0)
+                // Faces that cross the middle of the plate in front and look at the limb.
+                if q.any({ e => e.y < 0.25 }) && q.any({ e => e.y >= 0.25 }) && c.z < -0.04 && s[1].normal(f).dot(v3(c.x - 0.2, 0.0, c.z).normalize_or_zero()) < -0.5 { inner += 1 }
+            }
+            assert (inner > 0) == deep
+        }
+    }
+}
+test "a place in the middle of what was cut away is as far from the rest as the cut is wide, and one deep inside two lumps as deep as in either" {
+    let r = Recipe.read("${GREY}part a grey\n  box (0,0,0) size=(0.4,0.4,0.4)\n  box (0.3,0,0) size=(0.4,0.4,0.4)\n  box (0,0.2,0) size=(0.1,0.2,0.6) cut\n", .None)?
+    assert (r.distance(0, v3(0.0, 0.18, 0.0), 0.0) - 0.05).abs() < 0.001
+    assert (r.distance(0, v3(0.0, 0.18, -0.195), 0.0) - 0.05).abs() < 0.001
+    assert r.distance(0, v3(0.3, 0.0, 0.0), 0.0) < -0.19
+    // Where they meet they are joined with a hair of blend.
+    assert (r.distance(0, v3(0.15, -0.05, 0.0), 0.0) + 0.05).abs() < 0.006
+}
+test "boxes: nothing of a part lies outside of its box" {
+    let r = Recipe.read("$GREY$SHIELD", .None)?
+    for k in 0..r.parts.len() { for p in strewn(math.Vec3.splat(-0.3), math.Vec3.splat(0.8), 20000) {
+        if box_away(p, r.parts[k].lo, r.parts[k].hi) > 0.0 { assert r.distance(k, p, 0.0) > 0.0 }
+    } }
+}
+/// The first face of some solids that a ray meets, by how much it looks along the ray: over 0 one sees its back. 0 where it meets none.
+fn met(all: [model.Solid], o: math.Vec3, w: math.Vec3) -> f32 {
+    let (near, side): (f32, f32) = (1.0e9, 0.0)
+    for s in all { for f in 0..s.faces() {
+        let c = s.face(f)
+        let a = s.p[c[0].to_u64()]
+        let (e, g) = (s.p[c[1].to_u64()].sub(a), s.p[c[2].to_u64()].sub(a))
+        let h = w.cross(g)
+        let det = e.dot(h)
+        if det.abs() < 1.0e-12 { continue }
+        let q = o.sub(a)
+        let u = q.dot(h) / det
+        if u < 0.0 || u > 1.0 { continue }
+        let v = w.dot(q.cross(e)) / det
+        if v < 0.0 || u + v > 1.0 { continue }
+        let t = g.dot(q.cross(e)) / det
+        if t > 0.0 && t < near { near = t; side = s.normal(f).dot(w) }
+    } }
+    side
+}
+test "through a slot in a bar one sees the plate under it, not into the plate" {
+    let wrong = ""
+    provide { std.tasks.PoolTasks } {
+        for (half, kind) in [("0.002", "slab from=front at=(0,0.25,-0.08) thick=0.08 bevel=0"), ("0.005", "slab from=front at=(0,0.25,-0.08) thick=0.08 bevel=0"), ("0.007", "inset from=front deep=0.03")] {
+            let middle: f32 = if kind.starts_with("slab") { 0.0 } else { 0.25 }
+            let slot = "$kind (-$half,${middle + 0.03}) ($half,${middle + 0.03}) ($half,${middle - 0.03}) (-$half,${middle - 0.03})${if middle == 0.0 { " cut" } else { "" }}"
+            // A tall limb: the grid by which one asks what is seen has cells of 4 mm then.
+            let r = Recipe.read("${GREY}part leg grey\n  limb (0,0,0) (0,1.8,0) r=0.05\nplate guard over leg around=(0,0,0),(0,0.5,0),0.05 gap=0.012 thick=0.006 grey\n  outline (-90,0.38) (90,0.38) (90,0.62) (-90,0.62)\nplate bar over guard around=(0,0,0),(0,0.5,0),0.05 gap=0 thick=0.012 grey\n  outline (-60,0.42) (60,0.42) (60,0.58) (-60,0.58)\n  $slot\n", .None)?
+            let (s, _off) = r.light(r.whole(), 6000, r.around())
+            let bad: u64 = 0
+            for i in 0..18u64 { for a in [-0.25f32, 0.0, 0.25] { for b in [-0.6f32, 0.0, 0.6] {
+                let w = v3(a, b, 1.0).normalize_or_zero()
+                if met(s, v3(0.0, 0.225 + i.to_f32() * 0.003, -0.078).sub(w.scale(0.2)), w) >= 0.0 { bad += 1 }
+            } } }
+            if bad > 0 { wrong = "$wrong $half ${kind[0..5]}: $bad of 162;" }
+        }
+    }
+    assert wrong == ""
+}
+test "two parts whose faces lie in one plane are named, once, and not when one stands out" {
+    let area: Vec<f32> = []
+    provide { std.tasks.PoolTasks } {
+        for z in ["0.0", "0.001"] {
+            let r = read("sculpt it scale=5\nmat grey #808080\npart wall grey\n  box (0,0.02,0) size=(0.04,0.04,0.02)\npart post grey\n  box (0,0.04,$z) size=(0.01,0.03,0.02)\n", .None, [])?
+            let l = r.levelled(r.make(How { map: 64, most: 2000 }).model)
+            area.push(if l.len() == 0 { 0.0 } else { l[0].area })
+            assert l.len() <= 1
+        }
+    }
+    // The front and the back of the post, as far as the wall reaches: what is hidden under the other is there twice.
+    assert area[0] > 0.0025 && area[0] < 0.01125
+    assert area[1] == 0.0
+}
+test "a bar with a sunk field on a swelling guard: one sees no hole through it" {
+    let bad: u64 = 0
+    provide { std.tasks.PoolTasks } {
+        // A shin guard as somebody wrote it, on a plain limb. The tall post makes the grid of what is seen as coarse as on a person.
+        let r = Recipe.read("${GREY}part leg grey\n  limb (0,0,0) (0,0.42,0) r=0.045\n  box (0,1.0,0.3) size=(0.02,1.6,0.02)\nplate greave over leg around=(0,0,0),(0,0.42,0),0.045 gap=0.004 thick=0.016 front=(0.010,0.008,0.002,0.000) side=(0.006,0.016,0.006,-0.002) behind=(0.004,0.022,0.012,0.000) grey\n  outline (-90,0.3) (90,0.3) (90,0.72) (-90,0.72)\nplate shinbar over greave around=(0,0,0),(0,0.42,0),0.045 gap=0.001 thick=0.012 grey\n  outline (-26,0.36) (26,0.36) (30,0.60) (22,0.68) (-22,0.68) (-30,0.60)\n  inset deep=0.010 wide=0.003 (-14,0.42) (14,0.42) (16,0.58) (-16,0.58)\n", .None)?
+        let (s, _off) = r.light(r.whole(), 6000, r.around())
+        for i in 0..18u64 { for a in [-0.25f32, 0.0, 0.25] { for b in [-0.6f32, 0.0, 0.6] {
+            let w = v3(a, b, 1.0).normalize_or_zero()
+            if met(s, v3((i % 3).to_f32() * 0.008 - 0.008, 0.18 + i.to_f32() * 0.0035, -0.085).sub(w.scale(0.2)), w) >= 0.0 { bad += 1 }
+        } } }
+    }
+    assert bad == 0
+}
+test "boxes: a plate on a plate that stands far off its limb is whole" {
+    let r = Recipe.read("${GREY}part leg grey\n  limb (0,0,0) (0,0.5,0) r=0.03\nplate a over leg around=(0,0,0),(0,0.5,0),0.03 gap=0.05 thick=0.01 grey\n  outline (-90,0.1) (90,0.1) (90,0.4) (-90,0.4)\nplate b over a around=(0,0,0),(0,0.5,0),0.03 gap=0 thick=0.006 grey\n  outline (-40,0.2) (40,0.2) (40,0.3) (-40,0.3)\n", .None)?
+    let p = v3(0.0, 0.25, -0.093)
+    assert r.distance(2, p, 0.0) < 0.0
+    assert box_away(p, r.parts[2].lo, r.parts[2].hi) <= 0.0
+}
+test "loft: a bent one with sections of unequal length has no fine steps" {
+    let r = Recipe.read("sculpt x\nmat steel #808080\npart helm steel\n  loft (0,0,0.018) (0,0.04,0.014) (0,0.125,0.012) (0,0.2,0.016) (0,0.256,0.022) (0,0.284,0.026) wide=0.106,0.105,0.103,0.090,0.052,0.012 deep=0.108,0.118,0.120,0.104,0.060,0.012 square=2.1\nplate over over helm from=front gap=0.004 thick=0.008 steel\n  outline (-0.08,0.02) (0.08,0.02) (0.08,0.2) (-0.08,0.2)\n", .None) catch { Bad { why } => { assert why == ""; return } }
+    let bare: Vec<f32> = []
+    for k in 0..2u64 {
+        // The front along a line upwards, and how evenly its slope changes.
+        let zs: Vec<f32> = []
+        for i in 0..70u32 {
+            let y = 0.035 + i.to_f32() * 0.002
+            // The plate is hollow: begin within it.
+            let (a, b) = (-0.2f32, if k == 0 { -0.03f32 } else { bare[i.to_u64()] - 0.008 })
+            for _j in 0..24 { let m = (a + b) * 0.5; if r.distance(k, v3(0.03, y, m), 9.0) > 0.0 { a = m } else { b = m } }
+            zs.push(a)
+        }
+        if k == 0 { bare = zs.clone() }
+        let bend = [(zs[i + 1] - zs[i] * 2.0 + zs[i - 1]) / 0.002 for i in 1..zs.len() - 1]
+        let worst: f32 = 0.0
+        for i in 1..bend.len() - 1 { worst = worst.max((bend[i] - (bend[i - 1] + bend[i + 1]) * 0.5).abs()) }
+        assert worst < 0.012
+    }
+}
+test "tile: a piece of ground goes on into itself, and its mesh ends at the border without sides or underside" {
+    provide { std.tasks.PoolTasks } {
+        let r = Recipe.read("sculpt x tile=0.6,0.4\nmat earth #808080\npart earth earth\n  box (0,-0.05,0) size=(0.9,0.1,0.6)\n  ball (0.26,0,0.05) r=(0.12,0.03,0.09) blend=0.02\n  ball (-0.1,0.01,-0.17) r=(0.08,0.02,0.05) cut blend=0.01\n  grain deep=0.002 wide=0.02\n", .None) catch { Bad { why } => { assert why == ""; return } }
+        let most: f32 = 0.0
+        for least in [0.0f32, 9.0] { for p in strewn(v3(-0.3, -0.02, -0.2), v3(0.3, 0.05, 0.2), 400) {
+            // From one border to the other, and over it.
+            most = most.max((r.distance(0, v3(-0.3, p.y, p.z), least) - r.distance(0, v3(0.3, p.y, p.z), least)).abs())
+            most = most.max((r.distance(0, v3(p.x, p.y, -0.2), least) - r.distance(0, v3(p.x, p.y, 0.2), least)).abs())
+            most = most.max((r.distance(0, v3(p.x + 0.6, p.y, p.z - 0.4), least) - r.distance(0, p, least)).abs())
+            most = most.max((r.distance(0, v3(0.2995, p.y, p.z), least) - r.distance(0, v3(-0.2995, p.y, p.z), least)).abs() - 0.0012)
+        } }
+        assert most < 0.00002
+        let m = r.make(How { map: 64, most: 1500, quick: true }).model
+        let (lo, hi, down) = (math.Vec3.splat(9.0), math.Vec3.splat(-9.0), 0.0f32)
+        for g in m.meshes {
+            for q in 0..g.pos.len() / 3 { let v = v3(g.pos[q * 3], g.pos[q * 3 + 1], g.pos[q * 3 + 2]); lo = lo.min(v); hi = hi.max(v) }
+            for i in 0..g.idx.len() / 3 { let at = [{ let q = g.idx[i * 3 + j].to_u64() * 3; v3(g.pos[q], g.pos[q + 1], g.pos[q + 2]) } for j in 0..3u64]; let (a, b, c) = (at[0], at[1], at[2]); let w = b.sub(a).cross(c.sub(a)); if w.normalize_or_zero().y < -0.7 { down += w.length() * 0.5 } }
+        }
+        assert (hi.x - 0.3).abs() < 0.004
+        assert (lo.x + 0.3).abs() < 0.004
+        assert (hi.z - 0.2).abs() < 0.004
+        assert lo.y > -0.06
+        // A sliver on the border may be turned; the underside would be 0.24.
+        assert down < 0.0001
+    }
+}
+test "lumps: a flat one that melts in softly leaves no step where it ends" {
+    let r = Recipe.read("sculpt x\nmat earth #808080\npart earth earth\n  box (0,-0.1,0) size=(1.4,0.2,1.4)\n  ball (0,-0.004,0) r=(0.30,0.014,0.16) blend=0.05\n", .None) catch { Bad { why } => { assert why == ""; return } }
+    let worst: f32 = 0.0
+    for k in 0..40u32 {
+        let (z, was) = (-0.4 + k.to_f32() * 0.02, 9.0f32)
+        for i in 0..600u32 {
+            let d = r.distance(0, v3(-0.6 + i.to_f32() * 0.002, 0.004, z), 9.0)
+            if was < 8.0 { worst = worst.max((d - was).abs()) }
+            was = d
+        }
+    }
+    assert worst < 0.0022
+}
+/// A body as a tube with sides of 0.18 and 0.12 m, on joints at the heights of hips, spine and chest.
+fn tube() -> geo.Model {
+    let (g, n) = (geo.Mesh { firm: false }, 48u32)
+    for y in 0..13u32 { for i in 0..n { let a = i.to_f32() / n.to_f32() * 6.2831855; for q in [a.sin() * 0.18, 0.7 + y.to_f32() * 0.07, a.cos() * 0.12] { g.pos.push(q) } } }
+    for i in 0..n {
+        let j = (i + 1) % n
+        for y in 0..12u32 { let (a, b) = (y * n, y * n + n); for q in [a + i, a + j, b + j, a + i, b + j, b + i] { g.idx.push(q) } }
+        for (q, up) in [(0u32, false), (12u32 * n, true)] { if i > 0 && i + 1 < n { for v in if up { [q, q + i, q + i + 1] } else { [q, q + i + 1, q + i] } { g.idx.push(v) } } }
+    }
+    for i in 0..g.pos.len() / 3 { for k in 0..4u32 { g.joints.push(0); g.weights.push(if k == 0 { 1.0 } else { 0.0 }) }; g.nrm.push(0.0); g.nrm.push(1.0); g.nrm.push(0.0); g.uv.push(0.0); g.uv.push(0.0) }
+    let m = geo.Model { name: "tube", meshes: [move g] }
+    let bind: Vec<math.Mat4> = []
+    for (name, up, at) in [("hips", 0.95f32, 0.95f32), ("spine", 0.15, 1.10), ("chest", 0.17, 1.27)] {
+        m.nodes.push(geo.Node { name: name.clone(), parent: m.nodes.len().to_i32() - 1, local: math.Transform.from_translation(v3(0.0, up, 0.0)) })
+        bind.push(math.Mat4.from_translation(v3(0.0, -at, 0.0)))
+    }
+    m.nodes.push(geo.Node { name: "skin", local: math.Transform.IDENTITY, mesh: 0, skin: 0 })
+    m.skeletons = [geo.Skeleton { joints: [0, 1, 2], inverse_bind: move bind }]
+    m
+}
+test "a piece says how thick the body under it is, at the joints it touches and at no other" { provide { std.tasks.PoolTasks } {
+    let text = "sculpt x\nbody\nmat steel #808080\npart belt steel bone=spine\n  limb flat (0,1.05,0) (0,1.15,0) r=0.2\nwear belt belt slot=waist\n"
+    let r = read(text, .Some(tube()), []) catch { Bad { why } => { assert why == ""; return } }
+    let m = tube()
+    let said = r.girths(m)
+    assert said.starts_with(" body=hips:0.1") && said.contains(";spine:0.1") && said.contains(";chest:0.1") && !said[1..said.len()].contains(" ")
+    let list = said.replace(" body=", "")
+    for one in list.split(";") {
+        let q = [w.clone() for w in one.replace(":", ",").split(",")]
+        let (wide, deep) = (std.num.parse_f32(q[1]) ?? 0.0, std.num.parse_f32(q[2]) ?? 0.0)
+        assert (wide - 0.18).abs() < 0.004 && (deep - 0.12).abs() < 0.004
+    }
+    // Held by one joint only it lies over the others too; without that only the one counts.
+    m.skeletons[0].joints = [1]
+    assert r.girths(m) == said
+    m.meshes = []
+    assert r.girths(m).starts_with(" body=spine:") && !r.girths(m).contains(";")
+    m.skeletons = []
+    assert r.girths(m) == ""
+} }
+test "plates: a sunk field or groove presses the sheet in and leaves it as thick as it was" {
+    let r = Recipe.read("sculpt x\nmat steel #808080\npart core steel\n  box (0,0,0) size=(0.4,0.4,0.1)\nplate door over core from=front gap=0.004 thick=0.005 steel\n  outline (-0.1,-0.1) (0.1,-0.1) (0.1,0.1) (-0.1,0.1)\n  tier in=0.012 down=0.0025\n  groove deep=0.003 wide=0.004 (0,-0.05) (0,0.05)\n", .None) catch { Bad { why } => { assert why == ""; return } }
+    for (x, outer) in [(0.095f32, 0.009f32), (0.06, 0.0065), (0.0, 0.0035)] {
+        // From the front inwards: where the plate begins and where it ends.
+        let (from, to): (f32, f32) = (0.0, 0.0)
+        for i in 0..300u32 { let z = 0.015 - i.to_f32() * 0.0001; if r.distance(1, v3(x, 0.0, -0.05 - z), 0.0) < 0.0 { if from == 0.0 { from = z }; to = z } }
+        assert (from - outer).abs() < 0.0006
+        assert (from - to - 0.005).abs() < 0.0006
+    }
+}
+const LEG_TEXT: str = "sculpt t\nmat a #888888\npart leg a\n  limb (0,0,0) (0,0.5,0) r=0.09\nplate p over leg around=(0,0,0),(0,0.5,0),0.1 gap=0.004 thick=0.012 a\n  outline @\n"
+/// A place 0.25 m up the leg, so far from its middle, at an angle.
+fn round_leg(deg: f32, far: f32) -> math.Vec3 { let (sn, cs) = (deg * 0.017453292).sin_cos(); v3(sn * far, 0.25, -cs * far) }
+test "outlines: one that runs across the back of a limb is cut where it says, and one all round has no joint" {
+    // Turned by 60 degrees, the same plate; its two sides lie before and beyond the back.
+    let (a, b) = (Recipe.read(LEG_TEXT.replace("@", "(-40,0.2) (200,0.2) (200,0.4) (-40,0.4)"), .None)?, Recipe.read(LEG_TEXT.replace("@", "(-100,0.2) (140,0.2) (140,0.4) (-100,0.4)"), .None)?)
+    for i in 0..36u32 {
+        let g = i.to_f32() * 10.0 - 180.0
+        assert (a.distance(1, round_leg(g, 0.100), 1.0) - b.distance(1, round_leg(g - 60.0, 0.100), 1.0)).abs() < 0.0002
+    }
+    assert a.distance(1, round_leg(195.0, 0.100), 1.0) < 0.0 && a.distance(1, round_leg(205.0, 0.100), 1.0) > 0.0
+    // All round: at the back it is as thick as in front.
+    let r = Recipe.read(LEG_TEXT.replace("@", "(-180,0.2) (180,0.2) (180,0.4) (-180,0.4)"), .None)?
+    for g in [178.0f32, 179.9, 180.0, -179.9, -178.0] { assert (r.distance(1, round_leg(g, 0.100), 1.0) - r.distance(1, round_leg(0.0, 0.100), 1.0)).abs() < 0.0002 }
+    // Rivets too.
+    let q = Recipe.read("${LEG_TEXT.replace("@", "(-40,0.2) (200,0.2) (200,0.4) (-40,0.4)")}  bolt wide=0.01 deep=0.003 (190,0.25) (20,0.25)\n", .None)?
+    assert q.distance(1, round_leg(190.0, 0.1075), 0.0) < 0.0 && q.distance(1, round_leg(20.0, 0.1075), 0.0) < 0.0 && q.distance(1, round_leg(150.0, 0.1075), 0.0) > 0.0
+}
+test "bolt: with `hole` it goes in as deep as it says, and nowhere else" {
+    // Asked at the outer side: a sheet is pressed in as a whole.
+    let (plain, holed) = (LEG_TEXT.replace("@", "(-40,0.2) (200,0.2) (200,0.4) (-40,0.4)"), "  bolt hole wide=0.01 deep=0.003 (90,0.25)\n")
+    let (a, b) = (Recipe.read(plain, .None)?, Recipe.read("$plain$holed", .None)?)
+    for x in [0.106f32, 0.107, 0.109] {
+        let more = b.distance(1, round_leg(90.0, x), 0.0) - a.distance(1, round_leg(90.0, x), 0.0)
+        assert more > 0.0015 && more < 0.0032
+        for g in [80.0f32, 100.0, 150.0] { assert (b.distance(1, round_leg(g, x), 0.0) - a.distance(1, round_leg(g, x), 0.0)).abs() < 0.00001 }
+    }
+}
+test "a body with a hull cut from it is read, with and without its hands" { provide { std.tasks.PoolTasks } {
+    let cut = "  hull (0.2,0.9,-0.1) (0.9,0.9,-0.1) (0.2,1.0,-0.1) (0.9,1.0,-0.1) (0.2,0.9,0.1) (0.9,0.9,0.1) (0.2,1.0,0.1) (0.9,1.0,0.1) cut\n"
+    let t = "sculpt t\nmat a #888888\npart suit a mirror\n  flesh grow=0.002\n"
+    assert read(t, .Some(armed(1.15)), [])?.parts.len() == 2
+    let r = read("$t$cut", .Some(armed(1.15)), [])?
+    assert r.parts[0].lumps[1].pairs.len() == r.parts[0].lumps[1].line.len() * r.parts[0].lumps[1].line.len()
+} }
+test "gauntlets: near the rim of a wide cuff the distance has no jump" { provide { std.tasks.PoolTasks } {
+    let r = read("sculpt t\nmat a #888888\npart g a\n  glove thick=0.0015 cuff=0.082,0.016,0.018 plates=a\n", .Some(armed(1.15)), [])?
+    let k: u64 = 0
+    for i in 0..r.parts.len() { if r.parts[i].name == "g_plates" { k = i } }
+    let h = r.hands[r.parts[k].lumps[0].own.to_u64()]
+    // Outwards from the arm, half a millimetre at a time: close to the steel a distance changes no faster than the place does.
+    for a in 0..24u64 { for x in [-0.070f32, -0.078, -0.084] {
+        let (sn, cs) = (a.to_f32() * 0.2617994).sin_cos()
+        let was: f32 = 1.0e9
+        for i in 60..200u64 {
+            let d = r.distance(k, h.out(v3(x, cs * i.to_f32() * 0.0005, sn * i.to_f32() * 0.0005)), 1.0)
+            if was.min(d) < 0.010 && was < 1.0e8 { assert (d - was).abs() < 0.0012 }
+            was = d
+        }
+    } }
+} }
+test "part: `whole` keeps what is hidden in a narrow gap" { provide { std.tasks.PoolTasks } {
+    let made: Vec<u64> = []
+    for w in ["", " whole"] {
+        let r = read("sculpt t\nmat a #888888\npart core a$w\n  limb flat (0,0,0) (0,0.8,0) r=0.05\npart sleeve a\n  limb flat (0,0.1,0) (0,0.7,0) r=0.075\n  limb flat (0,0,0) (0,0.8,0) r=0.06 cut\n", .None, [])?
+        let m = r.make(How { map: 64, most: 1500, quick: true }).model
+        // The core in the middle of its height, where the sleeve hides it.
+        let n: u64 = 0
+        for g in m.meshes { if g.name == "core" { for i in 0..g.idx.len() / 3 {
+            let (lo, hi) = (1.0e9f32, -1.0e9f32)
+            for j in 0..3u64 { let y = g.pos[g.idx[i * 3 + j].to_u64() * 3 + 1]; lo = lo.min(y); hi = hi.max(y) }
+            if lo < 0.4 && hi > 0.4 { n += 1 }
+        } } }
+        made.push(n)
+    }
+    assert made[0] == 0 && made[1] >= 6
+} }
+test "flesh: far off the body the distance is as true as near it" { provide { std.tasks.PoolTasks } {
+    // A ball of 8 cm, given in numbers that grow too fast and stop growing at once 5 cm outside.
+    let g = Grid.of(math.Vec3.splat(-0.18), math.Vec3.splat(0.18), 0.006)
+    let first: Vec<f32> = []
+    for z in 0..g.nz { for y in 0..g.ny { for x in 0..g.nx {
+        let r = g.place(x, y, z).length()
+        first.push(if r > 0.13 { 0.03 } else { (r * r - 0.0064) * 9.0 })
+    } } }
+    let d = g.again(first)
+    for k in 0..d.len() {
+        let r = g.place(k % g.nx, k / g.nx % g.ny, k / (g.nx * g.ny)).length() - 0.08
+        if r > -0.06 { assert (d[k] - r.min(REACH)).abs() < 0.0007 }
+    }
+} }

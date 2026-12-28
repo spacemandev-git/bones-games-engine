@@ -1,0 +1,111 @@
+namespace sculpt
+
+// Flat things made by chance: noise that runs in planes instead of waves, and what is broken, bedded or struck out of stone with it.
+
+@overflow(wrap) @inline fn dice(x: i32, y: i32, z: i32, seed: u32) -> f32 {
+    let h = std.i32.cast_unsigned(x) * 0x8da6b343 ^ std.i32.cast_unsigned(y) * 0xd8163841 ^ std.i32.cast_unsigned(z) * 0xcb1ab31f ^ seed * 0x9e3779b9
+    h = (h ^ (h >> 15)) * 0x2c1b3c6d
+    h = (h ^ (h >> 12)) * 0x297a2d39
+    h = h ^ (h >> 15)
+    (h >> 8).to_f32() / 8388608.0 - 1.0
+}
+/// Chance from -1 to 1 for the number `i`: the same for the same number.
+fn by_chance(i: u64, seed: u32) -> f32 { dice((i % 1000000).to_i32(), 17, -5, seed) }
+/// Noise from -1 to 1 that runs straight between the corners of a grid of tetrahedra: only planes and the edges between them. It rises by at most 2 a unit along an axis.
+fn planar(p: math.Vec3, seed: u32) -> f32 {
+    let (fx, fy, fz) = (p.x.floor(), p.y.floor(), p.z.floor())
+    let (i, j, k) = (fx.to_i32(), fy.to_i32(), fz.to_i32())
+    let (x, y, z) = (p.x - fx, p.y - fy, p.z - fz)
+    let (a, d) = (dice(i, j, k, seed), dice(i + 1, j + 1, k + 1, seed))
+    // Along the axes in the order of how far the place is along each.
+    if x >= y {
+        if y >= z { let (b, c) = (dice(i + 1, j, k, seed), dice(i + 1, j + 1, k, seed)); return a + (b - a) * x + (c - b) * y + (d - c) * z }
+        if x >= z { let (b, c) = (dice(i + 1, j, k, seed), dice(i + 1, j, k + 1, seed)); return a + (b - a) * x + (c - b) * z + (d - c) * y }
+        let (b, c) = (dice(i, j, k + 1, seed), dice(i + 1, j, k + 1, seed))
+        return a + (b - a) * z + (c - b) * x + (d - c) * y
+    }
+    if x >= z { let (b, c) = (dice(i, j + 1, k, seed), dice(i + 1, j + 1, k, seed)); return a + (b - a) * y + (c - b) * x + (d - c) * z }
+    if y >= z { let (b, c) = (dice(i, j + 1, k, seed), dice(i, j + 1, k + 1, seed)); return a + (b - a) * y + (c - b) * z + (d - c) * x }
+    let (b, c) = (dice(i, j, k + 1, seed), dice(i, j + 1, k + 1, seed))
+    a + (b - a) * z + (c - b) * y + (d - c) * x
+}
+/// From `a` to `b` in a straight slope from 0 to 1: a cut edge, where `smooth` gives a melted one.
+@inline fn ramp(a: f32, b: f32, x: f32) -> f32 { unit((x - a) / (b - a)) }
+/// Broken stone, -1 to 1: large planes that meet in edges, smaller ones on them, and here and there a ledge where a piece has come off.
+fn broken_stone(q: math.Vec3) -> f32 {
+    let w = v3(planar(q.scale(0.61), 71), planar(q.scale(0.61), 72), planar(q.scale(0.61), 73)).scale(0.45)
+    let e = q.add(w)
+    let h = planar(e, 74) * 0.72 + planar(e.scale(2.7), 75) * 0.22
+    // Ledges: every third of the height the stone breaks off.
+    let t = h * 2.2 + 0.31
+    let c = t.floor()
+    let step = (c + ramp(0.86, 1.0, t - c) - 0.31) / 2.2
+    mixf(h, step + (t - c) * 0.12, 0.55)
+}
+/// Cloth that is held somewhere: backs that rise from it, one side of each steeper than the other, no two as high or as long. `y` counts them, `a`
+/// is how far along they are. Cloth never sinks in, or whatever is below would show.
+fn Stamp.draped(s: Stamp, p: math.Vec3, y0: f32, a: f32, long: f32, gap: f32, fade: f32) -> (f32, f32) {
+    let y = y0 * s.stretch + model.noise3(p.scale(0.35 / s.wide), 95) * 0.55
+    let c = y.floor()
+    let f = y - c
+    let own = model.noise3(v3(c * 0.77 + 0.4, a * 0.45 / s.wide, 0.5), 96)
+    let steep = 0.40 + 0.16 * dice(c.to_i32(), 3, 7, 97)
+    let t = if f < steep { f / steep } else { (1.0 - f) / (1.0 - steep) }
+    // Where its lines end a fold runs out, one sooner than the next; lines that close go all round.
+    let (e, late) = (a / long, 0.16 + 0.14 * dice(c.to_i32(), 5, 11, 98))
+    let ends = if long > 1.0e8 { 1.0f32 } else { smooth(0.0, late + 0.12, e) * smooth(0.0, 0.42 - late, 1.0 - e) }
+    let high = unit(0.62 + own * 0.75) * unit(gap / s.wide) * fade * ends
+    (t * (2.0 - t) * high * s.deep, (1.0 - smooth(0.0, 0.22, t)) * 0.45 * high)
+}
+/// Beds of stone: straight, each of a thickness of its own, broken off in corners, with a sharp shadow under each.
+fn Stamp.beds(s: Stamp, p: math.Vec3) -> f32 {
+    let q = p.scale(1.0 / s.step)
+    let y = q.dot(s.board.v)
+    y += planar(q.scale(0.23), 91) * 0.35
+    y += model.noise3(v3(0.5, y * 0.8, 9.5), 92) * 0.45
+    let c = y.floor()
+    let f = y - c
+    let e = ramp(0.93, 1.0, f)
+    let b = bed(s, q, c)
+    if e > 0.0 { b = mixf(b, bed(s, q, c + 1.0), e) }
+    // Weather has taken the upper rim of each bed back a little.
+    b - 0.22 * ramp(0.55, 0.93, f) * (1.0 - e)
+}
+fn bed(s: Stamp, q: math.Vec3, i: f32) -> f32 {
+    let (x, z) = (q.dot(s.board.u), q.dot(s.board.w))
+    let h = planar(v3(i * 7.31 + 0.4, x * 0.34, z * 0.34), 93) * 0.75 + planar(v3(i * 3.17 + 0.2, x * 1.1, z * 1.1), 94) * 0.25
+    // Blocks fall off whole: a bed either stands out or is gone back.
+    let t = h * 1.6 + 0.5
+    mixf(h, (t.floor() + ramp(0.88, 1.0, t - t.floor()) - 0.5) / 1.6, 0.6)
+}
+/// Craters of all sizes from `wide` down to a sixth of it, few large and many small: bowls with a sharp raised rim. Height, -1 to 0.3 or so.
+fn Stamp.craters(s: Stamp, p: math.Vec3) -> (f32, f32) {
+    let (h, in_) = (0.0f32, 0.0f32)
+    let size = s.wide
+    for o in 0..3u32 {
+        // Cells twice as wide as the largest crater in them, so that only the next ones count.
+        let q = p.scale(0.5 / size).add(math.Vec3.splat(o.to_f32() * 3.7))
+        let (i, j, k) = ((q.x - 0.5).floor().to_i32(), (q.y - 0.5).floor().to_i32(), (q.z - 0.5).floor().to_i32())
+        for n in 0..8i32 {
+            let (a, b, c) = (i + (n & 1), j + (n >> 1 & 1), k + (n >> 2 & 1))
+            let r = 0.12 + 0.13 * (dice(a, b, c, 201 + o) * 0.5 + 0.5)
+            if dice(a, b, c, 205 + o) > 0.35 { continue }
+            let at = v3(a.to_f32() + 0.5 + dice(a, b, c, 211 + o) * 0.22, b.to_f32() + 0.5 + dice(a, b, c, 215 + o) * 0.22, c.to_f32() + 0.5 + dice(a, b, c, 219 + o) * 0.22)
+            let d = q.distance(at) / r
+            if d > 1.6 { continue }
+            let bowl = if d < 1.0 { d * d - 1.0 } else { 0.0 }
+            let rim = 0.28 * (if d < 1.0 { ramp(0.72, 1.0, d) } else { 1.0 - smooth(1.0, 1.6, d) })
+            h += (bowl + rim) * r * 4.0 * size / s.wide
+            in_ = in_.max(ramp(1.0, 0.8, d))
+        }
+        size *= 0.42
+    }
+    (h, in_)
+}
+/// A crack: sharp, crooked, of changing width, thin at its ends. How deep it is there, 0 to 1. `t` 0 to 1: how far along.
+fn cracked(d: f32, at: f32, long: f32, wide: f32) -> f32 {
+    let t = unit(at / long)
+    let w = wide * 0.5 * (0.65 + 0.45 * planar(v3(at * 0.5 / wide, 0.5, 0.5), 84)) * smooth(0.0, 0.25, t).sqrt() * ramp(0.0, 0.2, 1.0 - t).sqrt()
+    if w < 1.0e-6 { return 0.0 }
+    unit(1.0 - d.abs() / w)
+}

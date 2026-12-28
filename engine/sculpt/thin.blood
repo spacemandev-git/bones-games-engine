@@ -1,0 +1,587 @@
+namespace sculpt
+
+// Fewer triangles: two points of an edge fall together, again and again, always those that are missed least. What counts is measured, not guessed:
+// every point of the fine net stays with the triangle nearest to it, and no step may leave one of them farther away than the limit. The same code
+// makes the light mesh from the net and the far levels from the light mesh. There each corner has a place in the map, and it counts as well how far
+// the picture slips over the surface.
+
+/// Points `u` and `v` may fall together. `age` tells whether something has changed there since that was asked.
+@derive(Copy) struct Step { cost: f32, u: u32, v: u32, age: u32 }
+/// Triangles on their way to fewer.
+struct Thin {
+    p: Vec<math.Vec3> = []
+    /// Three points a triangle; NONE where one is gone.
+    tri: Vec<u32> = []
+    /// Per corner its place in the map, in metres of the surface; empty while there is no map.
+    uv: Vec<math.Vec2> = []
+    /// Per triangle a number, with a map that of its patch. Between two numbers lies a line that has to stay, such as a ring round a knee.
+    zone: Vec<u32> = []
+    /// Per point the first of its corners, per corner the next one there.
+    first: Vec<u32> = []
+    link: Vec<u32> = []
+    /// Per point the planes round it (Garland and Heckbert 1997): they say where a merged point lies best.
+    q: Vec<f64> = []
+    age: Vec<u32> = []
+    /// Points of the shape: where, how many times farther off than others each may be, where in the map, and in which zone.
+    spot: Vec<math.Vec3> = []
+    lax: Vec<f32> = []
+    /// Which way the surface looks there: no triangle that stands for the point may look the other way.
+    look: Vec<math.Vec3> = []
+    map: Vec<math.Vec2> = []
+    home: Vec<u32> = []
+    /// Per triangle the first of its points of the shape, per such point the next.
+    head: Vec<u32> = []
+    next: Vec<u32> = []
+    heap: Vec<Step> = []
+    /// Triangles that are left.
+    left: u64 = 0
+    /// Notes while one step is weighed.
+    mark: Vec<u32> = []
+    turn: u32 = 0
+    round: Vec<u32> = []
+    dying: Vec<u32> = []
+    to: Vec<(u32, u32, f32)> = []
+    many: Vec<u32> = []
+    fan: Vec<Fan> = []
+    /// Per point what `lines` said last.
+    kind: Vec<u32> = []
+    /// Points that must stay where they are, at the border of a zone; empty when there are none.
+    held: Vec<bool> = []
+    /// What `run` was told that a step may cost.
+    cap: f32 = 0.0
+}
+/// What a step would do: where the point goes, which end of the edge kept its place, and what it costs.
+@derive(Copy) struct Deed { cost: f32, at: math.Vec3 }
+/// A triangle round a point that moves: its corner there, the ways from there to the other two, and the places of all three in the map.
+/// The rest is worked out once for all points that are held against it: the way it looks, and what turns two products into shares of its corners.
+@derive(Copy) struct Fan { c: u32, ab: math.Vec3, ac: math.Vec3, a: math.Vec2, b: math.Vec2, d: math.Vec2, n: math.Vec3, x: math.Vec3, y: math.Vec3 }
+fn Fan.of(c: u32, ab: math.Vec3, ac: math.Vec3, now: math.Vec3, a: math.Vec2, b: math.Vec2, d: math.Vec2) -> Fan {
+    let k = 1.0 / now.length_sq().max(1.0e-30)
+    Fan { c, ab, ac, a, b, d, n: now.scale(k.sqrt()), x: ac.cross(now).scale(k), y: now.cross(ab).scale(k) }
+}
+const PL: u64 = 11
+/// Of two steps that cost the same the shorter one comes first, by this share of its length.
+const SHORT: f32 = 0.0003
+/// How much a picture that slips counts against a surface that moves.
+const SLIP: f32 = 0.35
+const NEVER: f32 = 1.0e18
+/// A triangle looks away from a point of the shape where the ways they look make more than about 107 degrees.
+const AWAY: f32 = -0.3
+
+fn near(c: u64, k: u64) -> u64 { c - c % 3 + (c + k) % 3 }
+fn Thin.of(p: [math.Vec3], tri: [u32], uv: [math.Vec2], zone: [u32], lax: [f32]) -> Thin {
+    let t = Thin { p: p.to_vec(), tri: tri.to_vec(), uv: uv.to_vec(), zone: zone.to_vec(), left: tri.len() / 3 }
+    let (n, m) = (p.len(), tri.len())
+    t.first = Vec.filled(n, NONE)
+    t.link = Vec.filled(m, NONE)
+    t.q = Vec.filled(n * PL, 0.0f64)
+    t.age = Vec.filled(n, 0u32)
+    t.mark = Vec.filled(n, 0u32)
+    t.head = Vec.filled(m / 3, NONE)
+    for i in 0..m {
+        let c = m - 1 - i
+        t.link[c] = t.first[tri[c].to_u64()]
+        t.first[tri[c].to_u64()] = c.to_u32()
+    }
+    for f in 0..m / 3 {
+        let (a, b, c) = (p[tri[f * 3].to_u64()], p[tri[f * 3 + 1].to_u64()], p[tri[f * 3 + 2].to_u64()])
+        let w = b.sub(a).cross(c.sub(a))
+        let area = w.length().to_f64()
+        w = w.normalize_or_zero()
+        for k in 0..3u64 { t.plane(tri[f * 3 + k], w, a, area) }
+        for k in 0..3u64 {
+            // Rims, seams and rings are held by a wall across the surface.
+            let i = f * 3 + k
+            let o = t.across(i)
+            if o != NONE && !t.seam(i, o.to_u64()) { continue }
+            let (g, h) = (tri[i], tri[near(i, 1)])
+            let d = p[h.to_u64()].sub(p[g.to_u64()])
+            let wall = d.cross(w).normalize_or_zero()
+            let much = d.length_sq().to_f64() * if o == NONE { 4.0 } else { 2.0 }
+            t.plane(g, wall, p[g.to_u64()], much)
+            t.plane(h, wall, p[g.to_u64()], much)
+        }
+    }
+    // The points of the shape: the corners, and on a mesh that is light already some between them.
+    let had: Vec<bool> = Vec.filled(n, false)
+    let look: Vec<math.Vec3> = Vec.filled(n, math.Vec3.ZERO)
+    for c in 0..m { let f = c / 3 * 3; look[tri[c].to_u64()] = look[tri[c].to_u64()].add(p[tri[f + 1].to_u64()].sub(p[tri[f].to_u64()]).cross(p[tri[f + 2].to_u64()].sub(p[tri[f].to_u64()]))) }
+    for x in mut look { x = x.normalize_or_zero() }
+    for f in 0..m / 3 {
+        for k in 0..3u64 {
+            let c = f * 3 + k
+            let i = tri[c].to_u64()
+            if had[i] && uv.len() == 0 { continue }
+            had[i] = true
+            t.dab(f, p[i], look[i], lax[i], if uv.len() > 0 { uv[c] } else { math.Vec2.ZERO })
+        }
+        if uv.len() == 0 { continue }
+        let (i, j, k) = (tri[f * 3].to_u64(), tri[f * 3 + 1].to_u64(), tri[f * 3 + 2].to_u64())
+        for w in [(0.5f32, 0.5f32), (0.0, 0.5), (0.5, 0.0), (0.33333, 0.33333)] {
+            let r = 1.0 - w.0 - w.1
+            t.dab(f, p[i].scale(w.0).add(p[j].scale(w.1)).add(p[k].scale(r)), look[i].scale(w.0).add(look[j].scale(w.1)).add(look[k].scale(r)), lax[i] * w.0 + lax[j] * w.1 + lax[k] * r, uv[f * 3].scale(w.0).add(uv[f * 3 + 1].scale(w.1)).add(uv[f * 3 + 2].scale(r)))
+        }
+    }
+    t
+}
+fn Thin.dab(mut t: Thin, f: u64, p: math.Vec3, look: math.Vec3, lax: f32, uv: math.Vec2) {
+    t.next.push(t.head[f])
+    t.head[f] = t.spot.len().to_u32()
+    t.spot.push(p)
+    t.look.push(look)
+    t.lax.push(lax)
+    if t.uv.len() > 0 { t.map.push(uv); t.home.push(t.zone[f]) }
+}
+fn Thin.plane(mut t: Thin, v: u32, n: math.Vec3, o: math.Vec3, w: f64) {
+    let k = v.to_u64() * PL
+    let (a, b, c) = (n.x.to_f64(), n.y.to_f64(), n.z.to_f64())
+    let d = -(a * o.x.to_f64() + b * o.y.to_f64() + c * o.z.to_f64())
+    let e = [a * a, a * b, a * c, a * d, b * b, b * c, b * d, c * c, c * d, d * d, 1.0f64]
+    for i in 0..PL { t.q[k + i] += e[i] * w }
+}
+/// The corner that begins the edge of corner `c` the other way round, in the triangle beside it.
+fn Thin.across(t: Thin, c: u64) -> u32 {
+    let (a, b) = (t.tri[c], t.tri[near(c, 1)])
+    let i = t.first[b.to_u64()]
+    while i != NONE {
+        if t.tri[i.to_u64()] == b && t.tri[near(i.to_u64(), 1)] == a { return i }
+        i = t.link[i.to_u64()]
+    }
+    NONE
+}
+/// Whether the map or a ring parts the two sides of an edge, given by the corners that begin it on both.
+fn Thin.seam(t: Thin, c: u64, o: u64) -> bool {
+    if t.zone.len() > 0 && t.zone[c / 3] != t.zone[o / 3] { return true }
+    t.uv.len() > 0 && (t.uv[c] != t.uv[near(o, 1)] || t.uv[near(c, 1)] != t.uv[o])
+}
+fn before(a: Step, b: Step) -> bool { if a.cost != b.cost { a.cost < b.cost } else if a.u != b.u { a.u < b.u } else { a.v < b.v } }
+fn Thin.wait(mut t: Thin, a: u32, b: u32, cost: f32) {
+    let s = Step { cost, u: std.num.min(a, b), v: std.num.max(a, b), age: t.age[a.to_u64()] + t.age[b.to_u64()] }
+    let i = t.heap.len()
+    t.heap.push(s)
+    while i > 0 {
+        let up = (i - 1) / 2
+        if !before(s, t.heap[up]) { break }
+        t.heap[i] = t.heap[up]
+        i = up
+    }
+    t.heap[i] = s
+}
+fn Thin.pull(mut t: Thin) -> Step {
+    let best = t.heap[0]
+    let n = t.heap.len() - 1
+    let s = t.heap[n]
+    t.heap.truncate(n)
+    if n == 0 { return best }
+    let i: u64 = 0
+    while true {
+        let k = i * 2 + 1
+        if k >= n { break }
+        if k + 1 < n && before(t.heap[k + 1], t.heap[k]) { k += 1 }
+        if !before(t.heap[k], s) { break }
+        t.heap[i] = t.heap[k]
+        i = k
+    }
+    t.heap[i] = s
+    best
+}
+/// Where the point that two become lies best by their planes, and how far off those are on the average.
+fn Thin.best(t: Thin, u: u32, v: u32) -> (math.Vec3, f32) {
+    let (i, j) = (u.to_u64() * PL, v.to_u64() * PL)
+    let (a, b) = (t.p[u.to_u64()], t.p[v.to_u64()])
+    let mid = a.add(b).scale(0.5)
+    let q: [f64; 11] = [0.0f64; 11]
+    for k in 0..PL { q[k] = t.q[i + k] + t.q[j + k] }
+    // A soft pull towards the middle decides where the planes leave it open.
+    let e = q[10] * 0.002 + 0.000000000000001
+    let (mx, my, mz) = (mid.x.to_f64(), mid.y.to_f64(), mid.z.to_f64())
+    let (xx, xy, xz, yy, yz, zz) = (q[0] + e, q[1], q[2], q[4] + e, q[5], q[7] + e)
+    let (gx, gy, gz) = (-(q[0] * mx + q[1] * my + q[2] * mz + q[3]), -(q[1] * mx + q[4] * my + q[5] * mz + q[6]), -(q[2] * mx + q[5] * my + q[7] * mz + q[8]))
+    let (c0, c1, c2) = (yy * zz - yz * yz, xz * yz - xy * zz, xy * yz - xz * yy)
+    let det = xx * c0 + xy * c1 + xz * c2
+    let at = mid
+    if det > 0.0 {
+        let d = v3(((c0 * gx + c1 * gy + c2 * gz) / det).to_f32(), ((c1 * gx + (xx * zz - xz * xz) * gy + (xy * xz - xx * yz) * gz) / det).to_f32(), ((c2 * gx + (xy * xz - xx * yz) * gy + (xx * yy - xy * xy) * gz) / det).to_f32())
+        if d.length() < a.distance(b) * 1.5 { at = mid.add(d) }
+    }
+    let (x, y, z) = (at.x.to_f64(), at.y.to_f64(), at.z.to_f64())
+    let s = x * (q[0] * x + 2.0 * (q[1] * y + q[2] * z + q[3])) + y * (q[4] * y + 2.0 * (q[5] * z + q[6])) + z * (q[7] * z + 2.0 * q[8]) + q[9]
+    (at, (s.max(0.0) / (q[10] + 0.000000000000001)).sqrt().to_f32())
+}
+/// 0: free on the surface, 2: on a line such as a rim or a seam, else a place where lines end or meet.
+fn Thin.lines(t: Thin, v: u32) -> u32 {
+    let n: u32 = 0
+    let i = t.first[v.to_u64()]
+    while i != NONE {
+        let c = i.to_u64()
+        let o = t.across(c)
+        if o == NONE || t.seam(c, o.to_u64()) { n += 1 }
+        // The edge that comes in counts only where nothing goes out beside it.
+        if t.across(near(c, 2)) == NONE { n += 1 }
+        i = t.link[c]
+    }
+    n
+}
+/// The corners round `u` and `v` whose triangles stay, and the triangles that go. False when the two cannot fall together without a fold.
+fn Thin.gather(mut t: Thin, u: u32, v: u32) -> bool {
+    t.round.clear()
+    t.dying.clear()
+    t.turn += 2
+    let i = t.first[v.to_u64()]
+    while i != NONE {
+        let c = i.to_u64()
+        let (a, b) = (t.tri[near(c, 1)], t.tri[near(c, 2)])
+        t.mark[a.to_u64()] = t.turn
+        t.mark[b.to_u64()] = t.turn
+        if a == u || b == u { t.dying.push((c / 3).to_u32()) } else { t.round.push(i) }
+        i = t.link[c]
+    }
+    let shared: u64 = 0
+    i = t.first[u.to_u64()]
+    while i != NONE {
+        let c = i.to_u64()
+        let (a, b) = (t.tri[near(c, 1)], t.tri[near(c, 2)])
+        for e in [a, b] { if e != v && t.mark[e.to_u64()] == t.turn { shared += 1; t.mark[e.to_u64()] = t.turn + 1 } }
+        if a != v && b != v { t.round.push(i) }
+        i = t.link[c]
+    }
+    t.dying.len() > 0 && shared <= t.dying.len() && t.round.len() > 1
+}
+/// What it costs to let `u` and `v` fall together, at most `cap`; more than that is NEVER.
+fn Thin.weigh(mut t: Thin, u: u32, v: u32, cap: f32) -> Deed {
+    let no = Deed { cost: NEVER, at: math.Vec3.ZERO }
+    // What is held is `v`, if one of them is.
+    let fast = t.held.len() > 0 && t.held[v.to_u64()]
+    if (fast && t.held[u.to_u64()]) || !t.gather(u, v) { return no }
+    let (a, b) = (t.p[u.to_u64()], t.p[v.to_u64()])
+    let (at, _) = t.best(u, v)
+    let (lu, lv) = (t.kind[u.to_u64()], if fast { 3 } else { t.kind[v.to_u64()] })
+    let long = a.distance(b)
+    let more = long * SHORT
+    let (one, two): (math.Vec3, Option<math.Vec3>) = (at, .None)
+    if lu > 0 || lv > 0 {
+        let line = false
+        for f in t.dying { for k in 0..3u64 {
+            let c = f.to_u64() * 3 + k
+            let (x, y) = (t.tri[c], t.tri[near(c, 1)])
+            if (x == u && y == v) || (x == v && y == u) {
+                let o = t.across(c)
+                if o == NONE || t.seam(c, o.to_u64()) { line = true }
+            }
+        } }
+        if lu == 0 { one = b } else if lv == 0 { one = a } else if line {
+            if lu != 2 && lv != 2 { one = a; two = .Some(b) } else if lu != 2 { one = a } else if lv != 2 { one = b } else if t.uv.len() > 0 { one = a.mix(b, unit(at.sub(a).dot(b.sub(a)) / (long * long).max(1.0e-18))) }
+        } else if t.uv.len() == 0 { return no } else {
+            // A narrow band between two seams goes as a whole: what was painted on it is lost.
+            one = a
+            two = .Some(b)
+            more += long * 0.5
+        }
+    }
+    let first = t.cost_at(u, v, one, cap, more)
+    if two is .Some(w) {
+        let second = t.cost_at(u, v, w, cap, more)
+        if second.cost < first.cost { return second }
+    }
+    if first.cost == NEVER && lu == 0 && lv == 0 {
+        // Folded at the best place: one of the two ends may do.
+        let (x, y) = (t.cost_at(u, v, a, cap, more), t.cost_at(u, v, b, cap, more))
+        return if x.cost <= y.cost { x } else { y }
+    }
+    first
+}
+/// The nearest place of a triangle `a`, `a + ab`, `a + ac` to `a + ap`: the square of the distance and the shares of the second and third corner.
+fn on_tri(ab: math.Vec3, ac: math.Vec3, ap: math.Vec3) -> (f32, f32, f32) {
+    let (d1, d2) = (ab.dot(ap), ac.dot(ap))
+    let (s, t) = (0.0f32, 0.0f32)
+    let bp = ap.sub(ab)
+    let cp = ap.sub(ac)
+    let (d3, d4, d5, d6) = (ab.dot(bp), ac.dot(bp), ab.dot(cp), ac.dot(cp))
+    let (vc, vb, va) = (d1 * d4 - d3 * d2, d5 * d2 - d1 * d6, d3 * d6 - d5 * d4)
+    if d1 <= 0.0 && d2 <= 0.0 { }
+    else if d3 >= 0.0 && d4 <= d3 { s = 1.0 }
+    else if d6 >= 0.0 && d5 <= d6 { t = 1.0 }
+    else if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 { s = d1 / (d1 - d3).max(1.0e-20) }
+    else if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 { t = d2 / (d2 - d6).max(1.0e-20) }
+    else if va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0 { t = (d4 - d3) / (d4 - d3 + d5 - d6).max(1.0e-20); s = 1.0 - t }
+    else { let k = 1.0 / (va + vb + vc).max(1.0e-30); s = vb * k; t = vc * k }
+    (ap.sub(ab.scale(s)).sub(ac.scale(t)).length_sq(), s, t)
+}
+/// The place in the map that the corner `c` gets when its point goes to `at`: that of its patch on the edge that falls together, else what it has.
+fn Thin.moved(t: Thin, c: u64, u: u32, v: u32, at: math.Vec3) -> math.Vec2 {
+    let old = t.uv[c]
+    for f in t.dying {
+        let (cu, cv, cw) = (NONE, NONE, NONE)
+        for k in 0..3u32 { let i = f * 3 + k; let w = t.tri[i.to_u64()]; if w == u { cu = i } else if w == v { cv = i } else { cw = i } }
+        let (i, j, k) = (cu.to_u64(), cv.to_u64(), cw.to_u64())
+        if old != t.uv[if t.tri[c] == u { i } else { j }] || t.zone[c / 3] != t.zone[f.to_u64()] { continue }
+        let (e, g, d) = (t.p[v.to_u64()].sub(t.p[u.to_u64()]), t.p[t.tri[k].to_u64()].sub(t.p[u.to_u64()]), at.sub(t.p[u.to_u64()]))
+        if d.length_sq() == 0.0 { return t.uv[i] }
+        if at == t.p[v.to_u64()] { return t.uv[j] }
+        let (ee, eg, gg, de, dg) = (e.dot(e), e.dot(g), g.dot(g), d.dot(e), d.dot(g))
+        let det = ee * gg - eg * eg
+        let (x, y) = if det > ee * gg * 0.0004 { ((de * gg - dg * eg) / det, (dg * ee - de * eg) / det) } else { (de / ee.max(1.0e-20), 0.0f32) }
+        return t.uv[i].add(t.uv[j].sub(t.uv[i]).scale(x)).add(t.uv[k].sub(t.uv[i]).scale(y))
+    }
+    old
+}
+fn Thin.cost_at(mut t: Thin, u: u32, v: u32, at: math.Vec3, cap: f32, more: f32) -> Deed {
+    let no = Deed { cost: NEVER, at }
+    if more > cap { return no }
+    let new = std.mem.take(mut t.fan)
+    new.clear()
+    let d = t.cost_with(u, v, at, cap, more, mut new)
+    t.fan = move new
+    d
+}
+fn Thin.cost_with(mut t: Thin, u: u32, v: u32, at: math.Vec3, cap: f32, more: f32, mut new: Vec<Fan>) -> Deed {
+    let no = Deed { cost: NEVER, at }
+    let thin = 0.0f32
+    for i in t.round {
+        let c = i.to_u64()
+        let (j, k) = (near(c, 1), near(c, 2))
+        let (o, b, d) = (t.p[t.tri[c].to_u64()], t.p[t.tri[j].to_u64()], t.p[t.tri[k].to_u64()])
+        let (old, ab, ac) = (b.sub(o).cross(d.sub(o)), b.sub(at), d.sub(at))
+        let now = ab.cross(ac)
+        let (l0, l1) = (old.length(), now.length())
+        let side = ab.length_sq().max(ac.length_sq()).max(b.distance_sq(d))
+        // No triangle turns over, none becomes a needle that was none.
+        if l1 < side * 0.0005 && l1 < l0 { return no }
+        if l1 > 1.0e-12 && l0 > 1.0e-12 && now.dot(old) < 0.35 * l0 * l1 { return no }
+        let shape = l1 / side.max(1.0e-18)
+        if shape < 0.06 { thin = thin.max((1.0 - shape / 0.06) * side.sqrt()) }
+        if t.uv.len() == 0 { new.push(Fan.of(i, ab, ac, now, math.Vec2.ZERO, math.Vec2.ZERO, math.Vec2.ZERO)); continue }
+        let w = t.moved(c, u, v, at)
+        let (m, n) = (t.uv[j], t.uv[k])
+        let (s0, s1) = (cross2(t.uv[c], m, n), cross2(w, m, n))
+        if s1 * s0 < 0.0 || (s1.abs() < l1 * 0.05 && s1.abs() < s0.abs()) { return no }
+        new.push(Fan.of(i, ab, ac, now, w, m, n))
+    }
+    // A needle costs a little, so that others go first.
+    let cost = more + thin * 0.0008
+    if cost > cap { return no }
+    t.to.clear()
+    for g in 0..t.round.len() + t.dying.len() {
+        let f = if g < t.round.len() { t.round[g] / 3 } else { t.dying[g - t.round.len()] }
+        let s = t.head[f.to_u64()]
+        while s != NONE {
+            let i = s.to_u64()
+            let p = t.spot[i].sub(at)
+            let (least, far) = (1.0e30f32, 0.0f32)
+            let who: u32 = 0
+            for x in 0..new.len() {
+                let e = new[x]
+                // Never nearer than its plane is.
+                let high = p.dot(e.n)
+                let d = high * high
+                if d >= least { continue }
+                let (g1, g2) = (p.dot(e.x), p.dot(e.y))
+                if g1 < 0.0 || g2 < 0.0 || g1 + g2 > 1.0 { let q = on_tri(e.ab, e.ac, p); d = q.0; g1 = q.1; g2 = q.2 }
+                let sum = d
+                if t.uv.len() > 0 {
+                    if t.zone[e.c.to_u64() / 3] == t.home[i] {
+                        let slip = e.a.scale(1.0 - g1 - g2).add(e.b.scale(g1)).add(e.d.scale(g2)).distance(t.map[i]) * SLIP
+                        sum = d + slip * slip
+                    } else { sum = d * 1.02 + 0.00000001 }
+                }
+                if sum < least { least = sum; far = sum; who = x.to_u32(); if sum < 1.0e-14 { break } }
+            }
+            if new[who.to_u64()].n.dot(t.look[i]) < AWAY { return no }
+            let l = far.sqrt() / t.lax[i]
+            if l + more > cap { return no }
+            if l + more > cost { cost = l + more }
+            t.to.push((s, who, l))
+            s = t.next[i]
+        }
+    }
+    // Points of the shape that lay well were left out. The two that fall together stand for them: neither may be far from what takes their place.
+    let loose: f32 = 1.0
+    for x in t.to { loose = loose.max(t.lax[x.0.to_u64()]) }
+    for w in [u, v] {
+        let p = t.p[w.to_u64()].sub(at)
+        let least = p.length_sq()
+        if least == 0.0 { continue }
+        for e in new { least = least.min(on_tri(e.ab, e.ac, p).0) }
+        if least > cap * cap * 4.0 * loose * loose { return no }
+    }
+    // For a triangle without a point of the shape its neighbour speaks: no edge is folded that was not.
+    for x in 0..new.len() {
+        if t.to.any({ q => q.1 == x.to_u32() }) { continue }
+        let (e, f) = (new[x], t.round[x].to_u64() / 3)
+        let c = near(e.c.to_u64(), 1)
+        let o = t.across(c)
+        if o == NONE { continue }
+        let (m, was) = (t.area(o.to_u64() / 3).normalize_or_zero(), t.area(f).normalize_or_zero())
+        if m.dot(e.n) < -0.5 && m.dot(e.n) < m.dot(was) - 0.1 { return no }
+    }
+    Deed { cost, at }
+}
+/// On a triangle with so many points of the shape those that lie well are left out by and by: the others are enough to tell when it leaves the shape.
+const ENOUGH: u32 = 6
+fn Thin.area(t: Thin, f: u64) -> math.Vec3 { let a = t.p[t.tri[f * 3].to_u64()]; t.p[t.tri[f * 3 + 1].to_u64()].sub(a).cross(t.p[t.tri[f * 3 + 2].to_u64()].sub(a)) }
+/// Lets `u` fall onto `v` as weighed last.
+fn Thin.fold(mut t: Thin, u: u32, v: u32, at: math.Vec3) {
+    if t.uv.len() > 0 {
+        let fresh = [t.moved(i.to_u64(), u, v, at) for i in t.round]
+        for g in 0..t.round.len() { t.uv[t.round[g].to_u64()] = fresh[g] }
+    }
+    for f in t.dying { for k in 0..3u64 { t.tri[f.to_u64() * 3 + k] = NONE }; t.head[f.to_u64()] = NONE }
+    for i in t.round { t.head[i.to_u64() / 3] = NONE }
+    t.many.clear()
+    for _i in t.round { t.many.push(0) }
+    let worst: f32 = 0.0
+    for x in t.to { worst = worst.max(x.2) }
+    for x in t.to {
+        t.many[x.1.to_u64()] += 1
+        // Every second one goes, then three of four, then seven of eight.
+        let n = t.many[x.1.to_u64()] / ENOUGH
+        if n > 0 && x.2 < worst.max(t.cap * 0.04) * 0.5 && (x.0 & if n == 1 { 1 } else if n < 4 { 3 } else { 7 }) != 0 { continue }
+        let f = t.round[x.1.to_u64()].to_u64() / 3
+        t.next[x.0.to_u64()] = t.head[f]
+        t.head[f] = x.0
+    }
+    // The corners of both hang on `v` now; those of triangles that went are left out of every chain.
+    let chain = NONE
+    for i in t.round { t.tri[i.to_u64()] = v; t.link[i.to_u64()] = chain; chain = i }
+    t.first[v.to_u64()] = chain
+    t.first[u.to_u64()] = NONE
+    for f in t.dying { t.left -= 1; let _ = f }
+    t.p[v.to_u64()] = at
+    for k in 0..PL { t.q[v.to_u64() * PL + k] += t.q[u.to_u64() * PL + k] }
+    t.age[v.to_u64()] += 1
+    t.age[u.to_u64()] += 1
+}
+/// Takes corners of gone triangles out of the chain of a point.
+fn Thin.tidy(mut t: Thin, v: u32) {
+    let (i, last) = (t.first[v.to_u64()], NONE)
+    t.first[v.to_u64()] = NONE
+    while i != NONE {
+        let to = t.link[i.to_u64()]
+        if t.tri[i.to_u64()] == v {
+            t.link[i.to_u64()] = NONE
+            if last == NONE { t.first[v.to_u64()] = i } else { t.link[last.to_u64()] = i }
+            last = i
+        }
+        i = to
+    }
+}
+/// Every step that costs less than `cap`, the cheapest first, down to `least` triangles.
+fn Thin.run(mut t: Thin, cap: f32, least: u64) {
+    t.heap.clear()
+    t.cap = cap
+    t.kind = [t.lines(i.to_u32()) for i in 0..t.p.len()]
+    for c in 0..t.tri.len() {
+        let a = t.tri[c]
+        if a == NONE { continue }
+        let b = t.tri[near(c, 1)]
+        if a < b || t.across(c) == NONE { t.ask(a, b, cap) }
+    }
+    while t.heap.len() > 0 && t.left > least {
+        let s = t.pull()
+        if t.first[s.u.to_u64()] == NONE || t.first[s.v.to_u64()] == NONE || s.age != t.age[s.u.to_u64()] + t.age[s.v.to_u64()] { continue }
+        let (u, v) = if t.held.len() > 0 && t.held[s.u.to_u64()] { (s.v, s.u) } else { (s.u, s.v) }
+        let d = t.weigh(u, v, cap)
+        if d.cost == NEVER { continue }
+        if d.cost > s.cost * 1.05 + 0.000001 && t.heap.len() > 0 && d.cost > t.heap[0].cost { t.wait(s.u, s.v, d.cost); continue }
+        let far: Vec<u32> = []
+        for f in t.dying { for k in 0..3u64 { let w = t.tri[f.to_u64() * 3 + k]; if w != u && w != v { far.push(w) } } }
+        t.fold(u, v, d.at)
+        for w in far { t.tidy(w); t.kind[w.to_u64()] = t.lines(w) }
+        t.kind[v.to_u64()] = t.lines(v)
+        t.turn += 2
+        let round = std.mem.take(mut t.round)
+        for i in round { for k in 1..3u64 {
+            let w = t.tri[near(i.to_u64(), k)]
+            if t.mark[w.to_u64()] == t.turn { continue }
+            t.mark[w.to_u64()] = t.turn
+            t.ask(v, w, cap)
+        } }
+        t.round = move round
+    }
+}
+fn Thin.ask(mut t: Thin, a: u32, b: u32, cap: f32) {
+    let (_, off) = t.best(a, b)
+    let cost = off * 0.5 + t.p[a.to_u64()].distance(t.p[b.to_u64()]) * SHORT
+    if cost <= cap { t.wait(a, b, cost) }
+}
+/// How good a triangle is for light and bending: 1 for even sides, 0 for a needle.
+fn even(a: math.Vec3, b: math.Vec3, c: math.Vec3) -> f32 { b.sub(a).cross(c.sub(a)).length() * 3.4641016 / (a.distance_sq(b) + b.distance_sq(c) + c.distance_sq(a)).max(1.0e-18) }
+/// Turns edges where the four points round them make better triangles the other way, without leaving the shape by more than `cap`.
+fn Thin.turned(mut t: Thin, cap: f32) {
+    for _pass in 0..4u32 {
+        let any = false
+        for c in 0..t.tri.len() {
+            let a = t.tri[c]
+            if a == NONE { continue }
+            let (b, d) = (t.tri[near(c, 1)], t.tri[near(c, 2)])
+            if a > b { continue }
+            let o = t.across(c)
+            if o == NONE || t.seam(c, o.to_u64()) { continue }
+            let e = t.tri[near(o.to_u64(), 2)]
+            if e == d || t.edge(d, e) { continue }
+            let (pa, pb, pd, pe) = (t.p[a.to_u64()], t.p[b.to_u64()], t.p[d.to_u64()], t.p[e.to_u64()])
+            let old = even(pa, pb, pd).min(even(pb, pa, pe))
+            let new = even(pd, pa, pe).min(even(pe, pb, pd))
+            if new < old * 1.15 + 0.01 { continue }
+            let (n1, n2) = (pa.sub(pd).cross(pe.sub(pd)), pb.sub(pe).cross(pd.sub(pe)))
+            let was = pb.sub(pa).cross(pd.sub(pa)).normalize_or_zero().add(pa.sub(pb).cross(pe.sub(pb)).normalize_or_zero())
+            if n1.dot(was) <= 0.7 * n1.length() * was.length() || n2.dot(was) <= 0.7 * n2.length() * was.length() { continue }
+            let (f, g) = (c / 3, o.to_u64() / 3)
+            let (ua, ub, ud, ue) = (math.Vec2.ZERO, math.Vec2.ZERO, math.Vec2.ZERO, math.Vec2.ZERO)
+            if t.uv.len() > 0 {
+                ua = t.uv[c]; ub = t.uv[near(c, 1)]; ud = t.uv[near(c, 2)]; ue = t.uv[near(o.to_u64(), 2)]
+                let s = cross2(ua, ub, ud)
+                if cross2(ud, ua, ue) * s <= s * s * 0.0001 || cross2(ue, ub, ud) * s <= s * s * 0.0001 { continue }
+            }
+            // The points of the shape on both, and which side each is nearer to afterwards.
+            let (ok, all, to): (bool, Vec<u32>, Vec<bool>) = (true, [], [])
+            let (u1, u2) = (n1.normalize_or_zero(), n2.normalize_or_zero())
+            for h in [f, g] {
+                let i = t.head[h]
+                while i != NONE && ok {
+                    let p = t.spot[i.to_u64()]
+                    let (x, y) = (on_tri(pa.sub(pd), pe.sub(pd), p.sub(pd)), on_tri(pb.sub(pe), pd.sub(pe), p.sub(pe)))
+                    let (sx, sy) = (x.0, y.0)
+                    if t.uv.len() > 0 {
+                        let (q, w) = (ud.scale(1.0 - x.1 - x.2).add(ua.scale(x.1)).add(ue.scale(x.2)).distance(t.map[i.to_u64()]) * SLIP, ue.scale(1.0 - y.1 - y.2).add(ub.scale(y.1)).add(ud.scale(y.2)).distance(t.map[i.to_u64()]) * SLIP)
+                        if t.zone[f] == t.home[i.to_u64()] { sx += q * q; sy += w * w }
+                    }
+                    let far = cap * t.lax[i.to_u64()]
+                    if sx.min(sy) > far * far || (if sx <= sy { u1 } else { u2 }).dot(t.look[i.to_u64()]) < AWAY { ok = false }
+                    all.push(i)
+                    to.push(sx <= sy)
+                    i = t.next[i.to_u64()]
+                }
+            }
+            // The middle of the edge that goes stands for points that were left out.
+            let (mid, loose) = (pa.mix(pb, 0.5), 1.0f32)
+            for i in all { loose = loose.max(t.lax[i.to_u64()]) }
+            if !ok || on_tri(pa.sub(pd), pe.sub(pd), mid.sub(pd)).0.min(on_tri(pb.sub(pe), pd.sub(pe), mid.sub(pe)).0) > cap * cap * 4.0 * loose * loose { continue }
+            t.head[f] = NONE
+            t.head[g] = NONE
+            for i in 0..all.len() { let h = if to[i] { f } else { g }; t.next[all[i].to_u64()] = t.head[h]; t.head[h] = all[i] }
+            let (x, y) = ([d, a, e], [e, b, d])
+            let (ux, uy) = ([ud, ua, ue], [ue, ub, ud])
+            for k in 0..3u64 { t.tri[f * 3 + k] = NONE; t.tri[g * 3 + k] = NONE }
+            for w in [a, b, d, e] { t.tidy(w) }
+            for k in 0..3u64 {
+                for (h, w, m) in [(f * 3 + k, x[k], ux[k]), (g * 3 + k, y[k], uy[k])] {
+                    t.tri[h] = w
+                    t.link[h] = t.first[w.to_u64()]
+                    t.first[w.to_u64()] = h.to_u32()
+                    if t.uv.len() > 0 { t.uv[h] = m }
+                }
+            }
+            any = true
+        }
+        if !any { break }
+    }
+}
+fn Thin.edge(t: Thin, a: u32, b: u32) -> bool {
+    let i = t.first[a.to_u64()]
+    while i != NONE {
+        if t.tri[near(i.to_u64(), 1)] == b || t.tri[near(i.to_u64(), 2)] == b { return true }
+        i = t.link[i.to_u64()]
+    }
+    false
+}

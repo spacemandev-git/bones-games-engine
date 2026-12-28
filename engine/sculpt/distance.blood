@@ -1,0 +1,307 @@
+namespace sculpt
+
+// INTERFACE 2, the shape: `Recipe.distance(part, place, least)`, how far a place is from the surface of a part.
+//
+// - Metres; less than 0 inside. `place` is in the recipe's own frame: +Y up, front -Z, right +X, before `scale=` and before any pose.
+// - Near the surface (3 cm) it must be the true distance or less, never more: whoever walks along a line towards the surface trusts it.
+//   It may bend but not jump. Farther away anything that is not too large will do.
+// - `least` is how deep a mark must be to count, metres. 0 gives everything a texel can show; 0.007 what the light mesh is made of; more
+//   than 1 the bare clay. It is told for a thing as large as a person: of a small one smaller marks count (`Recipe.weighed`). So relief and mesh come out of the same shape, and nothing is baked from a finer model.
+// - Of the same recipe the same bits, on every machine and thread: no clock, no chance but `model.noise3`.
+//
+// A new shape is an arm in `Lump.away` with its box in `Lump.bounded` (bounds.blood) and its word in read.blood.
+// A part that lies `over` another takes the distance of that one, less what it stands off (`Part.stands`), inside its outline.
+
+/// Both inside, with a round rim of radius `r`.
+fn both(a: f32, b: f32, r: f32) -> f32 { a.max(b).min(-r) + v2((a + r).max(0.0), (b + r).max(0.0)).length() }
+fn melt(d: f32, e: f32, k: f32) -> f32 {
+    let h = (k - (d - e).abs()).max(0.0) / k.max(1.0e-9)
+    d.min(e) - h * h * k * 0.25
+}
+/// Rows between which every number runs smoothly.
+fn row_at(r: [Row], t: f32) -> (f32, f32, f32, f32) {
+    let n = r.len()
+    let i: u64 = 0
+    while i + 2 < n && t > r[i + 1].at { i += 1 }
+    let (a, b) = (r[i], r[i + 1])
+    let w = b.at - a.at
+    let x = unit((t - a.at) / w)
+    let (y, z) = (if i == 0 { i } else { i - 1 }, std.num.min(i + 2, n - 1))
+    let (xx, xxx) = (x * x, x * x * x)
+    let (h0, h1, h2, h3) = (2.0 * xxx - 3.0 * xx + 1.0, xxx - 2.0 * xx + x, 3.0 * xx - 2.0 * xxx, xxx - xx)
+    // Slopes that never swing past a neighbour.
+    let one: [f32; 4] = [0.0; 4]
+    let (ps, qs, os, es) = ([a.half, a.lo, a.hi, a.square], [b.half, b.lo, b.hi, b.square], [r[y].half, r[y].lo, r[y].hi, r[y].square], [r[z].half, r[z].lo, r[z].hi, r[z].square])
+    for k in 0..4u64 {
+        let d = (qs[k] - ps[k]) / w
+        let d0 = if y == i { d } else { (ps[k] - os[k]) / (a.at - r[y].at) }
+        let d1 = if z == i + 1 { d } else { (es[k] - qs[k]) / (r[z].at - b.at) }
+        let m0 = if d0 * d <= 0.0 { 0.0f32 } else { 2.0 * d0 * d / (d0 + d) }
+        let m1 = if d1 * d <= 0.0 { 0.0f32 } else { 2.0 * d1 * d / (d1 + d) }
+        one[k] = h0 * ps[k] + h1 * w * m0 + h2 * qs[k] + h3 * w * m1
+    }
+    (one[0], one[1], one[2], one[3])
+}
+/// The nearest of the pieces `which` of a pipe. Rings only cut into it, so that no piece is nearer than it is without them: few need to be asked for theirs.
+fn Lump.nearest_leg(l: Lump, p: math.Vec3, which: [u16], fine: bool) -> f32 {
+    let (best, first): (f32, u64) = (1.0e9, 0)
+    for j in which { let d = l.leg(p, j.to_u64(), false); if d < best { best = d; first = j.to_u64() } }
+    if !(fine || l.ringed) || l.rings.x <= 0.0 { return best }
+    best = l.leg(p, first, true)
+    for j in which { let i = j.to_u64(); if i != first && l.leg(p, i, false) < best { best = best.min(l.leg(p, i, true)) } }
+    best
+}
+/// How far `p` is from piece `i` of a pipe, with its rings if `fine`.
+@inline fn Lump.leg(l: Lump, p: math.Vec3, i: u64, fine: bool) -> f32 {
+    let (a, b) = (l.line[i], l.line[i + 1])
+    let (ab, ap) = (b.sub(a), p.sub(a))
+    let long = ab.length_sq().max(1.0e-12)
+    let free = ap.dot(ab) / long
+    let t = unit(free)
+    let r = mixf(l.thick[i], l.thick[i + 1], t)
+    let len = long.sqrt()
+    // `flat`: the ends are cut straight off instead of round.
+    let ends = l.long && ((i == 0 && free < 0.0) || (i + 2 == l.line.len() && free > 1.0))
+    let d = ap.sub(ab.scale(if ends { free } else { t })).length()
+    if fine && l.rings.x > 0.0 {
+        let run = (l.runs[i] + len * t) / l.rings.x
+        // Horns grow in years, good ones and bad ones.
+        if l.uneven > 0.0 { run += model.noise3(v3(run * 0.37, 0.5, 0.5), 83) * l.uneven * 1.3 }
+        let c = (run * 3.14159265).sin().abs()
+        let deep = if l.uneven > 0.0 { l.rings.y * (1.0 + l.uneven * dice(run.floor().to_i32(), 1, 2, 84) * 0.8) } else { l.rings.y }
+        r -= deep * r * (1.0 - c.sqrt())
+    }
+    // Slanting sides are nearer than they look from the axis.
+    let lean = (l.thick[i + 1] - l.thick[i]) / len
+    (d - r) / (1.0 + lean * lean).sqrt()
+}
+/// A body with flat sides whose edges are cut by narrow bevels.
+fn Lump.hull_cut(l: Lump, p: math.Vec3) -> f32 {
+    let (n, c, d) = (l.line.len(), l.few.at(p), -1.0e9f32)
+    if c < 0 {
+        for i in 0..n {
+            let e = p.dot(l.line[i]) - l.thick[i]
+            d = d.max(e)
+            for j in 0..i { let q = l.pairs[i * n + j]; d = d.max((e + p.dot(l.line[j]) - l.thick[j]) * q.y + q.x) }
+        }
+        return d
+    }
+    let f = l.few.which[l.few.from[c.to_u64()].to_u64()..l.few.from[c.to_u64() + 1].to_u64()]
+    for a in 0..f.len() {
+        let i = f[a].to_u64()
+        let e = p.dot(l.line[i]) - l.thick[i]
+        d = d.max(e)
+        for b in 0..a { let j = f[b].to_u64(); let q = l.pairs[i * n + j]; d = d.max((e + p.dot(l.line[j]) - l.thick[j]) * q.y + q.x) }
+    }
+    d
+}
+fn Lump.away(l: Lump, p: math.Vec3, fine: bool) -> f32 {
+    match l.form {
+        .Ball => {
+            let q = l.turn.conjugate().mul_vec3(p.sub(l.at))
+            let k0 = v3(q.x / l.size.x, q.y / l.size.y, q.z / l.size.z).length()
+            let k1 = v3(q.x / (l.size.x * l.size.x), q.y / (l.size.y * l.size.y), q.z / (l.size.z * l.size.z)).length()
+            if k1 < 0.000001 { -l.size.x.min(l.size.y).min(l.size.z) } else { k0 * (k0 - 1.0) / k1 }
+        }
+        .Box => {
+            let q = l.turn.conjugate().mul_vec3(p.sub(l.at)).abs().sub(l.size).add(math.Vec3.splat(l.round))
+            if l.crisp {
+                let (x, y, z) = (q.x - l.round, q.y - l.round, q.z - l.round)
+                return x.max(y).max(z).max((x + y + l.round).max(y + z + l.round).max(x + z + l.round) * 0.70710678)
+            }
+            q.max(math.Vec3.ZERO).length() + q.x.max(q.y.max(q.z)).min(0.0) - l.round
+        }
+        .Ring => {
+            let q = l.turn.conjugate().mul_vec3(p.sub(l.at))
+            let a = v2(q.x / l.size.x, q.z / l.size.z)
+            let k = a.length().max(0.001)
+            let r = (k - 1.0) * k / v2(a.x / l.size.x, a.y / l.size.z).length().max(0.0001)
+            v2(r, q.y * l.size.y.max(0.001) / l.size.y.max(0.001)).length() - l.round
+        }
+        .Limb | .Pipe => {
+            let best: f32 = 1.0e9
+            let c = l.few.at(p)
+            if c < 0 { for i in 0..l.line.len() - 1 { best = best.min(l.leg(p, i, fine || l.ringed)) } } else {
+                best = l.nearest_leg(p, l.few.which[l.few.from[c.to_u64()].to_u64()..l.few.from[c.to_u64() + 1].to_u64()], fine)
+            }
+            if l.long {
+                let n = l.line.len()
+                let (a, b) = (l.line[0], l.line[n - 1])
+                let (u, v) = (a.sub(l.line[1]).normalize_or_zero(), b.sub(l.line[n - 2]).normalize_or_zero())
+                return bevelled(best, p.sub(a).dot(u).max(p.sub(b).dot(v)), l.round.clamp(0.0004, 0.003))
+            }
+            best
+        }
+        .Body | .Hand => 1.0
+        .Hull => {
+            // `line` holds the ways the sides look, `thick` how far out each lies.
+            if l.crisp { return l.hull_cut(p) }
+            let d: f32 = -1.0e9
+            let (c, k) = (l.few.at(p), l.round.max(0.0005))
+            if c < 0 { for i in 0..l.line.len() { let e = p.dot(l.line[i]) - l.thick[i]; d = if d < -1.0e8 { e } else { -melt(-d, -e, k) } } } else {
+                for j in l.few.which[l.few.from[c.to_u64()].to_u64()..l.few.from[c.to_u64() + 1].to_u64()] { let i = j.to_u64(); let e = p.dot(l.line[i]) - l.thick[i]; d = if d < -1.0e8 { e } else { -melt(-d, -e, k) } }
+            }
+            d
+        }
+        .Slab => {
+            let (q, _) = l.board.on(p)
+            let z = p.sub(l.board.o).dot(l.board.w)
+            if l.crisp { bevelled(l.path.near(q).0, z.abs() - l.size.z, l.round) } else { both(l.path.near(q).0, z.abs() - l.size.z, l.round) }
+        }
+        .Drawn => {
+            let (t, y) = if l.long { (p.z, p.y) } else { (p.y, p.z) }
+            let (first, last) = (l.rows[0].at, l.rows[l.rows.len() - 1].at)
+            let (a, lo, hi, n) = row_at(l.rows, t)
+            let (c, b) = ((lo + hi) * 0.5, ((hi - lo) * 0.5).max(0.0005))
+            a = a.max(0.0005)
+            let (x, z) = ((p.x - l.at.x).abs() / a, (y - c).abs() / b)
+            let (px, pz) = (x.max(1.0e-6).pow(n), z.max(1.0e-6).pow(n))
+            let k = (px + pz).pow(1.0 / n)
+            let g = k * v2(px / x.max(1.0e-6) / a, pz / z.max(1.0e-6) / b).length() / (px + pz)
+            let d = ((k - 1.0) / g.max(0.0001)).max(-a.min(b))
+            if l.crisp { bevelled(d, (first - t).max(t - last), l.round) } else { both(d, (first - t).max(t - last), l.round.max(0.001)) }
+        }
+        .Loft => l.loft_away(p)
+    }
+}
+fn Part.fold(s: Part, p: math.Vec3) -> math.Vec3 { if s.mirror { v3(p.x.abs(), p.y, p.z) } else { p } }
+/// The clay of part `k` without what is stamped on it.
+fn Recipe.bare(r: Recipe, k: u64, p: math.Vec3, fine: bool) -> f32 { if r.tile.x > 0.0 { r.tiled(p, { q => r.bare_here(k, q, fine) }) } else { r.bare_here(k, p, fine) } }
+fn Recipe.bare_here(r: Recipe, k: u64, p0: math.Vec3, fine: bool) -> f32 {
+    let s = r.parts[k]
+    let p = s.fold(p0)
+    let d: f32 = 1.0e9
+    if s.over >= 0 {
+        let (q, z) = s.board.on(p)
+        let far = s.path.away(q)
+        if far > 0.05 { return far }
+        let base = r.ground(s.over.to_u64(), p)
+        let rim = s.path.near(q).0
+        base -= s.stands(q, rim)
+        if r.cloths.len() > 0 { base -= r.lifted_under(k, p0) }
+        let shell = (base - s.gap - s.thick * 0.5).abs() - s.thick * 0.5
+        d = if s.soft { both(shell, rim.max(-z), s.edge) } else { bevelled(shell, rim.max(-z), s.edge) }
+        // A plate round one leg does not grow into the other.
+        if s.mirror && s.board.r > 0.0 && !s.board.ball && s.board.o.x > 0.03 { d = d.max(0.004 - p.x) }
+    }
+    for l in s.lumps {
+        if l.form == .Body {
+            if l.own <= -10 { let e = r.hair_away((-10 - l.own).to_u64(), p, fine); d = if d > 1.0e8 { e } else { melt(d, e, l.blend) }; continue }
+            if l.own == -2 { if r.body is .Some(b) { let e = r.only_head(l, p, b.away(p)); d = if d > 1.0e8 { e } else { melt(d, e, l.blend) } }; continue }
+            if r.body is .Some(b) { let e = r.without_hands(l, p, b.away(p) - l.round); d = if d > 1.0e8 { e } else { melt(d, e, l.blend.max(0.0005)) } }
+            continue
+        }
+        let far = box_away(p, l.lo, l.hi)
+        if l.form == .Hand { let e = if far > 0.03 { far } else { r.hands[l.own.to_u64()].away(r.body, p, fine) }; d = if d > 1.0e8 { e } else { melt(d, e, l.blend) }; continue }
+        // Too far to melt with what is there: a lump is never nearer than its box, and one that is left out while it still reaches there leaves a step.
+        // A flat ball says less than its box. To take the box's word gives it flat sides, so what it lacks comes softly, over the width of its joint.
+        let (b, flat) = (l.blend.max(0.0005), l.form == .Ball)
+        if far > 0.0 && d < 1.0e8 && far > if flat { b * 2.0 } else { b } + if l.carve { -d } else { d } { continue }
+        let e = if far > 0.08 + l.blend { far } else { l.away(p, fine) }
+        if far > 0.0 && e < far { e = if flat { far.min(e + far * far / (b * 4.0)) } else { far } }
+        if d > 1.0e8 { if !l.carve { d = e } } else if l.carve { d = -melt(-d, e, l.blend.max(0.0005)) } else { d = melt(d, e, l.blend.max(0.0005)) }
+    }
+    d
+}
+/// Numbers at even steps, smoothly between them.
+fn along(v: [f32], t: f32) -> f32 {
+    let n = v.len()
+    if n == 0 { return 0.0 }
+    if n == 1 { return v[0] }
+    let x = unit(t) * (n - 1).to_f32()
+    let i = std.num.min(x.to_u64(), n - 2)
+    let u = x - i.to_f32()
+    let (a, b, c, d) = (v[if i == 0 { 0 } else { i - 1 }], v[i], v[i + 1], v[std.num.min(i + 2, n - 1)])
+    let (u2, u3) = (u * u, u * u * u)
+    a * (-0.5 * u3 + u2 - 0.5 * u) + b * (1.5 * u3 - 2.5 * u2 + 1.0) + c * (-1.5 * u3 + 2.0 * u2 + 0.5 * u) + d * (0.5 * u3 - 0.5 * u2)
+}
+/// How much farther than its gap a plate stands off at a place: its flare, its section, its swelling middle.
+fn Part.stands(s: Part, q: math.Vec2, rim: f32) -> f32 {
+    let d: f32 = 0.0
+    let t = unit((q.y - s.path.lo.y) / (s.path.hi.y - s.path.lo.y))
+    if s.flare.x != 0.0 || s.flare.y != 0.0 { d += s.flare.x * (1.0 - t) * (1.0 - t) + s.flare.y * t * t }
+    if s.bulge[0].len() + s.bulge[1].len() + s.bulge[2].len() + s.bulge[3].len() > 0 {
+        d += along(s.bulge[0], t)
+        if s.board.r > 0.0 && !s.board.ball {
+            let (sn, cs) = (q.x / s.board.r).sin_cos()
+            d += if cs > 0.0 { along(s.bulge[1], t) * cs * cs } else { along(s.bulge[3], t) * cs * cs }
+            if sn > 0.0 { d += along(s.bulge[2], t) * sn * sn }
+        }
+    }
+    if s.swell != 0.0 { d += s.swell * smooth(0.0, 0.05, -rim) }
+    d
+}
+/// The surface that a plate on part `k` lies on: that of the part, or the outside of a plate, without its rim.
+fn Recipe.ground(r: Recipe, k: u64, p: math.Vec3) -> f32 {
+    let s = r.parts[k]
+    if s.over >= 0 { let q = s.board.on(s.fold(p)).0; r.ground(s.over.to_u64(), s.fold(p)) - s.stands(q, if s.swell != 0.0 { s.path.near(q).0 } else { 0.0 }) - s.gap - s.thick } else { r.bare(k, p, false) }
+}
+/// How far `p` is from the surface of part `k`, with those marks that are at least `least` metres deep.
+fn Recipe.distance(r: Recipe, k: u64, p: math.Vec3, least: f32) -> f32 {
+    if r.tile.x <= 0.0 { return r.distance_here(k, p, least) }
+    let d = r.tiled(p, { q => r.distance_here(k, q, least) })
+    // Only the net ends, a little beyond the border, where it is cut; what paints it sees the ground go on.
+    if least > 0.004 && least < 1.0 { d.max(p.x.abs() - r.tile.x * 0.5 - PAST).max(p.z.abs() - r.tile.y * 0.5 - PAST) } else { d }
+}
+/// Where a place lies in the tile, and how much of the far side is mixed in there: over the last eighth more and more, half at the border.
+fn Recipe.in_tile(r: Recipe, p: math.Vec3) -> (math.Vec3, math.Vec2) {
+    let (w, d) = (r.tile.x, r.tile.y)
+    let q = v3(p.x - w * (p.x / w).round(), p.y, p.z - d * (p.z / d).round())
+    (q, v2(smooth(w * 0.375, w * 0.625, q.x.abs()), smooth(d * 0.375, d * 0.625, q.z.abs())))
+}
+/// What `f` says of a place in a tile, mixed with what it says of the same place seen from the tiles beside it.
+fn Recipe.tiled(r: Recipe, p: math.Vec3, f: math.Vec3 -> f32) -> f32 {
+    let (q, w) = r.in_tile(p)
+    let (x, z) = (if q.x > 0.0 { -r.tile.x } else { r.tile.x }, if q.z > 0.0 { -r.tile.y } else { r.tile.y })
+    let d = f(q)
+    if w.x > 0.0 { d = mixf(d, f(v3(q.x + x, q.y, q.z)), w.x) }
+    if w.y > 0.0 {
+        let e = f(v3(q.x, q.y, q.z + z))
+        if w.x > 0.0 { e = mixf(e, f(v3(q.x + x, q.y, q.z + z)), w.x) }
+        d = mixf(d, e, w.y)
+    }
+    d
+}
+fn Recipe.distance_here(r: Recipe, k: u64, p: math.Vec3, least: f32) -> f32 {
+    let d = r.bare_here(k, p, least <= 0.0)
+    if d > 0.05 || d < -0.03 || least > 1.0 { return d }
+    let s = r.parts[k]
+    let q = s.fold(p)
+    // Steep sides of folds are nearer than they look from the pattern.
+    if r.cloths.len() > 0 { let h = r.lifted(k, p); if h != 0.0 { d = (d - h) * 0.86 } }
+    if r.look.part == k.to_i32() { d -= r.brow_high(p, least) }
+    let sunk: f32 = 0.0
+    for t in s.stamps { if t.only * p.x < 0.0 { continue }; if t.deep > 0.0 && (least <= 0.0 || t.bulk >= least) {
+        let up = t.at(q, r.dot).0
+        if up < 0.0 && s.over >= 0 { sunk += up } else { d -= up }
+    } }
+    // What is sunk into a plate is pressed into the sheet: its other side goes along, or it would be thinned from both sides and have holes.
+    if sunk < 0.0 { let mid = r.ground(k, q) + s.thick * 0.5 - if r.cloths.len() > 0 { r.lifted_under(k, p) } else { 0.0 }; d += (mid - sunk).abs() - mid.abs() }
+    if s.worn { for m in r.parts { if m.flush && m.over == k.to_i32() {
+        // A light body carries its plates as stamps.
+        let f = m.fold(p)
+        let (b, z) = m.board.on(f)
+        if z > 0.0 && m.path.away(b) <= 0.0 {
+            d -= m.thick * (1.0 - smooth(-m.edge, 0.0, m.path.near(b).0))
+            for t in m.stamps { if t.deep > 0.0 { d -= t.at(f, r.dot).0 } }
+        }
+    } } }
+    d
+}
+/// All parts together. With `but` one of them is left out.
+fn Recipe.distance_all(r: Recipe, p0: math.Vec3, but: u64, least: f32) -> f32 {
+    let p = if r.tile.x > 0.0 { r.in_tile(p0).0 } else { p0 }
+    let d: f32 = 1.0e9
+    for k in 0..r.parts.len() {
+        if k == but || r.parts[k].flush || r.parts[k].away { continue }
+        let far = box_away(p, r.parts[k].lo, r.parts[k].hi)
+        if far >= d { continue }
+        d = d.min(if far > 0.06 { far } else { r.distance(k, p, least) })
+    }
+    d
+}
+fn Recipe.lean(r: Recipe, k: u64, p: math.Vec3, least: f32, e: f32) -> math.Vec3 {
+    // Four corners of a cube instead of six ways.
+    let (a, b, c, d) = (r.distance(k, p.add(v3(e, -e, -e)), least), r.distance(k, p.add(v3(-e, -e, e)), least), r.distance(k, p.add(v3(-e, e, -e)), least), r.distance(k, p.add(v3(e, e, e)), least))
+    v3(a - b - c + d, -a - b + c + d, -a + b - c + d).normalize_or_zero()
+}

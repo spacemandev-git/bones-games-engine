@@ -25,14 +25,14 @@ struct Work { h: f32, inv_h: f32 }
 fn Solver.run(mut s: Solver, mut x: Cells, run: JointRun, joints: [Joint], edges: [u32], sub: u32, h: f32) needs { std.tasks.Tasks } {
     // The plan every thread follows.
     s.stages.clear()
-    let (bodies, blocks) = (s.slots.len().to_u32(), s.lanes.len())
+    let (groups, blocks) = ((s.slots.len().to_u32() + 2) / 4, s.lanes.len())
     for _i in 0..sub {
-        s.stages.push(Stage { op: .Speed, lo: 1, hi: bodies, grain: 64 })
+        s.stages.push(Stage { op: .Speed, lo: 0, hi: groups, grain: 16 })
         plan(mut s.stages, .WarmJoints, run.start, run.units, 4)
         plan(mut s.stages, .Warm, edges, blocks, 8)
         plan(mut s.stages, .Joints, run.start, run.units, 4)
         plan(mut s.stages, .Contacts, edges, blocks, 8)
-        s.stages.push(Stage { op: .Move, lo: 1, hi: bodies, grain: 64 })
+        s.stages.push(Stage { op: .Move, lo: 0, hi: groups, grain: 16 })
         plan(mut s.stages, .LooseJoints, run.start, run.units, 4)
         plan(mut s.stages, .Loose, edges, blocks, 8)
     }
@@ -40,8 +40,9 @@ fn Solver.run(mut s: Solver, mut x: Cells, run: JointRun, joints: [Joint], edges
     let work = Work { h, inv_h: 1.0 / h }
     // After every stage all wait for the last, and the more there are, the longer: so the work of one stage, in passes over a block, says how many are worth it. A hand too
     // many costs more than it brings, most of all where the cores of a machine come in groups.
-    let each = (sub.to_u64() * (3 * blocks + 6 * run.units + s.slots.len() / 4)).to_f32() / s.stages.len().to_f32()
-    let hands = std.num.min(par.hands(), 1 + (0.11 * each).sqrt().to_u64())
+    // And below 800 such passes, some 50 microseconds, another hand is hardly there before all is done.
+    let all = sub.to_u64() * (3 * blocks + 6 * run.units + s.slots.len() / 4)
+    let hands = if all < 800 { 1 } else { std.num.min(par.hands(), 1 + (0.11 * all.to_f32() / s.stages.len().to_f32()).sqrt().to_u64()) }
     x.next = Vec.zeroed_atomic_u32(s.stages.len() * hands)
     x.done = Vec.zeroed_atomic_u32(s.stages.len())
     par.crew(hands) { me => s.work_through(x, work, run, joints, me, hands) }
@@ -108,8 +109,8 @@ fn Solver.work_through(s: Solver, x: Cells, k: Work, run: JointRun, joints: [Joi
 }
 fn Solver.unit(s: Solver, x: Cells, op: Op, lo: u64, hi: u64, k: Work, run: JointRun, joints: [Joint]) {
     match op {
-        .Speed => for i in lo..hi { gain_speed(s.slots[i], s.drag[i], x.st, k.h) }
-        .Move => for i in lo..hi { move_on(s.slots[i], x.st, k.h) }
+        .Speed => for i in lo..hi { gain_speed(s.moving, load(s.drag, i * 4 + 1), x.st, i, k.h) }
+        .Move => for i in lo..hi { move_on(x.st, i, k.h) }
         .Warm => for i in lo..hi { contacts_warm(s.data[i * BLOCK..(i + 1) * BLOCK], s.lanes[i], x.st, x.imp[i * WORDS..(i + 1) * WORDS]) }
         .Contacts | .Loose => for i in lo..hi { contacts_solve(s.data[i * BLOCK..(i + 1) * BLOCK], s.lanes[i], x.st, x.imp[i * WORDS..(i + 1) * WORDS], op is .Contacts, k.inv_h) }
         .Bounce => for i in lo..hi { contacts_bounce(s.data[i * BLOCK..(i + 1) * BLOCK], s.lanes[i], x.st, x.imp[i * WORDS..(i + 1) * WORDS], x.bounce[i * B_WORDS..(i + 1) * B_WORDS]) }
@@ -121,13 +122,13 @@ fn Solver.unit(s: Solver, x: Cells, op: Op, lo: u64, hi: u64, k: Work, run: Join
 fn Solver.clashes(s: Solver) -> u64 {
     let bad: u64 = 0
     // Who touched each slot last, in which stage, and whether to write.
-    let (unit, stage, wrote): (Vec<u32>, Vec<u32>, Vec<bool>) = (Vec.filled(s.slots.len(), 0u32), Vec.filled(s.slots.len(), NONE), Vec.filled(s.slots.len(), false))
+    let (unit, stage, wrote): (Vec<u32>, Vec<u32>, Vec<bool>) = (Vec.filled(padded(s.slots.len()), 0u32), Vec.filled(padded(s.slots.len()), NONE), Vec.filled(padded(s.slots.len()), false))
     for i in 0..s.stages.len() {
         let g = s.stages[i]
         for z in g.lo..g.hi {
             let u = (z - g.lo) / g.grain
             let (ids, may): ([u32; 8], u32) = match g.op {
-                .Speed | .Move => ([z; 8], 255)
+                .Speed | .Move => { let q = [z * 4 + 1, z * 4 + 2, z * 4 + 3, z * 4 + 4]; (both_ends(q, q), 255) }
                 .WarmJoints | .Joints | .LooseJoints => { let q = s.joint_lanes[z.to_u64()]; (both_ends(q.a, q.b), q.wa | (q.wb << 4)) }
                 _ => { let q = s.lanes[z.to_u64()]; (both_ends(q.a, q.b), q.wa | (q.wb << 4)) }
             }

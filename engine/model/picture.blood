@@ -76,6 +76,8 @@ pub struct Scene {
     tree: Bvh
     /// Per triangle corner.
     nrm: Vec<math.Vec3> = []
+    /// Per triangle corner its tangent and in `w` the side of the third axis, which green points along; only where something has a baked relief.
+    along: Vec<math.Vec4> = []
     uv: Vec<math.Vec2> = []
     col: Vec<math.Vec3> = []
     mat: Vec<u32> = []
@@ -83,6 +85,11 @@ pub struct Scene {
     images: Vec<geo.Image> = []
     /// Per material: a see-through one whose texture says how much, as glass with a print on it.
     veiled: Vec<bool> = []
+    /// Per material: one that is cut out by the alpha of its texture, as leaves are.
+    cut: Vec<bool> = []
+    /// What can be seen through and lies on something solid, as the glow of windows on a hull does: at most one tree. `tree` is without it, or a ray
+    /// that met the layer first would go on behind both.
+    over: Vec<Bvh> = []
     /// From the colours of a texture to light.
     light: Curve
     /// From light to the bytes of a picture.
@@ -102,18 +109,20 @@ pub struct Scene {
 /// Poses the model at `t` seconds of a clip; an empty clip name gives the rest pose.
 pub fn Scene.new(m: geo.Model, clip: str, t: f32) -> Scene {
     let world = pose(m, clip, t)
-    let bones = skin_matrices(m, world)
+    let skins = [skin_matrices_of(m, i, world) for i in 0..m.skeletons.len()]
     let pos: Vec<math.Vec3> = []
     let nrm: Vec<math.Vec3> = []
+    let along: Vec<math.Vec4> = []
+    let some_baked = m.materials.any({ k => k.baked && k.normal_tex >= 0 })
     let uv: Vec<math.Vec2> = []
     let col: Vec<math.Vec3> = []
     let mat: Vec<u32> = []
     let own: Vec<u32> = []
     let from: Vec<u32> = []
     let rest: Vec<math.Vec3> = []
-    let shown: Vec<(u64, math.Mat4)> = []
-    for i in 0..m.nodes.len() { if m.nodes[i].mesh >= 0 { shown.push((m.nodes[i].mesh.to_u64(), world[i])) } }
-    if m.nodes.len() == 0 { for i in 0..m.meshes.len() { shown.push((i, math.Mat4.IDENTITY)) } }
+    let shown: Vec<(u64, math.Mat4, u64)> = []
+    for i in 0..m.nodes.len() { if m.nodes[i].mesh >= 0 { shown.push((m.nodes[i].mesh.to_u64(), world[i], std.num.max(m.nodes[i].skin, 0).to_u64())) } }
+    if m.nodes.len() == 0 { for i in 0..m.meshes.len() { shown.push((i, math.Mat4.IDENTITY, 0)) } }
     let parts: u32 = 0
     for s in shown {
         let g = m.meshes[s.0]
@@ -123,12 +132,12 @@ pub fn Scene.new(m: geo.Model, clip: str, t: f32) -> Scene {
         let n: Vec<math.Vec3> = []
         for i in 0..g.vertex_count() {
             rest.push(g.at(i))
-            if g.joints.len() > 0 && bones.len() > 0 {
+            if g.joints.len() > 0 && skins.len() > 0 {
                 let (a, b) = (math.Vec3.ZERO, math.Vec3.ZERO)
                 for k in 0..4u64 {
                     let w = g.weights[i * 4 + k]
                     if w <= 0.0 { continue }
-                    let q = bones[g.joints[i * 4 + k].to_u64()]
+                    let q = skins[s.2][g.joints[i * 4 + k].to_u64()]
                     a = a.add(q.transform_point3(g.at(i)).scale(w))
                     b = b.add(q.transform_vector3(g.normal_at(i)).scale(w))
                 }
@@ -155,6 +164,11 @@ pub fn Scene.new(m: geo.Model, clip: str, t: f32) -> Scene {
             col.push(if g.color.len() > 0 { v3(g.color[i * 4], g.color[i * 4 + 1], g.color[i * 4 + 2]) } else { math.Vec3.ONE })
         }
         for _t in 0..g.idx.len() / 3 { mat.push(g.material) }
+        if some_baked {
+            let ways = if g.material.to_u64() < m.materials.len() && m.materials[g.material.to_u64()].baked { geo.Mesh { pos: spread(p), nrm: spread(n), uv: g.uv.clone(), idx: g.idx.clone() }.tangents() } else { [] }
+            // The mesh is posed already, and a mirror image has its texture the other way round by itself.
+            for c in g.idx { along.push(if ways.is_empty() { math.Vec4.ZERO } else { math.Vec4.new(ways[c.to_u64() * 4], ways[c.to_u64() * 4 + 1], ways[c.to_u64() * 4 + 2], -ways[c.to_u64() * 4 + 3] * side_of(s.1, g.joints.len() == 0)) }) }
+        }
         parts += 1
     }
     let ids = [i.to_u32() for i in 0..pos.len()]
@@ -167,10 +181,45 @@ pub fn Scene.new(m: geo.Model, clip: str, t: f32) -> Scene {
         lo = lo.min(p)
         hi = hi.max(p)
     }
-    let tree = Bvh.new(pos, ids)
+    let soft = [k.alpha is .Blend for k in m.materials]
+    let solid = [!q for q in soft]
+    let (tree, over): (Bvh, Vec<Bvh>) = if soft.any({ q => q }) && solid.any({ q => q }) { layered(pos, mat, soft, ids, hi.sub(lo).length() * 0.00001) } else { (Bvh.new(pos, ids), []) }
+    let cut = [k.alpha is .Mask && k.albedo_tex >= 0 for k in m.materials]
+    if cut.len() == 0 { cut.push(false) }
     let veiled = [k.alpha is .Blend && k.albedo_tex >= 0 && see_through(m.textures[k.albedo_tex.to_u64()]) for k in m.materials]
     if veiled.len() == 0 { veiled.push(false) }
-    Scene { light: Curve.new(), bytes: geo.Steps.new { x => byte(geo.to_srgb(x)) }, tree: move tree, veiled: move veiled, nrm: move nrm, uv: move uv, col: move col, mat: move mat, looks: if m.materials.len() > 0 { m.materials.clone() } else { [geo.Material {}] }, images: m.textures.clone(), lo, hi, pos: move pos, own: move own, from: move from, rest: move rest }
+    Scene { light: Curve.new(), bytes: geo.Steps.new { x => byte(geo.to_srgb(x)) }, tree: move tree, over: move over, veiled: move veiled, cut: move cut, nrm: move nrm, along: move along, uv: move uv, col: move col, mat: move mat, looks: if m.materials.len() > 0 { m.materials.clone() } else { [geo.Material {}] }, images: m.textures.clone(), lo, hi, pos: move pos, own: move own, from: move from, rest: move rest }
+}
+
+fn spread(v: [math.Vec3]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(v.len() * 3)
+    for p in v { for f in [p.x, p.y, p.z] { out.push(f) } }
+    out
+}
+/// -1 for a node that shows its mesh as a mirror does: the normals still point outwards there, but the triangles go round the other way.
+fn side_of(m: math.Mat4, rigid: bool) -> f32 { if rigid && m.determinant() < 0.0 { -1.0 } else { 1.0 } }
+/// A triangle that a tree is not to know is shut to a point.
+fn shut(mut v: Vec<u32>, t: u64) {
+    v[t * 3 + 1] = v[t * 3]
+    v[t * 3 + 2] = v[t * 3]
+}
+/// The tree of a model, and one of its layers: what is `soft` by its material and lies within `hair` of something solid.
+fn layered(pos: [math.Vec3], mat: [u32], soft: [bool], ids: [u32], hair: f32) -> (Bvh, Vec<Bvh>) {
+    let (hard, laid) = (ids.to_vec(), ids.to_vec())
+    let is_soft = [soft[std.num.min(q.to_u64(), soft.len() - 1)] for q in mat]
+    for t in 0..mat.len() { if is_soft[t] { shut(mut hard, t) } }
+    let ground = Bvh.new(pos, hard)
+    let some = false
+    for t in 0..mat.len() {
+        let (a, b, c) = (pos[t * 3], pos[t * 3 + 1], pos[t * 3 + 2])
+        let mid = a.add(b).add(c).scale(1.0 / 3.0)
+        let lies = is_soft[t] && ground.nearest(mid, hair).0 < hair && ![a, b, c].any({ p => ground.nearest(p.mix(mid, 0.1), hair).0 >= hair })
+        if lies { some = true } else {
+            shut(mut laid, t)
+            if is_soft[t] { for i in 0..3u64 { hard[t * 3 + i] = ids[t * 3 + i] } }
+        }
+    }
+    if some { (Bvh.new(pos, hard), [Bvh.new(pos, laid)]) } else { (Bvh.new(pos, ids), []) }
 }
 
 /// `half`, `cx` and `cy` are slopes: metres on the picture plane at a distance of one. Without perspective all rays run ahead, and `flat` is
@@ -331,7 +380,7 @@ fn Scene.backdrop(s: Scene, mut open: Waits, e: Eye, o: [math.Vec3; 8], d: [math
             // Half the rays look for the lamp, half for the open sky.
             way[i] = if q < 2 { norm(key.dir.plus(key.across.by(js * w * 0.14)).plus(key.along.by(jc * w * 0.14))) } else { v3(js * w, more(1.0 - w * w, 0.02).sqrt(), jc * w) }
         } }
-        let shut = s.blocked(mut open, v.half, up, way, if q < 2 { key.far } else { key.r * 0.8 }, some)
+        let shut = s.shadowed(mut open, v.half, up, way, if q < 2 { key.far } else { key.r * 0.8 }, some)
         for i in 0..8u64 { if !has(shut, i) { light[i] += if q < 2 { 0.275 } else { 0.15 } } }
     }
     for i in 0..8u64 { if has(on, i) && fade[i] > 0.0 { out[i] = out[i].mix(FLOOR.by(0.12 + 0.88 * light[i]), fade[i]) } }
@@ -412,7 +461,8 @@ fn Scene.place(s: Scene, o: math.Vec3, d: math.Vec3, far: f32, tri: u32) -> Met 
         let t = texel(s.images[m.albedo_tex.to_u64()], uv.x, uv.y)
         col = col.mul(v3(s.light.of(t.x), s.light.of(t.y), s.light.of(t.z)))
     }
-    let opacity = if s.veiled[mat.to_u64()] { m.opacity * veil(s.images[m.albedo_tex.to_u64()], uv.x, uv.y) } else { m.opacity }
+    let opacity = m.opacity
+    if s.veiled[mat.to_u64()] { opacity *= veil(s.images[m.albedo_tex.to_u64()], uv.x, uv.y) } else if s.cut[mat.to_u64()] { opacity = if m.opacity * veil(s.images[m.albedo_tex.to_u64()], uv.x, uv.y) >= m.cutoff { 1.0 } else { 0.0 } }
     let metal = m.metal
     let glow = m.emissive
     if m.orm_tex >= 0 {
@@ -424,7 +474,14 @@ fn Scene.place(s: Scene, o: math.Vec3, d: math.Vec3, far: f32, tri: u32) -> Met 
         let t = texel(s.images[m.emissive_tex.to_u64()], uv.x, uv.y)
         glow = glow.mul(v3(s.light.of(t.x), s.light.of(t.y), s.light.of(t.z)))
     }
-    if m.normal_tex >= 0 {
+    if m.normal_tex >= 0 && m.baked && s.along.len() > 0 && s.along[k].w != 0.0 {
+        // As MikkTSpace asks: nothing is made a unit long before all is added up. From behind, a hill is a hollow.
+        let t = texel(s.images[m.normal_tex.to_u64()], uv.x, uv.y).by(2.0).minus(v3(1.0, 1.0, 1.0))
+        let up = s.nrm[k].by(w0).plus(s.nrm[k + 1].by(w1)).plus(s.nrm[k + 2].by(w2))
+        let way = s.along[k].truncate().by(w0).plus(s.along[k + 1].truncate().by(w1)).plus(s.along[k + 2].truncate().by(w2))
+        let lean = norm(way.by(t.x).plus(up.cross(way).by(t.y * s.along[k].w)).plus(up.by(t.z)))
+        n = if flat.on(norm(g)) < 0.0 { lean.neg() } else { lean }
+    } else if m.normal_tex >= 0 {
         let t = texel(s.images[m.normal_tex.to_u64()], uv.x, uv.y)
         let (e1, e2) = (b.minus(a), c.minus(a))
         let (d1, d2) = (v2(ub.x - ua.x, ub.y - ua.y), v2(uc.x - ua.x, uc.y - ua.y))
@@ -432,10 +489,32 @@ fn Scene.place(s: Scene, o: math.Vec3, d: math.Vec3, far: f32, tri: u32) -> Met 
         if det.abs() > 0.0000000001 {
             let tu = norm(e1.by(d2.y).minus(e2.by(d1.y)).by(1.0 / det))
             let tv = norm(e2.by(d1.x).minus(e1.by(d2.x)).by(1.0 / det))
-            n = norm(n.plus(tu.by((t.x - 0.5) * 1.6)).plus(tv.by((t.y - 0.5) * 1.6)))
+            // Green says up, and v grows downwards.
+            n = norm(n.plus(tu.by((t.x - 0.5) * 1.6)).minus(tv.by((t.y - 0.5) * 1.6)))
         }
     }
     Met { p, n, flat, sun, col, glow, rough, metal, opacity, mat }
+}
+/// Which of the rays named by `on` a shadow ends. Where the picture of a leaf or of a planet's ring says that there is nothing, light passes.
+fn Scene.shadowed(s: Scene, mut open: Waits, h: Option<Half>, o0: [math.Vec3; 8], d: [math.Vec3; 8], far: f32, on0: u32) -> u32 {
+    if h.is_some() || !(s.cut.any({ q => q }) || s.veiled.any({ q => q })) { return s.blocked(mut open, h, o0, d, far, on0) }
+    let (o, on, shut) = (o0, on0, 0u32)
+    for _k in 0..16u32 {
+        if on == 0 { break }
+        let (reach, tri) = s.nearest(mut open, h, o, d, far, on)
+        for i in 0..8u64 { if has(on, i) {
+            if reach[i] < 0.0 {
+                on &= ~bit(i)
+                continue
+            }
+            let mat = s.mat[tri[i].to_u64()].to_u64()
+            if (s.cut[mat] || s.veiled[mat]) && s.place(o[i], d[i], reach[i], tri[i]).opacity < 0.5 { o[i] = o[i].plus(d[i].by(reach[i] + far * 0.00001)) } else {
+                shut |= bit(i)
+                on &= ~bit(i)
+            }
+        } }
+    }
+    shut
 }
 /// The light that a place sends back along the ray, and how much of what lies behind it hides. `seen` is what a shiny thing mirrors and how much of
 /// that the model covers, `lit` how much of the lamp it sees.
@@ -446,7 +525,10 @@ fn Scene.shine(s: Scene, h: Met, d: math.Vec3, e: Eye, key: Lamp, seen: Option<(
     let nv = more(n.on(view), 0.02)
     let f0 = v3(mix(0.04, col.x, metal), mix(0.04, col.y, metal), mix(0.04, col.z, metal))
     let graze = fifth(1.0 - nv)
-    let fr = graze * (1.0 - rough * 0.7)
+    // What bends no light mirrors none: paint without light, which files call unlit.
+    let still = m.ior <= 1.0
+    if still { f0 = math.Vec3.ZERO }
+    let fr = if still { 0.0 } else { graze * (1.0 - rough * 0.7) }
     let r = d.minus(n.by(2.0 * d.on(n)))
     let mirror = studio(r, key, rough)
     // Shiny things show their surroundings.
@@ -473,7 +555,8 @@ fn Scene.shine(s: Scene, h: Met, d: math.Vec3, e: Eye, key: Lamp, seen: Option<(
         let coat = if rough < 0.3 { mirror } else { studio(r, key, 0.05) }
         c = c.by(1.0 - fc).plus(coat.by(fc))
     }
-    (c, if m.alpha is .Blend { less(h.opacity + fr, 1.0) } else { 1.0 })
+    // Where the texture says that there is nothing, nothing shines either.
+    (c, if s.veiled[h.mat.to_u64()] { less(h.opacity + fr * unit(h.opacity * 16.0), 1.0) } else if m.alpha is .Blend { less(h.opacity + fr, 1.0) } else if s.cut[h.mat.to_u64()] { h.opacity } else { 1.0 })
 }
 /// The fifth power of a number up to 1, rounded once.
 @inline fn fifth(x: f32) -> f32 {
@@ -510,9 +593,23 @@ fn Scene.trace(s: Scene, mut open: Waits, e: Eye, o0: [math.Vec3; 8], d: [math.V
         done |= bit(i)
     } } } } }
     on &= ~done
-    for _layer in 0..6 {
+    // Where the search for layers begins: they go by themselves, and each before what it lies on.
+    let above = o0
+    let laid = s.over.len() > 0 && v.half is .None
+    let most: u32 = if s.cut.any({ q => q }) { 24 } else if laid { 12 } else { 6 }
+    for _layer in 0..most {
         if on == 0 { break }
         let (reach, tri) = s.nearest(mut open, v.half, o, d, far, on)
+        let (from, over) = (o, 0u32)
+        if laid {
+            let (up, who) = s.over[0].nearest_each(mut open, above, d, [far; 8], on)
+            for i in 0..8u64 { if has(on, i) && up[i] >= 0.0 && (reach[i] < 0.0 || above[i].minus(o0[i]).on(d[i]) + up[i] <= o[i].minus(o0[i]).on(d[i]) + reach[i] + tiny * 8.0) {
+                over |= bit(i)
+                from[i] = above[i]
+                reach[i] = up[i]
+                tri[i] = who[i]
+            } }
+        }
         let at = [Met {}; 8]
         let (shiny, sunny) = (0u32, 0u32)
         for i in 0..8u64 { if has(on, i) {
@@ -520,7 +617,7 @@ fn Scene.trace(s: Scene, mut open: Waits, e: Eye, o0: [math.Vec3; 8], d: [math.V
                 on &= ~bit(i)
                 continue
             }
-            at[i] = s.place(o[i], d[i], reach[i], tri[i])
+            at[i] = s.place(from[i], d[i], reach[i], tri[i])
             if depth < 1 && (at[i].rough < 0.3 || s.looks[at[i].mat.to_u64()].clearcoat > 0.4) && !v.wire { shiny |= bit(i) }
             if at[i].n.on(key.dir) > 0.0 && (at[i].flat.on(key.dir) > 0.0 || at[i].sun != at[i].p) && !v.wire { sunny |= bit(i) }
         } }
@@ -546,7 +643,7 @@ fn Scene.trace(s: Scene, mut open: Waits, e: Eye, o0: [math.Vec3; 8], d: [math.V
                 let out = 0.075 * ((j + 0.5) / all).sqrt()
                 way[i] = norm(key.dir.plus(key.across.by(js * out)).plus(key.along.by(jc * out)))
             } }
-            let shut = s.blocked(mut open, v.half, high, way, far, sunny)
+            let shut = s.shadowed(mut open, v.half, high, way, far, sunny)
             for i in 0..8u64 { if has(sunny & ~shut, i) { lit[i] += 0.5 } }
         } }
         for i in 0..8u64 { if has(on, i) {
@@ -555,7 +652,7 @@ fn Scene.trace(s: Scene, mut open: Waits, e: Eye, o0: [math.Vec3; 8], d: [math.V
             covered[i] += through[i] * alpha
             through[i] *= 1.0 - alpha
             if through[i] < 0.01 { done |= bit(i) }
-            o[i] = at[i].p.plus(d[i].by(tiny * 4.0))
+            if has(over, i) { above[i] = at[i].p.plus(d[i].by(tiny * 4.0)) } else { o[i] = at[i].p.plus(d[i].by(tiny * 4.0)) }
         } }
         on &= ~done
     }

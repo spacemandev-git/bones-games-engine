@@ -1,0 +1,399 @@
+namespace sculpt
+
+// Laying a mesh flat. A part falls into patches that a sheet of paper could nearly follow: plates, whatever rolls out such as a sleeve or a box with
+// bevelled edges, and shallow domes. Each is unfolded edge by edge from its most visible place, so that the cut comes to lie on the far side, and then
+// eased until lengths are true again (as rigid as possible, Liu and others 2008). Between corners with normals of their own always runs a border.
+
+/// The triangles of one part and what lies beside what.
+struct Skin {
+    p: Vec<math.Vec3> = []
+    tri: Vec<u32> = []
+    /// Per corner the corner that begins the same edge on the other side; NONE at a border.
+    next: Vec<u32> = []
+    normal: Vec<math.Vec3> = []
+    mid: Vec<math.Vec3> = []
+    area: Vec<f32> = []
+    /// How much of a triangle can be seen from outside, 0 to 1.
+    open: Vec<f32> = []
+    /// Per triangle its patch.
+    of: Vec<u32> = []
+}
+/// What the normals of a patch have in common: they all lie at about the same angle to an axis. On a flat plate and a dome they lie close to it, on whatever
+/// rolls out straight across.
+@derive(Copy) struct Roll { axis: math.Vec3, c: f32, wide: f32 }
+fn Roll.takes(r: Roll, n: math.Vec3, more: f32) -> bool { (n.dot(r.axis) - r.c).abs() < r.wide * more }
+/// Nothing smaller has a direction, square metres.
+const SPECK: f32 = 0.0000000001
+
+fn Skin.of(g: geo.Mesh, far: Grid) -> Skin {
+    let s = Skin { p: [g.at(i) for i in 0..g.vertex_count()], tri: g.idx.clone() }
+    let n = s.tri.len() / 3
+    let seen = [if far.seen(s.p[i], g.normal_at(i), i.to_f32()) { 1.0f32 } else { 0.0 } for i in 0..s.p.len()]
+    s.next = Vec.filled(n * 3, NONE)
+    let edge: Map<u64, u32> = Map.new()
+    for t in 0..n {
+        let (a, b, c) = (s.p[s.tri[t * 3].to_u64()], s.p[s.tri[t * 3 + 1].to_u64()], s.p[s.tri[t * 3 + 2].to_u64()])
+        let m = b.sub(a).cross(c.sub(a))
+        s.area.push(m.length() * 0.5)
+        s.normal.push(m.normalize_or_zero())
+        s.mid.push(a.add(b).add(c).scale(1.0 / 3.0))
+        s.open.push((seen[s.tri[t * 3].to_u64()] + seen[s.tri[t * 3 + 1].to_u64()] + seen[s.tri[t * 3 + 2].to_u64()]) / 3.0)
+        for k in 0..3u64 {
+            let c = t * 3 + k
+            let (x, y) = (s.tri[c].to_u64(), s.tri[near(c, 1)].to_u64())
+            if edge.lookup(y << 32 | x) is .Some(o) { if s.next[o.to_u64()] == NONE { s.next[c] = o; s.next[o.to_u64()] = c.to_u32() } }
+            edge.insert(x << 32 | y, c.to_u32())
+        }
+    }
+    s.of = Vec.filled(n, NONE)
+    s
+}
+/// Triangles that hang together from `seed` on and fit `r`; those of patch `from` only.
+fn Skin.grow(s: Skin, seed: u32, from: u32, r: Roll, mut mark: Vec<u32>, turn: u32) -> (Vec<u32>, f32) {
+    let (o, all): (Vec<u32>, f32) = ([seed], 0.0)
+    mark[seed.to_u64()] = turn
+    let i: u64 = 0
+    while i < o.len() {
+        let t = o[i].to_u64()
+        i += 1
+        all += s.area[t]
+        for c in t * 3..t * 3 + 3 { if s.next[c] != NONE {
+            let e = s.next[c] / 3
+            if mark[e.to_u64()] == turn || s.of[e.to_u64()] != from || (s.area[e.to_u64()] > SPECK && !r.takes(s.normal[e.to_u64()], 1.0)) { continue }
+            mark[e.to_u64()] = turn
+            o.push(e)
+        } }
+    }
+    (move o, all)
+}
+/// The axis to which the normals of some triangles keep their angle best.
+fn Skin.fit(s: Skin, l: [u32], wide: f32) -> Option<Roll> {
+    let (sum, all) = (math.Vec3.ZERO, 0.0f32)
+    for t in l { sum = sum.add(s.normal[t.to_u64()].scale(s.area[t.to_u64()])); all += s.area[t.to_u64()] }
+    let m = sum.scale(1.0 / all.max(1.0e-20))
+    let (xx, xy, xz, yy, yz, zz) = (0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+    for t in l {
+        let (d, w) = (s.normal[t.to_u64()].sub(m), s.area[t.to_u64()] / all.max(1.0e-20))
+        xx += d.x * d.x * w; xy += d.x * d.y * w; xz += d.x * d.z * w; yy += d.y * d.y * w; yz += d.y * d.z * w; zz += d.z * d.z * w
+    }
+    let sum2 = xx + yy + zz
+    if sum2 < 0.004 { return .None }
+    // The smallest axis of the spread, as the largest of what is left of a ball.
+    let a = v3(0.42, 0.63, 0.65)
+    for _k in 0..60u32 { a = v3((sum2 - xx) * a.x - xy * a.y - xz * a.z, (sum2 - yy) * a.y - xy * a.x - yz * a.z, (sum2 - zz) * a.z - xz * a.x - yz * a.y).normalize_or_zero() }
+    if a.length_sq() < 0.5 { return .None }
+    .Some(Roll { axis: a, c: a.dot(m), wide })
+}
+/// Cuts the triangles `l`, all of patch `from`, into patches that begin with number `made`. `loose` is how far from flat they may be, 1 at first.
+fn Skin.split(mut s: Skin, l: [u32], from: u32, mut made: u32, loose: f32) {
+    let order = l.to_vec()
+    let big = s.area.clone()
+    order.sort_by({ (a: u32, b: u32) -> Ordering => if big[a.to_u64()] != big[b.to_u64()] { if big[a.to_u64()] > big[b.to_u64()] { Ordering.Less } else { Ordering.Greater } } else { a.cmp(b) } })
+    let (mark, turn): (Vec<u32>, u32) = (Vec.filled(s.area.len(), 0u32), 0)
+    let (first, rolls): (u32, Vec<Roll>) = (made, [])
+    for seed in order {
+        if s.of[seed.to_u64()] != from { continue }
+        // A dome first, its middle moved twice to where it belongs.
+        let dome = 0.30 * loose
+        let r = Roll { axis: s.normal[seed.to_u64()], c: 1.0, wide: dome }
+        turn += 1
+        let (best, most) = s.grow(seed, from, r, mut mark, turn)
+        for _k in 0..2u32 {
+            let sum = math.Vec3.ZERO
+            for t in best { sum = sum.add(s.normal[t.to_u64()].scale(s.area[t.to_u64()])) }
+            let q = Roll { axis: sum.normalize_or_zero(), c: 1.0, wide: dome }
+            if !q.takes(s.normal[seed.to_u64()], 1.0) { break }
+            turn += 1
+            let (l2, a2) = s.grow(seed, from, q, mut mark, turn)
+            if a2 > most { best = move l2; most = a2; r = q }
+        }
+        // Does more roll out?
+        let (some, much): (Vec<u32>, f32) = (best.clone(), most * 1.1)
+        for _k in 0..4u32 {
+            if s.fit(some, 0.16 * loose) is .Some(q) {
+                if !q.takes(s.normal[seed.to_u64()], 1.0) { break }
+                turn += 1
+                let (l2, a2) = s.grow(seed, from, q, mut mark, turn)
+                some = l2.clone()
+                if a2 > much { best = move l2; much = a2; r = q } else { break }
+            } else { break }
+        }
+        for t in best { s.of[t.to_u64()] = made }
+        rolls.push(r)
+        made += 1
+    }
+    // Borders become short: a triangle that sticks out into a neighbour goes over, and scraps join whom they lean on.
+    let (all, size): (f32, Vec<f32>) = (0.0, Vec.filled(rolls.len(), 0.0f32))
+    for t in l { all += s.area[t.to_u64()]; size[(s.of[t.to_u64()] - first).to_u64()] += s.area[t.to_u64()] }
+    for pass in 0..8u32 { for t in l {
+        let me = s.of[t.to_u64()]
+        let small = size[(me - first).to_u64()] < all * 0.004
+        for c in t.to_u64() * 3..t.to_u64() * 3 + 3 {
+            let (a, b, d) = (s.next[c], s.next[near(c, 1)], s.next[near(c, 2)])
+            if a == NONE { continue }
+            let to = s.of[a.to_u64() / 3]
+            if to == me || to < first || to - first >= rolls.len().to_u32() { continue }
+            let two = (b != NONE && s.of[b.to_u64() / 3] == to) || (d != NONE && s.of[d.to_u64() / 3] == to)
+            let fits = s.area[t.to_u64()] <= SPECK || rolls[(to - first).to_u64()].takes(s.normal[t.to_u64()], if small { 1.8 } else { 1.25 })
+            if !fits || !(two || (small && size[(to - first).to_u64()] > size[(me - first).to_u64()])) { continue }
+            if pass > 5 && !two { continue }
+            s.of[t.to_u64()] = to
+            break
+        }
+    } }
+}
+/// The patches of the map as lists of triangles that hang together.
+fn Skin.lists(s: Skin, l: [u32]) -> Vec<Vec<u32>> {
+    let (o, had): (Vec<Vec<u32>>, Vec<bool>) = ([], Vec.filled(s.area.len(), true))
+    for t in l { had[t.to_u64()] = false }
+    for seed in l {
+        if had[seed.to_u64()] { continue }
+        let q: Vec<u32> = [seed]
+        had[seed.to_u64()] = true
+        let i: u64 = 0
+        while i < q.len() {
+            let t = q[i].to_u64()
+            i += 1
+            for c in t * 3..t * 3 + 3 { if s.next[c] != NONE { let e = s.next[c] / 3; if !had[e.to_u64()] && s.of[e.to_u64()] == s.of[t] { had[e.to_u64()] = true; q.push(e) } } }
+        }
+        o.push(move q)
+    }
+    o
+}
+/// All patches of a part. `scale` is how much finer its map is than others.
+fn Skin.patches(mut s: Skin, scale: f32) -> Vec<model.Patch> {
+    let (made, o): (u32, Vec<model.Patch>) = (0, [])
+    let all = [t.to_u32() for t in 0..s.area.len()]
+    s.split(all, NONE, mut made, 1.0)
+    let todo: Vec<(Vec<u32>, f32)> = [(l.clone(), 1.0f32) for l in s.lists(all)]
+    let i: u64 = 0
+    while i < todo.len() {
+        let (l, loose) = (todo[i].0.clone(), todo[i].1)
+        i += 1
+        let (q, bad) = s.lay(l)
+        if bad && loose > 0.05 && l.len() > 1 {
+            // Not a sheet of paper: once more in smaller pieces.
+            let from = made
+            made += 1
+            for t in l { s.of[t.to_u64()] = from }
+            s.split(l, from, mut made, loose * 0.6)
+            for w in s.lists(l) { todo.push((w.clone(), loose * 0.6)) }
+            continue
+        }
+        let rest = q.unfold()
+        if rest.tri.len() > 0 && q.tri.len() > 0 {
+            let to = made
+            made += 1
+            for t in rest.tri { s.of[t.to_u64()] = to }
+            for w in s.lists(rest.tri) { todo.push((w.clone(), loose)) }
+            // What stays may have fallen apart.
+            let kept = s.lists(q.tri)
+            if kept.len() > 1 { for w in kept { todo.push((w.clone(), loose)) }; continue }
+        }
+        let (seen, sum) = (0.0f32, 0.0f32)
+        for t in q.tri { seen += s.open[t.to_u64()] * s.area[t.to_u64()]; sum += s.area[t.to_u64()] }
+        let k = scale * if seen < sum * 0.12 { 0.5 } else { 1.0 }
+        for e in mut q.q { e = e.scale(k) }
+        q.settle()
+        o.push(move q)
+    }
+    o
+}
+/// One step on the way over a patch: triangle `t` is reached over its corner `c`.
+@derive(Copy) struct Reach2 { far: f32, c: u32 }
+/// Unfolds a patch and eases it. True when it does not lie flat well enough.
+fn Skin.lay(s: Skin, l: [u32]) -> (model.Patch, bool) {
+    let n = l.len()
+    let at: Map<u32, u32> = Map.new()
+    for i in 0..n { at.insert(l[i], i.to_u32()) }
+    // It begins where most look at it, about in its middle.
+    let (eye, mid, all) = (math.Vec3.ZERO, math.Vec3.ZERO, 0.0f32)
+    for t0 in l { let t = t0.to_u64(); eye = eye.add(s.normal[t].scale(s.area[t] * (0.05 + s.open[t]))); mid = mid.add(s.mid[t].scale(s.area[t])); all += s.area[t] }
+    mid = mid.scale(1.0 / all.max(1.0e-20))
+    let side: f32 = if mid.x > 0.01 { 0.25 } else if mid.x < -0.01 { -0.25 } else { 0.0 }
+    eye = eye.normalize_or_zero().add(v3(side, 0.1, -0.5))
+    let size: f32 = 0.0
+    for t in l { size = size.max(s.mid[t.to_u64()].distance(mid)) }
+    let (seed, top) = (0u64, -1.0e9f32)
+    for i in 0..n { let t = l[i].to_u64(); if s.area[t] > SPECK { let w = s.normal[t].dot(eye) - s.mid[t].distance(mid) / size.max(1.0e-9); if w > top { top = w; seed = i } } }
+    // The three corners of each triangle by its sides alone, then in the plane, one after another over the nearest edge.
+    let q: Vec<math.Vec2> = Vec.filled(n * 3, math.Vec2.ZERO)
+    let flat: Vec<math.Vec2> = []
+    for t in l {
+        let (a, b, c) = (s.at(t, 0), s.at(t, 1), s.at(t, 2))
+        let (u, w) = (b.sub(a), c.sub(a))
+        let len = u.length().max(1.0e-9)
+        let x = w.dot(u) / len
+        flat.push(math.Vec2.ZERO)
+        flat.push(v2(len, 0.0))
+        flat.push(v2(x, (w.length_sq() - x * x).max(0.0).sqrt()))
+    }
+    let (done, to): (Vec<bool>, Vec<u32>) = (Vec.filled(n, false), [i.to_u32() for i in 0..n * 3])
+    let wait: Vec<Reach2> = [Reach2 { far: 0.0, c: (seed * 3).to_u32() }]
+    let (from, way): (Vec<u32>, Vec<f32>) = (Vec.filled(n, NONE), Vec.filled(n, 1.0e30f32))
+    way[seed] = 0.0
+    while wait.len() > 0 {
+        let w = wait[0]
+        let e = wait.pop() ?? w
+        if wait.len() > 0 {
+            let i: u64 = 0
+            while true {
+                let k = i * 2 + 1
+                if k >= wait.len() { break }
+                if k + 1 < wait.len() && sooner(wait[k + 1], wait[k]) { k += 1 }
+                if !sooner(wait[k], e) { break }
+                wait[i] = wait[k]
+                i = k
+            }
+            wait[i] = e
+        }
+        let i = w.c.to_u64() / 3
+        if done[i] { continue }
+        done[i] = true
+        let c = w.c.to_u64()
+        if from[i] == NONE { for k in 0..3u64 { q[i * 3 + k] = flat[i * 3 + k] } } else {
+            // Corner `c` and the next one lie where the other side of the edge has them.
+            let o = from[i].to_u64()
+            let (a, b) = (q[near(o, 1)], q[o])
+            let (fa, fb, fc) = (flat[c], flat[near(c, 1)], flat[near(c, 2)])
+            let (d, e, g) = (b.sub(a), fb.sub(fa), fc.sub(fa))
+            let len = e.length().max(1.0e-9)
+            let (x, y) = ((g.x * e.x + g.y * e.y) / len, (e.x * g.y - e.y * g.x) / len)
+            d = d.normalize_or_zero()
+            if d.length_sq() < 0.5 { d = math.Vec2.X }
+            q[c] = a
+            q[near(c, 1)] = b
+            q[near(c, 2)] = a.add(d.scale(x)).add(v2(-d.y, d.x).scale(y))
+            join(mut to, c.to_u32(), near(o, 1).to_u32())
+            join(mut to, near(c, 1).to_u32(), o.to_u32())
+        }
+        for k in 0..3u64 {
+            let e = s.next[l[i].to_u64() * 3 + k]
+            if e == NONE { continue }
+            if at.lookup(e / 3) is .Some(j) {
+                // Over an edge without length nothing keeps its direction.
+                let edge = flat[i * 3 + k].distance(flat[near(i * 3 + k, 1)])
+                let far = way[i] + s.mid[l[i].to_u64()].distance(s.mid[e.to_u64() / 3]) + if edge < 0.00002 { size } else { 0.0 }
+                if done[j.to_u64()] || far >= way[j.to_u64()] { continue }
+                way[j.to_u64()] = far
+                from[j.to_u64()] = (i * 3 + k).to_u32()
+                wait.push(Reach2 { far, c: j * 3 + e % 3 })
+                let z = wait.len() - 1
+                while z > 0 && sooner(wait[z], wait[(z - 1) / 2]) { let up = (z - 1) / 2; let h = wait[z]; wait[z] = wait[up]; wait[up] = h; z = up }
+            }
+        }
+    }
+    // Where two ways round meet: a small gap closes, a wide one is the cut of a tube.
+    for i in 0..n { for k in 0..3u64 {
+        let c = i * 3 + k
+        let e = s.next[l[i].to_u64() * 3 + k]
+        if e == NONE || e < l[i] * 3 + k.to_u32() { continue }
+        if at.lookup(e / 3) is .Some(j) {
+            let o = (j * 3 + e % 3).to_u64()
+            let edge = flat[c].distance(flat[near(c, 1)])
+            let far = 0.6 * way[i].min(way[j.to_u64()]) + edge * 0.5
+            if q[c].distance(q[near(o, 1)]) < far && q[near(c, 1)].distance(q[o]) < far { join(mut to, c.to_u32(), near(o, 1).to_u32()); join(mut to, near(c, 1).to_u32(), o.to_u32()) }
+        }
+    } }
+    // Points with their mean places.
+    let (id, x, many): (Vec<u32>, Vec<math.Vec2>, Vec<f32>) = (Vec.filled(n * 3, NONE), [], [])
+    for c in 0..n * 3 {
+        let w = root(to, c.to_u32()).to_u64()
+        if id[w] == NONE { id[w] = x.len().to_u32(); x.push(math.Vec2.ZERO); many.push(0.0) }
+        id[c] = id[w]
+        x[id[c].to_u64()] = x[id[c].to_u64()].add(q[c])
+        many[id[c].to_u64()] += 1.0
+    }
+    for i in 0..x.len() { x[i] = x[i].scale(1.0 / many[i]) }
+    ease(id, flat, mut x)
+    // How true it is: triangles turned over, or much longer one way than the other.
+    let (o, wrong, sum, now) = (model.Patch {}, 0.0f32, 0.0f32, 0.0f32)
+    for i in 0..n {
+        let (a, b, c) = (x[id[i * 3].to_u64()], x[id[i * 3 + 1].to_u64()], x[id[i * 3 + 2].to_u64()])
+        let (f1, f2, d1, d2) = (flat[i * 3 + 1].x, flat[i * 3 + 2], b.sub(a), c.sub(a))
+        o.tri.push(l[i])
+        for w in [a, b, c] { o.q.push(w) }
+        let area = f1 * f2.y
+        sum += area
+        now += cross2(a, b, c)
+        if area < SPECK { continue }
+        // The two lengths that a circle on the triangle gets.
+        let (ux, uy) = (d1.scale(1.0 / f1), d2.sub(d1.scale(f2.x / f1)).scale(1.0 / f2.y))
+        let (e, g, f) = (ux.length_sq(), uy.length_sq(), ux.x * uy.x + ux.y * uy.y)
+        let r = ((e - g) * (e - g) + 4.0 * f * f).sqrt()
+        let (s1, s2) = (((e + g + r) * 0.5).sqrt(), ((e + g - r) * 0.5).max(0.0).sqrt())
+        if cross2(a, b, c) <= 0.0 || s1 > 1.35 || s2 < 0.70 { wrong += area }
+    }
+    let k = (sum / now.abs().max(1.0e-12)).sqrt()
+    if k < 1.5 { for e in mut o.q { e = e.scale(k) } }
+    (move o, wrong > sum * 0.03)
+}
+fn Skin.at(s: Skin, t: u32, k: u64) -> math.Vec3 { s.p[s.tri[t.to_u64() * 3 + k].to_u64()] }
+fn sooner(a: Reach2, b: Reach2) -> bool { a.far < b.far || (a.far == b.far && a.c < b.c) }
+/// Moves the points `x` until every triangle has as nearly as possible the sides it has in `flat`: turn each to fit best, then join them, a few times over.
+fn ease(id: [u32], flat: [math.Vec2], mut x: Vec<math.Vec2>) {
+    let (n, m) = (id.len() / 3, x.len())
+    // For the edge that begins at a corner: how much it counts.
+    let (w, sum, all): (Vec<f32>, Vec<f32>, f64) = ([], Vec.filled(m, 0.0f32), 0.0)
+    for c in 0..n * 3 {
+        let (a, b, o) = (flat[c], flat[near(c, 1)], flat[near(c, 2)])
+        let (u, v) = (a.sub(o), b.sub(o))
+        let k = ((u.x * v.x + u.y * v.y) / cross2(o, a, b).abs().max(1.0e-14)).clamp(0.02, 8.0)
+        w.push(k)
+        all += (k * a.distance_sq(b)).to_f64()
+        sum[id[c].to_u64()] += k
+        sum[id[near(c, 1)].to_u64()] += k
+    }
+    let (b, r, d, h): (Vec<math.Vec2>, Vec<math.Vec2>, Vec<math.Vec2>, Vec<math.Vec2>) = (x.clone(), x.clone(), x.clone(), x.clone())
+    for _turn in 0..12u32 {
+        for e in mut b { e = math.Vec2.ZERO }
+        for t in 0..n {
+            let (cs, sn) = (0.0f32, 0.0f32)
+            for c in t * 3..t * 3 + 3 {
+                let (e, g) = (flat[near(c, 1)].sub(flat[c]), x[id[near(c, 1)].to_u64()].sub(x[id[c].to_u64()]))
+                cs += w[c] * (e.x * g.x + e.y * g.y)
+                sn += w[c] * (e.x * g.y - e.y * g.x)
+            }
+            let l = (cs * cs + sn * sn).sqrt()
+            if l < 1.0e-20 { continue }
+            cs = cs / l
+            sn = sn / l
+            for c in t * 3..t * 3 + 3 {
+                let e = flat[near(c, 1)].sub(flat[c])
+                let g = v2(e.x * cs - e.y * sn, e.x * sn + e.y * cs).scale(w[c])
+                let (i, j) = (id[c].to_u64(), id[near(c, 1)].to_u64())
+                b[i] = b[i].sub(g)
+                b[j] = b[j].add(g)
+            }
+        }
+        // Conjugate gradients from where the points are.
+        spread(id, w, x, mut h)
+        let (old, first) = (0.0f64, 0.0f64)
+        for i in 0..m { r[i] = b[i].sub(h[i]); d[i] = r[i].scale(1.0 / sum[i].max(1.0e-9)); old += (r[i].x * d[i].x + r[i].y * d[i].y).to_f64() }
+        first = old
+        // Nearer than numbers of this length can tell there is nothing left to do.
+        if first <= all * 1.0e-10 { break }
+        for _k in 0..40u32 {
+            spread(id, w, d, mut h)
+            let low: f64 = 0.0
+            for i in 0..m { low += (d[i].x * h[i].x + d[i].y * h[i].y).to_f64() }
+            if low <= 1.0e-30 { break }
+            let a = (old / low).to_f32()
+            let new: f64 = 0.0
+            for i in 0..m { x[i] = x[i].add(d[i].scale(a)); r[i] = r[i].sub(h[i].scale(a)); new += (r[i].length_sq() / sum[i].max(1.0e-9)).to_f64() }
+            if new < first * 0.000001 || new < all * 1.0e-11 { break }
+            let f = (new / old).to_f32()
+            old = new
+            for i in 0..m { d[i] = r[i].scale(1.0 / sum[i].max(1.0e-9)).add(d[i].scale(f)) }
+        }
+    }
+}
+fn spread(id: [u32], w: [f32], x: [math.Vec2], mut o: Vec<math.Vec2>) {
+    for e in mut o { e = math.Vec2.ZERO }
+    for c in 0..id.len() {
+        let (i, j) = (id[c].to_u64(), id[near(c, 1)].to_u64())
+        let g = x[i].sub(x[j]).scale(w[c])
+        o[i] = o[i].add(g)
+        o[j] = o[j].sub(g)
+    }
+}

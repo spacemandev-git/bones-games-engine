@@ -1,7 +1,7 @@
 namespace model
 
 /// A flat patch of triangles that face the same way.
-priv struct Chart { tri: Vec<u32> = [], axis: u32 = 0, lo: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 }, size: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 }, turned: bool = false, at: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 } }
+priv struct Chart { tri: Vec<u32> = [], axis: u32 = 0, lo: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 }, size: math.Vec2 = math.Vec2 { x: 0.0, y: 0.0 } }
 fn onto(axis: u32, p: math.Vec3) -> math.Vec2 { if axis == 0 { v2(p.z, p.y) } else if axis == 1 { v2(p.x, p.z) } else { v2(p.x, p.y) } }
 
 /// Patches of a mesh: neighbours whose normals point along the same axis and side, laid flat along that axis.
@@ -100,8 +100,7 @@ fn measure(p: [math.Vec3], tri: [u32], mut o: Vec<Chart>, first: u64) {
         } }
         let d = hi.sub(lo)
         o[i].lo = lo
-        o[i].turned = d.y > d.x
-        o[i].size = if d.y > d.x { v2(d.y, d.x) } else { d }
+        o[i].size = d
     }
 }
 fn find(mut root: Vec<u32>, i0: u32) -> u32 {
@@ -112,25 +111,6 @@ fn find(mut root: Vec<u32>, i0: u32) -> u32 {
     }
     i
 }
-/// Places charts on shelves of a square of `side` texels at `density` texels per metre. False when they do not fit.
-fn shelve(mut c: Vec<Chart>, order: [u32], side: f32, density: f32, pad: f32) -> bool {
-    let (x, y, tall) = (pad, pad, 0.0f32)
-    for i in order {
-        let s = c[i.to_u64()].size.scale(density)
-        let (w, h) = (s.x + 1.0, s.y + 1.0)
-        if w + pad * 2.0 > side { return false }
-        if x + w + pad > side {
-            x = pad
-            y += tall + pad
-            tall = 0.0
-        }
-        if y + h + pad > side { return false }
-        c[i.to_u64()].at = v2(x + 0.5, y + 0.5)
-        x += w + pad
-        tall = fmax(tall, h)
-    }
-    true
-}
 fn sheet_of(n: u32, srgb: bool, fill: u8) -> geo.Image { geo.Image { w: n, h: n, srgb, pixels: Vec.filled(n.to_u64() * n.to_u64() * 4, fill) } }
 
 /// Texture directions of a triangle in space: where u and v grow.
@@ -140,19 +120,37 @@ fn tangents(a: math.Vec3, b: math.Vec3, c: math.Vec3, ta: math.Vec2, tb: math.Ve
     if det.abs() < 0.000000000001 { return (math.Vec3.X, math.Vec3.Y) }
     (e1.scale(d2.y).sub(e2.scale(d1.y)).scale(1.0 / det).normalize_or_zero(), e2.scale(d1.x).sub(e1.scale(d2.x)).scale(1.0 / det).normalize_or_zero())
 }
+/// The numbers of a baked relief, red and green and blue from -1 to 1, with which a surface looks along `lean`: what whoever shows it makes of these three axes comes out as that.
+pub fn baked_for(lean: math.Vec3, red: math.Vec3, green: math.Vec3, up: math.Vec3) -> math.Vec3 {
+    let (a, b, c) = (green.cross(up), up.cross(red), red.cross(green))
+    let all = red.dot(a)
+    if all.abs() < 0.0000001 { return math.Vec3.Z }
+    v3(lean.dot(a), lean.dot(b), lean.dot(c)).scale(if all < 0.0 { -1.0 } else { 1.0 }).normalize_or_zero()
+}
+/// The tangent of each corner of each triangle, and in `w` the side of the third axis, which green points along.
+fn corner_ways(g: geo.Mesh) -> Vec<math.Vec4> {
+    let t = g.tangents()
+    [if t.is_empty() { math.Vec4.ZERO } else { math.Vec4.new(t[c.to_u64() * 4], t[c.to_u64() * 4 + 1], t[c.to_u64() * 4 + 2], -t[c.to_u64() * 4 + 3]) } for c in g.idx]
+}
+/// Which ways red and green lean between three corners from `at` on.
+fn leaning(ways: [math.Vec4], at: u64, w: [f32; 3], up: math.Vec3) -> (math.Vec3, math.Vec3) {
+    let t = ways[at].truncate().scale(w[0]).add(ways[at + 1].truncate().scale(w[1])).add(ways[at + 2].truncate().scale(w[2]))
+    (t, up.cross(t).scale(ways[at].w))
+}
+/// The colour of a corner, white where a mesh has none.
+priv fn tone_of(g: geo.Mesh, i: u64) -> math.Vec3 { if g.color.len() > 0 { v3(g.color[i * 4], g.color[i * 4 + 1], g.color[i * 4 + 2]) } else { math.Vec3.ONE } }
 /// Unwraps the solid meshes of a model into one square of `side` texels, no two triangles sharing a spot, and paints
 /// colour, bumps, roughness, metal and glow into it: the solid part of a model becomes one material and, per moving
-/// node, one mesh. See-through and skinned meshes keep their own.
-pub fn atlas(m: geo.Model, side: u32) -> geo.Model {
+/// node, one mesh. Skinned meshes stay skinned, with their joints, weights and shapes. See-through ones keep their own.
+pub fn atlas(m: geo.Model, side: u32) -> geo.Model needs { std.tasks.Tasks } {
     let o = geo.Model { name: m.name.clone(), nodes: m.nodes.clone(), skeletons: m.skeletons.clone(), clips: m.clips.clone(), textures: m.textures.clone(), materials: m.materials.clone(), material_names: m.material_names.clone() }
-    let solid = [g.joints.len() == 0 && !(m.materials[g.material.to_u64()].alpha is .Blend) for g in m.meshes]
+    let solid = [m.materials.len() == 0 || !(m.materials[g.material.to_u64()].alpha is .Blend) for g in m.meshes]
     // Corners at the same place belong together, whatever their normals.
-    let parts: Vec<Vec<Chart>> = []
-    let all: Vec<Chart> = []
+    let (parts, all): (Vec<u64>, Vec<Patch>) = ([], [])
     for i in 0..m.meshes.len() {
         let g = m.meshes[i]
         if !solid[i] {
-            parts.push([])
+            parts.push(0)
             continue
         }
         let s = Solid { p: [g.at(k) for k in 0..g.vertex_count()] }
@@ -164,32 +162,37 @@ pub fn atlas(m: geo.Model, side: u32) -> geo.Model {
         }
         let tri: Vec<u32> = [id[k.to_u64()] for k in g.idx]
         let c = charts_of(s.p, tri)
-        for q in c { all.push(q.clone()) }
-        parts.push(move c)
+        for q in c {
+            let l = Patch { tri: q.tri.clone() }
+            for f in q.tri { for k in 0..3u64 { l.q.push(onto(q.axis, s.p[g.idx[f.to_u64() * 3 + k].to_u64()])) } }
+            l.settle()
+            all.push(move l)
+        }
+        parts.push(c.len())
     }
     if all.len() == 0 { return m.clone() }
+    // The tallest first. Tiny scraps still get a texel each.
     let order = [i.to_u32() for i in 0..all.len()]
-    let tall = [c.size.y for c in all]
+    let tall = [c.size.y + c.size.x * 0.25 for c in all]
     sorting.by(mut order) { (a: u32, b: u32) -> Ordering => if tall[a.to_u64()] != tall[b.to_u64()] { if tall[a.to_u64()] > tall[b.to_u64()] { Ordering.Less } else { Ordering.Greater } } else { a.cmp(b) } }
-    // The largest density that fits, by halving; tiny scraps still get a texel each.
-    let (n, pad) = (side.to_f32(), 2.0f32)
-    let widest: f32 = 0.0
-    for c in all { widest = fmax(widest, c.size.x) }
-    let (lo, hi) = (0.0f32, n / fmax(widest, 0.000001))
-    for _k in 0..18 {
-        let mid = (lo + hi) * 0.5
-        if shelve(mut all, order, n, mid, pad) { lo = mid } else { hi = mid }
-    }
-    let _ = shelve(mut all, order, n, lo, pad)
+    let (n, cell, sorted) = (side.to_f32(), if side > 512 { 2u64 } else { 1 }, [all[i.to_u64()].clone() for i in order])
+    let density = pack(mut sorted, side, cell) ?? 0.0
+    for i in 0..order.len() { all[order[i].to_u64()] = sorted[i].clone() }
     let (color, bump, orm, glow) = (sheet_of(side, true, 0), sheet_of(side, false, 128), sheet_of(side, false, 255), sheet_of(side, true, 0))
-    let done: Vec<u8> = Vec.filled(side.to_u64() * side.to_u64(), 0u8)
+    // How far each texel lies beside the patch whose colour it has, 0 inside.
+    let beside: Vec<f32> = Vec.filled(side.to_u64() * side.to_u64(), 2.1f32)
     let brightest: f32 = 0.0
     for i in 0..m.meshes.len() { if solid[i] {
         let e = m.materials[m.meshes[i].material.to_u64()].emissive
         brightest = fmax(brightest, fmax(e.x, fmax(e.y, e.z)))
     } }
     let made = o.materials.len().to_u32()
-    let next: u64 = 0
+    let (next, shown): (u64, u64) = (0, 0)
+    let baked = false
+    for i in 0..m.meshes.len() { if solid[i] && m.materials.len() > 0 {
+        let k = m.materials[m.meshes[i].material.to_u64()]
+        baked = baked || k.baked && k.normal_tex >= 0
+    } }
     for i in 0..m.meshes.len() {
         let g = m.meshes[i]
         if !solid[i] {
@@ -197,27 +200,51 @@ pub fn atlas(m: geo.Model, side: u32) -> geo.Model {
             continue
         }
         let look = m.materials[g.material.to_u64()]
-        let t = geo.Mesh { name: g.name.clone(), material: made }
-        for _c in parts[i] {
+        let t = geo.Mesh { name: g.name.clone(), material: made, firm: g.firm, morphs: [geo.Morph { name: h.name.clone(), pos: [], nrm: [] } for h in g.morphs] }
+        for _c in 0..parts[i] {
             let c = all[next].clone()
             next += 1
             let fresh = Keys.new(c.tri.len() * 3)
-            for f in c.tri {
-                let v = [g.idx[f.to_u64() * 3].to_u64(), g.idx[f.to_u64() * 3 + 1].to_u64(), g.idx[f.to_u64() * 3 + 2].to_u64()]
-                let spot: Vec<math.Vec2> = []
-                for k in v {
-                    let q = onto(c.axis, g.at(k)).sub(c.lo).scale(lo)
-                    if c.turned { q = v2(q.y, q.x) }
-                    q = q.add(c.at)
-                    spot.push(q)
+            let base = v2((c.x * cell).to_f32(), (c.y * cell).to_f32())
+            for i in 0..c.tri.len() {
+                let f = c.tri[i]
+                for j in 0..3u64 {
+                    let k = g.idx[f.to_u64() * 3 + j].to_u64()
+                    let q = c.q[i * 3 + j].scale(density).add(base)
                     let e = fresh.entry(k, t.vertex_count().to_u32())
                     if e.to_u64() == t.vertex_count() {
                         let _ = t.add(g.at(k), g.normal_at(k), q.x / n, q.y / n)
                         for _x in 0..4u32 { t.color.push(1.0) }
+                        if g.joints.len() > 0 { for x in 0..4u64 {
+                            t.joints.push(g.joints[k * 4 + x])
+                            t.weights.push(g.weights[k * 4 + x])
+                        } }
+                        if g.loose.len() > 0 { t.loose.push(g.loose[k]) }
+                        for h in 0..g.morphs.len() { for x in 0..3u64 {
+                            t.morphs[h].pos.push(g.morphs[h].pos[k * 3 + x])
+                            if g.morphs[h].nrm.len() > 0 { t.morphs[h].nrm.push(g.morphs[h].nrm[k * 3 + x]) }
+                        } }
                     }
                     t.idx.push(e)
                 }
-                let uv = [v2(g.uv[k * 2], g.uv[k * 2 + 1]) for k in v]
+            }
+        }
+        // A baked relief leans along the tangents of its own mesh, and is baked again for those of the new one.
+        let (from, onto_ways): (Vec<math.Vec4>, Vec<math.Vec4>) = ([], [])
+        if baked && look.normal_tex >= 0 {
+            if look.baked { from = corner_ways(g) }
+            onto_ways = corner_ways(t)
+        }
+        let at_corner: u64 = 0
+        for _c in 0..parts[i] {
+            let c = all[shown].clone()
+            shown += 1
+            for f in c.tri {
+                let v = [g.idx[f.to_u64() * 3].to_u64(), g.idx[f.to_u64() * 3 + 1].to_u64(), g.idx[f.to_u64() * 3 + 2].to_u64()]
+                let spot = [v2(t.uv[t.idx[at_corner + k].to_u64() * 2] * n, t.uv[t.idx[at_corner + k].to_u64() * 2 + 1] * n) for k in 0..3u64]
+                let corner = at_corner
+                at_corner += 3
+                let uv = [if g.uv.len() > 0 { v2(g.uv[k * 2], g.uv[k * 2 + 1]) } else { math.Vec2.ZERO } for k in v]
                 let (su, sv) = tangents(g.at(v[0]), g.at(v[1]), g.at(v[2]), uv[0], uv[1], uv[2])
                 let (du, dv) = tangents(g.at(v[0]), g.at(v[1]), g.at(v[2]), spot[0], spot[1], spot[2])
                 let area = cross2(spot[0], spot[1], spot[2])
@@ -228,8 +255,9 @@ pub fn atlas(m: geo.Model, side: u32) -> geo.Model {
                     if area.abs() > 0.000001 { w = [cross2(spot[1], spot[2], at) / area, cross2(spot[2], spot[0], at) / area, cross2(spot[0], spot[1], at) / area] }
                     let inside = w[0] >= -0.001 && w[1] >= -0.001 && w[2] >= -0.001
                     let px = (y * side + x).to_u64()
-                    if done[px] == 2 || (!inside && done[px] == 1) { continue }
-                    // Texels around a patch repeat its edge, so that filtering never reaches the neighbour.
+                    if beside[px] == 0.0 { continue }
+                    // Texels around a patch repeat its edge, so that filtering never reaches the neighbour. Between two the nearer one counts.
+                    let gap: f32 = 0.0
                     if !inside {
                         let far: f32 = 2.2
                         for k in 0..3u64 {
@@ -243,13 +271,14 @@ pub fn atlas(m: geo.Model, side: u32) -> geo.Model {
                                 w[(k + 1) % 3] = t
                             }
                         }
-                        if far > 2.1 { continue }
+                        if far >= beside[px] { continue }
+                        gap = far
                     }
-                    done[px] = if inside { 2 } else { 1 }
+                    beside[px] = gap
                     let (tu, col) = (math.Vec2.ZERO, math.Vec3.ZERO)
                     for k in 0..3u64 {
                         tu = tu.add(uv[k].scale(w[k]))
-                        col = col.add(v3(g.color[v[k] * 4], g.color[v[k] * 4 + 1], g.color[v[k] * 4 + 2]).scale(w[k]))
+                        col = col.add(tone_of(g, v[k]).scale(w[k]))
                     }
                     col = col.mul(look.albedo)
                     let rough = look.rough
@@ -272,8 +301,17 @@ pub fn atlas(m: geo.Model, side: u32) -> geo.Model {
                     if look.normal_tex >= 0 {
                         // The bump leans the same way in space; only its directions in the picture change.
                         let q = texel(m.textures[look.normal_tex.to_u64()], tu.x, tu.y)
-                        let lean = su.scale(q.x - 0.5).add(sv.scale(q.y - 0.5))
-                        tilt = v3(0.5 + lean.dot(du), 0.5 + lean.dot(dv), q.z)
+                        if onto_ways.is_empty() {
+                            // Green says up, and v grows downwards.
+                            let lean = su.scale(q.x - 0.5).sub(sv.scale(q.y - 0.5))
+                            tilt = v3(0.5 + lean.dot(du), 0.5 - lean.dot(dv), q.z)
+                        } else {
+                            let up = g.normal_at(v[0]).scale(w[0]).add(g.normal_at(v[1]).scale(w[1])).add(g.normal_at(v[2]).scale(w[2]))
+                            let (a, b) = if from.is_empty() { (su, sv.neg()) } else { leaning(from, f.to_u64() * 3, w, up) }
+                            let lean = a.scale(q.x * 2.0 - 1.0).add(b.scale(q.y * 2.0 - 1.0)).add(up.scale(q.z * 2.0 - 1.0)).normalize_or_zero()
+                            let (e, h) = leaning(onto_ways, corner, w, up)
+                            tilt = baked_for(lean, e, h, up).scale(0.5).add(math.Vec3.splat(0.5))
+                        }
                     }
                     for k in 0..3u32 {
                         color.pixels[px * 4 + k.to_u64()] = byte(geo.to_srgb(axis_of(col, k)))
@@ -288,7 +326,7 @@ pub fn atlas(m: geo.Model, side: u32) -> geo.Model {
         o.meshes.push(move t)
     }
     let base = o.textures.len().to_i32()
-    let mat = geo.Material { albedo: math.Vec3.ONE, rough: 1.0, metal: 1.0, albedo_tex: base, normal_tex: base + 1, orm_tex: base + 2 }
+    let mat = geo.Material { albedo: math.Vec3.ONE, rough: 1.0, metal: 1.0, albedo_tex: base, normal_tex: base + 1, orm_tex: base + 2, baked }
     o.textures.push(move color)
     o.textures.push(move bump)
     o.textures.push(move orm)

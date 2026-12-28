@@ -23,6 +23,9 @@ extern const FilmWay film_android;
 #define WAY film_android
 #endif
 static int pictures, loud; static double last = -1, heard; static int full, wrong, sounds;
+#if defined(__ANDROID__) // it has the other only since version 10
+#define timespec_get(t, u) clock_gettime(CLOCK_REALTIME, t)
+#endif
 static double now(void) { struct timespec t; timespec_get(&t, TIME_UTC); return (double)t.tv_sec + (double)t.tv_nsec / 1e9; }
 void film_why(Film *f, const char *form, ...) { (void)f; va_list a; va_start(a, form); printf("why: "); vprintf(form, a); printf("\n"); va_end(a); }
 int film_left(Film *f) { (void)f; return 0; }
