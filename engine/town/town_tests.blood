@@ -75,12 +75,41 @@ priv fn headroom(k: Kit) -> bool {
     true
 }
 test "nobody hits their head on a stair" {
-    for kind in ["house", "inn", "hall", "chapel", "tower", "pagoda"] { for seed in 1..5u32 { assert headroom(House { kind: kind.clone(), seed, storeys: 2 }.kit()) } }
+    for kind in ["house", "cottage", "shop", "inn", "hall", "chapel", "tower", "pagoda"] { for (style, seed) in [("timber", 1u32), ("stone", 2u32), ("alpine", 3u32), ("sky", 4u32)] {
+        for storeys in [2u32, 3u32] { assert headroom(House { kind: kind.clone(), style: style.clone(), seed, storeys, with: ["attic"] }.kit()) }
+    } }
 }
 test "a timber village by a river stands well" { assert stands_well("timber river village with a chapel, an inn, a smithy and a market") }
 test "a walled desert town stands well" { assert stands_well("small walled desert town with a market") }
 test "an alpine hamlet stands well" { assert stands_well("alpine hamlet by a river") }
 test "a Mediterranean town stands well" { assert stands_well("small mediterranean town with a hall") }
+test "a village along a road stands well" { assert stands_well("small nordic village along a road without a river") }
+test "a village round a green stands well" { assert stands_well("small stone village round a green with an inn") }
+test "a village on a hill stands well" { assert stands_well("small timber village on a hill with a chapel") }
+test "a village at a ford stands well" { assert stands_well("small stone village at a ford") }
+test "a village lies as asked, or as its seed has it" {
+    let seen: Vec<str> = []
+    for seed in 1..40u32 {
+        let r = Recipe { houses: 8, seed }
+        for q in [r.lying(true), Recipe { river: true, ..r.clone() }.lying(true)] { if !seen.contains(q) { seen.push(q.clone()) } }
+        let dry = r.lying(true)
+        assert dry != "bridge" && dry != "ford" && r.lying(false) == "bridge"
+    }
+    assert seen.len() == LIES.len()
+    for (words, lie) in [("village at a bridge", "bridge"), ("village on a hill", "hill"), ("town at a crossroads", "crossing"), ("hamlet by the roadside", "road"), ("village round a green", "green"), ("village at a ford", "ford")] {
+        let r = Town.describe(words)
+        assert r.lie == lie && r.problem() == ""
+        let .Ok(back) = Recipe.parse(r.text()) else { assert false; return }
+        assert back.lie == lie
+    }
+    assert Recipe.parse("village A\nlie ford\nriver no").is_err() && Recipe.parse("village A\nlie fort").is_err()
+    assert Recipe { lie: "ford" }.problem().contains("river yes") && Recipe { lie: "swamp" }.problem() != ""
+    // Only the first street of a village at a ford goes over the water.
+    let t = Recipe { houses: 8, seed: 5, river: true, lie: "ford" }.build(hills())
+    let bridges: u32 = 0
+    for q in t.roads { if q.kind == .Bridge { bridges += 1 } }
+    assert bridges == 1
+}
 test "the same recipe gives the same village" {
     let r = Town.describe("small stone river hamlet with a chapel")
     assert same(r.build(hills()), r.build(hills()))
@@ -115,7 +144,7 @@ test "packing keeps every triangle" {
     assert t.triangles() == n && sound(t)
 }
 test "the examples in the README hold" {
-    let r = Recipe.parse("village Thornbrook\nstyle alpine\nhouses 20\nriver yes\nwall yes\nbuilding inn \"The Gilded Goose\" storeys 3 with balcony flowers\nbuilding chapel style stone\n")
+    let r = Recipe.parse("village Thornbrook\nstyle alpine\nhouses 20\nriver yes\nlie ford\nbuilding inn \"The Gilded Goose\" storeys 3 with balcony flowers\nbuilding chapel style stone\n")
     if r is .Err(e) { dbg(e.clone()) }
     assert r.is_ok()
     let k = Kit.new("mill", Style.named("stone") ?? Style { name: "" }, 7)
@@ -218,9 +247,45 @@ test "no temple flickers" { assert still_houses("temple") }
 test "no pagoda flickers" { assert still_houses("pagoda") }
 test "no tower flickers" { assert still_houses("tower") }
 test "no barn flickers" { assert still_houses("barn") }
-priv fn still_castle(style: str) -> bool { steady((House { kind: "castle", style: style.clone(), seed: 2 }).build().models, "castle, $style") }
-test "no stone castle flickers" { assert still_castle("stone") }
-test "no adobe castle flickers" { assert still_castle("adobe") }
+priv fn still_castle(plan: str, style: str) -> bool { steady((House { kind: "castle", plan: plan.clone(), style: style.clone(), seed: 2 }).build().models, "castle, $plan $style") }
+test "no castle with a square yard flickers" { assert still_castle("court", "stone") }
+test "no round castle flickers" { assert still_castle("ring", "adobe") }
+test "no castle with its keep in the wall flickers" { assert still_castle("wall", "adobe") }
+test "no castle with its keep as the gate flickers" { assert still_castle("gate", "adobe") }
+test "no castle of two walls flickers" { assert still_castle("double", "adobe") }
+test "no castle that comes to a point flickers" { assert still_castle("spur", "adobe") }
+test "two castles are two castles, and what one asks for is there" {
+    let seen: Vec<str> = []
+    for seed in 1..40u32 {
+        let c = House { kind: "castle", seed }.castle()
+        let round = [p for p in c.rings[0].posts if p.r > 0.0].len()
+        assert round >= 4 && round <= 8 && c.keep.storeys >= 2
+        let look = "${c.plan} $round ${c.keep.storeys} ${c.keep.turrets} ${c.keep.x} ${c.crowns} ${[p.square for p in c.rings[0].posts].contains(true)}"
+        if !seen.contains(look) { seen.push(look) }
+        assert House { kind: "castle", seed, storeys: 4 }.castle().keep.storeys == 4
+        for plan in PLANS { assert House { kind: "castle", seed, plan: plan.clone() }.castle().plan == plan }
+    }
+    assert seen.len() > 25
+    let .Ok(h) = House.parse("castle \"High Rock\" plan ring storeys 4 seed 3") else { assert false; return }
+    assert h.text() == "castle \"High Rock\" storeys 4 plan ring seed 3" && h.castle().plan == "ring"
+    assert Town.describe("village with a round castle").buildings[0].plan == "ring" && Town.describe("village with a castle").buildings[0].plan == ""
+    assert House.parse("castle plan star").is_err() && House.parse("inn plan ring").is_err()
+}
+test "nothing in a finished house or castle is shut off" {
+    for kind in KINDS_OF_HOUSE { for seed in 1..4u32 {
+        let said = (House { kind: kind.clone(), style: if seed == 1 { "timber" } else if seed == 2 { "adobe" } else { "nordic" }, seed }).build().check(.None)
+        if said.len() > 0 { dbg("$kind $seed: ${std.text.join(said, " ")}") }
+        assert said.len() == 0
+    } }
+}
+test "every keep passes the check of its kit" {
+    for plan in PLANS { for seed in 1..7u32 {
+        let h = House { kind: "castle", style: if seed % 2 == 0 { "stone" } else { "adobe" }, plan: plan.clone(), seed }
+        let said = h.kit().check()
+        if said.len() > 0 { dbg("$plan $seed: ${std.text.join(said, " ")}") }
+        assert said.len() == 0
+    } }
+}
 test "no ruined castle flickers" { assert steady_over((House { kind: "castle", style: "stone", seed: 2, ruined: 0.6 }).build().models, "ruined castle", 0.045) }
 test "a village leaves the gate of its castle clear" {
     for seed in [1u32, 7u32] {

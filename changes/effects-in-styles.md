@@ -5,6 +5,7 @@
 ### Fixed
 - In drawn styles, smoke and explosions painted grass, leaves and near ground black, shock waves left dark squares there, and fire lost its glow. `fire_ring` had no flames at all. Glass, rain and see-through things of a game's own had the same fault.
 - `one-bit` and `woodcut` show effects by day; before, they were white on white.
+- `bones vfx print`, `review` and the others say when there is no effect of that name, and end with an error; before, they went on with `fire`.
 
 ### Changed
 - `rhi.Blend` has one more entry, `Marks`. A style of your own that reads the alpha of the picture itself must use `page_lined(uv)` instead.

@@ -28,9 +28,9 @@ test('every creation loop is a tool with an action', async () => {
   for (const n of ['model', 'mat', 'sound', 'vfx', 'terrain', 'town', 'pieces', 'level', 'scene', 'seq', 'sprite']) { const t = tools.find(t => t.name === n); assert.ok(t, n); assert.ok(t.inputSchema.properties.do.enum.length, n); assert.deepEqual(t.inputSchema.required, ['do']) }
   for (const n of ['guide', 'preflight']) assert.ok(tools.some(t => t.name === n), n)
 })
-test('one page teaches models, another drawings; the tools carry its beginning, and the library uses few words that it lacks', async () => {
+test('one page teaches models, another drawings; the tools name it first and give it in one call, and the library uses few words that it lacks', async () => {
   const { tools } = (await ask('tools/list')).result, topics = await tool('model', { do: 'guide', what: 'shapes,changes' }); assert.match(topics.text, /torus r tube[\s\S]*taper=0\.5/)
-  for (const [n, few] of [['model', 4600], ['sprite', 2900]]) { const r = await tool(n, { do: 'guide' }); assert.equal(r.text, page(n)); assert.ok(r.text.length < few, `${n}: ${r.text.length} letters are no longer one short page`); assert.ok(tools.find(t => t.name === n).description.includes(page(n, true))) }
+  for (const [n, few] of [['model', 4600], ['sprite', 2900]]) { const r = await tool(n, { do: 'guide' }); assert.equal(r.text, page(n)); assert.ok(r.text.length < few, `${n}: ${r.text.length} letters are no longer one short page`); const d = tools.find(t => t.name === n).description; assert.match(d, /^Begin with do=guide: one page, all you need for a first recipe\. /); assert.ok(d.length < 800, `${n}: the list carries ${d.length} letters`) }
   // What more than a tenth of the recipes write stands on the page: shapes, settings, functions, materials, colours.
   const has = new Set(page('model').match(/[A-Za-z_]+/g)), d = join(ROOT, 'library/models'), all = readdirSync(d).filter(f => f.endsWith('.txt')), by = {}
   for (const f of all) {
@@ -259,6 +259,9 @@ test('a film plays in the scene next to it, and a wrong one is a complaint', { s
   const film = 'games/start_third/assets/intro.film', r = await tool('seq', { do: 'shot', what: film, times: '2' }); assert.ok(!r.bad, r.text); assert.equal(r.pictures, 1); assert.match(r.text, /mill/)
   writeFileSync(join(dir, 'a.scene'), 'scene a\nentity floor\n  mesh box size=8,0.2,8\n'); writeFileSync(join(dir, 'a.film'), 'sequence x\n'); assert.ok((await tool('seq', { do: 'shot', what: 'build/make-test/a.film' })).bad)
 })
+test('an effect that is not there is a complaint, not another effect', async () => {
+  for (const x of [{ do: 'print' }, { do: 'faults' }]) { const r = await tool('vfx', { ...x, what: 'smoke' }); assert.ok(r.bad, x.do); assert.match(r.text, /cannot find `smoke`[\s\S]*describe --say/); assert.doesNotMatch(r.text, /^effect /m) }
+})
 test('nothing is written outside the places for assets, and refusals help', async () => {
   for (const save of ['engine/kit/a.wav', '../a.wav', 'games/start_third/start_third.wav', '/tmp/a.wav']) { const r = await tool('sound', { do: 'render', what: 'coin', save }); assert.ok(r.bad, save); assert.match(r.text, /not a place|outside/); assert.ok(!existsSync(join(ROOT, save))) }
   for (const [n, a, re] of [['model', { do: 'look', what: 'no_such_model' }, /no model/], ['model', { do: 'look' }, /needs what/], ['scene', { do: 'check', what: 'build' }, /no game/], ['vfx', { do: 'describe' }, /needs say/], ['town', { do: 'burn' }, /must be one of/], ['preflight', { game: 'start_third', only: 'soul' }, /no part/]]) { const r = await tool(n, a); assert.ok(r.bad, n); assert.match(r.text, re) }
@@ -281,7 +284,7 @@ test('a character leaves as a file and is taken in again under other names', asy
   const m = await c({ do: 'export', what: 'ranger', move: 'wavee', save: glb }); assert.ok(m.bad); assert.match(m.text, /no built-in move "wavee"; near it: wave\nDo: every clip there is: bones character list moves/)
   // A person of the painted look: the writer refused it for a list that a .glb has no place for ("loose must hold one value per vertex"), and named no line.
   const p = await c({ do: 'export', what: 'look painted\nhair crop\nwear tshirt\nwear jeans', save: 'build/make-test/painted.glb' }); assert.ok(!p.bad, p.text); assert.match(p.text, /^saved build\/make-test\/painted\.glb: \d+ triangles/m)
-  const k = await c({ do: 'check', what: 'look facet; hair kind=bald; wear tshirt; wear jeans' }); assert.ok(k.bad); assert.match(k.text, /"hair kind=bald": hair has no "kind"; nearest in look facet: `hair shaved`/)
+  const k = await c({ do: 'check', what: 'look facet; hair kind=bald; wear tshirt; wear jeans' }); assert.ok(k.bad); assert.match(k.text, /"hair kind=bald": hair has no "kind"; write in look facet: `hair bald`/)
   // As another program would name and scale it.
   const f = join(dir, 'guest.glb'), b = readFileSync(f), n = b.readUInt32LE(12), j = JSON.parse(b.subarray(20, 20 + n)), other = { arm: 'Arm', fore: 'ForeArm', hand: 'Hand', thigh: 'UpLeg', shin: 'Leg', foot: 'Foot', clavicle: 'Shoulder' }
   for (const q of j.nodes) { const m = /^(.*)_([lr])$/.exec(q.name); if (m) q.name = `rig:${m[2] === 'l' ? 'Left' : 'Right'}${other[m[1]] ?? m[1]}` } const s = j.scenes[0]; j.nodes.push({ name: 'Armature', scale: [100, 100, 100], children: s.nodes }); s.nodes = [j.nodes.length - 1]
