@@ -177,6 +177,9 @@ Viewers get the show in rounds of 20 ms, 32 sockets at a time, and players' pack
 
 Real processes: two native, native and browser, and three natives with a late joiner whose host was killed all ended on equal hashes.
 
+**Recording.** What a world took and showed can be written down tick by tick and played again: `Intake`, `Server.sums` and `odd`, `Server.keep` and `restore`, all in `tape.blood`. [realm](../realm/README.md#a-recording-to-find-a-fault) does it with two flags; a server without `realm` can use the
+parts. A program that does not record holds nothing of it.
+
 ## Sessions: one player, one dedicated server, encrypted
 A `Session` is one connection between a player and a server that thousands share. A `Porter` is the server's door. Neither knows sockets or clocks; `engine/realm` brings those.
 ```blood
