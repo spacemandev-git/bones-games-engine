@@ -82,8 +82,9 @@ fn Effect.only(e: Effect, keep: |Layer| -> bool from {}) -> Effect {
     o
 }
 fn Layer.lights(l: Layer) -> bool { l.kind is .Light | .Flash | .Shake }
-/// Things that give no light of their own, by what they look like.
+/// Things that give no light of their own, by what they look like. One that glows in a full colour means it: molten metal, poison.
 fn Layer.matter(l: Layer) -> bool {
+    for c in l.glow.c { if top(c) > 0.3 && to_hsv(c).1 > 0.6 { return false } }
     l.on_gpu() && (l.look is .Smoke | .Leaf | .Chip | .Drop | .Snow | .Splash | .Rock | .Shard | .Petal | .Splat | .Dust) && l.cover.peak() > 0.3
 }
 /// How bright a light it gives off itself.
@@ -152,7 +153,7 @@ fn middle(m: image.Image) -> image.Image {
 fn time_of(t: f32) -> str { "${num((t * 100.0).round() / 100.0)} S" }
 
 /// Plays an effect as a player meets it and says what is wrong with it. The sheet: its first six frames, then its life, near by day and by night, then
-/// from as far as a game looks at it, in the pixels of a 960 by 540 picture, and its outline.
+/// by day and by moonlight from as far as a game looks at it, in the pixels of a 960 by 540 picture, and its outline.
 pub fn Studio.review(mut s: Studio, e: Effect) -> Review needs { rhi.Host } {
     let near = s.aim(e, moments(e, 12))
     let first: Vec<f32> = [i.to_f32() / 60.0 for i in 1..7u32]
@@ -166,7 +167,7 @@ pub fn Studio.review(mut s: Studio, e: Effect) -> Review needs { rhi.Host } {
     // The middle quarter of the player's picture: as many pixels as they get.
     let close = gfx.Camera { fov: 2.0 * std.f32.atan2((wide.fov * 0.5).tan() * 0.5, 1.0), ..wide }
     let day_far = s.shoot(e.under("day"), life, close)
-    let night_far = s.shoot(e.under("night"), life, close)
+    let night_far = s.shoot(e.under("moonlight"), life, close)
     let bare = e.only { l => !l.lights() }
     let sides: Vec<Shots> = []
     for v in [0u8, 215u8] {
@@ -190,7 +191,7 @@ pub fn Studio.review(mut s: Studio, e: Effect) -> Review needs { rhi.Host } {
     }
     for i in 0..6u64 {
         cells.push(middle(night_far.frames[i]))
-        labels.push("FROM ${num(far.round())} M, NIGHT")
+        labels.push("FROM ${num(far.round())} M, MOON")
     }
     for i in 0..6u64 {
         cells.push(lessened(matte(sides[0].frames[i], sides[0].empty, sides[1].frames[i], sides[1].empty)))
@@ -239,7 +240,7 @@ pub fn Studio.complaints(mut s: Studio, e: Effect, near: gfx.Camera) -> Vec<Comp
     let bare = if bodies.layers.len() == e.layers.len() { [g for g in day] } else { s.shoot(bodies.under("day"), every, wide).glances() }
     let some: Vec<f32> = [2.0 / 60.0, 5.0 / 60.0]
     for t in after(e, 0.1, 8) { some.push(t) }
-    let night = s.shoot(e.under("night"), some, wide).glances()
+    let night = s.shoot(e.under("moonlight"), some, wide).glances()
     let out: Vec<Complaint> = []
     let most = peak(bare) { g => g.area }
     let seen = across(most) >= 20.0
@@ -253,9 +254,12 @@ pub fn Studio.complaints(mut s: Studio, e: Effect, near: gfx.Camera) -> Vec<Comp
     // How it starts and ends. What is over within a quarter of a second is a flash, and may.
     let quarter: f32 = 0.0
     for g in bare { if g.time <= 0.26 { quarter = g.area } }
-    if seen && bare[0].area > most * 0.5 && quarter > most * 0.5 {
+    // What is there but still faint opens, and does not pop.
+    if seen && bare[0].area > most * 0.5 && quarter > most * 0.5 && bare[0].power > peak(bare, { g => g.power }) * 0.4 {
         let (n, k) = (s.culprit(bodies, "day", [1.0 / 60.0], wide) { g => g.area }, bare[0].area / most)
-        out.push(Complaint { fault: .PopsIn, weight: 3.0 * k, text: "`$n` is there in the very first frame, and the effect has ${percent(k)} of its size: it pops in", change: "$n.grow 0:0.1 0.2:1" })
+        // Three may: a flash, a thing that breaks into its pieces, and what begins full because it was there before one looked.
+        let l = e.layers[e.find(n) ?? 0]
+        if !(l.life.hi < 0.3 || l.delay < 0.0 || (l.burst > 0 && !e.looping && (l.kind is .Meshes || l.look is .Shard | .Chip | .Rock))) { out.push(Complaint { fault: .PopsIn, weight: 3.0 * k, text: "`$n` is there in the very first frame, and the effect has ${percent(k)} of its size: it pops in", change: "$n.grow 0:0.1 0.2:1" }) }
     }
     if seen && !e.looping { for i in 2..bare.len() {
         // Two frames; later on only every other one is there.
@@ -273,7 +277,7 @@ pub fn Studio.complaints(mut s: Studio, e: Effect, near: gfx.Camera) -> Vec<Comp
         if pool > body * 3.0 { out.push(Complaint { fault: .Pool, weight: std.f32.min(pool / body, 9.0) * 0.6, text: "by night its light on the floor is ${two(pool / body)} times as wide as the effect: one sees a lamp, not the effect", change: "${std.text.join([l.name.clone() for l in lamps.layers], "+")}.size *${two((body * 2.0 / pool).clamp(0.02, 0.7).pow(1.4))}" }) }
     }
     let left = peak(night) { g => g.area } / std.f32.max(most, 1.0)
-    if seen && left < 0.15 { out.push(Complaint { fault: .Dark, weight: 1.0, text: "by night ${if left < 0.01 { "nothing" } else { "only ${percent(left)}" }} is left of what one sees by day", change: std.text.join(["${l.name}.glow #222a34" for l in bodies.layers if l.gives() < 0.001 && l.size.hi > 0.02], ", ") }) }
+    if seen && left < 0.15 { out.push(Complaint { fault: .Dark, weight: 1.0, text: "by moonlight ${if left < 0.01 { "nothing" } else { "only ${percent(left)}" }} is left of what one sees by day", change: std.text.join(["${l.name}.glow #2a3440" for l in bodies.layers if l.gives() < 0.001 && l.size.hi > 0.02], ", ") }) }
     let matter = e.only { l => l.matter() }
     if matter.layers.len() > 0 {
         let (a, b) = (s.shoot(matter.under("day"), some, near).glances(), s.shoot(matter.under("night"), some, near).glances())
@@ -299,8 +303,8 @@ pub fn Studio.complaints(mut s: Studio, e: Effect, near: gfx.Camera) -> Vec<Comp
         for g in bare { if full == 0.0 && g.power >= sum / std.f32.max(n, 1.0) * 0.8 { full = g.time } }
         if full > 1.0 {
             // All that keep coming: a negative delay lets them begin as if they had run so long already.
-            let slow = std.text.join(["${l.name}.delay -${two(std.f32.min(l.life.hi, full * 1.5))}" for l in bodies.layers if l.rate > 0.0 && l.life.hi > 0.5], ", ")
-            out.push(Complaint { fault: .Fills, weight: 1.5 + full * 0.3, text: "takes ${two(full)} s until it is all there", change: slow })
+            let slow = std.text.join(["${l.name}.delay -${two(std.f32.min(l.life.hi, full * 1.5))}" for l in bodies.layers if l.rate > 0.0 && l.life.hi > 0.5 && l.delay >= 0.0], ", ")
+            if !slow.is_empty() { out.push(Complaint { fault: .Fills, weight: 1.5 + full * 0.3, text: "takes ${two(full)} s until it is all there", change: slow }) }
         }
     }
     out.sort_by { a, b => b.weight.cmp(a.weight) }
