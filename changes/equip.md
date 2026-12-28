@@ -9,3 +9,4 @@
 ### Changed
 - `bones ui add` brings the other files a ready screen needs, and makes the hero a character that can change clothes where the screen asks for it.
 - A game that uses none of this grows by 1.3 kB packed, also one that takes mods: a mod brings new pieces to a game that has equipment, and none to one that has not; the log says so. A game that wants them all the same is built with `BONES_WITH="gear crafted" tools/build-web.sh my_game`.
+- `Kit.unlearn`, which a game calls when its mods have changed, also reads the list of things to wear again, and makes those from files anew. Where a mod brings another model for a thing, the browser no longer takes the one made ready with the game.

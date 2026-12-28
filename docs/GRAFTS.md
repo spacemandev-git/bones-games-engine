@@ -216,7 +216,10 @@ while g.grafts.next<my_world.World.Ask>() is .Some(ask) {
 
 **3. Look for grafts, and show the page**, once a frame:
 ```blood
-if g.shelf.tick(mut g.grafts) { open_the_level_again() }               // other files are in place now
+if g.shelf.tick(mut g.grafts) {                                         // other files are in place now
+    g.k.unlearn()                                                      // of effects, sounds and things to wear too
+    open_the_level_again()
+}
 if g.shelf.busy() { g.k.loading() }                                    // wait with the first level
 if g.k.switched() is .Some((name, on)) { g.shelf.turn(name, on) }
 g.k.page = kit.Page { title: "Mods", hint: graft.TRUST, rows: [kit.Switch { name: i.parcel.about.name.clone(), label: i.title(), note: i.note(), on: i.on, bad: !i.why.is_empty() } for i in g.shelf.items] }
