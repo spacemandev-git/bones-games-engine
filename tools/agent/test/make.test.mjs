@@ -185,6 +185,9 @@ test('an exported model keeps what the recipe calls its parts, and says so', asy
   assert.deepEqual(rows(told.text).map(r => [r[0], r[1]]), [['shed', '0 0 0'], ['house', '0 0.5 0'], ['door', '0.4 0.5 0.52'], ['leaf', '0.15 0.5 0.52'], ['knob', '-0.05 0.5 0.56']]); assert.match(told.text, /2 materials: oak x2, trim x1/)
   const e = await tool('model', { do: 'export', what, save: file }); assert.ok(!e.bad, e.text); assert.match(e.text, /reads back the same/); assert.doesNotMatch(e.text, /knob/)
   const back = await tool('model', { do: 'export', what: file, list: true }); assert.ok(!back.bad, back.text); assert.deepEqual(rows(back.text), rows(told.text))
+  // The file itself can be looked at, as anybody else's can; what only a recipe has is refused by name.
+  const seen = await tool('model', { do: 'look', what: file, draft: true }), one = await tool('model', { do: 'view', what: file, view: 'front', size: '64', draft: true }); for (const r of [seen, one]) { assert.ok(!r.bad, r.text); assert.equal(r.pictures, 1); assert.match(r.text, /a finished model, \d+ triangles/) }
+  assert.match((await tool('model', { do: 'look', what: file, with: 'height=2' })).text, /not a recipe: it takes no height=2/)
   // Joined, as games that never touch a part want it, there is a mesh for each material and no part.
   const few = await tool('model', { do: 'export', what, list: true, joined: true }); assert.ok(!few.bad, few.text); assert.deepEqual(rows(few.text).filter(r => r[0] === 'knob'), [])
   // A part that is named stays a node; shade that cuts nothing gives the triangles of the shape; a number is kept to, or there is no file; the turn is told, and may be left.
