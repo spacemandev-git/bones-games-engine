@@ -1,0 +1,89 @@
+namespace sculpt
+
+// Forms that change along a line: limbs, armour over them, boots, tails, claws and blades.
+
+/// A form swept along a line whose width, depth and corners change on the way. `deep` lies towards `up`, `back` on the other side; `square` 1 is a
+/// blade, 2 round, 4 and more a box, `squares` the same on the other side. Few numbers are spread evenly over the line.
+fn lofted(at: [math.Vec3], up: math.Vec3, wide: [f32], deep: [f32], back: [f32], square: [f32], squares: [f32]) -> Lump {
+    let l = Lump { form: .Loft }
+    let n = (at.len() - 1) * 7
+    let (line, _r) = spline(at, Vec.filled(at.len(), 0.0f32), 7)
+    let reach: f32 = 0.0
+    for i in 0..=n {
+        let t = i.to_f32() / n.to_f32()
+        let w = [along(wide, t).max(0.0004), along(deep, t).max(0.0004), along(back, t).max(0.0004), along(square, t).max(1.02), along(squares, t).max(1.02)]
+        l.thick.push(w[0])
+        l.deep.push(w[1])
+        l.back.push(w[2])
+        l.square.push(w[3])
+        l.squares.push(w[4])
+        reach = reach.max(w[0]).max(w[1]).max(w[2])
+        let v = line[std.num.min(i + 1, n)].sub(line[if i == 0 { 0 } else { i - 1 }]).normalize_or_zero()
+        let u = v.cross(up)
+        if u.length() < 0.05 { u = v.cross(if v.x.abs() < 0.8 { math.Vec3.X } else { math.Vec3.Z }) }
+        l.side.push(u.normalize_or_zero())
+    }
+    l.line = move line
+    l.lo = math.Vec3.splat(1.0e9)
+    l.hi = math.Vec3.splat(-1.0e9)
+    // Corners of a box-like section lie farther out than its sides.
+    for i in 0..l.line.len() {
+        let e = math.Vec3.splat(v2(l.thick[i], l.deep[i].max(l.back[i])).length())
+        l.lo = l.lo.min(l.line[i].sub(e))
+        l.hi = l.hi.max(l.line[i].add(e))
+    }
+    l
+}
+/// Metres to it: from the nearest place of its line in the section there.
+fn Lump.loft_away(l: Lump, p: math.Vec3) -> f32 {
+    let (best, i, t, free) = (1.0e18f32, 0u64, 0.0f32, 0.0f32)
+    let n = l.line.len()
+    let c = l.few.at(p)
+    let (from, to) = if c < 0 { (0u64, n - 1) } else { (l.few.from[c.to_u64()].to_u64(), l.few.from[c.to_u64() + 1].to_u64()) }
+    for j in from..to {
+        let k = if c < 0 { j } else { l.few.which[j].to_u64() }
+        let (e, a) = (l.line[k + 1].sub(l.line[k]), p.sub(l.line[k]))
+        let g = a.dot(e) / e.length_sq().max(1.0e-12)
+        let d = a.sub(e.scale(unit(g))).length_sq()
+        if d < best { best = d; i = k; t = unit(g); free = g }
+    }
+    let e = l.line[i + 1].sub(l.line[i])
+    let q = p.sub(l.line[i].add(e.scale(t)))
+    let u = l.side[i].mix(l.side[i + 1], t).normalize_or_zero()
+    let v = u.cross(e.normalize_or_zero())
+    let (x, y0) = (q.dot(u).abs(), q.dot(v))
+    let a = mixf(l.thick[i], l.thick[i + 1], t)
+    let up = y0 >= 0.0
+    let b = if up { mixf(l.deep[i], l.deep[i + 1], t) } else { mixf(l.back[i], l.back[i + 1], t) }
+    let m = if up { mixf(l.square[i], l.square[i + 1], t) } else { mixf(l.squares[i], l.squares[i + 1], t) }
+    let d = oval(x, y0.abs(), a, b, m)
+    // The sides lean where the form grows thinner, so they are nearer than the section says.
+    let len = e.length().max(1.0e-6)
+    let lean = ((l.thick[i + 1] - l.thick[i]).abs().max((l.deep[i + 1] - l.deep[i]).abs()).max((l.back[i + 1] - l.back[i]).abs())) / len
+    d /= (1.0 + lean * lean).sqrt()
+    // Straight ends.
+    let end = if i == 0 && free < 0.0 { -free * len } else if i + 2 == n && free > 1.0 { (free - 1.0) * len } else { -(p.distance(l.line[0]).min(p.distance(l.line[n - 1]))) }
+    bevelled(d, end, l.round.max(0.0004))
+}
+/// How far (`x`, `y`), both 0 or more, is from an oval with the half widths `a` and `b`: `m` 1 has corners on the axes, 2 is round, more is a box.
+fn oval(x0: f32, y0: f32, a: f32, b: f32, m: f32) -> f32 {
+    let (x, y) = ((x0 / a).max(1.0e-5), (y0 / b).max(1.0e-5))
+    let (px, py) = (x.pow(m), y.pow(m))
+    let s = px + py
+    let k = s.pow(1.0 / m)
+    let g = k / s * v2(px / x / a, py / y / b).length()
+    ((k - 1.0) / g.max(0.0001)).max(-a.min(b))
+}
+/// Both inside, with a narrow flat bevel where they meet: a cut corner. `r`: how much of each side it takes.
+@inline fn bevelled(a: f32, b: f32, r: f32) -> f32 { a.max(b).max((a + b + r) * 0.70710678) }
+/// A claw, tooth or thorn along a bent line, `r` thick at its root: a sharp inner edge, a round back that leans to a point.
+fn claw(at: [math.Vec3], r: f32) -> Lump {
+    let n = at.len()
+    let mid = at[0].mix(at[n - 1], 0.5)
+    let m = if n == 2 { mid } else { at[n / 2] }
+    let out = mid.sub(m)
+    if out.length() < r * 0.05 { let v = at[n - 1].sub(at[0]); out = v.cross(if v.x.abs() < v.length() * 0.8 { math.Vec3.X } else { math.Vec3.Z }) }
+    let l = lofted(at, out, [r, r * 0.86, r * 0.55, 0.0004], [r * 1.25, r * 1.1, r * 0.7, 0.0004], [r, r * 0.9, r * 0.6, 0.0004], [1.7, 1.3, 1.15], [2.2])
+    l.round = 0.0004
+    l
+}

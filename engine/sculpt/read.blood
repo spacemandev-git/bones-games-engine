@@ -259,8 +259,8 @@ fn Recipe.line(mut r: Recipe, l: Line, mut row: Option<Lump>, mut board: Board) 
         r.ages.push(s)
         return
     }
-    if k == "part" || k == "plate" {
-        let p = Part { name: l.w[1].clone(), mirror: l.has("mirror"), gap: l.num("gap", 0.004)?, thick: l.num("thick", 0.015)?, edge: l.num("edge", 0.0)?, copies: l.num("n", 1.0)?.to_u32(), rise: l.num("rise", 0.006)?, swell: l.num("swell", 0.0)?, fine: l.num("fine", 1.0)?, flush: l.has("flush"), bone: l.text("bone") }
+    if k == "part" || k == "plate" || k == "form" {
+        let p = Part { name: l.w[1].clone(), mirror: l.has("mirror"), gap: l.num("gap", 0.004)?, thick: l.num("thick", 0.007)?, soft: l.has("soft"), edge: l.num("edge", 0.0)?, copies: l.num("n", 1.0)?.to_u32(), rise: l.num("rise", 0.006)?, swell: l.num("swell", 0.0)?, fine: l.num("fine", 1.0)?, flush: l.has("flush") || k == "form", bone: l.text("bone") }
         let found = false
         for w in l.w { let i = r.mat_named(w); if i >= 0 { p.mat = i.to_u32(); found = true } }
         if !found { fail Bad { why: "part `${l.w[1]}` names none of the materials" } }
@@ -287,7 +287,8 @@ fn Recipe.line(mut r: Recipe, l: Line, mut row: Option<Lump>, mut board: Board) 
         // The two halves of a mirrored plate that meet in the middle are one.
         let b = r.parts[n].board
         if r.parts[n].mirror && b.r == 0.0 && b.o.x == 0.0 && b.u.x.abs() > 0.999 { q = Path.of([if u.x.abs() < 0.0005 { v2(-0.056 * b.u.x, u.y) } else { u } for u in q.p], true) }
-        r.parts[n].path = move q
+        let e = l.num("corner", 0.0)?
+        r.parts[n].path = if e > 0.0 { q.cornered(e) } else { move q }
         return
     }
     if k == "row" {
@@ -300,6 +301,9 @@ fn Recipe.line(mut r: Recipe, l: Line, mut row: Option<Lump>, mut board: Board) 
         return
     }
     let (blend, round, carve) = (l.num("blend", if l.has("cut") { 0.004 } else { 0.02 })?, l.num("round", 0.01)?, l.has("cut"))
+    // Corners are cut by a narrow bevel; only who asks for `round=` gets them round.
+    let crisp = l.text("round").is_empty()
+    if crisp { round = l.num("bevel", 0.002)? }
     let p = l.points()?
     let turn = turn_of(l.nums("rot")?)
     if k == "flesh" { r.parts[n].lumps.push(Lump { form: .Body, blend, round: l.num("grow", 0.004)? }.bounded()) } else if k == "ball" || k == "box" || k == "hoop" {
@@ -307,7 +311,7 @@ fn Recipe.line(mut r: Recipe, l: Line, mut row: Option<Lump>, mut board: Board) 
         let half: f32 = if k == "box" { 0.5 } else { 1.0 }
         let size = if s.len() == 1 { math.Vec3.splat(s[0] * half) } else { at3(s)?.scale(half) }
         let form = if k == "ball" { Form.Ball } else if k == "box" { Form.Box } else { Form.Ring }
-        for q in p { r.parts[n].lumps.push(Lump { form, carve, blend, round, at: at3(q)?, size, turn }.bounded()) }
+        for q in p { r.parts[n].lumps.push(Lump { form, carve, blend, round: if form == .Ring && crisp { 0.01 } else { round }, crisp, at: at3(q)?, size, turn }.bounded()) }
     } else if k == "limb" || k == "pipe" {
         let s = l.nums("r")?
         let line = [at3(q)? for q in p]
@@ -321,7 +325,33 @@ fn Recipe.line(mut r: Recipe, l: Line, mut row: Option<Lump>, mut board: Board) 
             r.parts[n].lumps.push(Lump { form: .Pipe, long: true, blend: 0.001, line: [a.sub(u.scale(t * 0.6)), a.add(u.scale(t * 1.3))], thick: [t * e, t * e] }.bounded())
             r.parts[n].lumps.push(Lump { form: .Pipe, long: true, blend: 0.001, line: [a.add(u.scale(t * 1.2)), a.add(u.scale(t * 2.2))], thick: [t * (0.6 + e * 0.5), t * (0.6 + e * 0.5)] }.bounded())
         } }
-        r.parts[n].lumps.push(Lump { form: .Pipe, carve, blend, long: l.has("flat"), line: move line, thick: move thick, rings: if g.len() > 1 { v2(g[0], g[1]) } else { math.Vec2.ZERO } }.bounded())
+        r.parts[n].lumps.push(Lump { form: .Pipe, carve, blend, long: l.has("flat"), round: if crisp { round } else { 0.002 }, uneven: if g.len() > 2 { g[2] } else { 0.0 }, line: move line, thick: move thick, rings: if g.len() > 1 { v2(g[0], g[1]) } else { math.Vec2.ZERO } }.bounded())
+    } else if k == "loft" || k == "claw" {
+        // loft (x,y,z) … wide= deep= back= square= squares= up=: half widths from the line, each one number or some, spread evenly over it.
+        let at = [at3(q)? for q in p]
+        if at.len() < 2 { fail Bad { why: "`$k` needs two places at least" } }
+        let up = l.nums("up")?
+        let m = if k == "claw" { claw(at, l.num("r", 0.01)?) } else {
+            let (w, d) = (l.nums("wide")?, l.nums("deep")?)
+            if w.len() == 0 { fail Bad { why: "`loft` needs wide=, half its width, one number or some along the line" } }
+            if d.len() == 0 { d = w.clone() }
+            let (b, s) = (l.nums("back")?, l.nums("square")?)
+            if b.len() == 0 { b = d.clone() }
+            if s.len() == 0 { s = [2.0] }
+            let t = l.nums("squares")?
+            if t.len() == 0 { t = s.clone() }
+            lofted(at, if up.len() == 3 { at3(up)? } else { v3(0.0, 0.0, -1.0) }, w, d, b, s, t)
+        }
+        m.carve = carve
+        m.blend = l.num("blend", if k == "claw" { 0.002 } else { 0.02 })?
+        if k == "loft" { m.round = round }
+        r.parts[n].lumps.push(move m)
+    } else if k == "tier" {
+        // tier in=0.012 up=0.003: a second layer on the plate, its own outline drawn inwards; `down=` leaves a raised rim.
+        let q = r.parts[n].path.clone()
+        if q.p.len() == 0 { fail Bad { why: "`tier` stands after the `outline` of a plate" } }
+        let (up, down) = (l.num("up", 0.003)?, l.num("down", 0.0)?)
+        r.parts[n].stamps.push(Stamp { mark: if down > 0.0 { .Inset } else { .Raise }, board: r.parts[n].board, path: move q, deep: if down > 0.0 { down } else { up }, wide: l.num("wide", 0.0015)?, inner: l.num("in", 0.012)? })
     } else if k == "shells" || k == "spikes" {
         // n of them along a line, each from the first size to the last, laid like tiles: `lift` degrees off the line, standing towards `out`.
         let at = [at3(q)? for q in p]
@@ -336,9 +366,12 @@ fn Recipe.line(mut r: Recipe, l: Line, mut row: Option<Lump>, mut board: Board) 
             let c = line[j].mix(line[j + 1], t * (line.len() - 1).to_f32() - j.to_f32())
             let v = line[j + 1].sub(line[j]).normalize_or_zero()
             let w = out.sub(v.scale(out.dot(v))).normalize_or_zero()
-            let (sn, cs) = lift.sin_cos()
+            let (sn, cs) = (lift * (1.0 + 0.16 * (if l.has("even") { 0.0f32 } else { 1.0 }) * by_chance(r.parts[n].lumps.len(), 303))).sin_cos()
             let (y, z) = (v.scale(cs).add(w.scale(sn)), w.scale(cs).sub(v.scale(sn)))
-            let (a, b) = (mixf(long[0], long[long.len() - 1], t), mixf(wide[0], wide[wide.len() - 1], t))
+            // No two are alike: a row that is even looks made by a machine, and `even` asks for that.
+            let odd = if l.has("even") { 0.0f32 } else { 1.0 }
+            let own = r.parts[n].lumps.len()
+            let (a, b) = (mixf(long[0], long[long.len() - 1], t) * (1.0 + 0.22 * odd * by_chance(own, 301)), mixf(wide[0], wide[wide.len() - 1], t) * (1.0 + 0.16 * odd * by_chance(own, 302)))
             if k == "spikes" {
                 r.parts[n].lumps.push(Lump { form: .Pipe, carve, blend, line: [c, c.add(y.scale(a))], thick: [b * 0.5, 0.0008] }.bounded())
             } else {
@@ -370,14 +403,14 @@ fn Recipe.line(mut r: Recipe, l: Line, mut row: Option<Lump>, mut board: Board) 
         if r.parts[n].mirror && mid { for i in 0..q.len() { if q[i].x > 0.0001 { q.push(v3(-q[i].x, q[i].y, q[i].z)) } } }
         if q.len() < 4 { fail Bad { why: "`hull` needs at least four points" } }
         let s = sides_of(q)
-        let m = Lump { form: .Hull, carve, blend, round, line: s.0.clone(), thick: s.1.clone(), lo: q[0], hi: q[0] }
+        let m = Lump { form: .Hull, carve, blend, round, crisp, line: s.0.clone(), thick: s.1.clone(), lo: q[0], hi: q[0] }
         for a in q { m.lo = m.lo.min(a); m.hi = m.hi.max(a) }
         m.lo = m.lo.sub(math.Vec3.splat(round))
         m.hi = m.hi.add(math.Vec3.splat(round))
         r.parts[n].lumps.push(move m)
     } else if k == "slab" {
         let b = board_of(l, r.parts[n].board, r.body)?
-        r.parts[n].lumps.push(Lump { form: .Slab, carve, blend, round, board: b, path: path_of(l, b, true)?, size: v3(0.0, 0.0, l.num("thick", 0.02)? * 0.5) }.bounded())
+        r.parts[n].lumps.push(Lump { form: .Slab, carve, blend, round, crisp, board: b, path: path_of(l, b, true)?, size: v3(0.0, 0.0, l.num("thick", 0.02)? * 0.5) }.bounded())
     } else if k == "text" {
         // text M-07 (u,v) size=0.03 wide= mat=: the lower left corner of the first letter; `_` is a gap.
         let b = board_of(l, r.parts[n].board, r.body)?
@@ -394,17 +427,18 @@ fn Recipe.line(mut r: Recipe, l: Line, mut row: Option<Lump>, mut board: Board) 
             x += 0.72
         }
     } else if k == "drawn" {
-        row = .Some(Lump { form: .Drawn, carve, blend, round, long: l.has("long"), at: v3(l.num("x", 0.0)?, 0.0, 0.0) })
+        row = .Some(Lump { form: .Drawn, carve, blend, round, crisp, long: l.has("long"), at: v3(l.num("x", 0.0)?, 0.0, 0.0) })
     } else {
-        let mark = match k { "groove" => Mark.Groove, "inset" => Mark.Inset, "raise" => Mark.Raise, "bolt" => Mark.Bolt, "slats" => Mark.Slats, "paint" => Mark.Paint, "ribs" => Mark.Ribs, "grain" => Mark.Grain, "bricks" => Mark.Bricks, "facets" => Mark.Facets, "crease" => Mark.Crease, "folds" => Mark.Folds, "layers" => Mark.Layers, "cover" => Mark.Cover, _ => fail Bad { why: "there is no word `$k`" } }
+        let mark = match k { "groove" => Mark.Groove, "inset" => Mark.Inset, "raise" => Mark.Raise, "bolt" => Mark.Bolt, "slats" => Mark.Slats, "paint" => Mark.Paint, "ribs" => Mark.Ribs, "grain" => Mark.Grain, "bricks" => Mark.Bricks, "facets" => Mark.Facets, "crease" => Mark.Crease, "folds" => Mark.Folds, "layers" => Mark.Layers, "cover" => Mark.Cover, "crest" => Mark.Crest, "dent" => Mark.Crest, "crack" => Mark.Crack, "craters" => Mark.Craters, _ => fail Bad { why: "there is no word `$k`" } }
         let b = board_of(l, r.parts[n].board, r.body)?
         let m = l.text("mat")
         let mat = if m.is_empty() { -1i32 } else { r.mat_named(m) }
         if !m.is_empty() && mat < 0 { fail Bad { why: "there is no material `$m`" } }
-        let (deep, wide): (f32, f32) = match mark { .Groove => (0.003, 0.004), .Bolt => (0.002, 0.012), .Paint => (0.0, 0.001), .Slats => (0.006, 0.001), .Grain => (0.002, 0.02), .Ribs => (0.003, 0.02), .Crease => (0.003, 0.012), .Folds => (0.003, 0.002), .Layers => (0.02, 0.01), .Cover => (0.0, 0.06), _ => (0.003, 0.003) }
+        let (deep, wide): (f32, f32) = match mark { .Groove => (0.003, 0.004), .Bolt => (0.002, 0.012), .Paint => (0.0, 0.001), .Slats => (0.006, 0.001), .Grain => (0.002, 0.02), .Ribs => (0.003, 0.02), .Crease => (0.003, 0.012), .Folds => (0.003, 0.002), .Layers => (0.02, 0.01), .Cover => (0.0, 0.06), .Crest => (0.006, 0.03), .Crack => (0.012, 0.012), .Craters => (0.03, 0.12), .Inset => (0.003, 0.001), .Raise => (0.003, 0.0015), _ => (0.003, 0.003) }
         let s = Stamp { mark, board: b, deep: l.num("deep", deep)?, wide: l.num("wide", wide)?, step: l.num("step", 0.012)?, stretch: l.num("stretch", 1.0)?, mat }
         if mark == .Crease { s.stretch = l.num("n", 1.0)?.max(1.0); s.step = l.num("step", s.wide * 1.6)? }
-        if l.has("ridge") { s.step = -1.0 }
+        if l.has("ridge") || k == "dent" { s.step = -1.0 }
+        if mark == .Crest { s.deep = l.num("high", s.deep)? }
         s.only = if l.has("left") { -1.0 } else if l.has("right") { 1.0 } else { 0.0 }
         if mark == .Bricks { let e = l.nums("size")?; if e.len() == 2 { s.stretch = e[0]; s.step = e[1] } }
         if mark == .Folds {
@@ -425,7 +459,7 @@ fn Recipe.line(mut r: Recipe, l: Line, mut row: Option<Lump>, mut board: Board) 
             if mat < 0 { fail Bad { why: "line ${l.no}: cover needs mat=" } }
             s.stretch = l.num("much", 0.5)?
             s.board = Board { u: math.Vec3.X, v: math.Vec3.Y, w: math.Vec3.Z }
-        } else if mark == .Grain || mark == .Facets || mark == .Layers {
+        } else if mark == .Grain || mark == .Facets || mark == .Layers || mark == .Craters {
             if mark == .Layers { s.board = Board { u: math.Vec3.X, v: math.Vec3.Y, w: math.Vec3.Z } }
             let a = l.nums("along")?
             if a.len() == 3 { let v = at3(a)?.normalize_or_zero(); let u = v.cross(if v.x.abs() < 0.8 { math.Vec3.X } else { math.Vec3.Z }).normalize_or_zero(); s.board = Board { u, v, w: u.cross(v) } }
