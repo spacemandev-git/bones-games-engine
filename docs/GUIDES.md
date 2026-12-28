@@ -302,6 +302,7 @@ bones sculpt export build/knight.txt --save build/knight.glb
 bones sculpt export build/knight.txt --piece helmet --save build/helmet.glb      a line `wear helmet …` in the text says which parts
 bones sculpt export build/knight.txt --exact --save build/knight.glb      maps as PNG to paint on, nearly twice the bytes
 ```
+Walls, windows and gates that fit each other, on one set of maps: a line `module` for each, as in `library/sculpts/masonry.txt`; a scene takes one with `model file=masonry.glb part=window`. Ground that fits itself: `tile=1.2,1.2`, as in `library/sculpts/ground.txt`.
 
 ## building from pieces
 packages: pieces
