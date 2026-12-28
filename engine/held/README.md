@@ -28,6 +28,8 @@ if held.wheels() { … } else { app.log("level: $name: ${held.missing("cars")}")
 | `takes` | motion capture as `.bvh`, `gltf` and `kit` | 200 | `.bvh`, `.learn_file(`, `.recorded(` |
 | `making` | models made over several frames during play, `live`: without it they are made at once | | `.model(`, `.build(`, `.ask(`, a scene |
 | `dressing` | people of `cast` whose near model comes later: without it all at once | | `.actor(`, `.cast(`, `npc` |
+| `gear`, `forged` | people who change what they wear and hold, `Actor.equip` of `kit`; such things from files | 57, 20 packed | `.equip(`, `gear.txt`; a line with `= file` in it |
+| `crafted` | things from recipes of `model` that are not made ready when the game is built | 380 packed | `k.gear =`, a list in the code |
 | `hits` | `Kit.hit`: blows that are felt | 57 | `kit.Hit`, `.hits(`, `.landing(` |
 | `scenes` | no code: without it the kit compiles nothing for scenes, effects and pools when it starts | 0 | `.show(`, `open_scene`, `open_view`, `gfx`, `.frame` |
 | `effects` | effects from words, `vfx` | | `.effect(`, a block `effect` |

@@ -1,0 +1,975 @@
+namespace kit
+
+// Changing what people wear and hold. What somebody has on is a line of text (`logic.Gear`); here are the models for it. Each piece is a model of its own on the joints of
+// who wears it: woven alone from the words of a recipe, or read from a file. A piece is made once for each shape of body and then shared.
+
+/// The things of the game and the pieces made of them so far.
+pub struct Rack {
+    /// The list, `assets/gear.txt`, once somebody asked for it.
+    list: Option<scene.Watch> = Option.None
+    /// It has come, or there is none.
+    here: bool = false
+    /// Goes up with every new list.
+    edition: u32 = 0
+    /// Whose bodies pieces are cut for: the name and the wishes of `Kit.actor`.
+    bodies: Vec<Shape> = []
+    pieces: Vec<Made> = []
+    asked: Vec<Order> = []
+    /// Pieces for later, made while nobody waits for one.
+    ahead: Vec<Order> = []
+    sewing: par.Later<Sewing> = par.Later { row: [] }
+    files: Vec<(Wish, u32, Order, bool)> = []
+    /// Bodies without what is covered, for those who wear something; the oldest that nobody shows go when there are many.
+    trims: Vec<Trim> = []
+    /// Mistakes found where nothing can be logged.
+    said: Vec<str> = []
+}
+/// `skins`, from near to far, know which triangle is what, `lines` are the words of the recipe, and `girths` is how thick the body is at the joints that somebody asked for.
+struct Shape { name: str, looks: cast.Options, skins: Vec<Flesh> = [], lines: Vec<str> = [], girths: Vec<(str, math.Vec2)> = [] }
+/// The cloth of a piece on one wearer, by the key of the piece. `same` has for each of its joints the one of the wearer that leads it, and `was` how it hung a tick before.
+struct Sway { key: str, who: cast.Actor, same: Vec<i32>, was: Vec<math.Mat4> = [] }
+/// A body that shows only what is not covered. Its models, each with its `gfx.Batch.mark`, are made when nothing is being drawn, a mesh at a time; until all are there the old things are worn.
+struct Trim { key: str, body: u64, cover: Unseen, left: Vec<Vec<u32>> = [], models: Vec<(u32, u32)> = [], done: bool = false, used: u64 }
+/// A piece by its words, slot and body; without one while it is on its way, and for good when there is nothing to see or something was wrong. `used`: the frame in which somebody last asked for it, `stays`: a scene shows it.
+struct Made { key: str, used: u64 = 0, stays: bool = false, piece: Option<Piece> = Option.None, hides: Hidden = Hidden {}, done: bool = false }
+/// Who asked for a piece: all of the body that it needs to know.
+struct Order { key: str, what: str, name: str, slot: str, hides: str, over: bool, shape: u32, rig: anim.Rig, sockets: Vec<cast.Socket>, eyes: f32, later: bool }
+/// A piece in the making: woven by `job` or brought by `file`, then `models`, then what it covers, then its models go to the graphics card one at a time.
+struct Sewing { order: Order, job: Option<cast.Job> = Option.None, mine: Vec<str> = [], file: Option<Arrival> = Option.None, hanging: Hanging = Hanging {}, models: Vec<geo.Model> = [], feels: Option<Covering> = Option.None, piece: Piece = Piece {}, hides: Hidden = Hidden {}, fault: str = "", read: bool = false, fitted: u64 = 0 }
+/// Models from near to far, and what carries them: palette entries of the wearer, each with the way from where the piece was made to where it is worn, both at rest. The third is the joint
+/// of the piece itself when it swings and the wearer has none for it. `lifts` are entries for plates on the shoulders: which, the joint of the shoulder, and where the arm begins at rest. All who wear it have a copy, so the rest is in `Hidden`.
+struct Piece { models: Vec<u32> = [], by: Vec<(u32, math.Mat4, u32)> = [], rigid: bool = false, grip: [f32; 2] = [-1.0; 2], lifts: Vec<(u32, u32, math.Vec3)> = [] }
+/// What else is known of a piece. `cloth` has the springs of what swings, such as a cloak. `mask` is what it hides of the body wherever it is itself, `under` what lies under it at each distance, `shell` what lies under it round the head, `reach` where it is itself: see covered.blood.
+struct Hidden { mask: u32 = 0, under: Vec<Vec<Vec<u64>>> = [], shell: Vec<f32> = [], reach: Vec<Reach> = [], cloth: Option<cast.Cast> = Option.None }
+/// What an actor has on.
+struct Worn {
+    line: str = ""
+    shape: u32 = NONE
+    edition: u32 = 0
+    /// What was asked before the list was there: slot and thing, or a whole line for the slot "*".
+    asks: Vec<(str, str)> = []
+    /// The pieces of the line, and those that are drawn, each with its slot and its key: the old one stays until the new one is there.
+    want: Vec<(str, str)> = []
+    on: Vec<(str, str, Piece)> = []
+    /// The body as it is drawn under them, and its key in `Rack.trims`.
+    bare: Vec<u32> = []
+    under: str = ""
+    sway: Vec<Sway> = []
+    waits: bool = false
+    /// Of a hero: all that the list has is made for them, a little in every frame.
+    all: bool = false
+    /// The list of which all was asked for ahead, by its edition and one more.
+    ahead: u32 = 0
+    /// How the hands were held before there was something in them.
+    grip: Option<[f32; 2]> = Option.None
+}
+
+//# Gear
+/// Armour, clothes, weapons, tools: puts a thing of `assets/gear.txt` on in place of what is there (swap armor), by its name; the list says what it is and where it goes, see `logic.Gear`. A recipe does as well: "helmet color=gold". Gives back what
+/// is not worn now and was, or was asked for in vain: what had to come off goes back into the bag. The person is seen in the old things until the new ones are made.
+pub fn Actor.equip(mut a: Actor, mut k: Kit, name: str) -> Vec<str> needs { rhi.Host, plat.Plat } { a.equip_in(mut k, "", name) }
+/// The same for a thing that fits several slots: `equip_in(mut g.k, "off hand", "dagger")`.
+pub fn Actor.equip_in(mut a: Actor, mut k: Kit, slot: str, name: str) -> Vec<str> needs { rhi.Host, plat.Plat } {
+    if !held.gear() || !a.dresses() { return [name.clone()] }
+    if !k.gear_here() {
+        a.wears.asks.push((slot.clone(), name.clone()))
+        return []
+    }
+    let off = k.gear.equip(mut a.wears.line, name, slot, true) catch { logic.Unworn { why } => {
+        k.tell("gear: $why")
+        return [name.clone()]
+    } }
+    a.change(mut k)
+    off
+}
+/// Takes off what is in a slot, or a thing by its name, and gives it back.
+pub fn Actor.unequip(mut a: Actor, mut k: Kit, slot: str) -> Vec<str> needs { rhi.Host, plat.Plat } {
+    if !held.gear() { return [] }
+    let off = k.gear.unequip(mut a.wears.line, slot) catch { logic.Unworn { why } => {
+        k.tell("gear: $why")
+        return []
+    } }
+    a.change(mut k)
+    off
+}
+/// All that is on, in one line of text: "head=steel helmet; feet=long boots". Keep it in the state of the game: it is saved and sent like any other text.
+pub fn Actor.worn(a: Actor) -> str { a.wears.line.clone() }
+/// Puts on exactly what such a line says and takes off all else. The same line again costs nothing, so it may be called in every frame. What is not in the list is named and left out.
+pub fn Actor.wear(mut a: Actor, mut k: Kit, line: str) needs { rhi.Host, plat.Plat } {
+    if !held.gear() || line == a.wears.line && a.wears.asks.is_empty() || !a.dresses() { return }
+    if !k.gear_here() {
+        a.wears.asks = [("*", line.clone())]
+        return
+    }
+    a.tidy(mut k, line)
+    a.change(mut k)
+}
+/// A line from elsewhere, with the rules of the list.
+fn Actor.tidy(mut a: Actor, mut k: Kit, line: str) {
+    let (good, why) = k.gear.tidy(line, true)
+    for w in why { k.rack.said.push("gear: $w") }
+    a.wears.line = good
+}
+fn Actor.dresses(a: Actor) -> bool needs { plat.Plat } {
+    if a.dressed.len() > 0 && a.wears.shape != NONE { return true }
+    app.mistake("gear: only people made with Kit.actor or Hero.cast can wear things")
+    false
+}
+/// Whether something that was put on is still being made: until it is there, the old things are seen.
+pub fn Actor.changes(a: Actor) -> bool { a.wears.waits }
+/// Makes these things for somebody before they put them on, a little in every frame: then a change is seen at once. Say it of what goes into the bag, of a shop that opens, of a chest. For a
+/// hero all of a list of up to 40 things, with the first six models of your own, is made by itself after the first `equip` or `wear`; what is named here comes first.
+pub fn Actor.ready(mut a: Actor, mut k: Kit, names: [str]) needs { rhi.Host, plat.Plat } { if held.gear() && names.len() > 0 && a.dresses() && k.gear_here() { a.soon(mut k, names) } }
+/// Puts these before all else that is made for later.
+fn Actor.soon(mut a: Actor, mut k: Kit, names: [str]) {
+    let was = std.mem.take(mut k.rack.ahead)
+    let armour = a.armoured(k)
+    for n in names {
+        let t = k.gear.find(n, true) catch { logic.Unworn { why } => {
+            k.rack.said.push("gear: $why")
+            continue
+        } }
+        // For the first slot that it fits: what goes into the other hand is made when it goes there.
+        if t.slots.len() > 0 { a.put_on_order(mut k, t.slots[0], t, armour, true) }
+    }
+    for o in move was { if !k.rack.ahead.any({ q => q.key == o.key }) { k.rack.ahead.push(move o) } }
+}
+const AHEAD_FILES: u32 = 6
+/// All of the list behind what was named, once for each edition of it.
+fn Actor.ahead(mut a: Actor, mut k: Kit) {
+    if !a.wears.all || a.wears.ahead == k.rack.edition + 1 || !k.rack.here || k.at_once() || k.gear.things.len() > 40 { return }
+    a.wears.ahead = k.rack.edition + 1
+    let named = std.mem.take(mut k.rack.ahead)
+    // A model of a game's own may bring 20 MB of pictures, so only the first of these come unasked.
+    let (names, files): (Vec<str>, u32) = ([], 0)
+    for t in k.gear.things {
+        if t.what.starts_with("file") { files += 1 }
+        if !t.what.starts_with("file") || files <= AHEAD_FILES { names.push(t.name.clone()) }
+    }
+    a.soon(mut k, names)
+    for o in move std.mem.replace(mut k.rack.ahead, move named) { if !k.rack.ahead.any({ q => q.key == o.key }) { k.rack.ahead.push(move o) } }
+}
+pub fn Hero.equip(mut h: Hero, mut k: Kit, name: str) -> Vec<str> needs { rhi.Host, plat.Plat } {
+    h.look.wears.all = true
+    h.look.equip(mut k, name)
+}
+pub fn Hero.equip_in(mut h: Hero, mut k: Kit, slot: str, name: str) -> Vec<str> needs { rhi.Host, plat.Plat } { h.look.equip_in(mut k, slot, name) }
+pub fn Hero.unequip(mut h: Hero, mut k: Kit, slot: str) -> Vec<str> needs { rhi.Host, plat.Plat } { h.look.unequip(mut k, slot) }
+pub fn Hero.worn(h: Hero) -> str { h.look.worn() }
+pub fn Hero.wear(mut h: Hero, mut k: Kit, line: str) needs { rhi.Host, plat.Plat } {
+    h.look.wears.all = true
+    h.look.wear(mut k, line)
+}
+/// See `Actor.ready`.
+pub fn Hero.ready(mut h: Hero, mut k: Kit, names: [str]) needs { rhi.Host, plat.Plat } { h.look.ready(mut k, names) }
+//#
+
+/// A mistake that would come in every frame is told once.
+fn Kit.tell(mut k: Kit, text: str) needs { plat.Plat } {
+    if k.missed.contains(text) { return }
+    k.missed.push(text.clone())
+    app.mistake(text)
+}
+/// Whether the list can be asked. The first question opens the file, and while the game runs an edit of it counts at once. A game may also set `k.gear` itself.
+fn Kit.gear_here(mut k: Kit) -> bool needs { plat.Plat } {
+    if k.rack.list.is_none() {
+        k.rack.here = !k.gear.things.is_empty()
+        k.rack.list = .Some(scene.Watch.new(k.path("gear.txt")))
+        k.read_gear()
+    }
+    k.rack.here
+}
+fn Kit.read_gear(mut k: Kit) needs { plat.Plat } {
+    let .Some(w) = k.rack.list else { return }
+    let q = w.clone()
+    let text = q.poll()
+    let missing = q.missing
+    k.rack.list = .Some(move q)
+    if text is .Some(t) {
+        k.gear = logic.Gear.read(t)
+        k.rack.here = true
+        k.rack.edition += 1
+        for f in k.gear.faults { app.mistake("gear.txt, $f") }
+    } else if missing { k.rack.here = true }
+}
+/// Notes the body that pieces for this actor are cut for.
+fn Rack.shape(mut r: Rack, name: str, looks: cast.Options) -> u32 {
+    for i in 0..r.bodies.len() {
+        let q = r.bodies[i]
+        if q.name == name && q.looks.height == looks.height && q.looks.belly == looks.belly && q.looks.extra == looks.extra && q.looks.colours == looks.colours { return i.to_u32() }
+    }
+    r.bodies.push(Shape { name: name.clone(), looks: cast.Options { colours: looks.colours.clone(), height: looks.height, belly: looks.belly, extra: looks.extra.clone() } })
+    (r.bodies.len() - 1).to_u32()
+}
+/// The line has changed: asks for the pieces it needs. Before the first picture, and for tools that count frames, they are made at once.
+fn Actor.change(mut a: Actor, mut k: Kit) needs { rhi.Host, plat.Plat } {
+    a.order(mut k)
+    let now = !k.showing || k.at_once()
+    if now { k.sew(mut par.Share.whole()) }
+    a.take_on(mut k)
+    if now {
+        k.trim(mut par.Share.whole())
+        a.take_on(mut k)
+    }
+}
+/// Whether something of these words is as thick as armour, so that a cloak lies further out.
+fn is_armour(what: str) -> bool { ["cuirass", "plates", "armour", "armor", "mail"].any({ q => what.contains(q) }) }
+fn Actor.order(mut a: Actor, mut k: Kit) {
+    a.wears.edition = k.rack.edition
+    a.wears.want.clear()
+    a.wears.waits = true
+    let armour = a.armoured(k)
+    for q in logic.worn_list(a.wears.line) {
+        let t = k.gear.find(q.1, true) catch { logic.Unworn { .. } => { continue } }
+        a.put_on_order(mut k, q.0, t, armour, false)
+    }
+}
+fn Actor.armoured(a: Actor, k: Kit) -> bool {
+    let n = logic.worn_in(a.wears.line, "chest")
+    !n.is_empty() && (is_armour((k.gear.find(n, true) catch { logic.Unworn { .. } => logic.Thing {} }).what) || k.gear.fact(n, "layer") == "armour")
+}
+/// Asks for one piece, unless it is there or on its way. `later`: nobody waits for it.
+fn Actor.put_on_order(mut a: Actor, mut k: Kit, slot: str, t: logic.Thing, armour: bool, later: bool) {
+    let _ = a.asks_for(mut k, slot, t, armour, later)
+}
+/// The same, and answers the key of the piece.
+fn Actor.asks_for(mut a: Actor, mut k: Kit, slot: str, t: logic.Thing, armour: bool, later: bool) -> str {
+    let (hides, over) = (k.gear.fact(t.name, "hides"), armour && ["back", "neck", "waist"].any({ s => s == slot }))
+    let key = "${t.what}|$slot|$hides|$over|${a.wears.shape}"
+    if !later { a.wears.want.push((slot.clone(), key.clone())) }
+    for m in mut k.rack.pieces { if m.key == key {
+        m.used = k.app.frame
+        if !later { k.rack.hurry(key) }
+        return key
+    } }
+    if later && k.rack.ahead.any({ o => o.key == key }) { return key }
+    for c in a.dressed {
+        let o = Order { key: key.clone(), what: t.what.clone(), name: t.name.clone(), slot: slot.clone(), hides: hides.clone(), over, shape: a.wears.shape, rig: c.cast.rig.clone(), sockets: c.cast.sockets.clone(), eyes: c.cast.eyes, later }
+        if later { k.rack.ahead.push(move o) } else {
+            k.rack.ahead = [q.clone() for q in k.rack.ahead if q.key != key]
+            k.rack.pieces.push(Made { key: key.clone(), used: k.app.frame })
+            k.rack.asked.push(move o)
+        }
+        return key
+    }
+    key
+}
+/// A thing that nobody wears, as the block `gear` of a scene shows it. `low` is the middle of its lowest side as it was worn.
+struct Laid { name: str, at: math.Mat4, edition: u32 = 0, key: str = "", piece: Option<Piece> = Option.None, low: math.Vec3 = math.Vec3.ZERO }
+/// Draws it at a place, once it is there. `who`: for whom it is cut.
+fn Kit.show_laid(mut k: Kit, mut who: Actor, mut d: Laid, at: math.Mat4) {
+    if !k.rack.here { return }
+    if d.edition != k.rack.edition {
+        d.edition = k.rack.edition
+        d.piece = .None
+        let t = k.gear.find(d.name, true) catch { logic.Unworn { why } => {
+            d.key = ""
+            k.rack.said.push("gear: $why")
+            return
+        } }
+        d.key = who.asks_for(mut k, if t.slots.is_empty() { "main hand" } else { t.slots[0].clone() }, t, false, false)
+        who.wears.want.clear()
+    }
+    if d.key.is_empty() { return }
+    if d.piece.is_none() { for m in mut k.rack.pieces { if m.key == d.key {
+        // It stays as long as the game: nobody asks again.
+        m.stays = true
+        if !m.done { return }
+        d.piece = m.piece.clone()
+        if m.hides.reach.is_empty() { d.key = "" }
+        let (lo, hi) = (math.Vec3.splat(1.0e9), math.Vec3.splat(-1.0e9))
+        for r in m.hides.reach {
+            lo = lo.min(r.lo)
+            hi = hi.max(r.hi)
+        }
+        d.low = math.Vec3.new((lo.x + hi.x) * 0.5, lo.y, (lo.z + hi.z) * 0.5)
+    } } }
+    let .Some(p) = d.piece else { return }
+    let here = at.mul(d.at).mul(math.Mat4.from_translation(d.low.neg()))
+    let far = k.view.eye.distance(math.Vec3.new(at.w_axis.x, at.w_axis.y, at.w_axis.z))
+    let model = p.models[std.num.min(if far < 8.0 { 0 } else if far < 25.0 { 1 } else { 2 }, p.models.len() - 1)]
+    if p.rigid { k.batch.push(model, here.mul(p.by[0].1)) } else { k.batch.push_skinned(model, here, [j.1 for j in p.by]) }
+}
+/// Somebody waits now for a piece that was begun for later.
+fn Rack.hurry(mut r: Rack, key: str) {
+    for o in mut r.asked { if o.key == key { o.later = false } }
+    for f in mut r.files { if f.2.key == key { f.2.later = false } }
+    for s in mut r.sewing.row { if s.job.order.key == key { s.job.order.later = false } }
+    r.queue()
+}
+/// What somebody waits for comes before what is made for later.
+fn Rack.queue(mut r: Rack) {
+    let late = [s.ticket for s in r.sewing.row if s.job.order.later]
+    let soon = [s.ticket for s in r.sewing.row if !s.job.order.later]
+    if late.is_empty() || soon.is_empty() || !r.sewing.row[0].job.order.later { return }
+    for i in 0..soon.len() { r.sewing.hurry(soon[soon.len() - 1 - i]) }
+}
+/// Before it is drawn: takes over what was asked before the list was there, a list that was edited, and pieces that are finished.
+fn Actor.follow(mut a: Actor, mut k: Kit) {
+    a.ahead(mut k)
+    if k.rack.here && a.wears.asks.len() > 0 {
+        let asks = std.mem.take(mut a.wears.asks)
+        for q in asks {
+            if q.0 == "*" { a.tidy(mut k, q.1) } else {
+                let _: Vec<str> = k.gear.equip(mut a.wears.line, q.1, q.0, true) catch { logic.Unworn { why } => {
+                    k.rack.said.push("gear: $why")
+                    []
+                } }
+            }
+        }
+        a.order(mut k)
+    } else if a.wears.edition != k.rack.edition && !a.wears.line.is_empty() {
+        let line = a.wears.line.clone()
+        a.tidy(mut k, line)
+        a.order(mut k)
+    }
+    if a.wears.waits { a.take_on(mut k) } else if !a.wears.under.is_empty() {
+        for t in mut k.rack.trims { if t.key == a.wears.under {
+            t.used = k.app.frame
+            return
+        } }
+        // Nobody saw them for so long that their body was given away, and perhaps what they wear.
+        a.wears.under = ""
+        a.wears.bare.clear()
+        a.wears.on = [q.clone() for q in a.wears.on if k.rack.pieces.any({ m => m.key == q.1 })]
+        a.order(mut k)
+    }
+}
+/// Draws from now on what is ready, all at once with the body as it is under it. In a slot whose new piece is still on its way the old one stays.
+fn Actor.take_on(mut a: Actor, mut k: Kit) {
+    let (on, waits): (Vec<(str, str, Piece)>, bool) = ([], false)
+    for w in a.wears.want {
+        for m in k.rack.pieces { if m.key == w.1 {
+            if m.done {
+                if m.piece is .Some(p) { on.push((w.0.clone(), w.1.clone(), p.clone())) }
+            } else {
+                waits = true
+                // Of what comes in a moment nothing is put on by halves.
+                if k.rack.sewing.row.any({ s => s.job.order.key == w.1 }) { return }
+                for o in a.wears.on { if o.0 == w.0 { on.push(o.clone()) } }
+            }
+        } }
+    }
+    let (bare, key) = k.rack.uncover(a.wears.shape.to_u64(), on, k.app.frame) ?? { return }
+    a.wears.bare = move bare
+    a.wears.under = move key
+    a.wears.waits = waits
+    let sway: Vec<Sway> = []
+    for q in on { for m in k.rack.pieces { if m.key == q.1 && m.hides.cloth is .Some(c) {
+        let old = false
+        for s in a.wears.sway { if s.key == q.1 {
+            sway.push(s.clone())
+            old = true
+        } }
+        if !old { sway.push(Sway { key: q.1.clone(), who: cast.Actor.on(c, []), same: [a.rig.find(n) for n in c.rig.names] }) }
+    } } }
+    a.wears.sway = move sway
+    a.wears.on = move on
+    a.close_hands()
+}
+/// Slots whose things show nothing of the body when they are gone; elsewhere one's own clothes go only where the new ones reach.
+const LOOSE: [str; 7] = ["head", "face", "neck", "waist", "back", "main hand", "off hand"]
+/// The models of a body that show only what is not covered by the pieces `on` it, and the name of these models; nothing while they are being made.
+fn Rack.uncover(mut r: Rack, at: u64, on: [(str, str, Piece)], now: u64) -> Option<(Vec<u32>, str)> {
+    if on.is_empty() || at >= r.bodies.len() || r.bodies[at].skins.is_empty() { return .Some(([], "")) }
+    let key = "$at"
+    for q in on { key = "$key;${q.1}" }
+    for t in mut r.trims { if t.key == key {
+        t.used = now
+        return if t.done { .Some(([m.0 for m in t.models], move key)) } else { .None }
+    } }
+    let c = Unseen {}
+    for q in on { for made in r.pieces { if made.key == q.1 {
+        let p = made.hides
+        c.mask |= p.mask
+        if !p.under.is_empty() { c.under.push(p.under.clone()) }
+        if c.shell.is_empty() { c.shell = p.shell.clone() } else { for i in 0..p.shell.len() { c.shell[i] = c.shell[i].min(p.shell[i]) } }
+        let steel = is_armour(q.1)
+        for i in 0..r.bodies[at].lines.len() {
+            let word = r.bodies[at].lines[i].clone()
+            let slot = logic.slot_of_word(word)
+            if ["back", "neck", "shoulders"].any({ s => s == slot }) { c.over.push(i.to_u8()) }
+            // Hair is no hat: what is under one is known by its place. Armour is worn over a shirt, of which only goes what nobody sees, and in place of other armour and a sash.
+            if ["hair", "beard", "braid", "braids", "moustache", "face"].any({ w => w == word }) || slot != q.0 && !(steel && q.0 == "chest" && slot == "waist") || steel && slot == q.0 && slot != "head" && !is_armour(word) { continue }
+            let (gone, all): (u32, bool) = (0, true)
+            for own in r.bodies[at].skins[0].reach(i.to_u8()) { if p.reach.any({ n => n.covers(own) }) { gone |= own.bit } else { all = false } }
+            if all || slot == q.0 && LOOSE.any({ s => s == slot }) { gone = 0xffffffff }
+            if gone != 0 { c.lines.push((i.to_u8(), gone)) }
+        }
+    } } }
+    r.trims.push(Trim { key, body: at, cover: c, used: now })
+    .None
+}
+/// Goes on with the bodies while `s` lasts: one mesh in a step, or one model for the graphics card. Call it when nothing is pushed.
+fn Kit.trim(mut k: Kit, mut s: par.Share) needs { rhi.Host, plat.Plat } {
+    for i in 0..k.rack.trims.len() { while !k.rack.trims[i].done {
+        if !s.open() { return }
+        let _ = s.run({ => plat.Plat.now_ms() }) { =>
+            k.trim_on(i)
+            false
+        }
+    } }
+}
+fn Kit.trim_on(mut k: Kit, i: u64) needs { rhi.Host } {
+    let t = k.rack.trims[i]
+    let (level, mesh) = (t.models.len(), t.left.len())
+    let f = k.rack.bodies[t.body].skins[level]
+    if mesh < f.meshes.len() {
+        let left = f.left(t.cover, level, mesh)
+        k.rack.trims[i].left.push(left)
+        return
+    }
+    let of = f.model
+    let left = std.mem.take(mut k.rack.trims[i].left)
+    let m = k.batch.trimmed(of, left)
+    k.rack.trims[i].models.push((m, if m == of { 0 } else { k.batch.mark(m) }))
+    k.rack.trims[i].done = level + 1 == k.rack.bodies[k.rack.trims[i].body].skins.len()
+}
+/// Hands close round what is in them, and follow the moves again when it is gone.
+fn Actor.close_hands(mut a: Actor) {
+    let own = a.wears.grip ?? (if a.dressed.is_empty() { [-1.0; 2] } else { a.dressed[0].cast.grip })
+    let now = own
+    for q in a.wears.on { for s in 0..2u64 { now[s] = now[s].max(q.2.grip[s]) } }
+    if a.wears.grip.is_none() && now == own { return }
+    a.wears.grip = .Some(own)
+    a.hold(now[0], now[1])
+}
+/// Lets the cloth of what is worn follow the pose, once a tick.
+fn Actor.sway(mut a: Actor, pos: math.Vec3, yaw: f32) {
+    for s in mut a.wears.sway {
+        s.was = s.who.skin.clone()
+        s.who.walker.at = pos
+        s.who.walker.yaw = yaw
+        for i in 0..s.same.len() { if s.same[i] >= 0 {
+            s.who.pose[i] = a.pose[s.same[i].to_u64()]
+            s.who.world[i] = a.world[s.same[i].to_u64()]
+        } }
+        s.who.layer(TICK) { _x, _z => pos.y }
+        s.who.finish(cast.Act {}, TICK)
+    }
+}
+/// So far a plate on the shoulder goes with the arm, in radians from where it hangs, and by so much of what is more.
+const FREE: f32 = 0.7
+const STIFF: f32 = 0.25
+/// Where a plate on the shoulder is: with the arm, but a lifted arm slides out from under it, or it would go into the neck and the helmet. `at` is the shoulder at rest, both others are entries of the palette.
+fn lifted(shoulder: math.Mat4, arm: math.Mat4, at: math.Vec3) -> math.Mat4 {
+    let back = shoulder.try_inverse() ?? { return arm }
+    let r = back.mul(arm)
+    let size = std.f32.max(r.x_axis.truncate().length(), 0.0001)
+    let turn = (((r.x_axis.x + r.y_axis.y + r.z_axis.z) / size - 1.0) * 0.5).clamp(-1.0, 1.0).acos()
+    let axis = math.Vec3.new(r.y_axis.z - r.z_axis.y, r.z_axis.x - r.x_axis.z, r.x_axis.y - r.y_axis.x).normalize_or_zero()
+    if turn <= FREE || axis == math.Vec3.ZERO { return arm }
+    let to = r.transform_point3(at)
+    shoulder.mul(math.Mat4.from_scale_rotation_translation(math.Vec3.splat(size), math.Quat.from_axis_angle(axis, FREE + (turn - FREE) * STIFF), to)).mul(math.Mat4.from_translation(at.neg()))
+}
+/// The pieces over the body: `skin` is the palette it was drawn with, so they go along with it to the bit.
+fn Actor.draw_worn(a: Actor, mut b: gfx.Batch, at: math.Mat4, skin: [math.Mat4], level: u64) {
+    for q in a.wears.on {
+        let p = q.2
+        let model = p.models[std.num.min(level, p.models.len() - 1)]
+        if p.rigid { b.push_tinted(model, at.mul(skin[p.by[0].0.to_u64()].mul(p.by[0].1)), a.tint) } else {
+            let own = [skin[j.0.to_u64()].mul(j.1) for j in p.by]
+            for l in p.lifts { own[l.0.to_u64()] = lifted(skin[l.1.to_u64()], skin[p.by[l.0.to_u64()].0.to_u64()], l.2).mul(p.by[l.0.to_u64()].1) }
+            for s in a.wears.sway { if s.key == q.1 { for i in 0..own.len() { if p.by[i].2 != NONE {
+                let j = p.by[i].2.to_u64()
+                own[i] = if a.ease < 1.0 && s.was.len() == s.who.skin.len() { ease_matrix(s.was[j], s.who.skin[j], a.ease) } else { s.who.skin[j] }
+            } } } }
+            b.push_skinned_tinted(model, at, own, a.tint)
+        }
+    }
+}
+
+/// The turn that pieces have in a frame.
+fn Kit.sew_on(mut k: Kit) needs { rhi.Host, plat.Plat } {
+    // A frame has little to give away; what is worn takes its part of that and never the whole of it.
+    let s = if k.spare.endless() { k.spare } else { par.Share.whole() }
+    if !k.spare.endless() { s.begin(if !k.spare.open() { 0.0 } else if k.rack.asked.any({ o => !o.later }) || k.rack.sewing.row.any({ q => !q.job.order.later }) || k.rack.trims.any({ t => !t.done }) { k.goal() * 0.08 } else { k.goal() * 0.04 }) }
+    let from = plat.Plat.now_ms()
+    k.sew(mut s)
+    k.trim(mut s)
+    k.spare.spend(plat.Plat.now_ms() - from)
+    let now = k.app.frame
+    if k.rack.trims.len() > 48 { k.drop_trims() { t => t.used + 300 < now } }
+    if k.rack.pieces.len() > KEPT { k.drop_piece(now % k.rack.pieces.len()) }
+}
+/// So many pieces stay whether somebody wears them or not. Of more, those go that nobody has worn or asked for in half a minute.
+const KEPT: u64 = 96
+const IDLE: u64 = 1800
+/// Looks at one piece in a frame.
+fn Kit.drop_piece(mut k: Kit, i: u64) needs { rhi.Host } {
+    let m = k.rack.pieces[i]
+    if !m.done || m.stays || k.rack.trims.any({ t => t.key.contains(m.key) }) {
+        k.rack.pieces[i].used = k.app.frame
+        return
+    }
+    if m.used + IDLE > k.app.frame { return }
+    if m.piece is .Some(p) { for q in p.models.clone() { k.batch.remove(q) } }
+    let _ = k.rack.pieces.try_remove(i)
+}
+fn Kit.drop_trims(mut k: Kit, old: Trim -> bool) needs { rhi.Host } {
+    let left: Vec<Trim> = []
+    let all = std.mem.take(mut k.rack.trims)
+    for t in move all { if !old(t) { left.push(move t) } else { for m in t.models { if k.batch.mark(m.0) == m.1 { k.batch.remove(m.0) } } } }
+    k.rack.trims = left
+}
+/// Notes the triangles of somebody who may wear things. `near`: the model for close up has come later, and it is not known yet for whom.
+fn Rack.learn(mut r: Rack, shape: u32, c: cast.Cast, models: [u32]) {
+    if shape == NONE || !r.bodies[shape.to_u64()].skins.is_empty() { return }
+    let s = shape.to_u64()
+    r.bodies[s].lines = c.parts.clone()
+    for i in 0..models.len() {
+        // Until it has a near model of its own, the next one stands in.
+        let from = if c.models[i].meshes.is_empty() { std.num.min(i + 1, models.len() - 1) } else { i }
+        let none: Vec<cast.Piece> = []
+        let q = skin_of(c.models[from], if from < c.pieces.len() { c.pieces[from].clone() } else { none }, c.parts, c.rig, c.eyes)
+        q.model = models[i]
+        r.bodies[s].skins.push(q)
+    }
+}
+fn Kit.learn_near(mut k: Kit, shape: u32, c: cast.Cast, model: u32) needs { rhi.Host } {
+    if shape == NONE { return }
+    let s = shape.to_u64()
+    k.drop_trims() { t => t.body == s }
+    let q = skin_of(c.models[0], c.pieces[0], c.parts, c.rig, c.eyes)
+    q.model = model
+    k.rack.bodies[s].skins[0] = q
+}
+/// Goes on with the pieces while `s` lasts. Call it when nothing is pushed.
+fn Kit.sew(mut k: Kit, mut s: par.Share) needs { rhi.Host, plat.Plat } {
+    if k.rack.list.is_none() { return }
+    k.read_gear()
+    for t in std.mem.take(mut k.rack.said) { k.tell(t) }
+    // One at a time, and only when all is done that somebody waits for.
+    if !s.endless() && s.open() && k.showing && k.rack.asked.is_empty() && k.rack.files.is_empty() && k.rack.sewing.len() == 0 && k.rack.ahead.try_remove(0) is .Some(o) {
+        k.rack.pieces.push(Made { key: o.key.clone(), used: k.app.frame })
+        k.rack.asked.push(move o)
+    }
+    let asked = std.mem.take(mut k.rack.asked)
+    for o in move asked {
+        // What a piece hides is found on the near model, which may still be on its way.
+        if k.dressing.row.any({ d => d.job.shape == o.shape }) {
+            k.rack.asked.push(move o)
+            continue
+        }
+        if o.what == "nothing" { k.rack.finish(o.key, .None, Hidden {}) } else if o.what == "file" || o.what.starts_with("file ") {
+            if !held.forged() {
+                k.no_piece(o, held.missing("things from files"))
+                continue
+            }
+            let w = Wish.of(o.what) catch { logic.Unworn { why } => {
+                k.no_piece(o, why)
+                continue
+            } }
+            k.rack.files.push((w.clone(), plat.Plat.file_open(k.path(w.ready())), move o, true))
+        } else { k.cut(move o) }
+    }
+    k.fetch_pieces()
+    if k.rack.sewing.len() == 0 { return }
+    k.rack.queue()
+    let row = std.mem.replace(mut k.rack.sewing, par.Later.new())
+    while row.turn(mut s, { => plat.Plat.now_ms() }, { _t, mut w => if w.step(mut k) { par.Go.Done } else { par.Go.On } }) is .Some(d) {
+        let w = d.1
+        if w.fault.is_empty() { k.rack.finish(w.order.key, .Some(w.piece.clone()), w.hides.clone()) } else { k.no_piece(w.order, w.fault) }
+    }
+    k.rack.sewing = row
+}
+fn Rack.finish(mut r: Rack, key: str, piece: Option<Piece>, hides: Hidden) { for m in mut r.pieces { if m.key == key {
+    m.hides = hides.clone()
+    m.piece = piece.clone()
+    m.done = true
+} } }
+fn Kit.no_piece(mut k: Kit, o: Order, why: str) needs { plat.Plat } {
+    k.rack.finish(o.key, .None, Hidden {})
+    k.tell("gear: \"${o.name}\" cannot be seen: $why")
+}
+/// The word that keeps `cast` from drawing a person round the piece.
+const ALONE: str = "alone"
+/// Begins with a piece from the words of a recipe.
+fn Kit.cut(mut k: Kit, move o: Order) needs { plat.Plat } {
+    let (job, mine) = o.begin(k.rack.bodies[o.shape.to_u64()]) catch { cast.Bad { why } => {
+        // "cape color=red" means the ready cape.
+        for said in ["wear", "gear"] { if why.contains("write \"$said ") {
+            let better = std.text.join([{
+                let w = l.trim().split(" ")[0].clone()
+                if why.contains("write \"$said $w\"") { "$said ${l.trim()}" } else { l.trim().clone() }
+            } for l in o.what.split(" + ")], " + ")
+            if better != o.what { return k.cut(Order { what: better, ..o }) }
+        } }
+        return k.no_piece(o, why)
+    } }
+    let _ = k.rack.sewing.add(Sewing { order: o, job: .Some(job), mine })
+}
+/// The piece is woven on the body of who wears it and over what they wear by themselves, which is not drawn.
+fn Order.begin(o: Order, body: Shape) -> (cast.Job, Vec<str>) fails { cast.Bad } {
+    let looks = body.looks.clone()
+    let mine = [l.trim().clone() for l in o.what.split(" + ")]
+    let text = ""
+    for part in [cast.recipe(body.name) ?? "", looks.extra] { for raw in part.lines() {
+        let l = raw.trim()
+        let words = [w.clone() for w in l.split(" ") if !w.is_empty()]
+        if words.is_empty() || mine.contains(l) { continue }
+        let slot = logic.slot_of_word(if words.len() > 1 && words[0] == "wear" { words[1] } else { words[0] })
+        // A low-poly head counts in the measures of the body; that of `look real` does not, and takes long.
+        let head = (words[0] == "face" || words[0] == "beard") && text.contains("look facet")
+        // What a shirt takes the place of is not under it.
+        if slot == o.slot && !is_armour(o.what) && slot != "legs" { continue }
+        if head || ["look", "colours", "body", "drawn", "robot", "stoop"].any({ q => q == words[0] }) || ["chest", "legs", "feet", "arms", "waist", "shoulders"].any({ q => q == slot }) { text = "$text$l\n" }
+    } }
+    if o.over { text = "${text}cuirass\n" }
+    // A thing in the other hand than usual.
+    if o.slot == "off hand" && mine.len() == 1 && ["blade", "pole", "dagger"].any({ q => mine[0] == q || mine[0].starts_with("$q ") }) && !mine[0].contains(" at=") { mine[0] = "${mine[0]} at=grip_l" }
+    looks.extra = std.text.join(mine, "\n")
+    looks.words = [cast.Word { part: ALONE, group: "creature", says: "" }]
+    (cast.from_text_with(o.name, "$text$ALONE", looks) { _j, _s, l => !mine.contains(l.text.trim()) }?, mine)
+}
+/// One step of a piece; true when it is done or cannot be.
+fn Sewing.step(mut w: Sewing, mut k: Kit) -> bool needs { rhi.Host, plat.Plat } {
+    if w.models.is_empty() {
+        let _ = w.begin(mut k) catch {
+            cast.Bad { why } => { w.fault = why }
+            logic.Unworn { why } => { w.fault = why }
+        }
+        return !w.fault.is_empty()
+    }
+    if w.feels is .Some(_) {
+        let c = std.mem.take(mut w.feels) ?? Covering {}
+        let more = !c.step(w.order, w.piece, mut w.hides, w.models[0], k.rack.bodies[w.order.shape.to_u64()].skins)
+        if more { w.feels = .Some(move c) }
+        return false
+    }
+    let i = w.piece.models.len()
+    if held.forged() && w.file is .Some(_) {
+        let a = std.mem.take(mut w.file) ?? { return true }
+        let there = w.hanging.step(a, mut k.batch)
+        if there && a.pictures.len() > 0 {
+            let maps: Vec<(u32, u64, gfx.Stocked)> = []
+            for q in a.maps(w.models[0]) { for t in w.hanging.there { if t.0 == q.2 && t.1 == q.3 && t.2 == q.4 { maps.push((q.0, q.1, t.3)) } } }
+            w.piece.models.push(k.batch.add_stocked(w.models[i], maps))
+            if w.piece.models.len() == w.models.len() { for t in w.hanging.there { k.batch.unstock(t.3) } }
+        } else if there { w.piece.models.push(k.batch.add(w.models[i])) }
+        w.file = .Some(move a)
+        if !there { return false }
+    } else { w.piece.models.push(k.batch.add(w.models[i])) }
+    k.batch.name(w.piece.models[i], w.order.name, if w.job.is_none() && w.file.is_some() { "thing" } else { "figure" })
+    w.piece.models.len() == w.models.len()
+}
+/// Goes on until the models are there.
+fn Sewing.begin(mut w: Sewing, mut k: Kit) needs { plat.Plat } fails { cast.Bad, logic.Unworn } {
+    let hides = w.order.hides.clone()
+    if held.forged() && w.file is .Some(_) {
+        let a = std.mem.take(mut w.file) ?? { return }
+        let done = w.read || a.step()?
+        if done {
+            w.read = true
+            // Who wears it is measured once at each joint that a piece asks for, one in a step.
+            let (body, s) = (girths_in(a.note), w.order.shape.to_u64())
+            for g in body { if !k.rack.bodies[s].girths.any({ q => q.0 == g.0 }) {
+                k.rack.bodies[s].girths.push((g.0.clone(), k.rack.bodies[s].girth(w.order.rig, w.order.eyes, g.0)))
+                w.file = .Some(move a)
+                return
+            } }
+            let grow = grown(a.models[0], w.order, a.wish.size)
+            if body.len() > 0 && w.fitted < a.models.len() && !a.models[0].skeletons.is_empty() {
+                let i = w.fitted
+                let at = trunk_of(a.models[i], body, k.rack.bodies[s].girths, grow)
+                let (nodes, joints) = (std.mem.take(mut a.models[i].nodes), a.models[i].skeletons[0].joints.clone())
+                for g in mut a.models[i].meshes { widen_trunk(mut g, nodes, joints, at) }
+                a.models[i].nodes = move nodes
+                w.fitted += 1
+                w.file = .Some(move a)
+                return
+            }
+            w.piece = seated(mut a, w.order)?
+            if body.len() > 0 && !w.piece.rigid { w.piece.fit(w.order.rig, w.order.eyes, body, k.rack.bodies[s].girths, grow) }
+            w.models = std.mem.take(mut a.models)
+            for h in [a.wish.hides.clone(), said_in(a.note, "hides")] { if hides.is_empty() { hides = h.clone() } }
+            if a.pictures.len() > 0 { for q in a.maps(w.models[0]) { if !w.hanging.need.contains((q.2, q.3, q.4)) { w.hanging.need.push((q.2, q.3, q.4)) } } }
+        }
+        w.file = .Some(move a)
+        if !done { return }
+    } else {
+        let mine = w.mine
+        let j = std.mem.take(mut w.job) ?? { return }
+        if !(j.step_with() { _j, _s, l => !mine.contains(l.text.trim()) }?) {
+            w.job = .Some(move j)
+            return
+        }
+        let c = j.finish_with(mut k.swatches)?
+        let (p, cloth) = fitted(mut c, w.order)
+        w.piece = move p
+        w.hides.cloth = move cloth
+        w.models = std.mem.take(mut c.models)
+    }
+    w.hides.mask = hidden_by(hides)?
+    w.piece.lifts = w.order.lifts(w.piece, w.file is .Some(a) && said_in(a.note, "layer") == "armour")
+    // "hides=nothing" is for things that show what is below them.
+    if hides != "nothing" && !["main hand", "off hand", "back"].any({ s => s == w.order.slot }) { w.feels = .Some(Covering { bald: w.hides.mask & 1 != 0 }) } else { w.hides.reach = w.order.reach(w.piece, w.models[0]) }
+}
+/// What is known so far of what a piece covers: first where its corners are, `at`, with the joint of the piece that moves each; then the room it takes up, by its triangles from `tri` on; then
+/// for each distance and mesh of the body which corners lie under it.
+struct Covering { bald: bool = false, at: Vec<Vec<(math.Vec3, u32)>> = [], begun: bool = false, bulk: Bulk = Bulk {}, tri: u64 = 0, full: bool = false, level: u64 = 0, mesh: u64 = 0, dark: Vec<bool> = [], near: Vec<bool> = [], bent: [u64; 2] = [0; 2] }
+/// So many corners are looked at in one step, and so many places in triangles.
+const CORNERS: u64 = 160
+const PLACES: u64 = 12000
+/// One step; true when all is known.
+fn Covering.step(mut c: Covering, o: Order, p: Piece, mut h: Hidden, m: geo.Model, body: [Flesh]) -> bool {
+    if c.at.len() < m.meshes.len() {
+        let g = m.meshes[c.at.len()]
+        c.at.push([{
+            let j = if p.rigid { 0 } else { heaviest(g, v) }
+            (p.by[j.to_u64()].1.transform_point3(at_corner(g, v)), j)
+        } for v in 0..g.pos.len() / 3])
+        return false
+    }
+    if !c.begun {
+        c.begun = true
+        let parts = [part_of(o.rig.names[j.0.to_u64()]) for j in p.by]
+        let (lo, hi) = (math.Vec3.splat(1.0e9), math.Vec3.splat(-1.0e9))
+        for g in c.at { for v in g {
+            lo = lo.min(v.0)
+            hi = hi.max(v.0)
+            widen(mut h.reach, parts[v.1.to_u64()], v.0)
+        } }
+        c.bulk = Bulk.new(lo, hi)
+        if o.slot == "head" && !c.bald { h.shell = shell() }
+        return body.is_empty()
+    }
+    if !c.full {
+        let limbs = [if j.2 != NONE { SWINGS } else { limb_of(o.rig.names[j.0.to_u64()]) } for j in p.by]
+        // An arm slides out from under these, so they hide nothing for good.
+        for l in p.lifts { limbs[l.0.to_u64()] = SWINGS }
+        let mid = middle(o.rig, o.eyes)
+        let looked: u64 = 0
+        while looked < PLACES && c.mesh < m.meshes.len() {
+            let idx = m.meshes[c.mesh].idx
+            if c.tri * 3 + 2 >= idx.len() {
+                c.mesh += 1
+                c.tri = 0
+                continue
+            }
+            let (x, y, z) = (c.at[c.mesh][idx[c.tri * 3].to_u64()], c.at[c.mesh][idx[c.tri * 3 + 1].to_u64()], c.at[c.mesh][idx[c.tri * 3 + 2].to_u64()])
+            c.tri += 1
+            // A corner that hangs on nothing known brings its triangle down with it.
+            let limb = if limbs[y.1.to_u64()] == 0 || limbs[z.1.to_u64()] == 0 { 0 } else { limbs[x.1.to_u64()] }
+            if limb != 0 { looked += c.bulk.fill(x.0, y.0, z.0, limb) }
+            // Directions cost more than cells.
+            if !h.shell.is_empty() { looked += shell_on(mut h.shell, x.0.sub(mid), y.0.sub(mid), z.0.sub(mid)) * 4 }
+        }
+        if c.mesh == m.meshes.len() {
+            c.full = true
+            c.mesh = 0
+            c.at.clear()
+        }
+        return false
+    }
+    if c.level == body.len() {
+        if c.mesh < body[0].meshes.len() {
+            let q = body[0].meshes[c.mesh].skirted(c.bulk)
+            c.bent = [c.bent[0] + q.0, c.bent[1] + q.1]
+            c.mesh += 1
+            return false
+        }
+        if c.bent[0] * 5 > c.bent[1] * 2 { h.mask |= 1u32 << SKIRT }
+        return true
+    }
+    if h.under.len() == c.level { h.under.push([]) }
+    if c.mesh == body[c.level].meshes.len() {
+        c.level += 1
+        c.mesh = 0
+        return false
+    }
+    let f = body[c.level].meshes[c.mesh]
+    if !f.feel(c.bulk, CORNERS, mut c.dark, mut c.near) { return false }
+    h.under[c.level].push(f.hidden(c.bulk, c.dark, c.near))
+    c.mesh += 1
+    c.dark = []
+    c.near = []
+    false
+}
+/// The plates of armour that lie on the shoulders. What has sleeves goes with the arm all the way.
+fn Order.lifts(o: Order, p: Piece, armour: bool) -> Vec<(u32, u32, math.Vec3)> {
+    let names = [o.rig.names[j.0.to_u64()].clone() for j in p.by]
+    if p.rigid || o.slot != "chest" && o.slot != "shoulders" || !armour && !is_armour(o.what) || names.any({ n => n.starts_with("fore") || n.starts_with("hand") }) { return [] }
+    let out: Vec<(u32, u32, math.Vec3)> = []
+    for i in 0..p.by.len() { for (arm, twist, shoulder) in [("arm_l", "arm_twist_l", "clavicle_l"), ("arm_r", "arm_twist_r", "clavicle_r")] { if names[i] == arm || names[i] == twist {
+        let (from, on) = (o.rig.find(arm), o.rig.find(shoulder))
+        if from >= 0 && on >= 0 { out.push((i.to_u32(), on.to_u32(), o.rig.world[from.to_u64()].p)) }
+    } } }
+    out
+}
+/// Where a piece is on the body at rest.
+fn Order.reach(o: Order, p: Piece, m: geo.Model) -> Vec<Reach> {
+    let out: Vec<Reach> = []
+    for g in m.meshes { for v in 0..g.pos.len() / 3 {
+        let j = if p.rigid { 0 } else { heaviest(g, v).to_u64() }
+        widen(mut out, part_of(o.rig.names[p.by[j].0.to_u64()]), p.by[j].1.transform_point3(at_corner(g, v)))
+    } }
+    out
+}
+/// Hangs a woven piece on the joints of its wearer. The mesh then knows only the joints it uses, a handful in place of a hundred.
+fn fitted(mut c: cast.Cast, o: Order) -> (Piece, Option<cast.Cast>) {
+    let used: Vec<u32> = []
+    for m in c.models { for g in m.meshes { for i in 0..g.joints.len() { if g.weights[i] > 0.0 && !used.contains(g.joints[i]) { used.push(g.joints[i]) } } } }
+    if used.is_empty() { used.push(0) }
+    let p = Piece { grip: c.grip }
+    for j in used { p.by.push(carrier(c, o, j)) }
+    for w in c.weapons { p.grip[w.hand] = 0.92 }
+    let place: Vec<u32> = Vec.filled(c.rig.len(), 0u32)
+    for i in 0..used.len() { place[used[i].to_u64()] = i.to_u32() }
+    for m in mut c.models {
+        for g in mut m.meshes { for j in mut g.joints { j = place[j.to_u64()] } }
+        for s in mut m.skeletons {
+            s.inverse_bind = [s.inverse_bind[j.to_u64()] for j in used]
+            s.joints = [s.joints[j.to_u64()] for j in used]
+        }
+    }
+    let cloth: Option<cast.Cast> = .None
+    if p.by.any({ j => j.2 != NONE }) { cloth = .Some(cast.Cast { models: [], ..c.clone() }) }
+    (p, cloth)
+}
+/// Which joint of the wearer carries joint `j` of a piece. A thing that a `cast.Fighter` would draw from its belt is in the hand; what the wearer has no joint for, such as a plume, goes with the next one that they have.
+fn carrier(c: cast.Cast, o: Order, j: u32) -> (u32, math.Mat4, u32) {
+    let at = j.to_i32()
+    while at >= 0 {
+        let i = at.to_u64()
+        for w in c.weapons { if w.joint == at.to_u32() {
+            let hand = o.rig.of(anim.HAND + w.hand.to_u32() * anim.RIGHT).to_u32()
+            return (hand, o.rig.world[hand.to_u64()].mul(w.grip).mul(c.rig.world[i].inverse()).to_mat4(), NONE)
+        } }
+        let k = o.rig.find(c.rig.names[i])
+        if k >= 0 {
+            let (mine, own) = (o.rig.world[k.to_u64()], c.rig.world[i])
+            let same = mine.p.distance(own.p) < 0.0001 && mine.q.dot(own.q).abs() > 0.999999
+            return (k.to_u32(), if same { math.Mat4.IDENTITY } else { mine.mul(own.inverse()).to_mat4() }, if i == j.to_u64() { NONE } else { j })
+        }
+        at = c.rig.parent[i]
+    }
+    (0, math.Mat4.IDENTITY, NONE)
+}
+
+/// Looks which files have come.
+fn Kit.fetch_pieces(mut k: Kit) needs { rhi.Host, plat.Plat } {
+    if !held.forged() { return }
+    let left: Vec<(Wish, u32, Order, bool)> = []
+    let all = std.mem.take(mut k.rack.files)
+    let again = false
+    for f in move all {
+        let n = plat.Plat.file_size(f.1)
+        if n == -1 {
+            left.push(move f)
+            continue
+        }
+        let bytes = Vec.filled(std.num.max(n, 0).to_u64(), 0u8)
+        let _ = plat.Plat.file_read(f.1, mut bytes)
+        // Only what goes out to players has ready things; while a game is made its files are read as they are.
+        if n < 0 && f.3 && f.0.loose() {
+            left.push((f.0.clone(), plat.Plat.file_open(k.path(f.0.file)), f.2.clone(), false))
+            again = true
+            continue
+        }
+        if n < 0 {
+            k.no_piece(f.2, if f.0.loose() { "the file ${f.0.file} is missing" } else { "the file ${f.0.ready()} is missing: it is made when the game is built" })
+            continue
+        }
+        let _ = k.rack.sewing.add(Sewing { order: f.2.clone(), file: .Some(Arrival { wish: f.0.clone(), bytes, ready: f.3 }) })
+    }
+    // Before the first picture they are waited for.
+    if left.len() > 0 && !k.showing { k.loading() }
+    k.rack.files = left
+    if again { k.fetch_pieces() }
+}
+/// Where a thing without joints sits when its line does not say `at=`.
+const SEATS: [(str, str); 8] = [("head", ""), ("face", "on_face"), ("neck", "on_neck"), ("chest", "on_chest"), ("waist", "on_belt"), ("back", "on_back"), ("main hand", "grip_r"), ("off hand", "grip_l")]
+/// Gives a thing from a file its place on who wears it.
+fn seated(mut a: Arrival, o: Order) -> Piece fails { logic.Unworn } {
+    let w = a.wish
+    if !a.models[0].skeletons.is_empty() {
+        let size = w.size
+        let p = Piece {}
+        for m in mut a.models { p = bound_to(mut m, o, size)? }
+        return p
+    }
+    let seat = seat_of(o, w.at)?
+    let (grip, there) = (grip_of(o, w.at), seat.1.mul(moved(w.size, w.up, w.turn)))
+    // A recipe knows its origin; it sits where that is.
+    if w.recipe() { return Piece { by: [(seat.0, there, NONE)], rigid: true, grip } }
+    let (lo, hi) = (math.Vec3.splat(1.0e9), math.Vec3.splat(-1.0e9))
+    for q in a.models[0].meshes {
+        lo = lo.min(q.bounds().min)
+        hi = hi.max(q.bounds().max)
+    }
+    // One that was modelled round a body lies nearer to its place on that body than to the ground between the feet.
+    let mid = lo.add(hi).scale(0.5)
+    let body = w.at.is_empty() && mid.distance(seat.2) < mid.length()
+    Piece { by: [(seat.0, if body { math.Mat4.from_scale(math.Vec3.splat(w.size)) } else { there }, NONE)], rigid: true, grip }
+}
+fn moved(size: f32, up: f32, turn: f32) -> math.Mat4 { math.Mat4.from_scale_rotation_translation(math.Vec3.splat(size), math.Quat.from_rotation_y(turn), math.Vec3.new(0.0, up, 0.0)) }
+/// A hand closes round what is in it.
+fn grip_of(o: Order, at: str) -> [f32; 2] {
+    let s = if at.is_empty() { o.slot } else { at }
+    [if s == "off hand" || s == "grip_l" { 0.92 } else { -1.0 }, if s == "main hand" || s == "grip_r" { 0.92 } else { -1.0 }]
+}
+/// The joint that carries a thing without joints of its own, the way from its origin to its place on the body at rest, and that place.
+fn seat_of(o: Order, at: str) -> (u32, math.Mat4, math.Vec3) fails { logic.Unworn } {
+    let name = at.clone()
+    if name.is_empty() {
+        let known = false
+        for s in SEATS { if s.0 == o.slot {
+            name = s.1.clone()
+            known = true
+        } }
+        if !known { fail logic.Unworn { why: "left and right move apart in the slot \"${o.slot}\", so the file needs the joints of a person (`tools/bones character` writes them), or at= for a thing on one side, with one of ${std.text.join([s.name.clone() for s in o.sockets], ", ")}" } }
+    }
+    if name.is_empty() {
+        // The middle of the head, between the ears.
+        let head = o.rig.of(anim.HEAD).to_u32()
+        let p = o.rig.world[head.to_u64()].p
+        let mid = math.Vec3.new(p.x, o.eyes, p.z)
+        return (head, math.Mat4.from_translation(mid), mid)
+    }
+    for s in o.sockets { if s.name == name {
+        let x = o.rig.world[s.joint.to_u64()].mul(s.at)
+        return (s.joint, x.to_mat4(), x.p)
+    } }
+    fail logic.Unworn { why: "there is no place \"$name\"; there are ${std.text.join([s.name.clone() for s in o.sockets], ", ")}" }
+}
+/// By how much a model with a skeleton is made larger for who wears it: as far as their hips are higher up.
+fn grown(m: geo.Model, o: Order, size: f32) -> f32 {
+    if m.skeletons.is_empty() { return size }
+    let hips = o.rig.of(anim.HIPS).to_u64()
+    for j in m.skeletons[0].joints { if m.nodes[j.to_u64()].name == o.rig.names[hips] {
+        let at = j.to_i32()
+        let here = math.Mat4.IDENTITY
+        while at >= 0 {
+            here = m.nodes[at.to_u64()].local.to_mat4().mul(here)
+            at = m.nodes[at.to_u64()].parent
+        }
+        let y = here.w_axis.y
+        if y > 0.05 { return size * o.rig.world[hips].p.y / y }
+    } }
+    size
+}
+/// Hangs a model with a skeleton on the joints of the same names. Somebody of another size gets it larger or smaller round each joint.
+fn bound_to(mut m: geo.Model, o: Order, size: f32) -> Piece fails { logic.Unworn } {
+    let s = m.skeletons[0].clone()
+    let world: Vec<math.Mat4> = []
+    for n in m.nodes { world.push(if n.parent < 0 { n.local.to_mat4() } else { world[n.parent.to_u64()].mul(n.local.to_mat4()) }) }
+    let hips = o.rig.of(anim.HIPS).to_u64()
+    let grow = grown(m, o, size)
+    let p = Piece {}
+    let met: u32 = 0
+    for i in 0..s.joints.len() {
+        let at = s.joints[i].to_i32()
+        let mine: i32 = -1
+        while at >= 0 && mine < 0 {
+            mine = o.rig.find(m.nodes[at.to_u64()].name)
+            if mine < 0 { at = m.nodes[at.to_u64()].parent }
+        }
+        if mine < 0 { mine = hips.to_i32() } else { met += 1 }
+        let from = if at >= 0 { world[at.to_u64()].w_axis } else { math.Vec4.new(0.0, o.rig.world[hips].p.y / grow, 0.0, 1.0) }
+        let here = math.Mat4.from_translation(o.rig.world[mine.to_u64()].p).mul(math.Mat4.from_scale(math.Vec3.splat(grow))).mul(math.Mat4.from_translation(math.Vec3.new(-from.x, -from.y, -from.z)))
+        p.by.push((mine.to_u32(), here.mul(world[s.joints[i].to_u64()]).mul(s.inverse_bind[i]), NONE))
+    }
+    if met == 0 { fail logic.Unworn { why: "none of its joints is called as ours are (head, chest, hand_r, …): bind it to the skeleton that `tools/bones character` exports" } }
+    p
+}

@@ -1,0 +1,271 @@
+namespace kit
+
+fn wayfarer(look: str = "wayfarer", height: f32 = 1.8) -> (Shape, cast.Cast) fails { cast.Bad } {
+    let looks = cast.Options { height }
+    (Shape { name: look.clone(), looks: looks.clone() }, cast.make(look, looks)?)
+}
+fn asked(c: cast.Cast, slot: str, what: str) -> Order { Order { key: "", what: what.clone(), name: "it", slot: slot.clone(), hides: "", over: false, shape: 0, rig: c.rig.clone(), sockets: c.sockets.clone(), eyes: c.eyes, later: false } }
+/// The piece, and its model as it is drawn.
+fn sewn(o: Order, body: Shape) -> (Piece, cast.Cast) fails { cast.Bad } {
+    let (job, mine) = o.begin(body)?
+    while !(job.step_with() { _j, _s, l => !mine.contains(l.text.trim()) }?) {}
+    let c = job.finish()?
+    let (p, _) = fitted(mut c, o)
+    (p, c)
+}
+/// Where the corners of a piece are on somebody who stands at rest.
+fn at_rest(p: Piece, m: geo.Model, rig: anim.Rig) -> Vec<math.Vec3> {
+    let out: Vec<math.Vec3> = []
+    let own = [rig.world[j.0.to_u64()].to_mat4().mul(rig.world[j.0.to_u64()].inverse().to_mat4()).mul(j.1) for j in p.by]
+    for g in m.meshes { for i in 0..g.pos.len() / 3 {
+        let v = math.Vec3.ZERO
+        for k in 0..4u64 { v = v.add(own[g.joints[i * 4 + k].to_u64()].transform_point3(point(g, i)).scale(g.weights[i * 4 + k])) }
+        out.push(v)
+    } }
+    out
+}
+fn point(g: geo.Mesh, i: u64) -> math.Vec3 { math.Vec3.new(g.pos[i * 3], g.pos[i * 3 + 1], g.pos[i * 3 + 2]) }
+fn span(v: [math.Vec3]) -> (math.Vec3, math.Vec3) {
+    let (lo, hi) = (math.Vec3.splat(1.0e9), math.Vec3.splat(-1.0e9))
+    for p in v {
+        lo = lo.min(p)
+        hi = hi.max(p)
+    }
+    (lo, hi)
+}
+
+test "a woven piece is the thing alone, on a few joints of who wears it" {
+    for who in ["wayfarer", "nora"] {
+        let (body, c) = wayfarer(who)?
+        let (p, m) = sewn(asked(c, "chest", "cuirass color=steel + pauldrons color=steel"), body)?
+        assert m.models.len() == 3 && corners(m.models[0]) > 120 && corners(m.models[0]) * 2 < corners(c.models[0])
+        assert p.by.len() < 40
+        for j in p.by { assert j.1 == math.Mat4.IDENTITY && j.0.to_u64() < c.rig.len() }
+        for q in m.models { for g in q.meshes { for j in g.joints { assert j.to_u64() < p.by.len() } } }
+        let (lo, hi) = span(at_rest(p, m.models[0], c.rig))
+        // Round the trunk: from the hips to the shoulders.
+        assert lo.y > 0.6 && hi.y < c.eyes && hi.x - lo.x < 0.9
+    }
+}
+test "a sword that is changed for another lies in the hand" {
+    let (body, c) = wayfarer()?
+    let hand = c.rig.world[c.rig.of(anim.HAND + anim.RIGHT).to_u64()].p
+    for (slot, right) in [("main hand", true), ("off hand", false)] {
+        let (p, m) = sewn(asked(c, slot, "blade"), body)?
+        let own = if right { hand } else { c.rig.world[c.rig.of(anim.HAND).to_u64()].p }
+        let near: f32 = 9.0
+        for v in at_rest(p, m.models[0], c.rig) { near = near.min(v.distance(own)) }
+        assert near < 0.12
+        let (mine, other): (u64, u64) = if right { (1, 0) } else { (0, 1) }
+        assert p.grip[mine] > 0.5 && p.grip[other] < 0.0
+    }
+}
+test "a model on the joints of a person is worn by one of another size" {
+    let (_, c) = wayfarer()?
+    let r = gltf.read_any("a.glb", gltf.write(c.models[2])?, gltf.Options {})?
+    let (_, tall) = wayfarer("wayfarer", 2.0)?
+    let was = span([point(c.models[2].meshes[0], i) for i in 0..was_len(c)])
+    for w in [c.clone(), tall] {
+        let m = r.model.clone()
+        let p = bound_to(mut m, asked(w, "chest", "file a.glb"), 1.0)?
+        let now = at_rest(p, m, w.rig)
+        let grow = w.height / c.height
+        let first = point(c.models[2].meshes[0], 0)
+        assert now[0].distance(first.scale(grow)) < 0.02
+        assert (span(now[0..was_len(c)].to_vec()).1.y - was.1.y * grow).abs() < 0.03
+    }
+    let other = r.model.clone()
+    for n in mut other.nodes { n.name = "bone" }
+    let why = ""
+    let _ = bound_to(mut other, asked(c, "chest", "file a.glb"), 1.0) catch { logic.Unworn { why: w } => {
+        why = w
+        Piece {}
+    } }
+    assert why.contains("head, chest, hand_r")
+}
+fn corners(m: geo.Model) -> u64 {
+    let n: u64 = 0
+    for g in m.meshes { n += g.idx.len() }
+    n
+}
+fn was_len(c: cast.Cast) -> u64 { c.models[2].meshes[0].pos.len() / 3 }
+test "a thing without joints has its place by its slot, and a wrong place is named with those there are" {
+    let (_, c) = wayfarer()?
+    let head = seat_of(asked(c, "head", "file a.glb"), "")?
+    assert c.rig.names[head.0.to_u64()] == "head" && (head.2.y - c.eyes).abs() < 0.001
+    let hand = seat_of(asked(c, "main hand", "file a.glb"), "")?
+    assert c.rig.names[hand.0.to_u64()] == "hand_r"
+    for (slot, at, says) in [("feet", "", "left and right move apart"), ("head", "on_hed", "on_head")] {
+        let why = ""
+        let _ = seat_of(asked(c, slot, "file a.glb"), at) catch { logic.Unworn { why: w } => {
+            why = w
+            (0u32, math.Mat4.IDENTITY, math.Vec3.ZERO)
+        } }
+        assert why.contains(says)
+    }
+}
+/// How many triangles of a person are left.
+fn left_of(c: cast.Cast, u: Unseen) -> u64 {
+    let n: u64 = 0
+    let own = skin_of(c.models[0], c.pieces[0], c.parts, c.rig, c.eyes)
+    for i in 0..own.meshes.len() { n += own.left(u, 0, i).len() / 3 }
+    n
+}
+test "armour hides what nobody sees of a shirt, never its sleeves, and every word of hides= is known" {
+    let (body, c) = wayfarer("nora")?
+    let all = left_of(c, Unseen {})
+    assert all == corners(c.models[0]) / 3
+    for w in ["hair", "face", "head", "hands", "feet"] { assert hidden_by(w)? != 0 && left_of(c, Unseen { mask: hidden_by(w)? }) < all }
+    // Of the trunk only what is under something goes, whatever the words say.
+    for w in BODY { assert bits_of(w.0) is .Some(_) }
+    assert hidden_by("chest,belly,forearms")? == 0
+    let one = left_of(c, Unseen { mask: hidden_by("hand_l")? })
+    assert left_of(c, Unseen { mask: hidden_by("hands")? }) < one && one < all
+    let own = skin_of(c.models[0], c.pieces[0], c.parts, c.rig, c.eyes)
+    let o = asked(c, "chest", "cuirass color=steel + pauldrons color=steel")
+    let (p, m) = sewn(o, body)?
+    let (q, h) = (Covering {}, Hidden {})
+    let all_of_it = [own.clone()]
+    while !q.step(o, p, mut h, m.models[0], all_of_it) {}
+    // The hem of a short tunic goes whole.
+    assert h.mask == 1u32 << SKIRT
+    let (arms, trunk): (u64, u64) = (0, 0)
+    for i in 0..own.meshes.len() { for t in 0..own.meshes[i].need.len() { if h.under[0][i][t / 64] >> (t % 64).to_u32() & 1 == 1 {
+        let q = own.meshes[i].need[t]
+        if q & ((bits_of("forearms") ?? 0) | (bits_of("hands") ?? 0)) != 0 { arms += 1 }
+        if q & ((bits_of("chest") ?? 0) | (bits_of("belly") ?? 0)) != 0 { trunk += 1 }
+    } } }
+    assert arms == 0 && trunk > 200
+    let why = ""
+    let _ = hidden_by("chest,bely") catch { logic.Unworn { why: w } => {
+        why = w
+        0u32
+    } }
+    assert why.contains("hides=bely") && why.contains("belly")
+}
+test "what lies under a helmet is known by its direction, and hair below its rim stays" {
+    let (_, c) = wayfarer("nora")?
+    let mid = middle(c.rig, c.eyes)
+    let cap = geo.Model { meshes: [geo.sphere(0.14, 24)] }
+    let (whole, half) = (Unseen { shell: shell() }, Unseen { shell: shell() })
+    let g = cap.meshes[0]
+    for t in 0..g.idx.len() / 3 {
+        let v = [at_corner(g, g.idx[t * 3 + k].to_u64()) for k in 0..3u64]
+        let _ = shell_on(mut whole.shell, v[0], v[1], v[2])
+        for q in mut v { q.y = q.y.max(0.02) }
+        let _ = shell_on(mut half.shell, v[0], v[1], v[2])
+    }
+    let bald = left_of(c, Unseen { mask: 1 })
+    let all = left_of(c, Unseen {})
+    // What is far inside may stay: nobody sees it.
+    assert left_of(c, whole) < bald + (all - bald) / 5 && left_of(c, half) > left_of(c, whole) && left_of(c, half) < all
+}
+test "a file says what it is" {
+    let bytes = gltf.noted(gltf.write(geo.Model { meshes: [geo.box(math.Vec3.ONE)], materials: [geo.Material {}] })?, "gear", "\"slot=chest layer=armour hides=chest,belly\"")
+    let note = note_in(bytes)
+    assert said_in(note, "hides") == "chest,belly" && said_in(note, "layer") == "armour" && said_in(note, "slot") == "chest" && said_in(note, "size") == "" && note_in([1, 2]) == ""
+}
+/// All steps of a ready thing.
+fn unpacked(w: Wish, bytes: Vec<u8>) -> Arrival fails { logic.Unworn } {
+    let a = Arrival { wish: w.clone(), bytes: bytes.clone() }
+    while !a.unpack()? {}
+    a
+}
+test "a thing from a file is made ready when the game is built, and is the same thing" {
+    let (_, c) = wayfarer()?
+    let px: Vec<u8> = [(if i % 4 == 3 { 255 } else { i * 7 % 251 }).to_u8() for i in 0..64u64 * 64 * 4]
+    let plate = geo.Model { meshes: [geo.box(math.Vec3.new(0.4, 0.5, 0.3))], materials: [geo.Material { albedo_tex: 0, rough: 0.3 }], textures: [geo.Image { w: 64, h: 64, pixels: px.clone() }] }
+    let files = [("plate.glb", gltf.noted(gltf.write(plate)?, "gear", "\"slot=chest hides=hands\"")), ("body.glb", gltf.write(c.models[2])?), ("axe.txt", std.bytes.of_str("model axe\nshaft: cylinder 0.014 0.66 at=(0,0.2,0) walnut\n"))]
+    let list = "plate slot=chest = file plate.glb\nsuit slot=chest = file body.glb size=1.1\naxe slot=main hand = file axe.txt\nwide axe slot=main hand = file axe.txt at=grip_l\nlost slot=head = file gone.glb"
+    let (made, bad) = bake_gear(list) { n => {
+        for f in files { if f.0 == n { return f.1.clone() } }
+        []
+    } }
+    assert std.text.join(bad, "\n") == "gear.txt, \"lost\": the file gone.glb is missing"
+    assert [q.0.clone() for q in made] == ["plate.glb.worn", "body.glb.worn", "axe.txt.worn"]
+    let a = unpacked(Wish.of("file plate.glb")?, made[0].1)?
+    let above: Vec<u8> = []
+    assert said_in(a.note, "hides") == "hands" && a.models.len() == 1 && a.rows(a.pictures[0], 0, 64, mut above) == px && a.models[0].materials[0].albedo_tex == 0
+    let (loose, _, _) = read_worn("body.glb", files[1].1)?
+    let b = unpacked(Wish.of("file body.glb")?, made[1].1)?
+    assert b.models[0].skeletons[0].joints.len() == loose[0].skeletons[0].joints.len() && corners(b.models[0]) == corners(loose[0])
+    let o = asked(c, "chest", "file body.glb")
+    let (p, q) = (bound_to(mut b.models[0], o, 1.0)?, bound_to(mut loose[0], o, 1.0)?)
+    let (x, y) = (at_rest(p, b.models[0], c.rig), at_rest(q, loose[0], c.rig))
+    for i in 0..x.len() { assert x[i].distance(y[i]) < 0.001 }
+    // Damage is told, not walked into.
+    for n in [3u64, 40, made[0].1.len() / 2] { assert (try { unpacked(Wish.of("file plate.glb")?, made[0].1[0..n].to_vec())? }) is .Err(_) }
+}
+test "large pictures come in strips and are never far from what they were" {
+    let t = geo.Image { w: 300, h: 260, pixels: [((i / 4 * 13 + i % 4 * 50 + i * i / 977) % 256).to_u8() for i in 0..300u64 * 260 * 4] }
+    for by in [3i32, 5] {
+        let b = std.bytes.Bytes.new()
+        put_rows(mut b, t, by)
+        let a = Arrival { wish: Wish {}, bytes: b.into_vec() }
+        let p = Drawn { w: 300, h: 260, deep: a.bytes[8], by: a.bytes[9], from: 10 }
+        let above: Vec<u8> = []
+        let y: u32 = 0
+        while y < 260 {
+            let n = std.num.min(100, 260 - y)
+            let got = a.rows(p, y, n, mut above)
+            for i in 0..got.len() { assert (got[i].to_i32() - t.pixels[y.to_u64() * 1200 + i].to_i32()).abs() <= by / 2 + 2 }
+            y += n
+        }
+    }
+}
+test "a plate on the shoulder goes with the arm at first and lets a lifted arm slide out from under it" {
+    let at = math.Vec3.new(0.2, 1.4, 0.0)
+    let body = math.Mat4.from_rotation_translation(math.Quat.from_rotation_y(0.7), math.Vec3.new(3.0, 0.0, 1.0))
+    for (turn, least, most) in [(0.5f32, 0.499f32, 0.501f32), (1.5, 0.8, 1.0), (2.8, 1.1, 1.3)] {
+        let arm = body.mul(math.Mat4.from_translation(at)).mul(math.Mat4.from_quat(math.Quat.from_rotation_z(turn))).mul(math.Mat4.from_translation(at.neg()))
+        let plate = lifted(body, arm, at)
+        assert plate.transform_point3(at).distance(arm.transform_point3(at)) < 0.0001
+        // How far something that points down from the shoulder has turned.
+        let d = (body.try_inverse() ?? math.Mat4.IDENTITY).mul(plate).transform_vector3(math.Vec3.NEG_Y)
+        let got = std.f32.atan2(d.x, -d.y)
+        assert got > least && got < most
+    }
+}
+test "what somebody waits for comes before what is made for later, and a piece that is suddenly wanted does too" {
+    let r = Rack {}
+    for (key, later) in [("a", true), ("b", true), ("c", false), ("d", false)] {
+        let _ = r.sewing.add(Sewing { order: Order { key: key.clone(), what: "", name: "", slot: "", hides: "", over: false, shape: 0, rig: anim.Rig {}, sockets: [], eyes: 0.0, later } })
+    }
+    r.queue()
+    assert [s.job.order.key.clone() for s in r.sewing.row] == ["c", "d", "a", "b"]
+    r.hurry("b")
+    for _i in 0..2u64 { let _ = r.sewing.row.try_remove(0) }
+    r.queue()
+    assert [s.job.order.key.clone() for s in r.sewing.row] == ["b", "a"]
+}
+test "armour made round a knight is made wider and deeper for a stout person, and its collar is not" {
+    let note = "slot=chest body=hips:0.172,0.110;spine:0.145,0.091;chest:0.178,0.113;arm_l:0.053,0.060;tail:9"
+    assert girths_in(note).len() == 4 && girths_in("slot=chest").is_empty()
+    let before = math.Vec2.ZERO
+    for build in ["slim", "average", "stout", "heavy"] {
+        let c = cast.make("wayfarer", cast.Options { height: 1.8, extra: "body build=$build" })?
+        let s = Shape { name: "wayfarer", looks: cast.Options {}, skins: [skin_of(c.models[0], c.pieces[0], c.parts, c.rig, c.eyes)] }
+        let own = [(g.0.clone(), s.girth(c.rig, c.eyes, g.0)) for g in girths_in(note)]
+        for i in 0..own.len() {
+            let (is_, made) = (own[i].1, girths_in(note)[i].1)
+            assert is_.x > made.x * 0.6 && is_.x < made.x * 2.1 && is_.y > made.y * 0.6 && is_.y < made.y * 2.3
+        }
+        assert own[0].1.x > before.x && own[0].1.y > before.y
+        before = own[0].1
+        // A tube from the hips to the neck.
+        let m = c.models[0].clone()
+        let at = trunk_of(m, girths_in(note), own, 1.0)
+        assert at.len() == 4 && at[3].2 == math.Vec2.ONE
+        let hips = m.skeletons[0].joints.len()
+        for j in 0..hips { if m.nodes[m.skeletons[0].joints[j].to_u64()].name == "hips" { hips = j } }
+        let g = geo.Mesh {}
+        for y in [at[0].0, at[3].0 + 0.05] {
+            for v in [0.2f32, y, at[0].1] { g.pos.push(v) }
+            for v in [1.0f32, 0.0, 0.0] { g.nrm.push(v) }
+            for v in [1.0f32, 0.0, 0.0, 0.0] { g.weights.push(v) }
+            for _k in 0..4u64 { g.joints.push(hips.to_u32()) }
+        }
+        widen_trunk(mut g, m.nodes, m.skeletons[0].joints, at)
+        assert (g.pos[0] - 0.2 * (own[0].1.x / 0.172).clamp(LEAST, MOST)).abs() < 0.001 && (g.pos[3] - 0.2).abs() < 0.0001
+    }
+}

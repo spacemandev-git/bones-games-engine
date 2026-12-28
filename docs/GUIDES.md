@@ -377,6 +377,48 @@ g.screens.open(mut g.k, "shop")                  // from your rules; also shut, 
 **Your own part**, used like any other: `part price` on the left edge, its lines below, then `price of=12`, where it says `{of}`.
 **The look** is the theme's: `KitDesc.theme`, see bones guide interface. Texts `"@key"` come from the game's words.
 
+## equipment
+packages: logic
+about: armour, clothes, weapons and tools that people put on and take off while the game runs; saving, shops, guards
+**All in one command:** `bones ui add my_game wardrobe` puts a window (key I) with slots and bag beside the hero, a list of things and saving into the game. Change it from there. The command makes the hero a character of `cast`, which it must be.
+
+**The things** are lines of `assets/gear.txt`, taken anew whenever you save it:
+```text
+steel helmet    armour=4 price=30     = helmet color=steel plume=red
+breastplate     armour=6              = cuirass color=steel + pauldrons color=steel
+wizard robe                           = robe color=blue
+great sword     takes=off hand        = blade long=1.2
+dagger          slot=main hand, off hand = blade long=0.3
+horned helmet   slot=head armour=5    = file horned.glb
+lucky charm     slot=charm luck=2     = nothing
+```
+Left of ` = `: the name and what your rules want to know. Right of it what it looks like: words of a character's recipe with ` + ` between them (`bones character list wardrobe`, `gear`), `file NAME` for a model of yours, or `nothing`.
+Slots: `head face neck chest shoulders arms hands waist legs feet back`, `main hand`, `off hand`, and any you invent. Most words know theirs; else say `slot=`. `takes=` what else it fills, `not=` what cannot be on with it.
+
+**In the game** (an `Actor` from `k.actor` has the same calls):
+```blood
+let off = g.hero.equip(mut g.k, "great sword")      // puts it on; gives back what came off for it: Vec<str>, for the bag
+let off = g.hero.unequip(mut g.k, "head")           // a slot, or a thing by its name
+g.hero.equip_in(mut g.k, "off hand", "dagger")      // for a thing that fits two slots
+let line = g.hero.worn()                            // "head=steel helmet; main hand=great sword": save this text, send it
+g.hero.wear(mut g.k, line)                          // puts on just that; "" is bare. The same line again costs nothing
+let armour = g.k.gear.sum(g.hero.worn(), "armour")  // for your rules; one thing: g.k.gear.number("steel helmet", "price")
+g.hero.ready(mut g.k, ["gold helmet"])              // makes it ahead: for a shop. A hero's list comes ready by itself
+g.hero.act("slash")                                 // a blow, after hero.learn("slash", kit.SLASH) in init; whom it hits is for your rules
+```
+What is worn moves with the body, throws its shadow and hides what lies under it. Until a new thing is made, a few pictures, the old one stays.
+
+**A new round** keeps all that is worn. To begin bare, in `restart`: `g.hero.wear(mut g.k, "")` and empty your bag; with the wardrobe `g.wardrobe_new([])` does both. Its bag is `g.wardrobe.has.bag`.
+
+**In a scene:** `npc who=baker-3 wears="head=steel helmet; main hand=iron sword"`. A thing to find is an entity with `gear name="steel helmet"` and `pickup`: `for q in g.level.take(g.hero.body.pos, 0.7) { bag.push(q.0.clone()) }`.
+
+**Your own model** (`file helmet.glb`): modelled round our figure with its joints (`bones model guide`), it bends with the body; without joints it sits on the head, hand or back. `hides=hair` or `hides=nothing` says what goes under it. A note `gear` in the file with `body=hips:0.172,0.110;chest:0.178,0.113` (half width, half depth in metres of the body it was made round) fits it to slim and stout people.
+
+**Saving:** `@derive(logic.State) pub struct Kept { bag: Vec<str> = [], worn: str = "" }`, `logic.save("me", kept, 1)`, `logic.load("me", mut kept)`, then `wear`.
+
+**Limits:** only people of `cast` wear things. Boots of leather show through a tight greave; a wide gown lets the tip of a hip plate through. `look painted` has soft edges. People of one recipe and height share a thing, others each take 0.08 MB for it; a sculpted one takes about 20 MB, once.
+A slip is named in the console: `gear: there is no thing "steel helm" in the list; near it: steel helmet`.
+
 ## abilities
 packages: 
 about: on a screen from text while one plays: abilities with cool-downs, a wheel to choose from, marks over things, skill trees
