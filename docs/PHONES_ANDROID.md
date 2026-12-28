@@ -55,6 +55,18 @@ in seconds. Gradle would add a second build system, a daemon and downloads from 
 - **Saves** are in the app's own folder. Google keeps a copy with the player's account, and they go with the app when it is deleted.
 - **Network:** a game built on `net` asks for `INTERNET`, others for nothing. To find a room in the same network a phone must hear a call to all, and some switch that off to save power: then let a PC open the room, or use a relay.
 
+## Seen on a real phone
+A Solana Seeker (Android 16, Mali-G615 MC2), 28 December 2026, each tried once with `ui_demo`:
+- **Keyboard:** it comes with a finger on the field, the picture moves up and the field stays in sight, the letters arrive, Return hands over the line and puts the keyboard away.
+- **Another app in front** for four seconds, then back: the same process goes on where it was, with the page and the text.
+- **Turning** to both sides: the picture fills the screen both ways.
+- **Several fingers** from `finger 1` and `finger 2` walk and turn the view at the same time.
+- **Sound:** the system lists the game as playing (`dumpsys audio`), through its fast way (AAudio). Nobody listened.
+- **Starts:** a new install starts no slower than the starts after it, three each: `start_third` 7.3 s to the first picture every time, `start_tiles` 2.6 to 2.7 s, `ui_demo` 1.5 to 1.7 s. The very first `ui_demo` on this phone took 7.3 s, once and unexplained: something may be remembered beyond an install.
+- A phone goes dark after its own time, and the tool can wake it but not unlock it.
+
+Not tried there: a call, headphones, a gamepad, rooms, heat over a long time.
+
 ## For Google Play
 `tools/bones phone check` says what a game still lacks, and `phone store` makes the file all the same, so that you can look at it. It says which of the points stands in the way.
 

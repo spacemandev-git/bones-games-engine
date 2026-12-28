@@ -27,8 +27,9 @@ test('what a phone lacks, and what it answers, becomes the place where to tap', 
 test('the words of a play become fingers at their times, several at once', () => {
   const [tap, rest] = touches('tap 10 20, wait 1s'); assert.deepEqual(tap, { fingers: [[[0, 10, 20], [60]]] }); assert.ok(rest.wait >= 940)
   const [two] = touches('finger 1 down 10 10, finger 2 down 50 50, finger 2 to 90 50 0.1s, finger 2 up, finger 1 up'); assert.equal(two.fingers.length, 2); assert.equal(two.fingers[0].length, 2); assert.deepEqual(two.fingers[1].at(-2).slice(1), [90, 50]); assert.ok(two.fingers[0].at(-1)[0] > two.fingers[1].at(-1)[0])
+  assert.deepEqual(touches('tap 1 1, wait 1s, tap 2 2').map(s => s.fingers?.length ?? 'wait').slice(0, 3), [1, 'wait', 1])
   const s = touches('swipe 0 0 100 0 0.5s')[0].fingers[0]; assert.deepEqual(s.at(-2), [500, 100, 0]); for (let i = 1; i < s.length; i++) assert.ok(s[i][0] > s[i - 1][0])
-  assert.deepEqual(touches('away 2s, turn left, type "hi"').filter(s => !s.wait), [{ away: 2000 }, { turn: 'left' }, { text: 'hi' }])
+  assert.deepEqual(touches('away 2s, turn left, type "hi", Enter').filter(s => !s.wait), [{ away: 2000 }, { turn: 'left' }, { text: 'hi' }, { text: '\n' }])
   for (const [t, why] of [['back', /no "back"/], ['hold W 1s, tap 1 2', /do not go with fingers/], ['finger 1 down 1 1, away 1s, finger 1 up', /still down/]]) assert.throws(() => touches(t), why)
 })
 test('a simulator keeps its link for what the link knows', () => { assert.ok(!glass('tap 1 2, hold W 1s')); assert.ok(glass('wait 1s, finger 1 down 1 2, finger 1 up')); assert.ok(glass('away 1s')) })

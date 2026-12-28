@@ -6,6 +6,8 @@
 - (instancetype)initForTouchAtPoint:(CGPoint)p offset:(double)s;
 - (void)moveToPoint:(CGPoint)p atOffset:(double)s;
 - (void)liftUpAtOffset:(double)s;
+- (instancetype)initForTextInput;
+- (void)typeText:(NSString *)t atOffset:(double)s typingSpeed:(uint64_t)letters shouldRedact:(BOOL)hidden;
 @end
 @interface XCSynthesizedEventRecord : NSObject
 - (instancetype)initWithName:(NSString *)name interfaceOrientation:(NSInteger)o;
@@ -28,12 +30,17 @@
     XCTAssertTrue([app waitForState:XCUIApplicationStateRunningForeground timeout:20], @"the game is not in front");
     if (s[@"wait"]) [NSThread sleepForTimeInterval:[s[@"wait"] doubleValue] / 1000];
     else if (s[@"fingers"]) {
-      XCSynthesizedEventRecord *all = [[NSClassFromString(@"XCSynthesizedEventRecord") alloc] initWithName:@"fingers" interfaceOrientation:app.interfaceOrientation];
+      // It takes points as the phone stands upright, whichever way it is told that the picture lies.
+      NSInteger lies = app.interfaceOrientation; CGSize wide = app.frame.size; XCSynthesizedEventRecord *all = [[NSClassFromString(@"XCSynthesizedEventRecord") alloc] initWithName:@"fingers" interfaceOrientation:UIInterfaceOrientationPortrait];
       for (NSArray *path in s[@"fingers"]) { XCPointerEventPath *f = nil; for (NSArray *p in path) {
-        double t = [p[0] doubleValue] / 1000; if (p.count < 3) { [f liftUpAtOffset:t]; continue; } CGPoint at = CGPointMake([p[1] doubleValue] / scale, [p[2] doubleValue] / scale);
+        double t = [p[0] doubleValue] / 1000; if (p.count < 3) { [f liftUpAtOffset:t]; continue; } double x = [p[1] doubleValue] / scale, y = [p[2] doubleValue] / scale;
+        CGPoint at = lies == UIInterfaceOrientationLandscapeRight ? CGPointMake(wide.height - y, x) : lies == UIInterfaceOrientationLandscapeLeft ? CGPointMake(y, wide.width - x) : lies == UIInterfaceOrientationPortraitUpsideDown ? CGPointMake(wide.width - x, wide.height - y) : CGPointMake(x, y);
         if (f) [f moveToPoint:at atOffset:t]; else f = [[NSClassFromString(@"XCPointerEventPath") alloc] initForTouchAtPoint:at offset:t]; } [all addPointerEventPath:f]; }
       NSError *e = nil; XCTAssertTrue([all synthesizeWithError:&e], @"%@", e);
-    } else if (s[@"text"]) [app typeText:s[@"text"]];
+    } else if (s[@"text"]) { // `typeText:` of the app asks for a field that has the keyboard, and that of a game is none XCTest sees
+      XCPointerEventPath *f = [[NSClassFromString(@"XCPointerEventPath") alloc] initForTextInput]; [f typeText:s[@"text"] atOffset:0 typingSpeed:20 shouldRedact:NO]; NSError *e = nil;
+      XCSynthesizedEventRecord *all = [[NSClassFromString(@"XCSynthesizedEventRecord") alloc] initWithName:@"text" interfaceOrientation:UIInterfaceOrientationPortrait]; [all addPointerEventPath:f]; XCTAssertTrue([all synthesizeWithError:&e], @"%@", e);
+    }
     else if (s[@"away"]) { [XCUIDevice.sharedDevice pressButton:XCUIDeviceButtonHome]; [NSThread sleepForTimeInterval:[s[@"away"] doubleValue] / 1000]; [app activate]; }
     else if (s[@"turn"]) { XCUIDevice.sharedDevice.orientation = [@{ @"upright": @(UIDeviceOrientationPortrait), @"left": @(UIDeviceOrientationLandscapeLeft), @"right": @(UIDeviceOrientationLandscapeRight) }[s[@"turn"]] integerValue]; [NSThread sleepForTimeInterval:1.5]; }
     else if (s[@"shot"]) {

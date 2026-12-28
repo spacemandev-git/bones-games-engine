@@ -285,12 +285,12 @@ export const does = {
   },
   picture: async (ctx, a, o) => { const x = await xcode(), phone = await real(ctx, x, a, o.device); return phone ? filmed(ctx, x, a, phone, o.out) : shot(ctx, x, a, await device(ctx, x, o.device ?? running(ctx, a.game)?.phone, false), o.out) },
   play: async (ctx, a, o) => {
-    const x = await xcode(), real_ = await real(ctx, x, a, o.device), glass = iphone.glass(o.play) || !!real_ && !keys(o.play), todo = glass ? iphone.touches(o.play) : []; if (!running(ctx, a.game)) await does.start(ctx, a, o); const r = running(ctx, a.game)
-    const sim = real_ ? null : await device(ctx, x, r.phone, false); if (glass) return filmed(ctx, x, a, real_ ?? sim, o.out, todo)
+    const x = await xcode(), real_ = await real(ctx, x, a, o.device), todo = iphone.glass(o.play) || real_ && !hasAgent(a.game) ? iphone.touches(o.play) : real_ ? fingers(o.play) : null, glass = !!todo; if (!running(ctx, a.game) && !(real_ && glass && await iphone.pid(ctx, x, real_, a.game))) await does.start(ctx, a, o) // with fingers it may have been started from its icon
+    const r = running(ctx, a.game), sim = real_ ? null : await device(ctx, x, r.phone, false); if (glass) return filmed(ctx, x, a, real_ ?? sim, o.out, todo)
     const { OPS } = await import('./ops.mjs'), p = await OPS.play.run(ctx, { game: r.id, input: o.play }), s = real_ ? await filmed(ctx, x, a, real_, o.out) : await shot(ctx, x, a, sim, o.out)
     return { ok: p.ok !== false && s.ok, text: `${p.text}\n${s.text}`, images: s.images }
   },
   log: async (ctx, a, o) => { const r = running(ctx, a.game); if (!r) throw new Refusal(`${a.game} runs neither in a simulator nor on a phone`, `tools/bones phone start ${a.game} --system ios`); return { text: readLog(r, Math.min(Math.max(Math.round(o.lines ?? 40), 1), 2000)) || '(it is empty)' } }
 }
-/// Words that only the link can play: a phone in the hand has neither keys nor a gamepad.
-const keys = t => /(^|[,(]\s*)(hold|press|key|pad|stick|trigger|look)\b/i.test(t)
+/// The words as fingers, or null when some of them are keys or a gamepad, which a phone in the hand does not have: then the link plays them all.
+const fingers = t => { try { return iphone.touches(t) } catch (e) { if (e.refusal) return null; throw e } }

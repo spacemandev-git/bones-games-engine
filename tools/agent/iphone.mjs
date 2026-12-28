@@ -49,12 +49,14 @@ export function touches(text) {
   const { list, ms } = steps(text), out = [], on = new Map(); let paths = [], from = 0, now = 0
   const wait = t => { if (t > now) out.push({ wait: t - now }); now = Math.max(now, t) }
   const flush = why => { if (on.size) throw new Refusal(`finger ${[...on.keys()][0]} is still down when it comes to "${why}"`, 'lift it before'); if (!paths.length) return; wait(from); out.push({ fingers: paths.map(p => p.map(([t, ...r]) => [t - from, ...r])) }); now = Math.max(...paths.map(p => p.at(-1)[0])); paths = [] }
-  const begin = (t, x, y) => { if (!paths.length) from = t; const p = [[t, x, y]]; paths.push(p); return p }
+  // XCTest leaves out a finger that comes when all before it are gone: only those that lie on the glass together go in one piece.
+  const begin = (t, x, y) => { if (!on.size && paths.every(p => p.at(-1)[0] <= t)) flush(); if (!paths.length) from = t; const p = [[t, x, y]]; paths.push(p); return p }
   for (const e of [...list].sort((a, b) => a.at - b.at)) {
     if (e.finger) { if (e.new) on.set(e.finger, begin(e.at, e.x, e.y)); else if (e.up) { on.get(e.finger).push([e.at]); on.delete(e.finger) } else on.get(e.finger).push([e.at, e.x, e.y]) }
     else if (e.tap) begin(e.at, ...e.tap).push([e.at + 60])
     else if (e.swipe) { const [x, y, X, Y, n] = e.swipe, p = begin(e.at, x, y), k = Math.max(1, Math.round(n / 16)); for (let j = 1; j <= k; j++) p.push([Math.round(e.at + n * j / k), Math.round(x + (X - x) * j / k), Math.round(y + (Y - y) * j / k)]); p.push([e.at + n + 1]) }
     else if (e.text) { flush('type'); wait(e.at); out.push({ text: e.text }) }
+    else if (/ENTER$/.test(e.sh ?? '')) { flush('Enter'); wait(e.at); out.push({ text: '\n' }) } // the Return of the keyboard on the screen
     else if (e.away) { flush('away'); wait(e.at); out.push({ away: e.away }); now = e.at + e.away }
     else if (e.way) { flush('turn'); wait(e.at); out.push({ turn: e.way }); now = e.at + 1500 }
     else if (e.sh !== 'BRING') throw new Refusal(/BACK/.test(e.sh ?? '') ? 'an iPhone has no "back"' : 'on an iPhone keys and gamepads do not go with fingers', /BACK/.test(e.sh ?? '') ? 'tap the button of the game' : 'play them alone: they go through the link of a game that has one')
