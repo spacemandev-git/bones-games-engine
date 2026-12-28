@@ -23,6 +23,8 @@ struct Body {
 /// Everything in the sky of a game in space. `update` it before the passes of a picture, `draw` it at the end of the opaque pass.
 pub struct Space {
     pub tier: Tier = Tier.High
+    /// Makes all that is missing before the picture instead of a piece a picture: for screenshots, films and tests, which may draw only one.
+    pub at_once: bool = false
     pub sky: Backdrop = Backdrop {}
     bodies: Vec<Body> = []
     scene: rhi.Layout
@@ -163,7 +165,17 @@ pub fn Space.free(s: Space) needs { rhi.Host } {
     for b in [s.bake_uni, s.nebula_uni, s.shrink_uni, s.sky_uni, s.star_uni] { rhi.destroy_buffer(b) }
 }
 /// Whether something is still being made; until then a coarser one is shown.
-pub fn Space.busy(s: Space) -> bool { s.back_stale || s.back_step > 0 || s.bodies.any { b => !b.gone && (b.stale || b.step > 0) } }
+pub fn Space.busy(s: Space) -> bool { s.back.id == 0 || s.back_stale || s.back_step > 0 || s.bodies.any({ b => !b.gone && (b.step > 0 || b.maps.side == 0) }) || s.next_body().is_some() }
+/// The world whose land is due to be made anew, for its words have changed or it has come nearer: the one that is largest on the screen first.
+fn Space.next_body(s: Space) -> Option<u64> {
+    let best = s.bodies.len()
+    for i in 0..s.bodies.len() {
+        let b = s.bodies[i]
+        if b.gone || (!b.stale && s.side_for(b.pixels) <= b.maps.side) { continue }
+        if best == s.bodies.len() || b.pixels > s.bodies[best].pixels { best = i }
+    }
+    if best < s.bodies.len() { .Some(best) } else { .None }
+}
 
 fn words_of(p: Planet) -> [f32; 20] { [p.sea, p.clouds, p.craters, p.bands, p.storm, p.cracks, p.night_lights, p.ice, p.color.x, p.color.y, p.color.z, p.second.x, p.second.y, p.second.z, p.water.x, p.water.y, p.water.z, p.relief, p.glow, 0.0] }
 
@@ -242,14 +254,7 @@ fn Space.work(mut s: Space, mut c: rhi.Cmd) needs { rhi.Host } {
         } else { s.finish(mut c, i) }
         return
     }
-    // The one that is largest on the screen first.
-    let best = s.bodies.len()
-    for i in 0..s.bodies.len() {
-        let b = s.bodies[i]
-        if b.gone || (!b.stale && s.side_for(b.pixels) <= b.maps.side) { continue }
-        if best == s.bodies.len() || b.pixels > s.bodies[best].pixels { best = i }
-    }
-    if best < s.bodies.len() { s.start(best, s.side_for(s.bodies[best].pixels)) }
+    if s.next_body() is .Some(i) { s.start(i, s.side_for(s.bodies[i].pixels)) }
 }
 fn Space.side_for(s: Space, pixels: f32) -> u32 {
     let most: u32 = if s.tier is .High { 1024 } else { 512 }
@@ -435,6 +440,12 @@ pub fn Space.update(mut s: Space, mut f: gfx.Frame, mut c: rhi.Cmd, time: f64, e
         let far = b.planet.at.distance(eye).max(b.planet.radius * 1.001)
         b.away = far / b.planet.radius
         b.pixels = scale / (b.away * b.away - 1.0).max(0.0001).sqrt()
+    }
+    // Each piece is sent by itself: the numbers that it is made from are written over by those of the next.
+    while s.at_once && s.busy() {
+        let own = rhi.Cmd.new()
+        s.work(mut own)
+        let _ = own.submit()
     }
     s.work(mut c)
     s.equip()
