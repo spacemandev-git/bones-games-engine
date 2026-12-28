@@ -22,6 +22,8 @@ fn rough_(p: math.Vec3, seed: u32) -> f32 {
     let q = v3(p.x * 0.62 + p.y * 0.55 - p.z * 0.56, p.y * 0.71 - p.x * 0.70 + p.z * 0.05, p.z * 0.83 + p.x * 0.35 + p.y * 0.44)
     (model.noise3(p, seed) + model.noise3(q.scale(1.13), seed + 100)) * 0.72
 }
+/// Threads that go over and under one another.
+fn woven(x: f32, y: f32) -> f32 { (x + y * 0.5).sin() * (y - x * 0.5).sin() }
 /// The colour, roughness and metal of a place, from what it is made of and how it lies: edges rub bright, hollows keep dirt.
 pub fn Mat.paint(m0: Mat, at: Place) -> Texel {
     let (p, n, curve, hollow, open, low, line, seam, tint, flow, aged) = (at.at, at.out, at.edge, at.hollow, at.open, at.low, at.rim, at.seam, at.tint, at.flow, at.aged)
@@ -38,21 +40,34 @@ pub fn Mat.paint(m0: Mat, at: Place) -> Texel {
     let tiny = rough_(q.scale(8.0), 14) * 0.7 + rough_(q.scale(19.0), 19) * 0.35
     // How shut in the place is: here colours deepen.
     let shade = unit((1.0 - open) * 1.15 + hollow * 1.3)
-    let c = m.color.scale(1.0 + tint * 0.40 + big * 0.06 + tiny * 0.05 + fine * 0.04)
+    let c = m.color.scale(1.0 + tint * 0.60 + big * 0.06 + tiny * 0.05 + fine * 0.04)
     // Stones and tiles of one wall come from different hands: some are of the second colour.
     if m.mottle > 0.0 { c = c.mix(m.second, unit((smooth(0.15, 0.75, shade + low * 0.25 + tiny * 0.10) * 0.8 + smooth(0.12, 0.5, tint.abs()) * 0.6) * m.mottle)) }
     if m.blotch > 0.0 { c = c.mix(m.fourth, unit(smooth(0.30, 0.80, shade + at.ledge * 0.45 + low * 0.40 + tiny * 0.18) * m.blotch * 0.8)) }
     if m.spots > 0.0 { c = c.mix(m.third, smooth(0.62 - m.spots * 0.4, 0.70 - m.spots * 0.4, model.fractal(q.scale(2.3), 17) * 0.8 + tiny * 0.55 + fine * 0.12) * 0.9 * unit(low * 0.5 + hollow * 2.0 + (1.0 - open) * 1.2)) }
     if m.weave > 0.0 {
-        let (a, b) = (((p.x + p.y * 0.5) * 3.14159 / m.weave).sin(), ((p.y - p.x * 0.5 + p.z) * 3.14159 / m.weave).sin())
-        c = c.scale(1.0 + 0.14 * a * b * m.drawn * (0.5 + 0.5 * open))
+        // Laid on from the side that the cloth looks to, or it would be drawn out where it turns away.
+        let t = 3.14159 / m.weave
+        let w = at.broad.mul(at.broad)
+        w = w.mul(w)
+        w = w.mul(w)
+        let threads = (woven(p.z * t, p.y * t) * w.x + woven(p.x * t, p.z * t) * w.y + woven(p.x * t, p.y * t) * w.z) / (w.x + w.y + w.z).max(1.0e-6)
+        c = c.scale(1.0 + 0.14 * threads * m.drawn * (0.5 + 0.5 * open))
+        // Worn pale where the body pushes it outwards: knees, elbows, shoulders, the backs of folds.
+        c = c.mix(m.worn, unit(smooth(0.05, 0.34, at.proud + at.edge * 0.5 + tiny * 0.05) * 0.45 * m.wear))
     }
     if m.lines > 0.0 {
-        // Growth: hair lines and broader bands that run the whole length, never quite of one strength.
-        let (a, g) = (form.at, 1.0 / (at.texel * 2.6).max(0.0016))
-        let (hair, band) = (model.noise3(v3(a.x * g, a.y * g, a.z * 13.0), 34), model.noise3(v3(a.x * g * 0.36, a.y * g * 0.36, a.z * 6.0), 35))
-        c = c.mix(m.sixth, unit((smooth(0.04, 0.30, hair + band * 0.30) * 0.85 + smooth(0.12, 0.45, band) * 0.12) * m.lines))
-        c = c.scale(1.0 + 0.30 * m.lines * smooth(0.12, 0.40, -hair))
+        // Growth: hairs, each as long, as broad and as strong as it liked. They gather in some places and leave others alone, begin anew on every ring and
+        // lean a little another way there, and stay weaker than the rings' own shade: even lines straight across ridges would look like checked cloth.
+        let (a, y) = (form.at, form.year * 3.71)
+        let lean = model.noise3(v3(y, 0.5, 0.5), 37) * 0.45
+        let (x, z) = (a.x + a.z * lean, a.y - a.z * lean * 0.6)
+        let broad = 1.0 + 0.45 * model.noise3(v3(a.x * 70.0 + y, a.y * 70.0, a.z * 20.0), 38)
+        let g = broad / (at.texel * 2.6).max(0.0016)
+        let hair = model.noise3(v3(x * g + y, z * g - y, a.z * 24.0), 34) + model.noise3(v3(x * g * 2.1 - y, z * g * 2.1, a.z * 47.0), 35) * 0.45
+        let there = smooth(-0.10, 0.42, model.fractal(v3(a.x * 60.0 - y, a.y * 60.0 + y, a.z * 30.0), 36)) * if form.ring != 0.0 { smooth(-0.35, 0.55, form.ring) } else { 1.0 }
+        c = c.mix(m.sixth, unit(smooth(0.16, 0.50, hair) * there * 0.42 * m.lines))
+        c = c.scale(1.0 + 0.14 * m.lines * there * smooth(0.18, 0.50, -hair))
         // Old and dark where it begins, rubbed and pale at the tip.
         if form.grown { c = c.scale(mixf(1.0, mixf(0.72, 1.0, smooth(0.0, 0.22, form.part)), m.lines)).mix(m.worn, smooth(0.72, 1.0, form.part) * 0.45 * m.lines) }
     }
@@ -66,7 +81,9 @@ pub fn Mat.paint(m0: Mat, at: Place) -> Texel {
         // From an edge or a bolt inwards. Horn, bone and cloth have no paint to lose: they are only rubbed along their rims.
         let much = m.wear * if (m.lines > 0.0 && form.grown) || m.weave > 0.0 { 0.0 } else { 1.0 }
         let far = at.bite * much
-        let deep = (far - at.brink).max(at.tongue * much - at.ahead - 0.0005)
+        // Across rings nothing runs: no tongue, no scratch.
+        let along: f32 = if form.ring != 0.0 { 0.0 } else { much }
+        let deep = (far - at.brink).max(at.tongue * along - at.ahead - 0.0005)
         let k = if much <= 0.0 { 0.0 } else { smooth(-thin_, thin_, deep) }.max(smooth(-thin_, thin_, (far * 0.7).min(0.004) - at.bolt - 0.0004))
         c = c.mix(m.worn, k * 0.92)
         rough = mixf(rough, rough * 0.75, k)
@@ -78,7 +95,37 @@ pub fn Mat.paint(m0: Mat, at: Place) -> Texel {
         let a = form.at.add(if form.grown { v3(0.0, lean, 0.0) } else { v3(lean, 0.0, 0.0) })
         let s = model.noise3(v3(a.x * hairs, a.y * hairs, a.z * 26.0), 21)
         let there = smooth(0.24, 0.30, model.fractal(p1.scale(7.0), 22) + at.proud * 0.25 + aged[1] * 0.3 - 0.06)
-        c = c.mix(m.worn, smooth(0.54, 0.62, s) * there * unit(m.wear) * if m.weave > 0.0 { 0.0 } else { 0.6 })
+        c = c.mix(m.worn, smooth(0.54, 0.62, s) * there * unit(m.wear) * if m.weave > 0.0 || form.ring != 0.0 { 0.0 } else { 0.6 })
+    }
+    // The middle of a face. What stands free is bleached, what is shut in has darkened, each region has had years of its own, and scratches, runs and stains
+    // cross it. Roughness goes with all of it, or everything would shine alike.
+    if m.glow <= 0.0 && m.field > 0.0 {
+        let (marks, some) = (at.marks, m.field * mixf(0.14, 1.0, unit(m.wear + m.dirt)))
+        let deep = if m.mottle > 0.0 { m.second.mix(m.dirty, 0.45) } else { m.color.scale(0.5).mix(m.dirty, 0.3) }
+        let old = smooth(0.02, 0.60, (1.0 - at.mass) * 0.6 + at.years * 1.05 + tiny * 0.10 + small * 0.12)
+        let pale = smooth(0.05, 0.55, at.years * -1.0 + (at.mass - 0.75) * 0.5 + small * 0.10)
+        // Paler is as much of what is there, never a veil of white: on dark metal that would look like clouds.
+        let free = smooth(0.35, 0.80, open)
+        // A dark thing cannot get darker: it is scuffed, by many hairs side by side along the form, and shows it more than a white one.
+        let light = (0.2126 * m.color.x + 0.7152 * m.color.y + 0.0722 * m.color.z).max(0.0).sqrt()
+        let (lift, bare) = (mixf(0.9, 0.30, smooth(0.12, 0.62, light)), 1.0 - smooth(0.14, 0.55, light))
+        let comb = 1.0 / (at.texel * 2.4).max(0.0016)
+        let hardly = if m.weave > 0.0 || form.grown { 0.0f32 } else { smooth(0.35, 0.80, open) }
+        let scuff = if m.weave > 0.0 { 1.0 } else { unit(0.42 + 1.1 * model.noise3(v3(form.at.x * comb, form.at.y * comb, form.at.z * 34.0), 23) + small * 0.5) }
+        c = c.mix(deep, unit(old * 0.50 * some)).scale(1.0 + pale * lift * 0.75 * some * scuff)
+        // On paint and metal a stain dries with a rim; cloth, bone and stone soak it up.
+        let spot = if m.weave > 0.0 || m.lines > 0.0 || m.rough > 0.8 { marks.haze } else { marks.stain }
+        let (stain, bleach) = (spot.max(0.0), (-spot).max(0.0))
+        c = c.mix(if m.blotch > 0.0 { m.fourth.mix(m.dirty, 0.3) } else { deep }, unit(stain * 0.52 * some)).scale(1.0 + bleach * lift * some * scuff)
+        c = c.mix(m.worn, unit((bleach + pale * 0.8) * bare * scuff * some * unit(m.wear) * 0.34 * hardly))
+        c = c.mix(m.dirty, unit(marks.run * 0.55 * some))
+        // Cloth and grown things have no paint that could be scratched through.
+        let hard = if m.weave > 0.0 { 0.0 } else if form.grown || m.lines > 0.0 { 0.35 } else { free }
+        c = c.mix(m.worn, unit(marks.scrape.max(0.0) * 0.60 * some * hard)).mix(m.dirty, unit((-marks.scrape).max(0.0) * 0.55 * some * hard))
+        rough = (rough + (old * 0.16 + stain * 0.18 + marks.run * 0.20 + bleach * 0.10 - pale * 0.05 - at.used * smooth(0.0, 0.3, at.proud) * 0.14 - marks.scrape * 0.12 * hard + small * 0.10 + tiny * 0.05) * some).clamp(0.04, 1.0)
+        // Where hands and knees rub the paint wears thin a finger wide, not only on the rim.
+        let finger = 0.002 + 0.024 * at.used * at.used
+        c = c.mix(m.worn, unit((1.0 - smooth(0.0, finger, at.brink + tiny * 0.004)) * at.used * at.used * 0.42 * m.wear) * hard)
     }
     if m.dirt > 0.0 {
         // Dirt lies in hollows and under what stands out, runs down from bolts, openings and ledges, and gathers at the lower rim.
@@ -90,7 +137,8 @@ pub fn Mat.paint(m0: Mat, at: Place) -> Texel {
         // A soft shade from rims and seams.
         c = c.scale(1.0 - 0.22 * (1.0 - smooth(0.0, 0.020, line)) * unit(m.dirt))
         let k = unit((smooth(0.20, 0.95, shade + tiny * 0.08) * 0.9 + run * 0.55 + foot * 0.55) * m.dirt)
-        c = c.mix(m.dirty, k)
+        // Cloth drinks dirt: it grows dark, but its colour stays.
+        c = c.mix(if m.weave > 0.0 { m.dirty.mix(c.scale(0.34), 0.62) } else { m.dirty }, k)
         rough = mixf(rough, 0.9, k)
         metal *= 1.0 - k * 0.8
     }
@@ -104,8 +152,11 @@ pub fn Mat.paint(m0: Mat, at: Place) -> Texel {
         // Stone and cloth break light softly: their rims are drawn more faintly.
         let drawn = m.line * mixf(1.0, 0.5, smooth(0.65, 0.9, m.rough))
         if at.line < 0.0 { c = c.scale(1.0 + at.line * drawn * (0.50 + 0.12 * small)) } else if at.line > 0.0 {
-            let k = at.line * unit(drawn * (0.80 + big * 0.4 + small * 0.4)) * (1.0 - seam)
-            c = c.mix(if m.wear > 0.0 { m.worn.max(m.color.scale(1.25)) } else { m.color.scale(1.5).add(math.Vec3.splat(0.02)) }, k * 0.85)
+            // Bright where hands and stones reach, hardly there where they do not.
+            // So no two rims are of one strength: here a grey hair, there bare and nearly white.
+            let k = at.line * unit(drawn * (mixf(0.16, 1.05, smooth(0.05, 0.75, at.used + at.proud * 0.5)) + big * 0.3 + small * 0.35)) * (1.0 - seam)
+            let bright = if m.wear > 0.0 { m.worn.max(m.color.scale(1.25)) } else { m.color.scale(1.5).add(math.Vec3.splat(0.02)) }
+            c = c.mix(m.color.scale(1.22).add(math.Vec3.splat(0.01)).mix(bright, smooth(0.10, 0.65, at.used)), k * 0.88)
         }
     }
     if aged[2] > 0.0 {

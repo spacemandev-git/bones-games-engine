@@ -1,31 +1,35 @@
 namespace sculpt
 
 // Distances asked once and read many times.
-/// Distances on a grid round everything, asked once.
-struct Grid { o: math.Vec3, cell: f32, nx: u64, ny: u64, nz: u64, d: Vec<f32> }
+/// Distances on a grid round everything, asked once. `per`: cells to a metre; `last`: the last cell that has a next one.
+struct Grid { o: math.Vec3, cell: f32, nx: u64, ny: u64, nz: u64, d: Vec<f32>, per: f32, last: math.Vec3 }
 fn Grid.of(lo: math.Vec3, hi: math.Vec3, cell: f32) -> Grid {
     let s = hi.sub(lo).scale(1.0 / cell)
     let (nx, ny, nz) = (s.x.ceil().to_u64() + 5, s.y.ceil().to_u64() + 5, s.z.ceil().to_u64() + 5)
-    Grid { o: lo.sub(math.Vec3.splat(cell * 2.0)), cell, nx, ny, nz, d: Vec.filled(nx * ny * nz, 0.0f32) }
+    Grid { o: lo.sub(math.Vec3.splat(cell * 2.0)), cell, nx, ny, nz, d: Vec.filled(nx * ny * nz, 0.0f32), per: 1.0 / cell, last: v3((nx - 2).to_f32(), (ny - 2).to_f32(), (nz - 2).to_f32()) }
 }
 fn Grid.place(g: Grid, x: u64, y: u64, z: u64) -> math.Vec3 { g.o.add(v3(x.to_f32(), y.to_f32(), z.to_f32()).scale(g.cell)) }
 fn Grid.at(g: Grid, p: math.Vec3) -> f32 {
-    let q = p.sub(g.o).scale(1.0 / g.cell).clamp(math.Vec3.ZERO, v3((g.nx - 2).to_f32(), (g.ny - 2).to_f32(), (g.nz - 2).to_f32()))
+    let q = p.sub(g.o).scale(g.per).clamp(math.Vec3.ZERO, g.last)
     let (x, y, z) = (q.x.to_u64(), q.y.to_u64(), q.z.to_u64())
     let (u, v, w) = (q.x - x.to_f32(), q.y - y.to_f32(), q.z - z.to_f32())
     let i = (z * g.ny + y) * g.nx + x
     let j = i + g.nx * g.ny
-    mixf(mixf(mixf(g.d[i], g.d[i + 1], u), mixf(g.d[i + g.nx], g.d[i + g.nx + 1], u), v), mixf(mixf(g.d[j], g.d[j + 1], u), mixf(g.d[j + g.nx], g.d[j + g.nx + 1], u), v), w)
+    // Four rows of two, each checked once.
+    let (a, b, c, e) = (g.d[i..i + 2], g.d[i + g.nx..i + g.nx + 2], g.d[j..j + 2], g.d[j + g.nx..j + g.nx + 2])
+    mixf(mixf(mixf(a[0], a[1], u), mixf(b[0], b[1], u), v), mixf(mixf(c[0], c[1], u), mixf(e[0], e[1], u), v), w)
 }
 /// How far a place is from part `part`, or from all when that is negative.
 fn Recipe.of(r: Recipe, part: i32, p: math.Vec3, least: f32) -> f32 { if part >= 0 { r.distance(part.to_u64(), p, least) } else { r.distance_all(p, 0xffffffff, least) } }
 /// By how much a distance may be wrong: a mark moves the surface at once by its whole depth.
-fn Recipe.slack(r: Recipe, k: u64, least: f32) -> f32 { let o: f32 = 0.001; for t in r.parts[k].stamps { if t.deep >= least { o = o.max(0.001 + t.deep) } }; o }
+fn Recipe.slack(r: Recipe, k: u64, least: f32) -> f32 { let o: f32 = 0.001; for t in r.parts[k].stamps { if t.deep >= least { o = o.max(0.001 + t.deep) } }; if least <= 1.0 { for c in r.cloths { if c.part == k { o += c.most * 1.2 } } }; o }
 /// The box that a part fills, looked for in steps of 16 cells, and whether that is only its right half: the left one is the same mirrored.
 fn Recipe.filled(r: Recipe, k: u64, cell: f32, least: f32) -> (math.Vec3, math.Vec3, bool) {
     let s = r.parts[k]
     let half = s.mirror
     for t in s.stamps { if t.only != 0.0 { half = false } }
+    // Cloth never falls the same on both sides.
+    if least <= 1.0 && r.cloths.any({ c => c.part == k }) { half = false }
     let (lo, hi, step, slack) = (s.lo, s.hi, cell * 16.0, r.slack(k, least))
     if half { lo.x = 0.0 }
     let (a, b) = (math.Vec3.splat(1.0e9), math.Vec3.splat(-1.0e9))
@@ -39,6 +43,15 @@ fn Recipe.filled(r: Recipe, k: u64, cell: f32, least: f32) -> (math.Vec3, math.V
     if a.x > b.x { return (s.lo, s.hi, false) }
     if half && a.x <= cell * 3.0 { half = false; a.x = -b.x }
     (a.max(s.lo), b.min(s.hi), half)
+}
+/// Whether the shape reaches the rim of the grid, or so near to it that no face could be laid there: on the lower sides that takes two rows.
+fn Grid.cut_off(g: Grid) -> bool {
+    for z in 0..g.nz { for y in 0..g.ny {
+        let row = (z * g.ny + y) * g.nx
+        if g.d[row] < 0.0 || g.d[row + 1] < 0.0 || g.d[row + g.nx - 1] < 0.0 { return true }
+        if z < 2 || y < 2 || z + 1 == g.nz || y + 1 == g.ny { for x in 0..g.nx { if g.d[row + x] < 0.0 { return true } } }
+    } }
+    false
 }
 /// Fills a grid. Places far from the surface take the distance of a neighbour: four cells away at most, and for one part, where only the side counts, sixteen.
 fn fill(mut g: Grid, r: Recipe, part: i32, least: f32) needs { std.tasks.Tasks } {

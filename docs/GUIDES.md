@@ -177,7 +177,7 @@ bones assets show chair                         one entry closely
 bones assets use chair GAME                     copies it into games/GAME/assets, with the line for a scene
 bones assets sheet models                       everything of a kind; also materials, decals, effects, sounds
 ```
-For files from elsewhere: `bones assets check|info|convert FILE`, with .fbx, .glb, .gltf, .obj, .stl or .ply, and .bvh for motion capture. `check` says whether the file is correct and whether the shape is sound: holes, faces turned inwards, two colours in one plane, a size that is a unit off. To add your own: the file under `library/KIND/`, a line in `library/words/KIND.txt`, `bones assets index`.
+For files from elsewhere: `bones assets check|info|convert FILE`, with .fbx, .glb, .gltf, .obj, .stl or .ply, and .bvh for motion capture. `check` says whether the file is correct and whether the shape is sound: holes, faces turned inwards, two colours in one plane, a size that is a unit off. To add your own: the file under `library/KIND/`, a line in `library/words/KIND.txt`, `bones assets index`. A file that holds several things gives one of them to a scene with `model file=props.glb part=barrel`.
 
 ## models
 packages: model
@@ -302,6 +302,7 @@ bones sculpt export build/knight.txt --save build/knight.glb
 bones sculpt export build/knight.txt --piece helmet --save build/helmet.glb      a line `wear helmet …` in the text says which parts
 bones sculpt export build/knight.txt --exact --save build/knight.glb      maps as PNG to paint on, nearly twice the bytes
 ```
+Walls, windows and gates that fit each other, on one set of maps: a line `module` for each, as in `library/sculpts/masonry.txt`; a scene takes one with `model file=masonry.glb part=window`. Ground that fits itself: `tile=1.2,1.2`, as in `library/sculpts/ground.txt`.
 
 ## building from pieces
 packages: pieces

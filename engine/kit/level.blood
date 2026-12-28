@@ -117,6 +117,8 @@ pub struct Level {
     bad_placement: bool = false
     originals: Vec<(u32, geo.Model)> = []
     props: Vec<Prop> = []
+    /// The levels of a file whose parts are being taken, while the scene is built.
+    open_file: Vec<(str, Vec<geo.Model>)> = []
     skins: Vec<Skin> = []
     models: Map<str, u32> = Map.new()
     /// Light profiles by file.
@@ -501,6 +503,7 @@ fn Level.rebuild(mut l: Level, mut k: Kit) needs { rhi.Host, plat.Plat, std.task
     let t1 = std.perf.now_ns()
     let woven = model.Weaves {}
     for i in before.items { for b in i.blocks { if b.word == "model" { l.load_prop(mut k, b, mut woven) } } }
+    l.open_file = []
     if !l.fresh.is_empty() { l.patterns = woven.patterns() }
     let t2 = std.perf.now_ns()
     let (land, map) = (l.land, l.ground.clone())
@@ -810,24 +813,10 @@ fn Level.load_prop(mut l: Level, mut k: Kit, b: scene.Block, mut woven: model.We
         return
     }
     if !held.models() { return app.mistake("level: $file: ${held.missing("models of other programs")}") }
-    // Its pictures first, side by side where the game has threads: the same bytes as one after the other.
-    let o = gltf.Options { files: l.sides(file, bytes) }
-    let coded = gltf.coded(bytes, o)
-    let ready = [gltf.Decoded { image: c.image } for c in coded]
-    par.chunks(mut ready, 1) { i, mut one => one[0] = coded[i].decode() }
-    let r = gltf.read_any_with(file, bytes, o, move ready) catch { e => {
-        app.mistake("level: $file cannot be read: ${e.message}")
-        return
-    } }
-    for w in r.warnings { app.log("level: $file: $w") }
-    let m = r.model.clone()
-    let why = gltf.unseen(m)
-    if !why.is_empty() {
-        app.mistake("level: $file cannot be shown: it $why")
-        return
-    }
-    // The files face +Z.
-    gltf.turn(mut m)
+    let (named, one) = (b.raw("part").to_owned(), b.has("part"))
+    let levels = l.opened(file, bytes, one) catch { gltf.Error { message } => return app.mistake("level: $message") }
+    if one { for m in mut levels { m = gltf.part(m, named) catch { gltf.Error { message } => return app.mistake("level: $file: $message") } } }
+    let m = levels[0].clone()
     let parts = gltf.baked(m)
     let lo = math.Vec3.splat(1.0e9)
     let hi = lo.neg()
@@ -837,16 +826,42 @@ fn Level.load_prop(mut l: Level, mut k: Kit, b: scene.Block, mut woven: model.We
         hi = hi.max(c.max)
     }
     let coarse: Vec<Coarse> = []
-    for i in 1..gltf.levels(bytes) ?? 1 {
-        let q = (gltf.read_any(file, bytes, gltf.Options { level: i }) ?? { break }).model
-        gltf.turn(mut q)
+    for q in levels[1..levels.len()] {
         let from = coarse_from(hi.sub(lo).length(), triangles(q).to_f32() / std.num.max(triangles(m), 1).to_f32())
-        coarse.push(Coarse { model: k.batch.add(alive(still(move q), b, true)), from })
+        coarse.push(Coarse { model: k.batch.add(alive(still(q.clone()), b, true)), from })
     }
     let id = l.add_model(mut k, alive(still(move m), b, false))
-    k.batch.name(id, stem(file), class_of(file))
-    for c in coarse { k.batch.name(c.model, stem(file), class_of(file)) }
+    let called = if one { named } else { stem(file) }
+    k.batch.name(id, called, class_of(if one { named } else { file }))
+    for c in coarse { k.batch.name(c.model, called, class_of(if one { named } else { file })) }
     l.props.push(Prop { key, model: id, hulls: parts, box: math.Aabb { min: lo, max: hi }, coarse })
+}
+/// Every level of a file of another program, finest first. `stay` keeps them until the scene is built: its other parts are wanted next.
+fn Level.opened(mut l: Level, file: str, bytes: [u8], stay: bool) -> Vec<geo.Model> needs { plat.Plat, std.tasks.Tasks } fails { gltf.Error } {
+    for f in l.open_file { if f.0 == file { return f.1.clone() } }
+    // Its pictures first, side by side where the game has threads: the same bytes as one after the other.
+    let o = gltf.Options { files: l.sides(file, bytes) }
+    let coded = gltf.coded(bytes, o)
+    let ready = [gltf.Decoded { image: c.image } for c in coded]
+    par.chunks(mut ready, 1) { i, mut one => one[0] = coded[i].decode() }
+    let out: Vec<geo.Model> = []
+    for i in 0..gltf.levels(bytes) ?? 1 {
+        let r = gltf.read_any_with(file, bytes, gltf.Options { level: i, files: [f.clone() for f in o.files] }, ready.clone()) catch { gltf.Error { message } => {
+            if i > 0 { break }
+            fail gltf.Error { message: "$file cannot be read: $message" }
+        } }
+        let m = r.model.clone()
+        if i == 0 {
+            for w in r.warnings { app.log("level: $file: $w") }
+            let why = gltf.unseen(m)
+            if !why.is_empty() { fail gltf.Error { message: "$file cannot be shown: it $why" } }
+        }
+        // The files face +Z.
+        gltf.turn(mut m)
+        out.push(move m)
+    }
+    if stay { l.open_file = [(file.clone(), out.clone())] }
+    out
 }
 /// A rigged model as it stands at rest: without bones to move it, a skin would not be drawn.
 fn still(move m: geo.Model) -> geo.Model {
@@ -924,7 +939,7 @@ fn varied(h: Habit, grown: bool, n: u32, block: u32, at: math.Mat4) -> (math.Mat
 }
 fn prop_key(b: scene.Block) -> str {
     let key = b.raw("file").to_owned()
-    for w in ["with", "skin", "hair", "eyes"] { if b.has(w) { key = if w == "with" { "$key ${b.raw(w)}" } else { "$key $w=${b.raw(w)}" } } }
+    for w in ["with", "part", "skin", "hair", "eyes"] { if b.has(w) { key = if w == "with" { "$key ${b.raw(w)}" } else { "$key $w=${b.raw(w)}" } } }
     key
 }
 

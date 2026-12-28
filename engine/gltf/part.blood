@@ -1,0 +1,74 @@
+namespace gltf
+
+// One thing out of a file that holds many: a set of walls, a page of props.
+
+/// The part of a model called `name`: that node with all that hangs on it, standing at the origin whatever its place in the file, turned and sized as it was
+/// there. Pictures stay as they are, so parts of one file share them in the game.
+pub fn part(m: geo.Model, name: str) -> geo.Model fails { Error } {
+    let world: Vec<math.Transform> = []
+    let at = m.nodes.len()
+    for i in 0..m.nodes.len() {
+        let n = m.nodes[i]
+        world.push(if n.parent < 0 { n.local } else { world[n.parent.to_u64()].mul(n.local) })
+        if at == m.nodes.len() && n.name == name { at = i }
+    }
+    if at == m.nodes.len() {
+        let there = parts(m)
+        if there.is_empty() { fail Error { message: "it has no part called \"$name\": it is one piece" } }
+        let more = if there.len() > 24 { " and ${there.len() - 24} more" } else { "" }
+        fail Error { message: "it has no part called \"$name\"; there are ${std.text.join(there[0..std.num.min(there.len(), 24)].to_vec(), ", ")}$more" }
+    }
+    let ours: Vec<bool> = Vec.filled(m.nodes.len(), false)
+    for i in at..m.nodes.len() { ours[i] = i == at || m.nodes[i].parent >= 0 && ours[m.nodes[i].parent.to_u64()] }
+    for i in at..m.nodes.len() { if ours[i] && m.nodes[i].skin >= 0 && m.nodes[i].mesh >= 0 && !m.meshes[m.nodes[i].mesh.to_u64()].joints.is_empty() {
+        for j in m.skeletons[m.nodes[i].skin.to_u64()].joints { if !ours[j.to_u64()] { fail Error { message: "\"$name\" is moved by bones that do not belong to it: take the whole file" } } }
+    } }
+    let o = m.clone()
+    o.name = name.clone()
+    o.nodes[at].parent = -1
+    o.nodes[at].local = world[at]
+    o.nodes[at].local.translation = math.Vec3.ZERO
+    drop_nodes(mut o, [!q for q in ours])
+    o
+}
+/// What a file with several things in it calls them: the nodes below the topmost one that has more than one. Empty for a model in one piece.
+pub fn parts(m: geo.Model) -> Vec<str> {
+    let up: i32 = -1
+    loop {
+        let below = [i for i in 0..m.nodes.len() if m.nodes[i].parent == up]
+        if below.len() > 1 { return [m.nodes[i].name.clone() for i in below if !m.nodes[i].name.is_empty()] }
+        if below.is_empty() { return [] }
+        up = below[0].to_i32()
+    }
+}
+
+priv fn leaf(name: str, wide: f32) -> geo.Mesh { geo.Mesh { name: name.clone(), pos: [0.0, 0.0, 0.0, wide, 0.0, 0.0, 0.0, 1.0, 0.0], nrm: [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0], idx: [0, 1, 2] } }
+priv fn standing(name: str, parent: i32, x: f32, mesh: i32) -> geo.Node { geo.Node { name: name.clone(), parent, local: math.Transform.from_translation(math.Vec3.new(x, 0.0, 3.0)), mesh } }
+priv fn shed() -> geo.Model {
+    // As other programs write it: one node over all of them that turns and sizes.
+    let top = math.Transform { x_axis: math.Vec3.new(2.0, 0.0, 0.0), y_axis: math.Vec3.new(0.0, 2.0, 0.0), z_axis: math.Vec3.new(0.0, 0.0, 2.0), translation: math.Vec3.ZERO }
+    geo.Model {
+        name: "shed", meshes: [leaf("a", 1.0), leaf("b", 2.0), leaf("c", 3.0)], materials: [geo.Material { albedo_tex: 0 }], textures: [geo.Image { w: 1, h: 1, pixels: [9, 9, 9, 255] }]
+        nodes: [geo.Node { name: "all", local: top }, standing("door", 0, 4.0, 0), standing("wall", 0, 8.0, 1), standing("lamp", 2, 1.0, 2)]
+    }
+}
+test "one part of a file stands at the origin, as large as it was there, with what hangs on it and its pictures" {
+    let m = shed()
+    assert parts(m) == ["door", "wall"]
+    let w = part(m, "wall")?
+    assert w.name == "wall" && w.meshes.len() == 2 && w.nodes.len() == 2 && w.textures.len() == 1
+    let q = baked(w)
+    assert q[0].bounds().max == math.Vec3.new(4.0, 2.0, 0.0) && q[1].bounds().min == math.Vec3.new(2.0, 0.0, 6.0)
+    let d = part(m, "door")?
+    assert d.meshes.len() == 1 && d.meshes[0].name == "a" && baked(d)[0].bounds().min == math.Vec3.ZERO
+    // Turned first or taken first is the same.
+    let (a, b) = (m.clone(), w.clone())
+    turn(mut a)
+    turn(mut b)
+    assert baked(part(a, "wall")?)[1].pos == baked(b)[1].pos
+}
+test "a part that is not there is told with those that are" {
+    assert (try part(shed(), "wal")).err() is .Some(e) && e.message == "it has no part called \"wal\"; there are door, wall"
+    let one = geo.Model { nodes: [geo.Node { name: "a", local: math.Transform.IDENTITY }] }
+    assert (try part(one, "b")).err() is .Some(e) && e.message.ends_with("it is one piece")
+}

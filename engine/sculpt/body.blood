@@ -7,7 +7,13 @@ namespace sculpt
 struct Body {
     /// Things to be held, by file.
     things: Vec<(str, geo.Model)> = []
-    g: Grid, m: geo.Model, at: Vec<math.Vec3> = [], joints: Vec<u32> = [], weights: Vec<f32> = [], names: Vec<str> = [], where_: Vec<math.Vec3> = [], heads: Map<u64, u32> = Map.new(), next: Vec<u32> = [] }
+    /// How far its hands close of what they could: less between plates.
+    stiff: f32 = 1.0
+    g: Grid, m: geo.Model, at: Vec<math.Vec3> = [], joints: Vec<u32> = [], weights: Vec<f32> = [], names: Vec<str> = [], where_: Vec<math.Vec3> = [], heads: Map<u64, u32> = Map.new(), next: Vec<u32> = []
+    /// The head once more on a finer grid, where it is, and the colours the skin came with: head.blood. Only for a text that shows it bare.
+    face: Grid = Grid { o: math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }, cell: 1.0, nx: 0, ny: 0, nz: 0, d: [], per: 1.0, last: math.Vec3 { x: 0.0, y: 0.0, z: 0.0 } }
+    skull: Option<Skull> = .None
+    tones: Vec<math.Vec3> = [] }
 const REACH: f32 = 0.11
 fn to_tri(p: math.Vec3, a: math.Vec3, b: math.Vec3, c: math.Vec3) -> f32 {
     let (ab, ac, ap) = (b.sub(a), c.sub(a), p.sub(a))
@@ -29,13 +35,19 @@ fn to_tri(p: math.Vec3, a: math.Vec3, b: math.Vec3, c: math.Vec3) -> f32 {
     ap.sub(ab.scale(vb * k)).sub(ac.scale(vc * k)).length_sq()
 }
 fn cell_key(p: math.Vec3) -> u64 { let q = p.scale(50.0); ((q.x.floor() + 512.0).to_u64() << 40) | ((q.y.floor() + 512.0).to_u64() << 20) | (q.z.floor() + 512.0).to_u64() }
-fn Body.of(move m: geo.Model, cell: f32) -> Body needs { std.tasks.Tasks } {
+/// `bare`: its head will be seen, and gets a grid of its own.
+fn Body.of(move m: geo.Model, cell: f32, bare: bool = false) -> Body needs { std.tasks.Tasks } {
     let (p, joints, weights): (Vec<math.Vec3>, Vec<u32>, Vec<f32>) = ([], [], [])
     let tri: Vec<u32> = []
+    let (kinds, tones): (Vec<u32>, Vec<math.Vec3>) = ([], [])
     for g in m.meshes {
         let first = p.len().to_u32()
+        let kind = if bare { mesh_kind(m, g) } else { 0 }
+        // Single hairs would be lumps on the skin.
+        if kind == 2 { continue }
         for i in 0..g.vertex_count() {
             p.push(g.at(i))
+            if bare { kinds.push(kind); tones.push(if kind == 0 && g.color.len() > i * 4 + 2 { v3(g.color[i * 4], g.color[i * 4 + 1], g.color[i * 4 + 2]) } else { math.Vec3.splat(-1.0) }) }
             for k in 0..4u64 { joints.push(g.joints[i * 4 + k]); weights.push(g.weights[i * 4 + k]) }
         }
         for i in g.idx { tri.push(first + i) }
@@ -43,53 +55,8 @@ fn Body.of(move m: geo.Model, cell: f32) -> Body needs { std.tasks.Tasks } {
     let (lo, hi) = (p[0], p[0])
     for q in p { lo = lo.min(q); hi = hi.max(q) }
     let g = Grid.of(lo.sub(math.Vec3.splat(REACH)), hi.add(math.Vec3.splat(REACH)), cell)
-    let (nx, ny, o) = (g.nx, g.ny, g.o)
-    par.chunks(mut g.d, nx * ny * 4) { b, mut out => {
-        for d in mut out { d = REACH * REACH }
-        let (z0, deep) = (b * 4, out.len() / (nx * ny))
-        let (za, zb) = (o.z + (z0.to_f32()) * cell - REACH, o.z + (z0 + deep).to_f32() * cell + REACH)
-        for f in 0..tri.len() / 3 {
-            let (a, c, e) = (p[tri[f * 3].to_u64()], p[tri[f * 3 + 1].to_u64()], p[tri[f * 3 + 2].to_u64()])
-            let (l, h) = (a.min(c).min(e), a.max(c).max(e))
-            if h.z < za || l.z > zb { continue }
-            // Near by all places are asked, farther off only what is left: a ball round the triangle is enough of a test.
-            let (x0, x1) = (((l.x - 0.045 - o.x) / cell).max(0.0).to_u64(), std.num.min(((h.x + 0.045 - o.x) / cell).to_u64() + 1, nx))
-            let (y0, y1) = (((l.y - 0.045 - o.y) / cell).max(0.0).to_u64(), std.num.min(((h.y + 0.045 - o.y) / cell).to_u64() + 1, ny))
-            let mid = a.add(c).add(e).scale(1.0 / 3.0)
-            let r = a.distance(mid).max(c.distance(mid)).max(e.distance(mid))
-            for z in 0..deep { for y in y0..y1 { for x in x0..x1 {
-                let q = o.add(v3(x.to_f32(), y.to_f32(), (z0 + z).to_f32()).scale(cell))
-                let i = (z * ny + y) * nx + x
-                let far = q.distance(mid) - r
-                if far > 0.0 && far * far >= out[i] { continue }
-                let d = to_tri(q, a, c, e)
-                if d < out[i] { out[i] = d }
-            } } }
-        }
-        for d in mut out { d = d.sqrt() }
-    } }
-    // What a flood from outside does not reach is inside.
-    let n = g.d.len()
-    let wet: Vec<bool> = Vec.filled(n, false)
-    let todo: Vec<u64> = [0u64]
-    wet[0] = true
-    while todo.len() > 0 {
-        let i = todo.pop() ?? 0
-        let (x, y, z) = (i % nx, i / nx % ny, i / (nx * ny))
-        for (ok, j) in [(x > 0, i - std.num.min(i, 1)), (x + 1 < nx, i + 1), (y > 0, i - std.num.min(i, nx)), (y + 1 < ny, i + nx), (z > 0, i - std.num.min(i, nx * ny)), (z + 1 < g.nz, i + nx * ny)] {
-            if ok && !wet[j] && g.d[j] > cell * 0.62 { wet[j] = true; todo.push(j) }
-        }
-    }
-    // The skin itself is neither: there the sign comes from the side most neighbours are on.
-    let d2 = g.d.clone()
-    for i in 0..n { if !wet[i] {
-        let near = false
-        if d2[i] <= cell * 0.62 {
-            for j in [i + 1, i - std.num.min(i, 1), i + nx, i - std.num.min(i, nx), i + nx * ny, i - std.num.min(i, nx * ny)] { if j < n && wet[j] { near = true } }
-        }
-        g.d[i] = if near { d2[i] * 0.0 } else { -d2[i] }
-    } }
-    let s = Body { g: move g, at: move p, joints: move joints, weights: move weights, m: geo.Model {} }
+    g.wrapped(p, tri, REACH, 0.045)
+    let s = Body { g: move g, at: move p, joints: move joints, weights: move weights, m: geo.Model {}, tones: move tones }
     s.next = Vec.filled(s.at.len(), 0xffffffffu32)
     for i in 0..s.at.len() {
         let k = cell_key(s.at[i])
@@ -104,13 +71,73 @@ fn Body.of(move m: geo.Model, cell: f32) -> Body needs { std.tasks.Tasks } {
         s.where_.push(v3(w.x, w.y, w.z))
     }
     s.m = move m
+    if bare { s.carve_face(tri, kinds) }
     s
+}
+/// How far every place of a grid is from a skin of triangles, below nought inside of it, at most `reach`; nearer than `by` it is always asked.
+fn Grid.wrapped(mut g: Grid, p: [math.Vec3], tri: [u32], reach: f32, by: f32) needs { std.tasks.Tasks } {
+    let (nx, ny, o, cell) = (g.nx, g.ny, g.o, g.cell)
+    par.chunks(mut g.d, nx * ny * 4) { b, mut out => {
+        for d in mut out { d = reach * reach }
+        // How far the nearest triangle's plane is: of two that are equally near, at an edge, the steeper one knows the side.
+        let flat: Vec<f32> = Vec.filled(out.len(), 0.0f32)
+        let (z0, deep) = (b * 4, out.len() / (nx * ny))
+        let (za, zb) = (o.z + (z0.to_f32()) * cell - reach, o.z + (z0 + deep).to_f32() * cell + reach)
+        for f in 0..tri.len() / 3 {
+            let (a, c, e) = (p[tri[f * 3].to_u64()], p[tri[f * 3 + 1].to_u64()], p[tri[f * 3 + 2].to_u64()])
+            let (l, h) = (a.min(c).min(e), a.max(c).max(e))
+            if h.z < za || l.z > zb { continue }
+            // Near by all places are asked, farther off only what is left: a ball round the triangle is enough of a test.
+            let (x0, x1) = (((l.x - by - o.x) / cell).max(0.0).to_u64(), std.num.min(((h.x + by - o.x) / cell).max(0.0).to_u64() + 1, nx))
+            let (y0, y1) = (((l.y - by - o.y) / cell).max(0.0).to_u64(), std.num.min(((h.y + by - o.y) / cell).max(0.0).to_u64() + 1, ny))
+            let mid = a.add(c).add(e).scale(1.0 / 3.0)
+            let r = a.distance(mid).max(c.distance(mid)).max(e.distance(mid))
+            let n = c.sub(a).cross(e.sub(a)).normalize_or_zero()
+            for z in 0..deep { for y in y0..y1 { for x in x0..x1 {
+                let q = o.add(v3(x.to_f32(), y.to_f32(), (z0 + z).to_f32()).scale(cell))
+                let i = (z * ny + y) * nx + x
+                let far = q.distance(mid) - r
+                if far > 0.0 && far * far >= out[i] { continue }
+                let d = to_tri(q, a, c, e)
+                let h = q.sub(a).dot(n)
+                if d < out[i] * 0.9999 || (d <= out[i] * 1.0001 && h.abs() > flat[i].abs()) { out[i] = d.min(out[i]); flat[i] = h }
+            } } }
+        }
+        // Below nought for now: on the inner side of its nearest triangle.
+        for i in 0..out.len() { out[i] = if flat[i] < 0.0 { -out[i].sqrt() } else { out[i].sqrt() } }
+    } }
+    // What a flood from outside does not reach is inside.
+    let n = g.d.len()
+    let wet: Vec<bool> = Vec.filled(n, false)
+    let todo: Vec<u64> = [0u64]
+    wet[0] = true
+    while todo.len() > 0 {
+        let i = todo.pop() ?? 0
+        let (x, y, z) = (i % nx, i / nx % ny, i / (nx * ny))
+        for (ok, j) in [(x > 0, i - std.num.min(i, 1)), (x + 1 < nx, i + 1), (y > 0, i - std.num.min(i, nx)), (y + 1 < ny, i + nx), (z > 0, i - std.num.min(i, nx * ny)), (z + 1 < g.nz, i + nx * ny)] {
+            if ok && !wet[j] && g.d[j].abs() > cell * 0.62 { wet[j] = true; todo.push(j) }
+        }
+    }
+    // The skin itself is neither: there the nearest triangle tells the side.
+    let d2 = g.d.clone()
+    for i in 0..n { if wet[i] { g.d[i] = d2[i].abs() } else {
+        let near = false
+        if d2[i].abs() <= cell * 0.62 {
+            for j in [i + 1, i - std.num.min(i, 1), i + nx, i - std.num.min(i, nx), i + nx * ny, i - std.num.min(i, nx * ny)] { if j < n && wet[j] { near = true } }
+        }
+        g.d[i] = if near { d2[i] } else { -d2[i].abs() }
+    } }
 }
 /// The field between the places of the grid, as a cubic spline: round where the grid is not.
 fn Body.away(s: Body, p: math.Vec3) -> f32 {
     let g = s.g
     let far = box_away(p, g.o, g.place(g.nx - 1, g.ny - 1, g.nz - 1))
     if far > 0.0 { return far + REACH }
+    let d = g.spline(p)
+    if d.abs() < 0.012 { if s.skull is .Some(k) { return s.near_face(k, p, d) } }
+    d
+}
+fn Grid.spline(g: Grid, p: math.Vec3) -> f32 {
     let q = p.sub(g.o).scale(1.0 / g.cell)
     let (bx, by, bz) = (q.x.floor(), q.y.floor(), q.z.floor())
     let (fx, fy, fz) = (q.x - bx, q.y - by, q.z - bz)
@@ -156,13 +183,22 @@ fn Body.node(s: Body, name: str, end: str) -> i32 {
 }
 fn Body.held_things_at(s: Body, file: str) -> i32 { for i in 0..s.things.len() { if s.things[i].0 == file { return i.to_i32() } }; -1 }
 /// Where every joint stands in a pose and how it is turned from rest, in the axes of the world.
-fn Body.posed(s: Body, q: Pose, at: [math.Vec3]) -> (Vec<math.Vec3>, Vec<math.Quat>) {
+fn Body.posed(s: Body, q: Pose, at: [math.Vec3], thick: f32) -> (Vec<math.Vec3>, Vec<math.Quat>) {
+    let (to, by) = s.posed_with(q, at, s.folds(q, thick, [], [], []))
+    let held = s.held_now(q)
+    // Only once the hands stand in their places it is known where their fingers meet what they hold.
+    if held.len() == 0 { return (move to, move by) }
+    s.posed_with(q, at, s.folds(q, thick, held, to, by))
+}
+/// The same with the fingers turned as `folds` says.
+fn Body.posed_with(s: Body, q: Pose, at: [math.Vec3], folds: [math.Quat]) -> (Vec<math.Vec3>, Vec<math.Quat>) {
     let (to, by): (Vec<math.Vec3>, Vec<math.Quat>) = ([], [])
     for i in 0..s.m.nodes.len() {
         let n = s.m.nodes[i]
         let up = n.parent.to_i64()
         let base = if up >= 0 { by[up.to_u64()] } else { math.Quat.IDENTITY }
         let here = if up >= 0 { to[up.to_u64()].add(base.mul_vec3(at[i].sub(at[up.to_u64()]))) } else { at[i] }
+        if n.name == "hips" { here = here.add(q.shift) }
         let end = if n.name.ends_with("_l") { "_l" } else { "_r" }
         let own = base
         for t in q.turns {
@@ -187,15 +223,13 @@ fn Body.posed(s: Body, q: Pose, at: [math.Vec3]) -> (Vec<math.Vec3>, Vec<math.Qu
             }
             if i.to_i32() == b { own = math.Quat.from_rotation_arc(own.mul_vec3(pc.sub(pb)).normalize_or_zero(), g.a.sub(here).normalize_or_zero()).mul(own) }
         }
+        for g in q.plants { if g.0 == n.name { own = turn_of([g.1.x, g.1.y, g.1.z]) } }
+        own = own.mul(folds[i])
         let (h, f, x, p) = (s.node("hand", end), s.node("fingers", end), s.node("index", end), s.node("pinky", end))
         if h >= 0 && f >= 0 && x >= 0 && p >= 0 {
             let along = at[f.to_u64()].sub(at[h.to_u64()]).normalize_or_zero()
             let palm = along.cross(at[p.to_u64()].sub(at[x.to_u64()])).normalize_or_zero().scale(if end == "_r" { 1.0 } else { -1.0 })
             for g in q.points { if g.joint == n.name && n.name == "hand$end" { own = framed(along, palm, g.a, g.b) } }
-            for g in q.grips { if g.0 == "hand$end" { for w in ["index", "fingers", "curl", "ring", "pinky", "thumb"] { if n.name.starts_with(w) && n.name.ends_with(end) {
-                let k = if w == "thumb" { 0.45f32 } else { 1.0 }
-                own = own.mul(math.Quat.from_axis_angle(along.cross(palm).normalize_or_zero(), g.1 * 0.017453292 * k))
-            } } } }
         }
         to.push(here)
         by.push(own)
@@ -223,8 +257,10 @@ fn Recipe.dress(r: Recipe, mut m: geo.Model, own: [u64]) {
     for i in 0..m.meshes.len() {
         let s = r.parts[own[i]]
         m.nodes[i].skin = 0
+        let (hand, names) = (r.hand_of(own[i]), [b.name.clone() for b in r.bones])
         for v in 0..m.meshes[i].vertex_count() {
             let p = m.meshes[i].at(v)
+            if hand is .Some(h) { let (j, w) = r.hand_held(h, .None, names, p, s.mirror); for z in 0..4u64 { m.meshes[i].joints.push(j[z]); m.meshes[i].weights.push(w[z]) }; continue }
             let end = if p.x >= 0.0 { "_r" } else { "_l" }
             let (j, w): ([u32; 4], [f32; 4]) = ([0u32; 4], [0.0; 4])
             if !s.bone.is_empty() {
@@ -252,6 +288,7 @@ fn Recipe.dress(r: Recipe, mut m: geo.Model, own: [u64]) {
     }
     for q in r.poses {
         let c = geo.Clip { name: q.name.clone(), duration: 1.0, tracks: [] }
+        for f in r.lone_folds(q) { for k in 0..r.bones.len() { if r.bones[k].name == f.0 && !q.turns.any({ t => t.0 == f.0 }) { c.tracks.push(geo.Track { node: (first + k).to_u32(), path: .Rotation, times: [0.0, 1.0], values: [f.1.x, f.1.y, f.1.z, f.1.w, f.1.x, f.1.y, f.1.z, f.1.w] }) } } }
         for t in q.turns { for k in 0..r.bones.len() {
             let n = r.bones[k].name
             let left = n == "${t.0}_l"
@@ -271,9 +308,11 @@ fn Recipe.dress_as(r: Recipe, body: Body, mut m: geo.Model, own: [u64]) {
     for i in 0..m.meshes.len() {
         let s = r.parts[own[i]]
         m.nodes[i].skin = 0
+        let hand = r.hand_of(own[i])
         for v in 0..m.meshes[i].vertex_count() {
             let p = m.meshes[i].at(v)
-            let (j, w) = if s.bone.is_empty() { body.held(p) } else { ([std.num.max(body.joint(s.bone, if p.x >= 0.0 { "_r" } else { "_l" }), 0).to_u32(), 0, 0, 0], [1.0f32, 0.0, 0.0, 0.0]) }
+            if hand is .Some(h) { let (j, w) = r.hand_held(h, r.body, body.names, p, s.mirror); for z in 0..4u64 { m.meshes[i].joints.push(j[z]); m.meshes[i].weights.push(w[z]) }; continue }
+            let (j, w) = if s.bone.is_empty() { s.sleeved(body, body.held(p)) } else { ([std.num.max(body.joint(s.bone, if p.x >= 0.0 { "_r" } else { "_l" }), 0).to_u32(), 0, 0, 0], [1.0f32, 0.0, 0.0, 0.0]) }
             for z in 0..4u64 { m.meshes[i].joints.push(j[z]); m.meshes[i].weights.push(w[z]) }
         }
     }
@@ -287,13 +326,17 @@ fn Recipe.dress_as(r: Recipe, body: Body, mut m: geo.Model, own: [u64]) {
         round.push(if n.parent >= 0 { round[n.parent.to_u64()].mul(q) } else { q })
     }
     for q in r.poses {
-        let (to, by) = body.posed(q, at)
+        let (to, by) = body.posed(q, at, r.gloved())
         let c = geo.Clip { name: q.name.clone(), duration: 1.0, tracks: [] }
         for i in 0..body.m.nodes.len() {
             let p = body.m.nodes[i].parent
             let up = if p >= 0 { by[p.to_u64()].mul(round[p.to_u64()]) } else { math.Quat.IDENTITY }
             let z = up.conjugate().mul(by[i].mul(round[i]))
             c.tracks.push(geo.Track { node: first.to_u32() + i.to_u32(), path: .Rotation, times: [0.0, 1.0], values: [z.x, z.y, z.z, z.w, z.x, z.y, z.z, z.w] })
+            if q.shift != math.Vec3.ZERO && body.m.nodes[i].name == "hips" {
+                let v = if p >= 0 { up.conjugate().mul_vec3(to[i].sub(to[p.to_u64()])) } else { to[i] }
+                c.tracks.push(geo.Track { node: first.to_u32() + i.to_u32(), path: .Translation, times: [0.0, 1.0], values: [v.x, v.y, v.z, v.x, v.y, v.z] })
+            }
         }
         m.clips.push(move c)
         for h in q.holds {
