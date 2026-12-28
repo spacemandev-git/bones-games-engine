@@ -113,6 +113,16 @@ Lengths are metres on a person of 1.86.
 | | | |
 | --- | --- | --- |
 | `shape` | oval, round, long, square, heart, broad |  |
+| `try` | a, b, c | another head, on trial; flat planes only |
+| `show` | word | a face it makes, as in anim.Face.named: laugh, blink_l+blink_r; for pictures |
+| `temple` | 0.7 to 1.3 | width of the skull; on trial |
+| `middle` | 0.7 to 1.3 | length from the eyes to the foot of the nose; on trial |
+| `slope` | -2 to 2 | how far the forehead leans back; on trial |
+| `fore` | -2 to 2 | how far the jaw stands out; on trial |
+| `back` | 0.7 to 1.3 | length of the skull behind the ears; on trial |
+| `apart` | -2 to 2 | eyes farther apart; on trial |
+| `hood` | -2 to 2 | lids that hang over; on trial |
+| `tip` | -2 to 2 | tip of the nose turned up; on trial |
 | `skin` | colour |  |
 | `eyes` | colour |  |
 | `hair` | colour | of brows and lashes |
@@ -199,6 +209,7 @@ Lengths are metres on a person of 1.86.
 | | | |
 | --- | --- | --- |
 | `cut` | word |  |
+| `mass` | bob, mop, long, wreath, flat | hair as one solid; on trial, flat planes only |
 | `color` | colour |  |
 | `tips` | colour | at the ends |
 | `length` | 0 to 0.8, short, chin, shoulder, long | metres, or short\|chin\|shoulder\|long |

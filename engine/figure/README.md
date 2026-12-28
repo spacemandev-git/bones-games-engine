@@ -13,3 +13,6 @@ hero.tick(cast.Act { go: anim.Move { forward: 1.4 } }, 1.0 / 60.0) { x, z => 0.0
 ```
 
 In `package.blood`: `Dep { name: "figure", caps: [.Scheduler] }`. Tests: `tools/test.sh figure`.
+
+**On trial:** `face_tries.blood` holds three other heads for `look facet`, chosen by `face try=a|b|c` ([pictures and what they lack](../../notes/next/faces/tries.md)). They are near only, and
+one of them will replace the present head or none: do not build a game on them.
