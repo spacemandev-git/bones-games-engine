@@ -30,7 +30,7 @@ export const PARTS = {
 /** These come as files when they are drawn all the same, so what is added later brings none of them. */
 const LETTERS = ['serif', 'heavy']
 /** What only the code of the game itself can ask for: no scene and no other file that players bring leads there. */
-const OWN = ['takes', 'link']
+const OWN = ['takes', 'link', 'hits']
 /** What picture readers an asset needs by what is in it, for names lie: a `.png` may be a JPEG, and most models hold no picture at all. */
 const PICTURES = ['png', 'jpeg', 'webp'], heads = [[/^\x89PNG/, 'png'], [/^\xff\xd8/, 'jpeg'], [/^(RIFF....WEBP|GIF|BM|qoif|P[36]\s)/s, 'webp']]
 const inside = [[/image\/png|\x89PNG/, 'png'], [/image\/jpe?g|\xff\xd8\xff/, 'jpeg'], [/image\/(webp|gif|bmp)|RIFF....WEBP/s, 'webp']]
