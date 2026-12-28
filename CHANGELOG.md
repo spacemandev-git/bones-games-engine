@@ -522,6 +522,7 @@ Bones 0.9 brings games to iPhone and Android, gives people faces, and makes a sc
 - Films in browsers that let nothing play before a touch, such as Safari with "Never Auto-Play": they never began, not even after it. Now they wait for the first touch or key, and then play with their sound.
 - A film over the screen stays where `k.videos[n].video.pause()` stopped it; it went on by itself.
 - `vehicle.Driver` eases the throttle as its car slides. It kept it full until now, so a rival that had passed another car on the inside of a bend was carried wide or spun: in `start_race` in about every third race. The quickest one laps a little faster than before, and stays on the road.
+- Water of a scene over open sea: no black line down the middle of the picture any more where its width is an odd number, as automatic quality often picks it.
 
 ### Known limits
 - Apps for Android were tried in the emulator and on one real phone, a Solana Seeker (Mali-G615 MC2): `start_tiles` shows 107 to 120 pictures a second, `start_third` 5 at the lowest quality, and its first picture takes 7 to 8 s, at a second start too; why is not known yet. They need Vulkan 1.1 and Android 9.
