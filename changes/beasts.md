@@ -14,5 +14,5 @@
 
 ### Fixed
 - `cast.described`: "red fox" keeps the russet, white and dark of a fox, "brown cow", "black bear", "grey wolf", "blue tit" theirs; a coat of another colour no longer gives a pink belly.
-- `cast`: the tail of a horse no longer sinks into the ground, nor do the haunches of a bear and a hare that sit.
+- `cast`: the tail of a horse no longer sinks into the ground, nor do the haunches of a bear and a hare that sit, the feet of the dead and the tails of a wolf, a fox and a cat at rest.
 - `cast`: `look painted` in the recipe of an animal was taken for `look facet` in silence, and `beast canine` for the default; the line that names the kind of body may now stand anywhere.
