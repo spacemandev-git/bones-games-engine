@@ -25,6 +25,8 @@ struct Thin {
     /// Points of the shape: where, how many times farther off than others each may be, where in the map, and in which zone.
     spot: Vec<math.Vec3> = []
     lax: Vec<f32> = []
+    /// Which way the surface looks there: no triangle that stands for the point may look the other way.
+    look: Vec<math.Vec3> = []
     map: Vec<math.Vec2> = []
     home: Vec<u32> = []
     /// Per triangle the first of its points of the shape, per such point the next.
@@ -63,6 +65,8 @@ const SHORT: f32 = 0.0003
 /// How much a picture that slips counts against a surface that moves.
 const SLIP: f32 = 0.35
 const NEVER: f32 = 1.0e18
+/// A triangle looks away from a point of the shape where the ways they look make more than about 107 degrees.
+const AWAY: f32 = -0.3
 
 fn near(c: u64, k: u64) -> u64 { c - c % 3 + (c + k) % 3 }
 fn Thin.of(p: [math.Vec3], tri: [u32], uv: [math.Vec2], zone: [u32], lax: [f32]) -> Thin {
@@ -100,27 +104,31 @@ fn Thin.of(p: [math.Vec3], tri: [u32], uv: [math.Vec2], zone: [u32], lax: [f32])
     }
     // The points of the shape: the corners, and on a mesh that is light already some between them.
     let had: Vec<bool> = Vec.filled(n, false)
+    let look: Vec<math.Vec3> = Vec.filled(n, math.Vec3.ZERO)
+    for c in 0..m { let f = c / 3 * 3; look[tri[c].to_u64()] = look[tri[c].to_u64()].add(p[tri[f + 1].to_u64()].sub(p[tri[f].to_u64()]).cross(p[tri[f + 2].to_u64()].sub(p[tri[f].to_u64()]))) }
+    for x in mut look { x = x.normalize_or_zero() }
     for f in 0..m / 3 {
         for k in 0..3u64 {
             let c = f * 3 + k
             let i = tri[c].to_u64()
             if had[i] && uv.len() == 0 { continue }
             had[i] = true
-            t.dab(f, p[i], lax[i], if uv.len() > 0 { uv[c] } else { math.Vec2.ZERO })
+            t.dab(f, p[i], look[i], lax[i], if uv.len() > 0 { uv[c] } else { math.Vec2.ZERO })
         }
         if uv.len() == 0 { continue }
         let (i, j, k) = (tri[f * 3].to_u64(), tri[f * 3 + 1].to_u64(), tri[f * 3 + 2].to_u64())
         for w in [(0.5f32, 0.5f32), (0.0, 0.5), (0.5, 0.0), (0.33333, 0.33333)] {
             let r = 1.0 - w.0 - w.1
-            t.dab(f, p[i].scale(w.0).add(p[j].scale(w.1)).add(p[k].scale(r)), lax[i] * w.0 + lax[j] * w.1 + lax[k] * r, uv[f * 3].scale(w.0).add(uv[f * 3 + 1].scale(w.1)).add(uv[f * 3 + 2].scale(r)))
+            t.dab(f, p[i].scale(w.0).add(p[j].scale(w.1)).add(p[k].scale(r)), look[i].scale(w.0).add(look[j].scale(w.1)).add(look[k].scale(r)), lax[i] * w.0 + lax[j] * w.1 + lax[k] * r, uv[f * 3].scale(w.0).add(uv[f * 3 + 1].scale(w.1)).add(uv[f * 3 + 2].scale(r)))
         }
     }
     t
 }
-fn Thin.dab(mut t: Thin, f: u64, p: math.Vec3, lax: f32, uv: math.Vec2) {
+fn Thin.dab(mut t: Thin, f: u64, p: math.Vec3, look: math.Vec3, lax: f32, uv: math.Vec2) {
     t.next.push(t.head[f])
     t.head[f] = t.spot.len().to_u32()
     t.spot.push(p)
+    t.look.push(look)
     t.lax.push(lax)
     if t.uv.len() > 0 { t.map.push(uv); t.home.push(t.zone[f]) }
 }
@@ -378,6 +386,7 @@ fn Thin.cost_with(mut t: Thin, u: u32, v: u32, at: math.Vec3, cap: f32, more: f3
                 }
                 if sum < least { least = sum; far = sum; who = x.to_u32(); if sum < 1.0e-14 { break } }
             }
+            if new[who.to_u64()].n.dot(t.look[i]) < AWAY { return no }
             let l = far.sqrt() / t.lax[i]
             if l + more > cap { return no }
             if l + more > cost { cost = l + more }
@@ -385,10 +394,21 @@ fn Thin.cost_with(mut t: Thin, u: u32, v: u32, at: math.Vec3, cap: f32, more: f3
             s = t.next[i]
         }
     }
+    // For a triangle without a point of the shape its neighbour speaks: no edge is folded that was not.
+    for x in 0..new.len() {
+        if t.to.any({ q => q.1 == x.to_u32() }) { continue }
+        let (e, f) = (new[x], t.round[x].to_u64() / 3)
+        let c = near(e.c.to_u64(), 1)
+        let o = t.across(c)
+        if o == NONE { continue }
+        let (m, was) = (t.area(o.to_u64() / 3).normalize_or_zero(), t.area(f).normalize_or_zero())
+        if m.dot(e.n) < -0.5 && m.dot(e.n) < m.dot(was) - 0.1 { return no }
+    }
     Deed { cost, at }
 }
 /// On a triangle with so many points of the shape those that lie well are left out by and by: the others are enough to tell when it leaves the shape.
 const ENOUGH: u32 = 6
+fn Thin.area(t: Thin, f: u64) -> math.Vec3 { let a = t.p[t.tri[f * 3].to_u64()]; t.p[t.tri[f * 3 + 1].to_u64()].sub(a).cross(t.p[t.tri[f * 3 + 2].to_u64()].sub(a)) }
 /// Lets `u` fall onto `v` as weighed last.
 fn Thin.fold(mut t: Thin, u: u32, v: u32, at: math.Vec3) {
     if t.uv.len() > 0 {
@@ -505,6 +525,7 @@ fn Thin.turned(mut t: Thin, cap: f32) {
             }
             // The points of the shape on both, and which side each is nearer to afterwards.
             let (ok, all, to): (bool, Vec<u32>, Vec<bool>) = (true, [], [])
+            let (u1, u2) = (n1.normalize_or_zero(), n2.normalize_or_zero())
             for h in [f, g] {
                 let i = t.head[h]
                 while i != NONE && ok {
@@ -516,7 +537,7 @@ fn Thin.turned(mut t: Thin, cap: f32) {
                         if t.zone[f] == t.home[i.to_u64()] { sx += q * q; sy += w * w }
                     }
                     let far = cap * t.lax[i.to_u64()]
-                    if sx.min(sy) > far * far { ok = false }
+                    if sx.min(sy) > far * far || (if sx <= sy { u1 } else { u2 }).dot(t.look[i.to_u64()]) < AWAY { ok = false }
                     all.push(i)
                     to.push(sx <= sy)
                     i = t.next[i.to_u64()]
