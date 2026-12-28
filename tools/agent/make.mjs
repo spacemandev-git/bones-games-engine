@@ -258,12 +258,12 @@ export const MAKE = {
     }
   },
   sculpt: {
-    about: 'Finely detailed figures, ships, buildings, rocks and bones from a text of parts and plates, with painted maps and a skeleton: guide (one page; with a word all that it takes), look (eight pictures and what is wrong, the worst first, with its line and the cure), export (.glb), list (examples). For everyday things take model.',
+    about: 'Finely detailed figures, ships, buildings and rocks from a text of parts and plates, with painted maps and a skeleton: guide (one page), look (eight pictures and what is wrong), export (.glb), list (examples). For everyday things take model.',
     args: {
-      do: act(['guide', 'look', 'export', 'list'], 'what to do'), what: what('a text file or an example of the library; for guide a word such as groove, words for all, or nothing for the one page to begin with'),
-      at: { type: 'string', about: 'for look: a part by its name, to see it close' }, clip: { type: 'string', about: 'for look: the stance to show; without it `stand`, or the first of the text' }, piece: { type: 'string', about: 'for export: only the helmet, cuirass … that a line `wear NAME` puts together, for others to wear' },
-      fine: { type: 'boolean', about: 'for look: with the full map and net, as exported; takes two to four times as long' }, exact: { type: 'boolean', about: 'for export: maps as PNG, to paint on; without it JPEG' }, map: { type: 'number', about: 'for export: texels along a side of the maps, 256 to 4096, default 2048' },
-      most: { type: 'number', about: 'triangles at most, all parts together, default 20000' }, save: { ...SAVE, about: SAVE.about + ', .glb' }, out: OUT
+      do: act(['guide', 'look', 'export', 'list'], 'what to do'), what: what('a text file or an example; for guide a word such as groove, or words for all'),
+      at: { type: 'string', about: 'look: one part, close' }, clip: { type: 'string', about: 'look: the stance to show' }, fine: { type: 'boolean', about: 'look: as exported; slower' },
+      piece: { type: 'string', about: 'export: only the piece of a line `wear`' }, exact: { type: 'boolean', about: 'export: maps as PNG, to paint on; else JPEG' }, map: { type: 'number', about: 'export: texels a side, 256 to 4096, default 2048' },
+      most: { type: 'number', about: 'triangles at most, default 20000' }, save: { ...SAVE, about: 'export: a .glb under build/, library/ or games/NAME/assets/' }, out: OUT
     },
     run: async (ctx, a) => {
       if (a.do === 'list') return { text: list('sculpt').join(', ') }
