@@ -7,6 +7,7 @@
 ### Faster
 - **Browsers without WebGPU: the graphics card needs about half.** `start_third` takes 1.9 ms a picture instead of 3.6 and `starter` 1.2 instead of 2.3 (1920x1080, Chromium on Linux, RTX 5090; medians of three rounds by turns; at 3840x2160 `start_third` 2.9 instead of 6.0). Shadows are compared through depth textures, the exposure is weighed in short steps, and a drawn compute shader fills up to eight layers in one pass. For the last of these `wgsl.wasm`, which only such browsers load, is 3.9 kB larger with gzip.
 - Browsers without WebGPU: a picture holds the page for a quarter less (`start_third` 3.6 instead of 4.9 ms, `starter` 2.2 instead of 2.9, at 1280x720). Only what changed is bound, copies stay on the card, and errors are asked for between two pictures.
+- Browsers without WebGPU: in its first minute a game no longer stops now and then to ask the graphics driver for errors, 10 to 70 ms each time on a busy machine. The question waits until nothing is on its way, and a target that cannot be drawn into is named.
 
 ### Fixed
 - The left and top edge of the picture had a strip five pixels wide of another shade where `Post.ao` is on: a slope towards nothing. It is gone, with WebGPU and without.

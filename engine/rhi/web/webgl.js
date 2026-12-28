@@ -119,7 +119,7 @@ export async function open(canvas, plainly = false, timed = false) {
     if (w.hi > w.lo) { const y = w.lo / row | 0, n = Math.ceil(w.hi / row) - y; gl.texSubImage2D(G.TEXTURE_2D, 0, 0, y, words, n, G.RGBA_INTEGER, G.UNSIGNED_INT, new Uint32Array(b.m.buffer, y * row, n * words * 4)); w.lo = b.m.length; w.hi = 0 } }
   const grown = (m, n) => { if (m.length >= n) return m; const o = new Uint8Array(n); o.set(m); return o }
 
-  let ids = 0; const frames = new Map(), whole = new Set()
+  let ids = 0; const frames = new Map(), whole = new Set(); let asked = 0, due = 32
   // Four samples a pixel cost software half as much again.
   const MANY = !software && [G.RGBA16F, G.RGBA8, G.DEPTH_COMPONENT32F].every(f => (gl.getInternalformatParameter(G.RENDERBUFFER, f, G.SAMPLES)?.[0] ?? 0) >= 4) ? 4 : 0
   const texture = d => { const [w, h = 1, n = 1] = d.size, f = F[d.format]; if (!f) throw Error(`WebGL2 has no textures of ${d.format}`)
@@ -146,8 +146,8 @@ export async function open(canvas, plainly = false, timed = false) {
   const frame = (colors, depth) => { const one = colors.length < 2 && (colors[0] ?? depth), other = colors[0] && depth, known = one && one.frames?.get(other); if (known?.f) { gl.bindFramebuffer(G.FRAMEBUFFER, known.f); return known.f }
     const all = [...colors, depth], key = all.map(v => v ? `${v.t.id}.${v.mip}.${v.layer}` : '-').join(); let x = frames.get(key)
     if (!x) { x = { f: gl.createFramebuffer(), of: all.filter(Boolean).map(v => v.t.id) }; frames.set(key, x); gl.bindFramebuffer(G.FRAMEBUFFER, x.f); colors.forEach((v, i) => attach(G.COLOR_ATTACHMENT0 + i, v)); if (depth) attach(G.DEPTH_ATTACHMENT, depth); gl.drawBuffers(colors.length ? colors.map((_, i) => G.COLOR_ATTACHMENT0 + i) : [G.NONE])
-      // The question waits for the graphics card, so it is asked once for each set of formats.
-      const like = all.map(v => v ? v.t.format + (v.t.many ?? '') : '-').join(); if (!whole.has(like)) { whole.add(like); const s = gl.checkFramebufferStatus(G.FRAMEBUFFER); if (s !== G.FRAMEBUFFER_COMPLETE) fail(`WebGL2 cannot draw into ${all.filter(Boolean).map(v => v.t.format).join(', ')} (${s})`) } }
+      // Whether the card can draw into it is not asked here, for the page would wait for all that was sent before: `doubt` does, when a draw has failed. A new set of formats makes it look soon.
+      x.what = all.filter(Boolean).map(v => v.t.format + (v.t.many ? ' in samples' : '')).join(', '); if (!whole.has(x.what)) { whole.add(x.what); due = Math.min(due, asked) } }
     if (one) (one.frames ??= new Map()).set(other, x); gl.bindFramebuffer(G.FRAMEBUFFER, x.f); return x.f }
   // Chrome on a Mac forgets that the canvas is drawn into when it changes its size, says nothing, and the page stays black.
   const blit = (from, to, [x0, y0, x1, y1], [u0, v0, u1, v1], depth) => { gl.bindFramebuffer(G.READ_FRAMEBUFFER, from); gl.bindFramebuffer(G.DRAW_FRAMEBUFFER, to); if (!to) gl.drawBuffers([G.BACK]); gl.disable(G.SCISSOR_TEST); gl.blitFramebuffer(x0, y0, x1, y1, u0, v0, u1, v1, depth ? G.DEPTH_BUFFER_BIT : G.COLOR_BUFFER_BIT, G.NEAREST) }
@@ -262,12 +262,12 @@ export async function open(canvas, plainly = false, timed = false) {
       copyTextureToTexture: (a, b, [w, h, n = 1]) => list.push(() => { const [x, y, z] = a.origin ?? [0, 0, 0]; if (a.texture.f[5]) { const m = a.mipLevel || 0, q = b.origin?.[2] ?? 0; for (let k = 0; k < n; k++) { const kept = a.texture.kept?.get(m + ' ' + (z + k)); if (kept) lay(b.texture, b.mipLevel || 0, q + k, kept) } return } b.texture.owed = a.texture.owed; b.texture.v++; if (b.texture === screen) return blit(only({ t: a.texture, mip: 0, layer: 0 }), null, [0, 0, w, h], [0, h, w, 0]); const [u, v, q] = b.origin ?? [0, 0, 0]; for (let k = 0; k < n; k++) { const from = only({ t: a.texture, mip: a.mipLevel || 0, layer: z + k }), to = only({ t: b.texture, mip: b.mipLevel || 0, layer: q + k }); blit(from, to, [x, y, x + w, y + h], [u, v, u + w, v + h], a.texture.f[4] === 'd') } }),
       finish: () => list } }
   const screen = {}
-  // Asking for errors makes the page wait for the graphics card, and WebGL keeps them until it is asked: so now and then, while new shaders come,
-  // but not while some are being made, for it would wait for those.
-  // At the end of a picture the answer waits for the whole picture. So the question comes before the next one's first work, after 4 ms without a submit; where pictures follow closer, after 64 submits more.
-  let asked = 0, due = 32, last = 0; const NAMES = { [G.INVALID_ENUM]: 'a wrong name', [G.INVALID_VALUE]: 'a wrong value', [G.INVALID_OPERATION]: 'a wrong step', [G.INVALID_FRAMEBUFFER_OPERATION]: 'a wrong target', [G.OUT_OF_MEMORY]: 'no memory left' }
-  const submit = lists => { if (asked >= due && !linking && asked < 4000 && (performance.now() - last > 4 || asked >= due + 64)) { due = asked + 32; for (let e, i = 0; i < 4 && (e = gl.getError()); i++) if (e !== G.CONTEXT_LOST_WEBGL) fail('WebGL2: ' + (NAMES[e] ?? e)) }
-    for (const l of lists) for (const f of l) try { f() } catch (e) { fail(e.message) } asked++; last = performance.now() }
+  // Asking for errors makes the page wait until the graphics process has done all that it was sent, 10 to 70 ms in the middle of a game; WebGL keeps them until it is asked. So the question comes when
+  // a fence says that nothing is on its way, now and then, while new things come; not while shaders are being made, for it would wait for those. A game that never rests is asked after 600 submits.
+  const NAMES = { [G.INVALID_ENUM]: 'a wrong name', [G.INVALID_VALUE]: 'a wrong value', [G.INVALID_OPERATION]: 'a wrong step', [G.INVALID_FRAMEBUFFER_OPERATION]: 'a wrong target', [G.OUT_OF_MEMORY]: 'no memory left' }
+  const doubt = () => { due = asked + 32; for (let e, i = 0; i < 4 && (e = gl.getError()); i++) { if (e === G.CONTEXT_LOST_WEBGL) continue; let bad = ''; if (e === G.INVALID_FRAMEBUFFER_OPERATION) { for (const x of frames.values()) { gl.bindFramebuffer(G.FRAMEBUFFER, x.f); const s = gl.checkFramebufferStatus(G.FRAMEBUFFER); if (s !== G.FRAMEBUFFER_COMPLETE && !bad) bad = `, ${x.what} (${s})` } gl.bindFramebuffer(G.FRAMEBUFFER, null) } fail('WebGL2: ' + (NAMES[e] ?? e) + bad) } }
+  let asking = false; const calm = at => done().then(() => linking || gl.isContextLost() ? 0 : asked === at || asked >= due + 600 ? doubt() : calm(asked))
+  const submit = lists => { for (const l of lists) for (const f of l) try { f() } catch (e) { fail(e.message) } asked++; if (asked > due && asked < 4000 && !linking && !asking) { asking = true; calm(asked).then(() => { asking = false }) } }
   // Done is what a fence says; it is asked now and then, as nothing here may wait.
   const done = () => { const s = gl.fenceSync(G.SYNC_GPU_COMMANDS_COMPLETE, 0); gl.flush(); return new Promise(r => { const ask = () => { const k = s && gl.clientWaitSync(s, 0, 0); if (!s || k !== G.TIMEOUT_EXPIRED) { gl.deleteSync(s); r() } else setTimeout(ask, 2) }; ask() }) }
   const most = gl.getParameter(G.MAX_TEXTURE_SIZE), pipe = d => ({ d: d.compute ? { ...d, primitive: { topology: 'triangle-list', cullMode: 'none' }, vertex: {} } : d, name: d.compute?.entryPoint ?? `${d.vertex.entryPoint} ${d.fragment?.entryPoint ?? ''}`, getBindGroupLayout: () => ({}) })
