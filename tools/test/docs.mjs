@@ -102,6 +102,11 @@ if (!want.length || want.includes('organ')) {
       const end = old.indexOf('\n', at) + 1; writeFileSync(join(root, file), old.slice(0, end) + code + old.slice(end))
     }
     check('ORGANS.md, the first organ', dir); const r = spawnSync('tools/blood', ['test', 'organs/' + name], { cwd: root, encoding: 'utf8' }); if (r.status) { bad++; console.log(`FAIL ORGANS.md, its tests\n${(r.stdout + r.stderr).slice(0, 2000)}`) } else console.log('ok   ORGANS.md, its tests')
+    // The demo of an organ is no package of this workspace: only as a game of its own does the compiler read it.
+    for (const o of [name, ...readdirSync(join(root, 'organs')).filter(d => d !== name && existsSync(join(root, 'organs', d, 'demo')))]) {
+      const demo = join(root, 'games', o + '_demo'); if (existsSync(demo)) throw new Error(`${demo} is in the way: look at it, then remove it`)
+      try { execFileSync('tools/bones', ['organ', 'demo', o], { cwd: root, stdio: 'pipe' }); check(`the demo of the organ ${o}`, demo) } finally { rmSync(demo, { recursive: true, force: true }) }
+    }
   } catch (e) { bad++; console.log(`FAIL organ: ${e.message}`) } finally { rmSync(dir, { recursive: true, force: true }) }
 }
 process.exit(bad ? 1 : 0)
