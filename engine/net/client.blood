@@ -66,9 +66,15 @@ pub struct Client {
     pub own: u32 = 0
     /// The moment being shown, in server ticks.
     pub clock: f64 = 0.0
+    /// The moment of the last picture: `clock` before it was last moved on. A shell that you draw at once sets out there, and is
+    /// `clock - drawn` ticks along its way in its first picture.
+    pub drawn: f64 = 0.0
     seq: u32 = 0
     used: u32 = 0
     pending: Vec<u64> = []
+    /// What was on the screen when each of `pending` was given, the last for the last; and whether the server asks for it.
+    moments: Vec<u64> = []
+    asked: bool = false
     corrected: u32 = 0
 }
 pub fn Client.new(d: ClientDesc) -> Client { Client { desc: d } }
@@ -86,9 +92,12 @@ pub fn Client.read(mut c: Client, data: [u8]) -> bool {
     if d.bad { return false }
     let shape = c.shape
     let begun = c.begun
+    let asked = c.asked
     let base: u32 = 0
     if d.flag() {
         begun = d.u32()
+        asked = begun >= MOMENTS.to_u32()
+        if asked { begun -= MOMENTS.to_u32() }
         if begun < c.begun { return false }
         shape = Shape { count: d.get(5).to_u8() + 1, often: d.get(6).to_u8() }
         if shape.often > shape.count { return false }
@@ -166,6 +175,7 @@ pub fn Client.read(mut c: Client, data: [u8]) -> bool {
     // All of it is good: now it counts.
     if anew {
         c.begun = begun
+        c.asked = asked
         c.shape = shape
         c.bodies.clear()
         c.ids.clear(16)
@@ -297,8 +307,10 @@ pub fn Client.show(c: Client, mut into: Seen) {
         into.kinds.push(c.bodies[h].kind)
     }
 }
-/// Moves the shown moment on by `ticks`, drifting towards `delay` behind the newest snapshot.
+/// Moves the shown moment on by `ticks`, drifting towards `delay` behind the newest snapshot. Once a frame, before `drive`: what players do
+/// answers the picture before, so that is the moment by which `Server.shot` judges them.
 pub fn Client.advance(mut c: Client, ticks: f32) {
+    c.drawn = c.clock
     let goal = c.tick.to_f64() - c.desc.delay.to_f64()
     c.clock += ticks.to_f64()
     let off = goal - c.clock
@@ -316,11 +328,17 @@ pub fn Client.drive<M: Mover>(mut c: Client, mut me: M, id: u32, input: u64) {
     }
     c.seq += 1
     c.pending.push(input)
+    c.mark()
     if c.pending.len() > 64 {
         c.pending.drop_front(1)
         c.used += 1
     }
     M.step(mut me, input)
+}
+/// Notes what was on the screen for the newest input. Nothing newer than what came, for nothing newer can be shown.
+pub fn Client.mark(mut c: Client) {
+    c.moments.push((c.drawn.min(c.tick.to_f64()) * PARTS.to_f64()).round().to_u64())
+    if c.moments.len() > c.pending.len() { c.moments.drop_front(c.moments.len() - c.pending.len()) }
 }
 /// Another number than last time means that there is something to `report`: inputs that `drive` took, or packets that came. The server
 /// must hear of those also from someone who stands still.
@@ -333,6 +351,7 @@ pub fn Client.report(c: Client) -> Vec<u8> {
     w.put((c.used + 1).to_u64(), 32)
     w.varint(c.pending.len())
     for q in c.pending { write_input(mut w, q) }
+    if c.asked && c.moments.len() >= c.pending.len() { write_moments(mut w, c.moments[c.moments.len() - c.pending.len()..]) }
     w.finish()
 }
 pub fn Client.pull(mut c: Client, mut room: Room) {

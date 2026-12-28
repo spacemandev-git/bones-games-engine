@@ -17,7 +17,8 @@ for (const [, params, name] of read('engine/rhi/host.blood').matchAll(/^\s*fn \w
     if (!m || slice && !(slice[1] in KIND)) { wrong.push(`${name}: cannot read the parameter "${p.trim()}"`); continue }
     if (slice) { if (m[1] === 'mut ') writes = true; else need.push([at, slice[1]]); at += 2 } else at++
   }
-  if (answered.has(name)) continue
+  // Videos never go onto the tape: video.js answers each call at once, and none of them makes anything on the card.
+  if (answered.has(name) || name.startsWith('video_')) continue
   const has = []; for (let i = 0; i < (holds[name]?.length ?? 0); i += 2) has.push(holds[name].slice(i, i + 2))
   const right = has.length === need.length && need.every(([p, t]) => has.some(([q, k]) => q === p && KIND[t].includes(k)))
   if (writes) wrong.push(`${name} writes into the game's memory: it has to be in ANSWERS`)

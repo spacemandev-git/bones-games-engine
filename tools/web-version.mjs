@@ -4,7 +4,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-const FILES = ['host.js', 'game.wasm', 'game.threads.wasm', 'game.pack', 'webgl.js', 'wgsl.wasm', 'perf.js', 'perf-overlay.js']
+const FILES = ['host.js', 'game.wasm', 'game.threads.wasm', 'game.pack', 'webgl.js', 'wgsl.wasm', 'perf.js', 'perf-overlay.js', 'video.js']
 /** What stands for the content of these files, those that are not there left out: "?v=" and twelve letters and digits. */
 export const version = files => { const h = createHash('sha256'); for (const f of files) if (existsSync(f)) h.update(createHash('sha256').update(readFileSync(f)).digest()); return '?v=' + h.digest('hex').slice(0, 12) }
 /** The page `html` that asks for the build `v`. A build made twice keeps one mark. */
