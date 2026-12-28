@@ -13,7 +13,13 @@
 #include <unistd.h>
 
 // Nobody sees what a program prints here, so each line goes to the system's log under the name `bones`: adb logcat -s bones
-static void *tell(void *from) { FILE *f = fdopen((int)(intptr_t)from, "r"); char l[1000]; while (f && fgets(l, sizeof l, f)) { size_t n = strlen(l); if (n && l[n - 1] == '\n') l[n - 1] = 0; __android_log_write(ANDROID_LOG_INFO, "bones", l); } return NULL; }
+// It reads without a FILE, whose lock it would hold while it waits: `fflush(NULL)` at the end of a game would never come back.
+static void *tell(void *from) {
+  char l[1000]; size_t k = 0; ssize_t n;
+  while ((n = read((int)(intptr_t)from, l + k, sizeof l - 1 - k)) > 0) {
+    k += (size_t)n; char *at = l, *e; while ((e = memchr(at, '\n', k - (size_t)(at - l)))) { *e = 0; __android_log_write(ANDROID_LOG_INFO, "bones", at); at = e + 1; }
+    k -= (size_t)(at - l); memmove(l, at, k); if (k == sizeof l - 1) { l[k] = 0; __android_log_write(ANDROID_LOG_INFO, "bones", l); k = 0; } }
+  return NULL; }
 static void log_on(void) { int p[2]; pthread_t t; if (pipe(p)) return; dup2(p[1], 1); dup2(p[1], 2); close(p[1]); setvbuf(stdout, NULL, _IOLBF, 0); setvbuf(stderr, NULL, _IOLBF, 0); if (!pthread_create(&t, NULL, tell, (void *)(intptr_t)p[0])) pthread_detach(t); }
 
 // Settings, which are environment variables elsewhere, come as lines of `NAME=value` with whoever starts the game: am start … --es bones "BONES_COUNT=600".
