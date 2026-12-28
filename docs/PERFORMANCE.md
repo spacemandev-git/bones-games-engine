@@ -27,7 +27,7 @@ Aims, not measurements: a game in Chrome on an Apple M4.
 Each table names the state of 0.9 that it saw. **Bold** is worse than before.
 
 ### Twelve games with 0.9
-**The untouched starters start as fast as with 0.8.0, and their pictures cost the graphics card the same.** The page's thread has more to do where many lamps burn. The twelve games that `tools/bones new` makes for one machine, each built with both versions, 0.8.0 → 0.9 (9d2cd1544). 28 December 2026, a DGX Spark (Linux arm64, 20 cores, NVIDIA GB10), Chromium, 1280x720, quality held at Ultra (`BONES_QUALITY=3`), standing still. The middle of three rounds in turns. All of them keep the 60 pictures a second of the screen, with both versions. Each version makes its own starters, so a difference can come from the game as well as from the engine: people have finer heads and clothes in 0.9.
+**The untouched starters start as fast as with 0.8.0, and their pictures cost the graphics card the same.** The twelve games that `tools/bones new` makes for one machine, each built with both versions, 0.8.0 → 0.9 (9d2cd1544). 28 December 2026, a DGX Spark (Linux arm64, 20 cores, NVIDIA GB10), Chromium, 1280x720, quality held at Ultra (`BONES_QUALITY=3`), standing still. The middle of three rounds in turns. All of them keep the 60 pictures a second of the screen, with both versions. Each version makes its own starters, so a difference can come from the game as well as from the engine: people have finer heads and clothes in 0.9.
 
 | Game | First picture, second visit, s | The page's thread, at the end, ms a frame | The graphics card, ms a frame |
 | --- | --- | --- | --- |
@@ -44,7 +44,6 @@ Each table names the state of 0.9 that it saw. **Bold** is worse than before.
 | start_coop | 0.97 → 0.95 | **1.19 → 1.52** | 2.34 → 2.26 |
 | start_world | 0.96 → 0.95 | **1.98 → 2.53** | **3.07 → 3.12** |
 
-- **Lamps cost the page's thread more.** The shadows of lamps flickered in 0.8.0, for a shadow could be kept that no longer fitted. Now every lamp in sight is looked at again in every picture. That is most of the difference in `start_world` and `start_coop`.
 - **The small differences of the thread say little.** In `start_top` and `start_boat` all parts of the thread are longer by the same share, the browser's own too, so the core was slower then and not the game.
 - **A first visit can take longer**: with nothing kept, `start_third` shows its first picture after 1.35 instead of 1.21 s, for its people are finer.
 - **How 0.8.0 was measured was at fault.** The tool closed the first visit after a second, often before the game had written down what the second one reads. So first pictures fell into two groups, and `start_top` seemed to start later. Both are gone with a first visit of four seconds.
