@@ -30,6 +30,7 @@ Always use `tools/blood`, not `blood`: it caps how many compilers run at once on
 | Tests of the C and JavaScript hosts under `rhi` and `plat` | `tools/test-host.sh` and `node tools/test-web-host.mjs` |
 | Threads in browsers: the same bits, and every way back to one thread | `tools/test.sh threads` |
 | Thousands of players, honest and hostile, against a world server | `tools/test/realm.sh short`, `foes` or `long`; [tools/swarm](../tools/swarm/README.md) |
+| What a player sees over a bad line, in Chromium, Firefox and natively (Linux) | `tools/net_line/build.sh`, then `tools/net_line/line.sh OUT 100 20 2 1 60`; [tools/net_line](../tools/net_line/README.md) |
 | Long runs, bad treatment, sanitizers | `tools/soak.sh` (a minute), or `long`, `abuse`, `web`, `asan`, each with games to pick |
 | Organs, modules that extend the engine: make, add, remove, list them | `tools/bones organ new NAME`, see `docs/ORGANS.md` |
 | Optional: a native library that can trace rays in hardware (needs Rust) | `tools/build-wgpu-rays.sh`, see `docs/RAY_TRACING.md` |

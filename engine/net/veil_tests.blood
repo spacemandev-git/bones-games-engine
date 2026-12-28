@@ -1,0 +1,269 @@
+/// Two worlds that differ only in what a viewer may not know send them the same packets at the same time. The worlds are thrown together by
+/// chance: numbers of every kind, things that come, go, hide, change hands and groups, keys given and taken, loss. In the second world all that
+/// the viewer may not know is something else: other values that change at other times, hidden things that are not there, or more of them.
+namespace net
+
+const TWINS: u64 = 26
+/// For the viewer under test; the others are there to be served in between.
+const EYE: u32 = 1
+const KEY_A: u8 = 3
+const KEY_B: u8 = 9
+
+/// What a world is made of, for all to know. `true_to`: its hidden numbers, the same in both worlds only where the viewer may read them.
+@derive(Copy) struct Prop { id: u32 = 0, here: bool = false, kind: u8 = 0, owner: u32 = 0, at: Place = Place {}, open: [i32; 3] = [0, 0, 0], closed: [i32; 5] = [0, 0, 0, 0, 0], unseen: bool = false, known: u32 = 0, held_by: [u32; 2] = [0, 0] }
+/// Ways to spoil the first world on purpose: each must be found.
+enum Plant { None, Changed, Dressed, Acted, Birth, Order, Value, Eras, Count }
+
+struct Twins { a: Server, b: Server, r: Rng, dice: Rng, props: Vec<Prop>, eye: Place, keys: u64, c: Client, d: Client, ups: Vec<(u64, Vec<u8>)> = [], begun: bool = false }
+fn twin_shape(r: u64) -> Shape {
+    let far = if r % 2 == 0 { Field { least: -9000, most: 9000 } } else { Field {} }
+    // Three for all, then: the owner's, the group's, one for a key, a rare one of the owner's, a rare one for a key that must be seen soon.
+    Shape.of([far, Field { rare: r % 3 == 0 }, Field { least: 0, most: 7, soon: r % 5 == 0 }, Field { to: .Owner, soon: r % 4 == 1 }, Field { least: 2, most: 900, to: .Group }, Field { to: .Key(KEY_A) }, Field { rare: true, to: .Owner }, Field { rare: true, soon: true, to: .Key(KEY_B) }])
+}
+fn twins(seed: u64) -> Twins {
+    let r = Rng { state: seed }
+    let desc = ServerDesc { shape: twin_shape(r.below(60)), radius: 30.0, margin: 5.0, height: if r.below(3) == 0 { 6.0 } else { 0.0 }, budget: 150 + r.below(500), packet: 120 + r.below(300), most: if r.below(2) == 0 { 6 } else { 200 }, far_every: 1 + r.below(4).to_u32() }
+    let t = Twins { a: Server.new(desc), b: Server.new(desc), r, dice: Rng { state: seed + 1 }, props: [], eye: Place {}, keys: 0, c: Client.new(ClientDesc {}), d: Client.new(ClientDesc {}) }
+    for i in 0..TWINS { t.props.push(Prop { id: 10 + i.to_u32() * 7, kind: (i % 3).to_u8(), at: Place { x: t.r.unit() * 60.0 - 30.0, z: t.r.unit() * 60.0 - 30.0, key: if i % 5 == 0 { KEY_A } else { 0 } } }) }
+    for s in [0u32, 1u32] { if s == 0 { t.a.kind(2, Kind { weight: 0.4, reach: 0.6 }) } else { t.b.kind(2, Kind { weight: 0.4, reach: 0.6 }) } }
+    t
+}
+fn Twins.tied(t: Twins, p: Prop) -> bool { p.owner == EYE || t.eye.group != 0 && p.at.group == t.eye.group }
+/// Whether the viewer may know that it is there.
+fn Twins.sees(t: Twins, p: Prop) -> bool { !p.unseen && (p.at.key == 0 || t.tied(p) || (t.keys >> p.at.key.to_u64()) & 1 == 1) }
+/// Which of `closed` they may read.
+fn Twins.reads(t: Twins, p: Prop, k: u64) -> bool { p.owner == EYE || k == 1 && t.tied(p) || k == 2 && (t.keys >> KEY_A.to_u64()) & 1 == 1 || k == 4 && (t.keys >> KEY_B.to_u64()) & 1 == 1 }
+fn put_prop(mut s: Server, p: Prop) { s.put_at(p.id, p.kind, p.owner, p.at, [p.open[0], p.open[1], p.open[2], p.closed[0], p.closed[1], p.closed[2], p.closed[3], p.closed[4]]) }
+
+/// One tick of both. False: the viewer was sent something else in the one than in the other.
+fn Twins.tick(mut t: Twins, plant: Plant) -> bool {
+    t.a.tick += 1
+    t.b.tick += 1
+    if t.r.below(9) == 0 { t.eye.group = t.r.below(3).to_u32() }
+    if t.r.below(12) == 0 { t.keys = [0u64, 1u64 << KEY_A.to_u64(), 1u64 << KEY_B.to_u64(), 1u64 << KEY_A.to_u64() | 1u64 << KEY_B.to_u64()][t.r.below(4)] }
+    t.eye.x = (t.eye.x + t.r.unit() * 4.0 - 2.0).clamp(-30.0, 30.0)
+    t.a.keys(EYE, t.keys)
+    t.b.keys(EYE, t.keys)
+    let still = t.r.below(4) == 0
+    for i in 0..TWINS {
+        let p = t.props[i]
+        if t.r.below(14) == 0 { p.here = !p.here }
+        if t.r.below(30) == 0 { p.owner = t.r.below(3).to_u32() }
+        if t.r.below(25) == 0 { p.at.group = t.r.below(3).to_u32() }
+        if t.r.below(20) == 0 { p.unseen = !p.unseen }
+        if t.r.below(40) == 0 { p.kind = t.r.below(3).to_u8() }
+        if t.r.below(3) == 0 {
+            p.at.x += t.r.unit() * 2.0 - 1.0
+            p.open[0] = quant(p.at.x, 0.01)
+        }
+        if t.r.below(9) == 0 { p.open[1] += 1 }
+        if t.r.below(9) == 0 { p.open[2] = t.r.below(8).to_i32() }
+        for k in 0..5u64 { if t.r.below(6) == 0 { p.closed[k] = t.r.below(1000).to_i32() } }
+        // Two servers that hide the same from this viewer; what is hidden from another is their affair alone.
+        t.a.hide(EYE, p.id, p.unseen)
+        t.b.hide(EYE, p.id, p.unseen)
+        t.props[i] = p
+        let seen = t.sees(p)
+        // Nobody puts what has not changed, in some ticks: unless it was something else in the second world until now.
+        let known: u32 = if seen { 32 } else { 0 }
+        for k in 0..5u64 { if t.reads(p, k) { known |= (1u64 << k).to_u32() } }
+        t.props[i].known = known
+        if still && seen && p.known == known && p.held_by == [p.owner, p.at.group] { continue }
+        t.props[i].held_by = [p.owner, p.at.group]
+        if p.here { put_prop(mut t.a, p) } else { t.a.remove(p.id) }
+        // The other world: whatever they may not know is something else there.
+        let q = p
+        for k in 0..5u64 { if !t.reads(p, k) { q.closed[k] = if t.dice.below(3) == 0 { t.dice.below(1000).to_i32() } else { 5 } } }
+        if !seen {
+            q.here = t.dice.below(2) == 0
+            q.kind = t.dice.below(3).to_u8()
+            q.at.x = t.dice.unit() * 60.0 - 30.0
+            q.open = [t.dice.below(100).to_i32(), t.dice.below(100).to_i32(), t.dice.below(8).to_i32()]
+            if q.at.key == 0 { q.owner = t.dice.below(3).to_u32() }
+        }
+        if q.here { put_prop(mut t.b, q) } else { t.b.remove(q.id) }
+    }
+    // Things of which nobody but the holders of a key knows, in the second world only.
+    for id in 5000..5012u32 { if t.dice.below(3) == 0 { t.b.remove(id) } else if t.dice.below(2) == 0 && (t.keys >> KEY_B.to_u64()) & 1 == 0 { t.b.put_at(id, t.dice.below(3).to_u8(), 0, Place { x: t.eye.x + t.dice.unit() * 9.0, key: KEY_B }, [t.dice.below(99).to_i32()]) } else { t.b.remove(id) } }
+    t.a.spoil(plant, t.props)
+    t.a.look_from(EYE, t.eye, 1.0, 0.0)
+    t.b.look_from(EYE, t.eye, 1.0, 0.0)
+    for uid in [2u32, 3u32] {
+        t.a.look(uid, 0.0, 0.0)
+        t.b.look(uid, 5.0, 0.0)
+        let _ = t.b.snapshot(uid)
+    }
+    t.a.ask(EYE)
+    t.b.ask(EYE)
+    t.a.prepare()
+    t.b.prepare()
+    write_all(t.a.stage, mut t.a.viewers)
+    write_all(t.b.stage, mut t.b.viewers)
+    let (one, two) = (t.a.take(EYE), t.b.take(EYE))
+    if one != two { return false }
+    for p in one { if t.r.below(8) != 0 {
+        let _ = t.c.read(p)
+        let _ = t.d.read(p)
+    } }
+    t.ups.push((t.a.tick.to_u64() + t.r.below(5), t.c.report()))
+    while !t.ups.is_empty() && t.ups[0].0 <= t.a.tick.to_u64() {
+        let up = t.ups[0].1.clone()
+        t.ups.drop_front(1)
+        assert t.a.hear(EYE, up) && t.b.hear(EYE, up)
+    }
+    true
+}
+/// What a server would do that is careless in one point.
+fn Server.spoil(mut s: Server, plant: Plant, props: [Prop]) {
+    match plant {
+        // It tells that a hidden number changed: to a thing's viewers, in its rare numbers, and as something that has to be seen at once.
+        .Changed => { for t in mut s.stage.things { if t.live && t.id % 3 == s.tick % 3 { t.changed = s.stage.era + 1 } } }
+        .Dressed => { for t in mut s.stage.things { if t.live && t.id % 3 == s.tick % 3 { t.dressed = s.stage.era + 1 } } }
+        .Acted => { for t in mut s.stage.things { if t.live && t.id % 3 == s.tick % 3 { t.acted = s.stage.era + 1 } } }
+        // Its streams begin under a number that counts everything that ever was.
+        .Birth => { for v in mut s.viewers { if v.seq == 0 { v.begun = s.births } } }
+        .Order => { s.stage.guarded = false }
+        .Value => { if s.tick == 1 { s.stage.shape.veil &= s.stage.shape.veil - 1 } }
+        .Eras => { if s.stage.era % 2 == 0 { s.stage.era += 300 } }
+        .Count => { for v in mut s.viewers { if v.uid == EYE { v.crowded = s.ids.count > 14 } } }
+        .None => {}
+    }
+}
+/// Of so many worlds, how many gave something away, over 60 ticks each.
+fn leaks(plant: fn() -> Plant, seed: u64, worlds: u64) -> u64 {
+    let found: u64 = 0
+    for w in 0..worlds {
+        let t = twins(seed * 100000 + w)
+        for _ in 0..60u64 { if !t.tick(plant()) {
+            found += 1
+            break
+        } }
+    }
+    found
+}
+test "worlds that differ in what somebody may not know send them the same packets at the same time" (seed: u64) { assert leaks({ => .None }, seed, 60) == 0 }
+test "a server that is careless in one point is found out" {
+    let all: [(str, fn() -> Plant); 8] = [("changed", { => .Changed }), ("dressed", { => .Dressed }), ("acted", { => .Acted }), ("birth", { => .Birth }), ("order", { => .Order }), ("value", { => .Value }), ("eras", { => .Eras }), ("count", { => .Count })]
+    for p in all {
+        let n = leaks(p.1, 7, 40)
+        dbg("${p.0}: $n of 40 worlds gave it away")
+        assert n > 0
+    }
+}
+/// When it gets quiet they have all they may know, and nothing else: every number that they may not read is as good as nothing.
+test "in the end everybody knows all that they may, and no more" (seed: u64) {
+    for w in 0..40u64 {
+        let t = twins(seed * 1000 + w)
+        for _ in 0..50u64 { assert t.tick(.None) }
+        for i in 0..TWINS { if t.props[i].here { put_prop(mut t.a, t.props[i]) } else { t.a.remove(t.props[i].id) } }
+        for _ in 0..90u64 {
+            t.a.tick += 1
+            for p in t.a.snapshot_all(EYE) { let _ = t.c.read(p) }
+            assert t.a.hear(EYE, t.c.report())
+        }
+        let there = t.c.present()
+        for p in t.props {
+            let has = there.any({ q => q.0 == p.id })
+            let far = ((p.at.x - t.eye.x) * (p.at.x - t.eye.x) + (p.at.z - t.eye.z) * (p.at.z - t.eye.z)).sqrt()
+            if !p.here || !t.sees(p) {
+                assert !has
+                continue
+            }
+            // Theirs and their group's is with them from everywhere, the rest if it is near and there is room.
+            if t.tied(p) || far < 20.0 && t.a.stage.desc.most == 200 && t.a.stage.kinds[p.kind.to_u64()].reach == 1.0 && t.a.stage.desc.height == 0.0 { assert has }
+            if t.c.latest(p.id) is .Some(v) {
+                assert v[1] == p.open[1] && v[2] == p.open[2]
+                for k in 0..5u64 {
+                    let told = if t.reads(p, k) { p.closed[k] } else { 0 }
+                    assert v[3 + k] == if k == 1 { std.num.max(told, 2) } else { told }
+                }
+            }
+        }
+    }
+}
+fn Server.snapshot_all(mut s: Server, uid: u32) -> Vec<Vec<u8>> {
+    s.ask(uid)
+    s.prepare()
+    write_all(s.stage, mut s.viewers)
+    s.take(uid)
+}
+
+/// Every order of a few events around one thing, walked completely. What a chance misses is mostly a short row of events in an unlucky order.
+const DEEDS: u64 = 9
+fn walk_all(deep: u64) -> u64 {
+    let (rows, found): (u64, u64) = (1, 0)
+    for _ in 0..deep { rows *= DEEDS }
+    for row in 0..rows {
+        let desc = ServerDesc { shape: Shape.of([Field {}, Field { to: .Owner, soon: true }, Field { rare: true, to: .Key(KEY_A) }]), radius: 30.0, budget: 90, packet: 90 }
+        let (a, b, c) = (Server.new(desc), Server.new(desc), Client.new(ClientDesc {}))
+        // Here, hidden from them alone, hung on a key, theirs, with the key; and what is in it.
+        let (here, blind, hung, own, keys, value) = (true, false, false, false, 0u64, 1i32)
+        let left = row
+        for step in 0..deep + 2 {
+            let deed = if step < deep { left % DEEDS } else { 0 }
+            left /= DEEDS
+            match deed {
+                1 => { here = !here }
+                2 => { blind = !blind }
+                3 => { hung = !hung }
+                4 => { own = !own }
+                5 => { keys = keys ^ (1u64 << KEY_A.to_u64()) }
+                6 => { value += 1 }
+                7 => { value = 1 }
+                _ => {}
+            }
+            a.tick += 1
+            b.tick += 1
+            a.keys(EYE, keys)
+            b.keys(EYE, keys)
+            a.hide(EYE, 7, blind)
+            b.hide(EYE, 7, blind)
+            let sees = !blind && (!hung || own || keys != 0)
+            let at = Place { x: 3.0, key: if hung { KEY_A } else { 0 } }
+            let owner = if own { EYE } else { 2 }
+            if here { a.put_at(7, 1, owner, at, [4, value, value * 3]) } else { a.remove(7) }
+            // The other world: always the same thing where they may not look, and as good as nothing in it.
+            if here || !sees { b.put_at(7, 1, owner, at, [4, if own { value } else { 70 }, if own || keys != 0 { value * 3 } else { step.to_i32() }]) } else { b.remove(7) }
+            // One that nobody may see, so that the memory of the two is laid out differently.
+            if step % 2 == 0 { b.put_at(3, 1, 2, Place { x: 1.0, key: KEY_B }, [step.to_i32()]) } else { b.remove(3) }
+            a.look(EYE, 0.0, 0.0)
+            b.look(EYE, 0.0, 0.0)
+            let (one, two) = (a.snapshot_all(EYE), b.snapshot_all(EYE))
+            if one != two {
+                found += 1
+                break
+            }
+            // 8: this one gets lost.
+            if deed != 8 { for p in one { let _ = c.read(p) } }
+            let up = c.report()
+            assert a.hear(EYE, up) && b.hear(EYE, up)
+        }
+    }
+    found
+}
+test "around one thing no order of events gives anything away" { assert walk_all(4) == 0 }
+test "a world with secrets gives the same bytes on any number of threads" {
+    provide { std.tasks.PoolTasks } {
+        let all: Vec<Server> = []
+        for threads in [1u64, 4, 8] {
+            let s = Server.new(ServerDesc { shape: Shape.of([Field {}, Field { to: .Owner }, Field { rare: true, to: .Key(KEY_A) }]), radius: 40.0 })
+            for t in 0..12i32 {
+                s.tick += 1
+                for id in 1..121u32 {
+                    let at = Place { x: (id % 11).to_f32() * 3.0, z: (id / 11).to_f32() * 3.0, key: if id % 7 == 0 { KEY_B } else { 0 } }
+                    s.put_at(id, 0, id, at, [t * (id % 5).to_i32(), t + id.to_i32(), t / 4])
+                    s.look(id, at.x, at.z)
+                    s.keys(id, if (id + t.to_u32() / 5) % 3 == 0 { 1u64 << KEY_A.to_u64() | 1u64 << KEY_B.to_u64() } else { 0 })
+                    s.hide(id, id % 30 + 1, t % 3 == 0)
+                }
+                publish_on(mut s, threads)
+            }
+            all.push(move s)
+        }
+        assert !all[0].outbox.is_empty()
+        for k in 1..3u64 {
+            assert all[k].outbox.len() == all[0].outbox.len()
+            for i in 0..all[0].outbox.len() { assert all[k].outbox[i].to == all[0].outbox[i].to && all[k].outbox[i].data == all[0].outbox[i].data }
+        }
+    }
+}

@@ -31,6 +31,8 @@ struct Thing {
     ride: Vec<Ride> = []
     folk: Vec<Npc> = []
     stood: Vec<Stood> = []
+    /// Screens that show a video, by their numbers in the kit.
+    screens: Vec<u64> = []
     nav: Vec<u32> = []
     /// Its structures in `Level.wrecks`, for a building that breaks.
     wreck: Vec<u32> = []
@@ -256,7 +258,7 @@ pub fn Level.follow(mut l: Level, mut k: Kit) -> bool needs { rhi.Host, plat.Pla
     l.waiting = false
     for p in d.problems { l.complain(p, !(p.severity is .Note)) }
     if !said.is_empty() { app.mistake(said) }
-    if anew.is_some() { l.editor = anew } else if l.editor.take() is .Some(e0) {
+    if anew.is_some() { l.editor = anew } else if std.os.target() is .Wasm {} else if l.editor.take() is .Some(e0) {
         let e = e0.clone()
         let o = e.apply("file", e.rev, scene.diff(e.doc, d))
         if !o.ok { app.log("level: ${l.path}: ${o.text}") }
@@ -1075,7 +1077,7 @@ fn Level.spawn(mut l: Level, mut k: Kit, b: scene.Built, n: u32, carried: bool) 
             t.lamps.push(Lamp { light, flicker })
         }
         "building" => if held.houses() { l.build_house(mut k, mut t, i, g, carried) } else { app.mistake("level: ${i.name}: ${held.missing("buildings")}") }
-        "effect" => {
+        "effect" => if !held.effects() { app.mistake("level: ${i.name}: ${held.missing("effects")}") } else {
             let (name, say) = (g.raw("name").to_owned(), g.raw("say").to_owned())
             let known = false
             for x in k.bursts { if x.name == name { known = true } }
@@ -1094,6 +1096,7 @@ fn Level.spawn(mut l: Level, mut k: Kit, b: scene.Built, n: u32, carried: bool) 
         "npc" => if held.people() { t.folk.push(l.person(mut k, i, g)) } else { app.mistake("level: ${i.name}: ${held.missing("people")}") }
         "decal" => l.lay(mut k, mut t, g, i.world)
         "standee" => if held.pictures() { if l.stood(mut k, g, n) is .Some(q) { t.stood.push(q) } } else { app.mistake("level: ${i.name}: ${held.missing("standees")}") }
+        "video" => if held.videos() { t.screens.push(l.screen_of(mut k, g)) } else { app.mistake("level: ${i.name}: ${held.missing("videos")}") }
         _ => {}
     } }
     // Kept relative to the entity, so scripts and physics can carry them.
@@ -1289,7 +1292,7 @@ fn Level.person(mut l: Level, mut k: Kit, i: scene.Item, g: scene.Block) -> Npc 
     let body = l.world.add(phys.BodyDesc { shape: l.world.capsule(0.3, tall), kind: .Kinematic, pos: pos.add(math.Vec3.new(0.0, tall * 0.5, 0.0)) })
     Npc { name: i.name.clone(), say: g.raw("say").to_owned(), pos, look, walker: anim.Walker { at: pos, yaw }, body, home: pos, faces: yaw, born: seed, wander: s.value(g, "does") == "wander", reach: s.num(g, "reach"), rest: first_rest(seed), seed }
 }
-fn Level.remove(mut l: Level, mut k: Kit, t: Thing) {
+fn Level.remove(mut l: Level, mut k: Kit, t: Thing) needs { rhi.Host } {
     for b in t.fixed { l.world.remove(b.0) }
     if t.loose != NONE { l.world.remove(t.loose) }
     for d in t.leaves { l.world.remove(d.body) }
@@ -1300,6 +1303,7 @@ fn Level.remove(mut l: Level, mut k: Kit, t: Thing) {
     for e in t.effects { k.fx.stop(e.0) }
     for v in t.voices { k.mix.stop(v, 0.3) }
     for d in t.decals { k.frame.decals.remove(d) }
+    if held.videos() { for s in t.screens { k.drop_screen(s) } }
     for n in t.nav { l.places.show_shape(n, false) }
     if held.wrecks() { for i in t.wreck { l.wrecks[0].ruins.remove(mut l.world, i) } }
     for q in t.walls { l.places.show_shape(q.0, false) }
@@ -1592,6 +1596,7 @@ pub fn Level.draw(mut l: Level, mut k: Kit) needs { rhi.Host } {
             for d in l.things[n].decals { k.frame.decals.carry(d, at) }
         }
         if held.pictures() { for q in l.things[n].stood { k.show_stood(q, at, t) } }
+        if held.videos() { for s in l.things[n].screens { k.show_screen(s, at) } }
         if held.people() { for i in 0..l.things[n].folk.len() {
             let q = ease_matrix(l.things[n].folk[i].was ?? l.things[n].folk[i].walker.place().to_mat4(), l.things[n].folk[i].walker.place().to_mat4(), ease)
             k.batch.thing(first + l.things[n].draws.len().to_u32() + 1 + i.to_u32())
@@ -1611,6 +1616,13 @@ fn Level.tell(mut l: Level, mut k: Kit, who: math.Vec3) {
         k.agent.goal(b.flat.items[i].name, l.things[i].gone)
     } } }
     if l.built is .Some(b) { k.agent.bounds(b.lo.sub(math.Vec3.splat(2.0)), b.hi.add(math.Vec3.splat(8.0))) }
+    // The thing between the camera's own place and whom it follows, so that a finding of a camera that jumped names it.
+    if std.os.target() is .Wasm {} else { if l.built is .Some(b) {
+        let (d, v) = (k.rig.desc, k.rig.view)
+        if d.radius > 0.0 { if l.world.ray(v.eye.add(v.forward().scale(k.rig.boom - 0.5)), v.forward().neg(), d.distance, phys.Filter { movers: false }) is .Some(h) {
+            for i in 0..l.things.len() { for f in l.things[i].fixed { if f.0 == h.id { k.agent.between(b.flat.items[i].name) } } }
+        } }
+    } }
     if k.agent.senses() {
         for t in l.things { for n in t.folk { k.agent.entity(n.name, n.pos, "a person") } }
         k.agent.walls({ name, a, b => l.hides(name, a, b) })

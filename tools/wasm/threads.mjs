@@ -29,13 +29,13 @@ if (step === 'before') {
   const num = () => { let r = 0, s = 0, x; do { x = b[p++]; r += (x & 127) * 2 ** s; s += 7 } while (x & 128); return r }, str = () => { const l = num(); p += l; return b.toString('latin1', p - l, p) }, many = f => Array.from({ length: num() }, f)
   const leb = n => { const o = []; do { o.push(n % 128 | (n > 127 ? 128 : 0)); n = Math.floor(n / 128) } while (n); return o }
   const parts = []; while (p < b.length) { const id = b[p++], n = num(); parts.push({ id, at: p, end: p + n }); p += n }
-  let imports = 0, types, own, sp = -1, par = false; const named = { team: [], member: [], here: [], bones_team: [], bones_crew: [], bones_hands: [], bones_step: [] }
+  let imports = 0, types, own, sp = -1, par = false; const owned = new Set(), named = { team: [], member: [], here: [], bones_team: [], bones_crew: [], bones_hands: [], bones_step: [] }
   for (const s of parts) { p = s.at
     if (s.id === 1) types = many(() => { p++; return [many(() => b[p++]), many(() => b[p++])] })
     if (s.id === 2) many(() => { str(); str(); const kind = b[p++]; if (kind === 0) { num(); imports++ } else if (kind === 2) { const f = num(); num(); if (f & 1) num() } else stop('an import of an unknown kind') })
     if (s.id === 3) own = many(num)
     if (s.id === 7) many(() => { const n = str(), kind = b[p++], i = num(); if (kind === 3 && n === '__stack_pointer') sp = i })
-    if (s.id === 0 && str() === 'name') while (p < s.end) { const kind = b[p++], n = num(), end = p + n; if (kind === 1) many(() => { const i = num(), n = str(); par ||= /^blood\$par_par\./.test(n); const own = /^blood\$par_par\.(team|member|here)(_[0-9a-f]+)?\$/.exec(n)?.[1] ?? /^blood\$asset_asset\.(team)\$/.exec(n)?.[1] ?? (n.startsWith('bones_') ? n : ''); named[own]?.push(i) }); p = end } }
+    if (s.id === 0 && str() === 'name') while (p < s.end) { const kind = b[p++], n = num(), end = p + n; if (kind === 1) many(() => { const i = num(), n = str(); if (/^blood\$phys_phys\./.test(n)) owned.add(i); par ||= /^blood\$par_par\./.test(n); const own = /^blood\$par_par\.(team|member|here)(_[0-9a-f]+)?\$/.exec(n)?.[1] ?? /^blood\$asset_asset\.(team)\$/.exec(n)?.[1] ?? (n.startsWith('bones_') ? n : ''); named[own]?.push(i) }); p = end } }
   if (!par) stop('this game has no parallel work', 3)
   // Blood makes one par.team for each type of the items; all others are there once, and par.member and par.here only in a game with a par.crew.
   const { team, member, here: [seen], bones_team: [share, ...more], bones_step: [step, ...most], bones_crew: [crew], bones_hands: [hands] } = named, teams = [...team, ...member], I32 = 0x7f, I64 = 0x7e
@@ -56,6 +56,27 @@ if (step === 'before') {
     turns.push(0x20, 1, ...int(k), 0x46, 0x04, 0x40, ...takes.flatMap((x, i) => [0x20, 0, ...LOAD[x], i * 8]), 0x10, ...leb(first + k), 0x0f, 0x0b)
   })
   fresh[step] = [0, ...turns, 0x00, 0x0b]
+  // The solver's threads share speeds and pushes as `Atomic<u64>`, for Blood lets them share nothing else. WebAssembly has no relaxed atomics: each of these would be in order with all others, and the
+  // passes over contacts took up to half as long again. In `phys` every 64-bit word has one owner at a time, and the 32-bit counters between the passes hand them on: `Solver.clashes` in passes.blood
+  // says why, and a test proves it. So only there these loads and stores become ordinary ones. The new code is as long as the old: 3, the alignment, is written in two bytes.
+  const plain = end => {
+    const skip = k => { while (k--) num() }, spot = () => { if (num() & 64) num(); num() }
+    many(() => { num(); p++ })
+    while (p < end) { const at = p, op = b[p++]
+      if (op >= 0x28 && op <= 0x3e) spot()
+      else if (op >= 0x02 && op <= 0x04 || op === 0x0c || op === 0x0d || op === 0x10 || op === 0x12 || op >= 0x20 && op <= 0x26 || op >= 0x3f && op <= 0x42 || op === 0xd0 || op === 0xd2) skip(1)
+      else if (op === 0x11 || op === 0x13) skip(2)
+      else if (op === 0x0e) skip(num() + 1)
+      else if (op === 0x1c) p += num()
+      else if (op === 0x43 || op === 0x44) p += op === 0x43 ? 4 : 8
+      else if (op === 0xfc) { const x = num(); skip([8, 10, 12, 14].includes(x) ? 2 : x > 7 ? 1 : 0) }
+      else if (op === 0xfd) { const x = num(); if (x < 12 || x === 92 || x === 93) spot(); else if (x < 14) p += 16; else if (x > 20 && x < 35) p++; else if (x > 83 && x < 92) { spot(); p++ } }
+      else if (op === 0xfe) { const x = num(); if (x === 3) p++; else { if ((x === 0x11 || x === 0x18) && b[p] === 3) b.set([x === 0x11 ? 0x29 : 0x37, 0x83, 0], at); spot() } }
+      else if (op !== 0x00 && op !== 0x01 && op !== 0x05 && op !== 0x0b && op !== 0x0f && op !== 0x1a && op !== 0x1b && op !== 0xd1 && !(op >= 0x45 && op <= 0xc4)) stop('unknown code ' + op.toString(16))
+    }
+    if (p !== end) stop('the code of a function ends elsewhere')
+  }
+  for (const s of parts) if (s.id === 10) { p = s.at; many((_, k) => { const n = num(), end = p + n; if (owned.has(k + imports)) plain(end); p = end }) }
   if (seen !== undefined) { if (types[own[seen - imports]][1].join() !== String(I32)) stop('par.here gives something else now'); fresh[seen] = [0, 0x10, ...leb(hands), 0x0b] }
   const out = [b.subarray(0, 8)]
   for (const s of parts) { if (s.id === 0 && !names) continue; let body = b.subarray(s.at, s.end); p = s.at

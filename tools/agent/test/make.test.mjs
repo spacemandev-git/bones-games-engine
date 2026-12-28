@@ -51,12 +51,19 @@ test('a level text is begun, checked, shown and tried over many seeds, and a fau
   const f = 'build/make-test/mine.level', r = await tool('level', { do: 'new', what: 'roguelike', save: f }); assert.ok(!r.bad, r.text); assert.match(r.text, /next: change it, then bones level check build\/make-test\/mine\.level/)
   assert.ok((await tool('level', { do: 'new', what: 'crypt', save: f })).bad, 'it never writes over a text'); assert.match((await tool('level', { do: 'new', what: 'crpt' })).text, /did you mean 'crypt'\?/)
   assert.match((await tool('level', { do: 'check', what: f })).text, /^undercrypt: 64x40, seen from above[\s\S]*ok: the text can be read, and the levels of seeds 1 to 20 can all be played/)
-  const s = await tool('level', { do: 'show', what: f, seed: '3' }); assert.equal(s.pictures, 1); assert.match(s.text, /\n +0 +10 +20[\s\S]*things: hero hero at 3,23; item bone_key at 5,5[\s\S]*to win: take bone_key at 5,5, open bone_key at 62,26, reach the goal at 59,22/)
+  const s = await tool('level', { do: 'show', what: f, seed: '3' }); assert.equal(s.pictures, 1); assert.match(s.text, /\n +0 +10 +20[\s\S]*things: hero hero at 48,23; item bone_key at 2,16[\s\S]*to win: take bone_key at 2,16, open bone_key at 22,23, reach the goal at 19,26/)
   assert.match((await tool('level', { do: 'many', what: f, seeds: 40 })).text, /40 of 40 levels can be played[\s\S]*picks: [\s\S]*time to make one/)
-  assert.match((await tool('level', { do: 'many', what: f, seeds: 9, pick: 'mood:flooded' })).text, /picks: mood flooded 100 %/); assert.match((await tool('level', { do: 'check', what: f, pick: 'mood:wet' })).text, /has no 'mood=wet'; it has mood:dry\|flooded\|collapsed/)
+  assert.match((await tool('level', { do: 'many', what: f, seeds: 9, pick: 'mood:flooded' })).text, /picks: [^\n]*mood flooded 100 %/); assert.match((await tool('level', { do: 'check', what: f, pick: 'mood:wet' })).text, /has no 'mood=wet'; it has shape:ring\|eight\|tree, mood:dry\|flooded\|collapsed/)
   const t = readFileSync(join(ROOT, f), 'utf8'); writeFileSync(join(ROOT, f), t.replace('room way size', 'romo way size')); const b = await tool('level', { do: 'check', what: f }); assert.ok(b.bad)
-  assert.match(b.text, /mine\.level: line 22: a line does not begin with 'romo'; did you mean 'room'\?\n    romo way size=6x5\.\.11x8/)
+  assert.match(b.text, /mine\.level: line 30: a line does not begin with 'romo'; did you mean 'room'\?\n    romo way size=5x4\.\.11x8/)
   writeFileSync(join(ROOT, f), t + 'prove way>=900\n'); const n = await tool('level', { do: 'many', what: f, seeds: 9 }); assert.ok(n.bad); assert.match(n.text, /seed 1: no level that can be played after 20 tries; the last time: the way to the goal has \d+ steps instead of 900[\s\S]*9 of 9 failed/)
+})
+test('many seeds of a 3D maker stand in one sheet, with what is wrong, by words, by a recipe and by a scene', async () => {
+  const r = await tool('world', { do: 'many', what: 'inn', seeds: '3', pair: 'build/make-test/pair.png' }); assert.ok(!r.bad, r.text); assert.equal(r.pictures, 2); assert.match(r.text, /^inn \(house\): 3 of 3 seeds made[\s\S]*HOW ALIKE[\s\S]*3 seeds in/)
+  const f = 'build/make-test/pit.txt'; writeFileSync(join(ROOT, f), 'dungeon The Pit\nstyle mine\n'); assert.match((await tool('world', { do: 'many', what: f, seeds: '2,7' })).text, /2 of 2 seeds made/)
+  const s = await tool('world', { do: 'many', what: 'start_first', seeds: '2' }); assert.match(s.text, /^ruin\.scene: 2 of 2 seeds made/)
+  const one = await tool('world', { do: 'many', what: 'inn', seed: '2', at: '0,1,0' }); assert.equal(one.pictures, 1); assert.match(one.text, /inn \(house\), seed 2\n[\s\S]*recipe: /)
+  assert.match((await tool('world', { do: 'many', what: 'inn', seeds: 'lots' })).text, /seeds?.*lots|"lots" is no seed/); assert.match((await tool('world', { do: 'many', what: 'inn', at: '1,2,3' })).text, /--at needs --seed/); assert.match((await tool('world', { do: 'many' })).text, /needs what/)
 })
 test('a level from the side is made for the hero that the text or the option names', async () => {
   const f = 'build/make-test/side.level'; await tool('level', { do: 'new', what: 'platformer', save: f }); assert.match((await tool('level', { do: 'check', what: f })).text, /hero: speed=105\.00 jump=52\.00[^\n]*steps of 3 cells/)
@@ -67,7 +74,7 @@ test('a level from the side is made for the hero that the text or the option nam
 test('guides answer by topic, by package and by a common word', async () => {
   for (const [k, t] of Object.entries(topics())) { assert.ok(t.about && t.text.length > 60, k); for (const q of t.packages) assert.ok(existsSync(join(ROOT, 'engine', q)), `${k}: ${q}`) }
   assert.match((await tool('guide', {})).text, /scenes: /); assert.match((await tool('guide', { topic: 'particles' })).text, /bones vfx describe[\s\S]*vfx/); assert.match((await tool('guide', { topic: 'nav' })).text, /nav/)
-  const r = await tool('guide', { topic: 'taxes' }); assert.ok(r.bad); assert.match(r.text, /Do: pick a topic/)
+  const r = await tool('guide', { topic: 'taxes' }); assert.ok(r.bad); assert.match(r.text, /all topics: bones guide/)
 })
 test('game descriptions reach the same guide through MCP', async () => {
   const r = await tool('guide', { idea: 'heavy hits, no shake, jump just before landing' })
@@ -269,6 +276,12 @@ test('a character comes from words, is drawn, checked, and a slip is named with 
 })
 test('a character leaves as a file and is taken in again under other names', async () => {
   const c = args => tool('character', args), glb = 'build/make-test/guest.glb', e = await c({ do: 'export', what: 'look facet\nhair crop\nwear tshirt\nwear jeans', move: 'wave', save: glb }); assert.ok(!e.bad, e.text); assert.match(e.text, /1 clips/)
+  // Walking and running are no clips of a person: said so, with what to do, before anything is built. Lines of a recipe may stand on one line.
+  const w = await c({ do: 'export', what: 'ranger', move: 'walk,run,wave', save: glb }); assert.ok(w.bad); assert.match(w.text, /an export of a person carries no "walk" or "run".*\nDo: leave them out: --move wave .*bones character list moves.*bones character film ranger --move walk/s)
+  const m = await c({ do: 'export', what: 'ranger', move: 'wavee', save: glb }); assert.ok(m.bad); assert.match(m.text, /no built-in move "wavee"; near it: wave\nDo: every clip there is: bones character list moves/)
+  // A person of the painted look: the writer refused it for a list that a .glb has no place for ("loose must hold one value per vertex"), and named no line.
+  const p = await c({ do: 'export', what: 'look painted\nhair crop\nwear tshirt\nwear jeans', save: 'build/make-test/painted.glb' }); assert.ok(!p.bad, p.text); assert.match(p.text, /^saved build\/make-test\/painted\.glb: \d+ triangles/m)
+  const k = await c({ do: 'check', what: 'look facet; hair kind=bald; wear tshirt; wear jeans' }); assert.ok(k.bad); assert.match(k.text, /"hair kind=bald": hair has no "kind"; nearest in look facet: `hair shaved`/)
   // As another program would name and scale it.
   const f = join(dir, 'guest.glb'), b = readFileSync(f), n = b.readUInt32LE(12), j = JSON.parse(b.subarray(20, 20 + n)), other = { arm: 'Arm', fore: 'ForeArm', hand: 'Hand', thigh: 'UpLeg', shin: 'Leg', foot: 'Foot', clavicle: 'Shoulder' }
   for (const q of j.nodes) { const m = /^(.*)_([lr])$/.exec(q.name); if (m) q.name = `rig:${m[2] === 'l' ? 'Left' : 'Right'}${other[m[1]] ?? m[1]}` } const s = j.scenes[0]; j.nodes.push({ name: 'Armature', scale: [100, 100, 100], children: s.nodes }); s.nodes = [j.nodes.length - 1]

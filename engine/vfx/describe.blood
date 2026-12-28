@@ -4,7 +4,9 @@ namespace vfx
 // layers from a preset or from PARTS, then apply the colours, elements and changes said about it.
 
 /// What came of a sentence: the effect, what was done in words, and the words nobody has taught it.
-pub struct Said { pub effect: Effect, pub notes: Vec<str> = [], pub unknown: Vec<str> = [] }
+/// `shelf` are the files of library/effects that the sentence leads to: read them and call `Effect.describe_from` with their
+/// texts, or something of the engine's own stands in for them.
+pub struct Said { pub effect: Effect, pub notes: Vec<str> = [], pub unknown: Vec<str> = [], pub shelf: Vec<str> = [] }
 pub fn Said.report(s: Said) -> str {
     let r = std.text.join(s.notes, "\n")
     if s.unknown.len() > 0 { r.push("\nnot understood: ${std.text.join(s.unknown, ", ")}") }
@@ -42,11 +44,13 @@ fn paint(mut l: Layer, p: Palette, k: f32, matter: f32) {
 }
 
 /// The layers a source names; see THINGS.
-fn layers_from(source: str) -> Vec<Layer> {
+fn layers_from(source: str) -> Vec<Layer> { Shelf {}.layers(source) }
+fn Shelf.layers(s: Shelf, source: str) -> Vec<Layer> {
     let out: Vec<Layer> = []
     for part in source.split(";") {
         let cut = part.split(":")
-        let e = if cut[0] == "parts" { parse(PARTS).effect } else { preset(cut[0]) ?? Effect {} }
+        if cut[0] == "lib" { cut = [part.clone()] }
+        let e = if cut[0] == "parts" { parse(PARTS).effect } else { s.effect(cut[0]) ?? Effect {} }
         if cut.len() == 1 {
             for l in e.layers { out.push(l.clone()) }
             continue
@@ -113,7 +117,8 @@ fn become(mut e: Effect, element: str, scope: Vec<str>) -> str {
         let flames = l.look is .Fireball | .Flame && l.kind is .Sprites
         match element {
             "ice" | "water" | "poison" | "nature" | "earth" => {
-                if flames && !(element == "poison") {
+                // A cold fire is still a fire.
+                if flames && !(element == "poison") && !(element == "ice" && l.look is .Flame) {
                     l.look = if element == "water" { .Splash } else { .Smoke }
                     l.facing = if element == "water" { .Motion } else { .Camera }
                     l.aspect = 1.0
@@ -183,6 +188,17 @@ struct Clause {
     remove: bool = false
     add: bool = false
     words: Vec<str> = []
+    // From here on only what `describe` reads; see senses.blood.
+    /// For each of `things`: whether the word is also the name of a stuff. Things that only say where stand in `around`.
+    made: Vec<bool> = []
+    around: Vec<u64> = []
+    senses: Vec<Sense> = []
+    stuff: Vec<Sense> = []
+    shelf: str = ""
+    large: bool = false
+    drawn: bool = false
+    /// It says when the rest happens, not what.
+    aside: bool = false
 }
 const JOINTS: str = "with without then plus while but and also no minus"
 fn clean(text: str) -> Vec<str> {
@@ -205,8 +221,8 @@ fn element_words() -> Vec<str> { [t.1.clone() for t in ELEMENTS] }
 fn mod_words() -> Vec<str> { [t.0.clone() for t in MODS] }
 fn form_words() -> Vec<str> { [t.0.clone() for t in FORMS] }
 
-/// Reads the sentence into clauses. `names` are layers that may be called by name.
-fn clauses(text: str, names: Vec<str>, mut unknown: Vec<str>) -> Vec<Clause> {
+/// Reads the sentence into clauses. `names` are layers that may be called by name. With `told` it may also tell what happens.
+fn clauses(text: str, names: Vec<str>, told: bool, mut unknown: Vec<str>) -> Vec<Clause> {
     let w = clean(text)
     w.truncate(MOST_WORDS)
     let (things, elements, mods, forms) = (thing_words(), element_words(), mod_words(), form_words())
@@ -214,6 +230,7 @@ fn clauses(text: str, names: Vec<str>, mut unknown: Vec<str>) -> Vec<Clause> {
     let i: u64 = 0
     let amount: f32 = 1.0
     let factor: f32 = 0.0
+    let place = false
     while i < w.len() {
         let t = w[i].clone()
         let next = if i + 1 < w.len() { w[i + 1].clone() } else { "" }
@@ -228,6 +245,12 @@ fn clauses(text: str, names: Vec<str>, mut unknown: Vec<str>) -> Vec<Clause> {
             if t == "without" || t == "no" || t == "minus" { out[n].remove = true }
             amount = 1.0
             factor = 0.0
+            place = false
+            continue
+        }
+        if told && held.senses() && has(WHENS, t) {
+            if out[last].words.len() > 0 { out.push(Clause { joint: t.clone(), aside: true }) }
+            place = false
             continue
         }
         out[last].words.push(t.clone())
@@ -236,6 +259,16 @@ fn clauses(text: str, names: Vec<str>, mut unknown: Vec<str>) -> Vec<Clause> {
             continue
         }
         if t == "puff" || t == "burst" && next == "of" { out[last].once = true }
+        if told && held.senses() {
+            // "Runes in a circle" is a shape, not a place.
+            let shaped = i + 1 < w.len() && has("a the", next) && row_of(forms, w[i + 1]).is_some() && t == "in"
+            if has(PLACES, t) { place = !shaped } else if next == "of" { place = false }
+            let used = out[last].sense(w, i - 1, place)
+            if used > 0 {
+                i += used - 1
+                continue
+            }
+        }
         if t == "puff" { continue }
         if t == "add" {
             out[last].add = true
@@ -281,7 +314,10 @@ fn clauses(text: str, names: Vec<str>, mut unknown: Vec<str>) -> Vec<Clause> {
             continue
         }
         if row_of(things, pair) is .Some(k) {
-            out[last].things.push(k)
+            if place { out[last].around.push(k) } else {
+                out[last].things.push(k)
+                out[last].made.push(false)
+            }
             i += 1
             continue
         }
@@ -289,12 +325,15 @@ fn clauses(text: str, names: Vec<str>, mut unknown: Vec<str>) -> Vec<Clause> {
         let follows = false
         let j = i
         while j < w.len() && w[j] != "," && !has(JOINTS, w[j]) {
-            if names.contains(w[j]) || row_of(things, w[j]).is_some() { follows = true }
+            if names.contains(w[j]) || (row_of(things, w[j]).is_some() && !(told && held.senses() && row_by_stem(w[j], [HERE]).is_some())) { follows = true }
             j += 1
         }
         let k = row_of(things, t)
         if k is .Some(x) && !(follows && (row_of(elements, t).is_some() || row_of(mods, t).is_some())) {
-            out[last].things.push(x)
+            if place { out[last].around.push(x) } else {
+                out[last].things.push(x)
+                out[last].made.push(told && held.senses() && row_by_stem(t, stuff_words()).is_some())
+            }
             continue
         }
         if row_of(mods, t) is .Some(m) {
@@ -325,9 +364,52 @@ fn clauses(text: str, names: Vec<str>, mut unknown: Vec<str>) -> Vec<Clause> {
             continue
         }
         if t == "once" || t == "day" || t == "daylight" || t == "night" || t == "dusk" { continue }
-        if !has(FILLER, t) { unknown.push(t.clone()) }
+        if !has(FILLER, t) && !(told && held.senses() && row_by_stem(t, [KNOWN]).is_some()) && !(told && out[last].aside) { unknown.push(t.clone()) }
     }
     out
+}
+/// Reads what `w[i]` and the words behind it say happened, to what and with what. How many words that took; 0 leaves them to the tables
+/// of what an effect is made of.
+fn Clause.sense(mut c: Clause, w: Vec<str>, i: u64, place: bool) -> u64 {
+    let (n, book) = shelved(w, i)
+    if n > 0 && c.shelf.is_empty() && !place {
+        c.shelf = book
+        return n
+    }
+    let t = w[i].clone()
+    let table = sense_words()
+    for k in [2u64, 1] { if i + k <= w.len() { if has(DRAWN, std.text.join(w.slice(i, i + k), "_")) {
+        c.drawn = true
+        return k
+    } } }
+    for k in [3u64, 2] { if i + k <= w.len() { if row_by_stem(std.text.join(w.slice(i, i + k), "_"), table) is .Some(r) {
+        c.senses.push(Sense { row: r, place })
+        return k
+    } } }
+    let known = row_by_stem(t, [HERE]).is_none() && (row_of(thing_words(), t).is_some() || row_of(element_words(), t).is_some() || row_of(mod_words(), t).is_some() || row_of(form_words(), t).is_some() && i + 1 < w.len() && w[i + 1] == "of")
+    // "The gun fires", but "two fires".
+    if t == "fires" { known = i == 0 || has(FILLER, w[i - 1]) || row_of(mod_words(), w[i - 1]).is_some() || find_name(COLORS, w[i - 1]).is_some() || w[i - 1].byte(0) <= 57 }
+    if row_by_stem(t, [LARGE]).is_some() { c.large = true }
+    if row_by_stem(t, stuff_words()) is .Some(r) { c.stuff.push(Sense { row: r, place, known, raw: row_by_stem(t, [RAW]).is_some() }) }
+    if known { return 0 }
+    if row_by_stem(t, table) is .Some(r) {
+        c.senses.push(Sense { row: r, place })
+        return 1
+    }
+    if row_by_stem(t, stuff_words()).is_some() || c.large && has(LARGE, t) { return 1 }
+    if row_by_stem(t, [LITTLE]).is_some() {
+        c.tunes.push(("size", 0.6))
+        return 1
+    }
+    // "Healed", "sparkling": a thing with an ending.
+    if row_by_stem(t, thing_words()) is .Some(k) {
+        if place { c.around.push(k) } else {
+            c.things.push(k)
+            c.made.push(false)
+        }
+        return 1
+    }
+    0
 }
 
 fn named(e: Effect, k: u64) -> Vec<str> {
@@ -422,28 +504,53 @@ fn Effect.reach(e: Effect) -> f32 {
     far
 }
 
-/// Composes an effect from a sentence, such as "blue ice explosion with lingering mist".
-/// The first clause names the subject; `with`, `and`, commas add more; `without` takes away. Every word it used and every
-/// word it did not know is in the answer.
-pub fn Effect.describe(text: str) -> Said {
+/// Composes an effect from a sentence, such as "blue ice explosion with lingering mist" or "the boss lands in mud".
+/// The first clause names the subject, or tells what happens; `with`, `and`, commas add more; `without` takes away. Every word it used
+/// and every word it did not know is in the answer.
+pub fn Effect.describe(text: str) -> Said { Effect.describe_from(text, []) }
+/// The same with files of library/effects at hand, name and text: those that `Said.shelf` asked for.
+pub fn Effect.describe_from(text: str, texts: [(str, str)]) -> Said { Effect.told(text, texts, true) }
+/// `told`: the sentence may also say what happens. A browser build leaves that out where every sentence of the game does without: `held.senses()` stands
+/// right before each way in, for the linker does not follow it through an argument.
+fn Effect.told(text: str, texts: [(str, str)], told: bool) -> Said {
     let unknown: Vec<str> = []
     let notes: Vec<str> = []
     let e = Effect { stage: "dusk" }
-    let parts = clauses(text, [], mut unknown)
+    let shelf = Shelf { texts: [(t.0.clone(), t.1.clone()) for t in texts] }
+    let parts = clauses(text, [], told, mut unknown)
     let lead: Option<math.Vec3> = .None
     let element = ""
     let after: f32 = 0.0
     let first = true
     for i in 0..parts.len() {
         let c = parts[i].clone()
-        if c.words.len() == 0 { continue }
+        if c.words.len() == 0 || (c.aside && !first) { continue }
         if c.remove {
             for k in c.things { cut(mut e, members(e, k), mut notes) }
             continue
         }
         if c.joint == "then" { after = e.length() * 0.45 }
-        if c.things.len() == 0 {
-            if first && (!c.element.is_empty() || c.color.is_some() || !c.form.is_empty()) {
+        if c.drawn { notes.push("left out: how it is drawn; an effect takes the art style of its game") }
+        let guess: Option<Guess> = .None
+        if told && held.senses() { guess = c.guess(if i + 1 < parts.len() && parts[i + 1].aside { [x for x in parts[i + 1].stuff] } else { [] }) }
+        // What only says where: all there is to go by, or air that stays in the picture.
+        if guess.is_none() || guess is .Some(x) && x.source == "-" {
+            if c.things.is_empty() && c.around.len() > 0 {
+                for k in c.around { c.things.push(k) }
+            } else {
+                let airs: Vec<u64> = []
+                for k in c.around { if has(AIRS, THINGS[k].0.split(" ")[0]) { airs.push(k) } else if guess.is_none() { notes.push("left out: ${THINGS[k].0.split(" ")[0]}, it only says where") } }
+                for k in c.things { airs.push(k) }
+                c.things = airs
+            }
+        }
+        if guess is .Some(x) { if x.source == "-" {
+            if c.color.is_none() { c.color = parse_color(x.color) }
+            notes.push("guessed: ${x.why}")
+            guess = .None
+        } }
+        if c.things.len() == 0 && guess.is_none() {
+            if first && !c.aside && (!c.element.is_empty() || c.color.is_some() || !c.form.is_empty()) {
                 let own = match c.element {
                     "ice" | "poison" | "shadow" | "arcane" | "plasma" => "burst",
                     "fire" => "fire",
@@ -461,16 +568,37 @@ pub fn Effect.describe(text: str) -> Said {
                 continue
             } else { continue }
         }
-        // The last thing is the subject of the clause; things before it are extras of it.
-        let subject = c.things[c.things.len() - 1]
+        // What to bring: the source, whether it is the subject, its words, its own colour.
+        let want: Vec<(str, bool, u64, str)> = []
+        let name = ""
+        if guess is .Some(x) {
+            notes.push("guessed: ${x.why}")
+            want.push((shelf.at_hand(x.source), first, 999, ""))
+            for q in x.adds {
+                let cut = q.split("@")
+                want.push((shelf.at_hand(cut[0].replace("-", "")), false, 999, if cut.len() > 1 && !cut[0].starts_with("-") { cut[1].clone() } else { "" }))
+            }
+            if x.once { c.once = true }
+            if x.size != 1.0 { c.tunes.push(("size", x.size)) }
+            // The colour of the stuff itself says more than the element its name is close to.
+            if (c.stuff.any { s => s.known }) { c.element = "" }
+            if c.element.is_empty() { c.element = x.element.clone() }
+            if c.color.is_none() && !x.color.is_empty() { c.color = parse_color(x.color) }
+            name = x.why.split(",")[0].clone()
+        } else {
+            // The last thing is the subject of the clause; things before it are extras of it.
+            for n in 0..c.things.len() {
+                let k = c.things[c.things.len() - 1 - n]
+                want.push((if first && n == 0 { THINGS[k].1.clone() } else { THINGS[k].2.clone() }, first && n == 0, k, ""))
+            }
+            name = THINGS[want[0].2].0.split(" ")[0].clone()
+        }
         let scope: Vec<str> = []
-        for n in 0..c.things.len() {
-            let k = c.things[c.things.len() - 1 - n]
-            let main = first && n == 0
-            let source = if main { THINGS[k].1.clone() } else { THINGS[k].2.clone() }
-            let there = if main { [] } else { named(e, k) }
+        for q in want {
+            let (source, main, k) = (q.0.clone(), q.1, q.2)
+            let there = if main || k == 999 { [] } else { named(e, k) }
             // "A burst of leaves" is leaves; the word brings nothing of its own.
-            if c.once && there.is_empty() && !main && THINGS[k].1 == "magic_burst" { continue }
+            if c.once && there.is_empty() && !main && k != 999 && THINGS[k].1 == "magic_burst" { continue }
             if there.len() > 0 {
                 // Already part of the subject: the clause is about those, and asks for more of them.
                 notes.push("already has ${std.text.join(there, " ")}")
@@ -479,18 +607,20 @@ pub fn Effect.describe(text: str) -> Said {
                 continue
             }
             if main {
-                let whole = preset(source.split(":")[0])
+                let lead_part = source.split(";")[0].clone()
+                let whole = shelf.effect(if lead_part.starts_with("lib:") { lead_part.clone() } else { lead_part.split(":")[0].clone() })
                 if whole is .Some(p) {
                     e.duration = p.duration
                     e.looping = p.looping
                     e.stage = p.stage.clone()
                     e.show = p.show
-                    if !source.contains(":") {
+                    if !source.contains(":") || source.starts_with("lib:") {
                         e.view = p.view
                         e.view_height = p.view_height
                     }
                 } else {
-                    e.looping = !THINGS[k].0.contains("ring") && !THINGS[k].0.contains("shard")
+                    let ends = ["shards", "ring", "spurt"].any { w => source.contains(":$w") }
+                    e.looping = !ends
                     e.duration = if e.looping { 3.0 } else { 0.6 }
                     e.stage = "day"
                     for w in ["glow", "glitter", "circle", "orb", "embers", "arcs", "beam", "ribbons"] { if source.contains(w) { e.stage = "night" } }
@@ -502,7 +632,7 @@ pub fn Effect.describe(text: str) -> Said {
                 }
                 if c.seconds < 0.0 { e.looping = true }
             }
-            let layers = layers_from(source)
+            let layers = shelf.layers(source)
             for l in mut layers {
                 settle(mut l, e.looping, e.duration)
                 // The smoke of a fire hangs for long; that of a puff is gone before the next one.
@@ -513,8 +643,8 @@ pub fn Effect.describe(text: str) -> Said {
                     l.tune("speed", 0.5)
                 }
                 l.delay += after
-                // Extras wear the colours of the subject unless they are named with their own.
-                if !main && c.color.is_none() && c.element.is_empty() {
+                if parse_color(q.3) is .Some(own) { paint(mut l, around(own), 0.9, 0.9) } else if !main && c.color.is_none() && c.element.is_empty() {
+                    // Extras wear the colours of the subject unless they are named with their own.
                     let own = if l.kind is .Meshes { 0.25 } else if is_cloud(l) { 0.6 } else { 0.85 }
                     for x in ELEMENTS { if x.0 == element { paint(mut l, palette_of(x.2), own, own) } }
                     if lead is .Some(q) { paint(mut l, around(q), own * 0.8, if element.is_empty() { own * 0.8 } else { 0.25 }) }
@@ -523,12 +653,13 @@ pub fn Effect.describe(text: str) -> Said {
             }
             let got = e.take(move layers)
             notes.push("${if main { "made of" } else { "added" }} ${std.text.join(got, " ")} ($source)")
-            for g in got { scope.push(g.clone()) }
+            // What brings a colour of its own keeps it.
+            if q.3.is_empty() && (k != 999 || q.1 || !first) { for g in got { scope.push(g.clone()) } }
         }
         if first {
             element = c.element.clone()
             if c.color is .Some(q) { lead = .Some(q) }
-            e.name = THINGS[subject].0.split(" ")[0].clone()
+            e.name = name
         }
         say(mut e, c, scope, first, mut notes)
         // What was made to linger is worth watching to its end.
@@ -540,14 +671,19 @@ pub fn Effect.describe(text: str) -> Said {
         if w == "day" || w == "daylight" { e.stage = "day" }
     }
     if e.layers.len() == 0 {
-        notes.push("no thing named; say one of: ${std.text.join([t.0.split(" ")[0].clone() for t in THINGS], " ")}")
+        notes.push(NOTHING.clone())
     } else {
         let slug = std.text.join([w.clone() for w in clean(text) if w != "," && !has(FILLER, w) && !has(JOINTS, w)], "_")
         e.name = slug[0..slug.floor_char_boundary(std.num.min(slug.len(), 48))].clone()
-        if e.view > 0.0 && (e.layers.len() > 0) && notes.len() > 1 { e.view = 0.0 }
+        let changes: u64 = 0
+        for n in notes { if !n.starts_with("guessed") && !n.starts_with("left out") { changes += 1 } }
+        if changes > 1 { e.view = 0.0 }
     }
-    finished(move e, move notes, unknown, clean(text).len())
+    let r = finished(move e, move notes, unknown, clean(text).len())
+    r.shelf = shelf.wants
+    r
 }
+const NOTHING: str = "no word here names an effect. Say what one sees (`burst of golden sparks`, `green smoke`), what happens (`lands`, `picks up`, `hits wood`, `breaks`, `burns`, `dies`) or a file of library/effects"
 fn cut(mut e: Effect, names: Vec<str>, mut notes: Vec<str>) {
     if names.len() == 0 { return }
     let gone = names.clone()
@@ -564,7 +700,8 @@ fn Effect.direct(mut e: Effect, t: str) -> str {
     let head = t[0..sp].clone()
     let key = head.split(".")
     let value = t[sp..t.len()].trim().clone()
-    if key.len() != 2 || value.is_empty() { return "-" }
+    // "1.4x bigger" is said, not set.
+    if key.len() != 2 || value.is_empty() || (!head.is_empty() && head.byte(0) >= 48 && head.byte(0) <= 57) { return "-" }
     let sign = value.byte(0)
     if sign == 42 || sign == 43 {
         if ![q.clone() for q in TUNES].contains(key[1]) { return "`${key[1]}` cannot be tuned; use one of: ${std.text.join([q.clone() for q in TUNES], " ")}" }
@@ -594,7 +731,7 @@ pub fn Effect.refine(e: Effect, text: str) -> Said {
     }
     if rest.len() == 0 { return finished(move r, move notes, unknown, 0) }
     let words = clean(std.text.join(rest, ",")).len()
-    for said in clauses(std.text.join(rest, ","), [l.name.clone() for l in r.layers], mut unknown) {
+    for said in clauses(std.text.join(rest, ","), [l.name.clone() for l in r.layers], false, mut unknown) {
         let c = said.clone()
         if c.words.len() == 0 { continue }
         let scope = c.layers.clone()
@@ -686,7 +823,7 @@ fn Effect.hold(mut e: Effect) {
         l.chaos = free(l.chaos)
         l.inherit = free(l.inherit)
         l.noise = free(l.noise)
-        l.delay = held(l.delay, 0.0, 100000.0)
+        l.delay = held(l.delay, -100000.0, 100000.0)
         l.drag = held(l.drag, 0.0, 100000.0)
         l.soft = held(l.soft, 0.0, 100000.0)
         l.detail = held(l.detail, 0.0, 100000.0)
@@ -753,6 +890,11 @@ test "every thing can be described with every element" {
         if s.effect.problems() != "" { dbg("${x.0} ${t.0}: ${s.effect.problems()}") }
         assert s.effect.problems() == ""
     } }
+}
+test "a number of times is said, as advice says it" {
+    let e = preset("dust_puff") ?? Effect {}
+    let r = e.refine("1.4x bigger")
+    assert r.unknown.is_empty() && (r.effect.layers[0].size.hi / e.layers[0].size.hi - 1.4).abs() < 0.02
 }
 test "refining changes what it names and nothing else" {
     let e = preset("explosion") ?? Effect {}

@@ -1,17 +1,19 @@
 //@light
 //@with hand.wgsl
+//@with faces.wgsl
 fn hand_vein(p: vec3f, thin: f32) -> f32 { return pow(1.0 - abs(hand_fbm(p + hand_fbm(p * 2.1 + 4.0) * 1.1) * 2.0 - 1.0), thin); }
 @diagnostic(off, derivative_uniformity) fn look_light(q: Ink) -> vec3f {
   let at = hand_on(q); let g = hand_grow(1.0, 26.0, at.foot); let l = ink_grey(q.albedo); let far = saturate(1.5 - at.foot * 14.0); let key = hand_key(q); var shine = 0.10; var neon = 0.0;
   // Every colour becomes one of the pale ones: pink for warm, sea green for green, lilac for cold; pale things are stone.
-  let c = q.albedo / max(l, 1e-3); let warm = saturate((c.r - c.b) * 0.9) * saturate((c.r - c.g) * 2.5 + 0.35); let green = saturate((c.g - c.b) * 1.1) * saturate((c.g - c.r) * 2.2 + 0.75); let cold = saturate((c.b - c.r) * 1.2); let tone = mix(0.34, 1.0, sqrt(saturate(l * 1.7))); var own = mix(vec3f(0.86, 0.80, 0.92), LOOK_MAIN, warm); own = mix(own, LOOK_SECOND, max(green, f32(q.what == BONES_GRASS || q.what == BONES_LEAF))); own = mix(own, LOOK_ACCENT, cold); own *= tone; own = mix(own, vec3f(1.0, 0.78, 0.76) * (0.55 + 0.45 * tone), hand_skin(q));
+  let c = q.albedo / max(l, 1e-3); let warm = saturate((c.r - c.b) * 0.9) * saturate((c.r - c.g) * 2.5 + 0.35); let green = saturate((c.g - c.b) * 1.1) * saturate((c.g - c.r) * 2.2 + 0.75); let cold = saturate((c.b - c.r) * 1.2); let tone = mix(0.34, 1.0, sqrt(saturate(l * 1.7))); var own = mix(vec3f(0.86, 0.80, 0.92), LOOK_MAIN, warm); own = mix(own, LOOK_SECOND, max(green, f32(q.what == BONES_GRASS || q.what == BONES_LEAF))); own = mix(own, LOOK_ACCENT, cold); own *= tone; own = mix(own, mix(vec3f(1.0, 0.78, 0.76), vec3f(1.0, 0.36, 0.52), 0.6 * ceil(look_mark_lips(q))) * mix(0.30, 1.0, sqrt(saturate(l * 1.7))), hand_skin(q));
   if (at.wide > 1.5 && q.what != BONES_GRASS && q.what != BONES_LEAF && q.n.y > 0.9 && LOOK_TILES > 0.0) {
     // The ground is a floor of polished squares with light in the joints.
     let p = q.w.xz / LOOK_TILES; let f = at.foot / LOOK_TILES; let e = clamp((abs(fract(p * 0.5) - 0.5) - 0.25) / max(f, 1e-4) * 0.5 + 0.5, vec2f(0.0), vec2f(1.0)); let k = mix(0.5, abs(e.x - e.y), saturate(1.6 - f * 3.0)); own = mix(vec3f(0.80, 0.62, 0.84), vec3f(0.10, 0.06, 0.20), k); let v = hand_vein(vec3f(p * 0.7, 1.0), 20.0); own = mix(own, vec3f(0.50, 0.36, 0.62), v * 0.6 * far); shine = 0.35;
     let edge = min(abs(fract(p.x) - 0.5), abs(fract(p.y) - 0.5)); neon = (1.0 - smoothstep(0.010 + f, 0.022 + 2.0 * f, edge)) * saturate(1.3 - f * 5.0);
   } else if (q.what != BONES_GRASS && q.what != BONES_LEAF) { let v = hand_vein(at.p / g.x * 0.9, 14.0); own = mix(own, own * vec3f(0.62, 0.50, 0.90), v * 0.65 * LOOK_VEINS * hand_kept(q)); shine = 0.10 + 0.12 * saturate(l * 2.0); }
+  let dull = max(hand_skin(q), look_mark_lock(q)); if (dull > 0.5) { shine = 0.02; }  // a plane of a head is no mirror
   let r = reflect(-q.v, q.n); let fres = shine + (1.0 - shine) * pow(1.0 - saturate(dot(q.n, q.v)), 5.0) * 0.5; let sky = ink_shown(textureSampleLevel(bones_env, bones_linear, vec3f(r.x, abs(r.y), r.z), 2.5).rgb) * vec3f(1.15, 0.80, 1.10); let up = 0.65 + 0.35 * q.n.y; let sun = smoothstep(0.02, 0.60, key.x); let h = pow(saturate(dot(q.n, normalize(q.v + bones.sun_dir.xyz))), 90.0) * q.shadow * bones.sun_dir.w;
-  return q.glow * vec3f(1.1, 0.8, 1.1) + own * hand_sum(mix(hand_cool(q) * up, q.warm, sun), q.lamps * vec3f(1.0, 0.86, 1.0)) + select(sky * fres * LOOK_GLINT + q.warm * h * 0.5 * LOOK_GLINT, vec3f(0.0), q.what == BONES_GRASS || q.what == BONES_LEAF) + LOOK_NEON * neon * (0.25 + 0.75 * (1.0 - sun * q.day)) * 0.8;
+  return q.glow * vec3f(1.1, 0.8, 1.1) + own * hand_sum(mix(hand_cool(q) * up, q.warm, sun), q.lamps * vec3f(1.0, 0.86, 1.0)) + select(sky * fres * LOOK_GLINT + q.warm * h * (0.5 - 0.44 * dull) * LOOK_GLINT, vec3f(0.0), q.what == BONES_GRASS || q.what == BONES_LEAF) + LOOK_NEON * neon * (0.25 + 0.75 * (1.0 - sun * q.day)) * 0.8;
 }
 fn look_sky(c: vec3f, d: vec3f) -> vec3f {
   let l = ink_grey(c); let day = clamp(ink_day() * 1.1, 0.10, 1.0); var s = mix(vec3f(1.0, 0.45, 0.58), vec3f(0.36, 0.28, 0.80), smoothstep(-0.02, 0.42, d.y)); s = mix(s, vec3f(0.12, 0.50, 0.76), smoothstep(0.35, 0.9, d.y)); let night = 1.0 - smoothstep(0.03, 0.2, ink_day()); s = mix(s, vec3f(1.0, 0.80, 0.90), smoothstep(0.22, 0.80, l) * 0.45); s = s * day + c * night;

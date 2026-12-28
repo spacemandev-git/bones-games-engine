@@ -22,10 +22,14 @@ if held.wheels() { … } else { app.log("level: $name: ${held.missing("cars")}")
 | `obj`, `ply` | these two in `gltf` | 18, 16 | a name that ends like one |
 | `packs` | `game.pack`: what unpacks it and reads the models and pictures in it, `asset` | none there; 104 in a small 3D page | `.pack`, `pack:`, and every release of `tools/pack.sh` |
 | `stuffs` | materials and decals from words, `mat` | 62 | `material`, `decal`, `worn`, `.mat` |
+| `streams` | what decodes a sound while it plays, `mixer.Mixer.add_stream` | 38 | `add_stream` |
 | `takes` | motion capture as `.bvh`, `gltf` and `kit` | 200 | `.bvh`, `.learn_file(`, `.recorded(` |
 | `making` | models made over several frames during play, `live`: without it they are made at once | | `.model(`, `.build(`, `.ask(`, a scene |
 | `dressing` | people of `cast` whose near model comes later: without it all at once | | `.actor(`, `.cast(`, `npc` |
+| `hits` | `Kit.hit`: blows that are felt | 57 | `kit.Hit`, `.hits(`, `.landing(` |
 | `scenes` | no code: without it the kit compiles nothing for scenes, effects and pools when it starts | 0 | `.show(`, `open_scene`, `open_view`, `gfx`, `.frame` |
+| `effects` | effects from words, `vfx` | | `.effect(`, a block `effect` |
+| `senses` | what happens (`the boss lands`) and the files of library/effects, `vfx` and `kit` | 72 | a sentence that says more than what an effect is made of, or words that are worked out. Mods alone do not bring it |
 | `styles` | art styles of models and drawings, `style` | 30 | `style.Choice`, `style.gather`, `art=` |
 | `serif` | `ui.SERIF`, the theme Parchment | 74 | `SERIF`, `Parchment`, `strong 3`, `font: 3` or a `font:` that is worked out, `draw.pictures(` |
 | `heavy` | `ui.HEAVY`, the theme Redline | 62 | `HEAVY`, `Redline`, `strong 2`, as above |

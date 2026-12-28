@@ -1,11 +1,11 @@
 // The browser half of a playtest. The simulation is the same to the bit in a native and in a browser build, so the browser
 // is not explored again: it repeats what was played natively and must end up in the same states at every step.
-import { start, Link, Runs, forget, wholeLog, remedy } from './link.mjs'
+import { start, Link, Runs, forget, wholeLog, remedy, loggedOnPage } from './link.mjs'
 import { troubles } from './shaders.mjs'
 import { mistakes, problems } from './told.mjs'
 import { EV, compile, KEYS, chunks, keyName, shown } from './script.mjs'
 import { EVERY, SIZE, PAD, AXIS, press, release } from './lab.mjs'
-import { ROOT, Refusal, lock, rel, settings } from './core.mjs'
+import { ROOT, Refusal, lock, rel, settings, game } from './core.mjs'
 import { build } from './build.mjs'
 import { cardFree, driver, NO_DRIVER } from '../browser.mjs'
 import { existsSync, mkdtempSync, readFileSync, statSync } from 'node:fs'
@@ -59,7 +59,7 @@ export function stepsOf(text) {
       names.add(shot.toLowerCase()); steps.push({ shot }); continue
     }
     const s = word.split('+').every(k => Object.hasOwn(KEYS, k.toLowerCase())) ? 'press ' + word : word
-    if (!/^(?:(?:hold|press) [\w+]+(?: [\d.]+(?:ms|s|f)?)?|(?:down|up) \w+|wait [\d.]+(?:ms|s|f)?|move \d+ \d+|click(?: (?:left|right|middle))?(?: \d+ \d+)?|wheel -?\d+)$/i.test(s)) throw new Refusal('unknown step "' + word + '"', help)
+    if (!/^(?:(?:hold|press) [\w+]+(?: [\d.]+(?:ms|s|f)?)?|(?:down|up) \w+|wait [\d.]+(?:ms|s|f)?|move \d+ \d+|click(?: (?:left|right|middle))?(?: \d+ \d+)?|wheel -?\d+)$/i.test(s)) throw new Refusal(/^(look|tap|type|pad\d?|stick\d?|trigger\d?|\d+\s*x)\b/i.test(s) ? `"${word}" is a step for bones play and playtest --play: the page is played with a real keyboard and a real mouse` : 'unknown step "' + word + '"', `${help}; also press W, down W … up W, wheel -1`)
     steps.push(compile(s))
   }
   if (steps.length > 500 || steps.reduce((n, s) => n + (s.frames ?? 0), 0) > 60 * 600) throw new Refusal('use at most 500 steps and ten minutes')
@@ -93,6 +93,8 @@ async function delivered(ctx, a) {
   const other = Object.keys(a).find(k => !['game', 'web', 'keys', 'folder', 'quick', 'env'].includes(k))
   if (other) throw new Refusal('--' + other + ' belongs to the automatic playtest', 'give the steps with --keys')
   if (a.folder && a.quick) throw new Refusal('--folder takes a page as it is, so omit --quick')
+  // A game that is not there is refused with the nearest one, before anything reads its folder.
+  if (!a.folder) game(a.game)
   const steps = stepsOf(a.keys ?? ''), query = address(a), began = performance.now()
   const folder = a.folder && resolve(a.game)
   if (folder && !existsSync(join(folder, 'index.html'))) throw new Refusal('no index.html in ' + folder)
@@ -112,7 +114,7 @@ async function delivered(ctx, a) {
       const mode = a.quick || r.preview ? 'QUICK, DO NOT SHIP' : a.folder ? 'folder' : 'delivery'
       const first = r.first === undefined ? 'no picture' : 'first picture ' + r.first + ' ms (' + Math.round(start - began + r.first) + ' ms with build and browser)'
       const report = [`${ok ? 'PASS' : 'FAIL'} ${mode} ${a.game}: ${first}${query && ', ?' + query}, ${steps.length} step${steps.length === 1 ? '' : 's'}, ${r.errors} errors, ${r.warnings} warnings, ${r.gpu} GPU errors, ${r.outside} outside`, r.issue, 'console: ' + rel(r.file)]
-      const said = existsSync(r.file) ? readFileSync(r.file, 'utf8') : '', wrong = mistakes(said), cure = r.errors ? remedy(said) : ''; if (ok && wrong.size) report[0] = report[0].replace('PASS', 'FAIL'); if (cure) report.splice(2, 0, 'That is: ' + cure)
+      const said = existsSync(r.file) ? readFileSync(r.file, 'utf8') : '', wrong = mistakes(said), cure = r.errors ? remedy(said) : ''; if (ok && wrong.size) report[0] = report[0].replace('PASS', 'FAIL'); if (cure) report.splice(2, 0, 'That is: ' + cure); report.push(loggedOnPage(said, r.file))
       return { ok: ok && !wrong.size, text: report.filter(Boolean).join('\n') + problems(wrong), images: r.images }
     } finally { ctx.signal?.removeEventListener('abort', stop); link.close() }
   }, { signal: ctx.signal })
