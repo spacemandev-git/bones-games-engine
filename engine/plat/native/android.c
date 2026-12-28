@@ -1,5 +1,5 @@
 // What only Android asks of a game: the way in, its log, its settings, and the files inside its package. Empty everywhere else.
-// SDL's own activity opens the window and starts `SDL_main` on a thread; the only Java of ours is SDLInputConnection.java beside this file. docs/PHONES_ANDROID.md tells the whole way.
+// SDL's own activity opens the window and starts `SDL_main` on a thread; the only Java of ours is GameActivity.java and SDLInputConnection.java beside this file. docs/PHONES_ANDROID.md tells the whole way.
 #if defined(__ANDROID__)
 #include "bones_plat.h"
 #include <SDL3/SDL.h>
@@ -36,6 +36,11 @@ static void settings_in(void) {
     while (all && (l = strsep(&rest, "\n"))) { char *is = strchr(l, '='); if (is && is > l) { *is = 0; setenv(l, is + 1, 1); } }
     free(all); }
   (*e)->DeleteLocalRef(e, a); }
+
+// The start picture stands since the app was opened (GameActivity.java), so there is only taking it away.
+void bones_cover(int on) {
+  JNIEnv *e = SDL_GetAndroidJNIEnv(); jclass c = on || !e ? NULL : (*e)->FindClass(e, "bones/GameActivity"); if (c) { (*e)->CallStaticVoidMethod(e, c, (*e)->GetStaticMethodID(e, c, "uncover", "()V")); (*e)->DeleteLocalRef(e, c); }
+  if (e && (*e)->ExceptionCheck(e)) (*e)->ExceptionClear(e); }
 
 int main(int argc, char **argv); // the game's own
 __attribute__((visibility("default"))) int SDL_main(int argc, char **argv) { log_on(); settings_in(); int r = main(argc, argv); fflush(NULL); return r; }

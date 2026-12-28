@@ -29,8 +29,18 @@ async function xcode() {
 const natives = kind => existsSync(join(ROOT, `engine/plat/third_party/sdl3/${KINDS[kind].target}/lib/libSDL3.a`)) && existsSync(join(ROOT, `engine/rhi/third_party/wgpu/${KINDS[kind].target}/lib/libwgpu_native.a`))
 /// The ten signs of the team that signs: BONES_APPLE_TEAM, or the first line of ~/.config/bones/apple-team. Never in the repository.
 export function team() { const t = (process.env.BONES_APPLE_TEAM ?? (existsSync(SETTING) ? readFileSync(SETTING, 'utf8') : '')).trim(); if (t && !/^[A-Z0-9]{10}$/.test(t)) throw new Refusal(`"${t}" is not a team id`, `ten capital letters and digits, as developer.apple.com/account shows them under Membership; it stands in ${SHOWN}`); return t || null }
-async function tool(ctx, x, cmd, args, o = {}) { const r = await exec(cmd, args, { signal: ctx.signal, limit: 4 << 20, ...o, env: { ...x.env, ...o.env } }); if (r.code && !o.may) throw new Refusal(`${o.what ?? basename(cmd)} failed\n${faults(r.all)}`, o.todo); return r }
+async function tool(ctx, x, cmd, args, o = {}) { const r = await exec(cmd, args, { signal: ctx.signal, limit: 4 << 20, ...o, env: { ...x.env, ...o.env } }); if (r.code && !o.may) throw new Refusal(`${o.what ?? basename(cmd)} failed\n${faults(r.all)}`, o.next?.(r.all) ?? o.todo); return r }
 const simctl = (ctx, x, args, o) => tool(ctx, x, '/usr/bin/xcrun', ['simctl', ...args], { what: `the simulator (${args[0]})`, ...o })
+/// The next step of docs/PHONES.md, from the words with which Xcode refuses to sign. Bones looks into no keychain and no account. `ipa`: the archive stands, and only the file for the store is missing.
+export function nextStep(t, ipa = false) {
+  const step = (n, w) => `docs/PHONES.md, "On your own iPhone, and signing", step ${n}: ${w}`
+  if (/No Accounts?\b|No account for team|Unable to log in|session has expired|add (a new|your) account/i.test(t)) return step(1, 'sign in to your account in Xcode (Settings, Accounts)')
+  if (/requires a development team|No Team Found|is not a member of|does not have access to/i.test(t)) return step(3, `the ten signs of your own team in ${SHOWN}`)
+  if (/No signing certificate|No certificate for team|signing certificate .* not found|revoked/i.test(t)) return step(2, `make the certificate "Apple ${ipa || /distribution/i.test(t) ? 'Distribution' : 'Development'}" (Manage Certificates)`)
+  if (ipa) return 'docs/PHONES.md, "For the App Store": the first time let Xcode make the profile for the store (Window, Organizer, your archive, Distribute App, App Store Connect, Export)'
+  if (/No profiles? for|provisioning profile|register(ed)? .*(bundle|app) id|devices? .*(registered|provision)/i.test(t)) return step(4, 'open the project once and look at "Signing & Capabilities". No fault there: Xcode has registered the id of the game. A red line names the step before: no account is step 1, no certificate step 2, a team that is not yours step 3')
+  return `docs/PHONES.md, "On your own iPhone, and signing": go through its steps once`
+}
 /// What Xcode complains of, without the thousand lines round it.
 export const faults = t => { const l = [...new Set(t.split('\n').filter(x => /\berror: |^\s*ld: |Undefined symbols|referenced from|^The following build commands failed/.test(x)).map(x => x.trim().replaceAll(ROOT + '/', '')))]; return (l.length ? l : t.trim().split('\n').slice(-12)).slice(0, 14).join('\n') }
 
@@ -49,7 +59,7 @@ export function info(a) {
   return {
     CFBundleDevelopmentRegion: 'en', CFBundleInfoDictionaryVersion: '6.0', CFBundlePackageType: 'APPL', CFBundleExecutable: '$(EXECUTABLE_NAME)', CFBundleIdentifier: '$(PRODUCT_BUNDLE_IDENTIFIER)', CFBundleName: a.name.slice(0, 15), CFBundleDisplayName: a.name,
     CFBundleShortVersionString: a.version, CFBundleVersion: String(a.build), LSRequiresIPhoneOS: true, LSApplicationCategoryType: 'public.app-category.games', UIRequiredDeviceCapabilities: ['arm64', 'metal'],
-    UILaunchScreen: { UIColorName: 'Start', ...(a.start_picture ? { UIImageName: 'StartPicture', UIImageRespectsSafeAreaInsets: true } : {}) }, UIStatusBarHidden: true, UIViewControllerBasedStatusBarAppearance: true,
+    UILaunchScreen: { UIColorName: 'Start', UIImageName: 'StartPicture', UIImageRespectsSafeAreaInsets: false }, UIStatusBarHidden: true, UIViewControllerBasedStatusBarAppearance: true,
     UISupportedInterfaceOrientations: turns, 'UISupportedInterfaceOrientations~ipad': all ? [...UPRIGHT, ...WIDE] : a.orientation === 'portrait' ? UPRIGHT : WIDE, ...(all ? {} : { UIRequiresFullScreen: true }), // an iPad would otherwise ask for all four
     UIApplicationSceneManifest: { UIApplicationSupportsMultipleScenes: false, UISceneConfigurations: { UIWindowSceneSessionRoleApplication: [{ UISceneConfigurationName: 'Game', UISceneDelegateClassName: 'SDLUIKitSceneDelegate' }] } },
     CADisableMinimumFrameDurationOnPhone: true, UIApplicationSupportsIndirectInputEvents: true, GCSupportsControllerUserInteraction: true, GCSupportedGameControllers: [{ ProfileName: 'ExtendedGamepad' }],
@@ -67,12 +77,12 @@ export function unsaid(symbols, told = {}, privacy = PRIVACY) {
 }
 
 const FRAMES = ['UIKit', 'Foundation', 'CoreFoundation', 'CoreGraphics', 'CoreText', 'QuartzCore', 'Metal', 'AVFoundation', 'AudioToolbox', 'CoreAudio', 'CoreMedia', 'CoreVideo', 'GameController', 'CoreHaptics', 'ImageIO', 'UniformTypeIdentifiers', 'OpenGLES']
-const SOURCES = ['tools/ios/main.c', ...['platform', 'pads', 'link', 'net', 'ios'].map(f => `engine/plat/native/${f}.c`), 'engine/rhi/native/gpu.c']
+const SOURCES = ['tools/ios/main.c', ...['platform.c', 'pads.c', 'link.c', 'net.c', 'ios.m'].map(f => `engine/plat/native/${f}`), 'engine/rhi/native/gpu.c']
 /// The project of Xcode, whole: one target, whose library lies in lib-iphoneos and lib-iphonesimulator beside it.
 export function project(a, signer) {
   let n = 0; const objects = {}, add = o => { const id = (++n).toString(16).toUpperCase().padStart(24, '0'); objects[id] = o; return id }, say = v => Array.isArray(v) ? `(${v.map(say).join(', ')})` : typeof v === 'object' ? `{${Object.entries(v).map(([k, x]) => `${say(k)} = ${say(x)};`).join(' ')}}` : /^[A-Za-z0-9_./]+$/.test(v) ? String(v) : `"${String(v).replace(/[\\"]/g, '\\$&').replaceAll('\n', '\\n')}"`
   const file = (path, type) => add({ isa: 'PBXFileReference', lastKnownFileType: type, name: basename(path), path, sourceTree: path[0] === '/' ? '<absolute>' : '<group>' }), built = f => add({ isa: 'PBXBuildFile', fileRef: f })
-  const sources = SOURCES.map(f => file(join(ROOT, f), 'sourcecode.c.c')), art = file('Assets.xcassets', 'folder.assetcatalog'), privacy = file('PrivacyInfo.xcprivacy', 'text.xml'), product = add({ isa: 'PBXFileReference', explicitFileType: 'wrapper.application', includeInIndex: 0, path: `${a.game}.app`, sourceTree: 'BUILT_PRODUCTS_DIR' })
+  const sources = SOURCES.map(f => file(join(ROOT, f), f.endsWith('.m') ? 'sourcecode.c.objc' : 'sourcecode.c.c')), art = file('Assets.xcassets', 'folder.assetcatalog'), privacy = file('PrivacyInfo.xcprivacy', 'text.xml'), product = add({ isa: 'PBXFileReference', explicitFileType: 'wrapper.application', includeInIndex: 0, path: `${a.game}.app`, sourceTree: 'BUILT_PRODUCTS_DIR' })
   const products = add({ isa: 'PBXGroup', children: [product], name: 'Products', sourceTree: '<group>' }), main = add({ isa: 'PBXGroup', children: [...sources, art, privacy, file('Info.plist', 'text.plist.xml'), products], sourceTree: '<group>' })
   const phase = (isa, files, more = {}) => add({ isa, buildActionMask: 2147483647, files, runOnlyForDeploymentPostprocessing: 0, ...more })
   const phases = [phase('PBXSourcesBuildPhase', sources.map(built)), phase('PBXFrameworksBuildPhase', []), phase('PBXResourcesBuildPhase', [built(art), built(privacy)]),
@@ -81,7 +91,7 @@ export function project(a, signer) {
   const both = f => ['ios-arm64', 'ios-sim-arm64'].map((t, i) => [`[sdk=${['iphoneos', 'iphonesimulator'][i]}*]`, join(ROOT, f, t)])
   const settings = {
     SDKROOT: 'iphoneos', SUPPORTED_PLATFORMS: 'iphoneos iphonesimulator', ARCHS: 'arm64', IPHONEOS_DEPLOYMENT_TARGET: MIN, TARGETED_DEVICE_FAMILY: '1,2', SUPPORTS_MACCATALYST: 'NO', PRODUCT_NAME: a.game, PRODUCT_BUNDLE_IDENTIFIER: a.id, INFOPLIST_FILE: 'Info.plist', GENERATE_INFOPLIST_FILE: 'NO', MARKETING_VERSION: a.version, CURRENT_PROJECT_VERSION: a.build, ASSETCATALOG_COMPILER_APPICON_NAME: 'AppIcon',
-    ALWAYS_SEARCH_USER_PATHS: 'NO', CODE_SIGN_STYLE: 'Automatic', DEVELOPMENT_TEAM: signer ?? '', GCC_C_LANGUAGE_STANDARD: 'gnu17', GCC_OPTIMIZATION_LEVEL: '2', CLANG_ENABLE_MODULES: 'NO', DEAD_CODE_STRIPPING: 'YES', DEBUG_INFORMATION_FORMAT: 'dwarf-with-dsym', ENABLE_BITCODE: 'NO', ENABLE_USER_SCRIPT_SANDBOXING: 'NO', ONLY_ACTIVE_ARCH: 'NO', COPY_PHASE_STRIP: 'NO', STRIP_INSTALLED_PRODUCT: 'YES', STRIP_STYLE: 'non-global', OTHER_CFLAGS: ['-Wno-unused-parameter'],
+    ALWAYS_SEARCH_USER_PATHS: 'NO', CODE_SIGN_STYLE: 'Automatic', DEVELOPMENT_TEAM: signer ?? '', GCC_C_LANGUAGE_STANDARD: 'gnu17', GCC_OPTIMIZATION_LEVEL: '2', CLANG_ENABLE_MODULES: 'NO', CLANG_ENABLE_OBJC_ARC: 'YES', DEAD_CODE_STRIPPING: 'YES', DEBUG_INFORMATION_FORMAT: 'dwarf-with-dsym', ENABLE_BITCODE: 'NO', ENABLE_USER_SCRIPT_SANDBOXING: 'NO', ONLY_ACTIVE_ARCH: 'NO', COPY_PHASE_STRIP: 'NO', STRIP_INSTALLED_PRODUCT: 'YES', STRIP_STYLE: 'non-global', OTHER_CFLAGS: ['-Wno-unused-parameter'],
     OTHER_LDFLAGS: ['-ObjC', '-lgame', '-lSDL3', '-lwgpu_native', '-lobjc', '-liconv', ...FRAMES.flatMap(f => ['-framework', f])]
   }
   both('engine/plat/third_party/sdl3').forEach(([k, d], i) => { const w = both('engine/rhi/third_party/wgpu')[i][1]; settings[`HEADER_SEARCH_PATHS${k}`] = [join(ROOT, 'engine/plat/native'), join(ROOT, 'engine/rhi/native'), join(d, 'include'), join(w, 'include')].map(p => `"${p}"`); settings[`LIBRARY_SEARCH_PATHS${k}`] = [`"$(SRCROOT)/lib-${['iphoneos', 'iphonesimulator'][i]}"`, `"${join(d, 'lib')}"`, `"${join(w, 'lib')}"`] })
@@ -104,13 +114,20 @@ export function square(im, n, under = [0, 0, 0]) {
   }
   return { w: n, h: n, px }
 }
+/// The icon with the round corners that the system gives it, on the colour of the start: without a picture of its own a game begins with it.
+export function rounded(im, n, on) {
+  const s = square(im, n, on), r = n * 0.225; for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) { const dx = Math.max(r - x - 0.5, x + 0.5 - (n - r), 0), dy = Math.max(r - y - 0.5, y + 0.5 - (n - r), 0), k = Math.min(1, Math.max(0, r - Math.hypot(dx, dy) + 0.5)), o = (y * n + x) * 4; if (k < 1) for (let j = 0; j < 3; j++) s.px[o + j] = Math.round(s.px[o + j] * k + on[j] * (1 - k)) }
+  return s
+}
 const rgb = c => [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16))
 /// Icon, colour and picture of the start, as a catalogue of Xcode.
 function art(a, dir, icon) {
   const put = (d, files) => { const at = join(dir, d); mkdirSync(at, { recursive: true }); writeFileSync(join(at, 'Contents.json'), JSON.stringify({ ...files, info: { author: 'xcode', version: 1 } }, null, 2)); return at }, c = rgb(a.start)
   put('.', {}); save(join(put('AppIcon.appiconset', { images: [{ filename: 'icon.png', idiom: 'universal', platform: 'ios', size: '1024x1024' }] }), 'icon.png'), square(icon, 1024, c))
   put('Start.colorset', { colors: [{ idiom: 'universal', color: { 'color-space': 'srgb', components: { red: String(c[0] / 255), green: String(c[1] / 255), blue: String(c[2] / 255), alpha: '1.000' } } }] })
+  // 160 points across, drawn for the finest screens. The view over the game (engine/plat/native/ios.m) shows the same one.
   if (a.start_picture) writeFileSync(join(put('StartPicture.imageset', { images: [{ filename: 'start.png', idiom: 'universal' }] }), 'start.png'), readFileSync(a.start_picture))
+  else { const at = put('StartPicture.imageset', { images: [2, 3].map(k => ({ filename: `start@${k}x.png`, idiom: 'universal', scale: `${k}x` })) }); for (const k of [2, 3]) save(join(at, `start@${k}x.png`), rounded(icon, 160 * k, c)) }
 }
 /// The entry points for browsers give a game one thread. Where its own `main` gives it all of them, so does this small package beside it, which is there only while the library is built.
 export function threaded(g, sources) {
@@ -191,7 +208,7 @@ export function lacks(a, x = {}) {
   if (!a.given.has('version')) no('it has no version', 'lines "version 1.0" and "build 1" in phone.txt; the build has to grow with every upload')
   if (a.online && !a.encryption) no('it can play over the network, and Bones encrypts that by itself (ChaCha20-Poly1305 and X25519, which are standard, but not Apple\'s)', '"encryption standard" in phone.txt; for sale in France App Store Connect then asks for a French declaration. "encryption none" is only right for a game that never opens a room or a server')
   if (x.sdk !== undefined && !(parseFloat(x.sdk) >= SDK)) no(`the SDK here is iOS ${x.sdk || '?'}`, `Apple takes uploads made with the SDK of iOS ${SDK} or newer: a newer Xcode`)
-  if (x.team === null) no('nobody signs it yet', `the id of your team in ${SHOWN} or BONES_APPLE_TEAM: ten signs, from developer.apple.com/account. ${HOW}`)
+  if (x.team === null) no('nobody signs it yet', `docs/PHONES.md, "On your own iPhone, and signing", steps 1 to 3: sign in to Xcode, make both certificates, and put the ten signs of your team into ${SHOWN} (or BONES_APPLE_TEAM)`)
   return out
 }
 async function check(ctx, a) {
@@ -207,11 +224,11 @@ async function store(ctx, a) {
   return lock(`phone-ios-${a.game}`, async () => {
     const { dir, proj } = await lay(ctx, x, a, 'phone'), arch = join(dir, `${a.game}.xcarchive`), out = join(dir, 'store'); for (const d of [arch, out]) rmSync(d, { recursive: true, force: true })
     // Without -allowProvisioningUpdates Xcode changes nothing in the account: what it needs was made there once by its owner.
-    const todo = `sign once by hand: open ${rel(proj)}, choose the target, "Signing & Capabilities", your team; then Product, Archive. ${HOW}`
-    await tool(ctx, x, '/usr/bin/xcodebuild', ['-project', proj, '-scheme', a.game, '-configuration', 'Release', '-destination', KINDS.phone.to, '-derivedDataPath', join(dir, 'made'), '-archivePath', arch, '-quiet', 'archive'], { what: 'the archive', todo, timeout: 1200000 })
+    const again = `, then again: tools/bones phone store ${a.game} --system ios`
+    await tool(ctx, x, '/usr/bin/xcodebuild', ['-project', proj, '-scheme', a.game, '-configuration', 'Release', '-destination', KINDS.phone.to, '-derivedDataPath', join(dir, 'made'), '-archivePath', arch, '-quiet', 'archive'], { what: 'signing or making the archive', next: t => `${nextStep(t)}\n    the project is ${rel(proj)}${again}`, timeout: 1200000 })
     const app = join(arch, 'Products/Applications', `${a.game}.app`), gaps = await gapsOf(ctx, x, app, a); if (gaps.length) throw new Refusal(`Apple would send it back\n  ${gaps.join('\n  ')}`, 'this is a fault of Bones: docs/PHONES.md, "The privacy manifest"')
     const opt = join(dir, 'export.plist'); writeFileSync(opt, plist({ method: 'app-store-connect', destination: 'export', signingStyle: 'automatic', teamID: team(), uploadSymbols: true, manageAppVersionAndBuildNumber: false }))
-    await tool(ctx, x, '/usr/bin/xcodebuild', ['-exportArchive', '-archivePath', arch, '-exportPath', out, '-exportOptionsPlist', opt], { what: 'the file for the store', todo, timeout: 1200000 })
+    await tool(ctx, x, '/usr/bin/xcodebuild', ['-exportArchive', '-archivePath', arch, '-exportPath', out, '-exportOptionsPlist', opt], { what: 'making the file for the store', next: t => `${nextStep(t, true)}\n    the archive is ${rel(arch)}${again}`, timeout: 1200000 })
     const ipa = readdirSync(out).find(f => f.endsWith('.ipa')); if (!ipa) throw new Refusal('Xcode made no .ipa', `look into ${rel(out)}`)
     return { text: `${rel(join(out, ipa))}\n${rel(arch)}\nnothing was uploaded. You do that: Apple's app Transporter takes the .ipa, or in Xcode Window, Organizer, "Distribute App"` }
   }, { signal: ctx.signal, wait: 1200000 })

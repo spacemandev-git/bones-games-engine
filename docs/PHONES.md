@@ -38,17 +38,20 @@ build 1                      # one more for every upload
 icon icon.png                # 1024x1024; without the line icon.png beside it, else a picture of the game
 orientation landscape        # or portrait, or any
 start #0b0b10                # the colour of the screen while the game loads
-start_picture start.png      # in the middle of it
+start_picture start.png      # in the middle of it; without the line the icon
 encryption none              # only for games with rooms or servers, see below
 ```
 
 ## What is different on a phone
+- **The start:** the first one after an install compiles the shaders: 11 s for `start_third` in the simulator, later starts 0.8 s. Until the game's first whole picture its icon or `start_picture` stands there, from the
+  second second on with a ring that turns. The log says `[bones] first picture after N s`. How long a real phone takes is not measured yet.
 - **The keyboard** comes when a text field waits and goes after it, and the picture moves up so that the field stays above it. `kit` does that; a game without it calls `app.App.keyboard(ui.wants_keyboard())` after `Ui.finish`.
+  Return ends the line, once, and the keyboard goes; a finger on the field brings it back. All fields of `ui` have one line.
   Autocorrection works as in any app; with a real keyboard at the phone it is off, because SDL could not take the old word away. Emoji and Chinese are drawn by iOS itself where a game asks for text in every language (`speak`).
 - **Another app, a call, the home button:** `EV_BLUR` comes, the sound stops, and the game has that one frame to save in. Then it stands still until the player is back. The system may end it meanwhile without another word,
   so save then, or as you always do at every step that counts. `kit` opens its pause menu, and saves settings that are just being changed.
 - **Turning:** with `orientation any` the picture follows the phone. A game for one way up fills an iPad only when that is held so; since iPadOS 26 it stands smaller in the middle otherwise.
-- **The edges:** `kit` keeps its interface clear of notch, round corners and home bar. Without it, `app.App.edges` tells how wide they are.
+- **The edges:** `kit` keeps its interface clear of notch, round corners and home bar. A game with `ui` alone says `g.ui.keep_clear(g.app.edges)` before `begin`, and one that paints its signs itself adds the pixels of `app.App.edges`.
 - **Fingers:** `KitDesc.touch_controls` has a stick on the left, the camera on the right and a button for each action, from the first picture on.
 - **Sound** opens beside the game, a moment after the first picture. It is silenced by the switch or button on the side of the phone, and music that plays goes on beside the game.
 - **Gamepads** come through Apple's GameController: those that iOS knows, without their gyro. Not tried yet.
@@ -71,12 +74,12 @@ Bones never signs in anywhere and touches no certificate. This is done once, by 
 3. Put the ten signs of your team (<https://developer.apple.com/account>, "Membership details", "Team ID") into a file outside the repository:
    `mkdir -p ~/.config/bones && echo ABCDE12345 > ~/.config/bones/apple-team`. For a single command `BONES_APPLE_TEAM` does the same.
 4. `tools/bones phone build my_game --system ios`, then open `build/phone/ios/my_game/my_game.xcodeproj`. Choose the target, **Signing & Capabilities**, and look that **Automatically manage signing** is on and shows no
-   fault: Xcode then registers the id of the game. The project is written anew by every build, so change nothing in it by hand.
+   fault: Xcode then registers the id of the game. A red line there means a step before this one: no account is step 1, no certificate step 2, a team that is not yours step 3. The project is written anew by every build, so change nothing in it by hand.
 5. **To try it on your phone:** plug it in, allow **Developer Mode** on it (Settings, Privacy & Security), run
    `tools/bones phone build my_game --system ios --device phone`, open the project, choose the phone at the top of Xcode and press the **play** button.
 
 ## For the App Store
-`tools/bones phone check` says what a game still lacks, and `phone store` refuses until that is mended. Then it makes `build/phone/ios/my_game/store/my_game.ipa`. The first time, before Apple's profile for the store exists, let Xcode make it:
+`tools/bones phone check` says what a game still lacks, and `phone store` refuses until that is mended. When Xcode cannot sign, it names the step above that comes next. Then it makes `build/phone/ios/my_game/store/my_game.ipa`. The first time, before Apple's profile for the store exists, let Xcode make it:
 **Window, Organizer**, choose the archive, **Distribute App, App Store Connect, Export**, "Automatically manage signing". From then on the command does it alone.
 
 You upload it: with Apple's app **Transporter** (drag the `.ipa` into it, **Deliver**), or in the Organizer with **Distribute App, App Store Connect, Upload**. In App Store Connect the game needs pictures (6.9 inch iPhone, 13 inch iPad),

@@ -151,6 +151,17 @@ static void keyboard_waits(void) { SDL_Window *w = phone(1); uint32_t q[384]; CH
   bones_plat_keyboard(1); CHECK(SDL_TextInputActive(w)); bones_plat_keyboard(1); CHECK(SDL_TextInputActive(w)); bones_plat_keyboard(0); CHECK(!SDL_TextInputActive(w));
   // A keyboard on the screen says so with its Backspace, a real one does not.
   bones_plat_keyboard(1); SDL_Event e = { .key = { .type = SDL_EVENT_KEY_DOWN, .scancode = SDL_SCANCODE_BACKSPACE, .down = true } }; SDL_PushEvent(&e); e.key.which = 3; SDL_PushEvent(&e); CHECK(bones_plat_poll(q, N(q)) == 2 && q[2] == F(1) && q[8] == 0); }
+// A sound device that never answers, as that of a remote desktop without its visitor, costs a second and not the game; one that answers late is heard from then on; a healthy one is there at once.
+extern int bones_plat_slow_sound; static double opened_in(int ms) { bones_plat_slow_sound = ms; phone(0); double t = bones_plat_now_ms(); CHECK(bones_plat_audio_open() == 48000); return bones_plat_now_ms() - t; }
+static void sound_hangs(void) { double t = opened_in(1 << 30); CHECK(t > 900 && t < 3000); float x[960] = { 0 }; for (int i = 0; i < 20; i++) { t = bones_plat_now_ms(); CHECK(bones_plat_audio_queued() > 40000 && bones_plat_audio_open() == 48000); bones_plat_audio_push(x, N(x)); CHECK(bones_plat_now_ms() - t < 100); } }
+static void sound_late(void) { opened_in(1800); CHECK(bones_plat_audio_queued() > 40000); int i = 0; while (bones_plat_audio_queued() > 40000) { CHECK(++i < 500); SDL_Delay(10); } float x[9600] = { 0 }; bones_plat_audio_push(x, N(x)); CHECK(bones_plat_audio_queued() > 0); for (i = 0; bones_plat_audio_queued(); i++) { CHECK(i < 300); SDL_Delay(10); } }
+static void sound_healthy(void) { double t = opened_in(0); CHECK(t < 900 && bones_plat_audio_queued() == 0); float x[9600] = { 0 }; bones_plat_audio_push(x, N(x)); CHECK(bones_plat_audio_queued() > 0); }
+// The start picture stays over a loading screen and over a picture that made pipelines, and goes with the first that is whole, or the eighth. A desktop has none.
+uint32_t bones_plat_built(void), bones_plat_loading(uint32_t); void bones_plat_making(void);
+static int covered(void) { return bones_plat_built() >> 1; }
+static void start_picture(void) { phone(1); CHECK(covered()); for (int i = 0; i < 20; i++) { bones_plat_making(); bones_plat_loading(2); bones_plat_present(); CHECK(covered()); } bones_plat_making(); bones_plat_present(); CHECK(covered()); bones_plat_loading(0); bones_plat_present(); CHECK(!covered()); bones_plat_loading(2); bones_plat_present(); CHECK(!covered()); }
+static void start_picture_ends(void) { phone(1); for (int i = 0; i < 7; i++) { bones_plat_making(); bones_plat_present(); CHECK(covered()); } bones_plat_making(); bones_plat_present(); CHECK(!covered()); }
+static void start_picture_none(void) { phone(0); CHECK(!covered()); }
 static void keyboard_at_once(void) { SDL_Window *w = phone(0); uint32_t q[4]; CHECK(SDL_TextInputActive(w)); CHECK(!bones_plat_edges(q, 4)); }
 static int SDLCALL comes_back(void *at) { SDL_Delay(150); *(double *)at = bones_plat_now_ms(); SDL_SendAppEvent(SDL_EVENT_WILL_ENTER_FOREGROUND); SDL_SendAppEvent(SDL_EVENT_DID_ENTER_FOREGROUND); return 0; }
 // Another app comes in front: the game hears of it and has one frame to save in, then it stands still, without sound, until it is back.
@@ -291,7 +302,7 @@ static const struct { const char *name; void (*run)(void); const char *env; } CA
   { "leaving", leaving },
 #endif
 #ifndef _WIN32 // These need fork, links between files, a Unix socket, or functions of SDL that its DLL keeps to itself.
-  { "fingers", fingers }, { "keyboard_waits", keyboard_waits }, { "keyboard_at_once", keyboard_at_once }, { "sent_away", sent_away }, { "files", files }, { "released", released }, { "unopened", unopened }, { "link_lines", link_lines },
+  { "fingers", fingers }, { "keyboard_waits", keyboard_waits }, { "keyboard_at_once", keyboard_at_once }, { "start_picture", start_picture }, { "start_picture_ends", start_picture_ends }, { "start_picture_none", start_picture_none }, { "sent_away", sent_away }, { "sound_hangs", sound_hangs }, { "sound_late", sound_late }, { "sound_healthy", sound_healthy }, { "files", files }, { "released", released }, { "unopened", unopened }, { "link_lines", link_lines },
 #endif
 #ifdef _WIN32
   { "direct3d", direct3d, "BONES_BACKEND=dx12" },

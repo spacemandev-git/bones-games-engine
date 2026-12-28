@@ -2,6 +2,8 @@
 // tools/agent/ios.mjs compiles this beside platform.c; other systems do without.
 #include <CoreGraphics/CoreGraphics.h>
 #include <CoreText/CoreText.h>
+#include <SDL3/SDL.h>
+#import <UIKit/UIKit.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -25,3 +27,21 @@ int32_t bones_plat_font_ink(const uint8_t *p, size_t n, float em, uint32_t thick
         const float say[] = { (float)W, (float)H, (float)x0 - (float)m, (float)y0 - (float)top, (float)on, (float)hue }; memcpy(f, say, sizeof say); made = (int32_t)(W * H * 4); } }
     if (g) CGContextRelease(g); CGColorSpaceRelease(c); free(b); }
   if (line) CFRelease(line); if (t) CFRelease(t); if (a) CFRelease(a); if (font) CFRelease(font); if (s) CFRelease(s); return made; }
+// ---- the start picture
+// The system's launch screen goes as soon as the window is there, and the first picture of a game comes seconds later. In between lies the same picture as a view over the window: `on` once, before
+// the card opens, and off with the first whole picture. What moves is handed to Core Animation at once, which goes on by itself while the game keeps the main thread busy.
+static UIView *cover;
+static CGFloat bright(UIColor *c) { CGFloat r = 0, g = 0, b = 0, a = 0; [c getRed:&r green:&g blue:&b alpha:&a]; return 0.3 * r + 0.59 * g + 0.11 * b; }
+static CAShapeLayer *ring(UIColor *on) { CAShapeLayer *l = [CAShapeLayer layer]; const CGFloat d = 36; l.bounds = CGRectMake(0, 0, d, d); l.path = [UIBezierPath bezierPathWithArcCenter:CGPointMake(d / 2, d / 2) radius:d / 2 - 2 startAngle:0 endAngle:1.5 * M_PI clockwise:YES].CGPath;
+  l.fillColor = nil; l.strokeColor = [on colorWithAlphaComponent:0.7].CGColor; l.lineWidth = 3; l.lineCap = kCALineCapRound;
+  CABasicAnimation *turn = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"]; turn.fromValue = @0; turn.toValue = @(2 * M_PI); turn.duration = 1; turn.repeatCount = HUGE_VALF; turn.removedOnCompletion = NO; [l addAnimation:turn forKey:@"turn"];
+  // Most starts are over before anybody asks whether something happens.
+  CABasicAnimation *come = [CABasicAnimation animationWithKeyPath:@"opacity"]; come.fromValue = @0; come.toValue = @1; come.beginTime = CACurrentMediaTime() + 1.5; come.duration = 0.4; come.fillMode = kCAFillModeBackwards; [l addAnimation:come forKey:@"come"]; return l; }
+void bones_cover(int on) {
+  if (!on) { UIView *v = cover; cover = nil; [UIView animateWithDuration:0.2 animations:^{ v.alpha = 0; } completion:^(BOOL done) { (void)done; [v removeFromSuperview]; }]; return; }
+  int n = 0; SDL_Window **all = SDL_GetWindows(&n); UIWindow *win = n ? (__bridge UIWindow *)SDL_GetPointerProperty(SDL_GetWindowProperties(all[0]), SDL_PROP_WINDOW_UIKIT_WINDOW_POINTER, NULL) : nil; SDL_free(all); if (!win || cover) return;
+  UIColor *ground = [UIColor colorNamed:@"Start"] ?: UIColor.blackColor; UIImage *picture = [UIImage imageNamed:@"StartPicture"]; const CGRect box = win.bounds;
+  cover = [[UIView alloc] initWithFrame:box]; cover.backgroundColor = ground; cover.userInteractionEnabled = NO; cover.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+  UIImageView *in = [[UIImageView alloc] initWithFrame:cover.bounds]; in.image = picture; in.autoresizingMask = cover.autoresizingMask; in.contentMode = picture.size.width > box.size.width || picture.size.height > box.size.height ? UIViewContentModeScaleAspectFit : UIViewContentModeCenter; [cover addSubview:in];
+  UIView *foot = [[UIView alloc] initWithFrame:CGRectMake(box.size.width / 2, box.size.height - 48, 0, 0)]; foot.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleTopMargin; [foot.layer addSublayer:ring(bright(ground) > 0.6 ? UIColor.blackColor : UIColor.whiteColor)]; [cover addSubview:foot];
+  [win addSubview:cover]; [win layoutIfNeeded]; [CATransaction flush]; }
