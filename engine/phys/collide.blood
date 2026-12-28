@@ -96,7 +96,7 @@ fn over_face(p: Pool, a: Convex, b: Convex, m: math.Mat3, t: math.Vec3, was: mat
     let flat = a.core is .Box | .Hull
     if flat {
         let g = p.hulls[a.hull.to_u64()]
-        f = facing(g, was)
+        f = topmost(g.planes, was)
         n = g.normals[f]
         off = g.offs[f]
     } else if !(a.core is .Cylinder && was.y.abs() > 0.9) { return out }
@@ -105,7 +105,10 @@ fn over_face(p: Pool, a: Convex, b: Convex, m: math.Mat3, t: math.Vec3, was: mat
     let (at, room) = if s > 0.0 { (mad(q, n, -s), 0.0f32) } else { (q, s) }
     if flat {
         let g = p.hulls[a.hull.to_u64()]
-        for k in 0..g.normals.len() { if k != f && g.normals[k].dot(at) - g.offs[k] > room { return out } }
+        for i in 0..g.planes.len() / 16 {
+            let over = std.simd.boolx4.bitmask(along4(g.planes, i * 16, all_four(at)) - load(g.planes, i * 16 + 12) > splat(room))
+            if (if i == f / 4 { over & ~(1u32 << (f & 3).to_u32()) } else { over }) != 0 { return out }
+        }
     } else if a.h.x + room < 0.0 || at.x * at.x + at.z * at.z > (a.h.x + room) * (a.h.x + room) || at.y * n.y < -off - room { return out }
     Near { over: s < 0.0, dist: s - a.r - b.r, n, pa: mad(q, n, a.r - s), pb: mad(q, n, -b.r) }
 }
@@ -215,7 +218,7 @@ fn feature(p: Pool, c: Convex, d: math.Vec3) -> Feat {
         }
         .Box | .Hull => {
             let g = p.hulls[c.hull.to_u64()]
-            f = hull_face(g, facing(g, d))
+            f = hull_face(g, topmost(g.planes, d))
         }
         .Tri => {
             let n = unit(c.t[1].sub(c.t[0]).cross(c.t[2].sub(c.t[0])))
@@ -234,17 +237,6 @@ fn feature(p: Pool, c: Convex, d: math.Vec3) -> Feat {
         }
     }
     f
-}
-fn facing(g: Hull, d: math.Vec3) -> u64 {
-    let (best, at) = (-BIG, 0u64)
-    for f in 0..g.normals.len() {
-        let x = g.normals[f].dot(d)
-        if x > best {
-            best = x
-            at = f
-        }
-    }
-    at
 }
 fn hull_face(g: Hull, k: u64) -> Feat {
     let f = FEAT0
@@ -426,15 +418,6 @@ fn near_contact(p: Pool, a: Convex, b: Convex, m: math.Mat3, t: math.Vec3, g: Ne
     out.push(one_point(g.n, g.pa.add(g.pb).scale(0.5), g.dist))
 }
 
-/// How low the lowest of `v` lies along `d`, plus `more`. It stops looking once that is below `enough`.
-fn lowest(v: [math.Vec3], d: math.Vec3, more: f32, enough: f32) -> f32 {
-    let low = BIG
-    for p in v {
-        low = fmin(low, d.dot(p))
-        if low + more < enough { break }
-    }
-    low + more
-}
 /// Two polyhedra by the separating axis test: faces of both, then pairs of edges whose arcs cross on the Gauss map.
 fn by_sat(a: Hull, b: Hull, m: math.Mat3, t: math.Vec3, margin: f32, mut out: Vec<Cand>) {
     let (sa, fa) = (-BIG, 0u64)
@@ -442,7 +425,7 @@ fn by_sat(a: Hull, b: Hull, m: math.Mat3, t: math.Vec3, margin: f32, mut out: Ve
     for f in 0..a.normals.len() {
         let n = a.normals[f]
         let d = tmv(m, n)
-        let s = lowest(b.verts, d, n.dot(t) - a.offs[f], sa)
+        let s = lowest(b.corners, d, n.dot(t) - a.offs[f], sa)
         if s > margin { return }
         if s > sa {
             sa = s
@@ -453,7 +436,7 @@ fn by_sat(a: Hull, b: Hull, m: math.Mat3, t: math.Vec3, margin: f32, mut out: Ve
     for f in 0..b.normals.len() {
         let n = b.normals[f]
         let d = mv(m, n)
-        let s = lowest(a.verts, d, n.dot(back) - b.offs[f], fmax(sa, sb))
+        let s = lowest(a.corners, d, n.dot(back) - b.offs[f], fmax(sa, sb))
         if s > margin { return }
         if s > sb {
             sb = s
@@ -463,12 +446,7 @@ fn by_sat(a: Hull, b: Hull, m: math.Mat3, t: math.Vec3, margin: f32, mut out: Ve
     let (se, ne, ea, eb) = (-BIG, V0, 0u64, 0u64)
     // The hulls overlap here, so the edges that cross lie where their boxes do.
     let (ka, kb) = (a.edges.len() / 4, b.edges.len() / 4)
-    let (box_a, box_b) = (NOBOX, NOBOX)
-    for v in a.verts { box_a = Box3 { lo: vmin(box_a.lo, v), hi: vmax(box_a.hi, v) } }
-    for v in b.verts {
-        let q = mv(m, v).add(t)
-        box_b = Box3 { lo: vmin(box_b.lo, q), hi: vmax(box_b.hi, q) }
-    }
+    let (box_a, box_b) = (a.around(math.Mat3.IDENTITY, V0), b.around(m, t))
     let both = grow(Box3 { lo: vmax(box_a.lo, box_b.lo), hi: vmin(box_a.hi, box_b.hi) }, 0.001)
     let mine = [0u8; 200]
     let count: u64 = 0
@@ -517,11 +495,11 @@ fn by_sat(a: Hull, b: Hull, m: math.Mat3, t: math.Vec3, margin: f32, mut out: Ve
         return
     }
     if sa >= sb - 0.001 {
-        let q = hull_face(b, facing(b, tmv(m, a.normals[fa]).neg())).move_by(m, t)
+        let q = hull_face(b, topmost(b.planes, tmv(m, a.normals[fa]).neg())).move_by(m, t)
         let _ = face_contact(hull_face(a, fa), q, 0.0, 0.0, true, margin, mut out)
     } else {
         let r = hull_face(b, fb).move_by(m, t)
-        let _ = face_contact(r, hull_face(a, facing(a, r.nrm.neg())), 0.0, 0.0, false, margin, mut out)
+        let _ = face_contact(r, hull_face(a, topmost(a.planes, r.nrm.neg())), 0.0, 0.0, false, margin, mut out)
     }
 }
 
@@ -779,7 +757,7 @@ fn tri_hull(g: Hull, t: [math.Vec3; 3], n: math.Vec3, sharp: u8, solid: bool, ma
     let st = lo - plane
     if st > margin { return }
     if lo + hi < 2.0 * plane {
-        if solid { let _ = face_contact(tri_feat(t, n), hull_face(g, facing(g, n.neg())), 0.0, 0.0, false, margin, mut out) }
+        if solid { let _ = face_contact(tri_feat(t, n), hull_face(g, topmost(g.planes, n.neg())), 0.0, 0.0, false, margin, mut out) }
         return
     }
     let (sf, ff) = (-BIG, 0u64)
@@ -838,7 +816,7 @@ fn tri_hull(g: Hull, t: [math.Vec3; 3], n: math.Vec3, sharp: u8, solid: bool, ma
             }
         }
     }
-    let _ = face_contact(tri, hull_face(g, facing(g, n.neg())), 0.0, 0.0, false, margin, mut out)
+    let _ = face_contact(tri, hull_face(g, topmost(g.planes, n.neg())), 0.0, 0.0, false, margin, mut out)
 }
 
 /// `tri_hull` for a box of half size `h`, which has three directions of edges and mirrors itself: a fraction of the work.
@@ -847,7 +825,7 @@ fn tri_box(g: Hull, h: math.Vec3, t: [math.Vec3; 3], n: math.Vec3, sharp: u8, so
     let st = -span_of(n, h) - plane
     if st > margin { return }
     if plane > 0.0 {
-        if solid { let _ = face_contact(tri_feat(t, n), hull_face(g, facing(g, n.neg())), 0.0, 0.0, false, margin, mut out) }
+        if solid { let _ = face_contact(tri_feat(t, n), hull_face(g, topmost(g.planes, n.neg())), 0.0, 0.0, false, margin, mut out) }
         return
     }
     let (sf, df) = (-BIG, V0)
@@ -905,11 +883,11 @@ fn tri_box(g: Hull, h: math.Vec3, t: [math.Vec3; 3], n: math.Vec3, sharp: u8, so
             let near_bits: u8 = (if x0 <= low { 1u8 } else { 0 }) | (if x1 <= low { 2u8 } else { 0 }) | (if x2 <= low { 4u8 } else { 0 })
             let edges: u8 = match near_bits { 1 => 5, 2 => 3, 4 => 6, 3 => 1, 6 => 2, 5 => 4, _ => 0 }
             if edges & sharp != 0 {
-                if face_contact(hull_face(g, facing(g, df)), tri, 0.0, 0.0, true, margin, mut out) { return }
+                if face_contact(hull_face(g, topmost(g.planes, df)), tri, 0.0, 0.0, true, margin, mut out) { return }
             }
         }
     }
-    let _ = face_contact(tri, hull_face(g, facing(g, n.neg())), 0.0, 0.0, false, margin, mut out)
+    let _ = face_contact(tri, hull_face(g, topmost(g.planes, n.neg())), 0.0, 0.0, false, margin, mut out)
 }
 /// How far a box of half size `h` reaches along `d`.
 @inline(always) fn span_of(d: math.Vec3, h: math.Vec3) -> f32 { d.x.abs() * h.x + d.y.abs() * h.y + d.z.abs() * h.z }
