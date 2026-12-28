@@ -100,7 +100,7 @@ export function start({ origin = performance.timeOrigin, early = [], begun = 0 }
   const plain = r => { const o = { n: r.n, at: round(r.at + zero), gap: round(r.gap) }; for (const k of ['game', 'encode', 'upload', 'submit', 'present', 'host', 'page']) o[k] = round(r[k]); o.gpu = r.gpu; o.passes = r.passes; o.late = r.late; o.calls = r.calls; o.quality = r.quality; o.heap = r.heap; o.wasm = r.wasm; o.loading = r.loading; o.pictures = r.pictures; if (r.zones.length) o.zones = r.zones.map(z => [z.name, round(z.at + zero), round(z.ms), z.depth]); if (r.spans) o.spans = Object.fromEntries(Object.entries(r.spans).map(([k, [a, b]]) => [k, [round(a + shift + zero), round(b - a)]])); return o }
   // The rate of the screen, which a slow game must not hide: one that works for 25 ms gets every fourth beat of 144 Hz, and those look like the beats of a screen of 36 Hz.
   // So only a beat tells that came more than twice as late as the page and the GPU were busy: with half the wait to spare they would have caught one between, had there been one.
-  // Where hardly any does, the beats are whole numbers of the screen's own all the same: what was `known` before stays unless they clearly do not fit it, and then it is the slowest usual screen, from 50 Hz, that they fit.
+  // Where hardly any does, the beats are whole numbers of the screen's own all the same, and the shortest of them say most: what was `known` before stays unless they clearly do not fit it, and then it is the slowest usual screen, from 50 Hz, that they fit, or the slowest at all.
   // A GPU that tells no times may be what holds the beats up. Then too what is known stays while they fit it.
   const named = f => HZ.find(h => Math.abs(h - f) < h * .04) ?? Math.round(f)
   const usual = (l, part) => { const q = l.sort((a, b) => a - b)[Math.floor(l.length * part)], near = l.filter(x => Math.abs(x - q) < 1.1); return near.reduce((s, x) => s + x, 0) / near.length }  // some browsers round to whole ms
@@ -108,9 +108,9 @@ export function start({ origin = performance.timeOrigin, early = [], begun = 0 }
     const all = [], free = []; let gpu = null
     for (let i = 0; i + 1 < beats.length; i++) { const { at, worked, rec } = beats[i], d = beats[i + 1].at - at; gpu = rec.gpu ?? gpu; all.push(d); if (Math.max(worked, gpu ?? 0) < d / 2) free.push(d) }
     if (all.length < 8) return known && named(known)
-    const step = usual(all, .5), off = h => { const n = step * h / 1000, k = Math.round(n); return k ? Math.abs(n - k) / k : 1 }, same = known && off(known) < .1
+    const step = usual(all, .1), off = h => { const n = step * h / 1000, k = Math.round(n); return k ? Math.abs(n - k) / k : 1 }, same = known && off(known) < .1
     if (free.length >= 8 && free.length >= all.length / 4 && !(same && gpu === null)) known = 1000 / usual(free, .25)
-    else if (!same) { const h = HZ.find(h => h >= 50 && off(h) < .006); if (h) known = h; else if (!known) return named(1000 / step) }
+    else if (!same) known = HZ.find(h => h >= 50 && off(h) < .006) ?? Math.ceil(step / 20) * 1000 / step
     return named(known) }
   const info = () => { const a = ctx?.adapter, [width, height] = ctx?.size() ?? [0, 0]; return { adapter: a ? [a.vendor, a.architecture, a.description].filter(Boolean).join(' ') : '', cores: G.navigator?.hardwareConcurrency ?? 0, dpr: ctx?.dpr?.() ?? G.devicePixelRatio ?? 1, width, height, threads: ctx?.threads() ?? 1, worker: typeof document === 'undefined', hz: hz() } }
   const told = (frames, pauses) => ({ v: 1, info: info(), load: [...(typeof document === 'undefined' ? [] : came()), ...[...load].map(([name, s]) => ({ name, at: s.at, end: s.end }))].map(s => ({ name: s.name, at: round(s.at), ms: round(s.end - s.at) })), slots: SLOTS, frames, long: pauses.map(why) }), whole = () => told([], long.slice(-50))

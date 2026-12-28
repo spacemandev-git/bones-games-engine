@@ -57,8 +57,9 @@ const calmly = async () => {
   const { m, d, v, says } = await run(LOADS.calm, { traced: true }), t = told(m), sum = m.frames.every(f => Math.abs(['game', 'encode', 'upload', 'submit', 'present', 'host'].reduce((s, k) => s + f[k], 0) - f.page) < 0.02), l = JSON.parse(trace(m, 'x')).traceEvents, gpu = l.filter(e => e.pid === 1 && e.tid === 4 && e.ph === 'X').length
   calm = d; return sum && !m.gpuErrors && !m.errors.length && (Math.abs(t - d.page.avg) < Math.max(0.4, d.page.avg * 0.35) || crowded() && t > d.page.avg) && gpu > 50 && l.some(e => e.name === 'FireAnimationFrame') && d.fps > 20 && d.page.p50 < 8 && says.split('\n').length < 45 && ['nothing', 'pacing', 'loading'].includes(v.by) || `${sum} ${t} ${gpu}\n${says}`
 }
-// The next picture comes at the first beat after the work, or at the one behind it, however long a beat is.
-const slowed = (d, v, hz) => v.by === 'the page thread' && d.hz === hz && near(d.parts.game.p50, 25, 32) && near(d.gap.p50, 25, d.page.p50 + 2000 / hz)
+// The next picture comes at the first beat after the work, or at the one behind it, however long a beat is: on average, for a browser that catches up gives beats of one and of two by turns.
+// Chrome without a window has no screen and beats by a timer, on Windows every 17 or 18 ms: 56 to 60 Hz.
+const slowed = (d, v, hz) => v.by === 'the page thread' && near(d.hz / hz, .9, 1.1) && near(d.parts.game.p50, 25, 32) && near(1000 / d.asked, 25, d.page.p50 + 2000 / hz)
 const cases = {
   'the names of the timers are those of engine/agent': async () => { const text = readFileSync('engine/agent/profile.blood', 'utf8'), perf = readFileSync('engine/rhi/web/perf.js', 'utf8'), ours = Object.fromEntries([...text.matchAll(/\((\d+)u64, "([^"]+)"\)/g)].map(m => [m[1], m[2]])), theirs = Object.fromEntries([...perf.slice(0, perf.indexOf('for (let i')).matchAll(/(\d+): '([^']+)'/g)].map(m => [m[1], m[2]])); return Object.keys(ours).length > 30 && JSON.stringify(ours) === JSON.stringify(theirs) || JSON.stringify([ours, theirs]) },
   'the panel says when a browser rounds GPU times, and only then': async () => { const say = step => sum(Array.from({ length: 30 }, (_, i) => { const v = .3 + i * .0137, p = step ? Math.round(Math.round(v / step) * step * 1000) / 1000 : Math.round(v * 1000) / 1000; return { gap: 16.7, game: 1, page: 2, gpu: p, passes: { 1: p }, calls: { draws: 1, bytes: 1, submits: 1 } } }), 60).rough; return say(.1) && say(.065536) && !say(0) || `${say(.1)} ${say(.065536)} ${say(0)}` },
@@ -70,6 +71,8 @@ const cases = {
         // Measured from the middle of the game on, nobody can know the rate: two beats of 120 Hz are one of 60. That the game is slow is seen all the same.
         if (hz > 50) await see(`40 ms of the page at ${hz}, from the middle`, 0, [[hz, 40, 1]], o, (d, v) => d.hz >= 50 && v === 'the page thread') }
       for (const o of [{}, { told: false }]) await see(`40 ms of the card at ${hz}`, 12, [[hz, 1, 40]], o, (d, v) => d.hz === hz && (!d.gpu || v === 'the GPU')) }
+    // As Chrome did here without a window, when a game was slow from its first picture on: beats of 18 and of 36 ms by turns, now more of these and now of those.
+    for (const page of [19, 22, 26, 28, 32]) await see(`${page} ms of the page at 56, from the middle`, 0, [[56, page, 1]], { catches: true }, (d, v) => d.hz === 56 && v === 'the page thread')
     // The window goes to another screen.
     for (const [a, b] of [[144, 60], [60, 144], [120, 60], [165, 75]]) for (const page of [1, 40]) await see(`from ${a} to ${b} with ${page} ms`, 12, [[a, 1, 1], [b, 1, 1], [b, page, 1]], {}, (d, v) => d.hz === b && v === (page > 1 ? 'the page thread' : 'nothing'))
     return bad.join('\n') || true },
