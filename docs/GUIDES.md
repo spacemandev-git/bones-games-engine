@@ -186,6 +186,7 @@ bones model look games/NAME/assets/chair.txt    turntable, 40 pixels with an out
 bones model view FILE --view "35 20" --zoom 2   one closer picture
 bones model view FILE --size 96 --transparent --save games/NAME/assets/chair.png   the same as a picture for a 2D game or a menu
 bones model look FILE --clip "open 0.8"         that moment of a clip, from all sides; --clip open: twelve moments of it
+bones model look FILE.glb                       a finished model or an exported person, from all sides; view shows it in one picture
 bones model look FILE --cut x                   cut open: what is hollow, how thick walls are; --cut y=0.4 at a place in metres
 bones model compare FILE --ref photo.png        what differs, in words
 bones model check A.txt,B.txt               one line when all are sound, else each fault with its line and the way out; --long: every place
