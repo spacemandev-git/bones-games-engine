@@ -116,6 +116,13 @@ pub struct Vfx {
     particles: u32
     timer: u32
     can: bool = true
+    /// The particles where `can` is false, see hand.blood, and the blocks of the newest list.
+    m: motes.Motes = motes.Motes {}
+    blocks_now: Vec<u32> = []
+    /// Smoke grids that `Buffers.grid` has room for there.
+    grid_room: u32 = 0
+    /// The grids of smoke are those of the last tick.
+    fresh: bool = false
     known: Vec<Entry> = []
     def_count: u32 = 0
     def_words: Vec<f32> = []
@@ -237,17 +244,17 @@ pub fn Vfx.bare(f: gfx.Frame, d: VfxDesc) -> Vfx needs { rhi.Host } {
     let c = rhi.COMPUTE
     let tile = rhi.sampler(rhi.SamplerDesc { wrap: .Repeat })
     let can = rhi.caps().compute
-    if !can { rhi.without("particles of `vfx` are left out, and their lights stay") }
+    if !can { rhi.without("particles of `vfx` are moved by the processor, fewer of them, and those with `collide scene` meet only the ground") }
     let sim_l = own_layout(can, [rhi.Slot.uniform_dynamic(0, c), rhi.Slot.storage(1, c), rhi.Slot.read(2, c), rhi.Slot.read(3, c), rhi.Slot.read(4, c), rhi.Slot.storage(5, c), rhi.Slot.read(6, c), rhi.Slot.texture(7, c, .D3), rhi.Slot.sampler(8, c)])
     let gather_l = own_layout(can, [rhi.Slot.uniform(0, c), rhi.Slot.read(1, c), rhi.Slot.read(2, c), rhi.Slot.read(3, c), rhi.Slot.storage(4, c), rhi.Slot.storage(5, c), rhi.Slot.storage(6, c), rhi.Slot.read(7, c), rhi.Slot.texture(8, c, .D3), rhi.Slot.uniform(9, c)])
     let shade_l = own_layout(can, [rhi.Slot.uniform(0, c), rhi.Slot.read(1, c), rhi.Slot.read(2, c), rhi.Slot.read(3, c), rhi.Slot.storage(4, c), rhi.Slot.storage(5, c), rhi.Slot.image_write(6, c, .D3, gfx.HDR)])
     let scan_l = own_layout(can, [rhi.Slot.uniform_dynamic(0, c), rhi.Slot.storage(1, c), rhi.Slot.storage(2, c), rhi.Slot.read(3, c)])
     let args_l = own_layout(can, [rhi.Slot.uniform_dynamic(0, c), rhi.Slot.read(2, c), rhi.Slot.storage(4, c)])
     let sort_l = own_layout(can, [rhi.Slot.uniform_dynamic(0, c), rhi.Slot.read(1, c), rhi.Slot.storage(2, c), rhi.Slot.storage(3, c), rhi.Slot.read(4, c)])
-    let draw_l = own_layout(can, [rhi.Slot.read(0, VF), rhi.Slot.texture(1, VF, .D3), rhi.Slot.sampler(2, VF), rhi.Slot.texture(3, VF, .D2Array), rhi.Slot.texture(4, VF, .D2Array), rhi.Slot.read(5, VF), rhi.Slot.read(6, VF), rhi.Slot.read(7, VF), rhi.Slot.uniform(8, VF)])
-    let mesh_l = own_layout(can, [rhi.Slot.read(0, VF), rhi.Slot.read(5, VF), rhi.Slot.read(6, VF)])
-    let veil_l = own_layout(can, [rhi.Slot.read(0, VF), rhi.Slot.texture(1, rhi.FRAGMENT, .D3), rhi.Slot.sampler(2, rhi.FRAGMENT)])
-    let flash_l = own_layout(can, [rhi.Slot.uniform(0, rhi.FRAGMENT)])
+    let draw_l = rhi.layout([rhi.Slot.read(0, VF), rhi.Slot.texture(1, VF, .D3), rhi.Slot.sampler(2, VF), rhi.Slot.texture(3, VF, .D2Array), rhi.Slot.texture(4, VF, .D2Array), rhi.Slot.read(5, VF), rhi.Slot.read(6, VF), rhi.Slot.read(7, VF), rhi.Slot.uniform(8, VF)])
+    let mesh_l = rhi.layout([rhi.Slot.read(0, VF), rhi.Slot.read(5, VF), rhi.Slot.read(6, VF)])
+    let veil_l = rhi.layout([rhi.Slot.read(0, VF), rhi.Slot.texture(1, rhi.FRAGMENT, .D3), rhi.Slot.sampler(2, rhi.FRAGMENT)])
+    let flash_l = rhi.layout([rhi.Slot.uniform(0, rhi.FRAGMENT)])
 
     let l = Layouts { scene: f.layout, casts: f.cast_layout, sim: sim_l, gather: gather_l, shade: shade_l, scan: scan_l, args: args_l, sort: sort_l, draw: draw_l, mesh: mesh_l, veil: veil_l, flash: flash_l }
     Vfx {
@@ -267,7 +274,7 @@ pub fn Vfx.bare(f: gfx.Frame, d: VfxDesc) -> Vfx needs { rhi.Host } {
         puffs: [rhi.Texture {}, rhi.Texture {}]
     }
 }
-/// Without compute shaders nothing plays, and nothing is made for it: a card that lacks them may refuse such a layout.
+/// A card without compute shaders may refuse such a layout.
 fn own_layout(can: bool, slots: [rhi.Slot]) -> rhi.Layout needs { rhi.Host } { if can { rhi.layout(slots) } else { rhi.Layout {} } }
 /// Room for so many particles is there from the start, in 2 MB. What `VfxDesc.particles` allows for would be 33.
 const FEW: u32 = 16384
@@ -348,7 +355,9 @@ fn buffers(n: u32, trails: u32) -> Buffers needs { rhi.Host } {
 }
 /// Makes the pipelines of `bare` and bakes the noise, once. The first `upload` with an effect to play does it too, but the picture then waits for them.
 pub fn Vfx.equip(mut v: Vfx) needs { rhi.Host } {
-    if v.equipped || !v.can { return }
+    if v.equipped { return }
+    // Without compute shaders the shaders take a driver far longer: a game pays for them with its first effect.
+    if !v.can { return if !v.known.is_empty() { v.equip_by_hand() } }
     v.equipped = true
     v.b = buffers(v.particles, v.trail_room())
     let l = v.l
@@ -366,11 +375,6 @@ pub fn Vfx.equip(mut v: Vfx) needs { rhi.Host } {
     let scan_s = rhi.shader(SCAN)
     let sort_s = rhi.shader("const DIGITS = 16u;\n${SORT}")
     let wide_s = rhi.shader("const DIGITS = 256u;\n${SORT}")
-    let mesh_s = rhi.shader("//#later\n${gfx.PRELUDE}${COMMON}${MESH_IO}${MESH}")
-    let cast_s = rhi.shader("//#later\n${gfx.SHADOW_PRELUDE}${COMMON}${MESH_IO}${MESH_CAST}")
-    let veil_s = rhi.shader("//#later\n${gfx.SHADOW_PRELUDE}${VEIL}")
-    let flash_s = rhi.shader("//#later\n${gfx.PRELUDE}${FLASH}")
-    let verts = mesh_vertices()
     v.p = Pipes {
         sim: rhi.compute(sim_s, "sim", [l.scene, l.sim])
         count: rhi.compute(gather_s, "count", [l.scene, l.gather])
@@ -389,6 +393,17 @@ pub fn Vfx.equip(mut v: Vfx) needs { rhi.Host } {
         sort_move_wide: rhi.compute(wide_s, "scatter", [l.sort])
         sort_few: rhi.compute(sort_s, "few", [l.sort])
         late: Late.new(l.scene, l.draw, WHOLE)
+        ..drawn_pipes(l)
+    }
+}
+/// Debris, its shadow and that of smoke, and the flash.
+fn drawn_pipes(l: Layouts) -> Pipes needs { rhi.Host } {
+    let mesh_s = rhi.shader("//#later\n${gfx.PRELUDE}${COMMON}${MESH_IO}${MESH}")
+    let cast_s = rhi.shader("//#later\n${gfx.SHADOW_PRELUDE}${COMMON}${MESH_IO}${MESH_CAST}")
+    let veil_s = rhi.shader("//#later\n${gfx.SHADOW_PRELUDE}${VEIL}")
+    let flash_s = rhi.shader("//#later\n${gfx.PRELUDE}${FLASH}")
+    let verts = mesh_vertices()
+    Pipes {
         mesh: rhi.pipeline(rhi.PipelineDesc { vs: mesh_s, fs: mesh_s, layouts: [l.scene, l.mesh], cull: .None, depth_format: gfx.DEPTH, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR }], buffers: verts.clone() })
         cast: rhi.pipeline(rhi.PipelineDesc { vs: cast_s, layouts: [l.casts, l.mesh], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less, depth_bias: 2, depth_slope: 2.0, buffers: verts })
         veil: rhi.pipeline(rhi.PipelineDesc { vs: veil_s, fs: veil_s, layouts: [l.casts, l.veil], cull: .None, depth_format: gfx.DEPTH, depth_cmp: .Less })
@@ -398,7 +413,7 @@ pub fn Vfx.equip(mut v: Vfx) needs { rhi.Host } {
 fn Late.new(scene: rhi.Layout, own: rhi.Layout, side: str) -> Late needs { rhi.Host } {
     let s = "${rhi.TELLS}${gfx.PRELUDE}${COMMON}${LOOK}${side}"
     Late {
-        sprite: late_pipe(scene, own, rhi.shader("//#later\n$s${CORNER}${SPRITE}"), .TriangleStrip, .GreaterEqual, .None)
+        sprite: late_pipe(scene, own, rhi.shader("//#later\n$s${CORNER}${sprite_text(rhi.caps().compute)}"), .TriangleStrip, .GreaterEqual, .None)
         trail: late_pipe(scene, own, rhi.shader("//#later\n$s${TRAIL}"), .TriangleStrip, .GreaterEqual, .None)
         strip: late_pipe(scene, own, rhi.shader("//#later\n$s${STRIP}"), .TriangleStrip, .GreaterEqual, .None)
         decal: late_pipe(scene, own, rhi.shader("//#later\n$s${DECAL}"), .Triangles, .Always, .Front)
@@ -471,6 +486,8 @@ pub fn Vfx.keep(mut v: Vfx, move now: Vfx) {
     v.g = now.g
     v.p = now.p
     v.equipped = now.equipped
+    v.m = now.m
+    v.grid_room = now.grid_room
     v.back = now.back
     v.fore = now.fore
     v.solids = now.solids
@@ -537,8 +554,7 @@ fn scatter(m: geo.Mesh) -> Vec<f32> {
 
 /// Starts an effect. One-shot effects end by themselves; loops run until `stop`.
 pub fn Vfx.play(mut v: Vfx, k: Known, place: Place) -> Playing {
-    // Particles live in compute shaders: without those there are none, and the game goes on.
-    if k.id.to_u64() >= v.known.len() || !v.can { return Playing {} }
+    if k.id.to_u64() >= v.known.len() { return Playing {} }
     let e = v.known[k.id.to_u64()].effect.clone()
     let first = v.known[k.id.to_u64()].first
     let end: f64 = if e.looping { 1000000000.0 } else { e.duration.to_f64() }
@@ -820,7 +836,7 @@ fn look_part(code: u32) -> Option<str> {
 pub fn Vfx.upload(mut v: Vfx) needs { rhi.Host } {
     v.parted = false
     if !v.equipped {
-        if v.known.is_empty() || !v.can {
+        if v.known.is_empty() {
             v.records.clear()
             v.lists.clear()
             v.ticks.clear()
@@ -830,21 +846,23 @@ pub fn Vfx.upload(mut v: Vfx) needs { rhi.Host } {
     }
     if v.def_sent < v.def_count {
         rhi.write_f32(v.b.defs, 0, v.def_words)
+        if !v.can { v.m.define(v.def_words) }
         v.def_sent = v.def_count
         if v.looks_back { rhi.reads_depth() }
         let adds = false
         for k in v.known { adds = adds || k.effect.adds() }
-        if adds && v.can && v.p.glow.id == 0 {
+        if adds && v.p.glow.id == 0 {
             v.p.glow = late_pipe(v.l.scene, v.l.draw, rhi.shader("//#later\n${rhi.TELLS}${gfx.PRELUDE}${COMMON}${LOOK}${WHOLE}${CORNER}${GLOW}"), .TriangleStrip, .GreaterEqual, .None)
         }
     }
-    v.fit()
+    if v.can { v.fit() }
     v.join_looks()
     // A second after the start, in a calm moment: when the first of them flashes its shadow would come too late.
     if v.lamps && v.calm > 0 {
         v.calm -= 1
         if v.calm == 0 { rhi.part_gently("lampshade") }
     }
+    if !v.can { return v.upload_by_hand() }
     if v.land_stale { v.send_land() }
     for l in v.lists { if l.1.len() > 0 { rhi.write_u32(v.b.blocks, l.0.to_u64() * 4, l.1) } }
     v.lists.clear()
@@ -864,8 +882,7 @@ pub fn Vfx.upload(mut v: Vfx) needs { rhi.Host } {
             rhi.write_u32(v.b.steps, (i * LEVELS + level) * 256, w)
         }
     }
-    let slots: u32 = 0
-    if v.blocks.top > 0 { for i in v.all { if i.live && i.shade >= 0 && (i.smoky || i.shining) { slots = std.num.max(slots, i.shade.to_u32() + 1) } } }
+    let slots = v.grids_used()
     v.veils = slots
     // No more sprites than the sort is started for.
     let room = v.sort_blocks() * 256
@@ -876,7 +893,13 @@ pub fn Vfx.upload(mut v: Vfx) needs { rhi.Host } {
     v.send_marks()
     v.send_flash()
 }
-fn Vfx.send_land(mut v: Vfx) needs { rhi.Host } {
+fn Vfx.grids_used(v: Vfx) -> u32 {
+    let slots: u32 = 0
+    if v.blocks.top > 0 { for i in v.all { if i.live && i.shade >= 0 && (i.smoky || i.shining) { slots = std.num.max(slots, i.shade.to_u32() + 1) } } }
+    slots
+}
+/// The ground, then the surfaces to spawn on, as `SIM` reads them.
+fn Vfx.land(mut v: Vfx) -> Vec<f32> {
     if v.surfaces.len() == 0 { v.surfaces.push(scatter(geo.sphere(1.0, 24))) }
     let o: Vec<f32> = [0.0, 1.0, 0.0, 0.0, v.floor, 0.0, 0.0, 0.0]
     if v.ground is .Some(g) {
@@ -895,11 +918,15 @@ fn Vfx.send_land(mut v: Vfx) needs { rhi.Host } {
         at += s.len() / 4
     }
     for s in v.surfaces { for f in s { o.push(f) } }
+    v.land_stale = false
+    o
+}
+fn Vfx.send_land(mut v: Vfx) needs { rhi.Host } {
+    let o = v.land()
     if v.b.land.id != 0 { rhi.destroy_buffer(v.b.land) }
     if v.g.sim.id != 0 { rhi.destroy_group(v.g.sim) }
     v.b.land = rhi.buffer_f32(o, rhi.BUF_STORAGE)
     v.g.sim = rhi.group(v.l.sim, [rhi.Bind.range(0, v.b.steps, 0, 16), rhi.Bind.buffer(1, v.b.pool), rhi.Bind.buffer(2, v.b.runs), rhi.Bind.buffer(3, v.b.defs), rhi.Bind.buffer(4, v.b.blocks), rhi.Bind.buffer(5, v.b.hist), rhi.Bind.buffer(6, v.b.land), rhi.Bind.view(7, v.curl.view()), rhi.Bind.sampler(8, v.tile)])
-    v.land_stale = false
 }
 /// How many sprites are seen, only the GPU knows; how many there can be, the births of the last seconds tell. Sizes that the GPU writes would fit better, but
 /// Chrome checks each such dispatch with a pass and a buffer of its own: 16 of them took longer than all the rest of a frame's commands.
@@ -908,6 +935,7 @@ fn slot_of(timer: u32, k: u32) -> u32 { if timer == 0 { 0 } else { timer + k } }
 /// Simulates the pending ticks, then lights and sorts what is on screen. After `Frame.begin`, outside any pass.
 /// `draw: false` only simulates, for skipping ahead.
 pub fn Vfx.compute(mut v: Vfx, f: gfx.Frame, mut c: rhi.Cmd, draw: bool) {
+    if !v.can { return v.compute_by_hand(f, mut c, draw) }
     if v.wipe && v.equipped { c.clear_buffer(v.b.pool) }
     v.wipe = false
     v.parted = false

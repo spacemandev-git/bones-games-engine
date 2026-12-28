@@ -1,0 +1,207 @@
+/// Effects without compute shaders, as in a browser without WebGPU: `motes` moves the particles on the processor, chooses and orders them, and what draws them stays as it is.
+namespace vfx
+
+/// Sprites and particles for a start here, and the most there are. A few thousand cover the screen as well as many do, and all of them pass through one thread.
+const HAND_FEW: u32 = 4096
+const HAND_MOST: u32 = 16384
+/// Layers of the pictures of smoke that one frame bakes: all 64 at once would stop a weak card for a moment.
+const HAND_LAYERS: u32 = 8
+
+/// `SPRITE`, with the shadow on a sprite asked for at its corners: `GATHER` does that once for each, and here nobody does it before. The rest of `S.d` comes from `motes`.
+fn sprite_text(can: bool) -> str {
+    if can { SPRITE.clone() } else { "${SUNLIT}${SPRITE.replace("light.x * bones.sun_dir.w", "sunlit(s, light.x) * bones.sun_dir.w")}" }
+}
+/// As in `GATHER`. One look between four texels lets light through when one of them does, so it tells what `walled` gathers.
+const SUNLIT: str = """
+fn walled(x: vec3f) -> bool {
+  let c = u32(bones_cascade(x).x); if (c == 4u) { return false; } let p = bones.cascade_vp[c] * vec4f(x, 1.0); let dim = f32(textureDimensions(bones_shadow_map).x); let at = floor((p.xy * vec2f(0.5, -0.5) + 0.5) * dim * 0.25) * 4.0; let z = p.z - 0.05 / bones.cascade_depth[c]; var open = 0.0;
+  for (var i = 0u; i < 4u; i++) { open += textureSampleCompareLevel(bones_shadow_map, bones_shadow_cmp, (at + 1.0 + 2.0 * vec2f(f32(i & 1u), f32(i >> 1u))) / dim, c, z); } return open <= 0.0;
+}
+fn sunlit(s: S, own: f32) -> f32 {
+  let d = s.c.w * DEF; if (defs[d + 11u].y <= 0.0) { return 1.0; } if (bones.sun_dir.w <= 0.0) { return 0.0; } let far = unpack2x16float(s.d.z).y; let start = s.a.xyz + bones.sun_dir.xyz * far; let dust = u32(defs[d + 10u].x) == 28u;
+  let corners = select(1u, 4u, dust); let wide = select(0.0, max(s.a.w * 1.5, 0.3) * 0.6, dust); var sun = 0.0;
+  for (var i = 0u; i < corners; i++) { sun += bones_shadow(start + (vec3f(vec3u(i, i >> 1u, i ^ (i >> 1u)) & vec3u(1u)) * 2.0 - 1.0) * wide, vec3f(0)) / f32(corners); } if (dust) { sun *= bones.sun_dir.w; }
+  if (far > 0.0 && sun > 0.0 && own > 0.1 && walled(s.a.xyz)) { return 0.0; } return sun * own;
+}
+"""
+
+fn Vfx.equip_by_hand(mut v: Vfx) needs { rhi.Host } {
+    v.equipped = true
+    let l = v.l
+    let st = rhi.BUF_STORAGE | rhi.BUF_COPY_DST
+    let held = std.num.min(v.particles, HAND_FEW)
+    v.b = Buffers {
+        held
+        pool: pool_of(held)
+        runs: rhi.buffer(MAX_RUNS.to_u64() * RUN_FLOATS * 4, st)
+        defs: rhi.buffer(MAX_DEFS.to_u64() * DEF_FLOATS * 4, st)
+        hist: rhi.buffer((v.trail_room() * TRAIL_POINTS).to_u64() * 16, st)
+        bounds: rhi.buffer(4096, st)
+        small: rhi.buffer(256 * 7, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+        args: rhi.buffer(16, rhi.BUF_INDIRECT | rhi.BUF_COPY_DST)
+        strips: rhi.buffer(MAX_STRIPS * 48, st)
+        pairs: rhi.buffer(MAX_PAIRS * 32, st)
+        marks: rhi.buffer(MAX_MARKS * 96, st)
+        flash: rhi.buffer(16, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST)
+    }
+    v.sprites_by_hand()
+    v.noise = rhi.texture(rhi.TextureDesc { w: 64, h: 64, layers: 64, d3: true, format: gfx.HDR, usage: rhi.TEX_BIND | rhi.TEX_STORAGE })
+    let side = PUFF / puff_less()
+    let puff = rhi.TextureDesc { w: side, h: side, layers: 64, format: rhi.Format.RGBA8, usage: rhi.TEX_BIND | rhi.TEX_STORAGE }
+    v.puffs = [rhi.texture(puff), rhi.texture(puff)]
+    v.shade = rhi.texture(rhi.TextureDesc { w: 16, h: 16, layers: 16 * SHADE_SLOTS, d3: true, format: gfx.HDR, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
+    v.g = groups_by_hand(v.b, l, v.noise, v.puffs, v.shade, v.tile)
+    v.bake_by_hand()
+    v.p = drawn_pipes(l)
+    v.p.late = Late.new(l.scene, l.draw, WHOLE)
+}
+fn Vfx.sprites_by_hand(mut v: Vfx) needs { rhi.Host } {
+    let st = rhi.BUF_STORAGE | rhi.BUF_COPY_DST
+    let n = v.b.held.to_u64()
+    v.b.sprites = rhi.buffer(n * 64, st)
+    // They lie in the order in which they are drawn.
+    let order: Vec<u32> = Vec.filled(n * 2, 0u32)
+    for i in 0..n { order[i * 2 + 1] = i.to_u32() }
+    v.b.keys[0] = rhi.buffer_u32(order, st)
+}
+fn groups_by_hand(b: Buffers, l: Layouts, noise: rhi.Texture, puffs: [rhi.Texture; 2], shade: rhi.Texture, tile: rhi.Sampler) -> Groups needs { rhi.Host } {
+    let d3 = rhi.ViewDesc { dim: .D3 }
+    let arr = rhi.ViewDesc { dim: .D2Array }
+    let look = [rhi.Bind.buffer(0, b.defs), rhi.Bind.view(1, rhi.view(noise, d3)), rhi.Bind.sampler(2, tile), rhi.Bind.view(3, rhi.view(puffs[0], arr)), rhi.Bind.view(4, rhi.view(puffs[1], arr)), rhi.Bind.range(8, b.small, 512, 16)]
+    Groups {
+        sprite: draw_group(l.draw, look, b.sprites, b.keys[0], b.runs)
+        trail: draw_group(l.draw, look, b.pool, b.runs, b.hist)
+        strip: draw_group(l.draw, look, b.strips, b.pairs, b.runs)
+        decal: draw_group(l.draw, look, b.marks, b.pairs, b.runs)
+        mesh: rhi.group(l.mesh, [rhi.Bind.buffer(0, b.defs), rhi.Bind.buffer(5, b.pool), rhi.Bind.buffer(6, b.runs)])
+        veil: rhi.group(l.veil, [rhi.Bind.buffer(0, b.bounds), rhi.Bind.view(1, rhi.view(shade, d3)), rhi.Bind.sampler(2, tile)])
+        flash: rhi.group(l.flash, [rhi.Bind.buffer(0, b.flash)])
+    }
+}
+/// The noise and the pictures of smoke, as `bake` makes them, each submit a few layers. The air's swirls `motes` works out itself.
+fn Vfx.bake_by_hand(v: Vfx) needs { rhi.Host } {
+    let c = rhi.COMPUTE
+    let sh = rhi.shader("//#later\n${hash_only()}${BAKE.replace("g.xy, layer,", "g.xy, g.z,")}")
+    let first = rhi.layout([rhi.Slot.image_write(0, c, .D3, gfx.HDR)])
+    let second = rhi.layout([rhi.Slot.image_write(2, c, .D2Array, rhi.Format.RGBA8), rhi.Slot.image_write(3, c, .D2Array, rhi.Format.RGBA8), rhi.Slot.texture(4, c, .D3), rhi.Slot.sampler(5, c), rhi.Slot.uniform_dynamic(6, c)])
+    let n = 64 / HAND_LAYERS
+    let ks: Vec<u32> = Vec.filled(n.to_u64() * 64, 0u32)
+    for i in 0..n { ks[i.to_u64() * 64] = i * HAND_LAYERS }
+    let k = rhi.buffer_u32(ks, rhi.BUF_UNIFORM)
+    let d3 = rhi.ViewDesc { dim: .D3 }
+    let cmd = rhi.Cmd.new()
+    cmd.compute(0)
+    cmd.group(0, rhi.group(first, [rhi.Bind.view(0, rhi.view(v.noise, d3))]))
+    cmd.pipeline(rhi.compute(sh, "volume", [first]))
+    cmd.dispatch(16, 16, 16)
+    cmd.end()
+    let puffs = rhi.compute(sh, "puffs", [second])
+    let wide = PUFF / puff_less() / 8
+    for i in 0..n {
+        let part = rhi.ViewDesc { dim: .D2Array, layer: i * HAND_LAYERS, layers: HAND_LAYERS }
+        let g = rhi.group(second, [rhi.Bind.view(2, rhi.view(v.puffs[0], part)), rhi.Bind.view(3, rhi.view(v.puffs[1], part)), rhi.Bind.view(4, rhi.view(v.noise, d3)), rhi.Bind.sampler(5, v.tile), rhi.Bind.range(6, k, 0, 16)])
+        cmd.compute(0)
+        cmd.pipeline(puffs)
+        cmd.group_at(0, g, i * 256)
+        cmd.dispatch(wide, wide, HAND_LAYERS)
+        cmd.end()
+    }
+    let _ = cmd.submit()
+}
+/// `upload`: what the shaders that draw read of the ticks is only the newest. The ticks themselves wait for `compute`, which knows the wind.
+fn Vfx.upload_by_hand(mut v: Vfx) needs { rhi.Host } {
+    if v.land_stale { v.m.stand(v.land()) }
+    let need = std.num.min(std.num.max(v.blocks.top * BLOCK, std.num.min(v.most, v.particles)), v.particles)
+    if need > v.b.held {
+        let (old, all) = (v.b, v.g)
+        while v.b.held < need { v.b.held *= 2 }
+        v.b.held = std.num.min(v.b.held, v.particles)
+        v.b.pool = pool_of(v.b.held)
+        v.sprites_by_hand()
+        v.g = groups_by_hand(v.b, v.l, v.noise, v.puffs, v.shade, v.tile)
+        for g in [all.sprite, all.trail, all.strip, all.decal, all.mesh, all.veil, all.flash] { rhi.destroy_group(g) }
+        for x in [old.pool, old.sprites, old.keys[0]] { rhi.destroy_buffer(x) }
+    }
+    if v.records.len() > 0 {
+        let now = v.records.len() - 1
+        if v.records[now].len() > 0 { rhi.write_f32(v.b.runs, 0, v.records[now]) }
+        let used = (v.records[now].len() / RUN_FLOATS).to_u32()
+        if used < v.run_shown { rhi.write_f32(v.b.runs, used.to_u64() * RUN_FLOATS * 4, Vec.filled((v.run_shown - used).to_u64() * RUN_FLOATS, 0.0f32)) }
+        v.run_shown = used
+    }
+    v.veils = v.grids_used()
+    v.fresh = false
+    if v.veils > v.grid_room {
+        if v.b.grid.id != 0 { rhi.destroy_buffer(v.b.grid) }
+        v.grid_room = std.num.min(v.veils * 2, SHADE_SLOTS)
+        v.b.grid = rhi.buffer(v.grid_room.to_u64() * 65536, rhi.BUF_COPY_SRC | rhi.BUF_COPY_DST)
+    }
+    rhi.write_u32(v.b.small, 512, [0, 0, v.veils, v.ago.to_bits()])
+    v.send_strips()
+    v.send_marks()
+    v.send_flash()
+}
+/// `compute`.
+fn Vfx.compute_by_hand(mut v: Vfx, f: gfx.Frame, mut c: rhi.Cmd, draw: bool) {
+    v.parted = false
+    if !v.equipped { return }
+    if v.wipe { v.m.wipe() }
+    v.wipe = false
+    let e = f.env
+    let wind = motes.Wind { x: e.wind.x, z: e.wind.z, gust: e.gust }
+    for i in 0..v.ticks.len() {
+        let t = v.ticks[i]
+        for l in v.lists { if l.0 == t.first { v.blocks_now = l.1.clone() } }
+        v.m.tick(v.records[i], v.blocks_now, t.level, std.f64.rem_euclid(t.time, 8192.0).to_f32(), wind)
+    }
+    v.ticks.clear()
+    v.records.clear()
+    v.lists.clear()
+    if !draw || v.blocks.top == 0 { return }
+    let sun = if e.sun_dir.length_sq() > 0.0 { e.sun_dir.normalize_or_zero() } else { math.Vec3.Y }
+    if v.veils > 0 && !v.fresh {
+        v.m.smoke(v.blocks_now, v.veils.to_u64(), sun, f.camera.eye)
+        v.fresh = true
+        v.send_veils(mut c)
+    }
+    v.send_pool(mut c)
+    if v.most == 0 { return }
+    let p = f.view_proj
+    let flat = p.x_axis.w == 0.0 && p.y_axis.w == 0.0 && p.z_axis.w == 0.0
+    let lamps: Vec<motes.Lamp> = [motes.Lamp { pos: l.pos, range: std.f32.max(l.range, 0.01), color: l.color, kind: if l.spot { gfx.spot_kind(l) } else { 0.0 }, dir: l.dir.normalize_or_zero(), cone: l.angle.cos() } for l in f.lit if !l.shaped()]
+    v.m.look(v.blocks_now, lamps, motes.Sight { vp: f.view_proj, eye: f.camera.eye, wide: v3(p.x_axis.x, p.y_axis.x, p.z_axis.x).length(), high: v3(p.x_axis.y, p.y_axis.y, p.z_axis.y).length(), flat: if flat { p.w_axis.w } else { 0.0 }, deep: v3(p.x_axis.z, p.y_axis.z, p.z_axis.z).length(), sun, ago: v.ago, layered: v.layered, grids: v.veils }, v.b.held.to_u64())
+    let to = c.sending(v.b.sprites)
+    // The words change places, so nothing is copied and the memory serves again.
+    let words = std.mem.take(mut c.sends[to].words)
+    c.sends[to].words = std.mem.take(mut v.m.sprites)
+    c.sends[to].count = v.m.count * 16
+    v.m.sprites = words
+    send(mut c, v.b.args, [4, v.m.count.to_u32(), 0, 0])
+}
+fn send(mut c: rhi.Cmd, b: rhi.Buffer, words: [u32]) {
+    let to = c.sending(b)
+    c.sends[to].words = [w for w in words]
+    c.sends[to].count = words.len()
+}
+fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y, z } }
+/// Particles for what is drawn of them itself: debris and trails.
+fn Vfx.send_pool(v: Vfx, mut c: rhi.Cmd) {
+    let (solid, trail) = (false, false)
+    for it in v.all { if it.live { for r in it.runs { if !r.gone {
+        solid = solid || (v.known[it.known].effect.layers[r.layer].kind is .Meshes)
+        trail = trail || r.trail != 0xffffffffu32
+    } } } }
+    if !solid && !trail { return }
+    let to = c.sending(v.b.pool)
+    c.sends[to].words = v.m.pool_words((v.blocks.top * BLOCK).to_u64())
+    c.sends[to].count = c.sends[to].words.len()
+    if trail { send(mut c, v.b.hist, [x.to_bits() for x in v.m.hist[0..std.num.min(v.m.hist.len(), (v.trails.top * TRAIL_POINTS).to_u64() * 4)]]) }
+}
+/// Where the smoke is and how dense, for the shadow it throws. A row of a picture begins at 256 bytes.
+fn Vfx.send_veils(v: Vfx, mut c: rhi.Cmd) {
+    send(mut c, v.b.bounds, [if b < 0 { ~(-1 - b).to_u32() } else { b.to_u32() } for b in v.m.bounds])
+    let to = c.sending(v.b.grid)
+    c.sends[to].words = v.m.dense_words(v.veils.to_u64())
+    c.sends[to].count = c.sends[to].words.len()
+    c.copy_to_texture(v.b.grid, 0, 256, 16, v.shade, rhi.Region { w: 16, h: 16, d: 16 * v.veils })
+}
