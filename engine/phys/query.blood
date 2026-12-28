@@ -32,6 +32,8 @@ fn World.seen(w: World, i: u64, f: Filter) -> bool {
 }
 
 //# Looking and touching
+/// What a look asks first, so that a hit there spares it most of the rest: the ground if that is a few plain pieces, and what moves if the ground is a mesh or a landscape of thousands of triangles, or has more pieces.
+fn World.floor_first(w: World) -> bool { w.plain() && w.statics.order.len() < w.movers.order.len() }
 /// The nearest thing a ray meets within `max` metres. `dir` must be a unit vector.
 ///
 /// Bodies added, removed or teleported since the last step are seen after `World.refresh` or the next step.
@@ -39,42 +41,41 @@ pub fn World.ray(w: World, from: math.Vec3, dir: math.Vec3, max: f32, f: Filter)
 /// Like `ray`, and skips every body for which `keep(id)` is false.
 pub fn World.ray_if(w: World, from: math.Vec3, dir: math.Vec3, max: f32, f: Filter, keep: |u32| -> bool) -> Option<geo.Hit> {
     let best: Option<geo.Hit> = .None
-    let far = w.statics.ray(from, dir, V0, max) { id, far =>
-        if !w.seen(id.to_u64(), f) || !keep(id) { far } else {
-            match w.ray_body(from, dir, far, id.to_u64()) {
-                .Some(h) => {
-                    best = .Some(h)
-                    h.t
-                }
-                .None => far
-            }
-        }
-    }
-    let _ = w.movers.ray(from, dir, V0, far) { id, far =>
-        if !w.seen(id.to_u64(), f) || !keep(id) { far } else {
-            match w.ray_body(from, dir, far, id.to_u64()) {
-                .Some(h) => {
-                    best = .Some(h)
-                    h.t
-                }
-                .None => far
-            }
-        }
+    if w.floor_first() {
+        let far = w.ray_in(w.statics, from, dir, max, f, mut best, keep)
+        let _ = w.ray_in(w.movers, from, dir, far, f, mut best, keep)
+    } else {
+        let far = w.ray_in(w.movers, from, dir, max, f, mut best, keep)
+        let _ = w.ray_in(w.statics, from, dir, far, f, mut best, keep)
     }
     best
+}
+fn World.ray_in(w: World, t: Bvh, from: math.Vec3, dir: math.Vec3, max: f32, f: Filter, mut best: Option<geo.Hit>, keep: |u32| -> bool) -> f32 {
+    t.ray(from, dir, V0, max) { id, far =>
+        if !w.seen(id.to_u64(), f) || !keep(id) { far } else {
+            match w.ray_body(from, dir, far, id.to_u64()) {
+                .Some(h) => {
+                    best = .Some(h)
+                    h.t
+                }
+                .None => far
+            }
+        }
+    }
 }
 /// The first hit on every body along the ray, nearest first.
 pub fn World.ray_all(w: World, from: math.Vec3, dir: math.Vec3, max: f32, f: Filter) -> Vec<geo.Hit> {
     let out: Vec<geo.Hit> = []
-    for t in [0u32, 1] {
-        let tree = if t == 0 { w.statics } else { w.movers }
-        let _ = tree.ray(from, dir, V0, max) { id, far =>
-            if w.seen(id.to_u64(), f) { match w.ray_body(from, dir, max, id.to_u64()) { .Some(h) => out.push(h), .None => {} } }
-            far
-        }
-    }
+    w.ray_every(w.statics, from, dir, max, f, mut out)
+    w.ray_every(w.movers, from, dir, max, f, mut out)
     in_order(mut out)
     out
+}
+fn World.ray_every(w: World, t: Bvh, from: math.Vec3, dir: math.Vec3, max: f32, f: Filter, mut out: Vec<geo.Hit>) {
+    let _ = t.ray(from, dir, V0, max) { id, far =>
+        if w.seen(id.to_u64(), f) { match w.ray_body(from, dir, max, id.to_u64()) { .Some(h) => out.push(h), .None => {} } }
+        far
+    }
 }
 fn in_order(mut v: Vec<geo.Hit>) { sorting.by(mut v) { a, b => if a.t < b.t { Ordering.Less } else if a.t > b.t { Ordering.Greater } else { a.id.cmp(b.id) } } }
 
@@ -86,45 +87,43 @@ pub fn World.sweep_if(w: World, c: Convex, pos: math.Vec3, rot: math.Quat, dir: 
     let b = w.pool.convex_box(c, V0, r)
     let (mid, half) = (pos.add(b.lo.add(b.hi).scale(0.5)), b.hi.sub(b.lo).scale(0.5))
     let best: Option<geo.Hit> = .None
-    let far = w.statics.ray(mid, dir, half, max) { id, far =>
-        if !w.seen(id.to_u64(), f) || !keep(id) { far } else {
-            match w.sweep_body(c, pos, r, dir, far, id.to_u64()) {
-                .Some(h) => if h.t < far || best is .None {
-                    best = .Some(h)
-                    h.t
-                } else { far }
-                .None => far
-            }
-        }
-    }
-    let _ = w.movers.ray(mid, dir, half, far) { id, far =>
-        if !w.seen(id.to_u64(), f) || !keep(id) { far } else {
-            match w.sweep_body(c, pos, r, dir, far, id.to_u64()) {
-                .Some(h) => if h.t < far || best is .None {
-                    best = .Some(h)
-                    h.t
-                } else { far }
-                .None => far
-            }
-        }
+    if w.floor_first() {
+        let far = w.sweep_in(w.statics, c, pos, r, mid, half, dir, max, f, mut best, keep)
+        let _ = w.sweep_in(w.movers, c, pos, r, mid, half, dir, far, f, mut best, keep)
+    } else {
+        let far = w.sweep_in(w.movers, c, pos, r, mid, half, dir, max, f, mut best, keep)
+        let _ = w.sweep_in(w.statics, c, pos, r, mid, half, dir, far, f, mut best, keep)
     }
     best
+}
+fn World.sweep_in(w: World, t: Bvh, c: Convex, pos: math.Vec3, r: math.Mat3, mid: math.Vec3, half: math.Vec3, dir: math.Vec3, max: f32, f: Filter, mut best: Option<geo.Hit>, keep: |u32| -> bool) -> f32 {
+    t.ray(mid, dir, half, max) { id, far =>
+        if !w.seen(id.to_u64(), f) || !keep(id) { far } else {
+            match w.sweep_body(c, pos, r, dir, far, id.to_u64()) {
+                .Some(h) => if h.t < far || best is .None {
+                    best = .Some(h)
+                    h.t
+                } else { far }
+                .None => far
+            }
+        }
+    }
 }
 /// The first touch of every body on the way, nearest first.
 pub fn World.sweep_all(w: World, c: Convex, pos: math.Vec3, rot: math.Quat, dir: math.Vec3, max: f32, f: Filter) -> Vec<geo.Hit> {
     let r = mat(qunit(rot))
-    let b = w.pool.convex_box(c, V0, r)
-    let (mid, half) = (pos.add(b.lo.add(b.hi).scale(0.5)), b.hi.sub(b.lo).scale(0.5))
     let out: Vec<geo.Hit> = []
-    for t in [0u32, 1] {
-        let tree = if t == 0 { w.statics } else { w.movers }
-        let _ = tree.ray(mid, dir, half, max) { id, far =>
-            if w.seen(id.to_u64(), f) { match w.sweep_body(c, pos, r, dir, max, id.to_u64()) { .Some(h) => out.push(h), .None => {} } }
-            far
-        }
-    }
+    w.sweep_every(w.statics, c, pos, r, dir, max, f, mut out)
+    w.sweep_every(w.movers, c, pos, r, dir, max, f, mut out)
     in_order(mut out)
     out
+}
+fn World.sweep_every(w: World, t: Bvh, c: Convex, pos: math.Vec3, r: math.Mat3, dir: math.Vec3, max: f32, f: Filter, mut out: Vec<geo.Hit>) {
+    let b = w.pool.convex_box(c, V0, r)
+    let _ = t.ray(pos.add(b.lo.add(b.hi).scale(0.5)), dir, b.hi.sub(b.lo).scale(0.5), max) { id, far =>
+        if w.seen(id.to_u64(), f) { match w.sweep_body(c, pos, r, dir, max, id.to_u64()) { .Some(h) => out.push(h), .None => {} } }
+        far
+    }
 }
 /// Ids of all bodies a convex shape overlaps, in order.
 pub fn World.overlap(w: World, c: Convex, pos: math.Vec3, rot: math.Quat, f: Filter) -> Vec<u32> {
