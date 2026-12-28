@@ -1,0 +1,544 @@
+namespace space
+
+/// How fine it is all drawn; `Space.tier` may change at any time.
+@derive(Copy, Eq) pub enum Tier { Low, High }
+struct Maps { a: rhi.Texture = rhi.Texture {}, b: rhi.Texture = rhi.Texture {}, side: u32 = 0 }
+struct Body {
+    planet: Planet
+    rings: Option<Rings> = Option.None
+    /// The words its maps were last made of.
+    maps: Maps = Maps {}
+    /// Being made, a face per picture.
+    next: Maps = Maps {}
+    step: u32 = 0
+    stale: bool = true
+    ring_map: rhi.Texture = rhi.Texture {}
+    uni: rhi.Buffer
+    group: rhi.Group = rhi.Group {}
+    /// Radius on the screen in pixels, distance of the eye in radii.
+    pixels: f32 = 0.0
+    away: f32 = 10.0
+    gone: bool = false
+}
+/// Everything in the sky of a game in space. `update` it before the passes of a picture, `draw` it at the end of the opaque pass.
+pub struct Space {
+    pub tier: Tier = Tier.High
+    pub sky: Backdrop = Backdrop {}
+    bodies: Vec<Body> = []
+    texts: Texts = Texts {}
+    scene: rhi.Layout
+    layout: rhi.Layout
+    bake: rhi.Layout
+    shrink_layout: rhi.Layout
+    sky_layout: rhi.Layout
+    lin: rhi.Sampler
+    fine: rhi.Sampler
+    blank: rhi.Texture
+    none: rhi.Texture
+    dark: rhi.Texture
+    shaped: rhi.Texture = rhi.Texture {}
+    shaped_side: u32 = 0
+    kinds: Vec<(Kind, rhi.Pipeline, rhi.Pipeline)> = []
+    shrink: rhi.Pipeline = rhi.Pipeline {}
+    disc: rhi.Pipeline = rhi.Pipeline {}
+    halo: rhi.Pipeline = rhi.Pipeline {}
+    ring: rhi.Pipeline = rhi.Pipeline {}
+    stars: rhi.Pipeline = rhi.Pipeline {}
+    glare: rhi.Pipeline = rhi.Pipeline {}
+    galaxy: rhi.Pipeline = rhi.Pipeline {}
+    nebula: rhi.Pipeline = rhi.Pipeline {}
+    clouds: rhi.Pipeline = rhi.Pipeline {}
+    bake_uni: rhi.Buffer
+    nebula_uni: rhi.Buffer
+    shrink_uni: rhi.Buffer
+    sky_uni: rhi.Buffer
+    star_uni: rhi.Buffer
+    back: rhi.Texture = rhi.Texture {}
+    back_next: rhi.Texture = rhi.Texture {}
+    back_side: u32 = 0
+    back_step: u32 = 0
+    back_stale: bool = true
+    sky_group: rhi.Group = rhi.Group {}
+    star_group: rhi.Group = rhi.Group {}
+    /// Goes once the commands that use it are sent.
+    old: Vec<rhi.Texture> = []
+    old_groups: Vec<rhi.Group> = []
+    old_views: Vec<rhi.View> = []
+    time: f64 = 0.0
+}
+/// The shaders. Only the workshop of this package puts others in.
+pub struct Texts { pub noise: str = NOISE, pub bake: str = BAKE, pub shape: str = BAKE_SHAPE, pub paint: str = BAKE_PAINT, pub shrink: str = SHRINK, pub clouds: str = CLOUDS, pub craters: str = CRATERS, pub kinds: Vec<str> = [EARTHLIKE, DESERT, ROCK, ICE, LAVA, GAS, TOXIC], pub body: str = BODY, pub planet: str = PLANET, pub halo: str = HALO, pub rings: str = RINGS, pub backdrop: str = BACKDROP, pub stars: str = STARS, pub skies: str = SKIES, pub nebula: str = NEBULA }
+const STEP: u64 = 256
+const COARSE: u32 = 128
+const FACES: u32 = 6
+/// Quarters of the six faces of the backdrop, each made in a picture of its own.
+const TILES: u32 = 24
+const STAR_COUNT: f32 = 9000.0
+
+pub fn Space.new(f: gfx.Frame) -> Space needs { rhi.Host } { Space.with(f, Texts {}) }
+pub fn Space.with(f: gfx.Frame, move texts: Texts) -> Space needs { rhi.Host } {
+    let (vs, fs) = (rhi.VERTEX, rhi.FRAGMENT)
+    let both = vs | fs
+    let uniform = rhi.BUF_UNIFORM | rhi.BUF_COPY_DST
+    Space {
+        texts
+        scene: f.layout
+        layout: rhi.layout([rhi.Slot.uniform(0, both), rhi.Slot.texture(1, fs, .Cube), rhi.Slot.texture(2, fs, .Cube), rhi.Slot.sampler(3, fs), rhi.Slot.texture(4, fs, .D2)])
+        bake: rhi.layout([rhi.Slot.uniform_dynamic(0, both), rhi.Slot.texture_raw(1, fs, .D2)])
+        shrink_layout: rhi.layout([rhi.Slot.uniform_dynamic(0, both), rhi.Slot.texture(1, fs, .Cube), rhi.Slot.texture(2, fs, .Cube), rhi.Slot.sampler(3, fs)])
+        sky_layout: rhi.layout([rhi.Slot.uniform(0, both | rhi.COMPUTE), rhi.Slot.texture(1, both | rhi.COMPUTE, .Cube), rhi.Slot.sampler(2, both | rhi.COMPUTE)])
+        lin: rhi.sampler(rhi.SamplerDesc {})
+        fine: rhi.sampler(rhi.SamplerDesc { aniso: 8 })
+        blank: rhi.texture(rhi.TextureDesc { w: 1, h: 1, format: rhi.Format.RGBA32F, usage: rhi.TEX_BIND })
+        none: rhi.texture(rhi.TextureDesc { w: 1, h: 1, format: rhi.Format.RGBA8, usage: rhi.TEX_BIND })
+        dark: rhi.texture(rhi.TextureDesc { w: 1, h: 1, layers: 6, format: rhi.Format.RGBA8, usage: rhi.TEX_BIND })
+        bake_uni: rhi.buffer(STEP * FACES.to_u64(), uniform)
+        nebula_uni: rhi.buffer(STEP * FACES.to_u64(), uniform)
+        shrink_uni: rhi.buffer(STEP * 72, uniform)
+        sky_uni: rhi.buffer(16, uniform)
+        star_uni: rhi.buffer(48, uniform)
+    }
+}
+
+/// A new world. The number it gives is for `move_to`, `change`, `ring` and `remove`.
+pub fn Space.add(mut s: Space, p: Planet) -> u64 needs { rhi.Host } {
+    s.bodies.push(Body { planet: p, uni: rhi.buffer(224, rhi.BUF_UNIFORM | rhi.BUF_COPY_DST) })
+    s.bodies.len() - 1
+}
+pub fn Space.ring(mut s: Space, id: u64, r: Rings) needs { rhi.Host } {
+    if id >= s.bodies.len() { return }
+    if s.bodies[id].ring_map.id != 0 { rhi.destroy_texture(s.bodies[id].ring_map) }
+    s.bodies[id].ring_map = ring_picture(r)
+    s.bodies[id].rings = .Some(r)
+    s.bodies[id].group = rhi.Group {}
+}
+pub fn Space.move_to(mut s: Space, id: u64, at: math.Vec3) { if id < s.bodies.len() { s.bodies[id].planet.at = at } }
+/// Other words for a world. What only moves it or changes its air costs nothing; new land is made in the background and comes when it is finished.
+pub fn Space.change(mut s: Space, id: u64, p: Planet) {
+    if id >= s.bodies.len() { return }
+    if words_of(s.bodies[id].planet.whole()) != words_of(p.whole()) || s.bodies[id].planet.seed != p.seed || s.bodies[id].planet.kind != p.kind { s.bodies[id].stale = true }
+    s.bodies[id].planet = p
+}
+pub fn Space.remove(mut s: Space, id: u64) { if id < s.bodies.len() { s.bodies[id].gone = true } }
+pub fn Space.clear(mut s: Space) { for b in mut s.bodies { b.gone = true } }
+pub fn Space.planet(s: Space, id: u64) -> Option<Planet> { if id < s.bodies.len() && !s.bodies[id].gone { .Some(s.bodies[id].planet) } else { .None } }
+pub fn Space.set_sky(mut s: Space, b: Backdrop) {
+    s.sky = b
+    s.back_stale = true
+}
+/// Whether something is still being made; until then a coarser one is shown.
+pub fn Space.busy(s: Space) -> bool { s.back_stale || s.back_step > 0 || s.bodies.any { b => !b.gone && (b.stale || b.step > 0) } }
+
+fn words_of(p: Planet) -> [f32; 20] { [p.sea, p.clouds, p.craters, p.bands, p.storm, p.cracks, p.night_lights, p.ice, p.color.x, p.color.y, p.color.z, p.second.x, p.second.y, p.second.z, p.water.x, p.water.y, p.water.z, p.relief, p.glow, 0.0] }
+
+fn Space.target(s: Space, side: u32, mips: u32, format: rhi.Format) -> rhi.Texture needs { rhi.Host } { rhi.texture(rhi.TextureDesc { w: side, h: side, layers: 6, mips, format, usage: rhi.TEX_BIND | rhi.TEX_RENDER | rhi.TEX_COPY_SRC }) }
+fn mips_of(side: u32) -> u32 {
+    let n: u32 = 1
+    while side >> n > 0 { n += 1 }
+    n
+}
+fn face_of(t: rhi.Texture, face: u32, mip: u32) -> rhi.View needs { rhi.Host } { rhi.view(t, rhi.ViewDesc { dim: .D2, mip, mips: 1, layer: face, layers: 1 }) }
+
+fn Space.pipes(mut s: Space, k: Kind) -> (rhi.Pipeline, rhi.Pipeline) needs { rhi.Host } {
+    let own = if k is .Ocean { Kind.Earthlike } else { k }
+    for p in s.kinds { if p.0 == own { return (p.1, p.2) } }
+    let t = s.texts
+    let i: u64 = match own { .Earthlike | .Ocean => 0, .Desert => 1, .Rock => 2, .Ice => 3, .Lava => 4, .Gas => 5, .Toxic => 6 }
+    let w = rhi.shader("${t.noise}${t.bake}${t.craters}${t.kinds[i]}${t.shape}${t.paint}")
+    let two = rhi.Target { format: rhi.Format.RGBA8 }
+    let made = (flat(w, "shape_fs", s.bake, [rhi.Target { format: rhi.Format.RGBA32F }]), flat(w, "paint_fs", s.bake, [two, two]))
+    rhi.destroy_shader(w)
+    s.kinds.push((own, made.0, made.1))
+    made
+}
+fn flat(s: rhi.Shader, entry: str, l: rhi.Layout, move targets: Vec<rhi.Target>) -> rhi.Pipeline needs { rhi.Host } { rhi.pipeline(rhi.PipelineDesc { vs: s, fs: s, fs_entry: entry.clone(), layouts: [l], cull: .None, targets }) }
+
+/// The next piece of what is still to be made; at most one face or tile a picture, but coarse ones at once.
+fn Space.work(mut s: Space, mut c: rhi.Cmd) needs { rhi.Host } {
+    for t in s.old { rhi.destroy_texture(t) }
+    for g in s.old_groups { rhi.destroy_group(g) }
+    for v in s.old_views { rhi.destroy_view(v) }
+    s.old.clear()
+    s.old_groups.clear()
+    s.old_views.clear()
+    // The backdrop first: it lights everything.
+    if s.back.id == 0 || (s.back_stale && s.back_step == 0) {
+        if s.back.id == 0 {
+            s.back = s.target(COARSE, 1, gfx.HDR)
+            s.back_side = COARSE
+            for i in 0..TILES { s.tile(mut c, s.back, COARSE, i) }
+        }
+        s.back_stale = false
+        s.back_step = 1
+        s.sky_group = rhi.Group {}
+        s.back_next = s.target(if s.tier is .High { 1024 } else { 512 }, 1, gfx.HDR)
+        return
+    }
+    if s.back_step > 0 {
+        s.tile(mut c, s.back_next, if s.tier is .High { 1024 } else { 512 }, s.back_step - 1)
+        s.back_step += 1
+        if s.back_step > TILES {
+            s.old.push(s.back)
+            s.back = s.back_next
+            s.back_step = 0
+            s.sky_group = rhi.Group {}
+        }
+        return
+    }
+    for i in 0..s.bodies.len() {
+        if s.bodies[i].gone || s.bodies[i].maps.side > 0 { continue }
+        s.start(i, COARSE)
+        for f in 0..FACES { s.face(mut c, i, f) }
+        s.finish(mut c, i)
+        return
+    }
+    for i in 0..s.bodies.len() {
+        if s.bodies[i].gone || s.bodies[i].step == 0 { continue }
+        let f = s.bodies[i].step - 1
+        if f < FACES {
+            s.face(mut c, i, f)
+            s.bodies[i].step += 1
+        } else { s.finish(mut c, i) }
+        return
+    }
+    // The one that is largest on the screen first.
+    let best = s.bodies.len()
+    for i in 0..s.bodies.len() {
+        let b = s.bodies[i]
+        if b.gone || (!b.stale && s.side_for(b.pixels) <= b.maps.side) { continue }
+        if best == s.bodies.len() || b.pixels > s.bodies[best].pixels { best = i }
+    }
+    if best < s.bodies.len() { s.start(best, s.side_for(s.bodies[best].pixels)) }
+}
+fn Space.side_for(s: Space, pixels: f32) -> u32 {
+    let most: u32 = if s.tier is .High { 1024 } else { 512 }
+    if pixels > 190.0 { most } else if pixels > 60.0 { 512 } else { 256 }
+}
+fn said(c: math.Vec3) -> (f32, f32, f32, f32) { if c.x < 0.0 { (0.0, 0.0, 0.0, 0.0) } else { (c.x, c.y, c.z, 1.0) } }
+fn Space.start(mut s: Space, i: u64, side: u32) needs { rhi.Host } {
+    let mips = mips_of(side)
+    s.bodies[i].next = Maps { a: s.target(side, mips, rhi.Format.RGBA8), b: s.target(side, mips, rhi.Format.RGBA8), side }
+    s.bodies[i].step = 1
+    s.bodies[i].stale = false
+    let p = s.bodies[i].planet.whole()
+    let v: Vec<f32> = []
+    let (tint, second, water) = (said(p.color), said(p.second), said(p.water))
+    for f in 0..FACES {
+        for x in [f.to_f32(), side.to_f32(), (p.seed % 65521).to_f32(), p.relief, p.sea, p.clouds, p.craters, p.bands, p.storm, p.cracks, if p.kind is .Lava { 1.0 } else { p.night_lights }, p.ice] { v.push(x) }
+        for x in [tint.0, tint.1, tint.2, tint.3 * 0.85, second.0, second.1, second.2, second.3, water.0, water.1, water.2, water.3] { v.push(x) }
+        while v.len() % 64 != 0 { v.push(0.0) }
+    }
+    rhi.write_f32(s.bake_uni, 0, v)
+    if s.shaped_side != side {
+        if s.shaped.id != 0 { s.old.push(s.shaped) }
+        s.shaped = rhi.texture(rhi.TextureDesc { w: side + 2, h: side + 2, format: rhi.Format.RGBA32F, usage: rhi.TEX_BIND | rhi.TEX_RENDER })
+        s.shaped_side = side
+    }
+}
+fn Space.face(mut s: Space, mut c: rhi.Cmd, i: u64, f: u32) needs { rhi.Host } {
+    let p = s.pipes(s.bodies[i].planet.kind)
+    let m = s.bodies[i].next
+    let side = m.side.to_f32()
+    let bind = rhi.Bind.range(0, s.bake_uni, 0, 96)
+    let (g0, g1) = (rhi.group(s.bake, [bind, rhi.Bind.texture(1, s.blank)]), rhi.group(s.bake, [bind, rhi.Bind.texture(1, s.shaped)]))
+    let (va, vb) = (face_of(m.a, f, 0), face_of(m.b, f, 0))
+    c.render([rhi.Color { view: s.shaped.view(), clear: .Some((0.0, 0.0, 0.0, 0.0)) }], .None, 0)
+    c.viewport(0.0, 0.0, side + 2.0, side + 2.0)
+    c.pipeline(p.0)
+    c.group_at(0, g0, f * STEP.to_u32())
+    c.draw(3, 1)
+    c.end()
+    let black = Option.Some((0.0f32, 0.0f32, 0.0f32, 0.0f32))
+    c.render([rhi.Color { view: va, clear: black }, rhi.Color { view: vb, clear: black }], .None, 0)
+    c.viewport(0.0, 0.0, side, side)
+    c.pipeline(p.1)
+    c.group_at(0, g1, f * STEP.to_u32())
+    c.draw(3, 1)
+    c.end()
+    if s.bodies[i].planet.whole().clouds > 0.0 {
+        if s.clouds.id == 0 {
+            let w = rhi.shader("${s.texts.noise}${s.texts.bake}${s.texts.clouds}")
+            s.clouds = flat(w, "cloud_fs", s.bake, [rhi.Target { format: rhi.Format.RGBA8, mask: 8 }])
+            rhi.destroy_shader(w)
+        }
+        c.render([rhi.Color { view: vb }], .None, 0)
+        c.viewport(0.0, 0.0, side, side)
+        c.pipeline(s.clouds)
+        c.group_at(0, g0, f * STEP.to_u32())
+        c.draw(3, 1)
+        c.end()
+    }
+    for g in [g0, g1] { s.old_groups.push(g) }
+    for v in [va, vb] { s.old_views.push(v) }
+}
+fn Space.finish(mut s: Space, mut c: rhi.Cmd, i: u64) needs { rhi.Host } {
+    if s.shrink.id == 0 {
+        let two = rhi.Target { format: rhi.Format.RGBA8 }
+        s.shrink = flat(rhi.shader(s.texts.shrink), "fs", s.shrink_layout, [two, two])
+    }
+    let m = s.bodies[i].next
+    let mips = mips_of(m.side)
+    let v: Vec<f32> = []
+    for k in 1..mips { for f in 0..FACES {
+        for x in [f.to_f32(), (m.side >> k).to_f32(), 0.0, 0.0] { v.push(x) }
+        while v.len() % 64 != 0 { v.push(0.0) }
+    } }
+    rhi.write_f32(s.shrink_uni, 0, v)
+    let black = Option.Some((0.0f32, 0.0f32, 0.0f32, 0.0f32))
+    for k in 1..mips {
+        let from = rhi.ViewDesc { dim: .Cube, mip: k - 1, mips: 1 }
+        let g = rhi.group(s.shrink_layout, [rhi.Bind.range(0, s.shrink_uni, 0, 16), rhi.Bind.view(1, rhi.view(m.a, from)), rhi.Bind.view(2, rhi.view(m.b, from)), rhi.Bind.sampler(3, s.lin)])
+        for f in 0..FACES {
+            c.render([rhi.Color { view: face_of(m.a, f, k), clear: black }, rhi.Color { view: face_of(m.b, f, k), clear: black }], .None, 0)
+            c.viewport(0.0, 0.0, (m.side >> k).to_f32(), (m.side >> k).to_f32())
+            c.pipeline(s.shrink)
+            c.group_at(0, g, ((k - 1) * FACES + f) * STEP.to_u32())
+            c.draw(3, 1)
+            c.end()
+        }
+    }
+    let was = s.bodies[i].maps
+    if was.side > 0 {
+        s.old.push(was.a)
+        s.old.push(was.b)
+    }
+    s.bodies[i].maps = m
+    s.bodies[i].step = 0
+    s.bodies[i].group = rhi.Group {}
+}
+
+/// Where the milky way's axis points: across the sky, so that the band stands high.
+const POLE: math.Vec3 = math.Vec3 { x: 0.58, y: 0.55, z: -0.60 }
+fn Space.write_nebula(s: Space, side: u32) needs { rhi.Host } {
+    let k = s.sky
+    let to = k.towards.normalize_or_zero()
+    let v: Vec<f32> = []
+    for f in 0..FACES {
+        for x in [f.to_f32(), side.to_f32(), (k.seed % 65521).to_f32(), if s.tier is .High { 80.0 } else { 40.0 }, if k.nebula > 0.0 { k.bright } else { 0.0 }, k.milky_way, 0.0, k.dust] { v.push(x) }
+        for x in [k.color.x, k.color.y, k.color.z, 0.0, k.second.x, k.second.y, k.second.z, 0.0, to.x, to.y, to.z, 0.35 + k.nebula * 1.15, POLE.x, POLE.y, POLE.z, 0.0] { v.push(x) }
+        while v.len() % 64 != 0 { v.push(0.0) }
+    }
+    rhi.write_f32(s.nebula_uni, 0, v)
+}
+fn Space.tile(mut s: Space, mut c: rhi.Cmd, to: rhi.Texture, side: u32, i: u32) needs { rhi.Host } {
+    let gas = s.sky.nebula > 0.0
+    if s.galaxy.id == 0 || (gas && s.nebula.id == 0) {
+        let w = rhi.shader("${s.texts.noise}${s.texts.skies}${if gas { s.texts.nebula.clone() } else { "" }}")
+        if s.galaxy.id == 0 { s.galaxy = flat(w, "galaxy_fs", s.bake, [rhi.Target { format: gfx.HDR }]) }
+        if gas { s.nebula = flat(w, "gas_fs", s.bake, [rhi.Target { format: gfx.HDR, blend: .Premul }]) }
+        rhi.destroy_shader(w)
+    }
+    if i == 0 { s.write_nebula(side) }
+    let half = side / 2
+    let g = rhi.group(s.bake, [rhi.Bind.range(0, s.nebula_uni, 0, 96), rhi.Bind.texture(1, s.blank)])
+    let v = face_of(to, i / 4, 0)
+    s.old_groups.push(g)
+    s.old_views.push(v)
+    c.render([rhi.Color { view: v }], .None, 0)
+    c.viewport(0.0, 0.0, side.to_f32(), side.to_f32())
+    c.scissor((i & 1) * half, (i >> 1 & 1) * half, half, half)
+    c.pipeline(s.galaxy)
+    c.group_at(0, g, i / 4 * STEP.to_u32())
+    c.draw(3, 1)
+    if gas {
+        c.pipeline(s.nebula)
+        c.draw(3, 1)
+    }
+    c.end()
+}
+fn cos_of(degrees: f32) -> f32 { (degrees * 0.01745329).cos() }
+fn sin_of(degrees: f32) -> f32 { (degrees * 0.01745329).sin() }
+/// The three axes of a world after `time` seconds.
+pub fn Planet.axes(p: Planet, time: f64) -> (math.Vec3, math.Vec3, math.Vec3) {
+    let (st, ct, sl, cl) = (sin_of(p.tilt), cos_of(p.tilt), sin_of(p.lean), cos_of(p.lean))
+    let y = math.Vec3.new(-st * cl, ct, st * sl)
+    let x = math.Vec3.new(ct * cl, st, -ct * sl)
+    let z = math.Vec3.new(sl, 0.0, cl)
+    let (s, c) = turned(p.day, time, p.turn)
+    (x.scale(c).sub(z.scale(s)), y, x.scale(s).add(z.scale(c)))
+}
+/// Sine and cosine of a turn that takes `day` seconds. Whole turns go first: after hours it runs as smoothly as at the start.
+fn turned(day: f32, time: f64, start: f32) -> (f32, f32) {
+    let share = if day == 0.0 { 0.0 } else { time / day.to_f64() }
+    share -= share.floor()
+    let a = share.to_f32() * 6.2831853 + start * 0.01745329
+    (a.sin(), a.cos())
+}
+
+/// Before the passes of a picture: makes what is missing, and puts everything in its place for this eye.
+pub fn Space.update(mut s: Space, mut f: gfx.Frame, mut c: rhi.Cmd, time: f64, eye: math.Vec3, fov: f32, lines: u32) needs { rhi.Host } {
+    s.time = time
+    let scale = lines.to_f32() * 0.5 / (fov * 0.5).tan()
+    for b in mut s.bodies {
+        let far = b.planet.at.distance(eye).max(b.planet.radius * 1.001)
+        b.away = far / b.planet.radius
+        b.pixels = scale / (b.away * b.away - 1.0).max(0.0001).sqrt()
+    }
+    s.work(mut c)
+    s.equip()
+    if s.sky_group.id == 0 {
+        let binds = [rhi.Bind.buffer(0, s.sky_uni), rhi.Bind.view(1, rhi.view(s.back, rhi.ViewDesc { dim: .Cube })), rhi.Bind.sampler(2, s.lin)]
+        s.sky_group = rhi.group(s.sky_layout, binds)
+        s.star_group = rhi.group(s.sky_layout, [rhi.Bind.buffer(0, s.star_uni), binds[1], binds[2]])
+        f.set_sky(gfx.Sky { wgsl: s.texts.backdrop.clone(), layout: s.sky_layout, group: s.sky_group })
+        f.refresh_sky()
+    }
+    rhi.write_f32(s.sky_uni, 0, [1.0, 0.0, 0.0, 0.0])
+    rhi.write_f32(s.star_uni, 0, [1.0, (s.sky.seed % 65521).to_f32(), (s.sky.milky_way * 0.34).min(0.6), 0.58, 1.0, (s.sky.sun * 0.5 * 0.01745329).tan(), 0.0, 0.0, POLE.x, POLE.y, POLE.z, 0.0])
+    for i in 0..s.bodies.len() { if !s.bodies[i].gone && s.bodies[i].maps.side > 0 { s.write_body(i, time) } }
+}
+fn Space.write_body(mut s: Space, i: u64, time: f64) needs { rhi.Host } {
+    let b = s.bodies[i]
+    let p = b.planet.whole()
+    let (x, y, z) = p.axes(time)
+    let (cs, cc) = turned(p.day * 7.0, time, 0.0)
+    // Air is drawn higher than nature has it, else it is a line one pixel wide.
+    let h: f32 = if p.thick > 0.0 { 0.0052 * p.thick.pow(0.25) } else { 0.0 }
+    let dust = p.haze * 0.10 * p.thick
+    let v: Vec<f32> = [p.at.x, p.at.y, p.at.z, p.radius, x.x, x.y, x.z, cs, y.x, y.y, y.z, cc, z.x, z.y, z.z, if p.kind is .Gas { 0.002 } else { 0.0035 }]
+    for k in [p.air.x * 0.27 * p.thick, p.air.y * 0.27 * p.thick, p.air.z * 0.27 * p.thick, h, dust, 0.72, 1.0 + h * 7.5, 0.9] { v.push(k) }
+    let (warm, day) = if p.kind is .Lava { (math.Vec3.new(9.0, 2.1, 0.35).scale(p.glow), 1.0f32) } else { (math.Vec3.new(1.0, 0.62, 0.28).scale(0.55), 0.0f32) }
+    for k in [p.night_lights, if p.clouds > 0.0 { 1.0 } else { 0.0 }, if p.kind is .Earthlike || p.kind is .Ocean { 1.0 } else { 0.0 }, b.maps.side.to_f32(), warm.x, warm.y, warm.z, day] { v.push(k) }
+    let r = b.rings ?? Rings { dense: 0.0 }
+    for k in [r.inner, r.outer, r.dense, (time % 65536.0).to_f32(), r.color.x, r.color.y, r.color.z, 0.0] { v.push(k) }
+    let near: Vec<(f32, u64)> = []
+    for j in 0..s.bodies.len() { if j != i && !s.bodies[j].gone { near.push((s.bodies[j].planet.at.distance(p.at) / s.bodies[j].planet.radius, j)) } }
+    for k in 0..4u64 {
+        let best = near.len()
+        for n in 0..near.len() { if near[n].0 > 0.0 && (best == near.len() || near[n].0 < near[best].0) { best = n } }
+        if best == near.len() {
+            for _ in 0..4 { v.push(0.0) }
+            continue
+        }
+        let o = s.bodies[near[best].1].planet
+        let d = o.at.sub(p.at).scale(1.0 / p.radius)
+        for x in [d.x, d.y, d.z, o.radius / p.radius] { v.push(x) }
+        near[best] = (-1.0, near[best].1)
+    }
+    rhi.write_f32(b.uni, 0, v)
+    if b.group.id == 0 {
+        let cube = rhi.ViewDesc { dim: .Cube }
+        s.bodies[i].group = rhi.group(s.layout, [rhi.Bind.buffer(0, b.uni), rhi.Bind.view(1, rhi.view(b.maps.a, cube)), rhi.Bind.view(2, rhi.view(b.maps.b, cube)), rhi.Bind.sampler(3, s.fine), rhi.Bind.texture(4, if b.ring_map.id != 0 { b.ring_map } else { s.none })])
+    }
+}
+fn Space.pipe(s: Space, w: rhi.Shader, vs: str, fs: str, own: rhi.Layout, blend: rhi.Blend) -> rhi.Pipeline needs { rhi.Host } {
+    rhi.pipeline(rhi.PipelineDesc { vs: w, fs: w, vs_entry: vs.clone(), fs_entry: fs.clone(), layouts: [s.scene, own], topology: .TriangleStrip, cull: .None, depth_format: gfx.DEPTH, depth_write: blend == rhi.Blend.None, depth_cmp: .GreaterEqual, samples: gfx.SAMPLES, targets: [rhi.Target { format: gfx.HDR, blend }] })
+}
+fn Space.equip(mut s: Space) needs { rhi.Host } {
+    if s.disc.id != 0 { return }
+    let t = s.texts
+    let steps = if s.tier is .High { 9u32 } else { 6 }
+    let head = "${gfx.PRELUDE}const AIR_STEPS = $steps;\n${t.body}"
+    s.disc = s.pipe(rhi.shader("$head${t.planet}"), "vs", "fs", s.layout, .None)
+    s.halo = s.pipe(rhi.shader("$head${t.halo}"), "vs", "fs", s.layout, .Premul)
+    s.ring = s.pipe(rhi.shader("$head${t.rings}"), "vs", "fs", s.layout, .Premul)
+    let st = rhi.shader("${gfx.PRELUDE}${t.stars}")
+    s.stars = s.pipe(st, "vs", "fs", s.sky_layout, .Additive)
+    s.glare = s.pipe(st, "sun_vs", "sun_fs", s.sky_layout, .Additive)
+}
+/// Into the opaque pass, after everything solid.
+pub fn Space.draw(s: Space, mut c: rhi.Cmd) {
+    if s.disc.id == 0 { return }
+    let order: Vec<u64> = []
+    for i in 0..s.bodies.len() {
+        if s.bodies[i].gone || s.bodies[i].group.id == 0 { continue }
+        let at = order.len()
+        for k in 0..order.len() { if s.bodies[i].planet.radius * s.bodies[i].away < s.bodies[order[k]].planet.radius * s.bodies[order[k]].away { at = std.num.min(at, k) } }
+        let _ = try order.insert(at, i)
+    }
+    c.pipeline(s.disc)
+    for i in order {
+        c.group(1, s.bodies[i].group)
+        c.draw(320, 1)
+    }
+    if s.sky.stars > 0.0 {
+        c.pipeline(s.stars)
+        c.group(1, s.star_group)
+        c.draw(4, (STAR_COUNT * s.sky.stars * (1.0 + s.sky.milky_way)).to_u32())
+    }
+    if s.sky.sun > 0.0 {
+        c.pipeline(s.glare)
+        c.group(1, s.star_group)
+        c.draw(4, 1)
+    }
+    for k in 0..order.len() {
+        let b = s.bodies[order[order.len() - 1 - k]]
+        if b.planet.whole().thick > 0.0 {
+            c.pipeline(s.halo)
+            c.group(1, b.group)
+            c.draw(642, 1)
+        }
+        if b.rings.is_some() {
+            c.pipeline(s.ring)
+            c.group(1, b.group)
+            c.draw(642, 1)
+        }
+    }
+}
+
+const RING_W: u32 = 2048
+fn hash1(i: i32, s: u32) -> f32 {
+    let x = (i + 100000).to_u32().wrapping_mul(0x9e3779b1) ^ s.wrapping_mul(0x85ebca77)
+    x = (x ^ x >> 15).wrapping_mul(0x2c1b3c6d)
+    x = (x ^ x >> 12).wrapping_mul(0x297a2d39)
+    ((x ^ x >> 15) >> 8).to_f32() / 16777216.0
+}
+fn wave(x: f32, s: u32) -> f32 {
+    let i = x.floor()
+    let f = x - i
+    let u = f * f * (3.0 - 2.0 * f)
+    let a = hash1(i.to_i32(), s)
+    a + (hash1(i.to_i32() + 1, s) - a) * u
+}
+/// Colour (as its root) and thickness from the inner to the outer edge, with all mips.
+fn ring_picture(r: Rings) -> rhi.Texture needs { rhi.Host } {
+    let row = ring_row(r.seed)
+    let mips = mips_of(RING_W)
+    let t = rhi.texture(rhi.TextureDesc { w: RING_W, h: 1, mips, format: rhi.Format.RGBA8, usage: rhi.TEX_BIND | rhi.TEX_COPY_DST })
+    let w = RING_W
+    for m in 0..mips {
+        let bytes: Vec<u8> = []
+        for v in row { bytes.push((v * 255.0 + 0.5).clamp(0.0, 255.0).to_u8()) }
+        rhi.write_texture(t, rhi.Region { mip: m, w, h: 1 }, w * 4, bytes)
+        if w == 1 { break }
+        w /= 2
+        let next: Vec<f32> = []
+        for i in 0..w.to_u64() { for k in 0..4u64 { next.push((row[i * 8 + k] + row[i * 8 + 4 + k]) * 0.5) } }
+        row = next
+    }
+    t
+}
+fn edge(x: f32, at: f32, half: f32) -> f32 { std.f32.smoothstep(half - 0.0025, half + 0.0025, (x - at).abs()) }
+/// Where the thick and the thin parts lie: a faint inner ring, a broad bright one, a gap swept clear by a moon, an outer one with a fine gap of its own. Seeds move and change them.
+fn ring_row(seed: u32) -> Vec<f32> {
+    let v: Vec<f32> = []
+    let h = [hash1(1, seed), hash1(2, seed), hash1(3, seed), hash1(4, seed), hash1(5, seed)]
+    let (inner, gap, wide, thin) = (0.14 + h[0] * 0.14, 0.60 + h[1] * 0.12, 0.022 + h[2] * 0.030, 0.86 + h[3] * 0.07)
+    for i in 0..RING_W {
+        let x = (i.to_f32() + 0.5) / RING_W.to_f32()
+        let coarse = wave(x * 9.0, seed + 11) * 0.5 + wave(x * 23.0, seed + 12) * 0.5
+        let mid = wave(x * 61.0, seed + 13) * 0.55 + wave(x * 140.0, seed + 14) * 0.45
+        let small = wave(x * 340.0, seed + 15) * 0.5 + wave(x * 830.0, seed + 16) * 0.5
+        let grain = coarse * 0.42 + mid * 0.36 + small * 0.22
+        let a = if x < inner { 0.05 + 0.13 * mid + 0.12 * (small - 0.5) + 0.10 * (x / inner).pow(3.0) } else if x < gap { 0.40 + 0.95 * (grain - 0.22) + 0.12 * h[4] } else { 0.30 + 0.30 * (grain - 0.3) - 0.14 * (x - gap) }
+        // Edges of rings are sharp, a few hundred metres on hundreds of thousands of kilometres.
+        a *= 0.03 + 0.97 * edge(x, gap + wide * 0.5, wide * 0.5)
+        a *= 0.10 + 0.90 * edge(x, thin, 0.0035)
+        a *= 0.25 + 0.75 * edge(x, inner * 0.55, 0.004)
+        a *= std.f32.smoothstep(0.0, 0.012, x) * std.f32.smoothstep(1.0, 0.994, x)
+        let old = 0.42 + 0.40 * std.f32.smoothstep(0.0, 0.55, a) + (mid - 0.5) * 0.34 + (coarse - 0.5) * 0.50 + (small - 0.5) * 0.16
+        let c = math.Vec3.new(1.0, 0.985 - 0.05 * (1.0 - old), 0.95 - 0.16 * (1.0 - old)).scale(old.clamp(0.0, 1.0))
+        for k in [c.x.sqrt().min(1.0), c.y.sqrt().min(1.0), c.z.sqrt().min(1.0), a.clamp(0.0, 1.0)] { v.push(k) }
+    }
+    v
+}
+test "rings have gaps and thick parts, and a seed is always the same ring" {
+    let (a, b, c) = (ring_row(3), ring_row(3), ring_row(4))
+    assert a == b && a != c
+    let (most, least): (f32, f32) = (0.0, 1.0)
+    for i in 1300..1900u64 {
+        most = most.max(a[i * 4 + 3])
+        least = least.min(a[i * 4 + 3])
+    }
+    assert most > 0.25 && least < 0.03
+}
