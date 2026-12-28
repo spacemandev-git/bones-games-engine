@@ -54,7 +54,8 @@ export async function measure(dir, { seconds = 10, size = '1280x720', dpr = 1, q
       const t = Date.now(); await p.goto(address)
       for (;;) { const s = await p.evaluate(() => { const m = document.getElementById('m'); return { up: !!window.bones?.perf, frames: window.bones?.frames ?? 0, says: m?.style.display === 'grid' ? m.textContent : '' } }); if (s.says) throw new Refusal(`the game stopped: ${s.says}`); if (s.up && s.frames > 5) break; if (Date.now() - t > wait * 1000) throw new Refusal(`no picture after ${wait} s`, errors[0] ?? 'look at the page: tools/profile-web.mjs GAME --headed'); await sleep(100) }
       return p }
-    if (!cold) { const p = await visit(); await sleep(1000); await p.close() }
+    // A game packs what it made for the next visit after its first half second, one result a picture, and the page writes it a second later. Whoever leaves before finds nothing kept.
+    if (!cold) { const p = await visit(); await sleep(4000); await p.close() }
     const page = await visit(), take = () => page.evaluate(() => bones.perf()), all = { frames: [], long: [] }, add = r => { all.frames.push(...r.frames); all.long.push(...r.long); all.info = r.info; all.load = r.load; all.slots = r.slots }
     // The start is over when the host says so, and nothing new came for a while.
     for (let i = 0; i < wait * 2; i++) { await sleep(500); add(await take()); if (all.frames.length > 30 && all.frames.slice(-30).every(f => !f.loading && !f.late)) break }
