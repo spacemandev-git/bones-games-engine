@@ -100,32 +100,41 @@ const last = n => n.split('.').at(-1), ownerOf = x => x.name.includes('.') ? x.n
 const TESTS = /test|fuzz|bench|_lab|_tool|_api|tables|walkers|visitor|planted|session_cost|^same$|^graft_/
 /// Which names a text uses: `.name` for what follows a dot, `pkg.name` for what a package's name stands before, `pkg.Name {` for
 /// what is filled in by hand.
-function uses(text, into) {
-  const seen = new Set(); for (const m of text.matchAll(/(?<![\w.])(\w+)?((?:\.[A-Za-z_]\w*)+)/g)) { const parts = m[2].slice(1).split('.'); for (const p of parts) seen.add('.' + p); if (m[1]) { seen.add(m[1] + '.' + parts[0]); if (parts[1]) seen.add(`${m[1]}.${parts[0]}.${parts[1]}`) } } for (const m of text.matchAll(/(?<![\w.])(\w+\.[A-Z]\w*) \{/g)) seen.add(m[1] + ' {')
-  for (const k of seen) into.set(k, (into.get(k) ?? 0) + 1) }
+/// Which names a source uses: `.name`, `first.name`, `first.name.next`, and `before>name` for a name with what stands before its dot.
+/// `holds` learns what a name is said to be: `k: kit.Kit` and `let l = kit.Level.open(` make `k` a name for kit.Kit and `l` one for kit.Level.
+function uses(text, into, holds, pkg) {
+  const seen = new Set(); for (const m of text.matchAll(/(?<![\w.])(\w+)?((?:\.[A-Za-z_]\w*)+)/g)) { const parts = m[2].slice(1).split('.'); let before = m[1]; for (const p of parts) { seen.add('.' + p); if (before) seen.add(before + '>' + p); before = p } if (m[1]) { seen.add(m[1] + '.' + parts[0]); if (parts[1]) seen.add(`${m[1]}.${parts[0]}.${parts[1]}`) } } for (const m of text.matchAll(/(?<![\w.])(\w+\.[A-Z]\w*) \{/g)) seen.add(m[1] + ' {')
+  for (const k of seen) into.set(k, (into.get(k) ?? 0) + 1)
+  if (holds) for (const m of text.matchAll(/\b([a-z_]\w*)(?:: (?:mut |move )?| = )((?:[a-z]\w*\.)?[A-Z]\w*)\b/g)) { const t = m[2].includes('.') ? m[2] : pkg ? `${pkg}.${m[2]}` : ''; if (t) { if (!holds.has(t)) holds.set(t, new Set()); holds.get(t).add(m[1]) } }
+}
 let read
 /// The engine, its organs and the libraries, by the name that stands before their names in code: { NAME: { name, folders, about, items } }.
 export function all() {
-  if (read) return read; const by = Object.create(null), games = new Map(), engine = new Map(), guides = new Map()
+  if (read) return read; const by = Object.create(null), games = new Map(), engine = new Map(), guides = new Map(), holds = new Map()
   const add = (name, folder, items, lib) => { const p = by[name] ??= { name, folders: [], items: [], lib }; if (!p.folders.includes(folder)) p.folders.push(folder); p.items.push(...items) }
   for (const top of ['engine', 'organs']) for (const f of walk(join(ROOT, top), '.blood')) {
     if (/(_tests|[/\\]package)\.blood$/.test(f)) continue; const t = textOf(f), file = rel(f), folder = file.split(/[/\\]/).slice(0, 2).join('/'), p = parse(t), [name, ...part] = p.ns.split('.'); if (!name) continue
     for (const x of p.items) { x.pkg = name; x.file = file; if (part.length) { x.sub = part.join('.') + '.'; x.name = x.sub + x.name } } add(name, folder, p.items)
-    if (!engine.has(folder)) engine.set(folder, new Map()); uses(t, engine.get(folder))
+    if (!engine.has(folder)) engine.set(folder, new Map()); uses(t, engine.get(folder), holds, name)
   }
   for (const l of libs(ROOT)) if (l.here && !by[l.name]) for (const f of walk(l.dir, '.blood')) { if (/(_tests|[/\\]package)\.blood$/.test(f)) continue; const p = parse(textOf(f)), [name, ...part] = p.ns.split('.'); if (name !== l.name) continue; for (const x of p.items) { x.pkg = name; x.file = `library ${name}`; if (part.length) { x.sub = part.join('.') + '.'; x.name = x.sub + x.name } } add(name, 'library ' + name, p.items, true) }
   const own = readdirSync(join(ROOT, 'games')).filter(g => !TESTS.test(g)).flatMap(g => walk(join(ROOT, 'games', g), '.blood')).filter(f => !f.endsWith('_tests.blood') || /[/\\]start(?:er|_\w+)[/\\]/.test(f)).map(f => [rel(f), textOf(f)]), games_of = end => own.filter(([f]) => f.endsWith(end))
-  for (const [f, t] of own) if (!/[/\\]package\.blood$/.test(f)) uses(t, f.endsWith('_tests.blood') ? guides : games)
+  for (const [f, t] of own) if (!/[/\\]package\.blood$/.test(f)) uses(t, f.endsWith('_tests.blood') ? guides : games, holds)
   const deps = {}; for (const [, t] of games_of('package.blood')) for (const m of t.matchAll(/Dep \{ name: "(\w+)"[^}]*\}/g)) { const d = deps[m[1]] ??= {}; d[m[0]] = (d[m[0]] ?? 0) + 1 }
   for (const f of [join(ROOT, 'docs'), join(ROOT, 'skills'), join(ROOT, 'engine'), join(ROOT, 'organs')].flatMap(d => walk(d, '.md'))) uses(textOf(f), guides)
-  for (const p of Object.values(by)) weigh(p, games, guides, engine)
+  for (const p of Object.values(by)) weigh(p, games, guides, engine, holds)
   return read = { by, deps, games }
 }
 /// How often games use each name, and which names only other packages of the engine use so far.
-function weigh(p, games, guides, engine) {
+function weigh(p, games, guides, engine, holds) {
   const types = new Map(p.items.filter(x => x.kind !== 'fn' && x.kind !== 'const').map(x => [x.name, x])), others = [...engine].filter(([f]) => !p.folders.includes(f)).map(([, m]) => m)
-  const count = (m, x) => { const n = last(x.name), o = ownerOf(x); return o && types.has(o) ? Math.max(m.get('.' + n) ?? 0, m.get(`${p.name}.${x.name}`) ?? 0) : m.get(`${p.name}.${n}`) ?? 0 }
+  // A call is counted where it is made on a name that is said to be its type: `.take` of a level is no use of `Kit.take`. Bare, a name
+  // that many types share made the rare one of them look as used as the common one. A type that no source names so keeps the bare count.
+  const on = (m, n, o) => { const bare = m.get('.' + n) ?? 0, h = holds.get(`${p.name}.${o}`); if (!h) return bare; let sum = 0; for (const i of h) sum += m.get(`${i}>${n}`) ?? 0; return Math.min(sum, bare) }
+  const count = (m, x) => { const n = last(x.name), o = ownerOf(x); return o && types.has(o) ? Math.max(on(m, n, o), m.get(`${p.name}.${x.name}`) ?? 0) : m.get(`${p.name}.${n}`) ?? 0 }
   for (const x of p.items) { x.games = count(games, x); x.use = x.games * 3 + count(guides, x) + 6 * (games.get(`${p.name}.${x.name} {`) ?? 0); x.inside = !x.use && !p.lib && others.some(m => count(m, x)) }
+  // A struct that no game writes out (`kit.Kit` comes from `Kit.open`) holds state: a field that games read a tenth as often as its most read one, or less, is told by name.
+  for (const x of p.items) if (x.kind === 'struct' && holds.has(`${p.name}.${x.name}`) && !(games.get(`${p.name}.${x.name} {`) || guides.get(`${p.name}.${x.name} {`))) { for (const f of x.fields) f.read = on(games, f.name, x.name) + on(guides, f.name, x.name); const most = Math.max(0, ...x.fields.map(f => f.read)); for (const f of x.fields) f.dim = f.read * 10 <= most }
   // Of constants that begin alike, such as PAD_A and PAD_B, one that games use keeps the others.
   const row = x => x.name.split('_')[0]; for (const x of p.items) if (x.inside && x.kind === 'const' && p.items.some(y => y.kind === 'const' && y.use && row(y) === row(x))) x.inside = false
   // A type is for games too when something that is for games takes it, gives it or holds it.
@@ -172,7 +181,8 @@ function row(x, level, before = '', alone = false) {
   const shown = x.fields.filter(f => f.pub)
   if (x.kind === 'enum') return `${before}${x.name}: ${shown.map(f => f.text).join(' | ')}${note}`
   const out = [`${before}${x.name}${x.kind === 'struct' ? '' : ` (${x.kind})`}${note}`]; let plain = []; const flush = () => { out.push(...packed(plain, '    ')); plain = [] }
-  for (const f of shown) if (level > 2 && f.doc) { flush(); out.push(`    ${field(f)}  // ${first(f.doc)}`) } else plain.push(field(f)); flush(); return out.join('\n')
+  for (const f of shown) if (f.dim) continue; else if (level > 2 && f.doc) { flush(); out.push(`    ${field(f)}  // ${first(f.doc)}`) } else plain.push(field(f)); flush()
+  if (shown.some(f => f.dim)) out.push(...packed(shown.filter(f => f.dim).map(f => f.name), '    also: ')); return out.join('\n')
 }
 const NAME = /(?<![\w.])[A-Z]\w*/g
 /// The items of a package in groups by use: a type with what one does with it and what that takes, most used first.
@@ -357,14 +367,14 @@ function full(x, most = FULL) {
     // In full when it fits. Else what games use most keeps its comment, in the order of the source, and the rest is told shortly: fields a third, calls the rest.
     cut = wide + out.join('\n').length > most; const told = new Set(), level = new Map(fns.map(y => [y, cut ? 1 : 3]))
     if (cut) {
-      const { games } = all(), often = f => games.get('.' + f.name) ?? 0; let size = shown.reduce((n, f) => n + field(f, 24).length + 2, 0)
-      for (const f of [...shown].filter(f => f.doc).sort((a, b) => often(b) - often(a))) { const more = first(f.doc, 90).length + 12; if (size + more > (every.length ? most / 3 : most - 400)) break; told.add(f); size += more }
+      const { games } = all(), often = f => games.get('.' + f.name) ?? 0; let size = shown.reduce((n, f) => n + (f.dim ? f.name : field(f, 24)).length + 2, 0)
+      for (const f of [...shown].filter(f => f.doc && !f.dim).sort((a, b) => often(b) - often(a))) { const more = first(f.doc, 90).length + 12; if (size + more > (every.length ? most / 3 : most - 400)) break; told.add(f); size += more }
       size = out.join('\n').length + size + fns.reduce((n, y) => n + last(y.name).length + 2, 0)
       const by = [...fns].sort((a, b) => b.games - a.games || b.use - a.use), raise = (l, to) => { for (const y of l) { const more = row(y, to).length + 3 - (to === 2 ? last(y.name).length + 2 : row(y, 2).length + 3); if (level.get(y) === to - 1 && size + more <= most - 300) { level.set(y, to); size += more } } }
       raise(by.filter(y => y.games), 2); raise(by, 3); raise(by, 2)
     }
     out.push(`${x.sig.replace(/^pub /, '')} {${shown.length ? '' : x.fields.length ? ' /* its fields are its own: make it with a function below */ }' : ' }'}`)
-    if (shown.length) { let plain = []; const flush = () => { out.push(...packed(plain, '    ')); plain = [] }; for (const f of shown) { if (cut) { if (told.has(f)) { flush(); out.push(`    ${field(f, 24)}  // ${first(f.doc, 90)}`) } else plain.push(field(f, 24)) } else if (f.doc) { flush(); out.push(`    ${whole(f)}  // ${first(f.doc, 90)}`) } else plain.push(whole(f)) } flush(); out.push('}') }
+    if (shown.length) { let plain = []; const flush = () => { out.push(...packed(plain, '    ')); plain = [] }; for (const f of shown) { if (cut) { if (f.dim) continue; if (told.has(f)) { flush(); out.push(`    ${field(f, 24)}  // ${first(f.doc, 90)}`) } else plain.push(field(f, 24)) } else if (f.doc) { flush(); out.push(`    ${whole(f)}  // ${first(f.doc, 90)}`) } else plain.push(whole(f)) } flush(); if (cut && shown.some(f => f.dim)) out.push(...packed(shown.filter(f => f.dim).map(f => f.name), '    // also: ')); out.push('}') }
     const rows = fns.filter(y => level.get(y) > 1), names = fns.filter(y => level.get(y) === 1)
     if (rows.length) out.push('With it:', ...rows.map(y => '  ' + row(y, fns.length > 60 && !y.use ? Math.min(2, level.get(y)) : level.get(y))))
     if (names.length) out.push(...packed(names.map(y => last(y.name)), '  also: '))

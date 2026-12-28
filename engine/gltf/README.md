@@ -10,7 +10,7 @@ print(gltf.report(gltf.check(glb, [])))                        // "" when it fol
 let hills = gltf.read_heights(png, 2.0, 0.0, 300.0)?           // cell size, height of black, height of white
 ```
 
-**Pictures beforehand**: `gltf.coded(bytes, options)` gives the pictures that a read of a `.glb` or `.gltf` would decode, `Coded.decode()` decodes one, on any thread and at any time, and `gltf.read_any_with(name, bytes, options, decoded)` builds from them the model that `read_any` builds, to the byte and with every warning. What is not among them is decoded as ever. `asset.Store` does that a few pictures a frame, a level of `kit` on all threads of the game.
+**Pictures beforehand**: `gltf.coded(bytes, options)` gives the pictures that a read of a `.glb` or `.gltf` would decode, `Coded.decode()` decodes one, on any thread and at any time, and `gltf.read_any_with(name, bytes, options, decoded)` builds from them the model that `read_any` builds, to the byte and with every warning. What is not among them is decoded as ever. `gltf.take_any` is the same for a file that nobody needs any more, and `gltf.coded_in` for one that is needed until then: neither copies it, which is most of the time that a model with large maps takes. `asset.Store` does that a few pictures a frame, a level of `kit` on all threads of the game.
 
 **A note of your own** goes into the file as `asset.extras.NAME`, for tools and shaders that ask for it: `gltf.noted(glb, "style", json)`.
 

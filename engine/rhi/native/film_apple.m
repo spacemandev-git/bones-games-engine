@@ -10,7 +10,7 @@
 #pragma clang diagnostic ignored "-Wdeprecated-declarations" // the ways that wait for an answer: this thread has nothing else to do
 
 // A reader goes forward only, so each jump makes new ones; and one for pictures and one for sound, for a reader with two outputs waits until both are emptied.
-@interface BonesFilm : NSObject { @public AVURLAsset *asset; AVAssetTrack *track[2]; AVAssetReader *reader[2]; AVAssetReaderTrackOutput *out[2]; float *room; size_t cap; Film *f; int clear; } @end
+@interface BonesFilm : NSObject { @public AVURLAsset *asset; AVAssetTrack *track[2]; AVAssetReader *reader[2]; AVAssetReaderTrackOutput *out[2]; float *room; size_t cap; Film *f; int clear, colours; } @end
 @implementation BonesFilm
 - (void)dealloc { free(room); }
 @end
@@ -32,6 +32,8 @@ static void *film_open(Film *f, const char *file, int mute, FilmFacts *is) { @au
   const CMVideoDimensions s = CMVideoFormatDescriptionGetDimensions(k); const CGSize seen = CMVideoFormatDescriptionGetPresentationDimensions(k, true, false); is->w = s.width; is->h = s.height; is->shape = s.width > 0 && s.height > 0 && seen.width > 0 && seen.height > 0 ? seen.width / s.width * s.height / seen.height : 1;
   const CGAffineTransform a = t.preferredTransform; is->turn = (int)lround(atan2(a.b, a.a) / M_PI_2) & 3; const double long_ = CMTimeGetSeconds(m->asset.duration); is->length = isfinite(long_) && long_ > 0 ? long_ : 0;
   id clear = (__bridge id)CMFormatDescriptionGetExtension(k, CFSTR("ContainsAlphaChannel")); m->clear = [clear respondsToSelector:@selector(boolValue)] && [clear boolValue];
+  // Which colours: what the file or the stream says. A decoded picture always names some, but where the film does not, that is the system's own guess, 709 for 720 x 576 too, and film.c guesses as everybody else does.
+  CFStringRef c = CMFormatDescriptionGetExtension(k, kCMFormatDescriptionExtension_YCbCrMatrix); const int n = c && CFGetTypeID(c) == CFStringGetTypeID() ? CVYCbCrMatrixGetIntegerCodePointForString(c) : 2; m->colours = n == 1 ? FILM_709 : n == 5 || n == 6 ? FILM_601 : n == 9 || n == 10 ? FILM_2020 : FILM_GUESS;
   if (!begin_at(m, 0, 0)) return NULL;
   if (!mute && (m->track[1] = [m->asset tracksWithMediaType:AVMediaTypeAudio].firstObject)) { is->sound = begin_at(m, 1, 0); if (!is->sound) m->track[1] = nil; }
   return (void *)CFBridgingRetain(m); } }
@@ -42,8 +44,7 @@ static int film_next_picture(void *d) { @autoreleasepool {
   for (;;) {
     CMSampleBufferRef s = [m->out[0] copyNextSampleBuffer]; if (!s) return ended(m, 0); CVPixelBufferRef p = CMSampleBufferGetImageBuffer(s); const double at = CMTimeGetSeconds(CMSampleBufferGetOutputPresentationTimeStamp(s)); if (!p || !isfinite(at)) { CFRelease(s); continue; } // a mark without a picture
     int r = FILM_BAD; if (CVPixelBufferLockBaseAddress(p, kCVPixelBufferLock_ReadOnly) == kCVReturnSuccess) {
-      FilmPicture q = { .at = at, .w = (int)CVPixelBufferGetWidth(p), .h = (int)CVPixelBufferGetHeight(p), .form = FILM_NV12 }; CFTypeRef c = CVBufferGetAttachment(p, kCVImageBufferYCbCrMatrixKey, NULL);
-      if (c) q.colours = CFEqual(c, kCVImageBufferYCbCrMatrix_ITU_R_709_2) ? FILM_709 : CFEqual(c, kCVImageBufferYCbCrMatrix_ITU_R_601_4) ? FILM_601 : CFEqual(c, kCVImageBufferYCbCrMatrix_ITU_R_2020) ? FILM_2020 : FILM_GUESS;
+      FilmPicture q = { .at = at, .w = (int)CVPixelBufferGetWidth(p), .h = (int)CVPixelBufferGetHeight(p), .form = FILM_NV12, .colours = m->colours };
       for (int i = 0; i < 2; i++) { q.plane[i] = CVPixelBufferGetBaseAddressOfPlane(p, (size_t)i); q.pitch[i] = (int)CVPixelBufferGetBytesPerRowOfPlane(p, (size_t)i); }
       if (m->clear && CVPixelBufferGetPlaneCount(p) > 2) { q.clear = CVPixelBufferGetBaseAddressOfPlane(p, 2); q.clear_pitch = (int)CVPixelBufferGetBytesPerRowOfPlane(p, 2); }
       if (q.plane[0] && q.plane[1]) { film_picture(m->f, &q); r = FILM_MORE; } CVPixelBufferUnlockBaseAddress(p, kCVPixelBufferLock_ReadOnly); }

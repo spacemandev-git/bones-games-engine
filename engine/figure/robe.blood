@@ -1,0 +1,262 @@
+/// Robes, skirts and long coats of a figure from elsewhere. Their files hang the cloth on thighs and shins, so that it folds like trousers when a
+/// knee comes up. Here it gets a ring of joints of its own and hangs on them as the skirts of our own people do: see `Drape`.
+namespace cast
+
+/// Which cloth of a model hangs round the legs, seen from the middle between them.
+struct Robe {
+    mid: f32
+    /// Where it leaves the hips, and where each column of it ends.
+    top: f32
+    low: [f32; 14] = [0.0; 14]
+    rows: u32 = 4
+    /// The corners of each skin that belong to it.
+    on: Vec<Vec<bool>> = []
+    /// The triangles of it, for asking how far out it lies.
+    tri: Vec<[math.Vec3; 3]> = []
+}
+/// Where a point is round the middle, in columns: 0 in front.
+fn Robe.across(r: Robe, p: math.Vec3) -> f32 { std.f32.rem_euclid(std.f32.atan2(p.x, r.mid - p.z) / std.f32.TAU, 1.0) * RING.to_f32() }
+/// How far out the cloth lies in the direction of column `x` at a height, or -1.
+fn Robe.out(r: Robe, x: f32, y: f32) -> f32 {
+    let a = x / RING.to_f32() * std.f32.TAU
+    farthest(r.tri, v3(0.0, y, r.mid), v3(a.sin(), 0.0, -a.cos())).0
+}
+/// How far a level ray goes until it has met the last of some triangles, or -1, and which that is.
+fn farthest(tri: [[math.Vec3; 3]], from: math.Vec3, dir: math.Vec3) -> (f32, u64) {
+    let (best, at) = (-1.0f32, 0u64)
+    for i in 0..tri.len() {
+        let t = tri[i]
+        if (t[0].y > from.y) == (t[1].y > from.y) && (t[0].y > from.y) == (t[2].y > from.y) { continue }
+        let (e, f, o) = (t[1].sub(t[0]), t[2].sub(t[0]), from.sub(t[0]))
+        let h = dir.cross(f)
+        let d = e.dot(h)
+        if d.abs() < 0.0000000001 { continue }
+        let q = o.cross(e)
+        let (u, v, x) = (o.dot(h) / d, dir.dot(q) / d, f.dot(q) / d)
+        if u >= -0.0001 && v >= -0.0001 && u + v <= 1.0001 && x > best {
+            best = x
+            at = i
+        }
+    }
+    (best, at)
+}
+/// The hem under column `x`, between two columns.
+fn Robe.hem(r: Robe, x: f32) -> f32 {
+    let c = std.num.min(x.to_u64(), RING.to_u64() - 1)
+    anim.lerp(r.low[c], r.low[(c + 1) % RING.to_u64()], anim.sat(x - c.to_f32()))
+}
+fn root_of(mut up: [u32], i: u32) -> u32 {
+    let k = i
+    while up[k.to_u64()] != k {
+        up[k.to_u64()] = up[up[k.to_u64()].to_u64()]
+        k = up[k.to_u64()]
+    }
+    k
+}
+/// Joins the corners of mesh `g` that hang together, also where a file has several at one place: a number for each, and `root_of` it is the piece.
+fn Taking.pieces(t: Taking, g: u64, mut seen: Map<(i32, i32, i32), u32>, mut up: Vec<u32>) -> Vec<u32> {
+    let s = t.skins[g]
+    let ids: Vec<u32> = []
+    for v in 0..s.on.len() {
+        let p = s.mesh.at(v).scale(4000.0 / t.size)
+        let key = ((p.x + 0.5).floor().to_i32(), (p.y + 0.5).floor().to_i32(), (p.z + 0.5).floor().to_i32())
+        match seen.get_cloned(key) {
+            .Some(q) => ids.push(q)
+            .None => {
+                let n = up.len().to_u32()
+                seen.insert(key, n)
+                up.push(n)
+                ids.push(n)
+            }
+        }
+    }
+    if !s.held { for i in 0..s.mesh.triangle_count() { for c in 1..3u64 {
+        let (a, b) = (root_of(mut up, ids[s.mesh.idx[i * 3].to_u64()]), root_of(mut up, ids[s.mesh.idx[i * 3 + c].to_u64()]))
+        if a != b { up[a.to_u64()] = b }
+    } } }
+    ids
+}
+/// What is hard: the middle of the piece for every corner of mesh `g` that belongs to one which follows a single joint and is small beside its limb. A
+/// plate, a pad or a buckle keeps its shape then, where skin turns about the limb by and by.
+fn Taking.plates(t: Taking, g: u64) -> Vec<Option<math.Vec3>> {
+    let (seen, up): (Map<(i32, i32, i32), u32>, Vec<u32>) = (Map.new(), [])
+    let id = t.pieces(g, mut seen, mut up)
+    let n = up.len()
+    let on: Vec<i32> = Vec.filled(n, -1i32)
+    let (low, high) = (Vec.filled(n, v3(99.0, 99.0, 99.0)), Vec.filled(n, v3(-99.0, -99.0, -99.0)))
+    for v in 0..id.len() {
+        let r = root_of(mut up, id[v]).to_u64()
+        let (best, all) = (Share { j: 0, w: 0.0 }, 0.0f32)
+        for q in t.skins[g].on[v] {
+            all += q.w
+            if q.w > best.w { best = q }
+        }
+        if best.w < 0.98 * all || (on[r] >= 0 && on[r] != best.j.to_i32()) { on[r] = -2 } else if on[r] == -1 { on[r] = best.j.to_i32() }
+        let p = t.skins[g].mesh.at(v)
+        low[r] = v3(std.f32.min(low[r].x, p.x), std.f32.min(low[r].y, p.y), std.f32.min(low[r].z, p.z))
+        high[r] = v3(std.f32.max(high[r].x, p.x), std.f32.max(high[r].y, p.y), std.f32.max(high[r].z, p.z))
+    }
+    let out: Vec<Option<math.Vec3>> = []
+    for v in 0..id.len() {
+        let r = root_of(mut up, id[v]).to_u64()
+        out.push(if on[r] >= 0 && high[r].distance(low[r]) < 0.24 * t.size { .Some(low[r].mix(high[r], 0.5)) } else { .None })
+    }
+    out
+}
+/// Finds it. Between two legs, thick as they may be, what one sees from in front or behind goes back far; a robe goes straight across, and it hides
+/// at least one of them, which no tail and no sword does.
+fn Taking.find_robe(t: Taking) -> Option<Robe> {
+    let k = t.size
+    let hip = t.sure("thigh_l").mix(t.sure("thigh_r"), 0.5)
+    let floor = std.f32.min(t.sure("foot_l").y, t.sure("foot_r").y)
+    let r = Robe { mid: hip.z, top: hip.y + 0.05 * k }
+    // Pieces: corners at one place are one, though they are several in the file.
+    let (seen, up): (Map<(i32, i32, i32), u32>, Vec<u32>) = (Map.new(), [])
+    let id: Vec<Vec<u32>> = [t.pieces(g, mut seen, mut up) for g in 0..t.skins.len()]
+    let legs: Vec<bool> = [q.starts_with("thigh") || q.starts_with("shin") || q.starts_with("foot") || q.starts_with("toe") || q == "hips" || q == "spine" for q in t.names]
+    for e in t.extra {
+        // What hangs on the lower body, as the joints of a skirt do.
+        let i = e.0
+        for _q in 0..20u32 { if t.names[i] == "hips" || t.names[i].starts_with("thigh") || t.names[i].starts_with("shin") || t.names[i] == "spine" { break } else { i = t.parent_of(i) } }
+        legs[e.0] = legs[i]
+    }
+    // All that goes with the legs, and which piece it is of.
+    let below = hip.y - 0.16 * k
+    let (tri, of): (Vec<[math.Vec3; 3]>, Vec<u32>) = ([], [])
+    for g in 0..t.skins.len() {
+        let s = t.skins[g]
+        if s.held { continue }
+        for i in 0..s.mesh.triangle_count() {
+            let v = [s.mesh.idx[i * 3].to_u64(), s.mesh.idx[i * 3 + 1].to_u64(), s.mesh.idx[i * 3 + 2].to_u64()]
+            let own: f32 = 0.0
+            for q in v { for w in s.on[q] { if legs[w.j.to_u64()] { own += w.w } } }
+            if own < 2.0 { continue }
+            let piece = root_of(mut up, id[g][v[0]])
+            tri.push([s.mesh.at(v[0]), s.mesh.at(v[1]), s.mesh.at(v[2])])
+            of.push(piece)
+        }
+    }
+    // Over how much of the way down it goes across, every two hundredths of a person.
+    let long: Vec<[u32; 2]> = Vec.filled(up.len(), [0u32; 2])
+    let (step, apart) = (0.02 * k, 0.5 * (t.sure("thigh_l").x - t.sure("thigh_r").x).abs())
+    let y = below
+    // Down to the knees: flared boots that touch are none.
+    let knee = std.f32.min(t.sure("shin_l").y, t.sure("shin_r").y)
+    while y > knee {
+        for s in 0..2u64 {
+            let dir = v3(0.0, 0.0, if s == 0 { -1.0 } else { 1.0 })
+            let (mid, i) = farthest(tri, v3(0.0, y, r.mid), dir)
+            let (left, right) = (farthest(tri, v3(-apart, y, r.mid), dir), farthest(tri, v3(apart, y, r.mid), dir))
+            if mid < 0.05 * k || mid < 0.75 * std.f32.max(left.0, right.0) { continue }
+            // All the way to one of the legs without a gap.
+            let hides = false
+            for e in [left, right] {
+                let o = if e.0 == left.0 && e.1 == left.1 { -apart } else { apart }
+                let across = e.0 > 0.75 * mid && of[e.1] == of[i]
+                for u in [0.35f32, 0.70] { if across { across = farthest(tri, v3(o * u, y, r.mid), dir).0 > 0.75 * mid } }
+                hides = hides || across
+            }
+            if hides { long[of[i].to_u64()][s] = long[of[i].to_u64()][s] + 1 }
+        }
+        y -= step
+    }
+    let cloth: Vec<bool> = [std.num.max(long[i][0], long[i][1]) >= 6 for i in 0..up.len()]
+    if !(cloth.any() { q => q }) { return .None }
+    // A foot is none of it, though it be sewn to the hem.
+    let shoe = [t.sure("foot_l"), t.sure("foot_r")]
+    for g in 0..t.skins.len() {
+        let s = t.skins[g]
+        let on: Vec<bool> = Vec.filled(s.on.len(), false)
+        if !s.held { for v in 0..s.on.len() {
+            let p = s.mesh.at(v)
+            if !cloth[root_of(mut up, id[g][v]).to_u64()] || p.y > r.top || t.follows(s.on[v], ["arm", "fore", "hand"]) > 0.3 { continue }
+            let near = std.f32.min(std.f32.hypot(p.x - shoe[0].x, p.z - shoe[0].z), std.f32.hypot(p.x - shoe[1].x, p.z - shoe[1].z))
+            if p.y < floor + 0.02 * k && near < 0.10 * k && t.follows(s.on[v], ["foot", "toe"]) > 0.5 { continue }
+            on[v] = true
+        } }
+        for i in 0..s.mesh.triangle_count() {
+            let v = [s.mesh.idx[i * 3].to_u64(), s.mesh.idx[i * 3 + 1].to_u64(), s.mesh.idx[i * 3 + 2].to_u64()]
+            if on[v[0]] || on[v[1]] || on[v[2]] { r.tri.push([s.mesh.at(v[0]), s.mesh.at(v[1]), s.mesh.at(v[2])]) }
+        }
+        r.on.push(on)
+    }
+    // Every column ends where its cloth does. One without any, as before an open coat, ends as its neighbours do.
+    let n = RING.to_u64()
+    let end: [f32; 14] = [99.0; 14]
+    for g in 0..t.skins.len() { for v in 0..r.on[g].len() { if r.on[g][v] {
+        let p = t.skins[g].mesh.at(v)
+        let c = (r.across(p) + 0.5).to_u64() % n
+        end[c] = std.f32.min(end[c], p.y)
+    } } }
+    let least: f32 = 99.0
+    for c in 0..n {
+        let (a, b): (u64, u64) = (0, 0)
+        while a < n && end[(c + n - a) % n] > 98.0 { a += 1 }
+        while b < n && end[(c + b) % n] > 98.0 { b += 1 }
+        let y = if a + b == 0 { end[c] } else { anim.lerp(end[(c + n - a) % n], end[(c + b) % n], a.to_f32() / (a + b).to_f32()) }
+        // Near a hip the cloth is short in the file and yet needs a joint to hang on.
+        r.low[c] = std.f32.min(y, r.top - 0.20 * k)
+        least = std.f32.min(least, r.low[c])
+    }
+    r.rows = ((r.top - least) / (0.17 * k)).round().clamp(2.0, 6.0).to_u32()
+    .Some(r)
+}
+/// Gives the robe its joints and its skin to them. What it hangs over is told by `Taking.over_legs`, when the limbs have been measured.
+fn Taking.hang_robe(mut t: Taking, r: Robe) -> Hang {
+    let k = t.size
+    let hips = t.named("hips").to_u32()
+    let first = t.names.len().to_u32()
+    let h = Hang { base: hips, first, cols: RING, rows: r.rows, ring: true, dips: true, pad: 0.012 * k, hertz: 2.6, light: 0.40 }
+    for c in 0..RING {
+        let a = c.to_f32() / RING.to_f32() * std.f32.TAU
+        let dir = v3(a.sin(), 0.0, -a.cos())
+        let far = std.f32.max(r.out(c.to_f32(), r.top - 0.01 * k), 0.09 * k)
+        h.top.push(v3(0.0, r.top, r.mid).add(dir.scale(far)))
+        h.pins.push(Bones.one(hips))
+        h.out.push(if dir.z < 0.0 { v3(dir.x * 0.50, 0.0, dir.z).normalize_or_zero() } else { dir })
+        for q in 0..r.rows {
+            let y = anim.lerp(r.top, r.low[c.to_u64()] + 0.004 * k, (q + 1).to_f32() / r.rows.to_f32())
+            // Where it is open nothing is met: it goes on as above.
+            let next = r.out(c.to_f32(), y)
+            if next > 0.0 { far = next }
+            t.names.push("robe_ring_${c}_${q}")
+            t.parent.push("hips")
+            t.at.push(v3(0.0, y, r.mid).add(dir.scale(far)))
+        }
+    }
+    for g in 0..t.skins.len() { for v in 0..r.on[g].len() { if r.on[g][v] {
+        let m = t.skins[g].mesh
+        let p = m.at(v)
+        let x = r.across(p)
+        let was = Bones { j: [m.joints[v * 4], m.joints[v * 4 + 1], m.joints[v * 4 + 2], m.joints[v * 4 + 3]], w: [m.weights[v * 4], m.weights[v * 4 + 1], m.weights[v * 4 + 2], m.weights[v * 4 + 3]] }
+        // No thigh lifts the belt.
+        let top = was.mix(Bones.one(hips), anim.smooth(r.top, r.top - 0.03 * k, p.y))
+        let now = hung(first, RING, r.rows, true, std.f32.min(x, RING.to_f32() - 0.0001), (r.top - p.y) / (r.top - r.hem(x)) * r.rows.to_f32(), top)
+        for c in 0..4u64 {
+            t.skins[g].mesh.joints[v * 4 + c] = now.j[c]
+            t.skins[g].mesh.weights[v * 4 + c] = now.w[c]
+        }
+        t.skins[g].mesh.loose[v] = 0.0
+    } } }
+    h
+}
+/// The legs under it, as thick as they are and no thicker than the robe has room for as it stands.
+fn Taking.over_legs(t: Taking, limbs: [Cone], h: Hang) -> Vec<Cone> {
+    let (out, k): (Vec<Cone>, f32) = ([], t.size)
+    for c in limbs { if t.names[c.a.to_u64()].starts_with("thigh") || t.names[c.a.to_u64()].starts_with("shin") { out.push(c) } }
+    for s in LR {
+        let (a, b) = (t.sure("foot_${s}"), t.at[t.named("toe_${s}").to_u64()])
+        let j = t.named("foot_${s}").to_u32()
+        out.push(Cone { a: j, b: j, p: a, q: b.add(v3(0.0, 0.01 * k, -0.04 * k)), r0: 0.045 * k, r1: 0.040 * k })
+    }
+    for c in mut out {
+        let ab = c.q.sub(c.p)
+        for i in 0..(h.cols * h.rows).to_u64() {
+            let (x, off) = part_way(t.at[h.first.to_u64() + i], c.p, c.p.add(ab))
+            let room = std.f32.max(off - h.pad, 0.02 * k)
+            if x < 0.5 { c.r0 = std.f32.min(c.r0, room) }
+            if x > 0.5 { c.r1 = std.f32.min(c.r1, room) }
+        }
+    }
+    out
+}

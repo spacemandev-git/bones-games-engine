@@ -396,7 +396,11 @@ arm_l = LeftUpperArm
 toe_l = none                 # not there: ours is used
 shape blink_l = Wink_Left    # shapes of the face: jaw smile wide round press blink_l blink_r stare brow_up brow_angry brow_sad look_x look_y
 skin = Body, Head            # materials that are living skin; hair = and eyes = in the same way
+robe = none                  # its robe goes with the legs; without this line it hangs on joints of its own
 ```
+
+**Robes and stiff parts.** A robe, a coat or a long skirt that reaches the knees and is closed in front and behind is found by its shape, hangs on joints of its own and falls over the knees; a note says so. If something else was taken for one, write `robe = none`.
+A figure without a skin, made of stiff parts, is taken when its parts hang on each other in the file: shins on thighs, hands on forearms, all of it on the hips. Each part then follows one joint and does not bend. When all parts hang on one root there is nothing to go by, and `adopt` says what to change.
 
 **Skin, hair and eyes.** No file says which of its materials is skin, so all of them look like plastic until the table has a line for it. `skin = auto` goes by the usual names (`Skin`, `Std_Skin_Head`, `Hair`, `eyebrow001`, `Eye_L`) and covers hair and eyes too;
 a name or several, a number from 0 for a material without a name, or `none` decide by hand, and what one line leaves out stays `auto`. A material called `Body` or `Head` is only taken when another is called skin, for many wear their clothes in that picture; a note says so.
@@ -440,7 +444,7 @@ a few steps of a walk, a figure of a dance twice. Left out: fingers one by one, 
 without `kit`, `gltf.read_any` and `learn` as above, then `clip.part(rig, 2.0, 9.5).looping(rig)?`. **Where to get some:** the [CMU collection](http://mocap.cs.cmu.edu) may be used in games, also in those that are sold; the recordings themselves may not be sold on. Read the terms of every other collection first.
 
 `cast.Actor.new(mut batch, g.cast)` makes it live. It has every [socket](CHARACTER_WORDS.md#names), measured on its own skin. Hair, tails, ears and capes swing if their joints are
-called so. It has one level of detail, its skirt swings but does not feel the legs, and recipes cannot dress it.
+called so. It has one level of detail, a short skirt swings but does not feel the legs, and recipes cannot dress it.
 
 The other way, `bones character export ranger --move wave,jump --save build/ranger.glb` writes skin, skeleton and clips for other programs. The file faces +Z, as glTF wants it; `cast.adopt`, `learn` and a level read it as it is. In code `Cast.export` gives the model as the engine has it, facing -Z: for other programs call `gltf.turn(mut m)` before `gltf.write(m)`. Cloaks and hair hang still there,
 and the paint of `painted` and the shine of hair are the engine's own.
