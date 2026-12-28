@@ -284,7 +284,7 @@ test('a character leaves as a file and is taken in again under other names', asy
   const m = await c({ do: 'export', what: 'ranger', move: 'wavee', save: glb }); assert.ok(m.bad); assert.match(m.text, /no built-in move "wavee"; near it: wave\nDo: every clip there is: bones character list moves/)
   // A person of the painted look: the writer refused it for a list that a .glb has no place for ("loose must hold one value per vertex"), and named no line.
   const p = await c({ do: 'export', what: 'look painted\nhair crop\nwear tshirt\nwear jeans', save: 'build/make-test/painted.glb' }); assert.ok(!p.bad, p.text); assert.match(p.text, /^saved build\/make-test\/painted\.glb: \d+ triangles/m)
-  const k = await c({ do: 'check', what: 'look facet; hair kind=bald; wear tshirt; wear jeans' }); assert.ok(k.bad); assert.match(k.text, /"hair kind=bald": hair has no "kind"; nearest in look facet: `hair shaved`/)
+  const k = await c({ do: 'check', what: 'look facet; hair kind=bald; wear tshirt; wear jeans' }); assert.ok(k.bad); assert.match(k.text, /"hair kind=bald": hair has no "kind"; write in look facet: `hair bald`/)
   // As another program would name and scale it.
   const f = join(dir, 'guest.glb'), b = readFileSync(f), n = b.readUInt32LE(12), j = JSON.parse(b.subarray(20, 20 + n)), other = { arm: 'Arm', fore: 'ForeArm', hand: 'Hand', thigh: 'UpLeg', shin: 'Leg', foot: 'Foot', clavicle: 'Shoulder' }
   for (const q of j.nodes) { const m = /^(.*)_([lr])$/.exec(q.name); if (m) q.name = `rig:${m[2] === 'l' ? 'Left' : 'Right'}${other[m[1]] ?? m[1]}` } const s = j.scenes[0]; j.nodes.push({ name: 'Armature', scale: [100, 100, 100], children: s.nodes }); s.nodes = [j.nodes.length - 1]
