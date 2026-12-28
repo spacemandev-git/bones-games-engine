@@ -107,7 +107,7 @@ Left out, and why:
 | `realm` `zones`, and 14 tests of the package `realm` | The realm server does not run on Windows, see below |
 | 2 tests of the package `ws` | When the other side resets a connection, Windows throws away what arrived and was not read yet; Unix still hands it out. A server on Windows (`tools/relay`) reads before it writes, so whoever hangs up is heard to the end. Whoever is reset is not always: of 300 members who broke off right behind their last word, about 220 were heard, and about 120 when words for them still lay unread on their side |
 | 1 test of `realm_data` | It opens the folder of the realm server |
-| 5 tests of `bench_run`, 1 of `record` | They start programs of others as on Unix and end them with its signals. `tools/bench` and `tools/record` do not run on Windows |
+| 5 tests of `bench_run`, 1 of `record` | They start programs of others as on Unix and end them with its signals. `tools/bench`, `tools/players` and `tools/record` do not run on Windows |
 | `net` | Its test is made of `fork` and signals. The suites `relay` and `rtc`, which use the same sockets, do run |
 
 Smaller pieces inside suites that do run: the C tests of the native host leave out 5 of 35 cases (`fork`, links between files, that same socket, functions that the SDL3 of Windows does not
@@ -187,4 +187,4 @@ refuses a folder or a key that others on the machine can read, and Windows does 
 - The default folder for saves.
 - Cards from AMD and Intel, and laptops with two cards. Windows 11 by ourselves.
 - Playing between two computers.
-- On Windows itself: `tools/pack.sh`, `tools/dev.sh` and live editing.
+- On Windows itself: `tools/dev.sh` and live editing. `tools/pack.sh` is: it packed all twelve starters there, with their baked light.
