@@ -207,7 +207,7 @@ void bones_plat_capture_mouse(uint32_t on) { if (win) SDL_SetWindowRelativeMouse
 static SDL_Rect typed; static int typing; // 0 no, 1 wanted, 2 wanted and once waited for, 3 begun
 static void type_there(void) { SDL_SetTextInputArea(win, &typed, 0); SDL_StartTextInput(win); typing = 3; }
 // Return on the keyboard of the screen puts it away, as in browsers. A finger on the field brings it back.
-static void line_ends(const SDL_Event *e) { if (typing == 3 && e->key.scancode == SDL_SCANCODE_RETURN && !e->key.which) SDL_StopTextInput(win); }
+static void line_ends(const SDL_Event *e) { if (typing == 3 && e->key.scancode == SDL_SCANCODE_RETURN && SDL_ScreenKeyboardShown(win)) SDL_StopTextInput(win); }
 static void typing_waits(void) { if (typing == 1) typing = 2; else if (typing == 2) type_there(); }
 void bones_plat_keyboard(uint32_t on) { if (!win) return; if (!on) { if (typing) SDL_StopTextInput(win); typing = 0; typed = (SDL_Rect){ 0 }; } else if (typing != 3) typing = typing ? typing : 1; else if (!SDL_ScreenKeyboardShown(win)) type_there(); }
 void bones_plat_typing_at(float x, float y, float w, float h) { SDL_Rect r = { (int)x, (int)y, (int)w, (int)h }; if (!win || !typing) return; int other = SDL_abs(r.y - typed.y) > r.h / 2; typed = r;
