@@ -48,7 +48,7 @@ export const PHONE = {
     args: {
       do: { type: 'string', pos: 0, required: true, choices: DO, about: 'check: what is missing, here and for a store. build, install, start, stop: each does what comes before it. picture: what the screen shows. play: input to the running game, then a picture. log: what it printed. store: the file for the store; nothing is uploaded' },
       game: { type: 'string', pos: 1, required: true, about: 'game name, a folder in games/' }, system: { type: 'string', choices: SYSTEMS, about: 'ios or android; may be left out where only one can be built' },
-      device: { type: 'string', about: 'name or number of the simulator, emulator or phone; default the one that runs, else a usual one' }, play: { type: 'string', about: `for play. ${HELP}` }, out: { type: 'string', about: 'PNG file under build/ to write' }, lines: { type: 'number', about: 'for log: how many from the end, default 40' }
+      device: { type: 'string', about: 'name or number of the simulator, emulator or phone; default the one that runs, else a usual one' }, play: { type: 'string', about: `for play. ${HELP}` }, out: { type: 'string', about: 'PNG file under build/ to write' }, lines: { type: 'number', about: 'for log: how many from the end, default 40' }, env: { type: 'object', about: 'for start and play: settings the game reads with app.env' }
     },
     run: async (ctx, a) => {
       const can = known(), s = a.system ?? (can.length === 1 ? can[0] : process.platform !== 'darwin' && can.includes('android') ? 'android' : null)

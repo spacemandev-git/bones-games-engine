@@ -99,6 +99,9 @@ static void follow_window(void) {
   if (GET(away)) { if (!moved) { moved = 1; card_move(0, NULL, NULL); } return; }
   if (moved && (w = surface(&kind, &display)) && !card_move(kind, display, w)) moved = 0; }
 
+// The key or gesture "back" of Android is the way out of a menu, which every game has on Escape.
+static uint32_t key_of(const SDL_Event *e) { return e->key.scancode == SDL_SCANCODE_AC_BACK && PHONE ? SDL_SCANCODE_ESCAPE : (uint32_t)e->key.scancode; }
+
 static int32_t open_all(const uint8_t *t, size_t tn, uint32_t w, uint32_t h, uint32_t flags) {
   if (opened) return 0; opened = 1; // a hot-reloaded game that starts over keeps its window and GPU
   bones_quit = 1; // until all is open: without a window nobody could close the game that engine/hotload runs
@@ -132,7 +135,7 @@ uint32_t bones_plat_poll(uint32_t *o, size_t n) { bones_pads_poll(); const int k
 more:
   while ((size_t)(k + 2) * 6 <= n && SDL_PollEvent(&e)) switch (e.type) {
       // A keyboard on the screen counts signs, not letters: it sends five Backspaces for an emoji of five. x is 1 then.
-      case SDL_EVENT_KEY_DOWN: if (!e.key.repeat) EV(1, e.key.scancode, PHONE && e.key.scancode == SDL_SCANCODE_BACKSPACE && !e.key.which ? U(1) : 0, 0, e.key.mod); break; case SDL_EVENT_KEY_UP: EV(2, e.key.scancode, 0, 0, e.key.mod); break;
+      case SDL_EVENT_KEY_DOWN: if (!e.key.repeat) EV(1, key_of(&e), PHONE && e.key.scancode == SDL_SCANCODE_BACKSPACE && !e.key.which ? U(1) : 0, 0, e.key.mod); break; case SDL_EVENT_KEY_UP: EV(2, key_of(&e), 0, 0, e.key.mod); break;
       case SDL_EVENT_MOUSE_MOTION: EV(3, 0, U(e.motion.x * dpi), U(e.motion.y * dpi), 0); EV(4, 0, U(e.motion.xrel), U(e.motion.yrel), 0); break;
       case SDL_EVENT_MOUSE_BUTTON_DOWN: EV(5, e.button.button, U(e.button.x * dpi), U(e.button.y * dpi), 0); break; case SDL_EVENT_MOUSE_BUTTON_UP: EV(6, e.button.button, U(e.button.x * dpi), U(e.button.y * dpi), 0); break;
       case SDL_EVENT_MOUSE_WHEEL: EV(7, 0, U(e.wheel.x), U(e.wheel.y), 0); break; case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: card_resize(e.window.data1 > 0 ? (uint32_t)e.window.data1 : 0, e.window.data2 > 0 ? (uint32_t)e.window.data2 : 0); card_size(&W, &H); EV(8, 0, W, H, 0); break;

@@ -1,7 +1,7 @@
 // Starts games and talks to them. A native game listens on a private Unix socket itself; a web game is held by
 // web-host.mjs, which listens on the same kind of socket and passes the lines to the page.
 import { PATIENCE } from './web-start.mjs'
-import { spawn, execFileSync } from 'node:child_process'
+import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { connect as dial } from 'node:net'
 import { randomBytes } from 'node:crypto'
 import { tmpdir } from 'node:os'
@@ -151,6 +151,8 @@ export class Link {
   gone() { const e = new Refusal(`${this.r.game} stopped while it was being used`, `read its log:\n${reason(this.r)}`); e.gone = true; return e }
   take(line) { let m; try { m = JSON.parse(line) } catch { return } const w = this.wait.get(m.id); if (!w) return; this.wait.delete(m.id); clearTimeout(w.timer); m.ok ? w.ok(m) : w.no(new Refusal(m.error)) }
   ask(request, { timeout = 120000 } = {}) {
+    const p = this.r.phone, to = p && /^shot (.+)$/.exec(request)?.[1]
+    if (to && to !== p.at) return this.ask('shot ' + p.at, { timeout }).then(m => { const g = spawnSync(p.adb, ['-s', p.serial, 'exec-out', 'run-as', p.id, 'cat', p.at], { maxBuffer: 1 << 28 }); if (!g.stdout?.length) throw new Refusal('the picture did not come from the phone'); writeFileSync(to, g.stdout); return m })
     if (this.closed) return Promise.reject(this.gone())
     if (/[\r\n]/.test(request)) return Promise.reject(new Refusal('a request may not contain line breaks'))
     const id = ++this.n
