@@ -161,6 +161,20 @@ const LISTS = {
   rig: once(() => quoted(/const RIG_KINDS[^\n]*/.exec(engine('seq/rig.blood'))?.[0] ?? '')),
   rigField: once(() => quoted(/const RIG_FIELDS[^\n]*/.exec(engine('seq/rig.blood'))?.[0] ?? ''))
 }
+/// Words for stuff that the library of materials lacks, with the two it has that come nearest in kind. A word near in letters is found without this.
+const KIN = [
+  [/chrom|alumin|silver|tin\b|titan|nickel|zinc|pewter|platinum|mercury|metal/, ['steel', 'foil']], [/brass|bronz/, ['bronze', 'gold']], [/lead\b|cast iron|wrought/, ['iron', 'steel']],
+  [/bamboo|rattan|straw|thatch|reed|cane|hay/, ['wicker', 'burlap']], [/oak|pine|maple|walnut|mahogany|teak|cedar|ebony|plywood|wood|log\b|driftwood/, ['planks', 'timber']],
+  [/ivory|bone|porcel|china\b|enamel|pearl|shell/, ['ceramic', 'marble']], [/crystal|quartz|diamond|gem|jewel|sapphire|ruby|emerald|amber|resin|acrylic|perspex/, ['glass', 'ice']],
+  [/sandstone|limestone|basalt|cliff|boulder|flint|chalk|stone/, ['rock', 'castle stone']], [/cement|stucco|clay|adobe|mortar|drywall/, ['plaster', 'concrete']], [/tarmac|road|bitumen|tar\b/, ['asphalt', 'gravel']],
+  [/cotton|linen|canvas|cloth|fabric|felt|tweed|flannel|carpet|rug\b|fur\b|hessian|sack/, ['wool', 'burlap']], [/satin|lace|nylon|polyester|chiffon/, ['silk', 'velvet']], [/suede|hide\b|pelt/, ['leather', 'black leather']],
+  [/dirt|dust|ash\b|peat|clay soil|turf/, ['soil', 'mud']], [/frost|glacier|slush/, ['ice', 'snow']], [/magma|ember|molten|coal|charcoal|soot/, ['lava', 'obsidian']],
+  [/vinyl|latex|silicone|foam|neoprene|candy|toy/, ['plastic', 'rubber']], [/chip\b|pcb|electronic|screen|tech/, ['circuit', 'plastic']], [/tile|porcelain tile|bathroom/, ['ceramic', 'mosaic']], [/shingle|slate roof|thatch roof/, ['roof tiles', 'slate']],
+  [/lizard|snake|dragon|fish|reptile/, ['scales', 'leather']], [/flesh|meat|organic/, ['skin', 'leather']], [/lichen|algae|leaf|leaves|hedge|ivy/, ['moss', 'grass']], [/parchment|papyrus|vellum|card\b/, ['paper', 'cardboard']]
+]
+const akin = text => { const w = text.toLowerCase(); return KIN.find(([words]) => new RegExp(`\\b(?:${words.source})`).test(w))?.[1] ?? [] }
+/// Whether this run of `names` has printed all the names of materials already.
+let toldAll = false
 /// The words that name a material: { word: material }, a word of two parts under both ways to write it.
 const stuffs = once(() => { const out = new Map(), one = w => w.length > 3 && w.endsWith('s') && !w.endsWith('ss') ? w.slice(0, -1) : w; for (const m of engine('mat/library.blood').matchAll(/^== ([^=\n]+?)(?:=([^=\n]*?))?\s*(?:==)?$/gm)) { const n = m[1].trim(); out.set(n.split(/[\s_]+/).map(one).join(' '), n); for (const w of (m[2] ?? '').split(/\s+/).filter(Boolean)) out.set(one(w), n) } return { out, one } })
 /// Whether a word of the text names a material, as `mat.Material.describe` reads it.
@@ -196,6 +210,7 @@ export function camera(text) {
 export const lost = g => names(g).lost
 /// The same, and the people it names, whom the engine's own reader knows: { lost, people: [{ text, at }] }.
 export function names(g) {
+  toldAll = false
   const dir = join(ROOT, 'games', g), assets = join(dir, 'assets'), all = walk(dir), code = all.filter(f => f.endsWith('.blood') && !/(_tests|package)\.blood$/.test(f)).sort(); if (!code.length) return { lost: [], people: [] }
   const b = book(code), files = all.filter(f => f.startsWith(assets + sep)).map(f => f.slice(assets.length + 1).replaceAll('\\', '/')), scenes = all.filter(f => f.endsWith('.scene')).flatMap(blocks), out = new Map()
   const say = (file, line, kind, what) => { const at = `${rel(file)}:${line}`, k = `${kind}: ${what}`; if (!out.has(k)) out.set(k, []); if (!out.get(k).includes(at)) out.get(k).push(at) }
@@ -259,7 +274,10 @@ export function names(g) {
   const drawn = once(() => files.join('\n') + files.filter(f => /\.(json|aseprite|ase|atlas|txt|tsj|tsx|tmx|tmj|draw)$/i.test(f)).map(f => readFileSync(join(assets, f), 'latin1')).join('\n'))
   const painted = b.files.some(f => /\b(Doll|Look|Easel|Painter|Sheet)\b/.test(f.code)), pictured = files.some(f => /\.(png|webp|gif|aseprite|ase|json|atlas)$/i.test(f)) && b.files.some(f => /\bShelf\b/.test(f.code))
   each('clip', (x, uses) => { if (pictured && !painted && !drawn().includes(x.text) && !elsewhere(x.text, uses)) say(x.file.f, x.line, 'clip', `no file of the game has a clip "${x.text}". Which there are: bones sprite show FILE`) })
-  each('material', x => { if (x.text.trim() && !stuff(x.text)) { const own = shelf().find(e => e.kind === 'materials' && e.name === x.text.trim().replaceAll(' ', '_')); if (own) return say(x.file.f, x.line, 'material', `"${x.text}" is a file of the library, not words: bones assets use "material ${own.name}" ${g}, then material file=${own.name}.mat`); const n = nearest(x.text, [...new Set(stuffs().out.values())]), more = n.length ? n : find(shelf().filter(e => e.kind === 'materials'), x.text.replaceAll('_', ' ')).slice(0, 3).map(h => h.entry.name); say(x.file.f, x.line, 'material', `no word in "${x.text.slice(0, 60)}" names a material${more.length ? '; near it: ' + more.join(', ') : ''}. All of them: bones mat list`) } })
+  each('material', x => { if (x.text.trim() && !stuff(x.text)) { const own = shelf().find(e => e.kind === 'materials' && e.name === x.text.trim().replaceAll(' ', '_')); if (own) return say(x.file.f, x.line, 'material', `"${x.text}" is a file of the library, not words: bones assets use "material ${own.name}" ${g}, then material file=${own.name}.mat`); const all = [...new Set(stuffs().out.values())], n = nearest(x.text, all), kin = n.length ? [] : akin(x.text).filter(k => all.includes(k)), more = n.length ? n : kin.length ? kin : find(shelf().filter(e => e.kind === 'materials'), x.text.replaceAll('_', ' ')).slice(0, 3).map(h => h.entry.name)
+    // Nothing near in letters or in kind: the names themselves, once in a run, so that nobody needs a second call to choose one.
+    const list = more.length || toldAll ? '' : (toldAll = true, `; the ${all.length} there are: ${all.join(', ')}`)
+    say(x.file.f, x.line, 'material', `no word in "${x.text.slice(0, 60)}" names a material${more.length ? `; ${kin.length ? 'nearest in kind' : 'near it'}: ${more.join(', ')}` : list}. ${more.length ? `Write one of them, with words of your own beside it: material say="${more[0]}, ${x.text.slice(0, 30).trim()}". All: bones mat list` : list ? 'A word beside the name colours it: material say="old mossy brick, wet"' : 'All of them: bones mat list'}`) } })
   // A game that does not say where its files are is given them by whoever runs it.
   const homed = b.files.some(f => /\bassets\s*:/.test(f.code))
   each('file', x => {

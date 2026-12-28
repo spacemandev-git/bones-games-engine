@@ -3,7 +3,8 @@
 // in one compiler invocation. Only the games we create here are removed.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ROOT } from '../../tools/agent/core.mjs'
 import { all, apiOp, sample, readField } from '../../tools/agent/api.mjs'
@@ -44,6 +45,18 @@ for (const topic of [undefined, ...Object.keys(topics()), 'nav', 'package blocks
     if (!answer.includes('\nNext (')) break
     assert.ok(++page < 100 && answer.endsWith('--page ' + page + '\n'))
   }
+}
+
+// Parts of a game page. The part `person` is not swallowed by the two-word name of the kind: `third person` gave the short page a second time, and
+// `third person animal` the animal alone. Who asks call by call is told at the third call how to have the rest at once: the parts not yet asked for
+// with their letters, and the whole game with its letters. Measured for `third`: the whole game 23,950, all 17 parts in one call 29,210, the usual three 8,032.
+{
+  assert.match(await ask('third person animal'), /^## person: [^]*\n## animal: /m); assert.match(await ask('side person'), /^## person: /m)
+  assert.match(await ask('third person'), /^## person: [^]*\n\nThe page of the kind itself: `tools\/bones guide third`\.\n$/m); assert.match(await ask('third'), /All you need in one call: `tools\/bones guide third animal door light`[^\n]*all 17 in one call are \d+\./)
+  const dir = mkdtempSync(join(tmpdir(), 'bones-parts-')), session = { path: (...p) => join(dir, ...p) }, part = async topic => (await guide.run({ session }, { topic })).text
+  assert.doesNotMatch(await part('third door'), /\nCall \d/); assert.doesNotMatch(await part('third light'), /\nCall \d/); assert.doesNotMatch(await part('first keys'), /\nCall \d/)
+  assert.match(await part('third keys'), /\n\nCall 3 for parts of this page\. All 14 parts you have not asked for, in one call \(\d+ letters\): `tools\/bones guide third person animal [a-z ]+`\. The whole game, which holds every part \(\d+ letters\): `tools\/bones guide third --whole`\.$/)
+  rmSync(dir, { recursive: true })
 }
 
 // Count the entire Blood reference, all of the player's own files and the

@@ -1,10 +1,10 @@
 // Offline guides: one topic, one short page; or a game idea in the maker's own words, one plan. docs/GUIDES.md holds the loops; the README of the package follows.
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ROOT, Refusal, packages, nearest } from './core.mjs'
 import { advice, ideaArg, plan, techniques } from './gameplay.mjs'
 import { answer, brief, speaks } from './idea.mjs'
-import { core, parts } from './parts.mjs'
+import { PARTS, core, named, parts, rest } from './parts.mjs'
 import { asks, fact } from './facts.mjs'
 
 const SAME = { screen: 'screens', hud: 'screens', inventory: 'screens', shop: 'screens', wheel: 'abilities', marks: 'abilities', cooldown: 'abilities', 'skill tree': 'abilities', theme: 'interface', themes: 'interface', menus: 'interface', 'title screen': 'interface', cloak: 'characters', cloaks: 'characters', hat: 'characters', hats: 'characters', golem: 'characters', cel: 'styles', 'cel shading': 'styles', toon: 'styles', plants: 'ground', grass: 'ground', night: 'ground', endless: 'worlds', stack: 'physics', light: 'lighting', lights: 'lighting', shadows: 'lighting', 'baked lighting': 'lighting', mod: 'grafts', mods: 'grafts', graft: 'grafts', organ: 'organs', module: 'organs', modules: 'organs', scene: 'scenes', level: 'levels', 'level text': 'levels', 'random level': 'levels', 'random levels': 'levels', 'level generator': 'levels', roguelike: 'levels', roguelite: 'levels', rogue: 'levels', procedural: 'levels', 'procedural levels': 'levels', procgen: 'levels', 'dungeon crawler': 'levels', platform: 'levels', gen: 'levels', model: 'models', mesh: 'models', material: 'materials', mat: 'materials', texture: 'materials', vfx: 'effects', hit: 'hits', blow: 'hits', impact: 'hits', 'hit stop': 'hits', character: 'characters', cast: 'characters', people: 'characters', npc: 'characters', creature: 'characters', effect: 'effects', particles: 'effects', sound: 'sounds', audio: 'sounds', music: 'sounds', land: 'terrain', town: 'towns', film: 'films', seq: 'films', camera: 'films', ui: 'interface', menu: 'interface', play: 'playing', input: 'playing', playtest: 'playing', profile: 'speed', performance: 'speed', web: 'browser', publish: 'browser', release: 'browser', itch: 'browser', hosting: 'browser', build: 'browser', pack: 'browser', html: 'browser', new: 'start', kit: 'start', 'games in 3d': '3d', 'games in 2d': '2d', sprites: '2d', pixel: '2d', platformer: 'levels', puzzle: 'board', 'board game': 'board', 'first person': 'first', 'third person': 'third', 'top down': 'top', 'side view': 'side', 'tile map': 'tiles', style: 'styles', 'art style': 'styles', 'art styles': 'styles', restyle: 'styles', comic: 'styles', drawing: 'drawings', cards: 'drawings', card: 'drawings', icons: 'drawings', icon: 'drawings', badge: 'drawings', mmo: 'many', multiplayer: 'many', online: 'many', coop: 'many', server: 'many', 'worlds for many': 'many', video: 'videos', movie: 'videos', movies: 'videos', television: 'videos', mp4: 'videos', webm: 'videos' }
@@ -69,10 +69,21 @@ const label = title => title.toLowerCase().replace(/[`*"]/g, '').split(/[:,(]/)[
 function part(pack, words) { const parts = partsOf(readme(pack)).filter(p => p.title), w = words.toLowerCase().split(/\s+/).filter(Boolean), fit = parts.filter(p => label(p.title) === w.join(' ')).concat(parts.filter(p => w.every(x => p.title.toLowerCase().includes(x)))); return fit[0] && `# ${pack}\n${fit[0].text.trim()}` }
 /// One line for what stands behind a topic: the README of a package with its size and the names of its parts, so that only what is needed is asked for.
 const behind = pack => { const r = readme(pack); if (!r) return ''; const parts = partsOf(r).filter(p => p.title).map(p => label(p.title)); return `  bones guide ${pack}   ${r.length} letters${parts.length ? ` in ${parts.length + 1} parts: ${parts.join(' · ')}` : ''}` }
+/// Parts asked for one call at a time add up to more than the page whole: one session read 72,000 letters in eleven calls where the whole game has 24,000.
+/// From the third call for parts of one kind within two hours the answer says how to have the rest at once. What was asked is a small file of the session;
+/// without a session (a test, a program that calls `guide.run` itself) nothing is kept and nothing is added.
+function again(ctx, kind, names) {
+  if (!ctx?.session?.path) return ''
+  try {
+    const f = ctx.session.path('guide-parts.json'), now = Date.now(), all = existsSync(f) ? JSON.parse(readFileSync(f, 'utf8')) : {}
+    const calls = [...(all[kind] ?? []).filter(c => now - c.at < 7200000), { at: now, names }]; writeFileSync(f, JSON.stringify({ ...all, [kind]: calls }))
+    return calls.length < 3 ? '' : rest(kind, [...new Set(calls.flatMap(c => c.names))], calls.length)
+  } catch { return '' }
+}
 export const guide = {
   about: 'How to make things: third, first or side gives a running game to begin from and its parts by name (guide third animal door); another kind its whole game and the ten changes that made it. A topic gives commands and the next page, a game idea a plan (the starter, the calls for each need, what is missing), a question ("can it run on phones?") the sentences that state it. Without a topic: the list. Packages and titles of recipes work too. To change a game that exists: --game NAME "the jump: higher".',
   args: { topic: { type: 'string', pos: 0, rest: true, about: 'such as gameplay, lighting, scenes, models, effects, sounds, films, playing, speed, or a package; or a game idea, such as "two pirates look for gold on an island"' }, idea: ideaArg, page: { type: 'number', about: 'which page of a long guide, from 1' }, short: { type: 'boolean', about: 'only the loop or matching names' }, whole: { type: 'boolean', about: 'third, first, side: the whole game' }, game: { type: 'string', about: 'a game that exists, with what to change in it as the topic: where those words stand in its files, and the calls and settings of the engine for them' } },
-  run: async (ctx, a) => { if (a.game !== undefined) { const { change } = await import('./change.mjs'); return { text: change(a.game, a.topic ?? a.idea ?? '') } } const r = await lookup(a); return r.whole ? { text: r.text } : page(r.text, a) }
+  run: async (ctx, a) => { if (a.game !== undefined) { const { change } = await import('./change.mjs'); return { text: change(a.game, a.topic ?? a.idea ?? '') } } const r = await lookup(a); return r.whole ? { text: r.text + (r.asked ? again(ctx, ...r.asked) : '') } : page(r.text, a) }
 }
 /// The page of a kind that is a game and ten changes, with that game printed after its commands: one reading, and no files to open.
 /// `package.blood`, `start.blood` and the tests are as every new game has them.
@@ -93,8 +104,12 @@ async function lookup(a) {
   const all = topics(), names = packages().filter(p => /^(engine|organs)\//.test(p)).map(p => p.replace(/^\w+\//, '')); if (!a.topic) return { text: kinds + '\ntopics\n' + Object.entries(all).map(([k, t]) => `  ${k}: ${t.about}`).join('\n') + '\npackages\n' + names.join(', ') + '\nor a game idea in your own words, for a plan: bones guide "two pirates look for gold on an island"' }
   const q = a.topic.trim().toLowerCase(), key = Object.hasOwn(all, q) ? q : SAME[q], t = all[key]
   const game = SAME[q] ?? q
-  // A kind with words after it: those parts of its whole game.
-  if (!games.includes(game)) { const w = q.split(/\s+/), of = [2, 1].map(n => [SAME[w.slice(0, n).join(' ')] ?? w.slice(0, n).join(' '), w.slice(n)]).find(([k, rest]) => wholes.includes(k) && rest.length); if (of) return { text: parts(of[0], of[1]), whole: true } }
+  // `third person` alone is the kind by its two-word name and also the part `person` of `third`, as the page itself writes its parts. The part wins: who meant
+  // the kind is told its page in one line, and who meant the part no longer gets the short page a second time.
+  const two = q.split(/\s+/); if (two.length === 2 && wholes.includes(two[0]) && game === two[0] && PARTS.some(p => p.name === two[1])) return { text: `${parts(two[0], [two[1]])}\n\nThe page of the kind itself: \`tools/bones guide ${two[0]}\`.`, whole: true, asked: [two[0], [two[1]]] }
+  // A kind with words after it: those parts of its whole game. `third person door` is the kind in two words and a door; `third person` and `third person animal`
+  // name the part `person`, which the two-word name of the kind used to swallow: the answer was the short page again, or the parts without the person.
+  if (!games.includes(game)) { const w = q.split(/\s+/), of = (PARTS.some(p => p.name === w[1]) ? [1, 2] : [2, 1]).map(n => [SAME[w.slice(0, n).join(' ')] ?? w.slice(0, n).join(' '), w.slice(n)]).find(([k, rest]) => wholes.includes(k) && rest.length); if (of) return { text: parts(of[0], of[1]), whole: true, asked: [of[0], named(of[0], of[1]).map(p => p.name)] } }
   if (wholes.includes(game) && SHORT && !a.whole) return { text: core(game), whole: true }
   if (games.includes(game)) { const text = readFileSync(join(ROOT, 'skills/bones/references', game + '.md'), 'utf8').trim(); return { text: wholes.includes(game) ? text : await withGame(game, text), whole: true } }
   // The language: the screen that the first page asks every reader for, alone; the other parts by their names.

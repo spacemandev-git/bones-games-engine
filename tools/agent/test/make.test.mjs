@@ -288,6 +288,10 @@ test('a character comes from words, is drawn, checked, and a slip is named with 
   const who = 'look facet\nhair crop\nwear tshirt color=teal\nwear jeans', c = args => tool('character', args)
   const s = await c({ do: 'sheet', what: who, view: 'three:2,portrait', out: 'build/make-test/who.png' }); assert.ok(!s.bad, s.text); assert.equal(s.pictures, 1)
   assert.match((await c({ do: 'check', what: who, move: 'idle' })).text, /triangles near, middle and far, \d+ joints, [\d.]+ m, 6\.\d heads tall/)
+  // A long coat on somebody who bends lets the shirt through, and neither ease nor hems mend that (one maker tried for 22 rounds): the finding names what passed
+  // when it was tried, and that does pass.
+  const coat = low => c({ do: 'check', what: `look facet\nbody height=1.72\nhair crop\nhands\nshirt\ncoat low=${low}\ntrousers\nboots`, move: 'pick_up' })
+  assert.match((await coat(0.6)).text, /fault [^\n]*shirt comes \d+ mm through the coat during pick_up[^\n]*Passed when tried: `coat low=0\.7`/); assert.doesNotMatch((await coat(0.7)).text, /fault [^\n]*through the coat/)
   const slip = await c({ do: 'sheet', what: 'look facet\nhair cropp' }); assert.ok(slip.bad); assert.match(slip.text, /line 2, "hair cropp".*did you mean "crop"/)
   assert.match((await c({ do: 'words', what: 'belt' })).text, /buckle=/); assert.match((await c({ do: 'list', look: 'painted' })).text, /wardrobe \(wear NAME\):.*tunic/)
   const r = await c({ do: 'random', what: '2', look: 'facet', seed: 5, save: 'build/make-test/folk.txt' }); assert.ok(!r.bad, r.text); assert.equal(r.pictures, 1); assert.match(readFileSync(join(dir, 'folk.txt'), 'utf8'), /=== [\s\S]*look facet[\s\S]*=== /)

@@ -33,6 +33,16 @@ test('a name is followed through functions, lists, constants and fields', () => 
   const folk = 'struct Folk { name: str, portrait: str }\nconst FOLK: [Folk; 2] = [Folk { name: "Mira", portrait: "mira" }, Folk { name: "Tom", portrait: "none" }]\nfn face(k: kit.Kit, f: Folk) { if f.portrait != "none" { let _ = art.Png.ask(k.path("portraits/${f.portrait}.png")) }'
   one(says(`}\n${folk}`), /^5 file: there is no assets\/portraits\/mira\.png/); assert.deepEqual(says(`}\n${folk}`, { 'assets/portraits/mira.png': 'x' }), [])
 })
+test('a word for stuff that the library lacks comes with the two nearest it has, or with all the names, once', () => {
+  const scene = t => ({ 'assets/world.scene': `scene world\n${t.map((w, i) => `entity e${i} at=${i},0,0\n  material say="${w}"`).join('\n')}\n` })
+  // Near in kind, where no letter is near: nobody has to call `mat list` and come back.
+  one(says('', scene(['polished chrome'])), /^assets\/world\.scene:3 material: no word in "polished chrome" names a material; nearest in kind: steel, foil\. Write one of them, with words of your own beside it: material say="steel, polished chrome"\. All: bones mat list$/)
+  one(says('', scene(['crystal'])), /nearest in kind: glass, ice\./); one(says('', scene(['ivory keys'])), /nearest in kind: ceramic, marble\./)
+  // Near in letters goes first, as before; a word that names stuff is no finding.
+  one(says('', scene(['marbel'])), /near it: marble/); assert.deepEqual(says('', scene(['chrome steel', 'obsidian', 'wet asphalt'])), [])
+  // Nothing near at all: the names themselves, in the first such finding of a run and not in the second.
+  const two = says('', scene(['blubberwork', 'zzyzx'])); assert.equal(two.length, 2); assert.match(two[0], /no word in "blubberwork" names a material; the \d+ there are: brick, painted brick, [^\n]*, circuit\. A word beside the name colours it/); assert.match(two[1], /no word in "zzyzx" names a material\. All of them: bones mat list$/)
+})
 test('what is only known when the game runs is not guessed at', () => {
   for (const c of ['k.hear("step $n")', 'k.sound("step_$i", "soft step")\nk.hear("step_3")', 'for l in text.lines() { k.sound(l, l) }\nlet list = "wind rain"\nk.hear("rain")', 'let n = pick()\nk.hear(n)', 'other.hear("nobody")', '// k.hear("not this")\nlet a = "k.hear(\\"nor this\\")"', '}\ntest "a mistake" { k.hear("nobody") }\nfn g() {'])
     assert.deepEqual(says(c), [], c)

@@ -128,6 +128,11 @@ export function parts(kind, words, own = 'my_game') {
   const s = source(kind), list = named(kind, words)
   return `# ${HEADS[kind][0]} · ${list.map(p => p.name).join(', ')}\nLines of the whole game "${s.title}" (all of it: bones guide ${kind} --whole). Your game from \`bones new NAME --kind ${kind} --empty\` has the same names: \`g.k\`, \`g.level\`, \`g.hero\`, \`g.round\`, \`feet\`.\n\n${list.map(p => part(kind, p, own).text).join('\n\n')}`
 }
+/// For who asks for parts call by call: the parts not yet asked for in one call, and the whole game, each with its letters. `had` are the names asked for so far.
+export function rest(kind, had, calls) {
+  const left = PARTS.map(p => p.name).filter(n => !had.includes(n)); if (!left.length) return ''
+  return `\n\nCall ${calls} for parts of this page. ${left.length === 1 ? 'The one part' : `All ${left.length} parts`} you have not asked for, in one call (${parts(kind, left).length} letters): \`tools/bones guide ${kind} ${left.join(' ')}\`. The whole game, which holds every part (${page(kind).trim().length} letters): \`tools/bones guide ${kind} --whole\`.`
+}
 /// The parts an idea names, the most telling first.
 export function wanted(idea, most = PARTS.length) {
   const w = idea.toLowerCase(); return PARTS.map(p => [p, (w.match(new RegExp(`\\b(?:${p.words.source})`, 'g')) ?? []).length]).filter(x => x[1]).sort((a, b) => b[1] - a[1]).slice(0, most).map(x => x[0])
@@ -164,7 +169,7 @@ ${goals(s).replaceAll(s.name, own)}
 \`\`\`
 
 ## Parts, each with the lines for it and where they go
-Several in one call: \`tools/bones guide ${kind} animal door light\`. Behind each stands how many letters it is.
+All you need in one call: \`tools/bones guide ${kind} animal door light\`; every further call brings its wrapping again. Behind each stands how many letters it is; all ${PARTS.length} in one call are ${parts(kind, PARTS.map(p => p.name), own).length}.
 ${sizes.join('\n')}
 
 They are cut from one whole game, "${s.title}": \`tools/bones guide ${kind} --whole\` is that game on one page (${page(kind).trim().length} letters), \`node skills/bones/game.mjs ${kind} ${s.name}\` writes it.
