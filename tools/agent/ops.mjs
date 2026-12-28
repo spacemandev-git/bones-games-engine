@@ -24,13 +24,14 @@ import { PUPPET } from './puppet.mjs'
 import { PHONE } from './phone.mjs'
 import { preflight } from './preflight.mjs'
 import { isWorld, serverOf, crowd } from './world.mjs'
-import { guide, hasGuide } from './guide.mjs'
+import { guide, hasGuide, wholes } from './guide.mjs'
 import { advice, ideaArg, plan, sceneSettings, settingsFor } from './gameplay.mjs'
 import { digest, report, trace, regressions, saveBaseline } from './profile.mjs'
 import * as browser from './profile-web.mjs'
 import { driver, NO_DRIVER } from '../browser.mjs'
 import { misread } from './recipes.mjs'
-import { understand } from './idea.mjs'
+import { answer, understand } from './idea.mjs'
+import { core, part, wanted } from './parts.mjs'
 
 const GAME = { type: 'string', pos: 0, required: true, about: 'game name, a folder in games/' }, LIVE = { type: 'string', pos: 0, about: 'running game; may be left out when only one runs' }
 const DRAW = { type: 'boolean', about: 'no: draw nothing, for a machine without a graphics chip; default yes' }
@@ -147,14 +148,25 @@ export const OPS = {
     args: { name: { type: 'string', pos: 0, required: true, about: 'small letters, digits and _' }, idea: ideaArg, kind: { type: 'string', about: `game to begin from: ${Object.keys(blood.kinds()).join(', ')}` }, empty: { type: 'boolean', about: 'for a game of your own: the same kind, wired and running, but with nothing of another game in it; third without a kind' } },
     run: (ctx, a) => lock('new', () => {
       const design = a.idea === undefined ? null : plan(a.idea)
-      const kind = a.kind === undefined ? design?.kind ?? (a.empty ? 'third' : undefined) : blood.kindOf(a.kind)
+      // An empty game for an idea: the kind is the one its words name, and the answer is all there is to read before the first line.
+      const told = design && a.empty ? answer(a.idea, { ops: OPS, feel: design.hits, skip: design.omit, kind: design.kind }) : null
+      const kind = a.kind === undefined ? design?.kind ?? (a.empty ? told?.kind ?? 'third' : undefined) : blood.kindOf(a.kind)
       const settings = design && !a.empty ? settingsFor(kind, design) : []
       const lighting = design ? sceneSettings(kind, design) : []
       const to = blood.create(a.name, kind, settings, lighting, a.empty)
       const applied = [...settings.map(([key, , value]) => key + ' = ' + value), ...lighting.map(([block, field, value]) => block + ' ' + field + '=' + value)].join(', ')
       const tips = design ? (applied ? '\nApplied  ' + applied : '') + '\n' + (design.hits.length || design.omit.length ? advice({ ...design, kind: undefined }) : unmatched(a.idea, kind)) : ''
       const main = `${to}/${a.name}.blood`
-      const next = a.empty ? `next: read ${main} whole, ${readFileSync(join(ROOT, main), 'utf8').split('\n').length} lines: its head says where everything goes` : `next: edit ${main}${kind === undefined ? '' : ` and ${to}/assets/`}`
+      if (told && wholes.includes(kind)) {
+        // What the plan says of this idea alone: who the player is, the calls for what was asked, what is not ready. The rest of a plan is on the page.
+        const lines = told.text.split('\n'), from = lines.findIndex(l => /^(What you asked for|Nothing ready for|Not understood)/.test(l)), to_ = lines.findIndex(l => l === 'Order of work'), own = [...lines.filter(l => /^Player: /.test(l)), ...(from < 0 ? [] : lines.slice(from, to_ < 0 ? lines.length : to_))].map(l => l.replace(/ \((?:see games\/|in the starter)[^)]*\)/g, ''))
+        const all = wanted(a.idea), full = all.slice(0, 3), rest = all.slice(3).map(p => p.name)
+        const why = a.kind !== undefined ? '' : told.kind === kind && !/do not say from where/.test(told.text) ? ', the kind your words name' : `; your words do not say from where it is seen (others: bones guide)`
+        return { text: [`made ${to}, an empty game of kind ${kind}${why}. This answer is all you read before you write.${applied ? '\nApplied  ' + applied : ''}`, ...(own.length ? ['', 'For your idea', ...own] : []), ...(design.hits.length || design.omit.length ? [advice({ ...design, kind: undefined })] : []), '', core(kind, a.name, true, f => { const at = join(ROOT, to, f); return existsSync(at) ? readFileSync(at, 'utf8') : null }),
+          ...(full.length ? ['', `Parts that your idea names${rest.length ? ` (also: tools/bones guide ${kind} ${rest.join(' ')})` : ''}:`, '', full.map(p => part(kind, p, a.name).text).join('\n\n')] : [])].join('\n') }
+      }
+      const page = a.empty && wholes.includes(kind) ? `next: these are the files that bones guide ${kind} prints. If you have not read that page, read it now and not the files: it also names the parts to add` : null
+      const next = page ?? (a.empty ? `next: read ${main} whole, ${readFileSync(join(ROOT, main), 'utf8').split('\n').length} lines: its head says where everything goes` : `next: edit ${main}${kind === undefined ? '' : ` and ${to}/assets/`}`)
       return { text: `made ${to}${a.empty ? `, an empty game of kind ${kind}` : design && kind ? ' from ' + kind : ''}${tips}\n${next}, then: bones check, bones screenshot ${a.name}, bones playtest ${a.name}${kind === 'world' ? `\nshared: bones run ${a.name} starts its server and a player, again another player, with --crowd 100 simulated ones` : ''}${blood.flat(a.name) ? `\nyour own art: put hero.png, hero.aseprite or level.tmx (Tiled) into ${to}/assets/, see it with: bones sprite show FILE, and play it with art.Shelf: bones guide art` : ''}${a.empty ? '' : `\na game of your own instead, with nothing of this one in it: bones new NAME --kind ${kind ?? 'KIND'} --empty`}` } })
   },
   check: { about: 'Type checks the whole workspace (about a second), or one game with what it uses, so that nobody else\'s fault is in the way. Errors come as file:line:col, reason, source line and fix. Of a game it reads the recipes too, in its source and its assets: land, models, people, moves, sounds, effects, materials, scenes, and the .level, .pieces and .style files. A wrong word is told with its line and the words that exist, and so is a name that points to nothing: a sound, effect, gesture, file, place, font or material that is not there.', args: { game: { ...GAME, required: false } }, run: async (ctx, a) => {

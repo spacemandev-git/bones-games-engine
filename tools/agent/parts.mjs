@@ -133,9 +133,10 @@ export function wanted(idea, most = PARTS.length) {
 }
 /// What every game adds for the playtest and for its maker: the lines of the whole game that say where to walk and what to reach.
 const goals = s => pick(s.main, /agent\.(marker|goal)\(/).split('\n').filter(l => !/^fn |^}$/.test(l)).map(l => l.slice(4)).join('\n')
-/// The short page of a kind: its empty game whole, the lines for the playtest, and the parts by name. `own` is the game's name, `made` says that it stands there already.
-export function core(kind, own = 'my_game', made = false) {
-  const s = source(kind), [title, how, walk] = HEADS[kind], files = Object.fromEntries(empty(own, kind)), fence = (f, lang) => `\`${f}\`\n\`\`\`${lang}\n${files[f].trimEnd()}\n\`\`\``
+/// The short page of a kind: its empty game whole, the lines for the playtest, and the parts by name. `own` is the game's name, `made` says that it stands there already,
+/// `read` gives a file as it was written, where an idea changed it on the way.
+export function core(kind, own = 'my_game', made = false, read = null) {
+  const s = source(kind), [title, how, walk] = HEADS[kind], files = Object.fromEntries(empty(own, kind).map(([f, t]) => [f, read?.(f) ?? t])), fence = (f, lang) => `\`${f}\`\n\`\`\`${lang}\n${files[f].trimEnd()}\n\`\`\``
   const sizes = PARTS.map(p => `- \`${p.name}\`: ${p.about} (${part(kind, p, own).text.length})`)
   return `# ${title} · a game of your own
 

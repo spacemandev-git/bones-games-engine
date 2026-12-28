@@ -4,6 +4,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { ROOT } from './core.mjs'
 import { empty as blank } from './empty.mjs'
+import { wanted } from './parts.mjs'
 import { STARTERS, EMPTY, FACE, NEEDS, MOODS, BEASTS, WILD, UNBUILT, SMALL, DULL, READY, TOLD, DRESSED, DEEDS, DOINGS, THINGS, MEET, KNOWN } from './needs.mjs'
 
 /// The longest answer, in characters.
@@ -179,7 +180,7 @@ export function answer(idea, { ops = {}, feel = [], skip = [], kind: asked } = {
     o.push(...order((u.needs.find(n => DEEDS.split(' ').includes(n.id)) ?? (wheels ? { name: 'driving' } : null))?.name)); if (deps.length) o.push(`New in package.blood: ${deps.join(', ')}`)
     const reads = [...new Set(shown.map(n => moreOf(n, kind)).filter(Boolean))].slice(0, 3)
     if ((empty ? ['cells'] : ['open', 'cells']).includes(face) && /in the scene|`l\./.test(shown.map(line).join())) o.push('This starter has no scene: what says `l` or "in the scene" needs `kit.Level.open(k, "place")` on assets/place.scene')
-    o.push(`k is the \`kit.Kit\`${face ? '' : ', l the `kit.Level`, h the `kit.Hero`'}, u \`k.ui\`. ${['third', 'first', 'side'].includes(kind) ? `Next: bones guide ${kind}, one page with a whole running game of this kind: read it, then write.${reads.length ? ' Only when you come to it: ' + reads.map(command).join(', ') : ''}` : ['top', 'race', 'tiles', 'blocks', 'board'].includes(kind) ? `Next: bones guide ${kind}, one page that begins with a whole running game of this kind: read it, then write. Only when you come to it: ${[...reads.map(command), 'bones api kit'].join(', ')}` : `Read on: ${[...reads.map(command), 'bones api kit'].join(', ')}`}`)
+    o.push(`k is the \`kit.Kit\`${face ? '' : ', l the `kit.Level`, h the `kit.Hero`'}, u \`k.ui\`. ${['third', 'first', 'side'].includes(kind) ? `Next${empty ? `, in one call: bones new my_game --empty --idea "the same words" makes the game and answers with all you read before you write: its page and the parts these words name${wanted(idea).length ? ` (${wanted(idea).slice(0, 3).map(p => p.name).join(', ')})` : ''}. Without making it: bones guide ${kind}.` : `: bones guide ${kind}, one page with a running game of this kind and its parts by name: read it, then write.`}${reads.length ? ' Only when you come to it: ' + reads.map(command).join(', ') : ''}` : ['top', 'race', 'tiles', 'blocks', 'board'].includes(kind) ? `Next: bones guide ${kind}, one page that begins with a whole running game of this kind: read it, then write. Only when you come to it: ${[...reads.map(command), 'bones api kit'].join(', ')}` : `Read on: ${[...reads.map(command), 'bones api kit'].join(', ')}`}`)
     return o.join('\n')
   }
   // As much as fits: first fewer needs in full, down to three, then fewer techniques, then the rest.
