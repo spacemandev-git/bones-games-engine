@@ -63,7 +63,7 @@ The entries of a `loft` are `(place along axis, width, height, lift, square)`, n
 ## Fine detail: sculpts
 `tools/bones sculpt guide` is the one page: a text of parts and plates becomes a light mesh with one set of painted maps (colour, relief, roughness, metal, glow) and, for a figure, a skeleton with stances. Good for what is looked at closely: armour on a body, a ship, a gate, a rock, bones. Not for everyday things, which `model` builds in a moment where this takes seconds, and not for faces: it dresses the body that `character` makes.
 ```sh
-tools/bones sculpt list                                 # nine examples in library/sculpts
+tools/bones sculpt list                                 # twelve examples in library/sculpts
 tools/bones sculpt look FILE                            # eight pictures, and what a player would see that is wrong, with its line and the cure
 tools/bones sculpt export FILE --save build/x.glb       # three levels of detail; --piece helmet: one piece of armour, for others to wear
 ```

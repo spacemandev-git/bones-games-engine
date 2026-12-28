@@ -11,7 +11,7 @@ gltf.turn(mut o.model)                            // files face +Z, everything i
 let bytes = gltf.write(o.model)?
 ```
 From the command line: `tools/bones sculpt guide`, `look`, `export`. The figure behind a line `body` comes from `cast.build` and `Cast.export`; `games/studio/sculpt.blood` shows it. A game takes the finished `.glb` and does not name this package. Designs of our own: `library/sculpts`.
-Numbers: on 12 cores of a busy machine a first look at our examples takes 6 to 8 s and at a figure in 88 parts 12 to 17 s, an export 10 to 40 s. Limits: 400 parts, 6 m in the text's own size (`scale=` for more), one square of maps; no faces of its own.
+Numbers: on 12 cores of a busy machine a first look at our examples takes 6 to 8 s and at a figure in 88 parts 12 to 17 s, an export 10 to 40 s. Limits: 400 parts, 6 m in the text's own size (`scale=` for more), one square of maps; heads are those of `character` with hair and beard of our own, and their faces do not move.
 
 Why it is made this way: [ways.md](../../notes/next/sculpt/ways.md).
 
@@ -27,6 +27,14 @@ Why it is made this way: [ways.md](../../notes/next/sculpt/ways.md).
 - Fingers bend at the joints of our skeleton. In a pose `grip hand_r 70`, `fist`, `open`, `point` or `rest`, which is what a hand does without a line; with `hold` each finger closes until it touches the thing.
 - A glove never fills the gap between two fingers: there it is pressed flat, however thick it is.
 - A suit ends at the wrist as soon as a part has a `hand` or `glove`. Cut the hands off your flesh yourself, for a vest, and none are made.
+
+## Bodies, cloth and heads
+`flesh` is a body with calves, kneecaps, shoulder blades and all, as thick as the one `character` makes for the same words; a tight suit shows it.
+- `cloth tight`, `loose` or `thick` under a part: a net a little too large is laid on the body in the stance of the text and let go. It slides, hangs on belts and boots and folds where there is too much of it. The same text falls the same way; `seed=` is another way, and left is never the mirror of right. Give what lies over it, straps and pads, a `bone=`: then it presses the cloth flat. A patch or pocket without one folds with it.
+- `stance ease`, `watch`, `stride` or `brace`: one foot carries, hips and shoulders lean against each other. The mesh itself stays at rest with its arms out, for clips. In a stance far from the one of the text the folds are those of the first.
+- What hangs more than 3 cm off the body, a skirt or a cloak, follows all that is about as near, so a skirt goes with both legs.
+- `head`, `hair` and `beard` are parts; `face` says whose. Hair is made of locks that lie over each other, not of cards. It is good from a step away; nearer its edge at the temples is dark and hard. The face has no moves.
+- Example: [traveller.txt](../../library/sculpts/traveller.txt).
 
 ## How it works, and its three interfaces
 There is no fine model that is baked down. The shape is a function, and the mesh and every texel ask it.
@@ -61,7 +69,7 @@ Blind judges looked at a fixed company of 27 models and were asked of each: is t
 3. **Even repeats.** One size of brick with an outline round each reads as a grid; so do rings on a horn and slabs on a back. Take three sizes in zones, `raise` some stones, `inset` one, leave one coping out. Thin joints, `wide=0.003`, not outlines.
 4. **A cylinder that stays a cylinder.** The canister of the thrower was rings on a rod. A valve, a gauge, a hose, clamps and a label made it a bottle of gas.
 5. **Even wear.** Broad strokes on every edge look like a brush. Low `wear=` on smooth painted metal, more on what is gripped or rubbed.
-6. **Arms spread wide.** A figure without a `pose` or `stance` is judged as unfinished. Give the hand something to hold, and look at cloth there: a coat with `bone=hips` does not give way to a thigh, so its wearer stands with level feet.
+6. **Arms spread wide.** A figure without a `pose` or `stance` is judged as unfinished. Give the hand something to hold, and look at cloth there: a coat with `bone=hips` does not give way to a thigh, so its wearer stands with level feet or the coat gets `cloth loose`.
 7. **Both sides alike.** Three things on one side only are enough: a marking, a repair, some gear.
 8. **Detail everywhere.** Outline first, five to ten large plates, then seams and bolts, with quiet faces between.
 9. **Many strong colours.** Two or three materials of different lightness and one strong colour in a small place.
