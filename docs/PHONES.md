@@ -101,7 +101,7 @@ tools/bones phone stop my_game --system ios
   Left to itself the quality falls to Low with a third of the width: then it is 51 to 55, on the title and in play, and soft to look at. So 3D is still too dear for this card.
 - **What was tried there:** taps on small buttons with the phone on either side, walking and turning the view with two fingers at once, the keyboard (the field stays in sight, Return hands the line over and closes it), another app in front for four seconds (the game waits in its pause menu, where it was), turning to both sides.
   Not tried: sound with somebody listening, the switch for silence, headphones, a call, gamepads, rooms, heat over a long time, a game that the system ended in the background.
-- While the tools hold a game by its link, each picture is one step of 1/60 s: on a screen with 120 pictures a second a flat game then runs twice as fast as for a player, and a slow one slower.
+- `bones state` counts one tick for each picture while nobody steps the game, so its seconds are right only at 60 pictures a second. The game itself keeps the time of the clock.
 
 ## For the App Store
 `tools/bones phone check` says what a game still lacks, and `phone store` refuses until that is mended. When Xcode cannot sign, it names the step above that comes next. Then it makes `build/phone/ios/my_game/store/my_game.ipa`. The first time, before Apple's profile for the store exists, let Xcode make it:

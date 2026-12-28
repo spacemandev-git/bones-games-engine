@@ -21,7 +21,7 @@ test('what a phone lacks, and what it answers, becomes the place where to tap', 
   assert.match(lacking({ paired: false }), /Trust/); assert.match(lacking({ paired: true, developer: false }), /Developer Mode/); assert.equal(lacking({ paired: true, developer: true }), null)
   // As Xcode 26.6 and iOS 26.5 said it.
   assert.match(onPhone('Unable to launch x because it has an invalid code signature, inadequate entitlements or its profile has not been explicitly trusted by the user.'), /VPN & Device Management/)
-  assert.match(onPhone('Failed to initialize for UI testing: "Timed out while enabling automation mode."'), /Enable UI Automation/); assert.match(onPhone('The operation failed because Developer Mode is disabled.'), /Privacy & Security/); assert.equal(onPhone('ld: symbol not found'), null)
+  assert.match(onPhone('Failed to initialize for UI testing: "Timed out while enabling automation mode."'), /Enable UI Automation/); assert.match(onPhone('The operation failed because Developer Mode is disabled.'), /Privacy & Security/); assert.match(onPhone('ERROR: Failed to allocate RSD device. (com.apple.mobiledevice error -402653181)'), /pull the cable/); assert.match(onPhone('xcrun took longer than 30 s and was stopped'), /pull the cable/); assert.equal(onPhone('ld: symbol not found'), null)
   assert.match(nextStep('Communication with Apple failed: Your team has no devices from which to generate a provisioning profile.'), /--register/)
 })
 test('the words of a play become fingers at their times, several at once', () => {
