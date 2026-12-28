@@ -141,7 +141,7 @@ How much, depends on the machine. On a 24-core Linux PC the walkers do the same 
 from 10 to 14 fps (103.8 to 70.5 ms): four threads are 1.5 times as fast there, too little to catch up while the bodies fall.
 
 ## Jobs too small to share
-Waking a helper costs some microseconds. A place in the code whose work took under 0.03 ms the last time is begun alone, and
+Waking a helper costs some microseconds. A place in the code whose work took under 0.03 ms the last time, or was all in one piece, is begun alone, and
 helpers are asked once it takes longer. A place where the page was slower with helpers four times running goes on alone for
 100 turns, unless a turn takes over 4 ms. Both only move work about; they cannot change a result.
 

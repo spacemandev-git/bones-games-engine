@@ -155,6 +155,7 @@ static uint32_t fit(uint32_t v) { return v < 1 ? 1 : v > lim.maxTextureDimension
 // This handler is newer than the driver's, so it comes first, and it ends the program there.
 static void leave(int status, void *u) { (void)u; fflush(NULL); _exit(status); }
 #endif
+static int outright; // it does not: see `told`
 // Whether the card takes the count of a draw from a buffer. No limit or feature says so: only the attempt does.
 static int indirect(void) { static int is = -1; if (small) return 0; if (is >= 0) return is; char *said = NULL; aside = &said; WGPUBufferDescriptor b = { .usage = WGPUBufferUsage_Indirect, .size = 32 }; WGPUBuffer t = wgpuDeviceCreateBuffer(D, &b); wgpuDevicePoll(D, 0, NULL); aside = NULL; if (t) wgpuBufferRelease(t); is = !said; free(said); return is; }
 static int32_t start(WGPUSurface surf, uint32_t w, uint32_t h) {
@@ -181,7 +182,7 @@ static int32_t start(WGPUSurface surf, uint32_t w, uint32_t h) {
   if (mode && (small || !strcmp(mode, "low") || without_compute())) { nf = 0; const char *t = getenv("BONES_TIMES"); if (!(t && *t == '1')) has_ts = 0; else if (has_ts) f[nf++] = WGPUFeatureName_TimestampQuery; if (without_compute() && wgpuAdapterHasFeature(A, WGPUFeatureName_IndirectFirstInstance)) f[nf++] = WGPUFeatureName_IndirectFirstInstance; lim = (WGPULimits)WGPU_LIMITS_INIT; if (small) lim.maxStorageBuffersPerShaderStage = 4; } // what every browser has, and nothing more, but for a clock to measure with
   WGPUDeviceDescriptor d = { .requiredFeatureCount = nf, .requiredFeatures = f, .requiredLimits = &lim, .uncapturedErrorCallbackInfo = { .callback = on_err }, .deviceLostCallbackInfo = { .mode = WGPUCallbackMode_AllowSpontaneous, .callback = on_lost } };
   wgpuAdapterRequestDevice(A, &d, (WGPURequestDeviceCallbackInfo){ .mode = WGPUCallbackMode_AllowSpontaneous, .callback = on_device }); if (!D) return -2; wgpuDeviceGetLimits(D, &lim); lim.nextInChain = NULL;
-  const int few = lim.maxStorageBuffersPerShaderStage < 8, none = !indirect();
+  const int few = lim.maxStorageBuffersPerShaderStage < 8, none = outright = !indirect();
   if (few || none) { falls_short = 1; fprintf(stderr, "[bones] This device lacks what the full picture needs (%s%s%s): Bones draws as in a browser without WebGPU\n", none ? "indirect draws" : "", few && none ? ", " : "", few ? "eight storage buffers for a shader" : ""); }
 #ifdef __GLIBC__
   static int once; if (!once++) on_exit(leave, NULL);
@@ -273,12 +274,15 @@ uint32_t bones_gpu_error(uint8_t *o, size_t n) { uint32_t k = errn < n ? errn : 
 uint32_t bones_gpu_error_count(void) { return errcount; }
 uint32_t bones_gpu_note(const uint8_t *p, size_t n) { if (n > 15 && (!memcmp(p, "without WebGPU ", 15) || !memcmp(p, "shader refused:", 15))) { static uint32_t said[64]; uint32_t h = 2166136261u, i = 0; for (size_t k = 0; k < n; k++) h = (h ^ p[k]) * 16777619u; h |= 1; while (i < 63 && said[i] && said[i] != h) i++; if (said[i] != h) { said[i] = h; fprintf(stderr, "[bones] %.*s\n", (int)n, (const char *)p); } return 0; }
   const char *e = getenv("BONES_MODELS"); if (!e || *e != '1') return 0; if (n) fprintf(stderr, "[model] %.*s\n", (int)(n > 4000 ? 4000 : n), (const char *)p); return 1; }
-uint32_t bones_gpu_buffer(uint32_t size, uint32_t usage) { if (!D) return 0; if (size > 0xfffffffcu || !usage || usage >> 10) { bones_fail("buffer: %u bytes with usage %u make no sense", size, usage); return 0; } if (small && usage & WGPUBufferUsage_Indirect) { bones_fail("buffer: this card draws nothing whose count it wrote itself: ask rhi.caps().compute before you make a buffer for that"); return 0; } WGPUBufferDescriptor d = { .usage = usage, .size = (size + 3u) & ~3u }; uint32_t e = errcount;
+// Where the card takes no count from a buffer, what the program itself writes into one made for that is kept here too, by slot, and the draw is told outright, as webgl.js does it.
+static struct { uint32_t *w; size_t size; } told[SLOTS];
+static const uint32_t *count(uint32_t b, uint32_t off, uint32_t words) { uint32_t s = b & (SLOTS - 1); if (told[s].w && off % 4 == 0 && (size_t)off + words * 4 <= told[s].size) return told[s].w + off / 4; bones_fail("buffer %u holds no count of %u words at byte %u for a draw", b, words, off); return NULL; }
+uint32_t bones_gpu_buffer(uint32_t size, uint32_t usage) { if (!D) return 0; if (size > 0xfffffffcu || !usage || usage >> 10) { bones_fail("buffer: %u bytes with usage %u make no sense", size, usage); return 0; } const int keep = outright && usage & WGPUBufferUsage_Indirect; if (keep && usage & WGPUBufferUsage_Storage) { bones_fail("buffer: this card draws nothing whose count it wrote itself: ask rhi.caps().compute before you make a buffer for that"); return 0; } WGPUBufferDescriptor d = { .usage = usage, .size = (size + 3u) & ~3u }; uint32_t e = errcount; if (keep) d.usage = (usage & ~(uint32_t)WGPUBufferUsage_Indirect) | WGPUBufferUsage_CopyDst;
 #ifdef RAYS
   if (has_rays && usage & (WGPUBufferUsage_Vertex | WGPUBufferUsage_Index)) d.usage |= WGPUBufferUsage_BlasInput | WGPUBufferUsage_CopySrc; // any mesh may be traced
 #endif
-  WGPUBuffer b = wgpuDeviceCreateBuffer(D, &d); if (errcount != e) { wgpuBufferRelease(b); return 0; } return put(BUF, b); }
-void bones_gpu_write_buffer(uint32_t b, uint32_t off, const uint8_t *p, size_t n) { WGPUBuffer x = get(BUF, b); if (!x || !n) return; size_t k = n & ~(size_t)3; if (k) wgpuQueueWriteBuffer(Q, x, off, p, k); if (n - k) { uint8_t t[4] = { 0 }; memcpy(t, p + k, n - k); wgpuQueueWriteBuffer(Q, x, off + k, t, 4); } }
+  WGPUBuffer b = wgpuDeviceCreateBuffer(D, &d); if (errcount != e) { wgpuBufferRelease(b); return 0; } uint32_t id = put(BUF, b); if (keep && id) { told[id & (SLOTS - 1)].w = calloc(d.size / 4 + 1, 4); told[id & (SLOTS - 1)].size = d.size; } return id; }
+void bones_gpu_write_buffer(uint32_t b, uint32_t off, const uint8_t *p, size_t n) { WGPUBuffer x = get(BUF, b); if (!x || !n) return; uint32_t s = b & (SLOTS - 1); if (told[s].w && off <= told[s].size && n <= told[s].size - off) memcpy((uint8_t *)told[s].w + off, p, n); size_t k = n & ~(size_t)3; if (k) wgpuQueueWriteBuffer(Q, x, off, p, k); if (n - k) { uint8_t t[4] = { 0 }; memcpy(t, p + k, n - k); wgpuQueueWriteBuffer(Q, x, off + k, t, 4); } }
 #ifdef RAYS
 // 4,vertices,indices,short indices,built often: a mesh to trace. 5,instances: a scene of them.
 static uint32_t structure(const uint32_t *d) { uint32_t e = errcount; if (!d[1] || (d[0] == 4 && (!d[2] || d[2] % 3))) { bones_fail("a traced %s of %u and %u makes no sense", d[0] == 4 ? "mesh" : "scene", d[1], d[2]); return 0; }
@@ -470,7 +474,7 @@ uint32_t bones_gpu_render_pipeline(const uint32_t *d, size_t dn, const uint8_t *
 uint32_t bones_gpu_compute_pipeline(uint32_t sh, const uint32_t *l, size_t nl, const uint8_t *e, size_t n) { WGPUShaderModule m = get(SHAD, sh); if (!m) return 0; WGPUPipelineLayout L = players(l, (uint32_t)nl); if (nl && !L) return 0;
   return hold_pipe((PipeRec){ .names = copy(e, n), .nn = n, .v = m, .l = L }, whole_of(sh), NULL); }
 void bones_gpu_destroy(uint32_t k, uint32_t id) { if (!D || k < 1 || k > 10 || (k == TEX && id == 1)) return; void *p = get(k, id); if (!p) return; switch (k) {
-    case BUF: wgpuBufferDestroy(p); wgpuBufferRelease(p); break; case TEX: { TexRec *r = p; if (r->v) wgpuTextureViewRelease(r->v); wgpuTextureDestroy(r->t); wgpuTextureRelease(r->t); free(r); break; }
+    case BUF: free(told[id & (SLOTS - 1)].w); told[id & (SLOTS - 1)].w = NULL; wgpuBufferDestroy(p); wgpuBufferRelease(p); break; case TEX: { TexRec *r = p; if (r->v) wgpuTextureViewRelease(r->v); wgpuTextureDestroy(r->t); wgpuTextureRelease(r->t); free(r); break; }
     case VIEW: wgpuTextureViewRelease(((ViewRec *)p)->v); free(p); break; case SAMP: wgpuSamplerRelease(p); break; case SHAD: set_whole(id, NULL); wgpuShaderModuleRelease(p); break; case LAY: wgpuBindGroupLayoutRelease(p); break; case GRP: wgpuBindGroupRelease(((GrpRec *)p)->g); free(p); break;
     case PIPE: { PipeRec *r = p; take_in(r); if (r->one) { forget_pipe(r->one); if (r->one->r) wgpuRenderPipelineRelease(r->one->r); free(r->one); } forget_pipe(r); if (r->r) wgpuRenderPipelineRelease(r->r); if (r->c) wgpuComputePipelineRelease(r->c); free(r); break; }
 #ifdef RAYS
@@ -537,16 +541,16 @@ int32_t bones_gpu_submit(const uint32_t *c, size_t n) { if (!D || lost) return -
       case 7: NEED(R); wgpuRenderPassEncoderSetScissorRect(R, c[0], c[1], c[2], c[3]); c += 4; break;
       case 8: NEED(R); wgpuRenderPassEncoderDraw(R, c[0], c[1], c[2], c[3]); c += 4; break;
       case 9: NEED(R); wgpuRenderPassEncoderDrawIndexed(R, c[0], c[1], c[2], (int32_t)c[3], c[4]); c += 5; break;
-      case 10: case 11: { WGPUBuffer b = get(BUF, c[0]); NEED(R && b); if (op == 10) wgpuRenderPassEncoderDrawIndirect(R, b, c[1]); else wgpuRenderPassEncoderDrawIndexedIndirect(R, b, c[1]); c += 2; break; }
+      case 10: case 11: { WGPUBuffer b = get(BUF, c[0]); NEED(R && b); if (outright) { const uint32_t *k = count(c[0], c[1], op == 10 ? 4 : 5); NEED(k); if (op == 10) wgpuRenderPassEncoderDraw(R, k[0], k[1], k[2], k[3]); else wgpuRenderPassEncoderDrawIndexed(R, k[0], k[1], k[2], (int32_t)k[3], k[4]); } else if (op == 10) wgpuRenderPassEncoderDrawIndirect(R, b, c[1]); else wgpuRenderPassEncoderDrawIndexedIndirect(R, b, c[1]); c += 2; break; }
       case 12: NEED(R || C); if (R) { wgpuRenderPassEncoderEnd(R); wgpuRenderPassEncoderRelease(R); R = NULL; } else { wgpuComputePassEncoderEnd(C); wgpuComputePassEncoderRelease(C); C = NULL; } break;
       case 13: { NEED(!R && !C); uint32_t ts = slot_for(*c++); WGPUPassTimestampWrites tw = { .querySet = qs, .beginningOfPassWriteIndex = (ts - 1) * 2, .endOfPassWriteIndex = (ts - 1) * 2 + 1 }; int t = ts != 0; WGPUComputePassDescriptor d = { .timestampWrites = t ? &tw : NULL }; C = wgpuCommandEncoderBeginComputePass(E, &d); break; }
       case 14: NEED(C); wgpuComputePassEncoderDispatchWorkgroups(C, c[0], c[1], c[2]); c += 3; break;
-      case 15: { WGPUBuffer b = get(BUF, c[0]); NEED(C && b); wgpuComputePassEncoderDispatchWorkgroupsIndirect(C, b, c[1]); c += 2; break; }
-      case 16: { WGPUBuffer a = get(BUF, c[0]), b = get(BUF, c[2]); NEED(a && b); wgpuCommandEncoderCopyBufferToBuffer(E, a, c[1], b, c[3], c[4]); c += 5; break; }
+      case 15: { WGPUBuffer b = get(BUF, c[0]); NEED(C && b); if (outright) { const uint32_t *k = count(c[0], c[1], 3); NEED(k); wgpuComputePassEncoderDispatchWorkgroups(C, k[0], k[1], k[2]); } else wgpuComputePassEncoderDispatchWorkgroupsIndirect(C, b, c[1]); c += 2; break; }
+      case 16: { WGPUBuffer a = get(BUF, c[0]), b = get(BUF, c[2]); NEED(a && b); if (told[c[2] & (SLOTS - 1)].w) { bones_fail("copy: this card draws only what the program counts: write the count of buffer %u with rhi.write_u32", c[2]); goto bad; } wgpuCommandEncoderCopyBufferToBuffer(E, a, c[1], b, c[3], c[4]); c += 5; break; }
       case 17: { WGPUBuffer b = get(BUF, c[0]); TexRec *t = get(TEX, c[4]); NEED(b && t && c[2] && c[3]); WGPUTexelCopyBufferInfo s = { { c[1], c[2], c[3] }, b }; WGPUTexelCopyTextureInfo d = { t->t, c[5], { c[6], c[7], c[8] }, 0 }; WGPUExtent3D x = { c[9], c[10], c[11] }; wgpuCommandEncoderCopyBufferToTexture(E, &s, &d, &x); c += 12; break; }
       case 18: { TexRec *t = get(TEX, c[0]); WGPUBuffer b = get(BUF, c[5]); NEED(b && t && c[7] && c[8]); heed(c[0]); WGPUTexelCopyTextureInfo s = { t->t, c[1], { c[2], c[3], c[4] }, 0 }; WGPUTexelCopyBufferInfo d = { { c[6], c[7], c[8] }, b }; WGPUExtent3D x = { c[9], c[10], c[11] }; wgpuCommandEncoderCopyTextureToBuffer(E, &s, &d, &x); c += 12; break; }
       case 19: { TexRec *a = get(TEX, c[0]), *b = get(TEX, c[5]); NEED(a && b); heed(c[0]); WGPUTexelCopyTextureInfo s = { a->t, c[1], { c[2], c[3], c[4] }, 0 }, d = { b->t, c[6], { c[7], c[8], c[9] }, 0 }; WGPUExtent3D x = { c[10], c[11], c[12] }; wgpuCommandEncoderCopyTextureToTexture(E, &s, &d, &x); c += 13; break; }
-      case 20: { WGPUBuffer b = get(BUF, c[0]); NEED(b); wgpuCommandEncoderClearBuffer(E, b, c[1], c[2] ? c[2] : WGPU_WHOLE_SIZE); c += 3; break; }
+      case 20: { WGPUBuffer b = get(BUF, c[0]); NEED(b); if (told[c[0] & (SLOTS - 1)].w) { bones_fail("clear: write the count of buffer %u with rhi.write_u32 on this card", c[0]); goto bad; } wgpuCommandEncoderClearBuffer(E, b, c[1], c[2] ? c[2] : WGPU_WHOLE_SIZE); c += 3; break; }
 #ifdef RAYS
       case 21: { NEED(has_rays && !R && !C); uint32_t ts = has_marks ? slot_for(*c) : 0, nb = c[1]; c += 2; NEED(nb <= 1u << 20); HAVE((size_t)nb * 6 + 2); WGPUBlasBuild *b = calloc(nb + 1, sizeof *b); int ok = b != NULL;
         for (uint32_t i = 0; ok && i < nb; i++, c += 6) { b[i] = (WGPUBlasBuild){ get(BLAS, c[0]), get(BUF, c[1]), c[2], c[3], get(BUF, c[4]), c[5] }; ok = b[i].blas && b[i].vertices && b[i].indices; }

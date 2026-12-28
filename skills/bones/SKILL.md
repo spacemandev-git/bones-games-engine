@@ -18,12 +18,13 @@ Write Blood, run commands and judge the pictures. One game runs natively and in 
 | a sound | `tools/bones sound render "heavy wooden door slams" --save build/door.wav` |
 | a material | `tools/bones mat show "old mossy brick, wet"` |
 | a person or an animal | `tools/bones character describe "tired old wizard, blue robe"` |
-| a land | `tools/bones terrain look "alpine valley with a lake"` |
+| a land · planets | `tools/bones terrain look "alpine valley with a lake"` · `tools/bones guide space` |
 | places and roads on one map · a town from pieces · levels from a text (roguelike, platformer) | package `worlds` · `tools/bones pieces guide` · `tools/bones guide levels` |
 | a particle effect | `tools/bones vfx describe --say "blue magic burst with sparks"` |
+| a film from a file | `tools/bones guide videos`, `video add intro.mov my_game` |
 | to play together, few or many | [rooms and servers](references/shared-worlds.md) |
 | an app for iPhone or Android | `tools/bones phone check my_game`, then `tools/bones help phone` |
-| mods · training data · all other uses | [mods](references/mods.md) · [data](references/world-data.md) · [every use](references/start.md#which-use-is-this) |
+| mods · training data · all other uses | [mods](references/mods.md) · [every use](references/start.md#which-use-is-this) |
 
 ### Try it in the game you will deliver
 In the empty third-person game change these lines.
@@ -63,5 +64,3 @@ tools/bones screenshot my_game --web  # in a browser
 
 ## More
 [setting up](references/start.md) · [commands](references/tools.md) · [things from text](references/recipes.md) · [a game without kit](references/frame.md) · [people](references/characters.md) · [2D figures](references/figures.md) · [browsers](references/web.md)
-
-As MCP tools: `claude mcp add bones -- CHECKOUT/tools/bones mcp` (`codex mcp add …`).

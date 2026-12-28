@@ -34,6 +34,9 @@ job() { echo "$*" >> "$tmp/jobs"; }
 # ---- dav1d, with what its meson.build would find out on Linux. Its own switch leaves out what the processors we ask for never use; one line more does so for AVX-512.
 cd "$tmp/dav1d"
 sed -i '/^    flags |= dav1d_get_default_cpu_flags();/a #if ARCH_X86\n    flags \&= ~DAV1D_X86_CPU_FLAG_AVX512ICL;\n#endif' src/cpu.h; grep -q '~DAV1D_X86_CPU_FLAG_AVX512ICL' src/cpu.h
+# Of the transforms it names those for SSSE3 first and overwrites every one with that for AVX2. GCC drops the first, Clang at -Os keeps 156 of them, whose files we do not build: so they go here. `all_simd` stays.
+sed -i -e '/^ *assign_itx_fn(.*wht_wht.*, sse2);$/d' -e '/CPU_FLAG_SSSE3)) return;/,/CPU_FLAG_SSE41)) return;/{/^ *assign_itx[0-9]*_fn *(.*, ssse3);$/d;}' src/x86/itx.h
+! grep -q '^ *assign_itx.*, sss*e[23]);' src/x86/itx.h || { echo "dav1d names its transforms for old processors otherwise than expected" >&2; exit 1; }
 { for x in CONFIG_8BPC HAVE_ASM TRIM_DSP_FUNCTIONS HAVE_CLOCK_GETTIME HAVE_SIGACTION HAVE_POSIX_MEMALIGN HAVE_MEMALIGN HAVE_ALIGNED_ALLOC HAVE_SYS_TYPES_H HAVE_UNISTD_H HAVE_C11_GENERIC HAVE_GETAUXVAL; do echo "#define $x 1"; done
   for x in CONFIG_16BPC CONFIG_ASM_DEBUG CONFIG_LOG HAVE_DLSYM HAVE_IO_H HAVE_PTHREAD_NP_H HAVE_ELF_AUX_INFO HAVE_PTHREAD_GETAFFINITY_NP HAVE_PTHREAD_SETAFFINITY_NP HAVE_PTHREAD_SETNAME_NP HAVE_PTHREAD_SET_NAME_NP ENDIANNESS_BIG \
     ARCH_ARM ARCH_X86_32 ARCH_PPC64LE ARCH_RISCV ARCH_RV32 ARCH_RV64 ARCH_LOONGARCH ARCH_LOONGARCH32 ARCH_LOONGARCH64 HAVE_AS_FUNC HAVE_SVE HAVE_SVE2 HAVE_AS_ARCHEXT_SVE_DIRECTIVE HAVE_AS_ARCHEXT_SVE2_DIRECTIVE; do echo "#define $x 0"; done

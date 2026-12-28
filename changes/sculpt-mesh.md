@@ -9,6 +9,7 @@
 
 ### Changed
 - `model.atlas`, `model export --atlas`: patches are packed by their outline and no longer by the box round it. They fill 62 to 77 % of the texture instead of 19 to 60 %, so the same size shows up to three times as many texels: the scales of the library's dragon are sharp now. `atlas` needs `std.tasks.Tasks`. `model.pack` does the same for whoever cuts a surface himself.
+- Browser builds: a game that takes mods is 24 kB smaller. What serves only normal maps of model files, and squeezed KTX2 maps in them, is there when a file of the game has such a map (parts `reliefs` and `squeezed` of `held`). A mod that brings one to a game without gets a line in the log: the relief leans only roughly as it was baked, and a squeezed map is left out.
 
 ### Fixed
 - Scenes: the coarse levels of a model whose pictures lie beside it had none, and each level unpacked the same pictures again.
@@ -18,3 +19,4 @@
 - `sculpt`: narrow grooves that run askew had stairs and dots in the relief, and the dark line and light rim along them broke up into dashes. Where the shape turns within a texel or two, the texel is now told as a whole: what is narrower fades, and a line stays one line. It costs 7 to 11 % more processor time.
 - `assets texture MODEL OUT etc2`: bumps too small to see from afar become roughness on older phones too, whose normal maps cannot say it.
 - `assets texture MODEL.glb` kept only the finest level of detail and lost the notes of a file (where a piece of armour is worn, its art style). It keeps both.
+- `model export` said "CHANGED on the way" of a sound file when the reader gave a corner of a mirrored seam one vertex more than the export had. It compares what each corner shows now, not the numbers of vertices.
