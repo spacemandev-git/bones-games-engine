@@ -177,7 +177,7 @@ bones assets show chair                         one entry closely
 bones assets use chair GAME                     copies it into games/GAME/assets, with the line for a scene
 bones assets sheet models                       everything of a kind; also materials, decals, effects, sounds
 ```
-For files from elsewhere: `bones assets check|info|convert FILE`, with .fbx, .glb, .gltf, .obj, .stl or .ply, and .bvh for motion capture. `check` says whether the file is correct and whether the shape is sound: holes, faces turned inwards, two colours in one plane, a size that is a unit off. To add your own: the file under `library/KIND/`, a line in `library/words/KIND.txt`, `bones assets index`.
+For files from elsewhere: `bones assets check|info|convert FILE`, with .fbx, .glb, .gltf, .obj, .stl or .ply, and .bvh for motion capture. `check` says whether the file is correct and whether the shape is sound: holes, faces turned inwards, two colours in one plane, a size that is a unit off. To add your own: the file under `library/KIND/`, a line in `library/words/KIND.txt`, `bones assets index`. A file that holds several things gives one of them to a scene with `model file=props.glb part=barrel`.
 
 ## models
 packages: model
@@ -302,6 +302,7 @@ bones sculpt export build/knight.txt --save build/knight.glb
 bones sculpt export build/knight.txt --piece helmet --save build/helmet.glb      a line `wear helmet …` in the text says which parts
 bones sculpt export build/knight.txt --exact --save build/knight.glb      maps as PNG to paint on, nearly twice the bytes
 ```
+Walls, windows and gates that fit each other, on one set of maps: a line `module` for each, as in `library/sculpts/masonry.txt`; a scene takes one with `model file=masonry.glb part=window`. Ground that fits itself: `tile=1.2,1.2`, as in `library/sculpts/ground.txt`.
 
 ## building from pieces
 packages: pieces
@@ -546,6 +547,28 @@ bones world many games/my_game/assets/isle.scene          the same for a scene, 
 bones world many my_game                                  your own maker, once it has `pub fn survey_of(n: u64) -> survey.World`: engine/survey/README.md
 bones world many "river village" --seed 7 --at 12,0,-3    one in large, looking at the spot a finding names
 ```
+
+## space
+packages: space
+about: planets, moons, rings, asteroids, nebulae and stars, from a few words
+A few lines in a scene are enough; a game made with `--kind third` needs `sky: false` in its `kit.KitDesc` and no ground:
+```
+entity heavens
+  sun azimuth=118 height=14
+  stars milky_way
+  nebula #a8506a #5a98b8 dense=0.5
+entity home at=0,0,-900
+  planet earthlike seed=4 radius=300 clouds=0.5 air #6fa8ff night_lights
+  asteroids belt n=400
+entity giant at=4000,300,-9000
+  planet gas bands=9 storm radius=2400
+  rings
+```
+1. Put this in, then `bones screenshot NAME`. Save the scene while the game runs and it follows.
+2. Try seeds first: each is another world, and one of five is usually the one. Then the kind (`earthlike ocean desert rock ice lava gas toxic`, or `mars`, `saturn` …), then single numbers.
+3. The sun makes the picture: `azimuth` to the side of the planet gives a line between day and night, behind it a glowing rim.
+4. Something small in front gives the size: a ship, a moon, a belt.
+`games/show_space` is a whole game of it with a ship to copy; the recipes `homeworld`, `ringed`, `rocks` and `nebula` do the same from code and tell what a ship hits.
 
 ## dungeon
 packages: dungeon

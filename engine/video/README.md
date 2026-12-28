@@ -68,7 +68,7 @@ Systems there have no player that is on every machine, so a packed game that nam
 pinned sources, `tools/fetch-native.sh` calls it. They add 0.67 MB to the program, 0.34 MB packed; a game without a video, and other systems, get nothing of them.
 1. `intro.webm`, also when the game says `intro.mp4`.
 2. Without one: GStreamer, if the player's machine has it, for whatever it can decode ([gstreamer.c](../rhi/native/gstreamer.c)).
-3. Otherwise the film is left out, and the log says why and what makes the file.
+3. Otherwise the film is left out, and the log says why and what makes the file. A television stays dark, and the game goes on.
 
 It plays 8 bits a colour, 4:2:0, up to 8192 pixels a side, with film grain; sound in mono, stereo or 5.1. One thread for each film.
 **Opus and not Vorbis** for the sound: its decoder is 65 kB packed, a small one for Vorbis would be 20, but nearly every AV1 `.webm` has Opus, every ffmpeg writes it well, it sounds better at the same size, and its decoder is tested against damaged files all the time.
@@ -106,7 +106,7 @@ is heard now, and shows the picture of that moment. A game that stands still for
 | From opening to the first picture | 40 ms on average over 50 films, 155 at worst; by GStreamer 0.4 to 0.5 s, and up to 2.4 s with a version before 1.18 |
 | The game's own thread, in a frame | 0.03 ms for two films, without what the card's driver does |
 | Decoding 1920x1080, on the film's thread | 5.6 ms a picture for a film from `bones video add` (17 % of such a core at 30 pictures a second), 7 ms at 8 Mbit a second, 10 ms for noise at 15 |
-| Sound and picture | at each of 50 beeps at most one picture of the film (33 ms) apart: loops, a pause, a jump, a stutter of 0.4 s, twice the speed |
+| Sound and picture | three runs of ten minutes, one of them a single film, with a pause, a jump, a stutter of 0.4 s and twice the speed: at 1800 beeps 8 to 17 ms apart on average, 37 at worst, and no more at the end than at the beginning. Only the first sound of a film comes 43 to 59 ms after its first picture, for the queue of the loudspeaker fills first. With compilers at work beside it 5 of 1240 beeps were up to two pictures of the film (67 ms) apart |
 | 50 films one after the other | 13.8 MB after ten, 14.0 after fifty; no thread, file or texture stays behind |
 | Damaged files | 900 with the address sanitizer and 67,000 runs of a fuzzer: no crash |
 | Exact pictures | 840 pictures of three films, the same bytes as from ffmpeg |
@@ -122,7 +122,7 @@ Whoever has one of these can tell us more than another test here. `games/video_d
 - **Linux on arm64**: on one machine the player builds and its pictures are right. Its sound, film grain and damaged files were not tried, nor a packed game.
 - **Another Linux than ours.** The packed game was unpacked and run on the machine that made it. That it needs no more than glibc 2.31 is checked by the names in it, not on an old system.
 - **GStreamer** in other versions, and with the decoders of a graphics card, which we leave aside on purpose.
-- **Long films.** Ours had 4 to 20 seconds, and the longest run in which sound and picture were compared took 24. Ten minutes in one go, or a file of a gigabyte, nobody has played.
+- **Large files.** The longest film had ten and a half minutes, but only 12 MB. A file of a gigabyte nobody has played.
 - **Windows** 11, N and KN, and cards by AMD and Intel; one PC with Windows 10 was tried.
 - **The pair in browsers.** Chromium 148 and Firefox 150 on Linux play both `.webm` files of `video_demo`, and with a broken `.mp4` the game in Chromium goes over to the `.webm`. In Firefox the game itself did not start without a window, for want of WebGL there. Edge and Safari have not seen the pair.
 - **`bones video add`** with another ffmpeg than one with libx264 and SVT-AV1, on Linux. Fedora's `ffmpeg-free` brings another encoder for H.264, and for that the call is written but has not run.

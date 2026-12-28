@@ -10,3 +10,4 @@
 ### Fixed
 - `bones ui add` put a screen's call after `g.k.show()`, so its window opened unseen in nearly every kind of game. It stands before it now, and the engine names whatever is drawn after the picture was finished.
 - In a part of a screen's own file an empty place showed a blank tip and could be taken up. Empty tips are not shown at all now.
+- A bar or another mark that stands inside the body of its own thing, such as a box for a foe, was hidden as if by a wall. `Level.sees` leaves out what the place is inside of.

@@ -265,6 +265,7 @@ Each name links to a README with the API by example, and with measured costs and
 - **[fewer](engine/fewer/README.md)**: the simplifier behind it. Heavy models in a batch get their levels of detail from it by themselves, while the game runs.
 
 ### World building
+- **[space](engine/space/README.md)**: planets, moons, rings, asteroids, nebulae and stars to fly among, from a few words.
 - **[globe](engine/globe/README.md)**: a whole planet, from orbit down to the ground, from a seed or from map data in files.
 - **[terrain](engine/terrain/README.md)**: land from a sentence or a list of steps, with erosion, rivers and lakes; brushes; large worlds in tiles.
 - **[foliage](engine/foliage/README.md)**: trees, bushes, grass and flowers grown from recipes and planted by rule, one tree or a forest to the horizon (`Woods`). In a scene a line of words does it: `plants say="autumn birch forest"`.
@@ -465,13 +466,13 @@ The package READMEs name further limits.
 
 ## Packages
 
-84 packages under `engine/`. Most depend only on the foundation ones and take plain data from the others. `stage`, `cast`, `kit` and `theatre` are built from several.
+85 packages under `engine/`. Most depend only on the foundation ones and take plain data from the others. `stage`, `cast`, `kit` and `theatre` are built from several.
 
 | Group | Packages |
 | --- | --- |
 | Foundation | `rhi` graphics card · `plat` window, input, files, sound, network · `app` main loop · `input` keys, fingers, pads · `geo` meshes, ground, rays · `fewer` meshes with fewer triangles · `par` threads · `sorting` lists in order · `seed` one seed for a whole game · `gfx` renderer · `held` what a browser build leaves out · `kept` results from an earlier run |
 | Look | `sky` `gi` `rays` `mat` `press` `vgeo` `vfx` `motes` `wgsl` |
-| World | `globe` `stage` `terrain` `voxel` `foliage` `town` `worlds` `pieces` `dungeon` `gen` `plans` `floorplan` `city` `water` `scene` `survey` `surveyed` |
+| World | `space` `globe` `stage` `terrain` `voxel` `foliage` `town` `worlds` `pieces` `dungeon` `gen` `plans` `floorplan` `city` `water` `scene` `survey` `surveyed` |
 | Motion | `phys` `vehicle` `cloth` `ruin` `fluid` `anim` `cast` `figure` |
 | Play | `kit` `logic` `nav` `net` `lobby` `rtc` `p256` `ws` `realm` `organ` `graft` `nerve` `wasm` `residents` |
 | Senses | `mixer` `video` `ui` `sprite` `art` `draw` `style` `puppet` `standee` `letters` `lines` `seq` `theatre` |
