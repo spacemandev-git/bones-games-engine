@@ -19,3 +19,4 @@
 - `sculpt`: narrow grooves that run askew had stairs and dots in the relief, and the dark line and light rim along them broke up into dashes. Where the shape turns within a texel or two, the texel is now told as a whole: what is narrower fades, and a line stays one line. It costs 7 to 11 % more processor time.
 - `assets texture MODEL OUT etc2`: bumps too small to see from afar become roughness on older phones too, whose normal maps cannot say it.
 - `assets texture MODEL.glb` kept only the finest level of detail and lost the notes of a file (where a piece of armour is worn, its art style). It keeps both.
+- `model export` said "CHANGED on the way" of a sound file when the reader gave a corner of a mirrored seam one vertex more than the export had. It compares what each corner shows now, not the numbers of vertices.
