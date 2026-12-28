@@ -60,6 +60,11 @@ hoop lies flat on its barrel. No edge is softened that the recipe does not name 
 folded into about 22 faces a lump. In the bake each face has one shade and no corner is added; all that is opaque is one material with its colours in the corners; metal is matt and
 darker in its own hue; glass stays glass. `coarse=2.5` and more is the same recipe for far away: `look`, `lods` and `export --lods` build those levels anew (`Kit.farther`) and do not
 thin them out. Parts that would cover no pixel go. The style as it was before 0.9 is `art=low-poly@1`.
+
+**What a player sees** (`small.blood`): `report` draws the model's parts into a picture of 40 pixels, takes away what no square of three pixels fits into, and names the lines that
+lose most. It notes a loss above 15 % with few faces and above 45 % without. A kit of few faces also gets its triangles beside those of its kind (`BUDGET`, by the last word of its
+name), and a note for glass that lies before something solid. The last cell of the turntable is the same size of picture, with its outline (`at_play`). All of these are notes: a model
+stays sound. The rule of a set, with its colours, is `guide("lowpoly")`; the models `lowpoly_*` of the library keep to it.
 A .glb holds the shape and the colours, not the lines; its `asset.extras.style` names what a game needs a shader for.
 The same solids are there as functions: `box lathe loft boolean Solid.bevel .shell .subdivide .bend .decimate Clay …`.
 Command line and 31 example recipes: `games/model_demo` (`tools/blood build model_demo.main -o build/model_demo`, then

@@ -180,9 +180,9 @@ For files from elsewhere: `bones assets check|info|convert FILE`, with .fbx, .gl
 ## models
 packages: model
 about: shapes from text recipes
-A recipe is a short text that becomes a mesh with materials. `bones model guide` prints the one page to begin with, `bones model guide shapes,changes` single topics in full.
+A recipe is a short text that becomes a mesh with materials. `bones model guide` prints the one page to begin with, `bones model guide shapes,changes` single topics in full, `bones model guide lowpoly` the rule of a set with few flat faces.
 ```
-bones model look games/NAME/assets/chair.txt    turntable and report: open seams, floating parts, triangles; --draft is quicker, --large shows small detail
+bones model look games/NAME/assets/chair.txt    turntable, 40 pixels with an outline, and report: open seams, floating or too thin parts, triangles; --draft is quicker, --large shows small detail
 bones model view FILE --view "35 20" --zoom 2   one closer picture
 bones model view FILE --size 96 --transparent --save games/NAME/assets/chair.png   the same as a picture for a 2D game or a menu
 bones model look FILE --clip "open 0.8"         that moment of a clip, from all sides; --clip open: twelve moments of it
