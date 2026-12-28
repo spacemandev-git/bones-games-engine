@@ -34,7 +34,8 @@ test('the parts that only some looks build are those that the engine refuses els
 test('a complaint names the line for the look, or for all, and leaves alone what it does not know', () => {
   const said = 'it: line 9, "hood": nothing builds "hood" in this look'
   assert.equal(advised(said, 'real'), said + '; write in look real: `headwear kind=hood`')
-  assert.equal(advised('line 3, "hair bald": no cut called "bald"; did you mean "back"?', 'facet'), 'line 3, "hair bald": no cut called "bald"; nearest in look facet: `hair shaved`')
+  assert.equal(advised('line 3, "hair mohawk": no cut called "mohawk"; did you mean "bob"?', 'facet'), 'line 3, "hair mohawk": no cut called "mohawk"; nearest in look facet: `hair quiff`')
+  assert.equal(advised('line 3, "hair tonsure": no cut called "tonsure"; did you mean "bun"?', 'facet'), 'line 3, "hair tonsure": no cut called "tonsure"; write in look facet: `hair balding`')
   assert.equal(advised('line 2, "wear blouse": no garment called "blouse"; there are tshirt, coat'), 'line 2, "wear blouse": no garment called "blouse"; write in every look: `wear longsleeve`')
   assert.match(advised('line 2, "necklace": nothing builds "necklace" in this look'), /look facet and real has none: .*`mesh necklace at=on_neck`/)
   assert.equal(advised('no gear called "zither"; there are sword'), 'no gear called "zither"; there are sword')
