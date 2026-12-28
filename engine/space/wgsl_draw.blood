@@ -32,7 +32,10 @@ fn others(p: vec3f, sun: vec3f) -> f32 {
   return s;
 }
 fn ring_at(r: f32, lod: f32) -> vec4f { return textureSampleLevel(ring_map, fine, vec2f((r - b.ring.x) / (b.ring.y - b.ring.x), 0.5), lod) * step(b.ring.x, r) * step(r, b.ring.y); }
-fn under_rings(p: vec3f, sun: vec3f) -> f32 { if (b.ring.z <= 0.0) { return 1.0; } let up = dot(sun, b.y.xyz); let t = -dot(p, b.y.xyz) / select(min(up, -0.02), max(up, 0.02), up >= 0.0); if (t <= 0.0) { return 1.0; } let a = ring_at(length(p + sun * t), 2.5).a; return exp(-a * a * 3.0 * b.ring.z / max(abs(up), 0.06)); }
+// Where the light to a place goes through the plane of the rings: how far out, or 0 where it does not.
+fn ring_cross(p: vec3f, sun: vec3f) -> f32 { let up = dot(sun, b.y.xyz); let t = -dot(p, b.y.xyz) / select(min(up, -0.02), max(up, 0.02), up >= 0.0); return select(0.0, length(p + sun * t), t > 0.0); }
+// `wide`: how much of the rings one pixel covers. The sun is no point either, so the finest gaps never show in a shadow.
+fn under_rings(r: f32, wide: f32, sun: vec3f) -> f32 { if (b.ring.z <= 0.0 || r <= 0.0) { return 1.0; } let up = dot(sun, b.y.xyz); let a = ring_at(r, max(log2(max(wide, 1e-6) * 2048.0 / (b.ring.y - b.ring.x)), 2.5)).a; return exp(-a * a * 3.0 * b.ring.z / max(abs(up), 0.06)); }
 fn hg(c: f32, g: f32) -> f32 { return (1.0 - g * g) / (4.0 * PI * pow(max(1.0 + g * g - 2.0 * g * c, 1e-3), 1.5)); }
 struct Air { light: vec3f, left: vec3f };
 // Light the air sends to the eye between two places on a ray, and what it leaves of what lies behind. `low` is where the ray is nearest to the ground.
@@ -64,7 +67,7 @@ fn speck(p: vec3f) -> f32 { var x = vec3u(vec3i(p)) * vec3u(1597334677u, 3812015
 @fragment fn fs(i: O) -> @location(0) vec4f {
   let e = from_eye(); let d = normalize(i.q - e); let near = dot(i.q, d); let h = near * near - dot(i.q, i.q) + 1.0; let t = -near - sqrt(max(h, 0.0)); let n = normalize(i.q + d * t); let sun = bones.sun_dir.xyz; let m = inward(n);
   // Texels per pixel, read before anything branches.
-  let step_x = dpdx(m); let step_y = dpdy(m); let wide = sqrt(max(length(step_x) * length(step_y), 1e-12)); let a = textureSample(map_a, fine, m); let c = textureSample(map_b, fine, m);
+  let step_x = dpdx(m); let step_y = dpdy(m); let wide = sqrt(max(length(step_x) * length(step_y), 1e-12)); let a = textureSample(map_a, fine, m); let c = textureSample(map_b, fine, m); let cross_at = ring_cross(n, sun); let cross_wide = fwidth(cross_at);
   let up = dot(n, sun); let v = -d;
   var rock = a.rgb * a.rgb; var g = c.xyz * 2.0 - 1.0; let water = clamp(a.a * 2.0 - 1.0, 0.0, 1.0); let lamp = clamp(1.0 - a.a * 2.0, 0.0, 1.0);
   // Nearer than the maps are fine: grain of the same kind goes on below their texels.
@@ -73,7 +76,7 @@ fn speck(p: vec3f) -> f32 { var x = vec3u(vec3i(p)) * vec3u(1597334677u, 3812015
     var f = 0.42 / texel; var amp = 1.0; let land = 1.0 - water; let steep = clamp(length(g) * 1.6 + 0.16, 0.0, 1.0); var tone = 0.0;
     for (var o = 0; o < 6; o++) { let share = clamp(close + 1.0 - f32(o), 0.0, 1.0) * smoothstep(0.9, 0.35, f * wide); if (share <= 0.0) { if (o > 0) { break; } } let s = slope3(m * f + f32(o) * 7.31); g += (s.yzw - m * dot(s.yzw, m)) * share * amp * steep * 0.20 * land; tone += s.x * share * amp; f *= 2.17; amp *= 0.86; }
     rock *= 1.0 + tone * 0.30 * (land * 0.8 + 0.1); }
-  g = outward(g); let bent = normalize(n * sqrt(max(1.0 - dot(g, g), 0.05)) - g); let open = others(n, sun) * under_rings(n, sun); let day = left_of_sun(n, sun) * open;
+  g = outward(g); let bent = normalize(n * sqrt(max(1.0 - dot(g, g), 0.05)) - g); let open = others(n, sun) * under_rings(cross_at, cross_wide, sun); let day = left_of_sun(n, sun) * open;
   // Clouds float above: they are looked up where the ray meets their layer, their shadow where the light went through it.
   var cloud = 0.0; var shade = 1.0; var puff = 1.0; let high = b.z.w;
   if (b.look.y > 0.0) {
@@ -88,7 +91,7 @@ fn speck(p: vec3f) -> f32 { var x = vec3u(vec3i(p)) * vec3u(1597334677u, 3812015
   let nl = max(dot(bent, sun), 0.0) * smoothstep(-0.035, 0.05, up); let sunlight = bones.sun_color.rgb / PI; var light = rock * nl * day * shade;
   // What the lit air sends down, bluish and without direction; it reaches a little way into the night.
   let sky = b.air.rgb * b.haze.w * smoothstep(-0.20, 0.45, up) * 0.55; light += rock * sky * open; light += rock * b.tint.w * max(dot(n, -sun) * 0.5 + 0.5, 0.0);
-  if (water > 0.0 && b.look.z > 0.0) { let r2 = slope3(m * 90.0 + bones.eye.w * 0.01); let wavy = normalize(n + outward(r2.yzw) * 0.012); let half = normalize(v + sun); let nh = max(dot(wavy, half), 0.0); let rough = 0.055 + 0.03 * r2.x; let k = nh * nh * (rough - 1.0) + 1.0; let broad = nh * nh * (0.20 - 1.0) + 1.0; let fres = 0.02 + 0.98 * pow(1.0 - max(dot(v, half), 0.0), 5.0); let slant = 1.0 / (4.0 * mix(max(dot(n, v), 0.0) * max(up, 0.0), 1.0, 0.12)); light += (rough / (k * k) * 0.72 + 0.20 / (broad * broad) * 0.28) * fres * slant * max(up, 0.0) * day * shade * water * b.look.z; light += (0.02 + 0.55 * pow(1.0 - max(dot(n, v), 0.0), 5.0)) * sky * water * 0.7; }
+  if (water > 0.0 && b.look.z > 0.0) { let r2 = slope3(m * 90.0 + bones.eye.w * 0.01); let wavy = normalize(n + outward(r2.yzw) * 0.012); let half = normalize(v + sun); let nh = max(dot(wavy, half), 0.0); let rough = 0.055 + 0.03 * r2.x; let k = nh * nh * (rough - 1.0) + 1.0; let broad = nh * nh * (0.20 - 1.0) + 1.0; let fres = 0.02 + 0.98 * pow(1.0 - max(dot(v, half), 0.0), 5.0); let slant = 1.0 / (4.0 * mix(max(dot(n, v), 0.0) * max(up, 0.0), 1.0, 0.12)); light += (rough / (k * k) * 1.30 + 0.20 / (broad * broad) * 1.10) * fres * slant * max(up, 0.0) * day * shade * water * b.look.z; light += (0.02 + 0.55 * pow(1.0 - max(dot(n, v), 0.0), 5.0)) * sky * water * 0.7; }
   let glows = lamp * lamp * b.glow.rgb * mix(smoothstep(0.06, -0.10, up), 1.0, b.glow.w);
   if (b.look.y > 0.0) { let soft = smoothstep(-0.10, 0.30, up) * (0.30 + 0.70 * max(up, 0.0)); let white = vec3f(0.86, 0.87, 0.88) * (soft * puff * left_of_sun(n * (1.0 + high * 1.5), sun) * open + sky * 0.8); light = mix(light, white, cloud * b.look.y); }
   var o = light * sunlight + glows * (1.0 - cloud * 0.85 * step(0.0, b.look.y));
@@ -125,7 +128,7 @@ fn fleck(p: vec2f) -> f32 { let q = vec2u(vec2i(p)) * vec2u(1597334677u, 3812015
   tau *= max(grain, 0.05); let a = 1.0 - exp(-tau / mu);
   // One bounce off the grains (Chandrasekhar): the lit side is bright where they lie thick, the other side where they lie thin.
   var once = mu0 / (mu0 + mu) * (1.0 - exp(-tau * (1.0 / mu + 1.0 / mu0))); if (!same) { let k = select(mu0 - mu, 0.004, abs(mu0 - mu) < 0.004); once = mu0 / k * (exp(-tau / mu0) - exp(-tau / mu)) + 0.05 * a * exp(-tau * 0.6); }
-  let c = dot(-v, sun); let phase = 0.34 + 0.62 * hg(-c, 0.30) * 4.0 + 0.9 * hg(c, 0.72) * (1.0 - s.a) ; let behind = dot(i.q, sun); let gone = length(i.q - sun * behind); var lit = 1.0; if (behind < 0.0) { let soft = 0.006 + 0.006 * -behind; lit = smoothstep(1.0 - soft, 1.0 + soft, gone); }
+  let c = dot(-v, sun); let phase = 0.34 + 0.62 * hg(-c, 0.30) * 4.0 + 0.9 * hg(c, 0.72) * (1.0 - s.a) ; let behind = dot(i.q, sun); let gone = length(i.q - sun * behind); var lit = 1.0; if (behind < 0.0) { let soft = 0.018 + 0.022 * -behind; lit = mix(0.045, 1.0, smoothstep(1.0 - soft * 1.4, 1.0 + soft * 0.8, gone)); }
   lit *= others(i.q, sun); let color = s.rgb * s.rgb * b.tint.rgb;
 //#ink
   if (bones.eye.w >= 0.0) { let k = look_rings(color, lit, clamp(a, 0.0, 1.0), y * sign(dot(v, y)), b.at.xyz + i.q * b.at.w, v, i.p.xy); return bones_weigh(k.rgb) * vec4f(k.aaa, 1) + vec4f(0, 0, 0, k.a - bones_weigh(k.rgb).a); }
@@ -143,7 +146,7 @@ const BACKDROP: str = """
 fn sky(d: vec3f) -> vec3f { return textureSampleLevel(sky_map, sky_lin, d, 0.0).rgb * sky_k.x; }
 """
 const STARS: str = """
-struct Many { a: vec4f, b: vec4f, pole: vec4f };  // how bright, seed, share along the band, radius in pixels at 1080 lines; glare of the sun, its size, unused; pole of the milky way
+struct Many { a: vec4f, b: vec4f, pole: vec4f, lamp: array<vec4f, 4> };  // how bright, seed, share along the band, radius in pixels at 1080 lines; glare of the sun, its size, share in clusters; pole of the milky way; the clusters
 @group(1) @binding(0) var<uniform> k: Many;
 @group(1) @binding(1) var sky_map: texture_cube<f32>;
 @group(1) @binding(2) var sky_lin: sampler;
@@ -155,9 +158,11 @@ fn glow_of(t: f32) -> vec3f { let x = clamp(t, 2.4, 30.0); let red = select(1.0,
 @vertex fn vs(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> S {
   let h = cell(i, 1u); let g = cell(i, 2u); let e = cell(i, 3u); let z = h.x * 2.0 - 1.0; let r = sqrt(1.0 - z * z); var d = vec3f(r * cos(h.y * 6.2831853), z, r * sin(h.y * 6.2831853));
   if (h.z < k.a.z) { let up = dot(d, k.pole.xyz); d = normalize(d - k.pole.xyz * up * (1.0 - 0.16 * (0.3 + g.z * g.z * 2.0))); }
+  // Some stand close together in the gas they light.
+  let young = e.y < k.b.z; if (young) { let l = k.lamp[i % 4u]; let u = cell(i, 4u) * 2.0 - 1.0; d = normalize(normalize(l.xyz) + u * dot(u, u) * 0.075); }
   // Few are bright: ten times fainter, some eight times as many.
-  let flux = min(0.085 * pow(max(g.x, 1e-5), -0.80), 90.0); let size = k.a.w * max(bones.screen.y / 1080.0, 0.62) * (0.62 + 0.20 * clamp(log2(flux * 4.0), 0.0, 6.0) * 0.55); let reach = select(3.0, 11.0, flux > 5.0); let t = mix(2.9, 9.0, g.y * g.y) + 16.0 * pow(e.x, 9.0);
-  let q = vec2f(f32((v & 1u) * 2u) - 1.0, f32((v >> 1u) * 2u) - 1.0) * reach; let c = bones.vp * vec4f(d, 0.0); let left = 1.0 - textureSampleLevel(sky_map, sky_lin, d, 0.0).a; var at = vec4f(c.xy + q * size * 2.0 * bones.screen.zw * c.w, 0.0, c.w); if (c.w <= 0.0) { at = vec4f(2, 2, 0, 1); }
+  let flux = min(0.085 * pow(max(g.x, 1e-5), -0.80), 90.0) * select(1.0, 2.2, young); let size = k.a.w * max(bones.screen.y / 1080.0, 0.62) * (0.62 + 0.20 * clamp(log2(flux * 4.0), 0.0, 6.0) * 0.55); let reach = select(3.0, 11.0, flux > 5.0); let t = select(mix(2.9, 9.0, g.y * g.y) + 16.0 * pow(e.x, 9.0), 14.0, young);
+  let q = vec2f(f32((v & 1u) * 2u) - 1.0, f32((v >> 1u) * 2u) - 1.0) * reach; let c = bones.vp * vec4f(d, 0.0); let left = select(1.0, 0.45, young) - select(1.0, 0.35, young) * textureSampleLevel(sky_map, sky_lin, d, 0.0).a; var at = vec4f(c.xy + q * size * 2.0 * bones.screen.zw * c.w, 0.0, c.w); if (c.w <= 0.0) { at = vec4f(2, 2, 0, 1); }
   return S(at, q, vec4f(mix(vec3f(1), glow_of(t), 0.85) * flux * left * k.a.x / (size * size), flux));
 }
 @fragment fn fs(i: S) -> @location(0) vec4f {
