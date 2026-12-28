@@ -40,18 +40,63 @@ fn words(l: str) -> Vec<str> {
     }
     o
 }
-fn number(t: str) -> f32 fails { Bad } { (std.num.parse_f64(t.trim()) catch { _ => fail Bad { why: "\"$t\" is not a number" } }).to_f32() }
+fn number(t: str) -> f32 fails { Bad } {
+    let x = (std.num.parse_f64(t.trim()) catch { _ => fail Bad { why: "\"$t\" is not a number" } }).to_f32()
+    if !(x.abs() <= 10000.0) { fail Bad { why: "\"$t\" is larger than anything here" } }
+    x
+}
 fn numbers(t: str) -> Vec<f32> fails { Bad } { [number(w)? for w in t.replace("(", "").replace(")", "").split(",") if !w.trim().is_empty()] }
 fn word_of(a: [str], name: str, or: str) -> str { for w in a { if w.starts_with("$name=") { return w[name.len() + 1..w.len()].clone() } }; or.clone() }
+/// `#c04020`, or a colour word that `model` knows.
 fn color(t: str) -> math.Vec3 fails { Bad } {
-    if t.len() != 7 { fail Bad { why: "\"$t\" is not a colour such as #c04020" } }
+    let .Some(known) = model.colour(t) else { fail Bad { why: "\"$t\" is not a colour such as #c04020" } }
+    if t.len() != 7 { return known }
     let c: [f32; 3] = [0.0; 3]
-    for k in 0..3u64 { for j in 1..3u64 {
-        let b = t.byte(k * 2 + j)
-        let n = if b >= 'a' { b - 'a' + 10 } else if b >= 'A' { b - 'A' + 10 } else { b - '0' }
-        c[k] = c[k] * 16.0 + n.to_f32()
-    } }
+    for k in 0..3u64 { c[k] = (std.num.parse_u64_radix(t[k * 2 + 1..k * 2 + 3], 16) ?? 0).to_f32() }
     linear(v3(c[0] / 255.0, c[1] / 255.0, c[2] / 255.0))
+}
+/// A material under a name that `model` knows, such as steel, with what age does to it, or one of a plain colour.
+fn stock(name: str, from: str) -> Mat fails { Bad } {
+    let .Some(f) = model.finish_of(from, 3) else {
+        let c = color(from) catch { _ => fail Bad { why: "\"$from\" is neither a colour such as #c04020 nor a material${meant(from, model.finish_names())}" } }
+        return Mat { name: name.clone(), color: c }
+    }
+    let c = f.mat.albedo
+    let bare = if f.bare.length() > 0.0 { f.bare } else { c.scale(1.8).min(math.Vec3.splat(0.9)) }
+    Mat { name: name.clone(), color: c, rough: f.mat.rough, metal: f.mat.metal, wear: unit(f.wear * 1.6), worn: bare, dirt: 0.7, dirty: f.grime.scale(0.5), mottle: unit(f.uneven * 3.0), second: c.scale(0.6) }
+}
+/// Longer texts and more parts are a slip, and would take minutes.
+const MOST_LINES: u64 = 4000
+const MOST_PARTS: u64 = 400
+/// The largest thing that is told in its own size, metres; whatever is larger is told in small and says `scale=`.
+const LARGEST: f32 = 6.0
+/// Materials of the engine need no line of their own: `part blade steel`.
+fn Recipe.known_mats(mut r: Recipe, l: Line) {
+    let k = l.w[0]
+    for w in l.w[1..l.w.len()] {
+        let n = if w.starts_with("mat=") { w[4..w.len()].clone() } else if k == "part" || k == "plate" { w.clone() } else { continue }
+        if r.mat_named(n) >= 0 || !model.finish_names().contains(n) { continue }
+        r.mats.push(stock(n, n) catch { _ => continue })
+    }
+}
+/// What only the end of a text shows: parts without a shape, bones that are not there, things too large to be laid out.
+fn Recipe.whole_enough(r: Recipe) fails { Bad } {
+    if r.parts.len() == 0 { fail Bad { why: "there is no part yet: `part NAME MATERIAL`, then its lumps in the lines below" } }
+    if r.parts.len() > MOST_PARTS { fail Bad { why: "${r.parts.len()} parts are more than $MOST_PARTS; make two things of it" } }
+    let bones = if r.body is .Some(b) { b.names.clone() } else { [b.name.clone() for b in r.bones] }
+    for s in r.parts {
+        let at = "line ${s.line}: `${s.name}`"
+        if s.over < 0 && !s.lumps.any({ l => !l.carve }) { fail Bad { why: "$at has no shape: lines such as `ball (0,1,0) r=0.1` are missing below it${if s.lumps.len() > 0 { ", for all it has is `cut`" } else { "" }}" } }
+        if s.over >= 0 && s.path.p.len() < 3 { fail Bad { why: "$at has no `outline (0,1.2) (0.1,1.2) (0.1,1.0)` below it" } }
+        for l in s.lumps {
+            if l.form == .Drawn && l.rows.len() < 2 { fail Bad { why: "$at: `drawn` needs two lines `row HEIGHT HALF FRONT BACK` below it, or more" } }
+            if l.form == .Body && r.body.is_none() { fail Bad { why: "$at: `flesh` needs a line `body` at the beginning" } }
+        }
+        if !s.bone.is_empty() && !bones.any({ b => b == s.bone || b == "${s.bone}_r" }) { fail Bad { why: "$at: there is no bone `${s.bone}`${meant(s.bone, bones)}" } }
+        let d = s.hi.sub(s.lo)
+        let wide = d.x.max(d.y).max(d.z)
+        if !(wide <= LARGEST) { fail Bad { why: "$at is ${wide.round()} m large: tell it in small, $LARGEST m at most, and write scale= into the first line" } }
+    }
 }
 struct Line { w: Vec<str>, no: u64 }
 fn Line.has(l: Line, name: str) -> bool { for w in l.w { if w == name { return true } }; false }
@@ -138,14 +183,18 @@ fn path_of(l: Line, b: Board, shut: bool) -> Path fails { Bad } {
 }
 fn Recipe.read(text: str, move body: Option<Body>) -> Recipe fails { Bad } {
     let r = Recipe { body: move body }
+    let table = word_table()
+    let joints = if r.body is .Some(b) { b.names.clone() } else { [] }
     let no: u64 = 0
+    if text.split("\n").len() > MOST_LINES { fail Bad { why: "a text has $MOST_LINES lines at most; make two things of it" } }
     let row: Option<Lump> = .None
     let board = Board { u: math.Vec3.X, v: math.Vec3.Y, w: v3(0.0, 0.0, -1.0) }
     for raw in "$text\nend".split("\n") {
         no += 1
         let cut = raw.find("# ") ?? raw.len()
-        let l = Line { w: words(r.placed_words(raw[0..cut].trim())?), no }
-        if l.w.len() == 0 { continue }
+        let l = Line { w: words(r.placed_words(raw[0..cut].trim()) catch { e => fail Bad { why: "line $no: ${e.why}" } }), no }
+        if l.w.len() == 0 || l.w[0].starts_with("#") { continue }
+        for w in mut l.w { if w == "mirror=x" { w = "mirror" } }
         let k = l.w[0].clone()
         if row is .Some(_) && k != "row" {
             let q = std.mem.take(mut row)
@@ -157,7 +206,13 @@ fn Recipe.read(text: str, move body: Option<Body>) -> Recipe fails { Bad } {
         // A plate in layers is finished when the next part begins.
         if (k == "end" || k == "part" || k == "plate") && r.parts.len() > 0 { r.layer() }
         if k == "end" { break }
-        r.line(l, mut row, mut board) catch { e => fail Bad { why: if e.why.starts_with("line") { e.why.clone() } else { "line $no: ${e.why}" } } }
+        if k == "body" { continue }
+        try {
+            r.known_mats(l)
+            for b in r.bones { if k == "pose" && !joints.contains(b.name) { joints.push(b.name.clone()) } }
+            l.checked(table, [m.name.clone() for m in r.mats], joints)?
+            r.line(l, mut row, mut board)?
+        } catch { e => fail Bad { why: if e.why.starts_with("line ") { e.why.clone() } else { "line $no: ${e.why}" } } }
     }
     for i in 0..r.parts.len() {
         r.bound(i)
@@ -167,6 +222,7 @@ fn Recipe.read(text: str, move body: Option<Body>) -> Recipe fails { Bad } {
             r.parts[o].worn = true
         }
     }
+    r.whole_enough()?
     r
 }
 /// `n=4 step=(0,-0.1) rise=0.006`: the last plate again and again, each copy a step farther and lying under the one before.
@@ -190,9 +246,9 @@ fn Recipe.layer(mut r: Recipe) {
 fn Recipe.mat_named(r: Recipe, n: str) -> i32 { for i in 0..r.mats.len() { if r.mats[i].name == n { return i.to_i32() } }; -1 }
 fn Recipe.line(mut r: Recipe, l: Line, mut row: Option<Lump>, mut board: Board) fails { Bad } {
     let k = l.w[0].clone()
-    if k == "body" { return }
     if k == "sculpt" {
         r.name = l.w[1].clone()
+        if r.parts.len() > 0 { fail Bad { why: "`sculpt NAME` stands in the first line, once" } }
         r.scale = l.num("scale", 1.0)?
         // Which way dirt runs: down, or along the wind for what flies.
         let w = l.nums("flow")?
@@ -200,7 +256,14 @@ fn Recipe.line(mut r: Recipe, l: Line, mut row: Option<Lump>, mut board: Board) 
         return
     }
     if k == "mat" {
-        let s = Mat { name: l.w[1].clone(), color: color(l.w[2])?, rough: l.num("rough", 0.6)?, metal: l.num("metal", 0.0)?, size: l.num("size", 0.08)?, weave: l.num("weave", 0.0)?, glow: l.num("glow", 0.0)?, edge: l.num("edge", 0.004)? }
+        let s = stock(l.w[1], l.w[2])?
+        if l.w.len() > 3 && l.w[3].starts_with("#") { s.color = color(l.w[3])? }
+        s.rough = l.num("rough", s.rough)?
+        s.metal = l.num("metal", s.metal)?
+        s.size = l.num("size", s.size)?
+        s.weave = l.num("weave", 0.0)?
+        s.glow = l.num("glow", 0.0)?
+        s.edge = l.num("edge", s.edge)?
         for (name, i) in [("wear", 0u32), ("dirt", 1), ("mottle", 2), ("spots", 3), ("blotch", 4), ("wash", 5)] {
             let t = l.text(name)
             if t.is_empty() { continue }
@@ -260,7 +323,7 @@ fn Recipe.line(mut r: Recipe, l: Line, mut row: Option<Lump>, mut board: Board) 
         return
     }
     if k == "part" || k == "plate" {
-        let p = Part { name: l.w[1].clone(), mirror: l.has("mirror"), gap: l.num("gap", 0.004)?, thick: l.num("thick", 0.015)?, edge: l.num("edge", 0.0)?, copies: l.num("n", 1.0)?.to_u32(), rise: l.num("rise", 0.006)?, swell: l.num("swell", 0.0)?, fine: l.num("fine", 1.0)?, flush: l.has("flush"), bone: l.text("bone") }
+        let p = Part { line: l.no, name: l.w[1].clone(), mirror: l.has("mirror"), gap: l.num("gap", 0.004)?, thick: l.num("thick", 0.015)?, edge: l.num("edge", 0.0)?, copies: l.num("n", 1.0)?.to_u32(), rise: l.num("rise", 0.006)?, swell: l.num("swell", 0.0)?, fine: l.num("fine", 1.0)?, flush: l.has("flush"), bone: l.text("bone") }
         let found = false
         for w in l.w { let i = r.mat_named(w); if i >= 0 { p.mat = i.to_u32(); found = true } }
         if !found { fail Bad { why: "part `${l.w[1]}` names none of the materials" } }
@@ -268,7 +331,7 @@ fn Recipe.line(mut r: Recipe, l: Line, mut row: Option<Lump>, mut board: Board) 
         p.board = board
         if k == "plate" {
             for i in 0..r.parts.len() { if r.parts[i].name == l.w[3] { p.over = i.to_i32() } }
-            if p.over < 0 { fail Bad { why: "there is no part `${l.w[3]}` to lie over" } }
+            if p.over < 0 { fail Bad { why: "there is no part `${l.w[3]}` to lie over${meant(l.w[3], [q.name.clone() for q in r.parts])}" } }
         }
         if p.edge == 0.0 { p.edge = r.mats[p.mat.to_u64()].edge }
         p.edge = p.edge.min(p.thick * 0.45)
@@ -292,6 +355,7 @@ fn Recipe.line(mut r: Recipe, l: Line, mut row: Option<Lump>, mut board: Board) 
     }
     if k == "row" {
         let v = [number(w)? for w in l.w if w != "row"]
+        if row.is_none() { fail Bad { why: "`row` stands under a line `drawn`" } }
         if row is .Some(m) {
             let q = m.clone()
             q.rows.push(Row { at: v[0], half: v[1], lo: v[2], hi: v[3], square: if v.len() > 4 { v[4] } else { 2.0 } })
@@ -302,6 +366,8 @@ fn Recipe.line(mut r: Recipe, l: Line, mut row: Option<Lump>, mut board: Board) 
     let (blend, round, carve) = (l.num("blend", if l.has("cut") { 0.004 } else { 0.02 })?, l.num("round", 0.01)?, l.has("cut"))
     let p = l.points()?
     let turn = turn_of(l.nums("rot")?)
+    let sized = match k { "ball" | "hoop" | "limb" | "pipe" | "tendons" => "r", "box" => "size", _ => "" }
+    if !sized.is_empty() && l.nums(sized)?.len() == 0 { fail Bad { why: "`$k` needs $sized=, metres" } }
     if k == "flesh" { r.parts[n].lumps.push(Lump { form: .Body, blend, round: l.num("grow", 0.004)? }.bounded()) } else if k == "ball" || k == "box" || k == "hoop" {
         let s = l.nums(if k == "box" { "size" } else { "r" })?
         let half: f32 = if k == "box" { 0.5 } else { 1.0 }
@@ -464,7 +530,8 @@ fn Recipe.placed_words(r: Recipe, t: str) -> str fails { Bad } {
         let p = b.where_[j.to_u64()]
         if e + 1 < t.len() && t.byte(e) == '+' && t.byte(e + 1) == '(' {
             let z = e
-            while t.byte(z) != ')' { z += 1 }
+            while z < t.len() && t.byte(z) != ')' { z += 1 }
+            if z == t.len() { fail Bad { why: "a bracket after @ is not closed" } }
             p = p.add(at3(numbers(t[e + 1..z + 1])?)?)
             e = z + 1
         }
