@@ -113,7 +113,7 @@ Lengths are metres on a person of 1.86.
 | | | |
 | --- | --- | --- |
 | `shape` | oval, round, long, square, heart, broad |  |
-| `try` | a, b, c, m | another head, on trial; flat planes only |
+| `try` | a, b, c, c2, m | another head, on trial; flat planes only |
 | `show` | word | a face it makes, as in anim.Face.named: laugh, blink_l+blink_r; for pictures |
 | `temple` | 0.7 to 1.3 | width of the skull; on trial |
 | `middle` | 0.7 to 1.3 | length from the eyes to the foot of the nose; on trial |
