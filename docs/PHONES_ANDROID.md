@@ -2,7 +2,7 @@
 
 `tools/bones phone` makes an Android app of any game: an `.apk` to try at once and an `.aab` for Google Play. What both kinds of phones share, above all the lines of `phone.txt`, is in [PHONES.md](PHONES.md).
 
-**How far it is.** Everything below was tried in Google's emulator with Android 16 on a Mac, with memory pages of 4 KB and of 16 KB. No real phone has run it yet: [what that leaves open](#an-emulator-is-not-a-phone).
+**How far it is.** Everything below was tried in Google's emulator with Android 16 on a Mac, with memory pages of 4 KB and of 16 KB. One real phone has run it so far, a Solana Seeker (Dimensity 7300, Mali-G615 MC2, Android 16): the commands work as in the emulator, a flat game is fast, and **a 3D starter is far too slow there**, [see below](#an-emulator-is-not-a-phone).
 
 ## In short
 ```sh
@@ -89,7 +89,18 @@ BONES_UPLOAD_KEY=~/keys/upload.jks tools/bones phone store my_game --system andr
 `BONES_UPLOAD_ALIAS` names the key if it is not called `upload`. Without these a key made on the spot signs the file, its name ends in `-debugkey.aab`, and the store refuses it. That key also signs every `.apk` to try.
 
 ## An emulator is not a phone
-It draws with the graphics card of the Mac and sends every call through a narrow pipe. So it does **not** show how fast a game is: the starters reach 18 to 60 pictures a second there, at almost no work of their own. Only a real phone can prove:
+It draws with the graphics card of the Mac and sends every call through a narrow pipe. So it does **not** show how fast a game is: the starters reach 18 to 60 pictures a second there, at almost no work of their own. 
+
+**On the Solana Seeker**, a phone of the middle class, 28 December 2026:
+
+| Game | First picture | At the second start | Pictures a second |
+| --- | --- | --- | --- |
+| `start_tiles`, flat | 2.6 s | 2.7 s | 107 to 120 |
+| `start_third`, 3D, at the lowest quality | 7.6 s | 7.3 s | 5 in play, 12 on the title |
+
+The solid things of `start_third` take 54 ms of a picture there, the sky 10. So make a flat game for phones like this one, or try yours on one early; faster 3D on phones is work for 0.10.
+
+Only a real phone can prove:
 the speed, heat and battery; the drivers of Adreno, Mali and Xclipse; fingers instead of their imitation; how sound reacts and what a call or headphones do to it; the rumble of a gamepad; rooms in a wireless network; and the first start.
 Try one phone with a Snapdragon and one with a Mali before you sell anything. In the emulator no loudspeaker was heard either: that sound plays, stops and comes back was read from the system's own table of what is playing.
 
@@ -99,7 +110,7 @@ Vulkan can hand a program all it has compiled as one file (`VkPipelineCache`) an
 - **Here:** `libmain.so` puts itself between wgpu and `libvulkan.so` (the linker's `--wrap=dlsym`), gives every `vkCreate…Pipelines` one cache, and writes that into the app's folder after the first whole picture. Some eighty lines in a
   file for Android only. The cache holds for one driver and one build of the game, and is dropped when either changes.
 
-Neither can be proved in the emulator, whose driver leaves the compiling to the Mac: first measure on a real phone whether its driver remembers by itself.
+Neither can be proved in the emulator, whose driver leaves the compiling to the Mac: so it was measured on a real phone, and the Mali driver of the Solana Seeker does not remember by itself: its second start takes as long as the first.
 
 ## What Blood lacks
 For its makers, found with 0.0.25. `--target android-arm64` compiles and links well; `tools/android-cc.sh` does the rest:

@@ -13,7 +13,7 @@ PATCH goes up when things are only repaired or made faster. Entries that ask som
 Bones 0.9 brings games to iPhone and Android, gives people faces, and makes a screen, a film or a suit of armour a matter of a few lines.
 
 **Your game as an app**
-- `tools/bones phone` makes an app for iPhone, iPad and Android from any game, tries it in the simulator, films it, and writes the file for the shop. You do the upload. Tried in simulator and emulator, not yet on a real phone.
+- `tools/bones phone` makes an app for iPhone, iPad and Android from any game, tries it in the simulator, films it, and writes the file for the shop. You do the upload. Tried in simulator and emulator, and on one real Android phone: flat games are fast there, a 3D starter reaches only 5 pictures a second.
 - The interface keeps clear of notch and home bar, "back" does what people expect, and text fields bring up the keyboard only when they are used.
 
 **People, animals and fine models**
@@ -55,7 +55,7 @@ Bones 0.9 brings games to iPhone and Android, gives people faces, and makes a sc
 
 **Repaired**: flickering shadows near lamps, a night that began too bright, surfaces that fought each other on castles, houses and in dungeons.
 
-**What it cannot do**: consoles. Apps and films were not tried on real phones. The faces of fine figures do not move. Browsers without WebGPU go without fluids and bounced light, and have fewer particles. The [list](skills/bones/references/limits.md).
+**What it cannot do**: consoles. 3D is too slow on the one real Android phone we tried; no real iPhone was tried, and films on no phone. The faces of fine figures do not move. Browsers without WebGPU go without fluids and bounced light, and have fewer particles. The [list](skills/bones/references/limits.md).
 
 ### Changed
 - `cast`: animals have legs that carry and heads that are seen: in flat planes about a quarter to a third as thick as the trunk is deep (a sixth before), in painted and real a part of that. A fox is low and long with a tail nearly as large as its trunk, a cat small and round-headed with its tail up, an eagle upright on feathered legs; a dragon has a deep chest, a heavy head and wings that stand over its back. Ruffs, manes, cheeks and tails are masses with a torn hem instead of loose blades. Animals of existing games change by themselves; `drawn as=0.8` keeps the earlier body.
@@ -512,7 +512,7 @@ Bones 0.9 brings games to iPhone and Android, gives people faces, and makes a sc
 - A film over the screen stays where `k.videos[n].video.pause()` stopped it; it went on by itself.
 
 ### Known limits
-- Apps for Android were tried in the emulator only, on no real phone. They need Vulkan 1.1 and Android 9.
+- Apps for Android were tried in the emulator and on one real phone, a Solana Seeker (Mali-G615 MC2): `start_tiles` shows 107 to 120 pictures a second, `start_third` 5 at the lowest quality, and its first picture takes 7.6 s at every start. They need Vulkan 1.1 and Android 9.
 - A game with C files of its own does not link for Android: Blood 0.0.25 has no `ffi` link for it.
 - Without WebGPU at most 12288 particles are in the air for all effects together, and an effect gets at most half of what is left when it starts. Heavy `rain` and `snow` are thinner there. The console says once that effects have fewer.
 - Without WebGPU `collide scene` meets only the ground that the game has given (`set_ground`, `set_floor`), not walls and things.
