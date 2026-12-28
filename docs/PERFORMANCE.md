@@ -70,6 +70,27 @@ The price: about the fifth picture takes some 144 ms, at later visits too, where
 
 On a Mac mini M4 (Chrome, 1280x720, quality held at High, the screen's limit lifted) `start_third` draws 60 pictures a second over WebGL2 and 160 with WebGPU.
 
+### An older AMD chip, 0.9
+**On an integrated Radeon Vega (Ryzen 5 3550H, 2019) High is too much at 1080p, and automatic quality finds what fits.** Bazzite Linux, Mesa 26.3.3, programs made for Linux, 1920x1080, 28 December 2026 (dc5e81ae2). High: `tools/bones profile` for 5 s, the middle of three. Automatic: one run in a window, 900 pictures with the first 4 to 9 s, in which it settles.
+
+| Game | High: the card, ms | High: the processor, ms | Automatic settles on | then the card, ms | pictures a second |
+| --- | --- | --- | --- | --- | --- |
+| starter | 58.4 | – | Low, 0.42 of the width | 14.5 | 51 |
+| start_first | 49.4 | 7.9 | Low, 0.42 | 15.1 | 49 |
+| start_third | 79.0 | 9.1 | Low, 0.42 | 24.8 | 34 |
+| start_side | 47.6 | 7.2 | Low, 0.54 | 16.7 | 48 |
+| start_top | 55.8 | 8.5 | Low, 0.42 | 19.7 | 44 |
+| start_boat | 88.9 | 8.0 | Low, 0.42 | 27.1 | 32 |
+| start_flight | 71.4 | 7.0 | Low, 0.42 | 20.7 | 41 |
+| start_race | 59.3 | 4.7 | Low, 0.42 | 16.0 | 49 |
+| start_tiles | 0.4 | 1.6 | High, the whole width | 4.5 | 59 |
+| start_blocks | 47.2 | 7.8 | Low, 0.54 | 15.2 | 53 |
+| start_coop | 64.4 | 8.6 | Low, 0.42 | 19.9 | 41 |
+| start_world | 74.5 | 9.3 | Low, 0.42 | 24.7 | 33 |
+
+- Four of the 3D starters then fit into a picture of 60 Hz, `start_side` just so, six do not. The processor is not the limit.
+- The pictures a second count the seconds of settling, so the steady rate is higher. `starter` has one run in a window for its High and no time of the processor: `profile` does not take it.
+
 ### Physics in a browser, beside other engines
 **On one thread no released engine was faster than `phys` in any of 18 scenes. What comes next from Box3D is.** Heaps, stacks, ragdolls, hulls, rain, bullets, rays, a turning drum: each engine in the same page, the same scene and the same step, checked by hand calculation. Bones's time divided by the other's, the geometric mean over the scenes that both can play (15 to 18; 12 on 4 threads); under 1 Bones is faster.
 

@@ -88,7 +88,7 @@ All four looked fine on macOS. Keep them in mind when something works there and 
 ## Not tested, and known limits
 
 - Games in a real window, with sound, or with a gamepad: all runs here were without a display.
-- AMD cards, and Intel ones beyond a few pictures. Mesa's software renderer on aarch64 ends the program at the start.
+- AMD cards beyond two: an integrated Radeon Vega with Mesa 26.3 runs all twelve starters, natively and in Chromium ([times](PERFORMANCE.md#an-older-amd-chip-09)). Intel ones beyond a few pictures. Mesa's software renderer on aarch64 ends the program at the start.
 - The package names for Ubuntu, Debian and Arch come from their lists; the builds here used the conda-forge set for tools.
 - A game runs only where glibc is at least as new as on the machine that built it.
 - `fluid_demo` and `vfx_demo` are slow in Chromium on NVIDIA, for a reason not found yet: 4 and 13 frames a second on the RTX 5090, while `gi_demo`

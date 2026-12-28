@@ -185,6 +185,6 @@ refuses a folder or a key that others on the machine can read, and Windows does 
 - What Windows says when the Visual C++ runtime is missing.
 - Gamepads, several screens, and what a loudspeaker sounds like: the sound output of the PC opened (WASAPI, 48000 Hz) and played silence at the right pace.
 - The default folder for saves.
-- Cards from AMD and Intel, and laptops with two cards. Windows 11 by ourselves.
+- Cards from Intel.
 - Playing between two computers.
 - On Windows itself: `tools/dev.sh` and live editing. `tools/pack.sh` is: it packed all twelve starters there, with their baked light.
