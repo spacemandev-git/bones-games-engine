@@ -47,6 +47,7 @@ bones profile sheep_run --web                the same in Chrome: loading, pauses
 bones screenshot sheep_run --web             the browser build must look the same: bones compare A.png B.png
 bones graft new my_first start_top           a graft: a mod for a finished game (docs/GRAFTS.md)
 bones font cut IN.ttf OUT.ttf --text FILE    a font with only the letters the texts need, for a small download
+bones video add film.mov sheep_run           a film for the game, as the two files that play everywhere; the code says k.roll("film.mp4")
 bones words sheep_run --lang ar              which texts a language of the game lacks, those of the menus too
 bones preflight sheep_run                    everything at once before others play it: code, scenes, assets, sounds, both builds, every screen at five sizes, weight
 ```

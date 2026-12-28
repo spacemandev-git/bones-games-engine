@@ -1,0 +1,1 @@
+export default { run: ['sh', '-c', 'tools/test-films.sh && tools/test-webm.sh 200'], of: ['engine/rhi/native', 'engine/video', 'tools/test-films.sh', 'tools/test-webm.sh', 'tools/build-player.sh'], reads: ['games/video_demo/assets'], guess: 20 }

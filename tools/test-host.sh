@@ -6,7 +6,7 @@ case "$(uname -s)" in Darwin) d=macos-arm64; l="-framework Metal -framework Quar
   # Windows: the libraries of engine/rhi/package.blood. The sanitizer and SDL are DLLs, and PATH finds them. Two Windows headers and wgpu's own warn of nothing that is ours.
   MINGW* | MSYS*) d=windows; x=.exe; l="-fuse-ld=lld -Wl,-ignore:4099 -D_CRT_SECURE_NO_WARNINGS -Wno-deprecated-declarations $(for f in ws2_32 iphlpapi bcrypt d3dcompiler opengl32 gdi32 user32 ole32 oleaut32 propsys runtimeobject userenv ntdll advapi32 shell32; do printf ' -l%s' $f; done)"
     PATH="$PWD/engine/plat/third_party/sdl3/windows/lib:$(cygpath "$(${CC:-clang} -print-resource-dir)")/lib/windows:$PATH" ;;
-  *) d=linux; l="-lm -ldl -lpthread" ;; esac
+  *) d=linux; l="$n/webm.c $n/gstreamer.c -Iengine/rhi/third_party/player/linux/include -Lengine/rhi/third_party/player/linux/lib -L$n/without -lbones_player -lm -ldl -lpthread" ;; esac
 t=engine/rhi/third_party s=engine/plat/third_party
 # shellcheck disable=SC2086
 ${CC:-clang} -g -O1 -std=gnu17 -DBONES_HOST_TEST -fsanitize=address,undefined -fno-sanitize-recover=all -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Wno-misleading-indentation -I$n -I$t/wgpu/$d/include -I$p -I$s/sdl3/$d/include \

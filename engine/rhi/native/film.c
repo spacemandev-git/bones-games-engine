@@ -113,7 +113,11 @@ void film_sound(Film *f, double at, const float *q, int n, int rate, int channel
 #if defined(BONES_FILM_WAYS)
 extern const FilmWay *const ways[]; // the tests bring their own
 #else
+extern const FilmWay film_webm, film_gstreamer; // webm.c, gstreamer.c
 static const FilmWay *const ways[] = {
+#if defined(__linux__) && !defined(__ANDROID__)
+  &film_webm, &film_gstreamer,
+#endif
   NULL };
 #endif
 static void open_film(Film *f) {
@@ -217,11 +221,11 @@ uint32_t bones_gpu_video_sound(uint32_t id, int32_t lead, float *o, size_t n) {
 
 // ---- A picture goes onto the card
 static const char WGSL[] =
-"struct U { r: vec4f, g: vec4f, b: vec4f, turn: vec4f, from: vec4f, kind: vec4f }\n"
+"struct U { r: vec4f, g: vec4f, b: vec4f, turn: vec4f, place: vec4f, kind: vec4f }\n"
 "@group(0) @binding(0) var<uniform> u: U; @group(0) @binding(1) var s: sampler; @group(0) @binding(2) var ty: texture_2d<f32>; @group(0) @binding(3) var tc: texture_2d<f32>; @group(0) @binding(4) var ta: texture_2d<f32>;\n"
 "struct V { @builtin(position) p: vec4f, @location(0) uv: vec2f }\n"
-"@vertex fn film_vs(@builtin(vertex_index) i: u32) -> V { let q = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); var v: V; v.p = vec4f(q.x * 2 - 1, 1 - q.y * 2, 0, 1); v.uv = vec2f(dot(vec3f(q, 1), vec3f(u.turn.xy, u.from.x)), dot(vec3f(q, 1), vec3f(u.turn.zw, u.from.y))); return v; }\n"
-"@fragment fn film_fs(v: V) -> @location(0) vec4f { let y = textureSampleLevel(ty, s, v.uv, 0); let c = textureSampleLevel(tc, s, v.uv * u.from.zw + vec2f(u.kind.z, 0), 0).xy; let k = textureSampleLevel(ta, s, v.uv, 0).x;\n"
+"@vertex fn film_vs(@builtin(vertex_index) i: u32) -> V { let q = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); var v: V; v.p = vec4f(q.x * 2 - 1, 1 - q.y * 2, 0, 1); v.uv = vec2f(dot(vec3f(q, 1), vec3f(u.turn.xy, u.place.x)), dot(vec3f(q, 1), vec3f(u.turn.zw, u.place.y))); return v; }\n"
+"@fragment fn film_fs(v: V) -> @location(0) vec4f { let y = textureSampleLevel(ty, s, v.uv, 0); let c = textureSampleLevel(tc, s, v.uv * u.place.zw + vec2f(u.kind.z, 0), 0).xy; let k = textureSampleLevel(ta, s, v.uv, 0).x;\n"
 "  if (u.kind.x > 0) { let q = select(y.rgb, y.bgr, u.kind.x > 1); return vec4f(q * y.a, y.a); }\n"
 "  let e = vec4f(y.x, c, 1); let a = select(1.0, k, u.kind.y > 0); return vec4f(clamp(vec3f(dot(u.r, e), dot(u.g, e), dot(u.b, e)), vec3f(0), vec3f(1)) * a, a); }\n";
 static uint32_t bits(float x) { uint32_t u; memcpy(&u, &x, 4); return u; }

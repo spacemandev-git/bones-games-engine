@@ -6,7 +6,9 @@ const NO = { NotSupportedError: 'this browser cannot play it, or it is not there
 export const projector = (say, near, base) => {
   const all = new Map(), now = () => performance.timeOrigin + performance.now(); let AC, plain = false
   const tell = s => { const { v } = s; say(['told', s.id, { w: v.videoWidth, h: v.videoHeight, length: Number.isFinite(v.duration) ? v.duration : 0, at: v.currentTime, when: now(), runs: !v.paused && !v.ended && !s.waits ? v.playbackRate : 0, over: v.ended || s.over, ready: v.readyState > 1, hushed: s.hushed, shut: s.shut, why: s.why }]) }
-  const fail = (s, why) => { if (s.why || s.gone) return; s.why = why; console.warn(`[bones] the video ${s.name} does not play: ${why}`); tell(s) }
+  // A browser that cannot play the one of `intro.mp4` and `intro.webm` may play the other: it is tried once. A play that was refused with the first file is heard of only after that, and is no fault of the second.
+  const fail = (s, why) => { if (s.why || s.gone) return; const { v } = s, other = /\.webm$/i.test(s.name) ? '.mp4' : '.webm'
+    if (!s.first) { s.first = why; v.src = new URL(s.name.replace(/\.\w+$/, other), base).href; v.load(); if (s.want) go(s); return } if (!v.error) return; why = s.first; s.why = why; console.warn(`[bones] the video ${s.name} does not play: ${why}`); tell(s) }
   // A picture is taken when the browser shows a new one, and after a jump. Firefox gives no VideoFrame to WebGPU, so there it travels as a bitmap.
   const take = async (s, n = 0, seen) => { const { v } = s; if (s.gone || !v.videoWidth || v.readyState < 2) return; if (s.out >= TAKE && !n) { s.owed = true; return } s.out++; s.owed = false; let f = v; const at = seen ?? v.currentTime
     try { if (plain || s.exact || typeof VideoFrame === 'undefined') { if (!near || plain || s.exact) f = await createImageBitmap(v) } else if (!near) f = new VideoFrame(v, { timestamp: at * 1e6 }) } catch (e) { s.out--; return n ? say(['picture', s.id, null, 0, 0, at, n]) : undefined }

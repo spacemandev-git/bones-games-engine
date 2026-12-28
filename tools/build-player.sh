@@ -9,7 +9,8 @@
 set -eu
 cd "$(dirname "$0")/.."; out=${1:-engine/rhi/third_party/player/linux}; case "$out" in /*) ;; *) out=$PWD/$out ;; esac
 cc=${CC:-$(command -v cc || command -v gcc || command -v clang || true)}; [ -n "$cc" ] || { echo "missing: a C compiler" >&2; exit 1; }
-case "$($cc -dumpmachine)" in x86_64*linux*) m=x86_64; cpu=x86-64-v3 ;; aarch64*linux*) m=aarch64; cpu=armv8.2-a ;; *) echo "the player is for 64-bit Linux, not for $($cc -dumpmachine)" >&2; exit 1 ;; esac
+case "$($cc -dumpmachine)" in x86_64*linux*) m=x86_64; cpu="-mavx2 -mfma -mbmi -mbmi2 -mlzcnt -mmovbe -mf16c -mpopcnt" ;;
+  aarch64*linux*) m=aarch64; cpu=-march=armv8.2-a ;; *) echo "the player is for 64-bit Linux, not for $($cc -dumpmachine)" >&2; exit 1 ;; esac
 for p in curl xz ar nm $([ $m = aarch64 ] || echo make); do command -v "$p" >/dev/null || { echo "missing: $p" >&2; exit 1; }; done
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT; jobs=$(nproc 2>/dev/null || echo 4)
 sum() { if command -v sha256sum >/dev/null; then sha256sum -c - >/dev/null; else shasum -a 256 -c - >/dev/null; fi; }
@@ -27,7 +28,7 @@ LIST
 if [ $m = x86_64 ]; then
   (cd "$tmp/nasm" && env -u CFLAGS CC="${HOSTCC:-$cc}" ./configure && make -j "$jobs" nasm) > "$tmp/nasm.log" 2>&1 & # beside all that is written in C
 fi
-mkdir "$tmp/o"; : > "$tmp/jobs"; : > "$tmp/late"; flags="-march=$cpu -Os -DNDEBUG -D_GNU_SOURCE -fPIC -fvisibility=hidden -fomit-frame-pointer -ffunction-sections -fdata-sections -w"
+mkdir "$tmp/o"; : > "$tmp/jobs"; : > "$tmp/late"; flags="$cpu -Os -DNDEBUG -D_GNU_SOURCE -fPIC -fvisibility=hidden -fomit-frame-pointer -ffunction-sections -fdata-sections -w"
 job() { echo "$*" >> "$tmp/jobs"; }
 
 # ---- dav1d, with what its meson.build would find out on Linux. Its own switch leaves out what the processors we ask for never use; one line more does so for AVX-512.
@@ -67,7 +68,7 @@ run "$tmp/jobs"; wait; [ $m != x86_64 ] || [ -x "$tmp/nasm/nasm" ] || { tail -20
 
 cd "$tmp"; mkdir -p new/include/dav1d new/lib; ar rcs new/lib/libbones_player.a o/*.o
 # Nothing may be missing in it, or games would not link.
-nm new/lib/libbones_player.a 2>/dev/null | awk 'NF < 2 { next } $(NF - 1) == "U" { want[$NF] } $(NF - 1) ~ /^[A-TV-Z]$/ { has[$NF] } END { for (n in want) if (!(n in has) && n ~ /^(dav1d_|opus_|silk_|celt_|clt_|ec_)/) { print n; r = 1 } if (!("dav1d_open" in has && "opus_multistream_decode_float" in has)) r = 1; exit r }' > missing || { echo "the player lacks" $(cat missing) >&2; exit 1; }
+nm new/lib/libbones_player.a 2>/dev/null | awk 'NF < 2 { next } $(NF - 1) == "U" { want[$NF] } $(NF - 1) ~ /^[A-TV-Z]$/ { has[$NF] } END { for (n in want) if (!(n in has) && n ~ /^(dav1d_|opus_|silk_|celt_|clt_|ec_)/) { print n; r = 1 } if (!("dav1d_open" in has && "opus_multistream_decode_float" in has)) r = 1; exit r }' > missing || { echo "the player lacks" $(head -3 missing) "and perhaps more" >&2; exit 1; }
 cp dav1d/include/dav1d/*.h new/include/dav1d/; rm -f new/include/dav1d/meson.build; cp opus/include/opus.h opus/include/opus_multistream.h opus/include/opus_defines.h opus/include/opus_types.h new/include/
 { echo "dav1d $d"; echo; cat dav1d/COPYING; echo; echo "Opus $o"; echo; cat opus/COPYING; } > new/LICENCES.txt
 rm -rf "$out"; mkdir -p "$(dirname "$out")"; cp -R new "$out"; echo "the player for films (dav1d $d, Opus $o) ready in ${out#"$OLDPWD"/}"
