@@ -1,0 +1,100 @@
+namespace phys
+
+// What moves bodies between the pushes of their contacts, four side by side: group g holds solver slots 4 g + 1 to 4 g + 4, field f of lane l is at f * 4 + l of it.
+/// Speed and spin gained in a substep, and what damping leaves of either.
+const M_DV: u64 = 0
+const M_DW: u64 = 3
+const M_KV: u64 = 6
+const M_KW: u64 = 7
+/// 1 for what can be pushed.
+const M_FREE: u64 = 8
+/// The square of the spin from which on a body as heavy as this one tumbles.
+const M_GYRO: u64 = 9
+/// Inertia in the body, and how the body stood when the tick began.
+const M_I: u64 = 10
+const M_Q: u64 = 16
+const M_SIZE: u64 = 80
+/// Room for whole groups, and for what is fixed.
+fn padded(slots: u64) -> u64 { 1 + (slots + 2) / 4 * 4 }
+/// The motion of group `g`, and which slots of it: one look whether it is there does for all.
+@inline(always) fn group(st: [Atomic<u64>], g: u64) -> [Atomic<u64>] { st[(g * 4 + 1) * STATE..(g * 4 + 5) * STATE] }
+const ALL4: [u32; 4] = [0, 1, 2, 3]
+
+/// Fills lane `l` of a group.
+fn World.set_moving(w: World, b: Slot, l: u64, gravity: math.Vec3, h: f32, mut o: [f32]) {
+    let (i, free, n) = (b.body.to_u64(), b.im > 0.0, b.inertia)
+    let v = mad(gravity.scale(w.grav[i]), w.force[i], b.im).scale(h)
+    let s = sv(b.ii, w.torque[i]).scale(h)
+    // Bodies as heavy about every axis need no gyroscopic step.
+    let tumbles = free && w.flags[i] & UPRIGHT == 0 && fmin(n.xx, fmin(n.yy, n.zz)) < 0.95 * fmax(n.xx, fmax(n.yy, n.zz))
+    let r = [v.x, v.y, v.z, s.x, s.y, s.z, 1.0 / (1.0 + h * w.damp[i]), 1.0 / (1.0 + h * w.spin_damp[i]), if free { 1.0 } else { 0.0 }, if tumbles { 0.04 } else { BIG }, n.xx, n.yy, n.zz, n.xy, n.xz, n.yz, b.q.x, b.q.y, b.q.z, b.q.w]
+    for f in 0..r.len() { o[f * 4 + l] = r[f] }
+}
+/// `drag`: spin lost per second to rolling resistance, one number for each lane.
+fn gain_speed(d: [f32], drag: simd<f32, 4>, st: [Atomic<u64>], g: u64, h: f32) {
+    let (d, st) = (d[g * M_SIZE..(g + 1) * M_SIZE], group(st, g))
+    let (may, zero) = (std.simd.boolx4.bitmask(load(d, M_FREE * 4) > splat(0.0)), splat(0.0))
+    let (v, w) = load_speed(st, ALL4)
+    v = w_scale(w_add(v, load3(d, M_DV)), load(d, M_KV * 4))
+    w = w_scale(w_add(w, load3(d, M_DW)), load(d, M_KW * 4))
+    let tumbles = w_dot(w, w) > load(d, M_GYRO * 4)
+    if std.simd.boolx4.bitmask(tumbles) != 0 {
+        // One Newton step of the implicit gyroscopic torque, in the body's own axes.
+        let q = w_qq(w_turn(load_shift(st, ALL4).1), W4 { v: load3(d, M_Q), w: load(d, (M_Q + 3) * 4) })
+        let o = w_qv(W4 { v: q.v, w: zero - q.w }, w)
+        let l = w_sym(d, M_I, o)
+        let (s, f) = (splat(h), w_scale(w_cross(o, l), splat(h)))
+        let (xx, yy, zz) = (load(d, M_I * 4), load(d, M_I * 4 + 4), load(d, M_I * 4 + 8))
+        let (xy, xz, yz) = (load(d, M_I * 4 + 12), load(d, M_I * 4 + 16), load(d, M_I * 4 + 20))
+        let (c0, c1, c2) = (W3 { x: xx, y: xy, z: xz }, W3 { x: xy, y: yy, z: yz }, W3 { x: xz, y: yz, z: zz })
+        let j0 = w_mad(c0, w_add(w_cross(o, c0), W3 { x: zero, y: zero - l.z, z: l.y }), s)
+        let j1 = w_mad(c1, w_add(w_cross(o, c1), W3 { x: l.z, y: zero, z: zero - l.x }), s)
+        let j2 = w_mad(c2, w_add(w_cross(o, c2), W3 { x: zero - l.y, y: l.x, z: zero }), s)
+        let det = w_dot(j0, w_cross(j1, j2))
+        let x = w_scale(W3 { x: w_dot(f, w_cross(j1, j2)), y: w_dot(j0, w_cross(f, j2)), z: w_dot(j0, w_cross(j1, f)) }, splat(1.0) / det)
+        w = w_pick(tumbles & (std.simd.f32x4.abs(det) > splat(1.0e-20)), w_qv(q, w_sub(o, x)), w)
+    }
+    w = w_scale(w, f4max(zero, splat(1.0) - drag * splat(h) / f4max(std.simd.f32x4.sqrt(w_dot(w, w)), splat(1.0e-6))))
+    // Nothing goes faster than 500 metres and 80 radians a second.
+    let (lv, lw) = (w_dot(v, v), w_dot(w, w))
+    let (fast, wild) = (lv > splat(250000.0), lw > splat(6400.0))
+    if std.simd.boolx4.bitmask(fast | wild) != 0 {
+        v = w_pick(fast, w_scale(v, splat(500.0) / std.simd.f32x4.sqrt(lv)), v)
+        w = w_pick(wild, w_scale(w, splat(80.0) / std.simd.f32x4.sqrt(lw)), w)
+    }
+    save_speed(st, ALL4, may, v, w)
+}
+fn move_on(st: [Atomic<u64>], g: u64, h: f32) {
+    let st = group(st, g)
+    let ((v, w), (d, t)) = (load_speed(st, ALL4), load_shift(st, ALL4))
+    let (q, r) = (w_turn(t), w_scale(w_scale(w, splat(h)), splat(0.5)))
+    let a = w_qq(W4 { v: r, w: splat(0.0) }, q)
+    a = W4 { v: w_add(q.v, a.v), w: q.w + a.w }
+    let s = splat(1.0) / std.simd.f32x4.sqrt(w_dot(a.v, a.v) + a.w * a.w)
+    // Of the two that stand for one turn, the one whose last number need not be kept.
+    s = std.simd.f32x4.select(a.w < splat(0.0), splat(0.0) - s, s)
+    let (e, u) = (w_mad(d, v, splat(h)), w_scale(a.v, s))
+    let (x, y, z) = (paired(e.x, e.y), paired(e.z, u.x), paired(u.y, u.z))
+    for l in 0..4u64 {
+        let o = l * STATE
+        st[o + 5].store(z[l], .Relaxed)
+        st[o + 4].store(y[l], .Relaxed)
+        st[o + 3].store(x[l], .Relaxed)
+    }
+}
+@inline(always) fn w_pick(m: simd<bool, 4>, a: W3, b: W3) -> W3 { W3 { x: std.simd.f32x4.select(m, a.x, b.x), y: std.simd.f32x4.select(m, a.y, b.y), z: std.simd.f32x4.select(m, a.z, b.z) } }
+
+fn World.swing(w: World, i: u64) -> math.Vec3 { mv(w.m[i], sv(w.inertia[i], tmv(w.m[i], w.spin[i]))) }
+test "a tumbling plank goes its way wherever it stands in a group of four, and keeps its swing" {
+    let alone = V0
+    for n in 1..7u32 {
+        let w = World.new()
+        let s = w.box(v3(2.0, 0.2, 0.5))
+        for i in 0..n { let _ = w.add(BodyDesc { shape: s, pos: v3(i.to_f32() * 9.0, 0.0, 0.0), spin: v3(0.05, 0.1, 6.0), spin_damping: 0.0 }) }
+        let before = w.swing(1)
+        for _t in 0..120u32 { provide { std.tasks.PoolTasks } { w.step() } }
+        if n == 1 { alone = w.spin_of(1) }
+        for i in 1..n + 1 { assert w.spin_of(i) == alone && w.rotation(i) == w.rotation(1) }
+        assert w.swing(1).sub(before).length() < 0.05 * before.length()
+    }
+}

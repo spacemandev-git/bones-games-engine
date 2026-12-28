@@ -33,7 +33,14 @@ fn pack_way(n: math.Vec3) -> u32 {
 fn unpack_way(x: u32) -> math.Vec3 { v3((x & 1023).to_f32() - 512.0, ((x >> 10) & 1023).to_f32() - 512.0, (x >> 20).to_f32() - 512.0) }
 
 /// Contacts between two convex pieces; `b` sits at `t`, turned by `m`, in the space of `a`. Nothing comes out only if they are more than `margin` apart; `way` is then a direction along which they are.
-fn collide_convex(p: Pool, a: Convex, b: Convex, m: math.Mat3, t: math.Vec3, margin: f32, mut out: Vec<Cand>, mut way: math.Vec3) {
+/// `was`: the normal of their last contact in the space of `a`, or zero. It only says where to look first.
+fn collide_convex(p: Pool, a: Convex, b: Convex, m: math.Mat3, t: math.Vec3, was: math.Vec3, margin: f32, mut out: Vec<Cand>, mut way: math.Vec3) {
+    if was.dot(was) > 0.0 && !(a.core is .Box | .Ball && b.core is .Box | .Ball) {
+        let g = again(p, a, b, m, t, was, margin)
+        way = g.n
+        if g.dist <= margin { near_contact(p, a, b, m, t, g, margin, mut out) }
+        if g.dist < BIG { return }
+    }
     match (a.core, b.core) {
         (.Ball, .Ball) => {
             let d = t.length()
@@ -56,6 +63,55 @@ fn collide_convex(p: Pool, a: Convex, b: Convex, m: math.Mat3, t: math.Vec3, mar
         }
         _ => by_near(p, a, b, m, t, margin, mut out, mut way)
     }
+}
+
+/// Most that touched a tick ago still do, and in the same way. If the answer is the same face, or the round side of a cylinder, that is known without the long search. A gap of `BIG` says that it is not.
+fn again(p: Pool, a: Convex, b: Convex, m: math.Mat3, t: math.Vec3, was: math.Vec3, margin: f32) -> Near {
+    let g = over_face(p, a, b, m, t, was)
+    if g.dist < BIG { return g }
+    let back = tmv(m, was).neg()
+    g = over_face(p, b, a, tmm(m, math.Mat3.IDENTITY), tmv(m, t).neg(), back)
+    if g.dist < BIG { return Near { over: g.over, dist: g.dist, n: mv(m, g.n).neg(), pa: mv(m, g.pb).add(t), pb: mv(m, g.pa).add(t) } }
+    // A cylinder lies in the capsule round its axis. If that touches with a point that the cylinder has too, they touch alike, and to search with a line is much quicker than with a rim.
+    let (c, e) = (tube(a, was), tube(b, back))
+    if c.r == a.r && e.r == b.r { return g }
+    g = near(p, c, e, m, t, margin, false)
+    let deep = fmax(-g.dist, 0.0)
+    if g.dist <= -c.r - e.r || (c.r != a.r && g.pa.y.abs() + deep > a.h.y) || (e.r != b.r && tmv(m, g.pb.sub(t)).y.abs() + deep > b.h.y) { g.dist = BIG }
+    g
+}
+fn tube(c: Convex, was: math.Vec3) -> Convex {
+    let d = c
+    if c.core is .Cylinder && was.y.abs() < 0.1 {
+        d.core = .Capsule
+        d.h = v3(0.0, d.h.y, 0.0)
+        d.r += c.h.x
+    }
+    d
+}
+/// Looks at the face of `a` that faces `was`, and at the point of `b` that is farthest down on it. That one tells all if it lies over the face: so far apart they are.
+/// It does too if it is no deeper below this face than below any other: a ball as large as that fits into `a` about it, so there is no shorter way out.
+fn over_face(p: Pool, a: Convex, b: Convex, m: math.Mat3, t: math.Vec3, was: math.Vec3) -> Near {
+    let out = Near { over: false, dist: BIG, n: V0, pa: V0, pb: V0 }
+    let (n, off, f) = (v3(0.0, if was.y < 0.0 { -1.0 } else { 1.0 }, 0.0), a.h.y, 0u64)
+    let flat = a.core is .Box | .Hull
+    if flat {
+        let g = p.hulls[a.hull.to_u64()]
+        f = topmost(g.planes, PLANES, was)
+        n = g.normals[f]
+        off = g.offs[f]
+    } else if !(a.core is .Cylinder && was.y.abs() > 0.9) { return out }
+    let q = mv(m, corner(p, b, tmv(m, n).neg())).add(t)
+    let s = n.dot(q) - off
+    let (at, room) = if s > 0.0 { (mad(q, n, -s), 0.0f32) } else { (q, s) }
+    if flat {
+        let g = p.hulls[a.hull.to_u64()]
+        for i in 0..g.planes.len() / PLANES {
+            let over = std.simd.boolx4.bitmask(along4(g.planes, i * PLANES, all_four(at)) - load(g.planes, i * PLANES + 12) > splat(room))
+            if (if i == f / 4 { over & ~(1u32 << (f & 3).to_u32()) } else { over }) != 0 { return out }
+        }
+    } else if a.h.x + room < 0.0 || at.x * at.x + at.z * at.z > (a.h.x + room) * (a.h.x + room) || at.y * n.y < -off - room { return out }
+    Near { over: s < 0.0, dist: s - a.r - b.r, n, pa: mad(q, n, a.r - s), pb: mad(q, n, -b.r) }
 }
 
 /// `ball_first`: the ball is `a` at the origin and the box `b` sits at `t`. Otherwise `t` is the box seen from the ball, unturned.
@@ -126,13 +182,13 @@ fn capsules(a: Convex, b: Convex, m: math.Mat3, t: math.Vec3, margin: f32, mut o
 }
 
 /// The part of a piece's core that faces `d`.
-fn feature(p: Pool, c: Convex, d: math.Vec3) -> Feat {
-    let f = FEAT0
+/// Writes the face, edge or corner that looks towards `d` into an empty `f`.
+fn feature(p: Pool, c: Convex, d: math.Vec3, mut f: Feat) {
     match c.core {
         .Ball => f.n = 1
         .Capsule => {
             if d.y.abs() > 0.3 * d.length() {
-                f.v[0] = support(p, c, d)
+                f.v[0] = corner(p, c, d)
                 f.n = 1
             } else {
                 f.v[0] = v3(0.0, -c.h.y, 0.0)
@@ -163,7 +219,7 @@ fn feature(p: Pool, c: Convex, d: math.Vec3) -> Feat {
         }
         .Box | .Hull => {
             let g = p.hulls[c.hull.to_u64()]
-            f = hull_face(g, facing(g, d))
+            hull_face(g, topmost(g.planes, PLANES, d), mut f)
         }
         .Tri => {
             let n = unit(c.t[1].sub(c.t[0]).cross(c.t[2].sub(c.t[0])))
@@ -181,96 +237,85 @@ fn feature(p: Pool, c: Convex, d: math.Vec3) -> Feat {
             }
         }
     }
-    f
 }
-fn facing(g: Hull, d: math.Vec3) -> u64 {
-    let (best, at) = (-BIG, 0u64)
-    for f in 0..g.normals.len() {
-        let x = g.normals[f].dot(d)
-        if x > best {
-            best = x
-            at = f
-        }
-    }
-    at
-}
-fn hull_face(g: Hull, k: u64) -> Feat {
-    let f = FEAT0
+fn hull_face(g: Hull, k: u64, mut f: Feat) {
     let (s, e) = (g.start[k].to_u64(), g.start[k + 1].to_u64())
     let n = std.num.min(e - s, FACE_MAX)
     for i in 0..n { f.v[i] = g.verts[g.loops[s + i * (e - s) / n].to_u64()] }
     f.n = n
     f.nrm = g.normals[k]
-    f
 }
-fn Feat.move_by(f: Feat, m: math.Mat3, t: math.Vec3) -> Feat {
-    let g = f
-    for i in 0..f.n { g.v[i] = mv(m, f.v[i]).add(t) }
-    g.nrm = mv(m, f.nrm)
-    g
+fn Feat.move_by(mut f: Feat, m: math.Mat3, t: math.Vec3) {
+    for i in 0..f.n { f.v[i] = mv(m, f.v[i]).add(t) }
+    f.nrm = mv(m, f.nrm)
 }
-/// Cuts `q` to the prism over polygon `r`.
-fn clip(r: Feat, q: Feat) -> Feat {
-    let a = q
+/// Cuts `q` to the prism over polygon `r`. `w` is room to work in: a face is too large to be handed about.
+fn clip(r: Feat, mut q: Feat, mut w: [math.Vec3; 32]) {
     for i in 0..r.n {
         let (u, v) = (r.v[i], r.v[if i + 1 == r.n { 0 } else { i + 1 }])
         let side = v.sub(u).cross(r.nrm)
         let off = side.dot(u) + 1.0e-4 * side.length()
-        if a.n == 0 { return a }
-        let b = a
-        b.n = 0
-        if a.n == 1 {
-            if side.dot(a.v[0]) <= off { b.n = 1 }
-            a = b
-            continue
+        let d0 = side.dot(q.v[0]) - off
+        if q.n == 1 {
+            if d0 <= 0.0 { continue }
+            q.n = 0
+            return
         }
-        let last = if a.n == 2 { 1u64 } else { a.n }
-        let d0 = side.dot(a.v[0]) - off
-        for k in 0..last {
-            let w = a.v[if k + 1 == a.n { 0 } else { k + 1 }]
-            let d1 = side.dot(w) - off
-            if d0 <= 0.0 && b.n < 32 {
-                b.v[b.n] = a.v[k]
-                b.n += 1
-            }
-            if (d0 > 0.0) != (d1 > 0.0) && b.n < 32 {
-                b.v[b.n] = mad(a.v[k], w.sub(a.v[k]), d0 / (d0 - d1))
-                b.n += 1
+        let (n, cut) = (0u64, false)
+        for k in 0..if q.n == 2 { 1u64 } else { q.n } {
+            let e = q.v[if k + 1 == q.n { 0 } else { k + 1 }]
+            let d1 = side.dot(e) - off
+            if d0 <= 0.0 && n < 32 {
+                w[n] = q.v[k]
+                n += 1
+            } else { cut = true }
+            if (d0 > 0.0) != (d1 > 0.0) && n < 32 {
+                w[n] = mad(q.v[k], e.sub(q.v[k]), d0 / (d0 - d1))
+                n += 1
+                cut = true
             }
             d0 = d1
         }
-        if a.n == 2 && d0 <= 0.0 && b.n < 32 {
-            b.v[b.n] = a.v[1]
-            b.n += 1
+        if q.n == 2 && d0 <= 0.0 && n < 32 {
+            w[n] = q.v[1]
+            n += 1
         }
-        a = b
+        // Most sides cut nothing away.
+        if !cut { continue }
+        if n == 0 {
+            q.n = 0
+            return
+        }
+        q.v = w
+        q.n = n
     }
-    a
 }
-/// Points of `q` over the face `r` of the first (`a_side`) or second shape, thinned to four.
-fn face_contact(r: Feat, q: Feat, ra: f32, rb: f32, a_side: bool, margin: f32, mut out: Vec<Cand>) -> bool {
-    let c = clip(r, q)
-    let n = if a_side { r.nrm } else { r.nrm.neg() }
+/// Points of `q` over the face `r` of the first (`a_side`) or second shape, thinned to four. Cuts `q`.
+fn face_contact(r: Feat, mut q: Feat, ra: f32, rb: f32, a_side: bool, margin: f32, mut out: Vec<Cand>) -> bool {
     let pts = [V0; 32]
     let gap = [0.0f32; 32]
+    clip(r, mut q, mut pts)
+    let n = if a_side { r.nrm } else { r.nrm.neg() }
     let k: u64 = 0
     let o = r.v[0]
-    for i in 0..c.n {
-        let d = c.v[i].sub(o).dot(r.nrm)
+    for i in 0..q.n {
+        let d = q.v[i].sub(o).dot(r.nrm)
         let s = d - ra - rb
         if s > margin { continue }
-        pts[k] = if a_side { mad(c.v[i], n, 0.5 * (ra - rb - d)) } else { mad(c.v[i], n, 0.5 * (ra - rb + d)) }
+        pts[k] = if a_side { mad(q.v[i], n, 0.5 * (ra - rb - d)) } else { mad(q.v[i], n, 0.5 * (ra - rb + d)) }
         gap[k] = s
         k += 1
     }
     if k == 0 { return false }
-    let e = thin(n, pts, gap, k)
-    out.push(e)
+    push_thin(n, pts, gap, k, mut out)
     true
 }
-/// The four points that span the most, always with the deepest when depths differ.
-fn thin(n: math.Vec3, p: [math.Vec3], s: [f32], count: u64) -> Cand {
-    let c = CAND0
+fn push_thin(n: math.Vec3, p: [math.Vec3], s: [f32], count: u64, mut out: Vec<Cand>) {
+    out.push(CAND0)
+    thin(n, p, s, count, mut out[out.len() - 1])
+}
+/// Writes the four points that span the most into an empty `c`, always with the deepest when depths differ.
+fn thin(n: math.Vec3, p: [math.Vec3], s: [f32], count: u64, mut c: Cand) {
     c.n = n
     if count <= 4 {
         c.count = count.to_u32()
@@ -278,7 +323,7 @@ fn thin(n: math.Vec3, p: [math.Vec3], s: [f32], count: u64) -> Cand {
             c.p[i] = p[i]
             c.s[i] = s[i]
         }
-        return c
+        return
     }
     let u = perp(n)
     let w = n.cross(u)
@@ -330,7 +375,6 @@ fn thin(n: math.Vec3, p: [math.Vec3], s: [f32], count: u64) -> Cand {
         k += 1
     }
     c.count = k.to_u32()
-    c
 }
 
 /// Any two pieces, by nearest points, then by the faces or edges that meet there.
@@ -341,12 +385,15 @@ fn by_near(p: Pool, a: Convex, b: Convex, m: math.Mat3, t: math.Vec3, margin: f3
 }
 fn near_contact(p: Pool, a: Convex, b: Convex, m: math.Mat3, t: math.Vec3, g: Near, margin: f32, mut out: Vec<Cand>) {
     if !(a.core is .Ball) && !(b.core is .Ball) {
-        let fa = feature(p, a, g.n)
-        let fb = feature(p, b, tmv(m, g.n).neg()).move_by(m, t)
+        let fa = FEAT0
+        let fb = FEAT0
+        feature(p, a, g.n, mut fa)
+        feature(p, b, tmv(m, g.n).neg(), mut fb)
+        fb.move_by(m, t)
         let da = if fa.n > 2 { fa.nrm.dot(g.n) } else { 0.0 }
         let db = if fb.n > 2 { -fb.nrm.dot(g.n) } else { 0.0 }
         if fmax(da, db) > 0.999 {
-            if da >= db - 0.0005 { if face_contact(fa, fb, a.r, b.r, true, margin, mut out) { return } } else if face_contact(fb, fa, a.r, b.r, false, margin, mut out) { return }
+            if da >= db - 0.0005 { if face_contact(fa, mut fb, a.r, b.r, true, margin, mut out) { return } } else if face_contact(fb, mut fa, a.r, b.r, false, margin, mut out) { return }
         } else if fa.n == 2 && fb.n == 2 {
             let (ea, eb) = (fa.v[1].sub(fa.v[0]), fb.v[1].sub(fb.v[0]))
             let (la, lb) = (ea.length(), eb.length())
@@ -381,9 +428,7 @@ fn by_sat(a: Hull, b: Hull, m: math.Mat3, t: math.Vec3, margin: f32, mut out: Ve
     for f in 0..a.normals.len() {
         let n = a.normals[f]
         let d = tmv(m, n)
-        let low = BIG
-        for v in b.verts { low = fmin(low, d.dot(v)) }
-        let s = low + n.dot(t) - a.offs[f]
+        let s = lowest(b.corners, d, n.dot(t) - a.offs[f], sa)
         if s > margin { return }
         if s > sa {
             sa = s
@@ -394,9 +439,7 @@ fn by_sat(a: Hull, b: Hull, m: math.Mat3, t: math.Vec3, margin: f32, mut out: Ve
     for f in 0..b.normals.len() {
         let n = b.normals[f]
         let d = mv(m, n)
-        let low = BIG
-        for v in a.verts { low = fmin(low, d.dot(v)) }
-        let s = low + n.dot(back) - b.offs[f]
+        let s = lowest(a.corners, d, n.dot(back) - b.offs[f], fmax(sa, sb))
         if s > margin { return }
         if s > sb {
             sb = s
@@ -405,67 +448,63 @@ fn by_sat(a: Hull, b: Hull, m: math.Mat3, t: math.Vec3, margin: f32, mut out: Ve
     }
     let (se, ne, ea, eb) = (-BIG, V0, 0u64, 0u64)
     // The hulls overlap here, so the edges that cross lie where their boxes do.
-    let (ka, kb) = (a.edges.len() / 4, b.edges.len() / 4)
-    let (box_a, box_b) = (NOBOX, NOBOX)
-    for v in a.verts { box_a = Box3 { lo: vmin(box_a.lo, v), hi: vmax(box_a.hi, v) } }
-    for v in b.verts {
-        let q = mv(m, v).add(t)
-        box_b = Box3 { lo: vmin(box_b.lo, q), hi: vmax(box_b.hi, q) }
-    }
+    let (kb, near_b) = (b.edges.len() / 4, 0u32)
+    let (box_a, box_b) = (a.around(math.Mat3.IDENTITY, V0), b.around(m, t))
     let both = grow(Box3 { lo: vmax(box_a.lo, box_b.lo), hi: vmin(box_a.hi, box_b.hi) }, 0.001)
-    let mine = [0u8; 200]
-    let count: u64 = 0
-    for i in 0..ka {
-        let (u, v) = (a.verts[a.edges[i * 4].to_u64()], a.verts[a.edges[i * 4 + 1].to_u64()])
-        if count < 200 && meets(both, Box3 { lo: vmin(u, v), hi: vmax(u, v) }) {
-            mine[count] = i.to_u8()
-            count += 1
-        }
-    }
+    let mine = [0u32; 64]
+    for g in 0..a.arcs.len() / ARCS { mine[g & 63] = cross_box(both, load3(a.arcs, g * 15), load3(a.arcs, g * 15 + 3)) }
+    let r = [all_four(v3(m.x_axis.x, m.y_axis.x, m.z_axis.x)), all_four(v3(m.x_axis.y, m.y_axis.y, m.z_axis.y)), all_four(v3(m.x_axis.z, m.y_axis.z, m.z_axis.z))]
+    let far = all_four(t)
     for j in 0..kb {
+        if j % 4 == 0 {
+            let (u, v) = (load3(b.arcs, j / 4 * 15), load3(b.arcs, j / 4 * 15 + 3))
+            near_b = cross_box(both, W3 { x: w_dot(r[0], u) + far.x, y: w_dot(r[1], u) + far.y, z: w_dot(r[2], u) + far.z }, W3 { x: w_dot(r[0], v) + far.x, y: w_dot(r[1], v) + far.y, z: w_dot(r[2], v) + far.z })
+        }
+        if near_b & (1u32 << (j & 3).to_u32()) == 0 { continue }
         let q = mv(m, b.verts[b.edges[j * 4].to_u64()]).add(t)
-        let r = mv(m, b.verts[b.edges[j * 4 + 1].to_u64()]).add(t)
-        if !meets(both, Box3 { lo: vmin(q, r), hi: vmax(q, r) }) { continue }
-        let v = r.sub(q)
+        let v = mv(m, b.verts[b.edges[j * 4 + 1].to_u64()]).add(t).sub(q)
         let (c, d) = (mv(m, b.normals[b.edges[j * 4 + 2].to_u64()]).neg(), mv(m, b.normals[b.edges[j * 4 + 3].to_u64()]).neg())
-        let dc = d.cross(c)
-        for z in 0..count {
-            let i = mine[z].to_u64()
-            let (n0, n1) = (a.normals[a.edges[i * 4 + 2].to_u64()], a.normals[a.edges[i * 4 + 3].to_u64()])
-            let ba = n1.cross(n0)
-            let (cba, dba, adc, bdc) = (c.dot(ba), d.dot(ba), n0.dot(dc), n1.dot(dc))
-            if cba * dba >= 0.0 || adc * bdc >= 0.0 || cba * bdc <= 0.0 { continue }
-            let o = a.verts[a.edges[i * 4].to_u64()]
-            let u = a.verts[a.edges[i * 4 + 1].to_u64()].sub(o)
-            let x = u.cross(v)
-            let l = x.length_sq()
-            if l < 1.0e-5 * u.length_sq() * v.length_sq() { continue }
-            let n = x.scale(1.0 / l.sqrt())
-            // Outward from a: along the sum of the faces that share the edge.
-            if n.dot(n0.add(n1)) < 0.0 { n = n.neg() }
-            let s = n.dot(q.sub(o))
-            if s > se {
-                se = s
-                ne = n
-                ea = i
-                eb = j
+        let (c4, d4, dc) = (all_four(c), all_four(d), all_four(d.cross(c)))
+        // Four arcs of `a` at a time: only the few that cross this one go on.
+        for g in 0..a.arcs.len() / ARCS {
+            if mine[g & 63] == 0 { continue }
+            let (n0, n1, ba) = (load3(a.arcs, g * 15 + 6), load3(a.arcs, g * 15 + 9), load3(a.arcs, g * 15 + 12))
+            let (cba, dba, adc, bdc) = (w_dot(c4, ba), w_dot(d4, ba), w_dot(n0, dc), w_dot(n1, dc))
+            let hit = mine[g & 63] & std.simd.boolx4.bitmask((cba * dba < splat(0.0)) & (adc * bdc < splat(0.0)) & (cba * bdc > splat(0.0)))
+            while hit != 0 {
+                let i = g * 4 + hit.trailing_zeros().to_u64()
+                hit &= hit - 1
+                let (n0, n1) = (a.normals[a.edges[i * 4 + 2].to_u64()], a.normals[a.edges[i * 4 + 3].to_u64()])
+                let o = a.verts[a.edges[i * 4].to_u64()]
+                let u = a.verts[a.edges[i * 4 + 1].to_u64()].sub(o)
+                let x = u.cross(v)
+                let l = x.length_sq()
+                if l < 1.0e-5 * u.length_sq() * v.length_sq() { continue }
+                let n = x.scale(1.0 / l.sqrt())
+                // Outward from a: along the sum of the faces that share the edge.
+                if n.dot(n0.add(n1)) < 0.0 { n = n.neg() }
+                let s = n.dot(q.sub(o))
+                if s > se {
+                    se = s
+                    ne = n
+                    ea = i
+                    eb = j
+                }
             }
         }
     }
     if se > fmax(sa, sb) + 0.003 {
         let (u0, u1) = (a.verts[a.edges[ea * 4].to_u64()], a.verts[a.edges[ea * 4 + 1].to_u64()])
         let (w0, w1) = (mv(m, b.verts[b.edges[eb * 4].to_u64()]).add(t), mv(m, b.verts[b.edges[eb * 4 + 1].to_u64()]).add(t))
-        let (pa, pb, _s, _u) = segments(u0.add(u1).scale(0.5), u1.sub(u0).scale(0.5), w0.add(w1).scale(0.5), w1.sub(w0).scale(0.5))
-        out.push(one_point(ne, pa.add(pb).scale(0.5), se))
-        return
+        return edges_meet(u0, u1, w0, w1, ne, se, mut out)
     }
-    if sa >= sb - 0.001 {
-        let q = hull_face(b, facing(b, tmv(m, a.normals[fa]).neg())).move_by(m, t)
-        let _ = face_contact(hull_face(a, fa), q, 0.0, 0.0, true, margin, mut out)
-    } else {
-        let r = hull_face(b, fb).move_by(m, t)
-        let _ = face_contact(r, hull_face(a, facing(a, r.nrm.neg())), 0.0, 0.0, false, margin, mut out)
-    }
+    let on_a = sa >= sb - 0.001
+    let u = FEAT0
+    let v = FEAT0
+    hull_face(b, if on_a { topmost(b.planes, PLANES, tmv(m, a.normals[fa]).neg()) } else { fb }, mut v)
+    v.move_by(m, t)
+    hull_face(a, if on_a { fa } else { topmost(a.planes, PLANES, v.nrm.neg()) }, mut u)
+    let _ = if on_a { face_contact(u, mut v, 0.0, 0.0, true, margin, mut out) } else { face_contact(v, mut u, 0.0, 0.0, false, margin, mut out) }
 }
 
 @inline(always) fn axis_of(v: math.Vec3, i: u64) -> f32 { if i == 0 { v.x } else if i == 1 { v.y } else { v.z } }
@@ -483,10 +522,8 @@ fn box_box(ha: math.Vec3, hb: math.Vec3, m: math.Mat3, t: math.Vec3, margin: f32
             way = if c[i] < 0.0 { axes[i].neg() } else { axes[i] }
             return
         }
-        if s > sa {
-            sa = s
-            fa = i
-        }
+        fa = if s > sa { i } else { fa }
+        sa = fmax(s, sa)
     }
     let l = [t.dot(m.x_axis), t.dot(m.y_axis), t.dot(m.z_axis)]
     let (sb, fb) = (-BIG, 0u64)
@@ -496,10 +533,8 @@ fn box_box(ha: math.Vec3, hb: math.Vec3, m: math.Mat3, t: math.Vec3, margin: f32
             way = if l[j] < 0.0 { cols[j].neg() } else { cols[j] }
             return
         }
-        if s > sb {
-            sb = s
-            fb = j
-        }
+        fb = if s > sb { j } else { fb }
+        sb = fmax(s, sb)
     }
     let (se, ei, ej) = (-BIG, 0u64, 0u64)
     for i in 0..3u64 {
@@ -515,11 +550,9 @@ fn box_box(ha: math.Vec3, hb: math.Vec3, m: math.Mat3, t: math.Vec3, margin: f32
                 way = if n.dot(t) < 0.0 { n.neg() } else { n }
                 return
             }
-            if s > se {
-                se = s
-                ei = i
-                ej = j
-            }
+            ei = if s > se { i } else { ei }
+            ej = if s > se { j } else { ej }
+            se = fmax(s, se)
         }
     }
     if se > fmax(sa, sb) + 0.003 {
@@ -601,7 +634,7 @@ fn rect_contact(c: math.Vec3, ax: [math.Vec3; 3], h: [f32; 3], k: u64, n: math.V
         gap[j] = p[i].z
         j += 1
     }
-    if j > 0 { out.push(thin(if a_side { n } else { n.neg() }, pts, gap, j)) }
+    if j > 0 { push_thin(if a_side { n } else { n.neg() }, pts, gap, j, mut out) }
 }
 
 fn on_triangle(p: math.Vec3, t: [math.Vec3; 3]) -> (math.Vec3, u8) {
@@ -629,6 +662,12 @@ fn on_triangle(p: math.Vec3, t: [math.Vec3; 3]) -> (math.Vec3, u8) {
     f.v[2] = t[2]
     f
 }
+/// The face, edge or corner of a piece that looks at a triangle, on it.
+fn tri_foot(p: Pool, a: Convex, t: [math.Vec3; 3], n: math.Vec3, margin: f32, mut out: Vec<Cand>) {
+    let f = FEAT0
+    feature(p, a, n.neg(), mut f)
+    let _ = face_contact(tri_feat(t, n), mut f, a.r, 0.0, false, margin, mut out)
+}
 /// A convex piece against one triangle given in the piece's space. `sharp`: edges that things may catch on.
 /// `solid`: the ground goes on below, so a piece sunk under the face is still pushed up.
 fn collide_tri(p: Pool, a: Convex, t: [math.Vec3; 3], sharp: u8, solid: bool, margin: f32, mut out: Vec<Cand>) {
@@ -640,14 +679,14 @@ fn collide_tri(p: Pool, a: Convex, t: [math.Vec3; 3], sharp: u8, solid: bool, ma
         .Hull => tri_hull(p.hulls[a.hull.to_u64()], t, n, sharp, solid, margin, mut out)
         _ => {
             // Capsule and cylinder: the end or rim faces first, then what the nearest points say.
-            let foot = support(p, a, n.neg())
+            let foot = corner(p, a, n.neg())
             let low = foot.dot(n) - plane - a.r
             if low > margin { return }
-            let high = support(p, a, n).dot(n) - plane + a.r
+            let high = corner(p, a, n).dot(n) - plane + a.r
             if low + high < 0.0 && !solid { return }
             // Nothing to search for where no edge may answer, or where the lowest point stands over the triangle and is hardly in it.
             if sharp == 0 || (low > -0.01 && over(foot, t, n)) {
-                let _ = face_contact(tri_feat(t, n), feature(p, a, n.neg()), a.r, 0.0, false, margin, mut out)
+                tri_foot(p, a, t, n, margin, mut out)
                 return
             }
             let g = near(p, a, triangle(t[0], t[1], t[2]), math.Mat3.IDENTITY, V0, if solid { BIG_GAP } else { margin }, true)
@@ -657,7 +696,7 @@ fn collide_tri(p: Pool, a: Convex, t: [math.Vec3; 3], sharp: u8, solid: bool, ma
                 out.push(one_point(g.n, g.pa.add(g.pb).scale(0.5), g.dist))
                 return
             }
-            let _ = face_contact(tri_feat(t, n), feature(p, a, n.neg()), a.r, 0.0, false, margin, mut out)
+            tri_foot(p, a, t, n, margin, mut out)
         }
     }
 }
@@ -670,10 +709,19 @@ fn over(p: math.Vec3, t: [math.Vec3; 3], n: math.Vec3) -> bool {
 /// face over the edge it is nearest to now, and `count` is 2 for an edge that never pushes sideways but may hide others.
 fn tri_ball(r: f32, t: [math.Vec3; 3], n: math.Vec3, sharp: u8, solid: bool, margin: f32, mut out: Vec<Cand>) {
     let h = -n.dot(t[0])
-    if h - r > margin { return }
-    let (q, bits) = on_triangle(V0, t)
-    if h < 0.0 && (!solid || bits != 0) { return }
-    let l = if h < 0.0 { h } else { q.length() }
+    if h - r > margin || (h < 0.0 && !solid) { return }
+    // Most triangles round a ball are too far beside it, and one lies right below: neither needs the nearest point.
+    let (inside, far) = (true, (r + margin) * (r + margin) - h * h)
+    for k in 0..3u64 {
+        let e = t[if k == 2 { 0 } else { k + 1 }].sub(t[k])
+        let out = -e.cross(n).dot(t[k])
+        if out > 0.0 {
+            if h < 0.0 || out * out > far * e.length_sq() { return }
+            inside = false
+        }
+    }
+    let (q, bits) = if inside { (V0, 0u8) } else { on_triangle(V0, t) }
+    let l = if inside { h } else { q.length() }
     if l - r > margin { return }
     // Over the face, or so little beside it that only rounding says so: over a seam it would tip the push.
     let beside = h < 0.999999 * l && l > 1.0e-6
@@ -719,16 +767,11 @@ fn ball_rests(mut v: Vec<Cand>, from: u64, r: f32) {
 }
 fn tri_hull(g: Hull, t: [math.Vec3; 3], n: math.Vec3, sharp: u8, solid: bool, margin: f32, mut out: Vec<Cand>) {
     let plane = n.dot(t[0])
-    let (lo, hi) = (BIG, -BIG)
-    for v in g.verts {
-        let x = n.dot(v)
-        lo = fmin(lo, x)
-        hi = fmax(hi, x)
-    }
+    let lo = lowest(g.corners, n, 0.0, -BIG)
     let st = lo - plane
     if st > margin { return }
-    if lo + hi < 2.0 * plane {
-        if solid { let _ = face_contact(tri_feat(t, n), hull_face(g, facing(g, n.neg())), 0.0, 0.0, false, margin, mut out) }
+    if lo - lowest(g.corners, n.neg(), 0.0, -BIG) < 2.0 * plane {
+        if solid { tri_face(g, n, false, t, n, 0, margin, mut out) }
         return
     }
     let (sf, ff) = (-BIG, 0u64)
@@ -741,7 +784,6 @@ fn tri_hull(g: Hull, t: [math.Vec3; 3], n: math.Vec3, sharp: u8, solid: bool, ma
             ff = f
         }
     }
-    let tri = tri_feat(t, n)
     if sharp != 0 {
         let (se, ne, ea, eb) = (-BIG, V0, 0u64, 0u64)
         for k in 0..3u64 {
@@ -756,8 +798,7 @@ fn tri_hull(g: Hull, t: [math.Vec3; 3], n: math.Vec3, sharp: u8, solid: bool, ma
                 let d = x.scale(1.0 / l.sqrt())
                 // From the hull to the triangle, never up through the face.
                 if d.dot(n) > 0.0 { d = d.neg() }
-                let far = -BIG
-                for v in g.verts { far = fmax(far, d.dot(v)) }
+                let far = -lowest(g.corners, d.neg(), 0.0, -BIG)
                 let s = fmin(d.dot(t[0]), fmin(d.dot(t[1]), d.dot(t[2]))) - far
                 if s > margin { return }
                 if s > se && far - d.dot(o) < 1.0e-4 {
@@ -770,24 +811,10 @@ fn tri_hull(g: Hull, t: [math.Vec3; 3], n: math.Vec3, sharp: u8, solid: bool, ma
         }
         if se > fmax(st, sf) + 0.003 {
             let (u0, u1) = (g.verts[g.edges[ea * 4].to_u64()], g.verts[g.edges[ea * 4 + 1].to_u64()])
-            let (w0, w1) = (t[eb], t[(eb + 1) % 3])
-            let (pa, pb, _s, _u) = segments(u0.add(u1).scale(0.5), u1.sub(u0).scale(0.5), w0.add(w1).scale(0.5), w1.sub(w0).scale(0.5))
-            out.push(one_point(ne, pa.add(pb).scale(0.5), se))
-            return
-        }
-        let d = g.normals[ff]
-        if sf > st + 0.003 && d.dot(n) < 0.0 {
-            // A face of the hull meets an edge or corner: only a sharp one may answer.
-            let (x0, x1, x2) = (d.dot(t[0]), d.dot(t[1]), d.dot(t[2]))
-            let low = fmin(x0, fmin(x1, x2)) + 0.001
-            let near_bits: u8 = (if x0 <= low { 1u8 } else { 0 }) | (if x1 <= low { 2u8 } else { 0 }) | (if x2 <= low { 4u8 } else { 0 })
-            let edges: u8 = match near_bits { 1 => 5, 2 => 3, 4 => 6, 3 => 1, 6 => 2, 5 => 4, _ => 0 }
-            if edges & sharp != 0 {
-                if face_contact(hull_face(g, ff), tri, 0.0, 0.0, true, margin, mut out) { return }
-            }
+            return edges_meet(u0, u1, t[eb], t[(eb + 1) % 3], ne, se, mut out)
         }
     }
-    let _ = face_contact(tri, hull_face(g, facing(g, n.neg())), 0.0, 0.0, false, margin, mut out)
+    tri_face(g, g.normals[ff], sf > st + 0.003, t, n, sharp, margin, mut out)
 }
 
 /// `tri_hull` for a box of half size `h`, which has three directions of edges and mirrors itself: a fraction of the work.
@@ -796,7 +823,7 @@ fn tri_box(g: Hull, h: math.Vec3, t: [math.Vec3; 3], n: math.Vec3, sharp: u8, so
     let st = -span_of(n, h) - plane
     if st > margin { return }
     if plane > 0.0 {
-        if solid { let _ = face_contact(tri_feat(t, n), hull_face(g, facing(g, n.neg())), 0.0, 0.0, false, margin, mut out) }
+        if solid { tri_face(g, n, false, t, n, 0, margin, mut out) }
         return
     }
     let (sf, df) = (-BIG, V0)
@@ -813,7 +840,6 @@ fn tri_box(g: Hull, h: math.Vec3, t: [math.Vec3; 3], n: math.Vec3, sharp: u8, so
             df = axis_dir(a, -1.0)
         }
     }
-    let tri = tri_feat(t, n)
     if sharp != 0 {
         let (se, ne, ea, eb) = (-BIG, V0, 0u64, 0u64)
         for k in 0..3u64 {
@@ -842,23 +868,33 @@ fn tri_box(g: Hull, h: math.Vec3, t: [math.Vec3; 3], n: math.Vec3, sharp: u8, so
             let mid = v3(if ne.x > 0.0 { h.x } else { -h.x }, if ne.y > 0.0 { h.y } else { -h.y }, if ne.z > 0.0 { h.z } else { -h.z })
             let half = axis_dir(ea, axis_of(h, ea))
             if ea == 0 { mid.x = 0.0 } else if ea == 1 { mid.y = 0.0 } else { mid.z = 0.0 }
-            let (w0, w1) = (t[eb], t[(eb + 1) % 3])
-            let (pa, pb, _s, _u) = segments(mid, half, w0.add(w1).scale(0.5), w1.sub(w0).scale(0.5))
-            out.push(one_point(ne, pa.add(pb).scale(0.5), se))
-            return
-        }
-        if sf > st + 0.003 && df.dot(n) < 0.0 {
-            // A face of the box meets an edge or corner: only a sharp one may answer.
-            let (x0, x1, x2) = (df.dot(t[0]), df.dot(t[1]), df.dot(t[2]))
-            let low = fmin(x0, fmin(x1, x2)) + 0.001
-            let near_bits: u8 = (if x0 <= low { 1u8 } else { 0 }) | (if x1 <= low { 2u8 } else { 0 }) | (if x2 <= low { 4u8 } else { 0 })
-            let edges: u8 = match near_bits { 1 => 5, 2 => 3, 4 => 6, 3 => 1, 6 => 2, 5 => 4, _ => 0 }
-            if edges & sharp != 0 {
-                if face_contact(hull_face(g, facing(g, df)), tri, 0.0, 0.0, true, margin, mut out) { return }
-            }
+            return edges_meet(mid.sub(half), mid.add(half), t[eb], t[(eb + 1) % 3], ne, se, mut out)
         }
     }
-    let _ = face_contact(tri, hull_face(g, facing(g, n.neg())), 0.0, 0.0, false, margin, mut out)
+    tri_face(g, df, sf > st + 0.003, t, n, sharp, margin, mut out)
+}
+/// Where two edges cross, the first of `a`.
+fn edges_meet(u0: math.Vec3, u1: math.Vec3, w0: math.Vec3, w1: math.Vec3, n: math.Vec3, s: f32, mut out: Vec<Cand>) {
+    let (pa, pb, _s, _u) = segments(u0.add(u1).scale(0.5), u1.sub(u0).scale(0.5), w0.add(w1).scale(0.5), w1.sub(w0).scale(0.5))
+    out.push(one_point(n, pa.add(pb).scale(0.5), s))
+}
+/// A box or hull on the face of a triangle. If one of its own faces, the one that looks along `d`, is the `nearer`, that one meets an edge or corner of the triangle: only a sharp one may answer.
+fn tri_face(g: Hull, d: math.Vec3, nearer: bool, t: [math.Vec3; 3], n: math.Vec3, sharp: u8, margin: f32, mut out: Vec<Cand>) {
+    let tri = tri_feat(t, n)
+    let f = FEAT0
+    if nearer && d.dot(n) < 0.0 {
+        let (x0, x1, x2) = (d.dot(t[0]), d.dot(t[1]), d.dot(t[2]))
+        let low = fmin(x0, fmin(x1, x2)) + 0.001
+        let near_bits: u8 = (if x0 <= low { 1u8 } else { 0 }) | (if x1 <= low { 2u8 } else { 0 }) | (if x2 <= low { 4u8 } else { 0 })
+        let edges: u8 = match near_bits { 1 => 5, 2 => 3, 4 => 6, 3 => 1, 6 => 2, 5 => 4, _ => 0 }
+        if edges & sharp != 0 {
+            let cut = tri
+            hull_face(g, topmost(g.planes, PLANES, d), mut f)
+            if face_contact(f, mut cut, 0.0, 0.0, true, margin, mut out) { return }
+        }
+    }
+    hull_face(g, topmost(g.planes, PLANES, n.neg()), mut f)
+    let _ = face_contact(tri, mut f, 0.0, 0.0, false, margin, mut out)
 }
 /// How far a box of half size `h` reaches along `d`.
 @inline(always) fn span_of(d: math.Vec3, h: math.Vec3) -> f32 { d.x.abs() * h.x + d.y.abs() * h.y + d.z.abs() * h.z }
@@ -886,9 +922,9 @@ fn merge_flat(mut v: Vec<Cand>, from: u64) {
             }
             v[j].count = 0
         }
-        let c = thin(n, p, s, k)
-        c.ground = ground
-        v[end] = c
+        v[end] = CAND0
+        v[end].ground = ground
+        thin(n, p, s, k, mut v[end])
         end += 1
     }
     v.truncate(end)

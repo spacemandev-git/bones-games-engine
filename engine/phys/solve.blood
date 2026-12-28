@@ -16,12 +16,6 @@ const SLEEP_TIME: f32 = 0.5
     m: math.Mat3 = math.Mat3 { x_axis: math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }, y_axis: math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }, z_axis: math.Vec3 { x: 0.0, y: 0.0, z: 1.0 } }
     v: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
     w: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
-    /// Speed gained per second.
-    dv: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
-    dw: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
-    damp: f32 = 0.0
-    spin_damp: f32 = 0.0
-    gyro: bool = false
 }
 /// Motion of a body as it stands in the shared state.
 @derive(Copy) struct Motion { v: math.Vec3, w: math.Vec3, d: math.Vec3, q: math.Quat }
@@ -40,6 +34,8 @@ struct Solver {
     stages: Vec<Stage> = []
     joint_lanes: Vec<JointLanes> = []
     joint_data: Vec<f32> = []
+    /// See `M_DV`: what the solver knows of bodies apart from their contacts.
+    moving: Vec<f32> = []
     /// Spin each slot loses per second to rolling resistance.
     drag: Vec<f32> = []
 }
@@ -205,14 +201,14 @@ fn World.solve_part(mut w: World, awake: [u32], care: Care, hands: bool, mut all
         moves[k + 1] = w.im[awake[k].to_u64()] > 0.0
     }
     let gravity = w.gravity
-    let st = Vec.zeroed_atomic_u64(s.slots.len() * STATE)
+    let st = Vec.zeroed_atomic_u64(padded(s.slots.len()) * STATE)
     // Of each slot its inverse mass and what it would lose to rolling on something that carries all of it.
     let rolls = Vec.zeroed_atomic_u64(s.slots.len())
     par.chunks(mut s.slots, 256) { c, mut out =>
         for k in 0..out.len() {
             let i = c * 256 + k
             if i > 0 {
-                out[k] = w.slot_of(awake[i - 1], i, gravity)
+                out[k] = w.slot_of(awake[i - 1], i)
                 rolls[i].store(pack(out[k].im, w.drag(out[k])), .Relaxed)
             }
             write_speed(st, i.to_u32(), out[k].v, out[k].w)
@@ -220,7 +216,15 @@ fn World.solve_part(mut w: World, awake: [u32], care: Care, hands: bool, mut all
         }
     }
     s.drag.clear()
-    for _k in 0..s.slots.len() { s.drag.push(0.0) }
+    for _k in 0..padded(s.slots.len()) { s.drag.push(0.0) }
+    fit(mut s.moving, padded(s.slots.len()) / 4 * M_SIZE, 0.0f32)
+    {
+        let slots = s.slots.view_of()
+        par.chunks(mut s.moving, 64 * M_SIZE) { c, mut out =>
+            // The lanes that fill up the last group may hold anything: nobody reads what they do.
+            for k in 0..std.num.min(256, slots.len() - 1 - c * 256) { w.set_moving(slots[c * 256 + k + 1], k % 4, gravity, h, mut out[k / 4 * M_SIZE..(k / 4 + 1) * M_SIZE]) }
+        }
+    }
     // Contacts, in pair order.
     let most: u64 = 0
     for c in w.now { most += c.edge.len() }
@@ -285,9 +289,9 @@ fn World.solve_part(mut w: World, awake: [u32], care: Care, hands: bool, mut all
             }
         }
         let lanes = s.lanes.view_of()
-        par.chunks(mut s.data, BLOCK * 16) { c, mut out =>
+        par.chunks(mut s.data, BLOCK * 32) { c, mut out =>
             for k in 0..out.len() / BLOCK {
-                let i = c * 16 + k
+                let i = c * 32 + k
                 let q = lanes[i]
                 let r = DRAFT0
                 for l in 0..4u64 {
@@ -296,7 +300,7 @@ fn World.solve_part(mut w: World, awake: [u32], care: Care, hands: bool, mut all
                         continue
                     }
                     let (at, a, b) = (refs[q.at[l].to_u64()], q.a[l].to_u64(), q.b[l].to_u64())
-                    draft(mut r, mut out[k * BLOCK..(k + 1) * BLOCK], l, w.now[at >> 32].m[at & 0xffffffff], slots[a], slots[b], if slots[a].im == 0.0 || slots[b].im == 0.0 { firm } else if fmax(slots[a].im, slots[b].im) > 100.0 * fmin(slots[a].im, slots[b].im) { loaded } else { gentle })
+                    draft(mut r, mut out[k * BLOCK..(k + 1) * BLOCK], l, w.now[at >> 32].m, at & 0xffffffff, slots[a], slots[b], if slots[a].im == 0.0 || slots[b].im == 0.0 { firm } else if fmax(slots[a].im, slots[b].im) > 100.0 * fmin(slots[a].im, slots[b].im) { loaded } else { gentle })
                 }
                 fill_block(r, mut out[k * BLOCK..(k + 1) * BLOCK], imp[i * WORDS..(i + 1) * WORDS], if bo.is_empty() { bo } else { bo[i * B_WORDS..(i + 1) * B_WORDS] })
             }
@@ -315,18 +319,20 @@ fn World.solve_part(mut w: World, awake: [u32], care: Care, hands: bool, mut all
         let from: Vec<u32> = Vec.filled(w.now.len() + 1, 0u32)
         for r in refs { from[(r >> 32) + 1] += 1 }
         for c in 0..w.now.len() { from[c + 1] += from[c] }
-        par.chunks(mut w.now, 1) { c, mut o =>
-            for e in from[c].to_u64()..from[c + 1].to_u64() {
+        // Few contacts are written back sooner than another thread wakes.
+        let many: u64 = if refs.len() < 400 { std.num.max(w.now.len(), 1) } else { 1 }
+        par.chunks(mut w.now, many) { g, mut o =>
+            for z in 0..o.len() { for e in from[g * many + z].to_u64()..from[g * many + z + 1].to_u64() {
                 let (k, i) = (refs[e] & 0xffffffff, home[e].to_u64() / 4)
-                o[0].m[k].pushed(imp[i * WORDS..(i + 1) * WORDS], home[e].to_u64() % 4)
+                o[z].m[k].pushed(imp[i * WORDS..(i + 1) * WORDS], home[e].to_u64() % 4)
                 // Those that were apart when the tick began have met during it.
-                if o[0].m[k].hit > 0.0 { o[0].touch[(o[0].edge[k].how >> PAIR).to_u64()] |= TOUCH }
-            }
+                if o[z].m[k].hit > 0.0 { o[z].touch[(o[z].edge[k].how >> PAIR).to_u64()] |= TOUCH }
+            } }
         }
     }
     w.joints_back(mut s, mut joints, h)
     let land: Vec<Landing> = Vec.filled(awake.len(), LANDING0)
-    par.chunks(mut land, 64) { c, mut out => for k in 0..out.len() { out[k] = w.land(s.slots[c * 64 + k + 1], read_state(x.st, (c * 64 + k + 1).to_u32())) } }
+    par.chunks(mut land, 64) { c, mut out => for k in 0..out.len() { w.land(s.slots, c * 64 + k + 1, read_state(x.st, (c * 64 + k + 1).to_u32()), mut out[k]) } }
     for k in 0..awake.len() {
         let i = awake[k].to_u64()
         if !hands && w.im[i] == 0.0 { continue }
@@ -347,19 +353,12 @@ fn World.solve_part(mut w: World, awake: [u32], care: Care, hands: bool, mut all
     if all.is_empty() { std.mem.swap(mut all, mut refs) } else { for r in refs { all.push(r) } }
     w.s = s
 }
-fn World.slot_of(w: World, id: u32, at: u64, gravity: math.Vec3) -> Slot {
+fn World.slot_of(w: World, id: u32, at: u64) -> Slot {
     let i = id.to_u64()
     let s = Slot { at: at.to_u32(), body: id, im: w.im[i], x: w.pos[i], q: w.rot[i], m: w.m[i], v: w.vel[i], w: w.spin[i] }
     if s.im == 0.0 { return s }
     s.inertia = w.inertia[i]
     s.ii = sturn(w.ii[i], w.m[i])
-    s.dv = mad(gravity.scale(w.grav[i]), w.force[i], s.im)
-    s.dw = sv(s.ii, w.torque[i])
-    s.damp = w.damp[i]
-    s.spin_damp = w.spin_damp[i]
-    // Bodies as heavy about every axis need no gyroscopic step.
-    let (n, t) = (w.inertia[i], fmax(w.inertia[i].xx, fmax(w.inertia[i].yy, w.inertia[i].zz)))
-    s.gyro = w.flags[i] & UPRIGHT == 0 && (fmin(n.xx, fmin(n.yy, n.zz)) < 0.95 * t)
     s
 }
 /// Rolling resistance on slot `a` from touching slot `by`. The strongest touch counts.
@@ -378,56 +377,27 @@ fn World.drag(w: World, s: Slot) -> f32 {
     let about = if l > 1.0e-8 { s.w.dot(sv(sturn(s.inertia, s.m), s.w)) / l } else { fmax(s.inertia.xx, fmax(s.inertia.yy, s.inertia.zz)) }
     w.rolling[i] * w.gravity.length() * w.grav[i].abs() * 0.4 * w.pool.shapes[w.shape[i].to_u64()].inner / fmax(about * s.im, 1.0e-9)
 }
-fn gain_speed(b: Slot, drag: f32, st: [Atomic<u64>], h: f32) {
-    if b.im == 0.0 { return }
-    let s = read_state(st, b.at)
-    let v = mad(s.v, b.dv, h).scale(1.0 / (1.0 + h * b.damp))
-    let w = mad(s.w, b.dw, h).scale(1.0 / (1.0 + h * b.spin_damp))
-    if b.gyro && w.dot(w) > 0.04 {
-        // One Newton step of the implicit gyroscopic torque, in the body's own axes.
-        let q = qq(s.q, b.q)
-        let o = qtv(q, w)
-        let l = sv(b.inertia, o)
-        let f = o.cross(l).scale(h)
-        let i = b.inertia
-        let (c0, c1, c2) = (v3(i.xx, i.xy, i.xz), v3(i.xy, i.yy, i.yz), v3(i.xz, i.yz, i.zz))
-        let e = [v3(1.0, 0.0, 0.0), UP, v3(0.0, 0.0, 1.0)]
-        let j0 = mad(c0, o.cross(c0).add(e[0].cross(l)), h)
-        let j1 = mad(c1, o.cross(c1).add(e[1].cross(l)), h)
-        let j2 = mad(c2, o.cross(c2).add(e[2].cross(l)), h)
-        let det = j0.dot(j1.cross(j2))
-        if det.abs() > 1.0e-20 {
-            let x = v3(f.dot(j1.cross(j2)), j0.dot(f.cross(j2)), j0.dot(j1.cross(f))).scale(1.0 / det)
-            w = qv(q, o.sub(x))
-        }
-    }
-    if drag > 0.0 { w = w.scale(fmax(0.0, 1.0 - drag * h / fmax(w.length(), 1.0e-6))) }
-    let (lv, lw) = (v.dot(v), w.dot(w))
-    if lv > 250000.0 { v = v.scale(500.0 / lv.sqrt()) }
-    if lw > 6400.0 { w = w.scale(80.0 / lw.sqrt()) }
-    write_speed(st, b.at, v, w)
-}
-fn move_on(b: Slot, st: [Atomic<u64>], h: f32) {
-    let s = read_state(st, b.at)
-    write_shift(st, b.at, mad(s.d, s.v, h), turn(s.q, s.w.scale(h)))
-}
 /// Ends a body's tick: its new place, stopped short of anything it would have flown through.
-fn World.land(w: World, b: Slot, s: Motion) -> Landing {
+fn World.land(w: World, slots: [Slot], k: u64, s: Motion, mut l: Landing) {
+    let b = slots[k]
     let i = b.body.to_u64()
     let q = qunit(qq(s.q, b.q))
-    let l = Landing { x: b.x.add(s.d), q, m: mat(q), v: s.v, w: s.w, still: 0.0, stray: false }
-    if b.im == 0.0 { return l }
-    let sh = w.pool.shapes[w.shape[i].to_u64()]
+    l.x = b.x.add(s.d)
+    l.q = q
+    l.m = mat(q)
+    l.v = s.v
+    l.w = s.w
+    if b.im == 0.0 { return }
+    let sh = w.shape[i].to_u64()
     let d = s.d.length()
-    if d > 0.5 * sh.inner { l.x = mad(b.x, s.d, w.travel(b, s.d.scale(1.0 / d), d) / d) }
+    if d > 0.5 * w.pool.shapes[sh].inner { l.x = mad(b.x, s.d, w.travel(b, s.d.scale(1.0 / d), d) / d) }
     let off = l.x.sub(b.x).sub(w.vel[i].scale(TICK))
     l.stray = off.dot(off) > 0.0025
-    let pace = s.v.length() + s.w.length() * sh.reach
+    let pace = s.v.length() + s.w.length() * w.pool.shapes[sh].reach
     if w.flags[i] & NO_SLEEP == 0 {
         // A twitch inside a big heap costs some rest, not all of it.
         if pace < SLEEP_PACE { l.still = w.still[i] + TICK } else if pace < 5.0 * SLEEP_PACE { l.still = fmax(fmin(w.still[i], 2.0 * SLEEP_TIME) - 4.0 * TICK, 0.001) }
     }
-    l
 }
 /// How far body `b` gets along `dir` before its core meets something solid.
 fn World.travel(w: World, b: Slot, dir: math.Vec3, far: f32) -> f32 {

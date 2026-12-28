@@ -83,11 +83,13 @@ fn Bvh.refit(mut t: Bvh, boxes: [Box3]) {
     }
 }
 @inline(always) fn Bvh.row(t: Bvh, at: u64) -> simd<f32, 4> { std.simd.f32x4.load_slice(t.node, at) }
+@inline(always) fn least(v: simd<f32, 4>) -> f32 { fmin(fmin(std.simd.f32x4.lane(v, 0), std.simd.f32x4.lane(v, 1)), fmin(std.simd.f32x4.lane(v, 2), std.simd.f32x4.lane(v, 3))) }
+@inline(always) fn most(v: simd<f32, 4>) -> f32 { fmax(fmax(std.simd.f32x4.lane(v, 0), std.simd.f32x4.lane(v, 1)), fmax(std.simd.f32x4.lane(v, 2), std.simd.f32x4.lane(v, 3))) }
 fn Bvh.whole(t: Bvh, node: u64) -> Box3 {
     let o = node * 24
     Box3 {
-        lo: v3(std.simd.f32x4.reduce_min(t.row(o)), std.simd.f32x4.reduce_min(t.row(o + 4)), std.simd.f32x4.reduce_min(t.row(o + 8)))
-        hi: v3(std.simd.f32x4.reduce_max(t.row(o + 12)), std.simd.f32x4.reduce_max(t.row(o + 16)), std.simd.f32x4.reduce_max(t.row(o + 20)))
+        lo: v3(least(t.row(o)), least(t.row(o + 4)), least(t.row(o + 8)))
+        hi: v3(most(t.row(o + 12)), most(t.row(o + 16)), most(t.row(o + 20)))
     }
 }
 /// Bit k set: child k of `node` meets `q`.
@@ -142,17 +144,25 @@ fn Bvh.ray(t: Bvh, from: math.Vec3, dir: math.Vec3, half: math.Vec3, reach: f32,
         let enter = std.simd.f32x4.max(std.simd.f32x4.max(x0, y0), std.simd.f32x4.max(z0, std.simd.f32x4.splat(0.0)))
         let leave = std.simd.f32x4.min(std.simd.f32x4.min(x1, y1), std.simd.f32x4.min(z1, std.simd.f32x4.splat(max)))
         let m = std.simd.boolx4.bitmask(enter <= leave)
+        if m == 0 { continue }
+        // In order of distance, without a guess: no gap is below 0, so its bits go up with it, and the last two of them say which child it is. Those that are missed are 0 and come last.
         let e = std.simd.f32x4.to_array(enter)
-        // Farthest first onto the stack, so the nearest child comes off next.
-        while m != 0 {
-            let far: u64 = 4
-            for k in 0..4u64 { if m & (1u32 << k.to_u32()) != 0 && (far == 4 || e[k] > e[far]) { far = k } }
-            m &= ~(1u32 << far.to_u32())
-            let c = i * 4 + far
-            if c >= count || e[far] > max { continue }
+        let key = [0u32; 4]
+        for k in 0..4u32 { key[k.to_u64()] = if m & (1u32 << k) != 0 { (e[k.to_u64()].to_bits() & 0xfffffffc) | k } else { 0 } }
+        for (a, b) in [(0u64, 1u64), (2, 3), (0, 2), (1, 3), (1, 2)] {
+            let (x, y) = (key[a], key[b])
+            key[a] = std.num.max(x, y)
+            key[b] = std.num.min(x, y)
+        }
+        let hits = m.popcount().to_u64()
+        // Farthest first onto the stack, so the nearest child comes off next. Items are met at once, the nearest first.
+        for z in 0..hits {
+            let x = key[if l == 0 { hits - 1 - z } else { z }]
+            let (c, far) = (i * 4 + (x & 3).to_u64(), std.f32.from_bits(x & 0xfffffffc))
+            if c >= count || far > max { continue }
             if l == 0 { max = f(t.order[c], max) } else {
                 stack[top] = ((l - 1) << 48) | c
-                near[top] = e[far]
+                near[top] = far
                 top += 1
             }
         }
