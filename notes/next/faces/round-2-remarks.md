@@ -1,0 +1,19 @@
+# Remarks of the critic on the brief of the second round
+
+Read: `round-2.md` on `join/0.9`, the text of `tries/people.txt`, and code. I have not looked at a picture of C, so that I can still judge C, C2 and D without knowing which is which.
+
+The brief is right in what it asks of the form. Six things in it will lead the makers wrong, or leave a criterion to fail whatever they carve.
+
+1. **Nobody owns what `seed` and `person:N` deal for a face.** Point 5 names "one family" as a fault, but the table gives the deal only to the hair, and only for age and sex. In 0.8 a facet person is dealt `face shape=X freckles=…` and nothing else (`engine/figure/persons.blood:243`). The eight people of the first round are written by hand with fifteen numbers each, so they show what the levers can do and not what a game gets. A perfect head with good levers still scores chance on *Who* (criterion 1) if the deal stays as it is. Somebody must own: the list of levers and their names (one list for C2 and D, agreed now), the reach of each, and a deal that gives every person two or three of them pushed far.
+2. **The judging sheet draws dealt people, and it knows no `try=`.** `people.txt` has twelve by `seed N` and twelve by `person:N`; their face line comes from the dealer, so a word cannot be added to it from outside. For a blind round, each maker's branch has to give its head for `look facet` by default, with 0.8 behind a word that keeps it. That word is also owed by the plan (`drawn as=0.7` for bodies); the brief does not mention it.
+3. **Eight people cannot be scored on the ten criteria.** The points are counted on 12 adults and 24 people. Judge on the 24 of `people.txt` for the points and on the eight for the user's eye, both.
+4. **`v09/face-critic` is not yet in `join/0.9`.** `sheet.mjs` needs the view `quarter`, `--size`, `--cols`, `--bare` and the cells `face.NAME`, `blink`, `gaze`, `say`. Without the merge it stops at "there is no view".
+5. **"Eyes of natural size under a brow" pulls against "the eye is read first at every size"**, and the round needs 4 points at the size of play. At 40 pixels a natural eye is six pixels wide and lies in the brow's shadow. Ways out that keep the dignity: lid line, lashes and iris as one dark mass; the socket as a lit plane; an eye a sixth larger than life, as carvers cut it; bolder marks at level 1 and 2. And draw the 40-pixel sheet in every round from the first, not when the portrait is done: "bald heads and profiles first" at 400 pixels is how 0.8 came to be designed for the wrong size.
+6. **1,600 triangles invite the patchwork that point 1 forbids.** On a head of 150 pixels that is four pixels a facet. In 0.8 the fault was where they lay: about 700 in two eyeballs, 154 on the face, 12 on the mouth. Ask each maker for the count by part, and for the proof that they pay: level 0 beside level 1 at 150 pixels; if nobody can tell them apart, the near level has too many. As a guide: the skin of the face under 450, both eyes under 200, a ring of at least eight edges round the mouth.
+
+Smaller:
+
+- **Sex and ancestry are not in the brief.** From the face alone sex was read at chance in all three looks (15, 14 and 10 of 24). Criterion 3 asks for 19.
+- **Motion is asked as joints, not as results.** Add: the eye is wholly shut in skin colour for two frames; a smile lifts corners, cheek and lower lid; speech has a shut, a round, a stretched and a wide mouth; no plane changes its tone by a jump while a corner moves. All can be seen on `7-motion.png`.
+- **Light.** The seam and the dark shards of 0.8 come from directions handed out by place (`calm`, `calm_side`, `facet_body.blood:89-106`), and its scowl from the table of the brow (`:196-208`). C2 should make sure it inherits neither.
+- **The critic alone is one viewer.** Criteria 4, 7, 8 and 10 want several fresh viewers; I know the 24 people and have seen 0.8.

@@ -1,7 +1,7 @@
 #!/bin/sh
 # tools/research/levels/run2.sh: the second judging by counting. The mended maker (recipes/, built here) beside the maker of round one (recipes/old/, a dumper built at the commit of round one), on the seeds of seeds-2.txt.
 #   OLD_DUMP=path/to/levels_dump sh run2.sh
-# OLD_DUMP is the dumper built from the state round one judged (`git checkout eab6df1d1`, then the build line below with another -o). Without it only the new maker is counted.
+# OLD_DUMP is the dumper built from the state round one judged (`git checkout 0e69ce1e5`, then the build line below with another -o). Without it only the new maker is counted.
 set -eu
 cd "$(dirname "$0")"; root=../../..
 mkdir -p build/rivals data/new data/old data/rivals build/counts2

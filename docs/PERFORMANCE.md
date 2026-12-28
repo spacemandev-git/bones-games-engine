@@ -27,7 +27,7 @@ Aims, not measurements: a game in Chrome on an Apple M4.
 Each table names the state of 0.9 that it saw. **Bold** is worse than before.
 
 ### Twelve games with 0.9
-**The untouched starters start as fast as with 0.8.0, and their pictures cost the graphics card the same.** The twelve games that `tools/bones new` makes for one machine, each built with both versions, 0.8.0 → 0.9 (751ceeefd). 28 December 2026, a DGX Spark (Linux arm64, 20 cores, NVIDIA GB10), Chromium, 1280x720, quality held at Ultra (`BONES_QUALITY=3`), standing still. The middle of three rounds in turns. All of them keep the 60 pictures a second of the screen, with both versions. Each version makes its own starters, so a difference can come from the game as well as from the engine: people have finer heads and clothes in 0.9.
+**The untouched starters start as fast as with 0.8.0, and their pictures cost the graphics card the same.** The twelve games that `tools/bones new` makes for one machine, each built with both versions, 0.8.0 → 0.9 (1df6d7a57). 28 December 2026, a DGX Spark (Linux arm64, 20 cores, NVIDIA GB10), Chromium, 1280x720, quality held at Ultra (`BONES_QUALITY=3`), standing still. The middle of three rounds in turns. All of them keep the 60 pictures a second of the screen, with both versions. Each version makes its own starters, so a difference can come from the game as well as from the engine: people have finer heads and clothes in 0.9.
 
 | Game | First picture, second visit, s | The page's thread, at the end, ms a frame | The graphics card, ms a frame |
 | --- | --- | --- | --- |
@@ -71,7 +71,7 @@ The price: about the fifth picture takes some 144 ms, at later visits too, where
 On a Mac mini M4 (Chrome, 1280x720, quality held at High, the screen's limit lifted) `start_third` draws 60 pictures a second over WebGL2 and 160 with WebGPU.
 
 ### A Radeon in a Windows PC, 0.9
-**All twelve starters hold 60 pictures a second on High at 1080p.** Radeon RX 6600M (8 GB), Ryzen 9 6900HX, Windows 11, driver 32.0.21030.2001, 28 December 2026. The card, the main thread and the starts: programs for Windows through Vulkan, 1920x1080, High, without a window, the middle of three rounds (b7379894c). Automatic: Chrome 159 with WebGPU, one run a game, after 40 s (d384e279b).
+**All twelve starters hold 60 pictures a second on High at 1080p.** Radeon RX 6600M (8 GB), Ryzen 9 6900HX, Windows 11, driver 32.0.21030.2001, 28 December 2026. The card, the main thread and the starts: programs for Windows through Vulkan, 1920x1080, High, without a window, the middle of three rounds (b4f652b36). Automatic: Chrome 159 with WebGPU, one run a game, after 40 s (649aa35b8).
 
 | Game | The card, ms | The main thread, ms | First picture, first start, s | Later starts, s | Automatic settles on |
 | --- | --- | --- | --- | --- | --- |
@@ -91,7 +91,7 @@ On a Mac mini M4 (Chrome, 1280x720, quality held at High, the screen's limit lif
 A first start has no shaders kept by the driver, and that is what takes long. That of `starter` was measured only while the PC was busy.
 
 ### An older AMD chip, 0.9
-**On an integrated Radeon Vega (Ryzen 5 3550H, 2019) High is too much at 1080p, and automatic quality finds what fits.** Bazzite Linux, Mesa 26.3.3, programs made for Linux, 1920x1080, 28 December 2026 (dc5e81ae2). High: `tools/bones profile` for 5 s, the middle of three. Automatic: one run in a window, 900 pictures with the first 4 to 9 s, in which it settles.
+**On an integrated Radeon Vega (Ryzen 5 3550H, 2019) High is too much at 1080p, and automatic quality finds what fits.** Bazzite Linux, Mesa 26.3.3, programs made for Linux, 1920x1080, 28 December 2026 (7b738dcfa). High: `tools/bones profile` for 5 s, the middle of three. Automatic: one run in a window, 900 pictures with the first 4 to 9 s, in which it settles.
 
 | Game | High: the card, ms | High: the processor, ms | Automatic settles on | then the card, ms | pictures a second |
 | --- | --- | --- | --- | --- | --- |
@@ -114,7 +114,7 @@ A first start has no shaders kept by the driver, and that is what takes long. Th
 ### Physics in a browser, beside other engines
 **On one thread no released engine was faster than `phys` in any of 18 scenes. What comes next from Box3D is.** Heaps, stacks, ragdolls, hulls, rain, bullets, rays, a turning drum: each engine in the same page, the same scene and the same step, checked by hand calculation. Bones's time divided by the other's, the geometric mean over the scenes that both can play (15 to 18; 12 on 4 threads); under 1 Bones is faster.
 
-Apple M5 Max, Chromium without a window, 28 December 2026, 1,056 runs, Bones 16e35d6d5. One scene more, two cars, counts for nothing: it takes a tenth of a millisecond.
+Apple M5 Max, Chromium without a window, 28 December 2026, 1,056 runs, Bones 64a913648. One scene more, two cars, counts for nothing: it takes a tenth of a millisecond.
 
 | Beside | 1 thread | 4 threads | 8 threads |
 | --- | --- | --- | --- |
@@ -126,7 +126,7 @@ Apple M5 Max, Chromium without a window, 28 December 2026, 1,056 runs, Bones 16e
 | Jolt, with SIMD | 0.38 | 0.40 | 0.46 |
 | Box3D as it stood on 15 December, not released | **1.07** | **1.28** | **1.29** |
 
-A dash: that engine has no build with threads for browsers, or none that we could use. The last state of `phys` (c22d20036), measured once more on such a Mac beside two of them: Havok 0.58, Jolt 0.38, 0.37 and 0.42. Median ms a tick there:
+A dash: that engine has no build with threads for browsers, or none that we could use. The last state of `phys` (9d7a31f35), measured once more on such a Mac beside two of them: Havok 0.58, Jolt 0.38, 0.37 and 0.42. Median ms a tick there:
 
 | Scene | Bones, 1 / 4 / 8 threads | Havok, 1 | Jolt, 1 / 4 / 8 |
 | --- | --- | --- | --- |
@@ -146,7 +146,7 @@ A dash: that engine has no build with threads for browsers, or none that we coul
 #### The same on Linux, in Chrome and Firefox
 **On one thread Bones is ahead of every released engine in 19 of 20 scenes, in both browsers, by the median tick.** The scene it loses, cars on wheels that are balls, takes 0.12 ms a tick. **It is not yet the best everywhere:** with 8 threads its slowest ticks are often behind, and the unreleased Box3D is faster with 4 and 8 threads, and in about half of the scenes with one.
 
-Intel Core Ultra 9 285K, Linux, 28 December 2026, Bones 43c768b8a, in a worker, on a machine that did nothing else. Chrome 148.0.7778.96 and Firefox 162.0.2, both without a window. Bones's time divided by the other's, the geometric mean over the scenes that both play; under 1 Bones is faster. In brackets: in how many of these scenes Bones is ahead. **Bold**: Bones is behind.
+Intel Core Ultra 9 285K, Linux, 28 December 2026, Bones 0717737b5, in a worker, on a machine that did nothing else. Chrome 148.0.7778.96 and Firefox 162.0.2, both without a window. Bones's time divided by the other's, the geometric mean over the scenes that both play; under 1 Bones is faster. In brackets: in how many of these scenes Bones is ahead. **Bold**: Bones is behind.
 
 The median tick:
 
@@ -202,7 +202,7 @@ The other engines were driven by us, with the settings their makers recommend as
 Outside a browser, on the same machine, Bones is ahead of Box3D 0.1.0, Rapier 0.36.1 and Jolt 5.7.0 in every scene but `ballsgentle` by the median, on 1, 4 and 8 threads: 0.55, 0.67 and 0.78 of Box3D's time in the mean. Beside the unreleased Box3D it is **1.09**, **1.25** and **1.30**.
 
 ### Bytes of 0.9
-**Eight of the twelve starters are smaller over the line than with 0.8.0, four are larger.** `game.wasm`, MB, one thread, Linux arm64, 0.8.0 → 0.9 (751ceeefd):
+**Eight of the twelve starters are smaller over the line than with 0.8.0, four are larger.** `game.wasm`, MB, one thread, Linux arm64, 0.8.0 → 0.9 (1df6d7a57):
 
 | Game | As it is | With `gzip -9` | Packed |
 | --- | --- | --- | --- |

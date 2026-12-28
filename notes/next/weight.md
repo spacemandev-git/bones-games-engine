@@ -488,3 +488,70 @@ Texture columns give format, width, height, layers, samples and mip levels. The 
 | 70 | 16588800 | rgba16float 1920 1080 1 1 1 | gfx.Chain.picture ← gfx.Chain.resize | Bound | live |
 | 71 | 2073600 | rg16float 960 540 1 1 1 | gfx.Chain.resize ← gfx.Frame.resize | Bound | live |
 | 72 | 2073600 | rg16float 960 540 1 1 1 | gfx.Chain.picture ← gfx.Chain.resize | None | live |
+
+## Room for 0.9 in the starters
+
+Measured on 28 December 2026 on a Mac mini M4 with LLD 23.1.2, one-thread builds, from `9f436f2b0` to `1696b2253` (which also has the last mends of the physics). Another LLD gives sizes up to 13 kB apart. Sizes in kB of `game.wasm`; the limit is a tenth over 0.6.0.
+
+| Starter | Before | Now | Saved | gzip 9 | Brotli 11 | Against 0.6.0 | Room |
+|---|---|---|---|---|---|---|---|
+| start_race | 4039 | 3851 | 188 | 1532 → 1478 | 1153 → 1115 | 4.3 % | 209 |
+| start_third | 8401 | 8040 | 361 | 3349 → 3253 | 2460 → 2400 | 5.5 % | 345 |
+| start_first | 7117 | 6793 | 324 | 2833 → 2743 | 2087 → 2030 | -0.1 % | 689 |
+| start_side | 7089 | 6764 | 326 | 2825 → 2734 | 2079 → 2022 | -0.2 % | 691 |
+| start_top | 11838 | 11386 | 452 | 4726 → 4619 | 3436 → 3368 | 5.8 % | 455 |
+| start_party | 8684 | 8350 | 334 | 3435 → 3355 | 2516 → 2465 | -0.8 % | 908 |
+| starter | 5483 | 5297 | 185 | 2161 → 2115 | 1614 → 1582 | -0.6 % | 567 |
+| show_players | 7422 | 7134 | 288 | 2942 → 2866 | 2156 → 2110 | 0.4 % | 682 |
+| start_tiles | 1686 | 1590 | 96 | 687 → 657 | 528 → 506 | 3.4 % | 100 |
+| start_boat | 3953 | 3767 | 186 | 1498 → 1445 | 1127 → 1089 | 4.2 % | 209 |
+| start_rogue | 2275 | 2162 | 113 | 931 → 900 | 717 → 694 | 2.4 % | 161 |
+| start_platform | 2188 | 2075 | 113 | 895 → 861 | 689 → 666 | 3.0 % | 141 |
+
+### Where the bytes had come from
+
+`start_third` against 0.6.0, by package: `model` +250, `figure` +151, `gfx` +144, `kit` +109, `ui` +82, `fewer` +53 (new), `geo` +46, `phys` +24, `nav` +23, texts and tables +82. The runtime lost 211 and `agent` 66. `start_top` has `foliage` with 204 on top, for mods may name `plants`.
+In 900 frames without input 3.2 of the 7.4 MB of code in `start_third` were never entered, and 7.1 of 10.6 in `start_top`. Nearly all of that is there because a scene, a recipe or a mod may name it.
+
+### What was done
+
+| Step | start_third | start_top | start_tiles | With gzip | Costs |
+|---|---|---|---|---|---|
+| Link with `-O2`, not `-O3` | 154 | 207 | 22 | 38, 51, 6 | nothing, once three places were mended |
+| Fold equal functions, `tools/wasm/fold.mjs` | 79 | 129 | 19 | 7, 15, 0 | 0.1 to 0.4 s a build |
+| A dropped graft is kept as it came, so no compressor | – | 79 | – | 28 for start_top | nothing |
+| `held.streams` | 38 | – | 38 | | nothing |
+| What cannot run in a browser, or has nothing to read | 111 | 59 | 17 | | nothing |
+
+- **`-O3` writes out more loops.** LLVM lets a loop grow to 300 there and to 150 at `-O2`; that is 90 of the 154 kB. Three places had lived on it: `voxel.Column.is` (28 % slower without), `terrain.Range.at` (3 %) and `mat`'s `scatter`, which only Safari's engine showed: 3 % of the longest frame of `start_third`. The first two say `@inline(always)`, the third works out once a row what the row has in common.
+- **Folding saves compiling, not sending.** Equal functions pack well, so gzip had them already. A pointer is a place in the call table and every place keeps its number.
+- **To find what nobody calls**, take the tree of calls from the wasm, ask which function alone keeps which others, and mark in a run what is entered. Whole branches without one entry, sorted by weight, name the candidates at once.
+
+### How the times were measured
+
+The 34 systems of `games/same`, eight scenes of the physics comparison and `start_third` without a card (`tools/bench-start.mjs`, with buffers that keep what is written: thinning reads corners back, and zeros trap). Old and new side by side or in turns, the best of all rounds. V8 by node, Safari's engine by `jsc`, which macOS brings (`JavaScriptCore.framework/Versions/A/Helpers/jsc`): no window needed. Results are the same to the bit everywhere.
+Physics within 1.4 %, mostly 0.5, with one thread and with four. The rest within 1 %, except `cloth` +1.3 % in V8 (+0.4 % in Safari's engine) and `levels`, which reads anything from -2.2 to +1.5 % and takes 6 ms. In Firefox, measured on another machine for `-O2` alone, `town` is 3.8 % and `net` 3.2 % slower, the other systems within 2 %, and `cells` 9 to 11 % faster; that was accepted.
+Pictures: `start_third` is the same to the pixel where both builds catch the same frame, `start_top` differs from before no more than from itself.
+
+### What could still be won
+
+| What | About | Price |
+|---|---|---|
+| Copy functions of 25 instructions between modules, not 40 | 200 in `start_third` at `-O2`; 550 at 15 | 5 % slower on average and up to 20 % in places, until every hot small function says `@inline(always)`: days of measuring |
+| Looks of the sky by name in flat games | 17 in `start_tiles` | a flat game with `look:` has to be told from one without |
+| `anim.HumanDesc.make` | 57 in games with people | it is the plain person who comes when a name is wrong; another would have to stand in |
+| `wasm-opt` | 3.6 % of what is sent | a new dependency for everybody who builds |
+
+**The next step**, if room is short again: the first line of the table, one package at a time. Lower the limit, let `games/same` name the system that suffers, take the profile of that one, and mark the one or two functions it shows. The three mends above were found that way, each in minutes; what takes long is to be sure in three browsers.
+`held.streams` counts on this: only a game's own code calls `add_stream`. An engine package that calls it one day has to ask for the part in `tools/wasm/held.mjs`, or its sound stays silent in browsers.
+
+### Tried and left
+
+| What | Brought | Why not |
+|---|---|---|
+| LLVM's own merging, `-enable-merge-functions` | 7 kB | it looks inside one module only; `fold.mjs` finds eleven times as much |
+| Lower limits for copying inside a module (`-inline-threshold` 60 to 150) | 24 to 27 kB at `-O2` | little, and it would touch every loop |
+| Unrolling to 60 instead of 150 | 8 kB | the same |
+| `-O3` with unrolling at 150 | 90 kB | `-O2` brings 154 at the same speed |
+| Wrapped columns and row hashes of `mat`'s `worley` worked out once | 20 % of that function natively | no game measured here felt it, and it cost 3 kB. The bits were equal, so it is there for whoever needs it |
+| A track that brings its own decoder as a function | would need no list of words | Blood refuses functions in what a game keeps between frames |

@@ -1,6 +1,6 @@
 # The trial games of the interface critic
 
-Nine interfaces built on 28 December 2026 with Bones as it stood on `join/0.9` (923ea3e73), by a newcomer's rules: read were only `AGENTS.md`, `bones guide third`, `bones guide interface`, `engine/ui/README.md` and `bones api`. The verdict is in `notes/next/ui/verdict.md`.
+Nine interfaces built on 28 December 2026 with Bones as it stood on `join/0.9` (682821a8c), by a newcomer's rules: read were only `AGENTS.md`, `bones guide third`, `bones guide interface`, `engine/ui/README.md` and `bones api`. The verdict is in `notes/next/ui/verdict.md`.
 
 They lie here and not under `games/`, so that no suite counts them. To run one, copy its folder into `games/`:
 

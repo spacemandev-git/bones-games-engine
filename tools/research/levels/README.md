@@ -19,7 +19,7 @@ OLD_DUMP=path/to/old/levels_dump sh tools/research/levels/run2.sh   # dump old a
 node judge/make2.mjs DIR && node judge/make2x.mjs DIR && node judge/tasks.mjs DIR     # kits: old against new, a second agent, rot.js; then the first agent
 LJ_ROUND=judge2 node judge/sentences.mjs DIR sonnet; LJ_ROUND=judge2 node judge/score.mjs DIR
 ```
-`recipes/` holds the texts of the joined state, `recipes/old/` those round one judged. The dumper for the old ones is built from the commit of round one (`git checkout eab6df1d1`, build `levels_dump.main`, come back). `rivals/agent2/` is the second agent's work. `judge/sentences.mjs` keeps an order once written, so a second run no longer shuffles it.
+`recipes/` holds the texts of the joined state, `recipes/old/` those round one judged. The dumper for the old ones is built from the commit of round one (`git checkout 0e69ce1e5`, build `levels_dump.main`, come back). `rivals/agent2/` is the second agent's work. `judge/sentences.mjs` keeps an order once written, so a second run no longer shuffles it.
 
 ## Parts
 | | |
