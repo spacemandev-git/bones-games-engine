@@ -1,12 +1,14 @@
-/// `net_bench PLAYERS THINGS SIDE [CROWDED] [TICKS] [BUDGET]`: a world SIDE metres wide where everybody walks and a third of the
+/// `net_bench PLAYERS THINGS SIDE [CROWDED] [TICKS] [BUDGET] [SHOTS]`: a world SIDE metres wide where everybody walks and a third of the
 /// other things move each tick. CROWDED of the players share one square of 40 metres. Player 1 has a client; what the others say is made up.
+/// With SHOTS the server remembers its players and judges so many shots of 60 m in each tick by what the shooters saw.
 namespace net_bench
 
 @derive(Copy) struct Walk { x: f32, z: f32, a: f32 }
-struct World { s: net.Server, r: net.Rng, walks: Vec<Walk>, players: u32, crowded: u32, things: u32, c: net.Client, last: Vec<Vec<u32>> = [], down: Vec<Vec<Vec<u8>>> = [], up: Vec<Vec<u8>> = [] }
+struct World { shots: bool, s: net.Server, r: net.Rng, walks: Vec<Walk>, players: u32, crowded: u32, things: u32, c: net.Client, last: Vec<Vec<u32>> = [], down: Vec<Vec<Vec<u8>>> = [], up: Vec<Vec<u8>> = [] }
 
-fn World.new(players: u32, things: u32, side: f32, crowded: u32, budget: u64) -> World {
-    let w = World { s: net.Server.new(net.ServerDesc { fields: 8, radius: 60.0, budget }), r: net.Rng { state: 77 }, walks: [], players, crowded, things, c: net.Client.new(net.ClientDesc {}) }
+fn World.new(players: u32, things: u32, side: f32, crowded: u32, budget: u64, shots: u64) -> World {
+    let w = World { shots: shots > 0, s: net.Server.new(net.ServerDesc { fields: 8, radius: 60.0, budget }), r: net.Rng { state: 77 }, walks: [], players, crowded, things, c: net.Client.new(net.ClientDesc {}) }
+    if shots > 0 { w.s.hull(4, net.Hull {}) }
     for id in 1..=things {
         let wide = if id <= crowded { 40.0f32 } else { side }
         w.walks.push(Walk { x: (w.r.unit() - 0.5) * wide, z: (w.r.unit() - 0.5) * wide, a: w.r.unit() * 6.28 })
@@ -18,7 +20,7 @@ fn World.put(mut w: World, id: u32) {
     let p = w.walks[id.to_u64() - 1]
     let owner = if id <= w.players { id } else { 0 }
     let n = id.to_i32()
-    w.s.put(id, (id & 3).to_u8(), owner, p.x, p.z, [net.quant(p.x, 0.01), 0, net.quant(p.z, 0.01), net.quant(p.a, 0.02), 100, 3, n * 79, n * 1047])
+    w.s.put(id, if owner != 0 && w.shots { 4 } else { (id & 3).to_u8() }, owner, p.x, p.z, [net.quant(p.x, 0.01), 0, net.quant(p.z, 0.01), net.quant(p.a, 0.02), 100, 3, n * 79, n * 1047])
     if owner != 0 { w.s.look(id, p.x, p.z) }
 }
 /// Everybody walks on at 4 m/s and 20 ticks a second.
@@ -71,8 +73,10 @@ pub fn main() -> u8 {
         let side = arg(a, 2, 1700).to_f32()
         let crowded = arg(a, 3, 0).to_u32()
         let ticks = arg(a, 4, 40)
-        let w = World.new(players, things, side, crowded, arg(a, 5, 1000))
-        let took: Vec<Vec<i64>> = Vec.filled(5, [])
+        let shots = arg(a, 6, 0)
+        let w = World.new(players, things, side, crowded, arg(a, 5, 1000), shots)
+        let took: Vec<Vec<i64>> = Vec.filled(6, [])
+        let struck: u64 = 0
         let (bytes, most, shown, hash): (u64, u64, u64, u64) = (0, 0, 0, 0)
         let seen = net.Seen {}
         let warm: u64 = 30
@@ -84,7 +88,14 @@ pub fn main() -> u8 {
                 w.confirm(w.last[t - 2])
                 let _ = w.s.hear(1, w.up[t - 2])
             }
+            let shot_at = now()
+            for _ in 0..shots {
+                let uid = 1 + w.r.below(w.players.to_u64()).to_u32()
+                let (p, a) = (w.walks[uid.to_u64() - 1], w.r.unit() * 6.28)
+                if w.s.shot(uid, [p.x, 1.6, p.z], [p.x + a.cos() * 60.0, 1.0, p.z + a.sin() * 60.0]) is .Some(_) { struck += 1 }
+            }
             let t2 = now()
+            if t >= warm { took[5].push(t2 - shot_at) }
             w.s.ask_all()
             w.s.prepare()
             let t3 = now()
@@ -116,7 +127,7 @@ pub fn main() -> u8 {
         }
         let share: u64 = 0
         for v in w.s.viewers { share += v.memory() }
-        std.sys.Stdio.eprintln("$players players ($crowded in a square), $things things, ${side.to_u64()} m, ${std.tasks.Tasks.width()} threads: walk and put ${middle(mut took[0], 50)} us, sort ${middle(mut took[1], 50)} us, snapshots ${middle(mut took[2], 50)} us (best tenth ${middle(mut took[2], 10)}, 99 % ${middle(mut took[2], 99)}); ${bytes / ticks / players.to_u64()} bytes each, at most $most; ${share / players.to_u64() / 1024} KB a player; a client has $shown, reads ${middle(mut took[3], 50)} us, shows ${middle(mut took[4], 50)} us; hash $hash")
+        std.sys.Stdio.eprintln("$players players ($crowded in a square), $things things, ${side.to_u64()} m, ${std.tasks.Tasks.width()} threads: walk and put ${middle(mut took[0], 50)} us, sort ${middle(mut took[1], 50)} us, snapshots ${middle(mut took[2], 50)} us (best tenth ${middle(mut took[2], 10)}, 99 % ${middle(mut took[2], 99)}); ${bytes / ticks / players.to_u64()} bytes each, at most $most; ${share / players.to_u64() / 1024} KB a player; a client has $shown, reads ${middle(mut took[3], 50)} us, shows ${middle(mut took[4], 50)} us${if shots > 0 { "; $shots shots ${middle(mut took[5], 50)} us, best tenth ${middle(mut took[5], 10)}, $struck struck, ${w.s.memory_of_past() / 1024} KB to look back" } else { "" }}; hash $hash")
         0
     }
 }

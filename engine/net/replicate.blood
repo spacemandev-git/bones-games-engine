@@ -63,6 +63,9 @@ pub fn Shape.of(fields: [Field]) -> Shape {
     /// Bits of an input that mean a press, such as a jump. When too many inputs wait and one must be left out, its presses go with the
     /// next, so none is lost. Name them if your inputs have any: at 0, a press can get lost when the inputs of every tick differ, as with a mouse.
     pub presses: u64 = 0
+    /// Ticks for which the server remembers where things with a `Server.hull` were, and with that the most that anybody's screen may be late,
+    /// honest or not. 0: `net.fair(20)`; `realm` takes its own ticks a second. Without a hull nothing is remembered or sent for it.
+    pub recall: u32 = 0
 }
 /// Where something is, or where a member looks from.
 @derive(Copy) pub struct Place {
@@ -73,6 +76,8 @@ pub fn Shape.of(fields: [Field]) -> Shape {
     pub layer: u32 = 0
     /// Members and things of one group (not 0) see each other wherever they are.
     pub group: u32 = 0
+    /// How a thing is turned, in radians around the upright axis, as `math.Quat.from_rotation_y`: 0 faces -Z. Only `Server.shot` and its like ask for it.
+    pub turn: f32 = 0.0
 }
 /// How much a kind of thing matters.
 @derive(Copy) pub struct Kind {
@@ -98,6 +103,8 @@ pub struct Stage {
     kinds: Vec<Kind>
     grid: Grid
     ties: Ties = Ties {}
+    /// Something has a hull: clients are asked what is on their screens.
+    recalls: bool = false
 }
 /// Words for one member, or for everybody (`to` is 0).
 pub struct Word { pub to: u32, pub call: u16, pub reliable: bool, pub data: Vec<u8> }
@@ -121,12 +128,13 @@ pub struct Server {
     births: u32 = 0
     dirty: bool = true
     desk: Desk = Desk {}
+    trail: Trail = Trail {}
 }
 pub fn Server.new(d: ServerDesc) -> Server {
     let n = std.num.clamp(if d.shape.count > 0 { d.shape.count.to_u64() } else { d.fields }, 1, 32)
     let shape = if d.shape.count > 0 { d.shape } else { Shape.of(Vec.filled(n, Field {})) }
     let radius = d.radius.clamp(1.0, 100000.0)
-    let desc = ServerDesc { fields: n, shape, radius, margin: d.margin.clamp(0.0, 100000.0), budget: std.num.clamp(d.budget, 100, 60000), packet: std.num.clamp(d.packet, 100, 60000), most: std.num.clamp(d.most, 1, 8000), far_every: std.num.clamp(d.far_every, 1, 60), ..d }
+    let desc = ServerDesc { fields: n, shape, radius, margin: d.margin.clamp(0.0, 100000.0), budget: std.num.clamp(d.budget, 100, 60000), packet: std.num.clamp(d.packet, 100, 60000), most: std.num.clamp(d.most, 1, 8000), far_every: std.num.clamp(d.far_every, 1, 60), recall: if d.recall == 0 { fair(20) } else { std.num.min(d.recall, RECALL) }, ..d }
     Server { desc, stage: Stage { desc, shape, kinds: Vec.filled(256, Kind {}), grid: Grid { cell: (desc.radius + desc.margin) / 3.0 } } }
 }
 /// Says how much things of this kind matter.
@@ -222,13 +230,19 @@ pub fn Server.forget(mut s: Server, uid: u32) {
     let _ = s.viewers.swap_remove(i.to_u64()) catch { NotFound {} => return }
     if i.to_u64() < s.viewers.len() { s.uids.set(s.viewers[i.to_u64()].uid, i) }
 }
-/// The member's next input, oldest first, one per tick; `None` when it is late, so repeat the last or do nothing.
+/// The member's next input, oldest first, one per tick; `None` when it is late, so repeat the last or do nothing. `Server.shot` then goes
+/// by what was on their screen when they gave it.
 pub fn Server.input(mut s: Server, uid: u32) -> Option<u64> {
     let i = s.viewer(uid)
-    if s.viewers[i].inputs.is_empty() { return .None }
+    if s.viewers[i].inputs.is_empty() {
+        // Their screen goes on meanwhile.
+        s.viewers[i].moment += PARTS
+        return .None
+    }
     let first = s.viewers[i].inputs[0]
     s.viewers[i].inputs.drop_front(1)
     s.viewers[i].used = first.0
+    s.viewers[i].moment = first.2
     .Some(first.1)
 }
 /// Takes a client's inputs and confirmation, as `Client.report` wrote them.
@@ -239,16 +253,22 @@ pub fn Server.hear(mut s: Server, uid: u32, data: [u8]) -> bool {
     let first = d.u32()
     let got: Vec<u64> = []
     for _ in 0..d.upto(64) { got.push(read_input(mut d)) }
+    let moments: Vec<u64> = if s.stage.recalls { read_moments(mut d, s.tick, got.len()) } else { [] }
     if d.bad || first > FAR { return false }
     let i = s.viewer(uid)
     if seen > s.viewers[i].seen && seen <= s.viewers[i].seq {
+        if s.stage.recalls { for f in s.viewers[i].flights { if f.packet == seen { s.viewers[i].known = f.tick } } }
         s.viewers[i].seen = seen
         s.viewers[i].mask = mask
     }
     let newest = if s.viewers[i].inputs.is_empty() { s.viewers[i].used } else { s.viewers[i].inputs[s.viewers[i].inputs.len() - 1].0 }
     for k in 0..got.len() {
         let q = first + k.to_u32()
-        if q > newest { s.viewers[i].inputs.push((q, got[k])) }
+        if q <= newest { continue }
+        // Not before the input that came before it, and nothing that they do not have.
+        let least = if s.viewers[i].inputs.is_empty() { s.viewers[i].moment } else { s.viewers[i].inputs[s.viewers[i].inputs.len() - 1].2 }
+        let most = s.viewers[i].known.to_u64() * PARTS
+        s.viewers[i].inputs.push((q, got[k], std.num.max(if k < moments.len() { std.num.min(moments[k], most) } else { most }, least)))
     }
     // Never let a burst build up more than a few ticks of delay.
     let late = s.viewers[i].late.to_u64()
@@ -289,6 +309,7 @@ pub fn Server.ask_all(mut s: Server) { for v in mut s.viewers { v.asked = true }
 /// First part of `publish`: sorts all things by where they are.
 pub fn Server.prepare(mut s: Server) {
     s.stage.tick = s.tick
+    if s.stage.recalls { s.remember() }
     if !s.dirty { return }
     s.dirty = false
     s.stage.era += 1
