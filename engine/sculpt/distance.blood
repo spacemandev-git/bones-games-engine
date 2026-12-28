@@ -166,7 +166,8 @@ fn Lump.away(l: Lump, p: math.Vec3, fine: bool) -> f32 {
 }
 fn Part.fold(s: Part, p: math.Vec3) -> math.Vec3 { if s.mirror { v3(p.x.abs(), p.y, p.z) } else { p } }
 /// The clay of part `k` without what is stamped on it.
-fn Recipe.bare(r: Recipe, k: u64, p0: math.Vec3, fine: bool) -> f32 {
+fn Recipe.bare(r: Recipe, k: u64, p: math.Vec3, fine: bool) -> f32 { if r.tile.x > 0.0 { r.tiled(p, { q => r.bare_here(k, q, fine) }) } else { r.bare_here(k, p, fine) } }
+fn Recipe.bare_here(r: Recipe, k: u64, p0: math.Vec3, fine: bool) -> f32 {
     let s = r.parts[k]
     let p = s.fold(p0)
     let d: f32 = 1.0e9
@@ -192,10 +193,12 @@ fn Recipe.bare(r: Recipe, k: u64, p0: math.Vec3, fine: bool) -> f32 {
         }
         let far = box_away(p, l.lo, l.hi)
         if l.form == .Hand { let e = if far > 0.03 { far } else { r.hands[l.own.to_u64()].away(r.body, p, fine) }; d = if d > 1.0e8 { e } else { melt(d, e, l.blend) }; continue }
-        if far > l.blend + 0.02 && far > d + l.blend { continue }
-        // Too far to melt with what is there: a lump is never nearer than its box, and says at least half of it.
-        if far > 0.0 && d < 1.0e8 && far * 0.5 > l.blend + if l.carve { -d } else { d } { continue }
+        // Too far to melt with what is there: a lump is never nearer than its box, and one that is left out while it still reaches there leaves a step.
+        // A flat ball says less than its box. To take the box's word gives it flat sides, so what it lacks comes softly, over the width of its joint.
+        let (b, flat) = (l.blend.max(0.0005), l.form == .Ball)
+        if far > 0.0 && d < 1.0e8 && far > if flat { b * 2.0 } else { b } + if l.carve { -d } else { d } { continue }
         let e = if far > 0.08 + l.blend { far } else { l.away(p, fine) }
+        if far > 0.0 && e < far { e = if flat { far.min(e + far * far / (b * 4.0)) } else { far } }
         if d > 1.0e8 { if !l.carve { d = e } } else if l.carve { d = -melt(-d, e, l.blend.max(0.0005)) } else { d = melt(d, e, l.blend.max(0.0005)) }
     }
     d
@@ -235,14 +238,45 @@ fn Recipe.ground(r: Recipe, k: u64, p: math.Vec3) -> f32 {
 }
 /// How far `p` is from the surface of part `k`, with those marks that are at least `least` metres deep.
 fn Recipe.distance(r: Recipe, k: u64, p: math.Vec3, least: f32) -> f32 {
-    let d = r.bare(k, p, least <= 0.0)
+    if r.tile.x <= 0.0 { return r.distance_here(k, p, least) }
+    let d = r.tiled(p, { q => r.distance_here(k, q, least) })
+    // Only the net ends, a little beyond the border, where it is cut; what paints it sees the ground go on.
+    if least > 0.004 && least < 1.0 { d.max(p.x.abs() - r.tile.x * 0.5 - PAST).max(p.z.abs() - r.tile.y * 0.5 - PAST) } else { d }
+}
+/// Where a place lies in the tile, and how much of the far side is mixed in there: over the last eighth more and more, half at the border.
+fn Recipe.in_tile(r: Recipe, p: math.Vec3) -> (math.Vec3, math.Vec2) {
+    let (w, d) = (r.tile.x, r.tile.y)
+    let q = v3(p.x - w * (p.x / w).round(), p.y, p.z - d * (p.z / d).round())
+    (q, v2(smooth(w * 0.375, w * 0.625, q.x.abs()), smooth(d * 0.375, d * 0.625, q.z.abs())))
+}
+/// What `f` says of a place in a tile, mixed with what it says of the same place seen from the tiles beside it.
+fn Recipe.tiled(r: Recipe, p: math.Vec3, f: math.Vec3 -> f32) -> f32 {
+    let (q, w) = r.in_tile(p)
+    let (x, z) = (if q.x > 0.0 { -r.tile.x } else { r.tile.x }, if q.z > 0.0 { -r.tile.y } else { r.tile.y })
+    let d = f(q)
+    if w.x > 0.0 { d = mixf(d, f(v3(q.x + x, q.y, q.z)), w.x) }
+    if w.y > 0.0 {
+        let e = f(v3(q.x, q.y, q.z + z))
+        if w.x > 0.0 { e = mixf(e, f(v3(q.x + x, q.y, q.z + z)), w.x) }
+        d = mixf(d, e, w.y)
+    }
+    d
+}
+fn Recipe.distance_here(r: Recipe, k: u64, p: math.Vec3, least: f32) -> f32 {
+    let d = r.bare_here(k, p, least <= 0.0)
     if d > 0.05 || d < -0.03 || least > 1.0 { return d }
     let s = r.parts[k]
     let q = s.fold(p)
     // Steep sides of folds are nearer than they look from the pattern.
     if r.cloths.len() > 0 { let h = r.lifted(k, p); if h != 0.0 { d = (d - h) * 0.86 } }
     if r.look.part == k.to_i32() { d -= r.brow_high(p, least) }
-    for t in s.stamps { if t.only * p.x < 0.0 { continue }; if t.deep > 0.0 && (least <= 0.0 || t.bulk >= least) { d -= t.at(q, r.dot).0 } }
+    let sunk: f32 = 0.0
+    for t in s.stamps { if t.only * p.x < 0.0 { continue }; if t.deep > 0.0 && (least <= 0.0 || t.bulk >= least) {
+        let up = t.at(q, r.dot).0
+        if up < 0.0 && s.over >= 0 { sunk += up } else { d -= up }
+    } }
+    // What is sunk into a plate is pressed into the sheet: its other side goes along, or it would be thinned from both sides and have holes.
+    if sunk < 0.0 { let mid = r.ground(k, q) + s.thick * 0.5 - if r.cloths.len() > 0 { r.lifted_under(k, p) } else { 0.0 }; d += (mid - sunk).abs() - mid.abs() }
     if s.worn { for m in r.parts { if m.flush && m.over == k.to_i32() {
         // A light body carries its plates as stamps.
         let f = m.fold(p)
@@ -255,7 +289,8 @@ fn Recipe.distance(r: Recipe, k: u64, p: math.Vec3, least: f32) -> f32 {
     d
 }
 /// All parts together. With `but` one of them is left out.
-fn Recipe.distance_all(r: Recipe, p: math.Vec3, but: u64, least: f32) -> f32 {
+fn Recipe.distance_all(r: Recipe, p0: math.Vec3, but: u64, least: f32) -> f32 {
+    let p = if r.tile.x > 0.0 { r.in_tile(p0).0 } else { p0 }
     let d: f32 = 1.0e9
     for k in 0..r.parts.len() {
         if k == but || r.parts[k].flush || r.parts[k].away { continue }

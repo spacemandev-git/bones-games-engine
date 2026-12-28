@@ -83,7 +83,9 @@ fn Recipe.known_mats(mut r: Recipe, l: Line) {
     for w in l.w[1..l.w.len()] {
         let n = if w.starts_with("mat=") { w[4..w.len()].clone() } else if k == "part" || k == "plate" { w.clone() } else { continue }
         if r.mat_named(n) >= 0 || !model.finish_names().contains(n) { continue }
-        r.mats.push(stock(n, n) catch { Bad { .. } => continue })
+        let s = stock(n, n) catch { Bad { .. } => continue }
+        s.tamed()
+        r.mats.push(move s)
     }
 }
 /// What only the end of a text shows: parts without a shape, bones that are not there, things too large to be laid out.
@@ -204,7 +206,7 @@ fn path_of(l: Line, b: Board, shut: bool) -> Path fails { Bad } {
         }
         p = move o
     }
-    Path.of(move p, shut)
+    Path.of(move p, shut).round(b)
 }
 /// A field on a part with `mirror` that ends at the middle goes on beyond it, or its rim would run down the middle of the whole.
 /// One that lies on the other side alone would never be seen, so it is refused.
@@ -217,7 +219,7 @@ fn Path.over_middle(s: Path, b: Board) -> Path fails { Bad } {
     if !s.shut { return s.clone() }
     let n = s.p.len()
     let mid = [q.x.abs() < 0.0001 for q in s.p]
-    Path.of([if mid[i] && (mid[(i + 1) % n] || mid[(i + n - 1) % n]) { v2(-0.02 * side, s.p[i].y) } else { s.p[i] } for i in 0..n], true)
+    Path.of([if mid[i] && (mid[(i + 1) % n] || mid[(i + n - 1) % n]) { v2(-0.02 * side, s.p[i].y) } else { s.p[i] } for i in 0..n], true).round(b)
 }
 fn Recipe.read(text: str, move body: Option<Body>) -> Recipe fails { Bad } {
     let r = Recipe { body: move body }
@@ -263,6 +265,7 @@ fn Recipe.read(text: str, move body: Option<Body>) -> Recipe fails { Bad } {
     }
     r.whole_enough()?
     r.pieces_whole()?
+    r.modules_whole()?
     r.weighed()
     r
 }
@@ -279,8 +282,8 @@ fn Recipe.layer(mut r: Recipe) {
         q.name = "${p.name}_${i + 1}"
         q.gap += p.rise * (n - 1 - i).to_f32()
         let by = p.step.scale(i.to_f32())
-        q.path = Path.of([a.add(by) for a in p.path.p], p.path.shut)
-        for t in mut q.stamps { if t.path.p.len() > 0 { t.path = Path.of([a.add(by) for a in t.path.p], t.path.shut) } }
+        q.path = Path { turn: p.path.turn, ..Path.of([a.add(by) for a in p.path.p], p.path.shut) }
+        for t in mut q.stamps { if t.path.p.len() > 0 { t.path = Path { turn: t.path.turn, ..Path.of([a.add(by) for a in t.path.p], t.path.shut) } } }
         r.parts.push(move q)
     }
 }
@@ -291,6 +294,11 @@ fn Recipe.line(mut r: Recipe, l: Line, mut row: Option<Lump>, mut board: Board) 
         r.name = l.w[1].clone()
         if r.parts.len() > 0 { fail Bad { why: "`sculpt NAME` stands in the first line, once" } }
         r.scale = l.num("scale", 1.0)?
+        let t = l.nums("tile")?
+        if t.len() == 2 {
+            r.tile = v2(t[0], t[1])
+            if !(t[0] > 0.05 && t[1] > 0.05) { fail Bad { why: "`tile=` is how wide the piece is along X and Z, such as `tile=1.2,1.2`" } }
+        }
         // Which way dirt runs: down, or along the wind for what flies.
         let w = l.nums("flow")?
         if w.len() == 3 { r.flow = at3(w)?.normalize_or_zero() }
@@ -306,6 +314,8 @@ fn Recipe.line(mut r: Recipe, l: Line, mut row: Option<Lump>, mut board: Board) 
         s.glow = l.num("glow", 0.0)?
         s.edge = l.num("edge", s.edge)?
         s.line = l.num("line", s.line)?
+        s.field = l.num("field", s.field)?
+        s.strong = l.has("strong")
         for (name, i) in [("wear", 0u32), ("dirt", 1), ("mottle", 2), ("spots", 3), ("blotch", 4), ("wash", 5), ("lines", 6)] {
             let t = l.text(name)
             if t.is_empty() { continue }
@@ -316,10 +326,12 @@ fn Recipe.line(mut r: Recipe, l: Line, mut row: Option<Lump>, mut board: Board) 
             let c = color(bare)?
             if i == 0 { s.wear = n; s.worn = c } else if i == 1 { s.dirt = n; s.dirty = c } else if i == 2 { s.mottle = n; s.second = c } else if i == 3 { s.spots = n; s.third = c } else if i == 4 { s.blotch = n; s.fourth = c } else if i == 5 { s.wash = n; s.fifth = c } else { s.lines = n; s.sixth = c }
         }
+        s.tamed()
         r.mats.push(move s)
         return
     }
     if k == "wear" { r.wears.push(Wear.of(l)?); return }
+    if k == "module" { r.modules.push(Module.of(l)?); return }
     if k == "bone" {
         // bone NAME (joint) (end) of=PARENT pair
         let p = l.points()?
@@ -575,7 +587,7 @@ fn Recipe.line(mut r: Recipe, l: Line, mut row: Option<Lump>, mut board: Board) 
         let (deep, wide): (f32, f32) = match mark { .Groove => (0.003, 0.004), .Bolt => (0.002, 0.012), .Paint => (0.0, 0.001), .Slats => (0.006, 0.001), .Grain => (0.002, 0.02), .Ribs => (0.003, 0.02), .Crease => (0.003, 0.012), .Folds => (0.003, 0.002), .Layers => (0.02, 0.01), .Cover => (0.0, 0.06), .Crest => (0.006, 0.03), .Crack => (0.012, 0.012), .Craters => (0.03, 0.12), .Inset => (0.003, 0.001), .Raise => (0.003, 0.0015), _ => (0.003, 0.003) }
         let s = Stamp { mark, board: b, deep: l.num("deep", deep)?, wide: l.num("wide", wide)?, step: l.num("step", 0.012)?, stretch: l.num("stretch", 1.0)?, mat }
         if mark == .Crease { s.stretch = l.num("n", 1.0)?.max(1.0); s.step = l.num("step", s.wide * 1.6)? }
-        if l.has("ridge") || k == "dent" { s.step = -1.0 }
+        if l.has("ridge") || k == "dent" || (mark == .Bolt && l.has("hole")) { s.step = -1.0 }
         if mark == .Crest { s.deep = l.num("high", s.deep)? }
         s.only = if l.has("left") { -1.0 } else if l.has("right") { 1.0 } else { 0.0 }
         if mark == .Bricks { let e = l.nums("size")?; if e.len() == 2 { s.stretch = e[0]; s.step = e[1] } }

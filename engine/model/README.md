@@ -212,7 +212,7 @@ cuts too; where a wall is too thick for the part the line is refused, with the t
 
 Limits: cuts want closed solids; of a surface with open edges they take or leave pieces and close nothing. UVs of a plain
 `finish` repeat, so painting details needs `atlas`; it projects along the axes, keeps no texture for skinned or glass
-meshes, and fills about half the square. Skin weights come from distance to bones, not heat. Clips are keyed turns, moves
+meshes, and fills 60 to 80 % of the square. Skin weights come from distance to bones, not heat. Clips are keyed turns, moves
 and scales; there is no IK. The picture renderer is a small ray tracer for judging shape, not a match for the engine's
 look. LODs under about 20 % may lose very thin parts that are not marked `keep`; `atlas` forgets the marks, so make the levels first.
 

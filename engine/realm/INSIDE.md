@@ -63,6 +63,18 @@ newest, asks there for a number to be said back, and once that came, answers the
 4. Either side that hears nothing on the line for a second goes home. `Session.moved` sends again what was on its way; numbers of packets see to it that nothing counts twice, and which way came first does not matter.
 5. A WebSocket that breaks meanwhile is dialled again while the line goes on, and becomes the new `home` with its first packet.
 
+## A recording
+`record.blood` writes, `replay.blood` plays, `net/tape.blood` has what both need of a `net.Server`.
+1. `Gate` tells its `Journal` before each call into the world: who asks to come in, enters, leaves, a message. After `World.tick` follows what each took with `input`: compared before and after, so `net.Server` itself knows nothing of a recording.
+   Queues, losses and confirmations are not written, for a world cannot see them; the moment on the screen, which `shot` goes by, is.
+2. The check of a tick is a handful of **plain sums** modulo a prime (`Server.sums`): sixteen heaps of things, each summed once as it is and once times the thing's id, and one sum for each number of `put`. If one thing differs, the quotient of the
+   two differences of its heap is its id, and the difference of the number's sum is what to add to get what it was. So 200 bytes a tick tell which thing, which number and both values, without a copy of the world. With more differences than heaps only the numbers are named.
+3. Once a second the bytes go through a queue to a thread that packs them (one zstd stream for each part, flushed) and appends them with length and checksum. The queue holds 20; when it is full, the recording ends. The world never waits.
+4. A part begins with `World.save`, `Server.keep` and the store. The store is not copied for that: the writing thread keeps one of its own and is told what changes. While a recording runs, the store is therefore in memory twice.
+5. The replay does what `Gate` does around each call (`look` before `enter`, `forget` after `leave`) and `Server.pass` instead of making snapshots. At the beginning of each later part it holds its own `World.save` against the recorded one.
+
+Whatever `Gate` comes to do to the world or its `net.Server` between two ticks has to be told to the journal and done in `Replay.step` as well: the test "a recorded session plays again to the same" fails otherwise only if its small world notices.
+
 ## Logging in
 **How a login and a tick stay apart.** A password costs about 15 ms of Argon2id, so its answer cannot be there when the session is welcomed. The
 gate keeps such a visitor without a place in the world. After every tick `Realm.logins` (`Gate.ask`) hands new hellos to `Accounts.ask`, which answers

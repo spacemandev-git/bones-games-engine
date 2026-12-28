@@ -101,3 +101,65 @@ test "a net that is folded is counted, a blade is not" {
     let (bad, _all) = r.folded(0, s)
     assert bad > 0.0005 && bad < 0.005
 }
+/// The picture `i` at a place between texels, the mean of the four round it.
+fn between(i: geo.Image, at: math.Vec2) -> math.Vec3 {
+    let (x, y) = ((at.x - 0.5).floor(), (at.y - 0.5).floor())
+    let (u, v) = (at.x - 0.5 - x, at.y - 0.5 - y)
+    let o = math.Vec3.ZERO
+    for k in 0..4u64 {
+        let q = ((y.to_u64() + k / 2) * i.w.to_u64() + x.to_u64() + k % 2) * 4
+        let w = (if k % 2 == 1 { u } else { 1.0 - u }) * (if k / 2 == 1 { v } else { 1.0 - v })
+        o = o.add(v3(i.pixels[q].to_f32(), i.pixels[q + 1].to_f32(), i.pixels[q + 2].to_f32()).scale(w))
+    }
+    o
+}
+/// How even a groove is that runs askew over a plate, in the relief: how far its flanks lean, all of it across the groove, along it the least and the most beside the mean.
+fn askew(side: u32) -> (f32, f32) needs { std.tasks.Tasks } fails { Bad } {
+    let (r, o, own, far) = laid("sculpt it\nmat grey #808080\nmat black #040405\npart plate grey\n  box (0,0.15,0) size=(0.40,0.30,0.03) bevel=0.004\n  groove from=front deep=0.004 wide=0.003 mat=black (-0.10,0.12) (0.10,0.21)\n", 60, side)?
+    let m = r.bake(o, own, side, 1.0, far)
+    // The triangles in front: their corners, and where those lie in the map.
+    let front: Vec<([math.Vec3; 3], [math.Vec2; 3])> = []
+    for g in o.meshes { for f in 0..g.idx.len() / 3 {
+        let v = [g.idx[f * 3], g.idx[f * 3 + 1], g.idx[f * 3 + 2]]
+        let q = [g.at(v[0].to_u64()), g.at(v[1].to_u64()), g.at(v[2].to_u64())]
+        let n = q[1].sub(q[0]).cross(q[2].sub(q[0]))
+        if -n.z > n.length() * 0.5 { front.push((q, [g_uv(g, v[0]).scale(side.to_f32()), g_uv(g, v[1]).scale(side.to_f32()), g_uv(g, v[2]).scale(side.to_f32())])) }
+    } }
+    let (least, most, all, step) = (1.0e9f32, 0.0f32, 0.0f32, m.texel * 0.37)
+    let (way, n) = (v2(0.20, 0.09).scale(1.0 / v2(0.20, 0.09).length()), 0.0f32)
+    for i in 0..(0.16 / step).to_u64() {
+        let here = v2(-0.08, 0.129).add(way.scale(i.to_f32() * step))
+        let (sum, last, torn) = (0.0f32, v2(0.0, 0.0), false)
+        for k in -14..15i32 {
+            let p = here.add(v2(-way.y, way.x).scale(k.to_f32() * m.texel * 0.25))
+            let (at, out) = (v2(0.0, 0.0), 1.0e9f32)
+            for (q, uv) in front {
+                let (a, b, c) = (q[0], q[1], q[2])
+                let area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+                let (s, t) = (((p.x - a.x) * (c.y - a.y) - (p.y - a.y) * (c.x - a.x)) / area, ((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)) / area)
+                let d = (-s).max(-t).max(s + t - 1.0)
+                if d < out { out = d; at = uv[0].scale(1.0 - s - t).add(uv[1].scale(s)).add(uv[2].scale(t)) }
+            }
+            // Where one patch of the map ends and another begins nothing can be said.
+            if out > 0.0001 || k > -14 && at.distance(last) > 0.4 { torn = true; break }
+            last = at
+            sum += between(m.images[1], at).sub(v3(127.5, 127.5, 255.0)).length()
+        }
+        if torn { continue }
+        n += 1.0
+        least = least.min(sum)
+        most = most.max(sum)
+        all += sum
+    }
+    assert n > 100.0
+    (least * n / all, most * n / all)
+}
+test "a narrow groove that runs askew stays one even line in the relief, whether it is one texel wide or three" {
+    provide { std.tasks.PoolTasks } {
+        for side in [256u32, 512] {
+            // Told of the middle of each texel alone it was 0.85 and 1.14.
+            let l = askew(side)?
+            assert l.0 > 0.92 && l.1 < 1.07
+        }
+    }
+}

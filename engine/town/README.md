@@ -48,6 +48,8 @@ A palace cannot be ruined.
 **A castle** (`building castle`, 37 to 45 m wide) has one of six plans, by seed or `plan`: `court`, `ring` (round), `wall` (the keep in the wall), `gate` (the keep as the gate), `double` (two walls) or
 `spur` (to a point). Every room, the walk on the walls and the top of the keep can be reached. `House.castle()` gives walls, towers and keep as numbers.
 
+**Where it stands**: `h.footing()` gives a box about it and its rooms at height 0, for whoever puts things around it or into it.
+
 **What a house is made of**, for a system that breaks walls, listens through them or looks for cover: `h.kit().structure()` gives `walls` (ends, height, thickness,
 finish, which rooms they part, and every `Cutout`), `floors` with stairwells cut away, `roofs` and `stairs`, as numbers in the space of the house.
 

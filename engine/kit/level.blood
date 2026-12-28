@@ -117,6 +117,8 @@ pub struct Level {
     bad_placement: bool = false
     originals: Vec<(u32, geo.Model)> = []
     props: Vec<Prop> = []
+    /// The levels of a file whose parts are being taken, while the scene is built.
+    open_file: Vec<(str, Vec<geo.Model>)> = []
     skins: Vec<Skin> = []
     models: Map<str, u32> = Map.new()
     /// Light profiles by file.
@@ -152,6 +154,8 @@ pub struct Level {
     trodden: u32 = NONE
     places: nav.World
     crowd: nav.Crowd
+    /// The houses of the scene so far, and where each stands.
+    homes: Vec<Home> = []
     /// What holds the buildings with `breaks=yes`: one when the scene has any, else none.
     pub wrecks: Vec<Wrecks> = []
     /// Not 0: walls broke or stand again, and in so many ticks the map of the ways learns it. Never in the tick of the blow, which has enough to do.
@@ -499,10 +503,13 @@ fn Level.rebuild(mut l: Level, mut k: Kit) needs { rhi.Host, plat.Plat, std.task
     let t1 = std.perf.now_ns()
     let woven = model.Weaves {}
     for i in before.items { for b in i.blocks { if b.word == "model" { l.load_prop(mut k, b, mut woven) } } }
+    l.open_file = []
     if !l.fresh.is_empty() { l.patterns = woven.patterns() }
     let t2 = std.perf.now_ns()
     let (land, map) = (l.land, l.ground.clone())
     let boxes: Vec<(str, math.Aabb)> = [(p.key.clone(), p.box) for p in l.props]
+    meet(mut l.homes, before, l.schemas)
+    for q in l.homes { boxes.push((q.text.clone(), q.footing.box)) }
     let bad: Vec<scene.Problem> = []
     let _ = e.settle({ m => box_of(boxes, m) }, { x, z => height_of(map, land, x, z) }, mut bad)
     l.bad_placement = false
@@ -511,6 +518,7 @@ fn Level.rebuild(mut l: Level, mut k: Kit) needs { rhi.Host, plat.Plat, std.task
         l.complain(p, p.severity is .Error)
     }
     let b = e.doc.build(l.schemas, { m => box_of(boxes, m) }, { x, z => height_of(map, land, x, z) })
+    furnish(mut b, l.homes)
     for p in b.flat.problems { l.complain(p, p.severity is .Error) }
     let habit_was = l.habit
     l.habit = Habit {}
@@ -545,6 +553,7 @@ fn Level.rebuild(mut l: Level, mut k: Kit) needs { rhi.Host, plat.Plat, std.task
     l.marks(b.flat)
     l.waters(mut k, b.flat)
     l.weather(mut k, b.flat)
+    if held.space() { k.furnish(b.flat, l.schemas, true) }
     l.world.refresh()
     let grown = if held.woods() { l.plant(mut k, b.flat, made > 0 || ground_moved) } else { false }
     if made > 0 || ground_moved || grown {
@@ -561,7 +570,8 @@ fn Level.rebuild(mut l: Level, mut k: Kit) needs { rhi.Host, plat.Plat, std.task
 }
 fn height_of(map: Option<geo.Heights>, land: Land, x: f32, z: f32) -> f32 { if map is .Some(g) { g.height(x, z) } else { land.height(x, z) } }
 fn box_of(all: [(str, math.Aabb)], file: str) -> Option<math.Aabb> {
-    for a in all { if a.0 == file || a.0.starts_with("$file ") { return .Some(a.1) } }
+    for a in all { if a.0 == file { return .Some(a.1) } }
+    for a in all { if a.0.starts_with("$file ") { return .Some(a.1) } }
     .None
 }
 /// Ground with the grain of a skin: the texture gives the grain, the colours stay what they are.
@@ -803,24 +813,10 @@ fn Level.load_prop(mut l: Level, mut k: Kit, b: scene.Block, mut woven: model.We
         return
     }
     if !held.models() { return app.mistake("level: $file: ${held.missing("models of other programs")}") }
-    // Its pictures first, side by side where the game has threads: the same bytes as one after the other.
-    let o = gltf.Options { files: l.sides(file, bytes) }
-    let coded = gltf.coded(bytes, o)
-    let ready = [gltf.Decoded { image: c.image } for c in coded]
-    par.chunks(mut ready, 1) { i, mut one => one[0] = coded[i].decode() }
-    let r = gltf.read_any_with(file, bytes, o, move ready) catch { e => {
-        app.mistake("level: $file cannot be read: ${e.message}")
-        return
-    } }
-    for w in r.warnings { app.log("level: $file: $w") }
-    let m = r.model.clone()
-    let why = gltf.unseen(m)
-    if !why.is_empty() {
-        app.mistake("level: $file cannot be shown: it $why")
-        return
-    }
-    // The files face +Z.
-    gltf.turn(mut m)
+    let (named, one) = (b.raw("part").to_owned(), b.has("part"))
+    let levels = l.opened(file, bytes, one) catch { gltf.Error { message } => return app.mistake("level: $message") }
+    if one { for m in mut levels { m = gltf.part(m, named) catch { gltf.Error { message } => return app.mistake("level: $file: $message") } } }
+    let m = levels[0].clone()
     let parts = gltf.baked(m)
     let lo = math.Vec3.splat(1.0e9)
     let hi = lo.neg()
@@ -830,16 +826,42 @@ fn Level.load_prop(mut l: Level, mut k: Kit, b: scene.Block, mut woven: model.We
         hi = hi.max(c.max)
     }
     let coarse: Vec<Coarse> = []
-    for i in 1..gltf.levels(bytes) ?? 1 {
-        let q = (gltf.read_any(file, bytes, gltf.Options { level: i }) ?? { break }).model
-        gltf.turn(mut q)
+    for q in levels[1..levels.len()] {
         let from = coarse_from(hi.sub(lo).length(), triangles(q).to_f32() / std.num.max(triangles(m), 1).to_f32())
-        coarse.push(Coarse { model: k.batch.add(alive(still(move q), b, true)), from })
+        coarse.push(Coarse { model: k.batch.add(alive(still(q.clone()), b, true)), from })
     }
     let id = l.add_model(mut k, alive(still(move m), b, false))
-    k.batch.name(id, stem(file), class_of(file))
-    for c in coarse { k.batch.name(c.model, stem(file), class_of(file)) }
+    let called = if one { named } else { stem(file) }
+    k.batch.name(id, called, class_of(if one { named } else { file }))
+    for c in coarse { k.batch.name(c.model, called, class_of(if one { named } else { file })) }
     l.props.push(Prop { key, model: id, hulls: parts, box: math.Aabb { min: lo, max: hi }, coarse })
+}
+/// Every level of a file of another program, finest first. `stay` keeps them until the scene is built: its other parts are wanted next.
+fn Level.opened(mut l: Level, file: str, bytes: [u8], stay: bool) -> Vec<geo.Model> needs { plat.Plat, std.tasks.Tasks } fails { gltf.Error } {
+    for f in l.open_file { if f.0 == file { return f.1.clone() } }
+    // Its pictures first, side by side where the game has threads: the same bytes as one after the other.
+    let o = gltf.Options { files: l.sides(file, bytes) }
+    let coded = gltf.coded(bytes, o)
+    let ready = [gltf.Decoded { image: c.image } for c in coded]
+    par.chunks(mut ready, 1) { i, mut one => one[0] = coded[i].decode() }
+    let out: Vec<geo.Model> = []
+    for i in 0..gltf.levels(bytes) ?? 1 {
+        let r = gltf.read_any_with(file, bytes, gltf.Options { level: i, files: [f.clone() for f in o.files] }, ready.clone()) catch { gltf.Error { message } => {
+            if i > 0 { break }
+            fail gltf.Error { message: "$file cannot be read: $message" }
+        } }
+        let m = r.model.clone()
+        if i == 0 {
+            for w in r.warnings { app.log("level: $file: $w") }
+            let why = gltf.unseen(m)
+            if !why.is_empty() { fail gltf.Error { message: "$file cannot be shown: it $why" } }
+        }
+        // The files face +Z.
+        gltf.turn(mut m)
+        out.push(move m)
+    }
+    if stay { l.open_file = [(file.clone(), out.clone())] }
+    out
 }
 /// A rigged model as it stands at rest: without bones to move it, a skin would not be drawn.
 fn still(move m: geo.Model) -> geo.Model {
@@ -917,7 +939,7 @@ fn varied(h: Habit, grown: bool, n: u32, block: u32, at: math.Mat4) -> (math.Mat
 }
 fn prop_key(b: scene.Block) -> str {
     let key = b.raw("file").to_owned()
-    for w in ["with", "skin", "hair", "eyes"] { if b.has(w) { key = if w == "with" { "$key ${b.raw(w)}" } else { "$key $w=${b.raw(w)}" } } }
+    for w in ["with", "part", "skin", "hair", "eyes"] { if b.has(w) { key = if w == "with" { "$key ${b.raw(w)}" } else { "$key $w=${b.raw(w)}" } } }
     key
 }
 
@@ -1164,17 +1186,12 @@ fn Level.give_body(mut l: Level, mut t: Thing, i: scene.Item, parts: [(u32, math
         t.fixed.push((id, p.1, p.2))
     }
 }
-fn house_of(g: scene.Block, s: scene.Schemas) -> town.House {
-    town.House { kind: s.value(g, "kind"), style: s.value(g, "style"), seed: s.num(g, "seed").to_u32(), name: g.raw("name").to_owned(), storeys: s.num(g, "storeys").to_u32(), ruined: s.num(g, "ruined") }
-}
 /// The house in as few models as can be.
 fn built(h: town.House) -> town.Town {
     let q = h.build()
     q.pack(48.0)
     q
 }
-/// How far the floor of a house lies above what it stands on, in metres.
-const SILL: f32 = 0.04
 /// A house: merged into a few models, solid, with doors that open for whoever comes near.
 fn Level.build_house(mut l: Level, mut k: Kit, mut t: Thing, i: scene.Item, g: scene.Block, carried: bool) needs { rhi.Host, plat.Plat } {
     let s = l.schemas
@@ -1379,7 +1396,7 @@ fn Level.weather(mut l: Level, mut k: Kit, f: scene.Flat) needs { rhi.Host, plat
     let s = l.schemas
     if held.drawn() { k.dress.scene = style_of(f) }
     let look = ""
-    for i in f.items { if i.block("sky") is .Some(b) { look = if b.raw("look") == "none" { "" } else { b.raw("look").to_owned() } } }
+    for i in f.items { if i.block("sky") is .Some(b) { look = if b.raw("look") == "none" || (held.space() && b.raw("look") == "space") { "" } else { b.raw("look").to_owned() } } }
     if !look.is_empty() { k.wear_named(look) } else if !l.look_was.is_empty() { k.wear_named(if k.desc.look.is_empty() { "fair" } else { k.desc.look.clone() }) }
     l.look_was = look.clone()
     k.scene_width = .None
@@ -1638,16 +1655,22 @@ fn Level.tell(mut l: Level, mut k: Kit, who: math.Vec3) {
 }
 
 /// Whether a player sees a place, or a wall, the ground, a door or a crate stands before it: `if g.level.sees(g.k, head) { g.k.bar_over(head, hp) }`. Each call is a ray through the world.
+/// What the place is inside of does not hide it: a bar in the body of a foe is that foe's.
 pub fn Level.sees(l: Level, k: Kit, at: math.Vec3) -> bool {
-    for p in k.watchers() { if !l.hides("", if p == k.me || p >= k.seats.len() { k.view.eye } else { k.seats[p].view.eye }, at) { return true } }
+    for p in k.watchers() { 
+        let eye = if p == k.me || p >= k.seats.len() { k.view.eye } else { k.seats[p].view.eye }
+        if !l.hides("", eye, at) || !l.between("", eye, at, l.world.overlap(phys.Convex.ball(0.05), at, math.Quat.IDENTITY, phys.Filter { skip: l.ground_body })) { return true }
+    }
     false
 }
 /// Whether something solid stands between two points: ground, walls, doors, crates. Whoever walks about does not count, nor does the thing itself that bears the name.
-pub fn Level.hides(l: Level, name: str, from: math.Vec3, to: math.Vec3) -> bool {
+pub fn Level.hides(l: Level, name: str, from: math.Vec3, to: math.Vec3) -> bool { l.between(name, from, to, []) }
+/// The same, and the bodies `round` do not count.
+fn Level.between(l: Level, name: str, from: math.Vec3, to: math.Vec3, round: [u32]) -> bool {
     let way = to.sub(from)
     let far = way.length()
     if far < 0.5 { return false }
-    let (own, parts): (Vec<u32>, Vec<u32>) = ([], [])
+    let (own, parts): (Vec<u32>, Vec<u32>) = (round.to_vec(), [])
     for i in 0..l.things.len() {
         for n in l.things[i].folk { own.push(n.body) }
         for f in l.things[i].fixed { parts.push(f.0) }

@@ -9,6 +9,13 @@ fn Recipe.net(r: Recipe, k: u64, cell: f32, least: f32) -> model.Solid needs { s
     let (lo, hi, half) = r.filled(k, cell, least)
     let g = Grid.of(lo, hi, cell)
     fill(mut g, r, k.to_i32(), least)
+    // Lumps that melt together in one plane swell out of the box that each of them fills.
+    if g.cut_off() {
+        let room: f32 = cell * 2.0
+        for l in r.parts[k].lumps { if !l.carve { room = room.max(l.blend * 0.5 + cell) } }
+        g = Grid.of(lo.sub(math.Vec3.splat(room)), hi.add(math.Vec3.splat(room)), cell)
+        fill(mut g, r, k.to_i32(), least)
+    }
     let s = model.Solid {}
     let (nx, ny, nz) = (g.nx, g.ny, g.nz)
     let step = [1u64, nx, nx * ny]
@@ -244,12 +251,15 @@ fn Recipe.bared(r: Recipe, k: u64, s: model.Solid, cell: f32, far: Grid) -> (mod
     let o = model.Solid {}
     let (lax, to): (Vec<f32>, Vec<u32>) = ([], Vec.filled(n, NONE))
     // A plate that is thinner than the slack would show its inside.
+    // Of a piece of ground nobody sees the underside.
+    let floor: f32 = -1.0e9
+    if r.tile.x > 0.0 && r.parts[k].lo.x <= r.tile.x * -0.5 { floor = 1.0e9; for p in s.p { floor = floor.min(p.y) } }
     let slack = if r.parts[k].thick > 0.0 { (r.parts[k].thick * 400.0).clamp(1.0, 6.0) } else { 6.0f32 }
     for f in 0..s.faces() {
         let c = s.face(f)
         let h = true
         for i in c { if !hid[i.to_u64()] { h = false } }
-        if h { continue }
+        if h || !c.any({ i => s.p[i.to_u64()].y > floor + cell * 2.5 }) { continue }
         for i in c { if to[i.to_u64()] == NONE { to[i.to_u64()] = o.point(s.p[i.to_u64()]); lax.push(r.care(k, s.p[i.to_u64()]) * if dark[i.to_u64()] { slack } else { 1.0 }) } }
         o.tri(to[c[0].to_u64()], to[c[1].to_u64()], to[c[2].to_u64()], 0)
     }
@@ -362,7 +372,9 @@ fn Recipe.large(r: Recipe, k: u64) -> bool { let s = r.parts[k].hi.sub(r.parts[k
 /// All parts on one grid with room round them: how open a place lies, and what nobody sees.
 fn Recipe.around(r: Recipe) -> Grid needs { std.tasks.Tasks } {
     let (lo, hi) = r.box_of()
-    let far = Grid.of(lo.sub(math.Vec3.splat(0.05)), hi.add(math.Vec3.splat(0.05)), (hi.sub(lo).length() / 420.0).max(0.002))
+    // A tile is looked at from its neighbours too, an eighth beyond its border.
+    let more = v3(0.05 + r.tile.x * 0.125, 0.05, 0.05 + r.tile.y * 0.125)
+    let far = Grid.of(lo.sub(more), hi.add(more), (hi.sub(lo).length() / 420.0).max(0.002))
     fill(mut far, r, -1, 0.002)
     far
 }
@@ -379,9 +391,10 @@ fn Recipe.light(r: Recipe, whole: [u64], most: u64, far: Grid) -> (Vec<model.Sol
         let (o, lax) = r.bared(k, s, cell, far)
         let rings = r.rings(k)
         for q in rings { sliced(mut o, mut lax, q, cell * 0.2) }
+        trimmed(mut o, mut lax, r.ends_of(k), cell * 0.2)
         out[0] = Thin.of(o.p, o.idx, [], [band(rings, o.p[o.idx[f * 3].to_u64()].add(o.p[o.idx[f * 3 + 1].to_u64()]).add(o.p[o.idx[f * 3 + 2].to_u64()]).scale(1.0 / 3.0)) for f in 0..o.idx.len() / 3], lax)
     } }
-    let limit = START * r.coarse * r.coarse
+    let (limit, last) = (START * r.coarse * r.coarse, r.loosest(whole))
     // Large nets are thinned in zones first, those of all parts side by side.
     let cuts: Vec<Vec<Vec<u32>>> = [[] for _k in whole]
     par.chunks(mut cuts, 1) { i, mut out => { if thin[i].left >= SHARE * 2 { out[0] = thin[i].zones() } } }
@@ -399,8 +412,8 @@ fn Recipe.light(r: Recipe, whole: [u64], most: u64, far: Grid) -> (Vec<model.Sol
         par.chunks(mut thin, 1) { _i, mut out => { out[0].run(limit, 4); out[0].turned(limit) } }
         let n: u64 = 0
         for t in thin { n += t.left }
-        if n <= most { break }
-        limit *= further(n, most)
+        if n <= most || limit >= last { break }
+        limit = (limit * further(n, most)).min(last)
     }
     ([t.solid() for t in thin], limit)
 }
@@ -426,6 +439,12 @@ fn Recipe.folded(r: Recipe, k: u64, s: model.Solid) -> (f32, f32) {
         if r.lean(k, p, 0.007, 0.0008).dot(way[f]) < -0.4 { bad += area }
     }
     (bad, all)
+}
+/// A mesh that is farther off than this, metres, is no longer the thing. Then it keeps more triangles than were asked for.
+fn Recipe.loosest(r: Recipe, whole: [u64]) -> f32 {
+    let (lo, hi) = (math.Vec3.splat(1.0e9), math.Vec3.splat(-1.0e9))
+    for k in whole { lo = lo.min(r.parts[k].lo); hi = hi.max(r.parts[k].hi) }
+    hi.sub(lo).length().max(0.02) * 0.006
 }
 /// By how much a limit has to grow until `n` triangles are `most`: on round things half as many lie about twice as far off.
 fn further(n: u64, most: u64) -> f32 { (n.to_f32() / std.num.max(most, 1).to_f32()).pow(0.85).clamp(1.04, 2.5) }

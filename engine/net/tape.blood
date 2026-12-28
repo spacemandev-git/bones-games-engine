@@ -1,0 +1,440 @@
+/// What went into a world and what it showed, tick by tick: what `realm` needs to record a server and to play the recording.
+/// Nothing of this is in a program that does not record.
+namespace net
+
+/// The inputs that a simulation took in each tick, written small. What was taken is noted, not what came in: a world only ever sees that,
+/// so queues, losses and confirmations need not be played again. One for writing, another for reading, and new ones where a recording begins.
+pub struct Intake {
+    /// Whose inputs were written last, in this order, with the last input and moment of each.
+    whose: Vec<u32> = []
+    last: Vec<u64> = []
+    moments: Vec<u64> = []
+    /// What stood in the queues before the tick: for each of `whose` where it ends in `queued`, and the moment before.
+    ends: Vec<u64> = []
+    queued: Vec<(u32, u64, u64)> = []
+    before: Vec<u64> = []
+}
+/// Right before the simulation takes its inputs.
+pub fn Intake.watch(mut t: Intake, s: Server) {
+    t.ends.clear()
+    t.queued.clear()
+    t.before.clear()
+    for v in s.viewers {
+        for q in v.inputs { t.queued.push(q) }
+        t.ends.push(t.queued.len())
+        t.before.push(v.moment)
+    }
+}
+/// Right after it: writes what each took, and how often it found nothing.
+pub fn Intake.write(mut t: Intake, s: Server, mut out: std.bytes.Bytes) {
+    let n = std.num.min(s.viewers.len(), t.ends.len())
+    let same = t.whose.len() == n
+    for i in 0..n { if same && t.whose[i] != s.viewers[i].uid { same = false } }
+    put_varint(mut out, n * 2 + (if same { 0 } else { 1 }))
+    if !same {
+        // Whoever stays keeps what is known of them.
+        let old = std.mem.take(mut t.whose)
+        let (last, moments) = (std.mem.take(mut t.last), std.mem.take(mut t.moments))
+        let find = Index {}
+        for i in 0..old.len() { find.set(old[i], i.to_u32()) }
+        for i in 0..n {
+            let uid = s.viewers[i].uid
+            let k = find.find(uid).to_u64()
+            t.whose.push(uid)
+            t.last.push(if k < last.len() { last[k] } else { 0 })
+            t.moments.push(if k < moments.len() { moments[k] } else { 0 })
+            put_varint(mut out, uid.to_u64())
+        }
+    }
+    // One column after the other: like stands beside like, and packs better.
+    let counts: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    for i in 0..n {
+        let took: u64 = 0
+        let at = t.before[i]
+        while from + took < t.ends[i] && t.queued[from + took].0 <= s.viewers[i].used {
+            at = t.queued[from + took].2
+            took += 1
+        }
+        let missed = if from + took == t.ends[i] { (s.viewers[i].moment - std.num.min(at, s.viewers[i].moment)) / PARTS } else { 0 }
+        counts.push((took, missed))
+        out.push_byte((std.num.min(took, 15) * 16 + std.num.min(missed, 15)).to_u8())
+        from = t.ends[i]
+    }
+    for c in counts {
+        if c.0 >= 15 { put_varint(mut out, c.0) }
+        if c.1 >= 15 { put_varint(mut out, c.1) }
+    }
+    from = 0
+    for i in 0..n {
+        for k in 0..counts[i].0 {
+            let v = t.queued[from + k].1
+            put_varint(mut out, v ^ t.last[i])
+            t.last[i] = v
+        }
+        from = t.ends[i]
+    }
+    if !s.stage.recalls { return }
+    from = 0
+    for i in 0..n {
+        for k in 0..counts[i].0 {
+            let m = t.queued[from + k].2
+            put_varint(mut out, bind.zigzag(m.to_i64() - t.moments[i].to_i64() - PARTS.to_i64()))
+            t.moments[i] = m
+        }
+        t.moments[i] += counts[i].1 * PARTS
+        from = t.ends[i]
+    }
+}
+/// Lays out for each member what they took in the recorded tick. False: these are no inputs.
+pub fn Intake.give(mut t: Intake, mut s: Server, mut d: Slip) -> bool {
+    let head = d.varint()
+    let n = head / 2
+    if d.bad || n > d.left() { return false }
+    if head % 2 == 1 {
+        let old = std.mem.take(mut t.whose)
+        let (last, moments) = (std.mem.take(mut t.last), std.mem.take(mut t.moments))
+        let find = Index {}
+        for i in 0..old.len() { find.set(old[i], i.to_u32()) }
+        for _ in 0..n {
+            let uid = (d.varint() & 0xffffffff).to_u32()
+            let k = find.find(uid).to_u64()
+            t.whose.push(uid)
+            t.last.push(if k < last.len() { last[k] } else { 0 })
+            t.moments.push(if k < moments.len() { moments[k] } else { 0 })
+        }
+    } else if n != t.whose.len() { return false }
+    let counts: Vec<(u64, u64)> = []
+    for _ in 0..n {
+        let b = d.byte().to_u64()
+        counts.push((b / 16, b % 16))
+    }
+    for i in 0..n {
+        if counts[i].0 == 15 { counts[i].0 = d.varint() }
+        if counts[i].1 == 15 { counts[i].1 = d.varint() }
+        if counts[i].0 > d.left() + 1 { return false }
+    }
+    t.queued.clear()
+    t.ends.clear()
+    for i in 0..n {
+        for _ in 0..counts[i].0 {
+            t.last[i] ^= d.varint()
+            t.queued.push((0, t.last[i], t.moments[i]))
+        }
+        t.ends.push(t.queued.len())
+        if d.bad { return false }
+    }
+    let from: u64 = 0
+    for i in 0..n {
+        let v = s.viewer(t.whose[i])
+        s.viewers[v].moment = t.moments[i]
+        s.viewers[v].inputs.clear()
+        for k in from..t.ends[i] {
+            if s.stage.recalls {
+                t.moments[i] = std.num.max(t.moments[i].to_i64() + PARTS.to_i64() + bind.unzigzag(d.varint()), 0).to_u64()
+                t.queued[k].2 = t.moments[i]
+            }
+            s.viewers[v].inputs.push((s.viewers[v].used + (k - from).to_u32() + 1, t.queued[k].1, t.queued[k].2))
+        }
+        if s.stage.recalls { t.moments[i] += counts[i].1 * PARTS }
+        from = t.ends[i]
+    }
+    !d.bad
+}
+/// After the tick was played: takes away what the world left lying. Gives the first member who took fewer inputs than in the recording, or 0.
+pub fn Intake.clear(mut t: Intake, mut s: Server) -> u32 {
+    let who: u32 = 0
+    for i in 0..t.whose.len() {
+        let v = s.uids.find(t.whose[i]).to_u64()
+        if v >= s.viewers.len() || s.viewers[v].inputs.is_empty() { continue }
+        if who == 0 { who = t.whose[i] }
+        s.viewers[v].inputs.clear()
+    }
+    who
+}
+
+/// Reads what `std.bytes.Bytes` wrote: numbers of any length, and pieces. After the end it gives zeros and is `bad`.
+pub struct Slip { pub data: Vec<u8>, pub at: u64 = 0, pub bad: bool = false }
+pub fn Slip.left(d: Slip) -> u64 { d.data.len() - d.at }
+pub fn Slip.byte(mut d: Slip) -> u8 {
+    if d.at >= d.data.len() {
+        d.bad = true
+        return 0
+    }
+    d.at += 1
+    d.data[d.at - 1]
+}
+pub fn Slip.varint(mut d: Slip) -> u64 {
+    match bind.read_uleb128(d.data, d.at) {
+        .Ok { value, next } => {
+            d.at = next
+            value
+        }
+        _ => {
+            d.bad = true
+            d.at = d.data.len()
+            0
+        }
+    }
+}
+pub fn Slip.u32(mut d: Slip) -> u32 {
+    if d.left() < 4 {
+        d.bad = true
+        d.at = d.data.len()
+        return 0
+    }
+    d.at += 4
+    std.bytes.load_u32_le(d.data, d.at - 4)
+}
+/// A piece as `put_piece` wrote it.
+pub fn Slip.piece(mut d: Slip) -> Vec<u8> {
+    let n = d.varint()
+    if d.bad || n > d.left() {
+        d.bad = true
+        d.at = d.data.len()
+        return []
+    }
+    d.at += n
+    d.data[d.at - n..d.at].to_vec()
+}
+pub fn put_varint(mut out: std.bytes.Bytes, v: u64) {
+    let x = v
+    while x >= 128 {
+        out.push_byte((x & 127 | 128).to_u8())
+        x = x >> 7
+    }
+    out.push_byte(x.to_u8())
+}
+pub fn put_piece(mut out: std.bytes.Bytes, b: [u8]) {
+    put_varint(mut out, b.len())
+    out.push_bytes(b)
+}
+
+// The check of a tick. Plain sums, so that one thing which differs can be worked out of the difference of two of them: which it is, in which
+// number, and what that was. All modulo a prime, just below what fits in 32 bits.
+const PRIME: u64 = 4294967291
+const HEAPS: u64 = 16
+/// Besides the numbers of `put`: where it is, how it is turned, and whose it is.
+const MORE: [str; 10] = ["x", "z", "y", "turn", "layer", "group", "key", "owner", "kind", "there"]
+@inline fn low(v: u64) -> u64 { (v >> 32) * 5 + (v & 0xffffffff) }
+fn times(a: u64, b: u64) -> u64 { a * b % PRIME }
+fn below(a: u64, b: u64) -> u64 { (a % PRIME + PRIME - b % PRIME) % PRIME }
+fn power(a: u64, e: u64) -> u64 {
+    let (r, b, n) = (1u64, a % PRIME, e)
+    while n > 0 {
+        if n % 2 == 1 { r = times(r, b) }
+        b = times(b, b)
+        n /= 2
+    }
+    r
+}
+fn over(a: u64, b: u64) -> u64 { times(a, power(b, PRIME - 2)) }
+@inline fn mark_of(id: u32) -> u64 { std.hash.mix64(id.to_u64() + 0x51) % (PRIME - 1) + 1 }
+@inline fn heap_of(id: u32) -> u64 { std.hash.mix64(id.to_u64() + 0x51) >> 60 }
+fn weights(n: u64) -> Vec<u64> { [std.hash.mix64(f + 0x7a9e) % (PRIME - 1) + 1 for f in 0..n] }
+fn Thing.more(t: Thing) -> [u32; 10] { [t.at.x.to_bits(), t.at.z.to_bits(), t.at.y.to_bits(), t.at.turn.to_bits(), t.at.layer, t.at.group, t.at.key.to_u32(), t.owner, t.kind.to_u32(), 1] }
+
+/// The check of all that is shown now: the same numbers for the same things, in whatever order they came in.
+pub fn Server.sums(s: Server) -> Vec<u32> {
+    let n = s.stage.shape.count.to_u64()
+    let w = weights(n + 10)
+    let heaps: [u64; 32] = [0u64; 32]
+    let fields: Vec<u64> = Vec.filled(n + 10, 0u64)
+    for i in 0..s.stage.things.len() {
+        let t = s.stage.things[i]
+        if !t.live { continue }
+        let (u, all) = (mark_of(t.id), 0u64)
+        for p in 0..n {
+            let v = bits_of(s.stage.values[i * n + p]).to_u64()
+            all += low(w[p] * v)
+            fields[p] += low(u * v)
+        }
+        let m = t.more()
+        for p in 0..10u64 {
+            all += low(w[n + p] * m[p].to_u64())
+            fields[n + p] += low(u * m[p].to_u64())
+        }
+        let h = heap_of(t.id)
+        all = all % PRIME
+        heaps[h] += all
+        heaps[16 + h] += low(all * (t.id.to_u64() % PRIME))
+    }
+    let out: Vec<u32> = []
+    for h in heaps { out.push((h % PRIME).to_u32()) }
+    for f in fields { out.push((f % PRIME).to_u32()) }
+    out
+}
+/// What is not as it was recorded.
+pub struct Odd {
+    /// The thing; 0 when only the numbers of `put` that differ are known, because too many things differ at once.
+    pub id: u32 = 0
+    /// What of it: "number 3" of `put` counted from 0, or x, z, y, turn, layer, group, key, owner, kind. "there": only one of both has it.
+    pub what: str = ""
+    /// What it was in the recording and what it is now, when that can be told.
+    pub was: str = ""
+    pub now: str = ""
+}
+/// Compares what is shown with the check of the recorded tick: empty when it is the same.
+pub fn Server.odd(s: Server, then: [u32]) -> Vec<Odd> {
+    let mine = s.sums()
+    let n = s.stage.shape.count.to_u64()
+    if then.len() != mine.len() { return [Odd { what: "how many numbers a thing has" }] }
+    // What to add to now to get to then.
+    let d = [below(then[i].to_u64(), mine[i].to_u64()) for i in 0..mine.len()]
+    if !d.any({ x => x != 0 }) { return [] }
+    let fields = [f for f in 0..n + 10 if d[32 + f] != 0]
+    let ids: Vec<(u32, u64)> = []
+    let clear = true
+    for h in 0..HEAPS {
+        if d[h] == 0 && d[16 + h] == 0 { continue }
+        let id = if d[h] == 0 { PRIME } else { over(d[16 + h], d[h]) }
+        // Two in one heap give a number that belongs to neither.
+        if id < PRIME && heap_of(id.to_u32()) == h { ids.push((id.to_u32(), d[h])) } else { clear = false }
+    }
+    let there = fields.contains(n + 9)
+    let w = weights(n + 10)
+    let out: Vec<Odd> = []
+    for x in ids {
+        let slot = s.ids.find(x.0)
+        if there && ids.len() == 1 && clear {
+            let was = slot == NONE
+            out.push(Odd { id: x.0, what: "there", was: if was { "yes" } else { "no" }, now: if was { "no" } else { "yes" } })
+            continue
+        }
+        for f in fields {
+            let o = Odd { id: x.0, what: s.stage.field_name(f) }
+            // Alone among the things, or alone among the numbers, it can be worked out.
+            let more = if ids.len() == 1 && clear { over(d[32 + f], mark_of(x.0)) } else if fields.len() == 1 { over(x.1, w[f]) } else { PRIME }
+            if more < PRIME && slot != NONE {
+                let now = s.stage.number(slot.to_u64(), f)
+                o.now = spelled(f, n, now)
+                o.was = spelled(f, n, ((now.to_u64() + more) % PRIME).to_u32())
+            }
+            out.push(o)
+        }
+    }
+    if !clear || out.is_empty() { for f in fields { out.push(Odd { what: s.stage.field_name(f) }) } }
+    out
+}
+fn Stage.field_name(w: Stage, f: u64) -> str {
+    let n = w.shape.count.to_u64()
+    if f < n { "number ${w.shape.order[f]}" } else { MORE[f - n].clone() }
+}
+fn Stage.number(w: Stage, slot: u64, f: u64) -> u32 {
+    let n = w.shape.count.to_u64()
+    if f < n { bits_of(w.values[slot * n + f]) } else { w.things[slot].more()[f - n] }
+}
+fn bits_of(v: i32) -> u32 { (v.to_i64() & 0xffffffff).to_u32() }
+fn signed_of(v: u32) -> i32 { (if v > 0x7fffffff { v.to_i64() - 4294967296 } else { v.to_i64() }).to_i32() }
+fn spelled(f: u64, n: u64, v: u32) -> str { if f < n { "${signed_of(v)}" } else if f < n + 4 { "${std.f32.from_bits(v)}" } else { "$v" } }
+/// One thing that is shown, in words.
+pub fn Server.describe(s: Server, id: u32) -> str {
+    let i = s.ids.find(id).to_u64()
+    if i >= s.stage.things.len() { return "" }
+    let (t, n) = (s.stage.things[i], s.stage.shape.count.to_u64())
+    let fields = Vec.filled(n, 0i32)
+    for p in 0..n { fields[s.stage.shape.order[p].to_u64()] = s.stage.values[i * n + p] }
+    let out = "$id kind ${t.kind} of ${t.owner} at x ${t.at.x} z ${t.at.z} y ${t.at.y}:"
+    for f in fields { out.push(" $f") }
+    out
+}
+/// The ids of all that is shown.
+pub fn Server.shown(s: Server) -> Vec<u32> { [t.id for t in s.stage.things if t.live] }
+
+/// Ends a tick of a world that nobody watches: things that have a hull are remembered as after `prepare`, and nothing is written for anybody.
+pub fn Server.pass(mut s: Server) {
+    s.stage.tick = s.tick
+    if s.stage.recalls { s.remember() }
+    if s.dirty {
+        s.dirty = false
+        s.stage.era += 1
+    }
+    s.outbox.clear()
+}
+
+// ---- a whole state
+
+/// Any plain data that derives `bind.Pack`, as bytes, and back: for `realm.World.save` and `load`.
+pub fn packed<T: bind.Pack>(x: T) -> Vec<u8> {
+    let out = std.buf.new<u8>()
+    x.pack(mut out)
+    out.view_of().to_vec()
+}
+/// `.None`: these are not the bytes of such a thing, or they are over 256 MB.
+pub fn unpacked<T: bind.Pack>(bytes: [u8]) -> Option<T> {
+    try {
+        let r = bind.reader_with_limit(bytes, 1 << 28)?
+        let x = T.unpack(bytes, mut r)?
+        bind.finished(bytes, r)?
+        .Some(x)
+    } catch { _ => .None }
+}
+
+/// What is known of a member that a world can ask about, for a whole state.
+@derive(bind.Pack) struct Known { uid: u32, eye: Place, keys: u64, begun: u32, moment: u64, used: u32 }
+impl bind.Pack for Mark {
+    fn pack(m: Mark, mut out: buf<u8>) {
+        for i in 0..4u64 { m.a[i].pack(mut out) }
+        for i in 0..4u64 { m.b[i].pack(mut out) }
+        m.hull.pack(mut out)
+        for x in [m.id, m.slot, m.born, m.owner, m.layer] { x.pack(mut out) }
+        m.kind.pack(mut out)
+        m.how.pack(mut out)
+    }
+    fn unpack(bytes: [u8], mut r: bind.Reader) -> Mark fails { std.Malformed } {
+        let (a, b) = ([0.0f32; 4], [0.0f32; 4])
+        for i in 0..4u64 { a[i] = part_of<f32>(bytes, mut r)? }
+        for i in 0..4u64 { b[i] = part_of<f32>(bytes, mut r)? }
+        let hull = part_of<Hull>(bytes, mut r)?
+        let n: [u32; 5] = [0u32; 5]
+        for i in 0..5u64 { n[i] = part_of<u32>(bytes, mut r)? }
+        Mark { a, b, hull, id: n[0], slot: n[1], born: n[2], owner: n[3], layer: n[4], kind: part_of<u8>(bytes, mut r)?, how: part_of<u8>(bytes, mut r)? }
+    }
+}
+fn part_of<T: bind.Pack>(bytes: [u8], mut r: bind.Reader) -> T fails { std.Malformed } { T.unpack(bytes, mut r)? }
+/// Everything of a `Server` that a world can ask about: what is shown, who looks from where, and the past for shots. Not what each has been sent.
+@derive(bind.Pack) struct Whole {
+    tick: u32, era: u32, births: u32, arrivals: u32, latest: u32, guarded: bool, recalls: bool
+    things: Vec<Thing>, values: Vec<i32>, bare: Vec<i32>, turned: Vec<u32>, kinds: Vec<Kind>, free: Vec<u32>, members: Vec<Known>, trail: Trail
+}
+/// Everything of it that a world can ask about, as bytes; `restore` makes it so again in a server of the same `ServerDesc`.
+pub fn Server.keep(s: Server) -> Vec<u8> {
+    packed(Whole {
+        tick: s.tick, era: s.stage.era, births: s.births, arrivals: s.arrivals, latest: s.latest, guarded: s.stage.guarded, recalls: s.stage.recalls
+        things: s.stage.things.clone(), values: s.stage.values.clone(), bare: s.stage.bare.clone(), turned: s.stage.turned.clone(), kinds: s.stage.kinds.clone(), free: s.free.clone()
+        members: [Known { uid: v.uid, eye: v.eye, keys: v.keys, begun: v.begun, moment: v.moment, used: v.used } for v in s.viewers], trail: s.trail.clone()
+    })
+}
+/// False, and nothing happens, when these are not the bytes of `keep`, or of another `ServerDesc`.
+pub fn Server.restore(mut s: Server, bytes: [u8]) -> bool {
+    let w = unpacked<Whole>(bytes) ?? return false
+    let n = s.stage.shape.count.to_u64()
+    if w.values.len() != w.things.len() * n || w.kinds.len() != 256 { return false }
+    s.tick = w.tick
+    s.births = w.births
+    s.arrivals = w.arrivals
+    s.latest = w.latest
+    s.stage.tick = w.tick
+    s.stage.era = w.era
+    s.stage.guarded = w.guarded
+    s.stage.recalls = w.recalls
+    s.ids = Index {}
+    for i in 0..w.things.len() { if w.things[i].live { s.ids.set(w.things[i].id, i.to_u32()) } }
+    s.uids = Index {}
+    s.viewers.clear()
+    for m in w.members {
+        s.uids.set(m.uid, s.viewers.len().to_u32())
+        s.viewers.push(Viewer { uid: m.uid, eye: m.eye, keys: m.keys, begun: m.begun, moment: m.moment, used: m.used })
+    }
+    let Whole { things, values, bare, turned, kinds, free, trail, .. } = move w
+    s.stage.things = things
+    s.stage.values = values
+    s.stage.bare = bare
+    s.stage.turned = turned
+    s.stage.kinds = kinds
+    s.free = free
+    s.trail = trail
+    s.outbox.clear()
+    s.dirty = true
+    true
+}
