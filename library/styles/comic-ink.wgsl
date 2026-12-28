@@ -4,9 +4,9 @@
 @diagnostic(off, derivative_uniformity) fn look_light(q: Ink) -> vec3f {
   let p = look_mark_face(q); let small = look_mark_small(q); let c = look_mark_own(q); let lamps = min(ink_grey(q.lamps), 1.0); var sun = max(look_mark_sun(q) * mix(0.3, 1.0, q.day), lamps * 0.9); if (q.what == BONES_EYE) { sun = 1.0; }
   if (look_mark_body(q)) { sun = saturate(sun * 1.25 + 0.06); }
-  // On skin the black is a few wedges and never a patch: an eye in it would be gone.
+  // On skin the black is a few wedges and never a patch: an eye in it would be gone. On a face of planes even wedges are a net over neck and eye: there the darker tone is enough.
   let skin = q.what == BONES_SKIN || q.what == BONES_FACE; if (skin) { sun = 0.24 + 0.76 * sun; bones_line = 0.9; }
-  let grit = ink_noise(p * 6.0) * 0.10; let wide = 1.0 - smoothstep(0.08, 0.42, sun); let wedge = look_mark_strokes(p.x * 0.8 + p.y * 0.6, p.y * 0.8 - p.x * 0.6, q.foot, LOOK_WEDGE, LOOK_WEDGE * wide, 0.5);
+  let grit = ink_noise(p * 6.0) * 0.10; let wide = 1.0 - smoothstep(0.08, 0.42, sun); let wedge = look_mark_strokes(p.x * 0.8 + p.y * 0.6, p.y * 0.8 - p.x * 0.6, q.foot, LOOK_WEDGE, LOOK_WEDGE * wide, 0.5) * select(1.0, 0.0, skin && look_mark_planes(q));
   let half = ink_srgb(LOOK_COOL); var o = select(c, c * half, sun < 0.45 + grit); var black = max(wedge, 1.0 - smoothstep(0.05, 0.08, sun + grit * 0.3));
   // Lawns and floors are too wide to be black: they keep a deep tone of their own.
   if (small || q.what == BONES_GROUND || (q.n.y > 0.85 && !q.living)) { black *= 0.72; } let ink = ink_srgb(LOOK_INK); let edge = smoothstep(0.52, 0.60, (1.0 - saturate(dot(q.n, q.v))) * 1.25 * (0.6 + 0.4 * dot(q.n, normalize(vec3f(-bones.sun_dir.x, 0.35, -bones.sun_dir.z)))));

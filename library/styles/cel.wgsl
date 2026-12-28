@@ -1,5 +1,6 @@
 // Two tones with one hard border. Skin turns warm in the shade and not blue, hair has a band of light, and lamps come in steps as the sun does.
 //@light
+//@with faces.wgsl
 @diagnostic(off, derivative_uniformity) fn look_light(q: Ink) -> vec3f {
   let small = q.what == BONES_GRASS || q.what == BONES_LEAF; var cool = q.cool; if (q.what == BONES_SKIN || q.what == BONES_FACE) { cool = mix(q.cool, q.warm * vec3f(0.80, 0.50, 0.50), 0.6); bones_line = 0.9; }
   // Leaves and blades are too small for a border on each: they take the tone of the place.
@@ -7,7 +8,7 @@
   let lit = ink_cut(facing, LOOK_BORDER, LOOK_SOFT) * smoothstep(0.42, 0.58, q.shadow); var c = q.albedo * mix(cool, q.warm, lit);
   if (LOOK_STEPS > 2.5) { c = mix(c, q.albedo * mix(cool, q.warm, 0.55), lit * (1.0 - ink_cut(facing, LOOK_BORDER + 0.35, LOOK_SOFT))); }
   let h = normalize(q.v + bones.sun_dir.xyz); let nh = saturate(dot(q.n, h));
-  if (q.what == BONES_HAIR) { let band = abs(q.n.y - 0.45 + 0.05 * ink_noise(q.at.xz * 90.0)); c += (q.albedo * 0.6 + 0.10) * LOOK_HAIR * lit * (1.0 - ink_cut(band, 0.09, 0.0)); }
+  if (q.what == BONES_HAIR) { let band = abs(q.n.y - 0.45 + 0.05 * ink_noise(q.at.xz * 90.0)); c += (q.albedo * 0.6 + 0.10 * (1.0 - look_mark_lock(q))) * LOOK_HAIR * lit * (1.0 - ink_cut(band, 0.09, 0.0)); }
   else if (!small && q.rough < 0.5) { c += mix(vec3f(1), q.albedo, 0.4 + 0.5 * q.metal) * q.warm * LOOK_GLINT * lit * ink_cut(nh, 0.955, 0.0); }
   if (!small && q.what != BONES_GROUND) { let back = saturate(0.6 - dot(q.v, bones.sun_dir.xyz)); c += (q.albedo * 0.5 + 0.06) * q.warm * LOOK_RIM * ink_cut(1.0 - saturate(dot(q.n, q.v)), 0.78, 0.0) * lit * back; }
   let l = ink_grey(q.lamps); let tone = 0.35 * ink_cut(l, 0.12, 0.0) + 0.45 * ink_cut(l, 0.55, 0.0); return c + q.albedo * q.lamps / max(l, 1e-4) * tone + q.glow;

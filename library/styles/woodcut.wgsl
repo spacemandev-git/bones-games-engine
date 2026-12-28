@@ -12,7 +12,8 @@ fn look_skin_cuts(y: f32, own: f32, up: f32, foot: f32, wide: f32) -> f32 {
   // A face of planes is cut in two tones, light and shade: a tone for every plane would change the width of the cuts at each edge, which flickers when a head turns.
   // Far away there is room for little shade, and an eye is one dark mark.
   let far = look_mark_planes(q) && q.foot * bones.screen.y / 1080.0 > 0.0035;
-  if (skin) { l = look_mark_skin(q, own, select(0.62, 1.0, far)) * mix(select(0.68, 0.84, far), 1.0, smoothstep(0.42, 0.58, look_mark_light(q))) * (1.0 - (0.2 + 0.4 * smoothstep(0.2, 0.5, own)) * smoothstep(0.6, 0.75, -q.n.y)); if (lips > 0.0) { l = mix(l, select(0.46, 0.12, lips > 0.75), saturate(lips * 2.0)); } } if (q.what == BONES_EYE) { return vec3f(step(select(0.4, 2.0, far), own)); }
+  // Lips: cuts close together on the upper one, hardly more than skin on the lower. Both black are a hole in the face.
+  if (skin) { l = look_mark_skin(q, own, select(0.62, 1.0, far)) * mix(select(0.68, 0.84, far), 1.0, smoothstep(0.42, 0.58, look_mark_light(q))) * (1.0 - (0.2 + 0.4 * smoothstep(0.2, 0.5, own)) * smoothstep(0.6, 0.75, -q.n.y)); if (lips > 0.0) { l = mix(l, select(l * 0.9, 0.30, lips > 0.75), saturate(lips * 2.0)); } } if (q.what == BONES_EYE) { return vec3f(step(select(0.4, 2.0, far), own)); }
   if (q.what == BONES_HAIR) { l = l * 1.2; } if (look_mark_small(q)) { l = l * 1.15; }
   let wide = LOOK_CUTS * 1.05 * smoothstep(0.14, 0.86, l); let tilt = length(vec2f(dpdx(at.y), dpdy(at.y))); var cut = look_mark_strokes(x, side, q.foot, LOOK_CUTS, wide, 0.5); if (skin) { bones_line = 0.9; cut = look_skin_cuts(at.y, tilt, q.n.y, q.foot, wide); }
   return vec3f(select(cut, 1.0, l > 0.92)) + ink_grey(q.glow) * 2.0;
