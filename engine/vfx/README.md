@@ -58,6 +58,8 @@ A mistake is answered with its line, what is wrong and what to write. Metres, se
 
 Smoke throws a soft shadow of the sun on the scene and takes the light of other effects: of their `light` layers, or of their glowing particles if they have none. The look `dust` is a haze with no outline: use hundreds of small sprites a second at an `alpha` near 0.15, not a few dense ones. The cloud as a whole is bright at its rim when the sun is behind it, and it thins out within six metres of the camera. `heat` and `shock` bend the scene behind them. `struct Layer` documents each field.
 
+In a [drawn look](../style/README.md) the same effect is drawn as the look draws: flat tones, a rim, a line round the whole, a few pictures a second. Nothing in the effect says so. `heat` is left out there and `shock` is a ring; a layer that adds light hides what is behind it as far as it is bright, or it would be lost on white paper. Between two pictures sprites stand still in the world, though not in the first tenth of a second of an effect; what a turn of the camera brings into view may come one picture late. All sprites are sorted then.
+
 ## Numbers
 
 M4, 1920x1080, fastest frame of each timer slot, on a GPU shared with other programs. `opaque` and `late` are whole passes with the demo's scene.
