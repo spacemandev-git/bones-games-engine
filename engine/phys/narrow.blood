@@ -9,11 +9,9 @@ namespace phys
     count: u32
     friction: f32
     bounce: f32
-    /// The points in each body's own space, from its centre of mass.
-    la: [math.Vec3; 4]
-    lb: [math.Vec3; 4]
+    /// The gaps as they are now.
     s: [f32; 4]
-    /// As it was when the points were worked out: the levers in the world's directions, from `a`, and the gaps. `off` leads from `b` to `a`, so the levers from `b` are `at + off`.
+    /// As it was when the points were worked out, which `Stand` tells: the levers in the world's directions, from `a`, and the gaps. `off` leads from `b` to `a`, so the levers from `b` are `at + off`.
     /// The solver takes these levers as long as the contact is kept. If they turned with the bodies, a tall tower would lean over.
     at: [math.Vec3; 4]
     s0: [f32; 4]
@@ -30,7 +28,7 @@ namespace phys
     hit: f32
 }
 const BARE: u32 = 255
-const NOTHING: Manifold = Manifold { a: 0, b: 0, n: V0, count: 0, friction: 0.0, bounce: 0.0, la: [V0; 4], lb: [V0; 4], s: [0.0; 4], at: [V0; 4], s0: [0.0; 4], off: V0, slip: V0, ground: BARE, jn: [0.0; 4], jt: V0, jw: 0.0, hit: 0.0 }
+const NOTHING: Manifold = Manifold { a: 0, b: 0, n: V0, count: 0, friction: 0.0, bounce: 0.0, s: [0.0; 4], at: [V0; 4], s0: [0.0; 4], off: V0, slip: V0, ground: BARE, jn: [0.0; 4], jt: V0, jw: 0.0, hit: 0.0 }
 /// How the two bodies of a pair stood when their contacts were last worked out: `d` from the first to the second, both turns, and for
 /// how much speed there was `room`. The contacts are kept until the two have moved against each other. A pair
 /// without contacts has none of it: keeping that saved a twentieth of a heap's time and made its snapshots half as large again.
@@ -74,6 +72,8 @@ const TOUCHED: u8 = 2
 const HOLDS_A: u32 = 8
 const HOLDS_B: u32 = 16
 const BOUNCES: u32 = 32
+/// The pair, by its number in the chunk, is this far up.
+const PAIR: u32 = 8
 test "no two threads that find contacts write to one line of memory" {
     // What a chunk needs, and a whole line of the widest kind more.
     assert std.mem.size_of<Narrow>() >= 24 * 9 + 128
@@ -116,11 +116,12 @@ fn World.narrow_chunk(w: World, c: u64, down: math.Vec3, mut o: Narrow) {
         if o.way.len() < o.touch.len() { o.way.push(0) }
     }
     o.first.push(o.m.len().to_u32())
-    for m in o.m {
+    for k in 0..o.touch.len() { for z in o.first[k]..o.first[k + 1] {
+        let m = o.m[z.to_u64()]
         // What carries or stops a body resists its rolling, as far as its weight goes; what stands on top does not.
         let x = m.n.dot(down) * 4.0
-        o.edge.push(Edge { a: m.a, b: m.b, how: m.count | (if x > -1.0 { HOLDS_A } else { 0 }) | (if x < 1.0 { HOLDS_B } else { 0 }) | (if m.bounce > 0.0 { BOUNCES } else { 0 }) })
-    }
+        o.edge.push(Edge { a: m.a, b: m.b, how: (k.to_u32() << PAIR) | m.count | (if x > -1.0 { HOLDS_A } else { 0 }) | (if x < 1.0 { HOLDS_B } else { 0 }) | (if m.bounce > 0.0 { BOUNCES } else { 0 }) })
+    } }
 }
 /// Where last tick's contacts of a pair lie: in which list, and from where to where.
 @derive(Copy) struct Last { was: bool, woken: bool, c: u64, lo: u64, hi: u64, way: u32 }
@@ -165,10 +166,9 @@ fn World.touch_pair(w: World, i: u64, mut o: Narrow) -> bool {
     if l.lo < l.hi && !stale && !trigger && room <= prev.stand[l.lo].room + 0.01 && w.holds(prev.stand[l.lo], ka, kb, fmin(KEEP, KEEP_SHARE * inner)) {
         let touch = false
         for z in l.lo..l.hi {
-            let turned = if a == ka { prev.stand[z].qa } else { prev.stand[z].qb }
             o.stand.push(prev.stand[z])
             o.m.push(prev.m[z])
-            if w.keep(mut o.m[o.m.len() - 1], turned, was) { touch = true }
+            if w.keep(mut o.m[o.m.len() - 1], prev.stand[z], a == ka, was) { touch = true }
         }
         return touch
     }
@@ -199,7 +199,7 @@ fn World.touch_pair(w: World, i: u64, mut o: Narrow) -> bool {
         o.stand.push(e)
         o.m.push(NOTHING)
         w.fill(mut o.m[o.m.len() - 1], a, b, c, d)
-        inherit(mut o.m[o.m.len() - 1], prev.m[l.lo..l.hi])
+        if l.lo < l.hi { inherit(mut o.m[o.m.len() - 1], prev.m[l.lo..l.hi], prev.stand[l.lo], e, a == ka) }
         for k in 0..c.count.to_u64() { if c.s[k] < near_gap { touch = true } }
     }
     touch
@@ -216,10 +216,6 @@ fn World.fill(w: World, mut m: Manifold, a: u64, b: u64, c: Cand, d: math.Vec3) 
     m.off = d
     m.ground = c.ground
     w.rub(mut m)
-    for k in 0..c.count.to_u64() {
-        m.la[k] = tmv(w.m[a], c.p[k])
-        m.lb[k] = tmv(w.m[b], c.p[k].add(d))
-    }
 }
 /// Friction and bounce of a contact, from both bodies and the ground.
 fn World.rub(w: World, mut m: Manifold) {
@@ -240,37 +236,46 @@ fn World.holds(w: World, e: Stand, a: u64, b: u64, far: f32) -> bool {
     let reach = fmin(if w.im[a] > 0.0 { w.pool.shapes[w.shape[a].to_u64()].reach } else { BIG }, if w.im[b] > 0.0 { w.pool.shapes[w.shape[b].to_u64()].reach } else { BIG })
     2.0 * v3(r.x, r.y, r.z).length() * reach < far - moved
 }
-/// Goes on with a contact of last tick and measures only its gaps anew. `turned`: how its body `a` was turned when it was worked out. Returns whether it touches.
-fn World.keep(w: World, mut m: Manifold, turned: math.Quat, was: bool) -> bool {
+/// Goes on with a contact of last tick and measures only its gaps anew. `e`: how the two stood when it was worked out, `first`: whether `a` is the first of the pair. Returns whether it touches.
+fn World.keep(w: World, mut m: Manifold, e: Stand, first: bool, was: bool) -> bool {
     let touch = false
     let near_gap = if was { SPECULATE } else { 0.005 }
     let (a, b) = (m.a.to_u64(), m.b.to_u64())
     let d = w.pos[b].sub(w.pos[a])
+    let (qa, qb, d0) = if first { (e.qa, e.qb, e.d.neg()) } else { (e.qb, e.qa, e.d) }
     // Both levers lead to one point again when ground moved by hand has carried the other along, or the two have turned together about the
     // normal: things would slowly slide off a deck that turns. Leaning over together is left out, for that is how towers fall.
     if w.im[b] == 0.0 { m.off = d.neg() } else if w.im[a] == 0.0 { m.slip = m.off.add(d) } else {
-        let turn = qq(w.rot[a], conj(turned))
+        let turn = qq(w.rot[a], conj(qa))
         m.slip = m.off.cross(m.n).scale(2.0 * turn.w * m.n.dot(v3(turn.x, turn.y, turn.z)))
     }
+    // The points went with their bodies. Instead of turning them all, the normal is turned back, once for each body.
+    let (na, nb) = (qv(qa, tmv(w.m[a], m.n)), qv(qb, tmv(w.m[b], m.n)))
+    let (apart, lean) = (m.n.dot(d) + nb.dot(d0), nb.sub(na))
     for z in 0..m.count.to_u64() {
-        m.s[z] = m.s0[z] + m.n.dot(d.add(mv(w.m[b], m.lb[z])).sub(mv(w.m[a], m.la[z])))
+        m.s[z] = m.s0[z] + (apart + lean.dot(m.at[z]))
         if m.s[z] < near_gap { touch = true }
     }
     w.rub(mut m)
     m.hit = 0.0
     touch
 }
-/// Starts from last tick's pushes where a point is still the same point of either body.
-fn inherit(mut m: Manifold, prev: [Manifold]) {
+/// Starts from last tick's pushes `prev` where a point is still the same point of either body. `e`: how they stood then, `now`: how they stand; `first`: whether `a` is the first of the pair.
+fn inherit(mut m: Manifold, prev: [Manifold], e: Stand, now: Stand, first: bool) {
+    // Turns directions of now into those of then, as each body sees them.
+    let (ta, tb) = (qq(e.qa, conj(now.qa)), qq(e.qb, conj(now.qb)))
+    let (d0, d1) = (if first { e.d.neg() } else { e.d }, m.off)
+    if !first { std.mem.swap(mut ta, mut tb) }
     for q in prev {
         if q.n.dot(m.n) < 0.9 || q.a != m.a { continue }
         let (hit, used) = (0.0f32, 0u32)
         for k in 0..m.count.to_u64() {
             if m.jn[k] != 0.0 { continue }
             let (best, at) = (0.0009f32, 4u64)
+            let (pa, pb) = (qv(ta, m.at[k]), qv(tb, m.at[k].add(d1)).sub(d0))
             for j in 0..q.count.to_u64() {
                 if used & (1u32 << j.to_u32()) != 0 { continue }
-                let d = fmin(m.la[k].sub(q.la[j]).length_sq(), m.lb[k].sub(q.lb[j]).length_sq())
+                let d = fmin(pa.sub(q.at[j]).length_sq(), pb.sub(q.at[j]).length_sq())
                 if d < best {
                     best = d
                     at = j
