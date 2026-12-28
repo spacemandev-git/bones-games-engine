@@ -70,6 +70,26 @@ The price: about the fifth picture takes some 144 ms, at later visits too, where
 
 On a Mac mini M4 (Chrome, 1280x720, quality held at High, the screen's limit lifted) `start_third` draws 60 pictures a second over WebGL2 and 160 with WebGPU.
 
+### A Radeon in a Windows PC, 0.9
+**All twelve starters hold 60 pictures a second on High at 1080p.** Radeon RX 6600M (8 GB), Ryzen 9 6900HX, Windows 11, driver 32.0.21030.2001, 28 December 2026. The card, the main thread and the starts: programs for Windows through Vulkan, 1920x1080, High, without a window, the middle of three rounds (b7379894c). Automatic: Chrome 159 with WebGPU, one run a game, after 40 s (d384e279b).
+
+| Game | The card, ms | The main thread, ms | First picture, first start, s | Later starts, s | Automatic settles on |
+| --- | --- | --- | --- | --- | --- |
+| starter | 5.50 | 2.12 | – | 1.3 | High, the whole width |
+| start_first | 6.29 | 3.03 | 10.6 | 1.8 | High, the whole width |
+| start_third | 8.65 | 3.68 | 10.8 | 2.3 | High, the whole width |
+| start_side | 6.47 | 2.99 | 11.5 | 1.9 | High, the whole width |
+| start_top | 6.73 | 3.09 | 9.1 | 1.7 | High, the whole width |
+| start_boat | 10.74 | 3.52 | 17.7 | 3.0 | High, the whole width |
+| start_flight | 6.92 | 3.26 | 16.2 | 2.8 | High, 0.82 of the width |
+| start_race | 5.62 | 2.44 | 13.6 | 1.8 | High, the whole width |
+| start_tiles | 0.34 | 0.65 | 5.2 | 0.6 | High, the whole width |
+| start_blocks | 6.12 | 2.64 | 10.0 | 1.0 | High, the whole width |
+| start_coop | 7.28 | 3.45 | 11.4 | 2.0 | High, 0.82 of the width |
+| start_world | 12.88 | 5.18 | 11.8 | 2.0 | High, the whole width |
+
+A first start has no shaders kept by the driver, and that is what takes long. That of `starter` was measured only while the PC was busy.
+
 ### An older AMD chip, 0.9
 **On an integrated Radeon Vega (Ryzen 5 3550H, 2019) High is too much at 1080p, and automatic quality finds what fits.** Bazzite Linux, Mesa 26.3.3, programs made for Linux, 1920x1080, 28 December 2026 (dc5e81ae2). High: `tools/bones profile` for 5 s, the middle of three. Automatic: one run in a window, 900 pictures with the first 4 to 9 s, in which it settles.
 

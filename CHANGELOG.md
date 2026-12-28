@@ -526,6 +526,7 @@ Bones 0.9 brings games to iPhone and Android, gives people faces, and makes a sc
 - `mat`: the simplex noise of recipes had a seam at the edge of the tile on Radeon cards, up to 99 of 255. They divide 6 by 6 to a little under 1. The same division is safe now in the atlas of `globe`, for every number of tiles in a row, and in the crests of `water` at the shore; nobody has seen a fault there.
 
 ### Known limits
+- The first start of a program on Windows with an AMD card takes 5 to 18 s to its first picture, while the driver compiles the shaders; later ones 0.6 to 3 s.
 - Apps for Android were tried in the emulator and on one real phone, a Solana Seeker (Mali-G615 MC2): `start_tiles` shows 107 to 120 pictures a second, `start_third` 5 at the lowest quality, and its first picture takes 7 to 8 s, at a second start too; why is not known yet. They need Vulkan 1.1 and Android 9.
 - One iPhone 15 Pro Max has run two games, put there with a tool that comes after 0.9: `start_tiles` shows 118 pictures a second, `start_third` about 51 at the lowest quality, where it looks soft, and its first picture takes 18 s after an install and 0.9 s later.
 - A game with C files of its own does not link for Android: Blood 0.0.26 has no `ffi` link for it.

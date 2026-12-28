@@ -1,12 +1,13 @@
 # Bones on Windows
 
-Games run on 64-bit Windows through Vulkan (wgpu-native) and SDL3. This is new. We tried it on one PC only:
+Games run on 64-bit Windows through Vulkan (wgpu-native) and SDL3. This is new. We tried it on two PCs:
 
 | Card | Processor | Driver | System |
 | --- | --- | --- | --- |
 | RTX 5080 | Ryzen 7 5800X | NVIDIA 617.42 and 621.47 | Windows 10 22H2, 64 GB |
+| Radeon RX 6600M | Ryzen 9 6900HX | AMD 32.0.21030.2001 | Windows 11 Pro 26H2, 64 GB |
 
-**Windows 11 works, as a user reports** ([issue 7](https://github.com/spacemandev-git/bones-games-engine/issues/7), 27 December 2026); we have not tried it ourselves. They built and ran 0.6.0 (`5919a5b`) there, and no step needed Linux:
+**Windows 11 works, as a user reports** ([issue 7](https://github.com/spacemandev-git/bones-games-engine/issues/7), 27 December 2026). They built and ran 0.6.0 (`5919a5b`) there, and no step needed Linux:
 Windows 11 26H2, Ryzen 7 9800X3D, 32 GB, RTX 5080 with driver 610.88, a screen of 144 Hz, Blood 0.0.23. `starter` gave the same picture twice, bit for bit, and a small game of their own ran smoothly in a window.
 3044 of 3045 tests of packages and 18 of 20 suites passed. The three tests that failed were mended after 0.8, see [below](#screens-faster-than-60-hz-and-the-shell-of-git); nobody has run them again on that PC yet.
 
@@ -14,7 +15,7 @@ There is no Bones for Windows to install yet: games are built for it on Linux. B
 
 ## What a player needs
 
-- Windows 10 from version 1903, or Windows 11 (reported by a user, see above).
+- Windows 10 from version 1903, or Windows 11.
 - A processor with AVX2: Intel from 2013, AMD from 2015.
 - A graphics driver with Vulkan. The newest one from NVIDIA, AMD or Intel brings it. Without Vulkan the game says so and ends.
 - For [films](../engine/video/README.md#what-plays-where): nothing on most PCs. Windows N and KN need Microsoft's "Media Feature Pack", from the settings under optional features. Without it the game runs, and leaves its films out.
@@ -162,6 +163,17 @@ Whole frames at 1920x1080 without a window, so without waiting for the screen; 6
 | `dogfight` | not there yet | 2.35 |
 
 The first start of `dogfight` took 40 s, the next one 2 s: the driver compiles its shaders once and keeps them.
+
+### A Radeon RX 6600M, with 0.9
+
+A laptop card with 8 GB beside a small Radeon in the processor, 28 December 2026. Nobody was signed in at its screen, so no game had a window there.
+
+- All twelve starters draw and end cleanly, with programs built on another PC. [Their times](PERFORMANCE.md#a-radeon-in-a-windows-pc-09).
+- **The first start takes 5 to 18 s to the first picture**, for the driver compiles every shader; later ones 0.6 to 3 s.
+- The card tests found three things, all mended: in Chrome the ground between grass and flowers flickered in every frame, noise in materials had a seam at the edge of its tile (Radeons divide 6 by 6 to a little under 1), and two tests asked for more than such a card can give.
+- Still open: the soft shade under things that move trails them by one frame. It is faint; one sees it under a fast car.
+- Chrome may take the small card of a PC with two. Without somebody signed in, a page with WebGPU stays empty on pictures of the browser; `bones.picture()` has the right one.
+- While Bones was built there, the virus scanner of Windows used more of the processor than the compilers did.
 
 ## Direct3D 12 is not used
 
