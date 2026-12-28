@@ -40,6 +40,7 @@ in seconds. Gradle would add a second build system, a daemon and downloads from 
 
 ## What is different on Android
 - **Vulkan 1.1 is needed**, and Android 9. Google Play does not offer the game to other phones. Where it is missing all the same, a message says so and the game ends.
+- **Older graphics cards** that lack indirect draws or eight storage buffers for a shader get the picture of a browser without WebGPU, with a line in the log. `--env BONES_GPU=small` shows what they will see.
 - **The first start** after an install compiles the shaders. The screen is dark until then, once the start picture is gone.
 - **Back**, key or gesture, is Escape: it opens and leaves menus. On the title it does nothing; the way out is the home gesture.
 - **Turning.** `orientation landscape` follows the phone to both sides, `any` to all four. The game gets the whole screen, below the camera too; `kit` keeps its interface clear of it, and `app.App.edges` tells how wide that is.
