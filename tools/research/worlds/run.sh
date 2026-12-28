@@ -6,7 +6,7 @@ cd "$(dirname "$0")/../../.."
 maker=$1; count=${2:-1000}; out=${3:-build/worlds/$maker}
 mkdir -p "$out"
 : > "$out/log.txt"
-seeds=$(node -e "const s=require('./tools/research/worlds/seeds.json')['$maker'].slice(0,$count);for(let i=0;i<s.length;i+=10)console.log(s.slice(i,i+10).join(' '))")
+seeds=$(node -e "const s=require('./tools/research/worlds/seeds-2.json')['$maker'].slice(0,$count);for(let i=0;i<s.length;i+=10)console.log(s.slice(i,i+10).join(' '))")
 echo "$seeds" | while read -r ten; do
   MAKER=$maker SEEDS="$ten" OUT="$out" nice -n 10 taskset -c 8-15 ${BENCH:-build/agent/main/bin/trial_worlds} 2>&1 | grep "^$maker " >> "$out/log.txt" || echo "$maker FAILED on: $ten" >> "$out/log.txt"
 done

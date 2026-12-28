@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import { load, grid, column, above, bounds } from './lib.mjs';
 import { topBox } from './draw.mjs';
-const seeds = JSON.parse(fs.readFileSync(new URL('./seeds.json', import.meta.url)));
+const seeds = JSON.parse(fs.readFileSync(new URL('./seeds-2.json', import.meta.url)));
 const args = process.argv.slice(2), ri = args.indexOf('--rows'), rowsDir = ri >= 0 ? args[ri + 1] : 'notes/next/worlds/rows';
 const makers = args.filter((a, i) => !a.startsWith('--') && (ri < 0 || i !== ri + 1));
 fs.mkdirSync(rowsDir, { recursive: true });
@@ -42,7 +42,7 @@ const pct = (a, b) => b ? `${a} of ${b}` : '-';
 const mid = (v) => { const s = v.filter(x => x !== null && !Number.isNaN(x)).sort((a, b) => a - b); return s.length ? s[s.length >> 1] : null; };
 
 for (const maker of makers) {
-  const dir = `build/worlds/${maker}`, rows = [], lay = [];
+  const dir = `${process.env.WORLDS_DIR ?? "build/worlds"}/${maker}`, rows = [], lay = [];
   for (const seed of seeds[maker]) {
     if (!fs.existsSync(`${dir}/${seed}.json`)) { rows.push({ seed, made: 0, why: 'not run' }); continue; }
     const w = load(dir, seed);

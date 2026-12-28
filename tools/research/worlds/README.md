@@ -19,3 +19,23 @@ node tools/research/worlds/judge.mjs test build/worlds/judge      # what a blind
 - `opponents/agent/gen.mjs` was written by a fresh model (Sonnet) in three minutes from a task of twelve lines, without Bones. It is an opponent, not a tool.
 - Trees are drawn as stand-ins of their true height and reach. Land is drawn from every second sample.
 - Known weak: `sight` and "time without change" in `draw.mjs` were never tested on planted worlds.
+
+## Second round (`v09/worlds-judge-2`)
+
+The findings: [notes/next/worlds/worlds-2.md](../../../notes/next/worlds/worlds-2.md). The tools above now read `seeds-2.json`: fresh seeds from a new hash (`WORLDS_ROUND`, as it comes "round 2"); `seeds.json` of the first round stays.
+
+```sh
+WORLDS_DIR=build/worlds-old tools/research/worlds/draw-all.sh castle        # the same tools on another folder of worlds: here the first round's state, built in a
+BENCH=…/old/build/agent/main/bin/trial_worlds tools/research/worlds/run.sh castle 1000 build/worlds-old/castle   # checkout of its own and run on the same seeds
+node tools/research/worlds/judge2.mjs test3d build/judge2                   # 18 worlds, nine spoilt on purpose
+node tools/research/worlds/judge2.mjs pairs build/judge2 dungeon            # old against new, both ways round, with planted pairs; `castle yard` shows the yard
+node tools/research/worlds/judge2.mjs oat build/judge2 castle new           # the oatmeal test: ten of one recipe to describe, and to find again
+node tools/research/worlds/score2.mjs pairs|floors|sense|oat KEY ANSWERS…   # the answers against the key
+CELL_MM=100 MAKER=village SEEDS="…" OUT=dir build/agent/main/bin/trial_worlds   # a village's `nav` on finer cells
+MAKER=plan SEEDS="…" build/agent/main/bin/trial_worlds                      # `floorplan`: a sample plan drawn as a crooked scan and read back, one line a seed
+```
+
+- `grids.mjs make OUT AGENT [AGENT2]` also writes `agent-opus` (a second generator, `opponents/agent-opus/gen.mjs`, written by a fresh Opus session in two minutes) and `bones-old` when `build/worlds-old/dungeon` is there.
+- `opponents/fetch.sh` only checks the licence: fetch rot.js first with `npm pack rot-js@2.2.1` in `build/opponents` and unpack it.
+- `draw.mjs` drops a spot of the walk that comes twice running: there the eye looked at its own feet, and the first round could count that as sky.
+- A judge is given a copy of one folder of pictures outside the checkout; the keys stay in `build/judge2/keys`.
