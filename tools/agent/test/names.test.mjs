@@ -60,11 +60,13 @@ test('an action that was never bound and the words of a camera are told with wha
 })
 test('a word is first looked up by what it means: sunset is the golden hour, not dust', () => {
   one(says('let _ = sky.Look.named("sunset")'), /^3 look: there is no look "sunset"; near it: golden_hour$/); one(says('let _ = sky.Look.named("mooonlit")'), /near it: moonlit/)
+  assert.equal(meant('creature', 'unicorn'), 'horse'); assert.equal(meant('move', 'backflip'), 'roll')
   assert.equal(meant('look', 'Sunset'), 'golden_hour'); assert.equal(meant('shape', 'cube'), 'box'); assert.equal(meant('sound', 'ding'), 'bell'); assert.equal(meant('look', 'golden_hour'), undefined)
   // Every right side of the table is a word the engine has, and no left side is one: else the table would turn a right word into another.
   const src = f => readFileSync(join(ROOT, 'engine', f), 'utf8'), quoted = t => [...t.matchAll(/"([^"\n]+)"/g)].map(m => m[1])
   const has = { look: [...src('sky/look.blood').matchAll(/^ {4}\("(\w+)"/gm)].map(m => m[1]), shape: ['box', ...quoted(/match s \{[^\n]*/.exec(src('scene/shape.blood'))[0])], cover: /field kind choice of=([\w,]+) default=meadow/.exec(src('kit/blocks.blood'))[1].split(','),
-    camera: quoted(/const RIG_FIELDS[^\n]*/.exec(src('seq/rig.blood'))[0]), rig: quoted(/const RIG_KINDS[^\n]*/.exec(src('seq/rig.blood'))[0]), sound: quoted(/const PRESETS[^=]*=\s*\[[^\]]*/.exec(src('mixer/sfx.blood'))[0]) }
+    camera: quoted(/const RIG_FIELDS[^\n]*/.exec(src('seq/rig.blood'))[0]), rig: quoted(/const RIG_KINDS[^\n]*/.exec(src('seq/rig.blood'))[0]), sound: quoted(/const PRESETS[^=]*=\s*\[[^\]]*/.exec(src('mixer/sfx.blood'))[0]),
+    creature: [...`${src('figure/creature.blood').match(/const CREATURES[^\n]*/)[0]}${/const BEASTS[^=]*= \[([\s\S]*?)\n\]/.exec(src('figure/wild_names.blood'))[1]}`.matchAll(/\("(\w+)",/g)].map(m => m[1]), move: [...src('anim/moves.blood').matchAll(/^ {4}\("(\w+)", (?:"|[A-Z])/gm)].map(m => m[1]) }
   for (const [kind, said, right] of meanings()) { assert.ok(has[kind]?.includes(right), `${kind}: "${right}" (for "${said}") is not a word of the engine`); assert.ok(!has[kind].includes(said), `${kind}: "${said}" is a word of the engine itself`) }
   assert.ok(meanings().length > 150)
 })

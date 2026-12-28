@@ -74,6 +74,8 @@ export async function serve(input, output, short = process.env.BONES_MCP === 'fe
       if (!w.length || w[0] === 'help' || w.includes('--help')) return say(help(w[0] === 'help' ? w[1] : w[0]))
       if (w[0] === 'share' || w[0] === 'mcp') return say(`"${w[0]}" goes on until somebody ends it, so it is not served here\nDo: start it in a terminal: tools/bones ${w.join(' ')}`, true)
       if (!Object.hasOwn(OPS, w[0])) return say(noCommand(w[0], w.slice(1)), true)
+      // The page as it is delivered is visited from the command line alone: a folder from outside must never become an argument here.
+      const page = ['build', 'screenshot', 'playtest'].includes(w[0]) && w.find(x => /^--(quick|keys|folder)(=|$)/.test(x)); if (page) return say(`${page.split('=')[0]} of ${w[0]} visits the page with a real browser, which the command line does and this server does not\nDo: run it in a terminal: tools/bones ${w.map(x => /[\s"]/.test(x) ? JSON.stringify(x) : x).join(' ')}`, true)
       try { name = w[0]; given = parse(name, w.slice(1)) } catch (e) { if (!e.refusal) throw e; return say(e.message, true) } }
     if (typeof name !== 'string' || !Object.hasOwn(OPS, name)) return fail(id, -32602, `there is no tool "${name}". Tools: ${Object.keys(OPS).join(', ')}`)
     const stop = new AbortController(), token = p._meta?.progressToken; let step = 0; running.set(id, stop)

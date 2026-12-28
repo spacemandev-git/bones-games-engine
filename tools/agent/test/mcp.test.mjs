@@ -59,6 +59,7 @@ test('the short list has what every game needs, and one tool for every other com
   let r = await f.tool('bones', { command: 'modle look build/chair.txt' }); assert.equal(r.isError, true); assert.match(r.text, /near it: model\nDo: bones model look build\/chair\.txt/)
   r = await f.tool('bones', { command: 'model export build/chair.txt -o build/chair.glb' }); assert.equal(r.isError, true); assert.match(r.text, /near it: --save\nDo: bones model export build\/chair\.txt --save build\/chair\.glb/)
   r = await f.tool('bones', { command: 'share agent_demo' }); assert.equal(r.isError, true); assert.match(r.text, /Do: start it in a terminal: tools\/bones share agent_demo/)
+  r = await f.tool('bones', { command: 'playtest agent_demo --quick --keys "Enter, hold W 2s"' }); assert.equal(r.isError, true); assert.match(r.text, /Do: run it in a terminal: tools\/bones playtest agent_demo --quick --keys "Enter, hold W 2s"/)
   // A tool that the short list leaves out is still answered by its name: a paper that names it stays right.
   assert.match((await f.tool('list', {})).text, /^games\n/)
 })

@@ -180,6 +180,10 @@ test('a known trap says what to change in the game', () => {
 test('settings go into the address of the page that --keys visits', () => {
   assert.equal(address({ game: 'agent_demo', env: { BUG: 'dead' } }), 'BUG=dead'); assert.equal(address({ game: 'agent_demo' }), ''); assert.equal(address({ folder: true, game: '/x', env: { START: 'a b' } }), 'START=a+b'); no(() => address({ game: 'agent_demo', env: { BUGG: '1' } }), /reads no setting named BUGG/)
 })
+test('the page playtest refuses a game that is not there with the nearest one', () => {
+  const r = spawnSync(join(ROOT, 'tools/bones'), ['playtest', 'agent_dem', '--quick', '--keys', 'Enter'], { encoding: 'utf8' })
+  assert.equal(r.status, 1); assert.match(r.stderr, /^there is no game "agent_dem"; near it: agent_demo/); assert.match(r.stderr, /Do: write agent_demo/); assert.doesNotMatch(r.stderr, /at \w+ \(/)
+})
 test('a browser and a native state are compared by meaning', () => {
   const s = { player: [0, 1, 2, 0], values: { coins: 1 }, notes: {}, markers: { gate: [1, 2, 3, ''] }, cues: { gate: [1, 60, 0.2] } }; assert.equal(difference({ ...s, cues: { gate: [1, 60, 0.4] }, notes: { extra: 'x' } }, s), null); assert.equal(difference({ ...s, values: { coins: 2 } }, s), 'the value "coins" is 2 in the browser and 1 natively')
 })

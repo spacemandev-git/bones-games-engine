@@ -384,7 +384,7 @@ const purpose = {
   'kit.Kit.hear': 'play sound bell coin after pickup',
   'kit.Ride.step': 'steer drive car accelerate brake',
   'kit.Voxels.dig': 'remove dig block',
-  'kit.Level.take': 'collect pick up coins',
+  'kit.Level.take': 'collect pick up coins touch detect collision coin',
   'logic.Timer.of': 'time limit countdown',
   'logic.Actions.pressed': 'key was pressed once',
   'ui.Canvas.rect': 'draw rectangle',
@@ -392,6 +392,15 @@ const purpose = {
   'net.Online.open': 'multiplayer online coop play together friends room',
   'realm.Realm': 'multiplayer mmo server many players strangers shared world',
   'phys.CharacterDesc': 'jump higher lower floaty heavy how the hero moves',
+  'phys.World.ray': 'raycast shoot bullet gun projectile hitscan what a shot hits in front',
+  'kit.Level.hides': 'line of sight can the enemy see the player hidden behind a wall',
+  'logic.Rng.new': 'random number chance roll dice',
+  'kit.Kit.playing': 'is the game paused or the round running',
+  'ui.Pause': 'pause menu',
+  'kit.Kit.hearts': 'health lives hearts',
+  'ui.Ui.bar': 'health bar stamina progress',
+  'kit.Kit.wear': 'day night cycle evening falls weather changes over time',
+  'kit.Level.slide': 'open a door gate move a platform lift',
 }
 const pieces = t => t.replace(/([a-z\d])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).map(stem)
 let index
