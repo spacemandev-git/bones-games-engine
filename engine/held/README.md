@@ -22,6 +22,7 @@ if held.wheels() { … } else { app.log("level: $name: ${held.missing("cars")}")
 | `obj`, `ply` | these two in `gltf` | 18, 16 | a name that ends like one |
 | `packs` | `game.pack`: what unpacks it and reads the models and pictures in it, `asset` | none there; 104 in a small 3D page | `.pack`, `pack:`, and every release of `tools/pack.sh` |
 | `stuffs` | materials and decals from words, `mat` | 62 | `material`, `decal`, `worn`, `.mat` |
+| `streams` | what decodes a sound while it plays, `mixer.Mixer.add_stream` | 38 | `add_stream` |
 | `takes` | motion capture as `.bvh`, `gltf` and `kit` | 200 | `.bvh`, `.learn_file(`, `.recorded(` |
 | `making` | models made over several frames during play, `live`: without it they are made at once | | `.model(`, `.build(`, `.ask(`, a scene |
 | `dressing` | people of `cast` whose near model comes later: without it all at once | | `.actor(`, `.cast(`, `npc` |
