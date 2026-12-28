@@ -16,3 +16,4 @@
 - Browsers without WebGPU: edges beside bright windows and lamps are as soft as with WebGPU, for the samples of a pixel are weighed by the exposure there too.
 - `bones.perf()` had no times of the graphics card in a game whose quality is held (`BONES_QUALITY=2`): the clock rested until the game asked for its numbers, and such a game never does.
 - Browsers without WebGPU, Chrome on Windows: `textureDimensions` of a texture that is read from a smaller level on gave half of the true size or less, for the driver says so. Bloom and whatever else reads such views get the true size now, from `webgl.js`.
+- Browsers without WebGPU: the exposure is measured on the same smaller picture as with WebGPU again. For a while it was read from the full one, a way round a fault of Chrome on Windows that `webgl.js` has mended since, and every surface came out a little brighter or darker (`start_third`: 18,856 pixels more than 3 of 255 away from WebGPU, now 2,155).
