@@ -385,6 +385,7 @@ entity pond at=20,0,-10
 Save the scene while the game runs, and it follows. `bones scene blocks` has every field.
 - **Night**: things keep enough light to play in. `sky black=1` takes that away, for horror, and for lamps that shall be all there is. A `mesh` with `glow` lights the ground round it at night.
 - **From code**: `KitDesc.look: "moonlit"`; while it runs `k.wear(sky.Look.named("storm") ?? sky.Look {})`. Mist, two colours of fog: `sky fog_near=#e8c8a0 fog_far=#7a90b0`.
+- **Is it any good with other seeds?** `bones world many "alpine valley with a lake"` shows 24 beside each other and says what is wrong and what is dull.
 - **A land that never ends**, places by wish, roads and villages on one map: `bones guide worlds`. The land itself from a sentence: `bones guide terrain`.
 
 ## worlds
@@ -396,6 +397,13 @@ bones run show_endless --window                 walk through one; bones screensh
 - **Without an end**: `worlds.Endless.new(seed.Seed.new(7), worlds.Rules { height, things, plants, places, regions })`, then `follow` once a frame. `games/show_endless` is a whole game of it to copy from, `engine/worlds/ENDLESS.md` the guide: digging and felling that are saved as a short text, ground for `phys` and `nav`, several players, a server without a card.
 - **One finite land**: `worlds.Chart.of(map, 4.0)` knows heights, water and claims. `find` gives a place by wish, `road` the cheapest way with bridges, `town` a village on the land as it is. A refusal is a sentence that names what to loosen. `games/isle_demo` makes an island so, with beach, village, road and crypt.
 - **One seed for all of it**: `seed.Seed.new(7).of("floor", 3)`; a new part of the game changes no other.
+- **Look at many seeds before you keep a recipe**, of any maker, in a sheet and in words:
+```
+bones world many "river village with an inn" --seeds 24   unreachable rooms, steep stairs, rivers uphill; one way only, seeds that look alike
+bones world many games/my_game/assets/isle.scene          the same for a scene, a recipe, a .pieces file
+bones world many my_game                                  your own maker, once it has `pub fn survey_of(n: u64) -> survey.World`: engine/survey/README.md
+bones world many "river village" --seed 7 --at 12,0,-3    one in large, looking at the spot a finding names
+```
 
 ## dungeon
 packages: dungeon
@@ -413,6 +421,7 @@ room vault for=treasury A=altar o=pillar
   ####++###
 ```
 `d.map(0)` prints a storey in letters, `d.notes` says which wish found no room. `r.builder()` makes the next level in steps of a millisecond while this one is played.
+Twenty-four of them in one picture, with what is dull about each: `bones world many "flooded crypt"`.
 Seen from above in 2D it is `bones guide levels`; its place in a land comes from `bones guide worlds`.
 
 ## physics

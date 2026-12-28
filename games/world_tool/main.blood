@@ -1,0 +1,149 @@
+/// Which maker is meant: a file says it by its ending or its first word, words by a word that only one maker knows.
+namespace world_tool
+
+const HELP: str = """
+world_tool WORDS… [file=FILE] [maker=NAME] [seeds=24 | seed=7] [out=SHEET.png] [pair=PAIR.png] [body=no]
+makers: dungeon, village, house, castle, land, city, harbour, station (towns from pieces); files: .scene, .pieces, and recipes of dungeon, town and terrain
+"""
+const MAKERS: [str; 8] = ["dungeon", "village", "house", "castle", "land", "city", "harbour", "station"]
+
+fn has(words: str, any: [str]) -> bool {
+    let all = words.lower().replace(",", " ").split(" ")
+    any.any({ w => all.contains(w) })
+}
+/// The maker that a sentence means.
+fn meant(words: str) -> str {
+    if has(words, ["city", "downtown", "metropolis"]) { return "city" }
+    if has(words, ["village", "town", "hamlet", "settlement", "villages", "islands"]) { return "village" }
+    if has(words, ["castle", "castles"]) { return "castle" }
+    if has(words, ["dungeon", "dungeons", "crypt", "sewer", "sewers", "mine", "bunker", "catacombs", "tomb"]) { return "dungeon" }
+    if has(words, ["harbour", "harbor"]) { return "harbour" }
+    if has(words, ["station"]) { return "station" }
+    if has(words, town.KINDS_OF_HOUSE) { return "house" }
+    "land"
+}
+/// A maker with what was asked of it.
+struct Maker {
+    /// What the answer and the sheet call it.
+    name: str
+    kind: str
+    words: str = ""
+    /// The text of a recipe file.
+    recipe: str = ""
+    kit: Option<surveyed.Kit> = .None
+    stage: Option<Stage> = .None
+}
+/// Whatever threads there are, a seed is made and looked at on one.
+fn Maker.look(m: Maker, mut s: survey.Seen) { provide { std.tasks.Tasks.Deterministic } { s.look(m.world(s.seed)) } }
+fn Maker.world(m: Maker, n: u64) -> survey.World needs { std.tasks.Tasks } {
+        match m.kind {
+            "dungeon" => dungeons(m, n)
+            "village" => villages(m, n)
+            "house" | "castle" => houses(m, n)
+            "city" => cities(m, n)
+            "scene" => if m.stage is .Some(s) { s.world(n) } else { survey.World.refused("no scene") }
+            "pieces" => if m.kit is .Some(k) { k.town(n) } else { survey.World.refused("no pieces") }
+            _ => lands(m, n)
+        }
+}
+fn read(path: str) -> str needs { std.sys.Fs } { std.text.from_utf8(std.sys.Fs.read(path) ?? []) ?? "" }
+/// The first word of a text that is no remark.
+fn first_word(text: str) -> str {
+    for raw in text.lines() {
+        let l = raw.split("#")[0].split("//")[0].trim()
+        if l != "" { return l.split(" ")[0].clone() }
+    }
+    ""
+}
+fn dungeons(m: Maker, n: u64) -> survey.World {
+    let r = dungeon.Recipe.describe(m.words)
+    if m.recipe != "" { match dungeon.Recipe.parse(m.recipe) { .Ok(x) => r = x, .Err(e) => return survey.World.refused(e) } }
+    surveyed.dungeon_of(dungeon.Recipe { seed: n.to_u32(), ..r })
+}
+fn villages(m: Maker, n: u64) -> survey.World {
+    let r = town.Town.describe(if m.words == "" { "village" } else { m.words })
+    if m.recipe != "" { match town.Recipe.parse(m.recipe) { .Ok(x) => r = x, .Err(e) => return survey.World.refused(e) } }
+    let strange = r.unknown.clone()
+    let w = surveyed.village_of(town.Recipe { seed: n.to_u32(), ..r }, surveyed.valley(n))
+    for l in strange { w.notes.push(survey.Note { text: "unknown word: $l" }) }
+    w
+}
+fn houses(m: Maker, n: u64) -> survey.World {
+    let h = town.House {}
+    for w in m.words.lower().split(" ") {
+        if town.KINDS_OF_HOUSE.to_vec().contains(w) && (h.kind == "house" || w != "house") { h.kind = w.clone() }
+        if town.STYLES.to_vec().contains(w) { h.style = w.clone() }
+        if town.FEATURES.to_vec().contains(w) { h.with.push(w.clone()) }
+    }
+    if h.kind == "castle" && h.style == "timber" { h.style = "stone" }
+    if m.recipe != "" { match town.House.parse(m.recipe.trim()) { .Ok(x) => h = x, .Err(e) => return survey.World.refused(e) } }
+    surveyed.house_of(town.House { seed: n.to_u32(), ..h })
+}
+fn lands(m: Maker, n: u64) -> survey.World needs { std.tasks.Tasks } {
+    let r = try { if m.recipe != "" { terrain.Recipe.parse(m.recipe)? } else { terrain.Recipe.describe(m.words)? } } catch { terrain.Bad { why } => return survey.World.refused(why) }
+    r.seed = n.to_u32()
+    surveyed.land_of(r, if m.words == "" { "hills with a forest" } else { m.words })
+}
+fn cities(m: Maker, n: u64) -> survey.World {
+    let r = city.Recipe { seed: n.to_u32(), radius: 380.0, water: -8.0 }
+    for w in m.words.lower().replace(",", " ").split(" ") {
+        match w {
+            "grid" => r.pattern = .Grid
+            "radial" => r.pattern = .Radial
+            "organic" => r.pattern = .Organic
+            "coastal" => r.pattern = .Coastal
+            "valley" => r.pattern = .Valley
+            "european" | "american" | "asian" | "mediterranean" => r.style = city.region_named(w)
+            "large" => r.radius = 900.0
+            "small" => r.radius = 250.0
+            "highway" => r.highway = true
+            _ => {}
+        }
+    }
+    surveyed.city_of(r)
+}
+
+/// What was asked for, as a maker; `file` is the text of a recipe file and `path` where it lies.
+fn maker(words: str, path: str, asked: str, home: str) -> Maker needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks } fails { Failed } {
+    let name = if path == "" { words.clone() } else { path.split("/")[path.split("/").len() - 1].clone() }
+    let recipe = ""
+    if path != "" {
+        recipe = read(path)
+        if recipe == "" { fail Failed { why: "cannot read $path, or it is empty" } }
+        if path.ends_with(".scene") { return Maker { name, kind: "scene", stage: .Some(Stage.open(path, recipe, home)?) } }
+    }
+    let kind = asked.clone()
+    if kind == "" && path.ends_with(".pieces") { kind = "pieces" }
+    if kind == "" && path != "" { kind = match first_word(recipe) { "dungeon" => "dungeon", "village" | "town" | "island" => "village", "building" => "house", "terrain" => "land", "set" => "pieces", other => {
+        fail Failed { why: "the file begins with \"$other\"; recipes begin with dungeon, village, building or terrain. Or say which maker it is for: maker=NAME" }
+    } } }
+    if kind == "" { kind = meant(words) }
+    if kind == "harbour" || kind == "station" || kind == "pieces" {
+        let text = if kind == "harbour" { pieces.HARBOUR } else if kind == "station" { pieces.STATION } else { recipe }
+        let kit = surveyed.Kit.of(text) catch { pieces.Bad { text } => fail Failed { why: text } }
+        return Maker { name: "$name (pieces)", kind: "pieces", kit: .Some(kit) }
+    }
+    if !MAKERS.to_vec().contains(kind) { fail Failed { why: "there is no maker \"$kind\": ${std.text.join(MAKERS.to_vec(), ", ")}" } }
+    // A castle asked for by maker= alone has no word that says so.
+    Maker { name: "$name ($kind)", words: if kind == "castle" && !has(words, ["castle"]) { "castle $words" } else { words.clone() }, recipe, kind }
+}
+fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let a = std.os.args()
+        let words = std.text.join([w.clone() for w in a if !w.contains("=")], " ")
+        let file = value(a, "file")
+        if words == "" && file == "" && value(a, "maker") == "" {
+            say(HELP.trim())
+            return 1
+        }
+        // What is found is an answer, not a mistake of the command.
+        try {
+            let m = maker(words, file, value(a, "maker"), std.sys.Env.var("BONES_PROJECT") ?? "")?
+            let _ = run(m.name, a, { _, some => for s in mut some { m.look(mut s) } })?
+        } catch { Failed { why } => {
+            std.sys.Stdio.eprintln("error: $why")
+            return 1
+        } }
+        0
+    }
+}
