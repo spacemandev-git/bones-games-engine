@@ -165,6 +165,8 @@ try {
   let count = 0, fields = 0, entries = 0, choices = 0
   for (const p of packages) {
     assert.ok(letters(api(p.name)) <= 4000, 'map of ' + p.name)
+    // A program is nobody's dependency (Blood refuses its main there since 0.0.26): it is checked as it stands.
+    if (p.name === 'hotload') { checked.add('engine/hotload'); entries++; continue }
     for (const folder of p.folders) {
       const n = folder.split(/[ /]/).at(-1)
       const text = p.lib ? readFileSync(join(libs(ROOT).find(l => l.name === n).dir, 'package.blood'), 'utf8') : read(folder + '/package.blood')

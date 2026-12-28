@@ -174,6 +174,7 @@ Bones 0.9 brings games to iPhone and Android, gives people faces, and makes a sc
 - The ready screen `skills` has no field `open` and no `Skills.look` any more: the tree knows it.
 - `bones new --idea` names the ready screens that an idea asks for. Its plan, `bones api --find` and the pages for whole games lead from "abilities", "tool wheel", "health bars over the enemies", "inventory" and "shop" to the text files and the ready screens.
 - A playtest sees that a wheel opened and that an ability was used, and calls their keys dead no more.
+- A game from `bones new --empty` names `logic` among its packages from the start: dice, saves, quests and actions need no line in `package.blood` any more.
 
 ### Added
 - `tools/bones phone … --system android`: a game as an Android app, with the same words as for iOS. It builds an `.apk` to try and an `.aab` for Google Play, starts games on a phone or in an emulator, films them and plays fingers, gestures, turns and a gamepad. `phone check` and `phone store` say what Google Play still wants; nothing is uploaded ([docs/PHONES_ANDROID.md](docs/PHONES_ANDROID.md)). Neither Gradle nor Android Studio is needed.

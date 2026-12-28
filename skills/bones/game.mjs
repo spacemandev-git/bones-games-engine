@@ -23,9 +23,6 @@ export function files(kind, name) {
   if (whole.length) {
     delete game[name + '_tests.blood']
     for (const [, f, text] of whole) game[f.replaceAll(printed, name)] = text.replaceAll(printed, name)
-    const dep = page.match(/`package.blood` gains `(Dep \{[^`]+\})`/)[1]
-    game['package.blood'] = game['package.blood'].replace('Dep { name: "phys", caps: [.Scheduler] }', 'Dep { name: "phys", caps: [.Scheduler] }, ' + dep)
-    if (!game['package.blood'].includes(dep)) throw Error('package.blood has no place for ' + dep)
     return game
   }
   // Each instruction names the exact text to replace, or a line to insert

@@ -16,7 +16,7 @@ const KINDS = {
   blocks: { main: 'blocks', works: ['voxel'] }, tiles: { main: 'tiles', plain: ['sprite'] },
   rogue: { main: 'levels', level: 'rogue', tests: 'levels_tests', plain: LEVELS, reads: true }, platform: { main: 'levels', level: 'platform', tests: 'levels_tests', plain: LEVELS, reads: true },
 }
-const WORKS = ['kit', 'phys', 'anim', 'cast', 'figure', 'par'], PLAIN = ['agent', 'app', 'geo', 'gfx', 'input', 'mixer', 'seq', 'sky', 'ui', 'vehicle', 'vfx'], OUTSIDE = ['plat', 'rhi']
+const WORKS = ['kit', 'phys', 'anim', 'cast', 'figure', 'logic', 'par'], PLAIN = ['agent', 'app', 'geo', 'gfx', 'input', 'mixer', 'seq', 'sky', 'ui', 'vehicle', 'vfx'], OUTSIDE = ['plat', 'rhi']
 
 /// The part of a text that is for one kind.
 export function pick(text, kind) {

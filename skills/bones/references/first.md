@@ -302,7 +302,7 @@ test "night falls on who waits" {
 }
 ```
 
-`package.blood` gains `Dep { name: "logic", caps: [.Scheduler] }` among its deps, for saving; `start.blood` stays as `tools/bones new lamp_watch --kind first --empty` makes it.
+`package.blood` and `start.blood` stay as `tools/bones new lamp_watch --kind first --empty` makes them.
 
 ## What else a small game asks for
 These lines stand in `Game.step` (`feet` is `g.hero.body.pos`) unless they say otherwise; each is the whole call.

@@ -26,7 +26,7 @@ export const PARTS = [
     code: /g\.k\.light\(|let warm|dusk: sky|night: sky|\.wear\(|sky\.Look|let v = g\.k\.view/, scene: /sky look=|light power=/, rows: ['another hour or weather', 'a lamp that is right in the first picture', 'the order of a picture'], words: /night|dusk|dawn|dark|lamp|lantern|torch|light|sunset|sunrise|evening|weather|rain|snow|storm|fog|mist/ },
   { name: 'words', about: 'what stands on the picture: a count, a hint, a note that a key opens, hearts, a caption', code: /fn Game\.hud|reading|"read"|agent\.note/, also: /hearts\(|caption\(/, rows: [], words: /note|read|sign|hint|text|message|letter|lives|hearts|health|score|count|dialog/ },
   { name: 'screens', about: 'windows and displays from a text file: ready inventory, shop, skill tree, bars; abilities with cool-downs, a wheel, health bars over foes; for mouse, touch, keys, gamepad', rows: ['an inventory, a shop, a skill tree'], words: /inventory|backpack|bag\b|shop|store\b|buy|sell|skill|craft|equip|quest|menu|abilit|spell|cool-?down|wheel|hotbar|health bar/ },
-  { name: 'end', about: 'the last screen with a time, and the best time kept between visits', code: /ended\(|let rows|let took|\bbest\b|\bBest\b|logic\./, dep: true, rows: [], words: /best|record|save|highscore|high score|win|lose|ending/ },
+  { name: 'end', about: 'the last screen with a time, and the best time kept between visits', code: /ended\(|let rows|let took|\bbest\b|\bBest\b|logic\./, rows: [], words: /best|record|save|highscore|high score|win|lose|ending/ },
   { name: 'keys', about: 'keys, pad buttons and the mouse', code: /k\.bind\(|k\.unbind\(|Press: true/, rows: ['a key or a button'], words: /button|mouse|click|gamepad|controller|press/ },
   { name: 'things', about: 'things in the world: plain shapes, a prefab and its copies, ready models, your own models, houses, water', scene: /prefab wall|of=wall|^entity (lamp|well|yard)/, rows: ['a thing in the world'], words: /house|wall|tree|rock|barrel|crate|box|tower|bridge|water|lake|river|model|garden|village|castle|cave|room/ },
   { name: 'land', about: 'the land and what grows on it; the ground under a point, the way on foot round walls, whether a wall hides something', scene: /terrain |cover |plants |along the line/, also: /level\.height|level\.way|level\.hides/, rows: [], words: /hill|mountain|island|forest|meadow|desert|path|maze|hide|sneak|stealth/ },
@@ -46,7 +46,7 @@ const page = kind => readFileSync(join(ROOT, 'skills/bones/references', kind + '
 export function source(kind) {
   const text = page(kind), name = /node skills\/bones\/game\.mjs \w+ (\w+)/.exec(text)[1], file = Object.fromEntries([...text.matchAll(/^`([\w/.]+)`\n```(?:blood|text)\n([\s\S]*?)^```/gm)].map(m => [m[1], m[2].trimEnd()]))
   const rows = new Map([...text.slice(text.indexOf('| You want | Write |')).matchAll(/^\| (.+?) \| (.*) \|$/gm)].slice(2).map(m => [m[1], m[2]]))
-  return { name, title: /^# .* · (.*)$/m.exec(text)[1], main: file[name + '.blood'], scene: file['assets/world.scene'], tests: file[name + '_tests.blood'], also: /```blood\n(fn Game\.also[^]*?)\n```/.exec(text)[1], rows, dep: /^`package\.blood` gains.*$/m.exec(text)[0] }
+  return { name, title: /^# .* · (.*)$/m.exec(text)[1], main: file[name + '.blood'], scene: file['assets/world.scene'], tests: file[name + '_tests.blood'], also: /```blood\n(fn Game\.also[^]*?)\n```/.exec(text)[1], rows }
 }
 /// Blood in statements: [{ head, from, to, kids }] over `lines[a..b)`, by the braces. `head` are the comment lines above one.
 function units(lines, a, b) {
@@ -109,7 +109,6 @@ export function part(kind, p, own = 'my_game') {
   if (more.own) out.push(fence('blood', more.own))
   if (scene) out.push('`assets/world.scene`:', fence('text', scene))
   if (p.tests) out.push(`\`${own}_tests.blood\`:`, fence('blood', s.tests))
-  if (p.dep) out.push(s.dep.replace(/; `start\.blood`.*$/, '.'))
   for (const r of p.rows) out.push(`**${r}**: ${s.rows.get(r)}`)
   return { name: p.name, about: p.about, text: out.join('\n').replaceAll(s.name, own) }
 }
