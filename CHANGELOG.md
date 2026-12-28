@@ -378,6 +378,8 @@ Bones 0.9 brings games to iPhone and Android, gives people faces, and makes a sc
 - Every game made with the kit is 20 kB smaller in browsers (10 kB as it is sent): the search for faults of an interface goes only into builds with a tool link.
 
 ### Fixed
+- `kit`: a figure that is posed once, as the hand with the torch in `start_first`, is no longer torn in pictures between two ticks: on every screen that does not show exactly 60 pictures a second, and on slow machines. `Actor.settle` once is enough.
+- Last Post (`show_sprites`) no longer logs a sound that is missing at every blow.
 - A window whose colours can only be stored as RGBA, as on Android, gets its picture; before, only BGRA was tried.
 - `cast.described`: "red fox" keeps the russet, white and dark of a fox, "brown cow", "black bear", "grey wolf", "blue tit" theirs; a coat of another colour no longer gives a pink belly.
 - `cast`: the tail of a horse no longer sinks into the ground, nor do the haunches of a bear and a hare that sit, the feet of the dead and the tails of a wolf, a fox and a cat at rest.
