@@ -2,7 +2,7 @@
 # tools/test-host.sh [CASE]: drives the C of engine/rhi and engine/plat with bad input, built with the address and undefined-behaviour sanitizers.
 set -eu
 cd "$(dirname "$0")/.."; n=engine/rhi/native p=engine/plat/native; mkdir -p build
-case "$(uname -s)" in Darwin) d=macos-arm64; l="-framework Metal -framework QuartzCore -framework Foundation -framework CoreFoundation -framework CoreGraphics -framework IOKit -framework CoreMedia -framework CoreVideo -framework Cocoa -framework UniformTypeIdentifiers -framework ForceFeedback -framework Carbon -framework CoreAudio -framework AudioToolbox -framework AVFoundation -framework GameController -framework CoreHaptics" ;;
+case "$(uname -s)" in Darwin) d=macos-arm64; own="-fobjc-arc $n/film_apple.m"; l="-framework Metal -framework QuartzCore -framework Foundation -framework CoreFoundation -framework CoreGraphics -framework IOKit -framework CoreMedia -framework CoreVideo -framework Cocoa -framework UniformTypeIdentifiers -framework ForceFeedback -framework Carbon -framework CoreAudio -framework AudioToolbox -framework AVFoundation -framework GameController -framework CoreHaptics" ;;
   # Windows: the libraries of engine/rhi/package.blood. The sanitizer and SDL are DLLs, and PATH finds them. Two Windows headers and wgpu's own warn of nothing that is ours.
   MINGW* | MSYS*) d=windows; x=.exe; own=$n/film_windows.c; l="-fuse-ld=lld -Wl,-ignore:4099 -D_CRT_SECURE_NO_WARNINGS -Wno-deprecated-declarations $(for f in ws2_32 iphlpapi bcrypt d3dcompiler opengl32 gdi32 user32 ole32 oleaut32 propsys runtimeobject userenv ntdll advapi32 shell32; do printf ' -l%s' $f; done)"
     PATH="$PWD/engine/plat/third_party/sdl3/windows/lib:$(cygpath "$(${CC:-clang} -print-resource-dir)")/lib/windows:$PATH" ;;

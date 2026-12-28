@@ -124,10 +124,14 @@ SMALL
 #if defined(BONES_FILM_WAYS)
 extern const FilmWay *const ways[]; // the tests bring their own
 #else
-extern const FilmWay film_windows;
+extern const FilmWay film_windows, film_apple, film_android;
 static const FilmWay *const ways[] = {
 #if defined(_WIN32)
   &film_windows,
+#elif defined(__APPLE__)
+  &film_apple,
+#elif defined(__ANDROID__)
+  &film_android,
 #endif
   NULL };
 #endif

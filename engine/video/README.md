@@ -1,6 +1,6 @@
 # video
 
-Films from files: over the whole screen, on things in the world, in the interface. So far in browsers; natively every video says that it does not play, and the game goes on.
+Films from files: over the whole screen, on things in the world, in the interface. In browsers, and natively with what the system has: [what plays where](#what-plays-where).
 
 ```blood
 k.roll("intro.mp4")                                                                  // in `init`: the opening film; later: a cutscene. Any key, tap or button skips it
@@ -9,15 +9,28 @@ if k.clip("jump.webm") is .Some(i) { k.ui.picture(i, 320.0, 180.0) }            
 ```
 In a scene a television is one line of an entity: `video file=news.mp4 wide=1.6`. The files lie in the game's `assets`.
 
-**Which file**: an `.mp4` with H.264 and AAC plays in every browser. `ffmpeg -i in.mov -c:v libx264 -pix_fmt yuv420p -c:a aac -movflags +faststart out.mp4` makes one. `.webm` (VP9 or AV1) is smaller; Safari plays AV1 only on newer devices.
+**Which file**: an `.mp4` with H.264 and AAC plays in every browser, and natively on Windows, macOS, iPhone and Android. `ffmpeg -i in.mov -c:v libx264 -pix_fmt yuv420p -c:a aac -movflags +faststart out.mp4` makes one. `.webm` (VP9 or AV1) is smaller; Safari plays AV1 only on newer devices.
+A film of a phone may stay as it is if it is H.264: turned ones stand upright. H.265 (HEVC), which many phones write, plays in few places: convert it.
+
+## What plays where
+| | `.mp4`: H.264, AAC | `.webm`: VP8, VP9 | See-through parts | Tried |
+| --- | --- | --- | --- | --- |
+| Browsers | yes | yes | `.webm`, not in Safari | see [changes](../../changes/video.md) |
+| Windows, with Media Foundation | yes | where Microsoft's VP9 extension is, as on most PCs | no: they are black | on one PC, Windows 10 |
+| macOS, iPhone, iPad, with AVFoundation | yes, and H.265 | no | written for `.mov` with HEVC and alpha | not yet |
+| Android 9 and newer, with MediaCodec | yes | yes | no | not yet |
+
+- **Windows N and KN** have no Media Foundation: their owner adds the "Media Feature Pack" in the settings, under optional features. Without it the game goes on without films and says so in the log.
+- A second file under the same name helps where the first cannot play: `intro.webm` beside `intro.mp4`.
+- Whoever ships the game brings no decoder and pays for none: it is the player's system that decodes.
 
 | Layer | What it has |
 | --- | --- |
 | `kit` | `roll`, `roll_with` (subtitles `.srt` or `.vtt`, `wait`, `skip`, `gain`), `rolling`, `rolled`, `skip_roll`; `screen`, `video_mesh` for a surface of your own; `clip`, `video_image`; `k.videos[n].video` for the rest |
 | `video` | `Video.open`, `play`, `pause`, `seek`, `set_speed`, `set_ears`, `close`; `state`, `at`, `length`, `ended`, `problem`; `picture`, a texture |
 | `gfx` | `Frame.print` turns a picture into a map for the lit world, with smaller sizes for the distance |
-| `mixer` | `Mixer.reach` says how loud a place is in each ear; the browser plays the sound itself |
-| `rhi` | `video_open`, `video_do`, `video_facts`, `video_show`, `video_why` |
+| `mixer` | `Mixer.reach` says how loud a place is in each ear; the browser plays the sound itself. Natively `Mixer.guests` and `Mixer.join` put it on a bus of the game: `EFFECTS` for a screen in the world, a bus of its own, heard alone, for a film over the screen |
+| `rhi` | `video_open`, `video_do`, `video_facts`, `video_show`, `video_why`, `video_sound` |
 
 - **A film never stops a game.** One that is missing, damaged or refused is left out, and the log says why. A damaged one plays as far as it goes and keeps its last picture.
 - **A film is picture, not rule.** Ask `rolled()` or `ended` for a menu or a scene, never for what `tick` decides. In tools and films (`Kit.at_once`) the picture follows the game's own seconds: the same moment is the same picture, without sound.
@@ -40,13 +53,32 @@ In a scene a television is one line of an entity: `video file=news.mp4 wide=1.6`
   meanwhile it keeps. Both answer `FILM_MORE`, `FILM_END` or `FILM_BAD`.
 - Everything handed over is copied before the call returns. Pictures: NV12, I420, both with 10 bits, BGRA, RGBA, each with a see-through plane if there is one. Sound: floats, any rate, mono, stereo or 5.1. Colours the file does not name are guessed by its height.
 - `jump(at)` goes to a picture from which decoding can begin, at or before `at`. film.c leaves out what is too early, and calls `jump(0)` for the next round of a loop.
+- Systems get the edit list of an `.mp4` wrong, which nearly every film from ffmpeg has: Media Foundation gives its pictures 133 ms and its sound 43 ms too late. [film_due.h](../rhi/native/film_due.h) reads from the file when the first sample is due, and the way takes the difference from all times.
 - Times are seconds from the beginning of the film, in `double`. A way that does not know the length says 0.
 - What cannot be played says why with `film_why` and gives `NULL`. A file that nobody can open is looked for under the same name with `.mp4`, `.webm`, `.mov` or `.m4v`: so `intro.webm` beside `intro.mp4` plays where only that one can.
 
 **The sound is the clock.** Natively the game mixes: once a picture it takes the film's next samples from `rhi.Host.video_sound`, gives them to `mixer` and says how many samples lie before them until the loudspeaker. From that film.c knows which moment
 is heard now, and shows the picture of that moment. A game that stands still for a second stops the film as well, and nothing drifts apart. Films without sound, and all while nobody hears anything, go by the clock on the wall.
 
-`tools/test-films.sh` tests `film.c` with a film that is made in the test, without a screen or a sound device.
+| Way | File | Tried |
+| --- | --- | --- |
+| Media Foundation | `film_windows.c` | on Windows 10: all below |
+| AVFoundation | `film_apple.m` | only read by a compiler, against stand-ins for Apple's headers |
+| MediaCodec | `film_android.c` | only read by a compiler, against stand-ins for the NDK's headers |
+
+**On Windows 10** (RTX 5080, Ryzen 7 5800X, other work beside it), a film of 1920x1080 with 30 pictures a second:
+
+| | |
+| --- | --- |
+| From `roll` to the first picture | 68 to 95 ms |
+| The game's own thread, in a frame | 0.3 to 0.6 ms on average. 0.7 ms with the larger half of a picture, 0.5 ms with the rest, 1.2 ms where both fall into one frame |
+| Decoding, on the film's thread | 2.4 ms a picture |
+| Sound and picture | 0 to 10 ms apart, by SDL's record of what the loudspeaker gets; what the loudspeaker adds is taken from what the system says |
+| 100 films one after the other | `.mp4`: memory and handles as after the first ten. `.webm`: two handles a film stay behind in Windows |
+| The program | 38 kB larger, whether a game has a film or not |
+
+**To try it on another system:** `sh tools/test-films.sh` tests `film.c` with a film made in the test, and then, on macOS and Windows, what the system makes of seventeen files, turned, silent and damaged. `tools/film-look.sh FILE` tells of one.
+Then see and hear `games/video_demo`; `WHEN="60P 120P 180J 240F 300G"` presses its keys in those frames: stop, on, jump, twice as fast, as it was. The bar on top of its films counts sixtieths of a second, and a beep comes with each full one.
 
 ## What was turned down
 - **A `Film` object that the game steps and draws itself.** Three calls every frame instead of one line, and each forgotten one is a black screen.
